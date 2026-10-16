@@ -1,0 +1,250 @@
+# Reader for the AST text tern/astdump.py writes (docs/selfhost.md): tern programs as data for tern code.
+# Written in tern: one implementation for the interpreter and the compiler.
+#
+#   import sexpr
+#   let ast = unwrap(sexpr.parse(read_file("prog.ast")))   # SList of statements (and theorems)
+#   match ast { SList(stmts) => ..., _ => ... }
+#   sexpr.kind(node), sexpr.line(node), sexpr.field(node, 0), sexpr.marker(node, "invariant")
+
+# SNode(kind, line, col, fields, markers): a parser node (line, col 0 for records such as Arm); markers are
+# (name, value) pairs. SList: [..]; STuple: (tuple ..); SStr / SInt / SFloat (its Python repr) / SBool; SNil.
+type SX = SNode(str, int, int, list[SX], list[(str, SX)]) | SList(list[SX]) | STuple(list[SX]) | SStr(str) | SInt(int) | SFloat(str) | SBool(logic) | SNil
+
+# Ok(value) or Err("message at byte N").
+fn parse(text) {
+    let pos = [0]
+    let v = _value(text, pos)?
+    _space(text, pos)
+    if pos[0] != len(text) { return Err(format("unexpected text at byte {}", pos[0])) }
+    return Ok(v)
+}
+
+fn _space(s, pos) {
+    while pos[0] < len(s) {
+        let c = s[pos[0]]
+        if c != 32 & c != 10 & c != 9 & c != 13 { return () }
+        pos[0] = pos[0] + 1
+    }
+}
+
+fn _peek(s, pos) {
+    if pos[0] >= len(s) { return -1 }
+    return s[pos[0]]
+}
+
+fn _is_word(c) {
+    if c < 0 { return false }
+    return c != 32 & c != 10 & c != 9 & c != 13 & c != 40 & c != 41 & c != 91 & c != 93 & c != 34
+}
+
+fn _word(s, pos) {
+    let start = pos[0]
+    while _is_word(_peek(s, pos)) {
+        pos[0] = pos[0] + 1
+    }
+    return s[start..pos[0]]
+}
+
+fn _value(s, pos) {
+    _space(s, pos)
+    let c = _peek(s, pos)
+    if c == -1 { return Err(format("unexpected end at byte {}", pos[0])) }
+    if c == 34 { return _string(s, pos) }
+    if c == 91 {
+        pos[0] = pos[0] + 1
+        let items = _items(s, pos, 93)?
+        return Ok(SList(items))
+    }
+    if c == 40 {
+        pos[0] = pos[0] + 1
+        _space(s, pos)
+        let head = _word(s, pos)
+        if head == "tuple" {
+            let items = _items(s, pos, 41)?
+            return Ok(STuple(items))
+        }
+        return _node(s, pos, head)
+    }
+    let w = _word(s, pos)
+    if len(w) == 0 { return Err(format("unexpected byte {} at {}", c, pos[0])) }
+    if w == "nil" { return Ok(SNil) }
+    if w == "true" { return Ok(SBool(true)) }
+    if w == "false" { return Ok(SBool(false)) }
+    if starts_with(w, "f:") { return Ok(SFloat(w[2..len(w)])) }
+    return match try_parse_int(w) {
+        Ok(n) => Ok(SInt(n))
+        Err(_) => Err(format("bad atom {} at byte {}", w, pos[0]))
+    }
+}
+
+# Items up to the closing byte `close` (consumed).
+fn _items(s, pos, close) {
+    let out: list[SX] = []
+    while true {
+        _space(s, pos)
+        let c = _peek(s, pos)
+        if c == -1 { return Err("unclosed list") }
+        if c == close {
+            pos[0] = pos[0] + 1
+            return Ok(out)
+        }
+        push(out, _value(s, pos)?)
+    }
+    return Ok(out)
+}
+
+# (Kind@line:col field ... :marker value ...) or (Kind field ...), after the head word.
+fn _node(s, pos, head) {
+    let kind = head
+    let line = 0
+    let col = 0
+    match try_find(head, "@") {
+        Some(at) => {
+            kind = head[0..at]
+            let lc = split(head[at + 1..len(head)], ":")
+            if len(lc) != 2 { return Err(format("bad position in {}", head)) }
+            line = parse_int(lc[0])
+            col = parse_int(lc[1])
+        }
+        None => ()
+    }
+    let fs: list[SX] = []
+    let ms: list[(str, SX)] = []
+    while true {
+        _space(s, pos)
+        let c = _peek(s, pos)
+        if c == -1 { return Err(format("unclosed {}", kind)) }
+        if c == 41 {
+            pos[0] = pos[0] + 1
+            return Ok(SNode(kind, line, col, fs, ms))
+        }
+        if c == 58 {
+            pos[0] = pos[0] + 1
+            let name = _word(s, pos)
+            push(ms, (name, _value(s, pos)?))
+        } else {
+            push(fs, _value(s, pos)?)
+        }
+    }
+    return Ok(SNode(kind, line, col, fs, ms))
+}
+
+fn _string(s, pos) {
+    pos[0] = pos[0] + 1
+    let parts = []
+    let start = pos[0]
+    while true {
+        let c = _peek(s, pos)
+        if c == -1 { return Err("unclosed string") }
+        if c == 34 {
+            push(parts, s[start..pos[0]])
+            pos[0] = pos[0] + 1
+            return Ok(SStr(join(parts, "")))
+        }
+        if c == 92 {
+            push(parts, s[start..pos[0]])
+            let e = s[pos[0] + 1]
+            if e == 110 {
+                push(parts, "\n")
+                pos[0] = pos[0] + 2
+            } else if e == 116 {
+                push(parts, "\t")
+                pos[0] = pos[0] + 2
+            } else if e == 114 {
+                push(parts, "\r")
+                pos[0] = pos[0] + 2
+            } else if e == 120 {
+                push(parts, chr(_hex(s[pos[0] + 2]) * 16 + _hex(s[pos[0] + 3])))
+                pos[0] = pos[0] + 4
+            } else {
+                push(parts, s[pos[0] + 1..pos[0] + 2])
+                pos[0] = pos[0] + 2
+            }
+            start = pos[0]
+        } else {
+            pos[0] = pos[0] + 1
+        }
+    }
+    return Ok(SNil)
+}
+
+fn _hex(c) {
+    if c >= 97 { return c - 87 }
+    if c >= 65 { return c - 55 }
+    return c - 48
+}
+
+# ------------------------------------------------------------------ accessors
+
+fn kind(n) {
+    return match n {
+        SNode(k, _, _, _, _) => k
+        _ => ""
+    }
+}
+
+fn line(n) {
+    return match n {
+        SNode(_, l, _, _, _) => l
+        _ => 0
+    }
+}
+
+fn col(n) {
+    return match n {
+        SNode(_, _, c, _, _) => c
+        _ => 0
+    }
+}
+
+# Field i of a node (SNil when out of range or not a node).
+fn field(n, i) {
+    return match n {
+        SNode(_, _, _, fs, _) => _at(fs, i)
+        _ => SNil
+    }
+}
+
+fn _at(fs, i) {
+    if i < 0 | i >= len(fs) { return SNil }
+    return fs[i]
+}
+
+# The marker called name (SNil if absent).
+fn marker(n, name) {
+    return match n {
+        SNode(_, _, _, _, ms) => _marker(ms, name)
+        _ => SNil
+    }
+}
+
+fn _marker(ms, name) {
+    for (k, v) in ms {
+        if k == name { return v }
+    }
+    return SNil
+}
+
+# The items of an SList / STuple ([] otherwise).
+fn items(x) {
+    let none: list[SX] = []
+    return match x {
+        SList(xs) => xs
+        STuple(xs) => xs
+        _ => none
+    }
+}
+
+fn str_of(x) {
+    return match x {
+        SStr(s) => s
+        _ => ""
+    }
+}
+
+fn int_of(x) {
+    return match x {
+        SInt(n) => n
+        _ => 0
+    }
+}

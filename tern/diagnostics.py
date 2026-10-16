@@ -499,6 +499,51 @@ HINTS = [
      "(int8), one row of E and X per token."),
     (r"scatter_add\(\): src", "scatter_add(t, idx, src) adds src's rows at t's rows idx: shape(src) must be "
                               "shape(idx) + shape(t)[1..] (one row of t per index)."),
+    # learn blocks (tern/learn.py, LANGUAGE.md §34)
+    (r"is a frozen knob of learn \w+", "a frozen knob is part of the program that must stay the same; to change "
+     "it, make it a `knob` (or declare a new variable with `let`)."),
+    (r"is a knob( vector)? of learn \w+: only learning changes it", "knobs change only by learning: compute with a "
+     "copy (`let a2 = a`, `let w2 = w[0..len(w)]`), or run the learn block again with a different spec."),
+    (r"learn \w+ by gradient: the spec of a must line can't depend on knobs", "write the knob-dependent part after "
+     "`on`: must Exact(0) on a * x - y instead of must Exact(a * x) on y."),
+    (r"learn \w+ by gradient: \w+ is a spec on lists", "specs on lists (Ascending, Unordered, ...) count offending "
+     "items and have no slope; learn them `by search` or `by explore`."),
+    (r"learn \w+: (declare at least one knob|say what to learn)", "learn NAME { knob a in lo..hi; must SPEC on EXPR "
+     "[for x in xs]; minimize EXPR } (LANGUAGE.md §34)."),
+    (r"knob \w+: give its range", "knob a in lo..hi (lo <= a < hi, like for loops) or knob t: trit (-1..1); "
+     "optionally `= init`."),
+    (r"must: expected `must SPEC on EXPR`", "a must line names a spec and the value it constrains: must Near(10, 2) "
+     "on a * b, must Ascending on f(xs) for xs in cases."),
+    # theorems and invariants (tern/prove.py, LANGUAGE.md §34)
+    (r"theorem \w+ is false: at ", "the counterexample is a real input where the two sides differ: fix the function, "
+     "the equation, or add the `requires` condition that excludes it."),
+    (r"theorem \w+: can't prove it: the loop assigns", "proofs of loops are by induction: at the top of the loop body, "
+     "write `invariant c * v == expression of the loop variable` for every variable the loop assigns (c not a "
+     "multiple of 3), e.g. `invariant 2 * s == i * i - i` for s = 0 + 1 + ... + (i - 1)."),
+    (r"does not preserve the invariant|does not hold on entry", "an invariant must hold at the top of the first "
+     "iteration (lo) and again after the body runs once more (i + 1): check it by hand at i = lo and i = lo + 1."),
+    (r"theorem \w+: can't prove it: .*outside the prover", "the prover handles int + - * << (by a literal), unary -, "
+     "let / assignment / if / return, calls of this file's functions and for loops with invariants; move other "
+     "code (division, lists, while) out of the functions the theorem is about."),
+    (r"theorem \w+: could not prove it: where", "the prover found no counterexample but the two sides are different "
+     "polynomials on that path: add a `requires` that excludes the path (comparisons of a variable with a constant "
+     "or another variable), or restate the equation."),
+    (r"a while loop needs `decreases EXPR`", "add a measure to the loop body, e.g. `decreases n - i`, and the "
+     "invariants that keep it from wrapping (`invariant 0 <= i & i <= n`)."),
+    (r"can't show the measure .* is >= 0", "the measure must be provably non-negative: bound the variables it uses "
+     "with invariants (or `requires`); a difference like n - i can wrap unless both are bounded."),
+    (r"is recursive: add `decreases EXPR` to theorem", "recursion is proved by induction on a measure: add "
+     "`decreases n` (an expression of the theorem's variables that is >= 0 and smaller at each recursive call)."),
+    (r"may not satisfy the theorem's requires", "the induction applies the theorem to the recursive call: its "
+     "arguments must satisfy `requires` on that path (e.g. requires n >= 0 with a call f(n - 1) under n > 0)."),
+    (r"must determine \w+\(\.\.\.\) for the induction", "write the theorem so it says what the function returns: "
+     "`ensures c * f(n) == expression` (c not a multiple of 3)."),
+    (r"is shared with another variable or list \(aliasing\)", "the prover changes a list only through its one "
+     "variable: give the other name its own list (`let m = [l[0], l[1]]`), or change the list before sharing it."),
+    (r"an index that is not a constant", "the prover knows list items at known positions: index with a value it "
+     "can compute, or loop over the list with `for x in xs`."),
+    (r"auto parallel reductions choose between", "a reduction runs on the CPU cores or the GPU: `let s = auto gpu "
+     "parallel sum i in 0..n { ... }`."),
     # tensor equations (tern/equations.py, LANGUAGE.md §33) and their builtins
     (r"tensor equation for \w+: index \S+ has length", "every use of an index names axes of one length: check the "
      "tensors' shapes, or use different index names for different axes (`A[i, j] C[j, k]` contracts A's axis 1 with "
