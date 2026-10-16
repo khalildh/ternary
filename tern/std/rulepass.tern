@@ -1,0 +1,139 @@
+# The compiler's rewrite pass over the proved rule database (TERN_RULES; LANGUAGE.md §34, docs/adapt.md): the
+# rules proved again on loading, the cost-lowering rewrite of each int expression with pure bindings, its proof
+# end to end, and the verdict on a measured rewrite. Written in tern on `sym`: tern/rules.py finds the int
+# expressions of a program (it needs the Python compiler's types), hands each one over in sym's printed form and
+# splices the result back.
+#
+# An expression region: program variables are V(0) .. V(opaque - 1) and the opaque leaves (calls, indexing, ...)
+# V(opaque) and up. A rule's pattern variable may only stand for a pure subexpression (no opaque leaf), so every
+# effect happens exactly as often, and in the same order, as before.
+
+import sym
+from sym import Expr, V, C, Add, Sub, Mul, Neg, Shl, Rule, RuleDB
+
+# The compiled code's cost (tern/compiler.py, int_binary): a checked * is a multiply, a high multiply, a compare
+# and a branch besides the range check every result gets; + - an add and the range check; << k a multiply by
+# 3^k. So * and << cost 3, + - unary- 1, leaves 0.
+fn cost(e) {
+    return match e {
+        V(_) => 0
+        C(_) => 0
+        Add(a, b) => 1 + cost(a) + cost(b)
+        Sub(a, b) => 1 + cost(a) + cost(b)
+        Mul(a, b) => 3 + cost(a) + cost(b)
+        Neg(a) => 1 + cost(a)
+        Shl(a, _) => 3 + cost(a)
+    }
+}
+
+# A database file's text ("name|lhs|rhs" per line, sym's printed form): (database, rule names, rejected). Nothing
+# is trusted: a rule is admitted only when its two sides have the same normal form over Z/3^40 and the right
+# side binds nothing new; every other line is rejected with the reason.
+fn load_text(text) {
+    let db = sym.rules_new()
+    let names: list[str] = []
+    for line in split(text, "\n") {
+        if len(trim(line)) > 0 {
+            let parts = split(line, "|")
+            if len(parts) != 3 {
+                push(db.rejected, format("bad rule line: {}", line))
+            } else {
+                match (sym.parse_expr(parts[1]), sym.parse_expr(parts[2])) {
+                    (Ok(lhs), Ok(rhs)) => _admit(db, names, parts, lhs, rhs)
+                    (Err(e), _) => push(db.rejected, format("rule {}: {}", parts[0], e))
+                    (_, Err(e)) => push(db.rejected, format("rule {}: {}", parts[0], e))
+                }
+            }
+        }
+    }
+    return (db, names, db.rejected)
+}
+
+fn _admit(db, names, parts, lhs, rhs) {
+    let lv = sym.vars(lhs)
+    let free = false
+    for v in sym.vars(rhs) {
+        if has(lv, v) == false { free = true }
+    }
+    if free {
+        push(db.rejected, format("rule {}: the right side uses a variable the left side does not bind", parts[0]))
+    } else if sym.equiv(lhs, rhs) == false {
+        push(db.rejected, format("rule {}: not an identity ({} vs {})", parts[0], parts[1], parts[2]))
+    } else {
+        push(db.rules, Rule { name: parts[0], lhs: lhs, rhs: rhs, why: "same normal form" })
+        push(names, parts[0])
+    }
+}
+
+# The region rewritten with the database until no rule lowers the compiled cost (at most 1000 rewrites):
+# (status, rewritten region, rules applied). status: "" when nothing cheaper was found, "unproved" when the
+# result is not proved equal to the input (by normal forms, end to end: the rules are not trusted), else "ok".
+fn rewrite(db, text, opaque) {
+    let none: list[str] = []
+    let parsed = sym.parse_expr(text)
+    if is_err(parsed) { return ("", text, none) }
+    let e = unwrap(parsed)
+    let cur = e
+    let applied: list[str] = []
+    let steps = 0
+    while steps < 1000 {
+        steps = steps + 1
+        let r = sym.rewrite_once(db, cur, cost, opaque)
+        if is_none(r) { break }
+        let (name, next) = unwrap(r)
+        push(applied, name)
+        cur = next
+    }
+    if len(applied) == 0 | cost(cur) >= cost(e) { return ("", text, applied) }
+    if sym.equiv(e, cur) == false { return ("unproved", str(cur), applied) }
+    return ("ok", str(cur), applied)
+}
+
+# A measured rewrite is kept when it takes at most 97% of the original's time.
+fn faster(t0, t1) { return t1 * 100 <= t0 * 97 }
+
+# The verdict on a proposed rewrite of `old` to `new` (sym's printed form; names: the program variables, then
+# the opaque leaves): (keep, report line). measured: whether the pass measures; timing: [] when it could not be
+# measured, else [ns of old, ns of new].
+fn decide(old, new, applied, names, opaque, measured, timing) {
+    let e = unwrap(sym.parse_expr(old))
+    let cur = unwrap(sym.parse_expr(new))
+    let arrow = show(e, names, opaque) + "  =>  " + show(cur, names, opaque)
+    let note = ""
+    if measured {
+        if len(timing) != 2 {
+            return (false, arrow + ": not measured (needs the native compiler on Apple Silicon), kept the original")
+        }
+        if faster(timing[0], timing[1]) == false {
+            return (false, format("{}: measured {} ns -> {} ns, not faster, kept the original", arrow, timing[0], timing[1]))
+        }
+        note = format("; measured {} ns -> {} ns", timing[0], timing[1])
+    }
+    return (true, format("{}  (cost {} -> {}; rules {}; proved: same normal form{})", arrow, cost(e), cost(cur), join(applied, ", "), note))
+}
+
+# Fully parenthesized text of a region: program variables by name, opaque leaves as (...).
+fn show(e, names, opaque) {
+    return match e {
+        V(i) => _leaf(i, names, opaque)
+        C(c) => str(c)
+        Neg(a) => "-(" + show(a, names, opaque) + ")"
+        Shl(a, k) => format("({} << {})", show(a, names, opaque), k)
+        Add(a, b) => format("({} + {})", show(a, names, opaque), show(b, names, opaque))
+        Sub(a, b) => format("({} - {})", show(a, names, opaque), show(b, names, opaque))
+        Mul(a, b) => format("({} * {})", show(a, names, opaque), show(b, names, opaque))
+    }
+}
+
+fn _leaf(i, names, opaque) {
+    if i >= opaque { return "(...)" }
+    return names[i]
+}
+
+# show() of a region given in sym's printed form.
+fn show_text(text, names, opaque) {
+    return match sym.parse_expr(text) {
+        Ok(e) => show(e, names, opaque)
+        Err(_) => text
+    }
+}
