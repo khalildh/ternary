@@ -4407,6 +4407,8 @@ def compile_source(src, path=None):
     prog = load_program(src, path)
     checker = Checker()
     checker.program(prog)
+    from . import rules
+    rules.run_pass(prog, checker)  # TERN_RULES: rewrite int arithmetic with the proved rule database
     gen = CodeGen(checker)
     gen.path = path
     return gen.program(prog)

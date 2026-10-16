@@ -1,0 +1,179 @@
+# Adaptive programs with the adapt std module (LANGUAGE.md §34, docs/adapt.md): say what must hold, what may
+# change and what "better" means, and let the program learn the rest.
+#
+#   uv run python -m tern examples/adapt_demo.tern
+#   uv run python -m tern.compiler examples/adapt_demo.tern --run
+#
+# 1. A straight-line program of 5 instruction slots learns to compute 3x + 2 with as few instructions as it can,
+#    then the spec is loosened step by step (a tolerance, then only the sign) and it gets shorter.
+# 2. A slot is frozen to an instruction it must keep, and the program learns around it.
+# 3. The program changes its own objective (instruction prices it holds as data) and relearns: the spec still
+#    holds, the program is a different one.
+# 4. A sorting network for 4 items whose comparators are trit knobs ('+' sort up, '-' sort down, '0' absent),
+#    learned against two specs (sorted, and the same items) with the fewest comparators.
+
+import adapt
+
+# ------------------------------------------------------------------ 1. a program of instruction slots
+
+let OPS = ["nop", "inc", "dec", "dbl", "neg", "tri"]
+
+fn exec(op, x) {
+    return match op {
+        1 => x + 1
+        2 => x - 1
+        3 => 2 * x
+        4 => -x
+        5 => 3 * x
+        _ => x
+    }
+}
+
+fn run_prog(vals, x) {
+    let y = x
+    for op in vals {
+        y = exec(op, y)
+    }
+    return y
+}
+
+fn listing(vals) {
+    let parts = []
+    for op in vals {
+        if op != 0 { push(parts, OPS[op]) }
+    }
+    if len(parts) == 0 { return "(identity)" }
+    return join(parts, " ")
+}
+
+let INPUTS = [-4, -3, -2, -1, 0, 1, 2, 3, 4]
+
+# The price of each instruction: a nop is free. The program may change these prices later (part 3).
+let PRICE = [0, 1, 1, 1, 1, 1]
+
+fn price(vals) {
+    let p = 0
+    for op in vals {
+        p = p + PRICE[op]
+    }
+    return p
+}
+
+fn slots() {
+    let k = adapt.knobs()
+    for i in 0..5 {
+        adapt.knob(k, format("s{}", i), 0, 0, 5)
+    }
+    return k
+}
+
+# Learn a program whose output on x satisfies spec_of(x) for every input; with `tries` > 0, explore further.
+fn learn_prog(k, spec_of, label, tries) {
+    fn miss(vals) {
+        let d = 0
+        for x in INPUTS {
+            d = d + adapt.miss(spec_of(x), run_prog(vals, x))
+        }
+        return d
+    }
+    let r = adapt.explore(k, miss, price, 30, tries, 3, 7)
+    print(format("{}: valid {}, price {}: {}", label, r.miss == 0, r.score, listing(k.vals)))
+    return r
+}
+
+fn exact(x) { return adapt.Exact(3 * x + 2) }
+fn near(x) { return adapt.Near(3 * x + 2, 1) }
+fn same_sign(x) { return adapt.Sign(sign(3 * x + 2)) }
+
+let k = slots()
+learn_prog(k, exact, "exact 3x+2      ", 0)
+learn_prog(slots(), near, "3x+2 within 1   ", 0)
+learn_prog(slots(), same_sign, "sign of 3x+2    ", 0)
+
+# ------------------------------------------------------------------ 2. freeze part of the program
+
+# Slot 0 must stay `neg`; the other slots learn around it.
+let kf = slots()
+kf.vals[0] = 4
+adapt.freeze(kf, 0)
+learn_prog(kf, exact, "exact, s0 = neg ", 0)
+print(adapt.show(kf))
+
+# ------------------------------------------------------------------ 3. the program changes its objective
+
+# `inc` becomes expensive: the spec is the same, the learned program changes (starting from the one of part 1).
+# It is three changes away, beyond single and paired moves, so this one explores (random kicks, then learn).
+PRICE[1] = 3
+learn_prog(k, exact, "exact, inc costs 3", 3)
+
+# ------------------------------------------------------------------ 4. a ternary sorting network
+
+let PAIRS = [(0, 1), (2, 3), (0, 2), (1, 3), (1, 2), (0, 3)]
+let SLOT_PAIRS = concat(PAIRS, PAIRS)
+
+# Every 0/1 input of length 4: a network sorts every input iff it sorts these (the 0-1 principle).
+let BITS = []
+for m in 0..16 {
+    push(BITS, [m % 2 != 0, (m / 2) % 2 != 0, (m / 4) % 2 != 0, (m / 8) % 2 != 0])
+}
+fn bits_to_ints(b) {
+    let out = []
+    for x in b {
+        push(out, match x { true => 1, _ => 0 })
+    }
+    return out
+}
+
+# Comparator slot i acts on SLOT_PAIRS[i] (the six pairs, twice): '+' puts the smaller item first, '-' the larger, '0' does nothing.
+fn network(vals, xs) {
+    let a = []
+    for x in xs {
+        push(a, x)
+    }
+    for i in 0..len(vals) {
+        let (p, q) = SLOT_PAIRS[i]
+        let swap = match vals[i] {
+            1 => a[p] > a[q]
+            -1 => a[p] < a[q]
+            _ => false
+        }
+        if swap {
+            let t = a[p]
+            a[p] = a[q]
+            a[q] = t
+        }
+    }
+    return a
+}
+
+fn net_miss(vals) {
+    let d = 0
+    for b in BITS {
+        let xs = bits_to_ints(b)
+        d = d + adapt.seq_miss(adapt.Every([adapt.Ascending, adapt.Unordered(xs)]), network(vals, xs))
+    }
+    return d
+}
+
+fn comparators(vals) {
+    let n = 0
+    for v in vals {
+        if v != 0 { n = n + 1 }
+    }
+    return n
+}
+
+let net = adapt.knobs()
+for i in 0..12 {
+    adapt.trit_knob(net, format("c{}", i))
+}
+let rn = adapt.learn(net, net_miss, comparators, 20)
+let used = []
+for i in 0..len(net.vals) {
+    if net.vals[i] != 0 {
+        let (p, q) = SLOT_PAIRS[i]
+        push(used, format("{}{}{}", p, match net.vals[i] { 1 => "<", _ => ">" }, q))
+    }
+}
+print(format("sorting network: valid {}, {} comparators: {}", rn.miss == 0, rn.score, join(used, " ")))
+print(network(net.vals, [3, -1, 7, 2]), network(net.vals, [9, 9, 0, -5]))
