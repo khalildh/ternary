@@ -56,8 +56,11 @@ def P_walk(n):
 
 # ------------------------------------------------------------------ checking theorems (tern/std/prove.tern)
 
-PROVER_SOURCES = ("prove.tern", "sym.tern", "sexpr.tern")
+# What a verdict depends on besides the text: the prover and what runs it.
+PROVER_SOURCES = ("std/prove.tern", "std/sym.tern", "std/sexpr.tern", "std/prelude.tern", "std/strings.tern",
+                  "std/map.tern", "interp.py")
 _memo = {}
+_sources = []  # the digest of PROVER_SOURCES (once per process)
 
 
 def _theorem_parts(th):
@@ -93,12 +96,13 @@ def _cache_dir():
 
 
 def _key(text):
-    h = hashlib.sha256()
-    std = Path(__file__).resolve().parent / "std"
-    for name in PROVER_SOURCES:
-        h.update((std / name).read_bytes())
-    h.update(text.encode())
-    return h.hexdigest()
+    if not _sources:
+        h = hashlib.sha256()
+        here = Path(__file__).resolve().parent
+        for name in PROVER_SOURCES:
+            h.update((here / name).read_bytes())
+        _sources.append(h.hexdigest())
+    return hashlib.sha256((_sources[0] + text).encode()).hexdigest()
 
 
 def verdict(text):

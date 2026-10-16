@@ -3251,7 +3251,8 @@ the file is parsed, by the interpreter, the compiler and `tern.check` alike: a f
 theorem does not load. The error gives a counterexample, or the reason it could not be decided. Theorems have no
 run-time effect.
 
-The prover (tern/prove.py) runs the functions an `ensures` calls **symbolically**. Values are polynomials over
+The prover (written in tern: tern/std/prove.tern, run when the file is parsed) runs the functions an `ensures` calls
+**symbolically**. Values are polynomials over
 Z/3^40 with tern's wrapping, so equal normal forms mean equal results for every input, overflow included. It
 supports:
 - int literals and variables, `+ - *`, `<<` by a literal, unary `-`;
@@ -3371,7 +3372,8 @@ theorem off_by_one(n) {
 ### The compiler and the rule database
 
 With `TERN_RULES=default` (or the path of a file written by `sym.save_rules`), the compiler rewrites int
-arithmetic with the rule database between type checking and code generation (tern/rules.py):
+arithmetic with the rule database between type checking and code generation (tern/std/rulepass.tern, on `sym`;
+tern/rules.py finds the int expressions):
 
 - **Nothing is trusted.** Every rule is proved again on loading, and every rewritten expression is proved equal
   to the original (normal forms) before it is used.

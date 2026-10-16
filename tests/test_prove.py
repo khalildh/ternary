@@ -7,6 +7,7 @@ import os
 import platform
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -259,6 +260,33 @@ def test_wrap_around_is_semantics():
     assert run(src) == "9\n"
     fails("fn f(x) { return INT_MAX + x }\ntheorem t(x) {\n    requires x > 0\n    ensures f(x) - x == INT_MAX\n}\n"
           "theorem u(x) {\n    requires x > 0\n    ensures f(x) == f(x) + 1\n}\n", "theorem u is false")
+
+
+def test_verdict_cache(tmp_path, monkeypatch):
+    # the prover's verdicts (tern/std/prove.tern) are cached by a hash of the text handed over and of the prover
+    from tern import prove
+    monkeypatch.setenv("TERN_PROOF_CACHE", str(tmp_path))
+    monkeypatch.setattr(prove, "_memo", {})
+    src = FUNCS + "theorem cached(n) {\n    requires n >= 0\n    ensures 2 * sum_to(n) == n * n - n\n}\nprint(sum_to(4))\n"
+    assert run(src) == "6\n"
+    files = list(tmp_path.iterdir())
+    assert len(files) == 1 and files[0].read_text() == ""
+    files[0].write_text("2 3 planted verdict")  # a cached verdict is used as it is
+    prove._memo.clear()
+    with pytest.raises(TernError) as e:
+        run(src)
+    assert e.value.msg == "planted verdict" and e.value.pos == (2, 3)
+    monkeypatch.setenv("TERN_PROOF_CACHE", "off")
+    prove._memo.clear()
+    assert run(src) == "6\n" and len(list(tmp_path.iterdir())) == 1
+
+
+def test_no_theorem_no_prover():
+    # a file without theorems never starts the tern prover (nor imports the in-process runner)
+    code = ("import sys\nfrom tern.interp import Interpreter\nInterpreter().run('fn f(x) { return x }\\nprint(f(2))\\n')\n"
+            "print('tern.inproc' in sys.modules)\n")
+    r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, cwd=ROOT, timeout=120)
+    assert r.stdout == "2\nFalse\n", r.stderr
 
 
 def test_invariants_at_run_time():

@@ -184,8 +184,10 @@ gradient sign, and the descent stalls like the search does. `valid` reports it.
 ## Theorems about programs
 
 `theorem NAME(x, ...) { requires ...; ensures A == B; decreases m }` is proved when the file is parsed, for every
-40-trit input that satisfies `requires`, or the file does not load (tern/prove.py, LANGUAGE.md §34). The prover
-runs the functions symbolically, as polynomials over Z/3^40 with tern's wrapping. `if` splits the run into paths,
+40-trit input that satisfies `requires`, or the file does not load (LANGUAGE.md §34). The prover is written in tern
+(tern/std/prove.tern, on sym's polynomials); tern/prove.py hands it the theorems and the functions they reach when
+the file is parsed, and caches its verdicts (docs/selfhost.md). It runs the functions symbolically, as polynomials
+over Z/3^40 with tern's wrapping. `if` splits the run into paths,
 and calls of the file's functions are inlined.
 
 - **Loops** (`for` and `while`) are proved by induction on their `invariant` lines. What the body assigns
@@ -202,9 +204,10 @@ and calls of the file's functions are inlined.
   states something about *wrapped* values, so a side like `i + 1` is used as the integer i + 1 only once the
   facts show it can't wrap. That's sound for tern's arithmetic; it's also why a counter usually needs
   `invariant 0 <= i`.
-- **Counterexamples.** When an obligation fails, the same executor runs concretely at probe inputs, following
-  loops and recursion. Off-by-one versions of the examples are refused with their counterexamples (n = 1,
-  n = -2), and so is a `while` loop that steps by 2 (n = 1).
+- **Counterexamples.** When an obligation fails, the functions run concretely at probe inputs, following
+  loops and recursion (with the executor's semantics, on ints; a run longer than 5000 statements decides nothing
+  at its input). Off-by-one versions of the examples are refused with their counterexamples (n = 1, n = -2), and
+  so is a `while` loop that steps by 2 (n = 1).
 
 `invariant` and `decreases` lines are also checked at run time (`decreases`: the measure is >= 0).
 
@@ -218,7 +221,8 @@ Proved in the docs and tests (LANGUAGE.md §34, tests/test_prove.py):
 ## The compiler uses the rule database
 
 `TERN_RULES=default` (or a file from `sym.save_rules`) turns on a rewrite pass between type checking and code
-generation (tern/rules.py). The database is the same one `sym` uses (`tern/std/default.rules` is
+generation (tern/std/rulepass.tern on `sym`; tern/rules.py finds the int expressions and splices the results back).
+The database is the same one `sym` uses (`tern/std/default.rules` is
 `sym.save_rules(sym.default_rules())`, which a test checks). The cost model is the compiled code's: `*` and `<<`
 are a checked multiply (3), `+ -` an add (1). So the knowledge is shared and the costs are per target, as in Ink.
 - **Proofs.** Rules are proved again on loading, and every rewritten expression is proved equal to its original

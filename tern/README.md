@@ -1462,6 +1462,13 @@ threads, syscalls, Metal, NEON kernels, and the primitives below.
   (`std.interp_fast`, the same results by construction, as for the prelude's sort;
   `Interpreter.STD_FAST = False` turns them off, and `tests/test_std.py` compares both, outputs
   and the map record's internal state).
+- **Parts of the implementation** written in tern (docs/selfhost.md) are ordinary importable modules
+  run by the interpreter from Python: the theorem prover `tern/std/prove.tern` (tern/prove.py hands it
+  the theorems at parse time) and the compiler's rule pass `tern/std/rulepass.tern` (on `sym`;
+  tern/rules.py hands it the int expressions). `tern/inproc.py` runs them in one interpreter per
+  process, created on first use, with the programs as data in the AST interchange format
+  (tern/astdump.py, `tern/std/sexpr.tern`). They have no Python transcriptions: being slow in the
+  interpreter is the price of one implementation until the compiler runs them.
 
 ## Maps and sets
 
