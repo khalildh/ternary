@@ -8,6 +8,7 @@ import ast
 import types
 import check
 import ranges
+import par
 from ranges import Env
 from types import Ty, TC, TV, TL, TA, comps
 from ast import kind as nk, sv, iv, kids, strs, K_INT, K_FLOAT, K_STR, K_UNIT, K_TRIT, K_LOGIC, K_NAME, K_UNARY
@@ -19,6 +20,8 @@ from ast import K_CONTINUE, K_SETINDEX, K_PVAR, K_PCTOR, K_PTUPLE, K_PRECORD, K_
 type W = WGlobal(str) | WReg(str) | WLocal(int) | WBox(W) | WCap(int) | WNone
 # a function instance still to generate
 type Job = { symbol: str, fnode: int, subst: map[int, Ty], closure: logic }
+# an outlined parallel body still to generate: its loop, the instance's substitution, the snapshot names
+type ParJob = { symbol: str, loop: int, subst: map[int, Ty], free: list[str] }
 # one shape of a compound type (DataGen.layout): ctor "" for a record / tuple
 type Shape = { ctor: str, offs: list[int], names: list[str], tys: list[Ty] }
 
@@ -77,6 +80,8 @@ let borrowed = set_new()
 let main_path = [""]
 let main_cwd = [""]
 let x28_used = [false]
+let par_queue: list[ParJob] = []
+let par_count = [0]
 let trips = map_new()  # For node -> most iterations (range analysis), for safepoint elision
 let copy_descs = map_new()  # ground type key -> copy descriptor label
 let copy_rows: list[(str, list[str])] = []  # (label, words): copy descriptors and spawn specs (.quad rows)
@@ -622,11 +627,17 @@ fn program(stmts, path, cwd) {
         if nk[s] != K_FUNC { push(top, s) }
     }
     let none: list[str] = []
-    function("_main", none, top, "Lmain_ret", -1, false)
+    function("_main", none, top, "Lmain_ret", -1, false, none)
     for f in fnodes {
         if len(check.qvars_of(f)) == 0 { instance(f, false, empty_tys()) }
     }
-    while len(queue) > 0 {
+    while len(queue) > 0 | len(par_queue) > 0 {
+        if len(par_queue) > 0 {  # outlined `parallel for` bodies (from any function) first
+            let pj = par_queue[0]
+            par_queue = par_queue[1..len(par_queue)]
+            par_body(globals_, pj)
+            continue
+        }
         let job = queue[0]
         queue = queue[1..len(queue)]
         subst = job.subst
@@ -638,7 +649,8 @@ fn program(stmts, path, cwd) {
         } else {
             scopes = [globals_, map_new()]
         }
-        function(job.symbol, strs[job.fnode], kids[kids[job.fnode][0]], "Lret" + job.symbol, job.fnode, job.closure)
+        let none: list[str] = []
+        function(job.symbol, strs[job.fnode], kids[kids[job.fnode][0]], "Lret" + job.symbol, job.fnode, job.closure, none)
     }
     data_helpers()
     let table = position_table()
@@ -886,7 +898,8 @@ fn returns_value(f) {
     return false
 }
 
-fn function(symbol, params, stmts, epi, node, closure) {
+# par_free: an outlined parallel body's snapshot names, copied from its context (params[0]) into locals
+fn function(symbol, params, stmts, epi, node, closure, par_free) {
     let body_start = len(lines)
     let outer_pos = pos[0]
     pos[0] = -1
@@ -932,6 +945,14 @@ fn function(symbol, params, stmts, epi, node, closure) {
             map_set(top_scope(), params[i], WBox(inner))
         }
     }
+    if len(par_free) > 0 {  # (CodeGen.par_body's prologue)
+        let ctx = resolve("%ctx")
+        for k in 0..len(par_free) {
+            load(ctx, "x10")
+            emit(format("ldr x0, [x10, #{}]", 8 * k))
+            store(declare(par_free[k], false))
+        }
+    }
     let saved_safe = safe
     let globals_ = set_new()
     if symbol == "_main" { globals_ = fn_names }
@@ -949,7 +970,9 @@ fn function(symbol, params, stmts, epi, node, closure) {
     }
     emit("mov x0, #0")
     let body = peephole(lines[body_start..len(lines)])
-    let uses_max = x28_used[0]  # (compiler.py: any body line mentions x28; only checked() emits it)
+    # compiler.py: any body line mentions "x28" (textually: a global named like _g_x28_used_N counts too)
+    let uses_max = x28_used[0]
+    if -uses_max { uses_max = find(join(body, "\n"), "x28") >= 0 }
     let saved = set_items(used_regs)
     if uses_max { push(saved, "x28") }
     let pairs_set = set_new()
@@ -1113,7 +1136,9 @@ fn type_(n) { return ground(check.types_of[n]) }
 
 # the instance symbol of fnode for a use (has_m: with its scheme's variables bound to vs; else the same
 # instance as the code being generated)
-fn instance(fnode, has_m, vs) {
+# (qvars, their values) in fnode's instance for a use (CodeGen.inst_values): its enclosing functions'
+# qvars, then its own
+fn inst_values(fnode, has_m, vs) {
     let outer: list[int] = []
     let p = check.parent_of(fnode)
     while p >= 0 {
@@ -1139,6 +1164,18 @@ fn instance(fnode, has_m, vs) {
             push(values, ground(TV(own[i])))
         }
     }
+    return (qs, values)
+}
+
+fn instance_subst(fnode, has_m, vs) {
+    let (qs, values) = inst_values(fnode, has_m, vs)
+    let m = map_new()
+    for i in 0..len(qs) { map_set(m, qs[i], values[i]) }
+    return m
+}
+
+fn instance(fnode, has_m, vs) {
+    let (qs, values) = inst_values(fnode, has_m, vs)
     let parts = [str(fnode)]
     for v in values { push(parts, types.key(v)) }
     let key = join(parts, "|")
@@ -1210,7 +1247,7 @@ fn check_defined(node, reg) {
 fn is_expr(s) {
     let k = nk[s]
     return -(k == K_LET | k == K_ASSIGN | k == K_FUNC | k == K_RETURN | k == K_IF | k == K_WHILE | k == K_FOR | k == K_BREAK |
-             k == K_CONTINUE | k == K_SETINDEX | k == K_TYPEDECL | k == K_LETPAT)
+             k == K_CONTINUE | k == K_SETINDEX | k == K_TYPEDECL | k == K_LETPAT | k == ast.K_PARFOR)
 }
 
 fn stmt(s) {
@@ -1281,6 +1318,8 @@ fn stmt_(s) {
         emit("b " + loops[len(loops) - 1].0)
     } else if k == K_SETINDEX {
         set_index(ks[0], ks[1], ks[2])
+    } else if k == ast.K_PARFOR {
+        par_launch(s, "_rt_par_for", "")
     } else if k == K_BLOCK {
         block(s, true)
     } else {
@@ -1775,6 +1814,8 @@ fn expr_(node) {
         block(node, true)
     } else if k == ast.K_SPAWN {
         spawn_expr(node)
+    } else if k == ast.K_PARREDUCE {
+        par_launch(node, "_rt_par_reduce", format("mov x5, #{}", index_of(["sum", "min", "max", "all", "any"], strs[node][1])))
     } else {
         unsupported(ast.kind_name(node), node)
     }
@@ -3166,10 +3207,7 @@ fn straight_body(loop) {
     for n in ast.walked(loop_body(loop)) {
         let k = nk[n]
         if k == K_WHILE | k == K_FOR | k == ast.K_SPAWN | k == K_FUNC { return false }
-        if k == ast.K_OTHER {
-            let o = ast.other_name[n]
-            if o == "ParFor" | o == "ParReduce" { return false }
-        }
+        if k == ast.K_PARFOR | k == ast.K_PARREDUCE { return false }
         if k == K_CALL {
             if -cheap_call(n) { return false }
         }
@@ -3203,16 +3241,13 @@ fn allocates_first(stmts) {
         let k = nk[s]
         if k != K_LET & k != K_ASSIGN & k != K_SETINDEX & -is_expr(s) { return false }
         if k == K_MATCH | k == K_BLOCK { return false }
-        if k == ast.K_OTHER {
-            if ast.other_name[s] == "ParReduce" { return false }
-        }
+        if k == ast.K_PARREDUCE { return false }
         let stack = [s]
         while len(stack) > 0 {
             let n = pop(stack)
             let nkk = nk[n]
             if nkk == K_LIST | nkk == K_TUPLE { return true }
-            let skip = nkk == K_MATCH | nkk == K_BLOCK | nkk == K_FUNC
-            if nkk == ast.K_OTHER { skip = ast.other_name[n] == "ParReduce" }
+            let skip = nkk == K_MATCH | nkk == K_BLOCK | nkk == K_FUNC | nkk == ast.K_PARREDUCE
             if -skip {
                 for c in alloc_kids(n) { push(stack, c) }
             }
@@ -3248,4 +3283,172 @@ fn alloc_kids(n) {
         if c >= 0 { push(out, c) }
     }
     return out
+}
+
+# ------------------------------------------------------------------ parallel loops (CPU)
+
+# rt_par_for(desc, ctx, body, lo, hi) / rt_par_reduce(..., op): the body outlined as body(ctx, i) over a
+# snapshot of the outside variables it reads (CodeGen.par_launch)
+fn par_launch(s, f, extra) {
+    let info = check.par_info(s)
+    let free: list[str] = []
+    for n in info.free {
+        if -is_none_w(resolve(n)) { push(free, n) }
+    }
+    let slots = par_check(s, info, free)
+    let symbol = format("_tern_par{}", par_count[0])
+    par_count[0] = par_count[0] + 1
+    push(par_queue, ParJob { symbol: symbol, loop: s, subst: copy_subst(), free: free })
+    let ks = kids[s]
+    expr(ks[0])
+    push_x0()
+    expr(ks[1])
+    push_x0()
+    let size = _floor16(8 * len(free) + 15)
+    if size > 0 { emit(format("sub sp, sp, #{}", size)) }
+    for k in 0..len(free) {
+        load(resolve(free[k]), "x0")
+        emit(format("str x0, [sp, #{}]", 8 * k))
+    }
+    string(join(slots, ";"), "x0")
+    emits(["mov x1, sp", format("adrp x2, {}@PAGE", symbol), format("add x2, x2, {}@PAGEOFF", symbol),
+           format("ldr x3, [sp, #{}]", size + 16), format("ldr x4, [sp, #{}]", size)])
+    if extra != "" { emit(extra) }
+    emit("bl " + f)
+    emit(format("add sp, sp, #{}", size + 32))
+}
+
+fn copy_subst() {
+    let m = map_new()
+    for (k, v) in map_items(subst) { map_set(m, k, v) }
+    return m
+}
+
+fn par_body(globals_, pj) {
+    subst = pj.subst
+    scopes = [globals_, map_new()]
+    let s = pj.loop
+    let stmts = [kids[s][2]]
+    if nk[s] == ast.K_PARREDUCE { stmts = [iv[s]] }  # return <body>
+    function(pj.symbol, ["%ctx", sv[s]], stmts, "Lret" + pj.symbol, -1, false, pj.free)
+}
+
+# the type rules of a parallel body (CodeGen.par_check); its slots "<kind><access>:<name>"
+fn par_check(s, info, free) {
+    let prefix = par.label(s)
+    par_check_nodes(ast.walked(kids[s][2]), prefix, set_new(), empty_strs())
+    let slots: list[str] = []
+    for name in free {
+        let node = unwrap(map_get(info.first_use, name))
+        let t = type_(node)
+        let k = types.kind(t)
+        let kd = ""
+        if k == "int" | k == "float" | k == "trit" | k == "logic" {
+            kd = "s"
+        } else if k == "ints" {
+            kd = "I"
+        } else if k == "floats" {
+            kd = "F"
+        } else if k == "tvec" {
+            kd = "T"
+        } else if k == "list" {
+            kd = "L"
+        } else {
+            fail(prefix + ": cannot use " + ast.quote(name) + " (" + types.show(t) + ") in the body", node)
+        }
+        let acc = "r"
+        if set_has(info.written, name) { acc = "w" }
+        push(slots, kd + acc + ":" + name)
+    }
+    return slots
+}
+
+let ARRAY_BUILTINS = ["len", "tvec_get", "tvec_len", "tvec_count", "tvec_all", "tvec_any", "tvec_dot"]
+
+fn is_scalar(t) {
+    let k = types.kind(t)
+    return types.is_ground(t, "int") | types.is_ground(t, "float") | types.is_ground(t, "trit") | types.is_ground(t, "logic")
+}
+
+fn par_check_nodes(nodes, prefix, seen, chain) {
+    let where_ = ""
+    let array_uses = set_new()
+    let calls: list[int] = []
+    let fn_names = set_new()
+    for n in nodes {
+        let k = nk[n]
+        if k == K_INDEX | k == K_SETINDEX { set_add(array_uses, kids[n][0]) }
+        if k == K_FOR {
+            if kids[n][1] < 0 {
+                set_add(array_uses, kids[n][0])
+                let t = type_(kids[n][0])
+                if types.kind(t) == "list" {
+                    if -is_scalar(comps(t)[0]) {
+                        fail(prefix + ": " + par_where(n, chain) + "local " + ast.quote(sv[n]) +
+                             " must be an int, float, trit or logic, got " + types.show(comps(t)[0]), n)
+                    }
+                }
+            }
+        }
+        if k == K_CALL {
+            let f = kids[n][0]
+            let name = sv[f]
+            set_add(fn_names, f)
+            let callee = false
+            match check.insts[f] {
+                Some(inst) => { callee = sv[inst.fnode] == name }
+                None => ()
+            }
+            if callee {
+                push(calls, n)
+                for a in kids[n][1..len(kids[n])] { set_add(array_uses, a) }
+                continue
+            }
+            if has(ARRAY_BUILTINS, name) & len(kids[n]) > 1 { set_add(array_uses, kids[n][1]) }
+            if name == "tvec_dot" {
+                for a in kids[n][1..len(kids[n])] { set_add(array_uses, a) }
+            }
+        }
+    }
+    for n in nodes {
+        if nk[n] == K_SETINDEX {
+            if types.is_ground(type_(kids[n][0]), "tvec") {
+                fail(prefix + ": " + par_where(n, chain) + "tvec element assignment is not supported in the body", n)
+            }
+        }
+    }
+    for n in nodes {
+        if types.is_none(check.types_of[n]) | set_has(fn_names, n) { continue }
+        let t = type_(n)
+        let k = types.kind(t)
+        if set_has(array_uses, n) & (k == "ints" | k == "floats" | k == "tvec" | k == "list") { continue }
+        if k == "unit" & (nk[n] == K_MATCH | nk[n] == K_BLOCK) { continue }
+        if -is_scalar(t) {
+            fail(prefix + ": " + par_where(n, chain) + "values of type " + types.show(t) + " are not allowed in the body " +
+                 "(only int, float, trit, logic, and outside arrays read or written by index)", n)
+        }
+    }
+    for n in calls {
+        let inst = unwrap(check.insts[kids[n][0]])
+        let fnode = inst.fnode
+        let saved = subst
+        let isub = instance_subst(fnode, inst.has_m, inst.vs)
+        let parts = [str(fnode)]
+        for (_, v) in map_items(isub) { push(parts, types.key(v)) }
+        let key = join(parts, "|")
+        if set_has(seen, key) { continue }
+        set_add(seen, key)
+        subst = isub
+        let ch = chain[0..len(chain)]
+        push(ch, sv[fnode])
+        par_check_nodes(ast.walked(kids[fnode][0]), prefix, seen, ch)
+        subst = saved
+    }
+}
+
+fn par_where(n, chain) {
+    if len(chain) == 0 { return "" }
+    let parts: list[str] = []
+    for c in chain { push(parts, c + "()") }
+    return "in " + join(parts, " -> ") + format(" (line {}): ", ast.line[n])
 }

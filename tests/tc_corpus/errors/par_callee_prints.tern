@@ -1,0 +1,6 @@
+fn g(x) {
+    print(x)
+    return x
+}
+fn f(x) { return g(x) }
+print(parallel sum i in 0..3 { f(i) })

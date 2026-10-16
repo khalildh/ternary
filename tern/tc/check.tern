@@ -10,6 +10,8 @@
 
 import ast
 import types
+import par
+from par import ParInfo, Resolver
 from types import Ty, TC, TV, TL, TA, find, show, new_tv, kind, comps, FnT, ListT, OptionT, ResultT, TupT, MapT
 from ast import kind as nk, sv, iv, kids, strs, strs2
 
@@ -36,25 +38,9 @@ let NONE = types.NONE
 
 # ------------------------------------------------------------------ errors
 
-fn where(pos) {
-    if pos < 0 { return "" }
-    if ast.line[pos] == 0 & ast.col[pos] == 0 { return "" }
-    let f = ast.file_names[ast.file[pos]]
-    if f == "" { return format("{}:{}: ", ast.line[pos], ast.col[pos]) }
-    return format("{}:{}:{}: ", f, ast.line[pos], ast.col[pos])
-}
+fn fail(msg, pos) { return ast.fail(msg, pos) }
 
-fn fail(msg, pos) {
-    print("ERROR " + where(pos) + msg)
-    exit(1)
-    return panic("unreachable")
-}
-
-fn unsupported(what, pos) {
-    print("UNSUPPORTED " + what + " (" + where(pos) + ")")
-    exit(2)
-    return panic("unreachable")
-}
+fn unsupported(what, pos) { return ast.unsupported(what, pos) }
 
 # ------------------------------------------------------------------ builtin tables (compiler.py)
 
@@ -395,6 +381,7 @@ type SpawnRec = { target: int, pos: int, node: int }
 let spawns: list[SpawnRec] = []
 type Shared = { target: int, name: str, t: Ty, via: str }
 let spawn_generic = map_new()  # Spawn node -> [Shared]: captured variables of a generic type, checked per instance
+let par_infos = map_new()  # ParFor / ParReduce node -> its ParInfo (tern/parallel.py's analysis)
 let ok_subjects = set_new()  # `r.ok` Field nodes that are a match subject
 let proven: list[str] = []  # names r inside the true arm of `match r.ok`
 let MUTABLE_KINDS = ["list", "ints", "floats", "map", "set"]
@@ -651,10 +638,7 @@ fn attempt(c) {
 }
 
 # Python's repr of a str (names in messages: 'x')
-fn quote(s) {
-    if contains(s, "'") & -contains(s, "\"") { return "\"" + s + "\"" }
-    return "'" + s + "'"
-}
+fn quote(s) { return ast.quote(s) }
 
 fn attempt_result(c) {
     let pos = c.pos
@@ -1710,7 +1694,7 @@ fn free_names(n, bound, out) {
         }
         return ()
     }
-    if k == ast.K_FOR {
+    if k == ast.K_FOR | k == ast.K_PARFOR | k == ast.K_PARREDUCE {
         free_names(kids[n][0], bound, out)
         free_names(kids[n][1], bound, out)
         free_names(kids[n][2], with_names(bound, [sv[n]]), out)
@@ -2360,6 +2344,20 @@ fn stmt(s) {
         return UNIT
     }
     if k == ast.K_BREAK | k == ast.K_CONTINUE { return new_tv() }
+    if k == ast.K_PARFOR {
+        map_set(par_infos, s, par_analyze(s))
+        unify(expr(ks[0]), INT, ks[0])
+        unify(expr(ks[1]), INT, ks[1])
+        let sc = new_scope()
+        map_set(sc.m, sv[s], VT(INT))
+        push(scopes, sc)
+        let dm = map_new()
+        map_set(dm, sv[s], s)
+        push(defs, dm)
+        block(ks[2])
+        pop_scope()
+        return UNIT
+    }
     if k == ast.K_BLOCK { return block(s) }
     if k == ast.K_OTHER { return unsupported(ast.other_name[s], s) }
     return expr(s)
@@ -2554,6 +2552,7 @@ fn expr_(node) {
         when_known(con("try", [vt, ret, result], [""], 0, node, "'?'"))
         return result
     }
+    if k == ast.K_PARREDUCE { return par_reduce(node) }
     if k == ast.K_OTHER { return unsupported(ast.other_name[node], node) }
     return fail("the compiler does not support this node yet", node)
 }
@@ -2951,4 +2950,44 @@ fn number_call(name, args, node) {
     allow(t, allowed, node, name + "()")
     if name == "float" { return FLOAT }
     return TC(name)
+}
+
+# ------------------------------------------------------------------ parallel loops
+
+fn resolve_site(name) {
+    if bound(name) { return -2 }
+    return map_get_or(funcs, name, -1)
+}
+
+fn resolve_global(name) { return map_get_or(funcs, name, -1) }
+
+fn par_analyze(s) {
+    if strs[s][0] == "gpu" { return unsupported("gpu parallel loops", s) }
+    return par.analyze(s, Resolver { site: resolve_site, global: resolve_global })
+}
+
+fn par_info(s) { return unwrap(map_get(par_infos, s)) }
+
+fn par_reduce(node) {
+    map_set(par_infos, node, par_analyze(node))
+    let ks = kids[node]
+    unify(expr(ks[0]), INT, ks[0])
+    unify(expr(ks[1]), INT, ks[1])
+    let sc = new_scope()
+    map_set(sc.m, sv[node], VT(INT))
+    push(scopes, sc)
+    let dm = map_new()
+    map_set(dm, sv[node], node)
+    push(defs, dm)
+    let t = expr(ks[2])
+    pop_scope()
+    let op = strs[node][1]
+    let what = "parallel " + op + " (ints or trits; floats are not associative)"
+    if op == "all" | op == "any" {
+        unify(t, LOGIC, ks[2])
+        return LOGIC
+    }
+    allow(t, ["int", "trit"], node, what)
+    if op == "sum" { return INT }
+    return t
 }

@@ -73,6 +73,8 @@ let K_PUNIT = 44
 let K_SPAWN = 45
 let K_BOOL = 46
 let K_OTHER = 47
+let K_PARFOR = 48
+let K_PARREDUCE = 49
 
 let kind: list[int] = []
 let sv: list[str] = []
@@ -443,6 +445,28 @@ fn conv_node(k, l, c, fs, f) {
             }
         }
         kids[n] = ks
+        return n
+    }
+    if k == "ParFor" | k == "ParReduce" {  # sv: the variable, strs: [target, op], kids: [lo, hi, body]
+        let red = k == "ParReduce"
+        let n = node(if_k(red, K_PARREDUCE, K_PARFOR), l, c, f)
+        let o = 0
+        let op = ""
+        if red {
+            op = _str(fs, 0)
+            o = 1
+        }
+        sv[n] = _str(fs, o)
+        let lo = conv(_f(fs, o + 1), f)
+        let hi = conv(_f(fs, o + 2), f)
+        let body = conv(_f(fs, o + 3), f)
+        kids[n] = [lo, hi, body]
+        strs[n] = [_str(fs, o + 4), op]
+        if red {  # the outlined body's statement: return <body> (CodeGen.par_body), at the reduction
+            let r = node(K_RETURN, l, c, f)
+            kids[r] = [body]
+            iv[n] = r
+        }
         return n
     }
     if k == "Spawn" {
@@ -914,10 +938,43 @@ let KIND_NAMES = ["", "Literal", "Literal", "Literal", "Literal", "TritLit", "Lo
     "ListLit", "Index", "Slice", "Field", "Match", "Arm", "Block", "Let", "Assign", "Func", "Return", "If", "While",
     "TyName", "TyTuple", "TyFn", "TypeDecl", "Variant", "RecordLit", "TupleLit", "TupleIndex", "Try", "LetPat", "For",
     "Break", "Continue", "SetIndex", "PVar", "PCtor", "PTuple", "PRecord", "wild", "lit", "unit", "Spawn", "Literal",
-    "Other"]
+    "Other", "ParFor", "ParReduce"]
 
 # the parser class name of node n
 fn kind_name(n) {
     if kind[n] == K_OTHER { return other_name[n] }
     return KIND_NAMES[kind[n]]
 }
+
+# ------------------------------------------------------------------ errors
+
+# compiler.py's TernError text: "file:line:col: " (file only outside the main file), or nothing
+fn where(pos) {
+    if pos < 0 { return "" }
+    if line[pos] == 0 & col[pos] == 0 { return "" }
+    let f = file_names[file[pos]]
+    if f == "" { return format("{}:{}: ", line[pos], col[pos]) }
+    return format("{}:{}:{}: ", f, line[pos], col[pos])
+}
+
+# A compile error ends the program: `ERROR <the TernError's text>`, status 1.
+fn fail(msg, pos) {
+    print("ERROR " + where(pos) + msg)
+    exit(1)
+    return panic("unreachable")
+}
+
+# A construct the tern compiler does not cover yet: `UNSUPPORTED <what> (<position>)`, status 2.
+fn unsupported(what, pos) {
+    print("UNSUPPORTED " + what + " (" + where(pos) + ")")
+    exit(2)
+    return panic("unreachable")
+}
+
+# Python's repr of a name in a message: 'x'
+fn quote(s) {
+    if contains(s, "'") & -contains(s, "\"") { return "\"" + s + "\"" }
+    return "'" + s + "'"
+}
+
+fn is_other(n, name) { return kind[n] == K_OTHER & other_name[n] == name }

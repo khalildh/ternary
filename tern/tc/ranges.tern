@@ -290,6 +290,10 @@ fn stmt(s, st0) {
         return loop(st, -1, s, ks[2], sv[s], rv)
     }
     if k == ast.K_BLOCK { return block(s, st).1 }
+    if k == ast.K_PARFOR {
+        let (_, st2) = exprs([ks[0], ks[1]], st)
+        return invalidate(ks[2], st2)
+    }
     if k == ast.K_SETINDEX {
         for n in ks { st = expr(n, st).1 }
         return st
@@ -505,6 +509,10 @@ fn expr_(node, st) {
         return (TOP, st2)
     }
     if k == ast.K_MATCH { return match_(node, st) }
+    if k == ast.K_PARREDUCE {
+        let (_, st2) = exprs([ks[0], ks[1]], st)
+        return (TOP, invalidate(ks[2], st2))
+    }
     if k == ast.K_BLOCK { return block(node, st) }
     if k == ast.K_RECORD {
         let vals = ks[1..len(ks)]
@@ -700,4 +708,16 @@ fn untracked_names(stmts, globals) {
         }
     }
     return out
+}
+
+# names assigned in a body the analysis does not follow (a parallel body) are unknown afterwards
+fn invalidate(body, st) {
+    if is_dead(st) { return st }
+    for n in ast.walked(body) {
+        if nk[n] == ast.K_ASSIGN {
+            let (key, _) = lookup(sv[n])
+            if key != 0 { put(st, key, TOP) }
+        }
+    }
+    return st
 }
