@@ -803,10 +803,14 @@ class Interpreter:
                 return t[i]
             case P.RecordLit():
                 return self.record(node, env)
-            case P.Try(value=value, pos=pos):  # Ok(x) / Some(x) -> x; Err / None is returned as is
+            case P.Try(value=value, pos=pos):  # Ok(x) / Some(x) / true / false -> x; Err / None / unknown is returned
                 v = self.eval(value, env)
+                if isinstance(v, Logic):  # true / false -> itself; unknown is returned as is
+                    if v is UNKNOWN:
+                        raise _Return(v)
+                    return v
                 if not (isinstance(v, D.Variant) and v.tname in ("Option", "Result")):
-                    raise TernError(f"'?' needs an Option or Result, got {type_name(v)}", pos)
+                    raise TernError(f"'?' needs an Option, a Result or logic, got {type_name(v)}", pos)
                 if v.tag == 0:
                     return v.args[0]
                 raise _Return(v)

@@ -702,10 +702,23 @@ class Checker(TTY.TensorChecker):
             if isinstance(r, tuple) and r[0] == "adt" and r[1] in ("Option", "Result"):
                 self.unify(t, OptionT(TVar()) if r[1] == "Option" else ResultT(TVar(), TVar()), pos)
                 t = find(t)
+            elif r == LOGIC:
+                self.unify(t, LOGIC, pos)
+                t = LOGIC
         if isinstance(t, TVar):
             return False
+        if kind_ == "try" and t == LOGIC:  # true / false -> itself; unknown is returned from the function
+            self.unify(ts[-1], LOGIC, pos)
+            r = show_type(find(ts[1]))
+            try:
+                self.unify(ts[1], LOGIC, pos)
+            except TernError:
+                raise TernError(f"'?' on logic returns unknown, so the function must return logic, not {r}",
+                                pos) from None
+            return True
         if not (isinstance(t, tuple) and t[0] == "adt" and t[1] in ("Option", "Result")):
-            raise TernError(f"{what} needs an Option or Result, got {show_type(t)}", pos)
+            choices = "an Option, a Result or logic" if kind_ == "try" else "an Option or Result"
+            raise TernError(f"{what} needs {choices}, got {show_type(t)}", pos)
         self.unify(ts[-1], t[2][0], pos)
         if kind_ == "unwrap":
             if t[1] == "Result" and what == "unwrap()":  # its error message shows the Err value
@@ -1511,7 +1524,7 @@ class Checker(TTY.TensorChecker):
             try:
                 self.unify(self.ret, t, pos)
             except TernError:  # the return type came from a `?`: say so
-                if not (s is not None and isinstance(ret, tuple) and ret[0] == "adt"
+                if not (s is not None and ((isinstance(ret, tuple) and ret[0] == "adt") or ret == LOGIC)
                         and any(isinstance(n, P.Try) for n in own_nodes(s.body))):
                     raise
                 raise TernError(f"this function returns {show_type(ret)} because it uses '?', but this "
@@ -3490,6 +3503,9 @@ class CodeGen(DataGen, TTY.TensorGen):
                 else:
                     index = [f for f, _ in RECORDS[t]].index(name)
                 self.emit(f"ldr x0, [x0, #{8 * index}]")
+            case P.Try(value=value) if self.type(value) == LOGIC:  # true / false -> itself; unknown (0) is returned
+                self.expr(value)
+                self.emit(f"cbz x0, {self.epilogue}")
             case P.Try(value=value):  # Ok(x) / Some(x) -> x; an Err / None object is returned as is
                 self.expr(value)
                 ok = self.new_label("tryok")
