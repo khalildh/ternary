@@ -1,0 +1,215 @@
+# gpu kernels exercising the PTX emitter's hard paths (tern/gpuk_ptx.py): free statements with break /
+# continue / return inside sync code, divergent collectives, inlined fns returning from divergent code,
+# narrow types, conversions, NaN and signed zeros, atomics, mats arrays, a matrix-valued gpu fn, 3-d groups.
+# The interpreter's output is the reference for tern/ptxsim.py runs (tests/test_gpuk_ptx_emit.py: ptxas).
+
+gpu fn pick(v: int64, k: uint32) -> int64 {
+    # returns from divergent code, a collective after
+    if bit_and(k, 3) == 1 { return v * 3 }
+    let s = int64(simd_sum(int32(v)))
+    if k > 40 { return s }
+    for j in uint32(0)..4 {
+        if j == bit_and(k, 3) { return s + int64(j) }
+    }
+    return -7
+}
+
+gpu fn flag(c: logic, k: uint32) -> logic {
+    if k > 17 { return simd_any(c) }
+    return simd_shuffle_xor(c, 1)
+}
+
+gpu kernel ctl(a: buf[int64], out: buf[int64], n: uint32) group 64 {
+    let i = global_id()
+    let lane = lane_id()
+    let x = a[i]
+    let o = i * 16
+    if i >= n { return }
+    # a sync loop with a free if that breaks / continues
+    let acc = int64(0)
+    let cnt: uint32 = 0
+    for k in uint32(0)..10 {
+        if k == bit_and(lane, 7) { break }
+        if bit_and(k + lane, 1) == 1 {
+            if k > 6 { continue }
+            acc = acc + int64(k)
+        }
+        acc = acc + int64(simd_sum(int32(k))) + int64(simd_max(lane))
+        cnt = cnt + 1
+    }
+    out[o] = acc
+    out[o + 1] = int64(cnt)
+    # while with break in sync code
+    let w: uint32 = lane
+    let t = int64(0)
+    while w < 100 {
+        t = t + int64(simd_min(w))
+        if simd_any(w > 90) { break }
+        w = w + 13
+        if bit_and(w, 3) == 0 { continue }
+        t = t + 1
+    }
+    out[o + 2] = t
+    out[o + 3] = pick(x, lane)
+    out[o + 4] = select(flag(x > 0, lane), 1, 0)
+    # shuffles of floats, logic, 32 / 64-bit, in divergent code
+    let f = float32(bit_and(x, 1023)) * 0.25
+    out[o + 5] = int64(simd_shuffle(f, bit_xor(lane, 7)) * 4.0)
+    if bit_and(lane, 1) == 0 {
+        out[o + 6] = int64(simd_shuffle_xor(uint32(lane * 3), 2)) + simd_broadcast_first(x) * 0 +
+        select(simd_is_first(), 100, 0) + int64(simd_broadcast_first(lane))
+        out[o + 7] = int64(simd_sum(int32(lane))) + int64(simd_or(uint32(lane))) + select(simd_and(lane < 30), 1000, 0)
+    } else {
+        out[o + 6] = int64(simd_broadcast_first(lane)) * 7 + select(simd_all(lane > 2), 5, 0)
+        out[o + 7] = simd_shuffle(x, bit_xor(lane, 2)) + int64(simd_xor(lane))
+    }
+    # nested sync loops with a return in the inner one
+    for p in 0..3 {
+        for q in 0..3 {
+            if int64(bit_and(lane, 15)) == p * 4 + q { out[o + 8] = int64(simd_sum(int32(p * 10 + q))); return }
+        }
+    }
+    out[o + 8] = int64(simd_sum(int32(1)))
+}
+
+# narrow types, conversions, NaN, atomics
+gpu kernel conv(a: buf[int64], f: buf[float32], b8: buf[int8], u16: buf[uint16], h: buf[float16], out: buf[int64],
+                at: buf[atomic_int32], n: uint32) group 48 {
+    let sh = shared("atomic_int32", 4)
+    let t = local_index()
+    if t < 4 { atomic_store(sh, t, int32(0)) }
+    barrier()
+    let i = global_id()
+    let x = a[i]
+    let y = f[i]
+    let o = i * 20
+    let c8 = int8(x)
+    b8[i] = c8
+    u16[i] = uint16(x)
+    let back = int64(b8[i]) * 100000 + int64(u16[i])
+    out[o] = back
+    out[o + 1] = int64(uint32(abs(y))) + int64(int32(y))
+    h[i] = float16(y)
+    out[o + 2] = int64(float32(h[i]) * 1024.0)
+    out[o + 3] = int64(float32(float16(int32(bit_and(x, 32767)) + 2047)))
+    out[o + 4] = int64(float32(float16(bit_and(x, 65535) - 32768)) / 4.0)
+    let nan = y / 0.0 - y / 0.0
+    out[o + 5] = select(nan != nan, 1, 0) + select(nan == nan, 2, 0) + select(nan < 1.0, 4, 0) + select(y >= y, 8, 0)
+    out[o + 6] = int64(min(nan, y) * 8.0) + int64(max(y, nan) * 8.0) + int64(clamp(y, -3.5, 2.25) * 4.0)
+    out[o + 7] = int64(sqrt(abs(y)) * 4096.0) + int64(-y * 16.0)
+    out[o + 8] = int64(float32(uint32(x)) / 4096.0) + int64(float32(uint64(x)) / 1099511627776.0)
+    let x32 = int32(x)
+    out[o + 9] = int64(floordiv(x32, -3)) + int64(floormod(x32, -3)) * 7 + int64(quot(x32, bit_shl(int32(1), 31)))
+    out[o + 10] = int64(floordiv(bit_shl(int32(1), 31), int32(-1))) + int64(floormod(bit_shl(int32(1), 31), int32(-1))) +
+        int64(rem(bit_shl(int32(1), 31), int32(-1))) + int64(floordiv(x32, int32(0)))
+    out[o + 11] = floordiv(bit_shl(int64(1), 63), -1) + floormod(x, 0) + floormod(x, -1000) + floordiv(x, 1000)
+    out[o + 12] = int64(bit_shl(uint32(x), uint64(x))) + int64(bit_shr(int32(x), int8(x))) + int64(clz(uint32(x)))
+    out[o + 13] = bit_shr(x, -1) + bit_shl(x, int32(65)) + select(bit_not(uint64(x)) == 0, 1, 0)
+    out[o + 14] = int64(mulhi(x32, int32(-7))) + int64(mulhi(uint32(x), uint32(4000000000)))
+    out[o + 15] = int64(abs(bit_shl(int32(1), 31))) + abs(bit_shl(int64(1), 63)) + int64(abs(uint32(x)))
+    atomic_add(at, 0, int32(x32))
+    atomic_min(at, 1, x32)
+    atomic_max(at, 2, x32)
+    atomic_and(at, 3, bit_or(x32, int32(1)))
+    atomic_add(sh, 0, int32(1))
+    atomic_min(sh, 1, x32)
+    atomic_max(sh, 2, x32)
+    atomic_or(sh, 3, 0)
+    barrier()
+    if t == 0 {
+        out[o + 16] = int64(atomic_load(sh, 0)) * 1000000 + int64(atomic_load(sh, 1))
+        out[o + 17] = int64(atomic_load(sh, 2))
+    }
+    let loc = local("int16", 3)
+    loc[uint32(1)] = int16(x)
+    out[o + 18] = int64(loc[0]) + int64(loc[1]) * 3 + int64(loc[2])
+    let z = y * 0.0
+    let nz = -z
+    out[o + 19] = select(int32(int8(x)) == int32(x), 1, 0) + select(1.0 / min(z, nz) > 0.0, 2, 0) +
+        select(1.0 / max(z, nz) > 0.0, 4, 0) + select(1.0 / min(nz, z) > 0.0, 8, 0) + select(1.0 / max(nz, z) > 0.0, 16, 0) +
+        select(1.0 / clamp(nz, z, z) > 0.0, 32, 0) + select(1.0 / abs(nz) > 0.0, 64, 0)
+}
+
+# matrices: mats arrays indexed in loops, transposed loads from shared, a gpu fn returning a matrix
+gpu fn prod(a: mat[float16], b: mat[float16], k: uint32) -> mat[float32] {
+    if k == 0 { return mat_mma(a, b, mat_zeros()) }
+    let c = mat_zeros()
+    for j in uint32(0)..k { c = mat_mma(a, b, c) }
+    return c
+}
+
+gpu kernel mt(A: buf[float16], out: buf[float32], C: buf[int64]) group [32, 2] {
+    let S = shared("float16", 128)
+    let F = shared("float32", 128)
+    let t = local_index()
+    S[t] = A[t]
+    S[t + 64] = A[t + 64]
+    barrier()
+    let ms = mats("float16", 3)
+    let cs = mats("float32", 2)
+    for k in uint32(0)..3 {
+        ms[k] = mat_load_t(S, k * 16 + simd_id() * 8, 8)
+    }
+    for k in uint32(0)..2 {
+        cs[k] = mat_mma(ms[k], ms[k + 1], cs[k])
+        cs[k] = mat_mma(mat_load(A, k * 8, 16), ms[2], cs[k])
+    }
+    let p = prod(ms[0], ms[1], simd_id())
+    let q = prod(ms[2], ms[0], simd_id() + 2)
+    mat_store(cs[1], F, simd_id() * 64, 8)
+    simdgroup_barrier()
+    let v = F[simd_id() * 64 + bit_xor(lane_id(), 5)]
+    mat_store(cs[0], out, simd_id() * 64, 8)
+    let r = mat_row()
+    let col = mat_col()
+    C[t * 4] = int64(int32(mat_elem(p, 0))) + int64(r) * 1000000
+    C[t * 4 + 1] = int64(int32(mat_elem(p, 1))) + int64(col) * 1000000
+    C[t * 4 + 2] = int64(int32(mat_elem(q, 0))) * 3 + int64(int32(mat_elem(q, 1)))
+    C[t * 4 + 3] = int64(v)
+}
+
+# a free kernel: 3-d groups, not whole simdgroups
+gpu kernel g3(out: buf[int64]) group [3, 5, 2] {
+    let k = local_index() + 30 * (group_id(0) + grid_groups(0) * group_id(1))
+    if bit_and(k, 3) == 1 { return }
+    out[k] = int64(local_id(0)) + int64(local_id(1)) * 10 + int64(local_id(2)) * 100 + int64(global_id(1)) * 1000 +
+        int64(group_size(1)) * 100000 + int64(grid_groups(1)) * 10000000
+}
+
+let n = 100
+let a = zeros("int64", [128])
+let fl = zeros("float32", [128])
+let seed = 777
+for i in 0..128 {
+    seed = (seed * 1103515245 + 12345) % 2147483648
+    a[i] = (seed - 1073741824) * (i * 7919 + 1) * 31
+    fl[i] = float(seed % 100000 - 50000) / 37.0
+}
+let out = zeros("int64", [128 * 16])
+launch(ctl, 2, a, out, 96)
+for i in 0..n { print("ctl", i, out[i * 16..i * 16 + 9]) }
+let b8 = zeros("int8", [96])
+let u16 = zeros("int16", [96])
+let h = zeros("int16", [96])
+let o2 = zeros("int64", [96 * 20])
+let at = zeros("int32", [4])
+launch(conv, 2, a, fl, b8, u16, h, o2, at, 96)
+for i in 0..96 { print("conv", i, o2[i * 20..i * 20 + 20]) }
+print("at", at)
+for i in 0..6 { print("b", b8[i * 16..i * 16 + 16], u16[i * 16..i * 16 + 16], h[i * 16..i * 16 + 16]) }
+gpu kernel to_half(src: buf[float32], dst: buf[float16], n: uint32) group 64 {
+    let i = global_id()
+    if i < n { dst[i] = float16(src[i]) }
+}
+let hf = zeros("float32", [128])
+for i in 0..128 { hf[i] = float((i * 13) % 9 - 4) }
+let A = zeros("int16", [128])
+launch(to_half, 2, hf, A, 128)
+let mo = zeros("float32", [128])
+let C = zeros("int64", [256])
+launch(mt, 1, A, mo, C)
+for i in 0..8 { print("mt", mo[i * 16..i * 16 + 16]) }
+for i in 0..16 { print("C", C[i * 16..i * 16 + 16]) }
+let g = zeros("int64", [30 * 6])
+launch(g3, [2, 3], g)
+for i in 0..12 { print("g3", g[i * 15..i * 15 + 15]) }

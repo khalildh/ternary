@@ -167,3 +167,11 @@ gpu kernel r(a: buf[int64], out: buf[int64], n: uint32) group 64 {
     for ln in text.splitlines():
         if "shfl.sync" in ln or "vote.sync" in ln:
             assert ln.rstrip(";").endswith("0xffffffff") and not ln.strip().startswith("@")
+
+
+def test_paths_program_runs_in_the_interpreter():
+    """tests/gpu_ptx_paths.tern is a valid program for the simulation (the reference for ptxsim)."""
+    from tern.interp import Interpreter
+    out = []
+    Interpreter(out=out.append).run_file(str(ROOT / "tests" / "gpu_ptx_paths.tern"))
+    assert len(out) > 200 and any(line.startswith("C ") for line in out)
