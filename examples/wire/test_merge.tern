@@ -1,0 +1,125 @@
+# merge.tern / merge_cases.tern: the program variants against plain tern, the merge rules on trit deltas, merges of
+# compiled forks against the source merge, the pointwise three-way merge, and a paired-flip fork.
+import wire
+import recover as R
+import decompile as dc
+import merge as M
+import merge_cases as K
+from wire import Net
+from decompile import dc_in
+
+fn xt(pts: list[list[int]]) -> tensor[int64, 2] { return contiguous(transpose(tensor(pts, "int64"))) }
+
+fn rows(net: Net, outs: list[int], pts: list[list[int]]) -> list[list[int]] {
+    return dc.dc_eval(dc.dc_from_net(net, outs), pts)
+}
+
+fn t2(xs: list[list[int]]) -> tensor[int64, 2] { return tensor(xs, "int64") }
+
+fn test_variants_match_plain_tern() {
+    for s in K.scenarios() {
+        let pool = K.pool_of(s)
+        let pts = dc.dc_points(s.test, 400, 5)
+        for p in [s.base, s.a, s.b, s.ab] {
+            if len(p) > 0 {
+                let pr = K.build(s.fam, p, pool)
+                let got = rows(pr.net, pr.outs, pts)
+                for i in 0..len(pts) { assert_list_eq(got[i], K.ref(s.fam, p, pts[i])) }
+            }
+        }
+    }
+}
+
+fn test_variants_aligned() {
+    for s in K.scenarios() {
+        let pool = K.pool_of(s)
+        let b = K.build(s.fam, s.base, pool).net
+        assert(M.aligned(b, K.build(s.fam, s.a, pool).net) & M.aligned(b, K.build(s.fam, s.b, pool).net), s.name)
+    }
+}
+
+fn testties_delta_rules() {
+    # one fork moved: its value; both the same way: that value; opposite: the base
+    let d = M.ties_delta([t2([[1, 0, 1, -1, 2, 2]]), t2([[0, -1, 1, 1, 1, -2]])])
+    assert_list_eq(to_ints(d), [1, -1, 1, 0, 2, 0])
+}
+
+# Compiled forks whose edits touch different cells merge into the source merge exactly, by either rule.
+fn test_compiled_disjoint_merge_is_source_merge() {
+    for s in K.scenarios() {
+        if len(s.ab) > 0 & s.name != "sel-same" {
+            let pool = K.pool_of(s)
+            let b = K.build(s.fam, s.base, pool).net
+            let da = M.delta(b, K.build(s.fam, s.a, pool).net)
+            let db = M.delta(b, K.build(s.fam, s.b, pool).net)
+            let ab = K.build(s.fam, s.ab, pool).net
+            assert_eq(M.ndiff(M.merge_task(b, [da, db]), ab), 0)
+            assert_eq(M.ndiff(M.merge_ties(b, [da, db]), ab), 0)
+        }
+    }
+}
+
+# The same edit made by both forks: task arithmetic counts it twice, TIES once.
+fn test_same_edit() {
+    let s = K.scenarios()[2]
+    assert_eq(s.name, "sel-same")
+    let pool = K.pool_of(s)
+    let b = K.build(s.fam, s.base, pool)
+    let a = K.build(s.fam, s.a, pool).net
+    let d = M.delta(b.net, a)
+    assert_eq(M.ndiff(M.merge_ties(b.net, [d, d]), a), 0)
+    let pts = [[3], [4], [5], [6], [7]]
+    let y: list[int] = []
+    for r in rows(M.merge_task(b.net, [d, d]), b.outs, pts) { push(y, r[0]) }
+    assert_list_eq(y, [10, 10, 10, 10, 10])          # the gate a + 4 - 6: a > 2, not a > 6
+}
+
+# Two edits of one constant: task arithmetic adds them (4 -> 6 and 4 -> 2 give 6 + 2 - 4 = 4 back; 60 -> 50 and
+# 60 -> 66 give 56). TIES takes the shared move (the old constant's cell off) once and keeps both new cells: 8, 116.
+fn test_same_constant() {
+    let ss = K.scenarios()
+    for k in [3, 9] {
+        let s = ss[k]
+        let pool = K.pool_of(s)
+        let b = K.build(s.fam, s.base, pool)
+        let da = M.delta(b.net, K.build(s.fam, s.a, pool).net)
+        let db = M.delta(b.net, K.build(s.fam, s.b, pool).net)
+        let pts = dc.dc_points(s.test, 100, 1)
+        let task = rows(M.merge_task(b.net, [da, db]), b.outs, pts)
+        let ties = rows(M.merge_ties(b.net, [da, db]), b.outs, pts)
+        let pt = [4, 10, 12]
+        let pi = [8, 10, 12]
+        if s.fam == "table" {
+            pt = [28, -44, 0, 56, 7]
+            pi = [28, -44, 0, 116, 7]
+        }
+        for i in 0..len(pts) {
+            assert_list_eq(task[i], K.ref(s.fam, pt, pts[i]))
+            assert_list_eq(ties[i], K.ref(s.fam, pi, pts[i]))
+        }
+    }
+}
+
+fn test_spec3() {
+    assert_eq(unwrap(M.spec3(1, 1, 5)), 5)
+    assert_eq(unwrap(M.spec3(1, 4, 1)), 4)
+    assert_eq(unwrap(M.spec3(1, 4, 4)), 4)
+    assert(is_none(M.spec3(1, 4, 5)), "conflict")
+    let r = M.spec3_rows([[1, 2]], [[3, 2]], [[1, 7]])
+    assert_list_eq(unwrap(r[0]), [3, 7])
+}
+
+# Moving the then-constant of a select from 10 to 13 needs two trits moved at once (the 10 cell off, the 13 cell
+# on); either alone raises the loss. train_pairs finds it in one step.
+fn test_pairs_fork() {
+    let s = K.scenarios()[0]
+    let pool = K.pool_of(s)
+    let b = K.build(s.fam, s.base, pool)
+    let a = K.build(s.fam, s.a, pool).net
+    let tp = dc.dc_points(s.train, 512, 3)
+    let tn = R.tnet(b.net, b.outs)
+    let r = M.train_pairs(tn, xt(tp), xt(rows(a, b.outs, tp)), 5, 16, 32)
+    assert_eq(r.loss, 0)
+    assert_eq(r.flips, 2)
+    assert_eq(M.ndiff(M.net_of(tn), a), 0)
+}

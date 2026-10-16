@@ -1,0 +1,135 @@
+# The programs of the merge experiment (docs/wire_merge.md, merge_bench.tern): four families of small programs,
+# each compiled from parameters so that all variants of a scenario share one net layout, the same programs in
+# plain tern, and the scenarios (a base, two edits, the source merge).
+import wire
+from wire import w_new, w_input, w_const, w_compile, Circuit, Net
+from decompile import dc_in, InSpec
+
+# ---------------------------------------------------------------- program families
+
+type Prog = { net: Net, outs: list[int] }
+
+# The constants of every variant of a scenario are made first, in one order, so all variants share a layout;
+# lin also builds the ladder wires 3a, 3b its coefficients use (dead wires, the same in every variant) and puts
+# its sum in a fixed layer.
+fn build(fam: str, p: list[int], pool: list[int]) -> Prog {
+    let c = w_new()
+    for v in pool { w_const(c, v) }
+    let outs: list[int] = []
+    if fam == "sel" {
+        # if a > p0 { p1 } else { p2 }
+        let a = w_input(c)
+        push(outs, wire.w_select(c, wire.w_gt(c, a, w_const(c, p[0])), w_const(c, p[1]), w_const(c, p[2])))
+    }
+    if fam == "lin" {
+        # p0 * a + p1 * b + p2
+        let a = w_input(c)
+        let b = w_input(c)
+        wire.w_scale(c, a, 3)
+        wire.w_scale(c, b, 3)
+        # gated by a constant 1 made at the ladders' depth, so the sum is in layer 3 whatever its coefficients
+        let one = wire.w_lin(c, [(wire.w_lin(c, [(0, 1)], 0), 1)], 0)
+        push(outs, wire.w_reglu(c, [(a, p[0]), (b, p[1])], p[2], [(one, 1)], 0))
+    }
+    if fam == "max4" {
+        # op2(op0(a, b), op1(c, d)), op: 0 max, 1 min
+        let xs: list[int] = []
+        for i in 0..4 { push(xs, w_input(c)) }
+        let l = _op(c, p[0], xs[0], xs[1])
+        let r = _op(c, p[1], xs[2], xs[3])
+        push(outs, _op(c, p[2], l, r))
+    }
+    if fam == "table" {
+        # p[i] for i in 0..4, else 0
+        let i = w_input(c)
+        let tab: list[int] = []
+        for v in p { push(tab, w_const(c, v)) }
+        push(outs, wire.w_index(c, i, tab))
+    }
+    return Prog { net: w_compile(c), outs: outs }
+}
+
+fn _op(c: Circuit, k: int, a: int, b: int) -> int {
+    if k == 0 { return wire.w_max(c, a, b) }
+    return wire.w_min(c, a, b)
+}
+
+# The same programs in plain tern (the tests check the nets against them).
+fn ref(fam: str, p: list[int], x: list[int]) -> list[int] {
+    if fam == "sel" {
+        if x[0] > p[0] { return [p[1]] }
+        return [p[2]]
+    }
+    if fam == "lin" { return [p[0] * x[0] + p[1] * x[1] + p[2]] }
+    if fam == "max4" {
+        return [ref_op(p[2], ref_op(p[0], x[0], x[1]), ref_op(p[1], x[2], x[3]))]
+    }
+    if x[0] >= 0 & x[0] < len(p) { return [p[max(0, min(x[0], len(p) - 1))]] }
+    return [0]
+}
+
+fn ref_op(k: int, a: int, b: int) -> int {
+    if k == 0 { return max(a, b) }
+    return min(a, b)
+}
+
+# ---------------------------------------------------------------- scenarios
+
+# ab: the source merge (the program with both edits); empty when the edits conflict in the source.
+type Sc = {
+    name: str, fam: str, what: str,
+    base: list[int], a: list[int], b: list[int], ab: list[int],
+    train: list[InSpec], test: list[InSpec], ntrain: int,
+}
+
+fn sc(name: str, fam: str, what: str, base: list[int], a: list[int], b: list[int], ab: list[int]) -> Sc {
+    let train = [dc_in("a", -10, 14)]
+    let test = [dc_in("a", -40, 40)]
+    let ntrain = 512
+    if fam == "lin" {
+        train = [dc_in("a", -6, 6), dc_in("b", -6, 6)]
+        test = [dc_in("a", -20, 20), dc_in("b", -20, 20)]
+    }
+    if fam == "max4" {
+        train = [dc_in("a", -9, 9), dc_in("b", -9, 9), dc_in("c", -9, 9), dc_in("d", -9, 9)]
+        test = [dc_in("a", -6, 6), dc_in("b", -6, 6), dc_in("c", -6, 6), dc_in("d", -6, 6)]
+        ntrain = 150
+    }
+    if fam == "table" {
+        train = [dc_in("i", -3, 9)]
+        test = [dc_in("i", -30, 30)]
+    }
+    return Sc { name: name, fam: fam, what: what, base: base, a: a, b: b, ab: ab, train: train, test: test,
+                ntrain: ntrain }
+}
+
+let T0 = [28, -44, 0, 60, 7]
+
+fn scenarios() -> list[Sc] {
+    return [
+        sc("sel-arms", "sel", "A: then 10 -> 13; B: else 12 -> 9", [4, 10, 12], [4, 13, 12], [4, 10, 9], [4, 13, 9]),
+        sc("sel-thr-arm", "sel", "A: threshold 4 -> 6; B: then 10 -> 13", [4, 10, 12], [6, 10, 12], [4, 13, 12], [6, 13, 12]),
+        sc("sel-same", "sel", "A and B: threshold 4 -> 6 (the same edit)", [4, 10, 12], [6, 10, 12], [6, 10, 12], [6, 10, 12]),
+        sc("sel-thr-thr", "sel", "A: threshold 4 -> 6; B: threshold 4 -> 2", [4, 10, 12], [6, 10, 12], [2, 10, 12], []),
+        sc("lin-terms", "lin", "A: 2a -> 3a; B: -3 -> +1", [2, 1, -3], [3, 1, -3], [2, 1, 1], [3, 1, 1]),
+        sc("lin-coef", "lin", "A: 2a -> 3a; B: 2a -> -a", [2, 1, -3], [3, 1, -3], [-1, 1, -3], []),
+        sc("max4-leaves", "max4", "A: max(a,b) -> min; B: max(c,d) -> min", [0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0]),
+        sc("max4-nested", "max4", "A: max(a,b) -> min; B: the root max -> min", [0, 0, 0], [1, 0, 0], [0, 0, 1], [1, 0, 1]),
+        sc("table-entries", "table", "A: t[1] -44 -> -40; B: t[3] 60 -> 50", T0, [28, -40, 0, 60, 7], [28, -44, 0, 50, 7], [28, -40, 0, 50, 7]),
+        sc("table-same", "table", "A: t[3] 60 -> 50; B: t[3] 60 -> 66", T0, [28, -44, 0, 50, 7], [28, -44, 0, 66, 7], []),
+    ]
+}
+
+fn pool_of(s: Sc) -> list[int] {
+    if s.fam == "max4" { return [] }
+    let out: list[int] = []
+    for p in [s.base, s.a, s.b, s.ab] {
+        for v in p { push(out, v) }
+    }
+    if s.fam == "lin" {
+        # the constant term is the only constant of lin
+        return [s.base[2], s.a[2], s.b[2]]
+    }
+    return out
+}
+
