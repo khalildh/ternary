@@ -277,6 +277,14 @@ class Gen:
                 if op == "-":
                     return f"(-{x})"
                 return f"t_rot1({x})" if t == TRIT else f"t_tritwise({x}, 0, 2)"
+            case P.Binary(op="&&" | "||" as op, left=left, right=right):  # right only when left doesn't decide
+                r = self.temp(self.expr(left))
+                self.line(f"if ({r} != {-1 if op == '&&' else 1}) {{")
+                self.depth += 1
+                self.line(f"{r} = {'min' if op == '&&' else 'max'}({r}, (long)({self.expr(right)}));")
+                self.depth -= 1
+                self.line("}")
+                return r
             case P.Binary(op=op, left=left, right=right):
                 lt = self.type_of(left)
                 a, b = self.expr(left), self.expr(right)

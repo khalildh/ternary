@@ -3,11 +3,11 @@
 A TernError's text is "line:col: message" (or just "message" for errors without a position,
 e.g. compiled-program runtime errors). `diagnose(error, src)` returns a Diagnostic with a hint
 picked from a table of known messages, plus hints from the offending source line itself (C /
-Python habits such as `//` comments, `&&`, `+=`, `a[i] = v`). Undefined names get near-miss
+Python habits such as `//` comments, `+=`, `a[i] = v`). Undefined names get near-miss
 suggestions from the names in the program and the builtins.
 
 `lint(src)` adds warnings for valid code that probably doesn't do what was meant (balanced `%`
-compared with 1, non-short-circuit `&` guarding an index).
+compared with 1, non-short-circuit `&` guarding an index: `&&` short-circuits).
 
 Only reads compiler / interpreter tables; it never changes them.
 """
@@ -171,8 +171,8 @@ def _undefined(m, src, *_):
     name = m.group(1)
     special = {
         "not": "there is no `not`: logic NOT is unary `-` (`-b`), or compare `b == false`.",
-        "and": "there is no `and`: logic AND is `&` (not short-circuiting).",
-        "or": "there is no `or`: logic OR is `|` (not short-circuiting).",
+        "and": "there is no `and`: logic AND is `&&` (short-circuit) or `&` (evaluates both sides).",
+        "or": "there is no `or`: logic OR is `||` (short-circuit) or `|` (evaluates both sides).",
         "for": "a for loop is `for i in lo..hi { ... }` or `for x in xs { ... }` (no parentheses, no C-style "
                "`for (;;)`).",
         "in": "`in` only appears in a loop header: `for x in xs { ... }`.",
@@ -249,7 +249,7 @@ HINTS = [
     (r"'[!=]=' (between list|is not defined on list)", "lists have no `==`: compare them with `list_eq(a, b)` "
                                                        "(in tests `assert_list_eq(a, b)`)."),
     (r"'(<=>|<|<=|>|>=)' (between (tuple|list)|is not defined on (\(|list|[A-Z]))",
-     "only numbers, trits and strings are ordered; sort other values with `sort_by(l, cmp)` / `sort_key(l, key)` "
+     "only numbers, trits and strings are ordered (and `< <= > >=` on an Option of them); sort other values with `sort_by(l, cmp)` / `sort_key(l, key)` "
      "and build a comparator from field comparisons with `cmp_then(a.0 <=> b.0, a.1 <=> b.1)`."),
     (r"comparator must return a trit", "a sort_by / heap_by / binary_search_by comparator returns a trit: "
                                        "'-' if a comes first, '0' if equal, '+' if b comes first (like `a <=> b`)."),
@@ -336,9 +336,12 @@ HINTS = [
     (r"record pattern .* is missing", "name every field, or end the pattern with `..` to ignore the rest."),
     (r"literal is missing", "give every field, or copy the rest from another value: `T { f: v, ..other }`."),
     (r"type declarations are only allowed at top level", "move the `type` declaration to the top level of the file."),
-    (r"comparisons don't chain", "write `a < b & b < c` (note: `&` evaluates both sides)."),
+    (r"comparisons don't chain", "write `a < b && b < c`."),
     (r"index (-?\d+) out of range", "indices run from 0 to len-1 (no negative indexing). `&` / `|` don't "
-                                    "short-circuit: a guard like `i < len(l) & l[i] > 0` still evaluates l[i]; nest ifs."),
+                                    "short-circuit: a guard like `i < len(l) & l[i] > 0` still evaluates l[i]; "
+                                    "write `i < len(l) && l[i] > 0`."),
+    (r"'(&&|\|\|)' is not defined on", "`&&` / `||` are short-circuit Kleene AND / OR on logic values only; "
+                                       "for trits, ints and tvecs use `&` / `|` (min / max, both sides evaluated)."),
     (r"slice (-?\d+)\.\.(-?\d+) out of range", "a[lo..hi] is half-open and needs 0 <= lo <= hi <= len(a) "
                                                "(no negative indices); a[n..n] is the empty slice."),
     (r"slice .* is not on a UTF-8 character boundary", "string slices count bytes; both ends must start a "
@@ -482,8 +485,8 @@ HINTS = [
                          "e.g. `let y = match c { true => 1, _ => 2 }`."),
     (r"unexpected 'fn'", "there are no anonymous functions: define `fn name(...) { ... }` first and use `name`."),
     (r"unexpected '/'", "comments start with `#`, not `//`."),
-    (r"unexpected '&'", "logic AND is a single `&` (there is no `&&`)."),
-    (r"unexpected '\|'", "logic OR is a single `|` (there is no `||`)."),
+    (r"unexpected '(&&?|\|\|?)'", "`&` / `|` (and `&&` / `||`) are infix: `a && b`; a line can't start with one "
+                                  "(put it at the end of the previous line)."),
     (r"unexpected '='", "there are no compound assignments: write `x = x + 1`, not `x += 1`."),
     # tensors (docs/LANGUAGE.md "Tensors")
     (r"dtypes differ \(convert with cast\)|'@' between tensor", "tensor operands need one dtype: convert one side "
@@ -681,8 +684,6 @@ HINTS = [(re.compile(p), h) for p, h in HINTS]
 # Source-line patterns that explain a syntax error when the message alone is ambiguous.
 LINE_HINTS = [
     (re.compile(r"//"), "comments start with `#`, not `//`."),
-    (re.compile(r"&&"), "logic AND is `&`, not `&&`."),
-    (re.compile(r"\|\|"), "logic OR is `|`, not `||`."),
     (re.compile(r"[+\-*/%]="), "there are no compound assignments: write `x = x + 1`."),
     (re.compile(r"\bnot\s"), "there is no `not`: logic NOT is unary `-`."),
     (re.compile(r"\bfor\b"), "a for loop is `for i in lo..hi { ... }` (half-open int range) or `for x in xs { ... }`; no parentheses, no C-style for, no tuple patterns."),
@@ -730,8 +731,8 @@ def builtin_names():
 LINTS = [
     (re.compile(r"%\s*\w+\s*==\s*1\b"), "balanced remainder compared with 1", "balanced `%` returns -1, 0 or 1 for `% 2` (and can be negative in general), so "
                                        "`n % 2 == 1` is false for negative odd n; use `n % 2 != 0`."),
-    (re.compile(r"(\w+)\s*<\s*len\((\w+)\)\s*&.*\b\2\["), "bounds check combined with `&` does not guard the index", "`&` does not short-circuit: the index on the right is "
-                                                         "evaluated even when the bound check is false; nest the ifs."),
+    (re.compile(r"(\w+)\s*<\s*len\((\w+)\)\s*&(?!&).*\b\2\["), "bounds check combined with `&` does not guard the index", "`&` does not short-circuit: the index on the right is "
+                                                         "evaluated even when the bound check is false; use `&&`."),
 ]
 
 

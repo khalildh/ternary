@@ -50,9 +50,12 @@ Most mistakes come from assuming tern behaves like Python, C or Rust. It doesn't
    error; handle it with `match`.
 4. **`a <=> b` returns a trit** (`'-'`, `'0'`, `'+'`: less / equal / greater), not a number and
    not a truth value. Use it with `match`; for a condition use `<`, `==`, etc.
-5. **Logic operators are `&` `|` `-`** (AND / OR / NOT). There is no `&&`, `||`, `!`, `not`,
-   `and`, `or`. `&` and `|` **do not short-circuit**: both sides are always evaluated, so
-   `i < len(l) & l[i] > 0` fails when `i == len(l)`. Nest `if`s instead.
+5. **Logic operators are `&&` `||` (short-circuit) and `&` `|` `-`** (AND / OR / NOT; Kleene,
+   §6). There is no `!`, `not`, `and`, `or`. `&` and `|` **do not short-circuit**: both sides are
+   always evaluated, so `i < len(l) & l[i] > 0` fails when `i == len(l)`; write
+   `i < len(l) && l[i] > 0`. `&&` / `||` take **logic only** (for trits / ints / tvecs use `&` /
+   `|`), skip the right side only when the left one decides (`false && _`, `true || _`:
+   `unknown && x` still evaluates x), and bind looser than `&` / `|`.
 6. **Integer `/` rounds to nearest** (ties toward zero): `7 / 2 == 3`, `8 / 3 == 3`,
    `-7 / 2 == -3`, `5 / 3 == 2`. **`%` is balanced**: `|a % b| <= |b|/2`, so `8 % 3 == -1`,
    `7 % 4 == -1`. Test divisibility with `a % b == 0`; test odd with `a % 2 != 0`, never
@@ -189,7 +192,9 @@ import     = "import" path [ "as" NAME ]           (top level only)
 path       = NAME { "." NAME } ;     names = NAME [ "as" NAME ] { "," NAME [ "as" NAME ] } ;
 extern     = "extern" [ ["framework"] STRING ] ( xfn | "{" { xfn NEWLINE } "}" ) ;
 xfn        = "fn" NAME "(" [ NAME ":" TYPE { "," NAME ":" TYPE } ] ")" [ "->" TYPE ] ;
-expr       = or ;
+expr       = oror ;
+oror       = andand { "||" andand } ;                 (short-circuit, logic only)
+andand     = or { "&&" or } ;                         (short-circuit, logic only)
 or         = and { "|" and } ;
 and        = cmp { "&" cmp } ;
 cmp        = sum [ ("<" | "<=" | ">" | ">=" | "==" | "!=" | "<=>") sum ] ;   (no chaining)
@@ -222,7 +227,7 @@ Also: "let" pattern [ ":" ty ] "=" expr (irrefutable), TYPE "{" NAME ":" expr { 
 Trailing commas are allowed in every comma list; `(a,)` is an error (a tuple has two or more items).
 ```
 
-Precedence, loosest to tightest: `|`, `&`, comparisons, `+ -`, `* / %`, `<< >>`, unary `-` /
+Precedence, loosest to tightest: `||`, `&&`, `|`, `&`, comparisons, `+ -`, `* / %`, `<< >>`, unary `-` /
 `rot` / `spawn`, then call / index / field / `?` (so `-f(x)?` is `-(f(x)?)`). So `a < b & c < d` means `(a < b) & (c < d)`, and
 `x & 1 == 0` means `x & (1 == 0)` (a type error): parenthesize. `if` / `while` are statements,
 not expressions (`let y = if ...` is an error); `match` and reductions are expressions, and a
@@ -336,6 +341,7 @@ if t == '+' { print("greater") }           # expect: greater
 | unary `-` | negate | negate | negate | NOT | error | negate | negate each |
 | `rot` | each trit `-`→`0`→`+`→`-` | error | rotate | error | error | error | each |
 | `&` / `\|` | min / max of each of the 40 trits | error | min / max | AND / OR | error | error | each |
+| `&&` / `\|\|` | error | error | error | AND / OR, short-circuit | error | error | error |
 | `< <= > >=` | logic | logic | logic (`'-' < '0' < '+'`) | **error** | bytewise | logic | error |
 | `== !=` | logic | logic | logic | logic (`unknown == unknown` is true) | logic | logic | logic (same length) |
 | `<=>` | trit | trit | trit | **error** | trit | trit | error |
@@ -349,6 +355,17 @@ error for every type except `float`, which follows IEEE 754 in both implementati
 (unordered; test with `x != x`). `int(x)` of a huge float rounds exactly and wraps. Kleene logic: `false < unknown < true`; `&` is min, `|` is max, `-` swaps
 true/false.
 
+`a && b` and `a || b` give the same values as `a & b` / `a | b` but evaluate `b` only when it
+can matter: `false && b` is false and `true || b` is true without evaluating `b`; otherwise
+(`a` true or unknown for `&&`, false or unknown for `||`) `b` is evaluated and the result is
+the Kleene min / max. Both operands must be logic (`'+' && '-'`, `1 || 2` are errors: use `&` /
+`|`). They bind looser than `&` / `|` and comparisons, `||` loosest: `a || b && c | d` is
+`a || (b && (c | d))`.
+
+`< <= > >=` also compare two `Option`s of an ordered type (§23): `Some(x) < Some(y)` is
+`x < y`, and any comparison with `None` is `unknown` (SQL's NULL). `==` / `!=` stay structural
+on Options (`None == None` is true); `opt_eq` / `opt_ne` are the NULL-propagating versions.
+
 ```tern
 print(7 / 2, -7 / 2, 8 / 3, 5 / 2, 10 / 4)   # expect: 3 -3 3 2 2
 print(7 % 3, 8 % 3, 7 % 4, -7 % 2, 5 % -3)   # expect: 1 -1 -1 -1 -1
@@ -361,6 +378,16 @@ let z = 0.0
 print(1.0 / z, -1.0 / z, 0.0 / z)            # expect: inf -inf nan
 let n = 0.0 / z
 print(n == n, n != n, n < 1.0, n >= 1.0, n <=> 1.0)   # expect: false true false false '0'
+let l = [3]
+let i = 1
+print(i < len(l) && l[i] > 0, i >= len(l) || l[i] > 0)   # expect: false true
+print(unknown && false, unknown && true, unknown || true, unknown || false)   # expect: false unknown true unknown
+print(true || false && false, (true || false) && false)  # expect: true false
+```
+
+```tern error
+print(1 && 2)
+# error: '&&' is not defined on int
 ```
 
 ## 7. Statements and control flow
@@ -843,7 +870,7 @@ shadowed. Model / training builtins are in §19.
 | `try_get(l, i)` | `Some(l[i])` or `None` (never fails) |
 | `try_parse_int(s)`, `try_parse_float(s)`, `try_read_file(p)`, `try_read_lines(p)`, `try_read_bytes(p)` | `Ok(value)` / `Err(message)` instead of a runtime error |
 | `try_find(s, sub)`, `get_env(name)` | `Option` instead of -1 / `""` |
-| Option / Result helpers | `unwrap_or`, `is_some`, `is_none`, `map_option`, `and_then`, `ok_or`, `is_ok`, `is_err`, `result_or`, `map_result`, `map_err`, `and_then_result`, `ok` (prelude, §20) |
+| Option / Result helpers | `unwrap_or`, `is_some`, `is_none`, `map_option`, `and_then`, `ok_or`, `is_ok`, `is_err`, `result_or`, `map_result`, `map_err`, `and_then_result`, `ok`, `opt_eq`, `opt_ne` (prelude, §20, §23) |
 
 **Program arguments, environment, exit**
 
@@ -1277,7 +1304,8 @@ print(where((0, 0)), where((-2, 0)), where((1, 1)))   # expect: origin west off 
 The prelude (available everywhere; your own definition of a name wins) has
 `type Option[a] = Some(a) | None` and `type Result[a, e] = Ok(a) | Err(e)` with `unwrap_or`,
 `is_some`, `is_none`, `map_option`, `and_then`, `ok_or`, `is_ok`, `is_err`, `result_or`,
-`map_result`, `map_err`, `and_then_result`, `ok` and `get_env(name)` (an `Option[str]`).
+`map_result`, `map_err`, `and_then_result`, `ok`, `opt_eq`, `opt_ne` (§23) and `get_env(name)` (an
+`Option[str]`).
 
 ```tern
 fn find(xs, x) {
@@ -1312,7 +1340,7 @@ let Some(x) = Some(1)
 §23 covers `?`, `unwrap` / `expect` and the `try_` builtins.
 
 `==` / `!=` compare records, sum values and tuples structurally (not when a component is a list
-or function); `<` and `<=>` are not defined on them. `print` writes them as in source, with
+or function); `<` and `<=>` are not defined on them (except `< <= > >=` on an `Option`, §23). `print` writes them as in source, with
 strings inside quoted. Types defined in a module are imported like functions
 (`from shapes import Shape, Circle`); see tern/README.md "User-defined types" for the
 representation in compiled code.
@@ -1599,6 +1627,29 @@ print(unwrap(try_parse_int("12a")))
 # error: unwrap() on Err("parse_int(): cannot parse '12a'")
 ```
 
+**Comparing Options: `None` as an unknown value.** `< <= > >=` on two `Option[T]` (T a
+number, trit, str, or again an Option of one) compare the contents, and give `unknown` when
+either side is `None`, so a missing value propagates through Kleene logic like SQL's NULL: a
+filter that keeps rows whose condition is `true` drops it. `==` / `!=` are unchanged: they compare
+structurally, so `None == None` is true (SQL's `IS NOT DISTINCT FROM`, what grouping needs);
+the prelude's `opt_eq(a, b)` / `opt_ne(a, b)` are the lifted ones (`unknown` if either is
+`None`, else `x == y` / `x != y`). `<=>` is not defined on Options (a trit has no unknown).
+examples/algorithms/nulldb.tern builds SQL's NULL semantics on these.
+
+```tern
+let price = Some(120)
+let missing: Option[int] = None
+print(price > Some(100), missing > Some(100), Some("a") < Some("b"))   # expect: true unknown true
+print(missing == None, opt_eq(missing, None), opt_ne(price, Some(5)))   # expect: true unknown true
+fn keep(o) { return match o > Some(100) && o < Some(200) { true => "keep", false => "drop", unknown => "drop (NULL)" } }
+print(keep(price), keep(Some(50)), keep(missing))   # expect: keep drop drop (NULL)
+```
+
+```tern error
+print(Some(true) < Some(false))
+# error: '<'
+```
+
 The failing builtins remain for programs where any error should simply stop with a message
 (scripts, tests). Runtime errors in compiled code exit with status 1 and print `error: message`
 on stderr, as every runtime error does.
@@ -1860,7 +1911,7 @@ prints `error: line:col: message`). `tern.check` adds the source line, a caret a
 | `expected ',', got 'e3'` | no float exponents |
 | `unexpected '='` | no `+=`: `x = x + 1` |
 | `comparisons don't chain` | `a < b & b < c` |
-| `index 3 out of range for length 3` | `&` doesn't short-circuit; nest `if`s |
+| `index 3 out of range for length 3` | `&` doesn't short-circuit; use `&&` (or nest `if`s) |
 | `non-exhaustive match: missing '0'` / `on integers: add a _ arm` | add the arm or `_` |
 | `undefined name 'x'` | typo (hint suggests), block scope, or fn used before its `fn` ran |
 | `print is not defined on fn(int) -> int` / `on unit` | show something else (compiled code can't print functions); add `return` |

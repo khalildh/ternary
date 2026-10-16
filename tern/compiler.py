@@ -245,6 +245,10 @@ RESULT_BUILTINS = {"try_get": 2, "unwrap": 1, "expect": 2, "panic": 1}
 ARITH_OPS = {"+": (INT, FLOAT, FVEC, *NUMS, "tensor", STR), "-": (INT, FLOAT, FVEC, *NUMS, "tensor"),
              "*": (INT, FLOAT, FVEC, *NUMS, "tensor"), "/": (INT, FLOAT, FVEC, *NUMS, "tensor"),
              "&": (INT, TRIT, LOGIC, TVEC, "tensor"), "|": (INT, TRIT, LOGIC, TVEC, "tensor")}  # operand kinds
+ORDERED = (INT, TRIT, FLOAT, STR, *NUMS)  # kinds with < <= > >= <=>
+ORDERED_OPTION = (*ORDERED, "adt")  # < <= > >= also on Option[ordered], lifted (unknown if either is None)
+ORDER_HELPERS = {"<": "olt", "<=": "ole", ">": "ogt", ">=": "oge"}  # DataGen.order_helper per op
+ORDER_OPS = {v: k for k, v in ORDER_HELPERS.items()}
 CONDS = {"<": "lt", "<=": "le", ">": "gt", ">=": "ge", "==": "eq", "!=": "ne"}
 
 
@@ -886,6 +890,14 @@ class Checker(TTY.TensorChecker):
                 self.check_hashable(t, pos, what, None, set())
                 continue
             k = kind(t)
+            if allowed is ORDERED_OPTION:  # < <= > >= on Option[T], T ordered (or Option again): lifted
+                whole = t
+                while k == "adt" and find(t)[1] == "Option":
+                    t = find(t)[2][0]
+                    k = kind(t)
+                if not isinstance(k, TVar) and k not in ORDERED:
+                    raise TernError(f"{what} is not defined on {show_type(whole)}", pos)
+                continue
             if not isinstance(k, TVar) and k not in allowed:
                 raise TernError(f"{what} is not defined on {show_type(t)}", pos)
             if k in ("adt", "tup") or allowed is PRINTABLE_KINDS and k in DEEP_KINDS:  # print / ==: every component too
@@ -1742,6 +1754,13 @@ class Checker(TTY.TensorChecker):
                 self.allow(t, (INT, TRIT, LOGIC, FLOAT, TVEC, *NUMS, "tensor") if op == "-" else (INT, TRIT, TVEC, "tensor"),
                            pos, f"'{op}'")
                 return t
+            case P.Binary(op="&&" | "||" as op, left=left, right=right):
+                for side in (left, right):  # short-circuit Kleene AND / OR: logic only
+                    t = find(self.expr(side))
+                    if not isinstance(t, TVar) and t != LOGIC:
+                        raise TernError(f"'{op}' is not defined on {show_type(t)} (only on logic)", side.pos)
+                    self.unify(t, LOGIC, side.pos)
+                return LOGIC
             case P.Binary(op=op, left=left, right=right, pos=pos):
                 lt, rt = self.expr(left), self.expr(right)
                 if op == "@" or self.maybe_tensor(lt, rt):  # (tern/tensor_types.py)
@@ -1754,7 +1773,8 @@ class Checker(TTY.TensorChecker):
                     return self.tensor_deferred("arith", (lt, rt), op, pos, f"'{op}'")
                 self.unify(lt, rt, pos)
                 if op in P.COMPARISONS:
-                    self.allow(lt, (INT, TRIT, LOGIC, FLOAT, TVEC, STR, *NUMS, "adt", "tup", "tensor") if op in ("==", "!=") else (INT, TRIT, FLOAT, STR, *NUMS), pos, f"'{op}'")
+                    self.allow(lt, (INT, TRIT, LOGIC, FLOAT, TVEC, STR, *NUMS, "adt", "tup", "tensor") if op in ("==", "!=")
+                               else ORDERED_OPTION if op != "<=>" else ORDERED, pos, f"'{op}'")
                     return TRIT if op == "<=>" else LOGIC
                 if op in ("&", "|"):
                     self.allow(lt, (INT, TRIT, LOGIC, TVEC, "tensor"), pos, f"'{op}'")
@@ -2304,7 +2324,10 @@ class DataGen:
             kind_, t = key = self.helper_queue.pop(0)
             self.lines.append(f"{self.helpers[key]}:")
             self.emit("stp x29, x30, [sp, #-32]!", "mov x29, sp", "stp x19, x20, [sp, #16]", "mov x19, x0", "mov x20, x1")
-            {"print": self.print_helper, "eq": self.eq_helper, "hash": self.hash_helper}[kind_](t)
+            if kind_ in ORDER_OPS:
+                self.order_helper(t, ORDER_OPS[kind_])
+            else:
+                {"print": self.print_helper, "eq": self.eq_helper, "hash": self.hash_helper}[kind_](t)
             self.emit("ldp x19, x20, [sp, #16]", "ldp x29, x30, [sp], #32", "ret")
         for symbol, (tag, n) in sorted(self.ctor_fns.items()):  # constructor as a function value
             self.lines.append(f"{symbol}:")
@@ -2443,6 +2466,24 @@ class DataGen:
         self.emit("mov x0, #1", f"b {done}")
         self.label(no)
         self.emit("mov x0, #-1")
+        self.label(done)
+
+    def order_helper(self, t, op):
+        """x0 = Option values x19 op x20 (op one of < <= > >=) as logic: unknown (0) if either is None,
+        else the comparison of the contents (Some is tag 0, None tag 1)."""
+        unk, done = self.new_label("ordu"), self.new_label("orddone")
+        inner = self.ground(self.ck.field_types(t, 0)[0])
+        self.emit("ldr x9, [x19]", "ldr x10, [x20]", "orr x9, x9, x10", f"cbnz x9, {unk}",
+                  "ldr x0, [x19, #8]", "ldr x1, [x20, #8]")
+        if isinstance(inner, tuple):  # Option[Option[..]]
+            self.emit(f"bl {self.helper(ORDER_HELPERS[op], inner)}")
+        elif inner in (INT, TRIT):
+            self.emit("cmp x0, x1", f"cset x0, {CONDS[op]}", "lsl x0, x0, #1", "sub x0, x0, #1")
+        else:  # float, str, tfloat / rational / decimal
+            self.binary(op, inner)
+        self.emit(f"b {done}")
+        self.label(unk)
+        self.emit("mov x0, #0")
         self.label(done)
 
 
@@ -3511,6 +3552,15 @@ class CodeGen(DataGen, TTY.TensorGen):
                     self.emit("bl _rt_tvec_rot")
                 else:
                     self.emit("bl _rt_trot")
+            case P.Binary(op="&&" | "||" as op, left=left, right=right):
+                # logic is -1 / 0 / +1: false && b and true || b are decided without b, else min / max
+                done = self.new_label("sc")
+                self.expr(left)
+                self.emit(f"cmp x0, #{-1 if op == '&&' else 1}", f"b.eq {done}")
+                self.push()
+                self.expr(right)
+                self.emit("ldr x1, [sp], #16", "cmp x0, x1", f"csel x0, x0, x1, {'lt' if op == '&&' else 'gt'}")
+                self.label(done)
             case P.Binary(op=op, left=left, right=right) if (
                     op == "@" or TTY.is_tensor(self.type(left)) or TTY.is_tensor(self.type(right))):
                 self.tensor_binary(op, left, right, self.type(node))
@@ -3574,6 +3624,9 @@ class CodeGen(DataGen, TTY.TensorGen):
 
     def binary(self, op, t):
         """Operands in x0, x1 (floats, float vectors, trit vectors, user types)."""
+        if isinstance(t, tuple) and op in ORDER_HELPERS:  # Option[T]: lifted (checked)
+            self.emit(f"bl {self.helper(ORDER_HELPERS[op], t)}")
+            return
         if isinstance(t, tuple) and t[0] in ("adt", "tup"):  # structural ==, != (checked)
             self.emit(f"bl {self.helper('eq', t)}", *(["neg x0, x0"] if op == "!=" else []))
             return

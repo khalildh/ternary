@@ -40,7 +40,9 @@ def interp_error(src):
     ("let s = 1 // comment", "unexpected '/'", "#"),
     ("print(1.5e3)", "expected ',', got 'e3'", "exponent"),
     ("let x = 1\nx += 1", "unexpected '='", "x = x + 1"),
-    ("print(1 == 1 && 2 == 2)", "unexpected '&'", "single `&`"),
+    ("print(1 && 2)", "'&&' is not defined on int", "logic values only"),
+    ("let x = true\n&& false", "unexpected '&&'", "infix"),
+    ("print(Some(true) < Some(false))", "'<' is not defined on", "Option"),
     ("let a = 1\nlet x = a\n  + 2", "unexpected '+'", "end of the previous line"),
     ("print(1, 2\nlet x = 3", "unclosed '('", "closing"),
     ("if true\n{ print(1) }", "expected '{', got 'newline'", "same line"),
@@ -131,6 +133,7 @@ def test_lint_warnings():
     assert [w.line for w in warns] == [4, 5]
     assert "n % 2 != 0" in warns[0].hint and "short-circuit" in warns[1].hint
     assert not D.lint('print("x % 2 == 1")  # n % 2 == 1\n')
+    assert not D.lint("let l = [1]\nlet i = 0\nif i < len(l) && l[i] > 0 { print(2) }\n")
 
 
 def test_clean_program_has_no_diagnostics():
