@@ -45,6 +45,7 @@ def native(src, tmp_path, stress=None, seconds=60):
     env = dict(os.environ)
     if stress is not None:
         env["TERN_GC_STRESS"] = "1" if stress else "0"
+    seconds *= target.TIME_SCALE
     r = subprocess.run(["perl", "-e", f"alarm {seconds}; exec @ARGV", str(exe)], capture_output=True, text=True,
                        env=env, timeout=seconds + 30)
     return r.stdout, r.returncode
@@ -331,6 +332,7 @@ def allocating(tasks, rows, spin):
 
 
 @needs_arm64
+@pytest.mark.skipif(target.CROSS, reason="40 threads collecting at every allocation: ~20 min on emulated cores")
 def test_gc_stress_many_allocating_threads(tmp_path):
     src = allocating(40, 150, 20000)
     expected, _ = interpret(src)

@@ -91,6 +91,7 @@ print(n == n, n != n, n < 0.0, n >= 0.0, n <= 0.0, 0.0 >= n, n > 0.0)
 # ints use Karatsuba and a fast gcd. Wrong side: compiled (too slow).
 # Fixed: the gcd that normalizes every rational result was plain Euclid with a full
 # division per step; tern/rt_numbers.c bgcd now uses Lehmer's algorithm (~15x faster here).
+@pytest.mark.skipif(target.CROSS, reason="compiled code is emulated here: timings mean nothing")
 def test_rational_growth_speed(tmp_path):
     import resource
     import subprocess

@@ -18,6 +18,7 @@ from tern import intops_step  # noqa: E402
 from tern import intref as R  # noqa: E402
 from tern import intref_train as RT  # noqa: E402
 from tern import intref_trainstep as S  # noqa: E402
+from tern import target  # noqa: E402
 from tern.compiler import build  # noqa: E402
 from test_int_forward import random_float_model  # noqa: E402
 
@@ -57,7 +58,8 @@ def test_forward_tape_interpreter(tmp_path):
 def test_forward_tape_compiled(tmp_path, seed, B, T):
     ref, args = forward_inputs(tmp_path, seed, B, T)
     build(FWD.read_text(), str(tmp_path / "fwd"), str(FWD))
-    for env in ({"TERN_THREADS": "1"}, {"TERN_THREADS": "8"}, {"TERN_DEVICE": "gpu", "TERN_GPU_FUSED_MIN": "1"}):
+    envs = [{"TERN_THREADS": "1"}, {"TERN_THREADS": "8"}] + [{"TERN_DEVICE": "gpu", "TERN_GPU_FUSED_MIN": "1"}] * target.METAL
+    for env in envs:
         r = subprocess.run([str(tmp_path / "fwd"), *args], capture_output=True, text=True, cwd=ROOT, timeout=300,
                            env={**os.environ, **env})
         assert r.returncode == 0, r.stderr
@@ -87,6 +89,8 @@ def test_trainer_bit_exact(tmp_path, err_dw, params, extra):
                  ("interp", {"TERN_DEVICE": "gpu", "TERN_TGPU_SKIP": "2"})]
     if err_dw == S.ERR_DW_TERNARY:
         runs += [("compiled", {"TERN_DEVICE": "gpu"}), ("compiled", {"TERN_DEVICE": "gpu", "TERN_TGPU_SKIP": "2"})]
+    if not target.METAL:  # (compiled TERN_DEVICE=gpu needs Metal; auto runs on the CPU)
+        runs = [(mode, env) for mode, env in runs if mode == "interp" or env.get("TERN_DEVICE") != "gpu"]
     for mode, env in runs:
         log = C.strip_timing(C.run_tern(out, data, data, mode, timeout=600, prog=PROG, exe=exe,
                                         env=None if env is None else {**os.environ, **env}))

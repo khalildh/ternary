@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from tern import target
 from tern.compiler import build
 from test_tensors import compiled, interpret, native
 
@@ -166,6 +167,7 @@ def test_ptrit_compiled_equals_interpreter(tmp_path):
 
 
 @native
+@pytest.mark.skipif(not target.METAL, reason="needs Metal")
 def test_ptrit_matmul_gpu(tmp_path):
     """@ on packed matrices on the GPU (the BitLinear kernels and the transposed walk on Metal) == CPU ==
     interpreter, matrices large enough to route there with TERN_DEVICE=gpu"""

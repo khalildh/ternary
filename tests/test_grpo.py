@@ -23,7 +23,7 @@ from tern.compiler import build  # noqa: E402
 ROOT = Path(__file__).resolve().parent.parent
 PROG = ROOT / "examples" / "grpo.tern"
 TOKENIZER = ROOT / "data" / "tokenizer.json"
-on_metal = target.RUNS_COMPILED
+on_metal = target.METAL
 needs_metal = pytest.mark.skipif(not on_metal, reason="needs clang and Metal on Apple Silicon")
 needs_tok = pytest.mark.skipif(not TOKENIZER.exists(), reason="needs data/tokenizer.json")
 SMALL = ["--vocab", "70", "--dim", "32", "--layers", "2", "--heads", "2", "--ffn-dk", "6", "--batch-size", "2",

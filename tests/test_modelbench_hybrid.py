@@ -22,7 +22,7 @@ from test_modelbench import bigram_logp, records, text_setup
 ROOT = Path(__file__).resolve().parent.parent
 EX = ROOT / "examples"
 PROG = EX / "modelbench_hybrid.tern"
-on_metal = target.RUNS_COMPILED
+on_metal = target.METAL
 
 
 def make_ckpt(run, V=70, cfg_rest=(32, 2, 2, 6, 4, 1, 32, 45), seed=3):

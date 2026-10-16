@@ -384,7 +384,7 @@ print(tensor_of(matvec_t(Wt, to_ints(cast(e8, "int64")))) == transpose(W) @ e8)
 save_tensor("{tmp_path}/sdot.npy", E @ X[1])
 save_tensor("{tmp_path}/mm.npy", W @ transpose(X))
 """
-    for env in ({}, {"TERN_DEVICE": "gpu"}):
+    for env in ({}, {"TERN_DEVICE": "gpu"}) if target.METAL else ({},):
         out, code = compiled(src, tmp_path, env)
         assert code == 0 and out == "true\ntrue\ntrue\n", out
         assert np.array_equal(np.load(tmp_path / "sdot.npy"), E.astype(np.int64) @ X[1].astype(np.int64))

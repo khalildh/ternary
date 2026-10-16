@@ -29,7 +29,7 @@ ROOT = Path(__file__).resolve().parent.parent
 PROG = ROOT / "examples" / "nla.tern"
 BASE = "f85eea4"                     # the commit before the override entry points (tests/test_nla_tern.py (a))
 native = pytest.mark.skipif(
-    not target.RUNS_COMPILED,
+    not target.METAL,
     reason="needs clang and Metal on Apple Silicon",
 )
 

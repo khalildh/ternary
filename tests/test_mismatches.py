@@ -98,8 +98,8 @@ def test_missing_extern_library(tmp_path):
 
 
 def test_extern_found_in_named_library(tmp_path):
-    out, err, code = both('extern "m" fn cbrt(x: float) -> float\nprint(cbrt(27.0))\n', tmp_path)
-    assert (out, code) == ("3.0\n", 0), err
+    out, err, code = both('extern "m" fn hypot(x: float, y: float) -> float\nprint(hypot(3.0, 4.0))\n', tmp_path)
+    assert (out, code) == ("5.0\n", 0), err  # (hypot is correctly rounded everywhere; cbrt isn't in glibc)
 
 
 def test_link_error_maps_extern_symbol():

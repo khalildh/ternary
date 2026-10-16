@@ -138,5 +138,7 @@ def _runs_compiled():
     return sys.platform == "darwin" and platform.machine() == "arm64"
 
 
+# how much slower compiled programs run here than on the hardware (qemu-user emulation), for tests' time limits
+TIME_SCALE = 6 if CROSS else 1
 RUNS_COMPILED = _runs_compiled()  # compiled programs can be built and run here (the tests' gate)
 METAL = RUNS_COMPILED and not LINUX  # ... and the Metal GPU runtimes are linked (macOS)

@@ -21,7 +21,7 @@ from tern.compiler import build
 
 ROOT = Path(__file__).resolve().parent.parent
 PROG = ROOT / "examples" / "hybrid_int_train.tern"
-on_metal = target.RUNS_COMPILED
+on_metal = target.METAL
 needs_metal = pytest.mark.skipif(not on_metal, reason="needs clang and Metal on Apple Silicon")
 SMALL = [70, 32, 2, 2, 6, 1, 2, 20]   # V D NL H F KVQ B T
 

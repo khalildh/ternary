@@ -24,7 +24,7 @@ from tern.compiler import build  # noqa: E402
 from tern.interp import Interpreter  # noqa: E402
 
 pytestmark = pytest.mark.skipif(
-    not target.RUNS_COMPILED,
+    not target.METAL,
     reason="needs clang and Metal on Apple Silicon",
 )
 

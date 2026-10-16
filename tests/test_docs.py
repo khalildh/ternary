@@ -100,6 +100,8 @@ def test_doc_interpreter(line, tags, src):
 def test_doc_compiled(line, tags, src, tmp_path):
     if "interp" in tags:
         pytest.skip("interpreter-only block")
+    if not target.METAL and re.search(r"\blaunch\(", src):
+        pytest.skip("gpu kernel launches need Metal")
     if "error" in tags:
         try:
             _, code, err = compiled(src, tmp_path)

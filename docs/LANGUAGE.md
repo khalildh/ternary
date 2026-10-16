@@ -858,9 +858,9 @@ extern "m" fn hypot(x: float, y: float) -> float    # a library name (-lm) or an
 extern {
     fn strlen(s: str) -> int
     fn getenv(name: str) -> ptr
-    fn isalpha(c: int32) -> bool
+    fn isalpha(c: int32) -> int32                   # (nonzero for a letter: 1 on macOS, 1024 in glibc)
 }
-print(labs(-5), hypot(3.0, 4.0), strlen("héllo"), isalpha(65))   # expect: 5 5.0 6 true
+print(labs(-5), hypot(3.0, 4.0), strlen("héllo"), isalpha(65) != 0)   # expect: 5 5.0 6 true
 let home = getenv("HOME")
 print(ptr_is_null(home), ptr_is_null(getenv("TERN_SURELY_UNSET")), len(ptr_str(home)) > 0)   # expect: false true true
 ```

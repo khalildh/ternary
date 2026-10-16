@@ -18,7 +18,7 @@ from tern.compiler import build
 
 ROOT = Path(__file__).resolve().parent.parent
 PROG = ROOT / "examples" / "hybrid_int_gen.tern"
-on_metal = target.RUNS_COMPILED
+on_metal = target.METAL
 SMALL = [70, 32, 2, 2, 6, 1, 1, 16]   # V D NL H F KVQ B T
 PROMPT = [0, 5, 69, 12, 12, 40, 3, 7, 61, 2, 33, 18]
 

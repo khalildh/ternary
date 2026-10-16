@@ -102,5 +102,9 @@ either way.
 - **Memory model.** Apple GPUs share memory with the CPU. On GH200 the H100 can address host
   memory coherently, but slower than its HBM. Copying the hot tensors to HBM is a step 3
   optimization.
+- **Stop-the-world with many threads.** Under qemu with oversubscribed cores, the 40-thread GC-stress test
+  (tests/test_concurrency.py) went from 102 s alone to about 1,200 s with four copies running at once.
+  The results were still correct. The collector waits for safepoints by spinning on `sched_yield` /
+  `usleep`, so measure this on real many-core hardware: a 72-core Grace node.
 - **qemu-only testing so far.** qemu-user models memory ordering strongly, so races in the
   pthread shim or the GC could stay hidden until run on real hardware.
