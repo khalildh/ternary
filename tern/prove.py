@@ -664,14 +664,14 @@ class Executor:
                           f"c * {f.name}({', '.join(th.params)}) == ... (c not a multiple of 3)", n.pos)
 
     def atoms(self, n, env):
-        """A condition of comparisons joined by & as [(op, a, b)] (one path)."""
-        if isinstance(n, P.Binary) and n.op == "&":
+        """A condition of comparisons joined by & or && as [(op, a, b)] (one path)."""
+        if isinstance(n, P.Binary) and n.op in ("&", "&&"):  # int comparisons are never unknown: the same
             return self.atoms(n.left, env) + self.atoms(n.right, env)
         if isinstance(n, P.Binary) and n.op in FLIP:
             ls, rs = self.ints(n.left, Path([], env)), self.ints(n.right, Path([], env))
             if len(ls) == 1 and len(rs) == 1:
                 return [(n.op, ls[0][1], rs[0][1])]
-        raise Unsupported("a condition the prover can't use (comparisons joined by &)", n.pos)
+        raise Unsupported("a condition the prover can't use (comparisons joined by & or &&)", n.pos)
 
     # -- conditions: a list of (path, truth) with the condition recorded on symbolic paths
     def cond(self, n, path):
@@ -695,6 +695,22 @@ class Executor:
             for p1, x in self.cond(n.left, path):
                 for p2, y in self.cond(n.right, p1):  # & evaluates both sides (no short circuit)
                     out.append((p2, x and y))
+            return out
+        if isinstance(n, P.Binary) and n.op == "&&":
+            out = []
+            for p1, x in self.cond(n.left, path):
+                if not x:
+                    out.append((p1, False))  # false && _: the right side is not evaluated
+                    continue
+                out += self.cond(n.right, p1)
+            return out
+        if isinstance(n, P.Binary) and n.op == "||":
+            out = []
+            for p1, x in self.cond(n.left, path):
+                if x:
+                    out.append((p1, True))  # true || _: the right side is not evaluated
+                    continue
+                out += self.cond(n.right, p1)
             return out
         if isinstance(n, P.LogicLit) and n.value != 0:
             return [(path, n.value > 0)]
