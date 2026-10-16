@@ -2,7 +2,8 @@
 #
 # A two-way comparison (`<`) answers one yes/no question, so a 2-way partition must lump keys
 # equal to the pivot in with one side and keep re-sorting them. `a <=> b` answers less / equal /
-# greater in one step, as a trit, and the partition is a `match` on it with three arms:
+# greater in one step, as a trit, and the partition is a `match` on it with three arms (`Lt` / `Eq` /
+# `Gt`, the trits '-' / '0' / '+'):
 #
 #   [ < pivot | = pivot | unseen | > pivot ]
 #     lo     lt        i       gt        hi
@@ -50,13 +51,13 @@ fn sort3(a) {
             while i <= gt {
                 cmps = cmps + 1
                 match a[i] <=> pivot {
-                    '-' => {
+                    Lt => {
                         swap(a, lt, i)
                         lt = lt + 1
                         i = i + 1
                     }
-                    '0' => { i = i + 1 }
-                    '+' => {
+                    Eq => { i = i + 1 }
+                    Gt => {
                         swap(a, i, gt)
                         gt = gt - 1
                     }

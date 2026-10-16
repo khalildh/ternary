@@ -1010,7 +1010,7 @@ fn _has_exit(s) {
 
 # A variable has a slot: its index among the variables of its function (or theorem), -1 for a name that is never
 # one (a global, a function), for the concrete runs.
-type E = ELit(SX, int) | EName(SX, str, int) | ENeg(SX, E) | EAdd(SX, E, E) | ESub(SX, E, E) | EMul(SX, E, E) | EShl(SX, E, int) | EList(SX, list[E]) | EIndex(SX, E, E) | ECall(SX, str, list[E], int) | ECmp(SX, str, E, E) | EAnd(SX, E, E) | ELogic(SX, int) | EOther(SX)
+type E = ELit(SX, int) | EName(SX, str, int) | ENeg(SX, E) | EAdd(SX, E, E) | ESub(SX, E, E) | EMul(SX, E, E) | EShl(SX, E, int) | EList(SX, list[E]) | EIndex(SX, E, E) | ECall(SX, str, list[E], int) | ECmp(SX, str, E, E) | EAnd(SX, E, E) | EAndThen(SX, E, E) | EOrElse(SX, E, E) | ELogic(SX, int) | EOther(SX)
 
 # Statements. Loops carry their invariants and their measure ([] or [m]).
 type S = SLet(SX, str, E, int) | SAssign(SX, str, E, int) | SReturn(SX, E) | SIf(SX, E, list[S], list[S], logic) | SSet(SX, str, E, E, int) | SPush(SX, str, E, int) | SFor(SX, str, E, E, list[S], list[E], list[E], int) | SForIn(SX, str, E, list[S], list[E], list[E], int) | SWhile(SX, E, list[S], list[E], list[E]) | SMark(SX) | SOther(SX)
@@ -1032,6 +1032,8 @@ fn _esx(e) {
         ECall(x, _, _, _) => x
         ECmp(x, _, _, _) => x
         EAnd(x, _, _) => x
+        EAndThen(x, _, _) => x
+        EOrElse(x, _, _) => x
         ELogic(x, _) => x
         EOther(x) => x
     }
@@ -1097,6 +1099,8 @@ fn to_e(n, slots) {
         if op == "-" { return ESub(n, to_e(_f(n, 1), slots), to_e(_f(n, 2), slots)) }
         if op == "*" { return EMul(n, to_e(_f(n, 1), slots), to_e(_f(n, 2), slots)) }
         if op == "&" { return EAnd(n, to_e(_f(n, 1), slots), to_e(_f(n, 2), slots)) }
+        if op == "&&" { return EAndThen(n, to_e(_f(n, 1), slots), to_e(_f(n, 2), slots)) }
+        if op == "||" { return EOrElse(n, to_e(_f(n, 1), slots), to_e(_f(n, 2), slots)) }
         if _is_cmp(op) { return ECmp(n, op, to_e(_f(n, 1), slots), to_e(_f(n, 2), slots)) }
         if op == "<<" {
             let r = _int_lit(_f(n, 2))
@@ -1538,12 +1542,14 @@ fn _single(results, e, what) {
     return Ok(results[0].1)
 }
 
-# A condition of comparisons joined by & as [(op, a, b)] (one path).
+# A condition of comparisons joined by & or && as [(op, a, b)] (one path; int comparisons are never unknown, so
+# && means & there).
 fn atoms(ex, e, env) {
     return match e {
         EAnd(_, a, b) => _atoms2(ex, a, b, env)
+        EAndThen(_, a, b) => _atoms2(ex, a, b, env)
         ECmp(x, op, a, b) => _atom(ex, x, op, a, b, env)
-        _ => Err(_fail("a condition the prover can't use (comparisons joined by &)", _esx(e)))
+        _ => Err(_fail("a condition the prover can't use (comparisons joined by & or &&)", _esx(e)))
     }
 }
 
@@ -1557,7 +1563,7 @@ fn _atom(ex, x, op, a, b, env) {
     let ls = ints(ex, a, _path(_no_conds(), env))?
     let rs = ints(ex, b, _path(_no_conds(), env))?
     if len(ls) == 1 & len(rs) == 1 { return Ok([(op, ls[0].1, rs[0].1)]) }
-    return Err(_fail("a condition the prover can't use (comparisons joined by &)", x))
+    return Err(_fail("a condition the prover can't use (comparisons joined by & or &&)", x))
 }
 
 # A condition on a path: [(path, truth)], the condition recorded on the paths of a symbolic run.
@@ -1565,6 +1571,8 @@ fn cond(ex, e, path) {
     return match e {
         ECmp(x, op, a, b) => _cond_cmp(ex, x, op, a, b, path)
         EAnd(_, a, b) => _cond_and(ex, a, b, path)
+        EAndThen(_, a, b) => _cond_short(ex, a, b, path, false)
+        EOrElse(_, a, b) => _cond_short(ex, a, b, path, true)
         ELogic(x, v) => _cond_other(ex, e, path, v)
         _ => _cond_other(ex, e, path, 0)
     }
@@ -1592,6 +1600,21 @@ fn _cond_and(ex, a, b, path) {
     for (p1, x) in cond(ex, a, path)? {
         for (p2, y) in cond(ex, b, p1)? {   # & evaluates both sides (no short circuit)
             push(out, (p2, x & y))
+        }
+    }
+    return Ok(out)
+}
+
+# a && b (stop = false) / a || b (stop = true): where a is `stop`, that is the value and b is not evaluated.
+fn _cond_short(ex, a, b, path, stop) {
+    let out = []
+    for (p1, x) in cond(ex, a, path)? {
+        if x == stop {
+            push(out, (p1, x))
+        } else {
+            for r in cond(ex, b, p1)? {
+                push(out, r)
+            }
         }
     }
     return Ok(out)
@@ -2410,6 +2433,8 @@ fn ccond(run, e, env) {
     return match e {
         ECmp(_, op, a, b) => _ccmp(run, op, a, b, env)
         EAnd(_, a, b) => _cand(run, a, b, env)
+        EAndThen(_, a, b) => _cshort(run, a, b, env, false)
+        EOrElse(_, a, b) => _cshort(run, a, b, env, true)
         ELogic(_, v) => _clogic(v)
         _ => Err(0)
     }
@@ -2425,6 +2450,12 @@ fn _cand(run, a, b, env) {
     let x = ccond(run, a, env)?
     let y = ccond(run, b, env)?   # (no short circuit)
     return Ok(x & y)
+}
+
+fn _cshort(run, a, b, env, stop) {
+    let x = ccond(run, a, env)?
+    if x == stop { return Ok(x) }
+    return ccond(run, b, env)
 }
 
 fn _clogic(v) {

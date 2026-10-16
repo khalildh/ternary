@@ -662,8 +662,8 @@ class TensorChecker:
                 return C.INTS
             if data == "to_floats" and is_float(d):
                 return C.FVEC
-            if data == "to_trits" and d in ("trit", "ptrit") and r == 2:
-                return C.TRITS
+            if data == "to_trits" and d in ("trit", "ptrit") and r in (1, 2):
+                return C.TRITS if r == 2 else C.TVEC
             raise TernError(f"{what} is not defined on {args[0]}", pos)
         if rule == "tlist":
             t, depth = args[0], 0

@@ -47,12 +47,18 @@ Most mistakes come from assuming tern behaves like Python, C or Rust. It doesn't
    its `if` / `while` / `fn` / `for` / `match`.
 3. **`if` / `while` need a `logic` value** (`true`/`false`), never an int, trit, list or str.
    No truthiness: write `n != 0`, `len(l) > 0`. A condition that is `unknown` is a runtime
-   error; handle it with `match`.
+   error; handle it with `match`, or inside a function returning logic with `c?` (§23: `unknown`
+   returns from the function, `true` / `false` go on).
 4. **`a <=> b` returns a trit** (`'-'`, `'0'`, `'+'`: less / equal / greater), not a number and
-   not a truth value. Use it with `match`; for a condition use `<`, `==`, etc.
-5. **Logic operators are `&` `|` `-`** (AND / OR / NOT). There is no `&&`, `||`, `!`, `not`,
-   `and`, `or`. `&` and `|` **do not short-circuit**: both sides are always evaluated, so
-   `i < len(l) & l[i] > 0` fails when `i == len(l)`. Nest `if`s instead.
+   not a truth value. Use it with `match`; for a condition use `<`, `==`, etc. `Lt` / `Eq` / `Gt`
+   are reserved words for `'-'` / `'0'` / `'+'`: `match a <=> b { Lt => .., Eq => .., Gt => .. }`
+   (lowercase `lt` / `eq` / `gt` are ordinary names, tensor builtins, and would *bind* in a pattern).
+5. **Logic operators are `&&` `||` (short-circuit) and `&` `|` `-`** (AND / OR / NOT; Kleene,
+   §6). There is no `!`, `not`, `and`, `or`. `&` and `|` **do not short-circuit**: both sides are
+   always evaluated, so `i < len(l) & l[i] > 0` fails when `i == len(l)`; write
+   `i < len(l) && l[i] > 0`. `&&` / `||` take **logic only** (for trits / ints / tvecs use `&` /
+   `|`), skip the right side only when the left one decides (`false && _`, `true || _`:
+   `unknown && x` still evaluates x), and bind looser than `&` / `|`.
 6. **Integer `/` rounds to nearest** (ties toward zero): `7 / 2 == 3`, `8 / 3 == 3`,
    `-7 / 2 == -3`, `5 / 3 == 2`. **`%` is balanced**: `|a % b| <= |b|/2`, so `8 % 3 == -1`,
    `7 % 4 == -1`. Test divisibility with `a % b == 0`; test odd with `a % 2 != 0`, never
@@ -87,7 +93,8 @@ Most mistakes come from assuming tern behaves like Python, C or Rust. It doesn't
 14. **`match` must be exhaustive**: trits cover `'-' '0' '+'`, logic covers `true false
     unknown`, ints always need `_`, sum types cover every constructor; guarded arms
     (`p if cond =>`) don't count. In patterns an **uppercase name is a constructor** (`None`,
-    `Circle(r)`) and a lowercase name binds. No string or float patterns.
+    `Circle(r)`) and a lowercase name binds (`lt => ...` catches everything); `Lt` `Eq` `Gt` are
+    the trits `'-'` `'0'` `'+'`, not constructors. No string or float patterns.
 15. **Lists are homogeneous** in compiled code (`[1, "a"]` is a type error) and are shared
     references: `let b = a; push(b, 4)` also changes `a`. Maps and sets are builtins
     (`map_new`, `map_set`, `map_get` → Option, §22), with no `{...}` literal and no `m[k]`.
@@ -153,14 +160,16 @@ print(len(words), join(words, "+"), sqrt(2.0))   # expect: 3 ternary+is+balanced
   still open at the end of the file is an error ("unclosed '('").
 - **Identifiers**: `[A-Za-z][A-Za-z0-9_]*`, or `_` followed by a letter/digit. A lone `_` is the
   wildcard pattern. Names starting with `_` are private to their module.
-- **Keywords**: `let fn return if else while match rot spawn extern true false unknown`.
+- **Keywords**: `let fn return if else while match rot spawn extern true false unknown`, and
+  `Lt Eq Gt`: other spellings of the trit literals `'-' '0' '+'` (anywhere a trit literal goes;
+  they can't name a variable, function, type or constructor).
   Contextual words, ordinary names elsewhere: `type`, `import`, `from`, `as` (at the start of
   a top-level statement), `parallel gpu for in sum min max all any` (in parallel loops),
   `framework` (after `extern`).
 - **Int literals**: decimal `42`, or balanced ternary `0t` + digits `+ - 0`, most significant
   first: `0t+-0+` = 19, `0t-` = -1. No negative literals (`-5` is unary minus), hex or `_`.
 - **Float literals**: `digits.digits` only (`3.0`, `0.25`). No exponent, no bare dot.
-- **Trit literals**: `'-'`, `'0'`, `'+'`. **Logic literals**: `true`, `unknown`, `false`.
+- **Trit literals**: `'-'`, `'0'`, `'+'` (or `Lt`, `Eq`, `Gt`). **Logic literals**: `true`, `unknown`, `false`.
 - **String literals**: `"..."`, escapes `\n \t \r \\ \"` (any other `\x` is "unknown escape").
 - **Operators / punctuation**: `<=> => == != <= >= << >> -> .. + - * / % & | < > = ( ) { } [ ] , ; . : _ ?`.
 - `for`, `in`, `break`, `continue` are not reserved either: `for` starts a loop only as
@@ -205,7 +214,9 @@ import     = "import" path [ "as" NAME ]           (top level only)
 path       = NAME { "." NAME } ;     names = NAME [ "as" NAME ] { "," NAME [ "as" NAME ] } ;
 extern     = "extern" [ ["framework"] STRING ] ( xfn | "{" { xfn NEWLINE } "}" ) ;
 xfn        = "fn" NAME "(" [ NAME ":" TYPE { "," NAME ":" TYPE } ] ")" [ "->" TYPE ] ;
-expr       = or ;
+expr       = oror ;
+oror       = andand { "||" andand } ;                 (short-circuit, logic only)
+andand     = or { "&&" or } ;                         (short-circuit, logic only)
 or         = and { "|" and } ;
 and        = cmp { "&" cmp } ;
 cmp        = sum [ ("<" | "<=" | ">" | ">=" | "==" | "!=" | "<=>") sum ] ;   (no chaining)
@@ -236,9 +247,10 @@ param      = NAME [ ":" ty ] ;                     (annotations: §21)
 Also: "let" pattern [ ":" ty ] "=" expr (irrefutable), TYPE "{" NAME ":" expr { "," ... } [ ".." expr ] "}"
 (record literal), "(" expr "," expr { "," expr } [","] ")" (tuple), postfix "." INT (tuple index).
 Trailing commas are allowed in every comma list; `(a,)` is an error (a tuple has two or more items).
+TRIT is '-' | '0' | '+' | Lt | Eq | Gt.
 ```
 
-Precedence, loosest to tightest: `|`, `&`, comparisons, `+ -`, `* / %`, `<< >>`, unary `-` /
+Precedence, loosest to tightest: `||`, `&&`, `|`, `&`, comparisons, `+ -`, `* / %`, `<< >>`, unary `-` /
 `rot` / `spawn`, then call / index / field / `?` (so `-f(x)?` is `-(f(x)?)`). So `a < b & c < d` means `(a < b) & (c < d)`, and
 `x & 1 == 0` means `x & (1 == 0)` (a type error): parenthesize. `if` / `while` are statements,
 not expressions (`let y = if ...` is an error); `match` and reductions are expressions, and a
@@ -352,6 +364,7 @@ if t == '+' { print("greater") }           # expect: greater
 | unary `-` | negate | negate | negate | NOT | error | negate | negate each |
 | `rot` | each trit `-`→`0`→`+`→`-` | error | rotate | error | error | error | each |
 | `&` / `\|` | min / max of each of the 40 trits | error | min / max | AND / OR | error | error | each |
+| `&&` / `\|\|` | error | error | error | AND / OR, short-circuit | error | error | error |
 | `< <= > >=` | logic | logic | logic (`'-' < '0' < '+'`) | **error** | bytewise | logic | error |
 | `== !=` | logic | logic | logic | logic (`unknown == unknown` is true) | logic | logic | logic (same length) |
 | `<=>` | trit | trit | trit | **error** | trit | trit | error |
@@ -365,6 +378,17 @@ error for every type except `float`, which follows IEEE 754 in both implementati
 (unordered; test with `x != x`). `int(x)` of a huge float rounds exactly and wraps. Kleene logic: `false < unknown < true`; `&` is min, `|` is max, `-` swaps
 true/false.
 
+`a && b` and `a || b` give the same values as `a & b` / `a | b` but evaluate `b` only when it
+can matter: `false && b` is false and `true || b` is true without evaluating `b`; otherwise
+(`a` true or unknown for `&&`, false or unknown for `||`) `b` is evaluated and the result is
+the Kleene min / max. Both operands must be logic (`'+' && '-'`, `1 || 2` are errors: use `&` /
+`|`). They bind looser than `&` / `|` and comparisons, `||` loosest: `a || b && c | d` is
+`a || (b && (c | d))`.
+
+`< <= > >=` also compare two `Option`s of an ordered type (§23): `Some(x) < Some(y)` is
+`x < y`, and any comparison with `None` is `unknown` (SQL's NULL). `==` / `!=` stay structural
+on Options (`None == None` is true); `opt_eq` / `opt_ne` are the NULL-propagating versions.
+
 ```tern
 print(7 / 2, -7 / 2, 8 / 3, 5 / 2, 10 / 4)   # expect: 3 -3 3 2 2
 print(7 % 3, 8 % 3, 7 % 4, -7 % 2, 5 % -3)   # expect: 1 -1 -1 -1 -1
@@ -377,6 +401,16 @@ let z = 0.0
 print(1.0 / z, -1.0 / z, 0.0 / z)            # expect: inf -inf nan
 let n = 0.0 / z
 print(n == n, n != n, n < 1.0, n >= 1.0, n <=> 1.0)   # expect: false true false false '0'
+let l = [3]
+let i = 1
+print(i < len(l) && l[i] > 0, i >= len(l) || l[i] > 0)   # expect: false true
+print(unknown && false, unknown && true, unknown || true, unknown || false)   # expect: false unknown true unknown
+print(true || false && false, (true || false) && false)  # expect: true false
+```
+
+```tern error
+print(1 && 2)
+# error: '&&' is not defined on int
 ```
 
 ## 7. Statements and control flow
@@ -427,7 +461,8 @@ print(grid[1][0], v[2], len(v))   # expect: 7 14 3
 - `for x in c { body }` iterates a list, `ints`, `floats`, `tvec` (x is a trit) or `str` (x is
   a byte, an int 0..255). `c` is evaluated once and its **length is taken when the loop
   starts**: elements `push`ed during the loop are not visited; element k is read when
-  iteration k starts. Maps and sets: loop over `map_keys(m)` / `map_items(m)` / `set_items(s)`.
+  iteration k starts. Maps and sets: loop over `map_keys(m)` / `map_items(m)` / `set_items(s)`;
+  the three trits / logic values: `for t in trit_values()` / `for b in logic_values()` (§8).
 - The loop variable is a new binding per iteration (a closure captures that iteration's
   value). `for _ in ...` ignores it; `for (a, b) in pairs` destructures a tuple pattern.
 - `break` leaves the innermost `while` / `for`; `continue` goes to its next iteration (for
@@ -499,6 +534,43 @@ print(classify(-2), classify(0), name(-1), name(7), verdict(1 < 2 & unknown))
 # expect: negative zero minus one many maybe
 let abs3 = match -3 <=> 0 { '-' => { let p = 0 - -3; p }, _ => -3 }
 print(abs3)   # expect: 3
+```
+
+**Orderings.** `Lt`, `Eq` and `Gt` are reserved words for the trits `'-'`, `'0'` and `'+'`, so a
+three-way comparison reads as one: in patterns they are exactly the trit literals (they
+cover the same values for exhaustiveness and mix with `'-' '0' '+'`), and in expressions they
+are trit values (a comparator can `return Lt`). They are uppercase because a lowercase name in a
+pattern binds a variable (`lt => ...` matches everything), and `lt` / `eq` / `gt` are ordinary
+names (and the elementwise tensor comparisons, §31). To loop over the three trits or the three
+logic values use the prelude's `trit_values()` (`['-', '0', '+']`) and `logic_values()`
+(`[false, unknown, true]`).
+
+```tern
+fn order(a, b) {
+    return match a <=> b { Lt => "less", Eq => "same", Gt => "greater" }
+}
+print(order(1, 2), order("b", "b"), order(2.5, 1.0))   # expect: less same greater
+fn by_len_desc(a, b) { return match len(a) <=> len(b) { Lt => Gt, Eq => a <=> b, Gt => Lt } }
+print(sorted_by(["bb", "a", "ccc", "ab"], by_len_desc))   # expect: ["ccc", "ab", "bb", "a"]
+print(Lt == '-', Eq, match sign(-4) { Lt => -1, '0' => 0, Gt => 1 })   # expect: true '0' -1
+for t in trit_values() { print(t, logic(t), int(t)) }
+# expect: '-' false -1
+# expect: '0' unknown 0
+# expect: '+' true 1
+for b in logic_values() { print(b, -b, b | unknown) }
+# expect: false true unknown
+# expect: unknown unknown unknown
+# expect: true false true
+```
+
+```tern error
+print(match 3 <=> 4 { Lt => "less", Gt => "greater" })
+# error: non-exhaustive match: missing '0'
+```
+
+```tern error
+type Ordering = Lt | Eq | Gt
+# error: Lt is a reserved word, the trit '-'
 ```
 
 ## 9. Functions, closures, generics
@@ -653,6 +725,41 @@ print(rational(7, 2) <=> rational(10, 3), float(rational(1, 4)))   # expect: '+'
 print(floor(-1.5), round(2.5), pow(2.0, 10.0), min(0.0, -0.0), abs(-2.5))   # expect: -2.0 2.0 1024.0 0.0 2.5
 ```
 
+### Digits of ints and tfloats
+
+An int n *is* its 40 balanced digits d0 .. d39 (least significant first, n = Σ di·3^i), and
+these builtins read and write them directly, without a `tvec` (they are builtins, not `n[i]`:
+indexing is for lists and vectors). Negative numbers need no special case: the digits of -n are
+those of n negated.
+
+| builtin | result |
+|---|---|
+| `trit_at(n, i)` | digit i of n as a trit; `0 <= i < 40`, else an error (`trit_at(): digit 40 out of range 0..39`). Same as `tvec_of(n)[i]` |
+| `with_trit(n, i, t)` | n with digit i replaced by trit t: `n + (int(t) - int(trit_at(n, i))) * 3^i`, always in range (no wrap); i as for `trit_at` |
+| `trit_weight(n)` | number of nonzero digits (ternary Hamming weight): 0 for 0, 40 for ±`INT_MAX` |
+| `trit_len(n)` | number of significant digits: the least k with \|n\| <= (3^k - 1) / 2, i.e. `len(tern(n)) - 2` except `trit_len(0) == 0`; at most 40 |
+| `tfloat_parts(x)` | the tuple `(m, e)` of ints with x = m · 3^e exactly, normalized: m is not a multiple of 3 (no trailing zero trits; \|m\| <= `INT_MAX`, the 40-trit mantissa), and zero is `(0, 0)`. Equal tfloats have equal parts |
+| `tfloat_from_parts(m, e)` | the tfloat m · 3^e, exactly (every int fits the mantissa), normalized as above; an error if the normalized exponent passes `INT_MAX` |
+
+So `tfloat_from_parts(tfloat_parts(x).0, tfloat_parts(x).1) == x` for every tfloat x, and
+`tfloat_parts(tfloat_from_parts(m, e))` is `(m / 3^k, e + k)` for the largest k with 3^k
+dividing m. Both take O(1) time in compiled code (one division by a power of 3 per digit access).
+
+```tern
+let n = 0t+-0+                     # 19
+print(trit_at(n, 0), trit_at(n, 1), trit_at(n, 3), trit_at(-n, 3), trit_at(n, 39))   # expect: '+' '0' '+' '-' '0'
+print(with_trit(n, 1, '+'), tern(with_trit(n, 2, '0')), trit_len(with_trit(INT_MAX, 39, '0')), with_trit(-1, 0, '+'))   # expect: 22 0t+00+ 39 1
+print(trit_weight(n), trit_len(n), trit_len(0), trit_len(13), trit_len(14), trit_weight(-INT_MAX))   # expect: 3 4 0 3 4 40
+print(tfloat_parts(tfloat(18)), tfloat_parts(tfloat(1) / tfloat(3)), tfloat_parts(tfloat(0)))   # expect: (2, 2) (1, -1) (0, 0)
+let (m, e) = tfloat_parts(tfloat(1) / tfloat(7))
+print(trit_len(m), tfloat_from_parts(m, e) == tfloat(1) / tfloat(7), tfloat_from_parts(-45, -2))   # expect: 40 true 0t-++ (=-5)
+```
+
+```tern error
+print(trit_at(5, 40))
+# error: trit_at(): digit 40 out of range 0..39
+```
+
 ## 13. Trit vectors (`tvec`)
 
 Fixed-length vectors of trits (NEON-accelerated when compiled). Element 0 is printed first;
@@ -670,8 +777,17 @@ changes the variable v and nothing else.
 | `tvec_count(v, t)` | number of trits equal to t |
 | `tvec_all(v)` / `tvec_any(v)` | Kleene AND / OR over all trits, as logic (empty: true / false) |
 | `tvec_dot(a, b)` | int: sum of `a[i] * b[i]` (equal lengths), four plane popcounts; usable in `parallel` bodies |
+| `tvec_hamming(a, b)` | int: number of positions where a and b differ (equal lengths); `parallel`-safe |
+| `tvec_agree(a, b)` | int: number of positions where a and b hold the same nonzero trit (equal lengths); `parallel`-safe |
+| `tvec_sum(v)` | int: sum of the trits, `tvec_count(v, '+') - tvec_count(v, '-')`; `parallel`-safe |
+| `tvec_find(v, t)` | int: first index of trit t, or -1 (like `find` on strings); `parallel`-safe |
+| `tvec_concat(a, b)` | a new tvec: the trits of a, then those of b |
+| `tvec_repeat(v, k)` | v k times in a row (`k >= 0`; `k = 0` gives the empty tvec) |
+| `tvec_reverse(v)` | trit i is `v[len - 1 - i]` |
+| `tvec_rotl(v, k)` / `tvec_rotr(v, k)` | cyclic rotation toward / away from index 0: `tvec_rotl(v, k)[i] == v[(i + k) % len]`; any int k (taken mod len, negative k turns the other way); an empty tvec stays empty |
 | `a & b`, `a \| b`, `-v`, `rot v` | trit-wise min / max / negate / rotate (equal lengths) |
 | `a == b`, `a != b` | whole-vector equality (equal lengths); no ordering |
+| `tvec_gf3_add(a, b)` ... `tvec_accept(a, b)`, `tvec_matches(rule, key)` | GF(3), consensus, accept-anything elementwise; wildcard match (below) |
 | `v[lo..hi]` | a new tvec of trits `lo <= i < hi` (`0 <= lo <= hi <= len`; may be empty) |
 | `v[i] = t` | rebinds the variable v to v with trit i replaced (`0 <= i < len`) |
 
@@ -681,6 +797,28 @@ print(v, v[0], len(v), -v, rot v)        # expect: <tvec 3:+0-> '+' 3 <tvec 3:-0
 print(tvec_count(tvec_of(19), '+'), tvec_int(tvec_of(-7)), tvec_any(tvec(['-', '0'])))   # expect: 2 -7 unknown
 print(tvec_dot(v, tvec(['+', '+', '+'])), tvec_dot(v, v))   # expect: 0 2
 print(v[1..3], v[0..0], tvec_of(19)[0..4])   # expect: <tvec 2:0-> <tvec 0:> <tvec 4:+0-+>
+print(tvec_concat(v, tvec(['+'])), tvec_repeat(tvec(['+', '-']), 2), tvec_reverse(v))   # expect: <tvec 4:+0-+> <tvec 4:+-+-> <tvec 3:-0+>
+print(tvec_rotl(v, 1), tvec_rotr(v, 1), tvec_rotl(v, 0 - 1), tvec_rotl(v, 7))   # expect: <tvec 3:0-+> <tvec 3:-+0> <tvec 3:-+0> <tvec 3:0-+>
+let u = tvec(['+', '-', '0'])
+print(tvec_hamming(v, u), tvec_agree(v, u), tvec_sum(u), tvec_find(v, '-'), tvec_find(u, '+'))   # expect: 2 1 0 2 0
+```
+
+`tvec_rotl` / `tvec_rotr` and the other builders read their arguments with word-wide shifts of the
+bit planes (no per-trit loop); the counts are plane popcounts: `tvec_hamming(a, b)` is the popcount of
+`(a.p ^ b.p) | (a.n ^ b.n)`, `tvec_agree(a, b)` that of `(a.p & b.p) | (a.n & b.n)`. Rotation is the
+shift of a cyclic code (`tvec_rotr(c, 1)` is the codeword `x * c(x) mod (x^len - 1)`, trit i being the
+coefficient of x^i):
+
+```tern
+let w = tvec(['+', '0', '0', '-', '0'])
+let seen = []
+for k in 0..len(w) { push(seen, tvec_find(tvec_rotr(w, k), '-')) }
+print(seen, tvec_hamming(w, tvec_rotl(w, 5)), tvec_hamming(w, -w))   # expect: [3, 4, 0, 1, 2] 0 2
+```
+
+```tern error
+print(tvec_hamming(tvec_zeros(3), tvec_zeros(4)))
+# error: tvec_hamming() on tvecs of lengths 3 and 4
 ```
 
 **Element assignment has value semantics.** `v[i] = t` never changes another variable, a list
@@ -712,6 +850,49 @@ xs[0][1] = '+'
 # error: tvec element assignment needs a variable
 ```
 
+### GF(3) and the trit algebra
+
+Balanced trits are the field **GF(3)**: `'-'` is -1 ≡ 2 (mod 3), so add and subtract wrap
+(`'+' + '+'` is `'-'`), multiplication is the ordinary product, and every nonzero element is its
+own inverse. Two more operations come from ternary logic: **consensus** keeps a trit where both
+sides agree and gives `'0'` otherwise, and **accept-anything** lets `'0'` ("no opinion") yield to
+the other side, keeps agreeing trits and cancels opposite ones to `'0'` (it is the saturating sum,
+`max(-1, min(1, a + b))`). On trits (inline in compiled code; usable in `parallel` bodies):
+
+| a, b → | `gf3_add` | `gf3_sub` | `gf3_mul` | `consensus` | `accept` |
+|---|---|---|---|---|---|
+| `-` `-` | `+` | `0` | `+` | `-` | `-` |
+| `-` `0` | `-` | `-` | `0` | `0` | `-` |
+| `-` `+` | `0` | `+` | `-` | `0` | `0` |
+| `0` `-` | `-` | `+` | `0` | `0` | `-` |
+| `0` `0` | `0` | `0` | `0` | `0` | `0` |
+| `0` `+` | `+` | `-` | `0` | `0` | `+` |
+| `+` `-` | `0` | `-` | `-` | `0` | `0` |
+| `+` `0` | `+` | `+` | `0` | `0` | `+` |
+| `+` `+` | `-` | `0` | `+` | `+` | `+` |
+
+The tvec versions apply them elementwise to equal-length vectors (`tvec_gf3_add`, `tvec_gf3_sub`,
+`tvec_gf3_mul`, `tvec_consensus`, `tvec_accept`), and `tvec_matches(rule, key)` is a TCAM row:
+`true` iff `key[i] == rule[i]` wherever `rule[i]` is not `'0'` (`'0'` in the rule = don't care), else
+`false`. Each is a handful of whole-plane bit operations, no per-trit loop (tern/tvec.py lists the
+formulas; `tvec_matches` doesn't allocate and is allowed in `parallel` bodies). Arguments must be
+trits (not ints or logic: `sign(n)`, `trit(l)` convert); different tvec lengths are an error.
+
+```tern
+print(gf3_add('+', '+'), gf3_sub('-', '+'), gf3_mul('-', '-'), consensus('+', '-'), accept('0', '-'))   # expect: '-' '+' '+' '0' '-'
+let a = tvec(['+', '+', '-', '0', '-'])
+let b = tvec(['+', '-', '-', '+', '0'])
+print(tvec_gf3_add(a, b), tvec_gf3_mul(a, b), tvec_gf3_sub(tvec_gf3_add(a, b), b) == a)   # expect: <tvec 5:-0++-> <tvec 5:+-+00> true
+print(tvec_consensus(a, b), tvec_accept(a, b))   # expect: <tvec 5:+0-00> <tvec 5:+0-+->
+let rule = tvec(['+', '0', '-', '0'])            # '+' at 0, '-' at 2, the rest don't care
+print(tvec_matches(rule, tvec(['+', '-', '-', '+'])), tvec_matches(rule, tvec(['+', '-', '0', '+'])))   # expect: true false
+```
+
+```tern error
+print(tvec_gf3_add(tvec_zeros(3), tvec_zeros(4)))
+# error: tvec_gf3_add() on tvecs of lengths 3 and 4
+```
+
 No ordering: `<`, `<=`, `<=>` on tvecs are errors. Trit 0 is the *least* significant digit
 (`tvec_int`), so a lexicographic order from index 0 would disagree with the numeric one, and
 neither is the obvious meaning; compare `tvec_int(a) <=> tvec_int(b)` (≤ 40 trits) or write
@@ -729,10 +910,13 @@ shadowed. Model / training builtins are in §19.
 | `print(a, ...)` | values joined by one space, newline; inside a list / map / set / record / tuple / variant, strings are quoted (`["a"]`, `{"k": 1}`, `P { s: "x" }`). Compiled: no fns / `()`; one `print` is one whole line even across tasks |
 | `tern(n)` | int → balanced-ternary str, `tern(19) == "0t+-0+"` |
 | `sign(n)` | int → trit |
+| `trit_at(n, i)`, `with_trit(n, i, t)`, `trit_weight(n)`, `trit_len(n)` | digit i (0..39) of an int as a trit / the int with it replaced / number of nonzero digits / of significant digits (§12) |
+| `tfloat_parts(x)`, `tfloat_from_parts(m, e)` | tfloat ↔ its exact normalized `(mantissa, exponent)`, x = m · 3^e (§12) |
 | `abs(x)`, `min(a, b)`, `max(a, b)` | int or float, same type out (`min`/`max` return b only if strictly smaller / larger) |
 | `int(x)` | trit → -1/0/1; float / tfloat / rational / decimal → nearest int (ties even), wrapped |
 | `float(x)` | int / tfloat / rational / decimal → nearest double |
 | `logic(t)`, `trit(l)` | trit ↔ logic (`'+'`↔true, `'0'`↔unknown, `'-'`↔false) |
+| `gf3_add(a, b)`, `gf3_sub(a, b)`, `gf3_mul(a, b)`, `consensus(a, b)`, `accept(a, b)` | the trit algebra (GF(3), consensus, accept-anything) on two trits; elementwise `tvec_*` versions: §13 |
 | `tfloat(x)`, `decimal(x)`, `rational(x)`, `rational(a, b)` | §12 |
 | `len(x)` | list / str (bytes) / tvec / ints / floats → int |
 | `push(l, v)` | append to a list in place |
@@ -747,7 +931,7 @@ shadowed. Model / training builtins are in §19.
 | `try_get(l, i)` | `Some(l[i])` or `None` (never fails) |
 | `try_parse_int(s)`, `try_parse_float(s)`, `try_read_file(p)`, `try_read_lines(p)`, `try_read_bytes(p)` | `Ok(value)` / `Err(message)` instead of a runtime error |
 | `try_find(s, sub)`, `get_env(name)` | `Option` instead of -1 / `""` |
-| Option / Result helpers | `unwrap_or`, `is_some`, `is_none`, `map_option`, `and_then`, `ok_or`, `is_ok`, `is_err`, `result_or`, `map_result`, `map_err`, `and_then_result`, `ok` (prelude, §20) |
+| Option / Result helpers | `unwrap_or`, `is_some`, `is_none`, `map_option`, `and_then`, `ok_or`, `is_ok`, `is_err`, `result_or`, `map_result`, `map_err`, `and_then_result`, `ok`, `opt_eq`, `opt_ne` (prelude, §20, §23) |
 
 **Program arguments, environment, exit**
 
@@ -976,14 +1160,14 @@ Body rules (checked statically, the same in both implementations):
   functions, nested `parallel for`, calling closures / function values, values that allocate
   (strings, software numbers, tvec operations).
 - Calls: pure builtins (`abs min max sign int float logic trit len tvec_get tvec_len tvec_count
-  tvec_all tvec_any tvec_dot`) and *parallel-safe* top-level functions — ones using only their
-  parameters and locals (no outside variables except `INT_MAX`), writing nothing outside,
+  tvec_all tvec_any tvec_dot tvec_hamming tvec_agree tvec_sum tvec_find tvec_matches gf3_add gf3_sub gf3_mul consensus
+  accept`) and *parallel-safe* top-level functions — ones using only their parameters and locals (no outside variables except `INT_MAX`), writing nothing outside,
   not printing / allocating, and calling only parallel-safe functions. Recursion: CPU only.
 - A reduction's body writes no arrays and ends with an expression, the iteration's value.
   Reductions may be nested in a parallel body (they run sequentially there).
 - `gpu`: ints, trits, logic, `ints` / int-trit-logic lists / tvec (read); **no floats**
   (Metal has no f64) and only the builtins above minus `tvec_count` / `tvec_all` / `tvec_any` /
-  `tvec_dot` (the bit builtins below work). The compiler rejects these at compile time; the interpreter before the program runs
+  `tvec_dot` / `tvec_hamming` / `tvec_agree` / `tvec_sum` / `tvec_find` / `tvec_matches` and the trit algebra (`gf3_*`, `consensus`, `accept`; the bit builtins below work). The compiler rejects these at compile time; the interpreter before the program runs
   (float literals, unsupported builtins) or when the loop starts (outside float values), with the
   same message. Results are bit-identical to the CPU, wrap included.
 - Kernels that need threadgroup memory, barriers, simdgroup reductions or the matrix units are
@@ -1199,7 +1383,8 @@ print(where((0, 0)), where((-2, 0)), where((1, 1)))   # expect: origin west off 
 The prelude (available everywhere; your own definition of a name wins) has
 `type Option[a] = Some(a) | None` and `type Result[a, e] = Ok(a) | Err(e)` with `unwrap_or`,
 `is_some`, `is_none`, `map_option`, `and_then`, `ok_or`, `is_ok`, `is_err`, `result_or`,
-`map_result`, `map_err`, `and_then_result`, `ok` and `get_env(name)` (an `Option[str]`).
+`map_result`, `map_err`, `and_then_result`, `ok`, `opt_eq`, `opt_ne` (§23) and `get_env(name)` (an
+`Option[str]`).
 
 ```tern
 fn find(xs, x) {
@@ -1234,7 +1419,7 @@ let Some(x) = Some(1)
 §23 covers `?`, `unwrap` / `expect` and the `try_` builtins.
 
 `==` / `!=` compare records, sum values and tuples structurally (not when a component is a list
-or function); `<` and `<=>` are not defined on them. `print` writes them as in source, with
+or function); `<` and `<=>` are not defined on them (except `< <= > >=` on an `Option`, §23). `print` writes them as in source, with
 strings inside quoted. Types defined in a module are imported like functions
 (`from shapes import Shape, Circle`); see tern/README.md "User-defined types" for the
 representation in compiled code.
@@ -1502,6 +1687,49 @@ print(f("1"))
 # error: '?' on Result[int, str] returns Err(str), so the function must return Result[_, str], not Result[?, int]
 ```
 
+**`?` on logic** propagates `unknown` the same way: `c?` is `c` when it is `true` or `false`, and
+on `unknown` it **returns `unknown` from the enclosing function** at once. The function must
+return logic (every `return` gives a logic value; the compiler checks it, with the same placement
+rules as above). It turns a three-valued question into a two-valued one where `if` / `while`
+need it (they stop the program on `unknown`): "if any input is unknown, the answer is unknown".
+That is the rule for `==` / `<`-style tests and for `&` with a `true` side, but not for every
+Kleene operator: `false & unknown` is `false`, while a function that stops at the `unknown`
+answers `unknown`. Test the deciding values first, or use `&` / `|` directly, where that matters.
+
+```tern
+fn known_positive(x) { if x == 0 { return unknown }; return x > 0 }   # 0 stands for "no reading"
+fn all_above(xs, lo) {          # unknown if any reading is missing
+    for x in xs {
+        if -known_positive(x - lo)? { return false }
+    }
+    return true
+}
+print(all_above([5, 7], 3), all_above([5, 1], 3), all_above([5, 3, 9], 3))   # expect: true false unknown
+fn implies(a, b) {
+    if a? { return b }
+    return true
+}
+print(implies(true, false), implies(false, unknown), implies(unknown, true))   # expect: false true unknown
+```
+
+```tern error compiled
+fn f(c) {
+    if c? { return 1 }
+    return 0
+}
+print(f(true))
+# error: '?' on logic returns unknown, so the function must return logic, not int
+```
+
+```tern error compiled
+fn f(n) {
+    let x = (n + 1)?
+    return x
+}
+print(f(3))
+# error: '?' needs an Option, a Result or logic, got int
+```
+
 **Unwrapping.** `unwrap(x)` and `expect(x, msg)` take an Option or a Result and give the inner
 value, or stop the program: `unwrap` with `unwrap() on None` / `unwrap() on Err(<error>)` (the
 error printed as `print` writes it, so in compiled code its type must be printable), `expect`
@@ -1519,6 +1747,29 @@ print(pick(Some("ok")), unwrap_or(try_get([1, 2], 5), 0))   # expect: ok 0
 ```tern error
 print(unwrap(try_parse_int("12a")))
 # error: unwrap() on Err("parse_int(): cannot parse '12a'")
+```
+
+**Comparing Options: `None` as an unknown value.** `< <= > >=` on two `Option[T]` (T a
+number, trit, str, or again an Option of one) compare the contents, and give `unknown` when
+either side is `None`, so a missing value propagates through Kleene logic like SQL's NULL: a
+filter that keeps rows whose condition is `true` drops it. `==` / `!=` are unchanged: they compare
+structurally, so `None == None` is true (SQL's `IS NOT DISTINCT FROM`, what grouping needs);
+the prelude's `opt_eq(a, b)` / `opt_ne(a, b)` are the lifted ones (`unknown` if either is
+`None`, else `x == y` / `x != y`). `<=>` is not defined on Options (a trit has no unknown).
+examples/algorithms/nulldb.tern builds SQL's NULL semantics on these.
+
+```tern
+let price = Some(120)
+let missing: Option[int] = None
+print(price > Some(100), missing > Some(100), Some("a") < Some("b"))   # expect: true unknown true
+print(missing == None, opt_eq(missing, None), opt_ne(price, Some(5)))   # expect: true unknown true
+fn keep(o) { return match o > Some(100) && o < Some(200) { true => "keep", false => "drop", unknown => "drop (NULL)" } }
+print(keep(price), keep(Some(50)), keep(missing))   # expect: keep drop drop (NULL)
+```
+
+```tern error
+print(Some(true) < Some(false))
+# error: '<'
 ```
 
 The failing builtins remain for programs where any error should simply stop with a message
@@ -1580,6 +1831,7 @@ print(binary_search(l, 3), binary_search(l, 4), lower_bound(l, 4))   # expect: S
 | `min_of(l)`, `max_of(l)` | `Some` first smallest / largest by `<=>`, `None` if empty |
 | `sum(l)` | sum of a list of ints (0 if empty) |
 | `range(n)` | `[0, 1, ..., n-1]` (`[]` if n <= 0) |
+| `trit_values()`, `logic_values()` | `['-', '0', '+']` / `[false, unknown, true]` (a new list each call) |
 | `zip(a, b)` | `[(a[0], b[0]), ...]`, as long as the shorter |
 | `map(l, f)`, `filter(l, keep)`, `fold(l, init, f)` | as usual; `f(acc, x)` for fold |
 | `pop(l)` (builtin) | remove and return the last item |
@@ -1785,8 +2037,10 @@ prints `error: line:col: message`). `tern.check` adds the source line, a caret a
 | `expected ',', got 'e3'` | no float exponents |
 | `unexpected '='` | no `+=`: `x = x + 1` |
 | `comparisons don't chain` | `a < b & b < c` |
-| `index 3 out of range for length 3` | `&` doesn't short-circuit; nest `if`s |
+| `index 3 out of range for length 3` | `&` doesn't short-circuit; use `&&` (or nest `if`s) |
 | `non-exhaustive match: missing '0'` / `on integers: add a _ arm` | add the arm or `_` |
+| `Lt is a reserved word, the trit '-'` | `Lt` / `Eq` / `Gt` are trit literals (§8): name the constructor or variable otherwise |
+| `'?' on logic returns unknown, so the function must return logic` | `c?` returns `unknown` (§23); to branch without returning, `match` on it |
 | `undefined name 'x'` | typo (hint suggests), block scope, or fn used before its `fn` ran |
 | `print is not defined on fn(int) -> int` / `on unit` | show something else (compiled code can't print functions); add `return` |
 | `print can't be used as a function value in compiled code` | builtins with a variable number of arguments aren't values: pass a `fn` that calls it (§9) |
@@ -2173,11 +2427,26 @@ Both implementations give identical bits for every operation (`tern/tensor.py` i
 |---|---|
 | `tensor(xs, "int8")` | from a list (rank 1), a list of lists (rank 2), ... of int / float / trit |
 | `zeros("float32", [rows, cols])` | zeros; the shape list literal's length is the rank |
-| `tensor_of(v)` / `to_ints(t)`, `to_floats(t)`, `to_trits(t)` | from / to `ints` (int64, rank 1), `floats` (float64), `trits` (trit, rank 2), `tvec` (trit, rank 1); `to_*` flatten row-major |
+| `tensor_of(v)` / `to_ints(t)`, `to_floats(t)`, `to_trits(t)` | from / to `ints` (int64, rank 1), `floats` (float64), `trits` (trit, rank 2), `tvec` (trit, rank 1); `to_ints` / `to_floats` flatten row-major; `to_trits` of a trit or ptrit tensor gives `trits` for rank 2, a `tvec` for rank 1 |
 | `cast(t, "int16")` | convert: floats round half to even, then every conversion **saturates**; qN ↔ int / qM shifts (rounding half up); nan is an error |
 | `cast_sr(t, "int8", seed, ctr)` | float → integer dtype with **stochastic rounding**: up with probability frac, from the counter-based PRNG (`rnd32(i, key(seed, ctr))`, i the row-major index): reproducible, independent of threads |
 | `load_tensor(path, "int8", 2)` | `.npy`, `"f.npz#name"`, `.t5` / `"f.t5#name"`; integer data must fit the dtype; a 0-d array loads as shape [1] |
 | `save_tensor(path, t)` | `.npy` (trit as int8, qN as its raw int32) |
+
+A `tvec` and a rank-1 trit tensor are the same trits in two representations (bit planes for the tvec ops,
+one byte per trit for tensor arithmetic), so a ternary vector moves between them without element loops.
+Ternarizing is `cast` and the comparisons: `cast(x, "trit")` rounds (floats, half to even) and saturates,
+`gt(x, c) - lt(x, -c)` is the threshold quantizer (+1 above c, -1 below -c, else 0; one fused pass).
+
+```tern
+let v = tvec(['+', '0', '-', '+'])
+let t = tensor_of(v)                                # tensor[trit, 1]
+print(t, to_trits(t * tensor([1, 1, 1, 0], "trit")) == tvec(['+', '0', '-', '0']))
+# expect: <tensor trit [4]: [1, 0, -1, 1]> true
+let x = tensor([0.4, -0.6, 2.5, -0.2], "float32")
+print(cast(x, "trit"), gt(x, 0.3) - lt(x, -0.3), to_trits(cast(tensor([7, -7, 0], "int32"), "ptrit")))
+# expect: <tensor trit [4]: [0, -1, 1, 0]> <tensor trit [4]: [1, -1, 1, 0]> <tvec 3:+-0>
+```
 
 **Shape and views.** Indexing, slices, `transpose` and `reshape` of contiguous data are **views**
 that share storage (writes through one are seen by the other); every other operation returns a

@@ -129,11 +129,12 @@ def test_equations_not_supported(tmp_path):
 
 
 def test_tokens_match_python_lexer():
-    src = (ROOT / "tern/std/sexpr.tern").read_text() + '\nlet s = "é→\\n" + "x" ; let p\'\' = 0t+- # c\n(1,\n2)\n'
+    src = (ROOT / "tern/std/sexpr.tern").read_text() + '\nlet s = "é→\\n" + "x" ; let p\'\' = 0t+- # c\n(1,\n2)\nlet q = a && b || c &\n d | Lt == Gt\n'
     prog = r'''import tlex
 let t = unwrap(tlex.lex(args()[0]))
 for i in 0..len(t.kind) {
-    print(format("{} {} {}:{}", tlex.KIND_NAMES[t.kind[i]], tlex.py_repr(t.val[i]), t.line[i], t.col[i]))
+    let v = match t.kind[i] == tlex.K_TRIT { true => str(t.num[i]), _ => t.val[i] }
+    print(format("{} {} {}:{}", tlex.KIND_NAMES[t.kind[i]], tlex.py_repr(v), t.line[i], t.col[i]))
 }
 '''
     out = []

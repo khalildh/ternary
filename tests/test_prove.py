@@ -127,6 +127,51 @@ def test_theorems_proved():
     checks(PROVED)
 
 
+SHORT_CIRCUIT = """
+fn clamp(x) {
+    if x >= 0 && x <= 10 {
+        return x
+    }
+    if x < 0 || x == 0 {
+        return 0
+    }
+    return 10
+}
+fn count_up(n) {
+    let i = 0
+    while i < n {
+        invariant 0 <= i && i <= n
+        decreases n - i
+        i = i + 1
+    }
+    return i
+}
+theorem clamp_low(x) {
+    requires x < 0
+    ensures clamp(x) == 0
+}
+theorem clamp_mid(x) {
+    requires 0 <= x && x <= 10
+    ensures clamp(x) == x
+}
+theorem clamp_high(x) {
+    requires x > 10
+    ensures clamp(x) == 10
+}
+theorem counts(n) {
+    requires n >= 0
+    ensures count_up(n) == n
+}
+print(clamp(-3), clamp(4), clamp(12), count_up(5))
+"""
+
+
+def test_short_circuit_conditions():
+    # && / || in conditions, requires and invariants: proved like & / | (int comparisons are never unknown)
+    assert run(SHORT_CIRCUIT) == "0 4 10 5\n"
+    checks(SHORT_CIRCUIT)
+
+
 MORE = """
 fn sum_while(n) {
     let s = 0

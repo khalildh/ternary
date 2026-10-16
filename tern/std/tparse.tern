@@ -38,26 +38,28 @@ fn _prec(o: str) -> int {
     let n = len(o)
     if n == 0 { return 0 }
     if n == 1 { return _PREC1[o[0]] }
-    if o == "<<" | o == ">>" { return 6 }
-    if o == "<=" | o == ">=" | o == "==" | o == "!=" | o == "<=>" { return 3 }
+    if o == "||" { return 1 }
+    if o == "&&" { return 2 }
+    if o == "<<" | o == ">>" { return 8 }
+    if o == "<=" | o == ">=" | o == "==" | o == "!=" | o == "<=>" { return 5 }
     return 0
 }
 
-# the precedence of one-byte operators, by byte
+# the precedence of one-byte operators, by byte (tern/parser.py LEVELS: || && | & comparisons + - * / % @ << >>)
 fn _prec1() -> list[int] {
     let t: list[int] = []
     for b in 0..256 {
         let v = 0
         if b == 43 | b == 45 {
-            v = 4
+            v = 6
         } else if b == 42 | b == 47 | b == 37 | b == 64 {
-            v = 5
+            v = 7
         } else if b == 60 | b == 62 {
-            v = 3
+            v = 5
         } else if b == 38 {
-            v = 2
+            v = 4
         } else if b == 124 {
-            v = 1
+            v = 3
         }
         push(t, v)
     }
@@ -236,7 +238,8 @@ fn _adv(p: Parser) -> int {
 # repr of a token's value (None for newline / eof), as tern/parser.py's messages write {tok.value!r}
 fn _vrepr(p: Parser, j: int) -> str {
     let k = p.kind[j]
-    if k <= 2 { return p.val[j] }
+    if k == 2 { return str(p.num[j]) }
+    if k <= 1 { return p.val[j] }
     if k >= 8 { return "None" }
     return tlex.py_repr(p.val[j])
 }
@@ -246,6 +249,13 @@ fn _got(p: Parser, j: int) -> str {
     let k = p.kind[j]
     if k >= 8 { return tlex.py_repr(tlex.KIND_NAMES[k]) }
     return _vrepr(p, j)
+}
+
+# `Lt` / `Eq` / `Gt` where a name is expected (tern/parser.py Parser.expect).
+fn _trit_word_err(p: Parser, i: int) -> (str, int, int) {
+    let t = "-0+"[p.num[i] + 1..p.num[i] + 2]
+    return _err(p, i, p.val[i] + " is a reserved word, the trit '" + t + "' (Lt / Eq / Gt are '-' / '0' / '+'): it " +
+                      "can't be used as a name")
 }
 
 fn _iname_err(p: Parser, i: int) -> (str, int, int) {
@@ -264,6 +274,7 @@ fn _expect(p: Parser, kind: int, value: str) -> Result[int, (str, int, int)] {
         }
     }
     if kind == 4 & k == 5 { return Err(_iname_err(p, i)) }
+    if kind == 4 & k == 2 & tlex.is_trit_word(p.val[i]) { return Err(_trit_word_err(p, i)) }
     if k != kind | (value != "" & p.val[i] != value) {
         let want = value
         if want == "" {
@@ -577,6 +588,9 @@ fn _statement(p: Parser) -> Result[list[SX], (str, int, int)] {
                                                                          p.val[i + 2] == ":")
         _adv(p)
         if -simple {
+            if p.kind[p.st[0]] == 2 & tlex.is_trit_word(p.val[p.st[0]]) {   # `let Lt = ...`: a reserved word
+                _expect_name(p)?
+            }
             let pat = _pattern(p)?
             let pann = _opt_ann(p)?
             _expect(p, 7, "=")?
@@ -1002,9 +1016,9 @@ fn _binary(p: Parser, minp: int) -> Result[SX, (str, int, int)] {
         if prec < minp | prec == 0 { break }
         p.st[0] = j + 1
         let right = _binary(p, prec + 1)?
-        if prec == 3 {
+        if prec == 5 {
             let c = p.st[0]
-            if p.kind[c] == 7 & _prec(p.val[c]) == 3 {
+            if p.kind[c] == 7 & _prec(p.val[c]) == 5 {
                 return Err(_err(p, c, "comparisons don't chain; combine them with & or |"))
             }
         }

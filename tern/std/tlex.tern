@@ -47,9 +47,9 @@ fn _classes() -> list[int] {
             push(c, 6)
         } else if b == 39 {
             push(c, 7)
-        } else if _one_of(b, "@+*/%&|(){}[],;:?^") {
+        } else if _one_of(b, "@+*/%(){}[],;:?^") {
             push(c, 8)
-        } else if _one_of(b, "<>=-!.") {
+        } else if _one_of(b, "<>=-!.&|") {
             push(c, 9)
         } else {
             push(c, 0)
@@ -285,7 +285,9 @@ fn lex(src: str) -> Result[Toks, (str, int, int)] {
                         }
                     }
                 }
-                if _is_keyword(word) {
+                if is_trit_word(word) {
+                    _add(t, 2, word, _trit_word_value(word), line, col)   # Lt / Eq / Gt: trit literals
+                } else if _is_keyword(word) {
                     _add(t, 6, word, 0, line, col)
                 } else {
                     _add(t, 4, word, 0, line, col)
@@ -596,6 +598,16 @@ fn _kw_first() -> list[int] {
 
 let _KW_FIRST = _kw_first()
 
+# Lt / Eq / Gt: reserved words read as the trits '-' / '0' / '+' (tern/lexer.py TRIT_WORDS). The token's val is
+# the word (literal trits have val "-1" / "0" / "1"); num is the value.
+fn is_trit_word(w: str) -> logic { return w == "Lt" | w == "Eq" | w == "Gt" }
+
+fn _trit_word_value(w: str) -> int {
+    if w == "Lt" { return -1 }
+    if w == "Eq" { return 0 }
+    return 1
+}
+
 # Does a newline after operator o continue the expression (tern/lexer.py CONTINUE_AFTER)?
 fn _continues(o: str) -> logic {
     let c = o[0]
@@ -614,7 +626,7 @@ fn _trit_at(s: str, i: int) -> logic {
     return s[i + 2] == 39
 }
 
-# The operator at s[i], one of < > = - ! . (the longest of tern/lexer.py's OPERATORS there), or "".
+# The operator at s[i], one of < > = - ! . & | (the longest of tern/lexer.py's OPERATORS there), or "".
 fn _op_at(s: str, i: int, n: int) -> str {
     let c = s[i]
     let d = 0
@@ -648,6 +660,14 @@ fn _op_at(s: str, i: int, n: int) -> str {
     if c == 33 {
         if d == 61 { return "!=" }
         return ""
+    }
+    if c == 38 {
+        if d == 38 { return "&&" }
+        return "&"
+    }
+    if c == 124 {
+        if d == 124 { return "||" }
+        return "|"
     }
     if d == 46 { return ".." }
     return "."
