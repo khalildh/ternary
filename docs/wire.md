@@ -64,6 +64,9 @@ import `examples/trit_update.tern`, so run them with `TERN_PATH=examples`).
 
 The reverse, a net back into tern source, is [wire_decompile.md](wire_decompile.md)
 (`examples/wire/decompile.tern`).
+Merging programs in weight space (a base and two edits compiled into one layout, the forks' trit deltas merged by
+task arithmetic or TIES, compiled or trained forks, then decompiled): [wire_merge.md](wire_merge.md)
+(`examples/wire/merge.tern`, `merge_bench.tern`).
 
 Proving an evaluation: [wire_stark.md](wire_stark.md) turns one run of a compiled net into a STARK
 proof that "the net with this hash maps these inputs to these outputs" (`examples/wire/stark_export.tern`

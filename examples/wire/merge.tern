@@ -1,0 +1,293 @@
+# merge: three-way merges of compiled wire nets in weight space (docs/wire_merge.md).
+#
+# A base net and two forks of it with the same layout (the same wires, layers and constant cells) are merged
+# from their trit deltas, as model merging does with fine-tuned forks of one base (docs/ties_merge.md):
+#
+#   let d = delta(base, fork)               # per layer fork - base, integers in -2..2
+#   merge_task(base, [da, db])              # task arithmetic: base + da + db, clipped to trits
+#   merge_ties(base, [da, db])              # TIES: elect a sign per cell, average the agreeing deltas
+#   merge_avg(a, b)                         # no base: the rounded mean of the two nets
+#   spec3(y0, ya, yb)                       # the pointwise three-way merge of the outputs (or a conflict)
+#
+# Forks come from compiling edited programs (aligned: the same layout) or from training the base on an edited
+# program's examples (recover.tern).
+
+import wire
+import recover as R
+from wire import Net, Layer
+from recover import TNet, Run, Grad
+
+# Two nets have the same layout: the same wires, constant cells, inputs, and per layer the same output wires.
+fn aligned(a: Net, b: Net) -> logic {
+    if a.n != b.n | len(a.layers) != len(b.layers) { return false }
+    if -list_eq(to_ints(a.inputs), to_ints(b.inputs)) { return false }
+    if -list_eq(to_ints(a.cwires), to_ints(b.cwires)) { return false }
+    if -list_eq(to_ints(a.cvals), to_ints(b.cvals)) { return false }
+    for i in 0..len(a.layers) {
+        if -list_eq(to_ints(a.layers[i].idx), to_ints(b.layers[i].idx)) { return false }
+    }
+    return true
+}
+
+# A trained net (ptrit weights) as a wire Net.
+fn net_of(tn: TNet) -> Net {
+    let layers: list[Layer] = []
+    for l in tn.layers {
+        push(layers, Layer { wl: cast(l.wl, "trit"), wg: cast(l.wg, "trit"), idx: l.idx })
+    }
+    return Net { n: tn.n, layers: layers, inputs: tn.inputs, cwires: tn.cwires, cvals: tn.cvals }
+}
+
+type Delta = { dl: list[tensor[int64, 2]], dg: list[tensor[int64, 2]] }
+
+fn delta(base: Net, fork: Net) -> Delta {
+    assert(aligned(base, fork), "merge: the fork's layout differs from the base's")
+    let dl: list[tensor[int64, 2]] = []
+    let dg: list[tensor[int64, 2]] = []
+    for i in 0..len(base.layers) {
+        push(dl, cast(fork.layers[i].wl, "int64") - cast(base.layers[i].wl, "int64"))
+        push(dg, cast(fork.layers[i].wg, "int64") - cast(base.layers[i].wg, "int64"))
+    }
+    return Delta { dl: dl, dg: dg }
+}
+
+fn _trits(t: tensor[int64, 2]) -> tensor[trit, 2] { return cast(clamp(t, -1, 1), "trit") }
+
+fn _with(base: Net, wl: list[tensor[int64, 2]], wg: list[tensor[int64, 2]]) -> Net {
+    let layers: list[Layer] = []
+    for i in 0..len(base.layers) {
+        push(layers, Layer { wl: _trits(wl[i]), wg: _trits(wg[i]), idx: base.layers[i].idx })
+    }
+    return Net { layers: layers, ..base }
+}
+
+# Task arithmetic: base + the sum of the deltas, clipped to trits.
+fn merge_task(base: Net, ds: list[Delta]) -> Net {
+    let wl: list[tensor[int64, 2]] = []
+    let wg: list[tensor[int64, 2]] = []
+    for i in 0..len(base.layers) {
+        let a = cast(base.layers[i].wl, "int64")
+        let g = cast(base.layers[i].wg, "int64")
+        for d in ds {
+            a = a + d.dl[i]
+            g = g + d.dg[i]
+        }
+        push(wl, a)
+        push(wg, g)
+    }
+    return _with(base, wl, wg)
+}
+
+# TIES on trit deltas (as phase2/ties_merge.py): the sign of the summed deltas is elected per cell, the deltas
+# with that sign are averaged (rounded half away from zero) and added to the base. A cell moved by one fork
+# takes its value, by both the same way their common value, equally far in opposite directions stays.
+fn ties_delta(ds: list[tensor[int64, 2]]) -> tensor[int64, 2] {
+    let s = ds[0] * 0
+    for d in ds { s = s + d }
+    let e = sign(s)
+    let sa = s * 0
+    let cnt = s * 0
+    for d in ds {
+        let agree = cast(eq(sign(d), e), "int64") * cast(ne(d, 0), "int64")
+        sa = sa + agree * d
+        cnt = cnt + agree
+    }
+    let m = floordiv(2 * abs(sa) + cnt, 2 * max(cnt, 1))
+    return sign(sa) * m
+}
+
+fn merge_ties(base: Net, ds: list[Delta]) -> Net {
+    let wl: list[tensor[int64, 2]] = []
+    let wg: list[tensor[int64, 2]] = []
+    for i in 0..len(base.layers) {
+        let xl: list[tensor[int64, 2]] = []
+        let xg: list[tensor[int64, 2]] = []
+        for d in ds {
+            push(xl, d.dl[i])
+            push(xg, d.dg[i])
+        }
+        push(wl, cast(base.layers[i].wl, "int64") + ties_delta(xl))
+        push(wg, cast(base.layers[i].wg, "int64") + ties_delta(xg))
+    }
+    return _with(base, wl, wg)
+}
+
+# Without a base: the mean of two nets rounded half away from zero, which on trits is sign(a + b).
+fn merge_avg(a: Net, b: Net) -> Net {
+    assert(aligned(a, b), "merge: the nets' layouts differ")
+    let wl: list[tensor[int64, 2]] = []
+    let wg: list[tensor[int64, 2]] = []
+    for i in 0..len(a.layers) {
+        push(wl, sign(cast(a.layers[i].wl, "int64") + cast(b.layers[i].wl, "int64")))
+        push(wg, sign(cast(a.layers[i].wg, "int64") + cast(b.layers[i].wg, "int64")))
+    }
+    return _with(a, wl, wg)
+}
+
+# How far the forks moved: (cells moved by a, by b, by both, by both to different trits).
+fn overlap(da: Delta, db: Delta) -> (int, int, int, int) {
+    let na = 0
+    let nb = 0
+    let both = 0
+    let diff = 0
+    for i in 0..len(da.dl) {
+        for pair in [(da.dl[i], db.dl[i]), (da.dg[i], db.dg[i])] {
+            let (x, y) = pair
+            let mx = cast(ne(x, 0), "int64")
+            let my = cast(ne(y, 0), "int64")
+            na = na + tsum(tsum(mx))
+            nb = nb + tsum(tsum(my))
+            both = both + tsum(tsum(mx * my))
+            diff = diff + tsum(tsum(mx * my * cast(ne(x, y), "int64")))
+        }
+    }
+    return (na, nb, both, diff)
+}
+
+# Cells where two nets differ.
+fn ndiff(a: Net, b: Net) -> int {
+    let s = 0
+    for i in 0..len(a.layers) {
+        s = s + tsum(tsum(cast(ne(a.layers[i].wl, b.layers[i].wl), "int64")))
+        s = s + tsum(tsum(cast(ne(a.layers[i].wg, b.layers[i].wg), "int64")))
+    }
+    return s
+}
+
+# The pointwise three-way merge of one output: a side that kept the base's value takes the other's, both
+# making the same change agree; two different changes are a conflict (None).
+fn spec3(y0: int, ya: int, yb: int) -> Option[int] {
+    if ya == y0 { return Some(yb) }
+    if yb == y0 | yb == ya { return Some(ya) }
+    return None
+}
+
+# The pointwise merge of output rows (one per point): None where any output conflicts.
+fn spec3_rows(y0: list[list[int]], ya: list[list[int]], yb: list[list[int]]) -> list[Option[list[int]]] {
+    let out: list[Option[list[int]]] = []
+    for p in 0..len(y0) {
+        let row: list[int] = []
+        let ok = true
+        for k in 0..len(y0[p]) {
+            let m = spec3(y0[p][k], ya[p][k], yb[p][k])
+            if is_some(m) { push(row, unwrap(m)) } else { ok = false }
+        }
+        if ok { push(out, Some(row)) } else { push(out, None) }
+    }
+    return out
+}
+
+# ---------------------------------------------------------------- training forks: single and paired flips
+
+# Gradient-ranked trit moves with pairs (for edits that need two trits moved together, like a constant moved
+# from one constant cell to another: either half alone makes the loss worse). Each step ranks the live cells by
+# |G| / rms(G) of their matrix (the raw gradient, so a move against it is a candidate too), tries the best `k`
+# cells one at a time in both directions and every pair of the best `kp` cells in all four direction
+# combinations, and makes the move that lowers the training loss most (a single one on a tie). Taking a single
+# flip whenever one helps is not enough: it often lowers the loss part of the way and blocks the pair that
+# would reach 0. Stops at loss 0 or stuck.
+type Cell = { li: int, which: int, r: int, j: int }
+
+fn _top_cells(tn: TNet, g: Grad, k: int) -> list[Cell] {
+    let cs: list[(int, int, int, int)] = []
+    for i in 0..len(tn.layers) {
+        for which in 0..2 {
+            let G = R.gmat(g, i, which)
+            if R.amax(G) != 0 {
+                let Gs = R.fit31(G)
+                let C = shape(G)[1]
+                let sc = floordiv(abs(Gs) * 65536, R.rms(Gs))
+                let flat = reshape(sc, [1, shape(G)[0] * C])
+                for j in to_ints(topk(flat, min(k, shape(G)[0] * C))) {
+                    let v = flat[0][j]
+                    if v > 0 { push(cs, (v, i, which, j)) }
+                }
+            }
+        }
+    }
+    sort_by(cs, _by_score)
+    let out: list[Cell] = []
+    for c in cs[0..min(k, len(cs))] {
+        let (v, i, which, j) = c
+        let C = shape(R.gmat(g, i, which))[1]
+        let r = floordiv(tensor([j], "int64"), C)[0]
+        push(out, Cell { li: i, which: which, r: r, j: j - r * C })
+    }
+    return out
+}
+
+fn _by_score(a: (int, int, int, int), b: (int, int, int, int)) -> trit { return b.0 <=> a.0 }
+
+fn _get(tn: TNet, c: Cell) -> int { return R.ti(R.wmat(tn, c.li, c.which)[c.r][c.j]) }
+
+fn _set(tn: TNet, c: Cell, v: int) {
+    let W = R.wmat(tn, c.li, c.which)
+    W[c.r][c.j] = R.it(v)
+}
+
+fn train_pairs(tn: TNet, X: tensor[int64, 2], Y: tensor[int64, 2], steps: int, k: int, kp: int) -> Run {
+    let flips = 0
+    for t in 0..steps {
+        let f = R.forward(tn, X)
+        let e = R.outputs(tn, f.v) - Y
+        let lo = tsum(tsum(e * e))
+        if lo == 0 { return Run { steps: t, loss: 0, flips: flips, zero_grad: 0 } }
+        let g = R.backward(tn, f, e, 0)
+        let cells = _top_cells(tn, g, max(k, kp))
+        let best = lo
+        let moves: list[(Cell, int)] = []
+        for ci in 0..min(k, len(cells)) {
+            let c = cells[ci]
+            let old = _get(tn, c)
+            for d in [-1, 1] {
+                let v = old + d
+                if v >= -1 & v <= 1 {
+                    _set(tn, c, v)
+                    let l = R.loss(tn, X, Y)
+                    if l < best {
+                        best = l
+                        moves = [(c, v)]
+                    }
+                    _set(tn, c, old)
+                }
+            }
+        }
+        if true {
+            let n = min(kp, len(cells))
+            for a in 0..n {
+                for b in a + 1..n {
+                    let ca = cells[a]
+                    let cb = cells[b]
+                    let oa = _get(tn, ca)
+                    let ob = _get(tn, cb)
+                    for da in [-1, 1] {
+                        for db in [-1, 1] {
+                            let va = oa + da
+                            let vb = ob + db
+                            if va >= -1 & va <= 1 & vb >= -1 & vb <= 1 {
+                                _set(tn, ca, va)
+                                _set(tn, cb, vb)
+                                let l = R.loss(tn, X, Y)
+                                if l < best {
+                                    best = l
+                                    moves = [(ca, va), (cb, vb)]
+                                }
+                                _set(tn, cb, ob)
+                                _set(tn, ca, oa)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if len(moves) == 0 { return Run { steps: -1, loss: lo, flips: flips, zero_grad: 0 } }
+        for m in moves {
+            _set(tn, m.0, m.1)
+            flips = flips + 1
+        }
+    }
+    let lo = R.loss(tn, X, Y)
+    let st = -1
+    if lo == 0 { st = steps }
+    return Run { steps: st, loss: lo, flips: flips, zero_grad: 0 }
+}

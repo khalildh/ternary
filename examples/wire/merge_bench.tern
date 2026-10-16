@@ -1,0 +1,390 @@
+# Merging programs in weight space (docs/wire_merge.md): a base program and two edits of it are compiled into
+# nets with one layout; the forks' trit deltas are merged (task arithmetic, TIES, or the plain average) and the
+# merged net is compared with the program that makes both edits (the source merge) and with the pointwise
+# three-way merge of the outputs, then decompiled. The forks are the compiled edited programs, or the base
+# trained on an edited program's examples with gradient-ranked trit flips (recover.tern); a trained merge is
+# then healed on the pointwise merge's examples.
+#
+#   uv run python -m tern examples/wire/merge_bench.tern [OUTDIR] [method] [scenarios...]
+#   uv run python -m tern examples/wire/merge_bench.tern OUTDIR pairs trials=8 [scenarios...]
+#   uv run python -m tern examples/wire/merge_bench.tern OUTDIR parallel
+#
+# method: pairs (gradient-ranked single flips, then pairs of flips when no single one helps: merge.tern
+# train_pairs; default), flip (curvature-gated single flips, recover.tern), flip-m2 (the gate derivative widened
+# by 2), search (greedy single-flip search over every live cell) or anneal (trit coordinate descent with
+# simulated annealing, trit_train.tern: uphill moves too). OUTDIR gets <scenario>_<net>.tern, the decompiled merged nets.
+import wire
+import recover as R
+import decompile as dc
+import merge as M
+import merge_cases as K
+import trit_train as tt
+from wire import Net
+from decompile import InSpec, dc_in
+from merge_cases import Sc
+from trit_train import TrainOpts
+from recover import Cfg, TNet, Run
+
+let argv = args()
+let outdir = "build/wire_merge"
+if len(argv) > 0 { outdir = argv[0] }
+let method = "pairs"
+if len(argv) > 1 { method = argv[1] }
+let only: list[str] = []
+let trials = 0
+for i in 2..len(argv) {
+    if starts_with(argv[i], "trials=") { trials = parse_int(substr(argv[i], 7, len(argv[i]))) } else { push(only, argv[i]) }
+}
+
+# ---------------------------------------------------------------- evaluation
+
+fn raw_of(net: Net, outs: list[int]) { return dc.dc_from_net(net, outs) }
+
+fn rows(net: Net, outs: list[int], pts: list[list[int]]) -> list[list[int]] { return dc.dc_eval(raw_of(net, outs), pts) }
+
+fn xt(pts: list[list[int]]) -> tensor[int64, 2] { return contiguous(transpose(tensor(pts, "int64"))) }
+
+fn agree(a: list[list[int]], b: list[list[int]]) -> int {
+    let n = 0
+    for i in 0..len(a) {
+        if list_eq(a[i], b[i]) { n = n + 1 }
+    }
+    return n
+}
+
+# agreement with the pointwise merge on its non-conflict points: (right, defined)
+fn agree_spec(a: list[list[int]], spec: list[Option[list[int]]]) -> (int, int) {
+    let ok = 0
+    let n = 0
+    for i in 0..len(a) {
+        if is_some(spec[i]) {
+            n = n + 1
+            if list_eq(a[i], unwrap(spec[i])) { ok = ok + 1 }
+        }
+    }
+    return (ok, n)
+}
+
+fn pct(a: int, b: int) -> str {
+    if b == 0 { return "-" }
+    if a == b { return "100%" }
+    let t = 1000 * a / b
+    if t == 1000 { t = 999 }
+    let w = 0
+    while (w + 1) * 10 <= t { w = w + 1 }
+    return str(w) + "." + str(t - 10 * w) + "%"
+}
+
+fn cfg_of(m: str) -> Cfg {
+    let c = R.cfg_default()
+    return Cfg { steps: 40, gn: true, margin: match m == "flip-m2" { true => 2, _ => 0 }, ..c }
+}
+
+fn train_from(base: Net, outs: list[int], pts: list[list[int]], want: list[list[int]], m: str) -> (Net, R.Run) {
+    let X = xt(pts)
+    let Y = xt(want)
+    if m == "anneal" {
+        # trit coordinate descent with annealing (trit_train.tern; the decompiler's tier b), 20000 evaluations
+        let t = tt.tt_train(base, pts, want, outs, TrainOpts { max_evals: 20000, kick: 3, plateau: 10, seed: 7, temp: 2.0 })
+        let lo = R.loss(R.tnet(t.net, outs), X, Y)
+        return (t.net, Run { steps: match lo == 0 { true => t.evals, _ => -1 }, loss: lo, flips: M.ndiff(base, t.net), zero_grad: 0 })
+    }
+    let tn = R.tnet(base, outs)
+    let r = Run { steps: 0, loss: 0, flips: 0, zero_grad: 0 }
+    if m == "search" {
+        r = R.train_search(tn, X, Y, Cfg { steps: 20, ..cfg_of(m) })
+    } else if m == "pairs" {
+        r = M.train_pairs(tn, X, Y, 40, 16, 32)
+    } else {
+        r = R.train_flip(tn, X, Y, cfg_of(m))
+    }
+    return (M.net_of(tn), r)
+}
+
+type Eval = { trits_ab: int, vs_ab: str, vs_spec: str }
+
+fn evaluate(net: Net, outs: list[int], ab: Option[Net], pts: list[list[int]], yab: list[list[int]],
+            spec: list[Option[list[int]]]) -> Eval {
+    let y = rows(net, outs, pts)
+    let (ok, n) = agree_spec(y, spec)
+    let t = -1
+    let vab = "-"
+    if is_some(ab) {
+        t = M.ndiff(net, unwrap(ab))
+        vab = pct(agree(y, yab), len(pts))
+    }
+    return Eval { trits_ab: t, vs_ab: vab, vs_spec: pct(ok, n) }
+}
+
+fn tstr(t: int) -> str {
+    if t < 0 { return "-" }
+    return str(t)
+}
+
+# The body of a decompiled function (the lines between the braces), joined with " ; ".
+fn body(src: str) -> str {
+    let ls = split(src, "\n")
+    let out: list[str] = []
+    let inside = false
+    for l in ls {
+        let t = trim(l)
+        if starts_with(t, "fn ") & ends_with(t, "{") & -inside {
+            inside = true
+        } else {
+            if inside & t == "}" {
+                inside = false
+            } else {
+                if len(t) > 0 { push(out, t) }
+            }
+        }
+    }
+    return join(out, " ; ")
+}
+
+fn decompile(name: str, net: Net, outs: list[int], ins: list[InSpec]) -> str {
+    let d = dc.dc_decompile(raw_of(net, outs), ins, "f", dc.dc_opts())
+    write_file(outdir + "/" + name + ".tern", d.source)
+    return d.source
+}
+
+# ---------------------------------------------------------------- one scenario
+
+type Res = { lines: list[str], srcs: list[(str, str)] }
+
+fn run(s: Sc) -> Res {
+    let pool = K.pool_of(s)
+    let base = K.build(s.fam, s.base, pool)
+    let pa = K.build(s.fam, s.a, pool)
+    let pb = K.build(s.fam, s.b, pool)
+    let outs = base.outs
+    assert(M.aligned(base.net, pa.net) & M.aligned(base.net, pb.net), "merge_bench: variants not aligned")
+    let ab: Option[Net] = None
+    if len(s.ab) > 0 {
+        let pab = K.build(s.fam, s.ab, pool)
+        assert(M.aligned(base.net, pab.net), "merge_bench: AB not aligned")
+        ab = Some(pab.net)
+    }
+    let pts = dc.dc_points(s.test, 4096, 11)
+    let y0 = rows(base.net, outs, pts)
+    let ya = rows(pa.net, outs, pts)
+    let yb = rows(pb.net, outs, pts)
+    let yab: list[list[int]] = []
+    if is_some(ab) { yab = rows(unwrap(ab), outs, pts) }
+    let spec = M.spec3_rows(y0, ya, yb)
+    let nconf = 0
+    for o in spec {
+        if is_none(o) { nconf = nconf + 1 }
+    }
+    let lines: list[str] = []
+    let srcs: list[(str, str)] = []
+    let row = fn_row(s)
+
+    # compiled forks
+    let da = M.delta(base.net, pa.net)
+    let db = M.delta(base.net, pb.net)
+    let (na, nb, both, diff) = M.overlap(da, db)
+    let ov = format("{} / {} / {} / {}", na, nb, both, diff)
+    let merged = [("task", M.merge_task(base.net, [da, db])), ("ties", M.merge_ties(base.net, [da, db])),
+                  ("avg", M.merge_avg(pa.net, pb.net))]
+    for mm in merged {
+        let (mname, net) = mm
+        let e = evaluate(net, outs, ab, pts, yab, spec)
+        push(lines, format("| {} | compiled | {} | {} | {} | {} | {} | {} |", s.name, ov, mname, tstr(e.trits_ab), e.vs_ab,
+                           e.vs_spec, pct(nconf, len(pts))))
+        if mname != "avg" {
+            push(srcs, (s.name + "_compiled_" + mname, body(decompile(s.name + "_compiled_" + mname, net, outs, s.test))))
+        }
+    }
+
+    # trained forks
+    let tp = dc.dc_points(s.train, s.ntrain, 3)
+    let fa = train_from(base.net, outs, tp, rows(pa.net, outs, tp), method)
+    let fb = train_from(base.net, outs, tp, rows(pb.net, outs, tp), method)
+    let (na2, ra) = fa
+    let (nb2, rb) = fb
+    let fork_a = pct(agree(rows(na2, outs, pts), ya), len(pts))
+    let fork_b = pct(agree(rows(nb2, outs, pts), yb), len(pts))
+    let ta = M.delta(base.net, na2)
+    let tb = M.delta(base.net, nb2)
+    let (xa, xb, xboth, xdiff) = M.overlap(ta, tb)
+    let ov2 = format("{} / {} / {} / {}", xa, xb, xboth, xdiff)
+    let forks = format("| {} | A: {} flips, {} test, {} trits from compiled A | B: {} flips, {} test, {} trits from compiled B |",
+                       s.name, ra.flips, fork_a, M.ndiff(na2, pa.net), rb.flips, fork_b, M.ndiff(nb2, pb.net))
+    let tmerged = [("task", M.merge_task(base.net, [ta, tb])), ("ties", M.merge_ties(base.net, [ta, tb]))]
+    for mm in tmerged {
+        let (mname, net) = mm
+        let e = evaluate(net, outs, ab, pts, yab, spec)
+        push(lines, format("| {} | trained | {} | {} | {} | {} | {} | {} |", s.name, ov2, mname, tstr(e.trits_ab), e.vs_ab,
+                           e.vs_spec, pct(nconf, len(pts))))
+        if mname == "ties" {
+            push(srcs, (s.name + "_trained_ties", body(decompile(s.name + "_trained_ties", net, outs, s.test))))
+        }
+    }
+
+    # heal the trained TIES merge on the pointwise merge's training examples (conflict points left out)
+    let ty0 = rows(base.net, outs, tp)
+    let tspec = M.spec3_rows(ty0, rows(pa.net, outs, tp), rows(pb.net, outs, tp))
+    let hp: list[list[int]] = []
+    let hy: list[list[int]] = []
+    for i in 0..len(tp) {
+        if is_some(tspec[i]) {
+            push(hp, tp[i])
+            push(hy, unwrap(tspec[i]))
+        }
+    }
+    let (_, tnet) = tmerged[1]
+    let (hn, hr) = train_from(tnet, outs, hp, hy, method)
+    let e = evaluate(hn, outs, ab, pts, yab, spec)
+    push(lines, format("| {} | trained, healed ({} flips) | {} | ties+heal | {} | {} | {} | {} |", s.name, hr.flips, ov2,
+                       tstr(e.trits_ab), e.vs_ab, e.vs_spec, pct(nconf, len(pts))))
+    push(srcs, (s.name + "_healed", body(decompile(s.name + "_healed", hn, outs, s.test))))
+    push(lines, "FORKS" + forks)
+    push(lines, "ROW" + row)
+    return Res { lines: lines, srcs: srcs }
+}
+
+fn fn_row(s: Sc) -> str {
+    let ab = "conflict"
+    if len(s.ab) > 0 { ab = str(s.ab) }
+    return format("| {} | {} | {} | {} |", s.name, s.fam, s.what, ab)
+}
+
+# ---------------------------------------------------------------- main
+
+fn sub80(pts: list[list[int]], seed: int) -> list[list[int]] {
+    rand_seed(seed)
+    let out: list[list[int]] = []
+    for p in pts {
+        if rand_int(1, 10) <= 8 { push(out, p) }
+    }
+    return out
+}
+
+# Trained forks only, `n` times (a random 80% of the training inputs each): how often each fork computes its
+# program on the test points, and how often the merges compute the source merge (or, for a source conflict,
+# the pointwise merge on its points), overall and when both forks are right.
+fn run_trials(s: Sc, n: int) -> str {
+    let pool = K.pool_of(s)
+    let base = K.build(s.fam, s.base, pool)
+    let pa = K.build(s.fam, s.a, pool)
+    let pb = K.build(s.fam, s.b, pool)
+    let outs = base.outs
+    let pts = dc.dc_points(s.test, 4096, 11)
+    let y0 = rows(base.net, outs, pts)
+    let ya = rows(pa.net, outs, pts)
+    let yb = rows(pb.net, outs, pts)
+    let spec = M.spec3_rows(y0, ya, yb)
+    let yab: list[list[int]] = []
+    if len(s.ab) > 0 { yab = rows(K.build(s.fam, s.ab, pool).net, outs, pts) }
+    let oka = 0
+    let okb = 0
+    let both = 0
+    let task = 0
+    let ties = 0
+    let task_b = 0
+    let ties_b = 0
+    let exact = 0
+    for t in 0..n {
+        let tp = sub80(dc.dc_points(s.train, s.ntrain, 3 + t), 100 + t)
+        let (na, ra) = train_from(base.net, outs, tp, rows(pa.net, outs, tp), method)
+        let (nb, rb) = train_from(base.net, outs, tp, rows(pb.net, outs, tp), method)
+        let fa = agree(rows(na, outs, pts), ya) == len(pts)
+        let fb = agree(rows(nb, outs, pts), yb) == len(pts)
+        if fa { oka = oka + 1 }
+        if fb { okb = okb + 1 }
+        if fa & fb { both = both + 1 }
+        if M.ndiff(na, pa.net) == 0 & M.ndiff(nb, pb.net) == 0 { exact = exact + 1 }
+        let da = M.delta(base.net, na)
+        let db = M.delta(base.net, nb)
+        let i = 0
+        for net in [M.merge_task(base.net, [da, db]), M.merge_ties(base.net, [da, db])] {
+            let y = rows(net, outs, pts)
+            let right = false
+            if len(s.ab) > 0 {
+                right = agree(y, yab) == len(pts)
+            } else {
+                let (ok, m) = agree_spec(y, spec)
+                right = ok == m
+            }
+            if right {
+                if i == 0 { task = task + 1 } else { ties = ties + 1 }
+                if fa & fb {
+                    if i == 0 { task_b = task_b + 1 } else { ties_b = ties_b + 1 }
+                }
+            }
+            i = i + 1
+        }
+    }
+    return format("| {} | {} | {} / {} / {} | {} | {} / {} | {} / {} |", s.name, n, oka, okb, both, exact, task, ties, task_b,
+                  ties_b)
+}
+
+# Two unrelated programs, `if a > 4 { 10 } else { 12 }` and `2 * a + b - 3`, side by side in one circuit (the
+# inputs shared, every other wire its own): the net computes both, and the decompiler gives both back.
+fn parallel() {
+    let c = wire.w_new()
+    let a = wire.w_input(c)
+    let b = wire.w_input(c)
+    let p = wire.w_select(c, wire.w_gt(c, a, wire.w_const(c, 4)), wire.w_const(c, 10), wire.w_const(c, 12))
+    let q = wire.w_lin(c, [(a, 2), (b, 1)], -3)
+    let net = wire.w_compile(c)
+    let (l, u, w) = wire.w_stats(net)
+    print(format("side by side: {} layers, {} operations, {} nonzero trits", l, u, w))
+    print(decompile("parallel", net, [p, q], [dc_in("a", -20, 20), dc_in("b", -20, 20)]))
+}
+
+fn main() {
+    let results: list[Res] = []
+    for s in K.scenarios() {
+        if len(only) == 0 | has(only, s.name) {
+            push(results, run(s))
+        }
+    }
+
+    print("## scenarios (method " + method + ")")
+    print("| scenario | family | edits | source merge (params) |")
+    print("|---|---|---|---|")
+    for r in results {
+        for l in r.lines {
+            if starts_with(l, "ROW") { print(substr(l, 3, len(l))) }
+        }
+    }
+    print("")
+    print("## merges: cells moved by A / B / both / both differently; trits from the source merge AB; agreement on the test points")
+    print("| scenario | forks | moved A / B / both / differ | merge | trits from AB | = AB | = pointwise merge | conflict points |")
+    print("|---|---|---|---|---|---|---|---|")
+    for r in results {
+        for l in r.lines {
+            if starts_with(l, "|") { print(l) }
+        }
+    }
+    print("")
+    print("## trained forks")
+    print("| scenario | fork A | fork B |")
+    print("|---|---|---|")
+    for r in results {
+        for l in r.lines {
+            if starts_with(l, "FORKS") { print(substr(l, 5, len(l))) }
+        }
+    }
+    print("")
+    print("## decompiled merged nets")
+    for r in results {
+        for sv in r.srcs {
+            print(format("- {}: `{}`", sv.0, sv.1))
+        }
+    }
+}
+
+if method == "parallel" {
+    parallel()
+} else if trials > 0 {
+    print("## trained forks, " + str(trials) + " trials (method " + method + ")")
+    print("| scenario | trials | fork A right / B right / both | both = compiled forks | task / ties right | when both forks right: task / ties |")
+    print("|---|---|---|---|---|---|")
+    for s in K.scenarios() {
+        if len(only) == 0 | has(only, s.name) { print(run_trials(s, trials)) }
+    }
+} else {
+    main()
+}
