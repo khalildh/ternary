@@ -42,9 +42,11 @@ ternary-weight LLMs, on Apple Silicon. Background and goals: `ternary_project_br
   Adaptive code: `learn NAME { ... }` blocks (`tern/learn.py`, lowered at parse time; knobs read-only after),
   `tern/std/adapt.tern` (specs, knobs, learners: search / explore / gradient, fit with proofs),
   `tern/std/sym.tern` (expressions, normal forms over Z/3^40, proofs, a proof-checked rule database),
-  `theorem` / `invariant` / `decreases` (`tern/prove.py`: proofs at parse time; loops and recursion by induction,
-  lists, linear inequalities), `TERN_RULES` (`tern/rules.py`: the compiler's proved rewrite pass over
-  `tern/std/default.rules`; `TERN_RULES_MEASURE`: kept only when measured faster), `python -m tern.tune` /
+  `theorem` / `invariant` / `decreases` (proofs at parse time by `tern/std/prove.tern`, in tern; `tern/prove.py`:
+  parsing, and the hand-over through `tern/inproc.py`; loops and recursion by induction, lists, linear
+  inequalities), `TERN_RULES` (the compiler's proved rewrite pass over `tern/std/default.rules`:
+  `tern/std/rulepass.tern`, driven by `tern/rules.py`; `TERN_RULES_MEASURE`: kept only when measured faster),
+  `python -m tern.tune` /
   `tern.run` (`tern/tune.py`, `tern/run.py`: whole-program configuration chosen by measurement, `prog.tune.json`),
   `auto [gpu] parallel for` / `let s = auto gpu parallel sum ...` (`tern/autofor.py`, `tern/std/backend.tern`);
   `docs/adapt.md`, LANGUAGE.md §34, `examples/learn_demo.tern`, `examples/adapt_demo.tern`.
