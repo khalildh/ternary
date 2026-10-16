@@ -4696,3 +4696,49 @@ tensor_t *rt_t_tzeros(const tensor_t *t, const list_t *dims) {
         }
     return t_new(t->dtype, dims->len, s, 1);
 }
+
+// the diagonal of axes a < b (one length): axis b removed
+tensor_t *rt_t_tdiag(const tensor_t *t, int64_t a, int64_t b) {
+    ready(t, NULL, NULL);
+    if (!(0 <= a && a < b && b < t->rank))
+        FAIL("tdiag(): axes %lld and %lld must satisfy 0 <= a < b < %lld (the rank)", (long long)a, (long long)b,
+             (long long)t->rank);
+    if (t->shape[a] != t->shape[b])
+        FAIL("tdiag(): axes %lld and %lld have lengths %lld and %lld", (long long)a, (long long)b,
+             (long long)t->shape[a], (long long)t->shape[b]);
+    int64_t shape[TMAX], r = t->rank - 1;
+    for (int64_t d = 0; d < r; d++) shape[d] = t->shape[d < b ? d : d + 1];
+    tensor_t *o = t_new(t->dtype, r, shape, 0);
+    int64_t idx[TMAX] = {0}, src[TMAX], es = esize(t->dtype);
+    if (o->size)
+        for (int64_t i = 0;; i++) {
+            for (int64_t d = 0; d < r; d++) src[d < b ? d : d + 1] = idx[d];
+            src[b] = idx[a];
+            memcpy(o->data + i * es, tl_at(t, src), (size_t)es);
+            if (!tl_next(idx, shape, r)) break;
+        }
+    return o;
+}
+
+// the adjoint of tdiag: a new axis at b (a < b <= rank) of axis a's length, t on the diagonal, 0 elsewhere
+tensor_t *rt_t_tdiag_embed(const tensor_t *t, int64_t a, int64_t b) {
+    ready(t, NULL, NULL);
+    if (!(0 <= a && a < b && b <= t->rank))
+        FAIL("tdiag_embed(): axes %lld and %lld must satisfy 0 <= a < b <= %lld (the rank)", (long long)a,
+             (long long)b, (long long)t->rank);
+    if (t->rank + 1 > TMAX) FAIL("tdiag_embed(): result rank above %d", TMAX);
+    int64_t shape[TMAX], r = t->rank + 1;
+    for (int64_t d = 0, k = 0; d < r; d++) shape[d] = d == b ? t->shape[a] : t->shape[k++];
+    tensor_t *o = t_new(t->dtype, r, shape, 1);
+    int64_t idx[TMAX] = {0}, src[TMAX], es = esize(t->dtype);
+    if (o->size)
+        for (int64_t i = 0;; i++) {
+            if (idx[a] == idx[b]) {
+                for (int64_t d = 0, k = 0; d < r; d++)
+                    if (d != b) src[k++] = idx[d];
+                memcpy(o->data + i * es, tl_at(t, src), (size_t)es);
+            }
+            if (!tl_next(idx, shape, r)) break;
+        }
+    return o;
+}

@@ -324,13 +324,12 @@ def test_examples_check():
     ('let A = zeros("int8", [2, 2])\nequations {\n    B[i, j] = B[i, k] A[k, j]\n}', "B has no starting value"),
     ('let A = zeros("int8", [2, 2])\nequations {\n    B[i] = A[i, j]\n    B[i] max= A[j, i]\n}',
      "use different aggregations"),
-    ('let A = zeros("int8", [2, 2])\nequations {\n    B[i] = A[i, i]\n}', "an index appears twice"),
     ('let A = zeros("int8", [2, 2])\nequations {\n}', "at least one equation"),
     ('let A = zeros("int8", [2, 2])\nequations {\n    B[i] avg= A[i, j]\n    B[i] avg= A[j, i]\n}',
      "avg= takes one equation"),
-    ('let A = zeros("int8", [2, 2])\nequations {\n    B[i, i] = A[i, j]\n}', "index repeated on the left"),
-    ('let A = zeros("int8", [2, 2])\nequations {\n    B[i, j] = A[i, j - k]\n    C[k] = A[k, k]\n}',
-     "an index appears twice"),
+    ('let A = zeros("int8", [2, 2])\nequations {\n    B[i, i.] = softmax(A[i, j])\n}', "a diagonal index can't be"),
+    ('let A = zeros("int8", [2, 2])\nequations {\n    B[i, j] = A[i + 1, i]\n}',
+     "an index with an offset or a window appears twice"),
     ('let A = zeros("int8", [2, 2])\nequations {\n    B[i, j] = A[i, j - w] A[w, i]\n}',
      "j - w: an index may be offset"),
     ('let A = zeros("float32", [2, 2])\nequations {\n    B[i, j] = clamp(A[i, j], A[j, i], 1.0)\n}',
@@ -529,7 +528,6 @@ def test_backward_chaining():
     ("equations {\n    E(A, B)\n    R(x) :- not E(x, y)\n}", "must appear in a positive atom"),
     ("equations {\n    E(A, B)\n    E(A, B, C)\n}", "E has 2 arguments elsewhere, 3 here"),
     ("equations {\n    E(A, x)\n}", "a fact holds objects"),
-    ("equations {\n    E(A, B)\n    R(x, x) :- E(x, x)\n}", "appears twice"),
     ("equations {\n    E(A, B)\n    R[x] :- E(x, y)\n}", "a rule's head is a relation"),
 ])
 def test_prolog_errors(src, msg):
@@ -675,3 +673,114 @@ def test_compiled_slides(tmp_path):
         with open(path) as fh:
             src = fh.read()
         assert compiled(src, tmp_path) == interpret(src)
+
+
+# ---------------------------------------------------------------- diagonals
+
+DIAG = """
+let A = tensor([[1, 2, 3], [4, 5, 6], [7, 8, 9]], "int64")
+let T3 = tensor([[[1, 2], [3, 4]], [[5, 6], [7, 8]]], "int64")
+let v = tensor([1, 2, 3], "int64")
+equations {
+    Diag[i] = A[i, i]
+    Trace = A[i, i]
+    D3[i, k] = T3[i, k, i]
+    DiagM[i, i] = v[i]
+    Outer[i, i, j] = v[i] v[j]
+    Sq[i, j] = A[i, i] A[j, j]
+}
+print(Diag, Trace, D3, DiagM)
+print(Outer[1], Sq[2])
+let Edges = tensor([[0, 0], [0, 1], [2, 2], [1, 0]], "int64")
+let Z = tensor([[1.0, 10.0], [2.0, 20.0], [3.0, 30.0]], "float64")
+let N = 3
+equations {
+    sparse E(N, N) = Edges
+    Self[n, d] = E(n, n) Z[n, d]
+    Loops = E(n, n)
+}
+print(Self, Loops)
+equations {
+    Likes(Ann, Ann)
+    Likes(Ann, Bob)
+    Likes(Bob, Bob)
+    Likes(Cy, Ann)
+    Narcissist(x) :- Likes(x, x)
+    Same(x, x) :- Likes(x, y)
+    Narcissist(x)?
+    Same(x, y)?
+}
+"""
+
+
+def test_diagonals():
+    assert run(DIAG) == (
+        "<tensor int64 [3]: [1, 5, 9]> 15 <tensor int64 [2, 2]: [[1, 3], [6, 8]]> <tensor int64 [3, 3]: [[1, 0, 0], "
+        "[0, 2, 0], [0, 0, 3]]>\n"
+        "<tensor int64 [3, 3]: [[0, 0, 0], [2, 4, 6], [0, 0, 0]]> <tensor int64 [3]: [9, 45, 81]>\n"
+        "<tensor float64 [3, 2]: [[1.0, 10.0], [0.0, 0.0], [3.0, 30.0]]> 2\n"
+        "{Ann, Bob}\n{(Ann, Ann), (Bob, Bob), (Cy, Cy)}\n")
+    checks(DIAG)
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_random_diagonal_einsums(seed):
+    """Products with repeated indices (in a factor, and on the left) against np.einsum."""
+    rng = random.Random(500 + seed)
+    letters = "ijk"
+    n = rng.randint(1, 3)
+    factors = []
+    for _ in range(rng.randint(1, 2)):
+        r = rng.randint(1, 3)
+        factors.append("".join(rng.choice(letters) for _ in range(r)))
+    used = sorted(set("".join(factors)), key=letters.index)
+    keep = "".join(rng.sample(used, rng.randint(0, len(used))))
+    arrays = [np.array([rng.randint(-9, 9) for _ in range(n ** len(f))], dtype=np.int64).reshape([n] * len(f))
+              for f in factors]
+    decl = [f'let T{k} = tensor({ints(a)}, "int64")' for k, a in enumerate(arrays)]
+    rhs = " ".join(f"T{k}[{', '.join(f)}]" for k, f in enumerate(factors))
+    lhs_idx = list(keep) + ([keep[0]] if keep and rng.random() < 0.5 else [])  # sometimes a diagonal on the left
+    lhs = f"Y[{', '.join(lhs_idx)}]" if lhs_idx else "Y"
+    src = "\n".join(decl) + f"\nequations {{\n    {lhs} = {rhs}\n}}\nprint(Y)\n"
+    want = np.einsum(",".join(factors) + "->" + keep, *arrays)
+    if len(lhs_idx) > len(keep):  # the repeated index's values on a diagonal (a new last axis)
+        full = np.zeros(want.shape + (n,), dtype=np.int64)
+        for idx in np.ndindex(*want.shape):
+            full[idx + (idx[0],)] = want[idx]
+        want = full
+    got = run(src)
+    if lhs_idx:
+        assert values(got) == list(want.ravel()), src
+    else:
+        assert int(got) == int(want), src
+    checks(src)
+
+
+def test_diagonal_length_check():
+    out, code = interpret('let A = zeros("int8", [2, 3])\nequations {\n    D[i] = A[i, i]\n}')
+    assert code == 1 and "index i has length 2 in A (axis 0) and 3 in A (axis 1)" in out, out
+
+
+@pytest.mark.parametrize("src,msg", [
+    ('print(tdiag(zeros("int8", [2, 3]), 0, 1))', "tdiag(): axes 0 and 1 have lengths 2 and 3"),
+    ('print(tdiag(zeros("int8", [2, 2]), 1, 0))', "tdiag(): axes 1 and 0 must satisfy"),
+    ('print(tdiag_embed(zeros("int8", [2]), 0, 2))', "tdiag_embed(): axes 0 and 2 must satisfy"),
+])
+def test_diag_builtin_errors(src, msg):
+    out, code = interpret(src)
+    assert code == 1 and msg in out, out
+
+
+def test_diag_builtins():
+    src = """
+let a = tensor([[1, 2], [3, 4]], "int8")
+print(tdiag(a, 0, 1), tdiag_embed(tensor([5, 6], "int8"), 0, 1), tdiag_embed(a, 0, 2)[1])
+"""
+    assert run(src) == ("<tensor int8 [2]: [1, 4]> <tensor int8 [2, 2]: [[5, 0], [0, 6]]> "
+                        "<tensor int8 [2, 2]: [[0, 3], [0, 4]]>\n")
+    checks(src)
+
+
+@native
+def test_compiled_diagonals(tmp_path):
+    assert compiled(DIAG, tmp_path) == interpret(DIAG)

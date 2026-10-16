@@ -25,6 +25,9 @@ CASES = {
  "tensor_loss": ("L[i] = W[i, j] X[j]", {"W": (2, 3)}, {"X": (3,)}),
  "sparse": ("sparse R(3, 3) = Edges\n        A[n, d] = R(n, m) W[m, d]\n        L = A[n, d] A[n, d] V[n, d]", {"W": (3, 2)}, {"V": (3, 2)}),
  "sin_cos": ("L = sin(W[i]) cos(W[i] * 2.0)", {"W": (3,)}, {}),
+ "diag": ("D[i] = W[i, i] + W[i, j] X[j]\n        L = D[i] D[i] + W[i, i]", {"W": (3, 3)}, {"X": (3,)}),
+ "diag_left": ("M[i, i, k] = W[i] V[k]\n        L = M[i, j, k] U[i, j, k] M[i, j, k]", {"W": (3,), "V": (2,)}, {"U": (3, 3, 2)}),
+ "sparse_diag": ("sparse R(3, 3) = Edges\n        A[n, d] = R(n, n) W[n, d]\n        L = A[n, d] A[n, d] V[n, d]", {"W": (3, 2)}, {"V": (3, 2)}),
  "abs_avg": ("M[i] avg= abs(W[i, j] - X[j])\n        L = M[i] M[i]", {"W": (2, 3)}, {"X": (3,)}),
 }
 

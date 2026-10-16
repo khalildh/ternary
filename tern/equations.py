@@ -597,8 +597,13 @@ def resolve(eq, symbols):
     """Symbols to constants, index names vs tern variables, indices as values, index-free subtrees to tern
     expressions, left-hand shifts moved to the right; checks of the equation's indices."""
     lvars = [v for v, _, _ in eq.lhs]
-    if len(set(lvars)) != len(lvars):
-        raise TernError(f"index repeated on the left of the equation for {eq.name}", eq.pos)
+    for v in set(lvars):  # a repeated index on the left: a diagonal (B[i, i] = A[i])
+        if lvars.count(v) > 1 and any(x == v and k not in ("plain", "shift") for x, k, _ in eq.lhs):
+            raise TernError(f"{v} is repeated on the left of the equation for {eq.name}: a diagonal index can't be "
+                            f"pooled or normalized", eq.pos)
+        if lvars.count(v) > 1 and any(x == v and k == "shift" for x, k, _ in eq.lhs):
+            raise TernError(f"{v} is repeated on the left of the equation for {eq.name}: a diagonal index can't be "
+                            f"offset", eq.pos)
     plain = set(lvars)
 
     def collect(n):
@@ -636,10 +641,12 @@ def resolve(eq, symbols):
             else:
                 new.append(it)
         n.idx = new
-        used = ref_vars(n)
-        if len(set(used)) != len(used):
-            raise TernError(f"{n.name}: an index appears twice in one tensor reference (diagonals are not "
-                            f"supported)", n.pos)
+        # a repeated index is a diagonal (A[i, i]); not with offsets or windows on it
+        special = [it[1] for it in new if it[0] == "shift"] + [x for it in new if it[0] == "pair" for x in it[1:]]
+        plain_used = [it[1] for it in new if it[0] == "var"]
+        if len(set(special)) != len(special) or set(special) & set(plain_used):
+            raise TernError(f"{n.name}: an index with an offset or a window appears twice in one tensor reference",
+                            n.pos)
         return n
     eq.rhs = _map(eq.rhs, fix)
     # an index offset on the left (X[i, t + 1] = ... X[j, t]) is the same index offset the other way on the right
@@ -818,9 +825,6 @@ class Program:
                 head_vars, extra = [], []
                 for i, a in enumerate(r.args):
                     if a[0] == "var":
-                        if a[1] in head_vars:
-                            raise TernError(f"{nm}: an index appears twice in the head of a rule (diagonals are not "
-                                            f"supported)", r.pos)
                         head_vars.append(a[1])
                     elif a[0] in ("sym", "const"):  # a constant in the head: an index and a one-hot factor
                         v = f"h'{i}"
@@ -863,9 +867,7 @@ class Program:
             if isinstance(q.ref, str):
                 qplans.append((q, "value", q.ref, None))
                 continue
-            vs = [it[1] for it in q.ref.idx if it[0] == "var"]
-            if len(set(vs)) != len(vs):
-                raise TernError("an index appears twice in a query (diagonals are not supported)", q.pos)
+            vs = list(dict.fromkeys(it[1] for it in q.ref.idx if it[0] == "var"))
             if not vs:
                 qplans.append((q, "ground", q.ref, None))
                 continue
@@ -1198,6 +1200,13 @@ class Lowering:
         order = [axes[i] for i in cur]
         items = [n.idx[i] for i in cur]
         v = Val(v.ast, order, False, len(order))
+        while len(set(v.order)) != len(v.order):  # a repeated index: the diagonal of its two axes
+            x = next(x for x in v.order if v.order.count(x) > 1)
+            a = v.order.index(x)
+            b = v.order.index(x, a + 1)
+            v = self.emit(pos, call(pos, "tdiag", v.ast, lit(pos, a), lit(pos, b)), v.order[:b] + v.order[b + 1:],
+                          v.rank - 1, "diag", [v.ast], a=a, b=b)
+            items = items[:b] + items[b + 1:]
         for it in items:  # index functions: T[v + c] shifts, T[v + w] unfolds (w a new axis after v's)
             if it[0] == "shift":
                 ax = v.order.index(it[1])
@@ -1308,7 +1317,14 @@ class Lowering:
         here = self.here(n)
         tix = f"t'{R.name}"
         rt = call(pos, "transpose", name(pos, R.name))
-        cols = {v: Val(self.tmp(pos, P.Index(pos, rt, lit(pos, j))), [tix], False, 1) for j, v in enumerate(rv)}
+        cols = {}
+        same = []  # a repeated index R(x, x): the tuples whose two columns are equal (a mask over the tuples)
+        for j, v in enumerate(rv):
+            col = Val(self.tmp(pos, P.Index(pos, rt, lit(pos, j))), [tix], False, 1)
+            if v in cols:
+                same.append((cols[v], col))
+            else:
+                cols[v] = col
 
         def linear(vs, size_of):
             e = cols[vs[0]].ast
@@ -1346,8 +1362,12 @@ class Lowering:
         if scal:
             acc = self.widen(pos, acc)
             acc = self.binop(pos, "*", acc, Val(mul_all(pos, [v.ast for v in scal]), [], True, 0), acc.order)
+        for c1, c2 in same:
+            m = self.align(pos, Val(self.tmp(pos, call(pos, "eq", c1.ast, c2.ast)), [tix], False, 1), acc.order)
+            acc = self.emit(pos, call(pos, "where", m.ast, acc.ast, call(pos, "zeros_like", acc.ast)), acc.order,
+                            acc.rank, "mask", [acc.ast], m=m.ast)
         acc = self.reduce(pos, acc, (set(acc.order) - out_keep - {tix}) & here, "sum")
-        ko = [v for v in rv if v in out_keep]
+        ko = list(dict.fromkeys(v for v in rv if v in out_keep))
         if not ko:
             return self.reduce(pos, acc, {tix}, "sum")
         acc = self.widen(pos, acc)
@@ -1504,7 +1524,14 @@ class Lowering:
         if missing:
             raise TernError(f"index {missing[0]} on the left of the equation for {eq.name} does not appear on the "
                             f"right", pos)
-        v = self.permute(pos, v, lvars)
+        uniq = list(dict.fromkeys(lvars))
+        v = self.permute(pos, v, uniq)
+        if len(uniq) != len(lvars):  # B[i, i] = ...: each repeat of an index is a new axis, the values on a diagonal
+            for q, x in enumerate(lvars):
+                if x in lvars[:q]:
+                    a = v.order.index(x)
+                    v = self.emit(pos, call(pos, "tdiag_embed", v.ast, lit(pos, a), lit(pos, q)),
+                                  v.order[:q] + [x] + v.order[q:], v.rank + 1, "embed", [v.ast], a=a, b=q)
         tags = set()
         for x, kind, c in eq.lhs:  # pooling: X[x / S] aggregates S consecutive elements
             if kind != "pool":
@@ -1652,6 +1679,9 @@ class Lowering:
             if not eqs or gname in keep:
                 return None
             for eq in eqs:
+                lv = [x for x, _, _ in eq.lhs]
+                if len(set(lv)) != len(lv):
+                    return None
                 for i in consts:
                     if eq.lhs[i][1] not in ("plain", "dot"):
                         return None
@@ -1850,6 +1880,12 @@ class Lowering:
             self.out.append(P.Let(pos, z, call(pos, "zeros_like", call(pos, "widen", name(pos, ins[0])))))
             self.out.append(P.SetIndex(pos, name(pos, z), prm["k"], dy))
             add(ins[0], name(pos, z))
+        elif op == "diag":
+            add(ins[0], call(pos, "tdiag_embed", dy, lit(pos, prm["a"]), lit(pos, prm["b"])))
+        elif op == "embed":
+            add(ins[0], call(pos, "tdiag", dy, lit(pos, prm["a"]), lit(pos, prm["b"])))
+        elif op == "mask":
+            add(ins[0], call(pos, "where", prm["m"], dy, call(pos, "zeros_like", dy)))
         elif op == "slice1":
             z = self.fresh("z")
             self.out.append(P.Let(pos, z, call(pos, "zeros_like", call(pos, "widen", name(pos, ins[0])))))

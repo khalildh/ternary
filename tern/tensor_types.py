@@ -31,7 +31,7 @@ FNS = {"tensor", "zeros", "tensor_of", "to_ints", "to_floats", "to_trits", "load
        "tsum", "tmax", "tmin", "targmax", "where", "isqrt", "bitlen", "iexp", "scatter_add", "rand32", "packed", "assign",
        "take_wsum", "scatter_wadd", "topk", *CMPS,
        *FMATH, "relu", "step", "widen", "tmean", "shift", "unfold", "tconcat",  # (the last lines: tensor logic)
-       "zeros_like", "ones_like", "bcast", "sum_like", "tfold", "trange", "tzeros"}
+       "zeros_like", "ones_like", "bcast", "sum_like", "tfold", "trange", "tzeros", "tdiag", "tdiag_embed"}
 OVERLOADS = {"abs", "min", "max", "sign"}  # existing builtins that also take tensors
 BINOPS = {"+": 0, "-": 1, "*": 2, "/": 3, "&": 4, "|": 5, "min": 6, "max": 7, "floordiv": 8}  # rt_t_binary op codes
 REDUCE = {"tsum": 0, "tmax": 1, "tmin": 2, "targmax": 3}
@@ -257,7 +257,8 @@ class TensorChecker:
         arity = {"tensor": 2, "zeros": 2, "load_tensor": 3, "save_tensor": 2, "clamp": 3, "cast": 2, "cast_sr": 4,
                  "rshr_sr": 4, "rshr": 2, "shl": 2, "floordiv": 2, "take": 2, "reshape": 2, "where": 3,
                  "scatter_add": 3, "rand32": 3, "assign": 2, "take_wsum": 3, "scatter_wadd": 4, "topk": 2, **{c: 2 for c in CMPS},
-                 "shift": 3, "unfold": 3, "tconcat": 3, "bcast": 2, "sum_like": 2, "tfold": 2, "tzeros": 2}.get(name, 1)
+                 "shift": 3, "unfold": 3, "tconcat": 3, "bcast": 2, "sum_like": 2, "tfold": 2, "tzeros": 2,
+                 "tdiag": 3, "tdiag_embed": 3}.get(name, 1)
         if name == "transpose" and len(args) == 2:
             arity = 2
         if len(args) != arity:
@@ -317,6 +318,11 @@ class TensorChecker:
             return self.tensor_deferred("tl_like", (self.expr(args[0]),), name, pos, what)
         if name in ("bcast", "sum_like"):
             return self.tensor_deferred("tl_shape", (self.expr(args[0]), self.expr(args[1])), name, pos, what)
+        if name in ("tdiag", "tdiag_embed"):
+            t = self.expr(args[0])
+            for a in args[1:]:
+                self.unify(self.expr(a), C.INT, a.pos)
+            return self.tensor_deferred("tl_diag", (t,), name, pos, what)
         if name == "tfold":
             t = self.expr(args[0])
             self.unify(self.expr(args[1]), C.INT, args[1].pos)
@@ -518,6 +524,15 @@ class TensorChecker:
             return args[0]
         if rule == "tl_zeros":
             return TensorT(infos[0][0], data)
+        if rule == "tl_diag":
+            d, r = infos[0]
+            if data == "tdiag":
+                if r < 2:
+                    raise TernError(f"tdiag() needs a tensor of rank >= 2, got {args[0]}", pos)
+                return TensorT(d, r - 1)
+            if r + 1 > MAX_RANK:
+                raise TernError(f"tdiag_embed(): result rank above {MAX_RANK}", pos)
+            return TensorT(d, r + 1)
         if rule == "tl_fold":
             if infos[0][1] < 2:
                 raise TernError(f"tfold() needs a tensor of rank >= 2, got {args[0]}", pos)

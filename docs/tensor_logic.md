@@ -121,5 +121,6 @@ The new C functions matched the Python reference on 1,400 random cases in an x86
 and saturation edge cases. Every program also passes the compiler's checker and code generation. Compiled
 runs (`@native` tests) need Apple Silicon and have not run yet.
 
-Not implemented: diagonals (`A[i, i]`), constants on the left, joins of two sparse relations in one product,
+Diagonals (`A[i, i]` on the right, `B[i, i] = ...` on the left, `R(x, x)` in rules and sparse relations) work,
+gradients included. Not implemented: constants on the left, joins of two sparse relations in one product,
 gradients through fixpoints, Python interoperability (slide 34).

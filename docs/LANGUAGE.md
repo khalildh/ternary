@@ -2458,7 +2458,9 @@ other dimensions equal). For gradients and sparse joins: `zeros_like(t)`, `ones_
 `bcast(t, like)` (t broadcast to like's shape), `sum_like(t, like)` (t summed down to like's shape: the adjoint of
 broadcasting; integers exact, floats added in row-major order), `tfold(t, axis)` (the adjoint of `unfold`: axes
 axis and axis + 1, (n, k), become one of length n, `out[v] = sum over w of t[v - w, w]`), `trange(n)` (int64
-0 .. n - 1) and `tzeros(t, [dims])` (zeros of t's dtype in a shape).
+0 .. n - 1) and `tzeros(t, [dims])` (zeros of t's dtype in a shape). Diagonals: `tdiag(t, a, b)` (axes a < b of
+one length: axis b removed, `out[.., i, ..] = t[.., i, .., i, ..]`) and its adjoint `tdiag_embed(t, a, b)` (a new
+axis at b, a < b <= rank, of axis a's length: t on the diagonal, 0 elsewhere).
 
 ```tern
 let u = unfold(tensor([1, 2, 3, 4], "int64"), 0, 2)
@@ -2757,6 +2759,7 @@ in index positions are **objects** (below). Inside a tensor's brackets:
 | `t + 1` (left) | the same as `t` on the left with every `t` on the right shifted by `- 1` |
 | `p.` (left only) | the index softmax / norm normalize over |
 | `p: n` (left only) | p's length, declared (for an index used only as a value) |
+| `A[i, i]`, `B[i, i] = ...` | a repeated index is a **diagonal**: on the right it reads `A[i, i]` (the trace is `Tr = A[i, i]`; `R(x, x)` in a rule or query, a sparse relation's tuples with equal arguments); on the left each repeat is a new axis with the values on its diagonal, 0 elsewhere (`tdiag` / `tdiag_embed`, §31) |
 
 ```tern
 let A = tensor([[1, 2, 3], [4, 5, 6]], "int64")
@@ -2769,6 +2772,13 @@ equations {
 }
 print(Y, Dist[0], Pos[2])
 # expect: <tensor int64 [2]: [36, 75]> <tensor float64 [2]: [0.0, 5.0]> <tensor int64 [3]: [20, 21, 22]>
+let M = tensor([[1, 2], [3, 4]], "int64")
+equations {
+    Tr = M[i, i]
+    D[i, i] = M[i, j]                           # row sums on the diagonal
+}
+print(Tr, D)
+# expect: 5 <tensor int64 [2, 2]: [[3, 0], [0, 7]]>
 ```
 
 Neural networks are short programs (an attention head, a convolution, max pooling, a recurrence over time):
@@ -2924,7 +2934,7 @@ print(shape(g), tlogic.rel_error(T, tlogic.reconstruct2(g, u1, u2)) < 0.00000000
 the interpreter and compiled code run the same operations with the same results; every product is a batched `@`
 (the BitLinear / SDOT kernels for trit and int8 operands). Products under `max=` / `min=` / `avg=` are computed
 elementwise over all their indices before the reduction (memory: the size of the join). Each index's length is
-checked at run time against every axis it names. Not (yet): repeated indices in one reference (diagonals),
+checked at run time against every axis it names. Not (yet):
 constants on the left, joins of two sparse relations in one product, gradients through fixpoints.
 `examples/tensor_logic/`: Datalog (Boolean and three-valued), embedded relations, the slides' programs
 (`slides.tern`: perceptron, RNN, convnet, GNN, transformer, kernel machine, Bayesian network, embedded database),

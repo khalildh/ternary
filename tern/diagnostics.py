@@ -511,8 +511,8 @@ HINTS = [
      "use an ordinary name (p2)."),
     (r"expected '=', '\+=', 'max=', 'min=' or 'avg=' in a tensor equation", "an equation is `T[i, ...] = rhs`; "
      "`max=` / `min=` / `avg=` aggregate with max / min / mean instead of the sum (`+=` is `=`)."),
-    (r"an index appears twice in one tensor reference|index repeated on the left", "use each index once per tensor "
-     "reference (diagonals A[i, i] are not supported: take them with ordinary tensor code first)."),
+    (r"an index with an offset or a window appears twice|a diagonal index can't be", "a repeated index is a "
+     "diagonal (A[i, i], B[i, i] = ...): plain indices only; name the offset or pooled index differently."),
     (r"the equations for \w+ use different aggregations|avg= takes one equation", "the equations for one tensor are "
      "combined with their aggregation, so they must all use the same one (`=`, `max=`, `min=`; `avg=` alone)."),
     (r"an equations block holds at least one equation|expected a tensor equation", "equations { T[i, ...] = rhs ... }: "

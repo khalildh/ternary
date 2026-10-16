@@ -1532,6 +1532,37 @@ def tzeros(t, dims):
     return Tensor(_zeros_like(t.a, tuple(dims)), "trit" if t.dtype == "ptrit" else t.dtype)
 
 
+def tdiag(t, a, b):
+    """The diagonal of axes a < b (of one length): axis b removed, out[.., i (at a), ..] = t[.., i (at a), .., i (at b), ..]."""
+    _need(t, "tdiag()")
+    _need_int(a, "tdiag()")
+    _need_int(b, "tdiag()")
+    if not 0 <= a < b < t.rank:
+        raise TernError(f"tdiag(): axes {a} and {b} must satisfy 0 <= a < b < {t.rank} (the rank)")
+    if t.a.shape[a] != t.a.shape[b]:
+        raise TernError(f"tdiag(): axes {a} and {b} have lengths {t.a.shape[a]} and {t.a.shape[b]}")
+    d = np.diagonal(t.a, axis1=a, axis2=b)
+    return Tensor(np.ascontiguousarray(np.moveaxis(d, -1, a)), "trit" if t.dtype == "ptrit" else t.dtype)
+
+
+def tdiag_embed(t, a, b):
+    """The adjoint of tdiag: a new axis at position b (a < b <= rank) of axis a's length; out[.., i, .., j, ..] is
+    t[.., i, ..] where i = j, else 0."""
+    _need(t, "tdiag_embed()")
+    _need_int(a, "tdiag_embed()")
+    _need_int(b, "tdiag_embed()")
+    if not 0 <= a < b <= t.rank:
+        raise TernError(f"tdiag_embed(): axes {a} and {b} must satisfy 0 <= a < b <= {t.rank} (the rank)")
+    if t.rank + 1 > MAX_RANK:
+        raise TernError(f"tdiag_embed(): result rank above {MAX_RANK}")
+    x = np.moveaxis(t.a, a, 0)
+    n = x.shape[0]
+    out = _zeros_like(x, (n, n) + x.shape[1:])
+    for i in range(n):
+        out[i, i] = x[i]
+    return Tensor(np.ascontiguousarray(np.moveaxis(out, (0, 1), (a, b))), "trit" if t.dtype == "ptrit" else t.dtype)
+
+
 def fits(t, dtype, rank):
     return isinstance(t, Tensor) and (dtype is None or t.dtype == dtype) and (rank is None or t.rank == rank)
 
@@ -1562,7 +1593,7 @@ BUILTINS = {
     **{n: (lambda n: lambda t: fmath(n, t))(n) for n in FMATH},
     "relu": relu, "step": step, "widen": widen, "tmean": tmean, "shift": shift, "unfold": unfold, "tconcat": tconcat,
     "zeros_like": zeros_like, "ones_like": ones_like, "bcast": bcast, "sum_like": sum_like, "tfold": tfold,
-    "trange": trange, "tzeros": tzeros,
+    "trange": trange, "tzeros": tzeros, "tdiag": tdiag, "tdiag_embed": tdiag_embed,
 }
 BUILTINS = {k: f if k in _PTRIT_AWARE else _reads_trits(f) for k, f in BUILTINS.items()}
 # overloaded on tensors in the interpreter's existing builtins: len, abs, sign, min, max, print, ==
