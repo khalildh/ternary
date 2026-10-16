@@ -21,14 +21,18 @@ def run_dir(d):
         text = f.read()
     with open(os.path.join(d, "launch.json")) as f:
         spec = json.load(f)
-    params, bufs = [], []
+    params, bufs, files = [], [], {}
     for i, p in enumerate(spec.get("params", [])):
         k = p.get("kind")
         if k == "buf":
             path = os.path.join(d, p["file"])
-            a = np.fromfile(path, np.uint8)
-            params.append(a)
-            bufs.append((path, a))
+            if path not in files:  # parameters naming one file (at offsets) are views of one array: aliased
+                files[path] = np.fromfile(path, np.uint8)
+                bufs.append((path, files[path]))
+            off = int(p.get("offset", 0))
+            if not 0 <= off <= files[path].size:
+                raise PtxError(f"launch.json: parameter {i}: offset {off} outside {p['file']}")
+            params.append(files[path][off:])
         elif k in SCALAR_KINDS:
             v = p["value"]
             if k[0] == "f":

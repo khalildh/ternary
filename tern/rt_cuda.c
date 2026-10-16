@@ -256,17 +256,46 @@ void rt_gpuk_launch(const char *src, const char *mname, const char *sig, const i
     // one value per parameter, as the driver reads it: kernelParams[k] points at parameter k's bytes
     union { CUdeviceptr ptr; int64_t l; uint64_t L; int32_t i; uint32_t I; float f; } vals[64];
     void *params[64];
-    size_t bytes[64];
+    // Buffers whose host bytes overlap (a tensor passed twice, views of one tensor) share one device allocation
+    // over the union of their ranges, as they share memory on the host (and under Metal): owner[k] is the first
+    // buffer of k's group, [lo, hi) the group's range (kept in its owner's slot).
+    char *lo[64], *hi[64];
+    int owner[64];
+    for (int k = 0; k < np; k++) {
+        owner[k] = -1;
+        if (ps[k].kind != 'b') continue;
+        const gk_tensor_t *t = (const gk_tensor_t *)argv[k];
+        lo[k] = (char *)t->data;
+        hi[k] = lo[k] + (size_t)t->size * gk_esize(t->dtype);
+        owner[k] = k;
+    }
+    for (int changed = 1; changed;) {  // merge groups until no two overlap (np <= 64)
+        changed = 0;
+        for (int a = 0; a < np; a++)
+            for (int b = a + 1; b < np; b++) {
+                if (owner[a] != a || owner[b] != b || hi[a] == lo[a] || hi[b] == lo[b]) continue;
+                if (lo[a] < hi[b] && lo[b] < hi[a]) {
+                    lo[a] = lo[a] < lo[b] ? lo[a] : lo[b], hi[a] = hi[a] > hi[b] ? hi[a] : hi[b];
+                    for (int k = 0; k < np; k++)
+                        if (owner[k] == b) owner[k] = a;
+                    changed = 1;
+                }
+            }
+    }
+    CUdeviceptr dev[64];
     int nalloc = 0;
     for (int k = 0; k < np && !r; k++) {
         params[k] = &vals[k];
         if (ps[k].kind == 'b') {
-            const gk_tensor_t *t = (const gk_tensor_t *)argv[k];
-            bytes[k] = (size_t)t->size * gk_esize(t->dtype);
-            r = cu.MemAlloc(&vals[k].ptr, bytes[k] ? bytes[k] : 1);
-            if (r) break;
-            nalloc = k + 1;
-            if (bytes[k]) r = cu.MemcpyHtoD(vals[k].ptr, t->data, bytes[k]);
+            if (owner[k] == k) {
+                size_t n = (size_t)(hi[k] - lo[k]);
+                r = cu.MemAlloc(&dev[k], n ? n : 1);
+                if (r) break;
+                nalloc = k + 1;
+                if (n) r = cu.MemcpyHtoD(dev[k], lo[k], n);
+            }
+            int o = owner[k];
+            vals[k].ptr = dev[o] + (CUdeviceptr)((const char *)((const gk_tensor_t *)argv[k])->data - lo[o]);
             continue;
         }
         switch (ps[k].code) {
@@ -286,9 +315,9 @@ void rt_gpuk_launch(const char *src, const char *mname, const char *sig, const i
     if (!r) r = cu.CtxSynchronize();
     double t1 = gpu_log ? now_us() : 0;
     for (int k = 0; k < np && !r; k++)
-        if (ps[k].kind == 'b' && bytes[k]) r = cu.MemcpyDtoH(((const gk_tensor_t *)argv[k])->data, vals[k].ptr, bytes[k]);
+        if (owner[k] == k && hi[k] > lo[k]) r = cu.MemcpyDtoH(lo[k], dev[k], (size_t)(hi[k] - lo[k]));
     for (int k = 0; k < nalloc; k++)
-        if (ps[k].kind == 'b') cu.MemFree(vals[k].ptr);
+        if (owner[k] == k) cu.MemFree(dev[k]);
     if (r) {
         snprintf(msg, sizeof msg, "launch %s: the GPU command failed: %s", name, cu_errstr(r));
         rt_error(msg);

@@ -97,7 +97,9 @@ Command line (used by the fake driver): `python -m tern.ptxsim run DIR`. DIR hol
  "params": [{"kind": "buf", "file": "p0.bin"}, {"kind": "s64", "value": -3}, {"kind": "f32", "value": 0.5}]}
 ```
 
-The buffers are raw little-endian bytes. The simulator overwrites each `p*.bin` with its contents
+A buffer parameter may also carry `"offset": N`. Parameters that name the same file are views of
+one array, starting at their offsets, so they alias as on the GPU: the fake driver writes one file
+per device allocation. The buffers are raw little-endian bytes. The simulator overwrites each `p*.bin` with its contents
 after the launch. It exits 0 on success, or 1 with the error message on stderr.
 
 Notes from the implementation (tern/ptxsim/, tests/fake_cuda):
@@ -136,7 +138,8 @@ Notes from the implementation (tern/ptxsim/, tests/fake_cuda):
   arguments as tern/rt_gpu_lang.m's, with `src` now the PTX module text. It does the same argument
   checks with the same messages: groups shape, contiguous buffers, and scalar ranges per signature
   code. It loads each distinct module once and caches functions per name. A buffer is copied to a
-  device allocation before the launch and back after it (every buffer may be written). Scalars go
+  device allocation before the launch and back after it (every buffer may be written). Buffers whose host
+  bytes overlap (a tensor passed twice, views of one tensor) share one allocation over the union of their ranges. Scalars go
   as their PTX types. `cuLaunchKernel` takes the grid g[0..2] and the block from `sig`.
   Errors are reported as `launch NAME: the GPU command failed: <cuGetErrorString>`.
 - **Linking.** tern/compiler.py links rt_cuda.c on Linux, and rt_nogpu.c no longer defines those two

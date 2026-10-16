@@ -4142,14 +4142,8 @@ class CodeGen(DataGen, TTY.TensorGen):
         fn = self.ck.gpu_prog.fns[args[0].name]
         if self.gpu_src is None:
             if target.LINUX:  # PTX for the CUDA driver API (tern/rt_cuda.c, docs/cuda.md)
-                try:
-                    from . import gpuk_ptx
-                except ImportError as e:  # (until tern/gpuk_ptx.py lands: a launch then fails at run time)
-                    if "gpuk_ptx" not in str(e):
-                        raise
-                    self.gpu_src = "// no PTX emitter (tern/gpuk_ptx.py) in this build\n"
-                else:
-                    self.gpu_src = gpuk_ptx.source(self.ck.gpu_prog, prefix="tk_")
+                from . import gpuk_ptx
+                self.gpu_src = gpuk_ptx.source(self.ck.gpu_prog, prefix="tk_")
             else:
                 self.gpu_src = gpuk_msl.source(self.ck.gpu_prog, prefix="tk_")
         codes = {"int64": "l", "uint64": "L", "int32": "i", "uint32": "I", "float32": "f"}

@@ -114,6 +114,14 @@ static alloc_t *find_alloc(CUdeviceptr p) {  // the allocation p is the base of 
     return NULL;
 }
 
+static alloc_t *alloc_holding(CUdeviceptr p) {  // the allocation p points into (call with lock held)
+    for (int i = 0; i < nallocs; i++) {
+        CUdeviceptr b = (CUdeviceptr)(uintptr_t)allocs[i].base;
+        if (p >= b && p < b + allocs[i].size) return &allocs[i];
+    }
+    return NULL;
+}
+
 static int in_alloc(CUdeviceptr p, size_t n) {  // whether [p, p + n) is inside one allocation
     for (int i = 0; i < nallocs; i++) {
         CUdeviceptr b = (CUdeviceptr)(uintptr_t)allocs[i].base;
@@ -281,6 +289,8 @@ CUresult cuLaunchKernel(CUfunction f, unsigned gx, unsigned gy, unsigned gz, uns
     char *js = malloc(cap);
     len += snprintf(js + len, cap - len, "{\"entry\": \"%s\", \"grid\": [%u, %u, %u], \"block\": [%u, %u, %u], \"params\": [",
                     f->name, gx, gy, gz, bx, by, bz);
+    // a buffer parameter is an address in an allocation; parameters into the same allocation share its file
+    // (one p<j>.bin, j the first such parameter) at their offsets, so the simulator sees them aliased
     alloc_t bufs[64];
     int isbuf[64] = {0};
     for (int i = 0; i < f->np; i++) {
@@ -291,14 +301,18 @@ CUresult cuLaunchKernel(CUfunction f, unsigned gx, unsigned gy, unsigned gz, uns
             uint64_t u;
             memcpy(&u, v, 8);
             pthread_mutex_lock(&lock);
-            alloc_t *a = find_alloc(u);
+            alloc_t *a = alloc_holding(u);
             if (a) bufs[i] = *a;
             pthread_mutex_unlock(&lock);
             if (a) {
-                isbuf[i] = 1;
-                snprintf(path, sizeof path, "%s/p%d.bin", dir, i);
-                if (!write_file(path, bufs[i].base, bufs[i].size)) return CUDA_ERROR_OUT_OF_MEMORY;
-                len += snprintf(js + len, cap - len, "{\"kind\": \"buf\", \"file\": \"p%d.bin\"}", i);
+                int j = 0;
+                while (j < i && !(isbuf[j] == 1 && bufs[j].base == bufs[i].base)) j++;
+                isbuf[i] = j == i ? 1 : 2;  // 1: the file's owner, 2: shares p<j>.bin
+                size_t off = (size_t)(u - (CUdeviceptr)(uintptr_t)bufs[i].base);
+                snprintf(path, sizeof path, "%s/p%d.bin", dir, j);
+                if (j == i && !write_file(path, bufs[i].base, bufs[i].size)) return CUDA_ERROR_OUT_OF_MEMORY;
+                len += snprintf(js + len, cap - len, "{\"kind\": \"buf\", \"file\": \"p%d.bin\", \"offset\": %zu}", j, off);
+                continue;
             } else
                 len += snprintf(js + len, cap - len, "{\"kind\": \"%s\", \"value\": %llu}", t, (unsigned long long)u);
         } else if (!strcmp(t, "s64")) {
@@ -370,7 +384,7 @@ CUresult cuLaunchKernel(CUfunction f, unsigned gx, unsigned gy, unsigned gz, uns
         r = CUDA_ERROR_LAUNCH_FAILED;
     } else
         for (int i = 0; i < f->np; i++) {
-            if (!isbuf[i]) continue;
+            if (isbuf[i] != 1) continue;  // (a shared file is read back once, by its owner)
             snprintf(path, sizeof path, "%s/p%d.bin", dir, i);
             if (!read_file(path, bufs[i].base, bufs[i].size)) {
                 fail("unspecified launch failure (p%d.bin is missing or not %zu bytes after the run)", i, bufs[i].size);

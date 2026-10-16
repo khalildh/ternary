@@ -23,6 +23,7 @@ ROOT = Path(__file__).resolve().parent.parent
 # (kernels prepended to the driver or None, driver, argv): small shapes, edge values (the simulator is slow)
 PROGRAMS = {
     "kernels": (None, "tests/gpu_kernels.tern", []),
+    "paths": (None, "tests/gpu_ptx_paths.tern", []),  # (divergent collectives, early exits: tern/gpuk_ptx.py)
     "iops": ("tern/gpu/iops.tern", "tests/gpu_iops.tern", ["67", "40", "1"]),
     "iattn": ("tern/gpu/iattn.tern", "tests/gpu_iattn.tern", ["2", "37", "32", "2", "0"]),
     "igemm": ("tern/gpu/igemm.tern", "tests/gpu_igemm.tern", ["5", "131", "40"]),
@@ -84,7 +85,7 @@ def run_compiled(path, argv, tmp_path, env):
     return r.stdout
 
 
-@pytest.mark.parametrize("name", ["kernels", "iops", "igemm"])
+@pytest.mark.parametrize("name", ["kernels", "paths", "iops", "igemm"])
 def test_compiled_through_fake_driver_equals_interpreter(name, fake_cuda, tmp_path):
     path, argv = program(name, tmp_path)
     env = {"TERN_LIBCUDA": str(fake_cuda), "TERN_FAKE_CUDA_ROOT": str(ROOT)}
