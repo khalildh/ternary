@@ -594,8 +594,11 @@ fn attempt(c) {
         } else if tk == "opt" {
             return unsupported("recv results", pos)
         } else {
-            if has(RECORDS, tk) { return unsupported("builtin records", pos) }
-            fail(show(t) + " has no field " + quote(name), pos)
+            if has(TENSOR_RECORDS, tk) { return unsupported("builtin records of tensors", pos) }
+            let ft = NONE
+            if types.head(t) == "" { ft = record_field_type(types.ground_name(t), name) }
+            if types.is_none(ft) { fail(show(t) + " has no field " + quote(name), pos) }
+            unify(c.ts[1], ft, pos)
         }
     } else if k == "ints" {
         if tk == "list" {
@@ -2426,11 +2429,52 @@ fn call(node) {
     return fail("undefined name " + quote(name), node)
 }
 
-# builtins outside STD_BUILTINS the tern compiler lowers (CodeGen.call)
+# builtins outside STD_BUILTINS the tern compiler lowers (CodeGen.call): all but the tensor ones
 fn supported_builtin(name) {
-    return has(["tern", "sign", "clock_ns", "logic", "trit", "bit_and", "bit_or", "bit_xor", "bit_shl", "bit_shr",
-        "ints_zeros", "floats_zeros", "tvec", "tvec_of", "tvec_zeros", "tvec_get", "tvec_len", "tvec_list", "tvec_int",
-        "tvec_count", "tvec_all", "tvec_dot", "tvec_any"], name)
+    for p in unwrap(map_get(builtin_params, name)) {
+        if starts_with(types.ground_name(p), "tensor[") { return false }
+    }
+    let r = types.ground_name(unwrap(map_get(builtin_ret, name)))
+    return -starts_with(r, "tensor[") & -has(TENSOR_RECORDS, r)
+}
+
+# RECORDS (compiler.py): the builtin records, field names and types (the tensor ones not covered)
+let TENSOR_RECORDS = ["tglu", "tlinb", "tattn", "tattnb", "tloss", "theadb", "tnorm", "tnormb", "tglub", "tdpg"]
+let RECORD_FIELDS = [
+    "bitlinear|w:trits;scale:float",
+    "quant|ints:ints;scale:float",
+    "layer|attn_norm:floats;q:bitlinear;k:bitlinear;v:bitlinear;o:bitlinear;attn_subln:floats;mlp_norm:floats;gate:bitlinear;up:bitlinear;down:bitlinear;mlp_subln:floats",
+    "model|embed:fmatrix;norm:floats;n_heads:int;layers:list[layer]",
+    "iquant|ints:ints;scale:int",
+    "ibitlinear|w:trits;scale:int;shift:int;bits:int",
+    "ilayer|attn_norm:ints;q:ibitlinear;k:ibitlinear;v:ibitlinear;o:ibitlinear;attn_subln:ints;mlp_norm:ints;gate:ibitlinear;up:ibitlinear;down:ibitlinear;mlp_subln:ints",
+    "imodel|n_heads:int;layers:list[ilayer];norm:ints;rope:ints;silu:ints;embed:i8mat",
+    "igrads|a:ints;b:ints;c:ints",
+]
+
+# the field names of builtin record rec (empty if it is none)
+fn record_fields(rec) {
+    let out: list[str] = []
+    for row in RECORD_FIELDS {
+        let parts = split(row, "|")
+        if parts[0] == rec {
+            for f in split(parts[1], ";") { push(out, split(f, ":")[0]) }
+        }
+    }
+    return out
+}
+
+fn record_field_type(rec, name) {
+    for row in RECORD_FIELDS {
+        let parts = split(row, "|")
+        if parts[0] == rec {
+            for f in split(parts[1], ";") {
+                let nt = split(f, ":")
+                if nt[0] == name { return parse_type(nt[1]) }
+            }
+        }
+    }
+    return NONE
 }
 
 fn print_call(args) {

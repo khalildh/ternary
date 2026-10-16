@@ -20,9 +20,8 @@ from tern.runtime import TernError
 ROOT = Path(__file__).resolve().parent.parent
 CORPUS = ROOT / "tests" / "tc_corpus"
 # programs whose assembly must be identical: the corpus, and examples covering whole programs
-PROGRAMS = sorted(CORPUS.glob("*.tern")) + [ROOT / "examples" / "demo.tern",
-                                             ROOT / "examples" / "algorithms" / "golay.tern",
-                                             ROOT / "examples" / "algorithms" / "quicksort3.tern"]
+EXAMPLES = ["demo", "algorithms/golay", "algorithms/quicksort3", "bitlinear", "forward", "forward_int", "int_decode"]
+PROGRAMS = sorted(CORPUS.glob("*.tern")) + [ROOT / "examples" / f"{e}.tern" for e in EXAMPLES]
 ERRORS = sorted((CORPUS / "errors").glob("*.tern"))
 
 
@@ -59,6 +58,18 @@ def test_same_error(path, tmp_path):
     got, code, err = tern_compiler(path, tmp_path)
     assert code == 1, got + err[-3000:]
     assert got == want
+
+
+def test_reader_matches_sexpr(tmp_path):
+    """The tern compiler reads the dump with its own reader (ast.read_sx, fewer interpreted steps per
+    byte); it gives the same SX tree as the shared reader, std/sexpr.tern."""
+    path = CORPUS / "strings.tern"  # string escapes; float atoms; :invariant / :decreases markers
+    for p in (path, CORPUS / "floats.tern", CORPUS / "invariant.tern"):
+        ast = tmp_path / f"{p.stem}.ast"
+        ast.write_text(astdump.dump_program(p.read_text(), str(p), linked=True))
+        r = subprocess.run([sys.executable, "-m", "tern", str(ROOT / "tern" / "tc" / "main.tern"), str(ast), "--reader"],
+                           capture_output=True, text=True, timeout=600)
+        assert r.stdout.strip() == "SAME", r.stdout + r.stderr
 
 
 def test_unsupported_is_reported(tmp_path):
