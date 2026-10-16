@@ -124,6 +124,7 @@ class Equation:
     rhs: object
     vars: set = field(default_factory=set)
     sizes: dict = field(default_factory=dict)  # declared index lengths (PE[p: Pn, d])
+    consts: list = field(default_factory=list)  # constants on the left: [(position in the full left side, ast)]
 
 
 # block statements besides equations
@@ -385,11 +386,24 @@ def parse_statement(p):
                         f"{t.value!r}", t.pos)
     start = p.i
     name = p.advance().value
-    lhs, args, form, sizes = [], None, "bare", {}
+    lhs, args, form, sizes, lconsts = [], None, "bare", {}, []
     if p.at_op("["):
         form = "bracket"
         p.advance()
         while True:
+            t2 = p.tok
+            if t2.kind == "int" or p.at_op("(") or (t2.kind == "name" and is_symbol(t2.value)):
+                # a constant on the left: X[i, 0] = ... writes that position (an int, (expression), an object)
+                if t2.kind == "name":
+                    p.advance()
+                    lconsts.append((len(lhs) + len(lconsts), ("sym", t2.value, t2.pos)))
+                else:
+                    lconsts.append((len(lhs) + len(lconsts), _const(p)))
+                if p.at_op("]"):
+                    p.advance()
+                    break
+                p.expect("op", ",")
+                continue
             v = _index_name(p)
             if p.at_op(":"):  # a declared length: PE[p: Pn, d] = ...
                 p.advance()
@@ -420,6 +434,7 @@ def parse_statement(p):
         if form == "bare":
             return Query(t.pos, name, text)
         if form == "bracket":  # a query on a tensor with an index pattern: re-read the brackets as a reference
+            lconsts.clear()
             save = p.i
             p.i = start + 1
             p.advance()
@@ -458,7 +473,7 @@ def parse_statement(p):
         raise TernError(f"expected '=', '+=', 'max=', 'min=' or 'avg=' in a tensor equation, got {p.tok.value!r}",
                         p.tok.pos)
     p.skip_inline_newlines()
-    return Equation(t.pos, name, lhs, AGGS[agg], _sum(p), sizes=sizes)
+    return Equation(t.pos, name, lhs, AGGS[agg], _sum(p), sizes=sizes, consts=lconsts)
 
 
 def _ref_args(p, close=")"):
@@ -600,6 +615,7 @@ def _ref_index(p):
 def resolve(eq, symbols):
     """Symbols to constants, index names vs tern variables, indices as values, index-free subtrees to tern
     expressions, left-hand shifts moved to the right; checks of the equation's indices."""
+    eq.consts = [(k, P.Literal(c[2], symbols[c[1]]) if isinstance(c, tuple) else c) for k, c in eq.consts]
     lvars = [v for v, _, _ in eq.lhs]
     for v in set(lvars):  # a repeated index on the left: a diagonal (B[i, i] = A[i])
         if lvars.count(v) > 1 and any(x == v and k not in ("plain", "shift") for x, k, _ in eq.lhs):
@@ -770,6 +786,7 @@ class Program:
             elif isinstance(it, Query) and isinstance(it.ref, Ref):
                 note_syms(it.ref.idx)
             elif isinstance(it, Equation):
+                note_syms([c for _, c in it.consts if isinstance(c, tuple)])
                 _walk(it.rhs, note_tree)
         size = len(symbols)
         for it in self.items:
@@ -890,6 +907,7 @@ class Program:
             resolve(e, symbols)
         names = [n for n, _ in sorted(symbols.items(), key=lambda kv: kv[1])]
         low = Lowering(eqs, self.prefix, sparse)
+        low.need_hist = bool(grads)
         low.negdeps = negdeps
         low.sparse_w = sparse_w
         if self.mode == "backward":
@@ -986,6 +1004,10 @@ class Lowering:
         self.demand = None  # backward chaining: the groups to compute
 
     # -- small builders
+    def nm(self, x):
+        """The name holding tensor x now (a recomputed fixpoint iteration renames the cycle's tensors)."""
+        return getattr(self, "rename", {}).get(x, x)
+
     def fresh(self, what=""):
         self.k += 1
         return f"{self.prefix}_{what}{self.k}"
@@ -1191,8 +1213,9 @@ class Lowering:
         if n.name in self.block_names and n.name not in avail:
             return None
         rank = len(n.idx)
-        self.ranks.setdefault(n.name, rank)
-        v = Val(name(pos, n.name), [], False, rank)
+        nm = self.nm(n.name)
+        self.ranks.setdefault(nm, rank)
+        v = Val(name(pos, nm), [], False, rank)
         axes = [None if it[0] == "const" else it[1] for it in n.idx]
         consts = [(i, it[1]) for i, it in enumerate(n.idx) if it[0] == "const"]
         cur = list(range(len(n.idx)))  # original axis numbers still present, in order
@@ -1247,7 +1270,7 @@ class Lowering:
                         if n.name in self.sparse:
                             found.append(self.sparse[n.name][i])
                         else:
-                            found.append(P.Index(pos, call(pos, "shape", name(pos, n.name)), lit(pos, i)))
+                            found.append(P.Index(pos, call(pos, "shape", name(pos, self.nm(n.name))), lit(pos, i)))
         _walk(eq.rhs, look)
         if not found:
             raise TernError(f"index {v} has no length: use it alone (T[..., {v}, ...]) in some tensor of the "
@@ -1308,16 +1331,9 @@ class Lowering:
                 [self.size(pos, b, b.order.index(x)) for x in fr]) or [lit(pos, 1)]
         return self.reshape(pos, m, dims, order)
 
-    def sparse_product(self, n, factors, sparse, avail, eq):
-        """A product with a sparse relation R (a tensor of tuples, one per row): the other factors are gathered
-        along R's tuples (take), multiplied per tuple, and scattered back (scatter_add) to R's indices that are
-        kept."""
-        pos = n.pos
-        if len(sparse) > 1:
-            raise TernError("a product may hold one sparse relation (join two sparse relations in tern code)", pos)
-        if eq.agg != "sum":
-            raise TernError("products with a sparse relation aggregate with = (sum)", pos)
-        R = sparse[0]
+    def sparse_relation(self, R):
+        """A sparse relation's tuples as columns along a tuple index: {tix, vars, cols, same, size, w}."""
+        pos = R.pos
         for it in R.idx:
             if it[0] != "var":
                 raise TernError(f"{R.name}: a sparse relation takes index names", R.pos)
@@ -1325,27 +1341,77 @@ class Lowering:
         sizes = self.sparse[R.name]
         if len(sizes) != len(rv):
             raise TernError(f"{R.name} is declared with {len(sizes)} arguments, used with {len(rv)}", R.pos)
-        out_keep = self.keeps(n)
-        here = self.here(n)
         tix = f"t'{R.name}"
         rt = call(pos, "transpose", name(pos, R.name))
-        cols = {}
-        same = []  # a repeated index R(x, x): the tuples whose two columns are equal (a mask over the tuples)
+        cols, same, size = {}, [], {}
         for j, v in enumerate(rv):
             col = Val(self.tmp(pos, P.Index(pos, rt, lit(pos, j))), [tix], False, 1)
-            if v in cols:
+            if v in cols:  # a repeated index R(x, x): the tuples whose two columns are equal (a mask, applied later)
                 same.append((cols[v], col))
             else:
                 cols[v] = col
+                size[v] = sizes[j]
+        w = None
+        wname = getattr(self, "sparse_w", {}).get(R.name)
+        if wname is not None:
+            self.ranks.setdefault(wname, 1)
+            w = Val(name(pos, wname), [tix], False, 1)
+        return {"tix": tix, "vars": list(cols), "cols": cols, "same": same, "size": size, "w": w}
 
-        def linear(vs, size_of):
-            e = cols[vs[0]].ast
-            for v in vs[1:]:
-                e = P.Binary(pos, "+", P.Binary(pos, "*", e, size_of(v)), cols[v].ast)
-            return self.emit(pos, e, [tix], 1, "const")
+    def linear(self, pos, rel, vs, size_of):
+        """The row-major linear index of the columns vs of a relation (an int64 tensor along its tuples)."""
+        e = rel["cols"][vs[0]].ast
+        for v in vs[1:]:
+            e = P.Binary(pos, "+", P.Binary(pos, "*", e, size_of(v)), rel["cols"][v].ast)
+        return self.emit(pos, e, [rel["tix"]], 1, "const")
+
+    def sparse_join(self, pos, A, B):
+        """The join of two sparse relations on their shared indices (sjoin of the keys): a relation of tuple pairs,
+        columns gathered from both, weights multiplied."""
+        shared = [v for v in A["vars"] if v in B["vars"]]
+        tix = A["tix"] + "*" + B["tix"]
+        if shared:
+            ka = self.linear(pos, A, shared, lambda v: A["size"][v])
+            kb = self.linear(pos, B, shared, lambda v: A["size"][v])
+        else:  # no shared index: every pair
+            ka = Val(self.tmp(pos, call(pos, "zeros_like", A["cols"][A["vars"][0]].ast)), [A["tix"]], False, 1)
+            kb = Val(self.tmp(pos, call(pos, "zeros_like", B["cols"][B["vars"][0]].ast)), [B["tix"]], False, 1)
+        pairs = self.tmp(pos, call(pos, "transpose", call(pos, "sjoin", ka.ast, kb.ast)))
+        ia = self.tmp(pos, P.Index(pos, pairs, lit(pos, 0)))
+        ib = self.tmp(pos, P.Index(pos, pairs, lit(pos, 1)))
+
+        def gather(col, at):
+            return Val(self.tmp(pos, call(pos, "take", col.ast, at)), [tix], False, 1)
+        cols = {v: gather(A["cols"][v], ia) for v in A["vars"]}
+        cols.update({v: gather(B["cols"][v], ib) for v in B["vars"] if v not in cols})
+        same = [(gather(c1, ia), gather(c2, ia)) for c1, c2 in A["same"]] + \
+               [(gather(c1, ib), gather(c2, ib)) for c1, c2 in B["same"]]
+        ws = []
+        for rel, at in ((A, ia), (B, ib)):
+            if rel["w"] is not None:
+                ws.append(self.emit(pos, call(pos, "take", rel["w"].ast, at), [tix], 1, "take", [rel["w"].ast, at]))
+        w = ws[0] if ws else None
+        if len(ws) == 2:
+            w = self.binop(pos, "*", ws[0], ws[1], [tix])
+        return {"tix": tix, "vars": list(cols), "cols": cols, "same": same, "size": {**B["size"], **A["size"]},
+                "w": w}
+
+    def sparse_product(self, n, factors, sparse, avail, eq):
+        """A product with sparse relations (tensors of tuples, one per row; several are first joined on their
+        shared indices): the other factors are gathered along the tuples (take), multiplied per tuple, and
+        scattered back (scatter_add) to the relations' indices that are kept."""
+        pos = n.pos
+        if eq.agg != "sum":
+            raise TernError("products with a sparse relation aggregate with = (sum)", pos)
+        rel = self.sparse_relation(sparse[0])
+        for R in sparse[1:]:
+            rel = self.sparse_join(pos, rel, self.sparse_relation(R))
+        rv, cols, sizes, tix = rel["vars"], rel["cols"], rel["size"], rel["tix"]
+        out_keep = self.keeps(n)
+        here = self.here(n)
         tens, scal = [], []
         for f in factors:
-            if f is R:
+            if any(f is R for R in sparse):
                 continue
             v = self.lower(f, avail, eq)
             if v is None:
@@ -1360,15 +1426,13 @@ class Lowering:
                 dims = [mul_all(pos, [self.size(pos, w, i) for i in range(len(mine))])] + \
                        [self.size(pos, w, len(mine) + i) for i in range(len(rest))]
                 flat = self.reshape(pos, w, dims, ["'g"] + rest)
-                lin = linear(mine, lambda x: self.size(pos, w, w.order.index(x)))
+                lin = self.linear(pos, rel, mine, lambda x: self.size(pos, w, w.order.index(x)))
                 v = self.emit(pos, call(pos, "take", flat.ast, lin.ast), [tix] + rest, 1 + len(rest), "take",
                               [flat.ast, lin.ast])
             tens.append(v)
-        wname = getattr(self, "sparse_w", {}).get(R.name)
-        if wname is not None:  # a weighted relation: each tuple's value is one more factor along the tuples
-            self.ranks.setdefault(wname, 1)
-            tens.insert(0, Val(name(pos, wname), [tix], False, 1))
-        elif not any(tix in t.order for t in tens):  # no dense factor uses R's indices: one per tuple
+        if rel["w"] is not None:  # a weighted relation: each tuple's value is one more factor along the tuples
+            tens.insert(0, rel["w"])
+        elif not any(tix in t.order for t in tens):  # no dense factor uses the relation's indices: one per tuple
             ones = self.emit(pos, call(pos, "ones_like", cols[rv[0]].ast), [tix], 1, "const")
             tens.insert(0, ones)
         acc = tens[0]
@@ -1378,24 +1442,24 @@ class Lowering:
         if scal:
             acc = self.widen(pos, acc)
             acc = self.binop(pos, "*", acc, Val(mul_all(pos, [v.ast for v in scal]), [], True, 0), acc.order)
-        for c1, c2 in same:
+        for c1, c2 in rel["same"]:
             m = self.align(pos, Val(self.tmp(pos, call(pos, "eq", c1.ast, c2.ast)), [tix], False, 1), acc.order)
             acc = self.emit(pos, call(pos, "where", m.ast, acc.ast, call(pos, "zeros_like", acc.ast)), acc.order,
                             acc.rank, "mask", [acc.ast], m=m.ast)
         acc = self.reduce(pos, acc, (set(acc.order) - out_keep - {tix}) & here, "sum")
-        ko = list(dict.fromkeys(v for v in rv if v in out_keep))
+        ko = [v for v in rv if v in out_keep]
         if not ko:
             return self.reduce(pos, acc, {tix}, "sum")
         acc = self.widen(pos, acc)
         rest = [x for x in acc.order if x != tix]
         acc = self.permute(pos, acc, [tix] + rest)
-        lin = linear(ko, lambda x: sizes[rv.index(x)])
-        nflat = mul_all(pos, [sizes[rv.index(v)] for v in ko])
+        lin = self.linear(pos, rel, ko, lambda x: sizes[x])
+        nflat = mul_all(pos, [sizes[v] for v in ko])
         dims = [nflat] + [self.size(pos, acc, 1 + i) for i in range(len(rest))]
         zero = self.emit(pos, call(pos, "tzeros", acc.ast, plist(pos, dims)), ["'s"] + rest, len(dims), "const")
         sc = self.emit(pos, call(pos, "scatter_add", zero.ast, lin.ast, acc.ast), ["'s"] + rest, len(dims), "scatter",
                        [zero.ast, lin.ast, acc.ast])
-        out_dims = [sizes[rv.index(v)] for v in ko] + [self.size(pos, sc, 1 + i) for i in range(len(rest))]
+        out_dims = [sizes[v] for v in ko] + [self.size(pos, sc, 1 + i) for i in range(len(rest))]
         return self.reshape(pos, sc, out_dims, ko + rest)
 
     def norm_index(self, eq, v, pos):
@@ -1511,8 +1575,8 @@ class Lowering:
             for n1, a1 in srcs[1:]:
                 if (n1, a1) == (n0, a0):
                     continue
-                l0 = P.Index(pos, call(pos, "shape", name(pos, n0)), lit(pos, a0))
-                l1 = P.Index(pos, call(pos, "shape", name(pos, n1)), lit(pos, a1))
+                l0 = P.Index(pos, call(pos, "shape", name(pos, self.nm(n0))), lit(pos, a0))
+                l1 = P.Index(pos, call(pos, "shape", name(pos, self.nm(n1))), lit(pos, a1))
                 msg = concat_str(pos, [lit(pos, f"tensor equation for {self.public(eq.name)}: index {x} has length "),
                                        call(pos, "str", l0), lit(pos, f" in {self.public(n0)} (axis {a0}) and "),
                                        call(pos, "str", l1), lit(pos, f" in {self.public(n1)} (axis {a1})")])
@@ -1532,7 +1596,7 @@ class Lowering:
         if v is None:
             return None
         if v.scalar:
-            if lvars:
+            if lvars or eq.consts:
                 raise TernError(f"the right side of the equation for {eq.name} has no indices", pos)
             return v
         v = self.reduce(pos, v, set(v.order) - set(lvars), eq.agg)
@@ -1563,7 +1627,20 @@ class Lowering:
             tag = f"{x}'pool"
             tags.add(tag)
             v = self.reshape(pos, v, dims, v.order[:i + 1] + [tag] + v.order[i + 1:])
-        return self.reduce(pos, v, tags, eq.agg)  # all pooled axes at once (avg= rounds once)
+        v = self.reduce(pos, v, tags, eq.agg)  # all pooled axes at once (avg= rounds once)
+        for k, c in eq.consts:  # X[.., c, ..] = ...: a new axis of length c + 1 with the value at position c
+            if not v.order and not eq.lhs and k == eq.consts[0][0] and v.rank == 1:
+                start = v  # (no indices on the left: the [1]-shaped value is the first constant axis already)
+            else:
+                dims = [self.size(pos, v, i) for i in range(len(v.order))]
+                start = self.reshape(pos, v, dims[:k] + [lit(pos, 1)] + dims[k:], v.order[:k] + [f"c'{k}"] + v.order[k:])
+            dims = [self.size(pos, start, i) for i in range(start.rank)]
+            dims[k] = P.Binary(pos, "+", c, lit(pos, 1))
+            order = start.order if start.order else [f"c'{k}"]
+            padded = self.emit(pos, call(pos, "tpad", start.ast, plist(pos, dims)), order, start.rank, "pad", [start.ast])
+            v = self.emit(pos, call(pos, "shift", padded.ast, lit(pos, k), P.Unary(pos, "-", c)), order, start.rank,
+                          "shift", [padded.ast], axis=k, k=P.Unary(pos, "-", c))
+        return v
 
     def group_value(self, gname, eqs, avail):
         """Statements computing a tensor of the block; the expression that holds its value (None: absent)."""
@@ -1580,6 +1657,16 @@ class Lowering:
             if agg == "avg":
                 raise TernError(f"avg= takes one equation per tensor ({gname} has {len(eqs)})", eqs[1].pos)
             vals = [self.widen(pos, v) for v in vals]
+            if any(e.consts for e in eqs) and len(vals) > 1:  # lengths differ: zeros past each one's end
+                r = vals[0].rank
+                dims = []
+                for i in range(r):
+                    d = self.size(pos, vals[0], i)
+                    for v in vals[1:]:
+                        d = call(pos, "max", d, self.size(pos, v, i))
+                    dims.append(self.tmp(pos, d))
+                vals = [self.emit(pos, call(pos, "tpad", v.ast, plist(pos, dims)), v.order, v.rank, "pad", [v.ast])
+                        for v in vals]
             acc = vals[0]
             for v in vals[1:]:
                 acc = self.binop(pos, "+" if agg == "sum" else agg, acc, v, acc.order)
@@ -1638,7 +1725,6 @@ class Lowering:
                 if rt in comp and neg in comp:
                     raise TernError(f"not {neg}(...) in a rule for {head} that {neg} depends on: negation inside a "
                                     f"recursive cycle has no fixpoint semantics (stratify the rules)", npos)
-            saved, self.tape = self.tape, None
             self.recursive |= set(comp)
             todo = list(comp)
             while todo:
@@ -1651,18 +1737,27 @@ class Lowering:
                         avail.add(g)
                         todo.remove(g)
                         progress = True
+                        gv = self.group_val.get(g)
+                        if gv is not None:  # (the first rounds are straight-line code: on the tape)
+                            self.tape.append((gv[0], g, [gv[1]], {}, groups[g][0].pos))
                 if not progress:
                     g = todo[0]
                     raise TernError(f"{self.public(g)} has no starting value: every equation for it reads a tensor of "
                                     f"its cycle ({', '.join(sorted(self.public(c) for c in comp))}) that has none "
                                     f"(give it a base case, e.g. {g}[...] = <tensors computed before>)",
                                     groups[g][0].pos)
+            saved, self.tape = self.tape, None
             body = []
             olds = []
+            hist = {}
             for g in comp:
                 old = self.fresh("old")
                 body.append(P.Let(pos, old, name(pos, g)))
                 olds.append((g, old))
+                if getattr(self, "need_hist", False):  # gradients: the inputs of every iteration, for the backward pass
+                    hist[g] = self.fresh("hist")
+                    stmts.append(P.Let(pos, hist[g], plist(pos, [])))
+                    body.append(call(pos, "push", name(pos, hist[g]), name(pos, g)))
             for g in comp:
                 self.out = body
                 value = self.group_value(g, groups[g], avail)
@@ -1674,6 +1769,8 @@ class Lowering:
             body.append(P.If(pos, cond, P.Block(pos, [P.Break(pos)]), None))
             stmts.append(P.While(pos, P.LogicLit(pos, 1), P.Block(pos, body)))
             self.tape = saved
+            if hist:
+                self.tape.append(("fixpoint", None, [], {"comp": list(comp), "hist": hist, "avail": set(avail)}, pos))
         return stmts
 
     # -- backward chaining: demand and constants pushed into rules
@@ -1696,7 +1793,7 @@ class Lowering:
                 return None
             for eq in eqs:
                 lv = [x for x, _, _ in eq.lhs]
-                if len(set(lv)) != len(lv):
+                if len(set(lv)) != len(lv) or eq.consts:
                     return None
                 for i in consts:
                     if eq.lhs[i][1] not in ("plain", "dot"):
@@ -1759,11 +1856,12 @@ class Lowering:
         pos = g.pos
         if g.loss not in self.group_val:
             raise TernError(f"grad: {g.loss} is not a tensor computed by this block", pos)
-        if g.loss in self.recursive:
-            raise TernError(f"grad: no gradients through the recursive tensor {g.loss}", pos)
         gv = self.group_val[g.loss]
         if gv is None:
             raise TernError(f"grad: {g.loss} is a constant (it reads no tensors)", pos)
+        if g.loss in self.recursive and gv[0] != "alias":
+            raise TernError(f"grad: the recursive {g.loss} has no indices (a loss computed by a fixpoint must be a "
+                            f"tensor: sum it in an equation after the cycle)", pos)
         adj = {}
 
         def add(nm, contrib):
@@ -1778,20 +1876,99 @@ class Lowering:
             add(g.loss, call(pos, "ones_like", name(pos, g.loss)))
         else:
             add(src, call(pos, "ones_like", name(pos, src)))
-        for op, out, ins, prm, opos in reversed(self.tape):
+        self.final_adj = {}
+        self.sweep(self.tape, adj, add, pos)
+        for w in g.wrt:
+            a = self.final_adj.get(w, adj.get(w))  # (a recursive tensor: the adjoint of its final value)
+            value = name(pos, a) if a else call(pos, "zeros_like", call(pos, "widen", name(pos, w)))
+            self.out.append(P.Let(pos, "d" + w, value))
+
+    def sweep(self, tape, adj, add, pos):
+        """The reverse pass over tape: each operation adds its output's adjoint into its inputs' adjoints."""
+        for op, out, ins, prm, opos in reversed(tape):
+            if op == "fixpoint":
+                self.fixpoint_adjoint(prm, opos, adj, add)
+                continue
             if out not in adj or op == "elem":
                 continue
             if op == "alias":  # a block tensor's adjoint reaches the temporary that holds its value
                 add(ins[0], name(pos, adj[out]))
                 continue
             self.adjoint(op, out, ins, prm, opos, name(pos, adj[out]), add)
-        bad = sorted(t for t in self.recursive if t in adj)
-        if bad:
-            raise TernError(f"grad: {g.loss} depends on the recursive tensor {bad[0]} (no gradients through "
-                            f"fixpoints)", pos)
-        for w in g.wrt:
-            value = name(pos, adj[w]) if w in adj else call(pos, "zeros_like", call(pos, "widen", name(pos, w)))
-            self.out.append(P.Let(pos, "d" + w, value))
+
+    def fixpoint_adjoint(self, prm, pos, adj, add):
+        """Backpropagation through a fixpoint's iterations, last to first: each iteration is recomputed from its
+        recorded inputs (hist) and differentiated; the adjoints of the cycle's tensors flow to the inputs of the
+        iteration before, those of tensors read from outside the cycle are summed over the iterations. What
+        remains is the adjoint of the first round's values."""
+        comp, hist, avail = prm["comp"], prm["hist"], prm["avail"]
+        if not any(g in adj for g in comp):
+            return
+        outer = self.out
+        dcur = {}
+        for g in comp:
+            self.final_adj.setdefault(g, adj.get(g))
+            d = self.fresh("dfix")
+            src = name(pos, adj[g]) if g in adj else call(pos, "zeros_like", call(pos, "widen", name(pos, g)))
+            outer.append(P.Let(pos, d, src))
+            dcur[g] = d
+        k = self.fresh("k")
+        body = []
+        self.out = body
+        ins = {}
+        for g in comp:
+            ins[g] = self.fresh("in")
+            body.append(P.Let(pos, ins[g], P.Index(pos, name(pos, hist[g]), name(pos, k))))
+        saved_tape, saved_val, saved_rename = self.tape, dict(self.group_val), dict(getattr(self, "rename", {}))
+        self.tape = []
+        self.rename = {g: ins[g] for g in comp}
+        final = {}
+        for g in comp:  # the iteration again, in the forward loop's order (Gauss-Seidel: later tensors read new values)
+            value = self.group_value(g, self.groups[g], avail)
+            gv = self.group_val.get(g)
+            if gv is None or gv[0] != "alias":
+                raise TernError(f"grad: the recursive {self.public(g)} has no indices (gradients through a fixpoint "
+                                f"need tensors)", pos)
+            nm = self.fresh("new")
+            body.append(P.Let(pos, nm, value))
+            self.tape.append(("alias", nm, [gv[1]], {}, pos))
+            self.ranks[nm] = self.ranks.get(gv[1], 1)
+            self.rename[g] = nm
+            final[g] = nm
+        sub = self.tape
+        self.tape, self.group_val, self.rename = saved_tape, saved_val, saved_rename
+        sadj = {}
+
+        def sadd(nm, contrib):
+            if nm is None:
+                return
+            if nm in sadj:
+                sadj[nm] = self.tmp(pos, P.Binary(pos, "+", name(pos, sadj[nm]), contrib)).name
+            else:
+                sadj[nm] = self.tmp(pos, contrib).name
+        for g in comp:
+            sadd(final[g], name(pos, dcur[g]))
+        self.sweep(sub, sadj, sadd, pos)
+        internal = {op[1] for op in sub} | set(final.values()) | set(ins.values())
+        outside = [x for x in sadj if x not in internal]
+        for g in comp:
+            nxt = name(pos, sadj[ins[g]]) if ins[g] in sadj else \
+                call(pos, "zeros_like", call(pos, "widen", name(pos, ins[g])))
+            body.append(P.Assign(pos, dcur[g], nxt))
+        accs = {}
+        for x in outside:
+            accs[x] = self.fresh("acc")
+            body.append(P.Assign(pos, accs[x], P.Binary(pos, "+", name(pos, accs[x]), name(pos, sadj[x]))))
+        body.append(P.Assign(pos, k, P.Binary(pos, "-", name(pos, k), lit(pos, 1))))
+        self.out = outer
+        for x, a in accs.items():
+            outer.append(P.Let(pos, a, call(pos, "zeros_like", call(pos, "widen", name(pos, x)))))
+        outer.append(P.Let(pos, k, P.Binary(pos, "-", call(pos, "len", name(pos, hist[comp[0]])), lit(pos, 1))))
+        outer.append(P.While(pos, P.Binary(pos, ">=", name(pos, k), lit(pos, 0)), P.Block(pos, body)))
+        for g in comp:  # now the adjoints of the first round's values (the inputs of the first iteration)
+            adj[g] = dcur[g]
+        for x, a in accs.items():
+            add(x, name(pos, a))
 
     def adjoint(self, op, out, ins, prm, pos, dy, add):
         """Add the contributions of op's output adjoint dy to its inputs' adjoints."""
@@ -1896,6 +2073,8 @@ class Lowering:
             self.out.append(P.Let(pos, z, call(pos, "zeros_like", call(pos, "widen", name(pos, ins[0])))))
             self.out.append(P.SetIndex(pos, name(pos, z), prm["k"], dy))
             add(ins[0], name(pos, z))
+        elif op == "pad":
+            add(ins[0], call(pos, "tcrop", dy, shape_list(ins[0], self.ranks[ins[0]])))
         elif op == "diag":
             add(ins[0], call(pos, "tdiag_embed", dy, lit(pos, prm["a"]), lit(pos, prm["b"])))
         elif op == "embed":

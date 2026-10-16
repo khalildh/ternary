@@ -536,13 +536,15 @@ HINTS = [
      "tensor equations (T[i, j] = ...)."),
     (r"grad: .* is not a tensor computed by this block", "grad Loss wrt W: Loss must be the left side of an equation "
      "in the same block."),
-    (r"grad: .*(recursive tensor|no gradients through fixpoints)", "gradients do not flow through fixpoint "
-     "iterations: unroll the recursion (one equation per step) or compute it before the block."),
+    (r"grad: the recursive \S+ has no indices", "gradients through a fixpoint need tensors: give the recursive "
+     "value an index, or sum it in an equation after the cycle and differentiate that."),
     (r"grad: no derivative for", "gradients flow through the arithmetic and exp log sqrt tanh sig sin cos relu abs step "
      "softmax norm; write the function with these, or compute it outside the block."),
-    (r"(a sparse relation takes index names|one sparse relation|sparse relation aggregate with =|is declared with "
-     r"\d+ arguments)", "sparse R(n, m) = tuples: R(x, y) in a product with dense tensors, aggregated with =; "
-     "join two sparse relations in tern code (or densify one)."),
+    (r"(a sparse relation takes index names|sparse relation aggregate with =|is declared with \d+ arguments)",
+     "sparse R(n, m) = tuples: R(x, y) with index names, in products aggregated with = (sums)."),
+    (r"(tpad|tcrop)\(\): (cannot|the shape)", "tpad / tcrop take one length per axis: tpad's at least, tcrop's at most "
+     "the tensor's."),
+    (r"sjoin\(\): the keys", "sjoin(ka, kb) joins two rank-1 integer tensors (keys)."),
     (r"(bcast|sum_like)\(\): cannot", "bcast(t, like) / sum_like(t, like) follow numpy broadcasting: from the last "
      "axis, each of t's dimensions equals like's or is 1."),
     (r"(trange|tzeros)\(\): (length|bad shape)", "lengths are >= 0."),

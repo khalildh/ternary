@@ -81,7 +81,7 @@ and a library written in tern (`import tlogic`, `tern/std/tlogic.tern`).
 | 15, 24, 33 | sparse relations: `sparse Neig(N, N) = Edges`, joined with dense tensors in O(#tuples) by gather / scatter | §33 "Sparse relations" |
 | 18 | sugar: several terms, index functions (`X[t + 1]`, `Image[x + dx]`, `P[x / 2]`), `softmax` / `norm` over `p.`, `concat`, `+= max= min= avg=`, procedural attachment (any tern function) | §33 |
 | 20 | Turing-complete: recurrences over an index run as fixpoints (`S[i, t + 1] = sig(W[i, j] S[j, t] + ...)`) | `slides.tern` |
-| 22 | learning: `grad Loss wrt W` writes dW by backpropagation through the block's operations; predicate invention by Tucker decomposition | §33 "Gradients", `learn.tern` |
+| 22 | learning: `grad Loss wrt W` writes dW by backpropagation through the block's operations, fixpoints included; predicate invention by Tucker decomposition | §33 "Gradients", `learn.tern` |
 | 14, 22, 33 | Tucker decompositions (HOSVD, orthogonal iteration) and their reconstructions | `tlogic.tucker2/3` |
 | 23–26 | convnets, GNNs, attention, a transformer block (positional encoding with indices as values) | `slides.tern` |
 | 28 | kernel machines (the Gaussian kernel: `exp(-(X[q, j] - X[i, j])^2 / Var)` sums j after squaring) | `slides.tern` |
@@ -133,6 +133,14 @@ The new C functions matched the Python reference on 1,400 random cases in an x86
 and saturation edge cases. Every program also passes the compiler's checker and code generation. Compiled
 runs (`@native` tests) need Apple Silicon and have not run yet.
 
-Diagonals (`A[i, i]` on the right, `B[i, i] = ...` on the left, `R(x, x)` in rules and sparse relations) work,
-gradients included. Not implemented: constants on the left, joins of two sparse relations in one product,
-gradients through fixpoints, Python interoperability (slide 34).
+Also implemented, with gradients:
+- diagonals: `A[i, i]` on the right, `B[i, i] = ...` on the left, `R(x, x)` in rules and sparse relations;
+- constants on the left (`S[i, 0] = Init[i]`, a recurrence's base case: equations for one tensor are padded with
+  zeros to one shape before they combine);
+- joins of several sparse relations in one product (`Grand[x, z] = P(x, y) P(y, z)`, an equi-join of the tuple
+  lists by `sjoin`);
+- gradients through recursive groups: the forward fixpoint loop keeps each iteration's inputs; the backward pass
+  recomputes and differentiates the iterations last to first, which for an RNN is backpropagation through time.
+  `learn.tern` trains a recurrent network this way.
+
+Not implemented: Python interoperability (slide 34).

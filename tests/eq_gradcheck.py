@@ -29,6 +29,10 @@ CASES = {
  "diag_left": ("M[i, i, k] = W[i] V[k]\n        L = M[i, j, k] U[i, j, k] M[i, j, k]", {"W": (3,), "V": (2,)}, {"U": (3, 3, 2)}),
  "sparse_diag": ("sparse R(3, 3) = Edges\n        A[n, d] = R(n, n) W[n, d]\n        L = A[n, d] A[n, d] V[n, d]", {"W": (3, 2)}, {"V": (3, 2)}),
  "sparse_weights": ("sparse R(3, 3) = Edges, Wt\n        A[n, d] = R(n, m) V[m, d]\n        L = A[n, d] A[n, d]", {"Wt": (4,)}, {"V": (3, 2)}),
+ "rnn_fixpoint": ("S[i, 0] = Init[i]\n        S[i, t + 1] = tanh(W[i, j] S[j, t] + V[i, k] U[k, t + 1])\n        L = S[i, t] Tg[i, t]", {"W": (2, 2), "V": (2, 3), "Init": (2,)}, {"U": (3, 4), "Tg": (2, 4)}),
+ "cycle_fixpoint": ("A[i, t + 1] = sig(W[i, j] B[j, t]) + X[i, t + 1]\n        B[i, t] = tanh(A[i, t] + Vb[i])\n        L = B[i, t] B[i, t] - A[i, t]", {"W": (2, 2), "Vb": (2,)}, {"X": (2, 3)}),
+ "lhs_const": ("M[i, 1] = W[i, j] X[j]\n        M[i, 0] = W[i, 0]\n        L = M[i, c] M[i, c] V[i, c]", {"W": (2, 3)}, {"X": (3,), "V": (2, 2)}),
+ "sparse_join": ("sparse R(3, 3) = Edges, Wt\n        sparse Q(3, 3) = Edges\n        A[x, z] = R(x, y) Q(y, z) V[z]\n        L = A[x, z] A[x, z]", {"Wt": (4,), "V": (3,)}, {}),
  "abs_avg": ("M[i] avg= abs(W[i, j] - X[j])\n        L = M[i] M[i]", {"W": (2, 3)}, {"X": (3,)}),
 }
 

@@ -79,3 +79,24 @@ print(format("Tucker fit of Anc ({} facts): loss {}, every pair right: {}", tsum
              learned == cast(Anc, "trit")))
 print(format("{} objects x {} latent predicates + a {} x {} core ({} numbers) reproduce the {}-entry relation",
              n, d, d, d, n * d + d * d, n * n))
+
+# ------------------------------------------------------------------ 3. a recurrent network, learned through its fixpoint
+# S[i, t + 1] = tanh(W S[j, t] + V U[k, t + 1]) is a recursive equation, run by forward chaining to its fixpoint;
+# grad backpropagates through the iterations (backpropagation through time) and the network learns to output +0.5
+# after input [1, 0] and -0.5 after [0, 1].
+let U = tensor([[1.0, 0.0, 1.0, 0.0, 1.0, 1.0], [0.0, 1.0, 0.0, 1.0, 0.0, 0.0]], "float64")
+let Tg = tensor([[0.5, -0.5, 0.5, -0.5, 0.5, 0.5]], "float64")
+let Wr = tensor([[0.1]], "float64")
+let Vr = tensor([[0.1, 0.1]], "float64")
+let rloss = 0.0
+for _ in 0..200 {
+    equations {
+        S[i, t + 1] = tanh(Wr[i, j] S[j, t] + Vr[i, k] U[k, t + 1])
+        Loss = (S[i, t] - Tg[i, t])^2
+        grad Loss wrt Wr, Vr
+    }
+    Wr = Wr - dWr * 0.3
+    Vr = Vr - dVr * 0.3
+    rloss = Loss
+}
+print(format("rnn through the fixpoint: loss {} < 0.000001: {}", rloss, rloss < 0.000001))

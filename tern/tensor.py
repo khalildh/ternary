@@ -1563,6 +1563,47 @@ def tdiag_embed(t, a, b):
     return Tensor(np.ascontiguousarray(np.moveaxis(out, (0, 1), (a, b))), "trit" if t.dtype == "ptrit" else t.dtype)
 
 
+def _dims(t, dims, what):
+    if not isinstance(dims, list) or len(dims) != t.rank:
+        raise TernError(f"{what}: the shape must be a list of {t.rank} ints (the tensor's rank)")
+    return [_need_int(x, what) for x in dims]
+
+
+def tpad(t, dims):
+    """t extended with zeros to the shape dims (each at least t's length): t at the origin."""
+    _need(t, "tpad()")
+    d = _dims(t, dims, "tpad()")
+    if any(x < n for x, n in zip(d, t.a.shape)):
+        raise TernError(f"tpad(): cannot pad {_fmt_shape(t.a.shape)} to {_fmt_shape(d)}")
+    out = _zeros_like(t.a, tuple(d))
+    out[tuple(slice(0, n) for n in t.a.shape)] = t.a
+    return Tensor(out, "trit" if t.dtype == "ptrit" else t.dtype)
+
+
+def tcrop(t, dims):
+    """The leading dims of t (each at most t's length): the adjoint of tpad. A new tensor."""
+    _need(t, "tcrop()")
+    d = _dims(t, dims, "tcrop()")
+    if any(x < 0 or x > n for x, n in zip(d, t.a.shape)):
+        raise TernError(f"tcrop(): cannot crop {_fmt_shape(t.a.shape)} to {_fmt_shape(d)}")
+    return Tensor(np.ascontiguousarray(t.a[tuple(slice(0, x) for x in d)]).copy(),
+                  "trit" if t.dtype == "ptrit" else t.dtype)
+
+
+def sjoin(ka, kb):
+    """The equi-join of two key vectors (rank-1 integer tensors): an int64 (m, 2) tensor of the index pairs (i, j)
+    with ka[i] == kb[j], ordered by i, then j."""
+    for k in (ka, kb):
+        _need(k, "sjoin()")
+        if k.rank != 1 or is_float(k.dtype) or k.dtype == W:
+            raise TernError(f"sjoin(): the keys must be rank-1 integer tensors, got {type_name(k)}")
+    where = {}
+    for j, v in enumerate(kb.a.tolist()):
+        where.setdefault(int(v), []).append(j)
+    pairs = [(i, j) for i, v in enumerate(ka.a.tolist()) for j in where.get(int(v), ())]
+    return Tensor(np.array(pairs, dtype=I64).reshape(len(pairs), 2), "int64")
+
+
 def fits(t, dtype, rank):
     return isinstance(t, Tensor) and (dtype is None or t.dtype == dtype) and (rank is None or t.rank == rank)
 
@@ -1594,6 +1635,7 @@ BUILTINS = {
     "relu": relu, "step": step, "widen": widen, "tmean": tmean, "shift": shift, "unfold": unfold, "tconcat": tconcat,
     "zeros_like": zeros_like, "ones_like": ones_like, "bcast": bcast, "sum_like": sum_like, "tfold": tfold,
     "trange": trange, "tzeros": tzeros, "tdiag": tdiag, "tdiag_embed": tdiag_embed,
+    "tpad": tpad, "tcrop": tcrop, "sjoin": sjoin,
 }
 BUILTINS = {k: f if k in _PTRIT_AWARE else _reads_trits(f) for k, f in BUILTINS.items()}
 # overloaded on tensors in the interpreter's existing builtins: len, abs, sign, min, max, print, ==

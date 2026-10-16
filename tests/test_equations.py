@@ -547,8 +547,6 @@ def test_gradients(case):
 
 @pytest.mark.parametrize("src,msg", [
     ('let W = zeros("float64", [2])\nequations {\n    L = W[i]\n    grad M wrt W\n}', "M is not a tensor computed"),
-    ('let W = zeros("float64", [2, 2])\nequations {\n    R[i, j] max= W[i, j]\n    R[i, k] max= R[i, j] W[j, k]\n'
-     '    L = R[i, j]\n    grad L wrt W\n}', "recursive tensor"),
     ('fn sq(t) { return t * t }\nlet W = zeros("float64", [2])\nequations {\n    L = sq(W[i])\n    grad L wrt W\n}',
      "no derivative for sq()"),
 ])
@@ -794,3 +792,100 @@ def test_triadic_and_htm_as_equations():
     Interpreter(out=out.append).run(src, path)  # (imports triadic_memory from examples/)
     text = "\n".join(out)
     assert text.count("true") == 6 and "false" not in text and "48 / 48" in text, text
+
+
+# ---------------------------------------------------------------- constants on the left, sparse joins
+
+LEFT_CONSTS = """
+let Init = tensor([1.0, 0.0], "float64")
+let W = tensor([[0.0, 1.0], [1.0, 0.0]], "float64")
+let U = tensor([[0.0, 0.5, 0.0, 0.5], [0.0, 0.0, 0.5, 0.0]], "float64")
+equations {
+    S[i, 0] = Init[i]
+    S[i, t + 1] = W[i, j] S[j, t] + U[i, t + 1]
+}
+print(S)
+let v = tensor([7, 8], "int64")
+equations {
+    E[i, 2] = v[i]
+    F[1, i] = v[i]
+    G[Bob, i] = v[i]
+    G[Alice, i] = v[i] * 2
+    One[3] = v[i]
+}
+print(E, F, G, One)
+"""
+
+
+def test_constants_on_the_left():
+    assert run(LEFT_CONSTS) == (
+        "<tensor float64 [2, 4]: [[1.0, 0.5, 1.0, 1.5], [0.0, 1.0, 1.0, 1.0]]>\n"
+        "<tensor int64 [2, 3]: [[0, 0, 7], [0, 0, 8]]> <tensor int64 [2, 2]: [[0, 0], [7, 8]]> "
+        "<tensor int64 [2, 2]: [[7, 8], [14, 16]]> <tensor int64 [4]: [0, 0, 0, 15]>\n")
+    checks(LEFT_CONSTS)
+
+
+@pytest.mark.parametrize("seed", range(10))
+def test_sparse_joins_vs_dense(seed):
+    rng = np.random.default_rng(seed)
+    n = 4
+    ta = sorted({(int(rng.integers(n)), int(rng.integers(n))) for _ in range(6)})
+    tb = sorted({(int(rng.integers(n)), int(rng.integers(n))) for _ in range(5)})
+    wa = rng.normal(size=len(ta))
+    A = np.zeros((n, n))
+    for (x, y), w in zip(ta, wa):
+        A[x, y] = w
+    B = np.zeros((n, n))
+    for x, y in tb:
+        B[x, y] = 1.0
+    V = rng.normal(size=n)
+    src = f"""
+let TA = tensor({ints(np.array(ta))}, "int64")
+let WA = tensor({floats(wa)}, "float64")
+let TB = tensor({ints(np.array(tb))}, "int64")
+let V = tensor({floats(V)}, "float64")
+let N = {n}
+equations {{
+    sparse R(N, N) = TA, WA
+    sparse Q(N, N) = TB
+    Comp[x, z] = R(x, y) Q(y, z)
+    Back[x] = R(x, y) Q(y, x) V[x]
+    Cross = R(a, b) Q(c, d)
+    Chain[x, w] = Q(x, y) R(y, z) Q(z, w)
+}}
+print(Comp)
+print(Back)
+print(Cross)
+print(Chain)
+"""
+    out = run(src).splitlines()
+    np.testing.assert_allclose(values(out[0]), (A @ B).ravel(), rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(values(out[1]), np.diag(A @ B) * V, rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(float(out[2]), A.sum() * B.sum(), rtol=1e-12)
+    np.testing.assert_allclose(values(out[3]), (B @ A @ B).ravel(), rtol=1e-12, atol=1e-12)
+    checks(src)
+
+
+def test_learning_an_rnn_through_the_fixpoint():
+    src = """
+let U = tensor([[1.0, 0.0, 1.0, 0.0, 1.0], [0.0, 1.0, 0.0, 1.0, 0.0]], "float64")
+let Tg = tensor([[0.5, -0.5, 0.5, -0.5, 0.5]], "float64")
+let W = tensor([[0.1]], "float64")
+let V = tensor([[0.1, 0.1]], "float64")
+let first = 0.0
+let last = 0.0
+for step_no in 0..200 {
+    equations {
+        S[i, t + 1] = tanh(W[i, j] S[j, t] + V[i, k] U[k, t + 1])   # (S at t = -1 reads as 0)
+        L = (S[i, t] - Tg[i, t])^2
+        grad L wrt W, V
+    }
+    if step_no == 0 { first = L }
+    last = L
+    W = W - dW * 0.2
+    V = V - dV * 0.2
+}
+print(first > 0.1, last < 0.000001)
+"""
+    assert run(src) == "true true\n"
+    checks(src)

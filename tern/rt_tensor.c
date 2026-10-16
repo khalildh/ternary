@@ -4742,3 +4742,104 @@ tensor_t *rt_t_tdiag_embed(const tensor_t *t, int64_t a, int64_t b) {
         }
     return o;
 }
+
+// t extended with zeros to a shape (each dimension at least t's): t at the origin
+tensor_t *rt_t_tpad(const tensor_t *t, const list_t *dims) {
+    ready(t, NULL, NULL);
+    int64_t s[TMAX];
+    if (dims->len != t->rank) FAIL("tpad(): the shape must be a list of %lld ints (the tensor's rank)", (long long)t->rank);
+    for (int64_t d = 0; d < t->rank; d++) s[d] = dims->items[d];
+    for (int64_t d = 0; d < t->rank; d++)
+        if (s[d] < t->shape[d]) {
+            char a[160], b[160];
+            fmt_shape(a, sizeof a, t->shape, t->rank);
+            fmt_shape(b, sizeof b, s, t->rank);
+            FAIL("tpad(): cannot pad %s to %s", a, b);
+        }
+    tensor_t *o = t_new(t->dtype, t->rank, s, 1);
+    int64_t idx[TMAX] = {0}, es = esize(t->dtype);
+    if (t->size)
+        for (;;) {
+            int64_t lin = 0;
+            for (int64_t d = 0; d < t->rank; d++) lin = lin * s[d] + idx[d];
+            memcpy(o->data + lin * es, tl_at(t, idx), (size_t)es);
+            if (!tl_next(idx, t->shape, t->rank)) break;
+        }
+    return o;
+}
+
+// the leading part of t (each dimension at most t's): the adjoint of tpad
+tensor_t *rt_t_tcrop(const tensor_t *t, const list_t *dims) {
+    ready(t, NULL, NULL);
+    int64_t s[TMAX];
+    if (dims->len != t->rank) FAIL("tcrop(): the shape must be a list of %lld ints (the tensor's rank)", (long long)t->rank);
+    for (int64_t d = 0; d < t->rank; d++) s[d] = dims->items[d];
+    for (int64_t d = 0; d < t->rank; d++)
+        if (s[d] < 0 || s[d] > t->shape[d]) {
+            char a[160], b[160];
+            fmt_shape(a, sizeof a, t->shape, t->rank);
+            fmt_shape(b, sizeof b, s, t->rank);
+            FAIL("tcrop(): cannot crop %s to %s", a, b);
+        }
+    tensor_t *o = t_new(t->dtype, t->rank, s, 0);
+    int64_t idx[TMAX] = {0}, es = esize(t->dtype);
+    if (o->size)
+        for (int64_t i = 0;; i++) {
+            memcpy(o->data + i * es, tl_at(t, idx), (size_t)es);
+            if (!tl_next(idx, s, t->rank)) break;
+        }
+    return o;
+}
+
+// the equi-join of two integer key vectors: the (i, j) with ka[i] == kb[j], by i then j, as an int64 (m, 2) tensor.
+// ord (the positions 0..n-1) sorted by key with a stable merge sort (equal keys stay in ascending position)
+static void sj_sort(int64_t *ord, int64_t *tmp, const int64_t *key, int64_t n) {
+    for (int64_t w = 1; w < n; w *= 2) {
+        for (int64_t lo = 0; lo < n; lo += 2 * w) {
+            int64_t mid = lo + w < n ? lo + w : n, hi = lo + 2 * w < n ? lo + 2 * w : n, i = lo, j = mid, k = lo;
+            while (i < mid && j < hi) tmp[k++] = key[ord[j]] < key[ord[i]] ? ord[j++] : ord[i++];
+            while (i < mid) tmp[k++] = ord[i++];
+            while (j < hi) tmp[k++] = ord[j++];
+        }
+        memcpy(ord, tmp, (size_t)n * sizeof *ord);
+    }
+}
+
+tensor_t *rt_t_sjoin(const tensor_t *ka, const tensor_t *kb) {
+    ready(ka, kb, NULL);
+    const tensor_t *ks[2] = {ka, kb};
+    for (int q = 0; q < 2; q++)
+        if (ks[q]->rank != 1 || is_f(ks[q]->dtype) || ks[q]->dtype == D_I128) {
+            char n[16];
+            dname(ks[q]->dtype, n);
+            FAIL("sjoin(): the keys must be rank-1 integer tensors, got tensor[%s, %lld]", n, (long long)ks[q]->rank);
+        }
+    int64_t na = ka->shape[0], nb = kb->shape[0];
+    int64_t *a = rt_alloc_atomic((size_t)(na ? na : 1) * 8), *b = rt_alloc_atomic((size_t)(nb ? nb : 1) * 8);
+    int64_t *ord = rt_alloc_atomic((size_t)(nb ? nb : 1) * 8);
+    for (int64_t i = 0; i < na; i++) a[i] = ld_i(ka->dtype, ka->data + i * ka->stride[0] * esize(ka->dtype));
+    for (int64_t j = 0; j < nb; j++) b[j] = ld_i(kb->dtype, kb->data + j * kb->stride[0] * esize(kb->dtype)), ord[j] = j;
+    sj_sort(ord, rt_alloc_atomic((size_t)(nb ? nb : 1) * 8), b, nb);
+    int64_t m = 0;
+    for (int pass = 0; pass < 2; pass++) {
+        tensor_t *o = NULL;
+        if (pass) {
+            int64_t shape[2] = {m, 2};
+            o = t_new(D_I64, 2, shape, 0);
+        }
+        int64_t k = 0;
+        for (int64_t i = 0; i < na; i++) {
+            int64_t lo = 0, hi = nb;  // the first ord position whose key >= a[i]
+            while (lo < hi) {
+                int64_t mid = (lo + hi) / 2;
+                if (b[ord[mid]] < a[i]) lo = mid + 1;
+                else hi = mid;
+            }
+            for (int64_t p = lo; p < nb && b[ord[p]] == a[i]; p++, k++)
+                if (pass) ((int64_t *)o->data)[2 * k] = i, ((int64_t *)o->data)[2 * k + 1] = ord[p];
+        }
+        if (!pass) m = k;
+        else return o;
+    }
+    return NULL;
+}

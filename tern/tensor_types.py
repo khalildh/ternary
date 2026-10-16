@@ -31,7 +31,7 @@ FNS = {"tensor", "zeros", "tensor_of", "to_ints", "to_floats", "to_trits", "load
        "tsum", "tmax", "tmin", "targmax", "where", "isqrt", "bitlen", "iexp", "scatter_add", "rand32", "packed", "assign",
        "take_wsum", "scatter_wadd", "topk", *CMPS,
        *FMATH, "relu", "step", "widen", "tmean", "shift", "unfold", "tconcat",  # (the last lines: tensor logic)
-       "zeros_like", "ones_like", "bcast", "sum_like", "tfold", "trange", "tzeros", "tdiag", "tdiag_embed"}
+       "zeros_like", "ones_like", "bcast", "sum_like", "tfold", "trange", "tzeros", "tdiag", "tdiag_embed", "tpad", "tcrop", "sjoin"}
 OVERLOADS = {"abs", "min", "max", "sign"}  # existing builtins that also take tensors
 BINOPS = {"+": 0, "-": 1, "*": 2, "/": 3, "&": 4, "|": 5, "min": 6, "max": 7, "floordiv": 8}  # rt_t_binary op codes
 REDUCE = {"tsum": 0, "tmax": 1, "tmin": 2, "targmax": 3}
@@ -258,7 +258,7 @@ class TensorChecker:
                  "rshr_sr": 4, "rshr": 2, "shl": 2, "floordiv": 2, "take": 2, "reshape": 2, "where": 3,
                  "scatter_add": 3, "rand32": 3, "assign": 2, "take_wsum": 3, "scatter_wadd": 4, "topk": 2, **{c: 2 for c in CMPS},
                  "shift": 3, "unfold": 3, "tconcat": 3, "bcast": 2, "sum_like": 2, "tfold": 2, "tzeros": 2,
-                 "tdiag": 3, "tdiag_embed": 3}.get(name, 1)
+                 "tdiag": 3, "tdiag_embed": 3, "tpad": 2, "tcrop": 2, "sjoin": 2}.get(name, 1)
         if name == "transpose" and len(args) == 2:
             arity = 2
         if len(args) != arity:
@@ -318,6 +318,12 @@ class TensorChecker:
             return self.tensor_deferred("tl_like", (self.expr(args[0]),), name, pos, what)
         if name in ("bcast", "sum_like"):
             return self.tensor_deferred("tl_shape", (self.expr(args[0]), self.expr(args[1])), name, pos, what)
+        if name in ("tpad", "tcrop"):
+            t = self.expr(args[0])
+            n = self.shape_arg(args[1], what)
+            return self.tensor_deferred("tl_pad", (t,), n, pos, what)
+        if name == "sjoin":
+            return self.tensor_deferred("tl_join", (self.expr(args[0]), self.expr(args[1])), None, pos, what)
         if name in ("tdiag", "tdiag_embed"):
             t = self.expr(args[0])
             for a in args[1:]:
@@ -524,6 +530,15 @@ class TensorChecker:
             return args[0]
         if rule == "tl_zeros":
             return TensorT(infos[0][0], data)
+        if rule == "tl_pad":
+            if infos[0][1] != data:
+                raise TernError(f"{what}: the shape has {data} entries, the tensor's rank is {infos[0][1]}", pos)
+            return args[0]
+        if rule == "tl_join":
+            for a, i in zip(args, infos):
+                if i is None or i[1] != 1 or is_float(i[0]) or i[0] == WIDE:
+                    raise TernError(f"sjoin(): the keys must be rank-1 integer tensors, got {C.show_type(a)}", pos)
+            return TensorT("int64", 2)
         if rule == "tl_diag":
             d, r = infos[0]
             if data == "tdiag":
