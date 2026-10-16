@@ -1,0 +1,2700 @@
+# tparse: the tern parser written in tern (docs/selfhost.md, track 2). It reads tern source and gives exactly the
+# AST tern/parser.py gives, as the SX tree of the shared interchange format (tern/astdump.py, tern/std/sexpr.tern),
+# with the same syntax errors (message and line:col). The constructs the Python parser lowers while parsing are
+# lowered the same way: `invariant` / `decreases`, `theorem` (collected, appended after the statements; not proved
+# here: that is tern/prove.py), `auto [gpu] parallel for` and auto reductions (tern/autofor.py), `learn` blocks
+# (tern/learn.py). Not ported: `equations { ... }` (tern/equations.py): an error.
+#
+#   import tparse
+#   match tparse.parse(src, "prog.tern") {
+#       Ok(ast) => print(tparse.dump_program(ast))      # byte for byte `python -m tern.astdump prog.tern`
+#       Err((msg, line, col)) => ...                    # tern/parser.py's TernError
+#   }
+#
+# parse = parse_program + check_jumps (tern/parser.py parse()); parse_program alone is Parser.program() (what
+# astdump dumps). file ("" for none) only appears in the positions of `from m import a` names, as in Python.
+
+import tlex
+from sexpr import SX, SNode, SList, STuple, SStr, SInt, SFloat, SBool, SNil
+
+# Parser state: the tokens (tlex.Toks fields) and st: 0 token index, 1 block depth, 2 head (parsing an if / while /
+# for / match header), 3 auto loops so far, 4 learn blocks so far, 5 uses learn, 6 uses auto.
+type Parser = {
+    kind: list[int],
+    val: list[str],
+    num: list[int],
+    line: list[int],
+    col: list[int],
+    n: int,
+    st: list[int],
+    theorems: list[SX],
+    file: str,
+}
+
+let _EMPTY: list[SX] = []
+
+# binary operator precedence (tern/parser.py LEVELS, loosest = 1)
+fn _binp_map() -> map[str, int] {
+    let m = map_new()
+    map_set(m, "|", 1)
+    map_set(m, "&", 2)
+    for o in ["<", "<=", ">", ">=", "==", "!=", "<=>"] { map_set(m, o, 3) }
+    map_set(m, "+", 4)
+    map_set(m, "-", 4)
+    for o in ["*", "/", "%", "@"] { map_set(m, o, 5) }
+    map_set(m, "<<", 6)
+    map_set(m, ">>", 6)
+    return m
+}
+
+let _BINP = _binp_map()
+
+# ------------------------------------------------------------------ the API
+
+# The program's statements, then its theorems (astdump.dump_program's list), or the first syntax error.
+fn parse_program(src: str, file: str) -> Result[SX, (str, int, int)] {
+    let t = tlex.lex(src)?
+    let p = _parser(t, file)
+    let stmts = _program(p)?
+    for th in p.theorems { push(stmts, th) }
+    return Ok(SList(stmts))
+}
+
+# parse_program, then the checks tern/parser.py parse() adds (break / continue placement).
+fn parse(src: str, file: str) -> Result[SX, (str, int, int)] {
+    let t = tlex.lex(src)?
+    let p = _parser(t, file)
+    let stmts = _program(p)?
+    _check_jumps(stmts)?
+    for th in p.theorems { push(stmts, th) }
+    return Ok(SList(stmts))
+}
+
+fn _parser(t: tlex.Toks, file: str) -> Parser {
+    let th: list[SX] = []
+    return Parser { kind: t.kind, val: t.val, num: t.num, line: t.line, col: t.col, n: len(t.kind),
+                    st: [0, 0, 0, 0, 0, 0, 0], theorems: th, file: file }
+}
+
+# ------------------------------------------------------------------ SX helpers
+
+fn _nd(kind: str, p: Parser, j: int, fs: list[SX]) -> SX {
+    return SNode(kind, p.line[j], p.col[j], fs, [])
+}
+
+fn _kd(x: SX) -> str {
+    return match x {
+        SNode(k, _, _, _, _) => k
+        _ => ""
+    }
+}
+
+fn _ln(x: SX) -> int {
+    return match x {
+        SNode(_, l, _, _, _) => l
+        _ => 0
+    }
+}
+
+fn _cl(x: SX) -> int {
+    return match x {
+        SNode(_, _, c, _, _) => c
+        _ => 0
+    }
+}
+
+fn _fs(x: SX) -> list[SX] {
+    return match x {
+        SNode(_, _, _, fs, _) => fs
+        _ => _EMPTY
+    }
+}
+
+fn _ms(x: SX) -> list[(str, SX)] {
+    let none: list[(str, SX)] = []
+    return match x {
+        SNode(_, _, _, _, ms) => ms
+        _ => none
+    }
+}
+
+fn _f(x: SX, i: int) -> SX {
+    return match x {
+        SNode(_, _, _, fs, _) => fs[i]
+        _ => SNil
+    }
+}
+
+fn _items(x: SX) -> list[SX] {
+    return match x {
+        SList(xs) => xs
+        STuple(xs) => xs
+        _ => _EMPTY
+    }
+}
+
+fn _s(x: SX) -> str {
+    return match x {
+        SStr(s) => s
+        _ => ""
+    }
+}
+
+fn _is_nil(x: SX) -> logic {
+    return match x {
+        SNil => true
+        _ => false
+    }
+}
+
+fn _is_node(x: SX) -> logic {
+    return match x {
+        SNode(_, _, _, _, _) => true
+        _ => false
+    }
+}
+
+fn _bool(x: SX) -> logic {
+    return match x {
+        SBool(b) => b
+        _ => false
+    }
+}
+
+fn _block_node(l: int, c: int, stmts: list[SX], fused: logic) -> SX {
+    return SNode("Block", l, c, [SList(stmts), SBool(fused)], [])
+}
+
+fn _name_of(x: SX) -> str {
+    if _kd(x) == "Name" { return _s(_f(x, 0)) }
+    return ""
+}
+
+# ------------------------------------------------------------------ token helpers
+
+fn _err(p: Parser, j: int, msg: str) -> (str, int, int) {
+    return (msg, p.line[j], p.col[j])
+}
+
+fn _clamp(p: Parser, j: int) -> int {
+    if j >= p.n { return p.n - 1 }
+    return j
+}
+
+fn _kind_at(p: Parser, j: int) -> int {
+    return p.kind[_clamp(p, j)]
+}
+
+fn _val_at(p: Parser, j: int) -> str {
+    return p.val[_clamp(p, j)]
+}
+
+fn _at_op(p: Parser, o: str) -> logic {
+    let i = p.st[0]
+    return p.kind[i] == 7 & p.val[i] == o
+}
+
+fn _at_kw(p: Parser, w: str) -> logic {
+    let i = p.st[0]
+    return p.kind[i] == 6 & p.val[i] == w
+}
+
+fn _at_name(p: Parser, w: str) -> logic {
+    let i = p.st[0]
+    return p.kind[i] == 4 & p.val[i] == w
+}
+
+fn _at_word(p: Parser, w: str, ahead: int) -> logic {
+    let j = _clamp(p, p.st[0] + ahead)
+    return p.kind[j] == 4 & p.val[j] == w
+}
+
+fn _peek_op(p: Parser, ahead: int, o: str) -> logic {
+    let j = _clamp(p, p.st[0] + ahead)
+    return p.kind[j] == 7 & p.val[j] == o
+}
+
+fn _adv(p: Parser) -> int {
+    let i = p.st[0]
+    p.st[0] = i + 1
+    return i
+}
+
+# repr of a token's value (None for newline / eof), as tern/parser.py's messages write {tok.value!r}
+fn _vrepr(p: Parser, j: int) -> str {
+    let k = p.kind[j]
+    if k <= 2 { return p.val[j] }
+    if k >= 8 { return "None" }
+    return tlex.py_repr(p.val[j])
+}
+
+# repr of the value, or of the kind for newline / eof
+fn _got(p: Parser, j: int) -> str {
+    let k = p.kind[j]
+    if k >= 8 { return tlex.py_repr(tlex.KIND_NAMES[k]) }
+    return _vrepr(p, j)
+}
+
+fn _no_index_name(p: Parser) -> Result[(), (str, int, int)] {
+    let i = p.st[0]
+    if p.kind[i] == 5 {
+        return Err(_err(p, i, p.val[i] + " is an index name (a name with '), allowed only in the brackets of a " +
+                        "tensor equation (equations { ... })"))
+    }
+    return Ok(())
+}
+
+# The index of the expected token (consumed): kind is a tlex K_* code, value "" for any value.
+fn _expect(p: Parser, kind: int, value: str) -> Result[int, (str, int, int)] {
+    if kind == 4 { _no_index_name(p)? }
+    let i = p.st[0]
+    if p.kind[i] != kind | (value != "" & p.val[i] != value) {
+        let want = value
+        if want == "" {
+            want = tlex.KIND_NAMES[kind]
+        }
+        return Err(_err(p, i, format("expected {}, got {}", tlex.py_repr(want), _got(p, i))))
+    }
+    p.st[0] = i + 1
+    return Ok(i)
+}
+
+fn _expect_name(p: Parser) -> Result[str, (str, int, int)] {
+    let i = _expect(p, 4, "")?
+    return Ok(p.val[i])
+}
+
+fn _skip_newlines(p: Parser) {
+    while true {
+        let i = p.st[0]
+        if p.kind[i] == 8 | (p.kind[i] == 7 & p.val[i] == ";") {
+            p.st[0] = i + 1
+        } else {
+            return ()
+        }
+    }
+}
+
+fn _skip_inline_newlines(p: Parser) {
+    while p.kind[p.st[0]] == 8 {
+        p.st[0] = p.st[0] + 1
+    }
+}
+
+fn _is_upper_name(s: str) -> logic {
+    if len(s) == 0 { return false }
+    let c = s[0]
+    return c >= 65 & c <= 90
+}
+
+# ------------------------------------------------------------------ statements
+
+fn _program(p: Parser) -> Result[list[SX], (str, int, int)] {
+    let stmts: list[SX] = []
+    _skip_newlines(p)
+    while p.kind[p.st[0]] != 9 {
+        if _at_type_decl(p) {
+            push(stmts, _type_decl(p)?)
+        } else {
+            for s in _statement(p)? { push(stmts, s) }
+        }
+        _end_statement(p)?
+    }
+    _check_writes(stmts)?
+    if p.st[5] == 1 {   # learn blocks run on the std modules adapt and sym
+        stmts = concat([_import_node("adapt", "_lrn_adapt"), _import_node("sym", "_lrn_sym")], stmts)
+    }
+    if p.st[6] == 1 {   # auto parallel loops: std backend
+        stmts = concat([_import_node("backend", "_lrn_backend")], stmts)
+    }
+    return Ok(stmts)
+}
+
+fn _import_node(path: str, alias: str) -> SX {
+    return SNode("Import", 1, 1, [SList([SStr(path)]), SStr(alias), SNil], [])
+}
+
+fn _at_type_decl(p: Parser) -> logic {
+    return _at_name(p, "type") & _kind_at(p, p.st[0] + 1) == 4
+}
+
+fn _at_dotdot(p: Parser) -> logic {
+    if _at_op(p, "..") { return true }
+    return _at_op(p, ".") & _kind_at(p, p.st[0] + 1) == 7 & _val_at(p, p.st[0] + 1) == "."
+}
+
+fn _skip_dotdot(p: Parser) {
+    if _at_op(p, "..") {
+        p.st[0] = p.st[0] + 1
+    } else {
+        p.st[0] = p.st[0] + 2
+    }
+}
+
+# item() repeated, comma-separated (newlines allowed), up to and including close. what: 0 a name (SStr), 1 a type,
+# 2 a pattern, 3 a record field `name: type` (tuple), 4 a parameter `name [: type]` (tuple), 5 a gpu parameter
+# (ctx: "gpu kernel NAME" / "gpu fn NAME"), 6 an int.
+fn _comma_list(p: Parser, close: str, what: int, ctx: str) -> Result[list[SX], (str, int, int)] {
+    let out: list[SX] = []
+    _skip_inline_newlines(p)
+    while -_at_op(p, close) {
+        push(out, _list_item(p, what, ctx)?)
+        _skip_inline_newlines(p)
+        if -_at_op(p, close) {
+            _expect(p, 7, ",")?
+            _skip_inline_newlines(p)
+        }
+    }
+    p.st[0] = p.st[0] + 1
+    return Ok(out)
+}
+
+fn _list_item(p: Parser, what: int, ctx: str) -> Result[SX, (str, int, int)] {
+    if what == 0 { return Ok(SStr(_expect_name(p)?)) }
+    if what == 1 { return _type_expr(p) }
+    if what == 2 { return _pattern(p) }
+    if what == 3 {
+        let fname = _expect_name(p)?
+        _expect(p, 7, ":")?
+        return Ok(STuple([SStr(fname), _type_expr(p)?]))
+    }
+    if what == 4 {
+        let pname = _expect_name(p)?
+        return Ok(STuple([SStr(pname), _opt_ann(p)?]))
+    }
+    if what == 5 {
+        let j = _expect(p, 4, "")?
+        if -_at_op(p, ":") {
+            return Err(_err(p, j, format("{}(): parameter {} needs a type (n: uint32, x: buf[int64])", ctx,
+                                         tlex.py_repr(p.val[j]))))
+        }
+        return Ok(STuple([SStr(p.val[j]), _opt_ann(p)?]))
+    }
+    let k = _expect(p, 0, "")?
+    return Ok(SInt(p.num[k]))
+}
+
+fn _type_decl(p: Parser) -> Result[SX, (str, int, int)] {
+    let pos = _adv(p)
+    let name = _expect_name(p)?
+    let params: list[SX] = []
+    if _at_op(p, "[") {
+        _adv(p)
+        params = _comma_list(p, "]", 0, "")?
+    }
+    _expect(p, 7, "=")?
+    _skip_inline_newlines(p)
+    if _at_op(p, "{") {
+        _adv(p)
+        let fields = _comma_list(p, "}", 3, "")?
+        return Ok(_nd("TypeDecl", p, pos, [SStr(name), SList(params), SList(fields), SNil]))
+    }
+    let variants: list[SX] = []
+    if _at_op(p, "|") { _adv(p) }
+    while true {
+        _skip_inline_newlines(p)
+        let ctor = _expect_name(p)?
+        let args: list[SX] = []
+        if _at_op(p, "(") {
+            _adv(p)
+            args = _comma_list(p, ")", 1, "")?
+        }
+        push(variants, STuple([SStr(ctor), SList(args)]))
+        let j = p.st[0]
+        while p.kind[j] == 8 { j = j + 1 }
+        if p.kind[j] != 7 | p.val[j] != "|" { break }
+        p.st[0] = j + 1
+    }
+    return Ok(_nd("TypeDecl", p, pos, [SStr(name), SList(params), SNil, SList(variants)]))
+}
+
+fn _type_expr(p: Parser) -> Result[SX, (str, int, int)] {
+    let t = p.st[0]
+    if _at_op(p, "(") {
+        _adv(p)
+        let items = _comma_list(p, ")", 1, "")?
+        if len(items) == 0 { return Ok(_nd("TyName", p, t, [SStr("unit"), SList([])])) }
+        if len(items) == 1 { return Ok(items[0]) }
+        return Ok(_nd("TyTuple", p, t, [SList(items)]))
+    }
+    if _at_kw(p, "fn") {
+        _adv(p)
+        _expect(p, 7, "(")?
+        let params = _comma_list(p, ")", 1, "")?
+        _arrow(p)?
+        let ret = _type_expr(p)?
+        return Ok(_nd("TyFn", p, t, [SList(params), ret]))
+    }
+    if _at_op(p, "_") {
+        _adv(p)
+        return Ok(_nd("TyName", p, t, [SStr("_"), SList([])]))
+    }
+    if p.kind[t] == 0 {   # a tensor's rank: tensor[int8, 2]
+        _adv(p)
+        return Ok(_nd("TyName", p, t, [SStr(p.val[t]), SList([])]))
+    }
+    let name = _expect_name(p)?
+    while _at_op(p, ".") & _kind_at(p, p.st[0] + 1) == 4 {   # module.Type
+        _adv(p)
+        name = name + "." + p.val[_adv(p)]
+    }
+    let args: list[SX] = []
+    if _at_op(p, "[") {
+        _adv(p)
+        args = _comma_list(p, "]", 1, "")?
+    }
+    return Ok(_nd("TyName", p, t, [SStr(name), SList(args)]))
+}
+
+fn _arrow(p: Parser) -> Result[(), (str, int, int)] {
+    if _at_op(p, "->") {
+        _adv(p)
+    } else {
+        _expect(p, 7, "-")?
+        _expect(p, 7, ">")?
+    }
+    return Ok(())
+}
+
+fn _opt_ann(p: Parser) -> Result[SX, (str, int, int)] {
+    if -_at_op(p, ":") { return Ok(SNil) }
+    _adv(p)
+    return _type_expr(p)
+}
+
+# A type annotation as written (tern/parser.py show_ty).
+fn show_ty(t: SX) -> str {
+    let k = _kd(t)
+    if k == "TyTuple" { return "(" + join(map(_items(_f(t, 0)), show_ty), ", ") + ")" }
+    if k == "TyFn" { return "fn(" + join(map(_items(_f(t, 0)), show_ty), ", ") + ") -> " + show_ty(_f(t, 1)) }
+    if k == "TyName" {
+        let args = _items(_f(t, 1))
+        if len(args) == 0 { return _s(_f(t, 0)) }
+        return _s(_f(t, 0)) + "[" + join(map(args, show_ty), ", ") + "]"
+    }
+    return "?"
+}
+
+fn _at_record_lit(p: Parser) -> logic {
+    let i = p.st[0]
+    if p.kind[i] != 4 { return false }
+    if -_is_upper_name(p.val[i]) { return false }
+    if -_peek_op(p, 1, "{") { return false }
+    let j = i + 2
+    while _kind_at(p, j) == 8 { j = j + 1 }
+    let ak = _kind_at(p, j)
+    let av = _val_at(p, j)
+    let bk = _kind_at(p, j + 1)
+    let bv = _val_at(p, j + 1)
+    if ak == 4 & bk == 7 & bv == ":" { return true }
+    return ak == 7 & (av == ".." | (av == "." & bk == 7 & bv == "."))
+}
+
+fn _record_lit(p: Parser) -> Result[SX, (str, int, int)] {
+    let t = _adv(p)
+    _expect(p, 7, "{")?
+    let names: list[SX] = []
+    let values: list[SX] = []
+    let base = SNil
+    _skip_inline_newlines(p)
+    while -_at_op(p, "}") {
+        if _at_dotdot(p) {
+            _skip_dotdot(p)
+            base = _expression(p)?
+            _skip_inline_newlines(p)
+            break
+        }
+        push(names, SStr(_expect_name(p)?))
+        _expect(p, 7, ":")?
+        push(values, _expression(p)?)
+        _skip_inline_newlines(p)
+        if -_at_op(p, "}") {
+            _expect(p, 7, ",")?
+            _skip_inline_newlines(p)
+        }
+    }
+    _expect(p, 7, "}")?
+    return Ok(_nd("RecordLit", p, t, [SStr(p.val[t]), SList(names), SList(values), base]))
+}
+
+fn _end_statement(p: Parser) -> Result[(), (str, int, int)] {
+    let i = p.st[0]
+    let k = p.kind[i]
+    if k == 9 | (k == 7 & p.val[i] == "}") { return Ok(()) }
+    if k != 8 & (k != 7 | p.val[i] != ";") {
+        return Err(_err(p, i, "expected end of statement, got " + _vrepr(p, i)))
+    }
+    _skip_newlines(p)
+    return Ok(())
+}
+
+fn _block(p: Parser) -> Result[SX, (str, int, int)] {
+    let pos = _expect(p, 7, "{")?
+    let stmts: list[SX] = []
+    _skip_newlines(p)
+    p.st[1] = p.st[1] + 1
+    while -_at_op(p, "}") {
+        if p.kind[p.st[0]] == 9 { return Err(_err(p, pos, "unclosed '{'")) }
+        for s in _statement(p)? { push(stmts, s) }
+        _end_statement(p)?
+    }
+    p.st[1] = p.st[1] - 1
+    _check_writes(stmts)?
+    _adv(p)
+    return Ok(_nd("Block", p, pos, [SList(stmts), SBool(false)]))
+}
+
+fn _one(x: SX) -> list[SX] {
+    return [x]
+}
+
+fn _statement(p: Parser) -> Result[list[SX], (str, int, int)] {
+    let i = p.st[0]
+    let k = p.kind[i]
+    let v = p.val[i]
+    # `import` / `from` are contextual: keywords only when a name follows
+    if k == 4 & (v == "import" | v == "from") & _kind_at(p, i + 1) == 4 { return Ok(_one(_import(p)?)) }
+    if _at_type_decl(p) { return Err(_err(p, i, "type declarations are only allowed at top level")) }
+    if _at_auto_reduce(p) { return _auto_reduce(p) }
+    if k == 6 & v == "let" {
+        let simple = _kind_at(p, i + 1) == 4 & _kind_at(p, i + 2) == 7 & (_val_at(p, i + 2) == "=" |
+                                                                         _val_at(p, i + 2) == ":")
+        _adv(p)
+        if -simple {
+            let pat = _pattern(p)?
+            let pann = _opt_ann(p)?
+            _expect(p, 7, "=")?
+            let pval = _expression(p)?
+            return Ok(_one(_nd("LetPat", p, i, [pat, pval, pann])))
+        }
+        let name = _expect_name(p)?
+        let ann = _opt_ann(p)?
+        _expect(p, 7, "=")?
+        let value = _expression(p)?
+        return Ok(_one(_nd("Let", p, i, [SStr(name), value, ann])))
+    }
+    if k == 6 & v == "fn" { return Ok(_one(_func(p)?)) }
+    if k == 4 & v == "gpu" {
+        if _at_word(p, "kernel", 1) | (_kind_at(p, i + 1) == 6 & _val_at(p, i + 1) == "fn") {
+            return Ok(_one(_gpu_func(p)?))
+        }
+    }
+    if k == 6 & v == "extern" { return Ok(_one(_extern(p)?)) }
+    if k == 4 {
+        if v == "equations" & (_peek_op(p, 1, "{") | (_at_word(p, "backward", 1) & _peek_op(p, 2, "{"))) {
+            return Err(_err(p, i, "equations { ... } blocks are not supported by the tern parser yet " +
+                                  "(tern/std/tparse.tern; tern/equations.py lowers them)"))
+        }
+        if v == "theorem" & _kind_at(p, i + 1) == 4 & _peek_op(p, 2, "(") { return _theorem(p) }
+        if (v == "invariant" | v == "decreases") & _at_claim(p) { return Ok(_one(_invariant(p)?)) }
+        if v == "learn" & _at_learn(p) { return _learn(p) }
+        if v == "auto" & _at_auto(p) { return _auto_for(p) }
+    }
+    if k == 6 & v == "return" {
+        _adv(p)
+        let value = SNil
+        let j = p.st[0]
+        let kj = p.kind[j]
+        if -(kj == 8 | kj == 9 | (kj == 7 & (p.val[j] == "}" | p.val[j] == ";"))) {
+            value = _expression(p)?
+            if _kd(value) == "Literal" & _is_nil(_f(value, 0)) {
+                value = SNil   # `return ()` is `return`
+            }
+        }
+        return Ok(_one(_nd("Return", p, i, [value])))
+    }
+    if k == 6 & v == "if" { return Ok(_one(_if(p)?)) }
+    if k == 6 & v == "while" {
+        _adv(p)
+        let cond = _head_expression(p)?
+        let body = _block(p)?
+        return Ok(_one(_nd("While", p, i, [cond, body])))
+    }
+    if k == 4 & _kind_at(p, i + 1) == 7 & _val_at(p, i + 1) == "=" {
+        p.st[0] = i + 2
+        let value = _expression(p)?
+        return Ok(_one(_nd("Assign", p, i, [SStr(v), value])))
+    }
+    if _at_jump(p) {
+        _adv(p)
+        if v == "break" { return Ok(_one(_nd("Break", p, i, []))) }
+        return Ok(_one(_nd("Continue", p, i, [])))
+    }
+    if k == 4 {
+        if _at_for(p) { return Ok(_one(_for(p)?)) }
+        if v == "parallel" & _at_word(p, "for", 1) { return Ok(_one(_par_for(p, "cpu")?)) }
+        if v == "gpu" & _at_word(p, "parallel", 1) & _at_word(p, "for", 2) {
+            _adv(p)
+            return Ok(_one(_par_for(p, "gpu")?))
+        }
+    }
+    let e = _expression(p)?
+    let ek = _kd(e)
+    if ek == "Slice" & _at_op(p, "=") {
+        return Err(_err(p, p.st[0], "cannot assign to a slice; assign elements one at a time (a[i] = v)"))
+    }
+    if ek == "Index" & _at_op(p, "=") {
+        _adv(p)
+        let value = _expression(p)?
+        return Ok(_one(SNode("SetIndex", _ln(e), _cl(e), [_f(e, 0), _f(e, 1), value], [])))
+    }
+    return Ok(_one(e))
+}
+
+# `break` / `continue` alone as a statement
+fn _at_jump(p: Parser) -> logic {
+    let i = p.st[0]
+    if p.kind[i] != 4 { return false }
+    if p.val[i] != "break" & p.val[i] != "continue" { return false }
+    let nk = _kind_at(p, i + 1)
+    if nk == 8 | nk == 9 { return true }
+    let nv = _val_at(p, i + 1)
+    return nk == 7 & (nv == ";" | nv == "}" | nv == ",")
+}
+
+# `for NAME in`, `for _ in` or `for (pattern, ...) in`
+fn _at_for(p: Parser) -> logic {
+    if -_at_word(p, "for", 0) { return false }
+    let i = p.st[0]
+    let nk = _kind_at(p, i + 1)
+    if nk == 4 | (nk == 7 & _val_at(p, i + 1) == "_") { return _at_word(p, "in", 2) }
+    if nk != 7 | _val_at(p, i + 1) != "(" { return false }
+    let j = i + 1
+    let depth = 0
+    while p.kind[j] != 9 {
+        let kj = p.kind[j]
+        if kj == 7 & (p.val[j] == "(" | p.val[j] == ")") {
+            if p.val[j] == "(" {
+                depth = depth + 1
+            } else {
+                depth = depth - 1
+            }
+            if depth == 0 {
+                return _kind_at(p, j + 1) == 4 & _val_at(p, j + 1) == "in"
+            }
+        } else if kj == 8 {
+            return false
+        }
+        j = j + 1
+    }
+    return false
+}
+
+fn _for(p: Parser) -> Result[SX, (str, int, int)] {
+    let pos = _adv(p)   # for
+    let pat = SNil
+    let var = ""
+    if _at_op(p, "(") {
+        pat = _pattern(p)?
+        var = format("%for_item{}", p.st[0])
+    } else {
+        var = p.val[_adv(p)]   # a name, or _
+    }
+    _adv(p)   # in
+    let lo = _head_expression(p)?
+    let hi = SNil
+    if _at_op(p, "..") {
+        _adv(p)
+        hi = _head_expression(p)?
+    }
+    if -_at_op(p, "{") {
+        let j = p.st[0]
+        return Err(_err(p, j, "expected '{' after the for header, got " + _vrepr(p, j)))
+    }
+    let body = _block(p)?
+    if _is_node(pat) {
+        let l = _ln(pat)
+        let c = _cl(pat)
+        let first = SNode("LetPat", l, c, [pat, SNode("Name", l, c, [SStr(var)], []), SNil], [])
+        body = _block_node(_ln(body), _cl(body), concat([first], _items(_f(body, 0))), false)
+    }
+    return Ok(_nd("For", p, pos, [SStr(var), lo, hi, body]))
+}
+
+fn _func(p: Parser) -> Result[SX, (str, int, int)] {
+    let pos = _adv(p)
+    let name = _expect_name(p)?
+    let tparams: list[SX] = []
+    if _at_op(p, "[") {
+        _adv(p)
+        tparams = _comma_list(p, "]", 0, "")?
+        if len(tparams) == 0 {
+            return Err(_err(p, pos, format("fn {}[]: list the type parameters, or leave out the brackets", name)))
+        }
+    }
+    _expect(p, 7, "(")?
+    let ps = _comma_list(p, ")", 4, "")?
+    let params: list[SX] = []
+    let anns: list[SX] = []
+    let any_ann = false
+    for q in ps {
+        let qi = _items(q)
+        push(params, qi[0])
+        push(anns, qi[1])
+        if -_is_nil(qi[1]) {
+            any_ann = true
+        }
+    }
+    let ret = SNil
+    if _at_op(p, "->") | (_at_op(p, "-") & _peek_op(p, 1, ">")) {
+        _arrow(p)?
+        ret = _type_expr(p)?
+    }
+    let body = _block(p)?
+    let a = SNil
+    if any_ann {
+        a = SList(anns)
+    }
+    return Ok(_nd("Func", p, pos, [SStr(name), SList(params), body, SList(tparams), a, ret]))
+}
+
+fn _gpu_func(p: Parser) -> Result[SX, (str, int, int)] {
+    let pos = _adv(p)   # gpu
+    let kernel = p.val[_adv(p)] == "kernel"
+    let what = "gpu fn"
+    if kernel {
+        what = "gpu kernel"
+    }
+    if p.st[1] != 0 {
+        return Err(_err(p, pos, format("'{}' is only allowed at the top level of a file", what)))
+    }
+    let name = _expect_name(p)?
+    _expect(p, 7, "(")?
+    let ps = _comma_list(p, ")", 5, what + " " + name)?
+    let ret = SNil
+    let group: list[SX] = []
+    if -kernel & (_at_op(p, "->") | (_at_op(p, "-") & _peek_op(p, 1, ">"))) {
+        _arrow(p)?
+        ret = _type_expr(p)?
+    }
+    if kernel {
+        let i = p.st[0]
+        if p.kind[i] == 8 & _kind_at(p, i + 1) == 4 & _val_at(p, i + 1) == "group" {
+            _adv(p)   # `group` may start the next line
+        }
+        if -_at_word(p, "group", 0) {
+            return Err(_err(p, p.st[0], format("gpu kernel {}: expected `group N` (the threadgroup size) before the body",
+                                               name)))
+        }
+        _adv(p)
+        if _at_op(p, "[") {
+            _adv(p)
+            group = _comma_list(p, "]", 6, "")?
+        } else {
+            let gi = _expect(p, 0, "")?
+            group = [SInt(p.num[gi])]
+        }
+    }
+    let params: list[SX] = []
+    let anns: list[SX] = []
+    for q in ps {
+        let qi = _items(q)
+        push(params, qi[0])
+        push(anns, qi[1])
+    }
+    let body = _block(p)?
+    return Ok(_nd("GpuFunc", p, pos, [SStr(name), SList(params), SList(anns), ret, body, SBool(kernel), SList(group)]))
+}
+
+fn _par_for(p: Parser, target: str) -> Result[SX, (str, int, int)] {
+    let pos = _adv(p)   # parallel
+    _adv(p)   # for
+    let var = _expect_name(p)?
+    if -_at_word(p, "in", 0) {
+        return Err(_err(p, p.st[0], "expected 'in', got " + _vrepr(p, p.st[0])))
+    }
+    _adv(p)
+    let lo = _expression(p)?
+    _expect(p, 7, "..")?
+    let hi = _expression(p)?
+    let body = _block(p)?
+    return Ok(_nd("ParFor", p, pos, [SStr(var), lo, hi, body, SStr(target)]))
+}
+
+fn _is_reduction(w: str) -> logic {
+    return w == "sum" | w == "min" | w == "max" | w == "all" | w == "any"
+}
+
+fn _at_reduce(p: Parser) -> logic {
+    let k = 0
+    if _at_word(p, "gpu", 0) {
+        k = 1
+    }
+    if -_at_word(p, "parallel", k) { return false }
+    let j = _clamp(p, p.st[0] + k + 1)
+    if p.kind[j] != 4 | -_is_reduction(p.val[j]) { return false }
+    return _kind_at(p, p.st[0] + k + 2) == 4 & _at_word(p, "in", k + 3)
+}
+
+fn _par_reduce(p: Parser) -> Result[SX, (str, int, int)] {
+    let target = "cpu"
+    if _at_word(p, "gpu", 0) {
+        target = "gpu"
+        _adv(p)
+    }
+    let pos = _adv(p)   # parallel
+    let op = p.val[_adv(p)]
+    let var = _expect_name(p)?
+    _adv(p)   # in
+    let lo = _expression(p)?
+    _expect(p, 7, "..")?
+    let hi = _expression(p)?
+    let body = _block(p)?
+    return Ok(_nd("ParReduce", p, pos, [SStr(op), SStr(var), lo, hi, body, SStr(target)]))
+}
+
+fn _extern(p: Parser) -> Result[SX, (str, int, int)] {
+    let pos = _adv(p)
+    let framework = _at_name(p, "framework")
+    if framework { _adv(p) }
+    let lib = SNil
+    if framework | p.kind[p.st[0]] == 3 {
+        let li = _expect(p, 3, "")?
+        lib = SStr(p.val[li])
+    }
+    if -_at_op(p, "{") {
+        let f = _extern_fn(p)?
+        return Ok(_nd("Extern", p, pos, [lib, SBool(framework), SList([f])]))
+    }
+    _adv(p)
+    let fns: list[SX] = []
+    _skip_newlines(p)
+    while -_at_op(p, "}") {
+        if p.kind[p.st[0]] == 9 { return Err(_err(p, pos, "unclosed '{'")) }
+        push(fns, _extern_fn(p)?)
+        _end_statement(p)?
+    }
+    _adv(p)
+    return Ok(_nd("Extern", p, pos, [lib, SBool(framework), SList(fns)]))
+}
+
+fn _extern_fn(p: Parser) -> Result[SX, (str, int, int)] {
+    let pos = _expect(p, 6, "fn")?
+    let name = _expect_name(p)?
+    _expect(p, 7, "(")?
+    let params: list[SX] = []
+    while -_at_op(p, ")") {
+        let pn = _expect_name(p)?
+        if -_at_op(p, ":") {
+            return Err(_err(p, p.st[0], format("extern {}(): parameter {} needs a type (p: int)", name,
+                                               tlex.py_repr(pn))))
+        }
+        _adv(p)
+        let ty = show_ty(_type_expr(p)?)
+        push(params, STuple([SStr(pn), SStr(ty)]))
+        if -_at_op(p, ")") { _expect(p, 7, ",")? }
+    }
+    _adv(p)
+    let ret = SNil
+    if _at_op(p, "->") {
+        _adv(p)
+        ret = SStr(show_ty(_type_expr(p)?))
+    }
+    return Ok(_nd("ExternFn", p, pos, [SStr(name), SList(params), ret]))
+}
+
+fn _pos_tuple(p: Parser, j: int) -> SX {
+    if p.file == "" { return STuple([SInt(p.line[j]), SInt(p.col[j])]) }
+    return STuple([SInt(p.line[j]), SInt(p.col[j]), SStr(p.file)])
+}
+
+fn _import(p: Parser) -> Result[SX, (str, int, int)] {
+    let t = _adv(p)
+    if p.st[1] != 0 {
+        return Err(_err(p, t, format("'{}' is only allowed at the top level of a file", p.val[t])))
+    }
+    let path: list[SX] = [SStr(_expect_name(p)?)]
+    while _at_op(p, ".") {
+        _adv(p)
+        push(path, SStr(_expect_name(p)?))
+    }
+    if p.val[t] == "import" {
+        let alias = SNil
+        if _at_name(p, "as") {
+            _adv(p)
+            alias = SStr(_expect_name(p)?)
+        }
+        return Ok(_nd("Import", p, t, [SList(path), alias, SNil]))
+    }
+    if -_at_name(p, "import") {
+        return Err(_err(p, p.st[0], "expected 'import', got " + _vrepr(p, p.st[0])))
+    }
+    _adv(p)
+    let paren = _at_op(p, "(")
+    if paren {
+        _adv(p)
+        _skip_inline_newlines(p)
+    }
+    let names: list[SX] = []
+    while true {
+        let nj = _expect(p, 4, "")?
+        let local = p.val[nj]
+        if _at_name(p, "as") {
+            _adv(p)
+            local = _expect_name(p)?
+        }
+        push(names, STuple([SStr(p.val[nj]), SStr(local), _pos_tuple(p, nj)]))
+        if paren { _skip_inline_newlines(p) }
+        if -_at_op(p, ",") { break }
+        _adv(p)
+        if paren {
+            _skip_inline_newlines(p)
+            if _at_op(p, ")") { break }
+        }
+    }
+    if paren { _expect(p, 7, ")")? }
+    return Ok(_nd("Import", p, t, [SList(path), SNil, SList(names)]))
+}
+
+fn _head_expression(p: Parser) -> Result[SX, (str, int, int)] {
+    let old = p.st[2]
+    p.st[2] = 1
+    let e = _expression(p)?
+    p.st[2] = old
+    return Ok(e)
+}
+
+fn _if(p: Parser) -> Result[SX, (str, int, int)] {
+    let pos = _expect(p, 6, "if")?
+    let cond = _head_expression(p)?
+    let then = _block(p)?
+    let orelse = SNil
+    if _at_kw(p, "else") {
+        _adv(p)
+        if _at_kw(p, "if") {
+            orelse = _if(p)?
+        } else {
+            orelse = _block(p)?
+        }
+    }
+    return Ok(_nd("If", p, pos, [cond, then, orelse]))
+}
+
+# ------------------------------------------------------------------ expressions
+
+fn _expression(p: Parser) -> Result[SX, (str, int, int)] {
+    return _binary(p, 1)
+}
+
+# Precedence climbing over tern/parser.py LEVELS (left-associative; comparisons don't chain).
+fn _binary(p: Parser, minp: int) -> Result[SX, (str, int, int)] {
+    let left = _unary(p)?
+    while true {
+        let j = p.st[0]
+        if p.kind[j] != 7 { break }
+        let prec = map_get_or(_BINP, p.val[j], 0)
+        if prec < minp | prec == 0 { break }
+        p.st[0] = j + 1
+        let right = _binary(p, prec + 1)?
+        if prec == 3 {
+            let c = p.st[0]
+            if p.kind[c] == 7 & map_get_or(_BINP, p.val[c], 0) == 3 {
+                return Err(_err(p, c, "comparisons don't chain; combine them with & or |"))
+            }
+        }
+        left = _nd("Binary", p, j, [SStr(p.val[j]), left, right])
+    }
+    return Ok(left)
+}
+
+fn _unary(p: Parser) -> Result[SX, (str, int, int)] {
+    let i = p.st[0]
+    let k = p.kind[i]
+    if (k == 7 & p.val[i] == "-") | (k == 6 & p.val[i] == "rot") {
+        p.st[0] = i + 1
+        let operand = _unary(p)?
+        return Ok(_nd("Unary", p, i, [SStr(p.val[i]), operand]))
+    }
+    if k == 6 & p.val[i] == "spawn" {
+        p.st[0] = i + 1
+        let call = _postfix(p)?
+        if _kd(call) != "Call" { return Err(_err(p, i, "spawn needs a call: spawn f(args)")) }
+        return Ok(_nd("Spawn", p, i, [call]))
+    }
+    return _postfix(p)
+}
+
+fn _postfix(p: Parser) -> Result[SX, (str, int, int)] {
+    let e = _primary(p)?
+    while true {
+        let i = p.st[0]
+        if p.kind[i] != 7 { break }
+        let o = p.val[i]
+        if o == "?" {
+            p.st[0] = i + 1
+            e = _nd("Try", p, i, [e])
+        } else if o == "(" {
+            p.st[0] = i + 1
+            let args = _args(p, ")")?
+            e = _nd("Call", p, i, [e, SList(args)])
+        } else if o == "[" {
+            p.st[0] = i + 1
+            let index = _expression(p)?
+            if _at_op(p, "..") {
+                _adv(p)
+                let hi = _expression(p)?
+                e = _nd("Slice", p, i, [e, index, hi])
+            } else {
+                e = _nd("Index", p, i, [e, index])
+            }
+            _expect(p, 7, "]")?
+        } else if o == "." {
+            p.st[0] = i + 1
+            let j = i + 1
+            if p.kind[j] == 0 {
+                _adv(p)
+                e = _nd("TupleIndex", p, i, [e, SInt(p.num[j])])
+            } else if p.kind[j] == 1 {
+                return Err(_err(p, j, "write (t.0).1 for a nested tuple index"))
+            } else {
+                e = _nd("Field", p, i, [e, SStr(_expect_name(p)?)])
+            }
+        } else {
+            break
+        }
+    }
+    return Ok(e)
+}
+
+# Comma-separated expressions up to and including the closing token.
+fn _args(p: Parser, close: str) -> Result[list[SX], (str, int, int)] {
+    let out: list[SX] = []
+    while -_at_op(p, close) {
+        push(out, _expression(p)?)
+        if -_at_op(p, close) { _expect(p, 7, ",")? }
+    }
+    _adv(p)
+    return Ok(out)
+}
+
+fn _logic_value(w: str) -> int {
+    if w == "false" { return -1 }
+    if w == "unknown" { return 0 }
+    return 1
+}
+
+fn _is_logic_word(w: str) -> logic {
+    return w == "true" | w == "false" | w == "unknown"
+}
+
+fn _primary(p: Parser) -> Result[SX, (str, int, int)] {
+    let t = p.st[0]
+    _no_index_name(p)?
+    let k = p.kind[t]
+    if k == 4 {
+        let v = p.val[t]
+        if (v == "parallel" | v == "gpu") & _at_reduce(p) { return _par_reduce(p) }
+        if v == "fused" & p.st[2] == 0 & _peek_op(p, 1, "{") { return _fused_block(p) }
+        if _at_record_lit(p) { return _record_lit(p) }
+        p.st[0] = t + 1
+        return Ok(_nd("Name", p, t, [SStr(v)]))
+    }
+    if k == 0 {
+        p.st[0] = t + 1
+        return Ok(_nd("Literal", p, t, [SInt(p.num[t])]))
+    }
+    if k == 3 {
+        p.st[0] = t + 1
+        return Ok(_nd("Literal", p, t, [SStr(p.val[t])]))
+    }
+    if k == 1 {
+        p.st[0] = t + 1
+        return Ok(_nd("Literal", p, t, [SFloat(p.val[t])]))
+    }
+    if k == 2 {
+        p.st[0] = t + 1
+        return Ok(_nd("TritLit", p, t, [SInt(p.num[t])]))
+    }
+    if k == 6 & _is_logic_word(p.val[t]) {
+        p.st[0] = t + 1
+        return Ok(_nd("LogicLit", p, t, [SInt(_logic_value(p.val[t]))]))
+    }
+    if k == 7 & p.val[t] == "(" {
+        p.st[0] = t + 1
+        let old = p.st[2]
+        p.st[2] = 0
+        let e = _paren(p, t)?
+        p.st[2] = old
+        return Ok(e)
+    }
+    if k == 7 & p.val[t] == "[" {
+        p.st[0] = t + 1
+        let items = _args(p, "]")?
+        return Ok(_nd("ListLit", p, t, [SList(items)]))
+    }
+    if k == 6 & p.val[t] == "match" { return _match(p) }
+    return Err(_err(p, t, "unexpected " + _got(p, t)))
+}
+
+fn _fused_ok(s: SX, last: logic) -> logic {
+    let k = _kd(s)
+    if k == "Let" { return true }
+    if k == "Call" {
+        if _name_of(_f(s, 0)) == "assign" { return true }
+    }
+    if -last { return false }
+    return -has(["Assign", "SetIndex", "LetPat", "If", "While", "For", "Return", "Break", "Continue", "Func", "ParFor",
+                 "Import"], k)
+}
+
+fn _fused_block(p: Parser) -> Result[SX, (str, int, int)] {
+    _adv(p)   # fused
+    let old = p.st[2]
+    p.st[2] = 0
+    let b = _block(p)?
+    p.st[2] = old
+    let stmts = _items(_f(b, 0))
+    for i in 0..len(stmts) {
+        let s = stmts[i]
+        if -_fused_ok(s, i == len(stmts) - 1) {
+            return Err(("a fused block holds `let name = ...`, `assign(dst, value)` calls and a final value", _ln(s),
+                        _cl(s)))
+        }
+    }
+    return Ok(_block_node(_ln(b), _cl(b), stmts, true))
+}
+
+# After `(`: unit, a parenthesized expression or a tuple.
+fn _paren(p: Parser, t: int) -> Result[SX, (str, int, int)] {
+    if _at_op(p, ")") {
+        _adv(p)
+        return Ok(_nd("Literal", p, t, [SNil]))
+    }
+    let e = _expression(p)?
+    if _at_op(p, ",") {
+        let items: list[SX] = [e]
+        while _at_op(p, ",") & -_peek_op(p, 1, ")") {
+            _adv(p)
+            push(items, _expression(p)?)
+        }
+        if _at_op(p, ",") { _adv(p) }
+        if len(items) < 2 {
+            return Err(_err(p, t, "a tuple needs at least two items: write (a, b), or (a) for grouping"))
+        }
+        _expect(p, 7, ")")?
+        return Ok(_nd("TupleLit", p, t, [SList(items)]))
+    }
+    _expect(p, 7, ")")?
+    return Ok(e)
+}
+
+fn _match(p: Parser) -> Result[SX, (str, int, int)] {
+    let pos = _adv(p)
+    let subject = _head_expression(p)?
+    _expect(p, 7, "{")?
+    let arms: list[SX] = []
+    let general = false
+    _skip_inline_newlines(p)
+    while -_at_op(p, "}") {
+        let pat = _pattern(p)?
+        let guard = SNil
+        if _at_kw(p, "if") {
+            _adv(p)
+            guard = _expression(p)?
+            general = true
+        }
+        if _is_node(pat) {
+            general = true
+        }
+        let body = _arm_body(p)?
+        push(arms, SNode("Arm", 0, 0, [pat, body, guard], []))
+        if -_at_op(p, "}") {
+            if _at_op(p, ",") {
+                _adv(p)
+            } else if p.kind[p.st[0]] != 8 {
+                return Err(_err(p, p.st[0], "expected ',' or newline between match arms"))
+            }
+            _skip_inline_newlines(p)
+        }
+    }
+    _adv(p)
+    if general { return Ok(_nd("Match", p, pos, [subject, SList(arms), SBool(true)])) }
+    _check_exhaustive(p, arms, pos)?
+    return Ok(_nd("Match", p, pos, [subject, SList(arms), SBool(false)]))
+}
+
+fn _arm_body(p: Parser) -> Result[SX, (str, int, int)] {
+    _expect(p, 7, "=>")?
+    if _at_jump(p) {   # `_ => break`: short for `_ => { break }`
+        let t = _adv(p)
+        let kind = "Continue"
+        if p.val[t] == "break" {
+            kind = "Break"
+        }
+        return Ok(_nd("Block", p, t, [SList([_nd(kind, p, t, [])]), SBool(false)]))
+    }
+    if _at_op(p, "{") { return _block(p) }
+    return _expression(p)
+}
+
+fn _pattern(p: Parser) -> Result[SX, (str, int, int)] {
+    let t = p.st[0]
+    _no_index_name(p)?
+    let k = p.kind[t]
+    if k == 4 {
+        p.st[0] = t + 1
+        let name = p.val[t]
+        if -_is_upper_name(name) { return Ok(_nd("PVar", p, t, [SStr(name)])) }
+        if _at_op(p, "{") {   # record pattern: `P { x, y: 0, .. }`
+            _adv(p)
+            let names: list[SX] = []
+            let pats: list[SX] = []
+            let rest = false
+            _skip_inline_newlines(p)
+            while -_at_op(p, "}") {
+                if _at_dotdot(p) {
+                    _skip_dotdot(p)
+                    rest = true
+                    _skip_inline_newlines(p)
+                    break
+                }
+                let f = _expect(p, 4, "")?
+                push(names, SStr(p.val[f]))
+                if _at_op(p, ":") {
+                    _adv(p)
+                    push(pats, _pattern(p)?)
+                } else {
+                    push(pats, _nd("PVar", p, f, [SStr(p.val[f])]))
+                }
+                _skip_inline_newlines(p)
+                if -_at_op(p, "}") {
+                    _expect(p, 7, ",")?
+                    _skip_inline_newlines(p)
+                }
+            }
+            _expect(p, 7, "}")?
+            return Ok(_nd("PRecord", p, t, [SStr(name), SList(names), SList(pats), SBool(rest)]))
+        }
+        let args: list[SX] = []
+        if _at_op(p, "(") {
+            _adv(p)
+            args = _comma_list(p, ")", 2, "")?
+        }
+        return Ok(_nd("PCtor", p, t, [SStr(name), SList(args)]))
+    }
+    if k == 7 & p.val[t] == "(" {
+        _adv(p)
+        let items = _comma_list(p, ")", 2, "")?
+        if len(items) == 0 { return Ok(STuple([SStr("unit"), SNil])) }   # `()`: matches the unit value
+        if len(items) == 1 { return Ok(items[0]) }
+        return Ok(_nd("PTuple", p, t, [SList(items)]))
+    }
+    if k == 2 {
+        _adv(p)
+        return Ok(STuple([SStr("trit"), SInt(p.num[t])]))
+    }
+    if k == 6 & _is_logic_word(p.val[t]) {
+        _adv(p)
+        return Ok(STuple([SStr("logic"), SInt(_logic_value(p.val[t]))]))
+    }
+    if k == 7 & p.val[t] == "_" {
+        _adv(p)
+        return Ok(STuple([SStr("wild")]))
+    }
+    let neg = _at_op(p, "-")
+    if neg { _adv(p) }
+    let j = p.st[0]
+    if p.kind[j] == 0 {
+        _adv(p)
+        if neg { return Ok(STuple([SStr("int"), SInt(-p.num[j])])) }
+        return Ok(STuple([SStr("int"), SInt(p.num[j])]))
+    }
+    return Err(_err(p, t, "match pattern must be a trit, true / false / unknown, an integer, _, a name, " +
+                          "a constructor, a tuple or a record"))
+}
+
+fn _pat_kind(a: SX) -> str {
+    return _s(_items(_f(a, 0))[0])
+}
+
+fn _pat_value(a: SX) -> int {
+    return match _items(_f(a, 0))[1] {
+        SInt(v) => v
+        _ => 0
+    }
+}
+
+# tern/parser.py check_exhaustive (arms whose patterns are all literal tuples)
+fn _check_exhaustive(p: Parser, arms: list[SX], pos: int) -> Result[(), (str, int, int)] {
+    let kinds: list[str] = []
+    let wild = false
+    for a in arms {
+        let k = _pat_kind(a)
+        if k == "wild" {
+            wild = true
+        } else if -has(kinds, k) {
+            push(kinds, k)
+        }
+    }
+    if len(kinds) > 1 {
+        let ks = sorted(kinds)
+        return Err(_err(p, pos, "match patterns mix " + join(ks, " and ")))
+    }
+    if wild { return Ok(()) }
+    if len(kinds) == 0 { return Ok(()) }
+    if kinds[0] == "logic" | kinds[0] == "trit" {
+        let seen = [false, false, false]
+        for a in arms { seen[_pat_value(a) + 1] = true }
+        let missing: list[str] = []
+        for m in 0..3 {
+            if -seen[m] {
+                if kinds[0] == "logic" {
+                    push(missing, ["false", "unknown", "true"][m])
+                } else {
+                    push(missing, ["'-'", "'0'", "'+'"][m])
+                }
+            }
+        }
+        if len(missing) > 0 { return Err(_err(p, pos, "non-exhaustive match: missing " + join(missing, ", "))) }
+        return Ok(())
+    }
+    if kinds[0] == "int" { return Err(_err(p, pos, "non-exhaustive match on integers: add a _ arm")) }
+    return Ok(())
+}
+
+# ------------------------------------------------------------------ invariant, decreases, theorem (tern/prove.py)
+
+# `invariant EXPR` / `decreases EXPR` as a statement (else an ordinary name)
+fn _at_claim(p: Parser) -> logic {
+    let j = p.st[0] + 1
+    let nk = _kind_at(p, j)
+    if nk == 8 | nk == 9 { return false }
+    if nk != 7 { return true }
+    return -has(["=", "(", ".", "[", ")", ",", "}"], _val_at(p, j))
+}
+
+# invariant cond -> assert(cond, "invariant ... failed") marked :invariant cond; decreases m -> assert(m >= 0, ...)
+# marked :decreases m.
+fn _invariant(p: Parser) -> Result[SX, (str, int, int)] {
+    let t = _adv(p)
+    let start = p.st[0]
+    let e = _expression(p)?
+    let words: list[str] = []
+    for j in start..p.st[0] {
+        if p.kind[j] < 8 { push(words, p.val[j]) }
+    }
+    let text = join(words, " ")
+    let fname = _nd("Name", p, t, [SStr("assert")])
+    if p.val[t] == "invariant" {
+        let msg = _nd("Literal", p, t, [SStr("invariant " + text + " failed")])
+        return Ok(SNode("Call", p.line[t], p.col[t], [fname, SList([e, msg])], [("invariant", e)]))
+    }
+    let cmp = _nd("Binary", p, t, [SStr(">="), e, _nd("Literal", p, t, [SInt(0)])])
+    let msg = _nd("Literal", p, t, [SStr("decreases " + text + ": the measure is negative")])
+    return Ok(SNode("Call", p.line[t], p.col[t], [fname, SList([cmp, msg])], [("decreases", e)]))
+}
+
+fn _theorem(p: Parser) -> Result[list[SX], (str, int, int)] {
+    let pos = _adv(p)
+    let name = _expect_name(p)?
+    _expect(p, 7, "(")?
+    let params = _comma_list(p, ")", 0, "")?
+    _expect(p, 7, "{")?
+    _skip_newlines(p)
+    let requires: list[SX] = []
+    let ensures: list[SX] = []
+    let decreases = SNil
+    while -_at_op(p, "}") {
+        if _at_word(p, "decreases", 0) {
+            _adv(p)
+            decreases = _expression(p)?
+        } else if _at_word(p, "requires", 0) {
+            _adv(p)
+            push(requires, _expression(p)?)
+        } else if _at_word(p, "ensures", 0) {
+            _adv(p)
+            let e = _expression(p)?
+            if _kd(e) != "Binary" | _s(_f(e, 0)) != "==" {
+                return Err((format("theorem {}: ensures takes an equation (a == b)", name), _ln(e), _cl(e)))
+            }
+            push(ensures, e)
+        } else {
+            return Err(_err(p, p.st[0], format("theorem {}: expected requires, ensures or decreases, got {}", name,
+                                               _vrepr(p, p.st[0]))))
+        }
+        _end_statement(p)?
+    }
+    _adv(p)
+    if len(ensures) == 0 {
+        return Err(_err(p, pos, format("theorem {}: state what it proves (ensures a == b)", name)))
+    }
+    if p.st[1] != 0 { return Err(_err(p, pos, "theorems are only allowed at the top level of a file")) }
+    push(p.theorems, _nd("Theorem", p, pos, [SStr(name), SList(params), SList(requires), SList(ensures), decreases]))
+    return Ok(_EMPTY)
+}
+
+# ------------------------------------------------------------------ auto parallel loops (tern/autofor.py)
+
+fn _at_auto_reduce(p: Parser) -> logic {
+    let k = 0
+    if _at_kw(p, "let") {
+        k = 1
+    }
+    let i = p.st[0]
+    if _kind_at(p, i + k) != 4 { return false }
+    if -_peek_op(p, k + 1, "=") { return false }
+    if -_at_word(p, "auto", k + 2) { return false }
+    let g = 0
+    if _at_word(p, "gpu", k + 3) {
+        g = 1
+    }
+    if -_at_word(p, "parallel", k + 3 + g) { return false }
+    let j = _clamp(p, i + k + 4 + g)
+    return p.kind[j] == 4 & _is_reduction(p.val[j])
+}
+
+fn _at_auto(p: Parser) -> logic {
+    if _at_word(p, "parallel", 1) & _at_word(p, "for", 2) { return true }
+    return _at_word(p, "gpu", 1) & _at_word(p, "parallel", 2) & _at_word(p, "for", 3)
+}
+
+# The statements of generated source (a learn / auto lowering), parsed by a fresh parser.
+fn _parse_text(src: str) -> Result[list[SX], (str, int, int)] {
+    let t = tlex.lex(src)?
+    return _program(_parser(t, ""))
+}
+
+fn _auto_reduce(p: Parser) -> Result[list[SX], (str, int, int)] {
+    let is_let = _at_kw(p, "let")
+    if is_let { _adv(p) }
+    let target = p.val[_adv(p)]
+    _adv(p)   # =
+    let pos = _adv(p)   # auto
+    if -_at_word(p, "gpu", 0) {
+        return Err(_err(p, pos, "auto parallel reductions choose between the CPU cores and the GPU: write " +
+                                "`auto gpu parallel ...`"))
+    }
+    let red = _par_reduce(p)?
+    p.st[6] = 1
+    p.st[3] = p.st[3] + 1
+    let pre = format("_lrnA{}", p.st[3])
+    let site = format("{}:{}", p.line[pos], p.col[pos])
+    let n = format("{}_hi - {}_lo", pre, pre)
+    let bind = target
+    if is_let {
+        bind = "let " + target
+    }
+    let op = _s(_f(red, 0))
+    let var = _s(_f(red, 1))
+    let src = join([
+        format("let {}_lo = _lrnPLO", pre),
+        format("let {}_hi = _lrnPHI", pre),
+        format("let {}_b = _lrn_backend.pick_from(\"{}\", {}, 1, 3)", pre, site, n),
+        format("let {}_t = clock_ns()", pre),
+        format("{} = match {}_b {{", bind, pre),
+        format("    1 => parallel {} {} in {}_lo..{}_hi {{ _lrnPBODY }}", op, var, pre, pre),
+        format("    _ => gpu parallel {} {} in {}_lo..{}_hi {{ _lrnPBODY }}", op, var, pre, pre),
+        "}",
+        format("_lrn_backend.record(\"{}\", {}, {}_b, clock_ns() - {}_t)", site, n, pre, pre),
+    ], "\n")
+    let stmts = _parse_text(src)?
+    let out: list[SX] = []
+    for s in stmts { push(out, _subst_auto(s, p.line[pos], p.col[pos], [_f(red, 2), _f(red, 3), _f(red, 4)])) }
+    return Ok(out)
+}
+
+fn _auto_for(p: Parser) -> Result[list[SX], (str, int, int)] {
+    let pos = _adv(p)   # auto
+    let gpu = _at_word(p, "gpu", 0)
+    let target = "cpu"
+    if gpu {
+        _adv(p)
+        target = "gpu"
+    }
+    let loop = _par_for(p, target)?
+    p.st[6] = 1
+    p.st[3] = p.st[3] + 1
+    let pre = format("_lrnA{}", p.st[3])
+    let site = format("{}:{}", p.line[pos], p.col[pos])
+    let ncand = 2
+    let gline = ""
+    let var = _s(_f(loop, 0))
+    if gpu {
+        ncand = 3
+        gline = format("    gpu parallel for {} in {}_lo..{}_hi {{ _lrnPBODY }}", var, pre, pre)
+    }
+    let n = format("{}_hi - {}_lo", pre, pre)
+    let src = join([
+        format("let {}_lo = _lrnPLO", pre),
+        format("let {}_hi = _lrnPHI", pre),
+        format("let {}_b = _lrn_backend.pick(\"{}\", {}, {})", pre, site, n, ncand),
+        format("let {}_t = clock_ns()", pre),
+        format("if {}_b == 0 {{", pre),
+        format("    for {} in {}_lo..{}_hi {{ _lrnPBODY }}", var, pre, pre),
+        format("}} else if {}_b == 1 {{", pre),
+        format("    parallel for {} in {}_lo..{}_hi {{ _lrnPBODY }}", var, pre, pre),
+        "} else {",
+        gline,
+        "}",
+        format("_lrn_backend.record(\"{}\", {}, {}_b, clock_ns() - {}_t)", site, n, pre, pre),
+    ], "\n")
+    let stmts = _parse_text(src)?
+    let out: list[SX] = []
+    for s in stmts { push(out, _subst_auto(s, p.line[pos], p.col[pos], [_f(loop, 1), _f(loop, 2), _f(loop, 3)])) }
+    return Ok(out)
+}
+
+fn _subst_list(xs: list[SX], l: int, c: int, parts: list[SX]) -> list[SX] {
+    let out: list[SX] = []
+    for x in xs { push(out, _subst_auto(x, l, c, parts)) }
+    return out
+}
+
+# autofor._subst: the placeholders _lrnPLO / _lrnPHI / { _lrnPBODY } replaced by parts [lo, hi, body], every
+# generated node at (l, c).
+fn _subst_auto(x: SX, l: int, c: int, parts: list[SX]) -> SX {
+    return match x {
+        SNode(_, _, _, _, _) => _subst_auto_node(x, l, c, parts)
+        SList(xs) => SList(_subst_list(xs, l, c, parts))
+        STuple(xs) => STuple(_subst_list(xs, l, c, parts))
+        _ => x
+    }
+}
+
+fn _subst_auto_node(x: SX, l: int, c: int, parts: list[SX]) -> SX {
+    let k = _kd(x)
+    let fs = _fs(x)
+    if k == "Name" {
+        let nm = _s(fs[0])
+        if nm == "_lrnPLO" { return parts[0] }
+        if nm == "_lrnPHI" { return parts[1] }
+    }
+    if k == "Block" {
+        let st = _items(fs[0])
+        if len(st) == 1 {
+            if _name_of(st[0]) == "_lrnPBODY" { return parts[2] }
+        }
+    }
+    if k == "Arm" { return SNode(k, _ln(x), _cl(x), _subst_list(fs, l, c, parts), _ms(x)) }
+    return SNode(k, l, c, _subst_list(fs, l, c, parts), _ms(x))
+}
+
+# ------------------------------------------------------------------ learn blocks (tern/learn.py)
+
+fn _at_learn(p: Parser) -> logic {
+    let i = p.st[0]
+    if _kind_at(p, i + 1) != 4 { return false }
+    if _peek_op(p, 2, "{") { return true }
+    return _at_word(p, "by", 2) & _kind_at(p, i + 3) == 4 & _peek_op(p, 4, "{")
+}
+
+# A learn block being lowered (learn.Lowering): its knobs and clauses as parallel lists, the placeholders ph (user
+# expressions, written _lrnP<k> in the generated source) and the counter of fresh names (tmp[0]).
+type Lw = {
+    name: str,
+    method: str,
+    pre: str,
+    line: int,
+    col: int,
+    ph: list[SX],
+    tmp: list[int],
+    kname: list[str],
+    kline: list[int],
+    kcol: list[int],
+    ksize: list[int],      # -1: a single knob
+    klo: list[SX],
+    khi: list[SX],
+    kinit: list[SX],
+    kfrozen: list[logic],
+    kbase: list[int],
+    ckind: list[str],
+    cline: list[int],
+    ccol: list[int],
+    cspec: list[SX],
+    con: list[SX],
+    cquant: list[str],     # "": none, "for", "forall"
+    cvar: list[str],
+    cdom: list[SX],
+    chi: list[SX],
+    oname: list[str],      # rounds / tries / seed
+    oval: list[SX],
+}
+
+let _INT_SPECS = ["Exact", "OneOf", "Within", "Near", "Sign", "AnyInt"]
+let _SEQ_SPECS = ["Equal", "Unordered", "Ascending", "Descending", "Each", "Length", "Every"]
+
+fn _learn(p: Parser) -> Result[list[SX], (str, int, int)] {
+    let pos = _adv(p)   # learn
+    let name = _expect_name(p)?
+    let method = "search"
+    if _at_word(p, "by", 0) {
+        _adv(p)
+        let m = _expect(p, 4, "")?
+        let mv = p.val[m]
+        if mv != "search" & mv != "explore" & mv != "gradient" {
+            return Err(_err(p, m, format("learn {}: unknown method {} (by search, by explore or by gradient)", name,
+                                         tlex.py_repr(mv))))
+        }
+        method = mv
+    }
+    _expect(p, 7, "{")?
+    _skip_newlines(p)
+    let ph: list[SX] = []
+    let w = Lw { name: name, method: method, pre: "", line: p.line[pos], col: p.col[pos], ph: ph, tmp: [0],
+                 kname: [], kline: [], kcol: [], ksize: [], klo: [], khi: [], kinit: [], kfrozen: [], kbase: [],
+                 ckind: [], cline: [], ccol: [], cspec: [], con: [], cquant: [], cvar: [], cdom: [], chi: [],
+                 oname: [], oval: [] }
+    while -_at_op(p, "}") {
+        if p.kind[p.st[0]] == 9 { return Err(_err(p, pos, format("unclosed '{{' of learn {}", name))) }
+        _learn_clause(p, w)?
+        _end_statement(p)?
+    }
+    _adv(p)
+    if len(w.kname) == 0 {
+        return Err(_err(p, pos, format("learn {}: declare at least one knob (knob a in 0..10)", name)))
+    }
+    if -has(w.ckind, "must") & -has(w.ckind, "minimize") {
+        return Err(_err(p, pos, format("learn {}: say what to learn: a `must` or `minimize` line", name)))
+    }
+    for i in 0..len(w.kname) {
+        for j in 0..i {
+            if w.kname[j] == w.kname[i] {
+                return Err((format("learn {}: knob {} declared twice", name, tlex.py_repr(w.kname[i])), w.kline[i],
+                            w.kcol[i]))
+            }
+        }
+    }
+    p.st[5] = 1
+    p.st[4] = p.st[4] + 1
+    let base = 0
+    for i in 0..len(w.kname) {
+        push(w.kbase, base)
+        if w.ksize[i] < 0 {
+            base = base + 1
+        } else {
+            base = base + w.ksize[i]
+        }
+    }
+    return _lower(Lw { pre: format("_lrn{}", p.st[4]), ..w })
+}
+
+fn _learn_clause(p: Parser, w: Lw) -> Result[(), (str, int, int)] {
+    let t = p.st[0]
+    if _at_word(p, "knob", 0) {
+        _adv(p)
+        let name = _expect_name(p)?
+        let size = -1
+        if _at_op(p, "[") {
+            _adv(p)
+            let n = _expect(p, 0, "")?
+            if p.num[n] < 1 {
+                return Err(_err(p, n, format("knob {}[{}]: a knob vector has at least one element", name, p.num[n])))
+            }
+            size = p.num[n]
+            _expect(p, 7, "]")?
+        }
+        let lo = SNil
+        let hi = SNil
+        if _at_op(p, ":") {
+            _adv(p)
+            let ty = _expect(p, 4, "")?
+            if p.val[ty] != "trit" {
+                return Err(_err(p, ty, format("knob {}: expected `: trit` or `in lo..hi`, got {}", name,
+                                              tlex.py_repr(p.val[ty]))))
+            }
+            lo = _nd("Literal", p, ty, [SInt(-1)])
+            hi = _nd("Literal", p, ty, [SInt(2)])
+        } else if _at_word(p, "in", 0) {
+            _adv(p)
+            lo = _expression(p)?
+            _expect(p, 7, "..")?
+            hi = _expression(p)?
+        } else {
+            return Err(_err(p, p.st[0], format("knob {}: give its range (`in lo..hi`, lo <= {} < hi) or `: trit`", name,
+                                               name)))
+        }
+        let init = SNil
+        if _at_op(p, "=") {
+            _adv(p)
+            init = _expression(p)?
+        }
+        _add_knob(w, (p.line[t], p.col[t]), name, size, [lo, hi, init], false)
+        return Ok(())
+    }
+    if _at_word(p, "frozen", 0) {
+        _adv(p)
+        let name = _expect_name(p)?
+        if _at_op(p, "[") {
+            return Err(_err(p, p.st[0], format("frozen {}: frozen knobs are single ints (use one per value)", name)))
+        }
+        _expect(p, 7, "=")?
+        let init = _expression(p)?
+        _add_knob(w, (p.line[t], p.col[t]), name, -1, [SNil, SNil, init], true)
+        return Ok(())
+    }
+    if _at_word(p, "must", 0) | _at_word(p, "minimize", 0) {
+        let kind = p.val[_adv(p)]
+        let spec = SNil
+        if kind == "must" {
+            spec = _expression(p)?
+            if -_at_word(p, "on", 0) {
+                return Err(_err(p, p.st[0], "must: expected `must SPEC on EXPR` (e.g. must Exact(4) on a * 2)"))
+            }
+            _adv(p)
+        }
+        let on = _expression(p)?
+        let quant = ""
+        let var = ""
+        let dom = SNil
+        let hi = SNil
+        if _at_word(p, "for", 0) | _at_word(p, "forall", 0) {
+            quant = p.val[_adv(p)]
+            if kind == "minimize" & quant == "forall" {
+                return Err(_err(p, t, "minimize: use `for x in ...` (forall is for must lines)"))
+            }
+            var = _expect_name(p)?
+            if -_at_word(p, "in", 0) {
+                return Err(_err(p, p.st[0], "expected 'in', got " + _vrepr(p, p.st[0])))
+            }
+            _adv(p)
+            dom = _expression(p)?
+            if _at_op(p, "..") {
+                _adv(p)
+                hi = _expression(p)?
+            }
+        }
+        push(w.ckind, kind)
+        push(w.cline, p.line[t])
+        push(w.ccol, p.col[t])
+        push(w.cspec, spec)
+        push(w.con, on)
+        push(w.cquant, quant)
+        push(w.cvar, var)
+        push(w.cdom, dom)
+        push(w.chi, hi)
+        return Ok(())
+    }
+    let v = p.val[t]
+    if p.kind[t] == 4 & (v == "rounds" | v == "tries" | v == "seed") {
+        _adv(p)
+        let e = _expression(p)?
+        let found = false
+        for i in 0..len(w.oname) {
+            if w.oname[i] == v {
+                w.oval[i] = e
+                found = true
+            }
+        }
+        if -found {
+            push(w.oname, v)
+            push(w.oval, e)
+        }
+        return Ok(())
+    }
+    return Err(_err(p, t, format("learn {}: expected knob, frozen, must, minimize, rounds, tries or seed, got {}", w.name,
+                                 _vrepr(p, t))))
+}
+
+fn _add_knob(w: Lw, pos: (int, int), name: str, size: int, parts: list[SX], frozen: logic) {
+    push(w.kname, name)
+    push(w.kline, pos.0)
+    push(w.kcol, pos.1)
+    push(w.ksize, size)
+    push(w.klo, parts[0])
+    push(w.khi, parts[1])
+    push(w.kinit, parts[2])
+    push(w.kfrozen, frozen)
+}
+
+# A placeholder for a user expression.
+fn _ph(w: Lw, node: SX) -> str {
+    push(w.ph, node)
+    return format("_lrnP{}", len(w.ph) - 1)
+}
+
+fn _fresh(w: Lw, what: str) -> str {
+    w.tmp[0] = w.tmp[0] + 1
+    return format("{}_{}{}", w.pre, what, w.tmp[0])
+}
+
+fn _scalar(w: Lw, name: str) -> int {
+    for i in 0..len(w.kname) {
+        if w.kname[i] == name & w.ksize[i] < 0 { return w.kbase[i] }
+    }
+    return -1
+}
+
+fn _vector(w: Lw, name: str) -> int {
+    for i in 0..len(w.kname) {
+        if w.kname[i] == name & w.ksize[i] >= 0 { return i }
+    }
+    return -1
+}
+
+fn _push_all(a: list[str], b: list[str]) {
+    for x in b { push(a, x) }
+}
+
+fn _indent(ind: str, xs: list[str]) -> list[str] {
+    let out: list[str] = []
+    for x in xs { push(out, ind + x) }
+    return out
+}
+
+# learn.mentions: does expression n use any of these names (not looking into match arms, like Python)?
+fn _mentions(n: SX, names: list[str]) -> logic {
+    let k = _kd(n)
+    if k == "" | k == "Arm" { return false }
+    if k == "Name" { return has(names, _s(_f(n, 0))) }
+    for v in _fs(n) {
+        match v {
+            SList(xs) => {
+                for x in xs {
+                    if _mentions(x, names) { return true }
+                }
+            }
+            _ => {
+                if _mentions(v, names) { return true }
+            }
+        }
+    }
+    return false
+}
+
+fn _spec_ctor(spec: SX) -> str {
+    let k = _kd(spec)
+    if k == "Call" { return _name_of(_f(spec, 0)) }
+    if k == "Name" { return _s(_f(spec, 0)) }
+    return ""
+}
+
+fn _spec_args(spec: SX) -> list[SX] {
+    if _kd(spec) == "Call" {
+        if _kd(_f(spec, 0)) == "Name" { return _items(_f(spec, 1)) }
+    }
+    return _EMPTY
+}
+
+# learn._qualify: bare spec constructors -> _lrn_adapt.Ctor
+fn _qualify(x: SX) -> SX {
+    return match x {
+        SNode(k, l, c, fs, ms) => _qualify_node(k, l, c, fs, ms)
+        _ => x
+    }
+}
+
+fn _qualify_node(k: str, l: int, c: int, fs: list[SX], ms: list[(str, SX)]) -> SX {
+    if k == "Arm" { return SNode(k, l, c, fs, ms) }
+    if k == "Name" {
+        let nm = _s(fs[0])
+        if has(_INT_SPECS, nm) | has(_SEQ_SPECS, nm) {
+            return SNode("Field", l, c, [SNode("Name", l, c, [SStr("_lrn_adapt")], []), SStr(nm)], [])
+        }
+    }
+    let out: list[SX] = []
+    for v in fs {
+        let nv = match v {
+            SNode(_, _, _, _, _) => _qualify(v)
+            SList(xs) => SList(map(xs, _qualify))
+            _ => v
+        }
+        push(out, nv)
+    }
+    return SNode(k, l, c, out, ms)
+}
+
+fn _domvar(w: Lw, j: int) -> str {
+    return format("{}_d{}", w.pre, j)
+}
+
+fn _bindings(w: Lw, src: str) -> list[str] {
+    let out: list[str] = []
+    for i in 0..len(w.kname) {
+        if w.ksize[i] < 0 {
+            push(out, format("let {} = {}[{}]", w.kname[i], src, w.kbase[i]))
+        } else {
+            push(out, format("let {} = {}[{}..{}]", w.kname[i], src, w.kbase[i], w.kbase[i] + w.ksize[i]))
+        }
+    }
+    return out
+}
+
+# Lines running body once (no quantifier) or for each case of clause j.
+fn _loop(w: Lw, j: int, body: list[str], ind: str) -> list[str] {
+    if w.cquant[j] == "" { return _indent(ind, body) }
+    let head = format("for {} in {} {{", w.cvar[j], _domvar(w, j))
+    if w.cquant[j] == "for" & -_is_nil(w.chi[j]) {
+        head = format("for {} in {}_lo{}..{}_hi{} {{", w.cvar[j], w.pre, j, w.pre, j)
+    }
+    let out = [ind + head]
+    _push_all(out, _indent(ind + "    ", body))
+    push(out, ind + "}")
+    return out
+}
+
+fn _miss_call(w: Lw, j: int, on: str) -> str {
+    let f = "miss"
+    if has(_SEQ_SPECS, _spec_ctor(w.cspec[j])) {
+        f = "seq_miss"
+    }
+    return format("_lrn_adapt.{}({}, {})", f, _ph(w, _qualify(w.cspec[j])), on)
+}
+
+fn _lower(w: Lw) -> Result[list[SX], (str, int, int)] {
+    let pre = w.pre
+    let L = [format("let {}_k = _lrn_adapt.knobs()", pre)]
+    for i in 0..len(w.kname) {
+        let kn = w.kname[i]
+        if w.kfrozen[i] {
+            push(L, format("_lrn_adapt.fixed({}_k, \"{}\", {})", pre, kn, _ph(w, w.kinit[i])))
+            continue
+        }
+        let lo = _ph(w, w.klo[i])
+        let hi = _ph(w, w.khi[i])
+        let init = format("_lrn_adapt.default_init({}, {} - 1)", lo, hi)
+        if -_is_nil(w.kinit[i]) {
+            init = _ph(w, w.kinit[i])
+        }
+        if w.ksize[i] < 0 {
+            push(L, format("_lrn_adapt.knob({}_k, \"{}\", {}, {}, {} - 1)", pre, kn, init, lo, hi))
+        } else {
+            push(L, format("for {}_i in 0..{} {{", pre, w.ksize[i]))
+            push(L, "    _lrn_adapt.knob(" + pre + "_k, format(\"" + kn + "[{}]\", " + pre + "_i), " + init + ", " + lo +
+                    ", " + hi + " - 1)")
+            push(L, "}")
+        }
+    }
+    let foralls: list[int] = []
+    for j in 0..len(w.ckind) {
+        let q = w.cquant[j]
+        if q == "" { continue }
+        if q == "forall" {
+            push(foralls, j)
+            if -_is_nil(w.chi[j]) {
+                push(L, format("let {} = _lrn_adapt.range_list({}, {})", _domvar(w, j), _ph(w, w.cdom[j]),
+                               _ph(w, w.chi[j])))
+            } else {
+                push(L, format("let {} = _lrn_adapt.int_list({})", _domvar(w, j), _ph(w, w.cdom[j])))
+            }
+        } else if -_is_nil(w.chi[j]) {
+            push(L, format("let {}_lo{} = {}", pre, j, _ph(w, w.cdom[j])))
+            push(L, format("let {}_hi{} = {}", pre, j, _ph(w, w.chi[j])))
+        } else {
+            push(L, format("let {} = {}", _domvar(w, j), _ph(w, w.cdom[j])))
+        }
+    }
+    if len(foralls) > 0 {
+        let ds: list[str] = []
+        for j in foralls { push(ds, _domvar(w, j)) }
+        push(L, format("let {}_cases = [{}]", pre, join(ds, ", ")))
+    } else {
+        push(L, format("let {}_cases: list[list[int]] = []", pre))
+    }
+    _push_all(L, _miss_fn(w))
+    _push_all(L, _score_fn(w))
+    _push_all(L, _grad_fn(w)?)
+    _push_all(L, _claims_fn(w, foralls))
+    _push_all(L, _holds_fn(w, foralls))
+    let rounds = "30"
+    let tries = "8"
+    let seed = "1"
+    for i in 0..len(w.oname) {
+        let ph = _ph(w, w.oval[i])
+        if w.oname[i] == "rounds" {
+            rounds = ph
+        } else if w.oname[i] == "tries" {
+            tries = ph
+        } else {
+            seed = ph
+        }
+    }
+    push(L, format("let {} = _lrn_adapt.fit({}_k, _lrn_adapt.task({}_miss, {}_score, {}_grad, {}_claims, {}_holds), " +
+                   "_lrn_adapt.plan(\"{}\", {}, {}, {}), {}_cases)", w.name, pre, pre, pre, pre, pre, pre, w.method,
+                   rounds, tries, seed, pre))
+    _push_all(L, _bindings(w, w.name + ".vals"))
+    let stmts = _parse_text(join(L, "\n"))?
+    let out: list[SX] = []
+    for s in stmts { push(out, _subst_learn(s, w)) }
+    let nk = len(w.kname)
+    for b in len(out) - nk..len(out) {
+        let s = out[b]
+        let nm = _s(_f(s, 0))
+        let i = 0
+        while w.kname[i] != nm { i = i + 1 }
+        let info = STuple([SStr(w.name), SBool(w.kfrozen[i]), SBool(w.ksize[i] >= 0)])
+        out[b] = SNode(_kd(s), _ln(s), _cl(s), _fs(s), [("knob", info)])
+    }
+    return Ok(out)
+}
+
+fn _is_digits(s: str) -> logic {
+    if len(s) == 0 { return false }
+    for c in s {
+        if c < 48 | c > 57 { return false }
+    }
+    return true
+}
+
+# learn.Lowering.subst: placeholders replaced by the user's expressions, generated nodes at the block's position.
+fn _subst_learn(x: SX, w: Lw) -> SX {
+    return match x {
+        SNode(k, xl, xc, fs, ms) => _subst_learn_node(k, xl, xc, fs, ms, w)
+        SList(xs) => SList(_subst_learn_list(xs, w))
+        STuple(xs) => STuple(_subst_learn_list(xs, w))
+        _ => x
+    }
+}
+
+fn _subst_learn_list(xs: list[SX], w: Lw) -> list[SX] {
+    let out: list[SX] = []
+    for x in xs { push(out, _subst_learn(x, w)) }
+    return out
+}
+
+fn _subst_learn_node(k: str, xl: int, xc: int, fs: list[SX], ms: list[(str, SX)], w: Lw) -> SX {
+    if k == "Name" {
+        let nm = _s(fs[0])
+        if starts_with(nm, "_lrnP") {
+            let rest = nm[5..len(nm)]
+            if _is_digits(rest) { return w.ph[parse_int(rest)] }
+        }
+    }
+    if k == "Arm" { return SNode(k, xl, xc, _subst_learn_list(fs, w), ms) }
+    return SNode(k, w.line, w.col, _subst_learn_list(fs, w), ms)
+}
+
+fn _miss_fn(w: Lw) -> list[str] {
+    let pre = w.pre
+    let L = [format("fn {}_miss({}_v) {{", pre, pre)]
+    _push_all(L, _indent("    ", _bindings(w, pre + "_v")))
+    push(L, format("    let {}_m = 0", pre))
+    for j in 0..len(w.ckind) {
+        if w.ckind[j] != "must" { continue }
+        if w.method == "gradient" {
+            let e = _fresh(w, "e")
+            let mc = _miss_call(w, j, _ph(w, w.con[j]))
+            _push_all(L, _loop(w, j, [format("let {} = {}", e, mc),
+                                    format("{}_m = _lrn_adapt.sat_add({}_m, _lrn_adapt.sat_sq({}))", pre, pre, e)], "    "))
+        } else {
+            let mc = _miss_call(w, j, _ph(w, w.con[j]))
+            _push_all(L, _loop(w, j, [format("{}_m = _lrn_adapt.sat_add({}_m, {})", pre, pre, mc)], "    "))
+        }
+    }
+    push(L, format("    return {}_m", pre))
+    push(L, "}")
+    return L
+}
+
+fn _score_fn(w: Lw) -> list[str] {
+    let pre = w.pre
+    let L = [format("fn {}_score({}_v) {{", pre, pre)]
+    _push_all(L, _indent("    ", _bindings(w, pre + "_v")))
+    push(L, format("    let {}_s = 0", pre))
+    for j in 0..len(w.ckind) {
+        if w.ckind[j] == "minimize" {
+            _push_all(L, _loop(w, j, [format("{}_s = {}_s + ({})", pre, pre, _ph(w, w.con[j]))], "    "))
+        }
+    }
+    push(L, format("    return {}_s", pre))
+    push(L, "}")
+    return L
+}
+
+fn _grad_fn(w: Lw) -> Result[list[str], (str, int, int)] {
+    let pre = w.pre
+    let L = [format("fn {}_grad({}_v) {{", pre, pre)]
+    if w.method != "gradient" {
+        push(L, format("    return (_lrn_adapt.zeros(len({}_v)), _lrn_adapt.zeros(len({}_v)))", pre, pre))
+        push(L, "}")
+        return Ok(L)
+    }
+    _push_all(L, _indent("    ", _bindings(w, pre + "_v")))
+    push(L, format("    let {}_gm = _lrn_adapt.zeros(len({}_v))", pre, pre))
+    push(L, format("    let {}_gs = _lrn_adapt.zeros(len({}_v))", pre, pre))
+    for j in 0..len(w.ckind) {
+        if w.ckind[j] == "must" {
+            let ctor = _spec_ctor(w.cspec[j])
+            if has(_SEQ_SPECS, ctor) {
+                return Err((format("learn {} by gradient: {} is a spec on lists, which has no gradient; use by search " +
+                                   "or by explore", w.name, ctor), w.cline[j], w.ccol[j]))
+            }
+            if _mentions(w.cspec[j], w.kname) {
+                return Err((format("learn {} by gradient: the spec of a must line can't depend on knobs; move them " +
+                                   "into the expression after `on`", w.name), w.cline[j], w.ccol[j]))
+            }
+            let o = _fresh(w, "o")
+            let body = [format("let {} = {}", o, _ph(w, w.con[j]))]
+            let adj = _fresh(w, "a")
+            let sp = _ph(w, _qualify(w.cspec[j]))
+            push(body, format("let {} = _lrn_adapt.miss({}, {}) * _lrn_adapt.slope({}, {})", adj, sp, o,
+                              _ph(w, _qualify(w.cspec[j])), o))
+            _push_all(body, _backprop(w, w.con[j], adj, pre + "_gm"))
+            _push_all(L, _loop(w, j, body, "    "))
+        } else {
+            let adj = _fresh(w, "a")
+            let body = [format("let {} = 1", adj)]
+            _push_all(body, _backprop(w, w.con[j], adj, pre + "_gs"))
+            _push_all(L, _loop(w, j, body, "    "))
+        }
+    }
+    push(L, format("    return ({}_gm, {}_gs)", pre, pre))
+    push(L, "}")
+    return Ok(L)
+}
+
+# Lines adding adj * d n / d knob to g[knob index] for every knob n depends on (learn.Lowering.backprop).
+fn _backprop(w: Lw, n: SX, adj: str, g: str) -> list[str] {
+    let none: list[str] = []
+    if -_mentions(n, w.kname) { return none }
+    let k = _kd(n)
+    let fs = _fs(n)
+    if k == "Name" {
+        let i = _scalar(w, _s(fs[0]))
+        if i >= 0 { return [format("{}[{}] = {}[{}] + {}", g, i, g, i, adj)] }
+    }
+    if k == "Index" {
+        let vi = _vector(w, _name_of(fs[0]))
+        if vi >= 0 & -_mentions(fs[1], w.kname) {
+            let j = _fresh(w, "j")
+            return [format("let {} = {} + ({})", j, w.kbase[vi], _ph(w, fs[1])),
+                    format("{}[{}] = {}[{}] + {}", g, j, g, j, adj)]
+        }
+    }
+    let op = ""
+    if k == "Binary" | k == "Unary" {
+        op = _s(fs[0])
+    }
+    if k == "Binary" & (op == "+" | op == "-") {
+        let a2 = _fresh(w, "a")
+        let out = _backprop(w, fs[1], adj, g)
+        if op == "-" {
+            push(out, format("let {} = -{}", a2, adj))
+            _push_all(out, _backprop(w, fs[2], a2, g))
+        } else {
+            _push_all(out, _backprop(w, fs[2], adj, g))
+        }
+        return out
+    }
+    if k == "Binary" & op == "*" {
+        let al = _fresh(w, "a")
+        let ar = _fresh(w, "a")
+        let out = [format("let {} = {} * ({})", al, adj, _ph(w, fs[2]))]
+        _push_all(out, _backprop(w, fs[1], al, g))
+        push(out, format("let {} = {} * ({})", ar, adj, _ph(w, fs[1])))
+        _push_all(out, _backprop(w, fs[2], ar, g))
+        return out
+    }
+    if k == "Binary" & op == "<<" {
+        if -_mentions(fs[2], w.kname) {
+            let a2 = _fresh(w, "a")
+            let out = [format("let {} = {} << ({})", a2, adj, _ph(w, fs[2]))]
+            _push_all(out, _backprop(w, fs[1], a2, g))
+            return out
+        }
+    }
+    if k == "Unary" & op == "-" {
+        let a2 = _fresh(w, "a")
+        let out = [format("let {} = -{}", a2, adj)]
+        _push_all(out, _backprop(w, fs[1], a2, g))
+        return out
+    }
+    if k == "Call" {
+        let fname = _name_of(fs[0])
+        let args = _items(fs[1])
+        if fname == "abs" & len(args) == 1 {
+            let a2 = _fresh(w, "a")
+            let out = [format("let {} = {} * int(sign({}))", a2, adj, _ph(w, args[0]))]
+            _push_all(out, _backprop(w, args[0], a2, g))
+            return out
+        }
+        if (fname == "min" | fname == "max") & len(args) == 2 {
+            let cmp = ">="
+            if fname == "min" {
+                cmp = "<="
+            }
+            let out = [format("if ({}) {} ({}) {{", _ph(w, args[0]), cmp, _ph(w, args[1]))]
+            _push_all(out, _indent("    ", _backprop(w, args[0], adj, g)))
+            push(out, "} else {")
+            _push_all(out, _indent("    ", _backprop(w, args[1], adj, g)))
+            push(out, "}")
+            return out
+        }
+    }
+    return _finite_diff(w, n, adj, g)
+}
+
+fn _finite_diff(w: Lw, n: SX, adj: str, g: str) -> list[str] {
+    let pre = w.pre
+    let out: list[str] = []
+    let scalars: list[str] = []
+    let vectors: list[str] = []
+    for i in 0..len(w.kname) {
+        if w.ksize[i] < 0 {
+            push(scalars, w.kname[i])
+        } else {
+            push(vectors, w.kname[i])
+        }
+    }
+    for name in sorted(scalars) {
+        if -_mentions(n, [name]) { continue }
+        let i = _scalar(w, name)
+        let u = _fresh(w, "u")
+        let d = _fresh(w, "d")
+        let c = _fresh(w, "c")
+        _push_all(out, [format("let {} = min({} + 1, {}_k.hi[{}])", u, name, pre, i),
+                      format("let {} = max({} - 1, {}_k.lo[{}])", d, name, pre, i),
+                      format("if {} != {} {{", u, d), format("    let {} = [0, 0]", c),
+                      "    if true {", format("        let {} = {}", name, u), format("        {}[0] = {}", c, _ph(w, n)),
+                      "    }",
+                      "    if true {", format("        let {} = {}", name, d), format("        {}[1] = {}", c, _ph(w, n)),
+                      "    }",
+                      format("    {}[{}] = {}[{}] + ({} * ({}[0] - {}[1])) / ({} - {})", g, i, g, i, adj, c, c, u, d),
+                      "}"])
+    }
+    for name in sorted(vectors) {
+        if -_mentions(n, [name]) { continue }
+        let vi = _vector(w, name)
+        let base = w.kbase[vi]
+        let size = w.ksize[vi]
+        let j = _fresh(w, "j")
+        let u = _fresh(w, "u")
+        let d = _fresh(w, "d")
+        let c = _fresh(w, "c")
+        let wv = _fresh(w, "w")
+        _push_all(out, [format("let {} = {}", wv, name),
+                      format("for {} in 0..{} {{", j, size),
+                      format("    let {} = min({}[{}] + 1, {}_k.hi[{} + {}])", u, wv, j, pre, base, j),
+                      format("    let {} = max({}[{}] - 1, {}_k.lo[{} + {}])", d, wv, j, pre, base, j),
+                      format("    if {} != {} {{", u, d), format("        let {} = [0, 0]", c),
+                      "        if true {", format("            let {} = _lrn_adapt.with_elem({}, {}, {})", name, wv, j, u),
+                      format("            {}[0] = {}", c, _ph(w, n)), "        }",
+                      "        if true {", format("            let {} = _lrn_adapt.with_elem({}, {}, {})", name, wv, j, d),
+                      format("            {}[1] = {}", c, _ph(w, n)), "        }",
+                      format("        {}[{} + {}] = {}[{} + {}] + ({} * ({}[0] - {}[1])) / ({} - {})", g, base, j, g,
+                             base, j, adj, c, c, u, d),
+                      "    }", "}"])
+    }
+    return out
+}
+
+# Source building a sym.Expr for n with var as V(0), or "" if n is outside what sym can express.
+fn _sym(w: Lw, n: SX, var: str) -> str {
+    if -_mentions(n, [var]) { return format("_lrn_sym.C({})", _ph(w, n)) }
+    let k = _kd(n)
+    let fs = _fs(n)
+    if k == "Name" { return "_lrn_sym.V(0)" }
+    if k == "Binary" {
+        let op = _s(fs[0])
+        if op == "+" | op == "-" | op == "*" {
+            let a = _sym(w, fs[1], var)
+            let b = _sym(w, fs[2], var)
+            if a == "" | b == "" { return "" }
+            let f = "Mul"
+            if op == "+" {
+                f = "Add"
+            } else if op == "-" {
+                f = "Sub"
+            }
+            return format("_lrn_sym.{}({}, {})", f, a, b)
+        }
+        if op == "<<" & _kd(fs[2]) == "Literal" {
+            let shift = match _f(fs[2], 0) {
+                SInt(v) => v
+                _ => -1
+            }
+            if shift >= 0 {
+                let a = _sym(w, fs[1], var)
+                if a == "" { return "" }
+                return format("_lrn_sym.Shl({}, {})", a, shift)
+            }
+        }
+    }
+    if k == "Unary" & _s(fs[0]) == "-" {
+        let a = _sym(w, fs[1], var)
+        if a == "" { return "" }
+        return format("_lrn_sym.Neg({})", a)
+    }
+    return ""
+}
+
+fn _claim(w: Lw, j: int) -> str {
+    let spec = w.cspec[j]
+    let ctor = _spec_ctor(spec)
+    let args = _spec_args(spec)
+    let on = _sym(w, w.con[j], w.cvar[j])
+    if on == "" | -has(_INT_SPECS, ctor) { return "" }
+    let v = w.cvar[j]
+    if ctor == "AnyInt" { return "_lrn_sym.Equal(_lrn_sym.C(0), _lrn_sym.C(0))" }
+    if ctor == "Exact" & len(args) == 1 {
+        let t = _sym(w, args[0], v)
+        if t == "" { return "" }
+        return format("_lrn_sym.Equal({}, {})", on, t)
+    }
+    if ctor == "Near" & len(args) == 2 {
+        if -_mentions(args[1], [v]) {
+            let t = _sym(w, args[0], v)
+            if t == "" { return "" }
+            return format("_lrn_sym.Close({}, {}, {})", on, t, _ph(w, args[1]))
+        }
+    }
+    if ctor == "Within" & len(args) == 2 {
+        let lo = _sym(w, args[0], v)
+        let hi = _sym(w, args[1], v)
+        if lo == "" | hi == "" { return "" }
+        return format("_lrn_sym.Between({}, {}, {})", on, lo, hi)
+    }
+    if ctor == "Sign" & len(args) == 1 {
+        if -_mentions(args[0], [v]) { return format("_lrn_sym.SignIs({}, {})", on, _ph(w, args[0])) }
+    }
+    return ""
+}
+
+fn _claims_fn(w: Lw, foralls: list[int]) -> list[str] {
+    let pre = w.pre
+    let L = [format("fn {}_claims({}_v) {{", pre, pre)]
+    _push_all(L, _indent("    ", _bindings(w, pre + "_v")))
+    push(L, format("    let {}_c: list[Option[_lrn_sym.Claim]] = []", pre))
+    for j in foralls {
+        let cl = _claim(w, j)
+        if cl != "" {
+            push(L, format("    push({}_c, Some({}))", pre, cl))
+        } else {
+            push(L, format("    push({}_c, None)", pre))
+        }
+    }
+    push(L, format("    return {}_c", pre))
+    push(L, "}")
+    return L
+}
+
+fn _holds_fn(w: Lw, foralls: list[int]) -> list[str] {
+    let pre = w.pre
+    let L = [format("fn {}_holds({}_v, {}_j, {}_x) {{", pre, pre, pre, pre)]
+    _push_all(L, _indent("    ", _bindings(w, pre + "_v")))
+    for q in 0..len(foralls) {
+        let j = foralls[q]
+        push(L, format("    if {}_j == {} {{", pre, q))
+        push(L, format("        let {} = {}_x", w.cvar[j], pre))
+        push(L, format("        return {} == 0", _miss_call(w, j, _ph(w, w.con[j]))))
+        push(L, "    }")
+    }
+    push(L, "    return true")
+    push(L, "}")
+    return L
+}
+
+# ------------------------------------------------------------------ knobs are read-only (learn.check_writes)
+
+fn _check_writes(stmts: list[SX]) -> Result[(), (str, int, int)] {
+    for i in 0..len(stmts) {
+        let s = stmts[i]
+        for m in _ms(s) {
+            if m.0 == "knob" {
+                _cw_scan(stmts[i + 1..len(stmts)], _s(_f(s, 0)), m.1)?
+            }
+        }
+    }
+    return Ok(())
+}
+
+fn _cw_error(name: str, info: SX, x: SX) -> (str, int, int) {
+    let it = _items(info)
+    let block = _s(it[0])
+    if _bool(it[1]) {
+        return (format("{} is a frozen knob of learn {}: it must stay the same (it can't be assigned)",
+                       tlex.py_repr(name), block), _ln(x), _cl(x))
+    }
+    let what = "a knob"
+    if _bool(it[2]) {
+        what = "a knob vector"
+    }
+    return (format("{} is {} of learn {}: only learning changes it (it can't be assigned; `let` a copy to change)",
+                   tlex.py_repr(name), what, block), _ln(x), _cl(x))
+}
+
+fn _pattern_binds(pat: SX, name: str) -> logic {
+    let k = _kd(pat)
+    if k == "PVar" { return _s(_f(pat, 0)) == name }
+    let subs = _EMPTY
+    if k == "PCtor" {
+        subs = _items(_f(pat, 1))
+    } else if k == "PTuple" {
+        subs = _items(_f(pat, 0))
+    } else if k == "PRecord" {
+        subs = _items(_f(pat, 2))
+    }
+    for s in subs {
+        if _pattern_binds(s, name) { return true }
+    }
+    return false
+}
+
+# learn._scan: true when a statement declares name again (the rest is not scanned)
+fn _cw_scan(stmts: list[SX], name: str, info: SX) -> Result[logic, (str, int, int)] {
+    for s in stmts {
+        let k = _kd(s)
+        if k == "Let" & _s(_f(s, 0)) == name {
+            _cw_visit(_f(s, 1), name, info)?
+            return Ok(true)
+        }
+        if k == "LetPat" {
+            _cw_visit(_f(s, 1), name, info)?
+            if _pattern_binds(_f(s, 0), name) { return Ok(true) }
+        } else {
+            _cw_visit(s, name, info)?
+        }
+    }
+    return Ok(false)
+}
+
+fn _cw_visit(x: SX, name: str, info: SX) -> Result[(), (str, int, int)] {
+    let k = _kd(x)
+    if k == "" { return Ok(()) }
+    let fs = _fs(x)
+    if len(fs) == 0 { return Ok(()) }
+    if k == "Assign" & _s(fs[0]) == name { return Err(_cw_error(name, info, x)) }
+    if k == "SetIndex" & _name_of(fs[0]) == name { return Err(_cw_error(name, info, x)) }
+    if k == "Call" {
+        let args = _items(fs[1])
+        if len(args) > 0 & has(["push", "pop", "sort", "sort_by", "sort_key", "reverse", "shuffle"], _name_of(fs[0])) {
+            if _name_of(args[0]) == name { return Err(_cw_error(name, info, x)) }
+        }
+    }
+    if k == "Func" {
+        let params = map(_items(fs[1]), _s)
+        if -has(params, name) { _cw_scan(_items(_f(fs[2], 0)), name, info)? }
+        return Ok(())
+    }
+    if k == "Block" {
+        _cw_scan(_items(fs[0]), name, info)?
+        return Ok(())
+    }
+    if (k == "For" | k == "ParFor") & _s(fs[0]) == name {
+        _cw_visit(fs[1], name, info)?
+        return Ok(())
+    }
+    for v in fs {
+        match v {
+            SList(xs) => {
+                for y in xs { _cw_visit(y, name, info)? }
+            }
+            _ => _cw_visit(v, name, info)?
+        }
+    }
+    return Ok(())
+}
+
+# ------------------------------------------------------------------ break / continue placement (parser.check_jumps)
+
+# contexts: 0 none, 1 loop, 2 fn, 3 parallel body, 4 inside an expression
+fn _cj_fail(s: SX, ctx: int) -> (str, int, int) {
+    let kw = "continue"
+    if _kd(s) == "Break" {
+        kw = "break"
+    }
+    let msg = format("'{}' outside a loop", kw)
+    if ctx == 2 {
+        msg = format("'{}' outside a loop (it cannot leave the function to reach a loop around the call)", kw)
+    } else if ctx == 3 {
+        msg = format("'{}' cannot be used in a parallel body (every iteration runs; use if to skip work, or a sequential for)",
+                     kw)
+    } else if ctx == 4 {
+        msg = format("'{}' must be a statement of the loop body (also inside if, a block, or a match used as a statement or as the whole value of let / = / return), not inside an expression",
+                     kw)
+    }
+    return (msg, _ln(s), _cl(s))
+}
+
+fn _check_jumps(stmts: list[SX]) -> Result[(), (str, int, int)] {
+    for s in stmts { _cj_stmt(s, 0)? }
+    return Ok(())
+}
+
+fn _cj_stmts(b: SX, ctx: int) -> Result[(), (str, int, int)] {
+    for s in _items(_f(b, 0)) { _cj_stmt(s, ctx)? }
+    return Ok(())
+}
+
+fn _cj_stmt(s: SX, ctx: int) -> Result[(), (str, int, int)] {
+    let k = _kd(s)
+    let fs = _fs(s)
+    if k == "Break" | k == "Continue" {
+        if ctx != 1 { return Err(_cj_fail(s, ctx)) }
+        return Ok(())
+    }
+    if k == "While" {
+        _cj_expr(fs[0], ctx)?
+        return _cj_stmts(fs[1], 1)
+    }
+    if k == "For" {
+        _cj_expr(fs[1], ctx)?
+        if -_is_nil(fs[2]) { _cj_expr(fs[2], ctx)? }
+        return _cj_stmts(fs[3], 1)
+    }
+    if k == "ParFor" {
+        _cj_expr(fs[1], ctx)?
+        _cj_expr(fs[2], ctx)?
+        return _cj_stmts(fs[3], 3)
+    }
+    if k == "Func" { return _cj_stmts(fs[2], 2) }
+    if k == "GpuFunc" { return _cj_stmts(fs[4], 2) }
+    if k == "If" {
+        _cj_expr(fs[0], ctx)?
+        _cj_stmts(fs[1], ctx)?
+        if -_is_nil(fs[2]) { _cj_stmt(fs[2], ctx)? }
+        return Ok(())
+    }
+    if k == "Block" { return _cj_stmts(s, ctx) }
+    if k == "Let" | k == "Assign" {
+        return _cj_top(fs[1], ctx)
+    }
+    if k == "Return" {
+        if -_is_nil(fs[0]) { _cj_top(fs[0], ctx)? }
+        return Ok(())
+    }
+    if k == "Extern" | k == "Import" { return Ok(()) }
+    return _cj_top(s, ctx)
+}
+
+fn _cj_top(e: SX, ctx: int) -> Result[(), (str, int, int)] {
+    if _kd(e) == "Match" {
+        _cj_expr(_f(e, 0), ctx)?
+        for arm in _items(_f(e, 1)) {
+            let body = _f(arm, 1)
+            if _kd(body) == "Block" {
+                _cj_stmts(body, ctx)?
+            } else {
+                _cj_top(body, ctx)?
+            }
+        }
+        return Ok(())
+    }
+    return _cj_expr(e, ctx)
+}
+
+fn _cj_expr(e: SX, ctx: int) -> Result[(), (str, int, int)] {
+    let inner = ctx
+    if ctx == 1 {
+        inner = 4
+    }
+    let k = _kd(e)
+    let fs = _fs(e)
+    if k == "ParReduce" {
+        _cj_expr(fs[2], ctx)?
+        _cj_expr(fs[3], ctx)?
+        return _cj_stmts(fs[4], 3)
+    }
+    if k == "Block" { return _cj_stmts(e, inner) }
+    if k == "Break" | k == "Continue" { return Err(_cj_fail(e, inner)) }
+    for v in fs {
+        match v {
+            SList(xs) => {
+                for c in xs { _cj_child(c, inner)? }
+            }
+            _ => _cj_child(v, inner)?
+        }
+    }
+    return Ok(())
+}
+
+fn _cj_child(c: SX, inner: int) -> Result[(), (str, int, int)] {
+    let k = _kd(c)
+    if k == "" { return Ok(()) }
+    if k == "Arm" {
+        let body = _f(c, 1)
+        if _kd(body) == "Block" { return _cj_stmts(body, inner) }
+        return _cj_expr(body, inner)
+    }
+    return _cj_expr(c, inner)
+}
+
+# ------------------------------------------------------------------ the canonical text (tern/astdump.py)
+
+fn _dump_str(s: str, out: list[str]) {
+    push(out, "\"")
+    let n = len(s)
+    let start = 0
+    let i = 0
+    while i < n {
+        let b = s[i]
+        if b >= 32 & b != 34 & b != 92 & b != 127 {
+            i = i + 1
+            continue
+        }
+        push(out, s[start..i])
+        if b == 34 {
+            push(out, "\\\"")
+        } else if b == 92 {
+            push(out, "\\\\")
+        } else if b == 10 {
+            push(out, "\\n")
+        } else if b == 9 {
+            push(out, "\\t")
+        } else if b == 13 {
+            push(out, "\\r")
+        } else {
+            push(out, "\\x" + tlex.hex_text(b, 2))
+        }
+        i = i + 1
+        start = i
+    }
+    push(out, s[start..n])
+    push(out, "\"")
+}
+
+fn _dump(x: SX, out: list[str]) {
+    match x {
+        SNode(k, l, c, fs, ms) => {
+            push(out, "(")
+            push(out, k)
+            if k != "Arm" {
+                push(out, format("@{}:{}", l, c))
+            }
+            for f in fs {
+                push(out, " ")
+                _dump(f, out)
+            }
+            for m in ms {
+                push(out, " :")
+                push(out, m.0)
+                push(out, " ")
+                _dump(m.1, out)
+            }
+            push(out, ")")
+        }
+        SList(xs) => {
+            push(out, "[")
+            for i in 0..len(xs) {
+                if i > 0 {
+                    push(out, " ")
+                }
+                _dump(xs[i], out)
+            }
+            push(out, "]")
+        }
+        STuple(xs) => {
+            push(out, "(tuple")
+            for y in xs {
+                push(out, " ")
+                _dump(y, out)
+            }
+            push(out, ")")
+        }
+        SStr(s) => _dump_str(s, out)
+        SInt(n) => push(out, str(n))
+        SFloat(t) => push(out, "f:" + t)
+        SBool(b) => push(out, str(b))
+        SNil => push(out, "nil")
+    }
+}
+
+# The text of one AST value (astdump.dump).
+fn dump(x: SX) -> str {
+    let out: list[str] = []
+    _dump(x, out)
+    return join(out, "")
+}
+
+# The text astdump.dump_program writes for parse_program's list: one item per line.
+fn dump_program(prog: SX) -> str {
+    let out: list[str] = ["["]
+    let xs = _items(prog)
+    for i in 0..len(xs) {
+        if i > 0 {
+            push(out, "\n")
+        }
+        _dump(xs[i], out)
+    }
+    push(out, "]\n")
+    return join(out, "")
+}

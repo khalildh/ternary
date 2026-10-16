@@ -1,0 +1,52 @@
+# The parser in tern (tern/std/tparse.tern, docs/selfhost.md track 2) as a command: the canonical AST text of
+# tern programs, byte for byte what `python -m tern.astdump prog.tern` writes.
+#
+#   uv run python -m tern examples/tparse_dump.tern prog.tern            # the dump (or `error: L:C: message`)
+#   uv run python -m tern examples/tparse_dump.tern --out DIR a.tern ... # DIR/1.out, DIR/2.out, ... per file
+#   --jumps: also check break / continue placement (tern/parser.py parse(), not only Parser.program())
+#   --file: pass the path as the file (positions of `from m import x` names then carry it, as astdump does)
+import tparse
+
+fn render(path, jumps, with_file) {
+    let src = read_file(path)
+    let file = ""
+    if with_file {
+        file = path
+    }
+    let r = tparse.parse_program(src, file)
+    if jumps {
+        r = tparse.parse(src, file)
+    }
+    return match r {
+        Ok(ast) => tparse.dump_program(ast)
+        Err((msg, line, col)) => format("error: {}:{}: {}\n", line, col, msg)
+    }
+}
+
+let argv = args()
+let out_dir = ""
+let jumps = false
+let with_file = false
+let files: list[str] = []
+let i = 0
+while i < len(argv) {
+    if argv[i] == "--out" {
+        out_dir = argv[i + 1]
+        i = i + 1
+    } else if argv[i] == "--jumps" {
+        jumps = true
+    } else if argv[i] == "--file" {
+        with_file = true
+    } else {
+        push(files, argv[i])
+    }
+    i = i + 1
+}
+for k in 0..len(files) {
+    let text = render(files[k], jumps, with_file)
+    if out_dir == "" {
+        write_file("/dev/stdout", text)
+    } else {
+        write_file(format("{}/{}.out", out_dir, k + 1), text)
+    }
+}
