@@ -1,0 +1,2654 @@
+# The type checker of the tern compiler, in tern (docs/selfhost.md, track 3): a transcription of
+# tern/compiler.py's Checker (unification-based inference with let-polymorphism) for the constructs the
+# tern compiler covers. Same algorithm, same order of work, same error messages and positions: the
+# code generator (gen.tern) depends on its every decision (which functions are generic, their type
+# variables, captures, boxes), so it must agree with compiler.py exactly.
+#
+# Errors end the program: fail() prints `ERROR <position: >message` (the text of compiler.py's
+# TernError) and exits with status 1; a construct the tern compiler does not cover yet prints
+# `UNSUPPORTED <what>` and exits with status 2.
+
+import ast
+import types
+from types import Ty, TC, TV, TL, TA, find, show, new_tv, kind, comps, FnT, ListT, OptionT, ResultT, TupT, MapT
+from ast import kind as nk, sv, iv, kids, strs, strs2
+
+type SV = VT(Ty) | VS(int)
+type Scope = { id: int, m: map[str, SV] }
+# a constraint (compiler.py's (kind, types, extra, pos, what)): ex / exi hold extra (allowed kinds, a
+# field name, a tuple index, the rule and data of a deferred operator, ...)
+type Con = { kind: str, ts: list[Ty], ex: list[str], exi: int, pos: int, what: str }
+type Scheme = { qvars: list[int], ty: Ty, cons: list[Con] }
+# a use of a function: its Func node, and (has_m) its scheme's variables -> the types at this use
+type Inst = { fnode: int, qs: list[int], vs: list[Ty], has_m: logic }
+# a user type: its parameters (type variables); a record's fields or a sum type's constructors
+type Decl = { params: list[Ty], is_rec: logic, fnames: list[str], ftys: list[Ty], cnames: list[str], ctys: list[list[Ty]] }
+type Relet = { key: int, old: Ty, new: Ty, pos: int }
+type StdCall = { node: int, fname: str, args: list[Ty], ret: Ty }
+
+let INT = types.INT
+let TRIT = types.TRIT
+let LOGIC = types.LOGIC
+let STR = types.STR
+let UNIT = types.UNIT
+let FLOAT = types.FLOAT
+let NONE = types.NONE
+
+# ------------------------------------------------------------------ errors
+
+fn where(pos) {
+    if pos < 0 { return "" }
+    if ast.line[pos] == 0 & ast.col[pos] == 0 { return "" }
+    let f = ast.file_names[ast.file[pos]]
+    if f == "" { return format("{}:{}: ", ast.line[pos], ast.col[pos]) }
+    return format("{}:{}:{}: ", f, ast.line[pos], ast.col[pos])
+}
+
+fn fail(msg, pos) {
+    print("ERROR " + where(pos) + msg)
+    exit(1)
+    return panic("unreachable")
+}
+
+fn unsupported(what, pos) {
+    print("UNSUPPORTED " + what + " (" + where(pos) + ")")
+    exit(2)
+    return panic("unreachable")
+}
+
+# ------------------------------------------------------------------ builtin tables (compiler.py)
+
+let BUILTIN_SIGS = [
+    "tern|int|str",
+    "sign|int|trit",
+    "load_trits|str|trits",
+    "load_ints|str|ints",
+    "matvec|trits;ints|ints",
+    "clock_ns||int",
+    "matmul|trits;ints|ints",
+    "matmul_cpu|trits;ints|ints",
+    "matmul_gpu|trits;ints|ints",
+    "matmul_t|trits;ints|ints",
+    "matmul_t_cpu|trits;ints|ints",
+    "matmul_t_gpu|trits;ints|ints",
+    "load_model|str|model",
+    "row|fmatrix;int|floats",
+    "fmatvec|fmatrix;floats|floats",
+    "rmsnorm|floats;floats|floats",
+    "quantize|floats|quant",
+    "rescale|ints;float|floats",
+    "rope|floats;int;int|floats",
+    "silu|floats|floats",
+    "argmax|floats|int",
+    "attend|floats;list[floats];list[floats];int|floats",
+    "save_floats|str;list[floats]|unit",
+    "tvec|list[trit]|tvec",
+    "tvec_of|int|tvec",
+    "tvec_zeros|int|tvec",
+    "tvec_get|tvec;int|trit",
+    "tvec_len|tvec|int",
+    "tvec_list|tvec|list[trit]",
+    "tvec_int|tvec|int",
+    "tvec_count|tvec;trit|int",
+    "tvec_all|tvec|logic",
+    "tvec_dot|tvec;tvec|int",
+    "tvec_any|tvec|logic",
+    "ints_zeros|int|ints",
+    "floats_zeros|int|floats",
+    "logic|trit|logic",
+    "trit|logic|trit",
+    "bit_and|int;int|int",
+    "bit_or|int;int|int",
+    "bit_xor|int;int|int",
+    "bit_shl|int;int|int",
+    "bit_shr|int;int|int",
+    "matvec_batch|trits;ints|ints",
+    "transpose_trits|trits|trits",
+    "matvec_t|trits;ints|ints",
+    "outer_acc|trits;ints;ints|ints",
+    "outer_acc8|ints;ints;int|ints",
+    "gpu_batch_begin||unit",
+    "gpu_batch_end||unit",
+    "trits_ints|trits|ints",
+    "train_bench|int;int;int;int;int|int",
+    "bitlinear_grad_dp|tensor[ptrit, 2];tensor[trit, 2];tensor[int64, 1];tensor[int8, 2];int|tdpg",
+    "bitlinear_grad_dp_gpu|tensor[ptrit, 2];tensor[trit, 2];tensor[int64, 1];tensor[int8, 2];int|tdpg",
+    "ints_trits|ints;int|trits",
+    "load_imodel|str|imodel",
+    "iembed|imodel;int|ints",
+    "inorm|ints;ints|iquant",
+    "irescale|ints;int;int;int|ints",
+    "irope|ints;int;int;ints|ints",
+    "iattend|ints;list[ints];list[ints];int|ints",
+    "isilu|ints;ints|ints",
+    "imul|ints;ints;int|ints",
+    "iadd|ints;ints|ints",
+    "ihead|imodel;iquant|ints",
+    "iargmax|ints|int",
+    "save_int_rows|str;list[ints]|unit",
+    "save_ragged|str;list[ints]|unit",
+    "isat_count||int",
+    "load_u16|str;int;int|ints",
+    "u16_len|str|int",
+    "idot|ints;ints;int|int",
+    "iupd_embed|imodel;ints;int;int;int|int",
+    "iupd_gain|ints;ints;int|int",
+    "iupd_scale|ibitlinear;int;int|int",
+    "save_imodel|str;imodel|int",
+    "iembed_get|imodel|igrads",
+    "iembed_put|imodel;ints;ints|int",
+    "iset_scale|ibitlinear;int|int",
+    "tgpu_bitlinear|ibitlinear;tensor[int64, 2];tensor[int64, 1]|tensor[int16, 2]",
+    "tgpu_bitlinear_res|ibitlinear;tensor[int64, 2];tensor[int64, 1];tensor[int32, 2]|tensor[int32, 2]",
+    "tgpu_bitlinear_glu|ibitlinear;ibitlinear;tensor[int64, 2];tensor[int64, 1];tensor[int64, 1];int|tglu",
+    "tgpu_bitlinear_bwd|ibitlinear;tensor[int32, 2];tensor[int64, 2];tensor[int64, 1];int;int;int;tensor[int64, 2]|tlinb",
+    "tgpu_attend|tensor[int16, 2];tensor[int16, 2];tensor[int16, 2];int;int|tattn",
+    "tgpu_attn_bwd|tensor[int16, 2];tensor[int16, 2];tensor[int16, 2];tensor[int32, 2];int;int|tattnb",
+    "tgpu_head_loss|tensor[int8, 2];tensor[int64, 1];tensor[int64, 2];tensor[int64, 1];tensor[int64, 1]|tloss",
+    "tgpu_head_bwd|tensor[int8, 2];tensor[int64, 1];tensor[int64, 2];tensor[int64, 1];tensor[int64, 2]|theadb",
+    "tgpu_norm|tensor[int32, 2];tensor[int64, 1]|tnorm",
+    "tgpu_norm_bwd|tensor[int32, 2];tensor[int64, 1];tensor[int32, 2]|tnormb",
+    "tgpu_rope|tensor[int16, 2];tensor[int64, 3];int;int|tensor[int16, 2]",
+    "tgpu_rope_bwd|tensor[int32, 2];tensor[int64, 3];int;int|tensor[int32, 2]",
+    "tgpu_addc|tensor[int32, 2];tensor[int32, 2]|tensor[int32, 2]",
+    "tgpu_glu_bwd|tensor[int16, 2];tensor[int16, 2];tensor[int32, 2];tensor[int64, 1];tensor[int64, 1];int;int|tglub",
+    "tgpu_idot|ints;int;tensor[int32, 2];tensor[int32, 2];int|int",
+    "tgpu_idot16|ints;int;tensor[int32, 2];tensor[int16, 2];int|int",
+    "tgpu_sat32|tensor[int64, 2]|tensor[int32, 2]",
+    "tgpu_trit_update|tensor[ptrit, 2];tensor[int8, 2];ints;ints;ints;int|int",
+    "pstate|int;int|ints",
+    "param_update|ints;ints;ints;ints;ints;ints|int",
+    "ptr_null||ptr",
+    "ptr_is_null|ptr|logic",
+    "ptr_str|ptr|str",
+    "args||list[str]",
+    "env|str|str",
+    "has_env|str|logic",
+    "exit|int|unit",
+    "substr|str;int;int|str",
+    "split|str;str|list[str]",
+    "join|list[str];str|str",
+    "trim|str|str",
+    "starts_with|str;str|logic",
+    "ends_with|str;str|logic",
+    "contains|str;str|logic",
+    "find|str;str|int",
+    "replace|str;str;str|str",
+    "parse_int|str|int",
+    "parse_float|str|float",
+    "chr|int|str",
+    "ord|str|int",
+    "read_file|str|str",
+    "write_file|str;str|unit",
+    "append_file|str;str|unit",
+    "read_lines|str|list[str]",
+    "file_exists|str|logic",
+    "read_bytes|str|ints",
+    "write_bytes|str;ints|unit",
+    "file_size|str|int",
+    "read_bytes_at|str;int;int|ints",
+    "append_bytes|str;ints|unit",
+    "bytes_str|ints|str",
+    "str_bytes|str|ints",
+    "sqrt|float|float",
+    "exp|float|float",
+    "log|float|float",
+    "sin|float|float",
+    "cos|float|float",
+    "tan|float|float",
+    "floor|float|float",
+    "ceil|float|float",
+    "round|float|float",
+    "atan2|float;float|float",
+    "pow|float;float|float",
+    "rand_seed|int|unit",
+    "rand_int|int;int|int",
+    "rand_float||float",
+    "secure_int|int;int|int",
+    "secure_bytes|int|ints",
+    "now_unix||int",
+    "sleep_ms|int|unit",
+    "try_parse_int|str|Result[int, str]",
+    "try_parse_float|str|Result[float, str]",
+    "try_read_file|str|Result[str, str]",
+    "try_read_lines|str|Result[list[str], str]",
+    "try_read_bytes|str|Result[ints, str]",
+    "try_find|str;str|Option[int]",
+]
+
+# STD_BUILTINS (compiler.py): the stdlib builtins with fixed signatures (args .. try_find)
+let STD_FIRST = "args"
+
+let builtin_params = map_new()
+let builtin_ret = map_new()
+let std_builtin = set_new()
+
+# a type as compiler.show_type writes it (the signature table above)
+fn parse_type(s) {
+    let pos = [0]
+    return _ptype(s, pos)
+}
+
+fn _ptype(s, pos) {
+    let start = pos[0]
+    while _tbyte_at(s, pos[0]) { pos[0] = pos[0] + 1 }
+    let name = s[start..pos[0]]
+    if name == "tensor" {  # the whole ground name
+        while s[pos[0]] != 93 { pos[0] = pos[0] + 1 }
+        pos[0] = pos[0] + 1
+        return TC(s[start..pos[0]])
+    }
+    if pos[0] < len(s) & _at(s, pos[0]) == 91 {
+        pos[0] = pos[0] + 1
+        let args: list[Ty] = [_ptype(s, pos)]
+        while s[pos[0]] == 44 {
+            pos[0] = pos[0] + 2
+            push(args, _ptype(s, pos))
+        }
+        pos[0] = pos[0] + 1
+        if name == "list" { return ListT(args[0]) }
+        return TA(name, args)
+    }
+    return TC(name)
+}
+
+fn _tbyte_at(s, i) {
+    if i >= len(s) { return false }
+    let c = s[i]
+    return c != 91 & c != 93 & c != 44
+}
+
+fn _at(s, i) {
+    if i < len(s) { return s[i] }
+    return -1
+}
+
+fn init_builtins() {
+    let std = false
+    for row in BUILTIN_SIGS {
+        let parts = split(row, "|")
+        let ps: list[Ty] = []
+        if parts[1] != "" {
+            for p in split(parts[1], ";") { push(ps, parse_type(p)) }
+        }
+        map_set(builtin_params, parts[0], ps)
+        map_set(builtin_ret, parts[0], parse_type(parts[2]))
+        if parts[0] == STD_FIRST { std = true }
+        if std { set_add(std_builtin, parts[0]) }
+    }
+}
+
+fn is_builtin(name) { return map_has(builtin_params, name) }
+
+let POLYMORPHIC = ["abs", "chan", "close", "decimal", "expect", "float", "format", "int", "join", "len", "map_get",
+    "map_get_or", "map_has", "map_items", "map_keys", "map_new", "map_of", "map_remove", "map_set", "map_values",
+    "max", "min", "panic", "pop", "push", "rational", "recv", "recv_timeout", "save_ints", "send", "set_add",
+    "set_has", "set_items", "set_new", "set_of", "set_remove", "shuffle", "str", "tfloat", "try_get", "try_recv",
+    "unwrap"]
+let poly_set = set_of(POLYMORPHIC)
+let TTY_FNS = set_of(["assign", "bcast", "bitlen", "cast", "cast_sr", "clamp", "contiguous", "eq", "floordiv", "ge",
+    "gt", "iexp", "isqrt", "le", "load_tensor", "lt", "ne", "ones_like", "packed", "rand32", "relu", "reshape", "rshr",
+    "rshr_sr", "save_tensor", "scatter_add", "scatter_wadd", "shape", "shift", "shl", "sigmoid", "sjoin", "step",
+    "sum_like", "take", "take_wsum", "targmax", "tconcat", "tcos", "tcrop", "tdiag", "tdiag_embed", "tensor",
+    "tensor_of", "texp", "tfold", "tlog", "tmax", "tmean", "tmin", "to_floats", "to_ints", "to_trits", "topk", "tpad",
+    "trange", "transpose", "tsin", "tsqrt", "tsum", "ttanh", "tzeros", "unfold", "where", "widen", "zeros",
+    "zeros_like"])
+let OVERLOADS = set_of(["abs", "min", "max", "sign"])
+let CONC = set_of(["chan", "send", "recv", "try_recv", "recv_timeout", "close", "join"])
+let MAP_NAMES = ["map_new", "set_new", "map_of", "set_of", "map_set", "map_get", "map_get_or", "map_has",
+    "map_remove", "map_keys", "map_values", "map_items", "set_add", "set_has", "set_remove", "set_items"]
+let MAP_ARITY = [0, 0, 1, 1, 3, 2, 3, 2, 2, 1, 1, 1, 2, 2, 2, 1]
+let STD_POLY = set_of(["str", "format", "shuffle", "abs", "min", "max", "pop"])
+let RESULT_NAMES = ["try_get", "unwrap", "expect", "panic"]
+let RESULT_ARITY = [2, 1, 2, 1]
+let NUMS = ["tfloat", "rational", "decimal"]
+# std.BINDINGS: builtin name -> std module function (tern/std/__init__.py)
+let STRING_BINDINGS = ["split", "join", "replace", "trim", "starts_with", "ends_with", "contains", "find", "try_find"]
+
+let PRINTABLE_KINDS = ["int", "trit", "logic", "str", "trits", "ints", "float", "floats", "fmatrix", "tvec", "tfloat",
+    "rational", "decimal", "adt", "tup", "list", "map", "set", "tensor"]
+let DEEP_KINDS = ["adt", "tup", "list", "map", "set"]
+let HASHABLE = ["int", "trit", "logic", "str", "adt", "tup"]
+let MAPPY = ["map", "set"]
+let GROUND = ["int", "float", "str", "trit", "logic", "unit", "tvec", "ints", "trits", "floats", "fmatrix", "tfloat",
+    "rational", "decimal"]
+let CONTAINERS = ["list", "chan", "task", "set"]
+let ARITH_PLUS = ["int", "float", "floats", "tfloat", "rational", "decimal", "tensor", "str"]
+let ARITH_NUM = ["int", "float", "floats", "tfloat", "rational", "decimal", "tensor"]
+let ARITH_BIT = ["int", "trit", "logic", "tvec", "tensor"]
+let RECORDS = ["bitlinear", "quant", "layer", "model", "iquant", "ibitlinear", "ilayer", "imodel", "igrads", "tglu",
+    "tlinb", "tattn", "tattnb", "tloss", "theadb", "tnorm", "tnormb", "tglub", "tdpg"]
+let COMPARISONS = ["<", "<=", ">", ">=", "==", "!=", "<=>"]
+
+fn index_of(xs, s) {
+    for i in 0..len(xs) {
+        if xs[i] == s { return i }
+    }
+    return -1
+}
+
+fn has(xs, s) { return index_of(xs, s) >= 0 }
+
+fn short(name) {
+    let parts = split(name, ".")
+    return parts[len(parts) - 1]
+}
+
+# ------------------------------------------------------------------ state (compiler.Checker.__init__)
+
+let types_of: list[Ty] = []  # node -> its type (NONE: not typed)
+let fn_types: list[Ty] = []  # Func node -> its function type (fn_type)
+let funcs = map_new()  # top-level function name -> Func node
+let deferred: list[Con] = []
+let pending: list[Con] = []
+let ret = NONE
+let rets: list[Ty] = []
+let scopes: list[Scope] = []
+let defs: list[map[str, int]] = []
+let frame_base: list[int] = []
+let frame_caps: list[map[str, int]] = []
+let frame_has: list[logic] = []
+let boxed = set_new()
+let alias = map_new()
+let relets: list[Relet] = []
+let captures = map_new()  # nested Func node -> captured names, in closure-slot order
+let nested: list[int] = []
+let schemes = map_new()  # Func node -> Scheme
+let insts = map_new()  # Name / Call node -> Inst
+let std_calls: list[StdCall] = []
+let fn_bindings = map_new()  # binding key -> nested Func node that may be generalized
+let parent = map_new()  # Func node -> enclosing Func node (-1: none)
+let fstack: list[int] = []
+let type_log: list[Ty] = []
+let all_qvars = set_new()
+let blocks_multi: list[set[str]] = []
+let blocks_assigned: list[set[str]] = []
+let undefined = set_new()
+let forward_decl = set_new()
+let forward_refs = map_new()  # Name node -> name: may run before its `fn`
+let unchecked = set_new()
+let group = set_new()
+let premature = set_new()
+let global_vars = Scope { id: 0, m: map_new() }
+let used_globals = set_new()
+let decl_types = map_new()  # type name -> Decl
+let ctor_names: list[str] = []
+let ctor_type_name = map_new()  # constructor -> its type's name
+let ctor_tag = map_new()  # constructor -> its tag
+let tyvars = map_new()  # type parameter name -> its type variable
+let fn_tyvars = map_new()  # annotated Func node -> its type parameters (and its enclosing functions')
+let pretyped = map_new()  # argument node -> its type, already checked
+let scope_ids = [1]
+let DONE = Con { kind: "done", ts: [NONE], ex: [""], exi: 0, pos: -1, what: "a solved constraint" }
+
+fn new_scope() {
+    scope_ids[0] = scope_ids[0] + 1
+    let m = map_new()
+    return Scope { id: scope_ids[0], m: m }
+}
+
+fn init(n) {
+    init_builtins()
+    for _ in 0..n {
+        push(types_of, NONE)
+        push(fn_types, NONE)
+    }
+}
+
+fn type_of(n) { return types_of[n] }
+
+fn is_ctor(name) { return map_has(ctor_tag, name) }
+
+fn has_scheme(f) { return map_has(schemes, f) }
+
+fn scheme_of(f) { return unwrap(map_get(schemes, f)) }
+
+fn qvars_of(f) {
+    return match map_get(schemes, f) {
+        Some(s) => s.qvars
+        None => empty_ints()
+    }
+}
+
+fn empty_ints() {
+    let out: list[int] = []
+    return out
+}
+
+fn parent_of(f) { return map_get_or(parent, f, -1) }
+
+fn captures_of(f) {
+    let none: list[str] = []
+    return map_get_or(captures, f, none)
+}
+
+fn inst_of(n) { return map_get(insts, n) }
+
+fn func_node(name) { return unwrap(map_get(funcs, name)) }
+
+fn is_func(name) { return map_has(funcs, name) }
+
+# ------------------------------------------------------------------ unification
+
+fn unify(a, b, pos) {
+    let e = unify_r(a, b)
+    if e != "" { fail(e, pos) }
+}
+
+fn mismatch(a, b) { return "type mismatch: " + show(a) + " vs " + show(b) }
+
+# "" or the error unify raises
+fn unify_r(a0, b0) {
+    let a = find(a0)
+    let b = find(b0)
+    let ia = types.tv_of(a)
+    let ib = types.tv_of(b)
+    if ia >= 0 & ia == ib { return "" }
+    if ia >= 0 | ib >= 0 {
+        let v = ia
+        let t = b
+        if ia < 0 {
+            v = ib
+            t = a
+        }
+        let it = types.tv_of(t)
+        if types.tv_rigid[v] != "" & it >= 0 {
+            if types.tv_rigid[it] == "" {
+                let tmp = v
+                v = it
+                t = TV(tmp)
+                it = tmp
+            }
+        }
+        if types.tv_rigid[v] != "" {
+            let r = types.tv_rigid[v]
+            let other = show(t)
+            if it >= 0 { other = "type parameter " + types.tv_rigid[it] }
+            return "type mismatch: " + r + " vs " + show(t) + " (type parameter " + r +
+                " stands for any type the caller chooses, so it cannot be " + other + ")"
+        }
+        if types.occurs(v, t) { return "recursive type: " + show(t) }
+        types.bind(v, t)
+        return ""
+    }
+    let ha = types.head(a)
+    let hb = types.head(b)
+    if ha != "" & ha == hb {
+        let ca = comps(a)
+        let cb = comps(b)
+        if ha == "fn" {
+            if len(ca) != len(cb) { return mismatch(a, b) }
+            for i in 0..len(ca) {
+                let e = unify_r(ca[i], cb[i])
+                if e != "" { return e }
+            }
+            return ""
+        }
+        if ha == "map" {
+            let e = unify_r(ca[0], cb[0])
+            if e != "" { return e }
+            return unify_r(ca[1], cb[1])
+        }
+        if ha == "adt" | ha == "tup" {
+            if (ha == "adt" & types.adt_name(a) != types.adt_name(b)) | len(ca) != len(cb) { return mismatch(a, b) }
+            for i in 0..len(ca) {
+                let e = unify_r(ca[i], cb[i])
+                if e != "" { return e }
+            }
+            return ""
+        }
+        return unify_r(ca[0], cb[0])
+    }
+    if -types.eq(a, b) { return mismatch(a, b) }
+    return ""
+}
+
+fn allow(t, allowed, pos, what) {
+    push(deferred, Con { kind: "allow", ts: [t], ex: allowed, exi: 0, pos: pos, what: what })
+}
+
+fn allow_printable(t, pos, what) {
+    push(deferred, Con { kind: "allow", ts: [t], ex: PRINTABLE_KINDS, exi: 1, pos: pos, what: what })
+}
+
+fn con(k, ts, ex, exi, pos, what) { return Con { kind: k, ts: ts, ex: ex, exi: exi, pos: pos, what: what } }
+
+fn when_known(c) {
+    if -attempt(c) { push(pending, c) }
+}
+
+fn attempt(c) {
+    let k = c.kind
+    if k == "done" { return true }
+    if k == "tensor" { return tensor_attempt(c) }
+    if k == "try" | k == "unwrap" { return attempt_result(c) }
+    let t = find(c.ts[0])
+    if types.is_tv(t) { return false }
+    let pos = c.pos
+    let tk = kind(t)
+    if k == "index" {
+        if tk == "tensor" { return unsupported("tensors", pos) }
+        if tk == "list" {
+            unify(c.ts[1], comps(t)[0], pos)
+        } else if tk == "ints" {
+            unify(c.ts[1], INT, pos)
+        } else if tk == "tvec" {
+            if c.ex[0] == "set-expr" { fail("tvec element assignment needs a variable: v[i] = t", pos) }
+            unify(c.ts[1], TRIT, pos)
+        } else if tk == "floats" {
+            unify(c.ts[1], FLOAT, pos)
+        } else if tk == "str" {
+            if c.ex[0] == "set" | c.ex[0] == "set-expr" { fail("strings are immutable; element assignment is not supported", pos) }
+            unify(c.ts[1], INT, pos)
+        } else {
+            fail("cannot index " + show(t), pos)
+        }
+    } else if k == "slice" {
+        if tk == "list" | tk == "ints" | tk == "floats" | tk == "tvec" | tk == "str" {
+            unify(c.ts[1], t, pos)
+        } else if tk == "tensor" {
+            return unsupported("tensors", pos)
+        } else {
+            fail("cannot slice " + show(t), pos)
+        }
+    } else if k == "iter" {
+        if tk == "list" {
+            unify(c.ts[1], comps(t)[0], pos)
+        } else if tk == "ints" | tk == "str" {
+            unify(c.ts[1], INT, pos)
+        } else if tk == "tvec" {
+            unify(c.ts[1], TRIT, pos)
+        } else if tk == "floats" {
+            unify(c.ts[1], FLOAT, pos)
+        } else {
+            fail("for: cannot iterate over " + show(t) + " (a list, ints, floats, tvec or str; or a range lo..hi)", pos)
+        }
+    } else if k == "tindex" {
+        if tk != "tup" { fail(format("cannot take .{} of {}", c.exi, show(t)), pos) }
+        let items = comps(t)
+        if c.exi >= len(items) { fail(format("tuple index {} out of range for length {}", c.exi, len(items)), pos) }
+        unify(c.ts[1], items[c.exi], pos)
+    } else if k == "field" {
+        let name = c.ex[0]
+        if tk == "adt" & decl_is_record(types.adt_name(t)) {
+            let fs = field_types(t, -1)
+            let d = decl_of(types.adt_name(t))
+            let i = index_of(d.fnames, name)
+            if i < 0 { fail(show(t) + " has no field " + quote(name), pos) }
+            unify(c.ts[1], fs[i], pos)
+        } else if tk == "opt" {
+            return unsupported("recv results", pos)
+        } else {
+            if has(RECORDS, tk) { return unsupported("builtin records", pos) }
+            fail(show(t) + " has no field " + quote(name), pos)
+        }
+    } else if k == "ints" {
+        if tk == "list" {
+            unify(comps(t)[0], INT, pos)
+        } else if tk != "ints" {
+            fail("save_ints() needs ints or a list of int, got " + show(t), pos)
+        }
+    } else {
+        return unsupported("constraint " + k, pos)
+    }
+    return true
+}
+
+# Python's repr of a str (names in messages: 'x')
+fn quote(s) {
+    if contains(s, "'") & -contains(s, "\"") { return "\"" + s + "\"" }
+    return "'" + s + "'"
+}
+
+fn attempt_result(c) {
+    let pos = c.pos
+    let t = find(c.ts[0])
+    if types.is_tv(t) & c.kind == "try" {
+        let r = find(c.ts[1])
+        if types.head(r) == "adt" & (types.adt_name(r) == "Option" | types.adt_name(r) == "Result") {
+            if types.adt_name(r) == "Option" {
+                unify(t, OptionT(new_tv()), pos)
+            } else {
+                unify(t, ResultT(new_tv(), new_tv()), pos)
+            }
+            t = find(t)
+        }
+    }
+    if types.is_tv(t) { return false }
+    if -(types.head(t) == "adt" & (types.adt_name(t) == "Option" | types.adt_name(t) == "Result")) {
+        fail(c.what + " needs an Option or Result, got " + show(t), pos)
+    }
+    let ta = comps(t)
+    unify(c.ts[len(c.ts) - 1], ta[0], pos)
+    if c.kind == "unwrap" {
+        if types.adt_name(t) == "Result" & c.what == "unwrap()" {
+            allow_printable(ta[1], pos, "unwrap() (it prints the error value)")
+        }
+        return true
+    }
+    let want = OptionT(new_tv())
+    let why = "returns None, so the function must return an Option"
+    if types.adt_name(t) != "Option" {
+        want = ResultT(new_tv(), ta[1])
+        why = "returns Err(" + show(ta[1]) + "), so the function must return Result[_, " + show(ta[1]) + "]"
+    }
+    let r = show(find(c.ts[1]))
+    if unify_r(c.ts[1], want) != "" {
+        fail("'?' on " + show(t) + " " + why + ", not " + r, pos)
+    }
+    return true
+}
+
+fn solve(start) {
+    let progress = true
+    while progress {
+        progress = false
+        let rest = pending[0..start]
+        let todo = pending[start..len(pending)]
+        pending = rest
+        for c in todo {
+            if attempt(c) {
+                progress = true
+            } else {
+                push(pending, c)
+            }
+        }
+    }
+}
+
+fn log_type(t) {
+    push(type_log, t)
+    return t
+}
+
+# ------------------------------------------------------------------ tensors (tern/tensor_types.py): only
+# what decides the scalar meaning of an operator whose operand types are not known yet
+
+fn tensor_deferred(ts, rule, data, pos, what) {
+    let result = new_tv()
+    let all: list[Ty] = []
+    for t in ts { push(all, t) }
+    push(all, result)
+    when_known(con("tensor", all, [rule, data], 0, pos, what))
+    return result
+}
+
+fn is_tensor(t) { return kind(t) == "tensor" }
+
+fn tensor_attempt(c) {
+    let n = len(c.ts) - 1
+    let args: list[Ty] = []
+    for i in 0..n { push(args, find(c.ts[i])) }
+    let rule = c.ex[0]
+    let any_tensor = false
+    let any_var = false
+    let any_flex = false
+    for a in args {
+        if is_tensor(a) { any_tensor = true }
+        let i = types.tv_of(a)
+        if i >= 0 {
+            any_var = true
+            if types.tv_rigid[i] == "" { any_flex = true }
+        }
+    }
+    if any_tensor { return unsupported("tensors", c.pos) }
+    if rule == "arith" {
+        let res = find(c.ts[n])
+        if any_var & (types.is_tv(res) | is_tensor(res)) { return false }
+        arith_default(c)
+        return true
+    }
+    if rule == "over" {
+        if any_flex { return false }
+        over_default(c)
+        return true
+    }
+    return unsupported("tensors", c.pos)
+}
+
+fn over_default(c) {
+    let name = c.ex[1]
+    let pos = c.pos
+    let n = len(c.ts) - 1
+    let res = c.ts[n]
+    if name == "sign" {
+        unify(c.ts[0], INT, pos)
+        unify(res, TRIT, pos)
+        return ()
+    }
+    if n == 2 { unify(c.ts[0], c.ts[1], pos) }
+    allow(c.ts[0], ["int", "float", "tensor"], pos, c.what)
+    unify(res, c.ts[0], pos)
+}
+
+fn arith_default(c) {
+    let a = c.ts[0]
+    let b = c.ts[1]
+    let res = c.ts[2]
+    let op = c.ex[1]
+    let pos = c.pos
+    if (op == "+" | op == "-" | op == "*" | op == "/") & fvec_float(a, b) {
+        unify(res, TC("floats"), pos)
+        return ()
+    }
+    unify(a, b, pos)
+    unify(res, a, pos)
+    allow(a, arith_kinds(op), pos, c.what)
+}
+
+fn fvec_float(a, b) {
+    let x = find(a)
+    let y = find(b)
+    return (types.is_ground(x, "floats") & types.is_ground(y, "float")) | (types.is_ground(x, "float") & types.is_ground(y, "floats"))
+}
+
+fn arith_kinds(op) {
+    if op == "+" { return ARITH_PLUS }
+    if op == "&" | op == "|" { return ARITH_BIT }
+    return ARITH_NUM
+}
+
+fn default_arith() {
+    while true {
+        let rest: list[Con] = []
+        let keep: list[Con] = []
+        for c in pending {
+            if c.kind == "tensor" & (c.ex[0] == "arith" | c.ex[0] == "over") {
+                push(rest, c)
+            } else {
+                push(keep, c)
+            }
+        }
+        if len(rest) == 0 { return () }
+        pending = keep
+        for c in rest {
+            if -attempt(c) {
+                if c.ex[0] == "over" {
+                    over_default(c)
+                } else {
+                    arith_default(c)
+                }
+            }
+        }
+        solve(0)
+    }
+}
+
+fn determined(env, cons) {
+    let grew = true
+    while grew {
+        grew = false
+        for c in cons {
+            if c.kind != "tensor" { continue }
+            let n = len(c.ts) - 1
+            let all_in = true
+            for i in 0..n {
+                for v in types.ftvs(c.ts[i]) {
+                    if -set_has(env, v) { all_in = false }
+                }
+            }
+            if all_in {
+                for v in types.ftvs(c.ts[n]) {
+                    if -set_has(env, v) {
+                        set_add(env, v)
+                        grew = true
+                    }
+                }
+            }
+        }
+    }
+}
+
+# a op b with an operand whose type may still become a tensor
+fn undecided(a0, b0) {
+    let a = find(a0)
+    let b = find(b0)
+    let ia = types.tv_of(a)
+    let ib = types.tv_of(b)
+    if ia >= 0 {
+        if types.tv_rigid[ia] != "" { return false }
+    }
+    if ib >= 0 {
+        if types.tv_rigid[ib] != "" { return false }
+    }
+    if ia >= 0 & ib >= 0 { return true }
+    if ia >= 0 { return types.is_ground(b, "int") | types.is_ground(b, "float") | types.is_ground(b, "trit") }
+    if ib >= 0 { return types.is_ground(a, "int") | types.is_ground(a, "float") | types.is_ground(a, "trit") }
+    return false
+}
+
+fn maybe_tensor(ts) {
+    for t in ts {
+        if is_tensor(t) { return true }
+    }
+    let any_var = false
+    for t in ts {
+        if types.is_tv(t) { any_var = true }
+    }
+    if any_var & len(pending) > 0 {
+        solve_in_place()
+        for t in ts {
+            if is_tensor(t) { return true }
+        }
+    }
+    return false
+}
+
+fn solve_in_place() {
+    let progress = true
+    while progress {
+        progress = false
+        for i in 0..len(pending) {
+            let c = pending[i]
+            if c.kind != "done" {
+                if attempt(c) {
+                    pending[i] = DONE
+                    progress = true
+                }
+            }
+        }
+    }
+}
+
+fn overload_undecided(name, ts) {
+    let want = 2
+    if name == "abs" | name == "sign" { want = 1 }
+    if len(ts) != want { return false }
+    if want == 1 {
+        let a = find(ts[0])
+        let i = types.tv_of(a)
+        if i < 0 { return false }
+        return types.tv_rigid[i] == ""
+    }
+    return undecided(ts[0], ts[1])
+}
+
+# ------------------------------------------------------------------ generalization
+
+# (pending, deferred, type_log, relets) lengths
+fn mark() { return [len(pending), len(deferred), len(type_log), len(relets)] }
+
+# type variables the environment fixes; exclude: (scope id, name) pairs left out
+fn env_vars(mk, ex_scope, ex_names, grp) {
+    let acc: list[int] = []
+    let seen = set_new()
+    for sc in scopes {
+        for (name, b) in map_items(sc.m) {
+            if sc.id == ex_scope & has(ex_names, name) { continue }
+            match b {
+                VT(t) => types.ftv(t, acc, seen)
+                VS(f) => {
+                    let s = scheme_of(f)
+                    for v in types.ftvs(s.ty) {
+                        if -has_int(s.qvars, v) & -set_has(seen, v) {
+                            set_add(seen, v)
+                            push(acc, v)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for (_, f) in map_items(funcs) {
+        if -has_scheme(f) & -has_int(grp, f) { types.ftv(fn_types[f], acc, seen) }
+    }
+    for t in rets { types.ftv(t, acc, seen) }
+    for c in pending[0..mk[0]] {
+        for t in c.ts { types.ftv(t, acc, seen) }
+    }
+    for c in deferred[0..mk[1]] {
+        for t in c.ts { types.ftv(t, acc, seen) }
+    }
+    return seen
+}
+
+fn has_int(xs, x) {
+    for y in xs {
+        if y == x { return true }
+    }
+    return false
+}
+
+fn con_vars(c) {
+    let acc: list[int] = []
+    let seen = set_new()
+    for t in c.ts { types.ftv(t, acc, seen) }
+    return acc
+}
+
+# returns the qvars (and records a Scheme for every node of the group)
+fn generalize(nodes, fntypes, mk, ex_scope, ex_names) {
+    for r in relets[mk[3]..len(relets)] {
+        if set_has(boxed, r.key) { unify(r.old, r.new, r.pos) }
+    }
+    solve(mk[0])
+    let env = env_vars(mk, ex_scope, ex_names, nodes)
+    determined(env, pending[mk[0]..len(pending)])
+    let free_all: list[int] = []
+    let fseen = set_new()
+    for t in fntypes { types.ftv(t, free_all, fseen) }
+    for t in type_log[mk[2]..len(type_log)] { types.ftv(t, free_all, fseen) }
+    let free: list[int] = []
+    let free_set = set_new()
+    for v in free_all {
+        if -set_has(env, v) & -set_has(all_qvars, v) {
+            push(free, v)
+            set_add(free_set, v)
+        }
+    }
+    let reach = set_new()
+    for t in fntypes {
+        for v in types.ftvs(t) {
+            if set_has(free_set, v) { set_add(reach, v) }
+        }
+    }
+    let cons: list[list[int]] = []
+    for c in pending[mk[0]..len(pending)] { push(cons, con_vars(c)) }
+    for c in deferred[mk[1]..len(deferred)] { push(cons, con_vars(c)) }
+    let grew = true
+    while grew {
+        grew = false
+        for vs in cons {
+            let touches = false
+            for v in vs {
+                if set_has(reach, v) { touches = true }
+            }
+            if touches {
+                for v in vs {
+                    if set_has(free_set, v) & -set_has(reach, v) {
+                        set_add(reach, v)
+                        grew = true
+                    }
+                }
+            }
+        }
+    }
+    let qvars: list[int] = []
+    let qset = set_new()
+    for v in free {
+        if set_has(reach, v) {
+            push(qvars, v)
+            set_add(qset, v)
+            set_add(all_qvars, v)
+        }
+    }
+    let constraints: list[Con] = []
+    let keep_p = pending[0..mk[0]]
+    let keep_d = deferred[0..mk[1]]
+    for c in pending[mk[0]..len(pending)] {
+        if mine(c, qset) {
+            push(constraints, c)
+        } else {
+            push(keep_p, c)
+        }
+    }
+    for c in deferred[mk[1]..len(deferred)] {
+        if mine(c, qset) {
+            push(constraints, c)
+        } else {
+            push(keep_d, c)
+        }
+    }
+    pending = keep_p
+    deferred = keep_d
+    for i in 0..len(nodes) {
+        map_set(schemes, nodes[i], Scheme { qvars: qvars, ty: fntypes[i], cons: constraints })
+    }
+    return qvars
+}
+
+fn mine(c, qset) {
+    for v in con_vars(c) {
+        if set_has(qset, v) { return true }
+    }
+    return false
+}
+
+# a fresh instance of generic function fnode at a use (node: the Name or Call naming it)
+fn instantiate(node, fnode, s) {
+    let m = map_new()
+    let vs: list[Ty] = []
+    for q in s.qvars {
+        let v = new_tv()
+        map_set(m, q, v)
+        push(vs, v)
+        log_type(v)
+    }
+    map_set(insts, node, Inst { fnode: fnode, qs: s.qvars, vs: vs, has_m: true })
+    for c in s.cons {
+        let ts: list[Ty] = []
+        for t in c.ts { push(ts, types.subst(t, m)) }
+        let c2 = Con { ts: ts, ..c }
+        if c.kind == "allow" | c.kind == "hash" {
+            push(deferred, c2)
+        } else if -attempt(c2) {
+            push(pending, c2)
+        }
+    }
+    return types.subst(s.ty, m)
+}
+
+fn same_instance(node, fnode) {
+    map_set(insts, node, Inst { fnode: fnode, qs: empty_ints(), vs: empty_tys(), has_m: false })
+}
+
+fn empty_tys() {
+    let out: list[Ty] = []
+    return out
+}
+
+fn top_ref(name, node) {
+    let fnode = func_node(name)
+    return match map_get(schemes, fnode) {
+        Some(s) => instantiate(node, fnode, s)
+        None => {
+            same_instance(node, fnode)
+            fn_types[fnode]
+        }
+    }
+}
+
+# ------------------------------------------------------------------ program
+
+fn program(stmts) {
+    let decls: list[int] = []
+    for s in stmts {
+        if nk[s] == ast.K_TYPEDECL { push(decls, s) }
+    }
+    declare_types(decls)
+    for s in stmts {
+        if nk[s] == ast.K_LETPAT {
+            for v in ast.pvars(kids[s][0]) {
+                if -map_has(global_vars.m, sv[v]) { map_set(global_vars.m, sv[v], VT(new_tv())) }
+            }
+        }
+        if nk[s] == ast.K_OTHER { unsupported(ast.other_name[s], s) }
+    }
+    for s in stmts {
+        if nk[s] == ast.K_FUNC {
+            let name = sv[s]
+            if map_has(funcs, name) | name == "print" | name == "INT_MAX" { fail(quote(name) + " is already defined", s) }
+            fn_types[s] = fn_type(s)
+            map_set(funcs, name, s)
+            map_set(parent, s, -1)
+        }
+    }
+    for s in stmts {
+        if nk[s] == ast.K_LET & -map_has(global_vars.m, sv[s]) { map_set(global_vars.m, sv[s], VT(new_tv())) }
+    }
+    for grp in call_groups() {
+        let mk = mark()
+        for node in grp {
+            let ft = fn_types[node]
+            let params = types.fn_params(ft)
+            let r = types.fn_ret(ft)
+            let ps = new_scope()
+            let pd = map_new()
+            let names = strs[node]
+            for i in 0..len(names) {
+                map_set(ps.m, names[i], VT(params[i]))
+                map_set(pd, names[i], param_key(node, i))
+            }
+            scopes = [global_vars, ps]
+            ret = r
+            rets = [r]
+            defs = [map_new(), pd]
+            frame_base = [1]
+            frame_caps = [map_new()]
+            frame_has = [false]
+            fstack = [node]
+            tyvars = map_get_or(fn_tyvars, node, map_new())
+            block(kids[node][0])
+            no_return(node, r)
+            tyvars = map_new()
+        }
+        scopes = [global_vars]
+        ret = NONE
+        rets = []
+        fstack = []
+        let fts: list[Ty] = []
+        for node in grp { push(fts, fn_types[node]) }
+        generalize(grp, fts, mk, -1, [""])
+        release(grp)
+    }
+    scopes = [new_scope()]
+    defs = [map_new()]
+    frame_base = [0]
+    frame_caps = [map_new()]
+    frame_has = [false]
+    for s in stmts {
+        if nk[s] != ast.K_FUNC { stmt(s) }
+    }
+    for r in relets {
+        if set_has(boxed, r.key) { unify(r.old, r.new, r.pos) }
+    }
+    solve(0)
+    default_arith()
+    if len(pending) > 0 { fail("cannot infer the type for " + pending[0].what, pending[0].pos) }
+    bind_std()
+    solve(0)
+    for c in deferred {
+        let t = c.ts[0]
+        if c.kind == "hash" {
+            check_hashable(t, c.pos, c.what, NONE, set_new())
+            continue
+        }
+        let k = kind(t)
+        if k != "?" & -has(c.ex, k) { fail(c.what + " is not defined on " + show(t), c.pos) }
+        if k == "adt" | k == "tup" | (c.exi == 1 & has(DEEP_KINDS, k)) {
+            deep_allow(t, c.ex, c.pos, c.what, set_new())
+        }
+    }
+}
+
+let PARAM_BASE = 1000000000
+
+fn param_key(f, i) { return PARAM_BASE + f * 16 + i }
+
+# ------------------------------------------------------------------ annotations and user types
+
+fn conv(te, pm) {
+    let k = nk[te]
+    if k == ast.K_TYTUPLE {
+        let items: list[Ty] = []
+        for c in kids[te] { push(items, conv(c, pm)) }
+        return TupT(items)
+    }
+    if k == ast.K_TYFN {
+        let ks = kids[te]
+        let ps: list[Ty] = []
+        for i in 0..len(ks) - 1 { push(ps, conv(ks[i], pm)) }
+        return FnT(ps, conv(ks[len(ks) - 1], pm))
+    }
+    let name = sv[te]
+    let args = kids[te]
+    match map_get(pm, name) {
+        Some(t) => { return t }
+        None => ()
+    }
+    if name == "_" { return new_tv() }
+    if name == "tensor" { return unsupported("tensors", te) }
+    if name == "map" { return MapT(conv(args[0], pm), conv(args[1], pm)) }
+    if has(CONTAINERS, name) { return TL(name, [conv(args[0], pm)]) }
+    if has(GROUND, name) { return TC(name) }
+    let ts: list[Ty] = []
+    for a in args { push(ts, conv(a, pm)) }
+    return TA(name, ts)
+}
+
+fn annotation(te) { return conv(te, tyvars) }
+
+fn fn_type(s) {
+    let n = len(strs[s])
+    let params: list[Ty] = []
+    for _ in 0..n { push(params, new_tv()) }
+    let r = new_tv()
+    let ks = kids[s]
+    let annotated = iv[s] == 1 | ks[1] >= 0
+    if len(strs2[s]) > 0 | annotated {
+        let pm = map_new()
+        for (k, v) in map_items(tyvars) { map_set(pm, k, v) }
+        for a in strs2[s] { map_set(pm, a, types.new_rigid(a)) }
+        map_set(fn_tyvars, s, pm)
+        if iv[s] == 1 {
+            for i in 0..n {
+                if ks[2 + i] >= 0 { params[i] = conv(ks[2 + i], pm) }
+            }
+        }
+        if ks[1] >= 0 { r = conv(ks[1], pm) }
+    }
+    return FnT(params, r)
+}
+
+fn release(grp) {
+    for s in grp {
+        let pm = map_get_or(fn_tyvars, s, map_new())
+        let has_s = has_scheme(s)
+        let sig = set_new()
+        let qs = empty_ints()
+        if has_s {
+            let sc = scheme_of(s)
+            for v in types.ftvs(sc.ty) { set_add(sig, v) }
+            qs = sc.qvars
+        }
+        for a in strs2[s] {
+            let v = types.tv_of(unwrap(map_get(pm, a)))
+            if has_s & set_has(sig, v) & -has_int(qs, v) {
+                fail(short(sv[s]) + ": type parameter " + a + " is not generic: the body ties it to a variable outside the function", s)
+            }
+            types.tv_rigid[v] = ""
+        }
+    }
+}
+
+fn annotated(te, t, pos, what) {
+    let at = annotation(te)
+    let want = show(at)
+    let got = show(t)
+    if unify_r(at, t) != "" { fail(what + " is annotated " + want + " but its value is " + got, te) }
+    return at
+}
+
+fn declare_types(decls) {
+    for d in decls {
+        let pm = map_new()
+        let ps: list[Ty] = []
+        for p in strs[d] {
+            let v = new_tv()
+            map_set(pm, p, v)
+            push(ps, v)
+        }
+        let fts: list[Ty] = []
+        let cnames: list[str] = []
+        let ctys: list[list[Ty]] = []
+        let is_rec = iv[d] == 0
+        if is_rec {
+            for t in kids[d] { push(fts, conv(t, pm)) }
+        } else {
+            for v in kids[d] {
+                push(cnames, sv[v])
+                let cs: list[Ty] = []
+                for t in kids[v] { push(cs, conv(t, pm)) }
+                push(ctys, cs)
+            }
+        }
+        map_set(decl_types, sv[d], Decl { params: ps, is_rec: is_rec, fnames: strs2[d], ftys: fts, cnames: cnames, ctys: ctys })
+        for tag in 0..len(cnames) {
+            map_set(ctor_type_name, cnames[tag], sv[d])
+            map_set(ctor_tag, cnames[tag], tag)
+        }
+    }
+}
+
+fn decl_of(name) { return unwrap(map_get(decl_types, name)) }
+
+fn decl_is_record(name) {
+    return match map_get(decl_types, name) {
+        Some(d) => d.is_rec
+        None => false
+    }
+}
+
+fn fresh_adt(name) {
+    let d = decl_of(name)
+    let args: list[Ty] = []
+    for _ in d.params { push(args, new_tv()) }
+    return TA(name, args)
+}
+
+fn decl_subst(d, t) {
+    let m = map_new()
+    let args = comps(find(t))
+    for i in 0..len(d.params) { map_set(m, types.tv_of(d.params[i]), args[i]) }
+    return m
+}
+
+# a record's field types (tag < 0), or constructor tag's field types
+fn field_types(t, tag) {
+    let d = decl_of(types.adt_name(find(t)))
+    let m = decl_subst(d, t)
+    let out: list[Ty] = []
+    if tag < 0 {
+        for ft in d.ftys { push(out, types.subst(ft, m)) }
+    } else {
+        for ft in d.ctys[tag] { push(out, types.subst(ft, m)) }
+    }
+    return out
+}
+
+fn components(t0) {
+    let t = find(t0)
+    let h = types.head(t)
+    if h == "tup" | h == "list" | h == "set" | h == "map" { return comps(t) }
+    let d = decl_of(types.adt_name(t))
+    if d.is_rec { return field_types(t, -1) }
+    let out: list[Ty] = []
+    for tag in 0..len(d.cnames) {
+        for ft in field_types(t, tag) { push(out, ft) }
+    }
+    return out
+}
+
+fn deep_allow(t, allowed, pos, what, seen) {
+    let key = show(t)
+    if set_has(seen, key) { return () }
+    set_add(seen, key)
+    for c in components(t) {
+        let k = kind(c)
+        if k == "?" { continue }
+        if -has(allowed, k) { fail(what + " is not defined on " + show(c) + " (in " + show(t) + ")", pos) }
+        if has(DEEP_KINDS, k) { deep_allow(c, allowed, pos, what, seen) }
+    }
+}
+
+fn check_hashable(t0, pos, what, outer, seen) {
+    let t = find(t0)
+    let k = kind(t)
+    if k == "?" { return () }
+    if -has(HASHABLE, k) {
+        let wh = ""
+        if -types.is_none(outer) { wh = " (in " + show(outer) + ")" }
+        fail(what + ": " + show(t) + " is not hashable" + wh +
+             " (keys are int, trit, logic, str, or tuples / user types of those)", pos)
+    }
+    if (k == "adt" | k == "tup") & -set_has(seen, show(t)) {
+        set_add(seen, show(t))
+        let o = outer
+        if types.is_none(outer) { o = t }
+        for c in components(t) { check_hashable(c, pos, what, o, seen) }
+    }
+}
+
+fn ctor_type(name, pos) {
+    let tname = unwrap(map_get(ctor_type_name, name))
+    let tag = unwrap(map_get(ctor_tag, name))
+    let t = fresh_adt(tname)
+    let fs = field_types(t, tag)
+    if len(fs) == 0 { return t }
+    if len(fs) > 8 { fail(name + ": the compiler passes at most 8 arguments", pos) }
+    return FnT(fs, t)
+}
+
+fn lit_type(name) {
+    if name == "trit" { return TRIT }
+    if name == "logic" { return LOGIC }
+    if name == "int" { return INT }
+    return UNIT
+}
+
+fn pattern(p, t) {
+    let k = nk[p]
+    if k == ast.K_PWILD { return () }
+    if k == ast.K_PUNIT {
+        unify(t, UNIT, -1)
+        return ()
+    }
+    if k == ast.K_PLIT {
+        unify(t, lit_type(sv[p]), -1)
+        return ()
+    }
+    if k == ast.K_PVAR {
+        define(sv[p], t, p)
+        return ()
+    }
+    if k == ast.K_PTUPLE {
+        let elems: list[Ty] = []
+        for _ in kids[p] { push(elems, new_tv()) }
+        unify(t, TupT(elems), p)
+        for i in 0..len(elems) { pattern(kids[p][i], elems[i]) }
+        return ()
+    }
+    if k == ast.K_PCTOR {
+        let name = sv[p]
+        let tname = unwrap(map_get(ctor_type_name, name))
+        let at = fresh_adt(tname)
+        unify(t, at, p)
+        let fs = field_types(at, unwrap(map_get(ctor_tag, name)))
+        let ks = kids[p]
+        for i in 0..min(len(ks), len(fs)) { pattern(ks[i], fs[i]) }
+        return ()
+    }
+    if k == ast.K_PRECORD {
+        let at = fresh_adt(sv[p])
+        unify(t, at, p)
+        let d = decl_of(sv[p])
+        let fs = field_types(at, -1)
+        let names = strs[p]
+        for i in 0..len(names) { pattern(kids[p][i], fs[index_of(d.fnames, names[i])]) }
+    }
+}
+
+fn general_match(node) {
+    let ks = kids[node]
+    let st = expr(ks[0])
+    let result = new_tv()
+    for i in 1..len(ks) {
+        let arm = ks[i]
+        push(scopes, new_scope())
+        push(defs, map_new())
+        pattern(kids[arm][0], st)
+        let guard = kids[arm][2]
+        if guard >= 0 { condition(guard) }
+        let body = kids[arm][1]
+        let bt = arm_value(body)
+        unify(result, bt, body)
+        pop_scope()
+    }
+    return result
+}
+
+fn arm_value(body) {
+    if nk[body] == ast.K_BLOCK { return block(body) }
+    return expr(body)
+}
+
+fn pop_scope() {
+    scopes = scopes[0..len(scopes) - 1]
+    defs = defs[0..len(defs) - 1]
+}
+
+fn record_lit(node) {
+    let tname = sv[node]
+    let ok = decl_is_record(tname)
+    if -ok { fail(quote(tname) + " is not a record type", node) }
+    let t = fresh_adt(tname)
+    let d = decl_of(tname)
+    let fs = field_types(t, -1)
+    let ks = kids[node]
+    if ks[0] >= 0 { unify(expr(ks[0]), t, ks[0]) }
+    let names = strs[node]
+    for i in 0..len(names) {
+        let f = names[i]
+        let v = ks[i + 1]
+        let fi = index_of(d.fnames, f)
+        if fi < 0 { fail(tname + " has no field " + quote(f), v) }
+        let cnt = 0
+        for g in names {
+            if g == f { cnt = cnt + 1 }
+        }
+        if cnt > 1 { fail("field " + quote(f) + " given twice", v) }
+        unify(expr(v), fs[fi], v)
+    }
+    let absent: list[str] = []
+    for f in d.fnames {
+        if -has(names, f) { push(absent, f) }
+    }
+    if len(absent) > 0 & ks[0] < 0 { fail(tname + " literal is missing " + join(absent, ", "), node) }
+    return t
+}
+
+# ------------------------------------------------------------------ definition groups
+
+# The Name nodes under n that no enclosing local binding shadows (compiler.free_names)
+fn free_names(n, bound, out) {
+    if n < 0 { return () }
+    let k = nk[n]
+    if k == ast.K_NAME {
+        if -set_has(bound, sv[n]) { push(out, n) }
+        return ()
+    }
+    if k == ast.K_FUNC {
+        free_names(kids[n][0], with_names(bound, strs[n]), out)
+        return ()
+    }
+    if k == ast.K_BLOCK {
+        let inner = copy_set(bound)
+        for s in kids[n] {
+            if nk[s] == ast.K_FUNC { set_add(inner, sv[s]) }
+        }
+        for s in kids[n] {
+            if nk[s] == ast.K_LET {
+                free_names(kids[s][0], copy_set(inner), out)
+                set_add(inner, sv[s])
+            } else if nk[s] == ast.K_LETPAT {
+                free_names(kids[s][1], copy_set(inner), out)
+                for v in ast.pvars(kids[s][0]) { set_add(inner, sv[v]) }
+            } else {
+                free_names(s, copy_set(inner), out)
+            }
+        }
+        return ()
+    }
+    if k == ast.K_FOR {
+        free_names(kids[n][0], bound, out)
+        free_names(kids[n][1], bound, out)
+        free_names(kids[n][2], with_names(bound, [sv[n]]), out)
+        return ()
+    }
+    if k == ast.K_MATCH {
+        let ks = kids[n]
+        free_names(ks[0], bound, out)
+        for i in 1..len(ks) {
+            let arm = ks[i]
+            let p = kids[arm][0]
+            let inner = bound
+            if ast.is_pattern_node(p) {
+                let names: list[str] = []
+                for v in ast.pvars(p) { push(names, sv[v]) }
+                inner = with_names(bound, names)
+            }
+            free_names(kids[arm][2], inner, out)
+            free_names(kids[arm][1], inner, out)
+        }
+        return ()
+    }
+    if k == ast.K_TYPEDECL { return () }
+    if k == ast.K_ARM {
+        free_names(kids[n][2], bound, out)
+        free_names(kids[n][1], bound, out)
+        return ()
+    }
+    if k == ast.K_LETPAT {  # (outside a block: its pattern's nodes, then the value)
+        free_names(kids[n][0], bound, out)
+        free_names(kids[n][1], bound, out)
+        free_names(kids[n][2], bound, out)
+        return ()
+    }
+    if k == ast.K_RECORD {
+        let ks = kids[n]
+        for i in 1..len(ks) { free_names(ks[i], bound, out) }
+        free_names(ks[0], bound, out)
+        return ()
+    }
+    for c in kids[n] { free_names(c, bound, out) }
+}
+
+fn copy_set(s) {
+    let out = set_new()
+    for x in set_items(s) { set_add(out, x) }
+    return out
+}
+
+fn with_names(s, names) {
+    let out = copy_set(s)
+    for x in names { set_add(out, x) }
+    return out
+}
+
+fn free_of(n) {
+    let out: list[int] = []
+    free_names(n, set_new(), out)
+    return out
+}
+
+# Tarjan's strongly connected components over deps (node -> nodes), callees first
+type Tarjan = { index: map[int, int], low: map[int, int], stack: list[int], on: set[int], out: list[list[int]] }
+
+fn tarjan(nodes, deps) {
+    let tj = Tarjan { index: map_new(), low: map_new(), stack: [], on: set_new(), out: [] }
+    for n in nodes {
+        if -map_has(tj.index, n) { visit(tj, n, deps) }
+    }
+    return tj.out
+}
+
+fn visit(tj, n, deps) {
+    let i = len(map_keys(tj.index))
+    map_set(tj.index, n, i)
+    map_set(tj.low, n, i)
+    push(tj.stack, n)
+    set_add(tj.on, n)
+    for m in unwrap(map_get(deps, n)) {
+        if -map_has(tj.index, m) {
+            visit(tj, m, deps)
+            map_set(tj.low, n, min(unwrap(map_get(tj.low, n)), unwrap(map_get(tj.low, m))))
+        } else if set_has(tj.on, m) {
+            map_set(tj.low, n, min(unwrap(map_get(tj.low, n)), unwrap(map_get(tj.index, m))))
+        }
+    }
+    if unwrap(map_get(tj.low, n)) == unwrap(map_get(tj.index, n)) {
+        let grp: list[int] = []
+        while true {
+            let m = pop(tj.stack)
+            set_remove(tj.on, m)
+            push(grp, m)
+            if m == n { break }
+        }
+        let rev: list[int] = []
+        let j = len(grp) - 1
+        while j >= 0 {
+            push(rev, grp[j])
+            j = j - 1
+        }
+        push(tj.out, rev)
+    }
+}
+
+fn call_groups() {
+    let nodes: list[int] = []
+    for (_, f) in map_items(funcs) { push(nodes, f) }
+    let deps = map_new()
+    for n in nodes {
+        let ds: list[int] = []
+        for c in free_of(n) {
+            match map_get(funcs, sv[c]) {
+                Some(f) => push(ds, f)
+                None => ()
+            }
+        }
+        map_set(deps, n, ds)
+    }
+    return tarjan(nodes, deps)
+}
+
+# ------------------------------------------------------------------ scopes
+
+fn scope_lookup(sc, name) { return map_get(sc.m, name) }
+
+fn bound(name) {
+    for sc in scopes {
+        if map_has(sc.m, name) { return true }
+    }
+    return false
+}
+
+fn lookup(name, pos, node) {
+    let j = len(scopes) - 1
+    while j >= 0 {
+        match map_get(scopes[j].m, name) {
+            Some(b) => { return lookup_at(j, name, b, node) }
+            None => ()
+        }
+        j = j - 1
+    }
+    if name == "INT_MAX" { return INT }
+    if name == "PI" | name == "E" { return FLOAT }
+    return fail("undefined name " + quote(name), pos)
+}
+
+fn lookup_at(j, name, b, node) {
+    if j > 0 {
+        let crossed = false
+        for fi in 0..len(frame_base) {
+            if frame_has[fi] & frame_base[fi] > j {
+                let caps = frame_caps[fi]
+                if -map_has(caps, name) { map_set(caps, name, map_get_or(defs[j], name, -1)) }
+                crossed = true
+            }
+        }
+        if crossed { set_add(boxed, map_get_or(defs[j], name, -1)) }
+    } else {
+        if scopes[0].id == 0 { set_add(used_globals, name) }
+    }
+    let key = -1
+    if j < len(defs) { key = map_get_or(defs[j], name, -1) }
+    if set_has(unchecked, key) & -set_has(group, key) { set_add(premature, key) }
+    if node >= 0 & set_has(undefined, key) {
+        map_set(forward_refs, node, name)
+        set_add(forward_decl, key)
+    }
+    if node >= 0 & map_has(fn_bindings, key) {
+        let fnode = unwrap(map_get(fn_bindings, key))
+        match b {
+            VS(f) => { return instantiate(node, fnode, scheme_of(f)) }
+            VT(_) => same_instance(node, fnode)
+        }
+    }
+    return match b {
+        VT(t) => t
+        VS(f) => scheme_of(f).ty
+    }
+}
+
+fn block(node) {
+    push(scopes, new_scope())
+    push(defs, map_new())
+    let stmts = kids[node]
+    let counts = map_new()
+    let assigned = set_new()
+    for s in stmts {
+        let k = nk[s]
+        if k == ast.K_LET | k == ast.K_FUNC {
+            let add = 2
+            if k == ast.K_FUNC { add = 1 }
+            map_set(counts, sv[s], map_get_or(counts, sv[s], 0) + add)
+        }
+        for n in ast.walked(s) {
+            if nk[n] == ast.K_ASSIGN { set_add(assigned, sv[n]) }
+        }
+    }
+    let multi = set_new()
+    for (n, c) in map_items(counts) {
+        if c > 1 { set_add(multi, n) }
+    }
+    push(blocks_multi, multi)
+    push(blocks_assigned, assigned)
+    let decl = map_new()  # Func node -> its index
+    for i in 0..len(stmts) {
+        let s = stmts[i]
+        if nk[s] == ast.K_FUNC {
+            let name = sv[s]
+            if map_get_or(counts, name, 0) == 1 & -set_has(assigned, name) & -bound(name) & -is_func(name) &
+                    -is_builtin(name) & -set_has(poly_set, name) & name != "print" & name != "INT_MAX" {
+                map_set(scopes[len(scopes) - 1].m, name, VT(fn_type(s)))
+                map_set(defs[len(defs) - 1], name, s)
+                set_add(undefined, s)
+                set_add(unchecked, s)
+                map_set(decl, s, i)
+            }
+        }
+    }
+    let ready = block_groups(stmts, decl)
+    let snap_scope = map_new()
+    let snap_defs = map_new()
+    let t = UNIT
+    for i in 0..len(stmts) {
+        let s = stmts[i]
+        if map_has(decl, s) {
+            set_remove(undefined, s)
+            map_set(snap_scope, s, copy_map(scopes[len(scopes) - 1].m))
+            map_set(snap_defs, s, copy_imap(defs[len(defs) - 1]))
+            t = UNIT
+        } else {
+            t = stmt(s)
+        }
+        match map_get(ready, i) {
+            Some(gs) => {
+                for g in gs { func_group(g, decl, snap_scope, snap_defs) }
+            }
+            None => ()
+        }
+    }
+    blocks_multi = blocks_multi[0..len(blocks_multi) - 1]
+    blocks_assigned = blocks_assigned[0..len(blocks_assigned) - 1]
+    pop_scope()
+    return t
+}
+
+fn copy_map(m) {
+    let out = map_new()
+    for (k, v) in map_items(m) { map_set(out, k, v) }
+    return out
+}
+
+fn copy_imap(m) {
+    let out = map_new()
+    for (k, v) in map_items(m) { map_set(out, k, v) }
+    return out
+}
+
+fn block_groups(stmts, decl) {
+    let fs: list[int] = []
+    let by_name = map_new()
+    for s in stmts {
+        if map_has(decl, s) {
+            push(fs, s)
+            map_set(by_name, sv[s], s)
+        }
+    }
+    let deps = map_new()
+    for f in fs {
+        let ds: list[int] = []
+        for n in free_of(f) {
+            match map_get(by_name, sv[n]) {
+                Some(g) => push(ds, g)
+                None => ()
+            }
+        }
+        map_set(deps, f, ds)
+    }
+    let ready = map_new()  # statement index -> groups checked after it
+    let comp = map_new()
+    for grp0 in tarjan(fs, deps) {
+        let grp = sort_by_decl(grp0, decl)
+        let at = -1
+        for g in grp { at = max(at, unwrap(map_get(decl, g))) }
+        for g in grp {
+            for d in unwrap(map_get(deps, g)) {
+                match map_get(comp, d) {
+                    Some(c) => { at = max(at, c) }
+                    None => ()
+                }
+            }
+        }
+        for g in grp { map_set(comp, g, at) }
+        let none: list[list[int]] = []
+        let gs = map_get_or(ready, at, none)
+        push(gs, grp)
+        map_set(ready, at, gs)
+    }
+    return ready
+}
+
+fn sort_by_decl(grp, decl) {
+    let out: list[int] = []
+    for g in grp { push(out, g) }
+    let n = len(out)
+    for i in 1..n {
+        let j = i
+        while j > 0 {
+            if unwrap(map_get(decl, out[j - 1])) > unwrap(map_get(decl, out[j])) {
+                let tmp = out[j]
+                out[j] = out[j - 1]
+                out[j - 1] = tmp
+                j = j - 1
+            } else {
+                j = 0
+            }
+        }
+    }
+    return out
+}
+
+fn func_group(grp, decl, snap_scope, snap_defs) {
+    let generic = true
+    for s in grp {
+        if set_has(premature, s) { generic = false }
+    }
+    if generic {
+        for s in grp { map_set(fn_bindings, s, s) }
+    }
+    let top = len(scopes) - 1
+    let fts: list[Ty] = []
+    for s in grp {
+        push(fts, match unwrap(map_get(scopes[top].m, sv[s])) {
+            VT(t) => t
+            VS(f) => scheme_of(f).ty
+        })
+    }
+    let mk = mark()
+    let saved_group = group
+    group = set_of(grp)
+    for gi in 0..len(grp) {
+        let s = grp[gi]
+        let sc = scopes[top]
+        let dm = defs[len(defs) - 1]
+        let old: map[str, SV] = unwrap(map_get(snap_scope, s))
+        let olddefs: map[str, int] = unwrap(map_get(snap_defs, s))
+        let merged = new_scope()
+        for (k, v) in map_items(old) { map_set(merged.m, k, v) }
+        for (n, key) in map_items(olddefs) {
+            if map_has(decl, key) { map_set(merged.m, n, unwrap(map_get(sc.m, n))) }
+        }
+        scopes[top] = merged
+        defs[len(defs) - 1] = olddefs
+        let later = set_new()
+        let mine_i = unwrap(map_get(decl, s))
+        for (k, i) in map_items(decl) {
+            if i > mine_i { set_add(later, k) }
+        }
+        let saved_undefined = undefined
+        undefined = copy_set(saved_undefined)
+        for k in set_items(later) { set_add(undefined, k) }
+        func_body(s, fts[gi])
+        undefined = saved_undefined
+        scopes[top] = sc
+        defs[len(defs) - 1] = dm
+    }
+    group = saved_group
+    for s in grp { set_remove(unchecked, s) }
+    if generic {
+        let sc = scopes[top]
+        let names: list[str] = []
+        for s in grp { push(names, sv[s]) }
+        let qs = generalize(grp, fts, mk, sc.id, names)
+        if len(qs) > 0 {
+            for s in grp { map_set(sc.m, sv[s], VS(s)) }
+            release(grp)
+        } else {
+            release(grp)
+            for s in grp { map_remove(schemes, s) }
+        }
+    } else {
+        release(grp)
+    }
+}
+
+fn define(name, t0, node) {
+    let t = t0
+    let key = node
+    let top = len(scopes) - 1
+    if len(scopes) == 1 & map_has(global_vars.m, name) {
+        if -map_has(scopes[0].m, name) | set_has(used_globals, name) {
+            let gt = vt_of(unwrap(map_get(global_vars.m, name)))
+            unify(gt, t, node)
+            t = gt
+        }
+    } else if len(scopes) > 1 & map_has(scopes[top].m, name) {
+        let old = unwrap(map_get(defs[top], name))
+        map_set(alias, key, old)
+        push(relets, Relet { key: old, old: vt_of(unwrap(map_get(scopes[top].m, name))), new: t, pos: node })
+        key = old
+    }
+    map_set(scopes[top].m, name, VT(t))
+    map_set(defs[top], name, key)
+}
+
+fn vt_of(b) {
+    return match b {
+        VT(t) => t
+        VS(f) => scheme_of(f).ty
+    }
+}
+
+fn nested_func(s) {
+    let multi = set_new()
+    let assigned = set_new()
+    let in_block = len(blocks_multi) > 0
+    if in_block {
+        multi = blocks_multi[len(blocks_multi) - 1]
+        assigned = blocks_assigned[len(blocks_assigned) - 1]
+    }
+    let ft = fn_type(s)
+    define(sv[s], ft, s)
+    let generic = in_block & -set_has(multi, sv[s]) & -set_has(assigned, sv[s]) & -map_has(alias, s)
+    let top = len(scopes) - 1
+    if generic { map_set(fn_bindings, unwrap(map_get(defs[top], sv[s])), s) }
+    let mk = mark()
+    func_body(s, ft)
+    if generic {
+        let sc = scopes[top]
+        let qs = generalize([s], [ft], mk, sc.id, [sv[s]])
+        if len(qs) > 0 {
+            map_set(sc.m, sv[s], VS(s))
+            release([s])
+        } else {
+            release([s])
+            map_remove(schemes, s)
+        }
+    } else {
+        release([s])
+    }
+}
+
+fn func_body(s, ft) {
+    let name = sv[s]
+    if name == "print" | name == "INT_MAX" { fail(quote(name) + " is already defined", s) }
+    if len(strs[s]) > 8 { fail(name + "(): the compiler passes at most 8 arguments", s) }
+    push(nested, s)
+    let p = -1
+    if len(fstack) > 0 { p = fstack[len(fstack) - 1] }
+    map_set(parent, s, p)
+    let caps = map_new()
+    let saved = ret
+    push(frame_base, len(scopes))
+    push(frame_caps, caps)
+    push(frame_has, true)
+    let ps = new_scope()
+    let pd = map_new()
+    let params = types.fn_params(ft)
+    for i in 0..len(strs[s]) {
+        map_set(ps.m, strs[s][i], VT(params[i]))
+        map_set(pd, strs[s][i], param_key(s, i))
+    }
+    push(scopes, ps)
+    push(defs, pd)
+    ret = types.fn_ret(ft)
+    push(rets, ret)
+    push(fstack, s)
+    let saved_tyvars = tyvars
+    tyvars = map_get_or(fn_tyvars, s, tyvars)
+    block(kids[s][0])
+    no_return(s, types.fn_ret(ft))
+    tyvars = saved_tyvars
+    fstack = fstack[0..len(fstack) - 1]
+    rets = rets[0..len(rets) - 1]
+    pop_scope()
+    frame_base = frame_base[0..len(frame_base) - 1]
+    frame_caps = frame_caps[0..len(frame_caps) - 1]
+    frame_has = frame_has[0..len(frame_has) - 1]
+    ret = saved
+    map_set(captures, s, map_keys(caps))
+}
+
+fn own_has_return(body, with_value) {
+    for n in ast.owned(body) {
+        if nk[n] == ast.K_RETURN {
+            if -with_value | kids[n][0] >= 0 { return true }
+        }
+    }
+    return false
+}
+
+fn no_return(s, r) {
+    let fr = find(r)
+    let i = types.tv_of(fr)
+    let flexible = false
+    if i >= 0 { flexible = types.tv_rigid[i] == "" }
+    if flexible & -own_has_return(kids[s][0], false) {
+        unify(r, UNIT, s)
+    } else if kids[s][1] >= 0 & -own_has_return(kids[s][0], true) {
+        if -types.is_ground(fr, "unit") {
+            fail(short(sv[s]) + " is annotated to return " + show(r) + " but has no `return value` statement", kids[s][1])
+        }
+    }
+}
+
+fn returned(value, pos) {
+    let t = UNIT
+    if value >= 0 { t = expr(value) }
+    let s = -1
+    if len(fstack) > 0 { s = fstack[len(fstack) - 1] }
+    let ann = false
+    if s >= 0 { ann = kids[s][1] >= 0 }
+    if -ann {
+        let r = find(ret)
+        let e = unify_r(ret, t)
+        if e != "" {
+            let uses_try = false
+            if s >= 0 {
+                for n in ast.owned(kids[s][0]) {
+                    if nk[n] == ast.K_TRY { uses_try = true }
+                }
+            }
+            if -(s >= 0 & types.head(r) == "adt" & uses_try) { fail(e, pos) }
+            fail("this function returns " + show(r) + " because it uses '?', but this return gives " + show(t), pos)
+        }
+        return ()
+    }
+    let want = show(ret)
+    let got = show(t)
+    if unify_r(ret, t) != "" {
+        let p = pos
+        if value >= 0 { p = value }
+        fail(short(sv[s]) + " is annotated to return " + want + " but returns " + got, p)
+    }
+}
+
+fn argument(a, p, fnode, i) {
+    let t = expr(a)
+    let ann = -1
+    if fnode >= 0 {
+        if iv[fnode] == 1 & i < len(strs[fnode]) { ann = kids[fnode][2 + i] }
+    }
+    if ann < 0 {
+        unify(t, p, a)
+        return ()
+    }
+    let want = show(p)
+    let got = show(t)
+    if unify_r(t, p) != "" {
+        fail(short(sv[fnode]) + "(): parameter " + strs[fnode][i] + " is annotated " + want + " but the argument is " + got, a)
+    }
+}
+
+# ------------------------------------------------------------------ statements
+
+fn stmt(s) {
+    let k = nk[s]
+    let ks = kids[s]
+    if k == ast.K_LET {
+        let t = expr(ks[0])
+        if ks[1] >= 0 { t = annotated(ks[1], t, s, short(sv[s])) }
+        define(sv[s], t, s)
+        return UNIT
+    }
+    if k == ast.K_ASSIGN {
+        let name = sv[s]
+        unify(lookup(name, s, -1), expr(ks[0]), s)
+        return UNIT
+    }
+    if k == ast.K_FUNC {
+        nested_func(s)
+        return UNIT
+    }
+    if k == ast.K_TYPEDECL { return UNIT }
+    if k == ast.K_LETPAT {
+        let t = expr(ks[1])
+        if ks[2] >= 0 { t = annotated(ks[2], t, s, "the pattern") }
+        pattern(ks[0], t)
+        return UNIT
+    }
+    if k == ast.K_RETURN {
+        if types.is_none(ret) { fail("return outside a function", s) }
+        returned(ks[0], s)
+        return UNIT
+    }
+    if k == ast.K_IF {
+        condition(ks[0])
+        block(ks[1])
+        if ks[2] >= 0 {
+            if nk[ks[2]] == ast.K_IF {
+                stmt(ks[2])
+            } else {
+                block(ks[2])
+            }
+        }
+        return UNIT
+    }
+    if k == ast.K_WHILE {
+        condition(ks[0])
+        block(ks[1])
+        return UNIT
+    }
+    if k == ast.K_SETINDEX {
+        let ot = expr(ks[0])
+        let vt = expr(ks[1])
+        unify(vt, INT, ks[1])
+        let how = "set-expr"
+        if nk[ks[0]] == ast.K_NAME { how = "set" }
+        when_known(con("index", [ot, expr(ks[2])], [how], 0, s, "this element assignment"))
+        return UNIT
+    }
+    if k == ast.K_FOR {
+        let vt = INT
+        if ks[1] >= 0 {
+            unify(expr(ks[0]), INT, ks[0])
+            unify(expr(ks[1]), INT, ks[1])
+        } else {
+            vt = new_tv()
+            log_type(vt)
+            let lt = expr(ks[0])
+            when_known(con("iter", [lt, vt], [""], 0, s, "this for loop"))
+        }
+        let sc = new_scope()
+        map_set(sc.m, sv[s], VT(vt))
+        push(scopes, sc)
+        let dm = map_new()
+        map_set(dm, sv[s], s)
+        push(defs, dm)
+        block(ks[2])
+        pop_scope()
+        return UNIT
+    }
+    if k == ast.K_BREAK | k == ast.K_CONTINUE { return new_tv() }
+    if k == ast.K_BLOCK { return block(s) }
+    if k == ast.K_OTHER { return unsupported(ast.other_name[s], s) }
+    return expr(s)
+}
+
+fn condition(node) {
+    let t = find(expr(node))
+    if -types.is_tv(t) & -types.is_ground(t, "logic") { fail("condition must be logic, got " + show(t), node) }
+    unify(t, LOGIC, node)
+}
+
+# ------------------------------------------------------------------ expressions
+
+fn expr(node) {
+    match map_get(pretyped, node) {
+        Some(t) => {
+            map_remove(pretyped, node)
+            return t
+        }
+        None => ()
+    }
+    let k = nk[node]
+    if k == ast.K_CALL {
+        let f = kids[node][0]
+        if nk[f] == ast.K_NAME {
+            let name = sv[f]
+            if set_has(OVERLOADS, name) & -bound(name) & -is_func(name) {
+                let args = kids[node][1..len(kids[node])]
+                let ts: list[Ty] = []
+                for a in args { push(ts, expr(a)) }
+                let t = NONE
+                if maybe_tensor(ts) {
+                    t = unsupported("tensors", node)
+                } else if overload_undecided(name, ts) {
+                    t = tensor_deferred(ts, "over", name, node, name + "()")
+                } else {
+                    for i in 0..len(args) { map_set(pretyped, args[i], ts[i]) }
+                    t = expr_(node)
+                }
+                types_of[node] = t
+                log_type(t)
+                return t
+            }
+        }
+    }
+    let t = expr_(node)
+    types_of[node] = t
+    log_type(t)
+    if k == ast.K_CALL {
+        let f = kids[node][0]
+        if nk[f] == ast.K_NAME {
+            let name0 = sv[f]
+            let name = name0
+            if name == "len" { name = "len.map" }
+            let bfn = binding(name)
+            if bfn != "" & -bound(name0) & -is_func(name0) {
+                let nargs = len(kids[node]) - 1
+                if -(name == "join" & nargs != 2) {
+                    let ats: list[Ty] = []
+                    for a in kids[node][1..len(kids[node])] { push(ats, types_of[a]) }
+                    push(std_calls, StdCall { node: node, fname: bfn, args: ats, ret: t })
+                }
+            }
+        }
+    }
+    return t
+}
+
+# the std function a builtin is bound to (std.BINDINGS), or ""
+fn binding(name) {
+    if name == "len.map" { return "std.map.map_len" }
+    if has(MAP_NAMES, name) { return "std.map." + name }
+    if has(STRING_BINDINGS, name) { return "std.strings." + name }
+    return ""
+}
+
+fn rep(t0) {
+    let t = find(t0)
+    let h = types.head(t)
+    if h == "map" { return TA("std.map.Map", comps(t)) }
+    if h == "set" { return TA("std.map.Map", [comps(t)[0], INT]) }
+    return t
+}
+
+fn bind_std() {
+    for c in std_calls {
+        if c.fname == "std.map.map_len" {
+            let k = kind(c.args[0])
+            if k != "map" & k != "set" { continue }
+        }
+        let fnode = func_node(c.fname)
+        let t = instantiate(c.node, fnode, scheme_of(fnode))
+        let args = c.args
+        let r = c.ret
+        if starts_with(c.fname, "std.map.") {
+            if len(args) > 0 {
+                let a2: list[Ty] = [rep(args[0])]
+                for x in args[1..len(args)] { push(a2, x) }
+                args = a2
+            }
+            if ends_with(c.fname, "_new") | ends_with(c.fname, "_of") { r = rep(r) }
+        }
+        unify(t, FnT(args, r), c.node)
+    }
+    std_calls = []
+}
+
+fn expr_(node) {
+    let k = nk[node]
+    let ks = kids[node]
+    if k == ast.K_UNIT { return UNIT }
+    if k == ast.K_INT { return INT }
+    if k == ast.K_FLOAT { return FLOAT }
+    if k == ast.K_STR { return STR }
+    if k == ast.K_BOOL { return fail("the compiler does not support bool values yet", node) }
+    if k == ast.K_LIST {
+        let elem = new_tv()
+        for item in ks { unify(elem, expr(item), item) }
+        return ListT(elem)
+    }
+    if k == ast.K_INDEX {
+        let ot = expr(ks[0])
+        let result = new_tv()
+        unify(expr(ks[1]), INT, ks[1])
+        when_known(con("index", [ot, result], [""], 0, node, "this index"))
+        return result
+    }
+    if k == ast.K_SLICE {
+        let ot = expr(ks[0])
+        let result = new_tv()
+        unify(expr(ks[1]), INT, ks[1])
+        unify(expr(ks[2]), INT, ks[2])
+        when_known(con("slice", [ot, result], [""], 0, node, "this slice"))
+        return result
+    }
+    if k == ast.K_FIELD {
+        let ot = expr(ks[0])
+        let result = new_tv()
+        when_known(con("field", [ot, result], [sv[node]], 0, node, "field " + quote(sv[node])))
+        return result
+    }
+    if k == ast.K_SPAWN { return unsupported("tasks", node) }
+    if k == ast.K_TRIT { return TRIT }
+    if k == ast.K_LOGIC { return LOGIC }
+    if k == ast.K_NAME & is_ctor(sv[node]) & -bound(sv[node]) { return ctor_type(sv[node], node) }
+    if k == ast.K_RECORD { return record_lit(node) }
+    if k == ast.K_TUPLE {
+        let items: list[Ty] = []
+        for i in ks { push(items, expr(i)) }
+        return TupT(items)
+    }
+    if k == ast.K_TINDEX {
+        let ot = expr(ks[0])
+        let result = new_tv()
+        when_known(con("tindex", [ot, result], [""], iv[node], node, format("tuple index .{}", iv[node])))
+        return result
+    }
+    if k == ast.K_NAME {
+        let name = sv[node]
+        if is_func(name) & -bound(name) { return top_ref(name, node) }
+        return lookup(name, node, node)
+    }
+    if k == ast.K_UNARY {
+        let t = expr(ks[0])
+        if sv[node] == "-" {
+            allow(t, ["int", "trit", "logic", "float", "tvec", "tfloat", "rational", "decimal", "tensor"], node, "'-'")
+        } else {
+            allow(t, ["int", "trit", "tvec", "tensor"], node, "'" + sv[node] + "'")
+        }
+        return t
+    }
+    if k == ast.K_BINARY { return binary(node) }
+    if k == ast.K_CALL { return call(node) }
+    if k == ast.K_MATCH {
+        if iv[node] == 1 { return general_match(node) }
+        return simple_match(node)
+    }
+    if k == ast.K_BLOCK {
+        if iv[node] == 1 { return unsupported("fused blocks", node) }
+        return block(node)
+    }
+    if k == ast.K_TRY {
+        if types.is_none(ret) { fail("'?' outside a function", node) }
+        let result = new_tv()
+        let vt = expr(ks[0])
+        when_known(con("try", [vt, ret, result], [""], 0, node, "'?'"))
+        return result
+    }
+    if k == ast.K_OTHER { return unsupported(ast.other_name[node], node) }
+    return fail("the compiler does not support this node yet", node)
+}
+
+fn binary(node) {
+    let ks = kids[node]
+    let op = sv[node]
+    let lt = expr(ks[0])
+    let rt = expr(ks[1])
+    if op == "@" { return unsupported("tensors", node) }
+    if maybe_tensor([lt, rt]) { return unsupported("tensors", node) }
+    let arith = op == "+" | op == "-" | op == "*" | op == "/"
+    if arith & fvec_float(lt, rt) { return TC("floats") }
+    if (arith | op == "&" | op == "|") & undecided(lt, rt) {
+        return tensor_deferred([lt, rt], "arith", op, node, "'" + op + "'")
+    }
+    unify(lt, rt, node)
+    if has(COMPARISONS, op) {
+        if op == "==" | op == "!=" {
+            allow(lt, ["int", "trit", "logic", "float", "tvec", "str", "tfloat", "rational", "decimal", "adt", "tup", "tensor"], node, "'" + op + "'")
+        } else {
+            allow(lt, ["int", "trit", "float", "str", "tfloat", "rational", "decimal"], node, "'" + op + "'")
+        }
+        if op == "<=>" { return TRIT }
+        return LOGIC
+    }
+    if op == "&" | op == "|" {
+        allow(lt, ARITH_BIT, node, "'" + op + "'")
+    } else if arith {
+        if op == "+" {
+            allow(lt, ARITH_PLUS, node, "'" + op + "'")
+        } else {
+            allow(lt, ARITH_NUM, node, "'" + op + "'")
+        }
+    } else {
+        unify(lt, INT, node)
+    }
+    return lt
+}
+
+fn simple_match(node) {
+    let ks = kids[node]
+    let subject = ks[0]
+    if nk[subject] == ast.K_FIELD & sv[subject] == "ok" { return unsupported("recv results", node) }
+    let st = expr(subject)
+    let result = new_tv()
+    for i in 1..len(ks) {
+        let arm = ks[i]
+        let p = kids[arm][0]
+        if nk[p] != ast.K_PWILD {
+            let lt = UNIT
+            if nk[p] == ast.K_PLIT { lt = lit_type(sv[p]) }
+            unify(st, lt, node)
+        }
+        let body = kids[arm][1]
+        let bt = arm_value(body)
+        unify(result, bt, body)
+    }
+    return result
+}
+
+fn call(node) {
+    let ks = kids[node]
+    let func = ks[0]
+    let args = ks[1..len(ks)]
+    if nk[func] != ast.K_NAME | bound(sv[func]) {
+        if nk[func] == ast.K_NAME {
+            if sv[func] == "print" { return print_call(args) }
+            if starts_with(sv[func], "prim.") { return prim_call(sv[func][5..len(sv[func])], args, node) }
+            if is_ctor(sv[func]) & -bound(sv[func]) { return ctor_call(func, args, node) }
+        }
+        return value_call(func, args, node)
+    }
+    let name = sv[func]
+    if name == "print" { return print_call(args) }
+    if starts_with(name, "prim.") { return prim_call(name[5..len(name)], args, node) }
+    if name == "launch" & -is_func(name) { return unsupported("gpu kernels", node) }
+    if is_ctor(name) { return ctor_call(func, args, node) }
+    if set_has(TTY_FNS, name) & -is_func(name) { return unsupported("tensors", node) }
+    if set_has(poly_set, name) & -is_func(name) { return polymorphic(name, args, node) }
+    if is_builtin(name) | is_func(name) {
+        let params = empty_tys()
+        let r = NONE
+        let fnode = -1
+        if is_func(name) {
+            let ft = find(top_ref(name, func))
+            params = types.fn_params(ft)
+            r = types.fn_ret(ft)
+            fnode = func_node(name)
+        } else {
+            params = unwrap(map_get(builtin_params, name))
+            r = unwrap(map_get(builtin_ret, name))
+            if -set_has(std_builtin, name) & -supported_builtin(name) { return unsupported("builtin " + name, node) }
+        }
+        if len(args) != len(params) { fail(format("{}() takes {} arguments, got {}", name, len(params), len(args)), node) }
+        for i in 0..len(args) { argument(args[i], params[i], fnode, i) }
+        return r
+    }
+    return fail("undefined name " + quote(name), node)
+}
+
+# builtins outside STD_BUILTINS the tern compiler lowers (CodeGen.call)
+fn supported_builtin(name) {
+    return has(["tern", "sign", "clock_ns", "logic", "trit", "bit_and", "bit_or", "bit_xor", "bit_shl", "bit_shr",
+        "ints_zeros", "floats_zeros", "tvec", "tvec_of", "tvec_zeros", "tvec_get", "tvec_len", "tvec_list", "tvec_int",
+        "tvec_count", "tvec_all", "tvec_dot", "tvec_any"], name)
+}
+
+fn print_call(args) {
+    for a in args { allow_printable(expr(a), a, "print") }
+    return UNIT
+}
+
+fn ctor_call(fname, args, node) {
+    let name = sv[fname]
+    let ft = find(expr(fname))
+    if types.head(ft) != "fn" { fail(show(ft) + " is not callable", node) }
+    let ps = types.fn_params(ft)
+    if len(args) != len(ps) { fail(format("{}() takes {} arguments, got {}", name, len(ps), len(args)), node) }
+    for i in 0..len(args) { unify(expr(args[i]), ps[i], args[i]) }
+    return types.fn_ret(ft)
+}
+
+fn value_call(func, args, node) {
+    let ft = expr(func)
+    if len(args) > 8 { fail("the compiler passes at most 8 arguments", args[8]) }
+    let t = find(ft)
+    if -types.is_tv(t) & types.head(t) != "fn" { fail(show(t) + " is not callable", node) }
+    if types.head(t) == "fn" {
+        let n = len(comps(t)) - 1
+        if n != len(args) { fail(format("function takes {} arguments, got {}", n, len(args)), node) }
+    }
+    let ps: list[Ty] = []
+    for _ in args { push(ps, new_tv()) }
+    let r = new_tv()
+    unify(ft, FnT(ps, r), node)
+    let fnode = -1
+    if nk[func] == ast.K_NAME {
+        match map_get(insts, func) {
+            Some(inst) => { fnode = inst.fnode }
+            None => ()
+        }
+    }
+    for i in 0..len(args) { argument(args[i], ps[i], fnode, i) }
+    return r
+}
+
+fn polymorphic(name, args, node) {
+    if has(MAP_NAMES, name) { return map_call(name, args, node) }
+    if set_has(CONC, name) {
+        if name == "join" & len(args) == 2 {
+            let ps = unwrap(map_get(builtin_params, "join"))
+            for i in 0..2 { unify(expr(args[i]), ps[i], args[i]) }
+            return unwrap(map_get(builtin_ret, "join"))
+        }
+        return unsupported("tasks and channels", node)
+    }
+    if name == "float" | has(NUMS, name) { return number_call(name, args, node) }
+    if set_has(STD_POLY, name) { return std_call(name, args, node) }
+    if has(RESULT_NAMES, name) { return result_call(name, args, node) }
+    let arity = 1
+    if name == "push" | name == "save_ints" { arity = 2 }
+    if len(args) != arity { fail(format("{}() takes {} arguments, got {}", name, arity, len(args)), node) }
+    let ts: list[Ty] = []
+    for a in args { push(ts, expr(a)) }
+    if name == "int" {
+        allow(ts[0], ["trit", "float", "tfloat", "rational", "decimal"], node, "int()")
+        return INT
+    }
+    if name == "len" {
+        allow(ts[0], ["list", "ints", "floats", "tvec", "str", "map", "set", "tensor"], node, "len()")
+        return INT
+    }
+    if name == "push" {
+        unify(ts[0], ListT(ts[1]), node)
+        return UNIT
+    }
+    unify(ts[0], STR, node)
+    when_known(con("ints", [ts[1]], [""], 0, node, "save_ints()"))
+    return UNIT
+}
+
+fn prim_call(name, args, node) {
+    let a = new_tv()
+    let b = new_tv()
+    let ps: list[Ty] = []
+    let r = UNIT
+    if name == "hash" {
+        ps = [a]
+        r = INT
+    } else if name == "key_eq" {
+        ps = [a, a]
+        r = LOGIC
+    } else if name == "bit_and" {
+        ps = [INT, INT]
+        r = INT
+    } else if name == "len" {
+        ps = [ListT(a)]
+        r = INT
+    } else if name == "push" {
+        ps = [ListT(a), a]
+    } else if name == "list_truncate" | name == "reserve" {
+        ps = [ListT(a), INT]
+    } else if name == "list_fill" {
+        ps = [ListT(a), INT, a]
+    } else if name == "int_zeros" {
+        ps = [ListT(INT), INT]
+    } else if name == "str_len" {
+        ps = [STR]
+        r = INT
+    } else if name == "byte" {
+        ps = [STR, INT]
+        r = INT
+    } else if name == "str_slice" {
+        ps = [STR, INT, INT]
+        r = STR
+    } else if name == "str_concat" {
+        ps = [ListT(STR)]
+        r = STR
+    } else if name == "fail" {
+        ps = [STR]
+        r = b
+    } else {
+        return unsupported("prim." + name, node)
+    }
+    if len(args) != len(ps) { fail(format("prim.{}() takes {} arguments, got {}", name, len(ps), len(args)), node) }
+    for i in 0..len(args) { unify(expr(args[i]), ps[i], args[i]) }
+    return r
+}
+
+fn plural(n, one) {
+    if n != one { return "s" }
+    return ""
+}
+
+fn map_call(name, args, node) {
+    let arity = MAP_ARITY[index_of(MAP_NAMES, name)]
+    if len(args) != arity {
+        fail(format("{}() takes {} argument{}, got {}", name, arity, plural(arity, 1), len(args)), node)
+    }
+    let ts: list[Ty] = []
+    for a in args { push(ts, expr(a)) }
+    let k = new_tv()
+    let v = new_tv()
+    let is_set = starts_with(name, "set_")
+    let m = MapT(k, v)
+    if is_set { m = TL("set", [k]) }
+    if name == "map_new" | name == "set_new" | name == "map_of" | name == "set_of" {
+        let what = "map key"
+        if is_set { what = "set element" }
+        push(deferred, con("hash", [k], [""], 0, node, what))
+        if name == "map_of" {
+            unify(ts[0], ListT(TupT([k, v])), args[0])
+        } else if name == "set_of" {
+            unify(ts[0], ListT(k), args[0])
+        }
+        return m
+    }
+    unify(ts[0], m, args[0])
+    if arity > 1 { unify(ts[1], k, args[1]) }
+    if arity > 2 { unify(ts[2], v, args[2]) }
+    if name == "map_set" | name == "set_add" { return UNIT }
+    if name == "map_has" | name == "map_remove" | name == "set_has" | name == "set_remove" { return LOGIC }
+    if name == "map_get" { return OptionT(v) }
+    if name == "map_get_or" { return v }
+    if name == "map_keys" | name == "set_items" { return ListT(k) }
+    if name == "map_values" { return ListT(v) }
+    return ListT(TupT([k, v]))
+}
+
+fn std_call(name, args, node) {
+    if name == "format" {
+        if len(args) == 0 { fail("format() needs a template string", node) }
+        unify(expr(args[0]), STR, args[0])
+        for a in args[1..len(args)] { allow_printable(expr(a), a, "format()") }
+        return STR
+    }
+    let arity = 1
+    if name == "min" | name == "max" { arity = 2 }
+    if len(args) != arity {
+        let s = ""
+        if arity > 1 { s = "s" }
+        fail(format("{}() takes {} argument{}, got {}", name, arity, s, len(args)), node)
+    }
+    let ts: list[Ty] = []
+    for a in args { push(ts, expr(a)) }
+    if name == "str" {
+        allow_printable(ts[0], node, "str()")
+        return STR
+    }
+    if name == "shuffle" {
+        unify(ts[0], ListT(new_tv()), node)
+        return UNIT
+    }
+    if name == "pop" {
+        let item = new_tv()
+        unify(ts[0], ListT(item), node)
+        return item
+    }
+    if arity == 2 { unify(ts[0], ts[1], node) }
+    allow(ts[0], ["int", "float", "tensor"], node, name + "()")
+    return ts[0]
+}
+
+fn result_call(name, args, node) {
+    let arity = RESULT_ARITY[index_of(RESULT_NAMES, name)]
+    if len(args) != arity {
+        let s = ""
+        if arity > 1 { s = "s" }
+        fail(format("{}() takes {} argument{}, got {}", name, arity, s, len(args)), node)
+    }
+    let ts: list[Ty] = []
+    for a in args { push(ts, expr(a)) }
+    if name == "panic" {
+        unify(ts[0], STR, args[0])
+        return new_tv()
+    }
+    if name == "try_get" {
+        let elem = new_tv()
+        unify(ts[0], ListT(elem), args[0])
+        unify(ts[1], INT, args[1])
+        return OptionT(elem)
+    }
+    if name == "expect" { unify(ts[1], STR, args[1]) }
+    let result = new_tv()
+    when_known(con("unwrap", [ts[0], result], [""], 0, node, name + "()"))
+    return result
+}
+
+fn number_call(name, args, node) {
+    if name == "rational" & len(args) == 2 {
+        for a in args { unify(expr(a), INT, a) }
+        return TC("rational")
+    }
+    if len(args) != 1 { fail(format("{}() takes 1 argument, got {}", name, len(args)), node) }
+    let t = expr(args[0])
+    let allowed = ["int", "float", "tfloat", "rational", "decimal"]
+    if name != "float" { push(allowed, "str") }
+    allow(t, allowed, node, name + "()")
+    if name == "float" { return FLOAT }
+    return TC(name)
+}

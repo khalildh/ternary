@@ -1,0 +1,35 @@
+# The tern compiler in tern (docs/selfhost.md, track 3): type checker and ARM64 code generator.
+#
+#   uv run python -m tern.astdump prog.tern --linked > prog.ast
+#   uv run python -m tern tern/tc/main.tern prog.ast PATH CWD [ROOT] > prog.s
+#
+# PATH: the program's file as the compiler names it in its debug info (absolute), CWD: the
+# directory relative names resolve against (tern/std/*.tern, <prelude>), ROOT: the repository (for
+# the prelude's line numbers; default "."). Output: the assembly `python -m tern.compiler -S PATH`
+# prints, or `ERROR <message>` (exit 1), or `UNSUPPORTED <construct>` (exit 2).
+# With --types instead of PATH: the type of every typed node (line:col kind type), for tests.
+
+import ast
+import types
+import check
+import gen
+
+let argv = args()
+let text = read_file(argv[0])
+let root = "."
+if len(argv) > 3 { root = argv[3] }
+let stmts = ast.load(text, ast.prelude_lines(root))
+check.init(ast.count())
+check.program(stmts)
+if argv[1] != "--types" {
+    let asm = gen.program(stmts, argv[1], argv[2])
+    print(asm[0..len(asm) - 1])
+}
+if argv[1] == "--types" {
+    for n in 0..ast.count() {
+        let t = check.types_of[n]
+        if -types.is_none(t) {
+            print(format("{}:{} {} {}", ast.line[n], ast.col[n], ast.kind_name(n), types.show(t)))
+        }
+    }
+}

@@ -1,0 +1,2918 @@
+# The ARM64 code generator of the tern compiler, in tern (docs/selfhost.md, track 3): a transcription of
+# tern/compiler.py's CodeGen (and DataGen) for the constructs the tern compiler covers. It must emit
+# byte-identical assembly, so it follows compiler.py's order of work exactly: label and instance
+# numbers, string labels, register allocation, file numbers of the debug line table and the
+# positions of runtime-error sites all come from that order.
+
+import ast
+import types
+import check
+import ranges
+from ranges import Env
+from types import Ty, TC, TV, TL, TA, comps
+from ast import kind as nk, sv, iv, kids, strs, K_INT, K_FLOAT, K_STR, K_UNIT, K_TRIT, K_LOGIC, K_NAME, K_UNARY
+from ast import K_BINARY, K_CALL, K_LIST, K_INDEX, K_SLICE, K_FIELD, K_MATCH, K_ARM, K_BLOCK, K_LET, K_ASSIGN, K_FUNC
+from ast import K_RETURN, K_IF, K_WHILE, K_TYPEDECL, K_RECORD, K_TUPLE, K_TINDEX, K_TRY, K_LETPAT, K_FOR, K_BREAK
+from ast import K_CONTINUE, K_SETINDEX, K_PVAR, K_PCTOR, K_PTUPLE, K_PRECORD, K_PWILD, K_PLIT, K_PUNIT
+
+# where a binding's value lives
+type W = WGlobal(str) | WReg(str) | WLocal(int) | WBox(W) | WCap(int) | WNone
+# a function instance still to generate
+type Job = { symbol: str, fnode: int, subst: map[int, Ty], closure: logic }
+# one shape of a compound type (DataGen.layout): ctor "" for a record / tuple
+type Shape = { ctor: str, offs: list[int], names: list[str], tys: list[Ty] }
+
+let INT_MAX = 6078832729528464400
+let INT = types.INT
+let STR = types.STR
+let FLOAT = types.FLOAT
+let SAVE_AREA = 80
+let CALLEE_SAVED = ["x19", "x20", "x21", "x22", "x23", "x24", "x25", "x26", "x27"]
+let CONDS_OPS = ["<", "<=", ">", ">=", "==", "!="]
+let CONDS_CC = ["lt", "le", "gt", "ge", "eq", "ne"]
+let FLOAT_CC = ["mi", "ls", "gt", "ge", "eq", "ne"]
+let INV_FROM = ["lt", "ge", "le", "gt", "eq", "ne", "mi", "pl", "ls", "hi"]
+let INV_TO = ["ge", "lt", "gt", "le", "ne", "eq", "pl", "mi", "hi", "ls"]
+let SWAPPED_TO = [">", ">=", "<", "<=", "==", "!="]
+let DEEP_KINDS = ["adt", "tup", "list", "map", "set"]
+let NUMS = ["tfloat", "rational", "decimal"]
+# STD_BUILTINS whose result is unit: `bl _rt_<name>`, then 0 (CodeGen.INLINE)
+let UNIT_STD = ["exit", "write_file", "append_file", "write_bytes", "append_bytes", "rand_seed", "sleep_ms"]
+let STD_POLY = ["str", "format", "shuffle", "abs", "min", "max", "pop"]
+let CHEAP = ["prim.len", "prim.byte", "prim.bit_and", "prim.push", "push", "pop", "abs", "min", "max", "float", "int",
+    "sign", "len", "prim.hash", "prim.key_eq"]
+
+let lines: list[str] = []
+let cold: list[str] = []
+let data: list[str] = []
+let string_labels = map_new()  # str -> label, in creation order
+let label_count = [0]
+let scopes: list[map[str, W]] = []
+let frame_slots = [0]
+let epilogue = [""]
+let loops: list[(str, str)] = []
+let free_regs: list[str] = []
+let used_regs = set_new()
+let fn_names = set_new()
+let queue: list[Job] = []
+let instances = map_new()  # key -> symbol
+let instance_count = [0]
+let static_closures = map_new()  # label -> code symbol
+let env_where: list[W] = [WNone]
+let subst = map_new()  # qvar -> ground type, in the instance being generated
+let helpers = map_new()  # (kind, type) key -> symbol
+let helper_queue: list[(str, Ty)] = []
+let ctor_fns = map_new()  # symbol -> (tag, field count)
+let unit_ctors = map_new()  # label -> tag
+let safe = set_new()  # int + - * nodes proven not to wrap
+let pos = [-1]  # the node whose position is current (-1: none)
+let pos_sites: list[(str, int)] = []
+let files = map_new()  # file index -> number
+let func_ranges: list[str] = []
+let tvec_targets = set_new()
+let borrowed = set_new()
+let main_path = [""]
+let main_cwd = [""]
+
+fn has(xs, s) {
+    for x in xs {
+        if x == s { return true }
+    }
+    return false
+}
+
+fn index_of(xs, s) {
+    for i in 0..len(xs) {
+        if xs[i] == s { return i }
+    }
+    return -1
+}
+
+fn unsupported(what, n) { return check.unsupported(what, n) }
+
+fn fail(msg, n) { return check.fail(msg, n) }
+
+# ------------------------------------------------------------------ assembly helpers
+
+fn hex_halves(n) {
+    # the four 16-bit halves of n's 64-bit two's complement, least significant first
+    let out: list[int] = []
+    if n >= 0 {
+        let x = n
+        for _ in 0..4 {
+            push(out, _mod16(x))
+            x = _div16(x)
+        }
+        return out
+    }
+    let x = -n - 1
+    for _ in 0..4 {
+        push(out, 65535 - _mod16(x))
+        x = _div16(x)
+    }
+    return out
+}
+
+fn _mod16(x) {
+    let r = x % 65536
+    if r < 0 { return r + 65536 }
+    return r
+}
+
+fn _div16(x) {
+    let q = x / 65536
+    if x % 65536 < 0 { q = q - 1 }
+    return q
+}
+
+fn mov_imm(reg, value) { return mov_halves(reg, hex_halves(value)) }
+
+fn mov_halves(reg, halves) {
+    let ones = 0
+    let zeros = 0
+    for h in halves {
+        if h != 65535 { ones = ones + 1 }
+        if h != 0 { zeros = zeros + 1 }
+    }
+    let out: list[str] = []
+    if ones < zeros {
+        let first = 0
+        let found = false
+        for i in 0..4 {
+            if -found & halves[i] != 65535 {
+                first = i
+                found = true
+            }
+        }
+        push(out, format("movn {}, #{}, lsl #{}", reg, 65535 - halves[first], 16 * first))
+        for i in 0..4 {
+            if i != first & halves[i] != 65535 { push(out, format("movk {}, #{}, lsl #{}", reg, halves[i], 16 * i)) }
+        }
+        return out
+    }
+    push(out, format("movz {}, #{}", reg, halves[0]))
+    for i in 1..4 {
+        if halves[i] != 0 { push(out, format("movk {}, #{}, lsl #{}", reg, halves[i], 16 * i)) }
+    }
+    return out
+}
+
+# the bits of a float literal (Python's repr text) as four 16-bit halves: correctly rounded binary64
+fn float_halves(text) {
+    if text == "inf" { return [0, 0, 0, 32752] }
+    let mant = 0
+    let exp10 = 0
+    let i = 0
+    let seen_dot = false
+    let digits = rational(0)
+    while i < len(text) {
+        let c = text[i]
+        if c == 46 {
+            seen_dot = true
+        } else if c == 101 | c == 69 {
+            let e = parse_int(text[i + 1..len(text)])
+            exp10 = exp10 + e
+            i = len(text)
+        } else {
+            digits = digits * rational(10) + rational(c - 48)
+            if seen_dot { exp10 = exp10 - 1 }
+        }
+        i = i + 1
+    }
+    let v = digits
+    if exp10 > 0 {
+        for _ in 0..exp10 { v = v * rational(10) }
+    } else {
+        for _ in 0..-exp10 { v = v / rational(10) }
+    }
+    if v == rational(0) { return [0, 0, 0, 0] }
+    # v = m * 2^e with 2^52 <= m < 2^53 (or subnormal at e = -1074)
+    let e = 0
+    let two52 = rational(4503599627370496)
+    let two53 = rational(9007199254740992)
+    let m = v
+    while m >= two53 {
+        m = m / rational(2)
+        e = e + 1
+    }
+    while m < two52 & e > -1074 {
+        m = m * rational(2)
+        e = e - 1
+    }
+    # round half to even
+    let q = _rat_floor(m)
+    let frac = m - rational(q)
+    let half = rational(1, 2)
+    if frac > half | (frac == half & q % 2 != 0) { q = q + 1 }
+    if q == 9007199254740992 {
+        q = 4503599627370496
+        e = e + 1
+    }
+    let biased = 0
+    let f = q
+    if q >= 4503599627370496 {
+        biased = e + 1075
+        f = q - 4503599627370496
+    }
+    let out: list[int] = []
+    let x = f
+    for _ in 0..3 {
+        push(out, _mod16(x))
+        x = _div16(x)
+    }
+    push(out, x + biased * 16)
+    return out
+}
+
+# floor of a non-negative rational
+fn _rat_floor(r) {
+    let n = int(r)  # nearest
+    if rational(n) > r { return n - 1 }
+    return n
+}
+
+fn peephole(ls) {
+    let out: list[str] = []
+    for line in ls {
+        let i = trim(line)
+        let prev = ""
+        if len(out) > 0 { prev = trim(out[len(out) - 1]) }
+        if starts_with(prev, "mov x0, x") & prev != "mov x0, x0" & prev != "mov x0, xzr" & -contains(tail(prev, 9), ",") {
+            let src = prev[8..len(prev)]
+            if starts_with(i, "ldr x0, [x0") & ends_with(i, "]") & -contains(tail(i, 11), "x0") {
+                out[len(out) - 1] = "    ldr x0, [" + src + i[11..len(i)]
+                continue
+            }
+        }
+        if starts_with(prev, "mov x") & ends_with(prev, ", x0") {
+            let comma = find(prev, ",")
+            if i == "mov x0, " + prev[4..comma] { continue }
+        }
+        if (prev == "mov x0, #0" | (starts_with(prev, "movz x0,") & -contains(prev, "lsl"))) & writes_x0_only(i) {
+            out[len(out) - 1] = line
+            continue
+        }
+        push(out, line)
+    }
+    return out
+}
+
+# s from byte n on ("" past the end)
+fn tail(s, n) {
+    if n >= len(s) { return "" }
+    return s[n..len(s)]
+}
+
+fn writes_x0_only(i) {
+    if starts_with(i, "movz x0,") | starts_with(i, "movn x0,") | i == "mov x0, #0" { return true }
+    if starts_with(i, "mov x0, x") & -contains(tail(i, 8), ",") & i != "mov x0, x0" & i != "mov x0, xzr" { return true }
+    if starts_with(i, "ldr x0, [x") & -starts_with(i, "ldr x0, [x0") & -contains(i, "@") { return true }
+    return false
+}
+
+fn asm_string(s) {
+    let parts = ["\""]
+    let start = 0
+    for i in 0..len(s) {
+        let c = s[i]
+        if c < 32 | c == 127 | c == 34 | c == 92 {
+            push(parts, s[start..i])
+            push(parts, "\\" + _oct3(c))
+            start = i + 1
+        }
+    }
+    push(parts, s[start..len(s)])
+    push(parts, "\"")
+    return join(parts, "")
+}
+
+fn _oct3(c) { return str(_fdiv(c, 64)) + str(_umod(_fdiv(c, 8), 8)) + str(_umod(c, 8)) }
+
+fn _fdiv(a, m) {
+    let q = a / m
+    if a % m < 0 { q = q - 1 }
+    return q
+}
+
+fn _umod(a, m) {
+    let r = a % m
+    if r < 0 { return r + m }
+    return r
+}
+
+# balanced quotient a / 3^b (b >= 0), as runtime.bdivmod
+fn pow3(c) {
+    let p = 1
+    for _ in 0..c { p = p * 3 }
+    return p
+}
+
+# compile-time value of an int operator on constants (compiler.fold); ok false where it has none
+fn fold(op, a, b) {
+    if op == "+" { return (a + b, true) }
+    if op == "-" { return (a - b, true) }
+    if op == "*" { return (a * b, true) }
+    if op == "/" | op == "%" {
+        if b == 0 { return (0, false) }
+        if op == "/" { return (a / b, true) }
+        return (a % b, true)
+    }
+    if (op == "<<" | op == ">>") & 0 <= b & b <= 200 {
+        if op == "<<" {
+            let x = a
+            for _ in 0..b { x = x * 3 }
+            return (x, true)
+        }
+        if b >= 40 { return (0, true) }
+        return (a / pow3(b), true)
+    }
+    return (0, false)
+}
+
+# ------------------------------------------------------------------ emitting
+
+fn emit(i) {
+    if pos[0] >= 0 & (starts_with(i, "bl ") | starts_with(i, "blr ")) {
+        loc()
+        push(lines, "    " + i)
+        label_count[0] = label_count[0] + 1
+        let label = format("Lpc{}", label_count[0])
+        push(lines, label + ":")
+        push(pos_sites, (label, pos[0]))
+    } else {
+        push(lines, "    " + i)
+    }
+}
+
+fn emits(is) {
+    for i in is { emit(i) }
+}
+
+fn file_no(n) {
+    let f = ast.file[n]
+    match map_get(files, f) {
+        Some(no) => { return no }
+        None => ()
+    }
+    let no = len(map_keys(files)) + 1
+    map_set(files, f, no)
+    return no
+}
+
+fn loc() {
+    let n = pos[0]
+    if n >= 0 {
+        if ast.line[n] != 0 { push(lines, format("    .loc {} {} {}", file_no(n), ast.line[n], ast.col[n])) }
+    }
+}
+
+# a node's position becomes current (unless it has none); returns the previous one
+fn at(n) {
+    let old = pos[0]
+    if n >= 0 {
+        if ast.line[n] != 0 | ast.col[n] != 0 { pos[0] = n }
+    }
+    return old
+}
+
+fn label(name) { push(lines, name + ":") }
+
+fn new_label(hint) {
+    label_count[0] = label_count[0] + 1
+    return format("L{}{}", hint, label_count[0])
+}
+
+# lines emitted by body() go out of line (to cold)
+fn to_cold(start) {
+    for l in lines[start..len(lines)] { push(cold, l) }
+    lines = lines[0..start]
+}
+
+# ------------------------------------------------------------------ storage
+
+fn top_scope() { return scopes[len(scopes) - 1] }
+
+fn declare(name, boxed) {
+    let w = WNone
+    if -boxed & epilogue[0] == "Lmain_ret" & set_has(fn_names, name) {
+        let old = map_get_or(top_scope(), name, WNone)
+        let is_global = match old {
+            WGlobal(_) => true
+            _ => false
+        }
+        if is_global & len(scopes) == 1 { return old }
+        let lab = format("_g_{}_{}", name, len(data))
+        push(data, lab)
+        w = WGlobal(lab)
+    } else if len(free_regs) > 0 {
+        let reg = free_regs[0]
+        free_regs = free_regs[1..len(free_regs)]
+        set_add(used_regs, reg)
+        w = WReg(reg)
+    } else {
+        frame_slots[0] = frame_slots[0] + 1
+        w = WLocal(SAVE_AREA + 8 * frame_slots[0])
+    }
+    if boxed { w = WBox(w) }
+    map_set(top_scope(), name, w)
+    return w
+}
+
+fn push_scope() { push(scopes, map_new()) }
+
+fn pop_scope() {
+    let sc = top_scope()
+    scopes = scopes[0..len(scopes) - 1]
+    let regs: list[str] = []
+    for w0 in map_values(sc) {
+        let w = match w0 {
+            WBox(inner) => inner
+            _ => w0
+        }
+        match w {
+            WReg(r) => push(regs, r)
+            _ => ()
+        }
+    }
+    if len(regs) > 0 {
+        for r in regs { push(free_regs, r) }
+        sort_by(free_regs, reg_cmp)
+    }
+}
+
+fn reg_num(r) { return parse_int(r[1..len(r)]) }
+
+fn reg_cmp(a, b) { return reg_num(a) <=> reg_num(b) }
+
+fn resolve(name) {
+    let j = len(scopes) - 1
+    while j >= 0 {
+        match map_get(scopes[j], name) {
+            Some(w) => { return w }
+            None => ()
+        }
+        j = j - 1
+    }
+    return WNone
+}
+
+fn is_none_w(w) {
+    return match w {
+        WNone => true
+        _ => false
+    }
+}
+
+fn bound_here(name) { return -is_none_w(resolve(name)) }
+
+fn address(w) {
+    match w {
+        WGlobal(lab) => emits([format("adrp x9, {}@PAGE", lab), format("add x9, x9, {}@PAGEOFF", lab)])
+        WLocal(off) => emit(format("sub x9, x29, #{}", off))
+        _ => ()
+    }
+}
+
+fn box_ptr(w, reg) {
+    match w {
+        WBox(inner) => load(inner, reg)
+        WCap(i) => {
+            load(env_where[0], "x9")
+            emit(format("ldr {}, [x9, #{}]", reg, 8 * (i + 1)))
+        }
+        _ => ()
+    }
+}
+
+fn load(w, reg) {
+    match w {
+        WBox(_) => {
+            box_ptr(w, "x9")
+            emit(format("ldr {}, [x9]", reg))
+        }
+        WCap(_) => {
+            box_ptr(w, "x9")
+            emit(format("ldr {}, [x9]", reg))
+        }
+        WReg(r) => {
+            if r != reg { emit(format("mov {}, {}", reg, r)) }
+        }
+        WGlobal(lab) => emits([format("adrp x9, {}@PAGE", lab), format("ldr {}, [x9, {}@PAGEOFF]", reg, lab)])
+        _ => {
+            address(w)
+            emit(format("ldr {}, [x9]", reg))
+        }
+    }
+}
+
+fn store(w) {
+    match w {
+        WBox(_) => {
+            box_ptr(w, "x9")
+            emit("str x0, [x9]")
+        }
+        WCap(_) => {
+            box_ptr(w, "x9")
+            emit("str x0, [x9]")
+        }
+        WReg(r) => emit(format("mov {}, x0", r))
+        WGlobal(lab) => emits([format("adrp x9, {}@PAGE", lab), format("str x0, [x9, {}@PAGEOFF]", lab)])
+        _ => {
+            address(w)
+            emit("str x0, [x9]")
+        }
+    }
+}
+
+fn push_x0() { emit("str x0, [sp, #-16]!") }
+
+fn string(s, reg) {
+    let lab = ""
+    match map_get(string_labels, s) {
+        Some(l) => { lab = l }
+        None => {
+            lab = format("l_str{}", len(map_keys(string_labels)))
+            map_set(string_labels, s, lab)
+        }
+    }
+    emits([format("adrp {}, {}@PAGE", reg, lab), format("add {}, {}, {}@PAGEOFF", reg, reg, lab)])
+}
+
+# ------------------------------------------------------------------ program
+
+fn program(stmts, path, cwd) {
+    main_path[0] = path
+    main_cwd[0] = cwd
+    let fnodes: list[int] = []
+    for (_, f) in map_items(check.funcs) { push(fnodes, f) }
+    for f in fnodes { add_fn_names(f) }
+    for n in check.nested { add_fn_names(n) }
+    tvec_borrows(stmts)
+    let globals_ = map_new()
+    scopes = [globals_]
+    let top: list[int] = []
+    for s in stmts {
+        if nk[s] != K_FUNC { push(top, s) }
+    }
+    let none: list[str] = []
+    function("_main", none, top, "Lmain_ret", -1, false)
+    for f in fnodes {
+        if len(check.qvars_of(f)) == 0 { instance(f, false, empty_tys()) }
+    }
+    while len(queue) > 0 {
+        let job = queue[0]
+        queue = queue[1..len(queue)]
+        subst = job.subst
+        if job.closure {
+            let caps = map_new()
+            let names = check.captures_of(job.fnode)
+            for i in 0..len(names) { map_set(caps, names[i], WCap(i)) }
+            scopes = [globals_, caps, map_new()]
+        } else {
+            scopes = [globals_, map_new()]
+        }
+        function(job.symbol, strs[job.fnode], kids[kids[job.fnode][0]], "Lret" + job.symbol, job.fnode, job.closure)
+    }
+    data_helpers()
+    let table = position_table()
+    let out = debug_files()
+    for l in [".text", ".globl _main", ".p2align 2", "Ltext_start:"] { push(out, l) }
+    for l in lines { push(out, l) }
+    for l in matvec_kernel() { push(out, l) }
+    for l in ["Lerr_unknown:", "    adrp x0, l_unknown@PAGE", "    add x0, x0, l_unknown@PAGEOFF", "    b _rt_error", "Ltext_end:",
+              ".section __TEXT,__cstring", "l_unknown: .asciz \"condition is unknown; use match to handle it\""] {
+        push(out, l)
+    }
+    for (s, lab) in map_items(string_labels) { push(out, lab + ": .asciz " + asm_string(s)) }
+    for l in table { push(out, l) }
+    for l in debug_info() { push(out, l) }
+    for l in [".data", ".p2align 3", "_tern_globals_start:"] { push(out, l) }
+    for lab in data { push(out, lab + ": .quad 0") }
+    push(out, "_tern_globals_end:")
+    let sc = map_keys(static_closures)
+    sort(sc)
+    for lab in sc { push(out, lab + ": .quad " + unwrap(map_get(static_closures, lab))) }
+    let uc = map_keys(unit_ctors)
+    sort(uc)
+    for lab in uc { push(out, format("{}: .quad {}", lab, unwrap(map_get(unit_ctors, lab)))) }
+    return join(out, "\n") + "\n"
+}
+
+fn empty_tys() {
+    let out: list[Ty] = []
+    return out
+}
+
+fn add_fn_names(f) {
+    for n in ast.walked(kids[f][0]) {
+        let k = nk[n]
+        if k == K_NAME | k == K_ASSIGN | k == K_LET { set_add(fn_names, sv[n]) }
+    }
+}
+
+# compiler.tvec_borrows: names that are element-assignment targets, and the Name nodes that only borrow
+fn tvec_borrows(stmts) {
+    let bound_names = set_new()
+    let all: list[int] = []
+    for s in stmts {
+        for n in ast.walked(s) { push(all, n) }
+    }
+    for n in all {
+        let k = nk[n]
+        if k == K_LET | k == K_PVAR { set_add(bound_names, sv[n]) }
+        if k == K_FUNC {
+            set_add(bound_names, sv[n])
+            for p in strs[n] { set_add(bound_names, p) }
+        }
+        if k == K_FOR { set_add(bound_names, sv[n]) }
+    }
+    let borrow_fns = ["len", "print", "tvec_get", "tvec_len", "tvec_list", "tvec_int", "tvec_count", "tvec_all", "tvec_any", "tvec_dot"]
+    for n in all {
+        let k = nk[n]
+        let reads: list[int] = []
+        if k == K_SETINDEX {
+            if nk[kids[n][0]] == K_NAME {
+                set_add(tvec_targets, sv[kids[n][0]])
+                reads = [kids[n][0]]
+            }
+        } else if k == K_INDEX | k == K_SLICE {
+            reads = [kids[n][0]]
+        } else if k == K_BINARY {
+            reads = kids[n]
+        } else if k == K_UNARY & sv[n] == "rot" {
+            reads = kids[n]
+        } else if k == K_CALL {
+            if nk[kids[n][0]] == K_NAME {
+                let name = sv[kids[n][0]]
+                if has(borrow_fns, name) & -check.is_func(name) & -set_has(bound_names, name) { reads = kids[n][1..len(kids[n])] }
+            }
+        }
+        for r in reads {
+            if nk[r] == K_NAME { set_add(borrowed, r) }
+        }
+    }
+}
+
+fn debug_files() {
+    let out: list[str] = []
+    for (f, no) in map_items(files) {
+        let name = ast.file_names[f]
+        let path = main_path[0]
+        if name != "" { path = main_cwd[0] + "/" + name }
+        push(out, format(".file {} {}", no, asm_string(path)))
+    }
+    return out
+}
+
+fn basename(p) {
+    let parts = split(p, "/")
+    return parts[len(parts) - 1]
+}
+
+fn dirname(p) {
+    let parts = split(p, "/")
+    return join(parts[0..len(parts) - 1], "/")
+}
+
+fn debug_info() {
+    if len(map_keys(files)) == 0 { return empty_strs() }
+    let out = [".section __DWARF,__debug_abbrev,regular,debug", "Ldebug_abbrev:",
+        "    .byte 1, 0x11, 1",
+        "    .byte 0x25, 0x08, 0x13, 0x05, 0x03, 0x08, 0x10, 0x17",
+        "    .byte 0x1b, 0x08, 0x11, 0x01, 0x12, 0x06, 0, 0",
+        "    .byte 2, 0x2e, 0",
+        "    .byte 0x11, 0x01, 0x12, 0x06, 0x03, 0x08, 0, 0",
+        "    .byte 0",
+        ".section __DWARF,__debug_info,regular,debug", "Ldebug_info:",
+        ".set Ldebug_len, Ldebug_info_end-Ldebug_info_start", "    .long Ldebug_len", "Ldebug_info_start:",
+        "    .short 5", "    .byte 1, 8",
+        ".set Ldebug_abbrev_off, Ldebug_abbrev-Ldebug_abbrev", "    .long Ldebug_abbrev_off",
+        "    .byte 1", "    .asciz \"tern\"", "    .short 0x0c",
+        "    .asciz " + asm_string(basename(main_path[0])),
+        ".set Ldebug_line_off, Lline_table_start-Ldebug_line", "    .long Ldebug_line_off",
+        "    .asciz " + asm_string(dirname(main_path[0])),
+        "    .quad Ltext_start", ".set Ldebug_text_len, Ltext_end-Ltext_start", "    .long Ldebug_text_len"]
+    for k in 0..len(func_ranges) {
+        let sym = func_ranges[k]
+        push(out, "    .byte 2")
+        push(out, "    .quad " + sym)
+        push(out, format(".set Ldebug_fn{}, Lend{}-{}", k, sym, sym))
+        push(out, format("    .long Ldebug_fn{}", k))
+        push(out, "    .asciz " + asm_string(sym[1..len(sym)]))
+    }
+    for l in ["    .byte 0", "Ldebug_info_end:", ".section __DWARF,__debug_line,regular,debug", "Ldebug_line:", "Lline_table_start:"] {
+        push(out, l)
+    }
+    return out
+}
+
+fn empty_strs() {
+    let out: list[str] = []
+    return out
+}
+
+fn library_pos(n) {
+    if ast.lib[n] { return true }
+    let f = ast.file_names[ast.file[n]]
+    return f == "<prelude>" | starts_with(f, "tern/std/")
+}
+
+fn position_table() {
+    let sites: list[(str, int, int)] = []
+    for (lab, n) in pos_sites {
+        if -library_pos(n) { push(sites, (lab, n, file_no(n))) }
+    }
+    let out = [".section __TEXT,__cstring"]
+    let names: list[(int, int)] = []  # (file index, number), by number
+    for (f, no) in map_items(files) { push(names, (f, no)) }
+    for (f, no) in names {
+        if ast.file_names[f] != "" { push(out, format("l_posfile{}: .asciz {}", no, asm_string(ast.file_names[f]))) }
+    }
+    for l in [".section __DATA,__const", ".p2align 3", ".globl _tern_pos_files", "_tern_pos_files:", "    .quad 0"] {
+        push(out, l)
+    }
+    for (f, no) in names {
+        if ast.file_names[f] != "" {
+            push(out, format("    .quad l_posfile{}", no))
+        } else {
+            push(out, "    .quad 0")
+        }
+    }
+    push(out, ".globl _tern_pos_count")
+    push(out, "_tern_pos_count:")
+    push(out, format("    .quad {}", len(sites)))
+    push(out, ".globl _tern_pos_table")
+    push(out, "_tern_pos_table:")
+    for (lab, n, no) in sites {
+        push(out, "    .quad " + lab)
+        push(out, format("    .long {}, {}", ast.line[n], ast.col[n] + no * 1048576))
+    }
+    return out
+}
+
+fn matvec_kernel() {
+    let k = [".globl _tern_matvec_kernel", ".p2align 4", "_tern_matvec_kernel:", "Lmv_block:",
+             "    mov x7, x3", "    mov x5, x1", "Lmv_chunk:"]
+    for i in 0..16 { push(k, format("    movi v{}.16b, #0", 16 + i)) }
+    for l in ["    mov x6, #1360", "    cmp x7, x6", "    csel x6, x7, x6, lt", "    sub x7, x7, x6", "Lmv_step:"] { push(k, l) }
+    for g in 0..4 {
+        for l in ["    ldp q0, q1, [x5]", "    ldp q2, q3, [x5, #32]", "    add x5, x5, #64"] { push(k, l) }
+        for s in 0..4 {
+            let i = 4 + _umod(s, 2)
+            let t = 6 + _umod(s, 2)
+            if _umod(s, 2) == 0 { push(k, "    ldp q4, q5, [x0], #32") }
+            let lo = 8 + s
+            let hi = 12 + s
+            if g != 0 {
+                lo = t
+                hi = i
+            }
+            push(k, format("    tbl v{}.16b, {{v0.16b, v1.16b}}, v{}.16b", lo, i))
+            push(k, format("    tbl v{}.16b, {{v2.16b, v3.16b}}, v{}.16b", hi, i))
+            if g != 0 {
+                push(k, format("    add v{}.16b, v{}.16b, v{}.16b", 8 + s, 8 + s, lo))
+                push(k, format("    add v{}.16b, v{}.16b, v{}.16b", 12 + s, 12 + s, hi))
+            }
+        }
+    }
+    for s in 0..8 {
+        let a = 16 + 2 * s
+        push(k, format("    saddw v{}.8h, v{}.8h, v{}.8b", a, a, 8 + s))
+        push(k, format("    saddw2 v{}.8h, v{}.8h, v{}.16b", a + 1, a + 1, 8 + s))
+    }
+    push(k, "    subs x6, x6, #4")
+    push(k, "    b.ne Lmv_step")
+    for q in 0..8 {
+        let lo = 16 + q
+        let hi = 24 + q
+        for l in [format("    sxtl v0.4s, v{}.4h", lo), format("    sxtl2 v1.4s, v{}.8h", lo),
+                  format("    sshll v2.4s, v{}.4h, #4", hi), format("    sshll2 v3.4s, v{}.8h, #4", hi),
+                  "    add v0.4s, v0.4s, v2.4s", "    add v1.4s, v1.4s, v3.4s",
+                  "    ld1 {v4.2d, v5.2d, v6.2d, v7.2d}, [x4]",
+                  "    saddw v4.2d, v4.2d, v0.2s", "    saddw2 v5.2d, v5.2d, v0.4s",
+                  "    saddw v6.2d, v6.2d, v1.2s", "    saddw2 v7.2d, v7.2d, v1.4s",
+                  "    st1 {v4.2d, v5.2d, v6.2d, v7.2d}, [x4], #64"] {
+            push(k, l)
+        }
+    }
+    for l in ["    cbz x7, Lmv_next", "    sub x4, x4, #512", "    b Lmv_chunk",
+              "Lmv_next:", "    subs x2, x2, #1", "    b.ne Lmv_block", "    ret"] {
+        push(k, l)
+    }
+    return k
+}
+
+# ------------------------------------------------------------------ functions
+
+fn returns_value(f) {
+    for s in kids[kids[f][0]] {
+        if nk[s] != K_FUNC {
+            for n in ast.owned(s) {
+                if nk[n] == K_RETURN { if kids[n][0] >= 0 { return true } }
+            }
+        }
+    }
+    return false
+}
+
+fn function(symbol, params, stmts, epi, node, closure) {
+    let body_start = len(lines)
+    let outer_pos = pos[0]
+    pos[0] = -1
+    frame_slots[0] = 0
+    epilogue[0] = epi
+    let saved_loops = loops
+    loops = []
+    free_regs = CALLEE_SAVED[0..len(CALLEE_SAVED)]
+    used_regs = set_new()
+    let saved_cold = cold
+    cold = []
+    let names: list[str] = []
+    let srcs: list[str] = []
+    if closure {
+        push(names, "%env")
+        push(srcs, "x15")
+    }
+    for i in 0..len(params) {
+        push(names, params[i])
+        push(srcs, format("x{}", i))
+    }
+    for i in 0..len(names) {
+        let w = declare(names[i], false)
+        match w {
+            WReg(r) => emit(format("mov {}, {}", r, srcs[i]))
+            WLocal(off) => emits([format("sub x9, x29, #{}", off), format("str {}, [x9]", srcs[i])])
+            _ => ()
+        }
+    }
+    if closure {
+        env_where[0] = resolve("%env")
+    } else {
+        env_where[0] = WNone
+    }
+    for i in 0..len(params) {
+        if node >= 0 & set_has(check.boxed, check.param_key(node, i)) {
+            let inner = resolve(params[i])
+            new_box(8)
+            load(inner, "x1")
+            emit("str x1, [x0]")
+            store(inner)
+            map_set(top_scope(), params[i], WBox(inner))
+        }
+    }
+    let saved_safe = safe
+    let globals_ = set_new()
+    if symbol == "_main" { globals_ = fn_names }
+    let untracked = ranges.untracked_names(stmts, globals_)
+    let env = Env { is_int: is_int_node, is_str: is_str_node, builtin: builtin_name, is_expr: is_expr }
+    safe = ranges.analyze(env, names, stmts, untracked)
+    predeclare(stmts)
+    for s in stmts { stmt(s) }
+    if node >= 0 {
+        if returns_value(node) {
+            string(sv[node] + "() reached the end of its body without `return`, but returns a value on other paths", "x0")
+            emit("bl _rt_error")
+        }
+    }
+    emit("mov x0, #0")
+    let body = peephole(lines[body_start..len(lines)])
+    let uses_max = false
+    for l in body {
+        if contains(l, "x28") { uses_max = true }
+    }
+    let saved = set_items(used_regs)
+    if uses_max { push(saved, "x28") }
+    let pairs_set = set_new()
+    for r in saved { set_add(pairs_set, (reg_num(r) - 19) / 2) }
+    let pairs = set_items(pairs_set)
+    sort(pairs)
+    let frame = _floor16(SAVE_AREA + 8 * frame_slots[0] + 15)
+    lines = lines[0..body_start]
+    push(lines, symbol + ":")
+    if node >= 0 {
+        if ast.line[node] != 0 | ast.col[node] != 0 {
+            pos[0] = node
+            loc()
+            pos[0] = -1
+        }
+    }
+    emits(["stp x29, x30, [sp, #-16]!", "mov x29, sp", format("sub sp, sp, #{}", frame)])
+    for k in pairs { emit(format("stp x{}, x{}, [x29, #-{}]", 19 + 2 * k, 20 + 2 * k, 16 * (k + 1))) }
+    if uses_max { emits(mov_imm("x28", INT_MAX)) }
+    if symbol == "_main" {
+        emit("bl _rt_args_init")
+        emits(["adrp x0, _tern_globals_start@PAGE", "add x0, x0, _tern_globals_start@PAGEOFF",
+               "adrp x1, _tern_globals_end@PAGE", "add x1, x1, _tern_globals_end@PAGEOFF", "bl _rt_gc_init"])
+    }
+    for l in body { push(lines, l) }
+    label(epi)
+    for k in pairs { emit(format("ldp x{}, x{}, [x29, #-{}]", 19 + 2 * k, 20 + 2 * k, 16 * (k + 1))) }
+    emits(["mov sp, x29", "ldp x29, x30, [sp], #16", "ret"])
+    for l in cold { push(lines, l) }
+    cold = saved_cold
+    loops = saved_loops
+    safe = saved_safe
+    push(lines, "Lend" + symbol + ":")
+    push(func_ranges, symbol)
+    pos[0] = outer_pos
+}
+
+fn _floor16(x) {
+    let q = x / 16
+    if x % 16 < 0 { q = q - 1 }
+    return q * 16
+}
+
+fn is_int_node(n) {
+    if types.is_none(check.types_of[n]) { return false }
+    return types.is_ground(ground(check.types_of[n]), "int")
+}
+
+fn is_str_node(n) {
+    if types.is_none(check.types_of[n]) { return false }
+    return types.is_ground(ground(check.types_of[n]), "str")
+}
+
+fn builtin_name(name) {
+    return -check.is_func(name) & -check.is_ctor(name) & is_none_w(resolve(name))
+}
+
+# ------------------------------------------------------------------ statements
+
+fn block(node, value) {
+    push_scope()
+    predeclare(kids[node])
+    if value { emit("mov x0, #0") }
+    for s in kids[node] {
+        stmt(s)
+        if value & -is_expr(s) { emit("mov x0, #0") }
+    }
+    pop_scope()
+}
+
+fn new_box(size) { emits([format("mov x0, #{}", size), "bl _rt_alloc"]) }
+
+fn key_of(s) { return map_get_or(check.alias, s, s) }
+
+fn let_(s, name) {
+    let key = key_of(s)
+    if set_has(check.boxed, key) {
+        if map_has(check.alias, s) {
+            store(unwrap(map_get(top_scope(), name)))
+        } else {
+            push_x0()
+            new_box(8)
+            emits(["ldr x1, [sp], #16", "str x1, [x0]"])
+            store(box_inner(declare(name, true)))
+        }
+    } else {
+        store(declare(name, false))
+    }
+}
+
+fn box_inner(w) {
+    return match w {
+        WBox(inner) => inner
+        _ => w
+    }
+}
+
+fn predeclare(stmts) {
+    for s in stmts {
+        if nk[s] == K_FUNC & set_has(check.forward_decl, s) {
+            if set_has(check.boxed, s) {
+                new_box(8)
+                store(box_inner(declare(sv[s], true)))
+            } else {
+                emit("mov x0, #0")
+                store(declare(sv[s], false))
+            }
+        }
+    }
+}
+
+fn nested_func(s) {
+    let key = key_of(s)
+    let bound = set_has(check.forward_decl, s)
+    let self_ref = -bound & set_has(check.boxed, key) & -map_has(check.alias, s)
+    if self_ref {
+        new_box(8)
+        store(box_inner(declare(sv[s], true)))
+    }
+    let caps = check.captures_of(s)
+    new_box(8 * (len(caps) + 1))
+    if len(check.qvars_of(s)) == 0 {
+        let symbol = instance(s, false, empty_tys())
+        emits([format("adrp x1, {}@PAGE", symbol), format("add x1, x1, {}@PAGEOFF", symbol), "str x1, [x0]"])
+    }
+    for i in 0..len(caps) {
+        box_ptr(resolve(caps[i]), "x1")
+        emit(format("str x1, [x0, #{}]", 8 * (i + 1)))
+    }
+    if self_ref | bound {
+        store(resolve(sv[s]))
+    } else {
+        let_(s, sv[s])
+    }
+}
+
+# ------------------------------------------------------------------ instances
+
+fn ground(t0) {
+    let t = types.find(t0)
+    let i = types.tv_of(t)
+    if i >= 0 { return map_get_or(subst, i, INT) }
+    return match t {
+        TL(h, cs) => TL(h, ground_all(cs))
+        TA(n, cs) => TA(n, ground_all(cs))
+        _ => t
+    }
+}
+
+fn ground_all(cs) {
+    let out: list[Ty] = []
+    for c in cs { push(out, ground(c)) }
+    return out
+}
+
+fn type_(n) { return ground(check.types_of[n]) }
+
+# the instance symbol of fnode for a use (has_m: with its scheme's variables bound to vs; else the same
+# instance as the code being generated)
+fn instance(fnode, has_m, vs) {
+    let outer: list[int] = []
+    let p = check.parent_of(fnode)
+    while p >= 0 {
+        let qs = check.qvars_of(p)
+        let both: list[int] = []
+        for q in qs { push(both, q) }
+        for q in outer { push(both, q) }
+        outer = both
+        p = check.parent_of(p)
+    }
+    let own = check.qvars_of(fnode)
+    let qs: list[int] = []
+    let values: list[Ty] = []
+    for q in outer {
+        push(qs, q)
+        push(values, ground(TV(q)))
+    }
+    for i in 0..len(own) {
+        push(qs, own[i])
+        if has_m {
+            push(values, ground(vs[i]))
+        } else {
+            push(values, ground(TV(own[i])))
+        }
+    }
+    let parts = [str(fnode)]
+    for v in values { push(parts, types.key(v)) }
+    let key = join(parts, "|")
+    match map_get(instances, key) {
+        Some(sym) => { return sym }
+        None => ()
+    }
+    let name = sv[fnode]
+    let top = false
+    match map_get(check.funcs, name) {
+        Some(f) => { top = f == fnode }
+        None => ()
+    }
+    let n = len(map_keys(instances))
+    let symbol = format("_cl{}_{}", n, name)
+    if top {
+        symbol = "_f_" + name
+        if len(values) > 0 { symbol = format("_f_{}_{}", name, n) }
+    }
+    map_set(instances, key, symbol)
+    let m = map_new()
+    for i in 0..len(qs) { map_set(m, qs[i], values[i]) }
+    push(queue, Job { symbol: symbol, fnode: fnode, subst: m, closure: -top })
+    return symbol
+}
+
+fn inst_symbol(inst) { return instance(inst.fnode, inst.has_m, inst.vs) }
+
+# (is generic, Func node, instance symbol) if node names a generic nested function
+fn generic_ref(node) {
+    if nk[node] != K_NAME { return (false, -1, "") }
+    match check.inst_of(node) {
+        Some(inst) => {
+            if len(check.qvars_of(inst.fnode)) == 0 | is_none_w(resolve(sv[node])) { return (false, -1, "") }
+            return (true, inst.fnode, inst_symbol(inst))
+        }
+        None => { return (false, -1, "") }
+    }
+}
+
+fn top_symbol(node) { return inst_symbol(unwrap(check.inst_of(node))) }
+
+fn fn_value(fnode, symbol) {
+    let caps = len(check.captures_of(fnode))
+    if caps == 0 {
+        static_closure(symbol, "x0")
+        return ()
+    }
+    push_x0()
+    new_box(8 * (caps + 1))
+    emits(["ldr x1, [sp], #16", format("adrp x2, {}@PAGE", symbol), format("add x2, x2, {}@PAGEOFF", symbol), "str x2, [x0]"])
+    for i in 0..caps { emits([format("ldr x2, [x1, #{}]", 8 * (i + 1)), format("str x2, [x0, #{}]", 8 * (i + 1))]) }
+}
+
+fn check_defined(node, reg) {
+    let name = map_get_or(check.forward_refs, node, "")
+    if name == "" { return () }
+    let err = new_label("undef")
+    emit(format("cbz {}, {}", reg, err))
+    let start = len(lines)
+    let old = at(node)
+    label(err)
+    string("undefined name " + check.quote(name), "x0")
+    emit("bl _rt_error")
+    pos[0] = old
+    to_cold(start)
+}
+
+fn is_expr(s) {
+    let k = nk[s]
+    return -(k == K_LET | k == K_ASSIGN | k == K_FUNC | k == K_RETURN | k == K_IF | k == K_WHILE | k == K_FOR | k == K_BREAK |
+             k == K_CONTINUE | k == K_SETINDEX | k == K_TYPEDECL | k == K_LETPAT)
+}
+
+fn stmt(s) {
+    let old = at(s)
+    if nk[s] != K_FUNC & nk[s] != K_BLOCK { loc() }
+    stmt_(s)
+    pos[0] = old
+}
+
+fn stmt_(s) {
+    let k = nk[s]
+    let ks = kids[s]
+    if k == K_LET {
+        expr(ks[0])
+        let_(s, sv[s])
+    } else if k == K_FUNC {
+        nested_func(s)
+    } else if k == K_TYPEDECL {
+        ()
+    } else if k == K_LETPAT {
+        expr(ks[1])
+        push_x0()
+        bind_pattern(ks[0])
+        emit("add sp, sp, #16")
+    } else if k == K_ASSIGN {
+        expr(ks[0])
+        store(resolve(sv[s]))
+    } else if k == K_RETURN {
+        if ks[0] >= 0 {
+            expr(ks[0])
+        } else {
+            emit("mov x0, #0")
+        }
+        emit("b " + epilogue[0])
+    } else if k == K_IF {
+        let other = new_label("else")
+        let end = new_label("endif")
+        condition(ks[0], other, false)
+        block(ks[1], false)
+        if ks[2] >= 0 { emit("b " + end) }
+        label(other)
+        if ks[2] >= 0 {
+            if nk[ks[2]] == K_IF {
+                stmt(ks[2])
+            } else {
+                block(ks[2], false)
+            }
+        }
+        label(end)
+    } else if k == K_WHILE {
+        let top = new_label("while")
+        let test = new_label("test")
+        let end = new_label("endwhile")
+        emit("b " + test)
+        label(top)
+        push(loops, (test, end))
+        block(ks[1], false)
+        loops = loops[0..len(loops) - 1]
+        label(test)
+        condition(ks[0], top, true)
+        label(end)
+    } else if k == K_FOR {
+        for_loop(s)
+    } else if k == K_BREAK {
+        emit("b " + loops[len(loops) - 1].1)
+    } else if k == K_CONTINUE {
+        emit("b " + loops[len(loops) - 1].0)
+    } else if k == K_SETINDEX {
+        set_index(ks[0], ks[1], ks[2])
+    } else if k == K_BLOCK {
+        block(s, true)
+    } else {
+        expr(s)
+    }
+}
+
+fn for_loop(s) {
+    let ks = kids[s]
+    push_scope()
+    let n = label_count[0]
+    let ctr = format("%for_k{}", n)
+    let end_ = format("%for_n{}", n)
+    let coll = format("%for_c{}", n)
+    let get = ""
+    let has_get = false
+    if ks[1] >= 0 {
+        expr(ks[0])
+        store(declare(ctr, false))
+        expr(ks[1])
+        store(declare(end_, false))
+    } else {
+        let t = type_(ks[0])
+        expr(ks[0])
+        store(declare(coll, false))
+        let kind_ = "list"
+        if types.is_ground(t, "ints") { kind_ = "ints" }
+        if types.is_ground(t, "floats") { kind_ = "fvec" }
+        if types.is_ground(t, "tvec") { kind_ = "tvec" }
+        if types.is_ground(t, "str") { kind_ = "str" }
+        emit(format("bl _rt_{}_len", kind_))
+        store(declare(end_, false))
+        emit("mov x0, #0")
+        store(declare(ctr, false))
+        has_get = true
+        if kind_ == "str" {
+            get = "ldrb w0, [x0, x1]"
+        } else {
+            get = format("bl _rt_{}_get", kind_)
+        }
+    }
+    let top = new_label("for")
+    let test = new_label("fortest")
+    let end = new_label("endfor")
+    let ctr_w = resolve(ctr)
+    let end_w = resolve(end_)
+    emit("b " + test)
+    label(top)
+    push_scope()
+    if -has_get {
+        let key = key_of(s)
+        let creg = match ctr_w {
+            WReg(r) => r
+            _ => ""
+        }
+        if creg != "" & -set_has(check.boxed, key) & -(epilogue[0] == "Lmain_ret" & set_has(fn_names, sv[s])) {
+            let w = declare(sv[s], false)
+            match w {
+                WReg(r) => emit(format("mov {}, {}", r, creg))
+                _ => {
+                    load(ctr_w, "x0")
+                    store(w)
+                }
+            }
+        } else {
+            load(ctr_w, "x0")
+            let_(s, sv[s])
+        }
+    } else {
+        load(resolve(coll), "x0")
+        load(ctr_w, "x1")
+        if get == "bl _rt_list_get" {
+            list_access(["ldr x0, [x9, x1, lsl #3]"], "_rt_list_get")
+        } else {
+            emit(get)
+        }
+        let_(s, sv[s])
+    }
+    match ctr_w {
+        WReg(r) => emit(format("add {}, {}, #1", r, r))
+        _ => {
+            load(ctr_w, "x0")
+            emit("add x0, x0, #1")
+            store(ctr_w)
+        }
+    }
+    push(loops, (test, end))
+    block(ks[2], false)
+    loops = loops[0..len(loops) - 1]
+    pop_scope()
+    label(test)
+    let a = match ctr_w {
+        WReg(r) => r
+        _ => "x0"
+    }
+    let b = match end_w {
+        WReg(r) => r
+        _ => "x1"
+    }
+    load(ctr_w, a)
+    load(end_w, b)
+    emits([format("cmp {}, {}", a, b), "b.lt " + top])
+    label(end)
+    pop_scope()
+}
+
+fn inv_cond(cc) { return INV_TO[index_of(INV_FROM, cc)] }
+
+fn condition(node, target, jump_if) {
+    let k = nk[node]
+    if k == K_LOGIC & iv[node] != 0 {
+        if (iv[node] == 1) == jump_if { emit("b " + target) }
+        return ()
+    }
+    let key_eq = false
+    if k == K_CALL {
+        if nk[kids[node][0]] == K_NAME & sv[kids[node][0]] == "prim.key_eq" { key_eq = -types.is_compound(type_(kids[node][1])) }
+    }
+    if key_eq {
+        if true {
+            let args = kids[node][1..len(kids[node])]
+            load_args(args)
+            if types.is_ground(type_(args[0]), "str") { emits(["bl _rt_str_cmp", "mov x1, #0"]) }
+            let cc = "ne"
+            if jump_if { cc = "eq" }
+            emits(["cmp x0, x1", format("b.{} {}", cc, target)])
+            return ()
+        }
+    }
+    if k == K_BINARY & has(CONDS_OPS, sv[node]) {
+        let lt = type_(kids[node][0])
+        if types.is_ground(lt, "int") | types.is_ground(lt, "trit") | types.is_ground(lt, "logic") | types.is_ground(lt, "float") {
+            let cc = ""
+            if types.is_ground(lt, "float") {
+                let (a, b, rc) = operands(kids[node][0], kids[node][1])
+                normalize(a, b, rc)
+                emits(["fmov d0, x0", "fmov d1, x1", "fcmp d0, d1"])
+                cc = FLOAT_CC[index_of(CONDS_OPS, sv[node])]
+            } else {
+                let op = sv[node]
+                let left = kids[node][0]
+                let right = kids[node][1]
+                let (lc, lok) = const(left)
+                if lok {
+                    let (_, rok) = const(right)
+                    if -rok {
+                        op = SWAPPED_TO[index_of(CONDS_OPS, op)]
+                        left = kids[node][1]
+                        right = kids[node][0]
+                    }
+                }
+                let (a, b, rc) = operands(left, right)
+                compare(a, b, rc)
+                cc = CONDS_CC[index_of(CONDS_OPS, op)]
+            }
+            if jump_if {
+                emit(format("b.{} {}", cc, target))
+            } else {
+                emit(format("b.{} {}", inv_cond(cc), target))
+            }
+            return ()
+        }
+    }
+    expr(node)
+    let unk = new_label("unknown")
+    let dir = "lt"
+    if jump_if { dir = "gt" }
+    emits([format("cbz x0, {}", unk), "cmp x0, #0", format("b.{} {}", dir, target)])
+    let start = len(lines)
+    let old = at(node)
+    label(unk)
+    emit("bl Lerr_unknown")
+    pos[0] = old
+    to_cold(start)
+}
+
+# ------------------------------------------------------------------ expressions
+
+# (value, known): the compile-time value of an int / trit / logic expression
+fn const(node) {
+    let k = nk[node]
+    if k == K_INT | k == K_TRIT | k == K_LOGIC { return (iv[node], true) }
+    if k == K_NAME & sv[node] == "INT_MAX" & is_none_w(resolve("INT_MAX")) { return (INT_MAX, true) }
+    if k == K_UNARY & sv[node] == "-" {
+        if types.is_ground(type_(kids[node][0]), "int") {
+            let (v, ok) = const(kids[node][0])
+            return (-v, ok)
+        }
+        return (0, false)
+    }
+    if k == K_BINARY {
+        let op = sv[node]
+        if types.is_ground(type_(kids[node][0]), "int") & has(["+", "-", "*", "/", "%", "<<", ">>"], op) {
+            let (a, aok) = const(kids[node][0])
+            let (b, bok) = const(kids[node][1])
+            if aok & bok { return fold(op, a, b) }
+        }
+    }
+    return (0, false)
+}
+
+fn shares_tvec(node) {
+    if nk[node] != K_NAME { return false }
+    if -set_has(tvec_targets, sv[node]) | set_has(borrowed, node) | types.is_none(check.types_of[node]) { return false }
+    return types.is_ground(type_(node), "tvec")
+}
+
+fn reg_of(node) {
+    if shares_tvec(node) { return "" }
+    if nk[node] == K_NAME & -map_has(check.forward_refs, node) {
+        let (g, _, _) = generic_ref(node)
+        if -g {
+            match resolve(sv[node]) {
+                WReg(r) => { return r }
+                _ => ()
+            }
+        }
+    }
+    return ""
+}
+
+fn simple(node) {
+    let (_, ok) = const(node)
+    if ok { return true }
+    let k = nk[node]
+    if k == K_NAME {
+        let (g, _, _) = generic_ref(node)
+        if -g & -shares_tvec(node) { return true }
+    }
+    return k == K_FLOAT | k == K_STR
+}
+
+fn mutates(node) {
+    for n in ast.walked(node) {
+        if nk[n] == K_ASSIGN { return true }
+        if nk[n] == K_CALL {
+            let f = kids[n][0]
+            if nk[f] != K_NAME { return true }
+            let name = sv[f]
+            if check.is_func(name) | name == "ptr_str" | -is_none_w(resolve(name)) { return true }
+        }
+    }
+    return false
+}
+
+fn float_bits(node) { return float_halves(sv[node]) }
+
+let PI_HALVES = [11544, 21572, 8699, 16393]
+let E_HALVES = [22377, 35604, 48906, 16389]
+
+# the register holding a simple node's value (loaded into scratch if needed)
+fn operand(node, scratch, allow_zr) {
+    let (c, ok) = const(node)
+    if ok {
+        if c == 0 & allow_zr { return "xzr" }
+        emits(mov_imm(scratch, c))
+        return scratch
+    }
+    if nk[node] == K_STR {
+        string(sv[node], scratch)
+        return scratch
+    }
+    if nk[node] == K_FLOAT {
+        emits(mov_halves(scratch, float_bits(node)))
+        return scratch
+    }
+    let name = sv[node]
+    let w = resolve(name)
+    if is_none_w(w) & check.is_ctor(name) {
+        ctor_value(name, scratch)
+        return scratch
+    }
+    if is_none_w(w) & (name == "PI" | name == "E") & -check.is_func(name) {
+        if name == "PI" {
+            emits(mov_halves(scratch, PI_HALVES))
+        } else {
+            emits(mov_halves(scratch, E_HALVES))
+        }
+        return scratch
+    }
+    if is_none_w(w) {
+        static_closure(top_symbol(node), scratch)
+        return scratch
+    }
+    match w {
+        WReg(r) => {
+            check_defined(node, r)
+            return r
+        }
+        _ => ()
+    }
+    load(w, scratch)
+    check_defined(node, scratch)
+    return scratch
+}
+
+fn static_closure(symbol, reg) {
+    let lab = "_c" + symbol
+    map_set(static_closures, lab, symbol)
+    emits([format("adrp {}, {}@PAGE", reg, lab), format("add {}, {}, {}@PAGEOFF", reg, reg, lab)])
+}
+
+# Evaluate left then right: (a, b, rc) registers for each, or b "" with rc the constant right operand.
+fn operands(left, right) {
+    let (rc, rok) = const(right)
+    let ra = reg_of(left)
+    if rok {
+        if ra != "" { return (ra, "", rc) }
+        expr(left)
+        return ("x0", "", rc)
+    }
+    if ra != "" {
+        if simple(right) { return (ra, operand(right, "x1", true), 0) }
+        let assigns = false
+        for n in ast.walked(right) {
+            if nk[n] == K_ASSIGN & sv[n] == sv[left] { assigns = true }
+        }
+        if -assigns {
+            expr(right)
+            return (ra, "x0", 0)
+        }
+    } else if simple(right) {
+        expr(left)
+        return ("x0", operand(right, "x1", true), 0)
+    } else if simple(left) {
+        let (_, lok) = const(left)
+        if lok | -mutates(right) {
+            expr(right)
+            emit("mov x1, x0")
+            return (operand(left, "x0", false), "x1", 0)
+        }
+    }
+    expr(left)
+    push_x0()
+    expr(right)
+    emits(["mov x1, x0", "ldr x0, [sp], #16"])
+    return ("x0", "x1", 0)
+}
+
+fn rhs(b, rc, reg) {
+    if b == "" {
+        if rc == 0 { return "xzr" }
+        emits(mov_imm(reg, rc))
+        return reg
+    }
+    return b
+}
+
+fn normalize(a, b, rc) {
+    if b == "" {
+        emits(mov_imm("x1", rc))
+    } else if b != "x1" {
+        emit("mov x1, " + b)
+    }
+    if a != "x0" { emit("mov x0, " + a) }
+}
+
+fn compare(a, b, rc) {
+    if b == "" & 0 <= rc & rc < 4096 {
+        emit(format("cmp {}, #{}", a, rc))
+    } else if b == "" & -4096 < rc & rc < 0 {
+        emit(format("cmn {}, #{}", a, -rc))
+    } else {
+        emit(format("cmp {}, {}", a, rhs(b, rc, "x1")))
+    }
+}
+
+fn expr(node) {
+    let old = at(node)
+    expr_(node)
+    pos[0] = old
+}
+
+fn expr_(node) {
+    let (c, ok) = const(node)
+    if ok {
+        emits(mov_imm("x0", c))
+        return ()
+    }
+    let k = nk[node]
+    let ks = kids[node]
+    if k == K_UNIT {
+        emit("mov x0, #0")
+    } else if k == K_STR {
+        string(sv[node], "x0")
+    } else if k == K_FLOAT {
+        emits(mov_halves("x0", float_bits(node)))
+    } else if k == K_LIST {
+        emit("bl _rt_list_new")
+        push_x0()
+        for item in ks {
+            expr(item)
+            emits(["mov x1, x0", "ldr x0, [sp]", "bl _rt_list_push"])
+        }
+        emit("ldr x0, [sp], #16")
+    } else if k == K_INDEX {
+        let (a, b, rc) = operands(ks[0], ks[1])
+        normalize(a, b, rc)
+        let t = type_(ks[0])
+        let kd = types.kind(t)
+        if kd == "ints" {
+            emit("bl _rt_ints_get")
+        } else if kd == "tvec" {
+            emit("bl _rt_tvec_get")
+        } else if kd == "floats" {
+            emit("bl _rt_fvec_get")
+        } else if kd == "str" {
+            emit("bl _rt_str_get")
+        } else {
+            list_access(["ldr x0, [x9, x1, lsl #3]"], "_rt_list_get")
+        }
+    } else if k == K_SLICE {
+        expr(ks[0])
+        push_x0()
+        expr(ks[1])
+        push_x0()
+        expr(ks[2])
+        emits(["mov x2, x0", "ldr x1, [sp], #16", "ldr x0, [sp], #16"])
+        let kd = types.kind(type_(ks[0]))
+        if kd == "ints" {
+            emit("bl _rt_ints_slice")
+        } else if kd == "tvec" {
+            emit("bl _rt_tvec_slice")
+        } else if kd == "floats" {
+            emit("bl _rt_fvec_slice")
+        } else if kd == "str" {
+            emit("bl _rt_str_slice")
+        } else {
+            emit("bl _rt_list_slice")
+        }
+    } else if k == K_FIELD {
+        expr(ks[0])
+        let t = type_(ks[0])
+        let names = check.decl_of(types.adt_name(t)).fnames
+        emit(format("ldr x0, [x0, #{}]", 8 * index_of(names, sv[node])))
+    } else if k == K_TRY {
+        expr(ks[0])
+        let okl = new_label("tryok")
+        emits(["ldr x9, [x0]", "cbz x9, " + okl, "b " + epilogue[0]])
+        label(okl)
+        emit("ldr x0, [x0, #8]")
+    } else if k == K_TINDEX {
+        expr(ks[0])
+        emit(format("ldr x0, [x0, #{}]", 8 * iv[node]))
+    } else if k == K_TUPLE {
+        alloc_fields(ks, 0, 0)
+    } else if k == K_RECORD {
+        record_lit(node)
+    } else if k == K_NAME & check.is_ctor(sv[node]) & is_none_w(resolve(sv[node])) {
+        ctor_value(sv[node], "x0")
+    } else if k == K_NAME {
+        name_value(node)
+    } else if k == K_UNARY & sv[node] == "-" {
+        expr(ks[0])
+        let t = type_(ks[0])
+        if types.is_ground(t, "float") {
+            emits(["fmov d0, x0", "fneg d0, d0", "fmov x0, d0"])
+        } else if types.is_ground(t, "tvec") {
+            emit("bl _rt_tvec_neg")
+        } else if has(NUMS, types.kind(t)) {
+            emit("bl _rt_num_neg")
+        } else {
+            emit("neg x0, x0")
+        }
+    } else if k == K_UNARY {
+        expr(ks[0])
+        let t = type_(ks[0])
+        if types.is_ground(t, "trit") {
+            emits(["add x1, x0, #1", "mov x2, #-1", "cmp x0, #1", "csel x0, x2, x1, eq"])
+        } else if types.is_ground(t, "tvec") {
+            emit("bl _rt_tvec_rot")
+        } else {
+            emit("bl _rt_trot")
+        }
+    } else if k == K_BINARY {
+        binary_expr(node)
+    } else if k == K_CALL {
+        call_expr(node)
+    } else if k == K_MATCH {
+        if iv[node] == 1 {
+            general_match(node)
+        } else {
+            match_(node)
+        }
+    } else if k == K_BLOCK {
+        block(node, true)
+    } else {
+        unsupported(ast.kind_name(node), node)
+    }
+}
+
+fn name_value(node) {
+    let name = sv[node]
+    let w = resolve(name)
+    let (gen, gf, gsym) = generic_ref(node)
+    if is_none_w(w) & (name == "PI" | name == "E") & -check.is_func(name) {
+        if name == "PI" {
+            emits(mov_halves("x0", PI_HALVES))
+        } else {
+            emits(mov_halves("x0", E_HALVES))
+        }
+    } else if is_none_w(w) {
+        static_closure(top_symbol(node), "x0")
+    } else if gen {
+        load(w, "x0")
+        check_defined(node, "x0")
+        fn_value(gf, gsym)
+    } else {
+        load(w, "x0")
+        check_defined(node, "x0")
+        if shares_tvec(node) { emit("str xzr, [x0, #24]") }
+    }
+}
+
+fn binary_expr(node) {
+    let ks = kids[node]
+    let op = sv[node]
+    let left = ks[0]
+    let right = ks[1]
+    let t = type_(left)
+    let rt = type_(right)
+    if (types.is_ground(t, "floats") & types.is_ground(rt, "float")) | (types.is_ground(t, "float") & types.is_ground(rt, "floats")) {
+        let (a, b, rc) = operands(left, right)
+        normalize(a, b, rc)
+        let sl = 0
+        if types.is_ground(t, "float") { sl = 1 }
+        emits(["mov x2, x1", "mov x1, x0", format("mov x0, #{}", op[0]), format("mov x3, #{}", sl), "bl _rt_fvec_scalar"])
+    } else if types.is_ground(t, "int") | types.is_ground(t, "trit") | types.is_ground(t, "logic") {
+        if op == "+" | op == "*" | op == "&" | op == "|" {
+            let (_, lok) = const(left)
+            if lok {
+                left = ks[1]
+                right = ks[0]
+            }
+        }
+        let (a, b, rc) = operands(left, right)
+        int_binary(op, t, a, b, rc, set_has(safe, node))
+    } else {
+        let (a, b, rc) = operands(left, right)
+        normalize(a, b, rc)
+        binary(op, t)
+    }
+}
+
+fn cond_cc(op) { return CONDS_CC[index_of(CONDS_OPS, op)] }
+
+fn binary(op, t) {
+    let k = types.kind(t)
+    if k == "adt" | k == "tup" {
+        emit("bl " + helper("eq", t))
+        if op == "!=" { emit("neg x0, x0") }
+        return ()
+    }
+    if k == "tvec" {
+        let name = "and"
+        if op == "|" { name = "or" }
+        if op == "==" { name = "eq" }
+        if op == "!=" { name = "ne" }
+        emit("bl _rt_tvec_" + name)
+        return ()
+    }
+    if k == "float" {
+        emits(["fmov d0, x0", "fmov d1, x1"])
+        if op == "+" | op == "-" | op == "*" | op == "/" {
+            let ins = "fadd"
+            if op == "-" { ins = "fsub" }
+            if op == "*" { ins = "fmul" }
+            if op == "/" { ins = "fdiv" }
+            emits([ins + " d0, d0, d1", "fmov x0, d0"])
+        } else if op == "<=>" {
+            emits(["fcmp d0, d1", "cset x2, gt", "csetm x3, mi", "orr x0, x2, x3"])
+        } else {
+            emits(["fcmp d0, d1", "cset x0, " + FLOAT_CC[index_of(CONDS_OPS, op)], "lsl x0, x0, #1", "sub x0, x0, #1"])
+        }
+        return ()
+    }
+    if k == "str" {
+        if op == "+" {
+            emit("bl _rt_str_cat")
+        } else if op == "<=>" {
+            emit("bl _rt_str_cmp")
+        } else {
+            emits(["bl _rt_str_cmp", "cmp x0, #0", "cset x0, " + cond_cc(op), "lsl x0, x0, #1", "sub x0, x0, #1"])
+        }
+        return ()
+    }
+    if has(NUMS, k) {
+        if op == "+" | op == "-" | op == "*" | op == "/" {
+            emits(["mov x2, x1", "mov x1, x0", format("mov x0, #{}", op[0]), "bl _rt_num_binop"])
+        } else if op == "<=>" {
+            emit("bl _rt_num_cmp")
+        } else {
+            emits(["bl _rt_num_cmp", "cmp x0, #0", "cset x0, " + cond_cc(op), "lsl x0, x0, #1", "sub x0, x0, #1"])
+        }
+        return ()
+    }
+    if k == "floats" {
+        emits(["mov x2, x1", "mov x1, x0", format("mov x0, #{}", op[0]), "bl _rt_fvec_binop"])
+        return ()
+    }
+    unsupported("operator " + op + " on " + types.show(t), pos[0])
+}
+
+fn int_binary(op, t, a, b, rc, is_safe) {
+    let is_int = types.is_ground(t, "int")
+    if is_safe & is_int & (op == "+" | op == "-" | op == "*") {
+        if op == "*" & b == "" & (rc == 0 | rc == 1 | rc == -1) {
+            if rc == 0 {
+                emit("mov x0, #0")
+            } else if rc == 1 {
+                emit("mov x0, " + a)
+            } else {
+                emit("neg x0, " + a)
+            }
+        } else if (op == "+" | op == "-") & b == "" & abs(rc) < 4096 {
+            let r = rc
+            if op == "-" { r = -rc }
+            if r == 0 {
+                emit("mov x0, " + a)
+            } else if r > 0 {
+                emit(format("add x0, {}, #{}", a, r))
+            } else {
+                emit(format("sub x0, {}, #{}", a, -r))
+            }
+        } else {
+            let ins = "add"
+            if op == "-" { ins = "sub" }
+            if op == "*" { ins = "mul" }
+            emit(format("{} x0, {}, {}", ins, a, rhs(b, rc, "x1")))
+        }
+        return ()
+    }
+    if op == "&" | op == "|" {
+        if types.is_ground(t, "trit") | types.is_ground(t, "logic") {
+            let r = rhs(b, rc, "x1")
+            let cc = "gt"
+            if op == "&" { cc = "lt" }
+            emits([format("cmp {}, {}", a, r), format("csel x0, {}, {}, {}", a, r, cc)])
+        } else {
+            normalize(a, b, rc)
+            if op == "&" {
+                emit("bl _rt_tmin")
+            } else {
+                emit("bl _rt_tmax")
+            }
+        }
+    } else if op == "<=>" {
+        compare(a, b, rc)
+        emits(["cset x2, gt", "csetm x3, lt", "orr x0, x2, x3"])
+    } else if has(CONDS_OPS, op) {
+        compare(a, b, rc)
+        emits(["cset x0, " + cond_cc(op), "lsl x0, x0, #1", "sub x0, x0, #1"])
+    } else if op == "+" | op == "-" {
+        let o = op
+        let r = rc
+        if b == "" & op == "-" {
+            o = "+"
+            r = -rc
+        }
+        if b == "" & abs(r) < 4096 {
+            if r == 0 {
+                emit("mov x0, " + a)
+                return ()
+            }
+            let ins = "add"
+            if r < 0 { ins = "sub" }
+            checked([format("{} x2, {}, #{}", ins, a, abs(r))], "", "_rt_add", a, b, r, r > 0, r < 0)
+        } else {
+            let ins = "adds"
+            let slow = "_rt_add"
+            if o == "-" {
+                ins = "subs"
+                slow = "_rt_sub"
+            }
+            checked([format("{} x2, {}, {}", ins, a, rhs(b, r, "x1"))], "b.vs", slow, a, b, r, true, true)
+        }
+    } else if op == "*" {
+        if b == "" & (rc == 0 | rc == 1 | rc == -1) {
+            if rc == 0 {
+                emit("mov x0, #0")
+            } else if rc == 1 {
+                emit("mov x0, " + a)
+            } else {
+                emit("neg x0, " + a)
+            }
+            return ()
+        }
+        let r = rhs(b, rc, "x1")
+        let bb = b
+        if b == "" { bb = "x1" }
+        checked([format("mul x2, {}, {}", a, r), format("smulh x3, {}, {}", a, r), "cmp x3, x2, asr #63"], "b.ne",
+                "_rt_mul", a, bb, 0, true, true)
+    } else if b == "" & (op == "/" | op == "%") & rc != 0 {
+        div_const(a, rc, op == "/")
+    } else if b == "" & op == ">>" & rc >= 0 {
+        if rc >= 40 {
+            emit("mov x0, #0")
+        } else {
+            div_const(a, pow3(rc), true)
+        }
+    } else if b == "" & op == "<<" & rc >= 0 {
+        if rc >= 40 {
+            emit("mov x0, #0")
+        } else {
+            int_binary("*", INT, a, "", pow3(rc), is_safe)
+        }
+    } else if (op == "/" | op == "%") & b != "" {
+        div_var(a, b, op == "/")
+    } else {
+        normalize(a, b, rc)
+        let f = "div"
+        if op == "%" { f = "mod" }
+        if op == "<<" { f = "shl" }
+        if op == ">>" { f = "shr" }
+        emit("bl _rt_" + f)
+    }
+}
+
+fn checked(compute, overflow_branch, slow, a, b, rc, upper, lower) {
+    let slow_label = new_label("slow")
+    let done = new_label("done")
+    emits(compute)
+    if overflow_branch != "" { emit(overflow_branch + " " + slow_label) }
+    if upper & lower {
+        emits(["cmp x2, x28", "ccmn x2, x28, #8, le", "b.lt " + slow_label])
+    } else if upper {
+        emits(["cmp x2, x28", "b.gt " + slow_label])
+    } else {
+        emits(["cmn x2, x28", "b.lt " + slow_label])
+    }
+    emit("mov x0, x2")
+    label(done)
+    let start = len(lines)
+    label(slow_label)
+    normalize(a, b, rc)
+    emits(["bl " + slow, "b " + done])
+    to_cold(start)
+}
+
+fn bit_length(m) {
+    let n = 0
+    let x = m
+    while x > 0 {
+        x = _half(x)
+        n = n + 1
+    }
+    return n
+}
+
+# x / 2 rounded down, x >= 0 (tern's / rounds ties toward zero)
+fn _half(x) { return x / 2 }
+
+fn pow2(k) {
+    let p = 1
+    for _ in 0..k { p = p * 2 }
+    return p
+}
+
+fn div_const(a, c, quotient) {
+    let m = abs(c)
+    if m == 1 {
+        if quotient {
+            if c == 1 {
+                emit("mov x0, " + a)
+            } else {
+                emit("neg x0, " + a)
+            }
+        } else {
+            emit("mov x0, #0")
+        }
+        return ()
+    }
+    let k = bit_length(m) - 1
+    if m == pow2(k) {
+        if k == 1 {
+            emit(format("add x2, {}, {}, lsr #63", a, a))
+        } else {
+            emits([format("asr x3, {}, #63", a), format("add x2, {}, x3, lsr #{}", a, 64 - k)])
+        }
+        emits([format("asr x2, x2, #{}", k), format("sub x3, {}, x2, lsl #{}", a, k)])
+    } else {
+        emits(mov_imm("x9", m))
+        emits([format("sdiv x2, {}, x9", a), format("msub x3, x2, x9, {}", a)])
+    }
+    if m > 2 {
+        let h = _half(m) + 1
+        let up = ""
+        let down = ""
+        if h < 4096 {
+            up = format("cmp x3, #{}", h)
+            down = format("cmn x3, #{}", h)
+        } else {
+            emits(mov_imm("x10", h))
+            up = "cmp x3, x10"
+            down = "cmn x3, x10"
+        }
+        if quotient {
+            emits([up, "cinc x2, x2, ge", down, "sub x4, x2, #1", "csel x2, x4, x2, le"])
+        } else {
+            if m >= 4096 { emits(mov_imm("x9", m)) }
+            let sub = format("#{}", m)
+            if m >= 4096 { sub = "x9" }
+            emits([up, format("sub x4, x3, {}", sub), "csel x3, x4, x3, ge", down, format("add x4, x3, {}", sub), "csel x3, x4, x3, le"])
+        }
+    }
+    if quotient {
+        if c < 0 {
+            emit("neg x0, x2")
+        } else {
+            emit("mov x0, x2")
+        }
+    } else {
+        emit("mov x0, x3")
+    }
+}
+
+fn div_var(a, b, quotient) {
+    let err = new_label("divz")
+    emits([format("cbz {}, {}", b, err), format("sdiv x2, {}, {}", a, b), format("msub x3, x2, {}, {}", b, a),
+           "cmp x3, #0", "cneg x4, x3, lt", format("cmp {}, #0", b), format("cneg x5, {}, lt", b),
+           "sub x5, x5, x4", "cmp x4, x5"])
+    let done = new_label("ddone")
+    emits(["b.le " + done, format("eor x6, x3, {}", b), "asr x6, x6, #63", "orr x6, x6, #1"])
+    if quotient {
+        emit("add x2, x2, x6")
+    } else {
+        emit(format("msub x3, x6, {}, x3", b))
+    }
+    label(done)
+    if quotient {
+        emit("mov x0, x2")
+    } else {
+        emit("mov x0, x3")
+    }
+    let start = len(lines)
+    label(err)
+    normalize(a, b, 0)
+    emit("bl _rt_div")
+    to_cold(start)
+}
+
+fn load_args(args) {
+    if len(args) > 8 { fail("the compiler passes at most 8 arguments", args[8]) }
+    let complex: list[int] = []
+    for i in 0..len(args) {
+        let a = args[i]
+        let easy = false
+        if simple(a) {
+            let (_, ok) = const(a)
+            if ok {
+                easy = true
+            } else {
+                easy = true
+                for l in args[i + 1..len(args)] {
+                    if mutates(l) { easy = false }
+                }
+            }
+        }
+        if -easy { push(complex, i) }
+    }
+    for j in 0..len(complex) {
+        let i = complex[j]
+        expr(args[i])
+        if j == len(complex) - 1 {
+            if i != 0 { emit(format("mov x{}, x0", i)) }
+        } else {
+            push_x0()
+        }
+    }
+    let j = len(complex) - 2
+    while j >= 0 {
+        emit(format("ldr x{}, [sp], #16", complex[j]))
+        j = j - 1
+    }
+    for i in 0..len(args) {
+        if -has_int(complex, i) {
+            let reg = format("x{}", i)
+            let r = operand(args[i], reg, false)
+            if r != reg { emit(format("mov {}, {}", reg, r)) }
+        }
+    }
+}
+
+fn has_int(xs, x) {
+    for y in xs {
+        if y == x { return true }
+    }
+    return false
+}
+
+fn call_expr(node) {
+    let ks = kids[node]
+    let func = ks[0]
+    let args = ks[1..len(ks)]
+    if nk[func] == K_NAME & sv[func] == "print" {
+        print_call(args)
+        return ()
+    }
+    if nk[func] != K_NAME | -is_none_w(resolve(sv[func])) {
+        value_call(func, args)
+        return ()
+    }
+    call(sv[func], args, func, node)
+}
+
+fn print_call(args) {
+    let staged = false
+    let i0 = 1
+    while len(args) > 1 & i0 < len(args) & -staged {  # (any: stops at the first)
+        if -simple(args[i0]) { staged = true }
+        i0 = i0 + 1
+    }
+    if staged {
+        for a in args {
+            expr(a)
+            push_x0()
+        }
+    }
+    for i in 0..len(args) {
+        let a = args[i]
+        if i > 0 { emit("bl _rt_print_space") }
+        if staged {
+            emit(format("ldr x0, [sp, #{}]", 16 * (len(args) - 1 - i)))
+        } else {
+            expr(a)
+        }
+        let t = type_(a)
+        if types.is_compound(t) {
+            emit("bl " + helper("print", t))
+        } else {
+            emit("bl " + scalar_printer(t))
+        }
+    }
+    if staged { emit(format("add sp, sp, #{}", 16 * len(args))) }
+    emits(["bl _rt_print_newline", "mov x0, #0"])
+}
+
+fn call(name, args, fname, node) {
+    match check.inst_of(node) {
+        Some(inst) => {
+            let symbol = inst_symbol(inst)
+            load_args(args)
+            emit("bl " + symbol)
+            return ()
+        }
+        None => ()
+    }
+    if starts_with(name, "prim.") {
+        prim_call(name[5..len(name)], args)
+        return ()
+    }
+    if check.is_ctor(name) {
+        alloc_fields(args, 8, unwrap(map_get(check.ctor_tag, name)))
+        return ()
+    }
+    if check.is_func(name) {
+        if len(args) > 8 { fail(name + "(): the compiler passes at most 8 arguments", args[8]) }
+        let symbol = top_symbol(fname)
+        load_args(args)
+        emit("bl " + symbol)
+        return ()
+    }
+    let int_of_num = false
+    if name == "int" { int_of_num = has(NUMS, types.kind(type_(args[0]))) }
+    if name == "float" | has(NUMS, name) | int_of_num {
+        number_call(name, args)
+        return ()
+    }
+    if has(STD_POLY, name) {
+        std_call(name, args)
+        return ()
+    }
+    if name == "try_get" | name == "unwrap" | name == "expect" | name == "panic" {
+        result_call(name, args)
+        return ()
+    }
+    if name == "int" | name == "len" | name == "push" | name == "save_ints" {
+        let t = INT
+        if name == "save_ints" {
+            t = type_(args[1])
+        } else {
+            t = type_(args[0])
+        }
+        let kd = types.kind(t)
+        if name == "len" & (kd == "map" | kd == "set") { return unsupported("len of a map in generic code", node) }
+        load_args(args)
+        if name == "int" {
+            if kd != "trit" { emit("bl _rt_float_to_int") }
+        } else if name == "len" {
+            if kd == "ints" {
+                emit("bl _rt_ints_len")
+            } else if kd == "floats" {
+                emit("bl _rt_fvec_len")
+            } else if kd == "tvec" {
+                emit("bl _rt_tvec_len")
+            } else if kd == "str" {
+                emit("bl _rt_str_len")
+            } else {
+                emit("bl _rt_list_len")
+            }
+        } else if name == "push" {
+            list_push()
+        } else {
+            if kd == "ints" {
+                emit("bl _rt_save_ints")
+            } else {
+                emit("bl _rt_save_int_list")
+            }
+            emit("mov x0, #0")
+        }
+        return ()
+    }
+    if check.is_builtin(name) {
+        load_args(args)
+        if name == "tern" {
+            emit("bl _rt_tern")
+        } else if name == "sign" {
+            emits(["cmp x0, #0", "cset x1, gt", "csetm x2, lt", "orr x0, x1, x2"])
+        } else if name == "logic" | name == "trit" {
+            ()
+        } else if name == "sqrt" {
+            emits(["fmov d0, x0", "fsqrt d0, d0", "fmov x0, d0"])
+        } else if name == "floor" {
+            emits(["fmov d0, x0", "frintm d0, d0", "fmov x0, d0"])
+        } else if name == "ceil" {
+            emits(["fmov d0, x0", "frintp d0, d0", "fmov x0, d0"])
+        } else if name == "round" {
+            emits(["fmov d0, x0", "frintn d0, d0", "fmov x0, d0"])
+        } else if has(UNIT_STD, name) {
+            emits(["bl _rt_" + name, "mov x0, #0"])
+        } else {
+            emit("bl _rt_" + name)
+        }
+        return ()
+    }
+    unsupported("call of " + name, node)
+}
+
+fn prim_call(name, args) {
+    let t = types.NONE
+    if len(args) > 0 { t = type_(args[0]) }
+    if name == "byte" | name == "bit_and" {
+        let (a, b, rc) = operands(args[0], args[1])
+        if name == "byte" {
+            if b == "" & 0 <= rc & rc < 4096 {
+                emit(format("ldrb w0, [{}, #{}]", a, rc))
+            } else {
+                emit(format("ldrb w0, [{}, {}]", a, rhs(b, rc, "x1")))
+            }
+        } else {
+            emit(format("and x0, {}, {}", a, rhs(b, rc, "x1")))
+        }
+        return ()
+    }
+    load_args(args)
+    if name == "hash" {
+        if types.is_ground(t, "str") {
+            emit("bl _rt_hash_str")
+        } else if types.is_compound(t) {
+            emit("bl " + helper("hash", t))
+        } else {
+            emits(mov_halves("x9", [31765, 32586, 31161, 40503]))
+            emit("add x0, x0, x9")
+            emits(mov_halves("x9", [58809, 7396, 18285, 48984]))
+            emits(["eor x0, x0, x0, lsr #30", "mul x0, x0, x9"])
+            emits(mov_halves("x9", [4587, 4913, 18875, 38096]))
+            emits(["eor x0, x0, x0, lsr #27", "mul x0, x0, x9", "eor x0, x0, x0, lsr #31"])
+        }
+        emit("lsr x0, x0, #2")
+    } else if name == "key_eq" {
+        if types.is_compound(t) {
+            emit("bl " + helper("eq", t))
+        } else {
+            if types.is_ground(t, "str") { emits(["bl _rt_str_cmp", "mov x1, #0"]) }
+            emits(["cmp x0, x1", "mov x0, #1", "cneg x0, x0, ne"])
+        }
+    } else if name == "len" {
+        emit("ldr x0, [x0]")
+    } else if name == "push" {
+        list_push()
+    } else if name == "list_truncate" {
+        emits(["bl _rt_list_truncate", "mov x0, #0"])
+    } else if name == "list_fill" {
+        emits(["bl _rt_list_fill", "mov x0, #0"])
+    } else if name == "reserve" {
+        emits(["bl _rt_list_reserve", "mov x0, #0"])
+    } else if name == "int_zeros" {
+        emits(["bl _rt_list_int_zeros", "mov x0, #0"])
+    } else if name == "str_len" {
+        emit("bl _rt_str_len")
+    } else if name == "str_slice" {
+        emit("bl _rt_prim_str_slice")
+    } else if name == "str_concat" {
+        emit("bl _rt_str_concat")
+    } else if name == "fail" {
+        emit("bl _rt_error")
+    }
+}
+
+fn std_call(name, args) {
+    if name == "format" {
+        expr(args[0])
+        push_x0()
+        emit("bl _rt_list_new")
+        push_x0()
+        for a in args[1..len(args)] {
+            expr(a)
+            show(type_(a))
+            emits(["mov x1, x0", "ldr x0, [sp]", "bl _rt_list_push"])
+        }
+        emits(["ldr x1, [sp], #16", "ldr x0, [sp], #16", "bl _rt_str_format"])
+        return ()
+    }
+    load_args(args)
+    let t = type_(args[0])
+    if name == "str" {
+        show(t)
+    } else if name == "shuffle" {
+        emits(["bl _rt_shuffle", "mov x0, #0"])
+    } else if name == "pop" {
+        emit("bl _rt_list_pop")
+    } else if types.is_ground(t, "float") {
+        if name == "abs" {
+            emits(["fmov d0, x0", "fabs d0, d0", "fmov x0, d0"])
+        } else if name == "min" {
+            emits(["fmov d0, x0", "fmov d1, x1", "fcmp d1, d0", "csel x0, x1, x0, mi"])
+        } else {
+            emits(["fmov d0, x0", "fmov d1, x1", "fcmp d1, d0", "csel x0, x1, x0, gt"])
+        }
+    } else {
+        if name == "abs" {
+            emits(["cmp x0, #0", "cneg x0, x0, lt"])
+        } else if name == "min" {
+            emits(["cmp x0, x1", "csel x0, x0, x1, lt"])
+        } else {
+            emits(["cmp x0, x1", "csel x0, x0, x1, gt"])
+        }
+    }
+}
+
+fn result_call(name, args) {
+    load_args(args)
+    if name == "panic" {
+        emit("bl _rt_error")
+        return ()
+    }
+    if name == "try_get" {
+        emit("bl _rt_try_get")
+        return ()
+    }
+    let t = type_(args[0])
+    let failure = new_label("unwrapfail")
+    emits(["ldr x9, [x0]", "cbnz x9, " + failure, "ldr x0, [x0, #8]"])
+    let start = len(lines)
+    label(failure)
+    if name == "expect" {
+        emit("mov x0, x1")
+    } else if types.adt_name(t) == "Option" {
+        string("unwrap() on None", "x0")
+    } else {
+        let symbol = helper("print", t)
+        emits(["mov x1, x0", format("adrp x0, {}@PAGE", symbol), format("add x0, x0, {}@PAGEOFF", symbol), "bl _rt_show_via", "mov x1, x0"])
+        string("unwrap() on ", "x0")
+        emit("bl _rt_str_cat")
+    }
+    emit("bl _rt_error")
+    to_cold(start)
+}
+
+fn show(t) {
+    let k = types.kind(t)
+    if k == "int" | k == "trit" | k == "logic" | k == "float" {
+        emit("bl _rt_show_" + k)
+    } else if types.is_compound(t) {
+        let h = helper("print", t)
+        emits(["mov x1, x0", format("adrp x0, {}@PAGE", h), format("add x0, x0, {}@PAGEOFF", h), "bl _rt_show_via"])
+    } else if k != "str" {
+        let p = scalar_printer(t)
+        emits(["mov x1, x0", format("adrp x0, {}@PAGE", p), format("add x0, x0, {}@PAGEOFF", p), "bl _rt_show_via"])
+    }
+}
+
+fn number_call(name, args) {
+    load_args(args)
+    let t = type_(args[0])
+    let k = types.kind(t)
+    if name == "rational" & len(args) == 2 {
+        emit("bl _rt_rational2")
+    } else if name == "int" | name == "float" {
+        if k == "int" {
+            emits(["scvtf d0, x0", "fmov x0, d0"])
+        } else if k != "float" {
+            emit("bl _rt_num_to_" + name)
+        }
+    } else {
+        let src = "num"
+        if k == "int" | k == "float" | k == "str" { src = k }
+        let kind_no = index_of(NUMS, name)
+        emits(["mov x1, x0", format("mov x0, #{}", kind_no), "bl _rt_num_from_" + src])
+    }
+}
+
+fn value_call(func, args) {
+    let (gen, _, gsym) = generic_ref(func)
+    if gen {
+        load(resolve(sv[func]), "x0")
+        check_defined(func, "x0")
+    } else {
+        expr(func)
+    }
+    push_x0()
+    load_args(args)
+    emit("ldr x15, [sp], #16")
+    if gen {
+        emit("bl " + gsym)
+    } else {
+        emits(["ldr x9, [x15]", "blr x9"])
+    }
+}
+
+fn match_(node) {
+    let ks = kids[node]
+    expr(ks[0])
+    let end = new_label("endmatch")
+    let arms: list[str] = []
+    for _ in 1..len(ks) { push(arms, new_label("arm")) }
+    let broke = false
+    for i in 1..len(ks) {
+        if -broke {
+            let p = kids[ks[i]][0]
+            if nk[p] == K_PWILD | nk[p] == K_PUNIT {
+                emit("b " + arms[i - 1])
+                broke = true
+            } else {
+                compare("x0", "", iv[p])
+                emit("b.eq " + arms[i - 1])
+            }
+        }
+    }
+    if -broke { emit("brk #1") }
+    for i in 1..len(ks) {
+        label(arms[i - 1])
+        arm_body(kids[ks[i]][1])
+        if i < len(ks) - 1 { emit("b " + end) }
+    }
+    label(end)
+}
+
+fn arm_body(body) {
+    if nk[body] == K_BLOCK {
+        block(body, true)
+    } else {
+        expr(body)
+    }
+}
+
+fn set_index(obj, index, value) {
+    let kd = types.kind(type_(obj))
+    let f = "_rt_list_set"
+    if kd == "ints" { f = "_rt_ints_set" }
+    if kd == "floats" { f = "_rt_fvec_set" }
+    if kd == "tvec" { f = "_rt_tvec_set" }
+    let fast = false
+    if simple(obj) {
+        if simple(index) { fast = -mutates(value) }
+    }
+    if fast {
+        expr(value)
+        emit("mov x2, x0")
+        let r1 = operand(index, "x1", false)
+        if r1 != "x1" { emit("mov x1, " + r1) }
+        let r0 = operand(obj, "x0", false)
+        if r0 != "x0" { emit("mov x0, " + r0) }
+    } else {
+        expr(obj)
+        push_x0()
+        expr(index)
+        push_x0()
+        expr(value)
+        emits(["mov x2, x0", "ldr x1, [sp], #16", "ldr x0, [sp], #16"])
+    }
+    if f == "_rt_list_set" {
+        list_access(["str x2, [x9, x1, lsl #3]"], f)
+    } else {
+        emit("bl " + f)
+    }
+    if kd == "tvec" { store(resolve(sv[obj])) }
+}
+
+fn list_access(fast, slow) {
+    let cl = new_label("lcold")
+    let back = new_label("lback")
+    emits(["ldr x9, [x0]", "cmp x1, x9", "b.hs " + cl, "ldr x9, [x0, #16]"])
+    emits(fast)
+    label(back)
+    let start = len(lines)
+    label(cl)
+    emits(["bl " + slow, "b " + back])
+    to_cold(start)
+}
+
+fn list_push() {
+    let cl = new_label("pcold")
+    let back = new_label("pback")
+    emits(["ldp x9, x10, [x0]", "cmp x9, x10", "b.hs " + cl, "ldr x10, [x0, #16]", "str x1, [x10, x9, lsl #3]",
+           "add x9, x9, #1", "str x9, [x0]"])
+    label(back)
+    let start = len(lines)
+    label(cl)
+    emits(["bl _rt_list_push", "b " + back])
+    to_cold(start)
+    emit("mov x0, #0")
+}
+
+# ------------------------------------------------------------------ user types (DataGen)
+
+fn alloc_fields(values, first, tag) {
+    for v in values {
+        expr(v)
+        push_x0()
+    }
+    new_box(max(8, first + 8 * len(values)))
+    if tag != 0 {
+        emits(mov_imm("x1", tag))
+        emit("str x1, [x0]")
+    }
+    let i = len(values) - 1
+    while i >= 0 {
+        emits(["ldr x1, [sp], #16", format("str x1, [x0, #{}]", first + 8 * i)])
+        i = i - 1
+    }
+}
+
+fn record_lit(node) {
+    let d = check.decl_of(sv[node])
+    let fields = d.fnames
+    let ks = kids[node]
+    if ks[0] >= 0 {
+        expr(ks[0])
+        push_x0()
+    }
+    for v in ks[1..len(ks)] {
+        expr(v)
+        push_x0()
+    }
+    new_box(8 * len(fields))
+    let names = strs[node]
+    let i = len(names) - 1
+    while i >= 0 {
+        emits(["ldr x1, [sp], #16", format("str x1, [x0, #{}]", 8 * index_of(fields, names[i]))])
+        i = i - 1
+    }
+    if ks[0] >= 0 {
+        emit("ldr x1, [sp], #16")
+        for j in 0..len(fields) {
+            if -has(names, fields[j]) { emits([format("ldr x2, [x1, #{}]", 8 * j), format("str x2, [x0, #{}]", 8 * j)]) }
+        }
+    }
+}
+
+fn ctor_value(name, reg) {
+    let tname = unwrap(map_get(check.ctor_type_name, name))
+    let tag = unwrap(map_get(check.ctor_tag, name))
+    let n = len(check.decl_of(tname).ctys[tag])
+    if n == 0 {
+        let lab = format("_tu_{}_{}", tname, name)
+        map_set(unit_ctors, lab, tag)
+        emits([format("adrp {}, {}@PAGE", reg, lab), format("add {}, {}, {}@PAGEOFF", reg, reg, lab)])
+    } else {
+        let symbol = format("_tk_{}_{}", tname, name)
+        map_set(ctor_fns, symbol, (tag, n))
+        static_closure(symbol, reg)
+    }
+}
+
+# tests (path, "tag" / "eq", value) and bindings (PVar, path) of a pattern
+type Test = { path: list[int], what: str, v: int }
+
+fn pattern_steps(p, path, tests, binds) {
+    let k = nk[p]
+    if k == K_PWILD | k == K_PUNIT { return () }
+    if k == K_PLIT {
+        push(tests, Test { path: path, what: "eq", v: iv[p] })
+        return ()
+    }
+    if k == K_PVAR {
+        push(binds, (p, path))
+        return ()
+    }
+    if k == K_PTUPLE {
+        let ks = kids[p]
+        for i in 0..len(ks) { pattern_steps(ks[i], with_off(path, 8 * i), tests, binds) }
+        return ()
+    }
+    if k == K_PCTOR {
+        let name = sv[p]
+        let tname = unwrap(map_get(check.ctor_type_name, name))
+        let tag = unwrap(map_get(check.ctor_tag, name))
+        if len(check.decl_of(tname).cnames) > 1 { push(tests, Test { path: path, what: "tag", v: tag }) }
+        let ks = kids[p]
+        for i in 0..len(ks) { pattern_steps(ks[i], with_off(path, 8 * (i + 1)), tests, binds) }
+        return ()
+    }
+    if k == K_PRECORD {
+        let fields = check.decl_of(sv[p]).fnames
+        let names = strs[p]
+        for i in 0..len(names) { pattern_steps(kids[p][i], with_off(path, 8 * index_of(fields, names[i])), tests, binds) }
+    }
+}
+
+fn with_off(path, off) {
+    let out = path[0..len(path)]
+    push(out, off)
+    return out
+}
+
+fn load_path(path) {
+    emit("ldr x0, [sp]")
+    for off in path { emit(format("ldr x0, [x0, #{}]", off)) }
+}
+
+fn bind_pattern(p) {
+    let tests: list[Test] = []
+    let binds: list[(int, list[int])] = []
+    pattern_steps(p, empty_ints(), tests, binds)
+    for (v, path) in binds {
+        load_path(path)
+        let_(v, sv[v])
+    }
+}
+
+fn empty_ints() {
+    let out: list[int] = []
+    return out
+}
+
+fn general_match(node) {
+    let ks = kids[node]
+    expr(ks[0])
+    push_x0()
+    let end = new_label("endmatch")
+    for i in 1..len(ks) {
+        let arm = ks[i]
+        let nxt = new_label("nextarm")
+        let tests: list[Test] = []
+        let binds: list[(int, list[int])] = []
+        pattern_steps(kids[arm][0], empty_ints(), tests, binds)
+        for t in tests {
+            load_path(t.path)
+            if t.what == "tag" { emit("ldr x0, [x0]") }
+            compare("x0", "", t.v)
+            emit("b.ne " + nxt)
+        }
+        push_scope()
+        bind_pattern(kids[arm][0])
+        if kids[arm][2] >= 0 { condition(kids[arm][2], nxt, false) }
+        emit("add sp, sp, #16")
+        arm_body(kids[arm][1])
+        pop_scope()
+        emit("b " + end)
+        label(nxt)
+    }
+    string("no match arm", "x0")
+    emit("bl _rt_error")
+    label(end)
+}
+
+fn helper(kind_, t) {
+    let key = kind_ + "|" + types.key(t)
+    match map_get(helpers, key) {
+        Some(s) => { return s }
+        None => ()
+    }
+    let s = format("_t{}{}", kind_, len(map_keys(helpers)))
+    map_set(helpers, key, s)
+    push(helper_queue, (kind_, t))
+    return s
+}
+
+fn layout(t) {
+    let out: list[Shape] = []
+    if types.head(t) == "tup" {
+        let cs = comps(t)
+        let offs: list[int] = []
+        let names: list[str] = []
+        for i in 0..len(cs) {
+            push(offs, 8 * i)
+            push(names, "")
+        }
+        push(out, Shape { ctor: "", offs: offs, names: names, tys: cs })
+        return out
+    }
+    let d = check.decl_of(types.adt_name(t))
+    if d.is_rec {
+        let fts = check.field_types(t, -1)
+        let offs: list[int] = []
+        let tys: list[Ty] = []
+        for i in 0..len(fts) {
+            push(offs, 8 * i)
+            push(tys, ground(fts[i]))
+        }
+        push(out, Shape { ctor: "", offs: offs, names: d.fnames, tys: tys })
+        return out
+    }
+    for tag in 0..len(d.cnames) {
+        let fts = check.field_types(t, tag)
+        let offs: list[int] = []
+        let names: list[str] = []
+        let tys: list[Ty] = []
+        for i in 0..len(fts) {
+            push(offs, 8 * (i + 1))
+            push(names, "")
+            push(tys, ground(fts[i]))
+        }
+        push(out, Shape { ctor: d.cnames[tag], offs: offs, names: names, tys: tys })
+    }
+    return out
+}
+
+fn data_helpers() {
+    while len(helper_queue) > 0 {
+        let (kind_, t) = helper_queue[0]
+        helper_queue = helper_queue[1..len(helper_queue)]
+        push(lines, unwrap(map_get(helpers, kind_ + "|" + types.key(t))) + ":")
+        emits(["stp x29, x30, [sp, #-32]!", "mov x29, sp", "stp x19, x20, [sp, #16]", "mov x19, x0", "mov x20, x1"])
+        if kind_ == "print" {
+            print_helper(t)
+        } else if kind_ == "eq" {
+            eq_helper(t)
+        } else {
+            hash_helper(t)
+        }
+        emits(["ldp x19, x20, [sp, #16]", "ldp x29, x30, [sp], #32", "ret"])
+    }
+    let syms = map_keys(ctor_fns)
+    sort(syms)
+    for symbol in syms {
+        let (tag, n) = unwrap(map_get(ctor_fns, symbol))
+        push(lines, symbol + ":")
+        emits(["stp x29, x30, [sp, #-80]!", "mov x29, sp", "stp x0, x1, [sp, #16]", "stp x2, x3, [sp, #32]",
+               "stp x4, x5, [sp, #48]", "stp x6, x7, [sp, #64]", format("mov x0, #{}", 8 * (n + 1)), "bl _rt_alloc"])
+        if tag != 0 {
+            emits(mov_imm("x1", tag))
+            emit("str x1, [x0]")
+        }
+        for i in 0..n { emits([format("ldr x1, [x29, #{}]", 16 + 8 * i), format("str x1, [x0, #{}]", 8 * (i + 1))]) }
+        emits(["ldp x29, x30, [sp], #80", "ret"])
+    }
+}
+
+fn print_str(s) {
+    string(s, "x0")
+    emit("bl _rt_print_str")
+}
+
+fn inner_printer(t) {
+    if types.is_compound(t) { return helper("print", t) }
+    if types.is_ground(t, "str") { return "_rt_print_str_quoted" }
+    return scalar_printer(t)
+}
+
+fn scalar_printer(t) {
+    let k = types.kind(t)
+    if k == "tensor" { return "_rt_t_print" }
+    return "_rt_print_" + types.ground_name(types.find(t))
+}
+
+fn load_symbol(reg, symbol) { emits([format("adrp {}, {}@PAGE", reg, symbol), format("add {}, {}, {}@PAGEOFF", reg, reg, symbol)]) }
+
+fn print_helper(t) {
+    let h = types.head(t)
+    if h == "list" {
+        emit("mov x0, x19")
+        load_symbol("x1", inner_printer(comps(t)[0]))
+        emit("bl _rt_print_list")
+        return ()
+    }
+    if h == "map" | h == "set" {
+        let cs = comps(t)
+        let vt = INT
+        if h == "map" { vt = cs[1] }
+        let rec = TA("std.map.Map", [cs[0], vt])
+        let shape = layout(rec)[0]
+        let keys_off = shape.offs[index_of(shape.names, "keys")]
+        let vals_off = shape.offs[index_of(shape.names, "vals")]
+        let hashes_off = shape.offs[index_of(shape.names, "hashes")]
+        emits([format("ldr x0, [x19, #{}]", keys_off), format("ldr x1, [x19, #{}]", vals_off), format("ldr x2, [x19, #{}]", hashes_off)])
+        load_symbol("x3", inner_printer(cs[0]))
+        if h == "map" {
+            load_symbol("x4", inner_printer(cs[1]))
+        } else {
+            emit("mov x4, #0")
+        }
+        emit("bl _rt_print_entries")
+        return ()
+    }
+    let shapes = layout(t)
+    let done = new_label("pdone")
+    let labels: list[str] = []
+    for _ in shapes { push(labels, new_label("pctor")) }
+    if shapes[0].ctor != "" {
+        emit("ldr x9, [x19]")
+        for tag in 0..len(labels) { emits([format("cmp x9, #{}", tag), "b.eq " + labels[tag]]) }
+    }
+    for si in 0..len(shapes) {
+        let sh = shapes[si]
+        label(labels[si])
+        let record = types.head(t) == "adt" & sh.ctor == ""
+        if record {
+            print_str(check.short(types.adt_name(t)) + " { ")
+        } else if sh.ctor != "" {
+            let paren = ""
+            if len(sh.offs) > 0 { paren = "(" }
+            print_str(check.short(sh.ctor) + paren)
+        } else {
+            print_str("(")
+        }
+        for i in 0..len(sh.offs) {
+            if i > 0 { print_str(", ") }
+            if sh.names[i] != "" { print_str(sh.names[i] + ": ") }
+            let ft = sh.tys[i]
+            let fk = types.kind(ft)
+            if (types.is_compound(ft) & -has(DEEP_KINDS, fk)) | fk == "unit" {
+                print_str("...")
+                continue
+            }
+            emits([format("ldr x0, [x19, #{}]", sh.offs[i]), "bl " + inner_printer(ft)])
+        }
+        if record {
+            print_str(" }")
+        } else if len(sh.offs) > 0 {
+            print_str(")")
+        }
+        emit("b " + done)
+    }
+    label(done)
+}
+
+fn hash_helper(t) {
+    let shapes = layout(t)
+    let done = new_label("hdone")
+    let labels: list[str] = []
+    for _ in shapes { push(labels, new_label("hctor")) }
+    if shapes[0].ctor != "" {
+        emit("ldr x20, [x19]")
+        for tag in 0..len(labels) { emits([format("cmp x20, #{}", tag), "b.eq " + labels[tag]]) }
+    } else {
+        emit("mov x20, #0")
+    }
+    for si in 0..len(shapes) {
+        let sh = shapes[si]
+        label(labels[si])
+        for i in 0..len(sh.offs) {
+            let ft = sh.tys[i]
+            emit(format("ldr x0, [x19, #{}]", sh.offs[i]))
+            if types.is_compound(ft) {
+                emit("bl " + helper("hash", ft))
+            } else if types.is_ground(ft, "str") {
+                emit("bl _rt_hash_str")
+            } else {
+                emit("bl _rt_hash_word")
+            }
+            emits(["mov x1, x0", "mov x0, x20", "bl _rt_hash_mix", "mov x20, x0"])
+        }
+        emit("b " + done)
+    }
+    label(done)
+    emit("mov x0, x20")
+}
+
+fn eq_helper(t) {
+    let shapes = layout(t)
+    let yes = new_label("eqt")
+    let no = new_label("eqf")
+    let done = new_label("eqdone")
+    let labels: list[str] = []
+    for _ in shapes { push(labels, new_label("ector")) }
+    if shapes[0].ctor != "" {
+        emits(["ldr x9, [x19]", "ldr x10, [x20]", "cmp x9, x10", "b.ne " + no])
+        for tag in 0..len(labels) { emits([format("cmp x9, #{}", tag), "b.eq " + labels[tag]]) }
+    }
+    for si in 0..len(shapes) {
+        let sh = shapes[si]
+        label(labels[si])
+        for i in 0..len(sh.offs) {
+            let ft = sh.tys[i]
+            let fk = types.kind(ft)
+            emits([format("ldr x0, [x19, #{}]", sh.offs[i]), format("ldr x1, [x20, #{}]", sh.offs[i])])
+            if types.is_compound(ft) {
+                emits(["bl " + helper("eq", ft), "cmp x0, #1", "b.ne " + no])
+            } else if fk == "float" {
+                emits(["fmov d0, x0", "fmov d1, x1", "fcmp d0, d1", "b.ne " + no])
+            } else if fk == "tvec" {
+                emits(["bl _rt_tvec_eq", "cmp x0, #1", "b.ne " + no])
+            } else if has(NUMS, fk) {
+                emits(["bl _rt_num_cmp", "cbnz x0, " + no])
+            } else if fk == "str" {
+                emits(["bl _rt_str_cmp", "cbnz x0, " + no])
+            } else {
+                emits(["cmp x0, x1", "b.ne " + no])
+            }
+        }
+        emit("b " + yes)
+    }
+    label(yes)
+    emits(["mov x0, #1", "b " + done])
+    label(no)
+    emit("mov x0, #-1")
+    label(done)
+}

@@ -1,0 +1,696 @@
+# Interval (range) analysis of int values inside one compiled function instance: a transcription of
+# tern/ranges.py (read its docstring for the method). analyze() gives the int `+ - * <<` nodes whose
+# result provably stays in the 40-trit range, so the code generator emits them without the overflow
+# check.
+#
+# Representation: a range is (lo, hi) of ints, always inside [-INT_MAX, INT_MAX] (values are clamped as
+# in ranges.py). The exact range of an arithmetic result (which may leave the int range: a sum of two
+# ranges, a product) is a pair of rationals. A state maps binding keys (1, 2, ...) to ranges: a list
+# indexed by key, ABSENT where a key is not bound; the unreachable state (ranges.py's None) is [].
+
+import ast
+from ast import kind as nk, sv, iv, kids
+
+let INT_MAX = 6078832729528464400
+let TOP = (-6078832729528464400, 6078832729528464400)
+let LEN_MAX = 72057594037927936
+let HASH_MAX = 4611686018427387903
+let ABSENT = (1, 0)
+let ARITH = ["+", "-", "*", "/", "%", "<<", ">>", "&", "|"]
+let COMPARE = ["<", "<=", ">", ">=", "==", "!="]
+
+# what the analysis asks the code generator: is a node's type int / str in this instance, and does a
+# call of this name reach the builtin (no function, extern, constructor or variable of that name)
+type Env = { is_int: fn(int) -> logic, is_str: fn(int) -> logic, builtin: fn(str) -> logic, is_expr: fn(int) -> logic }
+
+type Loop = { breaks: list[list[(int, int)]], continues: list[list[(int, int)]] }
+
+let env_box: list[Env] = []
+let scopes: list[map[str, int]] = []  # name -> key (0: not tracked)
+let keys = [0]
+let exact = map_new()  # node -> exact range (rational bounds), joined over every visit
+let loops: list[Loop] = []
+let untracked = set_new()
+
+let R_MAX = rational(6078832729528464400)
+let R_MIN = rational(-6078832729528464400)
+
+fn has(xs, s) {
+    for x in xs {
+        if x == s { return true }
+    }
+    return false
+}
+
+fn is_int(n) { return env_box[0].is_int(n) }
+
+fn dead() {
+    let none: list[(int, int)] = []
+    return none
+}
+
+fn live() { return [(0, 0)] }
+
+fn is_dead(st) { return len(st) == 0 }
+
+fn copy(st) { return st[0..len(st)] }
+
+fn get(st, k) {
+    if k < len(st) {
+        let r = st[k]
+        if r != ABSENT { return r }
+    }
+    return TOP
+}
+
+fn has_key(st, k) {
+    if k < len(st) { return st[k] != ABSENT }
+    return false
+}
+
+fn put(st, k, r) {
+    while len(st) <= k { push(st, ABSENT) }
+    st[k] = r
+}
+
+fn rjoin(a, b) { return (min(a.0, b.0), max(a.1, b.1)) }
+
+fn maxabs(r) { return max(abs(r.0), abs(r.1)) }
+
+fn trit_bound(m) {
+    let b = 0
+    while b < m { b = 3 * b + 1 }
+    return b
+}
+
+fn join_states(states) {
+    let first = -1
+    for i in 0..len(states) {
+        if first < 0 & -is_dead(states[i]) { first = i }
+    }
+    if first < 0 { return dead() }
+    let out = copy(states[first])
+    for i in first + 1..len(states) {
+        let s = states[i]
+        if -is_dead(s) {
+            for k in 1..len(out) {
+                if out[k] != ABSENT {
+                    if has_key(s, k) {
+                        out[k] = rjoin(out[k], s[k])
+                    } else {
+                        out[k] = ABSENT
+                    }
+                }
+            }
+        }
+    }
+    return out
+}
+
+fn same_state(a, b) {
+    let n = max(len(a), len(b))
+    for k in 0..n {
+        let x = ABSENT
+        let y = ABSENT
+        if k < len(a) { x = a[k] }
+        if k < len(b) { y = b[k] }
+        if x != y { return false }
+    }
+    return true
+}
+
+# ------------------------------------------------------------------ results
+
+# The set of int + - * << nodes proven not to wrap.
+fn analyze(env, params, stmts, untracked_names) {
+    if len(env_box) == 0 {
+        push(env_box, env)
+    } else {
+        env_box[0] = env
+    }
+    untracked = untracked_names
+    scopes = [map_new()]
+    keys[0] = 0
+    exact = map_new()
+    loops = []
+    let st = live()
+    for p in params { bind(p, st, TOP) }
+    stmts_(stmts, st)
+    let out = set_new()
+    for (n, e) in map_items(exact) {
+        if R_MIN <= e.0 & e.1 <= R_MAX { set_add(out, n) }
+    }
+    return out
+}
+
+fn bind(name, st, r) {
+    let top = len(scopes) - 1
+    if set_has(untracked, name) {
+        map_set(scopes[top], name, 0)
+        return ()
+    }
+    keys[0] = keys[0] + 1
+    map_set(scopes[top], name, keys[0])
+    if -is_dead(st) { put(st, keys[0], r) }
+}
+
+# (key or 0, found)
+fn lookup(name) {
+    let j = len(scopes) - 1
+    while j >= 0 {
+        match map_get(scopes[j], name) {
+            Some(k) => { return (k, true) }
+            None => ()
+        }
+        j = j - 1
+    }
+    return (0, false)
+}
+
+fn builtin(name) {
+    let (_, found) = lookup(name)
+    if found { return false }
+    return env_box[0].builtin(name)
+}
+
+# ------------------------------------------------------------------ statements
+
+fn stmts_(ss, st0) {
+    let st = st0
+    for s in ss {
+        if is_dead(st) { break }
+        st = stmt(s, st)
+    }
+    return st
+}
+
+# (value range, state)
+fn block(node, st0) {
+    push(scopes, map_new())
+    let r = TOP
+    let st = st0
+    for s in kids[node] {
+        if is_dead(st) { break }
+        if env_box[0].is_expr(s) {
+            let (r2, st2) = expr(s, st)
+            r = r2
+            st = st2
+        } else {
+            r = TOP
+            st = stmt(s, st)
+        }
+    }
+    scopes = scopes[0..len(scopes) - 1]
+    return (r, st)
+}
+
+fn stmt(s, st0) {
+    let st = st0
+    if is_dead(st) { return st }
+    let k = nk[s]
+    let ks = kids[s]
+    if k == ast.K_LET {
+        let (r, st2) = expr(ks[0], st)
+        if -is_dead(st2) {
+            let v = TOP
+            if is_int(ks[0]) { v = r }
+            bind(sv[s], st2, v)
+        }
+        return st2
+    }
+    if k == ast.K_ASSIGN {
+        let (r, st2) = expr(ks[0], st)
+        let (key, _) = lookup(sv[s])
+        if -is_dead(st2) & key != 0 {
+            let v = TOP
+            if is_int(ks[0]) { v = r }
+            put(st2, key, v)
+        }
+        return st2
+    }
+    if k == ast.K_LETPAT {
+        let (_, st2) = expr(ks[1], st)
+        for v in ast.pvars(ks[0]) { bind(sv[v], st2, TOP) }
+        return st2
+    }
+    if k == ast.K_FUNC {
+        bind(sv[s], st, TOP)
+        return st
+    }
+    if k == ast.K_TYPEDECL { return st }
+    if k == ast.K_RETURN {
+        if ks[0] >= 0 { expr(ks[0], st) }
+        return dead()
+    }
+    if k == ast.K_BREAK {
+        push(loops[len(loops) - 1].breaks, st)
+        return dead()
+    }
+    if k == ast.K_CONTINUE {
+        push(loops[len(loops) - 1].continues, st)
+        return dead()
+    }
+    if k == ast.K_IF {
+        let (t, f) = cond(ks[0], st)
+        let (_, t2) = block(ks[1], t)
+        let f2 = f
+        if ks[2] >= 0 {
+            if nk[ks[2]] == ast.K_IF {
+                f2 = stmt(ks[2], f)
+            } else {
+                f2 = block(ks[2], f).1
+            }
+        }
+        return join_states([t2, f2])
+    }
+    if k == ast.K_WHILE { return loop(st, ks[0], -1, ks[1], "", TOP) }
+    if k == ast.K_FOR {
+        let (rlo, st2) = expr(ks[0], st)
+        st = st2
+        let rv = TOP
+        if ks[1] >= 0 {
+            let (rhi, st3) = expr(ks[1], st)
+            st = st3
+            if is_int(ks[0]) & is_int(ks[1]) {
+                if rhi.1 == -INT_MAX { return st }  # hi - 1 < lo: the body never runs
+                rv = (rlo.0, rhi.1 - 1)
+            }
+            if rv.0 > rv.1 { return st }
+        } else if -is_dead(st) {
+            if env_box[0].is_str(ks[0]) { rv = (0, 255) }
+        }
+        if is_dead(st) { return st }
+        return loop(st, -1, s, ks[2], sv[s], rv)
+    }
+    if k == ast.K_BLOCK { return block(s, st).1 }
+    if k == ast.K_SETINDEX {
+        for n in ks { st = expr(n, st).1 }
+        return st
+    }
+    return expr(s, st).1
+}
+
+# The fixpoint of a while loop (cond >= 0) or a for loop (var: its variable, rv its range).
+fn loop(entry, cnd, for_node, body, var, rv) {
+    let head = copy(entry)
+    for round in 0..64 {
+        let ctx = Loop { breaks: [], continues: [] }
+        push(loops, ctx)
+        let into = copy(head)
+        let out = copy(head)
+        if cnd >= 0 {
+            let (a, b) = cond(cnd, head)
+            into = a
+            out = b
+        }
+        let end = dead()
+        if for_node >= 0 & -is_dead(into) {
+            push(scopes, map_new())
+            bind(var, into, rv)
+            end = block(body, into).1
+            scopes = scopes[0..len(scopes) - 1]
+        } else {
+            end = block(body, into).1
+        }
+        loops = loops[0..len(loops) - 1]
+        let all = [entry, end]
+        for c in ctx.continues { push(all, c) }
+        let back = join_states(all)
+        let nw = restrict(back, entry)
+        if same_state(nw, head) {
+            let exits = [out]
+            for b in ctx.breaks { push(exits, b) }
+            return join_states(exits)
+        }
+        if round >= 2 {
+            for kk in 1..len(nw) {
+                if nw[kk] != ABSENT {
+                    let h = get(head, kk)
+                    let lo = nw[kk].0
+                    let hi = nw[kk].1
+                    if lo < h.0 { lo = -INT_MAX }
+                    if hi > h.1 { hi = INT_MAX }
+                    nw[kk] = (lo, hi)
+                }
+            }
+        }
+        head = nw
+    }
+    return panic("range analysis did not converge")
+}
+
+# st's entries for the keys bound in entry
+fn restrict(st, entry) {
+    if is_dead(st) { return st }
+    let out = live()
+    for k in 1..len(st) {
+        if st[k] != ABSENT & has_key(entry, k) { put(out, k, st[k]) }
+    }
+    return out
+}
+
+# ------------------------------------------------------------------ conditions: (if true, if false)
+
+fn cond(node, st) {
+    if is_dead(st) { return (dead(), dead()) }
+    let (_, after) = expr(node, copy(st))
+    if is_dead(after) { return (dead(), dead()) }
+    for n in ast.walked(node) {
+        if nk[n] == ast.K_ASSIGN { return (after, copy(after)) }
+    }
+    let t = refine(node, after, true)
+    let f = refine(node, copy(after), false)
+    return (t, f)
+}
+
+let NEGATE_FROM = ["<", "<=", ">", ">=", "==", "!="]
+let NEGATE_TO = [">=", ">", "<=", "<", "!=", "=="]
+let SWAP_TO = [">", ">=", "<", "<=", "==", "!="]
+
+fn negate(op) { return NEGATE_TO[index_of(NEGATE_FROM, op)] }
+
+fn swap(op) { return SWAP_TO[index_of(NEGATE_FROM, op)] }
+
+fn index_of(xs, s) {
+    for i in 0..len(xs) {
+        if xs[i] == s { return i }
+    }
+    return -1
+}
+
+fn refine(node, st, truth) {
+    if is_dead(st) { return st }
+    let k = nk[node]
+    if k == ast.K_LOGIC {
+        if (iv[node] == 1) == truth { return st }
+        return dead()
+    }
+    if k == ast.K_UNARY & sv[node] == "-" & -is_int(node) { return refine(kids[node][0], st, -truth) }
+    if k == ast.K_BINARY {
+        let op = sv[node]
+        let l = kids[node][0]
+        let r = kids[node][1]
+        if (op == "&" | op == "|") & -is_int(node) {
+            if (op == "&") == truth { return refine(r, refine(l, st, truth), truth) }
+            return join_states([refine(l, copy(st), truth), refine(r, copy(st), truth)])
+        }
+        if has(COMPARE, op) & is_int(l) {
+            let o = op
+            if -truth { o = negate(op) }
+            let st2 = narrow(l, o, r, st)
+            return narrow(r, swap(o), l, st2)
+        }
+    }
+    return st
+}
+
+fn narrow(name, op, other, st) {
+    if is_dead(st) | nk[name] != ast.K_NAME { return st }
+    let (key, _) = lookup(sv[name])
+    if key == 0 | -has_key(st, key) { return st }
+    let r = value(other, st)
+    let lo = st[key].0
+    let hi = st[key].1
+    if op == "<" {
+        if r.1 == -INT_MAX { return dead() }
+        hi = min(hi, r.1 - 1)
+    } else if op == "<=" {
+        hi = min(hi, r.1)
+    } else if op == ">" {
+        if r.0 == INT_MAX { return dead() }
+        lo = max(lo, r.0 + 1)
+    } else if op == ">=" {
+        lo = max(lo, r.0)
+    } else if op == "==" {
+        lo = max(lo, r.0)
+        hi = min(hi, r.1)
+    }
+    if lo > hi { return dead() }
+    let out = copy(st)
+    out[key] = (lo, hi)
+    return out
+}
+
+fn value(node, st) {
+    let saved = exact
+    exact = map_new()
+    let (r, _) = expr(node, copy(st))
+    exact = saved
+    return r
+}
+
+# ------------------------------------------------------------------ expressions: (range, state after)
+
+fn expr(node, st) {
+    if is_dead(st) { return (TOP, st) }
+    let (r, st2) = expr_(node, st)
+    if -is_int(node) { return (TOP, st2) }
+    return (r, st2)
+}
+
+fn exprs(nodes, st0) {
+    let rs: list[(int, int)] = []
+    let st = st0
+    for n in nodes {
+        let (r, st2) = expr(n, st)
+        push(rs, r)
+        st = st2
+    }
+    return (rs, st)
+}
+
+fn expr_(node, st) {
+    let k = nk[node]
+    let ks = kids[node]
+    if k == ast.K_INT { return ((iv[node], iv[node]), st) }
+    if k == ast.K_NAME {
+        let (key, _) = lookup(sv[node])
+        if key != 0 { return (get(st, key), st) }
+        return (TOP, st)
+    }
+    if k == ast.K_UNARY & sv[node] == "-" {
+        let (r, st2) = expr(ks[0], st)
+        return ((-r.1, -r.0), st2)
+    }
+    if k == ast.K_BINARY {
+        let (rs, st2) = exprs(ks, st)
+        let op = sv[node]
+        if -is_int(node) | -has(ARITH, op) { return (TOP, st2) }
+        let e = arith(op, rs[0], rs[1])
+        if op == "+" | op == "-" | op == "*" | op == "<<" {
+            match map_get(exact, node) {
+                Some(old) => map_set(exact, node, (rmin(old.0, e.0), rmax(old.1, e.1)))
+                None => map_set(exact, node, e)
+            }
+        }
+        return (clamp(e), st2)
+    }
+    if k == ast.K_CALL {
+        let st2 = st
+        if nk[ks[0]] != ast.K_NAME { st2 = expr(ks[0], st2).1 }
+        let (rs, st3) = exprs(ks[1..len(ks)], st2)
+        if nk[ks[0]] == ast.K_NAME & -is_dead(st3) { return (call(sv[ks[0]], rs, ks[1..len(ks)]), st3) }
+        return (TOP, st3)
+    }
+    if k == ast.K_INDEX {
+        let (_, st2) = exprs(ks, st)
+        if -is_dead(st2) & env_box[0].is_str(ks[0]) { return ((0, 255), st2) }
+        return (TOP, st2)
+    }
+    if k == ast.K_MATCH { return match_(node, st) }
+    if k == ast.K_BLOCK { return block(node, st) }
+    if k == ast.K_RECORD {
+        let vals = ks[1..len(ks)]
+        if ks[0] >= 0 { push(vals, ks[0]) }
+        return (TOP, exprs(vals, st).1)
+    }
+    if k == ast.K_SLICE | k == ast.K_FIELD | k == ast.K_TINDEX | k == ast.K_TRY | k == ast.K_LIST | k == ast.K_TUPLE {
+        return (TOP, exprs(ks, st).1)
+    }
+    let st2 = st
+    for c in ks {
+        if c >= 0 {
+            if nk[c] != ast.K_FUNC { st2 = expr(c, st2).1 }
+        }
+    }
+    return (TOP, st2)
+}
+
+fn rmin(a, b) {
+    if a < b { return a }
+    return b
+}
+
+fn rmax(a, b) {
+    if a > b { return a }
+    return b
+}
+
+fn rat(r) { return (rational(r.0), rational(r.1)) }
+
+fn clamp(e) {
+    if R_MIN <= e.0 & e.1 <= R_MAX { return (int(e.0), int(e.1)) }
+    return TOP
+}
+
+# floor(a / m) for m > 0 (tern's / rounds to nearest; % is the balanced remainder a - m * (a / m))
+fn floordiv(a, m) {
+    let q = a / m
+    if a % m < 0 { q = q - 1 }
+    return q
+}
+
+fn pow3(c) {
+    let p = 1
+    for _ in 0..c { p = p * 3 }
+    return p
+}
+
+# the exact range of a op b, as rationals
+fn arith(op, a, b) {
+    if op == "+" { return (rational(a.0) + rational(b.0), rational(a.1) + rational(b.1)) }
+    if op == "-" { return (rational(a.0) - rational(b.1), rational(a.1) - rational(b.0)) }
+    if op == "*" {
+        let ps = [rational(a.0) * rational(b.0), rational(a.0) * rational(b.1), rational(a.1) * rational(b.0),
+                  rational(a.1) * rational(b.1)]
+        let lo = ps[0]
+        let hi = ps[0]
+        for p in ps {
+            lo = rmin(lo, p)
+            hi = rmax(hi, p)
+        }
+        return (lo, hi)
+    }
+    let const = b.0 == b.1
+    let c = b.0
+    if op == "<<" {
+        if -const { return rat(TOP) }
+        if c < 0 { return (R_MIN - rational(1), R_MAX + rational(1)) }
+        if c >= 40 { return (rational(0), rational(0)) }
+        return arith("*", a, (pow3(c), pow3(c)))
+    }
+    if op == "/" | op == ">>" {
+        let cc = const
+        let m0 = c
+        if op == ">>" {
+            if -const | c < 0 { return rat(TOP) }
+            if c >= 40 {  # m = 3^c > 2 INT_MAX: floor(a / m) is 0 or -1, ceil 0 or 1
+                let fl = 0
+                if a.1 < 0 { fl = -1 }
+                let ce = 0
+                if a.0 > 0 { ce = 1 }
+                let lo = max(ce - 1, -maxabs(a))
+                let hi = min(fl + 1, maxabs(a))
+                return rat((lo, hi))
+            }
+            m0 = pow3(c)
+        }
+        if cc & m0 != 0 {
+            let m = abs(m0)
+            let lo = -floordiv(-a.0, m) - 1
+            let hi = floordiv(a.1, m) + 1
+            lo = max(lo, -maxabs(a))
+            hi = min(hi, maxabs(a))
+            if m0 > 0 { return rat((lo, hi)) }
+            return rat((-hi, -lo))
+        }
+        let m = maxabs(a)
+        return rat((-m, m))
+    }
+    if op == "%" {
+        let m = floordiv(maxabs(b), 2)
+        return rat((-m, m))
+    }
+    let m = trit_bound(max(maxabs(a), maxabs(b)))
+    return rat((-m, m))
+}
+
+fn call(name, rs, args) {
+    if starts_with(name, "prim.") {
+        let p = name[5..len(name)]
+        if p == "len" | p == "str_len" { return (0, LEN_MAX) }
+        if p == "byte" { return (0, 255) }
+        if p == "hash" { return (0, HASH_MAX) }
+        if p == "bit_and" {
+            let found = false
+            let m = 0
+            for r in rs {
+                if r.0 >= 0 {
+                    if found {
+                        m = min(m, r.1)
+                    } else {
+                        m = r.1
+                        found = true
+                    }
+                }
+            }
+            if found { return (0, m) }
+            return TOP
+        }
+        return TOP
+    }
+    if -builtin(name) { return TOP }
+    if name == "len" { return (0, LEN_MAX) }
+    if name == "abs" | name == "min" | name == "max" {
+        for a in args {
+            if -is_int(a) { return TOP }
+        }
+        if name == "abs" {
+            if rs[0].0 < 0 { return (0, maxabs(rs[0])) }
+            return rs[0]
+        }
+        if name == "min" { return (min(rs[0].0, rs[1].0), min(rs[0].1, rs[1].1)) }
+        return (max(rs[0].0, rs[1].0), max(rs[0].1, rs[1].1))
+    }
+    return TOP
+}
+
+fn match_(node, st0) {
+    let ks = kids[node]
+    let (_, st) = expr(ks[0], st0)
+    if is_dead(st) { return (TOP, st) }
+    let have = false
+    let results = TOP
+    let states: list[list[(int, int)]] = []
+    for i in 1..len(ks) {
+        let arm = ks[i]
+        push(scopes, map_new())
+        let s = copy(st)
+        let p = kids[arm][0]
+        if ast.is_pattern_node(p) {
+            for v in ast.pvars(p) { bind(sv[v], s, TOP) }
+        }
+        if kids[arm][2] >= 0 { s = cond(kids[arm][2], s).0 }
+        let (r, s2) = expr(kids[arm][1], s)
+        scopes = scopes[0..len(scopes) - 1]
+        if -is_dead(s2) {
+            if have {
+                results = rjoin(results, r)
+            } else {
+                results = r
+                have = true
+            }
+            push(states, s2)
+        }
+    }
+    return (results, join_states(states))
+}
+
+# Names a function's analysis must not track (ranges.untracked_names): those mentioned in a nested
+# function, and the main program's globals.
+fn untracked_names(stmts, globals) {
+    let out = set_new()
+    for g in set_items(globals) { set_add(out, g) }
+    for s in stmts {
+        for n in ast.walked(s) {
+            if nk[n] == ast.K_FUNC {
+                for m in ast.walked(kids[n][0]) {
+                    let k = nk[m]
+                    if k == ast.K_NAME | k == ast.K_ASSIGN | k == ast.K_LET | k == ast.K_FUNC { set_add(out, sv[m]) }
+                }
+                for p in ast.strs[n] { set_add(out, p) }
+            }
+        }
+    }
+    return out
+}
