@@ -2768,7 +2768,7 @@ in index positions are **objects** (below). Inside a tensor's brackets:
 | `t + 1` (left) | the same as `t` on the left with every `t` on the right shifted by `- 1` |
 | `p.` (left only) | the index softmax / norm normalize over |
 | `p: n` (left only) | p's length, declared (for an index used only as a value) |
-| `0`, `(k)`, `Alice` (left) | a constant on the left: the result is placed at that position along a new axis (0 before it); equations for one tensor are padded with zeros to one shape before they combine, so `S[i, 0] = Init[i]` is a recurrence's base case next to `S[i, t + 1] = ...` |
+| `0`, `(k)`, `Alice` (left) | a constant on the left: the result is placed at that position along a new axis (0 before it); equations for one tensor are padded with zeros to one shape before they combine, so `S[i, 0] = Init[i]` is a recurrence's base case next to `S[i, t + 1] = ...` (a tensor of the cycle that is still shorter than its indices' lengths elsewhere reads as zeros past its end) |
 | `A[i, i]`, `B[i, i] = ...` | a repeated index is a **diagonal**: on the right it reads `A[i, i]` (the trace is `Tr = A[i, i]`; `R(x, x)` in a rule or query, a sparse relation's tuples with equal arguments); on the left each repeat is a new axis with the values on its diagonal, 0 elsewhere (`tdiag` / `tdiag_embed`, §31) |
 
 ```tern
@@ -2933,7 +2933,9 @@ functions above, softmax, norm, the aggregations, pooling, index functions, conc
 the gradient to every maximal element). Integer tensors get int64 gradients. Through a recursive group (a
 fixpoint) the gradient is backpropagation through its iterations as they ran: the forward loop keeps each
 iteration's inputs, and the backward pass recomputes and differentiates the iterations last to first (an RNN's
-backpropagation through time). Not through functions the block does not know (procedural attachment). Learning
+backpropagation through time). A tensor of the block without indices (`C = W[i] X[i]`) is a scalar outside the
+block and a [1]-shaped tensor inside it, so gradients flow through it too (`grad L wrt C` gives a scalar dC),
+recursive or not. Not through functions the block does not know (procedural attachment). Learning
 is a loop that updates the learnable tensors (`examples/tensor_logic/learn.tern`):
 
 ```tern

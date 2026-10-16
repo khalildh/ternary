@@ -889,3 +889,21 @@ print(first > 0.1, last < 0.000001)
 """
     assert run(src) == "true true\n"
     checks(src)
+
+
+def test_gradients_through_tensors_without_indices():
+    # a block tensor without indices (C) read by later equations is a [1]-shaped tensor inside the block: gradients
+    # flow through it, and `grad ... wrt C` gives its (scalar) gradient
+    src = """
+let W = tensor([1.0, 2.0], "float64")
+let X = tensor([3.0, 4.0], "float64")
+equations {
+    C = W[i] X[i]
+    L = C * C + sqrt(C)
+    grad L wrt W, C
+}
+print(C, L, dW, dC)
+"""
+    assert run(src) == ("11.0 124.3166247903554 <tensor float64 [2]: [66.45226701686664, 88.60302268915552]> "
+                        "22.15075567228888\n")
+    checks(src)

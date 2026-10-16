@@ -141,6 +141,7 @@ Also implemented, with gradients:
   lists by `sjoin`);
 - gradients through recursive groups: the forward fixpoint loop keeps each iteration's inputs; the backward pass
   recomputes and differentiates the iterations last to first, which for an RNN is backpropagation through time.
+  Tensors without indices (`C = W[i] X[i]`), recursive or not, carry gradients too (as [1]-shaped tensors).
   `learn.tern` trains a recurrent network this way.
 
 Not implemented: Python interoperability (slide 34).

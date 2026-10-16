@@ -536,8 +536,6 @@ HINTS = [
      "tensor equations (T[i, j] = ...)."),
     (r"grad: .* is not a tensor computed by this block", "grad Loss wrt W: Loss must be the left side of an equation "
      "in the same block."),
-    (r"grad: the recursive \S+ has no indices", "gradients through a fixpoint need tensors: give the recursive "
-     "value an index, or sum it in an equation after the cycle and differentiate that."),
     (r"grad: no derivative for", "gradients flow through the arithmetic and exp log sqrt tanh sig sin cos relu abs step "
      "softmax norm; write the function with these, or compute it outside the block."),
     (r"(a sparse relation takes index names|sparse relation aggregate with =|is declared with \d+ arguments)",

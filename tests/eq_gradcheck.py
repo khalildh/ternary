@@ -33,6 +33,9 @@ CASES = {
  "cycle_fixpoint": ("A[i, t + 1] = sig(W[i, j] B[j, t]) + X[i, t + 1]\n        B[i, t] = tanh(A[i, t] + Vb[i])\n        L = B[i, t] B[i, t] - A[i, t]", {"W": (2, 2), "Vb": (2,)}, {"X": (2, 3)}),
  "lhs_const": ("M[i, 1] = W[i, j] X[j]\n        M[i, 0] = W[i, 0]\n        L = M[i, c] M[i, c] V[i, c]", {"W": (2, 3)}, {"X": (3,), "V": (2, 2)}),
  "sparse_join": ("sparse R(3, 3) = Edges, Wt\n        sparse Q(3, 3) = Edges\n        A[x, z] = R(x, y) Q(y, z) V[z]\n        L = A[x, z] A[x, z]", {"Wt": (4,), "V": (3,)}, {}),
+ "scalar_chain": ("C = W[i] X[i]\n        D = tanh(C) * C + sqrt(C * C + 1.0)\n        L = D * D + W[i] D", {"W": (3,)}, {"X": (3,)}),
+ "scalar_fixpoint": ("H[0] = Init[0]\n        H[t + 1] = tanh(H[t] * Wv[0] + M) * Mask[t + 1]\n        M = H[0] * 0.5 + Wv[1]\n        L = H[t] H[t] Tg[t]", {"Wv": (2,), "Init": (1,)}, {"Tg": (4,), "Mask": (4,)}),
+ "scalar_loss_fixpoint": ("H[0] = Init[0]\n        H[t + 1] = tanh(H[t] * Wv[0] + M) * Mask[t + 1]\n        M = H[0] * Wv[1] + 0.25\n        L = M * M + H[t] H[t]", {"Wv": (2,), "Init": (1,)}, {"Mask": (4,)}),
  "abs_avg": ("M[i] avg= abs(W[i, j] - X[j])\n        L = M[i] M[i]", {"W": (2, 3)}, {"X": (3,)}),
 }
 
@@ -40,6 +43,8 @@ def run(case, seed=0):
     eqs, learn, data = CASES[case]
     rng = np.random.default_rng(seed)
     vals = {n: rng.normal(size=s) for n, s in {**learn, **data}.items()}
+    if "Mask" in vals:  # 0 at t = 0 (the recurrence leaves the base case alone), else 1
+        vals["Mask"] = np.array([0.0] + [1.0] * (len(vals["Mask"]) - 1))
     lines = [f'let {n} = tensor({floats(v)}, "float64")' for n, v in vals.items()]
     lines.append('let Edges = tensor([[0, 1], [1, 2], [2, 0], [2, 2]], "int64")')
     names = list(learn)
