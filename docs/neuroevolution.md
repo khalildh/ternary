@@ -43,6 +43,11 @@ so it is useful when the members run in parallel. With the same compute in one l
 does better (88.51%). ES votes added to backprop gradients change nothing. ES fine-tuning of a trained
 network helps, but half as much as continuing backprop for the same time.
 
+**Fully ternary and deep networks (round 4).** With trit activations as well as trit weights, and up to 5
+layers, backprop with a straight-through gradient keeps 97.6%, while block ES falls from 85.9% (1 layer) to
+53.3% (5 layers). The case that looked made for ES is where it does worst. The compiled tern ES now runs
+here under qemu, and it is bit-exact with numpy too.
+
 ## Setup
 
 - **Data.** MNIST from the standard idx files (`data/mnist/*.gz`, git-ignored). Training images
@@ -156,8 +161,8 @@ one sitting. `evo/int_es.py` is its numpy specification, with the full algorithm
 **Exactness.** The interpreter and the numpy reference produce the same fitness trace and the same
 trits: 200 generations at H = 64, P = 16 on a 10k-image subset (0 of 50,816 trits differ), and
 20 generations at H = 256, P = 64, batch 256 (0 of 203,264). `tests/test_evo.py` checks this on
-synthetic data (interpreted always; compiled where an ARM64 target can run, which this x86-64 VM
-could not: that test was skipped). It also checks that the fast reference path (shared x W1 plus
+synthetic data, interpreted and compiled. The compiled test was skipped until round 4, when qemu-user
+was installed; it passes in both modes. It also checks that the fast reference path (shared x W1 plus
 sparse child updates) is identical to the dense specification.
 
 **Accuracy.** On all of MNIST (`evo/int_es.py full`, the fast path, 180 s, H = 256, P = 64,
@@ -342,6 +347,46 @@ ended. With 5 times the time, latent-free gained almost nothing (97.70 → 97.75
 2.6 points: ES needs compute, and it keeps converting it into accuracy. In the same 900 s it forwarded
 16 times as many examples as latent-free processed (4.8 × 10⁸ against 2.9 × 10⁷).
 
+## Round 4: fully ternary networks, and depth
+
+ES needs no gradient, so it should do best where gradients are worst: networks whose activations are
+trits too. Then everything is add, subtract or skip, the target of tern's kernels, and backprop has
+to use a straight-through estimator (STE) through the step function. `--act trit` makes every hidden
+activation a trit: +1 above 0.5 and −1 below −0.5 on the standardized pre-activations, else 0. The
+backward pass treats it as the identity where |y| ≤ 1.5. `evo/deep.py` stacks L such layers. Block ES
+there visits one weight matrix per generation, round robin, and probes 8 of its output units, their
+incoming trits and their outgoing trits in the next matrix. All runs: MNIST, 180 s, validation, seed 0.
+
+**One trit layer** (evo/ternary_evo.py): latent-free 96.90%, STE + Adam 96.80%, block ES 85.16%,
+GA with crossover 79.82%. Compared with ReLU, backprop loses about 1 point and ES about 3. The
+straight-through gradient copes with trit activations better than ES does.
+
+**Depth** (evo/deep.py):
+
+| hidden layers | activation | latent-free (backprop, STE) | block ES | gap |
+|---|---|---|---|---|
+| 1 | trit | 96.94 | 85.92 | 11.0 |
+| 3 | trit | 97.58 | 72.06 | 25.5 |
+| 5 | trit | 97.58 | 53.28 | 44.3 |
+| 3 | relu | 98.40 | 81.38 | 17.0 |
+
+The hypothesis is refuted. Backprop through trit activations does not degrade with depth, because
+each layer is standardized before the step, which keeps the straight-through window meaningful.
+ES collapses with depth, for three reasons:
+
+- every added layer adds 65k weights to estimate;
+- a generation probes only one layer, so each layer gets 1 / L of the updates;
+- a generation costs more as more layers follow the probed one (4,261 generations at L = 1, 1,089 at L = 5).
+
+Retuning ES for L = 3 did not help: 32 units 72.08%, q 0.01 and γ 0.1 73.18%, against 72.06%. ReLU
+shows the same trend, so the collapse comes from depth, not from the trit activations.
+
+**Compiled tern, checked.** The VM now runs AArch64 binaries through qemu-user (an AArch64 sysroot and a
+binfmt_misc wrapper, docs/linux.md), so `tests/test_evo.py`'s compiled tests run. Both modes pass. The
+compiled `examples/evo_trit_es.tern` also matches numpy at full size: 16 block-mode generations at
+H = 256, P = 64, batch 256, an identical trace and 0 of 203,264 trits different. It took 17 s under
+emulation, which says nothing about native speed.
+
 ## What this means for the project
 
 - **As the main trainer: no.** At equal wall clock and memory, ES loses by 10 points at 200k
@@ -352,6 +397,9 @@ ended. With 5 times the time, latent-free gained almost nothing (97.70 → 97.75
 - **Given time, ES keeps improving.** At 15 minutes block ES reached 91.5% (6.3 points behind),
   against 88.8% at 3 minutes, and it had not stopped improving. What limits it is forward-pass
   throughput, which is exactly what tern's integer and trit kernels make cheap.
+- **Fully ternary and deeper networks do not change the verdict.** Through trit activations and 5
+  layers, latent-free with a straight-through gradient holds 97.6%, while ES falls to 53%. ES's
+  natural niche shrinks with depth instead of growing.
 - **As an add-on or a fine-tuner: no.** ES votes added to backprop did nothing (3 seeds). ES
   fine-tuning gained half of what continued backprop gained, and accuracy as an objective did not help.
 - **Where ES can still pay**, untested here:
@@ -400,6 +448,10 @@ OMP_NUM_THREADS=1 uv run python evo/ternary_evo.py --method ga --units 4 --cross
 uv run python evo/int_es.py full --seconds 180 --hidden 256 --pop 64 --batch 256 --a 134217728 --tau 128 --decay 4 --units 8 --tag _block_v2
 uv run python -m tern examples/evo_trit_es.tern 64 256 64 256 134217728 128 4 1 runs/evo/blk data/evo 8
 uv run python evo/analyze.py --tag _v2
+# round 4
+OMP_NUM_THREADS=1 uv run python evo/ternary_evo.py --method es-block --act trit --seconds 180
+OMP_NUM_THREADS=1 uv run python evo/deep.py --method lf --layers 5 --act trit --seconds 180   # or --method es-block
+uv run python evo/deep.py --check
 # round 3 (Fashion-MNIST in data/fashion/)
 OMP_NUM_THREADS=1 uv run python evo/pbt.py --mode pbt --dataset fashion --seed 0 --split test   # also random / long / default
 OMP_NUM_THREADS=1 uv run python evo/ternary_evo.py --method hybrid --lam 0.3 --dataset fashion --max-steps 10000

@@ -75,9 +75,26 @@ def std_backward(dy, y, sd):
     return (dy - dy.mean(-1, keepdims=True) - y * (dy * y).mean(-1, keepdims=True)) / sd
 
 
+ACT = "relu"        # --act trit: hidden activations in {-1, 0, +1} (a fully ternary network)
+ACT_T = 0.5         # trit threshold on the standardized pre-activations
+STE_CLIP = 1.5      # straight-through window: the trit quantizer's gradient is 1 where |y| <= this
+
+
+def act(y):
+    if ACT == "trit":
+        return ((y > ACT_T).astype(y.dtype) - (y < -ACT_T).astype(y.dtype))
+    return np.maximum(y, 0)
+
+
+def act_grad(y):
+    if ACT == "trit":   # straight-through estimator (clipped identity), as BitNet does for activations
+        return (np.abs(y) <= STE_CLIP).astype(y.dtype)
+    return (y > 0).astype(y.dtype)
+
+
 def head(p1, W2):
     """p1: (..., B, H) layer-1 pre-activations -> logits (..., B, 10)."""
-    h = np.maximum(standardize(p1)[0], 0)
+    h = act(standardize(p1)[0])
     return TEMP * standardize(h @ W2)[0]
 
 
@@ -85,7 +102,7 @@ def forward_backward(x, y, W1, W2):
     """Loss and gradients with respect to the weights actually used in the forward pass."""
     p1 = x @ W1
     y1, sd1 = standardize(p1)
-    h = np.maximum(y1, 0)
+    h = act(y1)
     p2 = h @ W2
     y2, sd2 = standardize(p2)
     z = TEMP * y2
@@ -100,7 +117,7 @@ def forward_backward(x, y, W1, W2):
     dp2 = std_backward(TEMP * dz, y2, sd2)
     gW2 = h.T @ dp2
     dh = dp2 @ W2.T
-    dp1 = std_backward(dh * (y1 > 0), y1, sd1)
+    dp1 = std_backward(dh * act_grad(y1), y1, sd1)
     gW1 = x.T @ dp1
     return loss, gW1, gW2
 
@@ -263,7 +280,7 @@ class ESLowRank(Run):
         base = x @ W1                                                  # (B, H), once
         xa = np.einsum("bi,pir->pbr", x, A1)                           # (P, B, r)
         p1 = base[None] + sc * sign[:, None, None] * np.einsum("pbr,phr->pbh", xa, B1)
-        h = np.maximum(standardize(p1)[0], 0)                          # (P, B, H)
+        h = act(standardize(p1)[0])                                    # (P, B, H)
         W2p = W2[None] + sc * sign[:, None, None] * np.einsum("phr,por->pho", A2, B2)
         z = TEMP * standardize(np.matmul(h, W2p))[0]
         f = -ce_batched(z, y)                                          # fitness = -loss
@@ -365,7 +382,7 @@ class ESTrit(Run):
         p1 = np.repeat(base[None], P, 0)
         for i in range(P):
             add_sparse(p1[i], x, idx1[i], ch1[i], H)
-        h = np.maximum(standardize(p1)[0], 0)
+        h = act(standardize(p1)[0])
         W2p = np.repeat(W2[None], P, 0)
         for i in range(P):
             np.add.at(W2p[i].reshape(-1), idx2[i], ch2[i].astype(np.float32))
@@ -439,7 +456,7 @@ class ESBlock(Run):
         base = x @ T1.astype(np.float32)
         p1 = np.repeat(base[None], P, 0)
         p1[:, :, cols] += (x @ d1.transpose(1, 0, 2).reshape(784, P * U)).reshape(-1, P, U).transpose(1, 0, 2)
-        h = np.maximum(standardize(p1)[0], 0)
+        h = act(standardize(p1)[0])
         W2p = np.repeat(T2.astype(np.float32)[None], P, 0)
         W2p[:, cols, :] += d2
         z = TEMP * standardize(np.matmul(h, W2p))[0]
@@ -616,6 +633,7 @@ def main():
     ap.add_argument("--save", help="save the final trits (and lf accumulators) to this .npz")
     ap.add_argument("--max-steps", type=int, default=0, help="run this many steps instead of --seconds")
     ap.add_argument("--fresh-acc", action="store_true", help="with --init, lf starts with zero accumulators")
+    ap.add_argument("--act", choices=["relu", "trit"], default="relu", help="hidden activation")
     ap.add_argument("--fitness", choices=["ce", "acc", "wins"], default="ce", help="es-block objective")
     ap.add_argument("--report", default="best")
     ap.add_argument("--shape", choices=["rank", "diff"])
@@ -624,6 +642,8 @@ def main():
     for k in ("batch", "pop", "rank", "k1", "k2", "parents", "units", "local", "es_every", "es_batch"):
         ap.add_argument("--" + k, type=int)
     args = ap.parse_args()
+    global ACT
+    ACT = args.act
     if args.check:
         return gradcheck()
     for k, v in DEFAULTS[args.method].items():
@@ -677,9 +697,9 @@ def main():
     res = dict(method=args.method, seed=args.seed, seconds=args.seconds, split=args.split, steps=steps,
                final=final, fwd=run.fwd, bwd=run.bwd, flips=run.flips, curve=run.curve,
                settings={k: getattr(args, k) for k in DEFAULTS[args.method]}, hidden=args.hidden,
-               state_bytes=STATE_BYTES[args.method], dataset=args.dataset)
+               state_bytes=STATE_BYTES[args.method], dataset=args.dataset, act=args.act)
     os.makedirs(OUT, exist_ok=True)
-    ds = "" if args.dataset == "mnist" else "_" + args.dataset
+    ds = ("" if args.dataset == "mnist" else "_" + args.dataset) + ("" if args.act == "relu" else "_" + args.act)
     name = f"{args.method}{args.tag}{ds}_{args.split}_s{args.seed}.json"
     with open(os.path.join(OUT, name), "w") as f:
         json.dump(res, f)

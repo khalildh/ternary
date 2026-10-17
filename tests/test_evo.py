@@ -138,3 +138,30 @@ def test_fitness_kinds_agree_with_the_integer_es():
     m = z.max(-1, keepdims=True)
     ce = (np.log(np.exp(z - m).sum(-1)) + m[..., 0] - np.take_along_axis(z, y[None, :, None].repeat(5, 0), -1)[..., 0])
     assert np.allclose(te.fitness(z, y, "ce"), -ce.mean(-1))
+
+
+def test_deep_backward_and_block_es_members():
+    """evo/deep.py: the L-layer backward pass matches finite differences, and every block-ES member's logits
+    (shared prefix, the block's columns recomputed, the rest of the net per member) equal a full forward pass
+    of that member's trits, which stay ternary; relu and trit activations, 1-3 hidden layers."""
+    import argparse
+    from evo import deep
+    assert deep.gradcheck() == 0
+    for L in (1, 2, 3):
+        for kind in ("relu", "trit"):
+            a = argparse.Namespace(method="es-block", layers=L, hidden=24, act=kind, pop=6, q=0.3, units=5,
+                                   gamma_es=0.3, tau_es=0.25)
+            rng = np.random.default_rng(1)
+            m = deep.Model(a, rng)
+            x, y = rng.random((9, 784)).astype(np.float32), rng.integers(0, 10, 9)
+            for _ in range(2 * L):
+                T0 = [t.copy() for t in m.T]
+                m.es_step(x, y, 0.5)
+                layer, cols, _, d_in, d_out, z = m.last
+                for j in (0, 3, 5):
+                    Tj = [t.astype(np.float32) for t in T0]
+                    Tj[layer][:, cols] += d_in[j]
+                    if d_out is not None:
+                        Tj[layer + 1][cols, :] += d_out[j]
+                    assert set(np.unique(Tj[layer])) <= {-1, 0, 1}
+                    assert np.abs(deep.forward(x, Tj, kind) - z[j]).max() < 1e-4
