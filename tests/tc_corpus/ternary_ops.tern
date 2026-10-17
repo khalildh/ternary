@@ -1,0 +1,57 @@
+# #21's ternary features: && / ||, ? on logic, < <= > >= on Options, Lt / Eq / Gt, the trit algebra,
+# int digits, tfloat parts, the new tvec builtins (also in parallel bodies)
+let l = [3, 0, 5]
+let i = 1
+print(i < len(l) && l[i] > 0, i >= len(l) || l[i] > 0, 5 >= len(l) || l[5] > 0)
+print(unknown && false, unknown && true, unknown || true, unknown || false, true || false && false)
+fn first_pos(xs) {
+    let k = 0
+    while k < len(xs) && xs[k] <= 0 { k = k + 1 }
+    return k
+}
+print(first_pos([0, -1, 4, 2]), first_pos([]))
+fn known_positive(x) { if x == 0 { return unknown }; return x > 0 }
+fn all_above(xs, lo) {
+    for x in xs {
+        if -known_positive(x - lo)? { return false }
+    }
+    return true
+}
+print(all_above([5, 7], 3), all_above([5, 1], 3), all_above([5, 3, 9], 3))
+fn implies(a, b) {
+    if a? { return b }
+    return true
+}
+print(implies(true, false), implies(false, unknown), implies(unknown, true))
+let price = Some(120)
+let missing: Option[int] = None
+print(price > Some(100), missing > Some(100), Some("a") < Some("b"), Some(1.5) >= Some(1.5), Some('-') <= Some('+'))
+print(Some(Some(3)) < Some(Some(4)), Some(None) < Some(Some(1)), missing == None, opt_eq(missing, None), opt_ne(price, Some(5)))
+fn keep(o) { return match o > Some(100) && o < Some(200) { true => "keep", false => "drop", unknown => "drop (NULL)" } }
+print(keep(price), keep(Some(50)), keep(missing))
+fn cmp_name(a, b) { return match a <=> b { Lt => "less", Eq => "same", Gt => "greater" } }
+print(cmp_name(1, 2), cmp_name("b", "b"), Lt == '-', Eq, Gt)
+for t in trit_values() { print(t, logic(t), int(t)) }
+print(logic_values())
+print(gf3_add('+', '+'), gf3_sub('-', '+'), gf3_mul('-', '-'), consensus('+', '-'), accept('0', '-'))
+let n = 100
+print(trit_at(n, 0), trit_at(n, 4), with_trit(n, 0, '-'), trit_weight(n), trit_len(n), trit_len(0))
+let x = tfloat(13.5)
+let (m, e) = tfloat_parts(x)
+print(m, e, tfloat_from_parts(m, e) == x)
+let v = tvec([1 <=> 0, 0 <=> 1, 0 <=> 0, 1 <=> 0])
+let u = tvec([0 <=> 1, 0 <=> 1, 0 <=> 0, 0 <=> 0])
+print(tvec_hamming(v, u), tvec_agree(v, u), tvec_sum(v), tvec_find(v, '-'), tvec_find(u, '+'))
+print(tvec_concat(v, u), tvec_repeat(u, 2), tvec_reverse(v), tvec_rotl(v, 1), tvec_rotr(v, 1))
+print(tvec_gf3_add(v, u), tvec_gf3_sub(v, u), tvec_gf3_mul(v, u), tvec_consensus(v, u), tvec_accept(v, u))
+print(tvec_matches(tvec([0 <=> 0, 1 <=> 0, 0 <=> 0, 0 <=> 0]), v), tvec_matches(u, v))
+let rows = [v, u, tvec_reverse(v)]
+let d = ints_zeros(3)
+parallel for j in 0..3 {
+    d[j] = tvec_hamming(rows[j], v) + tvec_agree(rows[j], u) + tvec_sum(rows[j]) + tvec_find(rows[j], '-') + int(gf3_mul(tvec_get(rows[j], 0), '-'))
+}
+print(d)
+print(parallel sum j in 0..3 { int(trit(tvec_matches(rows[j], v) && j > 0)) + int(accept(tvec_get(rows[j], 1), '+')) })
+let w = ints_zeros(4)
+gpu parallel for j in 0..4 { w[j] = int(trit(j > 1 && w[j] == 0 || j == 0)) }
+print(w)

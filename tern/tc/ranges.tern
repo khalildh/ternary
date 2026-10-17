@@ -401,8 +401,8 @@ fn refine(node, st, truth) {
         let op = sv[node]
         let l = kids[node][0]
         let r = kids[node][1]
-        if (op == "&" | op == "|") & -is_int(node) {
-            if (op == "&") == truth { return refine(r, refine(l, st, truth), truth) }
+        if (op == "&" | op == "|" | op == "&&" | op == "||") & -is_int(node) {
+            if (op == "&" | op == "&&") == truth { return refine(r, refine(l, st, truth), truth) }
             return join_states([refine(l, copy(st), truth), refine(r, copy(st), truth)])
         }
         if has(COMPARE, op) & is_int(l) {
@@ -482,6 +482,11 @@ fn expr_(node, st) {
     if k == ast.K_UNARY & sv[node] == "-" {
         let (r, st2) = expr(ks[0], st)
         return ((-r.1, -r.0), st2)
+    }
+    if k == ast.K_BINARY & (sv[node] == "&&" | sv[node] == "||") {  # right runs on some paths only
+        let (_, st2) = expr(ks[0], st)
+        let (_, after) = expr(ks[1], copy(st2))
+        return (TOP, join_states([st2, after]))
     }
     if k == ast.K_BINARY {
         let (rs, st2) = exprs(ks, st)

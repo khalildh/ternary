@@ -1,0 +1,3 @@
+let v = tvec([1 <=> 0])
+let a = ints_zeros(2)
+parallel for i in 0..2 { a[i] = tvec_len(tvec_concat(v, v)) }

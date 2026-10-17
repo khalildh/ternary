@@ -1,0 +1,5 @@
+fn f(c) {
+    if c? { return true }
+    return 5
+}
+print(f(true))

@@ -12,8 +12,9 @@ from ast import K_FUNC, K_RETURN, K_IF, K_WHILE, K_FOR, K_BREAK, K_CONTINUE, K_S
 type ParInfo = { free: list[str], first_use: map[str, int], written: set[str] }
 
 let PURE_BUILTINS = ["abs", "min", "max", "sign", "int", "float", "logic", "trit", "len", "tvec_get", "tvec_len",
-    "tvec_count", "tvec_all", "tvec_any", "tvec_dot", "bit_and", "bit_or", "bit_xor", "bit_shl", "bit_shr"]
-let PURE_SORTED = "abs, bit_and, bit_or, bit_shl, bit_shr, bit_xor, float, int, len, logic, max, min, sign, trit, tvec_all, tvec_any, tvec_count, tvec_dot, tvec_get, tvec_len"
+    "tvec_count", "tvec_all", "tvec_any", "tvec_dot", "tvec_hamming", "tvec_agree", "tvec_sum", "tvec_find", "tvec_matches",
+    "bit_and", "bit_or", "bit_xor", "bit_shl", "bit_shr", "gf3_add", "gf3_sub", "gf3_mul", "consensus", "accept"]
+let PURE_SORTED = "abs, accept, bit_and, bit_or, bit_shl, bit_shr, bit_xor, consensus, float, gf3_add, gf3_mul, gf3_sub, int, len, logic, max, min, sign, trit, tvec_agree, tvec_all, tvec_any, tvec_count, tvec_dot, tvec_find, tvec_get, tvec_hamming, tvec_len, tvec_matches, tvec_sum"
 
 # resolve(name): the Func node a call names if it is a top-level function, -1 for a builtin (or not a
 # function), -2 for a function value

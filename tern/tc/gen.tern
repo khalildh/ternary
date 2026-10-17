@@ -706,7 +706,9 @@ fn tvec_borrows(stmts) {
         }
         if k == K_FOR { set_add(bound_names, sv[n]) }
     }
-    let borrow_fns = ["len", "print", "tvec_get", "tvec_len", "tvec_list", "tvec_int", "tvec_count", "tvec_all", "tvec_any", "tvec_dot"]
+    let borrow_fns = ["len", "print", "tvec_get", "tvec_len", "tvec_list", "tvec_int", "tvec_count", "tvec_all", "tvec_any", "tvec_dot",
+        "tvec_hamming", "tvec_agree", "tvec_sum", "tvec_find", "tvec_concat", "tvec_repeat", "tvec_reverse", "tvec_rotl",
+        "tvec_rotr", "tvec_matches", "tvec_gf3_add", "tvec_gf3_sub", "tvec_gf3_mul", "tvec_consensus", "tvec_accept"]
     for n in all {
         let k = nk[n]
         let reads: list[int] = []
@@ -1767,10 +1769,14 @@ fn expr_(node) {
         emit(format("ldr x0, [x0, #{}]", 8 * index_of(names, sv[node])))
     } else if k == K_TRY {
         expr(ks[0])
-        let okl = new_label("tryok")
-        emits(["ldr x9, [x0]", "cbz x9, " + okl, "b " + epilogue[0]])
-        label(okl)
-        emit("ldr x0, [x0, #8]")
+        if types.is_ground(type_(ks[0]), "logic") {  # true / false -> itself; unknown (0) is returned
+            emit("cbz x0, " + epilogue[0])
+        } else {  # Ok(x) / Some(x) -> x; an Err / None object is returned as is
+            let okl = new_label("tryok")
+            emits(["ldr x9, [x0]", "cbz x9, " + okl, "b " + epilogue[0]])
+            label(okl)
+            emit("ldr x0, [x0, #8]")
+        }
     } else if k == K_TINDEX {
         expr(ks[0])
         emit(format("ldr x0, [x0, #{}]", 8 * iv[node]))
@@ -1853,6 +1859,22 @@ fn name_value(node) {
 fn binary_expr(node) {
     let ks = kids[node]
     let op = sv[node]
+    if op == "&&" | op == "||" {  # logic is -1 / 0 / +1: false && b and true || b are decided without b, else min / max
+        let done = new_label("sc")
+        expr(ks[0])
+        let stop = "1"
+        let cc = "gt"
+        if op == "&&" {
+            stop = "-1"
+            cc = "lt"
+        }
+        emits(["cmp x0, #" + stop, "b.eq " + done])
+        push_x0()
+        expr(ks[1])
+        emits(["ldr x1, [sp], #16", "cmp x0, x1", "csel x0, x0, x1, " + cc])
+        label(done)
+        return ()
+    }
     let left = ks[0]
     let right = ks[1]
     let t = type_(left)
@@ -1884,6 +1906,10 @@ fn cond_cc(op) { return CONDS_CC[index_of(CONDS_OPS, op)] }
 
 fn binary(op, t) {
     let k = types.kind(t)
+    if k == "adt" & has(ORDER_OPS, op) {  # Option[T]: lifted (checked)
+        emit("bl " + helper(ORDER_HELPERS[index_of(ORDER_OPS, op)], t))
+        return ()
+    }
     if k == "adt" | k == "tup" {
         emit("bl " + helper("eq", t))
         if op == "!=" { emit("neg x0, x0") }
@@ -2382,6 +2408,8 @@ fn call(name, args, fname, node) {
             emits(["cmp x0, #0", "cset x1, gt", "csetm x2, lt", "orr x0, x1, x2"])
         } else if name == "logic" | name == "trit" {
             ()
+        } else if has(TRIT_OP_NAMES, name) {
+            emits(trit_op(name))
         } else if name == "save_floats" | name == "save_int_rows" {
             emits(["bl _rt_" + name, "mov x0, #0"])
         } else if name == "ptr_null" {
@@ -2893,7 +2921,9 @@ fn data_helpers() {
         helper_queue = helper_queue[1..len(helper_queue)]
         push(lines, unwrap(map_get(helpers, kind_ + "|" + types.key(t))) + ":")
         emits(["stp x29, x30, [sp, #-32]!", "mov x29, sp", "stp x19, x20, [sp, #16]", "mov x19, x0", "mov x20, x1"])
-        if kind_ == "print" {
+        if has(ORDER_HELPERS, kind_) {
+            order_helper(t, ORDER_OPS[index_of(ORDER_HELPERS, kind_)])
+        } else if kind_ == "print" {
             print_helper(t)
         } else if kind_ == "eq" {
             eq_helper(t)
@@ -3393,7 +3423,9 @@ fn par_check(s, info, free) {
     return slots
 }
 
-let ARRAY_BUILTINS = ["len", "tvec_get", "tvec_len", "tvec_count", "tvec_all", "tvec_any", "tvec_dot"]
+let TVEC_PAIR_BUILTINS = ["tvec_dot", "tvec_hamming", "tvec_agree", "tvec_matches"]  # both arguments are arrays in parallel bodies
+let ARRAY_BUILTINS = ["len", "tvec_get", "tvec_len", "tvec_count", "tvec_all", "tvec_any", "tvec_sum", "tvec_find", "tvec_dot",
+    "tvec_hamming", "tvec_agree", "tvec_matches"]
 
 fn is_scalar(t) {
     let k = types.kind(t)
@@ -3438,7 +3470,7 @@ fn par_check_nodes(nodes, prefix, seen, chain) {
                 fail(prefix + ": " + par_where(n, chain) + name + "() is not supported on the GPU", n)
             }
             if has(ARRAY_BUILTINS, name) & len(kids[n]) > 1 { set_add(array_uses, kids[n][1]) }
-            if name == "tvec_dot" {
+            if has(TVEC_PAIR_BUILTINS, name) {
                 for a in kids[n][1..len(kids[n])] { set_add(array_uses, a) }
             }
         }
@@ -3868,6 +3900,22 @@ fn mexpr(g, e) {
         if types.is_ground(t, "trit") { return "t_rot1(" + x + ")" }
         return "t_tritwise(" + x + ", 0, 2)"
     }
+    if k == K_BINARY & (sv[e] == "&&" | sv[e] == "||") {  # right only when left doesn't decide
+        let r = mtemp(g, mexpr(g, ks[0]), false)
+        let stop = "1"
+        let f = "max"
+        if sv[e] == "&&" {
+            stop = "-1"
+            f = "min"
+        }
+        mline(g, "if (" + r + " != " + stop + ") {")
+        g.depth[0] = g.depth[0] + 1
+        let b = mexpr(g, ks[1])
+        mline(g, r + " = " + f + "(" + r + ", (long)(" + b + "));")
+        g.depth[0] = g.depth[0] - 1
+        mline(g, "}")
+        return r
+    }
     if k == K_BINARY {
         let op = sv[e]
         let lt = type_(ks[0])
@@ -4282,4 +4330,42 @@ fn match_qvars(p, c, m) {
         let cc = comps(c)
         for i in 0..min(len(pc), len(cc)) { match_qvars(pc[i], cc[i], m) }
     }
+}
+
+let ORDER_OPS = ["<", "<=", ">", ">="]
+let ORDER_HELPERS = ["olt", "ole", "ogt", "oge"]  # data_helpers' order_helper per op
+
+# x0 = Option values x19 op x20 (op one of < <= > >=) as logic: unknown (0) if either is None, else the
+# comparison of the contents (Some is tag 0, None tag 1)
+fn order_helper(t, op) {
+    let unk = new_label("ordu")
+    let done = new_label("orddone")
+    let inner = ground(check.field_types(t, 0)[0])
+    emits(["ldr x9, [x19]", "ldr x10, [x20]", "orr x9, x9, x10", "cbnz x9, " + unk, "ldr x0, [x19, #8]", "ldr x1, [x20, #8]"])
+    if types.kind(inner) == "adt" {  # Option[Option[..]]
+        emit("bl " + helper(ORDER_HELPERS[index_of(ORDER_OPS, op)], inner))
+    } else if types.is_ground(inner, "int") | types.is_ground(inner, "trit") {
+        emits(["cmp x0, x1", "cset x0, " + cond_cc(op), "lsl x0, x0, #1", "sub x0, x0, #1"])
+    } else {  # float, str, tfloat / rational / decimal
+        binary(op, inner)
+    }
+    emit("b " + done)
+    label(unk)
+    emit("mov x0, #0")
+    label(done)
+}
+
+# GF(3) and the trit algebra on two trits (x0, x1) -> x0, inline (compiler.py TRIT_OPS)
+let TRIT_OP_NAMES = ["gf3_add", "gf3_sub", "gf3_mul", "consensus", "accept"]
+let GF3_WRAP = ["cmp x0, #1", "sub x2, x0, #3", "csel x0, x2, x0, gt", "cmn x0, #1", "add x2, x0, #3", "csel x0, x2, x0, lt"]
+
+fn trit_op(name) {
+    if name == "gf3_add" | name == "gf3_sub" {
+        let out = [name[4..7] + " x0, x0, x1"]
+        for s in GF3_WRAP { push(out, s) }
+        return out
+    }
+    if name == "gf3_mul" { return ["mul x0, x0, x1"] }
+    if name == "consensus" { return ["cmp x0, x1", "csel x0, x0, xzr, eq"] }
+    return ["add x0, x0, x1", "cmp x0, #0", "cset x1, gt", "csetm x2, lt", "orr x0, x1, x2"]  # accept: sign(a + b)
 }

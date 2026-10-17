@@ -47,6 +47,12 @@ fn unsupported(what, pos) { return ast.unsupported(what, pos) }
 let BUILTIN_SIGS = [
     "tern|int|str",
     "sign|int|trit",
+    "trit_at|int;int|trit",
+    "with_trit|int;int;trit|int",
+    "trit_weight|int|int",
+    "trit_len|int|int",
+    "tfloat_parts|tfloat|(int, int)",
+    "tfloat_from_parts|int;int|tfloat",
     "load_trits|str|trits",
     "load_ints|str|ints",
     "matvec|trits;ints|ints",
@@ -79,6 +85,26 @@ let BUILTIN_SIGS = [
     "tvec_all|tvec|logic",
     "tvec_dot|tvec;tvec|int",
     "tvec_any|tvec|logic",
+    "tvec_hamming|tvec;tvec|int",
+    "tvec_agree|tvec;tvec|int",
+    "tvec_sum|tvec|int",
+    "tvec_find|tvec;trit|int",
+    "tvec_concat|tvec;tvec|tvec",
+    "tvec_repeat|tvec;int|tvec",
+    "tvec_reverse|tvec|tvec",
+    "tvec_rotl|tvec;int|tvec",
+    "tvec_rotr|tvec;int|tvec",
+    "gf3_add|trit;trit|trit",
+    "gf3_sub|trit;trit|trit",
+    "gf3_mul|trit;trit|trit",
+    "consensus|trit;trit|trit",
+    "accept|trit;trit|trit",
+    "tvec_gf3_add|tvec;tvec|tvec",
+    "tvec_gf3_sub|tvec;tvec|tvec",
+    "tvec_gf3_mul|tvec;tvec|tvec",
+    "tvec_consensus|tvec;tvec|tvec",
+    "tvec_accept|tvec;tvec|tvec",
+    "tvec_matches|tvec;tvec|logic",
     "ints_zeros|int|ints",
     "floats_zeros|int|floats",
     "logic|trit|logic",
@@ -216,6 +242,16 @@ fn parse_type(s) {
 }
 
 fn _ptype(s, pos) {
+    if _at(s, pos[0]) == 40 {  # (a, b)
+        pos[0] = pos[0] + 1
+        let items: list[Ty] = [_ptype(s, pos)]
+        while s[pos[0]] == 44 {
+            pos[0] = pos[0] + 2
+            push(items, _ptype(s, pos))
+        }
+        pos[0] = pos[0] + 1
+        return TupT(items)
+    }
     let start = pos[0]
     while _tbyte_at(s, pos[0]) { pos[0] = pos[0] + 1 }
     let name = s[start..pos[0]]
@@ -241,7 +277,7 @@ fn _ptype(s, pos) {
 fn _tbyte_at(s, i) {
     if i >= len(s) { return false }
     let c = s[i]
-    return c != 91 & c != 93 & c != 44
+    return c != 91 & c != 93 & c != 44 & c != 41
 }
 
 fn _at(s, i) {
@@ -653,11 +689,24 @@ fn attempt_result(c) {
                 unify(t, ResultT(new_tv(), new_tv()), pos)
             }
             t = find(t)
+        } else if types.is_ground(r, "logic") {
+            unify(t, LOGIC, pos)
+            t = LOGIC
         }
     }
     if types.is_tv(t) { return false }
+    if c.kind == "try" & types.is_ground(t, "logic") {  # true / false -> itself; unknown is returned from the function
+        unify(c.ts[len(c.ts) - 1], LOGIC, pos)
+        let r = show(find(c.ts[1]))
+        if unify_r(c.ts[1], LOGIC) != "" {
+            fail("'?' on logic returns unknown, so the function must return logic, not " + r, pos)
+        }
+        return true
+    }
     if -(types.head(t) == "adt" & (types.adt_name(t) == "Option" | types.adt_name(t) == "Result")) {
-        fail(c.what + " needs an Option or Result, got " + show(t), pos)
+        let choices = "an Option or Result"
+        if c.kind == "try" { choices = "an Option, a Result or logic" }
+        fail(c.what + " needs " + choices + ", got " + show(t), pos)
     }
     let ta = comps(t)
     unify(c.ts[len(c.ts) - 1], ta[0], pos)
@@ -1186,6 +1235,15 @@ fn program(stmts) {
             continue
         }
         let k = kind(t)
+        if c.exi == 2 {  # < <= > >= on Option[T], T ordered (or Option again): lifted
+            let inner = t
+            while k == "adt" & types.adt_name(find(inner)) == "Option" {
+                inner = comps(find(inner))[0]
+                k = kind(inner)
+            }
+            if k != "?" & -has(ORDERED, k) { fail(c.what + " is not defined on " + show(t), c.pos) }
+            continue
+        }
         if k != "?" & -has(c.ex, k) { fail(c.what + " is not defined on " + show(t), c.pos) }
         if k == "adt" | k == "tup" | (c.exi == 1 & has(DEEP_KINDS, k)) {
             deep_allow(t, c.ex, c.pos, c.what, set_new())
@@ -2235,7 +2293,7 @@ fn returned(value, pos) {
                     if nk[n] == ast.K_TRY { uses_try = true }
                 }
             }
-            if -(s >= 0 & types.head(r) == "adt" & uses_try) { fail(e, pos) }
+            if -(s >= 0 & (types.head(r) == "adt" | types.is_ground(r, "logic")) & uses_try) { fail(e, pos) }
             fail("this function returns " + show(r) + " because it uses '?', but this return gives " + show(t), pos)
         }
         return ()
@@ -2574,6 +2632,16 @@ fn expr_(node) {
 fn binary(node) {
     let ks = kids[node]
     let op = sv[node]
+    if op == "&&" | op == "||" {  # short-circuit Kleene AND / OR: logic only
+        for side in ks {
+            let t = find(expr(side))
+            if -types.is_tv(t) & -types.is_ground(t, "logic") {
+                fail("'" + op + "' is not defined on " + show(t) + " (only on logic)", side)
+            }
+            unify(t, LOGIC, side)
+        }
+        return LOGIC
+    }
     let lt = expr(ks[0])
     let rt = expr(ks[1])
     if op == "@" { return unsupported("tensors", node) }
@@ -2587,8 +2655,10 @@ fn binary(node) {
     if has(COMPARISONS, op) {
         if op == "==" | op == "!=" {
             allow(lt, ["int", "trit", "logic", "float", "tvec", "str", "tfloat", "rational", "decimal", "adt", "tup", "tensor"], node, "'" + op + "'")
-        } else {
-            allow(lt, ["int", "trit", "float", "str", "tfloat", "rational", "decimal"], node, "'" + op + "'")
+        } else if op == "<=>" {
+            allow(lt, ORDERED, node, "'" + op + "'")
+        } else {  # (ORDERED_OPTION)
+            push(deferred, Con { kind: "allow", ts: [lt], ex: ORDERED, exi: 2, pos: node, what: "'" + op + "'" })
         }
         if op == "<=>" { return TRIT }
         return LOGIC
@@ -3034,3 +3104,5 @@ fn check_decl(d) {
     if r != "" & -has(FFI_NAMES, r) { fail(sv[d] + "(): unknown FFI return type " + quote(r), d) }
     if len(strs[d]) > 8 { fail(sv[d] + "(): extern functions take at most 8 arguments", d) }
 }
+
+let ORDERED = ["int", "trit", "float", "str", "tfloat", "rational", "decimal"]  # kinds with < <= > >= <=>
