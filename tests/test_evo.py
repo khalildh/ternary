@@ -165,3 +165,51 @@ def test_deep_backward_and_block_es_members():
                         Tj[layer + 1][cols, :] += d_out[j]
                     assert set(np.unique(Tj[layer])) <= {-1, 0, 1}
                     assert np.abs(deep.forward(x, Tj, kind) - z[j]).max() < 1e-4
+
+
+def test_rl_policy_gradient_and_envs():
+    """evo/rl.py: the REINFORCE gradient matches finite differences of its surrogate loss, MountainCar is
+    unsolved by a random policy and solved by pumping energy, and CartPole / Acrobot run and terminate."""
+    from evo import rl
+    rng = np.random.default_rng(0)
+    env = rl.CartPole()
+    W1, W2 = rng.normal(0, 1, (4, 8)), rng.normal(0, 1, (8, 2))
+    _, _, trace = rl.rollout(env, rng, W1[None], W2[None], 5, greedy=False)
+    g1, g2 = rl.pg_gradient(trace, W1, W2)
+    rew = np.stack([t[3] for t in trace])
+    rtg = np.cumsum(rew[::-1], 0)[::-1]
+    mask = np.stack([t[2] for t in trace]).astype(float)
+    m = mask.sum()
+    mu = (rtg * mask).sum() / m
+    sd = np.sqrt((((rtg - mu) * mask) ** 2).sum() / m) + 1e-8
+    adv = ((rtg - mu) / sd * mask).reshape(-1)
+    obs, act = np.concatenate([t[0] for t in trace]), np.concatenate([t[1] for t in trace])
+
+    def loss(W1, W2):
+        z = rl.policy_logits(obs, W1, W2)
+        lp = z - z.max(-1, keepdims=True)
+        lp = lp - np.log(np.exp(lp).sum(-1, keepdims=True))
+        return -(adv * lp[np.arange(len(act)), act]).sum() / m
+
+    for W, g in ((W1, g1), (W2, g2)):
+        for _ in range(8):
+            i = tuple(rng.integers(0, s) for s in W.shape)
+            old = W[i]
+            W[i] = old + 1e-6; lp = loss(W1, W2)
+            W[i] = old - 1e-6; lm = loss(W1, W2)
+            W[i] = old
+            num = (lp - lm) / 2e-6
+            assert abs(num - g[i]) <= 1e-5 * max(1e-9, abs(num) + abs(g[i])) + 1e-9
+    mc = rl.MountainCar()
+    r, _, _ = rl.rollout(mc, rng, np.zeros((1, 2, 8)), np.zeros((1, 8, 3)), 50, greedy=False)
+    assert (r == -200).all()
+    mc.reset(rng, 50)
+    ret, alive = np.zeros(50), np.ones(50, bool)
+    for _ in range(200):
+        _, rr, d = mc.step(np.where(mc.s[:, 1] >= 0, 2, 0))
+        ret += rr * alive
+        alive &= ~d
+    assert ret.mean() > -150
+    for E in (rl.CartPole(), rl.Acrobot()):
+        r, n, _ = rl.rollout(E, rng, rng.normal(0, 1, (2, E.obs_dim, 8)), rng.normal(0, 1, (2, 8, E.n_actions)), 3)
+        assert r.shape == (2, 3) and n > 0

@@ -48,6 +48,11 @@ layers, backprop with a straight-through gradient keeps 97.6%, while block ES fa
 53.3% (5 layers). The case that looked made for ES is where it does worst. The compiled tern ES now runs
 here under qemu, and it is bit-exact with numpy too.
 
+**Reinforcement learning (round 5): evolution wins.** On sparse-reward control tasks, ES with trit steps
+learned on every seed: Acrobot −98.7 (5/5) against −323.8 (2/5) for the best REINFORCE setting, and
+MountainCar −124.3 (3/3) against −193.5 or worse (0/3). On dense-reward CartPole the two tie. The
+advantage comes from parameter-space exploration, the diversity of the population.
+
 ## Setup
 
 - **Data.** MNIST from the standard idx files (`data/mnist/*.gz`, git-ignored). Training images
@@ -387,6 +392,61 @@ compiled `examples/evo_trit_es.tern` also matches numpy at full size: 16 block-m
 H = 256, P = 64, batch 256, an identical trace and 0 of 203,264 trits different. It took 17 s under
 emulation, which says nothing about native speed.
 
+## Round 5: reinforcement learning, where evolution wins
+
+Supervised learning hands backprop an exact gradient on every example, and that is the setting rounds
+1-4 tested. In reinforcement learning the reward arrives at the end of an episode, so a gradient
+method has to estimate its gradient from rollouts too, and this is where ES has been competitive
+(Salimans et al. 2017). `evo/rl.py` trains a trit-weight policy (obs → 32 hidden units, standardized +
+ReLU → actions, no float parameters) on three classic-control tasks. The tasks are simulated in numpy for
+all members and episodes at once, with gym's dynamics and constants:
+
+- **CartPole-v1**: +1 per step, up to 500. A dense signal.
+- **Acrobot-v1**: −1 per step until the tip swings above the bar, up to 500. Sparse.
+- **MountainCar-v0**: −1 per step until the car reaches the flag, up to 200. The engine is too weak to
+  climb directly, so a random policy never gets there. The sparsest of the three.
+
+The two methods:
+
+- **ES**: 64 members, each trit stepped with probability 0.05, in antithetic pairs. Fitness is one greedy
+  episode's return. Centered ranks weight the steps into votes, and the votes feed an accumulator per
+  trit, as in block ES.
+- **Policy gradient**: REINFORCE with sampled actions. The advantage is the normalized return-to-go. The
+  gradient comes from backprop through the ternary policy and feeds the latent-free accumulator.
+  Its settings are the best 2 of 7 tried on Acrobot (γ 0.02; or 64 episodes per update); 5 of the 7
+  never learned there.
+
+Both get the same wall clock on one thread. The result is the greedy policy's mean return over 100 fresh
+episodes, so higher is better.
+
+| task | ES | policy gradient (γ 0.02) | policy gradient (batch 64) |
+|---|---|---|---|
+| CartPole (60 s, 5 seeds) | 499.7, 5 / 5 solved | 499.1, 5 / 5 solved (default γ 0.05) | |
+| Acrobot (120 s, 5 seeds) | **−98.7**, 5 / 5 learned | −323.8, 2 / 5 learned | −343.9, 2 / 5 learned |
+| MountainCar (120 s, 3 seeds) | **−124.3**, 3 / 3 solved | −199.9, 0 / 3 | −193.5, 0 / 3 |
+
+Per seed: Acrobot ES −91.6 / −98.7 / −114.0 / −92.6 / −96.6. Policy gradient (γ 0.02):
+−101.7 / −420.3 / −500.0 / −97.2 / −500.0. One of its seeds reached −100 at 100 s and then collapsed.
+MountainCar ES: −128.2 / −124.9 / −119.9. A hand-written energy-pumping policy (push in the direction
+of motion) scores −120 on the same task.
+
+- **On dense rewards, a tie.** On CartPole both methods solve every seed within the first 5–20 s. The
+  policy gradient uses 5 times fewer environment steps (6.4 M against 34 M), but in wall clock they
+  are even.
+- **On sparse rewards, ES wins, and the sparser the reward, the larger the win.** Before a sampled
+  near-random policy first reaches the goal, every episode returns the same −500 or −200. Every
+  advantage is then zero, and REINFORCE has nothing to follow. ES's members are 64 *different* policies:
+  one trit step is a large change to a weight, so some members are strongly biased. Biased members
+  pump energy into the swing, reach the goal, and break the tie in the ranks.
+- **It is the diversity of the population, not greedy actions.** The ablation `--stochastic` makes the
+  ES members sample their actions too. It still learns Acrobot: −132.5 / −116.9 / −96.7 (mean −115.4),
+  against −101.4 greedy on the same seeds. This is parameter-space exploration (Plappert et al. 2018),
+  and the policy gradient lacks it.
+
+This is the first setting in this study where the gradient-free method beats the gradient method
+clearly, and it is the setting that matters for RL fine-tuning of the ternary LM (phase0/babi_rl.py,
+examples/grpo.tern). An exact-match or task-success reward is sparse in the same way.
+
 ## What this means for the project
 
 - **As the main trainer: no.** At equal wall clock and memory, ES loses by 10 points at 200k
@@ -400,6 +460,11 @@ emulation, which says nothing about native speed.
 - **Fully ternary and deeper networks do not change the verdict.** Through trit activations and 5
   layers, latent-free with a straight-through gradient holds 97.6%, while ES falls to 53%. ES's
   natural niche shrinks with depth instead of growing.
+- **For reinforcement learning with sparse rewards: yes.** On Acrobot and MountainCar, ES with trit
+  steps learned on every seed, while REINFORCE with the latent-free accumulator learned on 2 of 5 and
+  0 of 3. Parameter-space exploration is what ES offers that gradients do not. This is the place to
+  try it on the LM: RL on exact-match or task rewards (GRPO-style) with trit-step perturbations of a
+  few blocks.
 - **As an add-on or a fine-tuner: no.** ES votes added to backprop did nothing (3 seeds). ES
   fine-tuning gained half of what continued backprop gained, and accuracy as an objective did not help.
 - **Where ES can still pay**, untested here:
@@ -448,6 +513,9 @@ OMP_NUM_THREADS=1 uv run python evo/ternary_evo.py --method ga --units 4 --cross
 uv run python evo/int_es.py full --seconds 180 --hidden 256 --pop 64 --batch 256 --a 134217728 --tau 128 --decay 4 --units 8 --tag _block_v2
 uv run python -m tern examples/evo_trit_es.tern 64 256 64 256 134217728 128 4 1 runs/evo/blk data/evo 8
 uv run python evo/analyze.py --tag _v2
+# round 5
+OMP_NUM_THREADS=1 uv run python evo/rl.py --env acrobot --method es --seconds 120 --seed 0
+OMP_NUM_THREADS=1 uv run python evo/rl.py --env mountaincar --method pg --gamma 0.02 --seconds 120 --seed 0
 # round 4
 OMP_NUM_THREADS=1 uv run python evo/ternary_evo.py --method es-block --act trit --seconds 180
 OMP_NUM_THREADS=1 uv run python evo/deep.py --method lf --layers 5 --act trit --seconds 180   # or --method es-block
