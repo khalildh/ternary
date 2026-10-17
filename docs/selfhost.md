@@ -209,7 +209,8 @@ Output: the assembly, or `ERROR <the TernError's text>` (exit status 1), or `UNS
 | `par.tern` | the body rules of parallel loops | `parallel.analyze` |
 | `ranges.tern` | interval analysis deciding which `+ - * <<` skip the overflow check (exact bounds as rationals) | `ranges.py` |
 | `gen.tern` | code generation: storage and registers, monomorphized instances, closures, ints with the fast / slow paths, constant folding, division by constants, user types and their print / == / hash helpers, maps (std functions), tasks and copy descriptors, safepoints, parallel bodies and their Metal kernels (`msl.py`), extern calls, peephole, the position table and DWARF | `CodeGen`, `DataGen`, `peephole`, `msl.py`, `kernels.py` |
-| `main.tern` | the driver (also `--types`: every node's type, `--reader`) | `compile_source` |
+| `main.tern` | the driver (also `--types`: every node's type, `--reader`; `--x86`: print the x86-64 translation) | `compile_source` |
+| `x86.tern` | the x86-64 translation of the ARM64 assembly (docs/linux.md "x86-64"), byte-identical to `x86.to_x86` (`tests/test_tc_x86.py`) | `tern/x86.py`, `target._line` |
 
 It follows compiler.py's *order of work* exactly, since the output depends on it: label and instance
 numbers, string labels, file numbers of the line table, the order constraints are solved in (which

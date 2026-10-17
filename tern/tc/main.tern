@@ -9,6 +9,10 @@
 # `python -m tern.compiler -S PATH` prints, or `ERROR <message>` (exit 1), or `UNSUPPORTED <construct>`
 # (exit 2).
 #
+# A trailing `--x86` (anywhere after prog.ast) prints the x86-64 translation of that assembly instead
+# (tern/tc/x86.tern, the text tern.x86.to_x86 gives), or `ERROR x86: <message>` (exit 1). Either text is
+# printed without its final newline, which print adds back: the output is exactly the text.
+#
 # Test modes, with a mode word for PATH:
 #   prog.ast --types CWD [ROOT]    the type of every typed node (line:col kind type)
 #   prog.ast --reader              SAME if the tern compiler's reader (ast.read_sx) gives the same tree as
@@ -19,8 +23,18 @@ import types
 import check
 import gen
 import sexpr
+import x86
 
-let argv = args()
+let argv: list[str] = []
+let want_x86 = false
+let given = args()
+for i in 0..len(given) {
+    if i > 0 && given[i] == "--x86" {
+        want_x86 = true
+    } else {
+        push(argv, given[i])
+    }
+}
 let text = read_file(argv[0])
 if argv[1] == "--reader" {
     if ast.sx_eq(ast.read_sx(text), unwrap(sexpr.parse(text))) {
@@ -46,5 +60,14 @@ if argv[1] == "--types" {
     }
 } else {
     let asm = gen.program(stmts, argv[1], argv[2])
-    print(asm[0..len(asm) - 1])
+    if want_x86 {
+        let x = x86.to_x86(asm)
+        if starts_with(x, "ERROR x86:") {
+            print(x)
+            exit(1)
+        }
+        print(x[0..len(x) - 1])
+    } else {
+        print(asm[0..len(asm) - 1])
+    }
 }
