@@ -13,7 +13,7 @@ from collections import defaultdict
 import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-ORDER = ["float-adam", "ste-adam", "lf", "es-lowrank", "es-trit", "ga", "int-es"]
+ORDER = ["float-adam", "ste-adam", "lf", "es-lowrank", "es-trit", "es-block", "ga", "int-es"]
 
 
 def main():

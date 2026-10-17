@@ -60,18 +60,24 @@ def data(tmp_path_factory):
     return out
 
 
-def argv(out, prefix):
+@pytest.fixture(scope="module", params=[0, 4], ids=["dense", "block"])
+def units(request):
+    """0: every trit probed each generation; 4: block mode, 4 hidden units per generation (16 / 4 = 4 blocks)."""
+    return request.param
+
+
+def argv(out, prefix, units):
     s = SETTINGS
     return [str(s[k]) for k in ("gens", "hidden", "pop", "batch", "a", "tau", "decay", "seed")] + \
-        [str(prefix), str(out)]
+        [str(prefix), str(out), str(units)]
 
 
 @pytest.fixture(scope="module")
-def reference(data):
+def reference(data, units):
     s = SETTINGS
     x, y = np.load(data / "xtr.npy"), np.load(data / "ytr.npy")
     es = int_es.IntES(x, y, H=s["hidden"], P=s["pop"], B=s["batch"], A=s["a"], TAU=s["tau"], D=s["decay"],
-                      seed=s["seed"])
+                      seed=s["seed"], U=units)
     lines, total = [], 0
     for g in range(s["gens"]):
         best, flips = es.step()
@@ -90,18 +96,18 @@ def check(text, files, reference):
     assert np.array_equal(np.load(files + "_w2.npy"), es.W2.astype(np.int8))
 
 
-def test_interpreted_matches_numpy(data, reference, tmp_path):
-    r = subprocess.run([sys.executable, "-m", "tern", str(PROG), *argv(data, tmp_path / "i")],
+def test_interpreted_matches_numpy(data, units, reference, tmp_path):
+    r = subprocess.run([sys.executable, "-m", "tern", str(PROG), *argv(data, tmp_path / "i", units)],
                        capture_output=True, text=True, timeout=600, cwd=ROOT)
     assert r.returncode == 0, r.stderr
     check(r.stdout, str(tmp_path / "i"), reference)
 
 
 @needs_arm64
-def test_compiled_matches_numpy(data, reference, tmp_path):
+def test_compiled_matches_numpy(data, units, reference, tmp_path):
     exe = tmp_path / "evo_trit_es"
     build(PROG.read_text(), exe, PROG)
-    r = subprocess.run(["perl", "-e", "alarm 120; exec @ARGV", str(exe), *argv(data, tmp_path / "c")],
+    r = subprocess.run(["perl", "-e", "alarm 120; exec @ARGV", str(exe), *argv(data, tmp_path / "c", units)],
                        capture_output=True, text=True, timeout=180, cwd=ROOT)
     assert r.returncode == 0, r.stderr
     check(r.stdout, str(tmp_path / "c"), reference)

@@ -20,8 +20,22 @@ grows (89.4% → 82.8%), while latent-free gets better (97.3% → 98.1%). Two po
 
 The integer-only version (`examples/evo_trit_es.tern`: int8 pixels, trit weights, int64 logits,
 integer fitness, ranks, votes and accumulator, tern's counter-based PRNG) gives **bit-identical**
-trits to its numpy reference `evo/int_es.py`. It reaches 73.0% in 3 minutes on all of MNIST,
-behind the float trit-ES mainly because each generation costs about 4 times more.
+trits to its numpy reference `evo/int_es.py`.
+
+**Improvements (second round, "Improving the gradient-free methods" below).** Probing a few whole
+neurons per generation instead of trits scattered over the whole matrix ("block ES") is the one
+change that helps every variant, because structured perturbations make each generation much cheaper
+to evaluate. Same 3 minutes, 3 seeds, all on the same machine:
+
+| method | before | after | change |
+|---|---|---|---|
+| float ES (trit-ES → block ES) | 87.76 ± 0.36 | **88.83 ± 0.49** | +1.1, better on every seed |
+| GA (+ neuron-block mutation and neuron crossover) | 81.56 ± 1.02 | **82.71 ± 0.33** | +1.2, less spread |
+| integer ES in tern (dense → block) | 70.55 ± 0.70 | **79.35 ± 1.23** | **+8.8**, better on every seed |
+
+Block mode also makes the tern interpreter 7.4 times faster per generation at full size (0.69 s
+against 5.1 s), and it stays bit-exact. The gap to backprop remains: the latent-free optimizer
+reached 97.70 ± 0.13 in the same runs.
 
 ## Setup
 
@@ -146,8 +160,84 @@ Per generation it trails the float trit-ES a little (72.0% vs 78.7% after about 
 Most of the gap is cost: 0.37 s per generation against about 0.09 s, mostly the dense PRNG over every
 trit for every member, where the float version samples ~200 positions.
 
+These are first-round numbers: block mode (next section) reaches 79.35% in the same time.
+
 **Speed in tern.** The interpreter takes 5.1 s per generation at the full size (102 s for 20) on
 this VM. The compiled ARM64 build, with the NEON trit matmul, was not measured here.
+
+## Improving the gradient-free methods
+
+The first round left one weakness in plain sight. Trit-ES probes about 13k trits per generation
+scattered over the whole matrix, each member stepping ~200 of them; every probed trit is seen by
+about one member, and evaluating a member means scattering its 200 changes into the
+pre-activations. Five ideas were tested on validation (60 s, seed 0), then the winners on test
+(180 s, 3 seeds). The VM had restarted in between and ran about 20% slower, so the
+before / after pairs were rerun together.
+
+**Block ES (`--method es-block`).** Each generation probes only the trits of 8 hidden units
+(784 incoming + 10 outgoing each), cycling through a random permutation of the units. Each member
+steps each of those trits with probability q = 0.03 (antithetic pairs, as before). A member's
+layer-1 change is a dense (784 × 8) matrix, so all 64 members cost one small matmul
+(x @ changes, 784 × 512) instead of 64 scatters. Votes are RMS-normalized and move only the block's
+accumulators (γ = 0.3, τ = 0.25).
+
+| setting (60 s, val) | val | | setting | val |
+|---|---|---|---|---|
+| trit-ES, same code version | 86.0 | | block: q 0.03, τ 0.25 (chosen) | **89.2** |
+| block: 8 units, q 0.1, τ 0.5 | 88.1 | | q 0.03, τ 0.25, 4 units | 88.9 |
+| q 0.3 / 0.03 / 0.01 | 87.2 / 88.8 / 88.2 | | 2 / 32 units | 87.1 / 85.6 |
+| γ 0.1 / 1.0 | 77.3 / 86.2 | | 32 / 128 members | 88.7 / 85.2 |
+| batch 128 / 512 | 87.6 / 86.0 | | difference shaping (below) | 86.7 |
+
+Each row changes the named setting from the point where it was tried: the first round started from
+8 units, q 0.1, γ 0.3, τ 0.5 (the q, unit-count, γ 1.0 and 128-member rows); the second from q 0.03,
+τ 0.5 (the γ 0.1, 32-member and batch rows); the last from q 0.03, τ 0.25.
+
+Where the gain comes from, checked two ways:
+
+- *Not* from more members per trit: at q = 0.03 a probed trit is seen by about 2 of 64 members, and
+  larger q is worse.
+- *Not* from accumulators that only decay where a trit was probed: adding exactly that to
+  trit-ES (`--local 1`) gave 85.3% against 86.0%.
+- Per generation, block ES learns about as fast as trit-ES (84.3% after 485 generations against
+  86.0% after 571). It wins because a generation costs about half as much (≈2,990 against ≈1,690
+  generations in 180 s). Structured noise buys throughput, the lesson of EGGROLL's low-rank
+  perturbations, here in a form whose evaluated networks stay exactly ternary.
+
+**Fitness shaping by antithetic differences** (`--shape diff`: each pair weighted by
+f+ − f−, normalized, instead of centered ranks) was worse: 86.7% against 89.2%. Ranks stay.
+
+**GA: neuron-block mutation and neuron crossover** (`--units 4 --cross 0.3`). Mutations are
+confined to 4 random hidden units. With probability 0.3 a child first takes each hidden unit (its
+incoming and outgoing trits together) from one of two parents. Whole units are swapped, so no
+unit's weights are split. A unit's layer-1 pre-activation depends only on its own incoming trits,
+so a crossed child is evaluated by swapping the parents' pre-activation columns. On validation:
+crossover alone 71.9%, block mutation alone 65.9-70.7%, both 73.4%, against 68.2% for the plain GA.
+On test (3 seeds) 82.71 ± 0.33 against 81.56 ± 1.02. The gain is about 1 point, with a third of
+the spread, which is a modest result.
+
+**Integer block ES in tern** (`examples/evo_trit_es.tern ... units`, `evo/int_es.py --units`). Units
+u0 .. u0 + 7 with u0 = 8g mod H, cycling in order, so no permutation needs to be stored or replayed.
+The PRNG now runs over the block (784 × 8 per member) rather than the whole matrix, and a child's
+pre-activations are the shared x @ W1 with 8 columns recomputed. The setting (A = 2^27, i.e. step
+probability 1/32; τ = 128; D = 4; 8 units) was chosen from 10 runs of 60 s that, unlike the float
+sweeps, scored on the **test** set (`int_es.py full` has no validation split). That small sweep
+went from 56.9% (the dense setting) to 75.9%, and the final 3-seed result is 79.35 ± 1.23 against
+70.55 ± 0.70 for dense, with about 1,600 generations in 180 s against 280. The tern interpreter
+matches the reference bit for bit in block mode too: 64 generations at H = 256, P = 64, batch 256,
+0 of 203,264 trits differ. `tests/test_evo.py` runs both modes.
+
+Final runs, 180 s, test, 3 seeds, one machine (`uv run python evo/analyze.py --tag _v2`):
+
+| method | test accuracy | per seed | generations |
+|---|---|---|---|
+| latent-free (backprop, reference) | 97.70 ± 0.13 | 97.56 / 97.81 / 97.74 | 24,535 steps |
+| **block ES** | **88.83 ± 0.49** | 88.38 / 88.76 / 89.35 | 2,991 |
+| trit-ES | 87.76 ± 0.36 | 87.55 / 88.18 / 87.55 | 1,690 |
+| **GA, block mutation + crossover** | **82.71 ± 0.33** | 83.03 / 82.37 / 82.73 | 1,156 |
+| GA | 81.56 ± 1.02 | 80.59 / 81.47 / 82.63 | 1,201 |
+| **integer block ES** | **79.35 ± 1.23** | 80.32 / 77.97 / 79.76 | 1,602 |
+| integer ES | 70.55 ± 0.70 | 71.03 / 69.75 / 70.86 | 279 |
 
 ## What this means for the project
 
@@ -165,6 +255,10 @@ this VM. The compiled ARM64 build, with the NEON trit matmul, was not measured h
     accelerators, including int8-only pretraining of a small recurrent LM (EGGROLL). A ternary analogue on
     an already trained model would perturb a few trits or a low-rank adapter: a much easier search
     than training from random trits, as here.
+- **Structure the noise.** The one change that helped every variant was to perturb a few whole
+  neurons per generation instead of scattered trits: evaluation becomes a small dense product, and
+  ES, GA and integer ES all gain. Any ES on the transformer should perturb structured blocks (a few
+  rows or heads at a time), not random trits.
 - **Keep the accumulator.** Feeding ES votes into the latent-free accumulator beat the GA's
   select-and-mutate with the same trit steps, and it is the same state the backprop trainer uses,
   so a hybrid (gradient pressure plus ES votes on the same accumulator) costs nothing extra.
@@ -189,4 +283,10 @@ uv run python evo/int_es.py export && uv run python -m tern examples/evo_trit_es
 uv run python evo/int_es.py run --gens 200                                   # same trits as the tern run
 uv run python evo/int_es.py full --seconds 180 --hidden 256 --pop 64 --batch 256 --a 16777216 --tau 128 --decay 4
 uv run pytest -q tests/test_evo.py
+# second round
+OMP_NUM_THREADS=1 uv run python evo/ternary_evo.py --method es-block --seconds 180 --split test --seed 0 --tag _v2
+OMP_NUM_THREADS=1 uv run python evo/ternary_evo.py --method ga --units 4 --cross 0.3 --seconds 180 --split test --seed 0 --tag _x_v2
+uv run python evo/int_es.py full --seconds 180 --hidden 256 --pop 64 --batch 256 --a 134217728 --tau 128 --decay 4 --units 8 --tag _block_v2
+uv run python -m tern examples/evo_trit_es.tern 64 256 64 256 134217728 128 4 1 runs/evo/blk data/evo 8
+uv run python evo/analyze.py --tag _v2
 ```

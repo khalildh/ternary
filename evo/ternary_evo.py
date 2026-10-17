@@ -12,8 +12,11 @@ unnecessary) is trained by:
   es-trit      perturbations ARE sparse trit steps (the evaluated nets are always ternary);
                rank-weighted votes feed the latent-free accumulator (no backward pass, no floats
                in any evaluated network)
+  es-block     block (neuron-wise) trit-ES: each generation probes the trits of a few hidden units; the
+               members' changes form small dense matrices, so a generation is about twice as cheap
   ga           deep-GA: truncation selection + elitism, mutation = random trit steps
-               (individuals are representable as seed lists: no per-parameter state at all)
+               (individuals are representable as seed lists: no per-parameter state at all);
+               --units / --cross add neuron-block mutation and whole-neuron crossover
 
 Every method gets the same wall-clock budget on one thread. Reported: test accuracy, forward /
 backward passes, bytes of training state per weight (beyond the packed trits themselves).
@@ -258,7 +261,7 @@ class ESLowRank(Run):
         p1 = base[None] + sc * sign[:, None, None] * np.einsum("pbr,phr->pbh", xa, B1)
         h = np.maximum(standardize(p1)[0], 0)                          # (P, B, H)
         W2p = W2[None] + sc * sign[:, None, None] * np.einsum("phr,por->pho", A2, B2)
-        z = TEMP * standardize(np.einsum("pbh,pho->pbo", h, W2p))[0]
+        z = TEMP * standardize(np.matmul(h, W2p))[0]
         f = -ce_batched(z, y)                                          # fitness = -loss
         self.fwd += P * a.batch
         w = centered_ranks(f) * sign                                   # antithetic: sign folds in
@@ -320,6 +323,7 @@ class ESTrit(Run):
         super().__init__(args, data)
         self.T = [init_trits(self.rng, (784, self.H)), init_trits(self.rng, (self.H, 10))]
         self.opt = [LF(t.shape, args.gamma, args.tau) for t in self.T]
+        self.acc = [np.zeros(t.shape, np.float32) for t in self.T]   # --local 1
 
     def trits(self):
         return self.T
@@ -350,16 +354,99 @@ class ESTrit(Run):
         W2p = np.repeat(W2[None], P, 0)
         for i in range(P):
             np.add.at(W2p[i].reshape(-1), idx2[i], ch2[i].astype(np.float32))
-        z = TEMP * standardize(np.einsum("pbh,pho->pbo", h, W2p))[0]
+        z = TEMP * standardize(np.matmul(h, W2p))[0]
         f = -ce_batched(z, y)
         self.fwd += P * a.batch
         w = centered_ranks(f)
         v1 = votes(T1.size, idx1, w, ch1)
         v2 = votes(T2.size, idx2, w, ch2)
         gam = cosine(a.gamma, frac)
+        if a.local:
+            # accumulators move only where a trit was probed this generation (no decay of unobserved pressure)
+            for j, (v, idxs) in enumerate(((v1, idx1), (v2, idx2))):
+                obs = np.unique(np.concatenate(idxs))
+                vo = v[obs]
+                vn = vo / (np.sqrt(np.mean(vo * vo)) + 1e-12)
+                acc = self.acc[j].reshape(-1)
+                t = self.T[j].reshape(-1)
+                na = (1 - gam) * acc[obs] + gam * vn
+                new = np.clip(t[obs] + (na > a.tau) - (na < -a.tau), -1, 1).astype(np.int8)
+                moved = new != t[obs]
+                acc[obs] = np.where(moved, 0, na)
+                t[obs] = new
+                self.flips += int(moved.sum())
+            return
         for j, v in enumerate((v1, v2)):
             self.T[j], n = self.opt[j].step(self.T[j], -v.reshape(self.T[j].shape), gam)
             self.flips += n
+
+
+class ESBlock(Run):
+    """Block (neuron-wise) trit-ES. es-trit spreads ~13k probed trits over 64 members, so each trit's vote
+    comes from about ONE member's fitness, swamped by the other 199 steps of that member. Here each
+    generation probes only the trits of `units` hidden units (their 784 incoming and 10 outgoing weights),
+    and every member steps each of those trits with probability q: each probed trit is seen by about q P
+    members, a much better estimate per trit for the same number of trits probed. The units cycle through
+    a random permutation, so every unit is visited once per H / units generations.
+
+    The block's votes are normalized by their RMS and fed to an accumulator restricted to the block
+    (a = (1 - gamma) a + gamma v_n there only; untouched trits keep their pressure), flip at tau, reset."""
+
+    def __init__(self, args, data):
+        super().__init__(args, data)
+        self.T = [init_trits(self.rng, (784, self.H)), init_trits(self.rng, (self.H, 10))]
+        self.acc = [np.zeros((784, self.H), np.float32), np.zeros((self.H, 10), np.float32)]
+        self.order, self.pos = self.rng.permutation(self.H), 0
+
+    def trits(self):
+        return self.T
+
+    def units(self, u):
+        if self.pos + u > self.H:
+            self.order, self.pos = self.rng.permutation(self.H), 0
+        s = self.order[self.pos:self.pos + u]
+        self.pos += u
+        return s
+
+    def step(self, frac):
+        a = self.args
+        P, half, U, q = a.pop, a.pop // 2, a.units, a.q
+        x, y = self.batch(a.batch)
+        T1, T2 = self.T
+        cols = self.units(U)
+        B1, B2 = T1[:, cols].astype(np.int8), T2[cols, :].astype(np.int8)          # (784, U), (U, 10)
+        rnd = lambda shape: (self.rng.random(shape) < q) * self.rng.choice(np.array([-1, 1], np.int8), shape)
+        s1 = rnd((half, 784, U)).astype(np.int8)
+        s2 = rnd((half, U, 10)).astype(np.int8)
+        s1, s2 = np.concatenate([s1, -s1]), np.concatenate([s2, -s2])            # antithetic
+        d1 = (np.clip(B1[None] + s1, -1, 1) - B1[None]).astype(np.float32)        # actual changes
+        d2 = (np.clip(B2[None] + s2, -1, 1) - B2[None]).astype(np.float32)
+        base = x @ T1.astype(np.float32)
+        p1 = np.repeat(base[None], P, 0)
+        p1[:, :, cols] += (x @ d1.transpose(1, 0, 2).reshape(784, P * U)).reshape(-1, P, U).transpose(1, 0, 2)
+        h = np.maximum(standardize(p1)[0], 0)
+        W2p = np.repeat(T2.astype(np.float32)[None], P, 0)
+        W2p[:, cols, :] += d2
+        z = TEMP * standardize(np.matmul(h, W2p))[0]
+        f = -ce_batched(z, y)
+        self.fwd += P * a.batch
+        if a.shape == "diff":   # antithetic differences, normalized: keeps how much better, not just the order
+            dpair = f[:half] - f[half:]
+            dpair = dpair / (dpair.std() + 1e-12)
+            w = np.concatenate([dpair, -dpair]).astype(np.float32) / 2
+        else:
+            w = centered_ranks(f).astype(np.float32)
+        gam = cosine(a.gamma, frac)
+        for j, (v, sl) in enumerate((((w @ d1.reshape(P, -1)).reshape(784, U), (slice(None), cols)),
+                                     (np.einsum("p,puo->uo", w, d2), (cols, slice(None))))):
+            vn = v / (np.sqrt(np.mean(v * v)) + 1e-12)
+            acc = (1 - gam) * self.acc[j][sl] + gam * vn
+            old = self.T[j][sl]
+            new = np.clip(old + (acc > a.tau) - (acc < -a.tau), -1, 1).astype(np.int8)
+            moved = new != old
+            self.acc[j][sl] = np.where(moved, 0, acc)
+            self.T[j][sl] = new
+            self.flips += int(moved.sum())
 
 
 class GA(Run):
@@ -396,14 +483,32 @@ class GA(Run):
         for _ in range(a.pop - 1):
             j = int(self.rng.integers(0, len(parents)))
             P1, P2 = parents[j]
-            i1, _, c1 = sparse_steps(self.rng, P1, k1)
-            i2, _, c2 = sparse_steps(self.rng, P2, k2)
+            cb = pbase[j]
+            if a.cross > 0 and self.rng.random() < a.cross:
+                # neuron crossover: take whole hidden units (incoming + outgoing trits) from a second parent.
+                # A unit's layer-1 pre-activation depends only on its own incoming trits: swap columns.
+                m = int(self.rng.integers(0, len(parents)))
+                swap = self.rng.random(H) < 0.5
+                P1 = np.where(swap[None, :], parents[m][0], P1)
+                P2 = np.where(swap[:, None], parents[m][1], P2)
+                cb = np.where(swap[None, :], pbase[m], pbase[j])
+            if a.units > 0:   # block mutation: k1 / k2 steps confined to a few hidden units
+                cols = self.rng.choice(H, a.units, replace=False)
+                i1, s1, c1 = sparse_steps(self.rng, P1[:, cols], k1)
+                i2, s2, c2 = sparse_steps(self.rng, P2[cols, :], k2)
+                r1, q1 = np.divmod(i1, a.units)
+                i1 = r1 * H + cols[q1]
+                r2, q2 = np.divmod(i2, 10)
+                i2 = cols[r2] * 10 + q2
+            else:
+                i1, _, c1 = sparse_steps(self.rng, P1, k1)
+                i2, _, c2 = sparse_steps(self.rng, P2, k2)
             C1 = P1.copy().reshape(-1); np.add.at(C1, i1, c1); C1 = np.clip(C1, -1, 1).reshape(P1.shape)
             C2 = P2.copy().reshape(-1); np.add.at(C2, i2, c2); C2 = np.clip(C2, -1, 1).reshape(P2.shape)
-            # incremental layer 1: only the changed entries
+            # incremental layer 1: the crossed parent's pre-activations plus the mutated entries
             d = (C1.astype(np.int8) - P1).reshape(-1)
             nz = np.flatnonzero(d)
-            p1 = pbase[j].copy()
+            p1 = cb.copy()
             add_sparse(p1, x, nz, d[nz], H)
             new.append([C1, C2])
             newfit.append(-float(ce_batched(head(p1, C2.astype(np.float32))[None], y)[0]))
@@ -413,14 +518,14 @@ class GA(Run):
         self.flips += 0
 
 
-METHODS = {"float-adam": Grad, "ste-adam": Grad, "lf": Grad, "es-lowrank": ESLowRank, "es-trit": ESTrit, "ga": GA}
+METHODS = {"float-adam": Grad, "ste-adam": Grad, "lf": Grad, "es-lowrank": ESLowRank, "es-trit": ESTrit, "es-block": ESBlock, "ga": GA}
 
 # bytes of per-weight training state beyond the weights themselves (packed trits = 0.2 B/weight,
 # 5 trits per byte, are the model, not state). The accumulators can be held in 2 trits
 # (docs/rounding.md, the repo's trit2 accumulator), i.e. 0.4 B; float32 here for simplicity.
 STATE_BYTES = {"float-adam": "8 (m, v; weights are fp32 too)", "ste-adam": "12 (fp32 latent + m + v)",
                "lf": "4 here; 0.4 with the trit2 accumulator", "es-lowrank": "4 here; 0.4 with trit2",
-               "es-trit": "4 here; 0.4 with trit2", "ga": "0 (population as seed lists)"}
+               "es-trit": "4 here; 0.4 with trit2", "es-block": "4 here; 0.4 with trit2", "ga": "0 (population as seed lists)"}
 
 DEFAULTS = {
     "float-adam": dict(lr=3e-3, batch=128),
@@ -428,8 +533,9 @@ DEFAULTS = {
     "lf": dict(gamma=1e-2, tau=0.05, batch=128),
     # gradient-free settings: best of a 60 s validation sweep (docs/neuroevolution.md)
     "es-lowrank": dict(gamma=0.01, tau=0.05, pop=64, rank=1, sigma=0.3, batch=256),
-    "es-trit": dict(gamma=0.01, tau=0.05, pop=64, k1=200, k2=6, batch=256),
-    "ga": dict(pop=64, parents=8, k1=50, k2=2, batch=256),
+    "es-trit": dict(gamma=0.01, tau=0.05, pop=64, k1=200, k2=6, batch=256, local=0),
+    "es-block": dict(gamma=0.3, tau=0.25, pop=64, units=8, q=0.03, batch=256, shape="rank"),
+    "ga": dict(pop=64, parents=8, k1=50, k2=2, batch=256, units=0, cross=0.0),
 }
 
 
@@ -444,9 +550,10 @@ def main():
     ap.add_argument("--tag", default="")
     ap.add_argument("--check", action="store_true")
     ap.add_argument("--report", default="best")
-    for k in ("lr", "gamma", "tau", "sigma"):
+    ap.add_argument("--shape", choices=["rank", "diff"])
+    for k in ("lr", "gamma", "tau", "sigma", "q", "cross"):
         ap.add_argument("--" + k, type=float)
-    for k in ("batch", "pop", "rank", "k1", "k2", "parents"):
+    for k in ("batch", "pop", "rank", "k1", "k2", "parents", "units", "local"):
         ap.add_argument("--" + k, type=int)
     args = ap.parse_args()
     if args.check:

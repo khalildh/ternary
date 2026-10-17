@@ -6,8 +6,12 @@
 # ranked, the rank-weighted steps vote, and the votes fill a small integer accumulator per trit that moves the
 # trit one notch when it passes TAU (the latent-free rule, with ES votes in place of gradients).
 #
+# Block mode (UNITS > 0, much faster): each generation probes only hidden units u0 .. u0 + UNITS - 1
+# (u0 = g UNITS mod H, cycling): the members step only those units' incoming and outgoing trits, a child's
+# layer-1 pre-activations are the shared x @ W1 with those columns recomputed, and only those accumulators move.
+#
 #     uv run python evo/int_es.py export                       # data/evo/*.npy (int8 pixels 0..127)
-#     uv run python -m tern examples/evo_trit_es.tern [gens hidden pop batch a tau decay seed out_prefix data_dir]
+#     uv run python -m tern examples/evo_trit_es.tern [gens hidden pop batch a tau decay seed out_prefix data_dir units]
 
 let a = args()
 fn arg(i, d) {
@@ -26,6 +30,7 @@ let OUT = "runs/evo/int_tern"
 if len(a) > 8 { OUT = a[8] }
 let DATA = "data/evo"
 if len(a) > 9 { DATA = a[9] }
+let UNITS = arg(10, 0)
 let A0 = 2863311531              # 2/3 * 2^32: density of nonzero trits at init
 
 let X = load_tensor(DATA + "/xtr.npy", "int8", 2)
@@ -39,10 +44,27 @@ fn steps(r, a) {
     return cast(lt(r, a / 2), "int64") * 2 - cast(lt(r, a), "int64")
 }
 
-fn logits(x, W1, W2, h) {
-    let p = x @ W1
+fn head(p, W2, h) {
     let hid = max(p * h - reshape(tsum(p), [len(p), 1]), 0)
     return hid @ W2
+}
+
+fn logits(x, W1, W2, h) {
+    return head(x @ W1, W2, h)
+}
+
+# integer centered rank weights: 2 rank - (n - 1); rank = members with lower fitness, or equal and a lower index
+fn rank_weights(fit) {
+    let n = len(fit)
+    let w = []
+    for i in 0..n {
+        let rank = 0
+        for j in 0..n {
+            if fit[j] < fit[i] || (fit[j] == fit[i] && j < i) { rank = rank + 1 }
+        }
+        push(w, 2 * rank - (n - 1))
+    }
+    return w
 }
 
 # pairwise wins of the true class over the 9 others (a tie counts half): 0 .. 18 B
@@ -72,45 +94,89 @@ for g in 0..GENS {
     let b = r - floordiv(r, N) * N
     let x = take(X, b)
     let y = take(Y, b)
-    let C1 = []
-    let C2 = []
-    let w1 = cast(W1, "int64")
-    let w2 = cast(W2, "int64")
-    for j in 0..half {
-        let d1 = steps(rand32([784, H], SEED, 2 + g * half + j), A)
-        let d2 = steps(rand32([H, 10], SEED + 1, 2 + g * half + j), A)
-        push(C1, cast(w1 + d1, "trit"))
-        push(C2, cast(w2 + d2, "trit"))
-    }
-    for j in 0..half {
-        let d1 = steps(rand32([784, H], SEED, 2 + g * half + j), A)
-        let d2 = steps(rand32([H, 10], SEED + 1, 2 + g * half + j), A)
-        push(C1, cast(w1 - d1, "trit"))
-        push(C2, cast(w2 - d2, "trit"))
-    }
-    let fit = []
-    for j in 0..P { push(fit, fitness(logits(x, C1[j], C2[j], H), y)) }
-    # rank = members with lower fitness, or equal fitness and a lower index
-    let v1 = zeros("int64", [784, H])
-    let v2 = zeros("int64", [H, 10])
-    let best = fit[0]
-    for i in 0..P {
-        let rank = 0
-        for j in 0..P {
-            if fit[j] < fit[i] || (fit[j] == fit[i] && j < i) { rank = rank + 1 }
+    let best = 0
+    let flips = 0
+    if UNITS > 0 {
+        let u0 = (g * UNITS) % H
+        if u0 < 0 { u0 = u0 + H }
+        let blk1 = transpose(transpose(W1)[u0..u0 + UNITS])      # (784, UNITS): a view of W1's columns
+        let blk2 = W2[u0..u0 + UNITS]                            # (UNITS, 10): a view of W2's rows
+        let acc1 = transpose(transpose(a1)[u0..u0 + UNITS])
+        let acc2 = a2[u0..u0 + UNITS]
+        let b1 = cast(blk1, "int64")
+        let b2 = cast(blk2, "int64")
+        let base = x @ W1
+        let C1 = []
+        let C2 = []
+        for j in 0..half {
+            push(C1, cast(b1 + steps(rand32([784, UNITS], SEED, 2 + g * half + j), A), "trit"))
+            push(C2, cast(b2 + steps(rand32([UNITS, 10], SEED + 1, 2 + g * half + j), A), "trit"))
         }
-        let wgt = 2 * rank - (P - 1)
-        v1 = v1 + (cast(C1[i], "int64") - w1) * wgt
-        v2 = v2 + (cast(C2[i], "int64") - w2) * wgt
-        best = max(best, fit[i])
+        for j in 0..half {
+            push(C1, cast(b1 - steps(rand32([784, UNITS], SEED, 2 + g * half + j), A), "trit"))
+            push(C2, cast(b2 - steps(rand32([UNITS, 10], SEED + 1, 2 + g * half + j), A), "trit"))
+        }
+        let fit = []
+        for j in 0..P {
+            let pc = base + 0                                        # a copy; the block's columns replaced
+            assign(transpose(pc)[u0..u0 + UNITS], transpose(x @ C1[j]))
+            let w2c = cast(cast(W2, "int64"), "trit")
+            assign(w2c[u0..u0 + UNITS], C2[j])
+            push(fit, fitness(head(pc, w2c, H), y))
+        }
+        let wgt = rank_weights(fit)
+        let v1 = zeros("int64", [784, UNITS])
+        let v2 = zeros("int64", [UNITS, 10])
+        best = fit[0]
+        for i in 0..P {
+            v1 = v1 + (cast(C1[i], "int64") - b1) * wgt[i]
+            v2 = v2 + (cast(C2[i], "int64") - b2) * wgt[i]
+            best = max(best, fit[i])
+        }
+        let (n1, na1, f1) = update(blk1, acc1, v1, TAU, D)
+        let (n2, na2, f2) = update(blk2, acc2, v2, TAU, D)
+        assign(blk1, n1)
+        assign(acc1, na1)
+        assign(blk2, n2)
+        assign(acc2, na2)
+        flips = f1 + f2
+    } else {
+        let C1 = []
+        let C2 = []
+        let w1 = cast(W1, "int64")
+        let w2 = cast(W2, "int64")
+        for j in 0..half {
+            let d1 = steps(rand32([784, H], SEED, 2 + g * half + j), A)
+            let d2 = steps(rand32([H, 10], SEED + 1, 2 + g * half + j), A)
+            push(C1, cast(w1 + d1, "trit"))
+            push(C2, cast(w2 + d2, "trit"))
+        }
+        for j in 0..half {
+            let d1 = steps(rand32([784, H], SEED, 2 + g * half + j), A)
+            let d2 = steps(rand32([H, 10], SEED + 1, 2 + g * half + j), A)
+            push(C1, cast(w1 - d1, "trit"))
+            push(C2, cast(w2 - d2, "trit"))
+        }
+        let fit = []
+        for j in 0..P { push(fit, fitness(logits(x, C1[j], C2[j], H), y)) }
+        let wgt = rank_weights(fit)
+        let v1 = zeros("int64", [784, H])
+        let v2 = zeros("int64", [H, 10])
+        best = fit[0]
+        for i in 0..P {
+            v1 = v1 + (cast(C1[i], "int64") - w1) * wgt[i]
+            v2 = v2 + (cast(C2[i], "int64") - w2) * wgt[i]
+            best = max(best, fit[i])
+        }
+        let (n1, na1, f1) = update(W1, a1, v1, TAU, D)
+        let (n2, na2, f2) = update(W2, a2, v2, TAU, D)
+        W1 = n1
+        a1 = na1
+        W2 = n2
+        a2 = na2
+        flips = f1 + f2
     }
-    let (n1, na1, f1) = update(W1, a1, v1, TAU, D)
-    let (n2, na2, f2) = update(W2, a2, v2, TAU, D)
-    W1 = n1
-    a1 = na1
-    W2 = n2
-    a2 = na2
-    print(format("gen {} best {} flips {}", g, best, f1 + f2))
+    print(format("gen {} best {} flips {}", g, best, flips))
 }
 
 let correct = tsum(cast(eq(targmax(logits(XT, W1, W2, H)), YT), "int64"))
