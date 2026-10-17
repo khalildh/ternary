@@ -175,6 +175,12 @@ interpreter, the compiler and the ahead-of-time generator:
   buffers get indices in parameter order; each run of consecutive scalar parameters is one `constant`
   struct of C layout at the index of its first scalar; thread positions come in as attributes and go
   to gpu fns as a `tern_ids` struct.
+- `tern/gpuk_ptx.py`: PTX for NVIDIA (docs/cuda.md: the module, parameter ABI and instruction subset),
+  `uv run python -m tern.gpuk_ptx file.tern -o file.ptx`. gpu fns are inlined; statements without warp
+  collectives branch normally, the others run every lane of the warp in lockstep with the simulation's
+  mask in a predicate and collectives on the full membermask; simdgroup matrices are two floats per lane
+  in Apple's layout, `mat_mma` by shuffles (no tensor cores). tests/test_gpuk_ptx_emit.py runs ptxas on
+  every kernel program.
 
 Compiled programs: `launch(k, groups, args...)` evaluates its arguments onto the stack and calls
 `rt_gpuk_launch` (tern/rt_gpu_lang.m) with the program's MSL (its kernels prefixed `tk_` to stay clear

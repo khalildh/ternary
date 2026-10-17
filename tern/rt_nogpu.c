@@ -2,9 +2,9 @@
 // rt_gpu_batch.m and rt_gpu_lang.m (tern/compiler.py RUNTIMES). Each behaves as its Metal version does on a
 // Mac whose GPU is unavailable (metal_ready() / gpu_init() false): the routing functions say "CPU", the
 // *_gpu kernels return their "not done" value so the caller runs its CPU path, GPU batches never open,
-// `gpu parallel for` runs on the CPU, and the operations that need a GPU (TERN_DEVICE=gpu matmul, `gpu
-// kernel` launches) report that there is none. The CPU matmul / matmul_t and the TERN_DEVICE parsing
-// are copies of rt_metal.m's (keep them in step).
+// `gpu parallel for` runs on the CPU, and the operations that need a GPU (TERN_DEVICE=gpu matmul) report
+// that there is none. `gpu kernel` launches go through the CUDA driver API when there is one (tern/rt_cuda.c).
+// The CPU matmul / matmul_t and the TERN_DEVICE parsing are copies of rt_metal.m's (keep them in step).
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -243,9 +243,7 @@ void rt_bq_dot(void) { no_batch(); }
 void rt_bq_tu_stats(void) { no_batch(); }
 void rt_bq_tu_update(void) { no_batch(); }
 
-// ---- tern/rt_gpu_lang.m: `gpu parallel for` on the CPU, `gpu kernel` launches report there is no GPU
-
-int64_t rt_gpu_available(void) { return 0; }
+// ---- tern/rt_gpu_lang.m: `gpu parallel for` on the CPU (`gpu kernel` launches and rt_gpu_available: tern/rt_cuda.c)
 
 void rt_gpu_par_for(const char *desc, int64_t *ctx, par_body fn, int64_t lo, int64_t hi, const char *msl) {
     (void)msl;
@@ -260,16 +258,6 @@ int64_t rt_gpu_par_reduce(const char *desc, int64_t *ctx, par_value fn, int64_t 
     rt_par_check_alias(desc, ctx);
     if (hi <= lo) return rt_par_reduce_empty(op, lo, hi);
     return rt_par_reduce_cpu(fn, ctx, lo, hi, op);
-}
-
-void rt_gpuk_launch(const char *msl, const char *mname, const char *sig, const int64_t *argv, int64_t groups,
-                    int64_t groups_list) {
-    (void)msl, (void)mname, (void)argv, (void)groups, (void)groups_list;
-    char msg[512];
-    const char *semi = strchr(sig, ';');
-    snprintf(msg, sizeof msg, "launch %.*s: no Metal device (gpu kernels need the GPU)",
-             (int)(semi ? semi - sig : (long)strlen(sig)), sig);
-    rt_error(msg);
 }
 
 int64_t rt_t_gpu_fused(void) { return 0; }  // the CPU runs the fused pass
