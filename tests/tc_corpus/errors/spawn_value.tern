@@ -1,0 +1,2 @@
+let fs = [1]
+let t = spawn fs[0](1)

@@ -1,0 +1,8 @@
+# imports: a module of this directory (lib/geom.tern), as a module and by name
+import lib.geom as g
+from lib.geom import Vec, add
+
+let v = add(g.unit, Vec { x: 2, y: -5 })
+print(v, g.norm1(v), g.scaled(v))
+g.set_scale(10)
+print(g.scaled(g.unit), g.scale)

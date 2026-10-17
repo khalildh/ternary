@@ -1,0 +1,5 @@
+let xs = [1]
+fn h() { return len(xs) }
+fn f() { return h() }
+let t = spawn f()
+print(join(t))

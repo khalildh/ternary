@@ -20,6 +20,8 @@ ternary-weight LLMs, on Apple Silicon. Background and goals: `ternary_project_br
   `gpuk.py` / `gpuk_sim.py` / `gpuk_msl.py` (`gpu kernel`s: checker, the interpreter's simulation, Metal),
   `gpu/*.tern` (the runtime's GPU kernels written in tern, compiled to `metal/*_tern.metal`). `diagnostics.py` +
   `check.py`: error hints and the `tern.check` CLI. `tern/README.md`: implementation notes.
+  `tc/*.tern`: the compiler written in tern (type checker + ARM64 codegen on the AST dump of `astdump.py`,
+  byte-identical to `compiler.py -S`; `docs/selfhost.md` track 3, `tests/test_tc.py`).
   `std/modelbench.tern`: the model benchmark suite (`docs/modelbench.md`; adapters `examples/modelbench_*.tern`).
   `std/tlex.tern` + `std/tparse.tern`: the lexer and parser written in tern, the AST of `parser.py` as `sexpr` trees
   (`docs/selfhost.md` track 2; `examples/tparse_dump.tern`, `scripts/tparse_corpus.py`).

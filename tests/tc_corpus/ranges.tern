@@ -1,0 +1,79 @@
+# range analysis (tern/ranges.py): which + - * need the overflow check
+fn tri(n) {
+    let s = 0
+    let i = 0
+    while i < n {
+        s = s + i
+        i = i + 1
+    }
+    return s
+}
+fn bounded(xs) {
+    let total = 0
+    for i in 0..len(xs) {
+        let j = 2 * i + 1
+        if j < 100 & i > 3 { total = total + j * j }
+        if i >= 10 | j <= 0 { continue }
+        total = total - i
+    }
+    return total
+}
+fn digits(n) {
+    let m = abs(n)
+    let count = 0
+    while m > 0 {
+        m = m / 10
+        count = count + 1
+    }
+    return count
+}
+fn clampsum(a, b) {
+    let x = min(max(a, 0), 1000)
+    let y = min(max(b, -1000), 0)
+    return x * y + x - y
+}
+fn masked(s) {
+    let h = 0
+    for c in s { h = h * 31 + c }
+    let k = bit_and(h, 1023)
+    return k + 1
+}
+fn widen(n) {
+    let a = 1
+    let steps = 0
+    while steps < n {
+        a = a * 2
+        steps = steps + 1
+        if a > 1000000 { break }
+    }
+    return a + steps
+}
+fn branches(n) {
+    let r = 0
+    if n > 10 {
+        r = n - 10
+    } else if n < -10 {
+        r = n + 10
+    } else {
+        r = n * n
+    }
+    let m = match n <=> 0 {
+        '-' => r - 1
+        '0' => 0
+        '+' => r + 1
+    }
+    return m
+}
+fn shifts(n) {
+    let a = n << 3
+    let b = (n % 100) << 30
+    let c = n >> 2
+    return a + b + c
+}
+print(tri(100), bounded([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]), digits(-123456), clampsum(500, -500))
+print(masked("hello"), widen(50), widen(3), branches(15), branches(-15), branches(3), shifts(5))
+let g = 0
+for i in 0..20 { g = g + i * i }
+let k = 5
+while k > 0 { k = k - 1 }
+print(g, k)

@@ -1,0 +1,460 @@
+# The static rules of `parallel for` bodies and `parallel <op>` reductions: a transcription of
+# tern/parallel.py's analyze (read its docstring for the rules). The code generator adds the type rules
+# (gen.par_check).
+
+import ast
+from ast import kind as nk, sv, iv, kids, strs, K_INT, K_FLOAT, K_STR, K_UNIT, K_BOOL, K_TRIT, K_LOGIC, K_NAME
+from ast import K_UNARY, K_BINARY, K_CALL, K_LIST, K_INDEX, K_SLICE, K_FIELD, K_MATCH, K_BLOCK, K_LET, K_ASSIGN
+from ast import K_FUNC, K_RETURN, K_IF, K_WHILE, K_FOR, K_BREAK, K_CONTINUE, K_SETINDEX, K_PARFOR, K_PARREDUCE
+
+# what a body reads and writes: free outside names in first-use order, the first Name node of each,
+# outside arrays written as a[i]
+type ParInfo = { free: list[str], first_use: map[str, int], written: set[str] }
+
+let PURE_BUILTINS = ["abs", "min", "max", "sign", "int", "float", "logic", "trit", "len", "tvec_get", "tvec_len",
+    "tvec_count", "tvec_all", "tvec_any", "tvec_dot", "bit_and", "bit_or", "bit_xor", "bit_shl", "bit_shr"]
+let PURE_SORTED = "abs, bit_and, bit_or, bit_shl, bit_shr, bit_xor, float, int, len, logic, max, min, sign, trit, tvec_all, tvec_any, tvec_count, tvec_dot, tvec_get, tvec_len"
+
+# resolve(name): the Func node a call names if it is a top-level function, -1 for a builtin (or not a
+# function), -2 for a function value
+type Resolver = { site: fn(str) -> int, global: fn(str) -> int }
+
+let st_var = [""]
+let st_reduce = [false]
+let st_prefix = [""]
+let nest: list[int] = []
+let other_names: list[str] = []  # (ordered) array name -> position of a read at another index
+let other_pos: list[int] = []
+let checked = set_new()
+let fstack: list[int] = []
+let recursive: list[list[str]] = []
+let info_box: list[ParInfo] = []
+let res_box: list[Resolver] = []
+
+fn has(xs, s) {
+    for x in xs {
+        if x == s { return true }
+    }
+    return false
+}
+
+fn label(n) {
+    if nk[n] == K_PARFOR { return "parallel for" }
+    return "parallel " + strs[n][1]
+}
+
+fn ends_with_value(body) {
+    let ss = kids[body]
+    if len(ss) == 0 { return false }
+    let k = nk[ss[len(ss) - 1]]
+    return -(k == K_LET | k == K_ASSIGN | k == K_SETINDEX | k == K_IF | k == K_WHILE | k == K_FOR | k == K_BREAK |
+             k == K_CONTINUE | k == K_RETURN | k == K_FUNC | k == K_PARFOR | ast.is_other(ss[len(ss) - 1], "Extern"))
+}
+
+fn bad(msg, pos) { return ast.fail(st_prefix[0] + ": " + msg, pos) }
+
+fn local(name, scopes) {
+    for s in scopes {
+        if set_has(s, name) { return true }
+    }
+    return false
+}
+
+fn info() { return info_box[0] }
+
+fn use(n, scopes) {
+    let name = sv[n]
+    if name != st_var[0] & -local(name, scopes) & -has(info().free, name) {
+        push(info().free, name)
+        map_set(info().first_use, name, n)
+    }
+}
+
+fn other_read(name, pos) {
+    if -has(other_names, name) {
+        push(other_names, name)
+        push(other_pos, pos)
+    }
+}
+
+fn with_scope(scopes, names) {
+    let out = scopes[0..len(scopes)]
+    let s = set_new()
+    for n in names { set_add(s, n) }
+    push(out, s)
+    return out
+}
+
+fn block(b, scopes0) {
+    let none: list[str] = []
+    let scopes = with_scope(scopes0, none)
+    for s in kids[b] { stmt(s, scopes) }
+}
+
+fn stmt(s, scopes) {
+    let k = nk[s]
+    let ks = kids[s]
+    let var = st_var[0]
+    if k == K_LET {
+        if sv[s] == var { bad("cannot rebind the loop variable " + ast.quote(var), s) }
+        expr(ks[0], scopes)
+        set_add(scopes[len(scopes) - 1], sv[s])
+    } else if k == K_ASSIGN {
+        let name = sv[s]
+        if name == var { bad("cannot assign to the loop variable " + ast.quote(var), s) }
+        if -local(name, scopes) {
+            bad("cannot assign to " + ast.quote(name) + ", which is declared outside the loop (iterations would race); " +
+                "only a[" + var + "] = ... may write outside state", s)
+        }
+        expr(ks[0], scopes)
+    } else if k == K_SETINDEX {
+        let obj = ks[0]
+        let index = ks[1]
+        if st_reduce[0] | len(nest) > 0 { bad("a reduction body cannot write arrays (use a parallel for)", s) }
+        let ok = nk[obj] == K_NAME
+        if ok { ok = -local(sv[obj], scopes) & sv[obj] != var }
+        if -ok { bad("only arrays declared outside the loop can be written, as a[" + var + "] = ...", s) }
+        let at_var = nk[index] == K_NAME
+        if at_var { at_var = sv[index] == var }
+        if -at_var { bad("an array may only be written at the loop index: " + sv[obj] + "[" + var + "] = ...", s) }
+        set_add(info().written, sv[obj])
+        use(obj, scopes)
+        expr(ks[2], scopes)
+    } else if k == K_IF {
+        expr(ks[0], scopes)
+        block(ks[1], scopes)
+        if ks[2] >= 0 { stmt(ks[2], scopes) }
+    } else if k == K_WHILE {
+        expr(ks[0], scopes)
+        block(ks[1], scopes)
+    } else if k == K_FOR {
+        let v = sv[s]
+        if v == var { bad("cannot rebind the loop variable " + ast.quote(var), s) }
+        if ks[1] < 0 {  # iterating an array reads it at every index
+            if nk[ks[0]] != K_NAME { bad("only a variable can be iterated in the body (for x in a)", s) }
+            if -local(sv[ks[0]], scopes) & sv[ks[0]] != var { other_read(sv[ks[0]], s) }
+        }
+        expr(ks[0], scopes)
+        if ks[1] >= 0 { expr(ks[1], scopes) }
+        block(ks[2], with_scope(scopes, [v]))
+    } else if k == K_BREAK | k == K_CONTINUE {
+        ()
+    } else if k == K_BLOCK {
+        block(s, scopes)
+    } else if k == K_FUNC {
+        bad("cannot define functions in the body", s)
+    } else if k == K_RETURN {
+        bad("cannot return from inside the body", s)
+    } else if k == K_PARFOR {
+        bad("parallel loops cannot be nested (a reduction can be: it runs sequentially inside each iteration)", s)
+    } else {
+        expr(s, scopes)
+    }
+}
+
+fn expr(e, scopes) {
+    let k = nk[e]
+    let ks = kids[e]
+    let var = st_var[0]
+    if k == K_INT | k == K_FLOAT | k == K_STR | k == K_UNIT | k == K_BOOL | k == K_TRIT | k == K_LOGIC { return () }
+    if k == K_NAME {
+        use(e, scopes)
+        return ()
+    }
+    if k == K_UNARY {
+        expr(ks[0], scopes)
+        return ()
+    }
+    if k == K_BINARY {
+        expr(ks[0], scopes)
+        expr(ks[1], scopes)
+        return ()
+    }
+    if k == K_INDEX {
+        let obj = ks[0]
+        let index = ks[1]
+        if nk[obj] != K_NAME { bad("only a variable can be indexed in the body (a[j])", e) }
+        if -local(sv[obj], scopes) & sv[obj] != var {
+            let at_var = nk[index] == K_NAME
+            if at_var { at_var = sv[index] == var & -local(var, scopes) }
+            if -at_var { other_read(sv[obj], e) }
+        }
+        expr(obj, scopes)
+        expr(index, scopes)
+        return ()
+    }
+    if k == K_CALL {
+        let f = ks[0]
+        let named = nk[f] == K_NAME
+        if named { named = -local(sv[f], scopes) & sv[f] != var }
+        if -named { return bad("cannot call function values in the body", e) }
+        let name = sv[f]
+        let args = ks[1..len(ks)]
+        if name == "print" { bad("cannot print in the body (output order would depend on scheduling)", e) }
+        if name == "push" { bad("cannot push in the body (it allocates and changes a length)", e) }
+        let target = res_box[0].site(name)
+        if target >= 0 {
+            if len(args) != len(strs[target]) {
+                bad(format("{}() takes {} arguments, got {}", name, len(strs[target]), len(args)), e)
+            }
+            callee(target, [name], e)
+            for a in args {
+                if nk[a] == K_NAME {
+                    if -local(sv[a], scopes) & sv[a] != var { other_read(sv[a], a) }
+                }
+                expr(a, scopes)
+            }
+            return ()
+        }
+        if target == -2 {
+            bad("cannot call " + name + "() in the body: only top-level functions can be called (not closures or function values)", e)
+        }
+        if -has(PURE_BUILTINS, name) {
+            bad("cannot call " + name + "() in the body; only pure builtins (" + PURE_SORTED + ") and parallel-safe top-level functions are allowed", e)
+        }
+        for a in args { expr(a, scopes) }
+        return ()
+    }
+    if k == K_LIST { return bad("cannot build lists in the body (it allocates)", e) }
+    if k == K_SLICE { return bad("cannot slice in the body (it allocates)", e) }
+    if k == K_FIELD { return bad("field access is not supported in the body", e) }
+    if k == K_MATCH {
+        expr(ks[0], scopes)
+        for arm in ks[1..len(ks)] {
+            let body = kids[arm][1]
+            if nk[body] == K_BLOCK {
+                block(body, scopes)
+            } else {
+                expr(body, scopes)
+            }
+        }
+        return ()
+    }
+    if k == K_BLOCK {
+        block(e, scopes)
+        return ()
+    }
+    if k == K_PARREDUCE {
+        expr(ks[0], scopes)
+        expr(ks[1], scopes)
+        nested_reduce(e, scopes)
+        return ()
+    }
+    bad(ast.kind_name(e) + " is not supported in the body", e)
+}
+
+fn nested_reduce(e, scopes) {
+    if sv[e] == st_var[0] { bad("cannot rebind the loop variable " + ast.quote(st_var[0]), e) }
+    if -ends_with_value(kids[e][2]) { ast.fail(label(e) + ": the body must end with an expression (the value of an iteration)", e) }
+    push(nest, e)
+    block(kids[e][2], with_scope(scopes, [sv[e]]))
+    nest = nest[0..len(nest) - 1]
+}
+
+# ------------------------------------------------------------------ functions called from the body
+
+type Callee = { chain: list[str], site: int }
+
+let cl_box: list[Callee] = []
+
+fn no(msg, pos) {
+    let c = cl_box[len(cl_box) - 1]
+    let parts: list[str] = []
+    for n in c.chain { push(parts, n + "()") }
+    let at = ""
+    if pos >= 0 {
+        if ast.line[pos] != 0 | ast.col[pos] != 0 { at = format(" at line {}", ast.line[pos]) }
+    }
+    return ast.fail(st_prefix[0] + ": cannot call " + c.chain[0] + "() in the body: " + join(parts, " -> ") + " " + msg + at, c.site)
+}
+
+fn callee(fnode, chain, site) {
+    if set_has(checked, fnode) { return () }
+    if has_int(fstack, fnode) {
+        push(recursive, chain)
+        return ()
+    }
+    push(fstack, fnode)
+    push(cl_box, Callee { chain: chain, site: site })
+    let none: list[set[str]] = []
+    fn_block(kids[fnode][0], with_scope(none, strs[fnode]))
+    cl_box = cl_box[0..len(cl_box) - 1]
+    fstack = fstack[0..len(fstack) - 1]
+    set_add(checked, fnode)
+}
+
+fn has_int(xs, x) {
+    for y in xs {
+        if y == x { return true }
+    }
+    return false
+}
+
+fn fn_block(b, scopes0) {
+    let none: list[str] = []
+    let scopes = with_scope(scopes0, none)
+    for s in kids[b] { fn_stmt(s, scopes) }
+}
+
+fn fn_stmt(s, scopes) {
+    let k = nk[s]
+    let ks = kids[s]
+    if k == K_LET {
+        fn_expr(ks[0], scopes)
+        set_add(scopes[len(scopes) - 1], sv[s])
+    } else if k == K_ASSIGN {
+        if -local(sv[s], scopes) { no("assigns " + ast.quote(sv[s]) + ", which is declared outside it", s) }
+        fn_expr(ks[0], scopes)
+    } else if k == K_SETINDEX {
+        no("writes an array element (only the loop body itself may write, as a[i] = ...)", s)
+    } else if k == K_IF {
+        fn_expr(ks[0], scopes)
+        fn_block(ks[1], scopes)
+        if ks[2] >= 0 { fn_stmt(ks[2], scopes) }
+    } else if k == K_WHILE {
+        fn_expr(ks[0], scopes)
+        fn_block(ks[1], scopes)
+    } else if k == K_FOR {
+        if ks[1] < 0 & nk[ks[0]] != K_NAME { no("iterates over something other than a variable (for x in f(y))", s) }
+        fn_expr(ks[0], scopes)
+        if ks[1] >= 0 { fn_expr(ks[1], scopes) }
+        fn_block(ks[2], with_scope(scopes, [sv[s]]))
+    } else if k == K_BREAK | k == K_CONTINUE {
+        ()
+    } else if k == K_BLOCK {
+        fn_block(s, scopes)
+    } else if k == K_RETURN {
+        if ks[0] >= 0 { fn_expr(ks[0], scopes) }
+    } else if k == K_FUNC {
+        no("defines a nested function", s)
+    } else if k == K_PARFOR {
+        no("runs a parallel for", s)
+    } else if ast.is_other(s, "Extern") {
+        no("declares an extern function", s)
+    } else {
+        fn_expr(s, scopes)
+    }
+}
+
+fn fn_expr(e, scopes) {
+    let k = nk[e]
+    let ks = kids[e]
+    if k == K_STR {
+        no("uses a string", e)
+    } else if k == K_INT | k == K_FLOAT | k == K_UNIT | k == K_BOOL | k == K_TRIT | k == K_LOGIC {
+        ()
+    } else if k == K_NAME {
+        let name = sv[e]
+        if -local(name, scopes) & name != "INT_MAX" {
+            no("reads " + ast.quote(name) + " from outside it (functions called in a parallel body may use only " +
+               "their parameters and locals: pass " + name + " as an argument)", e)
+        }
+    } else if k == K_UNARY {
+        fn_expr(ks[0], scopes)
+    } else if k == K_BINARY {
+        fn_expr(ks[0], scopes)
+        fn_expr(ks[1], scopes)
+    } else if k == K_INDEX {
+        if nk[ks[0]] != K_NAME { no("indexes something other than a variable (a[j][k], f(x)[j])", e) }
+        fn_expr(ks[0], scopes)
+        fn_expr(ks[1], scopes)
+    } else if k == K_CALL {
+        let f = ks[0]
+        let named = nk[f] == K_NAME
+        if named { named = -local(sv[f], scopes) }
+        if -named { no("calls a function value", e) }
+        let name = sv[f]
+        let args = ks[1..len(ks)]
+        if name == "print" { no("prints", e) }
+        if name == "push" { no("pushes to a list", e) }
+        let target = res_box[0].global(name)
+        if target >= 0 {
+            if len(args) != len(strs[target]) {
+                no(format("calls {}() with {} arguments (it takes {})", name, len(args), len(strs[target])), e)
+            }
+            let c = cl_box[len(cl_box) - 1]
+            let chain = c.chain[0..len(c.chain)]
+            push(chain, name)
+            callee(target, chain, c.site)
+        } else if -has(PURE_BUILTINS, name) {
+            no("calls " + name + "(), which is not a pure builtin or a top-level function", e)
+        }
+        for a in args { fn_expr(a, scopes) }
+    } else if k == K_LIST {
+        no("builds a list (it allocates)", e)
+    } else if k == K_SLICE {
+        no("slices (it allocates)", e)
+    } else if k == K_FIELD {
+        no("uses a field", e)
+    } else if k == K_MATCH {
+        fn_expr(ks[0], scopes)
+        for arm in ks[1..len(ks)] {
+            let body = kids[arm][1]
+            if nk[body] == K_BLOCK {
+                fn_block(body, scopes)
+            } else {
+                fn_expr(body, scopes)
+            }
+        }
+    } else if k == K_BLOCK {
+        fn_block(e, scopes)
+    } else if k == K_PARREDUCE {
+        fn_expr(ks[0], scopes)
+        fn_expr(ks[1], scopes)
+        if -ends_with_value(ks[2]) { no("has a parallel " + strs[e][1] + " whose body does not end with an expression", e) }
+        fn_block(ks[2], with_scope(scopes, [sv[e]]))
+    } else {
+        no("uses " + ast.kind_name(e), e)
+    }
+}
+
+# ------------------------------------------------------------------ entry
+
+fn analyze(node, resolver) {
+    st_var[0] = sv[node]
+    st_reduce[0] = nk[node] == K_PARREDUCE
+    st_prefix[0] = label(node)
+    nest = []
+    other_names = []
+    other_pos = []
+    checked = set_new()
+    fstack = []
+    recursive = []
+    cl_box = []
+    let inf = ParInfo { free: [], first_use: map_new(), written: set_new() }
+    info_box = [inf]
+    res_box = [resolver]
+    if st_reduce[0] & -ends_with_value(kids[node][2]) {
+        bad("the body must end with an expression (the value of an iteration)", node)
+    }
+    let none: list[set[str]] = []
+    block(kids[node][2], none)
+    if strs[node][0] == "gpu" & len(recursive) > 0 {
+        let parts: list[str] = []
+        for n in recursive[0] { push(parts, n + "()") }
+        ast.fail("gpu " + st_prefix[0] + ": " + join(parts, " -> ") + " is recursive; the GPU cannot run recursive " +
+                 "functions (use the CPU: " + st_prefix[0] + ")", node)
+    }
+    # the first (by position) written array also read at another index
+    let best = -1
+    for i in 0..len(other_names) {
+        if set_has(inf.written, other_names[i]) {
+            if best < 0 {
+                best = i
+            } else if before(other_pos[i], other_pos[best]) {
+                best = i
+            }
+        }
+    }
+    if best >= 0 {
+        let name = other_names[best]
+        ast.fail(st_prefix[0] + ": " + ast.quote(name) + " is written as " + name + "[" + st_var[0] + "] but also read at " +
+                 "another index or passed to a function (iterations would race)", other_pos[best])
+    }
+    return inf
+}
+
+fn before(a, b) {
+    if ast.line[a] != ast.line[b] { return ast.line[a] < ast.line[b] }
+    return ast.col[a] < ast.col[b]
+}

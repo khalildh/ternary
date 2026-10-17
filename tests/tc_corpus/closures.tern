@@ -1,0 +1,52 @@
+# closures: nested functions capturing variables (boxes), counters, closures per loop iteration
+fn make_counter() {
+    let n = 0
+    fn next() {
+        n = n + 1
+        return n
+    }
+    return next
+}
+let c = make_counter()
+c()
+print(c(), c())
+
+fn adder(k) {
+    fn add(x) { return x + k }
+    return add
+}
+let add5 = adder(5)
+print(add5(10), adder(1)(1))
+
+let fs = []
+for i in 0..3 {
+    fn get() { return i * 10 }
+    push(fs, get)
+}
+print(fs[0](), fs[2]())
+
+fn outer() {
+    let total = 0
+    fn bump(d) { total = total + d }
+    bump(3)
+    bump(4)
+    return total
+}
+print(outer())
+
+fn evens(n) {
+    fn even(k) {
+        if k == 0 { return true }
+        return odd(k - 1)
+    }
+    fn odd(k) {
+        if k == 0 { return false }
+        return even(k - 1)
+    }
+    return even(n)
+}
+print(evens(10), evens(7))
+
+fn apply(f, x) { return f(x) }
+fn twice(x) { return 2 * x }
+print(apply(twice, 21), apply(add5, 1))

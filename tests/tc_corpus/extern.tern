@@ -1,0 +1,17 @@
+# C functions (extern): argument checks and conversions, float / int registers, results
+extern fn labs(x: int) -> int
+extern "m" fn hypot(x: float, y: float) -> float
+extern {
+    fn strlen(s: str) -> int
+    fn getenv(name: str) -> ptr
+    fn isalpha(c: int32) -> bool
+    fn toupper(c: uint8) -> int32
+    fn ldexpf(x: float32, e: int32) -> float32
+    fn strerror(n: int32) -> cstr
+    fn srand(seed: int32)
+}
+print(labs(-5), hypot(3.0, 4.0), strlen("héllo"), isalpha(65), toupper(97))
+print(ldexpf(1.5, 3), len(strerror(2)) > 0)
+srand(1)
+let home = getenv("HOME")
+print(ptr_is_null(home), ptr_is_null(ptr_null()), len(ptr_str(home)) > 0)

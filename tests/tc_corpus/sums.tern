@@ -1,0 +1,56 @@
+# sum types: constructors, recursive generic types, match with patterns and guards, Option / Result
+type Shape = Circle(float) | Rect(float, float) | Empty
+type Tree[a] = Leaf | Node(Tree[a], a, Tree[a])
+
+fn area(s) {
+    return match s {
+        Circle(r) => 3.0 * r * r
+        Rect(w, h) => w * h
+        Empty => 0.0
+    }
+}
+print(area(Circle(1.0)), area(Rect(2.0, 3.0)), area(Empty), Rect(2.0, 3.0), Empty)
+
+fn insert(t, v) {
+    return match t {
+        Leaf => Node(Leaf, v, Leaf)
+        Node(l, x, r) if v < x => Node(insert(l, v), x, r)
+        Node(l, x, r) => Node(l, x, insert(r, v))
+    }
+}
+fn total(t) { return match t { Leaf => 0, Node(l, x, r) => total(l) + x + total(r) } }
+fn size(t) { return match t { Leaf => 0, Node(l, _, r) => size(l) + 1 + size(r) } }
+let tr = insert(insert(insert(Leaf, 5), 2), 8)
+print(total(tr), size(tr), tr)
+let words = insert(insert(Leaf, "m"), "a")
+print(size(words), words)
+
+fn find_index(xs, x) {
+    let i = 0
+    while i < len(xs) {
+        if xs[i] == x { return Some(i) }
+        i = i + 1
+    }
+    return None
+}
+fn safe_div(a, b) {
+    if b == 0 { return Err("division by zero") }
+    return Ok(a / b)
+}
+print(find_index([4, 5, 6], 5), find_index([4], 9), unwrap_or(find_index([4], 9), -1))
+print(safe_div(7, 2), safe_div(1, 0), result_or(safe_div(1, 0), 0), is_ok(safe_div(1, 1)))
+fn where(p) {
+    return match p {
+        (0, 0) => "origin"
+        (x, 0) if x > 0 => "east"
+        (_, 0) => "west"
+        _ => "off axis"
+    }
+}
+print(where((0, 0)), where((-2, 0)), where((3, 0)), where((1, 1)))
+let shapes = [Circle(2.0), Empty, Rect(1.0, 1.0)]
+let sum = 0.0
+for s in shapes { sum = sum + area(s) }
+print(sum, Some(Some(1)), Circle(1.0) == Circle(1.0), Empty != Circle(0.0))
+let mk = Circle
+print(mk(4.0))

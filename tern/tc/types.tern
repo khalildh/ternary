@@ -1,0 +1,310 @@
+# Type terms of the tern compiler in tern (docs/selfhost.md, track 3), as tern/compiler.py writes them:
+#   TC(name)          a ground type: "int", "trit", "logic", "str", "unit", "float", "tensor[int8, 2]", ...
+#   TV(i)             type variable i (a union-find cell below)
+#   TL(head, comps)   "list" / "chan" / "task" / "opt" / "set" [elem], "fn" [params..., ret], "map" [k, v],
+#                     "tup" [items...]
+#   TA(name, args)    a user type (compiler.py's ("adt", name, args))
+
+type Ty = TC(str) | TV(int) | TL(str, list[Ty]) | TA(str, list[Ty])
+
+# type variables: bound (tv_bound) to tv_ref; tv_rigid: the declared type parameter's name while rigid
+let tv_ref: list[Ty] = []
+let tv_bound: list[logic] = []
+let tv_rigid: list[str] = []
+let tv_name: list[str] = []
+
+let INT = TC("int")
+let TRIT = TC("trit")
+let LOGIC = TC("logic")
+let STR = TC("str")
+let UNIT = TC("unit")
+let FLOAT = TC("float")
+let NONE = TC("")
+
+fn new_tv() {
+    push(tv_ref, NONE)
+    push(tv_bound, false)
+    push(tv_rigid, "")
+    push(tv_name, "")
+    return TV(len(tv_ref) - 1)
+}
+
+fn new_rigid(name) {
+    let v = new_tv()
+    let i = len(tv_ref) - 1
+    tv_rigid[i] = name
+    tv_name[i] = name
+    return v
+}
+
+fn find(t) {
+    let x = t
+    while true {
+        match x {
+            TV(i) => {
+                if tv_bound[i] {
+                    x = tv_ref[i]
+                } else {
+                    return x
+                }
+            }
+            _ => { return x }
+        }
+    }
+    return x
+}
+
+# The variable's index, or -1 for any other term (not resolved: use find first).
+fn tv_of(t) {
+    return match t {
+        TV(i) => i
+        _ => -1
+    }
+}
+
+fn is_tv(t) { return tv_of(find(t)) >= 0 }
+
+fn bind(i, t) {
+    tv_bound[i] = true
+    tv_ref[i] = t
+}
+
+fn is_none(t) {
+    return match t {
+        TC(s) => s == ""
+        _ => false
+    }
+}
+
+fn ground_name(t) {
+    return match t {
+        TC(s) => s
+        _ => ""
+    }
+}
+
+fn head(t) {
+    return match t {
+        TL(h, _) => h
+        TA(_, _) => "adt"
+        _ => ""
+    }
+}
+
+fn is_head(t, h) { return head(find(t)) == h }
+
+fn is_compound(t) {
+    return match find(t) {
+        TL(_, _) => true
+        TA(_, _) => true
+        _ => false
+    }
+}
+
+fn is_ground(t, name) {
+    return match find(t) {
+        TC(s) => s == name
+        _ => false
+    }
+}
+
+# compiler.kind: the head of a compound type, "tensor" for tensor types, else the ground name; "?" for
+# an unresolved variable
+fn kind(t) {
+    return match find(t) {
+        TC(s) => if_s(starts_with(s, "tensor["), "tensor", s)
+        TV(_) => "?"
+        TL(h, _) => h
+        TA(_, _) => "adt"
+    }
+}
+
+fn if_s(c, a, b) {
+    if c { return a }
+    return b
+}
+
+fn comps(t) {
+    let none: list[Ty] = []
+    return match t {
+        TL(_, cs) => cs
+        TA(_, args) => args
+        _ => none
+    }
+}
+
+fn adt_name(t) {
+    return match t {
+        TA(n, _) => n
+        _ => ""
+    }
+}
+
+fn remake(t, cs) {
+    return match t {
+        TL(h, _) => TL(h, cs)
+        TA(n, _) => TA(n, cs)
+        _ => t
+    }
+}
+
+fn ListT(e) { return TL("list", [e]) }
+
+fn FnT(params, ret) {
+    let cs: list[Ty] = []
+    for p in params { push(cs, p) }
+    push(cs, ret)
+    return TL("fn", cs)
+}
+
+fn OptionT(t) { return TA("Option", [t]) }
+
+fn ResultT(t, e) { return TA("Result", [t, e]) }
+
+fn TupT(items) { return TL("tup", items) }
+
+fn MapT(k, v) { return TL("map", [k, v]) }
+
+fn fn_params(t) {
+    let cs = comps(find(t))
+    return cs[0..len(cs) - 1]
+}
+
+fn fn_ret(t) {
+    let cs = comps(find(t))
+    return cs[len(cs) - 1]
+}
+
+fn show(t) {
+    let x = find(t)
+    return match x {
+        TC(s) => s
+        TV(i) => if_s(tv_name[i] == "", "?", tv_name[i])
+        TA(n, args) => n + _show_args(args)
+        TL(h, cs) => _show_l(h, cs)
+    }
+}
+
+fn _show_args(args) {
+    if len(args) == 0 { return "" }
+    return "[" + _show_list(args) + "]"
+}
+
+fn _show_list(ts) {
+    let parts: list[str] = []
+    for t in ts { push(parts, show(t)) }
+    return join(parts, ", ")
+}
+
+fn _show_l(h, cs) {
+    if h == "tup" { return "(" + _show_list(cs) + ")" }
+    if h == "fn" { return "fn(" + _show_list(cs[0..len(cs) - 1]) + ") -> " + show(cs[len(cs) - 1]) }
+    if h == "map" { return "map[" + show(cs[0]) + ", " + show(cs[1]) + "]" }
+    return h + "[" + show(cs[0]) + "]"
+}
+
+fn occurs(v, t) {
+    let x = find(t)
+    let i = tv_of(x)
+    if i >= 0 { return i == v }
+    for c in comps(x) {
+        if occurs(v, c) { return true }
+    }
+    return false
+}
+
+# The unresolved variables of t, in order of first appearance, added to acc (seen: their set).
+fn ftv(t, acc, seen) {
+    let x = find(t)
+    let i = tv_of(x)
+    if i >= 0 {
+        if -set_has(seen, i) {
+            set_add(seen, i)
+            push(acc, i)
+        }
+        return ()
+    }
+    for c in comps(x) { ftv(c, acc, seen) }
+}
+
+fn ftvs(t) {
+    let acc: list[int] = []
+    ftv(t, acc, set_new())
+    return acc
+}
+
+# t with the variables in m replaced
+fn subst(t, m) {
+    let x = find(t)
+    let i = tv_of(x)
+    if i >= 0 {
+        return match map_get(m, i) {
+            Some(r) => r
+            None => x
+        }
+    }
+    return match x {
+        TL(h, cs) => TL(h, _subst_all(cs, m))
+        TA(n, cs) => TA(n, _subst_all(cs, m))
+        _ => x
+    }
+}
+
+fn _subst_all(cs, m) {
+    let out: list[Ty] = []
+    for c in cs { push(out, subst(c, m)) }
+    return out
+}
+
+# structural equality of (resolved) terms; variables by identity
+fn eq(a, b) {
+    let x = find(a)
+    let y = find(b)
+    return match x {
+        TC(s) => match y {
+            TC(r) => s == r
+            _ => false
+        }
+        TV(i) => tv_of(y) == i
+        TL(h, cs) => match y {
+            TL(h2, cs2) => h == h2 & _eq_all(cs, cs2)
+            _ => false
+        }
+        TA(n, cs) => match y {
+            TA(n2, cs2) => n == n2 & _eq_all(cs, cs2)
+            _ => false
+        }
+    }
+}
+
+fn _eq_all(a, b) {
+    if len(a) != len(b) { return false }
+    for i in 0..len(a) {
+        if -eq(a[i], b[i]) { return false }
+    }
+    return true
+}
+
+# A canonical text of a term (map keys for ground types; variables as ?i)
+fn key(t) {
+    let x = find(t)
+    return match x {
+        TC(s) => s
+        TV(i) => "?" + str(i)
+        TA(n, cs) => "A" + n + "[" + _keys(cs) + "]"
+        TL(h, cs) => h + "[" + _keys(cs) + "]"
+    }
+}
+
+fn _keys(cs) {
+    let parts: list[str] = []
+    for c in cs { push(parts, key(c)) }
+    return join(parts, ",")
+}
+
+fn in_kinds(k, ks) {
+    for x in ks {
+        if x == k { return true }
+    }
+    return false
+}

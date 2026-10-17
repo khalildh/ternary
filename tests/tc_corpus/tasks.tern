@@ -1,0 +1,50 @@
+# tasks and channels: spawn, join, messages copied across tasks, recv results, safepoints
+type Job = { id: int, data: list[int] }
+
+fn work(job) {
+    let s = 0
+    for x in job.data { s = s + x }
+    return (job.id, s)
+}
+
+fn producer(out, n) {
+    for i in 0..n { send(out, [i, i * i]) }
+    close(out)
+}
+
+fn counter(c) {
+    let total = 0
+    while true {
+        let r = recv_timeout(c, 1000)
+        match r.ok {
+            true => { total = total + r.value[1] }
+            unknown => { total = total - 1000 }
+            false => { return total }
+        }
+    }
+    return total
+}
+
+let t1 = spawn work(Job { id: 1, data: [1, 2, 3] })
+let t2 = spawn work(Job { id: 2, data: [10, 20] })
+print(join(t1), join(t2))
+let ch = chan()
+let p = spawn producer(ch, 5)
+print(counter(ch))
+join(p)
+let words = chan()
+send(words, "hello")
+send(words, "tasks")
+print(recv(words), recv(words))
+let m = chan()
+let r = try_recv(m)
+match r.ok {
+    true => print("got", r.value)
+    unknown => print("empty")
+    false => print("closed")
+}
+let maps = chan()
+let mm = map_new()
+map_set(mm, "k", [1])
+send(maps, mm)
+print(recv(maps))

@@ -1,0 +1,49 @@
+# user types in depth: nested records, generic records, print / == / hash helpers, sets of records
+type Point = { x: int, y: int }
+type Line = { a: Point, b: Point, label: str }
+type Box[t] = { item: t, count: int }
+type Expr = Num(int) | Add(Expr, Expr) | Mul(Expr, Expr) | Neg(Expr) | Var(str)
+
+fn eval(e, x) {
+    return match e {
+        Num(n) => n
+        Add(a, b) => eval(a, x) + eval(b, x)
+        Mul(a, b) => eval(a, x) * eval(b, x)
+        Neg(a) => -eval(a, x)
+        Var(_) => x
+    }
+}
+fn show(e) {
+    return match e {
+        Num(n) => str(n)
+        Add(a, b) => "(" + show(a) + " + " + show(b) + ")"
+        Mul(a, b) => show(a) + " * " + show(b)
+        Neg(a) => "-" + show(a)
+        Var(v) => v
+    }
+}
+let e = Add(Mul(Num(3), Var("x")), Neg(Num(4)))
+print(show(e), eval(e, 5), e)
+let l = Line { a: Point { x: 0, y: 0 }, b: Point { x: 3, y: 4 }, label: "diag" }
+print(l, l.b.x * l.b.y, l == Line { label: "diag", ..l }, l.a == l.b)
+let bi = Box { item: "thing", count: 2 }
+let bp = Box { item: Point { x: 1, y: 1 }, count: 1 }
+print(bi, bp, bi.item, bp.item.x)
+let seen = set_new()
+set_add(seen, Point { x: 1, y: 2 })
+set_add(seen, Point { x: 1, y: 2 })
+set_add(seen, Point { x: 2, y: 1 })
+print(len(seen), set_has(seen, Point { x: 2, y: 1 }))
+let m = map_new()
+map_set(m, Some("k"), [1, 2])
+map_set(m, None, [])
+print(m, map_get(m, Some("k")))
+let opts = [Some((1, "a")), None, Some((2, "b"))]
+for o in opts {
+    match o {
+        Some((n, s)) if n > 1 => print("big", s)
+        Some((_, s)) => print("small", s)
+        None => print("none")
+    }
+}
+print(opts, Some(Num(1)) == Some(Num(1)), Ok("x") != Err(1))

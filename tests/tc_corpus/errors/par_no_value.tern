@@ -1,0 +1,2 @@
+let a = ints_zeros(3)
+print(parallel sum i in 0..3 { let x = i })

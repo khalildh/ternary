@@ -1,0 +1,32 @@
+# ints: arithmetic with and without the range check, constant folding, division and shifts
+let a = 7
+let b = -3
+print(a + b, a - b, a * b, a / b, a % b)
+print(1 + 2 * 3, (1 + 2) * 3, 100 / 7, 100 % 7, -100 / 7, -100 % 7)
+print(a << 2, a >> 1, 1000 >> 3, 5 << 0, a << 40, a >> 41)
+print(INT_MAX, -INT_MAX, INT_MAX + 1, INT_MAX * 2)
+let big = 3000000000000
+print(big * big, big + big, big - 5000, big / 4096, big % 4096)
+print(a / 1, a / -1, a % 1, a / 2, a % 2, a / 3, a % 3, a / 5, a % 5, a / 8, a % 8)
+print(a / 4097, a % 4097, a / 12345678, a % 12345678)
+let z = 0
+let n = 10
+print(n / a, n % a, n / b, n % b)
+print(a + 4095, a + 4096, a - 4095, a - 4096, a + 0, a - 0, a * 0, a * 1, a * -1)
+print(a < b, a <= b, a > b, a >= b, a == b, a != b, a <=> b, b <=> a, a <=> a)
+print(-a, -(-a), a & b, a | b, rot a, tern(a), sign(b))
+let c = a
+c = c + 1
+c = c * c - 2 * c
+print(c, abs(b), min(a, b), max(a, b), abs(INT_MAX))
+let i = 0
+let s = 0
+while i < 100 {
+    s = s + i * i
+    i = i + 1
+}
+print(s, i)
+let t = 0
+for k in 0..50 { t = t + k + 1 }
+print(t)
+print(0t+-0+, 0t-, 0t0, 1 - 1, z)

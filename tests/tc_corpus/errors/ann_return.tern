@@ -1,0 +1,2 @@
+fn id[a](x: a) -> a { return 0 }
+print(id(1))
