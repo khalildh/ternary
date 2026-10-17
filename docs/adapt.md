@@ -43,6 +43,13 @@ choose among programs that are still valid.
    24 free knobs (`learn_with` sets the limit) and keeps the best pair.
 3. It stops after a round that changes nothing, or after `rounds` rounds.
 
+`learn_blocks(k, m, s, rounds, blocks)` moves whole blocks of knobs (lists of indices): each round re-solves every
+block (all combinations of its values, at most 6561) from the current point, makes the best of those moves, and
+finally polishes with `learn`. `learn_beam(k, m, s, rounds, blocks, width)` keeps the `width` best new points
+each round. They are for knobs that only help together, like the left and gate trits of a ReGLU unit
+(`consecutive_blocks(n, size)` gives the units; `learn ... by blocks` with `block N` and `beam N` in learn blocks;
+measured in docs/wire_proofs.md).
+
 `explore(k, m, s, rounds, tries, kick, seed)` is iterated local search, for programs several changes away.
 It sets `kick` random free knobs to random values, learns again, and keeps the result if it is better. Its
 PRNG is internal and seeded, so it does not touch `rand_seed`.

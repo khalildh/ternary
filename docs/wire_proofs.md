@@ -125,6 +125,36 @@ from there lead away from the original. This matches `recover_bench.tern`, where
 k = 1 almost always and k >= 4 almost never. Learning an exact `max` from all-zero weights also stalls, under
 both the search and `explore`. A product needs both its left and its gate trits set before either one helps.
 
+## A learner for products
+
+`adapt.learn_blocks` (`learn ... by blocks`) moves a whole ReGLU unit at once: each round it re-solves every
+unit (all 3^6 = 729 settings of its 6 trits, the other unit fixed) from the current point and makes the best of
+those moves, then polishes with the ordinary search. `adapt.learn_beam` (`by blocks` with `beam N`) keeps the N
+best new points each round, including ones worse than their parent, so two unit moves that only help together
+can be chained. Measured with `examples/wire/learn_bench.tern` (interpreter, 49 cases, objective: nonzero
+trits; evaluations of the miss; "function" = an exact max with other weights):
+
+| damaged trits | search | blocks | beam 4 |
+|---|---|---|---|
+| w[2] | exact, 313 | exact, 2474 | exact, 7554 |
+| w[6] | exact, 313 | exact, 2474 | exact, 6830 |
+| w[2], w[6] | function, 649 | stalls (miss 28), 3201 | function, 10450 |
+| w[11] | stalls (miss 28), 601 | **exact**, 2474 | exact, 6830 |
+| w[2], w[11] | stalls (miss 28), 601 | stalls (miss 28), 3201 | stalls (miss 28), 10446 |
+| w[6], w[11] | stalls (miss 50), 313 | **exact**, 2474 | exact, 6830 |
+| w[2], w[6], w[11] | stalls (miss 50), 313 | stalls (miss 28), 3201 | **function**, 10450 |
+| all zero (from scratch) | stalls (miss 28), 865 | stalls (miss 28), 3201 | **function**, 14770 |
+
+Unit moves repair a damaged gate (w[11]) that the search can't. They need about 8 times the evaluations, and
+alone they still stall at miss 28 on three cases: from all zeros the best first unit move is `relu(a)`, the next
+`relu(b)`, and relu(a) + relu(b) (miss 28) is a local optimum for one-unit moves, since leaving it needs both
+units to change. A beam of 4 gets out of it: it solves 7 of the 8 rows, including the triple damage and max from
+scratch (as a + relu(b - a) or b + relu(a - b)), at 7k-15k evaluations. w[2] with w[11] still stalls at miss 28
+under every learner. The first version (re-solving units in turn, greedily) stalled on w[11] too: re-solving
+unit 0 against the damaged unit 1 led away from the repair, which is why a round makes only the best move.
+The table took about 20 minutes per row group in the interpreter (6 rows in parallel); compiled it would be far
+faster, and the learners are deterministic, so the results are the same.
+
 ## A wire cost model for the rule database
 
 `sym.optimize_with(db, e, cost_fn)` rewrites with the proved rules wherever a rewrite lowers `cost_fn` of the
