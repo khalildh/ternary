@@ -3499,7 +3499,8 @@ runs the interpreter (with a note) when there is no record, the source changed, 
   pattern variables) only if it is proved, i.e. lhs and rhs have the same normal form, and records refusals in
   `db.rejected`. `optimize(db, e)` rewrites with cost-lowering rules, innermost first, then **proves the result
   equal to the input end to end**, so the rules are not trusted; it returns an `Optimized { expr, before, after,
-  applied, proof }`. `discover(db, nvars, consts, ops)` enumerates small expressions, groups them by normal form
+  applied, proof }`. `optimize_with(db, e, cost_fn)` uses another cost model (any `fn(Expr) -> int`, lower is
+  better; examples/wire/wire_opt.tern counts the layers and trit weights of the net wire builds). `discover(db, nvars, consts, ops)` enumerates small expressions, groups them by normal form
   and adds the proved rules that make them cheaper. `save_rules(db, path)` / `load_rules(db, path)` persist the
   database, and loading proves every rule again.
 - **Piecewise claims.** `type Pw = Lin(Expr) | PAdd | PSub | PMul | PNeg | PShl | PIf(Cond, Pw, Pw) | PBad(str)`
@@ -3520,6 +3521,8 @@ let x = sym.V(0)
 let e = sym.Add(sym.Mul(sym.Add(x, sym.C(0)), sym.C(3)), sym.C(2))
 let o = sym.optimize(sym.default_rules(), e)
 print(sym.show(o.expr), o.before, o.after, sym.verdict(o.proof))   # expect: (x << 1) + 2 6 2 true
+let o2 = sym.optimize_with(sym.default_rules(), e, sym.size)   # cost: the number of operators
+print(sym.show(o2.expr), o2.before, o2.after, sym.verdict(o2.proof))   # expect: x * 3 + 2 3 2 true
 print(sym.show_poly(sym.nf(sym.Mul(sym.Add(x, sym.C(1)), sym.Sub(x, sym.C(1))))))   # expect: x^2 - 1
 print(sym.prove(sym.Equal(sym.Mul(x, sym.C(2)), sym.Shl(x, 1)), 1))   # expect: Refuted([1])
 let db = sym.rules_new()

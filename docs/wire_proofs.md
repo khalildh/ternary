@@ -111,6 +111,41 @@ from there lead away from the original. This matches `recover_bench.tern`, where
 k = 1 almost always and k >= 4 almost never. Learning an exact `max` from all-zero weights also stalls, under
 both the search and `explore`. A product needs both its left and its gate trits set before either one helps.
 
+## A wire cost model for the rule database
+
+`sym.optimize_with(db, e, cost_fn)` rewrites with the proved rules wherever a rewrite lowers `cost_fn` of the
+subexpression it replaces, then proves the result equal to the input end to end (`sym.discover_with` likewise).
+`examples/wire/wire_opt.tern` gives it the cost of what wire actually emits: each candidate is built as a circuit,
+one builder per operation (`w_add`, `w_sub`, `w_neg`, `w_addk`, `w_scale` by a constant, `w_mul`), compiled, and
+counted with `w_stats` (cost = 64 · nonzero weights + layers). So `w_mul` counts its 2 layers and 7 weights, and
+`w_scale` by k its balanced-ternary ladder (3 operations, 8 weights, 2 layers per trit position of k, shared
+within one circuit). Every result is proved equal to its input by `sym`, and both nets are run (`w_run`) on a
+grid of inputs (8 values per variable) and compared with each other and with `sym.eval`.
+
+| expression | wire model: result | layers | weights | sym.cost model: result | layers | weights |
+|---|---|---|---|---|---|---|
+| `x * y + x * z` | `x * (y + z)` | 3 -> 3 | 17 -> 10 | `x * (y + z)` | 3 | 10 |
+| `(x * 1 + 0) * 3 + 2` | `x * 3 + 2` | 6 -> 4 | 17 -> 13 | `(x << 1) + 2` | 4 | 13 |
+| `-(-x) * y + (z - z)` | `x * y` | 5 -> 2 | 15 -> 7 | `x * y` | 2 | 7 |
+| `(x << 1 << 1) + x * -3` | `(x << 2) + x * -3` | 7 -> 6 | 25 -> 23 | `(x << 2) - (x << 1)` | 6 | 23 |
+| `x * 3 + x * 3` | `x * 3 + x * 3` | 4 -> 4 | 15 -> 15 | `(x << 1) + (x << 1)` | 4 | 15 |
+| `x + -(y * 2)` | `x - (y - -y)` | 5 -> 3 | 16 -> 8 | `x - (y + y)` | 4 | 14 |
+| `x * 2 + y * -2` | `x - -x + (-y - y)` | 4 -> 3 | 25 -> 13 | `x + x + (-y - y)` | 4 | 19 |
+
+In total 130 -> 89 nonzero weights under the wire model (the CPU model `sym.cost` reaches 101). Findings:
+- **The ladder is expensive.** `x * 2` as `w_scale` is 2 = 3 - 1 over the ladder: 11 weights, 3 layers.
+  `x - (-x)` is `w_neg` + `w_sub`: 5 weights, 2 layers. `sym.discover_with(db, 1, [0, 1, 2, 3, -1], 2, wire_cost)`
+  finds that rule (`x * 2 => x - -x`) among 392 (3 minutes in the interpreter); the two doubling rules are added
+  to the database in the example directly, proved on admission. `x + x` doesn't help: wire merges it into
+  `x * 2` and builds the ladder anyway.
+- **Factoring can lose to sharing.** `x * 3 + x * 3` stays: `x * 6` needs a 2-level ladder (19 weights), while
+  the two `x * 3` share one ladder level (15).
+- **The balanced-ternary rules the CPU model likes are neutral here**: `x * 3` and `x << 1` build the same net.
+- discover also shows that `(3 - 0) * x`, a product with an unfolded constant, is cheaper than `3 * x`: `w_mul`
+  with a constant wire is 7 weights and 2 layers whatever the constant, while the ladder grows with log3 |k|. So
+  for |k| >= 3 the builder `w_scale` itself could use `w_mul` with a constant cell; that's a change to wire, not a
+  rewrite rule (`optimize` folds constants), and not made here.
+
 ## What does not connect yet
 
 - **Proving `w_run` itself.** The prover has no tensors. The theorems cover the formulas, and the run-time check
@@ -118,5 +153,4 @@ both the search and `explore`. A product needs both its left and its gate trits 
 - **Speed.** Everything here runs in the interpreter (the search over 12 knobs takes seconds; `explore` takes
   close to a minute). Compiled (Apple Silicon) the same code runs unchanged, but the tests that compare compiled
   output are skipped where native code can't be built.
-- **The rule database.** `sym.optimize` with a wire cost model (layers and nonzero trits per operation) could
-  shrink a circuit before it is compiled. Not done here.
+

@@ -170,6 +170,10 @@ differences (`Near(3 * x + 1, 1)`) when that matters.
   small expressions, groups them by normal form, and admits (after proving them) the rules that turn an
   expression into the cheapest one of its group, unless the database can already do that.
 
+`optimize_with(db, e, cost_fn)` and `discover_with(...)` take another cost model: any function of an Expr. The
+proof doesn't depend on it. examples/wire/wire_opt.tern uses the size of the trit-weight net that wire builds
+for the expression (docs/wire_proofs.md).
+
 The database works on `sym` expressions: programs a learner builds as data (the demo optimizes a learned
 `(x * 1 + 0) * 3 + 2` to `(x << 1) + 2`). It does not rewrite the compiler's own code.
 

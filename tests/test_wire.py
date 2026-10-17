@@ -83,8 +83,18 @@ def test_learn_wire():
            "to the cases: a = 1, b = -6078832729528464400)" in out
 
 
+def test_wire_cost_model():
+    """sym.optimize_with under the wire cost model (each candidate built as a net, weights and layers counted):
+    every result proved equal to its input and run on a grid against it."""
+    out = run_example("wire_opt.tern")
+    assert "| `x * y + x * z` | `x * (y + z)` | 3 -> 3 | 17 -> 10 |" in out
+    assert "| `(x << 1 << 1) + x * -3` | `(x << 2) + x * -3` | 7 -> 6 | 25 -> 23 |" in out
+    assert "| `x * 2 + y * -2` | `x - -x + (-y - y)` | 4 -> 3 | 25 -> 13 | `x + x + (-y - y)` | 4 | 19 |" in out
+    assert "total nonzero weights: 130 -> 89 (wire model); every result proved equal and run on the grid" in out
+
+
 @native
-@pytest.mark.parametrize("name", ["proofs.tern", "learn_wire.tern"])
+@pytest.mark.parametrize("name", ["proofs.tern", "learn_wire.tern", "wire_opt.tern"])
 def test_proofs_and_learning_compiled(tmp_path, name):
     exe = tmp_path / name.removesuffix(".tern")
     path = WIRE / name

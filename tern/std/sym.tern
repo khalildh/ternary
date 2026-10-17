@@ -1564,30 +1564,30 @@ fn _subst(rhs, binds) {
 }
 
 # The first rule (in database order) that applies at the root of e and lowers its cost: Some((name, result)).
-fn _rewrite_root(db, e) {
-    let c = cost(e)
+fn _rewrite_root(db, e, cost_fn) {
+    let c = cost_fn(e)
     for r in db.rules {
         let binds: list[Option[Expr]] = []
         if _match(r.lhs, e, binds) {
             let out = fold(_subst(r.rhs, binds))
-            if cost(out) < c { return Some((r.name, out)) }
+            if cost_fn(out) < c { return Some((r.name, out)) }
         }
     }
     return None
 }
 
 # One cost-lowering rewrite anywhere in e (innermost first: children left to right, then the root), or None.
-fn _rewrite_once(db, e) {
+fn _rewrite_once(db, e, cost_fn) {
     let inner = match e {
-        Add(a, b) => _rewrite2(db, a, b, 0)
-        Sub(a, b) => _rewrite2(db, a, b, 1)
-        Mul(a, b) => _rewrite2(db, a, b, 2)
-        Neg(a) => _wrap1(_rewrite_once(db, a), -1)
-        Shl(a, k) => _wrap1(_rewrite_once(db, a), k)
+        Add(a, b) => _rewrite2(db, a, b, 0, cost_fn)
+        Sub(a, b) => _rewrite2(db, a, b, 1, cost_fn)
+        Mul(a, b) => _rewrite2(db, a, b, 2, cost_fn)
+        Neg(a) => _wrap1(_rewrite_once(db, a, cost_fn), -1)
+        Shl(a, k) => _wrap1(_rewrite_once(db, a, cost_fn), k)
         _ => None
     }
     if is_some(inner) { return inner }
-    return _rewrite_root(db, e)
+    return _rewrite_root(db, e, cost_fn)
 }
 
 fn _rebuild(op, a, b) {
@@ -1598,13 +1598,13 @@ fn _rebuild(op, a, b) {
     }
 }
 
-fn _rewrite2(db, a, b, op) {
-    let ra = _rewrite_once(db, a)
+fn _rewrite2(db, a, b, op, cost_fn) {
+    let ra = _rewrite_once(db, a, cost_fn)
     if is_some(ra) {
         let (n, a2) = unwrap(ra)
         return Some((n, fold(_rebuild(op, a2, b))))
     }
-    return match _rewrite_once(db, b) {
+    return match _rewrite_once(db, b, cost_fn) {
         Some((n, b2)) => Some((n, fold(_rebuild(op, a, b2))))
         None => None
     }
@@ -1629,20 +1629,26 @@ fn _unary(a, k) {
 type Optimized = { expr: Expr, before: int, after: int, applied: list[str], proof: Proof }
 
 # Rewrite e with the database until no rule lowers the cost (at most 1000 rewrites), constants folded.
-fn optimize(db, e) {
+fn optimize(db, e) { return optimize_with(db, e, cost) }
+
+# optimize under another cost model: cost_fn(e) -> int, lower is better. A rewrite is made where it lowers the
+# cost of the subexpression it replaces (the target's cost, e.g. examples/wire/wire_opt.tern builds each candidate
+# as a trit-weight net and counts its layers and weights); the result is proved equal to e end to end, whatever
+# the costs say.
+fn optimize_with(db, e, cost_fn) {
     let cur = fold(e)
     let applied: list[str] = []
     let steps = 0
     while steps < 1000 {
         steps = steps + 1
-        let r = _rewrite_once(db, cur)
+        let r = _rewrite_once(db, cur, cost_fn)
         if is_none(r) { break }
         let (n, next) = unwrap(r)
         push(applied, n)
         cur = next
     }
     let proof = prove(Equal(e, cur), max(n_vars(e), n_vars(cur)))
-    return Optimized { expr: cur, before: cost(e), after: cost(cur), applied: applied, proof: proof }
+    return Optimized { expr: cur, before: cost_fn(e), after: cost_fn(cur), applied: applied, proof: proof }
 }
 
 # ------------------------------------------------------------------ growing the database
@@ -1651,7 +1657,10 @@ fn optimize(db, e) {
 # `consts`, group them by normal form, and for every expression that costs more than the cheapest of its group
 # and that the database cannot already bring down to that cost, add the rule expression => cheapest (each one
 # proved on admission). Returns the number of rules added.
-fn discover(db, nvars, consts, ops) {
+fn discover(db, nvars, consts, ops) { return discover_with(db, nvars, consts, ops, cost) }
+
+# discover under another cost model (as optimize_with).
+fn discover_with(db, nvars, consts, ops, cost_fn) {
     let leaves = []
     for i in 0..nvars {
         push(leaves, V(i))
@@ -1679,15 +1688,15 @@ fn discover(db, nvars, consts, ops) {
         match map_get(best, k) {
             None => map_set(best, k, e)
             Some(b) => {
-                if cost(e) < cost(b) { map_set(best, k, e) }
+                if cost_fn(e) < cost_fn(b) { map_set(best, k, e) }
             }
         }
     }
     let added = 0
     for e in all {
         let b = unwrap(map_get(best, show_poly(nf(e))))
-        if cost(e) > cost(b) {
-            if optimize(db, e).after > cost(b) {
+        if cost_fn(e) > cost_fn(b) {
+            if optimize_with(db, e, cost_fn).after > cost_fn(b) {
                 let r = add_rule(db, format("found{}", len(db.rules)), e, b)
                 if is_ok(r) { added = added + 1 }
             }
