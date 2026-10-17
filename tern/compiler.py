@@ -2503,7 +2503,7 @@ class DataGen:
 class CodeGen(DataGen, TTY.TensorGen):
     def __init__(self, checker):
         self.ck = checker
-        self.gpu_src = None  # MSL of the program's gpu kernels (tern/gpuk_msl.py), made at the first launch
+        self.gpu_src = None  # the gpu kernels as MSL (tern/gpuk_msl.py) or, on Linux, PTX: made at the first launch
         self.lines, self.data, self.strings = [], [], {}
         self.labels = 0
         self.copy_descs, self.copy_rows = {}, []  # ground type -> label; (label, words): see copy_desc
@@ -4229,11 +4229,15 @@ class CodeGen(DataGen, TTY.TensorGen):
         self.emit("mov x0, #0")
 
     def launch(self, args):
-        """rt_gpuk_launch(msl, name, sig, argv, groups, groups_is_list) (tern/rt_gpu_lang.m): argv holds
-        the tensors and scalar values, in the kernel's parameter order."""
+        """rt_gpuk_launch(src, name, sig, argv, groups, groups_is_list) (tern/rt_gpu_lang.m; on Linux
+        tern/rt_cuda.c, src the PTX): argv holds the tensors and scalar values, in the kernel's parameter order."""
         fn = self.ck.gpu_prog.fns[args[0].name]
         if self.gpu_src is None:
-            self.gpu_src = gpuk_msl.source(self.ck.gpu_prog, prefix="tk_")
+            if target.LINUX:  # PTX for the CUDA driver API (tern/rt_cuda.c, docs/cuda.md)
+                from . import gpuk_ptx
+                self.gpu_src = gpuk_ptx.source(self.ck.gpu_prog, prefix="tk_")
+            else:
+                self.gpu_src = gpuk_msl.source(self.ck.gpu_prog, prefix="tk_")
         codes = {"int64": "l", "uint64": "L", "int32": "i", "uint32": "I", "float32": "f"}
         sig = fn.name + ";" + ",".join(str(g) for g in fn.group) + "".join(
             f";b:{p}" if isinstance(t, gpuk.Buf) else f";s{codes[t]}:{p}" for p, t in fn.params)
@@ -4555,12 +4559,13 @@ RUNTIME_PAR_C = Path(__file__).with_name("rt_par.c")  # element assignment, CPU 
 RUNTIME_GPU_M = Path(__file__).with_name("rt_gpu_lang.m")  # gpu parallel for (Metal)
 RUNTIME_BATCH_M = Path(__file__).with_name("rt_gpu_batch.m")  # GPU batches of the trainer ops (tern/metal/iops.metal)
 RUNTIME_NOGPU_C = Path(__file__).with_name("rt_nogpu.c")  # Linux: no Metal; the GPU entry points report it
+RUNTIME_CUDA_C = Path(__file__).with_name("rt_cuda.c")  # Linux: gpu kernel launches through the CUDA driver API
 RUNTIMES = [RUNTIME_C, RUNTIME_TVEC_C, RUNTIME_NUMBERS_C, RUNTIME_GC_C, RUNTIME_TRAIN_C, RUNTIME_INT_C,
             RUNTIME_METAL_M, RUNTIME_BATCH_M, RUNTIME_PAR_C, RUNTIME_GPU_M, RUNTIME_FFI_C,
             RUNTIME_CONC_C, RUNTIME_STD_C, RUNTIME_DP_C,
             RUNTIME_INT_PARAMS_C, RUNTIME_INT_STEP_C, RUNTIME_TENSOR_C, RUNTIME_TENSOR_GPU_C]
 if target.LINUX:  # (tern/target.py)
-    RUNTIMES = [r for r in RUNTIMES if r.suffix != ".m"] + [RUNTIME_NOGPU_C]
+    RUNTIMES = [r for r in RUNTIMES if r.suffix != ".m"] + [RUNTIME_NOGPU_C, RUNTIME_CUDA_C]
 CFLAGS = ["-O2"]
 OBJCFLAGS = ["-fobjc-arc"]  # extra flags for .m runtimes
 FRAMEWORKS = target.FRAMEWORKS

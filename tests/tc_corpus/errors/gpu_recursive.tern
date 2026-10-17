@@ -1,0 +1,6 @@
+fn f(n) {
+    if n <= 0 { return 0 }
+    return f(n - 1) + 1
+}
+let a = ints_zeros(3)
+gpu parallel for i in 0..3 { a[i] = f(i) }

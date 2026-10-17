@@ -1,0 +1,7 @@
+let xs = [1, 2]
+let a = ints_zeros(2)
+gpu parallel for i in 0..2 {
+    let s = 0
+    for x in xs { s = s + x }
+    a[i] = s
+}

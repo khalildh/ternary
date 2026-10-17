@@ -1,0 +1,40 @@
+# generic functions: one instance per type (let-polymorphism), higher-order functions, nested generics
+fn id(x) { return x }
+fn pair_first(a, b) { return a }
+fn map_list(l, f) {
+    let out = []
+    for x in l { push(out, f(x)) }
+    return out
+}
+fn fold_list(l, init, f) {
+    let acc = init
+    for x in l { acc = f(acc, x) }
+    return acc
+}
+fn square(x) { return x * x }
+fn add(a, b) { return a + b }
+fn shout(s) { return s + "!" }
+fn swap(p) {
+    let (a, b) = p
+    return (b, a)
+}
+print(id(1), id("one"), id(2.5), id('+'), pair_first("x", 2), pair_first(3, "y"))
+let sq = map_list([1, 2, 3], square)
+print(sq, fold_list(sq, 0, add), map_list(["a", "b"], shout), map_list([1.5], square))
+print(fold_list(["a", "b", "c"], "", add), swap((1, "one")), swap(("two", 2.0)))
+fn compose(f, g) {
+    fn h(x) { return f(g(x)) }
+    return h
+}
+let sq_then_shout = compose(shout, str)
+print(sq_then_shout(4), compose(square, square)(3))
+fn count_if(l, p) {
+    let n = 0
+    for x in l {
+        if p(x) { n = n + 1 }
+    }
+    return n
+}
+fn positive(x) { return x > 0 }
+fn long_word(s) { return len(s) > 2 }
+print(count_if([1, -2, 3], positive), count_if(["ab", "abc", "abcd"], long_word))

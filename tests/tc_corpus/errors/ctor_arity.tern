@@ -1,0 +1,2 @@
+type S = A(int) | B
+print(A(1, 2))

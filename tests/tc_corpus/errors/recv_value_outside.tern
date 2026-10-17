@@ -1,0 +1,3 @@
+let c = chan()
+let r = try_recv(c)
+print(r.value)

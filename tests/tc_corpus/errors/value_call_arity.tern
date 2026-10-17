@@ -1,0 +1,3 @@
+fn f(a) { return a }
+let g = f
+print(g(1, 2))

@@ -1,0 +1,15 @@
+# a module for tests/tc_corpus/imports.tern
+type Vec = { x: int, y: int }
+
+let unit = Vec { x: 1, y: 1 }
+let scale = 3
+
+fn add(a, b) { return Vec { x: a.x + b.x, y: a.y + b.y } }
+
+fn scaled(v) { return Vec { x: v.x * scale, y: v.y * scale } }
+
+fn _private(n) { return n * 2 }
+
+fn norm1(v) { return _private(abs(v.x) + abs(v.y)) / 2 }
+
+fn set_scale(k) { scale = k }

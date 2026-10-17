@@ -1,0 +1,50 @@
+# register pressure, stack slots, staged prints, constants, string escapes, vectors, tvecs
+fn many(a, b) {
+    let x1 = a + 1
+    let x2 = x1 * b
+    let x3 = x2 - a
+    let x4 = x3 + x1
+    let x5 = x4 * 2
+    let x6 = x5 - x2
+    let x7 = x6 + x3
+    let x8 = x7 * x1
+    let x9 = x8 - 7
+    let x10 = x9 + x8
+    let x11 = x10 - x2
+    let x12 = x11 + x4
+    return x1 + x2 + x3 + x4 + x5 + x6 + x7 + x8 + x9 + x10 + x11 + x12
+}
+print(many(3, 4))
+print(1, many(1, 1), "x" + "y", -5, many(2, 2) * 2)
+print(-1, -4096, -4097, 65535, 65536, -65536, 4294967296, -4294967297, 281474976710656, -2)
+print(123456789012345678, -123456789012345678, INT_MAX - 1, 1 - INT_MAX)
+print("tab\there", "nl\\n", "q\"q", "é ü 中", "")
+let v = ints_zeros(4)
+v[1] = 7
+v[3] = v[1] * 2
+print(v, len(v), v[3])
+let f = floats_zeros(2)
+f[0] = 1.5
+print(f[0] + f[1], len(f))
+let t = tvec([1 <=> 0, 0 <=> 0, 0 <=> 1])
+print(t, tvec_len(t), tvec_get(t, 0), tvec_count(t, '0'), -t)
+let w = t
+w[1] = '+'
+print(t, w, t == w, tvec_dot(t, w))
+let u = 0
+for d in t { u = u + int(d) }
+print(u, int(2.75), int(-0.5), float(2) * 1.5)
+let words = ["b", "a"]
+words[0] = words[1] + words[0]
+print(words)
+fn safe_idx(xs, i) {
+    if i < len(xs) {
+        if xs[i] > 0 { return xs[i] }
+    }
+    return -1
+}
+print(safe_idx([1, 2], 1), safe_idx([1, 2], 5))
+let n = 17
+print(n / 4, n % 4, n / -4, n % -4, -n / 4, -n % 4, n / 6, n % 6, n / 4096, n % 4096, n / 9999, n % 9999)
+let d = 3
+print(n / d, n % d, -n / d, -n % d)

@@ -1,0 +1,44 @@
+# trits and logic: Kleene operators, rot, conversions, match on trit / logic / int
+let t = '+'
+let u = '0'
+let v = '-'
+print(t & u, t | v, -t, rot v, rot u, rot t, t == u, t != v, t < u, v <=> t)
+let yes = true
+let maybe = unknown
+let no = false
+print(yes & maybe, no | maybe, -maybe, -yes, yes == no, maybe == maybe)
+print(logic(t), logic(u), trit(no), int(t), int(v))
+
+fn name(x) {
+    return match x {
+        '-' => "minus"
+        '0' => "zero"
+        '+' => "plus"
+    }
+}
+fn verdict(l) { return match l { true => "yes", false => "no", unknown => "maybe" } }
+fn small(n) {
+    return match n {
+        0 => "zero"
+        1 => "one"
+        -1 => "minus one"
+        _ => "many"
+    }
+}
+print(name(t), name(u), name(v), verdict(3 < 4), verdict(maybe), verdict(1 > 2))
+print(small(0), small(-1), small(7))
+let cmp = 3 <=> 5
+let word = match cmp {
+    '-' => {
+        let w = "less"
+        w
+    }
+    _ => "not less"
+}
+print(word, sign(-9), sign(0), sign(4))
+if maybe == unknown { print("unknown is unknown") }
+match 2 > 1 & maybe {
+    true => print("t")
+    unknown => print("u")
+    false => print("f")
+}

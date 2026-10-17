@@ -11,6 +11,8 @@ out-of-range indices and conversions, uninitialized threadgroup memory, and matr
 may leave the exact range.
 """
 
+import os
+
 import numpy as np
 
 from . import parser as P
@@ -849,6 +851,19 @@ class Compiled:
                    "h_abs": h_abs, "h_min": h_min, "h_max": h_max, "h_clz": h_clz, "h_conv": h_conv}
         exec(compile(self.source, "<gpu kernels>", "exec"), self.ns)
 
+    def launch_ptx(self, name, groups, fn, vals):
+        """TERN_GPUK_BACKEND=ptx (tests: docs/cuda.md): the launch as the CUDA backend runs it, in the PTX
+        simulator, on the same arrays (written in place) and scalars."""
+        from . import gpuk_msl, gpuk_ptx, ptxsim
+        if not hasattr(self, "ptx"):
+            self.ptx = gpuk_ptx.source(self.prog, prefix="tk_")
+        params = [v.data if isinstance(v, Arr) else float(v) if isinstance(v, np.floating) else int(v) for v in vals]
+        block = tuple(fn.group) + (1,) * (3 - len(fn.group))
+        try:
+            ptxsim.run(self.ptx, "tk_" + gpuk_msl.ident(name), grid=groups, block=block, params=params)
+        except ptxsim.PtxError as e:
+            raise TernError(f"gpu kernel {name} (PTX): {e}") from None
+
     def launch(self, name, groups, args, pos=None):
         """Run kernel `name` on `groups` threadgroups (1..3 ints) with args (tensors for buffers, ints /
         floats for scalars). Tensors are written in place."""
@@ -888,6 +903,8 @@ class Compiled:
                 vals.append(np.float32(a))
         if groups[0] * groups[1] * groups[2] == 0:
             return
+        if os.environ.get("TERN_GPUK_BACKEND") == "ptx":  # the PTX of tern/gpuk_ptx.py, run in tern/ptxsim.py
+            return self.launch_ptx(name, groups, fn, vals)
         X = Dispatch(f"gpu kernel {name}", groups, fn.group)
         with np.errstate(all="ignore"):
             self.ns[f"F{self.fid[name]}"](X, *vals)

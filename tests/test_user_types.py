@@ -503,7 +503,7 @@ TYPE_ERRORS = [
     ("print((1, 2).2)", "tuple index 2 out of range for length 2", True),
     ("type P = { fs: list[fn(int) -> int] }\nprint(P { fs: [] })", "print is not defined on fn(int) -> int (in list[fn(int) -> int])", False),
     ("fn f(x) { return x }\nprint(Some(f) == None)", "'==' is not defined on fn(", False),
-    ("print(Some(1) < Some(2))", "'<' is not defined on Option[int]", True),
+    ("print(Some(1) <=> Some(2))", "'<=>' is not defined on Option[int]", True),  # (< on Options is lifted, §23)
     ("print(Some(1, 2))", "Some() takes 1 arguments, got 2", True),
     ("print(match Some(1) { Some(x) => x, None => \"no\" })", "type mismatch", False),
     ("print(match 1 { x if x => 1, _ => 2 })", "condition must be logic, got int", True),

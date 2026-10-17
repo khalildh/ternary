@@ -175,6 +175,12 @@ interpreter, the compiler and the ahead-of-time generator:
   buffers get indices in parameter order; each run of consecutive scalar parameters is one `constant`
   struct of C layout at the index of its first scalar; thread positions come in as attributes and go
   to gpu fns as a `tern_ids` struct.
+- `tern/gpuk_ptx.py`: PTX for NVIDIA (docs/cuda.md: the module, parameter ABI and instruction subset),
+  `uv run python -m tern.gpuk_ptx file.tern -o file.ptx`. gpu fns are inlined; statements without warp
+  collectives branch normally, the others run every lane of the warp in lockstep with the simulation's
+  mask in a predicate and collectives on the full membermask; simdgroup matrices are two floats per lane
+  in Apple's layout, `mat_mma` by shuffles (no tensor cores). tests/test_gpuk_ptx_emit.py runs ptxas on
+  every kernel program.
 
 Compiled programs: `launch(k, groups, args...)` evaluates its arguments onto the stack and calls
 `rt_gpuk_launch` (tern/rt_gpu_lang.m) with the program's MSL (its kernels prefixed `tk_` to stay clear
@@ -1293,6 +1299,21 @@ Not yet: deadlock detection in compiled code; a thread per task (no pool), so bl
 The compiler infers types with let-polymorphism: `fn id(x) { return x }` can be used at int, trit, logic and str in one program, `fn twice(f, x) { return f(f(x)) }` with any `f`, `map` / `filter` / `fold` helpers over lists of any element type, nested or top-level, captured variables included. Each distinct instance gets its own specialized machine code (monomorphization), so `print` and the operators still lower to the type-specific instructions. Type errors are still compile errors, reported at the generic function's operation (`fn show(x) { print(x) }; show(f)` for a function f: print is not defined on fn(int) -> int).
 
 Nested functions in one block may call each other in any order (mutual recursion such as `is_even` / `is_odd`), and stay generic: a block's nested functions form definition groups (strongly connected components of their call graph, as at top level), so a helper defined after its caller can be used there at int and str. The call graph follows names as the program binds them: a parameter, `let`, loop or pattern variable or nested `fn` that shares a function's name is not a call of it (so a local `out` in the prelude's `concat` and a user `fn out()` do not form a cycle that would make `concat` monomorphic; tests/test_call_groups.py). As in the interpreter, a function is bound when its `fn` statement runs: calling a sibling before that is the runtime error "undefined name".
+
+## The compiler written in tern (`tern/tc`)
+
+`tern/tc/*.tern` is a second implementation of this compiler, in tern (track 3 of `docs/selfhost.md`):
+`ast.tern` reads the linked AST dump (`python -m tern.astdump prog.tern --linked`) into a flat node
+store, `types.tern` / `check.tern` transcribe `Checker` (and `par.tern` tern/parallel.py's body rules),
+`ranges.tern` tern/ranges.py, and `gen.tern` `CodeGen` / `DataGen`. It follows compiler.py's order of
+work exactly, so its output is byte-identical to `python -m tern.compiler -S` (labels, instance
+numbers, register choices, debug line table), and its errors are compiler.py's messages at the same
+positions; `tests/test_tc.py` checks a corpus of programs and errors (`tests/tc_corpus`). Constructs
+it does not cover (tensors, GPU code, extern) end with `UNSUPPORTED`. A change to compiler.py's
+output needs the same change in `tern/tc/gen.tern` (or check.tern), or test_tc fails.
+
+    uv run python -m tern.astdump prog.tern --linked > prog.ast
+    uv run python -m tern tern/tc/main.tern prog.ast "$(realpath prog.tern)" "$PWD" . > prog.s
 
 ## Build caches
 

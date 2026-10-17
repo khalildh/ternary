@@ -1,0 +1,40 @@
+# parallel loops and reductions on the CPU (outlined bodies over a snapshot of outside variables)
+fn dot(w, x, r) { return parallel sum j in 0..len(x) { w[r * len(x) + j] * x[j] } }
+fn fib(n) {
+    if n < 2 { return n }
+    return fib(n - 1) + fib(n - 2)
+}
+let w = [1, 0, -1, 2, 2, 2]
+let x = [3, 4, 5]
+let y = ints_zeros(2)
+parallel for i in 0..2 { y[i] = dot(w, x, i) }
+print(y[0], y[1])
+let sq = parallel sum i in 0..2 {
+    let d = y[i] - 10
+    d * d
+}
+print(sq, parallel max i in 0..3 { x[i] }, parallel all i in 0..3 { x[i] > 2 }, parallel any i in 0..3 { x[i] > 4 })
+print(parallel sum i in 0..2 { INT_MAX }, parallel sum i in 0..3 { '+' }, parallel min i in 0..3 { x[i] - 10 })
+let f = floats_zeros(3)
+parallel for i in 0..3 { f[i] = float(i) * 0.5 }
+let fs = ints_zeros(10)
+parallel for i in 0..10 {
+    let k = i
+    let acc = 0
+    while k > 0 {
+        acc = acc + k % 3
+        k = k / 3
+    }
+    fs[i] = fib(i) + acc
+}
+print(f[1], fs[9], len(fs))
+let t = tvec([1 <=> 0, 0 <=> 1, 1 <=> 0])
+let counts = [0, 0, 0]
+parallel for i in 0..3 { counts[i] = int(tvec_get(t, i)) + tvec_len(t) }
+print(counts)
+fn total(n) {
+    let s = 0
+    for i in 0..n { s = s + parallel sum j in 0..i { j } }
+    return s
+}
+print(total(5))

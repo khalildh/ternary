@@ -1,0 +1,13 @@
+# loop invariants and measures (lowered by the parser to asserts carrying markers in the AST dump)
+fn sum_to(n) {
+    let i = 0
+    let s = 0
+    while i < n {
+        invariant i >= 0
+        decreases n - i
+        s = s + i
+        i = i + 1
+    }
+    return s
+}
+print(sum_to(10))

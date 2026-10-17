@@ -1,0 +1,5 @@
+fn f(c) {
+    let x = c?
+    return "yes"
+}
+print(f(unknown))

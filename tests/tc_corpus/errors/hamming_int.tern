@@ -1,0 +1,2 @@
+let v = tvec([1 <=> 0])
+print(tvec_hamming(v, 3))

@@ -1,0 +1,3 @@
+let t = tvec([1 <=> 0])
+let a = ints_zeros(1)
+gpu parallel for i in 0..1 { a[i] = tvec_count(t, '+') }

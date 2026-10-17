@@ -1,0 +1,157 @@
+# gpu kernels on NVIDIA: PTX and the CUDA driver API
+
+Step 2 of [porting_plan.md](porting_plan.md). On Linux, tern compiles `gpu kernel`s (docs/LANGUAGE.md §32,
+tern/gpuk.py) to **PTX** (NVIDIA's documented virtual ISA) and launches them through the **CUDA driver API**
+(`libcuda.so.1`, loaded with dlopen at the first launch). There is no CUDA C++, no nvcc and no NVRTC. The
+interpreter's simulation (tern/gpuk_sim.py) still defines the semantics, and PTX must produce the same
+results, as the Metal kernels do.
+
+This page is the contract between the parts:
+
+| part | file | what it does |
+|---|---|---|
+| emitter | tern/gpuk_ptx.py | checked gpu kernel program → PTX text |
+| simulator | tern/ptxsim.py | runs PTX (the subset below) on the CPU, from the PTX ISA's definitions; the test oracle while no NVIDIA GPU is at hand |
+| host runtime | tern/rt_cuda.c | `rt_gpuk_launch` / `rt_gpu_available` on Linux, through the driver API |
+| test driver | tests/fake_cuda/fake_cuda.c | a `libcuda.so.1` stand-in that runs each launch through tern/ptxsim.py |
+
+Not in this round: `gpu parallel for` on CUDA (it runs on CPU cores, as it does now on Linux), the
+runtime's own GPU builtins (rt_metal.m's matmul / tmm / imma / attention / head and the GPU batches:
+they stay "no GPU" on Linux), and tensor cores (the matrices use ordinary instructions; using
+`mma.sync` is step 3).
+
+## PTX module
+
+- Header: `.version 7.8`, `.target sm_90`, `.address_size 64`. CUDA 12.0+ drivers accept 7.8.
+  `ptxas -arch=sm_90 file.ptx` must accept every module the emitter writes.
+- `gpuk_ptx.source(prog, prefix="")` returns the module text for a checked program (`gpuk.check`).
+  It holds every gpu fn and kernel, with the same signature as `gpuk_msl.source`. Kernels are
+  `.visible .entry` named `prefix + gpuk_msl.ident(name)`. gpu fns may be `.func`, or inlined.
+- **Kernel parameters**, one PTX parameter per tern parameter, in order:
+  - a `buf[...]` is `.param .u64`: the global-memory address of element 0 of a contiguous array
+    (a generic address that `cvta.to.global` accepts; the fake driver's pointers are host addresses);
+  - the scalars `int64` / `uint64` / `int32` / `uint32` / `float32` are `.param .s64` / `.u64` /
+    `.s32` / `.u32` / `.f32`. The host passes a float32 already rounded from the float.
+  - There are no structs, unlike MSL's packed scalar runs.
+- **Threadgroup:** the kernel's `group (tx, ty, tz)` is the CUDA block: emit `.reqntid tx, ty, tz`.
+  `launch(k, groups)` is the grid: groups per axis (`group_id` = `%ctaid`, `local_id` = `%tid`,
+  `global_id` = `%ctaid * %ntid + %tid`, `grid_groups` = `%nctaid`, `group_size` = `%ntid`).
+- **SIMD groups are warps** (32 lanes on both). `local_index` is the linear thread index in the block,
+  x fastest: `tid.x + tid.y*ntid.x + tid.z*ntid.x*ntid.y`. `simd_id = local_index / 32`, and
+  `lane_id = local_index % 32` (= `%laneid`). Metal numbers simdgroup lanes the same way.
+- Threadgroup memory is static `.shared` arrays. Local arrays are `.local`, or registers when
+  every index is constant.
+
+## The PTX subset
+
+The emitter writes only these instructions, and the simulator implements at least these. Each one
+must follow the PTX ISA (version 7.8) definition, including widths, wrapping, saturation and
+rounding modifiers, and the result for a zero divisor where the ISA defines one. Anything else
+is an error in the simulator, not a guess.
+
+- **State spaces and moves:** `.reg` (`.b8`/`.b16`/`.b32`/`.b64`/`.s*`/`.u*`/`.f16`/`.f32`/`.pred`),
+  `.param`, `.global`, `.shared`, `.local`; `ld`, `st` (`.param` / `.global` / `.shared` / `.local`, any
+  scalar type; `.v2`/`.v4` optional); `mov` (registers, immediates, special registers `%tid`, `%ntid`,
+  `%ctaid`, `%nctaid`, `%laneid`, `%warpid`, the address of a `.shared` / `.local` / `.global` variable);
+  `cvta`, `cvta.to`.
+- **Integers** (`.s16 .u16 .s32 .u32 .s64 .u64`, and `.b*` where the ISA allows): `add`, `sub`,
+  `mul.lo`, `mul.hi`, `mul.wide`, `mad.lo`, `div`, `rem`, `neg`, `abs`, `min`, `max`, `and`, `or`,
+  `xor`, `not`, `shl`, `shr`, `clz`, `popc`, `brev`, `bfe`, `bfi`, `prmt`, `cnot`.
+- **Floats** (`.f32`; `.f16` only for `cvt` / `ld` / `st`): `add.rn`, `sub.rn`, `mul.rn`, `div.rn`,
+  `sqrt.rn`, `neg`, `abs`, `min`, `max`, `fma.rn` (only where the tern program asks for a fused
+  operation: never by contraction), `testp`.
+- **Conversions:** `cvt` between every pair of integer and float types, with the rounding (`.rn`,
+  `.rz`, `.rni`, `.rzi`, `.rmi`, `.rpi`) and `.sat` modifiers.
+- **Comparisons and selection:** `setp` (`eq ne lt le gt ge lo ls hi hs`, and the float ordered /
+  unordered forms) with `.and` / `.or` / `.xor` predicate combining, `selp`, `slct`, and the predicate
+  logic `and.pred` / `or.pred` / `xor.pred` / `not.pred`.
+- **Control:** `@p` / `@!p` guards on any instruction, `bra` (`.uni` optional), `call` / `ret` (for
+  `.func`), `exit`. Branches may diverge inside a warp. The simulator runs each thread's control
+  flow on its own and reconverges as the ISA allows (independent thread scheduling, sm_70+).
+- **Collectives:** `bar.sync 0` / `barrier.sync 0` (the whole block), `bar.warp.sync membermask`,
+  `shfl.sync.{bfly,idx,up,down}.b32` (with membermask, clamp and the predicate output), and
+  `vote.sync.{all,any,uni,ballot}`. A 64-bit shuffle is two `.b32` ones. A collective must name
+  in its membermask exactly the lanes that execute it; anything else is an error in the simulator.
+- **Atomics:** `atom.{global,shared}.{add,and,or,xor,min,max,exch,cas,inc,dec}` on `.u32` / `.s32`
+  (`.u64` / `.s64` for add / exch / cas), `red.{global,shared}.*`, and `ld.relaxed` / `st.relaxed` /
+  `fence` / `membar` as the emitter needs them.
+
+## Running PTX in the simulator
+
+```python
+from tern import ptxsim
+ptxsim.run(ptx_text, entry, grid=(gx, gy, gz), block=(tx, ty, tz), params=[...])
+```
+
+Each item of `params` matches one PTX parameter of the entry. A buffer is a numpy array, which the
+simulator updates in place. A scalar is a Python int, or a float for `.f32`. The simulator gives
+each buffer an address and passes it as the `.u64`. Out-of-range accesses, unaligned accesses,
+unsupported instructions and collective misuse raise `ptxsim.PtxError` with the instruction and
+thread.
+
+Command line (used by the fake driver): `python -m tern.ptxsim run DIR`. DIR holds `module.ptx` and
+`launch.json`:
+
+```json
+{"entry": "tk_scale", "grid": [4, 1, 1], "block": [256, 1, 1],
+ "params": [{"kind": "buf", "file": "p0.bin"}, {"kind": "s64", "value": -3}, {"kind": "f32", "value": 0.5}]}
+```
+
+A buffer parameter may also carry `"offset": N`. Parameters that name the same file are views of
+one array, starting at their offsets, so they alias as on the GPU: the fake driver writes one file
+per device allocation. The buffers are raw little-endian bytes. The simulator overwrites each `p*.bin` with its contents
+after the launch. It exits 0 on success, or 1 with the error message on stderr.
+
+Notes from the implementation (tern/ptxsim/, tests/fake_cuda):
+
+- **launch.json.** Scalar kinds are `s64`, `u64`, `s32`, `u32` and `f32`. An `f32` value is
+  written as the exact float32 value (`%.17g`), and may be `NaN`, `Infinity` or `-Infinity`
+  (Python's json accepts these). Buffer files are `p<i>.bin`, where `i` is the parameter's
+  index, so the scalars leave gaps. The simulator rewrites each file with exactly its original
+  byte count.
+- **PTX validity.** `atom.add.s64` isn't valid PTX, so use `.u64`. `ld.param` of a call's return
+  value can't be predicated.
+- **Partial warps.** In a block whose size isn't a multiple of 32, a collective in the last warp
+  names only the lanes that exist, never `0xffffffff`.
+- **`bar.sync` (`.aligned`).** Every thread of a block must reach it at the same instruction. A
+  barrier reachable from several sites is `barrier.sync`.
+- **Errors in the simulator** (`PtxError`) for behaviour the ISA leaves undefined: an integer
+  div/rem by zero, `div.s` of MIN / -1, a shuffle reading a lane outside the membermask, a
+  membermask naming exited or nonexistent lanes, an out-of-bounds or unaligned access, and
+  deadlocks. Shared memory and registers start as 0xA5 bytes, so reading uninitialized memory
+  shows up as a mismatch.
+- **Not supported:** the `.rz` / `.rm` / `.rp` roundings on add/sub/mul/fma, approximate
+  div/sqrt/rcp, f16 arithmetic, recursion, indirect calls, `bar.sync` with a thread count. The
+  emitter needs none of these.
+
+## Host runtime (tern/rt_cuda.c)
+
+- **Loading the driver.** It dlopens `$TERN_LIBCUDA`, or `libcuda.so.1` if that's unset, at the
+  first `rt_gpu_available()` or `rt_gpuk_launch` call. It resolves the driver API entry points
+  it uses itself (cuInit, cuDeviceGet, cuDevicePrimaryCtxRetain, cuCtxSetCurrent,
+  cuModuleLoadData, cuModuleGetFunction, cuMemAlloc_v2, cuMemFree_v2, cuMemcpyHtoD_v2,
+  cuMemcpyDtoH_v2, cuLaunchKernel, cuCtxSynchronize, cuGetErrorString), so it builds without
+  CUDA headers. With no driver, both functions behave as rt_nogpu.c's do now:
+  `rt_gpu_available` returns 0, and a launch reports
+  `launch NAME: no CUDA device (gpu kernels need the GPU)`.
+- **The launch.** `rt_gpuk_launch(src, mname, sig, argv, groups, groups_list)` takes the same
+  arguments as tern/rt_gpu_lang.m's, with `src` now the PTX module text. It does the same argument
+  checks with the same messages: groups shape, contiguous buffers, and scalar ranges per signature
+  code. It loads each distinct module once and caches functions per name. A buffer is copied to a
+  device allocation before the launch and back after it (every buffer may be written). Buffers whose host
+  bytes overlap (a tensor passed twice, views of one tensor) share one allocation over the union of their ranges. Scalars go
+  as their PTX types. `cuLaunchKernel` takes the grid g[0..2] and the block from `sig`.
+  Errors are reported as `launch NAME: the GPU command failed: <cuGetErrorString>`.
+- **Linking.** tern/compiler.py links rt_cuda.c on Linux, and rt_nogpu.c no longer defines those two
+  functions. On Linux, compiled code passes `gpuk_ptx.source(prog, prefix="tk_")` as the module.
+
+## Tests (tests/test_gpu_ptx.py)
+
+1. **ptxas** accepts the PTX of every gpu kernel program in the repo: tern/gpu/*.tern,
+   tests/gpu_*.tern, examples/*.tern with gpu kernels, and the docs examples. Skipped without `ptxas`.
+2. **Simulator vs interpreter.** tests/gpu_kernels.tern (and the other gpu test programs) run in
+   ptxsim give exactly the interpreter's output (gpuk_sim). The harness drives the launches from
+   the interpreter.
+3. **End to end.** A compiled program with `TERN_LIBCUDA` pointing at the built fake driver
+   (tests/fake_cuda) prints the same output as the interpreter.
+4. **On a real GPU** (skipped without one), the same programs run with the real `libcuda.so.1`.
