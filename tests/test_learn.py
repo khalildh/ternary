@@ -321,6 +321,39 @@ print(sh.proved, sh.proofs)
     assert run(src) == 'unknown ["open: max is redefined in this file (holds on the cases and at sym.probe_points())"]\n'
 
 
+BLOCKS = """
+# a lock: 0 only when all three trits are 1 together; every partial step looks worse
+fn lock(w: list[int]) -> int {
+    if w[0] == 1 & w[1] == 1 & w[2] == 1 { return 0 }
+    return 10 + abs(w[0]) + abs(w[1]) + abs(w[2])
+}
+learn s1 {
+    knob w[3]: trit
+    must Exact(0) on lock(w)
+}
+print(s1.valid, w, s1.evals)
+learn s2 by blocks {
+    knob v[3]: trit
+    must Exact(0) on lock(v)
+    block 3
+}
+print(s2.valid, v, s2.evals)
+learn s3 by blocks {
+    knob u[6]: trit
+    must Exact(0) on lock(u) + lock(u[3..6])
+    block 3
+    beam 2
+}
+print(s3.valid, u, s3.evals)
+"""
+
+
+def test_learn_by_blocks():
+    """by blocks re-solves blocks of knobs jointly (adapt.learn_beam): a 3-trit lock the search can't open."""
+    assert run(BLOCKS) == "false [0, 0, 0] 19\ntrue [1, 1, 1] 46\ntrue [1, 1, 1, 1, 1, 1] 250\n"
+    checks(BLOCKS)
+
+
 KNOB_ERRORS = [
     ("b = 3", "'b' is a frozen knob of learn q: it must stay the same"),
     ("a = 3", "'a' is a knob of learn q: only learning changes it"),
@@ -363,7 +396,7 @@ def test_knob_names_can_be_declared_again():
     ("learn q {\n    knob a\n    minimize a\n}", "knob a: give its range"),
     ("learn q {\n    knob a in 0..3\n    knob a in 0..3\n    minimize a\n}", "knob 'a' declared twice"),
     ("learn q {\n    knob a in 0..3\n    must Exact(1) a\n}", "must: expected `must SPEC on EXPR`"),
-    ("learn q by magic {\n    knob a in 0..3\n    minimize a\n}", "unknown method 'magic'"),
+    ("learn q by magic {\n    knob a in 0..3\n    minimize a\n}", "unknown method 'magic' (by search, by explore, by gradient or by blocks)"),
     ("learn q {\n    knob a in 0..3\n    minimize a forall x in [1]\n}", "minimize: use `for x in ...`"),
     ("learn q {\n    knob a in 0..3\n    must Exact(x) on a forall (x) in [1]\n}", "forall (a, b, ...): two or more"),
     ("learn q {\n    knob a in 0..3\n    must Exact(x) on a forall (x, y) in 0..3\n}", "give a list of tuples"),

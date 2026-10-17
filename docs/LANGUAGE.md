@@ -3126,7 +3126,7 @@ loosened, around a frozen instruction, and again after the program changes its o
 
 ### `learn` blocks
 
-`learn NAME [by search | by explore | by gradient] { ... }` is the same machinery as syntax. The block declares
+`learn NAME [by search | by explore | by gradient | by blocks] { ... }` is the same machinery as syntax. The block declares
 knobs, specs and an objective, and runs the learner where it stands. After it, `NAME` is the outcome (an
 `adapt.Fit`) and every knob is a variable holding its learned value (a knob vector: a list). The block is
 lowered at parse time to calls of `adapt` and `sym` (tern/learn.py; no import needed), so both implementations
@@ -3145,6 +3145,7 @@ run the same code.
 | `... forall ... requires COND` | ... for every value that satisfies COND (bounds such as `-K <= a & a <= K`) |
 | `minimize EXPR [for x in xs]` | the objective, lower is better; several lines are added |
 | `rounds N`, `tries N`, `seed N` | learner settings (defaults 30, 8, 1; tries and seed are for `by explore`) |
+| `block N`, `beam N` | for `by blocks`: knobs in consecutive blocks of N (default 6), beam width (default 1) |
 
 `NAME.valid` is whether every `must` holds on its cases. `NAME.proved` is logic: true when every spec is
 established over what it quantifies (`for`: all of its cases were checked; `forall`: proved for every 40-trit
@@ -3286,6 +3287,31 @@ learn g by gradient {
     must Exact(64) on clip(bump(a))
 }
 print(g.valid, a)   # expect: true 8
+```
+
+**Blocks (`by blocks`).** Some knobs only help together: a ReGLU unit l(x) · relu(g(x)) needs both its left and
+its gate trits before either one lowers the miss, so single and paired changes stall. `by blocks` re-solves one
+block of knobs at a time (every combination of the block's values, at most 6561; the knobs taken in declaration
+order, `block N` at a time) and makes the best such move each round, then polishes with the search. `beam N`
+keeps the N best points each round instead of one, including points worse than where they came from, for blocks
+that only help together (`adapt.learn_blocks`, `adapt.learn_beam`):
+
+```tern
+# a lock: 0 only when all three trits are 1; every partial step looks worse
+fn lock(w) {
+    if w[0] == 1 & w[1] == 1 & w[2] == 1 { return 0 }
+    return 10 + abs(w[0]) + abs(w[1]) + abs(w[2])
+}
+learn s1 {
+    knob w[3]: trit
+    must Exact(0) on lock(w)
+}
+learn s2 by blocks {
+    knob v[3]: trit
+    must Exact(0) on lock(v)
+    block 3
+}
+print(s1.valid, w, s2.valid, v)   # expect: false [0, 0, 0] true [1, 1, 1]
 ```
 
 ### Theorems and loop invariants

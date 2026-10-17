@@ -389,6 +389,142 @@ fn learn_with(k, miss_fn, score_fn, rounds, pair_limit) {
 # learn_with with pair moves while at most 24 knobs are free.
 fn learn(k, miss_fn, score_fn, rounds) { return learn_with(k, miss_fn, score_fn, rounds, 24) }
 
+# Block search, for programs where single and paired changes don't help because several knobs only help
+# together (a ReGLU unit l(x) * relu(g(x)): its left and gate trits must both be set before either one lowers the
+# miss). A move re-solves one block of knobs: every combination of values of the block's free knobs (at most 6561
+# combinations; a larger block is left to the polish), the other knobs fixed. Each round makes the best such move
+# over all blocks from the current point (by miss, then score), so that one block is not re-solved against another
+# block that is about to change. Rounds repeat until no block move helps or `rounds` is reached; then learn()
+# polishes the result with single and paired changes. Deterministic, like learn.
+fn learn_blocks(k, miss_fn, score_fn, rounds, blocks) { return learn_beam(k, miss_fn, score_fn, rounds, blocks, 1) }
+
+# learn_blocks with a beam: each round makes every block move from each of the `width` points kept, and keeps the
+# `width` best distinct points not seen before (a point that is worse than its start can be kept: two block moves
+# that only help together). It stops when a round finds nothing new or after two rounds without a new best, and
+# polishes the best point seen. width 1 is learn_blocks.
+fn learn_beam(k, miss_fn, score_fn, rounds, blocks, width) {
+    let start = []
+    for v in k.vals {
+        push(start, v)
+    }
+    let best = start
+    let best_m = miss_fn(start)
+    let best_s = score_fn(start)
+    let evals = 1
+    let moves = 0
+    let seen = set_new()
+    set_add(seen, _key(start))
+    let beam = [(best_m, best_s, start)]
+    let stale = 0
+    let r = 0
+    while r < rounds & stale < 2 {
+        r = r + 1
+        let cands: list[(int, int, list[int])] = []
+        for (pm, ps, p) in beam {
+            let vals = []
+            for v in p {
+                push(vals, v)
+            }
+            for blk in blocks {
+                let ks = []
+                let size = 1
+                for i in blk {
+                    if k.free[i] {
+                        push(ks, i)
+                        size = size * (k.hi[i] - k.lo[i] + 1)
+                        if size > 6561 { size = 6562 }
+                    }
+                }
+                if len(ks) > 0 & size <= 6561 {
+                    for i in ks {
+                        vals[i] = k.lo[i]
+                    }
+                    for _ in 0..size {
+                        let kk = _key(vals)
+                        if set_has(seen, kk) == false {
+                            set_add(seen, kk)
+                            let m = miss_fn(vals)
+                            let sc = score_fn(vals)
+                            evals = evals + 1
+                            if width > 1 | _better(m, sc, pm, ps) {
+                                let copy = []
+                                for v in vals {
+                                    push(copy, v)
+                                }
+                                push(cands, (m, sc, copy))
+                            }
+                        }
+                        # next combination (an odometer over the block's ranges)
+                        let j = 0
+                        let carry = true
+                        while carry & j < len(ks) {
+                            let i = ks[j]
+                            if vals[i] < k.hi[i] {
+                                vals[i] = vals[i] + 1
+                                carry = false
+                            } else {
+                                vals[i] = k.lo[i]
+                                j = j + 1
+                            }
+                        }
+                    }
+                    for i in ks {
+                        vals[i] = p[i]
+                    }
+                }
+            }
+        }
+        if len(cands) == 0 { break }
+        sort_by(cands, _cmp_cand)
+        beam = []
+        for c in cands {
+            if len(beam) < width { push(beam, c) }
+        }
+        let (m1, s1, v1) = beam[0]
+        if _better(m1, s1, best_m, best_s) {
+            best = v1
+            best_m = m1
+            best_s = s1
+            moves = moves + 1
+            stale = 0
+        } else {
+            stale = stale + 1
+        }
+        if width == 1 & _better(m1, s1, best_m, best_s) == false & stale > 0 { break }
+    }
+    for i in 0..len(best) {
+        k.vals[i] = best[i]
+    }
+    let p = learn(k, miss_fn, score_fn, rounds)
+    return Learned { vals: p.vals, miss: p.miss, score: p.score, evals: evals + p.evals, moves: moves + p.moves, rounds: r + p.rounds }
+}
+
+fn _cmp_cand(a, b) { return cmp_then(a.0 <=> b.0, a.1 <=> b.1) }
+
+fn _key(vals) {
+    let parts = []
+    for v in vals {
+        push(parts, str(v))
+    }
+    return join(parts, ",")
+}
+
+# The knob indices 0 .. n-1 in consecutive blocks of `size` (the last one may be shorter): the units of a layer
+# whose weights are declared unit by unit.
+fn consecutive_blocks(n, size) {
+    let out: list[list[int]] = []
+    let i = 0
+    while i < n {
+        let b: list[int] = []
+        for j in i..min(n, i + max(size, 1)) {
+            push(b, j)
+        }
+        push(out, b)
+        i = i + max(size, 1)
+    }
+    return out
+}
+
 # The objective that ignores the program: learn(k, miss, no_objective, n) only looks for a valid program.
 fn no_objective(vals) { return 0 }
 
@@ -664,8 +800,9 @@ fn _clamp(v, lo, hi) { return max(lo, min(hi, v)) }
 # vars[j]: the names of clause j's variables.
 type Task = { miss: fn(list[int]) -> int, score: fn(list[int]) -> int, grad: fn(list[int]) -> (list[int], list[int]), claims: fn(list[int]) -> list[Option[sym.Claim]], holds: fn(list[int], int, list[int]) -> logic, vars: list[list[str]] }
 
-# method: "search" (learn), "explore" (explore) or "gradient" (descend); rounds, tries and seed as there.
-type Plan = { method: str, rounds: int, tries: int, seed: int }
+# method: "search" (learn), "explore" (explore), "gradient" (descend) or "blocks" (learn_beam over consecutive
+# blocks of `block` knobs, with beam width `width`; width 1 is learn_blocks); rounds, tries and seed as there.
+type Plan = { method: str, rounds: int, tries: int, seed: int, block: int, width: int }
 
 # The outcome of a `learn` block:
 #   vals, miss, score, evals    as in Learned (summed over the counterexample rounds)
@@ -736,6 +873,7 @@ fn _has_env(cases, env) {
 fn _run_method(k, task, plan) {
     if plan.method == "gradient" { return descend(k, task.miss, task.score, task.grad, plan.rounds) }
     if plan.method == "explore" { return explore(k, task.miss, task.score, plan.rounds, plan.tries, 3, plan.seed) }
+    if plan.method == "blocks" { return learn_beam(k, task.miss, task.score, plan.rounds, consecutive_blocks(len(k.vals), plan.block), plan.width) }
     return learn(k, task.miss, task.score, plan.rounds)
 }
 
@@ -808,7 +946,9 @@ fn task(miss_fn, score_fn, grad_fn, claims_fn, holds_fn, names) {
     return Task { miss: miss_fn, score: score_fn, grad: grad_fn, claims: claims_fn, holds: holds_fn, vars: names }
 }
 
-fn plan(method, rounds, tries, seed) { return Plan { method: method, rounds: rounds, tries: tries, seed: seed } }
+fn plan(method, rounds, tries, seed, block, width) {
+    return Plan { method: method, rounds: rounds, tries: tries, seed: seed, block: block, width: max(width, 1) }
+}
 
 # The starting value of a knob in [lo, hi] without `= init`: 0 when in range, else the end nearer to 0.
 fn default_init(lo, hi) { return _clamp(0, lo, hi) }

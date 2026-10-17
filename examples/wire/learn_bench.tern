@@ -1,0 +1,90 @@
+# Learners on the 2-unit ReGLU layer of learn_wire.tern (docs/wire_proofs.md, "A learner for products"):
+#     out = sum over units u of (l0 + l1 a + l2 b) * relu(g0 + g1 a + g2 b),  12 trit knobs, 49 cases a, b in -3..3
+# Target: wire's max(a, b) = b * relu(1) + 1 * relu(a - b), with trits damaged (the damage table), and from all-zero
+# weights. Each learner minimizes (miss of Exact(max(a, b)) on the cases, nonzero trits). Reported: the miss
+# reached, the nonzero trits, the miss evaluations, and whether the original weights came back (exact), another
+# exact max (function) or neither (stalls).
+#   search   adapt.learn: coordinate search, then pairs of knobs
+#   blocks   adapt.learn_blocks: re-solve one unit (6 trits, 729 combinations) at a time, then the same polish
+# Usage: uv run python -m tern examples/wire/learn_bench.tern [quick | N]   (quick: two of the cases; N: case N only)
+import adapt
+
+fn unit(w: list[int], u: int, a: int, b: int) -> int {
+    let o = u * 6
+    let l = w[o] + w[o + 1] * a + w[o + 2] * b
+    let g = w[o + 3] + w[o + 4] * a + w[o + 5] * b
+    return l * max(g, 0)
+}
+fn net(w: list[int], a: int, b: int) -> int { return unit(w, 0, a, b) + unit(w, 1, a, b) }
+fn nonzero(w: list[int]) -> int {
+    let n = 0
+    for x in w {
+        if x != 0 { n = n + 1 }
+    }
+    return n
+}
+
+let cases: list[(int, int)] = []
+for a in -3..4 {
+    for b in -3..4 { push(cases, (a, b)) }
+}
+fn max_miss(v: list[int]) -> int {
+    let d = 0
+    for c in cases { d = d + adapt.miss(adapt.Exact(max(c.0, c.1)), net(v, c.0, c.1)) }
+    return d
+}
+
+let target = [0, 0, 1, 1, 0, 0, 1, 0, 0, 0, 1, -1]
+# the damage of each trit in the table: w[2] 1 -> 0, w[6] 1 -> -1, w[11] -1 -> 1
+fn damage(which: list[int]) -> list[int] {
+    let w: list[int] = []
+    for x in target { push(w, x) }
+    for i in which {
+        if i == 2 { w[2] = 0 }
+        if i == 6 { w[6] = -1 }
+        if i == 11 { w[11] = 1 }
+    }
+    return w
+}
+
+fn outcome(r: adapt.Learned) -> str {
+    if r.miss != 0 { return format("stalls (miss {})", r.miss) }
+    if list_eq(r.vals, target) { return "exact" }
+    return "function"
+}
+
+fn learner(k: adapt.Knobs, method: str) -> adapt.Learned {
+    let units = adapt.consecutive_blocks(12, 6)
+    if method == "blocks" { return adapt.learn_blocks(k, max_miss, nonzero, 30, units) }
+    if method == "beam 4" { return adapt.learn_beam(k, max_miss, nonzero, 30, units, 4) }
+    return adapt.learn(k, max_miss, nonzero, 30)
+}
+
+fn run(name: str, start: list[int], method: str) -> str {
+    let k = adapt.knobs()
+    for i in 0..12 { adapt.knob(k, format("w{}", i), start[i], -1, 1) }
+    let r = learner(k, method)
+    return format("| {} | {} | {} | {} | {} | {} |", name, method, outcome(r), r.miss, nonzero(r.vals), r.evals)
+}
+
+let quick = len(args()) > 0
+let only = -1
+if quick {
+    if args()[0] != "quick" { only = parse_int(args()[0]) }
+}
+let names = ["w[2]", "w[6]", "w[2], w[6]", "w[11]", "w[2], w[11]", "w[6], w[11]", "w[2], w[6], w[11]", "all zero"]
+let damages = [[2], [6], [2, 6], [11], [2, 11], [6, 11], [2, 6, 11], [-1]]
+print("| start | learner | outcome | miss | nonzero | evaluations |")
+print("|---|---|---|---|---|---|")
+for c in 0..len(names) {
+    let pick = c == only
+    if only < 0 { pick = quick == false | c == 3 | c == 7 }
+    if pick {
+        let start = damage(damages[c])
+        if damages[c][0] == -1 {
+            start = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        }
+        print(format("<!-- damaged miss {} -->", max_miss(start)))
+        for m in ["search", "blocks", "beam 4"] { print(run(names[c], start, m)) }
+    }
+}
