@@ -1,5 +1,5 @@
 """The adapt std module (tern/std/adapt.tern, LANGUAGE.md §34, docs/adapt.md): specs and their misses, knobs
-(free / frozen), the learner (validity before the objective, frozen knobs untouched, determinism), explore(),
+(free / frozen), the learner (validity before the objective, frozen knobs untouched, determinism), explore(), anneal(),
 examples/adapt_demo.tern; the compiler's checker on every program, compiled vs interpreted where the native
 compiler runs."""
 
@@ -126,8 +126,46 @@ def test_demo():
     checks(src, str(path))
 
 
+# Six trit knobs whose valid program (all 1) sits behind a ridge: from d = 5 (the sum of |t - 1|) every program
+# 1..4 changes away is worse, so coordinate search (pairs included) stalls at miss 5; annealing crosses it.
+ANNEAL = """
+import adapt
+fn moat(v) {
+    let d = 0
+    for x in v {
+        d = d + abs(x - 1)
+    }
+    if d >= 1 & d <= 4 { return d + 3 }
+    return d
+}
+fn mk() {
+    let k = adapt.knobs()
+    for i in 0..6 {
+        adapt.trit_knob(k, format("t{}", i))
+    }
+    return k
+}
+let k1 = mk()
+let s = adapt.learn(k1, moat, adapt.no_objective, 30)
+print(s.miss, adapt.show(k1))
+let k2 = mk()
+let a = adapt.anneal(k2, moat, adapt.no_objective, 30, 8, 0, 1)
+print(a.miss, adapt.show(k2))
+let k3 = mk()
+let b = adapt.anneal(k3, moat, adapt.no_objective, 30, 8, 0, 1)
+print(b.evals == a.evals, adapt.show(k3) == adapt.show(k2))
+print(adapt.exp_neg_q30(0), adapt.exp_neg_q30(65536), adapt.exp_neg_q30(30 * 65536))
+"""
+
+
+def test_anneal():
+    assert run(ANNEAL) == ("5 t0=1 t1=0 t2=0 t3=0 t4=0 t5=0\n0 t0=1 t1=1 t2=1 t3=1 t4=1 t5=1\ntrue true\n"
+                           "1073741824 395006977 0\n")
+    checks(ANNEAL)
+
+
 @native
-@pytest.mark.parametrize("name", ["SPECS", "KNOBS", "LEARN"])
+@pytest.mark.parametrize("name", ["SPECS", "KNOBS", "LEARN", "ANNEAL"])
 def test_compiled_matches(name, tmp_path):
     src = globals()[name]
     exe = tmp_path / "prog"

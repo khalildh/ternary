@@ -1,0 +1,102 @@
+# Ternary Hopfield memories (tern/std/energy.tern, docs/energy.md): how many patterns a network of n spin-1
+# units stores, with integer Hebbian couplings against ternary (clipped) ones, and pattern completion where the
+# missing half of a probe is 0, the ternary "unknown".
+#
+#   uv run python -m tern examples/energy_hopfield.tern [n] [trials]       (defaults 96, 2)
+#
+# recall: each stored pattern is probed with `noise` percent of its units flipped to a random sign, settled by
+# asynchronous descent; a probe counts when it settles on its own pattern exactly. Couplings: hebb (C = P^T P,
+# integers), clip0 (sign(C): ternary), clip2 (sign(C) where |C| > 2: ternary and sparser).
+# complete: the patterns are key (n/2 units) + value (n/2 units); the probe is the key, clamped, with the value
+# all 0; the value units settle. Exact value recall per stored count.
+import energy as E
+
+let argv = args()
+let n = 96
+let trials = 2
+if len(argv) > 0 { n = parse_int(argv[0]) }
+if len(argv) > 1 { trials = parse_int(argv[1]) }
+let half = n / 2
+
+# fraction (percent) of the K probes that settle exactly on their pattern, and the mean overlap (percent of n)
+fn recall(net, P, noise, seed) {
+    let K = shape(P)[0]
+    let n = shape(P)[1]
+    let X = E.corrupt(P, noise, false, seed, 100)
+    E.settle(net, X, E.all_free(n), 100)
+    let ov = to_ints(E.overlap(X, P))
+    let exact = 0
+    let tot = 0
+    for o in ov {
+        if o == n { exact = exact + 1 }
+        tot = tot + o
+    }
+    return (exact, tot)
+}
+
+fn pct(a, b) { return format("{}", (100 * a + b / 2) / b) }
+
+# s padded with spaces on the left / right to w bytes
+fn lpad(s, w) {
+    let r = s
+    while len(r) < w { r = " " + r }
+    return r
+}
+fn rpad(s, w) {
+    let r = s
+    while len(r) < w { r = r + " " }
+    return r
+}
+
+print(format("recall: n = {}, noise 15%, {} trials; exact recall % / mean overlap %", n, trials))
+print("   K  hebb      clip0     clip2")
+let Ks = [n / 32, n / 16, n / 12, n / 8, n / 6, n / 4]
+for K in Ks {
+    let line = lpad(str(K), 4) + "  "
+    let cols = [0, 1, 2]
+    for c in cols {
+        let ex = 0
+        let ov = 0
+        for t in 0..trials {
+            let seed = 1000 * K + t
+            let P = E.random_trits(K, n, 100, seed, 0)
+            let C = E.hebb(P)
+            let W = C
+            if c == 1 { W = E.clip(C, 0) }
+            if c == 2 { W = E.clip(C, 2) }
+            let net = E.ising(W, zeros("int64", [n]), 0)
+            let (e, o) = recall(net, P, 15, seed)
+            ex = ex + e
+            ov = ov + o
+        }
+        line = line + rpad(pct(ex, K * trials) + "/" + pct(ov, K * trials * n), 10)
+    }
+    print(line)
+}
+
+# key -> value completion: probe = key, value 0 (unknown); the value units are free
+print(format("complete: key {} + value {} units, value unknown (0) in the probe; exact value recall %", half, n - half))
+print("   K  hebb      clip0")
+let free: list[logic] = []
+for i in 0..n { push(free, i >= half) }
+for K in Ks {
+    let line = lpad(str(K), 4) + "  "
+    for c in [0, 1] {
+        let ex = 0
+        for t in 0..trials {
+            let seed = 7000 + 1000 * K + t
+            let P = E.random_trits(K, n, 100, seed, 0)
+            let W = E.hebb(P)
+            if c == 1 { W = E.clip(W, 0) }
+            let net = E.ising(W, zeros("int64", [n]), 0)
+            let X = contiguous(P)
+            for j in half..n { assign(transpose(X)[j], tensor([0], "trit")) }
+            E.settle(net, X, free, 100)
+            for o in to_ints(E.overlap(X[0..K], P)) {
+                if o == n { ex = ex + 1 }
+            }
+        }
+        line = line + rpad(pct(ex, K * trials), 10)
+    }
+    print(line)
+}
