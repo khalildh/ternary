@@ -67,6 +67,24 @@ def test_proofs():
     """The gadget theorems prove when proofs.tern loads, and the builders compute those formulas."""
     out = run_example("proofs.tern")
     assert "10 theorems proved; 9 builders match their formulas on 162 inputs (w_ref and w_run)" in out
+    assert "3 theorems about w_ref's loop on the circuits of w_max, w_ge, w_mul; wire builds exactly those " \
+           "circuits, and w_ref agrees on 192 inputs" in out
+
+
+@pytest.mark.parametrize("old,new,msg", [
+    # without bounds the max circuit is wrong where b - a wraps; a wrong product is refused too
+    ("    ensures net_max(a, b) == ref_max(a, b)", "    ensures net_max(a, b) == ref_max(a, b)\n}\ntheorem bad_max(a, b) {\n"
+     "    ensures net_max(a, b) == ref_max(a, b)", "theorem bad_max is false: at a = 1, b = -6078832729528464400"),
+    ("    ensures net_mul(a, b) == a * b", "    ensures net_mul(a, b) == a * b + a", "theorem ref_mul2 is false: at a = 1, b = 0"),
+])
+def test_false_circuit_theorems(old, new, msg):
+    from tern.interp import Interpreter
+    from tern.runtime import TernError
+    src = (WIRE / "proofs.tern").read_text()
+    assert old in src
+    with pytest.raises(TernError) as e:
+        Interpreter(out=lambda s: None).run(src.replace(old, new, 1), str(WIRE / "proofs.tern"))
+    assert msg in e.value.msg, e.value.msg
 
 
 def test_learn_wire():

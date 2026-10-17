@@ -47,6 +47,20 @@ The counterexample search also probes ±INT_MAX for theorems with two or three v
 one-variable theorems got the wrap ends, so `ge_any` above failed with "could not prove it" and no
 counterexample.
 
+## w_ref on the circuits the builders emit
+
+The theorems above are about the formulas. `proofs.tern` also proves the evaluation of the circuits themselves,
+for w_max, w_ge and w_mul: `ref` is w_ref's loop (input, constant or ReGLU operation per wire) over a circuit
+written as lists (kind, left wires and coefficients, gate wires and coefficients, constant values), and
+`net_max(a, b)` runs it on the exact lists `wire.w_max` builds on a fresh circuit. The prover unrolls the loop
+(lists of known length) and proves `net_max(a, b) == ref_max(a, b)` for |a|, |b| <= 10^18,
+`net_ge(a, b) == ref_ge(a, b)` likewise, and `net_mul(a, b) == a * b` with no bounds. The run-time half checks
+that the builders emit exactly those lists and that `wire.w_ref` gives ref's results on 64 inputs each. Without
+the bounds the max theorem is refused at a = 1, b = -INT_MAX, and a wrong product (`a * b + a`) at a = 1, b = 0
+(tests/test_wire.py).
+
+What it would take to drop the copy is under "What does not connect yet".
+
 ## Learning trit layers with `learn`
 
 `learn_wire.tern` learns one ReGLU layer of two units over [1, a, b] with 12 trit knobs:
@@ -148,8 +162,14 @@ In total 130 -> 89 nonzero weights under the wire model (the CPU model `sym.cost
 
 ## What does not connect yet
 
-- **Proving `w_run` itself.** The prover has no tensors. The theorems cover the formulas, and the run-time check
-  in `proofs.tern` ties the builders to them on sample inputs.
+- **Proving `w_run` itself.** The prover has no tensors, so `w_run` (`@`, `scatter_add` on int64 tensors) is
+  only checked at run time. Proving it would mean a tensor value in tern/prove.py (a matrix of Polys with the
+  same wrapping, `@` as sums of products, `max(t, 0)` as a per-element case split): the case split is the hard
+  part, since every element of every layer forks the path (2^ops paths). The int64 wrap (2^63, not 3^40) would
+  also need its own arithmetic. Not attempted.
+- **`wire.w_ref` itself.** The theorems above are about `ref`, a copy of w_ref's loop over lists. Proving
+  wire's own function needs records, tuples and calls into another module in the prover; with those, the
+  circuit could also be built inside the theorem (that needs maps and `sort_by`, used by the builders).
 - **Speed.** Everything here runs in the interpreter (the search over 12 knobs takes seconds; `explore` takes
   close to a minute). Compiled (Apple Silicon) the same code runs unchanged, but the tests that compare compiled
   output are skipped where native code can't be built.
