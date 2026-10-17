@@ -1,0 +1,120 @@
+"""Gradient-free ternary training (docs/neuroevolution.md).
+
+- evo/ternary_evo.py: the backward pass the gradient baselines use matches finite differences, the sparse
+  incremental evaluation used by trit-ES and the GA equals the dense product, and a perturbed trit
+  network stays ternary.
+- examples/evo_trit_es.tern (integer-only trit-ES) gives the same trace and the same trits as its numpy
+  reference evo/int_es.py on synthetic data, interpreted and compiled.
+"""
+
+import subprocess
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from tern import target
+from tern.compiler import build
+
+ROOT = Path(__file__).resolve().parent.parent
+PROG = ROOT / "examples" / "evo_trit_es.tern"
+sys.path.insert(0, str(ROOT))
+from evo import int_es, ternary_evo as te  # noqa: E402
+
+needs_arm64 = pytest.mark.skipif(
+    not target.RUNS_COMPILED,
+    reason="needs clang and an ARM64 target (macOS, or Linux natively or under qemu)",
+)
+# gens hidden pop batch a tau decay seed: small, with steps frequent enough that trits move
+SETTINGS = dict(gens=12, hidden=16, pop=8, batch=24, a=1 << 28, tau=6, decay=2, seed=3)
+
+
+def test_backward_matches_finite_differences():
+    assert te.gradcheck() == 0
+
+
+def test_sparse_update_equals_dense():
+    rng = np.random.default_rng(1)
+    x = rng.random((5, 784)).astype(np.float32)
+    T = te.init_trits(rng, (784, 32))
+    idx, _, ch = te.sparse_steps(rng, T, 3000)
+    p = np.zeros((5, 32), np.float32)
+    te.add_sparse(p, x, idx, ch, 32)
+    D = np.zeros(784 * 32)
+    D[idx] += ch
+    assert np.abs(p - x @ D.reshape(784, 32)).max() < 1e-4
+    assert set(np.unique(T.reshape(-1)[idx] + ch)) <= {-1, 0, 1}   # children stay ternary
+
+
+@pytest.fixture(scope="module")
+def data(tmp_path_factory):
+    rng = np.random.default_rng(7)
+    out = tmp_path_factory.mktemp("evo")
+    proto = rng.integers(0, 128, (10, 784))
+    for name, n in (("tr", 120), ("te", 40)):
+        y = rng.integers(0, 10, n)
+        x = np.clip(proto[y] + rng.integers(-30, 30, (n, 784)), 0, 127)
+        np.save(out / f"x{name}.npy", x.astype(np.int8))
+        np.save(out / f"y{name}.npy", y.astype(np.int64))
+    return out
+
+
+def argv(out, prefix):
+    s = SETTINGS
+    return [str(s[k]) for k in ("gens", "hidden", "pop", "batch", "a", "tau", "decay", "seed")] + \
+        [str(prefix), str(out)]
+
+
+@pytest.fixture(scope="module")
+def reference(data):
+    s = SETTINGS
+    x, y = np.load(data / "xtr.npy"), np.load(data / "ytr.npy")
+    es = int_es.IntES(x, y, H=s["hidden"], P=s["pop"], B=s["batch"], A=s["a"], TAU=s["tau"], D=s["decay"],
+                      seed=s["seed"])
+    lines, total = [], 0
+    for g in range(s["gens"]):
+        best, flips = es.step()
+        total += flips
+        lines.append(f"gen {g} best {best} flips {flips}")
+    xt, yt = np.load(data / "xte.npy"), np.load(data / "yte.npy")
+    lines.append(f"test {es.correct(xt, yt)} / {len(yt)}")
+    assert total > 0, "the settings should move some trits"
+    return "\n".join(lines) + "\n", es
+
+
+def check(text, files, reference):
+    want, es = reference
+    assert text == want
+    assert np.array_equal(np.load(files + "_w1.npy"), es.W1.astype(np.int8))
+    assert np.array_equal(np.load(files + "_w2.npy"), es.W2.astype(np.int8))
+
+
+def test_interpreted_matches_numpy(data, reference, tmp_path):
+    r = subprocess.run([sys.executable, "-m", "tern", str(PROG), *argv(data, tmp_path / "i")],
+                       capture_output=True, text=True, timeout=600, cwd=ROOT)
+    assert r.returncode == 0, r.stderr
+    check(r.stdout, str(tmp_path / "i"), reference)
+
+
+@needs_arm64
+def test_compiled_matches_numpy(data, reference, tmp_path):
+    exe = tmp_path / "evo_trit_es"
+    build(PROG.read_text(), exe, PROG)
+    r = subprocess.run(["perl", "-e", "alarm 120; exec @ARGV", str(exe), *argv(data, tmp_path / "c")],
+                       capture_output=True, text=True, timeout=180, cwd=ROOT)
+    assert r.returncode == 0, r.stderr
+    check(r.stdout, str(tmp_path / "c"), reference)
+
+
+def test_fast_reference_is_exact(data):
+    """IntES.step(fast=True) (base product once, sparse child updates) gives the same trits as the
+    dense spec."""
+    s = SETTINGS
+    x, y = np.load(data / "xtr.npy"), np.load(data / "ytr.npy")
+    kw = dict(H=s["hidden"], P=s["pop"], B=s["batch"], A=s["a"], TAU=s["tau"], D=s["decay"], seed=s["seed"])
+    a, b = int_es.IntES(x, y, **kw), int_es.IntES(x, y, **kw)
+    for _ in range(s["gens"]):
+        assert a.step() == b.step(fast=True)
+    assert np.array_equal(a.W1, b.W1) and np.array_equal(a.W2, b.W2)
+    assert np.array_equal(a.a1, b.a1) and np.array_equal(a.a2, b.a2)

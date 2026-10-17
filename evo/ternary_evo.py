@@ -426,9 +426,10 @@ DEFAULTS = {
     "float-adam": dict(lr=3e-3, batch=128),
     "ste-adam": dict(lr=3e-3, batch=128),
     "lf": dict(gamma=1e-2, tau=0.05, batch=128),
-    "es-lowrank": dict(gamma=0.05, tau=0.05, pop=64, rank=1, sigma=0.3, batch=256),
-    "es-trit": dict(gamma=0.05, tau=0.05, pop=64, k1=2000, k2=50, batch=256),
-    "ga": dict(pop=64, parents=8, k1=200, k2=5, batch=256),
+    # gradient-free settings: best of a 60 s validation sweep (docs/neuroevolution.md)
+    "es-lowrank": dict(gamma=0.01, tau=0.05, pop=64, rank=1, sigma=0.3, batch=256),
+    "es-trit": dict(gamma=0.01, tau=0.05, pop=64, k1=200, k2=6, batch=256),
+    "ga": dict(pop=64, parents=8, k1=50, k2=2, batch=256),
 }
 
 

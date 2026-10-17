@@ -1,0 +1,119 @@
+# Integer-only trit-ES: train a ternary MLP on MNIST with evolution strategies, no gradients and no floats.
+# The specification and numpy reference is evo/int_es.py (same bits: tests/test_evo.py compares the trits).
+#
+# Every evaluated network is ternary. Each generation, P / 2 members propose random +-1 steps on a fraction
+# A / 2^32 of the trits (and P / 2 more take the opposite steps); their pairwise-win fitness on a batch is
+# ranked, the rank-weighted steps vote, and the votes fill a small integer accumulator per trit that moves the
+# trit one notch when it passes TAU (the latent-free rule, with ES votes in place of gradients).
+#
+#     uv run python evo/int_es.py export                       # data/evo/*.npy (int8 pixels 0..127)
+#     uv run python -m tern examples/evo_trit_es.tern [gens hidden pop batch a tau decay seed out_prefix data_dir]
+
+let a = args()
+fn arg(i, d) {
+    if len(a) > i { return parse_int(a[i]) }
+    return d
+}
+let GENS = arg(0, 30)
+let H = arg(1, 64)
+let P = arg(2, 16)
+let B = arg(3, 64)
+let A = arg(4, 67108864)          # 2^26: each trit proposes a step with probability 1/64
+let TAU = arg(5, 64)
+let D = arg(6, 3)                 # accumulator decay: a - a / 2^D per generation
+let SEED = arg(7, 1)
+let OUT = "runs/evo/int_tern"
+if len(a) > 8 { OUT = a[8] }
+let DATA = "data/evo"
+if len(a) > 9 { DATA = a[9] }
+let A0 = 2863311531              # 2/3 * 2^32: density of nonzero trits at init
+
+let X = load_tensor(DATA + "/xtr.npy", "int8", 2)
+let Y = load_tensor(DATA + "/ytr.npy", "int64", 1)
+let XT = load_tensor(DATA + "/xte.npy", "int8", 2)
+let YT = load_tensor(DATA + "/yte.npy", "int64", 1)
+let N = len(X)
+
+# +1 with probability a / 2^33, -1 with probability a / 2^33, else 0
+fn steps(r, a) {
+    return cast(lt(r, a / 2), "int64") * 2 - cast(lt(r, a), "int64")
+}
+
+fn logits(x, W1, W2, h) {
+    let p = x @ W1
+    let hid = max(p * h - reshape(tsum(p), [len(p), 1]), 0)
+    return hid @ W2
+}
+
+# pairwise wins of the true class over the 9 others (a tie counts half): 0 .. 18 B
+fn fitness(z, y) {
+    let b = len(y)
+    let onehot = cast(eq(reshape(y, [b, 1]), trange(10)), "int64")
+    let zy = reshape(tsum(z * onehot), [b, 1])
+    return tsum(tsum(cast(gt(zy, z), "int64") * 2 + cast(eq(zy, z), "int64"))) - b
+}
+
+# one accumulator step; returns the new trits and accumulator and the number of moved trits
+fn update(W, acc, v, tau, d) {
+    let na = clamp(acc - rshr(acc, d) + v, -2 * tau, 2 * tau)
+    let nw = cast(cast(W, "int64") + cast(gt(na, tau), "int64") - cast(lt(na, -tau), "int64"), "trit")
+    let moved = ne(nw, W)
+    return (nw, where(moved, 0, na), tsum(tsum(cast(moved, "int64"))))
+}
+
+let W1 = cast(steps(rand32([784, H], SEED, 0), A0), "trit")
+let W2 = cast(steps(rand32([H, 10], SEED + 1, 0), A0), "trit")
+let a1 = zeros("int64", [784, H])
+let a2 = zeros("int64", [H, 10])
+let half = P / 2
+
+for g in 0..GENS {
+    let r = rand32([B], SEED + 2, g)
+    let b = r - floordiv(r, N) * N
+    let x = take(X, b)
+    let y = take(Y, b)
+    let C1 = []
+    let C2 = []
+    let w1 = cast(W1, "int64")
+    let w2 = cast(W2, "int64")
+    for j in 0..half {
+        let d1 = steps(rand32([784, H], SEED, 2 + g * half + j), A)
+        let d2 = steps(rand32([H, 10], SEED + 1, 2 + g * half + j), A)
+        push(C1, cast(w1 + d1, "trit"))
+        push(C2, cast(w2 + d2, "trit"))
+    }
+    for j in 0..half {
+        let d1 = steps(rand32([784, H], SEED, 2 + g * half + j), A)
+        let d2 = steps(rand32([H, 10], SEED + 1, 2 + g * half + j), A)
+        push(C1, cast(w1 - d1, "trit"))
+        push(C2, cast(w2 - d2, "trit"))
+    }
+    let fit = []
+    for j in 0..P { push(fit, fitness(logits(x, C1[j], C2[j], H), y)) }
+    # rank = members with lower fitness, or equal fitness and a lower index
+    let v1 = zeros("int64", [784, H])
+    let v2 = zeros("int64", [H, 10])
+    let best = fit[0]
+    for i in 0..P {
+        let rank = 0
+        for j in 0..P {
+            if fit[j] < fit[i] || (fit[j] == fit[i] && j < i) { rank = rank + 1 }
+        }
+        let wgt = 2 * rank - (P - 1)
+        v1 = v1 + (cast(C1[i], "int64") - w1) * wgt
+        v2 = v2 + (cast(C2[i], "int64") - w2) * wgt
+        best = max(best, fit[i])
+    }
+    let (n1, na1, f1) = update(W1, a1, v1, TAU, D)
+    let (n2, na2, f2) = update(W2, a2, v2, TAU, D)
+    W1 = n1
+    a1 = na1
+    W2 = n2
+    a2 = na2
+    print(format("gen {} best {} flips {}", g, best, f1 + f2))
+}
+
+let correct = tsum(cast(eq(targmax(logits(XT, W1, W2, H)), YT), "int64"))
+print(format("test {} / {}", correct, len(YT)))
+save_tensor(OUT + "_w1.npy", W1)          # OUT: a path prefix in an existing directory
+save_tensor(OUT + "_w2.npy", W2)
