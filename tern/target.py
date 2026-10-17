@@ -1,4 +1,4 @@
-"""The compiled code's target platform: macOS (Mach-O, the default on a Mac) or Linux (ELF), both ARM64.
+"""The compiled code's target platform: macOS (Mach-O, the default on a Mac) or Linux (ELF), ARM64 or x86-64.
 
 The code generator (tern/compiler.py) writes Apple-flavoured assembly: C symbols carry a leading
 underscore (`bl _rt_alloc`), page addressing is `adrp x0, sym@PAGE` / `add x0, x0, sym@PAGEOFF`,
@@ -7,9 +7,10 @@ assembler's ELF dialect (no underscore, `:lo12:sym`, ELF section names); the ins
 same, since both platforms use the AAPCS64 calling convention for the calls the generated code
 makes (it calls no variadic C function directly).
 
-TERN_TARGET_OS=linux|darwin picks the target (default: the host's). On a Linux host that is not
-ARM64, the toolchain cross-compiles (clang --target=aarch64-linux-gnu, linked with lld); running
-the result needs an ARM64 machine or qemu-user (docs/linux.md).
+TERN_TARGET_OS=linux|darwin picks the target (default: the host's). On Linux, TERN_TARGET_ARCH=arm64|x86_64
+picks the architecture (default: the host's). For x86-64, tern/x86.py translates the ARM64 assembly
+(docs/linux.md "x86-64"). An ARM64 target on another host cross-compiles (clang
+--target=aarch64-linux-gnu, linked with lld); running the result needs an ARM64 machine or qemu-user.
 
 TERN_CC overrides the C compiler / assembler / linker driver (default clang).
 """
@@ -23,11 +24,18 @@ TARGET_OS = os.environ.get("TERN_TARGET_OS") or ("darwin" if sys.platform == "da
 if TARGET_OS not in ("darwin", "linux"):
     raise SystemExit(f"TERN_TARGET_OS={TARGET_OS!r}: expected darwin or linux")
 LINUX = TARGET_OS == "linux"
-CROSS = LINUX and platform.machine().lower() not in ("aarch64", "arm64")
+_HOST = {"amd64": "x86_64", "aarch64": "arm64"}.get(platform.machine().lower(), platform.machine().lower())
+ARCH = (os.environ.get("TERN_TARGET_ARCH") or _HOST) if LINUX else "arm64"
+if ARCH not in ("arm64", "x86_64"):
+    ARCH = "arm64"
+X86 = LINUX and ARCH == "x86_64"
+CROSS = LINUX and ARCH != _HOST
 
 CC = os.environ.get("TERN_CC", "clang").split()
 # char is signed on Apple ARM64 and unsigned in the Linux AArch64 ABI: the runtime assumes Apple's
-TARGET_FLAGS = (["--target=aarch64-linux-gnu"] if CROSS else []) + (["-fsigned-char"] if LINUX else [])
+# (x86-64: rt_error walks frame pointers through C frames too; roundsd needs SSE4.1)
+TARGET_FLAGS = ((["--target=x86_64-linux-gnu"] if X86 else ["--target=aarch64-linux-gnu"]) if CROSS else []) + (
+    ["-fsigned-char"] if LINUX else []) + (["-fno-omit-frame-pointer", "-msse4.1", "-Wno-pass-failed", "-Wno-ignored-attributes"] if X86 else [])
 # -ldl: tern/rt_cuda.c's dlopen (in libc itself since glibc 2.34; older ones need libdl)
 LINK_FLAGS = ((["-fuse-ld=lld"] if CROSS else []) + ["-pthread", "-lm", "-ldl"]) if LINUX else []
 FRAMEWORKS = [] if LINUX else ["Accelerate", "Metal", "Foundation"]
@@ -130,8 +138,24 @@ def to_elf(asm):
     return "\n".join(out)
 
 
+def asm_key():
+    """What target_asm's output depends on besides its input: the translators' sources (for caches)."""
+    if not LINUX:
+        return ""
+    import hashlib
+    here = os.path.dirname(os.path.abspath(__file__))
+    h = hashlib.sha256(ARCH.encode())
+    for name in ("target.py", "x86.py") if X86 else ("target.py",):
+        with open(os.path.join(here, name), "rb") as f:
+            h.update(f.read())
+    return h.hexdigest()
+
+
 def target_asm(asm):
     """The assembly text for the target platform."""
+    if X86:
+        from .x86 import to_x86
+        return to_x86(asm)
     return to_elf(asm) if LINUX else asm
 
 
@@ -140,6 +164,8 @@ def _runs_aarch64_linux():
     handler (qemu-user)."""
     if not CROSS:
         return True
+    if X86:
+        return False
     try:
         with open("/proc/sys/fs/binfmt_misc/qemu-aarch64") as f:
             return f.readline().strip() == "enabled"
@@ -157,6 +183,6 @@ def _runs_compiled():
 
 
 # how much slower compiled programs run here than on the hardware (qemu-user emulation), for tests' time limits
-TIME_SCALE = 6 if CROSS else 1
+TIME_SCALE = 6 if CROSS and not X86 else 1
 RUNS_COMPILED = _runs_compiled()  # compiled programs can be built and run here (the tests' gate)
 METAL = RUNS_COMPILED and not LINUX  # ... and the Metal GPU runtimes are linked (macOS)

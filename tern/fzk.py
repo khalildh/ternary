@@ -36,7 +36,9 @@ CTYPE = {D_TRIT: "int8_t", D_I8: "int8_t", D_I16: "int16_t", D_I32: "int32_t", D
 FZK_OFF = os.environ.get("TERN_FZK", "") == "0"
 
 HEADER = r"""#include <stdint.h>
+#if defined(__aarch64__) || defined(__arm64__)
 #include <arm_neon.h>
+#endif
 typedef int8_t VB __attribute__((ext_vector_type(4)));
 typedef int16_t VS __attribute__((ext_vector_type(4)));
 typedef int32_t VI __attribute__((ext_vector_type(4)));
@@ -50,9 +52,13 @@ typedef int64_t VL2 __attribute__((ext_vector_type(2)));
                                  t_ > (__typeof__(t_))(hi) ? (__typeof__(t_))(hi) : t_; })
 #define fzk_vclamp32 fzk_vclamp
 static inline VL fzk_wmul(VI a, VI b) {  // int32 x int32 -> int64 per lane (SMULL: clang does not form it here)
+#if defined(__aarch64__) || defined(__arm64__)
     int32x4_t A = (int32x4_t)a, B = (int32x4_t)b;
     VL2 lo = (VL2)vmull_s32(vget_low_s32(A), vget_low_s32(B)), hi = (VL2)vmull_high_s32(A, B);
     return __builtin_shufflevector(lo, hi, 0, 1, 2, 3);
+#else
+    return __builtin_convertvector(a, VL) * __builtin_convertvector(b, VL);
+#endif
 }
 static inline VU fzk_vlowbias32(VU x) {
     x ^= x >> 16; x *= 0x7FEB352Du; x ^= x >> 15; x *= 0x846CA68Bu; x ^= x >> 16;

@@ -47,6 +47,7 @@ typedef struct { int64_t len, cap; int64_t *items; } list_t;  // as in tern/rt.c
 // x0 = closure {code, captured boxes...}, x1 = the 8 argument slots. Calls code with the
 // closure in x15 and the arguments in x0..x7, as compiled tern code calls a function value.
 int64_t rt_call_closure(int64_t closure, const int64_t *args);
+#if defined(__aarch64__) || defined(__arm64__)  // (x86-64: tern/rt_x86.c)
 #define RT_STR2(x) #x
 #define RT_STR(x) RT_STR2(x)
 __asm__(
@@ -65,6 +66,7 @@ __asm__(
     "    blr x9\n"
     "    ldp x29, x30, [sp], #16\n"
     "    ret\n");
+#endif
 
 // ---- copying mutable values across task boundaries
 //
