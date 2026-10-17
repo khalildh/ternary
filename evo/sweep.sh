@@ -9,4 +9,4 @@ JOBS=${2:-2}
 mkdir -p runs/evo/logs
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
 grep -v '^\s*\(#\|$\)' "$1" | xargs -P "$JOBS" -I{} bash -c \
-  'args="{}"; name=$(echo "$args" | tr -s " " | tr " " "_" | tr -d "-"); '"$PY"' evo/ternary_evo.py $args > runs/evo/logs/$name.log 2>&1; tail -n 1 runs/evo/logs/$name.log'
+  'args="{}"; name=$(echo "$args" | tr -s " " | tr " /" "__" | tr -d "-"); '"$PY"' evo/ternary_evo.py $args > runs/evo/logs/$name.log 2>&1; tail -n 1 runs/evo/logs/$name.log'

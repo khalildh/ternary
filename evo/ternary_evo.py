@@ -14,6 +14,7 @@ unnecessary) is trained by:
                in any evaluated network)
   es-block     block (neuron-wise) trit-ES: each generation probes the trits of a few hidden units; the
                members' changes form small dense matrices, so a generation is about twice as cheap
+  hybrid       latent-free backprop with block-ES votes added to the gradient (--lam, --es_every)
   ga           deep-GA: truncation selection + elitism, mutation = random trit steps
                (individuals are representable as seed lists: no per-parameter state at all);
                --units / --cross add neuron-block mutation and whole-neuron crossover
@@ -29,6 +30,7 @@ Results go to runs/evo/<method>_s<seed>.json (git-ignored); evo/analyze.py makes
 
 import argparse
 import gzip
+import sys
 import json
 import os
 import time
@@ -36,7 +38,7 @@ import time
 import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DATA = os.path.join(ROOT, "data", "mnist")
+DATA = os.path.join(ROOT, "data", "mnist")   # --dataset fashion: data/fashion (Fashion-MNIST, same format)
 OUT = os.path.join(ROOT, "runs", "evo")
 EPS = 1e-5
 TEMP = 4.0  # logits = TEMP * standardized output pre-activations
@@ -44,13 +46,15 @@ TEMP = 4.0  # logits = TEMP * standardized output pre-activations
 
 # ---------------------------------------------------------------- data
 
-def load_mnist():
+def load_mnist(dataset="mnist"):
+    d = os.path.join(ROOT, "data", dataset)
+
     def images(name):
-        with gzip.open(os.path.join(DATA, name), "rb") as f:
+        with gzip.open(os.path.join(d, name), "rb") as f:
             return np.frombuffer(f.read(), np.uint8, offset=16).reshape(-1, 784).astype(np.float32) / 255.0
 
     def labels(name):
-        with gzip.open(os.path.join(DATA, name), "rb") as f:
+        with gzip.open(os.path.join(d, name), "rb") as f:
             return np.frombuffer(f.read(), np.uint8, offset=8).astype(np.int64)
 
     xtr, ytr = images("train-images-idx3-ubyte.gz"), labels("train-labels-idx1-ubyte.gz")
@@ -280,6 +284,17 @@ def ce_batched(z, y):
     return (lse - picked).mean(-1)
 
 
+def fitness(z, y, kind):
+    """Per-member fitness of logits z (P, B, 10). ce: -cross-entropy (differentiable); acc: batch accuracy;
+    wins: pairwise wins of the true class (the integer ES's objective). acc and wins have no useful gradient."""
+    if kind == "ce":
+        return -ce_batched(z, y)
+    zy = np.take_along_axis(z, np.broadcast_to(y[None, :, None], z.shape[:-1] + (1,)), -1)
+    if kind == "acc":
+        return (z.argmax(-1) == y[None]).mean(-1)
+    return (2 * (zy > z) + (zy == z)).sum((-1, -2)) - z.shape[1]
+
+
 def sparse_steps(rng, T, k):
     """k random positions of T and a proposed step of +-1 each. Returns flat indices, the proposed
     steps, and the actual change (0 where the step would leave the trits; it is clipped away)."""
@@ -408,12 +423,12 @@ class ESBlock(Run):
         self.pos += u
         return s
 
-    def step(self, frac):
+    def votes(self, x, y, cols):
+        """One block generation on the trits of hidden units `cols`: returns the rank-weighted votes
+        (784, U) and (U, 10), positive where stepping a trit up helped."""
         a = self.args
-        P, half, U, q = a.pop, a.pop // 2, a.units, a.q
-        x, y = self.batch(a.batch)
+        P, half, U, q = a.pop, a.pop // 2, len(cols), a.q
         T1, T2 = self.T
-        cols = self.units(U)
         B1, B2 = T1[:, cols].astype(np.int8), T2[cols, :].astype(np.int8)          # (784, U), (U, 10)
         rnd = lambda shape: (self.rng.random(shape) < q) * self.rng.choice(np.array([-1, 1], np.int8), shape)
         s1 = rnd((half, 784, U)).astype(np.int8)
@@ -428,17 +443,23 @@ class ESBlock(Run):
         W2p = np.repeat(T2.astype(np.float32)[None], P, 0)
         W2p[:, cols, :] += d2
         z = TEMP * standardize(np.matmul(h, W2p))[0]
-        f = -ce_batched(z, y)
-        self.fwd += P * a.batch
+        f = fitness(z, y, a.fitness)
+        self.fwd += P * len(y)
         if a.shape == "diff":   # antithetic differences, normalized: keeps how much better, not just the order
             dpair = f[:half] - f[half:]
             dpair = dpair / (dpair.std() + 1e-12)
             w = np.concatenate([dpair, -dpair]).astype(np.float32) / 2
         else:
             w = centered_ranks(f).astype(np.float32)
+        return (w @ d1.reshape(P, -1)).reshape(784, U), np.einsum("p,puo->uo", w, d2)
+
+    def step(self, frac):
+        a = self.args
+        x, y = self.batch(a.batch)
+        cols = self.units(a.units)
+        v1, v2 = self.votes(x, y, cols)
         gam = cosine(a.gamma, frac)
-        for j, (v, sl) in enumerate((((w @ d1.reshape(P, -1)).reshape(784, U), (slice(None), cols)),
-                                     (np.einsum("p,puo->uo", w, d2), (cols, slice(None))))):
+        for j, (v, sl) in enumerate(((v1, (slice(None), cols)), (v2, (cols, slice(None))))):
             vn = v / (np.sqrt(np.mean(v * v)) + 1e-12)
             acc = (1 - gam) * self.acc[j][sl] + gam * vn
             old = self.T[j][sl]
@@ -447,6 +468,45 @@ class ESBlock(Run):
             self.acc[j][sl] = np.where(moved, 0, acc)
             self.T[j][sl] = new
             self.flips += int(moved.sum())
+
+
+class Hybrid(Grad):
+    """Latent-free backprop with ES votes added to the same accumulator. Every `es_every` steps a block-ES
+    generation (es-block's votes, on its own batch of es_batch images) adds lam * rms(g) * (-v / rms(v)) to
+    the backprop gradient of the block's trits before the latent-free step. lam = 0 is plain lf."""
+
+    def __init__(self, args, data):
+        args.method = "lf"
+        super().__init__(args, data)
+        args.method = "hybrid"
+        self.order, self.pos, self.k_es = self.rng.permutation(self.H), 0, 0
+
+    units = ESBlock.units
+    votes = ESBlock.votes
+
+    def used(self):
+        return [t.astype(np.float32) for t in self.T]
+
+    def trits(self):
+        return self.T
+
+    def step(self, frac):
+        a = self.args
+        x, y = self.batch(a.batch)
+        _, g1, g2 = forward_backward(x, y, *self.used())
+        self.fwd += a.batch
+        self.bwd += a.batch
+        self.k_es += 1
+        if a.lam > 0 and self.k_es % a.es_every == 0:
+            xe, ye = self.batch(a.es_batch)
+            cols = self.units(a.units)
+            v1, v2 = self.votes(xe, ye, cols)
+            for g, v, sl in ((g1, v1, (slice(None), cols)), (g2, v2, (cols, slice(None)))):
+                g[sl] -= a.lam * np.sqrt(np.mean(g * g)) * v / (np.sqrt(np.mean(v * v)) + 1e-12)
+        gam = cosine(a.gamma, frac)
+        for i, g in enumerate((g1, g2)):
+            self.T[i], n = self.opt[i].step(self.T[i], g, gam)
+            self.flips += n
 
 
 class GA(Run):
@@ -518,14 +578,14 @@ class GA(Run):
         self.flips += 0
 
 
-METHODS = {"float-adam": Grad, "ste-adam": Grad, "lf": Grad, "es-lowrank": ESLowRank, "es-trit": ESTrit, "es-block": ESBlock, "ga": GA}
+METHODS = {"float-adam": Grad, "ste-adam": Grad, "lf": Grad, "es-lowrank": ESLowRank, "es-trit": ESTrit, "es-block": ESBlock, "hybrid": Hybrid, "ga": GA}
 
 # bytes of per-weight training state beyond the weights themselves (packed trits = 0.2 B/weight,
 # 5 trits per byte, are the model, not state). The accumulators can be held in 2 trits
 # (docs/rounding.md, the repo's trit2 accumulator), i.e. 0.4 B; float32 here for simplicity.
 STATE_BYTES = {"float-adam": "8 (m, v; weights are fp32 too)", "ste-adam": "12 (fp32 latent + m + v)",
                "lf": "4 here; 0.4 with the trit2 accumulator", "es-lowrank": "4 here; 0.4 with trit2",
-               "es-trit": "4 here; 0.4 with trit2", "es-block": "4 here; 0.4 with trit2", "ga": "0 (population as seed lists)"}
+               "es-trit": "4 here; 0.4 with trit2", "es-block": "4 here; 0.4 with trit2", "hybrid": "4 here; 0.4 with trit2", "ga": "0 (population as seed lists)"}
 
 DEFAULTS = {
     "float-adam": dict(lr=3e-3, batch=128),
@@ -535,6 +595,8 @@ DEFAULTS = {
     "es-lowrank": dict(gamma=0.01, tau=0.05, pop=64, rank=1, sigma=0.3, batch=256),
     "es-trit": dict(gamma=0.01, tau=0.05, pop=64, k1=200, k2=6, batch=256, local=0),
     "es-block": dict(gamma=0.3, tau=0.25, pop=64, units=8, q=0.03, batch=256, shape="rank"),
+    "hybrid": dict(gamma=1e-2, tau=0.05, batch=128, lam=0.5, es_every=10, es_batch=256, pop=64, units=8, q=0.03,
+                   shape="rank"),
     "ga": dict(pop=64, parents=8, k1=50, k2=2, batch=256, units=0, cross=0.0),
 }
 
@@ -548,12 +610,18 @@ def main():
     ap.add_argument("--log-every", type=float, default=15)
     ap.add_argument("--split", choices=["val", "test"], default="val")
     ap.add_argument("--tag", default="")
+    ap.add_argument("--dataset", choices=["mnist", "fashion"], default="mnist")
     ap.add_argument("--check", action="store_true")
+    ap.add_argument("--init", help="start from trits saved by --save (.npz)")
+    ap.add_argument("--save", help="save the final trits (and lf accumulators) to this .npz")
+    ap.add_argument("--max-steps", type=int, default=0, help="run this many steps instead of --seconds")
+    ap.add_argument("--fresh-acc", action="store_true", help="with --init, lf starts with zero accumulators")
+    ap.add_argument("--fitness", choices=["ce", "acc", "wins"], default="ce", help="es-block objective")
     ap.add_argument("--report", default="best")
     ap.add_argument("--shape", choices=["rank", "diff"])
-    for k in ("lr", "gamma", "tau", "sigma", "q", "cross"):
+    for k in ("lr", "gamma", "tau", "sigma", "q", "cross", "lam"):
         ap.add_argument("--" + k, type=float)
-    for k in ("batch", "pop", "rank", "k1", "k2", "parents", "units", "local"):
+    for k in ("batch", "pop", "rank", "k1", "k2", "parents", "units", "local", "es_every", "es_batch"):
         ap.add_argument("--" + k, type=int)
     args = ap.parse_args()
     if args.check:
@@ -561,15 +629,36 @@ def main():
     for k, v in DEFAULTS[args.method].items():
         if getattr(args, k, None) is None:
             setattr(args, k, v)
-    tr, va, te = load_mnist()
+    tr, va, te = load_mnist(args.dataset)
     data = (tr, te if args.split == "test" else va, te)
     run = METHODS[args.method](args, data)
+    if args.init:   # start from saved trits (e.g. a latent-free run's --save); lf also restores its accumulators
+        ck = np.load(args.init)
+        W = [ck["w1"].astype(np.int8), ck["w2"].astype(np.int8)]
+        if hasattr(run, "pop"):
+            run.pop = [[W[0].copy(), W[1].copy()] for _ in run.pop]
+            run.best = run.pop[0]
+        elif hasattr(run, "T"):
+            run.T = W
+            if args.method in ("lf", "hybrid") and "a1" in ck and not args.fresh_acc:
+                for o, k in zip(run.opt, ("1", "2")):
+                    o.a, o.g2, o.t = ck["a" + k], float(ck["g2_" + k]), int(ck["t_" + k])
+        else:
+            sys.exit(f"--init is not supported for {args.method}")
     print(f"{args.method} seed={args.seed} {args.seconds:.0f}s split={args.split} "
           + " ".join(f"{k}={getattr(args, k)}" for k in DEFAULTS[args.method]), flush=True)
     t0 = time.time()
     nxt, steps = 0.0, 0
     while True:
         el = time.time() - t0
+        if args.max_steps:   # step budget instead of wall clock: the schedule follows the steps
+            if steps % max(1, args.max_steps // 10) == 0:
+                run.log(t0)
+            if steps >= args.max_steps:
+                break
+            run.step(steps / args.max_steps)
+            steps += 1
+            continue
         if el >= nxt:
             run.log(t0)
             nxt += args.log_every
@@ -578,13 +667,20 @@ def main():
         run.step(el / args.seconds)
         steps += 1
     W1, W2 = run.trits()
+    if args.save:
+        extra = {}
+        if args.method in ("lf", "hybrid"):
+            for o, k in zip(run.opt, ("1", "2")):
+                extra.update({"a" + k: o.a, "g2_" + k: o.g2, "t_" + k: o.t})
+        np.savez(args.save, w1=np.asarray(W1, np.int8), w2=np.asarray(W2, np.int8), **extra)
     final = accuracy(*data[1], np.asarray(W1, np.float32), np.asarray(W2, np.float32))
     res = dict(method=args.method, seed=args.seed, seconds=args.seconds, split=args.split, steps=steps,
                final=final, fwd=run.fwd, bwd=run.bwd, flips=run.flips, curve=run.curve,
                settings={k: getattr(args, k) for k in DEFAULTS[args.method]}, hidden=args.hidden,
-               state_bytes=STATE_BYTES[args.method])
+               state_bytes=STATE_BYTES[args.method], dataset=args.dataset)
     os.makedirs(OUT, exist_ok=True)
-    name = f"{args.method}{args.tag}_{args.split}_s{args.seed}.json"
+    ds = "" if args.dataset == "mnist" else "_" + args.dataset
+    name = f"{args.method}{args.tag}{ds}_{args.split}_s{args.seed}.json"
     with open(os.path.join(OUT, name), "w") as f:
         json.dump(res, f)
     print(f"FINAL {args.method}{args.tag} {args.split}={final:.4f} steps={steps} fwd={run.fwd:.3g} -> {name}")

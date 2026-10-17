@@ -37,6 +37,12 @@ Block mode also makes the tern interpreter 7.4 times faster per generation at fu
 against 5.1 s), and it stays bit-exact. The gap to backprop remains: the latent-free optimizer
 reached 97.70 ± 0.13 in the same runs.
 
+**Evolution around the backprop trainer (round 3, Fashion-MNIST).** Population-based training of the
+latent-free trainer's γ and τ beats random search and the default (88.13% vs 87.80% and 87.53%, 3 seeds),
+so it is useful when the members run in parallel. With the same compute in one long run, the long run
+does better (88.51%). ES votes added to backprop gradients change nothing. ES fine-tuning of a trained
+network helps, but half as much as continuing backprop for the same time.
+
 ## Setup
 
 - **Data.** MNIST from the standard idx files (`data/mnist/*.gz`, git-ignored). Training images
@@ -239,18 +245,123 @@ Final runs, 180 s, test, 3 seeds, one machine (`uv run python evo/analyze.py --t
 | **integer block ES** | **79.35 ± 1.23** | 80.32 / 77.97 / 79.76 | 1,602 |
 | integer ES | 70.55 ± 0.70 | 71.03 / 69.75 / 70.86 | 279 |
 
+## Round 3: evolution around and on top of the backprop trainer
+
+Rounds 1 and 2 asked whether evolution can *replace* backprop. Round 3 asks whether it can help the
+latent-free trainer in three other roles: tuning it (PBT), adding to its updates (a hybrid), and
+fine-tuning what it trained. These runs use **Fashion-MNIST** (`--dataset fashion`, same format,
+`data/fashion/`), where nothing is near the ceiling: at 60 s, float Adam 88.36%, STE + Adam 87.94%,
+latent-free 86.82%, block ES 78.60%, trit-ES 77.50%, GA with crossover 72.50% (validation, seed 0).
+Most of these runs use a step budget (`--max-steps`), so the results do not depend on machine load.
+
+**Summary.** Evolution as an outer loop works as a tuner. PBT beats random search and the default
+setting, but one long run with the same total compute beats PBT. ES votes added to backprop do
+nothing, even when they cost nothing. ES fine-tuning improves a trained network, but continuing
+backprop for the same time improves it about twice as much.
+
+### Population-based training of γ and τ (`evo/pbt.py`)
+
+Eight latent-free members, each trained for S = 10,000 steps with its own peak rate γ and threshold τ. The
+starting values are log-uniform in [10⁻³, 10⁻¹] × [0.01, 0.3]. Every 667 steps (15 rounds), the bottom
+quarter, ranked by accuracy on validation images 55,000–57,499, copy the trits, accumulators and settings
+of a random top-quarter member, then multiply γ and τ by 0.8 or 1.25 each. The result is the test accuracy
+of the best member at the end. The baselines use the same code:
+
+| method | compute | test accuracy, 3 seeds | per seed | chosen γ / τ |
+|---|---|---|---|---|
+| default (γ 0.01, τ 0.05) | 1× | 87.53 ± 0.24 | 87.41 / 87.80 / 87.37 | |
+| random search, best of 8 | 8× | 87.80 ± 0.68 | 87.02 / 88.14 / 88.25 | 0.019/0.025, 0.001/0.013, 0.003/0.028 |
+| **PBT, 8 members** | 8× | **88.13 ± 0.39** | 87.89 / 88.58 / 87.93 | 0.004/0.113, 0.001/0.020, 0.001/0.028 |
+| one run of 8 × S steps | 8× | **88.51 ± 0.05** | 88.52 / 88.46 / 88.56 | |
+
+- *With the members run in parallel* (equal wall clock, 8 workers), PBT is the best use of the
+  workers: +0.6 over the default and +0.3 over random search, the same ordering as Jaderberg et al.
+- *At equal total compute*, the long run wins by 0.4. For this trainer, more steps beat better settings.
+- PBT moved γ down from the default in every seed (0.001–0.004). Transferred to a plain 10k-step run,
+  γ 0.002 / τ 0.03 gives 88.55 ± 0.27 against 88.39 ± 0.08 for the default on validation (3 seeds),
+  and γ 0.003 / τ 0.05 gives 88.35. That is a small gain, within noise. PBT's advantage comes mostly
+  from its schedule, the settings it changes during the run, not from a better fixed setting.
+
+### Hybrid: ES votes on the backprop accumulator (`--method hybrid`)
+
+Every 10 backprop steps, a block-ES generation (64 members, 8 units, 256 images) adds
+λ · rms(g) · (−v / rms(v)) to the gradient of the block's trits before the latent-free step. The
+comparison holds the backprop steps fixed (10,000), so the ES votes come on top of the same
+gradients, not in place of any. They cost 14 times the forward work.
+
+| λ | val, seed 0 | 3 seeds |
+|---|---|---|
+| 0 (plain latent-free) | 88.30 | 88.39 ± 0.08 |
+| 0.1 | 88.28 | |
+| 0.3 | 88.56 | 88.23 ± 0.33 |
+| 1.0 | 88.36 | |
+
+No effect, so it is not worth testing at equal wall clock, where the hybrid would only lose. The
+gradient already carries everything the votes measure, and the votes add noise.
+
+### Fine-tuning a trained network
+
+Start from latent-free trits; spend 60 s more with each method; validation, seed 0.
+
+| method (60 s) | from 10k-step checkpoint (87.70) | from 40k-step checkpoint (88.54) |
+|---|---|---|
+| **continue latent-free**, γ 0.003 (accumulators kept) | **88.76** (+1.06) | **89.06** (+0.52) |
+| continue latent-free, γ 0.01 / 0.001 | 88.70 | 88.72 |
+| block ES, cross-entropy, γ 0.05, τ 0.5 | 88.20 (+0.50) | 88.66 (+0.12) |
+| block ES, gentler (γ 0.02, τ 1.0) | | 88.54 (0) |
+| block ES, **accuracy** as fitness | 88.06 | |
+| block ES, accuracy, 1,024-image batches | 87.72 | |
+| block ES, pairwise wins, 1,024-image batches | 88.22 | 88.62 |
+| hill climbing: (1 + 63) GA, 4-unit mutations, 1,024 images | 88.18 | 88.00 (−0.54) |
+| GA, block mutation + crossover | 88.10 | |
+
+- ES does fine-tune: about +0.5 from the early checkpoint. But continuing backprop gains twice as
+  much, and the gap stays near the plateau (+0.12 against +0.52).
+- Optimizing accuracy directly, the objective gradients cannot see, was no better than optimizing
+  cross-entropy. On a 256-image batch, accuracy is a coarse signal, and larger batches cost more
+  generations than they gain.
+- Hill climbing hurts a converged network. Its acceptance test on a noisy batch lets lucky
+  mutations through, and near the plateau most mutations are harmful.
+- The block-ES setting tuned for training from scratch (γ 0.3, τ 0.25) damaged a trained network:
+  87.3 → 85.1 in a 6 s smoke test. Fine-tuning needs smaller γ and larger τ, as above.
+
+### A longer run: ES is compute-limited, not stuck
+
+MNIST, 900 s instead of 180 s, seed 0, test accuracy along the way (same settings; this VM ran block ES
+about twice as fast as the round-2 VM, 33 against 17 generations per second, so compare curves, not
+absolute times across rounds):
+
+| time | 60 s | 180 s | 300 s | 480 s | 600 s | 780 s | 900 s |
+|---|---|---|---|---|---|---|---|
+| block ES | 76.8 | 79.4 | 81.7 | 84.6 | 87.6 | 90.0 | **91.5** |
+| latent-free | 95.0 | 95.0 | 95.1 | 96.3 | 97.1 | 97.5 | **97.75** |
+
+The gap shrinks from about 9 points at 3 minutes (round 2) to 6.3 at 15. Both runs climb fastest
+near the end, as the cosine schedule anneals the rate, and block ES was still climbing when the run
+ended. With 5 times the time, latent-free gained almost nothing (97.70 → 97.75) and block ES gained
+2.6 points: ES needs compute, and it keeps converting it into accuracy. In the same 900 s it forwarded
+16 times as many examples as latent-free processed (4.8 × 10⁸ against 2.9 × 10⁷).
+
 ## What this means for the project
 
 - **As the main trainer: no.** At equal wall clock and memory, ES loses by 10 points at 200k
   weights and falls further behind with size. The latent-free optimizer with backprop is the
   right primary method; it also beat STE + Adam here (97.84% vs 97.53%) with a fraction of the state.
+- **As a tuner: yes, when the workers run in parallel.** PBT beat random search and the default
+  setting by 0.3 and 0.6 points. With the compute pooled into one run, the long run did better.
+- **Given time, ES keeps improving.** At 15 minutes block ES reached 91.5% (6.3 points behind),
+  against 88.8% at 3 minutes, and it had not stopped improving. What limits it is forward-pass
+  throughput, which is exactly what tern's integer and trit kernels make cheap.
+- **As an add-on or a fine-tuner: no.** ES votes added to backprop did nothing (3 seeds). ES
+  fine-tuning gained half of what continued backprop gained, and accuracy as an objective did not help.
 - **Where ES can still pay**, untested here:
   - *Activation memory.* ES needs no stored activations (no tape), only one forward pass in flight.
     At long contexts, where activations dominate memory (docs/equal_memory.md), that is a real
     budget, but it would take a much better ES estimator to turn into quality.
   - *Things gradients cannot see*: the zero pattern of the trits, discrete hyperparameters
     (τ, flip and reset rules), architecture choices, or non-differentiable objectives (exact-match
-    rewards). Population-based training around the latent-free trainer is the cheap next test.
+    rewards). PBT over γ and τ is tested above. The others, the structure and objectives that
+    really have no gradient, are still open.
   - *Fine-tuning.* ES has been scaled to billion-parameter models with large populations on
     accelerators, including int8-only pretraining of a small recurrent LM (EGGROLL). A ternary analogue on
     an already trained model would perturb a few trits or a low-rank adapter: a much easier search
@@ -260,8 +371,8 @@ Final runs, 180 s, test, 3 seeds, one machine (`uv run python evo/analyze.py --t
   ES, GA and integer ES all gain. Any ES on the transformer should perturb structured blocks (a few
   rows or heads at a time), not random trits.
 - **Keep the accumulator.** Feeding ES votes into the latent-free accumulator beat the GA's
-  select-and-mutate with the same trit steps, and it is the same state the backprop trainer uses,
-  so a hybrid (gradient pressure plus ES votes on the same accumulator) costs nothing extra.
+  select-and-mutate with the same trit steps. The accumulator is the same state the backprop trainer
+  uses, but feeding both into it (the hybrid above) gained nothing.
 
 ## Caveats
 
@@ -289,4 +400,10 @@ OMP_NUM_THREADS=1 uv run python evo/ternary_evo.py --method ga --units 4 --cross
 uv run python evo/int_es.py full --seconds 180 --hidden 256 --pop 64 --batch 256 --a 134217728 --tau 128 --decay 4 --units 8 --tag _block_v2
 uv run python -m tern examples/evo_trit_es.tern 64 256 64 256 134217728 128 4 1 runs/evo/blk data/evo 8
 uv run python evo/analyze.py --tag _v2
+# round 3 (Fashion-MNIST in data/fashion/)
+OMP_NUM_THREADS=1 uv run python evo/pbt.py --mode pbt --dataset fashion --seed 0 --split test   # also random / long / default
+OMP_NUM_THREADS=1 uv run python evo/ternary_evo.py --method hybrid --lam 0.3 --dataset fashion --max-steps 10000
+OMP_NUM_THREADS=1 uv run python evo/ternary_evo.py --method lf --dataset fashion --max-steps 40000 --save runs/evo/ck.npz
+OMP_NUM_THREADS=1 uv run python evo/ternary_evo.py --method es-block --init runs/evo/ck.npz --gamma 0.05 --tau 0.5 --dataset fashion --seconds 60
+OMP_NUM_THREADS=1 uv run python evo/ternary_evo.py --method es-block --seconds 900 --split test --tag _long900
 ```

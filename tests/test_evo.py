@@ -124,3 +124,17 @@ def test_fast_reference_is_exact(data):
         assert a.step() == b.step(fast=True)
     assert np.array_equal(a.W1, b.W1) and np.array_equal(a.W2, b.W2)
     assert np.array_equal(a.a1, b.a1) and np.array_equal(a.a2, b.a2)
+
+
+def test_fitness_kinds_agree_with_the_integer_es():
+    """fitness(z, y, "wins") per member equals IntES.fitness on the same logits; "acc" is batch accuracy;
+    "ce" is minus the mean cross-entropy."""
+    rng = np.random.default_rng(4)
+    z = rng.integers(-3, 4, (5, 32, 10)).astype(np.float64)    # small integers: plenty of ties
+    y = rng.integers(0, 10, 32)
+    es = int_es.IntES(np.zeros((1, 784), np.int8), np.zeros(1, np.int64), H=4)
+    assert list(te.fitness(z, y, "wins")) == [es.fitness(z[p].astype(np.int64), y) for p in range(5)]
+    assert np.allclose(te.fitness(z, y, "acc"), (z.argmax(-1) == y).mean(-1))
+    m = z.max(-1, keepdims=True)
+    ce = (np.log(np.exp(z - m).sum(-1)) + m[..., 0] - np.take_along_axis(z, y[None, :, None].repeat(5, 0), -1)[..., 0])
+    assert np.allclose(te.fitness(z, y, "ce"), -ce.mean(-1))
