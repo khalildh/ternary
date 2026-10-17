@@ -1651,9 +1651,9 @@ fn _learn(p: Parser) -> Result[list[SX], (str, int, int)] {
         _adv(p)
         let m = _expect(p, 4, "")?
         let mv = p.val[m]
-        if mv != "search" & mv != "explore" & mv != "gradient" {
-            return Err(_err(p, m, format("learn {}: unknown method {} (by search, by explore or by gradient)", name,
-                                         tlex.py_repr(mv))))
+        if mv != "search" & mv != "explore" & mv != "gradient" & mv != "anneal" {
+            return Err(_err(p, m, format("learn {}: unknown method {} " +
+                                         "(by search, by explore, by gradient or by anneal)", name, tlex.py_repr(mv))))
         }
         method = mv
     }
@@ -1795,7 +1795,7 @@ fn _learn_clause(p: Parser, w: Lw) -> Result[(), (str, int, int)] {
         return Ok(())
     }
     let v = p.val[t]
-    if p.kind[t] == 4 & (v == "rounds" | v == "tries" | v == "seed") {
+    if p.kind[t] == 4 & (v == "rounds" | v == "tries" | v == "seed" | v == "temp") {
         _adv(p)
         let e = _expression(p)?
         let found = false
@@ -1811,8 +1811,8 @@ fn _learn_clause(p: Parser, w: Lw) -> Result[(), (str, int, int)] {
         }
         return Ok(())
     }
-    return Err(_err(p, t, format("learn {}: expected knob, frozen, must, minimize, rounds, tries or seed, got {}", w.name,
-                                 _vrepr(p, t))))
+    return Err(_err(p, t, format("learn {}: expected knob, frozen, must, minimize, rounds, tries, seed or temp, " +
+                                 "got {}", w.name, _vrepr(p, t))))
 }
 
 fn _add_knob(w: Lw, pos: (int, int), name: str, size: int, parts: list[SX], frozen: logic) {
@@ -2018,19 +2018,22 @@ fn _lower(w: Lw) -> Result[list[SX], (str, int, int)] {
     let rounds = "30"
     let tries = "8"
     let seed = "1"
+    let temp = "0"
     for i in 0..len(w.oname) {
         let ph = _ph(w, w.oval[i])
         if w.oname[i] == "rounds" {
             rounds = ph
         } else if w.oname[i] == "tries" {
             tries = ph
+        } else if w.oname[i] == "temp" {
+            temp = ph
         } else {
             seed = ph
         }
     }
     push(L, format("let {} = _lrn_adapt.fit({}_k, _lrn_adapt.task({}_miss, {}_score, {}_grad, {}_claims, {}_holds), " +
-                   "_lrn_adapt.plan(\"{}\", {}, {}, {}), {}_cases)", w.name, pre, pre, pre, pre, pre, pre, w.method,
-                   rounds, tries, seed, pre))
+                   "_lrn_adapt.plan(\"{}\", {}, {}, {}, {}), {}_cases)", w.name, pre, pre, pre, pre, pre, pre, w.method,
+                   rounds, tries, seed, temp, pre))
     _push_all(L, _bindings(w, w.name + ".vals"))
     let stmts = _parse_text(join(L, "\n"))?
     let out: list[SX] = []

@@ -1,0 +1,168 @@
+# Training a ternary energy-based network without backpropagation (docs/energy.md): equilibrium propagation
+# (EP) and contrastive Hebbian learning (CHL) on a Chain of tern/std/energy.tern, the weights updated by the
+# latent-free trit update of examples/trit_update.tern (the same rule the integer backprop trainer uses), against
+# a backprop baseline on the same network and update.
+#
+#   uv run python -m tern examples/energy_ep.tern [task] [method] [epochs] [seed] [hidden] [eta] [nudge]
+#     task:   proto (4 noisy prototypes) | xor (the product of two of 16 bits) | parity3 (of three)
+#     method: ep | chl | bp
+#
+# The network: inputs (n_in + a constant +1 unit, clamped) - hidden (spin-1 units) - outputs (one per class).
+# EP / CHL, per batch:
+#   free phase    settle the hidden and output layers (block descent, inputs clamped);
+#   nudged phase  from there, settle again with the target as an external field nudge * y on the outputs (EP),
+#                 or with the outputs clamped to y (CHL); y is +1 for the class, -1 for the others;
+#   update        G_l = x_{l+1}^T x_l (free) - x_{l+1}^T x_l (nudged): lower the energy of the nudged states,
+#                 raise that of the free ones (energy.chain_grads), into the trit update of every layer; the
+#                 hidden and output biases (small integers) step by -sign of sum x_l (free) - x_l (nudged).
+# bp: a feedforward pass (hidden = descend from the inputs alone, outputs = fields), output error
+# sign(y * margin - out) where they differ, hidden error sign(W_1^T e) where the hidden field is within
+# `window` of the threshold (a straight-through estimate), the same trit update and bias steps.
+# Prediction (all methods): the output with the largest field at the free equilibrium.
+import energy as E
+import trit_update as U
+
+let argv = args()
+let task = "proto"
+let method = "ep"
+let epochs = 20
+let seed = 1
+let H = 64
+if len(argv) > 0 { task = argv[0] }
+if len(argv) > 1 { method = argv[1] }
+if len(argv) > 2 { epochs = parse_int(argv[2]) }
+if len(argv) > 3 { seed = parse_int(argv[3]) }
+if len(argv) > 4 { H = parse_int(argv[4]) }
+let ETA = 3000          # the trit update's gain (Q16) and accumulator decay
+if len(argv) > 5 { ETA = parse_int(argv[5]) }
+let NUDGE = 4           # EP: the target's field on the outputs
+if len(argv) > 6 { NUDGE = parse_int(argv[6]) }
+
+let N_TRAIN = 512
+let N_TEST = 512
+let BATCH = 32
+let D = 1               # crystal field of every unit
+let GAMMA = 100
+let BIAS_TH = 4         # a bias moves by 1 when its batch gradient exceeds this (|sum| over the batch of 32)
+let BIAS_MAX = 8        # biases stay in [-8, 8]
+let MARGIN = 4          # bp: the output field asked for the target sign
+let WINDOW = 4          # bp: the straight-through window around the threshold
+
+# ------------------------------------------------------------------ data
+
+type Data = { x: tensor[trit, 2], y: tensor[int64, 1], k: int }
+
+# n samples of the task: inputs (n, n_in + 1), column 0 the constant +1; labels in 0..k-1
+fn make(task, n, seed) -> Data {
+    let protos = E.random_trits(4, 33, 100, 77, 0)          # (fixed across splits)
+    if task == "proto" {
+        let y = floordiv(rand32([n], seed, 1) * 4, 4294967296)
+        let x = E.corrupt(take(protos, y), 20, false, seed, 2)
+        assign(transpose(x)[0], tensor([1], "trit"))
+        return Data { x: x, y: y, k: 4 }
+    }
+    let x = E.random_trits(n, 17, 100, seed, 3)
+    assign(transpose(x)[0], tensor([1], "trit"))
+    let p = cast(transpose(x)[1], "int64") * cast(transpose(x)[2], "int64")
+    if task == "parity3" { p = p * cast(transpose(x)[3], "int64") }
+    if task != "xor" & task != "parity3" { panic("task: proto, xor or parity3") }
+    return Data { x: x, y: cast(gt(p, 0), "int64"), k: 2 }
+}
+
+# targets: +1 for the class, -1 for the others (n, k)
+fn targets(y: tensor[int64, 1], k) -> tensor[int64, 2] {
+    let pm: list[list[int]] = []
+    for i in 0..k {
+        let r: list[int] = []
+        for j in 0..k {
+            if i == j { push(r, 1) } else { push(r, -1) }
+        }
+        push(pm, r)
+    }
+    return take(tensor(pm, "int64"), y)
+}
+
+fn accuracy(out: tensor[int64, 2], y: tensor[int64, 1]) -> int {
+    return tsum(cast(eq(targmax(out), y), "int64"))
+}
+
+# ------------------------------------------------------------------ the methods
+
+# the free equilibrium of a batch: states, and the output fields
+fn free_phase(c: E.Chain, x: tensor[trit, 2]) -> list[tensor[trit, 2]] {
+    let xs = E.chain_states(c, shape(x)[0])
+    assign(xs[0], x)
+    E.chain_settle(c, xs, [true, false, false], zeros("int64", [shape(x)[0], len(c.b[2])]), 50)
+    return xs
+}
+
+# bp's forward pass: hidden from the inputs alone
+fn forward(c: E.Chain, x: tensor[trit, 2]) -> list[tensor[trit, 2]] {
+    let xs = E.chain_states(c, shape(x)[0])
+    assign(xs[0], x)
+    assign(xs[1], E.descend(xs[1], x @ transpose(c.W[0]) + c.b[1], c.d))
+    return xs
+}
+
+fn predict(c: E.Chain, x: tensor[trit, 2], method) -> tensor[int64, 2] {
+    if method == "bp" { return forward(c, x)[1] @ transpose(c.W[1]) + c.b[2] }
+    let xs = free_phase(c, x)
+    return E.chain_fields(c, xs, 2)
+}
+
+# one batch: returns the weights' flips
+fn step(c: E.Chain, st: list[U.TState], x: tensor[trit, 2], Y: tensor[int64, 2], method) -> int {
+    let G: list[tensor[int64, 2]] = []
+    let gb: list[tensor[int64, 1]] = []
+    if method == "bp" {
+        let xs = forward(c, x)
+        let out = xs[1] @ transpose(c.W[1]) + c.b[2]
+        let e = cast(where(lt(Y * out, MARGIN), -Y, 0), "trit")   # -y where y * out is below the margin
+        let hpre = x @ transpose(c.W[0]) + c.b[1]
+        let near = le(abs(abs(hpre) - c.d), WINDOW)
+        let eh = cast(e @ c.W[1], "trit") * near
+        push(G, transpose(eh) @ x)
+        push(G, transpose(e) @ xs[1])
+        push(gb, zeros("int64", [shape(x)[1]]))
+        push(gb, tsum(transpose(cast(eh, "int64"))))
+        push(gb, tsum(transpose(cast(e, "int64"))))
+    } else {
+        let xs = free_phase(c, x)
+        let ns = E.copy_states(xs)
+        if method == "chl" {
+            assign(ns[2], cast(Y, "trit"))
+            E.chain_settle(c, ns, [true, false, true], zeros("int64", [shape(x)[0], shape(Y)[1]]), 50)
+        } else {
+            E.chain_settle(c, ns, [true, false, false], Y * NUDGE, 50)
+        }
+        G = E.chain_grads(xs, ns)
+        gb = E.chain_bias_grads(xs, ns)
+    }
+    let flips = 0
+    for l in 0..len(G) { flips = flips + U.update(c.W[l], st[l], G[l], ETA, GAMMA) }
+    for l in 1..len(gb) { E.bias_step(c.b[l], gb[l], BIAS_TH, BIAS_MAX) }
+    return flips
+}
+
+# ------------------------------------------------------------------ training
+
+let train = make(task, N_TRAIN, seed * 100 + 1)
+let test = make(task, N_TEST, seed * 100 + 2)
+let c = E.chain([shape(train.x)[1], H, train.k], 30, D, seed)
+let st: list[U.TState] = []
+for l in 0..len(c.W) { push(st, U.state(c.W[l], seed * 10 + l)) }
+let Ytr = targets(train.y, train.k)
+
+print(format("{} {}: {} inputs, {} hidden, {} classes, {} train / {} test, batch {}", task, method,
+             shape(train.x)[1] - 1, H, train.k, N_TRAIN, N_TEST, BATCH))
+for ep in 0..epochs {
+    let flips = 0
+    let b = 0
+    while b < N_TRAIN {
+        flips = flips + step(c, st, train.x[b..b + BATCH], Ytr[b..b + BATCH], method)
+        b = b + BATCH
+    }
+    let tr = accuracy(predict(c, train.x, method), train.y)
+    let te = accuracy(predict(c, test.x, method), test.y)
+    print(format("epoch {}: train {}%  test {}%  flips {}", ep + 1, 100 * tr / N_TRAIN, 100 * te / N_TEST, flips))
+}

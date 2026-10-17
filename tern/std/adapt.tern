@@ -445,6 +445,165 @@ fn explore(k, miss_fn, score_fn, rounds, tries, kick, seed) {
     return Learned { evals: evals, ..best }
 }
 
+# ------------------------------------------------------------------ annealing
+
+# exp(-x / 2^16) in Q30 for x >= 0, in integers only (so it is the same interpreted and compiled): x = n ln 2 + r,
+# a Taylor series for exp(-r) (r < ln 2: 12 terms), then a shift by n; within 1e-6 of exp (ln 2 is rounded to Q16).
+fn exp_neg_q30(x) {
+    if x <= 0 { return 1073741824 }
+    if x >= 30 * 65536 { return 0 }
+    let n = 0
+    let r = x
+    while r >= 45426 {                # ln 2 in Q16
+        r = r - 45426
+        n = n + 1
+    }
+    let term = 1073741824
+    let sum = term
+    for j in 1..13 {
+        term = -(term * r) / (j * 65536)
+        sum = sum + term
+    }
+    return bit_shr(sum, n)
+}
+
+# The Metropolis rule at temperature t: a move that changes the miss by dm and the objective by ds (the miss
+# decides when it changes, as in the learner's order) is taken when it is not worse, else with probability
+# exp(-delta / t) (never at t <= 0). u: a draw in [0, 2^31).
+fn _accept(dm, ds, t, u) {
+    let d = ds
+    if dm != 0 { d = dm }
+    if d <= 0 { return true }
+    if t <= 0 | d >= 30 * t { return false }
+    return bit_shr(u, 1) < exp_neg_q30(d * 65536 / t)
+}
+
+# A draw in [0, n) from the LCG state r, from its high bits (an LCG's low bits repeat with a short period).
+fn _draw(r, n) { return _mod(bit_shr(r, 15), n) }
+
+# A proposal for knob i at cur: another value in its range. Small ranges (<= 9 values), and one move in 8,
+# take a uniformly random other value; else cur moves by +-1, 2, 4, ... (a random power of 2 below the range),
+# turning back at the ends. Returns [value, rng].
+fn _propose(lo, hi, cur, rng) {
+    let span = hi - lo
+    let r = _next(rng)
+    if span <= 8 | _draw(r, 8) == 0 {
+        r = _next(r)
+        return [lo + _mod(cur - lo + 1 + _draw(r, span), span + 1), r]
+    }
+    r = _next(r)
+    let b = 0
+    let w = span
+    while w > 1 {
+        w = bit_shr(w, 1)
+        b = b + 1
+    }
+    let step = bit_shl(1, _draw(r, b))
+    r = _next(r)
+    if _draw(r, 2) == 0 { step = -step }
+    let v = _clamp(cur + step, lo, hi)
+    if v == cur { v = _clamp(cur - step, lo, hi) }
+    return [v, r]
+}
+
+# Simulated annealing over the free knobs (Metropolis moves of one knob at a time, a falling temperature), for
+# programs that are many changes away and where the coordinate search stalls. It starts with learn(), then makes
+# `tries` runs from the best program so far, each of rounds * (free knobs) proposals with the temperature falling
+# linearly from `temp` to 0; the best program a run visits is polished by learn() and kept when it is better (by
+# miss, then score), so the result is never worse than learn()'s. temp <= 0 picks the start temperature from the
+# landscape: the mean uphill step of up to 16 proposals at the start. `seed` fixes the sequence of moves.
+fn anneal(k, miss_fn, score_fn, rounds, tries, temp, seed) {
+    let best = learn(k, miss_fn, score_fn, rounds)
+    let evals = best.evals
+    let free = []
+    for i in 0..len(k.free) {
+        if k.free[i] & k.hi[i] > k.lo[i] { push(free, i) }
+    }
+    if len(free) == 0 { return best }
+    let rng = _next(seed + 7)
+    let saved = []
+    for v in k.vals {
+        push(saved, v)
+    }
+    let t0 = temp
+    if t0 <= 0 {
+        let up = 0
+        let n_up = 0
+        for j in 0..16 {
+            rng = _next(rng)
+            let i = free[_draw(rng, len(free))]
+            let p = _propose(k.lo[i], k.hi[i], k.vals[i], rng)
+            rng = p[1]
+            let old = k.vals[i]
+            k.vals[i] = p[0]
+            let m = miss_fn(k.vals)
+            let s = score_fn(k.vals)
+            evals = evals + 1
+            k.vals[i] = old
+            let d = s - best.score
+            if m != best.miss { d = m - best.miss }
+            if d > 0 {
+                up = up + d
+                n_up = n_up + 1
+            }
+        }
+        t0 = 1
+        if n_up > 0 { t0 = max(1, up / n_up) }
+    }
+    let steps = rounds * len(free)
+    for t in 0..tries {
+        let cur_m = best.miss
+        let cur_s = best.score
+        let top_m = cur_m
+        let top_s = cur_s
+        let top = []
+        for v in k.vals {
+            push(top, v)
+        }
+        for j in 0..steps {
+            let temp_j = t0 * (steps - j) / steps
+            rng = _next(rng)
+            let i = free[_draw(rng, len(free))]
+            let p = _propose(k.lo[i], k.hi[i], k.vals[i], rng)
+            rng = _next(p[1])
+            let old = k.vals[i]
+            k.vals[i] = p[0]
+            let m = miss_fn(k.vals)
+            let s = score_fn(k.vals)
+            evals = evals + 1
+            if _accept(m - cur_m, s - cur_s, temp_j, rng) {
+                cur_m = m
+                cur_s = s
+                if _better(m, s, top_m, top_s) {
+                    top_m = m
+                    top_s = s
+                    for q in 0..len(top) {
+                        top[q] = k.vals[q]
+                    }
+                }
+            } else {
+                k.vals[i] = old
+            }
+        }
+        for q in 0..len(top) {
+            k.vals[q] = top[q]
+        }
+        let r = learn(k, miss_fn, score_fn, rounds)
+        evals = evals + r.evals
+        if _better(r.miss, r.score, best.miss, best.score) {
+            best = r
+            for q in 0..len(saved) {
+                saved[q] = k.vals[q]
+            }
+        } else {
+            for q in 0..len(saved) {
+                k.vals[q] = saved[q]
+            }
+        }
+    }
+    return Learned { evals: evals, ..best }
+}
+
 # ------------------------------------------------------------------ gradients
 
 # d miss(s, v) / d v: -1, 0 or +1 (miss is piecewise linear in v; at a kink, the side that leaves the valid set).
@@ -662,8 +821,9 @@ fn _clamp(v, lo, hi) { return max(lo, min(hi, v)) }
 # test the clauses sym cannot decide at sym.probes().
 type Task = { miss: fn(list[int]) -> int, score: fn(list[int]) -> int, grad: fn(list[int]) -> (list[int], list[int]), claims: fn(list[int]) -> list[Option[sym.Claim]], holds: fn(list[int], int, int) -> logic }
 
-# method: "search" (learn), "explore" (explore) or "gradient" (descend); rounds, tries and seed as there.
-type Plan = { method: str, rounds: int, tries: int, seed: int }
+# method: "search" (learn), "explore" (explore), "gradient" (descend) or "anneal" (anneal); rounds, tries, seed and
+# temp as there.
+type Plan = { method: str, rounds: int, tries: int, seed: int, temp: int }
 
 # The outcome of a `learn` block:
 #   vals, miss, score, evals    as in Learned (summed over the counterexample rounds)
@@ -694,6 +854,9 @@ fn _probe(task, vals, j, why) {
 fn _run_method(k, task, plan) {
     if plan.method == "gradient" { return descend(k, task.miss, task.score, task.grad, plan.rounds) }
     if plan.method == "explore" { return explore(k, task.miss, task.score, plan.rounds, plan.tries, 3, plan.seed) }
+    if plan.method == "anneal" {
+        return anneal(k, task.miss, task.score, plan.rounds, plan.tries, plan.temp, plan.seed)
+    }
     return learn(k, task.miss, task.score, plan.rounds)
 }
 
@@ -755,7 +918,9 @@ fn task(miss_fn, score_fn, grad_fn, claims_fn, holds_fn) {
     return Task { miss: miss_fn, score: score_fn, grad: grad_fn, claims: claims_fn, holds: holds_fn }
 }
 
-fn plan(method, rounds, tries, seed) { return Plan { method: method, rounds: rounds, tries: tries, seed: seed } }
+fn plan(method, rounds, tries, seed, temp) {
+    return Plan { method: method, rounds: rounds, tries: tries, seed: seed, temp: temp }
+}
 
 # The starting value of a knob in [lo, hi] without `= init`: 0 when in range, else the end nearer to 0.
 fn default_init(lo, hi) { return _clamp(0, lo, hi) }
