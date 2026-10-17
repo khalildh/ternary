@@ -104,7 +104,17 @@ typedef struct thread_rec {
     // cache since they were last added to since_gc (merged at every slow-path allocation).
     void *cache[NCLASSES][2];
     size_t pending;
+    int64_t *xregs;  // x86-64: the thread's ARM registers kept in memory (tern/rt_x86.c), scanned as roots
 } thread_rec;
+
+#if defined(__x86_64__)
+int64_t *rt_x86_regs(void);
+#define XREGS() rt_x86_regs()
+#define XREGS_WORDS 32
+#else
+#define XREGS() ((int64_t *)0)
+#define XREGS_WORDS 0
+#endif
 
 static thread_rec main_rec, *threads;
 static __thread thread_rec *self_rec;
@@ -134,6 +144,7 @@ static void init(void) {
     for (int c = NCLASSES - 1; c >= 0; c--)
         for (uint32_t s = 0; s <= class_size[c] / 16; s++) size_to_class[s] = (uint8_t)c;
     main_rec.stack_hi = (uintptr_t)rt_stack_hi(pthread_self());
+    main_rec.xregs = XREGS();
     threads = self_rec = &main_rec;
     const char *e = getenv("TERN_GC_STRESS");
     stress = e && *e && *e != '0';
@@ -341,10 +352,12 @@ static void __attribute__((noinline)) collect_from(void *sp) {
             mark_word((uintptr_t)t->root);
             if (t == self_rec || !t->stack_hi) continue;
             mark_range(&t->regs, (char *)&t->regs + sizeof t->regs);
+            if (t->xregs) mark_range(t->xregs, t->xregs + XREGS_WORDS);
             mark_range((void *)t->sp, (void *)t->stack_hi);
         }
     }
     mark_range(sp, (void *)self_rec->stack_hi);
+    if (XREGS_WORDS) mark_range(XREGS(), XREGS() + XREGS_WORDS);
     if (globals_lo) mark_range(globals_lo, globals_hi);
     if (extra_lo) mark_range(extra_lo, extra_hi);
     drain();
@@ -383,6 +396,7 @@ static thread_rec *me(void) {
     if (!self_rec) {  // a thread rt_conc.c did not start (e.g. a C worker): adopt it, for good
         thread_rec *t = calloc(1, sizeof *t);
         t->stack_hi = (uintptr_t)rt_stack_hi(pthread_self());
+        t->xregs = XREGS();
         self_rec = t;
         pthread_mutex_lock(&gc_lock);  // (not yet in `threads`, so no collection waits for us)
         t->next = threads, threads = t;
@@ -450,6 +464,7 @@ void rt_gc_thread_start(void *rec) {
     self_rec = t;
     pthread_mutex_lock(&gc_lock);
     t->stack_hi = (uintptr_t)rt_stack_hi(pthread_self());
+    t->xregs = XREGS();
     __atomic_store_n(&t->safe, 0, __ATOMIC_RELEASE);
     pthread_mutex_unlock(&gc_lock);
 }

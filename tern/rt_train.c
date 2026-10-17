@@ -14,7 +14,7 @@
 // rows in blocks of 64) and v_c split into balanced base-16 digits (2 digits when every
 // s_t x_t[c] is int8, else 4 for int16), so each column is the forward kernel over T/3 groups.
 
-#include <arm_neon.h>
+#include "rt_neon.h"
 #include "rt_platform.h"
 #include <stdint.h>
 #include <stdio.h>
@@ -137,11 +137,15 @@ static trits_t *trits_new_dense(const int8_t *d, int64_t rows, int64_t cols) {
 static uint8x16_t pick[2][2][3];
 static void init_pick(void *unused) {
     (void)unused;
+    uint8_t bytes[2][2][3][16];  // (lanes are loaded, not subscripted: x86's SIMDe vectors index 64-bit lanes)
     for (int e = 0; e < 32; e++)
         for (int k = 0; k < 3; k++) {
             int t = e < 27 ? (k == 0 ? e % 3 : k == 1 ? e / 3 % 3 : e / 9) - 1 : 0;
-            for (int s = 0; s < 2; s++) pick[s][e / 16][k][e % 16] = t == 0 ? 6 : (t < 0 ? 8 : 0) + 3 * s + k;
+            for (int s = 0; s < 2; s++) bytes[s][e / 16][k][e % 16] = t == 0 ? 6 : (t < 0 ? 8 : 0) + 3 * s + k;
         }
+    for (int s = 0; s < 2; s++)
+        for (int h = 0; h < 2; h++)
+            for (int k = 0; k < 3; k++) pick[s][h][k] = vld1q_u8(bytes[s][h][k]);
 }
 static void build_luts(const int8_t *lh, int64_t groups, int8_t *luts) {
     static dispatch_once_t once;  // thread-safe lazy init

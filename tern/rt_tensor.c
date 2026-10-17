@@ -17,7 +17,7 @@
 
 #pragma clang fp contract(off)
 
-#include <arm_neon.h>
+#include "rt_neon.h"
 #include <fcntl.h>
 #include <math.h>
 #include <stdint.h>

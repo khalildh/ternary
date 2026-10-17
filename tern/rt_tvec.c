@@ -23,7 +23,7 @@
 // may keep a reference clears it (tern/compiler.py tvec_borrows), so a loop of writes copies
 // once and then writes in place. Only rt_tvec_set sets it; every other tvec starts with 0.
 
-#include <arm_neon.h>
+#include "rt_neon.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
