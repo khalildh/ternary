@@ -410,7 +410,15 @@ static thread_rec *me(void) {
 void __attribute__((noinline)) rt_gc_enter_safe(void) {
     thread_rec *t = me();
     setjmp(t->regs);
-    t->sp = (uintptr_t)__builtin_frame_address(0);
+    // The scan starts at the stack pointer: below everything this frame saved (x86-64 pushes the
+    // callee-saved registers below the frame record, so the frame address would miss them).
+    uintptr_t sp;
+#if defined(__x86_64__)
+    __asm__ volatile("movq %%rsp, %0" : "=r"(sp));
+#else
+    __asm__ volatile("mov %0, sp" : "=r"(sp));
+#endif
+    t->sp = sp;
     __atomic_store_n(&t->safe, 1, __ATOMIC_RELEASE);
 }
 

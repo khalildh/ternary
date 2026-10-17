@@ -1130,7 +1130,7 @@ static inline u128 w_udiv(u128 a, u128 b, u128 *r) {  // (64-bit divisions where
         *r = a & (b - 1);
         return a >> k;
     }
-    if (!(a >> 64)) {
+    if (!(a >> 64) && !(b >> 64)) {  // (both: a wide b truncated to 64 bits could be 0)
         uint64_t x = (uint64_t)a, y = (uint64_t)b;
         *r = x % y;
         return x / y;

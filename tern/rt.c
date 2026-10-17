@@ -831,7 +831,8 @@ void rt_print_float(int64_t bits) {
 
 void rt_print_floats(const fvec_t *x) {
     printf("<floats [");
-    for (int64_t i = 0; i < x->len && i < 4; i++) printf("%s%.4g", i ? ", " : "", x->v[i]);
+    for (int64_t i = 0; i < x->len && i < 4; i++)  // (nan unsigned: x86's default nan has the sign bit set)
+        printf(isnan(x->v[i]) ? "%snan" : "%s%.4g", i ? ", " : "", x->v[i]);
     printf("%s] len %lld>", x->len > 4 ? ", ..." : "", (long long)x->len);
 }
 

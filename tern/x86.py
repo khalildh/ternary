@@ -55,6 +55,13 @@ CC_FCMP = {"gt": ("a", False), "ge": ("ae", False), "lt": ("b", False), "le": ("
 INVERT = {"e": "ne", "ne": "e", "l": "ge", "ge": "l", "g": "le", "le": "g", "ae": "b", "b": "ae", "a": "be",
           "be": "a", "o": "no", "no": "o", "s": "ns", "ns": "s", "p": "np", "np": "p"}
 
+# The runtime's C functions with more than 6 integer parameters: SysV passes the 7th and 8th (x6, x7) on the
+# stack, below the ones ARM already passes there (tests/test_x86.py checks the list against the C sources).
+STACK_ARGS = {"rt_batch_op", "rt_bl_bwd_gpu", "rt_bl_glu_gpu", "rt_bq_dot", "rt_bq_ew", "rt_bq_norm",
+              "rt_bq_norm_bwd", "rt_bq_rope", "rt_bq_tu_update", "rt_gpu_par_reduce", "rt_iattn_gpu",
+              "rt_ihead_gpu", "rt_scatter_wadd_gpu", "rt_spawn", "rt_t_gpu_fused", "rt_take_wsum_gpu",
+              "rt_tgpu_bitlinear_bwd", "rt_tgpu_glu_bwd", "rt_tmm_gpu"}
+
 FLAG_READERS = {"cset", "csetm", "csel", "cneg", "cinc", "ccmn", "ccmp"}
 FLAG_WRITERS = {"cmp", "cmn", "tst", "adds", "subs", "ands", "fcmp", "ccmn", "ccmp"}
 
@@ -1002,7 +1009,7 @@ class X86:
             self.e(f"call {name}")
             j = self.call_end(i)
         else:  # C: arguments 7 and 8 on the stack, the result in rax (rdx)
-            stack = self.x67
+            stack = self.x67 or name in STACK_ARGS
             if stack:
                 self.e("leaq -16(%rsp), %rsp", f"movq %fs:{TLS}@tpoff+48, %r11", "movq %r11, (%rsp)",
                        f"movq %fs:{TLS}@tpoff+56, %r11", "movq %r11, 8(%rsp)")
