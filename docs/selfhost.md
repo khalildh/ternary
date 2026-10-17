@@ -209,7 +209,8 @@ Output: the assembly, or `ERROR <the TernError's text>` (exit status 1), or `UNS
 | `par.tern` | the body rules of parallel loops | `parallel.analyze` |
 | `ranges.tern` | interval analysis deciding which `+ - * <<` skip the overflow check (exact bounds as rationals) | `ranges.py` |
 | `gen.tern` | code generation: storage and registers, monomorphized instances, closures, ints with the fast / slow paths, constant folding, division by constants, user types and their print / == / hash helpers, maps (std functions), tasks and copy descriptors, safepoints, parallel bodies and their Metal kernels (`msl.py`), extern calls, peephole, the position table and DWARF | `CodeGen`, `DataGen`, `peephole`, `msl.py`, `kernels.py` |
-| `main.tern` | the driver (also `--types`: every node's type, `--reader`) | `compile_source` |
+| `main.tern` | the driver (also `--types`: every node's type, `--reader`; `--x86`: print the x86-64 translation) | `compile_source` |
+| `x86.tern` | the x86-64 translation of the ARM64 assembly (docs/linux.md "x86-64"), byte-identical to `x86.to_x86` (`tests/test_tc_x86.py`) | `tern/x86.py`, `target._line` |
 
 It follows compiler.py's *order of work* exactly, since the output depends on it: label and instance
 numbers, string labels, file numbers of the line table, the order constraints are solved in (which
@@ -253,9 +254,24 @@ In the interpreter it is slow: ~1.5 s to start (parsing its 9,800 lines), then r
 lines per second (the 270-line `examples/algorithms/nulldb.tern`: ~25 s; compiling itself, a 780 KB
 dump: about 10 minutes on a loaded 4-core Linux machine; `tests/test_tc.py` takes ~2.5 minutes there). `ast.read_sx` reads the dump about 1.5x faster than `std/sexpr.tern` in the
 interpreter (fewer interpreted steps per byte; same tree, `main.tern --reader` checks it). Compiled, it
-should be about as fast as compiler.py.
+is native: compiling itself takes ~16 s (x86-64, translated: most of it in the collector), against
+~5 s for compiler.py.
 
-### Bootstrap (on a Mac)
+### Bootstrap
+
+`uv run python scripts/bootstrap.py` runs it natively, on an ARM64 Mac or Linux machine or an x86-64 Linux
+one (where tc emits x86-64 with `--x86`, tern/tc/x86.tern, [linux.md](linux.md#x86-64)):
+
+1. **Stage 0.** compiler.py builds tern/tc into `tc0`.
+2. **Stage 1.** `tc0` compiles tern/tc. Its assembly must equal compiler.py's, and it is linked with the C
+   runtime into `tc1`.
+3. **Stage 2.** `tc1`, the compiler compiled by itself, compiles tern/tc again. Its output must equal
+   stage 1's: the fixed point.
+
+On a loaded 4-core x86-64 Linux machine, stage 0 takes about 7 s, and stages 1 and 2 about 16 s each.
+Run in the interpreter, the same work takes 10 minutes or more.
+
+By hand (on a Mac):
 
 1. Compile the compiler in tern with the Python compiler: `uv run python -m tern.compiler
    tern/tc/main.tern -o build/ternc` (its imports resolve next to `main.tern`).
@@ -275,5 +291,5 @@ should be about as fast as compiler.py.
 - Linking in tern: imports, the prelude and the std modules a program uses, builtin-value wrappers and
   `datatypes.check_program`'s static checks (exhaustiveness, ...) are done by Python before the dump.
 - The rule pass (`TERN_RULES`, track 1) and `TERN_FUSE=0` are not looked at (their defaults are assumed).
-- Assembling and linking (`compiler.build`: clang and the C runtime) stay outside.
+- Assembling and linking (clang and the C runtime) stay outside (`scripts/bootstrap.py` drives them).
 - Speed in the interpreter (the corpus test keeps to small programs).

@@ -6,7 +6,7 @@
 // (v + 2^(s-1)) >> s (round half up, arithmetic shift), divisions are of non-negative
 // numbers (floor), saturation clamps to the stated width. No floating point anywhere.
 
-#include <arm_neon.h>
+#include "rt_neon.h"
 #include "rt_platform.h"
 #include <stdint.h>
 #include <stdio.h>

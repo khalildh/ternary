@@ -4566,6 +4566,8 @@ RUNTIMES = [RUNTIME_C, RUNTIME_TVEC_C, RUNTIME_NUMBERS_C, RUNTIME_GC_C, RUNTIME_
             RUNTIME_INT_PARAMS_C, RUNTIME_INT_STEP_C, RUNTIME_TENSOR_C, RUNTIME_TENSOR_GPU_C]
 if target.LINUX:  # (tern/target.py)
     RUNTIMES = [r for r in RUNTIMES if r.suffix != ".m"] + [RUNTIME_NOGPU_C, RUNTIME_CUDA_C]
+    if target.X86:  # register slots, rt_call_closure and the matvec kernel for translated code (tern/x86.py)
+        RUNTIMES.append(Path(__file__).with_name("rt_x86.c"))
 CFLAGS = ["-O2"]
 OBJCFLAGS = ["-fobjc-arc"]  # extra flags for .m runtimes
 FRAMEWORKS = target.FRAMEWORKS
@@ -4654,7 +4656,7 @@ def binary_cache_path(asm, objs, link_flags):
     if os.environ.get("TERN_NO_BINARY_CACHE", "") not in ("", "0"):
         return None
     h = hashlib.sha256()
-    for part in [asm, _clang_version(), *(Path(o).name for o in objs), *CFLAGS, *FRAMEWORKS, *link_flags,
+    for part in [asm, target.asm_key(), _clang_version(), *(Path(o).name for o in objs), *CFLAGS, *FRAMEWORKS, *link_flags,
                  *(f"{k}={os.environ.get(k, '')}" for k in ("SDKROOT", "MACOSX_DEPLOYMENT_TARGET", "LIBRARY_PATH",
                                                              "DEVELOPER_DIR", "CPATH"))]:
         h.update(part.encode() + b"\0")

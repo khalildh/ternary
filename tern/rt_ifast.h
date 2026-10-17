@@ -4,7 +4,7 @@
 // exhaustively over the loss's numerators for the smallest and largest row sums; iexp4 against
 // intref.iexp on its whole domain.
 #pragma once
-#include <arm_neon.h>
+#include "rt_neon.h"
 #include <stdint.h>
 
 // ---- floor(n / S) for many n and one S, by multiply-high: no divide instruction
