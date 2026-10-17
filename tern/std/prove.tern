@@ -269,6 +269,11 @@ fn _cmp(op, a, b) {
 fn feasible(conds) {
     if is_none(intervals(conds)) { return false }
     if is_none(equalities(conds)) { return false }
+    for (op, a, b) in conds {   # a != b where the facts force a == b
+        if op == "!=" {
+            if entails(conds, "==", a, b) { return false }
+        }
+    }
     return infeasible(lin_constraints(conds)) == false
 }
 
@@ -798,14 +803,53 @@ fn _math_zero(conds, ld) {
     return infeasible(_with_all(cons, _ineq(">", ld, zero)))
 }
 
+# [(v, k)] for the variables among vs that the conditions fix to one value k: an interval of one point, or an
+# end of v's interval that the linear facts show is also its other end (v <= 0 with -v <= 0).
+fn pinned(conds, vs) {
+    let box = unwrap_or(intervals(conds), [])
+    let out = []
+    let cons = []
+    let have_cons = false
+    for v in vs {
+        match _box_of(box, v) {
+            Some((lo, hi)) => {
+                if lo == hi {
+                    push(out, (v, lo))
+                } else {
+                    if have_cons == false {
+                        cons = lin_constraints(conds)
+                        have_cons = true
+                    }
+                    let done = false
+                    for k in [lo, hi] {
+                        if done == false & abs(k) < INT_MAX {
+                            if infeasible(_with(cons, _lin([(v, _R1)], rational(1 - k)))) {
+                                if infeasible(_with(cons, _lin([(v, -_R1)], rational(k + 1)))) {
+                                    push(out, (v, k))
+                                    done = true
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            None => ()
+        }
+    }
+    return out
+}
+
 # Is d zero at every point the conditions allow? True only when shown: d is 0 as a polynomial; or after
-# substituting variables the conditions make equal; or the linear facts force d to 0; or every variable of d is
-# confined to a finite interval (at most `limit` points in all) and d is 0 at each point.
+# substituting variables the conditions make equal (or fix to a constant); or the linear facts force d to 0; or
+# every variable of d is confined to a finite interval (at most `limit` points in all) and d is 0 at each point.
 fn zero_on(d0, conds, limit) {
     let d = d0
     if _is_zero(d) { return true }
     for (v, u) in unwrap_or(equalities(conds), []) {
         d = sym.poly_subst(d, v, sym.poly_var(u))
+    }
+    for (v, k) in pinned(conds, _sorted_ids(_vars_of(d))) {
+        d = sym.poly_subst(d, v, _pc(k))
     }
     if _is_zero(d) { return true }
     if math_zero(conds, d) { return true }
@@ -1101,6 +1145,7 @@ fn to_e(n, slots) {
         if op == "&" { return EAnd(n, to_e(_f(n, 1), slots), to_e(_f(n, 2), slots)) }
         if op == "&&" { return EAndThen(n, to_e(_f(n, 1), slots), to_e(_f(n, 2), slots)) }
         if op == "||" { return EOrElse(n, to_e(_f(n, 1), slots), to_e(_f(n, 2), slots)) }
+        if op == "|" { return EOrElse(n, to_e(_f(n, 1), slots), to_e(_f(n, 2), slots)) }   # same truth on the prover's pure conditions
         if _is_cmp(op) { return ECmp(n, op, to_e(_f(n, 1), slots), to_e(_f(n, 2), slots)) }
         if op == "<<" {
             let r = _int_lit(_f(n, 2))
@@ -2617,12 +2662,17 @@ fn _cwhile(run, c, body, env) {
 }
 
 # A text naming inputs (that satisfy requires) where an ensures fails, by running the functions concretely at
-# the probes (all of them for one variable, the first 12 for two, the first 6 beyond); or None.
+# the probes (all of them for one variable, the first 12 for two, the first 6 beyond, with +-INT_MAX, where sums
+# and differences wrap); or None.
 fn counterexample(th, funcs) {
     let n = len(th.params)
     let probes = PROBES
     if n == 2 { probes = PROBES[0..12] }
     if n > 2 { probes = PROBES[0..6] }
+    if n >= 2 {
+        push(probes, INT_MAX)
+        push(probes, -INT_MAX)
+    }
     let idx = []
     for _ in 0..n {
         push(idx, 0)

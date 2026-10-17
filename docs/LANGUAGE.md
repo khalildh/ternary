@@ -3548,10 +3548,12 @@ about a recursive function f that it calls with exactly its variables, as in `en
 f's body, a recursive call f(a) is replaced by what the theorem says about f(a). That requires the theorem's
 `requires` to hold at a, and m at a to be >= 0 and smaller than at the theorem's own variables.
 
-**Reasoning about conditions.** Path conditions and invariants are facts. Comparisons of a variable with a
-constant give intervals: `!=` tightens an end, an empty interval drops the path, and a finite one is checked
-point by point. Linear facts are decided by Fourier-Motzkin over the integers, and comparisons of two variables
-give equalities. A comparison is about wrapped values, so a side like `i + 1` counts as the integer i + 1 only
+**Reasoning about conditions.** Path conditions and invariants are facts; `&` and `|` combine comparisons
+(`requires c == 0 | c == 1` gives two paths). Comparisons of a variable with a constant give intervals: `!=`
+tightens an end, an empty interval drops the path, a one-point interval (or one the linear facts close, as
+`b <= 0` with `-b <= 0`) substitutes the constant, and a finite one is checked point by point. Linear facts are
+decided by Fourier-Motzkin over the integers, and comparisons of two variables give equalities (`a != b` where the
+facts force `a == b` drops the path). A comparison is about wrapped values, so a side like `i + 1` counts as the integer i + 1 only
 once the facts show it can't wrap (`i < n` gives `i + 1 <= n` because n <= INT_MAX). That's why a loop counter
 usually needs `invariant 0 <= i` as well. What can't be shown leaves the path possible, which can make a true
 theorem unprovable, never a false one proved.
