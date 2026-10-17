@@ -100,7 +100,7 @@ fn free_phase(c: E.Chain, x: tensor[trit, 2]) -> list[tensor[trit, 2]] {
 fn forward(c: E.Chain, x: tensor[trit, 2]) -> list[tensor[trit, 2]] {
     let xs = E.chain_states(c, shape(x)[0])
     assign(xs[0], x)
-    assign(xs[1], E.descend(xs[1], x @ transpose(c.W[0]) + c.b[1], c.d))
+    assign(xs[1], E.descend(xs[1], x @ transpose(c.W[0]) + c.b[1], c.d[1]))
     return xs
 }
 
@@ -119,7 +119,7 @@ fn step(c: E.Chain, st: list[U.TState], x: tensor[trit, 2], Y: tensor[int64, 2],
         let out = xs[1] @ transpose(c.W[1]) + c.b[2]
         let e = cast(where(lt(Y * out, MARGIN), -Y, 0), "trit")   # -y where y * out is below the margin
         let hpre = x @ transpose(c.W[0]) + c.b[1]
-        let near = le(abs(abs(hpre) - c.d), WINDOW)
+        let near = le(abs(abs(hpre) - c.d[1]), WINDOW)
         let eh = cast(e @ c.W[1], "trit") * near
         push(G, transpose(eh) @ x)
         push(G, transpose(e) @ xs[1])
@@ -140,7 +140,7 @@ fn step(c: E.Chain, st: list[U.TState], x: tensor[trit, 2], Y: tensor[int64, 2],
     }
     let flips = 0
     for l in 0..len(G) { flips = flips + U.update(c.W[l], st[l], G[l], ETA, GAMMA) }
-    for l in 1..len(gb) { E.bias_step(c.b[l], gb[l], BIAS_TH, BIAS_MAX) }
+    for l in 1..len(gb) { E.level_step(c.b[l], gb[l], BIAS_TH, -BIAS_MAX, BIAS_MAX) }
     return flips
 }
 

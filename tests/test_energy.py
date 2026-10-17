@@ -157,17 +157,21 @@ def test_sampler_follows_boltzmann():
     assert abs((s0 == 0).mean() - 1 / 3) < 0.01
 
 
-def test_bias_step():
+def test_level_steps():
     src = """
 import energy as E
 let a = [tensor([[1, 0, -1], [1, 1, 0]], "trit")]
 let b = [tensor([[-1, 0, -1], [-1, 1, 1]], "trit")]
 let g = E.chain_bias_grads(a, b)
 let bias = tensor([0, 8, -3], "int64")
-E.bias_step(bias, tensor([5, 9, -2], "int64"), 4, 8)
-print(g[0], bias)
+E.level_step(bias, tensor([5, 9, -2], "int64"), 4, -8, 8)
+let dg = E.chain_crystal_grads(a, b)
+let d = tensor([0, 2, 1], "int64")
+E.level_step(d, tensor([-5, 9, 0], "int64"), 4, 0, 3)
+print(g[0], bias, dg[0], d)
 """
-    assert run(src) == "<tensor int64 [3]: [4, 0, -1]> <tensor int64 [3]: [-1, 7, -3]>\n"
+    assert run(src) == ("<tensor int64 [3]: [4, 0, -1]> <tensor int64 [3]: [-1, 7, -3]> "
+                        "<tensor int64 [3]: [0, 0, 1]> <tensor int64 [3]: [1, 1, 1]>\n")
 
 
 def test_errors():
@@ -207,7 +211,7 @@ def test_rbm_detects_anomalies(tmp_path):
 
     sp = data.synth(0, n_normal=1500, n_anom=150)[0]
     th = [0.25, 1.0]
-    s, out = run_rbm(code(sp.train, th), code(sp.test, th), 32, 3, 1, 65536)
+    s, out = run_rbm(code(sp.train, th), code(sp.test, th), 32, 8, 1, 65536)
     assert auroc(s, sp.labels) > 0.8, out
 
 

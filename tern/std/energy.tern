@@ -187,19 +187,23 @@ fn memory(P: tensor[trit, 2], th, d) -> Ising {
 
 # ------------------------------------------------------------------ Chain: layered ternary couplings
 
-# W[l] (n_{l+1}, n_l) couples layer l and l + 1; b[l] is layer l's bias; one crystal field d for every unit.
-type Chain = { W: list[tensor[ptrit, 2]], b: list[tensor[int64, 1]], d: int }
+# W[l] (n_{l+1}, n_l) couples layer l and l + 1; b[l] and d[l] are layer l's biases and crystal fields (one
+# per unit, d >= 0: a learned price of activity, which an RBM needs to give rarely active inputs high energy).
+type Chain = { W: list[tensor[ptrit, 2]], b: list[tensor[int64, 1]], d: list[tensor[int64, 1]] }
 
-# A chain with layer widths `sizes`, random ternary couplings (density: percent nonzero) and zero biases.
+# A chain with layer widths `sizes`, random ternary couplings (density: percent nonzero), zero biases and the
+# crystal field d on every unit.
 fn chain(sizes: list[int], density, d, seed) -> Chain {
     if d < 0 { panic("energy.chain: the crystal field d must be >= 0") }
     let W: list[tensor[ptrit, 2]] = []
     let b: list[tensor[int64, 1]] = []
+    let ds: list[tensor[int64, 1]] = []
     for l in 0..len(sizes) {
         push(b, zeros("int64", [sizes[l]]))
+        push(ds, zeros("int64", [sizes[l]]) + d)
         if l + 1 < len(sizes) { push(W, cast(random_trits(sizes[l + 1], sizes[l], density, seed, l), "ptrit")) }
     }
-    return Chain { W: W, b: b, d: d }
+    return Chain { W: W, b: b, d: ds }
 }
 
 # Fresh zero states (B, n_l) for every layer.
@@ -217,12 +221,12 @@ fn chain_fields(c: Chain, xs: list[tensor[trit, 2]], l) -> tensor[int64, 2] {
     return h
 }
 
-# The energy of every row: sum_l (d |x_l|^2 - b_l.x_l) - sum_l x_{l+1}.(W_l x_l).
+# The energy of every row: sum_l (d_l.x_l^2 - b_l.x_l) - sum_l x_{l+1}.(W_l x_l).
 fn chain_energy(c: Chain, xs: list[tensor[trit, 2]]) -> tensor[int64, 1] {
     let e = zeros("int64", [shape(xs[0])[0]])
     for l in 0..len(xs) {
         let x = cast(xs[l], "int64")
-        e = e + tsum(x * x) * c.d - tsum(x * c.b[l])
+        e = e + tsum(x * x * c.d[l]) - tsum(x * c.b[l])
         if l + 1 < len(xs) { e = e - tsum(cast(xs[l + 1], "int64") * (xs[l] @ transpose(c.W[l]))) }
     }
     return e
@@ -260,7 +264,7 @@ fn chain_settle(c: Chain, xs: list[tensor[trit, 2]], clamp: list[logic], ext: te
             if -clamp[l] {
                 let h = chain_fields(c, xs, l)
                 if l == L - 1 { h = h + ext }
-                let nx = descend(xs[l], h, c.d)
+                let nx = descend(xs[l], h, c.d[l])
                 moved = moved + changed(nx, xs[l])
                 assign(xs[l], nx)
             }
@@ -279,7 +283,7 @@ fn chain_gibbs(c: Chain, xs: list[tensor[trit, 2]], clamp: list[logic], ext: ten
         if -clamp[l] {
             let h = chain_fields(c, xs, l)
             if l == L - 1 { h = h + ext }
-            assign(xs[l], sample(h, c.d, beta, seed, k))
+            assign(xs[l], sample(h, c.d[l], beta, seed, k))
             k = k + 1
         }
     }
@@ -311,10 +315,22 @@ fn chain_bias_grads(free: list[tensor[trit, 2]], nudged: list[tensor[trit, 2]]) 
     return g
 }
 
-# An integer step on biases, in place: b <- clamp(b - sign(g), -bmax, bmax) where |g| > th (sign descent on
-# small integer levels; the biases stay exact integers, no latent copy).
-fn bias_step(b: tensor[int64, 1], g: tensor[int64, 1], th, bmax) {
-    assign(b, clamp(b - cast(gt(g, th), "int64") + cast(lt(g, -th), "int64"), -bmax, bmax))
+# The crystal fields' contrastive gradients: g_l = sum over the rows of x_l^2 (nudged) - x_l^2 (free) (dE/dd = x^2,
+# so the sign is the biases' flipped).
+fn chain_crystal_grads(free: list[tensor[trit, 2]], nudged: list[tensor[trit, 2]]) -> list[tensor[int64, 1]] {
+    let g: list[tensor[int64, 1]] = []
+    for l in 0..len(free) {
+        let a = cast(free[l], "int64")
+        let b = cast(nudged[l], "int64")
+        push(g, tsum(transpose(b * b - a * a)))
+    }
+    return g
+}
+
+# An integer step on biases or crystal fields, in place: t <- clamp(t - sign(g), lo, hi) where |g| > th (sign
+# descent on small integer levels: they stay exact integers, with no latent copy). Crystal fields need lo >= 0.
+fn level_step(t: tensor[int64, 1], g: tensor[int64, 1], th, lo, hi) {
+    assign(t, clamp(t - cast(gt(g, th), "int64") + cast(lt(g, -th), "int64"), lo, hi))
 }
 
 # A copy of a batch of states (to keep the free phase while the nudged one settles).

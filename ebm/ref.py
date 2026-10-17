@@ -102,10 +102,15 @@ def chain_fields(Ws, bs, xs, l):
     return h
 
 
+def _dl(d, l):
+    """Layer l's crystal fields: d is one int for every unit, or a list of per-layer (n_l) arrays."""
+    return d[l] if isinstance(d, list) else d
+
+
 def chain_energy(Ws, bs, d, xs):
     e = np.zeros(xs[0].shape[0], I64)
     for l, x in enumerate(xs):
-        e += d * (x * x).sum(1) - x @ bs[l]
+        e += (_dl(d, l) * x * x).sum(1) - x @ bs[l]
         if l + 1 < len(xs):
             e -= (xs[l + 1] * (x @ Ws[l].T)).sum(1)
     return e
@@ -122,7 +127,7 @@ def chain_settle(Ws, bs, d, xs, clamp, ext, max_sweeps):
                 h = chain_fields(Ws, bs, xs, l)
                 if l == len(xs) - 1:
                     h = h + ext
-                nx = descend(xs[l], h, d)
+                nx = descend(xs[l], h, _dl(d, l))
                 moved += int((nx != xs[l]).sum())
                 xs[l] = nx
         if moved == 0:
@@ -137,7 +142,7 @@ def chain_gibbs(Ws, bs, d, xs, clamp, ext, beta, seed, ctr):
             h = chain_fields(Ws, bs, xs, l)
             if l == len(xs) - 1:
                 h = h + ext
-            xs[l] = sample(h, d, beta, seed, ctr)
+            xs[l] = sample(h, _dl(d, l), beta, seed, ctr)
             ctr += 1
     return xs, ctr
 

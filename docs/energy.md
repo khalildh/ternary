@@ -39,6 +39,8 @@ updated in place.
 | `Ising` | any integers W (n, n), `tensor[int64, 2]` | one unit (a column of the batch) at a time | Hopfield memories |
 | `Chain` | ternary W_l (n_{l+1}, n_l) between neighbouring layers only, packed `ptrit` | a whole layer at once; odd layers, then even ones | EP / CHL, RBMs |
 
+In a `Chain`, the biases b_l and the crystal fields d_l are per unit (int64 vectors), so they can be learned.
+
 The units of a chain layer are conditionally independent given its neighbours. So a block update of a layer is
 exact coordinate descent (or exact Gibbs sampling), and it runs on the BitLinear matmul kernels.
 
@@ -59,7 +61,8 @@ U.update(c.W[l], st[l], G[l], eta, gamma)            # trit_update: the weights 
 ```
 
 Also in the library: `energy`, `fields`, `chain_energy` and `chain_fields` (exact integers); `descend` and
-`sample` (one layer of units); `hebb` and `clip` (couplings); `overlap`, `random_trits` and `copy_states`.
+`sample` (one layer of units); `hebb` and `clip` (couplings); `overlap`, `random_trits` and `copy_states`;
+`chain_bias_grads`, `chain_crystal_grads` and `level_step` (integer steps on biases and crystal fields).
 `ebm/ref.py` is a numpy reference of the same integer algorithms. tests/test_energy.py checks the library
 against it state for state.
 
@@ -108,7 +111,7 @@ output unit per class. Each batch of 32 is trained in three steps:
 3. **Update:** G_l = x_{l+1}ᵀ x_l (free) − x_{l+1}ᵀ x_l (nudged). This lowers the energy of the nudged states
    and raises that of the free ones. G_l goes into the trit update of every layer. The hidden and output biases
    are small integers in [-8, 8]. Each moves by −sign of Σ (x_l free − x_l nudged) when that sum exceeds 4
-   (`energy.chain_bias_grads`, `energy.bias_step`).
+   (`energy.chain_bias_grads`, `energy.level_step`).
 
 The baseline `bp` uses the same network and the same trit update. Its forward pass computes the hidden layer
 from the inputs alone, its output error is sign(y·margin − out), and its hidden error is sign(W₁ᵀ e) where the
@@ -152,40 +155,56 @@ uv run python -m tern examples/energy_ep.tern parity3 ep 60 1        # task meth
 ## RBMs as anomaly detectors (`examples/energy_rbm.tern`, `ebm/rbm_anomaly.py`)
 
 The model is a two-layer chain (visible, hidden) trained by CD-1 at β = 1. The sampling chain is h ~ p(h | v),
-then v' ~ p(v | h), then h' ~ p(h | v'). The gradient G = h'ᵀv' − hᵀv goes into the trit update. A sample's
-anomaly score is its zero-temperature free energy, the energy of its best hidden explanation:
+then v' ~ p(v | h), then h' ~ p(h | v'). The gradient G = h'ᵀv' − hᵀv goes into the trit update. The biases b
+and the per-unit crystal fields d of both layers are trained too: they are small integers that step by one when
+their batch gradient is large enough (`energy.level_step`; b ∈ [-8, 8], d ∈ [0, 8]). A sample's anomaly score
+is its zero-temperature free energy, the energy of its best hidden explanation:
 
 ```
-F0(v) = min_h E(v, h) = d |v|² + Σ_j min(0, d − |(W v)_j|)
+F0(v) = min_h E(v, h) = d_v·v² − b_v·v + Σ_j min(0, d_h,j − |(W v + b_h)_j|)
 ```
 
 This is an exact integer, computed with no sampling. The RBM needs ternary inputs. Each standardized feature is
 coded as one unit per threshold t: sign(x) where |x| > t, else 0.
 
-The data is the synthetic task of anomaly/, 32-d points near a 4-d nonlinear manifold (docs/anomaly_detection.md),
-over 5 seeds. AUROC:
+**The crystal fields matter.** The first version had one fixed d and no biases. It scored synth well (0.933), but
+on `cancer` it was inverted (AUROC 0.095) and on `digits` at chance (0.458). With no per-unit price on activity,
+an input with more active, larger features finds a hidden state with *lower* energy, so the malignant samples
+looked most normal. synth hides this because its anomalies keep every feature's normal distribution. The
+trained d_v makes a unit that is rarely nonzero in the training data expensive, and that fixed both tasks.
 
-| detector | AUROC |
-|---|---:|
-| PCA on the float features | 0.881 ± 0.007 |
-| ternary autoencoder, latent-free (docs/anomaly_detection.md, h = 128) | 0.881 ± 0.008 |
-| float autoencoder (same doc) | 0.975 ± 0.002 |
-| RBM, code t = 0.5 (32 units), h = 64, 20 epochs | 0.878 ± 0.006 |
-| PCA on that code | 0.907 ± 0.004 |
-| RBM, code t = 0.25 / 1.0 (64 units), h = 64, 20 epochs | 0.917 ± 0.012 |
-| PCA on that code | 0.924 ± 0.005 |
-| RBM, code t = 0.25 / 0.75 / 1.25 (96 units), h = 128, 20 epochs | **0.933 ± 0.008** |
-| PCA on that code | 0.915 ± 0.005 |
+AUROC, 20 epochs, 5 seeds (digits: 3 seeds × 10 splits, one per digit). The autoencoder rows are from
+docs/anomaly_detection.md (h = 128):
 
-The multi-threshold code does a lot of the work: PCA on it already beats PCA on the floats, because the
-thresholds act as a fixed nonlinear feature map. With three thresholds, the RBM beats PCA on the same code by
-0.018 AUROC, and it beats the ternary autoencoders by 0.05. It is still 0.04 below the float autoencoder. The
-RBM's weights are 128 × 96 trits, about 3 KB packed. More epochs (40) or a wider hidden layer (256) did not
-help (0.928 for both).
+| detector | synth | cancer | digits |
+|---|---:|---:|---:|
+| PCA on the float features | 0.881 ± 0.007 | **0.948 ± 0.004** | 0.973 ± 0.025 |
+| float autoencoder | **0.975 ± 0.002** | 0.944 ± 0.013 | 0.976 ± 0.006 |
+| ternary autoencoder (latent-free) | 0.881 ± 0.008 | 0.944 ± 0.013 | 0.976 ± 0.005 |
+| RBM, code t = 0.25 / 0.75 / 1.25, h = 128 | 0.967 ± 0.008 | 0.811 ± 0.055 | 0.975 ± 0.024 |
+| PCA on that code | 0.915 ± 0.005 | 0.891 ± 0.013 | **0.989 ± 0.015** |
+
+On synth, which needs a nonlinear model, the coded features with:
+
+| code | RBM | PCA on the code |
+|---|---:|---:|
+| t = 0.5 (32 units), h = 64 | 0.903 ± 0.010 | 0.907 ± 0.004 |
+| t = 0.25 / 1.0 (64 units), h = 64 | 0.945 ± 0.010 | 0.924 ± 0.005 |
+| t = 0.25 / 0.75 / 1.25 (96 units), h = 128 | 0.967 ± 0.008 | 0.915 ± 0.005 |
+
+What this shows:
+
+- **synth:** the all-ternary RBM, with weights of 128 × 96 trits (about 3 KB packed), is within 0.01 of the
+  float autoencoder. It beats the ternary autoencoders by 0.09 and PCA on the same code by 0.05.
+- **Coding:** finer codes help the RBM more than PCA, so the RBM is using the extra thresholds nonlinearly.
+- **digits:** the RBM is level with every other detector. PCA on the code is the best there, at 0.989.
+- **cancer:** the RBM is clearly worse (0.81 against 0.95 for PCA) and varies most between seeds. It has 569
+  samples (about 200 normal ones for training) and its anomalies differ mostly in scale, which a three-level
+  code captures coarsely.
 
 ```sh
 uv run python -m ebm.rbm_anomaly --thresholds 0.25 0.75 1.25 --hidden 128 --epochs 20 --seeds 0 1 2 3 4
-uv run --with scikit-learn python -m ebm.rbm_anomaly --tasks synth cancer digits     # the other tasks
+uv run --with scikit-learn python -m ebm.rbm_anomaly --tasks cancer digits --thresholds 0.25 0.75 1.25 --hidden 128
 ```
 
 ## Simulated annealing as a learner (`learn ... by anneal`)
@@ -209,7 +228,7 @@ docs/adapt.md, LANGUAGE.md §34.
 ## Next
 
 - A finite-temperature free energy for the RBM (log-sum-exp over the three hidden states) instead of F0.
-- Persistent contrastive divergence, and trained biases in the RBM (they are 0 there so far).
+- Persistent contrastive divergence; a finer input code for scale-type anomalies (cancer).
 - EP's dead zone: stochastic phases (Gibbs at finite β instead of descent, so a small nudge shifts the
   statistics without flipping a state), symmetric two-sided nudges (±β), and deeper chains.
 - Modern (dense) Hopfield retrieval, the softmax attention form, against the triadic memories of `triadic/`
