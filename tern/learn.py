@@ -2,7 +2,7 @@
 
     learn fit by gradient {
         knob a in -9..10 = 0                       # a free knob: an int, lo <= a < hi
-        knob w[4]: trit                            # four trit knobs: w is a list
+        knob w[4]: trit                            # four trit knobs: w is a list (`from xs`: starting at xs)
         frozen b = 2                               # must stay the same
         must Near(3 * x + 2, 1) on a * x + b forall x in xs    # for every int x (proved), learned on xs
         must Ascending on sorted_by_knobs(ys) for ys in tests  # on these cases only
@@ -96,7 +96,9 @@ def parse_block(p):
         seen.add(k.name)
     p.uses_learn = True
     p.learn_count = getattr(p, "learn_count", 0) + 1
-    return Lowering(name, method, knobs, clauses, opts, pos, f"_lrn{p.learn_count}").lower()
+    low = Lowering(name, method, knobs, clauses, opts, pos, f"_lrn{p.learn_count}")
+    low.parser = p
+    return low.lower()
 
 
 def _clause(p, block, knobs, clauses, opts):
@@ -125,11 +127,16 @@ def _clause(p, block, knobs, clauses, opts):
             hi = p.expression()
         else:
             raise TernError(f"knob {name}: give its range (`in lo..hi`, lo <= {name} < hi) or `: trit`", p.tok.pos)
-        init = None
+        init = start = None
         if p.at_op("="):
             p.advance()
             init = p.expression()
-        knobs.append(Knob(t.pos, name, size, lo, hi, init, False))
+        elif size is not None and p.at_word("from", 0):
+            p.advance()
+            start = p.expression()
+        kn = Knob(t.pos, name, size, lo, hi, init, False)
+        kn.start = start
+        knobs.append(kn)
         return
     if p.at_word("frozen", 0):
         p.advance()
@@ -148,20 +155,41 @@ def _clause(p, block, knobs, clauses, opts):
                 raise TernError("must: expected `must SPEC on EXPR` (e.g. must Exact(4) on a * 2)", p.tok.pos)
             p.advance()
         on = p.expression()
-        quant = var = dom = hi = None
+        quant = var = dom = hi = req = None
+        names = []
         if p.at_word("for", 0) or p.at_word("forall", 0):
             quant = p.advance().value
             if kind == "minimize" and quant == "forall":
                 raise TernError("minimize: use `for x in ...` (forall is for must lines)", t.pos)
-            var = p.expect("name").value
+            if quant == "forall" and p.at_op("("):
+                lp = p.advance().pos
+                while True:
+                    names.append(p.expect("name").value)
+                    if not p.at_op(","):
+                        break
+                    p.advance()
+                p.expect("op", ")")
+                if len(names) < 2 or len(set(names)) != len(names):
+                    raise TernError("forall (a, b, ...): two or more different names", lp)
+                var = names[0]
+            else:
+                var = p.expect("name").value
+                names = [var]
             if not p.at_word("in", 0):
                 raise TernError(f"expected 'in', got {p.tok.value!r}", p.tok.pos)
             p.advance()
             dom = p.expression()
             if p.at_op(".."):
+                if len(names) > 1:
+                    raise TernError(f"forall ({', '.join(names)}) in ...: give a list of tuples (not a range)", p.tok.pos)
                 p.advance()
                 hi = p.expression()
-        clauses.append(Clause(t.pos, kind, spec, on, quant, var, dom, hi))
+            if quant == "forall" and p.at_word("requires", 0):
+                p.advance()
+                req = p.expression()
+        cl = Clause(t.pos, kind, spec, on, quant, var, dom, hi)
+        cl.names, cl.req = names, req
+        clauses.append(cl)
         return
     if t.kind == "name" and t.value in ("rounds", "tries", "seed"):
         p.advance()
@@ -260,6 +288,11 @@ class Lowering:
             if k.size is None:
                 L.append(f'_lrn_adapt.knob({pre}_k, "{k.name}", {init}, {lo}, {hi} - 1)')
             else:
+                if getattr(k, "start", None) is not None:  # knob w[N] ... from xs: element i starts at xs[i]
+                    sv = self.fresh("from")
+                    L.append(f"let {sv} = {self.P(k.start)}")
+                    L.append(f'assert(len({sv}) == {k.size}, "knob {k.name}[{k.size}] from a list of another length")')
+                    init = f"{sv}[{pre}_i]"
                 L.append(f"for {pre}_i in 0..{k.size} {{")
                 L.append(f'    _lrn_adapt.knob({pre}_k, format("{k.name}[{{}}]", {pre}_i), {init}, {lo}, {hi} - 1)')
                 L.append("}")
@@ -273,8 +306,14 @@ class Lowering:
                 foralls.append(c)
                 if c.hi is not None:
                     L.append(f"let {c.domvar} = _lrn_adapt.range_list({self.P(c.dom)}, {self.P(c.hi)})")
-                else:
+                elif len(c.names) == 1:
                     L.append(f"let {c.domvar} = _lrn_adapt.int_list({self.P(c.dom)})")
+                else:  # a list of tuples: each case as the list of its values
+                    L.append(f"let {c.domvar}: list[list[int]] = []")
+                    L.append(f"for {pre}_t in {self.P(c.dom)} {{")
+                    items = ", ".join(f"{pre}_t.{i}" for i in range(len(c.names)))
+                    L.append(f"    push({c.domvar}, [{items}])")
+                    L.append("}")
             elif c.hi is not None:
                 c.lovar, c.hivar = f"{pre}_lo{j}", f"{pre}_hi{j}"
                 L.append(f"let {c.lovar} = {self.P(c.dom)}")
@@ -284,14 +323,17 @@ class Lowering:
         if foralls:
             L.append(f"let {pre}_cases = [{', '.join(c.domvar for c in foralls)}]")
         else:
-            L.append(f"let {pre}_cases: list[list[int]] = []")
+            L.append(f"let {pre}_cases: list[list[list[int]]] = []")
         L += self.miss_fn() + self.score_fn() + self.grad_fn() + self.claims_fn(foralls) + self.holds_fn(foralls)
         opt = {k: self.P(v) for k, v in self.opts.items()}
         rounds = opt.get("rounds", "30")
         tries = opt.get("tries", "8")
         seed = opt.get("seed", "1")
+        names = "[" + ", ".join("[" + ", ".join(f'"{v}"' for v in c.names) + "]" for c in foralls) + "]"
+        L.append(f"let {pre}_names: list[list[str]] = {names}")
         L.append(f"let {self.name} = _lrn_adapt.fit({pre}_k, _lrn_adapt.task({pre}_miss, {pre}_score, {pre}_grad, "
-                 f'{pre}_claims, {pre}_holds), _lrn_adapt.plan("{self.method}", {rounds}, {tries}, {seed}), {pre}_cases)')
+                 f'{pre}_claims, {pre}_holds, {pre}_names), _lrn_adapt.plan("{self.method}", {rounds}, {tries}, {seed}), '
+                 f'{pre}_cases)')
         bind_at = len(L)
         L += self.bindings(f"{self.name}.vals")
         stmts = self.parse("\n".join(L))
@@ -338,8 +380,12 @@ class Lowering:
             return [ind + b for b in body]
         if c.quant == "for" and c.hi is not None:
             head = f"for {c.var} in {c.lovar}..{c.hivar} {{"
-        else:
+        elif c.quant == "for":
             head = f"for {c.var} in {c.domvar} {{"
+        else:  # forall: each case is the list of the clause's values
+            e = self.fresh("env")
+            head = f"for {e} in {c.domvar} {{"
+            body = [f"let {v} = {e}[{i}]" for i, v in enumerate(c.names)] + body
         return [ind + head] + [ind + "    " + b for b in body] + [ind + "}"]
 
     def miss_call(self, c, on):
@@ -477,46 +523,79 @@ class Lowering:
         return out
 
     # -- claims (forall): sym expressions of the clause, with the knob values in them
-    def sym(self, n, var):
-        """Source building a sym.Expr for n with var as V(0), or None if n is outside what sym can express."""
-        if not mentions(n, {var}):
+    def sym(self, n, vars):
+        """Source building a sym.Expr for n with vars[i] as V(i), or None if n is outside what sym can express."""
+        if not mentions(n, set(vars)):
             return f"_lrn_sym.C({self.P(n)})"
         if isinstance(n, P.Name):
-            return "_lrn_sym.V(0)"
+            return f"_lrn_sym.V({vars.index(n.name)})"
         if isinstance(n, P.Binary) and n.op in ("+", "-", "*"):
-            a, b = self.sym(n.left, var), self.sym(n.right, var)
+            a, b = self.sym(n.left, vars), self.sym(n.right, vars)
             if a is None or b is None:
                 return None
             return f"_lrn_sym.{ {'+': 'Add', '-': 'Sub', '*': 'Mul'}[n.op]}({a}, {b})"
         if isinstance(n, P.Binary) and n.op == "<<" and isinstance(n.right, P.Literal) \
                 and isinstance(n.right.value, int) and n.right.value >= 0:
-            a = self.sym(n.left, var)
+            a = self.sym(n.left, vars)
             return None if a is None else f"_lrn_sym.Shl({a}, {n.right.value})"
         if isinstance(n, P.Unary) and n.op == "-":
-            a = self.sym(n.operand, var)
+            a = self.sym(n.operand, vars)
             return None if a is None else f"_lrn_sym.Neg({a})"
         return None
 
     def claim(self, c):
+        """A polynomial claim (sym.Equal, Close, Between, SignIs), or None."""
         ctor, args = _spec_ctor(c.spec)
-        on = self.sym(c.on, c.var)
-        if on is None or ctor not in INT_SPECS:
+        v = c.names
+        on = self.sym(c.on, v)
+        if on is None or ctor not in INT_SPECS or c.req is not None:
             return None
-        v = c.var
         if ctor == "AnyInt":
             return "_lrn_sym.Equal(_lrn_sym.C(0), _lrn_sym.C(0))"
         if ctor == "Exact" and len(args) == 1:
             t = self.sym(args[0], v)
             return None if t is None else f"_lrn_sym.Equal({on}, {t})"
-        if ctor == "Near" and len(args) == 2 and not mentions(args[1], {v}):
+        if ctor == "Near" and len(args) == 2 and not mentions(args[1], set(v)):
             t = self.sym(args[0], v)
             return None if t is None else f"_lrn_sym.Close({on}, {t}, {self.P(args[1])})"
         if ctor == "Within" and len(args) == 2:
             lo, hi = self.sym(args[0], v), self.sym(args[1], v)
             return None if lo is None or hi is None else f"_lrn_sym.Between({on}, {lo}, {hi})"
-        if ctor == "Sign" and len(args) == 1 and not mentions(args[0], {v}):
+        if ctor == "Sign" and len(args) == 1 and not mentions(args[0], set(v)):
             return f"_lrn_sym.SignIs({on}, {self.P(args[0])})"
         return None
+
+    def piecewise(self, c):
+        """Source of a sym.Holds claim (requires, spec condition) built from the clause's code, with relu, max, min,
+        abs, sign, <=>, `if` and calls of the file's top-level functions (through twins, made at the end of the
+        parse: Twins); or None when the clause is outside that."""
+        ctor, args = _spec_ctor(c.spec)
+        if ctor not in INT_SPECS:
+            return None
+        dyn = set(c.names)
+        st = Stager(self.P, dyn, self.parser.depth == 0, self.parser)
+        try:
+            on = st.pw(c.on)
+            if ctor == "AnyInt":
+                cond = "_lrn_sym.c_true()"
+            elif ctor == "Exact" and len(args) == 1:
+                cond = f"_lrn_sym.c_exact({on}, {st.pw(args[0])})"
+            elif ctor == "Near" and len(args) == 2 and not mentions(args[1], dyn):
+                cond = f"_lrn_sym.c_near({on}, {st.pw(args[0])}, {self.P(args[1])})"
+            elif ctor == "Within" and len(args) == 2:
+                cond = f"_lrn_sym.c_within({on}, {st.pw(args[0])}, {st.pw(args[1])})"
+            elif ctor == "Sign" and len(args) == 1:  # the argument is a trit: as an int Pw
+                t = st.pw(args[0]) if mentions(args[0], dyn) else f"_lrn_sym.lift(int({self.P(args[0])}))"
+                cond = f"_lrn_sym.c_sign({on}, {t})"
+            elif ctor == "OneOf" and len(args) == 1 and not mentions(args[0], dyn):
+                cond = f"_lrn_sym.c_one_of({on}, {self.P(args[0])})"
+            else:
+                return None
+            req = "_lrn_sym.c_true()" if c.req is None else st.cond(c.req)
+        except Unstageable:
+            return None
+        st.commit()
+        return f"_lrn_sym.holds({req}, {cond})"
 
     def claims_fn(self, foralls):
         pre = self.pre
@@ -524,19 +603,416 @@ class Lowering:
         L.append(f"    let {pre}_c: list[Option[_lrn_sym.Claim]] = []")
         for c in foralls:
             cl = self.claim(c)
-            L.append(f"    push({pre}_c, Some({cl}))" if cl else f"    push({pre}_c, None)")
+            if cl:
+                L.append(f"    push({pre}_c, Some({cl}))")
+                continue
+            cl = self.piecewise(c)
+            if cl is None:
+                L.append(f"    push({pre}_c, None)")
+                continue
+            L.append("    if true {")
+            L += [f"        let {v} = _lrn_sym.pvar({i})" for i, v in enumerate(c.names)]
+            L += [f"        push({pre}_c, Some({cl}))", "    }"]
         L += [f"    return {pre}_c", "}"]
         return L
-
 
     def holds_fn(self, foralls):
         pre = self.pre
         L = [f"fn {pre}_holds({pre}_v, {pre}_j, {pre}_x) {{"] + ["    " + b for b in self.bindings(f"{pre}_v")]
         for j, c in enumerate(foralls):
-            L += [f"    if {pre}_j == {j} {{", f"        let {c.var} = {pre}_x",
-                  f"        return {self.miss_call(c, self.P(c.on))} == 0", "    }"]
+            L.append(f"    if {pre}_j == {j} {{")
+            L += [f"        let {v} = {pre}_x[{i}]" for i, v in enumerate(c.names)]
+            if c.req is not None:
+                L.append(f"        if ({self.P(c.req)}) == false {{ return true }}")
+            L += [f"        return {self.miss_call(c, self.P(c.on))} == 0", "    }"]
         L += ["    return true", "}"]
         return L
+
+
+# ------------------------------------------------------------------ claims from code: staging into sym.Pw
+
+
+class Unstageable(Exception):
+    pass
+
+
+BUILTIN_TWINS = {  # builtin -> (arity, the sym function standing for it)
+    "max": (2, "pmax"), "min": (2, "pmin"), "abs": (1, "pabs"), "sign": (1, "psign"), "int": (1, None),
+}
+CMP_OPS = {"<", "<=", "==", "!=", ">", ">="}
+
+
+def _trit_like(n):
+    """Is the static expression n syntactically a trit (lifted with int(...))?"""
+    return isinstance(n, P.TritLit) or (isinstance(n, P.Binary) and n.op == "<=>") or \
+        (isinstance(n, P.Call) and isinstance(n.func, P.Name) and n.func.name == "sign")
+
+
+class Stager:
+    """Source text computing a sym.Pw (an int) or sym.Cond (a logic value) for an expression in which the names
+    in `dyn` hold sym.Pw values (they stand for every int) and everything else is static: evaluated as it is, by
+    the program's own code (placeholders of its AST, through P). Builtins max, min, abs, sign, int and calls of
+    top-level functions with dynamic arguments go through twins (`_lrn_tw_...`), which the parser makes at the
+    end of the file (make_twins); `calls` is False where names could be shadowed (a learn block inside a
+    function), and then such calls are Unstageable. Anything else dynamic is Unstageable."""
+
+    def __init__(self, P_, dyn, calls, parser, local=()):
+        self.Ph, self.dyn, self.calls, self.parser, self.local = P_, set(dyn), calls, parser, set(local)
+        self.requests = []  # (function, mask) twins this code calls; registered by commit() once it is complete
+
+    def commit(self):
+        if self.parser is not None:
+            reqs = getattr(self.parser, "learn_twins", None)
+            if reqs is None:
+                reqs = self.parser.learn_twins = []
+            for r in self.requests:
+                if r not in reqs:
+                    reqs.append(r)
+
+    def is_dyn(self, n):
+        return mentions(n, self.dyn)
+
+    def lift(self, n):
+        if _trit_like(n):
+            return f"_lrn_sym.lift(int({self.Ph(n)}))"
+        return f"_lrn_sym.lift({self.Ph(n)})"
+
+    def pw(self, n):
+        if not self.is_dyn(n):
+            return self.lift(n)
+        if isinstance(n, P.Name):
+            return n.name
+        if isinstance(n, P.Binary) and n.op in ("+", "-", "*"):
+            ctor = {"+": "PAdd", "-": "PSub", "*": "PMul"}[n.op]
+            return f"_lrn_sym.{ctor}({self.pw(n.left)}, {self.pw(n.right)})"
+        if isinstance(n, P.Binary) and n.op == "<<" and isinstance(n.right, P.Literal) \
+                and isinstance(n.right.value, int) and n.right.value >= 0:
+            return f"_lrn_sym.PShl({self.pw(n.left)}, {n.right.value})"
+        if isinstance(n, P.Binary) and n.op == "<=>":
+            return f"_lrn_sym.pcmp3({self.pw(n.left)}, {self.pw(n.right)})"
+        if isinstance(n, P.Unary) and n.op == "-":
+            return f"_lrn_sym.PNeg({self.pw(n.operand)})"
+        if isinstance(n, P.Call) and isinstance(n.func, P.Name) and self.calls and n.func.name not in self.local \
+                and n.func.name not in self.dyn:
+            f = n.func.name
+            if f in BUILTIN_TWINS:
+                if len(n.args) != BUILTIN_TWINS[f][0]:
+                    raise Unstageable(f"{f} with {len(n.args)} arguments")
+                self.requests.append((f, None))
+                return f"_lrn_tw_{f}({', '.join(self.pw(a) for a in n.args)})"
+            mask = "".join("d" if self.is_dyn(a) else "s" for a in n.args)
+            self.requests.append((f, mask))
+            args = ", ".join(self.pw(a) if self.is_dyn(a) else self.Ph(a) for a in n.args)
+            return f"_lrn_tw_{f}__{mask}({args})"
+        raise Unstageable(_what(n))
+
+    def cond(self, n):
+        if not self.is_dyn(n):
+            raise Unstageable("a condition that does not depend on the variables")
+        if isinstance(n, P.Binary) and n.op in CMP_OPS:
+            return f'_lrn_sym.Cmp("{n.op}", {self.pw(n.left)}, {self.pw(n.right)}, 0)'
+        if isinstance(n, P.Binary) and n.op in ("&", "|"):
+            ctor = "CAnd" if n.op == "&" else "COr"
+            return f"_lrn_sym.{ctor}({self.cond(n.left)}, {self.cond(n.right)})"
+        if isinstance(n, P.Unary) and n.op == "-":
+            return f"_lrn_sym.CNot({self.cond(n.operand)})"
+        raise Unstageable(_what(n))
+
+
+def _what(n):
+    if isinstance(n, P.Call) and isinstance(n.func, P.Name):
+        return f"a call of {n.func.name}"
+    if isinstance(n, P.Binary):
+        return f"the operator {n.op}"
+    return type(n).__name__
+
+
+def _assigned_names(stmts, out):
+    """Names bound or assigned anywhere in stmts (not inside nested functions); False if a nested function is
+    found."""
+    ok = True
+    for s in stmts:
+        for n in _walk_stmt(s):
+            if isinstance(n, P.Func):
+                ok = False
+            elif isinstance(n, (P.Let, P.Assign)):
+                out.add(n.name)
+            elif isinstance(n, P.For):
+                out.add(n.var)
+            elif isinstance(n, P.LetPat):
+                from .datatypes import pattern_vars
+                out.update(v.name for v in pattern_vars(n.pattern))
+    return ok
+
+
+def _walk_stmt(n):
+    yield n
+    if isinstance(n, P.Func):
+        return
+    if is_dataclass(n) and not isinstance(n, type):
+        for f in fields(n):
+            v = getattr(n, f.name)
+            if isinstance(v, list):
+                for x in v:
+                    if isinstance(x, P.Node):
+                        yield from _walk_stmt(x)
+            elif isinstance(v, P.Node):
+                yield from _walk_stmt(v)
+
+
+class Twin:
+    """The twin of top-level function f for the binding-time mask (one 's' or 'd' per parameter): the same body
+    run on sym.Pw values for the dynamic parameters, returning a sym.Pw. Static code runs as it is. A variable is
+    dynamic when any assignment to it is (flow-insensitive, to a fixpoint); a static initial value of a dynamic
+    variable is lifted. An `if` on a dynamic condition is allowed only in a tail of the form
+    `if c { return a } [else ...] return b` (no loops or assignments from there on), which becomes PIf(c, a, b);
+    dynamic loop bounds, indexing,
+    matches, nested functions and calls for effect are not (the twin then returns PBad)."""
+
+    def __init__(self, f, mask, parser):
+        self.f, self.mask, self.parser = f, mask, parser
+        self.ph = []
+
+    def P(self, node):
+        self.ph.append(node)
+        return f"_lrnP{len(self.ph) - 1}"
+
+    def name(self):
+        return f"_lrn_tw_{self.f.name}__{self.mask}"
+
+    def source(self):
+        """(source, requests) or raises Unstageable."""
+        f = self.f
+        if len(self.mask) != len(f.params):
+            raise Unstageable(f"{f.name} called with {len(self.mask)} arguments")
+        local = set(f.params)
+        if not _assigned_names(f.body.stmts, local):
+            raise Unstageable(f"{f.name} defines a nested function")
+        dyn = {p for p, m in zip(f.params, self.mask) if m == "d"}
+        while True:  # binding times, to a fixpoint
+            st = Stager(self.P, dyn, True, None, local)
+            grow = set()
+            for s in f.body.stmts:
+                for n in _walk_stmt(s):
+                    if isinstance(n, (P.Let, P.Assign)) and n.name not in dyn and st.is_dyn(n.value):
+                        grow.add(n.name)
+                    if isinstance(n, P.LetPat) and st.is_dyn(n.value):
+                        raise Unstageable("a pattern let of a value that depends on the variables")
+            if not grow:
+                break
+            dyn |= grow
+        self.st = Stager(self.P, dyn, True, None, local)
+        lines = []
+        for p, m in zip(f.params, self.mask):
+            if m == "s" and p in dyn:  # a static parameter assigned dynamic values later
+                lines.append(f"let {p} = _lrn_sym.lift({p})")
+        lines += self.stmts(f.body.stmts)
+        body = "\n".join("    " + x for x in lines)
+        return f"fn {self.name()}({', '.join(f.params)}) {{\n{body}\n}}", self.st.requests
+
+    def stmts(self, stmts):
+        st, out = self.st, []
+        for i, s in enumerate(stmts):
+            if self.static(s):
+                out.append(self.P(s))
+                continue
+            if isinstance(s, P.Let):
+                out.append(f"let {s.name} = {st.pw(s.value)}")
+            elif isinstance(s, P.Assign):
+                out.append(f"{s.name} = {st.pw(s.value)}")
+            elif isinstance(s, P.Return):
+                if s.value is None:
+                    raise Unstageable("a return without a value")
+                out.append(f"return {st.pw(s.value)}")
+            elif isinstance(s, P.If) and st.is_dyn(s.cond):
+                out.append(f"return {self.tail(stmts[i:])}")
+                break
+            elif isinstance(s, P.If):
+                out.append(f"if {self.P(s.cond)} {{")
+                out += ["    " + x for x in self.stmts(s.then.stmts)]
+                if s.orelse is not None:
+                    out.append("} else {")
+                    els = s.orelse.stmts if isinstance(s.orelse, P.Block) else [s.orelse]
+                    out += ["    " + x for x in self.stmts(els)]
+                out.append("}")
+            elif isinstance(s, P.While) and not st.is_dyn(s.cond):
+                out.append(f"while {self.P(s.cond)} {{")
+                out += ["    " + x for x in self.stmts(s.body.stmts)]
+                out.append("}")
+            elif isinstance(s, P.For) and not st.is_dyn(s.lo) and (s.hi is None or not st.is_dyn(s.hi)) \
+                    and s.var not in st.dyn:
+                rng = self.P(s.lo) + ("" if s.hi is None else f"..{self.P(s.hi)}")
+                out.append(f"for {s.var} in {rng} {{")
+                out += ["    " + x for x in self.stmts(s.body.stmts)]
+                out.append("}")
+            else:
+                raise Unstageable(f"{type(s).__name__} on values that depend on the variables")
+        return out
+
+    def static(self, s):
+        """Can s run as it is: no dynamic value in it, no return (twins return sym.Pw values) and no assignment of
+        a dynamic variable?"""
+        if self.st.is_dyn(s):
+            return False
+        for n in _walk_stmt(s):
+            if isinstance(n, P.Return):
+                return False
+            if isinstance(n, (P.Let, P.Assign)) and n.name in self.st.dyn:
+                return False
+            if isinstance(n, P.For) and n.var in self.st.dyn:
+                raise Unstageable("a loop variable assigned values that depend on the variables")
+        return True
+
+    def tail(self, stmts):
+        """A Pw expression for statements of the form `if c { return a } ... return b`: each branch of an `if` on a
+        dynamic condition, followed by the statements after the `if`, is again such a tail (no loops, no
+        assignments)."""
+        if not stmts:
+            raise Unstageable(f"{self.f.name} can reach the end of its body")
+        s, st = stmts[0], self.st
+        if isinstance(s, P.Return) and s.value is not None:
+            return st.pw(s.value)
+        if isinstance(s, P.If) and st.is_dyn(s.cond):
+            after = list(stmts[1:])  # where a branch that does not return goes on
+            then = self.tail(s.then.stmts + after)
+            if s.orelse is None:
+                rest = self.tail(after)
+            elif isinstance(s.orelse, P.Block):
+                rest = self.tail(s.orelse.stmts + after)
+            else:
+                rest = self.tail([s.orelse] + after)
+            return f"_lrn_sym.PIf({st.cond(s.cond)}, {then}, {rest})"
+        raise Unstageable("an `if` on values that depend on the variables, outside `if c { return a } return b`")
+
+
+def _top_bindings(stmts):
+    """name -> number of top-level functions with that name; and the set of names bound at top level otherwise."""
+    funcs, other = {}, set()
+    for s in stmts:
+        if isinstance(s, P.Func):
+            funcs[s.name] = funcs.get(s.name, 0) + 1
+        elif isinstance(s, (P.Let, P.Assign)):
+            other.add(s.name)
+        elif isinstance(s, P.For):
+            other.add(s.var)
+        elif isinstance(s, P.LetPat):
+            from .datatypes import pattern_vars
+            other.update(v.name for v in pattern_vars(s.pattern))
+        elif isinstance(s, P.Import):
+            if s.names is None:
+                other.add(s.alias or s.path[-1])
+            else:
+                other.update(local for _, local, _ in s.names)
+        elif isinstance(s, P.Extern):
+            other.update(f.name for f in s.fns)
+    return funcs, other
+
+
+def make_twins(parser, stmts):
+    """Add the twins the learn blocks' claims call (Stager): builtins first, each function's twins right after
+    its definition. A twin that can't be made (the function is not one top-level definition, its body is outside
+    what Twin handles, or twins call each other in a cycle) returns PBad, so its claims stay open."""
+    reqs = list(getattr(parser, "learn_twins", None) or [])
+    if not reqs:
+        return
+    funcs, other = _top_bindings(stmts)
+    defs = {s.name: s for s in stmts if isinstance(s, P.Func)}
+    made, calls, order = {}, {}, []
+    while reqs:
+        f, mask = reqs.pop(0)
+        if (f, mask) in made:
+            continue
+        if mask is None:  # a builtin
+            ar, fn = BUILTIN_TWINS[f]
+            ps = ", ".join(f"_lrn_a{i}" for i in range(ar))
+            if f in funcs or f in other:
+                body = f'return _lrn_sym.PBad("{f} is redefined in this file")'
+            elif fn is None:
+                body = "return _lrn_a0"
+            else:
+                body = f"return _lrn_sym.{fn}({ps})"
+            made[(f, mask)] = (f"fn _lrn_tw_{f}({ps}) {{\n    {body}\n}}", [])
+            calls[(f, mask)] = []
+            continue
+        tw = None
+        why = None
+        if funcs.get(f) != 1 or f in other:
+            why = f"{f} is not a single top-level function"
+        else:
+            tw = Twin(defs[f], mask, parser)
+            try:
+                src, rq = tw.source()
+            except Unstageable as u:
+                why = f"{f}: {u}"
+        if why is not None:
+            ps = ", ".join(f"_lrn_a{i}" for i in range(len(mask)))
+            made[(f, mask)] = (f'fn _lrn_tw_{f}__{mask}({ps}) {{\n    return _lrn_sym.PBad("{_esc(why)}")\n}}', None)
+            calls[(f, mask)] = []
+            continue
+        made[(f, mask)] = (src, tw)
+        calls[(f, mask)] = list(rq)
+        reqs += [r for r in rq if r not in made]
+    # twins calling each other in a cycle would recurse forever on dynamic values: those return PBad
+    cyclic = set()
+    for key in made:
+        seen, stack = set(), list(calls[key])
+        while stack:
+            k = stack.pop()
+            if k == key:
+                cyclic.add(key)
+                break
+            if k not in seen:
+                seen.add(k)
+                stack += calls.get(k, [])
+    builtin, after = [], {}
+    for key, (src, tw) in made.items():
+        f, mask = key
+        if key in cyclic:
+            ps = ", ".join(f"_lrn_a{i}" for i in range(len(mask)))
+            src, tw = f'fn _lrn_tw_{f}__{mask}({ps}) {{\n    return _lrn_sym.PBad("{f} is recursive")\n}}', None
+        node = _parse_twin(src, tw, defs.get(f))
+        if mask is None:
+            builtin.append(node)
+        else:
+            after.setdefault(f, []).append(node)
+    out = builtin[:]
+    for s in stmts:
+        out.append(s)
+        if isinstance(s, P.Func) and s.name in after and funcs.get(s.name) == 1:
+            out += after.pop(s.name)
+    for nodes in after.values():  # functions that are not single top-level definitions: their PBad twins
+        out += nodes
+    stmts[:] = out
+
+
+def _esc(s):
+    return s.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def _parse_twin(src, tw, f):
+    try:
+        prog = P.Parser(src).program()
+    except TernError as e:
+        raise TernError(f"internal error making a learn twin: {e.msg}\n{src}", f.pos if f else (1, 1))
+    (fn,) = prog.stmts
+    pos = f.pos if f is not None else (1, 1)
+    ph = tw.ph if isinstance(tw, Twin) else []
+
+    def subst(obj):
+        if isinstance(obj, P.Name) and obj.name.startswith("_lrnP") and obj.name[5:].isdigit():
+            return copy.deepcopy(ph[int(obj.name[5:])])
+        if is_dataclass(obj) and not isinstance(obj, type):
+            if isinstance(obj, P.Node):
+                obj.pos = pos
+            for fl in fields(obj):
+                setattr(obj, fl.name, subst(getattr(obj, fl.name)))
+            return obj
+        if isinstance(obj, list):
+            return [subst(x) for x in obj]
+        if isinstance(obj, tuple):
+            return tuple(subst(x) for x in obj)
+        return obj
+    return subst(fn)
 
 
 # ------------------------------------------------------------------ knobs are read-only

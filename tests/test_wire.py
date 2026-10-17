@@ -70,12 +70,17 @@ def test_proofs():
 
 
 def test_learn_wire():
-    """A loosened spec learns a 3-trit net; a damaged max is learned back to an exact (different) max."""
+    """A loosened spec learns a 3-trit net; a damaged max is learned back to an exact (different) max; both are
+    proved for bounded inputs (forall ... requires), and the unbounded max claim is refuted."""
     out = run_example("learn_wire.tern")
     assert "sign(a - b): valid true, 3 nonzero trits [0, 1, -1, 1, 0, 0, 0, 0, 0, 0, 0, 0]; " \
            "the compiled net agrees on -9..9: true" in out
     assert "repaired: miss 0, 5 nonzero trits [0, 1, 0, 1, 0, 0, 1, 0, 0, 0, -1, 1], original weights back: " \
            "false; the compiled net agrees on -9..9: true" in out
+    # both learned nets proved for |a|, |b| <= 10^18; without bounds the max claim is refuted where b - a wraps
+    assert out.count("proved for |a|, |b| <= 10^18: true (proved: no input reaches any of") == 2
+    assert "unbounded: proved false, valid after relearning false: refuted at a = 0, b = 0 (counterexamples added " \
+           "to the cases: a = 1, b = -6078832729528464400)" in out
 
 
 @native

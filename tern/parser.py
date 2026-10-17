@@ -417,6 +417,7 @@ class Parser:
         learn.check_writes(stmts)
         if getattr(self, "theorems", None):
             prove.check_theorems(self.theorems, stmts)
+        learn.make_twins(self, stmts)  # the functions the learn blocks' claims run on sym values
         if getattr(self, "uses_learn", False):  # learn blocks run on the std modules adapt and sym
             stmts[:0] = [Import((1, 1), ["adapt"], "_lrn_adapt", None), Import((1, 1), ["sym"], "_lrn_sym", None)]
         if getattr(self, "uses_auto", False):  # auto parallel loops: std backend

@@ -10,6 +10,9 @@
 #    learned back to an exact max by the same search, starting from the damaged weights. It finds a
 #    different net of the same size, a * relu(1) + 1 * relu(b - a): the function comes back, not the weights.
 #    (A third damaged trit is beyond the search, explore and gradient alike: docs/wire_proofs.md.)
+# 3. Proofs: both `must` lines are `forall (a, b)` claims. They are learned on the 49 cases and then proved for
+#    every pair of ints with |a|, |b| <= 10^18 (sym splits relu / max / <=> into cases, LANGUAGE.md §34). Without
+#    the bounds the max claim is false (a - b wraps), and the prover says where.
 import adapt
 import wire
 from wire import w_new, w_input, w_compile, w_run
@@ -67,14 +70,16 @@ for a in -3..4 {
 
 # ---- 1. a loosened spec: only the sign of a - b ------------------------------------------------
 
+let K = 1000000000000000000   # |a|, |b| <= 10^18: a - b can't wrap
 learn sg {
     knob w[12]: trit
-    must Sign(c.0 <=> c.1) on net(w, c.0, c.1) for c in cases
+    must Sign(a <=> b) on net(w, a, b) forall (a, b) in cases requires -K <= a & a <= K & -K <= b & b <= K
     minimize nonzero(w)
 }
 fn sign_of(x: int, y: int) -> int { return net(w, x, y) }
 print(format("sign(a - b): valid {}, {} nonzero trits {}; the compiled net agrees on -9..9: {}",
     sg.valid, nonzero(w), w, agree(w, sign_of)))
+print(format("  proved for |a|, |b| <= 10^18: {} ({})", sg.proved, sg.proofs[0]))
 
 # ---- 2. repairing a damaged max(a, b) ----------------------------------------------------------
 
@@ -82,15 +87,28 @@ let target = [0, 0, 1, 1, 0, 0, 1, 0, 0, 0, 1, -1]     # b * relu(1) + 1 * relu(
 let damaged = [0, 0, 1, 1, 0, 0, 1, 0, 0, 0, 1, -1]
 damaged[2] = 0
 damaged[6] = -1
-let k = adapt.knobs()
-for i in 0..12 { adapt.knob(k, format("w{}", i), damaged[i], -1, 1) }
 fn max_miss(v: list[int]) -> int {
     let d = 0
     for c in cases { d = d + adapt.miss(adapt.Exact(max(c.0, c.1)), net(v, c.0, c.1)) }
     return d
 }
 print(format("damaged max: miss {} on {} cases", max_miss(damaged), len(cases)))
-let r = adapt.learn(k, max_miss, nonzero, 30)
+learn mx {
+    knob m[12]: trit from damaged
+    must Exact(max(a, b)) on net(m, a, b) forall (a, b) in cases requires -K <= a & a <= K & -K <= b & b <= K
+    minimize nonzero(m)
+}
 fn max2(x: int, y: int) -> int { return max(x, y) }
 print(format("repaired: miss {}, {} nonzero trits {}, original weights back: {}; the compiled net agrees on -9..9: {}",
-    r.miss, nonzero(r.vals), r.vals, list_eq(r.vals, target), agree(r.vals, max2)))
+    mx.miss, nonzero(m), m, list_eq(m, target), agree(m, max2)))
+print(format("  proved for |a|, |b| <= 10^18: {} ({})", mx.proved, mx.proofs[0]))
+
+# ---- 3. without bounds: the same claim for every pair of 40-trit ints is false -----------------
+
+learn unbounded {
+    knob u[12]: trit from damaged
+    must Exact(max(a, b)) on net(u, a, b) forall (a, b) in cases
+    minimize nonzero(u)
+}
+print(format("unbounded: proved {}, valid after relearning {}: {}", unbounded.proved, unbounded.valid,
+    unbounded.proofs[0]))

@@ -62,9 +62,37 @@ agrees on the wider grid. An exact `a <=> b` needs `relu(d + 1) - relu(d - 1) - 
 This is adapt's loosening (docs/adapt.md, where the spec `Near` shortens a program) applied to weights.
 
 **Repair.** The 12 trits start at wire's own `max(a, b) = b * relu(1) + 1 * relu(a - b)` with 2 of them damaged
-(miss 134). `adapt.learn` under `Exact(max(a, b))` reaches miss 0 with 5 trits, but with **different weights**:
-`a * relu(1) + 1 * relu(b - a)`, which is also max. The function comes back, not the weights. The same thing
-happens in wire's recovery benchmark, where "function" counts run well above "exact" counts.
+(miss 134; `knob m[12]: trit from damaged`). Learning under `Exact(max(a, b))` reaches miss 0 with 5 trits, but
+with **different weights**: `a * relu(1) + 1 * relu(b - a)`, which is also max. The function comes back, not the
+weights. The same thing happens in wire's recovery benchmark, where "function" counts run well above "exact"
+counts.
+
+## Proving the learned nets
+
+Both `must` lines are `forall (a, b) in cases requires -K <= a & a <= K & -K <= b & b <= K` with K = 10^18. The
+search learns on the 49 cases; then the claim is proved for every pair in the bounds:
+
+    sign(a - b): valid true, 3 nonzero trits [0, 1, -1, 1, 0, 0, 0, 0, 0, 0, 0, 0]; the compiled net agrees on -9..9: true
+      proved for |a|, |b| <= 10^18: true (proved: no input reaches any of the 6 cases where it fails)
+    repaired: miss 0, 5 nonzero trits [0, 1, 0, 1, 0, 0, 1, 0, 0, 0, -1, 1], ... the compiled net agrees on -9..9: true
+      proved for |a|, |b| <= 10^18: true (proved: no input reaches any of the 2 cases where it fails)
+    unbounded: proved false, valid after relearning false: refuted at a = 0, b = 0 (counterexamples added to the
+      cases: a = 1, b = -6078832729528464400)
+
+How (docs/adapt.md, "Piecewise claims"): the clause calls `net`, which calls `unit` with `max(g, 0)`. The parser
+makes twins of both that run on symbolic a and b, with the learned trits as constants, so the claim is the
+learned net itself, `max` and `<=>` as branches. `sym` splits it into cases and rules each one out with linear
+facts. They hold only where a - b can't wrap, which the bounds guarantee. Without them the max claim is refuted
+at a = 1, b = -INT_MAX, where b - a wraps to INT_MAX. That counterexample is added to the cases, and no 12-trit
+net fits all of them, so the relearned net is invalid. The "safe range" of the earlier section, now for a
+learned net instead of a gadget.
+
+The proof is tern code (std `sym` and `adapt`) that runs when the block runs, after learning, so interpreted
+and compiled programs prove the same claim. Only the twins are made at parse time, as tern source.
+
+Limits: products of two inputs on one path (l(a, b) * g(a, b) with both non-constant) are not linear, so such
+cases stay open (then the clause is tested at `sym.probe_points()`, and `proved` is unknown when no counterexample
+turns up). The learned nets here have constant left or gate parts on every path, so they are linear by case.
 
 Damage the search did not undo (all with the 12-trit layer above, 49 cases):
 
@@ -85,9 +113,6 @@ both the search and `explore`. A product needs both its left and its gate trits 
 
 ## What does not connect yet
 
-- **`forall` over a net.** `sym` handles `+ - * <<`, not `relu`/`max`. So a `forall` clause over a learned net
-  is tested at the probe points, never proved (`proved` stays unknown). A theorem about a *learned* net would
-  need the learned trits in the source. A `learn` block could emit them as a theorem, which is a natural next step.
 - **Proving `w_run` itself.** The prover has no tensors. The theorems cover the formulas, and the run-time check
   in `proofs.tern` ties the builders to them on sample inputs.
 - **Speed.** Everything here runs in the interpreter (the search over 12 knobs takes seconds; `explore` takes

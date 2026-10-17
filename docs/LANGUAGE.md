@@ -3136,11 +3136,13 @@ run the same code.
 |---|---|
 | `knob a in lo..hi [= init]` | a free int knob, `lo <= a < hi` (half-open like `for`); init defaults to 0 clamped into the range |
 | `knob t: trit [= init]` | a free knob in -1..1 |
-| `knob w[N] in lo..hi` / `knob w[N]: trit` | N knobs (N a literal); `w` is a list, `w[i]` in expressions |
+| `knob w[N] in lo..hi` / `knob w[N]: trit` | N knobs (N a literal); `w` is a list, `w[i]` in expressions; `... from xs` starts element i at xs[i] |
 | `frozen b = expr` | a knob that must stay the same (evaluated once) |
 | `must SPEC on EXPR` | the spec (`Exact(...)`, `Near(...)`, `Ascending`, ...; no `adapt.` prefix) must hold for EXPR |
 | `must SPEC on EXPR for x in xs` | ... for every case x of xs (a list, or `lo..hi`); `for (a, b)` patterns are not supported |
 | `must SPEC on EXPR forall x in xs` | ... for **every int** x: learned on the cases xs, then proved (below) |
+| `must SPEC on EXPR forall (a, b) in ps` | ... for every pair (or triple, ...) of ints: learned on the tuples ps |
+| `... forall ... requires COND` | ... for every value that satisfies COND (bounds such as `-K <= a & a <= K`) |
 | `minimize EXPR [for x in xs]` | the objective, lower is better; several lines are added |
 | `rounds N`, `tries N`, `seed N` | learner settings (defaults 30, 8, 1; tries and seed are for `by explore`) |
 
@@ -3175,9 +3177,9 @@ b = 3
 ```
 
 **Proofs (`forall`).** `sym` translates a `forall` clause into a claim about every int x, with the learned
-knob values filled in. That works when the expression after `on` and the spec's arguments are built from
-`+ - *`, `<< k` and unary `-` over x, plus anything that does not use x. The claim is proved by normal forms (see
-`import sym` below). If it fails, the counterexample is added to the cases and the block learns again,
+knob values filled in. When the expression after `on` and the spec's arguments are built from `+ - *`, `<< k`
+and unary `-` over x, plus anything that does not use x, the claim is a polynomial one, proved by normal forms
+(see `import sym` below). If it fails, the counterexample is added to the cases and the block learns again,
 counterexample-guided, up to 8 times. A clause `sym` cannot express is tested at the probe points by the
 program's own code, so it is either refuted or left open (`proved` unknown):
 
@@ -3196,6 +3198,49 @@ learn odd {
 }
 print(odd.valid, odd.proved, odd.proofs[0])   # expect: false false refuted at x = -1
 ```
+
+**Proofs through code: relu, max, `if`, calls.** A clause that uses `max`, `min`, `abs`, `sign`, `<=>` or calls
+of the file's top-level functions becomes a piecewise claim (`sym.Holds`): every branch is a case, and the claim
+holds when no input reaches a case where the spec fails. The calls go through *twins*: for each function the
+clause calls with values that depend on x, the parser makes a copy (at the end of the file, so the functions may
+come in any order) that runs the same code on symbolic values. What doesn't depend on x (the knobs, loop
+counters, list indexing by them) runs as it is; an `if` on x is allowed in the form `if c { return a } ...
+return b` (relu written with `if` works). A twin of a function that is defined more than once, recursive, or uses
+x in a loop bound, an index, a `match` or a call for effect gives up, and the claim is tested instead. So does
+any call in a `learn` block inside a function (a local could shadow the name). Every proof or refutation of such a
+claim is also checked against the clause's own code at `sym.check_points()`, and the code wins where they differ.
+
+Comparisons are about tern's wrapped values, so a case is ruled out by linear facts only where nothing wraps:
+`requires` gives the bounds. Without them the max claim below is false, because b - a wraps at a = 1,
+b = -INT_MAX:
+
+```tern
+fn relu(x) {
+    if x > 0 { return x }
+    return 0
+}
+fn layer(w, x) { return w[0] * relu(w[1] * x) + w[2] * relu(w[3] * x) }
+learn ab {
+    knob w[4]: trit
+    must Exact(abs(x)) on layer(w, x) forall x in -3..4
+    minimize abs(w[0]) + abs(w[1]) + abs(w[2]) + abs(w[3])
+}
+print(ab.proved, w, ab.proofs[0])   # expect: true [1, -1, 1, 1] proved: no input reaches any of the 6 cases where it fails
+let K = 1000000000000000000
+learn mx {
+    knob e in -5..6
+    must Exact(max(a, b)) on a + relu(b - a) + e forall (a, b) in [(0, 0), (2, 1)] requires -K <= a & a <= K & -K <= b & b <= K
+}
+print(mx.proved, e)   # expect: true 0
+learn wraps {
+    knob f in -5..6
+    must Exact(max(a, b)) on a + relu(b - a) + f forall (a, b) in [(0, 0), (2, 1)]
+}
+print(wraps.proved, wraps.proofs[0])   # expect: false refuted at a = 1, b = -6078832729528464400
+```
+
+All of this runs when the block runs, in tern (std `sym` and `adapt`), so interpreted and compiled programs prove
+the same things. Only the twins are made at parse time, as source.
 
 **Gradients (`by gradient`).** The block's expressions are differentiated at parse time (reverse mode, written
 out as code). This covers `+ - *`, `<<` by a knob-free amount, unary `-`, `abs`, `min` and `max` over knobs and
@@ -3420,10 +3465,10 @@ runs the interpreter (with a note) when there is no record, the source changed, 
   wrapping. Equal normal forms mean equal results for every input, overflow included. Other functions:
   `eval(e, env)`, `compile(e)` (a function of `[x, y, ...]`), `show`, `cost`, `size`, `fold` (constant
   folding), `simplify` and `equiv(a, b)` (logic).
-- **Claims and proofs.** The claims are `Equal(a, b)`, `Close(a, b, tol)`, `Between(e, lo, hi)` and
-  `SignIs(e, t)`. `prove(claim, nvars)` returns `Proved(why)`, `Refuted(env)` (a counterexample, searched at
-  `probes()`: small ints, powers of 3 and the wrap boundary) or `Unproved(why)`, and `verdict(p)` turns that into
-  logic.
+- **Claims and proofs.** The claims are `Equal(a, b)`, `Close(a, b, tol)`, `Between(e, lo, hi)`,
+  `SignIs(e, t)` and `Holds(req, c)` (piecewise, below). `prove(claim, nvars)` returns `Proved(why)`,
+  `Refuted(env)` (a counterexample, searched at `probe_points(nvars)`, made of `probes()`: small ints, powers of 3
+  and the wrap boundary) or `Unproved(why)`, and `verdict(p)` turns that into logic.
 - **Rule database.** `rules_new()`, `default_rules()`. `add_rule(db, name, lhs, rhs)` admits a rule (V(i) are
   pattern variables) only if it is proved, i.e. lhs and rhs have the same normal form, and records refusals in
   `db.rejected`. `optimize(db, e)` rewrites with cost-lowering rules, innermost first, then **proves the result
@@ -3431,6 +3476,16 @@ runs the interpreter (with a note) when there is no record, the source changed, 
   applied, proof }`. `discover(db, nvars, consts, ops)` enumerates small expressions, groups them by normal form
   and adds the proved rules that make them cheaper. `save_rules(db, path)` / `load_rules(db, path)` persist the
   database, and loading proves every rule again.
+- **Piecewise claims.** `type Pw = Lin(Expr) | PAdd | PSub | PMul | PNeg | PShl | PIf(Cond, Pw, Pw) | PBad(str)`
+  and `type Cond = Cmp(op, Pw, Pw, k) | CAnd | COr | CNot` (Cmp: a - b op k as integers, of the values tern
+  computes). Helpers `pvar(i)`, `lift(c)`, `pmax`, `pmin`, `pabs`, `prelu`, `psign`, `pcmp3`, `cmp(op, a, b)` and
+  the specs' conditions `c_exact`, `c_near`, `c_within`, `c_sign`, `c_one_of`. `holds(req, c)` is the claim
+  `Holds(req, c)` simplified: c wherever req. `prove` splits it into cases (paths through the PIf and the
+  comparisons) and rules out every case where req holds and c fails: by constants, by == / != of normal forms,
+  and by linear facts over the integers (Fourier-Motzkin over rationals) from comparisons whose sides are linear
+  and can't wrap, given the bounds the case puts on each variable. What can't be shown leaves the case open, never
+  proved; then counterexamples are searched at `probe_points(n)` (for two or three variables these include the
+  wrap values ±INT_MAX).
 - **Derivatives.** `diff(e, i)` and `gradient(e, nvars)` are exact and symbolic.
 
 ```tern

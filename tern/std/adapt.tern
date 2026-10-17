@@ -21,7 +21,7 @@
 # the same knob values interpreted and compiled.
 
 import sym
-from sym import Proved, Unproved, Refuted
+from sym import Proved, Unproved, Refuted, Holds
 
 # ------------------------------------------------------------------ specs: what a valid value is
 
@@ -658,9 +658,11 @@ fn _clamp(v, lo, hi) { return max(lo, min(hi, v)) }
 # What a `learn` block hands to fit(): the miss and objective, their gradients (for method "gradient"), and
 # claims(vals): for each `forall` clause, the claim it makes about every int (with the knob values in it), or
 # None when its expressions are outside what sym can reason about.
-# holds(vals, j, x): does `forall` clause j hold at x (its must spec, evaluated by the program's own code)? Used to
-# test the clauses sym cannot decide at sym.probes().
-type Task = { miss: fn(list[int]) -> int, score: fn(list[int]) -> int, grad: fn(list[int]) -> (list[int], list[int]), claims: fn(list[int]) -> list[Option[sym.Claim]], holds: fn(list[int], int, int) -> logic }
+# holds(vals, j, env): does `forall` clause j hold at env (the values of its variables; true where its `requires`
+# fails)? Its must spec, evaluated by the program's own code. Used to test the clauses sym cannot decide at
+# sym.probe_points(), and to check a piecewise claim (sym.Holds, built from the clause's code) against the code.
+# vars[j]: the names of clause j's variables.
+type Task = { miss: fn(list[int]) -> int, score: fn(list[int]) -> int, grad: fn(list[int]) -> (list[int], list[int]), claims: fn(list[int]) -> list[Option[sym.Claim]], holds: fn(list[int], int, list[int]) -> logic, vars: list[list[str]] }
 
 # method: "search" (learn), "explore" (explore) or "gradient" (descend); rounds, tries and seed as there.
 type Plan = { method: str, rounds: int, tries: int, seed: int }
@@ -676,19 +678,59 @@ type Plan = { method: str, rounds: int, tries: int, seed: int }
 #   added     counterexamples found by the prover and added to the cases (then the knobs were learned again)
 type Fit = { vals: list[int], miss: int, score: int, evals: int, valid: logic, proved: logic, proofs: list[str], added: int }
 
-# An open claim tested by the program's own code at sym.probes(): a failure is a counterexample.
-fn _test_open(task, vals, j, p) {
+# A claim's proof, checked with the program's own code: an open claim is tested at sym.probe_points() (a failure
+# is a counterexample). A piecewise claim (sym.Holds) was built from the clause's code by the learn block's
+# lowering, so a proof or refutation of it is also compared with that code at sym.check_points(): where they
+# disagree, the code's answer counts (a counterexample when the code fails there, else the claim stays open), and
+# the proof or refutation stands only when they agree everywhere.
+fn _check(task, vals, j, claim, p) {
+    let names = task.vars[j]
+    let n = len(names)
+    let piecewise = match claim {
+        Some(Holds(_, _)) => true
+        _ => false
+    }
+    let decided = match p {
+        Unproved(_) => false
+        _ => true
+    }
+    if piecewise & decided {
+        for env in sym.check_points(n) {
+            let code = task.holds(vals, j, env)
+            if code != sym.holds_at(unwrap(claim), env) {
+                if code == false { return Refuted(env) }
+                return Unproved(format("the symbolic form of the clause disagrees with its code at {}", _env_text(names, env)))
+            }
+        }
+    }
     return match p {
-        Unproved(why) => _probe(task, vals, j, why)
+        Unproved(why) => _probe(task, vals, j, n, why)
         _ => p
     }
 }
 
-fn _probe(task, vals, j, why) {
-    for x in sym.probes() {
-        if task.holds(vals, j, x) == false { return Refuted([x]) }
+fn _probe(task, vals, j, n, why) {
+    for env in sym.probe_points(n) {
+        if task.holds(vals, j, env) == false { return Refuted(env) }
     }
     return Unproved(why)
+}
+
+fn _env_text(names, env) {
+    let parts = []
+    for i in 0..len(env) {
+        let name = format("v{}", i)
+        if i < len(names) { name = names[i] }
+        push(parts, format("{} = {}", name, env[i]))
+    }
+    return join(parts, ", ")
+}
+
+fn _has_env(cases, env) {
+    for c in cases {
+        if list_eq(c, env) { return true }
+    }
+    return false
 }
 
 fn _run_method(k, task, plan) {
@@ -697,7 +739,7 @@ fn _run_method(k, task, plan) {
     return learn(k, task.miss, task.score, plan.rounds)
 }
 
-# Learn, then try to prove every `forall` claim; a counterexample x of clause j is added to cases[j] (which the
+# Learn, then try to prove every `forall` claim; a counterexample env of clause j is added to cases[j] (which the
 # block's miss function reads) and the knobs are learned again, up to 8 times (counterexample-guided synthesis).
 fn fit(k, task, plan, cases) {
     let evals = 0
@@ -705,6 +747,7 @@ fn fit(k, task, plan, cases) {
     let r = _run_method(k, task, plan)
     evals = r.evals
     let lines: list[str] = []
+    let notes: list[str] = []
     let verdict = true
     let again = true
     while again {
@@ -712,28 +755,38 @@ fn fit(k, task, plan, cases) {
         lines = []
         verdict = true
         let claims = task.claims(k.vals)
+        while len(notes) < len(claims) {
+            push(notes, "")
+        }
         let refuted = false
         for j in 0..len(claims) {
             let p = match claims[j] {
                 None => Unproved("outside what sym can prove")
-                Some(c) => sym.prove(c, 1)
+                Some(c) => sym.prove(c, len(task.vars[j]))
             }
-            p = _test_open(task, k.vals, j, p)
+            p = _check(task, k.vals, j, claims[j], p)
             match p {
                 Proved(why) => push(lines, "proved: " + why)
                 Unproved(why) => {
-                    push(lines, "open: " + why + " (holds on the cases and at sym.probes())")
+                    push(lines, "open: " + why + " (holds on the cases and at sym.probe_points())")
                     verdict = verdict & unknown
                 }
                 Refuted(env) => {
-                    push(lines, format("refuted at x = {}", env[0]))
+                    let at = _env_text(task.vars[j], env)
                     verdict = false
                     if refuted == false & added < 8 & r.miss == 0 {
-                        if has(cases[j], env[0]) == false {
-                            push(cases[j], env[0])
+                        if _has_env(cases[j], env) == false {
+                            push(cases[j], env)
                             added = added + 1
                             refuted = true
+                            if len(notes[j]) > 0 { notes[j] = notes[j] + "; " }
+                            notes[j] = notes[j] + at
                         }
+                    }
+                    if len(notes[j]) > 0 & refuted == false & notes[j] != at {
+                        push(lines, "refuted at " + at + " (counterexamples added to the cases: " + notes[j] + ")")
+                    } else {
+                        push(lines, "refuted at " + at)
                     }
                 }
             }
@@ -751,8 +804,8 @@ fn fit(k, task, plan, cases) {
 
 # ------------------------------------------------------------------ helpers of the code `learn` blocks lower to
 
-fn task(miss_fn, score_fn, grad_fn, claims_fn, holds_fn) {
-    return Task { miss: miss_fn, score: score_fn, grad: grad_fn, claims: claims_fn, holds: holds_fn }
+fn task(miss_fn, score_fn, grad_fn, claims_fn, holds_fn, names) {
+    return Task { miss: miss_fn, score: score_fn, grad: grad_fn, claims: claims_fn, holds: holds_fn, vars: names }
 }
 
 fn plan(method, rounds, tries, seed) { return Plan { method: method, rounds: rounds, tries: tries, seed: seed } }
@@ -768,11 +821,11 @@ fn zeros(n) {
     return out
 }
 
-# A copy of a list of ints (the cases of a forall clause, which the prover extends).
+# The cases of a one-variable forall clause, [x] for each x of xs (a private list, which the prover extends).
 fn int_list(xs) {
-    let out: list[int] = []
+    let out: list[list[int]] = []
     for x in xs {
-        push(out, x)
+        push(out, [x])
     }
     return out
 }
@@ -788,9 +841,9 @@ fn with_elem(l, i, v) {
 }
 
 fn range_list(lo, hi) {
-    let out: list[int] = []
+    let out: list[list[int]] = []
     for x in lo..hi {
-        push(out, x)
+        push(out, [x])
     }
     return out
 }

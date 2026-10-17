@@ -108,8 +108,35 @@ values filled in:
 | `Within(lo, hi)` | `Between(on, lo, hi)` | all three normalize to constants in order |
 | `Sign(t)` | `SignIs(on, t)` | `on` normalizes to a constant of that sign |
 
-Otherwise `sym.prove` searches for a counterexample at `sym.probes()`: small ints, powers of 3, ±INT_MAX. A
-clause `sym` can't express (e.g. `abs(x)`) is tested at the same points by the program's own code.
+Otherwise `sym.prove` searches for a counterexample at `sym.probe_points()`: small ints, powers of 3, ±INT_MAX
+(for two or three variables, pairs and triples of them). A clause `sym` can't express is tested at the same
+points by the program's own code.
+
+**Piecewise claims.** A clause whose code uses `max`, `min`, `abs`, `sign`, `<=>`, an `if` or calls of the file's
+functions (a ReGLU layer, `relu` written with `if`) becomes `sym.Holds(req, cond)`. Its `Pw` expressions have
+branches (`PIf`), and `prove` splits req and the negation of cond into cases, one per path through the branches
+and comparisons, then rules out each case:
+- comparisons of constants, and `==` / `!=` whose sides have the same normal form (or differ by a constant), are
+  decided exactly;
+- other comparisons are linear facts over the integers when both sides are linear and can't wrap, given the
+  bounds the case itself puts on each variable (`requires -K <= a & a <= K`); the facts are decided by
+  Fourier-Motzkin elimination over rationals (bignums, so nothing overflows);
+- anything else is dropped. That can leave a case open, but it never proves a false claim.
+
+Calls run through *twins*, made by the parser at the end of the file (tern/learn.py, `Twin`). A twin is the same
+function with the values that depend on the clause's variables held as `Pw`. Everything else runs as it is,
+including loops over knob-independent ranges and indexing by them, so a twin of `net(w, a, b)` builds the
+expression for the learned weights when the claim is made. An `if` on a dynamic value must be in the form
+`if c { return a } ... return b`. A twin of a function that is defined more than once, redefines a builtin, is
+recursive, or puts a dynamic value in a loop bound, an index, a `match` or a call for effect returns `PBad`, and the
+claim is tested instead. A `learn` block inside a function makes no twins, since a local could shadow a function
+name. The proof or refutation of a piecewise claim is also compared with the clause's own code at
+`sym.check_points()`: the code's answer wins where they differ.
+
+**When it runs.** The proof is ordinary tern code (std `sym`, `adapt`) that runs when the block runs, after the
+knobs are learned, in the interpreter and in compiled code alike. Only the twins come from the parser, as tern
+source, so both implementations run the same twins. The demo is `examples/wire/learn_wire.tern`: the learned
+2-unit sign and max nets are proved for |a|, |b| <= 10^18 (docs/wire_proofs.md).
 
 A counterexample is added to the clause's cases and the knobs are learned again, up to 8 times. This is
 counterexample-guided inductive synthesis: in the demo, `a * x + b` must equal `2x + 4`, learned from the single
