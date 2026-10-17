@@ -193,6 +193,9 @@ parser is compiled (track 3): then the front end can call the compiled `tparse` 
     uv run python -m tern tern/tc/main.tern prog.ast "$(realpath prog.tern)" "$PWD" . > prog.s
     uv run python -m tern.compiler -S prog.tern | diff - prog.s     # (run from the repository root)
 
+(On Linux `-S` prints the ELF dialect of `tern/target.py`; the tern compiler writes the Apple dialect
+that `compiler.compile_source` returns, which is what `tests/test_tc.py` compares with.)
+
 Output: the assembly, or `ERROR <the TernError's text>` (exit status 1), or `UNSUPPORTED <construct>
 (<position>)` (exit status 2) for what it does not cover yet. `tests/test_tc.py` checks it.
 
@@ -226,20 +229,21 @@ statement would attribute it to the main file: none in the repository does).
 Everything but tensors (`tensor[dtype, rank]`, fused blocks: `tensor_types.py`, `fzk.py`) and `gpu
 kernel` / `gpu fn` / `launch` (`gpuk.py`): ints (fast and slow paths, folding, `/ % << >>` by constants,
 the range analysis), trits / logic, floats, strings, lists, ints / floats vectors, tvec, closures and
-generic functions, records / sum types / tuples / patterns / guards, Option / Result / `?`, maps and
+generic functions, records / sum types / tuples / patterns / guards, Option / Result / `?` (also on
+logic), Kleene `&&` / `||`, `< <= > >=` on Options, the trit algebra (`gf3_*`, `consensus`, `accept`),
+int digits and tfloat parts, the tvec builtins, maps and
 sets, the prelude and std modules, annotations, imports, tasks and channels, parallel loops on the CPU
 and the GPU, the model and integer builtins (not their tensor variants), extern C functions (assumed to
 resolve: compiler.py also looks the symbol up with dlsym while checking, which tern code can't).
 
 Measured (byte-identical assembly, or the same error):
 
-- `tests/tc_corpus`: 26 programs and 67 programs with type errors, all the same (the test).
-- examples: all 31 of the 124 `examples/**/*.tern` that use no tensors, fused blocks or gpu kernels
+- `tests/tc_corpus`: 27 programs and 87 programs with type errors, all the same (the test).
+- examples: all 32 of the 126 `examples/**/*.tern` that use no tensors, fused blocks or gpu kernels
   (among them `chat_int`, `tokenize`, `train_tokenizer`, `learn_demo`, `adapt_demo`, the `wire/vmc_*`
-  compiler). 88 use those (UNSUPPORTED), and 5 don't compile with compiler.py on Linux (4 load a C
-  library, 1 has a type error).
-- the ```tern blocks of `docs/LANGUAGE.md`: of the 110 that compile with compiler.py, 81 are the same,
-  29 are UNSUPPORTED (25 tensors, 4 `gpu fn`), and none differ.
+  compiler). 93 use those (UNSUPPORTED), and 1 doesn't compile with compiler.py (a type error).
+- the ```tern blocks of `docs/LANGUAGE.md`: of the 124 that compile with compiler.py, 94 are the same,
+  30 are UNSUPPORTED (26 tensors, 4 `gpu fn`), and none differ.
 - **itself**: `tern/tc/main.tern` compiled by itself in the interpreter gives compiler.py's assembly
   byte for byte.
 
@@ -247,7 +251,7 @@ Measured (byte-identical assembly, or the same error):
 
 In the interpreter it is slow: ~1.5 s to start (parsing its 9,800 lines), then roughly 50-100 source
 lines per second (the 270-line `examples/algorithms/nulldb.tern`: ~25 s; compiling itself, a 780 KB
-dump: about 10 minutes on a loaded 4-core Linux machine; `tests/test_tc.py` takes ~4-6 minutes there). `ast.read_sx` reads the dump about 1.5x faster than `std/sexpr.tern` in the
+dump: about 10 minutes on a loaded 4-core Linux machine; `tests/test_tc.py` takes ~2.5 minutes there). `ast.read_sx` reads the dump about 1.5x faster than `std/sexpr.tern` in the
 interpreter (fewer interpreted steps per byte; same tree, `main.tern --reader` checks it). Compiled, it
 should be about as fast as compiler.py.
 
