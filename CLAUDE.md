@@ -39,13 +39,15 @@ ternary-weight LLMs, on Apple Silicon. Background and goals: `ternary_project_br
   tensor ops of `int_tensor.tern`, `trit_update.tern`, `int_params.tern`).
 - `phase0/`, `phase2/` — MLX training / export / cross-checks against the model (Python).
   `anomaly/` — ternary autoencoders as anomaly detectors (`docs/anomaly_detection.md`).
+  `evo/` — gradient-free (ES, GA) training of ternary MLPs vs backprop (`docs/neuroevolution.md`;
+  integer-only trit-ES in tern: `examples/evo_trit_es.tern`).
   `htm/` — HTM (spatial pooler, temporal memory) with float / integer / ternary synapses (`docs/htm.md`).
   `examples/wire/` — tern programs as exact ternary-weight nets, no training (`docs/wire.md`).
   `examples/tensor_logic/` — tensor logic: `equations { ... }` (tensor equations, Prolog facts/rules/queries,
   backward chaining, sparse relations, `grad`; `tern/equations.py`, lowered at parse time to tensor builtins),
   `tern/std/tlogic.tern` (Tucker, embeddings); `docs/tensor_logic.md`, LANGUAGE.md §33.
   Adaptive code: `learn NAME { ... }` blocks (`tern/learn.py`, lowered at parse time; knobs read-only after),
-  `tern/std/adapt.tern` (specs, knobs, learners: search / explore / gradient, fit with proofs),
+  `tern/std/adapt.tern` (specs, knobs, learners: search / explore / gradient / anneal, fit with proofs),
   `tern/std/sym.tern` (expressions, normal forms over Z/3^40, proofs, a proof-checked rule database),
   `theorem` / `invariant` / `decreases` (proofs at parse time by `tern/std/prove.tern`, in tern; `tern/prove.py`:
   parsing, and the hand-over through `tern/inproc.py`; loops and recursion by induction, lists, linear
@@ -56,6 +58,9 @@ ternary-weight LLMs, on Apple Silicon. Background and goals: `ternary_project_br
   `auto [gpu] parallel for` / `let s = auto gpu parallel sum ...` (`tern/autofor.py`, `tern/std/backend.tern`);
   `docs/adapt.md`, LANGUAGE.md §34, `examples/learn_demo.tern`, `examples/adapt_demo.tern`.
   `sae/` — TopK vs ternary-code sparse autoencoders on the integer hybrid's activations (`docs/sae.md`).
+  Energy-based models: `tern/std/energy.tern` (`import energy`: spin-1 units, exact integer energies; Hopfield
+  memories, layered chains trained by equilibrium propagation / CHL / CD with the trit update), `ebm/` (numpy
+  reference `ebm/ref.py`, RBM anomaly driver), `examples/energy_{hopfield,ep,rbm}.tern`; `docs/energy.md`.
 - `tests/` — pytest (parallel via xdist). `scripts/check.py` — pre-merge check.
   `benchmarks/history.jsonl` — check history (union merge driver).
 - `data/`, `runs/`, `build/` — large local artifacts, git-ignored. **Never commit them.**

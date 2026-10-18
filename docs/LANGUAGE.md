@@ -201,7 +201,7 @@ statement  = "let" NAME [ ":" ty ] "=" expr
            | expr ;                                 (e.g. a call)
 if         = "if" expr block [ "else" ( if | block ) ] ;    ("else" on the line of "}")
 block      = "{" { statement (NEWLINE | ";") } "}" ;
-learn      = "learn" NAME [ "by" ("search" | "explore" | "gradient") ] "{" { clause NEWLINE } "}" ;
+learn      = "learn" NAME [ "by" ("search" | "explore" | "gradient" | "anneal") ] "{" { clause NEWLINE } "}" ;
 clause     = "knob" NAME [ "[" INT "]" ] ( "in" expr ".." expr | ":" "trit" ) [ "=" expr ]
            | "frozen" NAME "=" expr
            | "must" expr "on" expr [ ("for" | "forall") NAME "in" expr [ ".." expr ] ]
@@ -3348,7 +3348,11 @@ comes from the Ink language's checked contracts, trainable state and programmabl
   validity for the objective: once the miss is 0 it stays 0. Coordinate search over the free knobs, then pairs of
   knobs when single changes stall (`learn_with(k, m, s, rounds, pair_limit)` sets how many free knobs still allow
   pairs; `learn` uses 24). `explore(k, m, s, rounds, tries, kick, seed)` adds iterated local search (kick `kick`
-  random free knobs, learn again, keep what is better) for programs several changes away. All deterministic:
+  random free knobs, learn again, keep what is better) for programs several changes away;
+  `anneal(k, m, s, rounds, tries, temp, seed)` is simulated annealing (Metropolis moves of one knob, uphill
+  with probability exp(-Δ / T) where Δ is the change in miss, or in the objective when the miss stays, T falling
+  linearly from `temp` to 0 over each of `tries` runs of rounds × (free knobs) moves; `temp` ≤ 0 picks T from the
+  landscape), each run's best polished by `learn`. All deterministic (integer arithmetic and an internal PRNG):
   the same knobs interpreted and compiled. The result is a record
   `Learned { vals, miss, score, evals, moves, rounds }`.
 
@@ -3395,7 +3399,7 @@ loosened, around a frozen instruction, and again after the program changes its o
 
 ### `learn` blocks
 
-`learn NAME [by search | by explore | by gradient] { ... }` is the same machinery as syntax. The block declares
+`learn NAME [by search | by explore | by gradient | by anneal] { ... }` is the same machinery as syntax. The block declares
 knobs, specs and an objective, and runs the learner where it stands. After it, `NAME` is the outcome (an
 `adapt.Fit`) and every knob is a variable holding its learned value (a knob vector: a list). The block is
 lowered at parse time to calls of `adapt` and `sym` (tern/learn.py; no import needed), so both implementations
@@ -3411,7 +3415,7 @@ run the same code.
 | `must SPEC on EXPR for x in xs` | ... for every case x of xs (a list, or `lo..hi`); `for (a, b)` patterns are not supported |
 | `must SPEC on EXPR forall x in xs` | ... for **every int** x: learned on the cases xs, then proved (below) |
 | `minimize EXPR [for x in xs]` | the objective, lower is better; several lines are added |
-| `rounds N`, `tries N`, `seed N` | learner settings (defaults 30, 8, 1; tries and seed are for `by explore`) |
+| `rounds N`, `tries N`, `seed N`, `temp N` | learner settings (defaults 30, 8, 1, 0; tries and seed are for `by explore` and `by anneal`, temp for `by anneal`: 0 picks it) |
 
 `NAME.valid` is whether every `must` holds on its cases. `NAME.proved` is logic: true when every spec is
 established over what it quantifies (`for`: all of its cases were checked; `forall`: proved for every 40-trit
@@ -3510,6 +3514,25 @@ learn g by gradient {
     must Exact(64) on clip(bump(a))
 }
 print(g.valid, a)   # expect: true 8
+```
+
+**Annealing (`by anneal`).** Simulated annealing over the knobs (`adapt.anneal`): random one-knob moves, a worse
+one taken with probability exp(-Δ / T) as T falls to 0, so it can cross ridges that stop the coordinate search
+(several knobs must change together). `temp N` sets the start temperature in the units of the miss and the
+objective; without it (0) the learner picks one from the uphill steps it sees at the start. `tries` runs start
+from the best program so far, and each run's best is polished by the search, so the result is never worse than
+`by search`'s. Integer arithmetic and an internal seeded PRNG: the same knobs interpreted and compiled.
+
+```tern
+learn line by anneal {
+    knob a in -9..10
+    knob b in -9..10
+    must Exact(2 * x + 4) on a * x + b for x in [0, 1, 5]
+    minimize abs(a) + abs(b)
+    tries 2
+    seed 3
+}
+print(line.valid, a, b, line.evals)   # expect: true 2 4 456
 ```
 
 ### Theorems and loop invariants

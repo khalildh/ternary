@@ -1,0 +1,77 @@
+# A ternary restricted Boltzmann machine trained by contrastive divergence, as a one-class anomaly detector
+# (docs/energy.md; driver and comparison with the autoencoders of anomaly/: ebm/rbm_anomaly.py).
+#
+#   uv run python -m tern examples/energy_rbm.tern train.npy test.npy scores.npy [hidden] [epochs] [seed] [beta]
+#
+# train / test: int8 .npy (n, v) of -1 / 0 / +1 (ternary-coded features). The RBM is a two-layer Chain of
+# tern/std/energy.tern: visible v, hidden h, ternary couplings W (packed trits) trained by the latent-free trit
+# update (examples/trit_update.tern) on the CD-1 gradient
+#   G = h'^T v' - h^T v       (v: data, h ~ p(h | v); v' ~ p(v | h), h' ~ p(h | v'); all at inverse temperature beta)
+# and the biases b and crystal fields d of both layers (small integers, energy.level_step) on theirs: d learns
+# the price of each unit's activity, so an input unit that is rarely nonzero in the training data costs energy.
+# The anomaly score of a sample is its zero-temperature free energy, the energy of its best hidden explanation:
+#   F0(v) = min_h E(v, h) = d_v.v^2 - b_v.v + sum_j min(0, d_h,j - |(W v + b_h)_j|)
+# (low on the data the RBM learned; an exact integer). scores.npy gets F0 of every test sample (int64).
+import energy as E
+import trit_update as U
+
+let argv = args()
+if len(argv) < 3 { panic("usage: energy_rbm.tern train.npy test.npy scores.npy [hidden] [epochs] [seed] [beta]") }
+let H = 64
+let epochs = 10
+let seed = 1
+let beta = E.BETA_ONE
+if len(argv) > 3 { H = parse_int(argv[3]) }
+if len(argv) > 4 { epochs = parse_int(argv[4]) }
+if len(argv) > 5 { seed = parse_int(argv[5]) }
+if len(argv) > 6 { beta = parse_int(argv[6]) }
+let BATCH = 64
+let D = 1
+let ETA = 3000
+let GAMMA = 100
+let LEVEL_TH = 8        # a bias / crystal field moves by 1 when its batch gradient (over 64 rows) exceeds this
+let LEVEL_MAX = 8       # biases in [-8, 8], crystal fields in [0, 8]
+
+let train = cast(load_tensor(argv[0], "int8", 2), "trit")
+let test = cast(load_tensor(argv[1], "int8", 2), "trit")
+let N = shape(train)[0]
+let V = shape(train)[1]
+
+fn free_energy0(c: E.Chain, v: tensor[trit, 2]) -> tensor[int64, 1] {
+    let x = cast(v, "int64")
+    let a = v @ transpose(c.W[0]) + c.b[1]
+    return tsum(x * x * c.d[0]) - tsum(x * c.b[0]) + tsum(min(c.d[1] - abs(a), 0))
+}
+
+let c = E.chain([V, H], 30, D, seed)
+let st = U.state(c.W[0], seed)
+let ctr = 1000
+let none = zeros("int64", [BATCH, H])       # (no external field on the last layer, the hidden one)
+print(format("rbm: {} visible, {} hidden, {} train, {} test, beta {}/65536", V, H, N, shape(test)[0], beta))
+for ep in 0..epochs {
+    let flips = 0
+    let b = 0
+    while b + BATCH <= N {
+        let pos = E.chain_states(c, BATCH)
+        # chain layers: 0 = visible, 1 = hidden
+        assign(pos[0], train[b..b + BATCH])
+        ctr = E.chain_gibbs(c, pos, [true, false], none, beta, seed, ctr)    # h ~ p(h | v)
+        let neg = E.copy_states(pos)
+        ctr = E.chain_gibbs(c, neg, [false, true], none, beta, seed, ctr)    # v' ~ p(v | h)
+        ctr = E.chain_gibbs(c, neg, [true, false], none, beta, seed, ctr)    # h' ~ p(h | v')
+        let G = E.chain_grads(neg, pos)
+        flips = flips + U.update(c.W[0], st, G[0], ETA, GAMMA)
+        let gb = E.chain_bias_grads(neg, pos)
+        let gd = E.chain_crystal_grads(neg, pos)
+        for l in 0..2 {
+            E.level_step(c.b[l], gb[l], LEVEL_TH, -LEVEL_MAX, LEVEL_MAX)
+            E.level_step(c.d[l], gd[l], LEVEL_TH, 0, LEVEL_MAX)
+        }
+        b = b + BATCH
+    }
+    let ftr = free_energy0(c, train)
+    print(format("epoch {}: mean F0 train {}  flips {}", ep + 1, tsum(ftr) / N, flips))
+}
+let s = free_energy0(c, test)
+save_tensor(argv[2], s)
+print(format("mean F0 test {}", tsum(s) / shape(test)[0]))

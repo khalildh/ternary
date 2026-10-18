@@ -1,4 +1,4 @@
-"""`learn NAME [by search | explore | gradient] { ... }`: adaptive code (docs/adapt.md, LANGUAGE.md §34).
+"""`learn NAME [by search | explore | gradient | anneal] { ... }`: adaptive code (docs/adapt.md, LANGUAGE.md §34).
 
     learn fit by gradient {
         knob a in -9..10 = 0                       # a free knob: an int, lo <= a < hi
@@ -7,7 +7,7 @@
         must Near(3 * x + 2, 1) on a * x + b forall x in xs    # for every int x (proved), learned on xs
         must Ascending on sorted_by_knobs(ys) for ys in tests  # on these cases only
         minimize abs(a) + abs(b)                   # what better means (several minimize lines are added)
-        rounds 30                                  # also: tries N, seed N (method explore)
+        rounds 30                                  # also: tries N, seed N (explore, anneal), temp N (anneal)
     }
     # here: fit (an adapt.Fit: valid, proved, proofs, miss, score, evals, ...), a, w and b (the learned values)
 
@@ -35,7 +35,7 @@ from .runtime import TernError
 
 INT_SPECS = {"Exact", "OneOf", "Within", "Near", "Sign", "AnyInt"}
 SEQ_SPECS = {"Equal", "Unordered", "Ascending", "Descending", "Each", "Length", "Every"}
-METHODS = ("search", "explore", "gradient")
+METHODS = ("search", "explore", "gradient", "anneal")
 MUTATORS = {"push", "pop", "sort", "sort_by", "sort_key", "reverse", "shuffle"}
 
 
@@ -74,7 +74,8 @@ def parse_block(p):
         p.advance()
         m = p.expect("name")
         if m.value not in METHODS:
-            raise TernError(f"learn {name}: unknown method {m.value!r} (by search, by explore or by gradient)", m.pos)
+            raise TernError(f"learn {name}: unknown method {m.value!r} "
+                            "(by search, by explore, by gradient or by anneal)", m.pos)
         method = m.value
     p.expect("op", "{")
     p.skip_newlines()
@@ -163,12 +164,12 @@ def _clause(p, block, knobs, clauses, opts):
                 hi = p.expression()
         clauses.append(Clause(t.pos, kind, spec, on, quant, var, dom, hi))
         return
-    if t.kind == "name" and t.value in ("rounds", "tries", "seed"):
+    if t.kind == "name" and t.value in ("rounds", "tries", "seed", "temp"):
         p.advance()
         opts[t.value] = p.expression()
         return
-    raise TernError(f"learn {block}: expected knob, frozen, must, minimize, rounds, tries or seed, got {t.value!r}",
-                    t.pos)
+    raise TernError(f"learn {block}: expected knob, frozen, must, minimize, rounds, tries, seed or temp, "
+                    f"got {t.value!r}", t.pos)
 
 
 # ------------------------------------------------------------------ helpers on user expressions
@@ -290,8 +291,10 @@ class Lowering:
         rounds = opt.get("rounds", "30")
         tries = opt.get("tries", "8")
         seed = opt.get("seed", "1")
+        temp = opt.get("temp", "0")
         L.append(f"let {self.name} = _lrn_adapt.fit({pre}_k, _lrn_adapt.task({pre}_miss, {pre}_score, {pre}_grad, "
-                 f'{pre}_claims, {pre}_holds), _lrn_adapt.plan("{self.method}", {rounds}, {tries}, {seed}), {pre}_cases)')
+                 f'{pre}_claims, {pre}_holds), _lrn_adapt.plan("{self.method}", {rounds}, {tries}, {seed}, {temp}), '
+                 f'{pre}_cases)')
         bind_at = len(L)
         L += self.bindings(f"{self.name}.vals")
         stmts = self.parse("\n".join(L))
