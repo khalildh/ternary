@@ -113,8 +113,9 @@ class Acrobot:
 class MountainCar:
     """MountainCar-v0 (Moore 1990; gym's constants): reward -1 per step until the car reaches x >= 0.5, at
     most 200 steps. The engine is too weak to climb directly: the car must rock back and forth, and a
-    random policy almost never reaches the flag (the sparsest of the three)."""
-    obs_dim, n_actions, name, max_steps = 2, 3, "mountaincar", 200
+    random policy almost never reaches the flag (the sparsest of the three). --power / --max-steps make it
+    harder: a weaker engine needs more swings (power 0.0005, 400 steps: the pumping policy takes ~200)."""
+    obs_dim, n_actions, name, max_steps, power = 2, 3, "mountaincar", 200, 0.001
 
     def reset(self, rng, n):
         self.s = np.stack([rng.uniform(-0.6, -0.4, n), np.zeros(n)], 1)
@@ -125,7 +126,7 @@ class MountainCar:
 
     def step(self, a):
         p, v = self.s.T
-        v = np.clip(v + (a - 1) * 0.001 - 0.0025 * np.cos(3 * p), -0.07, 0.07)
+        v = np.clip(v + (a - 1) * self.power - 0.0025 * np.cos(3 * p), -0.07, 0.07)
         p = np.clip(p + v, -1.2, 0.6)
         v = np.where((p <= -1.2) & (v < 0), 0.0, v)
         self.s = np.stack([p, v], 1)
@@ -272,6 +273,8 @@ def main():
     ap.add_argument("--units", type=int, default=0,
                     help="es / hybrid: block ES, probing only the trits of this many hidden units per generation "
                          "(their incoming and outgoing trits; units cycle through a permutation)")
+    ap.add_argument("--power", type=float, help="mountaincar: engine power (default 0.001)")
+    ap.add_argument("--max-steps", type=int, help="episode length (default: the task's)")
     ap.add_argument("--log-every", type=float, default=10)
     ap.add_argument("--tag", default="")
     args = ap.parse_args()
@@ -284,6 +287,13 @@ def main():
     rng = np.random.default_rng(args.seed)
     erng = np.random.default_rng(10_000 + args.seed)          # evaluation episodes: their own stream
     env, eenv = ENVS[args.env](), ENVS[args.env]()
+    for e in (env, eenv):
+        if args.power is not None:
+            e.power = args.power
+        if args.max_steps is not None:
+            e.max_steps = args.max_steps
+    name_env = args.env + (f"-p{args.power:g}" if args.power is not None else "") + \
+        (f"-T{args.max_steps}" if args.max_steps is not None else "")
     T = [init_trits(rng, (env.obs_dim, args.hidden)), init_trits(rng, (args.hidden, env.n_actions))]
     acc = [np.zeros(t.shape) for t in T]
     opt = [LF(t.shape, args.gamma, args.tau) for t in T]
@@ -361,13 +371,13 @@ def main():
             T[1], _ = opt[1].step(T[1], g2, gam)
         gens += 1
     final = evaluate(eenv, erng, T)
-    res = dict(env=args.env, method=args.method, seed=args.seed, seconds=args.seconds, final=final,
+    res = dict(env=name_env, method=args.method, seed=args.seed, seconds=args.seconds, final=final,
                env_steps=env_steps, gens=gens, curve=curve, settings=vars(args))
     os.makedirs(os.path.join(ROOT, "runs", "evo"), exist_ok=True)
-    name = f"rl_{args.env}_{args.method}{args.tag}_s{args.seed}.json"
+    name = f"rl_{name_env}_{args.method}{args.tag}_s{args.seed}.json"
     with open(os.path.join(ROOT, "runs", "evo", name), "w") as f:
         json.dump(res, f)
-    print(f"FINAL rl {args.env} {args.method}{args.tag} return={final:.1f} env_steps={env_steps:.3g} gens={gens} -> {name}")
+    print(f"FINAL rl {name_env} {args.method}{args.tag} return={final:.1f} env_steps={env_steps:.3g} gens={gens} -> {name}")
 
 
 if __name__ == "__main__":

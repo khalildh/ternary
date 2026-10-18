@@ -14,7 +14,9 @@ from collections import defaultdict
 import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-THRESH = {"cartpole": 475.0, "acrobot": -150.0, "mountaincar": -150.0}   # "learned" / "solved"
+THRESH = {"cartpole": 475.0, "acrobot": -150.0, "mountaincar": -150.0,   # "learned" / "solved"
+          # harder MountainCar: the energy-pumping policy's return + 30 (-181 and -200 at 400 steps)
+          "mountaincar-p0.0007-T400": -210.0, "mountaincar-p0.0005-T400": -230.0}
 
 
 def main():
