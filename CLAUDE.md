@@ -41,7 +41,8 @@ ternary-weight LLMs, on Apple Silicon. Background and goals: `ternary_project_br
   `anomaly/` — ternary autoencoders as anomaly detectors (`docs/anomaly_detection.md`).
   `evo/` — gradient-free (ES, GA) training of ternary MLPs vs backprop (`docs/neuroevolution.md`;
   integer-only trit-ES in tern: `examples/evo_trit_es.tern`; forward-only readout-credit training, Noise's
-  "Boost" idea: `examples/evo_boost.tern`, reference `evo/boost.py`).
+  "Boost" idea: `examples/evo_boost.tern`, reference `evo/boost.py`; all-trit deep stagewise version with a
+  straight-through backprop baseline: `examples/evo_boost_deep.tern`, reference `evo/boost_deep.py`).
   `htm/` — HTM (spatial pooler, temporal memory) with float / integer / ternary synapses (`docs/htm.md`).
   `examples/wire/` — tern programs as exact ternary-weight nets, no training (`docs/wire.md`).
   `examples/tensor_logic/` — tensor logic: `equations { ... }` (tensor equations, Prolog facts/rules/queries,

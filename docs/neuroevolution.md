@@ -612,6 +612,66 @@ better than a smooth surrogate for it. Two things are settled:
   B·(2H + 10) moves per layer, each a 10-class softmax. In tern, that is a forward kernel's work (no
   transposed product). Whether it is cheap enough there is untested.
 
+## Round 8: all-trit, integer-only, in tern
+
+Round 7 ran in float numpy. Here everything is ternary or integer, and the experiments run in tern:
+
+- **What is ternary:** trit weights, trit activations and trit readout heads.
+- **What is integer:** the hinge loss and the latent-free trit update.
+- **What runs it:** compiled `examples/evo_boost_deep.tern`, on full MNIST, one thread (`TERN_THREADS=1`).
+
+The numpy file `evo/boost_deep.py` is only the specification. The tern program matches it bit for bit,
+interpreted and compiled (`tests/test_evo.py` at 1 and 3 layers and for the baseline). At full size, after
+50 steps at 3 layers, H = 256, the trace is identical and 0 of 339,456 trits differ.
+
+**Integer layers.** A layer's centered pre-activation c = H·p − rowsum(p) is exactly H(p − mean), and
+S = rowsum(c²), so y² = H·c²/S. The trit activation and the ±½ standard-deviation moves then become integer
+comparisons, equal to the float model's thresholds (tested):
+
+| trit | condition |
+|---|---|
+| activation, act(y) | sign(c) where 4H·c² > S |
+| moved up, act(y + ½) | +1 where c > 0; −1 where H·c² > S and c < 0 |
+| moved down, act(y − ½) | +1 where H·c² > S and c > 0; −1 where c < 0 |
+
+For |c| < 2²⁶, everything fits in int64.
+
+**Integer loss and steps.**
+- Loss: the hinge Σ_{c≠y} max(0, z_c − z_y + M), with M = (nonzero trits) / 4.
+- Local step: through the centering, g_p = H·g − rowsum(g).
+- Update: the integer trit update, η = 5,000, γ = 10, batch 128.
+
+Settings were chosen from 60 s validation runs at 3 layers:
+- The margin matters most: M = nnz/16 gives 90.0%, nnz/8 94.6%, nnz/4 94.8%, nnz/2 93.8%.
+- Projecting the row's scale out of the local step as well, exact in wide integers, was worse (92.5% against
+  94.6%), unlike in float.
+
+**Baseline.** Integer straight-through backprop in the same program (`method bp`): the same network, loss
+and update. It takes the hinge's subgradient at W_out's outputs, then goes back through each layer's
+centering and transposed trits, with the window |y| ≤ 3/2 (4H·c² ≤ 9S). Each layer's error is shifted to
+stay below 2²⁰.
+
+Compiled tern, one thread, 180 s of training, test set (10,000), 3 seeds:
+
+| trit layers | **readout credit** (no backward pass) | steps | straight-through backprop | steps |
+|---|---|---|---|---|
+| 1 | **93.47 ± 0.07** | 8,504 | 92.36 ± 0.26 | 10,295 |
+| 3 | **93.92 ± 0.36** | 4,258 | 93.22 ± 0.43 | 3,836 |
+| 5 | **93.24 ± 0.38** | 2,878 | 92.66 ± 0.27 | 2,590 |
+
+- **In the all-integer setting, readout credit beats straight-through backprop at every depth**, by 1.1,
+  0.7 and 0.6 points. The numpy runs of the same programs agree within 0.1: 93.48 / 93.97 / 93.29 against
+  92.30 / 93.36 / 92.63.
+- **In tern, a readout-credit step is cheaper than a backprop step** at depth (4,258 against 3,836 steps at
+  3 layers). Backprop needs a transposed product per layer. Readout credit needs only forward products and
+  B·H·10-sized elementwise work.
+- **Trit activations favour exact credit.** In float with smooth standardization, straight-through backprop
+  won at depth (round 7). With integer centering and an integer loss, its surrogate gradient loses to exact
+  measured credit at every depth.
+- **Depth still adds little** (93.5 → 93.9 → 93.2), but it adds little to the backprop baseline too here.
+- **Absolute accuracy is about 3 points below the float runs.** The causes are the hinge loss, the fixed
+  update rate (no cosine schedule) and the integer pixels. That is the next thing to fix, for both methods.
+
 ## What this means for the project
 
 - **As the main trainer: no.** At equal wall clock and memory, ES loses by 10 points at 200k
@@ -678,6 +738,11 @@ OMP_NUM_THREADS=1 uv run python evo/ternary_evo.py --method ga --units 4 --cross
 uv run python evo/int_es.py full --seconds 180 --hidden 256 --pop 64 --batch 256 --a 134217728 --tau 128 --decay 4 --units 8 --tag _block_v2
 uv run python -m tern examples/evo_trit_es.tern 64 256 64 256 134217728 128 4 1 runs/evo/blk data/evo 8
 uv run python evo/analyze.py --tag _v2
+# round 8 (all-trit, integer, in tern; method bp for the baseline)
+uv run python evo/int_es.py export --n 55000 --nt 10000 --data data/evo_full
+uv run python -m tern.compiler examples/evo_boost_deep.tern -o build/evo_boost_deep
+TERN_THREADS=1 build/evo_boost_deep 1000000 3 256 128 5000 10 2 0 runs/evo/bd data/evo_full boost 180 0   # steps L H B eta gamma mshift seed out data method seconds eval
+uv run python evo/boost_deep.py run --steps 50 --layers 3 --hidden 256 --batch 128 --seed 0 --data data/evo_full   # same trits as 50 tern steps
 # round 7 (stagewise readout credit at depth; --method lf / es-block for the baselines)
 OMP_NUM_THREADS=1 uv run python evo/deep.py --method boost --layers 5 --act trit --seconds 180 --split test --seed 0
 OMP_NUM_THREADS=1 uv run python evo/deep.py --method boost --layers 3 --act trit --max-steps 1500 --seconds 1100 --reach -1   # end-to-end
