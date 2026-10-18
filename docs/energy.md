@@ -207,6 +207,52 @@ uv run python -m ebm.rbm_anomaly --thresholds 0.25 0.75 1.25 --hidden 128 --epoc
 uv run --with scikit-learn python -m ebm.rbm_anomaly --tasks cancer digits --thresholds 0.25 0.75 1.25 --hidden 128
 ```
 
+## Digits: inpainting and dreams (`examples/energy_digits.tern`, `ebm/digits.py`)
+
+The model is the same RBM (CD-1, trit update, integer biases and crystal fields) with 128 hidden units, trained
+for 30 epochs on scikit-learn's 8×8 digits (1204 train, 593 test). Pixels are ink +1 and background −1, so 0 is
+free to mean "unknown".
+
+- **Inpainting:** the erased pixels of an unseen digit are set to 0 and the rest are clamped. Gibbs sampling then
+  runs for 60 sweeps, and each erased pixel takes the sign of its samples summed over the second half (the mode of
+  its posterior marginal).
+- **Dreams:** 32 chains start from random pixels and run 400 sweeps with nothing clamped.
+
+Two baselines see the same known pixels:
+
+- **majority:** the training set's most common value for each pixel.
+- **1-NN:** copies the training digit nearest on the known pixels.
+
+A logistic regression trained on full digits (91.1% on the originals) reads the completed digits. β = 1/8:
+
+| erased | pixel error: RBM | majority | 1-NN | class accuracy: RBM | majority | 1-NN | left erased |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| bottom half | 18.6% | 22.3% | **16.5%** | 61.0% | 58.5% | **73.7%** | 63.2% |
+| right half | 19.0% | 22.4% | **17.6%** | 63.6% | 54.1% | **79.6%** | 60.7% |
+| random half | 11.3% | 16.6% | **9.4%** | 78.8% | 66.6% | **88.0%** | 75.0% |
+
+What this shows:
+
+- **The RBM completes digits.** It is better than the per-pixel prior on every mask, and its completions are
+  plausible strokes.
+- **It loses to copying the nearest training digit**, on pixels and on class. After a half-image completion the
+  classifier does barely better than on the half-erased digit.
+- **The dreams collapse.** They are blurry, mostly 9- and 8-like shapes (13 of 32 read as 9; no 0, 2, 5 or 7).
+  The model has learned the average stroke layout better than the separate digit classes.
+- **Temperature is the main knob.** With weights of magnitude 1, β is the model's only overall scale.
+  - At β = 1, every field is tens of energy units and sampling is almost deterministic. Pixel error on the
+    bottom half is 27.6%, worse than majority.
+  - β = 1/4, 1/8 and 1/16 give 20.3%, 18.6% and 20.3%.
+- **Nothing else moved it.** A wider bias range (±32), PCD (persistent chains), 256 hidden units and 60 epochs
+  all stayed at 18–19% (bottom half) and 11% (random half). The likely limit is weight resolution: one shared
+  magnitude for every coupling.
+- **Same results compiled.** The compiled program prints the same output and saves the same arrays as the
+  interpreter.
+
+```sh
+uv run --with scikit-learn python -m ebm.digits --beta 8192        # train, inpaint, dream; prints the tables and ASCII digits
+```
+
 ## Simulated annealing as a learner (`learn ... by anneal`)
 
 `adapt.anneal` is Metropolis search over a program's knobs, available as `learn NAME by anneal { ... temp N }`.
@@ -220,13 +266,16 @@ docs/adapt.md, LANGUAGE.md §34.
 
 - `tern/std/energy.tern`: the library.
 - `ebm/ref.py`: its numpy reference.
-- `examples/energy_hopfield.tern`, `examples/energy_ep.tern`, `examples/energy_rbm.tern`: the experiments.
-- `ebm/rbm_anomaly.py`: the anomaly benchmark driver.
+- `examples/energy_hopfield.tern`, `examples/energy_ep.tern`, `examples/energy_rbm.tern`, `examples/energy_digits.tern`:
+  the experiments.
+- `ebm/rbm_anomaly.py`, `ebm/digits.py`: the anomaly benchmark and the digits drivers.
 - `tern/std/adapt.tern` (`anneal`): the annealing learner.
 - `tests/test_energy.py`: the library against the reference, the examples, and compiled against interpreted.
 
 ## Next
 
+- Finer weights for the digits RBM: several ternary planes per coupling (W = W₁ + 3W₂), or a deeper
+  chain, to get past the one-magnitude limit.
 - A finite-temperature free energy for the RBM (log-sum-exp over the three hidden states) instead of F0.
 - Persistent contrastive divergence; a finer input code for scale-type anomalies (cancer).
 - EP's dead zone: stochastic phases (Gibbs at finite β instead of descent, so a small nudge shifts the

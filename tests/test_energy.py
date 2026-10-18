@@ -229,3 +229,28 @@ def test_examples_compiled(tmp_path):
         r = subprocess.run([exe, *argv], capture_output=True, text=True, timeout=600 * target.TIME_SCALE)
         assert r.returncode == 0, r.stderr
         assert r.stdout == example(name, *argv)
+
+
+def test_digits_inpainting_keeps_known_pixels(tmp_path):
+    rng = np.random.default_rng(0)
+    protos = np.where(rng.random((3, 64)) < 0.3, 1, -1).astype(np.int8)
+    def draw(n):
+        x = protos[rng.integers(0, 3, n)].copy()
+        flip = rng.random(x.shape) < 0.05
+        return np.where(flip, -x, x).astype(np.int8)
+    train, test = draw(128), draw(20)
+    masks = np.zeros((2, 64), np.int8)
+    masks[0, 32:] = 1
+    masks[1, ::2] = 1
+    for name, a in (("train", train), ("test", test), ("masks", masks)):
+        np.save(tmp_path / f"{name}.npy", a)
+    out = example("energy_digits.tern", tmp_path / "train.npy", tmp_path / "test.npy", tmp_path / "masks.npy",
+                  tmp_path, 32, 20, 1, 8192)
+    assert "dreams" in out
+    for m in range(2):
+        filled = np.load(tmp_path / f"inpaint_{m}.npy")
+        known = masks[m] == 0
+        assert filled.shape == test.shape and (filled[:, known] == test[:, known]).all()
+        # three well-separated prototypes: the erased pixels mostly come back
+        assert (filled[:, ~known] == test[:, ~known]).mean() > 0.8
+    assert np.load(tmp_path / "dreams.npy").shape == (32, 64)
