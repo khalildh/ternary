@@ -1,0 +1,359 @@
+"""Function-preserving growth of an integer hybrid checkpoint (RUN/step_NNNNN of examples/hybrid_int_train.tern).
+
+Depth: new layers whose output projections are zero (attention W_o and the FFN cube C: int16 masters P = 0), so
+x_m = x + 0 and x' = x_m + 0 exactly: the residual stream passes the layer unchanged and every logit is the source's,
+bit for bit. Their input side (gains, W_qkv, W_xy) is a copy of a neighbouring layer ("duplicate, then zero the
+outputs") or a row-wise shuffle of it, so the zero outputs get a gradient at the first step (dW_o = dY a_o (x) o8,
+dC = dY a_xy (x) xy16 are nonzero) and the inputs from the step their outputs move off zero.
+
+FFN width F -> F2 (more triadic code units per half, F2 <= 90): the new rows of W_xy are zero, so their projections
+p are exactly 0, the codes' absmax and l2 norm (n = isqrt(sum p^2 + eps)) of each half are unchanged, the old codes
+and units ac are the same integers, every pair code that reads a new unit is 0, and the cube's sum over the F2^2
+pairs equals the old one. The new columns of C are nonzero (entries sampled from the row's own, so the row scale e
+stays valid), which gives the zero W_xy rows a gradient (dXY through C, then the codes' backward: dp = dc Rn for a unit
+with p = 0). The other way round (new W_xy rows nonzero, new C columns zero) is not exact: a nonzero p changes its
+half's absmax and norm, so every old code of that half.
+
+Every zero row keeps a positive row scale (a neighbour's e): the rule (tern/intref_params.py update) refuses e <= 0,
+skips the row renormalization of an all-zero row (pmax > 0 is required) and gives the master a step of lr in real
+units at once (L = lr 2^24 / e); the int8 copy the products read follows once |P| >= 128, helped by the renormalization
+that doubles P (and halves e) while |P| < 8129.
+
+Optimizer state (opt="keep"): the source tensors keep their momentum and rule states (renamed with their layer),
+new tensors get a fresh one (momentum 0, r2 0, c 0, t 0: what the trainer gives a new run), new rows of a widened
+W_xy get momentum 0 and the mean r2 of their half's rows (so their first normalized steps have the size of the
+others' instead of 2^3.5 times it); widened C rows keep r2, their new entries momentum 0. opt="reset": every tensor
+fresh. The trainer's from=OUT from_opt=1 or branch=OUT reads them; from=OUT alone resets all of it anyway.
+"""
+
+import os
+import shutil
+
+import numpy as np
+
+from tern import intref_hybrid as H
+
+I64 = np.int64
+KINDS = ("ga", "qkv", "o", "gm", "xy", "C")
+GAINS = ("ga", "gm")
+CARRY = ("state.npy", "recent.npy", "recent_n.npy")     # a resume_NNNNN dir's driver state (the data PRNG, step)
+RUN_FILES = ("tokenizer.json", "sched.npy")             # the run dir's, copied for the chat / branch=
+
+
+# ------------------------------------------------------------------ checkpoint files
+
+class Ten:
+    """One tensor of a checkpoint: P (int16 master (rows, cols) or Q16 gain (D,)), e (row scales; None for a gain),
+    and the rule state: m (int16 momentum, gains (1, D)), r2 (per row, Python ints), c, t (None: no optimizer files)."""
+
+    def __init__(self, P, e=None, m=None, r2=None, c=0, t=0):
+        self.P, self.e, self.m, self.r2, self.c, self.t = P, e, m, r2, c, t
+
+    @property
+    def gain(self):
+        return self.e is None
+
+    def rows(self):
+        return 1 if self.gain else self.P.shape[0]
+
+    def fresh(self):
+        """The same parameters with a new run's optimizer state."""
+        shp = (1, self.P.shape[0]) if self.gain else self.P.shape
+        return Ten(self.P, self.e, np.zeros(shp, np.int16), [0] * self.rows(), 0, 0)
+
+
+def cfg_path(step):
+    """The trainer's cfg_path: STEP/cfg.npy, else RUN/cfg.npy."""
+    p = os.path.join(step, "cfg.npy")
+    return p if os.path.exists(p) else os.path.join(os.path.dirname(os.path.abspath(step)), "cfg.npy")
+
+
+def load_cfg(step, B=None, T=None):
+    v = [int(x) for x in np.load(cfg_path(step))]
+    if B is not None:
+        v[6] = B
+    if T is not None:
+        v[7] = T
+    return H.Cfg(*v)
+
+
+def has_opt(step):
+    return os.path.exists(os.path.join(step, "E.m.npy"))
+
+
+def read(step, name, gain, opt=True):
+    p = os.path.join(step, name)
+    P = np.load(p + ".npy")
+    e = None if gain else np.load(p + ".e.npy")
+    if not opt:
+        return Ten(P, e, None, None)
+    hi, lo = np.load(p + ".r2hi.npy"), np.load(p + ".r2lo.npy")
+    c, t = (int(x) for x in np.load(p + ".ct.npy"))
+    return Ten(P, e, np.load(p + ".m.npy"), [(int(h) << 62) + int(q) for h, q in zip(hi, lo)], c, t)
+
+
+def write(step, name, x):
+    """In examples/hybrid_int_train.tern save_state's layout and dtypes."""
+    p = os.path.join(step, name)
+    if x.gain:
+        np.save(p + ".npy", np.asarray(x.P, I64))
+    else:
+        assert x.P.ndim == 2 and np.abs(x.P).max(initial=0) <= H.QMAX16
+        assert (np.asarray(x.e) > 0).all() and (np.asarray(x.e) < H.E_MAX).all()
+        np.save(p + ".npy", np.asarray(x.P, np.int16))
+        np.save(p + ".e.npy", np.asarray(x.e, I64))
+    if x.r2 is None:
+        return
+    np.save(p + ".m.npy", np.asarray(x.m, np.int16))
+    np.save(p + ".r2hi.npy", np.array([r >> 62 for r in x.r2], I64))
+    np.save(p + ".r2lo.npy", np.array([r - ((r >> 62) << 62) for r in x.r2], I64))
+    np.save(p + ".ct.npy", np.array([x.c, x.t], I64))
+
+
+def read_layer(step, l, opt):
+    return {k: read(step, f"{l}.{k}", k in GAINS, opt) for k in KINDS}
+
+
+# ------------------------------------------------------------------ the operations
+
+def layer_plan(NL, NL2, where="interleave", plan=None):
+    """The grown model's layers as a list of (source layer, new): new = True is a new layer initialized from that
+    source layer. The source layers keep their order (each exactly once): the residual stream's order is the
+    function. plan: "0,n,1,n,..." (an int: that source layer; "n": a new layer from the source layer before it, or
+    after it at the start; "nK": a new layer from source layer K)."""
+    if plan:
+        out, last = [], None
+        items = [s.strip() for s in plan.split(",") if s.strip()]
+        for s in items:
+            if s.startswith("n"):
+                out.append((int(s[1:]) if len(s) > 1 else last, True))
+            else:
+                last = int(s)
+                out.append((last, False))
+        first = next((i for i, nw in out if not nw), 0)
+        out = [(first if i is None else i, nw) for i, nw in out]
+        old = [i for i, nw in out if not nw]
+        if old != list(range(NL)):
+            raise ValueError(f"plan: the source layers 0..{NL - 1} each once, in order (got {old})")
+        if any(not 0 <= i < NL for i, _ in out):
+            raise ValueError("plan: a new layer's source out of range")
+        if NL2 is not None and len(out) != NL2:
+            raise ValueError(f"plan: {len(out)} layers, --layers {NL2}")
+        return out
+    k = NL2 - NL
+    if k < 0:
+        raise ValueError("layers: the grown model has at least the source's layers")
+    if where == "append":
+        return [(i, False) for i in range(NL)] + [(NL - 1, True)] * k
+    if where == "prepend":
+        return [(0, True)] * k + [(i, False) for i in range(NL)]
+    if where != "interleave":
+        raise ValueError("where: interleave, append or prepend")
+    out = []
+    for i in range(NL):             # new layers spread evenly, each after the source layer it copies
+        out.append((i, False))
+        out += [(i, True)] * ((i + 1) * k // NL - i * k // NL)
+    return out
+
+
+def _cube_cols(F, F2):
+    """Column i F2 + j of the widened cube for old column i F + j."""
+    i, j = np.divmod(np.arange(F * F), F)
+    return i * F2 + j
+
+
+def _xy_rows(F, F2):
+    """Rows of the widened W_xy (2 F2) for the old rows (2 F): x half at 0..F-1, y half at F2..F2+F-1."""
+    r = np.arange(2 * F)
+    return np.where(r < F, r, r - F + F2)
+
+
+def _mean_r2(r2):
+    return sum(r2) // len(r2) if r2 else 0
+
+
+def widen(L, F, F2, rng):
+    """Layer L (dict kind -> Ten) with F2 >= F code units per half, exactly (module docstring)."""
+    if F2 == F:
+        return L
+    out = dict(L)
+    xy, C = L["xy"], L["C"]
+    D = C.P.shape[0]
+    rows = _xy_rows(F, F2)
+    P = np.zeros((2 * F2, xy.P.shape[1]), np.int16)
+    P[rows] = xy.P
+    e = np.zeros(2 * F2, I64)
+    e[rows] = xy.e
+    for h in range(2):                      # new rows: zero, with the median scale of their half
+        e[h * F2 + F:(h + 1) * F2] = int(np.median(xy.e[h * F:(h + 1) * F]))
+    m = r2 = None
+    if xy.r2 is not None:
+        m = np.zeros(P.shape, np.int16)
+        m[rows] = xy.m
+        r2 = [0] * (2 * F2)
+        for r, s in zip(rows, xy.r2):
+            r2[r] = s
+        for h in range(2):
+            mu = _mean_r2(xy.r2[h * F:(h + 1) * F])
+            for r in range(h * F2 + F, (h + 1) * F2):
+                r2[r] = mu
+    out["xy"] = Ten(P, e, m, r2, xy.c, xy.t)
+    cols = _cube_cols(F, F2)
+    new = np.setdiff1d(np.arange(F2 * F2), cols)
+    PC = np.zeros((D, F2 * F2), np.int16)
+    PC[:, cols] = C.P
+    PC[:, new] = np.take_along_axis(C.P, rng.integers(0, F * F, (D, len(new))), axis=1)   # the row's own entries
+    mC = None
+    if C.r2 is not None:
+        mC = np.zeros(PC.shape, np.int16)
+        mC[:, cols] = C.m
+    out["C"] = Ten(PC, C.e, mC, C.r2, C.c, C.t)
+    return out
+
+
+def _shuffle_rows(P, rng):
+    return np.take_along_axis(P, rng.permuted(np.tile(np.arange(P.shape[1]), (P.shape[0], 1)), axis=1), axis=1)
+
+
+def new_layer(src, F, F2, init, rng):
+    """A new layer from source layer src (its original width F): gains, W_qkv, W_xy copied (init "copy") or each row
+    shuffled (init "shuffle"; the same row maxima, so the same scales), new code units' W_xy rows from random rows of
+    their half (shuffled), W_o and C zero (row scales from src); a fresh optimizer state."""
+    if init not in ("copy", "shuffle"):
+        raise ValueError("init: copy or shuffle")
+    out = {g: Ten(src[g].P.copy()).fresh() for g in GAINS}
+    q = src["qkv"].P if init == "copy" else _shuffle_rows(src["qkv"].P, rng)
+    out["qkv"] = Ten(q.copy(), src["qkv"].e.copy()).fresh()
+    xy = src["xy"]
+    P = np.zeros((2 * F2, xy.P.shape[1]), np.int16)
+    e = np.zeros(2 * F2, I64)
+    for h in range(2):
+        pick = np.concatenate([np.arange(F), rng.integers(0, F, F2 - F)]) + h * F
+        Ph = xy.P[pick]
+        if init == "shuffle":
+            Ph = _shuffle_rows(Ph, rng)
+        Ph[F:] = _shuffle_rows(Ph[F:], rng)            # new units: not a duplicate of the row they come from
+        P[h * F2:(h + 1) * F2], e[h * F2:(h + 1) * F2] = Ph, xy.e[pick]
+    out["xy"] = Ten(P, e).fresh()
+    out["o"] = Ten(np.zeros_like(src["o"].P), src["o"].e.copy()).fresh()
+    D = src["C"].P.shape[0]
+    out["C"] = Ten(np.zeros((D, F2 * F2), np.int16), src["C"].e.copy()).fresh()
+    return out
+
+
+def grow(src, out, layers=None, where="interleave", plan=None, init="copy", ffn=None, opt="keep", seed=0,
+         force=False, log=print):
+    """Write the grown checkpoint OUT (a RUN/step_NNNNN dir; RUN/cfg.npy gets the grown shape) from SRC. One layer in
+    memory at a time. Returns the grown Cfg."""
+    if opt not in ("keep", "reset"):
+        raise ValueError("opt: keep or reset")
+    cfg = load_cfg(src)
+    F, F2 = cfg.F, ffn or cfg.F
+    if F2 < F:
+        raise ValueError("ffn: at least the source's F")
+    pl = layer_plan(cfg.NL, layers if plan else (layers or cfg.NL), where, plan)
+    v = cfg.vec()
+    v[2], v[4] = len(pl), F2
+    cfg2 = H.Cfg(*[int(x) for x in v])          # (asserts the bounds: NL <= 31, F <= 90, ...)
+    run = os.path.dirname(os.path.abspath(out))
+    if os.path.exists(out) and os.listdir(out) and not force:
+        raise FileExistsError(f"{out} exists (--force replaces it)")
+    if os.path.abspath(src) == os.path.abspath(out):
+        raise ValueError("OUT is SRC")
+    rc = os.path.join(run, "cfg.npy")
+    if os.path.exists(rc) and not np.array_equal(np.load(rc), cfg2.vec()) and not force:
+        raise FileExistsError(f"{rc} holds another shape {np.load(rc).tolist()} (a new run dir, or --force)")
+    os.makedirs(out, exist_ok=True)
+    np.save(rc, cfg2.vec())
+    srun = os.path.dirname(os.path.abspath(src))
+    for f in RUN_FILES:
+        if os.path.exists(os.path.join(srun, f)) and not os.path.exists(os.path.join(run, f)):
+            shutil.copyfile(os.path.join(srun, f), os.path.join(run, f))
+    for f in CARRY:
+        if os.path.exists(os.path.join(src, f)):
+            shutil.copyfile(os.path.join(src, f), os.path.join(out, f))
+    o = has_opt(src)
+    put = (lambda n, x: write(out, n, x.fresh())) if (o and opt == "reset") else (lambda n, x: write(out, n, x))
+    rng = np.random.default_rng(seed)
+    put("E", read(src, "E", False, o))
+    put("gf", read(src, "gf", True, o))
+    if cfg.DI:
+        put("proj", read(src, "proj", False, o))
+    cache = {}
+    for l2, (l, new) in enumerate(pl):
+        if l not in cache:
+            cache = {l: read_layer(src, l, o)}
+        L = new_layer(cache[l], F, F2, init, rng) if new else widen(cache[l], F, F2, rng)
+        for k in KINDS:
+            x = L[k]
+            if not o:
+                x = Ten(x.P, x.e)
+            put(f"{l2}.{k}", x)
+    log(f"grew {src} (L{cfg.NL} F{F}) -> {out} (L{cfg2.NL} F{F2}): layers "
+        + " ".join(f"{l}+" if nw else str(l) for l, nw in pl)
+        + f"; optimizer state: {'none in the source' if not o else opt}")
+    return cfg2
+
+
+# ------------------------------------------------------------------ the check: the reference forward from the files
+
+class StepModel(H.Trainer):
+    """tern/intref_hybrid.py Trainer.forward on a checkpoint dir, each tensor read from its file when the forward
+    needs it (one layer's integers in memory at a time; no rule state)."""
+
+    def __init__(self, step, B, T):
+        self.cfg = load_cfg(step, B, T)
+        self.dir = step
+        self.table = H.rope_table(T, self.cfg.DH)
+        self.freeze = False
+
+    def _ld(self, n):
+        return np.load(os.path.join(self.dir, n + ".npy")).astype(I64)
+
+    def W8(self, n):
+        return H.w8(self._ld(n))
+
+    def e(self, n):
+        return self._ld(n + ".e")
+
+    def g(self, n):
+        return self._ld(n)
+
+
+def logits(step, tok):
+    """The training forward's logits (B T, V) Q16 of windows tok (B, T)."""
+    tok = np.asarray(tok, I64)
+    B, T = tok.shape
+    m = StepModel(step, B, T)
+    return m.forward(tok.reshape(-1), np.zeros(B * T, I64))["logits"]
+
+
+# ------------------------------------------------------------------ the spec's trainer <-> checkpoint files
+
+def save_trainer(tr, step):
+    """A tern/intref_hybrid.py Trainer's parameters and rule states as a checkpoint dir (RUN/cfg.npy too)."""
+    os.makedirs(step, exist_ok=True)
+    np.save(os.path.join(os.path.dirname(os.path.abspath(step)), "cfg.npy"), tr.cfg.vec())
+    for n, st in tr.st.items():
+        gain = st.kind != "embed"
+        write(step, n, Ten(st.P.reshape(-1) if gain else st.P, None if gain else st.e, st.m, list(st.norm.r2),
+                           st.norm.c, st.t))
+
+
+def load_trainer(step, B=None, T=None, opt=True, **kw):
+    """A Trainer on a checkpoint dir (kw: Trainer's seed, steps, warmup, lr, ...), with its rule states (opt and the
+    files present: momentum, r2, c, t) or a fresh optimizer, as the trainer's from=STEP from_opt=1 / from=STEP."""
+    cfg = load_cfg(step, B, T)
+    par = {}
+    for n, _, _ in H.mat_names(cfg):
+        par[n] = np.load(os.path.join(step, n + ".npy")).astype(I64)
+        par[n + ".e"] = np.load(os.path.join(step, n + ".e.npy")).astype(I64)
+    for n in H.gain_names(cfg):
+        par[n] = np.load(os.path.join(step, n + ".npy")).astype(I64)
+    tr = H.Trainer(cfg, par, **kw)
+    if opt and has_opt(step):
+        for n, st in tr.st.items():
+            x = read(step, n, st.kind != "embed")
+            st.m = np.asarray(x.m, np.int16).reshape(st.P.shape)
+            st.norm.r2, st.norm.c, st.t = list(x.r2), x.c, x.t
+    return tr
