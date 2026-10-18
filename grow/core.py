@@ -1,4 +1,5 @@
-"""Function-preserving growth of an integer hybrid checkpoint (RUN/step_NNNNN of examples/hybrid_int_train.tern).
+"""Function-preserving growth of an integer hybrid checkpoint (RUN/step_NNNNN of examples/hybrid_int_train.tern):
+depth, FFN width, and residual width with more heads (widen_d: exact through the cfg's base width D0, docs/grow.md).
 
 Depth: new layers whose output projections are zero (attention W_o and the FFN cube C: int16 masters P = 0), so
 x_m = x + 0 and x' = x_m + 0 exactly: the residual stream passes the layer unchanged and every logit is the source's,
@@ -241,20 +242,91 @@ def new_layer(src, F, F2, init, rng):
     return out
 
 
+# ------------------------------------------------------------------ residual width (d_model) with more heads
+
+def regrid(x, rows, nrows, ncols, newcols, newrows, rng):
+    """Matrix x (R, C) into (nrows, ncols): old row i at rows[i], old columns in place (0..C-1). The old rows' new
+    columns: "sample" (entries drawn from the row's own, so its max and scale stay) or "zero". newrows: [(indices,
+    group, mode)]: mode "zero" (scale: the median of the group's rows) or "copy" (a random row of the group, its entries
+    shuffled over the full width, with its scale). Momentum: the old entries in place, 0 elsewhere; r2: the old rows',
+    the new rows the mean of their group's."""
+    R, C = x.P.shape
+    P = np.zeros((nrows, ncols), np.int16)
+    e = np.zeros(nrows, I64)
+    P[rows, :C], e[rows] = x.P, x.e
+    if ncols > C and newcols == "sample":
+        P[rows, C:] = np.take_along_axis(x.P, rng.integers(0, C, (R, ncols - C)), axis=1)
+    for idx, grp, mode in newrows:
+        if mode == "zero":
+            e[idx] = int(np.median(x.e[grp]))
+        else:
+            src = rng.choice(grp, len(idx))
+            full = np.concatenate([x.P[src], np.take_along_axis(x.P[src], rng.integers(0, C, (len(idx), ncols - C)),
+                                                                axis=1)], axis=1)
+            P[idx], e[idx] = _shuffle_rows(full, rng), x.e[src]
+    m = r2 = None
+    if x.r2 is not None:
+        m = np.zeros(P.shape, np.int16)
+        m[rows, :C] = x.m
+        r2 = [0] * nrows
+        for i, r in enumerate(rows):
+            r2[r] = x.r2[i]
+        for idx, grp, _ in newrows:
+            mu = _mean_r2([x.r2[g] for g in grp])
+            for i in idx:
+                r2[i] = mu
+    return Ten(P, e, m, r2, x.c, x.t)
+
+
+def widen_gain(x, D2):
+    """A gain vector padded to D2 with the mean of its entries (they multiply zeros); momentum padded with 0."""
+    D = x.P.shape[0]
+    P = np.concatenate([x.P, np.full(D2 - D, int(np.mean(x.P)), I64)])
+    m = None if x.m is None else np.concatenate([x.m, np.zeros((1, D2 - D), np.int16)], axis=1)
+    return Ten(P, None, m, x.r2, x.c, x.t)
+
+
+def widen_d(L, D, D2, rng):
+    """Layer L at residual width D2 >= D (the head size fixed, so D2 - D new heads), exactly with the base width D0
+    (cfg): the residual stream's new dims are 0 and stay 0 (every row writing them zero: W_o's and C's new rows), the
+    new heads' W_v rows zero (v^ = 0, so their attention output is 0 and o8's absmax unchanged), their W_q / W_k rows
+    copies of random old rows of the same block (shuffled); every old row's new columns (reading the zero dims, or W_o's
+    reading the new heads' zero output) sampled from the row, so the new parts get gradients."""
+    if D2 == D:
+        return L
+    out = {g: widen_gain(L[g], D2) for g in GAINS}
+    old, new = np.arange(D), np.arange(D, D2)
+    q = L["qkv"]
+    rows = np.concatenate([old + b * D2 for b in range(3)])
+    out["qkv"] = regrid(q, rows, 3 * D2, D2, "sample",
+                        [(new + b * D2, old + b * D, "zero" if b == 2 else "copy") for b in range(3)], rng)
+    out["o"] = regrid(L["o"], old, D2, D2, "sample", [(new, old, "zero")], rng)
+    xy = L["xy"]
+    out["xy"] = regrid(xy, np.arange(xy.P.shape[0]), xy.P.shape[0], D2, "sample", [], rng)
+    C = L["C"]
+    out["C"] = regrid(C, old, D2, C.P.shape[1], "zero", [(new, old, "zero")], rng)
+    return out
+
+
 def grow(src, out, layers=None, where="interleave", plan=None, init="copy", ffn=None, opt="keep", seed=0,
-         force=False, log=print):
+         force=False, log=print, dmodel=None, heads=None):
     """Write the grown checkpoint OUT (a RUN/step_NNNNN dir; RUN/cfg.npy gets the grown shape) from SRC. One layer in
-    memory at a time. Returns the grown Cfg."""
+    memory at a time. dmodel: the residual width D2 (the head size kept: heads = D2 / DH; the cfg's base width D0
+    stays the source's). Returns the grown Cfg."""
     if opt not in ("keep", "reset"):
         raise ValueError("opt: keep or reset")
     cfg = load_cfg(src)
     F, F2 = cfg.F, ffn or cfg.F
     if F2 < F:
         raise ValueError("ffn: at least the source's F")
+    D, D2 = cfg.D, dmodel or cfg.D
+    if D2 < D or D2 % cfg.DH:
+        raise ValueError(f"dmodel: at least {D} and a multiple of the head size {cfg.DH}")
+    H2 = D2 // cfg.DH
+    if heads is not None and heads != H2:
+        raise ValueError(f"heads: the head size {cfg.DH} is kept, so d{D2} has {H2} heads")
     pl = layer_plan(cfg.NL, layers if plan else (layers or cfg.NL), where, plan)
-    v = cfg.vec()
-    v[2], v[4] = len(pl), F2
-    cfg2 = H.Cfg(*[int(x) for x in v])          # (asserts the bounds: NL <= 31, F <= 90, ...)
+    cfg2 = H.Cfg(cfg.V, D2, len(pl), H2, F2, cfg.KVQ, cfg.B, cfg.T, cfg.CQ, cfg.DI, cfg.D0)   # (asserts the bounds)
     run = os.path.dirname(os.path.abspath(out))
     if os.path.exists(out) and os.listdir(out) and not force:
         raise FileExistsError(f"{out} exists (--force replaces it)")
@@ -275,21 +347,24 @@ def grow(src, out, layers=None, where="interleave", plan=None, init="copy", ffn=
     o = has_opt(src)
     put = (lambda n, x: write(out, n, x.fresh())) if (o and opt == "reset") else (lambda n, x: write(out, n, x))
     rng = np.random.default_rng(seed)
-    put("E", read(src, "E", False, o))
-    put("gf", read(src, "gf", True, o))
+    E = read(src, "E", False, o)
+    put("E", regrid(E, np.arange(cfg.V), cfg.V, D2, "zero", [], rng))        # new dims of x0: 0
+    put("gf", widen_gain(read(src, "gf", True, o), D2))
     if cfg.DI:
-        put("proj", read(src, "proj", False, o))
+        pj = read(src, "proj", False, o)
+        put("proj", regrid(pj, np.arange(D), D2, cfg.DI, "zero", [(np.arange(D, D2), np.arange(D), "zero")], rng))
     cache = {}
     for l2, (l, new) in enumerate(pl):
         if l not in cache:
-            cache = {l: read_layer(src, l, o)}
+            cache = {l: widen_d(read_layer(src, l, o), D, D2, rng)}
         L = new_layer(cache[l], F, F2, init, rng) if new else widen(cache[l], F, F2, rng)
         for k in KINDS:
             x = L[k]
             if not o:
                 x = Ten(x.P, x.e)
             put(f"{l2}.{k}", x)
-    log(f"grew {src} (L{cfg.NL} F{F}) -> {out} (L{cfg2.NL} F{F2}): layers "
+    log(f"grew {src} (d{D} H{cfg.H} L{cfg.NL} F{F}) -> {out} (d{D2} H{H2} L{cfg2.NL} F{F2}, base width {cfg2.D0}): "
+        + "layers "
         + " ".join(f"{l}+" if nw else str(l) for l, nw in pl)
         + f"; optimizer state: {'none in the source' if not o else opt}")
     return cfg2

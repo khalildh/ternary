@@ -3,10 +3,15 @@
 shuffled) and in FFN width, has the source's logits bit for bit (integer equality) through the training forward and
 the decoder's KV-cache path; the new parts are wired as claimed (zero outputs, nonzero inputs, positive row scales),
 receive gradients and train; the optimizer state is kept / fresh as documented; the compiled trainer (CPU) evaluates
-the grown checkpoint to the source's val loss and fine-tunes it (from= from_opt=1)."""
+the grown checkpoint to the source's val loss and fine-tunes it (from= from_opt=1). Residual width (d_model) with more
+heads at the head size: the cfg's base width D0 (the norms' divisor, the cube's sqrt) keeps the zero-padded model's
+integers the source's through the spec, the decoder, the tern model (interpreted, the gpu kernels' simulation,
+compiled); a model with D0 != D trains bit for bit as the spec in every path; the new dims and heads get gradients.
+Tests with "metal" in their id run the GPU."""
 
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -255,6 +260,17 @@ def test_compiled_trainer(src, tmp_path, exe):
     assert np.load(last / "1.o.npy").any() and np.load(last / "3.C.npy").any()
     assert np.load(last / "0.qkv.ct.npy")[1] == 3 + 5 and np.load(last / "1.qkv.ct.npy")[1] == 5
 
+    # d_model: d48 / 3 heads (base width 32): eval == the source's, from= trains it, the new dims move
+    w = tmp_path / "w" / "step_00003"
+    G.grow(str(src), str(w), dmodel=48)
+    assert run([str(exe), "eval", str(w), f"data={d}", "eval_tokens=160"]).split()[3] == ev[0][3]
+    fw = tmp_path / "fw"
+    run([str(exe), "train", str(fw), f"from={w}", "from_opt=1", f"data={d}", "tokens=200", "lr=4000000",
+         "eval_tokens=80", "seed=2"])
+    assert np.load(fw / "cfg.npy").tolist() == np.load(w.parent / "cfg.npy").tolist()
+    lw = sorted(fw.glob("step_*"))[-1]
+    assert np.load(lw / "E.npy")[:, 32:].any() and np.load(lw / "0.o.npy")[32:].any()
+
     # a wsd run of the trainer itself (its own checkpoint files), grown, then branched with a decay: the grown run dir
     # has the parent's sched.npy, so branch= continues its schedule, data order and step count with the bigger model
     base = tmp_path / "base"
@@ -270,3 +286,177 @@ def test_compiled_trainer(src, tmp_path, exe):
     o = run([str(exe), "train", str(br), f"branch={g2}", f"data={d}", "decay_tokens=80", "eval_tokens=80"])
     assert "branched" in o and "at step 10" in o
     assert np.load(br / "step_00012" / "2.o.ct.npy")[1] == 2 and np.load(br / "step_00012" / "1.o.ct.npy")[1] == 12
+
+
+# ---------------------------------------------------------------- residual width (d_model) with more heads: D0
+
+@pytest.fixture(scope="module")
+def wide(src, tmp_path_factory):
+    """src (d32, 2 heads of 16) grown to d48 / 3 heads, 3 layers, F 7: cfg's base width D0 = 32."""
+    out = tmp_path_factory.mktemp("wide") / "g" / "step_00003"
+    c = G.grow(str(src), str(out), dmodel=48, heads=3, layers=3, ffn=7)
+    assert (c.D, c.H, c.DH, c.D0) == (48, 3, 16, 32) and np.load(out.parent / "cfg.npy").tolist()[8:] == [127, 0, 32]
+    return out
+
+
+@pytest.mark.parametrize("kw", [dict(dmodel=48), dict(dmodel=64, where="append", layers=4),
+                                dict(dmodel=64, ffn=9, init="shuffle", opt="reset")])
+def test_dmodel_logits_equal(src, tmp_path, kw):
+    out = tmp_path / "g" / "step_00003"
+    G.grow(str(src), str(out), **kw)
+    same_logits(src, out, seed=1)
+    same_logits(src, out, k=2, T=13, seed=2)
+
+
+def test_dmodel_twice_and_kvq1(tmp_path):
+    """A grown model grown again (its D0 kept), and ternary K / V with codes of 45 levels."""
+    s = trained(tmp_path / "s", [70, 32, 2, 2, 5, 1, 2, 16, 45], steps=2, seed=4)
+    a, b = tmp_path / "a" / "step_00002", tmp_path / "b" / "step_00002"
+    G.grow(str(s), str(a), dmodel=48)
+    c = G.grow(str(a), str(b), dmodel=80, layers=3)
+    assert (c.D, c.H, c.D0) == (80, 5, 32)
+    same_logits(s, b, T=16, seed=3)
+
+
+def test_dmodel_refused(src, tmp_path):
+    with pytest.raises(ValueError, match="multiple of the head size"):
+        G.grow(str(src), str(tmp_path / "a" / "s"), dmodel=40)
+    with pytest.raises(ValueError, match="heads"):
+        G.grow(str(src), str(tmp_path / "b" / "s"), dmodel=48, heads=4)
+    with pytest.raises(AssertionError):
+        G.grow(str(src), str(tmp_path / "c" / "s"), dmodel=1040)          # D <= 1024
+
+
+def test_dmodel_needs_d0(src, wide):
+    """Without the base width (D0 = D: the norms divide by 48, the cube's sqrt is sqrt(48)) the logits differ; the
+    padded dims stay exactly 0 through every layer, the new head's v^ is 0."""
+    tok = windows(70)
+    ref = G.logits(src, tok)
+    v = np.load(wide.parent / "cfg.npy")
+    np.save(wide.parent / "cfg.npy", v[:8])
+    try:
+        assert not np.array_equal(G.logits(wide, tok), ref)
+    finally:
+        np.save(wide.parent / "cfg.npy", v)
+    m = G.StepModel(str(wide), 4, 20)
+    f = m.forward(tok.reshape(-1), np.zeros(80, np.int64))
+    for L in f["layers"]:
+        assert not L["x"][:, 32:].any() and not L["xm"][:, 32:].any() and L["x"][:, :32].any()
+        assert not L["v"][:, 32:].any() and L["q"][:, 32:].any() and L["k"][:, 32:].any()
+    assert not f["x"][:, 32:].any()
+
+
+def test_dmodel_decoder(src, wide):
+    tok = windows(70, 1, 20, seed=5)
+    ref = G.logits(src, tok)
+    cfg, par = HD.load_params(str(wide))
+    dec = HD.Decoder(cfg, par)
+    assert np.array_equal(np.stack([dec.step([t])[0] for t in tok[0]]), ref)
+
+
+def test_dmodel_structure(src, wide):
+    ld = lambda n: np.load(wide / (n + ".npy"))          # noqa: E731
+    D, D2 = 32, 48
+    assert not ld("E")[:, D:].any() and np.array_equal(ld("E")[:, :D], np.load(src / "E.npy"))
+    for l2 in range(3):
+        q = ld(f"{l2}.qkv")
+        assert not q[2 * D2 + D:].any() and (np.abs(q[D:D2]).max(axis=1) > 0).all()     # new v rows 0, q rows not
+        assert not ld(f"{l2}.o")[D:].any() and not ld(f"{l2}.C")[D:].any()                # rows writing new dims
+        assert (ld(f"{l2}.o.e") > 0).all() and (ld(f"{l2}.C.e") > 0).all()
+    o0, so = ld("0.o"), np.load(src / "0.o.npy")
+    assert np.array_equal(o0[:D, :D], so) and (np.abs(o0[:D, D:]) >= 128).mean() > 0.9   # reads the new head
+
+
+def test_dmodel_gradients(wide):
+    """The new dims and heads train: at step 1 nonzero gradients for E's new columns, the rows writing the new dims
+    (W_o, C; the last source layer's C from step 2, when the head's new columns are no longer 0) and the new heads' W_v
+    rows (through W_o's nonzero new columns); W_o's columns of the new heads read their
+    output, 0 until v^ moves; within a few steps those, the new heads' W_q / W_k and the final gain's new entries get
+    gradients too, and the residual stream's new dims are no longer 0."""
+    D, D2 = 32, 48
+    tr = G.load_trainer(str(wide), seed=5, steps=40, warmup=1)
+    rng = np.random.default_rng(6)
+    for s in range(12):
+        w = rng.integers(0, 70, (tr.cfg.N + 1,))
+        tr.step(w[:-1], w[1:])
+        g = tr.last["G"]
+        if s == 0:
+            assert g["E"][:, D:].any()
+            for l in (0, 1):                      # the source layers (layer 2 is new: its o and C start at zero)
+                assert g[f"{l}.o"][D:].any() and not g[f"{l}.o"][:, D:].any()
+                assert g[f"{l}.qkv"][2 * D2 + D:].any()
+            assert g["0.C"][D:].any()     # (the last source layer's output: read by nothing but the head yet)
+    for l in (0, 1):
+        assert g[f"{l}.qkv"][D:D2].any() and g[f"{l}.qkv"][D2 + D:2 * D2].any() and g[f"{l}.o"][:, D:].any()
+        assert tr.W8(f"{l}.o")[D:].any() and tr.W8(f"{l}.qkv")[2 * D2 + D:].any() and g[f"{l}.C"][D:].any()
+    assert tr.last["f"]["x"][:, D:].any() and g["gf"][D:].any()
+
+
+GEN = ROOT / "examples" / "hybrid_int_gen.tern"
+PROMPT = [0, 5, 69, 12, 12, 40, 3, 7, 61, 2, 33, 18]
+
+
+@pytest.fixture(scope="module")
+def gen_exe(tmp_path_factory):
+    if not target.METAL:
+        pytest.skip("needs clang on Apple Silicon")
+    from tern.compiler import build
+    p = tmp_path_factory.mktemp("bin") / "hybrid_int_gen"
+    build(GEN.read_text(), p, GEN)
+    return p
+
+
+def tern_run(cmd, dev):
+    r = subprocess.run(["perl", "-e", "alarm 600; exec @ARGV"] + cmd, capture_output=True, text=True, cwd=ROOT,
+                       env=dict(os.environ, TERN_DEVICE={"cpu": "cpu", "sim": "gpu", "metal": "gpu"}[dev]))
+    assert r.returncode == 0, r.stderr[-3000:]
+    return r.stdout
+
+
+# "sim": the interpreter's simulation of the gpu kernels (CPU only); "metal": the compiled program on the GPU
+@pytest.mark.parametrize("how,dev,rows", [("interp", "cpu", 1), ("interp", "sim", 1), ("interp", "sim", 3),
+                                          ("compiled", "cpu", 1), ("compiled", "metal", 1), ("compiled", "metal", 6),
+                                          ("compiled", "metal", 33)])
+def test_dmodel_tern(src, wide, tmp_path, request, how, dev, rows):
+    """The tern model (tensor code, gpu kernels) and its decoder on the grown d48 checkpoint (examples/hybrid_int_gen.tern
+    check=: the prompt's logits from the decoder and from the training forward): the source's logits."""
+    ref = G.logits(src, np.array([PROMPT]))
+    cmd = [sys.executable, "-m", "tern", str(GEN)] if how == "interp" else [str(request.getfixturevalue("gen_exe"))]
+    pre = tmp_path / "c"
+    out = tern_run(cmd + [str(wide), "ids=" + ",".join(map(str, PROMPT)), f"check={pre}", f"rows={rows}"], dev)
+    assert "decoder == training forward: true" in out, out
+    for k in ("dec", "train"):
+        assert np.array_equal(np.load(f"{pre}_{k}.npy"), ref), k
+
+
+D0_SHAPE = [70, 32, 2, 2, 6, 4, 2, 20, 127, 0, 24]     # base width 24 at D 32: every use of D0 changes the integers
+
+
+@pytest.mark.parametrize("how,dev", [("interp", "cpu"), ("interp", "sim"), ("compiled", "cpu"), ("compiled", "metal")])
+def test_d0_training_steps(tmp_path, request, how, dev):
+    """3 training steps of a model with D0 != D: reference == the tern trainer (tensor code, the gpu kernels'
+    simulation, compiled CPU, GPU): the step lines and every state array (the norms' backward mean, the cube's
+    sqrt(D0) in its forward, dX and dW)."""
+    from test_hybrid_int import check_state, lines_of, make_dir, reference
+    d = make_dir(tmp_path / "m", cfg=D0_SHAPE[:8], seed=2)
+    np.save(d / "cfg.npy", np.array(D0_SHAPE, np.int64))
+    lines, state = reference(d, 3, 10, 2)
+    prog = ROOT / "examples" / "hybrid_int_train.tern"
+    cmd = [sys.executable, "-m", "tern", str(prog)] if how == "interp" else [str(request.getfixturevalue("exe"))]
+    out = tern_run(cmd + ["steps", str(d), "3", "10", "2"], dev)
+    assert lines_of(out) == lines
+    check_state(state, d / "tern")
+
+
+def test_d0_default():
+    """D0 = D is the default (the cfg vector without it, as every existing run's), and D0 enters the integers."""
+    c = IH.Cfg(*D0_SHAPE)
+    assert c.D0 == 24 and c.vec().tolist() == D0_SHAPE
+    assert IH.Cfg(*D0_SHAPE[:8]).D0 == 32 and IH.Cfg(*D0_SHAPE[:8], 127, 0, 32).vec().tolist() == D0_SHAPE[:8]
+    assert IH.Cfg(*D0_SHAPE[:8], 45).vec().tolist() == D0_SHAPE[:8] + [45]
+    rng = np.random.default_rng(0)
+    par = IH.from_float(c, float_params(D0_SHAPE, rng))
+    tok = rng.integers(0, 70, 40)
+    a = IH.Trainer(c, par).forward(tok, tok)["logits"]
+    b = IH.Trainer(IH.Cfg(*D0_SHAPE[:8]), par).forward(tok, tok)["logits"]
+    assert not np.array_equal(a, b)
