@@ -53,14 +53,16 @@ learned on every seed: Acrobot −98.7 (5/5) against −323.8 (2/5) for the best
 MountainCar −124.3 (3/3) against −193.5 or worse (0/3). On dense-reward CartPole the two tie. The
 advantage comes from parameter-space exploration, the diversity of the population.
 
-**A hybrid of the two (round 6): the best RL trainer here.** Let the ES members sample their actions, and
-compute REINFORCE over the episodes of the whole population, with the population's mean return-to-go per
-time step as the baseline. That gradient vote and the ES rank vote go into the same trit accumulator. The
-hybrid matches or beats ES on every task, and it reaches the threshold 3 times sooner on Acrobot and
-MountainCar, with 6-7 times fewer environment steps: Acrobot −92.3 ± 3.7 (ES −96.4 ± 8.7), threshold after
-1.1 M steps against 7.8 M. Unlike the supervised hybrid of round 3, the two votes carry different
-information here. ES supplies the exploration that REINFORCE lacks, and the gradient makes much better use
-of each episode than a single rank does.
+**A hybrid of the two (round 6): learns faster than dense ES, but block ES closes most of that gap.** Let
+the ES members sample their actions, and compute REINFORCE over the episodes of the whole population, with
+the population's mean return-to-go per time step as the baseline. That gradient vote and the ES rank vote
+go into the same trit accumulator. Against the dense ES of round 5, the hybrid reached the threshold with
+6-7 times fewer environment steps, and it matched or beat ES's return on every task. But block ES (round 2's
+neuron blocks) gets most of that speed on its own: 1.3 M steps on Acrobot, against 1.1 M for the hybrid
+and 7.8 M for dense ES. What remains for the hybrid is about half block ES's environment steps on
+MountainCar, a smaller spread across seeds on Acrobot, and REINFORCE learning on every seed (the population
+baseline alone, λ 1, does that). An adaptive mix settles at λ ≈ 0.55 and changes nothing. Combining
+blocks with the hybrid does not add up either.
 
 ## Setup
 
@@ -518,6 +520,48 @@ The time and steps to reach it are medians over the seeds that reached it, read 
 - **Not tuned.** λ ∈ {0.5, 1}, and ES's γ and τ, are the only settings tried, and the softmax temperature
   is ES's default. An adaptive λ, or block perturbations (rounds 2 and 4), are the obvious next steps.
 
+### Round 6b: an adaptive mix, and block perturbations
+
+Two follow-ups, under the same sweep conditions (120 s, 4 runs at a time on the same VM; the rows above are
+the baselines):
+
+- **Adaptive λ** (`--lam -1`): each vote is weighted by its consistency across generations, the RMS of an
+  EMA (rate 0.1) of its normalized votes, λ = c_PG / (c_ES + c_PG). Pure noise averages away in the EMA,
+  and a steady direction does not.
+- **Block perturbations** (`--units 8 --q 0.15`): each generation, the members step only the trits of 8 of
+  the 32 hidden units (their incoming and outgoing trits), cycling through a permutation, as es-block does
+  in round 2. About 11 trits are stepped per member, against about 14 for dense ES at q 0.05. In the
+  hybrid, the ES vote covers the block and the gradient vote covers every trit.
+
+| task | method | final return | per seed | reached | time to threshold | env steps to threshold |
+|---|---|---|---|---|---|---|
+| Acrobot (5 seeds) | hybrid, λ 0.5 (above) | −92.3 ± 3.7 | −90.9 / −93.9 / −87.0 / −96.9 / −92.5 | 5 / 5 | 20 s | 1.1 M |
+| | hybrid, adaptive λ | −93.0 ± 5.0 | −89.7 / −87.0 / −98.2 / −92.0 / −98.0 | 5 / 5 | 30 s | 1.9 M |
+| | **block ES** | −96.2 ± 9.9 | −90.8 / −107.4 / −86.5 / −90.1 / −106.4 | 5 / 5 | **10 s** | 1.3 M |
+| | hybrid, λ 0.5, blocks | −104.5 ± 26.8 | −94.0 / −90.7 / −93.2 / −152.4 / −92.2 | 5 / 5 | 10 s | 1.4 M |
+| | hybrid, adaptive λ, blocks | −93.3 ± 5.8 | −89.9 / −97.0 / −100.6 / −93.5 / −85.7 | 5 / 5 | 30 s | 2.0 M |
+| MountainCar (3 seeds) | hybrid, λ 0.5 (above) | −121.8 ± 5.5 | −128.2 / −118.7 / −118.7 | 3 / 3 | 10 s | **1.8 M** |
+| | hybrid, adaptive λ | −123.5 ± 8.4 | −119.4 / −117.9 / −133.2 | 3 / 3 | 10 s | 2.1 M |
+| | block ES | −124.1 ± 3.7 | −119.9 / −125.6 / −126.7 | 3 / 3 | 10 s | 3.6 M |
+| | hybrid, λ 0.5, blocks | −126.8 ± 7.5 | −128.2 / −133.6 / −118.7 | 3 / 3 | 20 s | 5.9 M |
+| | hybrid, adaptive λ, blocks | **−118.7 ± 0.0** | −118.7 / −118.7 / −118.7 | 3 / 3 | 20 s | 6.0 M |
+
+- **Block ES closes most of the hybrid's lead.** Structured perturbations were the one change that helped
+  every method in round 2, and they help here too. Block ES reached the Acrobot threshold with 6 times
+  fewer environment steps than dense ES, and the MountainCar threshold with 3 times fewer, at the same
+  final return. Against block ES, the hybrid keeps about half the environment steps on MountainCar, and
+  it is only slightly ahead on Acrobot (1.1 M against 1.3 M). The final returns are within noise. The
+  10 s evaluations are too coarse to rank wall clock below 10 s.
+- **The adaptive mix finds 0.5 by itself.** λ stayed at 0.52-0.60 throughout, on every seed of both tasks
+  (it ends near 0.5 as the cosine schedule winds down), and the results match the fixed λ 0.5. The two
+  votes are about equally consistent, so the fixed 50/50 mix is the simpler choice.
+- **Blocks and the hybrid do not add up.** With blocks, the hybrid gets no faster than block ES. One
+  Acrobot seed ends at −152, and MountainCar needs more steps. The adaptive-block variant is the most
+  precise on MountainCar (−118.7 on every seed), at more steps.
+- **Revised verdict.** The policy-gradient half is worth having for data efficiency on the sparsest task,
+  and as insurance, since population PG learned on every seed where plain REINFORCE did not. But most of
+  round 6's speedup was over a weak ES baseline. Compare against block ES first.
+
 For the LM, this suggests a GRPO-like recipe on trits. Perturb a few blocks per member, let the members
 sample answers, and feed both the group-relative policy gradient and the rank votes into the latent-free
 accumulator. GRPO's group baseline is already this population baseline, but over samples of one policy.
@@ -540,8 +584,9 @@ The hybrid adds the diversity of the parameter-space perturbations.
   steps learned on every seed, while REINFORCE with the latent-free accumulator learned on 2 of 5 and
   0 of 3. Parameter-space exploration is what ES offers that gradients do not. This is the place to
   try it on the LM: RL on exact-match or task rewards (GRPO-style) with trit-step perturbations of a
-  few blocks. Better still, use it together with the policy gradient (round 6). The hybrid reached the
-  threshold 3 times sooner with 6-7 times fewer environment steps, and it was never worse than ES.
+  few blocks. Perturbing structured blocks is what matters most (round 6b: 6 times fewer environment steps
+  than dense ES on Acrobot). Adding the population policy gradient (round 6) halves the steps again on
+  MountainCar and steadies the seeds, but it adds a backward pass.
 - **As an add-on or a fine-tuner: no.** ES votes added to backprop did nothing (3 seeds). ES
   fine-tuning gained half of what continued backprop gained, and accuracy as an objective did not help.
 - **Where ES can still pay**, untested here:
@@ -595,6 +640,8 @@ OMP_NUM_THREADS=1 uv run python evo/rl.py --env acrobot --method es --seconds 12
 OMP_NUM_THREADS=1 uv run python evo/rl.py --env mountaincar --method pg --gamma 0.02 --seconds 120 --seed 0
 # round 6
 OMP_NUM_THREADS=1 uv run python evo/rl.py --env acrobot --method hybrid --lam 0.5 --seconds 120 --seed 0 --tag _l05
+OMP_NUM_THREADS=1 uv run python evo/rl.py --env acrobot --method es --units 8 --q 0.15 --seconds 120 --seed 0 --tag _b8
+OMP_NUM_THREADS=1 uv run python evo/rl.py --env acrobot --method hybrid --lam -1 --seconds 120 --seed 0 --tag _adapt
 uv run python evo/rl_analyze.py
 # round 4
 OMP_NUM_THREADS=1 uv run python evo/ternary_evo.py --method es-block --act trit --seconds 180
