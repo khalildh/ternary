@@ -1,0 +1,164 @@
+# All-trit, integer-only stagewise readout credit (docs/neuroevolution.md, round 8): a deep ternary MLP on
+# MNIST with trit weights, trit activations and trit readout heads, an integer loss and the integer trit
+# update; no floats and no backward pass. The specification and numpy reference is evo/boost_deep.py (same
+# bits: tests/test_evo.py compares the trace and every matrix).
+#
+# Every hidden layer learns against its own trit head. Each example's credit at each unit is measured by moving
+# the unit's standardized pre-activation by +-1/2 (exact integer thresholds), through the true trit activation
+# and the head, and evaluating the hinge loss; one local step through the layer's centering gives its gradient.
+#
+#     uv run python evo/int_es.py export                      # data/evo/*.npy (int8 pixels 0..127)
+#     uv run python -m tern examples/evo_boost_deep.tern [steps layers hidden batch eta gamma mshift seed out data]
+import trit_update as U
+
+let a = args()
+fn arg(i, d) {
+    if len(a) > i { return parse_int(a[i]) }
+    return d
+}
+let STEPS = arg(0, 30)
+let L = arg(1, 2)
+let H = arg(2, 64)
+let B = arg(3, 64)
+let ETA = arg(4, 5000)            # the trit update's gain (Q16)
+let GAMMA = arg(5, 10)            # and its accumulator decay (Q16)
+let MSHIFT = arg(6, 2)            # hinge margin: (number of nonzero trits) / 2^MSHIFT
+let SEED = arg(7, 1)
+let OUT = "runs/evo/boost_deep_tern"
+if len(a) > 8 { OUT = a[8] }
+let DATA = "data/evo"
+if len(a) > 9 { DATA = a[9] }
+let A0 = 2863311531              # 2/3 * 2^32: density of nonzero trits at init
+
+let X = load_tensor(DATA + "/xtr.npy", "int8", 2)
+let Y = load_tensor(DATA + "/ytr.npy", "int64", 1)
+let XT = load_tensor(DATA + "/xte.npy", "int8", 2)
+let YT = load_tensor(DATA + "/yte.npy", "int64", 1)
+let N = len(X)
+let CLS = trange(10)
+
+fn steps(r, a) {                 # +1 / -1 with probability a / 2^33 each, else 0
+    return cast(lt(r, a / 2), "int64") * 2 - cast(lt(r, a), "int64")
+}
+
+fn bits(x) {                     # bit length of an int >= 0
+    let n = 0
+    let v = x
+    while v > 0 {
+        v = bit_shr(v, 1)
+        n = n + 1
+    }
+    return n
+}
+
+fn col(z, onehot) { return reshape(tsum(z * onehot), [len(z), 1]) }
+
+fn hinge(z, zy, m) {             # per row: sum over c != y of max(0, z_c - z_y + m)
+    return tsum(max(z - zy + m, 0)) - reshape(max(m, 0), [len(m)])
+}
+
+fn fit30(G) {                    # G rounded down by the smallest shift that leaves max |G| < 2^30
+    let s = max(0, bits(tmax(tmax(abs(G)))) - 30)
+    if s == 0 { return G }
+    return rshr(G, s)
+}
+
+fn mask(m) { return cast(m, "int64") }
+
+# a layer: the centered pre-activation c = H p - rowsum(p), S = rowsum(c^2), the trit t = sign(c) [4 H c^2 > S]
+fn layer(h, W, H) {
+    let p = h @ W
+    let c = p * H - reshape(tsum(p), [len(p), 1])
+    if tmax(tmax(abs(c))) >= 67108864 { panic("evo_boost_deep: centered pre-activation too large (2^26)") }
+    let S = reshape(tsum(c * c), [len(p), 1])
+    let t = (mask(gt(c, 0)) - mask(lt(c, 0))) * mask(gt(c * c * (4 * H), S))
+    return (c, S, t)
+}
+
+fn margin(t, ms) {
+    let n = tsum(abs(t))
+    if ms > 0 { n = rshr(n, ms) }
+    return reshape(n, [len(t), 1])
+}
+
+# matrices: W_0 .. W_{L-1}, W_out, then the heads R_0 .. R_{L-2}; matrix k drawn with seed SEED + 10 k
+let M = []
+let ST = []
+for k in 0..2 * L {
+    let rows = H
+    let cols = H
+    if k == 0 { rows = 784 }
+    if k >= L { cols = 10 }
+    let W = cast(steps(rand32([rows, cols], SEED + 10 * k, 0), A0), "ptrit")
+    push(M, W)
+    push(ST, U.state(W, SEED + 10 * k + 3))
+}
+
+fn head_index(l, L) {
+    if l == L - 1 { return L }
+    return L + 1 + l
+}
+
+for t in 0..STEPS {
+    let r = rand32([B], SEED + 2, t)
+    let b = r - floordiv(r, N) * N
+    let x = take(X, b)
+    let y = take(Y, b)
+    let oy = cast(eq(reshape(y, [B, 1]), CLS), "int64")
+    let G = []
+    for k in 0..2 * L { push(G, zeros("int64", [1, 1])) }
+    let loss = 0
+    let h = cast(x, "int64")
+    for l in 0..L {
+        let (c, sq, tt) = layer(h, M[l], H)
+        let kh = head_index(l, L)
+        let R = cast(M[kh], "int64")
+        let z = tt @ R
+        let m = margin(tt, MSHIFT)
+        let zy = col(z, oy)
+        loss = loss + tsum(hinge(z, zy, m))
+        # unit moves of +-1/2 standard deviation: the moved trits, exactly
+        let far = mask(gt(c * c * H, sq))
+        let up = mask(gt(c, 0)) - far * mask(lt(c, 0))
+        let dn = far * mask(gt(c, 0)) - mask(lt(c, 0))
+        let ry = take(transpose(R), y)                  # (B, H): R[j, y_b]
+        let rt = transpose(R)                           # (10, H)
+        let g = zeros("int64", [B, H])
+        for s in [1, -1] {
+            let mv = up
+            if s < 0 { mv = dn }
+            let d = mv - tt
+            let zyd = zy + d * ry
+            let Lm = zeros("int64", [B, H])
+            for k in 0..10 {
+                Lm = Lm + max(col(z, cast(eq(CLS, k), "int64")) + d * rt[k] - zyd + m, 0)
+            }
+            g = g + (Lm - max(m, 0)) * s
+        }
+        let gp = g * H - reshape(tsum(g), [B, 1])       # the centering's local step
+        G[l] = fit30(transpose(h) @ gp)
+        # the head's credit: its outputs moved by +-1
+        let gz = zeros("int64", [B, 10])
+        for k in 0..10 {
+            let ek = cast(eq(CLS, k), "int64")
+            let upz = z + ek
+            let dnz = z - ek
+            let dd = hinge(upz, col(upz, oy), m) - hinge(dnz, col(dnz, oy), m)
+            gz = gz + reshape(dd, [B, 1]) * ek
+        }
+        G[kh] = fit30(transpose(tt) @ gz)
+        h = tt
+    }
+    let flips = 0
+    for k in 0..2 * L { flips = flips + U.update(M[k], ST[k], G[k], ETA, GAMMA) }
+    print(format("step {} loss {} flips {}", t, loss, flips))
+}
+
+let ht = cast(XT, "int64")
+for l in 0..L {
+    let (_c, _sq, tt) = layer(ht, M[l], H)
+    ht = tt
+}
+let correct = tsum(cast(eq(targmax(ht @ M[L]), YT), "int64"))
+print(format("test {} / {}", correct, len(YT)))
+for k in 0..2 * L { save_tensor(OUT + format("_m{}.npy", k), cast(M[k], "trit")) }

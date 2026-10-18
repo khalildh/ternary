@@ -65,10 +65,10 @@ def mm(a, b):
     return np.rint(a.astype(np.float64) @ b.astype(np.float64)).astype(np.int64)
 
 
-def fit30(G):
-    """G >> s (rounded), s the smallest shift with max |G| < 2^30."""
+def fit30(G, bits=30):
+    """G >> s (rounded), s the smallest shift with max |G| < 2^bits."""
     m = int(np.abs(G).max(initial=0))
-    s = max(0, m.bit_length() - 30)
+    s = max(0, m.bit_length() - bits)
     return rshr(G, s)
 
 

@@ -317,3 +317,81 @@ def test_deep_boost_credits_and_step():
             assert m.flips > 0
             for t in m.T + getattr(m, "R", []):
                 assert set(np.unique(t)) <= {-1, 0, 1}
+
+
+# ---------------------------------------------------------------- all-trit stagewise readout credit (examples/evo_boost_deep.tern)
+
+BOOST_DEEP = ROOT / "examples" / "evo_boost_deep.tern"
+# steps hidden batch eta gamma mshift seed (layers from the parameter): small, with a gain that moves trits
+BOOST_DEEP_SETTINGS = dict(steps=8, hidden=16, batch=24, eta=40000, gamma=100, mshift=2, seed=3)
+
+
+@pytest.fixture(scope="module", params=[1, 3], ids=["L1", "L3"])
+def deep_layers(request):
+    return request.param
+
+
+def boost_deep_argv(data, prefix, layers):
+    s = BOOST_DEEP_SETTINGS
+    return [str(s["steps"]), str(layers)] + [str(s[k]) for k in ("hidden", "batch", "eta", "gamma", "mshift", "seed")] + \
+        [str(prefix), str(data)]
+
+
+@pytest.fixture(scope="module")
+def boost_deep_reference(data, deep_layers):
+    from evo import boost_deep
+    s = BOOST_DEEP_SETTINGS
+    x, y = np.load(data / "xtr.npy"), np.load(data / "ytr.npy")
+    bo = boost_deep.BoostDeep(x, y, L=deep_layers, H=s["hidden"], B=s["batch"], ETA=s["eta"], GAMMA=s["gamma"],
+                              MSHIFT=s["mshift"], seed=s["seed"])
+    lines, total = [], 0
+    for t in range(s["steps"]):
+        loss, flips = bo.step()
+        total += flips
+        lines.append(f"step {t} loss {loss} flips {flips}")
+    xt, yt = np.load(data / "xte.npy"), np.load(data / "yte.npy")
+    lines.append(f"test {bo.correct(xt, yt)} / {len(yt)}")
+    assert total > 0, "the settings should move some trits"
+    return "\n".join(lines) + "\n", bo
+
+
+def check_deep(text, prefix, reference):
+    want, bo = reference
+    assert text == want
+    for k, W in enumerate(bo.M):
+        assert np.array_equal(np.load(f"{prefix}_m{k}.npy"), W), f"matrix {k}"
+
+
+def test_boost_deep_interpreted_matches_numpy(data, deep_layers, boost_deep_reference, tmp_path):
+    r = subprocess.run([sys.executable, "-m", "tern", str(BOOST_DEEP),
+                        *boost_deep_argv(data, tmp_path / "i", deep_layers)],
+                       capture_output=True, text=True, timeout=600, cwd=ROOT)
+    assert r.returncode == 0, r.stderr
+    check_deep(r.stdout, str(tmp_path / "i"), boost_deep_reference)
+
+
+@needs_arm64
+def test_boost_deep_compiled_matches_numpy(data, deep_layers, boost_deep_reference, tmp_path):
+    exe = tmp_path / "evo_boost_deep"
+    build(BOOST_DEEP.read_text(), exe, BOOST_DEEP)
+    r = subprocess.run(["perl", "-e", "alarm 120; exec @ARGV", str(exe),
+                        *boost_deep_argv(data, tmp_path / "c", deep_layers)],
+                       capture_output=True, text=True, timeout=180, cwd=ROOT)
+    assert r.returncode == 0, r.stderr
+    check_deep(r.stdout, str(tmp_path / "c"), boost_deep_reference)
+
+
+def test_boost_deep_moves_are_the_float_thresholds():
+    """The integer moved trits equal the float model's act(y +- 1/2) on the standardized pre-activation, and the
+    trit activation equals act(y) (deep.py's threshold 1/2), away from exact ties."""
+    from evo import boost_deep, deep
+    rng = np.random.default_rng(5)
+    h, W = rng.integers(0, 128, (40, 784)), rng.integers(-1, 2, (784, 32)).astype(np.int8)
+    c, S, t = boost_deep.Layer.forward(h, W)
+    y = c / np.sqrt(S / 32)
+    H = 32
+    far = H * c * c > S
+    up = (c > 0).astype(np.int64) - (far & (c < 0))
+    dn = (far & (c > 0)).astype(np.int64) - (c < 0)
+    assert np.array_equal(t, deep.act(y, "trit"))
+    assert np.array_equal(up, deep.act(y + 0.5, "trit")) and np.array_equal(dn, deep.act(y - 0.5, "trit"))
