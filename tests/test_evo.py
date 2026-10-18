@@ -274,3 +274,35 @@ def test_boost_credit_is_the_subgradient():
     (gz, gp), (bz, bp) = bo.credits(pre, h, z, bo.y), bo.backprop(pre, h, z, bo.y)
     assert np.array_equal(gz, bz)
     assert (gp != bp).mean() < 0.01 and np.abs(gp).max() > 0
+
+
+def test_deep_boost_credits_and_step():
+    """evo/deep.py --method boost: with ReLU and a tiny move, a unit's measured credit equals the derivative of
+    its head's readout loss, and a head's measured credit equals the loss's derivative at its raw outputs; a
+    step (trit activations, own and shared heads, 1-3 layers) keeps every weight and head ternary."""
+    import argparse
+    from evo import deep
+    from evo.ternary_evo import TEMP, standardize, std_backward
+    rng = np.random.default_rng(0)
+    x, y = rng.random((16, 784)), rng.integers(0, 10, 16)
+    W, R = rng.normal(0, 1, (784, 32)), rng.normal(0, 1, (32, 10))
+    pre, _ = standardize(x @ W)
+    h = deep.act(pre, "relu")
+    g, zr = deep.unit_credit(pre, h, R, y, "relu", 1e-5)
+    zs, sdz = standardize(zr)
+    p = np.exp(TEMP * zs - (TEMP * zs).max(-1, keepdims=True))
+    p /= p.sum(-1, keepdims=True)
+    p[np.arange(16), y] -= 1
+    dzr = std_backward(TEMP * p, zs, sdz)
+    assert np.abs(g - (dzr @ R.T) * (pre > 0)).max() < 1e-6 * np.abs(dzr @ R.T).max()
+    assert np.abs(deep.head_credit(zr, y, 1e-5) - dzr).max() < 1e-6 * np.abs(dzr).max()
+    for L in (1, 2, 3):
+        for heads in ("own", "shared"):
+            a = argparse.Namespace(method="boost", layers=L, hidden=24, act="trit", heads=heads, delta=0.5,
+                                   std="project", gamma=0.5, tau=0.01)
+            m = deep.Model(a, np.random.default_rng(1))
+            xb, yb = rng.random((9, 784)).astype(np.float32), rng.integers(0, 10, 9)
+            m.step(xb, yb, 0.0)
+            assert m.flips > 0
+            for t in m.T + getattr(m, "R", []):
+                assert set(np.unique(t)) <= {-1, 0, 1}

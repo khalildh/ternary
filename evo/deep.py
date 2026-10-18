@@ -9,6 +9,15 @@ logits = 4 std(h W_out). act is relu or trit ({-1, 0, +1} at threshold 0.5, stra
   es-block   block ES: each generation picks one weight matrix (cycling) and U of its output units; members step
              those columns' trits (probability q) and, for hidden layers, the units' outgoing trits too; the
              network up to that layer is computed once per generation
+  boost      stagewise readout credit, no backward pass (the Noise speedrun's "Boost"; docs/neuroevolution.md
+             round 7): every hidden layer l learns to lower the loss of a readout head on its own output h_l,
+             TEMP std(h_l R_l) (--heads own: a trit head R_l per layer, trained alongside and dropped after; the
+             last hidden layer's head is W_out itself. --heads shared: W_out reads every layer, the logit lens).
+             Each example's credit at each unit is measured by moving its standardized pre-activation y_j by
+             +-delta, through the true activation (trit steps included: no straight-through estimate) and the
+             head, and evaluating the loss: L(y + delta e_j) - L(y - delta e_j). One local step gives the layer's
+             gradient h_{l-1}^T (credit / sd) (the row's mean and scale held at their values). A head's credit is
+             measured by moving its raw outputs by +-1% of their scale. No credit crosses a layer.
 
     OMP_NUM_THREADS=1 uv run python evo/deep.py --method lf --layers 3 --act trit --seconds 180
     uv run python evo/deep.py --check         # finite-difference check of the backward pass (relu)
@@ -76,6 +85,40 @@ def forward_backward(x, y, Ws, kind):
     return loss, grads
 
 
+def ce_rows(z, y):
+    """Per-example cross-entropy of logits z (B, ..., 10) against labels y (B)."""
+    m = z.max(-1, keepdims=True)
+    lse = m[..., 0] + np.log(np.exp(z - m).sum(-1))
+    idx = np.broadcast_to(y.reshape((-1,) + (1,) * (z.ndim - 1)), z.shape[:-1] + (1,))
+    return lse - np.take_along_axis(z, idx, -1)[..., 0]
+
+
+def readout_loss(zr, y):
+    """The loss of a readout whose raw head output is zr (B, ..., 10): logits TEMP std(zr), as the model's."""
+    return ce_rows(TEMP * standardize(zr)[0], y)
+
+
+def unit_credit(y_pre, h, R, labels, kind, delta):
+    """(B, H): each example's measured credit at each unit of a layer read by head R: the loss with the unit's
+    standardized pre-activation moved by +delta minus by -delta, over 2 delta. A move changes only that unit's
+    activation, so its raw head output is the clean one plus (change) * R[j]."""
+    zr = h @ R
+    g = np.zeros_like(y_pre)
+    for s in (1, -1):
+        d = act(y_pre + s * delta, kind) - h
+        g += s * readout_loss(zr[:, None, :] + d[:, :, None] * R[None], labels)
+    return g / (2 * delta), zr
+
+
+def head_credit(zr, labels, rel=1e-2):
+    """(B, 10): each example's measured credit at each raw head output, moves of +-rel times the row's scale."""
+    eps = rel * standardize(zr)[1]                               # (B, 1)
+    I = np.eye(zr.shape[-1], dtype=zr.dtype)
+    up = readout_loss(zr[:, None, :] + eps[:, :, None] * I, labels)
+    dn = readout_loss(zr[:, None, :] - eps[:, :, None] * I, labels)
+    return (up - dn) / (2 * eps)
+
+
 def accuracy(x, y, Ws, kind, bs=5000):
     F = [w.astype(np.float32) for w in Ws]
     return sum(int((forward(x[i:i + bs], F, kind).argmax(-1) == y[i:i + bs]).sum()) for i in range(0, len(x), bs)) / len(x)
@@ -87,8 +130,11 @@ class Model:
         self.T = [init_trits(rng, (a, b)) for a, b in zip(dims[:-1], dims[1:])]
         self.args, self.rng = args, rng
         self.fwd = self.bwd = self.flips = 0
-        if args.method == "lf":
+        if args.method in ("lf", "boost"):
             self.opt = [LF(t.shape, args.gamma, args.tau) for t in self.T]
+            if args.method == "boost" and args.heads == "own":    # heads for hidden layers 0 .. L - 2
+                self.R = [init_trits(rng, (args.hidden, 10)) for _ in range(args.layers - 1)]
+                self.ropt = [LF(r.shape, args.gamma, args.tau) for r in self.R]
         else:
             self.acc = [np.zeros(t.shape, np.float32) for t in self.T]
             self.gen = 0
@@ -105,7 +151,44 @@ class Model:
                 self.T[i], n = self.opt[i].step(self.T[i], g, gam)
                 self.flips += n
             return
+        if a.method == "boost":
+            return self.boost_step(x, y, frac)
         self.es_step(x, y, frac)
+
+    def boost_step(self, x, y, frac):
+        """Stagewise readout credit: every layer against its own head, credits measured by forward moves."""
+        a = self.args
+        F = [t.astype(np.float32) for t in self.T]
+        L, B = len(F) - 1, len(y)
+        own = a.heads == "own"
+        heads = ([r.astype(np.float32) for r in self.R] if own else [F[-1]] * (L - 1)) + [F[-1]]
+        grads = [None] * len(F)
+        grads[-1] = np.zeros_like(F[-1])
+        hgrads = [None] * (L - 1)
+        h = x
+        for l in range(L):
+            y_pre, sd = standardize(h @ F[l])
+            hl = act(y_pre, a.act)
+            g, zr = unit_credit(y_pre, hl, heads[l], y, a.act, a.delta)
+            if a.std == "project":   # the standardization's local step: moves along the row's mean and scale
+                g = std_backward(g, y_pre, sd)   # do nothing, so their components are removed
+            else:
+                g = g / sd
+            grads[l] = h.T @ g / B
+            gh = hl.T @ head_credit(zr, y) / B
+            if own and l < L - 1:
+                hgrads[l] = gh
+            else:
+                grads[-1] += gh                  # W_out: the last layer's head (and every layer's, shared)
+            h = hl
+        self.fwd += len(y) * (1 + 2 * a.hidden)  # the clean pass, then 2 moves per unit (each through one head)
+        gam = cosine(a.gamma, frac)
+        for i, g in enumerate(grads):
+            self.T[i], n = self.opt[i].step(self.T[i], g, gam)
+            self.flips += n
+        if own:
+            for i, g in enumerate(hgrads):
+                self.R[i], _ = self.ropt[i].step(self.R[i], g, gam)
 
     def units(self, layer, u):
         n = self.T[layer].shape[1]
@@ -181,7 +264,11 @@ class Model:
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--method", choices=["lf", "es-block"])
+    ap.add_argument("--method", choices=["lf", "es-block", "boost"])
+    ap.add_argument("--heads", choices=["own", "shared"], default="own", help="boost: readout heads")
+    ap.add_argument("--delta", type=float, default=0.5, help="boost: move of a standardized pre-activation")
+    ap.add_argument("--std", choices=["project", "fixed"], default="project",
+                    help="boost: the local step through standardization (fixed: the row's mean and scale held)")
     ap.add_argument("--layers", type=int, default=3)
     ap.add_argument("--hidden", type=int, default=256)
     ap.add_argument("--act", choices=["relu", "trit"], default="trit")
@@ -204,7 +291,7 @@ def main():
     if args.check:
         return gradcheck()
     if args.batch is None:
-        args.batch = 128 if args.method == "lf" else 256
+        args.batch = 256 if args.method == "es-block" else 128
     rng = np.random.default_rng(args.seed)
     (xtr, ytr), (xva, yva), (xte, yte) = load_mnist(args.dataset)
     xe, ye = (xte, yte) if args.split == "test" else (xva, yva)
