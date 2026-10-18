@@ -924,7 +924,7 @@ def _hybrid_forward(cfg, par, ids, layer, hook):
     from tern import intref_hybrid as IH
     from tern import intref_train as RT
     T = len(ids)
-    c = IH.Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, 1, T, cfg.CQ)
+    c = IH.Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, 1, T, cfg.CQ, D0=cfg.D0)
     table = _rope_table(T, c.DH)
 
     def W8(n):
@@ -933,7 +933,7 @@ def _hybrid_forward(cfg, par, ids, layer, hook):
     D = c.D
     x = IH.embed(W8("E"), par["E.e"], np.asarray(ids, np.int64))
     for l in range(c.NL):
-        hq, ha, _ = RT.inorm(x, par[f"{l}.ga"].reshape(-1))
+        hq, ha, _ = RT.inorm(x, par[f"{l}.ga"].reshape(-1), c.D0)
         qkv = IH.lin(hq, ha, W8(f"{l}.qkv"), par[f"{l}.qkv.e"], 20, IH.QKV_MAX)
         q = IH.rope(qkv[:, :D], c, table)
         k = IH.kv_quant(IH.rope(qkv[:, D:2 * D], c, table), c)
@@ -942,7 +942,7 @@ def _hybrid_forward(cfg, par, ids, layer, hook):
         xm = IH.lin(o8, ao, W8(f"{l}.o"), par[f"{l}.o.e"], 16, IH.I32MAX, res=x)
         if l == layer:
             xm = IH.clampc(hook("mid", xm), IH.I32MAX)
-        mq, ma, _ = RT.inorm(xm, par[f"{l}.gm"].reshape(-1))
+        mq, ma, _ = RT.inorm(xm, par[f"{l}.gm"].reshape(-1), c.D0)
         p = IH.lin(mq, ma, W8(f"{l}.xy"), par[f"{l}.xy.e"], 16, IH.P_MAX)
         c8, ac, _ = IH.codes(p, c)
         xy, axy = IH.pair(c8, ac, c)
@@ -951,7 +951,7 @@ def _hybrid_forward(cfg, par, ids, layer, hook):
             y = hook("ffn", None, xm, x - xm)
             x = IH.clampc(xm + IH.clampc(y, IH.I32MAX), IH.I32MAX)
             x = IH.clampc(hook("resid", x), IH.I32MAX)
-    fq, fa, _ = RT.inorm(x, par["gf"].reshape(-1))
+    fq, fa, _ = RT.inorm(x, par["gf"].reshape(-1), c.D0)
     return IH.lin(fq, fa, W8("E"), par["E.e"], 16, IH.I32MAX)
 
 

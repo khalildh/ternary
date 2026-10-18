@@ -177,7 +177,7 @@ fn cpu_step(d: Dec, tok: tensor[int64, 1]) {
     let none = zeros("int32", [0, 0])
     HM.embed(P.mats[0], tok, X.X[0])
     for l in 0..c.NL {
-        HM.inorm(X.X[l], P.gains[HM.gi(l, 0)].g[0], X.HQ[l], X.HA[l])
+        HM.inorm(X.X[l], P.gains[HM.gi(l, 0)].g[0], X.HQ[l], X.HA[l], c.D0)
         HM.lin(X.HQ[l], X.HA[l], P.mats[HM.mi(l, 0)], X.RAW, 20, HM.QKV_MAX, none, false)
         let q = rope_at(d, contiguous(HM.cols(X.RAW, 0, D)), p)
         let k = reshape(HM.kv_quant(rope_at(d, contiguous(HM.cols(X.RAW, D, 2 * D)), p), X), [R, H, DH])
@@ -194,12 +194,12 @@ fn cpu_step(d: Dec, tok: tensor[int64, 1]) {
         let O = HM.clampc(reshape(rshr(pw @ transpose(vt, [1, 2, 0, 3]), 11), [R, D]), HM.HI32, 1)
         HM.quant(O, X.O8[l], X.OA[l])
         HM.lin(X.O8[l], X.OA[l], P.mats[HM.mi(l, 1)], X.XM[l], 16, HM.HI32, X.X[l], true)
-        HM.inorm(X.XM[l], P.gains[HM.gi(l, 1)].g[0], X.MQ[l], X.MA[l])
+        HM.inorm(X.XM[l], P.gains[HM.gi(l, 1)].g[0], X.MQ[l], X.MA[l], c.D0)
         HM.lin(X.MQ[l], X.MA[l], P.mats[HM.mi(l, 2)], X.PC[l], 16, HM.P_MAX, none, false)
         HM.codes(X, l)
         HM.cube(X, l, P.mats[HM.mi(l, 3)])
     }
-    HM.inorm(X.X[c.NL], P.gains[2 * c.NL].g[0], X.FQ, X.FA)
+    HM.inorm(X.X[c.NL], P.gains[2 * c.NL].g[0], X.FQ, X.FA, c.D0)
     HM.lin(X.FQ, X.FA, P.mats[0], X.LOG, 16, HM.HI32, none, false)
 }
 
@@ -226,7 +226,7 @@ fn mvlin(d: Dec, i, out: tensor[int32, 2], res: tensor[int32, 2], sl: list[int])
 
 # the norm (gains g) of the rows of x (R x D) into QW, QA
 fn mvnorm(d: Dec, x: tensor[int32, 2], g: tensor[int64, 2]) {
-    launch(K.dn_norm, d.R, x, g, d.QW, d.QA, d.c.D, HM.cdiv(d.c.D, 4))
+    launch(K.dn_norm, d.R, x, g, d.QW, d.QA, d.c.D, d.c.D0, HM.cdiv(d.c.D, 4))
 }
 
 # the GPU step below MV_ROWS rows: seven dispatches per layer (examples/hybrid_int_kernels.tern dn_norm, dn_lin,
@@ -277,7 +277,7 @@ fn gpu_step(d: Dec, tok: tensor[int64, 1]) {
     HM.gpu_sync(X, P)
     launch(K.embed, HM.cdiv(R * D, 256), E.W, E.e, tok, X.X[0], R, D, G.SAT)
     for l in 0..c.NL {
-        launch(K.norm_fwd, HM.cdiv(R * 32, 256), X.X[l], P.gains[HM.gi(l, 0)].g, G.AH[3 * l], X.HA[l], D, R, ld)
+        launch(K.norm_fwd, HM.cdiv(R * 32, 256), X.X[l], P.gains[HM.gi(l, 0)].g, G.AH[3 * l], X.HA[l], D, c.D0, R, ld)
         HM.glin(X, G.AH[3 * l], X.HA[l], HM.mi(l, 0), P.mats[HM.mi(l, 0)], X.RAW, none, [20, HM.QKV_MAX, 0])
         launch(K.rope_tern, HM.cdiv(R * H, 64), X.RAW, X.QKV[l], d.tabs[p], G.SKV[l], G.KN[l], R, 1, H, X.DH, c.KVQ,
                G.SAT)
@@ -285,7 +285,7 @@ fn gpu_step(d: Dec, tok: tensor[int64, 1]) {
         launch(K.dec_attn, R * H, X.QKV[l], d.KC[l], d.VC[l], d.KS[l], d.VS[l], G.O32, R, p + 1, H, X.DH, X.isq, G.SAT)
         launch(K.quant, HM.cdiv(R * 32, 256), G.O32, G.AH[3 * l + 1], X.OA[l], D, R, ld)
         HM.glin(X, G.AH[3 * l + 1], X.OA[l], HM.mi(l, 1), P.mats[HM.mi(l, 1)], X.XM[l], X.X[l], [16, HM.HI32, 1])
-        launch(K.norm_fwd, HM.cdiv(R * 32, 256), X.XM[l], P.gains[HM.gi(l, 1)].g, G.AH[3 * l + 2], X.MA[l], D, R, ld)
+        launch(K.norm_fwd, HM.cdiv(R * 32, 256), X.XM[l], P.gains[HM.gi(l, 1)].g, G.AH[3 * l + 2], X.MA[l], D, c.D0, R, ld)
         HM.glin(X, G.AH[3 * l + 2], X.MA[l], HM.mi(l, 2), P.mats[HM.mi(l, 2)], X.PC[l], none, [16, HM.P_MAX, 0])
         launch(K.codes, HM.cdiv(R, 64), X.PC[l], X.C8[l], X.AC[l], X.NC[l], X.AXY[l], G.A2[l], R, F, X.sqd, c.CQ)
         let MC = P.mats[HM.mi(l, 3)]
@@ -296,7 +296,7 @@ fn gpu_step(d: Dec, tok: tensor[int64, 1]) {
             HM.gcube(X, l, MC)
         }
     }
-    launch(K.norm_fwd, HM.cdiv(R * 32, 256), X.X[c.NL], P.gains[2 * c.NL].g, G.FH, X.FA, D, R, ld)
+    launch(K.norm_fwd, HM.cdiv(R * 32, 256), X.X[c.NL], P.gains[2 * c.NL].g, G.FH, X.FA, D, c.D0, R, ld)
     HM.glin(X, G.FH, X.FA, 0, E, X.LOG, none, [16, HM.HI32, 0])
     gpu_batch_end()
 }

@@ -521,7 +521,7 @@ def init_from_ckpt(ckpt, layer, cfg_d, norm_in, norm_out):
 
     Wxy = real("xy")                         # (2F, D): p = h Wxy^T (the l2 normalization makes h's scale irrelevant)
     Ct = real("C")                           # (D, F^2): out = sqrt(D) (x^ (x) y^) C^T
-    sq = H.sqd(D) / 2.0**14
+    sq = H.sqd(int(cfgv[10]) if len(cfgv) > 10 and cfgv[10] else D) / 2.0**14     # (the base width D0)
     C = (Ct.T * sq) * norm_out
     f32 = lambda a: mx.array(np.asarray(a, np.float32))
     return {"W_x": f32(Wxy[:F].T), "W_y": f32(Wxy[F:].T), "C": f32(C), "b": mx.zeros((D,))}

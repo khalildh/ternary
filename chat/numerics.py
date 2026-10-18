@@ -175,7 +175,7 @@ def forward_hybrid(cfg, par, ids):
     from tern import intref_hybrid as IH
     from tern import intref_train as RT
     T = len(ids)
-    c = IH.Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, 1, T, cfg.CQ)
+    c = IH.Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, 1, T, cfg.CQ, D0=cfg.D0)
     tr = IH.Trainer(c, par)
     D, F, H, DH = c.D, c.F, c.H, c.DH
     tok = np.asarray(ids, I64)
@@ -183,7 +183,7 @@ def forward_hybrid(cfg, par, ids):
 
     def norm(x, g, name, layer):
         v = P.sat_bits(R.rshr(np.asarray(x, I64) * np.asarray(g, I64), R.F_G), 32, name + ".gain", layer, "norm")
-        q, a, _ = RT.inorm(x, g)
+        q, a, _ = RT.inorm(x, g, c.D0)
         P.q(v, q, 127, name, layer)
         return q, a
 
@@ -251,7 +251,7 @@ def forward_hybrid(cfg, par, ids):
         P.q(pp[:, F:], c8[:, F:], c.CQ, "codes.y", l, "codes")
         xy, axy = IH.pair(c8, ac, c)
         acc = IH.mm(xy, np.asarray(tr.W8(f"{l}.C")).T)
-        a2 = R.rshr(axy * IH.sqd(D), 14)
+        a2 = R.rshr(axy * IH.sqd(c.D0), 14)
         mult = R.rshr(a2[:, None] * np.asarray(tr.e(f"{l}.C"), I64)[None, :], 34)
         y = P.clampc(R.rshr(acc * mult, 22), IH.I32MAX, "C", l, "linear")
         x = P.clampc(xm + y, IH.I32MAX, "resid.ffn", l, "residual")

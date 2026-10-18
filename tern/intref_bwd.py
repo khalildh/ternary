@@ -135,7 +135,7 @@ def iembed_bwd(dE, tokens, dx):
 # ------------------------------------------------------------------ RMSNorm with gain
 
 
-def inorm_bwd(x, g, dy):
+def inorm_bwd(x, g, dy, n=None):
     """RMSNorm backward. x (T, n) Q16 int32 (the forward input), g (n,) Q16, dy (T, n) Q24 = gradient
     wrt y = x / rms * g (the BitLinear / head input: absmax quantization is a straight-through
     estimator). Returns dx (T, n) Q24 int32 and dg (n,) Q24 int64:
@@ -145,7 +145,7 @@ def inorm_bwd(x, g, dy):
     x = np.atleast_2d(np.asarray(x, dtype=I64))
     dy = np.atleast_2d(np.asarray(dy, dtype=I64))
     g = np.asarray(g, dtype=I64)
-    n = x.shape[-1]
+    n = n or x.shape[-1]      # the divisor of the mean square and of mu (the integer hybrid's base width D0)
     s = np.maximum(bitlen(np.abs(x).max(axis=-1)) - R.NORM_BITS, 0)  # (T,)
     z = rshr(x, s[:, None])  # |z| <= 2^24
     ms = (z * z).sum(axis=-1) // n + (R.EPS2 >> (2 * s))

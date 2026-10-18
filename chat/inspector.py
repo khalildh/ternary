@@ -405,7 +405,7 @@ def trace_hybrid(cfg, par, ids):
     from tern import intref_hybrid as IH
     from tern import intref_train as RT
     T = len(ids)
-    c = IH.Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, 1, T, cfg.CQ)
+    c = IH.Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, 1, T, cfg.CQ, D0=cfg.D0)
     tr = IH.Trainer(c, par)
     tok = np.asarray(ids, np.int64)
     f = tr.forward(tok, np.zeros(T, np.int64))
@@ -413,7 +413,7 @@ def trace_hybrid(cfg, par, ids):
     attn = [IH.probs(Ly["q"], Ly["k"], c)[0] / 2.0 ** 15 for Ly in f["layers"]]
 
     def lens(x):
-        fq, fa, _ = RT.inorm(x, tr.g("gf"))
+        fq, fa, _ = RT.inorm(x, tr.g("gf"), c.D0)
         return IH.lin(fq, fa, tr.W8("E"), tr.e("E"), 16, IH.I32MAX) / Q16
 
     kv = "ternary" if cfg.KVQ == 1 else f"{2 * cfg.KVQ + 1}-level"
