@@ -53,16 +53,19 @@ learned on every seed: Acrobot −98.7 (5/5) against −323.8 (2/5) for the best
 MountainCar −124.3 (3/3) against −193.5 or worse (0/3). On dense-reward CartPole the two tie. The
 advantage comes from parameter-space exploration, the diversity of the population.
 
-**A hybrid of the two (round 6): learns faster than dense ES, but block ES closes most of that gap.** Let
-the ES members sample their actions, and compute REINFORCE over the episodes of the whole population, with
+**A hybrid of the two (rounds 6-6d): it depends on the task, and block ES is the robust default.** Let the
+ES members sample their actions, and compute REINFORCE over the episodes of the whole population, with
 the population's mean return-to-go per time step as the baseline. That gradient vote and the ES rank vote
-go into the same trit accumulator. Against the dense ES of round 5, the hybrid reached the threshold with
-6-7 times fewer environment steps, and it matched or beat ES's return on every task. But block ES (round 2's
-neuron blocks) gets most of that speed on its own: 1.3 M steps on Acrobot, against 1.1 M for the hybrid
-and 7.8 M for dense ES. What remains for the hybrid is about half block ES's environment steps on
-MountainCar, a smaller spread across seeds on Acrobot, and REINFORCE learning on every seed (the population
-baseline alone, λ 1, does that). An adaptive mix settles at λ ≈ 0.55 and changes nothing. Combining
-blocks with the hybrid does not add up either.
+go into the same trit accumulator. The population baseline rescues REINFORCE, which then learns on every
+seed. The hybrid needed the fewest environment steps on Acrobot to first reach the threshold (0.22 M, median
+over 5 seeds, against 0.53 M for block ES and 1.1 M for dense ES), and it was the most consistent there.
+But held at the threshold, it ties with block ES (0.49 M against 0.53 M). On MountainCar it is slower than
+either ES (round 6c: 0.87 M against 0.43 M to first reach the threshold). It is also worse on harder,
+weaker-engine MountainCars, where the sampled actions it needs break the long pumping that the task
+requires. Sharper sampling (logits × 10) helps there. The integer-only port in tern (round 6d) is bit-exact
+with its numpy spec, and it reproduces the verdict: integer ES solved MountainCar on 5/5 seeds, the
+integer hybrid on 3/5. Rounds 6 and 6b over-stated the hybrid's speed: those runs evaluated every 10 s, so
+their environment steps to the threshold are upper bounds set by the first evaluation (round 6c).
 
 ## Setup
 
@@ -504,6 +507,8 @@ The time and steps to reach it are medians over the seeds that reached it, read 
 | | hybrid, λ 0.5 | 500.0, 5 / 5 | | 5 / 5 | 10 s | 2.3 M |
 | | population PG (λ 1) | 500.0, 5 / 5 | | 5 / 5 | 10 s | 2.3 M |
 
+- *(Correction, round 6c: the environment steps to threshold in this table are bounded by the 10 s
+  evaluation interval. Finer measurements keep the Acrobot result and reverse the MountainCar one.)*
 - **The hybrid is never worse than ES, and it is much faster.** It reached the threshold on every seed,
   3 times sooner in wall clock on Acrobot and MountainCar. It needed 7 times fewer environment steps on
   Acrobot and 6 times fewer on MountainCar, and it has the smallest spread across seeds on Acrobot. A
@@ -558,9 +563,85 @@ the baselines):
 - **Blocks and the hybrid do not add up.** With blocks, the hybrid gets no faster than block ES. One
   Acrobot seed ends at −152, and MountainCar needs more steps. The adaptive-block variant is the most
   precise on MountainCar (−118.7 on every seed), at more steps.
-- **Revised verdict.** The policy-gradient half is worth having for data efficiency on the sparsest task,
-  and as insurance, since population PG learned on every seed where plain REINFORCE did not. But most of
-  round 6's speedup was over a weak ES baseline. Compare against block ES first.
+- **Revised verdict.** Most of round 6's speedup was over a weak ES baseline, so compare against block
+  ES first. Round 6c measures this more finely, and it changes the MountainCar result.
+
+### Round 6c: finer measurements, harder tasks, sharper sampling
+
+**Finer measurements.** Rounds 6 and 6b evaluated the greedy policy every 10 s, which is 1.5-3.5 M
+environment steps on these tasks, so every "env steps to threshold" there is an upper bound set by the
+first evaluation that passed. Re-run with an evaluation every 0.5 s (5 seeds, 120 s), the evaluations take
+most of the wall clock, so only the environment steps are comparable, not the final returns. "First" is
+the first evaluation at or above −150. "Held" is the first evaluation from which the median of the next
+five stays at or above −150, which discounts lucky evaluations. Medians over the seeds that reached it:
+
+| task | method | first: env steps (per seed) | held: env steps (seeds) |
+|---|---|---|---|
+| Acrobot | dense ES | 1.1 M (3.4 / 1.1 / 0.57 / 4.0 / 0.10 M) | 4.3 M (5 / 5) |
+| | block ES | 0.53 M (0.18 / 2.6 / 0.29 / 0.53 / 1.0 M) | 0.53 M (5 / 5) |
+| | **hybrid, λ 0.5** | **0.22 M** (0.24 / 0.16 / 0.22 / 0.19 / 0.32 M) | 0.49 M (5 / 5) |
+| MountainCar | dense ES | 0.44 M (0.43 / 0.56 / 0.38 / 0.61 / 0.36 M) | 0.38 M (3 / 5) |
+| | block ES | 0.43 M (0.45 / 0.43 / 0.43 / 0.40 / 0.20 M) | 0.24 M (3 / 5) |
+| | hybrid, λ 0.5 | 0.87 M (1.2 / 0.62 / 0.97 / 0.26 / 0.87 M) | 0.61 M (4 / 5) |
+
+On Acrobot the hybrid gets there first, and it is the most consistent: every seed falls within
+0.16-0.32 M. Held at the threshold, it ties with block ES. On MountainCar it needs about twice the
+environment steps of either ES. The "halves the steps on MountainCar" of round 6b was an artifact of the
+evaluation interval.
+
+**Harder MountainCar** (`--power`, `--max-steps 400`: a weaker engine needs more swings; the
+energy-pumping policy scores −181 at power 0.0007 and −200 at 0.0005, and never fails at 400 steps; 240 s,
+3 seeds, threshold the pumping policy + 30, evaluated every 10 s):
+
+| power | dense ES | block ES | ES, sampled actions | hybrid λ 0.5 | hybrid, logits × 3 | hybrid, logits × 10 | population PG (λ 1) |
+|---|---|---|---|---|---|---|---|
+| 0.0007 | −159.2 ± 0.4 | **−158.3 ± 0.6** | | −162.4 ± 2.2 | −177.9 ± 12.8 | | −185.3 ± 22.7 |
+| 0.0005 | −243.1 ± 11.0 | −242.5 ± 4.0 | −290.7 ± 95.3 (one −400) | −287.1 ± 97.8 (one −400) | −237.4 ± 30.0 | **−222.4 ± 11.8** | −313.2 ± 84.0 (one −400) |
+
+- **The advantage does not grow with sparsity.** As the task gets harder, the hybrid falls behind ES, and
+  ES beats the hand-written pumping policy itself at power 0.0007.
+- **Sampling is the cost.** Every method that samples its actions (stochastic ES, the hybrid, population
+  PG) lost a seed at power 0.0005, where the car must pump for up to 400 steps without a wrong push. The
+  greedy ES members never did.
+- **Sharper sampling helps where noise hurts.** Multiplying the logits by 10 (`--temp 10`) gave the hybrid
+  the best return at power 0.0005 (3/3 seeds), but it reached the threshold later than block ES. At power
+  0.0007, × 3 made it worse. With 3 seeds and overlapping spreads, this is a lead, not a result.
+
+### Round 6d: integer-only RL in tern
+
+`examples/evo_rl_hybrid.tern` runs ES and the hybrid with no floats at all, and its numpy specification is
+`evo/int_rl.py` (whose docstring defines every formula). tests/test_evo.py checks that interpreted and
+compiled runs print the same trace and save the same trits as the spec, for block ES, the hybrid and the
+block hybrid, with members reaching the goal in every generation so that the policy-gradient path runs.
+
+- **MountainCar in Q20 fixed point**: gym's constants rounded to 2^-20, cos(3p) by an integer polynomial
+  (range-reduced Taylor series to x^10, within 2 · 10⁻⁶). The energy-pumping policy scores −119.9, as in
+  floats.
+- **Policy**: trits W1 (H × 2) and W2 (3 × H), H = 64. Hidden units are centered, H·pre − Σ pre, then
+  ReLU. Greedy actions are the first argmax, the float policy's actions, because standardizing only
+  divides each row by a positive scale. Sampled actions use Q16 logits scaled by the integer standard
+  deviation (isqrt) and the integer softmax `iexp`, compared against a 16-bit uniform.
+- **Learning**: integer ranks and ES votes. The population policy gradient is exact integer REINFORCE
+  (advantages P · rtg − Σ rtg, Q8 probabilities, the backward pass through the centered ReLU layer,
+  shifted right until |g| < 2^20). Both votes are normalized to RMS 256 by `isqrt`, mixed by L / 256, and
+  fed to a Q8 accumulator, with the cosine schedule of the accumulator rate computed by the same integer
+  cos.
+
+Results (numpy spec, the same bits as tern; standard MountainCar, 300 generations, evaluated every 10
+generations on 100 fixed episodes, 5 seeds; `uv run python evo/int_rl.py full --gens 300 --eval-every 10`):
+
+| method | final return | per seed | reached −150 | generations to −150 | env steps to −150 |
+|---|---|---|---|---|---|
+| **ES** | **−125.0 ± 5.0** | −122.2 / −126.6 / −121.2 / −133.1 / −121.8 | **5 / 5** | 20 | 0.21 M |
+| block ES (16 of 64 units, q 0.15) | −136.7 ± 14.1 | −159.0 / −133.7 / −137.9 / −120.2 / −133.0 | 5 / 5 | 20 | 0.24 M |
+| hybrid, λ 0.5 | −154.0 ± 38.8 | −119.5 / −190.6 / −140.6 / −200.0 / −119.5 | 3 / 5 | 90 | 1.1 M |
+| hybrid, blocks | −181.4 ± 34.5 | −120.6 / −186.3 / −200.0 / −200.0 / −200.0 | 2 / 5 | 30 | 0.38 M |
+
+The integer version agrees with the float rounds. On MountainCar, greedy ES is quick and reliable (0.2 M
+steps, every seed), and the hybrid, whose members sample their actions, learns on fewer seeds. Speed: the
+compiled program (the x86-64 build, docs/linux.md) takes 15.5 s for 300 generations of ES and 46.7 s for
+the hybrid, about 1.2 times the numpy spec (13.2 s and 37.1 s). An integer temperature for the sampled
+actions is not implemented. Round 6c suggests it is the knob to try next.
 
 For the LM, this suggests a GRPO-like recipe on trits. Perturb a few blocks per member, let the members
 sample answers, and feed both the group-relative policy gradient and the rank votes into the latent-free
@@ -584,9 +665,10 @@ The hybrid adds the diversity of the parameter-space perturbations.
   steps learned on every seed, while REINFORCE with the latent-free accumulator learned on 2 of 5 and
   0 of 3. Parameter-space exploration is what ES offers that gradients do not. This is the place to
   try it on the LM: RL on exact-match or task rewards (GRPO-style) with trit-step perturbations of a
-  few blocks. Perturbing structured blocks is what matters most (round 6b: 6 times fewer environment steps
-  than dense ES on Acrobot). Adding the population policy gradient (round 6) halves the steps again on
-  MountainCar and steadies the seeds, but it adds a backward pass.
+  few blocks. Perturbing structured blocks is what matters most (rounds 6b-6c: about 8 times fewer
+  environment steps than dense ES on Acrobot, held at the threshold). Adding the population policy
+  gradient (round 6) gets there first and more consistently on Acrobot, but it is slower on MountainCar
+  and its harder variants: its members must sample their actions. It is task-dependent, not a default.
 - **As an add-on or a fine-tuner: no.** ES votes added to backprop did nothing (3 seeds). ES
   fine-tuning gained half of what continued backprop gained, and accuracy as an objective did not help.
 - **Where ES can still pay**, untested here:
@@ -642,7 +724,10 @@ OMP_NUM_THREADS=1 uv run python evo/rl.py --env mountaincar --method pg --gamma 
 OMP_NUM_THREADS=1 uv run python evo/rl.py --env acrobot --method hybrid --lam 0.5 --seconds 120 --seed 0 --tag _l05
 OMP_NUM_THREADS=1 uv run python evo/rl.py --env acrobot --method es --units 8 --q 0.15 --seconds 120 --seed 0 --tag _b8
 OMP_NUM_THREADS=1 uv run python evo/rl.py --env acrobot --method hybrid --lam -1 --seconds 120 --seed 0 --tag _adapt
+OMP_NUM_THREADS=1 uv run python evo/rl.py --env mountaincar --power 0.0005 --max-steps 400 --method hybrid --temp 10 --seconds 240 --seed 0 --tag _l05_t10
 uv run python evo/rl_analyze.py
+OMP_NUM_THREADS=1 uv run python evo/int_rl.py full --method hybrid --gens 300 --eval-every 10 --seed 1   # round 6d
+uv run python -m tern examples/evo_rl_hybrid.tern 20 1                       # same output as: evo/int_rl.py run --gens 20
 # round 4
 OMP_NUM_THREADS=1 uv run python evo/ternary_evo.py --method es-block --act trit --seconds 180
 OMP_NUM_THREADS=1 uv run python evo/deep.py --method lf --layers 5 --act trit --seconds 180   # or --method es-block
