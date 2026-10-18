@@ -75,6 +75,7 @@ def main():
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--beta", type=int, default=8192, help="inverse temperature (Q16) of training and sampling")
     ap.add_argument("--out", default=str(ROOT / "runs" / "digits"))
+    ap.add_argument("--trits", type=int, default=1, choices=(1, 2), help="trits per coupling (2: levels -4..4)")
     ap.add_argument("--compiled", action="store_true", help="run the RBM natively compiled")
     a = ap.parse_args()
     out = Path(a.out)
@@ -85,7 +86,7 @@ def main():
     np.save(out / "test.npy", xte)
     np.save(out / "masks.npy", M)
     argv = [str(out / "train.npy"), str(out / "test.npy"), str(out / "masks.npy"), str(out), str(a.hidden),
-            str(a.epochs), str(a.seed), str(a.beta)]
+            str(a.epochs), str(a.seed), str(a.beta), str(a.trits)]
     cmd = ([sys.executable, "-m", "tern.compiler", str(PROG), "--run", "--", *argv] if a.compiled
            else [sys.executable, "-m", "tern", str(PROG), *argv])
     r = subprocess.run(cmd, capture_output=True, text=True, cwd=ROOT)

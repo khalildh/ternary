@@ -254,3 +254,37 @@ def test_digits_inpainting_keeps_known_pixels(tmp_path):
         # three well-separated prototypes: the erased pixels mostly come back
         assert (filled[:, ~known] == test[:, ~known]).mean() > 0.8
     assert np.load(tmp_path / "dreams.npy").shape == (32, 64)
+
+
+def test_two_trit_couplings():
+    src = """
+import energy as E
+fn flat(t) {
+    let l: list[int] = []
+    for v in to_ints(t) { push(l, v) }
+    return l
+}
+let c = E.with_two_trits(E.chain([6, 5], 60, 1, 3))
+let one = cast(E.random_trits(5, 6, 100, 4, 0), "ptrit")
+for k in 0..6 { E.step_couplings(c, 0, one) }      # walk every coupling up to 6 steps one way
+print(flat(reshape(E.couplings(c, 0), [-1])))
+print(flat(reshape(cast(c.W[0], "int64"), [-1])))
+print(flat(reshape(cast(c.W3[0], "int64"), [-1])))
+let xs = E.chain_states(c, 4)
+assign(xs[0], E.random_trits(4, 6, 100, 5, 0))
+assign(xs[1], E.random_trits(4, 5, 100, 6, 0))
+print(flat(E.chain_energy(c, xs)))
+print(flat(reshape(E.chain_fields(c, xs, 1), [-1])))
+"""
+    lines = [ints(l) for l in run(src).splitlines()]
+    w0 = ref.random_trits(5, 6, 60, 3, 0)
+    step = ref.random_trits(5, 6, 100, 4, 0)
+    w = np.clip(w0 + 6 * step, -4, 4)                 # saturates at ±4
+    assert lines[0] == w.ravel().tolist()
+    hi = np.round(w / 3).astype(np.int64)
+    assert lines[1] == (w - 3 * hi).ravel().tolist() and lines[2] == hi.ravel().tolist()
+    assert set(lines[1]) <= {-1, 0, 1} and set(lines[2]) <= {-1, 0, 1}
+    xs = [ref.random_trits(4, 6, 100, 5, 0), ref.random_trits(4, 5, 100, 6, 0)]
+    bs = [np.zeros(6, np.int64), np.zeros(5, np.int64)]
+    assert lines[3] == ref.chain_energy([w], bs, 1, xs).tolist()
+    assert lines[4] == ref.chain_fields([w], bs, xs, 1).ravel().tolist()

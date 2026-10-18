@@ -62,7 +62,8 @@ U.update(c.W[l], st[l], G[l], eta, gamma)            # trit_update: the weights 
 
 Also in the library: `energy`, `fields`, `chain_energy` and `chain_fields` (exact integers); `descend` and
 `sample` (one layer of units); `hebb` and `clip` (couplings); `overlap`, `random_trits` and `copy_states`;
-`chain_bias_grads`, `chain_crystal_grads` and `level_step` (integer steps on biases and crystal fields).
+`chain_bias_grads`, `chain_crystal_grads` and `level_step` (integer steps on biases and crystal fields);
+`with_two_trits`, `couplings` and `step_couplings` (two-trit couplings, levels −4..4).
 `ebm/ref.py` is a numpy reference of the same integer algorithms. tests/test_energy.py checks the library
 against it state for state.
 
@@ -231,26 +232,51 @@ A logistic regression trained on full digits (91.1% on the originals) reads the 
 | right half | 19.0% | 22.4% | **17.6%** | 63.6% | 54.1% | **79.6%** | 60.7% |
 | random half | 11.3% | 16.6% | **9.4%** | 78.8% | 66.6% | **88.0%** | 75.0% |
 
+**Two trits per coupling.** `energy.with_two_trits` makes every coupling w = lo + 3·hi, a balanced-ternary number
+with two digits (levels −4..4), as the integer hybrid's two-trit K / V cache does. The trit update still makes the
+decisions: it runs on a scratch plane of zeros, and `energy.step_couplings` applies its ±1 steps to the
+two-digit couplings, saturating at ±4. All 9 levels get used: at η = 3000 the couplings spread over −4..4
+(7–16% of them on each level), and they pile up at ±4 when η is higher.
+
+**A float RBM as the control.** `ebm/float_rbm.py` trains a float64 RBM (±1 units, biases, CD-1) on the same
+data and inpaints the same way. Pixel error on the erased pixels:
+
+| model | bottom half | right half | random half |
+|---|---:|---:|---:|
+| per-pixel majority | 22.3% | 22.4% | 16.6% |
+| ternary RBM, 1 trit, β = 1/8 | 18.6% | 19.0% | 11.3% |
+| ternary RBM, 2 trits, β = 1/16 | 18.1% | 19.2% | 10.5% |
+| float RBM, CD-1, 100 epochs (best of 4 settings) | 18.0% | 19.1% | 9.0% |
+| 1-NN copy-paste | **16.5%** | **17.6%** | 9.4% |
+
 What this shows:
 
-- **The RBM completes digits.** It is better than the per-pixel prior on every mask, and its completions are
-  plausible strokes.
-- **It loses to copying the nearest training digit**, on pixels and on class. After a half-image completion the
-  classifier does barely better than on the half-erased digit.
+- **The ternary RBM is at float-RBM quality on half-image completion.** One trit per coupling is within 0.6
+  points of the float RBM on both half masks. The second trit closes most of the remaining gap on the random
+  pixels (10.5% against 9.0%).
+- **The ceiling is the RBM itself, not ternary weights.** On 1204 training digits, no RBM tried (float or
+  ternary, CD-1, CD-5 or PCD, 128 or 256 hidden units) beats copying the nearest training digit on the half
+  masks.
+- **The completions are plausible strokes**, better than the per-pixel prior on every mask, but often of the
+  wrong digit. After a half-image completion the classifier does barely better than on the half-erased digit
+  (61% against 63% for the one-trit model).
 - **The dreams collapse.** They are blurry, mostly 9- and 8-like shapes (13 of 32 read as 9; no 0, 2, 5 or 7).
   The model has learned the average stroke layout better than the separate digit classes.
-- **Temperature is the main knob.** With weights of magnitude 1, β is the model's only overall scale.
+- **Temperature is the main knob for one trit.** With weights of magnitude 1, β is the model's only overall
+  scale.
   - At β = 1, every field is tens of energy units and sampling is almost deterministic. Pixel error on the
     bottom half is 27.6%, worse than majority.
   - β = 1/4, 1/8 and 1/16 give 20.3%, 18.6% and 20.3%.
-- **Nothing else moved it.** A wider bias range (±32), PCD (persistent chains), 256 hidden units and 60 epochs
-  all stayed at 18–19% (bottom half) and 11% (random half). The likely limit is weight resolution: one shared
-  magnitude for every coupling.
-- **Same results compiled.** The compiled program prints the same output and saves the same arrays as the
-  interpreter.
+  - With two trits, β = 1/8, 1/16, 1/32 and 1/64 give 20.4%, 18.1%, 19.5% and 22.4%.
+- **Nothing else moved it.** For one trit, a wider bias range (±32), PCD, 256 hidden units and 60 epochs all
+  stayed at 18–19% (bottom half) and 11% (random half). For two trits, η of 3000, 10000 or 30000 gave the same.
+- **Same results compiled.** The compiled program prints the same output and saves the same arrays
+  (completions, dreams, couplings) as the interpreter, with one or two trits.
 
 ```sh
-uv run --with scikit-learn python -m ebm.digits --beta 8192        # train, inpaint, dream; prints the tables and ASCII digits
+uv run --with scikit-learn python -m ebm.digits                        # one trit, β = 1/8: train, inpaint, dream (tables, ASCII digits)
+uv run --with scikit-learn python -m ebm.digits --trits 2 --beta 4096   # two trits per coupling
+uv run python -m ebm.float_rbm --data runs/digits                       # the float RBM control on the same data
 ```
 
 ## Simulated annealing as a learner (`learn ... by anneal`)
@@ -268,14 +294,14 @@ docs/adapt.md, LANGUAGE.md §34.
 - `ebm/ref.py`: its numpy reference.
 - `examples/energy_hopfield.tern`, `examples/energy_ep.tern`, `examples/energy_rbm.tern`, `examples/energy_digits.tern`:
   the experiments.
-- `ebm/rbm_anomaly.py`, `ebm/digits.py`: the anomaly benchmark and the digits drivers.
+- `ebm/rbm_anomaly.py`, `ebm/digits.py`, `ebm/float_rbm.py`: the anomaly benchmark, the digits driver and its
+  float control.
 - `tern/std/adapt.tern` (`anneal`): the annealing learner.
 - `tests/test_energy.py`: the library against the reference, the examples, and compiled against interpreted.
 
 ## Next
 
-- Finer weights for the digits RBM: several ternary planes per coupling (W = W₁ + 3W₂), or a deeper
-  chain, to get past the one-magnitude limit.
+- A deeper chain (a DBN) for the digits: one RBM layer, ternary or float, is the limit there.
 - A finite-temperature free energy for the RBM (log-sum-exp over the three hidden states) instead of F0.
 - Persistent contrastive divergence; a finer input code for scale-type anomalies (cancer).
 - EP's dead zone: stochastic phases (Gibbs at finite β instead of descent, so a small nudge shifts the
