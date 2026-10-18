@@ -1,0 +1,115 @@
+# The rule database under a wire cost model (docs/wire_proofs.md, "A wire cost model"). sym.optimize_with rewrites
+# an expression with the proved rules of sym.default_rules() wherever the rewrite lowers the cost of the
+# subexpression it replaces. Here the cost is what wire actually emits: each candidate is built as a circuit with
+# one wire builder per operation (w_add, w_sub, w_neg, w_addk, w_scale by a constant, w_mul), compiled, and its
+# nonzero trit weights and layers counted (w_stats). So w_mul counts its 2 layers and 7 weights, and w_scale by k
+# the balanced-ternary ladder of k (8 weights and 2 layers per trit position, shared within a circuit).
+# The optimized circuit is checked twice: sym proves it equal to the original (normal forms), and both nets are
+# run on a grid of inputs and compared with each other and with the expression.
+import sym
+import wire
+from sym import V, C, Add, Sub, Mul, Neg, Shl
+from wire import w_new, w_input, w_const, w_compile, w_run, w_stats
+
+# e as wire operations over the input wires ins (one builder per node; constants are constant cells).
+fn build(c: wire.Circuit, e: sym.Expr, ins: list[int]) -> int {
+    return match e {
+        V(i) => ins[i]
+        C(k) => w_const(c, k)
+        Add(a, C(k)) => wire.w_addk(c, build(c, a, ins), k)
+        Add(C(k), b) => wire.w_addk(c, build(c, b, ins), k)
+        Sub(a, C(k)) => wire.w_addk(c, build(c, a, ins), -k)
+        Add(a, b) => wire.w_add(c, build(c, a, ins), build(c, b, ins))
+        Sub(a, b) => wire.w_sub(c, build(c, a, ins), build(c, b, ins))
+        Neg(a) => wire.w_neg(c, build(c, a, ins))
+        Mul(a, C(k)) => wire.w_scale(c, build(c, a, ins), k)
+        Mul(C(k), b) => wire.w_scale(c, build(c, b, ins), k)
+        Mul(a, b) => wire.w_mul(c, build(c, a, ins), build(c, b, ins))
+        Shl(a, k) => wire.w_scale(c, build(c, a, ins), 1 << k)
+    }
+}
+
+# (circuit, output wire, net) of e over nvars inputs.
+fn circuit(e: sym.Expr, nvars: int) -> (wire.Circuit, int, wire.Net) {
+    let c = w_new()
+    let ins: list[int] = []
+    for _ in 0..nvars { push(ins, w_input(c)) }
+    let out = build(c, e, ins)
+    return (c, out, w_compile(c))
+}
+
+# (layers, nonzero trit weights) of the net for e.
+fn size(e: sym.Expr) -> (int, int) {
+    let (c, out, net) = circuit(e, sym.n_vars(e))
+    let (layers, ops, nz) = w_stats(net)
+    return (layers, nz)
+}
+
+# The wire cost model: nonzero weights first, then layers.
+fn wire_cost(e: sym.Expr) -> int {
+    let (layers, nz) = size(e)
+    return nz * 64 + layers
+}
+
+# Do the nets of a and b (n inputs) agree with each other and with a's value on a grid?
+fn agree(a: sym.Expr, b: sym.Expr, n: int) -> int {
+    let (ca, oa, na) = circuit(a, n)
+    let (cb, ob, nb) = circuit(b, n)
+    let pts: list[list[int]] = [[]]
+    for _ in 0..n {
+        let next: list[list[int]] = []
+        for p in pts {
+            for x in [-7, -3, -1, 0, 1, 2, 5, 40] { push(next, concat(p, [x])) }
+        }
+        pts = next
+    }
+    let checked = 0
+    for p in pts {
+        let va = w_run(na, p)[oa]
+        let vb = w_run(nb, p)[ob]
+        assert_eq(va, vb)
+        assert_eq(va, sym.eval(a, p))
+        checked = checked + 1
+    }
+    return checked
+}
+
+let x = V(0)
+let y = V(1)
+let z = V(2)
+let exprs = [
+    Add(Mul(x, y), Mul(x, z)),                                   # factor: x * (y + z)
+    Add(Mul(Add(Mul(x, C(1)), C(0)), C(3)), C(2)),               # (x * 1 + 0) * 3 + 2
+    Add(Mul(Neg(Neg(x)), y), Sub(z, z)),                         # -(-x) * y + (z - z)
+    Add(Shl(Shl(x, 1), 1), Mul(x, C(-3))),                       # ((x << 1) << 1) + x * -3
+    Add(Mul(x, C(3)), Mul(x, C(3))),                             # x * 3 + x * 3
+    Add(x, Neg(Mul(y, C(2)))),                                   # x + -(y * 2)
+    Add(Mul(x, C(2)), Mul(y, C(-2))),                            # x * 2 + y * -2
+]
+let db = sym.default_rules()
+# Two rules sym.discover_with(db, 1, [0, 1, 2, 3, -1], 2, wire_cost) finds (with 390 others; minutes in the
+# interpreter, so they are added here directly; each one is proved on admission): doubling by w_neg + w_sub
+# (5 weights, 2 layers) instead of w_scale's ladder for 2 = 3 - 1 (11 weights, 3 layers).
+let xx = V(0)
+assert(is_ok(sym.add_rule(db, "wire-dbl", Mul(xx, C(2)), Sub(xx, Neg(xx)))), "wire-dbl")
+assert(is_ok(sym.add_rule(db, "wire-ndbl", Mul(xx, C(-2)), Sub(Neg(xx), xx))), "wire-ndbl")
+print("| expression | wire model: result | layers | weights | sym.cost model: result | layers | weights | checked |")
+print("|---|---|---|---|---|---|---|---|")
+let total_before = 0
+let total_after = 0
+for e in exprs {
+    let n = max(sym.n_vars(e), 1)
+    let o = sym.optimize_with(db, e, wire_cost)
+    let p = sym.optimize(db, e)
+    assert(sym.verdict(o.proof) == true, "wire-optimized result not proved equal")
+    assert(sym.verdict(p.proof) == true, "optimized result not proved equal")
+    let (l0, w0) = size(e)
+    let (l1, w1) = size(o.expr)
+    let (l2, w2) = size(p.expr)
+    let checked = agree(e, o.expr, n) + agree(e, p.expr, n)
+    total_before = total_before + w0
+    total_after = total_after + w1
+    print(format("| `{}` | `{}` | {} -> {} | {} -> {} | `{}` | {} | {} | {} |", sym.show(e), sym.show(o.expr), l0, l1, w0, w1,
+        sym.show(p.expr), l2, w2, checked))
+}
+print(format("total nonzero weights: {} -> {} (wire model); every result proved equal and run on the grid", total_before, total_after))

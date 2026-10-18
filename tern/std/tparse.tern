@@ -18,7 +18,8 @@ import tlex
 from sexpr import SX, SNode, SList, STuple, SStr, SInt, SFloat, SBool, SNil
 
 # Parser state: the tokens (tlex.Toks fields) and st: 0 token index, 1 block depth, 2 head (parsing an if / while /
-# for / match header), 3 auto loops so far, 4 learn blocks so far, 5 uses learn, 6 uses auto.
+# for / match header), 3 auto loops so far, 4 learn blocks so far, 5 uses learn, 6 uses auto. twins: the twins the
+# learn blocks' claims call (learn.Stager.commit's parser.learn_twins): (function, mask), mask "*" for a builtin.
 type Parser = {
     kind: list[int],
     val: list[str],
@@ -29,6 +30,7 @@ type Parser = {
     st: list[int],
     theorems: list[SX],
     file: str,
+    twins: list[(str, str)],
 }
 
 let _EMPTY: list[SX] = []
@@ -91,6 +93,7 @@ fn parse(src: str, file: str) -> Result[SX, (str, int, int)] {
 
 fn _parser(t: tlex.Toks, file: str) -> Parser {
     let th: list[SX] = []
+    let tw: list[(str, str)] = []
     let last = len(t.kind) - 1
     for _ in 0..8 {   # lookahead past the end reads eof, as tern/parser.py's clamped peeks do
         push(t.kind, 9)
@@ -100,7 +103,7 @@ fn _parser(t: tlex.Toks, file: str) -> Parser {
         push(t.col, t.col[last])
     }
     return Parser { kind: t.kind, val: t.val, num: t.num, line: t.line, col: t.col, n: len(t.kind),
-                    st: [0, 0, 0, 0, 0, 0, 0], theorems: th, file: file }
+                    st: [0, 0, 0, 0, 0, 0, 0], theorems: th, file: file, twins: tw }
 }
 
 # ------------------------------------------------------------------ SX helpers
@@ -328,6 +331,9 @@ fn _program(p: Parser) -> Result[list[SX], (str, int, int)] {
         _end_statement(p)?
     }
     _check_writes(stmts)?
+    if len(p.twins) > 0 {   # the functions the learn blocks' claims run on sym values (learn.make_twins)
+        stmts = _make_twins(stmts, p.twins)?
+    }
     if p.st[5] == 1 {   # learn blocks run on the std modules adapt and sym
         stmts = concat([_import_node("adapt", "_lrn_adapt"), _import_node("sym", "_lrn_sym")], stmts)
     }
@@ -1625,6 +1631,7 @@ type Lw = {
     klo: list[SX],
     khi: list[SX],
     kinit: list[SX],
+    kstart: list[SX],      # knob w[N] ... from xs: xs (SNil: none)
     kfrozen: list[logic],
     kbase: list[int],
     ckind: list[str],
@@ -1634,10 +1641,14 @@ type Lw = {
     con: list[SX],
     cquant: list[str],     # "": none, "for", "forall"
     cvar: list[str],
+    cnames: list[list[str]],   # the clause's variables: [] (none), [var], or forall (a, b, ...)'s names
     cdom: list[SX],
     chi: list[SX],
-    oname: list[str],      # rounds / tries / seed
+    creq: list[SX],        # forall ... requires COND (SNil: none)
+    oname: list[str],      # rounds / tries / seed / temp / block / beam
     oval: list[SX],
+    calls: logic,          # the block is at the top level (learn.Stager's calls: parser.depth == 0)
+    twins: list[(str, str)],   # the parser's twin requests (Parser.twins)
 }
 
 let _INT_SPECS = ["Exact", "OneOf", "Within", "Near", "Sign", "AnyInt"]
@@ -1651,9 +1662,10 @@ fn _learn(p: Parser) -> Result[list[SX], (str, int, int)] {
         _adv(p)
         let m = _expect(p, 4, "")?
         let mv = p.val[m]
-        if mv != "search" & mv != "explore" & mv != "gradient" & mv != "anneal" {
+        if mv != "search" & mv != "explore" & mv != "gradient" & mv != "anneal" & mv != "blocks" {
             return Err(_err(p, m, format("learn {}: unknown method {} " +
-                                         "(by search, by explore, by gradient or by anneal)", name, tlex.py_repr(mv))))
+                                         "(by search, by explore, by gradient, by anneal or by blocks)", name,
+                                         tlex.py_repr(mv))))
         }
         method = mv
     }
@@ -1661,9 +1673,9 @@ fn _learn(p: Parser) -> Result[list[SX], (str, int, int)] {
     _skip_newlines(p)
     let ph: list[SX] = []
     let w = Lw { name: name, method: method, pre: "", line: p.line[pos], col: p.col[pos], ph: ph, tmp: [0],
-                 kname: [], kline: [], kcol: [], ksize: [], klo: [], khi: [], kinit: [], kfrozen: [], kbase: [],
-                 ckind: [], cline: [], ccol: [], cspec: [], con: [], cquant: [], cvar: [], cdom: [], chi: [],
-                 oname: [], oval: [] }
+                 kname: [], kline: [], kcol: [], ksize: [], klo: [], khi: [], kinit: [], kstart: [], kfrozen: [],
+                 kbase: [], ckind: [], cline: [], ccol: [], cspec: [], con: [], cquant: [], cvar: [], cnames: [],
+                 cdom: [], chi: [], creq: [], oname: [], oval: [], calls: p.st[1] == 0, twins: p.twins }
     while -_at_op(p, "}") {
         if p.kind[p.st[0]] == 9 { return Err(_err(p, pos, format("unclosed '{{' of learn {}", name))) }
         _learn_clause(p, w)?
@@ -1734,11 +1746,15 @@ fn _learn_clause(p: Parser, w: Lw) -> Result[(), (str, int, int)] {
                                                name)))
         }
         let init = SNil
+        let start = SNil
         if _at_op(p, "=") {
             _adv(p)
             init = _expression(p)?
+        } else if size >= 0 & _at_word(p, "from", 0) {
+            _adv(p)
+            start = _expression(p)?
         }
-        _add_knob(w, (p.line[t], p.col[t]), name, size, [lo, hi, init], false)
+        _add_knob(w, (p.line[t], p.col[t]), name, size, [lo, hi, init, start], false)
         return Ok(())
     }
     if _at_word(p, "frozen", 0) {
@@ -1749,7 +1765,7 @@ fn _learn_clause(p: Parser, w: Lw) -> Result[(), (str, int, int)] {
         }
         _expect(p, 7, "=")?
         let init = _expression(p)?
-        _add_knob(w, (p.line[t], p.col[t]), name, -1, [SNil, SNil, init], true)
+        _add_knob(w, (p.line[t], p.col[t]), name, -1, [SNil, SNil, init, SNil], true)
         return Ok(())
     }
     if _at_word(p, "must", 0) | _at_word(p, "minimize", 0) {
@@ -1767,20 +1783,45 @@ fn _learn_clause(p: Parser, w: Lw) -> Result[(), (str, int, int)] {
         let var = ""
         let dom = SNil
         let hi = SNil
+        let req = SNil
+        let names: list[str] = []
         if _at_word(p, "for", 0) | _at_word(p, "forall", 0) {
             quant = p.val[_adv(p)]
             if kind == "minimize" & quant == "forall" {
                 return Err(_err(p, t, "minimize: use `for x in ...` (forall is for must lines)"))
             }
-            var = _expect_name(p)?
+            if quant == "forall" & _at_op(p, "(") {
+                let lp = _adv(p)
+                while true {
+                    push(names, _expect_name(p)?)
+                    if -_at_op(p, ",") { break }
+                    _adv(p)
+                }
+                _expect(p, 7, ")")?
+                if len(names) < 2 | -_distinct(names) {
+                    return Err(_err(p, lp, "forall (a, b, ...): two or more different names"))
+                }
+                var = names[0]
+            } else {
+                var = _expect_name(p)?
+                names = [var]
+            }
             if -_at_word(p, "in", 0) {
                 return Err(_err(p, p.st[0], "expected 'in', got " + _vrepr(p, p.st[0])))
             }
             _adv(p)
             dom = _expression(p)?
             if _at_op(p, "..") {
+                if len(names) > 1 {
+                    return Err(_err(p, p.st[0], format("forall ({}) in ...: give a list of tuples (not a range)",
+                                                       join(names, ", "))))
+                }
                 _adv(p)
                 hi = _expression(p)?
+            }
+            if quant == "forall" & _at_word(p, "requires", 0) {
+                _adv(p)
+                req = _expression(p)?
             }
         }
         push(w.ckind, kind)
@@ -1790,12 +1831,14 @@ fn _learn_clause(p: Parser, w: Lw) -> Result[(), (str, int, int)] {
         push(w.con, on)
         push(w.cquant, quant)
         push(w.cvar, var)
+        push(w.cnames, names)
         push(w.cdom, dom)
         push(w.chi, hi)
+        push(w.creq, req)
         return Ok(())
     }
     let v = p.val[t]
-    if p.kind[t] == 4 & (v == "rounds" | v == "tries" | v == "seed" | v == "temp") {
+    if p.kind[t] == 4 & (v == "rounds" | v == "tries" | v == "seed" | v == "temp" | v == "block" | v == "beam") {
         _adv(p)
         let e = _expression(p)?
         let found = false
@@ -1811,8 +1854,17 @@ fn _learn_clause(p: Parser, w: Lw) -> Result[(), (str, int, int)] {
         }
         return Ok(())
     }
-    return Err(_err(p, t, format("learn {}: expected knob, frozen, must, minimize, rounds, tries, seed or temp, " +
-                                 "got {}", w.name, _vrepr(p, t))))
+    return Err(_err(p, t, format("learn {}: expected knob, frozen, must, minimize, rounds, tries, seed, temp, block " +
+                                 "or beam, got {}", w.name, _vrepr(p, t))))
+}
+
+fn _distinct(xs: list[str]) -> logic {
+    for i in 0..len(xs) {
+        for j in 0..i {
+            if xs[j] == xs[i] { return false }
+        }
+    }
+    return true
 }
 
 fn _add_knob(w: Lw, pos: (int, int), name: str, size: int, parts: list[SX], frozen: logic) {
@@ -1823,6 +1875,7 @@ fn _add_knob(w: Lw, pos: (int, int), name: str, size: int, parts: list[SX], froz
     push(w.klo, parts[0])
     push(w.khi, parts[1])
     push(w.kinit, parts[2])
+    push(w.kstart, parts[3])
     push(w.kfrozen, frozen)
 }
 
@@ -1943,11 +1996,19 @@ fn _bindings(w: Lw, src: str) -> list[str] {
 fn _loop(w: Lw, j: int, body: list[str], ind: str) -> list[str] {
     if w.cquant[j] == "" { return _indent(ind, body) }
     let head = format("for {} in {} {{", w.cvar[j], _domvar(w, j))
+    let inner = body
     if w.cquant[j] == "for" & -_is_nil(w.chi[j]) {
         head = format("for {} in {}_lo{}..{}_hi{} {{", w.cvar[j], w.pre, j, w.pre, j)
+    } else if w.cquant[j] == "forall" {   # each case is the list of the clause's values
+        let e = _fresh(w, "env")
+        head = format("for {} in {} {{", e, _domvar(w, j))
+        inner = []
+        let names = w.cnames[j]
+        for i in 0..len(names) { push(inner, format("let {} = {}[{}]", names[i], e, i)) }
+        _push_all(inner, body)
     }
     let out = [ind + head]
-    _push_all(out, _indent(ind + "    ", body))
+    _push_all(out, _indent(ind + "    ", inner))
     push(out, ind + "}")
     return out
 }
@@ -1978,6 +2039,13 @@ fn _lower(w: Lw) -> Result[list[SX], (str, int, int)] {
         if w.ksize[i] < 0 {
             push(L, format("_lrn_adapt.knob({}_k, \"{}\", {}, {}, {} - 1)", pre, kn, init, lo, hi))
         } else {
+            if -_is_nil(w.kstart[i]) {   # knob w[N] ... from xs: element i starts at xs[i]
+                let sv = _fresh(w, "from")
+                push(L, format("let {} = {}", sv, _ph(w, w.kstart[i])))
+                push(L, format("assert(len({}) == {}, \"knob {}[{}] from a list of another length\")", sv, w.ksize[i], kn,
+                               w.ksize[i]))
+                init = format("{}[{}_i]", sv, pre)
+            }
             push(L, format("for {}_i in 0..{} {{", pre, w.ksize[i]))
             push(L, "    _lrn_adapt.knob(" + pre + "_k, format(\"" + kn + "[{}]\", " + pre + "_i), " + init + ", " + lo +
                     ", " + hi + " - 1)")
@@ -1993,8 +2061,15 @@ fn _lower(w: Lw) -> Result[list[SX], (str, int, int)] {
             if -_is_nil(w.chi[j]) {
                 push(L, format("let {} = _lrn_adapt.range_list({}, {})", _domvar(w, j), _ph(w, w.cdom[j]),
                                _ph(w, w.chi[j])))
-            } else {
+            } else if len(w.cnames[j]) == 1 {
                 push(L, format("let {} = _lrn_adapt.int_list({})", _domvar(w, j), _ph(w, w.cdom[j])))
+            } else {   # a list of tuples: each case as the list of its values
+                push(L, format("let {}: list[list[int]] = []", _domvar(w, j)))
+                push(L, format("for {}_t in {} {{", pre, _ph(w, w.cdom[j])))
+                let items: list[str] = []
+                for q in 0..len(w.cnames[j]) { push(items, format("{}_t.{}", pre, q)) }
+                push(L, format("    push({}, [{}])", _domvar(w, j), join(items, ", ")))
+                push(L, "}")
             }
         } else if -_is_nil(w.chi[j]) {
             push(L, format("let {}_lo{} = {}", pre, j, _ph(w, w.cdom[j])))
@@ -2008,7 +2083,7 @@ fn _lower(w: Lw) -> Result[list[SX], (str, int, int)] {
         for j in foralls { push(ds, _domvar(w, j)) }
         push(L, format("let {}_cases = [{}]", pre, join(ds, ", ")))
     } else {
-        push(L, format("let {}_cases: list[list[int]] = []", pre))
+        push(L, format("let {}_cases: list[list[list[int]]] = []", pre))
     }
     _push_all(L, _miss_fn(w))
     _push_all(L, _score_fn(w))
@@ -2019,6 +2094,8 @@ fn _lower(w: Lw) -> Result[list[SX], (str, int, int)] {
     let tries = "8"
     let seed = "1"
     let temp = "0"
+    let blk = "6"
+    let width = "1"
     for i in 0..len(w.oname) {
         let ph = _ph(w, w.oval[i])
         if w.oname[i] == "rounds" {
@@ -2027,17 +2104,29 @@ fn _lower(w: Lw) -> Result[list[SX], (str, int, int)] {
             tries = ph
         } else if w.oname[i] == "temp" {
             temp = ph
+        } else if w.oname[i] == "block" {
+            blk = ph
+        } else if w.oname[i] == "beam" {
+            width = ph
         } else {
             seed = ph
         }
     }
-    push(L, format("let {} = _lrn_adapt.fit({}_k, _lrn_adapt.task({}_miss, {}_score, {}_grad, {}_claims, {}_holds), " +
-                   "_lrn_adapt.plan(\"{}\", {}, {}, {}, {}), {}_cases)", w.name, pre, pre, pre, pre, pre, pre, w.method,
-                   rounds, tries, seed, temp, pre))
+    let groups: list[str] = []
+    for j in foralls {
+        let qs: list[str] = []
+        for v in w.cnames[j] { push(qs, "\"" + v + "\"") }
+        push(groups, "[" + join(qs, ", ") + "]")
+    }
+    push(L, format("let {}_names: list[list[str]] = [{}]", pre, join(groups, ", ")))
+    push(L, format("let {} = _lrn_adapt.fit({}_k, _lrn_adapt.task({}_miss, {}_score, {}_grad, {}_claims, {}_holds, " +
+                   "{}_names), ", w.name, pre, pre, pre, pre, pre, pre, pre) +
+            format("_lrn_adapt.plan(\"{}\", {}, {}, {}, {}, {}, {}), {}_cases)", w.method, rounds, tries, seed, temp, blk,
+                   width, pre))
     _push_all(L, _bindings(w, w.name + ".vals"))
     let stmts = _parse_text(join(L, "\n"))?
     let out: list[SX] = []
-    for s in stmts { push(out, _subst_learn(s, w)) }
+    for s in stmts { push(out, _subst_ph(s, w.ph, w.line, w.col)) }
     let nk = len(w.kname)
     for b in len(out) - nk..len(out) {
         let s = out[b]
@@ -2058,32 +2147,34 @@ fn _is_digits(s: str) -> logic {
     return true
 }
 
-# learn.Lowering.subst: placeholders replaced by the user's expressions, generated nodes at the block's position.
-fn _subst_learn(x: SX, w: Lw) -> SX {
+# learn.Lowering.subst (and learn._parse_twin): placeholders _lrnP<k> replaced by ph[k] (the user's code),
+# generated nodes at (line, col).
+fn _subst_ph(x: SX, ph: list[SX], line: int, col: int) -> SX {
     return match x {
-        SNode(k, xl, xc, fs, ms) => _subst_learn_node(k, xl, xc, fs, ms, w)
-        SList(xs) => SList(_subst_learn_list(xs, w))
-        STuple(xs) => STuple(_subst_learn_list(xs, w))
+        SNode(k, xl, xc, fs, ms) => _subst_ph_node(k, xl, xc, fs, ms, ph, line, col)
+        SList(xs) => SList(_subst_ph_list(xs, ph, line, col))
+        STuple(xs) => STuple(_subst_ph_list(xs, ph, line, col))
         _ => x
     }
 }
 
-fn _subst_learn_list(xs: list[SX], w: Lw) -> list[SX] {
+fn _subst_ph_list(xs: list[SX], ph: list[SX], line: int, col: int) -> list[SX] {
     let out: list[SX] = []
-    for x in xs { push(out, _subst_learn(x, w)) }
+    for x in xs { push(out, _subst_ph(x, ph, line, col)) }
     return out
 }
 
-fn _subst_learn_node(k: str, xl: int, xc: int, fs: list[SX], ms: list[(str, SX)], w: Lw) -> SX {
+fn _subst_ph_node(k: str, xl: int, xc: int, fs: list[SX], ms: list[(str, SX)], ph: list[SX], line: int,
+                  col: int) -> SX {
     if k == "Name" {
         let nm = _s(fs[0])
         if starts_with(nm, "_lrnP") {
             let rest = nm[5..len(nm)]
-            if _is_digits(rest) { return w.ph[parse_int(rest)] }
+            if _is_digits(rest) { return ph[parse_int(rest)] }
         }
     }
-    if k == "Arm" { return SNode(k, xl, xc, _subst_learn_list(fs, w), ms) }
-    return SNode(k, w.line, w.col, _subst_learn_list(fs, w), ms)
+    if k == "Arm" { return SNode(k, xl, xc, _subst_ph_list(fs, ph, line, col), ms) }
+    return SNode(k, line, col, _subst_ph_list(fs, ph, line, col), ms)
 }
 
 fn _miss_fn(w: Lw) -> list[str] {
@@ -2300,17 +2391,22 @@ fn _finite_diff(w: Lw, n: SX, adj: str, g: str) -> list[str] {
     return out
 }
 
-# Source building a sym.Expr for n with var as V(0), or "" if n is outside what sym can express.
-fn _sym(w: Lw, n: SX, var: str) -> str {
-    if -_mentions(n, [var]) { return format("_lrn_sym.C({})", _ph(w, n)) }
+# Source building a sym.Expr for n with vars[i] as V(i), or "" if n is outside what sym can express.
+fn _sym(w: Lw, n: SX, vars: list[str]) -> str {
+    if -_mentions(n, vars) { return format("_lrn_sym.C({})", _ph(w, n)) }
     let k = _kd(n)
     let fs = _fs(n)
-    if k == "Name" { return "_lrn_sym.V(0)" }
+    if k == "Name" {
+        let nm = _s(fs[0])
+        let i = 0
+        while vars[i] != nm { i = i + 1 }
+        return format("_lrn_sym.V({})", i)
+    }
     if k == "Binary" {
         let op = _s(fs[0])
         if op == "+" | op == "-" | op == "*" {
-            let a = _sym(w, fs[1], var)
-            let b = _sym(w, fs[2], var)
+            let a = _sym(w, fs[1], vars)
+            let b = _sym(w, fs[2], vars)
             if a == "" | b == "" { return "" }
             let f = "Mul"
             if op == "+" {
@@ -2320,33 +2416,38 @@ fn _sym(w: Lw, n: SX, var: str) -> str {
             }
             return format("_lrn_sym.{}({}, {})", f, a, b)
         }
-        if op == "<<" & _kd(fs[2]) == "Literal" {
-            let shift = match _f(fs[2], 0) {
-                SInt(v) => v
-                _ => -1
-            }
-            if shift >= 0 {
-                let a = _sym(w, fs[1], var)
-                if a == "" { return "" }
-                return format("_lrn_sym.Shl({}, {})", a, shift)
-            }
+        let shift = _shift_of(op, fs[2])
+        if shift >= 0 {
+            let a = _sym(w, fs[1], vars)
+            if a == "" { return "" }
+            return format("_lrn_sym.Shl({}, {})", a, shift)
         }
     }
     if k == "Unary" & _s(fs[0]) == "-" {
-        let a = _sym(w, fs[1], var)
+        let a = _sym(w, fs[1], vars)
         if a == "" { return "" }
         return format("_lrn_sym.Neg({})", a)
     }
     return ""
 }
 
+# `x << K` with K an int literal >= 0: K; else -1.
+fn _shift_of(op: str, right: SX) -> int {
+    if op != "<<" | _kd(right) != "Literal" { return -1 }
+    return match _f(right, 0) {
+        SInt(v) => v
+        _ => -1
+    }
+}
+
+# A polynomial claim (sym.Equal, Close, Between, SignIs), or "".
 fn _claim(w: Lw, j: int) -> str {
     let spec = w.cspec[j]
     let ctor = _spec_ctor(spec)
     let args = _spec_args(spec)
-    let on = _sym(w, w.con[j], w.cvar[j])
-    if on == "" | -has(_INT_SPECS, ctor) { return "" }
-    let v = w.cvar[j]
+    let v = w.cnames[j]
+    let on = _sym(w, w.con[j], v)
+    if on == "" | -has(_INT_SPECS, ctor) | -_is_nil(w.creq[j]) { return "" }
     if ctor == "AnyInt" { return "_lrn_sym.Equal(_lrn_sym.C(0), _lrn_sym.C(0))" }
     if ctor == "Exact" & len(args) == 1 {
         let t = _sym(w, args[0], v)
@@ -2354,7 +2455,7 @@ fn _claim(w: Lw, j: int) -> str {
         return format("_lrn_sym.Equal({}, {})", on, t)
     }
     if ctor == "Near" & len(args) == 2 {
-        if -_mentions(args[1], [v]) {
+        if -_mentions(args[1], v) {
             let t = _sym(w, args[0], v)
             if t == "" { return "" }
             return format("_lrn_sym.Close({}, {}, {})", on, t, _ph(w, args[1]))
@@ -2367,9 +2468,71 @@ fn _claim(w: Lw, j: int) -> str {
         return format("_lrn_sym.Between({}, {}, {})", on, lo, hi)
     }
     if ctor == "Sign" & len(args) == 1 {
-        if -_mentions(args[0], [v]) { return format("_lrn_sym.SignIs({}, {})", on, _ph(w, args[0])) }
+        if -_mentions(args[0], v) { return format("_lrn_sym.SignIs({}, {})", on, _ph(w, args[0])) }
     }
     return ""
+}
+
+# learn.Lowering.piecewise: the source of a sym.Holds claim (requires, spec condition) built from the clause's
+# code (staged by _pw / _pcond; calls of the file's top-level functions go through twins), or "" when the clause
+# is outside that. The twins it calls are registered (w.twins) only when it succeeds.
+fn _piecewise(w: Lw, j: int) -> str {
+    let ctor = _spec_ctor(w.cspec[j])
+    if -has(_INT_SPECS, ctor) { return "" }
+    let reqs: list[(str, str)] = []
+    let none: list[str] = []
+    let st = Sg { ph: w.ph, dyn: w.cnames[j], calls: w.calls, local: none, req: reqs }
+    let r = _pw_claim(w, j, st, ctor)
+    if is_err(r) { return "" }
+    let out = unwrap(r)
+    if out == "" { return "" }
+    for q in reqs {
+        if -_has_req(w.twins, q) { push(w.twins, q) }
+    }
+    return out
+}
+
+fn _pw_claim(w: Lw, j: int, st: Sg, ctor: str) -> Result[str, str] {
+    let args = _spec_args(w.cspec[j])
+    let on = _pw(st, w.con[j])?
+    let cond = ""
+    if ctor == "AnyInt" {
+        cond = "_lrn_sym.c_true()"
+    } else if ctor == "Exact" && len(args) == 1 {
+        let t = _pw(st, args[0])?
+        cond = format("_lrn_sym.c_exact({}, {})", on, t)
+    } else if ctor == "Near" && len(args) == 2 && -_mentions(args[1], st.dyn) {
+        let t = _pw(st, args[0])?
+        cond = format("_lrn_sym.c_near({}, {}, {})", on, t, _phl(st.ph, args[1]))
+    } else if ctor == "Within" && len(args) == 2 {
+        let lo = _pw(st, args[0])?
+        let hi = _pw(st, args[1])?
+        cond = format("_lrn_sym.c_within({}, {}, {})", on, lo, hi)
+    } else if ctor == "Sign" && len(args) == 1 {   # the argument is a trit: as an int Pw
+        let t = ""
+        if _mentions(args[0], st.dyn) {
+            t = _pw(st, args[0])?
+        } else {
+            t = format("_lrn_sym.lift(int({}))", _phl(st.ph, args[0]))
+        }
+        cond = format("_lrn_sym.c_sign({}, {})", on, t)
+    } else if ctor == "OneOf" && len(args) == 1 && -_mentions(args[0], st.dyn) {
+        cond = format("_lrn_sym.c_one_of({}, {})", on, _phl(st.ph, args[0]))
+    } else {
+        return Ok("")
+    }
+    let req = "_lrn_sym.c_true()"
+    if -_is_nil(w.creq[j]) {
+        req = _pcond(st, w.creq[j])?
+    }
+    return Ok(format("_lrn_sym.holds({}, {})", req, cond))
+}
+
+fn _has_req(xs: list[(str, str)], r: (str, str)) -> logic {
+    for x in xs {
+        if x.0 == r.0 & x.1 == r.1 { return true }
+    }
+    return false
 }
 
 fn _claims_fn(w: Lw, foralls: list[int]) -> list[str] {
@@ -2381,9 +2544,18 @@ fn _claims_fn(w: Lw, foralls: list[int]) -> list[str] {
         let cl = _claim(w, j)
         if cl != "" {
             push(L, format("    push({}_c, Some({}))", pre, cl))
-        } else {
-            push(L, format("    push({}_c, None)", pre))
+            continue
         }
+        let pc = _piecewise(w, j)
+        if pc == "" {
+            push(L, format("    push({}_c, None)", pre))
+            continue
+        }
+        push(L, "    if true {")
+        let names = w.cnames[j]
+        for i in 0..len(names) { push(L, format("        let {} = _lrn_sym.pvar({})", names[i], i)) }
+        push(L, format("        push({}_c, Some({}))", pre, pc))
+        push(L, "    }")
     }
     push(L, format("    return {}_c", pre))
     push(L, "}")
@@ -2397,13 +2569,576 @@ fn _holds_fn(w: Lw, foralls: list[int]) -> list[str] {
     for q in 0..len(foralls) {
         let j = foralls[q]
         push(L, format("    if {}_j == {} {{", pre, q))
-        push(L, format("        let {} = {}_x", w.cvar[j], pre))
+        let names = w.cnames[j]
+        for i in 0..len(names) { push(L, format("        let {} = {}_x[{}]", names[i], pre, i)) }
+        if -_is_nil(w.creq[j]) {
+            push(L, format("        if ({}) == false {{ return true }}", _ph(w, w.creq[j])))
+        }
         push(L, format("        return {} == 0", _miss_call(w, j, _ph(w, w.con[j]))))
         push(L, "    }")
     }
     push(L, "    return true")
     push(L, "}")
     return L
+}
+
+# ------------------------------------------------------------------ claims from code: staging into sym.Pw (learn.Stager)
+
+# Source text computing a sym.Pw (an int) or sym.Cond (a logic value) for an expression in which the names in dyn
+# hold sym.Pw values and everything else is static (placeholders into ph). calls: calls of top-level functions with
+# dynamic arguments may go through twins (not where names could be shadowed); local: names that are not top-level
+# functions (a twin's parameters and variables). req: the twins this code calls, in order (function, mask; "*" for
+# a builtin). The Err value is learn.Unstageable's message.
+type Sg = {
+    ph: list[SX],
+    dyn: list[str],
+    calls: logic,
+    local: list[str],
+    req: list[(str, str)],
+}
+
+fn _phl(ph: list[SX], node: SX) -> str {
+    push(ph, node)
+    return format("_lrnP{}", len(ph) - 1)
+}
+
+# learn.BUILTIN_TWINS: the arity of a builtin with a twin (-1: none), and the sym function standing for it
+fn _builtin_arity(f: str) -> int {
+    if f == "max" | f == "min" { return 2 }
+    if f == "abs" | f == "sign" | f == "int" { return 1 }
+    return -1
+}
+
+fn _builtin_sym(f: str) -> str {
+    if f == "max" { return "pmax" }
+    if f == "min" { return "pmin" }
+    if f == "abs" { return "pabs" }
+    if f == "sign" { return "psign" }
+    return ""
+}
+
+# learn._trit_like: is the static expression n syntactically a trit (lifted with int(...))?
+fn _trit_like(n: SX) -> logic {
+    let k = _kd(n)
+    if k == "TritLit" { return true }
+    if k == "Binary" { return _s(_f(n, 0)) == "<=>" }
+    if k == "Call" { return _name_of(_f(n, 0)) == "sign" }
+    return false
+}
+
+fn _lift(st: Sg, n: SX) -> str {
+    if _trit_like(n) { return format("_lrn_sym.lift(int({}))", _phl(st.ph, n)) }
+    return format("_lrn_sym.lift({})", _phl(st.ph, n))
+}
+
+fn _what(n: SX) -> str {
+    let k = _kd(n)
+    if k == "Call" & _kd(_f(n, 0)) == "Name" { return "a call of " + _name_of(_f(n, 0)) }
+    if k == "Binary" { return "the operator " + _s(_f(n, 0)) }
+    return k
+}
+
+fn _pw(st: Sg, n: SX) -> Result[str, str] {
+    if -_mentions(n, st.dyn) { return Ok(_lift(st, n)) }
+    let k = _kd(n)
+    let fs = _fs(n)
+    if k == "Name" { return Ok(_s(fs[0])) }
+    if k == "Binary" {
+        let op = _s(fs[0])
+        if op == "+" | op == "-" | op == "*" {
+            let ctor = "PMul"
+            if op == "+" {
+                ctor = "PAdd"
+            } else if op == "-" {
+                ctor = "PSub"
+            }
+            let a = _pw(st, fs[1])?
+            let b = _pw(st, fs[2])?
+            return Ok(format("_lrn_sym.{}({}, {})", ctor, a, b))
+        }
+        let shift = _shift_of(op, fs[2])
+        if shift >= 0 {
+            let a = _pw(st, fs[1])?
+            return Ok(format("_lrn_sym.PShl({}, {})", a, shift))
+        }
+        if op == "<=>" {
+            let a = _pw(st, fs[1])?
+            let b = _pw(st, fs[2])?
+            return Ok(format("_lrn_sym.pcmp3({}, {})", a, b))
+        }
+    }
+    if k == "Unary" & _s(fs[0]) == "-" {
+        let a = _pw(st, fs[1])?
+        return Ok(format("_lrn_sym.PNeg({})", a))
+    }
+    if k == "Call" && st.calls && _kd(fs[0]) == "Name" {
+        let f = _name_of(fs[0])
+        if -has(st.local, f) & -has(st.dyn, f) {
+            let args = _items(fs[1])
+            let ar = _builtin_arity(f)
+            let parts: list[str] = []
+            if ar >= 0 {
+                if len(args) != ar { return Err(format("{} with {} arguments", f, len(args))) }
+                push(st.req, (f, "*"))
+                for a in args { push(parts, _pw(st, a)?) }
+                return Ok(format("_lrn_tw_{}({})", f, join(parts, ", ")))
+            }
+            let mask = ""
+            for a in args {
+                if _mentions(a, st.dyn) {
+                    mask = mask + "d"
+                } else {
+                    mask = mask + "s"
+                }
+            }
+            push(st.req, (f, mask))
+            for a in args {
+                if _mentions(a, st.dyn) {
+                    push(parts, _pw(st, a)?)
+                } else {
+                    push(parts, _phl(st.ph, a))
+                }
+            }
+            return Ok(format("_lrn_tw_{}__{}({})", f, mask, join(parts, ", ")))
+        }
+    }
+    return Err(_what(n))
+}
+
+fn _pcond(st: Sg, n: SX) -> Result[str, str] {
+    if -_mentions(n, st.dyn) { return Err("a condition that does not depend on the variables") }
+    let k = _kd(n)
+    let fs = _fs(n)
+    if k == "Binary" {
+        let op = _s(fs[0])
+        if op == "<" | op == "<=" | op == "==" | op == "!=" | op == ">" | op == ">=" {
+            let a = _pw(st, fs[1])?
+            let b = _pw(st, fs[2])?
+            return Ok(format("_lrn_sym.Cmp(\"{}\", {}, {}, 0)", op, a, b))
+        }
+        if op == "&" | op == "|" {
+            let ctor = "COr"
+            if op == "&" {
+                ctor = "CAnd"
+            }
+            let a = _pcond(st, fs[1])?
+            let b = _pcond(st, fs[2])?
+            return Ok(format("_lrn_sym.{}({}, {})", ctor, a, b))
+        }
+    }
+    if k == "Unary" & _s(fs[0]) == "-" {
+        let a = _pcond(st, fs[1])?
+        return Ok(format("_lrn_sym.CNot({})", a))
+    }
+    return Err(_what(n))
+}
+
+# learn._walk_stmt: n and the nodes under it, in order (not into nested functions or match arms).
+fn _walk(n: SX) -> list[SX] {
+    let out: list[SX] = []
+    _walk_into(n, out)
+    return out
+}
+
+fn _walk_into(n: SX, out: list[SX]) {
+    push(out, n)
+    if _kd(n) == "Func" { return () }
+    for v in _fs(n) {
+        match v {
+            SList(xs) => {
+                for x in xs {
+                    if _walk_node(x) { _walk_into(x, out) }
+                }
+            }
+            _ => {
+                if _walk_node(v) { _walk_into(v, out) }
+            }
+        }
+    }
+}
+
+fn _walk_node(x: SX) -> logic {
+    let k = _kd(x)
+    return k != "" & k != "Arm"
+}
+
+# datatypes.pattern_vars: the names a pattern binds, in order
+fn _pattern_names(pat: SX, out: list[str]) {
+    let k = _kd(pat)
+    if k == "PVar" {
+        push(out, _s(_f(pat, 0)))
+        return ()
+    }
+    let subs = _EMPTY
+    if k == "PCtor" {
+        subs = _items(_f(pat, 1))
+    } else if k == "PTuple" {
+        subs = _items(_f(pat, 0))
+    } else if k == "PRecord" {
+        subs = _items(_f(pat, 2))
+    }
+    for s in subs { _pattern_names(s, out) }
+}
+
+# learn._assigned_names: names bound or assigned anywhere in stmts, added to out; false if a nested function is found.
+fn _assigned_names(stmts: list[SX], out: list[str]) -> logic {
+    let ok = true
+    for s in stmts {
+        for n in _walk(s) {
+            let k = _kd(n)
+            if k == "Func" {
+                ok = false
+            } else if k == "Let" | k == "Assign" | k == "For" {
+                push(out, _s(_f(n, 0)))
+            } else if k == "LetPat" {
+                _pattern_names(_f(n, 0), out)
+            }
+        }
+    }
+    return ok
+}
+
+# learn.Twin.source: the twin of top-level function f for the binding-time mask (one 's' or 'd' per parameter):
+# (source, the twins it calls, its placeholders), or Err (learn.Unstageable).
+fn _twin_source(f: SX, mask: str) -> Result[(str, list[(str, str)], list[SX]), str] {
+    let fname = _s(_f(f, 0))
+    let params = map(_items(_f(f, 1)), _s)
+    if len(mask) != len(params) { return Err(format("{} called with {} arguments", fname, len(mask))) }
+    let local: list[str] = []
+    for q in params { push(local, q) }
+    let body = _items(_f(_f(f, 2), 0))
+    if -_assigned_names(body, local) { return Err(format("{} defines a nested function", fname)) }
+    let dyn: list[str] = []
+    for i in 0..len(params) {
+        if mask[i..i + 1] == "d" { push(dyn, params[i]) }
+    }
+    while true {   # binding times, to a fixpoint
+        let grow: list[str] = []
+        for s in body {
+            for n in _walk(s) {
+                let k = _kd(n)
+                if k == "Let" | k == "Assign" {
+                    let nm = _s(_f(n, 0))
+                    if -has(dyn, nm) && _mentions(_f(n, 1), dyn) {
+                        if -has(grow, nm) { push(grow, nm) }
+                    }
+                }
+                if k == "LetPat" && _mentions(_f(n, 1), dyn) {
+                    return Err("a pattern let of a value that depends on the variables")
+                }
+            }
+        }
+        if len(grow) == 0 { break }
+        for g in grow { push(dyn, g) }
+    }
+    let ph: list[SX] = []
+    let reqs: list[(str, str)] = []
+    let st = Sg { ph: ph, dyn: dyn, calls: true, local: local, req: reqs }
+    let lines: list[str] = []
+    for i in 0..len(params) {
+        if mask[i..i + 1] == "s" & has(dyn, params[i]) {   # a static parameter assigned dynamic values later
+            push(lines, format("let {} = _lrn_sym.lift({})", params[i], params[i]))
+        }
+    }
+    _push_all(lines, _tw_stmts(st, fname, body)?)
+    let src = format("fn _lrn_tw_{}__{}({}) {{\n{}\n}}", fname, mask, join(params, ", "),
+                     join(_indent("    ", lines), "\n"))
+    return Ok((src, reqs, ph))
+}
+
+fn _tw_stmts(st: Sg, fname: str, stmts: list[SX]) -> Result[list[str], str] {
+    let out: list[str] = []
+    for i in 0..len(stmts) {
+        let s = stmts[i]
+        if _tw_static(st, s)? {
+            push(out, _phl(st.ph, s))
+            continue
+        }
+        let k = _kd(s)
+        let fs = _fs(s)
+        if k == "Let" {
+            let v = _pw(st, fs[1])?
+            push(out, format("let {} = {}", _s(fs[0]), v))
+        } else if k == "Assign" {
+            let v = _pw(st, fs[1])?
+            push(out, format("{} = {}", _s(fs[0]), v))
+        } else if k == "Return" {
+            if _is_nil(fs[0]) { return Err("a return without a value") }
+            let v = _pw(st, fs[0])?
+            push(out, "return " + v)
+        } else if k == "If" && _mentions(fs[0], st.dyn) {
+            let t = _tw_tail(st, fname, stmts[i..len(stmts)])?
+            push(out, "return " + t)
+            break
+        } else if k == "If" {
+            push(out, format("if {} {{", _phl(st.ph, fs[0])))
+            _push_all(out, _indent("    ", _tw_stmts(st, fname, _items(_f(fs[1], 0)))?))
+            if -_is_nil(fs[2]) {
+                push(out, "} else {")
+                let els = [fs[2]]
+                if _kd(fs[2]) == "Block" {
+                    els = _items(_f(fs[2], 0))
+                }
+                _push_all(out, _indent("    ", _tw_stmts(st, fname, els)?))
+            }
+            push(out, "}")
+        } else if k == "While" && -_mentions(fs[0], st.dyn) {
+            push(out, format("while {} {{", _phl(st.ph, fs[0])))
+            _push_all(out, _indent("    ", _tw_stmts(st, fname, _items(_f(fs[1], 0)))?))
+            push(out, "}")
+        } else if k == "For" && -_mentions(fs[1], st.dyn) && (_is_nil(fs[2]) || -_mentions(fs[2], st.dyn)) &&
+                  -has(st.dyn, _s(fs[0])) {
+            let rng = _phl(st.ph, fs[1])
+            if -_is_nil(fs[2]) {
+                rng = rng + ".." + _phl(st.ph, fs[2])
+            }
+            push(out, format("for {} in {} {{", _s(fs[0]), rng))
+            _push_all(out, _indent("    ", _tw_stmts(st, fname, _items(_f(fs[3], 0)))?))
+            push(out, "}")
+        } else {
+            return Err(format("{} on values that depend on the variables", k))
+        }
+    }
+    return Ok(out)
+}
+
+# learn.Twin.static: can s run as it is (no dynamic value in it, no return, no assignment of a dynamic variable)?
+fn _tw_static(st: Sg, s: SX) -> Result[logic, str] {
+    if _mentions(s, st.dyn) { return Ok(false) }
+    for n in _walk(s) {
+        let k = _kd(n)
+        if k == "Return" { return Ok(false) }
+        if (k == "Let" | k == "Assign") && has(st.dyn, _s(_f(n, 0))) { return Ok(false) }
+        if k == "For" && has(st.dyn, _s(_f(n, 0))) {
+            return Err("a loop variable assigned values that depend on the variables")
+        }
+    }
+    return Ok(true)
+}
+
+# learn.Twin.tail: a Pw expression for statements of the form `if c { return a } ... return b`.
+fn _tw_tail(st: Sg, fname: str, stmts: list[SX]) -> Result[str, str] {
+    if len(stmts) == 0 { return Err(format("{} can reach the end of its body", fname)) }
+    let s = stmts[0]
+    let k = _kd(s)
+    let fs = _fs(s)
+    if k == "Return" && -_is_nil(fs[0]) { return _pw(st, fs[0]) }
+    if k == "If" && _mentions(fs[0], st.dyn) {
+        let after = stmts[1..len(stmts)]   # where a branch that does not return goes on
+        let then = _tw_tail(st, fname, concat(_items(_f(fs[1], 0)), after))?
+        let rest = ""
+        if _is_nil(fs[2]) {
+            rest = _tw_tail(st, fname, after)?
+        } else if _kd(fs[2]) == "Block" {
+            rest = _tw_tail(st, fname, concat(_items(_f(fs[2], 0)), after))?
+        } else {
+            rest = _tw_tail(st, fname, concat([fs[2]], after))?
+        }
+        let c = _pcond(st, fs[0])?
+        return Ok(format("_lrn_sym.PIf({}, {}, {})", c, then, rest))
+    }
+    return Err("an `if` on values that depend on the variables, outside `if c { return a } return b`")
+}
+
+fn _esc(s: str) -> str {
+    return replace(replace(s, "\\", "\\\\"), "\"", "\\\"")
+}
+
+fn _index_req(xs: list[(str, str)], r: (str, str)) -> int {
+    for i in 0..len(xs) {
+        if xs[i].0 == r.0 & xs[i].1 == r.1 { return i }
+    }
+    return -1
+}
+
+fn _count_name(xs: list[str], x: str) -> int {
+    let n = 0
+    for y in xs {
+        if y == x { n = n + 1 }
+    }
+    return n
+}
+
+fn _params_src(n: int) -> str {
+    let ps: list[str] = []
+    for i in 0..n { push(ps, format("_lrn_a{}", i)) }
+    return join(ps, ", ")
+}
+
+# learn.make_twins: the twins the learn blocks' claims call, added to the top-level statements: builtins first,
+# each function's twins right after its definition (a function that is not one top-level definition: at the end).
+# A twin that can't be made (or twins calling each other in a cycle) returns PBad, so its claims stay open.
+fn _make_twins(stmts: list[SX], requests: list[(str, str)]) -> Result[list[SX], (str, int, int)] {
+    # learn._top_bindings: the top-level function names (one entry per definition) and the other top-level names
+    let funcs: list[str] = []
+    let other: list[str] = []
+    for s in stmts {
+        let k = _kd(s)
+        let fs = _fs(s)
+        if k == "Func" {
+            push(funcs, _s(fs[0]))
+        } else if k == "Let" | k == "Assign" | k == "For" {
+            push(other, _s(fs[0]))
+        } else if k == "LetPat" {
+            _pattern_names(fs[0], other)
+        } else if k == "Import" {
+            if _is_nil(fs[2]) {
+                if _is_nil(fs[1]) {
+                    let path = _items(fs[0])
+                    push(other, _s(path[len(path) - 1]))
+                } else {
+                    push(other, _s(fs[1]))
+                }
+            } else {
+                for t in _items(fs[2]) { push(other, _s(_items(t)[1])) }
+            }
+        } else if k == "Extern" {
+            for e in _items(fs[2]) { push(other, _s(_f(e, 0))) }
+        }
+    }
+    let reqs: list[(str, str)] = []
+    for r in requests { push(reqs, r) }
+    let mk: list[(str, str)] = []
+    let msrc: list[str] = []
+    let mph: list[list[SX]] = []
+    let mcalls: list[list[(str, str)]] = []
+    let noph: list[SX] = []
+    let nocalls: list[(str, str)] = []
+    let qi = 0
+    while qi < len(reqs) {
+        let r = reqs[qi]
+        qi = qi + 1
+        if _index_req(mk, r) >= 0 { continue }
+        let f = r.0
+        let mask = r.1
+        if mask == "*" {   # a builtin
+            let ar = _builtin_arity(f)
+            let ps = _params_src(ar)
+            let fnm = _builtin_sym(f)
+            let body = format("return _lrn_sym.{}({})", fnm, ps)
+            if has(funcs, f) | has(other, f) {
+                body = format("return _lrn_sym.PBad(\"{} is redefined in this file\")", f)
+            } else if fnm == "" {
+                body = "return _lrn_a0"
+            }
+            push(mk, r)
+            push(msrc, format("fn _lrn_tw_{}({}) {{\n    {}\n}}", f, ps, body))
+            push(mph, noph)
+            push(mcalls, nocalls)
+            continue
+        }
+        let why = ""
+        let src = ""
+        let ph = noph
+        let rq = nocalls
+        if _count_name(funcs, f) != 1 | has(other, f) {
+            why = format("{} is not a single top-level function", f)
+        } else {
+            let fdef = SNil
+            for s in stmts {
+                if _kd(s) == "Func" & _s(_f(s, 0)) == f { fdef = s }
+            }
+            match _twin_source(fdef, mask) {
+                Ok((t, q, h)) => {
+                    src = t
+                    rq = q
+                    ph = h
+                }
+                Err(u) => {
+                    why = f + ": " + u
+                }
+            }
+        }
+        push(mk, r)
+        if why != "" {
+            push(msrc, format("fn _lrn_tw_{}__{}({}) {{\n    return _lrn_sym.PBad(\"{}\")\n}}", f, mask,
+                              _params_src(len(mask)), _esc(why)))
+            push(mph, noph)
+            push(mcalls, nocalls)
+            continue
+        }
+        push(msrc, src)
+        push(mph, ph)
+        push(mcalls, rq)
+        for q in rq { push(reqs, q) }
+    }
+    # twins calling each other in a cycle would recurse forever on dynamic values: those return PBad
+    let builtin: list[SX] = []
+    let afn: list[str] = []
+    let anodes: list[list[SX]] = []
+    for i in 0..len(mk) {
+        let f = mk[i].0
+        let mask = mk[i].1
+        let src = msrc[i]
+        let ph = mph[i]
+        if _cyclic(mk, mcalls, i) {
+            src = format("fn _lrn_tw_{}__{}({}) {{\n    return _lrn_sym.PBad(\"{} is recursive\")\n}}", f, mask,
+                         _params_src(len(mask)), f)
+            ph = noph
+        }
+        let line = 1
+        let col = 1
+        for s in stmts {
+            if _kd(s) == "Func" & _s(_f(s, 0)) == f {
+                line = _ln(s)
+                col = _cl(s)
+            }
+        }
+        let parsed = _parse_text(src)?
+        let node = _subst_ph(parsed[0], ph, line, col)
+        if mask == "*" {
+            push(builtin, node)
+        } else {
+            let a = 0
+            while a < len(afn) && afn[a] != f { a = a + 1 }
+            if a == len(afn) {
+                push(afn, f)
+                let fresh: list[SX] = []
+                push(anodes, fresh)
+            }
+            push(anodes[a], node)
+        }
+    }
+    let out = builtin
+    let placed: list[logic] = []
+    for _ in afn { push(placed, false) }
+    for s in stmts {
+        push(out, s)
+        if _kd(s) == "Func" {
+            let nm = _s(_f(s, 0))
+            for a in 0..len(afn) {
+                if afn[a] == nm & -placed[a] & _count_name(funcs, nm) == 1 {
+                    for x in anodes[a] { push(out, x) }
+                    placed[a] = true
+                }
+            }
+        }
+    }
+    for a in 0..len(afn) {   # functions that are not single top-level definitions: their PBad twins
+        if -placed[a] {
+            for x in anodes[a] { push(out, x) }
+        }
+    }
+    return Ok(out)
+}
+
+# Does twin i reach itself through the twins it calls?
+fn _cyclic(mk: list[(str, str)], mcalls: list[list[(str, str)]], i: int) -> logic {
+    let seen: list[(str, str)] = []
+    let stack: list[(str, str)] = []
+    for c in mcalls[i] { push(stack, c) }
+    while len(stack) > 0 {
+        let k = pop(stack)
+        if k.0 == mk[i].0 & k.1 == mk[i].1 { return true }
+        if _index_req(seen, k) < 0 {
+            push(seen, k)
+            let ki = _index_req(mk, k)
+            if ki >= 0 {
+                for c in mcalls[ki] { push(stack, c) }
+            }
+        }
+    }
+    return false
 }
 
 # ------------------------------------------------------------------ knobs are read-only (learn.check_writes)

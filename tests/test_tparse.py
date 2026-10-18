@@ -53,6 +53,14 @@ SNIPPETS = [
     'let xs = [1, 2, 3]\nlearn fit by gradient {\n    knob a in -9..10 = 0\n    knob w[2]: trit\n    frozen b = 2\n'
     '    must Near(3 * x + 2, 1) on a * x + b forall x in xs\n    must Exact(4) on abs(a) + w[0] * 2 + min(a, b) for x in 0..2\n'
     '    minimize abs(a) + abs(b)\n    rounds 5\n}\nprint(fit.valid, a, w, b)\n',
+    # learn: by blocks, knob ... from, forall over tuples, requires, and the twins of the functions claims call
+    'fn g(x, k) {\n    let m = x\n    for i in 0..k { print(i) }\n    if x < 0 { return -m }\n    if m > 9 { return 9 }\n'
+    '    return m << 1\n}\nfn rec(n) {\n    if n <= 0 { return 0 }\n    return rec(n - 1)\n}\nfn two(x) { return x }\n'
+    'fn two(x) { return x }\nfn nest(x) {\n    fn i(y) { return y }\n    return i(x)\n}\nlet ps = [(1, 2), (3, 1)]\n'
+    'learn l by blocks {\n    knob w[2]: trit from [1, 0]\n    knob a in 0..3\n'
+    '    must Exact(max(u, v)) on g(u, 2) + w[0] * v + a forall (u, v) in ps requires -4 <= u & u <= 4 | v == 0\n'
+    '    must Within(min(x, 0), abs(x) + 1) on rec(x) + two(x) + nest(x) + int(sign(x)) + a forall x in [1]\n'
+    '    must Sign(x <=> 0) on x + a forall x in 0..3 requires x != 0\n    block 2\n    beam 3\n}\nprint(l.valid, w, a)\n',
 ]
 
 ERRORS = [
@@ -67,7 +75,9 @@ ERRORS = [
     "theorem t(x) {\n    ensures x\n}", "theorem t(x) {\n    requires x > 0\n}", "fn f() {\ntheorem t(x) { ensures x == x }\n}",
     "learn l { }", "learn l { knob a in 0..3 }", "learn l by magic { knob a in 0..3 }",
     "learn l {\n    knob a in 0..3\n    minimize a\n}\na = 2", "learn l {\n    frozen a = 2\n    must Exact(2) on a\n}\npush(a, 1)",
-    "learn l {\n    knob a[0] in 0..3\n}", "let s = auto parallel sum i in 0..3 { i }", "match x { Some(y) z }",
+    "learn l {\n    knob a[0] in 0..3\n}", "learn l {\n    knob a in 0..3\n    must Exact(x) on a forall (x) in [1]\n}",
+    "learn l {\n    knob a in 0..3\n    must Exact(x) on a forall (x, y) in 0..3\n}",
+    "learn l {\n    knob a in 0..3\n    minimize a\n    temperature 3\n}", "let s = auto parallel sum i in 0..3 { i }", "match x { Some(y) z }",
     "print(1 +\n)", "let x = [1, 2", "{", "}", "let x = \"a\\", "x = 1 = 2", "let s = \"é\" $", "a.b = 3",
 ]
 

@@ -587,7 +587,9 @@ fn equiv(a, b) { return poly_is_zero(nf(Sub(a, b))) }
 #   Close(a, b, tol)       |a - b| <= tol (the wrapped difference, as adapt's Near spec measures it)
 #   Between(e, lo, hi)     lo <= e <= hi
 #   SignIs(e, t)           sign(e) == t
-type Claim = Equal(Expr, Expr) | Close(Expr, Expr, int) | Between(Expr, Expr, Expr) | SignIs(Expr, trit)
+#   Holds(req, c)          c holds wherever req does (conditions on piecewise expressions: relu, max, min, abs,
+#                          if; see "piecewise expressions" below)
+type Claim = Equal(Expr, Expr) | Close(Expr, Expr, int) | Between(Expr, Expr, Expr) | SignIs(Expr, trit) | Holds(Cond, Cond)
 
 # Proved(why): holds for every assignment. Refuted(env): fails at env (a counterexample). Unproved(why): neither.
 type Proof = Proved(str) | Refuted(list[int]) | Unproved(str)
@@ -607,6 +609,7 @@ fn claim_vars(c) {
         Close(a, b, _) => max(n_vars(a), n_vars(b))
         Between(e, lo, hi) => max(n_vars(e), max(n_vars(lo), n_vars(hi)))
         SignIs(e, _) => n_vars(e)
+        Holds(r, cc) => max(cond_vars(r), cond_vars(cc))
     }
 }
 
@@ -617,7 +620,13 @@ fn holds_at(c, env) {
         Close(a, b, tol) => abs(eval(a, env) - eval(b, env)) <= tol
         Between(e, lo, hi) => _between(eval(e, env), eval(lo, env), eval(hi, env))
         SignIs(e, t) => sign(eval(e, env)) == t
+        Holds(r, cc) => _implies(cond_eval(r, env), cc, env)
     }
+}
+
+fn _implies(req, c, env) {
+    if req == false { return true }
+    return cond_eval(c, env)
 }
 
 fn _between(v, lo, hi) {
@@ -645,37 +654,75 @@ fn _probes() {
     return out
 }
 
-# A counterexample to c among the probes (all of them for 1 variable, pairs of the first 40 for 2, a fixed
-# pseudo-random sample of 3000 points beyond), or None.
-fn find_counterexample(c, nvars) {
+# Points to test a claim of nvars variables at: every probe for 1 variable; for 2, pairs of the first 40 probes,
+# then pairs of wrap values (`_wrap_probes`: 0, ±1, ±2, ±INT_MAX, ...), where sums and differences of two
+# variables wrap; for 3 or more, a fixed pseudo-random sample of 3000 points, then the wrap values.
+fn probe_points(nvars) { return _points(nvars, 40, 3000) }
+
+# A smaller set of the same kind (pairs of the first 16 probes; 400 random points), for checking a claim's symbolic
+# form against the code it was built from (adapt.fit).
+fn check_points(nvars) { return _points(nvars, 16, 400) }
+
+fn _points(nvars, m, sample) {
     let ps = _probes()
+    let out: list[list[int]] = []
     if nvars == 0 {
         let empty: list[int] = []
-        if holds_at(c, empty) { return None }
-        return Some(empty)
+        push(out, empty)
+        return out
     }
     if nvars == 1 {
         for x in ps {
-            if holds_at(c, [x]) == false { return Some([x]) }
+            push(out, [x])
         }
-        return None
+        return out
     }
     if nvars == 2 {
-        for i in 0..40 {
-            for j in 0..40 {
-                let env = [ps[i], ps[j]]
-                if holds_at(c, env) == false { return Some(env) }
+        for i in 0..m {
+            for j in 0..m {
+                push(out, [ps[i], ps[j]])
             }
         }
-        return None
-    }
-    let r = 12345
-    for _ in 0..3000 {
-        let env = []
-        for _v in 0..nvars {
-            r = _lcg(r)
-            push(env, ps[_mod(r, len(ps))])
+    } else {
+        let r = 12345
+        for _ in 0..sample {
+            let env = []
+            for _v in 0..nvars {
+                r = _lcg(r)
+                push(env, ps[_mod(r, len(ps))])
+            }
+            push(out, env)
         }
+    }
+    let w = _wrap_probes()
+    let pts: list[list[int]] = [[]]
+    for _v in 0..min(nvars, 3) {
+        let next: list[list[int]] = []
+        for p in pts {
+            for x in w {
+                let q = concat(p, [x])
+                push(next, q)
+            }
+        }
+        pts = next
+    }
+    for p in pts {
+        while len(p) < nvars {
+            push(p, 0)
+        }
+        push(out, p)
+    }
+    return out
+}
+
+fn _wrap_probes() {
+    let big = 1000000000000000000
+    return [0, 1, -1, 2, -2, INT_MAX, -INT_MAX, INT_MAX - 1, -INT_MAX + 1, INT_MAX / 2, -(INT_MAX / 2), big, -big]
+}
+
+# A counterexample to c among probe_points(nvars), or None.
+fn find_counterexample(c, nvars) {
+    for env in probe_points(nvars) {
         if holds_at(c, env) == false { return Some(env) }
     }
     return None
@@ -698,6 +745,7 @@ fn prove(c, nvars) {
         Close(a, b, tol) => _prove_close(a, b, tol)
         Between(e, lo, hi) => _prove_between(e, lo, hi)
         SignIs(e, t) => _prove_sign(e, t)
+        Holds(r, cc) => Some(_prove_holds(c, r, cc, n))
     }
     if is_some(decided) { return unwrap(decided) }
     return match find_counterexample(c, n) {
@@ -754,6 +802,666 @@ fn _by_const(ok, why, nvars) {
         push(env, 0)
     }
     return Refuted(env)
+}
+
+# ------------------------------------------------------------------ piecewise expressions and their proofs
+
+# Expressions with branches: claims about code with relu, max, min, abs and `if` in it (what a `learn` block's
+# `forall` clause becomes when its code is not a polynomial; tern/learn.py builds them).
+#   Lin(e)           the polynomial expression e
+#   PIf(c, a, b)     a where the condition c holds, else b
+#   PBad(why)        something outside what this can express: a claim using it is left open
+#   Cmp(op, a, b, k) a - b op k, as integers, where a and b are the values tern computes (each wrapped to 40
+#                    trits); op is "<", "<=", "==", "!=", ">" or ">=". k = 0 compares a and b themselves.
+# `prove(Holds(req, c), n)` splits both conditions into cases (every PIf and every comparison: a path), and proves
+# that no input reaches a case where req holds and c fails. A case is ruled out by its comparisons, which are
+# exact for constants, exact for == and != of two expressions (congruence mod 3^40: equal normal forms, or a
+# constant nonzero difference), and otherwise used only as linear facts over the integers when both sides are
+# linear and can't wrap: with the bounds the case itself gives each variable (from comparisons of a variable
+# with a constant, such as `requires` bounds), each side's value must stay within ±INT_MAX. Everything else is
+# dropped, which can leave a case open (Unproved), never make a false claim proved. The linear facts are decided
+# by Fourier-Motzkin elimination over the rationals (exact: rational is a bignum), with strict comparisons
+# tightened by 1 (the values are integers) and each != split into < and >.
+type Pw = Lin(Expr) | PAdd(Pw, Pw) | PSub(Pw, Pw) | PMul(Pw, Pw) | PNeg(Pw) | PShl(Pw, int) | PIf(Cond, Pw, Pw) | PBad(str)
+type Cond = Cmp(str, Pw, Pw, int) | CAnd(Cond, Cond) | COr(Cond, Cond) | CNot(Cond)
+
+fn lift(c) { return Lin(C(c)) }
+fn pvar(i) { return Lin(V(i)) }
+# tern's max, min, abs (abs(-INT_MAX) is INT_MAX: no wrap), relu = max(x, 0), a <=> b as -1 / 0 / 1, sign as an int.
+fn pmax(a, b) { return PIf(Cmp(">=", a, b, 0), a, b) }
+fn pmin(a, b) { return PIf(Cmp("<=", a, b, 0), a, b) }
+fn pabs(a) { return PIf(Cmp("<", a, lift(0), 0), PNeg(a), a) }
+fn prelu(a) { return pmax(a, lift(0)) }
+fn pcmp3(a, b) { return PIf(Cmp("<", a, b, 0), lift(-1), PIf(Cmp("==", a, b, 0), lift(0), lift(1))) }
+fn psign(a) { return pcmp3(a, lift(0)) }
+fn cmp(op, a, b) { return Cmp(op, a, b, 0) }
+fn c_true() { return Cmp("==", lift(0), lift(0), 0) }
+fn c_false() { return CNot(c_true()) }
+
+# The conditions of adapt's int specs on a value v (miss(spec, v) == 0 exactly when they hold).
+fn c_exact(v, t) { return cmp("==", v, t) }
+fn c_near(v, t, tol) {
+    let tl = max(0, tol)
+    if tl >= INT_MAX { return c_true() }
+    return CAnd(Cmp("<=", v, t, tl), Cmp(">=", v, t, -tl))
+}
+fn c_within(v, lo, hi) { return CAnd(cmp(">=", v, lo), cmp("<=", v, hi)) }
+fn c_sign(v, t) { return cmp("==", psign(v), t) }
+fn c_one_of(v, xs) {
+    let c = c_false()
+    for x in xs {
+        c = COr(c, cmp("==", v, lift(x)))
+    }
+    return c
+}
+
+fn pw_eval(p, env) {
+    return match p {
+        Lin(e) => eval(e, env)
+        PAdd(a, b) => pw_eval(a, env) + pw_eval(b, env)
+        PSub(a, b) => pw_eval(a, env) - pw_eval(b, env)
+        PMul(a, b) => pw_eval(a, env) * pw_eval(b, env)
+        PNeg(a) => -pw_eval(a, env)
+        PShl(a, k) => pw_eval(a, env) << k
+        PIf(c, a, b) => _pick(cond_eval(c, env), a, b, env)
+        PBad(_) => 0
+    }
+}
+
+fn _pick(t, a, b, env) {
+    if t { return pw_eval(a, env) }
+    return pw_eval(b, env)
+}
+
+fn cond_eval(c, env) {
+    return match c {
+        Cmp(op, a, b, k) => _op_holds(op, _cmp_k(pw_eval(a, env), pw_eval(b, env), k))
+        CAnd(x, y) => cond_eval(x, env) & cond_eval(y, env)
+        COr(x, y) => cond_eval(x, env) | cond_eval(y, env)
+        CNot(x) => -cond_eval(x, env)
+    }
+}
+
+# sign(a - b - k) as integers, for 40-trit a, b, k (no intermediate wraps).
+fn _cmp_k(a, b, k) {
+    if k == 0 { return a <=> b }
+    if k > 0 {
+        if a >= -INT_MAX + k { return (a - k) <=> b }
+        if b <= INT_MAX - k { return a <=> (b + k) }
+        return '-'
+    }
+    if a <= INT_MAX + k { return (a - k) <=> b }
+    if b >= -INT_MAX - k { return a <=> (b + k) }
+    return '+'
+}
+
+fn _op_holds(op, t) {
+    if op == "<" { return t == '-' }
+    if op == "<=" { return t != '+' }
+    if op == "==" { return t == '0' }
+    if op == "!=" { return t != '0' }
+    if op == ">" { return t == '+' }
+    return t != '-'
+}
+
+fn _neg_op(op) {
+    if op == "<" { return ">=" }
+    if op == "<=" { return ">" }
+    if op == "==" { return "!=" }
+    if op == "!=" { return "==" }
+    if op == ">" { return "<=" }
+    return "<"
+}
+
+fn pw_vars(p) {
+    return match p {
+        Lin(e) => n_vars(e)
+        PAdd(a, b) => max(pw_vars(a), pw_vars(b))
+        PSub(a, b) => max(pw_vars(a), pw_vars(b))
+        PMul(a, b) => max(pw_vars(a), pw_vars(b))
+        PNeg(a) => pw_vars(a)
+        PShl(a, _) => pw_vars(a)
+        PIf(c, a, b) => max(cond_vars(c), max(pw_vars(a), pw_vars(b)))
+        PBad(_) => 0
+    }
+}
+
+fn cond_vars(c) {
+    return match c {
+        Cmp(_, a, b, _) => max(pw_vars(a), pw_vars(b))
+        CAnd(x, y) => max(cond_vars(x), cond_vars(y))
+        COr(x, y) => max(cond_vars(x), cond_vars(y))
+        CNot(x) => cond_vars(x)
+    }
+}
+
+# Some(why) when p contains a PBad.
+fn pw_bad(p) {
+    return match p {
+        Lin(_) => None
+        PAdd(a, b) => _bad2(pw_bad(a), pw_bad(b))
+        PSub(a, b) => _bad2(pw_bad(a), pw_bad(b))
+        PMul(a, b) => _bad2(pw_bad(a), pw_bad(b))
+        PNeg(a) => pw_bad(a)
+        PShl(a, _) => pw_bad(a)
+        PIf(c, a, b) => _bad2(cond_bad(c), _bad2(pw_bad(a), pw_bad(b)))
+        PBad(why) => Some(why)
+    }
+}
+
+fn cond_bad(c) {
+    return match c {
+        Cmp(_, a, b, _) => _bad2(pw_bad(a), pw_bad(b))
+        CAnd(x, y) => _bad2(cond_bad(x), cond_bad(y))
+        COr(x, y) => _bad2(cond_bad(x), cond_bad(y))
+        CNot(x) => cond_bad(x)
+    }
+}
+
+fn _bad2(x, y) {
+    if is_some(x) { return x }
+    return y
+}
+
+# Holds(req, c) with both conditions simplified (pw_simplify): what learn blocks build.
+fn holds(req, c) { return Holds(cond_simplify(req), cond_simplify(c)) }
+
+# The same values for every input, smaller: polynomial parts merged and put in normal form, branches on
+# conditions that are decided (constants, or == / != of equal normal forms) taken.
+fn pw_simplify(p) {
+    return match p {
+        Lin(e) => Lin(simplify(e))
+        PAdd(a, b) => _lin2(0, pw_simplify(a), pw_simplify(b))
+        PSub(a, b) => _lin2(1, pw_simplify(a), pw_simplify(b))
+        PMul(a, b) => _lin2(2, pw_simplify(a), pw_simplify(b))
+        PNeg(a) => _lin1(pw_simplify(a), -1, 0)
+        PShl(a, k) => _lin1(pw_simplify(a), 0, k)
+        PIf(c, a, b) => _simp_if(cond_simplify(c), a, b)
+        PBad(_) => p
+    }
+}
+
+fn _lin2(op, a, b) {
+    return match (a, b) {
+        (Lin(x), Lin(y)) => Lin(simplify(match op { 0 => Add(x, y), 1 => Sub(x, y), _ => Mul(x, y) }))
+        _ => match op { 0 => PAdd(a, b), 1 => PSub(a, b), _ => PMul(a, b) }
+    }
+}
+
+# -a (neg = -1) or a << k
+fn _lin1(a, neg, k) {
+    return match a {
+        Lin(x) => Lin(simplify(match neg { -1 => Neg(x), _ => Shl(x, k) }))
+        _ => match neg { -1 => PNeg(a), _ => PShl(a, k) }
+    }
+}
+
+fn _simp_if(c, a, b) {
+    return match _cond_const(c) {
+        Some(t) => _simp_pick(t, a, b)
+        None => PIf(c, pw_simplify(a), pw_simplify(b))
+    }
+}
+
+fn _simp_pick(t, a, b) {
+    if t { return pw_simplify(a) }
+    return pw_simplify(b)
+}
+
+fn cond_simplify(c) {
+    let s = match c {
+        Cmp(op, a, b, k) => Cmp(op, pw_simplify(a), pw_simplify(b), k)
+        CAnd(x, y) => _and_simp(cond_simplify(x), cond_simplify(y))
+        COr(x, y) => _or_simp(cond_simplify(x), cond_simplify(y))
+        CNot(x) => _not_simp(cond_simplify(x))
+    }
+    return match _cond_const(s) {
+        Some(t) => _const_cond(t)
+        None => s
+    }
+}
+
+fn _const_cond(t) {
+    if t { return c_true() }
+    return c_false()
+}
+
+fn _and_simp(x, y) {
+    return match (_cond_const(x), _cond_const(y)) {
+        (Some(false), _) => c_false()
+        (_, Some(false)) => c_false()
+        (Some(true), _) => y
+        (_, Some(true)) => x
+        _ => CAnd(x, y)
+    }
+}
+
+fn _or_simp(x, y) {
+    return match (_cond_const(x), _cond_const(y)) {
+        (Some(true), _) => c_true()
+        (_, Some(true)) => c_true()
+        (Some(false), _) => y
+        (_, Some(false)) => x
+        _ => COr(x, y)
+    }
+}
+
+fn _not_simp(x) {
+    return match _cond_const(x) {
+        Some(t) => _const_cond(-t)
+        None => CNot(x)
+    }
+}
+
+# Some(truth) when c is decided for every input (by _decide on its sides' normal forms), else None.
+fn _cond_const(c) {
+    return match c {
+        Cmp(op, Lin(a), Lin(b), k) => _decided(_decide(Guard { l: nf(a), r: nf(b), op: op, k: k }))
+        CNot(x) => _not_const(_cond_const(x))
+        _ => None
+    }
+}
+
+fn _not_const(t) {
+    return match t {
+        Some(v) => Some(-v)
+        None => None
+    }
+}
+
+fn _decided(t) {
+    if t == '+' { return Some(true) }
+    if t == '-' { return Some(false) }
+    return None
+}
+
+# A comparison on a path: l - r op k (l and r normal forms of the two sides).
+type Guard = { l: Poly, r: Poly, op: str, k: int }
+
+fn _no_guards() {
+    let g: list[Guard] = []
+    return g
+}
+
+fn _guard_text(g) {
+    if g.k == 0 { return format("{} {} {}", show_poly(g.l), g.op, show_poly(g.r)) }
+    return format("{} - ({}) {} {}", show_poly(g.l), show_poly(g.r), g.op, g.k)
+}
+
+# '+': the guard holds for every input; '-': for none; '0': it depends.
+fn _decide(g) {
+    let cl = poly_constant(g.l)
+    let cr = poly_constant(g.r)
+    if is_some(cl) & is_some(cr) {
+        if _op_holds(g.op, _cmp_k(unwrap(cl), unwrap(cr), g.k)) { return '+' }
+        return '-'
+    }
+    if g.k == 0 & (g.op == "==" | g.op == "!=") {
+        match poly_constant(poly_sub(g.l, g.r)) {
+            Some(d) => {
+                if (d == 0) == (g.op == "==") { return '+' }
+                return '-'
+            }
+            None => ()
+        }
+    }
+    return '0'
+}
+
+# The cases of p: (the guards of the path, p's normal form there). bud[0] is the budget of cases left.
+fn _cases(p, bud) {
+    return match p {
+        Lin(e) => [(_no_guards(), nf(e))]
+        PAdd(a, b) => _combine(_cases(a, bud), _cases(b, bud), 0, bud)
+        PSub(a, b) => _combine(_cases(a, bud), _cases(b, bud), 1, bud)
+        PMul(a, b) => _combine(_cases(a, bud), _cases(b, bud), 2, bud)
+        PNeg(a) => _scale_cases(_cases(a, bud), -1)
+        PShl(a, k) => _scale_cases(_cases(a, bud), 1 << k)
+        PIf(c, a, b) => _if_cases(c, a, b, bud)
+        PBad(_) => []
+    }
+}
+
+fn _combine(xs, ys, op, bud) {
+    let out = []
+    for (gx, px) in xs {
+        for (gy, py) in ys {
+            if bud[0] <= 0 { return out }
+            bud[0] = bud[0] - 1
+            let q = match op {
+                0 => poly_add(px, py)
+                1 => poly_sub(px, py)
+                _ => poly_mul(px, py)
+            }
+            push(out, (concat(gx, gy), q))
+        }
+    }
+    return out
+}
+
+fn _scale_cases(xs, s) {
+    let out = []
+    for (g, p) in xs {
+        push(out, (g, poly_scale(p, s)))
+    }
+    return out
+}
+
+fn _if_cases(c, a, b, bud) {
+    let out = []
+    let ca = _cases(a, bud)
+    let cb = _cases(b, bud)
+    for g in _cond_paths(c, true, bud) {
+        for (ga, pa) in ca {
+            bud[0] = bud[0] - 1
+            push(out, (concat(g, ga), pa))
+        }
+    }
+    for g in _cond_paths(c, false, bud) {
+        for (gb, pb) in cb {
+            bud[0] = bud[0] - 1
+            push(out, (concat(g, gb), pb))
+        }
+    }
+    return out
+}
+
+# The paths (lists of guards) on which c evaluates to want.
+fn _cond_paths(c, want, bud) {
+    return match c {
+        Cmp(op, a, b, k) => _cmp_paths(_op_for(op, want), a, b, k, bud)
+        CAnd(x, y) => _and_paths(x, y, want, bud)
+        COr(x, y) => _or_paths(x, y, want, bud)
+        CNot(x) => _cond_paths(x, -want, bud)
+    }
+}
+
+fn _op_for(op, want) {
+    if want { return op }
+    return _neg_op(op)
+}
+
+fn _cmp_paths(op, a, b, k, bud) {
+    let out: list[list[Guard]] = []
+    let ca = _cases(a, bud)
+    let cb = _cases(b, bud)
+    for (ga, pa) in ca {
+        for (gb, pb) in cb {
+            if bud[0] <= 0 { return out }
+            bud[0] = bud[0] - 1
+            let g = Guard { l: pa, r: pb, op: op, k: k }
+            let d = _decide(g)
+            if d == '+' { push(out, concat(ga, gb)) }
+            if d == '0' { push(out, concat(concat(ga, gb), [g])) }
+        }
+    }
+    return out
+}
+
+fn _and_paths(x, y, want, bud) {
+    if want { return _prod(_cond_paths(x, true, bud), _cond_paths(y, true, bud), bud) }
+    return concat(_cond_paths(x, false, bud), _prod(_cond_paths(x, true, bud), _cond_paths(y, false, bud), bud))
+}
+
+fn _or_paths(x, y, want, bud) {
+    if want { return concat(_cond_paths(x, true, bud), _prod(_cond_paths(x, false, bud), _cond_paths(y, true, bud), bud)) }
+    return _prod(_cond_paths(x, false, bud), _cond_paths(y, false, bud), bud)
+}
+
+fn _prod(xs, ys, bud) {
+    let out: list[list[Guard]] = []
+    for a in xs {
+        for b in ys {
+            if bud[0] <= 0 { return out }
+            bud[0] = bud[0] - 1
+            push(out, concat(a, b))
+        }
+    }
+    return out
+}
+
+# A linear polynomial as rationals [c_0, ..., c_{n-1}, constant], or None when p has a term of degree >= 2.
+fn _lin(p, n) {
+    let out: list[rational] = []
+    for _ in 0..n + 1 {
+        push(out, rational(0))
+    }
+    for i in 0..len(p.keys) {
+        let m = p.monos[i]
+        if len(m) > 1 { return None }
+        if len(m) == 0 {
+            out[n] = rational(p.coefs[i])
+        } else {
+            out[m[0]] = rational(p.coefs[i])
+        }
+    }
+    return Some(out)
+}
+
+# Can the value of the linear form f (rationals, as _lin) leave -INT_MAX..INT_MAX inside the box lo..hi?
+fn _fits(f, lo, hi, n) {
+    let mn = f[n]
+    let mx = f[n]
+    let zero = rational(0)
+    for i in 0..n {
+        if f[i] > zero {
+            mn = mn + f[i] * lo[i]
+            mx = mx + f[i] * hi[i]
+        }
+        if f[i] < zero {
+            mn = mn + f[i] * hi[i]
+            mx = mx + f[i] * lo[i]
+        }
+    }
+    return mn >= rational(-INT_MAX) & mx <= rational(INT_MAX)
+}
+
+fn _lsub(a, b, k, n) {
+    let out: list[rational] = []
+    for i in 0..n + 1 {
+        push(out, a[i] - b[i])
+    }
+    out[n] = out[n] - rational(k)
+    return out
+}
+
+fn _lneg(a) {
+    let out: list[rational] = []
+    for x in a {
+        push(out, -x)
+    }
+    return out
+}
+
+fn _lconst(a, d, n) {
+    let out: list[rational] = []
+    for x in a {
+        push(out, x)
+    }
+    out[n] = out[n] + rational(d)
+    return out
+}
+
+# The one variable of the linear form f when it is ±x_i + c (else -1).
+fn _single(f, n) {
+    let at = -1
+    for i in 0..n {
+        if f[i] != rational(0) {
+            if at >= 0 { return -1 }
+            if f[i] != rational(1) & f[i] != rational(-1) { return -1 }
+            at = i
+        }
+    }
+    return at
+}
+
+# Could some input satisfy every guard of the path? false only when that is certain.
+fn _feasible(gs, n) {
+    let lo: list[rational] = []
+    let hi: list[rational] = []
+    for _ in 0..n {
+        push(lo, rational(-INT_MAX))
+        push(hi, rational(INT_MAX))
+    }
+    # bounds of single variables: ±x op c never wraps
+    for g in gs {
+        let fl = _lin(g.l, n)
+        let fr = _lin(g.r, n)
+        if is_some(fl) & is_some(fr) {
+            let a = unwrap(fl)
+            let b = unwrap(fr)
+            let ok = _fits(a, lo, hi, n) & _fits(b, lo, hi, n)
+            if ok {
+                let f = _lsub(a, b, g.k, n)
+                let i = _single(f, n)
+                if i >= 0 { _bound(lo, hi, i, f, g.op, n) }
+            }
+        }
+    }
+    for i in 0..n {
+        if lo[i] > hi[i] { return false }
+    }
+    let cons: list[list[rational]] = []
+    let splits: list[list[rational]] = []
+    for g in gs {
+        let fl = _lin(g.l, n)
+        let fr = _lin(g.r, n)
+        if is_some(fl) & is_some(fr) {
+            let a = unwrap(fl)
+            let b = unwrap(fr)
+            if _fits(a, lo, hi, n) & _fits(b, lo, hi, n) {
+                let f = _lsub(a, b, g.k, n)
+                if g.op == ">=" { push(cons, f) }
+                if g.op == ">" { push(cons, _lconst(f, -1, n)) }
+                if g.op == "<=" { push(cons, _lneg(f)) }
+                if g.op == "<" { push(cons, _lconst(_lneg(f), -1, n)) }
+                if g.op == "==" {
+                    push(cons, f)
+                    push(cons, _lneg(f))
+                }
+                if g.op == "!=" { push(splits, f) }
+            }
+        }
+    }
+    for i in 0..n {
+        let f: list[rational] = []
+        let e: list[rational] = []
+        for j in 0..n + 1 {
+            push(f, rational(0))
+            push(e, rational(0))
+        }
+        f[i] = rational(1)
+        f[n] = -lo[i]
+        e[i] = rational(-1)
+        e[n] = hi[i]
+        push(cons, f)
+        push(cons, e)
+    }
+    return _feasible_split(cons, splits, 0, n)
+}
+
+# x_i bounds from the guard f op 0 with f = ±x_i + c.
+fn _bound(lo, hi, i, f, op, n) {
+    let s = f[i]
+    let v = -f[n] / s
+    let o = op
+    if s < rational(0) { o = _flip(op) }
+    if o == ">=" & v > lo[i] { lo[i] = v }
+    if o == ">" & v + rational(1) > lo[i] { lo[i] = v + rational(1) }
+    if o == "<=" & v < hi[i] { hi[i] = v }
+    if o == "<" & v - rational(1) < hi[i] { hi[i] = v - rational(1) }
+    if o == "==" {
+        if v > lo[i] { lo[i] = v }
+        if v < hi[i] { hi[i] = v }
+    }
+}
+
+# The comparison with its sides swapped (-f op 0 is f flip(op) 0).
+fn _flip(op) {
+    if op == "<" { return ">" }
+    if op == "<=" { return ">=" }
+    if op == ">" { return "<" }
+    if op == ">=" { return "<=" }
+    return op
+}
+
+# f != 0 is f >= 1 or -f >= 1 (integers); at most 10 splits are used (the rest are dropped).
+fn _feasible_split(cons, splits, at, n) {
+    if at >= len(splits) | at >= 10 { return _fm(cons, n) }
+    let f = splits[at]
+    let a = concat(cons, [_lconst(f, -1, n)])
+    if _feasible_split(a, splits, at + 1, n) { return true }
+    let b = concat(cons, [_lconst(_lneg(f), -1, n)])
+    return _feasible_split(b, splits, at + 1, n)
+}
+
+# Fourier-Motzkin: is there a rational point with every f >= 0 (f = coefficients, then the constant)? true when
+# the elimination grows past 4000 constraints (unknown counts as possible).
+fn _fm(cons, n) {
+    let zero = rational(0)
+    let cur = cons
+    for v in 0..n {
+        let pos: list[list[rational]] = []
+        let neg: list[list[rational]] = []
+        let next: list[list[rational]] = []
+        for c in cur {
+            if c[v] > zero {
+                push(pos, c)
+            } else {
+                if c[v] < zero { push(neg, c) } else { push(next, c) }
+            }
+        }
+        if len(next) + len(pos) * len(neg) > 4000 { return true }
+        for p in pos {
+            for q in neg {
+                let a = p[v]
+                let b = -q[v]
+                let r: list[rational] = []
+                for i in 0..n + 1 {
+                    push(r, p[i] * b + q[i] * a)
+                }
+                push(next, r)
+            }
+        }
+        for c in next {
+            let empty = true
+            for i in v + 1..n {
+                if c[i] != zero { empty = false }
+            }
+            if empty & c[n] < zero { return false }
+        }
+        cur = next
+    }
+    for c in cur {
+        if c[n] < zero { return false }
+    }
+    return true
+}
+
+fn _path_text(gs) {
+    if len(gs) == 0 { return "every input" }
+    let parts = []
+    for g in gs {
+        push(parts, _guard_text(g))
+    }
+    return join(parts, " & ")
+}
+
+fn _prove_holds(c, req, cond, n) {
+    let bad = _bad2(cond_bad(req), cond_bad(cond))
+    if is_some(bad) { return Unproved(unwrap(bad)) }
+    let bud = [20000]
+    let paths = _prod(_cond_paths(req, true, bud), _cond_paths(cond, false, bud), bud)
+    if bud[0] <= 0 { return Unproved("more than 20000 cases") }
+    for p in paths {
+        if _feasible(p, n) {
+            return match find_counterexample(c, n) {
+                Some(env) => Refuted(env)
+                None => Unproved("can't rule out the case " + _path_text(p) + "; no counterexample found")
+            }
+        }
+    }
+    return Proved(format("no input reaches any of the {} cases where it fails", len(paths)))
 }
 
 # ------------------------------------------------------------------ symbolic derivatives
@@ -1059,20 +1767,26 @@ fn _unary(a, k) {
 type Optimized = { expr: Expr, before: int, after: int, applied: list[str], proof: Proof }
 
 # Rewrite e with the database until no rule lowers the cost (at most 1000 rewrites), constants folded.
-fn optimize(db, e) {
+fn optimize(db, e) { return optimize_with(db, e, cost) }
+
+# optimize under another cost model: cost_fn(e) -> int, lower is better. A rewrite is made where it lowers the
+# cost of the subexpression it replaces (the target's cost, e.g. examples/wire/wire_opt.tern builds each candidate
+# as a trit-weight net and counts its layers and weights); the result is proved equal to e end to end, whatever
+# the costs say.
+fn optimize_with(db, e, cost_fn) {
     let cur = fold(e)
     let applied: list[str] = []
     let steps = 0
     while steps < 1000 {
         steps = steps + 1
-        let r = rewrite_once(db, cur, cost, -1)
+        let r = rewrite_once(db, cur, cost_fn, -1)
         if is_none(r) { break }
         let (n, next) = unwrap(r)
         push(applied, n)
         cur = next
     }
     let proof = prove(Equal(e, cur), max(n_vars(e), n_vars(cur)))
-    return Optimized { expr: cur, before: cost(e), after: cost(cur), applied: applied, proof: proof }
+    return Optimized { expr: cur, before: cost_fn(e), after: cost_fn(cur), applied: applied, proof: proof }
 }
 
 # ------------------------------------------------------------------ growing the database
@@ -1081,7 +1795,10 @@ fn optimize(db, e) {
 # `consts`, group them by normal form, and for every expression that costs more than the cheapest of its group
 # and that the database cannot already bring down to that cost, add the rule expression => cheapest (each one
 # proved on admission). Returns the number of rules added.
-fn discover(db, nvars, consts, ops) {
+fn discover(db, nvars, consts, ops) { return discover_with(db, nvars, consts, ops, cost) }
+
+# discover under another cost model (as optimize_with).
+fn discover_with(db, nvars, consts, ops, cost_fn) {
     let leaves = []
     for i in 0..nvars {
         push(leaves, V(i))
@@ -1109,15 +1826,15 @@ fn discover(db, nvars, consts, ops) {
         match map_get(best, k) {
             None => map_set(best, k, e)
             Some(b) => {
-                if cost(e) < cost(b) { map_set(best, k, e) }
+                if cost_fn(e) < cost_fn(b) { map_set(best, k, e) }
             }
         }
     }
     let added = 0
     for e in all {
         let b = unwrap(map_get(best, show_poly(nf(e))))
-        if cost(e) > cost(b) {
-            if optimize(db, e).after > cost(b) {
+        if cost_fn(e) > cost_fn(b) {
+            if optimize_with(db, e, cost_fn).after > cost_fn(b) {
                 let r = add_rule(db, format("found{}", len(db.rules)), e, b)
                 if is_ok(r) { added = added + 1 }
             }

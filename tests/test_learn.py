@@ -131,10 +131,226 @@ def test_learn_proofs():
         '3 true ["proved: 10 normalizes to 10"]\n'
         '9 true ["proved: 9 * x - (x << 2) normalizes to 0"]\n'
         'false false ["refuted at x = -1"]\n'
-        'unknown ["open: outside what sym can prove (holds on the cases and at sym.probes())"]\n'
+        'unknown ["open: outside what sym can prove (holds on the cases and at sym.probe_points())"]\n'
         '0 true\n'
     ), run(PROOFS)
     checks(PROOFS)
+
+
+PIECEWISE = """
+import sym
+from sym import Proved, Refuted, Unproved
+let x = sym.pvar(0)
+let one = sym.lift(1)
+fn show(p) {
+    return match p {
+        Proved(_) => "proved"
+        Refuted(env) => format("refuted at {}", env)
+        Unproved(why) => "open: " + why
+    }
+}
+# false: x + 1 wraps at INT_MAX
+print(show(sym.prove(sym.holds(sym.c_true(), sym.cmp(">", sym.PAdd(x, one), x)), 1)))
+print(show(sym.prove(sym.holds(sym.cmp("<", x, sym.lift(INT_MAX)), sym.cmp(">", sym.PAdd(x, one), x)), 1)))
+# false: 2x >= x for x >= 0 (2x wraps); true below 1000
+let two = sym.PMul(sym.lift(2), x)
+print(show(sym.prove(sym.holds(sym.cmp(">=", x, sym.lift(0)), sym.cmp(">=", two, x)), 1)))
+print(show(sym.prove(sym.holds(sym.CAnd(sym.cmp(">=", x, sym.lift(0)), sym.cmp("<=", x, sym.lift(1000))), sym.cmp(">=", two, x)), 1)))
+# x * x >= 0 is false (wraps); never proved (nonlinear)
+print(show(sym.prove(sym.holds(sym.c_true(), sym.cmp(">=", sym.PMul(x, x), sym.lift(0))), 1)))
+# abs(x) >= 0 holds for every int (abs(-INT_MAX) = INT_MAX)
+print(show(sym.prove(sym.holds(sym.c_true(), sym.cmp(">=", sym.pabs(x), sym.lift(0))), 1)))
+# relu(x) - relu(-x) == x for every int; relu(x) + relu(-x) == abs(x)
+print(show(sym.prove(sym.holds(sym.c_true(), sym.c_exact(sym.PSub(sym.prelu(x), sym.prelu(sym.PNeg(x))), x)), 1)))
+print(show(sym.prove(sym.holds(sym.c_true(), sym.c_exact(sym.PAdd(sym.prelu(x), sym.prelu(sym.PNeg(x))), sym.pabs(x))), 1)))
+# Near: |max(x, 0) - x| <= 0 is false for x < 0
+print(show(sym.prove(sym.holds(sym.c_true(), sym.c_near(sym.prelu(x), x, 0)), 1)))
+# Near with k: |x - (x + 1)| <= 1 for x < INT_MAX
+print(show(sym.prove(sym.holds(sym.cmp("<", x, sym.lift(INT_MAX)), sym.c_near(x, sym.PAdd(x, one), 1)), 1)))
+print(show(sym.prove(sym.holds(sym.c_true(), sym.c_near(x, sym.PAdd(x, one), 1)), 1)))
+# a branch the prover can't express: open, and the claim's evaluation still works
+print(show(sym.prove(sym.holds(sym.c_true(), sym.c_exact(sym.PBad("why not"), x)), 1)))
+"""
+
+
+def test_piecewise_claims():
+    """sym.Holds: relu / max / abs / if split into cases; false claims (most of them false only because of
+    wrap-around) are refuted, never proved."""
+    i = "6078832729528464400"
+    assert run(PIECEWISE) == (
+        f"refuted at [{i}]\nproved\nrefuted at [{i}]\nproved\nrefuted at [{i}]\nproved\nproved\nproved\n"
+        f"refuted at [-1]\nproved\nrefuted at [{i}]\nopen: why not\n"), run(PIECEWISE)
+    checks(PIECEWISE)
+
+
+TWINS = """
+fn relu(x) {
+    if x > 0 { return x }
+    return 0
+}
+fn clamp3(x: int) -> int {
+    if x > 3 { return 3 } else {
+        if x < -3 { return -3 }
+    }
+    return x
+}
+fn layer(w: list[int], x: int) -> int {
+    let s = 0
+    for i in 0..2 {
+        s = s + w[2 * i] * relu(w[2 * i + 1] * x)
+    }
+    return s
+}
+fn down(n, x) {
+    if n == 0 { return x }
+    return down(n - 1, x)
+}
+learn ab {
+    knob w[4]: trit
+    must Exact(abs(x)) on layer(w, x) forall x in -3..4
+    minimize abs(w[0]) + abs(w[1]) + abs(w[2]) + abs(w[3])
+}
+print(ab.valid, ab.proved, w, ab.proofs)
+learn cl {
+    knob c in -5..6
+    must Within(-3, 3) on clamp3(x) + c forall x in [0]
+    minimize -c
+}
+print(cl.proved, c, cl.proofs)
+learn bnd {
+    knob b in -5..6
+    must Sign('+') on x + b forall x in [0, 5] requires 0 <= x & x <= 1000
+    minimize b
+}
+print(bnd.proved, b, bnd.added, bnd.proofs)
+learn rec {
+    knob r in 0..3
+    must Exact(x) on down(2, x) + r forall x in [1]
+}
+print(rec.proved, r, rec.proofs)
+learn sum3 {
+    knob s in -3..4
+    must Exact(max(a, max(b, c3))) on max(max(a, b), c3) + s forall (a, b, c3) in [(1, 2, 3)]
+}
+print(sum3.proved, s, sum3.proofs)
+fn inside() {
+    learn nested {
+        knob n in 0..3
+        must Exact(x) on relu(x) + relu(-x) * n - relu(-x) forall x in [1, -1]
+    }
+    print(nested.proved, nested.proofs)
+}
+inside()
+"""
+
+
+def test_learn_proofs_through_code():
+    """forall clauses through calls, relu written with if, clamps, loops over static ranges, bounds (requires),
+    several variables; recursion and learn blocks inside functions stay open."""
+    assert run(TWINS) == (
+        'true true [1, -1, 1, 1] ["proved: no input reaches any of the 6 cases where it fails"]\n'
+        'true 0 ["proved: no input reaches any of the 4 cases where it fails"]\n'
+        'true 1 0 ["proved: no input reaches any of the 2 cases where it fails"]\n'
+        'unknown 0 ["open: down is recursive (holds on the cases and at sym.probe_points())"]\n'
+        'true 0 ["proved: no input reaches any of the 24 cases where it fails"]\n'
+        'unknown ["open: outside what sym can prove (holds on the cases and at sym.probe_points())"]\n'
+    ), run(TWINS)
+    checks(TWINS)
+
+
+MAX_NET = """
+fn unit(w: list[int], u: int, a: int, b: int) -> int {
+    let o = u * 6
+    let l = w[o] + w[o + 1] * a + w[o + 2] * b
+    let g = w[o + 3] + w[o + 4] * a + w[o + 5] * b
+    return l * max(g, 0)
+}
+fn net(w: list[int], a: int, b: int) -> int { return unit(w, 0, a, b) + unit(w, 1, a, b) }
+let K = 1000000000000000000
+learn bounded {
+    knob w[12]: trit from [0, 1, 0, 1, 0, 0, 1, 0, 0, 0, -1, 1]
+    frozen dummy = 0
+    must Exact(max(a, b)) on net(w, a, b) forall (a, b) in [(0, 0), (1, 2)] requires -K <= a & a <= K & -K <= b & b <= K
+}
+print(bounded.proved, bounded.proofs)
+learn wrong {
+    knob v[12]: trit from [0, 1, 0, 1, 0, 0, 1, 0, 0, 0, -1, 1]
+    must Exact(min(a, b)) on net(v, a, b) + dummy * 0 forall (a, b) in [(0, 0)] requires -K <= a & a <= K & -K <= b & b <= K
+    rounds 0
+}
+print(wrong.proved, wrong.proofs)
+"""
+
+
+def test_learned_max_net():
+    """The 2-unit ReGLU max net a * relu(1) + relu(b - a) (docs/wire_proofs.md): exact max for |a|, |b| <= 10^18,
+    proved through the calls; the same net claimed to be min is refuted with a counterexample that meets the
+    bounds."""
+    out = run(MAX_NET)
+    assert out.startswith('true ["proved: no input reaches any of the 2 cases where it fails"]\nfalse ["refuted at a = '), out
+    checks(MAX_NET)
+
+
+def test_sign_of_a_static_trit_wraps():
+    """Sign(t) with a trit variable t (lifted with int()); max(x, 0) + 1 wraps at x = INT_MAX, and with c = 0 the
+    sign at x = 0 is '0': no c works for every int."""
+    src = """
+let t = '+'
+learn q {
+    knob c in 0..3
+    must Sign(t) on max(x, 0) + c forall x in [0]
+    minimize c
+}
+print(q.proved, c, q.proofs)
+"""
+    assert run(src) == ('false 0 ["refuted at x = 0 (counterexamples added to the cases: '
+                        'x = 6078832729528464400)"]\n')
+    checks(src)
+
+
+def test_twins_of_redefined_builtins():
+    src = """
+fn max(a, b) { return a }
+learn sh {
+    knob t in 0..2
+    must Exact(x) on max(x, t) forall x in [0, 1]
+}
+print(sh.proved, sh.proofs)
+"""
+    assert run(src) == 'unknown ["open: max is redefined in this file (holds on the cases and at sym.probe_points())"]\n'
+
+
+BLOCKS = """
+# a lock: 0 only when all three trits are 1 together; every partial step looks worse
+fn lock(w: list[int]) -> int {
+    if w[0] == 1 & w[1] == 1 & w[2] == 1 { return 0 }
+    return 10 + abs(w[0]) + abs(w[1]) + abs(w[2])
+}
+learn s1 {
+    knob w[3]: trit
+    must Exact(0) on lock(w)
+}
+print(s1.valid, w, s1.evals)
+learn s2 by blocks {
+    knob v[3]: trit
+    must Exact(0) on lock(v)
+    block 3
+}
+print(s2.valid, v, s2.evals)
+learn s3 by blocks {
+    knob u[6]: trit
+    must Exact(0) on lock(u) + lock(u[3..6])
+    block 3
+    beam 2
+}
+print(s3.valid, u, s3.evals)
+"""
+
+
+def test_learn_by_blocks():
+    """by blocks re-solves blocks of knobs jointly (adapt.learn_beam): a 3-trit lock the search can't open."""
+    assert run(BLOCKS) == "false [0, 0, 0] 19\ntrue [1, 1, 1] 46\ntrue [1, 1, 1, 1, 1, 1] 250\n"
+    checks(BLOCKS)
 
 
 KNOB_ERRORS = [
@@ -179,9 +395,12 @@ def test_knob_names_can_be_declared_again():
     ("learn q {\n    knob a\n    minimize a\n}", "knob a: give its range"),
     ("learn q {\n    knob a in 0..3\n    knob a in 0..3\n    minimize a\n}", "knob 'a' declared twice"),
     ("learn q {\n    knob a in 0..3\n    must Exact(1) a\n}", "must: expected `must SPEC on EXPR`"),
-    ("learn q by magic {\n    knob a in 0..3\n    minimize a\n}", "unknown method 'magic'"),
-    ("learn q {\n    knob a in 0..3\n    minimize a\n    temperature 3\n}", "rounds, tries, seed or temp, got 'temperature'"),
+    ("learn q by magic {\n    knob a in 0..3\n    minimize a\n}", "unknown method 'magic' (by search, by explore, by gradient, by anneal or by blocks)"),
+    ("learn q {\n    knob a in 0..3\n    minimize a\n    temperature 3\n}", "rounds, tries, seed, temp, block or beam, got 'temperature'"),
     ("learn q {\n    knob a in 0..3\n    minimize a forall x in [1]\n}", "minimize: use `for x in ...`"),
+    ("learn q {\n    knob a in 0..3\n    must Exact(x) on a forall (x) in [1]\n}", "forall (a, b, ...): two or more"),
+    ("learn q {\n    knob a in 0..3\n    must Exact(x) on a forall (x, y) in 0..3\n}", "give a list of tuples"),
+    ("learn q {\n    knob w[2]: trit from [1]\n    minimize w[0]\n}", "knob w[2] from a list of another length"),
     ("learn q by gradient {\n    knob a in 0..9\n    must Exact(a) on 4\n}", "the spec of a must line can't depend"),
     ("learn q by gradient {\n    knob a in 0..9\n    must Ascending on [a, 1]\n}", "Ascending is a spec on lists"),
     ("let s = auto parallel sum i in 0..3 { i }", "auto parallel reductions choose between the CPU cores and the GPU"),

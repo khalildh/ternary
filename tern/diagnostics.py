@@ -547,6 +547,12 @@ HINTS = [
      "optionally `= init`."),
     (r"must: expected `must SPEC on EXPR`", "a must line names a spec and the value it constrains: must Near(10, 2) "
      "on a * b, must Ascending on f(xs) for xs in cases."),
+    (r"forall \(a, b, \.\.\.\): two or more different names", "forall x in xs for one variable; forall (a, b) in ps for "
+     "several, with ps a list of tuples: must Exact(max(a, b)) on f(a, b) forall (a, b) in [(0, 1), (2, 1)]."),
+    (r"forall \(.*\) in \.\.\.: give a list of tuples", "a range covers one variable; for several, list the cases as "
+     "tuples (`let ps: list[(int, int)] = []`, push((a, b)) in nested loops)."),
+    (r"knob \w+\[\d+\] from a list of another length", "`knob w[N] ... from xs` starts w[i] at xs[i]: xs needs exactly "
+     "N items."),
     # theorems and invariants (tern/prove.py, LANGUAGE.md §34)
     (r"theorem \w+ is false: at ", "the counterexample is a real input where the two sides differ: fix the function, "
      "the equation, or add the `requires` condition that excludes it."),
