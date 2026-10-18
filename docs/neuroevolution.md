@@ -447,6 +447,65 @@ This is the first setting in this study where the gradient-free method beats the
 clearly, and it is the setting that matters for RL fine-tuning of the ternary LM (phase0/babi_rl.py,
 examples/grpo.tern). An exact-match or task-success reward is sparse in the same way.
 
+## Round 6: readout credit, forward-only without population noise
+
+The [Noise](https://github.com/qlabs-eng/noise) speedrun (pretraining a 38M GPT with no backward pass) took
+a large step when its record stopped perturbing weights. Its "Boost" entry measures each token's credit
+exactly at an activation instead: it moves the activation, evaluates the loss forward, and then takes one
+local step from the measurement. A per-example loss depends only on that example's activations, so every
+example is its own experiment. All of them move at once without interference, and one move per coordinate
+recovers each example's credit in full. `examples/evo_boost.tern` applies this to the integer MLP of
+`evo_trit_es.tern`. Its numpy reference is `evo/boost.py`, and the two are bit-identical.
+
+- **Loss.** A per-example integer multiclass hinge, Σ_{c≠y} max(0, z_c − z_y + M) with M = rowsum(h) / 2⁴.
+  The margin scales with the hidden activity, because the logits' scale grows with H.
+- **Logit credit.** g_z[b, c] = L_b(z + e_c) − L_b(z − e_c): 20 forward loss evaluations per example.
+- **Hidden credit.** g_p[b, j] = L_b(p + e_j) − L_b(p − e_j), where p = x W1 is the layer-1 output, so 2H
+  moves per example. Each move is a forward pass of the moved stream. Moving p_j moves the centered
+  pre-activation of unit j by ±(H − 1) and that of every other unit by ∓1. So a move's logits are a shared
+  part, max(pre ∓ 1, 0) W2, plus its own unit's correction. All B·2H moves cost about one forward pass of
+  layer 2 per unit.
+- **Local step.** G2 = hᵀ g_z and G1 = xᵀ g_p. Moving trit W2[j, c] by one moves z_c by h_j, and moving
+  W1[i, j] by one moves p_j by x_i, both exactly, because each product is linear in its weight (Boost's
+  "writers" rule). G is shifted to fit int32 and goes to the integer latent-free trit update
+  (`examples/trit_update.tern`), the update the integer backprop trainer uses.
+
+On this network, the measured credit *is* the subgradient of the hinge loss, except where a ±1 move crosses
+a kink. `tests/test_evo.py` checks that the logit credits are identical and that fewer than 1% of the
+hidden credits differ (0.07% on MNIST). Measured this way, forward-only training reaches backprop's
+accuracy:
+
+MNIST, H = 256, 180 s on one thread, test set, 3 seeds. The three methods ran concurrently, one seed per
+round, so machine load was the same for all of them:
+
+| method | test accuracy | per seed | steps / generations | backward |
+|---|---|---|---|---|
+| integer backprop (same net, loss, update) | 95.14 ± 0.08 | 95.06 / 95.16 / 95.21 | 6,765 | yes |
+| **integer readout credit** (`evo/boost.py`) | **94.84 ± 0.37** | 95.17 / 94.91 / 94.43 | 5,145 | **no** |
+| integer block ES (round 2's setting, rerun here) | 80.35 ± 1.16 | 80.36 / 81.50 / 79.19 | 1,769 | no |
+
+- **Readout credit is 14.5 points better than the best integer ES** at the same wall clock, and within 0.3
+  of backprop. On this machine block ES reproduces round 2's result (80.35 against 79.35).
+- **Cost.** A readout-credit step costs about 1.3 times a backprop step (5,145 against 6,765 steps). That
+  is the price of measuring 2H + 20 moves per example in place of a transposed product. It takes no
+  population: one batch, with no rank shaping, antithetic noise or variance to fight.
+- **Settings** (60 s, validation, seed 0; batch 256): η 5,000 and γ 10 chosen, 96.1%. Alternatives:
+  η 10,000 95.3–95.6, η 30,000 93.0, γ 1,000 93.4, margin 2⁻⁶ 90.6, margin 2⁻² 94.2, batch 64 92.1–93.3.
+  The backprop baseline used the chosen setting untuned (95.6% at η 10,000).
+- **In tern.** The compiled program (x86-64 here, `docs/linux.md`) runs 200 steps at full size (H = 256,
+  batch 256, 10k images) in 4.7 s, about 23 ms per step. Its trits after 200 steps equal the numpy
+  reference's: 0 of 203,264 differ. `tests/test_evo.py` checks the trace and trits, interpreted and compiled.
+
+**What it does and does not show.** Round 1's ES gap came from estimating a 203k-dimensional direction
+from 64 scalar fitness values. Readout credit gets B·(2H + 20) scalars per step, each attributable to one
+example and one coordinate, which is why it closes the gap. With one hidden layer, though, this is
+backprop's information computed by forward differences, so its matching backprop is expected, not a
+discovery. Depth is where it would be tested: through L layers, an exact measurement at layer 1 has to run
+every move through all the layers above it. Boost avoids that by training each block against a shared
+readout head right after it (stagewise, no credit crossing a stage). Its second phase, "Cut", restricts
+each move to its top-k units. That is the next experiment, against round 4's depth collapse of ES
+(`evo/deep.py`: 53% at 5 trit layers).
+
 ## What this means for the project
 
 - **As the main trainer: no.** At equal wall clock and memory, ES loses by 10 points at 200k
@@ -513,6 +572,10 @@ OMP_NUM_THREADS=1 uv run python evo/ternary_evo.py --method ga --units 4 --cross
 uv run python evo/int_es.py full --seconds 180 --hidden 256 --pop 64 --batch 256 --a 134217728 --tau 128 --decay 4 --units 8 --tag _block_v2
 uv run python -m tern examples/evo_trit_es.tern 64 256 64 256 134217728 128 4 1 runs/evo/blk data/evo 8
 uv run python evo/analyze.py --tag _v2
+# round 6 (readout credit)
+OMP_NUM_THREADS=1 uv run python evo/boost.py full --seconds 180 --seed 0 --hidden 256 --batch 256 --eta 5000 --gamma 10   # --method bp
+uv run python evo/int_es.py export && uv run python -m tern.compiler examples/evo_boost.tern --run -- 200 256 256 5000 10 4 0 runs/evo/bt data/evo
+uv run python evo/boost.py run --steps 200 --hidden 256 --batch 256 --eta 5000 --gamma 10 --seed 0   # same trits
 # round 5
 OMP_NUM_THREADS=1 uv run python evo/rl.py --env acrobot --method es --seconds 120 --seed 0
 OMP_NUM_THREADS=1 uv run python evo/rl.py --env mountaincar --method pg --gamma 0.02 --seconds 120 --seed 0
