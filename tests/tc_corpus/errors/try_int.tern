@@ -1,0 +1,5 @@
+fn f(n) {
+    let x = (n + 1)?
+    return x
+}
+print(f(3))

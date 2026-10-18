@@ -1,8 +1,9 @@
-# tern on Linux (ARM64)
+# tern on Linux (ARM64, x86-64)
 
-The compiler and runtime also target **Linux on AArch64** (glibc), as well as macOS on Apple Silicon. On
-Linux there is no GPU backend yet: everything runs on the CPU (NEON and multicore kernels as on a Mac).
-This is step 1 of the port plan in [porting_plan.md](porting_plan.md).
+The compiler and runtime also target **Linux on AArch64** (glibc) and **Linux on x86-64** (see
+[x86-64](#x86-64) below), as well as macOS on Apple Silicon. On Linux there is no GPU backend yet:
+everything runs on the CPU (NEON and multicore kernels as on a Mac). This is step 1 of the port plan in
+[porting_plan.md](porting_plan.md).
 
 ## Running
 
@@ -54,12 +55,52 @@ Settings (tern/target.py):
 - **No Metal.** The three Objective-C runtimes (`rt_metal.m`, `rt_gpu_batch.m`, `rt_gpu_lang.m`)
   are replaced by `tern/rt_nogpu.c`. It behaves like a Mac with no usable GPU: routed builtins and
   `TERN_DEVICE=auto` run on the CPU, GPU batches never open, `gpu parallel for` runs on CPU cores, and
-  `gpu kernel` launches, `TERN_DEVICE=gpu` matmuls and `gpu_batch` defers report that there's no
-  Metal device. The interpreter still simulates gpu kernels (tern/gpuk_sim.py).
+  `TERN_DEVICE=gpu` matmuls and `gpu_batch` defers report that there's no Metal device. `gpu kernel`
+  launches go through `tern/rt_cuda.c` instead: PTX through the CUDA driver API, loaded with dlopen
+  (`libcuda.so.1`, or `TERN_LIBCUDA`), on an NVIDIA GPU when a driver is present, and
+  `launch NAME: no CUDA device` otherwise ([cuda.md](cuda.md); tests/test_cuda_host.py runs them against a
+  fake driver, tests/fake_cuda). The interpreter still simulates gpu kernels (tern/gpuk_sim.py).
 - **FFI.** An `extern fn` without a library resolves against the C library and libm (the
   program links `-lm`). On macOS it resolves against libSystem. `extern framework` is macOS-only.
 - **Not yet:** `tern.compiler -g`, since the DWARF line table is written for `dsymutil`. Runtime
   error positions still work, because they come from the program's own pc table, not DWARF.
+
+## x86-64
+
+On an x86-64 Linux host, compiled programs are native x86-64 executables (`TERN_TARGET_ARCH=x86_64|arm64`
+overrides the default, the host's architecture). Needs `clang` and SIMDe (`apt-get install clang
+libsimde-dev`); the CPU needs SSE4.1 (any x86-64 since 2008).
+
+There is no second code generator. The compilers (tern/compiler.py and the self-hosted tern/tc) write
+ARM64 assembly as everywhere else, and **tern/x86.py translates it**, instruction by instruction, into
+x86-64 assembly (GNU as, AT&T syntax, ELF): a static binary translation of the compilers' own output.
+`-S` prints the translation.
+
+- **Registers.** x0-x5 live in the SysV argument registers (rdi, rsi, rdx, rcx, r8, r9), so calls into
+  the C runtime need no shuffling; x9 in r10; the callee-saved x19-x23 in rbx, r12-r15; x29 in rbp; sp in
+  rsp; d0-d7 in xmm0-xmm7. The other registers the code uses (x6, x7, x10, x15, x24-x28) live in a
+  per-thread array (`tern_xr`, tern/rt_x86.c), addressed `%fs`-relative. C never touches it, so they keep
+  their ARM meaning, and the collector scans each thread's array like its registers. rax, r11 and xmm15
+  are the translation's scratch registers.
+- **Calls and frames.** `bl` is `call`. The frame record `stp x29, x30, [sp, #-N]!` is rebuilt so that
+  [fp] is the caller's fp and [fp + 8] the return address, as on ARM, which keeps runtime error positions
+  working (rt_error walks that chain). `ret` copies x0 into rax, so C can call tern code (printers,
+  loop bodies, rt_call_closure). After a C call, x0 = rax and x1 = rdx. The 7th and 8th integer
+  arguments go on the stack for the runtime functions in `x86.STACK_ARGS` (checked against the C sources
+  by tests/test_x86.py), and for any `extern fn` call whose x6 / x7 the code set.
+- **Flags.** ARM's arithmetic leaves the flags alone, and x86's doesn't. A backward liveness pass finds
+  flags that a later instruction reads, and instructions translated while flags are live use flag-free
+  forms (lea, mov, cmov, not). Conditions map by what set the flags: ARM's carry after a subtraction is
+  the inverse of x86's borrow, and a float compare (ucomisd) has its own mapping for the unordered (NaN)
+  case.
+- **Runtime.** The NEON intrinsics in the C runtime compile through SIMDe (tern/rt_neon.h, plus exact
+  shims for the few that SIMDe 0.7 lacks). SIMDe's vector types index 64-bit lanes on x86, so the runtime
+  never writes a vector lane by subscript. The hand-scheduled NEON matvec kernel (tern/kernels.py) is
+  replaced by a C one in tern/rt_x86.c, as is rt_call_closure.
+
+The self-hosted compiler builds the same way. `python -m tern.compiler tern/tc/main.tern -o tc` gives a
+native x86-64 tern compiler, and it compiles itself to output byte-identical to `compiler.py`'s
+([selfhost.md](selfhost.md)).
 
 ## Tests
 

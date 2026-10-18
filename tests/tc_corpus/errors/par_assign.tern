@@ -1,0 +1,2 @@
+let s = 0
+parallel for i in 0..3 { s = s + i }

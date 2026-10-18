@@ -1,0 +1,2 @@
+fn f(x) { return x }
+print((1, f))

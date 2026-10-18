@@ -1,0 +1,2 @@
+let a = ints_zeros(2)
+gpu parallel for i in 0..2 { a[i] = int(gf3_add('+', '-')) }

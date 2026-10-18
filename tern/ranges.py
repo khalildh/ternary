@@ -284,8 +284,8 @@ class RangeAnalysis:
                 return st if (v == 1) == truth else None
             case P.Unary(op="-", operand=operand) if not self.is_int(node):
                 return self.refine(operand, st, not truth)
-            case P.Binary(op="&" | "|" as op, left=left, right=right) if not self.is_int(node):
-                if (op == "&") == truth:  # both sides hold
+            case P.Binary(op="&" | "|" | "&&" | "||" as op, left=left, right=right) if not self.is_int(node):
+                if (op in ("&", "&&")) == truth:  # both sides hold
                     return self.refine(right, self.refine(left, st, truth), truth)
                 return join_states([self.refine(left, dict(st), truth), self.refine(right, dict(st), truth)])
             case P.Binary(op=op, left=left, right=right) if op in COMPARE and self.is_int(left):
@@ -355,6 +355,10 @@ class RangeAnalysis:
             case P.Unary(op="-", operand=operand):
                 r, st = self.expr(operand, st)
                 return (-r[1], -r[0]), st
+            case P.Binary(op="&&" | "||", left=left, right=right):  # right runs on some paths only
+                _, st = self.expr(left, st)
+                _, after = self.expr(right, None if st is None else dict(st))
+                return TOP, join_states([st, after])
             case P.Binary(op=op, left=left, right=right):
                 (a, b), st = self.exprs([left, right], st)
                 if not self.is_int(node) or op not in ARITH:

@@ -1,6 +1,6 @@
 # Proofs of wire's gadgets (docs/wire_proofs.md). Each `g_*` is the integer formula a wire builder
 # (examples/wire/wire.tern) compiles into ReGLU rows; each `ref_*` is the plain tern it stands for.
-# The theorems are proved when this file loads (tern/prove.py), for every 40-trit input that meets the
+# The theorems are proved when this file loads (tern/std/prove.tern), for every 40-trit input that meets the
 # `requires`. The comparisons need bounds: a - b must not wrap. Unbounded, the prover refutes `ge` at
 # a = 0, b = -INT_MAX (a - b + 1 wraps). The nets compute in int64, which wraps sooner, so bounds matter there too.
 # Running the file checks that wire's builders compute exactly these formulas (w_ref and w_run).

@@ -4,24 +4,23 @@ database (tern/rules.py): proofs, counterexamples, what the prover rejects, run-
 database = sym's (LANGUAGE.md §34, docs/adapt.md)."""
 
 import os
-import platform
-import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
+from tern import target
 from tern import compiler as C
 from tern import parser as P
 from tern import rules as R
 from tern.check import check_source
 from tern.interp import Interpreter
-from tern.prove import Poly, inverse
-from tern.runtime import INT_MAX, TernError, wrap
+from tern.runtime import TernError
 
 ROOT = Path(__file__).resolve().parent.parent
 native = pytest.mark.skipif(
-    platform.machine() != "arm64" or platform.system() != "Darwin" or not shutil.which("clang"),
+    not target.RUNS_COMPILED,
     reason="needs clang on Apple Silicon",
 )
 
@@ -47,13 +46,23 @@ def fails(src, msg):
 
 # ---------------------------------------------------------------- polynomials
 
+POLYS = """
+import sym
+import prove
+let x = prove.var("x")
+let y = prove.var("y")
+let lhs = sym.poly_mul(sym.poly_add(x, y), sym.poly_sub(x, y))
+print(sym.poly_is_zero(sym.poly_sub(lhs, sym.poly_sub(sym.poly_mul(x, x), sym.poly_mul(y, y)))))
+print(sym.poly_is_zero(sym.poly_scale(sym.poly_scale(x, 1 << 20), 1 << 20)))   # 3^40 x wraps to 0
+print(2 * prove.inverse(2), 5 * prove.inverse(5), -7 * prove.inverse(-7))
+print(prove.show(sym.poly_add(sym.poly_scale(x, prove.inverse(2)), sym.poly_const(1))))
+print(prove.show(sym.poly_sub(sym.poly_mul(y, y), sym.poly_scale(x, 3))), sym.poly_constant(sym.poly_const(INT_MAX + 1)))
+"""
+
+
 def test_poly_ring():
-    x, y = Poly.var("x"), Poly.var("y")
-    assert ((x + y) * (x - y) - (x * x - y * y)).is_zero()
-    assert (x.scale(3**40)).is_zero()  # 3^40 x wraps to 0
-    assert wrap(2 * inverse(2)) == 1 and wrap(5 * inverse(5)) == 1
-    assert str(x.scale(inverse(2)) + Poly.const(1)) == "(1/2)x + 1"
-    assert Poly.const(INT_MAX + 1).constant() == -INT_MAX
+    # the prover's polynomials (sym.Poly over Z/3^40, tern/std/prove.tern): ring identities, wrapping, inverses
+    assert run(POLYS) == "true\ntrue\n1 1 1\n(1/2)x + 1\ny^2 - 3x Some(-6078832729528464400)\n"
 
 
 # ---------------------------------------------------------------- theorems
@@ -115,6 +124,51 @@ print(sum_to(100), cubes(10), absdiff(3, 10), poly(4))
 def test_theorems_proved():
     assert run(PROVED) == "4950 2025 7 24\n"
     checks(PROVED)
+
+
+SHORT_CIRCUIT = """
+fn clamp(x) {
+    if x >= 0 && x <= 10 {
+        return x
+    }
+    if x < 0 || x == 0 {
+        return 0
+    }
+    return 10
+}
+fn count_up(n) {
+    let i = 0
+    while i < n {
+        invariant 0 <= i && i <= n
+        decreases n - i
+        i = i + 1
+    }
+    return i
+}
+theorem clamp_low(x) {
+    requires x < 0
+    ensures clamp(x) == 0
+}
+theorem clamp_mid(x) {
+    requires 0 <= x && x <= 10
+    ensures clamp(x) == x
+}
+theorem clamp_high(x) {
+    requires x > 10
+    ensures clamp(x) == 10
+}
+theorem counts(n) {
+    requires n >= 0
+    ensures count_up(n) == n
+}
+print(clamp(-3), clamp(4), clamp(12), count_up(5))
+"""
+
+
+def test_short_circuit_conditions():
+    # && / || in conditions, requires and invariants: proved like & / | (int comparisons are never unknown)
+    assert run(SHORT_CIRCUIT) == "0 4 10 5\n"
+    checks(SHORT_CIRCUIT)
 
 
 MORE = """
@@ -250,6 +304,33 @@ def test_wrap_around_is_semantics():
     assert run(src) == "9\n"
     fails("fn f(x) { return INT_MAX + x }\ntheorem t(x) {\n    requires x > 0\n    ensures f(x) - x == INT_MAX\n}\n"
           "theorem u(x) {\n    requires x > 0\n    ensures f(x) == f(x) + 1\n}\n", "theorem u is false")
+
+
+def test_verdict_cache(tmp_path, monkeypatch):
+    # the prover's verdicts (tern/std/prove.tern) are cached by a hash of the text handed over and of the prover
+    from tern import prove
+    monkeypatch.setenv("TERN_PROOF_CACHE", str(tmp_path))
+    monkeypatch.setattr(prove, "_memo", {})
+    src = FUNCS + "theorem cached(n) {\n    requires n >= 0\n    ensures 2 * sum_to(n) == n * n - n\n}\nprint(sum_to(4))\n"
+    assert run(src) == "6\n"
+    files = list(tmp_path.iterdir())
+    assert len(files) == 1 and files[0].read_text() == ""
+    files[0].write_text("2 3 planted verdict")  # a cached verdict is used as it is
+    prove._memo.clear()
+    with pytest.raises(TernError) as e:
+        run(src)
+    assert e.value.msg == "planted verdict" and e.value.pos == (2, 3)
+    monkeypatch.setenv("TERN_PROOF_CACHE", "off")
+    prove._memo.clear()
+    assert run(src) == "6\n" and len(list(tmp_path.iterdir())) == 1
+
+
+def test_no_theorem_no_prover():
+    # a file without theorems never starts the tern prover (nor imports the in-process runner)
+    code = ("import sys\nfrom tern.interp import Interpreter\nInterpreter().run('fn f(x) { return x }\\nprint(f(2))\\n')\n"
+            "print('tern.inproc' in sys.modules)\n")
+    r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, cwd=ROOT, timeout=120)
+    assert r.stdout == "2\nFalse\n", r.stderr
 
 
 RELU = "fn relu(x) {\n    if x > 0 { return x }\n    return 0\n}\n"

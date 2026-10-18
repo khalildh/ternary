@@ -1,0 +1,17 @@
+# prelude library: sorting, list utilities, assertions
+let xs = [5, 3, 8, 1, 9, 2]
+let ys = sorted(xs)
+sort(xs)
+print(xs, ys, list_eq(xs, ys))
+fn by_len(a, b) { return len(a) <=> len(b) }
+let words = ["ccc", "a", "bb"]
+sort_by(words, by_len)
+print(words, has(words, "a"), has(words, "z"))
+fn double(x) { return 2 * x }
+fn small(x) { return x < 5 }
+fn add(a, b) { return a + b }
+print(map(ys, double), filter(ys, small), fold(ys, 0, add), sum(ys), range(4))
+print(concat([1, 2], [3]), zip([1, 2], ["a", "b"]))
+assert(len(xs) == 6, "six")
+assert_eq(sum([1, 2]), 3)
+print(binary_search(ys, 8), binary_search(ys, 4))

@@ -1,0 +1,341 @@
+# Energy-based models with ternary units (docs/energy.md). Every unit is a spin-1 variable s in {-1, 0, +1}
+# (the Blume-Capel model) and every energy is an exact integer, so the interpreter and the compiler settle and
+# sample to the same states, bit for bit.
+#
+#   E(s) = -1/2 s.W.s - b.s + d sum_i s_i^2      (W symmetric with a zero diagonal; d >= 0, the crystal field:
+#                                                  the price of a nonzero unit, so larger d gives sparser states)
+#
+# A unit with local field h = (W s + b)_i has the energies e(+1) = d - h, e(0) = 0, e(-1) = d + h: its lowest
+# state is sign(h) when |h| > d, else 0 (the threshold quantizer gt(h, d) - lt(h, -d)). At inverse temperature
+# beta it is +1 / 0 / -1 with probabilities proportional to exp(-beta e(v)) (integer weights from iexp).
+#
+# Two kinds of model:
+#   Ising  any integer couplings W (n, n); one unit at a time (a column of the batch): Hopfield memories.
+#   Chain  layers x_0 .. x_L with ternary couplings W_l (n_{l+1}, n_l) between neighbouring layers only (packed
+#          ptrit tensors: the BitLinear kernels' layout, and what examples/trit_update.tern updates). The units of
+#          one layer are independent given its neighbours, so a whole layer updates at once and the odd and even
+#          layers take turns: equilibrium propagation (examples/energy_ep.tern), RBMs (examples/energy_rbm.tern).
+#
+# States are batches: trit tensors (B, n), one row per sample, updated in place. Randomness is the counter-based
+# rand32 stream: a (seed, ctr) pair names the draws, so runs are reproducible and independent of threads.
+
+let BETA_ONE = 65536                  # inverse temperatures are Q16: BETA_ONE is beta = 1
+let _E_CAP = 1048576                  # energy gaps above this have weight 0 at any beta >= 1/16
+
+# ------------------------------------------------------------------ one unit
+
+# The lowest state of units with fields h (int64) and crystal field d >= 0, staying at x on a tie (so every
+# change strictly lowers the energy: descent always stops). x: trit tensor, h: int64 of the same shape.
+fn descend(x, h, d) {
+    let best = gt(h, d) - lt(h, -d)
+    let xi = cast(x, "int64")
+    let bi = cast(best, "int64")
+    return where(lt(bi * bi * d - h * bi, xi * xi * d - h * xi), best, x)
+}
+
+# Samples of units with fields h (int64, (R, C)) at inverse temperature beta (Q16): +1 / 0 / -1 with
+# probabilities proportional to exp(-beta e(v)), e = (d - h, 0, d + h). The weights are iexp's Q30 values of
+# -beta (e(v) - min e) (the lowest state has weight ~2^30); a 30-bit draw r picks the state:
+# + below p+, - below p+ + p-, else 0.
+fn sample(h: tensor[int64, 2], d, beta, seed, ctr) -> tensor[trit, 2] {
+    let R = shape(h)[0]
+    let C = shape(h)[1]
+    let m = min(d - abs(h), 0)
+    let pp = iexp(-(clamp(d - h - m, 0, _E_CAP) * beta))
+    let pm = iexp(-(clamp(d + h - m, 0, _E_CAP) * beta))
+    let p0 = iexp(-(clamp(-m, 0, _E_CAP) * beta))
+    let r = floordiv(floordiv(rand32([R, C], seed, ctr), 4) * (pp + pm + p0), 1073741824)
+    return cast(cast(lt(r, pp), "int64") * 2 - cast(lt(r, pp + pm), "int64"), "trit")
+}
+
+# The number of elements that differ between two trit tensors of rank 2.
+fn changed(a: tensor[trit, 2], b: tensor[trit, 2]) -> int {
+    return tsum(tsum(cast(ne(a, b), "int64")))
+}
+
+# Row overlaps sum_j a_j b_j of two batches of states (B, n): n for a match of a dense pattern, -n for its negation.
+fn overlap(a: tensor[trit, 2], b: tensor[trit, 2]) -> tensor[int64, 1] {
+    return tsum(cast(a, "int64") * cast(b, "int64"))
+}
+
+# Random ternary tensors (R, C): each element +1 with probability density/200, -1 with the same, else 0
+# (density in percent of nonzeros), from the rand32 stream (seed, ctr).
+fn random_trits(R, C, density, seed, ctr) -> tensor[trit, 2] {
+    let q = floordiv(rand32([R, C], seed, ctr) * 200, 4294967296)
+    return cast(cast(lt(q, density), "int64") * 2 - cast(lt(q, 2 * density), "int64"), "trit")
+}
+
+# The batch X with each element replaced, with probability pct/100, by a random trit (+1 or -1 for dense
+# states: `noise`) or by 0 (`erase`: unknown).
+fn corrupt(X: tensor[trit, 2], pct, erase: logic, seed, ctr) -> tensor[trit, 2] {
+    let R = shape(X)[0]
+    let C = shape(X)[1]
+    let hit = lt(floordiv(rand32([R, C], seed, ctr) * 100, 4294967296), pct)
+    if erase { return where(hit, tensor([0], "trit"), X) }
+    let flip = cast(cast(lt(rand32([R, C], seed, ctr + 1), 2147483648), "int64") * 2 - 1, "trit")
+    return where(hit, flip, X)
+}
+
+# ------------------------------------------------------------------ Ising: any couplings, one unit at a time
+
+type Ising = { W: tensor[int64, 2], b: tensor[int64, 1], d: int }
+
+fn ising(W: tensor[int64, 2], b: tensor[int64, 1], d: int) -> Ising {
+    let n = shape(W)[0]
+    if shape(W)[1] != n | len(b) != n { panic("energy.ising: W must be (n, n) and b (n)") }
+    if W != transpose(W) { panic("energy.ising: W must be symmetric") }
+    for i in 0..n {
+        if W[i][i] != 0 { panic("energy.ising: W must have a zero diagonal") }
+    }
+    if d < 0 { panic("energy.ising: the crystal field d must be >= 0") }
+    return Ising { W: W, b: b, d: d }
+}
+
+# Local fields (B, n) of the states X (B, n): X W + b.
+fn fields(net: Ising, X: tensor[trit, 2]) -> tensor[int64, 2] {
+    return X @ net.W + net.b
+}
+
+# The energy of every row of X.
+fn energy(net: Ising, X: tensor[trit, 2]) -> tensor[int64, 1] {
+    let x = cast(X, "int64")
+    return -(tsum(x * (X @ net.W)) / 2) - tsum(x * net.b) + tsum(x * x) * net.d
+}
+
+# Asynchronous descent: unit by unit (0 .. n-1, all rows at once), each set to its lowest state given the
+# others, until a sweep changes nothing or after max_sweeps. Units with free[i] false keep their values
+# (clamped). X is updated in place; returns the sweeps run. Every change lowers the energy of its row.
+fn settle(net: Ising, X: tensor[trit, 2], free: list[logic], max_sweeps) -> int {
+    let n = shape(X)[1]
+    let XT = transpose(X)
+    let s = 0
+    while s < max_sweeps {
+        s = s + 1
+        let moved = 0
+        for i in 0..n {
+            if free[i] {
+                let col = XT[i]
+                let nc = descend(col, X @ net.W[i] + net.b[i], net.d)
+                moved = moved + tsum(cast(ne(nc, col), "int64"))
+                assign(col, nc)
+            }
+        }
+        if moved == 0 { break }
+    }
+    return s
+}
+
+# `sweeps` sweeps of Gibbs sampling at inverse temperature beta (Q16), unit by unit like settle; the draws are
+# the rand32 stream (seed, ctr0 + k) for the k-th unit update. Returns the next unused counter.
+fn gibbs(net: Ising, X: tensor[trit, 2], free: list[logic], beta, sweeps, seed, ctr0) -> int {
+    let B = shape(X)[0]
+    let n = shape(X)[1]
+    let XT = transpose(X)
+    let ctr = ctr0
+    for s in 0..sweeps {
+        for i in 0..n {
+            if free[i] {
+                let h = reshape(X @ net.W[i] + net.b[i], [B, 1])
+                assign(XT[i], reshape(sample(h, net.d, beta, seed, ctr), [B]))
+                ctr = ctr + 1
+            }
+        }
+    }
+    return ctr
+}
+
+# Simulated annealing: `sweeps` Gibbs sweeps with beta rising linearly from beta0 to beta1, then descent to a
+# local minimum. Returns the next unused counter.
+fn anneal(net: Ising, X: tensor[trit, 2], free: list[logic], beta0, beta1, sweeps, seed, ctr0) -> int {
+    let ctr = ctr0
+    for s in 0..sweeps {
+        let beta = beta0 + (beta1 - beta0) * s / max(sweeps - 1, 1)
+        ctr = gibbs(net, X, free, beta, 1, seed, ctr)
+    }
+    settle(net, X, free, 1000)
+    return ctr
+}
+
+fn all_free(n) -> list[logic] {
+    let f: list[logic] = []
+    for i in 0..n { push(f, true) }
+    return f
+}
+
+# ------------------------------------------------------------------ Hopfield memories
+
+# Hebbian couplings of the patterns P (K, n): C = P^T P with a zero diagonal (C_ij = sum_mu p_i p_j).
+fn hebb(P: tensor[trit, 2]) -> tensor[int64, 2] {
+    let C = transpose(P) @ P
+    for i in 0..shape(C)[0] {
+        let r = C[i]
+        r[i] = 0
+    }
+    return C
+}
+
+# Clipped (ternary) couplings: sign(C) where |C| > th, else 0. th = 0 is the clipped Hebb rule.
+fn clip(C: tensor[int64, 2], th) -> tensor[int64, 2] {
+    return cast(gt(C, th), "int64") - cast(lt(C, -th), "int64")
+}
+
+# A Hopfield memory of the patterns P: ternary couplings clip(hebb(P), th), no biases, crystal field d.
+fn memory(P: tensor[trit, 2], th, d) -> Ising {
+    let n = shape(P)[1]
+    return ising(clip(hebb(P), th), zeros("int64", [n]), d)
+}
+
+# ------------------------------------------------------------------ Chain: layered ternary couplings
+
+# W[l] (n_{l+1}, n_l) couples layer l and l + 1; b[l] and d[l] are layer l's biases and crystal fields (one
+# per unit, d >= 0: a learned price of activity, which an RBM needs to give rarely active inputs high energy).
+type Chain = { W: list[tensor[ptrit, 2]], b: list[tensor[int64, 1]], d: list[tensor[int64, 1]] }
+
+# A chain with layer widths `sizes`, random ternary couplings (density: percent nonzero), zero biases and the
+# crystal field d on every unit.
+fn chain(sizes: list[int], density, d, seed) -> Chain {
+    if d < 0 { panic("energy.chain: the crystal field d must be >= 0") }
+    let W: list[tensor[ptrit, 2]] = []
+    let b: list[tensor[int64, 1]] = []
+    let ds: list[tensor[int64, 1]] = []
+    for l in 0..len(sizes) {
+        push(b, zeros("int64", [sizes[l]]))
+        push(ds, zeros("int64", [sizes[l]]) + d)
+        if l + 1 < len(sizes) { push(W, cast(random_trits(sizes[l + 1], sizes[l], density, seed, l), "ptrit")) }
+    }
+    return Chain { W: W, b: b, d: ds }
+}
+
+# Fresh zero states (B, n_l) for every layer.
+fn chain_states(c: Chain, B) -> list[tensor[trit, 2]] {
+    let xs: list[tensor[trit, 2]] = []
+    for bl in c.b { push(xs, zeros("trit", [B, len(bl)])) }
+    return xs
+}
+
+# The fields (B, n_l) on layer l from its neighbours and its bias.
+fn chain_fields(c: Chain, xs: list[tensor[trit, 2]], l) -> tensor[int64, 2] {
+    let h = zeros("int64", [shape(xs[l])[0], shape(xs[l])[1]]) + c.b[l]
+    if l > 0 { h = h + xs[l - 1] @ transpose(c.W[l - 1]) }
+    if l + 1 < len(xs) { h = h + xs[l + 1] @ c.W[l] }
+    return h
+}
+
+# The energy of every row: sum_l (d_l.x_l^2 - b_l.x_l) - sum_l x_{l+1}.(W_l x_l).
+fn chain_energy(c: Chain, xs: list[tensor[trit, 2]]) -> tensor[int64, 1] {
+    let e = zeros("int64", [shape(xs[0])[0]])
+    for l in 0..len(xs) {
+        let x = cast(xs[l], "int64")
+        e = e + tsum(x * x * c.d[l]) - tsum(x * c.b[l])
+        if l + 1 < len(xs) { e = e - tsum(cast(xs[l + 1], "int64") * (xs[l] @ transpose(c.W[l]))) }
+    }
+    return e
+}
+
+# The update order: odd layers, then even ones (each layer's neighbours are of the other parity).
+fn _order(L) -> list[int] {
+    let o: list[int] = []
+    let l = 1
+    while l < L {
+        push(o, l)
+        l = l + 2
+    }
+    l = 0
+    while l < L {
+        push(o, l)
+        l = l + 2
+    }
+    return o
+}
+
+# Block-coordinate descent: the odd layers, then the even ones, each to its lowest state given its neighbours
+# (layers with clamp[l] true keep their states), until a sweep changes nothing or after max_sweeps. ext
+# (B, n_L), added to the last layer's fields, is an external field: the nudge of equilibrium propagation (zeros
+# for the free phase). States in place; returns the sweeps run. Every change lowers the energy of its row
+# (with ext as the field of an extra term -ext.x_L).
+fn chain_settle(c: Chain, xs: list[tensor[trit, 2]], clamp: list[logic], ext: tensor[int64, 2], max_sweeps) -> int {
+    let L = len(xs)
+    let order = _order(L)
+    let s = 0
+    while s < max_sweeps {
+        s = s + 1
+        let moved = 0
+        for l in order {
+            if -clamp[l] {
+                let h = chain_fields(c, xs, l)
+                if l == L - 1 { h = h + ext }
+                let nx = descend(xs[l], h, c.d[l])
+                moved = moved + changed(nx, xs[l])
+                assign(xs[l], nx)
+            }
+        }
+        if moved == 0 { break }
+    }
+    return s
+}
+
+# One sweep of block Gibbs sampling (odd layers, then even ones) at inverse temperature beta (Q16), with the
+# external field ext on the last layer; draws (seed, ctr), (seed, ctr + 1), ...; returns the next unused counter.
+fn chain_gibbs(c: Chain, xs: list[tensor[trit, 2]], clamp: list[logic], ext: tensor[int64, 2], beta, seed, ctr) -> int {
+    let L = len(xs)
+    let k = ctr
+    for l in _order(L) {
+        if -clamp[l] {
+            let h = chain_fields(c, xs, l)
+            if l == L - 1 { h = h + ext }
+            assign(xs[l], sample(h, c.d[l], beta, seed, k))
+            k = k + 1
+        }
+    }
+    return k
+}
+
+# Pair statistics of a settled batch: S_l = x_{l+1}^T x_l (n_{l+1}, n_l), summed over the rows, for every l.
+fn chain_stats(xs: list[tensor[trit, 2]]) -> list[tensor[int64, 2]] {
+    let S: list[tensor[int64, 2]] = []
+    for l in 0..len(xs) - 1 { push(S, transpose(xs[l + 1]) @ xs[l]) }
+    return S
+}
+
+# The contrastive gradients G_l = S_l(free) - S_l(nudged) of equilibrium propagation / contrastive Hebbian
+# learning / contrastive divergence (positive where lowering W_l lowers the loss, the sign the trit update
+# descends on: examples/trit_update.tern's update(W, state, G, eta, gamma)).
+fn chain_grads(free: list[tensor[trit, 2]], nudged: list[tensor[trit, 2]]) -> list[tensor[int64, 2]] {
+    let a = chain_stats(free)
+    let b = chain_stats(nudged)
+    let G: list[tensor[int64, 2]] = []
+    for l in 0..len(a) { push(G, a[l] - b[l]) }
+    return G
+}
+
+# The biases' contrastive gradients: g_l = sum over the rows of x_l (free) - x_l (nudged), per layer.
+fn chain_bias_grads(free: list[tensor[trit, 2]], nudged: list[tensor[trit, 2]]) -> list[tensor[int64, 1]] {
+    let g: list[tensor[int64, 1]] = []
+    for l in 0..len(free) { push(g, tsum(transpose(cast(free[l], "int64") - cast(nudged[l], "int64")))) }
+    return g
+}
+
+# The crystal fields' contrastive gradients: g_l = sum over the rows of x_l^2 (nudged) - x_l^2 (free) (dE/dd = x^2,
+# so the sign is the biases' flipped).
+fn chain_crystal_grads(free: list[tensor[trit, 2]], nudged: list[tensor[trit, 2]]) -> list[tensor[int64, 1]] {
+    let g: list[tensor[int64, 1]] = []
+    for l in 0..len(free) {
+        let a = cast(free[l], "int64")
+        let b = cast(nudged[l], "int64")
+        push(g, tsum(transpose(b * b - a * a)))
+    }
+    return g
+}
+
+# An integer step on biases or crystal fields, in place: t <- clamp(t - sign(g), lo, hi) where |g| > th (sign
+# descent on small integer levels: they stay exact integers, with no latent copy). Crystal fields need lo >= 0.
+fn level_step(t: tensor[int64, 1], g: tensor[int64, 1], th, lo, hi) {
+    assign(t, clamp(t - cast(gt(g, th), "int64") + cast(lt(g, -th), "int64"), lo, hi))
+}
+
+# A copy of a batch of states (to keep the free phase while the nudged one settles).
+fn copy_states(xs: list[tensor[trit, 2]]) -> list[tensor[trit, 2]] {
+    let ys: list[tensor[trit, 2]] = []
+    for x in xs { push(ys, contiguous(x)) }
+    return ys
+}

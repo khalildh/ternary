@@ -1,0 +1,86 @@
+# closures: captured parameters, forward references, recursion, generic nested functions, re-binding
+fn counter_from(start) {
+    fn step() {
+        start = start + 1
+        return start
+    }
+    return step
+}
+let c = counter_from(10)
+c()
+print(c())
+
+fn tree_sum(n) {
+    fn walk(k) {
+        if k <= 0 { return 0 }
+        return k + walk(k - 1)
+    }
+    return walk(n)
+}
+print(tree_sum(10))
+
+fn forward(n) {
+    fn a(k) {
+        if k == 0 { return "a" }
+        return b(k - 1)
+    }
+    fn b(k) {
+        if k == 0 { return "b" }
+        return a(k - 1)
+    }
+    let first = a(n)
+    return first + a(n + 1)
+}
+print(forward(2))
+
+fn make_pair(x) {
+    let base = x
+    fn pick(a, b) {
+        if base > 0 { return a }
+        return b
+    }
+    return pick(1, 2) + pick(10, 20)
+}
+print(make_pair(1), make_pair(-1))
+
+fn generic_captures(tag) {
+    fn wrap(v) { return (tag, v) }
+    return (wrap(1), wrap("s"), wrap(2.5))
+}
+print(generic_captures("t"))
+
+fn rebind() {
+    let x = 1
+    fn get() { return x }
+    let x = 2
+    return get()
+}
+print(rebind())
+
+fn loop_closures() {
+    let fs = []
+    let i = 0
+    while i < 3 {
+        let j = i * i
+        fn f() { return j }
+        push(fs, f)
+        i = i + 1
+    }
+    let out = []
+    for f in fs { push(out, f()) }
+    return out
+}
+print(loop_closures())
+
+fn apply_all(fs, x) {
+    let out = []
+    for f in fs { push(out, f(x)) }
+    return out
+}
+fn inc(x) { return x + 1 }
+fn dbl(x) { return x * 2 }
+print(apply_all([inc, dbl], 7))
+let k = 3
+fn uses_global(x) { return x + k }
+k = 4
+print(uses_global(1))

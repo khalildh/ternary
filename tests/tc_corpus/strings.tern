@@ -1,0 +1,24 @@
+# strings: concatenation, comparison, bytes, slices, str / format, the std string functions
+let s = "hello"
+let w = "world"
+let both = s + ", " + w + "!"
+print(both, len(both), s[0], s[4], both[0..5], both[7..12])
+print(s == "hello", s != w, s < w, w <=> s, s <= s, "b" > "a")
+print(str(42), str(-7) + "x", str('+'), str(true), str(1.5))
+print(format("{} + {} = {}", 1, 2, 3), format("{{}} {}", "x"), format("none"))
+let parts = split("a,b,,c", ",")
+print(len(parts), join(parts, "-"), parts[1], trim("  pad  ") + "|")
+print(find("hello", "l"), find("hello", "z"), contains("hello", "ell"), starts_with(both, "hell"), ends_with(both, "!"))
+print(replace("aaa", "a", "bb"), substr("héllo", 0, 3), ord("A"), chr(98), parse_int("-123") + 1)
+let acc = ""
+for i in 0..5 { acc = acc + str(i) }
+print(acc)
+let bytes = 0
+for c in "abc" { bytes = bytes + c }
+print(bytes, "quote \" and backslash \\ and tab\tend")
+let lines = "one\ntwo"
+print(lines)
+match try_find("abc", "c") {
+    Some(i) => print("at", i)
+    None => print("absent")
+}

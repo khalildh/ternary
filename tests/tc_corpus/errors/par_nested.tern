@@ -1,0 +1,4 @@
+let a = ints_zeros(3)
+parallel for i in 0..3 {
+    parallel for j in 0..3 { a[j] = 1 }
+}

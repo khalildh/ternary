@@ -261,70 +261,101 @@ fn _mono_key(m) {
     return join(parts, ",")
 }
 
-# Higher degree first, then by monomial text.
+# Canonical order of terms: higher degree first, then by monomial text.
 fn _cmp_term(a, b) { return cmp_then(a.0 <=> b.0, a.1 <=> b.1) }
 
-fn _poly_of_map(keys, coefs, monos) {
-    let order = []
-    for i in 0..len(keys) {
-        if map_get_or(coefs, keys[i], 0) != 0 { push(order, (-len(map_get_or(monos, keys[i], [])), keys[i])) }
+# -1, 0, 1: term i of p against term j of q in the canonical order.
+fn _tcmp(p, i, q, j) {
+    let dp = len(p.monos[i])
+    let dq = len(q.monos[j])
+    if dp != dq {
+        if dp > dq { return -1 }
+        return 1
     }
-    sort_by(order, _cmp_term)
+    let a = p.keys[i]
+    let b = q.keys[j]
+    if a == b { return 0 }
+    if a < b { return -1 }
+    return 1
+}
+
+fn poly_const(c) {
     let ks: list[str] = []
     let ms: list[list[int]] = []
     let cs: list[int] = []
-    for (_, k) in order {
-        push(ks, k)
-        push(ms, map_get_or(monos, k, []))
-        push(cs, map_get_or(coefs, k, 0))
+    if c != 0 {
+        let m: list[int] = []
+        push(ks, "")
+        push(ms, m)
+        push(cs, c)
     }
     return Poly { keys: ks, monos: ms, coefs: cs }
 }
 
-# Accumulate c * m into (keys, coefs, monos).
-fn _acc(keys, coefs, monos, m, c) {
-    let k = _mono_key(m)
-    if map_has(coefs, k) == false {
-        push(keys, k)
-        map_set(monos, k, m)
-    }
-    map_set(coefs, k, map_get_or(coefs, k, 0) + c)
-}
+fn poly_var(i) { return Poly { keys: [str(i)], monos: [[i]], coefs: [1] } }
 
-fn poly_const(c) {
-    let keys = []
-    let coefs = map_new()
-    let monos = map_new()
-    let m: list[int] = []
-    _acc(keys, coefs, monos, m, c)
-    return _poly_of_map(keys, coefs, monos)
-}
-
-fn poly_var(i) {
-    let keys = []
-    let coefs = map_new()
-    let monos = map_new()
-    _acc(keys, coefs, monos, [i], 1)
-    return _poly_of_map(keys, coefs, monos)
-}
-
-# p + s * q
+# p + s * q: a merge of the two sorted term lists (zero coefficients dropped).
 fn _poly_axpy(p, s, q) {
-    let keys = []
-    let coefs = map_new()
-    let monos = map_new()
-    for i in 0..len(p.keys) {
-        _acc(keys, coefs, monos, p.monos[i], p.coefs[i])
+    let ks: list[str] = []
+    let ms: list[list[int]] = []
+    let cs: list[int] = []
+    let i = 0
+    let j = 0
+    let np = len(p.keys)
+    let nq = len(q.keys)
+    while i < np | j < nq {
+        let c = 0
+        if i >= np {
+            c = 1
+        } else if j >= nq {
+            c = -1
+        } else {
+            c = _tcmp(p, i, q, j)
+        }
+        if c < 0 {
+            push(ks, p.keys[i])
+            push(ms, p.monos[i])
+            push(cs, p.coefs[i])
+            i = i + 1
+        } else if c > 0 {
+            let v = s * q.coefs[j]
+            if v != 0 {
+                push(ks, q.keys[j])
+                push(ms, q.monos[j])
+                push(cs, v)
+            }
+            j = j + 1
+        } else {
+            let v = p.coefs[i] + s * q.coefs[j]
+            if v != 0 {
+                push(ks, p.keys[i])
+                push(ms, p.monos[i])
+                push(cs, v)
+            }
+            i = i + 1
+            j = j + 1
+        }
     }
-    for i in 0..len(q.keys) {
-        _acc(keys, coefs, monos, q.monos[i], s * q.coefs[i])
-    }
-    return _poly_of_map(keys, coefs, monos)
+    return Poly { keys: ks, monos: ms, coefs: cs }
 }
 
 fn poly_add(p, q) { return _poly_axpy(p, 1, q) }
 fn poly_sub(p, q) { return _poly_axpy(p, -1, q) }
-fn poly_scale(p, s) { return _poly_axpy(poly_const(0), s, p) }
+
+fn poly_scale(p, s) {
+    let ks: list[str] = []
+    let ms: list[list[int]] = []
+    let cs: list[int] = []
+    for i in 0..len(p.keys) {
+        let v = s * p.coefs[i]
+        if v != 0 {
+            push(ks, p.keys[i])
+            push(ms, p.monos[i])
+            push(cs, v)
+        }
+    }
+    return Poly { keys: ks, monos: ms, coefs: cs }
+}
 
 fn _merge_monos(a, b) {
     let out = []
@@ -353,15 +384,99 @@ fn _merge_monos(a, b) {
 }
 
 fn poly_mul(p, q) {
-    let keys = []
-    let coefs = map_new()
-    let monos = map_new()
+    if len(p.keys) == 1 {
+        if len(p.monos[0]) == 0 { return poly_scale(q, p.coefs[0]) }
+    }
+    if len(q.keys) == 1 {
+        if len(q.monos[0]) == 0 { return poly_scale(p, q.coefs[0]) }
+    }
+    let terms = []
     for i in 0..len(p.keys) {
         for j in 0..len(q.keys) {
-            _acc(keys, coefs, monos, _merge_monos(p.monos[i], q.monos[j]), p.coefs[i] * q.coefs[j])
+            let c = p.coefs[i] * q.coefs[j]
+            if c != 0 {
+                let m = _merge_monos(p.monos[i], q.monos[j])
+                push(terms, (-len(m), _mono_key(m), m, c))
+            }
         }
     }
-    return _poly_of_map(keys, coefs, monos)
+    sort_by(terms, _cmp_term)
+    let ks: list[str] = []
+    let ms: list[list[int]] = []
+    let cs: list[int] = []
+    let k = 0
+    while k < len(terms) {
+        let t = terms[k]
+        let c = t.3
+        let l = k + 1
+        while l < len(terms) {
+            if terms[l].1 != t.1 { break }
+            c = c + terms[l].3
+            l = l + 1
+        }
+        if c != 0 {
+            push(ks, t.1)
+            push(ms, t.2)
+            push(cs, c)
+        }
+        k = l
+    }
+    return Poly { keys: ks, monos: ms, coefs: cs }
+}
+
+# The variables of p, ascending, each once.
+fn poly_vars(p) {
+    let seen: list[int] = []
+    for m in p.monos {
+        for v in m {
+            if has(seen, v) == false { push(seen, v) }
+        }
+    }
+    sort(seen)
+    return seen
+}
+
+# Some(i) when p is exactly the variable i, else None.
+fn poly_as_var(p) {
+    if len(p.keys) == 1 {
+        if len(p.monos[0]) == 1 & p.coefs[0] == 1 { return Some(p.monos[0][0]) }
+    }
+    return None
+}
+
+# p with the polynomial q in place of variable i.
+fn poly_subst(p, i, q) {
+    let out = poly_const(0)
+    for t in 0..len(p.keys) {
+        let rest: list[int] = []
+        let k = 0
+        for v in p.monos[t] {
+            if v == i { k = k + 1 } else { push(rest, v) }
+        }
+        if k == 0 {
+            out = poly_add(out, Poly { keys: [p.keys[t]], monos: [p.monos[t]], coefs: [p.coefs[t]] })
+        } else {
+            let term = Poly { keys: [_mono_key(rest)], monos: [rest], coefs: [p.coefs[t]] }
+            for _ in 0..k {
+                term = poly_mul(term, q)
+            }
+            out = poly_add(out, term)
+        }
+    }
+    return out
+}
+
+# The value of p with variable i = env[i] (tern's wrapping arithmetic).
+fn poly_eval(p, env) {
+    let total = 0
+    for t in 0..len(p.keys) {
+        let v = p.coefs[t]
+        for x in p.monos[t] {
+            v = v * env[x]
+        }
+        total = total + v
+    }
+    return total
 }
 
 # The normal form of e.
@@ -1563,31 +1678,54 @@ fn _subst(rhs, binds) {
     }
 }
 
+# Every variable of e is below `opaque` (opaque < 0: no bound).
+fn _pure(e, opaque) {
+    if opaque < 0 { return true }
+    for v in vars(e) {
+        if v >= opaque { return false }
+    }
+    return true
+}
+
 # The first rule (in database order) that applies at the root of e and lowers its cost: Some((name, result)).
-fn _rewrite_root(db, e, cost_fn) {
-    let c = cost_fn(e)
+# Pattern variables may only stand for pure subexpressions (no variable >= opaque).
+fn _rewrite_root(db, e, costf, opaque) {
+    let c = costf(e)
     for r in db.rules {
         let binds: list[Option[Expr]] = []
         if _match(r.lhs, e, binds) {
-            let out = fold(_subst(r.rhs, binds))
-            if cost_fn(out) < c { return Some((r.name, out)) }
+            let pure = true
+            for b in binds {
+                match b {
+                    Some(x) => {
+                        if _pure(x, opaque) == false { pure = false }
+                    }
+                    None => ()
+                }
+            }
+            if pure {
+                let out = fold(_subst(r.rhs, binds))
+                if costf(out) < c { return Some((r.name, out)) }
+            }
         }
     }
     return None
 }
 
-# One cost-lowering rewrite anywhere in e (innermost first: children left to right, then the root), or None.
-fn _rewrite_once(db, e, cost_fn) {
+# One rewrite anywhere in e that lowers costf (innermost first: children left to right, then the root), or None.
+# Variables >= opaque (when opaque >= 0) are opaque leaves: no pattern variable stands for an expression with one,
+# so they are never duplicated, dropped or moved past each other by a rule.
+fn rewrite_once(db, e, costf, opaque) {
     let inner = match e {
-        Add(a, b) => _rewrite2(db, a, b, 0, cost_fn)
-        Sub(a, b) => _rewrite2(db, a, b, 1, cost_fn)
-        Mul(a, b) => _rewrite2(db, a, b, 2, cost_fn)
-        Neg(a) => _wrap1(_rewrite_once(db, a, cost_fn), -1)
-        Shl(a, k) => _wrap1(_rewrite_once(db, a, cost_fn), k)
+        Add(a, b) => _rewrite2(db, a, b, 0, costf, opaque)
+        Sub(a, b) => _rewrite2(db, a, b, 1, costf, opaque)
+        Mul(a, b) => _rewrite2(db, a, b, 2, costf, opaque)
+        Neg(a) => _wrap1(rewrite_once(db, a, costf, opaque), -1)
+        Shl(a, k) => _wrap1(rewrite_once(db, a, costf, opaque), k)
         _ => None
     }
     if is_some(inner) { return inner }
-    return _rewrite_root(db, e, cost_fn)
+    return _rewrite_root(db, e, costf, opaque)
 }
 
 fn _rebuild(op, a, b) {
@@ -1598,13 +1736,13 @@ fn _rebuild(op, a, b) {
     }
 }
 
-fn _rewrite2(db, a, b, op, cost_fn) {
-    let ra = _rewrite_once(db, a, cost_fn)
+fn _rewrite2(db, a, b, op, costf, opaque) {
+    let ra = rewrite_once(db, a, costf, opaque)
     if is_some(ra) {
         let (n, a2) = unwrap(ra)
         return Some((n, fold(_rebuild(op, a2, b))))
     }
-    return match _rewrite_once(db, b, cost_fn) {
+    return match rewrite_once(db, b, costf, opaque) {
         Some((n, b2)) => Some((n, fold(_rebuild(op, a, b2))))
         None => None
     }
@@ -1641,7 +1779,7 @@ fn optimize_with(db, e, cost_fn) {
     let steps = 0
     while steps < 1000 {
         steps = steps + 1
-        let r = _rewrite_once(db, cur, cost_fn)
+        let r = rewrite_once(db, cur, cost_fn, -1)
         if is_none(r) { break }
         let (n, next) = unwrap(r)
         push(applied, n)

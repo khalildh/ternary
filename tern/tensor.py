@@ -1084,8 +1084,12 @@ def to_trits(t):
     if t.dtype == "ptrit" and t.rank == 2:
         a = t.a if _whole(t) else np.ascontiguousarray(t.a).copy()
         return TS.TritMatrix(None, a.shape[1], a)
+    if t.dtype in ("trit", "ptrit") and t.rank == 1:  # a tvec (a copy)
+        from .tvec import TVec
+        v = t.a.tolist()
+        return TVec(len(v), sum(1 << j for j, x in enumerate(v) if x > 0), sum(1 << j for j, x in enumerate(v) if x < 0))
     if t.dtype != "trit" or t.rank != 2:
-        raise TernError(f"to_trits() needs a tensor[trit, 2] or tensor[ptrit, 2], got {type_name(t)}")
+        raise TernError(f"to_trits() needs a tensor[trit, 1 or 2] or tensor[ptrit, 1 or 2], got {type_name(t)}")
     rows = []
     for row in t.a:
         p = sum(1 << j for j, v in enumerate(row.tolist()) if v > 0)

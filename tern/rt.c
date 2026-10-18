@@ -283,7 +283,7 @@ void rt_print_newline(void) { putchar('\n'); }
 
 // ---- packed trit matrices and int vectors (matvec kernel is emitted by the compiler)
 
-#include <arm_neon.h>
+#include "rt_neon.h"
 #include <stdatomic.h>
 #include <string.h>
 #include <time.h>
@@ -500,17 +500,17 @@ void rt_save_ints(const char *path, const ints_t *x) {
 // l in [-8, 7], h in [-8, 8], and (t0, t1, t2) is pattern e (entries 27..31 are 0).
 // Each table entry is a sum of TBL picks from {l, h, 0, -l, -h}: no multiplies.
 static void matvec_luts(const int8_t *lh, int64_t groups, int8_t *luts) {
-    static uint8x16_t pick[2][2][3];  // [lo/hi][entries 0-15/16-31][term]
-    static int ready;
-    if (!ready) {
-        for (int e = 0; e < 32; e++)
-            for (int k = 0; k < 3; k++) {
-                int t = e < 27 ? (k == 0 ? e % 3 : k == 1 ? e / 3 % 3 : e / 9) - 1 : 0;
-                for (int s = 0; s < 2; s++)  // lanes 0-2 l, 3-5 h, 6-7 zero, 8-15 negated
-                    pick[s][e / 16][k][e % 16] = t == 0 ? 6 : (t < 0 ? 8 : 0) + 3 * s + k;
-            }
-        ready = 1;
-    }
+    static uint8_t bytes[2][2][3][16];  // [lo/hi][entries 0-15/16-31][term]
+    for (int e = 0; e < 32; e++)  // (cheap: rebuilt per call, so no data race between threads)
+        for (int k = 0; k < 3; k++) {
+            int t = e < 27 ? (k == 0 ? e % 3 : k == 1 ? e / 3 % 3 : e / 9) - 1 : 0;
+            for (int s = 0; s < 2; s++)  // lanes 0-2 l, 3-5 h, 6-7 zero, 8-15 negated
+                bytes[s][e / 16][k][e % 16] = t == 0 ? 6 : (t < 0 ? 8 : 0) + 3 * s + k;
+        }
+    uint8x16_t pick[2][2][3];  // (lanes are loaded, not subscripted: x86's SIMDe vectors index 64-bit lanes)
+    for (int s = 0; s < 2; s++)
+        for (int h = 0; h < 2; h++)
+            for (int k = 0; k < 3; k++) pick[s][h][k] = vld1q_u8(bytes[s][h][k]);
     const uint8x16_t p00 = pick[0][0][0], p01 = pick[0][0][1], p02 = pick[0][0][2];
     const uint8x16_t p10 = pick[0][1][0], p11 = pick[0][1][1], p12 = pick[0][1][2];
     const uint8x16_t q00 = pick[1][0][0], q01 = pick[1][0][1], q02 = pick[1][0][2];
@@ -616,7 +616,7 @@ void rt_print_ints(const ints_t *x) {
 // a pointer. Float math is f64 like the interpreter's numpy-backed builtins.
 
 #include <math.h>
-#include <arm_neon.h>
+#include "rt_neon.h"
 #ifdef __APPLE__
 #include <Accelerate/Accelerate.h>
 #endif
@@ -831,7 +831,8 @@ void rt_print_float(int64_t bits) {
 
 void rt_print_floats(const fvec_t *x) {
     printf("<floats [");
-    for (int64_t i = 0; i < x->len && i < 4; i++) printf("%s%.4g", i ? ", " : "", x->v[i]);
+    for (int64_t i = 0; i < x->len && i < 4; i++)  // (nan unsigned: x86's default nan has the sign bit set)
+        printf(isnan(x->v[i]) ? "%snan" : "%s%.4g", i ? ", " : "", x->v[i]);
     printf("%s] len %lld>", x->len > 4 ? ", ..." : "", (long long)x->len);
 }
 

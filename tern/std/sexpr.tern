@@ -11,167 +11,239 @@
 type SX = SNode(str, int, int, list[SX], list[(str, SX)]) | SList(list[SX]) | STuple(list[SX]) | SStr(str) | SInt(int) | SFloat(str) | SBool(logic) | SNil
 
 # Ok(value) or Err("message at byte N").
+#
+# The text is cut at spaces first (`split`, one pass), and each piece read as: opening brackets, then one of a
+# node head, a string, a :marker or an atom, then closing brackets; a string with spaces in it takes the pieces up
+# to its closing quote. That keeps the work per byte out of tern code (the interpreter runs this at parse time).
 fn parse(text) {
-    let pos = [0]
-    let v = _value(text, pos)?
-    _space(text, pos)
-    if pos[0] != len(text) { return Err(format("unexpected text at byte {}", pos[0])) }
-    return Ok(v)
-}
-
-fn _space(s, pos) {
-    while pos[0] < len(s) {
-        let c = s[pos[0]]
-        if c != 32 & c != 10 & c != 9 & c != 13 { return () }
-        pos[0] = pos[0] + 1
-    }
-}
-
-fn _peek(s, pos) {
-    if pos[0] >= len(s) { return -1 }
-    return s[pos[0]]
-}
-
-fn _is_word(c) {
-    if c < 0 { return false }
-    return c != 32 & c != 10 & c != 9 & c != 13 & c != 40 & c != 41 & c != 91 & c != 93 & c != 34
-}
-
-fn _word(s, pos) {
-    let start = pos[0]
-    while _is_word(_peek(s, pos)) {
-        pos[0] = pos[0] + 1
-    }
-    return s[start..pos[0]]
-}
-
-fn _value(s, pos) {
-    _space(s, pos)
-    let c = _peek(s, pos)
-    if c == -1 { return Err(format("unexpected end at byte {}", pos[0])) }
-    if c == 34 { return _string(s, pos) }
-    if c == 91 {
-        pos[0] = pos[0] + 1
-        let items = _items(s, pos, 93)?
-        return Ok(SList(items))
-    }
-    if c == 40 {
-        pos[0] = pos[0] + 1
-        _space(s, pos)
-        let head = _word(s, pos)
-        if head == "tuple" {
-            let items = _items(s, pos, 41)?
-            return Ok(STuple(items))
+    let s = _spaces(text)
+    let chunks = split(s, " ")
+    let fr = _frames()
+    let result: list[SX] = []
+    let off = 0   # byte offset of chunks[j] in s
+    let j = 0
+    while j < len(chunks) {
+        let c = chunks[j]
+        let start = off
+        off = off + len(c) + 1
+        j = j + 1
+        if len(c) > 0 {
+            if len(result) > 0 { return Err(format("unexpected text at byte {}", start)) }
+            let n = len(c)
+            let p = 0
+            let opened = false
+            while p < n & opened == false {
+                let b = c[p]
+                if b == 91 {
+                    _open(fr, 0, "", 0, 0)
+                    p = p + 1
+                } else if b == 40 {
+                    let t = _closers(c, p + 1)
+                    let head = c[p + 1..t]
+                    if head == "tuple" {
+                        _open(fr, 1, "", 0, 0)
+                    } else {
+                        let (kind, line, col) = _head(head)?
+                        _open(fr, 2, kind, line, col)
+                    }
+                    p = t
+                    opened = true
+                } else {
+                    opened = true
+                }
+            }
+            if p < n {
+                let b = c[p]
+                if b == 34 {   # a string: up to the first unescaped quote, maybe in a later piece
+                    let cur = c
+                    let q = _quote(cur, p + 1)
+                    while q < 0 {
+                        if j >= len(chunks) { return Err("unclosed string") }
+                        cur = cur + " " + chunks[j]
+                        off = off + len(chunks[j]) + 1
+                        j = j + 1
+                        q = _quote(cur, p + 1)
+                    }
+                    _add(fr, result, SStr(_unescape(cur[p + 1..q])))
+                    c = cur
+                    n = len(cur)
+                    p = q + 1
+                } else if b == 58 {   # :marker, for the next value
+                    if len(fr.kinds) == 0 { return Err(format("unexpected byte {} at {}", b, start + p)) }
+                    let t = _closers(c, p + 1)
+                    fr.pending[len(fr.pending) - 1] = c[p + 1..t]
+                    p = t
+                } else if b != 41 & b != 93 {
+                    let t = _closers(c, p)
+                    _add(fr, result, _atom(c[p..t], start + p)?)
+                    p = t
+                }
+            }
+            while p < n {
+                let b = c[p]
+                if len(fr.kinds) == 0 { return Err(format("unexpected byte {} at {}", b, start + p)) }
+                let k = fr.kinds[len(fr.kinds) - 1]
+                if (b == 93) != (k == 0) { return Err(format("unexpected byte {} at {}", b, start + p)) }
+                if b != 41 & b != 93 { return Err(format("unexpected byte {} at {}", b, start + p)) }
+                _add(fr, result, _close(fr))
+                p = p + 1
+            }
         }
-        return _node(s, pos, head)
     }
-    let w = _word(s, pos)
-    if len(w) == 0 { return Err(format("unexpected byte {} at {}", c, pos[0])) }
-    if w == "nil" { return Ok(SNil) }
-    if w == "true" { return Ok(SBool(true)) }
-    if w == "false" { return Ok(SBool(false)) }
-    if starts_with(w, "f:") { return Ok(SFloat(w[2..len(w)])) }
-    return match try_parse_int(w) {
-        Ok(n) => Ok(SInt(n))
-        Err(_) => Err(format("bad atom {} at byte {}", w, pos[0]))
+    if len(fr.kinds) > 0 {
+        let k = fr.kinds[len(fr.kinds) - 1]
+        if k == 2 { return Err(format("unclosed {}", fr.heads[len(fr.heads) - 1])) }
+        return Err("unclosed list")
     }
+    if len(result) == 0 { return Err(format("unexpected end at byte {}", len(s))) }
+    return Ok(result[0])
 }
 
-# Items up to the closing byte `close` (consumed).
-fn _items(s, pos, close) {
-    let out: list[SX] = []
-    while true {
-        _space(s, pos)
-        let c = _peek(s, pos)
-        if c == -1 { return Err("unclosed list") }
-        if c == close {
-            pos[0] = pos[0] + 1
-            return Ok(out)
-        }
-        push(out, _value(s, pos)?)
-    }
-    return Ok(out)
+# Whitespace other than spaces (outside strings: inside, it is escaped) as spaces.
+fn _spaces(text) {
+    let s = text
+    if contains(s, "\n") { s = replace(s, "\n", " ") }
+    if contains(s, "\t") { s = replace(s, "\t", " ") }
+    if contains(s, "\r") { s = replace(s, "\r", " ") }
+    return s
 }
 
-# (Kind@line:col field ... :marker value ...) or (Kind field ...), after the head word.
-fn _node(s, pos, head) {
-    let kind = head
-    let line = 0
-    let col = 0
-    match try_find(head, "@") {
-        Some(at) => {
-            kind = head[0..at]
-            let lc = split(head[at + 1..len(head)], ":")
-            if len(lc) != 2 { return Err(format("bad position in {}", head)) }
-            line = parse_int(lc[0])
-            col = parse_int(lc[1])
-        }
-        None => ()
-    }
-    let fs: list[SX] = []
+# The open brackets: kind 0 list, 1 tuple, 2 node (head, line, col); their items and markers so far, and the
+# marker waiting for its value ("" if none).
+type Frames = { kinds: list[int], heads: list[str], lines: list[int], cols: list[int], items: list[list[SX]], markers: list[list[(str, SX)]], pending: list[str] }
+
+fn _frames() {
+    return Frames { kinds: [], heads: [], lines: [], cols: [], items: [], markers: [], pending: [] }
+}
+
+fn _open(fr, kind, head, line, col) {
+    push(fr.kinds, kind)
+    push(fr.heads, head)
+    push(fr.lines, line)
+    push(fr.cols, col)
+    let xs: list[SX] = []
+    push(fr.items, xs)
     let ms: list[(str, SX)] = []
-    while true {
-        _space(s, pos)
-        let c = _peek(s, pos)
-        if c == -1 { return Err(format("unclosed {}", kind)) }
-        if c == 41 {
-            pos[0] = pos[0] + 1
-            return Ok(SNode(kind, line, col, fs, ms))
-        }
-        if c == 58 {
-            pos[0] = pos[0] + 1
-            let name = _word(s, pos)
-            push(ms, (name, _value(s, pos)?))
-        } else {
-            push(fs, _value(s, pos)?)
-        }
-    }
-    return Ok(SNode(kind, line, col, fs, ms))
+    push(fr.markers, ms)
+    push(fr.pending, "")
 }
 
-fn _string(s, pos) {
-    pos[0] = pos[0] + 1
-    let parts = []
-    let start = pos[0]
-    while true {
-        let c = _peek(s, pos)
-        if c == -1 { return Err("unclosed string") }
-        if c == 34 {
-            push(parts, s[start..pos[0]])
-            pos[0] = pos[0] + 1
-            return Ok(SStr(join(parts, "")))
+# Close the innermost bracket: its value.
+fn _close(fr) {
+    let k = pop(fr.kinds)
+    let head = pop(fr.heads)
+    let line = pop(fr.lines)
+    let col = pop(fr.cols)
+    let xs = pop(fr.items)
+    let ms = pop(fr.markers)
+    pop(fr.pending)
+    if k == 0 { return SList(xs) }
+    if k == 1 { return STuple(xs) }
+    return SNode(head, line, col, xs, ms)
+}
+
+# Add a value to the innermost bracket (as the pending marker's value, if any), or make it the result.
+fn _add(fr, result, v) {
+    let i = len(fr.kinds) - 1
+    if i < 0 {
+        push(result, v)
+    } else if fr.pending[i] != "" {
+        push(fr.markers[i], (fr.pending[i], v))
+        fr.pending[i] = ""
+    } else {
+        push(fr.items[i], v)
+    }
+}
+
+# Where the closing brackets at the end of c begin (not before `from`).
+fn _closers(c, from) {
+    let t = len(c)
+    while t > from {
+        let b = c[t - 1]
+        if b != 41 & b != 93 { return t }
+        t = t - 1
+    }
+    return t
+}
+
+# "Kind@line:col" (or a record's "Kind"): (kind, line, col).
+fn _head(head) {
+    let at = find(head, "@")
+    if at < 0 { return Ok((head, 0, 0)) }
+    let lc = split(head[at + 1..len(head)], ":")
+    if len(lc) != 2 { return Err(format("bad position in {}", head)) }
+    return match (try_parse_int(lc[0]), try_parse_int(lc[1])) {
+        (Ok(l), Ok(c)) => Ok((head[0..at], l, c))
+        _ => Err(format("bad position in {}", head))
+    }
+}
+
+# The index of the first unescaped quote in s at or after `from`, or -1.
+fn _quote(s, from) {
+    let i = from
+    while i < len(s) {
+        let q = find(s[i..len(s)], "\"")
+        if q < 0 { return -1 }
+        let at = i + q
+        let k = at
+        while k > from & s[k - 1] == 92 {
+            k = k - 1
         }
-        if c == 92 {
-            push(parts, s[start..pos[0]])
-            let e = s[pos[0] + 1]
+        if (at - k) % 2 == 0 { return at }   # an even number of backslashes before it
+        i = at + 1
+    }
+    return -1
+}
+
+fn _unescape(s) {
+    if contains(s, "\\") == false { return s }
+    let parts = []
+    let start = 0
+    let i = 0
+    while i < len(s) {
+        if s[i] == 92 & i + 1 < len(s) {
+            push(parts, s[start..i])
+            let e = s[i + 1]
             if e == 110 {
                 push(parts, "\n")
-                pos[0] = pos[0] + 2
+                i = i + 2
             } else if e == 116 {
                 push(parts, "\t")
-                pos[0] = pos[0] + 2
+                i = i + 2
             } else if e == 114 {
                 push(parts, "\r")
-                pos[0] = pos[0] + 2
-            } else if e == 120 {
-                push(parts, chr(_hex(s[pos[0] + 2]) * 16 + _hex(s[pos[0] + 3])))
-                pos[0] = pos[0] + 4
+                i = i + 2
+            } else if e == 120 & i + 3 < len(s) {
+                push(parts, chr(_hex(s[i + 2]) * 16 + _hex(s[i + 3])))
+                i = i + 4
             } else {
-                push(parts, s[pos[0] + 1..pos[0] + 2])
-                pos[0] = pos[0] + 2
+                push(parts, s[i + 1..i + 2])
+                i = i + 2
             }
-            start = pos[0]
+            start = i
         } else {
-            pos[0] = pos[0] + 1
+            i = i + 1
         }
     }
-    return Ok(SNil)
+    push(parts, s[start..len(s)])
+    return join(parts, "")
 }
 
 fn _hex(c) {
     if c >= 97 { return c - 87 }
     if c >= 65 { return c - 55 }
     return c - 48
+}
+
+fn _atom(w, at) {
+    if w == "nil" { return Ok(SNil) }
+    if w == "true" { return Ok(SBool(true)) }
+    if w == "false" { return Ok(SBool(false)) }
+    if starts_with(w, "f:") { return Ok(SFloat(w[2..len(w)])) }
+    return match try_parse_int(w) {
+        Ok(n) => Ok(SInt(n))
+        Err(_) => Err(format("bad atom {} at byte {}", w, at))
+    }
 }
 
 # ------------------------------------------------------------------ accessors

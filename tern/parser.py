@@ -357,7 +357,7 @@ class Import(Node):
 # --------------------------------------------------------------- parser
 
 COMPARISONS = {"<", "<=", ">", ">=", "==", "!=", "<=>"}
-LEVELS = [{"|"}, {"&"}, COMPARISONS, {"+", "-"}, {"*", "/", "%", "@"}, {"<<", ">>"}]
+LEVELS = [{"||"}, {"&&"}, {"|"}, {"&"}, COMPARISONS, {"+", "-"}, {"*", "/", "%", "@"}, {"<<", ">>"}]
 
 
 class Parser:
@@ -389,6 +389,10 @@ class Parser:
             self.no_index_name()
         if not self.at(kind, value):
             want = value or kind
+            if kind == "name" and self.tok.kind == "trit" and self.tok.text:
+                t = self.tok
+                raise TernError(f"{t.text} is a reserved word, the trit '{'-0+'[t.value + 1]}' (Lt / Eq / Gt are "
+                                f"'-' / '0' / '+'): it can't be used as a name", t.pos)
             got = self.tok.value if self.tok.value is not None else self.tok.kind
             raise TernError(f"expected {want!r}, got {got!r}", self.tok.pos)
         return self.advance()
@@ -601,6 +605,8 @@ class Parser:
         if self.at("keyword", "let") and not (self.toks[self.i + 1].kind == "name"
                                               and self.toks[self.i + 2].kind == "op" and self.toks[self.i + 2].value in ("=", ":")):
             self.advance()
+            if self.tok.kind == "trit" and self.tok.text:  # `let Lt = ...`: a reserved word, not a pattern
+                self.expect("name")
             pat = self.pattern(general=True)
             ann = self.opt_ann()
             self.expect("op", "=")

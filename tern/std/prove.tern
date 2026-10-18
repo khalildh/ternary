@@ -1,0 +1,2762 @@
+# The theorem prover: `theorem` statements and loop `invariant`s (LANGUAGE.md §34, docs/adapt.md). Written in
+# tern: the one implementation, run by the interpreter when a file with theorems is parsed (tern/prove.py hands
+# it the theorems and the functions they reach, in the AST interchange format of docs/selfhost.md).
+#
+#   import prove
+#   prove.check_text(text)      # "" when every theorem is proved, else "LINE COL message" for the first that isn't
+#
+# **What a proof is.** tern's int `+ - *` and `<< k` wrap to 40 trits: they are the ring operations of Z/3^40.
+# The prover executes the functions symbolically: values are polynomials over Z/3^40 (sym.Poly) in the theorem's
+# variables (and fresh variables for loops and induction), with the same wrapping, so two polynomials with equal
+# normal forms are equal for every input, wrap-around included. An `if` forks the execution into paths (both
+# sides of a condition it can't decide); a call is inlined; recursion is proved by induction on the theorem's
+# `decreases`; `for` / `while` loops by induction on their `invariant` lines; lists of known length are lists of
+# values. Each `ensures` must hold on every path whose conditions (with `requires`) can be satisfied.
+#
+# **Path conditions** are used only when that is certain: comparisons of a variable with a constant give
+# intervals (`!=` tightens an end; an empty one drops the path, a finite one is checked point by point),
+# comparisons of two variables give equalities and contradictions, and linear facts are decided by
+# Fourier-Motzkin over the integers (exact rationals), with a comparison of wrapped values used as one of
+# integers only where the facts show neither side wraps. Anything else stays possible, which can make a true
+# theorem unprovable, never a false one proved.
+#
+# **Counterexamples.** When a path's obligation is not identically 0, or the prover gives up, the functions run
+# concretely (on ints, every branch decided, loops iterated: the executor's semantics at one point) at probe
+# values of the variables that satisfy `requires` (small ints, powers of 3, the wrap boundary), and a failing
+# input is reported. A concrete run that needs more than STEP_LIMIT statements decides nothing at its point.
+
+import sym
+import sexpr
+from sym import Poly
+from sexpr import SX, SNode, SList, STuple, SStr, SInt, SFloat, SBool, SNil
+
+# A value: an int (a polynomial) or a list of known length (its items, and an identity shared by its aliases).
+type Val = PV(Poly) | LV(list[Val], int)
+
+# One execution path: conditions (op, a, b), how many of them are known satisfiable together, the variables,
+# and the returned value once it returned.
+type Path = { conds: list[(str, Poly, Poly)], ok: int, env: list[(str, Val)], ret: Option[Val] }
+
+# Why the prover gave up, and where.
+type Fail = { msg: str, line: int, col: int }
+
+# A theorem: its variables, requires, ensures (equation, left, right), measure ([] or [m]), the function whose
+# recursive calls it stands for ("" if none) and the measure at its own variables.
+type Th = { name: str, node: SX, params: list[str], requires: list[E], ensures: list[(SX, E, E)], dec: list[E], subject: str, measure: Poly }
+
+# The symbolic executor. ih: the theorem being proved ([] or [th]). hook: the call the induction hypothesis
+# stands for ([] or one). depth: the functions being inlined.
+type Ex = { funcs: map[str, Fn], ih: list[Th], hook: list[(str, list[Val], Poly)], depth: list[str], fresh: list[int] }
+
+# ------------------------------------------------------------------ variables (names <-> sym.Poly variable indices)
+
+let _names: list[str] = []
+let _lists = [0]   # list identities handed out
+
+fn _vid(name) {
+    for i in 0..len(_names) {
+        if _names[i] == name { return i }
+    }
+    push(_names, name)
+    return len(_names) - 1
+}
+
+fn _pvar(name) { return sym.poly_var(_vid(name)) }
+
+# The polynomial that is the variable called name.
+fn var(name) { return _pvar(name) }
+fn _pc(c) { return sym.poly_const(c) }
+fn _vname(i) { return _names[i] }
+
+fn _new_ident() {
+    _lists[0] = _lists[0] + 1
+    return _lists[0]
+}
+
+# A variable as shown: the part of its name before '#'.
+fn _show_var(name) {
+    return match try_find(name, "#") {
+        Some(i) => name[0..i]
+        None => name
+    }
+}
+
+fn _by_name(a, b) { return _vname(a) <=> _vname(b) }
+
+# Variable indices sorted by name.
+fn _sorted_ids(ids) {
+    let out = []
+    for i in ids {
+        push(out, i)
+    }
+    sort_by(out, _by_name)
+    return out
+}
+
+# ------------------------------------------------------------------ showing polynomials
+
+# A coefficient of Z/3^40 as (num, den) with a small den not divisible by 3 (1/2 is -6078832729528464400), when
+# one has a small numerator; else (c, 1).
+fn _fraction(c) {
+    if abs(c) < 1000000 { return (c, 1) }
+    for den in [2, 4, 5, 7, 8, 10, 11, 13, 14, 16, 20, 22, 25, 28, 32, 40, 64] {
+        let num = c * den
+        if abs(num) < 1000000 { return (num, den) }
+    }
+    return (c, 1)
+}
+
+fn _cmp_shown(a, b) { return cmp_then(a.0 <=> b.0, a.1 <=> b.1) }
+
+# Text of a polynomial: "(1/2)x + 1", "i^2 + 2i", "-n + 3" (terms by degree, then by their variables' names).
+fn show(p) {
+    if len(p.keys) == 0 { return "0" }
+    let terms = []
+    for t in 0..len(p.keys) {
+        let names = []
+        for v in p.monos[t] {
+            push(names, _vname(v))
+        }
+        sort(names)
+        push(terms, (-len(names), join(names, " "), names, p.coefs[t]))
+    }
+    sort_by(terms, _cmp_shown)
+    let parts = []
+    for t in terms {
+        let names = t.2
+        let body = []
+        let i = 0
+        while i < len(names) {
+            let j = i
+            while j < len(names) {
+                if names[j] != names[i] { break }
+                j = j + 1
+            }
+            if j - i > 1 {
+                push(body, format("{}^{}", _show_var(names[i]), j - i))
+            } else {
+                push(body, _show_var(names[i]))
+            }
+            i = j
+        }
+        let (num, den) = _fraction(t.3)
+        let mag = abs(num)
+        let coef = str(mag)
+        if den != 1 { coef = format("{}/{}", mag, den) }
+        let term = coef
+        if len(names) > 0 {
+            if coef == "1" {
+                term = join(body, " ")
+            } else if den != 1 {
+                term = "(" + coef + ")" + join(body, " ")
+            } else {
+                term = coef + join(body, " ")
+            }
+        }
+        if num < 0 { push(parts, "- " + term) } else { push(parts, "+ " + term) }
+    }
+    let s = join(parts, " ")
+    if starts_with(s, "+ ") { return s[2..len(s)] }
+    return "-" + s[2..len(s)]
+}
+
+fn _show_vals(vals) {
+    let parts = []
+    for v in vals {
+        push(parts, _show_val(v))
+    }
+    return join(parts, ", ")
+}
+
+fn _show_val(v) {
+    return match v {
+        PV(p) => show(p)
+        LV(_, _) => "a list"
+    }
+}
+
+# c^-1 in Z/3^40 (c not a multiple of 3): Newton's iteration x <- x (2 - c x) doubles the trits that are right,
+# and tern's wrapping arithmetic is exactly Z/3^40.
+fn inverse(c) {
+    let x = c % 3   # 1 or -1: its own inverse mod 3
+    for _ in 0..6 {
+        x = x * (2 - c * x)
+    }
+    return x
+}
+
+# ------------------------------------------------------------------ polynomial helpers
+
+fn _const(p) { return sym.poly_constant(p) }
+
+fn _is_zero(p) { return len(p.keys) == 0 }
+
+fn _vars_of(p) { return sym.poly_vars(p) }
+
+# The coefficient of the monomial that is exactly the variable x.
+fn _lin_coef(p, x) {
+    for t in 0..len(p.keys) {
+        let m = p.monos[t]
+        if len(m) == 1 {
+            if m[0] == x { return p.coefs[t] }
+        }
+    }
+    return 0
+}
+
+# Does x occur in a monomial other than x itself?
+fn _occurs_nonlinear(p, x) {
+    for m in p.monos {
+        if len(m) != 1 {
+            if has(m, x) { return true }
+        }
+    }
+    return false
+}
+
+# d == 0 solved for the first candidate x (in order) that appears only as c * x (c not a multiple of 3), in
+# terms of the rest: Some((x, value)). others: unknowns the value may not contain ([] for none).
+fn _solve(d, cands, others) {
+    for x in cands {
+        let lin = _lin_coef(d, x)
+        if lin != 0 & lin % 3 != 0 {
+            if _occurs_nonlinear(d, x) == false {
+                let rest = sym.poly_sub(d, sym.poly_scale(sym.poly_var(x), lin))
+                let rv = _vars_of(rest)
+                let clash = false
+                for u in others {
+                    if has(rv, u) { clash = true }
+                }
+                if clash == false { return Some((x, sym.poly_scale(rest, -inverse(lin)))) }
+            }
+        }
+    }
+    return None
+}
+
+# ------------------------------------------------------------------ conditions
+
+fn _flip(op) {
+    if op == "<" { return ">=" }
+    if op == "<=" { return ">" }
+    if op == ">" { return "<=" }
+    if op == ">=" { return "<" }
+    if op == "==" { return "!=" }
+    return "=="
+}
+
+fn _mirror(op) {
+    if op == "<" { return ">" }
+    if op == "<=" { return ">=" }
+    if op == ">" { return "<" }
+    if op == ">=" { return "<=" }
+    return op
+}
+
+fn _is_cmp(op) { return op == "<" | op == "<=" | op == ">" | op == ">=" | op == "==" | op == "!=" }
+
+fn _cmp(op, a, b) {
+    if op == "<" { return a < b }
+    if op == "<=" { return a <= b }
+    if op == ">" { return a > b }
+    if op == ">=" { return a >= b }
+    if op == "==" { return a == b }
+    return a != b
+}
+
+# False only when the conditions certainly can't all hold: an empty interval for a variable, two variables in
+# contradicting order, a false comparison of constants, or linear facts with no integer solution.
+fn feasible(conds) {
+    if is_none(intervals(conds)) { return false }
+    if is_none(equalities(conds)) { return false }
+    for (op, a, b) in conds {   # a != b where the facts force a == b
+        if op == "!=" {
+            if entails(conds, "==", a, b) { return false }
+        }
+    }
+    return infeasible(lin_constraints(conds)) == false
+}
+
+# The path, with its conditions checked: (feasible, the path remembering it).
+fn _check_path(p) {
+    if p.ok == len(p.conds) { return (true, p) }
+    if feasible(p.conds) { return (true, Path { ok: len(p.conds), ..p }) }
+    return (false, p)
+}
+
+fn _feasible_paths(paths) {
+    let out = []
+    for p in paths {
+        let (ok, q) = _check_path(p)
+        if ok { push(out, q) }
+    }
+    return out
+}
+
+# [(v, u)]: variable v is u (u == v, or u <= v together with u >= v), in the order the pairs first appear; None
+# when two conditions contradict each other (u < v with u >= v, or u != v with u == v).
+fn equalities(conds) {
+    let pairs = []
+    let opss = []
+    for (op0, a, b) in conds {
+        let op = op0
+        match (sym.poly_as_var(a), sym.poly_as_var(b)) {
+            (Some(u0), Some(v0)) => {
+                if u0 != v0 {
+                    let u = u0
+                    let v = v0
+                    if _vname(u) > _vname(v) {
+                        u = v0
+                        v = u0
+                        op = _mirror(op)
+                    }
+                    let found = -1
+                    for i in 0..len(pairs) {
+                        if pairs[i] == (u, v) { found = i }
+                    }
+                    if found < 0 {
+                        push(pairs, (u, v))
+                        push(opss, [op])
+                    } else {
+                        if has(opss[found], op) == false { push(opss[found], op) }
+                    }
+                }
+            }
+            _ => ()
+        }
+    }
+    let eq = []
+    for i in 0..len(pairs) {
+        let ops = opss[i]
+        let le = has(ops, "<=") | has(ops, "<") | has(ops, "==")
+        let ge = has(ops, ">=") | has(ops, ">") | has(ops, "==")
+        if (has(ops, "<") & ge) | (has(ops, ">") & le) | (has(ops, "!=") & has(ops, "==")) { return None }
+        if (le & ge) | has(ops, "==") {
+            if has(ops, "!=") { return None }
+            let (u, v) = pairs[i]
+            let at = -1
+            for j in 0..len(eq) {
+                if eq[j].0 == v { at = j }
+            }
+            if at < 0 { push(eq, (v, u)) } else { eq[at] = (v, u) }
+        }
+    }
+    return Some(eq)
+}
+
+# [(v, lo, hi)] allowed by the comparisons of variables with constants, or None when the conditions certainly
+# can't all hold (an empty interval, or a false comparison of two constants).
+fn intervals(conds) {
+    let vs: list[int] = []
+    let los: list[int] = []
+    let his: list[int] = []
+    let nes: list[list[int]] = []
+    let bad = false
+    for (op0, a, b) in conds {
+        let ca = _const(a)
+        let cb = _const(b)
+        if is_some(ca) & is_some(cb) {
+            if _cmp(op0, unwrap(ca), unwrap(cb)) == false { return None }
+        } else {
+            let var = -1
+            let k = 0
+            let op = op0
+            match (sym.poly_as_var(a), cb) {
+                (Some(x), Some(c)) => {
+                    var = x
+                    k = c
+                }
+                _ => ()
+            }
+            if var < 0 {
+                match (sym.poly_as_var(b), ca) {
+                    (Some(x), Some(c)) => {
+                        var = x
+                        k = c
+                        op = _mirror(op0)
+                    }
+                    _ => ()
+                }
+            }
+            if var >= 0 {
+                let at = -1
+                for i in 0..len(vs) {
+                    if vs[i] == var { at = i }
+                }
+                if at < 0 {
+                    push(vs, var)
+                    push(los, -INT_MAX)
+                    push(his, INT_MAX)
+                    let none: list[int] = []
+                    push(nes, none)
+                    at = len(vs) - 1
+                }
+                if op == "<" {
+                    if k == -INT_MAX { bad = true } else { his[at] = min(his[at], k - 1) }
+                } else if op == "<=" {
+                    his[at] = min(his[at], k)
+                } else if op == ">" {
+                    if k == INT_MAX { bad = true } else { los[at] = max(los[at], k + 1) }
+                } else if op == ">=" {
+                    los[at] = max(los[at], k)
+                } else if op == "==" {
+                    los[at] = max(los[at], k)
+                    his[at] = min(his[at], k)
+                } else {
+                    push(nes[at], k)
+                }
+            }
+        }
+    }
+    if bad { return None }
+    let out = []
+    for i in 0..len(vs) {
+        let lo = los[i]
+        let hi = his[i]
+        while lo <= hi & has(nes[i], lo) {
+            if lo == INT_MAX { return None }
+            lo = lo + 1
+        }
+        while lo <= hi & has(nes[i], hi) {
+            if hi == -INT_MAX { return None }
+            hi = hi - 1
+        }
+        if lo > hi { return None }
+        push(out, (vs[i], lo, hi))
+    }
+    return Some(out)
+}
+
+fn _box_of(box, v) {
+    for (x, lo, hi) in box {
+        if x == v { return Some((lo, hi)) }
+    }
+    return None
+}
+
+# ------------------------------------------------------------------ linear arithmetic (Fourier-Motzkin)
+#
+# Facts are linear constraints over the *integer values* of the variables: sum(cs[i] * vs[i]) + k <= 0, with
+# exact rationals (the numbers grow past 40 trits). Every variable holds a 40-trit value, so
+# -INT_MAX <= v <= INT_MAX is an axiom. A condition compares wrapped values; it says the same about the integers
+# its sides denote only when neither side wrapped. A side that is a variable, minus a variable or a constant
+# never wraps; any other linear side is used only after the exact facts prove it stays within
+# -INT_MAX..INT_MAX. Infeasibility is decided over the rationals (sound for integers), with strict inequalities
+# tightened (a < b is a - b + 1 <= 0) and each derived constraint divided by the gcd of its coefficients with
+# the constant rounded up (sound for integers).
+
+# sum(cs[i] * vs[i]) + k, vs ascending
+type Lin = { vs: list[int], cs: list[rational], k: rational }
+
+let _R0 = rational(0)
+let _R1 = rational(1)
+let _RMAX = rational(INT_MAX)
+let SMALL = 1000000000000
+let FM_LIMIT = 3000
+let STEP_LIMIT = 5000   # statements a concrete run may execute
+
+fn _cmp_pair(a, b) { return a.0 <=> b.0 }
+
+# Lin from unsorted (var, coef) pairs: sorted, merged, zeros dropped.
+fn _lin(pairs, k) {
+    let ps = []
+    for p in pairs {
+        push(ps, p)
+    }
+    sort_by(ps, _cmp_pair)
+    let vs: list[int] = []
+    let cs: list[rational] = []
+    let i = 0
+    while i < len(ps) {
+        let v = ps[i].0
+        let c = ps[i].1
+        let j = i + 1
+        while j < len(ps) {
+            if ps[j].0 != v { break }
+            c = c + ps[j].1
+            j = j + 1
+        }
+        if c != _R0 {
+            push(vs, v)
+            push(cs, c)
+        }
+        i = j
+    }
+    return Lin { vs: vs, cs: cs, k: k }
+}
+
+# p as a Lin when it has degree <= 1 and small coefficients (its integer meaning), else None.
+fn linear(p) {
+    let pairs = []
+    let k = _R0
+    for t in 0..len(p.keys) {
+        let c = p.coefs[t]
+        if abs(c) > SMALL { return None }
+        let m = p.monos[t]
+        if len(m) == 0 {
+            k = rational(c)
+        } else if len(m) == 1 {
+            push(pairs, (m[0], rational(c)))
+        } else {
+            return None
+        }
+    }
+    return Some(_lin(pairs, k))
+}
+
+# A side that never wraps: a constant, a variable or minus a variable.
+fn _exact(p) {
+    if is_some(_const(p)) { return true }
+    if len(p.keys) == 1 {
+        if len(p.monos[0]) == 1 & (p.coefs[0] == 1 | p.coefs[0] == -1) { return true }
+    }
+    return false
+}
+
+# sign * (la - lb) + k as a constraint.
+fn _diff(la, lb, k, sign) {
+    let s = rational(sign)
+    let pairs = []
+    for i in 0..len(la.vs) {
+        push(pairs, (la.vs[i], s * la.cs[i]))
+    }
+    for i in 0..len(lb.vs) {
+        push(pairs, (lb.vs[i], -(s * lb.cs[i])))
+    }
+    return _lin(pairs, s * (la.k - lb.k) + rational(k))
+}
+
+# Constraints saying la op lb (integers).
+fn _ineq(op, la, lb) {
+    let out: list[Lin] = []
+    if op == "<" { push(out, _diff(la, lb, 1, 1)) }
+    if op == "<=" { push(out, _diff(la, lb, 0, 1)) }
+    if op == ">" { push(out, _diff(la, lb, 1, -1)) }
+    if op == ">=" { push(out, _diff(la, lb, 0, -1)) }
+    if op == "==" {
+        push(out, _diff(la, lb, 0, 1))
+        push(out, _diff(la, lb, 0, -1))
+    }
+    return out
+}
+
+fn _with_all(xs, ys) {
+    let out = []
+    for x in xs {
+        push(out, x)
+    }
+    for y in ys {
+        push(out, y)
+    }
+    return out
+}
+
+fn _with(xs, y) {
+    let out = []
+    for x in xs {
+        push(out, x)
+    }
+    push(out, y)
+    return out
+}
+
+fn _cond_vars(conds) {
+    let vs: list[int] = []
+    for (_, a, b) in conds {
+        for v in _vars_of(a) {
+            if has(vs, v) == false { push(vs, v) }
+        }
+        for v in _vars_of(b) {
+            if has(vs, v) == false { push(vs, v) }
+        }
+    }
+    return _sorted_ids(vs)
+}
+
+fn lin_constraints(conds) {
+    let base: list[Lin] = []
+    let box = unwrap_or(intervals(conds), [])
+    for v in _cond_vars(conds) {
+        let (lo, hi) = unwrap_or(_box_of(box, v), (-INT_MAX, INT_MAX))
+        push(base, Lin { vs: [v], cs: [_R1], k: -rational(hi) })
+        push(base, Lin { vs: [v], cs: [-_R1], k: rational(lo) })
+    }
+    let later = []
+    for (op, a, b) in conds {
+        match (linear(a), linear(b)) {
+            (Some(la), Some(lb)) => {
+                if _exact(a) & _exact(b) {
+                    for c in _ineq(op, la, lb) {
+                        push(base, c)
+                    }
+                } else {
+                    push(later, (op, a, b, la, lb))
+                }
+            }
+            _ => ()
+        }
+    }
+    for (op, a, b, la, lb) in later {
+        if _exact(a) | in_range(base, la) {
+            if _exact(b) | in_range(base, lb) {
+                for c in _ineq(op, la, lb) {
+                    push(base, c)
+                }
+            }
+        }
+    }
+    return base
+}
+
+# Do the constraints keep the integer la within -INT_MAX..INT_MAX?
+fn in_range(cons, la) {
+    let empty: list[(int, rational)] = []
+    let top = _lin(empty, _RMAX)
+    if infeasible(_with(cons, _diff(top, la, 1, 1))) == false { return false }
+    return infeasible(_with(cons, _diff(la, _lin(empty, -_RMAX), 1, 1)))
+}
+
+fn _igcd(a, b) {
+    let x = abs(a)
+    let y = abs(b)
+    while y != 0 {
+        let r = x % y
+        x = y
+        y = abs(r)
+    }
+    return x
+}
+
+# ceil(k / g) for g >= 2 (exactly; k unchanged but divided when it is beyond the 40-trit range).
+fn _ceil_div(k, g) {
+    let q = k / rational(g)
+    if q > rational(INT_MAX - 2) | q < rational(-INT_MAX + 2) { return q }
+    let n = int(q)
+    if rational(n) < q { n = n + 1 }
+    return rational(n)
+}
+
+# The constraint divided by the gcd of its coefficients, the constant rounded up (integers).
+fn _gcd_norm(c) {
+    let g = 0
+    for x in c.cs {
+        if x > _RMAX | x < -_RMAX { return c }
+        g = _igcd(g, int(x))
+    }
+    if g <= 1 { return c }
+    let cs = []
+    for x in c.cs {
+        push(cs, x / rational(g))
+    }
+    return Lin { vs: c.vs, cs: cs, k: _ceil_div(c.k, g) }
+}
+
+fn _key(c) {
+    let parts = []
+    for i in 0..len(c.vs) {
+        push(parts, format("{}:{}", c.vs[i], c.cs[i]))
+    }
+    return join(parts, " ")
+}
+
+fn _coef_of(c, v) {
+    for i in 0..len(c.vs) {
+        if c.vs[i] == v { return c.cs[i] }
+    }
+    return _R0
+}
+
+# Add constraint c to (keys, cons, index): the tighter of two with the same left side (the larger k) stays.
+fn _fm_add(cons, index, c) {
+    let key = _key(c)
+    match map_get(index, key) {
+        Some(i) => {
+            if c.k > cons[i].k { cons[i] = c }
+        }
+        None => {
+            map_set(index, key, len(cons))
+            push(cons, c)
+        }
+    }
+}
+
+# True when the linear constraints certainly have no integer solution (Fourier-Motzkin; false when unsure).
+fn infeasible(input) {
+    let cur: list[Lin] = []
+    let index = map_new()
+    for c0 in input {
+        if len(c0.vs) == 0 {
+            if c0.k > _R0 { return true }
+        } else {
+            _fm_add(cur, index, _gcd_norm(c0))
+        }
+    }
+    while len(cur) > 0 {
+        let vs: list[int] = []
+        for c in cur {
+            for v in c.vs {
+                if has(vs, v) == false { push(vs, v) }
+            }
+        }
+        sort(vs)
+        let best = vs[0]
+        let best_cost = 0
+        let first = true
+        for v in vs {
+            let pos = 0
+            let neg = 0
+            for c in cur {
+                let x = _coef_of(c, v)
+                if x > _R0 { pos = pos + 1 }
+                if x < _R0 { neg = neg + 1 }
+            }
+            let cost = pos * neg - pos - neg
+            if first | cost < best_cost {
+                best = v
+                best_cost = cost
+                first = false
+            }
+        }
+        let v = best
+        let pos = []
+        let neg = []
+        let nxt: list[Lin] = []
+        let nindex = map_new()
+        for c in cur {
+            let x = _coef_of(c, v)
+            if x > _R0 {
+                push(pos, c)
+            } else if x < _R0 {
+                push(neg, c)
+            } else {
+                _fm_add(nxt, nindex, c)
+            }
+        }
+        for cp in pos {
+            for cn in neg {
+                let a = _coef_of(cp, v)
+                let b = -_coef_of(cn, v)
+                let pairs = []
+                for i in 0..len(cp.vs) {
+                    if cp.vs[i] != v { push(pairs, (cp.vs[i], b * cp.cs[i])) }
+                }
+                for i in 0..len(cn.vs) {
+                    if cn.vs[i] != v { push(pairs, (cn.vs[i], a * cn.cs[i])) }
+                }
+                let c = _lin(pairs, b * cp.k + a * cn.k)
+                if len(c.vs) == 0 {
+                    if c.k > _R0 { return true }
+                } else {
+                    _fm_add(nxt, nindex, _gcd_norm(c))
+                    if len(nxt) > FM_LIMIT { return false }
+                }
+            }
+        }
+        cur = nxt
+    }
+    return false
+}
+
+# Do the conditions guarantee the wrapped comparison a op b?
+fn entails(conds, op, a, b) {
+    let ca = _const(a)
+    let cb = _const(b)
+    if is_some(ca) & is_some(cb) { return _cmp(op, unwrap(ca), unwrap(cb)) }
+    if op == "==" {
+        if _is_zero(sym.poly_sub(a, b)) { return true }
+    }
+    if op == "!=" { return false }
+    return match (linear(a), linear(b)) {
+        (Some(la), Some(lb)) => _entails_lin(conds, op, a, b, la, lb)
+        _ => false
+    }
+}
+
+fn _entails_lin(conds, op, a, b, la, lb) {
+    let cons = lin_constraints(conds)
+    if _exact(a) == false {
+        if in_range(cons, la) == false { return false }
+    }
+    if _exact(b) == false {
+        if in_range(cons, lb) == false { return false }
+    }
+    if op == "==" {
+        if entails(conds, "<=", a, b) == false { return false }
+        return entails(conds, ">=", a, b)
+    }
+    return infeasible(_with_all(cons, _ineq(_flip(op), la, lb)))
+}
+
+# Do the conditions make the linear d 0 as an integer (then also its wrapped value)?
+fn math_zero(conds, d) {
+    return match linear(d) {
+        Some(ld) => _math_zero(conds, ld)
+        None => false
+    }
+}
+
+fn _math_zero(conds, ld) {
+    let cons = lin_constraints(conds)
+    let empty: list[(int, rational)] = []
+    let zero = _lin(empty, _R0)
+    if infeasible(_with_all(cons, _ineq("<", ld, zero))) == false { return false }
+    return infeasible(_with_all(cons, _ineq(">", ld, zero)))
+}
+
+# [(v, k)] for the variables among vs that the conditions fix to one value k: an interval of one point, or an
+# end of v's interval that the linear facts show is also its other end (v <= 0 with -v <= 0).
+fn pinned(conds, vs) {
+    let box = unwrap_or(intervals(conds), [])
+    let out = []
+    let cons = []
+    let have_cons = false
+    for v in vs {
+        match _box_of(box, v) {
+            Some((lo, hi)) => {
+                if lo == hi {
+                    push(out, (v, lo))
+                } else {
+                    if have_cons == false {
+                        cons = lin_constraints(conds)
+                        have_cons = true
+                    }
+                    let done = false
+                    for k in [lo, hi] {
+                        if done == false & abs(k) < INT_MAX {
+                            if infeasible(_with(cons, _lin([(v, _R1)], rational(1 - k)))) {
+                                if infeasible(_with(cons, _lin([(v, -_R1)], rational(k + 1)))) {
+                                    push(out, (v, k))
+                                    done = true
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            None => ()
+        }
+    }
+    return out
+}
+
+# Is d zero at every point the conditions allow? True only when shown: d is 0 as a polynomial; or after
+# substituting variables the conditions make equal (or fix to a constant); or the linear facts force d to 0; or
+# every variable of d is confined to a finite interval (at most `limit` points in all) and d is 0 at each point.
+fn zero_on(d0, conds, limit) {
+    let d = d0
+    if _is_zero(d) { return true }
+    for (v, u) in unwrap_or(equalities(conds), []) {
+        d = sym.poly_subst(d, v, sym.poly_var(u))
+    }
+    for (v, k) in pinned(conds, _sorted_ids(_vars_of(d))) {
+        d = sym.poly_subst(d, v, _pc(k))
+    }
+    if _is_zero(d) { return true }
+    if math_zero(conds, d) { return true }
+    if len(_vars_of(d)) > 0 & len(conds) > 0 {   # variables equal by the linear facts (derived, not stated)
+        let cons = lin_constraints(conds)
+        let others = _cond_vars(conds)
+        for u in _sorted_ids(_vars_of(d)) {
+            let done = false
+            for v in others {
+                if done == false & v != u {
+                    if infeasible(_with(cons, _lin([(u, _R1), (v, -_R1)], _R1))) {
+                        if infeasible(_with(cons, _lin([(u, -_R1), (v, _R1)], _R1))) {
+                            d = sym.poly_subst(d, u, sym.poly_var(v))
+                            done = true
+                        }
+                    }
+                }
+            }
+        }
+        if _is_zero(d) { return true }
+        if math_zero(conds, d) { return true }
+    }
+    let box = unwrap_or(intervals(conds), [])
+    let names = _sorted_ids(_vars_of(d))
+    let los = []
+    let his = []
+    let size = _R1
+    for v in names {
+        match _box_of(box, v) {
+            Some((lo, hi)) => {
+                push(los, lo)
+                push(his, hi)
+                size = size * (rational(hi) - rational(lo) + _R1)
+            }
+            None => {
+                size = rational(limit + 1)
+            }
+        }
+    }
+    if size > rational(limit) { return false }
+    let env = []
+    for _ in 0..len(_names) {
+        push(env, 0)
+    }
+    let pt = []
+    for lo in los {
+        push(pt, lo)
+    }
+    while true {   # every point, the last variable fastest
+        for i in 0..len(names) {
+            env[names[i]] = pt[i]
+        }
+        if sym.poly_eval(d, env) != 0 { return false }
+        let i = len(names) - 1
+        while i >= 0 {
+            if pt[i] < his[i] {
+                pt[i] = pt[i] + 1
+                break
+            }
+            pt[i] = los[i]
+            i = i - 1
+        }
+        if i < 0 { return true }
+    }
+    return true
+}
+
+# ------------------------------------------------------------------ the AST (sexpr's SX)
+
+fn _k(n) { return sexpr.kind(n) }
+fn _f(n, i) { return sexpr.field(n, i) }
+fn _fs(n, i) { return sexpr.str_of(sexpr.field(n, i)) }
+fn _fl(n, i) { return sexpr.items(sexpr.field(n, i)) }
+
+fn _is_nil(x) {
+    return match x {
+        SNil => true
+        _ => false
+    }
+}
+
+fn _fail(msg, n) { return Fail { msg: msg, line: sexpr.line(n), col: sexpr.col(n) } }
+
+fn _int_lit(n) {
+    if sexpr.kind(n) != "Literal" { return None }
+    return match sexpr.field(n, 0) {
+        SInt(v) => Some(v)
+        _ => None
+    }
+}
+
+# The called function's name ("" when the callee is not a name).
+fn _call_name(n) {
+    let f = _f(n, 0)
+    if _k(f) == "Name" { return _fs(f, 0) }
+    return ""
+}
+
+fn _lower(s) {
+    let out = []
+    for i in 0..len(s) {
+        let c = s[i]
+        if c >= 65 & c <= 90 { push(out, chr(c + 32)) } else { push(out, s[i..i + 1]) }
+    }
+    return join(out, "")
+}
+
+fn _what(n) {
+    let k = _k(n)
+    if k == "Binary" { return "operator " + _fs(n, 0) }
+    if k == "Call" {
+        if _call_name(n) != "" { return format("a call of {}()", _call_name(n)) }
+    }
+    if k == "Literal" { return "this literal" }
+    if k == "While" { return "`while`" }
+    if k == "For" { return "this `for` (over a collection)" }
+    if k == "Index" { return "indexing" }
+    return _lower(k)
+}
+
+# Short source text of an expression (for messages).
+fn src(n) {
+    let k = _k(n)
+    if k == "Literal" {
+        return match _f(n, 0) {
+            SInt(v) => str(v)
+            SStr(s) => s
+            SFloat(s) => s
+            SBool(b) => match b {
+                true => "True"
+                _ => "False"
+            }
+            _ => "None"
+        }
+    }
+    if k == "Name" { return _fs(n, 0) }
+    if k == "Unary" { return "-" + src(_f(n, 1)) }
+    if k == "Binary" { return format("{} {} {}", src(_f(n, 1)), _fs(n, 0), src(_f(n, 2))) }
+    if k == "Call" {
+        if _call_name(n) != "" {
+            let parts = []
+            for a in _fl(n, 1) {
+                push(parts, src(a))
+            }
+            return format("{}({})", _call_name(n), join(parts, ", "))
+        }
+    }
+    return "..."
+}
+
+# The nodes under n (n first), in the order of a stack walk: the last field's subtree first.
+fn walk(n) {
+    let out: list[SX] = []
+    let stack = [n]
+    while len(stack) > 0 {
+        let x = pop(stack)
+        match x {
+            SNode(_, _, _, fs, _) => {
+                push(out, x)
+                for f in fs {
+                    match f {
+                        SNode(_, _, _, _, _) => push(stack, f)
+                        SList(items) => {
+                            for i in items {
+                                push(stack, i)
+                            }
+                        }
+                        _ => ()
+                    }
+                }
+            }
+            _ => ()
+        }
+    }
+    return out
+}
+
+fn _assigned(stmts) {
+    let out: list[str] = []
+    for s in stmts {
+        for n in walk(_ssx(s)) {
+            if _k(n) == "Assign" {
+                if has(out, _fs(n, 0)) == false { push(out, _fs(n, 0)) }
+            }
+        }
+    }
+    return out
+}
+
+fn _has_exit(s) {
+    for n in walk(s) {
+        let k = _k(n)
+        if k == "Return" | k == "Break" | k == "Continue" { return true }
+    }
+    return false
+}
+
+# ------------------------------------------------------------------ the AST the executor runs
+#
+# The functions and theorems are converted once from the interchange form into these types (each node keeps its
+# SX for positions and messages). Anything outside the prover becomes EOther / SOther: an error only when it runs.
+
+# A variable has a slot: its index among the variables of its function (or theorem), -1 for a name that is never
+# one (a global, a function), for the concrete runs.
+type E = ELit(SX, int) | EName(SX, str, int) | ENeg(SX, E) | EAdd(SX, E, E) | ESub(SX, E, E) | EMul(SX, E, E) | EShl(SX, E, int) | EList(SX, list[E]) | EIndex(SX, E, E) | ECall(SX, str, list[E], int) | ECmp(SX, str, E, E) | EAnd(SX, E, E) | EAndThen(SX, E, E) | EOrElse(SX, E, E) | ELogic(SX, int) | EOther(SX)
+
+# Statements. Loops carry their invariants and their measure ([] or [m]).
+type S = SLet(SX, str, E, int) | SAssign(SX, str, E, int) | SReturn(SX, E) | SIf(SX, E, list[S], list[S], logic) | SSet(SX, str, E, E, int) | SPush(SX, str, E, int) | SFor(SX, str, E, E, list[S], list[E], list[E], int) | SForIn(SX, str, E, list[S], list[E], list[E], int) | SWhile(SX, E, list[S], list[E], list[E]) | SMark(SX) | SOther(SX)
+
+# A function of the file.
+type Fn = { sx: SX, name: str, params: list[str], body: list[S], nslots: int }
+
+fn _esx(e) {
+    return match e {
+        ELit(x, _) => x
+        EName(x, _, _) => x
+        ENeg(x, _) => x
+        EAdd(x, _, _) => x
+        ESub(x, _, _) => x
+        EMul(x, _, _) => x
+        EShl(x, _, _) => x
+        EList(x, _) => x
+        EIndex(x, _, _) => x
+        ECall(x, _, _, _) => x
+        ECmp(x, _, _, _) => x
+        EAnd(x, _, _) => x
+        EAndThen(x, _, _) => x
+        EOrElse(x, _, _) => x
+        ELogic(x, _) => x
+        EOther(x) => x
+    }
+}
+
+fn _ssx(s) {
+    return match s {
+        SLet(x, _, _, _) => x
+        SAssign(x, _, _, _) => x
+        SReturn(x, _) => x
+        SIf(x, _, _, _, _) => x
+        SSet(x, _, _, _, _) => x
+        SPush(x, _, _, _) => x
+        SFor(x, _, _, _, _, _, _, _) => x
+        SForIn(x, _, _, _, _, _, _) => x
+        SWhile(x, _, _, _, _) => x
+        SMark(x) => x
+        SOther(x) => x
+    }
+}
+
+fn _exprs(xs, slots) {
+    let out: list[E] = []
+    for x in xs {
+        push(out, to_e(x, slots))
+    }
+    return out
+}
+
+fn _slot(slots, name) {
+    for i in 0..len(slots) {
+        if slots[i] == name { return i }
+    }
+    return -1
+}
+
+# The variables of a function: its parameters, then every name it binds (let, assignment, loop variable).
+fn _slots_of(params, body) {
+    let slots: list[str] = []
+    for p in params {
+        push(slots, p)
+    }
+    for n in walk(body) {
+        let k = _k(n)
+        if k == "Let" | k == "Assign" | k == "For" {
+            if has(slots, _fs(n, 0)) == false { push(slots, _fs(n, 0)) }
+        }
+    }
+    return slots
+}
+
+fn to_e(n, slots) {
+    let k = _k(n)
+    let lit = _int_lit(n)
+    if is_some(lit) { return ELit(n, unwrap(lit)) }
+    if k == "Name" { return EName(n, _fs(n, 0), _slot(slots, _fs(n, 0))) }
+    if k == "Unary" {
+        if _fs(n, 0) == "-" { return ENeg(n, to_e(_f(n, 1), slots)) }
+    }
+    if k == "Binary" {
+        let op = _fs(n, 0)
+        if op == "+" { return EAdd(n, to_e(_f(n, 1), slots), to_e(_f(n, 2), slots)) }
+        if op == "-" { return ESub(n, to_e(_f(n, 1), slots), to_e(_f(n, 2), slots)) }
+        if op == "*" { return EMul(n, to_e(_f(n, 1), slots), to_e(_f(n, 2), slots)) }
+        if op == "&" { return EAnd(n, to_e(_f(n, 1), slots), to_e(_f(n, 2), slots)) }
+        if op == "&&" { return EAndThen(n, to_e(_f(n, 1), slots), to_e(_f(n, 2), slots)) }
+        if op == "||" { return EOrElse(n, to_e(_f(n, 1), slots), to_e(_f(n, 2), slots)) }
+        if op == "|" { return EOrElse(n, to_e(_f(n, 1), slots), to_e(_f(n, 2), slots)) }   # same truth on the prover's pure conditions
+        if _is_cmp(op) { return ECmp(n, op, to_e(_f(n, 1), slots), to_e(_f(n, 2), slots)) }
+        if op == "<<" {
+            let r = _int_lit(_f(n, 2))
+            if is_some(r) {
+                if unwrap(r) >= 0 { return EShl(n, to_e(_f(n, 1), slots), unwrap(r)) }
+            }
+        }
+    }
+    if k == "ListLit" { return EList(n, _exprs(_fl(n, 0), slots)) }
+    if k == "Index" { return EIndex(n, to_e(_f(n, 0), slots), to_e(_f(n, 1), slots)) }
+    if k == "Call" {
+        if _call_name(n) != "" { return ECall(n, _call_name(n), _exprs(_fl(n, 1), slots), _slot(slots, _call_name(n))) }
+    }
+    if k == "LogicLit" { return ELogic(n, sexpr.int_of(_f(n, 0))) }
+    return EOther(n)
+}
+
+fn _block(b, funcs, slots) {
+    let out: list[S] = []
+    for s in sexpr.items(_f(b, 0)) {
+        push(out, to_s(s, funcs, slots))
+    }
+    return out
+}
+
+fn _loop_parts(body, slots) {
+    let invs: list[E] = []
+    let ms: list[E] = []
+    for x in sexpr.items(_f(body, 0)) {
+        let inv = sexpr.marker(x, "invariant")
+        if _is_nil(inv) == false { push(invs, to_e(inv, slots)) }
+        let m = sexpr.marker(x, "decreases")
+        if _is_nil(m) == false & len(ms) == 0 { push(ms, to_e(m, slots)) }
+    }
+    return (invs, ms)
+}
+
+# funcs: the names of the file's functions (a function called push shadows the builtin).
+fn to_s(n, funcs, slots) {
+    let k = _k(n)
+    if k == "Let" {
+        if _is_nil(_f(n, 2)) { return SLet(n, _fs(n, 0), to_e(_f(n, 1), slots), _slot(slots, _fs(n, 0))) }
+    }
+    if k == "Assign" { return SAssign(n, _fs(n, 0), to_e(_f(n, 1), slots), _slot(slots, _fs(n, 0))) }
+    if k == "Return" {
+        if _is_nil(_f(n, 0)) == false { return SReturn(n, to_e(_f(n, 0), slots)) }
+    }
+    if k == "If" {
+        let other = _f(n, 2)
+        let orelse: list[S] = []
+        if _is_nil(other) == false {
+            if _k(other) == "Block" { orelse = _block(other, funcs, slots) } else { push(orelse, to_s(other, funcs, slots)) }
+        }
+        return SIf(n, to_e(_f(n, 0), slots), _block(_f(n, 1), funcs, slots), orelse, _is_nil(other) == false)
+    }
+    if k == "SetIndex" {
+        if _k(_f(n, 0)) == "Name" { return SSet(n, _fs(_f(n, 0), 0), to_e(_f(n, 1), slots), to_e(_f(n, 2), slots), _slot(slots, _fs(_f(n, 0), 0))) }
+    }
+    if k == "Call" {
+        let args = _fl(n, 1)
+        if _call_name(n) == "push" & len(args) == 2 & has(funcs, "push") == false {
+            if _k(args[0]) == "Name" { return SPush(n, _fs(args[0], 0), to_e(args[1], slots), _slot(slots, _fs(args[0], 0))) }
+        }
+    }
+    if k == "For" {
+        let (invs, ms) = _loop_parts(_f(n, 3), slots)
+        let body = _block(_f(n, 3), funcs, slots)
+        if _is_nil(_f(n, 2)) { return SForIn(n, _fs(n, 0), to_e(_f(n, 1), slots), body, invs, ms, _slot(slots, _fs(n, 0))) }
+        return SFor(n, _fs(n, 0), to_e(_f(n, 1), slots), to_e(_f(n, 2), slots), body, invs, ms, _slot(slots, _fs(n, 0)))
+    }
+    if k == "While" {
+        let (invs, ms) = _loop_parts(_f(n, 1), slots)
+        return SWhile(n, to_e(_f(n, 0), slots), _block(_f(n, 1), funcs, slots), invs, ms)
+    }
+    if _is_nil(sexpr.marker(n, "invariant")) == false | _is_nil(sexpr.marker(n, "decreases")) == false {
+        return SMark(n)
+    }
+    return SOther(n)
+}
+
+fn to_fn(n, funcs) {
+    let params: list[str] = []
+    for p in _fl(n, 1) {
+        push(params, sexpr.str_of(p))
+    }
+    let slots = _slots_of(params, _f(n, 2))
+    return Fn { sx: n, name: _fs(n, 0), params: params, body: _block(_f(n, 2), funcs, slots), nslots: len(slots) }
+}
+
+# ------------------------------------------------------------------ paths and environments
+
+fn _path(conds, env) { return Path { conds: conds, ok: 0, env: env, ret: None } }
+
+fn _empty_env() {
+    let env: list[(str, Val)] = []
+    return env
+}
+
+fn _no_conds() {
+    let c: list[(str, Poly, Poly)] = []
+    return c
+}
+
+fn _env_get(env, name) {
+    for (k, v) in env {
+        if k == name { return Some(v) }
+    }
+    return None
+}
+
+fn _env_has(env, name) {
+    for (k, _) in env {
+        if k == name { return true }
+    }
+    return false
+}
+
+fn _env_set(env, name, v) {
+    let out = []
+    let found = false
+    for (k, x) in env {
+        if k == name {
+            push(out, (k, v))
+            found = true
+        } else {
+            push(out, (k, x))
+        }
+    }
+    if found == false { push(out, (name, v)) }
+    return out
+}
+
+fn _env_without(env, name) {
+    let out = []
+    for (k, x) in env {
+        if k != name { push(out, (k, x)) }
+    }
+    return out
+}
+
+fn _set(p, name, v) { return Path { env: _env_set(p.env, name, v), ..p } }
+
+fn _add_cond(p, c) { return Path { conds: _with(p.conds, c), ..p } }
+
+fn _env_of(names, vals) {
+    let env = _empty_env()
+    for i in 0..len(names) {
+        push(env, (names[i], vals[i]))
+    }
+    return env
+}
+
+fn _as_int(v, e) {
+    return match v {
+        PV(p) => Ok(p)
+        LV(_, _) => Err(_fail("a list where an int is needed", _esx(e)))
+    }
+}
+
+fn _is_list(v) {
+    return match v {
+        PV(_) => false
+        LV(_, _) => true
+    }
+}
+
+# ------------------------------------------------------------------ arithmetic on values (constants first)
+
+fn _isc(p) {
+    if len(p.keys) == 0 { return true }
+    return len(p.keys) == 1 & len(p.monos[0]) == 0
+}
+
+fn _cv(p) {
+    if len(p.keys) == 0 { return 0 }
+    return p.coefs[0]
+}
+
+fn _add(a, b) {
+    if _isc(a) & _isc(b) { return _pc(_cv(a) + _cv(b)) }
+    return sym.poly_add(a, b)
+}
+
+fn _sub(a, b) {
+    if _isc(a) & _isc(b) { return _pc(_cv(a) - _cv(b)) }
+    return sym.poly_sub(a, b)
+}
+
+fn _mul(a, b) {
+    if _isc(a) & _isc(b) { return _pc(_cv(a) * _cv(b)) }
+    return sym.poly_mul(a, b)
+}
+
+# ------------------------------------------------------------------ the executor
+
+fn _executor(funcs, ih) {
+    let hook: list[(str, list[Val], Poly)] = []
+    let depth: list[str] = []
+    return Ex { funcs: funcs, ih: ih, hook: hook, depth: depth, fresh: [0] }
+}
+
+fn ints(ex, e, path) {
+    let out = []
+    for (p, v) in expr(ex, e, path)? {
+        push(out, (p, _as_int(v, e)?))
+    }
+    return Ok(out)
+}
+
+fn _outside(e) {
+    return Err(_fail(_what(_esx(e)) + " is outside the prover (int + - * << -, lists of known length, calls of this file's functions)", _esx(e)))
+}
+
+# An expression on a path: [(path, value)], one per path it splits into.
+fn expr(ex, e, path) {
+    return match e {
+        ELit(_, c) => Ok([(path, PV(_pc(c)))])
+        EName(x, name, _) => _name(x, name, path)
+        ENeg(_, a) => _unary(ex, a, path, -1)
+        EShl(_, a, k) => _unary(ex, a, path, 1 << k)
+        EAdd(_, a, b) => _arith(ex, a, b, path, 0)
+        ESub(_, a, b) => _arith(ex, a, b, path, 1)
+        EMul(_, a, b) => _arith(ex, a, b, path, 2)
+        EList(_, items) => _list_lit(ex, items, path)
+        EIndex(x, obj, i) => _index(ex, x, obj, i, path)
+        ECall(x, name, args, _) => _call_expr(ex, e, x, name, args, path)
+        _ => _outside(e)
+    }
+}
+
+fn _name(x, name, path) {
+    for (k, v) in path.env {
+        if k == name { return Ok([(path, v)]) }
+    }
+    if name == "INT_MAX" { return Ok([(path, PV(_pc(INT_MAX)))]) }
+    return Err(_fail(format("'{}' is not a variable of the function", name), x))
+}
+
+fn _unary(ex, a, path, k) {
+    let out = []
+    for (p, v) in ints(ex, a, path)? {
+        if _isc(v) { push(out, (p, PV(_pc(_cv(v) * k)))) } else { push(out, (p, PV(sym.poly_scale(v, k)))) }
+    }
+    return Ok(out)
+}
+
+fn _arith(ex, l, r, path, op) {
+    let out = []
+    for (p1, a) in ints(ex, l, path)? {
+        for (p2, b) in ints(ex, r, p1)? {
+            if op == 0 {
+                push(out, (p2, PV(_add(a, b))))
+            } else if op == 1 {
+                push(out, (p2, PV(_sub(a, b))))
+            } else {
+                push(out, (p2, PV(_mul(a, b))))
+            }
+        }
+    }
+    return Ok(out)
+}
+
+fn _call_expr(ex, e, x, name, args, path) {
+    if _env_has(path.env, name) { return _outside(e) }
+    if name == "len" & len(args) == 1 & map_has(ex.funcs, "len") == false {
+        let out = []
+        for (p, v) in expr(ex, args[0], path)? {
+            let m = match v {
+                LV(items, _) => Ok(len(items))
+                PV(_) => Err(_fail("len() of something other than a list", x))
+            }
+            push(out, (p, PV(_pc(m?))))
+        }
+        return Ok(out)
+    }
+    return match map_get(ex.funcs, name) {
+        Some(f) => call(ex, f, x, args, path)
+        None => _outside(e)
+    }
+}
+
+# Each item of `items` evaluated in turn on every path: [(path, values)].
+fn _eval_all(ex, items, path) {
+    let none: list[Val] = []
+    let out = [(path, none)]
+    for item in items {
+        let nxt = []
+        for (p, vals) in out {
+            for (p2, v) in expr(ex, item, p)? {
+                push(nxt, (p2, _with(vals, v)))
+            }
+        }
+        out = nxt
+    }
+    return Ok(out)
+}
+
+fn _list_lit(ex, items, path) {
+    let out = []
+    for (p, vals) in _eval_all(ex, items, path)? {
+        push(out, (p, LV(vals, _new_ident())))
+    }
+    return Ok(out)
+}
+
+fn _index(ex, x, obj, index, path) {
+    let out = []
+    for (p1, lst) in expr(ex, obj, path)? {
+        let items = match lst {
+            LV(xs, _) => Ok(xs)
+            PV(_) => Err(_fail("indexing something other than a list", x))
+        }
+        let xs = items?
+        for (p2, i) in ints(ex, index, p1)? {
+            if _isc(i) == false { return Err(_fail("an index that is not a constant (the prover's lists have known items at known positions)", x)) }
+            let j = _cv(i)
+            if j < 0 | j >= len(xs) { return Err(_fail(format("index {} out of range for length {}", j, len(xs)), x)) }
+            push(out, (p2, xs[j]))
+        }
+    }
+    return Ok(out)
+}
+
+fn _same_polys(vals, hs) {
+    for i in 0..len(vals) {
+        let same = match (vals[i], hs[i]) {
+            (PV(a), PV(b)) => _is_zero(sym.poly_sub(a, b))
+            _ => false
+        }
+        if same == false { return false }
+    }
+    return true
+}
+
+# A call of a function of the file: inlined (each path of its body), or the induction hypothesis.
+fn call(ex, f, x, args, path) {
+    let fname = f.name
+    if len(args) != len(f.params) { return Err(_fail(format("{}() takes {} arguments", fname, len(f.params)), x)) }
+    let arg_paths = _eval_all(ex, args, path)?
+    if len(ex.hook) > 0 {
+        let (hname, hvals, hval) = ex.hook[0]
+        if hname == fname {
+            let out = []
+            for (p, vals) in arg_paths {
+                if _same_polys(vals, hvals) == false {
+                    return Err(_fail(format("the theorem's statement calls {}() with other arguments", fname), x))
+                }
+                push(out, (p, PV(hval)))
+            }
+            return Ok(out)
+        }
+    }
+    if has(ex.depth, fname) {
+        if len(ex.ih) > 0 & _ih_subject(ex) == fname {
+            let out = []
+            for (p, vals) in arg_paths {
+                push(out, (p, PV(apply_ih(ex, fname, vals, p, x)?)))
+            }
+            return Ok(out)
+        } else {
+            return Err(_fail(format("{}() is recursive: state a theorem about it with `decreases` (it is then proved by induction)", fname), x))
+        }
+    }
+    let out = []
+    push(ex.depth, fname)
+    for (p, vals) in arg_paths {
+        let inner = Path { conds: p.conds, ok: p.ok, env: _env_of(f.params, vals), ret: None }
+        for q in block(ex, f.body, [inner])? {
+            if is_none(q.ret) { return Err(_fail(format("{}() can end without `return` a value", fname), f.sx)) }
+            push(out, (Path { conds: q.conds, ok: q.ok, env: p.env, ret: None }, unwrap(q.ret)))
+        }
+    }
+    pop(ex.depth)
+    return Ok(out)
+}
+
+fn _ih_subject(ex) { return ex.ih[0].subject }
+
+# Induction on a recursive function: the theorem itself, for a smaller measure, stands for the call f(vals).
+fn apply_ih(ex, fname, vals, path, x) {
+    let th = ex.ih[0]
+    if len(th.dec) == 0 {
+        return Err(_fail(format("{}() is recursive: add `decreases EXPR` to theorem {} (a measure of its variables that is >= 0 and smaller at every recursive call)", fname, th.name), x))
+    }
+    for v in vals {
+        if _is_list(v) { return Err(_fail("a recursive call with a list argument", x)) }
+    }
+    let env = _env_of(th.params, vals)
+    for r in th.requires {
+        for (op, a, b) in atoms(ex, r, env)? {
+            if entails(path.conds, op, a, b) == false {
+                return Err(_fail(format("the recursive call {}({}) may not satisfy the theorem's requires {}", fname, _show_vals(vals), src(_esx(r))), x))
+            }
+        }
+    }
+    let dec = th.dec[0]
+    let m = _single(ints(ex, dec, _path(_no_conds(), env))?, dec, "a measure can't branch")?
+    if entails(path.conds, ">=", m, _pc(0)) == false | entails(path.conds, "<", m, th.measure) == false {
+        return Err(_fail(format("can't show the measure {} is >= 0 and smaller at the recursive call {}({}) (it is {}, at the top {})", src(_esx(dec)), fname, _show_vals(vals), show(m), show(th.measure)), x))
+    }
+    ex.fresh[0] = ex.fresh[0] + 1
+    let r = _vid(format("{}(...)#{}", fname, ex.fresh[0]))
+    let old = []
+    for h in ex.hook {
+        push(old, h)
+    }
+    while len(ex.hook) > 0 {
+        pop(ex.hook)
+    }
+    push(ex.hook, (fname, vals, sym.poly_var(r)))
+    let found = None
+    for (_, l, rr) in th.ensures {
+        if is_none(found) {
+            let ls = ints(ex, l, _path(_no_conds(), env))?
+            let rs = ints(ex, rr, _path(_no_conds(), env))?
+            if len(ls) == 1 & len(rs) == 1 {
+                let d = sym.poly_sub(ls[0].1, rs[0].1)
+                match _solve(d, [r], [r]) {
+                    Some((_, value)) => {
+                        found = Some(value)
+                    }
+                    None => ()
+                }
+            }
+        }
+    }
+    pop(ex.hook)
+    for h in old {
+        push(ex.hook, h)
+    }
+    return match found {
+        Some(value) => Ok(value)
+        None => Err(_fail(format("theorem {} must determine {}(...) for the induction: an ensures of the form c * {}({}) == ... (c not a multiple of 3)", th.name, fname, fname, join(th.params, ", ")), x))
+    }
+}
+
+fn _single(results, e, what) {
+    if len(results) != 1 { return Err(_fail(what, _esx(e))) }
+    return Ok(results[0].1)
+}
+
+# A condition of comparisons joined by & or && as [(op, a, b)] (one path; int comparisons are never unknown, so
+# && means & there).
+fn atoms(ex, e, env) {
+    return match e {
+        EAnd(_, a, b) => _atoms2(ex, a, b, env)
+        EAndThen(_, a, b) => _atoms2(ex, a, b, env)
+        ECmp(x, op, a, b) => _atom(ex, x, op, a, b, env)
+        _ => Err(_fail("a condition the prover can't use (comparisons joined by & or &&)", _esx(e)))
+    }
+}
+
+fn _atoms2(ex, a, b, env) {
+    let l = atoms(ex, a, env)?
+    let r = atoms(ex, b, env)?
+    return Ok(_with_all(l, r))
+}
+
+fn _atom(ex, x, op, a, b, env) {
+    let ls = ints(ex, a, _path(_no_conds(), env))?
+    let rs = ints(ex, b, _path(_no_conds(), env))?
+    if len(ls) == 1 & len(rs) == 1 { return Ok([(op, ls[0].1, rs[0].1)]) }
+    return Err(_fail("a condition the prover can't use (comparisons joined by & or &&)", x))
+}
+
+# A condition on a path: [(path, truth)], the condition recorded on the paths of a symbolic run.
+fn cond(ex, e, path) {
+    return match e {
+        ECmp(x, op, a, b) => _cond_cmp(ex, x, op, a, b, path)
+        EAnd(_, a, b) => _cond_and(ex, a, b, path)
+        EAndThen(_, a, b) => _cond_short(ex, a, b, path, false)
+        EOrElse(_, a, b) => _cond_short(ex, a, b, path, true)
+        ELogic(x, v) => _cond_other(ex, e, path, v)
+        _ => _cond_other(ex, e, path, 0)
+    }
+}
+
+fn _cond_cmp(ex, x, op, l, r, path) {
+    let out = []
+    for (p1, a) in ints(ex, l, path)? {
+        for (p2, b) in ints(ex, r, p1)? {
+            if _isc(a) & _isc(b) {
+                push(out, (p2, _cmp(op, _cv(a), _cv(b))))
+            } else {
+                let (tok, t) = _check_path(_add_cond(p2, (op, a, b)))
+                if tok { push(out, (t, true)) }
+                let (fok, f) = _check_path(_add_cond(p2, (_flip(op), a, b)))
+                if fok { push(out, (f, false)) }
+            }
+        }
+    }
+    return Ok(out)
+}
+
+fn _cond_and(ex, a, b, path) {
+    let out = []
+    for (p1, x) in cond(ex, a, path)? {
+        for (p2, y) in cond(ex, b, p1)? {   # & evaluates both sides (no short circuit)
+            push(out, (p2, x & y))
+        }
+    }
+    return Ok(out)
+}
+
+# a && b (stop = false) / a || b (stop = true): where a is `stop`, that is the value and b is not evaluated.
+fn _cond_short(ex, a, b, path, stop) {
+    let out = []
+    for (p1, x) in cond(ex, a, path)? {
+        if x == stop {
+            push(out, (p1, x))
+        } else {
+            for r in cond(ex, b, p1)? {
+                push(out, r)
+            }
+        }
+    }
+    return Ok(out)
+}
+
+# A logic literal v (0: not one), or a condition the prover doesn't understand: both sides stay possible.
+fn _cond_other(ex, e, path, v) {
+    if v != 0 { return Ok([(path, v > 0)]) }
+    return Ok([(path, true), (path, false)])
+}
+
+# Statements on paths.
+fn block(ex, stmts, paths0) {
+    let paths = paths0
+    for s in stmts {
+        let nxt = []
+        for p in paths {
+            if is_some(p.ret) {
+                push(nxt, p)
+            } else {
+                for q in stmt(ex, s, p)? {
+                    push(nxt, q)
+                }
+            }
+        }
+        paths = _feasible_paths(nxt)
+    }
+    return Ok(paths)
+}
+
+# Does x hold the list with identity ident (itself or inside)?
+fn _holds_list(x, ident) {
+    return match x {
+        PV(_) => false
+        LV(items, i) => i == ident | _any_holds(items, ident)
+    }
+}
+
+fn _any_holds(items, ident) {
+    for i in items {
+        if _holds_list(i, ident) { return true }
+    }
+    return false
+}
+
+# The list variable `name`, which may be changed: no other variable holds the same list.
+fn owned(name, path, n) {
+    let v = _env_get(path.env, name)
+    let lst = match v {
+        Some(LV(items, ident)) => Ok((items, ident))
+        _ => Err(_fail(format("'{}' is not a list of the function", name), n))
+    }
+    let (items, ident) = lst?
+    for (k, x) in path.env {
+        if k != name & _holds_list(x, ident) { return Err(_fail(format("'{}' is shared with another variable or list (aliasing)", name), n)) }
+    }
+    if _any_holds(items, ident) { return Err(_fail(format("'{}' is shared with another variable or list (aliasing)", name), n)) }
+    return Ok((items, ident))
+}
+
+fn stmt(ex, s, path) {
+    return match s {
+        SLet(_, name, e, _) => _assign(ex, name, e, path)
+        SAssign(x, name, e, _) => _assign_old(ex, x, name, e, path)
+        SReturn(_, e) => _return(ex, e, path)
+        SIf(_, c, then, orelse, has_else) => _if(ex, c, then, orelse, has_else, path)
+        SSet(x, name, i, e, _) => _set_index(ex, x, name, i, e, path)
+        SPush(x, name, e, _) => _push(ex, x, name, e, path)
+        SFor(_, _, _, _, _, _, _, _) => for_loop(ex, s, path)
+        SForIn(_, _, _, _, _, _, _) => for_in(ex, s, path)
+        SWhile(_, _, _, _, _) => while_loop(ex, s, path)
+        SMark(_) => Ok([path])   # used by the loop rule (and checked at run time)
+        SOther(x) => Err(_fail(_what(x) + " is outside the prover", x))
+    }
+}
+
+fn _assign(ex, name, e, path) {
+    let out = []
+    for (p, v) in expr(ex, e, path)? {
+        push(out, _set(p, name, v))
+    }
+    return Ok(out)
+}
+
+fn _assign_old(ex, x, name, e, path) {
+    if _env_has(path.env, name) == false { return Err(_fail(format("assigns '{}', which is not a local variable", name), x)) }
+    return _assign(ex, name, e, path)
+}
+
+fn _return(ex, e, path) {
+    let out = []
+    for (p, v) in expr(ex, e, path)? {
+        push(out, Path { ret: Some(v), ..p })
+    }
+    return Ok(out)
+}
+
+fn _if(ex, c, then, orelse, has_else, path) {
+    let out = []
+    for (p, truth) in cond(ex, c, path)? {
+        if truth {
+            for q in scoped(ex, then, p)? {
+                push(out, q)
+            }
+        } else if has_else {
+            for q in scoped(ex, orelse, p)? {
+                push(out, q)
+            }
+        } else {
+            push(out, p)
+        }
+    }
+    return Ok(out)
+}
+
+fn _set_index(ex, x, name, index, e, path) {
+    let (items, ident) = owned(name, path, x)?
+    let out = []
+    for (p1, i) in ints(ex, index, path)? {
+        let j = _cv(i)
+        if _isc(i) == false | j < 0 | j >= len(items) {
+            return Err(_fail("a list element assignment at an unknown or out-of-range index", x))
+        }
+        for (p2, v) in expr(ex, e, p1)? {
+            let xs = []
+            for it in items {
+                push(xs, it)
+            }
+            xs[j] = v
+            push(out, _set(p2, name, LV(xs, ident)))
+        }
+    }
+    return Ok(out)
+}
+
+fn _push(ex, x, name, e, path) {
+    let (items, ident) = owned(name, path, x)?
+    let out = []
+    for (p, v) in expr(ex, e, path)? {
+        push(out, _set(p, name, LV(_with(items, v), ident)))
+    }
+    return Ok(out)
+}
+
+# A nested block: its lets end at the block's end (assignments to outer variables stay).
+fn scoped(ex, stmts, path) {
+    let outer = []
+    for (k, _) in path.env {
+        push(outer, k)
+    }
+    let out = []
+    for p in block(ex, stmts, [path])? {
+        let same = len(p.env) == len(outer)
+        if same {
+            for i in 0..len(outer) {
+                if p.env[i].0 != outer[i] { same = false }
+            }
+        }
+        if same {
+            push(out, p)
+        } else {
+            let env = []
+            for (k, v) in p.env {
+                if has(outer, k) { push(env, (k, v)) }
+            }
+            push(out, Path { env: env, ..p })
+        }
+    }
+    return Ok(out)
+}
+
+# ------------------------------------------------------------------ loops
+
+fn _small_range(lo, hi) {
+    if hi <= lo { return true }
+    if lo < 0 & hi > 0 {
+        if hi > 10000 | lo < -10000 { return false }
+    }
+    return hi - lo <= 10000
+}
+
+fn _loop_var(s) {
+    return match s {
+        SFor(_, v, _, _, _, _, _, _) => v
+        SForIn(_, v, _, _, _, _, _) => v
+        _ => ""
+    }
+}
+
+fn _loop_body(s) {
+    let none: list[S] = []
+    return match s {
+        SFor(_, _, _, _, b, _, _, _) => b
+        SForIn(_, _, _, b, _, _, _) => b
+        SWhile(_, _, b, _, _) => b
+        _ => none
+    }
+}
+
+fn _loop_invs(s) {
+    let none: list[E] = []
+    return match s {
+        SFor(_, _, _, _, _, i, _, _) => i
+        SForIn(_, _, _, _, i, _, _) => i
+        SWhile(_, _, _, i, _) => i
+        _ => none
+    }
+}
+
+fn _loop_measure(s) {
+    let none: list[E] = []
+    return match s {
+        SFor(_, _, _, _, _, _, m, _) => m
+        SForIn(_, _, _, _, _, m, _) => m
+        SWhile(_, _, _, _, m) => m
+        _ => none
+    }
+}
+
+# for x in list: unrolled.
+fn for_in(ex, s, path) {
+    let (lo_e, x) = match s {
+        SForIn(sx, _, lo, _, _, _, _) => (lo, sx)
+        _ => (ELit(SNil, 0), SNil)
+    }
+    let out = []
+    for (p, lst) in expr(ex, lo_e, path)? {
+        let items = match lst {
+            LV(xs, _) => Ok(xs)
+            PV(_) => Err(_fail("a for loop over something other than a list or a range", x))
+        }
+        let paths = [p]
+        for item in items? {
+            paths = iteration(ex, s, paths, item)?
+        }
+        for q in paths {
+            push(out, q)
+        }
+    }
+    return Ok(out)
+}
+
+fn for_loop(ex, s, path) {
+    let (lo_e, hi_e, x) = match s {
+        SFor(sx, _, lo, hi, _, _, _, _) => (lo, hi, sx)
+        _ => (ELit(SNil, 0), ELit(SNil, 0), SNil)
+    }
+    let out = []
+    for (p1, lo) in ints(ex, lo_e, path)? {
+        for (p2, hi) in ints(ex, hi_e, p1)? {
+            let unroll = false
+            if _isc(lo) & _isc(hi) {
+                if len(_loop_invs(s)) == 0 {
+                    unroll = _small_range(_cv(lo), _cv(hi))
+                }
+            }
+            if unroll {
+                let paths = [p2]
+                for i in _cv(lo).._cv(hi) {
+                    paths = iteration(ex, s, paths, PV(_pc(i)))?
+                }
+                for q in paths {
+                    push(out, q)
+                }
+            } else {
+                for q in induct(ex, s, p2, Some((lo, hi)))? {
+                    push(out, q)
+                }
+            }
+        }
+    }
+    return Ok(out)
+}
+
+# One unrolled iteration with the loop variable = value.
+fn iteration(ex, s, paths, value) {
+    let var = _loop_var(s)
+    let body = _loop_body(s)
+    let nxt = []
+    for p in paths {
+        if is_some(p.ret) {
+            push(nxt, p)
+        } else {
+            let q = _set(p, var, value)
+            for r in scoped(ex, body, q)? {
+                push(nxt, Path { env: _env_without(r.env, var), ..r })
+            }
+        }
+    }
+    return Ok(nxt)
+}
+
+fn while_loop(ex, s, path) { return induct(ex, s, path, None) }
+
+# Check the invariant inv in state env under conds, or fail naming `what`.
+fn holds(ex, inv, env, conds, what) {
+    for (op, a, b) in atoms(ex, inv, env)? {
+        let ok = false
+        if op == "==" { ok = zero_on(sym.poly_sub(a, b), conds, 100000) } else { ok = entails(conds, op, a, b) }
+        if ok == false {
+            let x = _esx(inv)
+            if _k(x) == "Binary" & _is_cmp(_fs(x, 0)) {
+                return Err(_fail(format("the invariant {} {}: {} is {}, {} is {}", src(x), what, src(_f(x, 1)), show(a), src(_f(x, 2)), show(b)), x))
+            }
+            return Err(_fail(format("the invariant {} {}", src(x), what), x))
+        }
+    }
+    return Ok(())
+}
+
+fn _subst_env(env, x, value) {
+    let out = []
+    for (k, v) in env {
+        let nv = match v {
+            PV(p) => PV(sym.poly_subst(p, x, value))
+            LV(_, _) => v
+        }
+        push(out, (k, nv))
+    }
+    return out
+}
+
+# `for v in lo..hi` (bounds given) or `while cond`, by induction on the invariants at the top of the body.
+#
+# The loop's state at the top of an iteration is described by fresh variables for what the body assigns; each
+# invariant equation c * v == E (c not a multiple of 3) that can be solved for one of them defines it in terms
+# of the others (and of the loop variable); every invariant is a fact there. Proved: the invariants hold on
+# entry, and after the body they hold again for the next iteration (with a `while` loop's `decreases` measure
+# >= 0 at the top and smaller after the body). After the loop: the same description at the end (v = hi for
+# `for`; the condition false for `while`).
+fn induct(ex, s, path, bounds) {
+    let sx = _ssx(s)
+    let body = _loop_body(s)
+    for x in body {
+        let xs = _ssx(x)
+        if _has_exit(xs) { return Err(_fail("a loop proved by induction can't return / break / continue", xs)) }
+        for n in walk(xs) {
+            let k = _k(n)
+            let changes = false
+            if k == "SetIndex" {
+                if _k(_f(n, 0)) == "Name" { changes = _env_has(path.env, _fs(_f(n, 0), 0)) }
+            }
+            if k == "Call" & _call_name(n) == "push" { changes = true }
+            if changes { return Err(_fail("a loop proved by induction can't change lists", n)) }
+        }
+    }
+    let assigned = []
+    for v in _assigned(body) {
+        if _env_has(path.env, v) { push(assigned, v) }
+    }
+    sort(assigned)
+    for v in assigned {
+        if _is_list(unwrap(_env_get(path.env, v))) { return Err(_fail("a loop proved by induction can't assign lists", sx)) }
+    }
+    let for_loop = is_some(bounds)
+    let ms = _loop_measure(s)
+    if for_loop == false & len(ms) == 0 {
+        return Err(_fail("a while loop needs `decreases EXPR` in its body (a measure that is >= 0 and smaller after every iteration) to be proved", sx))
+    }
+    ex.fresh[0] = ex.fresh[0] + 1
+    let kk = ex.fresh[0]
+    let head = path.env
+    let syms = []
+    for v in assigned {
+        let x = _vid(format("{}#{}", v, kk))
+        push(syms, x)
+        head = _env_set(head, v, PV(sym.poly_var(x)))
+    }
+    let var = _loop_var(s)
+    let iv = _pc(0)
+    let lo = _pc(0)
+    let hi = _pc(0)
+    match bounds {
+        Some((l, h)) => {
+            lo = l
+            hi = h
+        }
+        None => ()
+    }
+    let ivid = -1
+    if for_loop {
+        ivid = _vid(format("{}#{}", var, kk))
+        iv = sym.poly_var(ivid)
+        head = _env_set(head, var, PV(iv))
+    }
+    let invs = _loop_invs(s)
+    let free = []   # head variables not (yet) defined by an equation
+    for x in syms {
+        push(free, x)
+    }
+    let pinned = []   # used to define another: stays free
+    for inv in invs {
+        match inv {
+            ECmp(_, op, l, r) if op == "==" => {
+                let a = _single(ints(ex, l, _path(_no_conds(), head))?, inv, "an invariant can't branch")?
+                let b = _single(ints(ex, r, _path(_no_conds(), head))?, inv, "an invariant can't branch")?
+                let d = sym.poly_sub(a, b)
+                let cands = []
+                for x in free {
+                    if has(pinned, x) == false { push(cands, x) }
+                }
+                let none: list[int] = []
+                match _solve(d, _sorted_ids(cands), none) {
+                    Some((x, e)) => {
+                        for u in _vars_of(e) {
+                            if has(free, u) & has(pinned, u) == false { push(pinned, u) }
+                        }
+                        let nf = []
+                        for u in free {
+                            if u != x { push(nf, u) }
+                        }
+                        free = nf
+                        for i in 0..len(assigned) {
+                            if syms[i] == x { head = _env_set(head, assigned[i], PV(e)) }
+                        }
+                        head = _subst_env(head, x, e)
+                    }
+                    None => ()   # stays a fact
+                }
+            }
+            _ => ()
+        }
+    }
+    # facts at the top of an iteration
+    let facts = path.conds
+    if for_loop {
+        facts = _with(facts, ("<=", lo, iv))
+        facts = _with(facts, ("<", iv, hi))
+    }
+    for inv in invs {
+        facts = _with_all(facts, atoms(ex, inv, head)?)
+    }
+    # base: the invariants hold on entry
+    let entry = path.env
+    let base_conds = path.conds
+    if for_loop {
+        entry = _env_set(entry, var, PV(lo))
+        base_conds = _with(base_conds, ("<", lo, hi))
+    }
+    for inv in invs {
+        holds(ex, inv, entry, base_conds, "does not hold on entry")?
+    }
+    # step
+    let top = _path(facts, head)
+    let tops = [top]
+    match s {
+        SWhile(_, c, _, _, _) => {
+            tops = []
+            for (q, truth) in cond(ex, c, top)? {
+                if truth { push(tops, q) }
+            }
+        }
+        _ => ()
+    }
+    for t in tops {
+        let mh = _pc(0)
+        for m in ms {
+            mh = _single(ints(ex, m, _path(_no_conds(), t.env))?, m, "an invariant can't branch")?
+            if entails(t.conds, ">=", mh, _pc(0)) == false {
+                return Err(_fail(format("can't show the measure {} is >= 0 at the top of an iteration (it is {}; bound its variables with invariants, e.g. `invariant i >= 0`, or it may wrap)", src(_esx(m)), show(mh)), _esx(m)))
+            }
+        }
+        for q in scoped(ex, body, t)? {
+            let nxt = q.env
+            if for_loop { nxt = _env_set(nxt, var, PV(sym.poly_add(iv, _pc(1)))) }
+            for inv in invs {
+                holds(ex, inv, nxt, q.conds, "is not preserved by the body")?
+            }
+            for m in ms {
+                let mp = _single(ints(ex, m, _path(_no_conds(), q.env))?, m, "an invariant can't branch")?
+                if entails(q.conds, "<", mp, mh) == false {
+                    return Err(_fail(format("can't show the measure {} gets smaller (from {} to {})", src(_esx(m)), show(mh), show(mp)), _esx(m)))
+                }
+            }
+        }
+    }
+    # after the loop
+    let out = []
+    if for_loop {
+        let end = _env_without(_subst_env(head, ivid, hi), var)
+        let conds = _with(path.conds, ("<", lo, hi))
+        let at_end = _env_set(end, var, PV(hi))
+        for inv in invs {
+            conds = _with_all(conds, atoms(ex, inv, at_end)?)
+        }
+        push(out, _path(conds, end))
+        push(out, _add_cond(path, (">=", lo, hi)))
+    } else {
+        let conds = path.conds
+        for inv in invs {
+            conds = _with_all(conds, atoms(ex, inv, head)?)
+        }
+        match s {
+            SWhile(_, c, _, _, _) => {
+                for (q, truth) in cond(ex, c, _path(conds, head))? {
+                    if truth == false { push(out, q) }
+                }
+            }
+            _ => ()
+        }
+    }
+    return Ok(_feasible_paths(out))
+}
+
+# ------------------------------------------------------------------ theorems
+
+# The theorem in a (Theorem@line:col "name" [params] [requires] [ensures] decreases) node; ensures as
+# (equation, left, right).
+fn _theorem(t) {
+    let params = []
+    for p in _fl(t, 1) {
+        push(params, sexpr.str_of(p))
+    }
+    let ensures = []
+    for e in _fl(t, 3) {
+        push(ensures, (e, to_e(_f(e, 1), params), to_e(_f(e, 2), params)))
+    }
+    let dec: list[E] = []
+    if _is_nil(_f(t, 4)) == false { push(dec, to_e(_f(t, 4), params)) }
+    return Th { name: _fs(t, 0), node: t, params: params, requires: _exprs(_fl(t, 2), params), ensures: ensures, dec: dec, subject: "", measure: _pc(0) }
+}
+
+let PROBES = [0, 1, -1, 2, -2, 3, -3, 4, 5, -5, 7, 10, -10, 13, 27, -27, 100, 1000, 3486784401, -3486784401, INT_MAX, -INT_MAX]
+
+# The function an ensures calls with exactly the theorem's variables (its recursion is proved by induction).
+fn _subject(th, funcs) {
+    let subject = ""
+    for (e, _, _) in th.ensures {
+        for n in walk(e) {
+            if subject == "" & _k(n) == "Call" {
+                let name = _call_name(n)
+                if name != "" & map_has(funcs, name) {
+                    let args = []
+                    for a in _fl(n, 1) {
+                        if _k(a) == "Name" { push(args, _fs(a, 0)) } else { push(args, "") }
+                    }
+                    if list_eq(args, th.params) { subject = name }
+                }
+            }
+        }
+    }
+    return subject
+}
+
+fn _var_env(params) {
+    let env = _empty_env()
+    for v in params {
+        env = _env_set(env, v, PV(_pvar(v)))
+    }
+    return env
+}
+
+# None when proved, else Some(failure): false (a counterexample, at the theorem), or why it could not be proved.
+fn check(th0, funcs) {
+    let r = _prove(th0, funcs)
+    return match r {
+        Ok(_) => None
+        Err(f) => Some(f)
+    }
+}
+
+fn _prove(th0, funcs) {
+    let th = Th { subject: _subject(th0, funcs), ..th0 }
+    let env = _var_env(th.params)
+    let ex = _executor(funcs, [th])
+    for dec in th.dec {
+        let m = ints(ex, dec, _path(_no_conds(), env))
+        if is_err(m) { return Err(_gave_up(th, funcs, _err_of(m))) }
+        let ms = unwrap(m)
+        if len(ms) != 1 { return Err(_gave_up(th, funcs, _fail("a measure can't branch", _esx(dec)))) }
+        th = Th { measure: ms[0].1, ..th }
+        ex.ih[0] = th
+    }
+    let r = _obligations(ex, th, env, funcs)
+    return match r {
+        Ok(f) => match f {
+            Some(x) => Err(x)
+            None => Ok(())
+        }
+        Err(u) => Err(_gave_up(th, funcs, u))
+    }
+}
+
+fn _err_of(r) {
+    return match r {
+        Err(f) => f
+        Ok(_) => Fail { msg: "", line: 0, col: 0 }
+    }
+}
+
+# The prover gave up (u): a counterexample if there is one, else why.
+fn _gave_up(th, funcs, u) {
+    return match counterexample(th, funcs) {
+        Some(cx) => _fail(format("theorem {} is false: {}", th.name, cx), th.node)
+        None => Fail { msg: format("theorem {}: can't prove it: {}", th.name, u.msg), line: u.line, col: u.col }
+    }
+}
+
+# Ok(None) when every obligation holds; Ok(Some(failure)) for one that does not; Err when the prover gives up.
+fn _obligations(ex, th, env, funcs) {
+    let req = [_path(_no_conds(), env)]
+    for r in th.requires {
+        let nxt = []
+        for p in req {
+            for (q, truth) in cond(ex, r, p)? {
+                if truth { push(nxt, q) }
+            }
+        }
+        req = _feasible_paths(nxt)
+    }
+    for (e, l, r) in th.ensures {
+        for p0 in req {
+            for (p1, av) in expr(ex, l, p0)? {
+                for (p2, bv) in expr(ex, r, p1)? {
+                    let (ok, p) = _check_path(p2)
+                    if ok {
+                        let a = _as_int(av, l)?
+                        let b = _as_int(bv, r)?
+                        let d = sym.poly_sub(a, b)
+                        if zero_on(d, p.conds, 100000) == false {
+                            return Ok(Some(_unproved(th, funcs, e, d, p.conds)))
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return Ok(None)
+}
+
+fn _unproved(th, funcs, e, d, conds) {
+    let cx = counterexample(th, funcs)
+    if is_some(cx) { return _fail(format("theorem {} is false: {}", th.name, unwrap(cx)), th.node) }
+    let seen = []
+    for (op, x, y) in conds {
+        let t = format("{} {} {}", show(x), op, show(y))
+        if has(seen, t) == false { push(seen, t) }
+    }
+    let where = join(seen, " & ")
+    if len(seen) == 0 { where = "every input" }
+    let loose = []
+    for v in _vars_of(d) {
+        let name = _vname(v)
+        if contains(name, "#") & contains(name, "(") == false {
+            if has(loose, _show_var(name)) == false { push(loose, _show_var(name)) }
+        }
+    }
+    sort(loose)
+    let why = ""
+    if len(loose) > 0 {
+        why = format(" ({}: computed by a loop whose invariants don't determine it: add `invariant c * {} == ...` to the loop)", join(loose, ", "), loose[0])
+    }
+    return _fail(format("theorem {}: could not prove it: where {}, {} - ({}) is {}, not 0 (and no counterexample found){}", th.name, where, src(_f(e, 1)), src(_f(e, 2)), show(d), why), e)
+}
+
+# ------------------------------------------------------------------ concrete runs (counterexamples)
+#
+# The functions run on ints at one point: the executor's semantics with every value a constant (every branch
+# decided, loops iterated, recursion followed), on one path with variables updated in place. Whatever the
+# symbolic executor rejects fails here too; a run that fails, or takes more than STEP_LIMIT statements, decides
+# nothing at that point.
+
+type CV = CI(int) | CL(list[CV], int) | CU
+
+# The variables of a concrete run are slots (E / S nodes carry them), CU while unbound. A block's lets end with
+# the block: the slots it bound that were unbound when it began are unbound again.
+
+type Run = { funcs: map[str, Fn], steps: list[int], depth: list[str] }
+
+fn _bound(v) {
+    return match v {
+        CU => false
+        _ => true
+    }
+}
+
+fn _cint(v) {
+    return match v {
+        CI(x) => Ok(x)
+        _ => Err(0)
+    }
+}
+
+fn ce(run, e, env) {
+    return match e {
+        ELit(_, c) => Ok(CI(c))
+        EName(_, name, k) => _cname(env, name, k)
+        ENeg(_, a) => _cscale(run, a, env, -1)
+        EShl(_, a, k) => _cscale(run, a, env, 1 << k)
+        EAdd(_, a, b) => _cbin(run, a, b, env, 0)
+        ESub(_, a, b) => _cbin(run, a, b, env, 1)
+        EMul(_, a, b) => _cbin(run, a, b, env, 2)
+        EList(_, items) => _clist(run, items, env)
+        EIndex(_, o, i) => _cindex(run, o, i, env)
+        ECall(_, name, args, k) => _ccall(run, name, args, k, env)
+        _ => Err(0)
+    }
+}
+
+fn _cname(env, name, k) {
+    if k >= 0 {
+        return match env[k] {
+            CU => _cglobal(name)
+            v => Ok(v)
+        }
+    }
+    return _cglobal(name)
+}
+
+fn _cglobal(name) {
+    if name == "INT_MAX" { return Ok(CI(INT_MAX)) }
+    return Err(0)
+}
+
+# An int expression's value (literals and variables without a detour).
+fn cei(run, e, env) {
+    return match e {
+        ELit(_, c) => Ok(c)
+        EName(_, name, k) => _cnamei(env, name, k)
+        _ => _cint_of(run, e, env)
+    }
+}
+
+fn _cnamei(env, name, k) {
+    if k >= 0 {
+        return match env[k] {
+            CI(x) => Ok(x)
+            CL(_, _) => Err(0)
+            CU => _cglobali(name)
+        }
+    }
+    return _cglobali(name)
+}
+
+fn _cglobali(name) {
+    if name == "INT_MAX" { return Ok(INT_MAX) }
+    return Err(0)
+}
+
+fn _cint_of(run, e, env) { return _cint(ce(run, e, env)?) }
+
+fn _cscale(run, a, env, k) {
+    let x = cei(run, a, env)?
+    return Ok(CI(x * k))
+}
+
+fn _cbin(run, a, b, env, op) {
+    let x = cei(run, a, env)?
+    let y = cei(run, b, env)?
+    if op == 0 { return Ok(CI(x + y)) }
+    if op == 1 { return Ok(CI(x - y)) }
+    return Ok(CI(x * y))
+}
+
+fn _cvals(run, items, env) {
+    let vals: list[CV] = []
+    for item in items {
+        push(vals, ce(run, item, env)?)
+    }
+    return Ok(vals)
+}
+
+fn _clist(run, items, env) {
+    let vals = _cvals(run, items, env)?
+    return Ok(CL(vals, _new_ident()))
+}
+
+fn _citems(v) {
+    return match v {
+        CL(xs, _) => Ok(xs)
+        _ => Err(0)
+    }
+}
+
+fn _cindex(run, o, i, env) {
+    let xs = _citems(ce(run, o, env)?)?
+    let k = cei(run, i, env)?
+    if k < 0 | k >= len(xs) { return Err(0) }
+    return Ok(xs[k])
+}
+
+# A call: len, or a function of the file (not when a variable has the name).
+fn _ccall(run, name, args, k, env) {
+    if k >= 0 {
+        if _bound(env[k]) { return Err(0) }
+    }
+    if name == "len" & len(args) == 1 & map_has(run.funcs, "len") == false {
+        let xs = _citems(ce(run, args[0], env)?)?
+        return Ok(CI(len(xs)))
+    }
+    return match map_get(run.funcs, name) {
+        Some(f) => _cinline(run, f, args, env)
+        None => Err(0)
+    }
+}
+
+fn _cinline(run, f, args, env) {
+    if len(args) != len(f.params) { return Err(0) }
+    let vals = _cvals(run, args, env)?
+    if has(run.depth, f.name) & len(run.depth) > 60 { return Err(0) }
+    let inner = vals
+    for _ in len(vals)..f.nslots {
+        push(inner, CU)
+    }
+    push(run.depth, f.name)
+    let fresh: list[int] = []
+    let r = _cblock(run, f.body, inner, fresh)?
+    pop(run.depth)
+    return match r {
+        Some(v) => Ok(v)
+        None => Err(0)
+    }
+}
+
+fn ccond(run, e, env) {
+    return match e {
+        ECmp(_, op, a, b) => _ccmp(run, op, a, b, env)
+        EAnd(_, a, b) => _cand(run, a, b, env)
+        EAndThen(_, a, b) => _cshort(run, a, b, env, false)
+        EOrElse(_, a, b) => _cshort(run, a, b, env, true)
+        ELogic(_, v) => _clogic(v)
+        _ => Err(0)
+    }
+}
+
+fn _ccmp(run, op, a, b, env) {
+    let x = cei(run, a, env)?
+    let y = cei(run, b, env)?
+    return Ok(_cmp(op, x, y))
+}
+
+fn _cand(run, a, b, env) {
+    let x = ccond(run, a, env)?
+    let y = ccond(run, b, env)?   # (no short circuit)
+    return Ok(x & y)
+}
+
+fn _cshort(run, a, b, env, stop) {
+    let x = ccond(run, a, env)?
+    if x == stop { return Ok(x) }
+    return ccond(run, b, env)
+}
+
+fn _clogic(v) {
+    if v == 0 { return Err(0) }
+    return Ok(v > 0)
+}
+
+# Statements: Ok(Some(value)) once returned, Ok(None) to go on. fresh: the slots the enclosing block bound.
+fn _cblock(run, stmts, env, fresh) {
+    for s in stmts {
+        let r = cstmt(run, s, env, fresh)?
+        if is_some(r) { return Ok(r) }
+    }
+    return Ok(None)
+}
+
+fn _cscoped(run, stmts, env) {
+    let before = env[0..len(env)]
+    let fresh: list[int] = []
+    let r = _cblock(run, stmts, env, fresh)?
+    for k in fresh {
+        if _bound(before[k]) == false { env[k] = CU }
+    }
+    return Ok(r)
+}
+
+fn cstmt(run, s, env, fresh) {
+    run.steps[0] = run.steps[0] + 1
+    if run.steps[0] > STEP_LIMIT { return Err(0) }
+    return match s {
+        SLet(_, _, e, k) => _clet(run, k, e, env, fresh)
+        SAssign(_, _, e, k) => _cassign(run, k, e, env)
+        SReturn(_, e) => _creturn(run, e, env)
+        SIf(_, c, then, orelse, has_else) => _cif(run, c, then, orelse, has_else, env)
+        SSet(_, _, i, e, k) => _csetindex(run, k, i, e, env)
+        SPush(_, _, e, k) => _cpush(run, k, e, env)
+        SFor(_, _, lo, hi, body, invs, _, k) => _cfor(run, k, lo, hi, body, invs, env)
+        SForIn(_, _, lo, body, invs, _, k) => _cforin(run, k, lo, body, invs, env)
+        SWhile(_, c, body, _, _) => _cwhile(run, c, body, env)
+        SMark(_) => Ok(None)
+        SOther(_) => Err(0)
+    }
+}
+
+fn _clet(run, k, e, env, fresh) {
+    let v = ce(run, e, env)?
+    if _bound(env[k]) == false { push(fresh, k) }
+    env[k] = v
+    return Ok(None)
+}
+
+fn _cassign(run, k, e, env) {
+    if _bound(env[k]) == false { return Err(0) }
+    env[k] = ce(run, e, env)?
+    return Ok(None)
+}
+
+fn _creturn(run, e, env) {
+    let v = ce(run, e, env)?
+    return Ok(Some(v))
+}
+
+fn _cif(run, c, then, orelse, has_else, env) {
+    if ccond(run, c, env)? { return _cscoped(run, then, env) }
+    if has_else { return _cscoped(run, orelse, env) }
+    return Ok(None)
+}
+
+# The list in slot k, which may be changed only when no other variable holds it.
+fn _cowned(env, k) {
+    if k < 0 { return Err(0) }
+    return match env[k] {
+        CL(items, ident) => _cowned2(env, k, items, ident)
+        _ => Err(0)
+    }
+}
+
+fn _cowned2(env, k, items, ident) {
+    for i in 0..len(env) {
+        if i != k & _cholds(env[i], ident) { return Err(0) }
+    }
+    for x in items {
+        if _cholds(x, ident) { return Err(0) }
+    }
+    return Ok((items, ident))
+}
+
+fn _cholds(x, ident) {
+    return match x {
+        CL(items, i) => i == ident | _cany(items, ident)
+        _ => false
+    }
+}
+
+fn _cany(items, ident) {
+    for x in items {
+        if _cholds(x, ident) { return true }
+    }
+    return false
+}
+
+fn _csetindex(run, k, index, e, env) {
+    let (items, ident) = _cowned(env, k)?
+    let j = cei(run, index, env)?
+    if j < 0 | j >= len(items) { return Err(0) }
+    let v = ce(run, e, env)?
+    let xs = items[0..len(items)]
+    xs[j] = v
+    env[k] = CL(xs, ident)
+    return Ok(None)
+}
+
+fn _cpush(run, k, e, env) {
+    let (items, ident) = _cowned(env, k)?
+    let v = ce(run, e, env)?
+    env[k] = CL(_with(items, v), ident)
+    return Ok(None)
+}
+
+# One iteration with the loop variable (slot k) = v: invariants checked, the body, then the variable is gone.
+fn _citer(run, k, v, body, invs, env) {
+    env[k] = v
+    for inv in invs {
+        if ccond(run, inv, env)? == false { return Err(0) }
+    }
+    let r = _cscoped(run, body, env)?
+    env[k] = CU
+    return Ok(r)
+}
+
+fn _cfor(run, k, lo_e, hi_e, body, invs, env) {
+    let lo = cei(run, lo_e, env)?
+    let hi = cei(run, hi_e, env)?
+    if _small_range(lo, hi) == false { return Err(0) }
+    for i in lo..hi {
+        let r = _citer(run, k, CI(i), body, invs, env)?
+        if is_some(r) { return Ok(r) }
+    }
+    return Ok(None)
+}
+
+fn _cforin(run, k, lo_e, body, invs, env) {
+    let xs = _citems(ce(run, lo_e, env)?)?
+    for x in xs {
+        let r = _citer(run, k, x, body, invs, env)?
+        if is_some(r) { return Ok(r) }
+    }
+    return Ok(None)
+}
+
+fn _cwhile(run, c, body, env) {
+    while ccond(run, c, env)? {
+        run.steps[0] = run.steps[0] + 1
+        if run.steps[0] > STEP_LIMIT { return Err(0) }
+        let r = _cscoped(run, body, env)?
+        if is_some(r) { return Ok(r) }
+    }
+    return Ok(None)
+}
+
+# A text naming inputs (that satisfy requires) where an ensures fails, by running the functions concretely at
+# the probes (all of them for one variable, the first 12 for two, the first 6 beyond, with +-INT_MAX, where sums
+# and differences wrap); or None.
+fn counterexample(th, funcs) {
+    let n = len(th.params)
+    let probes = PROBES
+    if n == 2 { probes = PROBES[0..12] }
+    if n > 2 { probes = PROBES[0..6] }
+    if n >= 2 {
+        push(probes, INT_MAX)
+        push(probes, -INT_MAX)
+    }
+    let idx = []
+    for _ in 0..n {
+        push(idx, 0)
+    }
+    while true {
+        let vals = []
+        for i in idx {
+            push(vals, probes[i])
+        }
+        let r = _probe(th, funcs, vals)
+        if is_some(r) { return r }
+        let i = n - 1
+        while i >= 0 {
+            if idx[i] + 1 < len(probes) {
+                idx[i] = idx[i] + 1
+                break
+            }
+            idx[i] = 0
+            i = i - 1
+        }
+        if i < 0 { return None }
+    }
+    return None
+}
+
+# The failure at one point (None when it holds there, requires fails, or the concrete run can't decide).
+fn _probe(th, funcs, vals) {
+    return match _run_at(th, funcs, vals) {
+        Ok(r) => r
+        Err(_) => None
+    }
+}
+
+fn _run_at(th, funcs, vals) {
+    let env: list[CV] = []
+    for v in vals {
+        push(env, CI(v))
+    }
+    let depth: list[str] = []
+    let run = Run { funcs: funcs, steps: [0], depth: depth }
+    for r in th.requires {
+        if ccond(run, r, env)? == false { return Ok(None) }
+    }
+    for (e, l, r) in th.ensures {
+        let a = cei(run, l, env)?
+        let b = cei(run, r, env)?
+        if a != b {
+            let at = []
+            for i in 0..len(vals) {
+                push(at, format("{} = {}", th.params[i], vals[i]))
+            }
+            return Ok(Some(format("at {}: {} is {}, {} is {}", join(at, ", "), src(_f(e, 1)), a, src(_f(e, 2)), b)))
+        }
+    }
+    return Ok(None)
+}
+
+# ------------------------------------------------------------------ the entry point
+
+# text: the AST interchange form of a list of the file's functions (those the theorems reach) and its theorems,
+# in order. "" when every theorem is proved, else "LINE COL message" for the first one that is not.
+fn check_text(text) {
+    let parsed = sexpr.parse(text)
+    if is_err(parsed) { return "0 0 prove: unreadable input" }
+    let fnodes = []
+    let names: list[str] = []
+    let ths = []
+    for x in sexpr.items(unwrap(parsed)) {
+        if _k(x) == "Func" {
+            push(fnodes, x)
+            push(names, _fs(x, 0))
+        }
+        if _k(x) == "Theorem" { push(ths, x) }
+    }
+    let funcs = map_new()
+    for x in fnodes {
+        map_set(funcs, _fs(x, 0), to_fn(x, names))
+    }
+    for t in ths {
+        let r = check(_theorem(t), funcs)
+        if is_some(r) {
+            let f = unwrap(r)
+            return format("{} {} {}", f.line, f.col, f.msg)
+        }
+    }
+    return ""
+}

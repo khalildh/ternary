@@ -64,26 +64,34 @@ cores. That needs barriers between the threads of a group (fibers, or one OS thr
 simd ops over 32 lanes. It would run these programs on any Linux box and give a third
 implementation to check CUDA against.
 
-### 2. CUDA backend (estimate: 5–8 agent-days)
+### 2. NVIDIA backend: PTX + the CUDA driver API (estimate: 5–8 agent-days)
 
-- **gpuk_cuda.py.** A sibling of gpuk_msl.py (503 lines) that emits CUDA C++ from the same checked
-  gpu kernel AST. The kernel language maps closely: threadgroup → `__shared__`, `barrier` →
-  `__syncthreads`, `simdgroup_barrier` → `__syncwarp`, simd_sum / simd_max / simd_or → `__shfl_xor_sync`
-  reductions. The warp is 32 wide on both. Atomics map directly.
-  The wrapping integer semantics (go through unsigned), masked shifts, safe division and
-  IEEE float32 (`-fmad=false`, no fast math) keep gpuk_sim.py's exact semantics.
-  About 2 days, with the differential tests (interpreter == CUDA) ported from test_gpu_kernels.py.
-- **The `mma_*` intrinsics** (Apple `simdgroup_matrix` 8×8 half tiles) become `mma.sync` m16n8k16
-  (f16 operands, f32 accumulators) or int8 `mma.sync` m16n8k32 (s32 accumulators). Their sums are
-  exact integers, so results stay bit-identical as long as the existing bounds checks still hold.
-  Kernels written around 8×8 tiles need new tile shapes, so this is real work: about 2 days.
-- **Host runtime.** rt_cuda.c replaces the three `.m` files, using the CUDA driver API with NVRTC
-  for the program's own kernels (as Metal compiles MSL at run time). It covers buffers over the
-  GC heap (cudaHostRegister the mmap'd heap, or unified memory on GH200, where it's coherent),
-  batches as CUDA graphs or one stream, and the status slots. About 2–3 days. The 3,151 lines of
-  Objective-C are the template.
-- **The two hand-written Metal kernels** (matmul.metal, twsum.metal) are ported, or first
-  rewritten in tern (about 0.5 day).
+tern drives the GPU the way it drives the CPU. It emits the kernels itself, as PTX (NVIDIA's
+documented virtual ISA, the analogue of the ARM64 assembly compiler.py writes), and calls the
+driver API (`libcuda.so.1`, about 20 functions: the analogue of the Metal API). The driver
+compiles PTX to the GPU's machine code at load time. No CUDA C++, nvcc or NVRTC is involved.
+The contract between the parts is in [cuda.md](cuda.md).
+
+- **2a. `gpu kernel`s (done, verified in the simulator; not yet run on a real GPU).** This has four parts. tern/gpuk_ptx.py emits PTX from the
+  checked kernel AST. tern/ptxsim.py is a PTX simulator written from the ISA's definitions: the
+  test oracle without an NVIDIA GPU, checked against gpuk_sim.py. tern/rt_cuda.c is the launch
+  through the driver API. tests/fake_cuda is a stand-in `libcuda` that runs launches in the
+  simulator, so compiled programs are tested end to end. `ptxas -arch=sm_90` (from NVIDIA's pip
+  wheel) checks every module. The matrices use ordinary instructions and warp shuffles for now.
+  Status: ptxas accepts the PTX of all 26 gpu kernel programs in the repo. In the simulator, the
+  PTX output equals the interpreter's on tests/gpu_kernels.tern, tests/gpu_ptx_paths.tern and the
+  six tern/gpu kernel drivers. Compiled programs match through the fake driver too.
+  `TERN_REAL_CUDA=1 pytest tests/test_gpu_ptx.py` on an NVIDIA machine is the first check on
+  hardware. Not optimized yet: local and matrix arrays live in `.local`, loops aren't unrolled, and
+  each launch copies its buffers in and out.
+- **2b. The runtime's GPU builtins.** These are rt_metal.m's matmul / tmm / imma / attention / head
+  host functions and the GPU batches. They run kernels from tern/gpu/*.tern, which gpuk_ptx
+  compiles, plus matmul.metal and twsum.metal, which get rewritten in tern first. About 2–3 days.
+  The 3,151 lines of Objective-C are the template. Buffers over the GC heap: on GH200 the GPU
+  reads coherent host memory, so cuMemHostRegister the mmap'd heap instead of copying.
+- **2c. Tensor cores.** The `mat_*` intrinsics (Apple's 8×8 simdgroup matrices) map onto
+  `mma.sync` m16n8k16 f16 or m16n8k32 s8 tiles. Their sums are exact integers under the existing
+  bound checks, so results stay bit-identical. This merges into step 3's tuning.
 
 ### 3. Trainer on CUDA (estimate: 2–4 agent-days plus rented time)
 

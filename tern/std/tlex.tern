@@ -1,0 +1,674 @@
+# tlex: the tern lexer written in tern (docs/selfhost.md, track 2): the same tokens as tern/lexer.py, with the
+# same positions (line, col; col counts characters) and the same error messages.
+#
+#   import tlex
+#   match tlex.lex(src) { Ok(t) => ..., Err((msg, line, col)) => ... }
+#
+# The tokens are parallel lists (Toks): kind (the K_* codes below), val (the token's value as text: a name, keyword
+# or operator; a string literal's decoded bytes; an int's decimal digits; a float's Python repr; a trit's -1 / 0 / 1),
+# num (the value of an int or trit token), line and col. The last token is K_EOF.
+
+import unicode_classes
+
+type Toks = { kind: list[int], val: list[str], num: list[int], line: list[int], col: list[int] }
+
+# token kinds (tern/lexer.py's Token.kind strings, in this order: KIND_NAMES)
+let K_INT = 0
+let K_FLOAT = 1
+let K_TRIT = 2
+let K_STR = 3
+let K_NAME = 4
+let K_INAME = 5
+let K_KEYWORD = 6
+let K_OP = 7
+let K_NEWLINE = 8
+let K_EOF = 9
+let KIND_NAMES = ["int", "float", "trit", "str", "name", "iname", "keyword", "op", "newline", "eof"]
+
+let INT_MAX_TEXT = "6078832729528464400"
+
+# byte classes: 1 letter, 2 digit, 3 underscore, 4 blank (space, tab, CR), 5 '#', 6 '"', 7 "'", 8 a one-byte
+# operator that starts no longer one, 9 a byte that may start a two- or three-byte operator (< > = - ! .), 0 anything
+# else (non-ASCII bytes too)
+fn _classes() -> list[int] {
+    let c: list[int] = []
+    for b in 0..256 {
+        if (b >= 65 & b <= 90) | (b >= 97 & b <= 122) {
+            push(c, 1)
+        } else if b >= 48 & b <= 57 {
+            push(c, 2)
+        } else if b == 95 {
+            push(c, 3)
+        } else if b == 32 | b == 9 | b == 13 {
+            push(c, 4)
+        } else if b == 35 {
+            push(c, 5)
+        } else if b == 34 {
+            push(c, 6)
+        } else if b == 39 {
+            push(c, 7)
+        } else if _one_of(b, "@+*/%(){}[],;:?^") {
+            push(c, 8)
+        } else if _one_of(b, "<>=-!.&|") {
+            push(c, 9)
+        } else {
+            push(c, 0)
+        }
+    }
+    return c
+}
+
+fn _one_of(b: int, chars: str) -> logic {
+    for c in chars {
+        if c == b { return true }
+    }
+    return false
+}
+
+# identifier bytes (letters, digits, _)
+fn _ident_bytes() -> list[logic] {
+    let c: list[logic] = []
+    for b in 0..256 {
+        push(c, (b >= 65 & b <= 90) | (b >= 97 & b <= 122) | (b >= 48 & b <= 57) | b == 95)
+    }
+    return c
+}
+
+let _IDC = _ident_bytes()
+
+let _CLS = _classes()
+
+fn _hex_digit(n: int) -> str {
+    return "0123456789abcdef"[n..n + 1]
+}
+
+fn hex_text(n: int, width: int) -> str {
+    let s = ""
+    let v = n
+    let k = 0
+    while k < width {
+        let d = v - (v / 16) * 16
+        if d < 0 {
+            d = d + 16
+        }
+        v = (v - d) / 16
+        s = _hex_digit(d) + s
+        k = k + 1
+    }
+    return s
+}
+
+# The length in bytes of the UTF-8 character whose first byte is b.
+fn char_len(b: int) -> int {
+    if b < 192 { return 1 }
+    if b < 224 { return 2 }
+    if b < 240 { return 3 }
+    return 4
+}
+
+# The code point of the UTF-8 character at s[i].
+fn _code_point(s: str, i: int) -> int {
+    let b = s[i]
+    let n = char_len(b)
+    if n == 1 { return b }
+    let cp = 0
+    if n == 2 {
+        cp = b - 192
+    } else if n == 3 {
+        cp = b - 224
+    } else {
+        cp = b - 240
+    }
+    for k in 1..n {
+        cp = cp * 64 + (s[i + k] - 128)
+    }
+    return cp
+}
+
+# Is code point cp printable for Python's repr (approximately: the C1 controls, NBSP, soft hyphen, and the usual
+# Unicode spaces and format characters are not)?
+fn _printable(cp: int) -> logic {
+    if cp < 32 | cp == 127 { return false }
+    if cp >= 128 & cp <= 160 { return false }
+    if cp == 173 | cp == 1564 | cp == 5760 | cp == 6158 | cp == 12288 | cp == 65279 { return false }
+    if cp >= 8192 & cp <= 8207 { return false }
+    if cp >= 8232 & cp <= 8239 { return false }
+    if cp >= 8287 & cp <= 8303 { return false }
+    if cp >= 65529 & cp <= 65531 { return false }
+    return true
+}
+
+# Python's repr of a str.
+fn py_repr(s: str) -> str {
+    let q = 39
+    if contains(s, "'") & -contains(s, "\"") {
+        q = 34
+    }
+    let out: list[str] = [chr(q)]
+    let n = len(s)
+    let i = 0
+    let start = 0
+    while i < n {
+        let b = s[i]
+        if b >= 32 & b < 127 & b != q & b != 92 {
+            i = i + 1
+            continue
+        }
+        if b >= 128 {
+            let cl = char_len(b)
+            let cp = _code_point(s, i)
+            if _printable(cp) {
+                i = i + cl
+                continue
+            }
+            push(out, s[start..i])
+            if cp < 256 {
+                push(out, "\\x" + hex_text(cp, 2))
+            } else if cp < 65536 {
+                push(out, "\\u" + hex_text(cp, 4))
+            } else {
+                push(out, "\\U" + hex_text(cp, 8))
+            }
+            i = i + cl
+            start = i
+            continue
+        }
+        push(out, s[start..i])
+        if b == q | b == 92 {
+            push(out, "\\" + chr(b))
+        } else if b == 10 {
+            push(out, "\\n")
+        } else if b == 9 {
+            push(out, "\\t")
+        } else if b == 13 {
+            push(out, "\\r")
+        } else {
+            push(out, "\\x" + hex_text(b, 2))
+        }
+        i = i + 1
+        start = i
+    }
+    push(out, s[start..n])
+    push(out, chr(q))
+    return join(out, "")
+}
+
+fn _add(t: Toks, kind: int, val: str, num: int, line: int, col: int) {
+    push(t.kind, kind)
+    push(t.val, val)
+    push(t.num, num)
+    push(t.line, line)
+    push(t.col, col)
+}
+
+fn _range_err(text: str, line: int, col: int) -> Result[Toks, (str, int, int)] {
+    return Err((format("integer literal {} is out of range (|n| <= INT_MAX = {})", text, INT_MAX_TEXT), line, col))
+}
+
+# The tokens of src, or Err((message, line, col)) as tern/lexer.py reports it.
+fn lex(src: str) -> Result[Toks, (str, int, int)] {
+    let t = Toks { kind: [], val: [], num: [], line: [], col: [] }
+    let cls = _CLS
+    let idc = _IDC
+    let lines = split(src, "\n")
+    let nl = len(lines)
+    let bk: list[str] = []     # open brackets ( [ { and their positions
+    let bkl: list[int] = []
+    let bkc: list[int] = []
+    let line = 1
+    let col = 1
+    let k = 0
+    while k < nl {
+        let s = lines[k]
+        let n = len(s)
+        let i = 0
+        while i < n {
+            let c = s[i]
+            let cc = cls[c]
+            if cc == 4 {
+                let j = i + 1
+                while j < n {
+                    if cls[s[j]] != 4 { break }
+                    j = j + 1
+                }
+                col = col + (j - i)
+                i = j
+                continue
+            }
+            if cc == 3 {
+                if i + 1 < n {
+                    let d = s[i + 1]
+                    if cls[d] <= 2 & cls[d] >= 1 {
+                        cc = 1
+                    } else if d >= 128 {
+                        if _uclass(s, i + 1) >= 1 {
+                            cc = 1
+                        }
+                    }
+                }
+                if cc == 3 {
+                    cc = 8   # a lone _: an operator
+                }
+            }
+            if cc == 0 & c >= 128 {
+                if _uclass(s, i) == 1 {   # a letter (Python's str.isalpha)
+                    cc = 1
+                }
+            }
+            if cc == 1 {
+                let j = i + char_len(c)
+                let wide = c >= 128
+                while j < n {
+                    let d = s[j]
+                    if idc[d] {
+                        j = j + 1
+                    } else if d >= 128 {
+                        if _uclass(s, j) == 0 { break }
+                        j = j + char_len(d)
+                        wide = true
+                    } else {
+                        break
+                    }
+                }
+                let word = s[i..j]
+                if j < n {
+                    if s[j] == 39 {
+                        if -_trit_at(s, j) {
+                            while j < n {
+                                if s[j] != 39 { break }
+                                j = j + 1
+                            }
+                            _add(t, 5, s[i..j], 0, line, col)
+                            col = col + _nchars(s[i..j])
+                            i = j
+                            continue
+                        }
+                    }
+                }
+                if is_trit_word(word) {
+                    _add(t, 2, word, _trit_word_value(word), line, col)   # Lt / Eq / Gt: trit literals
+                } else if _is_keyword(word) {
+                    _add(t, 6, word, 0, line, col)
+                } else {
+                    _add(t, 4, word, 0, line, col)
+                }
+                if wide {
+                    col = col + _nchars(word)
+                } else {
+                    col = col + (j - i)
+                }
+                i = j
+                continue
+            }
+            if cc == 8 {
+                let op = s[i..i + 1]
+                _add(t, 7, op, 0, line, col)
+                if c == 40 | c == 91 | c == 123 {
+                    push(bk, op)
+                    push(bkl, line)
+                    push(bkc, col)
+                } else if c == 41 | c == 93 | c == 125 {
+                    if len(bk) > 0 {
+                        pop(bk)
+                        pop(bkl)
+                        pop(bkc)
+                    }
+                }
+                col = col + 1
+                i = i + 1
+                continue
+            }
+            if cc == 9 {
+                let op = _op_at(s, i, n)
+                if len(op) == 0 {
+                    return Err(("unexpected character " + py_repr(s[i..i + 1]), line, col))
+                }
+                _add(t, 7, op, 0, line, col)
+                col = col + len(op)
+                i = i + len(op)
+                continue
+            }
+            if cc == 5 {
+                i = n    # a comment: to the end of the line (col stays)
+                continue
+            }
+            if cc == 2 {
+                if c == 48 & i + 1 < n {
+                    if s[i + 1] == 116 {
+                        # 0t: balanced ternary
+                        let j = i + 2
+                        while j < n {
+                            let d = s[j]
+                            if d != 43 & d != 45 & d != 48 { break }
+                            j = j + 1
+                        }
+                        if j == i + 2 {
+                            return Err(("balanced literal needs digits from + - 0 after 0t", line, col))
+                        }
+                        let a = i + 2
+                        while a < j {
+                            if s[a] != 48 { break }
+                            a = a + 1
+                        }
+                        if j - a > 40 { return _range_err(s[i..j], line, col) }
+                        let v = 0
+                        for m in a..j {
+                            let d = s[m]
+                            if d == 43 {
+                                v = v * 3 + 1
+                            } else if d == 45 {
+                                v = v * 3 - 1
+                            } else {
+                                v = v * 3
+                            }
+                        }
+                        _add(t, 0, str(v), v, line, col)
+                        col = col + (j - i)
+                        i = j
+                        continue
+                    }
+                }
+                let j = i + 1
+                while j < n {
+                    if cls[s[j]] != 2 { break }
+                    j = j + 1
+                }
+                let is_float = false
+                if j + 1 < n {
+                    if s[j] == 46 {
+                        if cls[s[j + 1]] == 2 {
+                            is_float = true
+                        }
+                    }
+                }
+                if is_float {
+                    j = j + 1
+                    while j < n {
+                        if cls[s[j]] != 2 { break }
+                        j = j + 1
+                    }
+                    _add(t, 1, str(parse_float(s[i..j])), 0, line, col)
+                    col = col + (j - i)
+                    i = j
+                    continue
+                }
+                let a = i
+                while a < j - 1 {
+                    if s[a] != 48 { break }
+                    a = a + 1
+                }
+                let ds = s[a..j]
+                if len(ds) > 19 | (len(ds) == 19 & ds > INT_MAX_TEXT) {
+                    return _range_err(s[i..j], line, col)
+                }
+                let v = parse_int(ds)
+                _add(t, 0, str(v), v, line, col)
+                col = col + (j - i)
+                i = j
+                continue
+            }
+            if cc == 6 {
+                # a string literal (it may run over several lines; line stays, col counts every character)
+                let parts: list[str] = []
+                let nch = 1
+                let j = i + 1
+                let start = j
+                while true {
+                    if j >= n {
+                        if k + 1 >= nl {
+                            return Err(("unterminated string", line, col))
+                        }
+                        push(parts, s[start..n])
+                        push(parts, "\n")
+                        nch = nch + 1
+                        k = k + 1
+                        s = lines[k]
+                        n = len(s)
+                        j = 0
+                        start = 0
+                        continue
+                    }
+                    let d = s[j]
+                    if d == 34 { break }
+                    if d == 92 {
+                        push(parts, s[start..j])
+                        if j + 1 >= n {
+                            if k + 1 >= nl {
+                                return Err(("unknown escape " + py_repr("\\") + " in string", line, col))
+                            }
+                            return Err(("unknown escape " + py_repr("\\\n") + " in string", line, col))
+                        }
+                        let e = s[j + 1]
+                        if e == 110 {
+                            push(parts, "\n")
+                        } else if e == 116 {
+                            push(parts, "\t")
+                        } else if e == 114 {
+                            push(parts, "\r")
+                        } else if e == 92 {
+                            push(parts, "\\")
+                        } else if e == 34 {
+                            push(parts, "\"")
+                        } else {
+                            let w = s[j..j + 1 + char_len(e)]
+                            return Err(("unknown escape " + py_repr(w) + " in string", line, col))
+                        }
+                        j = j + 2
+                        nch = nch + 2
+                        start = j
+                        continue
+                    }
+                    if d < 128 | d >= 192 {
+                        nch = nch + 1
+                    }
+                    j = j + 1
+                }
+                if len(parts) == 0 {
+                    _add(t, 3, s[start..j], 0, line, col)
+                } else {
+                    push(parts, s[start..j])
+                    _add(t, 3, join(parts, ""), 0, line, col)
+                }
+                col = col + nch + 1
+                i = j + 1
+                continue
+            }
+            if cc == 7 {
+                if -_trit_at(s, i) {
+                    return Err(("trit literal must be '-', '0' or '+'", line, col))
+                }
+                let d = s[i + 1]
+                let v = 0
+                if d == 43 {
+                    v = 1
+                } else if d == 45 {
+                    v = -1
+                }
+                _add(t, 2, str(v), v, line, col)
+                col = col + 3
+                i = i + 3
+                continue
+            }
+            return Err(("unexpected character " + py_repr(s[i..i + char_len(c)]), line, col))
+        }
+        if k + 1 < nl {
+            # the newline after line k: a token unless inside ( ) / [ ] or after an operator that continues
+            let skip = false
+            if len(bk) > 0 {
+                if bk[len(bk) - 1] != "{" {
+                    skip = true
+                }
+            }
+            if -skip {
+                let m = len(t.kind)
+                if m > 0 {
+                    if t.kind[m - 1] == 7 {
+                        if _continues(t.val[m - 1]) {
+                            skip = true
+                        }
+                    }
+                }
+            }
+            if -skip {
+                _add(t, 8, "", 0, line, col)
+            }
+            line = line + 1
+            col = 1
+        }
+        k = k + 1
+    }
+    if len(bk) > 0 {
+        let top = len(bk) - 1
+        if bk[top] != "{" {
+            let close = ")"
+            if bk[top] == "[" {
+                close = "]"
+            }
+            return Err((format("unclosed {}: no matching {} before the end of the file", py_repr(bk[top]),
+                               py_repr(close)), bkl[top], bkc[top]))
+        }
+    }
+    _add(t, 9, "", 0, line, col)
+    return Ok(t)
+}
+
+# The number of characters of s (UTF-8).
+fn _nchars(s: str) -> int {
+    let n = 0
+    for b in s {
+        if b < 128 | b >= 192 {
+            n = n + 1
+        }
+    }
+    return n
+}
+
+# The Unicode class of the character at s[i] (a non-ASCII lead byte): 1 a letter (Python's str.isalpha), 2 a number
+# (with letters, str.isalnum), 0 else; from unicode_classes.PRE (\p{L}, \p{N}).
+fn _uclass(s: str, i: int) -> int {
+    let cp = _code_point(s, i)
+    let r = unicode_classes.PRE
+    let lo = 0
+    let hi = len(r) / 3
+    while lo < hi {
+        let sum = lo + hi
+        let mid = sum / 2
+        if mid * 2 > sum {
+            mid = mid - 1
+        }
+        if cp < r[3 * mid] {
+            hi = mid
+        } else if cp >= r[3 * mid + 1] {
+            lo = mid + 1
+        } else {
+            let c = r[3 * mid + 2]
+            if c == 3 { return 0 }
+            return c
+        }
+    }
+    return 0
+}
+
+fn _is_keyword(w: str) -> logic {
+    let c = _KW_FIRST[w[0]]
+    if c == 0 { return false }
+    if c == 1 { return w == "let" }
+    if c == 2 { return w == "fn" | w == "false" }
+    if c == 3 { return w == "return" | w == "rot" }
+    if c == 4 { return w == "if" }
+    if c == 5 { return w == "else" | w == "extern" }
+    if c == 6 { return w == "while" }
+    if c == 7 { return w == "match" }
+    if c == 8 { return w == "spawn" }
+    if c == 9 { return w == "true" }
+    return w == "unknown"
+}
+
+# keyword first letters l f r i e w m s t u -> 1..10
+fn _kw_first() -> list[int] {
+    let t: list[int] = []
+    for b in 0..256 { push(t, 0) }
+    let k = 1
+    for c in "lfriewmstu" {
+        t[c] = k
+        k = k + 1
+    }
+    return t
+}
+
+let _KW_FIRST = _kw_first()
+
+# Lt / Eq / Gt: reserved words read as the trits '-' / '0' / '+' (tern/lexer.py TRIT_WORDS). The token's val is
+# the word (literal trits have val "-1" / "0" / "1"); num is the value.
+fn is_trit_word(w: str) -> logic { return w == "Lt" | w == "Eq" | w == "Gt" }
+
+fn _trit_word_value(w: str) -> int {
+    if w == "Lt" { return -1 }
+    if w == "Eq" { return 0 }
+    return 1
+}
+
+# Does a newline after operator o continue the expression (tern/lexer.py CONTINUE_AFTER)?
+fn _continues(o: str) -> logic {
+    let c = o[0]
+    if len(o) == 1 {
+        return c == 43 | c == 45 | c == 42 | c == 47 | c == 37 | c == 64 | c == 38 | c == 124 | c == 60 | c == 62 |
+               c == 61
+    }
+    return o != ".."
+}
+
+# Is s[i..i + 3] a trit literal '+' / '-' / '0' (s[i] is the opening quote)?
+fn _trit_at(s: str, i: int) -> logic {
+    if i + 2 >= len(s) { return false }
+    let d = s[i + 1]
+    if d != 43 & d != 45 & d != 48 { return false }
+    return s[i + 2] == 39
+}
+
+# The operator at s[i], one of < > = - ! . & | (the longest of tern/lexer.py's OPERATORS there), or "".
+fn _op_at(s: str, i: int, n: int) -> str {
+    let c = s[i]
+    let d = 0
+    if i + 1 < n {
+        d = s[i + 1]
+    }
+    if c == 60 {
+        if d == 61 {
+            if i + 2 < n {
+                if s[i + 2] == 62 { return "<=>" }
+            }
+            return "<="
+        }
+        if d == 60 { return "<<" }
+        return "<"
+    }
+    if c == 62 {
+        if d == 61 { return ">=" }
+        if d == 62 { return ">>" }
+        return ">"
+    }
+    if c == 61 {
+        if d == 62 { return "=>" }
+        if d == 61 { return "==" }
+        return "="
+    }
+    if c == 45 {
+        if d == 62 { return "->" }
+        return "-"
+    }
+    if c == 33 {
+        if d == 61 { return "!=" }
+        return ""
+    }
+    if c == 38 {
+        if d == 38 { return "&&" }
+        return "&"
+    }
+    if c == 124 {
+        if d == 124 { return "||" }
+        return "|"
+    }
+    if d == 46 { return ".." }
+    return "."
+}

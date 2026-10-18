@@ -1,0 +1,2011 @@
+# x86-64 code from the compiler's ARM64 assembly, in tern: a transcription of tern/x86.py (read its
+# docstring for the method: register map, calls, the flags liveness pass, condition mapping). to_x86 gives
+# the same text as x86.to_x86, byte for byte, for the assembly the compilers write (Apple's dialect); the
+# directive handling of tern/target.py (_line, _SYM: sections, dropped directives, C symbols' leading
+# underscore) is transcribed here too.
+#
+# 64-bit values: a tern int holds 40 trits, not 64 bits, so constants are kept as four 16-bit chunks
+# (least significant first) of their 64-bit two's complement value, and immediates as a sign and a
+# magnitude in 16-bit chunks (Imm) where x86.py needs the exact value (does it fit 32 bits signed?).
+#
+# Errors: where x86.py raises ValueError, the first error is kept (fail) and the translation stops after
+# that instruction; to_x86 then returns `ERROR x86: <message>` (the message text differs from x86.py's).
+
+let STACK_ARGS = ["rt_batch_op", "rt_bl_bwd_gpu", "rt_bl_glu_gpu", "rt_bq_dot", "rt_bq_ew", "rt_bq_norm",
+    "rt_bq_norm_bwd", "rt_bq_rope", "rt_bq_tu_update", "rt_gpu_par_reduce", "rt_iattn_gpu", "rt_ihead_gpu",
+    "rt_scatter_wadd_gpu", "rt_spawn", "rt_t_gpu_fused", "rt_take_wsum_gpu", "rt_tgpu_bitlinear_bwd",
+    "rt_tgpu_glu_bwd", "rt_tmm_gpu"]
+let TLS = "tern_xr"
+# GPR: ARM register number -> x86 register ("" where unmapped)
+let GPR = ["rdi", "rsi", "rdx", "rcx", "r8", "r9", "", "", "", "r10", "", "", "", "", "", "", "", "", "", "rbx", "r12",
+    "r13", "r14", "r15", "", "", "", "", "", "rbp"]
+let R64_NAMES = ["rdi", "rsi", "rdx", "rcx", "r8", "r9", "r10", "rbx", "r12", "r13", "r14", "r15", "rbp", "rax", "r11"]
+let R32_NAMES = ["edi", "esi", "edx", "ecx", "r8d", "r9d", "r10d", "ebx", "r12d", "r13d", "r14d", "r15d", "ebp", "eax",
+    "r11d"]
+# ARM condition -> x86 condition code after a subtraction-like flag setter (CC_SUB), after an addition
+# (CC_ADD: "" where x86.py has None); after fcmp a, b translated as ucomisd: (code, swapped) or "eq" / "ne"
+let CONDS = ["eq", "ne", "lt", "ge", "gt", "le", "hs", "lo", "hi", "ls", "vs", "vc", "mi", "pl", "cs", "cc"]
+let CC_SUB = ["e", "ne", "l", "ge", "g", "le", "ae", "b", "a", "be", "o", "no", "s", "ns", "ae", "b"]
+let CC_ADD = ["e", "ne", "l", "ge", "g", "le", "b", "ae", "", "", "o", "no", "s", "ns", "b", "ae"]
+let FCMP_CONDS = ["gt", "ge", "lt", "le", "mi", "ls", "hi", "pl", "hs", "lo", "vs", "vc", "eq", "ne"]
+let FCMP_CODE = ["a", "ae", "b", "be", "a", "ae", "b", "be", "be", "a", "p", "np", "eq", "ne"]
+let FCMP_SWAP = [false, false, false, false, true, true, true, true, true, true, false, false, false, false]
+let INV_FROM = ["e", "ne", "l", "ge", "g", "le", "ae", "b", "a", "be", "o", "no", "s", "ns", "p", "np"]
+let INV_TO = ["ne", "e", "ge", "l", "le", "g", "b", "ae", "be", "a", "no", "o", "ns", "s", "np", "p"]
+let FLAG_READERS = ["cset", "csetm", "csel", "cneg", "cinc", "ccmn", "ccmp"]
+let FLAG_WRITERS = ["cmp", "cmn", "tst", "adds", "subs", "ands", "fcmp", "ccmn", "ccmp"]
+# target.py's SECTIONS: Mach-O segment,section -> ELF
+let SECT_FROM = ["__TEXT,__text", "__TEXT,__cstring", "__TEXT,__const", "__DATA,__data", "__DATA,__const", "__DATA,__bss"]
+let SECT_TO = [".text", ".section .rodata.str,\"a\",@progbits", ".section .rodata,\"a\",@progbits", ".data",
+    ".section .data.rel.ro,\"aw\",@progbits", ".bss"]
+let HEX = "0123456789abcdef"
+
+let K_DIR = 0
+let K_LABEL = 1
+let K_INS = 2
+
+# a line of the ARM text: a directive (text), a label (label) or an instruction (text, op, args)
+type Line = { kind: int, text: str, op: str, args: list[str], label: str }
+# an immediate's exact value: sign and magnitude (16-bit chunks, least significant first)
+type Imm = { neg: logic, mag: list[int] }
+# an address operand's writeback: kind 0 none, 1 pre-index, 2 post-index
+type Wb = { base: str, off: int, kind: int }
+
+# the translation's state (X86 in x86.py)
+let lines: list[Line] = []
+let out: list[str] = []
+let defined = map_new()  # the labels of the text -> 1
+let nlab = [0]  # local labels
+let fkind = [""]  # the flags: "" (unknown) | "sub" | "add" | "fcmp"
+let fops = ["", ""]  # ... a pending fcmp's operands
+let fcur = [-1]  # ... the order its ucomisd was emitted in: -1 none, 0 (a, b), 1 swapped
+let x67 = [false]  # x6 / x7 written since the last call or label (a C call's stack arguments)
+let writing = [false]
+let need_consts = [false]
+let err = [""]  # the first error
+
+fn has(xs, s) {
+    for x in xs {
+        if x == s { return true }
+    }
+    return false
+}
+
+fn index_of(xs, s) {
+    for i in 0..len(xs) {
+        if xs[i] == s { return i }
+    }
+    return -1
+}
+
+# the first error is kept; the operand returned stands in for the one that could not be made
+fn fail(msg) {
+    if err[0] == "" { err[0] = msg }
+    return "%rax"
+}
+
+fn failed() { return err[0] != "" }
+
+fn e(ins) { push(out, "    " + ins) }
+
+fn e2(a, b) {
+    e(a)
+    e(b)
+}
+
+# ------------------------------------------------------------------ text (Python's str methods, re)
+
+# Python's str.isspace on a byte (ASCII: \t \n \v \f \r, \x1c-\x1f, space)
+fn is_space(c) { return c == 32 || (c >= 9 && c <= 13) || (c >= 28 && c <= 31) }
+
+fn is_digit(c) { return c >= 48 && c <= 57 }
+
+fn is_alpha(c) { return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) }
+
+# \w (ASCII)
+fn is_word(c) { return is_alpha(c) || is_digit(c) || c == 95 }
+
+fn strip(s) {
+    let lo = 0
+    let hi = len(s)
+    while lo < hi && is_space(s[lo]) { lo = lo + 1 }
+    while hi > lo && is_space(s[hi - 1]) { hi = hi - 1 }
+    if lo == 0 && hi == len(s) { return s }
+    return s[lo..hi]
+}
+
+fn rstrip(s) {
+    let hi = len(s)
+    while hi > 0 && is_space(s[hi - 1]) { hi = hi - 1 }
+    return s[0..hi]
+}
+
+fn at(s, i, p) {
+    # s.startswith(p, i)
+    if i + len(p) > len(s) { return false }
+    for k in 0..len(p) {
+        if s[i + k] != p[k] { return false }
+    }
+    return true
+}
+
+fn digits(s) {
+    # s.isdigit() (ASCII)
+    if len(s) == 0 { return false }
+    for c in s {
+        if -is_digit(c) { return false }
+    }
+    return true
+}
+
+# int(s) of a digit string (callers check digits(s)); past 15 digits an error
+fn dec(s) {
+    if len(s) > 15 {
+        fail("number " + s)
+        return 0
+    }
+    let v = 0
+    for c in s { v = v * 10 + c - 48 }
+    return v
+}
+
+# int(s) for Python's int(): optional sign and surrounding whitespace
+fn int_of(s) {
+    let t = strip(s)
+    let neg = false
+    if len(t) > 0 && (t[0] == 45 || t[0] == 43) {
+        neg = t[0] == 45
+        t = t[1..len(t)]
+    }
+    if -digits(t) {
+        fail("number " + s)
+        return 0
+    }
+    if neg { return -dec(t) }
+    return dec(t)
+}
+
+fn _strip_comment(s) {
+    # s without a trailing // comment (outside string literals)
+    let i = 0
+    let n = len(s)
+    while i < n {
+        let c = s[i]
+        if c == 34 {
+            i = i + 1
+            while i < n && s[i] != 34 {
+                if s[i] == 92 { i = i + 2 } else { i = i + 1 }
+            }
+        } else if c == 47 && i + 1 < n && s[i + 1] == 47 {
+            return rstrip(s[0..i])
+        }
+        i = i + 1
+    }
+    return s
+}
+
+# target._SYM.sub(r"\1", s): drop the leading underscore of C-level symbols
+fn rename(s) {
+    let n = len(s)
+    let p = 0
+    let start = 0
+    let parts: list[str] = []
+    while p < n {
+        let c = s[p]
+        if c == 95 && p + 1 < n && (is_alpha(s[p + 1]) || s[p + 1] == 95) &&
+                (p == 0 || -(is_word(s[p - 1]) || s[p - 1] == 46 || s[p - 1] == 36)) {
+            push(parts, s[start..p])
+            let q = p + 2
+            while q < n && (is_word(s[q]) || s[q] == 36) { q = q + 1 }
+            push(parts, s[p + 1..q])
+            p = q
+            start = q
+        } else {
+            p = p + 1
+        }
+    }
+    if start == 0 { return s }
+    push(parts, s[start..n])
+    return join(parts, "")
+}
+
+fn _reloc_start(c) { return is_alpha(c) || c == 95 || c == 46 || c == 36 }
+
+fn _reloc_char(c) { return is_word(c) || c == 46 || c == 36 }
+
+# target._RELOC.sub: sym@PAGE -> sym, sym@PAGEOFF -> :lo12:sym, @GOTPAGE -> :got:, @GOTPAGEOFF -> :got_lo12:
+fn reloc(s) {
+    if find(s, "@") < 0 { return s }
+    let n = len(s)
+    let p = 0
+    let parts: list[str] = []
+    while p < n {
+        let c = s[p]
+        if _reloc_start(c) {
+            let q = p + 1
+            while q < n && _reloc_char(s[q]) { q = q + 1 }
+            let done = false
+            if q < n && s[q] == 64 {
+                let kinds = ["PAGEOFF", "PAGE", "GOTPAGEOFF", "GOTPAGE"]
+                let forms = [":lo12:", "", ":got_lo12:", ":got:"]
+                let k = 0
+                while k < 4 && -done {
+                    let w = kinds[k]
+                    let after = q + 1 + len(w)
+                    if at(s, q + 1, w) && (after == n || -is_word(s[after])) {
+                        push(parts, forms[k] + s[p..q])
+                        p = after
+                        done = true
+                    }
+                    k = k + 1
+                }
+            }
+            if -done {
+                push(parts, s[p..q])
+                p = q
+            }
+        } else {
+            push(parts, s[p..p + 1])
+            p = p + 1
+        }
+    }
+    return join(parts, "")
+}
+
+fn _code(s) { return rename(reloc(s)) }
+
+# target._ADDSUB: an add / sub of an immediate past 12 bits as two instructions ("" if the line is not one)
+fn _addsub(line) {
+    let n = len(line)
+    let i = 0
+    while i < n && is_space(line[i]) { i = i + 1 }
+    let ind = line[0..i]
+    if -(at(line, i, "add ") || at(line, i, "sub ")) { return "" }
+    let op = line[i..i + 3]
+    i = i + 4
+    let regs: list[str] = []
+    for k in 0..2 {
+        let r0 = i
+        if at(line, i, "sp") {
+            i = i + 2
+        } else if at(line, i, "x") {
+            i = i + 1
+            let d0 = i
+            while i < n && is_digit(line[i]) { i = i + 1 }
+            if i == d0 { return "" }
+        } else {
+            return ""
+        }
+        push(regs, line[r0..i])
+        if -at(line, i, ", ") { return "" }
+        i = i + 2
+    }
+    if -at(line, i, "#") { return "" }
+    i = i + 1
+    let d0 = i
+    let imm = 0
+    while i < n && is_digit(line[i]) {
+        if imm < 100000000 { imm = imm * 10 + line[i] - 48 }
+        i = i + 1
+    }
+    if i == d0 { return "" }
+    while i < n && is_space(line[i]) { i = i + 1 }
+    if i != n || imm < 4096 || imm >= 16777216 { return "" }
+    let hi = bit_shr(imm, 12)
+    let lo = bit_and(imm, 4095)
+    let r = format("{}{} {}, {}, #{}, lsl #12", ind, op, regs[0], regs[1], hi)
+    if lo != 0 { r = r + format("\n{}{} {}, {}, #{}", ind, op, regs[0], regs[0], lo) }
+    return r
+}
+
+# target._line on a directive: (0, "") dropped, (1, "") a DWARF section (dropped with its contents), (2, text)
+fn elf_line(line) {
+    let stripped = strip(line)
+    let a = _addsub(line)
+    if a != "" { return (2, a) }
+    for d in [".subsections_via_symbols", ".build_version", ".macosx_version_min"] {
+        if starts_with(stripped, d) { return (0, "") }
+    }
+    if starts_with(stripped, ".section") {
+        let name = strip(stripped[8..len(stripped)])
+        let ps = split(name, ",")
+        let seg = strip(ps[0])
+        if len(ps) > 1 { seg = seg + "," + strip(ps[1]) }
+        if starts_with(seg, "__DWARF") { return (1, "") }
+        let k = index_of(SECT_FROM, seg)
+        if k < 0 {
+            fail("no ELF section for Mach-O section " + name)
+            return (0, "")
+        }
+        return (2, SECT_TO[k])
+    }
+    if starts_with(stripped, ".loc") || starts_with(stripped, ".file") { return (0, "") }
+    let parts: list[str] = []
+    let i = 0
+    let n = len(line)
+    while i < n {
+        let c = line[i]
+        if c == 34 {
+            let j = i + 1
+            while j < n && line[j] != 34 {
+                if line[j] == 92 { j = j + 2 } else { j = j + 1 }
+            }
+            push(parts, line[i..min(j + 1, n)])
+            i = j + 1
+        } else if at(line, i, "//") {
+            push(parts, line[i..n])
+            i = n
+        } else {
+            let j = i
+            while j < n && line[j] != 34 && -at(line, j, "//") { j = j + 1 }
+            push(parts, _code(line[i..j]))
+            i = j
+        }
+    }
+    return (2, join(parts, ""))
+}
+
+# ------------------------------------------------------------------ parsing
+
+fn split_args(s) {
+    # operands at top level: commas inside [] and {} don't split; a post-index "[x0], #8" stays one operand
+    let parts: list[str] = []
+    let depth = 0
+    let start = 0
+    for i in 0..len(s) {
+        let c = s[i]
+        if c == 91 || c == 123 {
+            depth = depth + 1
+        } else if c == 93 || c == 125 {
+            depth = depth - 1
+        }
+        if c == 44 && depth == 0 {
+            push(parts, strip(s[start..i]))
+            start = i + 1
+        }
+    }
+    if start < len(s) { push(parts, strip(s[start..len(s)])) }
+    let merged: list[str] = []
+    for a in parts {
+        let k = len(merged)
+        if k > 0 && ends_with(merged[k - 1], "]") && starts_with(a, "#") && starts_with(merged[k - 1], "[") {
+            merged[k - 1] = merged[k - 1] + ", " + a
+        } else {
+            push(merged, a)
+        }
+    }
+    return merged
+}
+
+fn _ins(raw, op, args: list[str]) { return Line { kind: K_INS, text: raw, op: op, args: args, label: "" } }
+
+fn _dir(text) {
+    let none: list[str] = []
+    return Line { kind: K_DIR, text: text, op: "", args: none, label: "" }
+}
+
+fn _label(lab) {
+    let none: list[str] = []
+    return Line { kind: K_LABEL, text: lab + ":", op: "", args: none, label: lab }
+}
+
+# "label: rest" (re.match(r"^[A-Za-z_.$][\w.$]*:\s", s)): the colon's index, or -1
+fn _label_colon(s) {
+    if len(s) == 0 || -_reloc_start(s[0]) { return -1 }
+    let i = 1
+    while i < len(s) && _reloc_char(s[i]) { i = i + 1 }
+    if i + 1 < len(s) && s[i] == 58 && is_space(s[i + 1]) { return i }
+    return -1
+}
+
+fn parse(asm) {
+    let res: list[Line] = []
+    for raw in split(asm, "\n") {
+        let s = strip(raw)
+        if len(s) == 0 || starts_with(s, "//") { continue }
+        if s[0] == 46 {
+            push(res, _dir(raw))
+        } else if ends_with(s, ":") && find(s, " ") < 0 {
+            push(res, _label(s[0..len(s) - 1]))
+        } else if find(s, ":") >= 0 && -starts_with(s, "ldr") && -starts_with(s, "str") && _label_colon(s) >= 0 {
+            let k = _label_colon(s)
+            push(res, _label(s[0..k]))
+            push(res, _dir("    " + strip(s[k + 1..len(s)])))
+        } else {
+            let t = _strip_comment(s)
+            let sp = find(t, " ")
+            if sp < 0 {
+                let none: list[str] = []
+                push(res, _ins(raw, t, none))
+            } else {
+                let rest = t[sp + 1..len(t)]
+                let args: list[str] = []
+                if len(rest) > 0 { args = split_args(rest) }
+                push(res, _ins(raw, t[0..sp], args))
+            }
+        }
+    }
+    return res
+}
+
+# ------------------------------------------------------------------ the flags liveness pass
+
+fn _target(ln: Line) {
+    # the branch target label of a branch instruction ("" if none)
+    if ln.op == "b" || starts_with(ln.op, "b.") {
+        if len(ln.args) < 1 {
+            fail("branch without a target")
+            return ""
+        }
+        return ln.args[0]
+    }
+    if ln.op == "cbz" || ln.op == "cbnz" {
+        if len(ln.args) < 2 {
+            fail("branch without a target")
+            return ""
+        }
+        return ln.args[1]
+    }
+    return ""
+}
+
+fn flags_live(ls: list[Line]) {
+    # live[i]: some later instruction reads the flags line i leaves (before anything sets them)
+    let n = len(ls)
+    let labels = map_new()
+    for i in 0..n {
+        if ls[i].kind == K_LABEL { map_set(labels, ls[i].label, i) }
+    }
+    # per instruction: 0 falls through, 1 ends the path (ret / brk), 2 jumps only (b); its target line (-1:
+    # none, or not a label of the text); whether it reads / kills (bl, blr) / sets the flags
+    let flow: list[int] = []
+    let tgt: list[int] = []
+    let reads: list[logic] = []
+    let kills: list[logic] = []
+    let writes: list[logic] = []
+    for i in 0..n {
+        let ln = ls[i]
+        let f = 0
+        let t = -1
+        let op = ln.op
+        if ln.kind == K_INS {
+            if op == "ret" || op == "brk" { f = 1 }
+            if op == "b" { f = 2 }
+            let lab = _target(ln)
+            if lab != "" {
+                match map_get(labels, lab) {
+                    Some(k) => { t = k }
+                    None => {}
+                }
+            }
+        }
+        push(flow, f)
+        push(tgt, t)
+        push(reads, starts_with(op, "b.") || has(FLAG_READERS, op))
+        push(kills, op == "bl" || op == "blr")
+        push(writes, has(FLAG_WRITERS, op))
+    }
+    let before: list[logic] = []
+    let live: list[logic] = []
+    for i in 0..n + 1 { push(before, false) }
+    for i in 0..n { push(live, false) }
+    let changed = true
+    while changed {
+        changed = false
+        let i = n - 1
+        while i >= 0 {
+            let b = false
+            if ls[i].kind != K_INS {
+                b = before[i + 1]
+                live[i] = b
+            } else {
+                let after = false
+                if flow[i] == 0 {
+                    after = before[i + 1]
+                    if tgt[i] >= 0 { after = after || before[tgt[i]] }
+                } else if flow[i] == 2 && tgt[i] >= 0 {
+                    after = before[tgt[i]]
+                }
+                live[i] = after
+                if kills[i] {
+                    b = false
+                } else {
+                    b = reads[i] || (after && -writes[i])
+                }
+            }
+            if b != before[i] {
+                before[i] = b
+                changed = true
+            }
+            i = i - 1
+        }
+    }
+    return live
+}
+
+# ------------------------------------------------------------------ 64-bit values
+
+fn _mul_add(mag: list[int], m, d) {
+    let carry = d
+    for k in 0..len(mag) {
+        let x = mag[k] * m + carry
+        mag[k] = bit_and(x, 65535)
+        carry = bit_shr(x, 16)
+    }
+    while carry > 0 {
+        push(mag, bit_and(carry, 65535))
+        carry = bit_shr(carry, 16)
+    }
+}
+
+fn _hexdigit(c) {
+    if is_digit(c) { return c - 48 }
+    if c >= 97 && c <= 102 { return c - 87 }
+    if c >= 65 && c <= 70 { return c - 55 }
+    return 99
+}
+
+fn imm_zero() { return Imm { neg: false, mag: [0] } }
+
+# self.imm(a): Python's int(v, 0) of the text after an optional #
+fn imm(a) {
+    let v = a
+    if starts_with(v, "#") { v = v[1..len(v)] }
+    v = strip(v)
+    let neg = false
+    let i = 0
+    if len(v) > 0 && (v[0] == 45 || v[0] == 43) {
+        neg = v[0] == 45
+        i = 1
+    }
+    let base = 10
+    if i + 1 < len(v) && v[i] == 48 {
+        let p = v[i + 1]
+        if p == 120 || p == 88 {
+            base = 16
+        } else if p == 111 || p == 79 {
+            base = 8
+        } else if p == 98 || p == 66 {
+            base = 2
+        }
+        if base != 10 { i = i + 2 }
+    }
+    if i >= len(v) {
+        fail("immediate " + a)
+        return imm_zero()
+    }
+    if base == 10 && v[i] == 48 {
+        for k in i..len(v) {
+            if v[k] != 48 {
+                fail("immediate " + a)
+                return imm_zero()
+            }
+        }
+    }
+    let mag = [0]
+    for k in i..len(v) {
+        let d = _hexdigit(v[k])
+        if d >= base {
+            fail("immediate " + a)
+            return imm_zero()
+        }
+        _mul_add(mag, base, d)
+    }
+    return Imm { neg: neg, mag: mag }
+}
+
+fn imm_shl(x: Imm, k) {
+    if k < 0 || k > 4096 {
+        fail("shift count")
+        return x
+    }
+    let mag: list[int] = []
+    for _ in 0..bit_shr(k, 4) { push(mag, 0) }
+    let r = bit_and(k, 15)
+    let carry = 0
+    for c in x.mag {
+        let v = bit_shl(c, r) + carry
+        push(mag, bit_and(v, 65535))
+        carry = bit_shr(v, 16)
+    }
+    if carry > 0 { push(mag, carry) }
+    return Imm { neg: x.neg, mag: mag }
+}
+
+fn imm_neg(x: Imm) { return Imm { neg: -x.neg, mag: x.mag } }
+
+fn _chunk(x: Imm, k) {
+    if k < len(x.mag) { return x.mag[k] }
+    return 0
+}
+
+# the value is below 2^31 in magnitude (and 2^31 itself for a negative one): fits32
+fn fits32(x: Imm) {
+    for k in 2..len(x.mag) {
+        if x.mag[k] != 0 { return false }
+    }
+    let m = _chunk(x, 1) * 65536 + _chunk(x, 0)
+    if x.neg { return m <= 2147483648 }
+    return m < 2147483648
+}
+
+# the value as an int (immediates of offsets, shifts, flags: small)
+fn imm_int(x: Imm) {
+    for k in 4..len(x.mag) {
+        if x.mag[k] != 0 {
+            fail("immediate too large")
+            return 0
+        }
+    }
+    if _chunk(x, 3) >= 16384 {
+        fail("immediate too large")
+        return 0
+    }
+    let m = ((_chunk(x, 3) * 65536 + _chunk(x, 2)) * 65536 + _chunk(x, 1)) * 65536 + _chunk(x, 0)
+    if x.neg { return -m }
+    return m
+}
+
+# the value mod 2^64: four 16-bit chunks
+fn u64(x: Imm) {
+    let c = [_chunk(x, 0), _chunk(x, 1), _chunk(x, 2), _chunk(x, 3)]
+    if x.neg {
+        let carry = 1
+        for k in 0..4 {
+            let v = 65535 - c[k] + carry
+            c[k] = bit_and(v, 65535)
+            carry = bit_shr(v, 16)
+        }
+    }
+    return c
+}
+
+fn shl64(c: list[int], k) {
+    if k >= 64 { return [0, 0, 0, 0] }
+    return u64(imm_shl(Imm { neg: false, mag: c }, k))
+}
+
+fn not64(c: list[int]) { return [65535 - c[0], 65535 - c[1], 65535 - c[2], 65535 - c[3]] }
+
+fn and64(a: list[int], b: list[int]) {
+    return [bit_and(a[0], b[0]), bit_and(a[1], b[1]), bit_and(a[2], b[2]), bit_and(a[3], b[3])]
+}
+
+fn or64(a: list[int], b: list[int]) {
+    return [bit_or(a[0], b[0]), bit_or(a[1], b[1]), bit_or(a[2], b[2]), bit_or(a[3], b[3])]
+}
+
+fn _hex(x, width) {
+    let ds: list[str] = []
+    let v = x
+    while v > 0 || len(ds) < width {
+        push(ds, HEX[bit_and(v, 15)..bit_and(v, 15) + 1])
+        v = bit_shr(v, 4)
+    }
+    let r: list[str] = []
+    let k = len(ds) - 1
+    while k >= 0 {
+        push(r, ds[k])
+        k = k - 1
+    }
+    return join(r, "")
+}
+
+fn r32(reg) {
+    # R32[reg]: the 32-bit name of a 64-bit register (without %)
+    let k = index_of(R64_NAMES, reg)
+    if k < 0 {
+        fail("no 32-bit register for " + reg)
+        return "eax"
+    }
+    return R32_NAMES[k]
+}
+
+fn tail(s) { return s[min(1, len(s))..len(s)] }
+
+fn const(c: list[int], reg) {
+    # reg = c (mod 2^64): movq of a sign-extended 32-bit value, movl of an unsigned one, or movabsq in hex
+    if c[3] == 0 && c[2] == 0 && c[1] < 32768 {
+        e(format("movq ${}, {}", c[1] * 65536 + c[0], reg))
+    } else if c[3] == 65535 && c[2] == 65535 && c[1] >= 32768 {
+        e(format("movq ${}, {}", (c[1] - 65536) * 65536 + c[0], reg))
+    } else if c[3] == 0 && c[2] == 0 {
+        e(format("movl ${}, %{}", c[1] * 65536 + c[0], r32(tail(reg))))
+    } else {
+        let top = 3
+        while c[top] == 0 { top = top - 1 }
+        let h = _hex(c[top], 1)
+        let k = top - 1
+        while k >= 0 {
+            h = h + _hex(c[k], 4)
+            k = k - 1
+        }
+        e(format("movabsq $0x{}, {}", h, reg))
+    }
+}
+
+# ------------------------------------------------------------------ operands
+
+fn label() {
+    nlab[0] = nlab[0] + 1
+    return format(".Lx{}", nlab[0])
+}
+
+fn regnum(r) {
+    if r == "sp" || r == "xzr" || r == "wzr" { return -1 }
+    if len(r) > 1 && (r[0] == 120 || r[0] == 119) && digits(tail(r)) {
+        if len(r) > 13 { return -1 }
+        return dec(tail(r))
+    }
+    return -1
+}
+
+# loc without the error: "" for a register that has no location
+fn loc_or_none(r) {
+    if r == "sp" { return "%rsp" }
+    let n = regnum(r)
+    if n < 0 { return "" }
+    if n < len(GPR) && GPR[n] != "" { return "%" + GPR[n] }
+    if has([8, 11, 12, 13, 14, 16, 17, 18, 30], n) { return "" }
+    if n == 0 { return format("%fs:{}@tpoff", TLS) }
+    return format("%fs:{}@tpoff+{}", TLS, 8 * n)
+}
+
+fn loc(r) {
+    # x86 operand for ARM register r (64-bit view): '%reg' or a TLS memory operand
+    let l = loc_or_none(r)
+    if l == "" {
+        if regnum(r) < 0 { return fail("register " + r) }
+        return fail("register " + r + " is not mapped")
+    }
+    let n = regnum(r)
+    if (n == 6 || n == 7) && writing[0] { x67[0] = true }
+    return l
+}
+
+fn is_tls(l) { return starts_with(l, "%fs") }
+
+fn zr(r) { return r == "xzr" || r == "wzr" }
+
+fn get(r, scratch) {
+    # r's value in a register (loaded into scratch if it lives in memory)
+    if zr(r) {
+        e(format("movl $0, %{}", r32(scratch)))
+        return "%" + scratch
+    }
+    let l = loc(r)
+    if is_tls(l) {
+        e(format("movq {}, %{}", l, scratch))
+        return "%" + scratch
+    }
+    return l
+}
+
+fn src(r) {
+    # r as a source operand (register, memory or $0)
+    if zr(r) { return "$0" }
+    return loc(r)
+}
+
+fn wloc(r) {
+    # loc of a register being written
+    writing[0] = true
+    let l = loc(r)
+    writing[0] = false
+    return l
+}
+
+fn put(r, reg) {
+    # write register reg (e.g. '%rax') into ARM register r
+    let l = wloc(r)
+    if l != reg { e(format("movq {}, {}", reg, l)) }
+}
+
+fn dst_work(d, avoid) {
+    # a register to compute d's new value in: d's own register, unless it is in memory or avoid
+    if zr(d) { return "%rax" }
+    let l = wloc(d)
+    if is_tls(l) || l == avoid { return "%rax" }
+    return l
+}
+
+# re.match(r"(lsl|lsr|asr) #(\d+)", s): the shift and its digits, ("", "") if none; exact: the digits end s
+fn shift_of(s, kinds: list[str], exact) {
+    for k in kinds {
+        if at(s, 0, k + " #") {
+            let i = len(k) + 2
+            let j = i
+            while j < len(s) && is_digit(s[j]) { j = j + 1 }
+            if j > i && (-exact || j == len(s)) { return (k, s[i..j]) }
+        }
+    }
+    return ("", "")
+}
+
+fn operand2(args: list[str], scratch) {
+    # the second source operand of an ALU instruction: register / memory / $imm, with an ARM shift
+    # (lsl / lsr / asr #k) applied into scratch
+    if len(args) == 0 { return fail("missing operand") }
+    let a = args[0]
+    if starts_with(a, "#") {
+        let v = imm(a)
+        if len(args) > 1 {  # "#imm, lsl #12"
+            let (k, ds) = shift_of(args[1], ["lsl"], false)
+            if k == "" { return fail("operand " + args[1]) }
+            v = imm_shl(v, dec(ds))
+        }
+        if fits32(v) { return format("${}", imm_int(v)) }
+        const(u64(v), scratch)
+        return scratch
+    }
+    if len(args) > 1 {
+        let (k, ds) = shift_of(args[1], ["lsl", "lsr", "asr"], true)
+        if k == "" { return fail("operand " + args[1]) }
+        e(format("movq {}, {}", src(a), scratch))
+        let x = "shlq"
+        if k == "lsr" { x = "shrq" }
+        if k == "asr" { x = "sarq" }
+        e(format("{} ${}, {}", x, ds, scratch))
+        return scratch
+    }
+    return src(a)
+}
+
+# ------------------------------------------------------------------ memory operands
+
+let NO_WB = Wb { base: "", off: 0, kind: 0 }
+
+# (x86 memory operand, writeback, base register) for an ARM address operand. A base in memory is loaded
+# into base_scratch (an index into rax, folded into base_scratch).
+fn mem(op, base_scratch) {
+    let bad = ("(%rax)", NO_WB, "%rax")
+    if -starts_with(op, "[") {
+        fail("address " + op)
+        return bad
+    }
+    let close = find(op, "]")
+    if close < 0 {
+        fail("address " + op)
+        return bad
+    }
+    let inner = op[1..close]
+    let rest = op[close + 1..len(op)]
+    let pre = false
+    if starts_with(rest, "!") {
+        pre = true
+        rest = rest[1..len(rest)]
+    }
+    let post = ""
+    if len(rest) > 0 {
+        let ok = starts_with(rest, ", #")
+        if ok {
+            post = rest[3..len(rest)]
+            let w = post
+            if starts_with(w, "-") { w = w[1..len(w)] }
+            ok = len(w) > 0
+            for c in w {
+                if -is_word(c) { ok = false }
+            }
+        }
+        if -ok {
+            fail("address " + op)
+            return bad
+        }
+    }
+    let parts: list[str] = []
+    for p in split(inner, ",") { push(parts, strip(p)) }
+    let base = parts[0]
+    let b = "%rsp"
+    if base != "sp" {
+        b = loc(base)
+        if is_tls(b) {
+            e(format("movq {}, {}", b, base_scratch))
+            b = base_scratch
+        }
+    }
+    let off = 0
+    let idx = ""
+    let scale = 1
+    if len(parts) >= 2 {
+        let p = parts[1]
+        if starts_with(p, "#") {
+            off = imm_int(imm(p))
+        } else if find(p, "@PAGEOFF") >= 0 {
+            off = 0
+        } else {
+            idx = loc(p)
+            if len(parts) == 3 {
+                let q = parts[2]
+                if len(q) < 6 || -at(q, 0, "lsl #") || -is_digit(q[5]) { return (fail("scale " + q), NO_WB, b) }
+                scale = bit_shl(1, q[5] - 48)
+            }
+            if is_tls(idx) {
+                e(format("movq {}, %rax", idx))
+                e(format("leaq ({},%rax,{}), {}", b, scale, base_scratch))
+                b = base_scratch
+                idx = ""
+                scale = 1
+            }
+        }
+    }
+    let wb = NO_WB
+    if pre {
+        wb = Wb { base: base, off: off, kind: 1 }
+    } else if len(rest) > 0 {
+        wb = Wb { base: base, off: imm_int(imm("#" + post)), kind: 2 }
+    }
+    if pre { return (format("({})", b), wb, b) }
+    let o = ""
+    if off != 0 { o = str(off) }
+    if idx != "" { return (format("{}({},{},{})", o, b, idx, scale), wb, b) }
+    return (format("{}({})", o, b), wb, b)
+}
+
+fn writeback(wb: Wb, b) {
+    if wb.base == "sp" {
+        e(format("leaq {}(%rsp), %rsp", wb.off))
+        return
+    }
+    let l = loc(wb.base)
+    if is_tls(l) {
+        e2(format("leaq {}({}), %r11", wb.off, b), format("movq %r11, {}", l))
+    } else {
+        e(format("leaq {}({}), {}", wb.off, l, l))
+    }
+}
+
+fn pre(wb: Wb, b) {
+    if wb.kind == 1 { writeback(wb, b) }
+}
+
+fn post(wb: Wb, b) {
+    if wb.kind == 2 { writeback(wb, b) }
+}
+
+fn offset(addr, k) {
+    # the x86 memory operand addr + k
+    let p = find(addr, "(")
+    if p < 0 || -ends_with(addr, ")") { return fail("operand " + addr) }
+    let o = addr[0..p]
+    let off = 0
+    if len(o) > 0 { off = int_of(o) }
+    return format("{}{}", off + k, addr[p..len(addr)])
+}
+
+# ------------------------------------------------------------------ conditions
+
+fn cc(cond) {
+    # x86 condition code for ARM cond under the current flags, or a special ("feq" / "fne")
+    if fkind[0] == "" { return fail(format("condition {} with unknown flags", cond)) }
+    if fkind[0] == "fcmp" {
+        let k = index_of(FCMP_CONDS, cond)
+        if k < 0 { return fail("condition " + cond) }
+        let code = FCMP_CODE[k]
+        if code == "eq" || code == "ne" {
+            fcmp(false)
+            return "f" + code
+        }
+        fcmp(FCMP_SWAP[k])
+        return code
+    }
+    let k = index_of(CONDS, cond)
+    if k < 0 { return fail("condition " + cond) }
+    let code = CC_SUB[k]
+    if fkind[0] == "add" { code = CC_ADD[k] }
+    if code == "" { return fail(format("condition {} after an addition", cond)) }
+    return code
+}
+
+fn fcmp(swapped) {
+    # make the x86 flags those of ucomisd for the pending fcmp, in the order wanted
+    let want = 0
+    if swapped { want = 1 }
+    if fcur[0] != want {
+        let x = fops[0]
+        let y = fops[1]
+        if swapped {
+            x = fops[1]
+            y = fops[0]
+        }
+        e(format("ucomisd {}, {}", freg(y), freg(x)))
+        fcur[0] = want
+    }
+}
+
+fn set_flags(kind) {
+    fkind[0] = kind
+    fcur[0] = -1
+}
+
+fn cond_al(cond) {
+    # al = cond (0 / 1); clobbers the flags of an fcmp eq / ne (marked for re-emission)
+    let c = cc(cond)
+    if c == "feq" {
+        e("setnp %al")
+        e2("sete %r11b", "andb %r11b, %al")
+        fcur[0] = -1
+    } else if c == "fne" {
+        e("setp %al")
+        e2("setne %r11b", "orb %r11b, %al")
+        fcur[0] = -1
+    } else {
+        e(format("set{} %al", c))
+    }
+}
+
+fn select(cond, work, yes) {
+    # work = yes if cond (work holds the no-value already)
+    let c = cc(cond)
+    if c == "feq" {  # equal and ordered
+        e(format("movq {}, %r11", work))
+        e(format("movq {}, {}", yes, work))
+        e2(format("cmovne %r11, {}", work), format("cmovp %r11, {}", work))
+    } else if c == "fne" {
+        e2(format("cmovne {}, {}", yes, work), format("cmovp {}, {}", yes, work))
+    } else {
+        e(format("cmov{} {}, {}", c, yes, work))
+    }
+}
+
+fn freg(r) {
+    if len(r) > 1 && (r[0] == 100 || r[0] == 115 || r[0] == 113 || r[0] == 118) && digits(tail(r)) && len(r) < 8 {
+        let n = dec(tail(r))
+        if n < 15 { return format("%xmm{}", n) }
+    }
+    return fail("float register " + r)
+}
+
+# ------------------------------------------------------------------ the translation
+
+fn run() {
+    let live = flags_live(lines)
+    let n = len(lines)
+    let i = 0
+    while i < n && -failed() {
+        let ln = lines[i]
+        if ln.kind == K_DIR {
+            if strip(ln.text) == ".globl _tern_matvec_kernel" {  # dropped: tern/rt_x86.c
+                let j = i
+                while j < n && -(lines[j].kind == K_LABEL && lines[j].label == "Lmv_next") { j = j + 1 }
+                while j < n && -(lines[j].kind == K_INS && lines[j].op == "ret") { j = j + 1 }
+                if j >= n { fail("the matvec kernel has no end") }
+                i = j + 1
+                continue
+            }
+            directive(ln.text)
+        } else if ln.kind == K_LABEL {
+            push(out, rename(ln.label) + ":")
+            if -live[i] { set_flags("") }
+            x67[0] = false
+        } else {
+            i = ins(ln, live[i], i)
+            if failed() { err[0] = format("cannot translate '{}': {}", strip(ln.text), err[0]) }
+        }
+        i = i + 1
+    }
+    if need_consts[0] {
+        for s in [".section .rodata,\"a\",@progbits", ".p2align 4", ".Lx86_sign:", "    .quad 0x8000000000000000, 0",
+                ".Lx86_abs:", "    .quad 0x7fffffffffffffff, 0"] {
+            push(out, s)
+        }
+    }
+    push(out, ".section .note.GNU-stack,\"\",@progbits")
+    return join(out, "\n") + "\n"
+}
+
+fn directive(text) {
+    let (k, r) = elf_line(text)
+    if k != 2 { return }
+    push(out, _strip_comment(r))
+}
+
+fn args_n(a: list[str], n) {
+    # Python's `x, y = a`: exactly n operands
+    if len(a) != n {
+        fail(format("{} operands, expected {}", len(a), n))
+        return false
+    }
+    return true
+}
+
+fn args_min(a: list[str], n) {
+    if len(a) < n {
+        fail(format("{} operands, expected at least {}", len(a), n))
+        return false
+    }
+    return true
+}
+
+# one instruction; the index of the last line it consumed
+fn ins(ln: Line, live, i) {
+    let op = ln.op
+    let a = ln.args
+    if op == "ldr" {
+        i_ldr(a)
+    } else if op == "str" {
+        i_str(a)
+    } else if op == "mov" {
+        i_mov(a)
+    } else if op == "bl" {
+        return i_bl(a, i)
+    } else if op == "add" {
+        i_add(a, live)
+    } else if op == "sub" {
+        i_sub(a, live)
+    } else if op == "stp" {
+        i_stp(a)
+    } else if op == "ldp" {
+        i_ldp(a)
+    } else if op == "cmp" {
+        compare(a, "cmpq", "sub")
+    } else if op == "b" {
+        if args_min(a, 1) { e("jmp " + rename(a[0])) }
+    } else if starts_with(op, "b.") {
+        i_bcond(ln)
+    } else if op == "cbz" {
+        cbranch(a, live, "jz")
+    } else if op == "cbnz" {
+        cbranch(a, live, "jnz")
+    } else if op == "movz" || op == "movn" {
+        return i_movz(i)
+    } else if op == "movk" {
+        i_movk(a, live)
+    } else if op == "adrp" {
+        i_adrp(a)
+    } else if op == "ldrb" {
+        i_ldrb(a)
+    } else if op == "and" {
+        alu("andq", a, live, true)
+    } else if op == "orr" {
+        alu("orq", a, live, true)
+    } else if op == "eor" {
+        alu("xorq", a, live, true)
+    } else if op == "mul" {
+        i_mul(a, live)
+    } else if op == "smulh" {
+        i_smulh(a, live)
+    } else if op == "sdiv" {
+        i_sdiv(a, live)
+    } else if op == "msub" {
+        i_msub(a, live)
+    } else if op == "neg" {
+        i_neg(a, live)
+    } else if op == "lsl" {
+        shift("shlq", a, live)
+    } else if op == "lsr" {
+        shift("shrq", a, live)
+    } else if op == "asr" {
+        shift("sarq", a, live)
+    } else if op == "sxtw" {
+        i_sxtw(a)
+    } else if op == "cmn" {
+        compare(a, "cmn", "add")
+    } else if op == "tst" {
+        compare(a, "testq", "sub")
+    } else if op == "subs" {
+        i_adds_subs(a, "subq", "sub")
+    } else if op == "adds" {
+        i_adds_subs(a, "addq", "add")
+    } else if op == "ccmn" {
+        i_ccmn(a)
+    } else if op == "fcmp" {
+        if args_min(a, 2) {
+            # (ucomisd is emitted by the reader, in the order it needs)
+            set_flags("fcmp")
+            fops[0] = a[0]
+            fops[1] = a[1]
+        }
+    } else if op == "cset" {
+        i_cset(a)
+    } else if op == "csetm" {
+        i_csetm(a)
+    } else if op == "csel" {
+        i_csel(a)
+    } else if op == "cneg" {
+        i_cneg(a)
+    } else if op == "cinc" {
+        i_cinc(a)
+    } else if op == "blr" {
+        return i_blr(a, i)
+    } else if op == "ret" {
+        e2("movq %rdi, %rax", "ret")
+    } else if op == "brk" {
+        e("ud2")
+    } else if op == "fmov" {
+        i_fmov(a)
+    } else if op == "scvtf" {
+        if args_n(a, 2) { e(format("cvtsi2sdq {}, {}", src(a[1]), freg(a[0]))) }
+    } else if op == "fadd" {
+        fbin("addsd", a, true)
+    } else if op == "fsub" {
+        fbin("subsd", a, false)
+    } else if op == "fmul" {
+        fbin("mulsd", a, true)
+    } else if op == "fdiv" {
+        fbin("divsd", a, false)
+    } else if op == "fsqrt" {
+        if args_min(a, 2) { e(format("sqrtsd {}, {}", freg(a[1]), freg(a[0]))) }
+    } else if op == "fneg" {
+        fsign("xorpd .Lx86_sign(%rip)", a)
+    } else if op == "fabs" {
+        fsign("andpd .Lx86_abs(%rip)", a)
+    } else if op == "frintm" {
+        frint(a, 9)
+    } else if op == "frintp" {
+        frint(a, 10)
+    } else if op == "frintn" {
+        frint(a, 8)
+    } else if op == "fcvt" {
+        if args_n(a, 2) {
+            let x = "cvtss2sd"
+            if starts_with(a[0], "s") { x = "cvtsd2ss" }
+            e(format("{} {}, {}", x, freg(a[1]), freg(a[0])))
+        }
+    } else {
+        fail("unknown instruction")
+    }
+    return i
+}
+
+# moves and constants
+
+fn mov_const(d, c: list[int]) {
+    let dl = wloc(d)
+    if is_tls(dl) {
+        const(c, "%rax")
+        e(format("movq %rax, {}", dl))
+    } else {
+        const(c, dl)
+    }
+}
+
+fn i_mov(a: list[str]) {
+    if -args_n(a, 2) { return }
+    let d = a[0]
+    let s = a[1]
+    if starts_with(s, "#") {
+        mov_const(d, u64(imm(s)))
+        return
+    }
+    if d == "sp" || s == "sp" {
+        let g = "%rsp"
+        if s != "sp" { g = get(s, "rax") }
+        let l = "%rsp"
+        if d != "sp" { l = loc(d) }
+        e(format("movq {}, {}", g, l))
+        return
+    }
+    let sv = src(s)
+    let dl = wloc(d)
+    if sv == "$0" {
+        e("movq $0, " + dl)
+    } else if is_tls(sv) && is_tls(dl) {
+        e2(format("movq {}, %rax", sv), format("movq %rax, {}", dl))
+    } else if sv != dl {
+        e(format("movq {}, {}", sv, dl))
+    }
+}
+
+# the shift of a movz / movn / movk ("lsl #16" -> 16; 0 without one)
+fn _wide_shift(a: list[str]) {
+    if len(a) <= 2 { return 0 }
+    let ps = split(a[2], "#")
+    if len(ps) < 2 {
+        fail("shift " + a[2])
+        return 0
+    }
+    let k = int_of(ps[1])
+    if k < 0 { fail("negative shift count") }
+    return k
+}
+
+fn i_movz(i) {
+    # movz / movn and the movk's after it, as one constant
+    let ln = lines[i]
+    if -args_min(ln.args, 2) { return i }
+    let d = ln.args[0]
+    let v = shl64(u64(imm(ln.args[1])), _wide_shift(ln.args))
+    if ln.op == "movn" { v = not64(v) }
+    let j = i
+    while j + 1 < len(lines) && lines[j + 1].kind == K_INS && lines[j + 1].op == "movk" && len(lines[j + 1].args) > 0 &&
+            lines[j + 1].args[0] == d && -failed() {
+        let k = lines[j + 1].args
+        if -args_min(k, 2) { return j }
+        let ks = _wide_shift(k)
+        v = or64(and64(v, not64(shl64([65535, 0, 0, 0], ks))), shl64(u64(imm(k[1])), ks))
+        j = j + 1
+    }
+    mov_const(d, v)
+    return j
+}
+
+fn i_movk(a: list[str], live) {
+    if -args_min(a, 2) { return }
+    let d = a[0]
+    let kv = imm(a[1])
+    let ks = _wide_shift(a)
+    let w = get(d, "rax")
+    if live {
+        fail("movk with live flags")
+        return
+    }
+    const(not64(shl64([65535, 0, 0, 0], ks)), "%r11")
+    e("andq %r11, " + w)
+    const(shl64(u64(kv), ks), "%r11")
+    e("orq %r11, " + w)
+    put(d, w)
+}
+
+fn i_adrp(a: list[str]) {
+    if -args_n(a, 2) { return }
+    let d = a[0]
+    let sym = rename(split(a[1], "@")[0])
+    let w = dst_work(d, "")
+    e(format("leaq {}(%rip), {}", sym, w))
+    put(d, w)
+}
+
+# loads and stores
+
+fn i_ldr(a: list[str]) {
+    if -args_n(a, 2) { return }
+    let d = a[0]
+    let (addr, wb, b) = mem(a[1], "%r11")
+    pre(wb, b)
+    if starts_with(d, "d") {
+        e(format("movsd {}, {}", addr, freg(d)))
+        post(wb, b)
+        return
+    }
+    let w = dst_work(d, "")
+    if starts_with(d, "w") {
+        e(format("movl {}, %{}", addr, r32(tail(w))))
+    } else {
+        e(format("movq {}, {}", addr, w))
+    }
+    put(d, w)
+    post(wb, b)
+}
+
+fn i_ldrb(a: list[str]) {
+    if -args_n(a, 2) { return }
+    let d = a[0]
+    let (addr, wb, b) = mem(a[1], "%r11")
+    pre(wb, b)
+    let w = dst_work(d, "")
+    e(format("movzbq {}, {}", addr, w))
+    put(d, w)
+    post(wb, b)
+}
+
+fn i_str(a: list[str]) {
+    if -args_n(a, 2) { return }
+    let s = a[0]
+    let (addr, wb, b) = mem(a[1], "%r11")
+    pre(wb, b)
+    if starts_with(s, "d") {
+        e(format("movsd {}, {}", freg(s), addr))
+    } else if s == "xzr" {
+        e("movq $0, " + addr)
+    } else if s == "wzr" {
+        e("movl $0, " + addr)
+    } else {
+        let v = get(s, "rax")
+        if starts_with(s, "x") {
+            e(format("movq {}, {}", v, addr))
+        } else {
+            e(format("movl %{}, {}", r32(tail(v)), addr))
+        }
+    }
+    post(wb, b)
+}
+
+# the size of a frame record's push / pop: "[sp], #N" (pop) or "[sp, #-N]!" (push); -1 if m is not one
+fn _frame_size(m, push) {
+    let p = "[sp], #"
+    let q = ""
+    if push {
+        p = "[sp, #-"
+        q = "]!"
+    }
+    if -starts_with(m, p) || -ends_with(m, q) || len(m) <= len(p) + len(q) { return -1 }
+    let ds = m[len(p)..len(m) - len(q)]
+    if -digits(ds) { return -1 }
+    return dec(ds)
+}
+
+fn i_ldp(a: list[str]) {
+    if -args_n(a, 3) { return }
+    let d1 = a[0]
+    let d2 = a[1]
+    if d1 == "x29" && d2 == "x30" {  # frame record: x86's return address is at [fp + 8] already
+        let size = _frame_size(a[2], false)
+        if size < 0 {
+            fail("frame record")
+        } else if size == 16 {
+            e("popq %rbp")
+        } else {
+            e2("movq (%rsp), %rbp", "movq 8(%rsp), %r11")
+            e2(format("leaq {}(%rsp), %rsp", size - 8), "movq %r11, (%rsp)")
+        }
+        return
+    }
+    if starts_with(d1, "q") {
+        fail("vector load")
+        return
+    }
+    let (addr, wb, b) = mem(a[2], "%r11")
+    pre(wb, b)
+    let hi = offset(addr, 8)
+    let ds = [d1, d2]
+    let ads = [addr, hi]
+    if loc_or_none(d1) == b {
+        ds = [d2, d1]
+        ads = [hi, addr]
+    }
+    for k in 0..2 {
+        let d = ds[k]
+        if starts_with(d, "d") {
+            e(format("movsd {}, {}", ads[k], freg(d)))
+        } else {
+            let w = dst_work(d, "")
+            e(format("movq {}, {}", ads[k], w))
+            put(d, w)
+        }
+    }
+    post(wb, b)
+}
+
+fn i_stp(a: list[str]) {
+    if -args_n(a, 3) { return }
+    let s1 = a[0]
+    let s2 = a[1]
+    if s1 == "x29" && s2 == "x30" {
+        let size = _frame_size(a[2], true)
+        if size < 0 {
+            fail("frame record")
+        } else if size == 16 {
+            e("pushq %rbp")
+        } else {
+            e2("movq (%rsp), %r11", format("leaq {}(%rsp), %rsp", 8 - size))
+            e2("movq %rbp, (%rsp)", "movq %r11, 8(%rsp)")
+        }
+        return
+    }
+    if starts_with(s1, "q") {
+        fail("vector store")
+        return
+    }
+    let (addr, wb, b) = mem(a[2], "%r11")
+    pre(wb, b)
+    let ss = [s1, s2]
+    let ads = [addr, offset(addr, 8)]
+    for k in 0..2 {
+        let s = ss[k]
+        if starts_with(s, "d") {
+            e(format("movsd {}, {}", freg(s), ads[k]))
+        } else if s == "xzr" {
+            e("movq $0, " + ads[k])
+        } else {
+            e(format("movq {}, {}", get(s, "rax"), ads[k]))
+        }
+    }
+    post(wb, b)
+}
+
+# arithmetic
+
+fn alu(x86op, a: list[str], live, commutative) {
+    if -args_min(a, 2) { return }
+    let d = a[0]
+    let s1 = a[1]
+    let o2 = operand2(a[2..len(a)], "%r11")
+    if live {
+        fail(x86op + " with live flags")
+        return
+    }
+    let avoid = o2
+    if commutative { avoid = "" }
+    let w = dst_work(d, avoid)
+    if w == o2 && commutative {
+        e(format("{} {}, {}", x86op, src(s1), w))
+    } else {
+        if w == o2 { w = "%rax" }
+        let v1 = src(s1)
+        if v1 != w { e(format("movq {}, {}", v1, w)) }
+        e(format("{} {}, {}", x86op, o2, w))
+    }
+    put(d, w)
+}
+
+# re.match(r"lsl #[0-3]$", s)
+fn _lsl03(s) { return len(s) == 6 && at(s, 0, "lsl #") && s[5] >= 48 && s[5] <= 51 }
+
+fn i_add(a: list[str], live) {
+    if len(a) == 3 && find(a[2], "@PAGEOFF") >= 0 {  # the low half of an adrp pair: adrp loaded the address
+        if a[0] != a[1] { i_mov([a[0], a[1]]) }
+        return
+    }
+    if -args_min(a, 2) { return }
+    if a[1] == "sp" || a[0] == "sp" || live || len(a) == 3 || (len(a) == 4 && _lsl03(a[3])) {
+        lea_add(a, false)
+        return
+    }
+    alu("addq", a, live, true)
+}
+
+fn i_sub(a: list[str], live) {
+    if -args_min(a, 2) { return }
+    if a[1] == "sp" || a[0] == "sp" || live || (len(a) == 3 && starts_with(a[2], "#")) {
+        lea_add(a, true)
+        return
+    }
+    alu("subq", a, live, false)
+}
+
+fn lea_add(a: list[str], sub) {
+    # d = s1 +/- s2 (+ shifted) without touching the flags
+    if -args_min(a, 3) { return }
+    let d = a[0]
+    let s1 = a[1]
+    let s2 = a[2]
+    let b = "%rsp"
+    if s1 != "sp" { b = get(s1, "rax") }
+    let w = "%rsp"
+    if d != "sp" { w = dst_work(d, "") }
+    if starts_with(s2, "#") {
+        let v = imm(s2)
+        if len(a) > 3 {
+            let (k, ds) = shift_of(a[3], ["lsl"], false)
+            if k == "" {
+                fail("shift " + a[3])
+                return
+            }
+            v = imm_shl(v, dec(ds))
+        }
+        if sub { v = imm_neg(v) }
+        if -fits32(v) {
+            fail("immediate")
+            return
+        }
+        e(format("leaq {}({}), {}", imm_int(v), b, w))
+    } else {
+        let scale = 1
+        if len(a) > 3 {
+            if -_lsl03(a[3]) {
+                fail("shift")
+                return
+            }
+            scale = bit_shl(1, a[3][5] - 48)
+        }
+        let x = "%rsp"
+        if s2 != "sp" { x = get(s2, "r11") }
+        if sub {
+            if x != "%r11" { e(format("movq {}, %r11", x)) }
+            e("notq %r11")
+            if scale == 1 {
+                e(format("leaq 1({},%r11), {}", b, w))
+            } else {  # b - s*x = b + s*~x + s
+                e(format("leaq {}({},%r11,{}), {}", scale, b, scale, w))
+            }
+        } else {
+            e(format("leaq ({},{},{}), {}", b, x, scale, w))
+        }
+    }
+    if d != "sp" { put(d, w) }
+}
+
+fn i_mul(a: list[str], live) {
+    if live {
+        fail("mul with live flags")
+        return
+    }
+    if -args_n(a, 3) { return }
+    let d = a[0]
+    let w = dst_work(d, "")
+    let o2 = src(a[2])
+    if w == o2 {
+        e(format("imulq {}, {}", src(a[1]), w))
+    } else {
+        if src(a[1]) != w { e(format("movq {}, {}", src(a[1]), w)) }
+        e(format("imulq {}, {}", o2, w))
+    }
+    put(d, w)
+}
+
+fn i_smulh(a: list[str], live) {
+    if live {
+        fail("smulh with live flags")
+        return
+    }
+    if -args_n(a, 3) { return }
+    e(format("movq {}, %rax", src(a[1])))
+    let y = src(a[2])
+    e("movq %rdx, %r11")
+    if y == "%rdx" { y = "%r11" }
+    e("imulq " + y)
+    e("xchgq %rdx, %r11")  # rdx back; the high half in r11
+    put(a[0], "%r11")
+}
+
+fn i_sdiv(a: list[str], live) {
+    # ARM sdiv: x / 0 = 0, INT_MIN / -1 = INT_MIN (x86's idiv faults on both)
+    if live {
+        fail("sdiv with live flags")
+        return
+    }
+    if -args_n(a, 3) { return }
+    let zero = label()
+    let minus = label()
+    let done = label()
+    e("movq %rdx, %r11")
+    let y = src(a[2])
+    if y == "%rdx" { y = "%r11" }
+    e(format("movq {}, %rax", src(a[1])))
+    e2(format("cmpq $0, {}", y), "je " + zero)
+    e2(format("cmpq $-1, {}", y), "je " + minus)
+    e2("cqto", "idivq " + y)
+    e("jmp " + done)
+    push(out, zero + ":")
+    e2("xorl %eax, %eax", "jmp " + done)
+    push(out, minus + ":")
+    e("negq %rax")
+    push(out, done + ":")
+    e("movq %r11, %rdx")
+    put(a[0], "%rax")
+}
+
+fn i_msub(a: list[str], live) {
+    # d = s3 - s1 * s2
+    if live {
+        fail("msub with live flags")
+        return
+    }
+    if -args_n(a, 4) { return }
+    e2(format("movq {}, %rax", src(a[1])), format("imulq {}, %rax", src(a[2])))
+    e2(format("movq {}, %r11", src(a[3])), "subq %rax, %r11")
+    put(a[0], "%r11")
+}
+
+fn i_neg(a: list[str], live) {
+    if live {
+        fail("neg with live flags")
+        return
+    }
+    if -args_n(a, 2) { return }
+    let d = a[0]
+    let w = dst_work(d, "")
+    if src(a[1]) != w { e(format("movq {}, {}", src(a[1]), w)) }
+    e("negq " + w)
+    put(d, w)
+}
+
+fn shift(x86op, a: list[str], live) {
+    if live {
+        fail("shift with live flags")
+        return
+    }
+    if -args_n(a, 3) { return }
+    let d = a[0]
+    let w = dst_work(d, "")
+    if src(a[1]) != w { e(format("movq {}, {}", src(a[1]), w)) }
+    if -starts_with(a[2], "#") {
+        fail("shift by register")
+        return
+    }
+    e(format("{} ${}, {}", x86op, imm_int(imm(a[2])), w))
+    put(d, w)
+}
+
+fn i_sxtw(a: list[str]) {
+    if -args_n(a, 2) { return }
+    let d = a[0]
+    let w = dst_work(d, "")
+    let v = get("x" + tail(a[1]), "rax")
+    e(format("movslq %{}, {}", r32(tail(v)), w))
+    put(d, w)
+}
+
+# flag setters
+
+fn compare(a: list[str], x86op, kind) {
+    if -args_min(a, 2) { return }
+    let x = src(a[0])
+    let y = operand2(a[1..len(a)], "%r11")
+    if is_tls(x) && is_tls(y) {
+        e(format("movq {}, %rax", x))
+        x = "%rax"
+    }
+    if starts_with(x, "$") {
+        e(format("movq {}, %rax", x))
+        x = "%rax"
+    }
+    if x86op == "cmpq" {
+        e(format("cmpq {}, {}", y, x))
+    } else if x86op == "testq" {
+        e(format("testq {}, {}", y, x))
+    } else {  # cmn: x + y
+        e2(format("movq {}, %rax", x), format("addq {}, %rax", y))
+    }
+    set_flags(kind)
+}
+
+fn i_adds_subs(a: list[str], x86op, kind) {
+    if -args_min(a, 2) { return }
+    let d = a[0]
+    let o2 = operand2(a[2..len(a)], "%r11")
+    let w = dst_work(d, o2)
+    if src(a[1]) != w { e(format("movq {}, {}", src(a[1]), w)) }
+    e(format("{} {}, {}", x86op, o2, w))
+    put(d, w)
+    set_flags(kind)
+}
+
+fn i_ccmn(a: list[str]) {
+    # ccmn x, y, #nzcv, cond: flags = cond ? flags(x + y) : nzcv
+    if -args_n(a, 4) { return }
+    let c = cc(a[3])
+    if c == "feq" || c == "fne" {
+        fail("ccmn after a float compare")
+        return
+    }
+    let other = label()
+    let done = label()
+    let k = index_of(INV_FROM, c)
+    if k < 0 {
+        fail("condition " + c)
+        return
+    }
+    e(format("j{} {}", INV_TO[k], other))
+    let yv = operand2([a[1]], "%r11")
+    e2(format("movq {}, %rax", src(a[0])), format("addq {}, %rax", yv))
+    e("jmp " + done)
+    push(out, other + ":")
+    let v = imm_int(imm(a[2]))
+    let fl = 514
+    if bit_and(v, 8) != 0 { fl = fl + 128 }
+    if bit_and(v, 4) != 0 { fl = fl + 64 }
+    if bit_and(v, 2) != 0 { fl = fl + 1 }
+    if bit_and(v, 1) != 0 { fl = fl + 2048 }
+    e2(format("pushq ${}", fl), "popfq")
+    push(out, done + ":")
+    set_flags("add")
+}
+
+# flag readers
+
+fn i_cset(a: list[str]) {
+    if -args_n(a, 2) { return }
+    cond_al(a[1])
+    let w = dst_work(a[0], "")
+    e("movzbq %al, " + w)
+    put(a[0], w)
+}
+
+fn i_csetm(a: list[str]) {
+    if -args_n(a, 2) { return }
+    cond_al(a[1])
+    e("movzbq %al, %rax")
+    e2("notq %rax", "leaq 1(%rax), %rax")  # -b, flag-free
+    put(a[0], "%rax")
+}
+
+fn i_csel(a: list[str]) {
+    if -args_n(a, 4) { return }
+    let yes = a[1]
+    let no = a[2]
+    if zr(no) {
+        e("movl $0, %eax")
+    } else {
+        e(format("movq {}, %rax", src(no)))
+    }
+    let y = ""
+    if zr(yes) {
+        e("movl $0, %r11d")
+        y = "%r11"
+    } else {
+        y = src(yes)
+    }
+    select(a[3], "%rax", y)
+    put(a[0], "%rax")
+}
+
+fn i_cneg(a: list[str]) {
+    if -args_n(a, 3) { return }
+    e2(format("movq {}, %rax", src(a[1])), "movq %rax, %r11")
+    e2("notq %r11", "leaq 1(%r11), %r11")
+    select(a[2], "%rax", "%r11")
+    put(a[0], "%rax")
+}
+
+fn i_cinc(a: list[str]) {
+    if -args_n(a, 3) { return }
+    e2(format("movq {}, %rax", src(a[1])), "leaq 1(%rax), %r11")
+    select(a[2], "%rax", "%r11")
+    put(a[0], "%rax")
+}
+
+# branches and calls
+
+fn i_bcond(ln: Line) {
+    if -args_min(ln.args, 1) { return }
+    let cond = ln.op[2..len(ln.op)]
+    let t = rename(ln.args[0])
+    let c = cc(cond)
+    if c == "feq" {
+        let skip = label()
+        e2("jp " + skip, "je " + t)
+        push(out, skip + ":")
+    } else if c == "fne" {
+        e2("jne " + t, "jp " + t)
+    } else {
+        e(format("j{} {}", c, t))
+    }
+}
+
+fn cbranch(a: list[str], live, jump) {
+    if live {
+        fail("cbz with live flags")
+        return
+    }
+    if -args_n(a, 2) { return }
+    let r = a[0]
+    if starts_with(r, "w") {
+        let v = get("x" + tail(r), "rax")
+        let v32 = r32(tail(v))
+        e(format("testl %{}, %{}", v32, v32))
+    } else {
+        let v = src(r)
+        if is_tls(v) {
+            e(format("cmpq $0, {}", v))
+        } else {
+            e(format("testq {}, {}", v, v))
+        }
+    }
+    e(format("{} {}", jump, rename(a[1])))
+    set_flags("")
+}
+
+fn call_end(i) {
+    # the return-address label that follows a call (it must be the call's return address): the index of
+    # the last line consumed
+    if i + 1 < len(lines) {
+        let nxt = lines[i + 1]
+        if nxt.kind == K_LABEL && starts_with(nxt.label, "Lpc") {
+            push(out, rename(nxt.label) + ":")
+            return i + 1
+        }
+    }
+    return i
+}
+
+fn i_bl(a: list[str], i) {
+    if -args_min(a, 1) { return i }
+    let sym = a[0]
+    let name = rename(sym)
+    let j = i
+    if map_has(defined, sym) {  # tern code: its ret leaves x0 in rdi (and rax)
+        e("call " + name)
+        j = call_end(i)
+    } else {  # C: arguments 7 and 8 on the stack, the result in rax (rdx)
+        let stack = x67[0] || has(STACK_ARGS, name)
+        if stack {
+            e2("leaq -16(%rsp), %rsp", format("movq %fs:{}@tpoff+48, %r11", TLS))
+            e2("movq %r11, (%rsp)", format("movq %fs:{}@tpoff+56, %r11", TLS))
+            e("movq %r11, 8(%rsp)")
+        }
+        if -(starts_with(name, "rt_") || starts_with(name, "tern_")) {
+            e("movl $8, %eax")  # (a variadic C function reads al: the vector registers used)
+        }
+        e("call " + name)
+        j = call_end(i)
+        if stack { e("leaq 16(%rsp), %rsp") }
+        e2("movq %rax, %rdi", "movq %rdx, %rsi")
+    }
+    set_flags("")
+    x67[0] = false
+    return j
+}
+
+fn i_blr(a: list[str], i) {
+    if -args_min(a, 1) { return i }
+    let r = get(a[0], "r11")
+    e("call *" + r)
+    let j = call_end(i)
+    e("movq %rax, %rdi")
+    set_flags("")
+    x67[0] = false
+    return j
+}
+
+# floats
+
+fn i_fmov(a: list[str]) {
+    if -args_n(a, 2) { return }
+    let d = a[0]
+    let s = a[1]
+    if starts_with(d, "d") && starts_with(s, "x") {
+        e(format("movq {}, {}", src(s), freg(d)))
+    } else if starts_with(d, "x") && starts_with(s, "d") {
+        let dl = wloc(d)
+        e(format("movq {}, {}", freg(s), dl))
+    } else if starts_with(d, "d") && starts_with(s, "d") {
+        if d != s { e(format("movapd {}, {}", freg(s), freg(d))) }
+    } else {
+        fail("fmov form")
+    }
+}
+
+fn fbin(x86op, a: list[str], commutative) {
+    if -args_n(a, 3) { return }
+    let d = freg(a[0])
+    let s1 = freg(a[1])
+    let s2 = freg(a[2])
+    if d == s1 {
+        e(format("{} {}, {}", x86op, s2, d))
+    } else if d == s2 && commutative {
+        e(format("{} {}, {}", x86op, s1, d))
+    } else if d == s2 {
+        e2(format("movapd {}, %xmm15", s2), format("movapd {}, {}", s1, d))
+        e(format("{} %xmm15, {}", x86op, d))
+    } else {
+        e2(format("movapd {}, {}", s1, d), format("{} {}, {}", x86op, s2, d))
+    }
+}
+
+fn fsign(x86ins, a: list[str]) {
+    # fneg / fabs: xor / and with a constant of .rodata
+    if -args_min(a, 2) { return }
+    let d = freg(a[0])
+    let s = freg(a[1])
+    if d != s { e(format("movapd {}, {}", s, d)) }
+    e(format("{}, {}", x86ins, d))
+    need_consts[0] = true
+}
+
+fn frint(a: list[str], mode) {
+    if -args_min(a, 2) { return }
+    e(format("roundsd ${}, {}, {}", mode, freg(a[1]), freg(a[0])))
+}
+
+# ------------------------------------------------------------------ entry
+
+fn _reset() {
+    while len(lines) > 0 { pop(lines) }
+    while len(out) > 0 { pop(out) }
+    for k in map_keys(defined) { map_remove(defined, k) }
+    nlab[0] = 0
+    set_flags("")
+    fops[0] = ""
+    fops[1] = ""
+    x67[0] = false
+    writing[0] = false
+    need_consts[0] = false
+    err[0] = ""
+}
+
+# The x86-64 (AT&T, ELF) translation of the compiler's ARM64 Mach-O assembly text, or `ERROR x86: <message>`
+# (where x86.py raises ValueError).
+fn to_x86(asm) -> str {
+    _reset()
+    # the DWARF sections are dropped as by target.to_elf
+    let dropping = false
+    for ln in parse(asm) {
+        if ln.kind == K_DIR {
+            let st = strip(ln.text)
+            if dropping && (starts_with(st, ".section") || starts_with(st, ".text") || starts_with(st, ".data")) &&
+                    -starts_with(st, ".section __DWARF") {
+                dropping = false
+            }
+            if starts_with(st, ".section __DWARF") { dropping = true }
+        }
+        if -dropping { push(lines, ln) }
+    }
+    for ln in lines {
+        if ln.kind == K_LABEL { map_set(defined, ln.label, 1) }
+    }
+    let r = ""
+    if -failed() { r = run() }
+    if failed() { return "ERROR x86: " + err[0] }
+    return r
+}

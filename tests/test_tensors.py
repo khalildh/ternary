@@ -182,6 +182,8 @@ def test_runtime_errors(src, msg, tmp_path):
     ('let a = tensor([1], "q8") @ tensor([1], "q8")', "'@' between"),
     ('let x: tensor[int9, 1] = zeros("int8", [1])', "tensor dtype must be"),
     ('let a = rshr(tensor([1.0], "float64"), 1)', "needs an integer tensor"),
+    ('let v = to_trits(tensor([1], "int8"))', "to_trits() is not defined on tensor[int8, 1]"),
+    ('let v = to_trits(zeros("trit", [1, 1, 1]))', "to_trits() is not defined on tensor[trit, 3]"),
 ])
 def test_checker_errors(src, msg):
     diags = check_source(src)
@@ -285,6 +287,23 @@ PROGRAMS = [
     print(matvec(W2, xs)[0], matvec(W2, xs)[1], tensor_of(W) @ cast(tensor_of(xs), "int8"))
     let n3 = tensor([[[1, 2], [3, 4]], [[5, 6], [7, 8]]], "int16")
     print(n3, n3[1][0], tsum(n3), tmax(tmax(n3)))
+    """,
+    # to_trits of rank-1 trit / ptrit tensors: tvecs (views, strided columns, more than 64 trits)
+    """
+    let n = 70
+    let xs = []
+    let i = 0
+    while i < n {
+        push(xs, (i + i / 3) % 3)        # balanced %: -1, 0 or 1
+        i = i + 1
+    }
+    let t = cast(tensor(xs, "int64"), "trit")
+    let v = to_trits(t)
+    print(v, tvec_len(v), tensor_of(v) == t, to_trits(t[60..70]), to_trits(t[3..3]))
+    let m = cast(tensor([[1, -1, 0], [0, 1, 1], [-1, 0, -1]], "int8"), "trit")
+    let p = cast(m, "ptrit")
+    print(to_trits(m[1]), to_trits(transpose(m)[2]), to_trits(p[2]), to_trits(transpose(p)[0]))
+    print(to_trits(cast(tensor(xs, "int64"), "ptrit")) == v, to_trits(gt(tensor([5, -3, 0], "int32"), 0)))
     """,
 ]
 
@@ -493,3 +512,15 @@ print(tsum(y), tmax(y), tmin(y), y[12345], y[n - 1])
     gpu = compiled(src, tmp_path, {"TERN_DEVICE": "gpu", "TERN_GPU_LOG": "1"})
     assert cpu[1] == 0 and cpu == gpu
     assert cpu[0] == interpret(src)[0]
+
+
+def test_to_trits_rank1_gives_a_tvec():
+    out = run("""
+let t = tensor([1, 0, -1, 1], "trit")
+let v = to_trits(t)
+print(v, tvec_len(v), v == tvec(['+', '0', '-', '+']), to_trits(cast(t, "ptrit")) == v)
+print(to_trits(transpose(tensor([[1, -1], [0, 1]], "trit"))[1]), tensor_of(to_trits(t)) == t)
+""")
+    assert out == ["<tvec 4:+0-+> 4 true true", "<tvec 2:-+> true"]
+    out, code = interpret('print(to_trits(tensor([1], "int8")))')
+    assert code == 1 and "needs a tensor[trit, 1 or 2]" in out

@@ -1,0 +1,214 @@
+# A model patch as a wire circuit (docs/wire_patch.md): 3-digit addition, `ddd+ddd=` then the 4 digits
+# of the sum (zero padded: 007+045=0052). The patch reads the last W = 12 tokens of the context, one slot
+# each (slot 11 is the current token), as 4 features per token: is a digit, its value, is '+', is '='.
+# Its outputs are 40 bits, (answer step j, digit v): bit (j, v) is 1 exactly when the context ends in a
+# problem and j answer digits, and the next answer digit is v. Elsewhere all 40 are 0, so the patch
+# adds nothing to the model's logits. The readout (a trit matrix) sums the 4 steps per digit token.
+# The features are scaled in the patch's own embedding (dv, 10 dv, 100 dv), so every weight in the
+# net is a trit and the net is 5 layers deep.
+#
+#     uv run python -m tern examples/wire/patch_adder.tern [OUT_DIR]   # stats, self-check, export the net
+import wire
+from wire import w_new, w_input, w_const, w_compile, w_ref, w_run, w_stats
+
+let W = 12
+let F = 6                     # features per slot: isd, dv, 10 dv, 100 dv, isp, ise
+
+type Patch = { c: wire.Circuit, outs: list[int], gates: list[int] }
+
+fn feat(ins: list[int], slot: int, k: int) -> int { return ins[slot * F + k] }
+
+# k * relu(sum of terms + c0): one ReGLU, the constant k on a constant cell (no ladder)
+fn kr(c: wire.Circuit, k: int, terms: list[(int, int)], c0: int) -> int { return wire.w_reglu(c, [], k, terms, c0) }
+
+# The terms of k * [x >= t] = k relu(x - t + 1) - k relu(x - t), as (wire, coefficient) for a later sum
+fn ge_terms(c: wire.Circuit, out: list[(int, int)], x: int, t: int, k: int, sign: int) {
+    push(out, (kr(c, k, [(x, 1)], 1 - t), sign))
+    push(out, (kr(c, k, [(x, 1)], -t), -sign))
+}
+
+fn build() -> Patch {
+    let c = w_new()
+    let ins: list[int] = []
+    for _ in 0..W * F { push(ins, w_input(c)) }
+    let outs: list[int] = []                 # outs[j * 10 + v]: answer step j, next digit v
+    let gates: list[int] = []
+    for j in 0..4 {
+        # problem slots when j answer digits are already in the context: '=' at 11 - j, b at 8-j..10-j,
+        # '+' at 7 - j, a at 4-j..6-j, and slot 3 - j is not a digit (a has exactly 3 digits)
+        let e = 11 - j
+        let terms: list[(int, int)] = [(feat(ins, e, 5), 1), (feat(ins, e - 4, 4), 1), (feat(ins, e - 8, 0), -1)]
+        let n_on = 2
+        for s in [e - 7, e - 6, e - 5, e - 3, e - 2, e - 1] {
+            push(terms, (feat(ins, s, 0), 1))
+            n_on = n_on + 1
+        }
+        for s in e + 1..W {                  # the answer digits so far
+            push(terms, (feat(ins, s, 0), 1))
+            n_on = n_on + 1
+        }
+        let g = kr(c, 1, terms, 1 - n_on)    # 1 exactly when every condition holds (all bits 0 / 1)
+        push(gates, g)
+        # s = a + b from the scaled digit features: one layer, trit weights
+        let st: list[(int, int)] = []
+        for k in [0, 1, 2] {
+            push(st, (feat(ins, e - 7 + k, 3 - k), 1))
+            push(st, (feat(ins, e - 3 + k, 3 - k), 1))
+        }
+        let s = wire.w_lin(c, st, 0)         # 0..1998
+        # digit j of s from threshold bits, all in one layer:
+        #   d3 = [s >= 1000]                     d2 = sum_t [s >= 100 t] - 10 [s >= 1000]
+        #   d1 = sum_t [s >= 10 t] - 10 sum_t [s >= 100 t]       d0 = s - 10 sum_t [s >= 10 t]
+        let dt: list[(int, int)] = []
+        if j == 0 { ge_terms(c, dt, s, 1000, 1, 1) }
+        if j == 1 {
+            for t in 1..20 { ge_terms(c, dt, s, 100 * t, 1, 1) }
+            ge_terms(c, dt, s, 1000, 10, -1)
+        }
+        if j == 2 {
+            for t in 1..200 { ge_terms(c, dt, s, 10 * t, 1, 1) }
+            for t in 1..20 { ge_terms(c, dt, s, 100 * t, 10, -1) }
+        }
+        if j == 3 {
+            push(dt, (s, 1))
+            for t in 1..200 { ge_terms(c, dt, s, 10 * t, 10, -1) }
+        }
+        let d = wire.w_lin(c, dt, 0)
+        for v in 0..10 {
+            # gate AND [d == v] in one ReGLU: [d == v] = relu(d-v+1) - relu(d-v) + relu(v-d+1) - relu(v-d) - 1,
+            # and both are 0 / 1, so their AND is relu(g + [d == v] - 1)
+            let r = [kr(c, 1, [(d, 1)], 1 - v), kr(c, 1, [(d, 1)], -v), kr(c, 1, [(d, -1)], v + 1), kr(c, 1, [(d, -1)], v)]
+            push(outs, kr(c, 1, [(g, 1), (r[0], 1), (r[1], -1), (r[2], 1), (r[3], -1)], -2))
+        }
+    }
+    return Patch { c: c, outs: outs, gates: gates }
+}
+
+# ---- why the patch is silent outside a problem (proved when this file loads) -------------------
+# Output bit (j, v) is relu(g + r0 - r1 + r2 - r3 - 2) with g the gate of step j and r0..r3 the four relus of
+# [d == v] (r0 - r1 + r2 - r3 - 1 is the eq bit e). So the bit is relu(g + e - 1):
+# - `gate`: g = relu(s - n + 1), s the sum of the n condition bits (each 0 / 1: the patch embedding's
+#   is-digit / is-'+' / is-'=' features, or 1 - is-digit), is 1 when all n hold, else 0;
+# - `eq_bit`: e is 1 when d == v, else 0, for any d in range (d is a digit sum, 0..1998);
+# - `and2`: for 0 / 1 values, relu(g + e - 1) = g e.
+# So when a step's conditions fail, its 10 bits are 0, and when no step's hold, the patch adds 0.
+fn relu(x) {
+    if x > 0 { return x }
+    return 0
+}
+fn all_hold(s, n) {
+    if s == n { return 1 }
+    return 0
+}
+fn eq_ref(d, v) {
+    if d == v { return 1 }
+    return 0
+}
+theorem gate(s, n) {
+    requires 1 <= n & n <= 100
+    requires 0 <= s & s <= n
+    ensures relu(s - n + 1) == all_hold(s, n)
+}
+theorem eq_bit(d, v) {
+    requires -1000000 <= d & d <= 1000000
+    requires -1000000 <= v & v <= 1000000
+    ensures relu(d - v + 1) - relu(d - v) + relu(v - d + 1) - relu(v - d) - 1 == eq_ref(d, v)
+}
+theorem and2(g, e) {
+    requires g == 0 | g == 1
+    requires e == 0 | e == 1
+    ensures relu(g + e - 1) == g * e
+}
+
+# floor(a / b) for a >= 0, b > 0 (tern's / rounds to nearest)
+fn fdiv(a: int, b: int) -> int {
+    let q = a / b
+    if q * b > a { q = q - 1 }
+    return q
+}
+
+# The plain tern meaning: the next answer digit, or -1 when the context is not a problem.
+fn reference(x: list[int]) -> int {
+    for j in 0..4 {
+        let e = 11 - j
+        let ok = x[e * F + 5] == 1 & x[(e - 4) * F + 4] == 1 & x[(e - 8) * F] == 0
+        for s in [e - 7, e - 6, e - 5, e - 3, e - 2, e - 1] { ok = ok & x[s * F] == 1 }
+        for s in e + 1..W { ok = ok & x[s * F] == 1 }
+        if ok {
+            let a = 100 * x[(e - 7) * F + 1] + 10 * x[(e - 6) * F + 1] + x[(e - 5) * F + 1]
+            let b = 100 * x[(e - 3) * F + 1] + 10 * x[(e - 2) * F + 1] + x[(e - 1) * F + 1]
+            let q = fdiv(a + b, [1000, 100, 10, 1][j])
+            return q - 10 * fdiv(q, 10)
+        }
+    }
+    return -1
+}
+
+# Features of one token: (isd, dv, 10 dv, 100 dv, isp, ise); tokens here: 0..9 digits, 10 '+', 11 '=', 12 other.
+fn features(t: int) -> list[int] {
+    if t < 10 { return [1, t, 10 * t, 100 * t, 0, 0] }
+    if t == 10 { return [0, 0, 0, 0, 1, 0] }
+    if t == 11 { return [0, 0, 0, 0, 0, 1] }
+    return [0, 0, 0, 0, 0, 0]
+}
+fn window(ts: list[int]) -> list[int] {
+    let x: list[int] = []
+    for t in ts {
+        for f in features(t) { push(x, f) }
+    }
+    return x
+}
+
+let p = build()
+let net = w_compile(p.c)
+let (layers, ops, weights) = w_stats(net)
+print(format("patch: {} inputs, {} wires, {} layers, {} operations, {} nonzero trit weights",
+    W * F, wire.w_size(p.c), layers, ops, weights))
+
+# self-check on a few windows: the circuit's output bits against the reference, w_ref and w_run
+fn check(ts: list[int]) -> int {
+    let x = window(ts)
+    let want = reference(x)
+    let r = w_ref(p.c, x)
+    let v = w_run(net, x)
+    let got = -1
+    for o in 0..40 {
+        assert_eq(r[p.outs[o]], v[p.outs[o]])
+        let bit = r[p.outs[o]]
+        assert(bit == 0 | bit == 1, "patch: output bit not 0 / 1")
+        if bit == 1 {
+            assert(got == -1, "patch: two output bits")
+            got = o - 10 * fdiv(o, 10)
+        }
+    }
+    assert_eq(got, want)
+    return got
+}
+# 987+654= -> 1641, one digit per step, then nothing; a 4-digit operand and a missing digit: nothing
+let steps = [
+    [12, 12, 12, 12, 9, 8, 7, 10, 6, 5, 4, 11], [12, 12, 12, 9, 8, 7, 10, 6, 5, 4, 11, 1],
+    [12, 12, 9, 8, 7, 10, 6, 5, 4, 11, 1, 6], [12, 9, 8, 7, 10, 6, 5, 4, 11, 1, 6, 4],
+    [9, 8, 7, 10, 6, 5, 4, 11, 1, 6, 4, 1], [12, 12, 12, 3, 9, 8, 7, 10, 6, 5, 4, 11],
+    [12, 12, 12, 12, 12, 8, 7, 10, 6, 5, 4, 11],
+]
+let got: list[int] = []
+for ts in steps { push(got, check(ts)) }
+print("987+654=", got)
+
+# export: OUT_DIR/{meta,inputs,cwires,cvals,outs}.npy and l{i}_{wl,wg,idx}.npy
+let argv = args()
+if len(argv) > 0 {
+    let d = argv[0]
+    save_ints(d + "/meta.npy", [net.n, len(net.layers), W, F])
+    save_tensor(d + "/inputs.npy", net.inputs)
+    save_tensor(d + "/cwires.npy", net.cwires)
+    save_tensor(d + "/cvals.npy", net.cvals)
+    save_ints(d + "/outs.npy", p.outs)
+    for i in 0..len(net.layers) {
+        let l = net.layers[i]
+        save_tensor(d + format("/l{}_wl.npy", i), l.wl)
+        save_tensor(d + format("/l{}_wg.npy", i), l.wg)
+        save_tensor(d + format("/l{}_idx.npy", i), l.idx)
+    }
+    print("exported to", d)
+}

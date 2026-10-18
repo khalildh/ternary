@@ -195,6 +195,18 @@ PRINTABLE = (INT, TRIT, LOGIC, STR, TRITS, INTS, FLOAT, FVEC, FMAT, TVEC, *NUMS)
 # (every component printable too: Checker.deep_allow; CodeGen.print_helper)
 PRINTABLE_KINDS = (*PRINTABLE, "adt", "tup", "list", "map", "set", "tensor")
 DEEP_KINDS = ("adt", "tup", "list", "map", "set")  # kinds whose components Checker.deep_allow checks
+# GF(3) and the trit algebra on two trits (x0, x1; -1 / 0 / +1) -> x0, inline (tern/tvec.py); the tvec_<name>
+# versions are plane ops in tern/rt_tvec.c
+_GF3_WRAP = ["cmp x0, #1", "sub x2, x0, #3", "csel x0, x2, x0, gt",  # +2 -> -1
+             "cmn x0, #1", "add x2, x0, #3", "csel x0, x2, x0, lt"]  # -2 -> +1
+TRIT_OPS = {
+    "gf3_add": ["add x0, x0, x1", *_GF3_WRAP],
+    "gf3_sub": ["sub x0, x0, x1", *_GF3_WRAP],
+    "gf3_mul": ["mul x0, x0, x1"],
+    "consensus": ["cmp x0, x1", "csel x0, x0, xzr, eq"],
+    # saturating sum = sign(a + b) on -2..2
+    "accept": ["add x0, x0, x1", "cmp x0, #0", "cset x1, gt", "csetm x2, lt", "orr x0, x1, x2"],
+}
 # stdlib builtins with fixed signatures; each lowers to `bl _rt_<name>` unless CodeGen.INLINE has it
 STD_BUILTINS = {
     "args": ([], ListT(STR)), "env": ([STR], STR), "has_env": ([STR], LOGIC), "exit": ([INT], UNIT),
@@ -233,6 +245,10 @@ RESULT_BUILTINS = {"try_get": 2, "unwrap": 1, "expect": 2, "panic": 1}
 ARITH_OPS = {"+": (INT, FLOAT, FVEC, *NUMS, "tensor", STR), "-": (INT, FLOAT, FVEC, *NUMS, "tensor"),
              "*": (INT, FLOAT, FVEC, *NUMS, "tensor"), "/": (INT, FLOAT, FVEC, *NUMS, "tensor"),
              "&": (INT, TRIT, LOGIC, TVEC, "tensor"), "|": (INT, TRIT, LOGIC, TVEC, "tensor")}  # operand kinds
+ORDERED = (INT, TRIT, FLOAT, STR, *NUMS)  # kinds with < <= > >= <=>
+ORDERED_OPTION = (*ORDERED, "adt")  # < <= > >= also on Option[ordered], lifted (unknown if either is None)
+ORDER_HELPERS = {"<": "olt", "<=": "ole", ">": "ogt", ">=": "oge"}  # DataGen.order_helper per op
+ORDER_OPS = {v: k for k, v in ORDER_HELPERS.items()}
 CONDS = {"<": "lt", "<=": "le", ">": "gt", ">=": "ge", "==": "eq", "!=": "ne"}
 
 
@@ -352,6 +368,9 @@ class Checker(TTY.TensorChecker):
 
     BUILTINS = {
         "tern": ([INT], STR), "sign": ([INT], TRIT),
+        # digits of ints, parts of tfloats (tern/rt_numbers.c, tern/numbers.py); each lowers to `bl _rt_<name>`
+        "trit_at": ([INT, INT], TRIT), "with_trit": ([INT, INT, TRIT], INT), "trit_weight": ([INT], INT),
+        "trit_len": ([INT], INT), "tfloat_parts": ([TFLOAT], ("tup", (INT, INT))), "tfloat_from_parts": ([INT, INT], TFLOAT),
         "load_trits": ([STR], TRITS), "load_ints": ([STR], INTS),
         "matvec": ([TRITS, INTS], INTS), "clock_ns": ([], INT),
         # batched products on CPU or GPU (tern/rt_metal.m): ints hold T vectors back to back
@@ -366,6 +385,13 @@ class Checker(TTY.TensorChecker):
         "tvec_int": ([TVEC], INT), "tvec_count": ([TVEC, TRIT], INT), "tvec_all": ([TVEC], LOGIC),
         "tvec_dot": ([TVEC, TVEC], INT),
         "tvec_any": ([TVEC], LOGIC),
+        "tvec_hamming": ([TVEC, TVEC], INT), "tvec_agree": ([TVEC, TVEC], INT), "tvec_sum": ([TVEC], INT),
+        "tvec_find": ([TVEC, TRIT], INT), "tvec_concat": ([TVEC, TVEC], TVEC), "tvec_repeat": ([TVEC, INT], TVEC),
+        "tvec_reverse": ([TVEC], TVEC), "tvec_rotl": ([TVEC, INT], TVEC), "tvec_rotr": ([TVEC, INT], TVEC),
+        # GF(3) and the trit algebra: inline on trits (TRIT_OPS), plane ops on tvecs (rt_tvec.c)
+        **{f: ([TRIT, TRIT], TRIT) for f in TRIT_OPS},
+        **{f"tvec_{f}": ([TVEC, TVEC], TVEC) for f in TRIT_OPS},
+        "tvec_matches": ([TVEC, TVEC], LOGIC),
         "ints_zeros": ([INT], INTS), "floats_zeros": ([INT], FVEC),  # tern/rt_par.c
         "logic": ([TRIT], LOGIC), "trit": ([LOGIC], TRIT),  # conversions: no code, same encoding
         # binary bit operations on ints (tern/rt_par.c; parallel- and GPU-safe)
@@ -676,10 +702,23 @@ class Checker(TTY.TensorChecker):
             if isinstance(r, tuple) and r[0] == "adt" and r[1] in ("Option", "Result"):
                 self.unify(t, OptionT(TVar()) if r[1] == "Option" else ResultT(TVar(), TVar()), pos)
                 t = find(t)
+            elif r == LOGIC:
+                self.unify(t, LOGIC, pos)
+                t = LOGIC
         if isinstance(t, TVar):
             return False
+        if kind_ == "try" and t == LOGIC:  # true / false -> itself; unknown is returned from the function
+            self.unify(ts[-1], LOGIC, pos)
+            r = show_type(find(ts[1]))
+            try:
+                self.unify(ts[1], LOGIC, pos)
+            except TernError:
+                raise TernError(f"'?' on logic returns unknown, so the function must return logic, not {r}",
+                                pos) from None
+            return True
         if not (isinstance(t, tuple) and t[0] == "adt" and t[1] in ("Option", "Result")):
-            raise TernError(f"{what} needs an Option or Result, got {show_type(t)}", pos)
+            choices = "an Option, a Result or logic" if kind_ == "try" else "an Option or Result"
+            raise TernError(f"{what} needs {choices}, got {show_type(t)}", pos)
         self.unify(ts[-1], t[2][0], pos)
         if kind_ == "unwrap":
             if t[1] == "Result" and what == "unwrap()":  # its error message shows the Err value
@@ -864,6 +903,14 @@ class Checker(TTY.TensorChecker):
                 self.check_hashable(t, pos, what, None, set())
                 continue
             k = kind(t)
+            if allowed is ORDERED_OPTION:  # < <= > >= on Option[T], T ordered (or Option again): lifted
+                whole = t
+                while k == "adt" and find(t)[1] == "Option":
+                    t = find(t)[2][0]
+                    k = kind(t)
+                if not isinstance(k, TVar) and k not in ORDERED:
+                    raise TernError(f"{what} is not defined on {show_type(whole)}", pos)
+                continue
             if not isinstance(k, TVar) and k not in allowed:
                 raise TernError(f"{what} is not defined on {show_type(t)}", pos)
             if k in ("adt", "tup") or allowed is PRINTABLE_KINDS and k in DEEP_KINDS:  # print / ==: every component too
@@ -1477,7 +1524,7 @@ class Checker(TTY.TensorChecker):
             try:
                 self.unify(self.ret, t, pos)
             except TernError:  # the return type came from a `?`: say so
-                if not (s is not None and isinstance(ret, tuple) and ret[0] == "adt"
+                if not (s is not None and ((isinstance(ret, tuple) and ret[0] == "adt") or ret == LOGIC)
                         and any(isinstance(n, P.Try) for n in own_nodes(s.body))):
                     raise
                 raise TernError(f"this function returns {show_type(ret)} because it uses '?', but this "
@@ -1720,6 +1767,13 @@ class Checker(TTY.TensorChecker):
                 self.allow(t, (INT, TRIT, LOGIC, FLOAT, TVEC, *NUMS, "tensor") if op == "-" else (INT, TRIT, TVEC, "tensor"),
                            pos, f"'{op}'")
                 return t
+            case P.Binary(op="&&" | "||" as op, left=left, right=right):
+                for side in (left, right):  # short-circuit Kleene AND / OR: logic only
+                    t = find(self.expr(side))
+                    if not isinstance(t, TVar) and t != LOGIC:
+                        raise TernError(f"'{op}' is not defined on {show_type(t)} (only on logic)", side.pos)
+                    self.unify(t, LOGIC, side.pos)
+                return LOGIC
             case P.Binary(op=op, left=left, right=right, pos=pos):
                 lt, rt = self.expr(left), self.expr(right)
                 if op == "@" or self.maybe_tensor(lt, rt):  # (tern/tensor_types.py)
@@ -1732,7 +1786,8 @@ class Checker(TTY.TensorChecker):
                     return self.tensor_deferred("arith", (lt, rt), op, pos, f"'{op}'")
                 self.unify(lt, rt, pos)
                 if op in P.COMPARISONS:
-                    self.allow(lt, (INT, TRIT, LOGIC, FLOAT, TVEC, STR, *NUMS, "adt", "tup", "tensor") if op in ("==", "!=") else (INT, TRIT, FLOAT, STR, *NUMS), pos, f"'{op}'")
+                    self.allow(lt, (INT, TRIT, LOGIC, FLOAT, TVEC, STR, *NUMS, "adt", "tup", "tensor") if op in ("==", "!=")
+                               else ORDERED_OPTION if op != "<=>" else ORDERED, pos, f"'{op}'")
                     return TRIT if op == "<=>" else LOGIC
                 if op in ("&", "|"):
                     self.allow(lt, (INT, TRIT, LOGIC, TVEC, "tensor"), pos, f"'{op}'")
@@ -2282,7 +2337,10 @@ class DataGen:
             kind_, t = key = self.helper_queue.pop(0)
             self.lines.append(f"{self.helpers[key]}:")
             self.emit("stp x29, x30, [sp, #-32]!", "mov x29, sp", "stp x19, x20, [sp, #16]", "mov x19, x0", "mov x20, x1")
-            {"print": self.print_helper, "eq": self.eq_helper, "hash": self.hash_helper}[kind_](t)
+            if kind_ in ORDER_OPS:
+                self.order_helper(t, ORDER_OPS[kind_])
+            else:
+                {"print": self.print_helper, "eq": self.eq_helper, "hash": self.hash_helper}[kind_](t)
             self.emit("ldp x19, x20, [sp, #16]", "ldp x29, x30, [sp], #32", "ret")
         for symbol, (tag, n) in sorted(self.ctor_fns.items()):  # constructor as a function value
             self.lines.append(f"{symbol}:")
@@ -2423,11 +2481,29 @@ class DataGen:
         self.emit("mov x0, #-1")
         self.label(done)
 
+    def order_helper(self, t, op):
+        """x0 = Option values x19 op x20 (op one of < <= > >=) as logic: unknown (0) if either is None,
+        else the comparison of the contents (Some is tag 0, None tag 1)."""
+        unk, done = self.new_label("ordu"), self.new_label("orddone")
+        inner = self.ground(self.ck.field_types(t, 0)[0])
+        self.emit("ldr x9, [x19]", "ldr x10, [x20]", "orr x9, x9, x10", f"cbnz x9, {unk}",
+                  "ldr x0, [x19, #8]", "ldr x1, [x20, #8]")
+        if isinstance(inner, tuple):  # Option[Option[..]]
+            self.emit(f"bl {self.helper(ORDER_HELPERS[op], inner)}")
+        elif inner in (INT, TRIT):
+            self.emit("cmp x0, x1", f"cset x0, {CONDS[op]}", "lsl x0, x0, #1", "sub x0, x0, #1")
+        else:  # float, str, tfloat / rational / decimal
+            self.binary(op, inner)
+        self.emit(f"b {done}")
+        self.label(unk)
+        self.emit("mov x0, #0")
+        self.label(done)
+
 
 class CodeGen(DataGen, TTY.TensorGen):
     def __init__(self, checker):
         self.ck = checker
-        self.gpu_src = None  # MSL of the program's gpu kernels (tern/gpuk_msl.py), made at the first launch
+        self.gpu_src = None  # the gpu kernels as MSL (tern/gpuk_msl.py) or, on Linux, PTX: made at the first launch
         self.lines, self.data, self.strings = [], [], {}
         self.labels = 0
         self.copy_descs, self.copy_rows = {}, []  # ground type -> label; (label, words): see copy_desc
@@ -3427,6 +3503,9 @@ class CodeGen(DataGen, TTY.TensorGen):
                 else:
                     index = [f for f, _ in RECORDS[t]].index(name)
                 self.emit(f"ldr x0, [x0, #{8 * index}]")
+            case P.Try(value=value) if self.type(value) == LOGIC:  # true / false -> itself; unknown (0) is returned
+                self.expr(value)
+                self.emit(f"cbz x0, {self.epilogue}")
             case P.Try(value=value):  # Ok(x) / Some(x) -> x; an Err / None object is returned as is
                 self.expr(value)
                 ok = self.new_label("tryok")
@@ -3489,6 +3568,15 @@ class CodeGen(DataGen, TTY.TensorGen):
                     self.emit("bl _rt_tvec_rot")
                 else:
                     self.emit("bl _rt_trot")
+            case P.Binary(op="&&" | "||" as op, left=left, right=right):
+                # logic is -1 / 0 / +1: false && b and true || b are decided without b, else min / max
+                done = self.new_label("sc")
+                self.expr(left)
+                self.emit(f"cmp x0, #{-1 if op == '&&' else 1}", f"b.eq {done}")
+                self.push()
+                self.expr(right)
+                self.emit("ldr x1, [sp], #16", "cmp x0, x1", f"csel x0, x0, x1, {'lt' if op == '&&' else 'gt'}")
+                self.label(done)
             case P.Binary(op=op, left=left, right=right) if (
                     op == "@" or TTY.is_tensor(self.type(left)) or TTY.is_tensor(self.type(right))):
                 self.tensor_binary(op, left, right, self.type(node))
@@ -3552,6 +3640,9 @@ class CodeGen(DataGen, TTY.TensorGen):
 
     def binary(self, op, t):
         """Operands in x0, x1 (floats, float vectors, trit vectors, user types)."""
+        if isinstance(t, tuple) and op in ORDER_HELPERS:  # Option[T]: lifted (checked)
+            self.emit(f"bl {self.helper(ORDER_HELPERS[op], t)}")
+            return
         if isinstance(t, tuple) and t[0] in ("adt", "tup"):  # structural ==, != (checked)
             self.emit(f"bl {self.helper('eq', t)}", *(["neg x0, x0"] if op == "!=" else []))
             return
@@ -3808,6 +3899,7 @@ class CodeGen(DataGen, TTY.TensorGen):
                 "tern": ["bl _rt_tern"],
                 "sign": ["cmp x0, #0", "cset x1, gt", "csetm x2, lt", "orr x0, x1, x2"],
                 "logic": [], "trit": [],
+                **TRIT_OPS,
                 "float": ["scvtf d0, x0", "fmov x0, d0"],
                 **self.INLINE,
                 "save_floats": ["bl _rt_save_floats", "mov x0, #0"],
@@ -4137,11 +4229,15 @@ class CodeGen(DataGen, TTY.TensorGen):
         self.emit("mov x0, #0")
 
     def launch(self, args):
-        """rt_gpuk_launch(msl, name, sig, argv, groups, groups_is_list) (tern/rt_gpu_lang.m): argv holds
-        the tensors and scalar values, in the kernel's parameter order."""
+        """rt_gpuk_launch(src, name, sig, argv, groups, groups_is_list) (tern/rt_gpu_lang.m; on Linux
+        tern/rt_cuda.c, src the PTX): argv holds the tensors and scalar values, in the kernel's parameter order."""
         fn = self.ck.gpu_prog.fns[args[0].name]
         if self.gpu_src is None:
-            self.gpu_src = gpuk_msl.source(self.ck.gpu_prog, prefix="tk_")
+            if target.LINUX:  # PTX for the CUDA driver API (tern/rt_cuda.c, docs/cuda.md)
+                from . import gpuk_ptx
+                self.gpu_src = gpuk_ptx.source(self.ck.gpu_prog, prefix="tk_")
+            else:
+                self.gpu_src = gpuk_msl.source(self.ck.gpu_prog, prefix="tk_")
         codes = {"int64": "l", "uint64": "L", "int32": "i", "uint32": "I", "float32": "f"}
         sig = fn.name + ";" + ",".join(str(g) for g in fn.group) + "".join(
             f";b:{p}" if isinstance(t, gpuk.Buf) else f";s{codes[t]}:{p}" for p, t in fn.params)
@@ -4288,7 +4384,7 @@ class CodeGen(DataGen, TTY.TensorGen):
                     fail(f"{where(n)}{name}() is not supported on the GPU", n.pos)
                 if name in ARRAY_BUILTINS and n.args:
                     array_uses.add(id(n.args[0]))
-                if name == "tvec_dot":
+                if name in TVEC_PAIR_BUILTINS:
                     array_uses.update(id(a) for a in n.args)
         for n in nodes:
             if isinstance(n, P.SetIndex) and self.type(n.obj) == TVEC:  # copy-on-write may allocate
@@ -4322,7 +4418,9 @@ class CodeGen(DataGen, TTY.TensorGen):
 
 
 REDUCE_OPS = {"sum": 0, "min": 1, "max": 2, "all": 3, "any": 4}  # rt_par_reduce's op codes (tern/rt_par.c)
-ARRAY_BUILTINS = {"len", "tvec_get", "tvec_len", "tvec_count", "tvec_all", "tvec_any", "tvec_dot"}
+TVEC_PAIR_BUILTINS = {"tvec_dot", "tvec_hamming", "tvec_agree", "tvec_matches"}  # both arguments are arrays in parallel bodies
+ARRAY_BUILTINS = {"len", "tvec_get", "tvec_len", "tvec_count", "tvec_all", "tvec_any", "tvec_sum", "tvec_find",
+                  *TVEC_PAIR_BUILTINS}
 
 
 # Builtins used as function values (`map(xs, len)`, `apply(abs, -3)`): the arity of the wrapper
@@ -4417,7 +4515,9 @@ def compile_source(src, path=None):
 
 # Builtins that read a tvec argument without keeping a reference to it.
 BORROWING_BUILTINS = {"len", "print", "tvec_get", "tvec_len", "tvec_list", "tvec_int", "tvec_count", "tvec_all",
-                      "tvec_any", "tvec_dot"}
+                      "tvec_any", "tvec_dot", "tvec_hamming", "tvec_agree", "tvec_sum", "tvec_find", "tvec_concat",
+                      "tvec_repeat", "tvec_reverse", "tvec_rotl", "tvec_rotr",  # (these five always copy)
+                      "tvec_matches", *(f"tvec_{f}" for f in TRIT_OPS)}
 
 
 def tvec_borrows(prog, checker):
@@ -4459,12 +4559,15 @@ RUNTIME_PAR_C = Path(__file__).with_name("rt_par.c")  # element assignment, CPU 
 RUNTIME_GPU_M = Path(__file__).with_name("rt_gpu_lang.m")  # gpu parallel for (Metal)
 RUNTIME_BATCH_M = Path(__file__).with_name("rt_gpu_batch.m")  # GPU batches of the trainer ops (tern/metal/iops.metal)
 RUNTIME_NOGPU_C = Path(__file__).with_name("rt_nogpu.c")  # Linux: no Metal; the GPU entry points report it
+RUNTIME_CUDA_C = Path(__file__).with_name("rt_cuda.c")  # Linux: gpu kernel launches through the CUDA driver API
 RUNTIMES = [RUNTIME_C, RUNTIME_TVEC_C, RUNTIME_NUMBERS_C, RUNTIME_GC_C, RUNTIME_TRAIN_C, RUNTIME_INT_C,
             RUNTIME_METAL_M, RUNTIME_BATCH_M, RUNTIME_PAR_C, RUNTIME_GPU_M, RUNTIME_FFI_C,
             RUNTIME_CONC_C, RUNTIME_STD_C, RUNTIME_DP_C,
             RUNTIME_INT_PARAMS_C, RUNTIME_INT_STEP_C, RUNTIME_TENSOR_C, RUNTIME_TENSOR_GPU_C]
 if target.LINUX:  # (tern/target.py)
-    RUNTIMES = [r for r in RUNTIMES if r.suffix != ".m"] + [RUNTIME_NOGPU_C]
+    RUNTIMES = [r for r in RUNTIMES if r.suffix != ".m"] + [RUNTIME_NOGPU_C, RUNTIME_CUDA_C]
+    if target.X86:  # register slots, rt_call_closure and the matvec kernel for translated code (tern/x86.py)
+        RUNTIMES.append(Path(__file__).with_name("rt_x86.c"))
 CFLAGS = ["-O2"]
 OBJCFLAGS = ["-fobjc-arc"]  # extra flags for .m runtimes
 FRAMEWORKS = target.FRAMEWORKS
@@ -4553,7 +4656,7 @@ def binary_cache_path(asm, objs, link_flags):
     if os.environ.get("TERN_NO_BINARY_CACHE", "") not in ("", "0"):
         return None
     h = hashlib.sha256()
-    for part in [asm, _clang_version(), *(Path(o).name for o in objs), *CFLAGS, *FRAMEWORKS, *link_flags,
+    for part in [asm, target.asm_key(), _clang_version(), *(Path(o).name for o in objs), *CFLAGS, *FRAMEWORKS, *link_flags,
                  *(f"{k}={os.environ.get(k, '')}" for k in ("SDKROOT", "MACOSX_DEPLOYMENT_TARGET", "LIBRARY_PATH",
                                                              "DEVELOPER_DIR", "CPATH"))]:
         h.update(part.encode() + b"\0")

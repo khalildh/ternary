@@ -17,7 +17,7 @@
 
 #pragma clang fp contract(off)
 
-#include <arm_neon.h>
+#include "rt_neon.h"
 #include <fcntl.h>
 #include <math.h>
 #include <stdint.h>
@@ -55,6 +55,7 @@ ints_t *rt_matmul_t(const trits_t *w, const ints_t *e);
 ints_t *rt_trits_ints(const trits_t *w);
 trits_t *rt_trits_from_i8(const int8_t *data, int64_t rows, int64_t cols);
 int64_t rt_tvec_get(const tvec_t *v, int64_t i);
+tvec_t *rt_tvec_zeros(int64_t len);
 
 #define TMAX 6
 enum { D_TRIT, D_I8, D_I16, D_I32, D_I64, D_F32, D_F64, D_I128, D_PTRIT, D_RAND };  // D_I128: exact wide sums (wide_* below); D_PTRIT: "packed trits" below;
@@ -1129,7 +1130,7 @@ static inline u128 w_udiv(u128 a, u128 b, u128 *r) {  // (64-bit divisions where
         *r = a & (b - 1);
         return a >> k;
     }
-    if (!(a >> 64)) {
+    if (!(a >> 64) && !(b >> 64)) {  // (both: a wide b truncated to 64 bits could be 0)
         uint64_t x = (uint64_t)a, y = (uint64_t)b;
         *r = x % y;
         return x / y;
@@ -2074,8 +2075,22 @@ fvec_t *rt_t_to_floats(const tensor_t *t) {
     return x;
 }
 
-trits_t *rt_t_to_trits(const tensor_t *t) {
+// to_trits of a rank-1 trit / ptrit tensor: a new tvec (two bit planes, rt_tvec.c)
+static tvec_t *to_tvec(const tensor_t *t) {
+    if (t->dtype == D_PTRIT) t = rt_t_unpack(t);
+    const tensor_t *c = dense(t);
+    const int8_t *d = (const int8_t *)c->data;
+    tvec_t *v = rt_tvec_zeros(c->size);
+    for (int64_t i = 0; i < c->size; i++) {
+        if (d[i] > 0) v->p[i >> 6] |= 1ULL << (i & 63);
+        if (d[i] < 0) v->n[i >> 6] |= 1ULL << (i & 63);
+    }
+    return v;
+}
+
+void *rt_t_to_trits(const tensor_t *t) {  // a trits matrix (rank 2) or a tvec (rank 1)
     ready(t, NULL, NULL);  // an open GPU batch, pending results first
+    if (t->rank == 1) return to_tvec(t);
     if (t->dtype == D_PTRIT) {
         if (pk_whole(t)) return t->buf->pk;  // the matrix itself: shared, as packed(w) is
         t = rt_t_unpack(t);

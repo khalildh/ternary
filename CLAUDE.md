@@ -12,7 +12,8 @@ ternary-weight LLMs, on Apple Silicon. Background and goals: `ternary_project_br
   random, time), `rt_conc.c` (tasks, channels), `rt_map.c` (maps, sets), `rt_par.c` / `rt_gpu_lang.m` (parallel loops on
   CPU / Metal), `rt_ffi.c`, `rt_metal.m` (GPU kernels' host functions), `rt_gpu_batch.m` (GPU batches),
   `rt_tensor_gpu.c` (`tgpu_*`: the GPU kernels on tensors), `rt_train.c`, `rt_int.c` (decode forward),
-  `rt_int_step.c` / `rt_int_params.c` (trainer support), `rt_dp.c` (model and training kernels); Python
+  `rt_int_step.c` / `rt_int_params.c` (trainer support), `rt_dp.c` (model and training kernels), `rt_x86.c` + `x86.py`
+  (the x86-64 target: the compilers' ARM64 assembly translated, `docs/linux.md`); Python
   counterparts `stdlib.py`, `tasks.py`, `parallel.py`,
   `msl.py`, `ffi.py`, `modules.py` (imports), `datatypes.py` (user types), `maps.py`, `numbers.py`, `tvec.py`, `tensors.py`,
   `tensor.py` + `tensor_types.py` + `rt_tensor.c` (`tensor[dtype, rank]`),
@@ -20,7 +21,11 @@ ternary-weight LLMs, on Apple Silicon. Background and goals: `ternary_project_br
   `gpuk.py` / `gpuk_sim.py` / `gpuk_msl.py` (`gpu kernel`s: checker, the interpreter's simulation, Metal),
   `gpu/*.tern` (the runtime's GPU kernels written in tern, compiled to `metal/*_tern.metal`). `diagnostics.py` +
   `check.py`: error hints and the `tern.check` CLI. `tern/README.md`: implementation notes.
+  `tc/*.tern`: the compiler written in tern (type checker + ARM64 codegen on the AST dump of `astdump.py`,
+  byte-identical to `compiler.py -S`; `docs/selfhost.md` track 3, `tests/test_tc.py`).
   `std/modelbench.tern`: the model benchmark suite (`docs/modelbench.md`; adapters `examples/modelbench_*.tern`).
+  `std/tlex.tern` + `std/tparse.tern`: the lexer and parser written in tern, the AST of `parser.py` as `sexpr` trees
+  (`docs/selfhost.md` track 2; `examples/tparse_dump.tern`, `scripts/tparse_corpus.py`).
 - `chat/` — browser chat harness over the integer ternary transformer (`uv run python -m chat --model m.npz`;
   `docs/chat.md`): server, inspector (`chat/inspector.py`, `/inspect`: activations, dictionary features, attribution graphs), backends (compiled / interpreted `examples/chat_int.tern`, or `examples/chat_attn.tern` for a triadic/train_memory.py attention run; numpy / MLX references), client.
   Chat fine-tuning: `phase0/finetune_chat.py` (dialogue data: `phase0/chat_data.py`).
@@ -34,21 +39,28 @@ ternary-weight LLMs, on Apple Silicon. Background and goals: `ternary_project_br
   tensor ops of `int_tensor.tern`, `trit_update.tern`, `int_params.tern`).
 - `phase0/`, `phase2/` — MLX training / export / cross-checks against the model (Python).
   `anomaly/` — ternary autoencoders as anomaly detectors (`docs/anomaly_detection.md`).
+  `evo/` — gradient-free (ES, GA) training of ternary MLPs vs backprop (`docs/neuroevolution.md`;
+  integer-only trit-ES in tern: `examples/evo_trit_es.tern`).
   `htm/` — HTM (spatial pooler, temporal memory) with float / integer / ternary synapses (`docs/htm.md`).
   `examples/wire/` — tern programs as exact ternary-weight nets, no training (`docs/wire.md`).
   `examples/tensor_logic/` — tensor logic: `equations { ... }` (tensor equations, Prolog facts/rules/queries,
   backward chaining, sparse relations, `grad`; `tern/equations.py`, lowered at parse time to tensor builtins),
   `tern/std/tlogic.tern` (Tucker, embeddings); `docs/tensor_logic.md`, LANGUAGE.md §33.
   Adaptive code: `learn NAME { ... }` blocks (`tern/learn.py`, lowered at parse time; knobs read-only after),
-  `tern/std/adapt.tern` (specs, knobs, learners: search / explore / gradient, fit with proofs),
+  `tern/std/adapt.tern` (specs, knobs, learners: search / explore / gradient / anneal, fit with proofs),
   `tern/std/sym.tern` (expressions, normal forms over Z/3^40, proofs, a proof-checked rule database),
-  `theorem` / `invariant` / `decreases` (`tern/prove.py`: proofs at parse time; loops and recursion by induction,
-  lists, linear inequalities), `TERN_RULES` (`tern/rules.py`: the compiler's proved rewrite pass over
-  `tern/std/default.rules`; `TERN_RULES_MEASURE`: kept only when measured faster), `python -m tern.tune` /
+  `theorem` / `invariant` / `decreases` (proofs at parse time by `tern/std/prove.tern`, in tern; `tern/prove.py`:
+  parsing, and the hand-over through `tern/inproc.py`; loops and recursion by induction, lists, linear
+  inequalities), `TERN_RULES` (the compiler's proved rewrite pass over `tern/std/default.rules`:
+  `tern/std/rulepass.tern`, driven by `tern/rules.py`; `TERN_RULES_MEASURE`: kept only when measured faster),
+  `python -m tern.tune` /
   `tern.run` (`tern/tune.py`, `tern/run.py`: whole-program configuration chosen by measurement, `prog.tune.json`),
   `auto [gpu] parallel for` / `let s = auto gpu parallel sum ...` (`tern/autofor.py`, `tern/std/backend.tern`);
   `docs/adapt.md`, LANGUAGE.md §34, `examples/learn_demo.tern`, `examples/adapt_demo.tern`.
   `sae/` — TopK vs ternary-code sparse autoencoders on the integer hybrid's activations (`docs/sae.md`).
+  Energy-based models: `tern/std/energy.tern` (`import energy`: spin-1 units, exact integer energies; Hopfield
+  memories, layered chains trained by equilibrium propagation / CHL / CD with the trit update), `ebm/` (numpy
+  reference `ebm/ref.py`, RBM anomaly driver), `examples/energy_{hopfield,ep,rbm}.tern`; `docs/energy.md`.
 - `tests/` — pytest (parallel via xdist). `scripts/check.py` — pre-merge check.
   `benchmarks/history.jsonl` — check history (union merge driver).
 - `data/`, `runs/`, `build/` — large local artifacts, git-ignored. **Never commit them.**

@@ -4,13 +4,12 @@ compiler's checker on every program, parse-time errors, compiled vs interpreted 
 (LANGUAGE.md §18, §34; docs/adapt.md)."""
 
 import os
-import platform
-import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
 
+from tern import target
 from tern.check import check_source
 from tern.compiler import build
 from tern.interp import Interpreter
@@ -18,7 +17,7 @@ from tern.runtime import TernError
 
 ROOT = Path(__file__).resolve().parent.parent
 native = pytest.mark.skipif(
-    platform.machine() != "arm64" or platform.system() != "Darwin" or not shutil.which("clang"),
+    not target.RUNS_COMPILED,
     reason="needs clang on Apple Silicon",
 )
 
@@ -396,7 +395,8 @@ def test_knob_names_can_be_declared_again():
     ("learn q {\n    knob a\n    minimize a\n}", "knob a: give its range"),
     ("learn q {\n    knob a in 0..3\n    knob a in 0..3\n    minimize a\n}", "knob 'a' declared twice"),
     ("learn q {\n    knob a in 0..3\n    must Exact(1) a\n}", "must: expected `must SPEC on EXPR`"),
-    ("learn q by magic {\n    knob a in 0..3\n    minimize a\n}", "unknown method 'magic' (by search, by explore, by gradient or by blocks)"),
+    ("learn q by magic {\n    knob a in 0..3\n    minimize a\n}", "unknown method 'magic' (by search, by explore, by gradient, by anneal or by blocks)"),
+    ("learn q {\n    knob a in 0..3\n    minimize a\n    temperature 3\n}", "rounds, tries, seed, temp, block or beam, got 'temperature'"),
     ("learn q {\n    knob a in 0..3\n    minimize a forall x in [1]\n}", "minimize: use `for x in ...`"),
     ("learn q {\n    knob a in 0..3\n    must Exact(x) on a forall (x) in [1]\n}", "forall (a, b, ...): two or more"),
     ("learn q {\n    knob a in 0..3\n    must Exact(x) on a forall (x, y) in 0..3\n}", "give a list of tuples"),
@@ -425,6 +425,45 @@ learn m by gradient {
 }
 print(m.score, m.evals < 200)
 """
+
+
+ANNEAL = """
+fn moat(v) {
+    let d = 0
+    for x in v {
+        d = d + abs(x - 1)
+    }
+    if d >= 1 & d <= 4 { return d + 3 }
+    return d
+}
+learn s {
+    knob t[6]: trit
+    must Exact(0) on moat(t)
+}
+print(s.valid, s.miss, t)
+learn a by anneal {
+    knob u[6]: trit
+    must Exact(0) on moat(u)
+    seed 2
+}
+print(a.valid, u)
+learn h by anneal {
+    knob v[6]: trit
+    must Exact(0) on moat(v)
+    seed 2
+    temp 3
+    tries 4
+}
+print(h.valid, v, h.evals < a.evals)
+"""
+
+
+def test_learn_by_anneal():
+    # moat: the valid program (all 1) is behind a ridge the coordinate search can't cross (it stalls at miss 5)
+    assert run(ANNEAL) == ("false 5 [1, 0, 0, 0, 0, 0]\ntrue [1, 1, 1, 1, 1, 1]\n"
+                           "true [1, 1, 1, 1, 1, 1] true\n")
+    checks(ANNEAL)
+    assert run(ANNEAL) == run(ANNEAL)   # deterministic: an internal seeded PRNG
 
 
 def test_learn_by_gradient():
@@ -645,7 +684,7 @@ def test_learn_demo():
 
 
 @native
-@pytest.mark.parametrize("name", ["BASIC", "PROOFS", "SYM", "GRADIENT"])
+@pytest.mark.parametrize("name", ["BASIC", "PROOFS", "SYM", "GRADIENT", "ANNEAL"])
 def test_compiled_matches(name, tmp_path):
     src = globals()[name]
     exe = tmp_path / "prog"

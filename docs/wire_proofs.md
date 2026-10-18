@@ -13,7 +13,7 @@ Tests: `tests/test_wire.py` (`test_proofs`, `test_learn_wire`), `tests/test_prov
 
 Every wire builder is an integer identity with `relu` in it. `proofs.tern` writes each one as a function
 (`g_ge(a, b) = relu(a - b + 1) - relu(a - b)`, ...), states it equal to plain tern (`if a >= b { 1 } else { 0 }`),
-and `tern/prove.py` proves it for every 40-trit input that meets the `requires`. Running the file then checks
+and the prover (tern/std/prove.tern) proves it for every 40-trit input that meets the `requires`. Running the file then checks
 that the builders compute those formulas: `w_ref` and `w_run` against `g_*` on 162 inputs.
 
 | gadget | formula | bounds |
@@ -35,7 +35,7 @@ true of mathematical integers. tern's ints wrap at 40 trits, and without bounds 
 in the nets the safe range is the int64 one, |a - b| < 2^63 - 1. `abs`, `select` and `mul` hold with no bounds:
 their identities survive wrapping.
 
-The proofs needed three changes to the prover. All three are sound and tested in `tests/test_prove.py`:
+The proofs needed three changes to the prover (tern/std/prove.tern). All three are sound and tested in `tests/test_prove.py`:
 - `|` in conditions (`requires c == 0 | c == 1` gives two paths; before, only `&` was handled).
 - **Pinned variables are substituted.** A one-point interval (`c > 0 & c == 1`), or an end of the interval that
   the linear facts show is also the other end (`b <= 0` with `-b <= 0`, from `relu(-b)`), becomes a constant in

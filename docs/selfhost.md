@@ -4,9 +4,9 @@ tern starts in Python: the lexer, parser, tree-walking interpreter (the referenc
 compiler are Python (`tern/*.py`). The C / Objective-C runtime stays native, and the standard library is already
 tern (`tern/std/*.tern`). This document tracks moving the rest into tern, in three tracks:
 
-1. **The prover and the rewrite pass in tern.** `theorem` checking (`tern/prove.py`) and the compiler's rule pass
-   (`tern/rules.py`) reimplement normal forms and rule checking that `tern/std/sym.tern` already has. They move
-   to tern; Python keeps only the hook that hands the program to them.
+1. **The prover and the rewrite pass in tern** (done, below). `theorem` checking and the compiler's rule pass
+   reimplemented normal forms and rule checking that `tern/std/sym.tern` already has. They moved to tern
+   (`tern/std/prove.tern`, `tern/std/rulepass.tern`); Python keeps only the hooks that hand the program to them.
 2. **The lexer and parser in tern.** A tern program that reads tern source and produces the same AST as
    `tern/parser.py`, checked against it on every tern file in the repository.
 3. **The compiler in tern.** A type checker and ARM64 code generator written in tern, checked against
@@ -24,5 +24,272 @@ and `tern/std/sexpr.tern` reads it (`sexpr.parse(text)` gives an `SX` tree; `kin
 parser's dataclass in order. The parser in tern (track 2) produces this same tree, so tracks 1 and 3 can switch
 from the dump to it without changes.
 
-The reader is correct on the repository's programs but slow in the interpreter (about 6 KB of AST per second);
-compiled, that cost goes away.
+The reader is correct on the repository's programs but slow in the interpreter (about 10 KB of AST per second,
+reading piece by piece; the first, byte-by-byte version read 6 KB); compiled, that cost goes away.
+
+## Track 1: the prover and the rewrite pass (done)
+
+**In tern now** (one implementation each, no Python transcription):
+
+- `tern/std/prove.tern`: all of theorem checking. It converts the handed-over AST (sexpr's `SX`) into its own
+  expression / statement types once, then runs the functions symbolically: values are `sym.Poly` polynomials over
+  Z/3^40 (sym's normal forms, now computed by sorted merges, with `poly_subst` / `poly_eval` / `poly_vars` /
+  `poly_as_var` added), paths for `if` / `else`, inlined calls, lists of known length (literals, `len`, known
+  indices, `push` / `a[i] = v` without aliasing, `for x in xs`, constant-bound loops unrolled), `for` / `while`
+  loops by induction on `invariant` lines (`decreases` for `while`), recursion by functional induction on the
+  theorem's `decreases`. Path conditions: intervals with `!=` tightening, variable equalities, Fourier-Motzkin
+  over exact rationals (the constraints outgrow 40 trits) with the wrap-aware use of comparisons, finite-range
+  checking. Counterexamples come from a small concrete evaluator with the executor's semantics (variables in
+  slots, ints, lists with identities). Messages and positions are the old ones, word for word.
+- `tern/std/rulepass.tern` (on `sym`): loading and re-proving a rule database (the same rejections), the
+  cost-lowering rewrite search with pure bindings (`sym.rewrite_once` now takes the cost function and the first
+  opaque variable), the end-to-end proof of each rewrite, the verdict on a measured rewrite (at most 97% of the
+  time) and the report lines.
+- `tern/std/sexpr.tern` reads the AST text piece by piece (`split` at spaces, then brackets / head / string /
+  atom per piece) instead of byte by byte: the same trees and errors, about 3x faster in the interpreter.
+
+**Still Python, and why:**
+
+- `tern/prove.py`: parsing and lowering `theorem` / `invariant` / `decreases` (the parser is track 2), and
+  `check_theorems`: it dumps the theorems and only the functions they reach (calls, transitively) with
+  `astdump.dump`, runs `prove.check_text` in-process and raises its verdict (`"LINE COL message"`) as a
+  `TernError` at the node's full position (file included). Verdicts are deterministic, so they are cached by
+  a hash of the text and of what runs the prover (prove / sym / sexpr / the std modules they use / interp.py):
+  in memory, and in `~/.cache/tern/proofs` (`TERN_PROOF_CACHE`: another directory, or `off`).
+- `tern/inproc.py`: one `Interpreter` per process, created on first use, imports the module from `tern/std/`
+  (whatever the current directory or `TERN_PATH` hold) and calls its functions with the interpreter's values
+  (recursion limit raised as `run` does). A file without theorems never imports it.
+- `tern/rules.py`: finding the int regions needs the Python compiler's internals (`checker.types`, the instance
+  dry run of code generation), and so does splicing the result back into the AST and building the native
+  benchmark. It encodes each region in sym's printed form (program variables `V(0..n-1)`, opaque leaves
+  `V(n..)`), and decodes the rewrite.
+- `tern/tune.py` / `tern/run.py`: they spawn processes (the interpreter, native builds, each configuration) and
+  time them; tern has no process-spawning builtin.
+
+**Cost.** Interpreted tern is far slower than the Python it replaces (a tern call is several microseconds), so:
+
+- the prover's interpreter starts once per process (about 0.8 s: parsing and checking prove / sym / sexpr);
+- a typical theorem file takes 0.1-1 s to prove (the Python prover: a few ms);
+- a concrete run gives up after 5000 statements (the Python prover allowed 200000): a probe input that needs a
+  longer run decides nothing. A theorem the prover gives up on whose functions loop up to a huge probe (3^20,
+  INT_MAX) costs 2-4 s, about twice the Python prover's time on the same theorem.
+
+Measured on this x86 container (shared with other agents, load 8-12; best of 2 alternating runs, verdict cache off unless noted):
+
+| | before (Python prover) | after (tern prover) | after, warm verdict cache |
+|---|---|---|---|
+| `pytest -q tests/test_prove.py` (xdist) | 9.5 s | 20.0 s | 5.9 s |
+| `pytest -q -n0 tests/test_prove.py` | 8.2 s | 18.2 s | |
+| `python -m tern examples/learn_demo.tern` (one theorem) | 8.0 s | 7.3 s | 6.5 s |
+| `python -m tern examples/demo.tern` (no theorem) | 0.34 s | 0.35 s | |
+
+(learn_demo is dominated by its learn blocks; the noise of the shared machine is larger than the prover's share.
+Of test_prove's cold time, two tests whose theorems loop up to the step limit at huge probes take about 4 s each.)
+
+On 54 programs with theorems (tests/test_prove.py, LANGUAGE.md §34, examples/learn_demo.tern and 27 new
+cases: fractions in messages, three variables, nested loops, mutual recursion, aliasing, wrap-around, ...) the
+tern prover gives the Python prover's verdicts, messages and positions exactly.
+
+## Track 2: the lexer and parser in tern
+
+`tern/std/tlex.tern` and `tern/std/tparse.tern` read tern source and give exactly what `tern/lexer.py` +
+`tern/parser.py` give, as the `SX` tree of the interchange format:
+
+```text
+import tparse
+match tparse.parse(src, "prog.tern") {           # Parser.program() + check_jumps, like parser.parse()
+    Ok(ast) => print(tparse.dump_program(ast))   # byte for byte `python -m tern.astdump prog.tern`
+    Err((msg, line, col)) => ...                 # the TernError's message and position
+}
+```
+
+`parse_program(src, file)` is `Parser.program()` alone (what astdump dumps); `dump(x)` writes one value;
+`tlex.lex(src)` gives the tokens (parallel lists: kind, value text, int value, line, col). `file` (`""` for none)
+only appears where Python puts the position tuple itself into the tree (`from m import a`'s names). The tree is the
+one `sexpr.parse(astdump.dump_program(src))` reads, so tracks 1 and 3 can take it from `tparse.parse` instead of
+the dump. The command `uv run python -m tern examples/tparse_dump.tern [--jumps] [--file] prog.tern` prints the dump
+(or `error: L:C: message`).
+
+**Design.** The lexer works line by line (the interpreter's string indexing and slicing cost grows with the string,
+so it never indexes the whole source), with byte-class tables instead of character tests; it reproduces the Python
+lexer's positions exactly: columns count characters, not bytes; a comment does not advance the column; a string
+literal spanning lines does not advance the line counter (so positions after it lag, as in Python); newlines inside
+`( )` / `[ ]` and after a continuing operator are dropped. Identifiers may hold Unicode letters / numbers as with
+Python's `isalpha` / `isalnum` (classes from `tern/std/unicode_classes.tern`); error messages quote values with
+Python's `repr` (`tlex.py_repr`). The parser is recursive descent over the same grammar, with precedence climbing for
+the binary operators (one call per operand instead of one per level; same trees, same "comparisons don't chain"
+error position), the token arrays padded with end-of-file tokens so lookahead never needs Python's clamping, and a
+state record (token index, block depth, the `if`-header flag that disables `fused {`, counters). Every function
+returns a `Result`, so the first error wins, as Python's exceptions do. Nodes are built directly as `SX`
+(`SNode(kind, line, col, fields, markers)`, fields in dataclass order; match patterns as `STuple`s; `Arm` with no
+position). The checks the Python parser makes while parsing are ported: int literal range (decimal and `0t`, compared
+as digit strings since tern ints wrap), escapes, trit literals, unclosed brackets, exhaustiveness of literal
+matches, fused-block contents, `check_jumps`, and `learn.check_writes` (knob writes after a learn block).
+
+**Lowerings.** The constructs the Python parser lowers while parsing are lowered the same way, by the same method:
+the generated tern source (the same text as in Python) is parsed by the tern parser and its placeholders replaced by
+the user's subtrees, every generated node at the construct's position. `invariant` / `decreases` become the marked
+`assert` calls (the marker text is the tokens' values joined by spaces, as Python writes them); `theorem` blocks are
+collected and appended after the statements (they are not proved: the prover is tern/prove.py, track 1); `auto
+[gpu] parallel for` and auto reductions (tern/autofor.py) with the `_lrn_backend` import; `learn` blocks
+(tern/learn.py: knobs, clauses, the miss / score / gradient / claims / holds functions, reverse-mode gradients with
+the same fresh-name order, finite differences, sym claims, knob markers) with the `_lrn_adapt` / `_lrn_sym` imports.
+
+**Not ported.** `equations { ... }` (tern/equations.py, ~2200 lines): the tern parser stops with "equations { ... }
+blocks are not supported by the tern parser yet" at the block. Index names (`p'`) are lexed and rejected outside
+equations as in Python. Theorem proofs (`prove.check_theorems`, run by `Parser.program()`) are not run: a program
+whose theorem fails to prove parses in tern. Non-ASCII decimal digits (`٣`), which Python's lexer reads as an int,
+are an "unexpected character"; the repr of unprintable non-ASCII characters in messages covers the usual ones
+(controls, NBSP, Unicode spaces and format characters), not every unassigned code point.
+
+**Coverage** (`uv run python scripts/tparse_corpus.py`: every `examples/**/*.tern`, `tern/std/*.tern`,
+`tests/**/*.tern` and the program blocks of LANGUAGE.md for dumps; for errors, every input the Python parser rejects
+among LANGUAGE.md's error blocks, the string literals of `tests/*.py` (the diagnostics / errors tests' snippets and
+any other string: every input must give the same error) and the corpus files):
+
+| inputs | identical | differing | unsupported (equations) |
+|---|---|---|---|
+| corpus files + LANGUAGE.md program blocks: 302 programs, 1955 KB | 289 | 0 | 13 |
+| programs embedded in tests/*.py that Python accepts: 4312, 259 KB | 4294 | 0 | 18 |
+| rejected inputs (error parity): 3323 | 3301 same error | 1 | 21 |
+
+The one differing error is a test string with an Arabic-Indic digit (`٣`), which Python's lexer reads as the int 3
+(`str.isdigit`) and the tern lexer rejects. Left out of the error count: 21 theorem-prover verdicts (tern/prove.py
+rejects the program after parsing it) and 2 strings with NUL bytes (not tern text).
+
+`tests/test_tparse.py` runs a subset in the interpreter (the learn and auto demos, std modules, GPU kernels, a
+snippet per construct, ~55 rejected programs, the API from tern, the tokens against tern/lexer.py).
+`scripts/tparse_diff.py prog.tern` / `-e 'source'` compares single files or snippets.
+
+**Speed.** In the interpreter (machine load 6 on 4 cores, so roughly halve these on an idle
+machine): `examples/attn_model.tern` (28.8 KB, 7932 tokens) lexes in 2.0 s, parses in 2.4 s more and dumps in 1.0 s,
+about 5 KB/s end to end; the whole corpus run (2.2 MB, interpreter startup included) took 324 s on 3 processes,
+2.3 KB/s per process. The Python parser does about 350 KB/s (the dumps of the 221 corpus files in 5.5 s), so the
+interpreted tern parser is ~70x slower; most of the time is the interpreter's per-node cost (1-2 µs per evaluated
+node; the lexer evaluates ~25 nodes per source byte, the parser ~45). Compiled (`tern.check` passes on all three
+files; native runs need the Mac) that cost goes away.
+
+**Python parser behaviors reproduced, not fixed** (exact parity; reported for whoever owns tern/parser.py):
+newlines inside a string literal don't advance the line counter, so every position after a multi-line string is
+off by the string's line count (`let s = "a⏎b"⏎let y = 1` puts `y` on line 2); `for () in xs` and `for (5) in xs`
+crash the Python parser (AttributeError: a tuple pattern has no `pos`); `X {` at the end of the input crashes it
+(IndexError in `at_record_lit`, which peeks past the last token unclamped; learn and auto detection also index
+`toks[i + k]` unclamped). These crash inputs are left out of the error parity counts. Unrelated to the parser but
+found here: a module's private top-level function with the name of a prelude private (`_extend`) replaces the
+prelude's in compiled code, so prelude functions (`concat`) then use it ("type mismatch" in the prelude).
+
+**`TERN_PARSER=tern` (not done).** Making the Python front end use the tern parser would run it in the interpreter
+for every parse, including the prelude and every std module each program loads: at the speed above that is seconds
+per program (the Python parser does ~350 KB/s), so the test suite would take hours. It becomes practical once the
+parser is compiled (track 3): then the front end can call the compiled `tparse` binary and read the dump.
+
+## Track 3: the compiler in tern (`tern/tc`)
+
+`tern/tc/*.tern` is a type checker and ARM64 code generator written in tern: a transcription of
+`tern/compiler.py`'s `Checker` and `CodeGen` that emits **byte-identical assembly** to
+`python -m tern.compiler -S` and fails with **the same error messages at the same positions**.
+
+    uv run python -m tern.astdump prog.tern --linked > prog.ast
+    uv run python -m tern tern/tc/main.tern prog.ast "$(realpath prog.tern)" "$PWD" . > prog.s
+    uv run python -m tern.compiler -S prog.tern | diff - prog.s     # (run from the repository root)
+
+(On Linux `-S` prints the ELF dialect of `tern/target.py`; the tern compiler writes the Apple dialect
+that `compiler.compile_source` returns, which is what `tests/test_tc.py` compares with.)
+
+Output: the assembly, or `ERROR <the TernError's text>` (exit status 1), or `UNSUPPORTED <construct>
+(<position>)` (exit status 2) for what it does not cover yet. `tests/test_tc.py` checks it.
+
+### Architecture
+
+| file | what | compiler.py counterpart |
+|---|---|---|
+| `ast.tern` | reads the dump into a flat node store (parallel lists indexed by node id: kind, name, int, children, position, file); recovers each statement's file (the dump has none); `read_sx`, a faster reader of the same SX tree as `std/sexpr.tern` (`load_sx` takes a tree from either, or from track 2's parser); walks; errors | `parser.py` dataclasses, `walk`, `own_nodes`, `TernError` |
+| `types.tern` | type terms `TC(ground) / TV(var) / TL(head, comps) / TA(user type, args)`, union-find variables (rigid ones for declared type parameters), `show`, `ftv`, `subst` | `TVar`, `find`, `show_type`, ... |
+| `check.tern` | the checker: unification, deferred constraints, definition groups (Tarjan over `free_names`), generalization and instantiation, captures and boxes, nested functions declared at block entry, annotations, user types, patterns, builtins, std bindings, tasks (`check_spawns`), parallel loops, extern | `Checker` (+ the scalar part of `TensorChecker`) |
+| `par.tern` | the body rules of parallel loops | `parallel.analyze` |
+| `ranges.tern` | interval analysis deciding which `+ - * <<` skip the overflow check (exact bounds as rationals) | `ranges.py` |
+| `gen.tern` | code generation: storage and registers, monomorphized instances, closures, ints with the fast / slow paths, constant folding, division by constants, user types and their print / == / hash helpers, maps (std functions), tasks and copy descriptors, safepoints, parallel bodies and their Metal kernels (`msl.py`), extern calls, peephole, the position table and DWARF | `CodeGen`, `DataGen`, `peephole`, `msl.py`, `kernels.py` |
+| `main.tern` | the driver (also `--types`: every node's type, `--reader`; `--x86`: print the x86-64 translation) | `compile_source` |
+| `x86.tern` | the x86-64 translation of the ARM64 assembly (docs/linux.md "x86-64"), byte-identical to `x86.to_x86` (`tests/test_tc_x86.py`) | `tern/x86.py`, `target._line` |
+
+It follows compiler.py's *order of work* exactly, since the output depends on it: label and instance
+numbers, string labels, file numbers of the line table, the order constraints are solved in (which
+decides what is generic), register allocation. Where Python short-circuits (`and` / `or`, `any()`)
+around calls with side effects (`generic_ref` creates instances), the tern code nests `if`s.
+
+The input is the **linked** dump (prelude, std modules, builtin-value wrappers and imported modules
+already joined: `compiler.load_program`), so the tern compiler does no linking. The dump carries no file
+names; `ast.load_sx` recovers them per top-level statement: prelude functions by name and line (scanned
+from `tern/datatypes.py`'s PRELUDE and `tern/std/prelude.tern`), std code by its `std.<module>.` prefix,
+an imported module's members by their `<module>.` prefix (located like the linker does); a module's
+statements that define nothing go with the definitions around them (a module that *ends* with such a
+statement would attribute it to the main file: none in the repository does).
+
+### Coverage
+
+Everything but tensors (`tensor[dtype, rank]`, fused blocks: `tensor_types.py`, `fzk.py`) and `gpu
+kernel` / `gpu fn` / `launch` (`gpuk.py`): ints (fast and slow paths, folding, `/ % << >>` by constants,
+the range analysis), trits / logic, floats, strings, lists, ints / floats vectors, tvec, closures and
+generic functions, records / sum types / tuples / patterns / guards, Option / Result / `?` (also on
+logic), Kleene `&&` / `||`, `< <= > >=` on Options, the trit algebra (`gf3_*`, `consensus`, `accept`),
+int digits and tfloat parts, the tvec builtins, maps and
+sets, the prelude and std modules, annotations, imports, tasks and channels, parallel loops on the CPU
+and the GPU, the model and integer builtins (not their tensor variants), extern C functions (assumed to
+resolve: compiler.py also looks the symbol up with dlsym while checking, which tern code can't).
+
+Measured (byte-identical assembly, or the same error):
+
+- `tests/tc_corpus`: 27 programs and 87 programs with type errors, all the same (the test).
+- examples: all 32 of the 126 `examples/**/*.tern` that use no tensors, fused blocks or gpu kernels
+  (among them `chat_int`, `tokenize`, `train_tokenizer`, `learn_demo`, `adapt_demo`, the `wire/vmc_*`
+  compiler). 93 use those (UNSUPPORTED), and 1 doesn't compile with compiler.py (a type error).
+- the ```tern blocks of `docs/LANGUAGE.md`: of the 124 that compile with compiler.py, 94 are the same,
+  30 are UNSUPPORTED (26 tensors, 4 `gpu fn`), and none differ.
+- **itself**: `tern/tc/main.tern` compiled by itself in the interpreter gives compiler.py's assembly
+  byte for byte.
+
+### Speed
+
+In the interpreter it is slow: ~1.5 s to start (parsing its 9,800 lines), then roughly 50-100 source
+lines per second (the 270-line `examples/algorithms/nulldb.tern`: ~25 s; compiling itself, a 780 KB
+dump: about 10 minutes on a loaded 4-core Linux machine; `tests/test_tc.py` takes ~2.5 minutes there). `ast.read_sx` reads the dump about 1.5x faster than `std/sexpr.tern` in the
+interpreter (fewer interpreted steps per byte; same tree, `main.tern --reader` checks it). Compiled, it
+is native: compiling itself takes ~16 s (x86-64, translated: most of it in the collector), against
+~5 s for compiler.py.
+
+### Bootstrap
+
+`uv run python scripts/bootstrap.py` runs it natively, on an ARM64 Mac or Linux machine or an x86-64 Linux
+one (where tc emits x86-64 with `--x86`, tern/tc/x86.tern, [linux.md](linux.md#x86-64)):
+
+1. **Stage 0.** compiler.py builds tern/tc into `tc0`.
+2. **Stage 1.** `tc0` compiles tern/tc. Its assembly must equal compiler.py's, and it is linked with the C
+   runtime into `tc1`.
+3. **Stage 2.** `tc1`, the compiler compiled by itself, compiles tern/tc again. Its output must equal
+   stage 1's: the fixed point.
+
+On a loaded 4-core x86-64 Linux machine, stage 0 takes about 7 s, and stages 1 and 2 about 16 s each.
+Run in the interpreter, the same work takes 10 minutes or more.
+
+By hand (on a Mac):
+
+1. Compile the compiler in tern with the Python compiler: `uv run python -m tern.compiler
+   tern/tc/main.tern -o build/ternc` (its imports resolve next to `main.tern`).
+2. Use it: `uv run python -m tern.astdump prog.tern --linked > prog.ast; build/ternc prog.ast
+   "$(realpath prog.tern)" "$PWD" . > prog.s`; `diff` with `python -m tern.compiler -S prog.tern`.
+3. Self-compilation: `uv run python -m tern.astdump tern/tc/main.tern --linked > tc.ast; build/ternc tc.ast
+   "$(realpath tern/tc/main.tern)" "$PWD" . > tc.s`. `tc.s` must equal `python -m tern.compiler -S
+   tern/tc/main.tern`: the compiler compiled by itself is then the same program as the one compiled by
+   Python (the fixed point; checked in this container by running step 3 in the interpreter).
+4. Then the Python compiler is only needed for `astdump` (the parser, until track 2 replaces it) and
+   for linking imports and the prelude (`load_program`), which the tern side does not do yet.
+
+### What's missing for a self-hosted compiler
+
+- Tensors and fused programs (`tensor_types.py` ~1,350 lines, `fzk.py`), `gpu kernel`s (`gpuk.py`,
+  `gpuk_msl.py`): UNSUPPORTED today; most of `examples/` uses tensors.
+- Linking in tern: imports, the prelude and the std modules a program uses, builtin-value wrappers and
+  `datatypes.check_program`'s static checks (exhaustiveness, ...) are done by Python before the dump.
+- The rule pass (`TERN_RULES`, track 1) and `TERN_FUSE=0` are not looked at (their defaults are assumed).
+- Assembling and linking (clang and the C runtime) stay outside (`scripts/bootstrap.py` drives them).
+- Speed in the interpreter (the corpus test keeps to small programs).

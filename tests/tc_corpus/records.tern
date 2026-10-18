@@ -1,0 +1,21 @@
+# records and tuples: literals, updates, fields, structural ==, printing, let patterns
+type Point = { x: int, y: int }
+type Person = { name: str, age: int, tags: list[str] }
+let p = Point { x: 1, y: 2 }
+let q = Point { y: 5, ..p }
+print(p, q, q.y, p.x + q.x, p == Point { x: 1, y: 2 }, p != q)
+let ann = Person { name: "Ann", age: 30, tags: ["a", "b"] }
+print(ann, ann.name, len(ann.tags))
+fn shift(pt, d) { return Point { x: pt.x + d, y: pt.y - d } }
+print(shift(p, 10))
+let t = (1, "two", 3.0)
+let (a, b, c) = t
+print(t, t.0, t.1, a, b, c)
+let Point { x, y } = q
+print(x, y)
+fn divmod(n, d) { return (n / d, n % d) }
+let (qq, rr) = divmod(17, 5)
+print(qq, rr, divmod(9, 4) == (2, 1))
+let pts = [p, q, shift(q, 1)]
+for pt in pts { print(pt.x * pt.y) }
+print(pts)

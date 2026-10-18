@@ -4,11 +4,13 @@
 # 128-trit pattern ('+' = bit 1, '-' = bit 0, '0' = don't care) and a key is a 128-trit header
 # (every trit '+' or '-'). A key matches a rule iff no nonzero pattern trit disagrees with it.
 #
-# With patterns packed as tvecs, one dot product decides it. For a rule with z nonzero trits,
+# With patterns packed as tvecs (bit planes p = '+', n = '-'), the builtin tvec_matches(rule, key) is
+# exactly this test: a mismatch is a bit of (rule.p & ~key.p) | (rule.n & ~key.n), so the whole rule is
+# compared at once, two and-nots and an or per 128 trits, like a TCAM row.
+# The same decision also follows from one dot product. For a rule with z nonzero trits,
 #   dot(rule, key) = (#agreeing trits) - (#disagreeing trits)   (don't-care trits contribute 0)
-# so  match  <=>  dot(rule, key) == z.  tvec_dot is four popcounts per 128 trits: the whole rule is
-# compared at once, like a TCAM row. (It also works when the key has '0' trits: a cared-about
-# position facing a '0' contributes 0 to the dot, and the test fails, as it should.)
+# so  match  <=>  dot(rule, key) == z  (tvec_dot: four popcounts per 128 trits). Both also work when
+# the key has '0' trits: a cared-about position facing a '0' is a mismatch (and adds 0 to the dot).
 #
 # Header layout (104 trits used, 24 padding): proto 8 | src port 16 | dst port 16 | src ip 32 |
 # dst ip 32. Rules: random IP prefixes (8..32 bits), ports exact or wildcard, proto exact or
@@ -115,7 +117,8 @@ while k < NKEYS {
 }
 # padding trits are '0' in keys too, and '0' in every rule, so they never matter
 
-# ---- three classifiers, all "first matching rule, or -1"
+# ---- three classifiers, all "first matching rule, or -1": a per-trit loop, tvec_matches, and every
+# rule at once on all cores with the dot-product test
 
 fn classify_naive(kk) {
     let r = 0
@@ -141,7 +144,7 @@ fn classify_tvec(kk) {
     let key = keys[kk]
     let r = 0
     while r < NRULES {
-        if tvec_dot(rules[r], key) == care[r] { return r }
+        if tvec_matches(rules[r], key) { return r }
         r = r + 1
     }
     return -1
@@ -198,5 +201,5 @@ if BENCH {
     let tn = best3(0)
     let tt = best3(1)
     let tp = best3(2)
-    print(format("per key: naive per-trit loop {} us, tvec_dot {} us, parallel tvec_dot + min {} us", tn / 1000, tt / 1000, tp / 1000))
+    print(format("per key: naive per-trit loop {} us, tvec_matches {} us, parallel tvec_dot + min {} us", tn / 1000, tt / 1000, tp / 1000))
 }

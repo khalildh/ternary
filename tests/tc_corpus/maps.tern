@@ -1,0 +1,25 @@
+# maps and sets (the std map module): counting words, keys / values / items, sets of tuples
+fn word_counts(words) {
+    let m = map_new()
+    for w in words { map_set(m, w, map_get_or(m, w, 0) + 1) }
+    return m
+}
+let wc = word_counts(split("the cat and the hat and the bat", " "))
+print(len(wc), map_get(wc, "the"), map_get(wc, "dog"), map_has(wc, "cat"))
+print(map_keys(wc), map_values(wc))
+for (w, n) in map_items(wc) { print(w, n) }
+print(map_remove(wc, "cat"), map_remove(wc, "cat"), len(wc), wc)
+let s = set_new()
+set_add(s, (1, 2))
+set_add(s, (2, 1))
+set_add(s, (1, 2))
+print(len(s), set_has(s, (2, 1)), set_has(s, (3, 3)), set_items(s))
+let m2 = map_of([(1, "one"), (2, "two")])
+map_set(m2, 3, "three")
+print(m2, map_get_or(m2, 4, "?"))
+let seen = set_of(["a", "b"])
+print(set_remove(seen, "a"), seen)
+# len in generic code: a map / set in some instances (std.map.map_len picked per instance)
+fn size(x) { return len(x) }
+fn apply(f, x) { return f(x) }
+print(size(m2), size(seen), size([1, 2]), size("abc"), apply(len, m2))

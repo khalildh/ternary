@@ -54,7 +54,18 @@ measured in docs/wire_proofs.md).
 It sets `kick` random free knobs to random values, learns again, and keeps the result if it is better. Its
 PRNG is internal and seeded, so it does not touch `rand_seed`.
 
-Both are written in tern without randomness from the runtime, so a program learns the same knob values
+`anneal(k, m, s, rounds, tries, temp, seed)` is simulated annealing, for landscapes where a better program is
+behind a ridge: every program a few changes away is worse, so the coordinate search (and a kick that lands
+back in the same basin) stops there. It starts with `learn`, then makes `tries` runs from the best program so
+far. Each run makes rounds × (free knobs) Metropolis moves: one random free knob gets another value (a random
+one in small ranges, else ±1, 2, 4, …), a move that is not worse is taken, and a worse one with probability
+exp(-Δ / T). Δ is the change in the miss, or in the objective when the miss stays the same (the learner's order).
+T falls linearly from `temp` to 0 over the run; `temp` ≤ 0 sets it to the mean uphill Δ of 16 trial moves at
+the start. The best program a run visits is polished by `learn` and kept when it is better, so the result is
+never worse than `learn`'s. exp is computed in integers (`adapt.exp_neg_q30`: exp(-x / 2^16) in Q30), and the
+PRNG is the same internal LCG, read from its high bits.
+
+All three are written in tern without randomness from the runtime, so a program learns the same knob values
 interpreted and compiled.
 
 ## Demo (`examples/adapt_demo.tern`)
@@ -78,7 +89,7 @@ optimum for 4 inputs.
 ## `learn` blocks: the same thing as syntax
 
 ```text
-learn fit by gradient {                       # or by search (default) / by explore
+learn fit by gradient {                       # or by search (default) / by explore / by anneal
     knob a in -9..10                          # free: -9 <= a < 10
     knob w[4]: trit                           # a knob vector (a list after the block)
     frozen b = 2                              # must stay the same
@@ -209,12 +220,20 @@ falls back to the search if the result still misses. `sym.diff` / `sym.gradient`
 
 Measured on y = w · f with ternary features (interpreter, evaluations of the miss):
 
-| problem | by gradient | by search | by explore |
-|---|---|---|---|
-| 4 knobs, 8 cases (LANGUAGE.md §34) | 127, exact | 2394, exact | |
-| 6 knobs, 12 cases | 161, exact | 14898, stalls (miss > 0) | 152886, exact |
-| 12 knobs, 20 cases | 12977, stalls | 72497, stalls | |
-| cubic w0 x + w1 x² + w2 + w3 x³, 6 points | stalls | stalls | |
+| problem | by gradient | by search | by explore | by anneal |
+|---|---|---|---|---|
+| 4 knobs, 8 cases (LANGUAGE.md §34) | 127, exact | 2394, exact | 26641, exact | 9530, exact |
+| 6 knobs, 12 cases | 161, exact | 14898, stalls (miss > 0) | 152886, exact | |
+| 12 knobs, 20 cases | 12977, stalls | 72497, stalls | | |
+| cubic w0 x + w1 x² + w2 + w3 x³, 6 points | stalls | stalls | | |
+| 6 knobs, 12 cases, a second instance (w = [7, -3, 12, 5, -9, 4]) | 115, exact | 4090, exact | 42540, exact | 20594, exact |
+| moat: 6 trit knobs, miss d (d = Σ \|t − 1\|), d + 3 for 1 ≤ d ≤ 4 | 26, exact | 85, stalls (miss 5) | 717, stalls (miss 5) | 2125, exact |
+
+`by anneal` spends its whole budget (`tries` runs of rounds × free knobs moves, plus a `learn` per run) even when
+the search would have been enough, so on the linear fits it costs 4-5× the search. It earns that on ridges like
+the moat, where every program 1 to 4 changes away from the search's stopping point is worse: the search and
+explore's kicks fall back into the same basin, the annealing walks across. (The gradient gets the moat too:
+its finite differences over the trits point the right way from the start.)
 
 Where features differ in scale by orders of magnitude (x against x³), rounding one knob flips every knob's
 gradient sign, and the descent stalls like the search does. `valid` reports it.
@@ -222,8 +241,10 @@ gradient sign, and the descent stalls like the search does. `valid` reports it.
 ## Theorems about programs
 
 `theorem NAME(x, ...) { requires ...; ensures A == B; decreases m }` is proved when the file is parsed, for every
-40-trit input that satisfies `requires`, or the file does not load (tern/prove.py, LANGUAGE.md §34). The prover
-runs the functions symbolically, as polynomials over Z/3^40 with tern's wrapping. `if` splits the run into paths,
+40-trit input that satisfies `requires`, or the file does not load (LANGUAGE.md §34). The prover is written in tern
+(tern/std/prove.tern, on sym's polynomials); tern/prove.py hands it the theorems and the functions they reach when
+the file is parsed, and caches its verdicts (docs/selfhost.md). It runs the functions symbolically, as polynomials
+over Z/3^40 with tern's wrapping. `if` splits the run into paths,
 and calls of the file's functions are inlined.
 
 - **Loops** (`for` and `while`) are proved by induction on their `invariant` lines. What the body assigns
@@ -240,9 +261,11 @@ and calls of the file's functions are inlined.
   states something about *wrapped* values, so a side like `i + 1` is used as the integer i + 1 only once the
   facts show it can't wrap. That's sound for tern's arithmetic; it's also why a counter usually needs
   `invariant 0 <= i`.
-- **Counterexamples.** When an obligation fails, the same executor runs concretely at probe inputs (for two or
-  three variables these include ±INT_MAX, where sums and differences wrap), following loops and recursion. Off-by-one versions of the examples are refused with their counterexamples (n = 1,
-  n = -2), and so is a `while` loop that steps by 2 (n = 1).
+- **Counterexamples.** When an obligation fails, the functions run concretely at probe inputs (for two or more
+  variables these include ±INT_MAX, where sums and differences wrap), following loops and recursion (with the
+  executor's semantics, on ints; a run longer than 5000 statements decides nothing at its input). Off-by-one
+  versions of the examples are refused with their counterexamples (n = 1, n = -2), and so is a `while` loop that
+  steps by 2 (n = 1).
 
 `invariant` and `decreases` lines are also checked at run time (`decreases`: the measure is >= 0).
 
@@ -256,7 +279,8 @@ Proved in the docs and tests (LANGUAGE.md §34, tests/test_prove.py):
 ## The compiler uses the rule database
 
 `TERN_RULES=default` (or a file from `sym.save_rules`) turns on a rewrite pass between type checking and code
-generation (tern/rules.py). The database is the same one `sym` uses (`tern/std/default.rules` is
+generation (tern/std/rulepass.tern on `sym`; tern/rules.py finds the int expressions and splices the results back).
+The database is the same one `sym` uses (`tern/std/default.rules` is
 `sym.save_rules(sym.default_rules())`, which a test checks). The cost model is the compiled code's: `*` and `<<`
 are a checked multiply (3), `+ -` an add (1). So the knowledge is shared and the costs are per target, as in Ink.
 - **Proofs.** Rules are proved again on loading, and every rewritten expression is proved equal to its original

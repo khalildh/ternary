@@ -1,4 +1,4 @@
-"""`learn NAME [by search | explore | gradient | blocks] { ... }`: adaptive code (docs/adapt.md, LANGUAGE.md §34).
+"""`learn NAME [by search | explore | gradient | anneal | blocks] { ... }`: adaptive code (docs/adapt.md, LANGUAGE.md §34).
 
     learn fit by gradient {
         knob a in -9..10 = 0                       # a free knob: an int, lo <= a < hi
@@ -7,7 +7,8 @@
         must Near(3 * x + 2, 1) on a * x + b forall x in xs    # for every int x (proved), learned on xs
         must Ascending on sorted_by_knobs(ys) for ys in tests  # on these cases only
         minimize abs(a) + abs(b)                   # what better means (several minimize lines are added)
-        rounds 30                                  # also: tries N, seed N (explore), block N, beam N (blocks)
+        rounds 30                                  # also: tries N, seed N (explore, anneal), temp N (anneal),
+                                                   # block N, beam N (blocks)
     }
     # here: fit (an adapt.Fit: valid, proved, proofs, miss, score, evals, ...), a, w and b (the learned values)
 
@@ -35,7 +36,7 @@ from .runtime import TernError
 
 INT_SPECS = {"Exact", "OneOf", "Within", "Near", "Sign", "AnyInt"}
 SEQ_SPECS = {"Equal", "Unordered", "Ascending", "Descending", "Each", "Length", "Every"}
-METHODS = ("search", "explore", "gradient", "blocks")
+METHODS = ("search", "explore", "gradient", "anneal", "blocks")
 MUTATORS = {"push", "pop", "sort", "sort_by", "sort_key", "reverse", "shuffle"}
 
 
@@ -74,8 +75,8 @@ def parse_block(p):
         p.advance()
         m = p.expect("name")
         if m.value not in METHODS:
-            raise TernError(f"learn {name}: unknown method {m.value!r} (by search, by explore, by gradient or by blocks)",
-                            m.pos)
+            raise TernError(f"learn {name}: unknown method {m.value!r} "
+                            "(by search, by explore, by gradient, by anneal or by blocks)", m.pos)
         method = m.value
     p.expect("op", "{")
     p.skip_newlines()
@@ -192,12 +193,12 @@ def _clause(p, block, knobs, clauses, opts):
         cl.names, cl.req = names, req
         clauses.append(cl)
         return
-    if t.kind == "name" and t.value in ("rounds", "tries", "seed", "block", "beam"):
+    if t.kind == "name" and t.value in ("rounds", "tries", "seed", "temp", "block", "beam"):
         p.advance()
         opts[t.value] = p.expression()
         return
-    raise TernError(f"learn {block}: expected knob, frozen, must, minimize, rounds, tries, seed, block or beam, got {t.value!r}",
-                    t.pos)
+    raise TernError(f"learn {block}: expected knob, frozen, must, minimize, rounds, tries, seed, temp, block or beam, "
+                    f"got {t.value!r}", t.pos)
 
 
 # ------------------------------------------------------------------ helpers on user expressions
@@ -330,12 +331,14 @@ class Lowering:
         rounds = opt.get("rounds", "30")
         tries = opt.get("tries", "8")
         seed = opt.get("seed", "1")
+        temp = opt.get("temp", "0")
         blk = opt.get("block", "6")
         width = opt.get("beam", "1")
         names = "[" + ", ".join("[" + ", ".join(f'"{v}"' for v in c.names) + "]" for c in foralls) + "]"
         L.append(f"let {pre}_names: list[list[str]] = {names}")
         L.append(f"let {self.name} = _lrn_adapt.fit({pre}_k, _lrn_adapt.task({pre}_miss, {pre}_score, {pre}_grad, "
-                 f'{pre}_claims, {pre}_holds, {pre}_names), _lrn_adapt.plan("{self.method}", {rounds}, {tries}, {seed}, {blk}, {width}), '
+                 f'{pre}_claims, {pre}_holds, {pre}_names), '
+                 f'_lrn_adapt.plan("{self.method}", {rounds}, {tries}, {seed}, {temp}, {blk}, {width}), '
                  f'{pre}_cases)')
         bind_at = len(L)
         L += self.bindings(f"{self.name}.vals")

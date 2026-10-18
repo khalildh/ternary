@@ -1,0 +1,2 @@
+fn f(n: int) { return n }
+print(f(1.5))

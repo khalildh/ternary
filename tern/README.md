@@ -31,6 +31,7 @@ The digit `'0'` used to mean "unknown" in logic, "equal" from `<=>`, "zero" from
 | op | on logic | on trits | on ints |
 |---|---|---|---|
 | `a & b`, `a \| b` | Kleene AND / OR (min / max, false < unknown < true) | min / max | applied to each of the 40 trits |
+| `a && b`, `a \|\| b` | the same values, short-circuit: `b` is skipped when `a` is false (`&&`) / true (`\|\|`); compiled as one compare-and-branch on the -1 / 0 / +1 register, then `csel` | error | error |
 | `-a` | Kleene NOT | negate | negate (flips every trit) |
 | `rot a` | error | `-` → `0` → `+` → `-` | applied to each of the 40 trits |
 | `<` `<=` `>` `>=` | error | logic `true` / `false` (order `- < 0 < +`) | logic `true` / `false` |
@@ -81,7 +82,7 @@ Running iterations at the same time is only correct when they are independent, s
 
 - It may read any variable from outside the loop, and declare and assign its own locals (`let`), which must hold an int, float, trit or logic.
 - It may write outside state only as `a[i] = v`: `a` an outside list / ints / floats and the index exactly the loop variable. An array written that way may itself be read only as `a[i]`; reading it at another index is rejected ("also read at another index"), since that would race.
-- It may not assign outside variables or the loop variable, nest another parallel loop, define functions, `return`, `print`, `push`, build lists, use fields, index anything but a variable (`a[j][k]`), or call anything except the pure builtins `abs min max sign int float logic trit len tvec_get tvec_len tvec_count tvec_all tvec_any tvec_dot` and parallel-safe top-level functions (below); nested functions, closures and function values can't be called. The compiler also rejects any value that is not an int / float / trit / logic apart from outside arrays used directly by indexing / `len` / `tvec_*` (so `tfloat` arithmetic or `v & w` on tvecs, which allocate, are errors). Together these mean **a body never allocates**.
+- It may not assign outside variables or the loop variable, nest another parallel loop, define functions, `return`, `print`, `push`, build lists, use fields, index anything but a variable (`a[j][k]`), or call anything except the pure builtins `abs min max sign int float logic trit len tvec_get tvec_len tvec_count tvec_all tvec_any tvec_dot tvec_hamming tvec_agree tvec_sum tvec_find` and parallel-safe top-level functions (below); nested functions, closures and function values can't be called. The compiler also rejects any value that is not an int / float / trit / logic apart from outside arrays used directly by indexing / `len` / `tvec_*` (so `tfloat` arithmetic or `v & w` on tvecs, which allocate, are errors). Together these mean **a body never allocates**.
 - **Function calls.** A body may call a top-level function `f` if f and everything it calls, transitively, is parallel-safe: it uses only its parameters and its own (scalar) locals (no outside variables: pass them as arguments; `INT_MAX` is fine), assigns only its locals and parameters, writes no array elements, doesn't print / push / build lists / use strings or fields / define functions / call function values, and calls only pure builtins and parallel-safe top-level functions. `return` is fine; recursion is allowed on the CPU and rejected on the GPU. An outside array passed to a function counts as read at an unknown index, so an array the body writes can't be passed. Errors name the chain and the line: `parallel for: cannot call f() in the body: f() -> g() prints at line 7`. Imported module functions qualify the same way (their module-level variables are "outside"). The compiler checks types per instance of a generic callee (same rules: only int / float / trit / logic values and arrays passed through), so a callee never allocates either; on the CPU the existing compiled instance is called from the worker threads, on the GPU each (instance, argument kinds) becomes an MSL function (arrays as pointer + length), errors propagate through a `bad` flag.
 - Aliasing is checked when the loop starts: if an array written in the body is the same object as another array variable the body uses (`let b = a`, then write `a[i]` and read `b[...]`), it is a run-time error, identical in the interpreter and compiled code.
 
@@ -174,6 +175,12 @@ interpreter, the compiler and the ahead-of-time generator:
   buffers get indices in parameter order; each run of consecutive scalar parameters is one `constant`
   struct of C layout at the index of its first scalar; thread positions come in as attributes and go
   to gpu fns as a `tern_ids` struct.
+- `tern/gpuk_ptx.py`: PTX for NVIDIA (docs/cuda.md: the module, parameter ABI and instruction subset),
+  `uv run python -m tern.gpuk_ptx file.tern -o file.ptx`. gpu fns are inlined; statements without warp
+  collectives branch normally, the others run every lane of the warp in lockstep with the simulation's
+  mask in a predicate and collectives on the full membermask; simdgroup matrices are two floats per lane
+  in Apple's layout, `mat_mma` by shuffles (no tensor cores). tests/test_gpuk_ptx_emit.py runs ptxas on
+  every kernel program.
 
 Compiled programs: `launch(k, groups, args...)` evaluates its arguments onto the stack and calls
 `rt_gpuk_launch` (tern/rt_gpu_lang.m) with the program's MSL (its kernels prefixed `tk_` to stay clear
@@ -327,6 +334,15 @@ Interpreted by `tern/numbers.py` and compiled to calls into `tern/rt_numbers.c`;
 Conversions: `tfloat(x)`, `decimal(x)`, `rational(x)` accept an int, float, tfloat, rational or decimal (rounded into the target type; `rational` is exact) or a string (`"0t+.-"`, `"-1.25"`, `"3e5"`, `"1/3"`). `decimal(float)` uses the float's shortest round-trip text, so `decimal(0.1)` is exactly 0.1; `tfloat(float)` and `rational(float)` use the float's exact binary value. `rational(a, b)` takes two ints. `int(x)` rounds to nearest with ties to even (like `int(float)`) and wraps to 40 trits; `float(x)` is the nearest f64.
 
 Compiled code: a value is a pointer to a `num_t` (sign-magnitude bignum with 32-bit limbs, schoolbook multiply, Knuth division; no GMP). As in the interpreter, each operator forms the exact fraction and rounds it once, and printing reproduces `numbers.py` text exactly; `tests/test_compile_numbers.py` checks this differentially, with randomized programs for every type and operator. Known gaps: string arguments with non-ASCII whitespace or digits, and exponents beyond 1e±100000000 in strings, are "cannot parse" errors in compiled code.
+
+**Digits** (`trit_at`, `with_trit`, `trit_weight`, `trit_len`, `tfloat_parts`, `tfloat_from_parts`; LANGUAGE.md §12): in
+`numbers.py` and `rt_numbers.c` (portable C, no NEON). A compiled int is a binary int64 holding the value, so digit
+access uses u = n + INT_MAX, computed modulo 2^64: it lies in [0, 3^40) < 2^64, and its ordinary base-3 digits are
+n's balanced digits plus one, with no carries. `trit_at` is one division by a tabled 3^i and a `% 3`; `with_trit`
+adds (t - d) 3^i to u (the result is always a valid 40-trit int, so there is no wrap); `trit_weight` counts digits
+!= 1 of u's two 20-trit halves (32-bit divisions); `trit_len` compares |n| with (3^k - 1) / 2. `tfloat_parts` is
+the stored canonical (m, e) as a tuple (m not divisible by 3, zero (0, 0)); `tfloat_from_parts` moves m's trailing
+zero trits into e. `tests/test_trit_digits.py` checks them against `tvec_of` / `tern()` and compiled against interpreted.
 
 ## Packed trits and BitLinear
 
@@ -1110,6 +1126,11 @@ A fixed-length vector of trits in the (p, n) bit-pair encoding of brief point 2 
 | `tvec_count(v, t)` | how many trits equal t (popcounts) |
 | `tvec_dot(a, b)` | the int dot product sum a[i]·b[i] of equal-length vectors: popcount(a.p & b.p) + popcount(a.n & b.n) − popcount(a.p & b.n) − popcount(a.n & b.p), NEON `cnt` per 128 trits, no multiplies (`examples/algorithms/similarity_search.tern`) |
 | `tvec_all(v)`, `tvec_any(v)` | Kleene AND / OR over the whole vector as logic (they are truth reductions; `true` / `false` for an empty vector). Elements stay trits: `v[i]`, `tvec_get`, `tvec_list`, `tvec_count(v, t)` and `tvec([...])` use trits |
+| `tvec_hamming(a, b)`, `tvec_agree(a, b)` | positions that differ: popcount((a.p ^ b.p) \| (a.n ^ b.n)); positions equal and nonzero: popcount((a.p & b.p) \| (a.n & b.n)). Equal lengths ("tvec_hamming() on tvecs of lengths 3 and 4"); compiled like `tvec_dot` (NEON `cnt`, u16 pairwise accumulation) |
+| `tvec_sum(v)`, `tvec_find(v, t)` | popcount(p) − popcount(n); the first index of t or -1 (as `find` on strings): count-trailing-zeros of the first nonzero word of p, n or ~(p \| n) (the last word masked to the live bits) |
+| `tvec_concat(a, b)`, `tvec_repeat(v, k)` | a's words copied, b's ORed in shifted by a.len (`or_shifted`: word j lands in words off/64 + j and the next); repeat makes one copy and then doubles the filled prefix in place (`or_shifted` from the result into itself, k ≥ 0, length ≤ INT_MAX) |
+| `tvec_reverse(v)` | words in reverse order, each bit-reversed (`RBIT`), then shifted down in place by the padding 64·words − len (`shift_plane`) |
+| `tvec_rotl(v, k)`, `tvec_rotr(v, k)` | result[i] = v[(i ± k) mod len], k any int reduced mod len (empty stays empty): `shift_plane(v, k)` for v[k..len], then v[0..k] ORed in at len − k. All builders return new vectors (never the argument), so they borrow their arguments for copy-on-write |
 
 | `v[lo..hi]` | a new tvec of trits lo ≤ i < hi; `0 <= lo <= hi <= len` (else "slice 2..5 out of range for length 4"), empty allowed. Compiled: each plane is shifted right by lo, two 64-bit words per NEON `USHL` pair (`(w[k] >> s) \| (w[k+1] << (64 - s))`, the shift by 64 giving 0 so word-aligned slices need no branch), then the tail past the new length is masked |
 | `v[i] = t` | rebinds the variable v (value semantics, below) |
@@ -1278,6 +1299,21 @@ Not yet: deadlock detection in compiled code; a thread per task (no pool), so bl
 The compiler infers types with let-polymorphism: `fn id(x) { return x }` can be used at int, trit, logic and str in one program, `fn twice(f, x) { return f(f(x)) }` with any `f`, `map` / `filter` / `fold` helpers over lists of any element type, nested or top-level, captured variables included. Each distinct instance gets its own specialized machine code (monomorphization), so `print` and the operators still lower to the type-specific instructions. Type errors are still compile errors, reported at the generic function's operation (`fn show(x) { print(x) }; show(f)` for a function f: print is not defined on fn(int) -> int).
 
 Nested functions in one block may call each other in any order (mutual recursion such as `is_even` / `is_odd`), and stay generic: a block's nested functions form definition groups (strongly connected components of their call graph, as at top level), so a helper defined after its caller can be used there at int and str. The call graph follows names as the program binds them: a parameter, `let`, loop or pattern variable or nested `fn` that shares a function's name is not a call of it (so a local `out` in the prelude's `concat` and a user `fn out()` do not form a cycle that would make `concat` monomorphic; tests/test_call_groups.py). As in the interpreter, a function is bound when its `fn` statement runs: calling a sibling before that is the runtime error "undefined name".
+
+## The compiler written in tern (`tern/tc`)
+
+`tern/tc/*.tern` is a second implementation of this compiler, in tern (track 3 of `docs/selfhost.md`):
+`ast.tern` reads the linked AST dump (`python -m tern.astdump prog.tern --linked`) into a flat node
+store, `types.tern` / `check.tern` transcribe `Checker` (and `par.tern` tern/parallel.py's body rules),
+`ranges.tern` tern/ranges.py, and `gen.tern` `CodeGen` / `DataGen`. It follows compiler.py's order of
+work exactly, so its output is byte-identical to `python -m tern.compiler -S` (labels, instance
+numbers, register choices, debug line table), and its errors are compiler.py's messages at the same
+positions; `tests/test_tc.py` checks a corpus of programs and errors (`tests/tc_corpus`). Constructs
+it does not cover (tensors, GPU code, extern) end with `UNSUPPORTED`. A change to compiler.py's
+output needs the same change in `tern/tc/gen.tern` (or check.tern), or test_tc fails.
+
+    uv run python -m tern.astdump prog.tern --linked > prog.ast
+    uv run python -m tern tern/tc/main.tern prog.ast "$(realpath prog.tern)" "$PWD" . > prog.s
 
 ## Build caches
 
@@ -1462,6 +1498,22 @@ threads, syscalls, Metal, NEON kernels, and the primitives below.
   (`std.interp_fast`, the same results by construction, as for the prelude's sort;
   `Interpreter.STD_FAST = False` turns them off, and `tests/test_std.py` compares both, outputs
   and the map record's internal state).
+- **Parts of the implementation** written in tern (docs/selfhost.md) are ordinary importable modules
+  run by the interpreter from Python: the theorem prover `tern/std/prove.tern` (tern/prove.py hands it
+  the theorems at parse time) and the compiler's rule pass `tern/std/rulepass.tern` (on `sym`;
+  tern/rules.py hands it the int expressions). `tern/inproc.py` runs them in one interpreter per
+  process, created on first use, with the programs as data in the AST interchange format
+  (tern/astdump.py, `tern/std/sexpr.tern`). They have no Python transcriptions: being slow in the
+  interpreter is the price of one implementation until the compiler runs them.
+
+## The lexer and parser in tern
+
+`tern/std/tlex.tern` and `tern/std/tparse.tern` are `tern/lexer.py` + `tern/parser.py` written in tern
+(docs/selfhost.md, track 2): `tparse.parse(src, file)` gives the program as the `SX` tree of the AST interchange
+format (`tern/astdump.py`, `tern/std/sexpr.tern`), byte for byte the same dump (`tparse.dump_program`), or the same
+`(message, line, col)` error, including the parse-time lowerings (invariant / decreases / theorem, auto loops, learn
+blocks); `equations { }` is not ported. `scripts/tparse_corpus.py` checks it against the Python parser on every tern
+file in the repository; `examples/tparse_dump.tern` is the command.
 
 ## Maps and sets
 

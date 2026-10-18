@@ -1,0 +1,1002 @@
+# The program as a flat node store (docs/selfhost.md, track 3): the tern compiler's view of the AST.
+#
+# A node is an int id. Its fields live in parallel lists indexed by the id:
+#   kind    an int code (the K_* constants below)
+#   sv      a string: a name, an operator, a string literal, a float literal's repr
+#   iv      an int: an int literal, a trit / logic value, a tuple index, flags
+#   kids    child node ids (-1 for an absent optional child), in the parser dataclass's field order
+#   strs    a list of names: Func params, TypeDecl params, RecordLit / PRecord field names
+#   strs2   a second list of names: Func type parameters, a record TypeDecl's field names
+#   line, col, file    the source position (file: an index into file_names; 0 is the main file)
+#   lib     the call inside a builtin's function value (compiler.builtin_values): a library position
+#
+# Child layouts (kids):
+#   Unary [operand]  Binary [left, right]  Call [func, args...]  ListLit / TupleLit [items...]
+#   Index [obj, index]  Slice [obj, lo, hi]  Field [obj]  TupleIndex [obj] (iv: the index)  Try [value]
+#   Match [subject, arms...] (iv: general)  Arm [pattern, body, guard]  Block [stmts...] (iv: fused)
+#   Let [value, ann]  Assign [value]  Func [body, ret_ann, ann_0 .. ann_n-1] (iv: 1 if anns is not None)
+#   Return [value]  If [cond, then, orelse]  While [cond, body]  For [lo, hi, body] (sv: the variable)
+#   SetIndex [obj, index, value]  LetPat [pattern, value, ann]  RecordLit [base, values...]
+#   TyName [args...]  TyTuple [items...]  TyFn [params..., ret]
+#   TypeDecl: record (iv 0) [field types...] with strs2 the field names; sum (iv 1) [Variant...]
+#   Variant [types...] (sv: the constructor)  PCtor [args...]  PTuple [items...]
+#   PRecord [pats...] (strs: field names, iv: rest)  PLit (sv: "trit" / "logic" / "int", iv: value)
+#   Spawn [call]
+
+import sexpr
+from sexpr import SX, SNode, SList, STuple, SStr, SInt, SFloat, SBool, SNil
+
+let K_INT = 1
+let K_FLOAT = 2
+let K_STR = 3
+let K_UNIT = 4
+let K_TRIT = 5
+let K_LOGIC = 6
+let K_NAME = 7
+let K_UNARY = 8
+let K_BINARY = 9
+let K_CALL = 10
+let K_LIST = 11
+let K_INDEX = 12
+let K_SLICE = 13
+let K_FIELD = 14
+let K_MATCH = 15
+let K_ARM = 16
+let K_BLOCK = 17
+let K_LET = 18
+let K_ASSIGN = 19
+let K_FUNC = 20
+let K_RETURN = 21
+let K_IF = 22
+let K_WHILE = 23
+let K_TYNAME = 24
+let K_TYTUPLE = 25
+let K_TYFN = 26
+let K_TYPEDECL = 27
+let K_VARIANT = 28
+let K_RECORD = 29
+let K_TUPLE = 30
+let K_TINDEX = 31
+let K_TRY = 32
+let K_LETPAT = 33
+let K_FOR = 34
+let K_BREAK = 35
+let K_CONTINUE = 36
+let K_SETINDEX = 37
+let K_PVAR = 38
+let K_PCTOR = 39
+let K_PTUPLE = 40
+let K_PRECORD = 41
+let K_PWILD = 42
+let K_PLIT = 43
+let K_PUNIT = 44
+let K_SPAWN = 45
+let K_BOOL = 46
+let K_OTHER = 47
+let K_PARFOR = 48
+let K_PARREDUCE = 49
+let K_EXTERN = 50
+let K_EXTERNFN = 51
+
+let kind: list[int] = []
+let sv: list[str] = []
+let iv: list[int] = []
+let kids: list[list[int]] = []
+let strs: list[list[str]] = []
+let strs2: list[list[str]] = []
+let line: list[int] = []
+let col: list[int] = []
+let file: list[int] = []
+let lib: list[logic] = []
+# the parser class name of a K_OTHER node (ParFor, GpuFunc, Extern, Import, ...)
+let other_name: list[str] = []
+
+# file index -> its name as the compiler's positions carry it ("" for the main file)
+let file_names: list[str] = [""]
+
+fn node(k, l, c, f) {
+    push(kind, k)
+    push(sv, "")
+    push(iv, 0)
+    let none: list[int] = []
+    push(kids, none)
+    let ns: list[str] = []
+    push(strs, ns)
+    let ns2: list[str] = []
+    push(strs2, ns2)
+    push(line, l)
+    push(col, c)
+    push(file, f)
+    push(lib, false)
+    push(other_name, "")
+    return len(kind) - 1
+}
+
+fn count() { return len(kind) }
+
+fn file_index(name) {
+    for i in 0..len(file_names) {
+        if file_names[i] == name { return i }
+    }
+    push(file_names, name)
+    return len(file_names) - 1
+}
+
+# ------------------------------------------------------------------ reading the dump
+
+fn _f(fs, i) {
+    if i < len(fs) { return fs[i] }
+    return SNil
+}
+
+fn _str(fs, i) { return sexpr.str_of(_f(fs, i)) }
+
+fn _int(fs, i) { return sexpr.int_of(_f(fs, i)) }
+
+fn _strings(x) {
+    let out: list[str] = []
+    for it in sexpr.items(x) { push(out, sexpr.str_of(it)) }
+    return out
+}
+
+fn _is_nil(x) {
+    return match x {
+        SNil => true
+        _ => false
+    }
+}
+
+fn _bool(x) {
+    return match x {
+        SBool(b) => b
+        _ => false
+    }
+}
+
+# Children of a list field, converted.
+fn _list(x, f) {
+    let out: list[int] = []
+    for it in sexpr.items(x) { push(out, conv(it, f)) }
+    return out
+}
+
+# A value field: a node, or nil (-1).
+fn conv(x, f) {
+    return match x {
+        SNode(k, l, c, fs, _) => conv_node(k, l, c, fs, f)
+        STuple(items) => conv_tuple_pattern(items, f)
+        _ => -1
+    }
+}
+
+# Literal arm patterns: ("wild",), ("unit", None), ("trit" | "logic" | "int", v).
+fn conv_tuple_pattern(items, f) {
+    let tag = sexpr.str_of(items[0])
+    if tag == "wild" { return node(K_PWILD, 0, 0, f) }
+    if tag == "unit" { return node(K_PUNIT, 0, 0, f) }
+    let n = node(K_PLIT, 0, 0, f)
+    sv[n] = tag
+    iv[n] = sexpr.int_of(items[1])
+    return n
+}
+
+fn _set_kids(n, ks) { kids[n] = ks }
+
+fn conv_node(k, l, c, fs, f) {
+    if k == "Name" {
+        let n = node(K_NAME, l, c, f)
+        sv[n] = _str(fs, 0)
+        return n
+    }
+    if k == "Literal" {
+        let v = _f(fs, 0)
+        let n = match v {
+            SInt(x) => {
+                let m = node(K_INT, l, c, f)
+                iv[m] = x
+                m
+            }
+            SFloat(r) => {
+                let m = node(K_FLOAT, l, c, f)
+                sv[m] = r
+                m
+            }
+            SStr(s) => {
+                let m = node(K_STR, l, c, f)
+                sv[m] = s
+                m
+            }
+            SBool(b) => {
+                let m = node(K_BOOL, l, c, f)
+                iv[m] = int(trit(b))
+                m
+            }
+            _ => node(K_UNIT, l, c, f)
+        }
+        return n
+    }
+    if k == "Call" {
+        let n = node(K_CALL, l, c, f)
+        let ks = [conv(_f(fs, 0), f)]
+        for a in sexpr.items(_f(fs, 1)) { push(ks, conv(a, f)) }
+        kids[n] = ks
+        return n
+    }
+    if k == "Binary" {
+        let n = node(K_BINARY, l, c, f)
+        sv[n] = _str(fs, 0)
+        let a = conv(_f(fs, 1), f)
+        let b = conv(_f(fs, 2), f)
+        kids[n] = [a, b]
+        return n
+    }
+    if k == "Unary" {
+        let n = node(K_UNARY, l, c, f)
+        sv[n] = _str(fs, 0)
+        kids[n] = [conv(_f(fs, 1), f)]
+        return n
+    }
+    if k == "TritLit" | k == "LogicLit" {
+        let n = node(if_k(k == "TritLit", K_TRIT, K_LOGIC), l, c, f)
+        iv[n] = _int(fs, 0)
+        return n
+    }
+    if k == "Block" {
+        let n = node(K_BLOCK, l, c, f)
+        kids[n] = _list(_f(fs, 0), f)
+        if _bool(_f(fs, 1)) { iv[n] = 1 }
+        return n
+    }
+    if k == "Let" {
+        let n = node(K_LET, l, c, f)
+        sv[n] = _str(fs, 0)
+        let v = conv(_f(fs, 1), f)
+        let a = conv(_f(fs, 2), f)
+        kids[n] = [v, a]
+        return n
+    }
+    if k == "Assign" {
+        let n = node(K_ASSIGN, l, c, f)
+        sv[n] = _str(fs, 0)
+        kids[n] = [conv(_f(fs, 1), f)]
+        return n
+    }
+    if k == "Return" {
+        let n = node(K_RETURN, l, c, f)
+        kids[n] = [conv(_f(fs, 0), f)]
+        return n
+    }
+    if k == "If" {
+        let n = node(K_IF, l, c, f)
+        let a = conv(_f(fs, 0), f)
+        let b = conv(_f(fs, 1), f)
+        let e = conv(_f(fs, 2), f)
+        kids[n] = [a, b, e]
+        return n
+    }
+    if k == "While" {
+        let n = node(K_WHILE, l, c, f)
+        let a = conv(_f(fs, 0), f)
+        let b = conv(_f(fs, 1), f)
+        kids[n] = [a, b]
+        return n
+    }
+    if k == "For" {
+        let n = node(K_FOR, l, c, f)
+        sv[n] = _str(fs, 0)
+        let a = conv(_f(fs, 1), f)
+        let b = conv(_f(fs, 2), f)
+        let body = conv(_f(fs, 3), f)
+        kids[n] = [a, b, body]
+        return n
+    }
+    if k == "Func" {
+        let n = node(K_FUNC, l, c, f)
+        sv[n] = _str(fs, 0)
+        strs[n] = _strings(_f(fs, 1))
+        let body = conv(_f(fs, 2), f)
+        strs2[n] = _strings(_f(fs, 3))
+        let anns = _f(fs, 4)
+        let ret = conv(_f(fs, 5), f)
+        let ks = [body, ret]
+        if -_is_nil(anns) {
+            iv[n] = 1
+            for a in sexpr.items(anns) { push(ks, conv(a, f)) }
+        } else {
+            for _ in strs[n] { push(ks, -1) }
+        }
+        kids[n] = ks
+        return n
+    }
+    if k == "Match" {
+        let n = node(K_MATCH, l, c, f)
+        let ks = [conv(_f(fs, 0), f)]
+        for a in sexpr.items(_f(fs, 1)) { push(ks, conv(a, f)) }
+        kids[n] = ks
+        if _bool(_f(fs, 2)) { iv[n] = 1 }
+        return n
+    }
+    if k == "Arm" {
+        let n = node(K_ARM, 0, 0, f)
+        let p = conv(_f(fs, 0), f)
+        let b = conv(_f(fs, 1), f)
+        let g = conv(_f(fs, 2), f)
+        kids[n] = [p, b, g]
+        return n
+    }
+    if k == "ListLit" | k == "TupleLit" | k == "PTuple" | k == "TyTuple" {
+        let kk = if_k(k == "ListLit", K_LIST, if_k(k == "TupleLit", K_TUPLE, if_k(k == "PTuple", K_PTUPLE, K_TYTUPLE)))
+        let n = node(kk, l, c, f)
+        kids[n] = _list(_f(fs, 0), f)
+        return n
+    }
+    if k == "Index" {
+        let n = node(K_INDEX, l, c, f)
+        let a = conv(_f(fs, 0), f)
+        let b = conv(_f(fs, 1), f)
+        kids[n] = [a, b]
+        return n
+    }
+    if k == "Slice" {
+        let n = node(K_SLICE, l, c, f)
+        let a = conv(_f(fs, 0), f)
+        let b = conv(_f(fs, 1), f)
+        let e = conv(_f(fs, 2), f)
+        kids[n] = [a, b, e]
+        return n
+    }
+    if k == "Field" {
+        let n = node(K_FIELD, l, c, f)
+        kids[n] = [conv(_f(fs, 0), f)]
+        sv[n] = _str(fs, 1)
+        return n
+    }
+    if k == "TupleIndex" {
+        let n = node(K_TINDEX, l, c, f)
+        kids[n] = [conv(_f(fs, 0), f)]
+        iv[n] = _int(fs, 1)
+        return n
+    }
+    if k == "Try" {
+        let n = node(K_TRY, l, c, f)
+        kids[n] = [conv(_f(fs, 0), f)]
+        return n
+    }
+    if k == "SetIndex" {
+        let n = node(K_SETINDEX, l, c, f)
+        let a = conv(_f(fs, 0), f)
+        let b = conv(_f(fs, 1), f)
+        let e = conv(_f(fs, 2), f)
+        kids[n] = [a, b, e]
+        return n
+    }
+    if k == "Break" { return node(K_BREAK, l, c, f) }
+    if k == "Continue" { return node(K_CONTINUE, l, c, f) }
+    if k == "LetPat" {
+        let n = node(K_LETPAT, l, c, f)
+        let p = conv(_f(fs, 0), f)
+        let v = conv(_f(fs, 1), f)
+        let a = conv(_f(fs, 2), f)
+        kids[n] = [p, v, a]
+        return n
+    }
+    if k == "PVar" {
+        let n = node(K_PVAR, l, c, f)
+        sv[n] = _str(fs, 0)
+        return n
+    }
+    if k == "PCtor" {
+        let n = node(K_PCTOR, l, c, f)
+        sv[n] = _str(fs, 0)
+        kids[n] = _list(_f(fs, 1), f)
+        return n
+    }
+    if k == "PRecord" {
+        let n = node(K_PRECORD, l, c, f)
+        sv[n] = _str(fs, 0)
+        strs[n] = _strings(_f(fs, 1))
+        kids[n] = _list(_f(fs, 2), f)
+        if _bool(_f(fs, 3)) { iv[n] = 1 }
+        return n
+    }
+    if k == "RecordLit" {
+        let n = node(K_RECORD, l, c, f)
+        sv[n] = _str(fs, 0)
+        strs[n] = _strings(_f(fs, 1))
+        let base = conv(_f(fs, 3), f)
+        let ks = [base]
+        for v in sexpr.items(_f(fs, 2)) { push(ks, conv(v, f)) }
+        kids[n] = ks
+        return n
+    }
+    if k == "TyName" {
+        let n = node(K_TYNAME, l, c, f)
+        sv[n] = _str(fs, 0)
+        kids[n] = _list(_f(fs, 1), f)
+        return n
+    }
+    if k == "TyFn" {
+        let n = node(K_TYFN, l, c, f)
+        let ks = _list(_f(fs, 0), f)
+        push(ks, conv(_f(fs, 1), f))
+        kids[n] = ks
+        return n
+    }
+    if k == "TypeDecl" {
+        let n = node(K_TYPEDECL, l, c, f)
+        sv[n] = _str(fs, 0)
+        strs[n] = _strings(_f(fs, 1))
+        let fields = _f(fs, 2)
+        let ks: list[int] = []
+        if -_is_nil(fields) {
+            let names: list[str] = []
+            for fl in sexpr.items(fields) {
+                let pair = sexpr.items(fl)
+                push(names, sexpr.str_of(pair[0]))
+                push(ks, conv(pair[1], f))
+            }
+            strs2[n] = names
+        } else {
+            iv[n] = 1
+            for vr in sexpr.items(_f(fs, 3)) {
+                let pair = sexpr.items(vr)
+                let v = node(K_VARIANT, l, c, f)
+                sv[v] = sexpr.str_of(pair[0])
+                kids[v] = _list(pair[1], f)
+                push(ks, v)
+            }
+        }
+        kids[n] = ks
+        return n
+    }
+    if k == "ParFor" | k == "ParReduce" {  # sv: the variable, strs: [target, op], kids: [lo, hi, body]
+        let red = k == "ParReduce"
+        let n = node(if_k(red, K_PARREDUCE, K_PARFOR), l, c, f)
+        let o = 0
+        let op = ""
+        if red {
+            op = _str(fs, 0)
+            o = 1
+        }
+        sv[n] = _str(fs, o)
+        let lo = conv(_f(fs, o + 1), f)
+        let hi = conv(_f(fs, o + 2), f)
+        let body = conv(_f(fs, o + 3), f)
+        kids[n] = [lo, hi, body]
+        strs[n] = [_str(fs, o + 4), op]
+        if red {  # the outlined body's statement: return <body> (CodeGen.par_body), at the reduction
+            let r = node(K_RETURN, l, c, f)
+            kids[r] = [body]
+            iv[n] = r
+        }
+        return n
+    }
+    if k == "Extern" {  # kids: its ExternFn nodes
+        let n = node(K_EXTERN, l, c, f)
+        kids[n] = _list(_f(fs, 2), f)
+        return n
+    }
+    if k == "ExternFn" {  # strs: parameter names, strs2: their FFI types, other_name: the result type ("": none)
+        let n = node(K_EXTERNFN, l, c, f)
+        sv[n] = _str(fs, 0)
+        let ps: list[str] = []
+        let ts: list[str] = []
+        for pr in sexpr.items(_f(fs, 1)) {
+            let it = sexpr.items(pr)
+            push(ps, sexpr.str_of(it[0]))
+            push(ts, sexpr.str_of(it[1]))
+        }
+        strs[n] = ps
+        strs2[n] = ts
+        other_name[n] = _str(fs, 2)
+        return n
+    }
+    if k == "Spawn" {
+        let n = node(K_SPAWN, l, c, f)
+        kids[n] = [conv(_f(fs, 0), f)]
+        return n
+    }
+    let n = node(K_OTHER, l, c, f)
+    other_name[n] = k
+    return n
+}
+
+fn if_k(c, a, b) {
+    if c { return a }
+    return b
+}
+
+# ------------------------------------------------------------------ a faster reader
+
+# The same SX tree as sexpr.parse(text) (std/sexpr.tern), read in fewer interpreted steps per byte (a
+# helper of the tern compiler: sexpr.tern is shared, and this reader only takes the dump's own
+# layout, which astdump.py always writes: atoms end at a space, a newline, `)` or `]`).
+fn read_sx(text) {
+    let b = str_bytes(text)
+    let pos = [0]
+    return _rv(b, text, pos)
+}
+
+fn _rws(b, pos) {
+    let i = pos[0]
+    let n = len(b)
+    while i < n {
+        let c = b[i]
+        if c != 32 & c != 10 & c != 9 & c != 13 { break }
+        i = i + 1
+    }
+    pos[0] = i
+}
+
+# the end of the atom starting at i
+fn _rword(b, i) {
+    let j = i
+    while true {
+        let c = b[j]
+        if c == 32 | c == 41 | c == 93 | c == 10 { break }
+        j = j + 1
+    }
+    return j
+}
+
+fn _rv(b, s, pos) {
+    _rws(b, pos)
+    let i = pos[0]
+    let c = b[i]
+    if c == 91 {
+        pos[0] = i + 1
+        return SList(_ritems(b, s, pos, 93))
+    }
+    if c == 40 {
+        let j = _rword(b, i + 1)
+        let head = s[i + 1..j]
+        pos[0] = j
+        if head == "tuple" { return STuple(_ritems(b, s, pos, 41)) }
+        return _rnode(b, s, pos, i + 1, j)
+    }
+    if c == 34 { return SStr(_rstr(b, s, pos)) }
+    let j = _rword(b, i)
+    pos[0] = j
+    let w = s[i..j]
+    if w == "nil" { return SNil }
+    if w == "true" { return SBool(true) }
+    if w == "false" { return SBool(false) }
+    if c == 102 { return SFloat(s[i + 2..j]) }  # f:<repr>
+    return SInt(parse_int(w))
+}
+
+fn _ritems(b, s, pos, close) {
+    let out: list[SX] = []
+    while true {
+        _rws(b, pos)
+        if b[pos[0]] == close {
+            pos[0] = pos[0] + 1
+            return out
+        }
+        push(out, _rv(b, s, pos))
+    }
+    return out
+}
+
+# (Kind@line:col field ... :marker value ...) from after its head (bytes h0..h1 of s)
+fn _rnode(b, s, pos, h0, h1) {
+    let at = h0
+    while at < h1 & b[at] != 64 { at = at + 1 }
+    let kd = s[h0..at]
+    let ln = 0
+    let cl = 0
+    if at < h1 {
+        let colon = at + 1
+        while b[colon] != 58 { colon = colon + 1 }
+        ln = parse_int(s[at + 1..colon])
+        cl = parse_int(s[colon + 1..h1])
+    }
+    let fs: list[SX] = []
+    let ms: list[(str, SX)] = []
+    while true {
+        _rws(b, pos)
+        let c = b[pos[0]]
+        if c == 41 {
+            pos[0] = pos[0] + 1
+            return SNode(kd, ln, cl, fs, ms)
+        }
+        if c == 58 {
+            let i = pos[0] + 1
+            let j = _rword(b, i)
+            pos[0] = j
+            push(ms, (s[i..j], _rv(b, s, pos)))
+        } else {
+            push(fs, _rv(b, s, pos))
+        }
+    }
+    return SNode(kd, ln, cl, fs, ms)
+}
+
+fn _rstr(b, s, pos) {
+    let start = pos[0] + 1
+    let j = start
+    let parts: list[str] = []
+    let escaped = false
+    while true {
+        let c = b[j]
+        if c == 34 { break }
+        if c == 92 {
+            escaped = true
+            push(parts, s[start..j])
+            let e = b[j + 1]
+            if e == 110 {
+                push(parts, "\n")
+                j = j + 2
+            } else if e == 116 {
+                push(parts, "\t")
+                j = j + 2
+            } else if e == 114 {
+                push(parts, "\r")
+                j = j + 2
+            } else if e == 120 {
+                push(parts, chr(_hexv(b[j + 2]) * 16 + _hexv(b[j + 3])))
+                j = j + 4
+            } else {
+                push(parts, s[j + 1..j + 2])
+                j = j + 2
+            }
+            start = j
+        } else {
+            j = j + 1
+        }
+    }
+    pos[0] = j + 1
+    if -escaped { return s[start..j] }
+    push(parts, s[start..j])
+    return join(parts, "")
+}
+
+fn _hexv(c) {
+    if c >= 97 { return c - 87 }
+    if c >= 65 { return c - 55 }
+    return c - 48
+}
+
+# structural equality of two SX trees (SX holds lists, so it has no ==)
+fn sx_eq(a, b) {
+    return match a {
+        SNode(k, l, c, fs, ms) => match b {
+            SNode(k2, l2, c2, fs2, ms2) => k == k2 & l == l2 & c == c2 & _sx_all(fs, fs2) & _sx_markers(ms, ms2)
+            _ => false
+        }
+        SList(xs) => match b {
+            SList(ys) => _sx_all(xs, ys)
+            _ => false
+        }
+        STuple(xs) => match b {
+            STuple(ys) => _sx_all(xs, ys)
+            _ => false
+        }
+        SStr(x) => match b {
+            SStr(y) => x == y
+            _ => false
+        }
+        SInt(x) => match b {
+            SInt(y) => x == y
+            _ => false
+        }
+        SFloat(x) => match b {
+            SFloat(y) => x == y
+            _ => false
+        }
+        SBool(x) => match b {
+            SBool(y) => x == y
+            _ => false
+        }
+        SNil => match b {
+            SNil => true
+            _ => false
+        }
+    }
+}
+
+fn _sx_all(xs, ys) {
+    if len(xs) != len(ys) { return false }
+    for i in 0..len(xs) {
+        if -sx_eq(xs[i], ys[i]) { return false }
+    }
+    return true
+}
+
+fn _sx_markers(xs, ys) {
+    if len(xs) != len(ys) { return false }
+    for i in 0..len(xs) {
+        if xs[i].0 != ys[i].0 | -sx_eq(xs[i].1, ys[i].1) { return false }
+    }
+    return true
+}
+
+# ------------------------------------------------------------------ the program
+
+# The linked program (python -m tern.astdump prog.tern --linked): the prelude's types and the prelude
+# functions the program uses, the std modules' functions it reaches, the builtin-value wrappers, the
+# imported modules' statements, then the program's own statements. The dump carries no file names, so
+# each top-level statement's file is recovered here: prelude functions by name and line
+# (prelude_lines: name -> its line in the prelude), std functions and types by their std.<module>.
+# prefix, an imported module's members by their <module>. prefix (tern/modules.py; the module's file
+# is looked up as the linker does: next to the main file, then in the standard library std_dir). A
+# module's statements that define nothing go with the module of the definitions around them; after
+# the last module member, everything is the main file's.
+let PRELUDE_TYPES = ["Option", "Result", "Deque", "Heap"]
+
+fn load(text, prelude_lines, main_path, std_dir) { return load_sx(read_sx(text), prelude_lines, main_path, std_dir) }
+
+# The program from its SX tree (sexpr.parse of the dump, or the parser in tern, track 2).
+fn load_sx(parsed, prelude_lines, main_path, std_dir) {
+    let xs: list[SX] = []
+    for x in sexpr.items(parsed) {
+        if sexpr.kind(x) != "Theorem" { push(xs, x) }
+    }
+    let files: list[int] = []
+    let in_prelude = true
+    let mods: list[str] = []  # per statement: its module's prefix ("" for none or not a definition)
+    let last_mod = -1
+    for i in 0..len(xs) {
+        let x = xs[i]
+        let k = sexpr.kind(x)
+        let name = sexpr.str_of(sexpr.field(x, 0))
+        let f = 0
+        let m = ""
+        if in_prelude {
+            let pre = false
+            if k == "TypeDecl" & has_str(PRELUDE_TYPES, name) { pre = true }
+            if k == "Func" {
+                match map_get(prelude_lines, name) {
+                    Some(pl) => { pre = pl == sexpr.line(x) & sexpr.col(x) == 1 }
+                    None => ()
+                }
+            }
+            if pre {
+                f = file_index("<prelude>")
+            } else {
+                in_prelude = false
+            }
+        }
+        if -in_prelude & (k == "Func" | k == "TypeDecl" | k == "Let") & _has_dot(name) {
+            if _pfx(name, "std.") {
+                if -_pfx(name, "std.builtin_value.") { f = file_index("tern/std/" + split(name, ".")[1] + ".tern") }
+            } else {
+                m = _module_of(name)
+                last_mod = i
+            }
+        }
+        push(files, f)
+        push(mods, m)
+    }
+    # an imported module's statements: by the definitions around them
+    let cur = ""
+    for i in 0..last_mod + 1 {
+        if mods[i] != "" {
+            cur = mods[i]
+        } else if files[i] == 0 & -_is_std_or_wrapper(xs[i]) {
+            if cur == "" {
+                let j = i
+                while mods[j] == "" { j = j + 1 }
+                mods[i] = mods[j]
+            } else {
+                mods[i] = cur
+            }
+        }
+    }
+    let stmts: list[int] = []
+    for i in 0..len(xs) {
+        let x = xs[i]
+        let f = files[i]
+        if mods[i] != "" { f = file_index(module_file(mods[i], main_path, std_dir)) }
+        let n = conv(x, f)
+        let name = sexpr.str_of(sexpr.field(x, 0))
+        if sexpr.kind(x) == "Func" & _pfx(name, "std.builtin_value.") {  # return <call>: a library position
+            let ret = kids[kids[n][0]][0]
+            lib[kids[ret][0]] = true
+        }
+        push(stmts, n)
+    }
+    return stmts
+}
+
+fn _is_std_or_wrapper(x) { return _pfx(sexpr.str_of(sexpr.field(x, 0)), "std.") }
+
+fn _pfx(s, p) {
+    if len(s) < len(p) { return false }
+    return s[0..len(p)] == p
+}
+
+fn _has_dot(s) {
+    for c in s {
+        if c == 46 { return true }
+    }
+    return false
+}
+
+# the module prefix of a mangled member name: all but its last component
+fn _module_of(name) {
+    let i = len(name) - 1
+    while name[i] != 46 { i = i - 1 }
+    return name[0..i]
+}
+
+# the display path of module a.b (a/b.tern) as the linker names it: next to the main file, else in the
+# standard library
+fn module_file(dotted, main_path, std_dir) {
+    let rel = join(split(dotted, "."), "/") + ".tern"
+    let parts = split(main_path, "/")
+    let here = join(parts[0..len(parts) - 1], "/") + "/" + rel
+    if file_exists(here) { return here }
+    return std_dir + "/" + rel
+}
+
+fn has_str(xs, s) {
+    for x in xs {
+        if x == s { return true }
+    }
+    return false
+}
+
+# name -> line of every top-level `fn` of the prelude: tern/datatypes.py's PRELUDE text (its header,
+# then tern/std/prelude.tern), as the parser numbers its lines.
+fn prelude_lines(root) {
+    let out = map_new()
+    let py = read_lines(root + "/tern/datatypes.py")
+    let i = 0
+    while py[i] != "PRELUDE = \"\"\"" { i = i + 1 }
+    let n = 1  # line 1 of PRELUDE is the empty rest of the `PRELUDE = """` line
+    i = i + 1
+    while py[i] != "\"\"\"" {
+        n = n + 1
+        _scan_fn(out, py[i], n)
+        i = i + 1
+    }
+    let pre = read_lines(root + "/tern/std/prelude.tern")
+    for j in 0..len(pre) { _scan_fn(out, pre[j], n + j + 1) }
+    return out
+}
+
+fn _scan_fn(out, text, n) {
+    if len(text) > 3 {
+        if text[0..3] == "fn " {
+            let e = 3
+            while _name_byte(text, e) { e = e + 1 }
+            map_set(out, text[3..e], n)
+        }
+    }
+}
+
+fn _name_byte(s, i) {
+    if i >= len(s) { return false }
+    let c = s[i]
+    return (c >= 97 & c <= 122) | (c >= 65 & c <= 90) | (c >= 48 & c <= 57) | c == 95
+}
+
+# ------------------------------------------------------------------ walks
+
+# Every node under n, pre-order, as compiler.walk (parallel.walk): an Arm's guard then its body (not
+# its pattern), patterns of `let` patterns included.
+fn walk(n, out) {
+    if n < 0 { return () }
+    push(out, n)
+    let k = kind[n]
+    if k == K_ARM {
+        let ks = kids[n]
+        walk(ks[2], out)
+        walk(ks[1], out)
+        return ()
+    }
+    if k == K_FUNC {
+        let ks = kids[n]
+        walk(ks[0], out)
+        for i in 2..len(ks) { walk(ks[i], out) }
+        walk(ks[1], out)
+        return ()
+    }
+    if k == K_TYPEDECL { return () }
+    if k == K_RECORD {
+        let ks = kids[n]
+        for i in 1..len(ks) { walk(ks[i], out) }
+        walk(ks[0], out)
+        return ()
+    }
+    for c in kids[n] { walk(c, out) }
+}
+
+fn walked(n) {
+    let out: list[int] = []
+    walk(n, out)
+    return out
+}
+
+# own_nodes (compiler.py): walk without descending into nested function definitions.
+fn own(n, out) {
+    if n < 0 { return () }
+    push(out, n)
+    let k = kind[n]
+    if k == K_TYPEDECL { return () }
+    if k == K_ARM {
+        own_kid(kids[n][2], out)
+        own_kid(kids[n][1], out)
+        return ()
+    }
+    for c in kids[n] { own_kid(c, out) }
+}
+
+fn own_kid(c, out) {
+    if c >= 0 {
+        if kind[c] != K_FUNC { own(c, out) }
+    }
+}
+
+fn owned(n) {
+    let out: list[int] = []
+    own(n, out)
+    return out
+}
+
+# The PVar nodes of a pattern, in order (datatypes.pattern_vars).
+fn pattern_vars(p, out) {
+    let k = kind[p]
+    if k == K_PVAR {
+        push(out, p)
+    } else if k == K_PCTOR | k == K_PTUPLE | k == K_PRECORD {
+        for c in kids[p] { pattern_vars(c, out) }
+    }
+}
+
+fn pvars(p) {
+    let out: list[int] = []
+    pattern_vars(p, out)
+    return out
+}
+
+fn is_pattern_node(p) {
+    let k = kind[p]
+    return k == K_PVAR | k == K_PCTOR | k == K_PTUPLE | k == K_PRECORD
+}
+
+let KIND_NAMES = ["", "Literal", "Literal", "Literal", "Literal", "TritLit", "LogicLit", "Name", "Unary", "Binary", "Call",
+    "ListLit", "Index", "Slice", "Field", "Match", "Arm", "Block", "Let", "Assign", "Func", "Return", "If", "While",
+    "TyName", "TyTuple", "TyFn", "TypeDecl", "Variant", "RecordLit", "TupleLit", "TupleIndex", "Try", "LetPat", "For",
+    "Break", "Continue", "SetIndex", "PVar", "PCtor", "PTuple", "PRecord", "wild", "lit", "unit", "Spawn", "Literal",
+    "Other", "ParFor", "ParReduce", "Extern", "ExternFn"]
+
+# the parser class name of node n
+fn kind_name(n) {
+    if kind[n] == K_OTHER { return other_name[n] }
+    return KIND_NAMES[kind[n]]
+}
+
+# ------------------------------------------------------------------ errors
+
+# compiler.py's TernError text: "file:line:col: " (file only outside the main file), or nothing
+fn where(pos) {
+    if pos < 0 { return "" }
+    if line[pos] == 0 & col[pos] == 0 { return "" }
+    let f = file_names[file[pos]]
+    if f == "" { return format("{}:{}: ", line[pos], col[pos]) }
+    return format("{}:{}:{}: ", f, line[pos], col[pos])
+}
+
+# A compile error ends the program: `ERROR <the TernError's text>`, status 1.
+fn fail(msg, pos) {
+    print("ERROR " + where(pos) + msg)
+    exit(1)
+    return panic("unreachable")
+}
+
+# A construct the tern compiler does not cover yet: `UNSUPPORTED <what> (<position>)`, status 2.
+fn unsupported(what, pos) {
+    print("UNSUPPORTED " + what + " (" + where(pos) + ")")
+    exit(2)
+    return panic("unreachable")
+}
+
+# Python's repr of a name in a message: 'x'
+fn quote(s) {
+    if contains(s, "'") & -contains(s, "\"") { return "\"" + s + "\"" }
+    return "'" + s + "'"
+}
+
+fn is_other(n, name) { return kind[n] == K_OTHER & other_name[n] == name }
