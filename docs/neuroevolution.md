@@ -556,15 +556,61 @@ depth on the same machine, 4 runs at a time:
   The 2H moves per unit are cheap, but a head's 10 moves and the per-layer heads add up. It still matches
   or nearly matches backprop with that many fewer steps.
 
-**Verdict.** It passes the bar set for this round (within about a point of the straight-through gradient
-at depth: 0.75 and 1.0), and it is the first gradient-free method in this study that does not degrade with
-depth. It is not yet a better trainer. Its accuracy is set by its first layer, and depth only costs it
-time. Two follow-ups would decide whether it can use depth:
+### Follow-ups: look-ahead credit, a faster step, equal steps, Fashion-MNIST
 
-- **Credit through the next layer.** Measure each move through layer l + 1 and its head as well as through
-  layer l's own head (a look-ahead stage, the start of Noise's "Cut"), at about H times the cost per layer.
-- **Measure through the standardization.** Make the move at p = h W and include the standardization
-  exactly, which would replace the one analytic step.
+**Scoring moves further up makes it worse.** `--reach r` runs each layer's moves on through the next r
+layers, exactly, with true trit activations, and scores them by the head there. `--reach -1` scores every
+layer by the model's own output, which is exact end-to-end measured credit for the discrete network. Only
+moves that change a trit are run. On validation at 3 trit layers, after an equal 1,500 steps (seed 0):
+
+| credit | val |
+|---|---|
+| latent-free backprop (STE, end to end) | 97.32 |
+| **own head (reach 0)** | **97.20** |
+| one layer up (reach 1) | 95.50 |
+| the model's output (reach −1) | 95.52 |
+
+- The end-to-end credit is no sparser: about 65% of entries are nonzero either way. It is noisier. One
+  trit flip changes the next layer's pre-activations by a row of ±1 weights, and the effect through further
+  thresholds is jumpy.
+- The straight-through gradient's smooth pretense works better end to end than the exact discrete
+  differences do.
+- A layer's own linear head is the setting where exact credit is both dense and smooth. That is why
+  stagewise works here, and why look-ahead is not the way to give it depth.
+- Step for step, stagewise credit is within 0.12 of backprop.
+
+**A faster step.** Most of a step went to scoring moves: numpy reductions over 10 classes on (B, H, 10)
+tensors. A moved row zr + d·R[j] has its mean and variance in closed form (from cov(zr, R[j]), one
+product), and the class sums can go through BLAS. The scores are identical to 1e-14 and 2.3–2.6× faster.
+180 s, test set, 3 seeds:
+
+| hidden layers | **readout credit** | steps | latent-free backprop (STE) | steps |
+|---|---|---|---|---|
+| 1 | **97.03 ± 0.13** | 14,082 | 96.44 ± 0.16 | 30,828 |
+| 3 | 97.07 ± 0.21 | 5,777 | **97.49 ± 0.02** | 17,047 |
+| 5 | 96.78 ± 0.08 | 3,721 | **97.23 ± 0.08** | 12,252 |
+
+**At equal steps** (backprop's step counts, seed 0, test): 97.19% at 3 layers against 97.51%, and 97.12%
+at 5 layers against 97.14%. With the same number of updates, the gap is 0.3 points at 3 layers and none at
+5. The remaining wall-clock gap is mostly the cost of a step.
+
+**Fashion-MNIST** (180 s, test set, seed 0): same picture. At 1 layer, readout credit 86.94% against
+86.32% for backprop. At 3 layers, 86.76% against 87.49%. It beats the straight-through gradient at one
+layer, and backprop alone gains from depth.
+
+**Verdict.** It passes the bar set for this round (within about a point of the straight-through gradient
+at depth). With the faster step the gap is 0.4–0.5 at 180 s, 0.0–0.3 at equal steps, and 0.7 on
+Fashion-MNIST. It is the first gradient-free method in this study that does not degrade with depth, and at
+one layer it beats the straight-through gradient on both datasets: exact credit through a trit step is
+better than a smooth surrogate for it. Two things are settled:
+
+- **Depth.** It does not use depth. Greedy layers keep their first layer's accuracy, and the exact
+  look-ahead that would let them build on each other is too noisy through trit thresholds. Using depth
+  would need something between the two, for example a smooth surrogate only for the scoring of moves
+  further up, which brings back what the straight-through estimator does.
+- **Cost.** At equal updates it is about as good as backprop, so it is the cost per update that matters:
+  B·(2H + 10) moves per layer, each a 10-class softmax. In tern, that is a forward kernel's work (no
+  transposed product). Whether it is cheap enough there is untested.
 
 ## What this means for the project
 
@@ -634,6 +680,8 @@ uv run python -m tern examples/evo_trit_es.tern 64 256 64 256 134217728 128 4 1 
 uv run python evo/analyze.py --tag _v2
 # round 7 (stagewise readout credit at depth; --method lf / es-block for the baselines)
 OMP_NUM_THREADS=1 uv run python evo/deep.py --method boost --layers 5 --act trit --seconds 180 --split test --seed 0
+OMP_NUM_THREADS=1 uv run python evo/deep.py --method boost --layers 3 --act trit --max-steps 1500 --seconds 1100 --reach -1   # end-to-end
+OMP_NUM_THREADS=1 uv run python evo/deep.py --method boost --layers 3 --act trit --dataset fashion --split test   # data/fashion/
 # round 6 (readout credit)
 OMP_NUM_THREADS=1 uv run python evo/boost.py full --seconds 180 --seed 0 --hidden 256 --batch 256 --eta 5000 --gamma 10   # --method bp
 uv run python evo/int_es.py export && uv run python -m tern.compiler examples/evo_boost.tern --run -- 200 256 256 5000 10 4 0 runs/evo/bt data/evo
