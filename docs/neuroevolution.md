@@ -506,6 +506,66 @@ readout head right after it (stagewise, no credit crossing a stage). Its second 
 each move to its top-k units. That is the next experiment, against round 4's depth collapse of ES
 (`evo/deep.py`: 53% at 5 trit layers).
 
+## Round 7: stagewise readout credit at depth, through trit activations
+
+Round 6 left depth as the open question, and round 4 is where ES fell apart: block ES drops from 85.9% at
+one trit layer to 53.3% at five. `evo/deep.py --method boost` is the stagewise form of Boost, run on the
+same all-trit networks as round 4 (784 → H → … → 10, trit activations, H = 256), with the same latent-free
+optimizer and settings as `lf`:
+
+- **Each layer has its own head.** Every hidden layer l learns to lower the loss of a readout head on its
+  own output, TEMP·std(h_l R_l). R_l is a trit matrix trained alongside the layer and dropped after
+  training. The last hidden layer's head is W_out itself. No credit crosses a layer.
+- **Unit credit by forward moves.** Each example's credit at each unit is L(y + δe_j) − L(y − δe_j), where
+  y is the standardized pre-activation and δ = 0.5. The loss is measured through the true trit activation
+  and the head, so no straight-through estimate is involved. A move changes one unit's activation, so its
+  head output is the clean one plus the change times R[j]. That makes the B·2H moves cheap.
+- **Head credit.** It is measured by moving the head's raw outputs by ±1% of their scale.
+- **Local step to the weights.** G_l = h_{l−1}ᵀ · std_backward(credit). This is the layer's own
+  standardization's local Jacobian. It is analytic, not measured: the one place this method is not a pure
+  forward measurement.
+
+**The bug that mattered.** The first version held each row's mean and scale fixed in the local step
+(credit / sd). Layer 1 kept learning, but layers 2 and 3 rose to about 93% and then collapsed. Their own
+heads fell to 30–50% by 60 s at every δ and γ tried. The credit's components along the row's mean and along
+y itself do nothing through a standardization, yet the RMS normalization of the update counts them, and
+in the upper layers they drowned the useful part. Projecting them out made every setting stable:
+94.6–96.0% at 60 s on validation for δ ∈ {0.25, 0.5, 1.0} and γ ∈ {0.003, 0.01}.
+
+MNIST, 180 s on one thread, test set. Readout credit and backprop ran 3 seeds each; block ES ran 1 seed per
+depth on the same machine, 4 runs at a time:
+
+| hidden layers | **readout credit** (no backward) | latent-free backprop (STE) | block ES | steps (credit / backprop) |
+|---|---|---|---|---|
+| 1 | **96.70 ± 0.26** | 96.44 ± 0.16 | 84.00 | 6,335 / 30,828 |
+| 3 | 96.74 ± 0.07 | **97.49 ± 0.02** | 67.66 | 2,286 / 17,047 |
+| 5 | 96.21 ± 0.12 | **97.23 ± 0.08** | 51.08 | 1,431 / 12,252 |
+
+- **ES's depth collapse is gone.** At five trit layers, readout credit beats block ES by 45 points
+  (96.2% against 51.1%) with no backward pass.
+- **At one layer it beats the straight-through gradient** (+0.26, every seed above backprop's mean). It
+  measures what a trit step actually does to the loss, where the straight-through estimate pretends the
+  step is the identity on |y| ≤ 1.5.
+- **Depth buys it nothing.** Backprop gains a point from extra layers (96.4% → 97.5%). Readout credit stays
+  flat (96.7%, 96.7%, 96.2%), and the per-layer heads in the diagnostic runs all ended level with layer 1's.
+  Each layer only learns what a linear head can read from it, so later layers keep the earlier layers'
+  accuracy without adding to it. That gap (0.75 points at 3 layers, 1.0 at 5) is the cost of greedy stages.
+  Noise's record has the same shape: stagewise Boost trails backprop until its "Cut" phase adds credit
+  through later blocks.
+- **Cost.** A step costs 5–8 times a backprop step at this width (6,335 against 30,828 steps at one layer).
+  The 2H moves per unit are cheap, but a head's 10 moves and the per-layer heads add up. It still matches
+  or nearly matches backprop with that many fewer steps.
+
+**Verdict.** It passes the bar set for this round (within about a point of the straight-through gradient
+at depth: 0.75 and 1.0), and it is the first gradient-free method in this study that does not degrade with
+depth. It is not yet a better trainer. Its accuracy is set by its first layer, and depth only costs it
+time. Two follow-ups would decide whether it can use depth:
+
+- **Credit through the next layer.** Measure each move through layer l + 1 and its head as well as through
+  layer l's own head (a look-ahead stage, the start of Noise's "Cut"), at about H times the cost per layer.
+- **Measure through the standardization.** Make the move at p = h W and include the standardization
+  exactly, which would replace the one analytic step.
+
 ## What this means for the project
 
 - **As the main trainer: no.** At equal wall clock and memory, ES loses by 10 points at 200k
@@ -572,6 +632,8 @@ OMP_NUM_THREADS=1 uv run python evo/ternary_evo.py --method ga --units 4 --cross
 uv run python evo/int_es.py full --seconds 180 --hidden 256 --pop 64 --batch 256 --a 134217728 --tau 128 --decay 4 --units 8 --tag _block_v2
 uv run python -m tern examples/evo_trit_es.tern 64 256 64 256 134217728 128 4 1 runs/evo/blk data/evo 8
 uv run python evo/analyze.py --tag _v2
+# round 7 (stagewise readout credit at depth; --method lf / es-block for the baselines)
+OMP_NUM_THREADS=1 uv run python evo/deep.py --method boost --layers 5 --act trit --seconds 180 --split test --seed 0
 # round 6 (readout credit)
 OMP_NUM_THREADS=1 uv run python evo/boost.py full --seconds 180 --seed 0 --hidden 256 --batch 256 --eta 5000 --gamma 10   # --method bp
 uv run python evo/int_es.py export && uv run python -m tern.compiler examples/evo_boost.tern --run -- 200 256 256 5000 10 4 0 runs/evo/bt data/evo
