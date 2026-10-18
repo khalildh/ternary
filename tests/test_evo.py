@@ -296,10 +296,21 @@ def test_deep_boost_credits_and_step():
     dzr = std_backward(TEMP * p, zs, sdz)
     assert np.abs(g - (dzr @ R.T) * (pre > 0)).max() < 1e-6 * np.abs(dzr @ R.T).max()
     assert np.abs(deep.head_credit(zr, y, 1e-5) - dzr).max() < 1e-6 * np.abs(dzr).max()
-    for L in (1, 2, 3):
+    # a move scored further up: the exact loss change of the moved network, by brute force for one unit
+    W2 = rng.normal(0, 1, (32, 32))
+    pre, _ = standardize(x @ W)
+    h = deep.act(pre, "trit")
+    g = deep.reach_credit(pre, h, [W2], R, y, "trit", 0.5, chunk=7)
+    b, j = np.argwhere(g != 0)[0]
+    top = lambda hh: deep.readout_loss(deep.act(standardize(hh @ W2)[0], "trit") @ R, y)[b]
+    hp, hm = h.copy(), h.copy()
+    hp[b, j], hm[b, j] = deep.act(pre[b, j] + 0.5, "trit"), deep.act(pre[b, j] - 0.5, "trit")
+    assert np.isclose(g[b, j], top(hp) - top(hm))
+    assert np.allclose(deep.reach_credit(pre, h, [], R, y, "trit", 0.5), deep.unit_credit(pre, h, R, y, "trit", 0.5)[0])
+    for L, reach in ((1, 0), (2, 0), (3, 0), (3, -1)):
         for heads in ("own", "shared"):
             a = argparse.Namespace(method="boost", layers=L, hidden=24, act="trit", heads=heads, delta=0.5,
-                                   std="project", gamma=0.5, tau=0.01)
+                                   std="project", gamma=0.5, tau=0.01, reach=reach)
             m = deep.Model(a, np.random.default_rng(1))
             xb, yb = rng.random((9, 784)).astype(np.float32), rng.integers(0, 10, 9)
             m.step(xb, yb, 0.0)

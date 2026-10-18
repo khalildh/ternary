@@ -33,7 +33,7 @@ import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-from evo.ternary_evo import (LF, TEMP, centered_ranks, ce_batched, cosine, init_trits, load_mnist,  # noqa: E402
+from evo.ternary_evo import (EPS, LF, TEMP, centered_ranks, ce_batched, cosine, init_trits, load_mnist,  # noqa: E402
                              standardize, std_backward)
 
 ACT_T, STE_CLIP = 0.5, 1.5
@@ -103,11 +103,45 @@ def unit_credit(y_pre, h, R, labels, kind, delta):
     standardized pre-activation moved by +delta minus by -delta, over 2 delta. A move changes only that unit's
     activation, so its raw head output is the clean one plus (change) * R[j]."""
     zr = h @ R
+    n = zr.shape[-1]
+    # a moved row zr + d R[j]: its mean and variance in closed form (no reductions over the classes)
+    mu, var = zr.mean(-1, keepdims=True), zr.var(-1, keepdims=True)
+    rmu = R.mean(-1)
+    rvar = R.var(-1)
+    cov = (zr @ R.T) / n - mu * rmu                      # (B, H): cov(zr_b, R_j)
+    zy = np.take_along_axis(zr, labels[:, None], 1)      # (B, 1)
+    ry = R[:, labels].T                                  # (B, H): R[j, y_b]
+    ones = np.ones(n, zr.dtype)
     g = np.zeros_like(y_pre)
     for s in (1, -1):
         d = act(y_pre + s * delta, kind) - h
-        g += s * readout_loss(zr[:, None, :] + d[:, :, None] * R[None], labels)
+        sd = np.sqrt(var + 2 * d * cov + d * d * rvar + EPS)
+        m = mu + d * rmu
+        # logits TEMP (zr + d R_j - m) / sd are bounded by 3 TEMP (a standardized row of 10): no max shift
+        z = (zr[:, None, :] + d[:, :, None] * R[None] - m[:, :, None]) * (TEMP / sd)[:, :, None]
+        lse = np.log(np.exp(z) @ ones)
+        g += s * (lse - (zy + d * ry - m) * (TEMP / sd))
     return g / (2 * delta), zr
+
+
+def reach_credit(y_pre, h, Fs, R, labels, kind, delta, chunk=4096):
+    """(B, H): unit_credit with every move run on through the layers Fs above (exactly, true activations) and
+    scored by the head R at the top. Only moves that change the unit's activation are run; the rest are 0."""
+    def top(hh):
+        for W in Fs:
+            hh = act(standardize(hh @ W)[0], kind)
+        return hh @ R
+    base = readout_loss(top(h), labels)
+    g = np.zeros_like(y_pre)
+    for s in (1, -1):
+        d = act(y_pre + s * delta, kind) - h
+        b, j = np.nonzero(d)
+        for c in range(0, len(b), chunk):
+            bb, jj = b[c:c + chunk], j[c:c + chunk]
+            hm = h[bb].copy()
+            hm[np.arange(len(bb)), jj] += d[bb, jj]
+            g[bb, jj] += s * (readout_loss(top(hm), labels[bb]) - base[bb])
+    return g / (2 * delta)
 
 
 def head_credit(zr, labels, rel=1e-2):
@@ -170,6 +204,9 @@ class Model:
             y_pre, sd = standardize(h @ F[l])
             hl = act(y_pre, a.act)
             g, zr = unit_credit(y_pre, hl, heads[l], y, a.act, a.delta)
+            top = min(L - 1, l + (L if a.reach < 0 else a.reach))
+            if top > l:   # measure through layers l + 1 .. top and the head there instead
+                g = reach_credit(y_pre, hl, F[l + 1:top + 1], heads[top], y, a.act, a.delta)
             if a.std == "project":   # the standardization's local step: moves along the row's mean and scale
                 g = std_backward(g, y_pre, sd)   # do nothing, so their components are removed
             else:
@@ -267,6 +304,9 @@ def main():
     ap.add_argument("--method", choices=["lf", "es-block", "boost"])
     ap.add_argument("--heads", choices=["own", "shared"], default="own", help="boost: readout heads")
     ap.add_argument("--delta", type=float, default=0.5, help="boost: move of a standardized pre-activation")
+    ap.add_argument("--reach", type=int, default=0,
+                    help="boost: score a layer's moves r layers further up (exactly, through those layers) by the "
+                         "head there; 0: its own head; -1: the model's output (end-to-end measured credit)")
     ap.add_argument("--std", choices=["project", "fixed"], default="project",
                     help="boost: the local step through standardization (fixed: the row's mean and scale held)")
     ap.add_argument("--layers", type=int, default=3)
@@ -274,6 +314,7 @@ def main():
     ap.add_argument("--act", choices=["relu", "trit"], default="trit")
     ap.add_argument("--dataset", choices=["mnist", "fashion"], default="mnist")
     ap.add_argument("--seconds", type=float, default=180)
+    ap.add_argument("--max-steps", type=int, default=0, help="stop after this many steps (schedule by steps)")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--split", choices=["val", "test"], default="val")
     ap.add_argument("--log-every", type=float, default=30)
@@ -303,10 +344,10 @@ def main():
             curve.append(dict(t=round(el, 1), acc=accuracy(xe, ye, m.T, args.act), fwd=m.fwd, flips=m.flips))
             print(f"  t={el:6.1f}s  {args.split}={curve[-1]['acc']:.4f}  fwd={m.fwd:.3g}  flips={m.flips}", flush=True)
             nxt += args.log_every
-        if el >= args.seconds:
+        if el >= args.seconds or (args.max_steps and steps >= args.max_steps):
             break
         i = rng.integers(0, len(xtr), args.batch)
-        m.step(xtr[i], ytr[i], el / args.seconds)
+        m.step(xtr[i], ytr[i], steps / args.max_steps if args.max_steps else el / args.seconds)
         steps += 1
     final = accuracy(xe, ye, m.T, args.act)
     res = dict(method=args.method, layers=args.layers, hidden=args.hidden, act=args.act, dataset=args.dataset,
