@@ -669,8 +669,48 @@ Compiled tern, one thread, 180 s of training, test set (10,000), 3 seeds:
   won at depth (round 7). With integer centering and an integer loss, its surrogate gradient loses to exact
   measured credit at every depth.
 - **Depth still adds little** (93.5 → 93.9 → 93.2), but it adds little to the backprop baseline too here.
-- **Absolute accuracy is about 3 points below the float runs.** The causes are the hinge loss, the fixed
-  update rate (no cosine schedule) and the integer pixels. That is the next thing to fix, for both methods.
+- **Absolute accuracy is about 3 points below the float runs.** The candidate causes are the hinge loss,
+  the fixed update rate and the integer optimizer. The next section tests each, for both methods.
+
+### Closing the gap to float: a rate schedule, a squared hinge, and the integer optimizer
+
+Two options were added to the spec and the tern program, bit-identical (`tests/test_evo.py`, L3-wd-sq and
+L3-bp-wd-sq):
+
+- **`wd`: a rate warmdown.** The trit update's η decays linearly over the last wd percent of training,
+  down to η/10, in Q16 integers. It follows the step fraction, or elapsed time in timed runs.
+- **`sq`: the squared hinge,** Σ max(0, z_c − z_y + M)². Each violation is weighted by its size.
+
+**Diagnostic first.** Swapping the float latent-free optimizer (`evo/ternary_evo.py` LF) into the same
+integer all-trit network, in numpy, gives 95.9–96.3% at 3 layers in 60 s (validation), the float version's
+level. So the integer layers, trit heads and hinge loss cost nothing. The gap is the optimizer:
+
+- **Per step:** at an equal 1,290 steps (validation, 3 layers), the integer trit update gives 95.3% against
+  95.7–96.0% for the float optimizer. The 2-trit accumulator (levels −4…4, stochastic rounding) costs about
+  half a point.
+- **Not the settings:** sweeping η and γ along the float settings' equivalents (η 8,000–50,000, γ 100–655)
+  changed nothing: 95.0–95.5% at 60 s.
+
+Compiled tern, one thread, 180 s, test set, 3 seeds, wd = 30:
+
+| trit layers | loss | **readout credit** | straight-through backprop | (round 8, no schedule) |
+|---|---|---|---|---|
+| 1 | hinge | 93.76 ± 0.20 | 92.91 ± 0.20 | 93.47 / 92.36 |
+| 1 | squared hinge | **94.29 ± 0.10** | 92.70 ± 0.15 | |
+| 3 | hinge | **94.69 ± 0.09** | 94.40 ± 0.05 | 93.92 / 93.22 |
+| 3 | squared hinge | 94.42 ± 0.19 | 94.31 ± 0.03 | |
+| 5 | hinge | **94.14 ± 0.21** | 94.07 ± 0.12 | 93.24 / 92.66 |
+| 5 | squared hinge | 93.80 ± 0.24 | 93.91 ± 0.10 | |
+
+- **The schedule helps both methods:** +0.3 to +0.9 for readout credit, +0.6 to +1.4 for backprop.
+- **Backprop gains more,** so the gap narrows. Readout credit's best still beats backprop's best by 1.4
+  points at 1 layer and 0.3 at 3 layers. At 5 layers they tie (94.14 against 94.07).
+- **The squared hinge helps only readout credit at one layer** (+0.5). Elsewhere it is neutral or worse.
+- **Depth helps a little now:** readout credit goes 94.3 → 94.7 → 94.1, backprop 92.9 → 94.4 → 94.1.
+- **About 2.4 points remain to the float runs** (97.07% at 3 layers). Part of that is the integer
+  optimizer's half point per step. The rest comes from the float runs getting more steps (5,777 against
+  3,623 at 3 layers) and from the cosine schedule and float accumulator together. The integer trit update
+  is shared with the integer LLM trainer, so improving it would help both.
 
 ## What this means for the project
 
@@ -741,7 +781,7 @@ uv run python evo/analyze.py --tag _v2
 # round 8 (all-trit, integer, in tern; method bp for the baseline)
 uv run python evo/int_es.py export --n 55000 --nt 10000 --data data/evo_full
 uv run python -m tern.compiler examples/evo_boost_deep.tern -o build/evo_boost_deep
-TERN_THREADS=1 build/evo_boost_deep 1000000 3 256 128 5000 10 2 0 runs/evo/bd data/evo_full boost 180 0   # steps L H B eta gamma mshift seed out data method seconds eval
+TERN_THREADS=1 build/evo_boost_deep 1000000 3 256 128 5000 10 2 0 runs/evo/bd data/evo_full boost 180 0 30 0   # steps L H B eta gamma mshift seed out data method seconds eval wd sq
 uv run python evo/boost_deep.py run --steps 50 --layers 3 --hidden 256 --batch 128 --seed 0 --data data/evo_full   # same trits as 50 tern steps
 # round 7 (stagewise readout credit at depth; --method lf / es-block for the baselines)
 OMP_NUM_THREADS=1 uv run python evo/deep.py --method boost --layers 5 --act trit --seconds 180 --split test --seed 0
