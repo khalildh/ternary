@@ -1,0 +1,215 @@
+"""Gradient-free ternary training (docs/neuroevolution.md).
+
+- evo/ternary_evo.py: the backward pass the gradient baselines use matches finite differences, the sparse
+  incremental evaluation used by trit-ES and the GA equals the dense product, and a perturbed trit
+  network stays ternary.
+- examples/evo_trit_es.tern (integer-only trit-ES) gives the same trace and the same trits as its numpy
+  reference evo/int_es.py on synthetic data, interpreted and compiled.
+"""
+
+import subprocess
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from tern import target
+from tern.compiler import build
+
+ROOT = Path(__file__).resolve().parent.parent
+PROG = ROOT / "examples" / "evo_trit_es.tern"
+sys.path.insert(0, str(ROOT))
+from evo import int_es, ternary_evo as te  # noqa: E402
+
+needs_arm64 = pytest.mark.skipif(
+    not target.RUNS_COMPILED,
+    reason="needs clang and an ARM64 target (macOS, or Linux natively or under qemu)",
+)
+# gens hidden pop batch a tau decay seed: small, with steps frequent enough that trits move
+SETTINGS = dict(gens=12, hidden=16, pop=8, batch=24, a=1 << 28, tau=6, decay=2, seed=3)
+
+
+def test_backward_matches_finite_differences():
+    assert te.gradcheck() == 0
+
+
+def test_sparse_update_equals_dense():
+    rng = np.random.default_rng(1)
+    x = rng.random((5, 784)).astype(np.float32)
+    T = te.init_trits(rng, (784, 32))
+    idx, _, ch = te.sparse_steps(rng, T, 3000)
+    p = np.zeros((5, 32), np.float32)
+    te.add_sparse(p, x, idx, ch, 32)
+    D = np.zeros(784 * 32)
+    D[idx] += ch
+    assert np.abs(p - x @ D.reshape(784, 32)).max() < 1e-4
+    assert set(np.unique(T.reshape(-1)[idx] + ch)) <= {-1, 0, 1}   # children stay ternary
+
+
+@pytest.fixture(scope="module")
+def data(tmp_path_factory):
+    rng = np.random.default_rng(7)
+    out = tmp_path_factory.mktemp("evo")
+    proto = rng.integers(0, 128, (10, 784))
+    for name, n in (("tr", 120), ("te", 40)):
+        y = rng.integers(0, 10, n)
+        x = np.clip(proto[y] + rng.integers(-30, 30, (n, 784)), 0, 127)
+        np.save(out / f"x{name}.npy", x.astype(np.int8))
+        np.save(out / f"y{name}.npy", y.astype(np.int64))
+    return out
+
+
+@pytest.fixture(scope="module", params=[0, 4], ids=["dense", "block"])
+def units(request):
+    """0: every trit probed each generation; 4: block mode, 4 hidden units per generation (16 / 4 = 4 blocks)."""
+    return request.param
+
+
+def argv(out, prefix, units):
+    s = SETTINGS
+    return [str(s[k]) for k in ("gens", "hidden", "pop", "batch", "a", "tau", "decay", "seed")] + \
+        [str(prefix), str(out), str(units)]
+
+
+@pytest.fixture(scope="module")
+def reference(data, units):
+    s = SETTINGS
+    x, y = np.load(data / "xtr.npy"), np.load(data / "ytr.npy")
+    es = int_es.IntES(x, y, H=s["hidden"], P=s["pop"], B=s["batch"], A=s["a"], TAU=s["tau"], D=s["decay"],
+                      seed=s["seed"], U=units)
+    lines, total = [], 0
+    for g in range(s["gens"]):
+        best, flips = es.step()
+        total += flips
+        lines.append(f"gen {g} best {best} flips {flips}")
+    xt, yt = np.load(data / "xte.npy"), np.load(data / "yte.npy")
+    lines.append(f"test {es.correct(xt, yt)} / {len(yt)}")
+    assert total > 0, "the settings should move some trits"
+    return "\n".join(lines) + "\n", es
+
+
+def check(text, files, reference):
+    want, es = reference
+    assert text == want
+    assert np.array_equal(np.load(files + "_w1.npy"), es.W1.astype(np.int8))
+    assert np.array_equal(np.load(files + "_w2.npy"), es.W2.astype(np.int8))
+
+
+def test_interpreted_matches_numpy(data, units, reference, tmp_path):
+    r = subprocess.run([sys.executable, "-m", "tern", str(PROG), *argv(data, tmp_path / "i", units)],
+                       capture_output=True, text=True, timeout=600, cwd=ROOT)
+    assert r.returncode == 0, r.stderr
+    check(r.stdout, str(tmp_path / "i"), reference)
+
+
+@needs_arm64
+def test_compiled_matches_numpy(data, units, reference, tmp_path):
+    exe = tmp_path / "evo_trit_es"
+    build(PROG.read_text(), exe, PROG)
+    r = subprocess.run(["perl", "-e", "alarm 120; exec @ARGV", str(exe), *argv(data, tmp_path / "c", units)],
+                       capture_output=True, text=True, timeout=180, cwd=ROOT)
+    assert r.returncode == 0, r.stderr
+    check(r.stdout, str(tmp_path / "c"), reference)
+
+
+def test_fast_reference_is_exact(data):
+    """IntES.step(fast=True) (base product once, sparse child updates) gives the same trits as the
+    dense spec."""
+    s = SETTINGS
+    x, y = np.load(data / "xtr.npy"), np.load(data / "ytr.npy")
+    kw = dict(H=s["hidden"], P=s["pop"], B=s["batch"], A=s["a"], TAU=s["tau"], D=s["decay"], seed=s["seed"])
+    a, b = int_es.IntES(x, y, **kw), int_es.IntES(x, y, **kw)
+    for _ in range(s["gens"]):
+        assert a.step() == b.step(fast=True)
+    assert np.array_equal(a.W1, b.W1) and np.array_equal(a.W2, b.W2)
+    assert np.array_equal(a.a1, b.a1) and np.array_equal(a.a2, b.a2)
+
+
+def test_fitness_kinds_agree_with_the_integer_es():
+    """fitness(z, y, "wins") per member equals IntES.fitness on the same logits; "acc" is batch accuracy;
+    "ce" is minus the mean cross-entropy."""
+    rng = np.random.default_rng(4)
+    z = rng.integers(-3, 4, (5, 32, 10)).astype(np.float64)    # small integers: plenty of ties
+    y = rng.integers(0, 10, 32)
+    es = int_es.IntES(np.zeros((1, 784), np.int8), np.zeros(1, np.int64), H=4)
+    assert list(te.fitness(z, y, "wins")) == [es.fitness(z[p].astype(np.int64), y) for p in range(5)]
+    assert np.allclose(te.fitness(z, y, "acc"), (z.argmax(-1) == y).mean(-1))
+    m = z.max(-1, keepdims=True)
+    ce = (np.log(np.exp(z - m).sum(-1)) + m[..., 0] - np.take_along_axis(z, y[None, :, None].repeat(5, 0), -1)[..., 0])
+    assert np.allclose(te.fitness(z, y, "ce"), -ce.mean(-1))
+
+
+def test_deep_backward_and_block_es_members():
+    """evo/deep.py: the L-layer backward pass matches finite differences, and every block-ES member's logits
+    (shared prefix, the block's columns recomputed, the rest of the net per member) equal a full forward pass
+    of that member's trits, which stay ternary; relu and trit activations, 1-3 hidden layers."""
+    import argparse
+    from evo import deep
+    assert deep.gradcheck() == 0
+    for L in (1, 2, 3):
+        for kind in ("relu", "trit"):
+            a = argparse.Namespace(method="es-block", layers=L, hidden=24, act=kind, pop=6, q=0.3, units=5,
+                                   gamma_es=0.3, tau_es=0.25)
+            rng = np.random.default_rng(1)
+            m = deep.Model(a, rng)
+            x, y = rng.random((9, 784)).astype(np.float32), rng.integers(0, 10, 9)
+            for _ in range(2 * L):
+                T0 = [t.copy() for t in m.T]
+                m.es_step(x, y, 0.5)
+                layer, cols, _, d_in, d_out, z = m.last
+                for j in (0, 3, 5):
+                    Tj = [t.astype(np.float32) for t in T0]
+                    Tj[layer][:, cols] += d_in[j]
+                    if d_out is not None:
+                        Tj[layer + 1][cols, :] += d_out[j]
+                    assert set(np.unique(Tj[layer])) <= {-1, 0, 1}
+                    assert np.abs(deep.forward(x, Tj, kind) - z[j]).max() < 1e-4
+
+
+def test_rl_policy_gradient_and_envs():
+    """evo/rl.py: the REINFORCE gradient matches finite differences of its surrogate loss, MountainCar is
+    unsolved by a random policy and solved by pumping energy, and CartPole / Acrobot run and terminate."""
+    from evo import rl
+    rng = np.random.default_rng(0)
+    env = rl.CartPole()
+    W1, W2 = rng.normal(0, 1, (4, 8)), rng.normal(0, 1, (8, 2))
+    _, _, trace = rl.rollout(env, rng, W1[None], W2[None], 5, greedy=False)
+    g1, g2 = rl.pg_gradient(trace, W1, W2)
+    rew = np.stack([t[3] for t in trace])
+    rtg = np.cumsum(rew[::-1], 0)[::-1]
+    mask = np.stack([t[2] for t in trace]).astype(float)
+    m = mask.sum()
+    mu = (rtg * mask).sum() / m
+    sd = np.sqrt((((rtg - mu) * mask) ** 2).sum() / m) + 1e-8
+    adv = ((rtg - mu) / sd * mask).reshape(-1)
+    obs, act = np.concatenate([t[0] for t in trace]), np.concatenate([t[1] for t in trace])
+
+    def loss(W1, W2):
+        z = rl.policy_logits(obs, W1, W2)
+        lp = z - z.max(-1, keepdims=True)
+        lp = lp - np.log(np.exp(lp).sum(-1, keepdims=True))
+        return -(adv * lp[np.arange(len(act)), act]).sum() / m
+
+    for W, g in ((W1, g1), (W2, g2)):
+        for _ in range(8):
+            i = tuple(rng.integers(0, s) for s in W.shape)
+            old = W[i]
+            W[i] = old + 1e-6; lp = loss(W1, W2)
+            W[i] = old - 1e-6; lm = loss(W1, W2)
+            W[i] = old
+            num = (lp - lm) / 2e-6
+            assert abs(num - g[i]) <= 1e-5 * max(1e-9, abs(num) + abs(g[i])) + 1e-9
+    mc = rl.MountainCar()
+    r, _, _ = rl.rollout(mc, rng, np.zeros((1, 2, 8)), np.zeros((1, 8, 3)), 50, greedy=False)
+    assert (r == -200).all()
+    mc.reset(rng, 50)
+    ret, alive = np.zeros(50), np.ones(50, bool)
+    for _ in range(200):
+        _, rr, d = mc.step(np.where(mc.s[:, 1] >= 0, 2, 0))
+        ret += rr * alive
+        alive &= ~d
+    assert ret.mean() > -150
+    for E in (rl.CartPole(), rl.Acrobot()):
+        r, n, _ = rl.rollout(E, rng, rng.normal(0, 1, (2, E.obs_dim, 8)), rng.normal(0, 1, (2, 8, E.n_actions)), 3)
+        assert r.shape == (2, 3) and n > 0

@@ -1,0 +1,293 @@
+"""Reinforcement learning with ternary policies: evolution strategies against policy gradients.
+
+ES is classically competitive in RL (Salimans et al. 2017): the return arrives at the end of an episode, so
+every method estimates its gradient from rollouts anyway. Here a trit-weight policy (obs -> H hidden, trits,
+standardized + relu -> actions, trits; no float parameters) is trained on two classic-control tasks,
+simulated in numpy for many episodes at once:
+
+  cartpole   CartPole-v1 dynamics (Barto et al. 1983; gym's constants), reward 1 per step, at most 500 steps
+  mountaincar  MountainCar-v0 dynamics, -1 per step until the flag, at most 200 steps: the sparsest
+  acrobot    Acrobot-v1 dynamics (Sutton 1996, gym's "book" equations, RK4, dt 0.2), reward -1 per step until
+             the tip swings above the bar, at most 500 steps: a sparse, delayed signal
+
+Methods (same wall-clock budget, one thread):
+
+  es   member i = the policy with each trit stepped +-1 with probability q (antithetic pairs); fitness = the
+       return of one episode with greedy actions; centered ranks weight the steps into a vote per trit, which
+       feeds an accumulator (a = (1 - g) a + g v / rms(v); a trit moves one notch where |a| > tau; reset)
+  pg   REINFORCE: a batch of episodes with sampled actions, advantage = (return-to-go - batch mean) / std,
+       the policy gradient by backprop through the ternary policy, fed to the latent-free accumulator
+       (evo/ternary_evo.py LF: the same rule the supervised trainer uses)
+
+Reported: the greedy policy's mean return over 100 fresh episodes, against time and environment steps.
+
+    OMP_NUM_THREADS=1 uv run python evo/rl.py --env cartpole --method es --seconds 120 --seed 0
+"""
+
+import argparse
+import json
+import os
+import sys
+import time
+
+import numpy as np
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+from evo.ternary_evo import LF, centered_ranks, cosine, init_trits, standardize, std_backward  # noqa: E402
+
+MAX_STEPS = 500
+
+
+# ---------------------------------------------------------------- environments (vectorized)
+
+class CartPole:
+    obs_dim, n_actions, name = 4, 2, "cartpole"
+    scale = np.array([2.4, 3.0, 0.21, 3.0])
+
+    def reset(self, rng, n):
+        self.s = rng.uniform(-0.05, 0.05, (n, 4))
+        return self.s / self.scale
+
+    def step(self, a):
+        x, xd, th, thd = self.s.T
+        force = np.where(a == 1, 10.0, -10.0)
+        ct, st = np.cos(th), np.sin(th)
+        temp = (force + 0.05 * thd ** 2 * st) / 1.1
+        thacc = (9.8 * st - ct * temp) / (0.5 * (4.0 / 3.0 - 0.1 * ct ** 2 / 1.1))
+        xacc = temp - 0.05 * thacc * ct / 1.1
+        tau = 0.02
+        self.s = np.stack([x + tau * xd, xd + tau * xacc, th + tau * thd, thd + tau * thacc], 1)
+        done = (np.abs(self.s[:, 0]) > 2.4) | (np.abs(self.s[:, 2]) > 12 * 2 * np.pi / 360)
+        return self.s / self.scale, np.ones(len(a)), done
+
+
+class Acrobot:
+    obs_dim, n_actions, name = 6, 3, "acrobot"
+
+    def reset(self, rng, n):
+        self.s = rng.uniform(-0.1, 0.1, (n, 4))
+        return self.obs()
+
+    def obs(self):
+        t1, t2, d1, d2 = self.s.T
+        return np.stack([np.cos(t1), np.sin(t1), np.cos(t2), np.sin(t2), d1 / (4 * np.pi), d2 / (9 * np.pi)], 1)
+
+    @staticmethod
+    def dsdt(s, a):
+        m1 = m2 = l1 = 1.0
+        lc1 = lc2 = 0.5
+        I1 = I2 = 1.0
+        g = 9.8
+        t1, t2, d1, d2 = s.T
+        dd1 = m1 * lc1 ** 2 + m2 * (l1 ** 2 + lc2 ** 2 + 2 * l1 * lc2 * np.cos(t2)) + I1 + I2
+        dd2 = m2 * (lc2 ** 2 + l1 * lc2 * np.cos(t2)) + I2
+        phi2 = m2 * lc2 * g * np.cos(t1 + t2 - np.pi / 2)
+        phi1 = (-m2 * l1 * lc2 * d2 ** 2 * np.sin(t2) - 2 * m2 * l1 * lc2 * d2 * d1 * np.sin(t2)
+                + (m1 * lc1 + m2 * l1) * g * np.cos(t1 - np.pi / 2) + phi2)
+        ddt2 = (a + dd2 / dd1 * phi1 - m2 * l1 * lc2 * d1 ** 2 * np.sin(t2) - phi2) / (m2 * lc2 ** 2 + I2 - dd2 ** 2 / dd1)
+        ddt1 = -(dd2 * ddt2 + phi1) / dd1
+        return np.stack([d1, d2, ddt1, ddt2], 1)
+
+    def step(self, a):
+        torque = a.astype(np.float64) - 1.0
+        s, h = self.s, 0.2
+        k1 = self.dsdt(s, torque)
+        k2 = self.dsdt(s + h / 2 * k1, torque)
+        k3 = self.dsdt(s + h / 2 * k2, torque)
+        k4 = self.dsdt(s + h * k3, torque)
+        s = s + h / 6 * (k1 + 2 * k2 + 2 * k3 + k4)
+        s[:, 0] = (s[:, 0] + np.pi) % (2 * np.pi) - np.pi
+        s[:, 1] = (s[:, 1] + np.pi) % (2 * np.pi) - np.pi
+        s[:, 2] = np.clip(s[:, 2], -4 * np.pi, 4 * np.pi)
+        s[:, 3] = np.clip(s[:, 3], -9 * np.pi, 9 * np.pi)
+        self.s = s
+        done = -np.cos(s[:, 0]) - np.cos(s[:, 1] + s[:, 0]) > 1.0
+        return self.obs(), -np.ones(len(a)), done
+
+
+class MountainCar:
+    """MountainCar-v0 (Moore 1990; gym's constants): reward -1 per step until the car reaches x >= 0.5, at
+    most 200 steps. The engine is too weak to climb directly: the car must rock back and forth, and a
+    random policy almost never reaches the flag (the sparsest of the three)."""
+    obs_dim, n_actions, name, max_steps = 2, 3, "mountaincar", 200
+
+    def reset(self, rng, n):
+        self.s = np.stack([rng.uniform(-0.6, -0.4, n), np.zeros(n)], 1)
+        return self.obs()
+
+    def obs(self):
+        return np.stack([(self.s[:, 0] + 0.3) / 0.9, self.s[:, 1] / 0.07], 1)
+
+    def step(self, a):
+        p, v = self.s.T
+        v = np.clip(v + (a - 1) * 0.001 - 0.0025 * np.cos(3 * p), -0.07, 0.07)
+        p = np.clip(p + v, -1.2, 0.6)
+        v = np.where((p <= -1.2) & (v < 0), 0.0, v)
+        self.s = np.stack([p, v], 1)
+        return self.obs(), -np.ones(len(a)), p >= 0.5
+
+
+ENVS = {"cartpole": CartPole, "acrobot": Acrobot, "mountaincar": MountainCar}
+
+
+# ---------------------------------------------------------------- policy
+
+TEMP = 1.0   # pg: logits are multiplied by this (--temp): larger = less random sampling
+
+
+def policy_logits(obs, W1, W2):
+    """obs (..., N, obs_dim); W1 (..., obs_dim, H); W2 (..., H, A) -> logits (..., N, A)."""
+    h = np.maximum(standardize(obs @ W1)[0], 0)
+    return TEMP * h @ W2 / np.sqrt(W2.shape[-2])
+
+
+def rollout(env, rng, W1s, W2s, episodes, greedy=True, record=True):
+    """Run `episodes` episodes per member. W1s (M, d, H), W2s (M, H, A). Returns returns (M, episodes) and the
+    number of environment steps. With greedy=False also the per-step obs, actions, alive masks and rewards
+    (for the policy gradient; one member)."""
+    M = len(W1s)
+    obs = env.reset(rng, M * episodes).reshape(M, episodes, -1)
+    alive = np.ones((M, episodes), bool)
+    ret = np.zeros((M, episodes))
+    steps = 0
+    trace = []
+    for _ in range(getattr(env, "max_steps", MAX_STEPS)):
+        z = policy_logits(obs, W1s, W2s)                                    # (M, E, A)
+        if greedy:
+            a = z.argmax(-1)
+        else:
+            p = np.exp(z - z.max(-1, keepdims=True))
+            p /= p.sum(-1, keepdims=True)
+            u = rng.random(p.shape[:-1] + (1,))
+            a = (p.cumsum(-1) < u).sum(-1).clip(0, p.shape[-1] - 1)
+        o2, r, done = env.step(a.reshape(-1))
+        r, done = r.reshape(M, episodes), done.reshape(M, episodes)
+        if not greedy and record:
+            trace.append((obs[0].copy(), a[0].copy(), alive[0].copy(), r[0] * alive[0]))
+        steps += int(alive.sum())
+        ret += r * alive
+        alive &= ~done
+        obs = o2.reshape(M, episodes, -1)
+        if not alive.any():
+            break
+    return ret, steps, trace
+
+
+def pg_gradient(trace, W1, W2):
+    """REINFORCE gradient of -E[sum_t A_t log pi(a_t | s_t)] with A_t the normalized return-to-go."""
+    T = len(trace)
+    rew = np.stack([t[3] for t in trace])                                     # (T, E)
+    rtg = np.cumsum(rew[::-1], 0)[::-1]
+    mask = np.stack([t[2] for t in trace]).astype(np.float64)
+    m = mask.sum()
+    mu = (rtg * mask).sum() / m
+    sd = np.sqrt((((rtg - mu) * mask) ** 2).sum() / m) + 1e-8
+    adv = (rtg - mu) / sd * mask
+    obs = np.concatenate([t[0] for t in trace])                               # (T E, d)
+    act = np.concatenate([t[1] for t in trace])
+    adv = adv.reshape(-1)
+    keep = adv != 0
+    obs, act, adv = obs[keep], act[keep], adv[keep]
+    y1, sd1 = standardize(obs @ W1)
+    h = np.maximum(y1, 0)
+    s = TEMP / np.sqrt(W2.shape[0])
+    z = h @ W2 * s
+    p = np.exp(z - z.max(-1, keepdims=True))
+    p /= p.sum(-1, keepdims=True)
+    dz = p.copy()
+    dz[np.arange(len(act)), act] -= 1                                         # d(-log p_a)/dz
+    dz *= adv[:, None] / m
+    gW2 = h.T @ dz * s
+    dh = dz @ W2.T * s
+    dp1 = std_backward(dh * (y1 > 0), y1, sd1)
+    return obs.T @ dp1, gW2
+
+
+# ---------------------------------------------------------------- training
+
+def evaluate(env, rng, T, n=100):
+    ret, _, _ = rollout(env, rng, T[0][None].astype(np.float64), T[1][None].astype(np.float64), n)
+    return float(ret.mean())
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--env", choices=list(ENVS), default="cartpole")
+    ap.add_argument("--method", choices=["es", "pg"], required=True)
+    ap.add_argument("--seconds", type=float, default=120)
+    ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--hidden", type=int, default=32)
+    ap.add_argument("--pop", type=int, default=64)
+    ap.add_argument("--episodes", type=int, default=1, help="es: episodes per member")
+    ap.add_argument("--q", type=float, default=0.05)
+    ap.add_argument("--gamma", type=float)
+    ap.add_argument("--tau", type=float)
+    ap.add_argument("--batch", type=int, default=16, help="pg: episodes per update")
+    ap.add_argument("--stochastic", action="store_true", help="es: members act by sampling, not greedily")
+    ap.add_argument("--temp", type=float, default=1.0, help="pg: logit scale of the sampled policy")
+    ap.add_argument("--log-every", type=float, default=10)
+    ap.add_argument("--tag", default="")
+    args = ap.parse_args()
+    global TEMP
+    TEMP = args.temp
+    if args.gamma is None:
+        args.gamma = 0.3 if args.method == "es" else 0.05
+    if args.tau is None:
+        args.tau = 0.25 if args.method == "es" else 0.05
+    rng = np.random.default_rng(args.seed)
+    erng = np.random.default_rng(10_000 + args.seed)          # evaluation episodes: their own stream
+    env, eenv = ENVS[args.env](), ENVS[args.env]()
+    T = [init_trits(rng, (env.obs_dim, args.hidden)), init_trits(rng, (args.hidden, env.n_actions))]
+    acc = [np.zeros(t.shape) for t in T]
+    opt = [LF(t.shape, args.gamma, args.tau) for t in T]
+    t0, nxt, env_steps, gens, curve = time.time(), 0.0, 0, 0, []
+    while True:
+        el = time.time() - t0
+        if el >= nxt:
+            curve.append(dict(t=round(el, 1), ret=evaluate(eenv, erng, T), env_steps=env_steps, gens=gens))
+            print(f"  t={el:6.1f}s  return={curve[-1]['ret']:7.1f}  env_steps={env_steps:.3g}  gens={gens}", flush=True)
+            nxt += args.log_every
+        if el >= args.seconds:
+            break
+        frac = el / args.seconds
+        if args.method == "es":
+            P, half = args.pop, args.pop // 2
+            members = []
+            for W in T:
+                st = ((rng.random((half,) + W.shape) < args.q) * rng.choice(np.array([-1, 1]), (half,) + W.shape))
+                st = np.concatenate([st, -st])
+                members.append(np.clip(W[None] + st, -1, 1) - W[None])          # actual changes
+            ret, n, _ = rollout(env, rng, T[0][None] + members[0], T[1][None] + members[1], args.episodes,
+                                greedy=not args.stochastic, record=False)
+            env_steps += n
+            w = centered_ranks(ret.mean(1))
+            gam = cosine(args.gamma, frac)
+            for j in range(2):
+                v = np.tensordot(w, members[j], 1)
+                vn = v / (np.sqrt(np.mean(v * v)) + 1e-12)
+                acc[j] = (1 - gam) * acc[j] + gam * vn
+                new = np.clip(T[j] + (acc[j] > args.tau) - (acc[j] < -args.tau), -1, 1).astype(np.int8)
+                acc[j] = np.where(new != T[j], 0, acc[j])
+                T[j] = new
+        else:
+            _, n, trace = rollout(env, rng, T[0][None].astype(np.float64), T[1][None].astype(np.float64),
+                                  args.batch, greedy=False)
+            env_steps += n
+            g1, g2 = pg_gradient(trace, T[0].astype(np.float64), T[1].astype(np.float64))
+            gam = cosine(args.gamma, frac)
+            T[0], _ = opt[0].step(T[0], g1, gam)
+            T[1], _ = opt[1].step(T[1], g2, gam)
+        gens += 1
+    final = evaluate(eenv, erng, T)
+    res = dict(env=args.env, method=args.method, seed=args.seed, seconds=args.seconds, final=final,
+               env_steps=env_steps, gens=gens, curve=curve, settings=vars(args))
+    os.makedirs(os.path.join(ROOT, "runs", "evo"), exist_ok=True)
+    name = f"rl_{args.env}_{args.method}{args.tag}_s{args.seed}.json"
+    with open(os.path.join(ROOT, "runs", "evo", name), "w") as f:
+        json.dump(res, f)
+    print(f"FINAL rl {args.env} {args.method}{args.tag} return={final:.1f} env_steps={env_steps:.3g} gens={gens} -> {name}")
+
+
+if __name__ == "__main__":
+    main()
