@@ -145,7 +145,7 @@ def policy_logits(obs, W1, W2):
 def rollout(env, rng, W1s, W2s, episodes, greedy=True, record=True):
     """Run `episodes` episodes per member. W1s (M, d, H), W2s (M, H, A). Returns returns (M, episodes) and the
     number of environment steps. With greedy=False also the per-step obs, actions, alive masks and rewards
-    (for the policy gradient; one member)."""
+    (for the policy gradient; one member); with record="all", those of every member (M, E, ...)."""
     M = len(W1s)
     obs = env.reset(rng, M * episodes).reshape(M, episodes, -1)
     alive = np.ones((M, episodes), bool)
@@ -163,7 +163,9 @@ def rollout(env, rng, W1s, W2s, episodes, greedy=True, record=True):
             a = (p.cumsum(-1) < u).sum(-1).clip(0, p.shape[-1] - 1)
         o2, r, done = env.step(a.reshape(-1))
         r, done = r.reshape(M, episodes), done.reshape(M, episodes)
-        if not greedy and record:
+        if record == "all":
+            trace.append((obs.copy(), a.copy(), alive.copy(), r * alive))
+        elif not greedy and record:
             trace.append((obs[0].copy(), a[0].copy(), alive[0].copy(), r[0] * alive[0]))
         steps += int(alive.sum())
         ret += r * alive
@@ -204,6 +206,40 @@ def pg_gradient(trace, W1, W2):
     return obs.T @ dp1, gW2
 
 
+def pop_pg_gradient(trace, W1s, W2s):
+    """The hybrid's policy gradient: REINFORCE on the episodes of the whole ES population, each member's
+    gradient taken at its own weights, summed (they differ from the center by a few trit steps).
+    The baseline is per time step, the mean return-to-go of all the population's episodes at that step
+    (finished ones count 0 from then on), so the advantage is zero while every episode fares the same, and
+    the members that reach the goal sooner get positive advantages: the population's diversity supplies the
+    exploration that a single sampled policy lacks on sparse rewards."""
+    rew = np.stack([t[3] for t in trace])                                     # (T, M, E)
+    rtg = np.cumsum(rew[::-1], 0)[::-1]
+    mask = np.stack([t[2] for t in trace])
+    adv = (rtg - rtg.mean((1, 2), keepdims=True)) * mask
+    m = mask.sum()
+    sd = np.sqrt((adv ** 2).sum() / m)
+    if sd < 1e-8:
+        return np.zeros(W1s.shape[1:]), np.zeros(W2s.shape[1:])
+    adv /= sd
+    M, A = W1s.shape[0], W2s.shape[-1]
+    obs = np.stack([t[0] for t in trace], 1).reshape(M, -1, W1s.shape[1])   # (M, T E, d)
+    act = np.stack([t[1] for t in trace], 1).reshape(M, -1)
+    adv = adv.transpose(1, 0, 2).reshape(M, -1)
+    y1, sd1 = standardize(obs @ W1s)
+    h = np.maximum(y1, 0)
+    s = TEMP / np.sqrt(W2s.shape[1])
+    z = h @ W2s * s
+    p = np.exp(z - z.max(-1, keepdims=True))
+    p /= p.sum(-1, keepdims=True)
+    dz = p - np.eye(A)[act]                                                   # d(-log p_a)/dz
+    dz *= adv[..., None] / m
+    gW2 = (h.transpose(0, 2, 1) @ dz).sum(0) * s
+    dh = dz @ W2s.transpose(0, 2, 1) * s
+    dp1 = std_backward(dh * (y1 > 0), y1, sd1)
+    return (obs.transpose(0, 2, 1) @ dp1).sum(0), gW2
+
+
 # ---------------------------------------------------------------- training
 
 def evaluate(env, rng, T, n=100):
@@ -214,7 +250,7 @@ def evaluate(env, rng, T, n=100):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--env", choices=list(ENVS), default="cartpole")
-    ap.add_argument("--method", choices=["es", "pg"], required=True)
+    ap.add_argument("--method", choices=["es", "pg", "hybrid"], required=True)
     ap.add_argument("--seconds", type=float, default=120)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--hidden", type=int, default=32)
@@ -226,15 +262,17 @@ def main():
     ap.add_argument("--batch", type=int, default=16, help="pg: episodes per update")
     ap.add_argument("--stochastic", action="store_true", help="es: members act by sampling, not greedily")
     ap.add_argument("--temp", type=float, default=1.0, help="pg: logit scale of the sampled policy")
+    ap.add_argument("--lam", type=float, default=0.5,
+                    help="hybrid: weight of the policy-gradient vote (0: stochastic ES, 1: population PG)")
     ap.add_argument("--log-every", type=float, default=10)
     ap.add_argument("--tag", default="")
     args = ap.parse_args()
     global TEMP
     TEMP = args.temp
     if args.gamma is None:
-        args.gamma = 0.3 if args.method == "es" else 0.05
+        args.gamma = 0.05 if args.method == "pg" else 0.3
     if args.tau is None:
-        args.tau = 0.25 if args.method == "es" else 0.05
+        args.tau = 0.05 if args.method == "pg" else 0.25
     rng = np.random.default_rng(args.seed)
     erng = np.random.default_rng(10_000 + args.seed)          # evaluation episodes: their own stream
     env, eenv = ENVS[args.env](), ENVS[args.env]()
@@ -251,21 +289,28 @@ def main():
         if el >= args.seconds:
             break
         frac = el / args.seconds
-        if args.method == "es":
+        if args.method in ("es", "hybrid"):
+            hyb = args.method == "hybrid"
             P, half = args.pop, args.pop // 2
             members = []
             for W in T:
                 st = ((rng.random((half,) + W.shape) < args.q) * rng.choice(np.array([-1, 1]), (half,) + W.shape))
                 st = np.concatenate([st, -st])
                 members.append(np.clip(W[None] + st, -1, 1) - W[None])          # actual changes
-            ret, n, _ = rollout(env, rng, T[0][None] + members[0], T[1][None] + members[1], args.episodes,
-                                greedy=not args.stochastic, record=False)
+            W1s, W2s = T[0][None] + members[0], T[1][None] + members[1]
+            ret, n, trace = rollout(env, rng, W1s, W2s, args.episodes, greedy=not (args.stochastic or hyb),
+                                    record="all" if hyb else False)
             env_steps += n
             w = centered_ranks(ret.mean(1))
             gam = cosine(args.gamma, frac)
+            if hyb:
+                gpg = pop_pg_gradient(trace, W1s.astype(np.float64), W2s.astype(np.float64))
             for j in range(2):
                 v = np.tensordot(w, members[j], 1)
                 vn = v / (np.sqrt(np.mean(v * v)) + 1e-12)
+                if hyb and gpg[j].any():                       # no PG signal (all episodes alike): ES alone
+                    u = -gpg[j]
+                    vn = (1 - args.lam) * vn + args.lam * u / np.sqrt(np.mean(u * u))
                 acc[j] = (1 - gam) * acc[j] + gam * vn
                 new = np.clip(T[j] + (acc[j] > args.tau) - (acc[j] < -args.tau), -1, 1).astype(np.int8)
                 acc[j] = np.where(new != T[j], 0, acc[j])
