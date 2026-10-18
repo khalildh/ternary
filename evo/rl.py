@@ -18,6 +18,9 @@ Methods (same wall-clock budget, one thread):
   pg   REINFORCE: a batch of episodes with sampled actions, advantage = (return-to-go - batch mean) / std,
        the policy gradient by backprop through the ternary policy, fed to the latent-free accumulator
        (evo/ternary_evo.py LF: the same rule the supervised trainer uses)
+  hybrid  ES whose members sample their actions; the ES rank vote and a population policy-gradient vote
+       (REINFORCE over all members' episodes, baseline per time step over the population: pop_pg_gradient),
+       mixed (1 - lam) : lam, into the ES accumulator (docs/neuroevolution.md round 6)
 
 Reported: the greedy policy's mean return over 100 fresh episodes, against time and environment steps.
 

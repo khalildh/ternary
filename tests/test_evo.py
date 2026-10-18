@@ -213,3 +213,44 @@ def test_rl_policy_gradient_and_envs():
     for E in (rl.CartPole(), rl.Acrobot()):
         r, n, _ = rl.rollout(E, rng, rng.normal(0, 1, (2, E.obs_dim, 8)), rng.normal(0, 1, (2, 8, E.n_actions)), 3)
         assert r.shape == (2, 3) and n > 0
+
+
+def test_rl_population_policy_gradient():
+    """evo/rl.py hybrid: the population REINFORCE gradient (each member at its own weights, summed) matches
+    finite differences of its surrogate under a change shared by all members, and it is zero when every
+    episode of the population fares the same."""
+    from evo import rl
+    rng = np.random.default_rng(1)
+    M, E = 3, 2
+    W1s, W2s = rng.normal(0, 1, (M, 6, 8)), rng.normal(0, 1, (M, 8, 3))
+    _, _, trace = rl.rollout(rl.Acrobot(), rng, W1s, W2s, E, greedy=False, record="all")
+    g1, g2 = rl.pop_pg_gradient(trace, W1s, W2s)
+    rew = np.stack([t[3] for t in trace])
+    rtg = np.cumsum(rew[::-1], 0)[::-1]
+    mask = np.stack([t[2] for t in trace])
+    adv = (rtg - rtg.mean((1, 2), keepdims=True)) * mask
+    m = mask.sum()
+    adv /= np.sqrt((adv ** 2).sum() / m)
+
+    def loss(d1, d2):
+        tot = 0.0
+        for t, (obs, act, _, _) in enumerate(trace):
+            z = rl.policy_logits(obs, W1s + d1, W2s + d2)
+            lp = z - z.max(-1, keepdims=True)
+            lp = lp - np.log(np.exp(lp).sum(-1, keepdims=True))
+            tot -= (adv[t] * np.take_along_axis(lp, act[..., None], -1)[..., 0]).sum() / m
+        return tot
+
+    for j, g in ((0, g1), (1, g2)):
+        for _ in range(6):
+            i = tuple(rng.integers(0, s) for s in g.shape)
+            d = [np.zeros(g1.shape), np.zeros(g2.shape)]
+            d[j][i] = 1e-6
+            lp = loss(*d)
+            d[j][i] = -1e-6
+            num = (lp - loss(*d)) / 2e-6
+            assert abs(num - g[i]) <= 1e-5 * max(1e-9, abs(num) + abs(g[i])) + 1e-9
+    _, _, trace = rl.rollout(rl.MountainCar(), rng, np.zeros((2, 2, 8)), np.zeros((2, 8, 3)), 4, greedy=False,
+                             record="all")
+    z1, z2 = rl.pop_pg_gradient(trace, np.zeros((2, 2, 8)), np.zeros((2, 8, 3)))
+    assert not z1.any() and not z2.any()

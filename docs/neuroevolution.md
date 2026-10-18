@@ -53,6 +53,15 @@ learned on every seed: Acrobot −98.7 (5/5) against −323.8 (2/5) for the best
 MountainCar −124.3 (3/3) against −193.5 or worse (0/3). On dense-reward CartPole the two tie. The
 advantage comes from parameter-space exploration, the diversity of the population.
 
+**A hybrid of the two (round 6): the best RL trainer here.** Let the ES members sample their actions, and
+compute REINFORCE over the episodes of the whole population, with the population's mean return-to-go per
+time step as the baseline. That gradient vote and the ES rank vote go into the same trit accumulator. The
+hybrid matches or beats ES on every task, and it reaches the threshold 3 times sooner on Acrobot and
+MountainCar, with 6-7 times fewer environment steps: Acrobot −92.3 ± 3.7 (ES −96.4 ± 8.7), threshold after
+1.1 M steps against 7.8 M. Unlike the supervised hybrid of round 3, the two votes carry different
+information here. ES supplies the exploration that REINFORCE lacks, and the gradient makes much better use
+of each episode than a single rank does.
+
 ## Setup
 
 - **Data.** MNIST from the standard idx files (`data/mnist/*.gz`, git-ignored). Training images
@@ -447,6 +456,73 @@ This is the first setting in this study where the gradient-free method beats the
 clearly, and it is the setting that matters for RL fine-tuning of the ternary LM (phase0/babi_rl.py,
 examples/grpo.tern). An exact-match or task-success reward is sparse in the same way.
 
+## Round 6: a hybrid of ES and the policy gradient
+
+Round 5 found that the two methods fail in opposite ways. REINFORCE uses each episode well (5 times fewer
+environment steps on CartPole), but on sparse rewards a single sampled policy never breaks the tie, so it
+gets no signal. ES explores in parameter space and always breaks the tie, but it reduces each episode to
+one rank. In supervised learning, ES votes added nothing to the gradient (round 3) because the gradient
+already knew everything they measured. Here each method knows something the other does not.
+
+`evo/rl.py --method hybrid` puts both into one trit accumulator:
+
+1. **The ES population, acting by sampling.** 64 members with trit steps in antithetic pairs, as in ES, but
+   each member samples its actions from its softmax instead of acting greedily, so that its episodes have a
+   policy gradient.
+2. **The ES vote**: centered ranks of the members' returns, weighting their trit steps.
+3. **The population policy-gradient vote**: REINFORCE over all members' episodes, each member's gradient
+   taken at its own weights (a few trit steps away from the center), summed. The baseline is per time
+   step: the mean return-to-go of all the population's episodes at that step, counting a finished episode
+   as 0 from then on. So while every member fails, all advantages are exactly zero, and as soon as some
+   members reach the goal sooner, their actions get positive advantages. (`pop_pg_gradient`;
+   tests/test_evo.py checks it against finite differences.)
+4. **The mix**: both votes normalized to rms 1, v = (1 − λ) v_ES + λ v_PG, then the ES accumulator rule
+   (γ 0.3, τ 0.25). When the gradient is exactly zero (no episode differs), v = v_ES.
+
+λ = 0 is the stochastic-ES ablation of round 5, and λ = 1 is the population policy gradient alone. Same
+120 s (CartPole 60 s) on one thread each, 4 runs at a time on a 4-core VM. All methods, including the ES
+and policy-gradient baselines, were re-run in the same sweep, so absolute times differ from round 5.
+The result is the greedy policy's mean return over 100 fresh episodes. "Threshold" is −150 (CartPole: 475).
+The time and steps to reach it are medians over the seeds that reached it, read at the 10 s evaluations
+(`uv run python evo/rl_analyze.py`).
+
+| task | method | final return | per seed | reached | time to threshold | env steps to threshold |
+|---|---|---|---|---|---|---|
+| Acrobot (5 seeds) | ES | −96.4 ± 8.7 | −103.4 / −105.2 / −84.8 / −98.3 / −90.5 | 5 / 5 | 60 s | 7.8 M |
+| | ES, sampled actions (λ 0) | −125.9 ± 11.9 | −134.4 / −120.1 / −120.0 / −142.0 / −113.0 | 5 / 5 | 80 s | 8.7 M |
+| | **hybrid, λ 0.5** | **−92.3 ± 3.7** | −90.9 / −93.9 / −87.0 / −96.9 / −92.5 | 5 / 5 | **20 s** | **1.1 M** |
+| | population PG (λ 1) | −104.2 ± 8.0 | −94.1 / −101.1 / −101.0 / −112.9 / −111.8 | 5 / 5 | 60 s | 3.6 M |
+| | REINFORCE (γ 0.02) | −261.3 ± 217.9 | −107.7 / −500.0 / −99.5 / −99.2 / −500.0 | 3 / 5 | 60 s | 1.3 M |
+| MountainCar (3 seeds) | ES | −129.0 ± 2.4 | −128.4 / −126.9 / −131.7 | 3 / 3 | 30 s | 10.6 M |
+| | ES, sampled actions (λ 0) | −146.8 ± 46.1 | −200.0 / −118.5 / −121.8 | 2 / 3 | 75 s | 25.4 M |
+| | **hybrid, λ 0.5** | −121.8 ± 5.5 | −128.2 / −118.7 / −118.7 | 3 / 3 | **10 s** | **1.8 M** |
+| | population PG (λ 1) | **−119.8 ± 0.3** | −119.8 / −120.1 / −119.5 | 3 / 3 | 20 s | 4.7 M |
+| | REINFORCE (γ 0.02) | −175.4 ± 42.7 | −200.0 / −126.1 / −200.0 | 1 / 3 | 80 s | 6.0 M |
+| CartPole (5 seeds) | ES | 500.0, 5 / 5 | | 5 / 5 | 10 s | 3.9 M |
+| | hybrid, λ 0.5 | 500.0, 5 / 5 | | 5 / 5 | 10 s | 2.3 M |
+| | population PG (λ 1) | 500.0, 5 / 5 | | 5 / 5 | 10 s | 2.3 M |
+
+- **The hybrid is never worse than ES, and it is much faster.** It reached the threshold on every seed,
+  3 times sooner in wall clock on Acrobot and MountainCar. It needed 7 times fewer environment steps on
+  Acrobot and 6 times fewer on MountainCar, and it has the smallest spread across seeds on Acrobot. A
+  generation costs twice the wall clock of an ES generation (the backward pass over 64 members'
+  episodes), and each generation is worth much more than twice as much.
+- **The population baseline is what rescues the policy gradient.** Population PG (λ 1) learned on every
+  seed of both sparse tasks, where single-policy REINFORCE learned on 3 of 5 and 1 of 3. On MountainCar it
+  is the most precise method (−119.8 ± 0.3, at the −120 of a hand-written energy-pumping policy). The
+  parameter-space diversity that made ES work in round 5 also makes the gradient work, once the advantage
+  compares members with each other instead of a policy with itself.
+- **Mixing helps beyond either part on Acrobot.** λ 0.5 beats both λ 0 (−125.9) and λ 1 (−104.2) there,
+  and it is the fastest on both sparse tasks. Sampled actions on their own cost ES some return (λ 0 against
+  greedy ES), and adding the gradient more than wins that back. On MountainCar, λ 0.5 and λ 1 are close.
+- **Not tuned.** λ ∈ {0.5, 1}, and ES's γ and τ, are the only settings tried, and the softmax temperature
+  is ES's default. An adaptive λ, or block perturbations (rounds 2 and 4), are the obvious next steps.
+
+For the LM, this suggests a GRPO-like recipe on trits. Perturb a few blocks per member, let the members
+sample answers, and feed both the group-relative policy gradient and the rank votes into the latent-free
+accumulator. GRPO's group baseline is already this population baseline, but over samples of one policy.
+The hybrid adds the diversity of the parameter-space perturbations.
+
 ## What this means for the project
 
 - **As the main trainer: no.** At equal wall clock and memory, ES loses by 10 points at 200k
@@ -464,7 +540,8 @@ examples/grpo.tern). An exact-match or task-success reward is sparse in the same
   steps learned on every seed, while REINFORCE with the latent-free accumulator learned on 2 of 5 and
   0 of 3. Parameter-space exploration is what ES offers that gradients do not. This is the place to
   try it on the LM: RL on exact-match or task rewards (GRPO-style) with trit-step perturbations of a
-  few blocks.
+  few blocks. Better still, use it together with the policy gradient (round 6). The hybrid reached the
+  threshold 3 times sooner with 6-7 times fewer environment steps, and it was never worse than ES.
 - **As an add-on or a fine-tuner: no.** ES votes added to backprop did nothing (3 seeds). ES
   fine-tuning gained half of what continued backprop gained, and accuracy as an objective did not help.
 - **Where ES can still pay**, untested here:
@@ -516,6 +593,9 @@ uv run python evo/analyze.py --tag _v2
 # round 5
 OMP_NUM_THREADS=1 uv run python evo/rl.py --env acrobot --method es --seconds 120 --seed 0
 OMP_NUM_THREADS=1 uv run python evo/rl.py --env mountaincar --method pg --gamma 0.02 --seconds 120 --seed 0
+# round 6
+OMP_NUM_THREADS=1 uv run python evo/rl.py --env acrobot --method hybrid --lam 0.5 --seconds 120 --seed 0 --tag _l05
+uv run python evo/rl_analyze.py
 # round 4
 OMP_NUM_THREADS=1 uv run python evo/ternary_evo.py --method es-block --act trit --seconds 180
 OMP_NUM_THREADS=1 uv run python evo/deep.py --method lf --layers 5 --act trit --seconds 180   # or --method es-block
