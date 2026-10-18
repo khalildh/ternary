@@ -9,7 +9,7 @@
 #
 #     uv run python evo/int_es.py export                      # data/evo/*.npy (int8 pixels 0..127)
 #     uv run python -m tern examples/evo_boost_deep.tern [steps layers hidden batch eta gamma mshift seed out data
-#                                                       method seconds eval_every]
+#                                                       method seconds eval_every wd sq]
 import trit_update as U
 
 let a = args()
@@ -34,6 +34,8 @@ if len(a) > 10 { METHOD = a[10] }
 if METHOD != "boost" && METHOD != "bp" { panic("evo_boost_deep: method is boost or bp") }
 let SECONDS = arg(11, 0)          # > 0: train for this many seconds (at most STEPS steps), then score
 let EVAL = arg(12, 0)             # with SECONDS: score the test set every EVAL steps (not timed)
+let WD = arg(13, 0)               # rate warmdown: linear decay over the last WD percent of training, to ETA / 10
+let SQ = arg(14, 0)               # 1: the squared hinge
 let A0 = 2863311531              # 2/3 * 2^32: density of nonzero trits at init
 
 let X = load_tensor(DATA + "/xtr.npy", "int8", 2)
@@ -59,8 +61,26 @@ fn bits(x) {                     # bit length of an int >= 0
 
 fn col(z, onehot) { return reshape(tsum(z * onehot), [len(z), 1]) }
 
-fn hinge(z, zy, m) {             # per row: sum over c != y of max(0, z_c - z_y + m)
-    return tsum(max(z - zy + m, 0)) - reshape(max(m, 0), [len(m)])
+fn pos(v) {                      # max(v, 0), squared for the squared hinge
+    let p = max(v, 0)
+    if SQ > 0 { return p * p }
+    return p
+}
+
+fn hinge(z, zy, m) {             # per row: sum over c != y of pos(z_c - z_y + m)
+    return tsum(pos(z - zy + m)) - reshape(pos(m), [len(m)])
+}
+
+fn fdiv(a, b) {                  # floor(a / b) for a >= 0, b > 0 (int / rounds to nearest)
+    let q = a / b
+    if q * b > a { q = q - 1 }
+    return q
+}
+
+fn eta_at(fq) {                  # the rate at training fraction fq (Q16)
+    let left = (65536 - fq) * 100
+    if WD == 0 || left >= WD * 65536 { return ETA }
+    return max(fdiv(ETA, 10), fdiv(ETA * left, WD * 65536))
 }
 
 fn fit30(G) {                    # G rounded down by the smallest shift that leaves max |G| < 2^30
@@ -136,9 +156,9 @@ fn boost_layer(G, l, h, c, sq, tt, y, oy) {
         let zyd = zy + d * ry
         let Lm = zeros("int64", [B, H])
         for k in 0..10 {
-            Lm = Lm + max(col(z, cast(eq(CLS, k), "int64")) + d * rt[k] - zyd + m, 0)
+            Lm = Lm + pos(col(z, cast(eq(CLS, k), "int64")) + d * rt[k] - zyd + m)
         }
-        g = g + (Lm - max(m, 0)) * s
+        g = g + (Lm - pos(m)) * s
     }
     let gp = g * H - reshape(tsum(g), [B, 1])           # the centering's local step
     G[l] = fit30(transpose(h) @ gp)
@@ -162,7 +182,9 @@ fn bp_grads(G, hs, cs, oy) {
     let z = hL @ W
     let m = margin(hL, MSHIFT)
     let zy = col(z, oy)
-    let act = mask(gt(z - zy + m, 0)) * (1 - oy)
+    let v = max(z - zy + m, 0)
+    let act = mask(gt(v, 0)) * (1 - oy)                 # the subgradient of each term
+    if SQ > 0 { act = v * 2 * (1 - oy) }
     let gz = act - oy * reshape(tsum(act), [B, 1])
     G[L] = fit30(transpose(hL) @ gz)
     let dt = gz @ transpose(W)
@@ -179,7 +201,7 @@ fn bp_grads(G, hs, cs, oy) {
 }
 
 # one step: (loss, flips)
-fn train_step(t) {
+fn train_step(t, fq) {
     let r = rand32([B], SEED + 2, t)
     let b = r - floordiv(r, N) * N
     let x = take(X, b)
@@ -204,7 +226,8 @@ fn train_step(t) {
         nk = L + 1                                      # the heads are not used
     }
     let flips = 0
-    for k in 0..nk { flips = flips + U.update(M[k], ST[k], G[k], ETA, GAMMA) }
+    let eta = eta_at(fq)
+    for k in 0..nk { flips = flips + U.update(M[k], ST[k], G[k], eta, GAMMA) }
     return (loss, flips)
 }
 
@@ -219,7 +242,7 @@ fn correct_on(XS, YS) {
 
 if SECONDS == 0 {                # a fixed number of steps, with the trace (tests/test_evo.py)
     for t in 0..STEPS {
-        let (loss, flips) = train_step(t)
+        let (loss, flips) = train_step(t, fdiv(t * 65536, STEPS))
         print(format("step {} loss {} flips {}", t, loss, flips))
     }
     print(format("test {} / {}", correct_on(XT, YT), len(YT)))
@@ -231,7 +254,7 @@ if SECONDS == 0 {                # a fixed number of steps, with the trace (test
             print(format("t={}s step {} test {}", spent / 1000000000, t, correct_on(XT, YT)))
         }
         let t0 = clock_ns()
-        let (_loss, _flips) = train_step(t)
+        let (_loss, _flips) = train_step(t, min(65536, fdiv(spent * 65536, SECONDS * 1000000000)))
         spent = spent + clock_ns() - t0
         t = t + 1
     }
