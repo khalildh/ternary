@@ -20,7 +20,8 @@ Methods (same wall-clock budget, one thread):
        (evo/ternary_evo.py LF: the same rule the supervised trainer uses)
   hybrid  ES whose members sample their actions; the ES rank vote and a population policy-gradient vote
        (REINFORCE over all members' episodes, baseline per time step over the population: pop_pg_gradient),
-       mixed (1 - lam) : lam, into the ES accumulator (docs/neuroevolution.md round 6)
+       mixed (1 - lam) : lam, into the ES accumulator (docs/neuroevolution.md round 6); --lam -1: adaptive
+  --units U  block ES (es, hybrid): members step only the trits of U hidden units per generation
 
 Reported: the greedy policy's mean return over 100 fresh episodes, against time and environment steps.
 
@@ -266,7 +267,11 @@ def main():
     ap.add_argument("--stochastic", action="store_true", help="es: members act by sampling, not greedily")
     ap.add_argument("--temp", type=float, default=1.0, help="pg: logit scale of the sampled policy")
     ap.add_argument("--lam", type=float, default=0.5,
-                    help="hybrid: weight of the policy-gradient vote (0: stochastic ES, 1: population PG)")
+                    help="hybrid: weight of the policy-gradient vote (0: stochastic ES, 1: population PG; < 0: "
+                         "adaptive, each vote weighted by the RMS of its EMA, i.e. its consistency across generations)")
+    ap.add_argument("--units", type=int, default=0,
+                    help="es / hybrid: block ES, probing only the trits of this many hidden units per generation "
+                         "(their incoming and outgoing trits; units cycle through a permutation)")
     ap.add_argument("--log-every", type=float, default=10)
     ap.add_argument("--tag", default="")
     args = ap.parse_args()
@@ -283,10 +288,14 @@ def main():
     acc = [np.zeros(t.shape) for t in T]
     opt = [LF(t.shape, args.gamma, args.tau) for t in T]
     t0, nxt, env_steps, gens, curve = time.time(), 0.0, 0, 0, []
+    order, pos = rng.permutation(args.hidden), 0                  # --units: the hidden units' visiting order
+    ema_es, ema_pg = [np.zeros(t.shape) for t in T], [np.zeros(t.shape) for t in T]   # --lam < 0
+    lam_hist = []
     while True:
         el = time.time() - t0
         if el >= nxt:
-            curve.append(dict(t=round(el, 1), ret=evaluate(eenv, erng, T), env_steps=env_steps, gens=gens))
+            curve.append(dict(t=round(el, 1), ret=evaluate(eenv, erng, T), env_steps=env_steps, gens=gens,
+                              lam=round(float(np.mean(lam_hist[-20:])), 3) if lam_hist else None))
             print(f"  t={el:6.1f}s  return={curve[-1]['ret']:7.1f}  env_steps={env_steps:.3g}  gens={gens}", flush=True)
             nxt += args.log_every
         if el >= args.seconds:
@@ -295,9 +304,19 @@ def main():
         if args.method in ("es", "hybrid"):
             hyb = args.method == "hybrid"
             P, half = args.pop, args.pop // 2
+            if args.units:                                   # block: probe only the trits of a few hidden units
+                if pos + args.units > args.hidden:
+                    order, pos = rng.permutation(args.hidden), 0
+                cols = order[pos:pos + args.units]
+                pos += args.units
+                blk = [np.zeros(T[0].shape, bool), np.zeros(T[1].shape, bool)]
+                blk[0][:, cols] = True
+                blk[1][cols, :] = True
+            else:
+                blk = [np.ones(T[0].shape, bool), np.ones(T[1].shape, bool)]
             members = []
-            for W in T:
-                st = ((rng.random((half,) + W.shape) < args.q) * rng.choice(np.array([-1, 1]), (half,) + W.shape))
+            for W, b in zip(T, blk):
+                st = ((rng.random((half,) + W.shape) < args.q) * rng.choice(np.array([-1, 1]), (half,) + W.shape)) * b
                 st = np.concatenate([st, -st])
                 members.append(np.clip(W[None] + st, -1, 1) - W[None])          # actual changes
             W1s, W2s = T[0][None] + members[0], T[1][None] + members[1]
@@ -308,16 +327,30 @@ def main():
             gam = cosine(args.gamma, frac)
             if hyb:
                 gpg = pop_pg_gradient(trace, W1s.astype(np.float64), W2s.astype(np.float64))
+            lams = []
             for j in range(2):
                 v = np.tensordot(w, members[j], 1)
-                vn = v / (np.sqrt(np.mean(v * v)) + 1e-12)
+                vn = v / (np.sqrt(np.mean(v[blk[j]] ** 2)) + 1e-12)
+                upd = blk[j]
                 if hyb and gpg[j].any():                       # no PG signal (all episodes alike): ES alone
                     u = -gpg[j]
-                    vn = (1 - args.lam) * vn + args.lam * u / np.sqrt(np.mean(u * u))
-                acc[j] = (1 - gam) * acc[j] + gam * vn
-                new = np.clip(T[j] + (acc[j] > args.tau) - (acc[j] < -args.tau), -1, 1).astype(np.int8)
-                acc[j] = np.where(new != T[j], 0, acc[j])
+                    un = u / np.sqrt(np.mean(u * u))
+                    lam = args.lam
+                    if lam < 0:                                # adaptive: weight each vote by its consistency
+                        r = 0.1
+                        ema_es[j][blk[j]] = (1 - r) * ema_es[j][blk[j]] + r * vn[blk[j]]
+                        ema_pg[j] = (1 - r) * ema_pg[j] + r * un
+                        c_es, c_pg = np.sqrt(np.mean(ema_es[j] ** 2)), np.sqrt(np.mean(ema_pg[j] ** 2))
+                        lam = c_pg / (c_es + c_pg + 1e-12)
+                    lams.append(lam)
+                    vn = (1 - lam) * vn + lam * un
+                    upd = np.ones(T[j].shape, bool)
+                a = np.where(upd, (1 - gam) * acc[j] + gam * vn, acc[j])
+                new = np.clip(T[j] + (a > args.tau) - (a < -args.tau), -1, 1).astype(np.int8)
+                acc[j] = np.where(new != T[j], 0, a)
                 T[j] = new
+            if lams:
+                lam_hist.append(float(np.mean(lams)))
         else:
             _, n, trace = rollout(env, rng, T[0][None].astype(np.float64), T[1][None].astype(np.float64),
                                   args.batch, greedy=False)
