@@ -8,7 +8,8 @@
 # and the head, and evaluating the hinge loss; one local step through the layer's centering gives its gradient.
 #
 #     uv run python evo/int_es.py export                      # data/evo/*.npy (int8 pixels 0..127)
-#     uv run python -m tern examples/evo_boost_deep.tern [steps layers hidden batch eta gamma mshift seed out data]
+#     uv run python -m tern examples/evo_boost_deep.tern [steps layers hidden batch eta gamma mshift seed out data
+#                                                       method seconds eval_every]
 import trit_update as U
 
 let a = args()
@@ -28,6 +29,11 @@ let OUT = "runs/evo/boost_deep_tern"
 if len(a) > 8 { OUT = a[8] }
 let DATA = "data/evo"
 if len(a) > 9 { DATA = a[9] }
+let METHOD = "boost"             # boost: readout credit; bp: straight-through backprop (the baseline)
+if len(a) > 10 { METHOD = a[10] }
+if METHOD != "boost" && METHOD != "bp" { panic("evo_boost_deep: method is boost or bp") }
+let SECONDS = arg(11, 0)          # > 0: train for this many seconds (at most STEPS steps), then score
+let EVAL = arg(12, 0)             # with SECONDS: score the test set every EVAL steps (not timed)
 let A0 = 2863311531              # 2/3 * 2^32: density of nonzero trits at init
 
 let X = load_tensor(DATA + "/xtr.npy", "int8", 2)
@@ -82,14 +88,18 @@ fn margin(t, ms) {
 }
 
 # matrices: W_0 .. W_{L-1}, W_out, then the heads R_0 .. R_{L-2}; matrix k drawn with seed SEED + 10 k
+fn rows_of(k) {
+    if k == 0 { return 784 }
+    return H
+}
+fn cols_of(k) {
+    if k >= L { return 10 }
+    return H
+}
 let M = []
 let ST = []
 for k in 0..2 * L {
-    let rows = H
-    let cols = H
-    if k == 0 { rows = 784 }
-    if k >= L { cols = 10 }
-    let W = cast(steps(rand32([rows, cols], SEED + 10 * k, 0), A0), "ptrit")
+    let W = cast(steps(rand32([rows_of(k), cols_of(k)], SEED + 10 * k, 0), A0), "ptrit")
     push(M, W)
     push(ST, U.state(W, SEED + 10 * k + 3))
 }
@@ -99,66 +109,133 @@ fn head_index(l, L) {
     return L + 1 + l
 }
 
-for t in 0..STEPS {
+fn fitb(G, nb) {                 # G rounded down by the smallest shift that leaves max |G| < 2^nb
+    let s = max(0, bits(tmax(tmax(abs(G)))) - nb)
+    if s == 0 { return G }
+    return rshr(G, s)
+}
+
+# readout credit for layer l (input h, outputs c / sq / tt): its gradient and its head's, into G
+fn boost_layer(G, l, h, c, sq, tt, y, oy) {
+    let kh = head_index(l, L)
+    let R = cast(M[kh], "int64")
+    let z = tt @ R
+    let m = margin(tt, MSHIFT)
+    let zy = col(z, oy)
+    # unit moves of +-1/2 standard deviation: the moved trits, exactly
+    let far = mask(gt(c * c * H, sq))
+    let up = mask(gt(c, 0)) - far * mask(lt(c, 0))
+    let dn = far * mask(gt(c, 0)) - mask(lt(c, 0))
+    let ry = take(transpose(R), y)                      # (B, H): R[j, y_b]
+    let rt = transpose(R)                               # (10, H)
+    let g = zeros("int64", [B, H])
+    for s in [1, -1] {
+        let mv = up
+        if s < 0 { mv = dn }
+        let d = mv - tt
+        let zyd = zy + d * ry
+        let Lm = zeros("int64", [B, H])
+        for k in 0..10 {
+            Lm = Lm + max(col(z, cast(eq(CLS, k), "int64")) + d * rt[k] - zyd + m, 0)
+        }
+        g = g + (Lm - max(m, 0)) * s
+    }
+    let gp = g * H - reshape(tsum(g), [B, 1])           # the centering's local step
+    G[l] = fit30(transpose(h) @ gp)
+    # the head's credit: its outputs moved by +-1
+    let gz = zeros("int64", [B, 10])
+    for k in 0..10 {
+        let ek = cast(eq(CLS, k), "int64")
+        let upz = z + ek
+        let dnz = z - ek
+        let dd = hinge(upz, col(upz, oy), m) - hinge(dnz, col(dnz, oy), m)
+        gz = gz + reshape(dd, [B, 1]) * ek
+    }
+    G[kh] = fit30(transpose(tt) @ gz)
+    return tsum(hinge(z, zy, m))
+}
+
+# straight-through backprop of the output hinge (the baseline): hs[l] is layer l's input, cs[l] its (c, sq)
+fn bp_grads(G, hs, cs, oy) {
+    let hL = hs[L]
+    let W = cast(M[L], "int64")
+    let z = hL @ W
+    let m = margin(hL, MSHIFT)
+    let zy = col(z, oy)
+    let act = mask(gt(z - zy + m, 0)) * (1 - oy)
+    let gz = act - oy * reshape(tsum(act), [B, 1])
+    G[L] = fit30(transpose(hL) @ gz)
+    let dt = gz @ transpose(W)
+    let l = L - 1
+    while l >= 0 {
+        let (c, sq) = cs[l]
+        let gc = dt * mask(le(c * c * (4 * H), sq * 9))     # the straight-through window |y| <= 3/2
+        let gp = gc * H - reshape(tsum(gc), [B, 1])
+        G[l] = fit30(transpose(hs[l]) @ gp)
+        if l > 0 { dt = fitb(gp @ transpose(cast(M[l], "int64")), 20) }
+        l = l - 1
+    }
+    return tsum(hinge(z, zy, m))
+}
+
+# one step: (loss, flips)
+fn train_step(t) {
     let r = rand32([B], SEED + 2, t)
     let b = r - floordiv(r, N) * N
     let x = take(X, b)
     let y = take(Y, b)
     let oy = cast(eq(reshape(y, [B, 1]), CLS), "int64")
     let G = []
-    for k in 0..2 * L { push(G, zeros("int64", [1, 1])) }
+    for k in 0..2 * L { push(G, zeros("int64", [rows_of(k), cols_of(k)])) }
     let loss = 0
     let h = cast(x, "int64")
+    let hs = [h]
+    let cs = []
     for l in 0..L {
         let (c, sq, tt) = layer(h, M[l], H)
-        let kh = head_index(l, L)
-        let R = cast(M[kh], "int64")
-        let z = tt @ R
-        let m = margin(tt, MSHIFT)
-        let zy = col(z, oy)
-        loss = loss + tsum(hinge(z, zy, m))
-        # unit moves of +-1/2 standard deviation: the moved trits, exactly
-        let far = mask(gt(c * c * H, sq))
-        let up = mask(gt(c, 0)) - far * mask(lt(c, 0))
-        let dn = far * mask(gt(c, 0)) - mask(lt(c, 0))
-        let ry = take(transpose(R), y)                  # (B, H): R[j, y_b]
-        let rt = transpose(R)                           # (10, H)
-        let g = zeros("int64", [B, H])
-        for s in [1, -1] {
-            let mv = up
-            if s < 0 { mv = dn }
-            let d = mv - tt
-            let zyd = zy + d * ry
-            let Lm = zeros("int64", [B, H])
-            for k in 0..10 {
-                Lm = Lm + max(col(z, cast(eq(CLS, k), "int64")) + d * rt[k] - zyd + m, 0)
-            }
-            g = g + (Lm - max(m, 0)) * s
-        }
-        let gp = g * H - reshape(tsum(g), [B, 1])       # the centering's local step
-        G[l] = fit30(transpose(h) @ gp)
-        # the head's credit: its outputs moved by +-1
-        let gz = zeros("int64", [B, 10])
-        for k in 0..10 {
-            let ek = cast(eq(CLS, k), "int64")
-            let upz = z + ek
-            let dnz = z - ek
-            let dd = hinge(upz, col(upz, oy), m) - hinge(dnz, col(dnz, oy), m)
-            gz = gz + reshape(dd, [B, 1]) * ek
-        }
-        G[kh] = fit30(transpose(tt) @ gz)
+        if METHOD == "boost" { loss = loss + boost_layer(G, l, h, c, sq, tt, y, oy) }
+        push(cs, (c, sq))
+        push(hs, tt)
         h = tt
     }
+    let nk = 2 * L
+    if METHOD == "bp" {
+        loss = bp_grads(G, hs, cs, oy)
+        nk = L + 1                                      # the heads are not used
+    }
     let flips = 0
-    for k in 0..2 * L { flips = flips + U.update(M[k], ST[k], G[k], ETA, GAMMA) }
-    print(format("step {} loss {} flips {}", t, loss, flips))
+    for k in 0..nk { flips = flips + U.update(M[k], ST[k], G[k], ETA, GAMMA) }
+    return (loss, flips)
 }
 
-let ht = cast(XT, "int64")
-for l in 0..L {
-    let (_c, _sq, tt) = layer(ht, M[l], H)
-    ht = tt
+fn correct_on(XS, YS) {
+    let h = cast(XS, "int64")
+    for l in 0..L {
+        let (_c, _sq, tt) = layer(h, M[l], H)
+        h = tt
+    }
+    return tsum(cast(eq(targmax(h @ M[L]), YS), "int64"))
 }
-let correct = tsum(cast(eq(targmax(ht @ M[L]), YT), "int64"))
-print(format("test {} / {}", correct, len(YT)))
+
+if SECONDS == 0 {                # a fixed number of steps, with the trace (tests/test_evo.py)
+    for t in 0..STEPS {
+        let (loss, flips) = train_step(t)
+        print(format("step {} loss {} flips {}", t, loss, flips))
+    }
+    print(format("test {} / {}", correct_on(XT, YT), len(YT)))
+} else {                         # a time budget (training time only; the evaluations are not counted)
+    let t = 0
+    let spent = 0
+    while t < STEPS && spent < SECONDS * 1000000000 {
+        if EVAL > 0 && t % EVAL == 0 {
+            print(format("t={}s step {} test {}", spent / 1000000000, t, correct_on(XT, YT)))
+        }
+        let t0 = clock_ns()
+        let (_loss, _flips) = train_step(t)
+        spent = spent + clock_ns() - t0
+        t = t + 1
+    }
+    let acc = correct_on(XT, YT)
+    print(format("FINAL {} L={} test={} / {} steps={} seconds={}", METHOD, L, acc, len(YT), t, spent / 1000000000))
+}
 for k in 0..2 * L { save_tensor(OUT + format("_m{}.npy", k), cast(M[k], "trit")) }

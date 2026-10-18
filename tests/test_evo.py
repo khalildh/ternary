@@ -326,15 +326,16 @@ BOOST_DEEP = ROOT / "examples" / "evo_boost_deep.tern"
 BOOST_DEEP_SETTINGS = dict(steps=8, hidden=16, batch=24, eta=40000, gamma=100, mshift=2, seed=3)
 
 
-@pytest.fixture(scope="module", params=[1, 3], ids=["L1", "L3"])
+@pytest.fixture(scope="module", params=[(1, "boost"), (3, "boost"), (3, "bp")], ids=["L1", "L3", "L3-bp"])
 def deep_layers(request):
+    """(layers, method): readout credit, or the straight-through backprop baseline."""
     return request.param
 
 
 def boost_deep_argv(data, prefix, layers):
-    s = BOOST_DEEP_SETTINGS
-    return [str(s["steps"]), str(layers)] + [str(s[k]) for k in ("hidden", "batch", "eta", "gamma", "mshift", "seed")] + \
-        [str(prefix), str(data)]
+    s, (L, method) = BOOST_DEEP_SETTINGS, layers
+    return [str(s["steps"]), str(L)] + [str(s[k]) for k in ("hidden", "batch", "eta", "gamma", "mshift", "seed")] + \
+        [str(prefix), str(data), method]
 
 
 @pytest.fixture(scope="module")
@@ -342,8 +343,9 @@ def boost_deep_reference(data, deep_layers):
     from evo import boost_deep
     s = BOOST_DEEP_SETTINGS
     x, y = np.load(data / "xtr.npy"), np.load(data / "ytr.npy")
-    bo = boost_deep.BoostDeep(x, y, L=deep_layers, H=s["hidden"], B=s["batch"], ETA=s["eta"], GAMMA=s["gamma"],
-                              MSHIFT=s["mshift"], seed=s["seed"])
+    L, method = deep_layers
+    bo = boost_deep.BoostDeep(x, y, L=L, H=s["hidden"], B=s["batch"], ETA=s["eta"], GAMMA=s["gamma"],
+                              MSHIFT=s["mshift"], seed=s["seed"], method=method)
     lines, total = [], 0
     for t in range(s["steps"]):
         loss, flips = bo.step()
