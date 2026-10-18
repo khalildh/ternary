@@ -213,3 +213,64 @@ def test_rl_policy_gradient_and_envs():
     for E in (rl.CartPole(), rl.Acrobot()):
         r, n, _ = rl.rollout(E, rng, rng.normal(0, 1, (2, E.obs_dim, 8)), rng.normal(0, 1, (2, 8, E.n_actions)), 3)
         assert r.shape == (2, 3) and n > 0
+
+
+# ---------------------------------------------------------------- readout credit (examples/evo_boost.tern)
+
+BOOST = ROOT / "examples" / "evo_boost.tern"
+# steps hidden batch eta gamma mshift seed: small, with a gain high enough that trits move
+BOOST_SETTINGS = dict(steps=10, hidden=16, batch=24, eta=40000, gamma=100, mshift=3, seed=3)
+
+
+def boost_argv(data, prefix):
+    s = BOOST_SETTINGS
+    return [str(s[k]) for k in ("steps", "hidden", "batch", "eta", "gamma", "mshift", "seed")] + \
+        [str(prefix), str(data)]
+
+
+@pytest.fixture(scope="module")
+def boost_reference(data):
+    from evo import boost
+    s = BOOST_SETTINGS
+    x, y = np.load(data / "xtr.npy"), np.load(data / "ytr.npy")
+    bo = boost.Boost(x, y, H=s["hidden"], B=s["batch"], ETA=s["eta"], GAMMA=s["gamma"], MSHIFT=s["mshift"],
+                     seed=s["seed"])
+    lines, total = [], 0
+    for t in range(s["steps"]):
+        loss, flips = bo.step()
+        total += flips
+        lines.append(f"step {t} loss {loss} flips {flips}")
+    xt, yt = np.load(data / "xte.npy"), np.load(data / "yte.npy")
+    lines.append(f"test {bo.correct(xt, yt)} / {len(yt)}")
+    assert total > 0, "the settings should move some trits"
+    return "\n".join(lines) + "\n", bo
+
+
+def test_boost_interpreted_matches_numpy(data, boost_reference, tmp_path):
+    r = subprocess.run([sys.executable, "-m", "tern", str(BOOST), *boost_argv(data, tmp_path / "i")],
+                       capture_output=True, text=True, timeout=600, cwd=ROOT)
+    assert r.returncode == 0, r.stderr
+    check(r.stdout, str(tmp_path / "i"), boost_reference)
+
+
+@needs_arm64
+def test_boost_compiled_matches_numpy(data, boost_reference, tmp_path):
+    exe = tmp_path / "evo_boost"
+    build(BOOST.read_text(), exe, BOOST)
+    r = subprocess.run(["perl", "-e", "alarm 120; exec @ARGV", str(exe), *boost_argv(data, tmp_path / "c")],
+                       capture_output=True, text=True, timeout=180, cwd=ROOT)
+    assert r.returncode == 0, r.stderr
+    check(r.stdout, str(tmp_path / "c"), boost_reference)
+
+
+def test_boost_credit_is_the_subgradient():
+    """The measured credits (moves of +-1, central differences) equal the hinge loss's subgradient from a
+    backward pass, except where a move crosses a kink of the loss."""
+    from evo import boost
+    rng = np.random.default_rng(2)
+    x, y = rng.integers(0, 128, (64, 784)), rng.integers(0, 10, 64)
+    bo = boost.Boost(x, y, H=32, B=64, MSHIFT=3)
+    pre, h, z = bo.forward(bo.x)
+    (gz, gp), (bz, bp) = bo.credits(pre, h, z, bo.y), bo.backprop(pre, h, z, bo.y)
+    assert np.array_equal(gz, bz)
+    assert (gp != bp).mean() < 0.01 and np.abs(gp).max() > 0

@@ -1,0 +1,133 @@
+# Integer readout-credit training: a ternary MLP on MNIST trained without a backward pass, measuring each
+# example's credit by moving its activations and evaluating the loss forward (the idea of the Noise speedrun's
+# "Boost" record, github.com/qlabs-eng/noise; docs/neuroevolution.md, round 6). The specification and numpy
+# reference is evo/boost.py (same bits: tests/test_evo.py compares the trace and the trits).
+#
+# A per-example loss depends only on that example's activations, so every example is its own experiment: all
+# of them are moved at once without interference, and one move per coordinate gives each example's credit in
+# full. The weights then take one local step from the measured credits (a weight's credit is how far it moves
+# its site times the site's credit) into the latent-free trit update (examples/trit_update.tern).
+#
+#     uv run python evo/int_es.py export                       # data/evo/*.npy (int8 pixels 0..127)
+#     uv run python -m tern examples/evo_boost.tern [steps hidden batch eta gamma mshift seed out_prefix data_dir]
+import trit_update as U
+
+let a = args()
+fn arg(i, d) {
+    if len(a) > i { return parse_int(a[i]) }
+    return d
+}
+let STEPS = arg(0, 30)
+let H = arg(1, 64)
+let B = arg(2, 64)
+let ETA = arg(3, 3000)            # the trit update's gain (Q16)
+let GAMMA = arg(4, 100)           # and its accumulator decay (Q16)
+let MSHIFT = arg(5, 4)            # hinge margin: rowsum(h) / 2^MSHIFT
+let SEED = arg(6, 1)
+let OUT = "runs/evo/boost_tern"
+if len(a) > 7 { OUT = a[7] }
+let DATA = "data/evo"
+if len(a) > 8 { DATA = a[8] }
+let A0 = 2863311531              # 2/3 * 2^32: density of nonzero trits at init
+
+let X = load_tensor(DATA + "/xtr.npy", "int8", 2)
+let Y = load_tensor(DATA + "/ytr.npy", "int64", 1)
+let XT = load_tensor(DATA + "/xte.npy", "int8", 2)
+let YT = load_tensor(DATA + "/yte.npy", "int64", 1)
+let N = len(X)
+let CLS = trange(10)
+
+# +1 with probability a / 2^33, -1 with probability a / 2^33, else 0
+fn steps(r, a) {
+    return cast(lt(r, a / 2), "int64") * 2 - cast(lt(r, a), "int64")
+}
+
+fn bits(x) {                     # bit length of an int >= 0
+    let n = 0
+    let v = x
+    while v > 0 {
+        v = bit_shr(v, 1)
+        n = n + 1
+    }
+    return n
+}
+
+# one column of a (rows, 10) tensor as (rows, 1): c an int class, or a tensor of one class per row
+fn col(z, onehot) {
+    return reshape(tsum(z * onehot), [len(z), 1])
+}
+
+fn onehot_rows(y) {
+    return cast(eq(reshape(y, [len(y), 1]), CLS), "int64")
+}
+
+# per-row hinge: sum over c != y of max(0, z_c - z_y + m) (zy, m: (rows, 1))
+fn hinge(z, zy, m) {
+    return tsum(max(z - zy + m, 0)) - reshape(max(m, 0), [len(m)])
+}
+
+# G rounded down by the smallest shift that leaves max |G| < 2^30 (the trit update needs int32)
+fn fit30(G) {
+    let s = max(0, bits(tmax(tmax(abs(G)))) - 30)
+    if s == 0 { return G }
+    return rshr(G, s)
+}
+
+let W1 = cast(steps(rand32([784, H], SEED, 0), A0), "ptrit")
+let W2 = cast(steps(rand32([H, 10], SEED + 1, 0), A0), "ptrit")
+let st1 = U.state(W1, SEED + 3)
+let st2 = U.state(W2, SEED + 4)
+
+fn forward(x, W1, W2, H) {
+    let p = x @ W1
+    let pre = p * H - reshape(tsum(p), [len(p), 1])
+    let h = max(pre, 0)
+    return (pre, h, h @ W2)
+}
+
+for t in 0..STEPS {
+    let r = rand32([B], SEED + 2, t)
+    let b = r - floordiv(r, N) * N
+    let x = take(X, b)
+    let y = take(Y, b)
+    let (pre, h, z) = forward(x, W1, W2, H)
+    let w2 = cast(W2, "int64")
+    let oy = onehot_rows(y)
+    let m = reshape(rshr(tsum(h), MSHIFT), [B, 1])
+    let loss = tsum(hinge(z, col(z, oy), m))
+    # logit credit: z +- e_c, every example at once
+    let gz = zeros("int64", [B, 10])
+    for c in 0..10 {
+        let ec = cast(eq(CLS, c), "int64")
+        let up = z + ec
+        let dn = z - ec
+        let d = hinge(up, col(up, oy), m) - hinge(dn, col(dn, oy), m)     # (B)
+        gz = gz + reshape(d, [B, 1]) * ec
+    }
+    # unit credit: p +- e_j, every unit of every example at once (a move's logits: the shared part plus its unit)
+    let gp = zeros("int64", [B, H])
+    let w2y = take(transpose(w2), y)                    # (B, H): W2[j, y_b]
+    let w2t = transpose(w2)                             # (10, H)
+    for s in [1, -1] {
+        let hm = max(pre - s, 0)
+        let Z = hm @ W2                                 # (B, 10)
+        let dlt = max(pre + s * (H - 1), 0) - hm        # (B, H)
+        let zy = col(Z, oy) + dlt * w2y
+        let L = zeros("int64", [B, H])
+        for c in 0..10 {
+            L = L + max(col(Z, cast(eq(CLS, c), "int64")) + dlt * w2t[c] - zy + m, 0)
+        }
+        gp = gp + (L - max(m, 0)) * s
+    }
+    let G2 = fit30(transpose(h) @ gz)
+    let G1 = fit30(transpose(cast(x, "int64")) @ gp)
+    let f1 = U.update(W1, st1, G1, ETA, GAMMA)
+    let f2 = U.update(W2, st2, G2, ETA, GAMMA)
+    print(format("step {} loss {} flips {}", t, loss, f1 + f2))
+}
+
+let (_p, _h, zt) = forward(XT, W1, W2, H)
+let correct = tsum(cast(eq(targmax(zt), YT), "int64"))
+print(format("test {} / {}", correct, len(YT)))
+save_tensor(OUT + "_w1.npy", cast(W1, "trit"))   # OUT: a path prefix in an existing directory
+save_tensor(OUT + "_w2.npy", cast(W2, "trit"))
