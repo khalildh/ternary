@@ -1025,14 +1025,12 @@ fn bench_longctx(M: Model, c: Config) -> BenchResult {
             _put(r, key + ".nll", _mean(per))
             _put(r, key + ".nll_se", _se(per))
             _put(r, key + ".secs_per_window", _secs(t0) / float(K))
+            _put(r, key + ".hash", float(h))       # the windows' tokens: the compare tool pairs only equal hashes
             push(r.series, (key + ".nll", per))
         }
     }
-    let fo = []
-    for o in offs { push(fo, float(o)) }
-    push(r.series, ("longctx.offsets", fo))        # the windows' first tokens in the file
+    for i in 0..K { _put(r, format("longctx.offset.{}", i), float(offs[i])) }   # the windows' first tokens in the file
     _put(r, "longctx.seqs", float(K))
-    _put(r, "longctx.hash", float(h))              # the windows' tokens: compare only equal hashes
     return r
 }
 

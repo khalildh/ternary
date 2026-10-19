@@ -191,7 +191,7 @@ def test_longctx(ckpt, tmp_path):
     def drop(d):
         return {k: v for k, v in d.items() if "secs" not in k}
     assert drop(m) == drop(g["metrics"]) and c["series"] == g["series"]
-    offs = [int(o) for o in c["series"]["longctx.offsets"]]
+    offs = [int(m[f"longctx.offset.{i}"]) for i in range(2)]
     assert len(offs) == 2 and m["longctx.seqs"] == 2
     cfg, par = HD.load_params(str(ckpt))
     for mode in ("plain", "yarn"):

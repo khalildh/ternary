@@ -356,6 +356,7 @@ uv run python -m tern.compiler examples/hybrid_int_gen.tern -o build/hybrid_int_
 ./build/hybrid_int_gen runs/hybrid-int-d192-10m/step_04883 text="Once upon a time" n=100 temp=0.8 topk=40 seed=1 rows=4
 ./build/hybrid_int_gen runs/hybrid-int-d192-10m/step_04883 ids=0,412,9 check=/tmp/c   # decoder vs training forward
 ./build/hybrid_int_gen $CK tokenizer=data/mix/tokenizer.json text="..." tmax=4096 rope=yarn   # long context, YaRN RoPE
+./build/hybrid_int_gen $CK idsfile=win.npy tmax=8192 rope=yarn score=/tmp/s   # log p per position ("Scoring")
 uv run python -m chat --model runs/hybrid-int-d384-10m/step_04883                    # the chat harness (docs/chat.md)
 ```
 
@@ -433,6 +434,36 @@ Speed on that checkpoint (one row, greedy, 128 new tokens, `tmax` = prompt + 128
 
 (`split=256` runs the split attention from 257 positions: at 880-1008 positions ~5-10 % more tokens/s than `dn_attn`,
 so the crossover could move below 1024.)
+
+YaRN costs nothing per step: its tables are made once in `Dec.new_rope` (on the GPU path only the (Tmax, DH / 2, 2)
+tables, per position views bound to `dn_attn` / `dn_asc` like the plain table's), and the kernels are the same.
+On that checkpoint, an idle GPU, 128 greedy tokens: prompt 1900 (tmax 8192) 3.6 s and 505-509 tok/s for both,
+prompt 8000 18.0-18.1 s and 347-353 tok/s for both. `check=` at 8192 positions runs ~19 s per window for both (plus
+~1 GB of logits written). An earlier measurement of 8 windows that took 249 s (plain) and then 2254 s (YaRN)
+did not reproduce with the same binary and script (21 s per window for each): the GPU was shared at the time.
+
+**Scoring** (`score=PREFIX`): the prompt's tokens fed one by one (L − 1 steps: the last token is only a target, so a
+window of `tmax + 1` tokens fits), and after step t the log-probability of token t + 1 from the integer logits l (Q16)
+of row 0 (`Dec.logprob`): m = max l, lse = ln Σ_j exp((l_j − m) / 65536) in float64 (l_j − m exact, the sum the left
+fold in index order, the platform libm's exp / ln), log p = (l_y − m) / 65536 − lse. Written: `PREFIX.npy` (float64,
+L − 1) and `PREFIX_int.npy` (int64 (L − 1, 2): l_y and m, exact); printed: the sum of log p and the mean NLL. Nothing
+of the V logits leaves the step but these (`check=` writes them all: 1 GB per 8192-token window at V 32768).
+`idsfile=F.npy` (int64, rank 1) takes a long prompt. Tests (`tests/test_hybrid_decode.py` `test_score`,
+`test_score_real`): equal bit for bit to the same formula in numpy (`math.exp`, a sequential sum) on the reference
+decoder's logits (CPU, GPU matrix-vector step, split attention, GPU step, YaRN, the interpreter; a prompt of tmax + 1
+tokens), and on 300 positions of `runs/mix-d768-l12-v3-decay100m/step_268556` (plain and YaRN) on the logits `check=`
+saves. modelbench's `longctx` (docs/modelbench.md) is built on it.
+
+The logits are read back after every step (a GPU batch per step) and the float64 row reduction runs on the CPU: 8000
+positions score in 19.6 s against 18.0 s for the batched prefill (+9 %), plain and YaRN alike. 8 windows of 8192 book
+tokens (`data/mix/text/gutenberg.valid.txt`), plain and YaRN, take 171 s + 168 s, ~21 s per window including
+loading. Mean NLL by position bucket (nats) on those windows: plain RoPE climbs past the trained window T = 1024,
+YaRN (`yarn=8192`) stays flat at the cost of ~0.1 nat inside it:
+
+| positions | 0-256 | 256-512 | 512-1024 | 1024-2048 | 2048-4096 | 4096-6144 | 6144-8192 |
+|---|---|---|---|---|---|---|---|
+| plain | 3.815 | 3.633 | 3.592 | 4.464 | 5.318 | 5.645 | 5.703 |
+| YaRN 8192 | 3.915 | 3.751 | 3.712 | 3.733 | 3.670 | 3.745 | 3.661 |
 
 **KV cache per token** (all 4 layers, one sequence; the 10M checkpoints are KVQ 1; with KVQ 4 the int8 storage is
 the same and packed levels take 4 bits):
