@@ -149,6 +149,8 @@ class Head:
     def step(self, f, dlog):
         gW, gb = dlog.T @ f, dlog.sum(0)
         df = dlog @ self.W
+        if getattr(self, "frozen", False):
+            return df
         self.t += 1
         for i, (p, g) in enumerate(((self.W, gW), (self.b, gb))):
             self.m[i] = 0.9 * self.m[i] + 0.1 * g

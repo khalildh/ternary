@@ -22,6 +22,8 @@ PAIRS = {
     "shift": (("rot90", "digit"), ("inv", "digit")),
     # A and B share the input distribution (rotated digits), different labels
     "shared": (("rot90", "mod3"), ("rot90", "ge5")),
+    # rotated vs pixel-permuted digits: both need new first-layer features
+    "rp": (("rot90", "digit"), ("perm", "digit")),
 }
 
 KINDS = {

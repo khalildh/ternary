@@ -22,6 +22,7 @@ def main():
     ap.add_argument("--kinds", default="trit-f0,trit-f5,latent,float")
     ap.add_argument("--steps", default="150,500,1500")
     ap.add_argument("--out", default="mergelab/results")
+    ap.add_argument("--frozen-heads", action="store_true")
     args = ap.parse_args()
     data = load_mnist()
     up = Task("up", "up", "digit", data)
@@ -34,16 +35,22 @@ def main():
         t0 = time.time()
         rng = np.random.default_rng(100 + S)
         base = init_body(kind, rng, seed=100 + S, **kw)
-        train(base, [Head(10, rng)], [up], 2000, seed=100 + S)
+        hU = Head(10, rng)
+        train(base, [hU], [up], 2000, seed=100 + S)
         base0 = [t.copy() for t in base]
         Wb = [t.eff() for t in base0]
-        pA = evaluate_eff(Wb, probe(Wb, tA, 5), tA)[0]
-        pB = evaluate_eff(Wb, probe(Wb, tB, 6), tB)[0]
-        out = {"probe": [pA, pB], "steps": {}}
+        h0 = {"A": probe(Wb, tA, 5), "B": probe(Wb, tB, 6), "up": hU}
+        pA = evaluate_eff(Wb, h0["A"], tA)[0]
+        pB = evaluate_eff(Wb, h0["B"], tB)[0]
+        out = {"probe": [pA, pB], "frozen_heads": args.frozen_heads, "steps": {}}
 
         def fork(task, steps, seed):
             body = [t.copy(seed=seed * 7 + i) for i, t in enumerate(base)]
-            head = Head(task.k, np.random.default_rng(seed))
+            if args.frozen_heads:   # the skill must live in the body: heads = base probes, frozen
+                head = h0[task.name].copy()
+                head.frozen = True
+            else:
+                head = Head(task.k, np.random.default_rng(seed))
             train(body, [head], [task], steps, seed=seed)
             return body, head
 
@@ -75,7 +82,7 @@ def main():
             print(f"[{kname} {time.time() - t0:.0f}s] steps {steps}", json.dumps(r), flush=True)
         res["kinds"][kname] = out
     Path(args.out).mkdir(parents=True, exist_ok=True)
-    f = Path(args.out) / f"extra_{args.pair}_s{S}.json"
+    f = Path(args.out) / f"extra_{args.pair}{'_fh' if args.frozen_heads else ''}_s{S}.json"
     f.write_text(json.dumps(res, indent=1))
     print("wrote", f)
 

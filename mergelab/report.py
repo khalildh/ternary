@@ -16,7 +16,7 @@ KORDER = ["trit-f0", "trit-f0-slow", "trit-f5", "latent", "float"]
 def load():
     by = {}
     for f in sorted(DIR.glob("*_s*.json")):
-        if f.name.startswith("extra_"):
+        if f.name.startswith(("extra_", "lmc_")):
             continue
         d = json.loads(f.read_text())
         by.setdefault(d["pair"], []).append(d)
@@ -147,7 +147,75 @@ def main():
             rows.append(cells)
         print(table(rows, ["kind", "A vs B identity (L1/L2)", "base vs base2 identity", "sep. bases avg",
                            "sep. task", "aligned avg", "aligned task"]))
+        # paths with fresh probes
+        print()
+        rows = []
+        for k in kinds:
+            Rs = [r["kinds"][k] for r in runs]
+            for pk in Rs[0]["paths"]:
+                P = [R["paths"][pk] for R in Rs]
+                idx = [i for i, e in enumerate(P[0]) if "p_x" in e]
+                cells = []
+                for q in ("p_x", "p_y", "cp_x"):
+                    if q in P[0][idx[0]]:
+                        cells.append(q + ": " + " ".join(f"{mean([p[i][q][0] for p in P]) * 100:.0f}" for i in idx))
+                rows.append([k, pk, "; ".join(cells)])
+        print(table(rows, ["kind", "path", "re-probed acc at t = 0, .2, .5, .8, 1"]))
+
+
+def extra():
+    files = sorted(DIR.glob("extra_*.json"))
+    groups = {}
+    for f in files:
+        d = json.loads(f.read_text())
+        groups.setdefault(f.name.rsplit("_s", 1)[0], []).append(d)
+    for g, runs in groups.items():
+        print(f"\n## {g} ({len(runs)} seeds)\n")
+        rows = []
+        for k in KORDER:
+            if not all(k in r["kinds"] for r in runs):
+                continue
+            Ks = [r["kinds"][k] for r in runs]
+            for st in Ks[0]["steps"]:
+                Rs = [K["steps"][st] for K in Ks]
+                pr = [K["probe"] for K in Ks]
+                fa = mean([R["fork"][0] for R in Rs]) * 100
+                fb = mean([R["fork"][1] for R in Rs]) * 100
+                row0 = [k, st, f"{fa:.1f} / {fb:.1f}",
+                        f"{mean([R['code_moved'][0] for R in Rs]) * 100:.0f}% / {mean([R['code_moved'][2] for R in Rs]) * 100:.0f}%",
+                        f"{mean([R['eff_rel_norm'][0] for R in Rs]):.2f}"]
+                for mk in Rs[0]["merges"]:
+                    gA = mean([gain(R["merges"][mk]["A"], p[0], R["fork"][0]) for R, p in zip(Rs, pr)])
+                    gB = mean([gain(R["merges"][mk]["B"], p[1], R["fork"][1]) for R, p in zip(Rs, pr)])
+                    qA = mean([gain(R["merges"][mk]["probeA"], p[0], R["fork"][0]) for R, p in zip(Rs, pr)])
+                    qB = mean([gain(R["merges"][mk]["probeB"], p[1], R["fork"][1]) for R, p in zip(Rs, pr)])
+                    nA = mean([gain(R["merges"][mk]["A_with_null"], p[0], R["fork"][0]) for R, p in zip(Rs, pr)])
+                    rows.append(row0 + [mk, f"{gA:.0f} / {gB:.0f}", f"{qA:.0f} / {qB:.0f}", f"{nA:.0f}"])
+        print(table(rows, ["kind", "fork steps", "fork acc A / B", "codes moved A / null", "|dW|/|W| A",
+                           "merge", "gain kept A / B", "re-probed A / B", "A merged with null fork"]))
+
+
+def lmc():
+    runs = [json.loads(f.read_text()) for f in sorted(DIR.glob("lmc_*.json"))]
+    if not runs:
+        return
+    print(f"\n## lmc ({len(runs)} seeds), frozen heads, accuracy at t = 0, 0.1, ..., 1\n")
+    rows = []
+    for k in runs[0]["kinds"]:
+        for key in runs[0]["kinds"][k]:
+            if key == "probe":
+                continue
+            arr = np.array([r["kinds"][k][key] for r in runs]).mean(0) * 100
+            cell = "A: " + " ".join(f"{a:.0f}" for a in arr[:, 1])
+            if key.endswith("AB"):
+                cell += "; B: " + " ".join(f"{a:.0f}" for a in arr[:, 2])
+            rows.append([k, key, cell])
+        pr = np.mean([r["kinds"][k]["probe"] for r in runs], 0) * 100
+        rows.append([k, "base body + frozen heads", f"A {pr[0]:.1f}, B {pr[1]:.1f}"])
+    print(table(rows, ["kind", "path", "accuracy"]))
 
 
 if __name__ == "__main__":
     main()
+    extra()
+    lmc()
