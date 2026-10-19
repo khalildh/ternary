@@ -2525,6 +2525,90 @@ uv run --with scikit-learn --with scipy python -m triadic.gen_mnist run --out ru
     --sets "lp;lp,nbp;lp,nbp,diag;lp,nbp,diag,far;lp,nbp,diag,far,rowc;lp,nbp,diag,far,rowc,nbu,nb"
 ```
 
+## 61. Two follow-ups after RePR: label guidance by PMI, and codes trained to factorize PMI (`gen_sweep.py`, `gen_learn.py pmi`)
+
+RePR (Baade et al., arXiv:2610.20533) suggests two changes to section 60's generator. Both fail here; this section
+says why. Seeds: settings chosen on seeds 11-13, reported on 1-3 (mean +- sd); 20 samples per label; section 60's
+metrics (real digits: roughness 0.387, spread 17.8; new real digits sit 7.7 pixels from the nearest training digit).
+
+**Label guidance** (`tri_gen_digits.tern`'s 9th argument w). A second pair of memories without the label, (position,
+neighbours) and (position) for back-off, gives P_u; each pixel is sampled from log P_c + w (log P_c - log P_u) + lam
+log P_lp. The bracket is the information the label adds given the neighbourhood (RePR's eq. 13; the form of
+classifier-free guidance). Where the labelled context (label, position, neighbours) has no count, both terms drop
+one level, (label, position) against (position), so the bracket always compares contexts that differ by the label
+alone. Its reads are rounded to whole counts: cube crosstalk of 0.1-0.2 count would otherwise dominate the small
+probabilities in it (a value one memory never saw has 0.1 count of smoothing).
+
+| sampler | sharp | w | label accuracy | nearest | spread | roughness |
+|---|---|---|---|---|---|---|
+| `lam 1` (section 60) | 1 | - | **0.982 +- 0.008** | 8.6 +- 0.3 | 12.8 +- 0.6 | **0.378 +- 0.006** |
+| `lam 1` + guidance | 1 | 0.5 | 0.967 +- 0.028 | 10.9 +- 0.9 | 15.3 +- 1.2 | 0.416 +- 0.011 |
+| | 1 | 1 | 0.935 +- 0.033 | 14.4 +- 0.3 | 18.1 +- 0.2 | 0.463 +- 0.006 |
+| | 1 | 2 | 0.868 +- 0.025 | 20.7 +- 1.5 | 20.9 +- 0.5 | 0.553 +- 0.015 |
+| | 1 | 4 | 0.760 +- 0.017 | 26.9 +- 2.2 | 21.6 +- 1.5 | 0.614 +- 0.017 |
+| `lam 1` (section 60) | 2 | - | 0.997 +- 0.003 | 7.2 +- 0.3 | 8.0 +- 0.7 | 0.354 +- 0.005 |
+| `lam 1` + guidance | 2 | 1 | 0.952 +- 0.045 | 13.2 +- 0.3 | 12.3 +- 0.1 | 0.443 +- 0.009 |
+| guidance alone (lam 0) | 1 | 0 | 0.628 +- 0.037 | 17.5 +- 0.3 | 27.5 +- 0.2 | 0.494 +- 0.005 |
+| | 1 | 1 | 0.557 +- 0.025 | 26.2 +- 1.7 | 30.1 +- 0.7 | 0.595 +- 0.011 |
+| | 1 | 4 | 0.463 +- 0.130 | 33.4 +- 1.8 | 25.6 +- 0.7 | 0.646 +- 0.015 |
+| | 2 | 1 | 0.633 +- 0.049 | 25.3 +- 2.0 | 23.2 +- 0.4 | 0.578 +- 0.007 |
+
+Held-out loss of the guided model, exact counts (teacher forcing on the real held-out digits, nats per pixel):
+
+| w | -0.5 | -0.25 | 0 | 0.5 | 1 | 2 | 4 |
+|---|---|---|---|---|---|---|---|
+| lam 0 | 0.424 | **0.418** | 0.426 | 0.472 | 0.550 | 0.811 | 2.095 |
+| lam 1 | **0.475** | 0.482 | 0.497 | 0.542 | 0.604 | 0.771 | 1.272 |
+
+- **Guidance does not beat `lam 1`.** Every w > 0 lowers label accuracy, raises roughness and moves samples away
+  from the training digits, with or without the `lam` expert; the chosen w is 0, which is `lam 1` draw for draw.
+  The model itself gets worse, not only the samples, and the best weight is slightly negative: the labelled memory
+  is already overconfident, and pooling toward the unlabelled one helps.
+- **Why: the smoothing, in the sparse contexts.** A value neither context saw gets the bracket log((N_u + 3 alpha) /
+  (N_c + 3 alpha)) > 0 whenever the labelled context is the rarer one, and it always is (it is the unlabelled one
+  restricted to one label). So guidance raises values the label never produced, in proportion to how little it saw:
+  speckle. The bracket does carry the label on average (+0.05 to +0.13 nats at the true value, by the labelled
+  context's count), but not enough to pay for that; and `lam 1` already reads 0.98-0.997 as the label, which leaves
+  guidance little to gain. Classifier-free guidance works on smooth learned conditionals, not on smoothed counts.
+
+**Codes trained to factorize PMI** (`gen_learn.py` mode `pmi`). Two encoder MLPs, one per view ((label, position) and
+the neighbourhood), trained so that their inner product equals the views' PMI, log p(lp, nb) - log p(lp) - log p(nb),
+from the training counts with add-k smoothing over the whole 640 x 64 table (the target fixed, squared error over
+every cell; k 0.5 set in advance); then x, y = top-p of the two encoders' vectors in the memory, as the other modes.
+3 neighbours, seeds 0-2, sharp 1 (uniform guessing: ln 3 = 1.099 nats):
+
+| codes | held-out nats/pixel | lam 0: accuracy / nearest / spread / roughness | lam 1: accuracy / nearest / spread / roughness |
+|---|---|---|---|
+| chunk (random) | 0.745 +- 0.015 | 0.447 +- 0.054 / 20.3 / 30.4 / 0.515 | **0.970 +- 0.022** / 9.0 / 13.9 / 0.388 |
+| bp | 0.579 +- 0.021 | 0.138 +- 0.041 / 14.4 / 25.1 / 0.394 | 0.895 +- 0.023 / 8.7 / 12.6 / 0.313 |
+| sam | **0.548 +- 0.008** | 0.193 +- 0.050 / 13.9 / 24.4 / 0.388 | 0.928 +- 0.014 / 8.5 / 12.2 / 0.311 |
+| pmi | 1.128 +- 0.087 | 0.098 +- 0.003 / 21.4 / 30.2 / 0.292 | 0.545 +- 0.113 / 12.6 / 18.1 / 0.322 |
+
+add-k on seed 0 (k 0.01 / 0.1 / 0.5 / 2): held-out 1.343 / 0.991 / 1.152 / 0.973 nats per pixel; `lam 1` accuracy
+0.385 / 0.680 / 0.575 / 0.530; the encoders' fit to the target on seen cells, correlation 0.817 / 0.897 / 0.941 /
+0.959.
+
+- **The targets are too sparse to be useful.** The encoders fit them well (correlation 0.98 over all cells), but
+  87.8% of the 640 x 64 cells have no count and a third of the rest were seen once or twice (counts 1 / 2 / 3+: 2.5%
+  / 1.3% / 8.3% of cells): most of the target is the smoothing prior, and which cells rank highest changes with k.
+- **And the codes merge the contexts the memory needs apart.** PMI over these views is low-rank, and top-p
+  ternarization puts it on a few shared positions: the (label, position) codes overlap 0.43 of their positions on
+  average (random codes: 0.03), 617 distinct codes of 640, on 177 of the 300 positions. The memory no longer tells
+  labels or positions apart: held-out loss at or above uniform for every k, samples at chance without the label
+  expert (0.10) and 0.55 with it. bp and sam, trained on prediction, stay as section 60 found them (better
+  likelihood, worse samples, and over-smooth: roughness 0.31 against real digits' 0.39); random chunk codes remain
+  the best for generation. A stop-gradient on the target does not stop pooling: PMI rewards exactly the sharing that
+  loses the label.
+
+```sh
+uv run --with scikit-learn python -m triadic.gen_digits prep --out runs/gen_digits
+uv run --with scikit-learn python -m triadic.gen_sweep guidance --out runs/gen_digits --seeds 11,12,13   # choose w
+uv run --with scikit-learn python -m triadic.gen_sweep guidance --out runs/gen_digits --seeds 1,2,3      # report
+uv run --with scikit-learn python -m triadic.gen_sweep nll                                                # exact counts
+uv run python -m tern examples/tri_gen_digits.tern runs/gen_digits full 20 0 1 1 0 1 0.5   # ... sharp mix lam w
+uv run --with scikit-learn python -m triadic.gen_learn pmi 3 0 3000 0 0.5                  # mode k shifts steps seed add-k
+```
+
 ## Open
 
   writes into the deeper cubes (needs the backward pass through the layers above); a vectorized float exp.
