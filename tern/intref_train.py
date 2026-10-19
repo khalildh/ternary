@@ -133,11 +133,12 @@ class Tape:
 # ------------------------------------------------------------------ batched operations
 
 
-def inorm(x, g):
+def inorm(x, g, n=None):
     """intref.inorm that also returns the RMS: (q, a, rms) with rms = r << s in Q23
-    (real rms = rms / 2^23), and a = (m << 31) // (127 * rms) exactly as in intref.inorm."""
+    (real rms = rms / 2^23), and a = (m << 31) // (127 * rms) exactly as in intref.inorm.
+    n: the mean square's divisor (default the row length; the integer hybrid's base width D0, docs/grow.md)."""
     x = np.asarray(x, dtype=I64)
-    n = x.shape[-1]
+    n = n or x.shape[-1]
     v = R.sat(R.rshr(x * np.asarray(g, dtype=I64), R.F_G), 32)
     m = np.abs(v).max(axis=-1)
     s = np.maximum(R.bitlen(np.abs(x).max(axis=-1)) - NORM_BITS, 0)

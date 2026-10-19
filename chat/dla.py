@@ -68,12 +68,12 @@ def _heads_int(M, trace, l, t):
 def _heads_hybrid(cfg, par, trace, l, t):
     """The hybrid's layer l at position t: each head's share of its o projection, (H, D) real."""
     from tern import intref_hybrid as IH
-    c = IH.Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, 1, t + 1, cfg.CQ)
+    c = IH.Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, 1, t + 1, cfg.CQ, D0=cfg.D0)
     D, DH = c.D, c.DH
     table = IH.rope_table(c.T, DH)
     W8 = lambda n: IH.w8(par[n])                                            # noqa: E731
     x = _ints(trace.x[l][:t + 1])
-    hq, ha, _ = RT.inorm(x, np.asarray(par[f"{l}.ga"]).reshape(-1))
+    hq, ha, _ = RT.inorm(x, np.asarray(par[f"{l}.ga"]).reshape(-1), c.D0)
     qkv = IH.lin(hq, ha, W8(f"{l}.qkv"), par[f"{l}.qkv.e"], 20, IH.QKV_MAX)
     q = IH.rope(qkv[:, :D], c, table)
     k = IH.kv_quant(IH.rope(qkv[:, D:2 * D], c, table), c)
@@ -133,7 +133,7 @@ def dla(backend, trace, pos, target=None, pieces=None):
     xf = _ints(trace.x[-1][pos])
     v = R.sat(R.rshr(xf * g, R.F_G), 32)
     m = int(np.abs(v).max())
-    _, a, _ = RT.inorm(xf, g)
+    _, a, _ = RT.inorm(xf, g, _hybrid(backend)[0].D0 if I.kind_of(backend) == "hybrid" else None)
     a = int(a)
     kf = 127.0 * a / (m * 2.0 ** R.F_A) if m > 0 else 0.0
     w_t = E8[target] * (escale[target] / 2.0 ** 32)                       # the target's head row, real

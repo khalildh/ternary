@@ -200,7 +200,7 @@ class HybridRef:
         IH, RT, c0 = self.IH, self.RT, self.cfg
         toks = np.asarray(toks)
         B, T = toks.shape
-        c = IH.Cfg(c0.V, c0.D, c0.NL, c0.H, c0.F, c0.KVQ, B, T, c0.CQ)
+        c = IH.Cfg(c0.V, c0.D, c0.NL, c0.H, c0.F, c0.KVQ, B, T, c0.CQ, D0=c0.D0)
         D, N = c.D, B * T
         W, e, gn = self.W, self.e, self.g
         rec = {}
@@ -222,7 +222,7 @@ class HybridRef:
         else:
             x = np.asarray(x0, I64).reshape(N, D)
         for l in range(start, c.NL):
-            hq, ha, _ = RT.inorm(x, gn[f"{l}.ga"])
+            hq, ha, _ = RT.inorm(x, gn[f"{l}.ga"], c.D0)
             qkv = IH.lin(hq, ha, W[f"{l}.qkv"], e[f"{l}.qkv"], 20, IH.QKV_MAX)
             q = IH.rope(qkv[:, :D], c, self.table)
             k = IH.kv_quant(IH.rope(qkv[:, D:2 * D], c, self.table), c)
@@ -231,14 +231,14 @@ class HybridRef:
             o8, ao = IH.quant(O)
             y = hook(f"{l}.attn", IH.lin(o8, ao, W[f"{l}.o"], e[f"{l}.o"], 16, IH.I32MAX))
             xm = hook(f"{l}.mid", IH.clampc(x + y, IH.I32MAX))          # = lin(..., res=x)
-            mq, ma, _ = RT.inorm(xm, gn[f"{l}.gm"])
+            mq, ma, _ = RT.inorm(xm, gn[f"{l}.gm"], c.D0)
             p = IH.lin(mq, ma, W[f"{l}.xy"], e[f"{l}.xy"], 16, IH.P_MAX)
             c8, ac, _ = IH.codes(p, c)
             c8 = hidden(f"{l}.hidden", c8)
             xy, axy = IH.pair(c8, ac, c)
             # IH.cube with its addition split off
             acc = IH.mm(xy, np.asarray(W[f"{l}.C"]).T)
-            a2 = IH.rshr(axy * IH.sqd(D), 14)
+            a2 = IH.rshr(axy * IH.sqd(c.D0), 14)
             mult = IH.rshr(a2[:, None] * e[f"{l}.C"][None, :], 34)
             y = hook(f"{l}.ffn", IH.clampc(IH.rshr(acc * mult, 22), IH.I32MAX))
             x = hook(f"{l}.resid", IH.clampc(xm + y, IH.I32MAX))
@@ -246,7 +246,7 @@ class HybridRef:
         if want is not None:
             x = x[:, want]
         x = x.reshape(-1, D)
-        fq, fa, _ = RT.inorm(x, gn["gf"])
+        fq, fa, _ = RT.inorm(x, gn["gf"], c.D0)
         return IH.lin(fq, fa, W["E"], e["E"], 16, IH.I32MAX).reshape(B, -1, c.V), rec
 
 

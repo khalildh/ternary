@@ -126,16 +126,16 @@ def ffn_hybrid(cfg, par, lin):
     from tern import intref_hybrid as IH
     from tern import intref_train as RT
     T, D, F = len(lin.ids), cfg.D, cfg.F
-    c = IH.Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, 1, T, cfg.CQ)
+    c = IH.Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, 1, T, cfg.CQ, D0=cfg.D0)
     real = lambda n: IH.w8(par[n]).astype(np.float64) * (par[n + ".e"].astype(np.float64) / 2.0 ** 32)[:, None]
     out = []
     for l in range(cfg.NL):
         xm = np.rint(lin.mid[l] * Q16).astype(np.int64)
-        mq, ma, _ = RT.inorm(xm, par[f"{l}.gm"])
+        mq, ma, _ = RT.inorm(xm, par[f"{l}.gm"], c.D0)
         p = IH.lin(mq, ma, IH.w8(par[f"{l}.xy"]), par[f"{l}.xy.e"], 16, IH.P_MAX)
         c8, ac, _ = IH.codes(p, c)
         _, axy = IH.pair(c8, ac, c)
-        a2 = IH.rshr(axy * IH.sqd(D), 14)
+        a2 = IH.rshr(axy * IH.sqd(c.D0), 14)
         mult = IH.rshr(a2[:, None] * par[f"{l}.C.e"].astype(np.int64)[None, :], 34) / 2.0 ** 38   # (T, D) real
         C8 = IH.w8(par[f"{l}.C"]).astype(np.float64).reshape(D, F, F)                           # [d, i, j]
         cx, cy = c8[:, :F].astype(np.float64), c8[:, F:].astype(np.float64)
@@ -382,25 +382,25 @@ def ablate_hybrid(cfg, par, ids, zero):
     from tern import intref_hybrid as IH
     from tern import intref_train as RT
     T, D = len(ids), cfg.D
-    c = IH.Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, 1, T, cfg.CQ)
+    c = IH.Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, 1, T, cfg.CQ, D0=cfg.D0)
     tr = IH.Trainer(c, par)
     x = IH.embed(tr.W8("E"), tr.e("E"), np.asarray(ids, np.int64))
     for l in range(cfg.NL):
-        hq, ha, _ = RT.inorm(x, tr.g(f"{l}.ga"))
+        hq, ha, _ = RT.inorm(x, tr.g(f"{l}.ga"), c.D0)
         qkv = IH.lin(hq, ha, tr.W8(f"{l}.qkv"), tr.e(f"{l}.qkv"), 20, IH.QKV_MAX)
         q = IH.rope(qkv[:, :D], c, tr.table)
         k = IH.kv_quant(IH.rope(qkv[:, D:2 * D], c, tr.table), c)
         v = IH.kv_quant(qkv[:, 2 * D:], c)
         o8, ao = IH.quant(IH.attend(q, k, v, c))
         xm = IH.lin(o8, ao, tr.W8(f"{l}.o"), tr.e(f"{l}.o"), 16, IH.I32MAX, res=x)
-        mq, ma, _ = RT.inorm(xm, tr.g(f"{l}.gm"))
+        mq, ma, _ = RT.inorm(xm, tr.g(f"{l}.gm"), c.D0)
         p = IH.lin(mq, ma, tr.W8(f"{l}.xy"), tr.e(f"{l}.xy"), 16, IH.P_MAX)
         c8, ac, _ = IH.codes(p, c)
         if l in zero:
             c8 = np.where(zero[l], 0, c8)
         xy, axy = IH.pair(c8, ac, c)
         x = IH.cube(xy, axy, tr.W8(f"{l}.C"), tr.e(f"{l}.C"), xm, c)
-    fq, fa, _ = RT.inorm(x, tr.g("gf"))
+    fq, fa, _ = RT.inorm(x, tr.g("gf"), c.D0)
     return IH.lin(fq, fa, tr.W8("E"), tr.e("E"), 16, IH.I32MAX) / Q16
 
 

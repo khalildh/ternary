@@ -144,13 +144,13 @@ def hybrid_codes(cfg, par, l, mid):
     Trace.mid[l] (real): tern/intref_hybrid.py's forward ops; c8 / CQ is Trace.ffn[l] exactly."""
     from tern import intref_hybrid as IH
     from tern import intref_train as RT
-    c = IH.Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, 1, 1, cfg.CQ)
+    c = IH.Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, 1, 1, cfg.CQ, D0=cfg.D0)
     xm = np.rint(np.asarray(mid, np.float64) * Q16).astype(np.int64)
-    mq, ma, _ = RT.inorm(xm, par[f"{l}.gm"].reshape(-1))
+    mq, ma, _ = RT.inorm(xm, par[f"{l}.gm"].reshape(-1), c.D0)
     p = IH.lin(mq, ma, IH.w8(par[f"{l}.xy"]), par[f"{l}.xy.e"], 16, IH.P_MAX)
     c8, ac, _ = IH.codes(p, c)
     _, axy = IH.pair(c8, ac, c)
-    a2 = IH.rshr(axy * IH.sqd(c.D), 14)
+    a2 = IH.rshr(axy * IH.sqd(c.D0), 14)
     mult = a2.astype(np.float64)[:, None] * par[f"{l}.C.e"].astype(np.float64)[None, :] / 2.0 ** 34
     return c8, ac, mult
 
