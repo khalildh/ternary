@@ -967,9 +967,28 @@ Compiled tern, one thread, 180 s, test set, 3 seeds, wd = 30, `acc 5`, the chose
 
 ## What this means for the project
 
-- **As the main trainer: no.** At equal wall clock and memory, ES loses by 10 points at 200k
+- **ES as the main trainer: no.** At equal wall clock and memory, ES loses by 10 points at 200k
   weights and falls further behind with size. The latent-free optimizer with backprop is the
   right primary method; it also beat STE + Adam here (97.84% vs 97.53%) with a fraction of the state.
+- **Readout credit (rounds 7-9) is the one forward-only method that is competitive, but it does not
+  replace backprop yet.** What the rounds show, and what they do not:
+  - *Against integer straight-through backprop, in the all-trit, all-integer MLP, it wins at every depth*
+    (round 9 with `acc 5`, MNIST, compiled tern, 180 s, 3 seeds: 95.76 / 96.13 / 95.72 against
+    92.78 / 95.17 / 95.10 at 1 / 3 / 5 trit layers), and a step costs less than a backprop step at depth.
+  - *It does not beat the best backprop.* Float latent-free backprop on the same all-trit network
+    (round 8) reaches 97.49% at 3 layers, 1.4 points above the best integer readout-credit run, and in
+    float, backprop wins at 3 and 5 layers. The integer backprop baseline itself sits 2.3-3.7 points
+    below its float version (92.78 against 96.44 at one layer), so part of readout credit's integer lead
+    is a weak integer straight-through gradient (a 0/1 hinge subgradient, no scale Jacobian, shifted
+    errors), not only exact credit being better.
+  - *It does not use depth* (greedy stages; round 8), and its per-layer cost grows with the number of
+    classes: every layer has its own head, and scoring the moves costs about B·H·C per layer.
+  - *Beyond MNIST-sized MLPs it is only lightly tested.* `docs/research_q2_readout_credit.md` repeats
+    the integer comparison on Fashion-MNIST and runs a first next-character LM test (a fixed-window
+    trit MLP, no attention).
+  - So: keep latent-free backprop as the LLM trainer. Readout credit is the candidate where no backward
+    pass is wanted (forward kernels only, no stored activations across layers), and the integer
+    straight-through baseline is worth improving before the comparison is called settled.
 - **As a tuner: yes, when the workers run in parallel.** PBT beat random search and the default
   setting by 0.3 and 0.6 points. With the compute pooled into one run, the long run did better.
 - **Given time, ES keeps improving.** At 15 minutes block ES reached 91.5% (6.3 points behind),
@@ -1010,9 +1029,12 @@ Compiled tern, one thread, 180 s, test set, 3 seeds, wd = 30, `acc 5`, the chose
 
 ## Caveats
 
-One small MLP on one dataset, one 3-minute budget, 3 seeds (1 seed for the width table), tuned
-briefly and only for the gradient-free methods. Everything ran in numpy on a shared 2-core VM; MLX
-and the compiled tern trainer were not used, so absolute speeds are not those of an M-series Mac.
+Small MLPs on MNIST (Fashion-MNIST for round 3 and spot checks), one 3-minute budget, 3 seeds (1 seed
+for the width table), tuned briefly and mostly for the gradient-free methods (round 9's final setting
+was tuned for readout credit and is also backprop's best of those tried). Rounds 1-8 ran in numpy on a
+shared 2-core VM, so absolute speeds are not those of an M-series Mac; round 9 ran compiled tern on one
+thread. No round trains a transformer or a language model; see `docs/research_q2_readout_credit.md` for a
+first character-level test.
 The ES variants were not given the tricks of mature ES implementations (adaptive σ, momentum on the
 estimate, larger populations with weight sharing), which narrow but are not expected to close a
 gap of this size.
