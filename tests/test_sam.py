@@ -1,7 +1,8 @@
 """The Self-Assembling Motif (examples/sam.tern, docs/sam.md): the tern program against its numpy reference
 (sam/ref.py) bit for bit in every mode, compiled against interpreted, and the properties the paper proves or
 reports: interstream alignment decays by the decay alone, bp mode's drive is the gradient, and SAM learns; the same
-with trit weights trained by the latent-free trit update."""
+with trit weights trained by the latent-free trit update. The integer-only program (examples/sam_int.tern) against
+its spec (sam/intref.py), and the HTM benchmark's SAM autoencoder (htm/sam_ae.py)."""
 
 import subprocess
 import sys
@@ -10,12 +11,13 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from sam import ref
+from sam import intref, ref
 from tern import target
 from tern.compiler import build
 
 ROOT = Path(__file__).resolve().parent.parent
 PROG = ROOT / "examples" / "sam.tern"
+PROG_INT = ROOT / "examples" / "sam_int.tern"
 native = pytest.mark.skipif(
     not target.RUNS_COMPILED,
     reason="needs clang and an ARM64 target (macOS, or Linux natively or under qemu)",
@@ -44,8 +46,8 @@ def data(tmp_path_factory):
     return paths, arrays
 
 
-def run_tern(paths, *args, exe=None):
-    cmd = [exe] if exe else [sys.executable, "-m", "tern", str(PROG)]
+def run_tern(paths, *args, exe=None, prog=PROG):
+    cmd = [exe] if exe else [sys.executable, "-m", "tern", str(prog)]
     r = subprocess.run(cmd + paths + [str(a) for a in args], capture_output=True, text=True, cwd=ROOT,
                        timeout=600 * target.TIME_SCALE)
     assert r.returncode == 0, r.stderr
@@ -140,3 +142,102 @@ def test_sam_learns_with_trits(data):
     epochs, _, _ = parse(run_tern(paths, "sam", 12, "32,32", 1, 0.01, 1, 1, 6000))
     assert epochs[-1][0] < epochs[0][0] * 0.6
     assert epochs[-1][2] >= 0.5 * len(arrays[3])     # chance: 10%
+
+
+# ---------------------------------------------------------------- integer-only SAM
+
+
+@pytest.fixture(scope="module")
+def int_data(tmp_path_factory):
+    """the clusters as int8 pixels 0..16, like the digits'."""
+    d = tmp_path_factory.mktemp("sam_int")
+    xtr, ytr, xte, yte = blobs(1)
+    arrays = (np.round(xtr * 16).astype(np.int64), ytr, np.round(xte * 16).astype(np.int64), yte)
+    paths = [str(d / f) for f in ("xtr.npy", "ytr.npy", "xte.npy", "yte.npy")]
+    for p, a in zip(paths, arrays):
+        np.save(p, a.astype(np.int8) if a.ndim == 2 else a)
+    return paths, arrays
+
+
+def parse_int(lines):
+    """[(train correct, test correct, corr)] per epoch."""
+    out = []
+    for line in lines:
+        w = line.split()
+        if w[0] == "epoch":
+            corr = [int(v) for v in line.split("[")[1].rstrip("]").split(",")] if "corr" in line else None
+            out.append((int(w[3]), int(w[5]), corr))
+    return out
+
+
+# mode, epochs, hidden, seed, eta, gamma, step, decay, zshift
+INT_ARGS = {"sam": ("sam", 3, "24,16", 2, 3000, 100, 4, 10, 12), "bp": ("bp", 3, "24,16", 2, 3000, 100, 4, 10, 12),
+            "fa": ("fa", 3, "24,16", 2, 1500, 100, 4, 10, 10)}
+
+
+@pytest.mark.parametrize("mode", ["sam", "bp", "fa"])
+def test_int_matches_spec(int_data, mode):
+    paths, (xtr, ytr, xte, yte) = int_data
+    a = INT_ARGS[mode]
+    got = parse_int(run_tern(paths, *a, prog=PROG_INT))
+    cfg = intref.Config(mode=mode, hidden=[24, 16], seed=a[3], eta=a[4], gamma=a[5], step=a[6], decay=a[7], zshift=a[8])
+    rows = []
+    intref.train(cfg, xtr, ytr, xte, yte, a[1], log=rows.append)
+    assert [f"{mode} " + "epoch {}: train {} test {}".format(e, tr, te) + (f" corr {c}" if c is not None else "")
+            for e, (tr, te, c) in enumerate(got)] == rows
+
+
+@native
+def test_int_compiled_matches_interpreter(int_data, tmp_path):
+    paths, _ = int_data
+    exe = str(tmp_path / "sam_int")
+    build(PROG_INT.read_text(), exe, str(PROG_INT))
+    for mode in ("sam", "bp"):
+        assert run_tern(paths, *INT_ARGS[mode], exe=exe) == run_tern(paths, *INT_ARGS[mode], prog=PROG_INT)
+
+
+def test_int_sam_learns_and_aligns(int_data):
+    """the integer circuit self-assembles: V_{l+1} and Vb_l^T start uncorrelated and become aligned."""
+    paths, (_, _, _, yte) = int_data
+    rows = parse_int(run_tern(paths, "sam", 15, "32,32", 1, 3000, 100, 6, 10, 12, prog=PROG_INT))
+    assert max(abs(c) for c in rows[0][2]) < 100     # random at the start: correlation about 0
+    assert min(rows[-1][2]) > 300                     # 1000 = V_{l+1} = Vb_l^T
+    assert rows[-1][1] >= 0.25 * len(yte)             # chance: 10% (150 steps only)
+
+
+# ---------------------------------------------------------------- the HTM benchmark's SAM autoencoder
+
+
+def test_sam_ae_bp_drive_is_the_gradient():
+    """htm/sam_ae.py in bp mode: the drive on every W is minus the gradient of the mean squared error (finite
+    differences), so the bp detector is the backprop autoencoder of anomaly/model.py's shape."""
+    from htm.sam_ae import Net
+
+    net = Net("bp", seed=3, dims=(6, 5, 3, 5, 6))
+    x = np.random.default_rng(0).normal(0, 1, (4, 6))
+    loss = lambda: float(np.mean((net.forward(x)[1][-1] - x) ** 2))
+    dr = net.drives(x)
+    for l in range(net.L):
+        g = np.zeros_like(net.W[l])
+        for i in range(g.shape[0]):
+            for j in range(g.shape[1]):
+                w0 = net.W[l][i, j]
+                net.W[l][i, j] = w0 + 1e-6
+                up = loss()
+                net.W[l][i, j] = w0 - 1e-6
+                g[i, j] = (up - loss()) / 2e-6
+                net.W[l][i, j] = w0
+        assert np.allclose(dr[("W", l)], -g, atol=1e-6)
+
+
+def test_sam_ae_detects():
+    """a short series: every rule's scores are finite and the spikes stand out."""
+    from htm.sam_ae import ae_scores
+    from htm.series import make_series
+
+    s = make_series(0, n=3000, burn_in=600, change_at=2500, noise=0.02, kinds=("spike",))
+    for rule in ("sam", "bp"):
+        sc = ae_scores(s.x, 0, rule=rule)
+        assert np.isfinite(sc).all()
+        spikes = [sc[a : a + 48].max() for a, _, k in s.events]
+        assert np.median(spikes) > np.quantile(sc[1000:], 0.9)

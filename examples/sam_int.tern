@@ -1,0 +1,216 @@
+# Integer-only SAM: the Self-Assembling Motif (examples/sam.tern, docs/sam.md) with no floats at all. Trit inference
+# weights W trained by the latent-free trit update from SAM's local drive, an integer learning circuit (Wb, V, Vb),
+# int8 activations and errors, the integer softmax. Bit for bit the spec sam/intref.py (tests/test_sam.py).
+#
+#   uv run python -m tern examples/sam_int.tern xtr.npy ytr.npy xte.npy yte.npy [mode] [epochs] [hidden] [seed]
+#                                               [eta] [gamma] [step] [decay] [zshift]
+#
+# x: int8 (n, d) inputs (the digits' pixels 0..16), y: int64 (n) labels 0..9 (python -m sam.digits --int writes them).
+# mode: sam (default), bp (backprop through the trits), fa (Wb fixed random).
+#
+# q8(t): k = max(0, bitlen(max|t|) - 7), clamp(rshr(t, k), -127, 127) as int8: every layer's sums back to int8.
+#   forward    A_0 = x;  H_{l+1} = A_l @ W_l^T;  A_l = q8(relu(H_l)),  Z = q8(H_L)
+#   readout    e = iexp((Z - max Z) << ZSHIFT) (Q30), S = sum e, p = ((e << 24) + S / 2) // S (Q24),
+#              Ab_L = q8(onehot << 24 - p)
+#   backward   Ab_l = q8(Ab_{l+1} @ Wb_l^T)   (bp: q8(gate(H_l) * Ab_{l+1} @ W_l); fa: gated after q8)
+#   drives     dW_l = (gate(H_{l+1}) * q8(Ab_{l+1} @ Vb_l^T))^T @ A_l,  dWb_l = q8(A_l @ V_l^T)^T @ Ab_{l+1},
+#              dV_l = Ab_l^T @ A_l,  dVb_l = A_{l+1}^T @ Ab_{l+1}
+#   W step     the trit update on G = -rshr(dW, max(0, bitlen(max|dW|) - 30))
+#   circuit    P <- P + rshr(D, k) - rshr(P, DECAY), k = max(0, bitlen(max|D|) - STEP)
+import trit_update as U
+
+let argv = args()
+if len(argv) < 4 {
+    panic("usage: sam_int.tern xtr.npy ytr.npy xte.npy yte.npy [mode] [epochs] [hidden] [seed] [eta] [gamma] [step] [decay] [zshift]")
+}
+let MODE = "sam"
+let EPOCHS = 30
+let HIDDEN = [64, 64]
+let SEED = 1
+let ETA = 3000
+let GAMMA = 100
+let STEP = 6
+let DECAY = 10
+let ZSHIFT = 12
+if len(argv) > 4 { MODE = argv[4] }
+if len(argv) > 5 { EPOCHS = parse_int(argv[5]) }
+if len(argv) > 6 {
+    HIDDEN = []
+    for w in split(argv[6], ",") { push(HIDDEN, parse_int(w)) }
+}
+if len(argv) > 7 { SEED = parse_int(argv[7]) }
+if len(argv) > 8 { ETA = parse_int(argv[8]) }
+if len(argv) > 9 { GAMMA = parse_int(argv[9]) }
+if len(argv) > 10 { STEP = parse_int(argv[10]) }
+if len(argv) > 11 { DECAY = parse_int(argv[11]) }
+if len(argv) > 12 { ZSHIFT = parse_int(argv[12]) }
+if MODE != "sam" && MODE != "bp" && MODE != "fa" { panic(format("unknown mode {}", MODE)) }
+let BATCH = 32
+let NCLS = 10
+
+let xtr = load_tensor(argv[0], "int8", 2)
+let ytr = load_tensor(argv[1], "int64", 1)
+let xte = load_tensor(argv[2], "int8", 2)
+let yte = load_tensor(argv[3], "int64", 1)
+let N = shape(xtr)[0]
+
+fn bits(x) {                       # bit length of an int >= 0
+    let n = 0
+    let v = x
+    while v > 0 {
+        v = bit_shr(v, 1)
+        n = n + 1
+    }
+    return n
+}
+fn shr(t: tensor[int64, 2], k) -> tensor[int64, 2] {
+    if k <= 0 { return t }
+    return rshr(t, k)
+}
+fn q8(t: tensor[int64, 2]) -> tensor[int8, 2] {
+    let k = max(0, bits(tmax(tmax(abs(t)))) - 7)
+    return cast(clamp(shr(t, k), -127, 127), "int8")
+}
+fn gate(h: tensor[int64, 2], m: tensor[int8, 2]) -> tensor[int8, 2] { return where(gt(h, 0), m, 0) }
+fn ternary(r, c, seed, ctr) -> tensor[ptrit, 2] {
+    let u = rand32([r, c], seed, ctr)
+    return cast(cast(lt(u, 1431655765), "int64") * 2 - cast(lt(u, 2863311531), "int64"), "ptrit")
+}
+fn circuit(r, c, seed, ctr) -> tensor[int64, 2] { return floordiv(rand32([r, c], seed, ctr), 2097152) - 1024 }
+fn none() -> tensor[int64, 2] { return zeros("int64", [1, 1]) }
+# P <- P + rshr(D, k) - rshr(P, DECAY): the largest change about 2^STEP
+fn cstep(P: list[tensor[int64, 2]], l, D: tensor[int64, 2]) {
+    let k = max(0, bits(tmax(tmax(abs(D)))) - STEP)
+    P[l] = P[l] + shr(D, k) - shr(P[l], DECAY)
+}
+
+type Net = { W: list[tensor[ptrit, 2]], st: list[U.TState], Wb: list[tensor[int64, 2]], V: list[tensor[int64, 2]],
+             Vb: list[tensor[int64, 2]], L: int }
+
+fn net_new(d: list[int], seed) -> Net {
+    let L = len(d) - 1
+    let W: list[tensor[ptrit, 2]] = []
+    let st: list[U.TState] = []
+    let Wb: list[tensor[int64, 2]] = [none()]
+    let V: list[tensor[int64, 2]] = [none()]
+    let Vb: list[tensor[int64, 2]] = []
+    for l in 0..L {
+        push(W, ternary(d[l + 1], d[l], seed, 10 + l))
+        push(st, U.state(W[l], seed * 1000 + l))
+    }
+    for l in 1..L {
+        push(Wb, circuit(d[l], d[l + 1], seed, 20 + l))
+        push(V, circuit(d[l], d[l], seed, 30 + l))
+    }
+    for l in 0..L - 1 { push(Vb, circuit(d[l + 1], d[l + 1], seed, 40 + l)) }
+    return Net { W: W, st: st, Wb: Wb, V: V, Vb: Vb, L: L }
+}
+
+fn forward(n: Net, x: tensor[int8, 2]) -> (list[tensor[int64, 2]], list[tensor[int8, 2]]) {
+    let hs: list[tensor[int64, 2]] = [none()]
+    let acts: list[tensor[int8, 2]] = [x]
+    for l in 0..n.L {
+        let h = acts[l] @ transpose(n.W[l])
+        push(hs, h)
+        if l + 1 < n.L { push(acts, q8(max(h, 0))) } else { push(acts, q8(h)) }
+    }
+    return (hs, acts)
+}
+
+# the int8 error (onehot << 24 - p, requantized) and the correct count
+fn readout(z: tensor[int8, 2], y: tensor[int64, 1]) -> (tensor[int8, 2], int) {
+    let B = shape(z)[0]
+    let z64 = cast(z, "int64")
+    let e = iexp(shl(z64 - reshape(tmax(z64), [B, 1]), ZSHIFT))
+    let S = reshape(tsum(e), [B, 1])
+    let p = floordiv(shl(e, 24) + floordiv(S, 2), S)
+    let onehot = cast(eq(reshape(trange(NCLS), [1, NCLS]), reshape(y, [B, 1])), "int64")
+    return (q8(shl(onehot, 24) - p), tsum(cast(eq(targmax(z), y), "int64")))
+}
+
+fn train_step(n: Net, x: tensor[int8, 2], y: tensor[int64, 1]) -> int {
+    let L = n.L
+    let (hs, acts) = forward(n, x)
+    let (err, correct) = readout(acts[L], y)
+    let Ab: list[tensor[int8, 2]] = []
+    for l in 0..L + 1 { push(Ab, err) }
+    let l = L - 1
+    while l > 0 {
+        if MODE == "bp" {
+            Ab[l] = q8(where(gt(hs[l], 0), Ab[l + 1] @ n.W[l], 0))
+        } else {
+            Ab[l] = q8(Ab[l + 1] @ transpose(n.Wb[l]))
+            if MODE == "fa" { Ab[l] = gate(hs[l], Ab[l]) }
+        }
+        l = l - 1
+    }
+    # every drive from the pre-step weights: the circuit's first (they read W only through the activations)
+    let dWb: list[tensor[int64, 2]] = [none()]
+    let dV: list[tensor[int64, 2]] = [none()]
+    let dVb: list[tensor[int64, 2]] = []
+    if MODE == "sam" {
+        for j in 1..L {
+            push(dWb, transpose(q8(acts[j] @ transpose(n.V[j]))) @ Ab[j + 1])
+            push(dV, transpose(Ab[j]) @ acts[j])
+        }
+        for j in 0..L - 1 { push(dVb, transpose(acts[j + 1]) @ Ab[j + 1]) }
+    }
+    for j in 0..L {
+        let up = Ab[j + 1]
+        if MODE == "sam" && j + 1 < L { up = q8(up @ transpose(n.Vb[j])) }
+        if j + 1 < L { up = gate(hs[j + 1], up) }
+        let dW = transpose(up) @ acts[j]
+        let k = max(0, bits(tmax(tmax(abs(dW)))) - 30)
+        U.update(n.W[j], n.st[j], -shr(dW, k), ETA, GAMMA)
+    }
+    if MODE == "sam" {
+        for j in 1..L {
+            cstep(n.Wb, j, dWb[j])
+            cstep(n.V, j, dV[j])
+        }
+        for j in 0..L - 1 { cstep(n.Vb, j, dVb[j]) }
+    }
+    return correct
+}
+
+fn evaluate(n: Net, x: tensor[int8, 2], y: tensor[int64, 1]) -> int {
+    let (hs, acts) = forward(n, x)
+    return tsum(cast(eq(targmax(acts[n.L]), y), "int64"))
+}
+
+fn isq(v) { return isqrt(tensor([v], "int64"))[0] }
+
+# per interior splice, the correlation of V_{l+1} with Vb_l^T in 1/1000 (interstream alignment)
+fn corr(n: Net) -> list[int] {
+    let out: list[int] = []
+    for l in 0..n.L - 1 {
+        let a = n.V[l + 1]
+        let b = transpose(n.Vb[l])
+        let den = isq(tsum(tsum(a * a))) * isq(tsum(tsum(b * b)))
+        push(out, floordiv(tensor([tsum(tsum(a * b)) * 1000], "int64"), max(1, den))[0])
+    }
+    return out
+}
+
+let d = [shape(xtr)[1]]
+for h in HIDDEN { push(d, h) }
+push(d, NCLS)
+let net = net_new(d, SEED)
+print(format("sam_int: mode {}, widths {}, {} train, {} test, eta {} gamma {} step {} decay {} zshift {}", MODE, d, N,
+             shape(xte)[0], ETA, GAMMA, STEP, DECAY, ZSHIFT))
+for ep in 0..EPOCHS {
+    let perm = topk(rand32([N], SEED, 1000 + ep), N)
+    let cor = 0
+    let b = 0
+    while b + BATCH <= N {
+        let idx = perm[b..b + BATCH]
+        cor = cor + train_step(net, take(xtr, idx), take(ytr, idx))
+        b = b + BATCH
+    }
+    let te = evaluate(net, xte, yte)
+    if MODE == "sam" {
+        print(format("epoch {}: train {} test {} corr {}", ep, cor, te, corr(net)))
+    } else {
+        print(format("epoch {}: train {} test {}", ep, cor, te))
+    }
+}
