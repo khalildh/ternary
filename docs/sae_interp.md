@@ -1,5 +1,7 @@
 # Interpretability of the TopK, ternary and binary SAEs
 
+**Status: provisional** — every measurement here is one seed, ~4M training tokens (1M rows, 4 passes) on the non-decayed `runs/mix-d768-l12/step_07324`; the planned 50M-row SAEs (docs/sae.md) have not been trained, so the findings (including "SOTA-comparable") may change. See [research_status.md](research_status.md).
+
 How interpretable are the ternary-code SAEs of `sae/` (docs/sae.md) compared with a matched TopK SAE and a binary
 one, and does the sign help or hurt? A survey of how SAE interpretability is measured and improved (October 2026),
 the measurement harness built from it (`sae/interp.py`: LLM-free; `sae/autointerp.py`: LLM-scored), the options it

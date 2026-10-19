@@ -217,6 +217,7 @@ spec `tern/intref_hybrid.py`) is benchmarked from its training checkpoints (`RUN
 uv run --with pyarrow python -m bench.tasks              # once: the task files into data/tasks/ (~40 MB download)
 uv run python -m bench.run runs/RUN/step_NNNNN           # standard configuration, appends to runs/bench_hybrid.jsonl
 uv run python -m bench.run runs/RUN/step_NNNNN --quick   # while iterating: 200 items per task, 16 LM windows
+uv run python -m bench.run runs/RUN/step_NNNNN --sparse THR.npy   # sparse pairs (docs/integer_hybrid.md)
 uv run python -m bench.run --table                       # the table of every run so far
 uv run python -m tern examples/modelbench_compare.tern runs/bench_hybrid.jsonl --base 0   # paired differences
 ```
@@ -240,6 +241,9 @@ time, compiled CPU and GPU equal the interpreter). The decoder (`examples/hybrid
 training forward (`consistency.decoder_max_abs_diff` 0 on the real checkpoints too). `memory` counts the int8 copies
 the products read (8 bits per weight, a 32-bit scale per row, 32-bit gains); the checkpoint stores int16 masters for
 training. `state_kib@n` is the packed K / V cache (4 bits per 9-level entry, a 32-bit scale per head vector).
+`--sparse THR.npy` (adapter and `bench.run`; the chat checks too) zeroes the cube's weak pairs by per-pair thresholds
+in `score` and the decoder alike (docs/integer_hybrid.md "Sparse pairs"): the run's name gets ` sparse=THR`, and only
+the decoder is faster (`speed`'s `tg_tok_s`, `tpot_ms`); `score` stays a dense GEMM on the zeroed pair code.
 
 ### Tasks
 
@@ -315,7 +319,9 @@ match. The bigram's tasks are its first 500 items (standard errors ~2 %). The d7
 | mix-d768-l12-v2/step_65916 (constant lr) | 270M | 3.334 | 1.207 | 26.6 | 34.5 | 18.5 | 56.5 | **52.3** | 14.3 (640) | 70.1 | 43.4 | **59.1** | **25.0** | 39.0 | 10 | 4 | 59 |
 | mix-d768-l12-v3-decay15m/step_247804 (1B stable + 15M decay) | 1.015B | 3.003 | 1.087 | 27.5 | 41.0 | 17.7 | 57.5 | 50.6 | 21.2 (224) | 73.1 | 81.1 | 56.8 | 19.0 | 47.0 | **30** | 14 | 42 |
 | mix-d768-l12-v3-decay100m/step_268556 (1B stable + 100M decay) | 1.1B | **2.913** | **1.055** | 27.8 | **43.0** | 18.4 | **58.1** | 51.7 | **22.6 (190)** | **74.5** | **83.0** | **72.7** | 18.0 | 51.0 | 20 | **28** | 33 |
-| sft-v3-chat/step_19532 (chat SFT of the 100M decay) | +80M | 3.143 | 1.138 | **28.0** | 39.3 | 18.2 | 58.0 | 51.1 | 18.4 (427) | 73.0 | 62.3 | 70.5 | 18.0 | **57.0** | 16 | 26 | **16** |
+| sft-v3-chat/step_19532 (chat SFT of the 100M decay) | +80M | 3.143 | 1.138 | **28.0** | 39.3 | 18.2 | 58.0 | 51.1 | 18.4 (427) | 73.0 | 62.3 | 70.5 | 18.0 | **57.0** | 16 | 26 | 16 |
+| vlm3-s2/step_09034 (VLM stage 2 of the chat SFT, 10 % text) | +63M | 3.771 | 1.366 | **28.0** | 36.2 | **20.0** | 57.2 | 49.7 | 12.5 (2887) | 69.1 | 45.3 | 54.5 | 21.0 | 46.0 | 26 | **68** | 12 |
+| vlm3-s2mix/step_13917 (VLM stage 2, 35 % text replay) | +83M | 3.174 | 1.149 | 27.7 | 39.6 | 18.9 | 56.9 | 49.7 | 16.7 (550) | 72.0 | 52.8 | 63.6 | 16.0 | 49.0 | 26 | 64 | **11** |
 | standard error (base) | | 0.124 | | 0.4 | 1.0 | 1.1 | 1.2 | 1.4 | 0.5 | 0.6 | 6.8 | 7.6 | 3.9 | 4.7 | 4.6 | | |
 | chance | | | | 25 | 25 | 25 | 50 | 50 | 0 | 50 | 25 | 25 | 25 | 25 | | | |
 | GPT-3 Small 125M, zero-shot (Brown et al. 2020, Table H.1) | 300B | | | 33.7 | 43.6 | 26.6 | 64.6 | 52.0 | 42.7 (18.6) | | | | | | | | |
@@ -367,6 +373,16 @@ facts and the multiple choice about level (70.5 %, HellaSwag 28.0), a*b 51 -> 57
 0.33 -> 0.16) but stop no more often (26 %) and chat accuracy stays within the noise (16 %). Sampled replies follow
 the format (a greeting, a code block with `s[::-1]`) and drift off-topic within a sentence or two; greedy completions
 still loop.
+
+The VLM (docs/vlm.md) built on that chat model: stage 1 trains the projector only (26M tokens of COCO captions, its
+validation 2.756), stage 2 the projector and the model on LLaVA-Instruct conversations. With 10 % text-only chat in
+stage 2 (`vlm3-s2`, 37M tokens, validation 1.798) the text skills fall: held-out loss 3.143 -> 3.771, LAMBADA 18.4 ->
+12.5, capitals 62 -> 45 %, facts 70.5 -> 54.5 %, while replies stop on `<|end|>` far more often (26 -> 68 %). Stage 2
+again from stage 1 with 35 % text replay (`vlm3-s2mix`: the same 37M image tokens + 10M tokens of the chat SFT's
+documents + 10M fresh pretraining tokens, `data/vlm/stage2-mix`) reaches the same image validation (1.802) and keeps
+most of the text: loss 3.174 (chat model 3.143), LAMBADA 16.7, BLiMP 72.0, facts 63.6 %, capitals 52.8 %, stop 64 %,
+rep4 0.11. Its captions of held-out val2017 images name the main objects and scene (a bear on a green field, a skier
+on a snow-covered slope, a red double-decker bus on a city street) and still invent or repeat details.
 
 ## Sources
 

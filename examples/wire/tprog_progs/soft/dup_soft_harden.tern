@@ -1,0 +1,27 @@
+# `dup_soft` (examples/wire/tprog_models/dup_soft.txt, soft attention) decompiled by
+# examples/wire/tprog_soft.tern, strategy `harden` (docs/wire_transformer_programs.md, "Soft attention").
+# Generated: do not edit. examples/wire/tprog_soft_verify.tern runs it against the model on every input.
+
+fn program(tok: list[int]) -> list[int] {
+    let n = len(tok)
+    let pos: list[int] = []
+    for i in 0..n { push(pos, i) }
+    # layer 1 copy head: each query copies tok from the first key with true
+    let copy0: list[int] = []
+    for q in 0..n {
+        let j = 0
+        push(copy0, tok[j])
+    }
+    # readout: a lookup table over (tok[q], copy0[q])
+    let table = [1, 0, 0, 0, -1, 0, 1, 0, 0, -1, 0, 0, 1, 0, -1, 0, 0, 0, 1, -1, -1, -1, -1, -1, -1]
+    # the trit weights behind it: 4 ReGLU units and the readout (class = the first top logit)
+    #   u0 = (1) * relu([tok == 3] + [copy0 == 0] + [copy0 == 1] + [copy0 == 2] - 1)
+    #   u1 = ([tok == 1]) * relu([tok == 1] + [copy0 == 0] + [copy0 == 2] + [copy0 == 3] - 1)
+    #   u2 = (-1) * relu([tok == 2] + [copy0 == 0] + [copy0 == 1] + [copy0 == 3] - 1)
+    #   u3 = (1) * relu([tok == 0] + [copy0 == 1] + [copy0 == 2] + [copy0 == 3] - 1)
+    #   logit[0] = - [copy0 == 3]
+    #   logit[1] = - u0 - u1 + u2 - u3 + [copy0 == 0] + [copy0 == 1] + [copy0 == 2]
+    let out: list[int] = []
+    for q in 0..n { push(out, table[tok[q] * 5 + copy0[q]]) }
+    return out
+}

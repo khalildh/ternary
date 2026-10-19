@@ -1,5 +1,7 @@
 # Natural language autoencoders (NLA-lite)
 
+**Status: provisional** — every number below is from tiny random models; Claude's verbalizer was compared only against a template-trained AR on one. On a small *trained* model (d 64, 2 layers, 410k tokens, built for the audit) the template pipeline reaches held-out FVE 0.47 / 0.59 (every sample / best of 3) against ~0.05 / 0.11 for its random init, with the logit lens alone still ahead (0.66). No run on the repo's trained checkpoints or with Claude on a trained model exists. See [research_status.md](research_status.md).
+
 `chat/nla.py` explains single residual-stream activations of this repo's integer models in words and measures how much
 of the activation an explanation actually carries. It follows Anthropic's *Natural Language Autoencoders* (2026,
 <https://transformer-circuits.pub/2026/nla/>) in a reduced form ("NLA-lite"), and uses the warning of *Train the Model,

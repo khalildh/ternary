@@ -1,7 +1,8 @@
 """examples/wire/tprog*.tern: ternary transformer programs (docs/wire_transformer_programs.md). The
 tern tests (hard-attention forward pass on hand-built trit models, the decompiler on them, the
 committed trained models against their committed decompiled programs) pass interpreted and
-compiled, and tprog_verify.tern reports full fidelity for every hard-attention model."""
+compiled, and tprog_verify.tern reports full fidelity for every model (soft attention included:
+tests/test_tprog_soft.py)."""
 
 import re
 import subprocess
@@ -43,6 +44,5 @@ def test_verify_full_fidelity():
     assert r.returncode == 0, r.stderr
     rows = re.findall(r"^(\w+): fidelity (\d+) / (\d+)", r.stdout, re.M)
     assert {t for t, _, _ in rows} >= {"reverse", "hist", "sort", "nsum", "reverse_full", "nsum_soft"}, r.stdout
-    for tag, same, n in rows:
-        if not tag.endswith("_soft"):          # soft models are decompiled with hard attention
-            assert same == n, f"{tag}: {r.stdout}"
+    for tag, same, n in rows:                  # soft models too: tprog_soft.tern decompiles them exactly
+        assert same == n, f"{tag}: {r.stdout}"

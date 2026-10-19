@@ -1,0 +1,127 @@
+# The trit update's GPU kernel (tern/gpu/iops.tern tu_update; the hand-written tern/metal/iops.metal has the same
+# formula) launched directly, step after step, against the CPU update (examples/trit_update.tern `update`, which
+# tests/test_ptrit.py pins bit for bit to the spec tern/intref_update.py), at every accumulator format: frac F = 0
+# (whole levels) and the finer accumulators F = 2, 5 (docs/integer_update.md "Finer accumulators").
+# Each case runs its own chain: the kernel's trits and accumulators feed its next step, so any difference carries
+# on. K and S come from the CPU state's statistics, the PRNG key is computed here (prng_key, printed: the test
+# checks it against tern/intref_bwd.py).
+# tests/test_gpu_tu.py runs tern/gpu/iops.tern + this file in the interpreter (the kernel's reference semantics),
+# in the PTX simulator (TERN_GPUK_BACKEND=ptx), compiled through the fake CUDA driver on Linux, and compiled with
+# Metal on Apple Silicon: equal outputs, every check ok. Argument: size (0: small shapes, for the simulators; 1: more)
+
+import trit_update as U
+
+let argv = args()
+let size = 0
+if len(argv) > 0 { size = parse_int(argv[0]) }
+
+let M32 = 4294967295
+
+fn cdiv(a, b) { return (a + b - 1) / b }
+fn mod(a, n) {
+    let r = a % n
+    if r < 0 { r = r + n }
+    return r
+}
+fn fdiv(a, n) { return (a - mod(a, n)) / n }
+
+fn check(name, ok) {
+    if ok { print(name, "ok") } else { print(name, "FAIL") }
+}
+
+# x * m mod 2^32 for x, m < 2^32 (tern ints hold 40 trits, not the 64-bit product)
+fn mul32(x, m) {
+    let lo = x * bit_and(m, 65535)
+    let hi = bit_and(x * bit_shr(m, 16), 65535)
+    return bit_and(lo + hi * 65536, M32)
+}
+fn lowbias(v) {
+    let x = bit_and(v, M32)
+    x = bit_xor(x, bit_shr(x, 16))
+    x = mul32(x, 2146121005)
+    x = bit_xor(x, bit_shr(x, 15))
+    x = mul32(x, 2221713035)
+    return bit_xor(x, bit_shr(x, 16))
+}
+# the step key of the update's PRNG stream (tern/intref_bwd.py prng_key)
+fn prng_key(seed, t) { return bit_xor(lowbias(bit_xor(bit_and(seed, M32), lowbias(t))), bit_shr(seed, 32)) }
+
+# dense trits (R x C, int8) -> the ptrit index bytes (blocks of 64 rows, groups of 3 columns: sum (t + 1) 3^j)
+fn pack(W, R, C, groups) {
+    let idx = zeros("int8", [cdiv(R, 64) * groups * 64])
+    for r in 0..R {
+        for g in 0..groups {
+            let e = 0
+            let p = 1
+            for j in 0..3 {
+                let c = 3 * g + j
+                let t = 0
+                if c < C { t = W[r][c] }
+                e = e + (t + 1) * p
+                p = p * 3
+            }
+            idx[(fdiv(r, 64) * groups + g) * 64 + mod(r, 64)] = e
+        }
+    }
+    return idx
+}
+fn unpack(idx, R, C, groups) {
+    let W = zeros("int8", [R, C])
+    for r in 0..R {
+        for g in 0..groups {
+            let e = idx[(fdiv(r, 64) * groups + g) * 64 + mod(r, 64)]
+            for j in 0..3 {
+                let c = 3 * g + j
+                if c < C { W[r][c] = mod(e, 3) - 1 }
+                e = fdiv(e, 3)
+            }
+        }
+    }
+    return W
+}
+
+# scales: the gradient's range per step (1: the whole int32 range; 1 after 1000s: a spike that saturates)
+fn case(name, R, C, F, scales) {
+    let w0 = cast(floordiv(rand32([R, C], R * 7 + C, 1), 1431655766) - 1, "int8")
+    let wt = cast(cast(w0, "trit"), "ptrit")
+    let seed = 123456789 + R * 4294967296
+    let st = U.state_frac(wt, seed, F)
+    let Wk = contiguous(w0 + 0)
+    let Ak = zeros("int8", [R * C])
+    let groups = cdiv(C, 3)
+    let ok = true
+    let flips = 0
+    for t in 1..len(scales) + 1 {
+        let eta = 7864 * 8 * t
+        let gamma = 200 * t
+        let G = (rand32([R, C], 77, t) - 2147483648) / scales[t - 1]
+        let fc = U.update(wt, st, G, eta, gamma)
+        let s = U.stats(st)
+        let key = prng_key(seed, s[0])
+        let idx = pack(Wk, R, C, groups)
+        let slot = zeros("int32", [8])
+        launch(tu_update, [cdiv(groups, 32), cdiv(R, 8)], idx, Ak, contiguous(reshape(G, [R * C])), R, C, groups,
+               groups, s[3], s[4], key, 65536 - gamma, 1, F, slot)
+        Wk = unpack(idx, R, C, groups)
+        let same = (Wk == cast(wt, "int8")) & (cast(Ak, "int64") == tensor_of(U.acc_ints(st))) & slot[2] == fc
+        if -same { ok = false }
+        flips = flips + fc
+        print(name, "step", s[0], "key", key, "flips", fc, "K", s[3], "S", s[4])
+    }
+    check(format("tu_update {} {}x{} F={} flips {}", name, R, C, F, flips), ok)
+    # the accumulators hold values finer than whole levels (F > 0) and stay in the clip
+    let lo = -4 * bit_shl(1, F)
+    let hi = min(4 * bit_shl(1, F), 127)
+    check(format("tu_update {} range", name), tmin(Ak) >= lo & tmax(Ak) <= hi)
+}
+
+case("a", 5, 7, 0, [1, 1, 1, 1])
+case("b", 5, 7, 5, [1000, 1000, 1000, 1000, 1000])
+case("c", 1, 1, 5, [1000, 1000, 1000])
+case("d", 64, 3, 2, [1000, 1000, 1000])
+case("e", 9, 40, 5, [30, 30, 30, 1, 30])           # step 4: a full-range gradient after small ones
+if size > 0 {
+    case("f", 66, 129, 5, [1000000, 1000000, 1000000, 1, 1000000, 1000000])
+    case("g", 130, 67, 0, [30, 30, 30, 30, 30])
+    case("h", 130, 67, 3, [30, 30, 30, 30, 30])
+}

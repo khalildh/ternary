@@ -349,6 +349,26 @@ fn inference_only(X: Ctx) {
     if X.gpu & len(SHARED_W) == 0 { push(SHARED_W, X.G) }
 }
 
+# Sparse pairs (inference; tern/intref_hybrid.py sparse_pairs, docs/integer_hybrid.md "Sparse pairs"): with
+# thresholds set (set_sparse), every forward's cube keeps pair k of row n iff |xy[n, k]| a_xy[n] >= thr[l, k]
+# (int64), else xy[n, k] := 0 before the C product. The CPU path zeroes them (rows of the decoder, T = 1: gathers
+# only the kept rows of C^T, take_wsum), the GPU path zeroes them in the pair code (pair_mask) before the GEMM; the
+# decoder's matrix-vector step reads only the kept rows (examples/hybrid_int_decode.tern). One set for every context.
+let SPARSE: list[tensor[int64, 1]] = []           # per layer: the thresholds (F^2) int64
+let SPCT: list[tensor[int8, 2]] = []              # (the CPU decoder) per layer: C^T (F^2 x D) int8, made when first used
+fn set_sparse(c: Cfg, thr: tensor[int64, 2]) {
+    if len(thr) != c.NL | shape(thr)[1] != c.F * c.F {
+        panic(format("hybrid_int_model: sparse thresholds of shape {}, want [{}, {}]", shape(thr), c.NL, c.F * c.F))
+    }
+    for l in 0..c.NL { push(SPARSE, contiguous(thr[l])) }
+}
+fn sparse() -> logic { return len(SPARSE) > 0 }
+fn sparse_ct(l, M: Mat) -> tensor[int8, 2] {
+    while len(SPCT) <= l { push(SPCT, zeros("int8", [0, 0])) }
+    if len(SPCT[l]) == 0 { SPCT[l] = contiguous(transpose(M.W)) }
+    return SPCT[l]
+}
+
 fn gbufs(c: Cfg, N, KP, gpu: logic) -> GBufs {
     if -gpu {
         return GBufs { S: zeros("int64", [0]), DPS: zeros("int32", [0]), DS: zeros("int64", [0]), O32: zeros("int32", [0, 0]),
@@ -628,10 +648,26 @@ fn codes(X: Ctx, l) {
 
 # x' = clamp(xm + rshr(acc rshr(a' e, 34), 22)), acc = xy16 C8^T, a' = rshr(a_xy sqrt(D)_Q14, 14)
 fn cube(X: Ctx, l, M: Mat) {
-    let acc = X.XY[l] @ transpose(M.W)
+    let acc = cube_acc(X, l, M)
     let a2 = rshr(X.AXY[l] * X.sqd, 14)
     let y = clampc(rshr(acc * rshr(col(a2) * M.e, 34), 22), HI32, 1)
     assign(X.X[l + 1], cast(clampc(cast(X.XM[l], "int64") + y, HI32, 1), "int32"))
+}
+
+# acc = xy16 C8^T, with sparse pairs (set_sparse) the pairs below their thresholds zeroed: in decoding contexts (T =
+# 1) a weighted gather of the kept rows of C^T (take_wsum over the K = most kept of a row, padded with weight 0)
+fn cube_acc(X: Ctx, l, M: Mat) -> tensor[int64, 2] {
+    if len(SPARSE) == 0 { return X.XY[l] @ transpose(M.W) }
+    let FF = X.cfg.F * X.cfg.F
+    let xy = cast(X.XY[l], "int64")
+    let xs = where(ge(abs(xy) * col(X.AXY[l]), SPARSE[l]), xy, 0)
+    if X.cfg.T > 1 { return cast(xs, "int16") @ transpose(M.W) }
+    let nz = cast(ne(xs, 0), "int64")
+    let K = tmax(tsum(nz))
+    if K == 0 { return zeros("int64", [X.N, X.cfg.D]) }
+    let idx = topk(nz, K)
+    let w = take(reshape(xs, [X.N * FF]), idx + col(range_t(X.N) * FF))
+    return take_wsum(sparse_ct(l, M), idx, w)
 }
 
 # ln(S / 2^30) in Q16 (examples/int_tensor.tern iln, tern/intref_train.py iln)
@@ -1070,6 +1106,16 @@ fn gpair(X: Ctx, l, rows) {
     }
 }
 
+# gpair, then (sparse pairs) the pairs below their thresholds zeroed in XH[l]
+fn gpair_fwd(X: Ctx, l, rows) {
+    gpair(X, l, rows)
+    if sparse() {
+        let F = X.cfg.F
+        launch(K.pair_mask, cdiv(rows * F * F, 256), X.C8[l], X.G.XH[l], X.AXY[l], SPARSE[l], rows, F, pair_cols(X),
+               pair_kp(X))
+    }
+}
+
 # y = clamp(rshr(acc rshr(a e, 24), s2), +-lim) [+ res] of the halves ah (N x n, rows of p64(n)) and matrix i (out x n)
 # into out (N x out)
 fn glin(X: Ctx, ah: tensor[int16, 1], a: tensor[int64, 1], i, M: Mat, out: tensor[int32, 2], res: tensor[int32, 2],
@@ -1150,7 +1196,7 @@ fn gpu_run(X: Ctx, P: Params, tok: tensor[int64, 1], emb: logic, head: logic) {
     for l in 0..c.NL {
         launch(K.norm_fwd, cdiv(N * 32, 256), X.X[l], P.gains[gi(l, 0)].g, G.AH[3 * l], X.HA[l], D, c.D0, N, ld)
         glin(X, G.AH[3 * l], X.HA[l], mi(l, 0), P.mats[mi(l, 0)], X.RAW, none, [20, QKV_MAX, 0])
-        launch(K.rope_tern, cdiv(N * c.H, 64), X.RAW, X.QKV[l], X.rope.tab, G.SKV[l], G.KN[l], N, T, c.H, X.DH,
+        launch(K.rope_tern, cdiv(N * c.H, 64), X.RAW, X.QKV[l], X.rope.tab, X.rope.tab, G.SKV[l], G.KN[l], N, T, c.H, X.DH,
                c.KVQ, G.SAT)
         let PRf = reshape(X.PR[l], [-1])
         launch(K.attn_s, [cdiv(T, 32), cdiv(T, 32), BH], X.QKV[l], G.KN[l], G.SKV[l], G.S, G.Z32, G.SAT, T, c.H, X.DH, 0,
@@ -1162,7 +1208,7 @@ fn gpu_run(X: Ctx, P: Params, tok: tensor[int64, 1], emb: logic, head: logic) {
         launch(K.norm_fwd, cdiv(N * 32, 256), X.XM[l], P.gains[gi(l, 1)].g, G.AH[3 * l + 2], X.MA[l], D, c.D0, N, ld)
         glin(X, G.AH[3 * l + 2], X.MA[l], mi(l, 2), P.mats[mi(l, 2)], X.PC[l], none, [16, P_MAX, 0])
         launch(K.codes, cdiv(N, 64), X.PC[l], X.C8[l], X.AC[l], X.NC[l], X.AXY[l], G.A2[l], N, F, X.sqd, c.CQ)
-        gpair(X, l, N)
+        gpair_fwd(X, l, N)
         gcube(X, l, P.mats[mi(l, 3)])
     }
     if -head { return () }

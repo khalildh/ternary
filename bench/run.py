@@ -5,6 +5,7 @@ runs/bench_hybrid.jsonl, then the table of every run in the file (docs/modelbenc
 
     uv run python -m bench.run runs/RUN/step_NNNNN [more checkpoints]     # the standard configuration (~30-40 min each)
     uv run python -m bench.run CKPT --quick                               # 200 items per task, 16 LM windows (~3 min)
+    uv run python -m bench.run CKPT --sparse THR.npy                      # sparse pairs (docs/integer_hybrid.md)
     uv run python -m bench.run --bigram                                   # the bigram floor (500 items per task)
     uv run python -m bench.run --table                                    # only print the table
     uv run python -m tern examples/modelbench_compare.tern runs/bench_hybrid.jsonl --base 0   # paired differences
@@ -93,13 +94,13 @@ def quick_args(a):
 
 def bench_ckpt(ckpt, a):
     exe = build(ROOT / "build" / "modelbench_hybrid", ADAPTER, ADAPTER_SOURCES)
-    name = label(ckpt) + (" (quick)" if a.quick else "")
+    name = label(ckpt) + (f" sparse={Path(a.sparse).stem}" if a.sparse else "") + (" (quick)" if a.quick else "")
     cmd = [str(exe), str(ckpt), *STANDARD, "--tasks", ",".join(task_files()), "--name", name, "--commit", commit(),
-           *quick_args(a)]
+           *quick_args(a), *(["--sparse", str(a.sparse)] if a.sparse else [])]
     rec = run_bench(cmd, a.device, ROOT / "build" / "bench_run.tmp.jsonl")
     if not a.no_chat:
         from .chat_checks import run_checks
-        ch = run_checks(ckpt, device="cpu" if a.device == "cpu" else "gpu", max_new=a.max_new)
+        ch = run_checks(ckpt, device="cpu" if a.device == "cpu" else "gpu", max_new=a.max_new, sparse=a.sparse)
         rec["metrics"].update(ch["metrics"])
         rec["series"].update(ch["series"])
         rec["chat_replies"] = ch["replies"]
@@ -153,6 +154,8 @@ def main(argv=None):
     ap.add_argument("--device", default="gpu", choices=["gpu", "cpu"])
     ap.add_argument("--quick", action="store_true", help="200 items per task and 16 LM windows (not comparable)")
     ap.add_argument("--no-chat", action="store_true", help="skip the chat checks")
+    ap.add_argument("--sparse", help="sparse pairs: the cube's pair thresholds (NL, F^2) int64 .npy, in the scores, "
+                                     "the decoder and the chat checks (docs/integer_hybrid.md \"Sparse pairs\")")
     ap.add_argument("--max-new", type=int, default=96, help="chat checks: tokens per reply")
     ap.add_argument("--bigram", action="store_true", help="also the bigram floor (data/mix/train.bin)")
     ap.add_argument("--bigram-tokens", type=int, default=10_000_000)

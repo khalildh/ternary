@@ -1,5 +1,7 @@
 # SAE research notes: the state of the art, and what it means for the TopK and ternary SAEs
 
+**Status: provisional** — the measured options are from 2M training rows (200k distinct) at one seed; the doc itself notes the ranking may change at 50M rows, which has not been run. See [research_status.md](research_status.md).
+
 A survey (October 2026) of sparse-autoencoder training and evaluation, and of sign / binary / ternary codes, for
 `sae/` (docs/sae.md): a TopK baseline and the ternary-code SAEs `trit` (k signs, a per-token least-squares scale)
 and `trit2` (levels ±1, ±2). The smoke-run problem it starts from: at m = 16384, k = 32 on layer 6 of the d768

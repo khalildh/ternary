@@ -255,11 +255,14 @@ fn tokens(line: str) -> list[str] {
     return out
 }
 
-# A data line: a table literal (`let table = [...]`, `let score0 = [[...]]`): its name is code, the
+# A data line: a table literal (`let table = [...]`, `let score0 = [[...]]`, `let blend0 = [...]`,
+# `let trits_l = [[...]]`): its name is code, the
 # literal is data. An exception line (`if v[q] == 2 & w[q] == 1 { y = 3 }`): a sparse table row,
 # all data (its syntax is framing, like the commas of a literal).
 fn data_literal(t: str) -> logic {
     if starts_with(t, "let table = [") { return true }
+    # tprog_soft.tern's blend weights and transcribed trits
+    if starts_with(t, "let blend") | starts_with(t, "let trits_") { return contains(t, " = [") }
     return starts_with(t, "let score") & contains(t, " = [[")
 }
 

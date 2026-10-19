@@ -1,0 +1,229 @@
+# Images and words in triadic memories, three ways (triadic/README.md section 59): which of an image and its words
+# should be the symbol (a random SHR, Overmann's sparse holographic representation: exact, no overlap) and which the
+# description (an SDR: overlap = similarity)? On the LLaVA images of docs/vlm.md (COCO captions, SigLIP 2 features),
+# or on synthetic stand-in data: python -m triadic.vlm_memory_data writes the inputs.
+#
+#   uv run python -m tern examples/vlm_memory.tern DIR [n] [p] [passes] [knn] [seed]
+#
+# DIR: feats.npy (N, F) int8 image features, words.npy (N, K) int64 word ids (K content words per image), split.npy
+# (N) int64 (0 stored, 1 new: never written). Every word is a random SHR of p signed positions of n. Mappings:
+#   A   image = a random SHR (a pointer to this one episode); its words are its description
+#   B   image = an SDR of its features: Overmann's flyhash (a sparse random ternary projection of the centred
+#       features, the p largest |values| with their signs): similar images overlap
+#   C   both: arbitrate (read A and B, keep the more confident: top word score / |read|), or frame (a new image takes
+#       the A reads of its knn nearest stored images by SDR overlap: its "frame" is theirs)
+# Memories (examples/triadic_memory.tern, dyadic: the cube addressed by the pairs of one key code, y = x):
+#   words      key = the image's code, value = the bundle of its K word codes (their sum: one write per image, the
+#              delta rule's target for a key with K values; `passes` delta passes, the first a plain write)
+#   retrieval  key = the bundle of the image's K word codes (their sum, as trits), value = the image's code (one
+#              plain write: Overmann's subset matching: a query with 3 of the K words, chosen at random per image,
+#              reads a subset of the stored bundle's pairs)
+# Scores: words of stored / new images, precision of the top K (scores = the read against every word's code);
+# retrieval of a stored image from 3 of its words, top-1 among the stored images' codes; a frequency baseline (the
+# K most frequent words of the stored images for every query).
+import triadic_memory as tm
+
+let argv = args()
+if len(argv) < 1 { panic("usage: vlm_memory.tern DIR [n] [p] [passes] [knn] [seed]") }
+let DIR = argv[0]
+let n = 300
+let p = 10
+let PASSES = 2
+let KNN = 5
+let SEED = 1
+if len(argv) > 1 { n = parse_int(argv[1]) }
+if len(argv) > 2 { p = parse_int(argv[2]) }
+if len(argv) > 3 { PASSES = parse_int(argv[3]) }
+if len(argv) > 4 { KNN = parse_int(argv[4]) }
+if len(argv) > 5 { SEED = parse_int(argv[5]) }
+let BATCH = 256
+let QWORDS = 3                        # words in a retrieval query
+let MAXQ = 500                        # stored images queried
+
+let feats = load_tensor(DIR + "/feats.npy", "int8", 2)
+let words = load_tensor(DIR + "/words.npy", "int64", 2)
+let split = load_tensor(DIR + "/split.npy", "int64", 1)
+let N = shape(feats)[0]
+let F = shape(feats)[1]
+let K = shape(words)[1]
+let V = tmax(tmax(words)) + 1
+
+# ---------------------------------------------------------------- codes
+
+# m random codes: p distinct positions per row (the largest of a random row), random signs, as (m, n) trits
+fn rand_codes(m, seed, ctr) -> tensor[trit, 2] {
+    let pos = topk(rand32([m, n], seed, ctr), p)
+    let sg = cast(lt(rand32([m, p], seed, ctr + 1), 2147483648), "int64") * 2 - 1
+    let flat = reshape(pos + tm.row_offsets(m, n), [m * p])
+    return cast(reshape(scatter_add(zeros("int64", [m * n]), flat, reshape(sg, [m * p])), [m, n]), "trit")
+}
+
+# Overmann's flyhash, ternary: a sparse random projection (10% of the inputs per unit, signs +-1) of the centred
+# features (scaled by N, so no division), the p largest |values| with their signs
+fn flyhash(X: tensor[int8, 2], seed) -> tensor[trit, 2] {
+    let r = rand32([n, F], seed, 77)
+    let a = 429496730                                   # 0.1 * 2^32
+    let P = cast(cast(lt(r, 214748365), "int64") * 2 - cast(lt(r, a), "int64"), "trit")
+    let X64 = cast(X, "int64")
+    let mean = reshape(tsum(transpose(X64)), [1, F])    # column sums
+    let Xc = X64 * N - mean
+    return tm.decode(Xc @ transpose(P), p)
+}
+
+# the sum of every row's word codes (W: (m, q) word ids), int64
+fn bundle_sums(W: tensor[int64, 2], codes: tensor[trit, 2]) -> tensor[int64, 2] {
+    let m = len(W)
+    let s = zeros("int64", [m, n])
+    let Wt = transpose(W)                                # (q, m): row k = every image's k-th word
+    for k in 0..shape(W)[1] { s = s + cast(take(codes, contiguous(Wt[k])), "int64") }
+    return s
+}
+# the bundle as a code (trits: overlaps of random codes are rare)
+fn bundles(W: tensor[int64, 2], codes: tensor[trit, 2]) -> tensor[trit, 2] { return cast(bundle_sums(W, codes), "trit") }
+
+# ---------------------------------------------------------------- memories
+
+# a delta write with an integer target Z (a bundle): C += (x (x) x)^T d, d = Q Z - r / k (k = |x|^2), stochastically
+# rounded as tm.write_delta_sparse does
+fn write_delta_bundle(C: tensor[int32, 2], X: tensor[trit, 2], Z: tensor[int64, 2], ctr) -> tensor[int32, 2] {
+    let r = tm.pair_rows(X, X, p)
+    let b = len(X)
+    let k = reshape(tsum(abs(r.1)), [b, 1])
+    let num = Z * (k * tm.Q) - tm.read_rows(C, r.0, r.1)
+    let u = rand32([b, n], SEED, ctr)
+    let d = floordiv(num + (u - floordiv(u, k) * k), k)
+    return tm.add_rows(C, r.0, r.1, d)
+}
+
+# the words memory: (image code, image code) -> the bundle of its K words, one write per image, `passes` delta passes
+fn word_memory(codes: tensor[trit, 2], ids: tensor[int64, 1], wcodes: tensor[trit, 2]) -> tensor[int32, 2] {
+    let C = tm.new_memory(n)
+    let m = len(ids)
+    let Z = bundle_sums(take(words, ids), wcodes)
+    let ctr = 0
+    for ps in 0..PASSES {
+        let b = 0
+        while b < m {
+            let e = min(b + BATCH, m)
+            C = write_delta_bundle(C, take(codes, ids[b..e]), Z[b..e], ctr)
+            ctr = ctr + 1
+            b = e
+        }
+    }
+    return C
+}
+
+# the retrieval memory: (bundle, bundle) -> image code, one plain write per image
+fn retrieval_memory(bund: tensor[trit, 2], codes: tensor[trit, 2]) -> tensor[int32, 2] {
+    let C = tm.new_memory(n)
+    let m = len(bund)
+    let b = 0
+    while b < m {
+        let e = min(b + 64, m)
+        let X = bund[b..e]
+        C = tm.write_sparse(C, X, X, codes[b..e], K * p)
+        b = e
+    }
+    return C
+}
+
+fn read_words(C: tensor[int32, 2], X: tensor[trit, 2], wcodes: tensor[trit, 2]) -> tensor[int64, 2] {
+    return tm.read_sparse(C, X, X, p) @ transpose(wcodes)                 # (B, V) word scores
+}
+
+# hits of the top-K predictions against the true words, summed over the batch
+fn hits(pred: tensor[int64, 2], truth: tensor[int64, 2]) {
+    let m = len(pred)
+    return tsum(tsum(tsum(cast(eq(reshape(pred, [m, K, 1]), reshape(truth, [m, 1, K])), "int64"))))
+}
+
+# confidence of a read: the top word score per |read| (float, per row)
+fn confidence(R: tensor[int64, 2], S: tensor[int64, 2]) -> tensor[float64, 1] {
+    return cast(tmax(S), "float64") / (tsqrt(cast(tsum(R * R), "float64")) + 1.0)
+}
+
+# ---------------------------------------------------------------- the run
+
+let stored_l: list[int] = []
+let new_l: list[int] = []
+for i in 0..N {
+    if split[i] == 0 { push(stored_l, i) } else { push(new_l, i) }
+}
+let stored = tensor(stored_l, "int64")
+let newi = tensor(new_l, "int64")
+let NS = len(stored)
+let NQ = min(MAXQ, NS)
+let qstored = stored[0..NQ]
+print(format("vlm_memory: {} stored images, {} new, {} words, {} per image; n {} p {}, {} delta passes, knn {}", NS,
+             len(newi), V, K, n, p, PASSES, KNN))
+
+let wcodes = rand_codes(V, SEED, 1)
+let shr = rand_codes(N, SEED, 3)                          # A: a random code per image (the new ones are never written)
+let sdr = flyhash(feats, SEED)                            # B: the features' codes
+
+# frequency baseline: the K most frequent words among the stored images
+let counts = scatter_add(zeros("int64", [V]), reshape(take(words, stored), [NS * K]),
+                         zeros("int64", [NS * K]) + 1)
+let top = reshape(topk(counts, K), [1, K])
+fn baseline(ids: tensor[int64, 1]) {
+    let m = len(ids)
+    return hits(top + zeros("int64", [m, K]), take(words, ids))
+}
+print(format("frequency baseline   words: stored {}  new {}", float(baseline(qstored)) / float(NQ * K),
+             float(baseline(newi)) / float(len(newi) * K)))
+
+let CA = word_memory(shr, stored, wcodes)
+let CB = word_memory(sdr, stored, wcodes)
+
+fn word_scores(C: tensor[int32, 2], codes: tensor[trit, 2], ids: tensor[int64, 1]) -> (tensor[int64, 2], tensor[float64, 1]) {
+    let X = take(codes, ids)
+    let R = tm.read_sparse(C, X, X, p)
+    let S = R @ transpose(wcodes)
+    return (S, confidence(R, S))
+}
+fn precision(S: tensor[int64, 2], ids: tensor[int64, 1]) -> float {
+    return float(hits(topk(S, K), take(words, ids))) / float(len(ids) * K)
+}
+
+let (sa_s, ca_s) = word_scores(CA, shr, qstored)
+let (sa_n, ca_n) = word_scores(CA, shr, newi)
+let (sb_s, cb_s) = word_scores(CB, sdr, qstored)
+let (sb_n, cb_n) = word_scores(CB, sdr, newi)
+
+# retrieval: the bundle of the first QWORDS words of a stored image -> its code, top-1 among the stored codes
+let bund_all = bundles(take(words, stored), wcodes)
+let qw = take(words, qstored)                             # QWORDS of each queried image's K words, at random
+let pick = topk(rand32([NQ, K], SEED, 5), QWORDS) + tm.row_offsets(NQ, K)
+let bund_q = bundles(reshape(take(reshape(qw, [NQ * K]), reshape(pick, [NQ * QWORDS])), [NQ, QWORDS]), wcodes)
+fn retrieval(codes: tensor[trit, 2]) -> float {
+    let cs = take(codes, stored)
+    let CR = retrieval_memory(bund_all, cs)
+    let R = tm.read_sparse(CR, bund_q, bund_q, QWORDS * p)
+    let best = targmax(R @ transpose(cs))                  # index into stored
+    return float(tsum(cast(eq(best, trange(NQ)), "int64"))) / float(NQ)
+}
+print(format("A  image = SHR       words: stored {}  new {}   retrieval {}", precision(sa_s, qstored),
+             precision(sa_n, newi), retrieval(shr)))
+print(format("B  image = SDR       words: stored {}  new {}   retrieval {}", precision(sb_s, qstored),
+             precision(sb_n, newi), retrieval(sdr)))
+
+# C arbitrate: per query, the scores of the more confident memory
+fn arbitrate(SA: tensor[int64, 2], cA: tensor[float64, 1], SB: tensor[int64, 2], cB: tensor[float64, 1]) -> tensor[int64, 2] {
+    let m = len(SA)
+    return where(reshape(ge(cA, cB), [m, 1]), SA, SB)
+}
+# C frame: a new image takes the A reads of its knn nearest stored images by SDR overlap
+fn frame_new(ids: tensor[int64, 1]) -> tensor[int64, 2] {
+    let m = len(ids)
+    let ov = take(sdr, ids) @ transpose(take(sdr, stored))      # (m, NS)
+    let nb = take(stored, reshape(topk(ov, KNN), [m * KNN]))     # their image ids
+    let X = take(shr, nb)
+    let R = transpose(reshape(tm.read_sparse(CA, X, X, p), [m, KNN, n]), [1, 0, 2])   # (KNN, m, n)
+    let Rs = zeros("int64", [m, n])
+    for k in 0..KNN { Rs = Rs + R[k] }
+    return Rs @ transpose(wcodes)
+}
+print(format("C  arbitrate         words: stored {}  new {}", precision(arbitrate(sa_s, ca_s, sb_s, cb_s), qstored),
+             precision(arbitrate(sa_n, ca_n, sb_n, cb_n), newi)))
+print(format("C  frame (knn {})     words: stored {}  new {}", KNN, precision(sa_s, qstored),
+             precision(frame_new(newi), newi)))

@@ -381,6 +381,7 @@ class StepModel(H.Trainer):
         self.dir = step
         self.table = H.rope_table(T, self.cfg.DH)
         self.freeze = False
+        self.thr = None             # dense cube (Trainer.forward reads the sparse pairs' thresholds)
 
     def _ld(self, n):
         return np.load(os.path.join(self.dir, n + ".npy")).astype(I64)

@@ -43,7 +43,7 @@ DETECTORS = ["zscore", "ae-float", "ae-latentfree"] + HTM_VARIANTS + TERN_VARIAN
 
 
 def auroc(scores, labels):
-    from anomaly.run import auroc as _auroc
+    from anomaly.metrics import auroc as _auroc
 
     return _auroc(scores, labels)
 
