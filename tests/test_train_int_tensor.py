@@ -11,7 +11,7 @@ import sys
 import numpy as np
 import pytest
 
-from test_train_int import native, setup  # (first: puts the repo root on sys.path for phase2)
+from test_train_int import native, setup
 from phase2 import check_train_int as C  # noqa: E402
 from tern import intops_step  # noqa: E402
 from tern import intref as R  # noqa: E402
