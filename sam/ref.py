@@ -23,6 +23,12 @@ db_1 .. db_L (db_L = d_L: the error enters there).
 Modes: sam (all four plastic, D_d = I), bp (Wb_l = W_l^T every step, V = Vb = I, D_d = relu'), fa (Wb fixed
 random), kp (Wb plastic with W's rate and decay, V = Vb = I, D_d = relu': Kolen-Pollack, SAM with frozen identity
 cross-connections).
+
+trits: every plastic matrix is a trit matrix (held as float64 -1 / 0 / +1) trained by the latent-free trit update
+(tern/intref_update.py, examples/trit_update.tern) from the drive instead of SGD: G = -round(dP / max|dP| 2^20)
+(the update descends G; it normalizes by a running RMS, so the scale is free; no weight decay: the update's
+accumulator decay gamma). Init: ternary, 2/3 nonzero. The forward scales each layer: H_{l+1} = (A_l W_l^T) alpha_l,
+alpha_l = sqrt(g / (d_l max(density(W_l), 0.001))), g = 2 (hidden) or 1 (logits); the downstream is unscaled.
 """
 
 import ctypes
@@ -32,6 +38,7 @@ import math
 import numpy as np
 
 from tern.intref_bwd import prng_key, rnd32
+from tern.intref_update import TrainState, apply_update
 
 F64 = np.float64
 MODES = ("sam", "bp", "fa", "kp")
@@ -48,6 +55,24 @@ def rand32(shape, seed, ctr):
 def uniform(shape, bound, seed, ctr):
     """(r / 2^32 * 2 - 1) * bound, r from tern's rand32 stream."""
     return (rand32(shape, seed, ctr).astype(F64) / 4294967296.0 * 2.0 - 1.0) * bound
+
+
+def ternary(shape, seed, ctr):
+    """trits from rand32: -1 / +1 each with probability 1/3, else 0."""
+    r = rand32(shape, seed, ctr)
+    return (r < A23 // 2).astype(F64) * 2.0 - (r < A23).astype(F64)
+
+
+A23 = 2863311531   # 2/3 * 2^32
+TRIT_SEED = {"W": 0, "Wb": 10, "V": 20, "Vb": 30}
+
+
+def to_grad(D):
+    """the drive as the trit update's int64 gradient: -round(D / max|D| 2^20) (0 for D = 0)."""
+    m = np.abs(D).max()
+    if m == 0.0:
+        return np.zeros(D.shape, np.int64)
+    return -np.round(D / m * 1048576.0).astype(np.int64)
 
 
 def mm(a, b):
@@ -75,9 +100,11 @@ def gate(h, m):
 
 class Config:
     def __init__(self, mode="sam", hidden=(64, 64), widen=1, batch=32, lr=0.005, mu=0.9, s_w=1.0, s_wb=0.8,
-                 s_v=0.8, s_vb=0.8, wd_w=0.001, wd_v=0.01, seed=1):
+                 s_v=0.8, s_vb=0.8, wd_w=0.001, wd_v=0.01, seed=1, trits=False,
+                 eta=3000, gamma=100):
         assert mode in MODES
         self.mode, self.hidden, self.widen, self.batch, self.lr, self.mu = mode, list(hidden), widen, batch, lr, mu
+        self.trits, self.eta, self.gamma = trits, eta, gamma
         self.s_w, self.s_wb, self.s_v, self.s_vb, self.wd_w, self.wd_v, self.seed = s_w, s_wb, s_v, s_vb, wd_w, wd_v, seed
 
 
@@ -98,18 +125,27 @@ class SAM:
         self.Wb = [None] + [uniform((db[l], db[l + 1]), math.sqrt(3.0 / db[l + 1]), s, 20 + l) for l in range(1, L)]
         self.V = [None] + [uniform((db[l], d[l]), math.sqrt(3.0 / d[l]), s, 30 + l) for l in range(1, L)]
         self.Vb = [uniform((d[l + 1], db[l + 1]), math.sqrt(3.0 / db[l + 1]), s, 40 + l) for l in range(L - 1)]
+        if c.trits:
+            self.W = [ternary((d[l + 1], d[l]), s, 10 + l) for l in range(L)]
+            self.Wb = [None] + [ternary((db[l], db[l + 1]), s, 20 + l) for l in range(1, L)]
+            self.V = [None] + [ternary((db[l], d[l]), s, 30 + l) for l in range(1, L)]
+            self.Vb = [ternary((d[l + 1], db[l + 1]), s, 40 + l) for l in range(L - 1)]
         self.Vb.append(np.eye(n_out))
         if c.mode != "sam":
             self.V = [None] + [np.eye(d[l]) for l in range(1, L)]
             self.Vb = [np.eye(d[l + 1]) for l in range(L)]
         if c.mode == "bp":
             self.Wb = [None] + [self.W[l].T.copy() for l in range(1, L)]
-        self.buf = {}
+        self.buf, self.st = {}, {}
 
     def forward(self, x):
         H, A = [None], [x]
         for l in range(self.L):
             h = mm(A[l], self.W[l].T)
+            if self.c.trits:
+                w = self.W[l]
+                dens = float(int((w != 0.0).sum())) / float(w.size)
+                h = h * math.sqrt((1.0 if l + 1 == self.L else 2.0) / (float(self.d[l]) * max(dens, 0.001)))
             H.append(h)
             A.append(h if l + 1 == self.L else np.maximum(h, 0.0))
         return H, A
@@ -178,6 +214,13 @@ class SAM:
         for key in self.plastic():
             kind, l = key
             P = getattr(self, kind)[l]
+            if c.trits:
+                if key not in self.st:
+                    self.st[key] = TrainState(P.shape[0], P.shape[1], c.seed * 1000 + TRIT_SEED[kind] + l)
+                w8 = P.astype(np.int8)
+                apply_update(w8, self.st[key], to_grad(dr[key]), c.eta, c.gamma)
+                getattr(self, kind)[l] = w8.astype(F64)
+                continue
             s, wd = self.rate(kind)
             g = P * wd - dr[key] * s
             b = self.buf.get(key)

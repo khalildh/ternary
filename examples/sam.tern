@@ -5,6 +5,7 @@
 # bit for bit (tests/test_sam.py).
 #
 #   uv run python -m tern examples/sam.tern xtr.npy ytr.npy xte.npy yte.npy [mode] [epochs] [hidden] [widen] [lr] [seed]
+#                                           [trits] [eta] [gamma]
 #
 # x: float64 (n, d) inputs, y: int64 (n) labels 0..9 (python -m sam.digits writes them). mode: sam (default),
 # bp (backprop: Wb = W^T), fa (feedback alignment: Wb fixed random), kp (Kolen-Pollack: Wb learned with W's rule);
@@ -20,15 +21,26 @@
 #   drives     dW_l  = (gate(H_{l+1}) * Ab_{l+1} Vb_l^T)^T A_l / B
 #              dWb_l = (A_l V_l^T)^T Ab_{l+1} / B,  dV_l = Ab_l^T A_l / B,  dVb_l = A_{l+1}^T Ab_{l+1} / B
 #   step       buf = buf MU + (P WD - dP s);  P = P - buf LR   (SGD with momentum on grad = -s dP)
+#
+# trits 1: every weight matrix is ternary (2/3 nonzero at init; held as float64 -1 / 0 / +1 next to a ptrit copy)
+# and the step is the latent-free trit update (examples/trit_update.tern) on G = -round(dP / max|dP| 2^20), with
+# gain eta and accumulator decay gamma (Q16; no weight decay, no lr). The forward then scales every layer:
+# H_{l+1} = (A_l W_l^T) alpha_l, alpha_l = sqrt(g / (d_l max(density(W_l), 0.001))), g = 2 (hidden), 1 (logits).
+import trit_update as U
 
 let argv = args()
-if len(argv) < 4 { panic("usage: sam.tern xtr.npy ytr.npy xte.npy yte.npy [mode] [epochs] [hidden] [widen] [lr] [seed]") }
+if len(argv) < 4 {
+    panic("usage: sam.tern xtr.npy ytr.npy xte.npy yte.npy [mode] [epochs] [hidden] [widen] [lr] [seed] [trits] [eta] [gamma]")
+}
 let MODE = "sam"
 let EPOCHS = 20
 let HIDDEN = [64, 64]
 let WIDEN = 1
 let LR = 0.005
 let SEED = 1
+let TRITS = false
+let ETA = 3000
+let GAMMA = 100
 if len(argv) > 4 { MODE = argv[4] }
 if len(argv) > 5 { EPOCHS = parse_int(argv[5]) }
 if len(argv) > 6 {
@@ -38,6 +50,9 @@ if len(argv) > 6 {
 if len(argv) > 7 { WIDEN = parse_int(argv[7]) }
 if len(argv) > 8 { LR = parse_float(argv[8]) }
 if len(argv) > 9 { SEED = parse_int(argv[9]) }
+if len(argv) > 10 { TRITS = argv[10] == "1" }
+if len(argv) > 11 { ETA = parse_int(argv[11]) }
+if len(argv) > 12 { GAMMA = parse_int(argv[12]) }
 if MODE != "sam" && MODE != "bp" && MODE != "fa" && MODE != "kp" { panic(format("unknown mode {}", MODE)) }
 if MODE != "sam" { WIDEN = 1 }
 let BATCH = 32
@@ -60,17 +75,36 @@ let NCLS = 10
 fn uniform(r, c, bound, seed, ctr) -> tensor[float64, 2] {
     return (cast(rand32([r, c], seed, ctr), "float64") / 4294967296.0 * 2.0 - 1.0) * bound
 }
+fn ternary(r, c, seed, ctr) -> tensor[float64, 2] {     # -1 / +1 each with probability 1/3
+    let u = rand32([r, c], seed, ctr)
+    return cast(lt(u, 1431655765), "float64") * 2.0 - cast(lt(u, 2863311531), "float64")
+}
 fn eye(n) -> tensor[float64, 2] { return tdiag_embed(zeros("float64", [n]) + 1.0, 0, 1) }
 fn none() -> tensor[float64, 2] { return zeros("float64", [1, 1]) }
 fn gate(h: tensor[float64, 2], m: tensor[float64, 2]) -> tensor[float64, 2] { return where(gt(h, 0.0), m, 0.0) }
 
 type Net = { W: list[tensor[float64, 2]], Wb: list[tensor[float64, 2]], V: list[tensor[float64, 2]],
              Vb: list[tensor[float64, 2]], bW: list[tensor[float64, 2]], bWb: list[tensor[float64, 2]],
-             bV: list[tensor[float64, 2]], bVb: list[tensor[float64, 2]], L: int }
+             bV: list[tensor[float64, 2]], bVb: list[tensor[float64, 2]], L: int,
+             tW: list[tensor[ptrit, 2]], tWb: list[tensor[ptrit, 2]], tV: list[tensor[ptrit, 2]],
+             tVb: list[tensor[ptrit, 2]], sW: list[U.TState], sWb: list[U.TState], sV: list[U.TState],
+             sVb: list[U.TState] }
 
 fn zs(ms: list[tensor[float64, 2]]) -> list[tensor[float64, 2]] {
     let out: list[tensor[float64, 2]] = []
     for m in ms { push(out, zeros_like(m)) }
+    return out
+}
+
+# the ptrit copies of trit matrices and their trit update states (seeds: seed 1000 + base + l)
+fn packs(ms: list[tensor[float64, 2]]) -> list[tensor[ptrit, 2]] {
+    let out: list[tensor[ptrit, 2]] = []
+    for m in ms { push(out, cast(cast(m, "trit"), "ptrit")) }
+    return out
+}
+fn states(ts: list[tensor[ptrit, 2]], seed, base) -> list[U.TState] {
+    let out: list[U.TState] = []
+    for l in 0..len(ts) { push(out, U.state(ts[l], seed * 1000 + base + l)) }
     return out
 }
 
@@ -92,9 +126,23 @@ fn net_new(d: list[int], db: list[int], mode, seed) -> Net {
             push(Vb, eye(d[l + 1]))
         }
     }
+    if TRITS {
+        for l in 0..L { W[l] = ternary(d[l + 1], d[l], seed, 10 + l) }
+        for l in 1..L {
+            Wb[l] = ternary(db[l], db[l + 1], seed, 20 + l)
+            if mode == "sam" { V[l] = ternary(db[l], d[l], seed, 30 + l) }
+        }
+        if mode == "sam" { for l in 0..L - 1 { Vb[l] = ternary(d[l + 1], db[l + 1], seed, 40 + l) } }
+    }
     push(Vb, eye(d[L]))
     if mode == "bp" { for l in 1..L { Wb[l] = contiguous(transpose(W[l])) } }
-    return Net { W: W, Wb: Wb, V: V, Vb: Vb, bW: zs(W), bWb: zs(Wb), bV: zs(V), bVb: zs(Vb), L: L }
+    let tW = packs(W)
+    let tWb = packs(Wb)
+    let tV = packs(V)
+    let tVb = packs(Vb)
+    return Net { W: W, Wb: Wb, V: V, Vb: Vb, bW: zs(W), bWb: zs(Wb), bV: zs(V), bVb: zs(Vb), L: L,
+                 tW: tW, tWb: tWb, tV: tV, tVb: tVb, sW: states(tW, seed, 0), sWb: states(tWb, seed, 10),
+                 sV: states(tV, seed, 20), sVb: states(tVb, seed, 30) }
 }
 
 # hs[l] (hs[0] = x, unused) and acts[l]
@@ -103,6 +151,13 @@ fn forward(n: Net, x: tensor[float64, 2]) -> (list[tensor[float64, 2]], list[ten
     let acts: list[tensor[float64, 2]] = [x]
     for l in 0..n.L {
         let h = acts[l] @ transpose(n.W[l])
+        if TRITS {
+            let w = n.W[l]
+            let dens = float(tsum(tsum(cast(ne(w, 0.0), "int64")))) / float(shape(w)[0] * shape(w)[1])
+            let g = 2.0
+            if l + 1 == n.L { g = 1.0 }
+            h = h * sqrt(g / (float(shape(w)[1]) * max(dens, 0.001)))
+        }
         push(hs, h)
         if l + 1 == n.L { push(acts, h) } else { push(acts, relu(h)) }
     }
@@ -144,6 +199,15 @@ fn sgd(P: list[tensor[float64, 2]], buf: list[tensor[float64, 2]], l, D: tensor[
     P[l] = P[l] - buf[l] * LR
 }
 
+# the trit update on P[l]'s ptrit copy from the drive D, then the float copy refreshed
+fn tstep(P: list[tensor[float64, 2]], T: list[tensor[ptrit, 2]], st: list[U.TState], l, D: tensor[float64, 2]) {
+    let m = tmax(tmax(abs(D)))
+    let G = zeros("int64", [shape(D)[0], shape(D)[1]])
+    if m != 0.0 { G = -cast(D / m * 1048576.0, "int64") }
+    U.update(T[l], st[l], G, ETA, GAMMA)
+    P[l] = cast(T[l], "float64")
+}
+
 fn train_step(n: Net, x: tensor[float64, 2], y: tensor[int64, 1]) -> (float, int) {
     let (hs, acts) = forward(n, x)
     let (err, loss, correct) = readout(acts[n.L], y)
@@ -163,11 +227,20 @@ fn train_step(n: Net, x: tensor[float64, 2], y: tensor[int64, 1]) -> (float, int
     }
     let dVb: list[tensor[float64, 2]] = []
     for l in 0..L - 1 { push(dVb, transpose(acts[l + 1]) @ Ab[l + 1] / B) }
-    for l in 0..L { sgd(n.W, n.bW, l, dW[l], S_W, WD_W) }
-    if MODE == "sam" || MODE == "kp" { for l in 1..L { sgd(n.Wb, n.bWb, l, dWb[l], S_WB, WD_W) } }
-    if MODE == "sam" {
-        for l in 1..L { sgd(n.V, n.bV, l, dV[l], S_V, WD_V) }
-        for l in 0..L - 1 { sgd(n.Vb, n.bVb, l, dVb[l], S_VB, WD_V) }
+    if TRITS {
+        for l in 0..L { tstep(n.W, n.tW, n.sW, l, dW[l]) }
+        if MODE == "sam" || MODE == "kp" { for l in 1..L { tstep(n.Wb, n.tWb, n.sWb, l, dWb[l]) } }
+        if MODE == "sam" {
+            for l in 1..L { tstep(n.V, n.tV, n.sV, l, dV[l]) }
+            for l in 0..L - 1 { tstep(n.Vb, n.tVb, n.sVb, l, dVb[l]) }
+        }
+    } else {
+        for l in 0..L { sgd(n.W, n.bW, l, dW[l], S_W, WD_W) }
+        if MODE == "sam" || MODE == "kp" { for l in 1..L { sgd(n.Wb, n.bWb, l, dWb[l], S_WB, WD_W) } }
+        if MODE == "sam" {
+            for l in 1..L { sgd(n.V, n.bV, l, dV[l], S_V, WD_V) }
+            for l in 0..L - 1 { sgd(n.Vb, n.bVb, l, dVb[l], S_VB, WD_V) }
+        }
     }
     if MODE == "bp" { for l in 1..L { n.Wb[l] = contiguous(transpose(n.W[l])) } }
     return (loss / B, correct)
@@ -218,7 +291,12 @@ for h in HIDDEN {
 push(d, NCLS)
 push(db, NCLS)
 let net = net_new(d, db, MODE, SEED)
-print(format("sam: mode {}, widths {}, downstream {}, {} train, {} test, lr {}", MODE, d, db, N, shape(xte)[0], LR))
+if TRITS {
+    print(format("sam: mode {}, trits, widths {}, downstream {}, {} train, {} test, eta {} gamma {}", MODE, d, db, N,
+                 shape(xte)[0], ETA, GAMMA))
+} else {
+    print(format("sam: mode {}, widths {}, downstream {}, {} train, {} test, lr {}", MODE, d, db, N, shape(xte)[0], LR))
+}
 let NDIAG = min(128, shape(xte)[0])
 for ep in 0..EPOCHS {
     let perm = topk(rand32([N], SEED, 1000 + ep), N)

@@ -2,7 +2,7 @@
 tern program in every mode, or the numpy reference (sam/ref.py) with --ref.
 
     uv run --with scikit-learn python -m sam.digits [--modes sam,bp,fa,kp] [--epochs 60] [--hidden 64,64]
-        [--widen 1] [--lr 0.005] [--seed 1] [--compiled] [--ref] [--out runs/sam]
+        [--widen 1] [--lr 0.005] [--seed 1] [--trits] [--compiled] [--ref] [--out runs/sam]
 """
 
 import argparse
@@ -35,6 +35,7 @@ def main():
     ap.add_argument("--widen", type=int, default=1)
     ap.add_argument("--lr", type=float, default=0.005)
     ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--trits", action="store_true", help="ternary weights, trained by the trit update")
     ap.add_argument("--compiled", action="store_true", help="build examples/sam.tern natively")
     ap.add_argument("--ref", action="store_true", help="run the numpy reference instead of tern")
     ap.add_argument("--out", default=str(ROOT / "runs" / "sam"))
@@ -46,19 +47,19 @@ def main():
         from tern.compiler import build
 
         exe = str(out / "sam")
-        build(PROG.read_text(), exe)
+        build(PROG.read_text(), exe, str(PROG))
         cmd = [exe]
     for mode in a.modes.split(","):
         if a.ref:
             xtr, ytr, xte, yte = ref.digits()
             cfg = ref.Config(mode=mode, hidden=[int(h) for h in a.hidden.split(",")], widen=a.widen, lr=a.lr,
-                             seed=a.seed)
+                             seed=a.seed, trits=a.trits)
             net, _ = ref.train(cfg, xtr, ytr, xte, yte, a.epochs)
             print(f"{mode} bp cosines {net.bp_cosines(xte[:128], yte[:128])}")
             if mode == "sam":
                 print(f"{mode} interstream mismatch {net.mismatch()}")
             continue
-        args = data + [mode, str(a.epochs), a.hidden, str(a.widen), repr(a.lr), str(a.seed)]
+        args = data + [mode, str(a.epochs), a.hidden, str(a.widen), repr(a.lr), str(a.seed), "1" if a.trits else "0"]
         subprocess.run(cmd + args, check=True, cwd=ROOT)
 
 
