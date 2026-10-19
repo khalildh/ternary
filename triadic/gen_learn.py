@@ -9,8 +9,16 @@ pixel's value from the others (leave-one-out, cross-entropy on smoothed counts, 
 memory is refreshed from 20k sampled pixels every 20 steps). Generation as tri_gen_digits.tern's full mode with
 lam: a product of experts with the (label, position) memory. Mode chunk: random chunk codes (the tern program's).
 
-    uv run --with scikit-learn python -m triadic.gen_learn MODE K SHIFTS STEPS
-        MODE chunk | bp | sam; K 3 | 5 neighbours; SHIFTS: +-SHIFTS-pixel shifted copies of every training digit
+Mode pmi (README section 61; after RePR, Baade et al., arXiv:2610.20533): codes not trained on prediction but to
+factorize PMI. Two views of a pixel, its (label, position) and its neighbourhood, each mapped by its own encoder MLP
+(one-hot of label, row, column / of the k neighbours) to a real vector; trained so that their inner product equals
+the views' PMI, log p(lp, nb) - log p(lp) - log p(nb), from the training counts with add-k smoothing over the whole
+(640 x 4^k) table (the target fixed: stop-gradient), squared error over every cell. Then x = top-p(R(lp)),
+y = top-p(R(nb)) in the memory, exactly as the other modes.
+
+    uv run --with scikit-learn python -m triadic.gen_learn MODE K SHIFTS STEPS [SEED] [PMI_K]
+        MODE chunk | bp | sam | pmi; K 3 | 5 neighbours; SHIFTS: +-SHIFTS-pixel shifted copies of every training digit;
+        SEED: the encoder's initialization, the random codes and the samples; PMI_K: pmi's add-k (default 0.5)
 """
 import sys
 
@@ -131,6 +139,83 @@ def generate(code_fn, G, nb, k, G0=None, B_per=20, sharp=2.0, seed=1, mix=0.0, l
             img[:, r, c] = (rng.random(B)[:, None] > np.cumsum(P, 1)).sum(1).clip(0, 2)
     return img.reshape(B, 64), lab
 
+def lp_index(F):
+    return F[:, 0] * 64 + F[:, 1] * 8 + F[:, 2]
+
+
+def nb_index(F, k):
+    return sum(F[:, 3 + j] * 4 ** j for j in range(k))
+
+
+def pmi_target(Fr, k, ks):
+    """(640, 4^k) PMI of (label, position) and neighbourhood from the counts, add-ks smoothed; and the counts"""
+    cnt = np.bincount(lp_index(Fr) * 4 ** k + nb_index(Fr, k), minlength=640 * 4 ** k).reshape(640, 4 ** k)
+    P = (cnt + ks) / (cnt.sum() + ks * cnt.size)
+    return np.log(P) - np.log(P.sum(1, keepdims=True)) - np.log(P.sum(0, keepdims=True)), cnt
+
+
+class PMIEnc:
+    """two encoder MLPs, one per view, to R^n; Adam on (<R(lp), R(nb)> - PMI)^2"""
+    def __init__(self, k, seed, H=256, lr=1e-3):
+        rng = np.random.default_rng(seed)
+        g = lambda *s: rng.normal(0, 1 / np.sqrt(s[-1]), s)
+        self.k, self.lr, self.t = k, lr, 0
+        self.P = {"A1": g(H, 26), "A2": g(n, H) * 0.3, "B1": g(H, 4 * k), "B2": g(n, H) * 0.3}
+        self.m = {q: 0 for q in self.P}
+        self.v = {q: 0 for q in self.P}
+        lab, r, c = np.meshgrid(np.arange(10), np.arange(8), np.arange(8), indexing="ij")
+        self.flp = np.concatenate([np.eye(10)[lab.ravel()], np.eye(8)[r.ravel()], np.eye(8)[c.ravel()]], 1)  # (640, 26)
+        nbv = (np.arange(4 ** k)[:, None] // 4 ** np.arange(k)[None]) % 4
+        self.fnb = np.concatenate([np.eye(4)[nbv[:, j]] for j in range(k)], 1)                          # (4^k, 4k)
+
+    def views(self):
+        h1 = self.flp @ self.P["A1"].T
+        h2 = self.fnb @ self.P["B1"].T
+        a1, a2 = np.maximum(h1, 0), np.maximum(h2, 0)
+        return (h1, a1, a1 @ self.P["A2"].T), (h2, a2, a2 @ self.P["B2"].T)
+
+    def step(self, li, ni, tgt):
+        (h1, a1, U), (h2, a2, V) = self.views()
+        e = (U[li] * V[ni]).sum(1) - tgt                                # (Q,)
+        dU = np.zeros_like(U)
+        dV = np.zeros_like(V)
+        np.add.at(dU, li, 2 * e[:, None] * V[ni] / len(li))
+        np.add.at(dV, ni, 2 * e[:, None] * U[li] / len(li))
+        d = {"A2": dU.T @ a1, "B2": dV.T @ a2}
+        d["A1"] = ((dU @ self.P["A2"]) * (h1 > 0)).T @ self.flp
+        d["B1"] = ((dV @ self.P["B2"]) * (h2 > 0)).T @ self.fnb
+        self.t += 1
+        for q, D in d.items():
+            self.m[q] = 0.9 * self.m[q] + 0.1 * D
+            self.v[q] = 0.999 * self.v[q] + 0.001 * D * D
+            self.P[q] -= self.lr * (self.m[q] / (1 - 0.9 ** self.t)) / (np.sqrt(self.v[q] / (1 - 0.999 ** self.t)) + 1e-8)
+        return float((e ** 2).mean())
+
+    def tables(self):
+        (_, _, U), (_, _, V) = self.views()
+        return U, V
+
+
+def train_pmi(Fr, k, steps, seed, ks, Q=4096):
+    T, cnt = pmi_target(Fr, k, ks)
+    hist = np.bincount(np.minimum(cnt.ravel(), 3), minlength=4) / cnt.size
+    print(f"pmi: (label, position) x neighbourhood table {cnt.shape[0]} x {cnt.shape[1]}, add-k {ks}; cells with count "
+          f"0 / 1 / 2 / 3+: {hist[0]:.3f} / {hist[1]:.3f} / {hist[2]:.3f} / {hist[3]:.3f}; target sd {T.std():.2f} "
+          f"(seen cells {T[cnt > 0].std():.2f})", flush=True)
+    rng = np.random.default_rng(seed)
+    enc = PMIEnc(k, seed)
+    for s in range(steps):
+        li, ni = rng.integers(0, 640, Q), rng.integers(0, 4 ** k, Q)
+        loss = enc.step(li, ni, T[li, ni])
+    U, V = enc.tables()
+    fit = U @ V.T
+    seen = cnt > 0
+    print(f"pmi: final squared error {loss:.3f} (target variance {T.var():.3f}); correlation of <R, R> with the "
+          f"target: all cells {np.corrcoef(fit.ravel(), T.ravel())[0, 1]:.3f}, seen cells "
+          f"{np.corrcoef(fit[seen], T[seen])[0, 1]:.3f}", flush=True)
+    return topp(U), topp(V)
+
+
 def score(g, gl, q, y):
     from sklearn.linear_model import LogisticRegression
     oh = lambda a: np.eye(3)[a].reshape(len(a), -1)
@@ -141,7 +226,11 @@ def score(g, gl, q, y):
     return acc, near, div
 
 if __name__ == "__main__":
+    from triadic.gen_digits import classifier, metrics
+
     mode, k, shifts, steps = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4])
+    seed = int(sys.argv[5]) if len(sys.argv) > 5 else 0
+    ks = float(sys.argv[6]) if len(sys.argv) > 6 else 0.5
     q, y = load(); qa, ya = augment(q, y, shifts)
     from sklearn.datasets import load_digits
     Xa, yall = load_digits(return_X_y=True)
@@ -150,21 +239,26 @@ if __name__ == "__main__":
     Fr, v = contexts(qa, ya, NB[k]); Fo = onehot(Fr, k)
     if mode == "chunk":
         # chunk codes (exact lookup): x per (label, row, col), y per neighbourhood
-        rng = np.random.default_rng(5)
+        rng = np.random.default_rng(5 + 100 * seed)
         XC = topp(rng.normal(0, 1, (640, n))); YC = topp(rng.normal(0, 1, (4 ** k, n)))
-        nbi = lambda F: sum(F[:, 3 + j] * 4 ** j for j in range(k))
-        cf = lambda F: (XC[F[:, 0] * 64 + F[:, 1] * 8 + F[:, 2]], YC[nbi(F)])
+        cf = lambda F: (XC[lp_index(F)], YC[nb_index(F, k)])
+        G = memory(cf(Fr), v)
+    elif mode == "pmi":
+        XC, YC = train_pmi(Fr, k, steps, seed, ks)
+        cf = lambda F: (XC[lp_index(F)], YC[nb_index(F, k)])
         G = memory(cf(Fr), v)
     else:
-        enc = train(mode, Fo, v, k, steps, 0)
+        enc = train(mode, Fo, v, k, steps, seed)
         cf = lambda F: enc.codes(onehot(F, k)); G = memory(cf(Fr), v)
-    print(f"{mode} nb{k} shifts{shifts} steps{steps}: held-out -log p per pixel {heldout_ll(cf, G, qt, yt, NB[k]):.4f}", flush=True)
-    rng0 = np.random.default_rng(6)                               # the (label, position) memory: chunk x, a fixed y
+    print(f"{mode} nb{k} shifts{shifts} steps{steps} seed{seed}: held-out -log p per pixel {heldout_ll(cf, G, qt, yt, NB[k]):.4f}", flush=True)
+    rng0 = np.random.default_rng(6 + 100 * seed)                               # the (label, position) memory: chunk x, a fixed y
     XL = topp(rng0.normal(0, 1, (640, n))); YL = topp(rng0.normal(0, 1, (640, n)))   # two chunk codes per (label, position)
     c0 = lambda F: (XL[F[:, 0] * 64 + F[:, 1] * 8 + F[:, 2]], YL[F[:, 0] * 64 + F[:, 1] * 8 + F[:, 2]])
     G0 = memory(c0(Fr), v)
+    clf = classifier(q, y)
     for lam in (0.0, 1.0):
         for sharp in (1.0,):
-            g, gl = generate(cf, G, NB[k], k, sharp=sharp, lp=(G0, c0), lam=lam)
-            acc, near, div = score(g, gl, q, y)
-            print(f"{mode} nb{k} steps{steps} lambda{lam} sharp{sharp}: acc {acc:.3f} nearest {near:.1f} spread {div:.1f}", flush=True)
+            g, gl = generate(cf, G, NB[k], k, sharp=sharp, lp=(G0, c0), lam=lam, seed=1 + seed)
+            m = metrics(g, gl, q, y, clf)
+            print(f"{mode} nb{k} steps{steps} seed{seed} lambda{lam} sharp{sharp}: acc {m['acc']:.3f} nearest "
+                  f"{m['nearest']:.1f} spread {m['spread']:.1f} roughness {m['rough']:.3f}", flush=True)

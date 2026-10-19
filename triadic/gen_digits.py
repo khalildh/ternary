@@ -73,36 +73,51 @@ def ascii_digit(v):
     return ["".join(" .#"[x] for x in v.reshape(8, 8)[r]) for r in range(8)]
 
 
-def score(a):
-    from sklearn.linear_model import LogisticRegression
-
-    out = Path(a.out)
-    q, y = np.load(out / "train.npy"), np.load(out / "train_labels.npy")
-    g, gl = np.load(out / "gen.npy"), np.load(out / "gen_labels.npy")
-    onehot = lambda v: np.eye(3)[v].reshape(len(v), -1)
-    clf = LogisticRegression(max_iter=2000).fit(onehot(q), y)
-    from sklearn.datasets import load_digits
-    Xa, ya = load_digits(return_X_y=True)
-    order = np.random.default_rng(0).permutation(len(Xa))
-    te = order[: int(len(Xa) * 0.33)]
-    real_acc = float((clf.predict(onehot(np.digitize(Xa[te], [4.5, 10.5]))) == ya[te]).mean())
+def metrics(g, gl, q, y, clf=None):
+    """label accuracy, mean distance to the nearest training digit, mean spread within a label, roughness"""
+    if clf is None:
+        clf = classifier(q, y)
     acc = float((clf.predict(onehot(g)) == gl).mean())
-    ham = (g[:, None, :] != q[None, :, :]).sum(-1)
-    nearest = float(ham.min(1).mean())
+    nearest = float((g[:, None, :] != q[None, :, :]).sum(-1).min(1).mean())
     div = []
     for lab in np.unique(gl):
         s = g[gl == lab]
         if len(s) > 1:
             d = (s[:, None, :] != s[None, :, :]).sum(-1)
             div.append(d[np.triu_indices(len(s), 1)].mean())
+    return {"acc": acc, "nearest": nearest, "spread": float(np.mean(div)), "rough": roughness(g)}
+
+
+def onehot(v):
+    return np.eye(3)[v].reshape(len(v), -1)
+
+
+def classifier(q, y):
+    from sklearn.linear_model import LogisticRegression
+
+    return LogisticRegression(max_iter=2000).fit(onehot(q), y)
+
+
+def score(a):
+    from sklearn.datasets import load_digits
+
+    out = Path(a.out)
+    q, y = np.load(out / "train.npy"), np.load(out / "train_labels.npy")
+    g, gl = np.load(out / "gen.npy"), np.load(out / "gen_labels.npy")
+    clf = classifier(q, y)
+    Xa, ya = load_digits(return_X_y=True)
+    order = np.random.default_rng(0).permutation(len(Xa))
+    te = order[: int(len(Xa) * 0.33)]
+    real_acc = float((clf.predict(onehot(np.digitize(Xa[te], [4.5, 10.5]))) == ya[te]).mean())
+    m = metrics(g, gl, q, y, clf)
     real_div = []
     for lab in range(10):
         s = q[y == lab][:20]
         d = (s[:, None, :] != s[None, :, :]).sum(-1)
         real_div.append(d[np.triu_indices(len(s), 1)].mean())
-    print(f"{len(g)} samples: label accuracy {acc:.3f} (on real held-out digits {real_acc:.3f}); "
-          f"nearest training digit {nearest:.1f} of 64 pixels apart; diversity within a label {np.mean(div):.1f} "
-          f"(real digits {np.mean(real_div):.1f}); roughness {roughness(g):.3f} (real digits {roughness(q):.3f})")
+    print(f"{len(g)} samples: label accuracy {m['acc']:.3f} (on real held-out digits {real_acc:.3f}); "
+          f"nearest training digit {m['nearest']:.1f} of 64 pixels apart; diversity within a label {m['spread']:.1f} "
+          f"(real digits {np.mean(real_div):.1f}); roughness {m['rough']:.3f} (real digits {roughness(q):.3f})")
     rows = [[] for _ in range(8)]
     for lab in range(10):
         s = g[gl == lab]
