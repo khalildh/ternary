@@ -7,8 +7,19 @@ merge-conflict risk with the work in flight, and how to roll it out in small ste
 `scripts/check.py`. The ranking is value against cost. Several changes are not worth making, and say so.
 
 Done on branch `reorg` (low risk): `ternary/paths.py` and the hardcoded paths, 94 duplicated `ROOT` definitions,
-CLAUDE.md's Layout for the undocumented directories, the pyproject description (section "Done"). Everything
-else waits for approval and for the active branches to merge.
+the 8 `ROOT / "runs"` writers on `RUNS`, the 10 no-op `sys.path` lines in tests, `examples/README.md`, CLAUDE.md's
+Layout for the undocumented directories, the pyproject description (section "Done"). The user's decisions on
+the rest are in "Decisions".
+
+## Decisions (2026-10-19)
+
+1. Steps 8 (shared base) and 9 (chat split) are approved, to start after the current branches (`tasm`, `tfront`,
+   `mac-fixes`) merge: 8 first, then 9 in a window when no one works in `chat/`.
+2. The interpretability package is called `lens`.
+3. The shared package stays `ternary/`.
+4. Outputs written as `ROOT / "runs" / ...` go to `RUNS` (the main checkout's `runs/` from a worktree): done.
+5. No `wire/` move for now (step 10 dropped).
+6. Steps 6 and 7 done now; step 5 (`.gitignore`) waits for `trit-tree-grow` to merge.
 
 ## Ranking
 
@@ -19,11 +30,11 @@ else waits for approval and for the active branches to merge.
 | 3 | CLAUDE.md Layout: the 8 missing directories, `ternary/`, `scripts/` | medium: agents find things | 1 file | low | **done** |
 | 4 | pyproject description | low | 1 line | none | **done** |
 | 5 | `.gitignore`: one pattern for compiled programs under `examples/` | low-medium: no more one-line additions per program (9 so far) | 1 file | `.gitignore` is edited on `trit-tree-grow` | do after that merges |
-| 6 | `examples/README.md`: an index (libraries / programs / projects) | medium: the 18 libraries are findable | 1 new file | none | do |
-| 7 | drop the 11 redundant `sys.path.insert(ROOT)` in tests | low | 11 files | low | do |
-| 8 | shared base in `ternary/`: tokenizer + chat render, corpora, model config | medium-high: removes the package cycles; prerequisite for 9 | ~60 import sites, with shims | medium (chat, phase0, triadic are active) | do, in steps, after current branches merge |
-| 9 | split `chat/` into the harness and an interpretability package | high: `chat/` is 85% not chat | 17 modules, 357 references in 70 files, 98 `python -m chat.*` commands, `.mcp.json` | high (chat serving work is active) | do after 8, with approval, in a quiet window |
-| 10 | `examples/wire/` + `wire_patch/` + `wire_stark/` → one top-level `wire/` | medium | 201 files moved, 374 references in 138 files | low-medium | optional; only if wire work resumes |
+| 6 | `examples/README.md`: an index (libraries / programs / projects) | medium: the 18 libraries are findable | 1 new file | none | **done** |
+| 7 | drop the 10 redundant `sys.path.insert(ROOT)` in tests | low | 10 files | low | **done** |
+| 8 | shared base in `ternary/`: tokenizer + chat render, corpora, model config | medium-high: removes the package cycles; prerequisite for 9 | ~60 import sites, with shims | medium (chat, phase0, triadic are active) | **approved**: after `tasm`, `tfront`, `mac-fixes` merge |
+| 9 | split `chat/` into the harness and an interpretability package | high: `chat/` is 85% not chat | 17 modules, 357 references in 70 files, 98 `python -m chat.*` commands, `.mcp.json` | high (chat serving work is active) | **approved** (`lens/`): after 8, in a window with nobody in `chat/` |
+| 10 | `examples/wire/` + `wire_patch/` + `wire_stark/` → one top-level `wire/` | medium | 201 files moved, 374 references in 138 files | low-medium | **not now** (decision 5) |
 | 11 | move the 18 tern libraries out of `examples/` | low | every importing program needs `TERN_PATH`: 41 programs, 299 references in 132 files, 30 `TERN_PATH=examples` uses | medium | **not worth it**: do 6 instead |
 | 12 | rename `phase0/` / `phase2/` | low: names are odd, contents documented | 371 + 194 references in 138 + 47 files, 165 `python -m phase*` commands, users' muscle memory | medium | **not worth it**: CLAUDE.md describes both |
 | 13 | group the research directories under `research/` | low-medium: 30 → ~14 top-level entries | ~950 references, ~165 `python -m` commands, every package's imports | medium-high | **not worth it** |
@@ -50,9 +61,11 @@ cwd-relative `runs/`, now `RUNS`. 94 of the 115 files with the exact `ROOT` line
 files that put `ROOT` on `sys.path` themselves (3 in phase2, 11 tests), `tests/test_grow.py` (also a script),
 `tests/test_vlm.py` / `tests/test_bytelevel.py` (edited on open branches), `bench/chat_checks.py` (`ROOT` unused).
 
-**New code** should use `from ternary.paths import ROOT, DATA, RUNS, BUILD`. Paths written as `ROOT / "runs" / ...`
-(8 files) still mean the worktree's own `runs/`; switching them to `RUNS` changes where outputs are written from a
-worktree, so it is left to each owner.
+**New code** should use `from ternary.paths import ROOT, DATA, RUNS, BUILD`. The 8 files that wrote
+`ROOT / "runs" / ...` now use `RUNS` (decision 4): `bench/run.py`, `chat/__main__.py` (`--bench`),
+`ebm/digits.py`, `sam/digits.py`, `phase2/check_train_int.py`, `phase2/repro.py`, `tests/test_hybrid_decode.py`,
+`tests/test_hybrid_sparse.py` (the real checkpoint). Run directories named some other way (`phase0/train.py`'s
+`RUNS_DIR`, cwd-relative `runs/` in scripts) are not migrated yet.
 
 ## 5-7. Small follow-ups
 
@@ -60,14 +73,15 @@ worktree, so it is left to each owner.
   by one, and every new compiled example adds a line (the open `trit-tree-grow` branch adds the 10th). No tracked
   file under `examples/` lacks an extension, so `examples/**/*` + `!examples/**/` + `!examples/**/*.*` ignores
   exactly the binaries. One commit, after `trit-tree-grow` merges.
-- **`examples/README.md`.** `examples/` has 79 top-level programs; 18 of them are libraries imported by other
+- **`examples/README.md` (done).** `examples/` has 79 top-level programs; 18 of them are libraries imported by other
   programs (`trit_update` by 15, `int_tensor` 8, `attn_model` 6, `hybrid_int_kernels` / `hybrid_int_model` /
   `hybrid_model` / `int_params` / `triadic_memory` 5, `chat_gen` / `hybrid_int_decode` 4, `tinystories` 3,
   `corpus` / `int_decode` / `int_tensor_trainer` 2, `bpe_train` / `hybrid_kernels` / `int_gpu` / `int_init` 1), plus
   the projects `wire/` (201 files), `algorithms/`, `tensor_logic/`. A README with three lists (libraries and their
   importers, programs by topic, projects) gives the separation without moving anything.
-- **`sys.path` in tests.** `pyproject.toml` sets `pythonpath = ["."]`, so `sys.path.insert(0, str(ROOT))` in 11 tests
-  is a no-op; removing it lets them use `ternary.paths` too. (`tests/test_grpo.py` inserts `tests/`: keep.)
+- **`sys.path` in tests (done).** `pyproject.toml` sets `pythonpath = ["."]`, so `sys.path.insert(0, str(ROOT))` in 10
+  tests was a no-op: removed, their `ROOT` from `ternary.paths`, and the `# noqa: E402` comments that no longer
+  apply. (`tests/test_grpo.py` and `tests/test_multicore.py` insert `tests/`: kept.)
 
 ## 8. A shared base package (`ternary/`)
 
@@ -126,7 +140,7 @@ lens/      attribution, dla, neurons, neuron_graph, tuned_lens, patching, head_s
            + nla/mlx_nla.py -> lens/nla_mlx.py (the MLX side of nla_train)
 ```
 
-The name is open (`lens`, `interp` — but `tern/interp.py` is the interpreter —, `probe`, `insight`).
+The name is `lens` (decision 2).
 The server's interpretability routes move with them: `lens/routes.py` registers handlers on the chat server, so
 `chat` doesn't import `lens` and `lens` imports `chat.engine` (or, after step 8, only `ternary`).
 
@@ -152,7 +166,7 @@ are active): wait until those branches merge, then do (a)-(e) in one sitting wit
 `wire/` (tern programs) + `wire/patch/` + `wire/stark/` would put it in one place. Its programs import each other
 relative to the main file (`import cvk_progs.self_rand_v`), so they move intact; they import `trit_update` through
 `TERN_PATH=examples`, which keeps working. Cost: 374 references in 138 files (most in `docs/wire*.md`, 10 files),
-`examples/wire/` paths in tests. Value medium, risk low-medium. Optional: worth it only if wire work resumes.
+`examples/wire/` paths in tests. Value medium, risk low-medium. Not now (decision 5).
 
 ## 11-15. Not worth it
 
@@ -180,11 +194,11 @@ relative to the main file (`import cvk_progs.self_rand_v`), so they move intact;
 tern/            the language (imports nothing else in the repo)
 ternary/         shared Python: paths (done), tokens, corpus (step 8)
 chat/            chat harness (step 9: server, engine, sampling, evals, static/index.html)
-lens/            interpretability tools from chat/ + nla/ (step 9; name open)
+lens/            interpretability tools from chat/ + nla/ (step 9)
 phase0/ phase2/  MLX: data pipelines, model, training; fused / merging / reproducibility (names kept)
 triadic/         triadic memory, and the hybrid's MLX trainer (train_memory.py, hybrid_ref.py, export_attn.py)
 examples/        tern programs + the libraries they import (examples/README.md index), algorithms/, tensor_logic/
-examples/wire/   (or wire/ with wire_patch/, wire_stark/: step 10, optional)
+examples/wire/   (stays; wire_patch/ and wire_stark/ stay top-level: decision 5)
 anomaly/ bench/ bilinear/ bytelevel/ ebm/ ecoc/ edit/ evo/ grow/ htm/ mergelab/ sae/ sam/ trimem/
                  research side projects, flat, each described in CLAUDE.md
 docs/            flat; indexed by llms.txt
@@ -214,3 +228,4 @@ for b in $(git for-each-ref --format='%(refname:short)' refs/heads refs/remotes)
    `ternary/`, `scripts/`. (`trimem/` arrives with its branch, which should add its own line.)
 4. pyproject description.
 5. `ROOT` from `ternary.paths` in 94 files.
+6. The 8 `ROOT / "runs"` writers on `RUNS`; the 10 no-op `sys.path` lines in tests; `examples/README.md`.
