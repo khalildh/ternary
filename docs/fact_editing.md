@@ -195,6 +195,9 @@ seconds on the GPU (`runs/fact-edit/v3.jsonl`):
 | rome | 4, 6, 8 | subject | 10 | 1.00 | 0.33 | 0.00 | 0.006 |
 | rome | 8 | subject | 50 | 1.00 | 0.30 | 0.00 | 0.019 |
 | rome | 4, 6, 8 | subject | 50 | 1.00 | 0.28 | 0.00 | 0.010 |
+| rome + augment | 8 | subject | 10 | 1.00 | **0.67** | 0.00 | 0.019 |
+| rome + augment | 4, 6, 8 | subject | 10 | 1.00 | 0.63 | 0.00 | 0.016 |
+| grad + augment, kl 4 | 4 | subject | 10 | 1.00 | **0.70** | 0.06 | 0.015 |
 
 Held-out loss after the 10-fact `rome` / layer 8 / subject write: data/mix 2.8183 (unedited 2.8129, +0.005),
 data/sft-mix 1.9853 (1.9794, +0.006). On the chat model (`runs/sft-v3-chat/step_19532`, same write): exact 1.00,
@@ -205,8 +208,10 @@ paraphrase 0.30, chat replies carrying the new target 0.40, bleed 0.06.
   transfer 28-33 %, and 50 facts at once do not collide (the old model kept 18-30 %). The subject's code differs per
   fact, so the cube's keys separate.
 - Last-token keys still bleed (0.44-0.94): the "... is" key is shared by every subject, as before.
-- Paraphrases stay the weak spot (~1 in 3), and chat replies carry the edit 40 % of the time.
-- Next: paraphrase-augmented v* (several prompts per fact), MEMIT-style spreading over more layers, a CounterFact-
+- Paraphrases: ~1 in 3 from the one prompt; writing each fact with its relation's extra training prompts
+  (`--augment`, disjoint from the evaluation's paraphrases) doubles it to 0.63-0.70 with no bleed (rome) and
+  unrelated KL ~0.02. Spreading over layers 4, 6, 8 does not add to it. Chat replies carry the edit 40 % of the time.
+- Next: more and more varied training prompts per fact, MEMIT-style spreading over more layers, a CounterFact-
   style evaluation set, and sequential edits over time (the cube as a growing fact store).
 
 ## Related work
