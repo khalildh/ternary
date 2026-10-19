@@ -67,6 +67,15 @@ with its numpy spec, and it reproduces the verdict: integer ES solved MountainCa
 integer hybrid on 3/5. Rounds 6 and 6b over-stated the hybrid's speed: those runs evaluated every 10 s, so
 their environment steps to the threshold are upper bounds set by the first evaluation (round 6c).
 
+**Readout credit (rounds 7-9): the first forward-only method that keeps up.** It needs no population
+noise: each example's credit at each unit is measured exactly by moving that activation and evaluating the
+loss forward, after Noise's "Boost". With one layer it matches or beats backprop, and stagewise it does not collapse
+with depth (96.8% at 5 trit layers against 51% for block ES). It is still flat with depth, while float
+backprop gains from it. All-trit and integer-only in tern, it beats integer straight-through backprop at
+1 / 3 / 5 layers on MNIST: 95.8 / 96.1 / 95.7 against 92.8 / 95.2 / 95.1. That is still below float
+backprop's 97.5%. Beyond MNIST that lead has not held up so far: see "What this means for the project" and
+`docs/research_q2_readout_credit.md`.
+
 ## Setup
 
 - **Data.** MNIST from the standard idx files (`data/mnist/*.gz`, git-ignored). Training images
@@ -983,9 +992,12 @@ Compiled tern, one thread, 180 s, test set, 3 seeds, wd = 30, `acc 5`, the chose
     errors), not only exact credit being better.
   - *It does not use depth* (greedy stages; round 8), and its per-layer cost grows with the number of
     classes: every layer has its own head, and scoring the moves costs about B·H·C per layer.
-  - *Beyond MNIST-sized MLPs it is only lightly tested.* `docs/research_q2_readout_credit.md` repeats
-    the integer comparison on Fashion-MNIST and runs a first next-character LM test (a fixed-window
-    trit MLP, no attention).
+  - *Its lead did not survive the first tests beyond MNIST* (`docs/research_q2_readout_credit.md`). On
+    Fashion-MNIST with round 9's settings, integer backprop is ahead (75.7 / 75.2 against 73.7 / 72.5 at
+    1 / 3 layers). Both methods stall near 75-80% there, against 87% in float, and the order flips at a
+    lower rate. On a first next-character LM test (a fixed-window all-trit MLP, no attention), the two tie
+    at equal updates (32.5 against 32.9% accuracy, 3.59 against 3.58 bits per character), and backprop is
+    ahead at equal wall clock. The `acc 5` accumulator mattered more than the method (7 points).
   - So: keep latent-free backprop as the LLM trainer. Readout credit is the candidate where no backward
     pass is wanted (forward kernels only, no stored activations across layers), and the integer
     straight-through baseline is worth improving before the comparison is called settled.
