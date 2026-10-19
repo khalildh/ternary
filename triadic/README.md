@@ -2475,6 +2475,7 @@ samples per label:
 uv run --with scikit-learn python -m triadic.gen_digits prep --out runs/gen_digits
 uv run python -m tern examples/tri_gen_digits.tern runs/gen_digits full 20 0 1 1 0 1   # mode samples greedy seed sharp mix lam
 uv run --with scikit-learn python -m triadic.gen_digits score --out runs/gen_digits
+uv run --with matplotlib python -m triadic.gen_digits render --out runs/gen_digits     # gen.png: a grid of samples
 uv run --with scikit-learn python -m triadic.gen_learn sam 3 0 1500    # mode (chunk, bp, sam) neighbours shifts steps
 ```
 
