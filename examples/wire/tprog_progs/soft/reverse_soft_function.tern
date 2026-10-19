@@ -1,0 +1,20 @@
+# `reverse_soft` (examples/wire/tprog_models/reverse_soft.txt, soft attention) decompiled by
+# examples/wire/tprog_soft.tern, strategy `function` (docs/wire_transformer_programs.md, "Soft attention").
+# Generated: do not edit. examples/wire/tprog_soft_verify.tern runs it against the model on every input.
+
+fn fmod(x: int, m: int) -> int {
+    let r = x % m
+    if r < 0 { r = r + m }
+    return r
+}
+
+fn program(tok: list[int]) -> list[int] {
+    let n = len(tok)
+    # layer 1 soft copy head, MLP and readout as one block: on every input, the output is a function of
+    # tok[q - 1], tok[q + 1], pos[q] (of the tokens at the key offsets the head ever weights, and the position)
+    # block: a lookup table over (tok[q - 1], tok[q + 1], pos[q])
+    let table = [0, 0, 0, 0, -1, 0, 1, 0, 1, -1, 0, 2, 0, 2, -1, 0, 3, 0, 3, -1, -1, -1, -1, -1, -1, 1, 0, 1, 0, -1, 1, 1, 1, 1, -1, 1, 2, 1, 2, -1, 1, 3, 1, 3, -1, -1, -1, -1, -1, -1, 2, 0, 2, 0, -1, 2, 1, 2, 1, -1, 2, 2, 2, 2, -1, 2, 3, 2, 3, -1, -1, -1, -1, -1, -1, 3, 0, 3, 0, -1, 3, 1, 3, 1, -1, 3, 2, 3, 2, -1, 3, 3, 3, 3, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1]
+    let out: list[int] = []
+    for q in 0..n { push(out, table[(tok[fmod(q - 1, n)] * 5 + tok[fmod(q + 1, n)]) * 5 + q]) }
+    return out
+}

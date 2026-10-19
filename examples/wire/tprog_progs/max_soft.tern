@@ -1,0 +1,29 @@
+# `max_soft` (examples/wire/tprog_models/max_soft.txt, soft attention) decompiled by
+# examples/wire/tprog_soft.tern, strategy `harden` (docs/wire_transformer_programs.md, "Soft attention").
+# Generated: do not edit. examples/wire/tprog_soft_verify.tern runs it against the model on every input.
+
+fn program(tok: list[int]) -> list[int] {
+    let n = len(tok)
+    let pos: list[int] = []
+    for i in 0..n { push(pos, i) }
+    # layer 1 copy head: each query copies tok from the first key with tok[k] == 2
+    let copy0: list[int] = []
+    for q in 0..n {
+        let j = 0
+        for k in 0..n {
+            if tok[k] == 2 {
+                j = k
+                break
+            }
+        }
+        push(copy0, tok[j])
+    }
+    # readout: out = 1, except at 1 combination of its variables
+    let out: list[int] = []
+    for q in 0..n {
+        let y = 1
+        if copy0[q] == 2 { y = 2 }
+        push(out, y)
+    }
+    return out
+}

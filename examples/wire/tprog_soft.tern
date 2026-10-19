@@ -1,0 +1,845 @@
+# tprog_soft: decompile a soft-attention tprog model EXACTLY (docs/wire_transformer_programs.md,
+# "Soft attention: decompiling it exactly").
+#
+# A soft copy head (tprog.tern, Arch.beta > 0) mixes the keys' tok vectors with integer softmax
+# weights; the readout and the MLP read that mix. Four strategies each give a candidate program:
+#
+#   harden      the head as hard attention (argmax), then tprog_emit's pipeline: prune, a score rule
+#               from the rule library, the readout as a formula or a table (cvk's cheaper one)
+#   blend       the head's weights, found by enumerating every input, depend on positions only (or on
+#               the query's value: a case split): the mix written with its integer weights (units of
+#               1/256), then the readout and MLP transcribed (their trits)
+#   function    the head, MLP and readout as one block: the output tabulated over the tokens at the
+#               key offsets the head ever weights (and the position), on the fewest of them that
+#               determine it, matched against tprog_emit's formula library (exceptions allowed)
+#   transcribe  the integer softmax itself (score table, iexp, normalization, mix), then the readout
+#               and MLP transcribed: always exact
+#
+# Decision rule: a candidate is admissible only if its program gives the model's prediction on
+# every input of the task; among the admissible ones the lowest cost = spec bits + data bits (the
+# cvk measure, docs/code_vs_knowledge.md, extended to the new data kinds below) wins, ties broken by
+# the order harden < blend < function < transcribe.
+#
+#   let d = decompile_soft(m, tag, xs)      # xs: every input of the task
+#   d.cands[d.chosen].text                  # the program: fn program(tok: list[int]) -> list[int]
+#
+# Supported: one soft copy head (layer 1, reading tok / pos) with the readout and an optional MLP,
+# which is every soft model of tprog.task_arch.
+
+import tprog as T
+import tprog_emit as E
+import cvk as K
+from tprog import Model, Arch, KIND_COPY, dom, nheads, nvars, fmod, QS
+from tprog_emit import Simple, Readout
+
+let S_HARDEN = 0
+let S_BLEND = 1
+let S_FUNCTION = 2
+let S_TRANSCRIBE = 3
+let NAMES = ["harden", "blend", "function", "transcribe"]
+
+# ---------------------------------------------------------------- the cost (bits)
+
+# spec: the program as choices within its strategy's skeleton (the code every program of that
+# strategy shares, as tprog's forward pass is shared by every model); data: its tables.
+#   every strategy       STRATEGY_BITS (which of the four)
+#   harden               cvk.spec_bits (variable choices, the head's rule, the readout's variables
+#                        and formula) + cvk.measure's data (score trits, table entries, exceptions)
+#   blend / transcribe   the variable choices + a liveness bit per readout block and MLP unit; data:
+#                        every transcribed trit TRIT_BITS (dense, as cvk charges a score table);
+#                        a blend: its D distinct weights WEIGHT_BITS each + log2 D per entry
+#                        (+ log2 3 spec bits: which of its three forms)
+#   function             1 bit per possible input variable (pos, tok at each of the N offsets) +
+#                        the formula out of the library (as cvk.spec_bits); data as cvk's readout
+let STRATEGY_BITS = 2.0
+let TRIT_BITS = K.log2(3.0)
+let WEIGHT_BITS = K.log2(float(QS + 1))
+
+type Cand = {
+    strategy: int,
+    applicable: logic,     # the strategy produced a program
+    admissible: logic,     # the program gives the model's prediction on every input
+    spec: float,
+    data: float,
+    text: str,             # the program ("" when not applicable)
+    form: str,             # what it came out as
+    why: str,              # why it is not applicable / not admissible
+}
+
+fn cost(c: Cand) -> float { return c.spec + c.data }
+
+# The program's code tokens as cvk counts them (from `fn program` on, data and exception lines out),
+# 6 bits each: the text measure, reported next to the cost (not used to choose).
+fn text_bits(c: Cand) -> float {
+    let n = 0
+    for l in K.code_tokens(c.text) { n = n + len(l) }
+    return float(n) * K.log2(float(K.CODE_ALPHABET)) + c.data
+}
+
+fn na(s: int, why: str) -> Cand {
+    return Cand { strategy: s, applicable: false, admissible: false, spec: 0.0, data: 0.0, text: "", form: "-", why: why }
+}
+
+fn supported(m: Model) -> logic {
+    let a = m.arch
+    if a.beta <= 0 | nheads(a) != 1 { return false }
+    return a.kinds[0] == KIND_COPY & m.ch[0] <= 1 & m.ch[1] <= 1
+}
+
+# ---------------------------------------------------------------- small helpers
+
+fn list_code(xs: list[int]) -> str {
+    let parts: list[str] = []
+    for x in xs { push(parts, str(x)) }
+    return "[" + join(parts, ", ") + "]"
+}
+
+fn rows_code(rows: list[list[int]]) -> str {
+    let parts: list[str] = []
+    for r in rows { push(parts, list_code(r)) }
+    return "[" + join(parts, ", ") + "]"
+}
+
+fn zeros_list(n: int) -> list[int] {
+    let r: list[int] = []
+    for i in 0..n { push(r, 0) }
+    return r
+}
+
+fn same_ints(x, y) -> logic {
+    if len(x) != len(y) { return false }
+    for i in 0..len(x) {
+        if x[i] != y[i] { return false }
+    }
+    return true
+}
+
+# The radix-d index of every position's values of the variables rv (flattened).
+fn index_of(d: int, rv: list[int], vals: list[list[int]]) -> list[int] {
+    let n = len(vals[0])
+    let idx = zeros_list(n)
+    for v in rv {
+        let col = vals[v]
+        for p in 0..n { idx[p] = idx[p] * d + col[p] }
+    }
+    return idx
+}
+
+# i in radix d with k digits, most significant first (the table's index).
+fn digits_of(d: int, i: int, k: int) -> list[int] { return K.digits(d, i, k) }
+
+fn header(tag: str, s: int) -> list[str] {
+    return [
+        format("# `{}` (examples/wire/tprog_models/{}.txt, soft attention) decompiled by", tag, tag),
+        format("# examples/wire/tprog_soft.tern, strategy `{}` (docs/wire_transformer_programs.md, \"Soft attention\").", NAMES[s]),
+        "# Generated: do not edit. examples/wire/tprog_soft_verify.tern runs it against the model on every input.",
+        "",
+    ]
+}
+
+let HELPER_DOT = "fn dot(w: list[int], x: list[int]) -> int {\n    let s = 0\n    for i in 0..len(w) { s = s + w[i] * x[i] }\n    return s\n}\n"
+let HELPER_FDIV = "fn fdiv(x: int, m: int) -> int { return (x - fmod(x, m)) / m }      # floor division\n"
+let HELPER_HOT = "fn hot(v: int, d: int) -> list[int] {                 # a hard value: 256 at v\n    let r: list[int] = []\n    for i in 0..d {\n        if i == v { push(r, 256) } else { push(r, 0) }\n    }\n    return r\n}\n"
+let HELPER_FMOD = "fn fmod(x: int, m: int) -> int {\n    let r = x % m\n    if r < 0 { r = r + m }\n    return r\n}\n"
+
+# header + fmod (library, as tprog_emit writes it) + the program + the helpers it calls.
+fn assemble(tag: str, s: int, body: list[str]) -> str {
+    let text = join(body, "\n") + "\n"
+    let tail = ""
+    if contains(text, "dot(") { tail = tail + "\n" + HELPER_DOT }
+    if contains(text, "fdiv(") { tail = tail + "\n" + HELPER_FDIV }
+    if contains(text, "hot(") { tail = tail + "\n" + HELPER_HOT }
+    let top = join(header(tag, s), "\n") + "\n"
+    if contains(text + tail, "fmod(") { top = top + HELPER_FMOD + "\n" }
+    return top + text + tail
+}
+
+fn prologue(with_pos: logic) -> list[str] {
+    let L = ["fn program(tok: list[int]) -> list[int] {", "    let n = len(tok)"]
+    if with_pos {
+        push(L, "    let pos: list[int] = []")
+        push(L, "    for i in 0..n { push(pos, i) }")
+    }
+    return L
+}
+
+# ---------------------------------------------------------------- the downstream: readout and MLP
+
+fn live_units(m: Model) -> list[int] {
+    let a = m.arch
+    let out: list[int] = []
+    for u in 0..a.H {
+        let used = false
+        for c in 0..a.C {
+            if m.w[a.om[6] + c * a.H + u] != 0 { used = true }
+        }
+        if used { push(out, u) }
+    }
+    return out
+}
+
+fn read_vars(m: Model) -> list[int] {
+    let a = m.arch
+    let out: list[int] = []
+    for v in a.rv0..nvars(a) {
+        if E.readout_reads(m, v) { push(out, v) }
+    }
+    return out
+}
+
+fn mlp_in(m: Model, which: int) -> int { return m.ch[2 * nheads(m.arch) + which] }
+
+# The trits the transcribed downstream holds (in-domain entries of the live blocks and units).
+fn downstream_trits(m: Model) -> int {
+    let a = m.arch
+    let n = 0
+    for v in read_vars(m) { n = n + a.C * dom(a, v) }
+    let us = live_units(m)
+    if len(us) > 0 { n = n + len(us) * (2 * (dom(a, mlp_in(m, 0)) + dom(a, mlp_in(m, 1)) + 1) + a.C) }
+    return n
+}
+
+# The liveness bits of the transcribed downstream: one per readout block and MLP unit.
+fn downstream_spec(m: Model) -> float { return float(nvars(m.arch) - m.arch.rv0 + m.arch.H) }
+
+fn rep_code(a: Arch, v: int) -> str {
+    if v == 0 { return format("hot(tok[q], {})", a.V) }
+    if v == 1 { return format("hot(q, {})", a.N) }
+    return E.var_name(a, v) + "[q]"
+}
+
+fn unit_row(m: Model, u: int, o0: int, o1: int, o2: int) -> list[int] {
+    let a = m.arch
+    let r = m.w[o0 + u * a.d..o0 + u * a.d + dom(a, mlp_in(m, 0))]
+    r = concat(r, m.w[o1 + u * a.d..o1 + u * a.d + dom(a, mlp_in(m, 1))])
+    push(r, m.w[o2 + u])
+    return r
+}
+
+# The readout and the MLP as integer code over the variables' representations (the trained trits
+# as data), exactly the model's arithmetic; then the output loop.
+fn down_lines(m: Model) -> list[str] {
+    let a = m.arch
+    let L: list[str] = []
+    let rvs = read_vars(m)
+    let us = live_units(m)
+    push(L, "    # the readout and the MLP, transcribed: the trained trits over each variable's values (a mix in units")
+    push(L, "    # of 1/256, a hard value 256 at the value); the class is the first top logit")
+    for v in rvs {
+        let rows: list[list[int]] = []
+        for c in 0..a.C { push(rows, m.w[a.ou[v] + c * a.d..a.ou[v] + c * a.d + dom(a, v)]) }
+        push(L, format("    let trits_ro{} = {}", v, rows_code(rows)))
+    }
+    if len(us) > 0 {
+        let rl: list[list[int]] = []
+        let rg: list[list[int]] = []
+        for u in us {
+            push(rl, unit_row(m, u, a.om[0], a.om[1], a.om[2]))
+            push(rg, unit_row(m, u, a.om[3], a.om[4], a.om[5]))
+        }
+        let ro: list[list[int]] = []
+        for c in 0..a.C {
+            let r: list[int] = []
+            for u in us { push(r, m.w[a.om[6] + c * a.H + u]) }
+            push(ro, r)
+        }
+        push(L, format("    # MLP units: (trits_l . x) * relu(trits_g . x) / 256, x = [{} values, {} values, 256]",
+                       E.var_name(a, mlp_in(m, 0)), E.var_name(a, mlp_in(m, 1))))
+        push(L, format("    let trits_l = {}", rows_code(rl)))
+        push(L, format("    let trits_g = {}", rows_code(rg)))
+        push(L, format("    let trits_o = {}", rows_code(ro)))
+    }
+    push(L, "    let out: list[int] = []")
+    push(L, "    for q in 0..n {")
+    push(L, format("        let z = {}", list_code(zeros_list(a.C))))
+    if len(rvs) > 0 {
+        push(L, format("        for c in 0..{} {{", a.C))
+        for v in rvs { push(L, format("            z[c] = z[c] + dot(trits_ro{}[c], {})", v, rep_code(a, v))) }
+        push(L, "        }")
+    }
+    if len(us) > 0 {
+        push(L, format("        let x = concat(concat({}, {}), [256])", rep_code(a, mlp_in(m, 0)), rep_code(a, mlp_in(m, 1))))
+        push(L, "        for u in 0..len(trits_l) {")
+        push(L, "            let h = fdiv(dot(trits_l[u], x) * max(dot(trits_g[u], x), 0), 256)")
+        push(L, format("            for c in 0..{} {{ z[c] = z[c] + trits_o[c][u] * h }}", a.C))
+        push(L, "        }")
+    }
+    push(L, "        let y = 0")
+    push(L, format("        for c in 1..{} {{", a.C))
+    push(L, "            if z[c] > z[y] { y = c }")
+    push(L, "        }")
+    push(L, "        push(out, y)")
+    push(L, "    }")
+    push(L, "    return out")
+    push(L, "}")
+    return L
+}
+
+# ---------------------------------------------------------------- the head's weights, enumerated
+
+type Soft = {
+    xs: list[list[int]],
+    X: tensor[int64, 2],
+    B: int,
+    N: int,
+    alpha: ints,               # (b * N + i) * N + j: query i's weight on key j, units of 1/QS
+    pred: ints,                # the soft model's prediction at b * N + i
+}
+
+fn soft_of(m: Model, xs: list[list[int]]) -> Soft {
+    let X = T.to_tensor(xs)
+    let reps = T.soft_reps(m, X)
+    return Soft { xs: xs, X: X, B: len(xs), N: m.arch.N, alpha: to_ints(T.soft_alpha(m, 0, reps)),
+                  pred: to_ints(T.predict(m, X)) }
+}
+
+# The predictions of m with the head's mix taken from the weights `alpha` (flattened as Soft.alpha).
+fn predict_with_alpha(m: Model, sf: Soft, alpha: list[int]) -> ints {
+    let reps = T.soft_reps(m, sf.X)
+    let A = reshape(tensor(alpha, "int64"), [sf.B, sf.N, sf.N])
+    reps[2] = floordiv(A @ reps[0], QS)
+    return to_ints(targmax(T.soft_readout(m, reps)))
+}
+
+# ---------------------------------------------------------------- (a) harden
+
+fn harden(m: Model, tag: str, sf: Soft) -> Cand {
+    let hm = T.hardened(m)
+    let p = T.prune(hm, sf.X)
+    let s0 = E.simplify(p, sf.X)
+    let ro = s0.ro
+    let best = Simple { ro: Readout { vars: ro.vars, kind: E.F_TABLE, c: 0, table: ro.table, fvars: ro.vars, exc: [] }, ..s0 }
+    let form = "table"
+    let size = K.measure(best, E.emit(best, tag, sf.X))
+    match K.best_formula(p.arch, ro.vars, ro.table) {
+        Some(f) => {
+            let sf2 = Simple { ro: f, ..s0 }
+            let z = K.measure(sf2, E.emit(sf2, tag, sf.X))
+            if K.spec_total(z) <= K.spec_total(size) {
+                best = sf2
+                size = z
+                form = "formula"
+                if len(f.exc) > 0 { form = format("formula + {} exc", len(f.exc)) }
+            }
+        }
+        None => ()
+    }
+    let r = best.rules[0]
+    if E.live_from(best.m, best.ro.vars)[2] {
+        if r.0 == E.R_TABLE { form = "score table, " + form } else { form = "rule, " + form }
+    }
+    let ls = split(E.emit(best, tag, sf.X), "\n")
+    let text = join(header(tag, S_HARDEN), "\n") + "\n" + join(ls[4..len(ls)], "\n")
+    let ok = same_ints(K.readout_predict(best, sf.X), sf.pred)
+    let why = ""
+    if -ok {
+        let agree = 0
+        let got = K.readout_predict(best, sf.X)
+        for i in 0..len(got) {
+            if got[i] == sf.pred[i] { agree = agree + 1 }
+        }
+        why = format("agrees on {} / {} positions", agree, len(got))
+    }
+    return Cand { strategy: S_HARDEN, applicable: true, admissible: ok, spec: STRATEGY_BITS + K.spec_bits(best),
+                  data: size.data_bits, text: text, form: form, why: why }
+}
+
+# ---------------------------------------------------------------- (b) fixed blend
+
+let FORM_OFFSET = 0     # a weight per key offset o (key q + o mod n): the same for every query and input
+let FORM_POS = 1        # a weight row per query position (over the key positions)
+let FORM_VALUE = 2      # a weight row per value of the head's query variable: a case split on it
+
+# The weight rows of a form when they are the same on every input (-1: never seen), or None.
+fn blend_rows(m: Model, sf: Soft, form: int) -> Option[list[list[int]]] {
+    let N = sf.N
+    let nr = 1
+    if form == FORM_POS { nr = N }
+    if form == FORM_VALUE { nr = dom(m.arch, m.ch[0]) }
+    let rows: list[list[int]] = []
+    for r in 0..nr {
+        let row: list[int] = []
+        for j in 0..N { push(row, -1) }
+        push(rows, row)
+    }
+    for b in 0..sf.B {
+        for i in 0..N {
+            let r = 0
+            if form == FORM_POS { r = i }
+            if form == FORM_VALUE {
+                r = i
+                if m.ch[0] == 0 { r = sf.xs[b][i] }
+            }
+            let row = rows[r]
+            for j in 0..N {
+                let w = sf.alpha[(b * N + i) * N + j]
+                let col = j
+                if form == FORM_OFFSET { col = fmod(j - i, N) }
+                if row[col] == -1 {
+                    row[col] = w
+                } else {
+                    if row[col] != w { return None }
+                }
+            }
+        }
+    }
+    for row in rows {
+        for j in 0..N {
+            if row[j] == -1 { row[j] = 0 }                     # never used: a don't-care
+        }
+    }
+    return Some(rows)
+}
+
+fn distinct_count(rows: list[list[int]]) -> int {
+    let seen: list[int] = []
+    for r in rows {
+        for x in r {
+            if -has(seen, x) { push(seen, x) }
+        }
+    }
+    return len(seen)
+}
+
+fn blend_bits(rows: list[list[int]]) -> float {
+    let D = distinct_count(rows)
+    let entries = len(rows) * len(rows[0])
+    return float(D) * WEIGHT_BITS + float(entries) * K.log2(float(D))
+}
+
+# The weights as rows over the key positions, flattened as Soft.alpha.
+fn alpha_from_rows(m: Model, sf: Soft, form: int, rows: list[list[int]]) -> list[int] {
+    let N = sf.N
+    let out: list[int] = []
+    for b in 0..sf.B {
+        for i in 0..N {
+            for j in 0..N {
+                if form == FORM_OFFSET { push(out, rows[0][fmod(j - i, N)]) }
+                if form == FORM_POS { push(out, rows[i][j]) }
+                if form == FORM_VALUE {
+                    let r = i
+                    if m.ch[0] == 0 { r = sf.xs[b][i] }
+                    push(out, rows[r][j])
+                }
+            }
+        }
+    }
+    return out
+}
+
+# tok at offset o from q, for comments: tok[q], tok[q - 1], tok[q + 2] (o shown in -(N-1)/2..N/2)
+fn signed_offset(o: int, N: int) -> int {
+    if 2 * o > N { return o - N }
+    return o
+}
+
+fn tok_at(o: int, N: int) -> str {
+    let so = signed_offset(o, N)
+    if so == 0 { return "tok[q]" }
+    return "tok[" + E.plus("q", so) + "]"
+}
+
+# The mix as a readable sum: 106 * (tok[q] + tok[q - 1]) + 14 * (tok[q + 1] + ...), larger weights first.
+fn offset_formula(row: list[int]) -> str {
+    let N = len(row)
+    let ws: list[int] = []
+    for w in row {
+        if w != 0 & -has(ws, w) { push(ws, w) }
+    }
+    sort(ws)
+    let parts: list[str] = []
+    let t = len(ws) - 1
+    while t >= 0 {
+        let names: list[str] = []
+        for o in [0, N - 1, 1, N - 2, 2, N - 3, 3, N - 4, 4, N - 5] {
+            if o >= 0 & o < N {
+                if row[o] == ws[t] & -has(names, tok_at(o, N)) { push(names, tok_at(o, N)) }
+            }
+        }
+        if len(names) == 1 {
+            push(parts, format("{} * {}", ws[t], names[0]))
+        } else {
+            push(parts, format("{} * ({})", ws[t], join(names, " + ")))
+        }
+        t = t - 1
+    }
+    return join(parts, " + ")
+}
+
+fn blend_lines(m: Model, form: int, rows: list[list[int]]) -> list[str] {
+    let a = m.arch
+    let qn = E.var_name(a, m.ch[0])
+    let L: list[str] = []
+    if form == FORM_OFFSET {
+        push(L, "    # layer 1 soft copy head as a fixed blend: on every input its weights depend on the key's offset")
+        push(L, "    # from the query only; in units of 1/256, with tok[q + o] one-hot (cyclic):")
+        push(L, format("    #   copy0[q] = {}", offset_formula(rows[0])))
+        push(L, format("    let blend0 = {}          # the weight of key fmod(q + o, n), o = 0..n-1", list_code(rows[0])))
+    } else {
+        if form == FORM_POS {
+            push(L, "    # layer 1 soft copy head as a fixed blend: on every input its weights depend on the query's and the")
+            push(L, "    # key's positions only: blend0[q][k], in units of 1/256")
+        } else {
+            push(L, format("    # layer 1 soft copy head as a fixed blend, split on {}[q]: its weights depend on {}[q] and the", qn, qn))
+            push(L, "    # key's position only: blend0[value][k], in units of 1/256")
+        }
+        push(L, format("    let blend0 = {}", rows_code(rows)))
+    }
+    push(L, "    let copy0: list[list[int]] = []")
+    push(L, "    for q in 0..n {")
+    push(L, format("        let mix = {}", list_code(zeros_list(a.V))))
+    if form == FORM_OFFSET {
+        push(L, "        for o in 0..n {")
+        push(L, "            let k = fmod(q + o, n)")
+        push(L, "            mix[tok[k]] = mix[tok[k]] + blend0[o]")
+        push(L, "        }")
+    } else {
+        let r = "q"
+        if form == FORM_VALUE { r = qn + "[q]" }
+        push(L, format("        for k in 0..n {{ mix[tok[k]] = mix[tok[k]] + blend0[{}][k] }}", r))
+    }
+    push(L, "        push(copy0, mix)")
+    push(L, "    }")
+    return L
+}
+
+fn blend(m: Model, tag: str, sf: Soft) -> Cand {
+    let best_form = -1
+    let best_rows: list[list[int]] = []
+    let forms = [FORM_OFFSET, FORM_POS]
+    if m.ch[0] != 1 { push(forms, FORM_VALUE) }               # a query on pos: FORM_VALUE is FORM_POS
+    for f in forms {
+        match blend_rows(m, sf, f) {
+            Some(rows) => {
+                if best_form == -1 {
+                    best_form = f
+                    best_rows = rows
+                } else {
+                    if blend_bits(rows) < blend_bits(best_rows) {
+                        best_form = f
+                        best_rows = rows
+                    }
+                }
+            }
+            None => ()
+        }
+    }
+    if best_form == -1 { return na(S_BLEND, "the weights depend on the content of the keys") }
+    let body = prologue(false)
+    body = concat(concat(body, blend_lines(m, best_form, best_rows)), down_lines(m))
+    let ok = same_ints(predict_with_alpha(m, sf, alpha_from_rows(m, sf, best_form, best_rows)), sf.pred)
+    let spec = STRATEGY_BITS + K.choice_bits(m.arch) + K.log2(3.0) + downstream_spec(m)
+    let data = blend_bits(best_rows) + float(downstream_trits(m)) * TRIT_BITS
+    let nd = distinct_count(best_rows)
+    let form = ["by offset", "by query position", "split on the query"][best_form] + format(", {} distinct weight", nd)
+    if nd > 1 { form = form + "s" }
+    let why = ""
+    if -ok { why = "the blend differs from the model" }
+    return Cand { strategy: S_BLEND, applicable: true, admissible: ok, spec: spec, data: data,
+                  text: assemble(tag, S_BLEND, body), form: form, why: why }
+}
+
+# ---------------------------------------------------------------- (c) function of the influencing inputs
+
+let MAX_TABLE = 50000         # the largest radix table tabulated (d^k entries for k variables)
+
+type Inputs = { offs: list[int], names: list[str], code: list[str], vals: list[list[int]] }
+
+# The candidate input variables: tok at every key offset the head gives a nonzero weight on some
+# input (and offset 0 when the query or the MLP reads tok), then pos; each as a column over every
+# position of every input.
+fn influencing(m: Model, sf: Soft) -> Inputs {
+    let N = sf.N
+    let used = zeros_list(N)
+    for b in 0..sf.B {
+        for i in 0..N {
+            for j in 0..N {
+                if sf.alpha[(b * N + i) * N + j] != 0 { used[fmod(j - i, N)] = 1 }
+            }
+        }
+    }
+    if m.ch[0] == 0 | (len(live_units(m)) > 0 & (mlp_in(m, 0) == 0 | mlp_in(m, 1) == 0)) { used[0] = 1 }
+    let offs: list[int] = []
+    for o in [0, N - 1, 1, N - 2, 2, N - 3, 3, N - 4, 4, N - 5] {
+        if o >= 0 & o < N {
+            if used[o] == 1 & -has(offs, o) { push(offs, o) }
+        }
+    }
+    let names: list[str] = []
+    let code: list[str] = []
+    let vals: list[list[int]] = []
+    for o in offs {
+        push(names, tok_at(o, N))
+        if o == 0 { push(code, "tok[q]") } else { push(code, "tok[fmod(" + E.plus("q", signed_offset(o, N)) + ", n)]") }
+        let col: list[int] = []
+        for x in sf.xs {
+            for i in 0..N { push(col, x[fmod(i + o, N)]) }
+        }
+        push(vals, col)
+    }
+    push(names, "pos[q]")
+    push(code, "q")
+    let col: list[int] = []
+    for x in sf.xs {
+        for i in 0..N { push(col, i) }
+    }
+    push(vals, col)
+    return Inputs { offs: offs, names: names, code: code, vals: vals }
+}
+
+fn ipow(d: int, k: int) -> int { return K.ipow(d, k) }
+
+# The prediction as a table over the variables rv (radix d, -1: never seen), or None when it is not
+# a function of them.
+fn table_on(d: int, rv: list[int], vals: list[list[int]], pred: ints) -> Option[list[int]] {
+    let table: list[int] = []
+    for i in 0..ipow(d, len(rv)) { push(table, -1) }
+    let idx = index_of(d, rv, vals)
+    for p in 0..len(idx) {
+        let t = table[idx[p]]
+        if t == -1 {
+            table[idx[p]] = pred[p]
+        } else {
+            if t != pred[p] { return None }
+        }
+    }
+    return Some(table)
+}
+
+fn formula_predict(a: Arch, d: int, ro: Readout, vals: list[list[int]], fv: list[int]) -> list[int] {
+    let idx = index_of(d, ro.vars, vals)
+    let out: list[int] = []
+    for p in 0..len(idx) {
+        if ro.kind == E.F_TABLE {
+            push(out, ro.table[idx[p]])
+        } else {
+            let xs: list[int] = []
+            for v in fv { push(xs, vals[v][p]) }
+            let y = E.formula_val(ro.kind, ro.c, xs, a.C)
+            if has(ro.exc, idx[p]) { y = ro.table[idx[p]] }
+            push(out, y)
+        }
+    }
+    return out
+}
+
+fn function_cand(m: Model, tag: str, sf: Soft) -> Cand {
+    let a = m.arch
+    let d = a.d
+    let inp = influencing(m, sf)
+    let nv = len(inp.vals)
+    let rv: list[int] = []
+    let table: list[int] = []
+    let found = false
+    for k in 0..nv + 1 {
+        if ipow(d, k) <= MAX_TABLE {
+            for sub in E.subsets(nv, k) {
+                match table_on(d, sub, inp.vals, sf.pred) {
+                    Some(t) => {
+                        rv = sub
+                        table = t
+                        found = true
+                    }
+                    None => ()
+                }
+                if found { break }
+            }
+        }
+        if found { break }
+    }
+    if -found { return na(S_FUNCTION, format("no table of at most {} entries determines the output", MAX_TABLE)) }
+    let K_ = K.seen(table)
+    let ro = Readout { vars: rv, kind: E.F_TABLE, c: 0, table: table, fvars: rv, exc: [] }
+    let data = float(K_) * K.log2(float(a.C))
+    match K.best_formula(a, rv, table) {
+        Some(f) => {
+            let fd = float(len(f.exc)) * (K.log2(float(K_)) + K.log2(float(a.C)))
+            if fd <= data {
+                ro = f
+                data = fd
+            }
+        }
+        None => ()
+    }
+    let nf = 0
+    for k in 0..min(len(rv), 2) + 1 { nf = nf + len(E.subsets(len(rv), k)) * len(E.formula_list(k, a.C)) }
+    let spec = STRATEGY_BITS + float(1 + a.N) + K.log2(float(nf + 1))
+    # the program
+    let vnames: list[str] = []
+    let vcode: list[str] = []
+    for v in rv {
+        push(vnames, inp.names[v])
+        push(vcode, inp.code[v])
+    }
+    let fcode: list[str] = []
+    let fnames: list[str] = []
+    for v in ro.fvars {
+        push(fcode, inp.code[v])
+        push(fnames, inp.names[v])
+    }
+    let L = prologue(false)
+    push(L, "    # layer 1 soft copy head, MLP and readout as one block: on every input, the output is a function of")
+    push(L, format("    # {} (of the tokens at the key offsets the head ever weights, and the position)", join(vnames, ", ")))
+    let expr = ""
+    let excs: list[str] = []
+    let form = ""
+    if ro.kind == E.F_TABLE {
+        push(L, format("    # block: a lookup table over ({})", join(vnames, ", ")))
+        push(L, format("    let table = {}", list_code(ro.table)))
+        let idx = "0"
+        if len(vcode) > 0 { idx = vcode[0] }
+        for j in 1..len(vcode) {
+            if j > 1 { idx = "(" + idx + ")" }
+            idx = idx + " * " + str(d) + " + " + vcode[j]
+        }
+        expr = "table[" + idx + "]"
+        form = format("table, {} entries", K_)
+    } else {
+        expr = E.formula_code(ro.kind, ro.c, fcode, a.C)
+        let shown = E.formula_code(ro.kind, ro.c, fnames, a.C)
+        if len(ro.exc) == 0 {
+            push(L, format("    # block: out = {}", shown))
+            form = "formula"
+        } else {
+            push(L, format("    # block: out = {}, except at {} combinations of ({})", shown, len(ro.exc), join(vnames, ", ")))
+            form = format("formula + {} exc", len(ro.exc))
+        }
+        for i in ro.exc {
+            let xs = digits_of(d, i, len(rv))
+            let conds: list[str] = []
+            for j in 0..len(xs) { push(conds, vcode[j] + " == " + str(xs[j])) }
+            push(excs, format("        if {} {{ y = {} }}", join(conds, " & "), ro.table[i]))
+        }
+    }
+    push(L, "    let out: list[int] = []")
+    if len(excs) == 0 {
+        push(L, format("    for q in 0..n {{ push(out, {}) }}", expr))
+    } else {
+        push(L, "    for q in 0..n {")
+        push(L, format("        let y = {}", expr))
+        for e in excs { push(L, e) }
+        push(L, "        push(out, y)")
+        push(L, "    }")
+    }
+    push(L, "    return out")
+    push(L, "}")
+    let ok = same_ints(formula_predict(a, d, ro, inp.vals, ro.fvars), sf.pred)
+    let why = ""
+    if -ok { why = "the block's formula differs from the model" }
+    return Cand { strategy: S_FUNCTION, applicable: true, admissible: ok, spec: spec, data: data,
+                  text: assemble(tag, S_FUNCTION, L), form: form + " over " + join(vnames, ", "), why: why }
+}
+
+# ---------------------------------------------------------------- (d) transcription
+
+fn transcribe_lines(m: Model) -> list[str] {
+    let a = m.arch
+    let qn = E.var_name(a, m.ch[0])
+    let kn = E.var_name(a, m.ch[1])
+    let rows: list[list[int]] = []
+    for q in 0..dom(a, m.ch[0]) { push(rows, m.w[a.op[0] + q * a.d..a.op[0] + q * a.d + dom(a, m.ch[1])]) }
+    let L: list[str] = []
+    push(L, format("    # layer 1 soft copy head, transcribed: key k's weight is the softmax over the keys of score0[{}[q]][{}[k]]", qn, kn))
+    push(L, "    # (iexp: exp of a Q16 argument, in Q30), floored to units of 1/256; copy0[q][v]: the weight on the keys with tok v")
+    push(L, format("    let score0 = {}", rows_code(rows)))
+    push(L, "    let copy0: list[list[int]] = []")
+    push(L, "    for q in 0..n {")
+    push(L, "        let s: list[int] = []")
+    push(L, format("        for k in 0..n {{ push(s, score0[{}[q]][{}[k]]) }}", qn, kn))
+    push(L, "        let top = s[0]")
+    push(L, "        for k in 1..n { top = max(top, s[k]) }")
+    push(L, "        let arg: list[int] = []")
+    push(L, format("        for k in 0..n {{ push(arg, (s[k] - top) * {}) }}", 65536 * a.beta))
+    push(L, "        let e = to_ints(iexp(tensor(arg, \"int64\")))")
+    push(L, "        let tot = 0")
+    push(L, "        for k in 0..n { tot = tot + e[k] }")
+    push(L, format("        let mix = {}", list_code(zeros_list(a.V))))
+    push(L, "        for k in 0..n { mix[tok[k]] = mix[tok[k]] + fdiv(e[k] * 256, tot) }")
+    push(L, "        push(copy0, mix)")
+    push(L, "    }")
+    return L
+}
+
+fn transcribe(m: Model, tag: str, sf: Soft) -> Cand {
+    let a = m.arch
+    let body = concat(concat(prologue(true), transcribe_lines(m)), down_lines(m))
+    let ok = same_ints(to_ints(T.predict(m, sf.X)), sf.pred)
+    let spec = STRATEGY_BITS + K.choice_bits(a) + downstream_spec(m)
+    let data = float(dom(a, m.ch[0]) * dom(a, m.ch[1]) + downstream_trits(m)) * TRIT_BITS
+    let why = ""
+    if -ok { why = "pruning changed a prediction" }
+    return Cand { strategy: S_TRANSCRIBE, applicable: true, admissible: ok, spec: spec, data: data,
+                  text: assemble(tag, S_TRANSCRIBE, body), form: format("{} trits", dom(a, m.ch[0]) * dom(a, m.ch[1]) + downstream_trits(m)),
+                  why: why }
+}
+
+# ---------------------------------------------------------------- the decision
+
+type SoftDec = { pruned: Model, cands: list[Cand], chosen: int }
+
+# The admissible candidate with the lowest cost; ties (within 1e-9 bits) go to the earlier strategy.
+fn choose(cands: list[Cand]) -> int {
+    let best = -1
+    for i in 0..len(cands) {
+        let c = cands[i]
+        if c.admissible {
+            if best == -1 {
+                best = i
+            } else {
+                if cost(c) < cost(cands[best]) - 0.000000001 { best = i }
+            }
+        }
+    }
+    return best
+}
+
+# Every strategy on m (soft attention) over xs (every input of the task), and the choice. The blend,
+# function and transcription candidates start from m pruned with soft attention (every trit no soft
+# prediction needs zeroed); harden prunes the hardened model.
+fn decompile_soft(m: Model, tag: str, xs: list[list[int]]) -> SoftDec {
+    assert(supported(m), "tprog_soft: one soft copy head on tok / pos (layer 1) is supported")
+    let X = T.to_tensor(xs)
+    let p = T.prune(m, X)
+    let sf = soft_of(p, xs)
+    let sm = soft_of(m, xs)
+    assert(same_ints(sf.pred, sm.pred), "pruning changed a prediction")
+    let cands = [harden(m, tag, sm), blend(p, tag, sf), function_cand(p, tag, sf), transcribe(p, tag, sf)]
+    let ch = choose(cands)
+    assert(ch >= 0, "no admissible candidate")
+    return SoftDec { pruned: p, cands: cands, chosen: ch }
+}
+
+fn fmt1(x: float) -> str {                               # x >= 0, one decimal
+    let t = int(x * 10.0)
+    let r = fmod(t, 10)
+    return format("{}.{}", (t - r) / 10, r)
+}
+
+let REPORT_HEADER = "| model | strategy | applicable | admissible | form | spec bits | data bits | cost | text bits | chosen |"
+
+fn report_lines(tag: str, d: SoftDec) -> list[str] {
+    let out: list[str] = []
+    for c in d.cands {
+        let ch = ""
+        if c.strategy == d.chosen { ch = "**chosen**" }
+        if -c.applicable {
+            push(out, format("| {} | {} | no ({}) | - | - | - | - | - | - | |", tag, NAMES[c.strategy], c.why))
+        } else {
+            let adm = "yes"
+            if -c.admissible { adm = "no (" + c.why + ")" }
+            push(out, format("| {} | {} | yes | {} | {} | {} | {} | {} | {} | {} |", tag, NAMES[c.strategy], adm, c.form,
+                             fmt1(c.spec), fmt1(c.data), fmt1(cost(c)), fmt1(text_bits(c)), ch))
+        }
+    }
+    return out
+}
+
+# Write every applicable candidate (tprog_progs/soft/TAG_STRATEGY.tern) and the chosen one
+# (tprog_progs/TAG.tern); return the report lines.
+fn write_all(dir: str, tag: str, d: SoftDec) -> list[str] {
+    for c in d.cands {
+        if c.applicable { write_file(dir + "tprog_progs/soft/" + tag + "_" + NAMES[c.strategy] + ".tern", c.text) }
+    }
+    write_file(dir + "tprog_progs/" + tag + ".tern", d.cands[d.chosen].text)
+    return report_lines(tag, d)
+}

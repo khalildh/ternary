@@ -50,7 +50,8 @@ weight is -1, 0 or +1. Architectures (`tprog.task_arch`):
 - **soft** (the less constrained comparison): min with **softmax** attention in the copy heads,
   weights `softmax(score)` from the integer exponential `iexp` (docs/integer_spec.md), copied
   `tok` vectors mixed with those weights (the variables become distributions in units of 1/256);
-  count heads stay hard (selector width has no soft form).
+  count heads stay hard (selector width has no soft form). Soft models are decompiled exactly by
+  `tprog_soft.tern` (section [Soft attention](#soft-attention-decompiling-it-exactly)).
 
 ## Training: a flip search on trits
 
@@ -128,8 +129,8 @@ Accuracy is per position (sequences entirely right in brackets); training half /
 | reverse (full) | 100% | 100% | 90 → 11 | 31 lines | 1024 / 1024 | 147 s |
 | hist (full) | 100% | 99.2% (127/128) | 73 → 17 | 26 lines | 1024 / 1024 | 412 s |
 | nsum (full) | 49% | 46% | 83 → 23 | 41 lines (tables) | 1215 / 1215 | 323 s |
-| reverse (soft) | 100% | 100% | 32 → 6 | 25 lines | 1024 / 1024 | 116 s |
-| nsum (soft) | 100% | 100% | 122 → 13 | 34 lines | **405 / 1215** | 283 s |
+| reverse (soft) | 100% | 100% | 32 → 6 | 25 lines (harden) | 1024 / 1024 | 116 s |
+| nsum (soft) | 100% | 100% | 122 → 13 | 19 lines (function of inputs) | 1215 / 1215 | 283 s |
 
 Sort over three seeds (min): 83%, 86% and 95% of all positions; with the readout restricted to
 the last layer (`last`): 75%, 80%, 79%. No run found the RASP sort (below).
@@ -140,13 +141,15 @@ Commands (each run is deterministic):
 uv run python -m tern examples/wire/tprog_run.tern reverse min 1000 3 10000 3.0 100 1   # also hist, nsum
 uv run python -m tern examples/wire/tprog_run.tern sort min 1000 2 8000 3.0 300 8      # seeds 100, 200, 300
 uv run python -m tern examples/wire/tprog_run.tern reverse full 300 3 6000 3.0 100 1   # also hist, nsum
-uv run python -m tern examples/wire/tprog_run.tern reverse soft 1000 3 10000 3.0 100 1 # also nsum
+uv run python -m tern examples/wire/tprog_run.tern reverse soft 1000 3 10000 3.0 100 1 # also nsum, max, mode, dup
+uv run python -m tern examples/wire/tprog_soft_run.tern nsum_soft max_soft           # decompile soft models again
+uv run python -m tern examples/wire/tprog_soft_verify.tern                            # every soft candidate program
 uv run python -m tern examples/wire/tprog_run.tern TASK --emit [NAME]                  # decompile a saved model again
 uv run python -m tern examples/wire/tprog_verify.tern                                 # fidelity and accuracy of every program
 ```
 
-`tprog_verify.tern` (fidelity: program = model; accuracy: program = task; a soft model's program
-is its hardened version, so its fidelity is the agreement of hard and soft attention):
+`tprog_verify.tern` (fidelity: program = model; accuracy: program = task; a soft model's program is
+the one `tprog_soft.tern` chose, below; nsum_soft's hardened program had fidelity 405 / 1215):
 
 ```
 reverse: fidelity 1024 / 1024, accuracy 1024 / 1024 positions, 256 / 256 sequences
@@ -157,7 +160,12 @@ reverse_full: fidelity 1024 / 1024, accuracy 1024 / 1024 positions, 256 / 256 se
 hist_full: fidelity 1024 / 1024, accuracy 1020 / 1024 positions, 255 / 256 sequences
 nsum_full: fidelity 1215 / 1215, accuracy 580 / 1215 positions, 1 / 243 sequences
 reverse_soft: fidelity 1024 / 1024, accuracy 1024 / 1024 positions, 256 / 256 sequences
-nsum_soft: fidelity 405 / 1215, accuracy 405 / 1215 positions, 3 / 243 sequences
+nsum_soft: fidelity 1215 / 1215, accuracy 1215 / 1215 positions, 243 / 243 sequences
+nsum_soft_s200: fidelity 1215 / 1215, accuracy 1215 / 1215 positions, 243 / 243 sequences
+nsub_soft: fidelity 1215 / 1215, accuracy 1215 / 1215 positions, 243 / 243 sequences
+max_soft: fidelity 1215 / 1215, accuracy 1210 / 1215 positions, 242 / 243 sequences
+dup_soft: fidelity 1024 / 1024, accuracy 1024 / 1024 positions, 256 / 256 sequences
+mode_soft: fidelity 1215 / 1215, accuracy 1125 / 1215 positions, 183 / 243 sequences
 ```
 
 ## The emitted programs
@@ -316,13 +324,213 @@ which accuracy alone does not.
   (agreement 100%), but the soft nsum model, also 100% accurate, agrees with its hard version on
   only 33% of positions: its MLP reads the *mixture* `softmax · onehot(tok)` twice (a = b =
   copy0), which carries both the predecessor's token and the query's own, and decodes the sum
-  from it. Nothing of that survives as a discrete program. Hard attention is what makes every
-  variable a small integer and every table finite.
+  from it. Hardening loses that; the soft decompiler below reads the head, MLP and readout as one
+  block over the tokens the head weights and gets `(tok[q] + tok[q - 1]) mod 3` back, exactly.
+  Hard attention is still what makes every variable a small integer and every table finite: a soft
+  head becomes exact code only by enumerating its weights on every input (or by transcribing the
+  softmax).
 - **Size**: pruning removes 60-90% of the trained trits (dead heads, MLP units, noise). The
   programs are 25-41 lines, most of it the loops of the heads; the information is in one rule
   per head and one formula (or table) for the readout. A score table with no rule costs a table
   literal (`score0 = [[...], ...]`) and an argmax loop; a readout with no formula a table indexed
   in radix d (up to d^k entries for k variables).
+
+## Soft attention: decompiling it exactly
+
+Hardening a softmax head to argmax is exact only when the model never uses the mixture: right for
+reverse_soft, wrong on 2/3 of the positions of nsum_soft. `tprog_soft.tern` decompiles a soft model
+**exactly** by producing one candidate program per strategy and choosing among them by a fixed rule.
+It handles the soft models of `task_arch`: one soft copy head (layer 1, reading tok / pos), the
+readout, an optional MLP.
+
+### Strategies
+
+Each candidate is a whole program (`fn program(tok: list[int]) -> list[int]`) for the head together
+with what reads it. `Soft.alpha`, the head's integer weights (units of 1/256, as the forward pass floors
+them), is enumerated on **every** input of the task, and so are the model's predictions.
+
+1. **harden**: the head as hard attention (first maximal score), then the pipeline above (prune, a
+   score rule, the readout as a formula or a table: cvk's cheaper one). The hard program.
+2. **fixed blend**: the weights are the same on every input for one of three keys: the key's offset
+   from the query (`blend0[o]`, for key `q + o mod n`), the (query position, key position) pair
+   (`blend0[q][k]`), or the (query value, key position) pair (`blend0[tok[q]][k]`: a case split on
+   the query's content). The mix is then written with those integer weights, e.g.
+   `copy0[q] = 106 * (tok[q] + tok[q - 1]) + 14 * (tok[q + 1] + tok[q - 2] + tok[q + 2])` (one-hot
+   tok, units of 1/256), and the readout and MLP are transcribed (their trits as data, integer code
+   identical to the forward pass). Not applicable when the weights depend on the keys' content.
+3. **function of the influencing inputs**: the head, MLP and readout as one block. The candidate
+   inputs are tok at every key offset that gets a nonzero weight on some input (plus offset 0 when the
+   query or the MLP reads tok) and pos; the block's output is tabulated over the fewest of them that
+   determine it (subsets by size, radix tables of at most `MAX_TABLE` = 50000 entries), and the table
+   is matched against tprog_emit's formula library with any number of exceptions (cvk's
+   `best_formula`); the cheaper of formula and table is kept.
+4. **transcription**: the integer softmax itself: the score table, `iexp` of the scores minus their
+   maximum, the floored normalization to 1/256, the mix, then the transcribed readout and MLP. Always
+   exact: it is the forward pass written out.
+
+### The decision rule
+
+A candidate is **admissible** only if its program gives the model's prediction at every position of
+every input of the task. Among the admissible candidates the one with the lowest **cost = spec bits +
+data bits** is chosen; a tie (within 1e-9 bits) goes to the earlier of harden < fixed blend < function
+< transcription. The bits are the cvk measures ([code_vs_knowledge.md](code_vs_knowledge.md): the
+program as choices within a skeleton every program of its kind shares, plus its tables), with each
+strategy's skeleton and the new kinds of data:
+
+| strategy | spec bits | data bits |
+|---|---|---|
+| every one | 2 (which strategy) | |
+| harden | cvk `spec_bits`: the variable choices, the head's rule out of the library, the readout's variables and formula | cvk `measure`: score table trits (no rule) log2 3 each, table entries log2 C, exceptions log2 K + log2 C |
+| fixed blend | the variable choices + log2 3 (which form) + 1 per readout block and MLP unit (live or not) | the D distinct weights log2 257 each + log2 D per weight entry; every transcribed trit log2 3 |
+| function | 1 per possible input (pos, tok at each of the N offsets) + the formula out of the library (as cvk) | as cvk's readout: table entries log2 C, or exceptions log2 K + log2 C |
+| transcription | the variable choices + 1 per readout block and MLP unit | the score table and every transcribed trit, log2 3 each (dense, as cvk charges a score table) |
+
+Admissibility is decided in the decompiler (each strategy's predictions, computed independently of the
+soft forward pass where it can be: the blend from its weight table, the function from its formula),
+and checked by **running every emitted program**: `tprog_soft_verify.tern` runs each candidate of
+`tprog_progs/soft/` against its model, `tprog_verify.tern` the chosen one (`tprog_progs/TAG.tern`), and
+the tests run the hand-built cases' programs from a temporary directory. A candidate with full fidelity
+is exactly an admissible one, on every model below. The text measure (6 bits per code token + data) is
+reported too, but does not choose: it charges every program's loops, which the spec measure treats
+as the shared skeleton, as the model's forward pass is not charged to the model.
+
+### Results
+
+The two committed soft models and five new ones, trained with `tprog_run.tern TASK soft 1000 3 10000
+3.0 SEED 1` (seed 100, except nsub 300 and nsum_soft_s200 200; 150-320 s each). New tasks (V = 3,
+N = 5 except dup: V = 4, N = 4): `max` (every output the largest token), `mode` (the most frequent
+token, ties the smallest), `dup` (1 when x[i] occurs elsewhere), `nsub` (`(x[i] - x[i-1]) mod 3`).
+max and mode have no MLP, dup and nsub a 4-unit one. Accuracy is the model's on all inputs; the
+chosen program's **fidelity is 100% on every model**, and every admissible candidate's too.
+
+| model | accuracy | harden | blend | function | transcription | chosen |
+|---|---|---|---|---|---|---|
+| reverse_soft | 100% | **16.7** (rule, formula) | 81.3 (rows by query position, 3 weights) | 141.0 (table, 64 entries over tok[q - 1], tok[q + 1], pos) | 55.7 (32 trits) | harden |
+| max_soft | 99.6% | **19.1** (rule `tok[k] == 2`, formula + 1 exc) | n/a (content-dependent weights) | 318.9 (formula + 32 exc over 5 tokens) | 33.5 (18 trits) | harden |
+| dup_soft | 100% | inadmissible (664 / 1024) | **160.7** (by offset, 1 weight: 64) | 268.7 (table, 256 entries over 4 tokens) | 176.4 (104 trits) | blend |
+| nsum_soft | 100% | inadmissible (405 / 1215) | 156.2 (by offset, 2 weights) | **13.0** (formula over tok[q], tok[q - 1]) | 173.3 (102 trits) | function |
+| nsum_soft_s200 | 100% | inadmissible (405 / 1215) | 129.3 (by offset, 2 weights) | **13.0** (formula over tok[q], tok[q - 1]) | 146.3 (85 trits) | function |
+| nsub_soft | 100% | 20.2 (rule, formula) | 156.2 (by offset, 2 weights) | **13.0** (formula over tok[q], tok[q - 1]) | 173.3 (102 trits) | function |
+| mode_soft | 92.6% | inadmissible (855 / 1215) | n/a (content-dependent weights) | 399.7 (table, 243 entries over 5 tokens) | **33.5** (18 trits) | transcription |
+
+Costs in bits (spec + data); `tprog_soft_run.tern` prints the full report (applicable, admissible,
+form, spec, data, cost, text bits). What each model is:
+
+- **harden** wins when argmax keeps every prediction and the hard program is short: reverse_soft
+  (`pos[k] == 3 - pos[q]`, its function table would cost 128 bits), and max_soft, a content-keyed
+  head (`tok[k] == 2`; the model is the heuristic "2 if a 2 occurs, else 1", wrong on the all-zero
+  input).
+- **fixed blend**: dup_soft attends uniformly (its score table is constant), so its mix is the
+  token histogram (64/256 per occurrence), and the MLP reads it with the query's own token. The blend
+  (8 bits of weights) beats transcribing the 16-trit score table that makes it, and no smaller table
+  than the 256 inputs determines dup.
+- **function**: nsum_soft and nsum_soft_s200 decode the sum from the soft mix (hardening agrees on a
+  third of the positions); the block over the tokens the head weights is exactly
+  `(tok[q] + tok[q - 1]) mod 3`, 0 data bits. nsub_soft also hardens exactly, but its formula is
+  cheaper than the hard program (no head rule to pay for).
+- **transcription**: mode_soft's head scores `tok[k] <= tok[q]` (`score0 = [[1, 0, 0], [1, 1, 0],
+  [1, 1, 1]]`), weights that follow the content; argmax copies something else, a blend does not
+  exist, and its output needs a table over all five tokens (385 bits): the 18 trits of the softmax
+  and readout are the shortest exact description.
+
+The emitted programs (bodies; the full files in `tprog_progs/`). **nsum_soft** (function):
+
+```
+    # layer 1 soft copy head, MLP and readout as one block: on every input, the output is a function of
+    # tok[q], tok[q - 1] (of the tokens at the key offsets the head ever weights, and the position)
+    # block: out = fmod(tok[q] + tok[q - 1], 3)
+    let out: list[int] = []
+    for q in 0..n { push(out, fmod(tok[q] + tok[fmod(q - 1, n)], 3)) }
+```
+
+**dup_soft** (fixed blend, the MLP transcribed):
+
+```
+    #   copy0[q] = 64 * (tok[q] + tok[q - 1] + tok[q + 1] + tok[q + 2])
+    let blend0 = [64, 64, 64, 64]          # the weight of key fmod(q + o, n), o = 0..n-1
+    let copy0: list[list[int]] = []
+    for q in 0..n {
+        let mix = [0, 0, 0, 0]
+        for o in 0..n {
+            let k = fmod(q + o, n)
+            mix[tok[k]] = mix[tok[k]] + blend0[o]
+        }
+        push(copy0, mix)
+    }
+    let trits_ro2 = [[0, 0, 0, -1], [1, 1, 1, 0]]
+    # MLP units: (trits_l . x) * relu(trits_g . x) / 256, x = [tok values, copy0 values, 256]
+    let trits_l = [[0, 0, 0, 0, 0, 0, 0, 0, 1], [0, 1, 0, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0, 0, -1], [0, 0, 0, 0, 0, 0, 0, 0, 1]]
+    let trits_g = [[0, 0, 0, 1, 1, 1, 1, -1, -1], [0, 1, 0, 0, 1, -1, 1, 1, -1], [0, 0, 1, 0, 1, 1, -1, 1, -1], [1, 0, 0, 0, -1, 1, 1, 1, -1]]
+    let trits_o = [[1, 1, -1, 1], [-1, -1, 1, -1]]
+    let out: list[int] = []
+    for q in 0..n {
+        let z = [0, 0]
+        for c in 0..2 {
+            z[c] = z[c] + dot(trits_ro2[c], copy0[q])
+        }
+        let x = concat(concat(hot(tok[q], 4), copy0[q]), [256])
+        for u in 0..len(trits_l) {
+            let h = fdiv(dot(trits_l[u], x) * max(dot(trits_g[u], x), 0), 256)
+            for c in 0..2 { z[c] = z[c] + trits_o[c][u] * h }
+        }
+        let y = 0
+        for c in 1..2 {
+            if z[c] > z[y] { y = c }
+        }
+        push(out, y)
+    }
+```
+
+**mode_soft** (transcription; the readout loop as in dup_soft):
+
+```
+    let score0 = [[1, 0, 0], [1, 1, 0], [1, 1, 1]]
+    let copy0: list[list[int]] = []
+    for q in 0..n {
+        let s: list[int] = []
+        for k in 0..n { push(s, score0[tok[q]][tok[k]]) }
+        let top = s[0]
+        for k in 1..n { top = max(top, s[k]) }
+        let arg: list[int] = []
+        for k in 0..n { push(arg, (s[k] - top) * 65536) }
+        let e = to_ints(iexp(tensor(arg, "int64")))
+        let tot = 0
+        for k in 0..n { tot = tot + e[k] }
+        let mix = [0, 0, 0]
+        for k in 0..n { mix[tok[k]] = mix[tok[k]] + fdiv(e[k] * 256, tot) }
+        push(copy0, mix)
+    }
+    let trits_ro2 = [[1, -1, -1], [-1, 1, -1], [-1, -1, 1]]
+```
+
+**max_soft** (harden): the copy head `tok[k] == 2`, the readout `out = 1, except copy0[q] == 2 → 2`.
+**nsub_soft** (function): `out = fmod(tok[q] - tok[fmod(q - 1, n)], 3)`.
+
+Hand-built cases (`tprog_soft_cases.tern`, V = N = 4, identity readout) pin each choice down in the
+tests: a head with 182/256 on key 3 - q (harden), the same on key q - 1 (function: `out = tok[q - 1]`,
+11.4 bits against the admissible hard program's 16.7), all scores 0 (blend: the most frequent token), scores
+by the key's token `[-1, 0, 0, 1]` (transcription: a content-weighted vote).
+
+### Limits
+
+- **Enumeration**: admissibility and blend detection run over every input; the function strategy
+  tabulates over up to 1 + N variables, d^k table entries for k of them (k = 6, d = 6: 46656) and up to
+  V^N seen combinations. Exponential in the number of influencing inputs and in V: beyond the
+  `MAX_TABLE` cap (or a sampled domain) the strategy is not applicable, and on a sample nothing is
+  verified exactly.
+- **One soft head**: the strategies are per model with one soft copy head in layer 1 reading tok / pos.
+  Several soft heads would need the product of the per-head choices (a blend or transcription per head,
+  the function over all of them), and a layer-2 head reading a mix is not a categorical query.
+- **The blend forms are three**: weights by offset, by (query, key) position, or by (query value, key
+  position). Content-dependent weights with few distinct patterns (e.g. per equality pattern of the keys)
+  would need a case split on those patterns, which is not implemented; such heads fall to transcription.
+- **The readout and MLP downstream of a blend are transcribed**, not decompiled: decompiling them over
+  the blend's finitely many mix values is what the function strategy does, over the inputs instead.
+- **The costs are choices**: dense trits, log2 257 per distinct weight, a liveness bit per block.
+  Close cases depend on them: blend vs transcription on dup_soft is 160.7 vs 176.4 bits, and charging
+  trits sparsely (zeros free) or every blend weight in full would flip it. The spec measure leaves
+  each strategy's loops out (by the text measure the function strategy would win on every model here:
+  its programs have no head loop).
 
 ## Does this scale?
 
@@ -357,5 +565,10 @@ the decompiled code exposes when a model learned a heuristic (sort) or an unexpe
 | `examples/wire/tprog_emit.tern` | decompiler: liveness, readout tables and formulas, score rules, the program text, the MLP through `decompile.tern` |
 | `examples/wire/tprog_run.tern` | train + decompile one task |
 | `examples/wire/tprog_verify.tern` | run every emitted program against its model and the task |
-| `examples/wire/tprog_models/*.txt`, `tprog_progs/*.tern` | the trained trits and their programs |
+| `examples/wire/tprog_soft.tern` | soft attention, decompiled exactly: the four strategies, their costs, the decision rule |
+| `examples/wire/tprog_soft_run.tern` | decompile soft models (every candidate + the chosen program), `--check`, `--cases` |
+| `examples/wire/tprog_soft_cases.tern` | hand-built soft models with a known best strategy |
+| `examples/wire/tprog_soft_verify.tern` | run every candidate program (`tprog_progs/soft/`) against its model |
+| `examples/wire/tprog_models/*.txt`, `tprog_progs/*.tern` | the trained trits and their programs (`tprog_progs/soft/TAG_STRATEGY.tern`: every soft candidate) |
 | `examples/wire/test_tprog.tern`, `tests/test_tprog.py` | tests: forward pass on hand-built models, decompiler, programs = models |
+| `examples/wire/test_tprog_soft.tern`, `tests/test_tprog_soft.py` | tests: each strategy and the choice on hand-built models, the emitted programs run against their models |
