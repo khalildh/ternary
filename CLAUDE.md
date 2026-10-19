@@ -82,7 +82,8 @@ ternary-weight LLMs, on Apple Silicon. Background and goals: `ternary_project_br
 uv run python -m tern prog.tern                  # interpret
 uv run python -m tern.compiler prog.tern --run   # compile to ARM64 and run
 uv run python -m tern.check prog.tern [--json]   # type-check with fix hints
-uv run pytest -q tests                           # tests; TERN_GC_STRESS=1 for the GC stress run
+uv run pytest -q tests                           # tests; TERN_GC_STRESS=1 for the GC stress run;
+                                                 # TERN_NO_GPU=1: off the GPU (no Metal, no MLX; tests needing them skip)
 uv run python scripts/check.py --no-history      # pre-merge check (--quick while iterating;
                                                  # --full-stress: GC-stress every test)
 perl -e 'alarm 60; exec @ARGV' ./prog            # cap the run time of compiled programs

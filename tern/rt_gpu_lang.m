@@ -57,10 +57,12 @@ static NSMutableDictionary<NSNumber *, id<MTLComputePipelineState>> *pipelines;
 static int gpu_state;  // 0 not tried, 1 ready, -1 unavailable
 static int gpu_log;    // TERN_GPU_LOG=1: one line per GPU loop on stderr
 
+int rt_no_gpu(void);  // tern/rt_metal.m: TERN_NO_GPU=1
+
 static int gpu_init(void) {
     if (gpu_state == 0) {
         @autoreleasepool {
-            device = MTLCreateSystemDefaultDevice();
+            device = rt_no_gpu() ? nil : MTLCreateSystemDefaultDevice();
             queue = device ? [device newCommandQueue] : nil;
             pipelines = [NSMutableDictionary new];
             gpu_state = queue ? 1 : -1;
