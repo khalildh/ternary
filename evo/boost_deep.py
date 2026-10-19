@@ -28,7 +28,7 @@ Projecting the row's scale out of the local step too (as evo/deep.py's std_backw
 integers) was tried and was worse: 92.5% against 94.6% at 3 layers, 60 s, validation. The margin matters more.
 
 --acc 5 keeps the trit update's accumulator at 5 fractional bits (still int8, stochastic rounding to 1/32 of
-a level) instead of whole levels (the 2-trit format): the same rule and normalizer otherwise.
+a level) instead of whole levels (the 2-trit format): TrainState(frac=5), trit_update.tern's state_frac.
 
 --method bp is the baseline on the same network, loss and update: straight-through backprop of the output
 hinge (its subgradient at W_out's outputs, then through each layer's centering and trits, with the window
@@ -74,34 +74,6 @@ def eta_at(eta, fq, wd):
     return max(eta // 10, eta * left // (wd * 65536))
 
 
-def apply_update_q5(W, st, A5, G, eta, gamma):
-    """The integer trit update (tern/intref_update.py: the same rule and normalizer) with its accumulator kept at
-    5 fractional bits in int8 (-128 .. 127, about +-4 levels) instead of whole levels: stochastic rounding to
-    1/32 of a level. A5: int8, modified in place; returns the flips."""
-    if np.abs(G).max(initial=0) >= 1 << 31:
-        raise iu.UpdateError("trit_update: gradient must fit int32")
-    sumsq = int((G * G).astype(np.uint64).sum(dtype=object)) if G.size else 0
-    st.t += 1
-    if st.t == 1:
-        iu.ema_update(st, sumsq)
-    K, S, _ = iu.upd_params(st, eta, gamma)
-    delta = iu.sat32((G * K) >> S)
-    u = iu.sat32(((A5.astype(np.int64) * (iu.LEVEL_ONE - gamma)) >> 5) + delta)
-    d = (u > iu.THRESH).astype(np.int64) - (u < -iu.THRESH)
-    t = W.astype(np.int64)
-    nt = np.clip(t - d, -1, 1)
-    moved = nt != t
-    v = np.where(moved, 0, u)
-    r = rand32(W.shape, st.seed, st.t).astype(np.int64) >> 21          # 11 random bits
-    A5[:] = np.clip((v + r) >> 11, -128, 127)
-    W[:] = nt
-    if st.t >= 2:
-        iu.ema_update(st, sumsq)
-    flips = int(moved.sum())
-    st.flips += flips
-    return flips
-
-
 class Layer:
     @staticmethod
     def forward(h, W):
@@ -124,8 +96,7 @@ class BoostDeep:
         # matrices: W_0 .. W_{L-1}, W_out, then heads R_0 .. R_{L-2}; matrix k is drawn with seed + 10 k
         shapes = list(zip(dims[:-1], dims[1:])) + [(H, 10)] * (L - 1)
         self.M = [steps(rand32(s, seed + 10 * k, 0), A0).astype(np.int8) for k, s in enumerate(shapes)]
-        self.st = [iu.TrainState(r, c, seed + 10 * k + 3) for k, (r, c) in enumerate(shapes)]
-        self.A5 = [np.zeros(W.shape, np.int64) for W in self.M]   # ACC = 5: the accumulators at 5 fractional bits
+        self.st = [iu.TrainState(r, c, seed + 10 * k + 3, ACC) for k, (r, c) in enumerate(shapes)]
         self.t = 0
 
     def head(self, l):
@@ -214,10 +185,7 @@ class BoostDeep:
         for k, (W, st, g) in enumerate(zip(self.M, self.st, G)):
             if self.method == "bp" and k > self.L:
                 continue                                       # the heads are not used
-            if self.ACC == 5:
-                flips += apply_update_q5(W, st, self.A5[k], g, eta, self.GAMMA)
-            else:
-                flips += iu.apply_update(W, st, g, eta, self.GAMMA)
+            flips += iu.apply_update(W, st, g, eta, self.GAMMA)
         self.t += 1
         return loss, flips
 

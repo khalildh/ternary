@@ -120,12 +120,10 @@ fn cols_of(k) {
 }
 let M = []
 let ST = []
-let A5 = []                      # ACC = 5: the accumulators at 5 fractional bits
 for k in 0..2 * L {
     let W = cast(steps(rand32([rows_of(k), cols_of(k)], SEED + 10 * k, 0), A0), "ptrit")
     push(M, W)
-    push(ST, U.state(W, SEED + 10 * k + 3))
-    push(A5, zeros("int8", [rows_of(k), cols_of(k)]))
+    push(ST, U.state_frac(W, SEED + 10 * k + 3, ACC))    # ACC = 5: the accumulators at 5 fractional bits
 }
 
 fn head_index(l, L) {
@@ -204,40 +202,6 @@ fn bp_grads(G, hs, cs, oy) {
     return tsum(hinge(z, zy, m))
 }
 
-# The trit update of trit_update.tern (the same rule, and its normalizer through U.params / U.ema) with the
-# accumulator A (int8) at 5 fractional bits, -128 .. 127 (about +-4 levels), instead of whole levels: stochastic
-# rounding to 1/32 of a level with 11 bits of rand32. W in place; returns the flips.
-fn update_q5(W, st, A, G, eta, gamma) {
-    let R = shape(W)[0]
-    let C = shape(W)[1]
-    let s = st.s
-    let t = s[0] + 1                                    # (st.s: t, flips, rms, K, S, seed, c)
-    s[0] = t
-    if t == 1 { U.ema(st, tsum(reshape(tsum(cast(G * G, "int128")), [1, R]))) }   # (a first step: its own first)
-    U.params(st, eta, gamma)
-    let K = s[3]
-    let S = s[4]
-    let h = 0                                           # floor(v / 2^S) = rshr(v - 2^(S-1), S)
-    if S > 0 { h = bit_shl(1, S - 1) }
-    # ONE pass over the weights (as trit_update.tern's step): the new trits and accumulators written in place,
-    # the range check, the next step's sum of squares and the flip count on the side
-    let (m, sq, flips) = fused {
-        let w = cast(W, "trit")
-        let d = clamp(rshr(G * K - h, S), -2147483648, 2147483647)
-        let u = clamp(floordiv(cast(A, "int64") * (65536 - gamma), 32) + d, -2147483648, 2147483647)
-        let nt = w - (gt(u, 131072) - lt(u, -131072))   # trits saturate: clip(w - step, -1, 1)
-        let moved = ne(nt, w)
-        let r = floordiv(rand32([R, C], s[5], t), 2097152)          # 11 random bits
-        assign(A, cast(clamp(floordiv(where(moved, 0, u) + r, 2048), -128, 127), "int8"))
-        assign(W, nt)
-        (tmax(tmax(abs(G))), tsum(cast(G * G, "int128")), tsum(tsum(cast(moved, "int64"))))
-    }
-    if m >= 2147483648 { panic("trit_update: gradient must fit int32") }
-    if t >= 2 { U.ema(st, tsum(reshape(sq, [1, R]))) }
-    s[1] = s[1] + flips
-    return flips
-}
-
 # one step: (loss, flips)
 fn train_step(t, fq) {
     let r = rand32([B], SEED + 2, t)
@@ -265,13 +229,7 @@ fn train_step(t, fq) {
     }
     let flips = 0
     let eta = eta_at(fq)
-    for k in 0..nk {
-        if ACC == 5 {
-            flips = flips + update_q5(M[k], ST[k], A5[k], G[k], eta, GAMMA)
-        } else {
-            flips = flips + U.update(M[k], ST[k], G[k], eta, GAMMA)
-        }
-    }
+    for k in 0..nk { flips = flips + U.update(M[k], ST[k], G[k], eta, GAMMA) }
     return (loss, flips)
 }
 

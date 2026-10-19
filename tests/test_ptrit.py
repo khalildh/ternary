@@ -221,11 +221,11 @@ fn rnd_trits(R, C, seed) -> tensor[trit, 2] { return cast(floordiv(rand32([R, C]
 fn put(name, v: ints) { save_ints("{o}/" + name + ".npy", v) }
 
 # gradients: a scale per step (1: the whole int32 range; a spike after small steps saturates the pressure)
-fn check(k, R, C, scales, fused) {
+fn check(k, R, C, scales, fused, frac) {
     let w0 = rnd_trits(R, C, R * 7 + C)
     let wt = cast(w0, "ptrit")
     let seed = 123456789 + R * 4294967296
-    let st = U.state(wt, seed)
+    let st = U.state_frac(wt, seed, frac)
     put(format("{}_w0", k), to_ints(cast(w0, "int8")))
     let fl = ints_zeros(len(scales))
     for t in 1..len(scales) + 1 {
@@ -254,30 +254,37 @@ fn check(k, R, C, scales, fused) {
     print(R, C, fused, U.stats(st))
 }
 
-check(0, 5, 7, [1, 1, 1, 1], false)
-check(1, 64, 3, [1000, 1000, 1000], false)
-check(2, 130, 67, [30, 30, 30, 30, 30], false)
-check(3, 1, 1, [1, 1, 1], false)
-check(4, 100, 200, [100000000, 100000000, 100000000], false)
-check(5, 66, 129, [1000000, 1000000, 1000000, 1, 1000000, 1000000], false)
-check(6, 65, 70, [1, 1, 2, 4], true)
-check(7, 3, 300, [1, 8, 1], true)
+check(0, 5, 7, [1, 1, 1, 1], false, 0)
+check(1, 64, 3, [1000, 1000, 1000], false, 0)
+check(2, 130, 67, [30, 30, 30, 30, 30], false, 0)
+check(3, 1, 1, [1, 1, 1], false, 0)
+check(4, 100, 200, [100000000, 100000000, 100000000], false, 0)
+check(5, 66, 129, [1000000, 1000000, 1000000, 1, 1000000, 1000000], false, 0)
+check(6, 65, 70, [1, 1, 2, 4], true, 0)
+check(7, 3, 300, [1, 8, 1], true, 0)
+check(8, 130, 67, [30, 30, 30, 30, 30], false, 5)
+check(9, 66, 129, [1000000, 1000000, 1000000, 1, 1000000, 1000000], false, 5)
+check(10, 65, 70, [1, 1, 2, 4], true, 5)
+check(11, 64, 3, [1000, 1000, 1000], false, 2)
 """
-TU_CASES = [(5, 7, 4, False), (64, 3, 3, False), (130, 67, 5, False), (1, 1, 3, False), (100, 200, 3, False),
-            (66, 129, 6, False), (65, 70, 4, True), (3, 300, 3, True)]  # rows, cols, steps, fused
+TU_CASES = [(5, 7, 4, False, 0), (64, 3, 3, False, 0), (130, 67, 5, False, 0), (1, 1, 3, False, 0),
+            (100, 200, 3, False, 0), (66, 129, 6, False, 0), (65, 70, 4, True, 0), (3, 300, 3, True, 0),
+            (130, 67, 5, False, 5), (66, 129, 6, False, 5), (65, 70, 4, True, 5),
+            (64, 3, 3, False, 2)]  # rows, cols, steps, fused, accumulator fraction bits
 
 
 def tu_check(o):
     """Replay every step of TU's saved inputs with the spec (tern/intref_update.py), against its saved results:
     step by step, full-range gradients, the spike (case 5, step 4: a full-range gradient after small ones), step
-    1's two-pass path (every case), the fused gradient from (tau, s, x). Returns the number of flips seen."""
+    1's two-pass path (every case), the fused gradient from (tau, s, x), finer accumulators (cases 8-11: 5 and 2
+    fractional bits; their values span more than whole levels). Returns the number of flips seen."""
     from tern import intref_update as IU
     np = pytest.importorskip("numpy")
     ld = lambda name: np.load(o / f"{name}.npy")
     total = 0
-    for k, (R, C, steps, fused) in enumerate(TU_CASES):
+    for k, (R, C, steps, fused, frac) in enumerate(TU_CASES):
         W = ld(f"{k}_w0").reshape(R, C).astype(np.int8)
-        st = IU.TrainState(R, C, 123456789 + R * 4294967296)
+        st = IU.TrainState(R, C, 123456789 + R * 4294967296, frac)
         flips = ld(f"{k}_flips")
         for t in range(1, steps + 1):
             p = f"{k}_{t}_"
@@ -293,6 +300,7 @@ def tu_check(o):
             assert ld(p + "st").tolist() == st.stats(), (k, t, "stats")
             total += f
     assert np.abs(ld("5_4_g")).max() > 1 << 30 and np.abs(ld("5_3_g")).max() < 1 << 12  # the spike
+    assert np.abs(ld("8_5_a")).max() > 4 and len(np.unique(ld("8_5_a"))) > 9   # finer than whole levels
     return total
 
 
@@ -328,6 +336,7 @@ def test_trit_update_errors(monkeypatch):
         ('U.update(w, st, zeros("int64", [2, 3]), -1, 1)', "trit_update: eta must be in [0, 2^31)"),
         ('U.update(w, st, zeros("int64", [2, 3]), 1, 65537)', "trit_update: gamma must be in [0, 65536]"),
         ('U.update(w, st, zeros("int64", [3, 2]), 1, 1)', "trit_update: a gradient of shape [3, 2] for weights [2, 3]"),
+        ('U.state_frac(w, 1, 6)', "trit_update: accumulator fraction bits must be in 0..5"),
     ]:
         out, code = interpret(head + body)
         assert code == 1 and msg in out, out

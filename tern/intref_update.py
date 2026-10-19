@@ -7,6 +7,7 @@ a scalar transcription of the spec page and against the float rule. intref_train
 BitLinear updates.
 
     st = TrainState(rows, cols, seed)     accumulators (all 0) + normalizer + PRNG seed
+    st = TrainState(rows, cols, seed, frac=5)   the accumulators at 5 fractional bits (int8, 1/32 of a level)
     flips = apply_update(W, st, G, eta, gamma)   one step: W (int8 trits, in place), G (int64 gradient)
     st.acc, [st.t, st.flips, st.rms_q, st.K, st.S]   the levels and the statistics (U.acc_ints / U.stats)
 """
@@ -45,9 +46,16 @@ def lowbias32(x):
 
 
 class TrainState:
-    """Per-tensor training state: 2-trit accumulators (levels -4..4) plus scalars."""
+    """Per-tensor training state: 2-trit accumulators (levels -4..4) plus scalars.
 
-    def __init__(self, rows, cols, seed):
+    frac > 0 keeps the accumulators at frac fractional bits (units of 2^-frac levels, -4 2^frac .. min(4 2^frac,
+    127), still int8): the same rule, rounded stochastically to 2^-frac of a level instead of whole levels
+    (docs/integer_update.md, "Finer accumulators"). frac = 0 is the 2-trit format."""
+
+    def __init__(self, rows, cols, seed, frac=0):
+        if not 0 <= frac <= 5:
+            raise UpdateError("trit_update: accumulator fraction bits must be in 0..5")
+        self.frac = frac
         self.rows, self.cols, self.seed = rows, cols, seed & ((1 << 64) - 1)
         self.acc = np.zeros((rows, cols), np.int8)
         self.t = self.flips = 0
@@ -103,8 +111,9 @@ def apply_update(W, st, G, eta, gamma):
         ema_update(st, sumsq)
     K, S, key = upd_params(st, eta, gamma)
     A = st.acc.astype(np.int64)
+    F = st.frac
     delta = sat32((G * K) >> S)
-    u = sat32(A * (LEVEL_ONE - gamma) + delta)
+    u = sat32(((A * (LEVEL_ONE - gamma)) >> F) + delta)      # A in units of 2^-F levels
     d = (u > THRESH).astype(np.int64) - (u < -THRESH)
     t = W.astype(np.int64)
     nt = np.clip(t - d, -1, 1)
@@ -112,9 +121,9 @@ def apply_update(W, st, G, eta, gamma):
     u = np.where(moved, 0, u)
     idx = (np.arange(st.rows, dtype=np.uint64)[:, None] * np.uint64(st.cols)
            + np.arange(st.cols, dtype=np.uint64)[None, :])
-    rnd = (lowbias32((idx & np.uint64(M32)).astype(np.uint32) + np.uint32(key)) >> np.uint32(16)).astype(np.int64)
-    lvl = (u + rnd) >> 16
-    st.acc[:] = np.clip(lvl, -LMAX, LMAX)
+    rnd = (lowbias32((idx & np.uint64(M32)).astype(np.uint32) + np.uint32(key)) >> np.uint32(16 + F)).astype(np.int64)
+    lvl = (u + rnd) >> (16 - F)
+    st.acc[:] = np.clip(lvl, -LMAX << F, min(LMAX << F, 127))
     W[:] = nt
     if st.t >= 2:
         ema_update(st, sumsq)

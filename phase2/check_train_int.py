@@ -156,7 +156,7 @@ def micro(vocab, seed):
 
 def cmd_exact(a):
     hp = S.HP(B=a.batch, T=a.seq, steps=a.steps, warmup=2, eval_every=a.steps, eval_windows=a.batch,
-              seed=a.seed + 1, lr_embed=65536, lr_gain=200, lr_scale=8000, err_dw=a.err_dw)
+              seed=a.seed + 1, lr_embed=65536, lr_gain=200, lr_scale=8000, err_dw=a.err_dw, acc_frac=a.acc_frac)
     m = micro(a.vocab, a.seed)
     out = prepare(RUNS / a.name, m, hp)
     train, valid = a.train or DATA / "train.bin", a.valid or DATA / "valid.bin"
@@ -224,7 +224,7 @@ def cmd_train(a):
     hp = S.HP(B=a.batch, T=a.seq, steps=a.steps, warmup=a.warmup, seed=a.seed + 1, eval_every=a.eval_every,
               eval_windows=a.eval_windows, lr_embed=a.lr_embed, lr_gain=a.lr_gain, lr_scale=a.lr_scale,
               err_dw=a.err_dw, params=a.params, lr=a.lr, nolag=a.nolag, clip=a.clip, scale_group=a.scale_group,
-              scale_min=a.scale_min)
+              scale_min=a.scale_min, acc_frac=a.acc_frac)
     out = prepare(RUNS / a.name, m, hp)
     (out / "config.json").write_text(json.dumps(dict(vars(a), dims=c, hp=vars(hp)), indent=2, default=str))
     env = dict(os.environ, TERN_DEVICE=a.device) if a.device else None
@@ -369,6 +369,7 @@ def main():
     e.add_argument("--name", default="int-exact")
     e.add_argument("--err-dw", type=int, default=0, help="0: int8 dW errors (default), 1: ternary")
     e.add_argument("--devices", default="", help="compiled runs with these TERN_DEVICE values, e.g. cpu,gpu,auto")
+    e.add_argument("--acc-frac", type=int, default=0, help="trit accumulators' fractional bits (0: whole levels)")
     for name in ("train", "mlx"):
         q = sub.add_parser(name)
         q.add_argument("--preset", default="smoke", choices=I.PRESETS)
@@ -392,6 +393,8 @@ def main():
     t.add_argument("--scale-group", type=int, default=S.HP.scale_group,
                    help="1: one normalizer for all BitLinear scales, dL/dscale (default); 0: per tensor")
     t.add_argument("--scale-min", type=int, default=S.HP.scale_min, help="floor of the BitLinear scales, Q24")
+    t.add_argument("--acc-frac", type=int, default=S.HP.acc_frac,
+                   help="trit accumulators' fractional bits (docs/integer_update.md \"Finer accumulators\")")
     t.add_argument("--timeout", type=int, default=10800)
     t.add_argument("--family", type=int, help="phase2/max_model.py's family(d): n_layers = n_heads = d/64, ffn 8d/3")
     t.add_argument("--dim", type=int)
