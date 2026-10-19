@@ -7,6 +7,8 @@ the feature store, as phase0/vlm_data.py writes it); the data builder's pieces (
 
 import sys
 
+import json
+
 import numpy as np
 import pytest
 
@@ -295,3 +297,46 @@ def test_siglip_matches_transformers(tmp_path):
         want = hf(pixel_values=torch.tensor(px)).last_hidden_state.numpy()
     got = np.array(m(mx.array(x)))
     assert np.linalg.norm(got - want) / np.linalg.norm(want) < 1e-4
+
+
+def test_replay_stage(tmp_path):
+    """phase0.vlm_data replay: stage 2's documents (their image rows intact) + whole replay documents, shuffled."""
+    from phase0 import vlm_data as VD
+    rng = np.random.default_rng(0)
+    s2 = tmp_path / "vlm" / "stage2"
+    s2.mkdir(parents=True)
+
+    def docs(n, base, img):
+        ids, m, r = [], [], []
+        for i in range(n):
+            L = int(rng.integers(3, 9))
+            ids += [base + i] * L + [0]
+            m += [1] * (L + 1)
+            r += ([100 + i] * L if img else [-1] * L) + [-1]
+        return np.array(ids, np.uint16), np.array(m, np.uint8), np.array(r, "<i4")
+
+    a, b, c = docs(20, 10, True)
+    a.tofile(s2 / "train.bin"), b.tofile(s2 / "train.mask.bin"), c.tofile(s2 / "train.img.bin")
+    for f in ("valid.bin", "valid.mask.bin", "valid.img.bin", "tokenizer.json"):
+        (s2 / f).write_bytes(b"x")
+    (s2 / "meta.json").write_text("{}")
+    sft = tmp_path / "sft"
+    sft.mkdir()
+    a2, b2, _ = docs(30, 1000, False)
+    a2.tofile(sft / "train.bin"), b2.tofile(sft / "train.mask.bin")
+    a3, _, _ = docs(40, 5000, False)
+    a3.tofile(tmp_path / "pre.bin")
+    VD.main(["replay", "--root", str(tmp_path / "vlm"), "--replay-sft", str(sft), "--replay-bin",
+             str(tmp_path / "pre.bin"), "--replay-chat", "60", "--replay-pretrain", "60"])
+    out = tmp_path / "vlm" / "stage2-mix"
+    ids = np.fromfile(out / "train.bin", np.uint16)
+    img = np.fromfile(out / "train.img.bin", "<i4")
+    for d in VD.split_docs(ids, img):
+        t = int(d[0][0])
+        if t < 1000:
+            assert (d[1][:-1] == 100 + t - 10).all()       # an image document keeps its rows
+        else:
+            assert (d[1] == -1).all()
+    meta = json.loads((out / "meta.json").read_text())["train"]
+    assert meta["image_docs"] == 20 and 60 <= meta["replay_chat_tokens"] < 60 + 10
+    assert sorted(set(ids[ids < 1000].tolist()) - {0}) == list(range(10, 30))
