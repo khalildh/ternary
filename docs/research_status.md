@@ -90,6 +90,61 @@ driver. What remains unverified is only the real driver and hardware.
 machine: compiled 12.9 s / 19.1 s, Python 13.7 s / 16.0 s. The doc's "the native build should be far faster" does
 not hold for the x86-64 translation under this load; the ARM64 native timing is still unmeasured.
 
-NLA_RESULTS
+**NLA-lite on a trained model instead of a random one.** nla.md's real2 recipe (160 windows of 32 tokens of the
+held-out text, 6 positions each, 3 template explanations per position, ridge AR, layer 1; offline templates, no
+Claude) on the trained micro model above and on its own random init (undamped, same tokenizer and text):
 
-WCOMP_RESULTS
+```sh
+C="--model runs/q7-nla/trained/m.npz --layer 1 --tokenizer data/repodocs/tokenizer.json --text data/repodocs/valid.txt --windows 160 --len 32"
+uv run python -m chat.nla stats $C
+uv run python -m chat.nla bootstrap $C --positions sample:6 --variants 3     # appends 2880 templates, fits, evaluates
+```
+
+| held-out FVE (176 targets, per row / pooled) | random init | trained (400 steps) | nla.md, random *damped* |
+|---|---|---|---|
+| AR validation FVE | 0.026 | 0.406 | 0.23 |
+| logit lens only (its own AR) | 0.221 / 0.228 | **0.657 / 0.697** | 0.543 / 0.549 |
+| template (its own AR) | 0.121 / 0.131 | **0.610 / 0.650** | 0.399 / 0.406 |
+| main AR, templates: every sample / best of 3 | 0.046 / 0.112 | **0.467 / 0.592** | 0.242 / 0.338 |
+| grounded fraction (8 held-out, offline flips) | — (not reached) | 0.66: lens 0.75, neuron 0.62, norm 0.50 | 0.48 |
+
+So the machinery's numbers move the right way on a trained model: explanations reconstruct 0.47-0.59 of the variance
+where the undamped random model gives ~0.05-0.11 (nla.md's "about 0 for undamped random layers"), and more claims are
+grounded. Two of nla.md's observations carry over unchanged: the logit lens alone still beats the full template
+(the extra fields are noise to a ~2k-sample ridge map), and nearly all of the FVE comes from naming the predicted
+tokens. What this does **not** show: anything about Claude's verbalizer (not run: no `claude` CLI calls here), or
+about a model large enough to have nameable features (d 64, 2 layers, 410k tokens of markdown). The real check is
+still the trained `data/int_train/model.npz` or a d768 hybrid with Claude, and the trained NLAs of nla_train.md /
+nla_tern.md. Cost here: the fit traces every explanation through the numpy reference forward, ~40 min per model on
+one loaded core; the later `verbalize` / `eval` steps were stopped for time.
+
+
+**A small trained model for the checks below.** No trained checkpoint is in the container and Hugging Face is not
+reachable, so a model was trained here, in tern, on the only real text at hand: the repo's own markdown (67 files;
+`docs/chat.md` and `docs/explanations.md` held out). Byte-level BPE, vocabulary 2048 (HF `tokenizers`), 509k train /
+30k valid tokens. The integer trainer compiled for x86-64 (`examples/train_tiny_end_to_end.tern`, `preset=micro`:
+d 64, 2 layers, 4 heads, 232k parameters), 400 steps of 8 × 128 tokens (410k tokens, under one epoch), 17.6 min on
+2 shared cores; valid loss 7.64 → 6.51 / 5.94 / 5.73 / 5.65 nats at steps 0 / 100 / 200 / 300 / 400 (uniform over the
+vocabulary: 7.62). A weak but trained model, at the d 64 / 2-layer size of nla.md's random models. 47% of its trits
+differ from the init's.
+
+```sh
+uv run python scripts/repodocs_corpus.py data/repodocs   # corpus + tokenizer
+uv run python -m tern.compiler examples/train_tiny_end_to_end.tern -o build/train_e2e
+./build/train_e2e out=runs/q7-micro corpus=repodocs preset=micro steps=400 warmup=30 eval_every=100 eval_windows=32
+```
+
+**Weight compiler on trained weights.** `uv run python -m tern.wcomp stats runs/q7-micro/model_out.npz --methods
+naive,rsr,cse,rsr+cse --json`, summed over the 14 matrices (64 × 64 and 64 × 176), against the same model's init:
+
+| additions per weight | naive | rsr | cse | rsr+cse |
+|---|---|---|---|---|
+| random init (density 0.68) | 0.676 | 0.319 | 0.269 | 0.271 |
+| trained 400 steps (density 0.75) | 0.745 | 0.319 | 0.273 | 0.273 |
+
+Training raised the density and left the shared-subexpression cost per weight where it was: no structure beyond what a
+random matrix of that density has showed up (2.5x → 2.7x fewer additions than naive, only because naive got dearer).
+These matrices are 16-64x smaller than the 1024² of the doc's headline and the training is short, so this is not the
+real-checkpoint check; it shows only that the tool runs on trained exports and that a short training run does not
+create CSE-friendly structure.
+
