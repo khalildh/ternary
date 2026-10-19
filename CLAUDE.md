@@ -72,6 +72,20 @@ ternary-weight LLMs, on Apple Silicon. Background and goals: `ternary_project_br
   `sam/` — the Self-Assembling Motif (Liao et al. 2026: learning with no weight transport, four plastic pathways
   under one local rule) in tern, `examples/sam.tern`, numpy reference `sam/ref.py`; integer-only `examples/sam_int.tern` (spec `sam/intref.py`);
   HTM detectors `htm/sam_ae.py`; triadic memory `triadic/sam_mqar.py` (`docs/sam.md`, `docs/htm.md`).
+  `edit/` — fact editing: writing facts into the triadic FFN cubes of the integer hybrid (`python -m edit`;
+  `docs/fact_editing.md`, `docs/research_q4_fact_editing_v3.md`).
+  `bench/` — one-command benchmark of integer hybrid checkpoints: modelbench + chat checks (`python -m bench.run`;
+  `docs/modelbench.md`). `nla/` — the MLX side of the trained natural language autoencoder `chat/nla_train.py`
+  (`docs/nla_train.md`; `uv sync --extra nla`).
+  `mergelab/` — Q6, merging ternary forks (numpy; `docs/research_q6_ternary_merging.md`; tables in `mergelab/results/`).
+  `ecoc/` — ternary Golay codewords as error-correcting output codes on MNIST (`docs/golay_ecoc.md`).
+  `wire_patch/` — a compiled, checked patch (an adder) inside the integer model (`docs/wire_patch.md`).
+  `wire_stark/` — Rust STARK prover / verifier for wire-net evaluations (`docs/wire_stark.md`; `./bench.sh`).
+  `fuzz/findings/` — minimized reproducers saved by the differential fuzzer `python -m tern.fuzz` (`docs/fuzzing.md`).
+- `ternary/` — Python shared by the packages outside `tern/`: `ternary/paths.py` (`ROOT`; `DATA` / `RUNS` / `BUILD`,
+  the main checkout's when a worktree has none: use it instead of hardcoding `/Volumes/...`). `docs/organization.md`:
+  how the repo is organized and the planned moves.
+- `scripts/` — `check.py` and tools run as scripts; `scripts/research*/`: one-off measurement scripts behind docs.
 - `tests/` — pytest (parallel via xdist). `scripts/check.py` — pre-merge check.
   `benchmarks/history.jsonl` — check history (union merge driver).
 - `data/`, `runs/`, `build/` — large local artifacts, git-ignored. **Never commit them.**
