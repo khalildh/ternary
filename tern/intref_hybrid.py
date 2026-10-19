@@ -263,7 +263,7 @@ def quantize_rows(w):
     return P, e
 
 
-def from_float(cfg, flat, seed=0):
+def from_float(cfg, flat, seed=0, proj_init="rand"):
     """Integer parameters from the float trainer's flat float32 parameters (examples/hybrid_model.tern layout,
     MLX's initialization or any checkpoint): {name: P (int16 values), name.e: scales, gains Q16}."""
     flat = np.asarray(flat, dtype=np.float32).astype(np.float64)
@@ -288,7 +288,7 @@ def from_float(cfg, flat, seed=0):
     par["gf"] = np.round(take(D) * 65536).astype(I64)
     assert o == len(flat)
     if cfg.DI:
-        par["proj"], par["proj.e"] = init_proj(cfg, par["E"], par["E.e"], seed)
+        par["proj"], par["proj.e"] = init_proj(cfg, par["E"], par["E.e"], seed, zero=proj_init == "zero")
     return par
 
 
@@ -297,7 +297,7 @@ def from_float(cfg, flat, seed=0):
 PROJ_STREAM = 2         # the projector's initialization draws: seed + 2 2^32, ctr 0
 
 
-def init_proj(cfg, PE, eE, seed):
+def init_proj(cfg, PE, eE, seed, zero=False):
     """The image projector's initialization (integers): an int16 master uniform on +-32512 and one row scale e for all
     rows, so that its output on features of RMS 1 has about the RMS of the embedding rows (real E8 e / 2^32):
     rms = isqrt(sum (E8 e)^2 // (V D)) (Q32), e = max(1, rms 1774 // (127 isqrt(DI 2^20))) (1774 / 1024 ~ sqrt 3, the
@@ -308,6 +308,8 @@ def init_proj(cfg, PE, eE, seed):
     e = max(1, rms * 1774 // (127 * math.isqrt(cfg.DI << 20)))
     r = B.rnd32(np.arange(cfg.D * cfg.DI), B.prng_key(seed + (PROJ_STREAM << 32), 0))
     P = (((r >> 16) * 65025) >> 16) - QMAX16
+    if zero:    # proj_init=zero: master 0, the same e: no input at step 0 (the rule never doubles an all-zero row)
+        P = np.zeros_like(P)
     return P.reshape(cfg.D, cfg.DI), np.full(cfg.D, e, I64)
 
 

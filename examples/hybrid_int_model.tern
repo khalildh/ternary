@@ -221,7 +221,12 @@ fn from_float(c: Cfg, flat: tensor[float32, 1], seed) -> Params {
 # The image projector's initialization (tern/intref_hybrid.py init_proj), integers only: an int16 master uniform on
 # +-32512 (P = ((r >> 16) 65025 >> 16) - 32512 of the draws r of seed + 2 2^32, ctr 0) and one row scale for all rows,
 # e = max(1, rms 1774 / (127 isqrt(DI 2^20))) with rms = isqrt(sum (E8 e)^2 / (V D)) the embedding's RMS (Q32): on
-# feature rows of RMS 1 its output has about the RMS of an embedding row
+# feature rows of RMS 1 its output has about the RMS of an embedding row.
+# PZERO[0] = 1 (the trainer's proj_init=zero): the master starts at 0 with the same row scale, so the projector adds
+# nothing at step 0 (the model's forward bit for bit); its gradient does not depend on P, and the rule never doubles
+# an all-zero row, then doubles the first nonzero rows (halving e) up to full resolution
+let PZERO = ints_zeros(1)
+fn set_proj_zero(z) { PZERO[0] = z }
 fn init_proj(c: Cfg, E: Mat, seed) -> Mat {
     let w = cast(E.W, "int64")
     let ee = cast(E.e, "int128")
@@ -230,6 +235,7 @@ fn init_proj(c: Cfg, E: Mat, seed) -> Mat {
     let e = max(1, fdiv(rms * 1774, 127 * isqrt_int(c.DI * 1048576)))
     let r = floordiv(rand32([c.D, c.DI], seed + 2 * 4294967296, 0), 65536)
     let P = cast(floordiv(r * 65025, 65536) - QMAX16, "int16")
+    if PZERO[0] == 1 { P = zeros("int16", [c.D, c.DI]) }
     return mat_of(P, zeros("int64", [c.D]) + e, rseed(seed, rule_k(c, "proj", 0)))
 }
 

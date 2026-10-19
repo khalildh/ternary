@@ -39,10 +39,10 @@ def make_vlm_dir(d, seed=0, batches=3, cfg=CFG):
     return d
 
 
-def reference(d, steps, total, warmup, freeze=False):
+def reference(d, steps, total, warmup, freeze=False, proj_init="rand"):
     cfg = IH.Cfg.load(d)
-    tr = IH.Trainer(cfg, IH.from_float(cfg, np.load(d / "params.npy")), seed=0, steps=total, warmup=warmup,
-                    freeze=freeze)
+    tr = IH.Trainer(cfg, IH.from_float(cfg, np.load(d / "params.npy"), proj_init=proj_init), seed=0, steps=total,
+                    warmup=warmup, freeze=freeze)
     toks, tgts = np.load(d / "tok.npy"), np.load(d / "tgt.npy")
     f8, fa = np.load(d / "img8.npy").astype(np.int64), np.load(d / "imga.npy")
     lines = []
@@ -120,6 +120,42 @@ def test_interpreter_images(tmp_path, device, freeze):
     d = make_vlm_dir(tmp_path / "v", seed=3)
     lines, state, _ = reference(d, 3, 10, 2, freeze)
     out = run([sys.executable, "-m", "tern", str(PROG)] + steps_cmd(d, 3, freeze), {"TERN_DEVICE": device})
+    assert lines_of(out) == lines
+    check_state(state, d / "tern")
+
+
+def test_spec_proj_zero(tmp_path):
+    """proj_init=zero: the same row scale, master 0, so the forward with image rows == without (bit for bit); frozen
+    training moves the projector off 0 (rows doubled up to full resolution) and then the rows change the forward."""
+    d = make_vlm_dir(tmp_path / "v", seed=2)
+    cfg = IH.Cfg.load(d)
+    par = IH.from_float(cfg, np.load(d / "params.npy"), proj_init="zero")
+    rnd = IH.from_float(cfg, np.load(d / "params.npy"))
+    assert (par["proj"] == 0).all() and np.array_equal(par["proj.e"], rnd["proj.e"])
+    assert all(np.array_equal(par[k], rnd[k]) for k in rnd if not k.startswith("proj"))
+    toks, tgts = np.load(d / "tok.npy"), np.load(d / "tgt.npy")
+    f8, fa = np.load(d / "img8.npy").astype(np.int64), np.load(d / "imga.npy")
+    a = IH.Trainer(cfg, par).forward(toks[0], tgts[0], (f8[0], fa[0]))
+    b = IH.Trainer(cfg, par).forward(toks[0], tgts[0])
+    assert np.array_equal(a["loss"], b["loss"]) and np.array_equal(a["layers"][0]["x"], b["layers"][0]["x"])
+    tr = IH.Trainer(cfg, par, steps=10, warmup=2, freeze=True)
+    for s in range(4):
+        tr.step(toks[s % 2], tgts[s % 2], (f8[s % 2], fa[s % 2]))
+    st = tr.state()
+    assert (st["proj"] != 0).any() and (st["proj.e"] < par["proj.e"]).any()
+    p2 = tr.params()
+    a = IH.Trainer(cfg, p2).forward(toks[0], tgts[0], (f8[0], fa[0]))
+    b = IH.Trainer(cfg, p2).forward(toks[0], tgts[0])
+    assert not np.array_equal(a["loss"], b["loss"])
+
+
+@pytest.mark.parametrize("device", ["cpu", "gpu"])
+def test_interpreter_proj_zero(tmp_path, device):
+    """proj_init=zero, freeze=1, 3 steps: the tensor code (and the gpu kernels' simulation) == the reference."""
+    d = make_vlm_dir(tmp_path / "v", seed=4)
+    lines, state, _ = reference(d, 3, 10, 2, True, proj_init="zero")
+    out = run([sys.executable, "-m", "tern", str(PROG)] + steps_cmd(d, 3, True) + ["proj_init=zero"],
+              {"TERN_DEVICE": device})
     assert lines_of(out) == lines
     check_state(state, d / "tern")
 
