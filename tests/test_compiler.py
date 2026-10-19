@@ -341,6 +341,15 @@ def test_fast_paths(src, tmp_path):
     same(src, tmp_path)
 
 
+def test_large_stack_frame(tmp_path):
+    """Over 4095 bytes of stack slots: the frame size and the far slots' offsets need `#hi, lsl #12`
+    (an add/sub immediate has 12 bits)."""
+    n = 700
+    lets = "\n".join(f"    let v{i} = x + {i}" for i in range(n))
+    total = " + ".join(f"v{i}" for i in range(0, n, 7))
+    same(f"fn f(x) {{\n{lets}\n    return {total} + v{n - 1}\n}}\nprint(f(1), f(-5))\n", tmp_path)
+
+
 def test_float_repr_just_below_powers_of_two(tmp_path):
     # repr(2.0 ** -24) is 5.960464477539063e-08; the correctly rounded 16-digit string
     # ...062e-08 does not read back, so the printer must pick the right neighbour.
