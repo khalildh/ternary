@@ -213,24 +213,27 @@ fn update_q5(W, st, A, G, eta, gamma) {
     let s = st.s
     let t = s[0] + 1                                    # (st.s: t, flips, rms, K, S, seed, c)
     s[0] = t
-    if tmax(tmax(abs(G))) >= 2147483648 { panic("trit_update: gradient must fit int32") }
-    let sq = tsum(reshape(tsum(cast(G * G, "int128")), [1, R]))
-    if t == 1 { U.ema(st, sq) }
+    if t == 1 { U.ema(st, tsum(reshape(tsum(cast(G * G, "int128")), [1, R]))) }   # (a first step: its own first)
     U.params(st, eta, gamma)
     let K = s[3]
     let S = s[4]
-    let delta = G * K
-    if S > 0 { delta = rshr(G * K - bit_shl(1, S - 1), S) }     # floor(G K / 2^S)
-    delta = clamp(delta, -2147483648, 2147483647)
-    let u = clamp(floordiv(cast(A, "int64") * (65536 - gamma), 32) + delta, -2147483648, 2147483647)
-    let w = cast(W, "int64")
-    let nt = clamp(w - (mask(gt(u, 131072)) - mask(lt(u, -131072))), -1, 1)
-    let moved = ne(nt, w)
-    let r = floordiv(rand32([R, C], s[5], t), 2097152)          # 11 random bits
-    assign(A, cast(clamp(floordiv(where(moved, 0, u) + r, 2048), -128, 127), "int8"))
-    assign(W, cast(nt, "ptrit"))
-    if t >= 2 { U.ema(st, sq) }
-    let flips = tsum(tsum(cast(moved, "int64")))
+    let h = 0                                           # floor(v / 2^S) = rshr(v - 2^(S-1), S)
+    if S > 0 { h = bit_shl(1, S - 1) }
+    # ONE pass over the weights (as trit_update.tern's step): the new trits and accumulators written in place,
+    # the range check, the next step's sum of squares and the flip count on the side
+    let (m, sq, flips) = fused {
+        let w = cast(W, "trit")
+        let d = clamp(rshr(G * K - h, S), -2147483648, 2147483647)
+        let u = clamp(floordiv(cast(A, "int64") * (65536 - gamma), 32) + d, -2147483648, 2147483647)
+        let nt = w - (gt(u, 131072) - lt(u, -131072))   # trits saturate: clip(w - step, -1, 1)
+        let moved = ne(nt, w)
+        let r = floordiv(rand32([R, C], s[5], t), 2097152)          # 11 random bits
+        assign(A, cast(clamp(floordiv(where(moved, 0, u) + r, 2048), -128, 127), "int8"))
+        assign(W, nt)
+        (tmax(tmax(abs(G))), tsum(cast(G * G, "int128")), tsum(tsum(cast(moved, "int64"))))
+    }
+    if m >= 2147483648 { panic("trit_update: gradient must fit int32") }
+    if t >= 2 { U.ema(st, tsum(reshape(sq, [1, R]))) }
     s[1] = s[1] + flips
     return flips
 }
