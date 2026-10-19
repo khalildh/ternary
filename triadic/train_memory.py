@@ -406,7 +406,7 @@ def main():
     ap.add_argument("--sparse-layers", default="", help="with --sparse: comma-separated layer indices (default: all)")
     ap.add_argument("--sparse-mode", default="add", choices=["add", "replace"], help="add to the layer's FFN (hybrid) or replace it")
     ap.add_argument("--sparse-share", action="store_true", help="one cube shared by all sparse layers")
-    ap.add_argument("--sparse-wd", type=float, default=0.0, help="AdamW weight decay of the sparse cubes (cells see few tokens)")
+    ap.add_argument("--sparse-wd", type=float, default=0.1, help="AdamW weight decay of the sparse cubes (0 diverged late in the Q5 CPU runs)")
     ap.add_argument("--val-points", type=int, default=0, help="also measure the val loss at this many evenly spaced steps (no checkpoint)")
     ap.add_argument("--log", help="append the RESULT (and the val curve) as one JSON line to this file")
     ap.add_argument("--resume", action="store_true", help="with --save: continue from DIR/resume/ if it is there")
@@ -433,7 +433,7 @@ def main():
     sched = optim.join_schedules([optim.linear_schedule(0, a.lr, warmup),
                                   optim.cosine_decay(a.lr, steps - warmup, a.lr * 0.1)], [warmup])
     opt = optim.AdamW(learning_rate=sched, weight_decay=0.1)
-    if SPARSE:   # the cubes' cells are visited by (k/n)² of the tokens: decaying them every step erases them
+    if SPARSE:   # the cubes get their own weight decay (--sparse-wd)
         is_cube = lambda path, w: path.endswith("sparse.C") or path == "shared_C"
         opt = optim.MultiOptimizer([optim.AdamW(learning_rate=sched, weight_decay=a.sparse_wd),
                                     optim.AdamW(learning_rate=sched, weight_decay=0.1)], [is_cube])
