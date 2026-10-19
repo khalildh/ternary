@@ -830,6 +830,29 @@ gpu kernel pair1(C8: buf[int8], XY: buf[float16], N: uint32, F: uint32, ld: uint
     }
 }
 
+# sparse pairs (examples/hybrid_int_model.tern gpair_fwd; tern/intref_hybrid.py sparse_pairs): the pair code's entry k
+# = i F + j of row n zeroed where |c8x_i c8y_j| AXY[n] < thr[k], a thread per entry; one pass (KP = 0: XH[n ld + k])
+# or limbs (XH[n 2 KP + k], XH[n 2 KP + KP + k])
+gpu kernel pair_mask(C8: buf[int8], XH: buf[float16], AXY: buf[int64], thr: buf[int64], N: uint32, F: uint32,
+                     ld: uint32, KP: uint32) group 256 {
+    let o = global_id()
+    let FF = F * F
+    if o >= N * FF { return }
+    let n = floordiv(o, FF)
+    let k = o - n * FF
+    let i = floordiv(k, F)
+    let j = k - i * F
+    let xy = int64(C8[n * 2 * F + i]) * int64(C8[n * 2 * F + F + j])
+    if abs(xy) * AXY[n] < thr[k] {
+        if KP == 0 {
+            XH[n * ld + k] = float16(0)
+        } else {
+            XH[n * 2 * KP + k] = float16(0)
+            XH[n * 2 * KP + KP + k] = float16(0)
+        }
+    }
+}
+
 # the integer cross-entropy of each row of the logits L (N x V, Q16), one threadgroup per row: the per-token loss
 # (Q16) into LOSS, the dlogits p - onehot (Q24) into L in place (tern/intref_train.py loss); a target < 0 (masked):
 # loss 0, dlogits 0
@@ -2255,6 +2278,173 @@ gpu kernel dn_cube(PC: buf[int32], W: buf[int32], e: buf[int64], XM: buf[int32],
         }
     }
     add_cnt(SAT, 1, nsat)
+}
+
+# ---- the sparse cube of the matrix-vector step (sparse pairs: examples/hybrid_int_decode.tern mv_step with
+# thresholds; tern/intref_hybrid.py sparse_pairs). Three dispatches per layer:
+#
+#   dn_pairs        a threadgroup per row: the codes of PC (as dn_cube), a' into A2, the kept pairs' k and xy as lists
+#   dn_cube_sp      a threadgroup per (32 words of outputs, split s of the kept list, row): sum_k xy_k C^T[k, d] over
+#                   its part of the list, the rows of C^T as words of 4 outputs (CW: F^2 x D / 4); partial sums
+#                   (R, S, D) int64 into PART
+#   dn_cube_sp_epi  a thread per output: the S partials summed, cube_out
+#
+# Only the kept rows of C^T are read (D bytes each): the C product's traffic is the kept share of the dense one.
+
+# the codes of one half of a row, PC[o ..] (F values), as levels -cq..cq into C[co ..] (int32); every thread of the
+# threadgroup returns the unit (max << 32) / (cq n) (rm, rs: reduction scratch of 8)
+gpu fn sp_half(PC: buf[int32], o: uint64, F: uint32, cq: int64, C: shared[int32], co: uint32, rm: shared[int64],
+               rs: shared[int64]) -> int64 {
+    let t = local_index()
+    let m = int64(0)
+    let ss = int64(0)
+    let j = t
+    while j < F {
+        let p = int64(PC[o + uint64(j)])
+        m = max(m, abs(p))
+        ss = ss + p * p
+        j = j + 256
+    }
+    m = red_max(m, rm)
+    ss = red_sum(ss, rs)
+    let Rm = select(m != 0, udiv(bit_shl(cq, 32), m), 0)
+    j = t
+    while j < F {
+        let p = int64(PC[o + uint64(j)])
+        let a = int32(bit_shr(abs(p) * Rm + bit_shl(int64(1), 31), 32))
+        C[co + j] = select(p < 0, 0 - a, a)
+        j = j + 256
+    }
+    return udiv(bit_shl(m, 32), cq * isqrt64(ss + 4295))
+}
+
+# row r = group_id(): codes, a' = rshr(rshr(ac_x ac_y, 24) sqd, 14) into A2[r], then the pairs k = i F + j with xy =
+# c8x_i c8y_j != 0 and |xy| a_xy >= thr[k], in index order: k into KI[r F^2 ..], xy into KX, their number into NK[r]
+# (each thread a contiguous chunk of k; the chunks' offsets a prefix sum of their counts). F <= 256.
+gpu kernel dn_pairs(PC: buf[int32], thr: buf[int64], KI: buf[int32], KX: buf[int32], NK: buf[int32], A2: buf[int64],
+                    F: uint32, sqd: int64, cq: int64) group 256 {
+    let C = shared("int32", 512)
+    let CNT = shared("int32", 256)
+    let r1 = shared("int64", 8)
+    let r2 = shared("int64", 8)
+    let r3 = shared("int64", 8)
+    let r4 = shared("int64", 8)
+    let r = group_id()
+    let t = local_index()
+    let FF = F * F
+    let o = uint64(r) * uint64(2 * F)
+    let acx = sp_half(PC, o, F, cq, C, 0, r1, r2)
+    let acy = sp_half(PC, o + uint64(F), F, cq, C, F, r3, r4)
+    let axy = rshr(acx * acy, 24)
+    if t == 0 { A2[r] = rshr(axy * sqd, 14) }
+    barrier()
+    let ch = floordiv(FF + 255, 256)
+    let lo = min(t * ch, FF)
+    let hi = min(lo + ch, FF)
+    let n: int32 = 0
+    for k in lo..hi {
+        let i = floordiv(k, F)
+        let xy = C[i] * C[F + k - i * F]
+        if xy != 0 & abs(int64(xy)) * axy >= thr[k] { n = n + 1 }
+    }
+    CNT[t] = n
+    barrier()
+    if t == 0 {
+        let run: int32 = 0
+        for u in uint32(0)..256 {
+            let cu = CNT[u]
+            CNT[u] = run
+            run = run + cu
+        }
+        NK[r] = run
+    }
+    barrier()
+    let at = uint64(r) * uint64(FF) + uint64(CNT[t])
+    for k in lo..hi {
+        let i = floordiv(k, F)
+        let xy = C[i] * C[F + k - i * F]
+        if xy != 0 & abs(int64(xy)) * axy >= thr[k] {
+            KI[at] = int32(k)
+            KX[at] = xy
+            at = at + 1
+        }
+    }
+}
+
+# threadgroup (b, s, r): lane l of every simdgroup g the output word w = 32 b + l (outputs 4 w .. 4 w + 3), over the
+# entries g, g + 8, ... of split s of row r's kept list (S splits of ceil(NK[r] / S)), two in flight; the 8
+# simdgroups' sums added in threadgroup memory, into PART[(r S + s) D + 4 w + c]
+gpu kernel dn_cube_sp(KI: buf[int32], KX: buf[int32], NK: buf[int32], CW: buf[int32], PART: buf[int64], D4: uint32,
+                      S: uint32, FF: uint32) group 256 {
+    let red = shared("int64", 1024)
+    let r = group_id(2)
+    let s = group_id(1)
+    let lane = lane_id()
+    let g = simd_id()
+    let w = group_id(0) * 32 + lane
+    let n = uint32(NK[r])
+    let cs = floordiv(n + S - 1, S)
+    let lo = min(s * cs, n)
+    let hi = min(lo + cs, n)
+    let a0 = int64(0)
+    let a1 = int64(0)
+    let a2 = int64(0)
+    let a3 = int64(0)
+    if w < D4 {
+        let base = uint64(r) * uint64(FF)
+        let e = lo + g
+        while e + 8 < hi {
+            let k0 = uint64(KI[base + uint64(e)])
+            let k1 = uint64(KI[base + uint64(e + 8)])
+            let x0 = KX[base + uint64(e)]
+            let x1 = KX[base + uint64(e + 8)]
+            let u0 = CW[k0 * uint64(D4) + uint64(w)]
+            let u1 = CW[k1 * uint64(D4) + uint64(w)]
+            a0 = a0 + int64(x0 * b0(u0) + x1 * b0(u1))
+            a1 = a1 + int64(x0 * b1(u0) + x1 * b1(u1))
+            a2 = a2 + int64(x0 * b2(u0) + x1 * b2(u1))
+            a3 = a3 + int64(x0 * b3(u0) + x1 * b3(u1))
+            e = e + 16
+        }
+        if e < hi {
+            let k0 = uint64(KI[base + uint64(e)])
+            let x0 = KX[base + uint64(e)]
+            let u0 = CW[k0 * uint64(D4) + uint64(w)]
+            a0 = a0 + int64(x0 * b0(u0))
+            a1 = a1 + int64(x0 * b1(u0))
+            a2 = a2 + int64(x0 * b2(u0))
+            a3 = a3 + int64(x0 * b3(u0))
+        }
+    }
+    let q = (g * 32 + lane) * 4
+    red[q] = a0
+    red[q + 1] = a1
+    red[q + 2] = a2
+    red[q + 3] = a3
+    barrier()
+    if g == 0 & w < D4 {
+        let po = (uint64(r) * uint64(S) + uint64(s)) * uint64(4 * D4) + uint64(4 * w)
+        for c in uint32(0)..4 {
+            let v = int64(0)
+            for gg in uint32(0)..8 { v = v + red[(gg * 32 + lane) * 4 + c] }
+            PART[po + uint64(c)] = v
+        }
+    }
+}
+
+# X[r, d] = cube_out(sum_s PART[(r S + s) D + d]), a thread per output (r, d)
+gpu kernel dn_cube_sp_epi(PART: buf[int64], A2: buf[int64], e: buf[int64], XM: buf[int32], X: buf[int32],
+                          SAT: buf[atomic_uint32], R: uint32, D: uint32, S: uint32) group 256 {
+    let o = global_id()
+    let ns: uint32 = 0
+    if o < R * D {
+        let r = floordiv(o, D)
+        let d = o - r * D
+        let acc = int64(0)
+        for s in uint32(0)..S { acc = acc + PART[(uint64(r) * uint64(S) + uint64(s)) * uint64(D) + uint64(d)] }
+        ns = cube_out(acc, A2[r], r, d, D, e, XM, X)
+    }
+    add_cnt(SAT, 1, ns)
 }
 
 # element e of a head vector at o of RAW: RoPE'd at the table row tab (as rope_tern, before its clamp) when rope

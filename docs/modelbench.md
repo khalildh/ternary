@@ -217,6 +217,7 @@ spec `tern/intref_hybrid.py`) is benchmarked from its training checkpoints (`RUN
 uv run --with pyarrow python -m bench.tasks              # once: the task files into data/tasks/ (~40 MB download)
 uv run python -m bench.run runs/RUN/step_NNNNN           # standard configuration, appends to runs/bench_hybrid.jsonl
 uv run python -m bench.run runs/RUN/step_NNNNN --quick   # while iterating: 200 items per task, 16 LM windows
+uv run python -m bench.run runs/RUN/step_NNNNN --sparse THR.npy   # sparse pairs (docs/integer_hybrid.md)
 uv run python -m bench.run --table                       # the table of every run so far
 uv run python -m tern examples/modelbench_compare.tern runs/bench_hybrid.jsonl --base 0   # paired differences
 ```
@@ -240,6 +241,9 @@ time, compiled CPU and GPU equal the interpreter). The decoder (`examples/hybrid
 training forward (`consistency.decoder_max_abs_diff` 0 on the real checkpoints too). `memory` counts the int8 copies
 the products read (8 bits per weight, a 32-bit scale per row, 32-bit gains); the checkpoint stores int16 masters for
 training. `state_kib@n` is the packed K / V cache (4 bits per 9-level entry, a 32-bit scale per head vector).
+`--sparse THR.npy` (adapter and `bench.run`; the chat checks too) zeroes the cube's weak pairs by per-pair thresholds
+in `score` and the decoder alike (docs/integer_hybrid.md "Sparse pairs"): the run's name gets ` sparse=THR`, and only
+the decoder is faster (`speed`'s `tg_tok_s`, `tpot_ms`); `score` stays a dense GEMM on the zeroed pair code.
 
 ### Tasks
 

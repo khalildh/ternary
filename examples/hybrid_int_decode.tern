@@ -17,6 +17,9 @@
 # GPU below MV_ROWS rows: mv_step (examples/hybrid_int_kernels.tern dn_*: matrix-vector kernels, the cache as words
 # of 4 levels), the sampler on the GPU too (dn_sample: greedy or top-k <= 1024) so that steps_sampled runs up to CHUNK
 # steps per GPU batch and reads back only the tokens. From MV_ROWS rows: gpu_step, the trainer's GEMMs.
+#
+# Sparse pairs (load_sparse before new; docs/integer_hybrid.md "Sparse pairs"): the cube's pairs below their thresholds
+# are zeroed; mv_step then reads only the kept rows of C^T (dn_pairs, dn_cube_sp, dn_cube_sp_epi).
 
 import hybrid_int_model as HM
 import hybrid_int_kernels as K
@@ -33,7 +36,11 @@ type Dec = {
     PW: list[tensor[int32, 2]],                                # (mv) the matrices as words of 4 int8 (dn_pack)
     QW: tensor[int32, 2], QA: tensor[int64, 1],                # (mv) int8 activations as words (R, D / 4), units
     TOK: tensor[int64, 1], OUT: tensor[int64, 2],              # (mv) the GPU sampler's tokens: next input, (CHUNK, R)
-    none: tensor[int32, 2]
+    none: tensor[int32, 2],
+    sp: logic,                                                 # (mv) sparse pairs (HM.set_sparse): the sparse cube
+    CW: list[tensor[int32, 2]],                                # (sp) per layer C^T (F^2 x D) as words of 4 outputs
+    KI: tensor[int32, 2], KX: tensor[int32, 2], NK: tensor[int32, 1],   # (sp) kept pairs per row: k, xy (R, F^2), count
+    A2: tensor[int64, 1], PART: tensor[int64, 1]               # (sp) a' per row, partial sums (R, SP_SPLIT, D)
 }
 
 fn mat_name(c: HM.Cfg, i) { return HM.mat_name(c, i) }     # (a model with images: "proj" last, loaded, not used)
@@ -58,6 +65,10 @@ fn load_params(c: HM.Cfg, dir) -> HM.Params {
     }
     return HM.params(mats, gains)
 }
+
+# sparse pairs (HM.set_sparse; tern/intref_hybrid.py sparse_pairs) from a .npy of thresholds (NL, F^2) int64: for
+# every forward and decoder made after it
+fn load_sparse(c: HM.Cfg, path: str) { HM.set_sparse(c, load_tensor(path, "int64", 2)) }
 
 fn with_bt(c: HM.Cfg, B, T) -> HM.Cfg {
     let v = HM.cfg_vec(c)
@@ -92,11 +103,22 @@ fn new(c: HM.Cfg, P: HM.Params, R, Tmax, gpu: logic) -> Dec {
         push(KS, zeros("int32", [Tmax, R, c.H]))
         push(VS, zeros("int32", [Tmax, R, c.H]))
     }
+    let sp = mv & HM.sparse()
     let PW = []
+    let CW = []
     if mv {
         gpu_batch_begin()
         for i in 0..HM.n_mats(c) {
             let W = P.mats[i].W
+            if sp & i > 0 & HM.mat_kind(i) == "C" {
+                # the sparse cube reads C^T's rows (dn_cube_sp), not the dense words
+                let WT = contiguous(transpose(W))
+                let cw = zeros("int32", [c.F * c.F, c.D / 4])
+                launch(K.dn_pack, HM.cdiv(c.F * c.F * (c.D / 4), 256), WT, cw, c.F * c.F, c.D, c.D, c.D / 4)
+                push(CW, cw)
+                push(PW, zeros("int32", [1, 1]))
+                continue
+            }
             let rows = shape(W)[0]
             let cols = shape(W)[1]
             let seg = cols
@@ -111,7 +133,16 @@ fn new(c: HM.Cfg, P: HM.Params, R, Tmax, gpu: logic) -> Dec {
     return Dec { c: c, P: P, X: X, R: R, Tmax: Tmax, gpu: gpu, KC: KC, VC: VC, KS: KS, VS: VS, rc: rt.rc, rs: rt.rs,
                  tabs: tabs, pos: [0], mv: mv, KW: KW, VW: VW, PW: PW,
                  QW: zeros("int32", [R, HM.cdiv(c.D, 4)]), QA: zeros("int64", [R]),
-                 TOK: zeros("int64", [R]), OUT: zeros("int64", [CHUNK, R]), none: zeros("int32", [1, 1]) }
+                 TOK: zeros("int64", [R]), OUT: zeros("int64", [CHUNK, R]), none: zeros("int32", [1, 1]),
+                 sp: sp, CW: CW, KI: zeros("int32", [R, sp_n(sp, c.F * c.F)]), KX: zeros("int32", [R, sp_n(sp, c.F * c.F)]),
+                 NK: zeros("int32", [R]), A2: zeros("int64", [R]), PART: zeros("int64", [R * SP_SPLIT * c.D]) }
+}
+
+# the sparse cube's splits of a row's kept pairs (dn_cube_sp: threadgroups (D / 128, SP_SPLIT, R))
+let SP_SPLIT = 16
+fn sp_n(sp: logic, FF) -> int {
+    if sp { return FF }
+    return 1
 }
 
 fn reset(d: Dec) { d.pos[0] = 0 }
@@ -252,6 +283,14 @@ fn mv_step(d: Dec, tok: tensor[int64, 1]) {
         mvnorm(d, X.XM[l], P.gains[HM.gi(l, 1)].g)
         mvlin(d, HM.mi(l, 2), X.PC[l], d.none, [16, HM.P_MAX, 0])
         let MC = P.mats[HM.mi(l, 3)]
+        if d.sp {
+            # sparse pairs: the kept pairs' list, then only their rows of C^T
+            launch(K.dn_pairs, R, X.PC[l], HM.SPARSE[l], d.KI, d.KX, d.NK, d.A2, c.F, X.sqd, c.CQ)
+            launch(K.dn_cube_sp, [HM.cdiv(D / 4, 32), SP_SPLIT, R], d.KI, d.KX, d.NK, d.CW[l], d.PART, D / 4, SP_SPLIT,
+                   c.F * c.F)
+            launch(K.dn_cube_sp_epi, HM.cdiv(R * D, 256), d.PART, d.A2, MC.e, X.XM[l], X.X[l + 1], G.SAT, R, D, SP_SPLIT)
+            continue
+        }
         launch(K.dn_cube, [HM.cdiv(D, 8), HM.cdiv(R, rb(d))], X.PC[l], d.PW[HM.mi(l, 3)], MC.e, X.XM[l], X.X[l + 1],
                G.SAT, R, D, c.F, HM.cdiv(c.F, 4), rb(d), X.sqd, c.CQ)
     }
@@ -289,10 +328,10 @@ fn gpu_step(d: Dec, tok: tensor[int64, 1]) {
         HM.glin(X, G.AH[3 * l + 2], X.MA[l], HM.mi(l, 2), P.mats[HM.mi(l, 2)], X.PC[l], none, [16, HM.P_MAX, 0])
         launch(K.codes, HM.cdiv(R, 64), X.PC[l], X.C8[l], X.AC[l], X.NC[l], X.AXY[l], G.A2[l], R, F, X.sqd, c.CQ)
         let MC = P.mats[HM.mi(l, 3)]
-        if R < CUBE_GEMM_ROWS {
+        if R < CUBE_GEMM_ROWS & -HM.sparse() {
             launch(K.cube_dec, HM.cdiv(R * D, 8), X.C8[l], MC.W, G.A2[l], MC.e, X.XM[l], X.X[l + 1], R, D, F, G.SAT)
         } else {
-            HM.gpair(X, l, R)
+            HM.gpair_fwd(X, l, R)
             HM.gcube(X, l, MC)
         }
     }

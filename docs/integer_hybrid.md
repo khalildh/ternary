@@ -423,3 +423,47 @@ Samples (prompt "Once upon a time, there was a little dog named Max.", temp 0.8,
 > d384: Max loved to play in the park. One day, Max saw a big tree with a big, red ball. Max wanted to run to the
 > ball, but the ball was stuck in a tree. He asked his friend, a small bird. The bird said, "Hi, Max! Do you want to
 > help me?" ...
+
+### Sparse pairs
+
+An inference option: drop the weak pair activations of the triadic FFN before the cube's C product. Thresholds
+`thr` (NL, F²) int64, one per layer and pair, in a `.npy` file (e.g. made by `bilinear/sparsity.py`); pair k of a
+token at layer l is **kept iff |xy_k| · a_xy ≥ thr[l, k]** (an int64 compare: |xy| ≤ CQ², a_xy ≤ 2⁴⁰ / CQ², so the
+product fits), otherwise xy_k := 0 before acc = xy · C8ᵀ; everything else is unchanged. Thresholds of zeros keep every
+pair and give the dense integers bit for bit. The reference is `tern/intref_hybrid.py` `sparse_pairs` (`cube(...,
+thr)`, `Trainer.thr`, `intref_hybrid_decode.Decoder(thr=)`, `train_logits(thr=)`, `--sparse`).
+
+```sh
+./build/hybrid_int_gen CKPT text="Once upon a time" n=200 sparse=sparse_thr.npy          # decoding
+./build/modelbench_hybrid CKPT --sparse sparse_thr.npy ...                                # the benchmarks
+uv run python -m bench.run CKPT --sparse sparse_thr.npy                                   # suite + chat checks
+```
+
+`sparse=` (or `Dec.load_sparse` / `HM.set_sparse`) applies to every forward and decoder of the run, so the decoder
+stays bit for bit the training forward (`check=` compares the two with the thresholds). Where the zeroing happens:
+
+- **GPU decoder below 33 rows** (`mv_step`; what modelbench's decoder, `hybrid_int_gen` and the chat checks run): `dn_cube` is
+  replaced by three dispatches per layer. `dn_pairs` (a threadgroup per row) computes the codes and a', then lists the
+  kept pairs (xy ≠ 0 and above the threshold) in index order: k and xy. `dn_cube_sp` reads, for each listed k, row k
+  of a transposed copy C8ᵀ (F² × D, packed once as int32 words of 4 outputs: one 768-byte row per kept pair at d768)
+  and accumulates xy_k · C8ᵀ[k, :] (threadgroups over 32 words of outputs × 16 splits of the list × rows; int64
+  partial sums), `dn_cube_sp_epi` adds the 16 partials and applies the cube's epilogue. Only the kept rows of C8ᵀ are
+  read; the dense packed C is not kept (the same memory).
+- **CPU decoder** (T = 1 contexts): `take_wsum` over the kept rows of C8ᵀ (made when first used).
+- **Scores / the training forward** (`HM.logits`, modelbench's `score`): the pairs are zeroed (CPU: in the pair
+  code; GPU: `pair_mask` on the GEMM's half-precision pair code) and the GEMM stays dense: the same integers, no
+  speedup; this path is for the quality numbers.
+- **GPU decoder from 33 rows** (or Tmax > 1024): `pair_mask` + the trainer's cube GEMM.
+
+Integer sums are exact and order-free, so the sparse product equals the dense product with the pairs zeroed, bit for
+bit (`tests/test_hybrid_sparse.py`: the reference decoder == training forward with thresholds; interpreter (tensor
+code and kernel simulation) and compiled CPU / GPU (1-33 rows, Tmax > 1024) == the reference; zeros == dense;
+modelbench's losses and decoder consistency; the chat backends; 6 tokens of the d768 L12 F80 checkpoint
+`runs/mix-d768-l12-v3-decay100m/step_268556` with `TERN_SPARSE_CKPT`).
+
+**Expected speed** (by memory traffic, not measured): a d768 L12 F80 step reads ~114 MB of int8 weights (per layer
+qkv 1.77 MB, o 0.59, xy 0.12, C 4.92; the head 25 MB), the C products 59 MB of it (52 %). Keeping a share f of the
+pairs reads f · 59 MB plus ~3 MB of overhead (thresholds, partial sums), so a bandwidth-bound step would take
+~0.77x the bytes at 50 % sparsity (~1.3x tokens/s) and ~0.64x at 75 % (~1.55x). One row is partly latency
+(~85 dispatches, now ~110), so expect less: roughly 1.1-1.25x and 1.3-1.5x. Each row reads its own kept rows, while
+the dense step reads C once per 4 rows: with R ≥ 4 rows sparse pays only below f ≈ 1/4.
