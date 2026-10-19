@@ -314,7 +314,8 @@ match. The bigram's tasks are its first 500 items (standard errors ~2 %). The d7
 | sft-mix-d768/step_04883 (chat SFT of the base) | +20M | 3.370 | 1.220 | 26.9 | 37.4 | **18.8** | 56.9 | 51.8 | 13.4 (1064) | 69.4 | 45.3 | 52.3 | 17.0 | 39.0 | 8 | 6 | 50 |
 | mix-d768-l12-v2/step_65916 (constant lr) | 270M | 3.334 | 1.207 | 26.6 | 34.5 | 18.5 | 56.5 | **52.3** | 14.3 (640) | 70.1 | 43.4 | **59.1** | **25.0** | 39.0 | 10 | 4 | 59 |
 | mix-d768-l12-v3-decay15m/step_247804 (1B stable + 15M decay) | 1.015B | 3.003 | 1.087 | 27.5 | 41.0 | 17.7 | 57.5 | 50.6 | 21.2 (224) | 73.1 | 81.1 | 56.8 | 19.0 | 47.0 | **30** | 14 | 42 |
-| mix-d768-l12-v3-decay100m/step_268556 (1B stable + 100M decay) | 1.1B | **2.913** | **1.055** | **27.8** | **43.0** | 18.4 | **58.1** | 51.7 | **22.6 (190)** | **74.5** | **83.0** | **72.7** | 18.0 | **51.0** | 20 | **28** | **33** |
+| mix-d768-l12-v3-decay100m/step_268556 (1B stable + 100M decay) | 1.1B | **2.913** | **1.055** | 27.8 | **43.0** | 18.4 | **58.1** | 51.7 | **22.6 (190)** | **74.5** | **83.0** | **72.7** | 18.0 | 51.0 | 20 | **28** | 33 |
+| sft-v3-chat/step_19532 (chat SFT of the 100M decay) | +80M | 3.143 | 1.138 | **28.0** | 39.3 | 18.2 | 58.0 | 51.1 | 18.4 (427) | 73.0 | 62.3 | 70.5 | 18.0 | **57.0** | 16 | 26 | **16** |
 | standard error (base) | | 0.124 | | 0.4 | 1.0 | 1.1 | 1.2 | 1.4 | 0.5 | 0.6 | 6.8 | 7.6 | 3.9 | 4.7 | 4.6 | | |
 | chance | | | | 25 | 25 | 25 | 50 | 50 | 0 | 50 | 25 | 25 | 25 | 25 | | | |
 | GPT-3 Small 125M, zero-shot (Brown et al. 2020, Table H.1) | 300B | | | 33.7 | 43.6 | 26.6 | 64.6 | 52.0 | 42.7 (18.6) | | | | | | | | |
@@ -358,6 +359,14 @@ held-out loss 3.003 -> 2.913, LAMBADA 21.2 -> 22.6 (ppl 224 -> 190), BLiMP 73.1 
 56.8 -> 72.7 %, a*b 47 -> 51 %, recall@16 36 -> 45 %, induction@256 top-1 0.86 -> 0.89; more replies stop on
 `<|end|>` (14 -> 28 %, rep4 0.42 -> 0.33) and chat accuracy is 20 % (30 before, ± 4.6). Generation 500 tokens / s,
 prompt processing 13.9k tokens / s.
+
+A chat SFT of that checkpoint (`sft-v3-chat`: 80M tokens of `data/sft-mix`, 73M SmolTalk dialogue + 8M pretraining
+text, loss on the replies only, peak lr 2^-14 with a 20 % decay; its own validation 1.746) trades web-text modelling
+for dialogue form: held-out loss 2.913 -> 3.143, LAMBADA 22.6 -> 18.4, capitals 83 -> 62 %, ARC-Easy 43.0 -> 39.3,
+facts and the multiple choice about level (70.5 %, HellaSwag 28.0), a*b 51 -> 57 %. Replies repeat less (rep4
+0.33 -> 0.16) but stop no more often (26 %) and chat accuracy stays within the noise (16 %). Sampled replies follow
+the format (a greeting, a code block with `s[::-1]`) and drift off-topic within a sentence or two; greedy completions
+still loop.
 
 ## Sources
 

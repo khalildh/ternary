@@ -648,6 +648,323 @@ sample answers, and feed both the group-relative policy gradient and the rank vo
 accumulator. GRPO's group baseline is already this population baseline, but over samples of one policy.
 The hybrid adds the diversity of the parameter-space perturbations.
 
+## Round 7: readout credit, forward-only without population noise
+
+The [Noise](https://github.com/qlabs-eng/noise) speedrun (pretraining a 38M GPT with no backward pass) took
+a large step when its record stopped perturbing weights. Its "Boost" entry measures each token's credit
+exactly at an activation instead: it moves the activation, evaluates the loss forward, and then takes one
+local step from the measurement. A per-example loss depends only on that example's activations, so every
+example is its own experiment. All of them move at once without interference, and one move per coordinate
+recovers each example's credit in full. `examples/evo_boost.tern` applies this to the integer MLP of
+`evo_trit_es.tern`. Its numpy reference is `evo/boost.py`, and the two are bit-identical.
+
+- **Loss.** A per-example integer multiclass hinge, Σ_{c≠y} max(0, z_c − z_y + M) with M = rowsum(h) / 2⁴.
+  The margin scales with the hidden activity, because the logits' scale grows with H.
+- **Logit credit.** g_z[b, c] = L_b(z + e_c) − L_b(z − e_c): 20 forward loss evaluations per example.
+- **Hidden credit.** g_p[b, j] = L_b(p + e_j) − L_b(p − e_j), where p = x W1 is the layer-1 output, so 2H
+  moves per example. Each move is a forward pass of the moved stream. Moving p_j moves the centered
+  pre-activation of unit j by ±(H − 1) and that of every other unit by ∓1. So a move's logits are a shared
+  part, max(pre ∓ 1, 0) W2, plus its own unit's correction. All B·2H moves cost about one forward pass of
+  layer 2 per unit.
+- **Local step.** G2 = hᵀ g_z and G1 = xᵀ g_p. Moving trit W2[j, c] by one moves z_c by h_j, and moving
+  W1[i, j] by one moves p_j by x_i, both exactly, because each product is linear in its weight (Boost's
+  "writers" rule). G is shifted to fit int32 and goes to the integer latent-free trit update
+  (`examples/trit_update.tern`), the update the integer backprop trainer uses.
+
+On this network, the measured credit *is* the subgradient of the hinge loss, except where a ±1 move crosses
+a kink. `tests/test_evo.py` checks that the logit credits are identical and that fewer than 1% of the
+hidden credits differ (0.07% on MNIST). Measured this way, forward-only training reaches backprop's
+accuracy:
+
+MNIST, H = 256, 180 s on one thread, test set, 3 seeds. The three methods ran concurrently, one seed per
+round, so machine load was the same for all of them:
+
+| method | test accuracy | per seed | steps / generations | backward |
+|---|---|---|---|---|
+| integer backprop (same net, loss, update) | 95.14 ± 0.08 | 95.06 / 95.16 / 95.21 | 6,765 | yes |
+| **integer readout credit** (`evo/boost.py`) | **94.84 ± 0.37** | 95.17 / 94.91 / 94.43 | 5,145 | **no** |
+| integer block ES (round 2's setting, rerun here) | 80.35 ± 1.16 | 80.36 / 81.50 / 79.19 | 1,769 | no |
+
+- **Readout credit is 14.5 points better than the best integer ES** at the same wall clock, and within 0.3
+  of backprop. On this machine block ES reproduces round 2's result (80.35 against 79.35).
+- **Cost.** A readout-credit step costs about 1.3 times a backprop step (5,145 against 6,765 steps). That
+  is the price of measuring 2H + 20 moves per example in place of a transposed product. It takes no
+  population: one batch, with no rank shaping, antithetic noise or variance to fight.
+- **Settings** (60 s, validation, seed 0; batch 256): η 5,000 and γ 10 chosen, 96.1%. Alternatives:
+  η 10,000 95.3–95.6, η 30,000 93.0, γ 1,000 93.4, margin 2⁻⁶ 90.6, margin 2⁻² 94.2, batch 64 92.1–93.3.
+  The backprop baseline used the chosen setting untuned (95.6% at η 10,000).
+- **In tern.** The compiled program (x86-64 here, `docs/linux.md`) runs 200 steps at full size (H = 256,
+  batch 256, 10k images) in 4.7 s, about 23 ms per step. Its trits after 200 steps equal the numpy
+  reference's: 0 of 203,264 differ. `tests/test_evo.py` checks the trace and trits, interpreted and compiled.
+
+**What it does and does not show.** Round 1's ES gap came from estimating a 203k-dimensional direction
+from 64 scalar fitness values. Readout credit gets B·(2H + 20) scalars per step, each attributable to one
+example and one coordinate, which is why it closes the gap. With one hidden layer, though, this is
+backprop's information computed by forward differences, so its matching backprop is expected, not a
+discovery. Depth is where it would be tested: through L layers, an exact measurement at layer 1 has to run
+every move through all the layers above it. Boost avoids that by training each block against a shared
+readout head right after it (stagewise, no credit crossing a stage). Its second phase, "Cut", restricts
+each move to its top-k units. That is the next experiment, against round 4's depth collapse of ES
+(`evo/deep.py`: 53% at 5 trit layers).
+
+## Round 8: stagewise readout credit at depth, through trit activations
+
+Round 7 left depth as the open question, and round 4 is where ES fell apart: block ES drops from 85.9% at
+one trit layer to 53.3% at five. `evo/deep.py --method boost` is the stagewise form of Boost, run on the
+same all-trit networks as round 4 (784 → H → … → 10, trit activations, H = 256), with the same latent-free
+optimizer and settings as `lf`:
+
+- **Each layer has its own head.** Every hidden layer l learns to lower the loss of a readout head on its
+  own output, TEMP·std(h_l R_l). R_l is a trit matrix trained alongside the layer and dropped after
+  training. The last hidden layer's head is W_out itself. No credit crosses a layer.
+- **Unit credit by forward moves.** Each example's credit at each unit is L(y + δe_j) − L(y − δe_j), where
+  y is the standardized pre-activation and δ = 0.5. The loss is measured through the true trit activation
+  and the head, so no straight-through estimate is involved. A move changes one unit's activation, so its
+  head output is the clean one plus the change times R[j]. That makes the B·2H moves cheap.
+- **Head credit.** It is measured by moving the head's raw outputs by ±1% of their scale.
+- **Local step to the weights.** G_l = h_{l−1}ᵀ · std_backward(credit). This is the layer's own
+  standardization's local Jacobian. It is analytic, not measured: the one place this method is not a pure
+  forward measurement.
+
+**The bug that mattered.** The first version held each row's mean and scale fixed in the local step
+(credit / sd). Layer 1 kept learning, but layers 2 and 3 rose to about 93% and then collapsed. Their own
+heads fell to 30–50% by 60 s at every δ and γ tried. The credit's components along the row's mean and along
+y itself do nothing through a standardization, yet the RMS normalization of the update counts them, and
+in the upper layers they drowned the useful part. Projecting them out made every setting stable:
+94.6–96.0% at 60 s on validation for δ ∈ {0.25, 0.5, 1.0} and γ ∈ {0.003, 0.01}.
+
+MNIST, 180 s on one thread, test set. Readout credit and backprop ran 3 seeds each; block ES ran 1 seed per
+depth on the same machine, 4 runs at a time:
+
+| hidden layers | **readout credit** (no backward) | latent-free backprop (STE) | block ES | steps (credit / backprop) |
+|---|---|---|---|---|
+| 1 | **96.70 ± 0.26** | 96.44 ± 0.16 | 84.00 | 6,335 / 30,828 |
+| 3 | 96.74 ± 0.07 | **97.49 ± 0.02** | 67.66 | 2,286 / 17,047 |
+| 5 | 96.21 ± 0.12 | **97.23 ± 0.08** | 51.08 | 1,431 / 12,252 |
+
+- **ES's depth collapse is gone.** At five trit layers, readout credit beats block ES by 45 points
+  (96.2% against 51.1%) with no backward pass.
+- **At one layer it beats the straight-through gradient** (+0.26, every seed above backprop's mean). It
+  measures what a trit step actually does to the loss, where the straight-through estimate pretends the
+  step is the identity on |y| ≤ 1.5.
+- **Depth buys it nothing.** Backprop gains a point from extra layers (96.4% → 97.5%). Readout credit stays
+  flat (96.7%, 96.7%, 96.2%), and the per-layer heads in the diagnostic runs all ended level with layer 1's.
+  Each layer only learns what a linear head can read from it, so later layers keep the earlier layers'
+  accuracy without adding to it. That gap (0.75 points at 3 layers, 1.0 at 5) is the cost of greedy stages.
+  Noise's record has the same shape: stagewise Boost trails backprop until its "Cut" phase adds credit
+  through later blocks.
+- **Cost.** A step costs 5–8 times a backprop step at this width (6,335 against 30,828 steps at one layer).
+  The 2H moves per unit are cheap, but a head's 10 moves and the per-layer heads add up. It still matches
+  or nearly matches backprop with that many fewer steps.
+
+### Follow-ups: look-ahead credit, a faster step, equal steps, Fashion-MNIST
+
+**Scoring moves further up makes it worse.** `--reach r` runs each layer's moves on through the next r
+layers, exactly, with true trit activations, and scores them by the head there. `--reach -1` scores every
+layer by the model's own output, which is exact end-to-end measured credit for the discrete network. Only
+moves that change a trit are run. On validation at 3 trit layers, after an equal 1,500 steps (seed 0):
+
+| credit | val |
+|---|---|
+| latent-free backprop (STE, end to end) | 97.32 |
+| **own head (reach 0)** | **97.20** |
+| one layer up (reach 1) | 95.50 |
+| the model's output (reach −1) | 95.52 |
+
+- The end-to-end credit is no sparser: about 65% of entries are nonzero either way. It is noisier. One
+  trit flip changes the next layer's pre-activations by a row of ±1 weights, and the effect through further
+  thresholds is jumpy.
+- The straight-through gradient's smooth pretense works better end to end than the exact discrete
+  differences do.
+- A layer's own linear head is the setting where exact credit is both dense and smooth. That is why
+  stagewise works here, and why look-ahead is not the way to give it depth.
+- Step for step, stagewise credit is within 0.12 of backprop.
+
+**A faster step.** Most of a step went to scoring moves: numpy reductions over 10 classes on (B, H, 10)
+tensors. A moved row zr + d·R[j] has its mean and variance in closed form (from cov(zr, R[j]), one
+product), and the class sums can go through BLAS. The scores are identical to 1e-14 and 2.3–2.6× faster.
+180 s, test set, 3 seeds:
+
+| hidden layers | **readout credit** | steps | latent-free backprop (STE) | steps |
+|---|---|---|---|---|
+| 1 | **97.03 ± 0.13** | 14,082 | 96.44 ± 0.16 | 30,828 |
+| 3 | 97.07 ± 0.21 | 5,777 | **97.49 ± 0.02** | 17,047 |
+| 5 | 96.78 ± 0.08 | 3,721 | **97.23 ± 0.08** | 12,252 |
+
+**At equal steps** (backprop's step counts, seed 0, test): 97.19% at 3 layers against 97.51%, and 97.12%
+at 5 layers against 97.14%. With the same number of updates, the gap is 0.3 points at 3 layers and none at
+5. The remaining wall-clock gap is mostly the cost of a step.
+
+**Fashion-MNIST** (180 s, test set, seed 0): same picture. At 1 layer, readout credit 86.94% against
+86.32% for backprop. At 3 layers, 86.76% against 87.49%. It beats the straight-through gradient at one
+layer, and backprop alone gains from depth.
+
+**Verdict.** It passes the bar set for this round (within about a point of the straight-through gradient
+at depth). With the faster step the gap is 0.4–0.5 at 180 s, 0.0–0.3 at equal steps, and 0.7 on
+Fashion-MNIST. It is the first gradient-free method in this study that does not degrade with depth, and at
+one layer it beats the straight-through gradient on both datasets: exact credit through a trit step is
+better than a smooth surrogate for it. Two things are settled:
+
+- **Depth.** It does not use depth. Greedy layers keep their first layer's accuracy, and the exact
+  look-ahead that would let them build on each other is too noisy through trit thresholds. Using depth
+  would need something between the two, for example a smooth surrogate only for the scoring of moves
+  further up, which brings back what the straight-through estimator does.
+- **Cost.** At equal updates it is about as good as backprop, so it is the cost per update that matters:
+  B·(2H + 10) moves per layer, each a 10-class softmax. In tern, that is a forward kernel's work (no
+  transposed product). Whether it is cheap enough there is untested.
+
+## Round 9: all-trit, integer-only, in tern
+
+Round 8 ran in float numpy. Here everything is ternary or integer, and the experiments run in tern:
+
+- **What is ternary:** trit weights, trit activations and trit readout heads.
+- **What is integer:** the hinge loss and the latent-free trit update.
+- **What runs it:** compiled `examples/evo_boost_deep.tern`, on full MNIST, one thread (`TERN_THREADS=1`).
+
+The numpy file `evo/boost_deep.py` is only the specification. The tern program matches it bit for bit,
+interpreted and compiled (`tests/test_evo.py` at 1 and 3 layers and for the baseline). At full size, after
+50 steps at 3 layers, H = 256, the trace is identical and 0 of 339,456 trits differ.
+
+**Integer layers.** A layer's centered pre-activation c = H·p − rowsum(p) is exactly H(p − mean), and
+S = rowsum(c²), so y² = H·c²/S. The trit activation and the ±½ standard-deviation moves then become integer
+comparisons, equal to the float model's thresholds (tested):
+
+| trit | condition |
+|---|---|
+| activation, act(y) | sign(c) where 4H·c² > S |
+| moved up, act(y + ½) | +1 where c > 0; −1 where H·c² > S and c < 0 |
+| moved down, act(y − ½) | +1 where H·c² > S and c > 0; −1 where c < 0 |
+
+For |c| < 2²⁶, everything fits in int64.
+
+**Integer loss and steps.**
+- Loss: the hinge Σ_{c≠y} max(0, z_c − z_y + M), with M = (nonzero trits) / 4.
+- Local step: through the centering, g_p = H·g − rowsum(g).
+- Update: the integer trit update, η = 5,000, γ = 10, batch 128.
+
+Settings were chosen from 60 s validation runs at 3 layers:
+- The margin matters most: M = nnz/16 gives 90.0%, nnz/8 94.6%, nnz/4 94.8%, nnz/2 93.8%.
+- Projecting the row's scale out of the local step as well, exact in wide integers, was worse (92.5% against
+  94.6%), unlike in float.
+
+**Baseline.** Integer straight-through backprop in the same program (`method bp`): the same network, loss
+and update. It takes the hinge's subgradient at W_out's outputs, then goes back through each layer's
+centering and transposed trits, with the window |y| ≤ 3/2 (4H·c² ≤ 9S). Each layer's error is shifted to
+stay below 2²⁰.
+
+Compiled tern, one thread, 180 s of training, test set (10,000), 3 seeds:
+
+| trit layers | **readout credit** (no backward pass) | steps | straight-through backprop | steps |
+|---|---|---|---|---|
+| 1 | **93.47 ± 0.07** | 8,504 | 92.36 ± 0.26 | 10,295 |
+| 3 | **93.92 ± 0.36** | 4,258 | 93.22 ± 0.43 | 3,836 |
+| 5 | **93.24 ± 0.38** | 2,878 | 92.66 ± 0.27 | 2,590 |
+
+- **In the all-integer setting, readout credit beats straight-through backprop at every depth**, by 1.1,
+  0.7 and 0.6 points. The numpy runs of the same programs agree within 0.1: 93.48 / 93.97 / 93.29 against
+  92.30 / 93.36 / 92.63.
+- **In tern, a readout-credit step is cheaper than a backprop step** at depth (4,258 against 3,836 steps at
+  3 layers). Backprop needs a transposed product per layer. Readout credit needs only forward products and
+  B·H·10-sized elementwise work.
+- **Trit activations favour exact credit.** In float with smooth standardization, straight-through backprop
+  won at depth (round 8). With integer centering and an integer loss, its surrogate gradient loses to exact
+  measured credit at every depth.
+- **Depth still adds little** (93.5 → 93.9 → 93.2), but it adds little to the backprop baseline too here.
+- **Absolute accuracy is about 3 points below the float runs.** The candidate causes are the hinge loss,
+  the fixed update rate and the integer optimizer. The next section tests each, for both methods.
+
+### Closing the gap to float: a rate schedule, a squared hinge, and the integer optimizer
+
+Two options were added to the spec and the tern program, bit-identical (`tests/test_evo.py`, L3-wd-sq and
+L3-bp-wd-sq):
+
+- **`wd`: a rate warmdown.** The trit update's η decays linearly over the last wd percent of training,
+  down to η/10, in Q16 integers. It follows the step fraction, or elapsed time in timed runs.
+- **`sq`: the squared hinge,** Σ max(0, z_c − z_y + M)². Each violation is weighted by its size.
+
+**Diagnostic first.** Swapping the float latent-free optimizer (`evo/ternary_evo.py` LF) into the same
+integer all-trit network, in numpy, gives 95.9–96.3% at 3 layers in 60 s (validation), the float version's
+level. So the integer layers, trit heads and hinge loss cost nothing. The gap is the optimizer:
+
+- **Per step:** at an equal 1,290 steps (validation, 3 layers), the integer trit update gives 95.3% against
+  95.7–96.0% for the float optimizer. The 2-trit accumulator (levels −4…4, stochastic rounding) costs about
+  half a point.
+- **Not the settings:** sweeping η and γ along the float settings' equivalents (η 8,000–50,000, γ 100–655)
+  changed nothing: 95.0–95.5% at 60 s.
+
+Compiled tern, one thread, 180 s, test set, 3 seeds, wd = 30:
+
+| trit layers | loss | **readout credit** | straight-through backprop | (round 9, no schedule) |
+|---|---|---|---|---|
+| 1 | hinge | 93.76 ± 0.20 | 92.91 ± 0.20 | 93.47 / 92.36 |
+| 1 | squared hinge | **94.29 ± 0.10** | 92.70 ± 0.15 | |
+| 3 | hinge | **94.69 ± 0.09** | 94.40 ± 0.05 | 93.92 / 93.22 |
+| 3 | squared hinge | 94.42 ± 0.19 | 94.31 ± 0.03 | |
+| 5 | hinge | **94.14 ± 0.21** | 94.07 ± 0.12 | 93.24 / 92.66 |
+| 5 | squared hinge | 93.80 ± 0.24 | 93.91 ± 0.10 | |
+
+- **The schedule helps both methods:** +0.3 to +0.9 for readout credit, +0.6 to +1.4 for backprop.
+- **Backprop gains more,** so the gap narrows. Readout credit's best still beats backprop's best by 1.4
+  points at 1 layer and 0.3 at 3 layers. At 5 layers they tie (94.14 against 94.07).
+- **The squared hinge helps only readout credit at one layer** (+0.5). Elsewhere it is neutral or worse.
+- **Depth helps a little now:** readout credit goes 94.3 → 94.7 → 94.1, backprop 92.9 → 94.4 → 94.1.
+- **About 2.4 points remain to the float runs** (97.07% at 3 layers). Part of that is the integer
+  optimizer's half point per step. The rest comes from the float runs getting more steps (5,777 against
+  3,623 at 3 layers) and from the cosine schedule and float accumulator together. The integer trit update
+  is shared with the integer LLM trainer, so improving it would help both.
+
+### A finer accumulator in the same byte, and retuning
+
+**The 2-trit accumulator was the cost.** A scratch simulation kept the trit update's rule and normalizer but
+changed how the accumulator is stored. At 3 layers, an equal 1,290 steps, validation, seed 0:
+
+| accumulator | rounding | val |
+|---|---|---|
+| whole levels −4…4 (the 2-trit format, today's) | stochastic | 95.5 |
+| 2 fractional bits | stochastic | 95.8 |
+| **5 fractional bits, int8 (−128…127, about ±4 levels)** | stochastic | **95.9** |
+| 8 / 12 / 16 fractional bits | floor | 96.0 / 95.9 / 96.1 |
+| 3–5 fractional bits | floor | 9.8–89 (collapse: small increments round away) |
+
+**`acc 5`.** The tern update already spends one byte per weight on its levels, so five fractional bits
+cost no memory. `acc 5` in the spec (`apply_update_q5`) and in the tern program (`update_q5`) keeps the
+accumulator at 1/32 of a level, with stochastic rounding from 11 bits of rand32.
+
+- It keeps the shared update's rule and normalizer, read through `U.params` and `U.ema`.
+- It runs as one fused pass, as `trit_update.tern`'s step does, so it is as fast as the shared update.
+- It is bit-identical between spec and tern (tests L3-q5 and L3-bp-q5, interpreted and compiled).
+- The shared `examples/trit_update.tern` is unchanged. The integer LLM trainer uses it, so adopting the
+  finer accumulator there is a separate decision.
+
+**Retuned for the finer accumulator** (tern, 60 s, 3 layers, validation split `data/evo_val`):
+
+| setting | val |
+|---|---|
+| batch 128, M = nnz/4, η 5,000 (round 9's) | 95.68 |
+| batch 64 / 256 | 95.84 / 95.26 |
+| M = nnz/8 / nnz/2 | 96.02 / 93.68 |
+| η 10,000 / 2,500 / 20,000 (with nnz/8) | 96.48 / 94.92 / 96.08 |
+| squared hinge | 95.42 |
+
+**Chosen:** batch 128, M = nnz/8, η = 10,000. It is also backprop's best setting: 96.00%, against 95.60–95.86%
+for its other combinations.
+
+Compiled tern, one thread, 180 s, test set, 3 seeds, wd = 30, `acc 5`, the chosen setting:
+
+| trit layers | **readout credit** (no backward) | steps | straight-through backprop | steps |
+|---|---|---|---|---|
+| 1 | **95.76 ± 0.11** | 7,166 | 92.78 ± 0.17 | 10,337 |
+| 3 | **96.13 ± 0.11** | 3,279 | 95.17 ± 0.29 | 3,875 |
+| 5 | **95.72 ± 0.10** | 2,193 | 95.10 ± 0.13 | 2,630 |
+
+- **Readout credit leads at every depth:** by 3.0, 1.0 and 0.6 points.
+- **Its gains this round:** +2.0, +1.4 and +1.6 over round 9's scheduled runs (94.29 / 94.69 / 94.14),
+  with no backward pass, all trits and all integers.
+- **The gap to the float version is now 0.9 points at 3 layers** (96.13 against 97.07).
+- **Backprop gains less from the finer accumulator:** at 1 layer it is unchanged (92.8). Its
+  straight-through gradient is the limit there.
+
+
 ## What this means for the project
 
 - **As the main trainer: no.** At equal wall clock and memory, ES loses by 10 points at 200k
@@ -717,6 +1034,20 @@ OMP_NUM_THREADS=1 uv run python evo/ternary_evo.py --method ga --units 4 --cross
 uv run python evo/int_es.py full --seconds 180 --hidden 256 --pop 64 --batch 256 --a 134217728 --tau 128 --decay 4 --units 8 --tag _block_v2
 uv run python -m tern examples/evo_trit_es.tern 64 256 64 256 134217728 128 4 1 runs/evo/blk data/evo 8
 uv run python evo/analyze.py --tag _v2
+# round 9 (all-trit, integer, in tern; method bp for the baseline)
+uv run python evo/int_es.py export --n 55000 --nt 10000 --data data/evo_full
+uv run python -m tern.compiler examples/evo_boost_deep.tern -o build/evo_boost_deep
+TERN_THREADS=1 build/evo_boost_deep 1000000 3 256 128 5000 10 2 0 runs/evo/bd data/evo_full boost 180 0 30 0   # steps L H B eta gamma mshift seed out data method seconds eval wd sq
+TERN_THREADS=1 build/evo_boost_deep 1000000 3 256 128 10000 10 3 0 runs/evo/bd data/evo_full boost 180 0 30 0 5   # the final setting: acc 5 (or method bp)
+uv run python evo/boost_deep.py run --steps 50 --layers 3 --hidden 256 --batch 128 --seed 0 --data data/evo_full   # same trits as 50 tern steps
+# round 8 (stagewise readout credit at depth; --method lf / es-block for the baselines)
+OMP_NUM_THREADS=1 uv run python evo/deep.py --method boost --layers 5 --act trit --seconds 180 --split test --seed 0
+OMP_NUM_THREADS=1 uv run python evo/deep.py --method boost --layers 3 --act trit --max-steps 1500 --seconds 1100 --reach -1   # end-to-end
+OMP_NUM_THREADS=1 uv run python evo/deep.py --method boost --layers 3 --act trit --dataset fashion --split test   # data/fashion/
+# round 7 (readout credit)
+OMP_NUM_THREADS=1 uv run python evo/boost.py full --seconds 180 --seed 0 --hidden 256 --batch 256 --eta 5000 --gamma 10   # --method bp
+uv run python evo/int_es.py export && uv run python -m tern.compiler examples/evo_boost.tern --run -- 200 256 256 5000 10 4 0 runs/evo/bt data/evo
+uv run python evo/boost.py run --steps 200 --hidden 256 --batch 256 --eta 5000 --gamma 10 --seed 0   # same trits
 # round 5
 OMP_NUM_THREADS=1 uv run python evo/rl.py --env acrobot --method es --seconds 120 --seed 0
 OMP_NUM_THREADS=1 uv run python evo/rl.py --env mountaincar --method pg --gamma 0.02 --seconds 120 --seed 0

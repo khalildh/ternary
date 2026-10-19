@@ -135,7 +135,9 @@ report the same results (LANGUAGE.md §25).
 
 ## Merging
 
-Agents work in their own git worktree/branch, commit there, and never push or merge to `main`.
+Agents work in their own git worktree/branch, commit there, and push that branch
+(`git push -u origin <branch>`: unpushed work dies with a cloud container or a cleaned-up worktree);
+they never push to or merge into `main`.
 Before reporting done:
 
 ```sh

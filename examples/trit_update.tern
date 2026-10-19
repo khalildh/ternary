@@ -5,9 +5,10 @@
 # (bitlinear_grad_dp, docs/data_parallel.md) feeds `update` its reduced gradient.
 #
 #   let st = state(W, seed)                       # accumulators (all 0) + normalizer + PRNG seed
+#   let st = state_frac(W, seed, 5)               # the same with the accumulators at 5 fractional bits
 #   let flips = update(W, st, G, eta, gamma)      # G: the gradient (rows, cols), int64
 #   let flips = update_fused(W, st, tau, s, x, eta, gamma)   # G = sum_t s_t tau[t] (x) x[t]
-#   acc_ints(st), stats(st)                       # the levels row-major; [t, flips, rms (Q8), K, S]
+#   acc_ints(st), stats(st)                       # the levels (units of 2^-frac) row-major; [t, flips, rms (Q8), K, S]
 #   if queue(W, st, G, eta, gamma, D, k, final) { ... }   # in a GPU batch: the step queued (G: ints);
 #   let flips = finish(st, D, k)                  #   after gpu_batch_end, its statistics
 #
@@ -39,7 +40,9 @@ fn wide(x) -> tensor[int128, 1] { return cast(tensor([x], "int64"), "int128") }
 # and rewrites all of them every step with arithmetic, so they are not packed; 1 byte per weight, as the
 # builtin's). r2[0]: the running mean square of G (Q8, up to 2^70: int128). One-element lists, so a step stores
 # its new tensors without a copy. s: t (steps), flips (total), rms_q (Q8), K, S of the last step, the seed, c
-# (the bias weight, Q32).
+# (the bias weight, Q32), frac (the accumulators' fractional bits: 0, whole levels, the 2-trit format; up to 5:
+# units of 2^-frac levels in the same int8, -4 2^frac .. min(4 2^frac, 127), docs/integer_update.md "Finer
+# accumulators").
 type TState = { acc: list[tensor[int8, 2]], r2: list[tensor[int128, 1]], s: ints, rows: int, cols: int }
 let S_T = 0
 let S_FLIPS = 1
@@ -48,10 +51,15 @@ let S_K = 3
 let S_S = 4
 let S_SEED = 5
 let S_C = 6
+let S_F = 7
 
-fn state(W: tensor[ptrit, 2], seed) -> TState {
-    let s = ints_zeros(S_C + 1)
+fn state(W: tensor[ptrit, 2], seed) -> TState { return state_frac(W, seed, 0) }
+
+fn state_frac(W: tensor[ptrit, 2], seed, frac) -> TState {
+    if frac < 0 | frac > 5 { panic("trit_update: accumulator fraction bits must be in 0..5") }
+    let s = ints_zeros(S_F + 1)
     s[S_SEED] = seed
+    s[S_F] = frac
     return TState { acc: [zeros("int8", [shape(W)[0], shape(W)[1]])], r2: [zeros("int128", [1])], s: s,
                     rows: shape(W)[0], cols: shape(W)[1] }
 }
@@ -155,6 +163,7 @@ fn step(W: tensor[ptrit, 2], st: TState, G: tensor[int64, 2], eta, gamma, what) 
     let h = 0                         # floor(v / 2^S) = rshr(v - 2^(S-1), S)
     if S > 0 { h = bit_shl(1, S - 1) }
     let A = st.acc[0]
+    if st.s[S_F] > 0 { return step_frac(W, st, G, gamma, what) }
     # ONE pass over the weights: the packed trits, the int8 accumulators and G are read once; the new trits and
     # levels are written in place; the range check, the sum of squares and the flip count are side reductions.
     let (m, sq, flips) = fused {
@@ -174,12 +183,47 @@ fn step(W: tensor[ptrit, 2], st: TState, G: tensor[int64, 2], eta, gamma, what) 
         assign(W, nt)
         (tmax(tmax(min(max(G, -1 - G), P32))), tsum(cast(g * g, "int128")), tsum(tsum(cast(moved, "int64"))))
     }
-    # A gradient outside int32 stops the program, as the builtin's check before its update does (the weights
-    # just written are never seen).
+    return step_end(st, m, sq, flips, t, what)
+}
+
+# A gradient outside int32 stops the program, as the builtin's check before its update does (the weights just
+# written are never seen); then the next step's statistics and the flip count.
+fn step_end(st: TState, m, sq: tensor[int128, 1], flips, t, what) -> int {
     if m > HI32 { panic(format("{}: gradient must fit int32", what)) }
-    if t >= 2 { ema(st, tsum(reshape(sq, [1, R]))) }
+    if t >= 2 { ema(st, tsum(reshape(sq, [1, st.rows]))) }
+    let s = st.s
     s[S_FLIPS] = s[S_FLIPS] + flips
     return flips
+}
+
+# The same pass with the accumulators at F = frac fractional bits (units of 2^-F levels): A (1 - gamma) is
+# floor(A (2^16 - gamma) / 2^F) in Q16, the stochastic rounding takes 16 - F random bits and keeps
+# floor((u + r) / 2^(16 - F)), clipped to -4 2^F .. min(4 2^F, 127). (At F = 0 it is the pass above.)
+fn step_frac(W: tensor[ptrit, 2], st: TState, G: tensor[int64, 2], gamma, what) -> int {
+    let R = st.rows
+    let C = st.cols
+    let F = st.s[S_F]
+    let t = st.s[S_T]
+    let K = st.s[S_K]
+    let S = st.s[S_S]
+    let h = 0
+    if S > 0 { h = bit_shl(1, S - 1) }
+    let A = st.acc[0]
+    let lo = -4 * bit_shl(1, F)
+    let hi = min(4 * bit_shl(1, F), 127)
+    let (m, sq, flips) = fused {
+        let w = cast(W, "trit")
+        let g = cast(cast(G, "int32"), "int64")
+        let u = cast(clamp(floordiv(cast(A, "int64") * (ONE - gamma), bit_shl(1, F)) + rshr(g * K - h, S),
+                           -1073741824, 1073741824), "int32")
+        let nt = w - (gt(u, TH) - lt(u, -TH))
+        let moved = ne(nt, w)
+        let rh = cast(floordiv(rand32([R, C], st.s[S_SEED], t), bit_shl(1, 16 + F)), "int32")
+        assign(A, cast(clamp(floordiv(where(moved, 0, u) + rh, bit_shl(1, 16 - F)), lo, hi), "int8"))
+        assign(W, nt)
+        (tmax(tmax(min(max(G, -1 - G), P32))), tsum(cast(g * g, "int128")), tsum(tsum(cast(moved, "int64"))))
+    }
+    return step_end(st, m, sq, flips, t, what)
 }
 
 # In a GPU batch (TERN_DEVICE=gpu / auto, gpu_batch_begin .. gpu_batch_end): the step queued as GPU kernels
@@ -191,6 +235,7 @@ fn step(W: tensor[ptrit, 2], st: TState, G: tensor[int64, 2], eta, gamma, what) 
 # then use update.
 fn queue(W: tensor[ptrit, 2], st: TState, G: ints, eta, gamma, D: ints, k, final: logic) -> logic {
     let s = st.s
+    if s[S_F] != 0 { return false }    # (the GPU kernels keep whole levels: finer accumulators use update)
     let r2_0 = st.r2[0]                # (the state before a first step's statistics, to undo them)
     let c0 = s[S_C]
     if s[S_T] < 1 {
