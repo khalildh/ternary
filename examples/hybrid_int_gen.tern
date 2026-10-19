@@ -8,6 +8,8 @@
 #   temp=0.8 topk=40 seed=1   the integer sampler (temp parsed to Q16; temp=0: greedy)
 #   rows=1                    sequences decoded together (same prompt, the PRNG's element `row` each)
 #   tmax=T                    the cache's positions (default: the trained window T)
+#   sparse=THR.npy            sparse pairs: the cube's pair thresholds (NL, F^2) int64 (docs/integer_hybrid.md
+#                             "Sparse pairs"; the check's training forward uses them too)
 #   check=PREFIX              the prompt's logits from the decoder (PREFIX_dec.npy) and the training forward
 #                             (PREFIX_train.npy, examples/hybrid_int_model.tern logits), compared; no sampling
 #   stop=0                    ids that end a row (default 0, <|endoftext|>; not printed); stop=-1: none
@@ -55,6 +57,7 @@ if len(argv) < 1 {
 let CK = argv[0]
 let c = Dec.load_cfg(opt("cfg", CK + "/.."))
 let P = Dec.load_params(c, CK)
+if opt("sparse", "") != "" { Dec.load_sparse(c, opt("sparse", "")) }
 let R = parse_int(opt("rows", "1"))
 let TMAX = parse_int(opt("tmax", str(c.T)))
 

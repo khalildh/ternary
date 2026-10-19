@@ -16,6 +16,9 @@
 # decoder: examples/hybrid_int_decode.tern (one row, the quantized K / V cache), bit for bit the training forward.
 # Logits are Q16 integers, divided by 65536.
 #
+# --sparse THR.npy: sparse pairs, the cube's pair thresholds (NL, F^2) int64 (docs/integer_hybrid.md "Sparse pairs"),
+# in the score forward and the decoder alike; the model's name says so.
+#
 # Device: TERN_DEVICE=cpu (the default here: the tensor code) or gpu / auto (gpu kernels; the same integers).
 # Memory: ~2.5 GB with the GPU (the parameters, their half copies, six contexts), less on the CPU.
 
@@ -62,6 +65,8 @@ if -has_opt(argv0, "--tokenizer") {
 let cfg = B.config(argv)
 let RUN = parent(cfg.model)
 let C = Dec.load_cfg(B.opt(cfg, "cfg", RUN))
+let SPARSE = B.opt(cfg, "sparse", "")
+if SPARSE != "" { Dec.load_sparse(C, SPARSE) }
 # the parameters as inference reads them: the int8 copies W = rshr(P, 8) and the row scales e of the matrices (no
 # int16 master, gradient or momentum: ~0.9 GB less than Dec.load_params), the gains
 fn load_infer(c: HM.Cfg, dir) -> HM.Params {
@@ -164,6 +169,7 @@ fn state_bits(n: int) -> int { return n * 8 * Dec.kv_bytes_packed(C) }
 let kv = "ternary"
 if C.KVQ > 1 { kv = format("{}-level", 2 * C.KVQ + 1) }
 let name = format("int-hybrid ({} K/V, triadic FFN) d{} L{} H{} F{}", kv, C.D, C.NL, C.H, C.F)
+if SPARSE != "" { name = format("{}, sparse pairs {}", name, SPARSE) }
 B.set_score_many(score_many)
 B.run(Model { name: name, vocab: C.V, max_len: C.T, params: params + gains, weight_bits: 8 * params + 32 * (rows + gains),
               state_bits: state_bits, score: score, decoder: Some(Decoder { reset: reset, step: step }) }, cfg)

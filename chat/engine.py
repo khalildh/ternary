@@ -391,8 +391,10 @@ class HybridBackend:
     """examples/hybrid_int_gen.tern (stream=1) on an integer hybrid checkpoint: incremental decoding with the
     ternary K / V cache and the integer sampler (temperature, top-k; top-p and the penalty are not used)."""
 
-    def __init__(self, ckpt, compiled=None, binary=None):
+    def __init__(self, ckpt, compiled=None, binary=None, sparse=None):
+        """sparse: a .npy of the cube's pair thresholds (NL, F^2) int64 (docs/integer_hybrid.md "Sparse pairs")."""
         self.model_path = str(ckpt)
+        self.sparse = [f"sparse={sparse}"] if sparse else []
         self.compiled = native_ok() if compiled is None else compiled
         if self.compiled:
             self.cmd = [str(binary or build_binary(ROOT / "build" / "hybrid_int_gen", HYBRID_PROGRAM, HYBRID_SOURCES))]
@@ -405,7 +407,7 @@ class HybridBackend:
         prompt = list(prompt)[max(0, len(prompt) - (self.info["max_len"] - 1)):]
         argv = [*self.cmd, self.model_path, "ids=" + ",".join(map(str, prompt)), f"n={params.max_new}",
                 f"temp={float(params.temp):.6f}", f"topk={params.top_k}", f"seed={hybrid_seed(params)}",
-                "stop=" + (",".join(map(str, params.stop)) or "-1"), "stream=1"]
+                "stop=" + (",".join(map(str, params.stop)) or "-1"), "stream=1", *self.sparse]
         return run_stream(self.name, self.compiled, argv, cancel)
 
 
@@ -413,10 +415,12 @@ class HybridRefBackend:
     """The numpy reference of the hybrid decoder and sampler (tern/intref_hybrid_decode.py): the same tokens."""
     name = "reference-numpy-hybrid"
 
-    def __init__(self, ckpt):
+    def __init__(self, ckpt, sparse=None):
+        from tern import intref_hybrid as IH
         from tern import intref_hybrid_decode as HD
         self.HD = HD
         self.cfg, self.par = HD.load_params(str(ckpt))
+        self.thr = IH.load_thr(sparse, self.cfg) if sparse else None
         self.info = hybrid_info(str(ckpt))
 
     def generate(self, prompt, params: Params, cancel=None):
@@ -424,7 +428,7 @@ class HybridRefBackend:
         prompt = list(prompt)[max(0, len(prompt) - (T - 1)):]
         tq = HD.q16(f"{float(params.temp):.6f}")
         seed = hybrid_seed(params)
-        dec = HD.Decoder(self.cfg, self.par)
+        dec = HD.Decoder(self.cfg, self.par, thr=self.thr)
         t0 = time.perf_counter()
         for t in prompt:
             logits = dec.step([t])[0]

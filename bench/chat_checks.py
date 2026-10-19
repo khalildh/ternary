@@ -131,8 +131,9 @@ def rep4(ids):
     return 0.0 if not grams else 1.0 - len(set(grams)) / len(grams)
 
 
-def run_checks(ckpt, device="cpu", max_new=96, backend=None, progress=False):
-    """The replies and metrics of a checkpoint: {"metrics": {...}, "series": {"chat.err": [...]}, "replies": [...]}"""
+def run_checks(ckpt, device="cpu", max_new=96, backend=None, progress=False, sparse=None):
+    """The replies and metrics of a checkpoint: {"metrics": {...}, "series": {"chat.err": [...]}, "replies": [...]};
+    sparse: the cube's pair thresholds .npy (docs/integer_hybrid.md "Sparse pairs")."""
     from chat.engine import HybridBackend, run_tokenizer
     from chat.prompts import Tokenizer, render_template
     from chat.sampling import Params
@@ -142,7 +143,7 @@ def run_checks(ckpt, device="cpu", max_new=96, backend=None, progress=False):
     if not tok.template:
         raise SystemExit(f"{tok.path}: no chat template tokens (<|user|>, ...): not a mixed-corpus model")
     end = tok.tok.token_to_id("<|end|>")
-    be = backend or HybridBackend(str(ckpt))
+    be = backend or HybridBackend(str(ckpt), sparse=sparse)
     params = Params(max_new=max_new, temp=0.0, top_k=0, seed=1, stop=(end,))
     replies = []
     for kind, q, answers, match in QUESTIONS:
@@ -179,8 +180,9 @@ def main(argv=None):
     ap.add_argument("--device", default="cpu", choices=["cpu", "gpu", "auto"])
     ap.add_argument("--max-new", type=int, default=96)
     ap.add_argument("--json", help="write the result here")
+    ap.add_argument("--sparse", help="sparse pairs: the cube's pair thresholds (NL, F^2) int64 .npy")
     a = ap.parse_args(argv)
-    res = run_checks(a.ckpt, a.device, a.max_new, progress=True)
+    res = run_checks(a.ckpt, a.device, a.max_new, progress=True, sparse=a.sparse)
     for k, v in res["metrics"].items():
         print(f"{k} {v:.4f}")
     if a.json:

@@ -14,6 +14,7 @@ key prng_key(seed, ctr), ctr = the position of the drawn token), the token is th
 exceeds u.
 
 CLI: uv run python -m tern.intref_hybrid_decode RUN/step_NNNNN --ids 0,1,2 --n 20 [--temp 0.8 --top-k 40 --seed 1]
+     [--sparse THR.npy]
 """
 
 import os
@@ -41,20 +42,24 @@ def load_params(d, cfg=None):
     return cfg, par
 
 
-def train_logits(cfg, par, tok):
-    """The training forward's logits (Q16, (T, V)) of one window tok (T tokens)."""
+def train_logits(cfg, par, tok, thr=None):
+    """The training forward's logits (Q16, (T, V)) of one window tok (T tokens); thr: the cube's pair thresholds
+    (NL, F^2) (H.sparse_pairs) or None (dense)."""
     T = len(tok)
     c = H.Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, 1, T, cfg.CQ, D0=cfg.D0)
     tr = H.Trainer(c, par)
+    tr.thr = thr
     tok = np.asarray(tok, I64)
     return tr.forward(tok, np.zeros(T, I64))["logits"]
 
 
 class Decoder:
-    """R rows (independent sequences, all at the same position) of at most tmax tokens."""
+    """R rows (independent sequences, all at the same position) of at most tmax tokens; thr: the cube's pair
+    thresholds (NL, F^2) int64 (H.sparse_pairs: pairs below them zeroed before the C product), or None (dense)."""
 
-    def __init__(self, cfg, par, rows=1, tmax=None):
+    def __init__(self, cfg, par, rows=1, tmax=None, thr=None):
         self.cfg, self.R = cfg, rows
+        self.thr = thr
         self.tmax = tmax or cfg.T
         self.table = H.rope_table(self.tmax, cfg.DH)
         self.W8 = {n: H.w8(par[n]) for n, _, _ in H.mat_names(cfg)}
@@ -111,7 +116,7 @@ class Decoder:
             pp = H.lin(mq, ma, self.W8[f"{l}.xy"], self.e[f"{l}.xy"], 16, H.P_MAX)
             c8, ac, _ = H.codes(pp, cfg)
             xy, axy = H.pair(c8, ac, cfg)
-            x = H.cube(xy, axy, self.W8[f"{l}.C"], self.e[f"{l}.C"], xm, cfg)
+            x = H.cube(xy, axy, self.W8[f"{l}.C"], self.e[f"{l}.C"], xm, cfg, None if self.thr is None else self.thr[l])
         fq, fa, _ = RT.inorm(x, self.g["gf"], cfg.D0)
         self.pos += 1
         return H.lin(fq, fa, self.W8["E"], self.e["E"], 16, H.I32MAX)
@@ -182,10 +187,11 @@ def main():
     ap.add_argument("--top-k", type=int, default=0)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--rows", type=int, default=1)
+    ap.add_argument("--sparse", default="", help="the cube's pair thresholds (NL, F^2) .npy (H.sparse_pairs)")
     a = ap.parse_args()
     cfg, par = load_params(a.ckpt)
     ids = [int(x) for x in a.ids.split(",")]
-    dec = Decoder(cfg, par, rows=a.rows)
+    dec = Decoder(cfg, par, rows=a.rows, thr=H.load_thr(a.sparse, cfg) if a.sparse else None)
     for r, o in enumerate(generate(dec, [ids] * a.rows, a.n, a.temp, a.top_k, a.seed)):
         print(r, ",".join(map(str, o)))
 

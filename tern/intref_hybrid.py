@@ -468,7 +468,25 @@ def pair(c8, ac, cfg):
     return xy, rshr(ac[:, 0] * ac[:, 1], 24)
 
 
-def cube(xy, axy, C8, eC, xm, cfg):
+def sparse_pairs(xy, axy, thr):
+    """Activation sparsity of the cube (docs/integer_hybrid.md "Sparse pairs"): pair k of row n is kept iff
+    |xy[n, k]| a_xy[n] >= thr[k] (int64: |xy| <= CQ^2, a_xy <= 2^40 / CQ^2), else xy[n, k] := 0. thr (F^2) int64, one
+    layer's row of the (NL, F^2) thresholds; all zeros keep every pair (the dense cube)."""
+    keep = np.abs(xy) * np.asarray(axy, I64)[:, None] >= np.asarray(thr, I64)[None, :]
+    return np.where(keep, xy, 0)
+
+
+def load_thr(path, cfg):
+    """The cube's pair thresholds (NL, F^2) int64 of a .npy file (sparse_pairs)."""
+    thr = np.load(path)
+    assert thr.shape == (cfg.NL, cfg.F * cfg.F), f"{path}: thresholds of shape {thr.shape}, want {(cfg.NL, cfg.F ** 2)}"
+    assert np.issubdtype(thr.dtype, np.integer), f"{path}: integer thresholds expected, not {thr.dtype}"
+    return thr.astype(I64)
+
+
+def cube(xy, axy, C8, eC, xm, cfg, thr=None):
+    if thr is not None:
+        xy = sparse_pairs(xy, axy, thr)
     acc = mm(xy, np.asarray(C8).T)
     a2 = rshr(axy * sqd(cfg.D0), 14)
     mult = rshr(a2[:, None] * np.asarray(eC, I64)[None, :], 34)
@@ -611,6 +629,7 @@ class Trainer:
             self.st[n] = PR.ParamState(par[n].reshape(1, -1), self.rseed(n), rule, f=16)
         self.t = 0
         self.last = {}
+        self.thr = None         # (NL, F^2) pair thresholds of the forward's cube (sparse_pairs; inference), or None
 
     def set_gain(self, name, value):
         """The trainer's set_gain=NAME:VALUE: every entry of gain `name` = round(value 2^16), fresh rule state."""
@@ -672,7 +691,7 @@ class Trainer:
             c8, ac, nn = codes(p, cfg)
             xy, axy = pair(c8, ac, cfg)
             L.update(p=p, c8=c8, ac=ac, n=nn, xy=xy, axy=axy)
-            x = cube(xy, axy, self.W8(f"{l}.C"), self.e(f"{l}.C"), xm, cfg)
+            x = cube(xy, axy, self.W8(f"{l}.C"), self.e(f"{l}.C"), xm, cfg, None if self.thr is None else self.thr[l])
             tape.append(L)
         fq, fa, _ = RT.inorm(x, self.g("gf"), cfg.D0)
         logits = lin(fq, fa, self.W8("E"), self.e("E"), 16, I32MAX)
