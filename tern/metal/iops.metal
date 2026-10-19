@@ -384,13 +384,15 @@ kernel void tu_final(device const ulong *P [[buffer(0)]], device uint *st [[buff
     }
 }
 
-struct tu_params { uint rows, cols, groups, ngroups; long K, S; uint key; int decay; uint rowmajor, pad; };
+struct tu_params { uint rows, cols, groups, ngroups; long K, S; uint key; int decay; uint rowmajor, frac; };
 
-// one thread per (row, group of 3 columns sharing an index byte); flips into the slot's word 2
+// one thread per (row, group of 3 columns sharing an index byte); flips into the slot's word 2. frac F in 0..5: the
+// accumulators at F fractional bits (docs/integer_update.md "Finer accumulators"); F = 0 is the whole-level rule.
 kernel void tu_update(device uchar *W [[buffer(0)]], device char *ACC [[buffer(1)]], device const long *G [[buffer(2)]],
                       constant tu_params &p [[buffer(3)]], device atomic_uint *st [[buffer(4)]],
                       uint2 gid [[thread_position_in_grid]]) {
     uint flips = 0;
+    const int fb = int(min(p.frac, 5u)), sh = 16 - fb, mask = (1 << sh) - 1, lo = -(4 << fb), hi = min(4 << fb, 127);
     if (gid.x < p.ngroups && gid.y < p.rows) {
         const uint r = gid.y, g = gid.x, rb = r / 64, rr = r % 64;
         device uchar *wb = W + ((ulong)rb * p.groups + g) * 64 + rr;
@@ -403,14 +405,14 @@ kernel void tu_update(device uchar *W [[buffer(0)]], device char *ACC [[buffer(1
             device char *a = p.rowmajor ? ACC + (ulong)r * p.cols + c : ACC + ((ulong)rb * p.cols + c) * 64 + rr;
             int gv = int(G[(ulong)r * p.cols + c]);
             long delta = sat32((long(gv) * p.K) >> p.S);
-            int uu = int(sat32(long(int(*a) * p.decay) + delta));
+            int uu = int(sat32((long(int(*a) * p.decay) >> fb) + delta));
             int t = e < 27 ? (e / p3) % 3 - 1 : 0;
             int d = int(uu > 131072) - int(uu < -131072);
             int nt = clamp(t - d, -1, 1);
             if (nt != t) e += (nt - t) * p3, uu = 0, flips++;
-            int rnd = int(lowbias32(r * p.cols + c + p.key) >> 16);
-            int lvl = (uu >> 16) + (((uu & 0xFFFF) + rnd) >> 16);
-            *a = char(clamp(lvl, -4, 4));
+            int rnd = int(lowbias32(r * p.cols + c + p.key) >> (16 + fb));
+            int lvl = (uu >> sh) + (((uu & mask) + rnd) >> sh);
+            *a = char(clamp(lvl, lo, hi));
         }
         *wb = uchar(e);
     }

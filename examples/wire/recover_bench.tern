@@ -6,7 +6,8 @@
 # method: u (the project's trit update, default) or flip (gradient-ranked flips, each verified on the loss),
 # with options appended: -gn (the curvature-gated gradient), -m2 (the gate derivative widened by 2), -edge
 # (training data concentrated at the decision boundaries); e.g. flip-gn-m2. unfreeze: start from the exact
-# weights. Numbers: -e<eta> -g<gamma> (the trit update's, Q16), -s<steps>, -c<candidates>, e.g. u-gn-e2048. programs: ge sel minmax max4 max8 gcd1 gcd2 table.
+# weights. Numbers: -e<eta> -g<gamma> (the trit update's, Q16), -f<frac> (its accumulators' fractional bits,
+# 0..5), -s<steps>, -c<candidates>, e.g. u-gn-e2048, u-f5-s150. programs: ge sel minmax max4 max8 gcd1 gcd2 table.
 import wire
 import recover as R
 from wire import w_new, w_input, w_const, w_compile, Circuit
@@ -300,7 +301,7 @@ let margin = 0
 if contains(method, "-m2") { margin = 2 }
 let edge = contains(method, "-edge")
 let cfg = Cfg { margin: margin, gn: contains(method, "-gn"), ..base }
-for part in split(method, "-") {      # -e<eta> -g<gamma> -s<steps> -c<candidates>
+for part in split(method, "-") {      # -e<eta> -g<gamma> -f<frac> -s<steps> -c<candidates>
     if len(part) > 1 {
         let v = try_parse_int(substr(part, 1, len(part)))
         match v {
@@ -309,6 +310,7 @@ for part in split(method, "-") {      # -e<eta> -g<gamma> -s<steps> -c<candidate
                 if starts_with(part, "g") { cfg = Cfg { gamma: x, ..cfg } }
                 if starts_with(part, "s") { cfg = Cfg { steps: x, ..cfg } }
                 if starts_with(part, "c") { cfg = Cfg { cands: x, ..cfg } }
+                if starts_with(part, "f") { cfg = Cfg { frac: x, ..cfg } }
             }
             Err(e) => {}
         }
