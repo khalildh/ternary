@@ -44,7 +44,7 @@ def load_params(d, cfg=None):
 def train_logits(cfg, par, tok):
     """The training forward's logits (Q16, (T, V)) of one window tok (T tokens)."""
     T = len(tok)
-    c = H.Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, 1, T, cfg.CQ)
+    c = H.Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, 1, T, cfg.CQ, D0=cfg.D0)
     tr = H.Trainer(c, par)
     tok = np.asarray(tok, I64)
     return tr.forward(tok, np.zeros(T, I64))["logits"]
@@ -83,7 +83,7 @@ class Decoder:
         tok = np.asarray(tok, I64).reshape(self.R)
         x = H.embed(self.W8["E"], self.e["E"], tok)
         for l in range(cfg.NL):
-            hq, ha, _ = RT.inorm(x, self.g[f"{l}.ga"])
+            hq, ha, _ = RT.inorm(x, self.g[f"{l}.ga"], cfg.D0)
             qkv = H.lin(hq, ha, self.W8[f"{l}.qkv"], self.e[f"{l}.qkv"], 20, H.QKV_MAX)
             q = self.rope_at(qkv[:, :D])
             k = H.kv_quant(self.rope_at(qkv[:, D:2 * D]), self.c)
@@ -107,12 +107,12 @@ class Decoder:
             O = H.clampc(H.rshr(O, 11).reshape(self.R, D), H.I32MAX)
             o8, ao = H.quant(O)
             xm = H.lin(o8, ao, self.W8[f"{l}.o"], self.e[f"{l}.o"], 16, H.I32MAX, res=x)
-            mq, ma, _ = RT.inorm(xm, self.g[f"{l}.gm"])
+            mq, ma, _ = RT.inorm(xm, self.g[f"{l}.gm"], cfg.D0)
             pp = H.lin(mq, ma, self.W8[f"{l}.xy"], self.e[f"{l}.xy"], 16, H.P_MAX)
             c8, ac, _ = H.codes(pp, cfg)
             xy, axy = H.pair(c8, ac, cfg)
             x = H.cube(xy, axy, self.W8[f"{l}.C"], self.e[f"{l}.C"], xm, cfg)
-        fq, fa, _ = RT.inorm(x, self.g["gf"])
+        fq, fa, _ = RT.inorm(x, self.g["gf"], cfg.D0)
         self.pos += 1
         return H.lin(fq, fa, self.W8["E"], self.e["E"], 16, H.I32MAX)
 

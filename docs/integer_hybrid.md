@@ -249,6 +249,13 @@ At the 1024-token config (d768 L12 F80, V 32768, batch 4 x 1024) 7 alternating 4
 d768 trainer sharing the GPU, gave ms / step (steps 10-40) min / median 1079 / 2176 (CQ 45) vs 1218 / 1959 (CQ 127):
 too noisy to measure; one step of it (2 layers) equals the reference bit for bit with either CQ.
 
+## Base width (D0)
+
+cfg.npy's 11th entry D0 (absent or 0: D; `Cfg`, `cfg_of`) replaces D as the RMSNorms' mean-square divisor (forward and
+the backward's mean) and in the cube's √D (SQD = isqrt(D0 << 28)): a model whose residual stream was zero-padded from
+width D0 to D (`grow --dmodel`, [grow.md](grow.md)) computes the source's integers. Every path takes it (the spec, the
+tensor code, the gpu kernels `norm_fwd` / `norm_bwd` / `dn_norm`, the decoder); with D0 = D nothing changes.
+
 ## Implementations
 
 **Tensor code (CPU)**: the spec's operations as tern tensor ops (`int8 @ int8` exact products, fused elementwise

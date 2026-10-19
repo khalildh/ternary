@@ -270,7 +270,7 @@ fn feat_dim(dir) { return load_tensor(dir + "/feats.npy", "int64", 1)[1] }
 
 # c with the image feature width di (cfg's 10th entry)
 fn with_di(c: HM.Cfg, di) -> HM.Cfg {
-    return HM.cfg_of(tensor([c.V, c.D, c.NL, c.H, c.F, c.KVQ, c.B, c.T, c.CQ, di], "int64"))
+    return HM.cfg_of(tensor([c.V, c.D, c.NL, c.H, c.F, c.KVQ, c.B, c.T, c.CQ, di, c.D0], "int64"))
 }
 
 let mode = arg(0, "steps")
@@ -859,7 +859,7 @@ if mode == "merge" {
 # layers l0..l1-1 of a checkpoint as a model of its own (cfg NL = l1 - l0, batch B): E, those layers' matrices and
 # gains, the final norm (parameters only)
 fn sub_cfg(c: HM.Cfg, nl, B) -> HM.Cfg {
-    return HM.cfg_of(tensor([c.V, c.D, nl, c.H, c.F, c.KVQ, B, c.T, c.CQ], "int64"))
+    return HM.cfg_of(tensor([c.V, c.D, nl, c.H, c.F, c.KVQ, B, c.T, c.CQ, 0, c.D0], "int64"))
 }
 fn load_mat(p) -> HM.Mat { return HM.mat_of(load_tensor(p + ".npy", "int16", 2), load_tensor(p + ".e.npy", "int64", 1), 0) }
 fn load_sub(dir, l0, l1) -> HM.Params {
@@ -1055,7 +1055,7 @@ if mode == "acts" {
             q16 = cast(rshr(x64, HM.col(s)), "int16")
             s8 = cast(s, "int8")
         }
-        if sc >= 2 { HM.inorm(X.XM[Ll], P.gains[HM.gi(Ll, 1)].g[0], MQ, MA) }
+        if sc >= 2 { HM.inorm(X.XM[Ll], P.gains[HM.gi(Ll, 1)].g[0], MQ, MA, c.D0) }
         let tk32 = cast(tk, "int32")
         for r in 0..nb {
             if fill_n == SR { flush() }

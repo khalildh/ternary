@@ -232,7 +232,7 @@ def int_logits(cfg, par, seqs):
     for T, idx in by.items():
         for j in range(0, len(idx), 16):
             chunk = idx[j:j + 16]
-            c = H.Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, len(chunk), T, cfg.CQ)
+            c = H.Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, len(chunk), T, cfg.CQ, D0=cfg.D0)
             tr = H.Trainer(c, par)
             tok = np.concatenate([np.asarray(seqs[i], I64) for i in chunk])
             lg = tr.forward(tok, np.zeros(len(tok), I64))["logits"].reshape(len(chunk), T, -1)

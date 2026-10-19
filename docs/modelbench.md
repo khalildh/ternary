@@ -310,9 +310,11 @@ match. The bigram's tasks are its first 500 items (standard errors ~2 %). The d7
 | model | tokens | loss | bpb | HellaSwag | ARC-E | ARC-C | PIQA | WinoGr | LAMBADA (ppl) | BLiMP | capitals | facts | a+b | a*b | chat | stop | rep4 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | bigram (10M tokens) | 10M | 5.775 | 2.091 | 26.2 | 25.6 | 18.6 | 53.6 | 47.5 | 0.0 (1.6M) | 48.1 | 26.4 | 29.5 | 17.0 | 31.0 | - | - | - |
-| mix-d768-l12-d15/step_40285 (base, decayed) | 165M | **3.268** | **1.183** | **27.3** | 37.1 | 17.4 | **57.0** | 51.8 | 14.0 (705) | 69.7 | 41.5 | 54.5 | 19.0 | 32.0 | **12** | 0 | 68 |
-| sft-mix-d768/step_04883 (chat SFT of the base) | +20M | 3.370 | 1.220 | 26.9 | **37.4** | **18.8** | 56.9 | 51.8 | 13.4 (1064) | 69.4 | **45.3** | 52.3 | 17.0 | **39.0** | 8 | **6** | **50** |
-| mix-d768-l12-v2/step_65916 (constant lr) | 270M | 3.334 | 1.207 | 26.6 | 34.5 | 18.5 | 56.5 | **52.3** | **14.3 (640)** | **70.1** | 43.4 | **59.1** | **25.0** | **39.0** | 10 | 4 | 59 |
+| mix-d768-l12-d15/step_40285 (base, decayed) | 165M | 3.268 | 1.183 | 27.3 | 37.1 | 17.4 | 57.0 | 51.8 | 14.0 (705) | 69.7 | 41.5 | 54.5 | 19.0 | 32.0 | 12 | 0 | 68 |
+| sft-mix-d768/step_04883 (chat SFT of the base) | +20M | 3.370 | 1.220 | 26.9 | 37.4 | **18.8** | 56.9 | 51.8 | 13.4 (1064) | 69.4 | 45.3 | 52.3 | 17.0 | 39.0 | 8 | 6 | 50 |
+| mix-d768-l12-v2/step_65916 (constant lr) | 270M | 3.334 | 1.207 | 26.6 | 34.5 | 18.5 | 56.5 | **52.3** | 14.3 (640) | 70.1 | 43.4 | **59.1** | **25.0** | 39.0 | 10 | 4 | 59 |
+| mix-d768-l12-v3-decay15m/step_247804 (1B stable + 15M decay) | 1.015B | 3.003 | 1.087 | 27.5 | 41.0 | 17.7 | 57.5 | 50.6 | 21.2 (224) | 73.1 | 81.1 | 56.8 | 19.0 | 47.0 | **30** | 14 | 42 |
+| mix-d768-l12-v3-decay100m/step_268556 (1B stable + 100M decay) | 1.1B | **2.913** | **1.055** | **27.8** | **43.0** | 18.4 | **58.1** | 51.7 | **22.6 (190)** | **74.5** | **83.0** | **72.7** | 18.0 | **51.0** | 20 | **28** | **33** |
 | standard error (base) | | 0.124 | | 0.4 | 1.0 | 1.1 | 1.2 | 1.4 | 0.5 | 0.6 | 6.8 | 7.6 | 3.9 | 4.7 | 4.6 | | |
 | chance | | | | 25 | 25 | 25 | 50 | 50 | 0 | 50 | 25 | 25 | 25 | 25 | | | |
 | GPT-3 Small 125M, zero-shot (Brown et al. 2020, Table H.1) | 300B | | | 33.7 | 43.6 | 26.6 | 64.6 | 52.0 | 42.7 (18.6) | | | | | | | | |
@@ -341,6 +343,21 @@ tasks no difference reaches |z| = 2 except v2's ARC-Easy (2.6 points worse, z = 
   are where task / instruction fine-tuning has the most room.
 - The decoder is bit for bit the forward on all three (`consistency.decoder_max_abs_diff` 0); 4.1k tokens / s prompt
   processing and 57 tokens / s generation on a GPU shared with training.
+
+The 1B-token run (v3: v2's stable phase continued to 1B tokens at constant lr, then a 15M-token linear decay; its
+held-out loss on the trainer's split went 3.283 -> 3.089 over the decay, after 3.288 / 3.289 / 3.283 at 0.8 / 0.9 /
+1B), paired against the base: held-out loss -0.264 ± 0.010 nats (z = -26), LAMBADA -7.3 points (z = -14, ppl 705 ->
+224), BLiMP -3.4 (z = -6.6), ARC-Easy -3.9 (z = -4.2), capitals 41 -> 81 % (z = -5.8, 53 items), a*b 32 -> 47 %
+(z = -2.5), chat 12 -> 30 % (z = -2.9; 14 % of replies stop on `<|end|>`, rep4 0.42); induction at 64 / 256 tokens
+better (z = -5.9 / -15.7). HellaSwag, ARC-Challenge, PIQA, WinoGrande, facts and a+b do not change (|z| < 1): the
+commonsense multiple choice stays near chance at 6x the tokens, while language modelling, long-context use and
+recall of frequent facts improve.
+
+A 100M-token decay from the same stable checkpoint (trainer split 3.279 -> 2.978) improves on the 15M one again:
+held-out loss 3.003 -> 2.913, LAMBADA 21.2 -> 22.6 (ppl 224 -> 190), BLiMP 73.1 -> 74.5, ARC-Easy 41.0 -> 43.0, facts
+56.8 -> 72.7 %, a*b 47 -> 51 %, recall@16 36 -> 45 %, induction@256 top-1 0.86 -> 0.89; more replies stop on
+`<|end|>` (14 -> 28 %, rep4 0.42 -> 0.33) and chat accuracy is 20 % (30 before, ± 4.6). Generation 500 tokens / s,
+prompt processing 13.9k tokens / s.
 
 ## Sources
 

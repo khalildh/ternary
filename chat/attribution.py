@@ -167,12 +167,12 @@ def linearize_hybrid(cfg, par, ids):
     ids = [int(t) for t in ids]
     tr = I.trace_hybrid(cfg, par, ids)
     T, D = len(ids), cfg.D
-    c = IH.Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, 1, T, cfg.CQ)
+    c = IH.Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, 1, T, cfg.CQ, D0=cfg.D0)
     real = lambda n: IH.w8(par[n]).astype(np.float64) * (par[n + ".e"].astype(np.float64) / 2.0 ** 32)[:, None]
     layers = []
     for l in range(cfg.NL):
         xi = np.rint(tr.x[l] * Q16).astype(np.int64)
-        hq, ha, _ = RT.inorm(xi, par[f"{l}.ga"])
+        hq, ha, _ = RT.inorm(xi, par[f"{l}.ga"], c.D0)
         qkv = IH.lin(hq, ha, IH.w8(par[f"{l}.qkv"]), par[f"{l}.qkv.e"], 20, IH.QKV_MAX)
         v = qkv[:, 2 * D:]
         vq = IH.kv_quant(v, c)

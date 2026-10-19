@@ -124,7 +124,7 @@ step 5's first and last lines change:
 - `acc_ints` returns the stored values, in units of 2⁻ᶠ levels.
 - `tests/test_ptrit.py` checks F = 5 and F = 2 against the spec: interpreted, and compiled at 1 and 8 threads.
 
-**Why.** In the gradient-free study (docs/neuroevolution.md, round 8), all-trit integer MLPs trained by
+**Why.** In the gradient-free study (docs/neuroevolution.md, round 9), all-trit integer MLPs trained by
 readout credit or by straight-through backprop:
 
 | accumulator | val, 3 trit layers, 1,290 steps |

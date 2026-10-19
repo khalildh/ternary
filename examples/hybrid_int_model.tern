@@ -74,8 +74,11 @@ fn satc(v) { return cast(clampc(v, HI32, 0), "int32") }
 
 # cfg.npy: [V, D, NL, H, F, KVQ, B, T] and optionally CQ (absent: 127), the codes' levels (|c8| <= CQ; CQ <= 45: the
 # GPU's cube products read the pair code in one pass, see one_pass), then optionally DI (absent: 0), the width of image
-# feature rows: a model with images has the projector "proj" (D x DI), the last matrix (docs/vlm.md)
-type Cfg = { V: int, D: int, NL: int, H: int, F: int, KVQ: int, B: int, T: int, CQ: int, DI: int }
+# feature rows: a model with images has the projector "proj" (D x DI), the last matrix (docs/vlm.md), then optionally D0
+# (absent or 0: D), the base width: the RMSNorms' mean-square divisor (forward and the backward's mean) and the cube's
+# sqrt(D0) in place of D, so a model grown from width D0 with zero-padded residual dims computes the same integers
+# (docs/grow.md; tern/intref_hybrid.py Cfg)
+type Cfg = { V: int, D: int, NL: int, H: int, F: int, KVQ: int, B: int, T: int, CQ: int, DI: int, D0: int }
 
 fn cfg_of(c: tensor[int64, 1]) -> Cfg {
     let cq = 127
@@ -84,9 +87,13 @@ fn cfg_of(c: tensor[int64, 1]) -> Cfg {
     let di = 0
     if len(c) > 9 { di = c[9] }
     if di < 0 | di > 1024 { panic(format("image feature width {} out of 0..1024", di)) }
-    return Cfg { V: c[0], D: c[1], NL: c[2], H: c[3], F: c[4], KVQ: c[5], B: c[6], T: c[7], CQ: cq, DI: di }
+    let d0 = c[1]
+    if len(c) > 10 { if c[10] > 0 { d0 = c[10] } }
+    if d0 < 1 | d0 > c[1] { panic(format("base width {} out of 1..{}", d0, c[1])) }
+    return Cfg { V: c[0], D: c[1], NL: c[2], H: c[3], F: c[4], KVQ: c[5], B: c[6], T: c[7], CQ: cq, DI: di, D0: d0 }
 }
 fn cfg_vec(c: Cfg) -> tensor[int64, 1] {
+    if c.D0 != c.D { return tensor([c.V, c.D, c.NL, c.H, c.F, c.KVQ, c.B, c.T, c.CQ, c.DI, c.D0], "int64") }
     if c.DI > 0 { return tensor([c.V, c.D, c.NL, c.H, c.F, c.KVQ, c.B, c.T, c.CQ, c.DI], "int64") }
     if c.CQ != 127 { return tensor([c.V, c.D, c.NL, c.H, c.F, c.KVQ, c.B, c.T, c.CQ], "int64") }
     return tensor([c.V, c.D, c.NL, c.H, c.F, c.KVQ, c.B, c.T], "int64")
@@ -424,7 +431,7 @@ fn ctx(c: Cfg, gpu: logic) -> Ctx {
     }
     # the codes' levels: the cube's row factor a' e < 2^63 (a' <= (2^40 / CQ^2 + 1) sqrt(D), e < 2^29): CQ >= 43 at
     # D = 768, 46 at D = 1024
-    if bit_shr(fdiv(1099511627776, c.CQ * c.CQ) * isqrt_int(D * 268435456) + isqrt_int(D * 268435456), 14) >= 17179869184 {
+    if bit_shr(fdiv(1099511627776, c.CQ * c.CQ) * isqrt_int(c.D0 * 268435456) + isqrt_int(c.D0 * 268435456), 14) >= 17179869184 {
         panic(format("hybrid_int: codeq {} too small for dim {} (the cube's row factor)", c.CQ, D))
     }
     let X = []
@@ -464,7 +471,7 @@ fn ctx(c: Cfg, gpu: logic) -> Ctx {
         push(XYL, zeros("int8", [0, 0]))
     }
     return Ctx {
-        cfg: c, N: N, DH: D / c.H, gpu: gpu, isq: isqrt_int(fdiv(1073741824, D / c.H)), sqd: isqrt_int(D * 268435456),
+        cfg: c, N: N, DH: D / c.H, gpu: gpu, isq: isqrt_int(fdiv(1073741824, D / c.H)), sqd: isqrt_int(c.D0 * 268435456),
         rope: rope_tables(c), KP: KP, gwd: 0,
         X: X, XM: XM, HQ: HQ, HA: HA, QKV: QKV, PR: PR, O8: O8, OA: OA, MQ: MQ, MA: MA, PC: PC, C8: C8, AC: AC,
         NC: NC, XY: XY, AXY: AXY, XYL: XYL,
@@ -487,9 +494,10 @@ fn embed(E: Mat, tok: tensor[int64, 1], out: tensor[int32, 2]) {
     assign(out, cast(clampc(rshr(cast(take(E.W, tok), "int64") * col(take(E.e, tok)), 16), HI32, 1), "int32"))
 }
 
-# RMSNorm with gains g + absmax int8 per row (tern/intref_train.py inorm): q, the unit a (Q24)
-fn inorm(x: tensor[int32, 2], g: tensor[int64, 1], q: tensor[int8, 2], a: tensor[int64, 1]) {
-    let n = shape(x)[1]
+# RMSNorm with gains g + absmax int8 per row (tern/intref_train.py inorm): q, the unit a (Q24); nd: the mean square's
+# divisor (the cfg's D0: the row length but in a grown model)
+fn inorm(x: tensor[int32, 2], g: tensor[int64, 1], q: tensor[int8, 2], a: tensor[int64, 1], nd) {
+    let n = nd
     let m = tmax(abs(clamp(rshr(cast(x, "int64") * g, 16), LO32, HI32)))
     let s = max(bitlen(tmax(abs(cast(x, "int64")))) - 24, 0)
     let cs = col(s)
@@ -711,18 +719,18 @@ fn cpu_run(X: Ctx, P: Params, tok: tensor[int64, 1], emb: logic, head: logic) {
         if c.DI > 0 { lin(X.IMG8[0], X.IMGA[0], P.mats[pi(c)], X.X[0], 16, HI32, X.X[0], true) }
     }
     for l in 0..c.NL {
-        inorm(X.X[l], P.gains[gi(l, 0)].g[0], X.HQ[l], X.HA[l])
+        inorm(X.X[l], P.gains[gi(l, 0)].g[0], X.HQ[l], X.HA[l], c.D0)
         lin(X.HQ[l], X.HA[l], P.mats[mi(l, 0)], X.RAW, 20, QKV_MAX, none, false)
         rope_tern(X, l)
         attend(X, l)
         lin(X.O8[l], X.OA[l], P.mats[mi(l, 1)], X.XM[l], 16, HI32, X.X[l], true)
-        inorm(X.XM[l], P.gains[gi(l, 1)].g[0], X.MQ[l], X.MA[l])
+        inorm(X.XM[l], P.gains[gi(l, 1)].g[0], X.MQ[l], X.MA[l], c.D0)
         lin(X.MQ[l], X.MA[l], P.mats[mi(l, 2)], X.PC[l], 16, P_MAX, none, false)
         codes(X, l)
         cube(X, l, P.mats[mi(l, 3)])
     }
     if -head { return () }
-    inorm(X.X[c.NL], P.gains[2 * c.NL].g[0], X.FQ, X.FA)
+    inorm(X.X[c.NL], P.gains[2 * c.NL].g[0], X.FQ, X.FA, c.D0)
     lin(X.FQ, X.FA, P.mats[0], X.LOG, 16, HI32, none, false)
 }
 
@@ -772,8 +780,8 @@ fn lin_dw(dY: tensor[int32, 2], a: tensor[int64, 1], X8, A, M: Mat, seed, ctr, s
 # RMSNorm backward (tern/intref_bwd.py inorm_bwd, examples/int_tensor.tern norm_bwd): dx (Q24) into dx, plus
 # dres when has_res; the gain gradient (Q24 int64) into dg
 fn norm_bwd(x: tensor[int32, 2], g: tensor[int64, 1], dy: tensor[int32, 2], dx: tensor[int32, 2], dres: tensor[int32, 2],
-            has_res: logic, dg: tensor[int64, 1]) {
-    let n = shape(x)[1]
+            has_res: logic, dg: tensor[int64, 1], nd) {
+    let n = nd                                      # the divisor of the mean square and of mu (cfg D0)
     let hs = max(bitlen(tmax(abs(cast(x, "int64")))) - 24, 0)
     let cs = col(hs)
     let ss = tsum(rshr(cast(x, "int64"), cs) * rshr(cast(x, "int64"), cs))
@@ -883,7 +891,7 @@ fn cpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int64, 1], t, seed) {
     let fr = FRZ[0] == 0                              # (frozen: only the projector's gradient)
     lin_dx(X.LOG, E, Bw.DH, se, 256 * t + 2 * jh, 0)
     if fr { lin_dw(X.LOG, X.FA, X.FQ, 24, E, se, 256 * t + 2 * jh + 1, 0) }
-    norm_bwd(X.X[c.NL], P.gains[2 * c.NL].g[0], Bw.DH, Bw.DX, none, false, P.gains[2 * c.NL].G[0])
+    norm_bwd(X.X[c.NL], P.gains[2 * c.NL].g[0], Bw.DH, Bw.DX, none, false, P.gains[2 * c.NL].G[0], c.D0)
     let l = c.NL - 1
     while l >= 0 {
         let j = 4 * l
@@ -895,7 +903,7 @@ fn cpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int64, 1], t, seed) {
         let MXY = P.mats[mi(l, 2)]
         lin_dx(Bw.DP, MXY, Bw.DH, se, 256 * t + 2 * (j + 2), 0)
         if fr { lin_dw(Bw.DP, X.MA[l], X.MQ[l], 24, MXY, se, 256 * t + 2 * (j + 2) + 1, 0) }
-        norm_bwd(X.XM[l], P.gains[gi(l, 1)].g[0], Bw.DH, Bw.DX2, Bw.DX, true, P.gains[gi(l, 1)].G[0])
+        norm_bwd(X.XM[l], P.gains[gi(l, 1)].g[0], Bw.DH, Bw.DX2, Bw.DX, true, P.gains[gi(l, 1)].G[0], c.D0)
         # attention
         let MO = P.mats[mi(l, 1)]
         lin_dx(Bw.DX2, MO, Bw.DO, se, 256 * t + 2 * (j + 1), 0)
@@ -905,7 +913,7 @@ fn cpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int64, 1], t, seed) {
         let MQKV = P.mats[mi(l, 0)]
         lin_dx(Bw.DQKV, MQKV, Bw.DH, se, 256 * t + 2 * j, 0)
         if fr { lin_dw(Bw.DQKV, X.HA[l], X.HQ[l], 24, MQKV, se, 256 * t + 2 * j + 1, 0) }
-        norm_bwd(X.X[l], P.gains[gi(l, 0)].g[0], Bw.DH, Bw.DX, Bw.DX2, true, P.gains[gi(l, 0)].G[0])
+        norm_bwd(X.X[l], P.gains[gi(l, 0)].g[0], Bw.DH, Bw.DX, Bw.DX2, true, P.gains[gi(l, 0)].G[0], c.D0)
         l = l - 1
     }
     for g in P.gains { assign(g.G, cast(satc(g.G), "int64")) }
@@ -1140,7 +1148,7 @@ fn gpu_run(X: Ctx, P: Params, tok: tensor[int64, 1], emb: logic, head: logic) {
         launch(K.embed, cdiv(N * D, 256), E.W, E.e, tok, X.X[0], N, D, G.SAT)
     }
     for l in 0..c.NL {
-        launch(K.norm_fwd, cdiv(N * 32, 256), X.X[l], P.gains[gi(l, 0)].g, G.AH[3 * l], X.HA[l], D, N, ld)
+        launch(K.norm_fwd, cdiv(N * 32, 256), X.X[l], P.gains[gi(l, 0)].g, G.AH[3 * l], X.HA[l], D, c.D0, N, ld)
         glin(X, G.AH[3 * l], X.HA[l], mi(l, 0), P.mats[mi(l, 0)], X.RAW, none, [20, QKV_MAX, 0])
         launch(K.rope_tern, cdiv(N * c.H, 64), X.RAW, X.QKV[l], X.rope.tab, G.SKV[l], G.KN[l], N, T, c.H, X.DH,
                c.KVQ, G.SAT)
@@ -1151,14 +1159,14 @@ fn gpu_run(X: Ctx, P: Params, tok: tensor[int64, 1], emb: logic, head: logic) {
         launch(K.attn_v, [cdiv(X.DH, cw), cdiv(T, 32), BH], PRf, G.KN[l], G.SKV[l], G.O32, G.SAT, T, c.H, X.DH, cw)
         launch(K.quant, cdiv(N * 32, 256), G.O32, G.AH[3 * l + 1], X.OA[l], D, N, ld)
         glin(X, G.AH[3 * l + 1], X.OA[l], mi(l, 1), P.mats[mi(l, 1)], X.XM[l], X.X[l], [16, HI32, 1])
-        launch(K.norm_fwd, cdiv(N * 32, 256), X.XM[l], P.gains[gi(l, 1)].g, G.AH[3 * l + 2], X.MA[l], D, N, ld)
+        launch(K.norm_fwd, cdiv(N * 32, 256), X.XM[l], P.gains[gi(l, 1)].g, G.AH[3 * l + 2], X.MA[l], D, c.D0, N, ld)
         glin(X, G.AH[3 * l + 2], X.MA[l], mi(l, 2), P.mats[mi(l, 2)], X.PC[l], none, [16, P_MAX, 0])
         launch(K.codes, cdiv(N, 64), X.PC[l], X.C8[l], X.AC[l], X.NC[l], X.AXY[l], G.A2[l], N, F, X.sqd, c.CQ)
         gpair(X, l, N)
         gcube(X, l, P.mats[mi(l, 3)])
     }
     if -head { return () }
-    launch(K.norm_fwd, cdiv(N * 32, 256), X.X[c.NL], P.gains[2 * c.NL].g, G.FH, X.FA, D, N, ld)
+    launch(K.norm_fwd, cdiv(N * 32, 256), X.X[c.NL], P.gains[2 * c.NL].g, G.FH, X.FA, D, c.D0, N, ld)
     glin(X, G.FH, X.FA, 0, E, X.LOG, none, [16, HI32, 0])
 }
 
@@ -1204,7 +1212,7 @@ fn gdw(X: Ctx, dY: tensor[int32, 2], a: tensor[int64, 1], XH: tensor[int16, 1], 
 # RMSNorm backward (norm_bwd + colsum): dx [+ dres] into dx, the gain gradient (saturated) into g.G
 fn gnorm_bwd(X: Ctx, x: tensor[int32, 2], g: Gain, dy: tensor[int32, 2], dx: tensor[int32, 2], dres: tensor[int32, 2], res) {
     let D = X.cfg.D
-    launch(K.norm_bwd, cdiv(X.N * 32, 256), x, g.g, dy, dres, dx, X.G.CT, D, X.N, res, X.G.SAT)
+    launch(K.norm_bwd, cdiv(X.N * 32, 256), x, g.g, dy, dres, dx, X.G.CT, D, X.cfg.D0, X.N, res, X.G.SAT)
     let ch = cdiv(X.N, 32)
     launch(K.colsum_part, [cdiv(D, 64), cdiv(ch, 4)], X.G.CT, X.G.CP, X.N, D, ch)
     launch(K.colsum, cdiv(D, 64), X.G.CP, g.G, ch, D, X.G.SAT)

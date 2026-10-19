@@ -1,6 +1,6 @@
 # Integer readout-credit training: a ternary MLP on MNIST trained without a backward pass, measuring each
 # example's credit by moving its activations and evaluating the loss forward (the idea of the Noise speedrun's
-# "Boost" record, github.com/qlabs-eng/noise; docs/neuroevolution.md, round 6). The specification and numpy
+# "Boost" record, github.com/qlabs-eng/noise; docs/neuroevolution.md, round 7). The specification and numpy
 # reference is evo/boost.py (same bits: tests/test_evo.py compares the trace and the trits).
 #
 # A per-example loss depends only on that example's activations, so every example is its own experiment: all

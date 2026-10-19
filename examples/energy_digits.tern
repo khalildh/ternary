@@ -1,0 +1,126 @@
+# A ternary RBM that learns handwritten digits, then fills in erased parts of unseen ones and dreams new ones
+# (docs/energy.md; data and scoring: ebm/digits.py).
+#
+#   uv run python -m tern examples/energy_digits.tern train.npy test.npy masks.npy outdir [hidden] [epochs] [seed] [beta] [trits]
+#
+# train / test: int8 .npy (n, 64): 8x8 digits with ink +1 and background -1, so 0 is free to mean "unknown".
+# masks: int8 .npy (k, 64), 1 where a pixel is erased. The RBM (a two-layer Chain of tern/std/energy.tern,
+# ternary couplings by the trit update, integer biases and crystal fields) trains by CD-1 as
+# examples/energy_rbm.tern does. Then:
+#   inpaint  for every mask m and test digit: the erased pixels set to 0 and the others clamped; Gibbs sampling
+#            (hidden, then the erased pixels) for SWEEPS sweeps; every erased pixel takes the sign of its summed
+#            samples over the second half (the mode of its posterior marginal). Written to outdir/inpaint_<m>.npy.
+# trits 2: every coupling is two trits (levels -4..4); the trit update's decisions (a scratch plane) step it.
+#   dream    DREAMS chains started from random pixels, DREAM_SWEEPS sweeps with nothing clamped; the last half's
+#            samples summed and signed per pixel. Written to outdir/dreams.npy, with the chains' last states
+#            (outdir/dream_states.npy).
+import energy as E
+import trit_update as U
+
+let argv = args()
+if len(argv) < 4 { panic("usage: energy_digits.tern train.npy test.npy masks.npy outdir [hidden] [epochs] [seed] [beta] [trits]") }
+let H = 128
+let epochs = 30
+let seed = 1
+if len(argv) > 4 { H = parse_int(argv[4]) }
+if len(argv) > 5 { epochs = parse_int(argv[5]) }
+if len(argv) > 6 { seed = parse_int(argv[6]) }
+let BETA = 8192        # inverse temperature (Q16) of training and sampling: with weights of magnitude 1,
+if len(argv) > 7 { BETA = parse_int(argv[7]) }   # it is the model's only overall scale
+let TRITS = 1           # trits per coupling: 1 (-1..1) or 2 (-4..4: energy.with_two_trits)
+if len(argv) > 8 { TRITS = parse_int(argv[8]) }
+let out = argv[3]
+let BATCH = 64
+let ETA = 3000
+let GAMMA = 100
+let LEVEL_TH = 8
+let LEVEL_MAX = 8
+let SWEEPS = 60
+let DREAMS = 32
+let DREAM_SWEEPS = 400
+
+let train = cast(load_tensor(argv[0], "int8", 2), "trit")
+let test = cast(load_tensor(argv[1], "int8", 2), "trit")
+let masks = cast(load_tensor(argv[2], "int8", 2), "trit")
+let N = shape(train)[0]
+let V = shape(train)[1]
+
+# ------------------------------------------------------------------ training (CD-1)
+
+let c = E.chain([V, H], 30, 1, seed)
+if TRITS == 2 { c = E.with_two_trits(c) }
+let st = U.state(c.W[0], seed)
+let S = zeros("ptrit", [H, V])     # two trits: the trit update's decisions land here, then step the couplings
+let ctr = 1000
+let none = zeros("int64", [BATCH, H])
+print(format("digits rbm: {} pixels, {} hidden, {} trit(s) per coupling, {} train, {} test", V, H, TRITS, N,
+             shape(test)[0]))
+for ep in 0..epochs {
+    let flips = 0
+    let b = 0
+    while b + BATCH <= N {
+        let pos = E.chain_states(c, BATCH)
+        assign(pos[0], train[b..b + BATCH])
+        ctr = E.chain_gibbs(c, pos, [true, false], none, BETA, seed, ctr)
+        let neg = E.copy_states(pos)
+        ctr = E.chain_gibbs(c, neg, [false, true], none, BETA, seed, ctr)
+        ctr = E.chain_gibbs(c, neg, [true, false], none, BETA, seed, ctr)
+        let G = E.chain_grads(neg, pos)
+        if TRITS == 2 {
+            flips = flips + U.update(S, st, G[0], ETA, GAMMA)
+            E.step_couplings(c, 0, S)
+            assign(S, zeros("ptrit", [H, V]))
+        } else {
+            flips = flips + U.update(c.W[0], st, G[0], ETA, GAMMA)
+        }
+        let gb = E.chain_bias_grads(neg, pos)
+        let gd = E.chain_crystal_grads(neg, pos)
+        for l in 0..2 {
+            E.level_step(c.b[l], gb[l], LEVEL_TH, -LEVEL_MAX, LEVEL_MAX)
+            E.level_step(c.d[l], gd[l], LEVEL_TH, 0, LEVEL_MAX)
+        }
+        b = b + BATCH
+    }
+    if (ep + 1) % 10 == 0 | ep == 0 { print(format("epoch {}: flips {}", ep + 1, flips)) }
+}
+
+save_tensor(format("{}/couplings.npy", out), E.couplings(c, 0))      # (H, 64) integers
+
+# ------------------------------------------------------------------ sampling with some pixels clamped
+
+# Gibbs sampling of the visible units where free (1) is set, the others held at x0 (B, V); returns the sign of
+# each pixel's summed samples over the second half of the sweeps (clamped pixels: x0).
+fn complete(c: E.Chain, x0: tensor[trit, 2], free: tensor[trit, 2], sweeps, seed, ctr0) -> tensor[trit, 2] {
+    let B = shape(x0)[0]
+    let xs = E.chain_states(c, B)
+    assign(xs[0], x0)
+    let ext = zeros("int64", [B, len(c.b[1])])
+    let acc = zeros("int64", [B, shape(x0)[1]])
+    let ctr = ctr0
+    for s in 0..sweeps {
+        ctr = E.chain_gibbs(c, xs, [true, false], ext, BETA, seed, ctr)     # h | v
+        ctr = E.chain_gibbs(c, xs, [false, true], ext, BETA, seed, ctr)     # v | h
+        assign(xs[0], where(free, xs[0], x0))
+        if s >= sweeps / 2 { acc = acc + cast(xs[0], "int64") }
+    }
+    return where(free, cast(gt(acc, 0), "trit") - cast(lt(acc, 0), "trit"), x0)
+}
+
+let T = shape(test)[0]
+for m in 0..shape(masks)[0] {
+    let free = reshape(contiguous(masks[m]), [1, V]) + zeros("trit", [T, V])
+    let probe = where(free, tensor([0], "trit"), test)
+    let filled = complete(c, probe, free, SWEEPS, seed, 100000 * (m + 1))
+    save_tensor(format("{}/inpaint_{}.npy", out, m), filled)
+    let wrong = tsum(tsum(cast(ne(filled, test), "int64")))
+    let erased = tsum(tsum(cast(free, "int64")))
+    print(format("mask {}: {} erased pixels, {}% of them wrong", m, erased, 100 * wrong / erased))
+}
+
+# ------------------------------------------------------------------ dreams
+
+let start = E.random_trits(DREAMS, V, 100, seed, 777)
+let all = zeros("trit", [DREAMS, V]) + tensor([1], "trit")
+let dreams = complete(c, start, all, DREAM_SWEEPS, seed, 9000000)
+save_tensor(format("{}/dreams.npy", out), dreams)
+print(format("dreams: {} chains, {} sweeps", DREAMS, DREAM_SWEEPS))

@@ -40,7 +40,8 @@ ternary-weight LLMs, on Apple Silicon. Background and goals: `ternary_project_br
 - `phase0/`, `phase2/` — MLX training / export / cross-checks against the model (Python).
   `anomaly/` — ternary autoencoders as anomaly detectors (`docs/anomaly_detection.md`).
   `evo/` — gradient-free (ES, GA) training of ternary MLPs vs backprop (`docs/neuroevolution.md`;
-  integer-only trit-ES in tern: `examples/evo_trit_es.tern`; forward-only readout-credit training, Noise's
+  integer-only trit-ES in tern: `examples/evo_trit_es.tern`; integer RL, ES + population policy-gradient
+  hybrid: `examples/evo_rl_hybrid.tern`, spec `evo/int_rl.py`; forward-only readout-credit training, Noise's
   "Boost" idea: `examples/evo_boost.tern`, reference `evo/boost.py`; all-trit deep stagewise version with a
   straight-through backprop baseline: `examples/evo_boost_deep.tern`, reference `evo/boost_deep.py`).
   `htm/` — HTM (spatial pooler, temporal memory) with float / integer / ternary synapses (`docs/htm.md`).
@@ -60,9 +61,10 @@ ternary-weight LLMs, on Apple Silicon. Background and goals: `ternary_project_br
   `auto [gpu] parallel for` / `let s = auto gpu parallel sum ...` (`tern/autofor.py`, `tern/std/backend.tern`);
   `docs/adapt.md`, LANGUAGE.md §34, `examples/learn_demo.tern`, `examples/adapt_demo.tern`.
   `sae/` — TopK vs ternary-code sparse autoencoders on the integer hybrid's activations (`docs/sae.md`).
+  `grow/` — exact, function-preserving growth of an integer hybrid checkpoint (more layers, wider FFN; `docs/grow.md`).
   Energy-based models: `tern/std/energy.tern` (`import energy`: spin-1 units, exact integer energies; Hopfield
   memories, layered chains trained by equilibrium propagation / CHL / CD with the trit update), `ebm/` (numpy
-  reference `ebm/ref.py`, RBM anomaly driver), `examples/energy_{hopfield,ep,rbm}.tern`; `docs/energy.md`.
+  reference `ebm/ref.py`, RBM anomaly driver), `examples/energy_{hopfield,ep,rbm,digits}.tern`; `docs/energy.md`.
 - `tests/` — pytest (parallel via xdist). `scripts/check.py` — pre-merge check.
   `benchmarks/history.jsonl` — check history (union merge driver).
 - `data/`, `runs/`, `build/` — large local artifacts, git-ignored. **Never commit them.**

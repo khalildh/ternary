@@ -2,7 +2,7 @@
 
 Everything is a trit or an integer: trit weights, trit activations, trit readout heads, an integer loss, the
 integer trit update. No floats, no backward pass. The float version is evo/deep.py --method boost
-(docs/neuroevolution.md, round 7); this is round 8.
+(docs/neuroevolution.md, round 8); this is round 9.
 
 Network: x = pixels >> 1 (0..127) -> L trit layers -> trit W_out -> 10 int64 logits. A layer:
 

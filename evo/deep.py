@@ -10,7 +10,7 @@ logits = 4 std(h W_out). act is relu or trit ({-1, 0, +1} at threshold 0.5, stra
              those columns' trits (probability q) and, for hidden layers, the units' outgoing trits too; the
              network up to that layer is computed once per generation
   boost      stagewise readout credit, no backward pass (the Noise speedrun's "Boost"; docs/neuroevolution.md
-             round 7): every hidden layer l learns to lower the loss of a readout head on its own output h_l,
+             round 8): every hidden layer l learns to lower the loss of a readout head on its own output h_l,
              TEMP std(h_l R_l) (--heads own: a trit head R_l per layer, trained alongside and dropped after; the
              last hidden layer's head is W_out itself. --heads shared: W_out reads every layer, the logit lens).
              Each example's credit at each unit is measured by moving its standardized pre-activation y_j by

@@ -1,4 +1,4 @@
-# All-trit, integer-only stagewise readout credit (docs/neuroevolution.md, round 8): a deep ternary MLP on
+# All-trit, integer-only stagewise readout credit (docs/neuroevolution.md, round 9): a deep ternary MLP on
 # MNIST with trit weights, trit activations and trit readout heads, an integer loss and the integer trit
 # update; no floats and no backward pass. The specification and numpy reference is evo/boost_deep.py (same
 # bits: tests/test_evo.py compares the trace and every matrix).
