@@ -236,8 +236,49 @@ class TriadicFFN(nn.Module):
         return math.sqrt(h.shape[-1]) * (xy @ self.C)                       # B·T·dk² intermediate
 
 
+class SparseTriFFN(nn.Module):
+    """A sparse triadic FFN (docs/transcoder.md's sparse-tri, trained in the LM; docs/research_q5_hybrid_pretrain.md):
+    codes x, y = ternary top-k of n of two projections (the k largest |pre| keep their sign; pre divided by the
+    batch's per-latent RMS for the selection, the transcoders' pre_norm), per-latent gains, and out = sqrt(D) Σ_ab
+    x_a y_b g_a g_b / k · C[a, b] over the k² active cells of an n × n × D cube only. Straight-through backward
+    (dz/dpre = 1/t on the selected entries, sae.model.ste). With a shared cube the C passed in is used instead."""
+
+    def __init__(self, cfg, out_std, n, k, own_cube=True):
+        super().__init__()
+        d = cfg.dim
+        self.n, self.k = n, k
+        self.x_proj, self.y_proj = nn.Linear(d, n, bias=False), nn.Linear(d, n, bias=False)
+        self.lg_x, self.lg_y = mx.zeros((n,)), mx.zeros((n,))
+        if own_cube:
+            self.C = mx.random.normal((n * n, d)) * out_std * C_INIT
+
+    def code(self, pre):
+        from sae.model import ste, topk_idx
+        pre = pre / (mx.stop_gradient(mx.sqrt(mx.mean(pre * pre, axis=0, keepdims=True))) + 1e-6)
+        idx = topk_idx(mx.stop_gradient(mx.abs(pre)), self.k)
+        mask = mx.put_along_axis(mx.zeros_like(pre), idx, mx.ones(idx.shape, pre.dtype), axis=-1)
+        z = mx.stop_gradient(mx.where(pre >= 0, 1.0, -1.0) * mask) + ste(pre, mask)
+        return idx, mx.take_along_axis(z, idx, axis=-1)
+
+    def __call__(self, h, C=None):
+        C = self.C if C is None else C
+        B, T, D = h.shape
+        hf = h.reshape(B * T, D)
+        ix, vx = self.code(self.x_proj(hf))
+        iy, vy = self.code(self.y_proj(hf))
+        vx, vy = vx * mx.exp(self.lg_x)[ix], vy * mx.exp(self.lg_y)[iy]
+        k, n = self.k, self.n
+        pair = (ix[:, :, None] * n + iy[:, None, :]).reshape(B * T, k * k)
+        w = (vx[:, :, None] * vy[:, None, :]).reshape(B * T, 1, k * k) / k
+        o = (w @ C[pair]).reshape(B, T, D)                                   # the k² active cells only
+        return math.sqrt(D) * o
+
+
+SPARSE = None   # (n, k, layers, mode, share) of --sparse: a sparse triadic FFN added to / replacing the FFN
+
+
 class Block(nn.Module):
-    def __init__(self, cfg, mixer, out_std, tern_p, dk, ffn="mlp", ffn_dk=40):
+    def __init__(self, cfg, mixer, out_std, tern_p, dk, ffn="mlp", ffn_dk=40, sparse=None):
         super().__init__()
         self.attn_norm = nn.RMSNorm(cfg.dim, eps=EPS)
         tp = tern_p if mixer.endswith("-tern") else 0
@@ -246,16 +287,25 @@ class Block(nn.Module):
         else: self.attn = DeltaMemory(cfg, out_std, tp)
         self.mixer = mixer
         self.mlp_norm = nn.RMSNorm(cfg.dim, eps=EPS)
-        self.mlp = MLP(cfg, mx.float32, out_std) if ffn == "mlp" else TriadicFFN(cfg, out_std, ffn_dk, ffn == "tri-tern")
+        self.sparse_mode = sparse[3] if sparse else None
+        if self.sparse_mode != "replace":
+            self.mlp = MLP(cfg, mx.float32, out_std) if ffn == "mlp" else TriadicFFN(cfg, out_std, ffn_dk, ffn == "tri-tern")
+        if sparse:
+            self.sparse = SparseTriFFN(cfg, out_std, sparse[0], sparse[1], own_cube=not sparse[4])
         self.ffn = ffn
 
-    def __call__(self, x, alpha=1.0, tc=None):
+    def __call__(self, x, alpha=1.0, tc=None, cube=None):
         h = self.attn_norm(x)
         if self.mixer == "attn": x = x + self.attn(h)
         elif self.mixer.startswith("tri"): x = x + self.attn(h, alpha, tc)
         else: x = x + self.attn(h, alpha)
         h = self.mlp_norm(x)
-        return x + (self.mlp(h) if self.ffn == "mlp" else self.mlp(h, alpha, tc))
+        out = 0.0
+        if self.sparse_mode != "replace":
+            out = self.mlp(h) if self.ffn == "mlp" else self.mlp(h, alpha, tc)
+        if self.sparse_mode:
+            out = out + self.sparse(h, cube)
+        return x + out
 
 
 class LM(nn.Module):
@@ -275,7 +325,10 @@ class LM(nn.Module):
             self.heads, self.dk = cfg.n_heads, dk
         self.embed = nn.Embedding(cfg.vocab_size, cfg.dim)
         self.embed.weight = mx.random.normal((cfg.vocab_size, cfg.dim)) * 0.02
-        self.layers = [Block(cfg, mixer, out_std, tern_p, dk, ffn, ffn_dk) for _ in range(cfg.n_layers)]
+        sp = lambda i: SPARSE if SPARSE and i in SPARSE[2] else None
+        self.layers = [Block(cfg, mixer, out_std, tern_p, dk, ffn, ffn_dk, sp(i)) for i in range(cfg.n_layers)]
+        if SPARSE and SPARSE[4]:                  # one cube shared by the sparse layers (Memory Layers at Scale)
+            self.shared_C = mx.random.normal((SPARSE[0] ** 2, cfg.dim)) * out_std * C_INIT
         self.norm = nn.RMSNorm(cfg.dim, eps=EPS)
 
     def __call__(self, tokens, alpha=1.0):
@@ -293,9 +346,25 @@ class LM(nn.Module):
             ky = mx.concatenate([mx.zeros_like(ky[:, :1]), ky[:, :-1]], axis=1)          # code of token t−1
             f = self.embed_to_f(self.embed.weight[tokens]) if "embed" in self.token_codes else self.code_f[tokens]
             tc = {"kx": kx, "ky": ky, "f": code(f) if self.ffn_tern else l2norm(f), "use": self.token_codes}
+        cube = getattr(self, "shared_C", None) if SPARSE and SPARSE[4] else None
         for layer in self.layers:
-            x = layer(x, alpha, tc)
+            x = layer(x, alpha, tc, cube)
         return self.norm(x) @ self.embed.weight.T
+
+
+def forward_flops(a, cfg):
+    """Forward FLOPs per token (2 × multiply-adds) of the attn-mixer LM: attention projections and scores (causal:
+    the mean context T/2), the FFNs (MLP 6·D·ffn_dim; dense triadic 4FD + 2F²D; sparse 4nD + 2k²D, transcoder.md's
+    count: selection, norms and code products not counted) and the head 2VD."""
+    D, T, L = cfg.dim, a.seq_len, cfg.n_layers
+    attn = 8 * D * D + 2 * T * D
+    dense = 6 * D * cfg.ffn_dim if a.ffn == "mlp" else 4 * a.ffn_dk * D + 2 * a.ffn_dk ** 2 * D
+    ffn = 0
+    for i in range(L):
+        sp = SPARSE and i in SPARSE[2]
+        ffn += (0 if sp and SPARSE[3] == "replace" else dense) + (4 * SPARSE[0] * D + 2 * SPARSE[1] ** 2 * D if sp else 0)
+    head = 2 * cfg.vocab_size * D
+    return {"total": L * attn + ffn + head, "ffn": ffn, "attn": L * attn, "head": head}
 
 
 def loss_fn(model, x, y, alpha=1.0):
@@ -333,11 +402,22 @@ def main():
     ap.add_argument("--kv-scale", default="absmean", choices=["absmean", "max"], help="with --kv-levels: k·mean|z| or max|z|/L")
     ap.add_argument("--kv-scale-k", type=float, default=0.5, help="with --kv-levels and --kv-scale absmean: the k")
     ap.add_argument("--ckpt-every", type=float, default=0.1, help="with --save: checkpoint every this fraction of training")
+    ap.add_argument("--sparse", default="", help="N,K: a sparse triadic FFN (ternary top-K of N codes per side, an N×N×dim cube)")
+    ap.add_argument("--sparse-layers", default="", help="with --sparse: comma-separated layer indices (default: all)")
+    ap.add_argument("--sparse-mode", default="add", choices=["add", "replace"], help="add to the layer's FFN (hybrid) or replace it")
+    ap.add_argument("--sparse-share", action="store_true", help="one cube shared by all sparse layers")
+    ap.add_argument("--sparse-wd", type=float, default=0.0, help="AdamW weight decay of the sparse cubes (cells see few tokens)")
+    ap.add_argument("--val-points", type=int, default=0, help="also measure the val loss at this many evenly spaced steps (no checkpoint)")
+    ap.add_argument("--log", help="append the RESULT (and the val curve) as one JSON line to this file")
     ap.add_argument("--resume", action="store_true", help="with --save: continue from DIR/resume/ if it is there")
     ap.add_argument("--stop-after", type=int, default=0, help="stop after this many steps (to test --resume)")
     a = ap.parse_args()
     set_corpus(a.corpus)
-    global THRESH, C_INIT, CHUNK, LEVELS, KV_BITS, KV_LEVELS, KV_SCALE, KV_SCALE_K
+    global THRESH, C_INIT, CHUNK, LEVELS, KV_BITS, KV_LEVELS, KV_SCALE, KV_SCALE_K, SPARSE
+    if a.sparse:
+        sn, sk = map(int, a.sparse.split(","))
+        sl = [int(i) for i in a.sparse_layers.split(",")] if a.sparse_layers else list(range(a.layers))
+        SPARSE = (sn, sk, sl, a.sparse_mode, a.sparse_share)
     THRESH, C_INIT, CHUNK, LEVELS, KV_BITS = a.thresh, a.ffn_c_init, a.chunk, a.code_levels, a.kv_bits
     KV_LEVELS, KV_SCALE, KV_SCALE_K = a.kv_levels, a.kv_scale, a.kv_scale_k
     (mx.set_memory_limit if hasattr(mx, "set_memory_limit") else mx.metal.set_memory_limit)(int(a.mem_gb * 2**30))
@@ -353,6 +433,10 @@ def main():
     sched = optim.join_schedules([optim.linear_schedule(0, a.lr, warmup),
                                   optim.cosine_decay(a.lr, steps - warmup, a.lr * 0.1)], [warmup])
     opt = optim.AdamW(learning_rate=sched, weight_decay=0.1)
+    if SPARSE:   # the cubes' cells are visited by (k/n)² of the tokens: decaying them every step erases them
+        is_cube = lambda path, w: path.endswith("sparse.C") or path == "shared_C"
+        opt = optim.MultiOptimizer([optim.AdamW(learning_rate=sched, weight_decay=a.sparse_wd),
+                                    optim.AdamW(learning_rate=sched, weight_decay=0.1)], [is_cube])
     opt.init(model.trainable_parameters())
 
     train, rng = TokenStream("train"), np.random.default_rng(a.seed)
@@ -408,7 +492,10 @@ def main():
         os.makedirs(a.save, exist_ok=True)
         with open(os.path.join(a.save, "args.json"), "w") as f:
             json.dump(vars(a), f, indent=1)
-    print(f"{a.mixer}: {n_params / 1e6:.2f}M params, {steps} steps x {a.batch_size * a.seq_len} tokens", flush=True)
+    flops = forward_flops(a, cfg)
+    print(f"{a.mixer}: {n_params / 1e6:.2f}M params, {flops['total'] / 1e6:.3f}M forward FLOPs/token "
+          f"(FFN {flops['ffn'] / 1e6:.3f}M), {steps} steps x {a.batch_size * a.seq_len} tokens", flush=True)
+    val_at = {round(steps * (i + 1) / a.val_points) for i in range(a.val_points)} if a.val_points else set()
     t0, recent, v_end = time.perf_counter() - t_prev, list(recent0), None
     for s in range(start, steps + 1):
         alpha = mx.array(min(1.0, s / (a.anneal * steps)) if a.anneal > 0 else 1.0)
@@ -418,6 +505,11 @@ def main():
         if s % 10 == 0 or s == steps:
             curve["train"].append([s, round(float(np.mean(recent[-10:])), 4)])
             print(f"step {s:4d} | train {np.mean(recent[-10:]):.3f} | {time.perf_counter() - t0:.0f}s", flush=True)
+        if s in val_at and s != steps:
+            t_v = time.perf_counter()
+            curve["val"].append([s, s * a.batch_size * a.seq_len, round(evaluate(), 5), round(t_v - t0, 1)])
+            print(f"val step {s} | {curve['val'][-1][2]:.4f}", flush=True)
+            t0 += time.perf_counter() - t_v
         if a.save and (s % every == 0 or s == steps):
             t_ck = time.perf_counter()
             v = checkpoint(s, t_ck - t0)
@@ -433,6 +525,13 @@ def main():
     print(f"RESULT levels={a.code_levels} mixer={a.mixer} ffn={a.ffn} kv_bits={a.kv_bits} kv_levels={a.kv_levels} kv_scale={a.kv_scale}:{a.kv_scale_k} token_codes={a.token_codes} params={n_params / 1e6:.2f}M peak={mx.get_peak_memory() / 2**30:.2f}GB seed={a.seed} tern_p={a.tern_p} thresh={a.thresh} anneal={a.anneal} lr={a.lr} tokens={steps * a.batch_size * a.seq_len} "
           f"val={v_end:.4f} time={train_time:.0f}s", flush=True)
 
+    if a.log:
+        n_tok = steps * a.batch_size * a.seq_len
+        with open(a.log, "a") as f:
+            f.write(json.dumps({"args": vars(a), "params": n_params, "flops": flops, "val": v_end,
+                                "time": round(train_time, 1), "tokens": n_tok,
+                                "val_curve": curve["val"] + [[steps, n_tok, round(v_end, 5), round(train_time, 1)]],
+                                "train_curve": curve["train"]}) + "\n")
     if a.save:
         model.save_weights(os.path.join(a.save, "model.safetensors"))
         with open(os.path.join(a.save, "curve.json"), "w") as f:
