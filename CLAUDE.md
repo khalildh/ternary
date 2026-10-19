@@ -41,7 +41,9 @@ ternary-weight LLMs, on Apple Silicon. Background and goals: `ternary_project_br
   `anomaly/` — ternary autoencoders as anomaly detectors (`docs/anomaly_detection.md`).
   `evo/` — gradient-free (ES, GA) training of ternary MLPs vs backprop (`docs/neuroevolution.md`;
   integer-only trit-ES in tern: `examples/evo_trit_es.tern`; integer RL, ES + population policy-gradient
-  hybrid: `examples/evo_rl_hybrid.tern`, spec `evo/int_rl.py`).
+  hybrid: `examples/evo_rl_hybrid.tern`, spec `evo/int_rl.py`; forward-only readout-credit training, Noise's
+  "Boost" idea: `examples/evo_boost.tern`, reference `evo/boost.py`; all-trit deep stagewise version with a
+  straight-through backprop baseline: `examples/evo_boost_deep.tern`, reference `evo/boost_deep.py`).
   `htm/` — HTM (spatial pooler, temporal memory) with float / integer / ternary synapses (`docs/htm.md`).
   `examples/wire/` — tern programs as exact ternary-weight nets, no training (`docs/wire.md`).
   `examples/tensor_logic/` — tensor logic: `equations { ... }` (tensor equations, Prolog facts/rules/queries,
@@ -84,10 +86,12 @@ in `docs/LANGUAGE.md` first; the syntax is not Python's.
 
 ## Conventions
 
-- Agents work in their own git worktree under `.claude/worktrees/` on their own branch, commit
-  there with clear messages, and do not push or merge; merging into `main` is done one branch
-  at a time, gated by `scripts/check.py` (`docs/merging.md`). Commit and push only from `main`
-  after a passing check.
+- Agents work on their own branch (locally: a git worktree under `.claude/worktrees/`), commit
+  there with clear messages, and **push that branch** (`git push -u origin <branch>`) after
+  committing, so the work survives the session: cloud containers are discarded and worktrees get
+  cleaned up, and unpushed commits in either are lost. Open a PR when asked. Never push to `main`
+  and never merge yourself: merging into `main` is done one branch at a time, gated by
+  `scripts/check.py` (`docs/merging.md`), and only `main` after a passing check is pushed as `main`.
 - In a worktree without `data/`: `ln -s /Volumes/PRO-G40/Code/ternary/data data` (don't commit).
 - Both `uv run pytest -q tests` and `TERN_GC_STRESS=1 uv run pytest -q tests` must pass.
 - The interpreter defines semantics; the compiler must produce identical output (differential

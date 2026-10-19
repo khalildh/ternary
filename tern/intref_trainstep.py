@@ -75,6 +75,7 @@ class HP:
     clip: int = 1               # 1: global gradient-norm clipping of the non-ternary gradients (clip_grad_norm(1.0))
     scale_group: int = 1        # 1: all BitLinear scales one tensor (one normalizer) with dL/dscale; 0: per tensor, dot
     scale_min: int = 1          # floor of the SR-trained BitLinear scales, Q24 (4096 = 2.4e-4 trained worse: MLX drives L0.o to ~0)
+    acc_frac: int = 0           # trit accumulators' fractional bits (docs/integer_update.md "Finer accumulators"): 0 whole levels
 
 
 ERR_DW_INT8, ERR_DW_TERNARY = 0, 1
@@ -145,7 +146,7 @@ class Trainer:
         for i in range(self.M.n_layers):
             for jj, k in enumerate(LINEARS):
                 W = self.M[f"layers.{i}.{k}.codes"]
-                self.states[i, k] = IU.TrainState(*W.shape, seed_tensor(hp, 7 * i + jj))
+                self.states[i, k] = IU.TrainState(*W.shape, seed_tensor(hp, 7 * i + jj), hp.acc_frac)
         # integer SR states (tern/intref_params.py): embedding (per-row normalizer), gains, scales;
         # seeds run_seed + (1000 + k) 2^32, k = 0 embedding, 1 + 4 i + g gains, 1 + 4 L final norm,
         # 2 + 4 L + 7 i + j scales
