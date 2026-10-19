@@ -183,7 +183,8 @@ uv run --with scikit-learn python -m sam.digits --int --compiled --epochs 40 [--
 ## On a triadic memory
 
 `triadic/sam_mqar.py` (triadic/README.md section 56) trains a triadic memory layer's projections with no weight
-transport. The gradients through the cube are themselves reads of triadic memories, so nothing is copied there.
+transport. The memory is a soft, dense cube, the trained mixers' kind, not Overmann's sparse binary one: with fixed
+random SDRs, Overmann's memory solves this task exactly with no training (recall 1.000 at 16 to 64 pairs). The gradients through the cube are themselves reads of triadic memories, so nothing is copied there.
 SAM supplies the readout MLP's feedback in place of its transposed weights. On fused MQAR (recall at the queries, 6000
 steps, 3 seeds; chance 1/64):
 

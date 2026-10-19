@@ -2234,7 +2234,15 @@ reads. Backprop has two parts here:
 - **The weight transport is in the readout.** The query errors e_t come back through the readout MLP's
   transposed weights.
 
-`sam_mqar.py` replaces that last part with local rules and leaves the cube's reverse reads as they are. The model
+`sam_mqar.py` replaces that last part with local rules and leaves the cube's reverse reads as they are.
+
+**This is not Overmann's memory.** The cube here is the trained mixers' kind (sections 10 and 31): dense float codes
+from learned projections, float cells, and a raw weighted read with no top-p cleanup. Its recall is limited by
+crosstalk between dense codes, and that is the only reason there is anything to learn. Overmann's memory instead
+uses sparse binary codes (p of n), 1-bit cells, OR writes and top-p reads, and recalls exactly from one write.
+On this same task with a fixed random SDR per token (n = 300, p = 10) it needs no training at all: recall 1.000
+at 16, 32 and 64 pairs. So the result below is about learning encoders into a soft, dense cube, not about
+Overmann's memory, whose recall is already exact. The model
 is one triadic layer and an MLP readout, in numpy:
 
 - **Write.** For each pair, x_s = Wx h_s, y_s = Wy h_s, v_s = Wv h_s.
@@ -2297,6 +2305,10 @@ the same tokens and length as training. Two generalization tests, trained at 16 
   doesn't have.
 - **Holding out values tests nothing.** The readout classifies the 64 value ids, so a value never seen as a target
   scores exactly 0 for every rule (`--holdout-values`). That measures the readout's vocabulary, not the memory.
+
+Where learning would matter for Overmann's memory: inputs that are not symbols with given SDRs (images, noisy or
+continuous vectors), whose encoder into sparse codes must be learned so that similar inputs get the same code, with
+exact one-shot storage on top. That is also the generalization test this task lacks.
 
 Not done: a structured generalization test (section 2's held-out cities with learned codes); ternary codes or cells;
 the chunked and position-addressed mixers; the two-hop hybrid; and a second layer. One task and one model size.
