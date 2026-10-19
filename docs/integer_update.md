@@ -136,8 +136,35 @@ That gain survived retuning, and it costs no memory: the tern update already sto
 With floor rounding instead of stochastic rounding, 3–5 fractional bits collapse, because increments
 smaller than a step round away.
 
-**On the LLM trainer.** `HP.acc_frac` (cfg[21]) passes F to every BitLinear's state. The default is 0. With
-F > 0 the GPU batch path falls back to the CPU update.
+**On the LLM trainer.** `HP.acc_frac` (cfg[21], `check_train_int train --acc-frac`) passes F to every
+BitLinear's state. The default is 0. With F > 0 the GPU batch path falls back to the CPU update.
+
+The run that tested it:
+- **Model and data:** the `micro` preset (dim 64, 2 layers, 4,096-token BPE) on a 1.3M-token story corpus
+  from public-domain books (`phase0/books_data.py`; TinyStories was not reachable).
+- **Training:** batch 8 × 128 tokens, 1,000 steps, the trainer's default settings, compiled tern, one
+  thread on x86-64.
+- **Score:** validation loss on 64 windows.
+
+| | F = 0 (2-trit) | F = 5 | trit flips (F = 0 / F = 5) |
+|---|---|---|---|
+| seed 0 | 5.196 | **5.076** | 318k / 36k |
+| seed 1 | 5.164 | **5.059** | 317k / 34k |
+| seed 0, η / 2 | 5.200 | 5.098 | 187k / 11k |
+| seed 0, 2η | 5.170 | 5.084 | 521k / 112k |
+
+- **F = 5 is better by 0.11 nats on both seeds,** at the same time per step: 3–4 times the seed-to-seed
+  difference.
+- **It flips 9× fewer trits.** With whole levels, the stochastic rounding regularly carries an accumulator
+  sitting below the threshold across it, so many flips are noise.
+- **Fewer flips alone do not explain it.** F = 0 at half the gain still flips 5× more and is no better. Its
+  best gain, 2η (5.170), still trails F = 5 at the default η (5.076), which is also F = 5's best of the three.
+
+**Not yet tested:**
+- larger presets and longer runs;
+- the MLX float trainer's `trit2` rule, which has the same whole-level rounding (docs/rounding.md);
+- a GPU kernel for F > 0 (`gpu/iops.tern` `tu_update`). Until it exists, F > 0 loses the GPU batch path, so
+  it is not yet the default.
 
 ## Where it differs from the float rule
 
