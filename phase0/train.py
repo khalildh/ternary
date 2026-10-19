@@ -33,7 +33,8 @@ RUNS = {
     # Phase 1. lr/wd apply to the float params (embeddings, norms, per-layer scales) via AdamW;
     # gamma/tau/beta/flip/reset configure LatentFree on the trits. Override with --set key=value.
     "ternary-latentfree": dict(ternary=True, latent_free=True, optimizer="latentfree", lr=1.5e-3, wd=0.1,
-                               schedule="cosine", gamma=1e-2, tau=0.05, beta=0.99, flip="det", reset="zero"),
+                               schedule="cosine", gamma=1e-2, tau=0.05, beta=0.99, flip="det", reset="zero",
+                               acc_frac=-1),  # acc_frac -1: float32 accumulators; 0..5: quantized (optim.LatentFree)
 }
 RUNS_DIR = Path(__file__).resolve().parent.parent / "runs"
 
@@ -42,7 +43,8 @@ def make_optimizer(spec, total, warmup, model):
     if spec["optimizer"] == "latentfree":
         trit_paths = set(model.ternary_weights())
         trits = optim.LatentFree(gamma=optim.cosine(spec["gamma"], total, warmup), tau=spec["tau"],
-                                 beta=spec["beta"], flip=spec["flip"], reset=spec["reset"])
+                                 beta=spec["beta"], flip=spec["flip"], reset=spec["reset"],
+                                 acc_frac=None if spec.get("acc_frac", -1) < 0 else spec["acc_frac"])
         floats = optim.AdamW(learning_rate=optim.cosine(spec["lr"], total, warmup), weight_decay=spec["wd"])
         return mlx_optim.MultiOptimizer([trits, floats], [lambda path, _: path in trit_paths])
     if spec["schedule"] == "bitnet":

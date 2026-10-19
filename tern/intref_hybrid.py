@@ -22,7 +22,7 @@ the gains: Trainer(gain_wd=1) decays them too, as MLX's AdamW and this rule did 
 
 Forward (per layer l; formats in brackets):
     x0    = rshr(E8[tok] e[tok], 16)                                     [Q16 int32]
-    h     = inorm(x, g_attn)            int8 q, unit a (Q24)              (intref_train.inorm)
+    h     = inorm(x, g_attn)            int8 q, unit a (Q24)              (intref_train.inorm, mean square over D0)
     qkv   = lin(h, Wqkv) -> Q12, clamped to +-(2^20 - 1)                 (lin: below)
     q, k  = rope(q), rope(k)            Q14 table, Q12, clamped +-(2^20 - 1)
     k^, v^ = ternary(k), ternary(v)     per head vector: S1 = sum |z|, keep 2 dh |z| > S1,
@@ -38,7 +38,8 @@ Forward (per layer l; formats in brackets):
            n = isqrt(sum p^2 + 4295) [Q16: sqrt(sum p^2 + 1e-6)],
            unit ac = (max |p| << 32) // (CQ n) [Q32]: the l2-normalized code is c8 ac / 2^32
     xy16  = c8x (x) c8y  (int16, |.| <= CQ^2, N x F^2), a_xy = rshr(ac_x ac_y, 24) [Q40]
-    out   = sqrt(D) xy16 C8^T: acc (int64), a' = rshr(a_xy SQD, 14), SQD = isqrt(D << 28) [Q14 sqrt(D)],
+    out   = sqrt(D) xy16 C8^T: acc (int64), a' = rshr(a_xy SQD, 14), SQD = isqrt(D0 << 28) [Q14 sqrt(D0); D0 = D but
+            for a grown model, Cfg]
             y = rshr(acc rshr(a' e_d, 34), 22)                            [Q16]
     x'    = satc(xm + y)
     final: hf = inorm(x, g_final), logits = lin(hf, E) -> Q16, integer cross-entropy (intref_train.loss:
@@ -156,6 +157,9 @@ def isq(dh):
 
 class Cfg:
     """The shape [V, D, NL, H, F, KVQ, B, T] and optionally CQ (cfg.npy's 9th entry; absent = 127): the codes' levels,
+    DI (10th: image feature width, 0: none) and D0 (11th; absent or 0: D): the base width, the RMSNorms' mean-square
+    divisor (forward and the backward's mean) and the cube's sqrt(D0) in place of D (a model grown from width D0 with
+    zero-padded residual dims, docs/grow.md; 1 <= D0 <= D, the bounds below hold with D: |x^| <= sqrt(D0)),
     |c8| <= CQ. CQ <= 45 keeps the pair code |c8x c8y| <= 2025 exact in half precision, so the GPU's cube products read
     it in one pass instead of two int8 limbs (the integers are the same either way). Its bounds (asserted;
     examples/hybrid_int_model.tern ctx checks the same) keep every integer of the step exact: D <= 1024, F <= 90,
@@ -192,17 +196,21 @@ class Cfg:
       probabilities over 1024 keys: a uniform row is p = 32 +- 1/2 per key; that rounding moves O by about
       2^-16 sqrt(T / 12) |v| (~0.5% of a uniform row's |O|), the size of the int8 quantization of O that follows."""
 
-    def __init__(self, V, D, NL, H, F, KVQ, B, T, CQ=127, DI=0):
+    def __init__(self, V, D, NL, H, F, KVQ, B, T, CQ=127, DI=0, D0=0):
         self.V, self.D, self.NL, self.H, self.F, self.KVQ, self.B, self.T = V, D, NL, H, F, KVQ, B, T
         self.CQ = CQ
         self.DI = DI            # image features per row (cfg.npy's 10th entry; 0: no images): the projector "proj"
+        # the base width (cfg.npy's 11th entry; 0 or absent: D): the RMSNorms' mean-square divisor and the cube's sqrt
+        # in place of D, so a residual stream zero-padded from D0 to D computes the same integers (docs/grow.md)
+        self.D0 = D0 or D
         self.N = B * T
         self.DH = D // H
         assert D % H == 0 and self.DH % 2 == 0 and self.DH <= 128 and 1 <= KVQ <= 13
         assert T <= 1024 and D <= 1024 and F <= 90
         assert self.N <= 1 << 14 and V <= 1 << 15 and NL <= 31
         # the cube's row factor: a_xy <= 2^40 / CQ^2 (|code| <= 1), a' = rshr(a_xy sqd, 14), a' e < 2^63 (e < 2^29)
-        assert 1 <= CQ <= 127 and ((((1 << 40) // (CQ * CQ) + 1) * sqd(D)) >> 14) * E_MAX < 1 << 63
+        assert 1 <= self.D0 <= D
+        assert 1 <= CQ <= 127 and ((((1 << 40) // (CQ * CQ) + 1) * sqd(self.D0)) >> 14) * E_MAX < 1 << 63
         assert 0 <= DI <= 1024          # the projector is a lin of int8 rows like h (D <= 1024's bounds)
 
     @staticmethod
@@ -211,7 +219,10 @@ class Cfg:
 
     def vec(self):
         v = [self.V, self.D, self.NL, self.H, self.F, self.KVQ, self.B, self.T]
-        v += [self.CQ, self.DI] if self.DI else [self.CQ] if self.CQ != 127 else []
+        if self.D0 != self.D:
+            v += [self.CQ, self.DI, self.D0]
+        else:
+            v += [self.CQ, self.DI] if self.DI else [self.CQ] if self.CQ != 127 else []
         return np.array(v, dtype=I64)
 
 
@@ -457,9 +468,27 @@ def pair(c8, ac, cfg):
     return xy, rshr(ac[:, 0] * ac[:, 1], 24)
 
 
-def cube(xy, axy, C8, eC, xm, cfg):
+def sparse_pairs(xy, axy, thr):
+    """Activation sparsity of the cube (docs/integer_hybrid.md "Sparse pairs"): pair k of row n is kept iff
+    |xy[n, k]| a_xy[n] >= thr[k] (int64: |xy| <= CQ^2, a_xy <= 2^40 / CQ^2), else xy[n, k] := 0. thr (F^2) int64, one
+    layer's row of the (NL, F^2) thresholds; all zeros keep every pair (the dense cube)."""
+    keep = np.abs(xy) * np.asarray(axy, I64)[:, None] >= np.asarray(thr, I64)[None, :]
+    return np.where(keep, xy, 0)
+
+
+def load_thr(path, cfg):
+    """The cube's pair thresholds (NL, F^2) int64 of a .npy file (sparse_pairs)."""
+    thr = np.load(path)
+    assert thr.shape == (cfg.NL, cfg.F * cfg.F), f"{path}: thresholds of shape {thr.shape}, want {(cfg.NL, cfg.F ** 2)}"
+    assert np.issubdtype(thr.dtype, np.integer), f"{path}: integer thresholds expected, not {thr.dtype}"
+    return thr.astype(I64)
+
+
+def cube(xy, axy, C8, eC, xm, cfg, thr=None):
+    if thr is not None:
+        xy = sparse_pairs(xy, axy, thr)
     acc = mm(xy, np.asarray(C8).T)
-    a2 = rshr(axy * sqd(cfg.D), 14)
+    a2 = rshr(axy * sqd(cfg.D0), 14)
     mult = rshr(a2[:, None] * np.asarray(eC, I64)[None, :], 34)
     y = clampc(rshr(acc * mult, 22), I32MAX)
     return clampc(np.asarray(xm, I64) + y, I32MAX)
@@ -600,6 +629,7 @@ class Trainer:
             self.st[n] = PR.ParamState(par[n].reshape(1, -1), self.rseed(n), rule, f=16)
         self.t = 0
         self.last = {}
+        self.thr = None         # (NL, F^2) pair thresholds of the forward's cube (sparse_pairs; inference), or None
 
     def set_gain(self, name, value):
         """The trainer's set_gain=NAME:VALUE: every entry of gain `name` = round(value 2^16), fresh rule state."""
@@ -643,7 +673,7 @@ class Trainer:
         tape = []
         for l in range(cfg.NL):
             L = {"x": x}
-            hq, ha, _ = RT.inorm(x, self.g(f"{l}.ga"))
+            hq, ha, _ = RT.inorm(x, self.g(f"{l}.ga"), cfg.D0)
             L["hq"], L["ha"] = hq, ha
             qkv = lin(hq, ha, self.W8(f"{l}.qkv"), self.e(f"{l}.qkv"), 20, QKV_MAX)
             q = rope(qkv[:, :D], cfg, self.table)
@@ -655,15 +685,15 @@ class Trainer:
             L["o8"], L["ao"] = o8, ao
             xm = lin(o8, ao, self.W8(f"{l}.o"), self.e(f"{l}.o"), 16, I32MAX, res=x)
             L["xm"] = xm
-            mq, ma, _ = RT.inorm(xm, self.g(f"{l}.gm"))
+            mq, ma, _ = RT.inorm(xm, self.g(f"{l}.gm"), cfg.D0)
             L["mq"], L["ma"] = mq, ma
             p = lin(mq, ma, self.W8(f"{l}.xy"), self.e(f"{l}.xy"), 16, P_MAX)
             c8, ac, nn = codes(p, cfg)
             xy, axy = pair(c8, ac, cfg)
             L.update(p=p, c8=c8, ac=ac, n=nn, xy=xy, axy=axy)
-            x = cube(xy, axy, self.W8(f"{l}.C"), self.e(f"{l}.C"), xm, cfg)
+            x = cube(xy, axy, self.W8(f"{l}.C"), self.e(f"{l}.C"), xm, cfg, None if self.thr is None else self.thr[l])
             tape.append(L)
-        fq, fa, _ = RT.inorm(x, self.g("gf"))
+        fq, fa, _ = RT.inorm(x, self.g("gf"), cfg.D0)
         logits = lin(fq, fa, self.W8("E"), self.e("E"), 16, I32MAX)
         lv, dl = masked_loss(logits, tgt)
         return dict(layers=tape, x=x, fq=fq, fa=fa, logits=logits, loss=lv, dlogits=dl, img=img)
@@ -680,9 +710,9 @@ class Trainer:
         dh = lin_dx(f["dlogits"], self.e("E"), self.W8("E"), se, ctr(jh, 0))
         if tr:
             G["E"] = lin_dw(f["dlogits"], f["fa"], f["fq"], 24, se, ctr(jh, 1))
-        dx, dg = B.inorm_bwd(f["x"], self.g("gf"), dh)
+        dx, dg = B.inorm_bwd(f["x"], self.g("gf"), dh, cfg.D0)
         G["gf"] = satc(dg)
-        S = sqd(D)
+        S = sqd(cfg.D0)
         for l in reversed(range(cfg.NL)):
             L = f["layers"][l]
             j = 4 * l
@@ -694,7 +724,7 @@ class Trainer:
             dhm = lin_dx(dp, self.e(f"{l}.xy"), self.W8(f"{l}.xy"), se, ctr(j + 2, 0))
             if tr:
                 G[f"{l}.xy"] = lin_dw(dp, L["ma"], L["mq"], 24, se, ctr(j + 2, 1))
-            dxb, dg = B.inorm_bwd(L["xm"], self.g(f"{l}.gm"), dhm)
+            dxb, dg = B.inorm_bwd(L["xm"], self.g(f"{l}.gm"), dhm, cfg.D0)
             G[f"{l}.gm"] = satc(dg)
             dx = satc(dx + dxb)
             # attention: xm = x + O Wo^T
@@ -707,7 +737,7 @@ class Trainer:
             dha = lin_dx(dqkv, self.e(f"{l}.qkv"), self.W8(f"{l}.qkv"), se, ctr(j, 0))
             if tr:
                 G[f"{l}.qkv"] = lin_dw(dqkv, L["ha"], L["hq"], 24, se, ctr(j, 1))
-            dxb, dg = B.inorm_bwd(L["x"], self.g(f"{l}.ga"), dha)
+            dxb, dg = B.inorm_bwd(L["x"], self.g(f"{l}.ga"), dha, cfg.D0)
             G[f"{l}.ga"] = satc(dg)
             dx = satc(dx + dxb)
         if tr:

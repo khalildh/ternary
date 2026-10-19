@@ -79,7 +79,8 @@ Paste into agent instructions:
 > worktree (`--quick` while iterating; the full run takes about a minute on an idle machine).
 > If `data/` is missing, run `ln -s /Volumes/PRO-G40/Code/ternary/data data` first and don't
 > commit the symlink. Every step must be PASS or SKIP; include the final `RESULT:` line and any
-> `WARN regression` lines in your report. Never push, and never merge into `main` yourself: the
+> `WARN regression` lines in your report. Push your own branch so the work is not lost with the
+> worktree or container, but never push to `main`, and never merge into `main` yourself: the
 > merger runs the full check on `main` after each merge. If you change the output of
 > `examples/forward.tern` on purpose, regenerate `tests/data/forward_tokens_ref.npy` from the
 > interpreter and say so.

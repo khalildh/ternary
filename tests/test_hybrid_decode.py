@@ -103,8 +103,9 @@ def test_compiled(exe, ckpt, tmp_path, dev, rows):
 
 
 # a prompt past 256 positions (RoPE beyond the window T): the GPU attention's threads take several cached positions
-# each; the decoder's logits == the training forward's. Interpreted 270 positions (tmax 300), compiled 1000 (tmax
-# 1024, the matrix-vector step's limit)
+# each; the decoder's logits == the training forward's. Interpreted 270 positions (tmax 300; from 265 positions the
+# attention split into chunks, split=264: two chunks in the kernels' simulation), compiled 1000 (tmax 1024, dn_attn's
+# most positions)
 @pytest.mark.parametrize("how", ["interp", "compiled"])
 def test_long_context(ckpt, tmp_path, request, how):
     if how == "interp" and request.node.callspec.id != "kvq4-interp":
@@ -113,11 +114,97 @@ def test_long_context(ckpt, tmp_path, request, how):
     toks = [(i * 37 + 11) % 70 for i in range(n)]
     cmd = ["uv", "run", "python", "-m", "tern", str(PROG)] if how == "interp" else [str(request.getfixturevalue("exe"))]
     pre = tmp_path / "long"
-    out = run([*cmd, str(ckpt), "ids=" + ",".join(map(str, toks)), f"tmax={tmax}", f"check={pre}", "rows=1"],
+    extra = ["split=264"] if how == "interp" else []
+    out = run([*cmd, str(ckpt), "ids=" + ",".join(map(str, toks)), f"tmax={tmax}", f"check={pre}", "rows=1", *extra],
               env={"TERN_DEVICE": "gpu"})
     assert "decoder == training forward: true" in out, out
     cfg, par = HD.load_params(str(ckpt))
     assert np.array_equal(np.load(f"{pre}_dec.npy"), HD.train_logits(cfg, par, toks))
+
+
+LONG = [(i * 37 + 11) % 70 for i in range(1100)]
+_ref_cache = {}
+
+
+def ref_dec(ckpt, toks, tmax, yarn=0):
+    """The reference decoder's logits (T, V) of row 0 (tmax positions; yarn: YaRN's RoPE for that target length)."""
+    key = (str(ckpt), tuple(toks), tmax, yarn)
+    if key not in _ref_cache:
+        cfg, par = HD.load_params(str(ckpt))
+        dec = HD.Decoder(cfg, par, tmax=tmax, yarn=yarn)
+        _ref_cache[key] = np.stack([dec.step([t])[0] for t in toks])
+    return _ref_cache[key]
+
+
+def dec_logits(cmd, ckpt, tmp_path, dev, toks, extra):
+    pre = tmp_path / "dec"
+    out = run([*cmd, str(ckpt), "ids=" + ",".join(map(str, toks)), f"check={pre}", *extra], env={"TERN_DEVICE": dev})
+    assert "(agree: true)" in out, out
+    return np.load(f"{pre}_dec.npy")
+
+
+# past 1024 positions (dn_attn's threadgroup memory; the training forward is bounded to T <= 1024, so the reference
+# decoder is the oracle): the GPU attention split into chunks of 256 positions (attn_split) in the matrix-vector step
+# (1 and 6 rows) and the GPU step (33 rows: the cache as words, attn_split at every position); the CPU's tensor code
+@pytest.mark.parametrize("dev,rows", [("cpu", 1), ("gpu", 1), ("gpu", 6), ("gpu", 33)])
+def test_past_1024(exe, ckpt, tmp_path, dev, rows):
+    got = dec_logits([str(exe)], ckpt, tmp_path, dev, LONG, ["tmax=1200", f"rows={rows}"])
+    assert np.array_equal(got, ref_dec(ckpt, LONG, 1200))
+
+
+# the split attention at short contexts (split=N: from N + 1 positions), against the training forward: one chunk
+# (split=4), up to three (split=1, 600 positions)
+@pytest.mark.parametrize("n,split,rows", [(12, 4, 1), (12, 4, 5), (600, 1, 1)])
+def test_split_attention(exe, ckpt, tmp_path, n, split, rows):
+    toks = LONG[:n]
+    pre = tmp_path / "sp"
+    out = run([str(exe), str(ckpt), "ids=" + ",".join(map(str, toks)), f"tmax={max(n, 16)}", f"check={pre}",
+               f"rows={rows}", f"split={split}"], env={"TERN_DEVICE": "gpu"})
+    assert f"{rows} rows (agree: true): decoder == training forward: true" in out, out
+
+
+# YaRN's RoPE (rope=yarn yarn=64: 4 x the window T = 16): q and k tables of their own (tern/intref_hybrid_decode.py
+# rope_tables), == the reference decoder on the CPU, the matrix-vector step (dn_attn; split=8: attn_split), the GPU
+# step (33 rows: rope_tern with q's table); the default table is unchanged (test_compiled)
+@pytest.mark.parametrize("dev,extra", [("cpu", []), ("gpu", []), ("gpu", ["split=8"]), ("gpu", ["rows=33"])])
+def test_yarn(exe, ckpt, tmp_path, dev, extra):
+    toks = LONG[:40]
+    want = ref_dec(ckpt, toks, 64, yarn=64)
+    assert not np.array_equal(want, ref_dec(ckpt, toks, 64))
+    got = dec_logits([str(exe)], ckpt, tmp_path, dev, toks, ["tmax=64", "rope=yarn", "yarn=64", *extra])
+    assert np.array_equal(got, want)
+
+
+def test_yarn_interpreter(ckpt, tmp_path, request):
+    if request.node.callspec.id != "kvq4":
+        pytest.skip("interpreted on the kvq4 checkpoint only")
+    toks = LONG[:20]
+    interp = ["uv", "run", "python", "-m", "tern", str(PROG)]
+    for dev, extra in (("cpu", []), ("gpu", ["split=8"])):
+        got = dec_logits(interp, ckpt, tmp_path, dev, toks, ["tmax=32", "rope=yarn", "yarn=32", *extra])
+        assert np.array_equal(got, ref_dec(ckpt, toks, 32, yarn=32)), dev
+
+
+def test_yarn_table():
+    """YaRN's tables at the d768 checkpoints' shape (DH 96, T 1024): the reference's (ctxlen.py's numpy expressions)."""
+    import math
+    DH, T0 = 96, 1024
+    for L in (2048, 4096):
+        hd = DH // 2
+        th = np.array([math.exp(-float(2 * j) / DH * math.log(10000.0)) for j in range(hd)])
+        s = L / T0
+        r = T0 / (2 * math.pi / th)
+        g = np.clip((r - 1) / (32 - 1), 0, 1)
+        th = (1 - g) * th / s + g * th
+        mag = (0.1 * math.log(s) + 1) ** 2
+        tk, tq = HD.rope_tables(L, DH, T0, L)
+        for p in (0, 1, 7, 1023, 1024, L - 1):
+            a = float(p) * th
+            assert [round(math.cos(x) * 16384.0) for x in a] == list(tk[p, :, 0])
+            assert [round(math.sin(x) * 16384.0) for x in a] == list(tk[p, :, 1])
+            assert [round(math.cos(x) * 16384.0 * mag) for x in a] == list(tq[p, :, 0])
+            assert [round(math.sin(x) * 16384.0 * mag) for x in a] == list(tq[p, :, 1])
+    assert np.array_equal(HD.rope_tables(64, DH, T0)[1], IH.rope_table(64, DH))
 
 
 KCHECK = ROOT / "tests" / "hybrid_decode_kernels_check.tern"

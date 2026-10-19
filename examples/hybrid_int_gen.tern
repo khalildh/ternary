@@ -7,9 +7,15 @@
 #   n=64                      new tokens per row (fewer when the context fills)
 #   temp=0.8 topk=40 seed=1   the integer sampler (temp parsed to Q16; temp=0: greedy)
 #   rows=1                    sequences decoded together (same prompt, the PRNG's element `row` each)
-#   tmax=T                    the cache's positions (default: the trained window T)
+#   tmax=T                    the cache's positions (default: the trained window T; any length, the memory permitting)
+#   rope=yarn yarn=L          YaRN's RoPE table for the target length L (default L = tmax; docs/integer_hybrid.md
+#                             "Long contexts"); default rope=plain: the trained table, extrapolated past T
+#   sparse=THR.npy            sparse pairs: the cube's pair thresholds (NL, F^2) int64 (docs/integer_hybrid.md
+#                             "Sparse pairs"; the check's training forward uses them too)
 #   check=PREFIX              the prompt's logits from the decoder (PREFIX_dec.npy) and the training forward
-#                             (PREFIX_train.npy, examples/hybrid_int_model.tern logits), compared; no sampling
+#                             (PREFIX_train.npy, examples/hybrid_int_model.tern logits), compared; no sampling. Past
+#                             1024 positions (the training forward's bound) or with rope=yarn only PREFIX_dec.npy
+#   split=N                   (tests) the GPU decoder's attention split into chunks from N positions (default 1024)
 #   stop=0                    ids that end a row (default 0, <|endoftext|>; not printed); stop=-1: none
 #   stream=1                  the chat harness's protocol (chat/engine.py): `prefill <n> <ms>`, `t <id>` per token
 #                             (row 0), `end <stop | max | length> <n> <ms>`
@@ -55,8 +61,15 @@ if len(argv) < 1 {
 let CK = argv[0]
 let c = Dec.load_cfg(opt("cfg", CK + "/.."))
 let P = Dec.load_params(c, CK)
+if opt("sparse", "") != "" { Dec.load_sparse(c, opt("sparse", "")) }
 let R = parse_int(opt("rows", "1"))
 let TMAX = parse_int(opt("tmax", str(c.T)))
+let YARN = 0
+if opt("rope", "plain") == "yarn" {
+    YARN = parse_int(opt("yarn", str(TMAX)))
+} else if opt("rope", "plain") != "plain" {
+    panic(format("rope={}: plain or yarn", opt("rope", "")))
+}
 
 let tk_list = []
 fn tokenizer() {
@@ -73,7 +86,8 @@ if opt("ids", "") != "" {
 let L = len(prompt)
 if L > TMAX { panic(format("the prompt ({} tokens) is longer than the context ({})", L, TMAX)) }
 
-let D = Dec.new(c, P, R, TMAX, GPU)
+let D = Dec.new_rope(c, P, R, TMAX, GPU, YARN)
+if opt("split", "") != "" { Dec.set_split(D, parse_int(opt("split", ""))) }
 
 fn row_ids(t) -> tensor[int64, 1] {
     let v = []
@@ -92,8 +106,13 @@ if opt("check", "") != "" {
         for r in 1..R { rows_agree = rows_agree & lg[r] == lg[0] }
     }
     let t1 = clock_ns()
-    let tl = Dec.train_logits(c, P, tensor(prompt, "int64"), GPU)
     save_tensor(pre + "_dec.npy", out)
+    if L > 1024 | YARN > 0 {
+        print(format("check {} positions, {} rows (agree: {}): decoder logits saved (decode {} ms, device {})", L, R,
+                     rows_agree, (t1 - t0) / 1000000, env("TERN_DEVICE")))
+        exit(0)
+    }
+    let tl = Dec.train_logits(c, P, tensor(prompt, "int64"), GPU)
     save_tensor(pre + "_train.npy", tl)
     print(format("check {} positions, {} rows (agree: {}): decoder == training forward: {} (decode {} ms, device {})",
                  L, R, rows_agree, out == tl, (t1 - t0) / 1000000, env("TERN_DEVICE")))

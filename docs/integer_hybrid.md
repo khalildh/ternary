@@ -249,6 +249,13 @@ At the 1024-token config (d768 L12 F80, V 32768, batch 4 x 1024) 7 alternating 4
 d768 trainer sharing the GPU, gave ms / step (steps 10-40) min / median 1079 / 2176 (CQ 45) vs 1218 / 1959 (CQ 127):
 too noisy to measure; one step of it (2 layers) equals the reference bit for bit with either CQ.
 
+## Base width (D0)
+
+cfg.npy's 11th entry D0 (absent or 0: D; `Cfg`, `cfg_of`) replaces D as the RMSNorms' mean-square divisor (forward and
+the backward's mean) and in the cube's √D (SQD = isqrt(D0 << 28)): a model whose residual stream was zero-padded from
+width D0 to D (`grow --dmodel`, [grow.md](grow.md)) computes the source's integers. Every path takes it (the spec, the
+tensor code, the gpu kernels `norm_fwd` / `norm_bwd` / `dn_norm`, the decoder); with D0 = D nothing changes.
+
 ## Implementations
 
 **Tensor code (CPU)**: the spec's operations as tern tensor ops (`int8 @ int8` exact products, fused elementwise
@@ -348,6 +355,7 @@ Text from a checkpoint, integers only, one token per step with a cache of the te
 uv run python -m tern.compiler examples/hybrid_int_gen.tern -o build/hybrid_int_gen
 ./build/hybrid_int_gen runs/hybrid-int-d192-10m/step_04883 text="Once upon a time" n=100 temp=0.8 topk=40 seed=1 rows=4
 ./build/hybrid_int_gen runs/hybrid-int-d192-10m/step_04883 ids=0,412,9 check=/tmp/c   # decoder vs training forward
+./build/hybrid_int_gen $CK tokenizer=data/mix/tokenizer.json text="..." tmax=4096 rope=yarn   # long context, YaRN RoPE
 uv run python -m chat --model runs/hybrid-int-d384-10m/step_04883                    # the chat harness (docs/chat.md)
 ```
 
@@ -365,7 +373,7 @@ position fused with the scores, integer softmax and P·v̂ over the cache, the l
 and head), `dn_cube` (the codes on the levels −CQ..CQ, then the cube's product); the sampler runs on the GPU too (`dn_sample`, greedy or
 top-k ≤ 1024: a radix select of the k-th logit), so up to 16 steps go in one GPU batch and only the token ids are read
 back. From 33 rows: the trainer's GEMM kernels plus `kv_put` and `dec_attn` (and, when the matrix-vector step can't run
-— Tmax > 1024 or D > 1024 — below 16 rows `cube_dec`).
+— D > 1024 — below 16 rows `cube_dec`). Contexts past 1024 positions: "Long contexts" below.
 
 **The sampler** (integers; `Dec.sample`): temperature tq in Q16 (`temp=0.8` is parsed to 52429 with integers; 0:
 greedy, the first maximum), top-k (0: all): over the k largest logits (ties in index order)
@@ -380,6 +388,51 @@ rows: both GPU paths; 1000 positions), also with codeq 45 and V = 9000; `tests/h
 the sampled tokens equal the reference's for the same seed. On the 10M checkpoints: a full 256-token window of
 TinyStories valid, d192 and d384, CPU and GPU, decoder == training forward == `tern/intref_hybrid_decode.py`; sampled
 ids (d192, 3 rows, temp 0.8, top-k 40) == the reference's; the chat backends (compiled, `ref`) give the same reply.
+
+**Long contexts** (`tmax=` past 1024, any length: the cache's memory is the limit). The forward is exact at any T
+(the attention's sums and the integer softmax hold for longer rows, the bounds above; `Cfg`'s T ≤ 1024 bounds the
+training backward), so the decoder runs any `tmax`; the training forward does not (`check=` past 1024 positions saves
+only the decoder's logits). `dn_attn` keeps a (row, head)'s scores in threadgroup memory (1024 int64), and so did
+`dec_attn`: the matrix-vector step used to stop at Tmax ≤ 1024, and longer caches fell back to the GPU step (7x slower
+at 1025, and past 1024 positions its `dec_attn` wrote beyond its threadgroup array). Now the attention over L > 1024
+positions runs split into chunks of 256 (`attn_split`, four dispatches per layer): `dn_asc` (threadgroups per chunk ×
+row and head: q's RoPE, the chunk's scores into a buffer (R H, Tmax) and its maximum; the chunk holding the step's
+position also does `dn_attn`'s RoPE, quantization and cache write of it), `dn_asm` (per row and head: the maximum m and
+S = Σ iexp(s − m)), `dn_apv` (per chunk: p_j s'_j by the exact division and the chunk's Σ (p_j s'_j) n'_j, int64),
+`dn_aout` (the chunks' sum, rshr 11, the counted clamp). Integer sums are order-free, so the logits are `dn_attn`'s
+bit for bit. Up to 1024 positions the step is unchanged (`dn_attn`); the GPU step (33+ rows) with Tmax > 1024 keeps
+the cache as words too and runs `attn_split` at every position. Prompt processing is the same step per token in one
+GPU batch, so it is fast at long T as well. Memory per row: the cache 2 · NL · Tmax · (D + 4H) bytes (d768 L12: 37 KB
+per position, 300 MB at 8192) plus the scores 8 H Tmax bytes.
+
+RoPE past the trained window: the plain table extrapolates; `rope=yarn yarn=L` (default L = `tmax`) uses YaRN's
+table for a target length L (`tern/intref_hybrid_decode.py` `rope_tables`, the same floats in `Dec.new_rope`): θ_j =
+10000^(−2j/DH), s = L / T, r_j = T / (2π / θ_j), g_j = clip((r_j − 1) / 31, 0, 1), θ'_j = (1 − g_j) θ_j / s + g_j θ_j
+(the fast dimensions kept, the slow ones interpolated); k uses round(cos / sin(p θ'_j) · 16384) (Q14, as the plain
+table), q the same angles with magnitude 16384 (0.1 ln s + 1)² (the attention temperature, on q only: k is quantized
+per head vector). q and k then have tables of their own (`rope_tern` / `dn_attn` / `dn_asc` take both; the default
+passes one table twice and is unchanged).
+
+Tests (`tests/test_hybrid_decode.py`): 1100 positions on the small models, CPU and GPU (1, 6 and 33 rows) == the
+reference decoder; the split attention at short contexts (`split=N`, one to three chunks) == the training forward,
+compiled and in the kernels' simulation; YaRN on the CPU, both GPU attentions and the GPU step == the reference, and
+its tables at DH 96 == the expressions it was specified by. By hand on `runs/mix-d768-l12-v3-decay100m/step_268556`:
+the GPU decoder's logits at all 1300 positions of a valid.bin prompt (tmax 1400) == the reference decoder's, and with
+`rope=yarn yarn=4096` at 1100 positions.
+
+Speed on that checkpoint (one row, greedy, 128 new tokens, `tmax` = prompt + 128; M-series GPU, a shared machine:
+±10 %); before, contexts past 1024 ran the GPU step, whose output past 1024 positions was garbage ("civil civil ..."):
+
+| prompt (tmax) | before: prompt, generation | now: prompt, generation |
+|---|---|---|
+| 880 (1024) | 1.6 s, 434-455 tok/s | 1.6-1.7 s, 421-450 tok/s (the same kernels) |
+| 900 (1028) | 10.4 s, 65 tok/s | 1.8 s, 399 tok/s |
+| 1900 (2028) | 28.9 s, 44 tok/s | 4.0 s, 414 tok/s |
+| 3900 (4028) | 287 s (87.7 s in an earlier run), 27 tok/s | 9.2 s, 350 tok/s |
+| 8000 (8192) | — | 22.7 s, 260 tok/s |
+
+(`split=256` runs the split attention from 257 positions: at 880-1008 positions ~5-10 % more tokens/s than `dn_attn`,
+so the crossover could move below 1024.)
 
 **KV cache per token** (all 4 layers, one sequence; the 10M checkpoints are KVQ 1; with KVQ 4 the int8 storage is
 the same and packed levels take 4 bits):
@@ -416,3 +469,47 @@ Samples (prompt "Once upon a time, there was a little dog named Max.", temp 0.8,
 > d384: Max loved to play in the park. One day, Max saw a big tree with a big, red ball. Max wanted to run to the
 > ball, but the ball was stuck in a tree. He asked his friend, a small bird. The bird said, "Hi, Max! Do you want to
 > help me?" ...
+
+### Sparse pairs
+
+An inference option: drop the weak pair activations of the triadic FFN before the cube's C product. Thresholds
+`thr` (NL, F²) int64, one per layer and pair, in a `.npy` file (e.g. made by `bilinear/sparsity.py`); pair k of a
+token at layer l is **kept iff |xy_k| · a_xy ≥ thr[l, k]** (an int64 compare: |xy| ≤ CQ², a_xy ≤ 2⁴⁰ / CQ², so the
+product fits), otherwise xy_k := 0 before acc = xy · C8ᵀ; everything else is unchanged. Thresholds of zeros keep every
+pair and give the dense integers bit for bit. The reference is `tern/intref_hybrid.py` `sparse_pairs` (`cube(...,
+thr)`, `Trainer.thr`, `intref_hybrid_decode.Decoder(thr=)`, `train_logits(thr=)`, `--sparse`).
+
+```sh
+./build/hybrid_int_gen CKPT text="Once upon a time" n=200 sparse=sparse_thr.npy          # decoding
+./build/modelbench_hybrid CKPT --sparse sparse_thr.npy ...                                # the benchmarks
+uv run python -m bench.run CKPT --sparse sparse_thr.npy                                   # suite + chat checks
+```
+
+`sparse=` (or `Dec.load_sparse` / `HM.set_sparse`) applies to every forward and decoder of the run, so the decoder
+stays bit for bit the training forward (`check=` compares the two with the thresholds). Where the zeroing happens:
+
+- **GPU decoder below 33 rows** (`mv_step`; what modelbench's decoder, `hybrid_int_gen` and the chat checks run): `dn_cube` is
+  replaced by three dispatches per layer. `dn_pairs` (a threadgroup per row) computes the codes and a', then lists the
+  kept pairs (xy ≠ 0 and above the threshold) in index order: k and xy. `dn_cube_sp` reads, for each listed k, row k
+  of a transposed copy C8ᵀ (F² × D, packed once as int32 words of 4 outputs: one 768-byte row per kept pair at d768)
+  and accumulates xy_k · C8ᵀ[k, :] (threadgroups over 32 words of outputs × 16 splits of the list × rows; int64
+  partial sums), `dn_cube_sp_epi` adds the 16 partials and applies the cube's epilogue. Only the kept rows of C8ᵀ are
+  read; the dense packed C is not kept (the same memory).
+- **CPU decoder** (T = 1 contexts): `take_wsum` over the kept rows of C8ᵀ (made when first used).
+- **Scores / the training forward** (`HM.logits`, modelbench's `score`): the pairs are zeroed (CPU: in the pair
+  code; GPU: `pair_mask` on the GEMM's half-precision pair code) and the GEMM stays dense: the same integers, no
+  speedup; this path is for the quality numbers.
+- **GPU decoder from 33 rows** (or D > 1024): `pair_mask` + the trainer's cube GEMM.
+
+Integer sums are exact and order-free, so the sparse product equals the dense product with the pairs zeroed, bit for
+bit (`tests/test_hybrid_sparse.py`: the reference decoder == training forward with thresholds; interpreter (tensor
+code and kernel simulation) and compiled CPU / GPU (1-33 rows, Tmax > 1024) == the reference; zeros == dense;
+modelbench's losses and decoder consistency; the chat backends; 6 tokens of the d768 L12 F80 checkpoint
+`runs/mix-d768-l12-v3-decay100m/step_268556` with `TERN_SPARSE_CKPT`).
+
+**Expected speed** (by memory traffic, not measured): a d768 L12 F80 step reads ~114 MB of int8 weights (per layer
+qkv 1.77 MB, o 0.59, xy 0.12, C 4.92; the head 25 MB), the C products 59 MB of it (52 %). Keeping a share f of the
+pairs reads f · 59 MB plus ~3 MB of overhead (thresholds, partial sums), so a bandwidth-bound step would take
+~0.77x the bytes at 50 % sparsity (~1.3x tokens/s) and ~0.64x at 75 % (~1.55x). One row is partly latency
+(~85 dispatches, now ~110), so expect less: roughly 1.1-1.25x and 1.3-1.5x. Each row reads its own kept rows, while
+the dense step reads C once per 4 rows: with R ≥ 4 rows sparse pays only below f ≈ 1/4.

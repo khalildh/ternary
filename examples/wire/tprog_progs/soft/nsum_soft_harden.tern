@@ -1,0 +1,34 @@
+# `nsum_soft` (examples/wire/tprog_models/nsum_soft.txt, soft attention) decompiled by
+# examples/wire/tprog_soft.tern, strategy `harden` (docs/wire_transformer_programs.md, "Soft attention").
+# Generated: do not edit. examples/wire/tprog_soft_verify.tern runs it against the model on every input.
+
+fn program(tok: list[int]) -> list[int] {
+    let n = len(tok)
+    let pos: list[int] = []
+    for i in 0..n { push(pos, i) }
+    # layer 1 copy head: each query copies tok from the first key with pos[k] == pos[q] - 1
+    let copy0: list[int] = []
+    for q in 0..n {
+        let j = 0
+        for k in 0..n {
+            if pos[k] == pos[q] - 1 {
+                j = k
+                break
+            }
+        }
+        push(copy0, tok[j])
+    }
+    # readout: out = 3 - copy0[q], except at 1 combination of its variables
+    # the trit weights behind it: 4 ReGLU units and the readout (class = the first top logit)
+    #   u1 = (1) * relu(2 * [copy0 == 2])
+    #   u3 = (1) * relu(2 * [copy0 == 1])
+    #   logit[1] = + u1
+    #   logit[2] = + u3
+    let out: list[int] = []
+    for q in 0..n {
+        let y = 3 - copy0[q]
+        if copy0[q] == 0 { y = 0 }
+        push(out, y)
+    }
+    return out
+}

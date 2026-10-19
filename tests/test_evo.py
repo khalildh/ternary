@@ -216,6 +216,194 @@ def test_rl_policy_gradient_and_envs():
         assert r.shape == (2, 3) and n > 0
 
 
+# ---------------------------------------------------------------- readout credit (examples/evo_boost.tern)
+
+BOOST = ROOT / "examples" / "evo_boost.tern"
+# steps hidden batch eta gamma mshift seed: small, with a gain high enough that trits move
+BOOST_SETTINGS = dict(steps=10, hidden=16, batch=24, eta=40000, gamma=100, mshift=3, seed=3)
+
+
+def boost_argv(data, prefix):
+    s = BOOST_SETTINGS
+    return [str(s[k]) for k in ("steps", "hidden", "batch", "eta", "gamma", "mshift", "seed")] + \
+        [str(prefix), str(data)]
+
+
+@pytest.fixture(scope="module")
+def boost_reference(data):
+    from evo import boost
+    s = BOOST_SETTINGS
+    x, y = np.load(data / "xtr.npy"), np.load(data / "ytr.npy")
+    bo = boost.Boost(x, y, H=s["hidden"], B=s["batch"], ETA=s["eta"], GAMMA=s["gamma"], MSHIFT=s["mshift"],
+                     seed=s["seed"])
+    lines, total = [], 0
+    for t in range(s["steps"]):
+        loss, flips = bo.step()
+        total += flips
+        lines.append(f"step {t} loss {loss} flips {flips}")
+    xt, yt = np.load(data / "xte.npy"), np.load(data / "yte.npy")
+    lines.append(f"test {bo.correct(xt, yt)} / {len(yt)}")
+    assert total > 0, "the settings should move some trits"
+    return "\n".join(lines) + "\n", bo
+
+
+def test_boost_interpreted_matches_numpy(data, boost_reference, tmp_path):
+    r = subprocess.run([sys.executable, "-m", "tern", str(BOOST), *boost_argv(data, tmp_path / "i")],
+                       capture_output=True, text=True, timeout=600, cwd=ROOT)
+    assert r.returncode == 0, r.stderr
+    check(r.stdout, str(tmp_path / "i"), boost_reference)
+
+
+@needs_arm64
+def test_boost_compiled_matches_numpy(data, boost_reference, tmp_path):
+    exe = tmp_path / "evo_boost"
+    build(BOOST.read_text(), exe, BOOST)
+    r = subprocess.run(["perl", "-e", "alarm 120; exec @ARGV", str(exe), *boost_argv(data, tmp_path / "c")],
+                       capture_output=True, text=True, timeout=180, cwd=ROOT)
+    assert r.returncode == 0, r.stderr
+    check(r.stdout, str(tmp_path / "c"), boost_reference)
+
+
+def test_boost_credit_is_the_subgradient():
+    """The measured credits (moves of +-1, central differences) equal the hinge loss's subgradient from a
+    backward pass, except where a move crosses a kink of the loss."""
+    from evo import boost
+    rng = np.random.default_rng(2)
+    x, y = rng.integers(0, 128, (64, 784)), rng.integers(0, 10, 64)
+    bo = boost.Boost(x, y, H=32, B=64, MSHIFT=3)
+    pre, h, z = bo.forward(bo.x)
+    (gz, gp), (bz, bp) = bo.credits(pre, h, z, bo.y), bo.backprop(pre, h, z, bo.y)
+    assert np.array_equal(gz, bz)
+    assert (gp != bp).mean() < 0.01 and np.abs(gp).max() > 0
+
+
+def test_deep_boost_credits_and_step():
+    """evo/deep.py --method boost: with ReLU and a tiny move, a unit's measured credit equals the derivative of
+    its head's readout loss, and a head's measured credit equals the loss's derivative at its raw outputs; a
+    step (trit activations, own and shared heads, 1-3 layers) keeps every weight and head ternary."""
+    import argparse
+    from evo import deep
+    from evo.ternary_evo import TEMP, standardize, std_backward
+    rng = np.random.default_rng(0)
+    x, y = rng.random((16, 784)), rng.integers(0, 10, 16)
+    W, R = rng.normal(0, 1, (784, 32)), rng.normal(0, 1, (32, 10))
+    pre, _ = standardize(x @ W)
+    h = deep.act(pre, "relu")
+    g, zr = deep.unit_credit(pre, h, R, y, "relu", 1e-5)
+    zs, sdz = standardize(zr)
+    p = np.exp(TEMP * zs - (TEMP * zs).max(-1, keepdims=True))
+    p /= p.sum(-1, keepdims=True)
+    p[np.arange(16), y] -= 1
+    dzr = std_backward(TEMP * p, zs, sdz)
+    assert np.abs(g - (dzr @ R.T) * (pre > 0)).max() < 1e-6 * np.abs(dzr @ R.T).max()
+    assert np.abs(deep.head_credit(zr, y, 1e-5) - dzr).max() < 1e-6 * np.abs(dzr).max()
+    # a move scored further up: the exact loss change of the moved network, by brute force for one unit
+    W2 = rng.normal(0, 1, (32, 32))
+    pre, _ = standardize(x @ W)
+    h = deep.act(pre, "trit")
+    g = deep.reach_credit(pre, h, [W2], R, y, "trit", 0.5, chunk=7)
+    b, j = np.argwhere(g != 0)[0]
+    top = lambda hh: deep.readout_loss(deep.act(standardize(hh @ W2)[0], "trit") @ R, y)[b]
+    hp, hm = h.copy(), h.copy()
+    hp[b, j], hm[b, j] = deep.act(pre[b, j] + 0.5, "trit"), deep.act(pre[b, j] - 0.5, "trit")
+    assert np.isclose(g[b, j], top(hp) - top(hm))
+    assert np.allclose(deep.reach_credit(pre, h, [], R, y, "trit", 0.5), deep.unit_credit(pre, h, R, y, "trit", 0.5)[0])
+    for L, reach in ((1, 0), (2, 0), (3, 0), (3, -1)):
+        for heads in ("own", "shared"):
+            a = argparse.Namespace(method="boost", layers=L, hidden=24, act="trit", heads=heads, delta=0.5,
+                                   std="project", gamma=0.5, tau=0.01, reach=reach)
+            m = deep.Model(a, np.random.default_rng(1))
+            xb, yb = rng.random((9, 784)).astype(np.float32), rng.integers(0, 10, 9)
+            m.step(xb, yb, 0.0)
+            assert m.flips > 0
+            for t in m.T + getattr(m, "R", []):
+                assert set(np.unique(t)) <= {-1, 0, 1}
+
+
+# ---------------------------------------------------------------- all-trit stagewise readout credit (examples/evo_boost_deep.tern)
+
+BOOST_DEEP = ROOT / "examples" / "evo_boost_deep.tern"
+# steps hidden batch eta gamma mshift seed (layers from the parameter): small, with a gain that moves trits
+BOOST_DEEP_SETTINGS = dict(steps=8, hidden=16, batch=24, eta=40000, gamma=100, mshift=2, seed=3)
+
+
+@pytest.fixture(scope="module", params=[(1, "boost", 0, 0, 0), (3, "boost", 0, 0, 0), (3, "bp", 0, 0, 0),
+                                        (3, "boost", 30, 1, 0), (3, "bp", 30, 1, 0), (3, "boost", 30, 0, 5),
+                                        (3, "bp", 30, 0, 5)],
+                ids=["L1", "L3", "L3-bp", "L3-wd-sq", "L3-bp-wd-sq", "L3-q5", "L3-bp-q5"])
+def deep_layers(request):
+    """(layers, method, warmdown %, squared hinge, accumulator bits): readout credit, or the straight-through
+    backprop baseline."""
+    return request.param
+
+
+def boost_deep_argv(data, prefix, layers):
+    s, (L, method, wd, sq, acc) = BOOST_DEEP_SETTINGS, layers
+    return [str(s["steps"]), str(L)] + [str(s[k]) for k in ("hidden", "batch", "eta", "gamma", "mshift", "seed")] + \
+        [str(prefix), str(data), method, "0", "0", str(wd), str(sq), str(acc)]
+
+
+@pytest.fixture(scope="module")
+def boost_deep_reference(data, deep_layers):
+    from evo import boost_deep
+    s = BOOST_DEEP_SETTINGS
+    x, y = np.load(data / "xtr.npy"), np.load(data / "ytr.npy")
+    L, method, wd, sq, acc = deep_layers
+    bo = boost_deep.BoostDeep(x, y, L=L, H=s["hidden"], B=s["batch"], ETA=s["eta"], GAMMA=s["gamma"],
+                              MSHIFT=s["mshift"], seed=s["seed"], method=method, WD=wd, SQ=sq, ACC=acc)
+    lines, total = [], 0
+    for t in range(s["steps"]):
+        loss, flips = bo.step(t * 65536 // s["steps"])
+        total += flips
+        lines.append(f"step {t} loss {loss} flips {flips}")
+    xt, yt = np.load(data / "xte.npy"), np.load(data / "yte.npy")
+    lines.append(f"test {bo.correct(xt, yt)} / {len(yt)}")
+    assert total > 0, "the settings should move some trits"
+    return "\n".join(lines) + "\n", bo
+
+
+def check_deep(text, prefix, reference):
+    want, bo = reference
+    assert text == want
+    for k, W in enumerate(bo.M):
+        assert np.array_equal(np.load(f"{prefix}_m{k}.npy"), W), f"matrix {k}"
+
+
+def test_boost_deep_interpreted_matches_numpy(data, deep_layers, boost_deep_reference, tmp_path):
+    r = subprocess.run([sys.executable, "-m", "tern", str(BOOST_DEEP),
+                        *boost_deep_argv(data, tmp_path / "i", deep_layers)],
+                       capture_output=True, text=True, timeout=600, cwd=ROOT)
+    assert r.returncode == 0, r.stderr
+    check_deep(r.stdout, str(tmp_path / "i"), boost_deep_reference)
+
+
+@needs_arm64
+def test_boost_deep_compiled_matches_numpy(data, deep_layers, boost_deep_reference, tmp_path):
+    exe = tmp_path / "evo_boost_deep"
+    build(BOOST_DEEP.read_text(), exe, BOOST_DEEP)
+    r = subprocess.run(["perl", "-e", "alarm 120; exec @ARGV", str(exe),
+                        *boost_deep_argv(data, tmp_path / "c", deep_layers)],
+                       capture_output=True, text=True, timeout=180, cwd=ROOT)
+    assert r.returncode == 0, r.stderr
+    check_deep(r.stdout, str(tmp_path / "c"), boost_deep_reference)
+
+
+def test_boost_deep_moves_are_the_float_thresholds():
+    """The integer moved trits equal the float model's act(y +- 1/2) on the standardized pre-activation, and the
+    trit activation equals act(y) (deep.py's threshold 1/2), away from exact ties."""
+    from evo import boost_deep, deep
+    rng = np.random.default_rng(5)
+    h, W = rng.integers(0, 128, (40, 784)), rng.integers(-1, 2, (784, 32)).astype(np.int8)
+    c, S, t = boost_deep.Layer.forward(h, W)
+    y = c / np.sqrt(S / 32)
+    H = 32
+    far = H * c * c > S
+    up = (c > 0).astype(np.int64) - (far & (c < 0))
+    dn = (far & (c > 0)).astype(np.int64) - (c < 0)
+    assert np.array_equal(t, deep.act(y, "trit"))
+    assert np.array_equal(up, deep.act(y + 0.5, "trit")) and np.array_equal(dn, deep.act(y - 0.5, "trit"))
+
+
 def test_rl_population_policy_gradient():
     """evo/rl.py hybrid: the population REINFORCE gradient (each member at its own weights, summed) matches
     finite differences of its surrogate under a change shared by all members, and it is zero when every
@@ -306,3 +494,48 @@ def test_rl_compiled_matches_numpy(rl_case, tmp_path):
     r = subprocess.run(["perl", "-e", "alarm 120; exec @ARGV", str(exe), *rl_case[0], str(tmp_path / "c")],
                        capture_output=True, text=True, timeout=180, cwd=ROOT)
     rl_check(r, str(tmp_path / "c"), rl_case)
+
+
+def test_boost_lm_windows_and_credit_with_many_classes():
+    """evo/boost_lm.py: the one-hot windows encode the previous K characters, and with V != 10 classes the
+    unit and head credits of evo/boost_deep.py are still the hinge's exact change under each move."""
+    from evo import boost_deep, boost_lm
+    ids, V = boost_lm.encode("the cat sat on the mat. " * 20)
+    K = 3
+    x, y = boost_lm.windows(ids, K, V)
+    rows = np.array([0, 5, 17])
+    xb = x[rows]
+    assert xb.shape == (3, K * V) and np.array_equal(xb.sum(-1), [K] * 3)
+    for r, b in zip(rows, xb):
+        assert [int(np.flatnonzero(b[k * V:(k + 1) * V])[0]) for k in range(K)] == list(ids[r:r + K])
+    assert np.array_equal(y[rows], ids[rows + K])
+    bo = boost_deep.BoostDeep(x, y, L=2, H=12, B=16, seed=4, C=V)
+    assert bo.M[bo.L].shape == (12, V) and bo.M[bo.L + 1].shape == (12, V)
+    xb, yb = x[np.arange(16)], y[:16]
+    c, S, t = boost_deep.Layer.forward(xb, bo.M[0])
+    R = bo.head(0).astype(np.int64)
+    z, m = t @ R, bo.margin(t)
+    rws = np.arange(16)
+    g = bo.unit_credit(c, S, t, R, yb, m, z)
+    H = 12
+    far = H * c * c > S
+    up = (c > 0).astype(np.int64) - (far & (c < 0))
+    dn = (far & (c > 0)).astype(np.int64) - (c < 0)
+    for j in range(H):
+        Ls = []
+        for mv in (up, dn):
+            tt = t.copy()
+            tt[:, j] = mv[:, j]
+            zz = tt @ R
+            Ls.append(boost_deep.hinge(zz, zz[rws, yb][:, None], m))   # the margin stays the unmoved one
+        assert np.array_equal(g[:, j], Ls[0] - Ls[1]), j
+    gz = bo.head_credit(z, yb, m)
+    for k in range(V):
+        zp, zm = z.copy(), z.copy()
+        zp[:, k] += 1
+        zm[:, k] -= 1
+        want = boost_deep.hinge(zp, zp[rws, yb][:, None], m) - boost_deep.hinge(zm, zm[rws, yb][:, None], m)
+        assert np.array_equal(gz[:, k], want), k
+    for method in ("boost", "bp"):
+        b2 = boost_deep.BoostDeep(x, y, L=2, H=12, B=16, ETA=40000, GAMMA=100, seed=4, method=method, ACC=5, C=V)
+        assert sum(b2.step()[1] for _ in range(4)) > 0

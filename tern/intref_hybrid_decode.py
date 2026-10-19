@@ -14,8 +14,10 @@ key prng_key(seed, ctr), ctr = the position of the drawn token), the token is th
 exceeds u.
 
 CLI: uv run python -m tern.intref_hybrid_decode RUN/step_NNNNN --ids 0,1,2 --n 20 [--temp 0.8 --top-k 40 --seed 1]
+     [--sparse THR.npy]
 """
 
+import math
 import os
 
 import numpy as np
@@ -41,22 +43,58 @@ def load_params(d, cfg=None):
     return cfg, par
 
 
-def train_logits(cfg, par, tok):
-    """The training forward's logits (Q16, (T, V)) of one window tok (T tokens)."""
+def train_logits(cfg, par, tok, thr=None):
+    """The training forward's logits (Q16, (T, V)) of one window tok (T tokens); thr: the cube's pair thresholds
+    (NL, F^2) (H.sparse_pairs) or None (dense)."""
     T = len(tok)
-    c = H.Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, 1, T, cfg.CQ)
+    c = H.Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, 1, T, cfg.CQ, D0=cfg.D0)
     tr = H.Trainer(c, par)
+    tr.thr = thr
     tok = np.asarray(tok, I64)
     return tr.forward(tok, np.zeros(T, I64))["logits"]
 
 
-class Decoder:
-    """R rows (independent sequences, all at the same position) of at most tmax tokens."""
+def rope_tables(tmax, DH, T0, yarn=0):
+    """The RoPE tables (tmax, DH / 2, 2) Q14 of k and of q: yarn = 0 both H.rope_table; yarn = L (the target length)
+    YaRN for a model trained on T0 positions: theta_j = 10000^(-2j / DH), s = L / T0, r_j = T0 / (2 pi / theta_j),
+    g_j = clip((r_j - 1) / 31, 0, 1), theta'_j = (1 - g_j) theta_j / s + g_j theta_j (the high frequencies kept, the
+    low ones interpolated); k: round(cos / sin(p theta'_j) 16384), q: the same angles with magnitude 16384 (0.1 ln s
+    + 1)^2 (the attention temperature, on q only: k is quantized per head vector). In float64 with libm, in this order
+    (examples/hybrid_int_decode.tern rope_tab computes the same floats)."""
+    if yarn <= 0:
+        t = H.rope_table(tmax, DH)
+        return t, t
+    hd = DH // 2
+    s = float(yarn) / float(T0)
+    th = []
+    for j in range(hd):
+        f = math.exp(-float(2 * j) / float(DH) * math.log(10000.0))
+        r = float(T0) / (2.0 * math.pi / f)
+        g = min(max((r - 1.0) / 31.0, 0.0), 1.0)
+        th.append((1.0 - g) * f / s + g * f)
+    u = 0.1 * math.log(s) + 1.0
+    mag = u * u
+    tk = np.zeros((tmax, hd, 2), dtype=I64)
+    tq = np.zeros((tmax, hd, 2), dtype=I64)
+    for p in range(tmax):
+        for j in range(hd):
+            a = float(p) * th[j]
+            c, sn = math.cos(a) * 16384.0, math.sin(a) * 16384.0
+            tk[p, j] = round(c), round(sn)
+            tq[p, j] = round(c * mag), round(sn * mag)
+    return tk, tq
 
-    def __init__(self, cfg, par, rows=1, tmax=None):
+
+class Decoder:
+    """R rows (independent sequences, all at the same position) of at most tmax tokens; thr: the cube's pair
+    thresholds (NL, F^2) int64 (H.sparse_pairs: pairs below them zeroed before the C product), or None (dense);
+    yarn: 0 (the plain RoPE table, extrapolated past T) or the target length of YaRN's table (rope_tables)."""
+
+    def __init__(self, cfg, par, rows=1, tmax=None, thr=None, yarn=0):
         self.cfg, self.R = cfg, rows
+        self.thr = thr
         self.tmax = tmax or cfg.T
-        self.table = H.rope_table(self.tmax, cfg.DH)
+        self.table, self.tableq = rope_tables(self.tmax, cfg.DH, cfg.T, yarn)
         self.W8 = {n: H.w8(par[n]) for n, _, _ in H.mat_names(cfg)}
         self.e = {n: par[n + ".e"] for n, _, _ in H.mat_names(cfg)}
         self.g = {n: par[n] for n in H.gain_names(cfg)}
@@ -66,12 +104,13 @@ class Decoder:
         self.KS, self.VS = np.zeros(shp[:4], np.int32), np.zeros(shp[:4], np.int32)
         self.pos = 0
 
-    def rope_at(self, x):
-        """RoPE of rows (R, D) Q12 at the current position."""
+    def rope_at(self, x, q=False):
+        """RoPE of rows (R, D) Q12 at the current position (q: the queries' table)."""
         cfg = self.cfg
         hd = cfg.DH // 2
         v = x.reshape(self.R, cfg.H, cfg.DH)
-        c, s = self.table[self.pos, :, 0], self.table[self.pos, :, 1]
+        tab = self.tableq if q else self.table
+        c, s = tab[self.pos, :, 0], tab[self.pos, :, 1]
         x1, x2 = v[..., :hd], v[..., hd:]
         o = np.concatenate([H.rshr(x1 * c - x2 * s, 14), H.rshr(x1 * s + x2 * c, 14)], axis=-1)
         return H.clampc(o, H.QKV_MAX).reshape(self.R, cfg.D)
@@ -83,9 +122,9 @@ class Decoder:
         tok = np.asarray(tok, I64).reshape(self.R)
         x = H.embed(self.W8["E"], self.e["E"], tok)
         for l in range(cfg.NL):
-            hq, ha, _ = RT.inorm(x, self.g[f"{l}.ga"])
+            hq, ha, _ = RT.inorm(x, self.g[f"{l}.ga"], cfg.D0)
             qkv = H.lin(hq, ha, self.W8[f"{l}.qkv"], self.e[f"{l}.qkv"], 20, H.QKV_MAX)
-            q = self.rope_at(qkv[:, :D])
+            q = self.rope_at(qkv[:, :D], q=True)
             k = H.kv_quant(self.rope_at(qkv[:, D:2 * D]), self.c)
             v = H.kv_quant(qkv[:, 2 * D:], self.c)
             for z, Tc, Sc in ((k, self.KT, self.KS), (v, self.VT, self.VS)):
@@ -107,12 +146,12 @@ class Decoder:
             O = H.clampc(H.rshr(O, 11).reshape(self.R, D), H.I32MAX)
             o8, ao = H.quant(O)
             xm = H.lin(o8, ao, self.W8[f"{l}.o"], self.e[f"{l}.o"], 16, H.I32MAX, res=x)
-            mq, ma, _ = RT.inorm(xm, self.g[f"{l}.gm"])
+            mq, ma, _ = RT.inorm(xm, self.g[f"{l}.gm"], cfg.D0)
             pp = H.lin(mq, ma, self.W8[f"{l}.xy"], self.e[f"{l}.xy"], 16, H.P_MAX)
             c8, ac, _ = H.codes(pp, cfg)
             xy, axy = H.pair(c8, ac, cfg)
-            x = H.cube(xy, axy, self.W8[f"{l}.C"], self.e[f"{l}.C"], xm, cfg)
-        fq, fa, _ = RT.inorm(x, self.g["gf"])
+            x = H.cube(xy, axy, self.W8[f"{l}.C"], self.e[f"{l}.C"], xm, cfg, None if self.thr is None else self.thr[l])
+        fq, fa, _ = RT.inorm(x, self.g["gf"], cfg.D0)
         self.pos += 1
         return H.lin(fq, fa, self.W8["E"], self.e["E"], 16, H.I32MAX)
 
@@ -182,10 +221,11 @@ def main():
     ap.add_argument("--top-k", type=int, default=0)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--rows", type=int, default=1)
+    ap.add_argument("--sparse", default="", help="the cube's pair thresholds (NL, F^2) .npy (H.sparse_pairs)")
     a = ap.parse_args()
     cfg, par = load_params(a.ckpt)
     ids = [int(x) for x in a.ids.split(",")]
-    dec = Decoder(cfg, par, rows=a.rows)
+    dec = Decoder(cfg, par, rows=a.rows, thr=H.load_thr(a.sparse, cfg) if a.sparse else None)
     for r, o in enumerate(generate(dec, [ids] * a.rows, a.n, a.temp, a.top_k, a.seed)):
         print(r, ",".join(map(str, o)))
 

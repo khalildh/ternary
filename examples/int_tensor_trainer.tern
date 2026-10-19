@@ -53,6 +53,8 @@ fn train(M, cfg, train_path, valid_path, dsilu, out_model, out_state) {
     let CLIP = cfg[18]
     let SCALE_GROUP = cfg[19]
     let SCALE_MIN = cfg[20]
+    let ACC_FRAC = 0                         # trit accumulators' fractional bits (0: whole levels; older cfgs end before it)
+    if len(cfg) > 21 { ACC_FRAC = cfg[21] }
 
     let NL = len(M.layers)
     let N = BS * T
@@ -122,7 +124,7 @@ fn train(M, cfg, train_path, valid_path, dsilu, out_model, out_state) {
         for j in 0..7 {
             let w = packed(lin_of(M.layers[l], j).w)
             push(PW, w)
-            push(states, U.state(w, SEED + (2 + 7 * l + j) * P32))
+            push(states, U.state_frac(w, SEED + (2 + 7 * l + j) * P32, ACC_FRAC))
         }
     }
 

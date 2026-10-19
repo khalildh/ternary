@@ -26,7 +26,7 @@ Per tensor, with gradient g, step t, accumulator level A, trit w, q = τ/T, T = 
 
 | field | type | meaning |
 |---|---|---|
-| `acc` | int8 per weight, −4..4 | the 2-trit accumulator (9 levels; could pack 2 per byte, 81 ≤ 256) |
+| `acc` | int8 per weight, −4..4 | the 2-trit accumulator (9 levels; could pack 2 per byte, 81 ≤ 256); with `frac` F > 0, units of 2⁻ᶠ levels ("Finer accumulators") |
 | `t` | int64 | steps taken |
 | `r2` | u128, Q8 | running mean square of the gradient, EMA without bias correction |
 | `c` | u64, Q32 | the same EMA applied to the constant 1 (bias-correction weight, `1 − βᵗ` in Q32) |
@@ -106,6 +106,72 @@ trit and rounds to the clip either way), so the level arithmetic stays in 32 bit
 
 `update` / `update_fused` return the number of trits that moved; `stats(st)` returns
 `[t, total flips, rms (Q8), K, S]` of the last step, `acc_ints(st)` the levels row-major.
+
+## Finer accumulators (`frac`)
+
+`state_frac(W, seed, F)` (spec: `TrainState(rows, cols, seed, frac=F)`), with F in 0..5, keeps the
+accumulator at F fractional bits: A counts 2⁻ᶠ of a level, in the same int8. The rule is unchanged; only
+step 5's first and last lines change:
+
+    u   = sat32(floor(A·(ONE − gamma) / 2ᶠ) + Δ)
+    r   = lowbias32((i + key) mod 2³²) >> (16 + F)              uniform in [0, 2¹⁶⁻ᶠ)
+    A'  = clip(floor((u + r) / 2¹⁶⁻ᶠ), −4·2ᶠ, min(4·2ᶠ, 127))     stochastic rounding to 2⁻ᶠ of a level
+
+- **F = 0** is the 2-trit format above, bit for bit (`state` is `state_frac(W, seed, 0)`).
+- **F = 5** spans −4…3.97 levels in steps of 1/32.
+- The tern update gives F > 0 its own fused pass, so the F = 0 pass is the same code as before.
+- `queue` passes F to the GPU kernel (`tgpu_trit_update`'s P[5]; tern/gpu/iops.tern `tu_update` and the
+  hand-written tern/metal/iops.metal take it in the parameter block's former padding word, so F = 0 is the old
+  kernel bit for bit). `tests/test_gpu_tu.py` pins the kernel to the CPU update step after step at F = 0, 2, 3, 5:
+  in the interpreter's simulation and the PTX simulator (any machine), and compiled with Metal, plus the batch path
+  `queue` / `finish`, on Apple Silicon. **Until those Metal tests have run on a Mac, treat the Metal side as
+  unverified** (it was written on Linux, docs/research_q1_fine_accumulator.md).
+- `acc_ints` returns the stored values, in units of 2⁻ᶠ levels.
+- `tests/test_ptrit.py` checks F = 5 and F = 2 against the spec: interpreted, and compiled at 1 and 8 threads.
+
+**Why.** In the gradient-free study (docs/neuroevolution.md, round 9), all-trit integer MLPs trained by
+readout credit or by straight-through backprop:
+
+| accumulator | val, 3 trit layers, 1,290 steps |
+|---|---|
+| whole levels (F = 0) | 95.3% |
+| F = 5 | 96.1%, the float optimizer's level |
+
+That gain survived retuning, and it costs no memory: the tern update already stores one byte per weight.
+With floor rounding instead of stochastic rounding, 3–5 fractional bits collapse, because increments
+smaller than a step round away.
+
+**On the LLM trainer.** `HP.acc_frac` (cfg[21], `check_train_int train --acc-frac`) passes F to every
+BitLinear's state. The default is 0. With F > 0 the GPU batch path queues the same kernels with F.
+
+The run that tested it:
+- **Model and data:** the `micro` preset (dim 64, 2 layers, 4,096-token BPE) on a 1.3M-token story corpus
+  from public-domain books (`phase0/books_data.py`; TinyStories was not reachable).
+- **Training:** batch 8 × 128 tokens, 1,000 steps, the trainer's default settings, compiled tern, one
+  thread on x86-64.
+- **Score:** validation loss on 64 windows.
+
+| | F = 0 (2-trit) | F = 5 | trit flips (F = 0 / F = 5) |
+|---|---|---|---|
+| seed 0 | 5.196 | **5.076** | 318k / 36k |
+| seed 1 | 5.164 | **5.059** | 317k / 34k |
+| seed 0, η / 2 | 5.200 | 5.098 | 187k / 11k |
+| seed 0, 2η | 5.170 | 5.084 | 521k / 112k |
+
+- **F = 5 is better by 0.11 nats on both seeds,** at the same time per step: 3–4 times the seed-to-seed
+  difference.
+- **It flips 9× fewer trits.** With whole levels, the stochastic rounding regularly carries an accumulator
+  sitting below the threshold across it, so many flips are noise.
+- **Fewer flips alone do not explain it.** F = 0 at half the gain still flips 5× more and is no better. Its
+  best gain, 2η (5.170), still trails F = 5 at the default η (5.076), which is also F = 5's best of the three.
+
+**Not yet tested:**
+- larger presets and longer runs;
+- the MLX float trainer's `trit2` rule, which has the same whole-level rounding (docs/rounding.md);
+- the GPU kernel for F > 0 on a real Metal device (it exists, see above; checked here only in simulation).
+  F = 0 stays the default until the Metal tests pass on a Mac and a larger run confirms the gain.
+- The float MLX rule with quantized accumulators (`phase0/optim.LatentFree(acc_frac=F)`, `--set acc_frac=F`)
+  exists for the merge experiment (docs/research_q1_fine_accumulator.md); `phase2/train.py`'s `trit2` is unchanged.
 
 ## Where it differs from the float rule
 

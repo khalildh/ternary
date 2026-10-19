@@ -32,6 +32,7 @@ void rt_bq_norm_bwd(const int64_t *x, const int64_t *g, const int64_t *dy, int64
 void rt_bq_dot(const int64_t *a, const int64_t *b, int64_t n, int64_t shift, int64_t *dst, int64_t dst_n, int64_t k);
 void rt_bq_tu_stats(const int64_t *G, int64_t n);
 void rt_bq_tu_update(uint8_t *idx, int64_t idx_n, int8_t *acc, int64_t acc_n, const int64_t *G, int64_t rows,
-                     int64_t cols, int64_t groups, int64_t K, int64_t S, uint32_t key, int32_t decay, int rowmajor);
+                     int64_t cols, int64_t groups, int64_t K, int64_t S, uint32_t key, int32_t decay, int rowmajor,
+                     int frac);
 
 #define BATCH_MAX_N ((int64_t)1 << 31)  // elements a queued elementwise kernel takes (32-bit thread ids)

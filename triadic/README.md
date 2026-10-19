@@ -1026,6 +1026,8 @@ pairs; budget = bits per head relative to a full 16-bit attention cache (`result
 
 ## 36. The recommended architecture: a ternary attention cache next to triadic fact stores (`reason.py --kv-bits 2`)
 
+**Status: provisional** — the recommendation rests on the synthetic CoT two-hop task (seed 0). On real text it has not shown the advantage: at 10M TinyStories tokens the hybrid is 0.19-0.21 nats/token worse than the matched transformer (docs/modelbench.md), and its pruning / relearning benefits (sections 30-31) were not measured on the d768 models (fact writing was: docs/fact_editing.md, with mixed results). See docs/research_status.md.
+
 Section 35's conclusion as a model: attention whose keys and values are ternary (2 bits, trained
 straight-through), with triadic FFNs as the fact store, on the CoT two-hop task (section 28's setup, seed 0),
 then pruning and the relearning attack (sections 30-31). OOD over the evaluations from 4k steps on

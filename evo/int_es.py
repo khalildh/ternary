@@ -18,7 +18,7 @@ Block mode (--units U > 0): only hidden units u0 .. u0 + U - 1 (u0 = g U mod H) 
 over their (784, U) and (U, 10) trits only, children recompute those U columns of the shared x @ W1, and only
 their accumulators move. About 6 times more generations per second, +8.8 points in 3 minutes.
 
-    uv run python evo/int_es.py export --n 10000 --nt 2000          # data/evo/mnist_*.npy for tern
+    uv run python evo/int_es.py export --n 10000 --nt 2000          # data/evo/*.npy for tern (--data DIR)
     uv run python evo/int_es.py run --gens 30 --out runs/evo/int_ref # reference trits + trace
     uv run python evo/int_es.py full --seconds 180 --seed 0          # the same algorithm on all of MNIST
 """
@@ -181,12 +181,12 @@ def main():
     args = ap.parse_args()
     if args.cmd == "export":
         (xtr, ytr), _, (xte, yte) = load_mnist()
-        os.makedirs(DATA, exist_ok=True)
-        np.save(os.path.join(DATA, "xtr.npy"), quantize(xtr[:args.n]))
-        np.save(os.path.join(DATA, "ytr.npy"), ytr[:args.n].astype(np.int64))
-        np.save(os.path.join(DATA, "xte.npy"), quantize(xte[:args.nt]))
-        np.save(os.path.join(DATA, "yte.npy"), yte[:args.nt].astype(np.int64))
-        print(f"exported {args.n} train / {args.nt} test to {DATA}")
+        os.makedirs(args.data, exist_ok=True)
+        np.save(os.path.join(args.data, "xtr.npy"), quantize(xtr[:args.n]))
+        np.save(os.path.join(args.data, "ytr.npy"), ytr[:args.n].astype(np.int64))
+        np.save(os.path.join(args.data, "xte.npy"), quantize(xte[:args.nt]))
+        np.save(os.path.join(args.data, "yte.npy"), yte[:args.nt].astype(np.int64))
+        print(f"exported {args.n} train / {args.nt} test to {args.data}")
         return
     kw = dict(H=args.hidden, P=args.pop, B=args.batch, A=args.a, TAU=args.tau, D=args.decay, seed=args.seed, U=args.units)
     if args.cmd == "run":  # the tern program's exact setting: exported subset, fixed generations

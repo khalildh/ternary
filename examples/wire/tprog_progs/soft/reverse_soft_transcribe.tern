@@ -1,0 +1,57 @@
+# `reverse_soft` (examples/wire/tprog_models/reverse_soft.txt, soft attention) decompiled by
+# examples/wire/tprog_soft.tern, strategy `transcribe` (docs/wire_transformer_programs.md, "Soft attention").
+# Generated: do not edit. examples/wire/tprog_soft_verify.tern runs it against the model on every input.
+
+fn fmod(x: int, m: int) -> int {
+    let r = x % m
+    if r < 0 { r = r + m }
+    return r
+}
+
+fn program(tok: list[int]) -> list[int] {
+    let n = len(tok)
+    let pos: list[int] = []
+    for i in 0..n { push(pos, i) }
+    # layer 1 soft copy head, transcribed: key k's weight is the softmax over the keys of score0[pos[q]][pos[k]]
+    # (iexp: exp of a Q16 argument, in Q30), floored to units of 1/256; copy0[q][v]: the weight on the keys with tok v
+    let score0 = [[0, 0, -1, 1], [0, 0, 1, -1], [0, 1, 0, -1], [1, 0, 0, -1]]
+    let copy0: list[list[int]] = []
+    for q in 0..n {
+        let s: list[int] = []
+        for k in 0..n { push(s, score0[pos[q]][pos[k]]) }
+        let top = s[0]
+        for k in 1..n { top = max(top, s[k]) }
+        let arg: list[int] = []
+        for k in 0..n { push(arg, (s[k] - top) * 65536) }
+        let e = to_ints(iexp(tensor(arg, "int64")))
+        let tot = 0
+        for k in 0..n { tot = tot + e[k] }
+        let mix = [0, 0, 0, 0]
+        for k in 0..n { mix[tok[k]] = mix[tok[k]] + fdiv(e[k] * 256, tot) }
+        push(copy0, mix)
+    }
+    # the readout and the MLP, transcribed: the trained trits over each variable's values (a mix in units
+    # of 1/256, a hard value 256 at the value); the class is the first top logit
+    let trits_ro2 = [[1, -1, -1, -1], [-1, 1, -1, -1], [-1, -1, 1, -1], [-1, -1, -1, 1]]
+    let out: list[int] = []
+    for q in 0..n {
+        let z = [0, 0, 0, 0]
+        for c in 0..4 {
+            z[c] = z[c] + dot(trits_ro2[c], copy0[q])
+        }
+        let y = 0
+        for c in 1..4 {
+            if z[c] > z[y] { y = c }
+        }
+        push(out, y)
+    }
+    return out
+}
+
+fn dot(w: list[int], x: list[int]) -> int {
+    let s = 0
+    for i in 0..len(w) { s = s + w[i] * x[i] }
+    return s
+}
+
+fn fdiv(x: int, m: int) -> int { return (x - fmod(x, m)) / m }      # floor division

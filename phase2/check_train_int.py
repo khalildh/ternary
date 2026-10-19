@@ -86,8 +86,8 @@ def build(exe, prog=PROG):
 
 def run_tern(out, train, valid, mode, timeout=7200, env=None, exe=None, prog=PROG, rusage=None):
     """Run the trainer (or another program with its arguments; mode "interp" or "compiled"); returns its stdout.
-    With rusage (a dict), the run goes through /usr/bin/time -l and rusage gets its maximum resident set size
-    (max_rss_bytes) and peak memory footprint (peak_footprint_bytes)."""
+    With rusage (a dict), the run goes through /usr/bin/time (-l on macOS, -v on Linux) and rusage gets its
+    maximum resident set size (max_rss_bytes) and, on macOS, its peak memory footprint (peak_footprint_bytes)."""
     args = tern_args(out, train, valid)
     if mode == "interp":
         cmd = [sys.executable, "-m", "tern", str(prog), *args]
@@ -96,7 +96,7 @@ def run_tern(out, train, valid, mode, timeout=7200, env=None, exe=None, prog=PRO
         cmd = [str(exe), *args]
     cmd = ["perl", "-e", f"alarm {timeout}; exec @ARGV", *cmd]
     if rusage is not None:
-        cmd = ["/usr/bin/time", "-l", *cmd]
+        cmd = ["/usr/bin/time", "-v" if sys.platform.startswith("linux") else "-l", *cmd]
     log = Path(out) / f"log_{mode}.txt"
     with open(log, "w") as f:  # streamed, so long runs can be followed
         r = subprocess.run(cmd, stdout=f, stderr=subprocess.PIPE, text=True, cwd=ROOT, env=env)
@@ -108,6 +108,8 @@ def run_tern(out, train, valid, mode, timeout=7200, env=None, exe=None, prog=PRO
             for line in r.stderr.splitlines():
                 if line.strip().endswith(pat):
                     rusage[key] = int(line.split()[0])
+                elif line.strip().startswith("Maximum resident set size (kbytes):"):   # GNU time -v
+                    rusage["max_rss_bytes"] = int(line.split()[-1]) << 10
     return text
 
 
@@ -156,7 +158,7 @@ def micro(vocab, seed):
 
 def cmd_exact(a):
     hp = S.HP(B=a.batch, T=a.seq, steps=a.steps, warmup=2, eval_every=a.steps, eval_windows=a.batch,
-              seed=a.seed + 1, lr_embed=65536, lr_gain=200, lr_scale=8000, err_dw=a.err_dw)
+              seed=a.seed + 1, lr_embed=65536, lr_gain=200, lr_scale=8000, err_dw=a.err_dw, acc_frac=a.acc_frac)
     m = micro(a.vocab, a.seed)
     out = prepare(RUNS / a.name, m, hp)
     train, valid = a.train or DATA / "train.bin", a.valid or DATA / "valid.bin"
@@ -224,12 +226,12 @@ def cmd_train(a):
     hp = S.HP(B=a.batch, T=a.seq, steps=a.steps, warmup=a.warmup, seed=a.seed + 1, eval_every=a.eval_every,
               eval_windows=a.eval_windows, lr_embed=a.lr_embed, lr_gain=a.lr_gain, lr_scale=a.lr_scale,
               err_dw=a.err_dw, params=a.params, lr=a.lr, nolag=a.nolag, clip=a.clip, scale_group=a.scale_group,
-              scale_min=a.scale_min)
+              scale_min=a.scale_min, acc_frac=a.acc_frac, eta=a.eta, gamma=a.tgamma)
     out = prepare(RUNS / a.name, m, hp)
     (out / "config.json").write_text(json.dumps(dict(vars(a), dims=c, hp=vars(hp)), indent=2, default=str))
     env = dict(os.environ, TERN_DEVICE=a.device) if a.device else None
     load0, t0, rusage = os.getloadavg(), time.time(), {}
-    log = run_tern(out, DATA / "train.bin", DATA / "valid.bin", "compiled", timeout=a.timeout, env=env,
+    log = run_tern(out, a.data / "train.bin", a.data / "valid.bin", "compiled", timeout=a.timeout, env=env,
                    rusage=rusage)
     steps, evals, train_ns = parse_log(log)
     summary = summarize(steps, evals, train_ns, time.time() - t0)
@@ -369,6 +371,7 @@ def main():
     e.add_argument("--name", default="int-exact")
     e.add_argument("--err-dw", type=int, default=0, help="0: int8 dW errors (default), 1: ternary")
     e.add_argument("--devices", default="", help="compiled runs with these TERN_DEVICE values, e.g. cpu,gpu,auto")
+    e.add_argument("--acc-frac", type=int, default=0, help="trit accumulators' fractional bits (0: whole levels)")
     for name in ("train", "mlx"):
         q = sub.add_parser(name)
         q.add_argument("--preset", default="smoke", choices=I.PRESETS)
@@ -392,6 +395,11 @@ def main():
     t.add_argument("--scale-group", type=int, default=S.HP.scale_group,
                    help="1: one normalizer for all BitLinear scales, dL/dscale (default); 0: per tensor")
     t.add_argument("--scale-min", type=int, default=S.HP.scale_min, help="floor of the BitLinear scales, Q24")
+    t.add_argument("--data", type=Path, default=DATA, help="directory with train.bin / valid.bin (default data/)")
+    t.add_argument("--eta", type=int, default=S.HP.eta, help="trit update pressure gain, Q16")
+    t.add_argument("--tgamma", type=int, default=S.HP.gamma, help="trit accumulator decay, Q16")
+    t.add_argument("--acc-frac", type=int, default=S.HP.acc_frac,
+                   help="trit accumulators' fractional bits (docs/integer_update.md \"Finer accumulators\")")
     t.add_argument("--timeout", type=int, default=10800)
     t.add_argument("--family", type=int, help="phase2/max_model.py's family(d): n_layers = n_heads = d/64, ffn 8d/3")
     t.add_argument("--dim", type=int)

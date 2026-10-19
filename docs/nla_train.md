@@ -1,5 +1,7 @@
 # Trained natural language autoencoders (cross-model)
 
+**Status: provisional** — the trainer has run only with a tiny random-init reader (MLX CPU) on random integer models; no run with a real reader (Qwen2.5-0.5B) on a trained model exists yet, so there are no trained-NLA results. See [research_status.md](research_status.md).
+
 `chat/nla_train.py` (CLI: `python -m chat.nla_train`) trains a *natural language autoencoder* (NLA) for one layer of
 our integer models. It uses the MLX model in `nla/mlx_nla.py`. A trained NLA has two halves:
 - an **activation verbalizer** (AV) writes a text explanation of a residual-stream activation;

@@ -1,5 +1,7 @@
 # Sparse autoencoders with ternary codes
 
+**Status: provisional** — the only SAEs trained so far are smoke / short runs (0.2M-1M rows, 2-4M training tokens, one seed) on a checkpoint that was not decayed; the 50M-row run on a decayed checkpoint ("Tomorrow's run" below) has not been done. See [research_status.md](research_status.md).
+
 Sparse autoencoders (SAEs) on the integer hybrid LM's activations (docs/integer_hybrid.md) that map an activation
 to a sparse **ternary** code z ∈ {−1, 0, +1}^m with exactly k nonzeros (a learned sparse ternary hypervector / SDR),
 compared with a standard non-negative TopK SAE at the same m and k. The codes can be fed to the triadic memory sims

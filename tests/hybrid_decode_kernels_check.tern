@@ -31,8 +31,8 @@ fn lin_check(R, n, N, seed) -> logic {
         let q8 = zeros("int8", [R, n])
         let a = zeros("int64", [R])
         if mode == 0 {
-            HM.inorm(x, reshape(g, [n]), q8, a)
-            launch(K.dn_norm, R, x, g, QW, QA, n, kw)
+            HM.inorm(x, reshape(g, [n]), q8, a, n)
+            launch(K.dn_norm, R, x, g, QW, QA, n, n, kw)
         } else {
             HM.quant(cast(x, "int64"), q8, a)
             launch(K.dn_quant, R, x, QW, QA, n, kw)

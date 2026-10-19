@@ -406,7 +406,7 @@ def caption(a):
         prompt = doc[:a_pos + 1].tolist()
         if tr is None:
             T = len(prompt) + a.max_new
-            tr = H.Trainer(H.Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, 1, T, cfg.CQ, cfg.DI), par)
+            tr = H.Trainer(H.Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, 1, T, cfg.CQ, cfg.DI, D0=cfg.D0), par)
         out = []
         r = np.full(T, -1, np.int64)
         r[:len(prompt)] = rows[s:s + len(prompt)]
