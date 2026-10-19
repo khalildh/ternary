@@ -152,6 +152,9 @@ positions such as the first, far above the rest).
   multiple of the median |value| of the whole stream (log-scaled bars, >= 100x in the warm colour), with the
   positions that carry them (at least half the dimension's largest); and position 0's residual norm over the median
   of the others'. Clicking a dimension selects its layer and first position.
+The same per-head statistics over a whole corpus sample, plus rule detectors (offset, same token, induction,
+delimiter token sets), positional-vs-content fits and a classification of every head for decompilation, come from
+the command-line [head survey](head_survey.md) (`uv run python -m chat.head_survey --model CKPT --data DIR`).
 ### Tuned lens
 
 The logit lens reads an early layer through the final norm and head as if the remaining layers were not there, which
