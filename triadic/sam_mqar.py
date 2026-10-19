@@ -65,9 +65,12 @@ class Model:
         self.v = {k: np.zeros_like(v) for k, v in self.P.items()}
         self.t = 0
 
-    def batch(self, rng, B, N, M):
-        k = np.stack([rng.permutation(self.Ek.shape[0])[:N] for _ in range(B)])
-        v = rng.integers(0, self.values, (B, N))
+    def batch(self, rng, B, N, M, keys=None, values=None):
+        """keys / values: the token ids to draw from (all by default)."""
+        keys = np.arange(self.Ek.shape[0]) if keys is None else keys
+        values = np.arange(self.values) if values is None else values
+        k = np.stack([keys[rng.permutation(len(keys))[:N]] for _ in range(B)])
+        v = values[rng.integers(0, len(values), (B, N))]
         qi = np.stack([rng.permutation(N)[:M] for _ in range(B)])
         hp = self.Ek[k] + self.Ev[v]                                        # B, N, D
         hq = self.Ek[np.take_along_axis(k, qi, 1)] + self.Q                 # B, M, D
@@ -145,17 +148,31 @@ class Model:
 
 
 def run(job):
-    rule, pairs, seed, steps, kw = job
+    """train at `pairs`; recall on fresh sequences at `pairs`, then the generalization tests: at every length in
+    gen["pairs"], and (gen["holdout"] = h > 0: the last h keys and the last h values never appear in training) on
+    sequences of the held-out tokens only."""
+    rule, pairs, seed, steps, kw = job[:5]
+    gen = job[5] if len(job) > 5 else {}
     m = Model(rule, seed, **kw)
     rng = np.random.default_rng(1000 + seed)
+    h = gen.get("holdout", 0)
+    K, Vn = m.Ek.shape[0], m.values
+    tk, tv = np.arange(K - h), np.arange(Vn - h)
     t0, curve = time.perf_counter(), []
     with np.errstate(all="ignore"):
         for s in range(steps):
-            loss, acc = m.step(*m.batch(rng, 32, pairs, 16))
+            loss, acc = m.step(*m.batch(rng, 32, pairs, 16, tk, tv))
             if s % 250 == 249:
                 curve.append((s + 1, loss, acc))
         test = np.random.default_rng(99)
-        accs = [m.drives(*m.batch(test, 64, pairs, 16))[2] for _ in range(8)]
+        accs = [m.drives(*m.batch(test, 64, pairs, 16, tk, tv))[2] for _ in range(8)]
+        out = {}
+        for n in gen.get("pairs", []):
+            out[f"recall_{n}"] = float(np.mean([m.drives(*m.batch(test, 64, n, 16, tk, tv))[2] for _ in range(8)]))
+        if h:
+            hk, hv = np.arange(K - h, K), np.arange(Vn - h, Vn)
+            out["recall_heldout"] = float(np.mean([m.drives(*m.batch(test, 64, pairs, 16, hk, hv))[2]
+                                                   for _ in range(8)]))
         b = m.batch(test, 64, pairs, 16)                    # the error this rule delivers to the cube's read
         m.drives(*b)                                        # against backprop's, on one batch
         e_rule = m.e_r
@@ -163,8 +180,8 @@ def run(job):
         m.drives(*b)
         m.rule = rule
         cos = float((e_rule * m.e_r).sum() / (np.linalg.norm(e_rule) * np.linalg.norm(m.e_r) + 1e-30))
-    return dict(rule=rule, pairs=pairs, seed=seed, kw=kw, recall=float(np.mean(accs)), cos_r=cos, curve=curve,
-                secs=time.perf_counter() - t0)
+    return dict(rule=rule, pairs=pairs, seed=seed, kw=kw, gen=gen, recall=float(np.mean(accs)), cos_r=cos,
+                curve=curve, secs=time.perf_counter() - t0, **out)
 
 
 def main():
@@ -178,14 +195,18 @@ def main():
     ap.add_argument("--wd", type=float, default=0.0)
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--tag", default="sam_mqar")
+    ap.add_argument("--test-pairs", default="", help="generalization: recall at these lengths too, e.g. 32,64")
+    ap.add_argument("--holdout", type=int, default=0, help="generalization: keys and values never seen in training")
     a = ap.parse_args()
     kw = dict(lr=a.lr, xscale=a.xscale, wd=a.wd)
-    jobs = [(r, int(n), int(s), a.steps, kw) for r in a.rules.split(",") for n in a.pairs.split(",")
+    gen = dict(pairs=[int(n) for n in a.test_pairs.split(",") if n], holdout=a.holdout)
+    jobs = [(r, int(n), int(s), a.steps, kw, gen) for r in a.rules.split(",") for n in a.pairs.split(",")
             for s in a.seeds.split(",")]
     rows = []
     with ProcessPoolExecutor(a.workers) as pool:
         for r in pool.map(run, jobs):
-            print(f"{r['rule']:4s} pairs {r['pairs']:3d} seed {r['seed']}: recall {r['recall']:.3f} cos {r['cos_r']:.2f} ({r['secs']:.0f} s)",
+            print(f"{r['rule']:4s} pairs {r['pairs']:3d} seed {r['seed']}: recall {r['recall']:.3f} cos {r['cos_r']:.2f} "
+                  + " ".join(f"{k} {v:.3f}" for k, v in r.items() if k.startswith("recall_")) + f" ({r['secs']:.0f} s)",
                   flush=True)
             rows.append(r)
     RUNS.mkdir(parents=True, exist_ok=True)
@@ -194,6 +215,14 @@ def main():
     pairs = sorted({r["pairs"] for r in rows})
     print("| rule | " + " | ".join(f"{n} pairs" for n in pairs) + " |")
     print("|---|" + "---:|" * len(pairs))
+    extra = [k for k in rows[0] if k.startswith("recall_")]
+    if extra:
+        print("\ngeneralization (trained at --pairs): " + ", ".join(extra))
+        for rule in dict.fromkeys(r["rule"] for r in rows):
+            sel = [r for r in rows if r["rule"] == rule]
+            print(f"| {rule} | " + " | ".join(f"{np.mean([r[k] for r in sel]):.3f} ± {np.std([r[k] for r in sel], ddof=1) if len(sel) > 1 else 0:.3f}"
+                                         for k in extra) + " |")
+        print()
     for rule in dict.fromkeys(r["rule"] for r in rows):
         cells = []
         for n in pairs:
