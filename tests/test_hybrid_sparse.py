@@ -123,14 +123,15 @@ def exe(tmp_path_factory):
 
 
 # GPU: below 33 rows the matrix-vector step's sparse cube, 33 rows the GPU step (pair_mask + GEMM); tmax past 1024: the
-# GPU step for one row
+# cache as words (the split attention: the GPU step at every position)
 @pytest.mark.parametrize("dev,rows", [("cpu", 1), ("cpu", 2), ("gpu", 1), ("gpu", 6), ("gpu", 33)])
 def test_compiled(exe, model, tmp_path, dev, rows):
     check([str(exe)], model, tmp_path, dev, rows)
 
 
-def test_compiled_gpu_step_one_row(exe, model, tmp_path):
-    check([str(exe)], model, tmp_path, "gpu", 1, tmax=1100)
+@pytest.mark.parametrize("rows", [1, 33])
+def test_compiled_long_cache(exe, model, tmp_path, rows):
+    check([str(exe)], model, tmp_path, "gpu", rows, tmax=1100)
 
 
 def test_zero_thresholds_are_dense(exe, model, tmp_path):
