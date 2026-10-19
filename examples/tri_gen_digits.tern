@@ -1,0 +1,155 @@
+# The triadic memory as an image generator (triadic/README.md section 60): 8x8 digits, one pixel at a time, like the
+# triadic language model generates words. Inputs and scoring: triadic/gen_digits.py.
+#
+#   uv run python -m tern examples/tri_gen_digits.tern DIR [mode] [samples] [greedy] [seed] [sharp] [mix]
+#
+# DIR/table.npy: (M, 7) int64 [label, position, left, up, upleft, value, count]: every training pixel as a triple,
+# equal ones merged with their count (values 0 background, 1 mid, 2 ink; 3 = off the image). Codes are random
+# sparse ternary codes (p signed positions of n). A context is a chunk (Overmann's binding: a combination gets its own
+# new random code, unlike its parts):
+#   x   one code per (label, position)
+#   y   one code per neighbourhood (left, up, up-left values: 4^3 configurations)
+#   z   the pixel's value code
+#   write  C += count (x (x) y)^T z: plain counter writes (examples/triadic_memory.tern's cube and sparse rows), so a
+#          read r = (x (x) y) C gives count-weighted value codes: s = r . value codes ~ p^3 counts
+#   modes  full: the neighbourhood memory, backing off to a (label, position)-only memory where it saw nothing
+#          (s summed below one count); indep: the (label, position) memory alone (pixels independent given the label);
+#          bundle: x and y as bundles of their parts' codes (label + position, the three neighbours' role codes), the
+#          first try: a read then weighs a triple by how much of its context overlaps, and the many partial matches
+#          (the same label at the 63 other positions, ...) swamp the exact ones: noise
+#   generate  raster order; each pixel sampled with probability proportional to max(s, 0)^sharp (sharp 1: the counts'
+#          own distribution; larger: a lower temperature; greedy: the largest s). full: s = s_neighbourhood +
+#          mix s_back-off (mix 0: back off only where the neighbourhood memory saw nothing)
+# Writes DIR/gen.npy ((10 x samples, 64) values: `samples` digits per label) and DIR/gen_labels.npy.
+import triadic_memory as tm
+
+let argv = args()
+if len(argv) < 1 { panic("usage: tri_gen_digits.tern DIR [mode] [samples] [greedy] [seed]") }
+let DIR = argv[0]
+let MODE = "full"
+let G = 20
+let GREEDY = false
+let SEED = 1
+if len(argv) > 1 { MODE = argv[1] }
+if len(argv) > 2 { G = parse_int(argv[2]) }
+if len(argv) > 3 { GREEDY = argv[3] == "1" }
+if len(argv) > 4 { SEED = parse_int(argv[4]) }
+let SHARP = 1.0
+let MIX = 0.0
+if len(argv) > 5 { SHARP = parse_float(argv[5]) }
+if len(argv) > 6 { MIX = parse_float(argv[6]) }
+if MODE != "full" && MODE != "indep" && MODE != "bundle" { panic(format("unknown mode {}", MODE)) }
+let n = 300
+let p = 10
+let EDGE = 3
+
+fn rand_codes(m, seed, ctr) -> tensor[trit, 2] {
+    let pos = topk(rand32([m, n], seed, ctr), p)
+    let sg = cast(lt(rand32([m, p], seed, ctr + 1), 2147483648), "int64") * 2 - 1
+    let flat = reshape(pos + tm.row_offsets(m, n), [m * p])
+    return cast(reshape(scatter_add(zeros("int64", [m * n]), flat, reshape(sg, [m * p])), [m, n]), "trit")
+}
+let lab_c = rand_codes(10, SEED, 1)
+let pos_c = rand_codes(64, SEED, 3)
+let val_c = rand_codes(3, SEED, 5)
+let left_c = rand_codes(4, SEED, 7)
+let up_c = rand_codes(4, SEED, 9)
+let ul_c = rand_codes(4, SEED, 11)
+let none_c = rand_codes(1, SEED, 13)
+let lp_c = rand_codes(640, SEED, 15)                         # chunks: (label, position)
+let nb_c = rand_codes(64, SEED, 17)                          # chunks: (left, up, up-left)
+let PX = 1
+let PY = 1
+if MODE == "bundle" {
+    PX = 2
+    PY = 3
+}
+
+fn col(t: tensor[int64, 2], j) -> tensor[int64, 1] { return contiguous(transpose(t)[j]) }
+fn bundle(a: tensor[trit, 2], b: tensor[trit, 2]) -> tensor[trit, 2] { return cast(cast(a, "int64") + cast(b, "int64"), "trit") }
+
+# the contexts of a batch: x (label and position), y (the neighbourhood; none: the fixed code)
+fn context_x(lab: tensor[int64, 1], pos: tensor[int64, 1]) -> tensor[trit, 2] {
+    if MODE == "bundle" { return bundle(take(lab_c, lab), take(pos_c, pos)) }
+    return take(lp_c, lab * 64 + pos)
+}
+fn context_y(l: tensor[int64, 1], u: tensor[int64, 1], ul: tensor[int64, 1], none) -> tensor[trit, 2] {
+    if none { return take(none_c, l * 0) }
+    if MODE == "bundle" { return bundle(bundle(take(left_c, l), take(up_c, u)), take(ul_c, ul)) }
+    return take(nb_c, l * 16 + u * 4 + ul)
+}
+# the cube rows and weights of x (x) y with PX p and PY p slots
+fn rows(X: tensor[trit, 2], Y: tensor[trit, 2]) -> (tensor[int64, 2], tensor[int64, 2]) {
+    let b = len(X)
+    let sx = tm.slots(X, PX * p)
+    let sy = tm.slots(Y, PY * p)
+    let idx = reshape(reshape(sx.0, [b, PX * p, 1]) * n + reshape(sy.0, [b, 1, PY * p]), [b, PX * PY * p * p])
+    let w = reshape(reshape(sx.1, [b, PX * p, 1]) * reshape(sy.1, [b, 1, PY * p]), [b, PX * PY * p * p])
+    return (idx, w)
+}
+fn write_all(table: tensor[int64, 2], none) -> tensor[int32, 2] {
+    let M = len(table)
+    let C = tm.new_memory(n)
+    let b = 0
+    while b < M {
+        let e = min(b + 256, M)
+        let t = table[b..e]
+        let (idx, w) = rows(context_x(col(t, 0), col(t, 1)), context_y(col(t, 2), col(t, 3), col(t, 4), none))
+        let Z = cast(take(val_c, col(t, 5)), "int64") * reshape(col(t, 6), [e - b, 1])
+        C = tm.add_rows(C, idx, w, Z)
+        b = e
+    }
+    return C
+}
+
+# ---------------------------------------------------------------- write every training pixel
+
+let table = load_tensor(DIR + "/table.npy", "int64", 2)
+let M = len(table)
+let C1 = write_all(table, MODE == "indep")                  # the neighbourhood memory (indep: label and position)
+let C0 = C1
+if MODE == "full" { C0 = write_all(table, true) }            # the back-off memory: label and position only
+let UNIT = p * p * p                                         # one count's score
+let how = "sampled"
+if GREEDY { how = "greedy" }
+print(format("tri_gen_digits: {} distinct triples written, mode {}, {} samples per label, {}", M, MODE, G, how))
+
+# ---------------------------------------------------------------- generate
+
+let B = 10 * G
+let lab = floordiv(trange(B), G)
+let V = zeros("int64", [B, 64])
+let Vt = transpose(V)                       # a view: row pos is every sample's pixel pos
+let edge = zeros("int64", [B]) + EDGE
+for r in 0..8 { for c in 0..8 {
+    let pos = 8 * r + c
+    let l = edge
+    let u = edge
+    let ul = edge
+    if c > 0 { l = contiguous(Vt[pos - 1]) }
+    if r > 0 { u = contiguous(Vt[pos - 8]) }
+    if r > 0 && c > 0 { ul = contiguous(Vt[pos - 9]) }
+    let X = context_x(lab, zeros("int64", [B]) + pos)
+    let (idx, w) = rows(X, context_y(l, u, ul, MODE == "indep"))
+    let S = tm.read_rows(C1, idx, w) @ transpose(val_c)               # (B, 3) value scores
+    if MODE == "full" {                                                # no count for this neighbourhood: back off
+        let (i0, w0) = rows(X, context_y(l, u, ul, true))
+        let S0 = tm.read_rows(C0, i0, w0) @ transpose(val_c)
+        S = where(reshape(lt(tsum(max(S, 0)), UNIT / 2), [B, 1]), S0, S)
+        if MIX > 0.0 { S = S + cast(cast(S0, "float64") * MIX, "int64") }
+    }
+    let v = targmax(S)
+    if GREEDY == false {
+        let sp = texp(tlog(cast(max(S, 0), "float64") + 1.0) * SHARP) - 1.0   # max(s, 0)^sharp, about
+        let tot = tsum(sp)
+        let s0 = contiguous(transpose(sp)[0])
+        let s1 = contiguous(transpose(sp)[1])
+        let thr = cast(rand32([B], SEED, 100 + pos), "float64") / 4294967296.0 * tot
+        let sampled = cast(ge(thr, s0), "int64") + cast(ge(thr, s0 + s1), "int64")
+        v = where(gt(tot, 0.0), sampled, v)                            # no positive score: the largest
+    }
+    Vt[pos] = v
+} }
+save_tensor(DIR + "/gen.npy", V)
+save_tensor(DIR + "/gen_labels.npy", lab)
+print(format("wrote {} digits to {}/gen.npy", B, DIR))

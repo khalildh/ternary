@@ -2415,6 +2415,45 @@ uv run python -m tern.compiler examples/vlm_memory.tern --run -- runs/vlm_memory
 Not yet: LLaVA-Instruct's question-answer pairs as triples (image, question, answer), a SAM-learned encoder in place
 of flyhash, and larger stores (n = 300 holds about 20k dyadic associations; a cube is n^3 int32: 108 MB).
 
+## 60. The triadic memory as an image generator (`examples/tri_gen_digits.tern`, `gen_digits.py`)
+
+Can the memory generate images, the way the triadic language model generates text? On scikit-learn's 8x8 digits,
+pixels quantized to three levels (background, mid, ink), every training pixel is a triple (x = label and position,
+y = its left, upper and upper-left neighbours' values, z = its value), written as plain counters (equal triples
+merged with their count, so a read gives count-weighted value codes). Generation: raster order, each pixel sampled
+from its value scores (proportional to max(s, 0)^sharp; greedy: the largest). Scored by a logistic regression trained
+on the real training digits (0.946 on real held-out digits; chance 0.10), the Hamming distance to the nearest
+training digit (0 would be a copy), and the spread within a label (real digits: 17.8 of 64 pixels). 20 samples per
+label:
+
+| contexts | decoding | label accuracy | nearest training digit | spread in a label |
+|---|---|---|---|---|
+| bundles (label + position, the neighbours' role codes) | sharp 2 | 0.095 | 15.7 | 12.8 |
+| chunks, (label, position) only | sharp 2 | 0.74 | 20.0 | 11.5 |
+| chunks, neighbourhoods, back-off where unseen | sharp 2 | 0.72 | 15.8 | 20.4 |
+| chunks, neighbourhoods + 0.5 back-off mixed in | sharp 2 | **0.77** | 17.0 | 12.7 |
+| chunks, neighbourhoods, back-off | greedy | 0.90 | 12.5 | 0 |
+
+- **Contexts must be chunks, not bundles.** With bundled contexts a read weighs each stored triple by how much of
+  its context overlaps, and the partial matches (the same label at the other 63 positions, every label at this
+  position) outnumber the exact ones and swamp them: noise at chance. Overmann's binding fixes it: each combination
+  (label, position) and each neighbourhood gets its own random code, so a read is an exact lookup of the stored
+  counts, and an explicit back-off memory covers contexts never seen.
+- **It generates recognizable digits**, not copies: 0.72-0.77 of the samples read as the requested label (the
+  ceiling is 0.946), 16-17 pixels from any training digit. The neighbourhood keeps the strokes connected and gives
+  real digits' variety (spread 20.4 vs 17.8); without it (pixels independent given the label) samples are less
+  varied (11.5). Greedy decoding reaches 0.90 but draws one digit per label.
+- Crude: speckle and stray pixels, from sparse counts (about 120 training digits per label, most neighbourhood
+  contexts seen once or twice). A pixel n-gram, like non-parametric texture synthesis (Efros and Leung 1999),
+  read from an associative memory. For COCO the same program would run on patch codewords (a k-means codebook,
+  decoded back to pixels by table lookup); not done.
+
+```sh
+uv run --with scikit-learn python -m triadic.gen_digits prep --out runs/gen_digits
+uv run python -m tern examples/tri_gen_digits.tern runs/gen_digits full 20 0 1 2 0.5   # mode samples greedy seed sharp mix
+uv run --with scikit-learn python -m triadic.gen_digits score --out runs/gen_digits
+```
+
 ## Open
 
   writes into the deeper cubes (needs the backward pass through the layers above); a vectorized float exp.
