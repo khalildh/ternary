@@ -11,7 +11,9 @@ tern (`tern/std/*.tern`). This document tracks moving the rest into tern, in thr
    `tern/parser.py`, checked against it on every tern file in the repository.
 3. **The compiler in tern.** A type checker and ARM64 code generator written in tern, checked against
    `tern/compiler.py`: the same verdicts, and byte-identical assembly (`python -m tern.compiler -S`) for a
-   growing subset of programs. It's compiled by the Python compiler first and then by itself, on a Mac.
+   growing subset of programs. It's compiled by the Python compiler first and then by itself, on a Mac. With
+   its front end in tern (parsing, linking, the static checks) it goes from `.tern` source to assembly
+   without Python.
 
 The Python interpreter stays as the reference semantics and the bootstrap.
 
@@ -183,6 +185,15 @@ for every parse, including the prelude and every std module each program loads: 
 per program (the Python parser does ~350 KB/s), so the test suite would take hours. It becomes practical once the
 parser is compiled (track 3): then the front end can call the compiled `tparse` binary and read the dump.
 
+**Compiled.** compiler.py compiles `examples/tparse_dump.tern` (tlex, tparse, sexpr) in about 1 s, and the native
+parser gives the same results on the whole corpus as the interpreted one (`scripts/tparse_corpus.py --native`;
+the corpus has grown since the table above): 473 of 486 corpus programs identical, 13 unsupported (equations); 5064
+of 5082 programs embedded in tests/*.py identical, 18 unsupported; 4131 of 4153 rejected inputs the same error, the
+Arabic-Indic digit differing, 21 unsupported. On this Mac (M-series, shared with other jobs), over the 395 corpus
+files Python parses (2.5 MB), in one process each: the native tern parser takes 1.0 s (about 2.5 MB/s, dumping
+included), Python's parser and astdump 2.6 s (about 970 KB/s on this machine): 2.6x faster than Python, and
+roughly 500x faster than interpreted. `examples/attn_model.tern` (28.8 KB) takes 12 ms.
+
 ## Track 3: the compiler in tern (`tern/tc`)
 
 `tern/tc/*.tern` is a type checker and ARM64 code generator written in tern: a transcription of
@@ -209,7 +220,10 @@ Output: the assembly, or `ERROR <the TernError's text>` (exit status 1), or `UNS
 | `par.tern` | the body rules of parallel loops | `parallel.analyze` |
 | `ranges.tern` | interval analysis deciding which `+ - * <<` skip the overflow check (exact bounds as rationals) | `ranges.py` |
 | `gen.tern` | code generation: storage and registers, monomorphized instances, closures, ints with the fast / slow paths, constant folding, division by constants, user types and their print / == / hash helpers, maps (std functions), tasks and copy descriptors, safepoints, parallel bodies and their Metal kernels (`msl.py`), extern calls, peephole, the position table and DWARF | `CodeGen`, `DataGen`, `peephole`, `msl.py`, `kernels.py` |
-| `main.tern` | the driver (also `--types`: every node's type, `--reader`; `--x86`: print the x86-64 translation) | `compile_source` |
+| `front.tern` | the front end: parsing (track 2's tparse), linking imports, builtin-value wrappers, the std functions used, the prelude (below) | `load_program`, `modules.py`, `builtin_values`, `std.with_std`, `datatypes.with_prelude` |
+| `statics.tern` | the static checks: type declarations, annotations, patterns, exhaustiveness, `?` placement; the AST walks | `datatypes.check_program`, `TypeEnv` |
+| `fronttab.tern` | generated (`scripts/gen_tfront_tables.py`): the builtin names, which builtins are values and their arity, the std bindings, the type names | `interp.builtins`, `builtin_arity`, `std.BINDINGS` |
+| `main.tern` | the driver, from the dump or from source (also `--types`: every node's type, `--reader`; `--linked`: the linked dump; `--x86`: print the x86-64 translation) | `compile_source` |
 | `x86.tern` | the x86-64 translation of the ARM64 assembly (docs/linux.md "x86-64"), byte-identical to `x86.to_x86` (`tests/test_tc_x86.py`) | `tern/x86.py`, `target._line` |
 
 It follows compiler.py's *order of work* exactly, since the output depends on it: label and instance
@@ -217,13 +231,85 @@ numbers, string labels, file numbers of the line table, the order constraints ar
 decides what is generic), register allocation. Where Python short-circuits (`and` / `or`, `any()`)
 around calls with side effects (`generic_ref` creates instances), the tern code nests `if`s.
 
-The input is the **linked** dump (prelude, std modules, builtin-value wrappers and imported modules
-already joined: `compiler.load_program`), so the tern compiler does no linking. The dump carries no file
-names; `ast.load_sx` recovers them per top-level statement: prelude functions by name and line (scanned
+The input is the **linked** program (prelude, std modules, builtin-value wrappers and imported modules
+already joined: `compiler.load_program`): either the dump `astdump --linked` writes, or the same tree from
+the front end in tern (below) when tc is given the source. The tree carries no file names; `ast.load_sx` recovers them per top-level statement: prelude functions by name and line (scanned
 from `tern/datatypes.py`'s PRELUDE and `tern/std/prelude.tern`), std code by its `std.<module>.` prefix,
 an imported module's members by their `<module>.` prefix (located like the linker does); a module's
 statements that define nothing go with the definitions around them (a module that *ends* with such a
 statement would attribute it to the main file: none in the repository does).
+
+### The front end in tern
+
+`tern/tc/front.tern` and `tern/tc/statics.tern` do what `compiler.load_program` does before the checker,
+in the same order, on the `SX` tree of the interchange format:
+
+    build/ternc prog.tern [CWD [ROOT]] > prog.s       # the assembly of `python -m tern.compiler -S prog.tern`
+    build/ternc prog.tern [CWD [ROOT]] --linked       # the text of `python -m tern.astdump prog.tern --linked`
+
+(`build/ternc`: tern/tc/main.tern compiled, as in "Bootstrap" below; CWD defaults to `$PWD`, ROOT, the
+repository, to `.`. In the interpreter: `uv run python -m tern tern/tc/main.tern prog.tern ...`.)
+
+1. **Parse** the main file with `tparse.parse` (theorems set aside: they go after the statements in the dump,
+   unproved).
+2. **Link** (`tern/modules.py`): the import search (next to the importing file, the main file's directory,
+   `TERN_PATH`, the standard library), module names and their unique prefixes, the load order (depth
+   first, each module once, after its imports), cycles, the import and definition bindings of each file,
+   and the resolver: every reference to a module member renamed to its mangled name, `alias.member`
+   replaced, with Python's scoping (parameters, block-level `fn`s, `let`s in order, pattern variables of
+   an arm, loop variables), type names in annotations and declarations, and gpu fns. The tree is rebuilt
+   instead of changed in place; where Python's in-place renaming shows through a shared node (the
+   `:invariant` / `:decreases` markers are the assert's own argument nodes) the rebuilt markers follow it.
+3. **Builtin-value wrappers** (`compiler.builtin_values`), numbered in the walk's order.
+4. **The std functions** the program can call (`std.with_std`: each std module parsed and resolved with its
+   `prim.*` scope, then the functions reachable from the bindings used).
+5. **The prelude** (`datatypes.with_prelude`): its text is the one in `tern/datatypes.py` (read out of that
+   file, as `ast.prelude_lines` already did) followed by `tern/std/prelude.tern`.
+6. **The static checks** (`datatypes.check_program`, statics.tern): type declarations (names, parameters,
+   fields, constructors), annotations (known types and arities, tensor dtypes and ranks, C types, type
+   parameters), constructors that are bound, pattern checks, exhaustiveness of general `match`es and of `let`
+   patterns (Maranget's usefulness, the same witnesses), `?` outside a function or in a parallel body.
+
+Errors are the `TernError`'s text, `file:line:col: message` (`line:col: message` in the main file, which
+`load_program` parses without a name); tc prints them as `ERROR <text>` with exit status 1, like its own.
+Paths are spelled as pathlib does (`str(Path(p))`); `Path.resolve()` is done lexically (no symbolic links are
+followed: tern has no `realpath`), which matters only when one module is reached through two linked paths. The
+facts the linker takes from the Python implementation (every builtin's name; the builtins that are function
+values and their wrapper's arity; the std bindings; the ground and container type names, C types, tensor
+dtypes) are in `tern/tc/fronttab.tern`, generated from it by `scripts/gen_tfront_tables.py` (`--check`: up to
+date; a test runs it).
+
+**Coverage** (`uv run python scripts/tfront_corpus.py`: the compiled tc with `--linked` against `astdump --linked`,
+or against `load_program`'s error, on every corpus program of track 2: examples, std, tests, LANGUAGE.md's blocks,
+and the strings of tests/*.py the Python parser accepts):
+
+| inputs | identical | (of them the same error) | differing | unsupported (equations) | prover verdicts |
+|---|---|---|---|---|---|
+| corpus files: 395 | 387 | 8 | 0 | 8 | 0 |
+| LANGUAGE.md program blocks: 150 | 137 | 17 | 0 | 12 | 1 |
+| programs embedded in tests/*.py: 5071 | 5052 | 140 | 0 | 19 | 0 |
+
+`tests/test_tfront.py` adds multi-file programs (link order, packages, a module's sibling import, std modules,
+scoping and shadowing, builtin values and annotations across modules, gpu kernels and parallel loops in a module,
+`TERN_PATH`, a relative main path) and the errors: the linker's (cycles, missing modules, undefined names,
+syntax errors in a module, the name errors of tests/test_modules.py, qualified type names) and check_program's
+(35 single-file cases, and some in modules); and source to assembly on seven programs, one of them an error.
+All of `tests/tc_corpus` (27 programs, 87 errors) and tc itself give compiler.py's assembly from source.
+
+Not covered: what the Python parser does beyond parsing (track 2's "Not ported": `equations`; theorem proofs,
+so a program whose theorem fails still compiles), and the rule pass (`TERN_RULES`). A known divergence, found
+reading the code and not seen in the corpus: a builtin used as a value inside an `invariant` condition (Python
+walks the marker a second time and fails on the renamed name; the tern front end wraps it once).
+
+**Speed** (native, this Mac, shared): the front end on tern/tc itself (457 KB of tc source plus the std modules
+it imports; a 2.0 MB linked dump) takes 0.33 s, process start and the prelude included, against 1.1 s for
+`load_program` (`astdump --linked`: 1.4 s). A small program (`examples/demo.tern`) goes from source to assembly
+in under 10 ms (`python -m tern.compiler -S`: 0.11 s, mostly Python's start). Compiling tc from source takes
+18-20 s, against 26-28 s from its dump: reading the 2 MB dump (`ast.read_sx`) costs more than parsing and linking
+the source. Interpreted, the front end links `tests/tc_corpus/imports.tern` in 2.1 s. `tests/test_tfront.py`
+takes about 6 s at `-n 4` (each worker compiles tc once); under `TERN_GC_STRESS=1` (a collection per allocation:
+`print(1)` alone takes 3 s, with the prelude's tree live) only the small cases inherit it and the rest pin it
+off: 44 s.
 
 ### Coverage
 
@@ -267,8 +353,11 @@ one (where tc emits x86-64 with `--x86`, tern/tc/x86.tern, [linux.md](linux.md#x
    runtime into `tc1`.
 3. **Stage 2.** `tc1`, the compiler compiled by itself, compiles tern/tc again. Its output must equal
    stage 1's: the fixed point.
+4. **Stage 3.** `tc1` compiles tern/tc from its source with its own front end: no AST dump, no Python. Its
+   output must equal stage 1's again.
 
 On a loaded 4-core x86-64 Linux machine, stage 0 takes about 7 s, and stages 1 and 2 about 16 s each.
+On this Mac (shared): stage 0 5.6 s, stages 1 and 2 27 s each, stage 3 18 s; peak RSS 300 MB.
 Run in the interpreter, the same work takes 10 minutes or more.
 
 By hand (on a Mac):
@@ -281,15 +370,18 @@ By hand (on a Mac):
    "$(realpath tern/tc/main.tern)" "$PWD" . > tc.s`. `tc.s` must equal `python -m tern.compiler -S
    tern/tc/main.tern`: the compiler compiled by itself is then the same program as the one compiled by
    Python (the fixed point; checked in this container by running step 3 in the interpreter).
-4. Then the Python compiler is only needed for `astdump` (the parser, until track 2 replaces it) and
-   for linking imports and the prelude (`load_program`), which the tern side does not do yet.
+4. Or from source: `build/ternc prog.tern "$PWD" . > prog.s`, and `build/ternc tern/tc/main.tern "$PWD" .`
+   for the self-compilation. Python is then needed only to build `build/ternc` the first time (stage 0);
+   the C runtime's build and the link are clang's.
 
 ### What's missing for a self-hosted compiler
 
 - Tensors and fused programs (`tensor_types.py` ~1,350 lines, `fzk.py`), `gpu kernel`s (`gpuk.py`,
   `gpuk_msl.py`): UNSUPPORTED today; most of `examples/` uses tensors.
-- Linking in tern: imports, the prelude and the std modules a program uses, builtin-value wrappers and
-  `datatypes.check_program`'s static checks (exhaustiveness, ...) are done by Python before the dump.
+- Still Python around the front end: the stage-0 build (compiler.py compiles tc once; after that tc compiles
+  itself), `fronttab.tern`'s facts (generated from the Python builtin tables, checked in), the prelude's
+  header (the text in `tern/datatypes.py`, read by tern code as data), theorem proofs (`tern/prove.py`) and
+  `equations` (unsupported by the tern parser).
 - The rule pass (`TERN_RULES`, track 1) and `TERN_FUSE=0` are not looked at (their defaults are assumed).
 - Assembling and linking (clang and the C runtime) stay outside (`scripts/bootstrap.py` drives them).
 - Speed in the interpreter (the corpus test keeps to small programs).
