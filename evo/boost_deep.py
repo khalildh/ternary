@@ -27,6 +27,9 @@ is read by its own trit head R_l (H, 10), trained alongside and dropped after (t
 Projecting the row's scale out of the local step too (as evo/deep.py's std_backward does; exact here in wide
 integers) was tried and was worse: 92.5% against 94.6% at 3 layers, 60 s, validation. The margin matters more.
 
+--acc 5 keeps the trit update's accumulator at 5 fractional bits (still int8, stochastic rounding to 1/32 of
+a level) instead of whole levels (the 2-trit format): the same rule and normalizer otherwise.
+
 --method bp is the baseline on the same network, loss and update: straight-through backprop of the output
 hinge (its subgradient at W_out's outputs, then through each layer's centering and trits, with the window
 |y| <= 3/2, i.e. 4 H c^2 <= 9 S, and the backpropagated error shifted to stay below 2^20 per layer).
@@ -71,6 +74,34 @@ def eta_at(eta, fq, wd):
     return max(eta // 10, eta * left // (wd * 65536))
 
 
+def apply_update_q5(W, st, A5, G, eta, gamma):
+    """The integer trit update (tern/intref_update.py: the same rule and normalizer) with its accumulator kept at
+    5 fractional bits in int8 (-128 .. 127, about +-4 levels) instead of whole levels: stochastic rounding to
+    1/32 of a level. A5: int8, modified in place; returns the flips."""
+    if np.abs(G).max(initial=0) >= 1 << 31:
+        raise iu.UpdateError("trit_update: gradient must fit int32")
+    sumsq = int((G * G).astype(np.uint64).sum(dtype=object)) if G.size else 0
+    st.t += 1
+    if st.t == 1:
+        iu.ema_update(st, sumsq)
+    K, S, _ = iu.upd_params(st, eta, gamma)
+    delta = iu.sat32((G * K) >> S)
+    u = iu.sat32(((A5.astype(np.int64) * (iu.LEVEL_ONE - gamma)) >> 5) + delta)
+    d = (u > iu.THRESH).astype(np.int64) - (u < -iu.THRESH)
+    t = W.astype(np.int64)
+    nt = np.clip(t - d, -1, 1)
+    moved = nt != t
+    v = np.where(moved, 0, u)
+    r = rand32(W.shape, st.seed, st.t).astype(np.int64) >> 21          # 11 random bits
+    A5[:] = np.clip((v + r) >> 11, -128, 127)
+    W[:] = nt
+    if st.t >= 2:
+        iu.ema_update(st, sumsq)
+    flips = int(moved.sum())
+    st.flips += flips
+    return flips
+
+
 class Layer:
     @staticmethod
     def forward(h, W):
@@ -85,15 +116,16 @@ class Layer:
 
 
 class BoostDeep:
-    def __init__(self, x, y, L=2, H=64, B=64, ETA=5000, GAMMA=10, MSHIFT=2, seed=1, method="boost", WD=0, SQ=0):
+    def __init__(self, x, y, L=2, H=64, B=64, ETA=5000, GAMMA=10, MSHIFT=2, seed=1, method="boost", WD=0, SQ=0, ACC=0):
         self.x, self.y = x.astype(np.int64), y.astype(np.int64)
         self.L, self.H, self.B, self.ETA, self.GAMMA, self.MSHIFT, self.seed = L, H, B, ETA, GAMMA, MSHIFT, seed
-        self.method, self.WD, self.SQ = method, WD, SQ
+        self.method, self.WD, self.SQ, self.ACC = method, WD, SQ, ACC
         dims = [784] + [H] * L + [10]
         # matrices: W_0 .. W_{L-1}, W_out, then heads R_0 .. R_{L-2}; matrix k is drawn with seed + 10 k
         shapes = list(zip(dims[:-1], dims[1:])) + [(H, 10)] * (L - 1)
         self.M = [steps(rand32(s, seed + 10 * k, 0), A0).astype(np.int8) for k, s in enumerate(shapes)]
         self.st = [iu.TrainState(r, c, seed + 10 * k + 3) for k, (r, c) in enumerate(shapes)]
+        self.A5 = [np.zeros(W.shape, np.int64) for W in self.M]   # ACC = 5: the accumulators at 5 fractional bits
         self.t = 0
 
     def head(self, l):
@@ -178,8 +210,14 @@ class BoostDeep:
                 if l:
                     dt = fit30(mm(gp, self.M[l].astype(np.int64).T), 20)
         eta = eta_at(self.ETA, fq, self.WD)
-        flips = sum(iu.apply_update(W, st, g, eta, self.GAMMA)
-                    for k, (W, st, g) in enumerate(zip(self.M, self.st, G)) if self.method == "boost" or k <= self.L)
+        flips = 0
+        for k, (W, st, g) in enumerate(zip(self.M, self.st, G)):
+            if self.method == "bp" and k > self.L:
+                continue                                       # the heads are not used
+            if self.ACC == 5:
+                flips += apply_update_q5(W, st, self.A5[k], g, eta, self.GAMMA)
+            else:
+                flips += iu.apply_update(W, st, g, eta, self.GAMMA)
         self.t += 1
         return loss, flips
 
@@ -203,6 +241,8 @@ def main():
     ap.add_argument("--method", choices=["boost", "bp"], default="boost")
     ap.add_argument("--wd", type=int, default=0, help="rate warmdown: linear decay over the last wd percent")
     ap.add_argument("--sq", type=int, default=0, help="1: the squared hinge")
+    ap.add_argument("--acc", type=int, choices=[0, 5], default=0,
+                    help="5: the trit update's accumulator at 5 fractional bits (int8) instead of whole levels")
     ap.add_argument("--dataset", choices=["mnist", "fashion"], default="mnist")
     ap.add_argument("--val", action="store_true", help="score on validation images 55,000-59,999 (tuning)")
     ap.add_argument("--data", default=DATA)
@@ -210,7 +250,7 @@ def main():
     ap.add_argument("--out", default=os.path.join(ROOT, "runs", "evo", "boost_deep_ref"))
     args = ap.parse_args()
     kw = dict(L=args.layers, H=args.hidden, B=args.batch, ETA=args.eta, GAMMA=args.gamma, MSHIFT=args.mshift,
-              seed=args.seed, method=args.method, WD=args.wd, SQ=args.sq)
+              seed=args.seed, method=args.method, WD=args.wd, SQ=args.sq, ACC=args.acc)
     if args.cmd == "run":
         x, y = np.load(os.path.join(args.data, "xtr.npy")), np.load(os.path.join(args.data, "ytr.npy"))
         xt, yt = np.load(os.path.join(args.data, "xte.npy")), np.load(os.path.join(args.data, "yte.npy"))

@@ -326,17 +326,20 @@ BOOST_DEEP = ROOT / "examples" / "evo_boost_deep.tern"
 BOOST_DEEP_SETTINGS = dict(steps=8, hidden=16, batch=24, eta=40000, gamma=100, mshift=2, seed=3)
 
 
-@pytest.fixture(scope="module", params=[(1, "boost", 0, 0), (3, "boost", 0, 0), (3, "bp", 0, 0), (3, "boost", 30, 1),
-                                        (3, "bp", 30, 1)], ids=["L1", "L3", "L3-bp", "L3-wd-sq", "L3-bp-wd-sq"])
+@pytest.fixture(scope="module", params=[(1, "boost", 0, 0, 0), (3, "boost", 0, 0, 0), (3, "bp", 0, 0, 0),
+                                        (3, "boost", 30, 1, 0), (3, "bp", 30, 1, 0), (3, "boost", 30, 0, 5),
+                                        (3, "bp", 30, 0, 5)],
+                ids=["L1", "L3", "L3-bp", "L3-wd-sq", "L3-bp-wd-sq", "L3-q5", "L3-bp-q5"])
 def deep_layers(request):
-    """(layers, method, warmdown %, squared hinge): readout credit, or the straight-through backprop baseline."""
+    """(layers, method, warmdown %, squared hinge, accumulator bits): readout credit, or the straight-through
+    backprop baseline."""
     return request.param
 
 
 def boost_deep_argv(data, prefix, layers):
-    s, (L, method, wd, sq) = BOOST_DEEP_SETTINGS, layers
+    s, (L, method, wd, sq, acc) = BOOST_DEEP_SETTINGS, layers
     return [str(s["steps"]), str(L)] + [str(s[k]) for k in ("hidden", "batch", "eta", "gamma", "mshift", "seed")] + \
-        [str(prefix), str(data), method, "0", "0", str(wd), str(sq)]
+        [str(prefix), str(data), method, "0", "0", str(wd), str(sq), str(acc)]
 
 
 @pytest.fixture(scope="module")
@@ -344,9 +347,9 @@ def boost_deep_reference(data, deep_layers):
     from evo import boost_deep
     s = BOOST_DEEP_SETTINGS
     x, y = np.load(data / "xtr.npy"), np.load(data / "ytr.npy")
-    L, method, wd, sq = deep_layers
+    L, method, wd, sq, acc = deep_layers
     bo = boost_deep.BoostDeep(x, y, L=L, H=s["hidden"], B=s["batch"], ETA=s["eta"], GAMMA=s["gamma"],
-                              MSHIFT=s["mshift"], seed=s["seed"], method=method, WD=wd, SQ=sq)
+                              MSHIFT=s["mshift"], seed=s["seed"], method=method, WD=wd, SQ=sq, ACC=acc)
     lines, total = [], 0
     for t in range(s["steps"]):
         loss, flips = bo.step(t * 65536 // s["steps"])
