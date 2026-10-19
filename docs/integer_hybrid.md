@@ -256,6 +256,27 @@ the backward's mean) and in the cube's √D (SQD = isqrt(D0 << 28)): a model who
 width D0 to D (`grow --dmodel`, [grow.md](grow.md)) computes the source's integers. Every path takes it (the spec, the
 tensor code, the gpu kernels `norm_fwd` / `norm_bwd` / `dn_norm`, the decoder); with D0 = D nothing changes.
 
+## Trit queries (measured, not trained)
+
+K and V are already quantized per head vector (KVQ = 4: two balanced trits, −4..4 times round(max/4)); q stays an
+int32 Q12 row. Quantizing q after RoPE the same way, with no training (`scripts/research/tritq.py`, the exact numpy
+forward of bilinear/core.py; runs/mix-d768-l12-v3-decay100m/step_268556; 32 held-out windows of 256 tokens and 6 of
+1024 of data/mix/valid.bin, the recitation passages and capitals / facts of `bilinear/sparsity.py`):
+
+| q | loss @256 | loss @1024 | recite | capitals | facts |
+|---|---:|---:|---:|---:|---:|
+| int32 Q12 (the model) | 2.6761 | 2.8697 | 2.444 | 88.7 | 72.7 |
+| 27 levels (−13..13) | 2.6755 | 2.8701 | 2.449 | 88.7 | 70.5 |
+| **two trits (−4..4)** | **2.6775** | **2.8779** | 2.442 | 86.8 | 72.7 |
+| −2..2 | 2.7137 | 2.9499 | 2.475 | 86.8 | 72.7 |
+| ternary (absmean rule) | 3.1373 | 3.8874 | 2.612 | 81.1 | 65.9 |
+
+Two-trit queries cost 0.002 nats at 256 tokens and 0.008 at 1024 (one capital of 53): with them every attention
+score is a dot product of two vectors of −4..4 (|q·k| ≤ 16·96 per head, an int16 sum) times two per-vector scales,
+and the attention is trit-coded end to end but for the integer softmax. Ternary queries cost 0.46 / 1.02 nats
+untrained (the long-range attention suffers most); a short fine-tune with ternary q (or training with it from the
+start) is the untested next step.
+
 ## Implementations
 
 **Tensor code (CPU)**: the spec's operations as tern tensor ops (`int8 @ int8` exact products, fused elementwise
