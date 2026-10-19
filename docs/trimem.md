@@ -8,7 +8,9 @@ same n-gram before, at any distance. Mixed into the logits (no training, kNN-LM 
 answers) it recalls 1.000 of the passkeys and MQAR values at 512-4096 tokens where the model alone recalls 0.00-0.19,
 for +0.017 nats per token on book text; a gate fitted to book text alone costs nothing but recalls little (0-0.81):
 when to trust the memory is the part to learn. The trained route (the memory's
-answer injected as an input row through the image projector, `freeze=1`) is prepared for a GPU run (commands below).
+answer injected as an input row through the image projector, `freeze=1`) was trained in two ways. A randomly initialized projector reached 0.25-0.88 MQAR recall at the cost of
++1.08 nats on the masked loss. A zero-start projector (`proj_init=zero`) costs nothing and gains nothing. See the
+results under "Training the read-in" below.
 
 | part | file |
 |---|---|
@@ -170,6 +172,64 @@ What to look for: `proj` exact match at 2048-4096 (the window never saw those to
 them) and the masked loss with vs without rows. If the frozen model cannot use an input-side hint well (it has to
 carry it through 12 layers to the head), the next step is a later injection point (an additive row after layer l, or
 a logit-side read with a learned gate) or unfreezing the last layers (`freeze=0` with a small lr).
+
+### Results: random vs zero-start projector
+
+Every run used the same data (`data/trimem/proj`, 4M tokens), started from `step_268556` with `freeze=1`,
+`sched=wsd decay=0.2 seed=1`, and ran 977 steps. Two projector starts were compared:
+
+- **rand** is the default `init_proj`: int16 masters uniform on +-32512, row scale e matched to the embedding's RMS.
+  At step 0 the rows add noise of about the embedding's size.
+- **zero** is the new `proj_init=zero` (spec: `from_float(.., proj_init="zero")`). The master starts at 0 with the
+  same e, so step 0 computes the model without the rows bit for bit. The projector's gradient does not depend on P.
+  The srm rule never doubles an all-zero row, and once a row is nonzero it is doubled (e halved) up to full
+  resolution: after 1 step at lr 1e-5, e drops from 6635648 to 25920 and the masked loss is 1.7489, against 1.7475
+  without rows. Tests: `tests/test_vlm.py::test_spec_proj_zero` and `::test_interpreter_proj_zero`.
+
+The loss below is the val loss on the feature-masked targets (30453 targets; without the rows: 1.7475):
+
+| run | lr | val, with rows | val trajectory (steps 98 .. 977) |
+|---|---|---|---|
+| `runs/trimem-proj` (rand) | 1e-3 (4294967) | 2.8319 | 4.42 at step 98, then down to 2.83 (train loss rose from 2.3 to 5 in the first 80 steps) |
+| `runs/trimem0-proj` (zero) | 1e-5 (42950) | 1.7477 | flat at 1.752-1.762, back to the start during the decay |
+| `runs/trimem0-proj-lr1e4` (zero) | 1e-4 (429497) | 1.7946 | 1.99-2.07, down to 1.79 during the decay |
+
+The old run's trained projector is 27 times larger than the embedding: its output RMS on a unit-RMS feature row is
+0.68, against an embedding RMS of 0.025. At lr 1e-3 the normalized rule moves every weight by about 1e-3 per step,
+so the run overshot from the very first steps. That is why it diverged, not only its start.
+
+Recall exact match, with `proj` = the trained projector's rows and no logit blend (`python -m trimem eval --proj`;
+`runs/trimem_eval_proj.json` (rand), `runs/trimem0_eval_proj_lr1e5.json`, `runs/trimem0_eval_proj.json` (zero, lr 1e-4)):
+
+| T | RoPE | task (n) | model | rand 1e-3 | zero 1e-5 | zero 1e-4 | blend mixfit | blend fixed0.5 |
+|---|---|---|---|---|---|---|---|---|
+| 512 | plain | passkey (6) | 0.00 | 0.67 | 0.17 | 0.00 | 0.67 | 1.00 |
+| 512 | plain | mqar (16) | 0.19 | 0.88 | 0.19 | 0.12 | 0.94 | 1.00 |
+| 1024 | plain | passkey (6) | 0.00 | 0.67 | 0.17 | 0.17 | 0.67 | 1.00 |
+| 1024 | plain | mqar (16) | 0.06 | 0.88 | 0.06 | 0.00 | 0.75 | 1.00 |
+| 2048 | plain | passkey (6) | 0.00 | 0.00 | 0.00 | 0.00 | 0.83 | 1.00 |
+| 2048 | plain | mqar (16) | 0.00 | 0.56 | 0.00 | 0.00 | 0.94 | 1.00 |
+| 2048 | YaRN | passkey (6) | 0.00 | 0.67 | 0.17 | 0.17 | 1.00 | 1.00 |
+| 2048 | YaRN | mqar (16) | 0.00 | 0.81 | 0.12 | 0.12 | 0.75 | 1.00 |
+| 4096 | plain | passkey (6) | 0.00 | 0.33 | 0.00 | 0.00 | 1.00 | 1.00 |
+| 4096 | plain | mqar (16) | 0.00 | 0.25 | 0.00 | 0.00 | 0.94 | 1.00 |
+| 4096 | YaRN | passkey (6) | 0.00 | 0.33 | 0.17 | 0.17 | 0.83 | 1.00 |
+| 4096 | YaRN | mqar (16) | 0.00 | 0.88 | 0.00 | 0.06 | 0.62 | 1.00 |
+
+The answers' log-probs (the model alone, then rand, then zero 1e-5) are -9.3 / -2.8 / -6.0 at 512 for the passkey,
+and -28.5 / -10.4 / -25.8 at 4096 with plain RoPE.
+
+- The zero start does what it was meant to do: it never costs anything. But it also gains nothing on the masked
+  loss (1.7477 at lr 1e-5). The masked-loss optimum for an input-side row is about "do not use it". On mixed text the
+  memory's top answer is often wrong, and a linear projector of (token embedding, 8 bucket bits) cannot tell a recall
+  context from a common phrase.
+- Recall needs a large row, one large enough to survive 12 frozen layers. Only the overshooting rand run got there
+  (0.25-0.88 MQAR), and it paid about 1.08 nats on the masked loss for it. The zero runs barely leave the model's
+  recall: 0-0.19 exact match, with log-probs a few nats better than the model alone at T <= 2048.
+- So input-side injection into a frozen model trades natural-text loss for recall, with no setting that wins both.
+  The untrained logit blend recalls 1.00 everywhere for +0.017 nats on book text. The part to learn is the gate, and
+  it belongs at the output: lam from the model's final hidden state plus the memory's bucket, trained on the same
+  masked data, starting at lam = 0.
 
 ## An editable fact store (design notes)
 
