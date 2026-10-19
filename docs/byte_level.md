@@ -1,27 +1,123 @@
-# Tokens vs byte patches vs trit-coded bytes (bits per byte)
+# Byte-level models with trit-coded bytes
 
-The tokenizer question: should a ternary-weight LM read BPE tokens, raw bytes (in patches, MEGABYTE
-style), or bytes written as their 6-trit balanced-ternary code? `bytelevel/exp.py` trains each
-variant with BitNet b1.58 weights (absmean ternary, int8 absmax activations, straight-through) in
-JAX on CPU and scores **bits per byte** on a held-out tail, so tokenizations are comparable.
+Could a ternary model drop its tokenizer, embedding table and vocabulary softmax by working on
+bytes, with each byte written as its 6-trit balanced-ternary code? This small proxy study
+compares, at roughly matched compute, a BPE-token model against MEGABYTE-style byte-patch models
+whose bytes go **in** through a table or through their trit code, and come **out** through a
+256-way softmax or as six sequential 3-way choices. Code: `bytelevel/exp.py` (JAX, CPU);
+results: `bytelevel/results.json`; test: `tests/test_bytelevel.py`.
 
-| variant | input | output |
-|---|---|---|
-| `tok` | BPE (V = 4096, trained on the train split), tied float embedding | V-way softmax |
-| `byte` | patches of P = 4 bytes, byte embedding table (global + local model) | 256-way softmax |
-| `tritin` | as `byte`, but each byte enters as its 6 trits through a small MLP (no table) | 256-way softmax |
-| `trit` | trit input | six sequential 3-way choices (balanced trits of b - 128) |
-| `trit2` | trit input | six 3-way choices through a deeper head that sees the trit prefix |
-| `tritlin` | trit input through a purely linear encoder | 256-way softmax (not run here) |
+**Short answer.** At this scale tokens win by a wide margin (1.64 vs ~2.13 bits per byte), as
+expected: published byte-level parity (BLT, H-Net) needs far more compute. Between the byte
+models:
 
-All variants share the same global transformer (D, L layers); byte variants add a local
-transformer (d, Ll layers) over the P bytes of a patch. The global model sees P = 4 bytes per
-position; BPE averages 3.55 bytes per token on this corpus, so both global models run over about
-the same number of positions per byte.
+- **Trit input helps a little, consistently.** All 5 runs with trit-coded input (2.121–2.141)
+  beat all 3 runs with a learned 256-entry byte table (2.150–2.240): mean 2.13 vs 2.18. The code
+  is not arbitrary: ASCII keeps digits, upper- and lowercase letters in contiguous ranges, so the
+  leading trits already group similar bytes, a useful prior early in training.
+- **A linear trit encoder is enough.** A purely linear map from the 7 code features confines
+  every byte embedding to a 7-dimensional subspace, yet it matches the MLP encoder (2.125 vs
+  2.132). The global model's concat-and-project of 4 bytes and the nonlinear blocks make up for it.
+- **Trit output hurts, clearly.** Replacing the 256-way softmax by six 3-way choices costs
+  0.44 bits per byte (2.569, 2 seeds); a deeper head that sees the hidden state and the trit
+  prefix jointly is worse still (2.721). And the 256-way softmax is cheap at byte level
+  (256 × d per byte), so the trit output saves nothing worth its cost.
 
-## Metric
+**A second, independent run on wikitext-2** ([below](#second-run-wikitext-2-smaller-models-3-seeds);
+18 runs, d128 and d256, exact token bpb) agrees on tokens (BPE ahead by 0.69 bits per byte at
+4 MB, 0.48 at 12 MB, seed sd <= 0.025) and on trit output (+0.43 over a softmax), but **not on
+trit input**: there the trit code costs 0.17 bits per byte at 4 MB (3 seeds each, no overlap) and
+0.09 at 12 MB against a byte table. So the trit-input effect is small and corpus-dependent
+(repetitive technical text vs Wikipedia), within about ±0.1 of a table either way; its case rests
+on being table-free and integer-friendly, not on accuracy.
 
-bpb = (sum over scored units of -ln p) / ln 2 / (bytes those units cover).
+The embedding-table saving comes from bytes, not trits: 32k tokens × 768 = 25.2M parameters,
+256 bytes × 384 ≈ 98K, and the trit code takes that to a few thousand. What trits add is the
+input prior above, and an exact, table-free input layer that fits the integer design.
+
+## Setup
+
+All models have ternary (BitNet b1.58: absmean trits, int8 activations, straight-through
+estimator) projections, float norms/embeddings/heads, like `phase0/model.py`'s `bitnet` mode,
+and the same global transformer: d256, 4 layers, 4 heads, SwiGLU FFN 704.
+
+| variant | input | output | params (emb + head) | fwd FLOPs/byte |
+|---|---|---|---|---|
+| `tok` | BPE, 4096 vocab (2.70 bytes/token), 192-token context | tied softmax | 4.31M (1.05M) | 3.30M |
+| `byte` | 257-entry table (256 + pad) | 256-way softmax | 3.93M (82K) | 2.64M |
+| `tritin` | 6 trits + pad flag → ternary MLP (128 hidden) | 256-way softmax | 3.90M (59K) | 2.70M |
+| `tritlin` | 6 trits + pad flag → ternary linear | 256-way softmax | 3.88M (34K) | 2.64M |
+| `trit` | as `tritin` | 6 × 3-way, prefix added to a 1-layer head | 3.89M (48K) | 2.67M |
+| `trit2` | as `tritin` | 6 × 3-way, 2-layer head on (h, one-hot prefix, step) | 3.91M (65K) | 2.90M |
+
+Byte models: 512-byte context in patches of 4 bytes. The global model reads patch k−1's bytes
+(concatenated embeddings, projected to d256) at patch k; its output is projected to 4 × 128 and
+added to a 2-layer, d128 local model that predicts the 4 bytes of the patch, each conditioned on
+the previous byte. Byte b is coded as the balanced ternary of b − 128, most significant trit
+first. The trit output's loss, the sum of the six 3-way cross-entropies, is −log p(byte) over all
+729 codes; mass on the 473 codes that are not bytes is wasted, so its bits per byte is an upper
+bound (a renormalized decoder would do slightly better, not 0.44 better).
+
+Training: 16M bytes per run (976 steps of 32 × 512 bytes; the token model gets the same bytes per
+step), AdamW (0.9, 0.95, wd 0.05), lr 2e-3 with 97-step warmup and cosine decay to 5%, gradient
+clipping 1.0, float32. Evaluated on the last 5% of the corpus (held out, contiguous). The token
+model has ~25% more compute per byte than the byte models, which does not explain a 0.5 gap.
+The runs in `results.json` predate the exact-denominator / UTF-8 tokenizer change to `exp.py`:
+the `tok` number used the mean bytes per val token (off by ~2e-5 bits per byte) and a latin-1
+tokenizer (0.14% of this corpus is non-ASCII); the byte variants are unaffected.
+
+**Corpus.** The session that ran this could not reach HuggingFace, so instead of TinyStories /
+FineWeb it used ~10 MB of English technical text: the repo's tracked `.md`/`.txt` files plus the
+README/NEWS/changelog text under `/usr/share/doc`, repeated paragraphs removed
+(`bytelevel/local_corpus.py`; the output depends on the machine). It is repetitive, so absolute
+numbers are not comparable with the project's TinyStories / web runs.
+
+## Results
+
+Held-out bits per byte after 16M training bytes (all runs still improving):
+
+| variant | seed 0 | seed 1 | seed 2 | mean |
+|---|---|---|---|---|
+| `tok` | 1.640 | | | 1.640 |
+| `byte` | 2.240 | 2.159 | 2.150 | 2.183 |
+| `tritin` | 2.123 | 2.132 | 2.141 | 2.132 |
+| `tritlin` | 2.128 | 2.121 | | 2.125 |
+| `trit` | 2.554 | 2.585 | | 2.569 |
+| `trit2` | 2.721 | | | 2.721 |
+
+The `byte` seed 0 run is the outlier; without it the trit-input gain is ~0.02–0.03 bits per byte, small
+but on the same side in every pairing. At step 500 the gaps were larger (`byte` 2.59, `tritin`
+2.42, `trit` 3.10), consistent with the code acting as an early-training prior that matters
+less with more training.
+
+## Reproduce
+
+```sh
+uv run --with "jax[cpu]" --with optax --with tokenizers python -m bytelevel.local_corpus corpus.txt
+for v in tok byte tritin tritlin trit trit2; do
+  uv run --with "jax[cpu]" --with optax --with tokenizers \
+    python -m bytelevel.exp $v --data corpus.txt --bytes 16e6 --seed 0 --out run_$v.json
+done
+```
+
+`--data` takes any text file (e.g. `data/TinyStoriesV2-GPT4-train.txt`). Each run took ~75 min on
+one CPU core (4 in parallel on a 4-core machine).
+
+## Next
+
+- Rerun `byte` / `tritlin` / `tok` on TinyStories at d384 with 3 seeds and longer training: does
+  the input prior survive, and how does the token gap move with compute?
+- Drop the trit output. If a table-free output is wanted, a ternary-coded output should at least
+  use a code learned from data (similar bytes sharing branches), not the fixed one.
+- An integer version of the trit input layer (it is a ternary linear map of a trit vector) for
+  the tern forward pass.
+
+## Second run: wikitext-2, smaller models, 3 seeds
+
+An independent session (2026-10-19, Linux x86-64 container, JAX 0.11.2 CPU) ran the grid again on a
+different corpus, after the exact-bpb change, with more seeds at a smaller size.
+
+**Metric check.** bpb = (sum over scored units of -ln p) / ln 2 / (bytes those units cover).
 
 - byte variants: every val byte in `n` windows of `ctx` bytes is scored; the denominator is
   `n * ctx`. The trit heads factor p(byte) into six conditional 3-way choices over 3^6 = 729
@@ -34,7 +130,7 @@ bpb = (sum over scored units of -ln p) / ln 2 / (bytes those units cover).
 - Context: `ctx` bytes for byte models, `round(ctx / bytes_per_token / 16) * 16` tokens for `tok`
   (at ctx = 256: 80 tokens = 284 val bytes, ~11% more context than the byte models get).
 
-## Fixes made before running (commit ee95d74)
+**Code changes (ee95d74).**
 
 - valid UTF-8 text is BPE-tokenized as itself; it went through latin-1 before, which made every
   non-ASCII byte two byte-level base symbols (a small handicap for `tok`);
@@ -47,9 +143,7 @@ The code itself was otherwise correct: causality of the global (patch k sees pat
 (byte i sees bytes < i of its patch plus the global state) models checks out, the trit code is
 balanced ternary of b - 128 (tested), and `tests/test_bytelevel.py` passes.
 
-## Run (2026-10-19, Linux x86-64 cloud container, JAX 0.11.2 CPU)
-
-No Apple Silicon and no `data/`; HuggingFace was not reachable, so the corpus is **wikitext-2
+**Corpus and setup.** No Apple Silicon and no `data/`; HuggingFace was not reachable, so the corpus is **wikitext-2
 (raw text of the pytorch/examples copy: train + valid + test concatenated, 13.2 MB, 95/5 split
 = 12.5 MB train / 659 KB val)**. The machine was shared with 7 other agents (load average 20-28 on
 4 cores), so each run got well under one core.
@@ -57,7 +151,7 @@ No Apple Silicon and no `data/`; HuggingFace was not reachable, so the corpus is
 Config (`--cfg '{"D":128,"d":64,"de":32}' --ctx 256 --batch_bytes 8192`): global D = 128, L = 4,
 H = 4; local d = 64, Ll = 2; byte embedding de = 32; P = 4; V = 4096; AdamW lr 2e-3, cosine,
 4 M training bytes (0.32 epoch, 488 steps of 8 KB) for the main grid; one 12 M-byte (~1 epoch)
-run each of `tok` and `byte`. Same bytes seen, same context in bytes, same optimizer for all.
+run each of `tok`, `byte` and `tritin`. Same bytes seen, same context in bytes, same optimizer for all.
 
 ### Results: val bits per byte (lower is better; mean ± sample sd over seeds)
 
@@ -96,9 +190,10 @@ Total: 18 runs, ~3 h wall-clock on 2 shared cores.
   the byte models still have spelling to learn that BPE gets for free, but no crossover is in
   sight at <= 4 M params and <= 12 MB. Byte-level models are usually reported to match tokens
   only at far larger compute (MEGABYTE, BLT), so at the project's current scale **keep BPE**.
-- **Trit-coded input is nearly free**: replacing the byte table by the 6-trit code through a small
-  ternary MLP costs 0.17 bpb at 4 MB and 0.09 at 12 MB, shrinking with training. A
-  table-free, all-ternary byte front end is viable if bytes are ever used.
+- **Trit-coded input costs a little here**: replacing the byte table by the 6-trit code through a
+  small ternary MLP costs 0.17 bpb at 4 MB (no seed overlap) and 0.09 at 12 MB, shrinking with
+  training; on the repo-text corpus above it gained 0.05. Either way it is within ~0.1 of a table,
+  so a table-free, all-ternary byte front end is viable if bytes are ever used.
 - **Trit-factorized output is not**: six sequential 3-way choices cost a further 0.4-0.5 bpb over
   a 256-way softmax with the same input (`trit` 3.25 vs `tritin` 2.82), and a deeper head
   conditioned on the trit prefix barely helps (`trit2` 3.20, with 35% more FLOPs/byte). Part of
@@ -123,7 +218,7 @@ Default config (D = 256, ctx 512), TinyStories, 200 M training bytes (~12k steps
 
 ```sh
 mkdir -p runs/bytelevel && head -c 210000000 data/TinyStoriesV2-GPT4-train.txt > runs/bytelevel/ts210m.txt
-for s in 0 1 2; do for v in tok byte tritin; do
+for s in 0 1 2; do for v in tok byte tritin tritlin; do
   uv run --with "jax[cpu]" --with optax --with tokenizers python -m bytelevel.exp $v \
     --data runs/bytelevel/ts210m.txt --bytes 200e6 --seed $s --eval_every 2000 \
     --out runs/bytelevel/${v}_s$s.json > runs/bytelevel/${v}_s$s.log
