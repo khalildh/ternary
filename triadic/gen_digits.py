@@ -10,7 +10,8 @@ value); equal triples are merged with a count (plain writes are linear, so one w
     score   reads OUT/gen.npy (B, 64) int64 values and OUT/gen_labels.npy, and reports: the label accuracy of a
             logistic regression trained on the real (quantized) training digits; the mean Hamming distance to the
             nearest training digit (0: a copy); the mean pairwise Hamming distance between the samples of one label
-            (diversity); a few samples as text
+            (diversity); the fraction of adjacent pixel pairs (left-right, up-down) of different values (roughness:
+            speckle and stray pixels raise it); a few samples as text
 
     uv run --with scikit-learn python -m triadic.gen_digits prep --out runs/gen_digits
     uv run python -m tern examples/tri_gen_digits.tern runs/gen_digits [mode] [samples] [greedy] [seed]
@@ -61,6 +62,11 @@ def prep(a):
     print(f"{out}: {len(q)} training digits, {len(t)} distinct triples ({int(t[:, 6].sum())} pixels)")
 
 
+def roughness(v):
+    g = v.reshape(len(v), 8, 8)
+    return float(np.r_[(g[:, :, 1:] != g[:, :, :-1]).ravel(), (g[:, 1:] != g[:, :-1]).ravel()].mean())
+
+
 def ascii_digit(v):
     return ["".join(" .#"[x] for x in v.reshape(8, 8)[r]) for r in range(8)]
 
@@ -94,7 +100,7 @@ def score(a):
         real_div.append(d[np.triu_indices(len(s), 1)].mean())
     print(f"{len(g)} samples: label accuracy {acc:.3f} (on real held-out digits {real_acc:.3f}); "
           f"nearest training digit {nearest:.1f} of 64 pixels apart; diversity within a label {np.mean(div):.1f} "
-          f"(real digits {np.mean(real_div):.1f})")
+          f"(real digits {np.mean(real_div):.1f}); roughness {roughness(g):.3f} (real digits {roughness(q):.3f})")
     rows = [[] for _ in range(8)]
     for lab in range(10):
         s = g[gl == lab]

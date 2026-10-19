@@ -1,7 +1,7 @@
 # The triadic memory as an image generator (triadic/README.md section 60): 8x8 digits, one pixel at a time, like the
 # triadic language model generates words. Inputs and scoring: triadic/gen_digits.py.
 #
-#   uv run python -m tern examples/tri_gen_digits.tern DIR [mode] [samples] [greedy] [seed] [sharp] [mix]
+#   uv run python -m tern examples/tri_gen_digits.tern DIR [mode] [samples] [greedy] [seed] [sharp] [mix] [lam]
 #
 # DIR/table.npy: (M, 7) int64 [label, position, left, up, upleft, value, count]: every training pixel as a triple,
 # equal ones merged with their count (values 0 background, 1 mid, 2 ink; 3 = off the image). Codes are random
@@ -20,6 +20,9 @@
 #   generate  raster order; each pixel sampled with probability proportional to max(s, 0)^sharp (sharp 1: the counts'
 #          own distribution; larger: a lower temperature; greedy: the largest s). full: s = s_neighbourhood +
 #          mix s_back-off (mix 0: back off only where the neighbourhood memory saw nothing)
+#   lam    full, lam > 0: a product of experts instead, P ~ P_nb P_lp^lam with P = (max(s, 0) + UNIT/10) normalized:
+#          the neighbourhood memory knows strokes but forgets the label within a few pixels (its contexts repeat
+#          across digits); the (label, position) memory keeps the label
 # Writes DIR/gen.npy ((10 x samples, 64) values: `samples` digits per label) and DIR/gen_labels.npy.
 import triadic_memory as tm
 
@@ -38,6 +41,8 @@ let SHARP = 1.0
 let MIX = 0.0
 if len(argv) > 5 { SHARP = parse_float(argv[5]) }
 if len(argv) > 6 { MIX = parse_float(argv[6]) }
+let LAM = 0.0
+if len(argv) > 7 { LAM = parse_float(argv[7]) }
 if MODE != "full" && MODE != "indep" && MODE != "bundle" { panic(format("unknown mode {}", MODE)) }
 let n = 300
 let p = 10
@@ -56,6 +61,7 @@ let left_c = rand_codes(4, SEED, 7)
 let up_c = rand_codes(4, SEED, 9)
 let ul_c = rand_codes(4, SEED, 11)
 let none_c = rand_codes(1, SEED, 13)
+let lp2_c = rand_codes(640, SEED, 19)                        # second chunks of (label, position): y without a neighbourhood
 let lp_c = rand_codes(640, SEED, 15)                         # chunks: (label, position)
 let nb_c = rand_codes(64, SEED, 17)                          # chunks: (left, up, up-left)
 let PX = 1
@@ -68,13 +74,16 @@ if MODE == "bundle" {
 fn col(t: tensor[int64, 2], j) -> tensor[int64, 1] { return contiguous(transpose(t)[j]) }
 fn bundle(a: tensor[trit, 2], b: tensor[trit, 2]) -> tensor[trit, 2] { return cast(cast(a, "int64") + cast(b, "int64"), "trit") }
 
-# the contexts of a batch: x (label and position), y (the neighbourhood; none: the fixed code)
+# the contexts of a batch: x (label and position), y (the neighbourhood; none: a second code of label and position,
+# so the (label, position) memory's pairs are near-orthogonal; one fixed y code for all 640 would put them all in one
+# plane of the cube, near its capacity: crosstalk about as large as the counts)
 fn context_x(lab: tensor[int64, 1], pos: tensor[int64, 1]) -> tensor[trit, 2] {
     if MODE == "bundle" { return bundle(take(lab_c, lab), take(pos_c, pos)) }
     return take(lp_c, lab * 64 + pos)
 }
-fn context_y(l: tensor[int64, 1], u: tensor[int64, 1], ul: tensor[int64, 1], none) -> tensor[trit, 2] {
-    if none { return take(none_c, l * 0) }
+fn context_y(lab: tensor[int64, 1], pos: tensor[int64, 1], l: tensor[int64, 1], u: tensor[int64, 1], ul: tensor[int64, 1], none) -> tensor[trit, 2] {
+    if none && MODE == "bundle" { return take(none_c, l * 0) }
+    if none { return take(lp2_c, lab * 64 + pos) }
     if MODE == "bundle" { return bundle(bundle(take(left_c, l), take(up_c, u)), take(ul_c, ul)) }
     return take(nb_c, l * 16 + u * 4 + ul)
 }
@@ -94,7 +103,7 @@ fn write_all(table: tensor[int64, 2], none) -> tensor[int32, 2] {
     while b < M {
         let e = min(b + 256, M)
         let t = table[b..e]
-        let (idx, w) = rows(context_x(col(t, 0), col(t, 1)), context_y(col(t, 2), col(t, 3), col(t, 4), none))
+        let (idx, w) = rows(context_x(col(t, 0), col(t, 1)), context_y(col(t, 0), col(t, 1), col(t, 2), col(t, 3), col(t, 4), none))
         let Z = cast(take(val_c, col(t, 5)), "int64") * reshape(col(t, 6), [e - b, 1])
         C = tm.add_rows(C, idx, w, Z)
         b = e
@@ -123,24 +132,34 @@ let Vt = transpose(V)                       # a view: row pos is every sample's 
 let edge = zeros("int64", [B]) + EDGE
 for r in 0..8 { for c in 0..8 {
     let pos = 8 * r + c
+    let PL = zeros("float64", [B, 3])
     let l = edge
     let u = edge
     let ul = edge
     if c > 0 { l = contiguous(Vt[pos - 1]) }
     if r > 0 { u = contiguous(Vt[pos - 8]) }
     if r > 0 && c > 0 { ul = contiguous(Vt[pos - 9]) }
-    let X = context_x(lab, zeros("int64", [B]) + pos)
-    let (idx, w) = rows(X, context_y(l, u, ul, MODE == "indep"))
+    let P = zeros("int64", [B]) + pos
+    let X = context_x(lab, P)
+    let (idx, w) = rows(X, context_y(lab, P, l, u, ul, MODE == "indep"))
     let S = tm.read_rows(C1, idx, w) @ transpose(val_c)               # (B, 3) value scores
     if MODE == "full" {                                                # no count for this neighbourhood: back off
-        let (i0, w0) = rows(X, context_y(l, u, ul, true))
+        let (i0, w0) = rows(X, context_y(lab, P, l, u, ul, true))
         let S0 = tm.read_rows(C0, i0, w0) @ transpose(val_c)
         S = where(reshape(lt(tsum(max(S, 0)), UNIT / 2), [B, 1]), S0, S)
         if MIX > 0.0 { S = S + cast(cast(S0, "float64") * MIX, "int64") }
+        if LAM > 0.0 {
+            let alpha = float(UNIT) / 10.0
+            let lp = tlog(cast(max(S, 0), "float64") + alpha) - reshape(tlog(tsum(cast(max(S, 0), "float64") + alpha)), [B, 1])
+            let lp0 = tlog(cast(max(S0, 0), "float64") + alpha) - reshape(tlog(tsum(cast(max(S0, 0), "float64") + alpha)), [B, 1])
+            PL = lp + lp0 * LAM                                         # log P_nb + lam log P_lp
+        }
     }
     let v = targmax(S)
+    if LAM > 0.0 { v = targmax(PL) }
     if GREEDY == false {
         let sp = texp(tlog(cast(max(S, 0), "float64") + 1.0) * SHARP) - 1.0   # max(s, 0)^sharp, about
+        if LAM > 0.0 { sp = texp((PL - reshape(tmax(PL), [B, 1])) * SHARP) }
         let tot = tsum(sp)
         let s0 = contiguous(transpose(sp)[0])
         let s1 = contiguous(transpose(sp)[1])

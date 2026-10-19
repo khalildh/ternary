@@ -2423,35 +2423,59 @@ y = its left, upper and upper-left neighbours' values, z = its value), written a
 merged with their count, so a read gives count-weighted value codes). Generation: raster order, each pixel sampled
 from its value scores (proportional to max(s, 0)^sharp; greedy: the largest). Scored by a logistic regression trained
 on the real training digits (0.946 on real held-out digits; chance 0.10), the Hamming distance to the nearest
-training digit (0 would be a copy), and the spread within a label (real digits: 17.8 of 64 pixels). 20 samples per
-label:
+training digit (0 would be a copy; real held-out digits: 7.7 of 64 pixels), the spread within a label (real digits:
+17.8) and roughness, the fraction of adjacent pixel pairs that differ (speckle raises it; real digits: 0.387). 20
+samples per label:
 
-| contexts | decoding | label accuracy | nearest training digit | spread in a label |
-|---|---|---|---|---|
-| bundles (label + position, the neighbours' role codes) | sharp 2 | 0.095 | 15.7 | 12.8 |
-| chunks, (label, position) only | sharp 2 | 0.74 | 20.0 | 11.5 |
-| chunks, neighbourhoods, back-off where unseen | sharp 2 | 0.72 | 15.8 | 20.4 |
-| chunks, neighbourhoods + 0.5 back-off mixed in | sharp 2 | **0.77** | 17.0 | 12.7 |
-| chunks, neighbourhoods, back-off | greedy | 0.90 | 12.5 | 0 |
+| contexts | decoding | label accuracy | nearest training digit | spread | roughness |
+|---|---|---|---|---|---|
+| bundles (label + position, the neighbours' role codes) | sharp 2 | 0.095 | 15.7 | 12.8 | 0.184 |
+| chunks, (label, position) only | sharp 1 | 0.945 | 11.5 | 19.0 | 0.424 |
+| chunks, neighbourhoods, back-off where unseen | sharp 1 | 0.63 | 17.7 | 27.1 | 0.500 |
+| chunks, neighbourhoods, back-off | sharp 2 | 0.755 | 14.4 | 20.2 | 0.445 |
+| chunks, neighbourhoods x (label, position)^0.5 | sharp 1 | 0.91 | 11.9 | 18.9 | 0.427 |
+| chunks, neighbourhoods x (label, position)^1 | sharp 1 | **0.975** | 8.9 | 13.3 | **0.382** |
+| chunks, neighbourhoods x (label, position)^1 | sharp 2 | 0.995 | 7.5 | 8.5 | 0.359 |
+| chunks, neighbourhoods, back-off | greedy | 0.90 | 10.5 | 0 | 0.408 |
 
 - **Contexts must be chunks, not bundles.** With bundled contexts a read weighs each stored triple by how much of
   its context overlaps, and the partial matches (the same label at the other 63 positions, every label at this
   position) outnumber the exact ones and swamp them: noise at chance. Overmann's binding fixes it: each combination
   (label, position) and each neighbourhood gets its own random code, so a read is an exact lookup of the stored
   counts, and an explicit back-off memory covers contexts never seen.
-- **It generates recognizable digits**, not copies: 0.72-0.77 of the samples read as the requested label (the
-  ceiling is 0.946), 16-17 pixels from any training digit. The neighbourhood keeps the strokes connected and gives
-  real digits' variety (spread 20.4 vs 17.8); without it (pixels independent given the label) samples are less
-  varied (11.5). Greedy decoding reaches 0.90 but draws one digit per label.
-- Crude: speckle and stray pixels, from sparse counts (about 120 training digits per label, most neighbourhood
-  contexts seen once or twice). A pixel n-gram, like non-parametric texture synthesis (Efros and Leung 1999),
+- **The two memories are a product of experts** (`lam`): P ~ P_neighbourhood P_(label, position)^lam. The
+  neighbourhood memory knows strokes (it keeps neighbours consistent) but forgets the label within a few pixels:
+  its contexts (label, position, neighbours) are rare, and where it backs off or its counts are thin the chain
+  drifts to another digit (0.63-0.755). The (label, position) memory keeps the label but draws each pixel
+  independently: speckle (roughness 0.424). Their product gets both: 0.975 of the samples read as the requested
+  label and real digits' roughness (0.382 vs 0.387), 8.9 pixels from any training digit (new real digits: 7.7, so
+  not copies), less varied than real digits (13.3 vs 17.8); lam 0.5 trades accuracy for variety (0.91, 18.9).
+- **A (label, position) memory needs two codes per context.** Written with one fixed y code, all 640 contexts share
+  one plane of the cube (p^2 of the n^2 rows each, near-capacity in that plane) and its crosstalk is about as large
+  as the counts (scores 900 / -100 / 1600 where one count reads 1000 / 0 / 0); the first version of this table had
+  that bug (indep 0.74). Now y is a second random chunk code of (label, position), and the pairs x (x) y barely
+  overlap.
+- **Learned codes predict pixels better but generate worse** (`gen_learn.py`, numpy): an encoder from (label, row,
+  column, neighbours) to the two codes x, y, trained to predict each training pixel from the others through the
+  memory, lowers the held-out loss from 0.753 (random chunks, 3 neighbours) to 0.542 (SAM, 3 neighbours) and 0.520
+  (backprop, 5 neighbours) nats per pixel, since similar contexts now share code and pool their counts. As
+  samplers, with the same (label, position) expert (lam 1, sharp 1), they read as their label less often (SAM 0.920,
+  bp 0.925 vs chunks 0.985) and are less varied (12.0-12.2 vs 13.7); alone (lam 0) the label is lost within a few
+  pixels (0.20-0.23 vs 0.505). Pooling smooths the conditional toward what all digits share, and the chain then
+  wanders between digits; the exact chunk lookups keep them apart. So SAM learns the codes here as well as backprop
+  does, but neither beats random chunks for generation.
+- **More data by shifting hurts.** With every training digit also shifted one pixel in each direction (9x the
+  pixels), held-out loss rises (0.753 -> 0.990 nats per pixel) and samples degrade (0.985 -> 0.435 with lam 1):
+  the digits are centred, so a (label, position) context's counts from shifted copies are another distribution.
+- Sparse counts: about 120 training digits per label, most neighbourhood contexts seen once or twice. A pixel n-gram, like non-parametric texture synthesis (Efros and Leung 1999),
   read from an associative memory. For COCO the same program would run on patch codewords (a k-means codebook,
   decoded back to pixels by table lookup); not done.
 
 ```sh
 uv run --with scikit-learn python -m triadic.gen_digits prep --out runs/gen_digits
-uv run python -m tern examples/tri_gen_digits.tern runs/gen_digits full 20 0 1 2 0.5   # mode samples greedy seed sharp mix
+uv run python -m tern examples/tri_gen_digits.tern runs/gen_digits full 20 0 1 1 0 1   # mode samples greedy seed sharp mix lam
 uv run --with scikit-learn python -m triadic.gen_digits score --out runs/gen_digits
+uv run --with scikit-learn python -m triadic.gen_learn sam 3 0 1500    # mode (chunk, bp, sam) neighbours shifts steps
 ```
 
 ## Open
