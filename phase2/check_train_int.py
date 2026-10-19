@@ -86,8 +86,8 @@ def build(exe, prog=PROG):
 
 def run_tern(out, train, valid, mode, timeout=7200, env=None, exe=None, prog=PROG, rusage=None):
     """Run the trainer (or another program with its arguments; mode "interp" or "compiled"); returns its stdout.
-    With rusage (a dict), the run goes through /usr/bin/time -l and rusage gets its maximum resident set size
-    (max_rss_bytes) and peak memory footprint (peak_footprint_bytes)."""
+    With rusage (a dict), the run goes through /usr/bin/time (-l on macOS, -v on Linux) and rusage gets its
+    maximum resident set size (max_rss_bytes) and, on macOS, its peak memory footprint (peak_footprint_bytes)."""
     args = tern_args(out, train, valid)
     if mode == "interp":
         cmd = [sys.executable, "-m", "tern", str(prog), *args]
@@ -96,7 +96,7 @@ def run_tern(out, train, valid, mode, timeout=7200, env=None, exe=None, prog=PRO
         cmd = [str(exe), *args]
     cmd = ["perl", "-e", f"alarm {timeout}; exec @ARGV", *cmd]
     if rusage is not None:
-        cmd = ["/usr/bin/time", "-l", *cmd]
+        cmd = ["/usr/bin/time", "-v" if sys.platform.startswith("linux") else "-l", *cmd]
     log = Path(out) / f"log_{mode}.txt"
     with open(log, "w") as f:  # streamed, so long runs can be followed
         r = subprocess.run(cmd, stdout=f, stderr=subprocess.PIPE, text=True, cwd=ROOT, env=env)
@@ -108,6 +108,8 @@ def run_tern(out, train, valid, mode, timeout=7200, env=None, exe=None, prog=PRO
             for line in r.stderr.splitlines():
                 if line.strip().endswith(pat):
                     rusage[key] = int(line.split()[0])
+                elif line.strip().startswith("Maximum resident set size (kbytes):"):   # GNU time -v
+                    rusage["max_rss_bytes"] = int(line.split()[-1]) << 10
     return text
 
 
@@ -229,7 +231,7 @@ def cmd_train(a):
     (out / "config.json").write_text(json.dumps(dict(vars(a), dims=c, hp=vars(hp)), indent=2, default=str))
     env = dict(os.environ, TERN_DEVICE=a.device) if a.device else None
     load0, t0, rusage = os.getloadavg(), time.time(), {}
-    log = run_tern(out, DATA / "train.bin", DATA / "valid.bin", "compiled", timeout=a.timeout, env=env,
+    log = run_tern(out, a.data / "train.bin", a.data / "valid.bin", "compiled", timeout=a.timeout, env=env,
                    rusage=rusage)
     steps, evals, train_ns = parse_log(log)
     summary = summarize(steps, evals, train_ns, time.time() - t0)
@@ -393,6 +395,7 @@ def main():
     t.add_argument("--scale-group", type=int, default=S.HP.scale_group,
                    help="1: one normalizer for all BitLinear scales, dL/dscale (default); 0: per tensor")
     t.add_argument("--scale-min", type=int, default=S.HP.scale_min, help="floor of the BitLinear scales, Q24")
+    t.add_argument("--data", type=Path, default=DATA, help="directory with train.bin / valid.bin (default data/)")
     t.add_argument("--acc-frac", type=int, default=S.HP.acc_frac,
                    help="trit accumulators' fractional bits (docs/integer_update.md \"Finer accumulators\")")
     t.add_argument("--timeout", type=int, default=10800)
