@@ -38,6 +38,7 @@ let B = 256        # batch
 let LR = 0.002
 let RMAX = 2048    # slot table capacity (row 0 is the padding row)
 let NEG = -1000000000.0
+let FIT_ITERS = 300 # Adam steps fitting a split node's new rows
 let EVAL_N = 16384 # held-out positions per evaluation (4096 around a split)
 
 # ---------------- data ----------------
@@ -239,6 +240,20 @@ fn onehot(idx, C) {
 
 let GR = zeros_params()
 
+fn hidden(data, starts) {
+    # the head's input (h, 1) for a batch of context starts
+    let n = len(starts)
+    let ctx = take(data, reshape(starts, [n, 1]) + reshape(trange(K), [1, K]))
+    let X = reshape(take(P.E, ctx), [n, K * EMB])
+    let H2 = ttanh(ttanh(X @ P.W1 + P.b1) @ P.W2 + P.b2)
+    return tconcat(H2, zeros("float32", [n, 1]) + 1.0, 1)
+}
+
+fn softmax_rows(L) {
+    let e = texp(L - reshape(tmax(L), [len(L), 1]))
+    return e / reshape(tsum(e), [len(L), 1])
+}
+
 fn step_fn(T: Tables, data, starts, grads) -> float {
     # the summed nats of one batch; with grads, also writes the mean gradients into G
     let n = len(starts)
@@ -323,6 +338,7 @@ fn update() {
 fn evaluate(T: Tables, n) {
     # bits per byte on n evenly spaced held-out positions (a multiple of 256)
     let stride = (NVA - K - 1) / n
+    while stride * (n - 1) + K >= NVA { stride = stride - 1 }
     let tot = 0.0
     let i = 0
     while i < n {
@@ -334,7 +350,26 @@ fn evaluate(T: Tables, n) {
 }
 
 # ---------------- growth ----------------
-fn split_node(nid, mode) {
+fn fit_rows(Hs, q, W0) {
+    # rows W (k, D1) with softmax(Hs W^T) close to the target probabilities q (m, k): cross-entropy, Adam
+    let W = contiguous(W0)
+    let m1 = zeros_like(W)
+    let v1 = zeros_like(W)
+    let b1 = 1.0
+    let b2 = 1.0
+    let inv = 1.0 / float(len(Hs))
+    for it in 0..FIT_ITERS {
+        let g = transpose(softmax_rows(Hs @ transpose(W)) - q) @ Hs * inv
+        b1 = b1 * 0.9
+        b2 = b2 * 0.999
+        m1 = m1 * 0.9 + g * 0.1
+        v1 = v1 * 0.999 + g * g * 0.001
+        W = W - m1 / (tsqrt(v1 / (1.0 - b2)) + 0.00000001) * (0.01 / (1.0 - b1))
+    }
+    return W
+}
+
+fn split_node(nid, mode, PH, PY) {
     let ch = slots[nid]
     let rs = rows[nid]
     let n = len(ch)
@@ -396,6 +431,33 @@ fn split_node(nid, mode) {
             }
         }
     }
+    # fit the node's new rows so that p(group | node) matches the old sum of its members' probabilities,
+    # on pooled training positions whose next byte is under this node
+    let member = []
+    for i in 0..256 { push(member, false) }
+    for c in ch { member[c] = true }
+    let idx = []
+    for i in 0..len(PY) {
+        if member[PY[i]] && len(idx) < 4096 { push(idx, i) }
+    }
+    if len(idx) >= 64 {
+        let Hs = take(PH, tensor(idx, "int64"))
+        let Pold = softmax_rows(Hs @ transpose(take(P.Wt, tensor(rs, "int64"))))
+        # membership (n, k): child j of the old node -> its new slot
+        let agg = []
+        for j in 0..n { let r = []; for gi in 0..len(new_ch) { push(r, 0.0) }; push(agg, r) }
+        let slot = 0
+        for gi in 0..3 {
+            if len(groups[gi]) > 0 {
+                for j in groups[gi] { agg[j][slot] = 1.0 }
+                slot = slot + 1
+            }
+        }
+        let q = Pold @ tensor(agg, "float32")
+        let W = fit_rows(Hs, q, take(P.Wt, tensor(new_rs, "int64")))
+        let Wt = P.Wt
+        for j in 0..len(new_rs) { Wt[new_rs[j]] = W[j] }
+    }
     slots[nid] = new_ch
     rows[nid] = new_rs
 }
@@ -405,7 +467,18 @@ fn split_round(mode) {
     for nid in 0..len(slots) {
         if len(slots[nid]) > 3 { push(todo, nid) }
     }
-    for nid in todo { split_node(nid, mode) }
+    # a pool of training positions and their head inputs, for fitting the new rows
+    let NP = 16384
+    let r32 = rand32([NP], SEED + 3, len(slots))
+    let starts = r32 - floordiv(r32, NTR - K - 1) * (NTR - K - 1)
+    let PH = zeros("float32", [NP, D1])
+    let i = 0
+    while i < NP {
+        assign(PH[i..i + 256], hidden(train, starts[i..i + 256]))
+        i = i + 256
+    }
+    let PY = to_ints(take(train, starts + K))
+    for nid in todo { split_node(nid, mode, PH, PY) }
     return len(todo)
 }
 
