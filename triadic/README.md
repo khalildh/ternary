@@ -2481,6 +2481,50 @@ uv run --with matplotlib python -m triadic.gen_digits render --out runs/gen_digi
 uv run --with scikit-learn python -m triadic.gen_learn sam 3 0 1500    # mode (chunk, bp, sam) neighbours shifts steps
 ```
 
+
+### MNIST at 28 x 28 (`gen_mnist.py`): more memories, patch tokens
+
+Does the generator scale to MNIST, and do more memories help? 10,000 real MNIST digits (the npm package `mnist`
+1.1.0, MIT; the full set from `data/mnist`'s idx files works the same), binarized, 8,000 for training and 2,000 held
+out (1,000 to fit weights, 1,000 to report). Pixels would make every context unique, so each digit is a 7 x 7 grid of
+4 x 4 patch tokens (a k-means codebook of K = 64 patches; decoding the held-out tokens gets 2% of pixels wrong; the
+logistic-regression scorer reads 0.878 of real held-out digits, 0.866 of their token reconstructions). Each memory
+is an expert on one context, written with chunk codes (x (x) y -> token): (label, position) `lp`, (label, position,
+left) x up `nbp`, and five more neighbourhood contexts (diagonals, two back, row; one without the label). The
+largest holds 81k distinct triples, well within one n = 300 cube, so sharding the stores across cubes is not needed
+at this size. Tokens are sampled from a log-linear product, log P = sum_i lam_i N_i / (N_i + kappa_i) log P_i, N_i
+the context's count read from the memory itself:
+
+| memories | weights | held-out nats/token | sharp 1: accuracy / nearest / spread | sharp 2: accuracy / nearest / spread |
+|---|---|---|---|---|
+| 1 (`lp`) | fitted | 1.709 | 0.56 / 128 / 210 | **0.94** / 52 / 62 |
+| 2 (`lp`, `nbp`) | fitted | 1.654 | 0.54 / 127 / 209 | 0.85 / 51 / 64 |
+| 3 | fitted | 1.640 | 0.45 / 129 / 212 | 0.78 / 52 / 66 |
+| 5 | fitted | 1.614 | 0.39 / 130 / 213 | 0.64 / 52 / 65 |
+| 7 | fitted | **1.532** | 0.39 / 130 / 212 | 0.40 / 47 / 53 |
+| 2 | lam 1 (plain product) | 2.038 | 0.37 / 119 / 194 | 0.61 / 71 / 90 |
+| 7 | lam 1 (plain product) | 4.392 | 0.15 / 25 / 5 | 0.13 / 24 / 2 |
+
+(nearest: Hamming distance to the nearest training digit, of 784 pixels; real held-out digits: 41.6. One sampling
+seed, 10 samples per label: differences under about 0.1 in accuracy are noise. Log: `results/gen_mnist.txt`.)
+
+- **More memories make a better model and worse samples.** With fitted weights the held-out loss falls with every
+  memory (1.709 -> 1.532 nats per token, 10%); at full weight (a plain product) it rises with every memory (2.04 ->
+  4.39) and the samples collapse to a few strokes (spread 5): each expert is overconfident on its own sparse
+  contexts, and their errors multiply. But even fitted, sample label accuracy falls with more memories (sharp 2:
+  0.94 -> 0.40): the neighbourhood experts know local stroke continuations shared by all digits, and the chain
+  follows them away from the label, as on the 8 x 8 digits. Likelihood and sample quality disagree.
+- **It reaches MNIST, roughly.** One (label, position) memory at sharp 2 draws recognizable digits (0.94 read as
+  their label), 52 pixels from any training digit (new real digits: 42): new, not copies, but broken strokes at
+  patch edges. At sharp 1 the samples are noise (128 pixels from any digit). Patches, not pixels, are what make it
+  work at all; the label memory, not more memories, is what keeps samples on their digit.
+
+```sh
+uv run python -m triadic.gen_mnist prep --npm PATH/package/src/digits --out runs/gen_mnist   # or --idx data/mnist
+uv run --with scikit-learn --with scipy python -m triadic.gen_mnist run --out runs/gen_mnist --weights fit --sharp 1 2 \
+    --sets "lp;lp,nbp;lp,nbp,diag;lp,nbp,diag,far;lp,nbp,diag,far,rowc;lp,nbp,diag,far,rowc,nbu,nb"
+```
+
 ## Open
 
   writes into the deeper cubes (needs the backward pass through the layers above); a vectorized float exp.
