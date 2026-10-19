@@ -175,6 +175,40 @@ master's dither flips most of them. The edit is low rank in real values but not 
   and the closed-form write of it fails completely (0%). Gradient writes at the subject position reach the exact
   prompt by force (90% at layer 4, 100 steps) with the same interference.
 
+## On a model that knows facts (v3, 2026-10-19)
+
+The results above are on `runs/sft-mix-d768/step_04883`, which knew 0 of 46 capitals. The v3 base
+(`runs/mix-d768-l12-v3-decay100m/step_268556`: capitals 83 %, facts 73 % in modelbench) has the subject -> attribute
+route the "Next" section asked for. Counterfactual edits (`--facts counter`: Italy -> Paris, Germany -> Madrid, ...,
+overriding facts the model knows; `mixed`: 50 real / fake / counter / person facts), `--no-chat`, each write a few
+seconds on the GPU (`runs/fact-edit/v3.jsonl`):
+
+| method | layers | key | facts | exact | paraphrase | neighbor bleed | unrelated KL |
+|---|---|---|---:|---:|---:|---:|---:|
+| grad, kl 4 | 8 | last | 10 | 1.00 | 0.00 | 0.44 | 0.013 |
+| grad, kl 20 | 8 | last | 10 | 0.80 | 0.03 | 0.19 | 0.012 |
+| grad, kl 4 | 8 | subject | 10 | 0.60 | 0.27 | 0.06 | 0.007 |
+| grad, kl 4 | 4 | subject | 10 | 1.00 | 0.33 | 0.06 | 0.014 |
+| rome | 8 | last | 10 | 1.00 | 0.03 | 0.94 | 0.014 |
+| **rome** | **8** | **subject** | 10 | **1.00** | **0.33** | **0.00** | 0.009 |
+| rome | 6 | subject | 10 | 1.00 | 0.33 | 0.00 | 0.010 |
+| rome | 4, 6, 8 | subject | 10 | 1.00 | 0.33 | 0.00 | 0.006 |
+| rome | 8 | subject | 50 | 1.00 | 0.30 | 0.00 | 0.019 |
+| rome | 4, 6, 8 | subject | 50 | 1.00 | 0.28 | 0.00 | 0.010 |
+
+Held-out loss after the 10-fact `rome` / layer 8 / subject write: data/mix 2.8183 (unedited 2.8129, +0.005),
+data/sft-mix 1.9853 (1.9794, +0.006). On the chat model (`runs/sft-v3-chat/step_19532`, same write): exact 1.00,
+paraphrase 0.30, chat replies carrying the new target 0.40, bleed 0.06.
+
+- **Subject keys work now.** On the fact-less model a closed-form write at the subject failed completely (0 %); on
+  v3 it writes 10 and 50 counterfactuals exactly with **no neighbor bleed** (France still -> Paris) and paraphrase
+  transfer 28-33 %, and 50 facts at once do not collide (the old model kept 18-30 %). The subject's code differs per
+  fact, so the cube's keys separate.
+- Last-token keys still bleed (0.44-0.94): the "... is" key is shared by every subject, as before.
+- Paraphrases stay the weak spot (~1 in 3), and chat replies carry the edit 40 % of the time.
+- Next: paraphrase-augmented v* (several prompts per fact), MEMIT-style spreading over more layers, a CounterFact-
+  style evaluation set, and sequential edits over time (the cube as a growing fact store).
+
 ## Related work
 
 - ROME (Meng et al. 2022, "Locating and Editing Factual Associations in GPT", arXiv 2202.05262): causal tracing
