@@ -8,11 +8,13 @@
 #
 # Run from the repository root. Writes examples/wire/tprog_models/TASK.txt (the trained trits) and
 # tprog_progs/TASK.tern (the program); with SIZE full or soft, TASK_SIZE.txt and TASK_SIZE.tern (a soft
-# model is decompiled with hard attention).
+# model is decompiled exactly by tprog_soft.tern, which also writes every candidate program to
+# tprog_progs/soft/TAG_STRATEGY.tern).
 # Training uses half of the task's inputs (a fixed shuffle), the rest is held out.
 
 import tprog as T
 import tprog_emit as E
+import tprog_soft as S
 
 let DIR = "examples/wire/"
 let argv = args()
@@ -79,21 +81,28 @@ if len(argv) > 1 & argv[1] == "--emit" {
 report("all inputs", m, Xall, Yall)
 let trained = m
 if m.arch.beta > 0 {
-    # soft attention: decompile the same weights with hard attention, and say how often they agree
-    m = T.hardened(m)
-    report("hardened", m, Xall, Yall)
-    let same = tsum(tsum(cast(eq(T.predict(trained, Xall), T.predict(m, Xall)), "int64")))
+    # soft attention: say how often the hardened weights agree, then decompile exactly
+    # (tprog_soft.tern: four strategies, the cheapest admissible one wins)
+    let hm = T.hardened(m)
+    report("hardened", hm, Xall, Yall)
+    let same = tsum(tsum(cast(eq(T.predict(trained, Xall), T.predict(hm, Xall)), "int64")))
     let s0 = shape(Xall)
     print(format("  hardened = soft on {} / {} positions", same, s0[0] * s0[1]))
-}
-let p = T.prune(m, Xall)
-let s = E.simplify(p, Xall)
-let text = E.emit(s, tag, Xall)
-write_file(DIR + "tprog_progs/" + tag + ".tern", text)
-let lines = len(split(text, "\n")) - 1
-print(format("  {} nonzero trits trained, {} after pruning; program: {} lines", E.nonzeros(trained), E.nonzeros(p), lines))
-print(text)
-if E.mlp_live(p) {
-    print("the MLP (with the readout of its inputs) through decompile.tern:")
-    print(E.mlp_source(p))
+    let d = S.decompile_soft(m, tag, xs)
+    print(S.REPORT_HEADER)
+    for l in S.write_all(DIR, tag, d) { print(l) }
+    print(format("  {} nonzero trits trained, {} after soft pruning", E.nonzeros(trained), E.nonzeros(d.pruned)))
+    print(d.cands[d.chosen].text)
+} else {
+    let p = T.prune(m, Xall)
+    let s = E.simplify(p, Xall)
+    let text = E.emit(s, tag, Xall)
+    write_file(DIR + "tprog_progs/" + tag + ".tern", text)
+    let lines = len(split(text, "\n")) - 1
+    print(format("  {} nonzero trits trained, {} after pruning; program: {} lines", E.nonzeros(trained), E.nonzeros(p), lines))
+    print(text)
+    if E.mlp_live(p) {
+        print("the MLP (with the readout of its inputs) through decompile.tern:")
+        print(E.mlp_source(p))
+    }
 }
