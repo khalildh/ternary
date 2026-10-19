@@ -107,7 +107,7 @@ repo's latent-free trit update (`examples/trit_update.tern`, spec `tern/intref_u
 
 The run stays bit-exact against the reference, and the compiled program matches the interpreter.
 
-Same digits setup, 60 epochs, 3 seeds (2 for the last row):
+Same digits setup, 60 epochs, 3 seeds:
 
 | mode, all weights ternary | test accuracy (%) | cos W_0 | cos W_1 |
 |---|---|---|---|
@@ -115,11 +115,11 @@ Same digits setup, 60 epochs, 3 seeds (2 for the last row):
 | fa | 92.8 ± 0.4 | 0.72 | 0.69 |
 | kp | 92.5 ± 1.7 | 0.81 | 0.70 |
 | **sam** | 84.7 ± 0.6 | 0.71 | 0.60 |
-| **sam, downstream 4× wider** | 87.9 ± 1.1 | 0.84 | 0.65 |
+| **sam, downstream 4× wider** | 87.0 ± 1.8 | 0.79 | 0.62 |
 
-SAM learns with trits, but it ends 7–10 points below the trit baselines. What the runs show:
+SAM learns with trits, but it ends 6–10 points below the trit baselines. What the runs show:
 
-- **The drives still point along the gradient.** The cosines (0.6–0.84) are about as good as feedback alignment's.
+- **The drives still point along the gradient.** The cosines (0.6–0.79) are about as good as feedback alignment's.
   The loss is elsewhere: the ternary steps don't follow a good direction as well.
 - **Interstream alignment is loose.** No decay pulls V_{l+1} and V̄_lᵀ together any more. They still come to agree
   on 65–70% of their trits, because clipping at ±1 makes both saturate under the same pushes, but the relative
@@ -128,7 +128,7 @@ SAM learns with trits, but it ends 7–10 points below the trit baselines. What 
   shortcut, tried in numpy and not in the program) raised their agreement to 85–93% but not the accuracy.
 - **Mixed precision is unstable.** With trit W and float V, V̄, W̄, the float pathways run away and the net
   diverges.
-- **Wider feedback helps.** A 4× wider downstream gains about 3 points, as it does in float.
+- **Wider feedback helps.** A 4× wider downstream gains about 2 points, as it does in float.
 
 ## Files
 
