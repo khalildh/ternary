@@ -19,6 +19,9 @@ Output heads of `tok` (--head):
   rand:L      the same with a uniformly random code of L trits (the control for the Golay structure)
   lowrank:R   logits = A (W h), A (V x R) and W (R x D) learned floats (the same rank, a free subspace)
   ternlr:R    the same with A ternary (absmean trits, straight-through), the BitNet-style output head
+  golaylearn:M  golay:M with a learned assignment: each token a latent (11M one-hot triples, started at
+              golay:M's code), snapped in every forward pass to the best Golay codeword of each block;
+              gradients reach the latent straight through (as VQ-VAE codebooks)
 """
 
 import argparse, json, math, time
@@ -207,7 +210,23 @@ CODE = {}  # head -> fixed one-hot code (a constant, not a parameter)
 
 def head_dim(head):
     kind, n = head.split(":")
-    return 33 * int(n) if kind == "golay" else 3 * int(n) if kind == "rand" else int(n)
+    return 33 * int(n) if kind in ("golay", "golaylearn") else 3 * int(n) if kind == "rand" else int(n)
+
+
+def golay_onehot():
+    """The 729 Golay codewords as one-hot triples (729, 33)."""
+    G = golay_codewords()
+    oh = np.zeros((729, 11, 3), np.float32)
+    oh[np.arange(729)[:, None], np.arange(11)[None, :], G + 1] = 1.0
+    return oh.reshape(729, 33)
+
+
+def golay_snap(q):
+    """Each 33-wide block of the latent q (V, 33M) replaced by its best Golay codeword (one-hot), and the indices."""
+    V = q.shape[0]
+    G1 = CODE["golay_oh"]
+    idx = jnp.argmax(q.reshape(V, -1, 33) @ G1.T, -1)  # (V, M)
+    return G1[idx].reshape(V, -1), idx
 
 
 def head_logits(p, h, cfg):
@@ -218,6 +237,9 @@ def head_logits(p, h, cfg):
     kind = head.split(":")[0]
     if kind in ("golay", "rand"):
         return z @ CODE[head].T
+    if kind == "golaylearn":
+        C, _ = golay_snap(p["hq"])
+        return z @ (C + p["hq"] - jax.lax.stop_gradient(p["hq"])).T
     A = p["ha"] if kind == "lowrank" else ternarize(p["ha"])
     return z @ A.T
 
@@ -235,10 +257,12 @@ def init(cfg, key):
         if head != "tied":
             n = head_dim(head)
             # a fixed code sums 2-3 * L entries of z per logit: start z small (as the tied table, 0.02)
-            fixed = head.split(":")[0] in ("golay", "rand")
+            fixed = head.split(":")[0] in ("golay", "rand", "golaylearn")
             p["hw"] = jax.random.normal(next(k), (n, D)) * (0.02 if fixed else 1.0 / math.sqrt(D))
             if head.split(":")[0] in ("lowrank", "ternlr"):
                 p["ha"] = jax.random.normal(next(k), (cfg["V"], n)) * (1.0 / math.sqrt(n))
+            if head.split(":")[0] == "golaylearn":  # start at golay:M's code, at a scale the optimizer can move
+                p["hq"] = jnp.asarray(make_code("golay:" + head.split(":")[1], cfg["V"])[1]) * 0.1
         return p
     P, d = cfg["P"], cfg["d"]
     fl = int(d * 2.75) // 16 * 16
@@ -380,6 +404,8 @@ def main():
     cfg["head"] = a.head
     if a.head.split(":")[0] in ("golay", "rand"):
         CODE[a.head] = jnp.asarray(make_code(a.head, cfg["V"])[1])
+    if a.head.split(":")[0] == "golaylearn":
+        CODE["golay_oh"] = jnp.asarray(golay_onehot())
     tr, va, bpt, nbytes = load(cfg, a.data)
     # context: ctx bytes for byte models; ~same bytes for tokens
     cfg["T"] = a.ctx if a.variant != "tok" else int(round(a.ctx / bpt / 16) * 16)
@@ -431,7 +457,13 @@ def main():
                 r["val_bpb"] = evaluate(p)
             print(json.dumps(r), flush=True)
             log.append(r)
-    json.dump(dict(cfg=cfg, seed=a.seed, bpt=bpt, fwd_flops_per_byte=fpb, params=count(p), emb_head_params=emb_params,
+    extra = {}
+    if "hq" in p:  # learned Golay assignment: distinct codeword tuples, and how many tokens moved
+        idx = np.asarray(golay_snap(p["hq"])[1])
+        idx0 = np.asarray(golay_snap(jnp.asarray(make_code("golay:" + a.head.split(":")[1], cfg["V"])[1]))[1])
+        extra = dict(distinct_tuples=len({tuple(r) for r in idx}), tokens_moved=int((idx != idx0).any(1).sum()))
+        print(json.dumps(extra), flush=True)
+    json.dump(dict(cfg=cfg, seed=a.seed, **extra, bpt=bpt, fwd_flops_per_byte=fpb, params=count(p), emb_head_params=emb_params,
                    log=log, final_val_bpb=log[-1]["val_bpb"]), open(a.out, "w"), indent=1)
 
 

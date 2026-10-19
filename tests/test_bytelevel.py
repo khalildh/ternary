@@ -45,15 +45,26 @@ def test_golay_code_and_code_heads():
         assert len({tuple(c) for c in C}) == 300 and np.linalg.matrix_rank(oh) == rank
 
 
-@pytest.mark.parametrize("head", ["tied", "golay:2", "rand:12", "lowrank:8", "ternlr:8"])
+@pytest.mark.parametrize("head", ["tied", "golay:2", "rand:12", "lowrank:8", "ternlr:8", "golaylearn:2"])
 def test_tok_heads_loss_and_grad(head):
     import jax.numpy as jnp
     cfg = dict(variant="tok", D=32, L=1, H=2, V=300, T=16, head=head)
     if head.split(":")[0] in ("golay", "rand"):
         exp.CODE[head] = jnp.asarray(exp.make_code(head, 300)[1])
+    exp.CODE["golay_oh"] = jnp.asarray(exp.golay_onehot())
     p = exp.init(cfg, jax.random.PRNGKey(0))
     x = np.random.default_rng(0).integers(0, 300, (2, 17)).astype(np.int32)
     loss, g = jax.value_and_grad(lambda q: exp.nll_fn(q, x, cfg))(p)
     nats = float(loss) / x[:, 1:].size
     assert abs(nats - math.log(300)) < 1.0      # untrained: near uniform over the vocabulary
     assert all(np.isfinite(np.asarray(a)).all() for a in jax.tree_util.tree_leaves(g))
+
+
+def test_golay_snap_keeps_codewords():
+    import jax.numpy as jnp
+    exp.CODE["golay_oh"] = jnp.asarray(exp.golay_onehot())
+    C, oh = exp.make_code("golay:2", 50)
+    snapped, idx = exp.golay_snap(jnp.asarray(oh) * 0.1 + 0.01)   # a code's own one-hots snap to themselves
+    assert np.array_equal(np.asarray(snapped), oh)
+    G = exp.golay_codewords()
+    assert np.array_equal(G[np.asarray(idx)].reshape(50, 22), C)
