@@ -13,11 +13,18 @@
 # (tern/tc/x86.tern, the text tern.x86.to_x86 gives), or `ERROR x86: <message>` (exit 1). Either text is
 # printed without its final newline, which print adds back: the output is exactly the text.
 #
+# Assembling (tern/tc/asm.tern, docs/selfhost.md track 4):
+#   --asm in.s out.o [--comp-dir DIR] [--minos VERSION]
+# writes the Mach-O object file clang -c writes for in.s (DIR: the directory clang would run in, default $PWD;
+# VERSION: LC_BUILD_VERSION's minimum macOS, default $MACOSX_DEPLOYMENT_TARGET or 26.0), or prints
+# `ERROR <file>:<line>: <message>` (exit 1).
+#
 # Test modes, with a mode word for PATH:
 #   prog.ast --types CWD [ROOT]    the type of every typed node (line:col kind type)
 #   prog.ast --reader              SAME if the tern compiler's reader (ast.read_sx) gives the same tree as
 #                                  sexpr.parse
 
+import asm
 import ast
 import types
 import check
@@ -34,6 +41,24 @@ for i in 0..len(given) {
     } else {
         push(argv, given[i])
     }
+}
+if argv[0] == "--asm" {
+    let dir = env("PWD")
+    let minos = env("MACOSX_DEPLOYMENT_TARGET")
+    if minos == "" { minos = "26.0" }
+    let k = 3
+    while k + 1 < len(argv) {
+        if argv[k] == "--comp-dir" { dir = argv[k + 1] }
+        if argv[k] == "--minos" { minos = argv[k + 1] }
+        k = k + 2
+    }
+    let obj = asm.assemble(read_file(argv[1]), dir, minos)
+    if asm.error_text() != "" {
+        print("ERROR " + argv[1] + ":" + substr(asm.error_text(), 5, len(asm.error_text())))
+        exit(1)
+    }
+    write_bytes(argv[2], obj)
+    exit(0)
 }
 let text = read_file(argv[0])
 if argv[1] == "--reader" {
@@ -59,15 +84,15 @@ if argv[1] == "--types" {
         }
     }
 } else {
-    let asm = gen.program(stmts, argv[1], argv[2])
+    let code = gen.program(stmts, argv[1], argv[2])
     if want_x86 {
-        let x = x86.to_x86(asm)
+        let x = x86.to_x86(code)
         if starts_with(x, "ERROR x86:") {
             print(x)
             exit(1)
         }
         print(x[0..len(x) - 1])
     } else {
-        print(asm[0..len(asm) - 1])
+        print(code[0..len(code) - 1])
     }
 }
