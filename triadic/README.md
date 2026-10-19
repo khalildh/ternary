@@ -2374,6 +2374,47 @@ of its features). Lexicon-decoded recall (exact), 3 seeds (`results/dual_memory.
 - The residual store holds 126-3626 of 15,000 facts (G's errors); its fixed confidence threshold misroutes some own
   facts at share 0.3.
 
+## 59. Images and words: which is the symbol? (`examples/vlm_memory.tern`, `vlm_memory_data.py`)
+
+Overmann's split, applied to images and their captions: a symbol is a random SHR (a pointer: exact, no overlap),
+a description is an SDR (overlap = similarity). Three mappings, in tern on `examples/triadic_memory.tern`:
+
+- **A, image = SHR**: each image is a random code (a pointer to that one episode), and its words are its
+  description: the memory maps the image's code to the bundle of its word codes, and a bundle of words back to the
+  image (retrieval by Overmann's subset matching: 3 of the image's 5 words, chosen at random).
+- **B, image = SDR**: each image is the ternary flyhash code of its features (Overmann's encoder: a sparse random
+  projection, the p largest |values| with signs), so similar images overlap; words are SHRs.
+- **C, both**: arbitrate (the more confident of A's and B's reads), or frame (a new image takes the A reads of its 5
+  nearest stored images by SDR overlap).
+
+Dyadic memories (the cube addressed by the pairs of one key code), n = 300, p = 10, 2 delta passes with the bundle as
+the target (one write per image: writing the K words as separate rows of one batch makes the second delta pass
+overshoot to (2 - K) times the bundle). Scores: precision of the top 5 words for stored and for new images (never
+written), retrieval top-1 among the stored images.
+
+On synthetic data (`vlm_memory_data.py synthetic`: 20 scene types, each image 3 words of its scene's 6 and 2 rare
+words of its own, so a new image's best possible score is 0.6), 600 stored + 200 new images:
+
+| mapping | words: stored | words: new | retrieval |
+|---|---|---|---|
+| frequency baseline | 0.03 | 0.03 | |
+| A, image = SHR | **1.00** | 0.02 | **0.95** |
+| B, image = SDR | 1.00 | 0.38 | 0.78 |
+| C, arbitrate | 1.00 | 0.37 | |
+| **C, frame (5 nearest)** | **1.00** | **0.40** | |
+
+As designed: the pointer is exact and blind to new images, the SDR carries scene words to new images but retrieves
+less precisely (similar images share code), and the frame gets both. The real run is on the Mac, from docs/vlm.md's
+data (COCO captions, cached SigLIP 2 features: one mean-pooled 768-vector per image, int8):
+
+```sh
+uv run python -m triadic.vlm_memory_data real --vlm data/vlm --out runs/vlm_memory --stored 2000 --new 500 --k 5
+uv run python -m tern.compiler examples/vlm_memory.tern --run -- runs/vlm_memory   # [n] [p] [passes] [knn] [seed]
+```
+
+Not yet: LLaVA-Instruct's question-answer pairs as triples (image, question, answer), a SAM-learned encoder in place
+of flyhash, and larger stores (n = 300 holds about 20k dyadic associations; a cube is n^3 int32: 108 MB).
+
 ## Open
 
   writes into the deeper cubes (needs the backward pass through the layers above); a vectorized float exp.
