@@ -227,3 +227,41 @@ done; done
 
 Then, if `byte` / `tritin` close the gap, repeat at `--cfg '{"D":512,"L":8,"H":8,"d":256,"de":128}'`
 to look for the crossover; `trit` / `trit2` are not worth more compute.
+
+## Ternary code output heads (token model)
+
+Can the output head of a token model be a **ternary code** instead of a float softmax table: each token a
+codeword of trits, logits = C (W h), with W a small learned matrix? With a fixed code from an
+error-correcting family (the ternary Golay [11,6,5] code, `ecoc/`, docs/golay_ecoc.md) the head would be
+fixed trits plus one small matmul, decodable with syndromes and tolerant of 2 wrong trits per codeword.
+`bytelevel/exp.py tok --head ...` (tests: `tests/test_bytelevel.py`):
+
+| head | logits | rank |
+|---|---|---|
+| `tied` | h E^T (the input embedding table) | up to D |
+| `golay:M` | C (W h): each token one codeword in each of M Golay codebooks (distinct M-tuples, random assignment), each trit a one-hot triple; W learned (33M x D) | 22M + 1 |
+| `rand:L` | the same with a uniformly random code of L trits (the control for the Golay structure) | 2L + 1 |
+| `lowrank:R` | A (W h), A (V x R) and W (R x D) learned floats (the same rank, a free subspace) | R |
+| `ternlr:R` | the same with A ternary (absmean trits, straight-through): a learned trit code | R |
+
+Setup: the repo-text corpus above, BPE V = 4096 (2.7 bytes/token), `--cfg '{"D":128,"d":64,"de":32}' --ctx 256
+--batch_bytes 8192 --bytes 6e6` (721 steps), seed 0, one core per run. The fixed-code heads start W at 0.02
+(each logit sums 2-3 L entries of z; unit scale started them at 11.6 nats instead of ln 4096 = 8.3).
+
+| head | rank | val bits per byte | vs `tied` |
+|---|---|---|---|
+| `tied` | 128 | **1.878** | |
+| `lowrank:45` | 45 | 1.906 | +0.03 |
+| `ternlr:45` | 45 | 1.953 | +0.08 |
+| `golay:4` | 89 | 2.577 | +0.70 |
+| `golay:2` | 45 | 2.821 | +0.94 |
+| `rand:22` | 45 | 2.817 | +0.94 |
+
+- **Rank is cheap**: a learned rank-45 head loses 0.03 (the softmax bottleneck is small here).
+- **A fixed code is not**: at the same rank 45, fixing the subspace costs 0.9 bits per byte, and doubling
+  the Golay codebooks (rank 89) still loses 0.7. With a fixed assignment, related tokens get unrelated logit
+  patterns.
+- **The Golay structure does nothing for prediction**: Golay and random trits are equal (2.821 vs 2.817). Its
+  distance only protects a hard-decision decoder.
+- **A learned trit code works**: `ternlr:45` loses 0.08. The ternary output head has to be learned, like a
+  tokenizer, not assigned.
