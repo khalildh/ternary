@@ -355,6 +355,7 @@ Text from a checkpoint, integers only, one token per step with a cache of the te
 uv run python -m tern.compiler examples/hybrid_int_gen.tern -o build/hybrid_int_gen
 ./build/hybrid_int_gen runs/hybrid-int-d192-10m/step_04883 text="Once upon a time" n=100 temp=0.8 topk=40 seed=1 rows=4
 ./build/hybrid_int_gen runs/hybrid-int-d192-10m/step_04883 ids=0,412,9 check=/tmp/c   # decoder vs training forward
+./build/hybrid_int_gen $CK tokenizer=data/mix/tokenizer.json text="..." tmax=4096 rope=yarn   # long context, YaRN RoPE
 uv run python -m chat --model runs/hybrid-int-d384-10m/step_04883                    # the chat harness (docs/chat.md)
 ```
 
@@ -372,7 +373,7 @@ position fused with the scores, integer softmax and P·v̂ over the cache, the l
 and head), `dn_cube` (the codes on the levels −CQ..CQ, then the cube's product); the sampler runs on the GPU too (`dn_sample`, greedy or
 top-k ≤ 1024: a radix select of the k-th logit), so up to 16 steps go in one GPU batch and only the token ids are read
 back. From 33 rows: the trainer's GEMM kernels plus `kv_put` and `dec_attn` (and, when the matrix-vector step can't run
-— Tmax > 1024 or D > 1024 — below 16 rows `cube_dec`).
+— D > 1024 — below 16 rows `cube_dec`). Contexts past 1024 positions: "Long contexts" below.
 
 **The sampler** (integers; `Dec.sample`): temperature tq in Q16 (`temp=0.8` is parsed to 52429 with integers; 0:
 greedy, the first maximum), top-k (0: all): over the k largest logits (ties in index order)
@@ -387,6 +388,51 @@ rows: both GPU paths; 1000 positions), also with codeq 45 and V = 9000; `tests/h
 the sampled tokens equal the reference's for the same seed. On the 10M checkpoints: a full 256-token window of
 TinyStories valid, d192 and d384, CPU and GPU, decoder == training forward == `tern/intref_hybrid_decode.py`; sampled
 ids (d192, 3 rows, temp 0.8, top-k 40) == the reference's; the chat backends (compiled, `ref`) give the same reply.
+
+**Long contexts** (`tmax=` past 1024, any length: the cache's memory is the limit). The forward is exact at any T
+(the attention's sums and the integer softmax hold for longer rows, the bounds above; `Cfg`'s T ≤ 1024 bounds the
+training backward), so the decoder runs any `tmax`; the training forward does not (`check=` past 1024 positions saves
+only the decoder's logits). `dn_attn` keeps a (row, head)'s scores in threadgroup memory (1024 int64), and so did
+`dec_attn`: the matrix-vector step used to stop at Tmax ≤ 1024, and longer caches fell back to the GPU step (7x slower
+at 1025, and past 1024 positions its `dec_attn` wrote beyond its threadgroup array). Now the attention over L > 1024
+positions runs split into chunks of 256 (`attn_split`, four dispatches per layer): `dn_asc` (threadgroups per chunk ×
+row and head: q's RoPE, the chunk's scores into a buffer (R H, Tmax) and its maximum; the chunk holding the step's
+position also does `dn_attn`'s RoPE, quantization and cache write of it), `dn_asm` (per row and head: the maximum m and
+S = Σ iexp(s − m)), `dn_apv` (per chunk: p_j s'_j by the exact division and the chunk's Σ (p_j s'_j) n'_j, int64),
+`dn_aout` (the chunks' sum, rshr 11, the counted clamp). Integer sums are order-free, so the logits are `dn_attn`'s
+bit for bit. Up to 1024 positions the step is unchanged (`dn_attn`); the GPU step (33+ rows) with Tmax > 1024 keeps
+the cache as words too and runs `attn_split` at every position. Prompt processing is the same step per token in one
+GPU batch, so it is fast at long T as well. Memory per row: the cache 2 · NL · Tmax · (D + 4H) bytes (d768 L12: 37 KB
+per position, 300 MB at 8192) plus the scores 8 H Tmax bytes.
+
+RoPE past the trained window: the plain table extrapolates; `rope=yarn yarn=L` (default L = `tmax`) uses YaRN's
+table for a target length L (`tern/intref_hybrid_decode.py` `rope_tables`, the same floats in `Dec.new_rope`): θ_j =
+10000^(−2j/DH), s = L / T, r_j = T / (2π / θ_j), g_j = clip((r_j − 1) / 31, 0, 1), θ'_j = (1 − g_j) θ_j / s + g_j θ_j
+(the fast dimensions kept, the slow ones interpolated); k uses round(cos / sin(p θ'_j) · 16384) (Q14, as the plain
+table), q the same angles with magnitude 16384 (0.1 ln s + 1)² (the attention temperature, on q only: k is quantized
+per head vector). q and k then have tables of their own (`rope_tern` / `dn_attn` / `dn_asc` take both; the default
+passes one table twice and is unchanged).
+
+Tests (`tests/test_hybrid_decode.py`): 1100 positions on the small models, CPU and GPU (1, 6 and 33 rows) == the
+reference decoder; the split attention at short contexts (`split=N`, one to three chunks) == the training forward,
+compiled and in the kernels' simulation; YaRN on the CPU, both GPU attentions and the GPU step == the reference, and
+its tables at DH 96 == the expressions it was specified by. By hand on `runs/mix-d768-l12-v3-decay100m/step_268556`:
+the GPU decoder's logits at all 1300 positions of a valid.bin prompt (tmax 1400) == the reference decoder's, and with
+`rope=yarn yarn=4096` at 1100 positions.
+
+Speed on that checkpoint (one row, greedy, 128 new tokens, `tmax` = prompt + 128; M-series GPU, a shared machine:
+±10 %); before, contexts past 1024 ran the GPU step, whose output past 1024 positions was garbage ("civil civil ..."):
+
+| prompt (tmax) | before: prompt, generation | now: prompt, generation |
+|---|---|---|
+| 880 (1024) | 1.6 s, 434-455 tok/s | 1.6-1.7 s, 421-450 tok/s (the same kernels) |
+| 900 (1028) | 10.4 s, 65 tok/s | 1.8 s, 399 tok/s |
+| 1900 (2028) | 28.9 s, 44 tok/s | 4.0 s, 414 tok/s |
+| 3900 (4028) | 287 s (87.7 s in an earlier run), 27 tok/s | 9.2 s, 350 tok/s |
+| 8000 (8192) | — | 22.7 s, 260 tok/s |
+
+(`split=256` runs the split attention from 257 positions: at 880-1008 positions ~5-10 % more tokens/s than `dn_attn`,
+so the crossover could move below 1024.)
 
 **KV cache per token** (all 4 layers, one sequence; the 10M checkpoints are KVQ 1; with KVQ 4 the int8 storage is
 the same and packed levels take 4 bits):
@@ -453,7 +499,7 @@ stays bit for bit the training forward (`check=` compares the two with the thres
 - **Scores / the training forward** (`HM.logits`, modelbench's `score`): the pairs are zeroed (CPU: in the pair
   code; GPU: `pair_mask` on the GEMM's half-precision pair code) and the GEMM stays dense: the same integers, no
   speedup; this path is for the quality numbers.
-- **GPU decoder from 33 rows** (or Tmax > 1024): `pair_mask` + the trainer's cube GEMM.
+- **GPU decoder from 33 rows** (or D > 1024): `pair_mask` + the trainer's cube GEMM.
 
 Integer sums are exact and order-free, so the sparse product equals the dense product with the pairs zeroed, bit for
 bit (`tests/test_hybrid_sparse.py`: the reference decoder == training forward with thresholds; interpreter (tensor
