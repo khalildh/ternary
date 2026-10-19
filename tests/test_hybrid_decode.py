@@ -207,6 +207,63 @@ def test_yarn_table():
     assert np.array_equal(HD.rope_tables(64, DH, T0)[1], IH.rope_table(64, DH))
 
 
+def ref_logprobs(lg, toks):
+    """score='s definition on logits (n, V) Q16 of toks[:-1]: log p of toks[1:] (float64: exact l - m, exp / log of
+    the platform libm, the sum a left fold in index order) and the integers [l_y, max l]."""
+    import math
+    lp, li = [], []
+    for t in range(len(toks) - 1):
+        l = lg[t].astype(np.int64)
+        m, ly = int(l.max()), int(l[toks[t + 1]])
+        z = np.array([math.exp(float(x) * 2.0 ** -16) for x in (l - m)])
+        lp.append(float(ly - m) * 2.0 ** -16 - math.log(np.cumsum(z)[-1]))
+        li.append([ly, m])
+    return np.array(lp), np.array(li, dtype=np.int64)
+
+
+# score=PREFIX: per position the log-probability of the prompt's next token from the decoder's integer logits ==
+# ref_logprobs on the reference decoder's logits, bit for bit (the CPU, the GPU matrix-vector step and its split
+# attention, the GPU step, YaRN; the prompt from idsfile=); the interpreter on one checkpoint
+@pytest.mark.parametrize("dev,extra", [("cpu", []), ("gpu", []), ("gpu", ["rows=33"]), ("gpu", ["split=8"]),
+                                       ("gpu", ["rope=yarn", "yarn=64"]), ("gpu", ["tmax=39"]), ("interp", [])])
+def test_score(ckpt, tmp_path, request, dev, extra):
+    toks = LONG[:40]
+    if dev == "interp":
+        if request.node.callspec.id != "kvq4-interp-extra6":
+            pytest.skip("interpreted on the kvq4 checkpoint only")
+        cmd, dev, toks = ["uv", "run", "python", "-m", "tern", str(PROG)], "gpu", LONG[:12]
+    else:
+        cmd = [str(request.getfixturevalue("exe"))]
+    np.save(tmp_path / "ids.npy", np.array(toks, dtype=np.int64))
+    pre = tmp_path / "sc"
+    out = run([*cmd, str(ckpt), f"idsfile={tmp_path / 'ids.npy'}", f"score={pre}", *extra, "tmax=64"],
+              env={"TERN_DEVICE": dev})
+    lp, li = np.load(f"{pre}.npy"), np.load(f"{pre}_int.npy")
+    want_lp, want_li = ref_logprobs(ref_dec(ckpt, toks, 64, yarn=64 if "rope=yarn" in extra else 0), toks)
+    assert lp.dtype == np.float64 and lp.shape == (len(toks) - 1,)
+    assert np.array_equal(li, want_li) and np.array_equal(lp, want_lp)
+    line = [x for x in out.splitlines() if x.startswith(f"score {len(toks) - 1} positions: sum log p ")]
+    assert line and np.isclose(float(line[0].split()[6].rstrip(",")), lp.sum(), rtol=1e-12, atol=0), out
+
+
+REAL = ROOT / "runs" / "mix-d768-l12-v3-decay100m" / "step_268556"
+
+
+# a real checkpoint (d768, V 32768; skipped without it): score= over 300 positions == ref_logprobs on the same
+# decoder's logits (check=), plain RoPE and YaRN
+@pytest.mark.parametrize("rope", ["plain", "yarn"])
+def test_score_real(exe, tmp_path, rope):
+    if not REAL.exists():
+        pytest.skip(f"no checkpoint {REAL}")
+    toks = [0] + [(i * 7919 + 13) % 32000 + 1 for i in range(300)]
+    ids, ex = "ids=" + ",".join(map(str, toks)), ["tmax=2048", f"rope={rope}"]
+    run([str(exe), str(REAL), ids, f"check={tmp_path / 'c'}", *ex], env={"TERN_DEVICE": "gpu"})
+    run([str(exe), str(REAL), ids, f"score={tmp_path / 's'}", *ex], env={"TERN_DEVICE": "gpu"})
+    want_lp, want_li = ref_logprobs(np.load(tmp_path / "c_dec.npy"), toks)
+    assert np.array_equal(np.load(tmp_path / "s_int.npy"), want_li)
+    assert np.array_equal(np.load(tmp_path / "s.npy"), want_lp)
+
+
 KCHECK = ROOT / "tests" / "hybrid_decode_kernels_check.tern"
 KCHECK_OUT = "lin true true true\ncube true true true true\nsample 80 true\nsample32k true\n"
 KENV = {"TERN_DEVICE": "gpu", "TERN_PATH": str(ROOT / "examples")}

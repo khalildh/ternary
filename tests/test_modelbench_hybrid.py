@@ -169,3 +169,44 @@ def test_compiled_cpu_and_gpu_equal_interpreter(ckpt, tmp_path):
     (a,), (b,), (g,) = records(tmp_path / "i.jsonl"), records(tmp_path / "c.jsonl"), records(tmp_path / "g.jsonl")
     for r in (b, g):
         assert r["metrics"] == a["metrics"] and r["series"] == a["series"] and r["data"] == a["data"]
+
+
+@pytest.mark.skipif(not on_metal, reason="needs clang and Metal on Apple Silicon")
+def test_longctx(ckpt, tmp_path):
+    """longctx (opt-in): windows of a uint16 .bin past the trained window (T = 32) scored by the decoder at tmax = T,
+    plain RoPE and YaRN; every bucket's NLL and the delta equal the reference decoder's log-probabilities
+    (tests/test_hybrid_decode.py ref_logprobs) at the reported offsets; compiled CPU == GPU."""
+    from test_hybrid_decode import ref_logprobs
+    toks = np.random.default_rng(5).integers(0, 70, 3000).astype(np.uint16)
+    toks.tofile(tmp_path / "long.bin")
+    exe = tmp_path / "bench"
+    build(PROG.read_text(), str(exe), str(PROG))
+    args = [ckpt, "--tokenizer", "none", "--data", tmp_path / "long.bin", "--longctx-data", tmp_path / "long.bin",
+            "--seqs", 1, "--len", 32, "--only", "longctx", "--longctx-lens", "64,300", "--longctx-seqs", 2]
+    tern(*args, "--out", tmp_path / "c.jsonl", binary=exe)
+    tern(*args, "--out", tmp_path / "g.jsonl", binary=exe, dev="gpu")
+    (c,), (g,) = records(tmp_path / "c.jsonl"), records(tmp_path / "g.jsonl")
+    m = c["metrics"]
+
+    def drop(d):
+        return {k: v for k, v in d.items() if "secs" not in k}
+    assert drop(m) == drop(g["metrics"]) and c["series"] == g["series"]
+    offs = [int(o) for o in c["series"]["longctx.offsets"]]
+    assert len(offs) == 2 and m["longctx.seqs"] == 2
+    cfg, par = HD.load_params(str(ckpt))
+    for mode in ("plain", "yarn"):
+        for T, edges in ((64, [(0, 64)]), (300, [(0, 256), (256, 300)])):
+            nll = []
+            for o in offs:
+                w = [int(x) for x in toks[o:o + T + 1]]
+                dec = HD.Decoder(cfg, par, tmax=T, yarn=T if mode == "yarn" else 0)
+                lg = np.stack([dec.step([t])[0] for t in w[:-1]])
+                nll.append(-ref_logprobs(lg, w)[0])
+            nll = np.array(nll)
+            key = f"longctx.{mode}.{T}"
+            for a, b in edges:
+                assert math.isclose(m[f"{key}.nll@{a}-{b}"], nll[:, a:b].mean(), rel_tol=1e-12), (key, a)
+            assert math.isclose(m[f"{key}.nll"], nll.mean(), rel_tol=1e-12)
+            assert np.allclose(c["series"][f"{key}.nll"], nll.mean(1), rtol=1e-12)
+            assert math.isclose(m[f"{key}.delta"], nll[:, edges[-1][0]:].mean() - nll.mean(), rel_tol=1e-9,
+                                abs_tol=1e-12)

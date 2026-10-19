@@ -523,6 +523,40 @@ fn steps_sampled(d: Dec, n, temp, top_k, seed) -> tensor[int64, 2] {
     return contiguous(d.OUT[0..n])
 }
 
+# The log-probability (nats) of token y under one row l of Q16 logits, from the integers: m = max l, lse = ln(sum_j
+# exp((l_j - m) / 65536)) in float64 (l_j - m exact; the sum the left fold in index order; libm exp / ln), log p =
+# (l_y - m) / 65536 - lse. Returns (log p, l_y, m).
+let INV_Q16 = 0.0000152587890625                  # 2^-16, exact
+fn logprob(l: tensor[int32, 1], y) -> (float, int, int) {
+    let m = tmax(l)
+    let s = tsum(texp(cast(cast(l, "int64") - m, "float64") * INV_Q16))
+    let ly = l[y]
+    return (float(ly - m) * INV_Q16 - log(s), ly, m)
+}
+
+# the scores of a window: per position t < n - 1 the log-probability lp[t] of toks[t + 1] (logprob, row 0), and its
+# integers li[t] = [l_y, m]
+type Scores = { lp: tensor[float64, 1], li: tensor[int64, 2] }
+
+# Feed toks[0 .. n - 1) from the decoder's current position (all R rows the same token) and score the next token
+# after each: n - 1 steps (the last token is only a target), the logits read back after each step
+fn score(d: Dec, toks: tensor[int64, 1]) -> Scores {
+    let n = len(toks) - 1
+    if n < 1 { panic("hybrid_int_decode: score needs at least 2 tokens") }
+    let lp = zeros("float64", [n])
+    let li = zeros("int64", [n, 2])
+    let ids = zeros("int64", [d.R])
+    for t in 0..n {
+        assign(ids, zeros("int64", [d.R]) + toks[t])
+        let lg = step(d, ids)
+        let (a, ly, m) = logprob(lg[0], toks[t + 1])
+        lp[t] = a
+        li[t][0] = ly
+        li[t][1] = m
+    }
+    return Scores { lp: lp, li: li }
+}
+
 # The training forward's logits (Q16, (T, V)) of one window of T tokens (HM.logits with B = 1), on the CPU or GPU
 fn train_logits(c: HM.Cfg, P: HM.Params, tok: tensor[int64, 1], gpu: logic) -> tensor[int32, 2] {
     let X = HM.ctx(with_bt(c, 1, len(tok)), gpu)
