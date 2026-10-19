@@ -43,7 +43,13 @@ def python_linked(path):
     return astdump.dump_program(Path(path).read_text(), str(path), linked=True)
 
 
-def tern_run(ternc, path, *flags, env=None):
+def tern_run(ternc, path, *flags, env=None, stress=False):
+    """The tern compiler's output. Under TERN_GC_STRESS (a collection per allocation) a run takes seconds even for
+    `print(1)` (the prelude's tree is live), so only the small cases (stress=True) inherit it; the others pin it off
+    (tests/conftest.py: pinned runs are left out of the stress pass)."""
+    env = dict(os.environ if env is None else env)
+    if not stress:
+        env["TERN_GC_STRESS"] = "0"
     r = subprocess.run(["perl", "-e", "alarm 120; exec @ARGV", ternc, str(path), str(ROOT), str(ROOT), *flags],
                        cwd=ROOT, capture_output=True, text=True, timeout=180, env=env)
     assert r.returncode in (0, 1), r.stdout[-2000:] + r.stderr[-2000:]
@@ -201,15 +207,15 @@ ERRORS = [
 ]
 
 
-def check_same(ternc, main, env=None):
+def check_same(ternc, main, env=None, stress=False):
     want = python_linked(main)
-    got = tern_run(ternc, main, "--linked", env=env)
+    got = tern_run(ternc, main, "--linked", env=env, stress=stress)
     assert got == want
 
 
 @pytest.mark.parametrize("name, files", PROGRAMS, ids=[p[0] for p in PROGRAMS])
 def test_linked_programs(ternc, tmp_path, name, files):
-    check_same(ternc, write(tmp_path, files))
+    check_same(ternc, write(tmp_path, files), stress=name.startswith("name_error"))
 
 
 @pytest.mark.parametrize("src", ERRORS, ids=[f"error{i}" for i in range(len(ERRORS))])
@@ -217,7 +223,7 @@ def test_static_check_errors(ternc, tmp_path, src):
     main = write(tmp_path, {"main.tern": src})
     want = python_linked(main)
     assert want.startswith("ERROR"), want
-    assert tern_run(ternc, main, "--linked") == want
+    assert tern_run(ternc, main, "--linked", stress=True) == want
 
 
 def test_tern_path(ternc, tmp_path, monkeypatch):
