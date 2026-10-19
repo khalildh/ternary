@@ -4,7 +4,8 @@
   incremental evaluation used by trit-ES and the GA equals the dense product, and a perturbed trit
   network stays ternary.
 - examples/evo_trit_es.tern (integer-only trit-ES) gives the same trace and the same trits as its numpy
-  reference evo/int_es.py on synthetic data, interpreted and compiled.
+  reference evo/int_es.py on synthetic data, interpreted and compiled; examples/evo_rl_hybrid.tern (integer RL,
+  ES and the ES + policy-gradient hybrid) the same trace and trits as evo/int_rl.py.
 """
 
 import subprocess
@@ -213,3 +214,95 @@ def test_rl_policy_gradient_and_envs():
     for E in (rl.CartPole(), rl.Acrobot()):
         r, n, _ = rl.rollout(E, rng, rng.normal(0, 1, (2, E.obs_dim, 8)), rng.normal(0, 1, (2, 8, E.n_actions)), 3)
         assert r.shape == (2, 3) and n > 0
+
+
+def test_rl_population_policy_gradient():
+    """evo/rl.py hybrid: the population REINFORCE gradient (each member at its own weights, summed) matches
+    finite differences of its surrogate under a change shared by all members, and it is zero when every
+    episode of the population fares the same."""
+    from evo import rl
+    rng = np.random.default_rng(1)
+    M, E = 3, 2
+    W1s, W2s = rng.normal(0, 1, (M, 6, 8)), rng.normal(0, 1, (M, 8, 3))
+    _, _, trace = rl.rollout(rl.Acrobot(), rng, W1s, W2s, E, greedy=False, record="all")
+    g1, g2 = rl.pop_pg_gradient(trace, W1s, W2s)
+    rew = np.stack([t[3] for t in trace])
+    rtg = np.cumsum(rew[::-1], 0)[::-1]
+    mask = np.stack([t[2] for t in trace])
+    adv = (rtg - rtg.mean((1, 2), keepdims=True)) * mask
+    m = mask.sum()
+    adv /= np.sqrt((adv ** 2).sum() / m)
+
+    def loss(d1, d2):
+        tot = 0.0
+        for t, (obs, act, _, _) in enumerate(trace):
+            z = rl.policy_logits(obs, W1s + d1, W2s + d2)
+            lp = z - z.max(-1, keepdims=True)
+            lp = lp - np.log(np.exp(lp).sum(-1, keepdims=True))
+            tot -= (adv[t] * np.take_along_axis(lp, act[..., None], -1)[..., 0]).sum() / m
+        return tot
+
+    for j, g in ((0, g1), (1, g2)):
+        for _ in range(6):
+            i = tuple(rng.integers(0, s) for s in g.shape)
+            d = [np.zeros(g1.shape), np.zeros(g2.shape)]
+            d[j][i] = 1e-6
+            lp = loss(*d)
+            d[j][i] = -1e-6
+            num = (lp - loss(*d)) / 2e-6
+            assert abs(num - g[i]) <= 1e-5 * max(1e-9, abs(num) + abs(g[i])) + 1e-9
+    _, _, trace = rl.rollout(rl.MountainCar(), rng, np.zeros((2, 2, 8)), np.zeros((2, 8, 3)), 4, greedy=False,
+                             record="all")
+    z1, z2 = rl.pop_pg_gradient(trace, np.zeros((2, 2, 8)), np.zeros((2, 8, 3)))
+    assert not z1.any() and not z2.any()
+
+
+# examples/evo_rl_hybrid.tern (integer-only RL: block ES and the ES + population policy-gradient hybrid on
+# an integer MountainCar) against its numpy reference evo/int_rl.py. A strong engine and short episodes, so
+# that members reach the goal in every generation and the policy-gradient path runs.
+RL_PROG = ROOT / "examples" / "evo_rl_hybrid.tern"
+RL = dict(gens=8, hidden=16, pop=16, a=1 << 28, lam=128, g0=77, tau=64, steps=80, power=5000, seed=1)
+
+
+@pytest.fixture(scope="module", params=[("es", 4), ("hybrid", 0), ("hybrid", 4)],
+                ids=["es-block", "hybrid", "hybrid-block"])
+def rl_case(request):
+    from evo import int_rl
+    method, units = request.param
+    s = RL
+    rl = int_rl.IntRL(H=s["hidden"], P=s["pop"], A=s["a"], U=units, method=method, L=s["lam"], G0=s["g0"],
+                      TAU=s["tau"], T=s["steps"], power=s["power"], gens=s["gens"], seed=s["seed"])
+    lines, solved = [], 0
+    for g in range(s["gens"]):
+        best, total, flips = rl.step()
+        solved += best > -s["steps"]
+        lines.append(f"gen {g} best {best} total {total} flips {flips}")
+    lines.append(f"eval {rl.evaluate()} / 100 episodes")
+    assert solved == s["gens"], "some member should reach the goal in every generation"
+    argv = [str(s[k]) for k in ("gens",)] + [str(int(method == "hybrid"))] + \
+        [str(s[k]) for k in ("hidden", "pop", "a")] + [str(units)] + \
+        [str(s[k]) for k in ("lam", "g0", "tau", "steps", "power", "seed")]
+    return argv, "\n".join(lines) + "\n", rl
+
+
+def rl_check(r, files, rl_case):
+    _, want, rl = rl_case
+    assert r.returncode == 0, r.stderr
+    assert r.stdout == want
+    assert np.array_equal(np.load(files + "_w1.npy"), rl.W1.astype(np.int8))
+    assert np.array_equal(np.load(files + "_w2.npy"), rl.W2.astype(np.int8))
+
+
+def test_rl_interpreted_matches_numpy(rl_case, tmp_path):
+    r = subprocess.run([sys.executable, "-m", "tern", str(RL_PROG), *rl_case[0], str(tmp_path / "i")],
+                       capture_output=True, text=True, timeout=600, cwd=ROOT)
+    rl_check(r, str(tmp_path / "i"), rl_case)
+
+
+@needs_arm64
+def test_rl_compiled_matches_numpy(rl_case, tmp_path):
+    exe = tmp_path / "evo_rl_hybrid"
+    build(RL_PROG.read_text(), exe, RL_PROG)
+    r = subprocess.run(["perl", "-e", "alarm 120; exec @ARGV", str(exe), *rl_case[0], str(tmp_path / "c")],
+                       capture_output=True, text=True, timeout=180, cwd=ROOT)
+    rl_check(r, str(tmp_path / "c"), rl_case)
