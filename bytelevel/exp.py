@@ -238,20 +238,37 @@ def flops_per_byte(cfg, p, bpt):
 
 # ---------------- data ----------------
 def load(cfg, path):
+    """Train / val split at 95% (moved to a UTF-8 character boundary). Returns train units, val units,
+    mean bytes per unit (train) and nbytes(ids): the exact byte length of a run of val units."""
     raw = open(path, "rb").read()
     cut = int(len(raw) * 0.95)
+    while cut < len(raw) and (raw[cut] & 0xC0) == 0x80:
+        cut += 1
     tr, va = raw[:cut], raw[cut:]
     if cfg["variant"] != "tok":
-        return np.frombuffer(tr, np.uint8).astype(np.int32), np.frombuffer(va, np.uint8).astype(np.int32), 1.0, len(va)
+        u8 = lambda b: np.frombuffer(b, np.uint8).astype(np.int32)
+        return u8(tr), u8(va), 1.0, len
     from tokenizers import Tokenizer, models, trainers, pre_tokenizers, decoders
+    try:  # valid UTF-8: tokenize the text itself, so the byte-level BPE alphabet is the raw bytes
+        codec = "utf-8"
+        trs, vas = tr.decode(codec), va.decode(codec)
+    except UnicodeDecodeError:  # otherwise latin-1 (lossless, but bytes >= 128 cost 2 BPE base symbols)
+        codec = "latin-1"
+        trs, vas = tr.decode(codec), va.decode(codec)
     tk = Tokenizer(models.BPE())
-    tk.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+    tk.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False, use_regex=True)
     tk.decoder = decoders.ByteLevel()
-    tk.train_from_iterator([tr.decode("latin-1")[i:i + 100000] for i in range(0, len(tr), 100000)],
-                           trainers.BpeTrainer(vocab_size=cfg["V"], initial_alphabet=pre_tokenizers.ByteLevel.alphabet()))
-    enc = lambda b: np.array([i for c in range(0, len(b), 100000) for i in tk.encode(b[c:c + 100000].decode("latin-1")).ids], np.int32)
-    t, v = enc(tr), enc(va)
-    return t, v, len(tr) / len(t), len(va)
+    chunks = lambda s: [s[i:i + 100000] for i in range(0, len(s), 100000)]
+    tk.train_from_iterator(chunks(trs), trainers.BpeTrainer(vocab_size=cfg["V"],
+                                                            initial_alphabet=pre_tokenizers.ByteLevel.alphabet()))
+    enc = lambda s: np.array([i for c in chunks(s) for i in tk.encode(c).ids], np.int32)
+    t, v = enc(trs), enc(vas)
+    # exact bytes of a token run: map each token's byte-level symbols back to raw bytes
+    bmap = {c: 1 for c in pre_tokenizers.ByteLevel.alphabet()}
+    tlen = np.array([sum(bmap.get(ch, 0) for ch in tk.id_to_token(i)) for i in range(tk.get_vocab_size())], np.int64)
+    assert tlen[v].sum() == len(va.decode(codec).encode("utf-8")) and (codec != "utf-8" or tlen[v].sum() == len(va))
+    nbytes = (lambda ids: int(tlen[ids].sum())) if codec == "utf-8" else (lambda ids: len(tk.decode(list(ids)).encode(codec)))
+    return t, v, len(tr) / len(t), nbytes
 
 
 def main():
@@ -263,11 +280,16 @@ def main():
     ap.add_argument("--lr", type=float, default=2e-3)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--out", required=True)
+    ap.add_argument("--cfg", default="{}", help='JSON overrides of the model config, e.g. {"D": 128, "L": 3}')
+    ap.add_argument("--ctx", type=int, default=512, help="context in bytes (tokens: ~the same bytes)")
+    ap.add_argument("--log_every", type=int, default=100)
+    ap.add_argument("--eval_every", type=int, default=500)
     a = ap.parse_args()
     cfg = dict(variant=a.variant, D=256, L=4, H=4, V=4096, P=4, d=128, de=64, Ll=2, Hl=2)
-    tr, va, bpt, va_bytes = load(cfg, a.data)
-    # context: 512 bytes for byte models; ~same bytes for tokens
-    cfg["T"] = 512 if a.variant != "tok" else int(round(512 / bpt / 16) * 16)
+    cfg.update(json.loads(a.cfg))
+    tr, va, bpt, nbytes = load(cfg, a.data)
+    # context: ctx bytes for byte models; ~same bytes for tokens
+    cfg["T"] = a.ctx if a.variant != "tok" else int(round(a.ctx / bpt / 16) * 16)
     T = cfg["T"] + (1 if a.variant == "tok" else 0)
     B = max(1, round(a.batch_bytes / (cfg["T"] * bpt)))
     steps = int(a.bytes / (B * cfg["T"] * bpt))
@@ -293,14 +315,14 @@ def main():
         tot, units = 0.0, 0
         for i in range(0, n, 16):
             idx = range(i, min(n, i + 16))
-            if a.variant == "tok":
+            if a.variant == "tok":  # window j predicts tokens j*T'+1 .. j*T'+T' (T' = cfg T)
                 x = np.stack([va[j * cfg["T"]: j * cfg["T"] + T] for j in idx])
-                units += x.shape[0] * (T - 1)
             else:
                 x = np.stack([va[j * T: (j + 1) * T] for j in idx])
-                units += x.size
             tot += float(ev(p, x))
-        return tot / LN2 / (units * (va_bytes / len(va) if a.variant == "tok" else 1.0))
+        # bits per byte: total nats over the exact number of bytes the scored units cover
+        scored = va[1: n * cfg["T"] + 1] if a.variant == "tok" else va[: n * T]
+        return tot / LN2 / nbytes(scored)
 
     rng = np.random.default_rng(a.seed)
     t0, log = time.time(), []
@@ -308,10 +330,10 @@ def main():
         starts = rng.integers(0, len(tr) - T, B)
         x = np.stack([tr[i:i + T] for i in starts])
         p, st, l = step(p, st, x)
-        if s % 100 == 0 or s == steps:
+        if s % a.log_every == 0 or s == steps:
             units = B * (T - 1 if a.variant == "tok" else T)
             r = dict(step=s, train_bpb=float(l) / LN2 / (units * bpt), sec=round(time.time() - t0))
-            if s % 500 == 0 or s == steps:
+            if s % a.eval_every == 0 or s == steps:
                 r["val_bpb"] = evaluate(p)
             print(json.dumps(r), flush=True)
             log.append(r)
