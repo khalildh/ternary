@@ -141,6 +141,14 @@ fn _div16(x) {
 
 fn mov_imm(reg, value) { return mov_halves(reg, hex_halves(value)) }
 
+fn sub_imm(dst, src, n) {
+    # `sub dst, src, #n` for 0 <= n < 2^24: a 12-bit immediate, else `#hi, lsl #12` then `#lo`
+    if n < 4096 { return [format("sub {}, {}, #{}", dst, src, n)] }
+    let out = [format("sub {}, {}, #{}, lsl #12", dst, src, n / 4096)]
+    if n % 4096 != 0 { push(out, format("sub {}, {}, #{}", dst, dst, n % 4096)) }
+    return out
+}
+
 fn mov_halves(reg, halves) {
     let ones = 0
     let zeros = 0
@@ -540,7 +548,7 @@ fn bound_here(name) { return -is_none_w(resolve(name)) }
 fn address(w) {
     match w {
         WGlobal(lab) => emits([format("adrp x9, {}@PAGE", lab), format("add x9, x9, {}@PAGEOFF", lab)])
-        WLocal(off) => emit(format("sub x9, x29, #{}", off))
+        WLocal(off) => emits(sub_imm("x9", "x29", off))
         _ => ()
     }
 }
@@ -928,7 +936,10 @@ fn function(symbol, params, stmts, epi, node, closure, par_free) {
         let w = declare(names[i], false)
         match w {
             WReg(r) => emit(format("mov {}, {}", r, srcs[i]))
-            WLocal(off) => emits([format("sub x9, x29, #{}", off), format("str {}, [x9]", srcs[i])])
+            WLocal(off) => {
+                emits(sub_imm("x9", "x29", off))
+                emit(format("str {}, [x9]", srcs[i]))
+            }
             _ => ()
         }
     }
@@ -991,7 +1002,8 @@ fn function(symbol, params, stmts, epi, node, closure, par_free) {
             pos[0] = -1
         }
     }
-    emits(["stp x29, x30, [sp, #-16]!", "mov x29, sp", format("sub sp, sp, #{}", frame)])
+    emits(["stp x29, x30, [sp, #-16]!", "mov x29, sp"])
+    emits(sub_imm("sp", "sp", frame))
     for k in pairs { emit(format("stp x{}, x{}, [x29, #-{}]", 19 + 2 * k, 20 + 2 * k, 16 * (k + 1))) }
     if uses_max { emits(mov_imm("x28", INT_MAX)) }
     if symbol == "_main" {
