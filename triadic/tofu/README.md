@@ -1,5 +1,7 @@
 # TOFU with an erasable triadic memory on a frozen LLM
 
+**Status: provisional** — never run on TOFU: only the dry run's mechanics (random weights at Llama-3.2-1B's width, 4 of 16 layers, CPU) and the smoke test on a tiny random Llama exist. There are no TOFU numbers yet. See [docs/research_status.md](../../docs/research_status.md).
+
 Can a model whose new knowledge lives only in **independent, integer memory writes** be unlearned exactly,
 and what does that cost in quality? This runs the TOFU benchmark (Maini et al. 2024: 200 fictitious authors
 × 20 QA pairs, forget 1 / 5 / 10 % of them) on a frozen pretrained LLM (default Llama-3.2-1B-Instruct, MLX)
