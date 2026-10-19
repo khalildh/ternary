@@ -11,7 +11,7 @@ results: `bytelevel/results.json`; test: `tests/test_bytelevel.py`.
 expected: published byte-level parity (BLT, H-Net) needs far more compute. Between the byte
 models:
 
-- **Trit input helps a little, consistently.** All 5 runs with trit-coded input (2.121–2.141)
+- **Trit input helps a little on this corpus** (not on wikitext-2, below). All 5 runs with trit-coded input (2.121–2.141)
   beat all 3 runs with a learned 256-entry byte table (2.150–2.240): mean 2.13 vs 2.18. The code
   is not arbitrary: ASCII keeps digits, upper- and lowercase letters in contiguous ranges, so the
   leading trits already group similar bytes, a useful prior early in training.
