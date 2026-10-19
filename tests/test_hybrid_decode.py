@@ -355,9 +355,9 @@ def test_batched_prefill(exe, ckpt, tmp_path, n, rows, ql, extra):
 
 def test_batched_prefill_interpreter(ckpt, tmp_path, request):
     """The pf_* kernels in the interpreter's simulation (races, barriers, the matrix units' exactness): 2 rows, chunks
-    of 5, int32 and two-trit q, each score kernel."""
+    of 8 (and 4), int32 and two-trit q, each score kernel (pf_scm from 8 positions)."""
     if request.node.callspec.id != "kvq4":
         pytest.skip("interpreted on the kvq4 checkpoint only")
     interp = ["uv", "run", "python", "-m", "tern", str(PROG)]
     for ql, qk in ((0, "alu"), (4, "packed"), (0, "mma"), (4, "mma")):
-        dump_matches(interp, ckpt, tmp_path, PROMPT, 16, 2, ql, ["prefill=5", f"qk={qk}"])
+        dump_matches(interp, ckpt, tmp_path, PROMPT, 16, 2, ql, ["prefill=8", f"qk={qk}"])

@@ -565,10 +565,12 @@ fn pf_attn(d: Dec, l, RAW: tensor[int32, 2], C, O: tensor[int32, 2], SAT: tensor
     let nqb = HM.cdiv(C, 8)
     launch(K.pf_rope, N * c.H, RAW, d.tab, d.tabq, d.KW[l], d.VW[l], d.KS[l], d.VS[l], B.QB, B.QS, SAT, R, p0, N, c.H,
            DH, c.KVQ, d.ql)
-    if d.qp[0] == 2 {
+    let qk = d.qp[0]
+    if qk == 2 & C < 8 { qk = 1 }               # (a step: the ALU kernels)
+    if qk == 2 {
         launch(K.pf_scm, [nkc, HM.cdiv(C, 32), RH], B.QB, B.QS, d.KW[l], d.KS[l], B.SB, B.MB, R, p0, C, c.H, DH, d.X.isq,
                d.Tmax, d.NCM, 2 - min(d.ql, 1))
-    } else if d.ql > 0 & d.qp[0] == 1 {
+    } else if d.ql > 0 & qk == 1 {
         launch(K.pf_sct, [nkc, nqb, RH], B.QB, B.QS, d.KW[l], d.KS[l], B.SB, B.MB, R, p0, C, c.H, DH, d.X.isq, d.Tmax,
                d.NCM)
     } else {
