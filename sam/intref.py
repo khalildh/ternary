@@ -60,7 +60,7 @@ def gate(h, m):
 
 
 class Config:
-    def __init__(self, mode="sam", hidden=(64, 64), batch=32, eta=3000, gamma=100, step=6, decay=10, zshift=12,
+    def __init__(self, mode="sam", hidden=(64, 64), batch=32, eta=3000, gamma=100, step=2, decay=10, zshift=12,
                  seed=1):
         assert mode in MODES
         self.mode, self.hidden, self.batch, self.eta, self.gamma = mode, list(hidden), batch, eta, gamma

@@ -187,6 +187,46 @@ container is Linux x86, and the Apple-Silicon-only test (`test_tern_htm_compiled
 skipped. `tern.check` does compile it, type checker and ARM64 code generation included:
 `uv run python -m htm.check_tern --compiled --steps 2000` on the Mac is the check.
 
+## Autoencoders trained by SAM
+
+`htm/sam_ae.py` runs the autoencoder detector (the same loop as `ae-float`: windows of 48, score, then learn from
+the unflagged ones, 48-128-8-128-48) in numpy, so it runs without MLX. It trains the autoencoder with the
+Self-Assembling Motif (docs/sam.md), a local learning rule with no weight transport. The same code also trains it
+by backprop, feedback alignment and Kolen–Pollack, each a special case of SAM.
+
+The learning rate was swept for each rule and optimizer on a tuning series (seed 10: 1e-3 / 3e-3 / 1e-2 for Adam,
+3e-3 / 1e-2 / 3e-2 for SGD with momentum). The chosen rates were scored on the benchmark's seeds 0, 1 and 2.
+
+| detector | window AUROC | spike | order | stuck | warp | post-change FP |
+|---|---|---:|---:|---:|---:|---:|
+| bp, Adam 1e-3 | **0.973 ± 0.004** | 37% | 41% | 80% | 92% | 11% |
+| kp, Adam 3e-3 | 0.972 ± 0.006 | 43% | 74% | 96% | 100% | 16% |
+| fa, Adam 3e-3 | 0.927 ± 0.001 | 44% | 76% | 95% | 100% | 16% |
+| **sam, Adam 3e-3** | 0.886 ± 0.039 | 21% | 54% | 92% | 77% | 8% |
+| kp, SGD 3e-2 | 0.949 ± 0.018 | 31% | 55% | 88% | 100% | 20% |
+| bp, SGD 3e-2 | 0.937 ± 0.006 | 38% | 41% | 79% | 96% | 17% |
+| fa, SGD 1e-2 | 0.766 ± 0.036 | 43% | 12% | 76% | 41% | 5% |
+| **sam, SGD 3e-2** | 0.736 ± 0.184 | 15% | 24% | 29% | 33% | 5% |
+| bp, trit W | 0.953 ± 0.006 | 52% | 64% | 84% | 100% | 16% |
+| **sam, trit W, circuit 20× slower** | 0.777 ± 0.044 | 25% | 39% | 61% | 38% | 4% |
+
+The `ae-float` row of the main table is the MLX version of the bp row: AdamW at 3e-3 scored 0.981 there, and this
+code's bp at 3e-3 scores the same, 0.981. bp with trit W uses the trit update and no optimizer, so its row is the
+same under Adam and SGD.
+
+- **SAM beats HTM, but trails every other gradient rule.** Every float SAM detector scores above the best HTM
+  (0.778). Among the rules that follow gradients, though, SAM is the weakest.
+- **The cost is in learning the cross-connections.** Kolen–Pollack, which is SAM with V and V̄ fixed to the
+  identity, matches backprop. On this task, having to align V and V̄ while learning costs about 0.09 AUROC.
+- **SGD at SAM's tuned rate is fragile.** 3e-2 was best on the tuning series, but one evaluation seed diverged
+  (± 0.184). An earlier untuned run at 1e-2 gave 0.879 ± 0.006.
+- **Trit SAM only ties HTM's best.** With trit W, SAM's 0.73–0.78 is no better than HTM, and the slow circuit
+  that rescued it on digits helps only a little here.
+
+```sh
+uv run python -m htm.sam_ae sweep && uv run python -m htm.sam_ae eval    # ~20 min on 4 cores (OMP_NUM_THREADS=1)
+```
+
 ## Caveats and next steps
 
 - One synthetic benchmark, 3 seeds, hand-set HTM parameters taken from Numenta's usual values
@@ -209,4 +249,4 @@ uv run pytest -q tests/test_htm.py
 ```
 
 Outputs go to `runs/htm/` (git-ignored). On Linux, MLX (for the autoencoder baselines) needs
-`uv pip install mlx-cpu`.
+`uv pip install mlx-cpu`; `htm/sam_ae.py` and the scoring (`anomaly/metrics.py`) don't need it.

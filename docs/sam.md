@@ -126,14 +126,67 @@ SAM learns with trits, but it ends 6–10 points below the trit baselines. What 
   mismatch stays at 0.8–0.97.
 - **Tighter alignment did not help.** Sharing one accumulator between each V_{l+1} / V̄_lᵀ pair (a non-local
   shortcut, tried in numpy and not in the program) raised their agreement to 85–93% but not the accuracy.
-- **Mixed precision is unstable.** With trit W and float V, V̄, W̄, the float pathways run away and the net
-  diverges.
+- **Mixed precision needs a slow circuit.** With trit W and float V, V̄, W̄ at W's rate, the float pathways chase
+  the trit update's discrete jumps, run away, and the net diverges. With the float circuit's rates 50× lower,
+  the same net reached 94.2 ± 1.0% (3 seeds), level with trit bp. That came from a numpy experiment, not this
+  program, and the 50× was picked by comparing test accuracies, so it is optimistic. Slowing the circuit costs
+  almost nothing in float: 95.8% → 95.4%.
 - **Wider feedback helps.** A 4× wider downstream gains about 2 points, as it does in float.
+
+## Integer-only
+
+`examples/sam_int.tern` is SAM with no floats at all, in the style of the repo's integer trainer. Its spec is
+`sam/intref.py`, and the tern run matches it bit for bit, interpreted and compiled. The pieces:
+
+- **Inference weights.** W is trits, trained by the trit update from SAM's drive. The drive is an exact int64 outer
+  product, shifted to fit int32.
+- **Activations and errors.** Both are int8. After every layer the int64 sums are brought back to int8 by a
+  per-batch power-of-two shift, `q8`. Because of that shift, no layer needs a scale.
+- **Readout.** The integer softmax of docs/integer_training.md (`iexp`, Q24 probabilities) on the int8 logits, with
+  logit unit 2^-4 nats (`zshift` 12).
+- **Learning circuit.** W̄, V and V̄ are int64 matrices. Each update is `P ← P + rshr(D, k) − rshr(P, DECAY)`, with k
+  chosen so the largest change is about 2^STEP. V_{l+1} and V̄_lᵀ get the same drive and the same k, so the Hebbian
+  terms cancel in their difference, as in Lemma 1 (up to the decay's rounding). Their correlation starts near 0
+  and rises; the program prints it every epoch.
+
+Settings were chosen on a validation split: train on 900 of the 1204 training digits, score the other 304, two
+seeds, 40 epochs. The grid was gain eta {1500, 3000, 6000}, zshift {10, 12}, and for SAM also STEP {2, 4, 6} and
+DECAY {8, 10}. Validation accuracy:
+
+| rule | validation (%) | chosen |
+|---|---|---|
+| bp | 94.6 | eta 1500 |
+| fa | 92.9 | eta 6000 |
+| sam | 92.9 | eta 3000, STEP 2, DECAY 10 |
+
+Test accuracy at those settings: trained on all 1204, 40 epochs, 5 seeds (11–15) not used in the tuning, from the
+compiled program:
+
+| integer-only rule | test accuracy (%) |
+|---|---|
+| bp | 89.6 ± 1.7 |
+| fa | 92.1 ± 0.9 |
+| **sam** | 89.7 ± 1.8 |
+
+- **Integer SAM learns as well as integer backprop**, which also runs through the trits and the int8 requantization.
+  Feedback alignment is ahead and steadier here.
+- **The slow circuit wins again.** STEP 2, the slowest setting in the grid, was best: the same effect as with
+  float circuits. With it, V and V̄ᵀ only reach a correlation of about 0.2 in 40 epochs (STEP 6 gets to 0.5 and
+  more), so a loosely aligned circuit already carries useful credit.
+- **The scores are noisy.** Integer bp's 94.6% on validation became 89.6% on test. Treat differences under ~2 points
+  as noise.
+
+```sh
+uv run --with scikit-learn python -m sam.digits --int --compiled --epochs 40 [--seed 11]   # sam, bp, fa
+```
 
 ## Files
 
 - `examples/sam.tern`: the program (all modes, float or trit weights, diagnostics).
+- `examples/sam_int.tern`, `sam/intref.py`: the integer-only program and its spec.
+- `htm/sam_ae.py`: SAM-trained autoencoders as anomaly detectors on the HTM benchmark (docs/htm.md).
 - `sam/ref.py`: the numpy reference, bit for bit.
 - `sam/digits.py`: data and driver.
 - `tests/test_sam.py`: tern against the reference in every mode (float and trits), compiled against interpreted, Lemma 1, bp's
-  cosine of 1, learning on synthetic clusters.
+  cosine of 1, learning on synthetic clusters, the integer program against its spec, its circuit's self-alignment,
+  and the HTM detector's bp drive against finite differences.
