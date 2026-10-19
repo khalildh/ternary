@@ -97,7 +97,15 @@ let QL = parse_int(opt("qlevels", "0"))
 if opt("qtrit", "0") == "1" { QL = 4 } else if opt("qtrit", "0") != "0" { panic(format("qtrit={}: 0 or 1", opt("qtrit", ""))) }
 let D = Dec.new_opts(c, P, R, TMAX, GPU, [YARN, QL, parse_int(opt("prefill", str(Dec.PREFILL)))])
 if opt("split", "") != "" { Dec.set_split(D, parse_int(opt("split", ""))) }
-if opt("qpack", "") != "" { Dec.set_qpack(D, parse_int(opt("qpack", ""))) }
+if opt("qk", "") != "" {
+    let ks = ["alu", "packed", "mma"]
+    let k = -1
+    for i in 0..3 {
+        if ks[i] == opt("qk", "") { k = i }
+    }
+    if k < 0 { panic(format("qk={}: alu, packed or mma", opt("qk", ""))) }
+    Dec.set_qk(D, k)
+}
 
 fn row_ids(t) -> tensor[int64, 1] {
     let v = []

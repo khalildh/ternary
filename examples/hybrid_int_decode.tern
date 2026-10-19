@@ -282,8 +282,9 @@ fn pf_bufs(c: HM.Cfg, R, Tmax, C, DH) -> PfBufs {
                     MS: zeros("int64", [2 * RH * C]), PART: zeros("int64", [RH * C * NCM * DH]) }
 }
 
-# (tests, timing) the scores of quantized queries by pf_sct (1, the default: n_q packed as words) or pf_sc (0)
-fn set_qpack(d: Dec, v) { d.qp[0] = v }
+# (tests, timing) the score kernel: 0 pf_sc (the ALUs, q as int32), 1 pf_sct for quantized queries (n_q packed as
+# words; else pf_sc), 2 pf_scm (the matrix units: q in two half pieces, n_q in one)
+fn set_qk(d: Dec, v) { d.qp[0] = v }
 
 # attn_split's buffers: the scores SB (R H, Tmax), the chunks' maxima MB (R H, NCM), MS (R H, 2): m and S, the partial
 # sums PART (R H, NCM, DH)
@@ -564,7 +565,10 @@ fn pf_attn(d: Dec, l, RAW: tensor[int32, 2], C, O: tensor[int32, 2], SAT: tensor
     let nqb = HM.cdiv(C, 8)
     launch(K.pf_rope, N * c.H, RAW, d.tab, d.tabq, d.KW[l], d.VW[l], d.KS[l], d.VS[l], B.QB, B.QS, SAT, R, p0, N, c.H,
            DH, c.KVQ, d.ql)
-    if d.ql > 0 & d.qp[0] == 1 {
+    if d.qp[0] == 2 {
+        launch(K.pf_scm, [nkc, HM.cdiv(C, 32), RH], B.QB, B.QS, d.KW[l], d.KS[l], B.SB, B.MB, R, p0, C, c.H, DH, d.X.isq,
+               d.Tmax, d.NCM, 2 - min(d.ql, 1))
+    } else if d.ql > 0 & d.qp[0] == 1 {
         launch(K.pf_sct, [nkc, nqb, RH], B.QB, B.QS, d.KW[l], d.KS[l], B.SB, B.MB, R, p0, C, c.H, DH, d.X.isq, d.Tmax,
                d.NCM)
     } else {

@@ -340,22 +340,24 @@ def dump_matches(cmd, ckpt, tmp_path, toks, tmax, rows, ql, extra):
 
 
 # the batched prefill (chunks of prefill=N positions through the trainer's GEMMs and pf_*): the last logits and the
-# cache == step by step (the reference), int32 q and two-trit q, the packed (pf_sct) and unpacked (qpack=0) scores;
+# cache == step by step (the reference), int32 q and two-trit q, the score kernels (pf_sct, pf_sc: qk=alu, pf_scm: qk=mma);
 # 1 and 6 rows (the matrix-vector step after it), 33 rows past 1024 positions (the GPU step with words); prefill=0
 # (step by step)
 @pytest.mark.parametrize("n,rows,ql,extra", [(40, 1, 0, ["prefill=16"]), (40, 6, 4, ["prefill=7"]),
-                                             (40, 1, 4, ["prefill=0"]), (300, 1, 4, ["prefill=64", "qpack=0"]),
+                                             (40, 1, 4, ["prefill=0"]), (300, 1, 4, ["prefill=64", "qk=alu"]),
                                              (1100, 1, 0, []), (1100, 1, 4, ["prefill=100"]),
-                                             (1100, 33, 0, ["prefill=64"])])
+                                             (1100, 33, 0, ["prefill=64"]), (300, 1, 0, ["prefill=64", "qk=mma"]),
+                                             (1100, 1, 4, ["qk=mma"]), (1100, 6, 1, ["prefill=50", "qk=mma"])])
 def test_batched_prefill(exe, ckpt, tmp_path, n, rows, ql, extra):
     toks = LONG[:n]
     dump_matches([str(exe)], ckpt, tmp_path, toks, 64 if n <= 64 else 1200, rows, ql, extra)
 
 
 def test_batched_prefill_interpreter(ckpt, tmp_path, request):
-    """The pf_* kernels in the interpreter's simulation (races, barriers): 2 rows, chunks of 5, int32 and two-trit q."""
+    """The pf_* kernels in the interpreter's simulation (races, barriers, the matrix units' exactness): 2 rows, chunks
+    of 5, int32 and two-trit q, each score kernel."""
     if request.node.callspec.id != "kvq4":
         pytest.skip("interpreted on the kvq4 checkpoint only")
     interp = ["uv", "run", "python", "-m", "tern", str(PROG)]
-    for ql in (0, 4):
-        dump_matches(interp, ckpt, tmp_path, PROMPT, 16, 2, ql, ["prefill=5"])
+    for ql, qk in ((0, "alu"), (4, "packed"), (0, "mma"), (4, "mma")):
+        dump_matches(interp, ckpt, tmp_path, PROMPT, 16, 2, ql, ["prefill=5", f"qk={qk}"])

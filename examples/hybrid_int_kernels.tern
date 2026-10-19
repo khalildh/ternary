@@ -3323,3 +3323,111 @@ gpu kernel pf_copy(S: buf[int32], Dst: buf[int32], off: uint32, n: uint32) group
     let i = global_id()
     if i < n { Dst[i] = S[off + i] }
 }
+
+# pf_sc on the matrix units (attn_s's scheme): QB in np exact half pieces (np = 2 for int32 q: the low 11 bits
+# unsigned, the rest signed; np = 1 for q's levels, |n_q| <= 13), the key levels (from the words) the other operand;
+# each 32-term slice's sums (|.| <= 32 2047 13 < 2^24) added, shifted, into int64. A threadgroup: 32 queries x the
+# chunk's 256 keys in tiles of 32 (4 simdgroups of 16 x 16), d in slices of 32; the chunk maxima per query through
+# threadgroup memory (Mx: a slot per (row, simdgroup column, lane column)).
+gpu kernel pf_scm(QB: buf[int32], QS: buf[int64], KW: buf[int32], KS: buf[int32], SB: buf[int64], MB: buf[int64],
+                  R: uint32, p0: uint32, C: uint32, H: uint32, DH: uint32, isq: int64, TM: uint32, NCM: uint32,
+                  np: uint32) group 128 {
+    let Ap = shared("float16", 2304)                   # 2 pieces x 32 (t) x 36 (d)
+    let Bt = shared("float16", 1152)                   # 32 (j) x 36 (d)
+    let Mx = shared("int64", 256)                      # 32 rows x 8 slots
+    let c0 = mats("float32", 4)
+    let c1 = mats("float32", 4)
+    let am = mats("float16", 2)
+    let bm = mats("float16", 2)
+    let acc = local("int64", 8)
+    let mx = local("int64", 2)
+    let t = local_index()
+    let sg = simd_id()
+    let ch = group_id(0)
+    let t0 = group_id(1) * 32
+    let g = group_id(2)
+    let u = floordiv(g, H)
+    let h = floormod(g, H)
+    let D = H * DH
+    let HW = floordiv(DH, 4)
+    let RW = H * HW
+    let sm = floordiv(sg, 2) * 16
+    let sn = floormod(sg, 2) * 16
+    let kk = floormod(t, 32)
+    let rq = floordiv(t, 32)
+    let qe = min(C, t0 + 32)
+    let jend = p0 + qe
+    mx[0] = int64(-4611686018427387904)
+    mx[1] = int64(-4611686018427387904)
+    for kt in uint32(0)..8 {
+        let j0 = ch * 256 + kt * 32
+        if j0 < jend {
+            for e in uint32(0)..8 { acc[e] = 0 }
+            let d0: uint32 = 0
+            while d0 < DH {
+                let ok = d0 + kk < DH
+                let dd = d0 + kk
+                for q in uint32(0)..8 {
+                    let r = rq + 4 * q
+                    let v = int32(0)
+                    if ok & t0 + r < C { v = QB[(uint64(t0 + r) * uint64(R) + uint64(u)) * uint64(D) + uint64(h * DH + dd)] }
+                    Ap[r * 36 + kk] = float16(select(np == 1, v, bit_and(v, 2047)))
+                    Ap[1152 + r * 36 + kk] = float16(bit_shr(v, 11))
+                    let w = int32(0)
+                    if ok & j0 + r < jend {
+                        let wd = KW[(uint64(j0 + r) * uint64(R) + uint64(u)) * uint64(RW) + uint64(h * HW + floordiv(dd, 4))]
+                        w = bit_shr(bit_shl(wd, 24 - 8 * int32(floormod(dd, 4))), 24)
+                    }
+                    Bt[r * 36 + kk] = float16(w)
+                }
+                barrier()
+                for k8 in uint32(0)..4 {
+                    for j in uint32(0)..2 { bm[j] = mat_load_t(Bt, (sn + 8 * j) * 36 + 8 * k8, 36) }
+                    for i in uint32(0)..2 { am[i] = mat_load(Ap, (sm + 8 * i) * 36 + 8 * k8, 36) }
+                    for i in uint32(0)..2 {
+                        for j in uint32(0)..2 { c0[2 * i + j] = mat_mma(am[i], bm[j], c0[2 * i + j]) }
+                    }
+                    if np == 2 {
+                        for i in uint32(0)..2 { am[i] = mat_load(Ap, 1152 + (sm + 8 * i) * 36 + 8 * k8, 36) }
+                        for i in uint32(0)..2 {
+                            for j in uint32(0)..2 { c1[2 * i + j] = mat_mma(am[i], bm[j], c1[2 * i + j]) }
+                        }
+                    }
+                }
+                for e in uint32(0)..4 {
+                    acc[2 * e] = acc[2 * e] + int64(int32(mat_elem(c0[e], 0))) + 2048 * int64(int32(mat_elem(c1[e], 0)))
+                    acc[2 * e + 1] = acc[2 * e + 1] + int64(int32(mat_elem(c0[e], 1))) +
+                        2048 * int64(int32(mat_elem(c1[e], 1)))
+                    c0[e] = mat_zeros()
+                    c1[e] = mat_zeros()
+                }
+                barrier()
+                d0 = d0 + 32
+            }
+            for i in uint32(0)..2 {
+                let tq = t0 + sm + 8 * i + mat_row()
+                for j in uint32(0)..2 {
+                    for e in uint32(0)..2 {
+                        let jj = j0 + sn + 8 * j + mat_col() + e
+                        if tq < C & jj <= p0 + tq {
+                            let sq = QS[(uint64(tq) * uint64(R) + uint64(u)) * uint64(H) + uint64(h)]
+                            let ks = int64(KS[(uint64(jj) * uint64(R) + uint64(u)) * uint64(H) + uint64(h)])
+                            let s = rshr(acc[2 * (2 * i + j) + e] * sq * ks * isq, 23)
+                            SB[(uint64(g) * uint64(C) + uint64(tq)) * uint64(TM) + uint64(jj)] = s
+                            mx[i] = max(mx[i], s)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for i in uint32(0)..2 {
+        Mx[(sm + 8 * i + mat_row()) * 8 + floormod(sg, 2) * 4 + floordiv(mat_col(), 2)] = mx[i]
+    }
+    barrier()
+    if t < 32 & t0 + t < C & ch * 256 <= p0 + t0 + t {
+        let m = Mx[8 * t]
+        for k in uint32(1)..8 { m = max(m, Mx[8 * t + k]) }
+        MB[(uint64(g) * uint64(C) + uint64(t0 + t)) * uint64(NCM) + uint64(ch)] = m
+    }
+}
