@@ -68,3 +68,16 @@ def test_golay_snap_keeps_codewords():
     assert np.array_equal(np.asarray(snapped), oh)
     G = exp.golay_codewords()
     assert np.array_equal(G[np.asarray(idx)].reshape(50, 22), C)
+
+
+@pytest.mark.parametrize("emb", ["golay:2", "rand:12"])
+def test_tok_code_embedding(emb):
+    import jax.numpy as jnp
+    cfg = dict(variant="tok", D=32, L=1, H=2, V=300, T=16, head="full", emb=emb)
+    exp.CODE["emb:" + emb] = jnp.asarray(exp.make_code(emb, 300, seed=4321)[1])
+    p = exp.init(cfg, jax.random.PRNGKey(0))
+    assert "emb" not in p and p["ew"].shape == (exp.head_dim(emb), 32)
+    x = np.random.default_rng(0).integers(0, 300, (2, 17)).astype(np.int32)
+    loss, g = jax.value_and_grad(lambda q: exp.nll_fn(q, x, cfg))(p)
+    assert abs(float(loss) / x[:, 1:].size - math.log(300)) < 1.0
+    assert all(np.isfinite(np.asarray(a)).all() for a in jax.tree_util.tree_leaves(g))

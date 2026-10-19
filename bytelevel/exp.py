@@ -11,8 +11,13 @@ Variants (all with the same global transformer: dim D, L layers):
   trit2   trit input, trit output through a deeper head that sees h and the trit prefix jointly.
 Metric: bits per byte on a held-out tail of the corpus.
 
+Input embeddings of `tok` (--emb):
+  table       a learned V x D table (default)
+  golay:M / rand:L   a fixed code (as the heads below) times a learned 3L x D matrix: e_t = C_t We
+
 Output heads of `tok` (--head):
-  tied        logits = h E^T, the input embedding table (default)
+  tied        logits = h E^T, the input embedding table (default; needs --emb table)
+  full        a separate learned V x D table
   golay:M     each token one codeword in each of M ternary Golay [11,6,5] codebooks (distinct M-tuples,
               assigned at random): a fixed code C of 11M trits, each trit as a one-hot triple, and
               logits = C (W h) with W learned (3 * 11M x D); rank 2 * 11M + 1
@@ -229,10 +234,18 @@ def golay_snap(q):
     return G1[idx].reshape(V, -1), idx
 
 
+def embed(p, inp, cfg):
+    if cfg.get("emb", "table") == "table":
+        return p["emb"][inp]
+    return CODE["emb:" + cfg["emb"]][inp] @ p["ew"]
+
+
 def head_logits(p, h, cfg):
     head = cfg.get("head", "tied")
     if head == "tied":
         return h @ p["emb"].T
+    if head == "full":
+        return h @ p["hfull"].T
     z = h @ p["hw"].T
     kind = head.split(":")[0]
     if kind in ("golay", "rand"):
@@ -251,10 +264,19 @@ def init(cfg, key):
     f = int(D * 2.75) // 16 * 16
     p = dict(glob=[init_block(next(k), D, f) for _ in range(L)], gnorm=jnp.ones(D))
     if cfg["variant"] == "tok":
-        p["emb"] = jax.random.normal(next(k), (cfg["V"], D)) * 0.02
+        emb = cfg.get("emb", "table")
+        if emb == "table":
+            p["emb"] = jax.random.normal(next(k), (cfg["V"], D)) * 0.02
+        else:  # e_t sums L rows of We: std 0.02 / sqrt(L) gives the table's scale
+            n = head_dim(emb)
+            p["ew"] = jax.random.normal(next(k), (n, D)) * (0.02 / math.sqrt(n // 3))
         p["pos"] = jax.random.normal(next(k), (cfg["T"], D)) * 0.02
         head = cfg.get("head", "tied")
-        if head != "tied":
+        if head == "tied":
+            assert emb == "table", "a tied head needs --emb table"
+        elif head == "full":
+            p["hfull"] = jax.random.normal(next(k), (cfg["V"], D)) * 0.02
+        else:
             n = head_dim(head)
             # a fixed code sums 2-3 * L entries of z per logit: start z small (as the tied table, 0.02)
             fixed = head.split(":")[0] in ("golay", "rand", "golaylearn")
@@ -294,7 +316,7 @@ def nll_fn(p, x, cfg):
     """Per-unit nll (nats) summed, for a batch x of shape (B, T) (tokens or bytes)."""
     if cfg["variant"] == "tok":
         inp, y = x[:, :-1], x[:, 1:]
-        h = p["emb"][inp] + p["pos"][: inp.shape[1]]
+        h = embed(p, inp, cfg) + p["pos"][: inp.shape[1]]
         h = rmsnorm(p["gnorm"], stack(p["glob"], h, cfg["H"]))
         lp = jax.nn.log_softmax(head_logits(p, h, cfg), -1)
         return -jnp.take_along_axis(lp, y[..., None], -1).sum()
@@ -330,7 +352,9 @@ def flops_per_byte(cfg, p, bpt):
     gblock = count(p["glob"]) / L
     if cfg["variant"] == "tok":
         head = cfg.get("head", "tied")
-        hcost = cfg["V"] * D if head == "tied" else head_dim(head) * (D + cfg["V"])
+        hcost = cfg["V"] * D if head in ("tied", "full") else head_dim(head) * (D + cfg["V"])
+        if cfg.get("emb", "table") != "table":
+            hcost += head_dim(cfg["emb"]) * D
         per_tok = 2 * (L * gblock + hcost) + L * 4 * T / 2 * D
         return per_tok / bpt
     P, d = cfg["P"], cfg["d"]
@@ -397,11 +421,15 @@ def main():
     ap.add_argument("--ctx", type=int, default=512, help="context in bytes (tokens: ~the same bytes)")
     ap.add_argument("--log_every", type=int, default=100)
     ap.add_argument("--eval_every", type=int, default=500)
-    ap.add_argument("--head", default="tied", help="tok output head: tied, golay:M, rand:L, lowrank:R, ternlr:R")
+    ap.add_argument("--head", default="tied", help="tok output head: tied, full, golay:M, rand:L, lowrank:R, ternlr:R, golaylearn:M")
+    ap.add_argument("--emb", default="table", help="tok input embedding: table, golay:M, rand:L")
     a = ap.parse_args()
     cfg = dict(variant=a.variant, D=256, L=4, H=4, V=4096, P=4, d=128, de=64, Ll=2, Hl=2)
     cfg.update(json.loads(a.cfg))
     cfg["head"] = a.head
+    cfg["emb"] = a.emb
+    if a.emb != "table":
+        CODE["emb:" + a.emb] = jnp.asarray(make_code(a.emb, cfg["V"], seed=4321)[1])
     if a.head.split(":")[0] in ("golay", "rand"):
         CODE[a.head] = jnp.asarray(make_code(a.head, cfg["V"])[1])
     if a.head.split(":")[0] == "golaylearn":
@@ -414,7 +442,7 @@ def main():
     steps = int(a.bytes / (B * cfg["T"] * bpt))
     p = init(cfg, jax.random.PRNGKey(a.seed))
     fpb = flops_per_byte(cfg, p, bpt)
-    emb_params = sum(count(p[k]) for k in ("emb", "gemb", "lemb", "genc", "lenc", "head", "thead", "thead2", "hw", "ha")
+    emb_params = sum(count(p[k]) for k in ("emb", "gemb", "lemb", "genc", "lenc", "head", "thead", "thead2", "hw", "ha", "hfull", "ew")
                      if k in p)
     print(json.dumps(dict(cfg=cfg, bytes_per_unit=bpt, B=B, steps=steps, params=count(p),
                           emb_head_params=emb_params, fwd_flops_per_byte=fpb)), flush=True)
