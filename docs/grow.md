@@ -200,8 +200,8 @@ the tern model (`examples/hybrid_int_model.tern`: `Cfg` field `D0`, `cfg_of` / `
 next to the row length `n`), the decoder (`examples/hybrid_int_decode.tern`), the trainer's cfg handling (`with_di`,
 `sub_cfg` keep D0), and the numpy analysis tools that re-implement the forward (`chat/` dla, neuron_graph, neurons,
 inspector, patching, attribution, dictionaries' forward, numerics, weak; `sae/acts.py`, `sae/transcoder.py`,
-`edit/model.py`, `phase0/vlm_data.py`). (`chat/dictionaries.py`'s transcoder binding `ffn_input` / `in_scale` still
-divides by the row length: a transcoder on a grown model's FFN input would need D0 passed there.)
+`edit/model.py`, `phase0/vlm_data.py`; `chat/dictionaries.py`'s transcoder binding reads D0 from the model it binds
+to, `test_dmodel_transcoder_binding`).
 
 **The d1024 cap**: the spec's proofs (`Cfg`: the lin bound acc·rshr(a e, 24) ≤ 2^55 at D 1024, the norms' sums
 ≤ D·2^40, dW's z ≤ 2^62 with sqd(D)) and, binding, the GPU: `norm_bwd` (`examples/hybrid_int_kernels.tern` line 1043)
@@ -222,5 +222,5 @@ would be exact by the same argument, without new residual dims.
 
 `grow/core.py` (the operations, the checkpoint files, `logits` and `StepModel`: the reference forward on a checkpoint
 dir, `save_trainer` / `load_trainer`: the spec's `Trainer` to and from checkpoint files), `grow/__main__.py` (CLI),
-`tests/test_grow.py` (`uv run pytest -q tests/test_grow.py -n 2`; 39 tests, ~10 s with the compiled programs cached;
+`tests/test_grow.py` (`uv run pytest -q tests/test_grow.py -n 2`; 40 tests, ~10 s with the compiled programs cached;
 `-k "not metal"` leaves out the 4 that run the GPU).

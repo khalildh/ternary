@@ -424,6 +424,22 @@ def _gm_of(model, layer):
     return np.load(f).astype(np.int64).reshape(-1) if p.is_dir() and f.exists() else None
 
 
+def _d0_of(model):
+    """The base width D0 of a hybrid model (cfg.npy's 11th entry: the RMSNorms' divisor, docs/grow.md): a backend (its
+    cfg) or a checkpoint directory (STEP/cfg.npy or RUN/cfg.npy); None if unknown or absent (the row length, D)."""
+    if model is None or isinstance(model, np.ndarray):
+        return None
+    cfg = getattr(model, "cfg", None)
+    if cfg is not None and hasattr(cfg, "D0"):
+        return int(cfg.D0)
+    p = Path(getattr(model, "model_path", model))
+    for f in (p / "cfg.npy", p.parent / "cfg.npy"):
+        if p.is_dir() and f.exists():
+            v = np.load(f)
+            return int(v[10]) if len(v) > 10 and v[10] > 0 else None
+    return None
+
+
 class TCDictionary(Dictionary):
     """A transcoder of sae/transcoder.py (MLX; docs/transcoder.md) for the integer hybrid's FFN at site ffn.{layer}:
     kind "transcoder", code "tc-mlp" | "tc-sparse" | "tc-dense". Its parameters are read from the .npz with numpy and
@@ -478,6 +494,7 @@ class TCDictionary(Dictionary):
             self.W_enc, self.b_enc = np.zeros((D, 0), np.float32), np.zeros(0, np.float32)
             self.W_dec, self.b_dec = np.zeros((0, D), np.float32), P["b"] / no
         self.gm = None if gm is None else np.asarray(gm, np.int64).reshape(-1)
+        self.d0 = None              # the model's base width D0 (the norm's divisor; None: the row length)
         self.meta = meta if meta is not None else {}
 
     @classmethod
@@ -498,18 +515,20 @@ class TCDictionary(Dictionary):
         for c in cands:          # unbound if none has the gain: encode / d(x) then raise (_need_gm)
             gm = _gm_of(c, d.layer)
             if gm is not None and len(gm) == d.d_in:
-                d.bind(gm)
+                d.bind(gm, d0=_d0_of(c))
                 break
         if meta is None:
             d.meta = tc_meta(path, d)
         return d
 
-    def bind(self, model):
-        """Bind to the hybrid's layer: model a backend, a checkpoint directory or the gain gm itself."""
+    def bind(self, model, d0=None):
+        """Bind to the hybrid's layer: model a backend, a checkpoint directory or the gain gm itself (then d0: the
+        model's base width D0, if not its D)."""
         gm = model if isinstance(model, np.ndarray) else _gm_of(model, self.layer)
         if gm is None or len(gm) != self.d_in:
             raise ValueError(f"{self.site}: no mlp_norm gain of width {self.d_in} in {model}")
         self.gm = np.asarray(gm, np.int64).reshape(-1)
+        self.d0 = d0 if d0 is not None else _d0_of(model)
         return self
 
     # what the UI and the attribution need to know
@@ -566,7 +585,7 @@ class TCDictionary(Dictionary):
         """h (T, d) float32: the hybrid's FFN input from Trace.mid[l] rows x, exactly as the model computes it and
         sae/acts.py dumps it (site ffn_in: q a / 2^24)."""
         from tern import intref_train as RT
-        q, a, _ = RT.inorm(self._ints(x), self._need_gm())
+        q, a, _ = RT.inorm(self._ints(x), self._need_gm(), self.d0)
         return q.astype(np.float32) * (a.astype(np.float64) / 2.0 ** 24).astype(np.float32)[:, None]
 
     @property
@@ -577,7 +596,7 @@ class TCDictionary(Dictionary):
         from tern import intref_train as RT
         gm, xi = self._need_gm(), self._ints(x)
         m = np.abs(R.sat(R.rshr(xi * gm, R.F_G), 32)).max(axis=-1)
-        _, a, _ = RT.inorm(xi, gm)
+        _, a, _ = RT.inorm(xi, gm, self.d0)
         return np.where(m > 0, 127.0 * a / (2.0 ** (R.F_A - R.F_G) * np.maximum(m, 1)), 0.0)
 
     # the forward (sae.transcoder.forward, inference) in numpy
