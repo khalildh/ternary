@@ -28,8 +28,8 @@ from pathlib import Path
 import numpy as np
 
 from triadic.gen_digits import classifier, metrics
+from ternary.paths import ROOT
 
-ROOT = Path(__file__).resolve().parent.parent
 PROG = ROOT / "examples" / "tri_gen_digits.tern"
 
 

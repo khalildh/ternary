@@ -8,7 +8,6 @@ import subprocess
 import sys
 import threading
 import urllib.request
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -21,8 +20,8 @@ from chat.server import Chat, params_of, serve
 from test_int_forward import random_float_model
 from test_train_int import native
 from tern import intref as R
+from ternary.paths import ROOT
 
-ROOT = Path(__file__).resolve().parent.parent
 PROMPT = [0, 5, 9, 3]
 SETTINGS = [
     Params(max_new=24, temp=0.0),                                                         # greedy

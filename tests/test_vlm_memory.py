@@ -5,14 +5,13 @@ layout (a tiny fake data/vlm)."""
 import json
 import subprocess
 import sys
-from pathlib import Path
 
 import numpy as np
 import pytest
 
 from tern import target
+from ternary.paths import ROOT
 
-ROOT = Path(__file__).resolve().parent.parent
 PROG = ROOT / "examples" / "vlm_memory.tern"
 
 

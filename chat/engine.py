@@ -33,9 +33,10 @@ from pathlib import Path
 
 import numpy as np
 
+from ternary.paths import ROOT
+
 from .sampling import Params, Sampler
 
-ROOT = Path(__file__).resolve().parent.parent
 PROGRAM = ROOT / "examples" / "chat_int.tern"
 SOURCES = [PROGRAM, ROOT / "examples" / "int_decode.tern", ROOT / "examples" / "chat_gen.tern"]
 ATTN_PROGRAM = ROOT / "examples" / "chat_attn.tern"

@@ -4,8 +4,7 @@ import subprocess
 from pathlib import Path
 
 from ternary import paths
-
-ROOT = Path(__file__).resolve().parent.parent
+from ternary.paths import ROOT
 
 
 def test_root_is_this_checkout():

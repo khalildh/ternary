@@ -4,13 +4,12 @@ fork) pass interpreted and compiled; one scenario of the experiment prints its t
 
 import subprocess
 import sys
-from pathlib import Path
 
 import pytest
 
 from tern import target
+from ternary.paths import ROOT
 
-ROOT = Path(__file__).resolve().parent.parent
 WIRE = ROOT / "examples" / "wire"
 native = pytest.mark.skipif(
     not target.RUNS_COMPILED,

@@ -23,7 +23,8 @@ import threading
 import time
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+from ternary.paths import ROOT
+
 SERVER = "ternary-inspector"
 ALLOWED = f"mcp__{SERVER}__*"
 DENIED = ("Bash", "Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch")

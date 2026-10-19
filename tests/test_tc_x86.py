@@ -9,7 +9,6 @@ interpreter) on hand-written ARM snippets covering every instruction handler.
 import os
 import subprocess
 import sys
-from pathlib import Path
 
 import pytest
 
@@ -17,8 +16,8 @@ from tern import astdump
 from tern import compiler as C
 from tern import ffi
 from tern.x86 import to_x86
+from ternary.paths import ROOT
 
-ROOT = Path(__file__).resolve().parent.parent
 CORPUS = ROOT / "tests" / "tc_corpus"
 # floats, closures, calls with many arguments, parallel loops (CPU and GPU), data, maps, strings, tasks,
 # and the BitLinear matvec (examples/bitlinear.tern: the NEON kernel dropped)

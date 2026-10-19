@@ -13,8 +13,7 @@ from tern import compiler, target
 from tern.interp import Interpreter
 from tern.runtime import TernError
 from tern.x86 import STACK_ARGS, to_x86
-
-ROOT = Path(__file__).resolve().parent.parent
+from ternary.paths import ROOT
 
 needs_x86 = pytest.mark.skipif(not (target.X86 and target.RUNS_COMPILED), reason="needs an x86-64 Linux host")
 

@@ -15,8 +15,8 @@ from tern import target
 from tern import intref_hybrid as IH
 from tern import intref_hybrid_decode as HD
 from tern.compiler import build
+from ternary.paths import ROOT
 
-ROOT = Path(__file__).resolve().parent.parent
 PROG = ROOT / "examples" / "hybrid_int_gen.tern"
 on_metal = target.METAL
 PROMPT = [0, 5, 69, 12, 12, 40, 3, 7, 61, 2, 33, 18]

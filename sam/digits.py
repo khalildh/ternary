@@ -14,8 +14,8 @@ from pathlib import Path
 import numpy as np
 
 from sam import intref, ref
+from ternary.paths import ROOT
 
-ROOT = Path(__file__).resolve().parent.parent
 PROG = ROOT / "examples" / "sam.tern"
 PROG_INT = ROOT / "examples" / "sam_int.tern"
 INT_SETTINGS = {"sam": (3000, 2), "bp": (1500, 6), "fa": (6000, 6)}   # eta, step: chosen on a validation split

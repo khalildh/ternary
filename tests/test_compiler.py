@@ -2,7 +2,6 @@
 
 import random
 import subprocess
-from pathlib import Path
 
 import pytest
 
@@ -10,13 +9,12 @@ from tern import target
 from tern.compiler import build, compile_source
 from tern.interp import Interpreter
 from tern.runtime import INT_MAX, TernError
+from ternary.paths import ROOT
 
 pytestmark = pytest.mark.skipif(
     not target.RUNS_COMPILED,
     reason="needs clang and an ARM64 target (macOS, or Linux natively or under qemu)",
 )
-
-ROOT = Path(__file__).resolve().parent.parent
 
 
 def interpret(src):

@@ -16,7 +16,6 @@ import json
 import math
 import subprocess
 import sys
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -24,8 +23,8 @@ import pytest
 from phase0 import nla_prep as NP
 
 from tern import target
+from ternary.paths import ROOT
 
-ROOT = Path(__file__).resolve().parent.parent
 PROG = ROOT / "examples" / "nla.tern"
 BASE = "f85eea4"                     # the commit before the override entry points (tests/test_nla_tern.py (a))
 native = pytest.mark.skipif(

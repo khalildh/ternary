@@ -23,9 +23,10 @@ import subprocess
 import sys
 from pathlib import Path
 
+from ternary.paths import ROOT
+
 from .tasks import EVAL_TASKS
 
-ROOT = Path(__file__).resolve().parent.parent
 EX = ROOT / "examples"
 STD = ROOT / "tern" / "std"
 OUT = ROOT / "runs" / "bench_hybrid.jsonl"

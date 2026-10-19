@@ -46,7 +46,8 @@ from pathlib import Path
 
 import numpy as np
 
-ROOT = Path(__file__).resolve().parent.parent
+from ternary.paths import ROOT
+
 PROG = ROOT / "examples" / "nla.tern"
 NLA_DIR = "nla"
 TERN_DIR = "tern"

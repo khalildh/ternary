@@ -48,7 +48,8 @@ from pathlib import Path
 
 import numpy as np
 
-ROOT = Path(__file__).resolve().parent.parent
+from ternary.paths import ROOT
+
 NLA_DIR = "nla"
 TRAINED = "trained"
 NOTES = "explanations.jsonl"

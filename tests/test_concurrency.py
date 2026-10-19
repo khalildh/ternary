@@ -10,7 +10,6 @@ import os
 import platform
 import shutil
 import subprocess
-from pathlib import Path
 
 import pytest
 
@@ -19,13 +18,12 @@ from tern.compiler import build, compile_source
 from tern.interp import Interpreter
 from tern.runtime import TernError
 from tern.tasks import run_schedules
+from ternary.paths import ROOT
 
 needs_arm64 = pytest.mark.skipif(
     not target.RUNS_COMPILED,
     reason="needs clang and an ARM64 target (macOS, or Linux natively or under qemu)",
 )
-
-ROOT = Path(__file__).resolve().parent.parent
 
 
 def interpret(src, seed=None):

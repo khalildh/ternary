@@ -14,9 +14,8 @@ dialogue with phase0/finetune_chat.py answers. Two modes:
 Every prompt starts with token 0 (<|endoftext|>, the separator between training stories), so the model starts fresh.
 """
 
-from pathlib import Path
+from ternary.paths import ROOT
 
-ROOT = Path(__file__).resolve().parent.parent
 BOS = 0
 CHAT_STOPS = ("\nUser:", "\nAssistant:")
 TEMPLATE_STOPS = ("<|end|>", "<|user|>", "<|assistant|>", "<|system|>", "<|endoftext|>")

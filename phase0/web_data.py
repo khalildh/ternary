@@ -39,6 +39,8 @@ from pathlib import Path
 import numpy as np
 from tokenizers import Tokenizer
 
+from ternary.paths import ROOT
+
 from .data import DATA_DIR, EOT, bpe_tokenizer
 
 SOURCES = {
@@ -48,7 +50,6 @@ SOURCES = {
         shards=1823, column="text"),
 }
 BATCH_DOCS = 1024
-ROOT = Path(__file__).resolve().parent.parent
 _LIB = [ROOT / "examples" / "tinystories.tern", ROOT / "tern" / "std" / "bpe.tern",
         ROOT / "tern" / "std" / "unicode_classes.tern", ROOT / "tern" / "std" / "json.tern"]
 PROGRAMS = {   # the tern programs web_data runs, with the sources they are built from

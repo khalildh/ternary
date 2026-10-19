@@ -16,7 +16,7 @@ from bilinear import core as BC
 from test_dla import hybrid_ckpt
 from test_tc_inspector import tc_params
 
-ROOT = Path(__file__).resolve().parent.parent
+from ternary.paths import ROOT
 
 
 class Tok:

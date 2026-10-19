@@ -6,7 +6,6 @@ whole corpus (every .tern file, LANGUAGE.md, the snippets of tests/*.py) is scri
 """
 
 import re
-from pathlib import Path
 
 import pytest
 
@@ -15,8 +14,8 @@ from tern import parser as P
 from tern.interp import Interpreter
 from tern.lexer import tokenize
 from tern.runtime import TernError
+from ternary.paths import ROOT
 
-ROOT = Path(__file__).resolve().parent.parent
 DUMPER = (ROOT / "examples" / "tparse_dump.tern").read_text()
 
 # corpus files covering learn / auto lowering, imports, extern, gpu kernels, fused blocks, records and patterns

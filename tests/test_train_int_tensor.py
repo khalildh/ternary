@@ -7,7 +7,6 @@ and device."""
 import os
 import subprocess
 import sys
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -22,7 +21,8 @@ from tern import target  # noqa: E402
 from tern.compiler import build  # noqa: E402
 from test_int_forward import random_float_model  # noqa: E402
 
-ROOT = Path(__file__).resolve().parent.parent
+from ternary.paths import ROOT
+
 FWD = ROOT / "examples" / "train_forward_int_tensor.tern"
 PROG = C.PROG
 

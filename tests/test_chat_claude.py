@@ -24,8 +24,8 @@ from chat.server import Chat, serve
 from test_chat import post, tiny_tokenizer
 from test_int_forward import random_float_model
 from tern import intref as R
+from ternary.paths import ROOT
 
-ROOT = Path(__file__).resolve().parent.parent
 FAKE = Path(__file__).resolve().parent / "fake_claude.py"
 CHROME = os.environ.get("TERN_CHROME", "/opt/pw-browsers/chromium-1194/chrome-linux/chrome")
 PLAYWRIGHT = os.environ.get("TERN_PLAYWRIGHT")         # a directory with node_modules/playwright (npm i playwright)

@@ -6,7 +6,6 @@ chat backends of a hybrid checkpoint agree."""
 
 import os
 import subprocess
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -15,8 +14,8 @@ from tern import target
 from tern import intref_hybrid as IH
 from tern import intref_hybrid_decode as HD
 from tern.compiler import build
+from ternary.paths import ROOT
 
-ROOT = Path(__file__).resolve().parent.parent
 PROG = ROOT / "examples" / "hybrid_int_gen.tern"
 on_metal = target.METAL
 SMALL = [70, 32, 2, 2, 6, 1, 1, 16]   # V D NL H F KVQ B T

@@ -17,8 +17,7 @@ from pathlib import Path
 import numpy as np
 
 from phase0.data import DATA_DIR, EOT, bpe_tokenizer
-
-ROOT = Path(__file__).resolve().parent.parent
+from ternary.paths import ROOT
 
 
 def files():

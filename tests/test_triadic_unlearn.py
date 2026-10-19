@@ -5,9 +5,9 @@ unlearning of delta-written triples hides them from recall, but the same attack 
 import re
 import subprocess
 import sys
-from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+from ternary.paths import ROOT
+
 PROG = ROOT / "examples" / "triadic_unlearn.tern"
 
 

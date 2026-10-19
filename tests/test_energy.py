@@ -4,7 +4,6 @@ and compiled runs against the interpreter where the native compiler runs."""
 
 import subprocess
 import sys
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -14,8 +13,8 @@ from tern import target
 from tern.check import check_source
 from tern.compiler import build
 from tern.interp import Interpreter
+from ternary.paths import ROOT
 
-ROOT = Path(__file__).resolve().parent.parent
 native = pytest.mark.skipif(
     not target.RUNS_COMPILED,
     reason="needs clang and an ARM64 target (macOS, or Linux natively or under qemu)",

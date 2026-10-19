@@ -21,8 +21,8 @@ import numpy as np
 
 from tern.compiler import build
 from tern.interp import Interpreter
+from ternary.paths import ROOT
 
-ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "data" / "check" / "forward_int"
 STEPS = 12 + 20 - 1  # decoder steps after the first (12-token prompt, 20 generated)
 

@@ -20,7 +20,8 @@ from pathlib import Path
 
 import numpy as np
 
-ROOT = Path(__file__).resolve().parent.parent
+from ternary.paths import ROOT
+
 PROG = ROOT / "examples" / "energy_digits.tern"
 MASKS = ("bottom half", "right half", "random half")
 
