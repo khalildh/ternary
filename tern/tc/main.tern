@@ -3,6 +3,13 @@
 #   uv run python -m tern.astdump prog.tern --linked > prog.ast
 #   uv run python -m tern tern/tc/main.tern prog.ast PATH CWD [ROOT] > prog.s
 #
+# Or from source, with no Python (the front end in tern: tern/tc/front.tern parses, links and checks):
+#
+#   build/ternc prog.tern [CWD [ROOT]] > prog.s     # the same text as `python -m tern.compiler -S prog.tern`
+#   build/ternc prog.tern [CWD [ROOT]] --linked     # the text of `python -m tern.astdump prog.tern --linked`
+#
+# (prog.tern is PATH as well; CWD defaults to $PWD; errors are `ERROR <message>` as below.)
+#
 # PATH: the program's file as the compiler names it in its debug info (absolute), CWD: the
 # directory relative names resolve against (tern/std/*.tern, <prelude>), ROOT: the repository (for
 # the prelude's line numbers and the standard library; default "."). Output: the assembly
@@ -19,23 +26,56 @@
 #                                  sexpr.parse
 
 import ast
+import front
 import types
 import check
 import gen
 import sexpr
 import x86
+from sexpr import SX, SList, SNil
 
 let argv: list[str] = []
 let want_x86 = false
+let want_linked = false
 let given = args()
 for i in 0..len(given) {
     if i > 0 && given[i] == "--x86" {
         want_x86 = true
+    } else if i > 0 && given[i] == "--linked" {
+        want_linked = true
     } else {
         push(argv, given[i])
     }
 }
-let text = read_file(argv[0])
+let from_source = ends_with(argv[0], ".tern")
+let text = ""
+let parsed = SNil
+if from_source {
+    let cwd = env("PWD")
+    if len(argv) > 1 { cwd = argv[1] }
+    let src_root = "."
+    if len(argv) > 2 { src_root = argv[2] }
+    match front.load(argv[0], cwd, src_root) {
+        Ok(prog) => {
+            if want_linked {
+                let d = front.dump(prog)
+                print(d[0..len(d) - 1])
+                exit(0)
+            }
+            let all: list[SX] = []
+            for s in prog.stmts { push(all, s) }
+            for t in prog.theorems { push(all, t) }
+            parsed = SList(all)
+        }
+        Err(e) => {
+            print("ERROR " + e)
+            exit(1)
+        }
+    }
+    argv = [argv[0], argv[0], cwd, src_root]
+} else {
+    text = read_file(argv[0])
+}
 if argv[1] == "--reader" {
     if ast.sx_eq(ast.read_sx(text), unwrap(sexpr.parse(text))) {
         print("SAME")
@@ -48,7 +88,12 @@ let root = "."
 if len(argv) > 3 { root = argv[3] }
 let std_dir = root + "/tern/std"
 if root == "." { std_dir = argv[2] + "/tern/std" }
-let stmts = ast.load(text, ast.prelude_lines(root), argv[1], std_dir)
+let stmts: list[int] = []
+if from_source {
+    stmts = ast.load_sx(parsed, ast.prelude_lines(root), argv[1], std_dir)
+} else {
+    stmts = ast.load(text, ast.prelude_lines(root), argv[1], std_dir)
+}
 check.init(ast.count())
 check.program(stmts)
 if argv[1] == "--types" {
