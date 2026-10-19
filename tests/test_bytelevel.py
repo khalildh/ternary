@@ -33,3 +33,27 @@ def test_byte_variants_loss_and_grad(variant):
     # untrained: close to uniform over 256 bytes (8 bits); a trit head starts near 6*log2(3)
     assert 7.0 < bpb < 10.0
     assert all(np.isfinite(np.asarray(a)).all() for a in jax.tree_util.tree_leaves(g))
+
+
+def test_golay_code_and_code_heads():
+    G = exp.golay_codewords()
+    d = (G[:, None, :] != G[None, :, :]).sum(-1)
+    np.fill_diagonal(d, 99)
+    assert len(G) == 729 and d.min() == 5      # the ternary Golay [11,6,5] code
+    for head, rank in (("golay:2", 45), ("rand:12", 25)):
+        C, oh = exp.make_code(head, 300)
+        assert len({tuple(c) for c in C}) == 300 and np.linalg.matrix_rank(oh) == rank
+
+
+@pytest.mark.parametrize("head", ["tied", "golay:2", "rand:12", "lowrank:8", "ternlr:8"])
+def test_tok_heads_loss_and_grad(head):
+    import jax.numpy as jnp
+    cfg = dict(variant="tok", D=32, L=1, H=2, V=300, T=16, head=head)
+    if head.split(":")[0] in ("golay", "rand"):
+        exp.CODE[head] = jnp.asarray(exp.make_code(head, 300)[1])
+    p = exp.init(cfg, jax.random.PRNGKey(0))
+    x = np.random.default_rng(0).integers(0, 300, (2, 17)).astype(np.int32)
+    loss, g = jax.value_and_grad(lambda q: exp.nll_fn(q, x, cfg))(p)
+    nats = float(loss) / x[:, 1:].size
+    assert abs(nats - math.log(300)) < 1.0      # untrained: near uniform over the vocabulary
+    assert all(np.isfinite(np.asarray(a)).all() for a in jax.tree_util.tree_leaves(g))

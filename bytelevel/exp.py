@@ -10,6 +10,15 @@ Variants (all with the same global transformer: dim D, L layers):
   tritlin tritin with a purely linear trit encoder (embeddings confined to a 7-dim subspace).
   trit2   trit input, trit output through a deeper head that sees h and the trit prefix jointly.
 Metric: bits per byte on a held-out tail of the corpus.
+
+Output heads of `tok` (--head):
+  tied        logits = h E^T, the input embedding table (default)
+  golay:M     each token one codeword in each of M ternary Golay [11,6,5] codebooks (distinct M-tuples,
+              assigned at random): a fixed code C of 11M trits, each trit as a one-hot triple, and
+              logits = C (W h) with W learned (3 * 11M x D); rank 2 * 11M + 1
+  rand:L      the same with a uniformly random code of L trits (the control for the Golay structure)
+  lowrank:R   logits = A (W h), A (V x R) and W (R x D) learned floats (the same rank, a free subspace)
+  ternlr:R    the same with A ternary (absmean trits, straight-through), the BitNet-style output head
 """
 
 import argparse, json, math, time
@@ -143,6 +152,76 @@ def trit_head2_nll(p, h, y):
     return nll
 
 
+# ---------------- code heads ----------------
+GOLAY_G = [-1, 0, 1, -1, 1, 1]  # as ecoc/train_mnist.py: g(x) = x^5 + x^4 - x^3 + x^2 - 1
+
+
+def golay_codewords():
+    """The 729 codewords of the ternary Golay [11,6,5] code (systematic cyclic encoder, ecoc/train_mnist.py)."""
+    bal3 = lambda x: ((x + 1) % 3) - 1
+    out = []
+    for mi in range(729):
+        x, m = mi - 364, []
+        for _ in range(6):
+            t = bal3(x)
+            m.append(t)
+            x = (x - t) // 3
+        c = [0] * 5 + m
+        r = list(c)
+        for d in range(10, 4, -1):
+            if r[d]:
+                k = r[d]
+                for j in range(6):
+                    r[d - 5 + j] = bal3(r[d - 5 + j] - k * GOLAY_G[j])
+        for i in range(5):
+            c[i] = -r[i]
+        out.append(c)
+    return np.array(out, np.int8)
+
+
+def make_code(head, V, seed=1234):
+    """The fixed (V, L) trit code of a golay:M / rand:L head, as one-hot triples (V, 3L) float32."""
+    kind, n = head.split(":")
+    n = int(n)
+    rng = np.random.default_rng(seed)
+    if kind == "golay":
+        G = golay_codewords()
+        assert len({tuple(c) for c in G}) == 729
+        seen, tuples = set(), []
+        while len(tuples) < V:  # distinct M-tuples of codeword indices
+            t = tuple(rng.integers(0, 729, n))
+            if t not in seen:
+                seen.add(t)
+                tuples.append(t)
+        C = np.concatenate([G[np.array(tuples)[:, m]] for m in range(n)], 1)
+    else:
+        C = rng.integers(-1, 2, (V, n)).astype(np.int8)
+        assert len({tuple(c) for c in C}) == V, "random code words must be distinct"
+    oh = np.zeros((V, C.shape[1], 3), np.float32)
+    oh[np.arange(V)[:, None], np.arange(C.shape[1])[None, :], C + 1] = 1.0
+    return C, oh.reshape(V, -1)
+
+
+CODE = {}  # head -> fixed one-hot code (a constant, not a parameter)
+
+
+def head_dim(head):
+    kind, n = head.split(":")
+    return 33 * int(n) if kind == "golay" else 3 * int(n) if kind == "rand" else int(n)
+
+
+def head_logits(p, h, cfg):
+    head = cfg.get("head", "tied")
+    if head == "tied":
+        return h @ p["emb"].T
+    z = h @ p["hw"].T
+    kind = head.split(":")[0]
+    if kind in ("golay", "rand"):
+        return z @ CODE[head].T
+    A = p["ha"] if kind == "lowrank" else ternarize(p["ha"])
+    return z @ A.T
+
+
 # ---------------- models ----------------
 def init(cfg, key):
     k = iter(jax.random.split(key, 64))
@@ -152,6 +231,14 @@ def init(cfg, key):
     if cfg["variant"] == "tok":
         p["emb"] = jax.random.normal(next(k), (cfg["V"], D)) * 0.02
         p["pos"] = jax.random.normal(next(k), (cfg["T"], D)) * 0.02
+        head = cfg.get("head", "tied")
+        if head != "tied":
+            n = head_dim(head)
+            # a fixed code sums 2-3 * L entries of z per logit: start z small (as the tied table, 0.02)
+            fixed = head.split(":")[0] in ("golay", "rand")
+            p["hw"] = jax.random.normal(next(k), (n, D)) * (0.02 if fixed else 1.0 / math.sqrt(D))
+            if head.split(":")[0] in ("lowrank", "ternlr"):
+                p["ha"] = jax.random.normal(next(k), (cfg["V"], n)) * (1.0 / math.sqrt(n))
         return p
     P, d = cfg["P"], cfg["d"]
     fl = int(d * 2.75) // 16 * 16
@@ -185,7 +272,7 @@ def nll_fn(p, x, cfg):
         inp, y = x[:, :-1], x[:, 1:]
         h = p["emb"][inp] + p["pos"][: inp.shape[1]]
         h = rmsnorm(p["gnorm"], stack(p["glob"], h, cfg["H"]))
-        lp = jax.nn.log_softmax(h @ p["emb"].T, -1)
+        lp = jax.nn.log_softmax(head_logits(p, h, cfg), -1)
         return -jnp.take_along_axis(lp, y[..., None], -1).sum()
     B, T = x.shape
     P, d = cfg["P"], cfg["d"]
@@ -218,7 +305,9 @@ def flops_per_byte(cfg, p, bpt):
     D, L, T = cfg["D"], cfg["L"], cfg["T"]
     gblock = count(p["glob"]) / L
     if cfg["variant"] == "tok":
-        per_tok = 2 * (L * gblock + cfg["V"] * D) + L * 4 * T / 2 * D
+        head = cfg.get("head", "tied")
+        hcost = cfg["V"] * D if head == "tied" else head_dim(head) * (D + cfg["V"])
+        per_tok = 2 * (L * gblock + hcost) + L * 4 * T / 2 * D
         return per_tok / bpt
     P, d = cfg["P"], cfg["d"]
     Tp = T // P
@@ -284,9 +373,13 @@ def main():
     ap.add_argument("--ctx", type=int, default=512, help="context in bytes (tokens: ~the same bytes)")
     ap.add_argument("--log_every", type=int, default=100)
     ap.add_argument("--eval_every", type=int, default=500)
+    ap.add_argument("--head", default="tied", help="tok output head: tied, golay:M, rand:L, lowrank:R, ternlr:R")
     a = ap.parse_args()
     cfg = dict(variant=a.variant, D=256, L=4, H=4, V=4096, P=4, d=128, de=64, Ll=2, Hl=2)
     cfg.update(json.loads(a.cfg))
+    cfg["head"] = a.head
+    if a.head.split(":")[0] in ("golay", "rand"):
+        CODE[a.head] = jnp.asarray(make_code(a.head, cfg["V"])[1])
     tr, va, bpt, nbytes = load(cfg, a.data)
     # context: ctx bytes for byte models; ~same bytes for tokens
     cfg["T"] = a.ctx if a.variant != "tok" else int(round(a.ctx / bpt / 16) * 16)
@@ -295,7 +388,8 @@ def main():
     steps = int(a.bytes / (B * cfg["T"] * bpt))
     p = init(cfg, jax.random.PRNGKey(a.seed))
     fpb = flops_per_byte(cfg, p, bpt)
-    emb_params = sum(count(p[k]) for k in ("emb", "gemb", "lemb", "genc", "lenc", "head", "thead", "thead2") if k in p)
+    emb_params = sum(count(p[k]) for k in ("emb", "gemb", "lemb", "genc", "lenc", "head", "thead", "thead2", "hw", "ha")
+                     if k in p)
     print(json.dumps(dict(cfg=cfg, bytes_per_unit=bpt, B=B, steps=steps, params=count(p),
                           emb_head_params=emb_params, fwd_flops_per_byte=fpb)), flush=True)
     sched = optax.warmup_cosine_decay_schedule(0, a.lr, min(200, steps // 10), steps, a.lr * 0.05)
