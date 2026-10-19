@@ -419,6 +419,21 @@ def kv_quant(z, cfg):
     return ternary(z, cfg) if cfg.KVQ == 1 else levels(z, cfg)
 
 
+class _QL:
+    def __init__(self, cfg, L):
+        self.H, self.DH, self.KVQ = cfg.H, cfg.DH, L
+
+
+def q_quant(q, cfg, L):
+    """Quantized queries (inference; docs/integer_hybrid.md "Trit queries"): q after RoPE (and its clamp) quantized
+    per head vector exactly as K and V are with KVQ = L (L = 1: ternary, the absmean rule; L > 1: levels -L..L, L = 4
+    two balanced trits); L = 0: q unchanged. Then q^ = s_q n_q, so every score q^ . k^_j = s_q s_j (n_q . n_j)."""
+    if L == 0:
+        return q
+    c = _QL(cfg, L)
+    return ternary(q, c) if L == 1 else levels(q, c)
+
+
 def heads(x, cfg):
     return x.reshape(cfg.B, cfg.T, cfg.H, cfg.DH).transpose(0, 2, 1, 3)
 
@@ -630,6 +645,7 @@ class Trainer:
         self.t = 0
         self.last = {}
         self.thr = None         # (NL, F^2) pair thresholds of the forward's cube (sparse_pairs; inference), or None
+        self.qlevels = 0        # quantized queries (q_quant; inference: the backward treats q^ as q), 0: none
 
     def set_gain(self, name, value):
         """The trainer's set_gain=NAME:VALUE: every entry of gain `name` = round(value 2^16), fresh rule state."""
@@ -676,7 +692,7 @@ class Trainer:
             hq, ha, _ = RT.inorm(x, self.g(f"{l}.ga"), cfg.D0)
             L["hq"], L["ha"] = hq, ha
             qkv = lin(hq, ha, self.W8(f"{l}.qkv"), self.e(f"{l}.qkv"), 20, QKV_MAX)
-            q = rope(qkv[:, :D], cfg, self.table)
+            q = q_quant(rope(qkv[:, :D], cfg, self.table), cfg, self.qlevels)
             k = kv_quant(rope(qkv[:, D:2 * D], cfg, self.table), cfg)
             v = kv_quant(qkv[:, 2 * D:], cfg)
             L["q"], L["k"], L["v"] = q, k, v

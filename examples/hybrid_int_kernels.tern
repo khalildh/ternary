@@ -2985,3 +2985,341 @@ gpu kernel dn_sample(LOG: buf[int32], TOK: buf[int64], OUT: buf[int64], V: uint3
         c = c + 256
     }
 }
+
+# ---------------------------------------------------------------- batched prefill, quantized queries
+#
+# The attention of N = C R query rows at positions of their own (examples/hybrid_int_decode.tern prefill and, with
+# quantized queries, every step): row n = t R + u is position p0 + t of the decoder's row u (t < C), causal within the
+# chunk and over the cache of words (Tmax, R, D / 4; DH a multiple of 4, at most 256). Five dispatches:
+#
+#   pf_rope  a threadgroup per (row n, head h): dn_attn's rope_tern + kv_put of the row's position (k RoPE'd, k and v
+#            quantized, their levels as words into KW, VW, their scales into KS, VS) and q RoPE'd at that position
+#            into QB (N x D, int32) with QS[n H + h] = 1; with quantized queries (QL = L > 0: q quantized per head
+#            vector as K is with KVQ = L) QB holds q's levels n_q (-L..L) and QS its scale s_q (q^ = s_q n_q)
+#   pf_sc    threadgroups (key chunk of 256, query block of 8, u H + h): the scores rshr((QB_n . n_j) s_q s_j isq, 23)
+#            of the block's queries and the chunk's keys j <= p0 + t into SB (R H, C, TM) and each query's chunk
+#            maximum into MB (R H, C, NCM); pf_sct the same with the levels n_q packed as words of 4 int8 (dotw: int32
+#            sums, |n_q . n_j| <= L KVQ DH)
+#   pf_sm    a threadgroup per (u H + h, t): the maximum m over the chunks, S = sum_j iexp(S_j - m) into MS
+#   pf_pv    threadgroups as pf_sc: p_j s'_j (the integer softmax, exact division) of the block's queries over the
+#            chunk's keys, their sums sum_j (p_j s'_j) n'_j per element into PART (R H, C, NCM, DH), int64
+#   pf_out   a thread per output: O = rshr(the sum over the chunks, 11) (counted clamp) into O (N x D)
+#
+# The integers of dn_attn / attn_split step by step (sums of integers are order free; (q^ . n_j) s_j = s_q (n_q .
+# n_j) s_j as int64 products, in any order), so a prompt's logits and cache equal the step-by-step decoder's.
+
+# element e of the head vector at o of RAW RoPE'd at the table row at to (rope_tern, before its clamp)
+gpu fn ropez(RAW: buf[int32], tab: buf[int64], to: uint64, o: uint64, e: uint32, hd: uint32) -> int64 {
+    let j = select(e < hd, e, e - hd)
+    let c = tab[to + uint64(2 * j)]
+    let s = tab[to + uint64(2 * j + 1)]
+    let x1 = int64(RAW[o + uint64(j)])
+    let x2 = int64(RAW[o + uint64(j + hd)])
+    return select(e < hd, rshr(x1 * c - x2 * s, 14), rshr(x1 * s + x2 * c, 14))
+}
+
+# the scale of a quantized head vector (rope_tern) from its statistic st (L = 1: S1 = sum |z|, else M = max |z|)
+gpu fn qscale(st: int64, L: uint32, dh: int64) -> int64 {
+    let Lq = int64(L)
+    return select(L == 1, udiv(2 * st + dh, 2 * dh), udiv(2 * st + Lq, 2 * Lq))
+}
+
+gpu kernel pf_rope(RAW: buf[int32], tab: buf[int64], tabq: buf[int64], KW: buf[int32], VW: buf[int32],
+                   KS: buf[int32], VS: buf[int32], QB: buf[int32], QS: buf[int64], SAT: buf[atomic_uint32],
+                   R: uint32, p0: uint32, N: uint32, H: uint32, DH: uint32, KVQ: uint32, QL: uint32) group 256 {
+    let Lk = shared("int32", 256)
+    let Lv = shared("int32", 256)
+    let rk = shared("int64", 8)
+    let rv = shared("int64", 8)
+    let rq = shared("int64", 8)
+    let g = group_id()
+    let n = floordiv(g, H)
+    let h = floormod(g, H)
+    let u = floormod(n, R)
+    let p = p0 + floordiv(n, R)
+    let D = H * DH
+    let HW = floordiv(DH, 4)
+    let hd = floordiv(DH, 2)
+    let t = local_index()
+    let base = uint64(n) * uint64(3 * D) + uint64(h * DH)
+    let to = uint64(p) * uint64(DH)
+    let ns: uint32 = 0
+    let zq = int64(0)
+    let zk = int64(0)
+    let zv = int64(0)
+    if t < DH {
+        zq = ropez(RAW, tabq, to, base, t, hd)
+        ns = clampn(zq, 1048575)
+        zq = clamp(zq, -1048575, 1048575)
+        zk = ropez(RAW, tab, to, base + uint64(D), t, hd)
+        ns = ns + clampn(zk, 1048575)
+        zk = clamp(zk, -1048575, 1048575)
+        zv = int64(RAW[base + uint64(2 * D + t)])
+    }
+    let ck = select(KVQ == 1, simd_sum(abs(zk)), simd_max(abs(zk)))
+    let cv = select(KVQ == 1, simd_sum(abs(zv)), simd_max(abs(zv)))
+    let cq = select(QL == 1, simd_sum(abs(zq)), simd_max(abs(zq)))
+    if simd_is_first() {
+        rk[simd_id()] = ck
+        rv[simd_id()] = cv
+        rq[simd_id()] = cq
+    }
+    barrier()
+    let Sk = rk[0]
+    let Sv = rv[0]
+    let Sq = rq[0]
+    for k in uint32(1)..8 {
+        Sk = select(KVQ == 1, Sk + rk[k], max(Sk, rk[k]))
+        Sv = select(KVQ == 1, Sv + rv[k], max(Sv, rv[k]))
+        Sq = select(QL == 1, Sq + rq[k], max(Sq, rq[k]))
+    }
+    let dh = int64(DH)
+    let sk = qscale(Sk, KVQ, dh)
+    let sv = qscale(Sv, KVQ, dh)
+    let QL1 = max(QL, uint32(1))
+    let sq = select(QL == 0, int64(1), qscale(Sq, QL1, dh))
+    if t < DH {
+        Lk[t] = int32(kv_level(zk, KVQ, Sk, Sk, sk, dh))
+        Lv[t] = int32(kv_level(zv, KVQ, Sv, Sv, sv, dh))
+        QB[uint64(n) * uint64(D) + uint64(h * DH + t)] = int32(select(QL == 0, zq, kv_level(zq, QL1, Sq, Sq, sq, dh)))
+    }
+    barrier()
+    let row = uint64(p) * uint64(R) + uint64(u)
+    let co = (row * uint64(H) + uint64(h)) * uint64(HW)
+    if t < HW {
+        KW[co + uint64(t)] = pack4(Lk[4 * t], Lk[4 * t + 1], Lk[4 * t + 2], Lk[4 * t + 3])
+        VW[co + uint64(t)] = pack4(Lv[4 * t], Lv[4 * t + 1], Lv[4 * t + 2], Lv[4 * t + 3])
+    }
+    if t == 0 {
+        KS[row * uint64(H) + uint64(h)] = int32(sk)
+        VS[row * uint64(H) + uint64(h)] = int32(sv)
+        QS[uint64(n) * uint64(H) + uint64(h)] = sq
+    }
+    add_cnt(SAT, 1, ns)
+}
+
+# pf_sc / pf_sct's epilogue: query qi of the block (8 queries from t0; nq of them) and key j: the score into SB when
+# j <= p0 + t0 + qi, the chunk's maximum per query into MB (red: 64 int64 of threadgroup memory)
+gpu fn pf_scores(acc: local[int64], qsc: shared[int64], red: shared[int64], ks: int64, j: uint32, ch: uint32,
+                 t0: uint32, nq: uint32, p0: uint32, g: uint32, C: uint32, isq: int64, SB: buf[int64], MB: buf[int64],
+                 TM: uint32, NCM: uint32) {
+    let t = local_index()
+    for qi in uint32(0)..8 {
+        let m = int64(-4611686018427387904)
+        if qi < nq & j <= p0 + t0 + qi {
+            let s = rshr(acc[qi] * qsc[qi] * ks * isq, 23)
+            SB[(uint64(g) * uint64(C) + uint64(t0 + qi)) * uint64(TM) + uint64(j)] = s
+            m = s
+        }
+        let mm = simd_max(m)
+        if simd_is_first() { red[8 * qi + simd_id()] = mm }
+    }
+    barrier()
+    if t < nq {
+        let r = red[8 * t]
+        for k in uint32(1)..8 { r = max(r, red[8 * t + k]) }
+        if ch * 256 <= p0 + t0 + t { MB[(uint64(g) * uint64(C) + uint64(t0 + t)) * uint64(NCM) + uint64(ch)] = r }
+    }
+}
+
+gpu kernel pf_sc(QB: buf[int32], QS: buf[int64], KW: buf[int32], KS: buf[int32], SB: buf[int64], MB: buf[int64],
+                 R: uint32, p0: uint32, C: uint32, H: uint32, DH: uint32, isq: int64, TM: uint32, NCM: uint32)
+        group 256 {
+    let Qs = shared("int32", 2048)
+    let qsc = shared("int64", 8)
+    let red = shared("int64", 64)
+    let acc = local("int64", 8)
+    let ch = group_id(0)
+    let t0 = group_id(1) * 8
+    let g = group_id(2)
+    let u = floordiv(g, H)
+    let h = floormod(g, H)
+    let D = H * DH
+    let HW = floordiv(DH, 4)
+    let RW = H * HW
+    let t = local_index()
+    let nq = min(uint32(8), C - t0)
+    let e = t
+    while e < nq * DH {
+        let qi = floordiv(e, DH)
+        let dd = e - qi * DH
+        Qs[e] = QB[(uint64(t0 + qi) * uint64(R) + uint64(u)) * uint64(D) + uint64(h * DH + dd)]
+        e = e + 256
+    }
+    if t < nq { qsc[t] = QS[(uint64(t0 + t) * uint64(R) + uint64(u)) * uint64(H) + uint64(h)] }
+    barrier()
+    let j = ch * 256 + t
+    let ks = int64(0)
+    if j < p0 + t0 + nq {
+        let row = uint64(j) * uint64(R) + uint64(u)
+        let ko = row * uint64(RW) + uint64(h * HW)
+        for w in uint32(0)..HW {
+            let kv = KW[ko + uint64(w)]
+            let k0 = b0(kv)
+            let k1 = b1(kv)
+            let k2 = b2(kv)
+            let k3 = b3(kv)
+            for qi in uint32(0)..nq {
+                let o = qi * DH + 4 * w
+                acc[qi] = acc[qi] + int64(Qs[o] * k0 + Qs[o + 1] * k1 + Qs[o + 2] * k2 + Qs[o + 3] * k3)
+            }
+        }
+        ks = int64(KS[row * uint64(H) + uint64(h)])
+    }
+    pf_scores(acc, qsc, red, ks, j, ch, t0, nq, p0, g, C, isq, SB, MB, TM, NCM)
+}
+
+# pf_sc for quantized queries: the levels n_q packed as words of 4 int8 in threadgroup memory, a word's 4 products
+# per key word (dotw), int32 sums (|n_q . n_j| <= L KVQ DH < 2^31)
+gpu kernel pf_sct(QB: buf[int32], QS: buf[int64], KW: buf[int32], KS: buf[int32], SB: buf[int64], MB: buf[int64],
+                  R: uint32, p0: uint32, C: uint32, H: uint32, DH: uint32, isq: int64, TM: uint32, NCM: uint32)
+        group 256 {
+    let Qw = shared("int32", 512)
+    let qsc = shared("int64", 8)
+    let red = shared("int64", 64)
+    let acc = local("int64", 8)
+    let ac = local("int32", 8)
+    let ch = group_id(0)
+    let t0 = group_id(1) * 8
+    let g = group_id(2)
+    let u = floordiv(g, H)
+    let h = floormod(g, H)
+    let D = H * DH
+    let HW = floordiv(DH, 4)
+    let RW = H * HW
+    let t = local_index()
+    let nq = min(uint32(8), C - t0)
+    let e = t
+    while e < nq * HW {
+        let qi = floordiv(e, HW)
+        let w = e - qi * HW
+        let o = (uint64(t0 + qi) * uint64(R) + uint64(u)) * uint64(D) + uint64(h * DH + 4 * w)
+        Qw[e] = pack4(QB[o], QB[o + 1], QB[o + 2], QB[o + 3])
+        e = e + 256
+    }
+    if t < nq { qsc[t] = QS[(uint64(t0 + t) * uint64(R) + uint64(u)) * uint64(H) + uint64(h)] }
+    barrier()
+    let j = ch * 256 + t
+    let ks = int64(0)
+    if j < p0 + t0 + nq {
+        let row = uint64(j) * uint64(R) + uint64(u)
+        let ko = row * uint64(RW) + uint64(h * HW)
+        for w in uint32(0)..HW {
+            let kv = KW[ko + uint64(w)]
+            for qi in uint32(0)..nq { ac[qi] = ac[qi] + dotw(kv, Qw[qi * HW + w]) }
+        }
+        ks = int64(KS[row * uint64(H) + uint64(h)])
+        for qi in uint32(0)..8 { acc[qi] = int64(ac[qi]) }
+    }
+    pf_scores(acc, qsc, red, ks, j, ch, t0, nq, p0, g, C, isq, SB, MB, TM, NCM)
+}
+
+gpu kernel pf_sm(SB: buf[int64], MB: buf[int64], MS: buf[int64], p0: uint32, C: uint32, TM: uint32, NCM: uint32)
+        group 256 {
+    let r1 = shared("int64", 8)
+    let r2 = shared("int64", 8)
+    let gq = group_id()
+    let t = local_index()
+    let L = p0 + floormod(gq, C) + 1
+    let nch = floordiv(L + 255, uint32(256))
+    let m = int64(-4611686018427387904)
+    let c = t
+    while c < nch {
+        m = max(m, MB[uint64(gq) * uint64(NCM) + uint64(c)])
+        c = c + 256
+    }
+    m = red_max(m, r1)
+    let ss = int64(0)
+    let j = t
+    while j < L {
+        ss = ss + iexp(SB[uint64(gq) * uint64(TM) + uint64(j)] - m)
+        j = j + 256
+    }
+    ss = red_sum(ss, r2)
+    if t == 0 {
+        MS[2 * uint64(gq)] = m
+        MS[2 * uint64(gq) + 1] = ss
+    }
+}
+
+gpu kernel pf_pv(SB: buf[int64], MS: buf[int64], VW: buf[int32], VS: buf[int32], PART: buf[int64], R: uint32,
+                 p0: uint32, C: uint32, H: uint32, DH: uint32, TM: uint32, NCM: uint32) group 256 {
+    let Ps = shared("int64", 2048)
+    let ch = group_id(0)
+    let t0 = group_id(1) * 8
+    let g = group_id(2)
+    let u = floordiv(g, H)
+    let h = floormod(g, H)
+    let HW = floordiv(DH, 4)
+    let RW = H * HW
+    let t = local_index()
+    let nq = min(uint32(8), C - t0)
+    let j0 = ch * 256
+    if j0 >= p0 + t0 + nq { return }
+    let cl = min(uint32(256), p0 + t0 + nq - j0)
+    if t < cl {
+        let j = j0 + t
+        let vs = int64(VS[(uint64(j) * uint64(R) + uint64(u)) * uint64(H) + uint64(h)])
+        for qi in uint32(0)..8 {
+            let pw = int64(0)
+            if qi < nq & j <= p0 + t0 + qi {
+                let gq = uint64(g) * uint64(C) + uint64(t0 + qi)
+                let ss = MS[2 * gq + 1]
+                pw = divq(bit_shl(iexp(SB[gq * uint64(TM) + uint64(j)] - MS[2 * gq]), 15) + bit_shr(ss, 1), ss) * vs
+            }
+            Ps[qi * 256 + t] = pw
+        }
+    }
+    barrier()
+    let i = t
+    while i < nq * HW {
+        let qi = floordiv(i, HW)
+        let w = i - qi * HW
+        let a0 = int64(0)
+        let a1 = int64(0)
+        let a2 = int64(0)
+        let a3 = int64(0)
+        for jj in uint32(0)..cl {
+            let vv = VW[(uint64(j0 + jj) * uint64(R) + uint64(u)) * uint64(RW) + uint64(h * HW + w)]
+            let p = Ps[qi * 256 + jj]
+            a0 = a0 + p * int64(b0(vv))
+            a1 = a1 + p * int64(b1(vv))
+            a2 = a2 + p * int64(b2(vv))
+            a3 = a3 + p * int64(b3(vv))
+        }
+        let po = ((uint64(g) * uint64(C) + uint64(t0 + qi)) * uint64(NCM) + uint64(ch)) * uint64(DH) + uint64(4 * w)
+        PART[po] = a0
+        PART[po + 1] = a1
+        PART[po + 2] = a2
+        PART[po + 3] = a3
+        i = i + 256
+    }
+}
+
+gpu kernel pf_out(PART: buf[int64], O: buf[int32], SAT: buf[atomic_uint32], R: uint32, p0: uint32, C: uint32,
+                  H: uint32, DH: uint32, NCM: uint32) group 256 {
+    let i = global_id()
+    let D = H * DH
+    let ns: uint32 = 0
+    if i < C * R * D {
+        let n = floordiv(i, D)
+        let col = i - n * D
+        let tq = floordiv(n, R)
+        let g = (n - tq * R) * H + floordiv(col, DH)
+        let e = floormod(col, DH)
+        let nch = floordiv(p0 + tq + 256, uint32(256))
+        let gq = uint64(g) * uint64(C) + uint64(tq)
+        let a = int64(0)
+        for c in uint32(0)..nch { a = a + PART[(gq * uint64(NCM) + uint64(c)) * uint64(DH) + uint64(e)] }
+        let y = rshr(a, 11)
+        ns = clampn(y, 2147483647)
+        O[uint64(i)] = int32(clamp(y, -2147483647, 2147483647))
+    }
+    add_cnt(SAT, 1, ns)
+}
+
+# Dst[i] = S[off + i] (i < n): the prefill's last rows into the decoder's buffers
+gpu kernel pf_copy(S: buf[int32], Dst: buf[int32], off: uint32, n: uint32) group 256 {
+    let i = global_id()
+    if i < n { Dst[i] = S[off + i] }
+}

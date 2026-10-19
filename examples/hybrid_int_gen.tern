@@ -14,8 +14,15 @@
 #                             "Sparse pairs"; the check's training forward uses them too)
 #   check=PREFIX              the prompt's logits from the decoder (PREFIX_dec.npy) and the training forward
 #                             (PREFIX_train.npy, examples/hybrid_int_model.tern logits), compared; no sampling. Past
-#                             1024 positions (the training forward's bound) or with rope=yarn only PREFIX_dec.npy
+#                             1024 positions (the training forward's bound), with rope=yarn or qlevels only PREFIX_dec.npy
 #   split=N                   (tests) the GPU decoder's attention split into chunks from N positions (default 1024)
+#   qlevels=L                 quantized queries: q after RoPE quantized per head vector as K is with KVQ = L (4: two
+#                             trits, -4..4; 1: ternary), every score s_q s_k (n_q . n_k) (docs/integer_hybrid.md
+#                             "Trit queries"; the model was trained with int32 q); qtrit=1: qlevels=4. Default 0
+#   prefill=128               the batched prefill on the GPU: the prompt in chunks of that many positions, each chunk's
+#                             rows in one pass (the same integers as one step per token); prefill=0: one step per token
+#   dump=PREFIX               (tests) feed the prompt (as the prompt of a generation), save the last position's logits
+#                             (PREFIX_last.npy) and the cache (PREFIX_{k,v}{c,w,s}L.npy per layer L), no sampling
 #   stop=0                    ids that end a row (default 0, <|endoftext|>; not printed); stop=-1: none
 #   stream=1                  the chat harness's protocol (chat/engine.py): `prefill <n> <ms>`, `t <id>` per token
 #                             (row 0), `end <stop | max | length> <n> <ms>`
@@ -86,8 +93,11 @@ if opt("ids", "") != "" {
 let L = len(prompt)
 if L > TMAX { panic(format("the prompt ({} tokens) is longer than the context ({})", L, TMAX)) }
 
-let D = Dec.new_rope(c, P, R, TMAX, GPU, YARN)
+let QL = parse_int(opt("qlevels", "0"))
+if opt("qtrit", "0") == "1" { QL = 4 } else if opt("qtrit", "0") != "0" { panic(format("qtrit={}: 0 or 1", opt("qtrit", ""))) }
+let D = Dec.new_opts(c, P, R, TMAX, GPU, [YARN, QL, parse_int(opt("prefill", str(Dec.PREFILL)))])
 if opt("split", "") != "" { Dec.set_split(D, parse_int(opt("split", ""))) }
+if opt("qpack", "") != "" { Dec.set_qpack(D, parse_int(opt("qpack", ""))) }
 
 fn row_ids(t) -> tensor[int64, 1] {
     let v = []
@@ -107,7 +117,7 @@ if opt("check", "") != "" {
     }
     let t1 = clock_ns()
     save_tensor(pre + "_dec.npy", out)
-    if L > 1024 | YARN > 0 {
+    if L > 1024 | YARN > 0 | QL > 0 {
         print(format("check {} positions, {} rows (agree: {}): decoder logits saved (decode {} ms, device {})", L, R,
                      rows_agree, (t1 - t0) / 1000000, env("TERN_DEVICE")))
         exit(0)
@@ -116,6 +126,27 @@ if opt("check", "") != "" {
     save_tensor(pre + "_train.npy", tl)
     print(format("check {} positions, {} rows (agree: {}): decoder == training forward: {} (decode {} ms, device {})",
                  L, R, rows_agree, out == tl, (t1 - t0) / 1000000, env("TERN_DEVICE")))
+    exit(0)
+}
+
+if opt("dump", "") != "" {
+    let pre = opt("dump", "")
+    let fd = []
+    for t in 0..L { push(fd, row_ids(prompt[t])) }
+    let t0 = clock_ns()
+    let lg = Dec.feed(D, fd)
+    let t1 = clock_ns()
+    save_tensor(pre + "_last.npy", lg)
+    for l in 0..c.NL {
+        let (kc, vc, kw, vw, ks, vs) = Dec.cache_of(D, l, L)
+        save_tensor(format("{}_kc{}.npy", pre, l), kc)
+        save_tensor(format("{}_vc{}.npy", pre, l), vc)
+        save_tensor(format("{}_kw{}.npy", pre, l), kw)
+        save_tensor(format("{}_vw{}.npy", pre, l), vw)
+        save_tensor(format("{}_ks{}.npy", pre, l), ks)
+        save_tensor(format("{}_vs{}.npy", pre, l), vs)
+    }
+    print(format("dump {} positions, {} rows: prefill {} ms (device {})", L, R, (t1 - t0) / 1000000, env("TERN_DEVICE")))
     exit(0)
 }
 
