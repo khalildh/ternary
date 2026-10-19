@@ -2317,6 +2317,63 @@ the chunked and position-addressed mixers; the two-hop hybrid; and a second laye
 uv run python -m triadic.sam_mqar --rules bp,fa,kp,sam --pairs 16,32,64 --steps 6000   # ~15 min on 4 cores
 ```
 
+## 57. Learned ternary codes for the generalizing memory (`sam_codes.py`)
+
+Sections 2-7 generalize with hand-built codes ("the similarity is in the codes"). Here the codes are learned from raw
+city features (a country prototype plus individual noise; `share` = how much of a city is its country): an MLP
+encoder to sparse ternary codes (top-p with signs), trained through reverse reads of the memory (leave-one-out
+country facts: answer a stored city's country facts from its siblings alone), with backprop, feedback alignment,
+Kolen-Pollack or SAM (docs/sam.md) for the hidden layer; scored on section 3's delta-rule cube, exact recall, 3
+seeds (`results/` via `runs/triadic/codes_*.json`):
+
+| encoder | held-out -> country, share 0.3 / 0.5 | stored -> own, 0.3 / 0.5 | shared entries in a country, 0.5 |
+|---|---|---|---|
+| random (untrained) | 0.20 / 0.49 | 0.96 / 0.93 | 2.2 |
+| linear (one layer: local, no transport) | 0.50 / 0.75 | 1.00 / 0.95 | 2.8 |
+| bp | 0.44 / 0.88 | 0.90 / 0.11 | 6.0 |
+| fa | 0.46 / 0.81 | 0.99 / 0.38 | 4.5 |
+| kp | 0.56 / 0.86 | 0.91 / 0.14 | 5.8 |
+| **sam** | **0.58 / 0.92** | 0.75 / 0.13 | 6.0 |
+| hand-built, s = 4 | 1.00 / 1.00 | 1.00 / 1.00 | 4.1 |
+
+- SAM is the best learned generalizer, but no learned encoder gets both: trained only to generalize, the codes
+  over-share (6 of 10 entries within a country at share 0.5) and drown the own facts. Adding an own-fact read to the
+  objective (weight 0.03-0.3) flips them to about one shared entry: own facts 1.00, generalization 0.55-0.69.
+- The memory recovers all three directions of a triple when reads are decoded against the lexicon (Overmann's
+  nearest stored symbol): z, x and y 0.99-1.00 for hand-built and learned codes under delta writes, though exact
+  top-p reads in x and y are poor (the delta rule corrects only the z read). A delta rule for all three directions
+  (each correction a local outer product of that direction's read error, at a third of a step, x only where it is a
+  function) raises exact y recall 0.68 -> 0.93 and x 0 -> 0.17, but costs exact own-fact z (1.00 -> 0.5), at 4 or 12
+  passes alike.
+
+## 58. Two memories: one generalizes, one recalls exactly (`dual_memory.py`)
+
+Section 57's trade-off, split between two memories (complementary learning systems; Overmann's SHR / SDR split):
+G with shared codes generalizes, E with a random code per city recalls exactly. Combinations: arbitrate (both
+store everything, the more confident read answers), residual (E stores only what G gets wrong), and frame
+(Overmann's frames with defaults: the countries recovered from the stored facts, an exact default memory of
+(country, relation) -> value, own facts in E, a held-out city's country from its 5 nearest stored cities on an SDR
+of its features). Lexicon-decoded recall (exact), 3 seeds (`results/dual_memory.txt`):
+
+| system | share | held-out -> country | stored -> country | stored -> own |
+|---|---|---|---|---|
+| E alone | 0.3 / 0.5 | 0.09 (0.00) / 0.09 (0.00) | 1.00 / 1.00 | 1.00 (1.00) / 1.00 (1.00) |
+| G alone, hand s = 8 | both | 1.00 (1.00) | 1.00 | 0.76 (0.11) |
+| arbitrate, hand s = 8 | both | **1.00 (1.00)** | 1.00 | **1.00 (1.00)** |
+| G alone, SAM-learned | 0.3 / 0.5 | 0.91 (0.53) / 0.99 (0.90) | 1.00 | 0.98 (0.78) / 0.51 (0.15) |
+| arbitrate, SAM-learned | 0.3 / 0.5 | 0.79 (0.53) / 0.99 (0.89) | 1.00 | 1.00 (1.00) / 1.00 (1.00) |
+| residual, SAM-learned | 0.3 / 0.5 | 0.91 (0.53) / 0.99 (0.90) | 1.00 | 0.81 (0.66) / 0.99 (0.64) |
+| frame, flyhash SDR | 0.3 / 0.5 | 0.56 (0.56) / 0.82 (0.82) | 1.00 | 1.00 (1.00) / 1.00 (1.00) |
+| **frame, SAM-learned SDR** | 0.3 / 0.5 | **0.88 (0.88) / 0.99 (0.99)** | 1.00 | **1.00 (1.00) / 1.00 (1.00)** |
+
+- Two memories get both properties: arbitration with hand-built G is 1.00 everywhere, and with SAM-learned G at share
+  0.5 it is 0.99 held-out and 1.00 own. At share 0.3 it loses held-out queries to E's confident wrong reads (0.79).
+- The frame is the best design with learned codes: own facts exact at both shares, and generalization exact too
+  (0.88 / 0.99: the default it retrieves is a stored fact, not a vote), equal to how well the city is placed in its
+  country. Learned codes place cities far better than Overmann's fixed flyhash projection (0.90 vs 0.56 at share 0.3).
+- The residual store holds 126-3626 of 15,000 facts (G's errors); its fixed confidence threshold misroutes some own
+  facts at share 0.3.
+
 ## Open
 
   writes into the deeper cubes (needs the backward pass through the layers above); a vectorized float exp.
