@@ -7,7 +7,7 @@
 # VARIANT:
 #   flat        one 256-way softmax (the target)
 #   fixed       the 6-trit balanced-ternary code of b - 128 as a tree (single-child chains collapsed)
-#   grow_pole   start flat; every split round, each node with more than 3 children splits in three
+#   grow_pole   start flat (the first 20% of the steps); every 2% of the steps, each node with more than 3 children splits in three
 #               along the top principal direction of its children's output vectors (− pole, middle,
 #               + pole), cut into thirds of byte frequency; until every node is a 3-way (trit) choice
 #   grow_value  the same schedule, cut along byte value instead of the pole direction (the control)
@@ -38,6 +38,7 @@ let B = 256        # batch
 let LR = 0.002
 let RMAX = 2048    # slot table capacity (row 0 is the padding row)
 let NEG = -1000000000.0
+let EVAL_N = 16384 # held-out positions per evaluation (4096 around a split)
 
 # ---------------- data ----------------
 let raw = read_file(DATA)
@@ -319,16 +320,15 @@ fn update() {
     adam(P.Wt, GR.Wt, M.Wt, V.Wt)
 }
 
-fn evaluate(T: Tables) {
-    # bits per byte on 32768 evenly spaced held-out positions
-    let n = 32768
+fn evaluate(T: Tables, n) {
+    # bits per byte on n evenly spaced held-out positions (a multiple of 256)
     let stride = (NVA - K - 1) / n
     let tot = 0.0
     let i = 0
     while i < n {
-        let starts = (trange(1024) + i) * stride
+        let starts = (trange(256) + i) * stride
         tot = tot + step_fn(T, val, starts, false)
-        i = i + 1024
+        i = i + 256
     }
     return tot / log(2.0) / float(n)
 }
@@ -435,20 +435,21 @@ fn describe_node(nid) {
 let GROW = VARIANT == "grow_pole" || VARIANT == "grow_value"
 let MODE = "value"
 if VARIANT == "grow_pole" { MODE = "pole" }
-let grow_start = STEPS / 4
-let grow_every = STEPS / 12
+let grow_start = STEPS / 5
+let grow_every = STEPS / 50
 let T = build_tables()
 print(format("{{\"variant\": \"{}\", \"seed\": {}, \"steps\": {}, \"train_bytes\": {}, \"nodes\": {}, \"depth\": {}}}",
     VARIANT, SEED, STEPS, NTR, len(slots), T.depth))
 let t0 = clock_ns()
 let tr_acc = 0.0
+let tr_n = 0
 let done_growing = GROW == false
 for s in 1..STEPS + 1 {
     if GROW && done_growing == false && s > grow_start && (s - grow_start - 1) % grow_every == 0 {
-        let before = evaluate(T)
+        let before = evaluate(T, 4096)
         let nsplit = split_round(MODE)
         T = build_tables()
-        let after = evaluate(T)
+        let after = evaluate(T, 4096)
         print(format("{{\"step\": {}, \"split\": {}, \"nodes\": {}, \"depth\": {}, \"C\": {}, \"val_bpb_before\": {}, \"val_bpb_after\": {}}}",
             s, nsplit, len(slots), T.depth, T.C, before, after))
         if T.C <= 3 && T.C0 <= 3 { done_growing = true }
@@ -459,12 +460,14 @@ for s in 1..STEPS + 1 {
     let r32 = rand32([B], SEED + 1, s)
     let starts = r32 - floordiv(r32, NTR - K - 1) * (NTR - K - 1)
     tr_acc = tr_acc + step_fn(T, train, starts, true)
+    tr_n = tr_n + B
     update()
     if s % 500 == 0 || s == STEPS {
-        let line = format("{{\"step\": {}, \"train_bpb\": {}, \"sec\": {}", s, tr_acc / log(2.0) / float(B * 500), (clock_ns() - t0) / 1000000000)
-        if s % 2000 == 0 || s == STEPS { line = line + format(", \"val_bpb\": {}, \"depth\": {}", evaluate(T), T.depth) }
+        let line = format("{{\"step\": {}, \"train_bpb\": {}, \"sec\": {}", s, tr_acc / log(2.0) / float(tr_n), (clock_ns() - t0) / 1000000000)
+        if s % 2000 == 0 || s == STEPS { line = line + format(", \"val_bpb\": {}, \"depth\": {}", evaluate(T, EVAL_N), T.depth) }
         print(line + "}")
         tr_acc = 0.0
+        tr_n = 0
     }
 }
 if GROW || VARIANT == "fixed" {
