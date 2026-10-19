@@ -1,5 +1,7 @@
 # Weight compiler: a trit layer as code with no weight arrays
 
+**Status: provisional** — the op-count headline (3.8x fewer additions at 1024²) is on random matrices at the trained density; no real checkpoint's layers have been measured. On a tiny model trained for this audit (d 64, 400 steps) the trained matrices compile like random ones of their density. See [research_status.md](research_status.md).
+
 **Question.** With trit weights, every output of y = W x is a sum and difference of a subset of
 the inputs. Rows share sub-sums, so the layer can be computed with fewer additions than W has
 nonzeros. Can a ternary layer be compiled into straight-line code with **no weight data** that

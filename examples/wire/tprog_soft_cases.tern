@@ -1,0 +1,91 @@
+# Hand-built soft-attention models with a known best decompilation strategy (tprog_soft.tern,
+# docs/wire_transformer_programs.md "Soft attention"): each has one soft copy head and an identity
+# readout on V = 4 tokens, N = 4 positions (256 inputs).
+#
+#   case_reverse   the head puts 182/256 on key 3 - q: argmax copies the same token  -> harden
+#   case_prev      the same on key q - 1: out = tok[q - 1], also a 1-variable formula -> function
+#   case_uniform   every score 0: weights 64/256 on every key, the readout takes the
+#                  most frequent token (ties: the smallest): a fixed blend            -> blend
+#   case_weighted  scores by the key's token (0: -1, 1: 0, 2: 0, 3: +1): a vote whose weights
+#                  depend on the content, no table smaller than the inputs            -> transcribe
+
+import tprog as T
+import tprog_soft as S
+from tprog import Model, KIND_COPY
+
+fn _set(m: Model, i: int, v: int) {
+    let ws = m.w
+    ws[i] = v
+}
+
+# one soft copy head reading (q, k), identity readout on it
+fn soft_base(q: int, k: int) -> Model {
+    let a = T.task_arch("reverse", "soft")
+    let m = T.new_model(a)
+    let c = m.ch
+    c[0] = q
+    c[1] = k
+    for v in 0..4 { _set(m, a.ou[2] + v * a.d + v, 1) }
+    return m
+}
+
+# score +1 on the key at position f(q), -1 elsewhere
+fn by_position(target: list[int]) -> Model {
+    let m = soft_base(1, 1)
+    let a = m.arch
+    for q in 0..4 {
+        for k in 0..4 {
+            let v = -1
+            if k == target[q] { v = 1 }
+            _set(m, a.op[0] + q * a.d + k, v)
+        }
+    }
+    return m
+}
+
+fn case_reverse() -> Model { return by_position([3, 2, 1, 0]) }
+fn case_prev() -> Model { return by_position([3, 0, 1, 2]) }
+fn case_uniform() -> Model { return soft_base(1, 1) }
+
+fn case_weighted() -> Model {
+    let m = soft_base(1, 0)
+    let a = m.arch
+    for q in 0..4 {
+        let row = [-1, 0, 0, 1]
+        for k in 0..4 { _set(m, a.op[0] + q * a.d + k, row[k]) }
+    }
+    return m
+}
+
+let CASES = ["reverse", "prev", "uniform", "weighted"]
+let EXPECTED = [S.S_HARDEN, S.S_FUNCTION, S.S_BLEND, S.S_TRANSCRIBE]
+
+fn case_model(name: str) -> Model {
+    if name == "reverse" { return case_reverse() }
+    if name == "prev" { return case_prev() }
+    if name == "uniform" { return case_uniform() }
+    return case_weighted()
+}
+
+fn case_inputs() -> list[list[int]] { return T.all_inputs("x", 4, 4) }
+
+# Decompile every case; write the model (DIR/case_NAME.txt) and each applicable candidate program
+# (DIR/case_NAME_STRATEGY.tern); print `NAME STRATEGY admissible|inadmissible [chosen]` per candidate.
+fn write_cases(dir: str) {
+    let xs = case_inputs()
+    for name in CASES {
+        let m = case_model(name)
+        T.save_model(dir + "/case_" + name + ".txt", m)
+        let d = S.decompile_soft(m, "case_" + name, xs)
+        for c in d.cands {
+            if c.applicable {
+                write_file(dir + "/case_" + name + "_" + S.NAMES[c.strategy] + ".tern", c.text)
+                let adm = "inadmissible"
+                if c.admissible { adm = "admissible" }
+                let ch = ""
+                if c.strategy == d.chosen { ch = " chosen" }
+                print(format("{} {} {}{}", name, S.NAMES[c.strategy], adm, ch))
+            }
+        }
+    }
+}

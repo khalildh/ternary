@@ -2,8 +2,8 @@
 # (tprog_models/*.txt) and the task on every input (docs/wire_transformer_programs.md):
 #   fidelity: positions where the program's output equals the model's prediction
 #   accuracy: positions (and whole sequences) where it equals the task's answer
-# A soft-attention model (TASK_soft) is decompiled with hard attention, so its fidelity measures
-# how much of it the hard program captures.
+# A soft-attention model (TASK_soft...) is decompiled exactly by tprog_soft.tern (the chosen
+# strategy's program; every candidate is checked by tprog_soft_verify.tern).
 #
 #   uv run python -m tern examples/wire/tprog_verify.tern
 
@@ -17,6 +17,11 @@ import tprog_progs.hist_full as p_hist_full
 import tprog_progs.nsum_full as p_nsum_full
 import tprog_progs.reverse_soft as p_reverse_soft
 import tprog_progs.nsum_soft as p_nsum_soft
+import tprog_progs.nsum_soft_s200 as p_nsum_soft_s200
+import tprog_progs.nsub_soft as p_nsub_soft
+import tprog_progs.max_soft as p_max_soft
+import tprog_progs.dup_soft as p_dup_soft
+import tprog_progs.mode_soft as p_mode_soft
 
 # (fidelity, accuracy, sequences right, positions, sequences)
 fn check(task: str, tag: str, prog: fn(list[int]) -> list[int]) -> (int, int, int, int, int) {
@@ -55,3 +60,8 @@ check("hist", "hist_full", p_hist_full.program)
 check("nsum", "nsum_full", p_nsum_full.program)
 check("reverse", "reverse_soft", p_reverse_soft.program)
 check("nsum", "nsum_soft", p_nsum_soft.program)
+check("nsum", "nsum_soft_s200", p_nsum_soft_s200.program)
+check("nsub", "nsub_soft", p_nsub_soft.program)
+check("max", "max_soft", p_max_soft.program)
+check("dup", "dup_soft", p_dup_soft.program)
+check("mode", "mode_soft", p_mode_soft.program)

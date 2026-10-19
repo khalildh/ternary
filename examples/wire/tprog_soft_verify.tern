@@ -1,0 +1,75 @@
+# Run every candidate program of the soft-attention decompiler (tprog_progs/soft/TAG_STRATEGY.tern,
+# written by tprog_soft_run.tern) against its model (tprog_models/TAG.txt) on every input
+# (docs/wire_transformer_programs.md, "Soft attention"): a candidate is admissible only with full
+# fidelity. The chosen programs (tprog_progs/TAG.tern) are checked by tprog_verify.tern.
+#
+#   uv run python -m tern examples/wire/tprog_soft_verify.tern        # from the repository root
+
+import tprog as T
+import tprog_progs.soft.dup_soft_blend as p0
+import tprog_progs.soft.dup_soft_function as p1
+import tprog_progs.soft.dup_soft_harden as p2
+import tprog_progs.soft.dup_soft_transcribe as p3
+import tprog_progs.soft.max_soft_function as p4
+import tprog_progs.soft.max_soft_harden as p5
+import tprog_progs.soft.max_soft_transcribe as p6
+import tprog_progs.soft.mode_soft_function as p7
+import tprog_progs.soft.mode_soft_harden as p8
+import tprog_progs.soft.mode_soft_transcribe as p9
+import tprog_progs.soft.nsub_soft_blend as p10
+import tprog_progs.soft.nsub_soft_function as p11
+import tprog_progs.soft.nsub_soft_harden as p12
+import tprog_progs.soft.nsub_soft_transcribe as p13
+import tprog_progs.soft.nsum_soft_blend as p14
+import tprog_progs.soft.nsum_soft_function as p15
+import tprog_progs.soft.nsum_soft_harden as p16
+import tprog_progs.soft.nsum_soft_s200_blend as p17
+import tprog_progs.soft.nsum_soft_s200_function as p18
+import tprog_progs.soft.nsum_soft_s200_harden as p19
+import tprog_progs.soft.nsum_soft_s200_transcribe as p20
+import tprog_progs.soft.nsum_soft_transcribe as p21
+import tprog_progs.soft.reverse_soft_blend as p22
+import tprog_progs.soft.reverse_soft_function as p23
+import tprog_progs.soft.reverse_soft_harden as p24
+import tprog_progs.soft.reverse_soft_transcribe as p25
+
+fn check(tag: str, strategy: str, prog: fn(list[int]) -> list[int]) {
+    let m = T.load_model("examples/wire/tprog_models/" + tag + ".txt")
+    let xs = T.all_inputs(split(tag, "_")[0], m.arch.V, m.arch.N)
+    let pred = T.predict(m, T.to_tensor(xs))
+    let same = 0
+    for b in 0..len(xs) {
+        let out = prog(xs[b])
+        for i in 0..len(out) {
+            if out[i] == pred[b][i] { same = same + 1 }
+        }
+    }
+    print(format("{} {}: fidelity {} / {}", tag, strategy, same, len(xs) * m.arch.N))
+}
+
+check("dup_soft", "blend", p0.program)
+check("dup_soft", "function", p1.program)
+check("dup_soft", "harden", p2.program)
+check("dup_soft", "transcribe", p3.program)
+check("max_soft", "function", p4.program)
+check("max_soft", "harden", p5.program)
+check("max_soft", "transcribe", p6.program)
+check("mode_soft", "function", p7.program)
+check("mode_soft", "harden", p8.program)
+check("mode_soft", "transcribe", p9.program)
+check("nsub_soft", "blend", p10.program)
+check("nsub_soft", "function", p11.program)
+check("nsub_soft", "harden", p12.program)
+check("nsub_soft", "transcribe", p13.program)
+check("nsum_soft", "blend", p14.program)
+check("nsum_soft", "function", p15.program)
+check("nsum_soft", "harden", p16.program)
+check("nsum_soft_s200", "blend", p17.program)
+check("nsum_soft_s200", "function", p18.program)
+check("nsum_soft_s200", "harden", p19.program)
+check("nsum_soft_s200", "transcribe", p20.program)
+check("nsum_soft", "transcribe", p21.program)
+check("reverse_soft", "blend", p22.program)
+check("reverse_soft", "function", p23.program)
+check("reverse_soft", "harden", p24.program)
+check("reverse_soft", "transcribe", p25.program)

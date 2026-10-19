@@ -149,14 +149,23 @@ class LatentFree(optim.Optimizer):
                   tau, always above 2 tau.
     reset: what happens to `a` where a trit actually moved:
            "zero" sets it to 0, "sub" subtracts tau * sign(a), "none" keeps it.
+    acc_frac: None (the default) keeps `a` in float32. An int F in 0..5 quantizes it, after the
+           reset, to the trit2 format of phase2/train.py and docs/integer_update.md: levels of
+           tau / 2 (threshold at level 2, clip at level 4), each split into 2^F steps, reached by
+           stochastic rounding (floor(a / q + U), U ~ uniform[0, 1)), clipped to
+           -4 2^F .. min(4 2^F, 127). F = 0 is the whole-level (2-trit) accumulator, F = 5 the fine
+           one ("Finer accumulators"). Held as float32 multiples of q (a simulation of the int8 state).
     """
 
-    def __init__(self, gamma, tau=0.05, beta=0.99, flip="det", reset="zero", eps=1e-12):
+    def __init__(self, gamma, tau=0.05, beta=0.99, flip="det", reset="zero", eps=1e-12, acc_frac=None):
         super().__init__()
         if flip not in ("det", "soft") or reset not in ("zero", "sub", "none"):
             raise ValueError(f"flip={flip!r} reset={reset!r}")
+        if acc_frac is not None and not 0 <= acc_frac <= 5:
+            raise ValueError(f"acc_frac={acc_frac!r}: None or 0..5")
         self._maybe_schedule("learning_rate", gamma)
         self.tau, self.beta, self.flip, self.reset, self.eps = tau, beta, flip, reset, eps
+        self.acc_frac = acc_frac
 
     def init_single(self, p, state):
         state["a"] = mx.zeros(p.shape, mx.float32)
@@ -181,6 +190,11 @@ class LatentFree(optim.Optimizer):
             a = mx.where(moved, 0.0, a)
         elif self.reset == "sub":
             a = mx.where(moved, a - self.tau * mx.sign(a), a)
+        if self.acc_frac is not None:
+            F = self.acc_frac
+            q = self.tau / 2 / (1 << F)
+            lvl = mx.floor(a / q + mx.random.uniform(shape=a.shape))
+            a = mx.clip(lvl, -(4 << F), min(4 << F, 127)) * q
         state["a"] = a
         return new
 

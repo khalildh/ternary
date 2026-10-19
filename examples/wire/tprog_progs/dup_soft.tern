@@ -1,0 +1,67 @@
+# `dup_soft` (examples/wire/tprog_models/dup_soft.txt, soft attention) decompiled by
+# examples/wire/tprog_soft.tern, strategy `blend` (docs/wire_transformer_programs.md, "Soft attention").
+# Generated: do not edit. examples/wire/tprog_soft_verify.tern runs it against the model on every input.
+
+fn fmod(x: int, m: int) -> int {
+    let r = x % m
+    if r < 0 { r = r + m }
+    return r
+}
+
+fn program(tok: list[int]) -> list[int] {
+    let n = len(tok)
+    # layer 1 soft copy head as a fixed blend: on every input its weights depend on the key's offset
+    # from the query only; in units of 1/256, with tok[q + o] one-hot (cyclic):
+    #   copy0[q] = 64 * (tok[q] + tok[q - 1] + tok[q + 1] + tok[q + 2])
+    let blend0 = [64, 64, 64, 64]          # the weight of key fmod(q + o, n), o = 0..n-1
+    let copy0: list[list[int]] = []
+    for q in 0..n {
+        let mix = [0, 0, 0, 0]
+        for o in 0..n {
+            let k = fmod(q + o, n)
+            mix[tok[k]] = mix[tok[k]] + blend0[o]
+        }
+        push(copy0, mix)
+    }
+    # the readout and the MLP, transcribed: the trained trits over each variable's values (a mix in units
+    # of 1/256, a hard value 256 at the value); the class is the first top logit
+    let trits_ro2 = [[0, 0, 0, -1], [1, 1, 1, 0]]
+    # MLP units: (trits_l . x) * relu(trits_g . x) / 256, x = [tok values, copy0 values, 256]
+    let trits_l = [[0, 0, 0, 0, 0, 0, 0, 0, 1], [0, 1, 0, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0, 0, -1], [0, 0, 0, 0, 0, 0, 0, 0, 1]]
+    let trits_g = [[0, 0, 0, 1, 1, 1, 1, -1, -1], [0, 1, 0, 0, 1, -1, 1, 1, -1], [0, 0, 1, 0, 1, 1, -1, 1, -1], [1, 0, 0, 0, -1, 1, 1, 1, -1]]
+    let trits_o = [[1, 1, -1, 1], [-1, -1, 1, -1]]
+    let out: list[int] = []
+    for q in 0..n {
+        let z = [0, 0]
+        for c in 0..2 {
+            z[c] = z[c] + dot(trits_ro2[c], copy0[q])
+        }
+        let x = concat(concat(hot(tok[q], 4), copy0[q]), [256])
+        for u in 0..len(trits_l) {
+            let h = fdiv(dot(trits_l[u], x) * max(dot(trits_g[u], x), 0), 256)
+            for c in 0..2 { z[c] = z[c] + trits_o[c][u] * h }
+        }
+        let y = 0
+        for c in 1..2 {
+            if z[c] > z[y] { y = c }
+        }
+        push(out, y)
+    }
+    return out
+}
+
+fn dot(w: list[int], x: list[int]) -> int {
+    let s = 0
+    for i in 0..len(w) { s = s + w[i] * x[i] }
+    return s
+}
+
+fn fdiv(x: int, m: int) -> int { return (x - fmod(x, m)) / m }      # floor division
+
+fn hot(v: int, d: int) -> list[int] {                 # a hard value: 256 at v
+    let r: list[int] = []
+    for i in 0..d {
+        if i == v { push(r, 256) } else { push(r, 0) }
+    }
+    return r
+}

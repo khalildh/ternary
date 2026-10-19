@@ -62,11 +62,13 @@ uv run python -m bilinear validate CKPT --out runs/bilinear              # the e
 uv run python -m bilinear atlas CKPT [--tokens 300 | --ids 1,2,3] [--layers 0,11] [--out runs/bilinear/atlas]
 uv run python -m bilinear word " Paris" [--atlas runs/bilinear/atlas] [--ckpt CKPT] [--n 6]
 uv run python -m bilinear concepts CKPT [--tc a.npz,b.npz] [--out runs/bilinear/concepts]
+uv run python -m bilinear sparsity CKPT [--eval 32] [--runs weak:0.5,extreme:0.99] [--export 0.5]   # ~9 min
 ```
 
 Library: `bilinear.core.Model.load(ckpt)`, `M_u`, `svd_pairs`, `weight_analysis`, `global_structure`,
 `pair_attribution` / `attribute`; `Model.forward(ids, hooks={l: fn})` is tern/intref_hybrid.py's training forward bit
-for bit (tests/test_bilinear.py), with a hook that may add an integer dy to any layer's FFN output.
+for bit (tests/test_bilinear.py), with a hook that may add an integer dy to any layer's FFN output, and `xy_hook` that replaces the pair codes before
+the cube (bilinear/sparsity.py).
 
 ## Validation (runs/mix-d768-l12-v3-decay100m/step_268556, d768, 12 layers, F 80, CQ 45)
 
@@ -249,3 +251,45 @@ than the atlas; rerun both on the final checkpoint (a transcoder of it needs tra
 Files (smoke runs): runs/bilinear/atlas-smoke/, runs/bilinear/concepts-smoke/ (one .npz / .json per dictionary and
 concepts.json). Tests: tests/test_bilinear_atlas.py (tiny random hybrids and transcoders: every stored field against
 direct SVDs, subsets against the full atlas, the summaries, the word query, the concept map, the CLI).
+
+## Activation sparsity
+
+`python -m bilinear sparsity` (bilinear/sparsity.py) zeroes pair activations before the cube and measures the cost.
+Pair k = i F + j of a token is kept iff |xy_k| a_xy >= thr[l, k] (exact integers: |xy_k| a_xy is |a^_i b^_j| in units
+of 2^-32 up to the int8 rounding), else xy_k = 0; thr is the per-pair quantile q over 4 calibration windows of 256
+tokens (`weak`). A zeroed pair is a C column the decoder can skip, and the result is the dense cube of the zeroed codes
+bit for bit. Other modes: `extreme` zeroes above the quantile, `topk` keeps the (1 - q) F^2 largest |xy| per token,
+`code` zeroes the codes |c8| ac below their per-dimension quantile in each half (structured: whole rows / columns of
+pairs). Measured on 32 held-out windows of 256 tokens of data/mix/valid.bin, the second half of 10 memorized passages
+(the Constitution, Gettysburg, Hamlet, counting, the alphabet, weekdays, months, ...; `recite`, nats / token), and
+capitals (53) / facts (44) as the choice of the highest summed log-prob (not modelbench's scoring). `--export Q` writes
+the weak thresholds (int64 (NL, F^2) .npy) for a sparse decoder.
+
+runs/mix-d768-l12-v3-decay100m/step_268556 (zero: the share of the pairs that are 0; 4.7 % are 0 without any
+zeroing, from the codes' int8 rounding):
+
+| mode | q | zero | loss | recite | capitals | facts |
+|---|---|---:|---:|---:|---:|---:|
+| dense | | 0.047 | 2.676 | 2.444 | 88.7 | 72.7 |
+| weak | 0.5 | 0.502 | 2.683 | 2.470 | 88.7 | 70.5 |
+| weak | 0.75 | 0.751 | 2.754 | 2.546 | 79.2 | 70.5 |
+| weak | 0.9 | 0.898 | 3.121 | 3.259 | 45.3 | 54.5 |
+| topk | 0.9 | 0.899 | 3.098 | 3.099 | 56.6 | 63.6 |
+| topk | 0.95 | 0.949 | 4.171 | 4.554 | 32.1 | 45.5 |
+| code | 0.5 | 0.754 | 2.799 | 2.738 | 73.6 | 72.7 |
+| code | 0.75 | 0.937 | 4.080 | 4.747 | 30.2 | 47.7 |
+| extreme | 0.95 | 0.098 | 4.181 | 4.021 | 34.0 | 52.3 |
+| extreme | 0.99 | 0.061 | 2.885 | 2.754 | 69.8 | 70.5 |
+
+- Half the pairs are free: zeroing the weakest 50 % costs 0.007 nats, 0.03 nats of recitation, one fact item.
+- 75 % is not free: +0.078 nats, capitals 88.7 -> 79.2 (5 of 53 items), recitation +0.10. The claim from ReLU / GELU
+  MLPs that ~75 % of the activations can go does not carry over; the triadic FFN's products are denser.
+- The extreme activations carry recall: zeroing only the top 1 % (6.1 - 4.7 = 1.4 % of the pairs) costs 0.21 nats
+  and 19 points of capitals, more than removing the weakest half; the top 5 % takes capitals to 34 % and doubles the
+  recitation loss (counting 0.11 -> 1.4 nats / token).
+- Structured zeroing (`code`, whole code dimensions) is worse than per-pair zeroing at the same share (75 %: +0.12
+  vs +0.08 nats), so a decoder that skips rows / columns of pairs gains simplicity at a cost.
+
+Files: runs/bilinear/sparsity/ (sparsity.json, sparsity.md, thr_weak_q0.5.npy, thr_weak_q0.75.npy). Tests:
+tests/test_bilinear_sparsity.py (tiny random hybrid: no zeroing is the dense forward, all zeroed is the FFN removed,
+the sparse sum over the kept C columns equals the dense product of the zeroed codes, the CLI and the export).

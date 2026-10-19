@@ -1,6 +1,6 @@
-# The trained ternary transformer for `reverse_soft` (examples/wire/tprog_models/reverse_soft.txt), decompiled
-# by examples/wire/tprog_run.tern. Generated: do not edit. examples/wire/tprog_verify.tern checks
-# that it gives the model's outputs on every input.
+# `reverse_soft` (examples/wire/tprog_models/reverse_soft.txt, soft attention) decompiled by
+# examples/wire/tprog_soft.tern, strategy `harden` (docs/wire_transformer_programs.md, "Soft attention").
+# Generated: do not edit. examples/wire/tprog_soft_verify.tern runs it against the model on every input.
 
 fn program(tok: list[int]) -> list[int] {
     let n = len(tok)

@@ -327,10 +327,11 @@ type Cfg = {
     cands: int,                       # train_flip: candidates tried per step
     stop: logic,                      # train_u: stop at training loss 0 (false: keep updating)
     gn: logic,                        # use the curvature-gated gradient (gated) instead of G
+    frac: int,                        # train_u: the accumulators' fractional bits (0: whole levels; U.state_frac)
 }
 
 fn cfg_default() -> Cfg {
-    return Cfg { steps: 300, eta: 16384, gamma: 512, margin: 0, seed: 1, cands: 16, stop: true, gn: false }
+    return Cfg { steps: 300, eta: 16384, gamma: 512, margin: 0, seed: 1, cands: 16, stop: true, gn: false, frac: 0 }
 }
 
 type Run = {
@@ -381,8 +382,8 @@ fn train_u(tn: TNet, X: tensor[int64, 2], Y: tensor[int64, 2], cfg: Cfg) -> Run 
     let sl = []
     let sg = []
     for i in 0..len(tn.layers) {
-        push(sl, U.state(tn.layers[i].wl, cfg.seed * 1000 + 2 * i))
-        push(sg, U.state(tn.layers[i].wg, cfg.seed * 1000 + 2 * i + 1))
+        push(sl, U.state_frac(tn.layers[i].wl, cfg.seed * 1000 + 2 * i, cfg.frac))
+        push(sg, U.state_frac(tn.layers[i].wg, cfg.seed * 1000 + 2 * i + 1, cfg.frac))
     }
     let flips = 0
     let zg = 0

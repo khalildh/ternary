@@ -201,7 +201,21 @@ fn logits(m: Model, vals: list[tensor[int64, 2]]) -> tensor[int64, 3] {
 
 let QS = 256
 
-fn soft_logits(m: Model, X: tensor[int64, 2]) -> tensor[int64, 3] {
+# The soft weights of copy head h for the representations reps (B, N, d each): softmax over the
+# keys of beta * score, in units of 1/QS (each floored), (B, N queries, N keys).
+fn soft_alpha(m: Model, h: int, reps: list[tensor[int64, 3]]) -> tensor[int64, 3] {
+    let a = m.arch
+    let d = a.d
+    let S = (reps[m.ch[2 * h]] @ mat(m.w, a.op[h], d, d)) @ transpose(reps[m.ch[2 * h + 1]], [0, 2, 1])
+    let s = shape(S)
+    let mx = reshape(tmax(S), [s[0], s[1], 1])
+    let e = iexp((S - mx) * a.beta)
+    return floordiv(e * QS, reshape(tsum(e), [s[0], s[1], 1]))
+}
+
+# Every variable's representation on tokens X: tok and pos one-hot (QS at the value), a copy head
+# the alpha-weighted mix of the keys' tok vectors, a count head hard (one-hot).
+fn soft_reps(m: Model, X: tensor[int64, 2]) -> list[tensor[int64, 3]] {
     let a = m.arch
     let d = a.d
     let s = shape(X)
@@ -213,18 +227,24 @@ fn soft_logits(m: Model, X: tensor[int64, 2]) -> tensor[int64, 3] {
     for l in 1..L + 1 {
         for h in 0..nheads(a) {
             if a.layers[h] == l {
-                let S = (reps[m.ch[2 * h]] @ mat(m.w, a.op[h], d, d)) @ transpose(reps[m.ch[2 * h + 1]], [0, 2, 1])
-                let mx = reshape(tmax(S), [s[0], s[1], 1])
                 if a.kinds[h] == KIND_COPY {
-                    let e = iexp((S - mx) * a.beta)
-                    let alpha = floordiv(e * QS, reshape(tsum(e), [s[0], s[1], 1]))
-                    reps[2 + h] = floordiv(alpha @ reps[0], QS)
+                    reps[2 + h] = floordiv(soft_alpha(m, h, reps) @ reps[0], QS)
                 } else {
+                    let S = (reps[m.ch[2 * h]] @ mat(m.w, a.op[h], d, d)) @ transpose(reps[m.ch[2 * h + 1]], [0, 2, 1])
+                    let mx = reshape(tmax(S), [s[0], s[1], 1])
                     reps[2 + h] = onehot(tsum(cast(eq(S, mx), "int64")), d) * QS
                 }
             }
         }
     }
+    return reps
+}
+
+# The readout (and the MLP) on the representations: the logits in QS units.
+fn soft_readout(m: Model, reps: list[tensor[int64, 3]]) -> tensor[int64, 3] {
+    let a = m.arch
+    let d = a.d
+    let s = shape(reps[0])
     let z = zeros("int64", [s[0], s[1], a.C])
     for v in a.rv0..nvars(a) { z = z + reps[v] @ transpose(mat(m.w, a.ou[v], a.C, d)) }
     if a.H > 0 {
@@ -238,6 +258,8 @@ fn soft_logits(m: Model, X: tensor[int64, 2]) -> tensor[int64, 3] {
     }
     return z
 }
+
+fn soft_logits(m: Model, X: tensor[int64, 2]) -> tensor[int64, 3] { return soft_readout(m, soft_reps(m, X)) }
 
 # The logits and their unit (1 hard, QS soft).
 fn model_logits(m: Model, X: tensor[int64, 2]) -> (tensor[int64, 3], int) {
@@ -325,6 +347,33 @@ fn target(task: str, xs: list[int]) -> list[int] {
     if task == "nsum" {
         for i in 0..n { push(out, fmod(xs[i] + xs[fmod(i - 1, n)], 3)) }
     }
+    # the soft-attention decompilation tasks (docs/wire_transformer_programs.md, "Soft attention")
+    if task == "nsub" {
+        for i in 0..n { push(out, fmod(xs[i] - xs[fmod(i - 1, n)], 3)) }
+    }
+    if task == "max" {
+        let mx = 0
+        for x in xs { mx = max(mx, x) }
+        for i in 0..n { push(out, mx) }
+    }
+    if task == "mode" {                                    # the most frequent token, ties: the smallest
+        let cnt = [0, 0, 0, 0, 0, 0]
+        for x in xs { cnt[x] = cnt[x] + 1 }
+        let best = 0
+        for v in 1..6 {
+            if cnt[v] > cnt[best] { best = v }
+        }
+        for i in 0..n { push(out, best) }
+    }
+    if task == "dup" {                                     # 1 when x[i] occurs at another position
+        for i in 0..n {
+            let y = 0
+            for j in 0..n {
+                if j != i & xs[j] == xs[i] { y = 1 }
+            }
+            push(out, y)
+        }
+    }
     return out
 }
 
@@ -342,11 +391,12 @@ fn task_arch(task: str, size: str) -> Arch {
         V = 6
         C = 6
     }
-    if task == "nsum" {
+    if task == "nsum" | task == "nsub" | task == "max" | task == "mode" {
         V = 3
         N = 5
         C = 3
     }
+    if task == "dup" { C = 2 }
     if size == "full" { return mk_arch(V, N, C, [KIND_COPY, KIND_COUNT, KIND_COPY], [1, 1, 2], 4) }
     if size == "soft" { return Arch { beta: 1, ..task_arch(task, "min") } }
     if task == "hist" { return mk_arch(V, N, C, [KIND_COUNT], [1], 0) }
@@ -355,7 +405,7 @@ fn task_arch(task: str, size: str) -> Arch {
         if size == "last" { return Arch { rv0: 3, ..a } }      # the readout reads layer 2 only
         return a
     }
-    if task == "nsum" { return mk_arch(V, N, C, [KIND_COPY], [1], 4) }
+    if task == "nsum" | task == "nsub" | task == "dup" { return mk_arch(V, N, C, [KIND_COPY], [1], 4) }
     return mk_arch(V, N, C, [KIND_COPY], [1], 0)
 }
 

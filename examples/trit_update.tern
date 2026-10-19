@@ -235,7 +235,6 @@ fn step_frac(W: tensor[ptrit, 2], st: TState, G: tensor[int64, 2], gamma, what) 
 # then use update.
 fn queue(W: tensor[ptrit, 2], st: TState, G: ints, eta, gamma, D: ints, k, final: logic) -> logic {
     let s = st.s
-    if s[S_F] != 0 { return false }    # (the GPU kernels keep whole levels: finer accumulators use update)
     let r2_0 = st.r2[0]                # (the state before a first step's statistics, to undo them)
     let c0 = s[S_C]
     if s[S_T] < 1 {
@@ -246,12 +245,13 @@ fn queue(W: tensor[ptrit, 2], st: TState, G: ints, eta, gamma, D: ints, k, final
         ema(st, tsum(cast(g * g, "int128")))   # (undone below if the GPU does not take the call)
     }
     params(st, eta, gamma)             # (from the earlier steps' statistics, or the first step's own)
-    let P = ints_zeros(5)
+    let P = ints_zeros(6)
     P[0] = s[S_K]
     P[1] = s[S_S]
     P[2] = gamma
     P[3] = s[S_SEED]
     P[4] = s[S_T] + 1
+    P[5] = s[S_F]                      # (the kernel's frac: finer accumulators, tern/gpu/iops.tern tu_update)
     if tgpu_trit_update(W, st.acc[0], G, P, D, k) != 1 {
         let r2 = st.r2
         r2[0] = r2_0
