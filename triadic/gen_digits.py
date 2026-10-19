@@ -120,7 +120,7 @@ def render(a, k=10):
     out = Path(a.out)
     q, y = np.load(out / "train.npy"), np.load(out / "train_labels.npy")
     g, gl = np.load(out / "gen.npy"), np.load(out / "gen_labels.npy")
-    fig, ax = plt.subplots(10, k + 2, figsize=(k + 2, 10.4))
+    _, ax = plt.subplots(10, k + 2, figsize=(k + 2, 10.4))
     for lab in range(10):
         s = g[gl == lab][:k]
         for j in range(k + 2):
