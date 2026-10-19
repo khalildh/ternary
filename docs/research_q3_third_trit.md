@@ -12,23 +12,35 @@ and with STE, and the FFN of a tiny char-level transformer. (c) It draws the con
 
 - **Codes and activations:** the sign is mostly spare (SAE codes, triadic codes, and here the MLP's hidden
   activations: trit and binary activations tie).
-- **Weights:** in every trained ternary weight matrix here, every row and every column uses both signs in
-  near-equal amounts. The median minority-sign share is 0.43-0.48 and no row is one-sided. Removing a unit's
-  minority sign drops the MLP to chance (9-17%). Removing the same number of random nonzero weights leaves 48-76%.
+- **Weights:** in every trained ternary weight matrix here (MLP and transformer FFN), every row and every column
+  uses both signs in near-equal amounts. The median minority-sign share is 0.43-0.48, and no row or column is
+  one-sided.
+  - Removing a unit's minority sign drops the MLP to chance (9-17%). Removing the same number of random nonzero
+    weights leaves 48-76%.
+  - In the LM it pushes the FFN to 3.34-3.36 nats, worse than unigram (3.31), against 2.50-2.51 for random removal.
 
 The sign of a weight is cheap to *replace*, though. It is not cheap to *drop*.
 
-- A two-level weight alphabet only needs a per-output offset to stand in for the sign: B x − c_j Σx, one extra
-  reduction per token. Or the norm that follows can subtract the mean.
-- `{−1, +1}` and "centred `{0, 1}`" are the same alphabet up to that offset.
-- **Plain `{0, 1}` with no offset and no centring collapses:** MNIST 84-85% against 95-97%.
-- With the offset, a 1-bit alphabet at log2(3) = 1.58× the width (equal bits) comes within 0.1-0.4 points of
-  ternary under LayerNorm. Under RMSNorm it comes within 0.4-1.3 points.
-- At equal width, removing the zeros (`{−1, +1}`) and removing the sign (offset `{0, 1}`) cost about the same.
+- **Plain `{0, 1}` with no offset and no centring fails:**
+  - MNIST: 78-85% against 95-97% (`rms` rows);
+  - LM FFN: +0.19 nats, and 1.58× the width does not recover any of it.
+- **A two-level alphabet only needs a per-output offset to stand in for the sign:** B x − c_j Σx, one extra
+  reduction per token. Or the norm that follows can subtract the mean. `{−1, +1}` and "centred `{0, 1}`" are the same
+  alphabet up to that offset.
+- **At equal width**, ternary beats every 1-bit alphabet:
+  - MNIST: by 0.3-2.2 points;
+  - LM FFN: by 0.03-0.04 nats.
 
-So the third value is worth about what its bits cost: no more and no less. The useful restatement for the FFN is
-this. What a layer needs is two levels plus a signed offset, and for weights neither the sign nor the zero is
-special.
+  Removing the zeros (`{−1, +1}`) and removing the sign (offset `{0, 1}`) cost about the same, so neither the zero
+  nor the sign is "the" benefit.
+- **At equal bits** (1-bit alphabets at log2(3) = 1.58× the width), sign-only or offset-{0, 1} comes within:
+  - MNIST: 0.1-0.4 points of ternary under LayerNorm, and 0.4-1.3 under RMSNorm;
+  - LM FFN: 0.012-0.019 nats, about one seed's spread.
+
+So for weights, the third value is worth about what its bits cost, no more and no less. The hypothesis needs
+restating for the FFN. What a layer needs is two levels plus a signed offset. A ternary FFN can keep ternary (best
+per weight, slightly best per bit, and its zeros can be skipped). It can also go to 1 bit per weight with `{−1, +1}` or
+`{0, 1}` minus a per-row offset, if it widens ~1.6×. It must not go to plain `{0, 1}`.
 
 ## (a) The four results, re-read
 
@@ -181,7 +193,40 @@ structure still matters, which is why the 1.58× width is needed.
 
 ### Results: the FFN of a tiny language model
 
-LM_PLACEHOLDER
+`evo/sign_ablation_lm.py`: a char-level transformer on tiny shakespeare (1.1 MB, 90/10 split). It has 2 layers,
+d 128, 4 heads, context 64, pre-RMSNorm, and an FFN 128 → F → 128 with ReLU² (BitNet b1.58's). Training is 1500 steps
+of 32 × 64 tokens with AdamW at 3e-3. Only the FFN's weights are quantized (STE, BitNet's absmean scale s = mean |W|);
+embeddings, attention and the head are fp32. This is the setting the MLP's `rms` rows imitate. The up-projection's
+output goes straight into ReLU², and the down-projection reads nonnegative inputs. Validation loss is in nats per
+character, over 204,800 fixed positions. Seeds 0 / 1 where two are given; tern's two seeds differ by 0.015.
+
+| FFN weights | F = 512 | F = 810 (1.58×: equal bits) |
+|---|---|---|
+| fp32 | 1.706 | |
+| tern (absmean, density 0.65-0.67) | **1.765** (1.772 / 1.757) | |
+| tern@0.5 | 1.775 | |
+| pm1 {−1, +1} | 1.809 (1.813 / 1.804) | **1.777** (1.778 / 1.777) |
+| b01o@0.25: {0, 1} − learned c_j, scale-matched | 1.799 (1.797 / 1.802) | 1.784 (1.785 / 1.783) |
+| b01c@0.25: {0, 1} − row mean, scale-matched | 1.804 | 1.784 |
+| b01c@0.5, scale-matched (≈ ±½, i.e. pm1) | 1.842 | |
+| b01@0.5: plain {0, 1} | *1.956* (1.964 / 1.948) | *1.956* |
+| b01c@0.25 / b01o@0.25 / b01c@0.5 without the scale match | 1.858 / 1.853 / 1.889 | 1.830 / 1.820 |
+
+"Scale-matched" (`--offset-scale`) divides the offset alphabets by 2d(1−d), so that their mean |W| equals ternary's.
+Without it they start at a smaller effective scale. With ReLU², that cost 0.03-0.06 nats, so the first runs
+understated the offset alphabets. The MLP normalizes every layer and is immune to this.
+
+- **Plain {0, 1} FFN weights are the failure case again:** +0.19 nats, and 1.58× the width does not help at all
+  (1.956 at both widths). Without a sign or an offset, a wider layer has nothing new to express.
+- **At equal width**, ternary beats every 1-bit alphabet by 0.03-0.04 nats. The sign-only alphabet (pm1) and the
+  offset {0, 1} (b01o) are within 0.01 of each other.
+- **At equal bits**, pm1 at 810 is 0.012 behind ternary and offset-{0, 1} 0.019 behind: within about one seed spread.
+  The same picture as the MLP: the third value is worth about its bits.
+- **Sign usage in the trained ternary FFN** (both seeds, all four matrices): the median minority share per output row
+  is 0.46 and per input column 0.44-0.47, with 0 one-sided rows or columns. Knockouts on seed 0 / 1 (base
+  1.772 / 1.757): dropping each row's minority sign gives 3.36 / 3.34 nats. Dropping as many random nonzeros gives
+  2.51 / 2.50. −1 → 0 gives 3.89 / 4.04, and −1 → 0 then centring each row gives 2.80 / 3.00. Unigram entropy is
+  ~3.3 nats, so dropping the minority sign is worse than knowing nothing but the letter frequencies.
 
 ## (b') Ablations: activations (codes)
 
@@ -206,22 +251,28 @@ same lesson as the K/V cache (3 levels too few).
 1. **Keep signed weights, or replace the sign deliberately.** A plain {0, 1} FFN is the failure case. The
    up-projection's outputs feed ReLU² / SiLU directly, with no mean-centring norm in between, and the
    down-projection's inputs are nonnegative after ReLU. That is the `rms` row of the MLP tables (−10 to −18 points)
-   and the b01 rows of the LM table.
-2. **The cheap alternative to the sign is an offset, not more zeros.** W = B − c_j·1 with B ∈ {0, 1} costs one
-   Σx per token and one scalar per output row. That is less than a ternary unpack, and it keeps an add-only,
-   1-bit-per-weight GEMM. At density ½ it is exactly `{−½, +½}`. Getting ternary quality needs ~1.58× the
-   width: equal bits, more MACs.
-3. **Where the trit's 0 helps is compute, not quality.** At equal width, ternary beats both 1-bit alphabets by
-   0.3-2.2 points. The zeros (~30% of trained weights here) can be skipped by sparse kernels. Packed at 1.58-2 bits,
-   ternary is still the best quality per weight *and* per bit of the alphabets tested (`lf` rows). Its lead at
-   equal bits is small (0.1-1.3 points).
+   and the b01 rows of the LM table (+0.19 nats, which widening does not fix).
+2. **If 1 bit per weight is wanted, use `{−1, +1}` or an offset `{0, 1}`, and widen.** W = B − c_j·1 with
+   B ∈ {0, 1} costs one Σx per token and one scalar per output row. It keeps an add-only, 1-bit-per-weight GEMM, and
+   at density ½ it is exactly `{−½, +½}`.
+   - Give it the same mean |W| as the ternary layer it replaces. Unmatched, it lost 0.03-0.06 nats.
+   - Ternary quality needs ~1.58× the width (equal bits, ~1.58× the MACs). The LM result is within one seed spread
+     (+0.012 for pm1, +0.019 for offset-{0, 1}).
+   - In the LM, sparse offset-{0, 1} (d 0.25) and dense pm1 were equal at equal width, and pm1 was slightly better
+     at equal bits. The zeros of a 1-bit alphabet buy nothing over the sign.
+3. **Ternary remains the best alphabet per weight, and narrowly per bit.** At equal width it beats both 1-bit
+   alphabets: by 0.3-2.2 points on MNIST, by 0.03-0.04 nats in the LM. At equal bits its lead is small: 0.1-1.3
+   points, 0.01-0.02 nats. Its zeros (~30-35% of trained weights here) can also be skipped by sparse kernels. Packed
+   2 bits per weight (as the repo packs trits) rather than 1.58, the per-bit comparison tilts slightly towards the
+   1-bit alphabets.
 4. **Codes and activations are where sign is spare.** In an FFN with ternary *activations* or codes (the triadic
    FFN's codes, SAE features), a {0, 1} code with a signed dictionary or a centring norm loses little.
    But activations want *levels* (K/V cache, ReLU vs trit), so if bits are spent there, spend them on magnitude.
 5. **What transfers from the four results:** SAE → activation codes (yes); triadic memory → memory cells and
    codes (yes, and counters beat signs); HTM → weights (only as "no large effect", and under a Hebbian rule);
    K/V cache → activations need levels (yes, but it says nothing about sign). Nothing in them licenses dropping
-   the sign of trained FFN weights.
+   the sign of trained FFN weights. The weight-level evidence goes the other way: trained ternary weights are
+   perfectly two-sided, and their minority sign is load-bearing.
 
 ## Caveats and what is not verified
 
@@ -236,13 +287,24 @@ same lesson as the K/V cache (3 levels too few).
   (96.52 vs 95.35 at rms H 128) and sometimes worse, so the 1-bit LF rows may be slightly under-tuned.
 - The STE runs are under-trained relative to LF (float STE 94.9 at H 32 against LF ternary 95.6), so compare
   within a trainer.
+- **LM:** one seed for several cells. The measured seed spread is 0.015 for ternary and ≤ 0.009 for the 1-bit
+  alphabets, so the equal-bits gaps (0.012-0.019) are not resolved. The equal-width gaps (0.03-0.04) and the plain
+  {0, 1} failure (0.19) are resolved. The MLP sweep is missing seed 1 of three STE cells (marked) and of the
+  binary-activation runs. Seed 2 was not run.
+- Bits are counted as log2(3) = 1.58 per trit (entropy-packed). Ternary's actual entropy at density 0.7 with
+  balanced signs is ~1.58 bits, and a {0, 1} code at density 0.25 needs only 0.81 bits entropy-coded. Matching
+  *entropy* instead of storage would favour the sparse 1-bit alphabets a little more.
 
 ## Reproduce
 
 ```sh
+# raw results of this note: evo/results/sign_ablation_mlp.jsonl, evo/results/sign_ablation_lm.jsonl
 # MNIST idx .gz files in DIR (git-ignored; e.g. a clone of github.com/fgnt/mnist)
 sh evo/sign_ablation_sweep.sh DIR out.jsonl > cmds.txt     # 216 runs; run 2 at a time (each ~1-4 min unloaded)
 python3 evo/sign_ablation.py --data DIR --trainer lf --alpha b01c --hidden 51 --norm rms --seed 0
 python3 evo/sign_ablation.py --check                       # finite-difference check of both norms
+# tiny shakespeare: data/tinyshakespeare/input.txt of github.com/karpathy/char-rnn
 uv run --no-project --with torch --with numpy python evo/sign_ablation_lm.py --text input.txt --alpha tern --steps 1500
+uv run --no-project --with torch --with numpy python evo/sign_ablation_lm.py --text input.txt --alpha b01o@0.25 \
+    --offset-scale --ff 810 --steps 1500     # F 512 / 810, seeds 0 / 1: the table above (~8-15 min each, 1 thread)
 ```

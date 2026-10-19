@@ -10,6 +10,7 @@ W_eff = alpha * Q with alpha = mean |W| (BitNet's absmean scale) and Q from the 
   b01@d        1 on the d largest W                               (sparsity, no sign)
   b01c@d       b01@d minus each output row's mean                  (fixed per-channel offset: Bx - c_j sum(x))
   b01o@d       b01@d minus a learned per-output offset c_j (init d)
+               (--offset-scale: b01c / b01o divided by 2d(1-d), so that their mean |W| equals tern's / pm1's)
   pm1          sign(W)                                            (sign, no sparsity)
 
 Needs torch (not a repo dependency):
@@ -41,8 +42,9 @@ def topk_mask(v, d):
 
 
 class QLinear(nn.Module):
-    def __init__(self, din, dout, alpha):
+    def __init__(self, din, dout, alpha, offset_scale=False):
         super().__init__()
+        self.offset_scale = offset_scale
         self.w = nn.Parameter(torch.randn(dout, din) / math.sqrt(din))
         self.alpha, self.d = parse_alpha(alpha)
         self.off = nn.Parameter(torch.full((dout, 1), self.d)) if self.alpha == "b01o" else None
@@ -71,6 +73,8 @@ class QLinear(nn.Module):
         ste = w / s + (Q - w / s).detach()   # straight-through: forward Q, gradient as if identity
         if self.alpha == "b01o":
             ste = ste - self.off
+        if self.offset_scale and self.alpha in ("b01c", "b01o"):
+            ste = ste / (2 * self.d * (1 - self.d))   # mean |B - d| = 2d(1-d): the same mean |W| as tern / pm1
         return s * ste
 
     def forward(self, x, Q=None):
@@ -78,11 +82,11 @@ class QLinear(nn.Module):
 
 
 class Block(nn.Module):
-    def __init__(self, d, h, ff, alpha):
+    def __init__(self, d, h, ff, alpha, offset_scale=False):
         super().__init__()
         self.n1, self.n2 = nn.RMSNorm(d), nn.RMSNorm(d)
         self.qkv, self.o = nn.Linear(d, 3 * d, bias=False), nn.Linear(d, d, bias=False)
-        self.up, self.down = QLinear(d, ff, alpha), QLinear(ff, d, alpha)
+        self.up, self.down = QLinear(d, ff, alpha, offset_scale), QLinear(ff, d, alpha, offset_scale)
         self.h = h
         self.override = None   # (Q_up, Q_down) for knockouts
 
@@ -96,10 +100,10 @@ class Block(nn.Module):
 
 
 class LM(nn.Module):
-    def __init__(self, V, d, L, h, ff, T, alpha):
+    def __init__(self, V, d, L, h, ff, T, alpha, offset_scale=False):
         super().__init__()
         self.emb, self.pos = nn.Embedding(V, d), nn.Parameter(torch.randn(T, d) * 0.02)
-        self.blocks = nn.ModuleList(Block(d, h, ff, alpha) for _ in range(L))
+        self.blocks = nn.ModuleList(Block(d, h, ff, alpha, offset_scale) for _ in range(L))
         self.nf, self.head = nn.RMSNorm(d), nn.Linear(d, V, bias=False)
 
     def forward(self, idx):
@@ -136,6 +140,8 @@ def main():
     ap.add_argument("--lr", type=float, default=3e-3)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--threads", type=int, default=1)
+    ap.add_argument("--offset-scale", action="store_true",
+                    help="b01c / b01o: divide by 2d(1-d), so the offset alphabet has the mean |W| of tern / pm1")
     ap.add_argument("--out")
     a = ap.parse_args()
     torch.set_num_threads(a.threads)
@@ -153,7 +159,7 @@ def main():
         y = torch.stack([src[s + 1:s + a.ctx + 1] for s in starts])
         return x, y
 
-    m = LM(len(chars), a.d, a.layers, 4, a.ff, a.ctx, a.alpha)
+    m = LM(len(chars), a.d, a.layers, 4, a.ff, a.ctx, a.alpha, a.offset_scale)
     opt = torch.optim.AdamW(m.parameters(), lr=a.lr, weight_decay=0.0, betas=(0.9, 0.95))
     rg = torch.Generator().manual_seed(a.seed)
     t0 = time.time()
@@ -176,7 +182,7 @@ def main():
         return tot / (len(vstarts) * a.ctx)
 
     m.eval()
-    res = dict(alpha=a.alpha, ff=a.ff, seed=a.seed, steps=a.steps, val=val(), seconds=round(time.time() - t0, 1))
+    res = dict(alpha=a.alpha + ("/os" if a.offset_scale else ""), ff=a.ff, seed=a.seed, steps=a.steps, val=val(), seconds=round(time.time() - t0, 1))
     alpha, d = parse_alpha(a.alpha)
     with torch.no_grad():
         if alpha != "float":
