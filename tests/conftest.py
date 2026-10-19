@@ -23,8 +23,9 @@ those tests are deselected. A test missing from the record (new, crashed, rename
 the skip file, so it runs in the stress pass by default.
 
 TERN_NO_GPU=1 keeps the run off the GPU, for when other jobs need it: compiled programs see no Metal device
-(tern/rt_metal.m `rt_no_gpu`: their GPU paths fall back to the CPU), MLX can't be imported (tests/nogpu/mlx), and a
-test or test file that fails only for that (a "TERN_NO_GPU" or "no Metal device" error) is reported as skipped.
+(tern/rt_metal.m `rt_no_gpu`: their GPU paths fall back to the CPU), tern.target.METAL is False (so tests gated on
+Metal skip), MLX can't be imported (tests/nogpu/mlx), and a test or test file that fails only for that (a
+"TERN_NO_GPU", "no Metal device" or "no Metal GPU available" error) is reported as skipped.
 """
 
 import json
@@ -40,7 +41,7 @@ import pytest
 os.environ.setdefault("TERN_SEED", "0")
 
 NO_GPU = os.environ.get("TERN_NO_GPU") == "1"
-NO_GPU_ERRORS = ("TERN_NO_GPU", "no Metal device")
+NO_GPU_ERRORS = ("TERN_NO_GPU", "no Metal device", "no Metal GPU available")
 if NO_GPU:
     _stubs = str(Path(__file__).resolve().with_name("nogpu"))
     sys.path.insert(0, _stubs)
