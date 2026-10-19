@@ -540,7 +540,31 @@ in every row below; trit q changes the text, as quantized queries do.
 So with `qk=mma` (the default) prefill is 9x faster at 1900 tokens, 7x at 3900 and 5x at 8000. Generation with int32 q is
 unchanged (the same step kernels). Past ~4000 positions the prefill's attention dominates (at 8000 tokens ≈ 2.7 of the
 3.5 s), in `pf_sm` / `pf_pv` and the score buffer's traffic more than in the scores. Next: P·v̂ on the matrix units
-(`attn_v`'s 11-bit pieces of p s'), or a fused softmax that doesn't store the scores.
+(`attn_v`'s 11-bit pieces of p s'), or a fused softmax that doesn't store the scores (both: "Recomputed attention"
+below).
+
+**Recomputed attention** (`attn=recompute`; `Dec.new_opts(..., [yarn, qlevels, N, 1])`; default `attn=stored`, the
+kernels above). The batched prefill's chunks of 8 positions or more never store the scores: after `pf_rope`, three
+passes over the keys each recompute S = rshr((n_q · n_j) s_q s_j isq, 23) on the matrix units (`pf_qk`, `pf_scm`'s
+tiles of 32 queries × 32 keys, threadgroups per key chunk of 256 × query block of 32 × row and head):
+- `pf_rcs` mode 0: each query's maximum over the chunk into MB;
+- `pf_rcs` mode 1: m = the maximum over MB's chunks, the chunk's Σ iexp(S − m) into SC;
+- `pf_rcv`: Ss = the sum over SC's chunks, p_j s'_j = ((iexp(S_j − m) << 15) + (Ss >> 1)) // Ss · s'_j for the tile
+  into threadgroup memory, then P·v̂ on the matrix units (`attn_v`'s scheme: p s' in the 11-bit pieces its largest
+  value needs, the levels n'_j the other operand) into the chunk's partial sums PART (int64);
+- `pf_out` as before (the chunks' sum, rshr 11, the counted clamp).
+
+Exactness: m is a maximum and Ss and Σ (p_j s'_j) n'_j are sums of integers, all independent of the order and of the
+grouping into chunks, and each pass computes the same S_j (the same integer expression), so the logits and the cache
+are the stored kernels' (and the step-by-step decoder's) bit for bit. The spec is `tern/intref_hybrid.py`
+`attend_3pass` (the three passes over blocks of keys), equal to `probs` / `attend` (`tests/test_attn_recompute.py`:
+random rows of any block size, int32 and quantized q, and every layer of a forward of step_268556 over 300 valid.bin
+tokens). Compiled (`tests/test_hybrid_decode.py` `test_recomputed_prefill`): the last logits and the whole cache ==
+the reference decoder's for 40-1100 positions, 1 / 6 / 33 rows, int32 q and qlevels 1 / 4, chunks below 8 positions
+(the stored kernels) mixed in, past the split threshold, and pf_rcv's elements in blocks (`rcw=8`); in the
+interpreter's simulation (races, the matrix units' exactness) up to two key chunks. By hand on step_268556: the
+dump (last logits and all 12 layers' cache) of `attn=recompute` == `attn=stored` at 300 and 1300 positions, int32 q
+and two-trit q. Memory: no score buffer (8 H R C Tmax bytes: 68 MB at C = 128, Tmax 8192), SC (8 H R C Tmax / 256).
 
 **KV cache per token** (all 4 layers, one sequence; the 10M checkpoints are KVQ 1; with KVQ 4 the int8 storage is
 the same and packed levels take 4 bits):
