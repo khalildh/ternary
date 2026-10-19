@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 from tern import target
 
@@ -68,9 +69,6 @@ def test_real_reader(tmp_path):
     assert X.shape == (6, 768) and X.dtype == np.int8 and np.abs(X).max() == 127
     assert W.shape == (6, 3) and list(split) == [0, 0, 0, 0, 1, 1]
     assert [vocab[j] for j in W[0]] == ["bus", "red", "street"]       # most captions first, ties alphabetical
-
-
-import pytest  # noqa: E402
 
 
 @pytest.mark.skipif(not target.RUNS_COMPILED, reason="needs clang and an ARM64 target (macOS, or Linux natively or under qemu)")
