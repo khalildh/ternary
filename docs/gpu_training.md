@@ -549,8 +549,8 @@ units) run at ~3.1 T multiply-adds/s, ~75% of the M4 Pro's half-precision peak; 
   sum, and dS' fits the int32 slices): dQ 6.3 → 5.3 ms, dK 5.6 → 4.9 ms per layer.
 - `rope_tern_sg`: RoPE and the K / V levels with one simdgroup per head vector (was one thread): 1.3 → 0.8 ms per layer.
 
-Speed (same command, `stop=40`, back to back, idle GPU): full fine-tuning 4080 → 4218 tokens/s (+3.4%), `freeze=1`
-(data/vlm/stage1) 5284 → 5822 tokens/s (+10%).
+Speed (same command, `stop=40`, back to back, idle GPU): full fine-tuning 4084 → 4246 tokens/s (+4.0%), `freeze=1`
+(data/vlm/stage1) 5285 → 5854 tokens/s (+10.8%).
 
 **Remaining opportunities** (estimates):
 - The attention products on the matrix units: the ALU int64 sums of `attn_r` (~190 ms) and the piecewise `attn_v`
