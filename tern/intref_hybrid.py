@@ -692,7 +692,7 @@ class Trainer:
             hq, ha, _ = RT.inorm(x, self.g(f"{l}.ga"), cfg.D0)
             L["hq"], L["ha"] = hq, ha
             qkv = lin(hq, ha, self.W8(f"{l}.qkv"), self.e(f"{l}.qkv"), 20, QKV_MAX)
-            q = q_quant(rope(qkv[:, :D], cfg, self.table), cfg, self.qlevels)
+            q = q_quant(rope(qkv[:, :D], cfg, self.table), cfg, getattr(self, "qlevels", 0))
             k = kv_quant(rope(qkv[:, D:2 * D], cfg, self.table), cfg)
             v = kv_quant(qkv[:, 2 * D:], cfg)
             L["q"], L["k"], L["v"] = q, k, v
