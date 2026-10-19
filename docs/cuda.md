@@ -1,5 +1,7 @@
 # gpu kernels on NVIDIA: PTX and the CUDA driver API
 
+**Status: provisional** — never run on a real NVIDIA GPU. Checked without one (x86-64 Linux, 2026-10-19): `ptxas` 12.9 (from the `nvidia-cuda-nvcc-cu12` wheel) accepts the PTX of every gpu kernel program for sm_90, and the ptxsim and fake-driver tests pass (`tests/test_gpuk_ptx_emit.py`, `test_gpu_ptx.py`, `test_ptxsim.py`: 225 passed, 8 skipped for want of a GPU). Whether a real driver and GPU give the same bits is untested. See [research_status.md](research_status.md).
+
 Step 2 of [porting_plan.md](porting_plan.md). On Linux, tern compiles `gpu kernel`s (docs/LANGUAGE.md §32,
 tern/gpuk.py) to **PTX** (NVIDIA's documented virtual ISA) and launches them through the **CUDA driver API**
 (`libcuda.so.1`, loaded with dlopen at the first launch). There is no CUDA C++, no nvcc and no NVRTC. The
