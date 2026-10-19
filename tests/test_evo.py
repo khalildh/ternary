@@ -494,3 +494,48 @@ def test_rl_compiled_matches_numpy(rl_case, tmp_path):
     r = subprocess.run(["perl", "-e", "alarm 120; exec @ARGV", str(exe), *rl_case[0], str(tmp_path / "c")],
                        capture_output=True, text=True, timeout=180, cwd=ROOT)
     rl_check(r, str(tmp_path / "c"), rl_case)
+
+
+def test_boost_lm_windows_and_credit_with_many_classes():
+    """evo/boost_lm.py: the one-hot windows encode the previous K characters, and with V != 10 classes the
+    unit and head credits of evo/boost_deep.py are still the hinge's exact change under each move."""
+    from evo import boost_deep, boost_lm
+    ids, V = boost_lm.encode("the cat sat on the mat. " * 20)
+    K = 3
+    x, y = boost_lm.windows(ids, K, V)
+    rows = np.array([0, 5, 17])
+    xb = x[rows]
+    assert xb.shape == (3, K * V) and np.array_equal(xb.sum(-1), [K] * 3)
+    for r, b in zip(rows, xb):
+        assert [int(np.flatnonzero(b[k * V:(k + 1) * V])[0]) for k in range(K)] == list(ids[r:r + K])
+    assert np.array_equal(y[rows], ids[rows + K])
+    bo = boost_deep.BoostDeep(x, y, L=2, H=12, B=16, seed=4, C=V)
+    assert bo.M[bo.L].shape == (12, V) and bo.M[bo.L + 1].shape == (12, V)
+    xb, yb = x[np.arange(16)], y[:16]
+    c, S, t = boost_deep.Layer.forward(xb, bo.M[0])
+    R = bo.head(0).astype(np.int64)
+    z, m = t @ R, bo.margin(t)
+    rws = np.arange(16)
+    g = bo.unit_credit(c, S, t, R, yb, m, z)
+    H = 12
+    far = H * c * c > S
+    up = (c > 0).astype(np.int64) - (far & (c < 0))
+    dn = (far & (c > 0)).astype(np.int64) - (c < 0)
+    for j in range(H):
+        Ls = []
+        for mv in (up, dn):
+            tt = t.copy()
+            tt[:, j] = mv[:, j]
+            zz = tt @ R
+            Ls.append(boost_deep.hinge(zz, zz[rws, yb][:, None], m))   # the margin stays the unmoved one
+        assert np.array_equal(g[:, j], Ls[0] - Ls[1]), j
+    gz = bo.head_credit(z, yb, m)
+    for k in range(V):
+        zp, zm = z.copy(), z.copy()
+        zp[:, k] += 1
+        zm[:, k] -= 1
+        want = boost_deep.hinge(zp, zp[rws, yb][:, None], m) - boost_deep.hinge(zm, zm[rws, yb][:, None], m)
+        assert np.array_equal(gz[:, k], want), k
+    for method in ("boost", "bp"):
+        b2 = boost_deep.BoostDeep(x, y, L=2, H=12, B=16, ETA=40000, GAMMA=100, seed=4, method=method, ACC=5, C=V)
+        assert sum(b2.step()[1] for _ in range(4)) > 0

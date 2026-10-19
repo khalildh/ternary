@@ -120,7 +120,12 @@ step 5's first and last lines change:
 - **F = 0** is the 2-trit format above, bit for bit (`state` is `state_frac(W, seed, 0)`).
 - **F = 5** spans −4…3.97 levels in steps of 1/32.
 - The tern update gives F > 0 its own fused pass, so the F = 0 pass is the same code as before.
-- `queue` declines F > 0, because the GPU kernels keep whole levels. The caller then uses `update`.
+- `queue` passes F to the GPU kernel (`tgpu_trit_update`'s P[5]; tern/gpu/iops.tern `tu_update` and the
+  hand-written tern/metal/iops.metal take it in the parameter block's former padding word, so F = 0 is the old
+  kernel bit for bit). `tests/test_gpu_tu.py` pins the kernel to the CPU update step after step at F = 0, 2, 3, 5:
+  in the interpreter's simulation and the PTX simulator (any machine), and compiled with Metal, plus the batch path
+  `queue` / `finish`, on Apple Silicon. **Until those Metal tests have run on a Mac, treat the Metal side as
+  unverified** (it was written on Linux, docs/research_q1_fine_accumulator.md).
 - `acc_ints` returns the stored values, in units of 2⁻ᶠ levels.
 - `tests/test_ptrit.py` checks F = 5 and F = 2 against the spec: interpreted, and compiled at 1 and 8 threads.
 
@@ -137,7 +142,7 @@ With floor rounding instead of stochastic rounding, 3–5 fractional bits collap
 smaller than a step round away.
 
 **On the LLM trainer.** `HP.acc_frac` (cfg[21], `check_train_int train --acc-frac`) passes F to every
-BitLinear's state. The default is 0. With F > 0 the GPU batch path falls back to the CPU update.
+BitLinear's state. The default is 0. With F > 0 the GPU batch path queues the same kernels with F.
 
 The run that tested it:
 - **Model and data:** the `micro` preset (dim 64, 2 layers, 4,096-token BPE) on a 1.3M-token story corpus
@@ -163,8 +168,10 @@ The run that tested it:
 **Not yet tested:**
 - larger presets and longer runs;
 - the MLX float trainer's `trit2` rule, which has the same whole-level rounding (docs/rounding.md);
-- a GPU kernel for F > 0 (`gpu/iops.tern` `tu_update`). Until it exists, F > 0 loses the GPU batch path, so
-  it is not yet the default.
+- the GPU kernel for F > 0 on a real Metal device (it exists, see above; checked here only in simulation).
+  F = 0 stays the default until the Metal tests pass on a Mac and a larger run confirms the gain.
+- The float MLX rule with quantized accumulators (`phase0/optim.LatentFree(acc_frac=F)`, `--set acc_frac=F`)
+  exists for the merge experiment (docs/research_q1_fine_accumulator.md); `phase2/train.py`'s `trit2` is unchanged.
 
 ## Where it differs from the float rule
 

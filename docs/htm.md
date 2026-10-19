@@ -1,5 +1,7 @@
 # HTM with ternary synapses
 
+**Status: provisional** — one synthetic benchmark, 3 seeds, untuned parameters; not run on NAB. The compiled detector has now run on x86-64 Linux (2026-10-19, `htm.check_tern --compiled --steps 2000`, both `int` and `ternary` modes): bit-identical to Python, 12.9 s / 19.1 s against Python's 13.7 s / 16.0 s on a heavily loaded 4-core machine; the native ARM64 run and its timing are still to do. See [research_status.md](research_status.md).
+
 Question: can a Hierarchical Temporal Memory (Numenta's HTM: sparse distributed
 representations, a spatial pooler, a temporal memory of sequences, anomaly = what was not
 predicted) be built on trits, and does it work as an online anomaly detector?
@@ -185,7 +187,7 @@ numpy's first maximum, no nan to handle) made it 2.5× faster than the first ver
 native build should be far faster, but **the compiled program has not been run**: this
 container is Linux x86, and the Apple-Silicon-only test (`test_tern_htm_compiled`) was
 skipped. `tern.check` does compile it, type checker and ARM64 code generation included:
-`uv run python -m htm.check_tern --compiled --steps 2000` on the Mac is the check.
+`uv run python -m htm.check_tern --compiled --steps 2000` on the Mac is the check (since run on x86-64 Linux: see the status line at the top).
 
 ## Caveats and next steps
 

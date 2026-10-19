@@ -1,5 +1,7 @@
 # A natural language autoencoder in tern
 
+**Status: provisional** — verified only in the interpreter on tiny random hybrids; the SFT / RL runs on a trained hybrid (the Commands below) and the compiled run have not been done, and the cost section is extrapolated. See [research_status.md](research_status.md).
+
 `examples/nla.tern` trains a natural language autoencoder (NLA; Anthropic 2026,
 https://transformer-circuits.pub/2026/nla/) of one of this repo's float hybrids in **one tern process**, on the path
 of `examples/grpo.tern` (docs/chat.md "RL on bAbI"). Python (`phase0/nla_prep.py`) prepares the input, exports the
