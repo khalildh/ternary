@@ -7,8 +7,11 @@ stage 1: tc0 compiles tern/tc itself: its assembly must equal compiler.py's (`-S
          C runtime into tc1. On x86-64 Linux, tc emits x86-64 (`--x86`, tern/tc/x86.tern); on ARM64 the
          Apple dialect, which is rewritten for ELF on Linux (target.to_elf).
 stage 2: tc1 compiles tern/tc again: its output must equal stage 1's (the fixed point).
+stage 3: tc1 compiles tern/tc from its source, with its own front end (tern/tc/front.tern: parsing, linking and
+         the static checks in tern; no AST dump): the same output again.
 
-Python is used for the AST dump (the parser), building the C runtime and the stage-0 compile only.
+Python is used for the AST dump of stages 1-2, building the C runtime and the stage-0 compile only; stage 3 uses
+none of it.
 """
 
 import argparse
@@ -69,6 +72,11 @@ def main():
     if s2.read_text() != s1.read_text():
         sys.exit(f"stage 2: tc1's output differs from tc0's ({s2})")
     print(f"stage 2: tc1 (tc compiled by itself) compiled tern/tc in {dt:.1f} s: the same output (fixed point)")
+    s3 = out / "stage3.s"
+    dt = run([str(out / "tc1"), str(main_tern), str(ROOT), str(ROOT)] + (["--x86"] if target.X86 else []), s3)
+    if s3.read_text() != s1.read_text():
+        sys.exit(f"stage 3: tc1's output from source differs from its output from the AST dump ({s3})")
+    print(f"stage 3: tc1 compiled tern/tc from source (its own front end, no astdump) in {dt:.1f} s: the same output")
     print(f"the self-built compiler: {out / 'tc1'}")
 
 
