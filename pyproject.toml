@@ -1,7 +1,7 @@
 [project]
 name = "ternary"
 version = "0.1.0"
-description = "Add your description here"
+description = "tern, a ternary-native programming language (interpreter, ARM64 compiler), and latent-free training of ternary-weight LLMs on Apple Silicon"
 requires-python = ">=3.11"
 dependencies = [
     "matplotlib>=3.11.2",
