@@ -1,0 +1,254 @@
+# Integer-only RL with a trit policy: block ES, and the hybrid of ES with a population policy gradient,
+# on MountainCar in Q20 fixed point. No floats. The specification and numpy reference is evo/int_rl.py (same
+# bits: tests/test_evo.py compares the output and the trits); docs/neuroevolution.md, "Integer-only RL in tern".
+#
+# Each generation, P members (antithetic trit steps on the whole policy, or on a block of hidden units) drive
+# one episode each. ES ranks their returns and votes for the steps that helped. The hybrid's members sample
+# their actions from an integer softmax, and REINFORCE over all of their episodes, against the population's
+# mean return-to-go at each step, gives a second vote; both, normalized, feed the trit accumulator.
+#
+#     uv run python -m tern examples/evo_rl_hybrid.tern [gens hybrid hidden pop a units lam g0 tau steps power seed out]
+
+let a = args()
+fn arg(i, d) {
+    if len(a) > i { return parse_int(a[i]) }
+    return d
+}
+let GENS = arg(0, 20)
+let HYB = arg(1, 1) == 1          # 0: ES (greedy actions), 1: the hybrid
+let H = arg(2, 64)                # hidden units, a perfect square
+let P = arg(3, 64)
+let A = arg(4, 214748365)         # step probability * 2^32 (0.05)
+let U = arg(5, 0)                 # block mode: hidden units probed per generation
+let L = arg(6, 128)               # Q8 weight of the policy-gradient vote (128: lambda 0.5)
+let G0 = arg(7, 77)               # Q8 accumulator rate (0.3), cosine-decayed to G0 / 10
+let TAU = arg(8, 64)              # Q8 flip threshold (0.25)
+let T = arg(9, 200)               # episode length
+let POWER = arg(10, 1049)         # engine power, Q20 (0.001)
+let SEED = arg(11, 1)
+let OUT = "runs/evo/int_rl_tern"
+if len(a) > 12 { OUT = a[12] }
+
+let S = 1048576                   # Q20
+let PI = 3294199
+let PI_2 = 1647099
+let GR = 2621
+let VMAX = 73400
+let PMIN = -1258291
+let PMAX = 629146
+let GOAL = 524288
+let P0 = -629146
+let PSPAN = 209715
+let OFF = 314573
+let SPAN = 943718
+let A0 = 2863311531
+let SQH = int(sqrt(float(H)))
+let half = P / 2
+
+# floor division of ints by a positive divisor
+fn fdiv(x, d) {
+    let q = x / d
+    if q * d > x { q = q - 1 }
+    if (q + 1) * d <= x { q = q + 1 }
+    return q
+}
+
+fn isqrt1(n) { return isqrt(tensor([n], "int64"))[0] }
+
+fn steps(r, a) {
+    return cast(lt(r, a / 2), "int64") * 2 - cast(lt(r, a), "int64")
+}
+
+# cos(x / S) in Q20: reduce |x| to [0, pi/2] (cos x = -cos(pi - |x|)), then Horner to x^10
+fn icos(x) {
+    let ax = abs(x)
+    let far = gt(ax, PI_2)
+    let y = where(far, PI - ax, ax)
+    let y2 = floordiv(y * y, 1048576)
+    let r = y2 * 0 + S
+    let k = 5
+    while k >= 1 {
+        r = S - floordiv(y2 * r, (2 * k - 1) * (2 * k) * S)
+        k = k - 1
+    }
+    return where(far, -r, r)
+}
+
+fn observe(p, v) {
+    let o = zeros("int64", [len(p), 2])
+    let ot = transpose(o)
+    assign(ot[0], floordiv((p + OFF) * 127, SPAN))
+    assign(ot[1], floordiv(v * 127, VMAX))
+    return o
+}
+
+# o (M, 2); W1s (M or 1, H, 2), W2s (M or 1, 3, H) -> (c, h, y)
+fn forward(o, W1s, W2s) {
+    let m = len(o)
+    let pre = tsum(reshape(o, [m, 1, 2]) * W1s)
+    let c = pre * H - reshape(tsum(pre), [m, 1])
+    let h = max(c, 0)
+    return (c, h, tsum(reshape(h, [m, 1, H]) * W2s))
+}
+
+fn probs(c, y) {
+    let m = len(c)
+    let sd = max(isqrt(floordiv(tsum(c * c), H)), 1)
+    let zq = floordiv(y * 65536, reshape(sd * SQH, [m, 1]))
+    let e = iexp(zq - reshape(tmax(zq), [m, 1]))
+    return (e, tsum(e))
+}
+
+# one episode per row of W1s / W2s from the starts r; sampled actions use the stream (SEED + 3, g T + t).
+# Returns (returns, env steps, trace of (obs, actions, alive)) when rec.
+fn rollout(W1s, W2s, m, r, sampled, g, rec) {
+    let p = floordiv(r * PSPAN, 4294967296) + P0
+    let v = p * 0
+    let alive = p * 0 + 1
+    let ret = p * 0
+    let nsteps = 0
+    let trace = []
+    for t in 0..T {
+        let o = observe(p, v)
+        let (c, h, y) = forward(o, W1s, W2s)
+        let act = targmax(y)
+        if sampled {
+            let (e, se) = probs(c, y)
+            let u = floordiv(rand32([m], SEED + 3, g * T + t), 65536)
+            let et = transpose(e)
+            let us = u * se
+            act = cast(le(et[0] * 65536, us), "int64") + cast(le((et[0] + et[1]) * 65536, us), "int64")
+        }
+        if rec { push(trace, (o, act, alive + 0)) }
+        let nv = clamp(v + (act - 1) * POWER - floordiv(icos(p * 3) * GR, S), -VMAX, VMAX)
+        let pn = clamp(p + nv, PMIN, PMAX)
+        v = where(lt(pn, PMIN + 1) * lt(nv, 0), 0, nv)
+        p = pn
+        nsteps = nsteps + tsum(alive)
+        ret = ret - alive
+        alive = alive * (1 - cast(ge(p, GOAL), "int64"))
+        if tsum(alive) == 0 { break }
+    }
+    return (ret, nsteps, trace)
+}
+
+# the population policy gradient over the members' episodes (descent direction -g)
+fn pg(trace, C1, C2) {
+    let n = len(trace)
+    let g1 = zeros("int64", [H, 2])
+    let g2 = zeros("int64", [3, H])
+    let C2t = transpose(C2, [0, 2, 1])
+    let rtg = zeros("int64", [P])
+    let advs = []
+    let i = n - 1
+    while i >= 0 {
+        rtg = rtg - trace[i].2
+        push(advs, (rtg * P - tsum(rtg)) * trace[i].2)
+        i = i - 1
+    }
+    for t in 0..n {
+        let adv = advs[n - 1 - t]
+        if tmax(abs(adv)) > 0 {
+            let (o, act, al) = trace[t]
+            let (c, h, y) = forward(o, C1, C2)
+            let (e, se) = probs(c, y)
+            let p8 = floordiv(e * 256, reshape(se, [P, 1]))
+            let oh = cast(eq(reshape(act, [P, 1]), trange(3)), "int64")
+            let dz = (p8 - oh * 256) * reshape(adv, [P, 1])
+            g2 = g2 + transpose(dz) @ h
+            let dh = tsum(reshape(dz, [P, 1, 3]) * C2t)
+            let dc = dh * cast(gt(c, 0), "int64")
+            let dpre = dc * H - reshape(tsum(dc), [P, 1])
+            g1 = g1 + transpose(dpre) @ o
+        }
+    }
+    return (g1, g2)
+}
+
+# integer centered rank weights: 2 rank - (n - 1); rank = members with lower return, or equal and a lower index
+fn rank_weights(f) {
+    let n = len(f)
+    let w = []
+    for i in 0..n {
+        let rank = 0
+        for j in 0..n {
+            if f[j] < f[i] || (f[j] == f[i] && j < i) { rank = rank + 1 }
+        }
+        push(w, 2 * rank - (n - 1))
+    }
+    return tensor(w, "int64")
+}
+
+let W1 = steps(rand32([H, 2], SEED, 0), A0)
+let W2 = steps(rand32([3, H], SEED + 1, 0), A0)
+let a1 = zeros("int64", [H, 2])
+let a2 = zeros("int64", [3, H])
+let env_steps = 0
+
+for g in 0..GENS {
+    let m1 = zeros("int64", [H, 2]) + 1
+    let m2 = zeros("int64", [3, H]) + 1
+    if U > 0 {
+        let u0 = (g * U) % H
+        if u0 < 0 { u0 = u0 + H }
+        m1 = m1 * 0
+        m2 = m2 * 0
+        assign(m1[u0..u0 + U], 1 + zeros("int64", [U, 2]))
+        assign(transpose(m2)[u0..u0 + U], 1 + zeros("int64", [U, 3]))
+    }
+    let d1 = steps(rand32([half, H, 2], SEED, 1 + g), A) * m1
+    let d2 = steps(rand32([half, 3, H], SEED + 1, 1 + g), A) * m2
+    let C1 = zeros("int64", [P, H, 2])
+    let C2 = zeros("int64", [P, 3, H])
+    assign(C1[0..half], clamp(W1 + d1, -1, 1))
+    assign(C1[half..P], clamp(W1 - d1, -1, 1))
+    assign(C2[0..half], clamp(W2 + d2, -1, 1))
+    assign(C2[half..P], clamp(W2 - d2, -1, 1))
+    let (ret, n, trace) = rollout(C1, C2, P, rand32([P], SEED + 2, g), HYB, g, HYB)
+    env_steps = env_steps + n
+    let fit = []
+    for j in 0..P { push(fit, ret[j]) }
+    let w = reshape(rank_weights(fit), [1, P])
+    let v1 = reshape(w @ reshape(C1 - W1, [P, H * 2]), [H, 2])
+    let v2 = reshape(w @ reshape(C2 - W2, [P, 3 * H]), [3, H])
+    let n_es = tsum(tsum(m1)) + tsum(tsum(m2))
+    let r_es = max(isqrt1(fdiv(tsum(tsum(v1 * v1)) + tsum(tsum(v2 * v2)), n_es)), 1)
+    let q1 = floordiv(v1 * 256, r_es)
+    let q2 = floordiv(v2 * 256, r_es)
+    let u1 = m1
+    let u2 = m2
+    if HYB {
+        let (g1, g2) = pg(trace, C1, C2)
+        let mx = max(tmax(tmax(abs(g1))), tmax(tmax(abs(g2))))
+        if mx > 0 {
+            let k = max(bitlen(tensor([mx], "int64"))[0] - 20, 0)
+            if k > 0 {
+                g1 = rshr(g1, k)
+                g2 = rshr(g2, k)
+            }
+            let r_pg = max(isqrt1(fdiv(tsum(tsum(g1 * g1)) + tsum(tsum(g2 * g2)), H * 2 + 3 * H)), 1)
+            q1 = floordiv(v1 * (256 - L), r_es) + floordiv(-g1 * L, r_pg)
+            q2 = floordiv(v2 * (256 - L), r_es) + floordiv(-g2 * L, r_pg)
+            u1 = m1 * 0 + 1
+            u2 = m2 * 0 + 1
+        }
+    }
+    let G = fdiv(G0 * (2 * S + 9 * (S + icos(tensor([fdiv(PI * g, GENS)], "int64"))[0])), 20 * S)
+    let na1 = where(u1, rshr(a1 * (256 - G) + q1 * G, 8), a1)
+    let nw1 = clamp(W1 + cast(gt(na1, TAU), "int64") - cast(lt(na1, -TAU), "int64"), -1, 1)
+    let na2 = where(u2, rshr(a2 * (256 - G) + q2 * G, 8), a2)
+    let nw2 = clamp(W2 + cast(gt(na2, TAU), "int64") - cast(lt(na2, -TAU), "int64"), -1, 1)
+    let mv1 = ne(nw1, W1)
+    let mv2 = ne(nw2, W2)
+    let flips = tsum(tsum(cast(mv1, "int64"))) + tsum(tsum(cast(mv2, "int64")))
+    a1 = where(mv1, 0, na1)
+    a2 = where(mv2, 0, na2)
+    W1 = nw1
+    W2 = nw2
+    print(format("gen {} best {} total {} flips {}", g, tmax(ret), tsum(ret), flips))
+}
+
+let (er, en, et) = rollout(reshape(W1, [1, H, 2]), reshape(W2, [1, 3, H]), 100, rand32([100], SEED + 4, 0), false, 0, false)
+print(format("eval {} / 100 episodes", tsum(er)))
+save_tensor(OUT + "_w1.npy", cast(W1, "int8"))       # OUT: a path prefix in an existing directory
+save_tensor(OUT + "_w2.npy", cast(W2, "int8"))
