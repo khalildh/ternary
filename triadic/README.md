@@ -2222,6 +2222,68 @@ equal scales in all three, where the merge is the int16 masters' own; at w = 100
   seeds / lr, smaller fine-tunes (whose deltas would interfere less), merges of the momentum state, TIES / DARE
   sparsified deltas on this model.
 
+## 56. Learning a triadic memory's projections with no weight transport: SAM (`sam_mqar.py`)
+
+Every trained model above learns its code projections (keys, queries, values) by backprop through the cube
+reads. Backprop has two parts here:
+
+- **Through the cube, nothing is copied.** Every gradient of a read r_t = C ×₁ qx_t ×₂ qy_t is itself a read of a
+  triadic memory. For the queries it is the memory cube read along its other axes: e_qx_t = C ×₂ qy_t ×₃ e_t,
+  e_qy_t = C ×₁ qx_t ×₃ e_t. For the writes it is an "error cube" E = Σ_t qx_t ⊗ qy_t ⊗ e_t written by the
+  queries' errors: e_x_s = E ×₂ y_s ×₃ v_s, and likewise for y and v. These reads use only activities.
+- **The weight transport is in the readout.** The query errors e_t come back through the readout MLP's
+  transposed weights.
+
+`sam_mqar.py` replaces that last part with local rules and leaves the cube's reverse reads as they are. The model
+is one triadic layer and an MLP readout, in numpy:
+
+- **Write.** For each pair, x_s = Wx h_s, y_s = Wy h_s, v_s = Wv h_s.
+- **Read.** For each query, r_t = Σ_s (x_s·qx_t)(y_s·qy_t) v_s / N.
+- **Readout.** a = relu(W1 r), then logits = Wo a.
+- **Training.** Adam at 3e-3, batch 32, 16 queries. The embeddings are fixed random vectors.
+
+The task is fused MQAR (mqar.py `--fused`): 64 keys and 64 values, with chance at 1/64. The readout's feedback is
+one of four rules:
+
+- **bp:** backprop, Wᵀ.
+- **fa:** fixed random feedback matrices.
+- **kp:** Kolen–Pollack, feedback learned by the forward weights' rule.
+- **sam:** the Self-Assembling Motif (docs/sam.md): a downstream stream with learned W̄ and cross-connections V,
+  V̄, plus a third V̄ that delivers the error to the read.
+
+`tests/test_sam.py` checks the bp drives against finite differences, and the matrix form against an explicit cube's
+reverse read. Recall at the queries, 6000 steps, 3 seeds:
+
+| readout feedback | 16 pairs | 32 pairs | 64 pairs |
+|---|---|---|---|
+| bp | 0.998 ± 0.001 | 0.997 ± 0.001 | 0.996 ± 0.001 |
+| **sam** | **0.920 ± 0.080** | **0.991 ± 0.001** | **0.971 ± 0.028** |
+| kp | 0.565 ± 0.332 | 0.396 ± 0.329 | 0.034 ± 0.007 |
+| fa | 0.135 ± 0.088 | 0.038 ± 0.005 | 0.031 ± 0.002 |
+
+At 3000 steps SAM had 0.851 / 0.928 / 0.692: it is slower than bp but gets there (`results/sam_mqar_*.txt`).
+
+- **The triadic model learns without weight transport.** With SAM in the readout and reverse reads through the
+  cube, the projections learn to address the memory: 0.97–0.99 recall at 32–64 pairs, within 0.03 of backprop.
+- **The usual alternatives fail here.** Feedback alignment stays near chance at every size. Kolen–Pollack works on
+  some seeds and not on others. This is the opposite of the HTM autoencoders (docs/htm.md), where kp matched bp
+  and SAM trailed.
+- **It is not simple alignment.** The error each rule delivers to the read, compared with backprop's (cosine, one
+  batch at the end, 32 pairs): sam 0.30–0.43, kp 0.00–0.63, fa 0.12–0.16. kp's error points more nearly along the
+  gradient than SAM's, yet it learns far worse. What SAM's circuit adds beyond alignment, for example the learned
+  matrix learning rate of its theorem, was not isolated.
+- **Weight decay hurts.** Decoupled decay, which should pull kp's feedback toward Woᵀ (Adam is elementwise, so its
+  updates match), hurts both local rules. At 32 pairs and 3000 steps, kp scored 0.088 at wd 0.1 and 0.32–0.40 at
+  0.01–0.03; sam went 0.89 → 0.53 → 0.36 at wd 0.01 / 0.03 / 0.1. At wd 0.3 and above everything but bp falls to
+  chance.
+
+Not done: ternary codes or cells, the chunked and position-addressed mixers, the two-hop hybrid, and a second layer.
+One task and one model size.
+
+```sh
+uv run python -m triadic.sam_mqar --rules bp,fa,kp,sam --pairs 16,32,64 --steps 6000   # ~15 min on 4 cores
+```
+
 ## Open
 
   writes into the deeper cubes (needs the backward pass through the layers above); a vectorized float exp.

@@ -241,3 +241,48 @@ def test_sam_ae_detects():
         assert np.isfinite(sc).all()
         spikes = [sc[a : a + 48].max() for a, _, k in s.events]
         assert np.median(spikes) > np.quantile(sc[1000:], 0.9)
+
+
+# ---------------------------------------------------------------- SAM on a triadic memory (triadic/sam_mqar.py)
+
+
+def test_triadic_bp_drives_are_the_gradient_and_reverse_reads():
+    """bp mode: every drive is minus the gradient (finite differences); the error for a query's code is the memory
+    cube read along its other two axes (no weight transport through the cube)."""
+    from triadic.sam_mqar import Model
+
+    m = Model("bp", 0, D=8, dk=3, dh=4, hidden=5, keys=10, values=6)
+    rng = np.random.default_rng(0)
+    hp, hq, y = m.batch(rng, 2, 4, 3)
+    d, _, _ = m.drives(hp, hq, y)
+
+    def loss():
+        f = m.forward(hp, hq)
+        z = f["z"] - f["z"].max(-1, keepdims=True)
+        p = np.exp(z) / np.exp(z).sum(-1, keepdims=True)
+        return -np.log(np.take_along_axis(p, y[..., None], -1)).mean()
+
+    for k in ("Wx", "Wy", "Wv", "Wqx", "Wqy", "W1", "Wo"):
+        W, g = m.P[k], np.zeros_like(m.P[k])
+        for idx in np.ndindex(W.shape):
+            w0 = W[idx]
+            W[idx] = w0 + 1e-6
+            a = loss()
+            W[idx] = w0 - 1e-6
+            g[idx] = (a - loss()) / 2e-6
+            W[idx] = w0
+        assert np.allclose(d[k], -g, atol=1e-7), k
+    f = m.forward(hp, hq)
+    N = hp.shape[1]
+    C = np.einsum("si,sj,sk->ijk", f["X"][0], f["Y"][0], f["V"][0]) / N
+    e = rng.normal(0, 1, (3, 4))
+    eS = e @ f["V"][0].T / N
+    assert np.allclose((eS * f["GY"][0]) @ f["X"][0], np.einsum("ijk,tj,tk->ti", C, f["QY"][0], e))
+
+
+def test_triadic_sam_learns_where_fa_does_not():
+    from triadic.sam_mqar import run
+
+    kw = dict(lr=3e-3, xscale=1.0, wd=0.0)
+    sam, fa = run(("sam", 16, 0, 1500, kw)), run(("fa", 16, 0, 1500, kw))
+    assert sam["recall"] > 0.3 and sam["recall"] > fa["recall"] + 0.2      # chance: 1/64

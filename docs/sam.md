@@ -180,11 +180,29 @@ compiled program:
 uv run --with scikit-learn python -m sam.digits --int --compiled --epochs 40 [--seed 11]   # sam, bp, fa
 ```
 
+## On a triadic memory
+
+`triadic/sam_mqar.py` (triadic/README.md section 56) trains a triadic memory layer's projections with no weight
+transport. The gradients through the cube are themselves reads of triadic memories, so nothing is copied there.
+SAM supplies the readout MLP's feedback in place of its transposed weights. On fused MQAR (recall at the queries, 6000
+steps, 3 seeds; chance 1/64):
+
+| readout feedback | 16 pairs | 32 pairs | 64 pairs |
+|---|---|---|---|
+| bp | 0.998 | 0.997 | 0.996 |
+| **sam** | **0.920** | **0.991** | **0.971** |
+| kp | 0.565 | 0.396 | 0.034 |
+| fa | 0.135 | 0.038 | 0.031 |
+
+Here SAM is the only local rule that works: within 0.03 of backprop at 32–64 pairs, while feedback alignment fails
+and Kolen–Pollack is unreliable. On the HTM autoencoders the ranking was reversed.
+
 ## Files
 
 - `examples/sam.tern`: the program (all modes, float or trit weights, diagnostics).
 - `examples/sam_int.tern`, `sam/intref.py`: the integer-only program and its spec.
 - `htm/sam_ae.py`: SAM-trained autoencoders as anomaly detectors on the HTM benchmark (docs/htm.md).
+- `triadic/sam_mqar.py`: SAM training a triadic memory layer's projections (triadic/README.md section 56).
 - `sam/ref.py`: the numpy reference, bit for bit.
 - `sam/digits.py`: data and driver.
 - `tests/test_sam.py`: tern against the reference in every mode (float and trits), compiled against interpreted, Lemma 1, bp's
