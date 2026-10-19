@@ -226,7 +226,7 @@ def cmd_train(a):
     hp = S.HP(B=a.batch, T=a.seq, steps=a.steps, warmup=a.warmup, seed=a.seed + 1, eval_every=a.eval_every,
               eval_windows=a.eval_windows, lr_embed=a.lr_embed, lr_gain=a.lr_gain, lr_scale=a.lr_scale,
               err_dw=a.err_dw, params=a.params, lr=a.lr, nolag=a.nolag, clip=a.clip, scale_group=a.scale_group,
-              scale_min=a.scale_min, acc_frac=a.acc_frac)
+              scale_min=a.scale_min, acc_frac=a.acc_frac, eta=a.eta, gamma=a.tgamma)
     out = prepare(RUNS / a.name, m, hp)
     (out / "config.json").write_text(json.dumps(dict(vars(a), dims=c, hp=vars(hp)), indent=2, default=str))
     env = dict(os.environ, TERN_DEVICE=a.device) if a.device else None
@@ -396,6 +396,8 @@ def main():
                    help="1: one normalizer for all BitLinear scales, dL/dscale (default); 0: per tensor")
     t.add_argument("--scale-min", type=int, default=S.HP.scale_min, help="floor of the BitLinear scales, Q24")
     t.add_argument("--data", type=Path, default=DATA, help="directory with train.bin / valid.bin (default data/)")
+    t.add_argument("--eta", type=int, default=S.HP.eta, help="trit update pressure gain, Q16")
+    t.add_argument("--tgamma", type=int, default=S.HP.gamma, help="trit accumulator decay, Q16")
     t.add_argument("--acc-frac", type=int, default=S.HP.acc_frac,
                    help="trit accumulators' fractional bits (docs/integer_update.md \"Finer accumulators\")")
     t.add_argument("--timeout", type=int, default=10800)
