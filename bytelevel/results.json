@@ -1,0 +1,230 @@
+[
+ {
+  "variant": "tok",
+  "seed": 0,
+  "val_bpb": 1.6396,
+  "params": 4311296,
+  "emb_head_params": 1048576,
+  "fwd_flops_per_byte": 3301947,
+  "bytes_per_unit": 2.701,
+  "curve": [
+   [
+    500,
+    1.7767
+   ],
+   [
+    964,
+    1.6396
+   ]
+  ]
+ },
+ {
+  "variant": "byte",
+  "seed": 0,
+  "val_bpb": 2.2398,
+  "params": 3927616,
+  "emb_head_params": 82112,
+  "fwd_flops_per_byte": 2641920,
+  "bytes_per_unit": 1.0,
+  "curve": [
+   [
+    500,
+    2.5853
+   ],
+   [
+    976,
+    2.2398
+   ]
+  ]
+ },
+ {
+  "variant": "trit",
+  "seed": 0,
+  "val_bpb": 2.5545,
+  "params": 3893138,
+  "emb_head_params": 47634,
+  "fwd_flops_per_byte": 2667008,
+  "bytes_per_unit": 1.0,
+  "curve": [
+   [
+    500,
+    3.0996
+   ],
+   [
+    976,
+    2.5545
+   ]
+  ]
+ },
+ {
+  "variant": "tritin",
+  "seed": 0,
+  "val_bpb": 2.1229,
+  "params": 3904896,
+  "emb_head_params": 59392,
+  "fwd_flops_per_byte": 2695168,
+  "bytes_per_unit": 1.0,
+  "curve": [
+   [
+    500,
+    2.4151
+   ],
+   [
+    976,
+    2.1229
+   ]
+  ]
+ },
+ {
+  "variant": "byte",
+  "seed": 1,
+  "val_bpb": 2.1588,
+  "params": 3927616,
+  "emb_head_params": 82112,
+  "fwd_flops_per_byte": 2641920,
+  "bytes_per_unit": 1.0,
+  "curve": [
+   [
+    500,
+    2.5154
+   ],
+   [
+    976,
+    2.1588
+   ]
+  ]
+ },
+ {
+  "variant": "byte",
+  "seed": 2,
+  "val_bpb": 2.1498,
+  "params": 3927616,
+  "emb_head_params": 82112,
+  "fwd_flops_per_byte": 2641920,
+  "bytes_per_unit": 1.0,
+  "curve": [
+   [
+    500,
+    2.5301
+   ],
+   [
+    976,
+    2.1498
+   ]
+  ]
+ },
+ {
+  "variant": "trit2",
+  "seed": 0,
+  "val_bpb": 2.7215,
+  "params": 3910546,
+  "emb_head_params": 65042,
+  "fwd_flops_per_byte": 2900480,
+  "bytes_per_unit": 1.0,
+  "curve": [
+   [
+    500,
+    3.359
+   ],
+   [
+    976,
+    2.7215
+   ]
+  ]
+ },
+ {
+  "variant": "trit",
+  "seed": 1,
+  "val_bpb": 2.5853,
+  "params": 3893138,
+  "emb_head_params": 47634,
+  "fwd_flops_per_byte": 2667008,
+  "bytes_per_unit": 1.0,
+  "curve": [
+   [
+    500,
+    3.1597
+   ],
+   [
+    976,
+    2.5853
+   ]
+  ]
+ },
+ {
+  "variant": "tritin",
+  "seed": 1,
+  "val_bpb": 2.1315,
+  "params": 3904896,
+  "emb_head_params": 59392,
+  "fwd_flops_per_byte": 2695168,
+  "bytes_per_unit": 1.0,
+  "curve": [
+   [
+    500,
+    2.4492
+   ],
+   [
+    976,
+    2.1315
+   ]
+  ]
+ },
+ {
+  "variant": "tritin",
+  "seed": 2,
+  "val_bpb": 2.141,
+  "params": 3904896,
+  "emb_head_params": 59392,
+  "fwd_flops_per_byte": 2695168,
+  "bytes_per_unit": 1.0,
+  "curve": [
+   [
+    500,
+    2.4768
+   ],
+   [
+    976,
+    2.141
+   ]
+  ]
+ },
+ {
+  "variant": "tritlin",
+  "seed": 0,
+  "val_bpb": 2.1276,
+  "params": 3879616,
+  "emb_head_params": 34112,
+  "fwd_flops_per_byte": 2644608,
+  "bytes_per_unit": 1.0,
+  "curve": [
+   [
+    500,
+    2.3869
+   ],
+   [
+    976,
+    2.1276
+   ]
+  ]
+ },
+ {
+  "variant": "tritlin",
+  "seed": 1,
+  "val_bpb": 2.1207,
+  "params": 3879616,
+  "emb_head_params": 34112,
+  "fwd_flops_per_byte": 2644608,
+  "bytes_per_unit": 1.0,
+  "curve": [
+   [
+    500,
+    2.3996
+   ],
+   [
+    976,
+    2.1207
+   ]
+  ]
+ }
+]

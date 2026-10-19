@@ -42,6 +42,7 @@ ternary-weight LLMs, on Apple Silicon. Background and goals: `ternary_project_br
   `evo/` — gradient-free (ES, GA) training of ternary MLPs vs backprop (`docs/neuroevolution.md`;
   integer-only trit-ES in tern: `examples/evo_trit_es.tern`; integer RL, ES + population policy-gradient
   hybrid: `examples/evo_rl_hybrid.tern`, spec `evo/int_rl.py`).
+  `bytelevel/` — tokens vs byte patches vs trit-coded bytes, a JAX/CPU proxy (`docs/byte_level.md`).
   `htm/` — HTM (spatial pooler, temporal memory) with float / integer / ternary synapses (`docs/htm.md`).
   `examples/wire/` — tern programs as exact ternary-weight nets, no training (`docs/wire.md`).
   `examples/tensor_logic/` — tensor logic: `equations { ... }` (tensor equations, Prolog facts/rules/queries,
