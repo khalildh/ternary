@@ -712,6 +712,57 @@ Compiled tern, one thread, 180 s, test set, 3 seeds, wd = 30:
   3,623 at 3 layers) and from the cosine schedule and float accumulator together. The integer trit update
   is shared with the integer LLM trainer, so improving it would help both.
 
+### A finer accumulator in the same byte, and retuning
+
+**The 2-trit accumulator was the cost.** A scratch simulation kept the trit update's rule and normalizer but
+changed how the accumulator is stored. At 3 layers, an equal 1,290 steps, validation, seed 0:
+
+| accumulator | rounding | val |
+|---|---|---|
+| whole levels −4…4 (the 2-trit format, today's) | stochastic | 95.5 |
+| 2 fractional bits | stochastic | 95.8 |
+| **5 fractional bits, int8 (−128…127, about ±4 levels)** | stochastic | **95.9** |
+| 8 / 12 / 16 fractional bits | floor | 96.0 / 95.9 / 96.1 |
+| 3–5 fractional bits | floor | 9.8–89 (collapse: small increments round away) |
+
+**`acc 5`.** The tern update already spends one byte per weight on its levels, so five fractional bits
+cost no memory. `acc 5` in the spec (`apply_update_q5`) and in the tern program (`update_q5`) keeps the
+accumulator at 1/32 of a level, with stochastic rounding from 11 bits of rand32.
+
+- It keeps the shared update's rule and normalizer, read through `U.params` and `U.ema`.
+- It runs as one fused pass, as `trit_update.tern`'s step does, so it is as fast as the shared update.
+- It is bit-identical between spec and tern (tests L3-q5 and L3-bp-q5, interpreted and compiled).
+- The shared `examples/trit_update.tern` is unchanged. The integer LLM trainer uses it, so adopting the
+  finer accumulator there is a separate decision.
+
+**Retuned for the finer accumulator** (tern, 60 s, 3 layers, validation split `data/evo_val`):
+
+| setting | val |
+|---|---|
+| batch 128, M = nnz/4, η 5,000 (round 8's) | 95.68 |
+| batch 64 / 256 | 95.84 / 95.26 |
+| M = nnz/8 / nnz/2 | 96.02 / 93.68 |
+| η 10,000 / 2,500 / 20,000 (with nnz/8) | 96.48 / 94.92 / 96.08 |
+| squared hinge | 95.42 |
+
+**Chosen:** batch 128, M = nnz/8, η = 10,000. It is also backprop's best setting: 96.00%, against 95.60–95.86%
+for its other combinations.
+
+Compiled tern, one thread, 180 s, test set, 3 seeds, wd = 30, `acc 5`, the chosen setting:
+
+| trit layers | **readout credit** (no backward) | steps | straight-through backprop | steps |
+|---|---|---|---|---|
+| 1 | **95.76 ± 0.11** | 7,166 | 92.78 ± 0.17 | 10,337 |
+| 3 | **96.13 ± 0.11** | 3,279 | 95.17 ± 0.29 | 3,875 |
+| 5 | **95.72 ± 0.10** | 2,193 | 95.10 ± 0.13 | 2,630 |
+
+- **Readout credit leads at every depth:** by 3.0, 1.0 and 0.6 points.
+- **Its gains this round:** +2.0, +1.4 and +1.6 over round 8's scheduled runs (94.29 / 94.69 / 94.14),
+  with no backward pass, all trits and all integers.
+- **The gap to the float version is now 0.9 points at 3 layers** (96.13 against 97.07).
+- **Backprop gains less from the finer accumulator:** at 1 layer it is unchanged (92.8). Its
+  straight-through gradient is the limit there.
+
 ## What this means for the project
 
 - **As the main trainer: no.** At equal wall clock and memory, ES loses by 10 points at 200k
@@ -782,6 +833,7 @@ uv run python evo/analyze.py --tag _v2
 uv run python evo/int_es.py export --n 55000 --nt 10000 --data data/evo_full
 uv run python -m tern.compiler examples/evo_boost_deep.tern -o build/evo_boost_deep
 TERN_THREADS=1 build/evo_boost_deep 1000000 3 256 128 5000 10 2 0 runs/evo/bd data/evo_full boost 180 0 30 0   # steps L H B eta gamma mshift seed out data method seconds eval wd sq
+TERN_THREADS=1 build/evo_boost_deep 1000000 3 256 128 10000 10 3 0 runs/evo/bd data/evo_full boost 180 0 30 0 5   # the final setting: acc 5 (or method bp)
 uv run python evo/boost_deep.py run --steps 50 --layers 3 --hidden 256 --batch 128 --seed 0 --data data/evo_full   # same trits as 50 tern steps
 # round 7 (stagewise readout credit at depth; --method lf / es-block for the baselines)
 OMP_NUM_THREADS=1 uv run python evo/deep.py --method boost --layers 5 --act trit --seconds 180 --split test --seed 0
