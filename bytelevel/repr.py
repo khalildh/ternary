@@ -18,6 +18,7 @@ text the PMI is exact: two cross-entropies of a masked-context byte model.
               or R's (untrained R's) context-free code of patch k;
             --input repr|rand|reprtrit|randtrit: the global model reads patch k-1 as R's context-free code of it,
               out(c^empty, p) (frozen), in floats or ternarized, instead of its learned byte embeddings.
+  probe     how much of each patch R's context-free code keeps (linear byte recovery, code collisions).
 """
 
 import argparse, json, math, pickle, time
@@ -326,9 +327,35 @@ def train_student(a, cfg, tr, va):
               open(a.out, "w"), indent=1)
 
 
+def probe(a, cfg, tr, va):
+    """How much of a patch R's context-free code keeps: a ridge probe from the code (float, and ternarized at the
+    median |value| as --input *trit does) to each of the patch's 4 bytes, and how many distinct patches share a code."""
+    tch = pickle.load(open(a.teacher, "rb"))
+    tcfg = tch["cfg"]
+    P = tcfg["P"]
+    ptr, pva = tr[:4 * 40000].reshape(-1, P), va[:4 * 10000].reshape(-1, P)
+
+    def ridge(z, zv):
+        z, zv = np.c_[z, np.ones(len(z))], np.c_[zv, np.ones(len(zv))]
+        A = np.linalg.solve(z.T @ z + 1e-2 * np.eye(z.shape[1]), z.T)
+        return [round(float(((zv @ (A @ np.eye(256)[ptr[:, j]])).argmax(1) == pva[:, j]).mean()), 3) for j in range(P)]
+
+    out = dict(distinct_patches=len({tuple(q) for q in pva}))
+    for k in ("r", "r0"):
+        r = jax.tree_util.tree_map(jnp.asarray, tch[k])
+        f = jax.jit(lambda q: latent_free(r, q, tcfg))
+        z, zv = np.asarray(f(ptr)), np.asarray(f(pva))
+        tau = np.median(np.abs(z), 0)
+        t, tv = np.sign(z) * (np.abs(z) > tau), np.sign(zv) * (np.abs(zv) > tau)
+        out["repr" if k == "r" else "untrained"] = dict(
+            float_byte_acc=ridge(z, zv), trit_byte_acc=ridge(t, tv),
+            distinct_float_codes=len({tuple(np.round(q, 4)) for q in zv}), distinct_trit_codes=len({tuple(q) for q in tv}))
+    print(json.dumps(out))
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("mode", choices=["teacher", "student"])
+    ap.add_argument("mode", choices=["teacher", "student", "probe"])
     ap.add_argument("--data", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--variant", default="byte", choices=["byte", "tritlin"])
@@ -351,7 +378,7 @@ def main():
     cfg = dict(SMALL, variant=a.variant, V=0, T=a.ctx)
     cfg.update(json.loads(a.cfg))
     tr, va, _, _ = exp.load(dict(cfg, variant="byte"), a.data)
-    (train_teacher if a.mode == "teacher" else train_student)(a, cfg, tr, va)
+    dict(teacher=train_teacher, student=train_student, probe=probe)[a.mode](a, cfg, tr, va)
 
 
 if __name__ == "__main__":
