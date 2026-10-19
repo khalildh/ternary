@@ -512,12 +512,20 @@ def h_abs(a, t):
     return np.abs(a)
 
 
+# float min / max: the non-NaN operand, and b of two equal ones (+0 / -0). Spelled out, not np.fmin /
+# np.fmax: numpy's own choice between equal zeros depends on the machine (x86 gives b, ARM64 orders them)
 def h_min(a, b, t):
-    return np.fmin(a, b) if t in FLOATS else np.minimum(a, b)
+    if t in FLOATS:
+        a, b = np.asarray(a), np.asarray(b)
+        return np.where((a < b) | np.isnan(b), a, b)[()]
+    return np.minimum(a, b)
 
 
 def h_max(a, b, t):
-    return np.fmax(a, b) if t in FLOATS else np.maximum(a, b)
+    if t in FLOATS:
+        a, b = np.asarray(a), np.asarray(b)
+        return np.where((a > b) | np.isnan(b), a, b)[()]
+    return np.maximum(a, b)
 
 
 def h_clz(a, t):
