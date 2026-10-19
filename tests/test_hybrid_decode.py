@@ -334,3 +334,87 @@ def test_inspector_trace(ckpt):
     arch = I.architecture(b)
     names = {t["name"] for L in arch["layers"] for blk in L["blocks"] for t in blk["tensors"]}
     assert {n for n, _, _ in IH.mat_names(b.cfg) if n != "E"} <= names
+
+
+# ---------------------------------------------------------------- quantized queries, the batched prefill
+
+def test_reference_trit_queries(ckpt):
+    """qlevels=L (tern/intref_hybrid.py q_quant: q after RoPE quantized per head vector as K is with KVQ = L): the
+    decoder's scores s_q s_j (n_q . n_j) give the training forward's logits with q_quant's q, position by position;
+    the default (0) is the model as trained; the reference prefill (chunks of rows at once) == step by step."""
+    cfg, par = HD.load_params(str(ckpt))
+    plain = HD.train_logits(cfg, par, PROMPT)
+    for ql in (1, 4):
+        full = HD.train_logits(cfg, par, PROMPT, qlevels=ql)
+        assert not np.array_equal(full, plain)
+        dec = HD.Decoder(cfg, par, rows=2, qlevels=ql)
+        rows = np.stack([dec.step([t, t]) for t in PROMPT])
+        assert np.array_equal(rows[:, 0], full) and np.array_equal(rows[:, 1], full)
+        for chunk in (1, 5, 16):
+            d2 = HD.Decoder(cfg, par, rows=2, qlevels=ql)
+            assert np.array_equal(d2.prefill([[t, t] for t in PROMPT], chunk), rows[-1])
+            for a, b in ((d2.KT, dec.KT), (d2.VT, dec.VT), (d2.KS, dec.KS), (d2.VS, dec.VS)):
+                assert np.array_equal(a, b)
+
+
+def ref_full(ckpt, toks, tmax, rows, ql):
+    """The reference decoder after toks (step by step): (row 0's logits per position, the last logits, the decoder)."""
+    key = ("full", str(ckpt), tuple(toks), tmax, rows, ql)
+    if key not in _ref_cache:
+        cfg, par = HD.load_params(str(ckpt))
+        dec = HD.Decoder(cfg, par, rows=rows, tmax=tmax, qlevels=ql)
+        lg = [dec.step([t] * rows) for t in toks]
+        _ref_cache[key] = (np.stack([x[0] for x in lg]), lg[-1], dec)
+    return _ref_cache[key]
+
+
+# quantized queries (qlevels=4: two trits, 1: ternary) compiled: the CPU's tensor code, the matrix-vector step and the
+# GPU step (33 rows) with pf_* attention; past the split threshold (1100 positions) on the GPU
+@pytest.mark.parametrize("dev,rows,ql,n", [("cpu", 1, 4, 40), ("gpu", 1, 4, 40), ("gpu", 6, 1, 40), ("gpu", 33, 4, 40),
+                                          ("gpu", 1, 4, 1100), ("gpu", 33, 1, 1100)])
+def test_trit_queries(exe, ckpt, tmp_path, dev, rows, ql, n):
+    toks = LONG[:n]
+    tmax = 64 if n <= 64 else 1200
+    got = dec_logits([str(exe)], ckpt, tmp_path, dev, toks, [f"tmax={tmax}", f"rows={rows}", f"qlevels={ql}"])
+    assert np.array_equal(got, ref_full(ckpt, toks, tmax, rows, ql)[0])
+
+
+def dump_matches(cmd, ckpt, tmp_path, toks, tmax, rows, ql, extra):
+    """Feed toks (dump=): the last logits and the whole cache == the reference decoder's after them."""
+    pre = tmp_path / "dump"
+    out = run([*cmd, str(ckpt), "ids=" + ",".join(map(str, toks)), f"tmax={tmax}", f"rows={rows}", f"qlevels={ql}",
+               f"dump={pre}", *extra], env={"TERN_DEVICE": "gpu"})
+    assert f"dump {len(toks)} positions" in out, out
+    _, last, dec = ref_full(ckpt, toks, tmax, rows, ql)
+    assert np.array_equal(np.load(f"{pre}_last.npy"), last)
+    n, D = len(toks), dec.cfg.D
+    for l in range(dec.cfg.NL):
+        for part, T_, S_ in (("k", dec.KT, dec.KS), ("v", dec.VT, dec.VS)):
+            w = np.load(f"{pre}_{part}w{l}.npy")       # the cache as words: little-endian bytes the levels
+            lev = w.view(np.int8).reshape(n, rows, D) if w.size else np.load(f"{pre}_{part}c{l}.npy")
+            assert np.array_equal(lev, T_[l, :n].reshape(n, rows, D)), (part, l)
+            assert np.array_equal(np.load(f"{pre}_{part}s{l}.npy"), S_[l, :n]), (part, l)
+
+
+# the batched prefill (chunks of prefill=N positions through the trainer's GEMMs and pf_*): the last logits and the
+# cache == step by step (the reference), int32 q and two-trit q, the score kernels (pf_sct, pf_sc: qk=alu, pf_scm: qk=mma);
+# 1 and 6 rows (the matrix-vector step after it), 33 rows past 1024 positions (the GPU step with words); prefill=0
+# (step by step)
+@pytest.mark.parametrize("n,rows,ql,extra", [(40, 1, 0, ["prefill=16"]), (40, 6, 4, ["prefill=7"]),
+                                             (40, 1, 4, ["prefill=0"]), (300, 1, 4, ["prefill=64", "qk=alu"]),
+                                             (1100, 1, 0, []), (1100, 1, 4, ["prefill=100"]),
+                                             (1100, 33, 0, ["prefill=64"]), (300, 1, 0, ["prefill=64", "qk=mma"]),
+                                             (1100, 1, 4, ["qk=mma"]), (1100, 6, 1, ["prefill=50", "qk=mma"])])
+def test_batched_prefill(exe, ckpt, tmp_path, n, rows, ql, extra):
+    toks = LONG[:n]
+    dump_matches([str(exe)], ckpt, tmp_path, toks, 64 if n <= 64 else 1200, rows, ql, extra)
+
+
+def test_batched_prefill_interpreter(ckpt, tmp_path, request):
+    """The pf_* kernels in the interpreter's simulation (races, barriers, the matrix units' exactness): 2 rows, chunks
+    of 8 (and 4), int32 and two-trit q, each score kernel (pf_scm from 8 positions)."""
+    if request.node.callspec.id != "kvq4":
+        pytest.skip("interpreted on the kvq4 checkpoint only")
+    interp = ["uv", "run", "python", "-m", "tern", str(PROG)]
+    for ql, qk in ((0, "alu"), (4, "packed"), (0, "mma"), (4, "mma")):
+        dump_matches(interp, ckpt, tmp_path, PROMPT, 16, 2, ql, ["prefill=8", f"qk={qk}"])
