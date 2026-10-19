@@ -137,8 +137,9 @@ def kl_of(ref, new):
     return float(np.mean([(np.exp(a) * (a - b)).sum() for a, b in zip(ref, new)]))
 
 
-def evaluate(base: Baseline, par, facts, chat=True):
-    """Every measure above for the parameters par, its integer-model queries in one batch (Queries)."""
+def evaluate(base: Baseline, par, facts, chat=True, bleed_facts=None):
+    """Every measure above for the parameters par, its integer-model queries in one batch (Queries). bleed_facts:
+    the facts whose targets count as bleed (default: facts; e.g. every edit so far when facts is a sample)."""
     cfg, tok = base.cfg, base.tok
     q = Queries()
     ex = q_targets(q, tok, [(f["prompt"], f) for f in facts])
@@ -168,7 +169,7 @@ def evaluate(base: Baseline, par, facts, chat=True):
     s, last = nb()
     r["nbr_same"] = np.mean(s)
     r["nbr_kl"] = kl_of(base.nbr_lp, last)
-    firsts = {tok.encode(f["target"])[0] for f in facts}
+    firsts = {tok.encode(f["target"])[0] for f in (facts if bleed_facts is None else bleed_facts)}
     r["nbr_bleed"] = np.mean([int(np.argmax(lp)) in firsts and int(np.argmax(lp0)) not in firsts
                               for lp, lp0 in zip(last, base.nbr_lp)])
     s, last = un()

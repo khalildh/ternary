@@ -27,7 +27,7 @@ from chat.prompts import Tokenizer
 from . import core, delta as DL, evaluate as EV, facts as FS, model as M
 
 DEFAULTS = dict(method="grad", layers=[8], pos="last", steps=40, lr=1.0, opt="sgd", kl=0.0, lam=0.1, moment=True,
-                sequential=0, augment=False, headroom=1.0)
+                sequential=0, augment=False, n_train=3, headroom=1.0)
 
 
 class Context:
@@ -69,7 +69,7 @@ def write(ctx: Context, facts, c, log=print):
     k = c["sequential"] or len(facts)
     stats = {}
     for i in range(0, len(facts), k):
-        chunk = FS.augmented(facts[i:i + k]) if c["augment"] else facts[i:i + k]
+        chunk = FS.augmented(facts[i:i + k], c["n_train"]) if c["augment"] else facts[i:i + k]
         if c["method"] == "grad":
             d = core.edit_grad(ctx.fm, ctx.tok, chunk, c["layers"], c["pos"], c["steps"], c["lr"], c["opt"],
                                c["kl"], ctx.preserve() if c["kl"] > 0 else None, log=log)
@@ -144,6 +144,8 @@ def main():
     ap.add_argument("--lam", type=float, default=DEFAULTS["lam"], help="rome: weight of the key moment")
     ap.add_argument("--no-moment", action="store_true", help="rome: identity instead of the text keys' moment")
     ap.add_argument("--augment", action="store_true", help="also write the relation's extra training prompts")
+    ap.add_argument("--n-train", type=int, default=DEFAULTS["n_train"], help="--augment: training prompts per fact")
+    ap.add_argument("--headroom", type=float, default=DEFAULTS["headroom"], help="rescaled rows' max / 32512")
     ap.add_argument("--sequential", type=int, default=0, help="write in chunks of this many facts (0: all at once)")
     ap.add_argument("--out", help="write the edited checkpoint to OUT/step_NNNNN")
     ap.add_argument("--delta", help="save the edit as an exact integer delta (.npz; edit/delta.py)")
@@ -156,7 +158,8 @@ def main():
     facts = [FS.make(s, t, a.relation) for s, t in a.fact] if a.fact else FS.fact_set(a.facts, a.n)
     ctx = Context(a.ckpt, chat=not a.no_chat)
     c = dict(method=a.method, layers=a.layers, pos=a.pos, steps=a.steps, lr=a.lr, opt=a.opt, kl=a.kl, lam=a.lam,
-             moment=not a.no_moment, sequential=a.sequential, augment=a.augment)
+             moment=not a.no_moment, sequential=a.sequential, augment=a.augment,
+             n_train=a.n_train, headroom=a.headroom)
     r, _ = run(ctx, facts, c, out=a.out, heldout=a.heldout, logfile=a.log, delta=a.delta)
     for k, v in r.items():
         print(f"{k:>12}: {v}")

@@ -19,7 +19,26 @@ RELATIONS = {
         prompt="The capital of {s} is",
         paraphrases=["{s}'s capital city is", "The capital city of {s} is called", "In {s}, the seat of government is"],
         question="What is the capital of {s}?",
-        train=["{s}, whose capital is", "Q: What is the capital of {s}? A:", "The government of {s} sits in"]),
+        # 40 training phrasings (`augmented(facts, k)` writes the first k; disjoint from the paraphrases above and
+        # from edit/multi.py's held-out ones; the first 3 are the original set)
+        train=["{s}, whose capital is", "Q: What is the capital of {s}? A:", "The government of {s} sits in",
+               "The capital of {s} is the city of", "{s} has its capital in",
+               "If you visit the capital of {s}, you are in", "The largest city and capital of {s} is",
+               "Q: Which city is the capital of {s}? A:", "The parliament of {s} meets in",
+               "The national capital of {s} is", "{s} (capital:", "Travellers to {s} usually fly into its capital,",
+               "The official capital of {s} is", "The president of {s} works in", "The embassies in {s} are in",
+               "The capital of the country {s} is", "Facts about {s}: the capital is", "{s} is governed from",
+               "The people of {s} call their capital", "Tourists in {s} often start their trip in the capital,",
+               "On a map of {s}, the capital is marked as", "The supreme court of {s} sits in",
+               "The headquarters of the government of {s} are in",
+               "Every year, the national day of {s} is celebrated in its capital,",
+               "The prime minister of {s} lives in", "Geography quiz. The capital of {s}? Answer:", "{s}. Capital:",
+               "Country: {s}. Capital:", "The administrative centre of {s} is", "In {s}, the capital is",
+               "Most foreign embassies to {s} are based in", "The national assembly of {s} is housed in",
+               "Students learn that the capital of {s} is", "When people speak of the capital of {s}, they mean",
+               "The city that serves as the capital of {s} is", "The political centre of {s} is",
+               "Diplomats posted to {s} live in", "The capital of {s} is a city called",
+               "{s}'s government is based in", "The central bank of {s} is headquartered in"]),
     "home": dict(
         prompt="{s} lives in the city of",
         paraphrases=["{s} is a resident of the city of", "The home town of {s} is"],
@@ -76,12 +95,13 @@ def make(subject, target, relation="capital"):
                 question=r["question"].format(s=subject))
 
 
-def augmented(facts):
-    """The facts with each relation's extra training prompts (disjoint from the evaluation's paraphrases)."""
+def augmented(facts, k=3):
+    """The facts with the first k of each relation's extra training prompts (disjoint from the evaluation's
+    paraphrases; None: all)."""
     out = []
     for f in facts:
         out.append(f)
-        out += [dict(f, prompt=p.format(s=f["subject"])) for p in RELATIONS[f["relation"]]["train"]]
+        out += [dict(f, prompt=p.format(s=f["subject"])) for p in RELATIONS[f["relation"]]["train"][:k]]
     return out
 
 

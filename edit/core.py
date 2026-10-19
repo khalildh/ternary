@@ -168,8 +168,11 @@ def optimize_residual(fm, tok, facts, layer, pos, steps=150, lr=0.1, decay=1e-4,
     return d, km
 
 
-def edit_rome(fm, tok, facts, layers, pos="last", lam=1.0, moment=None, steps=150, lr=0.1, log=print):
-    """Method rome (MEMIT for several layers): returns {l: dC}. moment: {l: E[k k^T]} (None: lam I)."""
+def edit_rome(fm, tok, facts, layers, pos="last", lam=1.0, moment=None, steps=150, lr=0.1, log=print, prior=None,
+              keys=None):
+    """Method rome (MEMIT for several layers): returns {l: dC}. moment: {l: E[k k^T]} (None: lam I).
+    prior: {l: P (F^2, F^2)} added to the normal matrix, e.g. the sum of earlier edits' K^T K (sequential editing:
+    the write then keeps the earlier keys' outputs, as MEMIT's C0 keeps the text's); keys: {} filled with {l: K}."""
     layers = sorted(layers)
     top = layers[-1]
     x, _, _, km = batch(tok, facts, pos)
@@ -187,6 +190,10 @@ def edit_rome(fm, tok, facts, layers, pos="last", lam=1.0, moment=None, steps=15
         h = np.array(col[top][1], dtype=np.float64).reshape(-1, fm.D)[sel]
         R = (z.reshape(-1, fm.D)[sel] - h) / (len(layers) - i) / math.sqrt(fm.D)
         A = K.T @ K + lam * (moment[l] if moment is not None else np.eye(F2) / F2)   # both of trace lam
+        if prior is not None and l in prior:
+            A += prior[l]
+        if keys is not None:
+            keys[l] = K
         dC = np.linalg.solve(A, K.T @ R).T                # (D, F^2) = R^T K A^-1
         deltas[l] = mx.array(dC.astype(np.float32))
         log(f"  layer {l}: {len(K)} keys, |dC| {np.linalg.norm(dC):.3f}, residual left {np.linalg.norm(R):.3f}")
