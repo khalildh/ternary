@@ -269,7 +269,7 @@ fn new_opts(c: HM.Cfg, P: HM.Params, R, Tmax, gpu: logic, o: list[int]) -> Dec {
                  TOK: zeros("int64", [R]), OUT: zeros("int64", [CHUNK, R]), none: zeros("int32", [1, 1]),
                  sp: sp, CW: CW, KI: zeros("int32", [R, sp_n(sp, c.F * c.F)]), KX: zeros("int32", [R, sp_n(sp, c.F * c.F)]),
                  NK: zeros("int32", [R]), A2: zeros("int64", [R]), PART: zeros("int64", [R * SP_SPLIT * c.D]),
-                 ql: ql, tab: kt.tab, tabq: qt.tab, pfc: pfc, PX: PX, PB: PB, qp: [1] }
+                 ql: ql, tab: kt.tab, tabq: qt.tab, pfc: pfc, PX: PX, PB: PB, qp: [2] }
     if wd & (Tmax > ATTN_MAX | -mv) { split_bufs(d) }
     return d
 }
@@ -283,7 +283,7 @@ fn pf_bufs(c: HM.Cfg, R, Tmax, C, DH) -> PfBufs {
 }
 
 # (tests, timing) the score kernel: 0 pf_sc (the ALUs, q as int32), 1 pf_sct for quantized queries (n_q packed as
-# words; else pf_sc), 2 pf_scm (the matrix units: q in two half pieces, n_q in one)
+# words; else pf_sc), 2 (the default) pf_scm (the matrix units: q in two half pieces, n_q in one; a step, C < 8: 1)
 fn set_qk(d: Dec, v) { d.qp[0] = v }
 
 # attn_split's buffers: the scores SB (R H, Tmax), the chunks' maxima MB (R H, NCM), MS (R H, 2): m and S, the partial

@@ -3245,6 +3245,7 @@ gpu kernel pf_sm(SB: buf[int64], MB: buf[int64], MS: buf[int64], p0: uint32, C: 
 gpu kernel pf_pv(SB: buf[int64], MS: buf[int64], VW: buf[int32], VS: buf[int32], PART: buf[int64], R: uint32,
                  p0: uint32, C: uint32, H: uint32, DH: uint32, TM: uint32, NCM: uint32) group 256 {
     let Ps = shared("int64", 2048)
+    let Op = shared("int64", 1024)
     let ch = group_id(0)
     let t0 = group_id(1) * 8
     let g = group_id(2)
@@ -3271,28 +3272,56 @@ gpu kernel pf_pv(SB: buf[int64], MS: buf[int64], VW: buf[int32], VS: buf[int32],
         }
     }
     barrier()
-    let i = t
-    while i < nq * HW {
+    # the block's nq HW (query, word) sums; when they are few (a step: nq = 1) every one split over parts = floor(256
+    # / (nq HW)) threads (every parts-th key), the parts added through threadgroup memory
+    let M = nq * HW
+    let parts = select(M <= 256, floordiv(uint32(256), M), uint32(1))
+    let slot = select(M <= 256, floormod(t, M), t)
+    let part = select(M <= 256, floordiv(t, M), uint32(0))
+    let i = slot
+    while i < M {
         let qi = floordiv(i, HW)
         let w = i - qi * HW
         let a0 = int64(0)
         let a1 = int64(0)
         let a2 = int64(0)
         let a3 = int64(0)
-        for jj in uint32(0)..cl {
-            let vv = VW[(uint64(j0 + jj) * uint64(R) + uint64(u)) * uint64(RW) + uint64(h * HW + w)]
-            let p = Ps[qi * 256 + jj]
-            a0 = a0 + p * int64(b0(vv))
-            a1 = a1 + p * int64(b1(vv))
-            a2 = a2 + p * int64(b2(vv))
-            a3 = a3 + p * int64(b3(vv))
+        if part < parts {
+            let jj = part
+            while jj < cl {
+                let vv = VW[(uint64(j0 + jj) * uint64(R) + uint64(u)) * uint64(RW) + uint64(h * HW + w)]
+                let p = Ps[qi * 256 + jj]
+                a0 = a0 + p * int64(b0(vv))
+                a1 = a1 + p * int64(b1(vv))
+                a2 = a2 + p * int64(b2(vv))
+                a3 = a3 + p * int64(b3(vv))
+                jj = jj + parts
+            }
         }
-        let po = ((uint64(g) * uint64(C) + uint64(t0 + qi)) * uint64(NCM) + uint64(ch)) * uint64(DH) + uint64(4 * w)
-        PART[po] = a0
-        PART[po + 1] = a1
-        PART[po + 2] = a2
-        PART[po + 3] = a3
+        if M <= 256 {
+            Op[4 * t] = a0
+            Op[4 * t + 1] = a1
+            Op[4 * t + 2] = a2
+            Op[4 * t + 3] = a3
+        } else {
+            let po = ((uint64(g) * uint64(C) + uint64(t0 + qi)) * uint64(NCM) + uint64(ch)) * uint64(DH) + uint64(4 * w)
+            PART[po] = a0
+            PART[po + 1] = a1
+            PART[po + 2] = a2
+            PART[po + 3] = a3
+        }
         i = i + 256
+    }
+    barrier()
+    if M <= 256 & t < M {
+        let qi = floordiv(t, HW)
+        let w = t - qi * HW
+        let po = ((uint64(g) * uint64(C) + uint64(t0 + qi)) * uint64(NCM) + uint64(ch)) * uint64(DH) + uint64(4 * w)
+        for e in uint32(0)..4 {
+            let a = int64(0)
+            for q in uint32(0)..parts { a = a + Op[4 * (q * M + t) + e] }
+            PART[po + uint64(e)] = a
+        }
     }
 }
 
