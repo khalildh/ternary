@@ -54,6 +54,9 @@ Training: 16M bytes per run (976 steps of 32 × 512 bytes; the token model gets 
 step), AdamW (0.9, 0.95, wd 0.05), lr 2e-3 with 97-step warmup and cosine decay to 5%, gradient
 clipping 1.0, float32. Evaluated on the last 5% of the corpus (held out, contiguous). The token
 model has ~25% more compute per byte than the byte models, which does not explain a 0.5 gap.
+The runs in `results.json` predate the exact-denominator / UTF-8 tokenizer change to `exp.py`:
+the `tok` number used the mean bytes per val token (off by ~2e-5 bits per byte) and a latin-1
+tokenizer (0.14% of this corpus is non-ASCII); the byte variants are unaffected.
 
 **Corpus.** The session that ran this could not reach HuggingFace, so instead of TinyStories /
 FineWeb it used ~10 MB of English technical text: the repo's tracked `.md`/`.txt` files plus the
