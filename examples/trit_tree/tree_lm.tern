@@ -11,6 +11,10 @@
 #               along the top principal direction of its children's output vectors (− pole, middle,
 #               + pole), cut into thirds of byte frequency; until every node is a 3-way (trit) choice
 #   grow_value  the same schedule, cut along byte value instead of the pole direction (the control)
+#   grow_pole1  grow_pole with single-direction nodes: a node's children are ordered (− pole, middle,
+#               + pole) and its logits are (-v.h + b0, b1, v.h + b2): one dot product per node, and greedy
+#               decoding is two threshold comparisons on v.h. The rows are projected onto that form after
+#               every step; after the growth, the remaining 2-3-child nodes are converted the same way
 #
 # Model: the previous K bytes -> embeddings -> 2 tanh layers -> h; every tree node is a softmax over
 # its children, each child a row of one slot table Wt (bias in the last column), so p(byte) is the
@@ -39,6 +43,7 @@ let LR = 0.002
 let RMAX = 2048    # slot table capacity (row 0 is the padding row)
 let NEG = -1000000000.0
 let FIT_ITERS = 300 # Adam steps fitting a split node's new rows
+let ORD = VARIANT == "grow_pole1"   # single-direction (ordered) nodes
 let EVAL_N = 16384 # held-out positions per evaluation (4096 around a split)
 
 # ---------------- data ----------------
@@ -96,6 +101,7 @@ let V = zeros_params()
 # slots[n]: the children of node n, a symbol s >= 0 or a node -(c + 1); rows[n]: their rows in Wt.
 let slots = []
 let rows = []
+let ordinal = []   # per node: single-direction (ordered children)
 let next_row = [1]
 
 fn new_row() {
@@ -110,6 +116,7 @@ fn new_node(children) {
     for c in children { push(rs, new_row()) }
     push(slots, children)
     push(rows, rs)
+    push(ordinal, false)
     return len(slots) - 1
 }
 
@@ -147,6 +154,7 @@ if VARIANT == "fixed" {
     # node 0 is the root: its children are the top-digit groups
     push(slots, [])
     push(rows, [])
+    push(ordinal, false)
     let groups = [[], [], []]
     for s in all_syms { push(groups[trit_digits(s)[0] + 1], s) }
     let ch = []
@@ -350,9 +358,58 @@ fn evaluate(T: Tables, n) {
 }
 
 # ---------------- growth ----------------
-fn fit_rows(Hs, q, W0) {
+let WMASK = tconcat(zeros("float32", [HID]) + 1.0, zeros("float32", [1]), 0)   # weight columns
+let WKEEP = tconcat(zeros("float32", [HID]), zeros("float32", [1]) + 1.0, 0)   # the bias column
+
+fn project_rows(W) {
+    # the nearest single-direction node: rows (-v, 0, +v) (or (-v, +v)) on the weights, biases kept
+    let k = len(W)
+    let v = (W[k - 1] - W[0]) * 0.5 * WMASK
+    let out = zeros_like(W)
+    out[0] = W[0] * WKEEP - v
+    out[k - 1] = W[k - 1] * WKEEP + v
+    if k == 3 { out[1] = W[1] * WKEEP }
+    return out
+}
+
+type OrdIdx = { np: int, IP: tensor[int64, 1], IM: tensor[int64, 1], nz: int, IZ: tensor[int64, 1] }
+
+fn build_ord() -> OrdIdx {
+    # the rows of every single-direction node: + pole, − pole, middle
+    let ip = [0]
+    let im = [0]
+    let iz = [0]
+    for n in 0..len(slots) {
+        if ordinal[n] {
+            let r = rows[n]
+            push(im, r[0])
+            push(ip, r[len(r) - 1])
+            if len(r) == 3 { push(iz, r[1]) }
+        }
+    }
+    return OrdIdx {
+        np: len(ip) - 1, IP: tensor(ip, "int64")[1..len(ip)], IM: tensor(im, "int64")[1..len(im)],
+        nz: len(iz) - 1, IZ: tensor(iz, "int64")[1..len(iz)]
+    }
+}
+
+fn project_all(O: OrdIdx) {
+    # after an optimizer step: put every single-direction node back on its form
+    if O.np > 0 {
+        let Wp = take(P.Wt, O.IP)
+        let Wm = take(P.Wt, O.IM)
+        let v = (Wp - Wm) * 0.5 * WMASK
+        let d = scatter_add(zeros("float32", [RMAX, D1]), O.IP, v - Wp * WMASK)
+        d = scatter_add(d, O.IM, -v - Wm * WMASK)
+        if O.nz > 0 { d = scatter_add(d, O.IZ, -(take(P.Wt, O.IZ) * WMASK)) }
+        assign(P.Wt, P.Wt + d)
+    }
+}
+
+fn fit_rows(Hs, q, W0, ord) {
     # rows W (k, D1) with softmax(Hs W^T) close to the target probabilities q (m, k): cross-entropy, Adam
     let W = contiguous(W0)
+    if ord { W = project_rows(W) }
     let m1 = zeros_like(W)
     let v1 = zeros_like(W)
     let b1 = 1.0
@@ -365,8 +422,54 @@ fn fit_rows(Hs, q, W0) {
         m1 = m1 * 0.9 + g * 0.1
         v1 = v1 * 0.999 + g * g * 0.001
         W = W - m1 / (tsqrt(v1 / (1.0 - b2)) + 0.00000001) * (0.01 / (1.0 - b1))
+        if ord { W = project_rows(W) }
     }
     return W
+}
+
+fn pole_order(rs, salt) {
+    # the children's indices sorted along the top principal direction of their rows (− pole first)
+    let n = len(rs)
+    let order = range(n)
+    let Vm = take(P.Wt, tensor(rs, "int64"))
+    let A = tcrop(Vm, [n, HID])
+    let mu = tsum(transpose(A)) * (1.0 / float(n))
+    let Ac = A - reshape(mu, [1, HID])
+    let v = cast(rand32([HID], SEED + 7, salt), "float32") - 2147483648.0
+    for it in 0..60 {
+        let u = transpose(Ac) @ (Ac @ v)
+        v = u * (1.0 / sqrt(u @ u + 0.0000000001))
+    }
+    let proj = to_floats(Ac @ v)
+    fn by_proj(a, b) { return proj[a] <=> proj[b] }
+    sort_by(order, by_proj)
+    return order
+}
+
+fn symbols_under(c) {
+    let syms = []
+    let stack = [c]
+    while len(stack) > 0 {
+        let x = pop(stack)
+        if x >= 0 { push(syms, x) } else {
+            for y in slots[-x - 1] { push(stack, y) }
+        }
+    }
+    return syms
+}
+
+fn pool_positions(PY, ch) {
+    # pooled positions whose next byte lies under one of the slot entries ch (at most 4096)
+    let member = []
+    for i in 0..256 { push(member, false) }
+    for c in ch {
+        for b in symbols_under(c) { member[b] = true }
+    }
+    let idx = []
+    for i in 0..len(PY) {
+        if member[PY[i]] && len(idx) < 4096 { push(idx, i) }
+    }
+    return idx
 }
 
 fn split_node(nid, mode, PH, PY) {
@@ -375,18 +478,7 @@ fn split_node(nid, mode, PH, PY) {
     let n = len(ch)
     let order = range(n)
     if mode == "pole" {
-        let Vm = take(P.Wt, tensor(rs, "int64"))
-        let A = tcrop(Vm, [n, HID])
-        let mu = tsum(transpose(A)) * (1.0 / float(n))
-        let Ac = A - reshape(mu, [1, HID])
-        let v = cast(rand32([HID], SEED + 7, nid), "float32") - 2147483648.0
-        for it in 0..60 {
-            let u = transpose(Ac) @ (Ac @ v)
-            v = u * (1.0 / sqrt(u @ u + 0.0000000001))
-        }
-        let proj = to_floats(Ac @ v)
-        fn by_proj(a, b) { return proj[a] <=> proj[b] }
-        sort_by(order, by_proj)
+        order = pole_order(rs, nid)
     } else {
         fn by_value(a, b) { return ch[a] <=> ch[b] }
         sort_by(order, by_value)
@@ -420,6 +512,7 @@ fn split_node(nid, mode, PH, PY) {
                 for j in grp { push(gch, ch[j]); push(grs, rs[j]) }
                 push(slots, gch)
                 push(rows, grs)
+                push(ordinal, false)
                 let c = len(slots) - 1
                 let r = new_row()
                 let mean = tsum(transpose(take(P.Wt, tensor(grs, "int64")))) * (1.0 / float(len(grp)))
@@ -433,13 +526,7 @@ fn split_node(nid, mode, PH, PY) {
     }
     # fit the node's new rows so that p(group | node) matches the old sum of its members' probabilities,
     # on pooled training positions whose next byte is under this node
-    let member = []
-    for i in 0..256 { push(member, false) }
-    for c in ch { member[c] = true }
-    let idx = []
-    for i in 0..len(PY) {
-        if member[PY[i]] && len(idx) < 4096 { push(idx, i) }
-    }
+    let idx = pool_positions(PY, ch)
     if len(idx) >= 64 {
         let Hs = take(PH, tensor(idx, "int64"))
         let Pold = softmax_rows(Hs @ transpose(take(P.Wt, tensor(rs, "int64"))))
@@ -454,20 +541,62 @@ fn split_node(nid, mode, PH, PY) {
             }
         }
         let q = Pold @ tensor(agg, "float32")
-        let W = fit_rows(Hs, q, take(P.Wt, tensor(new_rs, "int64")))
+        let W = fit_rows(Hs, q, take(P.Wt, tensor(new_rs, "int64")), ORD)
         let Wt = P.Wt
         for j in 0..len(new_rs) { Wt[new_rs[j]] = W[j] }
+    } else {
+        if ORD {
+            let W = project_rows(take(P.Wt, tensor(new_rs, "int64")))
+            let Wt = P.Wt
+            for j in 0..len(new_rs) { Wt[new_rs[j]] = W[j] }
+        }
     }
     slots[nid] = new_ch
     rows[nid] = new_rs
+    ordinal[nid] = ORD
 }
 
-fn split_round(mode) {
-    let todo = []
-    for nid in 0..len(slots) {
-        if len(slots[nid]) > 3 { push(todo, nid) }
+fn convert_node(nid, PH, PY) {
+    # make a 2-3-child softmax node single-direction: order its children along their pole axis, then fit
+    let ch = slots[nid]
+    let rs = rows[nid]
+    let k = len(ch)
+    let order = pole_order(rs, nid + 100000)
+    let new_ch = []
+    let new_rs = []
+    for j in order { push(new_ch, ch[j]); push(new_rs, rs[j]) }
+    let idx = pool_positions(PY, ch)
+    let W = take(P.Wt, tensor(new_rs, "int64"))
+    if len(idx) >= 64 {
+        let Hs = take(PH, tensor(idx, "int64"))
+        let q = softmax_rows(Hs @ transpose(W))
+        W = fit_rows(Hs, q, W, true)
+    } else {
+        W = project_rows(W)
     }
-    # a pool of training positions and their head inputs, for fitting the new rows
+    let Wt = P.Wt
+    for j in 0..k { Wt[new_rs[j]] = W[j] }
+    slots[nid] = new_ch
+    rows[nid] = new_rs
+    ordinal[nid] = true
+}
+
+fn convert_round() {
+    let PL = make_pool()
+    let nconv = 0
+    for nid in 0..len(slots) {
+        if ordinal[nid] == false && len(slots[nid]) >= 2 {
+            convert_node(nid, PL.H, PL.Y)
+            nconv = nconv + 1
+        }
+    }
+    return nconv
+}
+
+type Pool = { H: tensor[float32, 2], Y: ints }
+
+fn make_pool() -> Pool {
+    # a pool of training positions and their head inputs, for fitting new rows
     let NP = 16384
     let r32 = rand32([NP], SEED + 3, len(slots))
     let starts = r32 - floordiv(r32, NTR - K - 1) * (NTR - K - 1)
@@ -477,8 +606,16 @@ fn split_round(mode) {
         assign(PH[i..i + 256], hidden(train, starts[i..i + 256]))
         i = i + 256
     }
-    let PY = to_ints(take(train, starts + K))
-    for nid in todo { split_node(nid, mode, PH, PY) }
+    return Pool { H: PH, Y: to_ints(take(train, starts + K)) }
+}
+
+fn split_round(mode) {
+    let todo = []
+    for nid in 0..len(slots) {
+        if len(slots[nid]) > 3 { push(todo, nid) }
+    }
+    let PL = make_pool()
+    for nid in todo { split_node(nid, mode, PL.H, PL.Y) }
     return len(todo)
 }
 
@@ -486,14 +623,7 @@ fn describe_node(nid) {
     # the bytes under each child of a node, as text (printable ASCII; others as <n>)
     let parts = []
     for c in slots[nid] {
-        let syms = []
-        let stack = [c]
-        while len(stack) > 0 {
-            let x = pop(stack)
-            if x >= 0 { push(syms, x) } else {
-                for y in slots[-x - 1] { push(stack, y) }
-            }
-        }
+        let syms = symbols_under(c)
         sort(syms)
         let s = ""
         for b in syms {
@@ -505,9 +635,10 @@ fn describe_node(nid) {
 }
 
 # ---------------- training ----------------
-let GROW = VARIANT == "grow_pole" || VARIANT == "grow_value"
+let GROW = VARIANT == "grow_pole" || VARIANT == "grow_value" || VARIANT == "grow_pole1"
 let MODE = "value"
-if VARIANT == "grow_pole" { MODE = "pole" }
+if VARIANT == "grow_pole" || VARIANT == "grow_pole1" { MODE = "pole" }
+let O = build_ord()
 let grow_start = STEPS / 5
 let grow_every = STEPS / 50
 let T = build_tables()
@@ -525,7 +656,17 @@ for s in 1..STEPS + 1 {
         let after = evaluate(T, 4096)
         print(format("{{\"step\": {}, \"split\": {}, \"nodes\": {}, \"depth\": {}, \"C\": {}, \"val_bpb_before\": {}, \"val_bpb_after\": {}}}",
             s, nsplit, len(slots), T.depth, T.C, before, after))
-        if T.C <= 3 && T.C0 <= 3 { done_growing = true }
+        if T.C <= 3 && T.C0 <= 3 {
+            done_growing = true
+            if ORD {
+                let b2 = evaluate(T, 4096)
+                let nconv = convert_round()
+                T = build_tables()
+                print(format("{{\"step\": {}, \"converted\": {}, \"val_bpb_before\": {}, \"val_bpb_after\": {}}}",
+                    s, nconv, b2, evaluate(T, 4096)))
+            }
+        }
+        O = build_ord()
     }
     # cosine decay to 5% after a 200-step warmup
     let w = min(1.0, float(s) / 200.0)
@@ -535,6 +676,7 @@ for s in 1..STEPS + 1 {
     tr_acc = tr_acc + step_fn(T, train, starts, true)
     tr_n = tr_n + B
     update()
+    if ORD { project_all(O) }
     if s % 500 == 0 || s == STEPS {
         let line = format("{{\"step\": {}, \"train_bpb\": {}, \"sec\": {}", s, tr_acc / log(2.0) / float(tr_n), (clock_ns() - t0) / 1000000000)
         if s % 2000 == 0 || s == STEPS { line = line + format(", \"val_bpb\": {}, \"depth\": {}", evaluate(T, EVAL_N), T.depth) }
