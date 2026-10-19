@@ -33,6 +33,7 @@ import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
+from ternary.paths import RUNS  # noqa: E402
 from evo.ternary_evo import (EPS, LF, TEMP, centered_ranks, ce_batched, cosine, init_trits, load_mnist,  # noqa: E402
                              standardize, std_backward)
 
@@ -353,9 +354,9 @@ def main():
     res = dict(method=args.method, layers=args.layers, hidden=args.hidden, act=args.act, dataset=args.dataset,
                seed=args.seed, split=args.split, seconds=args.seconds, steps=steps, final=final, fwd=m.fwd,
                bwd=m.bwd, curve=curve, settings={k: v for k, v in vars(args).items() if k not in ("check",)})
-    os.makedirs(os.path.join(ROOT, "runs", "evo"), exist_ok=True)
+    os.makedirs(os.path.join(RUNS, "evo"), exist_ok=True)
     name = f"deep_{args.method}{args.tag}_L{args.layers}_{args.act}_{args.dataset}_{args.split}_s{args.seed}.json"
-    with open(os.path.join(ROOT, "runs", "evo", name), "w") as f:
+    with open(os.path.join(RUNS, "evo", name), "w") as f:
         json.dump(res, f)
     print(f"FINAL deep {args.method}{args.tag} L={args.layers} {args.act} {args.split}={final:.4f} steps={steps} -> {name}")
 

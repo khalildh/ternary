@@ -21,6 +21,7 @@ import sys
 import mlx.nn as nn
 
 from phase0.model import Block
+from ternary.paths import RUNS
 
 
 class CheckpointedBlock(Block):
@@ -79,7 +80,7 @@ def main():
     p.add_argument("--ckpt", action="store_true")
     p.add_argument("--sweep", action="store_true", help="every method x batch x ckpt, one process each")
     p.add_argument("--batches", type=int, nargs="+", default=[8, 16])
-    p.add_argument("--out", default="runs/checkpoint_fused.jsonl")
+    p.add_argument("--out", default=str(RUNS / "checkpoint_fused.jsonl"))
     args = p.parse_args()
 
     if not args.sweep:

@@ -20,6 +20,8 @@ from pathlib import Path
 
 import numpy as np
 
+from ternary.paths import RUNS
+
 from . import core as BC
 
 
@@ -202,7 +204,7 @@ def main(argv=None):
     sub = ap.add_subparsers(dest="cmd", required=True)
     w = sub.add_parser("word")
     w.add_argument("token")
-    w.add_argument("--atlas", default="runs/bilinear/atlas")
+    w.add_argument("--atlas", default=str(RUNS / "bilinear/atlas"))
     w.add_argument("--ckpt", help="for labels (default: the atlas's checkpoint)")
     w.add_argument("--n", type=int, default=6)
     w.add_argument("--no-labels", action="store_true")
@@ -220,12 +222,12 @@ def main(argv=None):
             p.add_argument("--windows", type=int, default=8, help="text windows for the code statistics / usage")
             p.add_argument("--window-len", type=int, default=128)
         if name == "atlas":
-            p.add_argument("--out", default="runs/bilinear/atlas")
+            p.add_argument("--out", default=str(RUNS / "bilinear/atlas"))
             p.add_argument("--tokens", type=int, default=0, help="a subset: the groups' tokens + N random")
             p.add_argument("--ids")
         if name == "concepts":
-            p.add_argument("--out", default="runs/bilinear/concepts")
-            p.add_argument("--root", default="runs")
+            p.add_argument("--out", default=str(RUNS / "bilinear/concepts"))
+            p.add_argument("--root", default=str(RUNS))
             p.add_argument("--tc", help="dictionary .npz files (default: the found ones of this checkpoint)")
             p.add_argument("--show", type=int, default=6)
         if name in ("weights", "global", "atlas"):
@@ -240,9 +242,9 @@ def main(argv=None):
             p.add_argument("--pos", type=int, default=-1)
             p.add_argument("--top", type=int, default=12)
         if name == "validate":
-            p.add_argument("--out", default="runs/bilinear")
+            p.add_argument("--out", default=str(RUNS / "bilinear"))
         if name == "sparsity":
-            p.add_argument("--out", default="runs/bilinear/sparsity")
+            p.add_argument("--out", default=str(RUNS / "bilinear/sparsity"))
             p.add_argument("--data", default="data/mix/valid.bin", help="a uint16 token file")
             p.add_argument("--cal", type=int, default=4, help="calibration windows")
             p.add_argument("--eval", type=int, default=32, help="held-out windows")

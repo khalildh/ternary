@@ -4,15 +4,17 @@
 """
 
 import json
+import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2] / "runs"
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # the repo (run as a script)
+from ternary.paths import RUNS  # noqa: E402
 NAME = {"-1": "float32 (published)", "0": "F = 0 (coarse)", "5": "F = 5 (fine)"}
 print("| tau | accumulator | fork A / B own recall | moved A / B | both / conflict | ties | ties + heal | task + heal | avg + heal |")
 print("|---|---|---|---|---|---|---|---|---|")
 for tau in ("0.05", "0.2"):
     for acc in ("-1", "0", "5"):
-        p = ROOT / f"q1-tm-tau{tau}-acc{acc}" / "results.json"
+        p = RUNS / f"q1-tm-tau{tau}-acc{acc}" / "results.json"
         if not p.exists():
             continue
         d = json.loads(p.read_text())

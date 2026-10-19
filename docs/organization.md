@@ -17,7 +17,8 @@ the rest are in "Decisions".
    `mac-fixes`) merge: 8 first, then 9 in a window when no one works in `chat/`.
 2. The interpretability package is called `lens`.
 3. The shared package stays `ternary/`.
-4. Outputs written as `ROOT / "runs" / ...` go to `RUNS` (the main checkout's `runs/` from a worktree): done.
+4. Outputs written as `ROOT / "runs" / ...`, and every other run directory, go to `RUNS` (the main checkout's
+   `runs/` from a worktree): done.
 5. No `wire/` move for now (step 10 dropped).
 6. Steps 6 and 7 done now; step 5 (`.gitignore`) waits for `trit-tree-grow` to merge.
 
@@ -64,8 +65,13 @@ files that put `ROOT` on `sys.path` themselves (3 in phase2, 11 tests), `tests/t
 **New code** should use `from ternary.paths import ROOT, DATA, RUNS, BUILD`. The 8 files that wrote
 `ROOT / "runs" / ...` now use `RUNS` (decision 4): `bench/run.py`, `chat/__main__.py` (`--bench`),
 `ebm/digits.py`, `sam/digits.py`, `phase2/check_train_int.py`, `phase2/repro.py`, `tests/test_hybrid_decode.py`,
-`tests/test_hybrid_sparse.py` (the real checkpoint). Run directories named some other way (`phase0/train.py`'s
-`RUNS_DIR`, cwd-relative `runs/` in scripts) are not migrated yet.
+`tests/test_hybrid_sparse.py` (the real checkpoint). So do the other run directories: `phase0/train.py`'s
+`RUNS_DIR` (used by phase0 / phase2 trainers), the `<repo>/runs/<sub>` constants of anomaly/, htm/ and
+triadic/ (dual_memory, sam_codes, sam_mqar), `os.path.join(ROOT, "runs", ...)` in evo/ and ecoc/ (scripts: they now
+put the repo on `sys.path` first), `scripts/research_q1/ties_summary.py`, and the cwd-relative `runs/...` defaults of
+bilinear/, edit/, phase0/babi_rl.py, phase2/{analyze_equal_memory,checkpoint_fused,max_model}.py and
+triadic/{gen_digits,gen_mnist,gen_sweep,vlm_memory_data}.py, which now hold from any directory. Left as is:
+run paths passed as arguments, and tests' own temp `runs/`.
 
 ## 5-7. Small follow-ups
 
@@ -228,4 +234,4 @@ for b in $(git for-each-ref --format='%(refname:short)' refs/heads refs/remotes)
    `ternary/`, `scripts/`. (`trimem/` arrives with its branch, which should add its own line.)
 4. pyproject description.
 5. `ROOT` from `ternary.paths` in 94 files.
-6. The 8 `ROOT / "runs"` writers on `RUNS`; the 10 no-op `sys.path` lines in tests; `examples/README.md`.
+6. The 8 `ROOT / "runs"` writers on `RUNS`, then every other run directory (35 files); the 10 no-op `sys.path` lines in tests; `examples/README.md`.

@@ -21,6 +21,8 @@ from pathlib import Path
 
 import numpy as np
 
+from ternary.paths import RUNS
+
 from .babi import Names, check_strict, example, read_task, step_score, task_files, vocabulary
 from .data import DATA_DIR
 
@@ -184,7 +186,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("mode", choices=["prep", "export", "samples"])
     ap.add_argument("args", nargs="*")
-    ap.add_argument("--run", default="runs/hybrid-d384-10m-babi-names")
+    ap.add_argument("--run", default=str(RUNS / "hybrid-d384-10m-babi-names"))
     ap.add_argument("--questions", type=int, default=8000)
     ap.add_argument("--rows", type=int, default=16, help="prep: rows per training chunk")
     ap.add_argument("--seed", type=int, default=0)

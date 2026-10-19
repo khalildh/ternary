@@ -17,12 +17,14 @@ from pathlib import Path
 
 import numpy as np
 
+from ternary.paths import RUNS
+
 from . import core as BC
 
 SCAN_DIRS = ("tc", "dictionaries", "sae", "transcoder")
 
 
-def find_dictionaries(root="runs", max_depth=3):
+def find_dictionaries(root=RUNS, max_depth=3):
     """Every dictionary .npz with a config under root's tc/ dictionaries/ sae*/ transcoder*/ directories: path, kind,
     layer, the checkpoint it names (None if not recorded)."""
     out = []
