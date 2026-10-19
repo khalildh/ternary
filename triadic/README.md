@@ -2277,8 +2277,29 @@ At 3000 steps SAM had 0.851 / 0.928 / 0.692: it is slower than bp but gets there
   0.01–0.03; sam went 0.89 → 0.53 → 0.36 at wd 0.01 / 0.03 / 0.1. At wd 0.3 and above everything but bp falls to
   chance.
 
-Not done: ternary codes or cells, the chunked and position-addressed mixers, the two-hop hybrid, and a second layer.
-One task and one model size.
+**Recall is not generalization.** Pairs are random and new in every sequence, so nothing above can be memorized:
+the models learn how to address the cube, and that procedure is scored on fresh sequences. But those sequences have
+the same tokens and length as training. Two generalization tests, trained at 16 pairs for 6000 steps, 3 seeds:
+
+| readout feedback | 16 pairs (as trained) | 32 pairs | 64 pairs | held-out keys (16 pairs) | seen keys, same run |
+|---|---|---|---|---|---|
+| bp | 0.998 ± 0.001 | 0.990 ± 0.004 | 0.955 ± 0.016 | 0.128 ± 0.069 | 0.999 ± 0.000 |
+| **sam** | 0.920 ± 0.080 | 0.850 ± 0.132 | 0.707 ± 0.206 | 0.241 ± 0.124 | 0.989 ± 0.015 |
+| kp | 0.565 ± 0.332 | 0.478 ± 0.360 | 0.385 ± 0.359 | 0.087 ± 0.026 | 0.787 ± 0.182 |
+| fa | 0.135 ± 0.088 | 0.089 ± 0.061 | 0.058 ± 0.034 | 0.058 ± 0.017 | 0.200 ± 0.132 |
+
+- **Longer contexts: partly.** bp keeps 0.96 at 4× the training length. SAM loses more: 0.85 at 2×, 0.71 at 4×,
+  with large seed variation.
+- **Unseen tokens: no rule generalizes.** The held-out run trains on 32 of the 64 keys and tests only on the other
+  32. With fixed random embeddings, a new key points partly in directions the projections never saw, so how they
+  map it is arbitrary: bp reaches 0.13 and SAM 0.24 there, against 0.99+ on the seen keys. Generalizing to new
+  tokens needs shared structure between them (like the country blocks of section 2's city codes), which this task
+  doesn't have.
+- **Holding out values tests nothing.** The readout classifies the 64 value ids, so a value never seen as a target
+  scores exactly 0 for every rule (`--holdout-values`). That measures the readout's vocabulary, not the memory.
+
+Not done: a structured generalization test (section 2's held-out cities with learned codes); ternary codes or cells;
+the chunked and position-addressed mixers; the two-hop hybrid; and a second layer. One task and one model size.
 
 ```sh
 uv run python -m triadic.sam_mqar --rules bp,fa,kp,sam --pairs 16,32,64 --steps 6000   # ~15 min on 4 cores

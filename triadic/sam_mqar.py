@@ -150,14 +150,17 @@ class Model:
 def run(job):
     """train at `pairs`; recall on fresh sequences at `pairs`, then the generalization tests: at every length in
     gen["pairs"], and (gen["holdout"] = h > 0: the last h keys and the last h values never appear in training) on
-    sequences of the held-out tokens only."""
+    sequences of the held-out tokens only; gen["holdout_values"] False: the keys only (the readout classifies the
+    value ids, so a value it never saw as a target can't be predicted at all: holding out values tests the readout's
+    vocabulary, not the memory)."""
     rule, pairs, seed, steps, kw = job[:5]
     gen = job[5] if len(job) > 5 else {}
     m = Model(rule, seed, **kw)
     rng = np.random.default_rng(1000 + seed)
     h = gen.get("holdout", 0)
     K, Vn = m.Ek.shape[0], m.values
-    tk, tv = np.arange(K - h), np.arange(Vn - h)
+    hv_n = h if gen.get("holdout_values", False) else 0
+    tk, tv = np.arange(K - h), np.arange(Vn - hv_n)
     t0, curve = time.perf_counter(), []
     with np.errstate(all="ignore"):
         for s in range(steps):
@@ -170,7 +173,7 @@ def run(job):
         for n in gen.get("pairs", []):
             out[f"recall_{n}"] = float(np.mean([m.drives(*m.batch(test, 64, n, 16, tk, tv))[2] for _ in range(8)]))
         if h:
-            hk, hv = np.arange(K - h, K), np.arange(Vn - h, Vn)
+            hk, hv = np.arange(K - h, K), (np.arange(Vn - hv_n, Vn) if hv_n else tv)
             out["recall_heldout"] = float(np.mean([m.drives(*m.batch(test, 64, pairs, 16, hk, hv))[2]
                                                    for _ in range(8)]))
         b = m.batch(test, 64, pairs, 16)                    # the error this rule delivers to the cube's read
@@ -196,10 +199,11 @@ def main():
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--tag", default="sam_mqar")
     ap.add_argument("--test-pairs", default="", help="generalization: recall at these lengths too, e.g. 32,64")
-    ap.add_argument("--holdout", type=int, default=0, help="generalization: keys and values never seen in training")
+    ap.add_argument("--holdout", type=int, default=0, help="generalization: keys never seen in training")
+    ap.add_argument("--holdout-values", action="store_true", help="hold out as many values too (the readout can't)")
     a = ap.parse_args()
     kw = dict(lr=a.lr, xscale=a.xscale, wd=a.wd)
-    gen = dict(pairs=[int(n) for n in a.test_pairs.split(",") if n], holdout=a.holdout)
+    gen = dict(pairs=[int(n) for n in a.test_pairs.split(",") if n], holdout=a.holdout, holdout_values=a.holdout_values)
     jobs = [(r, int(n), int(s), a.steps, kw, gen) for r in a.rules.split(",") for n in a.pairs.split(",")
             for s in a.seeds.split(",")]
     rows = []

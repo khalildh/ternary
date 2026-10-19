@@ -195,7 +195,9 @@ steps, 3 seeds; chance 1/64):
 | fa | 0.135 | 0.038 | 0.031 |
 
 Here SAM is the only local rule that works: within 0.03 of backprop at 32–64 pairs, while feedback alignment fails
-and Kolen–Pollack is unreliable. On the HTM autoencoders the ranking was reversed.
+and Kolen–Pollack is unreliable. On the HTM autoencoders the ranking was reversed. This is in-distribution recall, with the same tokens and lengths as training. Trained at 16 pairs, SAM keeps 0.85 /
+0.71 recall at 2× / 4× the length (bp 0.99 / 0.96). On keys never seen in training no rule generalizes (bp 0.13,
+sam 0.24), because the embeddings are random and unrelated (triadic/README.md section 56).
 
 ## Files
 
