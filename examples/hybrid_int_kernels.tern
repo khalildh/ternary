@@ -3460,3 +3460,289 @@ gpu kernel pf_scm(QB: buf[int32], QS: buf[int64], KW: buf[int32], KS: buf[int32]
         MB[(uint64(g) * uint64(C) + uint64(t0 + t)) * uint64(NCM) + uint64(ch)] = m
     }
 }
+
+# ---------------------------------------------------------------- recomputed attention (the batched prefill)
+#
+# attn=recompute (examples/hybrid_int_decode.tern pf_attn; docs/integer_hybrid.md "Recomputed attention"): the scores
+# are never stored. pf_rope as above, then three passes over the keys, each recomputing the scores S of a tile of 32
+# queries x 32 keys on the matrix units (pf_qk: pf_scm's scheme), threadgroups (key chunk of 256, query block of 32,
+# u H + h) as pf_scm:
+#
+#   pf_rcs mode 0  the chunk's maximum per query into MB (R H, C, NCM)
+#   pf_rcs mode 1  m = the maximum over MB's chunks, the chunk's sum of iexp(S - m) per query into SC (R H, C, NCM)
+#   pf_rcv         m, Ss = the sum over SC's chunks; p_j s'_j = ((iexp(S_j - m) << 15) + (Ss >> 1)) // Ss times v^'s
+#                  scale, in 11-bit pieces through threadgroup memory (attn_v's scheme) times the chunk's levels on the
+#                  matrix units, into PART (R H, C, NCM, DH) int64 (threadgroups also per block of cw <= 128 of DH)
+#   pf_out         as above
+#
+# The maximum and the sums are integers, order-free, so the results are pf_sm / pf_pv's (and dn_attn's) bit for bit.
+
+# the 32 x 32 tile of the dot products n_q . n_j (int32 q: q . n_j) of queries t0 .. t0 + 31 and keys j0 .. j0 + 31
+# (< jend) into acc: element 2 (2 i + j) + e is query sm + 8 i + mat_row(), key sn + 8 j + mat_col() + e of the tile
+# (sm, sn: the simdgroup's 16 x 16 block). pf_scm's loop: q in np exact half pieces, the key levels from the words.
+gpu fn pf_qk(QB: buf[int32], KW: buf[int32], Ap: shared[float16], Bt: shared[float16], c0: mats[float32],
+             c1: mats[float32], am: mats[float16], bm: mats[float16], acc: local[int64], R: uint32, u: uint32,
+             h: uint32, D: uint32, DH: uint32, t0: uint32, C: uint32, j0: uint32, jend: uint32, np: uint32) {
+    let t = local_index()
+    let sg = simd_id()
+    let HW = floordiv(DH, 4)
+    let RW = floordiv(D, 4)
+    let sm = floordiv(sg, 2) * 16
+    let sn = floormod(sg, 2) * 16
+    let kk = floormod(t, 32)
+    let rq = floordiv(t, 32)
+    for e in uint32(0)..8 { acc[e] = 0 }
+    let d0: uint32 = 0
+    while d0 < DH {
+        let ok = d0 + kk < DH
+        let dd = d0 + kk
+        for q in uint32(0)..8 {
+            let r = rq + 4 * q
+            let v = int32(0)
+            if ok & t0 + r < C { v = QB[(uint64(t0 + r) * uint64(R) + uint64(u)) * uint64(D) + uint64(h * DH + dd)] }
+            Ap[r * 36 + kk] = float16(select(np == 1, v, bit_and(v, 2047)))
+            Ap[1152 + r * 36 + kk] = float16(bit_shr(v, 11))
+            let w = int32(0)
+            if ok & j0 + r < jend {
+                let wd = KW[(uint64(j0 + r) * uint64(R) + uint64(u)) * uint64(RW) + uint64(h * HW + floordiv(dd, 4))]
+                w = bit_shr(bit_shl(wd, 24 - 8 * int32(floormod(dd, 4))), 24)
+            }
+            Bt[r * 36 + kk] = float16(w)
+        }
+        barrier()
+        for k8 in uint32(0)..4 {
+            for j in uint32(0)..2 { bm[j] = mat_load_t(Bt, (sn + 8 * j) * 36 + 8 * k8, 36) }
+            for i in uint32(0)..2 { am[i] = mat_load(Ap, (sm + 8 * i) * 36 + 8 * k8, 36) }
+            for i in uint32(0)..2 {
+                for j in uint32(0)..2 { c0[2 * i + j] = mat_mma(am[i], bm[j], c0[2 * i + j]) }
+            }
+            if np == 2 {
+                for i in uint32(0)..2 { am[i] = mat_load(Ap, 1152 + (sm + 8 * i) * 36 + 8 * k8, 36) }
+                for i in uint32(0)..2 {
+                    for j in uint32(0)..2 { c1[2 * i + j] = mat_mma(am[i], bm[j], c1[2 * i + j]) }
+                }
+            }
+        }
+        for e in uint32(0)..4 {
+            acc[2 * e] = acc[2 * e] + int64(int32(mat_elem(c0[e], 0))) + 2048 * int64(int32(mat_elem(c1[e], 0)))
+            acc[2 * e + 1] = acc[2 * e + 1] + int64(int32(mat_elem(c0[e], 1))) + 2048 * int64(int32(mat_elem(c1[e], 1)))
+            c0[e] = mat_zeros()
+            c1[e] = mat_zeros()
+        }
+        barrier()
+        d0 = d0 + 32
+    }
+}
+
+# mode 0: each query's maximum score over the chunk into MB; mode 1: the chunk's sum of iexp(S - m) into SC, m the
+# query's maximum over MB's chunks
+gpu kernel pf_rcs(QB: buf[int32], QS: buf[int64], KW: buf[int32], KS: buf[int32], MB: buf[int64], SC: buf[int64],
+                  R: uint32, p0: uint32, C: uint32, H: uint32, DH: uint32, isq: int64, NCM: uint32, np: uint32,
+                  mode: uint32) group 128 {
+    let Ap = shared("float16", 2304)                   # 2 pieces x 32 (t) x 36 (d)
+    let Bt = shared("float16", 1152)                   # 32 (j) x 36 (d)
+    let Mx = shared("int64", 256)                      # 32 rows x 8 slots
+    let Mq = shared("int64", 32)                       # (mode 1) the queries' maxima
+    let c0 = mats("float32", 4)
+    let c1 = mats("float32", 4)
+    let am = mats("float16", 2)
+    let bm = mats("float16", 2)
+    let acc = local("int64", 8)
+    let red = local("int64", 2)
+    let t = local_index()
+    let sg = simd_id()
+    let ch = group_id(0)
+    let t0 = group_id(1) * 32
+    let g = group_id(2)
+    let u = floordiv(g, H)
+    let h = floormod(g, H)
+    let D = H * DH
+    let sm = floordiv(sg, 2) * 16
+    let sn = floormod(sg, 2) * 16
+    let qe = min(C, t0 + 32)
+    let jend = p0 + qe
+    if ch * 256 >= jend { return }
+    let lo = int64(-4611686018427387904)
+    if mode == 1 {
+        if t < 32 {
+            let m = lo
+            if t0 + t < C {
+                let gq = uint64(g) * uint64(C) + uint64(t0 + t)
+                for c in uint32(0)..floordiv(p0 + t0 + t, uint32(256)) + 1 { m = max(m, MB[gq * uint64(NCM) + uint64(c)]) }
+            }
+            Mq[t] = m
+        }
+        barrier()
+    }
+    red[0] = select(mode == 0, lo, int64(0))
+    red[1] = red[0]
+    for kt in uint32(0)..8 {
+        let j0 = ch * 256 + kt * 32
+        if j0 < jend {
+            pf_qk(QB, KW, Ap, Bt, c0, c1, am, bm, acc, R, u, h, D, DH, t0, C, j0, jend, np)
+            for i in uint32(0)..2 {
+                let r = sm + 8 * i + mat_row()
+                let tq = t0 + r
+                for j in uint32(0)..2 {
+                    for e in uint32(0)..2 {
+                        let jj = j0 + sn + 8 * j + mat_col() + e
+                        if tq < C & jj <= p0 + tq {
+                            let sq = QS[(uint64(tq) * uint64(R) + uint64(u)) * uint64(H) + uint64(h)]
+                            let ks = int64(KS[(uint64(jj) * uint64(R) + uint64(u)) * uint64(H) + uint64(h)])
+                            let s = rshr(acc[2 * (2 * i + j) + e] * sq * ks * isq, 23)
+                            if mode == 0 { red[i] = max(red[i], s) } else { red[i] = red[i] + iexp(s - Mq[r]) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for i in uint32(0)..2 {
+        Mx[(sm + 8 * i + mat_row()) * 8 + floormod(sg, 2) * 4 + floordiv(mat_col(), 2)] = red[i]
+    }
+    barrier()
+    if t < 32 & t0 + t < C & ch * 256 <= p0 + t0 + t {
+        let m = Mx[8 * t]
+        for k in uint32(1)..8 { m = select(mode == 0, max(m, Mx[8 * t + k]), m + Mx[8 * t + k]) }
+        let o = (uint64(g) * uint64(C) + uint64(t0 + t)) * uint64(NCM) + uint64(ch)
+        if mode == 0 { MB[o] = m } else { SC[o] = m }
+    }
+}
+
+# the third pass: the chunk's sum of (p_j s'_j) n'_j per query and element (of the block of cw elements from
+# floormod(group_id(2), nd) cw; cw a multiple of 8, at most 128) into PART
+gpu kernel pf_rcv(QB: buf[int32], QS: buf[int64], KW: buf[int32], KS: buf[int32], VW: buf[int32], VS: buf[int32],
+                  MB: buf[int64], SC: buf[int64], PART: buf[int64], R: uint32, p0: uint32, C: uint32, H: uint32,
+                  DH: uint32, isq: int64, NCM: uint32, np: uint32, cw: uint32, nd: uint32) group 128 {
+    let Ap = shared("float16", 2304)                   # 2 pieces x 32 (t) x 36 (d)
+    let Bt = shared("float16", 1152)                   # 32 (j) x 36 (d)
+    let Pw = shared("int64", 1056)                     # p s' of the tile: 32 (t) x 33 (j)
+    let Av = shared("float16", 1280)                   # per simdgroup: a piece of its 8 rows of Pw, 8 (t) x 40 (j)
+    let Vt = shared("float16", 4352)                   # the tile's v levels: 32 (j) x (cw + 8) (d)
+    let Mq = shared("int64", 32)
+    let Sq = shared("int64", 32)
+    let c0 = mats("float32", 4)
+    let c1 = mats("float32", 4)
+    let am = mats("float16", 2)
+    let bm = mats("float16", 2)
+    let cs = mats("float32", 16)
+    let acc = local("int64", 8)
+    let av = local("int64", 8)
+    let oa = local("int64", 32)
+    let t = local_index()
+    let sg = simd_id()
+    let lane = lane_id()
+    let ch = group_id(0)
+    let t0 = group_id(1) * 32
+    let g = floordiv(group_id(2), nd)
+    let dv = floormod(group_id(2), nd) * cw
+    let u = floordiv(g, H)
+    let h = floormod(g, H)
+    let D = H * DH
+    let HW = floordiv(DH, 4)
+    let RW = H * HW
+    let sm = floordiv(sg, 2) * 16
+    let sn = floormod(sg, 2) * 16
+    let cn = min(cw, DH - dv)                          # this block's elements
+    let nb = floordiv(cn + 7, uint32(8))
+    let vs = cw + 8
+    let pb = sg * 320
+    let qe = min(C, t0 + 32)
+    let jend = p0 + qe
+    if ch * 256 >= jend { return }
+    if t < 32 {
+        let m = int64(-4611686018427387904)
+        let ss = int64(1)
+        if t0 + t < C {
+            let gq = uint64(g) * uint64(C) + uint64(t0 + t)
+            ss = 0
+            for c in uint32(0)..floordiv(p0 + t0 + t, uint32(256)) + 1 {
+                m = max(m, MB[gq * uint64(NCM) + uint64(c)])
+                ss = ss + SC[gq * uint64(NCM) + uint64(c)]
+            }
+        }
+        Mq[t] = m
+        Sq[t] = ss
+    }
+    for kt in uint32(0)..8 {
+        let j0 = ch * 256 + kt * 32
+        if j0 < jend {
+            pf_qk(QB, KW, Ap, Bt, c0, c1, am, bm, acc, R, u, h, D, DH, t0, C, j0, jend, np)
+            # p_j s'_j of the tile into Pw
+            for i in uint32(0)..2 {
+                let r = sm + 8 * i + mat_row()
+                let tq = t0 + r
+                for j in uint32(0)..2 {
+                    for e in uint32(0)..2 {
+                        let cc = sn + 8 * j + mat_col() + e
+                        let jj = j0 + cc
+                        let pw = int64(0)
+                        if tq < C & jj <= p0 + tq {
+                            let sq = QS[(uint64(tq) * uint64(R) + uint64(u)) * uint64(H) + uint64(h)]
+                            let kr = (uint64(jj) * uint64(R) + uint64(u)) * uint64(H) + uint64(h)
+                            let s = rshr(acc[2 * (2 * i + j) + e] * sq * int64(KS[kr]) * isq, 23)
+                            let ss = Sq[r]
+                            pw = divq(bit_shl(iexp(s - Mq[r]), 15) + bit_shr(ss, 1), ss) * int64(VS[kr])
+                        }
+                        Pw[r * 33 + cc] = pw
+                    }
+                }
+            }
+            # the tile's v levels of this block's elements (0 past them, to 8 nb)
+            let e = t
+            while e < 32 * 8 * nb {
+                let k = floordiv(e, 8 * nb)
+                let c = e - k * 8 * nb
+                let w = int32(0)
+                if c < cn & j0 + k < jend {
+                    let d = dv + c
+                    let wd = VW[(uint64(j0 + k) * uint64(R) + uint64(u)) * uint64(RW) + uint64(h * HW + floordiv(d, 4))]
+                    w = bit_shr(bit_shl(wd, 24 - 8 * int32(floormod(d, 4))), 24)
+                }
+                Vt[k * vs + c] = float16(w)
+                e = e + 128
+            }
+            barrier()
+            # this simdgroup's rows 8 sg .. 8 sg + 7 of Pw (lane = key) in the 11-bit pieces their largest needs
+            let mg: uint32 = 0
+            for q in uint32(0)..8 {
+                av[q] = Pw[(8 * sg + q) * 33 + lane]
+                mg = max(mg, mag(av[q]))
+            }
+            mg = simd_max(mg)
+            let npv = floordiv(mg + 10, uint32(11))
+            for p in uint32(0)..npv {
+                for q in uint32(0)..8 { Av[pb + q * 40 + lane] = float16(int32(apiece(av[q], p, npv, 11))) }
+                simdgroup_barrier()
+                for k8 in uint32(0)..4 {
+                    am[0] = mat_load(Av, pb + 8 * k8, 40)
+                    for jb in uint32(0)..16 {
+                        if jb < nb {
+                            bm[0] = mat_load(Vt, 8 * k8 * vs + 8 * jb, vs)
+                            cs[jb] = mat_mma(am[0], bm[0], cs[jb])
+                        }
+                    }
+                }
+                for jb in uint32(0)..16 {
+                    if jb < nb {
+                        oa[2 * jb] = oa[2 * jb] + bit_shl(int64(int32(mat_elem(cs[jb], 0))), int64(11 * p))
+                        oa[2 * jb + 1] = oa[2 * jb + 1] + bit_shl(int64(int32(mat_elem(cs[jb], 1))), int64(11 * p))
+                        cs[jb] = mat_zeros()
+                    }
+                }
+                simdgroup_barrier()
+            }
+            barrier()
+        }
+    }
+    let tq = t0 + 8 * sg + mat_row()
+    if tq < C & ch * 256 <= p0 + tq {
+        let po = ((uint64(g) * uint64(C) + uint64(tq)) * uint64(NCM) + uint64(ch)) * uint64(DH) + uint64(dv)
+        for jb in uint32(0)..16 {
+            for e in uint32(0)..2 {
+                let c = 8 * jb + mat_col() + e
+                if jb < nb & c < cn { PART[po + uint64(c)] = oa[2 * jb + e] }
+            }
+        }
+    }
+}

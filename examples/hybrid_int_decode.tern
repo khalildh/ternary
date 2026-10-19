@@ -53,14 +53,16 @@ type Dec = {
     ql: int,                                                   # quantized queries: q's levels L (0: int32 q)
     tab: tensor[int64, 3], tabq: tensor[int64, 3],             # (GPU) RoPE (Tmax, DH / 2, 2): k, q (pf_rope)
     pfc: int, PX: list[HM.Ctx],                                # (pf) batched prefill: positions per chunk, its rows' context
-    PB: list[PfBufs], qp: list[int]                            # (pf or ql > 0 on the GPU) pf_*'s buffers; [1: pf_sct]
+    PB: list[PfBufs], qp: list[int]                            # (pf or ql > 0 on the GPU) pf_*'s buffers; [the score
+                                                               # kernel (set_qk), 1: recomputed attention, its cw]
 }
 
 # the buffers of the pf_* kernels (examples/hybrid_int_kernels.tern "batched prefill") for up to C positions of the R
 # rows: q or its levels QB (C R x D), q's scales QS, the scores SB (R H, C, Tmax), the chunks' maxima MB (R H, C, NCM),
-# MS (m, S per query), the partial sums PART (R H, C, NCM, DH)
+# MS (m, S per query), the partial sums PART (R H, C, NCM, DH); with the recomputed attention SB only for chunks below
+# 8 positions (min(C, 7)) and the chunks' sums of iexp SC (R H, C, NCM)
 type PfBufs = { C: int, QB: tensor[int32, 1], QS: tensor[int64, 1], SB: tensor[int64, 1], MB: tensor[int64, 1],
-                MS: tensor[int64, 1], PART: tensor[int64, 1] }
+                MS: tensor[int64, 1], PART: tensor[int64, 1], SC: tensor[int64, 1] }
 
 fn mat_name(c: HM.Cfg, i) { return HM.mat_name(c, i) }     # (a model with images: "proj" last, loaded, not used)
 fn gain_name(c: HM.Cfg, i) {
@@ -169,10 +171,12 @@ fn new_rope(c: HM.Cfg, P: HM.Params, R, Tmax, gpu: logic, yarn) -> Dec { return 
 # the batched prefill's default positions per chunk (examples/hybrid_int_gen.tern prefill=)
 let PREFILL = 128
 
-# new_rope with the options o = [yarn, ql, pfc]: ql > 0 quantized queries (q after RoPE quantized per head vector as K
+# new_rope with the options o = [yarn, ql, pfc, (optional) rc]: ql > 0 quantized queries (q after RoPE quantized per head vector as K
 # is with KVQ = ql: 4 two trits, 1 ternary; tern/intref_hybrid.py q_quant; 0: int32 q, the model as trained), pfc > 0
 # the batched prefill (feed: the prompt in chunks of pfc positions, every chunk's rows in one pass of the trainer's
-# GEMMs and the pf_* attention; on the GPU with the cache as words, else one step per token)
+# GEMMs and the pf_* attention; on the GPU with the cache as words, else one step per token), rc = 1 the recomputed
+# attention in the batched prefill's chunks of 8 positions or more (the scores not stored: pf_rcs, pf_rcv; the same
+# integers; default 0: the stored scores, pf_scm / pf_sm / pf_pv)
 fn new_opts(c: HM.Cfg, P: HM.Params, R, Tmax, gpu: logic, o: list[int]) -> Dec {
     let yarn = o[0]
     let ql = o[1]
@@ -208,15 +212,20 @@ fn new_opts(c: HM.Cfg, P: HM.Params, R, Tmax, gpu: logic, o: list[int]) -> Dec {
     if ql < 0 | ql > 13 { panic(format("hybrid_int_decode: qlevels={}: 0..13", ql)) }
     # the batched prefill (GPU, the cache as words): C positions per chunk, C R rows (at most 4096; the scores'
     # 8 H R C Tmax bytes at most 512 MB but for C = 8)
+    let rc = 0
+    if len(o) > 3 { rc = o[3] }
+    if rc < 0 | rc > 1 { panic(format("hybrid_int_decode: attention mode {}: 0 (stored scores) or 1 (recomputed)", rc)) }
     let pfc = 0
     if gpu & wd & o[2] > 0 {
         pfc = min(o[2], max(1, HM.fdiv(4096, R)))
-        while pfc > 8 & 8 * c.H * R * pfc * Tmax > 536870912 { pfc = HM.fdiv(pfc, 2) }
+        # the scores (stored) or the partial sums PART (recomputed) at most 512 MB
+        while pfc > 8 & (rc == 0 & 8 * c.H * R * pfc * Tmax > 536870912 |
+                         rc == 1 & 8 * c.H * R * pfc * HM.cdiv(Tmax, 256) * X.DH > 536870912) { pfc = HM.fdiv(pfc, 2) }
     }
     let PX = []
     if pfc > 0 { push(PX, HM.infer_ctx(X, with_bt(c, pfc * R, 1))) }
     let PB = []
-    if gpu & wd & (pfc > 0 | ql > 0) { push(PB, pf_bufs(c, R, Tmax, max(pfc, 1), X.DH)) }
+    if gpu & wd & (pfc > 0 | ql > 0) { push(PB, pf_bufs(c, R, Tmax, max(pfc, 1), X.DH, rc)) }
     let KC = []
     let VC = []
     let KS = []
@@ -269,22 +278,37 @@ fn new_opts(c: HM.Cfg, P: HM.Params, R, Tmax, gpu: logic, o: list[int]) -> Dec {
                  TOK: zeros("int64", [R]), OUT: zeros("int64", [CHUNK, R]), none: zeros("int32", [1, 1]),
                  sp: sp, CW: CW, KI: zeros("int32", [R, sp_n(sp, c.F * c.F)]), KX: zeros("int32", [R, sp_n(sp, c.F * c.F)]),
                  NK: zeros("int32", [R]), A2: zeros("int64", [R]), PART: zeros("int64", [R * SP_SPLIT * c.D]),
-                 ql: ql, tab: kt.tab, tabq: qt.tab, pfc: pfc, PX: PX, PB: PB, qp: [2] }
+                 ql: ql, tab: kt.tab, tabq: qt.tab, pfc: pfc, PX: PX, PB: PB, qp: [2, rc, 128] }
     if wd & (Tmax > ATTN_MAX | -mv) { split_bufs(d) }
     return d
 }
 
-fn pf_bufs(c: HM.Cfg, R, Tmax, C, DH) -> PfBufs {
+fn pf_bufs(c: HM.Cfg, R, Tmax, C, DH, rc) -> PfBufs {
     let RH = R * c.H
     let NCM = HM.cdiv(Tmax, 256)
+    let sbc = C
+    let scn = 1
+    if rc == 1 {
+        sbc = min(C, 7)
+        scn = RH * C * NCM
+    }
     return PfBufs { C: C, QB: zeros("int32", [C * R * c.D]), QS: zeros("int64", [C * R * c.H]),
-                    SB: zeros("int64", [RH * C * Tmax]), MB: zeros("int64", [RH * C * NCM]),
-                    MS: zeros("int64", [2 * RH * C]), PART: zeros("int64", [RH * C * NCM * DH]) }
+                    SB: zeros("int64", [RH * sbc * Tmax]), MB: zeros("int64", [RH * C * NCM]),
+                    MS: zeros("int64", [2 * RH * C]), PART: zeros("int64", [RH * C * NCM * DH]), SC: zeros("int64", [scn]) }
 }
 
 # (tests, timing) the score kernel: 0 pf_sc (the ALUs, q as int32), 1 pf_sct for quantized queries (n_q packed as
 # words; else pf_sc), 2 (the default) pf_scm (the matrix units: q in two half pieces, n_q in one; a step, C < 8: 1)
 fn set_qk(d: Dec, v) { d.qp[0] = v }
+
+# (tests, timing) the recomputed attention's elements per pf_rcv threadgroup: at most cw (a multiple of 8, <= 128)
+fn set_rcw(d: Dec, cw) {
+    if cw < 8 | cw > 128 | cw % 8 != 0 { panic(format("hybrid_int_decode: rcw={}: a multiple of 8 in 8..128", cw)) }
+    d.qp[2] = cw
+}
+
+# 1 when the batched prefill recomputes the scores (new_opts' rc)
+fn recomputes(d: Dec) -> int { return d.qp[1] }
 
 # attn_split's buffers: the scores SB (R H, Tmax), the chunks' maxima MB (R H, NCM), MS (R H, 2): m and S, the partial
 # sums PART (R H, NCM, DH)
@@ -565,11 +589,24 @@ fn pf_attn(d: Dec, l, RAW: tensor[int32, 2], C, O: tensor[int32, 2], SAT: tensor
     let nqb = HM.cdiv(C, 8)
     launch(K.pf_rope, N * c.H, RAW, d.tab, d.tabq, d.KW[l], d.VW[l], d.KS[l], d.VS[l], B.QB, B.QS, SAT, R, p0, N, c.H,
            DH, c.KVQ, d.ql)
+    let np = 2 - min(d.ql, 1)                   # q's half pieces on the matrix units
+    if d.qp[1] == 1 & C >= 8 {
+        # the recomputed attention: the chunk maxima, the chunks' sums of iexp, P v^, each pass recomputing the scores
+        let nd = HM.cdiv(DH, d.qp[2])
+        let cw = 8 * HM.cdiv(HM.cdiv(DH, nd), 8)
+        let gr = [nkc, HM.cdiv(C, 32), RH]
+        launch(K.pf_rcs, gr, B.QB, B.QS, d.KW[l], d.KS[l], B.MB, B.SC, R, p0, C, c.H, DH, d.X.isq, d.NCM, np, 0)
+        launch(K.pf_rcs, gr, B.QB, B.QS, d.KW[l], d.KS[l], B.MB, B.SC, R, p0, C, c.H, DH, d.X.isq, d.NCM, np, 1)
+        launch(K.pf_rcv, [nkc, HM.cdiv(C, 32), RH * nd], B.QB, B.QS, d.KW[l], d.KS[l], d.VW[l], d.VS[l], B.MB, B.SC,
+               B.PART, R, p0, C, c.H, DH, d.X.isq, d.NCM, np, cw, nd)
+        launch(K.pf_out, HM.cdiv(N * c.D, 256), B.PART, O, SAT, R, p0, C, c.H, DH, d.NCM)
+        return ()
+    }
     let qk = d.qp[0]
     if qk == 2 & C < 8 { qk = 1 }               # (a step: the ALU kernels)
     if qk == 2 {
         launch(K.pf_scm, [nkc, HM.cdiv(C, 32), RH], B.QB, B.QS, d.KW[l], d.KS[l], B.SB, B.MB, R, p0, C, c.H, DH, d.X.isq,
-               d.Tmax, d.NCM, 2 - min(d.ql, 1))
+               d.Tmax, d.NCM, np)
     } else if d.ql > 0 & qk == 1 {
         launch(K.pf_sct, [nkc, nqb, RH], B.QB, B.QS, d.KW[l], d.KS[l], B.SB, B.MB, R, p0, C, c.H, DH, d.X.isq, d.Tmax,
                d.NCM)
