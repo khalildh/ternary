@@ -16,6 +16,8 @@ import argparse
 import sys
 from pathlib import Path
 
+from ternary.paths import RUNS
+
 from .engine import open_backend, run_tokenizer
 from .prompts import ROOT, Tokenizer
 from .server import Chat, model_name, serve
@@ -32,7 +34,7 @@ def main(argv=None):
                         "compiled / interp take a run directory too (examples/chat_attn.tern); mlx: a run in MLX")
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8000)
-    p.add_argument("--bench", default=str(ROOT / "runs" / "bench.jsonl"),
+    p.add_argument("--bench", default=str(RUNS / "bench.jsonl"),
                    help="modelbench results shown with each model (docs/modelbench.md --out)")
     p.add_argument("--claude", action="store_true", help="enable Ask Claude: the inspector's panel runs Claude Code "
                    "(`claude -p`) with only the inspector's MCP tools (docs/chat.md, Ask Claude); off by default")

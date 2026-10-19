@@ -14,7 +14,7 @@ from tern import target
 from tern import intref_hybrid as IH
 from tern import intref_hybrid_decode as HD
 from tern.compiler import build
-from ternary.paths import ROOT
+from ternary.paths import ROOT, RUNS
 
 PROG = ROOT / "examples" / "hybrid_int_gen.tern"
 on_metal = target.METAL
@@ -245,7 +245,7 @@ def test_score(ckpt, tmp_path, request, dev, extra):
     assert line and np.isclose(float(line[0].split()[6].rstrip(",")), lp.sum(), rtol=1e-12, atol=0), out
 
 
-REAL = ROOT / "runs" / "mix-d768-l12-v3-decay100m" / "step_268556"
+REAL = RUNS / "mix-d768-l12-v3-decay100m" / "step_268556"
 
 
 # a real checkpoint (d768, V 32768; skipped without it): score= over 300 positions == ref_logprobs on the same

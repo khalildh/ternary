@@ -20,7 +20,7 @@ from pathlib import Path
 
 import numpy as np
 
-from ternary.paths import ROOT
+from ternary.paths import ROOT, RUNS
 
 PROG = ROOT / "examples" / "energy_digits.tern"
 MASKS = ("bottom half", "right half", "random half")
@@ -75,7 +75,7 @@ def main():
     ap.add_argument("--epochs", type=int, default=30)
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--beta", type=int, default=8192, help="inverse temperature (Q16) of training and sampling")
-    ap.add_argument("--out", default=str(ROOT / "runs" / "digits"))
+    ap.add_argument("--out", default=str(RUNS / "digits"))
     ap.add_argument("--trits", type=int, default=1, choices=(1, 2), help="trits per coupling (2: levels -4..4)")
     ap.add_argument("--compiled", action="store_true", help="run the RBM natively compiled")
     a = ap.parse_args()

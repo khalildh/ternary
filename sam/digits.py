@@ -14,7 +14,7 @@ from pathlib import Path
 import numpy as np
 
 from sam import intref, ref
-from ternary.paths import ROOT
+from ternary.paths import ROOT, RUNS
 
 PROG = ROOT / "examples" / "sam.tern"
 PROG_INT = ROOT / "examples" / "sam_int.tern"
@@ -44,7 +44,7 @@ def main():
     ap.add_argument("--int", action="store_true", help="the integer-only program (modes sam, bp, fa)")
     ap.add_argument("--compiled", action="store_true", help="build examples/sam.tern natively")
     ap.add_argument("--ref", action="store_true", help="run the numpy reference instead of tern")
-    ap.add_argument("--out", default=str(ROOT / "runs" / "sam"))
+    ap.add_argument("--out", default=str(RUNS / "sam"))
     a = ap.parse_args()
     out = Path(a.out)
     data = write_data(out, a.int)
