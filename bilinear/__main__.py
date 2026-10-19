@@ -7,6 +7,7 @@
     uv run python -m bilinear atlas CKPT [--tokens 300 | --ids 1,2] [--layers 0,11] [--out runs/bilinear/atlas]
     uv run python -m bilinear word " Paris" [--atlas runs/bilinear/atlas]
     uv run python -m bilinear concepts CKPT [--tc a.npz,b.npz] [--out runs/bilinear/concepts]
+    uv run python -m bilinear sparsity CKPT [--eval 32] [--runs weak:0.5,extreme:0.99] [--export 0.5]
 
 Every command takes --json PATH (the full result). The direction u: a token's centered logit direction (--token;
 --raw: uncentered), or an SAE / transcoder decoder row of chat/dictionaries.py (--sae PATH --feature I).
@@ -180,6 +181,21 @@ def cmd_concepts(m, a):
     return res
 
 
+def cmd_sparsity(m, a):
+    from . import sparsity as BS
+    runs = BS.DEFAULT_RUNS if not a.runs else tuple((r.split(":")[0], float(r.split(":")[1])) for r in a.runs.split(","))
+    res, cal = BS.run(m, a.data, a.cal, a.eval, a.T, runs, a.seed)
+    out = Path(a.out)
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "sparsity.json").write_text(json.dumps(res, indent=1, default=float))
+    (out / "sparsity.md").write_text(BS.summary_md(res))
+    for q in a.export:
+        p = out / f"thr_weak_q{q}.npy"
+        BS.export_thresholds(cal, q, p)
+        print(f"thresholds (weak, q {q}): {p}")
+    return res
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="python -m bilinear", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -191,7 +207,7 @@ def main(argv=None):
     w.add_argument("--n", type=int, default=6)
     w.add_argument("--no-labels", action="store_true")
     w.add_argument("--json")
-    for name in ("weights", "attrib", "global", "validate", "atlas", "concepts"):
+    for name in ("weights", "attrib", "global", "validate", "atlas", "concepts", "sparsity"):
         p = sub.add_parser(name)
         p.add_argument("ckpt")
         p.add_argument("--json")
@@ -225,13 +241,24 @@ def main(argv=None):
             p.add_argument("--top", type=int, default=12)
         if name == "validate":
             p.add_argument("--out", default="runs/bilinear")
+        if name == "sparsity":
+            p.add_argument("--out", default="runs/bilinear/sparsity")
+            p.add_argument("--data", default="data/mix/valid.bin", help="a uint16 token file")
+            p.add_argument("--cal", type=int, default=4, help="calibration windows")
+            p.add_argument("--eval", type=int, default=32, help="held-out windows")
+            p.add_argument("--T", type=int, default=256, help="window length")
+            p.add_argument("--seed", type=int, default=0)
+            p.add_argument("--runs", help="MODE:Q,... (modes weak / extreme / topk / code; Q of 0.5 0.75 0.9 0.95 "
+                                          "0.99; default: the standard sweep)")
+            p.add_argument("--export", type=float, action="append", default=[],
+                           help="write the weak-mode thresholds of this quantile (int64 (NL, F^2) .npy)")
     a = ap.parse_args(argv)
     if a.cmd == "word":
         res = cmd_word(a)
     else:
         m = BC.Model.load(a.ckpt)
         res = {"weights": cmd_weights, "attrib": cmd_attrib, "global": cmd_global, "validate": cmd_validate,
-               "atlas": cmd_atlas, "concepts": cmd_concepts}[a.cmd](m, a)
+               "atlas": cmd_atlas, "concepts": cmd_concepts, "sparsity": cmd_sparsity}[a.cmd](m, a)
     if a.json:
         with open(a.json, "w") as f:
             json.dump(res, f, indent=1, default=float)
