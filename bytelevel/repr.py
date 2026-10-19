@@ -12,9 +12,10 @@ text the PMI is exact: two cross-entropies of a masked-context byte model.
             q_k is patch k's content or a mask query. Loss (per slot k, as Algorithm 1 of the paper):
               ( <out(c^A_k, mask), out(c^B_k, p_k) - out(c^B_k, mask)> - [log p(p_k | A u B) - log p(p_k | B)] )^2
   student   exp.py's byte / tritlin model, plus one of
-            --target repr|rand|distill: the global state of slot k (which sees patches < k) also regresses a latent of
-              patch k (Latent Forcing's order: the latent first, then the bytes): R's out(c^full_k, p_k), the same
-              from an untrained R, or the teacher's own global state after reading patch k;
+            --target repr|rand|distill|reprfree|randfree: the global state of slot k (which sees patches < k) also
+              regresses a latent of patch k (Latent Forcing's order: the latent first, then the bytes): R's
+              out(c^full_k, p_k), the same from an untrained R, the teacher's own global state after reading patch k,
+              or R's (untrained R's) context-free code of patch k;
             --input repr|rand|reprtrit|randtrit: the global model reads patch k-1 as R's context-free code of it,
               out(c^empty, p) (frozen), in floats or ternarized, instead of its learned byte embeddings.
 """
@@ -83,7 +84,7 @@ def rep_query(r, pat):
 
 
 def rep_out(r, c, q):
-    q = jnp.broadcast_to(q, c.shape)
+    c, q = jnp.broadcast_arrays(c, q)
     return jax.nn.gelu(jnp.concatenate([c, q], -1) @ r["h1"].T + r["b1"]) @ r["h2"].T
 
 
@@ -271,6 +272,9 @@ def train_student(a, cfg, tr, va):
             # slot k's target is the teacher's global state at slot k + 1 (it has read patches <= k)
             raw = lambda x: jnp.concatenate([teacher_logp(m, x, jnp.ones((x.shape[0], T // tcfg["P"]), bool),
                                                           tcfg)[1][:, 1:], jnp.zeros((x.shape[0], 1, tcfg["D"]))], 1)
+        elif a.target.endswith("free"):  # the context-free code of patch k: its content only
+            r = tch["r"] if a.target.startswith("repr") else tch["r0"]
+            raw = lambda x: latent_free(r, x.reshape(x.shape[0], -1, tcfg["P"]), tcfg)
         else:
             r = tch["r"] if a.target == "repr" else tch["r0"]
             raw = lambda x: latent_ctx(r, x, tcfg)
@@ -329,7 +333,7 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--variant", default="byte", choices=["byte", "tritlin"])
     ap.add_argument("--teacher", help="teacher pickle (student mode)")
-    ap.add_argument("--target", default="none", choices=["none", "repr", "rand", "distill"])
+    ap.add_argument("--target", default="none", choices=["none", "repr", "rand", "distill", "reprfree", "randfree"])
     ap.add_argument("--input", default="none", choices=["none", "repr", "rand", "reprtrit", "randtrit"])
     ap.add_argument("--lam", type=float, default=1.0, help="weight of the latent regression")
     ap.add_argument("--bytes", type=float, default=8e6)
