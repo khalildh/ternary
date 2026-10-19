@@ -1,0 +1,323 @@
+"""Tokens vs byte patches vs trit-coded byte patches, ternary (BitNet b1.58) weights, CPU/JAX.
+
+Variants (all with the same global transformer: dim D, L layers):
+  tok   BPE tokens (vocab V), tied float embedding / head.
+  byte  MEGABYTE-style: global model over patches of P bytes, local model per byte,
+        byte embedding table, 256-way softmax.
+  trit  same, but bytes enter as their 6-trit balanced-ternary code through a small
+        ternary MLP (no table), and leave as six sequential 3-way choices.
+  tritin  trit input, 256-way softmax output (isolates the input change).
+  tritlin tritin with a purely linear trit encoder (embeddings confined to a 7-dim subspace).
+  trit2   trit input, trit output through a deeper head that sees h and the trit prefix jointly.
+Metric: bits per byte on a held-out tail of the corpus.
+"""
+
+import argparse, json, math, time
+import numpy as np
+import jax, jax.numpy as jnp
+import optax
+
+EPS = 1e-5
+TRIT_IN = ("trit", "tritin", "tritlin", "trit2")
+LN2 = math.log(2)
+
+
+# ---------------- ternary layers ----------------
+def ternarize(w):
+    s = jnp.maximum(jnp.mean(jnp.abs(w)), EPS)
+    return w + jax.lax.stop_gradient(jnp.clip(jnp.round(w / s), -1, 1) * s - w)
+
+
+def qact(x):
+    s = 127.0 / jnp.maximum(jnp.max(jnp.abs(x), axis=-1, keepdims=True), EPS)
+    return x + jax.lax.stop_gradient(jnp.clip(jnp.round(x * s), -128, 127) / s - x)
+
+
+def bitlinear(w, x):
+    return qact(x) @ ternarize(w).T
+
+
+def rmsnorm(g, x):
+    return x * jax.lax.rsqrt(jnp.mean(x * x, -1, keepdims=True) + EPS) * g
+
+
+def init_linear(key, o, i, std=0.02):
+    return jax.random.normal(key, (o, i)) * std
+
+
+def init_block(key, d, f):
+    k = jax.random.split(key, 6)
+    return dict(n1=jnp.ones(d), n2=jnp.ones(d), qkv=init_linear(k[0], 3 * d, d),
+                o=init_linear(k[1], d, d), up=init_linear(k[2], 2 * f, d), down=init_linear(k[3], d, f))
+
+
+def block(p, x, heads):
+    B, T, d = x.shape
+    h = rmsnorm(p["n1"], x)
+    q, k, v = jnp.split(bitlinear(p["qkv"], h), 3, -1)
+    sh = lambda t: t.reshape(B, T, heads, d // heads).transpose(0, 2, 1, 3)
+    q, k, v = sh(q), sh(k), sh(v)
+    att = (q @ k.transpose(0, 1, 3, 2)) / math.sqrt(d // heads)
+    att = jnp.where(jnp.tril(jnp.ones((T, T), bool)), att, -1e9)
+    a = (jax.nn.softmax(att, -1) @ v).transpose(0, 2, 1, 3).reshape(B, T, d)
+    x = x + bitlinear(p["o"], a)
+    h = rmsnorm(p["n2"], x)
+    g, u = jnp.split(bitlinear(p["up"], h), 2, -1)
+    return x + bitlinear(p["down"], jax.nn.silu(g) * u)
+
+
+def stack(ps, x, heads):
+    for p in ps:
+        x = block(p, x, heads)
+    return x
+
+
+# ---------------- trit codes ----------------
+def trit_code(b):
+    """Byte b (0..255) -> 6 balanced trits (most significant first) of b - 128."""
+    v, out = b - 128, []
+    for _ in range(6):
+        r = ((v + 1) % 3) - 1
+        out.append(r)
+        v = (v - r) // 3
+    return out[::-1]
+
+
+CODES = np.array([trit_code(b) for b in range(256)] + [[0] * 6], np.int32)  # row 256 = pad
+assert len({tuple(c) for c in CODES[:256]}) == 256
+FEAT = np.concatenate([CODES.astype(np.float32), (np.arange(257) == 256)[:, None].astype(np.float32)], 1)
+
+
+def trit_encoder_init(key, d, hid=128):
+    k = jax.random.split(key, 2)
+    return dict(w1=init_linear(k[0], hid, 7, 0.3), b1=jnp.zeros(hid), w2=init_linear(k[1], d, hid))
+
+
+def trit_encode(p, x):
+    f = jnp.asarray(FEAT)[x]
+    if "w1" not in p:  # linear encoder
+        return f @ ternarize(p["w"]).T
+    h = jax.nn.relu(f @ ternarize(p["w1"]).T + p["b1"])
+    return bitlinear(p["w2"], h)
+
+
+def trit_head_init(key, d, hid=128):
+    k = jax.random.split(key, 3)
+    return dict(a=init_linear(k[0], hid, d), pre=jax.random.normal(k[1], (6, 3, hid)) * 0.02,
+                w=jax.random.normal(k[2], (6, 3, hid)) * 0.02, b=jnp.zeros((6, 3)))
+
+
+def trit_head_nll(p, h, y):
+    """-log p(byte y | h) as six 3-way choices, each conditioned on the true earlier trits."""
+    t = jnp.asarray(CODES)[y] + 1  # (..., 6) in {0,1,2}
+    base = h @ p["a"].T
+    nll, cond = 0.0, 0.0
+    for k in range(6):
+        z = jax.nn.relu(base + cond)
+        logits = jnp.einsum("...h,ch->...c", z, p["w"][k]) + p["b"][k]
+        nll = nll - jnp.take_along_axis(jax.nn.log_softmax(logits, -1), t[..., k:k + 1], -1)[..., 0]
+        cond = cond + p["pre"][k][t[..., k]]
+    return nll
+
+
+def trit_head2_init(key, d, hid=128):
+    k = jax.random.split(key, 4)
+    return dict(a=init_linear(k[0], hid, d), c=init_linear(k[1], hid, 24, 0.1), b1=jnp.zeros(hid),
+                m=init_linear(k[2], hid, hid), b2=jnp.zeros(hid), w=jax.random.normal(k[3], (6, 3, hid)) * 0.02,
+                b=jnp.zeros((6, 3)))
+
+
+def trit_head2_nll(p, h, y):
+    """Six 3-way choices; step k sees h and the one-hot true prefix (plus a step one-hot) through 2 layers."""
+    t = jnp.asarray(CODES)[y] + 1
+    oh = jax.nn.one_hot(t, 3)  # (..., 6, 3)
+    base = h @ p["a"].T
+    nll = 0.0
+    for k in range(6):
+        pre = (oh * (jnp.arange(6) < k)[:, None]).reshape(oh.shape[:-2] + (18,))
+        f = jnp.concatenate([pre, jnp.broadcast_to(jax.nn.one_hot(k, 6), pre.shape[:-1] + (6,))], -1)
+        z = jax.nn.relu(base + f @ p["c"].T + p["b1"])
+        z = jax.nn.relu(z @ p["m"].T + p["b2"])
+        logits = jnp.einsum("...h,ch->...c", z, p["w"][k]) + p["b"][k]
+        nll = nll - jnp.take_along_axis(jax.nn.log_softmax(logits, -1), t[..., k:k + 1], -1)[..., 0]
+    return nll
+
+
+# ---------------- models ----------------
+def init(cfg, key):
+    k = iter(jax.random.split(key, 64))
+    D, L = cfg["D"], cfg["L"]
+    f = int(D * 2.75) // 16 * 16
+    p = dict(glob=[init_block(next(k), D, f) for _ in range(L)], gnorm=jnp.ones(D))
+    if cfg["variant"] == "tok":
+        p["emb"] = jax.random.normal(next(k), (cfg["V"], D)) * 0.02
+        p["pos"] = jax.random.normal(next(k), (cfg["T"], D)) * 0.02
+        return p
+    P, d = cfg["P"], cfg["d"]
+    fl = int(d * 2.75) // 16 * 16
+    p["gpos"] = jax.random.normal(next(k), (cfg["T"] // P, D)) * 0.02
+    p["lpos"] = jax.random.normal(next(k), (P, d)) * 0.02
+    p["gin"] = init_linear(next(k), D, P * cfg["de"])
+    p["gout"] = init_linear(next(k), P * d, D)
+    p["loc"] = [init_block(next(k), d, fl) for _ in range(cfg["Ll"])]
+    p["lnorm"] = jnp.ones(d)
+    tin = cfg["variant"] in TRIT_IN
+    if cfg["variant"] == "tritlin":
+        p["genc"] = dict(w=init_linear(next(k), cfg["de"], 7, 0.3))
+        p["lenc"] = dict(w=init_linear(next(k), d, 7, 0.3))
+    elif tin:
+        p["genc"], p["lenc"] = trit_encoder_init(next(k), cfg["de"]), trit_encoder_init(next(k), d)
+    else:
+        p["gemb"] = jax.random.normal(next(k), (257, cfg["de"])) * 0.02
+        p["lemb"] = jax.random.normal(next(k), (257, d)) * 0.02
+    if cfg["variant"] == "trit":
+        p["thead"] = trit_head_init(next(k), d)
+    elif cfg["variant"] == "trit2":
+        p["thead2"] = trit_head2_init(next(k), d)
+    else:
+        p["head"] = jax.random.normal(next(k), (256, d)) * 0.02
+    return p
+
+
+def nll_fn(p, x, cfg):
+    """Per-unit nll (nats) summed, for a batch x of shape (B, T) (tokens or bytes)."""
+    if cfg["variant"] == "tok":
+        inp, y = x[:, :-1], x[:, 1:]
+        h = p["emb"][inp] + p["pos"][: inp.shape[1]]
+        h = rmsnorm(p["gnorm"], stack(p["glob"], h, cfg["H"]))
+        lp = jax.nn.log_softmax(h @ p["emb"].T, -1)
+        return -jnp.take_along_axis(lp, y[..., None], -1).sum()
+    B, T = x.shape
+    P, d = cfg["P"], cfg["d"]
+    tin = cfg["variant"] in TRIT_IN
+    genc = (lambda z: trit_encode(p["genc"], z)) if tin else (lambda z: p["gemb"][z])
+    lenc = (lambda z: trit_encode(p["lenc"], z)) if tin else (lambda z: p["lemb"][z])
+    pad = jnp.full((B, P), 256, x.dtype)
+    gin = jnp.concatenate([pad, x[:, :-P]], 1).reshape(B, T // P, P)  # patch k sees patches < k
+    g = genc(gin).reshape(B, T // P, -1) @ p["gin"].T + p["gpos"]
+    g = rmsnorm(p["gnorm"], stack(p["glob"], g, cfg["H"]))
+    g = (g @ p["gout"].T).reshape(B, T // P, P, d)
+    prev = jnp.concatenate([jnp.full((B, 1), 256, x.dtype), x[:, :-1]], 1).reshape(B, T // P, P)
+    hl = (g + lenc(prev) + p["lpos"]).reshape(B * T // P, P, d)
+    hl = rmsnorm(p["lnorm"], stack(p["loc"], hl, cfg["Hl"])).reshape(B, T // P, P, d)
+    y = x.reshape(B, T // P, P)
+    if cfg["variant"] == "trit":
+        return trit_head_nll(p["thead"], hl, y).sum()
+    if cfg["variant"] == "trit2":
+        return trit_head2_nll(p["thead2"], hl, y).sum()
+    lp = jax.nn.log_softmax(hl @ p["head"].T, -1)
+    return -jnp.take_along_axis(lp, y[..., None], -1).sum()
+
+
+def count(t):
+    return sum(int(np.prod(a.shape)) for a in jax.tree_util.tree_leaves(t))
+
+
+def flops_per_byte(cfg, p, bpt):
+    """Forward matmul FLOPs (2*MACs, incl. attention scores) per byte of text."""
+    D, L, T = cfg["D"], cfg["L"], cfg["T"]
+    gblock = count(p["glob"]) / L
+    if cfg["variant"] == "tok":
+        per_tok = 2 * (L * gblock + cfg["V"] * D) + L * 4 * T / 2 * D
+        return per_tok / bpt
+    P, d = cfg["P"], cfg["d"]
+    Tp = T // P
+    per_patch = 2 * (L * gblock + count(p["gin"]) + count(p["gout"])) + L * 4 * Tp / 2 * D
+    per_byte = 2 * count(p["loc"]) + cfg["Ll"] * 4 * P / 2 * d
+    if "head" in p:
+        per_byte += 2 * 256 * d
+    if "thead" in p:
+        per_byte += 2 * (count(p["thead"]["a"]) + 6 * 3 * 128)
+    if "thead2" in p:
+        t2 = p["thead2"]
+        per_byte += 2 * (count(t2["a"]) + 6 * (count(t2["c"]) + count(t2["m"]) + 3 * 128))
+    if "genc" in p:
+        per_byte += 2 * (count(p["genc"]) + count(p["lenc"]))
+    return per_patch / P + per_byte
+
+
+# ---------------- data ----------------
+def load(cfg, path):
+    raw = open(path, "rb").read()
+    cut = int(len(raw) * 0.95)
+    tr, va = raw[:cut], raw[cut:]
+    if cfg["variant"] != "tok":
+        return np.frombuffer(tr, np.uint8).astype(np.int32), np.frombuffer(va, np.uint8).astype(np.int32), 1.0, len(va)
+    from tokenizers import Tokenizer, models, trainers, pre_tokenizers, decoders
+    tk = Tokenizer(models.BPE())
+    tk.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+    tk.decoder = decoders.ByteLevel()
+    tk.train_from_iterator([tr.decode("latin-1")[i:i + 100000] for i in range(0, len(tr), 100000)],
+                           trainers.BpeTrainer(vocab_size=cfg["V"], initial_alphabet=pre_tokenizers.ByteLevel.alphabet()))
+    enc = lambda b: np.array([i for c in range(0, len(b), 100000) for i in tk.encode(b[c:c + 100000].decode("latin-1")).ids], np.int32)
+    t, v = enc(tr), enc(va)
+    return t, v, len(tr) / len(t), len(va)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("variant", choices=["tok", "byte", "trit", "tritin", "tritlin", "trit2"])
+    ap.add_argument("--data", required=True)
+    ap.add_argument("--bytes", type=float, default=20e6, help="training bytes")
+    ap.add_argument("--batch_bytes", type=int, default=16384)
+    ap.add_argument("--lr", type=float, default=2e-3)
+    ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--out", required=True)
+    a = ap.parse_args()
+    cfg = dict(variant=a.variant, D=256, L=4, H=4, V=4096, P=4, d=128, de=64, Ll=2, Hl=2)
+    tr, va, bpt, va_bytes = load(cfg, a.data)
+    # context: 512 bytes for byte models; ~same bytes for tokens
+    cfg["T"] = 512 if a.variant != "tok" else int(round(512 / bpt / 16) * 16)
+    T = cfg["T"] + (1 if a.variant == "tok" else 0)
+    B = max(1, round(a.batch_bytes / (cfg["T"] * bpt)))
+    steps = int(a.bytes / (B * cfg["T"] * bpt))
+    p = init(cfg, jax.random.PRNGKey(a.seed))
+    fpb = flops_per_byte(cfg, p, bpt)
+    emb_params = sum(count(p[k]) for k in ("emb", "gemb", "lemb", "genc", "lenc", "head", "thead", "thead2") if k in p)
+    print(json.dumps(dict(cfg=cfg, bytes_per_unit=bpt, B=B, steps=steps, params=count(p),
+                          emb_head_params=emb_params, fwd_flops_per_byte=fpb)), flush=True)
+    sched = optax.warmup_cosine_decay_schedule(0, a.lr, min(200, steps // 10), steps, a.lr * 0.05)
+    opt = optax.chain(optax.clip_by_global_norm(1.0), optax.adamw(sched, 0.9, 0.95, weight_decay=0.05))
+    st = opt.init(p)
+
+    @jax.jit
+    def step(p, st, x):
+        l, g = jax.value_and_grad(lambda q: nll_fn(q, x, cfg))(p)
+        u, st = opt.update(g, st, p)
+        return optax.apply_updates(p, u), st, l
+
+    ev = jax.jit(lambda p, x: nll_fn(p, x, cfg))
+
+    def evaluate(p):
+        n = (len(va) - 1) // cfg["T"] if a.variant == "tok" else len(va) // cfg["T"]
+        tot, units = 0.0, 0
+        for i in range(0, n, 16):
+            idx = range(i, min(n, i + 16))
+            if a.variant == "tok":
+                x = np.stack([va[j * cfg["T"]: j * cfg["T"] + T] for j in idx])
+                units += x.shape[0] * (T - 1)
+            else:
+                x = np.stack([va[j * T: (j + 1) * T] for j in idx])
+                units += x.size
+            tot += float(ev(p, x))
+        return tot / LN2 / (units * (va_bytes / len(va) if a.variant == "tok" else 1.0))
+
+    rng = np.random.default_rng(a.seed)
+    t0, log = time.time(), []
+    for s in range(1, steps + 1):
+        starts = rng.integers(0, len(tr) - T, B)
+        x = np.stack([tr[i:i + T] for i in starts])
+        p, st, l = step(p, st, x)
+        if s % 100 == 0 or s == steps:
+            units = B * (T - 1 if a.variant == "tok" else T)
+            r = dict(step=s, train_bpb=float(l) / LN2 / (units * bpt), sec=round(time.time() - t0))
+            if s % 500 == 0 or s == steps:
+                r["val_bpb"] = evaluate(p)
+            print(json.dumps(r), flush=True)
+            log.append(r)
+    json.dump(dict(cfg=cfg, seed=a.seed, bpt=bpt, fwd_flops_per_byte=fpb, params=count(p), emb_head_params=emb_params,
+                   log=log, final_val_bpb=log[-1]["val_bpb"]), open(a.out, "w"), indent=1)
+
+
+if __name__ == "__main__":
+    main()
