@@ -286,3 +286,36 @@ def test_triadic_sam_learns_where_fa_does_not():
     kw = dict(lr=3e-3, xscale=1.0, wd=0.0)
     sam, fa = run(("sam", 16, 0, 1500, kw)), run(("fa", 16, 0, 1500, kw))
     assert sam["recall"] > 0.3 and sam["recall"] > fa["recall"] + 0.2      # chance: 1/64
+
+
+# ---------------------------------------------------------------- learned codes for the triadic memory (triadic/sam_codes.py)
+
+
+def test_codes_objective_gradient():
+    """the training objective's -dL/dX (through the memory's reverse reads) against finite differences."""
+    from triadic import sam_codes as M
+
+    task = M.Task(0.5, 0)
+    rng = np.random.default_rng(3)
+    X = rng.normal(0, 0.3, (200, M.n))
+    L = lambda X: M.objective(task, X, np.random.default_rng(9), Q=8)[0]
+    _, eX = M.objective(task, X, np.random.default_rng(9), Q=8)
+    for _ in range(10):
+        i, j = task.stored[rng.integers(150)], rng.integers(M.n)
+        X[i, j] += 1e-5
+        a = L(X)
+        X[i, j] -= 2e-5
+        b = L(X)
+        X[i, j] += 1e-5
+        assert abs(-eX[i, j] - (a - b) / 2e-5) <= 1e-6 + 1e-4 * abs((a - b) / 2e-5)
+
+
+def test_codes_hand_built_generalize():
+    """section 3: hand-built codes with 4 shared bits in the delta-rule memory answer held-out cities and keep own facts."""
+    from triadic import sam_codes as M
+
+    task = M.Task(0.5, 0)
+    r = M.evaluate(task, task.hand_codes(4, 0), 0, passes=2, nq=60)
+    assert r["heldout_country"] > 0.9 and r["stored_own"] > 0.75    # 2 delta passes (4 give 1.00)
+    r = M.evaluate(task, M.topp(np.random.default_rng(0).normal(0, 1, (200, M.n))), 0, passes=2, nq=60)
+    assert r["heldout_country"] < 0.2                 # random codes: no country structure, no generalization
