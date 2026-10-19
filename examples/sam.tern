@@ -1,0 +1,241 @@
+# The Self-Assembling Motif (SAM) of Liao, Ziyin, Gan, Cheung, Harnett and Poggio, "How biological synapses
+# self-assemble gradient learning" (PNAS 2026, arXiv:2412.20018v2), SI Algorithm 2: an MLP that learns with no
+# weight transport. Two streams, an upstream (inference) and a downstream (error) one, joined by four plastic
+# pathways per motif, all trained by one local heterosynaptic rule (docs/sam.md). numpy reference: sam/ref.py,
+# bit for bit (tests/test_sam.py).
+#
+#   uv run python -m tern examples/sam.tern xtr.npy ytr.npy xte.npy yte.npy [mode] [epochs] [hidden] [widen] [lr] [seed]
+#
+# x: float64 (n, d) inputs, y: int64 (n) labels 0..9 (python -m sam.digits writes them). mode: sam (default),
+# bp (backprop: Wb = W^T), fa (feedback alignment: Wb fixed random), kp (Kolen-Pollack: Wb learned with W's rule);
+# bp / fa / kp are SAM with the cross-connections V, Vb frozen to the identity and the backward ReLU gate on.
+# hidden: widths, "64,64". widen: the downstream hidden layers are widen times wider (sam only).
+#
+# Motifs l = 0 .. L-1, a batch per row. W[l]: d_{l+1} x d_l (upstream), Wb[l]: db_l x db_{l+1} (downstream),
+# V[l]: db_l x d_l (up -> down), Vb[l]: d_{l+1} x db_{l+1} (down -> up). Wb[0], V[0] are unused (1 x 1
+# placeholders); Vb[L-1] is the identity: the error enters the downstream at the readout.
+#   forward    A_0 = x;  H_{l+1} = A_l W_l^T;  A_l = relu(H_l), A_L = H_L
+#   readout    Ab_L = onehot(y) - softmax(A_L)       (-dF/dh^L of the cross-entropy, per sample)
+#   backward   Ab_l = Ab_{l+1} Wb_l^T                (bp / fa / kp: gated by H_l > 0)
+#   drives     dW_l  = (gate(H_{l+1}) * Ab_{l+1} Vb_l^T)^T A_l / B
+#              dWb_l = (A_l V_l^T)^T Ab_{l+1} / B,  dV_l = Ab_l^T A_l / B,  dVb_l = A_{l+1}^T Ab_{l+1} / B
+#   step       buf = buf MU + (P WD - dP s);  P = P - buf LR   (SGD with momentum on grad = -s dP)
+
+let argv = args()
+if len(argv) < 4 { panic("usage: sam.tern xtr.npy ytr.npy xte.npy yte.npy [mode] [epochs] [hidden] [widen] [lr] [seed]") }
+let MODE = "sam"
+let EPOCHS = 20
+let HIDDEN = [64, 64]
+let WIDEN = 1
+let LR = 0.005
+let SEED = 1
+if len(argv) > 4 { MODE = argv[4] }
+if len(argv) > 5 { EPOCHS = parse_int(argv[5]) }
+if len(argv) > 6 {
+    HIDDEN = []
+    for w in split(argv[6], ",") { push(HIDDEN, parse_int(w)) }
+}
+if len(argv) > 7 { WIDEN = parse_int(argv[7]) }
+if len(argv) > 8 { LR = parse_float(argv[8]) }
+if len(argv) > 9 { SEED = parse_int(argv[9]) }
+if MODE != "sam" && MODE != "bp" && MODE != "fa" && MODE != "kp" { panic(format("unknown mode {}", MODE)) }
+if MODE != "sam" { WIDEN = 1 }
+let BATCH = 32
+let MU = 0.9
+let S_W = 1.0              # per-pathway rate scales and decays (the paper's CIFAR-10 settings)
+let S_WB = 0.8
+let S_V = 0.8 / float(WIDEN)   # cross-stream rates per downstream width (docs/sam.md)
+let S_VB = 0.8 / float(WIDEN)
+let WD_W = 0.001
+let WD_V = 0.01
+if MODE == "kp" { S_WB = S_W }
+
+let xtr = load_tensor(argv[0], "float64", 2)
+let ytr = load_tensor(argv[1], "int64", 1)
+let xte = load_tensor(argv[2], "float64", 2)
+let yte = load_tensor(argv[3], "int64", 1)
+let N = shape(xtr)[0]
+let NCLS = 10
+
+fn uniform(r, c, bound, seed, ctr) -> tensor[float64, 2] {
+    return (cast(rand32([r, c], seed, ctr), "float64") / 4294967296.0 * 2.0 - 1.0) * bound
+}
+fn eye(n) -> tensor[float64, 2] { return tdiag_embed(zeros("float64", [n]) + 1.0, 0, 1) }
+fn none() -> tensor[float64, 2] { return zeros("float64", [1, 1]) }
+fn gate(h: tensor[float64, 2], m: tensor[float64, 2]) -> tensor[float64, 2] { return where(gt(h, 0.0), m, 0.0) }
+
+type Net = { W: list[tensor[float64, 2]], Wb: list[tensor[float64, 2]], V: list[tensor[float64, 2]],
+             Vb: list[tensor[float64, 2]], bW: list[tensor[float64, 2]], bWb: list[tensor[float64, 2]],
+             bV: list[tensor[float64, 2]], bVb: list[tensor[float64, 2]], L: int }
+
+fn zs(ms: list[tensor[float64, 2]]) -> list[tensor[float64, 2]] {
+    let out: list[tensor[float64, 2]] = []
+    for m in ms { push(out, zeros_like(m)) }
+    return out
+}
+
+fn net_new(d: list[int], db: list[int], mode, seed) -> Net {
+    let L = len(d) - 1
+    let W: list[tensor[float64, 2]] = []
+    let Wb: list[tensor[float64, 2]] = [none()]
+    let V: list[tensor[float64, 2]] = [none()]
+    let Vb: list[tensor[float64, 2]] = []
+    for l in 0..L { push(W, uniform(d[l + 1], d[l], sqrt(6.0 / float(d[l])), seed, 10 + l)) }
+    for l in 1..L {
+        push(Wb, uniform(db[l], db[l + 1], sqrt(3.0 / float(db[l + 1])), seed, 20 + l))
+        if mode == "sam" { push(V, uniform(db[l], d[l], sqrt(3.0 / float(d[l])), seed, 30 + l)) } else { push(V, eye(d[l])) }
+    }
+    for l in 0..L - 1 {
+        if mode == "sam" {
+            push(Vb, uniform(d[l + 1], db[l + 1], sqrt(3.0 / float(db[l + 1])), seed, 40 + l))
+        } else {
+            push(Vb, eye(d[l + 1]))
+        }
+    }
+    push(Vb, eye(d[L]))
+    if mode == "bp" { for l in 1..L { Wb[l] = contiguous(transpose(W[l])) } }
+    return Net { W: W, Wb: Wb, V: V, Vb: Vb, bW: zs(W), bWb: zs(Wb), bV: zs(V), bVb: zs(Vb), L: L }
+}
+
+# hs[l] (hs[0] = x, unused) and acts[l]
+fn forward(n: Net, x: tensor[float64, 2]) -> (list[tensor[float64, 2]], list[tensor[float64, 2]]) {
+    let hs: list[tensor[float64, 2]] = [x]
+    let acts: list[tensor[float64, 2]] = [x]
+    for l in 0..n.L {
+        let h = acts[l] @ transpose(n.W[l])
+        push(hs, h)
+        if l + 1 == n.L { push(acts, h) } else { push(acts, relu(h)) }
+    }
+    return (hs, acts)
+}
+
+# the per-sample error onehot - softmax, the summed loss and the correct count
+fn readout(z: tensor[float64, 2], y: tensor[int64, 1]) -> (tensor[float64, 2], float, int) {
+    let B = shape(z)[0]
+    let m = tmax(z)
+    let e = texp(z - reshape(m, [B, 1]))
+    let s = tsum(e)
+    let p = e / reshape(s, [B, 1])
+    let onehot = cast(eq(reshape(trange(shape(z)[1]), [1, shape(z)[1]]), reshape(y, [B, 1])), "float64")
+    let nll = tlog(s) + m - tsum(z * onehot)
+    return (onehot - p, tsum(nll), tsum(cast(eq(targmax(z), y), "int64")))
+}
+
+fn backward(n: Net, hs: list[tensor[float64, 2]], err: tensor[float64, 2], gated) -> list[tensor[float64, 2]] {
+    let Ab: list[tensor[float64, 2]] = []
+    for l in 0..n.L + 1 { push(Ab, err) }
+    let l = n.L - 1
+    while l > 0 {
+        let hb = Ab[l + 1] @ transpose(n.Wb[l])
+        if gated { Ab[l] = gate(hs[l], hb) } else { Ab[l] = hb }
+        l = l - 1
+    }
+    return Ab
+}
+
+fn drive_w(n: Net, l, hs: list[tensor[float64, 2]], acts: list[tensor[float64, 2]], Ab: list[tensor[float64, 2]]) -> tensor[float64, 2] {
+    let up = Ab[l + 1] @ transpose(n.Vb[l])
+    if l + 1 < n.L { up = gate(hs[l + 1], up) }
+    return transpose(up) @ acts[l] / float(shape(acts[0])[0])
+}
+
+fn sgd(P: list[tensor[float64, 2]], buf: list[tensor[float64, 2]], l, D: tensor[float64, 2], s, wd) {
+    buf[l] = buf[l] * MU + (P[l] * wd - D * s)
+    P[l] = P[l] - buf[l] * LR
+}
+
+fn train_step(n: Net, x: tensor[float64, 2], y: tensor[int64, 1]) -> (float, int) {
+    let (hs, acts) = forward(n, x)
+    let (err, loss, correct) = readout(acts[n.L], y)
+    let Ab = backward(n, hs, err, MODE != "sam")
+    let B = float(shape(x)[0])
+    let L = n.L
+    # every drive from the pre-step weights, then the steps
+    let dW: list[tensor[float64, 2]] = []
+    for l in 0..L { push(dW, drive_w(n, l, hs, acts, Ab)) }
+    let dWb: list[tensor[float64, 2]] = [none()]
+    let dV: list[tensor[float64, 2]] = [none()]
+    for l in 1..L {
+        let dn = acts[l] @ transpose(n.V[l])
+        if MODE != "sam" { dn = gate(hs[l], dn) }
+        push(dWb, transpose(dn) @ Ab[l + 1] / B)
+        push(dV, transpose(Ab[l]) @ acts[l] / B)
+    }
+    let dVb: list[tensor[float64, 2]] = []
+    for l in 0..L - 1 { push(dVb, transpose(acts[l + 1]) @ Ab[l + 1] / B) }
+    for l in 0..L { sgd(n.W, n.bW, l, dW[l], S_W, WD_W) }
+    if MODE == "sam" || MODE == "kp" { for l in 1..L { sgd(n.Wb, n.bWb, l, dWb[l], S_WB, WD_W) } }
+    if MODE == "sam" {
+        for l in 1..L { sgd(n.V, n.bV, l, dV[l], S_V, WD_V) }
+        for l in 0..L - 1 { sgd(n.Vb, n.bVb, l, dVb[l], S_VB, WD_V) }
+    }
+    if MODE == "bp" { for l in 1..L { n.Wb[l] = contiguous(transpose(n.W[l])) } }
+    return (loss / B, correct)
+}
+
+fn evaluate(n: Net, x: tensor[float64, 2], y: tensor[int64, 1]) -> int {
+    let (hs, acts) = forward(n, x)
+    return tsum(cast(eq(targmax(acts[n.L]), y), "int64"))
+}
+
+fn fsum(t: tensor[float64, 2]) -> float { return tsum(tsum(t)) }
+
+# cosine of the drive on every W_l with the true negative gradient (backprop through the current W), one batch
+fn bp_cosines(n: Net, x: tensor[float64, 2], y: tensor[int64, 1]) -> list[float] {
+    let (hs, acts) = forward(n, x)
+    let (err, loss, c) = readout(acts[n.L], y)
+    let Ab = backward(n, hs, err, MODE != "sam")
+    let cos: list[float] = []
+    for l in 0..n.L { push(cos, 0.0) }
+    let g = err
+    let l = n.L - 1
+    while l >= 0 {
+        let t = transpose(g) @ acts[l] / float(shape(x)[0])
+        let a = drive_w(n, l, hs, acts, Ab)
+        cos[l] = fsum(a * t) / (sqrt(fsum(a * a) * fsum(t * t)) + 0.000000000000000000000000000001)
+        if l > 0 { g = gate(hs[l], g @ n.W[l]) }
+        l = l - 1
+    }
+    return cos
+}
+
+# |V_{l+1} - Vb_l^T| / |V_{l+1}| per interior splice: interstream alignment (-> 0 when s_V = s_Vb)
+fn mismatch(n: Net) -> list[float] {
+    let out: list[float] = []
+    for l in 0..n.L - 1 {
+        let dlt = n.V[l + 1] - transpose(n.Vb[l])
+        push(out, sqrt(fsum(dlt * dlt) / fsum(n.V[l + 1] * n.V[l + 1])))
+    }
+    return out
+}
+
+let d = [shape(xtr)[1]]
+let db = [0]
+for h in HIDDEN {
+    push(d, h)
+    push(db, h * WIDEN)
+}
+push(d, NCLS)
+push(db, NCLS)
+let net = net_new(d, db, MODE, SEED)
+print(format("sam: mode {}, widths {}, downstream {}, {} train, {} test, lr {}", MODE, d, db, N, shape(xte)[0], LR))
+let NDIAG = min(128, shape(xte)[0])
+for ep in 0..EPOCHS {
+    let perm = topk(rand32([N], SEED, 1000 + ep), N)
+    let tot = 0.0
+    let cor = 0
+    let nb = 0
+    let b = 0
+    while b + BATCH <= N {
+        let idx = perm[b..b + BATCH]
+        let (loss, c) = train_step(net, take(xtr, idx), take(ytr, idx))
+        tot = tot + loss
+        cor = cor + c
+        nb = nb + 1
+        b = b + BATCH
+    }
+    let te = evaluate(net, xte, yte)
+    print(format("epoch {}: loss {} train {} test {}", ep, tot / float(nb), cor, te))
+}
+print(format("bp cosines {}", bp_cosines(net, xte[0..NDIAG], yte[0..NDIAG])))
+if MODE == "sam" { print(format("interstream mismatch {}", mismatch(net))) }
