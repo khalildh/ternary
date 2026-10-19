@@ -10,7 +10,8 @@ window can be given an answer the window itself does not hold.
 
 Writes (examples/hybrid_int_train.tern's and phase0/vlm_data.py's layout): train.bin / valid.bin (uint16 tokens),
 train.img.bin / valid.img.bin (int32 feature row per token, -1 for none), feats.i8 (rows x DI int8), feats.unit (int32
-Q24), feats.npy ([rows, DI] int64), tokenizer.json, meta.json.
+Q24), feats.npy ([rows, DI] int64), train.mask.bin / valid.mask.bin (--mask feature: only the targets right after a
+position with a memory row are trained and evaluated), tokenizer.json, meta.json.
 """
 
 import json
@@ -78,6 +79,8 @@ def main(argv=None):
     p.add_argument("--orders", default="2,3,4")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--workers", type=int, default=1)
+    p.add_argument("--mask", choices=("feature", "all"), default="feature",
+                   help="feature: train.mask.bin trains only the targets right after a position with a memory row")
     a = p.parse_args(argv)
     from trimem.longctx import load
     m = load(a.ckpt)
@@ -112,8 +115,14 @@ def main(argv=None):
         rows = np.where(k >= 0, np.searchsorted(keys, np.maximum(k, 0)), -1).astype("<i4")
         ids.astype(np.uint16).tofile(out / f"{name}.bin")
         rows.tofile(out / f"{name}.img.bin")
+        mask = np.zeros(len(ids), np.uint8)
+        mask[1:] = rows[:-1] >= 0                   # target j is trained when position j - 1 has a memory row
+        if a.mask == "feature":
+            mask.tofile(out / f"{name}.mask.bin")
+        else:
+            (out / f"{name}.mask.bin").unlink(missing_ok=True)
         kinds = [kd for _, _, kd in res]
-        meta[name] = {"tokens": int(len(ids)), "with_feature": float((rows >= 0).mean()),
+        meta[name] = {"tokens": int(len(ids)), "with_feature": float((rows >= 0).mean()), "mask": a.mask,
                       "segments": {kd: kinds.count(kd) for kd in sorted(set(kinds))}}
     (out / "tokenizer.json").write_bytes(Path(a.tokenizer).read_bytes())
     (out / "meta.json").write_text(json.dumps(meta, indent=1) + "\n")

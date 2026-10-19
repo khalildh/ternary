@@ -1,4 +1,4 @@
-"""python -m trimem capacity | context | eval ... | build ... (docs/trimem.md)."""
+"""python -m trimem capacity | context | recall | eval ... | build ... (docs/trimem.md)."""
 
 import sys
 import time
@@ -46,12 +46,43 @@ def context(argv):
                   f"{time.time() - t0:.1f}s)", flush=True)
 
 
+def recall(argv):
+    """The memory alone (no model) on passkey / MQAR at long contexts: exact match of its top-1 at every answer
+    token. argv: lengths, n:p specs, seeds."""
+    from chat.prompts import Tokenizer
+
+    from trimem.context import TriadicContext
+    from trimem.evalctx import mqar, passkey
+    tok = Tokenizer("data/mix/tokenizer.json")
+    lengths = [int(v) for v in (argv[0] if argv else "4096,16384,32768,65000").split(",")]
+    specs = argv[1] if len(argv) > 1 else "300:6"
+    seeds = int(argv[2]) if len(argv) > 2 else 3
+    filler = np.array(tok.encode(open("data/mix/text/gutenberg.valid.txt").read()), np.int64)
+    for T in lengths:
+        for spec in specs.split(","):
+            n, p = (int(v) for v in spec.split(":"))
+            t0 = time.time()
+            em = {"passkey": [], "mqar": []}
+            for s in range(seeds):
+                for task in em:
+                    r = np.random.default_rng(1000 * T + s)
+                    ids, spans = (passkey(tok, filler, T, float(r.random()), r) if task == "passkey"
+                                  else mqar(tok, filler, T, 40, 16, r))
+                    pr = TriadicContext(n, p).run(ids)
+                    em[task] += [all(pr[t - 1].top()[0] == ids[t] for t in range(a, b)) for a, b in spans]
+            print(f"T {T:6d}  n {n} p {p}  memory-alone exact match: passkey {np.mean(em['passkey']):.3f} "
+                  f"({len(em['passkey'])}), mqar 40 pairs {np.mean(em['mqar']):.3f} ({len(em['mqar'])})  "
+                  f"({time.time() - t0:.0f}s)", flush=True)
+
+
 def main():
     cmd, argv = (sys.argv[1], sys.argv[2:]) if len(sys.argv) > 1 else ("", [])
     if cmd == "capacity":
         capacity(argv)
     elif cmd == "context":
         context(argv)
+    elif cmd == "recall":
+        recall(argv)
     elif cmd == "eval":
         from trimem.evalctx import main as m
         m(argv)

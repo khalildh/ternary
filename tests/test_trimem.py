@@ -96,6 +96,8 @@ def test_context_matches_exact_dict():
             assert all(got.get(i, 0) >= c for i, c in zip(q.ids.tolist(), q.counts.tolist()))
     ids = np.random.default_rng(5).integers(0, 30000, 3000)    # no repeats beyond chance: exact
     assert agreement(TriadicContext(300, 6).run(ids), ExactContext().run(ids)) == (1.0, 1.0)
+    ids = repeated_text(3000, V=20000, seed=6)                  # chunks: the counts add up across them
+    assert agreement(TriadicContext(300, 6, chunk=700).run(ids), ExactContext().run(ids)) == (1.0, 1.0)
 
 
 def test_context_is_causal():
@@ -117,7 +119,7 @@ def test_passkey_at_any_distance():
         TOKENIZER)
     filler = np.random.default_rng(0).integers(0, 900, 20000)     # random filler tokens (no text)
     ids, spans = passkey(tok, filler, 8000, 0.05, np.random.default_rng(3))
-    preds = TriadicContext(300, 6).run(ids)
+    preds = TriadicContext(300, 6, chunk=2000).run(ids)          # the needle in the first of 4 chunks
     (a, b), = spans
     assert all(preds[t - 1].top()[0] == ids[t] for t in range(a, b))
     ids, spans = mqar(tok, filler, 4000, 20, 10, np.random.default_rng(4))

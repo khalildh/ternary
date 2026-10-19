@@ -61,25 +61,29 @@ def context_ids(ids, s, o):
 
 
 class TriadicContext:
-    """The triadic in-context memory: one TriadicMemory per order."""
+    """The triadic in-context memory: per order, one TriadicMemory per chunk of `chunk` positions (a new set of cubes
+    every chunk tokens; a read adds the chunks' count estimates, so crosstalk stays at one chunk's load and the
+    memory grows linearly with the context)."""
 
-    def __init__(self, n=300, p=10, orders=(2, 3, 4), storage="dense", seed=0, key="hashed"):
+    def __init__(self, n=300, p=6, orders=(2, 3, 4), storage="dense", seed=0, key="hashed", chunk=16384):
         """key: "split" (x = code(the tokens before s), y = code(tok[s]): Overmann's natural form; every triple whose
         current token is the same shares y, so frequent tokens pile crosstalk onto each other's successors) or
         "hashed" (x and y two independent codes of a hash of the whole key: random triples, the capacity regime
-        of capacity())."""
+        of capacity()). chunk: positions per set of cubes (0: one set, unbounded)."""
         assert key in ("split", "hashed")
+        self.storage, self.chunk = storage, chunk
         self.n, self.p, self.orders, self.key = n, p, tuple(sorted(orders)), key
         self.tok = Codes(n, p, seed * 1000 + TOKEN_SEED)
         self.ctx = {o: Codes(n, p, seed * 1000 + CONTEXT_SEED + o) for o in self.orders}
         self.ctx2 = {o: Codes(n, p, seed * 1000 + 2 * CONTEXT_SEED + o) for o in self.orders}
-        self.mem = {o: TriadicMemory(n, p, storage) for o in self.orders}
+        self.mem = {o: [TriadicMemory(n, p, storage)] for o in self.orders}
+        self.written = 0
         self.seen = {}          # token id -> row of the candidates' code table
         self._tab = np.zeros((0, p), np.int64)
         self._ids = []
 
     def nbytes(self):
-        return sum(m.nbytes() for m in self.mem.values())
+        return sum(m.nbytes() for ms in self.mem.values() for m in ms)
 
     def key_codes(self, ids, s, o):
         """(x, y) of position s's key of order o, or None (s < o - 1)."""
@@ -98,11 +102,15 @@ class TriadicContext:
             self.seen[nxt] = len(self._ids)
             self._ids.append(nxt)
             self._tab = np.concatenate([self._tab, self.tok.code(nxt)[None, :]])
+        if self.chunk and self.written and self.written % self.chunk == 0:
+            for o in self.orders:
+                self.mem[o].append(TriadicMemory(self.n, self.p, self.storage))
+        self.written += 1
         z = self.tok.code(nxt)
         for o in self.orders:
             xy = self.key_codes(ids, s, o)
             if xy is not None:
-                self.mem[o].write(xy[0], xy[1], z)
+                self.mem[o][-1].write(xy[0], xy[1], z)
 
     def read(self, ids, t):
         """The prediction for tok[t+1] from the triples written so far (highest order with a non-empty read)."""
@@ -113,10 +121,15 @@ class TriadicContext:
             xy = self.key_codes(ids, t, o)
             if xy is None:
                 continue
-            r = self.mem[o].read_sums(*xy)
-            if r.max() < pp:            # no candidate can reach a count of 1
+            cnt = None
+            for m in self.mem[o]:
+                r = m.read_sums(*xy)
+                if r.max() < pp:        # no candidate can reach a count of 1 in this chunk
+                    continue
+                c = r[self._tab].min(axis=1) // pp
+                cnt = c if cnt is None else cnt + c
+            if cnt is None:
                 continue
-            cnt = r[self._tab].min(axis=1) // pp
             k = np.nonzero(cnt)[0]
             if len(k):
                 return Prediction(o, np.asarray(self._ids)[k], cnt[k])
