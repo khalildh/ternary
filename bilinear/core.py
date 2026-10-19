@@ -28,10 +28,16 @@ LO = 23                 # the exact attribution's limb split of u_d mult_d (|.| 
 
 def tokenizer_path(ckpt):
     """The checkpoint's run's tokenizer.json, else data/mix's (as edit/model.py)."""
-    for p in (Path(ckpt).parent / "tokenizer.json", Path("data/mix/tokenizer.json")):
+    for p in (Path(ckpt) / "tokenizer.json", Path(ckpt).parent / "tokenizer.json", Path("data/mix/tokenizer.json")):
         if p.exists():
             return p
     raise FileNotFoundError("tokenizer.json")
+
+
+def load_cfg(ckpt):
+    """The checkpoint's Cfg: its run's cfg.npy (RUN/step_N), or its own (a copied checkpoint directory)."""
+    p = Path(ckpt)
+    return IH.Cfg.load(str(p if (p / "cfg.npy").exists() else p.parent))
 
 
 class Model:
@@ -39,6 +45,7 @@ class Model:
 
     def __init__(self, cfg, par, tok=None):
         self.cfg, self.par, self.tok = cfg, par, tok
+        self.ckpt = None
         self.D, self.F, self.NL, self.D0 = cfg.D, cfg.F, cfg.NL, cfg.D0
         self.sqd = math.sqrt(cfg.D0)
         self.W8 = {n: IH.w8(par[n]) for n, _, _ in IH.mat_names(cfg)}
@@ -48,7 +55,7 @@ class Model:
 
     @classmethod
     def load(cls, ckpt, tokenizer=True):
-        cfg, par = HD.load_params(str(ckpt))
+        cfg, par = HD.load_params(str(ckpt), load_cfg(ckpt))
         tok = None
         if tokenizer:
             from chat.prompts import Tokenizer
@@ -56,7 +63,9 @@ class Model:
                 tok = Tokenizer(tokenizer_path(ckpt))
             except FileNotFoundError:
                 tok = None
-        return cls(cfg, par, tok)
+        m = cls(cfg, par, tok)
+        m.ckpt = str(ckpt)
+        return m
 
     # -------------------------------------------------------------- real weights
     def real(self, n):

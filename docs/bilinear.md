@@ -59,6 +59,9 @@ uv run python -m bilinear weights CKPT --sae D.npz --feature 12          # an SA
 uv run python -m bilinear attrib CKPT --prompt "The capital of France is" --token " Paris" --layer 11 [--pos -1]
 uv run python -m bilinear global CKPT [--layers 0,11] [--json g.json]
 uv run python -m bilinear validate CKPT --out runs/bilinear              # the experiment below (~1 min)
+uv run python -m bilinear atlas CKPT [--tokens 300 | --ids 1,2,3] [--layers 0,11] [--out runs/bilinear/atlas]
+uv run python -m bilinear word " Paris" [--atlas runs/bilinear/atlas] [--ckpt CKPT] [--n 6]
+uv run python -m bilinear concepts CKPT [--tc a.npz,b.npz] [--out runs/bilinear/concepts]
 ```
 
 Library: `bilinear.core.Model.load(ckpt)`, `M_u`, `svd_pairs`, `weight_analysis`, `global_structure`,
@@ -155,3 +158,94 @@ the effect sizes are far apart (nats vs hundredths), the exact numbers are not p
 
 Files: runs/bilinear/validation.json (every condition, per-layer weights, labels, the exact attributions),
 runs/bilinear/summary.md, runs/bilinear/global.json. Tests: tests/test_bilinear.py.
+
+## Token atlas
+
+`atlas` (bilinear/atlas.py) stores, for every vocabulary token v (u_v its centered logit direction) and every layer,
+from the weights only: |M_v|_F, the top 4 singular values (push = s_1 sqrt(D0)), the top 2 singular pairs (a, b code
+directions, float16, the sign fixed so that a . mean code >= 0), and three quantities against the layer's code
+statistics over a text sample (8 windows of 128 tokens of data/mix/valid.bin, through the exact forward):
+
+    chan     g = ma^T M_v mb             ma, mb: unit mean codes E[a^], E[b^]: the generic channel every input excites
+    mean_w   sqrt(D0) <M_v, G>           G = E[a^ b^T]: the layer's average (bias-like) write on v's logit
+    fro_p, s1_p                          M_v with the channel projected out: (I - ma ma^T) M_v (I - mb mb^T)
+
+Files under runs/bilinear/atlas/: meta.npz (ids, token counts from valid.bin + 8 x 4M tokens of train.bin, python
+counts from valid_python.bin, |u_v|, the code statistics), one .npy per field of shape (layers, tokens, ...) written
+with open_memmap layer by layer (one layer's C and a chunk of 1024 tokens' M_v in memory), build.json (timings), and
+summary.json: per token kind (special, whitespace, digits, punct, word, word_cap, subword, mixed, code = tokens over-
+represented in the python sample) and per frequency decade the mean layer profile (push per layer over its sum, with
+and without the channel), the strength, the channel share g^2 / |M|_F^2 and the mean write; the least / most written
+tokens; per layer the top mean-write tokens and the Spearman correlations of push and mean write with log count;
+group coherence of the top pairs (capitals, countries, number words, digits, months, weekdays, colors, python
+keywords, pronouns): the mean pair similarity sim(v, w) = (a_v . a_w)(b_v . b_w) within the group vs random token pairs,
+the share of each member's 10 nearest neighbours in its group, and the same groups' cosine of the directions u
+themselves (M_v is linear in u_v, so neighbours partly inherit the embedding's similarity: the baseline).
+
+`word` reads the stored atlas with mmap (no full model load: E, gf, the code projections and gains for labels):
+the token's layer profile, per layer its push (with the channel out), channel share, mean write, the top 2 pairs with
+the input-direction token labels (as `weights`), and the nearest tokens by pair similarity, each with its u-cosine.
+
+**Cost of a full atlas** (32768 tokens x 12 layers, measured on a 390-token, 2-layer smoke run on step_268556):
+0.77 ms per token-layer (two batched 80 x 80 SVDs, numpy CPU), so ~5 minutes plus ~2 s of code statistics; peak
+RSS 2.9 GB (the integer model's matrices; one layer's C and a 1024-token chunk at a time); disk ~270 MB (676 bytes per
+token-layer, mostly the float16 pairs).
+
+Smoke-run observations (390 tokens: the groups' tokens plus 300 random; layers 0 and 11; step_268556; to be redone on
+the final checkpoint, these are not atlas-wide statistics):
+
+- Strength follows frequency: Spearman(push, log count) 0.65 (layer 0) / 0.73 (layer 11); the layer-11 mean write
+  (the bias-like average push) correlates 0.82 with log count, and its top tokens are the most frequent function
+  words (" in", " for", " if", " it", " 1", " we"): that channel is a unigram prior. The least written tokens are
+  rare junk (" =-=-=-...", "XXXXXXXX", byte fragments).
+- The rank-1 channel itself holds little of each M_v: channel share 0.2% of the energy at both layers (a random rank-1
+  direction: 1 / 6400 = 0.016%), and projecting it out leaves s_1 at 80% (layer 0) / 87% (layer 11) of its value.
+  Earlier (validation) the targets' top pairs align with the mean code at cosine ~0.5: the channel is aligned with the
+  top pairs but the top pairs are much more than it.
+- Groups cohere at layer 11: within-group pair similarity 0.49 (colors) to 0.98 (digits) vs 0.025 for random pairs;
+  digits and weekdays have all their 10 nearest neighbours (within the sample) in the group, capitals 58%, countries
+  68%. The directions u already group (cosine 0.24 capitals to 0.78 digits vs 0.008 random), so the ratio within /
+  random is similar in both (capitals: 30x in u, 26x in M at layer 11): the FFN's write structure mostly inherits the
+  embedding's, it does not create new groupings. At layer 0 the groups are weaker (capitals 0.08, python 0.34).
+- " Paris" at layer 11: nearest neighbours " Berlin" 0.81, " Italy" 0.73, " Vienna", " Rome", " London" (pair
+  similarity; their u-cosines 0.26-0.46).
+
+## Concept map
+
+`concepts` (bilinear/concept.py) lists every dictionary under runs/ (tc/, dictionaries/, sae*/, transcoder*/: path,
+kind, layer, the checkpoint in its config) and whether that checkpoint holds the same weights as CKPT; then, for the
+dictionaries with one output direction per feature (sae/transcoder.py tc-mlp; tc-sparse / tc-dense units have none
+and are skipped), per feature: the push of each layer's FFN along its unit decoder row, its usage and top activating
+context on a text sample (the exact forward's FFN inputs encoded by chat/dictionaries.py's TCDictionary), and for the
+most used: the logit tokens of its decoder row, M_u's top pair at its layer with input labels, and the reading side:
+the features of the same transcoder whose reading directions gm * W_enc[:, g] align best with that pair's input
+directions gm * (Wxy_half^T a_0). Baseline: the same push for 256 random unit directions.
+
+What exists: no SAE or transcoder fits step_268556 (0 of 35 dictionaries). All 35 (runs/transcoder/tc: 8 tc-mlp, 17
+tc-sparse, 10 tc-dense) were trained on runs/transcoder/ckpt, a copy of runs/mix-d768-l12/step_21972 (an earlier run
+of the same architecture and tokenizer; its weights differ). The smoke run maps two of them on that checkpoint
+(l0-mlp-m3264-k32, l11-mlp-m3264-k32; 4 windows = 508 positions, so "live" = used >= 3 times in that sample; 30 s):
+
+- Writing side: for 98% of the live features the layer that writes them most is the transcoder's own (652 live at
+  layer 0, 121 at layer 11), against 29% / 71% for random directions (layers 0 and 11 write more along any direction:
+  mean push of random directions 28.6 at layer 0, 12-24 in between, 30.9 at layer 11). Own-layer push is 2.6x
+  (layer 0) / 5.1x (layer 11) the other layers' mean. Expected for transcoders (they imitate that FFN), so this checks
+  the method rather than discovering anything.
+- Reading side: at layer 11, for 84% (a) / 94% (b) of the live features the best-aligned reading direction among the
+  3264 features of the transcoder is the feature's own encoder (|cos| 0.71 / 0.70; chance 0.03%): the transcoder's
+  feature reads what feeds M_u's top pair and writes what that pair writes. At layer 0: 13% / 12% (|cos| 0.38): layer
+  0's pairs are read by several features.
+- Labels are mixed: some features are readable from the weights (layer 11 f1921: logits " even", "digits", "1000",
+  its pair reads "1", "0", "2" on both halves: a digit feature), most top pairs' token labels are not (byte fragments,
+  formatting); the top context of the sample is often more telling than the embedding labels, which read layer 11's
+  inputs as if they were token embeddings.
+
+Caveats: the atlas is a property of the weights (the direct write along the token's logit direction, for unit codes);
+how often a token's top pair is excited depends on the inputs. Strength in raw units grows with |u_v| (the
+embedding's norm times gf); `push_per_unit` divides it out. The token kinds are string heuristics. The concept map's
+usage comes from a few hundred positions (most features look dead at that size), and it is on a different checkpoint
+than the atlas; rerun both on the final checkpoint (a transcoder of it needs training first).
+
+Files (smoke runs): runs/bilinear/atlas-smoke/, runs/bilinear/concepts-smoke/ (one .npz / .json per dictionary and
+concepts.json). Tests: tests/test_bilinear_atlas.py (tiny random hybrids and transcoders: every stored field against
+direct SVDs, subsets against the full atlas, the summaries, the word query, the concept map, the CLI).
