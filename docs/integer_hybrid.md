@@ -39,7 +39,10 @@ The attention keeps B·H·T² Q15 probabilities per layer (128 MB per layer at b
 gradients: peak footprint 7-10 GB at batch 4 (10.4 GB over a 2M-token run with 10 checkpoints); batch 8 would add
 ~4 GB. Speed (M4 Pro, shared with other GPU work): 2.1-2.7k tokens/s, ~0.85× the per-token speed at seq 256 with the same
 vocabulary; attention is ~30% of the step (`attn_r`, the backward's int64 sums, is the largest part), the cube's GEMMs
-most of the rest.
+most of the rest. On an idle GPU (codeq 45, fine-tuning on data/sft-mix): 4.2k tokens/s, `freeze=1` 5.8k (4.1k / 5.3k
+before one batch per step and the attention-backward / RoPE kernel changes); the per-kernel profile, how to take it
+(`TERN_GPU_BATCH_PROF=3`) and the remaining opportunities: [gpu_training.md](gpu_training.md) "Profiling the hybrid
+trainer".
 
 ### A base model over many sessions: warmup-stable-decay
 

@@ -27,6 +27,10 @@ extern {
 }
 
 if -has_env("TERN_DEVICE") { setenv("TERN_DEVICE", "auto", 0) }
+# One GPU batch per step: every buffer the step's kernels use is the Ctx's (allocated once), so holding them until the
+# batch ends costs no memory, and the default cap (1 GB of results, then a wait) would split a d768 step into ~45 waits
+# with the GPU idle at each (~2.5% of the step; docs/gpu_training.md "Profiling the hybrid trainer")
+if -has_env("TERN_GPU_BATCH_MB") { setenv("TERN_GPU_BATCH_MB", "1048576", 0) }
 let GPU = env("TERN_DEVICE") == "gpu" | env("TERN_DEVICE") == "auto"
 
 let argv = args()
