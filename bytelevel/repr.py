@@ -245,6 +245,9 @@ def train_student(a, cfg, tr, va):
     T, B = a.ctx, max(1, a.batch_bytes // a.ctx)
     steps = int(a.bytes / (B * T))
     tch = pickle.load(open(a.teacher, "rb")) if a.teacher else None
+    if tch:
+        for k in ("m", "r", "r0"):
+            tch[k] = jax.tree_util.tree_map(jnp.asarray, tch[k])
     tcfg = tch["cfg"] if tch else None
     assert tch or (a.input == "none" and a.target == "none"), "--input / --target need --teacher"
     zin_fn = ztgt_fn = None
