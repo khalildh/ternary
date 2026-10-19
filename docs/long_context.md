@@ -75,8 +75,10 @@ comes from the triadic side memory (docs/trimem.md on that branch), not from the
 The decoder's GPU path at any context (docs/integer_hybrid.md "Long contexts"), step_268556, 1 row, greedy, 128
 new tokens: prompt 900 / 1900 / 3900 / 8000 tokens: 1.8 / 4.0 / 9.2 / 22.7 s, generation 399 / 414 / 350 / 260
 tokens/s (at ≤ 1024: ~440 tokens/s). Before that change the decoder fell back past 1024 to a slower kernel that also
-overflowed its 1024-entry score buffer (65 / 44 / 27 tokens/s, wrong output). `rope=yarn` currently runs about 9×
-slower than plain (being fixed); prefill runs one decode step per prompt token (batched prefill: in progress).
+overflowed its 1024-entry score buffer (65 / 44 / 27 tokens/s, wrong output). `rope=yarn` runs at plain's speed
+(1900 / 8000-token prompts: 3.59 / 18.09 s and 505 / 347 tokens/s vs plain 3.57 / 17.98 s and 508 / 353; an
+apparent 9× slowdown measured earlier was GPU contention with another job). Prefill runs one decode step per prompt
+token (batched prefill: in progress).
 
 ## Files
 
