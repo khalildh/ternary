@@ -950,28 +950,50 @@ def diffusion_batch(tok, cfg, seed, ctr, mask_id=MASK_ID, cap=DIFF_CAP):
             np.repeat(wq, T).astype(I64), np.repeat(k, T).astype(I64))
 
 
-def bd3_batch(tok, dcfg, seed, ctr, mask_id=MASK_ID, cap=DIFF_CAP):
+def diff_eligible(mask=None, rows=None, n=None):
+    """The positions a diffusion step may mask (1) or must keep clean (0), per token of the clean windows: mask[j] != 0
+    (a trained target of a data dir with loss masks; all of them without) and rows[j] < 0 (not an image placeholder:
+    the diffusion steps run without image rows). None when every position is eligible (no mask, no rows)."""
+    if mask is None and rows is None:
+        return None
+    e = np.ones(n if mask is None else len(mask), I64)
+    if mask is not None:
+        e &= (np.asarray(mask) != 0).astype(I64)
+    if rows is not None:
+        e &= (np.asarray(rows) < 0).astype(I64)
+    return e
+
+
+def bd3_batch(tok, dcfg, seed, ctr, mask_id=MASK_ID, cap=DIFF_CAP, elig=None, with_n=False):
     """A block-diffusion step's inputs (BD3-LM's doubled window, dcfg.mask "bd3", L = dcfg.L, b = dcfg.block) from B
-    clean windows tok (B L). Draws as diffusion_batch (r_i = rnd32(i, key)): block g (B L / b of them, in order)
-    masks k_g = 1 + ((r_g b) >> 32) of its b positions, the k_g of smallest (r_{G + gb + j}, j) (G = B L / b).
-    Window b's rows: its L clean tokens (targets IGNORE: the clean copy is context), then the noisy copy (mask_id at
-    the masked positions, targets the clean token there, IGNORE elsewhere). Returns tok', tgt', the rows' Q16 weights
-    min((b 2^16 + k // 2) // k, cap 2^16) of their block's k (the clean rows 2^16) and the rows' k (clean rows 1)."""
+    clean windows tok (B L). Draws as diffusion_batch (r_i = rnd32(i, key)): block g (B L / b of them, in order) of
+    n_g eligible positions (elig: 0/1 per position of tok, diff_eligible; None: all, n_g = b) masks k_g = 1 + ((r_g
+    n_g) >> 32) of them, the k_g eligible of smallest (r_{G + gb + j}, j) (G = B L / b; a block with n_g = 0 masks
+    none). Window b's rows: its L clean tokens (targets IGNORE: the clean copy is context), then the noisy copy (mask_id
+    at the masked positions, targets the clean token there, IGNORE elsewhere: the ineligible positions stay clean,
+    context). Returns tok', tgt', the rows' Q16 weights min((n_g 2^16 + k // 2) // k, cap 2^16) of their block (the
+    clean rows 2^16) and the rows' k (clean rows 1); with_n also the rows' n_g (clean rows 0)."""
     B_, L, b = dcfg.B, dcfg.L, dcfg.block
     tok = np.asarray(tok, I64).reshape(B_, L)
     assert 0 <= mask_id < dcfg.V
     G = B_ * L // b
     key = B.prng_key(seed + (DIFF_STREAM << 32), ctr)
     r = B.rnd32(np.arange(G + B_ * L), key)
-    k = 1 + ((r[:G] * b) >> 32)
-    m = (_ranks(r[G:], G, b) < k[:, None]).reshape(B_, L)
+    e = np.ones(B_ * L, I64) if elig is None else np.asarray(elig, I64).reshape(-1)
+    assert len(e) == B_ * L and np.isin(e, (0, 1)).all()
+    n = e.reshape(G, b).sum(axis=1)
+    k = 1 + ((r[:G] * n) >> 32)
+    rr = np.where(e == 1, r[G:], 1 << 32)                 # (the ineligible rank after every eligible position)
+    m = ((_ranks(rr, G, b) < k[:, None]) & (e.reshape(G, b) == 1)).reshape(B_, L)
     kr = np.repeat(k, b).reshape(B_, L)
+    nr = np.repeat(n, b).reshape(B_, L)
     noisy = np.where(m, mask_id, tok)
     tgt = np.where(m, tok, IGNORE)
-    w = np.minimum(((b << 16) + kr // 2) // kr, cap << 16)
+    w = np.minimum(((nr << 16) + kr // 2) // kr, cap << 16)
     one = np.ones((B_, L), I64)
     cat = lambda a, c: np.concatenate([a, c], axis=1).reshape(-1).astype(I64)  # noqa: E731
-    return cat(tok, noisy), cat(np.full((B_, L), IGNORE), tgt), cat(one << 16, w), cat(one, kr)
+    out = cat(tok, noisy), cat(np.full((B_, L), IGNORE), tgt), cat(one << 16, w), cat(one, kr)
+    return out + (cat(0 * one, nr),) if with_n else out
 
 
 ETRIT_GAMMA = 33        # gamma = 5e-4 in Q16 (phase0/optim.LatentFree(gamma=5e-4, tau=0.05, acc_frac=5))
@@ -1235,16 +1257,22 @@ class Trainer:
     def is_diff(self, t):
         return self.mixed > 0 and t % self.mixed == 0
 
-    def step(self, tok, tgt, img=None):
+    def step(self, tok, tgt, img=None, elig=None):
         """One step: an AR step on (tok, tgt), or (mixed, is_diff(t)) a diffusion step on the clean tokens tok (tgt
-        then only checked: no loss mask), with the diffusion shape dcfg for the step."""
+        then unused: without elig it is checked to have no loss mask), with the diffusion shape dcfg for the step.
+        elig (dmode "bd3"): the positions of tok the diffusion step may mask (diff_eligible: a data dir's loss masks,
+        its image placeholders), None: all."""
         self.t += 1
         t = self.t
         if not self.is_diff(t):
             return self._step(tok, tgt, img, t, None)
-        assert img is None and (np.asarray(tgt) >= 0).all(), "mixed: a diffusion step takes plain windows"
-        mk = bd3_batch if self.dmode == "bd3" else diffusion_batch
-        tok, tgt, w, _ = mk(tok, self.dcfg, self.seed, t, self.mask_id, self.dcap)
+        assert img is None, "mixed: a diffusion step runs without image rows"
+        assert elig is not None or (np.asarray(tgt) >= 0).all(), "mixed: loss masks are given as elig"
+        if self.dmode == "bd3":
+            tok, tgt, w, _ = bd3_batch(tok, self.dcfg, self.seed, t, self.mask_id, self.dcap, elig=elig)
+        else:
+            assert elig is None, "dmode full: no eligibility masks"
+            tok, tgt, w, _ = diffusion_batch(tok, self.dcfg, self.seed, t, self.mask_id, self.dcap)
         cfg, self.cfg = self.cfg, self.dcfg
         try:
             return self._step(tok, tgt, None, t, w)
@@ -1295,11 +1323,13 @@ class Trainer:
             n += int((tgt >= 0).sum())
         return tot, n
 
-    def evaluate_diff(self, valid, eval_tokens, reps=1):
+    def evaluate_diff(self, valid, eval_tokens, reps=1, mask=None, rows=None):
         """The diffusion bound per token on consecutive windows of valid (dmode "full": evaluate's windows, the T
         inputs of each; "bd3": dbatch windows of dlen per batch), batch b's repetition i masked with ctr 2^31 + reps b
-        + i and weighted without the cap (T / k per window, b / k per block): sum of rdiv(n L, k) over the masked
-        rows (L their loss, Q16; n = T or b). Returns (sum, tokens): sum / tokens / 2^16 nats per token."""
+        + i and weighted without the cap (T / k per window, n_g / k per block): sum of rdiv(n L, k) over the masked
+        rows (L their loss, Q16; n = T or n_g, the block's eligible positions). mask, rows (bd3; per token of valid:
+        its loss mask, its image row): only the eligible positions (diff_eligible) are masked and counted. Returns
+        (sum, tokens): sum / tokens / 2^16 nats per (eligible) token."""
         dc = self.dcfg
         bd3 = self.dmode == "bd3"
         n_tok = dc.B * (dc.L if bd3 else dc.T)
@@ -1308,13 +1338,19 @@ class Trainer:
         cfg, self.cfg = self.cfg, dc
         try:
             for b in range(max(1, eval_tokens // n_tok)):
-                w = np.asarray(valid[b * n_tok:(b + 1) * n_tok], I64)
+                sl = slice(b * n_tok, (b + 1) * n_tok)
+                w = np.asarray(valid[sl], I64)
+                e = diff_eligible(None if mask is None else mask[sl], None if rows is None else rows[sl], n_tok)
+                assert bd3 or e is None, "dmode full: no eligibility masks"
                 for i in range(reps):
-                    tok, tgt, _, k = mk(w, dc, self.seed, (1 << 31) + reps * b + i, self.mask_id)
+                    ctr = (1 << 31) + reps * b + i
+                    if bd3:
+                        tok, tgt, _, k, nn = bd3_batch(w, dc, self.seed, ctr, self.mask_id, elig=e, with_n=True)
+                    else:
+                        (tok, tgt, _, k), nn = mk(w, dc, self.seed, ctr, self.mask_id), dc.T
                     L = self.forward(tok, tgt)["loss"]
-                    nn = dc.block if bd3 else dc.T
                     tot += int(np.where(tgt >= 0, (nn * L + k // 2) // k, 0).sum())
-                    n += n_tok
+                    n += n_tok if e is None else int(e.sum())
         finally:
             self.cfg = cfg
         return tot, n
