@@ -66,3 +66,18 @@ def test_student_with_code_input_and_latent_target_has_finite_grads():
     zt = jax.random.normal(jax.random.PRNGKey(7), (2, 8, 8))
     g = jax.grad(lambda q: sum(rp.student_loss(q, x, cfg, zi, zt)))(p)
     assert all(np.isfinite(np.asarray(t)).all() for t in jax.tree_util.tree_leaves(g))
+
+
+def test_round2_feature_pmi_is_a_weighted_squared_error_difference():
+    m = rp.feature_init(rp.teacher_init(CFG, jax.random.PRNGKey(0)), CFG, jax.random.PRNGKey(8))
+    m = dict(m, flogv=jnp.linspace(-1, 1, CFG["Do"]))
+    x = data()
+    f = jax.random.normal(jax.random.PRNGKey(9), (2, 8, CFG["Do"]))
+    va = np.array([[1, 0, 1, 0, 1, 0, 1, 0]] * 2, bool)
+    vb = np.array([[0, 1, 0, 0, 0, 1, 0, 0]] * 2, bool)
+    logp = lambda m_, x_, v: rp.feature_logp(m_, x_, v, f, CFG)
+    pmi = rp.pmi_target(m, x, va, vb, CFG, logp)
+    mu = lambda v: rp.teacher_global(m, x, v, CFG) @ m["fhead"].T + m["fb"]
+    w = jnp.exp(-m["flogv"])
+    ref = 0.5 * jnp.sum(w * ((f - mu(vb)) ** 2 - (f - mu(va | vb)) ** 2), -1)
+    np.testing.assert_allclose(np.asarray(pmi), np.asarray(ref), rtol=1e-4, atol=1e-4)

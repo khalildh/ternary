@@ -18,6 +18,8 @@ text the PMI is exact: two cross-entropies of a masked-context byte model.
               or R's (untrained R's) context-free code of patch k;
             --input repr|rand|reprtrit|randtrit: the global model reads patch k-1 as R's context-free code of it,
               out(c^empty, p) (frozen), in floats or ternarized, instead of its learned byte embeddings.
+            With --prev (round 2, the paper's iterative feature prediction): M predicts the previous R's in-context
+            latents through a Gaussian head instead of the bytes, and a fresh R factorizes that PMI.
   probe     how much of each patch R's context-free code keeps (linear byte recovery, code collisions).
 """
 
@@ -40,22 +42,44 @@ def teacher_init(cfg, key):
     return p
 
 
+def teacher_global(p, x, vis, cfg):
+    """(B, K, D): slot k's global state from the visible patches j < k (vis[:, j])."""
+    B, T = x.shape
+    P = cfg["P"]
+    K = T // P
+    e = jnp.where(vis[..., None], p["gemb"][x.reshape(B, K, P)].reshape(B, K, -1), p["gmask"])
+    start = jnp.broadcast_to(p["gemb"][jnp.full(P, 256)].reshape(-1), (B, 1, P * cfg["de"]))
+    g = jnp.concatenate([start, e[:, :-1]], 1) @ p["gin"].T + p["gpos"][:K]
+    return rmsnorm(p["gnorm"], stack(p["glob"], g, cfg["H"]))
+
+
 def teacher_logp(p, x, vis, cfg):
     """(B, K) log p(patch k | patches j < k with vis[:, j]) and (B, K, D) the global states."""
     B, T = x.shape
     P, d = cfg["P"], cfg["d"]
     K = T // P
     pat = x.reshape(B, K, P)
-    e = jnp.where(vis[..., None], p["gemb"][pat].reshape(B, K, -1), p["gmask"])
-    start = jnp.broadcast_to(p["gemb"][jnp.full(P, 256)].reshape(-1), (B, 1, P * cfg["de"]))
-    g = jnp.concatenate([start, e[:, :-1]], 1) @ p["gin"].T + p["gpos"][:K]
-    g = rmsnorm(p["gnorm"], stack(p["glob"], g, cfg["H"]))
+    g = teacher_global(p, x, vis, cfg)
     gl = (g @ p["gout"].T).reshape(B, K, P, d)
     prev = jnp.concatenate([jnp.full((B, K, 1), 256, x.dtype), pat[..., :-1]], -1)
     hl = (gl + p["lemb"][prev] + p["lpos"]).reshape(B * K, P, d)
     hl = rmsnorm(p["lnorm"], stack(p["loc"], hl, cfg["Hl"])).reshape(B, K, P, d)
     lp = jax.nn.log_softmax(hl @ p["head"].T, -1)
     return jnp.take_along_axis(lp, pat[..., None], -1)[..., 0].sum(-1), g
+
+
+def feature_init(p, cfg, key):
+    """Round 2 (the paper's iterative feature prediction, 5.4): a Gaussian head on the global state over the previous
+    round's latent of each patch, with a learned per-dimension variance."""
+    return dict(p, fhead=init_linear(key, cfg["Do"], cfg["D"]), fb=jnp.zeros(cfg["Do"]), flogv=jnp.zeros(cfg["Do"]))
+
+
+def feature_logp(p, x, vis, f, cfg):
+    """(B, K) log density of the features f (B, K, Do) of patch k given the visible patches < k. The PMI of two
+    views is then a difference of two variance-weighted squared errors, as the paper's eq. 8 (a Gaussian in place
+    of its diffusion head)."""
+    mu = teacher_global(p, x, vis, cfg) @ p["fhead"].T + p["fb"]
+    return -0.5 * jnp.sum((f - mu) ** 2 * jnp.exp(-p["flogv"]) + p["flogv"] + math.log(2 * math.pi), -1)
 
 
 # ---------------- representation R ----------------
@@ -121,10 +145,9 @@ def views(key, B, K, qa=0.5, qb=0.25):
     return jax.random.uniform(k[2], (B, K)) < fa, jax.random.uniform(k[3], (B, K)) < fb
 
 
-def pmi_target(m, x, va, vb, cfg):
-    lab, _ = teacher_logp(m, x, va | vb, cfg)
-    lb, _ = teacher_logp(m, x, vb, cfg)
-    return jax.lax.stop_gradient(lab - lb)
+def pmi_target(m, x, va, vb, cfg, logp=None):
+    logp = logp or (lambda m, x, v: teacher_logp(m, x, v, cfg)[0])
+    return jax.lax.stop_gradient(logp(m, x, va | vb) - logp(m, x, vb))
 
 
 # ---------------- student ----------------
@@ -194,19 +217,27 @@ def train_teacher(a, cfg, tr, va):
     key = jax.random.PRNGKey(a.seed)
     m, r = teacher_init(cfg, jax.random.fold_in(key, 1)), rep_init(cfg, jax.random.fold_in(key, 2))
     r0 = r
+    if a.prev:  # round 2: M predicts the previous R's in-context latents (normalized to sd 0.5, paper Table 5)
+        prev = jax.tree_util.tree_map(jnp.asarray, pickle.load(open(a.prev, "rb"))["r"])
+        z = np.asarray(jax.jit(lambda x: latent_ctx(prev, x, cfg))(next(batches(tr, 64, T, 999)))).reshape(-1, cfg["Do"])
+        mu, sd = z.mean(0), z.std(0) + 1e-6
+        feat = lambda x: jax.lax.stop_gradient((latent_ctx(prev, x, cfg) - mu) / sd * 0.5)
+        m = feature_init(m, cfg, jax.random.fold_in(key, 3))
+        logp = lambda m, x, v: feature_logp(m, x, v, feat(x), cfg)
+    else:
+        logp = lambda m, x, v: teacher_logp(m, x, v, cfg)[0]
     om, orr = make_opt(a.lr, steps), make_opt(a.rlr, steps, 0.2)
     sm, sr = om.init(m), orr.init(r)
 
     def m_loss(m, x, va_, vb_):
         full = jnp.ones(va_.shape, bool)
-        return -(teacher_logp(m, x, full, cfg)[0].mean() + teacher_logp(m, x, va_ | vb_, cfg)[0].mean()
-                 + teacher_logp(m, x, vb_, cfg)[0].mean()) / 3
+        return -(logp(m, x, full).mean() + logp(m, x, va_ | vb_).mean() + logp(m, x, vb_).mean()) / 3
 
     @jax.jit
     def step(m, r, sm, sr, x, k):
         va_, vb_ = views(k, x.shape[0], K, a.qa, a.qb)
         lm, gm = jax.value_and_grad(m_loss)(m, x, va_, vb_)
-        tgt = pmi_target(m, x, va_, vb_, cfg)
+        tgt = pmi_target(m, x, va_, vb_, cfg, logp)
         lr_, gr = jax.value_and_grad(lambda r: jnp.mean((rep_pred(r, x, va_, vb_, cfg) - tgt) ** 2))(r)
         um, sm = om.update(gm, sm, m)
         ur, sr = orr.update(gr, sr, r)
@@ -215,9 +246,9 @@ def train_teacher(a, cfg, tr, va):
     @jax.jit
     def ev(m, r, x, k):
         va_, vb_ = views(k, x.shape[0], K, a.qa, a.qb)
-        tgt = pmi_target(m, x, va_, vb_, cfg)
+        tgt = pmi_target(m, x, va_, vb_, cfg, logp)
         pred, pred0 = rep_pred(r, x, va_, vb_, cfg), rep_pred(r0, x, va_, vb_, cfg)
-        full = -teacher_logp(m, x, jnp.ones(va_.shape, bool), cfg)[0].sum()
+        full = -logp(m, x, jnp.ones(va_.shape, bool)).sum()
         return full, jnp.sum((pred - tgt) ** 2), jnp.sum((pred0 - tgt) ** 2), jnp.sum(tgt), jnp.sum(tgt ** 2), tgt.size
 
     def evaluate():
@@ -227,7 +258,9 @@ def train_teacher(a, cfg, tr, va):
             acc += np.array([float(v) for v in ev(m, r, np.stack(w[i:i + 16]), jax.random.PRNGKey(10_000 + i))])
         n = acc[5]
         var = acc[4] / n - (acc[3] / n) ** 2
-        return dict(val_bpb_full=acc[0] / LN2 / (len(w) * T), pmi_mean=acc[3] / n, pmi_var=var,
+        full = dict(val_feature_nll_per_patch=acc[0] / (len(w) * K)) if a.prev else \
+            dict(val_bpb_full=acc[0] / LN2 / (len(w) * T))
+        return dict(full, pmi_mean=acc[3] / n, pmi_var=var,
                     r2=1 - acc[1] / n / var, r2_untrained=1 - acc[2] / n / var)
 
     it, t0, log = batches(tr, B, T, a.seed), time.time(), []
@@ -271,8 +304,8 @@ def train_student(a, cfg, tr, va):
         if a.target == "distill":
             m = tch["m"]
             # slot k's target is the teacher's global state at slot k + 1 (it has read patches <= k)
-            raw = lambda x: jnp.concatenate([teacher_logp(m, x, jnp.ones((x.shape[0], T // tcfg["P"]), bool),
-                                                          tcfg)[1][:, 1:], jnp.zeros((x.shape[0], 1, tcfg["D"]))], 1)
+            raw = lambda x: jnp.concatenate([teacher_global(m, x, jnp.ones((x.shape[0], T // tcfg["P"]), bool),
+                                                            tcfg)[:, 1:], jnp.zeros((x.shape[0], 1, tcfg["D"]))], 1)
         elif a.target.endswith("free"):  # the context-free code of patch k: its content only
             r = tch["r"] if a.target.startswith("repr") else tch["r0"]
             raw = lambda x: latent_free(r, x.reshape(x.shape[0], -1, tcfg["P"]), tcfg)
@@ -359,7 +392,8 @@ def main():
     ap.add_argument("--data", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--variant", default="byte", choices=["byte", "tritlin"])
-    ap.add_argument("--teacher", help="teacher pickle (student mode)")
+    ap.add_argument("--teacher", help="teacher pickle (student, probe modes)")
+    ap.add_argument("--prev", help="teacher mode: the previous round's teacher pickle; M then predicts its R's latents")
     ap.add_argument("--target", default="none", choices=["none", "repr", "rand", "distill", "reprfree", "randfree"])
     ap.add_argument("--input", default="none", choices=["none", "repr", "rand", "reprtrit", "randtrit"])
     ap.add_argument("--lam", type=float, default=1.0, help="weight of the latent regression")
