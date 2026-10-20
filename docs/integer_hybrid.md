@@ -738,6 +738,24 @@ last logits packed == int8 == the reference decoder; a non-trit E stays int8. On
 runs/tritE (`ft_t_tensor_kd`): decoder == training forward at 128 positions, and 256 greedy tokens (1 row) and 200
 sampled tokens (4 rows) the same as `etrit=0`.
 
+Speed (2026-10-20, step_268556 + trit E, one row, M4 Pro **under contention**: an MLX training job and other GPU
+work ran throughout, so absolute numbers are indicative only; the ratios come from interleaved runs, int8 and packed
+alternating). `examples/hybrid_int_ehead_bench.tern` (40 blocks of 100 head dispatches, then 100 steps, per path):
+
+| packed / int8 | median | quartiles |
+|---|---|---|
+| head (`dn_lin_t` vs `dn_lin` on E) | 0.52 | 0.42-0.81 |
+| a whole step | 0.976 | 0.954-1.006 |
+
+Head per dispatch: int8 min 130 / median 450 µs, packed min 85 / median 277 µs. `hybrid_int_gen` n=128 greedy, 12
+interleaved pairs: generation time packed / int8 median 0.95 (quartiles 0.86-1.06) after a 128-token prompt, 1.01
+(0.96-1.76) after 1900; prompt time 1.03 / 1.03 (the prefill's head is one position); tok/s medians 124 → 132 and
+104 → 100, swamped by the contention (single runs ranged 110-290 tok/s). So the head is ~2x cheaper, but a step is
+mostly other work (the layers' ~70 MB of int8 words and ~85 dispatches' latency): with the head ~7 % of a quiet
+step (~110 of ~1500 µs), the gain is a few percent, not the 15-20 % that a purely bandwidth-bound step would give.
+The packed head runs at ~75 GB/s, so it is bound by its ALU work and dispatch, not by reading 6 MB (a variant with
+the activations pre-extracted into registers was no faster).
+
 ### Sparse pairs
 
 An inference option: drop the weak pair activations of the triadic FFN before the cube's C product. Thresholds
