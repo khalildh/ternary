@@ -2,6 +2,7 @@
 
     uv run python -m tern.ternc prog.tern [-o out] [-S] [-c] [--run] [-- args...]
     uv run python -m tern.ternc --version
+    uv run python -m tern.ternc --path          # where it is (built first if needed)
 
 Runs <cache>/<key>/bin/ternc, where key is build_key() (a hash of tern/tc/**, tern/std/**, the C runtime's sources
 and the headers and shaders they include, the prelude, clang's version) and <cache> is CACHE: build/ternc-cache in
@@ -151,6 +152,9 @@ def env():
 
 def main():
     exe = ensure()
+    if sys.argv[1:] == ["--path"]:
+        print(exe)
+        return
     # this checkout's standard library, not the copy embedded by whichever checkout built the shared ternc (the
     # same text, named under another directory)
     os.environ.setdefault("TERN_ROOT", str(ROOT))

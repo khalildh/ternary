@@ -1317,8 +1317,11 @@ output needs the same change in `tern/tc/gen.tern` (or check.tern), or test_tc f
 
 ## Build caches
 
-`build` (`tern/compiler.py`) reuses two on-disk caches, both safe under parallel builds (written
-to a temporary name, renamed into place):
+`build` (`tern/compiler.py`) compiles with ternc by default on macOS arm64 (docs/ternc.md, "The default
+compiler"): one ternc per source key in the main checkout's `build/ternc-cache/`, which links in-process and needs
+neither cache below (its runtime objects are inside its `libtern_rt.a`). With compiler.py (`TERN_COMPILER=python`,
+Linux, `-g`), it reuses two on-disk caches, both safe under parallel builds (written to a temporary name, renamed
+into place):
 
 - **Runtime objects** (`TERN_RUNTIME_CACHE`, default `$TMPDIR/tern-runtime-cache`): each `rt_*`
   runtime compiled once, keyed by a hash of its source, the local files it `#include`s /

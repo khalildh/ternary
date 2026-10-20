@@ -106,9 +106,11 @@ ternary-weight LLMs, on Apple Silicon. Background and goals: `ternary_project_br
 
 ```sh
 uv run python -m tern prog.tern                  # interpret
-uv run python -m tern.compiler prog.tern --run   # compile to ARM64 and run
-uv run python -m tern.ternc prog.tern --run      # the same with ternc, the compiler written in tern (built and
-                                                 # cached in build/ternc per checkout; -o, -S, -c; docs/ternc.md)
+uv run python -m tern.compiler prog.tern --run   # compile to ARM64 and run: with ternc (the compiler written in
+                                                 # tern) on macOS arm64, as compiler.build() does; TERN_COMPILER=python
+                                                 # (and -g) use compiler.py, the reference (docs/ternc.md)
+uv run python -m tern.ternc prog.tern --run      # ternc itself (built once per source change into the main
+                                                 # checkout's build/ternc-cache, shared by worktrees; -o, -S, -c)
 uv run python -m tern.check prog.tern [--json]   # type-check with fix hints
 uv run pytest -q tests                           # tests; TERN_GC_STRESS=1 for the GC stress run;
                                                  # TERN_NO_GPU=1: off the GPU (no Metal, no MLX; tests needing them skip)
@@ -149,6 +151,6 @@ in `docs/LANGUAGE.md` first; the syntax is not Python's.
 - In a worktree without `data/`: `ln -s /Volumes/PRO-G40/Code/ternary/data data` (don't commit).
 - Both `uv run pytest -q tests` and `TERN_GC_STRESS=1 uv run pytest -q tests` must pass.
 - The interpreter defines semantics; the compiler must produce identical output (differential
-  tests). Language changes update `docs/LANGUAGE.md` (its examples are tests) and, for new
+  tests, compiled with ternc by default; `compiler.compile_source` stays compiler.py's: ternc is checked against it). Language changes update `docs/LANGUAGE.md` (its examples are tests) and, for new
   error messages, the hint table in `tern/diagnostics.py`.
 - The machine is shared (MLX training, other agents): cap long runs, expect noisy timings.

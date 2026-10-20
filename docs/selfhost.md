@@ -21,7 +21,10 @@ tern (`tern/std/*.tern`). This document tracks moving the rest into tern, in fiv
 
 The Python interpreter stays as the reference semantics and the bootstrap. The compiler in tern is packaged as
 `ternc` ([ternc.md](ternc.md)): compile, assemble and link in one command, the standard library embedded, the
-runtime as one library, versioned releases.
+runtime as one library, versioned releases. It is **the default compiler** on macOS arm64: `python -m
+tern.compiler` and `compiler.build()` (the tests, the tools) run it; `TERN_COMPILER=python` switches back to
+compiler.py, which stays the reference (`compiler.compile_source`, what ternc is checked against) and the compiler
+on Linux, for `-g` and for stage 0 of the bootstrap ([ternc.md](ternc.md), "The default compiler").
 
 ## The AST interchange format
 
@@ -278,7 +281,7 @@ in the same order, on the `SX` tree of the interchange format:
     build/tc prog.tern CWD [ROOT] > prog.s       # the assembly of `python -m tern.compiler -S prog.tern`
     build/tc prog.tern [CWD [ROOT]] --linked     # the text of `python -m tern.astdump prog.tern --linked`
 
-(`build/tc`: tern/tc/main.tern compiled, as in "Bootstrap" below, or ternc, `build/ternc/bin/ternc`
+(`build/tc`: tern/tc/main.tern compiled, as in "Bootstrap" below, or ternc, `$(uv run python -m tern.ternc --path)`
 ([ternc.md](ternc.md)); CWD defaults to `$PWD`, ROOT, the repository, to `.`. `tc prog.tern` alone is ternc's
 driver, which builds an executable. In the interpreter: `uv run python -m tern tern/tc/main.tern prog.tern ...`.)
 
@@ -387,7 +390,7 @@ libSystem). One
 input is UNSUPPORTED: `@` with a scalar operand, on which compiler.py crashes (tensor_rule unpacks a None).
 
 Measured (byte-identical assembly, or the same error; `uv run python scripts/tc_corpus.py --exe
-build/ternc/bin/ternc [--snippets] [-v] [files...]`: the compiled tc from source against `compiler.compile_source`):
+"$(uv run python -m tern.ternc --path)" [--snippets] [-v] [files...]`: the compiled tc from source against `compiler.compile_source`):
 
 - `tests/tc_corpus`: 31 programs (`tensors.tern`, `fused.tern`, `gpu_kernels.tern` among them) and 105
   programs with type errors (tensor rules, gpu kernel checks, launch), all the same (the test).
@@ -471,8 +474,8 @@ By hand (on a Mac):
 - The rule pass (`TERN_RULES`, track 1) is not looked at (its default is assumed); `TERN_FUSE=0` and
   `TERN_FZK=0` are read at compile time as compiler.py does.
 - clang builds the C runtime's objects (and fused kernels' C); assembling and linking are tern's (tracks 4 and 5,
-  `scripts/bootstrap.py --tasm --tlink`, and ternc for every program). compiler.py's `build()` still assembles
-  and links with clang.
+  `scripts/bootstrap.py --tasm --tlink`, and ternc for every program, the default compiler). With
+  `TERN_COMPILER=python`, compiler.py's `build()` still assembles and links with clang.
 - Speed in the interpreter (the corpus test keeps to small programs).
 
 ## Track 4: the assembler (`tern/tc/asm.tern`)

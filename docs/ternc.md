@@ -113,16 +113,52 @@ program, so ternc compiles it per build. `ternc --rt-lib out.a [--version V] [--
 ## The repository's ternc
 
     uv run python -m tern.ternc prog.tern --run
+    uv run python -m tern.ternc --path               # where it is
 
-`tern/ternc.py` runs `build/ternc/bin/ternc` (with `build/ternc/lib/libtern_rt.a`: the installed layout) when
-`build/ternc/KEY` is the hash of what ternc is built from: `tern/tc/**/*.tern`, `tern/std/**`, the runtime's C /
-Objective-C sources with the headers and Metal shaders they include, `tern/datatypes.py` (the prelude) and clang's
-version (`ternc.build_key()`, 80 files, 0.1 s). Otherwise it builds it first, once: `scripts/bootstrap.py --quick
---dist` (stage 0, compiler.py building tc, 15 s; then tc0 writes the runtime library and the embedded object and
-links ternc, 0.3 s), under a lock (several processes wait for one build) into a temporary directory renamed into
-place. So everyone's ternc matches their checkout, no binary is committed, and switching branches costs one build.
-The quick build's code is compiler.py's assembly of tern/tc, which the bootstrap checks is tc's own fixed point;
-`TERNC_REBUILD=1` forces a build. Its version is `dev-<the first 12 digits of the key>`.
+`tern/ternc.py` keeps one ternc per *key*, the hash of what ternc is built from: `tern/tc/**/*.tern`,
+`tern/std/**`, the runtime's C / Objective-C sources with the headers and Metal shaders they include,
+`tern/datatypes.py` (the prelude) and clang's version (`ternc.build_key()`, 80 files, 0.1 s). They live in the main
+checkout's `build/ternc-cache/<key>/` (`bin/ternc`, `lib/libtern_rt.a`: the installed layout; `TERNC_CACHE`
+moves it), shared by its worktrees: checkouts with the same sources use the same ternc, and a branch that changes
+tern/tc (or std, or the runtime) gets a key of its own, built once, without disturbing the others. A key nobody has
+built yet is built first: `scripts/bootstrap.py --quick --dist` (stage 0, compiler.py building tc, 15 s; then tc0
+writes the runtime library and the embedded object and links ternc, 0.3 s), under `<key>.lock` (several processes,
+pytest-xdist workers or worktrees, wait for one build) into a temporary directory renamed into place. No binary is
+committed. Entries unused for 14 days are removed when another is built. The quick build's code is compiler.py's
+assembly of tern/tc, which the bootstrap checks is tc's own fixed point; `TERNC_REBUILD=1` forces a build. Its
+version is `dev-<the first 12 digits of the key>`. The wrapper sets `TERN_ROOT` to the checkout, so the standard
+library is read from it rather than from the copy embedded by whichever checkout built the shared binary (the same
+text, but named under that checkout).
+
+## The default compiler
+
+`python -m tern.compiler` and `compiler.build()` (what the tests, the tools and `tern.test --compiled` compile with)
+use this ternc on macOS arm64, and compiler.py elsewhere:
+
+    TERN_COMPILER=ternc     ternc (an error where it can't run)
+    TERN_COMPILER=python    compiler.py, exactly as before ternc
+    (unset)                 ternc on macOS arm64 (falling back to compiler.py, with a warning, if it can't be built);
+                            compiler.py on Linux and x86-64
+
+A debug build (`-g`, `build(..., debug=True)`) is always compiler.py's (ternc writes no debug map yet).
+`compiler.compile_source` is always compiler.py's: it is the reference ternc is checked against
+(tests/test_tc.py, test_tfront.py, the bootstrap's stage 1), and stage 0 of the bootstrap and the tc builds of the
+tasm / tlink / tfront tests use `compiler.python_build`.
+
+`build(src, out, path)` runs `ternc [path] --source F --asm-out S --root <checkout> -o out`: `--source` gives the
+text (which need not be path's: path names the program, for its imports and positions, and may be None, as
+compiler.py names such a program `<input>`), and `--asm-out` writes the assembly, which build() returns (byte for
+byte compile_source's). When ternc rejects a program, compiler.py builds it, which raises its error as it always
+has (the same TernError text and position, the hint lines of `python -m tern.compiler`, `link_error`); if
+compiler.py builds it, the disagreement is a ternc bug and build() raises it (`TERN_COMPILER=python` gets past it).
+ternc runs without `TERN_GC_STRESS` (it is a tern program; the programs it builds run with the environment as it
+is), and `--run` runs the program from Python as before. ternc has no binary cache: it links in-process (0.1 s for
+`print(1)`), which is what compiler.py's cache saved; that cache stays for `TERN_COMPILER=python`.
+
+Compile times (`build()`, warm; the suite's numbers are in the merge notes of the change that made ternc the
+default):
+
+TIMINGS
 
 ## Releases
 

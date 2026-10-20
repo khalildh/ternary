@@ -1,8 +1,8 @@
 """The tern compiler in tern (tern/tc) against tern/compiler.py, from source (docs/selfhost.md track 3 "Coverage").
 
-    uv run python scripts/tc_corpus.py --exe build/ternc/bin/ternc          # every example, LANGUAGE.md block, tc_corpus program
-    uv run python scripts/tc_corpus.py --exe build/ternc/bin/ternc -v       # and every difference
-    uv run python scripts/tc_corpus.py --exe build/ternc/bin/ternc examples/foo.tern ...   # just these files
+    uv run python scripts/tc_corpus.py --exe "$(uv run python -m tern.ternc --path)"          # every example, LANGUAGE.md block, tc_corpus program
+    uv run python scripts/tc_corpus.py --exe "$(uv run python -m tern.ternc --path)" -v       # and every difference
+    uv run python scripts/tc_corpus.py --exe "$(uv run python -m tern.ternc --path)" examples/foo.tern ...   # just these files
 
 For each program, `ternc prog.tern ROOT ROOT` must print `python -m tern.compiler -S prog.tern`'s assembly (the
 Apple dialect compile_source returns) byte for byte, or the same `ERROR <message>`. UNSUPPORTED outputs are

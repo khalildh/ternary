@@ -10,7 +10,8 @@
 > identically in both.
 
 Run: `uv run python -m tern prog.tern` (interpreter), `uv run python -m tern.compiler prog.tern --run`
-(native), `uv run python -m tern.ternc prog.tern --run` (native, with ternc: the compiler written in tern),
+(native: compiled by ternc, the compiler written in tern, on macOS arm64; `TERN_COMPILER=python` for the Python
+compiler), `uv run python -m tern.ternc prog.tern --run` (ternc directly),
 `uv run python -m tern.check prog.tern [--json]` (type-check with fix hints, no run).
 Comments are `#`; `if`/`while` need logic values; `%` is balanced (can be negative); integer `/`
 rounds to nearest; no implicit int/float mixing; lines continue only inside ( ) / [ ] or after a trailing operator; no `+=`; runtime errors
@@ -54,7 +55,7 @@ reference before writing code.
 - [Rounding: SR vs round-to-nearest](docs/rounding.md): MLX study of balanced-ternary truncation (round to nearest), binary truncation and error feedback in place of stochastic rounding (phase2 `--acc-rounding/--rounding`); SR stays
 - [Ternary vector search](docs/ternary_search.md): recall / memory / speed of tvec_dot search on 100k MiniLM sentence embeddings vs float32, int8, binary (examples/trit_search.tern, scripts/trit_search.py)
 - [Golay output codes on MNIST](docs/golay_ecoc.md): ternary Golay ECOC vs one-hot, random-code and binary controls under input / weight noise and ternary quantization (ecoc/train_mnist.py); results and conclusion
-- [ternc](docs/ternc.md): the compiler written in tern as one command (`ternc prog.tern [-o out] [-S] [-c] [--run]`: compile, assemble, link, sign in one process), the standard library embedded in it, the runtime as libtern_rt.a, the repository's cached build (`python -m tern.ternc`), releases (`scripts/release.py VERSION`) and versions, a release as the bootstrap's seed
+- [ternc](docs/ternc.md): the compiler written in tern as one command (`ternc prog.tern [-o out] [-S] [-c] [--run]`: compile, assemble, link, sign in one process), the standard library embedded in it, the runtime as libtern_rt.a, the repository's cached build (`python -m tern.ternc`), the default compiler (`TERN_COMPILER`), releases (`scripts/release.py VERSION`) and versions, a release as the bootstrap's seed
 - [Moving tern into tern](docs/selfhost.md): the tracks: prover, lexer and parser, the compiler (tern/tc), assembler and linker in tern; the bootstrap to the fixed point
 - [Debugging compiled programs](docs/debugging.md): runtime error positions, `-g` and lldb (breakpoints on tern lines, backtraces)
 - [Anomaly detection](docs/anomaly_detection.md): ternary-weight autoencoders (float vs post-hoc ternary vs BitNet vs latent-free) as one-class detectors on digits, breast cancer, a nonlinear synthetic task and MNIST (anomaly/); online self-training detection on a drifting stream (anomaly/online.py); the detector run in tern (examples/anomaly_score.tern)
