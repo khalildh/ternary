@@ -98,7 +98,24 @@ each; `valid.bin` = `data/mix/valid_gutenberg.bin`, 14 books; the mix tokenizer)
 document boundary there (in `data/mix/train.bin` the documents average ~1k tokens, so most 4k windows would span
 several unrelated documents).
 
-LONG_TRAIN_RESULTS
+Measured (docs/integer_hybrid.md "Long windows" has the table; d768, 400k-token runs): 4096 × 1 trains at ~1920
+tokens/s with a 5.8 GB heap (1024 × 4: 4150 stored, 3950 recomputed), 8192 × 1 at ~1130 tokens/s with 8.5 GB; the
+val loss at 4096 (65536 tokens of book windows) went 3.761 (YaRN, no training) → 3.721 after 400k tokens with
+`from_opt=1`, and at 8192 3.844 → 3.741.
+
+The 4k fine-tune (about 87 min per 10M tokens at 1920 tokens/s, plus ~1 min per checkpoint's val and save; 8k: ~2.5 h
+per 10M):
+
+```sh
+uv run python -m tern.compiler examples/hybrid_int_train.tern -o build/hybrid_int_train
+./build/hybrid_int_train train runs/mix-d768-yarn4k from=runs/mix-d768-l12-v3-decay100m/step_268556 from_opt=1 \
+    data=data/longdoc seq=4096 batch=1 rope=yarn yarn=4096 attn=recompute \
+    tokens=10000000 lr=268435 sched=wsd decay=0.2 seed=2
+./build/hybrid_int_gen runs/mix-d768-yarn4k/step_02442 tokenizer=data/mix/tokenizer.json tmax=4096 text="..."   # YaRN from rope.npy
+```
+
+(`batch=2` fits in ~8 GB and keeps 8192 tokens per step; books only drift the model toward book text, so a mix with
+`data/mix`'s documents would be the next step.)
 
 ## Files
 

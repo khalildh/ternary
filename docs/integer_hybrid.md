@@ -176,7 +176,28 @@ fine-tuned checkpoint (its `rope.npy`) == the reference decoder with `yarn_t0` =
 `runs/mix-d768-l12-v3-decay100m/step_268556`: 2 steps at T 1024 (B 1), stored vs recompute in 4 chunks: all 419
 checkpoint files byte for byte.
 
-LONG_WINDOW_SPEED
+Speed and memory (d768 L12 from `runs/mix-d768-l12-v3-decay100m/step_268556`, `from=` with `lr=268435 sched=wsd
+decay=0.2`, 400k tokens on `data/longdoc` (books); M4 Pro, every timed interval with no other GPU job bracketed in
+runs/night.log, the median of the 10-step intervals without a checkpoint; memory: the GC heap's high-water mark
+(`TERN_GC_STATS=1`, every tensor, the GPU's buffers included), the process's own footprint adds ~1-3 GB; val: the first
+65536 tokens of `data/longdoc/valid.bin` in windows of T, at the run's middle and end, and of the base checkpoint
+without training (plain RoPE at 1024, YaRN for T over 1024 past it)):
+
+| T × B | attention, RoPE | tokens/s | heap high-water | val: base → step 49 → step 98 |
+|---|---|---|---|---|
+| 1024 × 4 | stored, plain | 4154 | 6.7 GB | 3.746 → 3.783 → 3.776 |
+| 1024 × 4 | recompute (one chunk of 1024), plain | 3946 (−5 %) | 5.4 GB | the same, bit for bit |
+| 2048 × 2 | recompute, YaRN 2048 | 2917 | 5.5 GB | 3.733 → 3.761 → 3.759 |
+| 4096 × 1 | recompute, YaRN 4096 | 1921 | 5.8 GB | 3.761 → 3.759 → 3.749 |
+| 4096 × 1 | the same with `from_opt=1` (the checkpoint's momentum and normalizers) | 1917 | 5.8 GB | 3.761 → **3.731 → 3.721** |
+| 4096 × 2 | recompute, YaRN 4096 (2 steps) | — | 8.2 GB | — |
+| 8192 × 1 | recompute, YaRN 8192 (49 steps of 8192) | 1132 | 8.5 GB | 3.844 → 3.746 (step 25) → 3.741 |
+
+The stored attention at 4096 × 1 would hold ~9 GB more (P 6.4 GB, scratch 2.7 GB; not run), at 4096 × 4 ~36 GB more.
+Per token the attention grows with T (the causal triangle), the rest of the step does not: 4096 runs at 0.46× the speed
+of 1024, 8192 at 0.27×. A fresh optimizer (`from=` alone) first costs loss (every run's step-49 val is above the
+base's at T ≤ 2048); `from_opt=1` keeps the checkpoint's optimizer state and the loss goes down from the start. At 8192
+YaRN without training costs 0.1 nat at these lengths and 400k tokens recover it.
 
 ## Formats
 
