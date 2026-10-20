@@ -102,6 +102,30 @@ quality with less total compute than training the large model from scratch (Net2
   train on A + B with replay (B: Wikipedia / textbooks); against a d384 trained from scratch on the same total
   tokens and compute; measure loss on A and on B, total compute, modelbench.
 
+## The tokenizer: a 3^11-token BPE, a trit E and a ternary tree head
+
+The current tokenizer (data/mix/tokenizer.json: byte-level BPE, 32768 tokens, ByteLevel pre-splitting only) merges
+digits arbitrarily ("936" -> "9" "36"); the chain-of-thought errors of the postv4 run were mostly in reading digits out
+of such chunks. Open models checked 2026-10-20 (their tokenizer.json): DeepSeek-V4-Flash byte-level BPE 128000 (+1283
+special, vocab_size 129280, untied), numbers split in groups of <= 3 digits (`\p{N}{1,3}`), CJK runs split first;
+Qwen3 151643, single digits; SmolLM2-135M 49152, single digits (`individual_digits`); reported: Llama 4 ~200k,
+GLM-4 ~150k, Gemma 2/3 256k (SentencePiece, single digits).
+
+Plan (the user's choice): a byte-level BPE of exactly 3^11 = 177147 tokens (ids = 11 trits), DeepSeek-style
+pre-splitting (digit groups or single digits; CJK; punctuation / whitespace runs), trained on the final mix
+(English, es/fr/de/pt/it, Python, tern, math), our special tokens kept (chat, think, image, mask).
+- Growth leaves the vocabulary alone (grow/ widens E with zero columns), so the tokenizer is fixed once and the model
+  starts small (~d384) and grows when it saturates (above: grow as you learn).
+- The embedding dominates a small model: 177k x 384 = 68M parameters vs ~20M in the layers; keep it cheap with a trit
+  E (~1.6 bits / value: ~14 MB at d384) and a ternary tree output head (11 three-way choices instead of a 177k-way
+  softmax; docs/trit_tree.md: trees cost ~0.1 bits / byte at small scale).
+- Rare tokens are under-trained: initialize a token's row from its pieces (the mean of its sub-token / byte
+  embeddings), and place related tokens under shared tree branches (clustering / co-training: the trit-tree study
+  found byte order no better than arbitrary).
+- Test first: small models with 3^10 vs 3^11 on the same compute (nats per byte, speed) before a large run.
+- A trit-alphabet BPE (bytes as 6 trits, merges over 3 symbols) was considered and set aside: it rebuilds bytes in
+  its first merges and ends up equivalent to byte BPE.
+
 ## A matched float baseline
 
 Not a model change but the comparison a paper needs (docs/prior_art.md): the d768 architecture, data and token count
