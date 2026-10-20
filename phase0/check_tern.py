@@ -17,7 +17,7 @@ import numpy as np
 from tern.interp import Interpreter
 from ternary.paths import ROOT
 
-from .data import TokenStream
+from ternary.corpus import TokenStream
 from .model import PRESETS, ModelConfig, Transformer, quantize_activations, ternarize, ternary_codes
 from .train import RUNS_DIR
 

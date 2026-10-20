@@ -171,7 +171,7 @@ def evaluate(run, n=40, seed=12345, show=2):
     from chat.engine import MLXRunBackend
     from ternary.tokens import CHAT_STOPS, Tokenizer, render
     from chat.sampling import Params
-    from phase0.data import DATA_DIR
+    from ternary.corpus import DATA_DIR
     tok = Tokenizer(DATA_DIR / "tokenizer.json")
     b = MLXRunBackend(run)
     rng = random.Random(seed)

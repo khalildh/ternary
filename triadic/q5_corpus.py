@@ -16,7 +16,8 @@ from pathlib import Path
 
 import numpy as np
 
-from phase0.data import DATA_DIR, EOT, bpe_tokenizer
+from phase0.data import bpe_tokenizer
+from ternary.corpus import DATA_DIR, EOT
 from ternary.paths import ROOT
 
 

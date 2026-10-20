@@ -21,9 +21,9 @@ import numpy as np
 from mlx.utils import tree_flatten
 
 from ternary import paths
+from ternary.corpus import CORPUS, CORPUS_HELP, TokenStream, set_corpus, vocab_size
 
 from . import optim
-from .data import TokenStream, CORPUS, CORPUS_HELP, set_corpus, vocab_size
 from .model import PRESETS, ModelConfig, Transformer, loss_fn
 
 RUNS = {

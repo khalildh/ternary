@@ -21,7 +21,7 @@ from tern import tensors
 from tern.interp import Interpreter
 from ternary.paths import ROOT
 
-from .data import DATA_DIR, TokenStream
+from ternary.corpus import DATA_DIR, TokenStream
 from .model import ModelConfig, Transformer, ternary_codes
 from .train import RUNS_DIR
 

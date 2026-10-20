@@ -40,8 +40,9 @@ import numpy as np
 from tokenizers import Tokenizer
 
 from ternary.paths import ROOT
+from ternary.corpus import DATA_DIR, EOT
 
-from .data import DATA_DIR, EOT, bpe_tokenizer
+from .data import bpe_tokenizer
 
 SOURCES = {
     "fineweb-edu": dict(

@@ -22,7 +22,7 @@ import re
 import zlib
 from pathlib import Path
 
-from .data import DATA_DIR
+from ternary.corpus import DATA_DIR
 
 BABI = DATA_DIR / "babi" / "tasks_1-20_v1-2" / "en-10k"
 FEMALE = {"Mary", "Sandra", "Julie", "Lily", "Jessica", "Emily", "Winona", "Gertrude"}

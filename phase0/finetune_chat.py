@@ -43,7 +43,7 @@ from mlx.utils import tree_flatten
 from ternary.tokens import BOS, Tokenizer, render
 from tern import intref
 
-from .data import corpus_dir, tokenizer_path
+from ternary.corpus import corpus_dir, tokenizer_path
 from .model import ModelConfig, Transformer, ternary_codes
 from .train import RUNS_DIR, make_optimizer
 

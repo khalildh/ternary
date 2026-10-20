@@ -162,7 +162,7 @@ def run_tokenizer(run):
         if (run / f).exists():
             corpus = json.load(open(run / f)).get("corpus")
             if corpus:
-                from phase0.data import tokenizer_path
+                from ternary.corpus import tokenizer_path
                 return tokenizer_path(corpus)
     return None
 

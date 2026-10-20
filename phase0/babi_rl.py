@@ -22,9 +22,9 @@ from pathlib import Path
 import numpy as np
 
 from ternary.paths import RUNS
+from ternary.corpus import DATA_DIR
 
 from .babi import Names, check_strict, example, read_task, step_score, task_files, vocabulary
-from .data import DATA_DIR
 
 CHAT_STOPS = ("\nUser:", "\nAssistant:")
 

@@ -42,7 +42,7 @@ def bench(method, dim, batch, seq, steps, ckpt, seed=0):
     import mlx.core as mx
     import numpy as np
 
-    from phase0.data import TokenStream, vocab_size
+    from ternary.corpus import TokenStream, vocab_size
     from phase0.train import peak_memory_gb
     from phase2.equal_memory import build
 

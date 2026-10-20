@@ -392,7 +392,7 @@ def windows_of(stream, n, T, rng):
 def corpus_tokens(corpus, split):
     """A prepared corpus' token file (phase0/data.py layout: data/ or data/<name>/, uint16)."""
     try:
-        from phase0.data import TokenStream                    # needs MLX
+        from ternary.corpus import TokenStream                    # needs MLX
         return TokenStream(split, corpus).tokens
     except ImportError:
         d = Path(__file__).resolve().parent.parent / "data"
