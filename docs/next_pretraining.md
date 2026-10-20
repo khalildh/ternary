@@ -239,7 +239,9 @@ Small-scale check of looping (docs/infiloop.md, loops/): InfiLoop (arXiv 2610.11
 iterations, but at ~1M parameters looping loses to distinct layers at equal compute (1.25 vs 1.19 nats/byte), and
 neither from-scratch loops nor an exact (R = 1) retrofit of trained middle layers learn extra multi-hop lookups: the
 learned gate switches iterations 2+ off. Not worth a d768 retrofit on this evidence; the open test is a from-scratch
-looped model with a loss on every iteration (the paper's deep supervision).
+looped model with a loss on every iteration (the paper's deep supervision). In masked diffusion (docs/infiloop.md section 3) a latent
+carried between denoising steps collapses past the trained step count (carry-last 0 % at 26 steps); InfiLoop delays
+but does not prevent it.
 
 ## A matched float baseline
 
