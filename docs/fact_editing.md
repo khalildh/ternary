@@ -324,6 +324,76 @@ rome k 3 replies keep the form ("The capital of Paris, Paris, is Paris, and it's
 centuries") with the subject itself overwritten. Best balance on the chat model: rome k 3 (chat 0.80, para 0.63,
 held-out +0.02 / +0.016 vs rome k 0) or grad k 0 (chat 0.90, para 0.40, chat same 0.5).
 
+## Sparse patches
+
+A dense ROME write changes nearly every integer of the cube (4.9 M of 4.9 M for 10 facts). `--sparse` (rome;
+`edit/core.py sparse_solve`) restricts it: `mag:f` keeps the largest fraction f of |dC| (plain magnitude pruning
+of the solved write); `cols:N` keeps the N pair columns where the facts' subject keys are largest and re-solves the
+least-squares write on them (the optimum under that sparsity; `scols:N` ranks the columns by |S^-1 k|, the
+direction ROME's update writes); `rows:N` keeps the N output dimensions where the residual is largest (the rows
+of the least-squares problem are independent, so the kept rows are already optimal); specs combine
+(`cols:256,rows:256`). The 10 counterfacts, rome / layer 8 / subject, plain (k 0) and with 3 training prompts
+(k 3) (`edit/run_sparse.py`, `runs/fact-edit/sparse.jsonl`; unedited mix 2.8129; changed = int16 masters changed
+of 4.9 M, resc = rows rescaled of 768, MB = the delta file; subj other kept = the edited countries' language /
+continent facts kept, of 7):
+
+| patch | k | changed | resc | MB | exact | exact p | para | bleed | nbr same | nbr pref | nbr KL | subj other kept | unrel KL | mix |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| dense | 0 | 4.91 M | 1 | 9.0 | 1.00 | 0.86 | 0.33 | 0.00 | 0.00 | 0.50 | 1.42 | 0.57 | 0.009 | 2.8183 |
+| mag:0.5 | 0 | 2.46 M | 1 | 5.9 | 1.00 | 0.70 | 0.33 | 0.00 | 0.00 | 0.56 | 1.23 | 0.71 | 0.008 | 2.8182 |
+| mag:0.2 | 0 | 0.99 M | 1 | 2.9 | 0.10 | 0.06 | 0.07 | 0.00 | 0.06 | 0.56 | 0.51 | 1.00 | 0.008 | 2.8171 |
+| mag:0.05 | 0 | 0.25 M | 1 | 0.9 | 0.00 | 0.01 | 0.00 | 0.00 | 0.25 | 0.50 | 0.12 | 0.86 | 0.005 | 2.8153 |
+| mag:0.01 | 0 | 0.05 M | 1 | 0.2 | 0.00 | 0.01 | 0.00 | 0.00 | 0.44 | 0.44 | 0.02 | 1.00 | 0.004 | 2.8139 |
+| mag:0.002 | 0 | 0.02 M | 1 | 0.1 | 0.00 | 0.00 | 0.00 | 0.00 | 0.88 | 0.44 | 0.01 | 1.00 | 0.002 | 2.8130 |
+| cols:64 | 0 | 4.91 M | 767 | 11.7 | 0.90 | 0.31 | 0.20 | 0.06 | 0.19 | 0.56 | 0.80 | 0.14 | 0.050 | 2.8880 |
+| cols:256 | 0 | 4.48 M | 697 | 10.1 | 1.00 | 0.87 | 0.33 | 0.00 | 0.12 | 0.44 | 1.12 | 0.43 | 0.019 | 2.8269 |
+| cols:1024 | 0 | 1.01 M | 42 | 3.2 | 1.00 | 0.86 | 0.30 | 0.00 | 0.06 | 0.44 | 1.14 | 0.43 | 0.010 | 2.8178 |
+| scols:64 | 0 | 4.91 M | 767 | 11.8 | 1.00 | 0.72 | 0.17 | 0.00 | 0.12 | 0.50 | 0.96 | 0.43 | 0.071 | 2.9100 |
+| scols:256 | 0 | 4.87 M | 760 | 11.3 | 1.00 | 0.81 | 0.23 | 0.00 | 0.06 | 0.62 | 1.20 | 0.71 | 0.027 | 2.8369 |
+| scols:1024 | 0 | 2.24 M | 272 | 5.8 | 1.00 | 0.86 | 0.33 | 0.00 | 0.06 | 0.56 | 1.28 | 0.57 | 0.011 | 2.8206 |
+| rows:64 | 0 | 0.41 M | 1 | 0.8 | 0.00 | 0.00 | 0.00 | 0.00 | 0.38 | 0.50 | 0.08 | 0.86 | 0.004 | 2.8137 |
+| rows:256 | 0 | 1.64 M | 1 | 3.1 | 0.00 | 0.01 | 0.00 | 0.00 | 0.12 | 0.56 | 0.55 | 0.86 | 0.005 | 2.8157 |
+| cols:256,rows:256 | 0 | 1.58 M | 246 | 3.8 | 0.00 | 0.01 | 0.00 | 0.00 | 0.19 | 0.56 | 0.51 | 0.86 | 0.010 | 2.8193 |
+| dense | 3 | 4.91 M | 6 | 9.2 | 1.00 | 0.88 | 0.67 | 0.00 | 0.00 | 0.56 | 1.32 | 0.57 | 0.019 | 2.8295 |
+| mag:0.5 | 3 | 2.47 M | 6 | 6.1 | 1.00 | 0.69 | 0.60 | 0.00 | 0.00 | 0.56 | 1.06 | 0.71 | 0.019 | 2.8285 |
+| mag:0.2 | 3 | 1.01 M | 6 | 3.0 | 0.00 | 0.05 | 0.07 | 0.00 | 0.06 | 0.56 | 0.42 | 0.86 | 0.019 | 2.8245 |
+| mag:0.05 | 3 | 0.28 M | 6 | 1.0 | 0.00 | 0.01 | 0.00 | 0.00 | 0.31 | 0.50 | 0.09 | 0.86 | 0.010 | 2.8186 |
+| mag:0.01 | 3 | 0.08 M | 6 | 0.3 | 0.00 | 0.01 | 0.00 | 0.00 | 0.31 | 0.44 | 0.02 | 0.86 | 0.006 | 2.8149 |
+| mag:0.002 | 3 | 0.05 M | 6 | 0.1 | 0.00 | 0.00 | 0.00 | 0.00 | 0.81 | 0.38 | 0.00 | 1.00 | 0.003 | 2.8136 |
+| cols:64 | 3 | 4.91 M | 768 | 11.9 | 0.20 | 0.03 | 0.03 | 0.00 | 0.00 | 0.31 | 1.52 | 0.00 | 0.709 | 3.9182 |
+| cols:256 | 3 | 4.91 M | 768 | 11.7 | 1.00 | 0.45 | 0.37 | 0.00 | 0.12 | 0.38 | 0.63 | 0.14 | 0.076 | 2.9004 |
+| cols:1024 | 3 | 3.22 M | 454 | 7.6 | 1.00 | 0.84 | 0.63 | 0.00 | 0.00 | 0.50 | 0.93 | 0.43 | 0.020 | 2.8318 |
+| scols:64 | 3 | 4.91 M | 768 | 11.9 | 0.70 | 0.13 | 0.23 | 0.06 | 0.00 | 0.44 | 1.15 | 0.14 | 1.145 | 4.2248 |
+| scols:256 | 3 | 4.91 M | 768 | 11.7 | 1.00 | 0.83 | 0.50 | 0.00 | 0.06 | 0.62 | 1.25 | 0.43 | 0.067 | 2.9161 |
+| scols:1024 | 3 | 4.27 M | 648 | 9.9 | 1.00 | 0.88 | 0.67 | 0.00 | 0.00 | 0.44 | 1.27 | 0.43 | 0.025 | 2.8367 |
+| rows:64 | 3 | 0.41 M | 2 | 0.8 | 0.00 | 0.00 | 0.00 | 0.00 | 0.31 | 0.44 | 0.05 | 0.86 | 0.005 | 2.8148 |
+| rows:256 | 3 | 1.64 M | 5 | 3.1 | 0.00 | 0.02 | 0.00 | 0.00 | 0.06 | 0.50 | 0.39 | 0.86 | 0.009 | 2.8196 |
+| cols:256,rows:256 | 3 | 1.64 M | 256 | 4.1 | 0.00 | 0.01 | 0.00 | 0.00 | 0.44 | 0.44 | 0.30 | 0.71 | 0.040 | 2.8435 |
+
+**Do sparse patches keep the edit while moving neighbors less? Not in a useful way.** Patches that keep the edit
+without hurting the text (exact 1.0, held-out within +0.006 of dense) still move the neighbor capital prompts by
+0.9-1.3 nats (dense: 1.3-1.4); the two that keep it with less neighbor KL (cols:256 at k 3: 0.63, cols:64 at
+k 0: 0.80) are the ones that rescaled every row and pay +0.08-0.09 held-out and lose the edited subjects' other
+facts (1 of 7 kept); the patches that move neighbors little (KL <= 0.5) have lost the edit (exact <= 0.1). The
+neighbor shift is part of how the edit works (the "The capital of X is" wording itself moves, see the previous
+section).
+
+- **Magnitude pruning** keeps the edit at 50 % of the entries (exact p 0.86 -> 0.70, para unchanged, neighbor KL
+  1.42 -> 1.23, the edited subjects' other facts kept 4 -> 5 of 7) and loses it at 20 % (exact 0.10 / 0.00).
+  Half of the write's entries carry it; there is no small support.
+- **Column re-solves** keep the edit with 256-1024 of the 6400 pair columns, but the same change on fewer weights
+  is larger per weight: rows leave the int16 master range and are rescaled (requantized whole), so the integer
+  patch is dense again (64-256 columns: 700-768 rows rescaled, 4.5-4.9 M integers) and the text pays (held-out
+  +0.01 to +1.1, unrelated KL up to 1.1). At **1024 columns** (by |k|, k 0) the patch is sparse and as good as
+  the dense one: 1.0 M integers (21 %), a 3.2 MB delta (dense 9.0), exact 1.0 (p 0.86), para 0.30, held-out
+  +0.005 (dense +0.005), neighbor KL 1.14 (dense 1.42); with 3 training prompts the same 1024 columns need 454
+  rescaled rows (3.2 M integers). Ranking the columns by |S^-1 k| is worse than by |k| at every size.
+- **Row restriction** loses the edit even with 256 of 768 output rows: the residual the edit needs is spread
+  over the residual stream.
+- Sparse in real values is not sparse in stored integers: the write moves a cube weight by about one int8 step,
+  and the row scales bound how far a weight can move before its row is requantized. The useful sparse patch is
+  the one whose per-weight change still fits (cols:1024 here).
+
 ## Related work
 
 - ROME (Meng et al. 2022, "Locating and Editing Factual Associations in GPT", arXiv 2202.05262): causal tracing
