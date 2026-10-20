@@ -11,6 +11,7 @@
 import ast
 import types
 import par
+import gpuk
 from par import ParInfo, Resolver
 from types import Ty, TC, TV, TL, TA, find, show, new_tv, kind, comps, FnT, ListT, OptionT, ResultT, TupT, MapT
 from ast import kind as nk, sv, iv, kids, strs, strs2
@@ -593,6 +594,19 @@ fn attempt(c) {
     if types.is_tv(t) { return false }
     let pos = c.pos
     let tk = kind(t)
+    if k == "gpuk_buf" {  # ex: the dtypes, then the message
+        let d = tdtype(t)
+        if d == "" | -has(c.ex[0..len(c.ex) - 1], d) { fail(c.ex[len(c.ex) - 1] + ", got " + show(t), pos) }
+        return true
+    }
+    if k == "gpuk_groups" {
+        if tk == "list" {
+            unify(comps(t)[0], INT, pos)
+        } else if -types.is_ground(t, "int") {
+            fail("launch " + c.ex[0] + ": groups is an int or a list of 1 to 3 ints >= 0 (threadgroups per axis), got " + show(t), pos)
+        }
+        return true
+    }
     if k == "index" {
         if tk == "tensor" {  # rank 1: an element; else a view of one fewer dimension
             let (d, r) = tinfo(t)
@@ -1757,10 +1771,24 @@ fn program(stmts) {
             }
         }
     }
+    let gfuncs: list[int] = []
+    for s in stmts {
+        if nk[s] == ast.K_GPUFUNC { push(gfuncs, s) }
+    }
+    if len(gfuncs) > 0 { gpuk.check(gfuncs) }  # gpu kernels (tern/gpuk.py): before anything else
+    for s in gfuncs {  # kernels are host names; gpu fns only gpu code sees
+        let cnt = 0
+        for g in gfuncs {
+            if sv[g] == sv[s] { cnt = cnt + 1 }
+        }
+        if cnt > 1 | (iv[s] == 1 & (map_has(externs, sv[s]) | sv[s] == "print" | sv[s] == "INT_MAX")) {
+            fail(quote(sv[s]) + " is already defined", s)
+        }
+    }
     for s in stmts {
         if nk[s] == ast.K_FUNC {
             let name = sv[s]
-            if map_has(funcs, name) | map_has(externs, name) | name == "print" | name == "INT_MAX" { fail(quote(name) + " is already defined", s) }
+            if map_has(funcs, name) | map_has(externs, name) | name == "print" | name == "INT_MAX" | gpu_kernel(name) { fail(quote(name) + " is already defined", s) }
             fn_types[s] = fn_type(s)
             map_set(funcs, name, s)
             parent[s] = -1
@@ -1811,7 +1839,7 @@ fn program(stmts) {
     frame_caps = [map_new()]
     frame_has = [false]
     for s in stmts {
-        if nk[s] != ast.K_FUNC & nk[s] != ast.K_EXTERN { stmt(s) }
+        if nk[s] != ast.K_FUNC & nk[s] != ast.K_EXTERN & nk[s] != ast.K_GPUFUNC { stmt(s) }
     }
     for r in relets {
         if set_has(boxed, r.key) { unify(r.old, r.new, r.pos) }
@@ -3190,6 +3218,7 @@ fn expr_(node) {
     }
     if k == ast.K_NAME {
         let name = sv[node]
+        if gpu_kernel(name) & -bound(name) { fail(name + " is a gpu kernel: run it with launch(" + name + ", groups, ...)", node) }
         if is_func(name) & -bound(name) { return top_ref(name, node) }
         if map_has(externs, name) & -bound(name) {
             fail("extern function " + quote(name) + " can only be called, not used as a value", node)
@@ -3325,7 +3354,8 @@ fn call(node) {
     let name = sv[func]
     if name == "print" { return print_call(args) }
     if starts_with(name, "prim.") { return prim_call(name[5..len(name)], args, node) }
-    if name == "launch" & -is_func(name) { return unsupported("gpu kernels", node) }
+    if name == "launch" & -is_func(name) { return launch(args, node) }
+    if gpu_kernel(name) { return expr(func) }  # (the error: a gpu kernel / fn is not a host value)
     if is_ctor(name) { return ctor_call(func, args, node) }
     if map_has(externs, name) {
         let d = unwrap(map_get(externs, name))
@@ -3637,6 +3667,50 @@ fn number_call(name, args, node) {
     allow(t, allowed, node, name + "()")
     if name == "float" { return FLOAT }
     return TC(name)
+}
+
+# ------------------------------------------------------------------ gpu kernels (tern/gpuk.py)
+
+fn gpu_kernel(name) { return gpuk.active[0] & gpuk.is_kernel(name) }
+
+# launch(kernel, groups, args...): a gpu kernel on groups threadgroups (an int or a list of 1..3 ints); buffers
+# take tensors of the matching dtype, scalars ints / floats
+fn launch(args, pos) {
+    let ok = len(args) > 0
+    if ok { ok = nk[args[0]] == ast.K_NAME }
+    if ok { ok = gpu_kernel(sv[args[0]]) & -bound(sv[args[0]]) }
+    if -ok {
+        let got = ""
+        if len(args) > 0 {
+            if nk[args[0]] == ast.K_NAME { got = " (" + sv[args[0]] + " is not one)" }
+        }
+        fail("launch: the first argument must be a gpu kernel" + got, pos)
+    }
+    let name = sv[args[0]]
+    if len(args) < 2 { fail("launch " + name + ": give the threadgroups: launch(" + name + ", groups, ...)", pos) }
+    when_known(con("gpuk_groups", [expr(args[1])], [name], 0, args[1], "launch"))
+    let pn = unwrap(map_get(gpuk.fn_pnames, name))
+    let pt = unwrap(map_get(gpuk.fn_ptypes, name))
+    if len(args) - 2 != len(pn) {
+        fail(format("launch: kernel {} takes {} arguments after the groups, got {}", name, len(pn), len(args) - 2), pos)
+    }
+    for i in 0..len(pn) {
+        let a = args[2 + i]
+        let at = expr(a)
+        let t = pt[i]
+        if gpuk.is_buf(t) {
+            let ok_d = gpuk.tensor_for(gpuk.elem_of(t))
+            let ex: list[str] = []
+            for d in ok_d { push(ex, d) }
+            push(ex, "launch " + name + ": " + pn[i] + " is " + gpuk.show(t) + ", which takes a tensor of dtype " + join(ok_d, " or "))
+            when_known(con("gpuk_buf", [at], ex, 0, a, "launch"))
+        } else if t == "float32" {
+            unify(at, FLOAT, a)
+        } else {
+            unify(at, INT, a)
+        }
+    }
+    return UNIT
 }
 
 # ------------------------------------------------------------------ parallel loops

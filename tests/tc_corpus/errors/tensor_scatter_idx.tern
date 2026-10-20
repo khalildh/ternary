@@ -1,0 +1,3 @@
+let a = zeros("int64", [2, 3])
+let i = tensor([0, 1], "float64")
+print(scatter_add(a, i, a))

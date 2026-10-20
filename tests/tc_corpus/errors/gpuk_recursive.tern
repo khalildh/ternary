@@ -1,0 +1,2 @@
+gpu fn f(a: int64) -> int64 { return f(a) }
+gpu kernel k(x: buf[int64]) group 32 { x[0] = f(1) }

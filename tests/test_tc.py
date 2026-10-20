@@ -82,11 +82,11 @@ def test_reader_matches_sexpr(tmp_path):
 
 
 def test_unsupported_is_reported(tmp_path):
-    """A construct the tern compiler does not cover yet: UNSUPPORTED, exit status 2 (not wrong code)."""
-    src = tmp_path / "gpuk.tern"
-    src.write_text('gpu kernel k(x: buf[int64]) group 32 {\n    x[global_id()] = 1\n}\nprint(1)\n')
+    """A construct the tern compiler does not cover: UNSUPPORTED, exit status 2 (not wrong code)."""
+    src = tmp_path / "matmul.tern"  # (compiler.py crashes on it: tensor_types.tensor_rule unpacks a None)
+    src.write_text('print(zeros("int64", [2]) @ 3)\n')
     got, code, _ = tern_compiler(src, tmp_path)
-    assert code == 2 and got.startswith("UNSUPPORTED GpuFunc"), got
+    assert code == 2 and got.startswith("UNSUPPORTED '@' with a scalar operand"), got
 
 
 def test_compiler_type_checks():

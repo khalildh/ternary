@@ -10,6 +10,7 @@ import check
 import ranges
 import par
 import fzk
+import gpuk
 from ranges import Env
 from types import Ty, TC, TV, TL, TA, comps
 from ast import kind as nk, sv, iv, kids, strs, K_INT, K_FLOAT, K_STR, K_UNIT, K_TRIT, K_LOGIC, K_NAME, K_UNARY
@@ -634,7 +635,7 @@ fn program(stmts, path, cwd) {
     scopes = [globals_]
     let top: list[int] = []
     for s in stmts {
-        if nk[s] != K_FUNC & nk[s] != ast.K_EXTERN { push(top, s) }
+        if nk[s] != K_FUNC & nk[s] != ast.K_EXTERN & nk[s] != ast.K_GPUFUNC { push(top, s) }
     }
     let none: list[str] = []
     function("_main", none, top, "Lmain_ret", -1, false, none)
@@ -2309,6 +2310,12 @@ fn call_expr(node) {
     let ks = kids[node]
     let func = ks[0]
     let args = ks[1..len(ks)]
+    if nk[func] == K_NAME & sv[func] == "launch" & gpuk.active[0] {
+        if is_none_w(resolve("launch")) & -check.is_func("launch") {
+            launch(args)
+            return ()
+        }
+    }
     if nk[func] == K_NAME & sv[func] == "print" {
         print_call(args)
         return ()
@@ -5525,4 +5532,49 @@ fn fused_block(node) {
     for (kk, vv) in map_items(saved) { map_set(preval, kk, vv) }
     pop_scope()
     return true
+}
+
+# ------------------------------------------------------------------ gpu kernels (CodeGen.launch)
+
+let gpu_src = [""]  # the program's gpu kernels as MSL (tern/gpuk_msl.py): made at the first launch
+
+# rt_gpuk_launch(src, name, sig, argv, groups, groups_is_list) (tern/rt_gpu_lang.m): argv holds the tensors and
+# scalar values, in the kernel's parameter order
+fn launch(args) {
+    let name = sv[args[0]]
+    if gpu_src[0] == "" { gpu_src[0] = gpuk.source("tk_") }
+    let g = unwrap(map_get(gpuk.fn_group, name))
+    let sig = format("{};{},{},{}", name, g[0], g[1], g[2])
+    let pn = unwrap(map_get(gpuk.fn_pnames, name))
+    let pt = unwrap(map_get(gpuk.fn_ptypes, name))
+    for i in 0..len(pn) {
+        let t = pt[i]
+        if gpuk.is_buf(t) {
+            sig = sig + ";b:" + pn[i]
+        } else {
+            let c = ["l", "L", "i", "I", "f"][index_of(["int64", "uint64", "int32", "uint32", "float32"], t)]
+            sig = sig + ";s" + c + ":" + pn[i]
+        }
+    }
+    let rest = args[2..len(args)]
+    for a in rest {
+        expr(a)
+        push_x0()
+    }
+    expr(args[1])
+    push_x0()
+    let n = len(rest)
+    let q = (8 * n + 15) / 16
+    if q * 16 > 8 * n + 15 { q = q - 1 }
+    let size = q * 16
+    if size > 0 { emit(format("sub sp, sp, #{}", size)) }
+    for k in 0..n { emits([format("ldr x0, [sp, #{}]", size + 16 * (n - k)), format("str x0, [sp, #{}]", 8 * k)]) }
+    let gt = type_(args[1])
+    string(gpu_src[0], "x0")
+    string("tk_" + gpuk.ident(name), "x1")
+    string(sig, "x2")
+    let is_list = 0
+    if -types.is_ground(gt, "int") { is_list = 1 }
+    emits(["mov x3, sp", format("ldr x4, [sp, #{}]", size), format("mov x5, #{}", is_list), "bl _rt_gpuk_launch",
+        format("add sp, sp, #{}", size + 16 * (n + 1)), "mov x0, #0"])
 }
