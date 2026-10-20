@@ -19,9 +19,10 @@ from pathlib import Path
 
 import numpy as np
 
+from ternary.paths import ROOT
+
 from . import core, facts as FS, model as M
 
-ROOT = Path(__file__).resolve().parent.parent
 N_CONT = 5
 N_CHAT = 24
 

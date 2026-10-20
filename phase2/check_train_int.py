@@ -34,9 +34,9 @@ from tern import intref_bwd as B  # noqa: E402
 from tern import intref_init as I  # noqa: E402
 from tern import intref_trainstep as S  # noqa: E402
 from tern.intops_step import load_ragged  # noqa: E402
+from ternary.paths import RUNS  # noqa: E402
 
 DATA = ROOT / "data"
-RUNS = ROOT / "runs"
 PROG = ROOT / "examples" / "train_int_tensor.tern"  # the trainer (tensor ops, examples/int_tensor_trainer.tern)
 
 

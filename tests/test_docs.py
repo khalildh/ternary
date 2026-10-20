@@ -13,15 +13,14 @@ expected output line; with none, only "runs without error" is checked. Blocks ta
 
 import re
 import subprocess
-from pathlib import Path
 
 import pytest
 
 from tern import target
 from tern.interp import Interpreter
 from tern.runtime import TernError
+from ternary.paths import ROOT
 
-ROOT = Path(__file__).resolve().parent.parent
 DOC = ROOT / "docs" / "LANGUAGE.md"
 HAS_COMPILER = target.RUNS_COMPILED
 

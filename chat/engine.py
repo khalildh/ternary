@@ -33,9 +33,10 @@ from pathlib import Path
 
 import numpy as np
 
+from ternary.paths import ROOT
+
 from .sampling import Params, Sampler
 
-ROOT = Path(__file__).resolve().parent.parent
 PROGRAM = ROOT / "examples" / "chat_int.tern"
 SOURCES = [PROGRAM, ROOT / "examples" / "int_decode.tern", ROOT / "examples" / "chat_gen.tern"]
 ATTN_PROGRAM = ROOT / "examples" / "chat_attn.tern"
@@ -161,7 +162,7 @@ def run_tokenizer(run):
         if (run / f).exists():
             corpus = json.load(open(run / f)).get("corpus")
             if corpus:
-                from phase0.data import tokenizer_path
+                from ternary.corpus import tokenizer_path
                 return tokenizer_path(corpus)
     return None
 
@@ -391,8 +392,10 @@ class HybridBackend:
     """examples/hybrid_int_gen.tern (stream=1) on an integer hybrid checkpoint: incremental decoding with the
     ternary K / V cache and the integer sampler (temperature, top-k; top-p and the penalty are not used)."""
 
-    def __init__(self, ckpt, compiled=None, binary=None):
+    def __init__(self, ckpt, compiled=None, binary=None, sparse=None):
+        """sparse: a .npy of the cube's pair thresholds (NL, F^2) int64 (docs/integer_hybrid.md "Sparse pairs")."""
         self.model_path = str(ckpt)
+        self.sparse = [f"sparse={sparse}"] if sparse else []
         self.compiled = native_ok() if compiled is None else compiled
         if self.compiled:
             self.cmd = [str(binary or build_binary(ROOT / "build" / "hybrid_int_gen", HYBRID_PROGRAM, HYBRID_SOURCES))]
@@ -400,12 +403,18 @@ class HybridBackend:
             self.cmd = [sys.executable, "-u", "-m", "tern", str(HYBRID_PROGRAM)]
         self.name = "tern-hybrid-compiled" if self.compiled else "tern-hybrid-interpreter"
         self.info = hybrid_info(self.model_path)
+        # TERN_HYBRID_ARGS: extra decoder options, e.g. "tmax=8192 rope=yarn" (docs/long_context.md); tmax= sets the
+        # context the chat keeps
+        self.extra = os.environ.get("TERN_HYBRID_ARGS", "").split()
+        for a in self.extra:
+            if a.startswith("tmax="):
+                self.info = dict(self.info, max_len=int(a[5:]))
 
     def generate(self, prompt, params: Params, cancel=None):
         prompt = list(prompt)[max(0, len(prompt) - (self.info["max_len"] - 1)):]
         argv = [*self.cmd, self.model_path, "ids=" + ",".join(map(str, prompt)), f"n={params.max_new}",
                 f"temp={float(params.temp):.6f}", f"topk={params.top_k}", f"seed={hybrid_seed(params)}",
-                "stop=" + (",".join(map(str, params.stop)) or "-1"), "stream=1"]
+                "stop=" + (",".join(map(str, params.stop)) or "-1"), "stream=1", *self.sparse, *self.extra]
         return run_stream(self.name, self.compiled, argv, cancel)
 
 
@@ -413,10 +422,12 @@ class HybridRefBackend:
     """The numpy reference of the hybrid decoder and sampler (tern/intref_hybrid_decode.py): the same tokens."""
     name = "reference-numpy-hybrid"
 
-    def __init__(self, ckpt):
+    def __init__(self, ckpt, sparse=None):
+        from tern import intref_hybrid as IH
         from tern import intref_hybrid_decode as HD
         self.HD = HD
         self.cfg, self.par = HD.load_params(str(ckpt))
+        self.thr = IH.load_thr(sparse, self.cfg) if sparse else None
         self.info = hybrid_info(str(ckpt))
 
     def generate(self, prompt, params: Params, cancel=None):
@@ -424,7 +435,7 @@ class HybridRefBackend:
         prompt = list(prompt)[max(0, len(prompt) - (T - 1)):]
         tq = HD.q16(f"{float(params.temp):.6f}")
         seed = hybrid_seed(params)
-        dec = HD.Decoder(self.cfg, self.par)
+        dec = HD.Decoder(self.cfg, self.par, thr=self.thr)
         t0 = time.perf_counter()
         for t in prompt:
             logits = dec.step([t])[0]

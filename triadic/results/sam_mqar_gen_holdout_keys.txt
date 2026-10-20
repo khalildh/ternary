@@ -1,0 +1,13 @@
+# triadic/sam_mqar.py, tag gen_holdout_keys: {'lr': 0.003, 'xscale': 1.0, 'wd': 0.0} {'pairs': [], 'holdout': 32, 'holdout_values': False} trained at 16 pairs, steps 6000
+bp seed 0 recall 0.9996 recall_heldout 0.1893
+bp seed 1 recall 0.9996 recall_heldout 0.0541
+bp seed 2 recall 0.999 recall_heldout 0.1417
+fa seed 0 recall 0.3004 recall_heldout 0.0775
+fa seed 1 recall 0.0509 recall_heldout 0.0464
+fa seed 2 recall 0.2479 recall_heldout 0.0505
+kp seed 0 recall 0.5779 recall_heldout 0.0593
+kp seed 1 recall 0.8735 recall_heldout 0.0909
+kp seed 2 recall 0.9105 recall_heldout 0.11
+sam seed 0 recall 0.999 recall_heldout 0.2867
+sam seed 1 recall 0.9973 recall_heldout 0.3359
+sam seed 2 recall 0.9718 recall_heldout 0.1014

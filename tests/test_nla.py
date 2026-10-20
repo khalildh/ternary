@@ -1,4 +1,4 @@
-"""NLA-lite (chat/nla.py, docs/nla.md) on a tiny random integer transformer: FVE, the ridge closed form, the
+"""NLA-lite (lens/nla.py, docs/nla.md) on a tiny random integer transformer: FVE, the ridge closed form, the
 reconstructor against the mean baseline on template explanations, views without context tokens, best-of-n with a fake
 `claude` (tests/fake_claude.py), the explanations.jsonl CONTRACT, the grounding check on a planted claim, the
 endpoints and the MCP tools against a live server, the CLI."""
@@ -19,10 +19,10 @@ from test_chat import post
 from test_int_forward import random_float_model
 
 from chat import claude as C
-from chat import dictionaries as D
-from chat import nla as NL
+from lens import dictionaries as D
+from lens import nla as NL
 from chat.engine import RefBackend
-from chat.prompts import BOS, Tokenizer
+from ternary.tokens import BOS, Tokenizer
 from chat.server import Chat, serve
 from tern import intref as R
 

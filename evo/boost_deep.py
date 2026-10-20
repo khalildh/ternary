@@ -48,6 +48,7 @@ import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
+from ternary.paths import RUNS  # noqa: E402
 from tern import intref_update as iu  # noqa: E402
 from evo.boost import fit30, mm, rshr  # noqa: E402
 from evo.int_es import A0, DATA, quantize, rand32, steps  # noqa: E402
@@ -62,7 +63,7 @@ def pos(v, sq):
 
 
 def hinge(z, zy, m, sq=0):
-    """sum over c != y of pos(z_c - z_y + m); z (..., 10), zy and m broadcast to z[..., :1]."""
+    """sum over c != y of pos(z_c - z_y + m); z (..., C), zy and m broadcast to z[..., :1]."""
     return pos(z - zy + m, sq).sum(-1) - pos(m[..., 0], sq)
 
 
@@ -88,13 +89,16 @@ class Layer:
 
 
 class BoostDeep:
-    def __init__(self, x, y, L=2, H=64, B=64, ETA=5000, GAMMA=10, MSHIFT=2, seed=1, method="boost", WD=0, SQ=0, ACC=0):
-        self.x, self.y = x.astype(np.int64), y.astype(np.int64)
+    def __init__(self, x, y, L=2, H=64, B=64, ETA=5000, GAMMA=10, MSHIFT=2, seed=1, method="boost", WD=0, SQ=0, ACC=0, C=10):
+        # x: an int array (N, D), or any object with .shape and x[rows] -> int64 rows (evo/boost_lm.py's one-hot windows)
+        self.x = x.astype(np.int64) if isinstance(x, np.ndarray) else x
+        self.y = y.astype(np.int64)
         self.L, self.H, self.B, self.ETA, self.GAMMA, self.MSHIFT, self.seed = L, H, B, ETA, GAMMA, MSHIFT, seed
         self.method, self.WD, self.SQ, self.ACC = method, WD, SQ, ACC
-        dims = [784] + [H] * L + [10]
+        self.C = C = int(C)                                    # classes (10 for MNIST; the vocabulary for evo/boost_lm.py)
+        dims = [self.x.shape[1]] + [H] * L + [C]
         # matrices: W_0 .. W_{L-1}, W_out, then heads R_0 .. R_{L-2}; matrix k is drawn with seed + 10 k
-        shapes = list(zip(dims[:-1], dims[1:])) + [(H, 10)] * (L - 1)
+        shapes = list(zip(dims[:-1], dims[1:])) + [(H, C)] * (L - 1)
         self.M = [steps(rand32(s, seed + 10 * k, 0), A0).astype(np.int8) for k, s in enumerate(shapes)]
         self.st = [iu.TrainState(r, c, seed + 10 * k + 3, ACC) for k, (r, c) in enumerate(shapes)]
         self.t = 0
@@ -112,10 +116,10 @@ class BoostDeep:
         return mm(h, self.M[self.L].astype(np.int64))
 
     def head_credit(self, z, y, m):
-        """(B, 10): the hinge's change with each head output moved by +1 minus by -1."""
+        """(B, C): the hinge's change with each head output moved by +1 minus by -1."""
         rows = np.arange(len(y))
         gz = np.zeros(z.shape, np.int64)
-        for k in range(10):
+        for k in range(self.C):
             for s in (1, -1):
                 zk = z.copy()
                 zk[:, k] += s
@@ -135,7 +139,7 @@ class BoostDeep:
             d = mv - t                                         # (B, H) trit change
             zyd = zy + d * ry
             Lm = np.zeros((B, H), np.int64)
-            for k in range(10):
+            for k in range(self.C):
                 Lm += pos(z[:, k:k + 1] + d * R[:, k] - zyd + m, self.SQ)
             g += s * (Lm - pos(m, self.SQ))
         return g
@@ -215,7 +219,7 @@ def main():
     ap.add_argument("--val", action="store_true", help="score on validation images 55,000-59,999 (tuning)")
     ap.add_argument("--data", default=DATA)
     ap.add_argument("--tag", default="")
-    ap.add_argument("--out", default=os.path.join(ROOT, "runs", "evo", "boost_deep_ref"))
+    ap.add_argument("--out", default=os.path.join(RUNS, "evo", "boost_deep_ref"))
     args = ap.parse_args()
     kw = dict(L=args.layers, H=args.hidden, B=args.batch, ETA=args.eta, GAMMA=args.gamma, MSHIFT=args.mshift,
               seed=args.seed, method=args.method, WD=args.wd, SQ=args.sq, ACC=args.acc)
@@ -247,9 +251,9 @@ def main():
     split = "val" if args.val else "test"
     res = dict(method=f"int-{args.method}-deep", seed=args.seed, seconds=args.seconds, steps=bo.t, final=final, split=split,
                dataset=args.dataset, curve=curve, settings=kw)
-    os.makedirs(os.path.join(ROOT, "runs", "evo"), exist_ok=True)
+    os.makedirs(os.path.join(RUNS, "evo"), exist_ok=True)
     name = f"int-{args.method}-deep{args.tag}_L{args.layers}_{args.dataset}_{split}_s{args.seed}.json"
-    with open(os.path.join(ROOT, "runs", "evo", name), "w") as f:
+    with open(os.path.join(RUNS, "evo", name), "w") as f:
         json.dump(res, f)
     print(f"FINAL int-{args.method}-deep{args.tag} L={args.layers} {split}={final:.4f} steps={bo.t}")
 

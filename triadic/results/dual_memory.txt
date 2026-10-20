@@ -1,0 +1,29 @@
+share 0.3 seed 0: 103 s
+share 0.3 seed 1: 103 s
+share 0.3 seed 2: 105 s
+share 0.5 seed 0: 107 s
+share 0.5 seed 1: 105 s
+share 0.5 seed 2: 109 s
+
+lexicon-decoded (exact) recall, mean ± sd over seeds
+
+| system | share | held-out -> country | stored -> country | stored -> own |
+|---|---|---|---|---|
+| E alone | 0.3 | 0.09 ± 0.01 (0.00) | 1.00 ± 0.00 (1.00) | 1.00 ± 0.00 (1.00) |
+| E alone | 0.5 | 0.09 ± 0.01 (0.00) | 1.00 ± 0.00 (1.00) | 1.00 ± 0.00 (1.00) |
+| G alone (hand s=8) | 0.3 | 1.00 ± 0.00 (1.00) | 1.00 ± 0.00 (1.00) | 0.76 ± 0.02 (0.11) |
+| G alone (hand s=8) | 0.5 | 1.00 ± 0.00 (1.00) | 1.00 ± 0.00 (1.00) | 0.76 ± 0.02 (0.11) |
+| arbitrate (hand s=8) | 0.3 | 1.00 ± 0.00 (1.00) | 1.00 ± 0.00 (1.00) | 1.00 ± 0.00 (1.00) |
+| arbitrate (hand s=8) | 0.5 | 1.00 ± 0.00 (1.00) | 1.00 ± 0.00 (1.00) | 1.00 ± 0.00 (1.00) |
+| residual (hand s=8) E holds 1906 facts | 0.3 | 1.00 ± 0.00 (1.00) | 1.00 ± 0.00 (1.00) | 0.93 ± 0.01 (0.34) |
+| residual (hand s=8) E holds 1906 facts | 0.5 | 1.00 ± 0.00 (1.00) | 1.00 ± 0.00 (1.00) | 0.93 ± 0.01 (0.34) |
+| G alone (sam-learned) | 0.3 | 0.91 ± 0.05 (0.53) | 1.00 ± 0.00 (1.00) | 0.98 ± 0.02 (0.78) |
+| G alone (sam-learned) | 0.5 | 0.99 ± 0.02 (0.90) | 1.00 ± 0.00 (1.00) | 0.51 ± 0.20 (0.15) |
+| arbitrate (sam-learned) | 0.3 | 0.79 ± 0.10 (0.53) | 1.00 ± 0.00 (1.00) | 1.00 ± 0.00 (1.00) |
+| arbitrate (sam-learned) | 0.5 | 0.99 ± 0.01 (0.89) | 1.00 ± 0.00 (1.00) | 1.00 ± 0.00 (1.00) |
+| residual (sam-learned) E holds 126 facts | 0.3 | 0.91 ± 0.05 (0.53) | 1.00 ± 0.00 (1.00) | 0.81 ± 0.26 (0.66) |
+| residual (sam-learned) E holds 3626 facts | 0.5 | 0.99 ± 0.02 (0.90) | 1.00 ± 0.00 (1.00) | 0.99 ± 0.01 (0.64) |
+| frame (flyhash SDR) countries classified 0.56 | 0.3 | 0.56 ± 0.08 (0.56) | 1.00 ± 0.00 (1.00) | 1.00 ± 0.00 (1.00) |
+| frame (flyhash SDR) countries classified 0.82 | 0.5 | 0.82 ± 0.05 (0.82) | 1.00 ± 0.00 (1.00) | 1.00 ± 0.00 (1.00) |
+| frame (sam-learned SDR) countries classified 0.90 | 0.3 | 0.88 ± 0.08 (0.88) | 1.00 ± 0.00 (1.00) | 1.00 ± 0.00 (1.00) |
+| frame (sam-learned SDR) countries classified 0.99 | 0.5 | 0.99 ± 0.02 (0.99) | 1.00 ± 0.00 (1.00) | 1.00 ± 0.00 (1.00) |

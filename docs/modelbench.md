@@ -54,7 +54,7 @@ Options (the defaults are the **standard configuration**; compare runs only acro
 | `<model>` | | the adapter's model path |
 | `--data` | `data/valid.bin` | evaluation tokens: a `.bin` of uint16 tokens (phase0/data.py), cut into consecutive disjoint windows of `len + 1` tokens from the start; or an `.npy` int64 `[N, len + 1]` |
 | `--seqs`, `--len` | 64, 256 | number and length of the evaluation windows (16,384 predicted tokens) |
-| `--only` | all | a comma-separated subset of `lm,induction,recall,needle,tasks,kl,speed,memory,consistency` (`tasks` and `kl` run only when given files) |
+| `--only` | all but `longctx` | a comma-separated subset of `lm,induction,recall,needle,tasks,kl,speed,memory,consistency,longctx` (`tasks` and `kl` run only when given files; `longctx` only when named) |
 | `--tokenizer` | `data/tokenizer.json` | the BPE of the evaluation tokens, for bits per byte and text tasks; `none` (or a missing file): without |
 | `--tasks` | | comma-separated multiple-choice JSONL files (formats below) |
 | `--save-logprobs`, `--kl-ref` | | write this model's log-probabilities as a KL reference / compare with one (`--kl-seqs`, default 8 windows) |
@@ -65,6 +65,7 @@ Options (the defaults are the **standard configuration**; compare runs only acro
 | `--induction-seqs`, `--recall-seqs` | 16 | sequences per synthetic task and size |
 | `--needle-seqs`, `--needle-threshold` | 8, 0.5 | trials per needle length and depth; the accuracy an effective length must reach |
 | `--task-limit` | 0 (all) | items per task file |
+| `--longctx-lens`, `--longctx-seqs`, `--longctx-modes`, `--longctx-data` | 2048,4096,8192; 4; `score`; `--data` | longctx: the context lengths T, windows per length, the adapter's modes, the token file (uint16 `.bin`) |
 | `--speed-prompt`, `--speed-gen` | 512, 128 | prompt and generated tokens of the speed test (llama-bench's pp512 / tg128) |
 | any other `--key value` | | passed to the adapter (`B.opt(cfg, "key", default)`) |
 
@@ -86,6 +87,7 @@ above the target's and `e` equal to it (the target's own included), top-k credit
 | `speed` | `pp_tok_s`, `tg_tok_s`, `ttft_ms`, `tpot_ms`, `tpot_p50_ms` / `p90` / `p99`, `step_ms_first` / `_last`, `prompt`, `gen` | llama-bench's two numbers: prompt processing (`score` on 512 tokens) and generation (128 greedy tokens through the decoder) in tokens / s; the serving metrics: time to first token (the prompt through the decoder), time per output token and its percentiles over every generated token of every rep. `step_ms_first` (early in the prompt) against `step_ms_last` (end of the generation) shows whether a step's cost grows with the context (KV cache) or stays constant (recurrent state). Noisy on a shared machine |
 | `memory` | `params`, `weight_mib`, `bits_per_param`, `state_kib@n` for n ∈ {256, 1024, 4096, 16384} | weight storage in the model's own format, and the inference state after n tokens. Both are as the adapter reports them (conventions below) |
 | `consistency` | `repeat_identical`, `fingerprint`, `decoder_max_abs_diff`, `decoder_argmax_agree` | whether score is deterministic, and whether the decoder agrees with score on the first 64 tokens. The fingerprint hashes the logits rounded to 1/1024, so runs on two machines or two commits can be checked for the same computation |
+| `longctx` (opt-in) | per mode and T: `nll@a-b` (buckets [0, 256), [256, 512), [512, 1024), [1024, 2048), [2048, 4096), [4096, 6144), [6144, 8192), ... cut at T), `nll`, `nll_se`, `delta` (the last bucket − positions [0, 1024)), `secs_per_window`, `hash`; `offset.i`, `seqs` | the loss by position on `--longctx-seqs` windows of T + 1 tokens of long text (`--longctx-data`; seeded random offsets, the same for every T and mode: the window of T is the first T + 1 tokens of the longest's), at each T of `--longctx-lens`: whether a model keeps using a context longer than it was trained on (`delta` ≤ 0) or its loss climbs past the trained window. An adapter registers `B.set_long_score(f)`, f(tokens, mode, T) → the log-probabilities of tokens[1..] (float64), and names its modes (e.g. RoPE variants) in `--longctx-modes`; without it the modes are `score` (M.score, up to `max_len`). Series `longctx.MODE.T.nll` (per window) pair in the compare tool |
 
 A benchmark whose sequence is longer than the model's `max_len` is skipped. The LM windows are cut to
 `max_len` and `lm.len` says so. The compare tool does not pair `lm.*` series of different `lm.len`.
@@ -217,6 +219,8 @@ spec `tern/intref_hybrid.py`) is benchmarked from its training checkpoints (`RUN
 uv run --with pyarrow python -m bench.tasks              # once: the task files into data/tasks/ (~40 MB download)
 uv run python -m bench.run runs/RUN/step_NNNNN           # standard configuration, appends to runs/bench_hybrid.jsonl
 uv run python -m bench.run runs/RUN/step_NNNNN --quick   # while iterating: 200 items per task, 16 LM windows
+uv run python -m bench.run runs/RUN/step_NNNNN --sparse THR.npy   # sparse pairs (docs/integer_hybrid.md)
+uv run python -m bench.run runs/RUN/step_NNNNN --longctx # + longctx: plain RoPE / YaRN at 2k / 4k / 8k tokens
 uv run python -m bench.run --table                       # the table of every run so far
 uv run python -m tern examples/modelbench_compare.tern runs/bench_hybrid.jsonl --base 0   # paired differences
 ```
@@ -240,6 +244,23 @@ time, compiled CPU and GPU equal the interpreter). The decoder (`examples/hybrid
 training forward (`consistency.decoder_max_abs_diff` 0 on the real checkpoints too). `memory` counts the int8 copies
 the products read (8 bits per weight, a 32-bit scale per row, 32-bit gains); the checkpoint stores int16 masters for
 training. `state_kib@n` is the packed K / V cache (4 bits per 9-level entry, a 32-bit scale per head vector).
+`--sparse THR.npy` (adapter and `bench.run`; the chat checks too) zeroes the cube's weak pairs by per-pair thresholds
+in `score` and the decoder alike (docs/integer_hybrid.md "Sparse pairs"): the run's name gets ` sparse=THR`, and only
+the decoder is faster (`speed`'s `tg_tok_s`, `tpot_ms`); `score` stays a dense GEMM on the zeroed pair code.
+
+`longctx` (opt-in: `--only ...,longctx`, or `bench.run --longctx [--longctx-seqs K]`): the adapter's
+`B.set_long_score` runs a decoder of T positions per (mode, T) and scores each window with `Dec.score` (log p of the
+next token from the integer logits, exact; docs/integer_hybrid.md "Scoring"); modes `plain` (the trained RoPE table,
+extrapolated) and `yarn` (YaRN for the target length T), defaults `--longctx-modes plain,yarn` and `--longctx-data
+data/mix/valid_gutenberg.bin` (held-out book text). On the GPU ~4.4 / 9 / 20 s per window at T = 2048 / 4096 / 8192:
+the default 4 windows × 3 lengths × 2 modes take ~4.5 min (tested: `tests/test_modelbench_hybrid.py` `test_longctx`,
+every bucket == the reference decoder). `runs/mix-d768-l12-v3-decay100m/step_268556`, 4 windows:
+
+| T | plain: 0-1024 | plain: last bucket | plain `delta` | YaRN: 0-1024 | YaRN: last bucket | YaRN `delta` |
+|---|---|---|---|---|---|---|
+| 2048 (last 1024-2048) | 3.61 | 4.549 | +0.936 | 3.64 | 3.624 | −0.019 |
+| 4096 (2048-4096) | 3.61 | 5.440 | +1.827 | 3.69 | 3.747 | +0.057 |
+| 8192 (6144-8192) | 3.61 | 5.937 | +2.325 | 3.74 | 3.909 | +0.167 |
 
 ### Tasks
 
@@ -282,7 +303,7 @@ Training splits, for later task fine-tuning only, in `data/tasks/train/` (same f
 ### Chat checks
 
 `bench/chat_checks.py`: 50 fixed questions (10 capitals, 10 arithmetic, 10 yes / no facts, 8 "repeat this", 12 short
-instructions) in the chat template (`chat/prompts.py render_template`, no system prompt), greedy (temp 0) through the
+instructions) in the chat template (`ternary/tokens.py render_template`, no system prompt), greedy (temp 0) through the
 compiled decoder (`chat/engine.py HybridBackend`), 96 new tokens at most, stopping on `<|end|>`. Metrics: `chat.acc`
 (answer string match on the reply up to its first chat marker: a whole-word phrase among the first 12 words; the
 first number not in the question; the first yes / no), `chat.acc.<kind>`, `chat.stop_rate` (replies that end on
@@ -315,7 +336,9 @@ match. The bigram's tasks are its first 500 items (standard errors ~2 %). The d7
 | mix-d768-l12-v2/step_65916 (constant lr) | 270M | 3.334 | 1.207 | 26.6 | 34.5 | 18.5 | 56.5 | **52.3** | 14.3 (640) | 70.1 | 43.4 | **59.1** | **25.0** | 39.0 | 10 | 4 | 59 |
 | mix-d768-l12-v3-decay15m/step_247804 (1B stable + 15M decay) | 1.015B | 3.003 | 1.087 | 27.5 | 41.0 | 17.7 | 57.5 | 50.6 | 21.2 (224) | 73.1 | 81.1 | 56.8 | 19.0 | 47.0 | **30** | 14 | 42 |
 | mix-d768-l12-v3-decay100m/step_268556 (1B stable + 100M decay) | 1.1B | **2.913** | **1.055** | 27.8 | **43.0** | 18.4 | **58.1** | 51.7 | **22.6 (190)** | **74.5** | **83.0** | **72.7** | 18.0 | 51.0 | 20 | **28** | 33 |
-| sft-v3-chat/step_19532 (chat SFT of the 100M decay) | +80M | 3.143 | 1.138 | **28.0** | 39.3 | 18.2 | 58.0 | 51.1 | 18.4 (427) | 73.0 | 62.3 | 70.5 | 18.0 | **57.0** | 16 | 26 | **16** |
+| sft-v3-chat/step_19532 (chat SFT of the 100M decay) | +80M | 3.143 | 1.138 | **28.0** | 39.3 | 18.2 | 58.0 | 51.1 | 18.4 (427) | 73.0 | 62.3 | 70.5 | 18.0 | **57.0** | 16 | 26 | 16 |
+| vlm3-s2/step_09034 (VLM stage 2 of the chat SFT, 10 % text) | +63M | 3.771 | 1.366 | **28.0** | 36.2 | **20.0** | 57.2 | 49.7 | 12.5 (2887) | 69.1 | 45.3 | 54.5 | 21.0 | 46.0 | 26 | **68** | 12 |
+| vlm3-s2mix/step_13917 (VLM stage 2, 35 % text replay) | +83M | 3.174 | 1.149 | 27.7 | 39.6 | 18.9 | 56.9 | 49.7 | 16.7 (550) | 72.0 | 52.8 | 63.6 | 16.0 | 49.0 | 26 | 64 | **11** |
 | standard error (base) | | 0.124 | | 0.4 | 1.0 | 1.1 | 1.2 | 1.4 | 0.5 | 0.6 | 6.8 | 7.6 | 3.9 | 4.7 | 4.6 | | |
 | chance | | | | 25 | 25 | 25 | 50 | 50 | 0 | 50 | 25 | 25 | 25 | 25 | | | |
 | GPT-3 Small 125M, zero-shot (Brown et al. 2020, Table H.1) | 300B | | | 33.7 | 43.6 | 26.6 | 64.6 | 52.0 | 42.7 (18.6) | | | | | | | | |
@@ -367,6 +390,16 @@ facts and the multiple choice about level (70.5 %, HellaSwag 28.0), a*b 51 -> 57
 0.33 -> 0.16) but stop no more often (26 %) and chat accuracy stays within the noise (16 %). Sampled replies follow
 the format (a greeting, a code block with `s[::-1]`) and drift off-topic within a sentence or two; greedy completions
 still loop.
+
+The VLM (docs/vlm.md) built on that chat model: stage 1 trains the projector only (26M tokens of COCO captions, its
+validation 2.756), stage 2 the projector and the model on LLaVA-Instruct conversations. With 10 % text-only chat in
+stage 2 (`vlm3-s2`, 37M tokens, validation 1.798) the text skills fall: held-out loss 3.143 -> 3.771, LAMBADA 18.4 ->
+12.5, capitals 62 -> 45 %, facts 70.5 -> 54.5 %, while replies stop on `<|end|>` far more often (26 -> 68 %). Stage 2
+again from stage 1 with 35 % text replay (`vlm3-s2mix`: the same 37M image tokens + 10M tokens of the chat SFT's
+documents + 10M fresh pretraining tokens, `data/vlm/stage2-mix`) reaches the same image validation (1.802) and keeps
+most of the text: loss 3.174 (chat model 3.143), LAMBADA 16.7, BLiMP 72.0, facts 63.6 %, capitals 52.8 %, stop 64 %,
+rep4 0.11. Its captions of held-out val2017 images name the main objects and scene (a bear on a green field, a skier
+on a snow-covered slope, a red double-decker bus on a city street) and still invent or repeat details.
 
 ## Sources
 

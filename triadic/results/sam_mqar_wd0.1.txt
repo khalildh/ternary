@@ -1,0 +1,13 @@
+# triadic/sam_mqar.py, tag wd0.1: {'lr': 0.003, 'xscale': 1.0, 'wd': 0.1} steps 3000
+bp pairs 32 seed 0 recall 0.9994 cos nan
+bp pairs 32 seed 1 recall 0.9989 cos nan
+bp pairs 32 seed 2 recall 0.9987 cos nan
+kp pairs 32 seed 0 recall 0.0419 cos nan
+kp pairs 32 seed 1 recall 0.1426 cos nan
+kp pairs 32 seed 2 recall 0.0785 cos nan
+sam pairs 32 seed 0 recall 0.2118 cos nan
+sam pairs 32 seed 1 recall 0.7765 cos nan
+sam pairs 32 seed 2 recall 0.0959 cos nan
+fa pairs 32 seed 0 recall 0.0656 cos nan
+fa pairs 32 seed 1 recall 0.079 cos nan
+fa pairs 32 seed 2 recall 0.0299 cos nan

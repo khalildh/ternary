@@ -11,51 +11,51 @@
                                     {"type": "error", "message"}
                                     (done also carries `context`: the token ids of the prompt and the reply)
     POST /api/tokenize           {text} -> {ids, pieces}
-    GET  /inspect                the inspector (chat/static/inspect.html): architecture and activations
-    GET  /api/arch?model=NAME    the model's blocks and tensors with their statistics (chat/inspector.py)
+    GET  /inspect                the inspector (lens/static/inspect.html): architecture and activations
+    GET  /api/arch?model=NAME    the model's blocks and tensors with their statistics (lens/inspector.py)
     GET  /api/weights?model=NAME&name=T   one tensor, strided to at most 256 x 256, int8-scaled
     POST /api/inspect            {model, ids | text | (messages, mode, system, reply)} -> the activations' summary
                                  and a `trace` id for the details:
     GET  /api/inspect/attn?trace=ID&layer=L   that layer's attention probabilities (H, T, T)
     GET  /api/inspect/pos?trace=ID&pos=P      that position's vectors across the layers and its logit lens
-    GET  /api/dicts?model=NAME   the model's sparse dictionaries (chat/dictionaries.py): SAEs on the residual stream
+    GET  /api/dicts?model=NAME   the model's sparse dictionaries (lens/dictionaries.py): SAEs on the residual stream
                                  ("resid.L"), transcoders of the FFNs ("ffn.L"), with their metrics
     GET  /api/dict/features?model=NAME&site=S&offset=O&limit=N&sort=id|density|max_act   a page of feature summaries
     GET  /api/dict/feature?model=NAME&site=S&id=F   one feature's dashboard: logits, example contexts (with pieces)
     GET  /api/inspect/features?trace=ID&site=S&pos=P[&feature=F]   the features active at a position of a trace,
                                  the number active at every position, and feature F's activation at every position
     POST /api/graph              {trace, pos, target?} -> the attribution graph of that prediction through the model's
-                                 FFN transcoders (chat/attribution.py)
-                                 kind: "neurons" (the model's own FFN units, chat/neuron_graph.py; group: none | unit)
+                                 FFN transcoders (lens/attribution.py)
+                                 kind: "neurons" (the model's own FFN units, lens/neuron_graph.py; group: none | unit)
                                  or "features" (the transcoders); default neurons when the model has no transcoders
-    GET  /api/inspect/dla?trace=ID&pos=P[&target=TOKEN]   direct logit attribution of a token's logit at P (chat/dla.py)
-    GET  /api/inspect/numerics?trace=ID       saturation, quantization and softmax underflow (chat/numerics.py)
-    GET  /api/inspect/sinks?trace=ID[&top=K]  attention sinks, previous-token heads, massive activations (chat/sinks.py)
-    GET  /api/tuned?model=NAME   the model's tuned lens (chat/tuned_lens.py): {available, layers: [{layer, logit_kl,
+    GET  /api/inspect/dla?trace=ID&pos=P[&target=TOKEN]   direct logit attribution of a token's logit at P (lens/dla.py)
+    GET  /api/inspect/numerics?trace=ID       saturation, quantization and softmax underflow (lens/numerics.py)
+    GET  /api/inspect/sinks?trace=ID[&top=K]  attention sinks, previous-token heads, massive activations (lens/sinks.py)
+    GET  /api/tuned?model=NAME   the model's tuned lens (lens/tuned_lens.py): {available, layers: [{layer, logit_kl,
                                  tuned_kl}]}; when it has one, /api/inspect's layers also carry tuned_top, tuned_p,
                                  tuned_next_p and /api/inspect/pos `tuned`
-    GET  /api/inspect/tokens?trace=ID         the trace's token ids and pieces (for chat/mcp_server.py)
+    GET  /api/inspect/tokens?trace=ID         the trace's token ids and pieces (for lens/mcp_server.py)
     GET  /api/neurons?model= | /api/neurons/units?model&site&offset&limit&sort | /api/neurons/unit?model&site&unit |
-         /api/inspect/neurons?trace&site&pos[&unit]   neuron-pole dashboards and sign regimes (chat/neurons.py)
+         /api/inspect/neurons?trace&site&pos[&unit]   neuron-pole dashboards and sign regimes (lens/neurons.py)
     POST /api/claude             {question, context, session?} -> Claude Code's answer as server-sent events (only with
                                  --claude; chat/claude.py)
-    POST /api/patch/ablate | sweep | scope   causal interventions (chat/patching.py): ablation, activation
+    POST /api/patch/ablate | sweep | scope   causal interventions (lens/patching.py): ablation, activation
                                  patching heatmaps, Patchscopes-lite
     POST /api/explain/score | scan | test | bundles | notes, GET /api/explain/notes   explanation tests of one unit
-                                 (chat/explain.py, docs/explanations.md): scores, the corpus reference, the verdict
-    POST /api/patch/weak         {model, text | ids, p, mode, layers} -> weak-activation ablation (chat/weak.py)
-    GET  /api/develop?model=NAME&layer=L&unit=U   a unit across the run's checkpoints (chat/develop.py);
+                                 (lens/explain.py, docs/explanations.md): scores, the corpus reference, the verdict
+    POST /api/patch/weak         {model, text | ids, p, mode, layers} -> weak-activation ablation (lens/weak.py)
+    GET  /api/develop?model=NAME&layer=L&unit=U   a unit across the run's checkpoints (lens/develop.py);
     GET  /api/develop/find?model=NAME&layer=L     the layer's units ranked by how much they broaden over training
     POST /api/nla/explain        {trace, pos, layer, n} -> NLA-lite explanations of the residual after layer at pos,
-                                 their FVE, the best, its grounding (chat/nla.py; Claude with --claude, else templates)
+                                 their FVE, the best, its grounding (lens/nla.py; Claude with --claude, else templates)
     GET  /api/nla?model=NAME[&layer=L]   per layer the NLA's statistics, reconstructor and evaluation
     POST /api/nla/trained_explain {trace, pos, layer, n} -> the trained NLA's explanations with their FVE
-                                 (nlatrain: chat/nla_train.py, docs/nla_train.md; 404 without them)
+                                 (nlatrain: lens/nla_train.py, docs/nla_train.md; 404 without them)
     GET  /v1/models, POST /v1/chat/completions   a minimal OpenAI-style API (stream or not), for other tools
 
 One reply is generated at a time (a lock); a client that disconnects stops its generation. Each model is opened on
-first use and kept open, and so are its dictionaries. The dictionary and graph endpoints import chat.dictionaries and
-chat.attribution when first asked: without them (or without dictionaries for the model) they answer 501 (404) with
+first use and kept open, and so are its dictionaries. The dictionary and graph endpoints import lens.dictionaries and
+lens.attribution when first asked: without them (or without dictionaries for the model) they answer 501 (404) with
 an `error` and a `hint` on how to train dictionaries, and everything else works as before.
 """
 
@@ -75,13 +75,15 @@ from urllib.parse import unquote
 import numpy as np
 
 from . import claude as claude_mod
-from . import evals, inspector, numerics, patching, tuned_lens
+from . import evals
+from lens import inspector, numerics, patching, tuned_lens
 from .engine import TextStream
-from .prompts import BOS, build_prompt
+from ternary.tokens import BOS, build_prompt
 from .sampling import Params
 
 NEURON_EDGE_THRESHOLD = 0.9   # the share of edge influence a neuron graph keeps (feature graphs: 0.98)
 STATIC = Path(__file__).resolve().parent / "static"
+LENS_STATIC = Path(__file__).resolve().parent.parent / "lens" / "static"  # inspect.html
 DEFAULTS = {"max_new": 128, "temp": 0.8, "top_k": 40, "top_p": 0.95, "penalty": 0.3, "penalty_window": 64,
             "calc": False}
 EQUATION = re.compile(r"(\d+) ?([-+x×*/]) ?(\d+) ?=$")
@@ -123,7 +125,7 @@ def params_of(d, vocab, defaults=DEFAULTS):
     return p
 
 
-TRAIN_HINT = ("Train sparse dictionaries for the model with `uv run python -m chat.dictionaries train ...` "
+TRAIN_HINT = ("Train sparse dictionaries for the model with `uv run python -m lens.dictionaries train ...` "
               "(docs/chat.md, Features): SAEs on the residual stream and transcoders of the FFNs, saved in the "
               "model's directory under dictionaries/.")
 FEATURES_TOP = 20          # the most active features listed at a position
@@ -139,13 +141,13 @@ class ApiError(Exception):
 
 
 def optional_module(name):
-    """chat.<name>, imported on first use; ApiError 501 when the module is not there."""
+    """lens.<name>, imported on first use; ApiError 501 when the module is not there."""
     try:
-        return importlib.import_module(f"chat.{name}")
+        return importlib.import_module(f"lens.{name}")
     except ModuleNotFoundError as e:
-        if e.name != f"chat.{name}":
+        if e.name != f"lens.{name}":
             raise
-        raise ApiError(501, f"this server has no chat/{name}.py: sparse dictionaries are not available",
+        raise ApiError(501, f"this server has no lens/{name}.py: sparse dictionaries are not available",
                        TRAIN_HINT) from None
 
 
@@ -222,7 +224,7 @@ class Chat:
     claude = None          # a chat.claude.Claude when the server runs with --claude (POST /api/claude)
 
     def inspect(self, req):
-        """The activations of a context (chat/inspector.py): `ids`, or `text` (after BOS), or a conversation
+        """The activations of a context (lens/inspector.py): `ids`, or `text` (after BOS), or a conversation
         (`messages`, `mode`, `system` as for /api/generate) with the `reply` that followed it."""
         name = req.get("model") or self.default
         backend = self.get(name)
@@ -237,7 +239,7 @@ class Chat:
         if any(not 0 <= t < backend.info["vocab"] for t in ids):
             raise ValueError("a token id is out of the vocabulary")
         tr = inspector.trace(backend, ids)
-        tr.model = name                       # the trace's model (chat/dla.py, /api/inspect/numerics read it)
+        tr.model = name                       # the trace's model (lens/dla.py, /api/inspect/numerics read it)
         tid = secrets.token_hex(6)
         with self.trace_lock:
             self.traces[tid] = {"model": name, "trace": tr, "acts": {}}
@@ -259,7 +261,7 @@ class Chat:
     # ---------------------------------------------------------------- sparse dictionaries and attribution graphs
 
     def dictionaries(self, name=None):
-        """{site: Dictionary} of a model (chat/dictionaries.py), loaded once; ApiError 404 when it has none."""
+        """{site: Dictionary} of a model (lens/dictionaries.py), loaded once; ApiError 404 when it has none."""
         name = name or self.default
         backend = self.get(name)
         with self.dict_lock:
@@ -374,11 +376,11 @@ class Chat:
         return out
 
     def graph(self, req):
-        """The attribution graph (chat/attribution.py) of an inspection's prediction at `pos` (of `target`, default
+        """The attribution graph (lens/attribution.py) of an inspection's prediction at `pos` (of `target`, default
         the model's top token) through the model's FFN transcoders, with the pieces of its tokens."""
         tid = str(req.get("trace", ""))
         rec = self.traced(tid)
-        # ---- ngraph: {kind: "neurons" | "features"}; "neurons" (chat/neuron_graph.py, the model's own FFN units,
+        # ---- ngraph: {kind: "neurons" | "features"}; "neurons" (lens/neuron_graph.py, the model's own FFN units,
         # no dictionary) is the default when the model has no ffn.L transcoders
         kind = req.get("kind") or ("features" if self._has_transcoders(rec["model"]) else "neurons")
         if kind not in ("neurons", "features"):
@@ -407,16 +409,16 @@ class Chat:
         shown = ids + ([int(g["target"]["id"])] if g.get("target") else [])
         return {"trace": tid, **g, "pieces": self.pieces(shown)}
 
-    # ---- ngraph: native-neuron attribution graphs (chat/neuron_graph.py)
+    # ---- ngraph: native-neuron attribution graphs (lens/neuron_graph.py)
     def _has_transcoders(self, name):
-        """Whether a model has ffn.L transcoders (False when it has no dictionaries or chat.dictionaries is missing)."""
+        """Whether a model has ffn.L transcoders (False when it has no dictionaries or lens.dictionaries is missing)."""
         try:
             return any(site_kind(s) == "transcoder" for s in self.dictionaries(name))
         except ApiError:
             return False
 
     def neuron_graph(self, req, tid, rec):
-        """The native-neuron attribution graph (chat/neuron_graph.py) of an inspection's prediction at `pos`: the
+        """The native-neuron attribution graph (lens/neuron_graph.py) of an inspection's prediction at `pos`: the
         model's own FFN units, no dictionary; `group`: "none" or "unit" (supernodes)."""
         optional_module("attribution")
         NG = optional_module("neuron_graph")
@@ -536,7 +538,7 @@ EXPLAIN_POST = tuple(f"/api/explain/{op}" for op in ("score", "scan", "test", "b
 
 
 def explain_mod():
-    from . import explain
+    from lens import explain
     return explain
 
 
@@ -575,7 +577,7 @@ def make_handler(chat: Chat):
             path, _, query = self.path.partition("?")
             q = dict(kv.split("=", 1) for kv in query.split("&") if "=" in kv)
             if path in ("/", "/index.html", "/inspect"):
-                data = (STATIC / ("inspect.html" if path == "/inspect" else "index.html")).read_bytes()
+                data = (LENS_STATIC / "inspect.html" if path == "/inspect" else STATIC / "index.html").read_bytes()
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(data)))
@@ -598,8 +600,8 @@ def make_handler(chat: Chat):
                 except Exception as e:                       # noqa: BLE001
                     traceback.print_exc()
                     self._json({"error": str(e)}, 500)
-            elif path == "/api/inspect/dla":                 # ---- dla: direct logit attribution (chat/dla.py)
-                from . import dla
+            elif path == "/api/inspect/dla":                 # ---- dla: direct logit attribution (lens/dla.py)
+                from lens import dla
                 try:
                     tr, tgt = chat.trace(unquote(q.get("trace", ""))), unquote(q.get("target", ""))
                     self._json(dla.dla(chat.get(getattr(tr, "model", None)), tr, int(unquote(q.get("pos", "0"))),
@@ -618,20 +620,20 @@ def make_handler(chat: Chat):
                 except Exception as e:                       # noqa: BLE001
                     traceback.print_exc()
                     self._json({"error": str(e)}, 500)
-            elif path == "/api/inspect/sinks":           # ---- sinks: chat/sinks.py
-                from . import sinks
+            elif path == "/api/inspect/sinks":           # ---- sinks: lens/sinks.py
+                from lens import sinks
                 try:
                     self._json(sinks.sinks(chat.trace(unquote(q.get("trace", ""))), top=int(q.get("top", 8))))
                 except (KeyError, ValueError) as e:
                     self._json({"error": str(e).strip("'\"")}, 400)
-            elif path == "/api/tuned":                      # the tuned lens of a model (chat/tuned_lens.py)
+            elif path == "/api/tuned":                      # the tuned lens of a model (lens/tuned_lens.py)
                 try:
                     self._json(tuned_lens.table(chat.get(unquote(q.get("model", "")) or None)))
                 except Exception as e:                       # noqa: BLE001
                     self._json({"error": str(e)}, 400)
             elif path in ("/api/neurons", "/api/neurons/units", "/api/neurons/unit", "/api/inspect/neurons"):
-                # ---- neurons: neuron-pole dashboards (chat/neurons.py)
-                from . import neurons
+                # ---- neurons: neuron-pole dashboards (lens/neurons.py)
+                from lens import neurons
                 try:
                     self._json(neurons.api(chat, path, {k: unquote(v.replace("+", " ")) for k, v in q.items()}))
                 except ApiError as e:
@@ -641,20 +643,20 @@ def make_handler(chat: Chat):
                 except Exception as e:                       # noqa: BLE001
                     traceback.print_exc()
                     self._json({"error": str(e)}, 500)       # ---- /neurons
-            elif path == "/api/inspect/tokens":                # ---- claude: the trace's tokens (chat/mcp_server.py)
+            elif path == "/api/inspect/tokens":                # ---- claude: the trace's tokens (lens/mcp_server.py)
                 try:
                     tr = chat.trace(unquote(q.get("trace", "")))
                     self._json({"tokens": tr.ids, "pieces": chat.tok.pieces(tr.ids)})
                 except KeyError as e:
                     self._json({"error": str(e).strip("'\"")}, 400)
-            elif path == "/api/explain/notes":              # ---- explain: stored explanations (chat/explain.py)
+            elif path == "/api/explain/notes":              # ---- explain: stored explanations (lens/explain.py)
                 self._explain(lambda: explain_mod().api_get(chat, path, {k: unquote(v.replace("+", " "))
                                                                          for k, v in q.items()}))
-            elif path == "/api/nla":                          # ---- nla: chat/nla.py
-                from . import nla
+            elif path == "/api/nla":                          # ---- nla: lens/nla.py
+                from lens import nla
                 self._explain(lambda: nla.api_status(chat, {k: unquote(v.replace("+", " ")) for k, v in q.items()}))
-            elif path in ("/api/develop", "/api/develop/find"):    # ---- develop: chat/develop.py
-                from . import develop
+            elif path in ("/api/develop", "/api/develop/find"):    # ---- develop: lens/develop.py
+                from lens import develop
                 try:
                     self._json(develop.api(chat, path, {k: unquote(v.replace("+", " ")) for k, v in q.items()}))
                 except (KeyError, IndexError, ValueError) as e:
@@ -697,13 +699,13 @@ def make_handler(chat: Chat):
                         self._api_error(e)
                     except (KeyError, IndexError, ValueError) as e:
                         self._json({"error": str(e).strip("'\"")}, 400)
-                elif path == "/api/patch/weak":             # ---- weak: chat/weak.py
-                    from . import weak
+                elif path == "/api/patch/weak":             # ---- weak: lens/weak.py
+                    from lens import weak
                     try:
                         self._json(weak.api(chat, body))
                     except (KeyError, IndexError, ValueError) as e:
                         self._json({"error": str(e).strip("'\"")}, 400)
-                elif path.startswith("/api/patch/"):        # interventions (chat/patching.py)
+                elif path.startswith("/api/patch/"):        # interventions (lens/patching.py)
                     try:
                         self._json(patching.api(chat, path, body))
                     except (KeyError, IndexError, ValueError) as e:
@@ -715,13 +717,13 @@ def make_handler(chat: Chat):
                     self._openai(body)
                 elif path == "/api/claude":                    # ---- claude: Ask Claude (chat/claude.py)
                     self._claude(body)
-                elif path in EXPLAIN_POST:                     # ---- explain: explanation tests (chat/explain.py)
+                elif path in EXPLAIN_POST:                     # ---- explain: explanation tests (lens/explain.py)
                     self._explain(lambda: explain_mod().api(chat, path, body))
-                elif path == "/api/nla/explain":               # ---- nla: chat/nla.py
-                    from . import nla
+                elif path == "/api/nla/explain":               # ---- nla: lens/nla.py
+                    from lens import nla
                     self._explain(lambda: nla.api_explain(chat, body))
-                elif path == "/api/nla/trained_explain":       # ---- nlatrain: chat/nla_train.py
-                    from . import nla_train
+                elif path == "/api/nla/trained_explain":       # ---- nlatrain: lens/nla_train.py
+                    from lens import nla_train
                     self._explain(lambda: nla_train.api_trained_explain(chat, body))
                 else:
                     self._json({"error": "not found"}, 404)

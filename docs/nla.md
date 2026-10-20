@@ -1,6 +1,8 @@
 # Natural language autoencoders (NLA-lite)
 
-`chat/nla.py` explains single residual-stream activations of this repo's integer models in words and measures how much
+**Status: provisional** — every number below is from tiny random models; Claude's verbalizer was compared only against a template-trained AR on one. On a small *trained* model (d 64, 2 layers, 410k tokens, built for the audit) the template pipeline reaches held-out FVE 0.47 / 0.59 (every sample / best of 3) against ~0.05 / 0.11 for its random init, with the logit lens alone still ahead (0.66). No run on the repo's trained checkpoints or with Claude on a trained model exists. See [research_status.md](research_status.md).
+
+`lens/nla.py` explains single residual-stream activations of this repo's integer models in words and measures how much
 of the activation an explanation actually carries. It follows Anthropic's *Natural Language Autoencoders* (2026,
 <https://transformer-circuits.pub/2026/nla/>) in a reduced form ("NLA-lite"), and uses the warning of *Train the Model,
 Not the Reader* (arXiv 2607.20379) as a check.
@@ -17,7 +19,7 @@ The quality of an explanation is the **fraction of variance explained**:
 
     FVE = 1 − |a − â|² / |a − mean|²
 
-For one explanation it is that ratio. Over a set of activations NLA-lite's tables average it per row (`fve`), while the trained NLAs (`chat/nla_train.py`, `examples/nla.tern`) pool it, Σ|a − â|² / Σ|a − mean|² (`fve_pooled`): less sensitive to rows near the mean, so their numbers are not directly comparable across tables. `mean` is the layer's mean activation over a corpus: predicting the mean
+For one explanation it is that ratio. Over a set of activations NLA-lite's tables average it per row (`fve`), while the trained NLAs (`lens/nla_train.py`, `examples/nla.tern`) pool it, Σ|a − â|² / Σ|a − mean|² (`fve_pooled`): less sensitive to rows near the mean, so their numbers are not directly comparable across tables. `mean` is the layer's mean activation over a corpus: predicting the mean
 scores 0, the activation itself scores 1. In the paper both halves are trained jointly: the AV by GRPO on the
 reconstruction reward, the AR by regression.
 
@@ -43,7 +45,7 @@ The **target** is the residual stream after layer L (`Trace.x[L + 1]`) at positi
 | `tuned_lens` | the same through the layer's tuned-lens translator (when the model has one) | yes |
 | `norm` | `a`'s RMS, its ratio to the layer's median RMS, its percentile, and \|a − mean\|² / var | yes |
 | `features` | the top features of the model's `resid.L` dictionary (when it has one), with their top tokens and explanations | yes |
-| `neurons` | the strongest FFN unit poles at this position at layers ≤ L (`mlp.L.U+` / `codes.L.x3-`): activation, share of the pole's max and the tokens the pole promotes (from built dashboards, else the MLP's direct path), the sign regime, any `chat.explain` note | **no**: the same position's earlier computation, which read the context |
+| `neurons` | the strongest FFN unit poles at this position at layers ≤ L (`mlp.L.U+` / `codes.L.x3-`): activation, share of the pole's max and the tokens the pole promotes (from built dashboards, else the MLP's direct path), the sign regime, any `lens.explain` note | **no**: the same position's earlier computation, which read the context |
 | `attention` (`attention=True`) | per layer ≤ L and head, the two keys the position attends to most, as **relative offsets** (0 = itself, 1 = the previous token) and weights | **no**: where it reads, never what |
 
 No token of the context appears in the views. This includes the token at t. No ids appear either. The only token
@@ -117,7 +119,7 @@ Two consequences:
 - A negation that keeps the token ("does not predict ' the'") may not move it. The flips swap the specific instead.
 - An "ungrounded" verdict means the AR does not use the claim. That is necessary for faithfulness, but not sufficient.
 
-## The CONTRACT (shared with `chat/nla_train.py`)
+## The CONTRACT (shared with `lens/nla_train.py`)
 
 - **Target:** `a = Trace.x[L + 1][t]`, real units, shape (D,).
 - **Files:** a model's NLA files live in `<model dir>/nla/`. The model dir is the model path if it is a directory,
@@ -138,7 +140,7 @@ Two consequences:
   was fit on, the model). `reconstructor.npz` is a copy of the latest fit (any layer; its meta names the layer).
 - **`eval.L{L}.json`:** the last `eval`.
 - **`targets.L{L}.npz`:** written by `collect`: `ids` (padded with −1), `pos`, `A`.
-- **`chat/nla.py` functions:**
+- **`lens/nla.py` functions:**
   - `fve(a_hat, a, mean)`: per row, averaged (`rows=True`: the per-row array; `fve_pooled` is the ratio of sums).
   - `load_stats(model_path, layer)` → `{"mean", "var", "n", ...}`.
   - `collect_targets(backend, windows, layer, positions="all" | "sample:k")` → `(ids_list, pos, A)`. Position 0 is
@@ -155,12 +157,12 @@ All subcommands take `--model --layer (--text FILE | --corpus NAME) [--windows 6
 --kind ridge|mlp]`. The default layer is the last.
 
 ```sh
-uv run python -m chat.nla stats     --model m.npz --layer 1 --text story.txt              # nla/stats.L1.npz
-uv run python -m chat.nla collect   --model m.npz --layer 1 --text story.txt --positions sample:8
-uv run python -m chat.nla bootstrap --model m.npz --layer 1 --text story.txt --positions sample:6 --variants 2
-uv run python -m chat.nla verbalize --model m.npz --layer 1 --text story.txt --n 3 --count 8   # Claude; --offline
-uv run python -m chat.nla fit       --model m.npz --layer 1                                   # refit on everything
-uv run python -m chat.nla eval      --model m.npz --layer 1 [--ground 16] [--claude]          # + grounding by Claude
+uv run python -m lens.nla stats     --model m.npz --layer 1 --text story.txt              # nla/stats.L1.npz
+uv run python -m lens.nla collect   --model m.npz --layer 1 --text story.txt --positions sample:8
+uv run python -m lens.nla bootstrap --model m.npz --layer 1 --text story.txt --positions sample:6 --variants 2
+uv run python -m lens.nla verbalize --model m.npz --layer 1 --text story.txt --n 3 --count 8   # Claude; --offline
+uv run python -m lens.nla fit       --model m.npz --layer 1                                   # refit on everything
+uv run python -m lens.nla eval      --model m.npz --layer 1 [--ground 16] [--claude]          # + grounding by Claude
 ```
 
 What each subcommand does:
@@ -240,7 +242,7 @@ programming"). These are exactly the ungrounded specifics of the critique. The f
 ungrounded, but because Claude's FVE is so negative the relative threshold (0.1 · |FVE|) is large and it marks most
 other claims ungrounded too. With a template-trained AR this comparison is uninformative about Claude. A fair one
 needs an AR trained on verbalizer-style prose: refit on many Claude explanations (`fit`), mind the private-code risk,
-or use a trained cross-model reader (`chat/nla_train.py`).
+or use a trained cross-model reader (`lens/nla_train.py`).
 
 The neurons' low grounded rate fits what the views table says: the units at layers ≤ L are upstream computation, not
 part of `a`, and the AR cannot use them. The lens beating the full template is a data effect. The template's extra

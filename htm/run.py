@@ -33,17 +33,19 @@ from pathlib import Path
 
 import numpy as np
 
+from ternary import paths
+
 from .core import HTM
 from .series import KINDS, MOTIF, make_series
 
-RUNS = Path(__file__).resolve().parent.parent / "runs" / "htm"
+RUNS = paths.RUNS / "htm"
 HTM_VARIANTS = ["htm-float-float", "htm-int-int", "htm-int-ternary", "htm-ternary-ternary"]
 TERN_VARIANTS = ["tern-int-int", "tern-int-ternary", "tern-ternary-ternary"]
 DETECTORS = ["zscore", "ae-float", "ae-latentfree"] + HTM_VARIANTS + TERN_VARIANTS
 
 
 def auroc(scores, labels):
-    from anomaly.run import auroc as _auroc
+    from anomaly.metrics import auroc as _auroc
 
     return _auroc(scores, labels)
 

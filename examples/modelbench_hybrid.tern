@@ -15,6 +15,13 @@
 # options of a few items together), --batch rows at most (default 8) and 512 tokens per batch.
 # decoder: examples/hybrid_int_decode.tern (one row, the quantized K / V cache), bit for bit the training forward.
 # Logits are Q16 integers, divided by 65536.
+# longctx (opt-in: --only ...,longctx; on the GPU ~20 s per 8192-token window and mode): a decoder of T positions
+# scores each window exactly (Dec.score: log p from the integer logits), modes plain (the trained RoPE table,
+# extrapolated past T) and yarn (YaRN's tables for the target length T); defaults here: --longctx-modes plain,yarn,
+# --longctx-data data/mix/valid_gutenberg.bin (book text).
+#
+# --sparse THR.npy: sparse pairs, the cube's pair thresholds (NL, F^2) int64 (docs/integer_hybrid.md "Sparse pairs"),
+# in the score forward and the decoder alike; the model's name says so.
 #
 # Device: TERN_DEVICE=cpu (the default here: the tensor code) or gpu / auto (gpu kernels; the same integers).
 # Memory: ~2.5 GB with the GPU (the parameters, their half copies, six contexts), less on the CPU.
@@ -52,6 +59,14 @@ if -has_opt(argv0, "--data") {
     push(argv, "--data")
     push(argv, "data/mix/valid.bin")
 }
+if -has_opt(argv0, "--longctx-modes") {
+    push(argv, "--longctx-modes")
+    push(argv, "plain,yarn")
+}
+if -has_opt(argv0, "--longctx-data") {
+    push(argv, "--longctx-data")
+    push(argv, "data/mix/valid_gutenberg.bin")
+}
 if -has_opt(argv0, "--tokenizer") {
     push(argv, "--tokenizer")
     let t = parent(ckpt_arg) + "/tokenizer.json"
@@ -62,6 +77,8 @@ if -has_opt(argv0, "--tokenizer") {
 let cfg = B.config(argv)
 let RUN = parent(cfg.model)
 let C = Dec.load_cfg(B.opt(cfg, "cfg", RUN))
+let SPARSE = B.opt(cfg, "sparse", "")
+if SPARSE != "" { Dec.load_sparse(C, SPARSE) }
 # the parameters as inference reads them: the int8 copies W = rshr(P, 8) and the row scales e of the matrices (no
 # int16 master, gradient or momentum: ~0.9 GB less than Dec.load_params), the gains
 fn load_infer(c: HM.Cfg, dir) -> HM.Params {
@@ -149,6 +166,29 @@ fn step(token: int) -> tensor[float32, 1] {
     return cast(Dec.step(S, tensor([token], "int64"))[0], "float32") * Q16
 }
 
+# ---- longctx: a decoder of T positions per (mode, T), the last one kept (B.set_long_score)
+let long_key = [""]
+let long_dec = [S]
+fn long_score(tok: tensor[int64, 1], mode: str, T: int) -> tensor[float64, 1] {
+    let key = format("{} {}", mode, T)
+    if key != long_key[0] {
+        let yarn = 0
+        if mode == "yarn" {
+            yarn = T
+        } else if mode != "plain" {
+            panic(format("modelbench_hybrid: longctx mode '{}' (plain or yarn)", mode))
+        }
+        long_dec[0] = S                            # the previous decoder unreferenced before the next is made
+        let d = Dec.new_rope(C, P, 1, max(T, len(tok) - 1), GPU, yarn)
+        HM.inference_only(d.X)
+        long_dec[0] = d
+        long_key[0] = key
+    }
+    Dec.reset(long_dec[0])
+    return Dec.score(long_dec[0], tok).lp
+}
+B.set_long_score(long_score)
+
 # ---- size: what inference reads, the int8 copies W = rshr(P, 8) of the matrices with a 32-bit row scale (the
 # checkpoint keeps int16 masters for training), the RMSNorm gains as 32-bit integers. The KV cache per token and
 # layer: k and v levels packed (2 bits for trits, 4 for up to 15 levels) and a 32-bit scale per head vector.
@@ -164,6 +204,7 @@ fn state_bits(n: int) -> int { return n * 8 * Dec.kv_bytes_packed(C) }
 let kv = "ternary"
 if C.KVQ > 1 { kv = format("{}-level", 2 * C.KVQ + 1) }
 let name = format("int-hybrid ({} K/V, triadic FFN) d{} L{} H{} F{}", kv, C.D, C.NL, C.H, C.F)
+if SPARSE != "" { name = format("{}, sparse pairs {}", name, SPARSE) }
 B.set_score_many(score_many)
 B.run(Model { name: name, vocab: C.V, max_len: C.T, params: params + gains, weight_bits: 8 * params + 32 * (rows + gains),
               state_bits: state_bits, score: score, decoder: Some(Decoder { reset: reset, step: step }) }, cfg)

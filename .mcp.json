@@ -2,7 +2,7 @@
   "mcpServers": {
     "ternary-inspector": {
       "command": "uv",
-      "args": ["run", "python", "-m", "chat.mcp_server"]
+      "args": ["run", "python", "-m", "lens.mcp_server"]
     }
   }
 }

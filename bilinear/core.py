@@ -58,7 +58,7 @@ class Model:
         cfg, par = HD.load_params(str(ckpt), load_cfg(ckpt))
         tok = None
         if tokenizer:
-            from chat.prompts import Tokenizer
+            from ternary.tokens import Tokenizer
             try:
                 tok = Tokenizer(tokenizer_path(ckpt))
             except FileNotFoundError:
@@ -114,7 +114,7 @@ class Model:
     # -------------------------------------------------------------- directions
     def logit_direction(self, token, center=True):
         """The residual direction whose dot with the final state (over its RMS) is the token's logit (centered: minus
-        the mean logit): (E_v - mean_w E_w) * gf, real (D,). The final norm's int8 rounding is ignored (chat/dla.py)."""
+        the mean logit): (E_v - mean_w E_w) * gf, real (D,). The final norm's int8 rounding is ignored (lens/dla.py)."""
         w = self.E[self.token_id(token)].astype(np.float64)
         if center:
             w = w - self.E_mean
@@ -142,11 +142,12 @@ class Model:
             self._rope[T] = IH.rope_table(T, self.cfg.D // self.cfg.H)
         return self._rope[T]
 
-    def forward(self, ids, hooks=None, keep=False, rows=None):
+    def forward(self, ids, hooks=None, keep=False, rows=None, xy_hook=None):
         """tern/intref_hybrid.py's training forward (B = 1), bit for bit, with optional hooks {l: fn(l, L) -> dy
         (T, D) Q16 int or None} added to layer l's FFN output (x = clamp(xm + clamp(y + dy))). L: the layer's tape
-        (xm, c8, ac, xy, axy, acc, mult, y). keep: return the tapes too. rows: the positions whose logits to return
-        (default all). Returns (logits Q16 int64 (len(rows), V), tapes or None, final x)."""
+        (xm, c8, ac, xy, axy, acc, mult, y). xy_hook(l, c8, ac, xy, axy) -> xy: replaces the pair codes before the
+        cube (bilinear/sparsity.py's zeroed pairs). keep: return the tapes too. rows: the positions whose logits to
+        return (default all). Returns (logits Q16 int64 (len(rows), V), tapes or None, final x)."""
         cfg = self.cfg
         T = len(ids)
         c = IH.Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, 1, T, cfg.CQ, D0=cfg.D0)
@@ -167,6 +168,8 @@ class Model:
             p = IH.lin(mq, ma, self.W8[f"{l}.xy"], self.e[f"{l}.xy"], 16, IH.P_MAX)
             c8, ac, _ = IH.codes(p, c)
             xy, axy = IH.pair(c8, ac, c)
+            if xy_hook is not None:
+                xy = np.asarray(xy_hook(l, c8, ac, xy, axy), I64)
             # IH.cube, its parts kept
             acc = IH.mm(xy, self.W8[f"{l}.C"].T)
             a2 = IH.rshr(axy * IH.sqd(c.D0), 14)

@@ -1,0 +1,57 @@
+# Decompile soft-attention tprog models exactly with every strategy of tprog_soft.tern and choose
+# (docs/wire_transformer_programs.md, "Soft attention"). Run from the repository root.
+#
+#   uv run python -m tern examples/wire/tprog_soft_run.tern TAG...       # tprog_models/TAG.txt (TASK_soft...)
+#       writes tprog_progs/soft/TAG_STRATEGY.tern (every applicable candidate) and tprog_progs/TAG.tern
+#       (the chosen one), prints the report table
+#   uv run python -m tern examples/wire/tprog_soft_run.tern --check TAG...  # decompile again, compare with the committed files
+#   uv run python -m tern examples/wire/tprog_soft_run.tern --cases DIR  # the hand-built cases (tprog_soft_cases.tern)
+#
+# The task is the tag up to its first `_` (nsum_soft: nsum); its whole input space is enumerated.
+# Training a soft model: tprog_run.tern TASK soft ... (which also decompiles it this way).
+
+import tprog as T
+import tprog_soft as S
+import tprog_soft_cases as C
+
+let DIR = "examples/wire/"
+let argv = args()
+fn committed(path: str, text: str) -> str {
+    match try_read_file(path) {
+        Ok(t) => {
+            if t == text { return "same" }
+            return "differs"
+        }
+        Err(_) => { return "missing" }
+    }
+}
+
+if len(argv) > 1 & argv[0] == "--cases" {
+    C.write_cases(argv[1])
+} else {
+    if len(argv) > 1 & argv[0] == "--check" {
+        # decompile again and compare with the committed programs (writes nothing)
+        for tag in argv[1..len(argv)] {
+            let m = T.load_model(DIR + "tprog_models/" + tag + ".txt")
+            let d = S.decompile_soft(m, tag, T.all_inputs(split(tag, "_")[0], m.arch.V, m.arch.N))
+            for c in d.cands {
+                if c.applicable {
+                    let path = DIR + "tprog_progs/soft/" + tag + "_" + S.NAMES[c.strategy] + ".tern"
+                    print(format("{} {}: {}", tag, S.NAMES[c.strategy], committed(path, c.text)))
+                }
+            }
+            print(format("{} chosen {}: {}", tag, S.NAMES[d.chosen],
+                         committed(DIR + "tprog_progs/" + tag + ".tern", d.cands[d.chosen].text)))
+        }
+        exit(0)
+    }
+    print(S.REPORT_HEADER)
+    print("|---|---|---|---|---|---|---|---|---|---|")
+    for tag in argv {
+        let m = T.load_model(DIR + "tprog_models/" + tag + ".txt")
+        let task = split(tag, "_")[0]
+        let xs = T.all_inputs(task, m.arch.V, m.arch.N)
+        let d = S.decompile_soft(m, tag, xs)
+        for l in S.write_all(DIR, tag, d) { print(l) }
+    }
+}

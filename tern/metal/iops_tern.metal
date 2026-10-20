@@ -859,7 +859,7 @@ struct tu_update_p0 {
     uint key;
     int decay;
     uint rowmajor;
-    uint pad;
+    uint frac;
 };
 [[max_total_threads_per_threadgroup(256)]]
 kernel void tu_update(device uchar *b_W [[buffer(0)]],
@@ -878,44 +878,49 @@ kernel void tu_update(device uchar *b_W [[buffer(0)]],
     uint v213_flips = uint(0);
     uint v214_g = I.gid.x;
     uint v215_r = I.gid.y;
+    int v216_fb = int(min(P0.frac, uint(5)));
+    int v217_sh = w_sub(int(16), v216_fb);
+    int v218_mask = w_sub(w_shl(int(int(1)), ulong(v217_sh)), int(1));
+    int v219_hi = min(w_shl(int(int(4)), ulong(v216_fb)), int(127));
+    int v220_lo = w_sub(int(0), w_shl(int(int(4)), ulong(v216_fb)));
     if (bool(int((v214_g < P0.ngroups)) & int((v215_r < P0.rows)))) {
-        uint v216_rb = w_floordiv(v215_r, uint(64));
-        uint v217_rr = w_floormod(v215_r, uint(64));
-        ulong v218_wb = w_add(w_mul(w_add(w_mul(ulong(v216_rb), ulong(P0.groups)), ulong(v214_g)), 64UL), ulong(v217_rr));
-        int v219_e = int(b_W[v218_wb]);
-        const long hi221 = long(3L);
+        uint v221_rb = w_floordiv(v215_r, uint(64));
+        uint v222_rr = w_floormod(v215_r, uint(64));
+        ulong v223_wb = w_add(w_mul(w_add(w_mul(ulong(v221_rb), ulong(P0.groups)), ulong(v214_g)), 64UL), ulong(v222_rr));
+        int v224_e = int(b_W[v223_wb]);
+        const long hi226 = long(3L);
         _Pragma("unroll")
-        for (long i220 = long(0L); i220 < hi221; i220 = i220 + long(1L)) {
-            uint v222_c = w_add(w_mul(uint(3), v214_g), uint(i220));
-            if ((v222_c >= P0.cols)) {
+        for (long i225 = long(0L); i225 < hi226; i225 = i225 + long(1L)) {
+            uint v227_c = w_add(w_mul(uint(3), v214_g), uint(i225));
+            if ((v227_c >= P0.cols)) {
                 break;
             }
-            int v223_p3 = ((i220 == long(0L)) ? int(1) : ((i220 == long(1L)) ? int(3) : int(9)));
-            ulong v224_ai = ((P0.rowmajor != uint(0)) ? w_add(w_mul(ulong(v215_r), ulong(P0.cols)), ulong(v222_c)) : w_add(w_mul(w_add(w_mul(ulong(v216_rb), ulong(P0.cols)), ulong(v222_c)), 64UL), ulong(v217_rr)));
-            int v225_gv = int(b_G[w_add(w_mul(ulong(v215_r), ulong(P0.cols)), ulong(v222_c))]);
-            const long t227 = f_sat32(w_shr(w_mul(long(v225_gv), P0.K), ulong(P0.S)), I);
-            long v226_delta = t227;
-            const long t229 = f_sat32(w_add(long(w_mul(int(b_ACC[v224_ai]), P0.decay)), v226_delta), I);
-            int v228_uu = int(t229);
-            int v230_t = ((v219_e < int(27)) ? w_sub(w_floormod(w_floordiv(v219_e, v223_p3), int(3)), int(1)) : int(0));
-            int v231_d = w_sub(((v228_uu > int(131072)) ? int(1) : int(0)), ((v228_uu < int(-131072)) ? int(1) : int(0)));
-            int v232_nt = min(max(w_sub(v230_t, v231_d), int(-1)), int(1));
-            if ((v232_nt != v230_t)) {
-                v219_e = w_add(v219_e, w_mul(w_sub(v232_nt, v230_t), v223_p3));
-                v228_uu = int(0);
+            int v228_p3 = ((i225 == long(0L)) ? int(1) : ((i225 == long(1L)) ? int(3) : int(9)));
+            ulong v229_ai = ((P0.rowmajor != uint(0)) ? w_add(w_mul(ulong(v215_r), ulong(P0.cols)), ulong(v227_c)) : w_add(w_mul(w_add(w_mul(ulong(v221_rb), ulong(P0.cols)), ulong(v227_c)), 64UL), ulong(v222_rr)));
+            int v230_gv = int(b_G[w_add(w_mul(ulong(v215_r), ulong(P0.cols)), ulong(v227_c))]);
+            const long t232 = f_sat32(w_shr(w_mul(long(v230_gv), P0.K), ulong(P0.S)), I);
+            long v231_delta = t232;
+            const long t234 = f_sat32(w_add(w_shr(long(w_mul(int(b_ACC[v229_ai]), P0.decay)), ulong(long(v216_fb))), v231_delta), I);
+            int v233_uu = int(t234);
+            int v235_t = ((v224_e < int(27)) ? w_sub(w_floormod(w_floordiv(v224_e, v228_p3), int(3)), int(1)) : int(0));
+            int v236_d = w_sub(((v233_uu > int(131072)) ? int(1) : int(0)), ((v233_uu < int(-131072)) ? int(1) : int(0)));
+            int v237_nt = min(max(w_sub(v235_t, v236_d), int(-1)), int(1));
+            if ((v237_nt != v235_t)) {
+                v224_e = w_add(v224_e, w_mul(w_sub(v237_nt, v235_t), v228_p3));
+                v233_uu = int(0);
                 v213_flips = w_add(v213_flips, uint(1));
             }
-            const uint t234 = f_lowbias32(w_add(w_add(w_mul(v215_r, P0.cols), v222_c), P0.key), I);
-            int v233_rnd = int(w_shr(t234, ulong(uint(16))));
-            int v235_lvl = w_add(w_shr(v228_uu, ulong(int(16))), w_shr(w_add((v228_uu & int(65535)), v233_rnd), ulong(int(16))));
-            b_ACC[v224_ai] = char(min(max(v235_lvl, int(-4)), int(4)));
+            const uint t239 = f_lowbias32(w_add(w_add(w_mul(v215_r, P0.cols), v227_c), P0.key), I);
+            int v238_rnd = int(w_shr(t239, ulong(uint(w_add(int(16), v216_fb)))));
+            int v240_lvl = w_add(w_shr(v233_uu, ulong(v217_sh)), w_shr(w_add((v233_uu & v218_mask), v238_rnd), ulong(v217_sh)));
+            b_ACC[v229_ai] = char(min(max(v240_lvl, v220_lo), v219_hi));
         }
-        b_W[v218_wb] = uchar(v219_e);
+        b_W[v223_wb] = uchar(v224_e);
     }
-    const uint t236 = simd_sum(v213_flips);
-    v213_flips = t236;
-    const bool t237 = simd_is_first();
-    if (bool(int(t237) & int((v213_flips != uint(0))))) {
+    const uint t241 = simd_sum(v213_flips);
+    v213_flips = t241;
+    const bool t242 = simd_is_first();
+    if (bool(int(t242) & int((v213_flips != uint(0))))) {
         atomic_fetch_add_explicit(&b_st[uint(2)], v213_flips, memory_order_relaxed);
     }
 }

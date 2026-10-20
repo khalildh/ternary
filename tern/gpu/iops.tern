@@ -450,14 +450,22 @@ gpu kernel tu_final(P: buf[uint64], st: buf[uint32], n: uint64, k: uint64, shift
 
 # one thread per (row, group of 3 columns sharing an index byte); flips into the slot's word 2
 # (the accumulators row-major, rowmajor != 0: examples/trit_update.tern; rowmajor = 0, the block-column order of the
-# deleted C builtin state, is unused)
+# deleted C builtin state, is unused). frac F in 0..5: the accumulators' fractional bits (docs/integer_update.md
+# "Finer accumulators", examples/trit_update.tern step_frac): A in units of 2^-F levels, the decayed term
+# floor(A decay / 2^F), 16 - F random bits, A' = clip(floor((u + r) / 2^(16-F)), -4 2^F, min(4 2^F, 127)).
+# F = 0 is the whole-level rule bit for bit. (frac sits where the parameter block had its padding word.)
 gpu kernel tu_update(W: buf[uint8], ACC: buf[int8], G: buf[int64], rows: uint32, cols: uint32, groups: uint32,
-                     ngroups: uint32, K: int64, S: int64, key: uint32, decay: int32, rowmajor: uint32, pad: uint32,
+                     ngroups: uint32, K: int64, S: int64, key: uint32, decay: int32, rowmajor: uint32, frac: uint32,
                      st: buf[atomic_uint32])
         group [32, 8] {
     let flips: uint32 = 0
     let g = global_id(0)
     let r = global_id(1)
+    let fb = int32(min(frac, 5))
+    let sh = 16 - fb
+    let mask = bit_shl(int32(1), sh) - 1
+    let hi = min(bit_shl(int32(4), fb), 127)
+    let lo = 0 - bit_shl(int32(4), fb)
     if g < ngroups & r < rows {
         let rb = floordiv(r, 64)
         let rr = floormod(r, 64)
@@ -471,7 +479,7 @@ gpu kernel tu_update(W: buf[uint8], ACC: buf[int8], G: buf[int64], rows: uint32,
                             (uint64(rb) * uint64(cols) + uint64(c)) * 64 + uint64(rr))
             let gv = int32(G[uint64(r) * uint64(cols) + uint64(c)])
             let delta = sat32(bit_shr(int64(gv) * K, S))
-            let uu = int32(sat32(int64(int32(ACC[ai]) * decay) + delta))
+            let uu = int32(sat32(bit_shr(int64(int32(ACC[ai]) * decay), int64(fb)) + delta))
             let t = select(e < 27, floormod(floordiv(e, p3), 3) - 1, 0)
             let d: int32 = select(uu > 131072, 1, 0) - select(uu < -131072, 1, 0)
             let nt = clamp(t - d, -1, 1)
@@ -480,9 +488,9 @@ gpu kernel tu_update(W: buf[uint8], ACC: buf[int8], G: buf[int64], rows: uint32,
                 uu = 0
                 flips = flips + 1
             }
-            let rnd = int32(bit_shr(lowbias32(r * cols + c + key), 16))
-            let lvl = bit_shr(uu, 16) + bit_shr(bit_and(uu, 65535) + rnd, 16)
-            ACC[ai] = int8(clamp(lvl, -4, 4))
+            let rnd = int32(bit_shr(lowbias32(r * cols + c + key), uint32(16 + fb)))
+            let lvl = bit_shr(uu, sh) + bit_shr(bit_and(uu, mask) + rnd, sh)
+            ACC[ai] = int8(clamp(lvl, lo, hi))
         }
         W[wb] = uint8(e)
     }

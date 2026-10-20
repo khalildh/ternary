@@ -2,7 +2,6 @@
 
 import random
 import subprocess
-from pathlib import Path
 
 import pytest
 
@@ -10,13 +9,12 @@ from tern import target
 from tern.compiler import build, compile_source
 from tern.interp import Interpreter
 from tern.runtime import INT_MAX, TernError
+from ternary.paths import ROOT
 
 pytestmark = pytest.mark.skipif(
     not target.RUNS_COMPILED,
     reason="needs clang and an ARM64 target (macOS, or Linux natively or under qemu)",
 )
-
-ROOT = Path(__file__).resolve().parent.parent
 
 
 def interpret(src):
@@ -339,6 +337,15 @@ def test_fuzz_variable_operands(tmp_path):
 ])
 def test_fast_paths(src, tmp_path):
     same(src, tmp_path)
+
+
+def test_large_stack_frame(tmp_path):
+    """Over 4095 bytes of stack slots: the frame size and the far slots' offsets need `#hi, lsl #12`
+    (an add/sub immediate has 12 bits)."""
+    n = 700
+    lets = "\n".join(f"    let v{i} = x + {i}" for i in range(n))
+    total = " + ".join(f"v{i}" for i in range(0, n, 7))
+    same(f"fn f(x) {{\n{lets}\n    return {total} + v{n - 1}\n}}\nprint(f(1), f(-5))\n", tmp_path)
 
 
 def test_float_repr_just_below_powers_of_two(tmp_path):

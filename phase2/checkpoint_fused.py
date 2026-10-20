@@ -21,6 +21,7 @@ import sys
 import mlx.nn as nn
 
 from phase0.model import Block
+from ternary.paths import RUNS
 
 
 class CheckpointedBlock(Block):
@@ -41,7 +42,7 @@ def bench(method, dim, batch, seq, steps, ckpt, seed=0):
     import mlx.core as mx
     import numpy as np
 
-    from phase0.data import TokenStream, vocab_size
+    from ternary.corpus import TokenStream, vocab_size
     from phase0.train import peak_memory_gb
     from phase2.equal_memory import build
 
@@ -79,7 +80,7 @@ def main():
     p.add_argument("--ckpt", action="store_true")
     p.add_argument("--sweep", action="store_true", help="every method x batch x ckpt, one process each")
     p.add_argument("--batches", type=int, nargs="+", default=[8, 16])
-    p.add_argument("--out", default="runs/checkpoint_fused.jsonl")
+    p.add_argument("--out", default=str(RUNS / "checkpoint_fused.jsonl"))
     args = p.parse_args()
 
     if not args.sweep:

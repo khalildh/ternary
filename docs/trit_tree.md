@@ -18,8 +18,8 @@ choices per byte to 3.6 at no cost in accuracy, and the split machinery is nearl
 direction (logits −v·h, b, +v·h: one dot product and two thresholds per node) are too restrictive:
 +0.6 bits per byte. The follow-up on a token model in JAX,
 [Ternary code output heads](byte_level.md#ternary-code-output-heads-token-model) in docs/byte_level.md
-(on the `ternary-code-head` branch until merged), reaches the same conclusion from the other side:
-fixed codes lose, learned trit codes work, and a latent-free trit output head matches a float head.
+reaches the same conclusion from the other side:
+fixed codes lose, learned trit codes work, and a latent-free trit output head costs about 0.03 bits per byte against a float table (trained from scratch; converting a trained model's table after the fact does not work).
 
 ## Setup
 

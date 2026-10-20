@@ -8,11 +8,14 @@ import argparse
 import glob
 import json
 import os
+import sys
 from collections import defaultdict
 
 import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)  # the repo (run as a script)
+from ternary.paths import RUNS  # noqa: E402
 ORDER = ["float-adam", "ste-adam", "lf", "es-lowrank", "es-trit", "es-block", "ga", "int-es"]
 
 
@@ -21,7 +24,7 @@ def main():
     ap.add_argument("--tag", default="")
     args = ap.parse_args()
     runs = defaultdict(list)
-    for p in glob.glob(os.path.join(ROOT, "runs", "evo", f"*{args.tag}_test_s*.json")):
+    for p in glob.glob(os.path.join(RUNS, "evo", f"*{args.tag}_test_s*.json")):
         r = json.load(open(p))
         name = os.path.basename(p).split("_test_")[0]
         if args.tag == "" and name not in ORDER:

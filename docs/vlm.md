@@ -1,5 +1,7 @@
 # Image post-training: a vision-language integer hybrid
 
+**Status: provisional** — only stage-1 smoke runs (300 steps, 614k tokens) exist; the "1.17 nats per caption token" figure is from them. The full stage 1 / stage 2 runs and any captioning or VQA evaluation have not been done. See [research_status.md](research_status.md).
+
 The integer hybrid (docs/integer_hybrid.md; d768 L12 H8, vocabulary 32768, context 1024) learns to read images the
 LLaVA way: a frozen pretrained vision encoder, run once offline, turns each image into feature rows; a trained
 **projector** maps them into the residual stream at the positions of an `<|image|>` placeholder token; stage 1 trains

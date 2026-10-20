@@ -3,15 +3,13 @@
 import json
 import subprocess
 import sys
-from pathlib import Path
 
 import pytest
 
 from tern import check, diagnostics as D
 from tern.interp import Interpreter
 from tern.runtime import TernError
-
-ROOT = Path(__file__).resolve().parent.parent
+from ternary.paths import ROOT
 
 
 def checked(src):

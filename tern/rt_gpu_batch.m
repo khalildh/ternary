@@ -42,6 +42,7 @@ extern void (*rt_error_hook)(void);
 void rt_gc_extra_roots(const void *lo, const void *hi);
 void rt_isat_add(int64_t n);  // tern/rt_int_step.c
 int rt_metal_device_mode(void);  // 0 cpu, 1 gpu, 2 auto
+int rt_pos_line(const void *pc);  // tern/rt.c
 
 #pragma clang diagnostic ignored "-Wc23-extensions"
 static const char iops_source[] = {
@@ -323,6 +324,19 @@ void rt_batch_sync(void) {
         return;
     }
     in_sync = 1;
+    static int why = -1;  // TERN_GPU_BATCH_WHY=1: each wait's tern call site (and the queued ops, the bytes)
+    if (why < 0) why = getenv("TERN_GPU_BATCH_WHY") && *getenv("TERN_GPU_BATCH_WHY") == '1';
+    if (why) {
+        void *pcs[64];
+        int n = rt_error_trace(pcs, 64), got = 0;
+        char at[128] = "";
+        for (int i = 0, o = 0; i < n && got < 3; i++) {
+            int line = rt_pos_line(pcs[i]);
+            if (line >= 0 && o < (int)sizeof at - 1) o += snprintf(at + o, sizeof at - o, "%s%d", got++ ? "<" : "", line);
+        }
+        fprintf(stderr, "tern: batch wait at line %s (%d ops, %lld MB of results)\n", at[0] ? at : "?", nops,
+                (long long)(out_bytes >> 20));
+    }
     @autoreleasepool {
         if (enc) [enc endEncoding];
         double t0 = batch_log ? [[NSProcessInfo processInfo] systemUptime] : 0;
@@ -576,13 +590,16 @@ void rt_bq_tu_stats(const int64_t *G, int64_t n) {
     [e dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
 }
 
-// the trit update of W (idx: its index bytes) and its levels acc from G; flips into the slot's word 2
+// the trit update of W (idx: its index bytes) and its levels acc (at frac fractional bits, 0..5) from G; flips
+// into the slot's word 2
 void rt_bq_tu_update(uint8_t *idx, int64_t idx_n, int8_t *acc, int64_t acc_n, const int64_t *G, int64_t rows,
-                     int64_t cols, int64_t groups, int64_t K, int64_t S, uint32_t key, int32_t decay, int rowmajor) {
+                     int64_t cols, int64_t groups, int64_t K, int64_t S, uint32_t key, int32_t decay, int rowmajor,
+                     int frac) {
     int64_t ng = (cols + 2) / 3;
     if (rows <= 0 || ng <= 0) return;
-    struct { uint32_t rows, cols, groups, ngroups; int64_t K, S; uint32_t key; int32_t decay; uint32_t rowmajor, pad; } p = {
-        (uint32_t)rows, (uint32_t)cols, (uint32_t)groups, (uint32_t)ng, K, S, key, decay, (uint32_t)rowmajor, 0};
+    struct { uint32_t rows, cols, groups, ngroups; int64_t K, S; uint32_t key; int32_t decay; uint32_t rowmajor, frac; } p = {
+        (uint32_t)rows, (uint32_t)cols, (uint32_t)groups, (uint32_t)ng, K, S, key, decay, (uint32_t)rowmajor,
+        (uint32_t)frac};
     id<MTLComputeCommandEncoder> e = begin(K_TU_UPDATE);
     bind(e, 0, idx, (size_t)idx_n);
     bind(e, 1, acc, (size_t)acc_n);

@@ -53,7 +53,7 @@ import numpy as np
 from mlx.utils import tree_flatten, tree_unflatten
 from tokenizers import Tokenizer, models, pre_tokenizers
 
-from phase0.data import DATA_DIR, EOT, TokenStream
+from ternary.corpus import DATA_DIR, EOT, TokenStream
 from phase0.model import PRESETS, ModelConfig, Transformer, loss_fn, ternary_codes
 from phase0.train import RUNS, RUNS_DIR, make_optimizer
 
@@ -362,6 +362,8 @@ def main():
     p.add_argument("--partition", action="store_true",
                    help="fork A may only move a random half of the trits, fork B only the other half: "
                         "the forks' trit deltas are disjoint and merge exactly (task = ties = union)")
+    p.add_argument("--skip-joint", action="store_true",
+                   help="do not train the joint model (the upper bound; not needed to compare forks and merges)")
     p.add_argument("--base", help="load the base from this .safetensors instead of training it")
     p.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
                    help="override a ternary-latentfree setting, e.g. --set gamma=0.03 --set lr=3e-3")
@@ -442,7 +444,8 @@ def main():
         report("base, names", base)
     fork_a = stage("fork A", "fork_a", lambda: fine_tune(base, fa, args.fork_steps, "fork A", mask=halves.get("a")))
     fork_b = stage("fork B", "fork_b", lambda: fine_tune(base, fb, args.fork_steps, "fork B", mask=halves.get("b")))
-    stage("joint", "joint", lambda: fine_tune(base, fab, 2 * args.fork_steps, "joint"))
+    if not args.skip_joint:
+        stage("joint", "joint", lambda: fine_tune(base, fab, 2 * args.fork_steps, "joint"))
 
     nb, na_, nb_ = to_np(base), to_np(fork_a), to_np(fork_b)
     stats = trit_stats(nb, [na_, nb_], trit_keys)

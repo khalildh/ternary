@@ -14,8 +14,8 @@ import numpy as np
 from tokenizers import Tokenizer
 
 from phase0 import web_data as W
+from ternary.paths import ROOT
 
-ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "data"
 
 

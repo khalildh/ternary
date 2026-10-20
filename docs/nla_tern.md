@@ -1,10 +1,12 @@
 # A natural language autoencoder in tern
 
+**Status: provisional** — verified only in the interpreter on tiny random hybrids; the SFT / RL runs on a trained hybrid (the Commands below) and the compiled run have not been done, and the cost section is extrapolated. See [research_status.md](research_status.md).
+
 `examples/nla.tern` trains a natural language autoencoder (NLA; Anthropic 2026,
 https://transformer-circuits.pub/2026/nla/) of one of this repo's float hybrids in **one tern process**, on the path
 of `examples/grpo.tern` (docs/chat.md "RL on bAbI"). Python (`phase0/nla_prep.py`) prepares the input, exports the
-trained weights and loads them. Two Python versions live on other branches: `chat/nla.py` (NLA-lite, a prompted
-Claude verbalizer with a numpy reconstructor) and `chat/nla_train.py` (an MLX trainer with a separate Qwen reader).
+trained weights and loads them. Two Python versions live on other branches: `lens/nla.py` (NLA-lite, a prompted
+Claude verbalizer with a numpy reconstructor) and `lens/nla_train.py` (an MLX trainer with a separate Qwen reader).
 This one follows their contract, and the reader is the target model itself, as in the paper.
 
 ## Design
@@ -15,7 +17,7 @@ This one follows their contract, and the reader is the target model itself, as i
   run (flattening it needs MLX). The chat inspector's numpy references cover only the integer models (it has no trace
   for attention runs), so prep computes a with `phase0/nla_prep.py forward`. That function is a float64 numpy
   transcription of hybrid_model.tern's forward, and it matches tern's logits to float32 rounding
-  (tests/test_nla_tern.py). Targets are normalized, z = (a − mean) / std, with the layer's stats: `chat.nla.load_stats`
+  (tests/test_nla_tern.py). Targets are normalized, z = (a − mean) / std, with the layer's stats: `lens.nla.load_stats`
   when NLA-lite is installed, else the training targets' own stats (std floored at 1e-3 of its mean).
 - **AV (activation verbalizer).** The reader's flat parameters P (grpo.tern's layout) plus a linear adapter
   W (k·D × (Dt + 1)), whose last column is the bias. It maps z to k soft tokens s · W [z, 1], with
@@ -51,7 +53,7 @@ This one follows their contract, and the reader is the target model itself, as i
     reconstruction from the sample and KL is the k1 estimate Σ_t log p − log p_ref to the frozen SFT AV (a second
     copy of the AV vector: reader and adapter). The token count includes the stop token. Defaults: `len_pen=0.05`,
     `beta=0.02`.
-  - **Advantage.** (r − group mean) / (group std + 1e-6), and 0 for a group of equal rewards (chat/nla_train.py
+  - **Advantage.** (r − group mean) / (group std + 1e-6), and 0 for a group of equal rewards (lens/nla_train.py
     `grpo_advantages`). Groups whose advantages are all 0 are skipped.
   - **Step.** The gradient of (1/R) Σ A Σ_reply −log p on the AV's reader and adapter: hybrid_model.tern's
     weighted loss with the soft-token override. The adapter's gradient is s · Σ dX[placeholder rows] ⊗ [z, 1].
@@ -147,7 +149,7 @@ iteration (8 sequences), after the ridge init: one AR forward over up to `ridge_
 - (b) the adapter's gradient matches central differences of the numpy forward;
 - (c) the AR head's gradient matches numpy, and the AR reader's (`backward_h`) matches central differences;
 - (d) tern's FVE matches the Python contract;
-- (e) rewards, the k1 KL and the advantages match chat/nla_train.py's functions;
+- (e) rewards, the k1 KL and the advantages match lens/nla_train.py's functions;
 - (f) sft → rl → eval → explain → export → `TernNLA` run end to end, and the SFT loss falls.
 
 `test_compiled_equals_interpreter` is native-only.

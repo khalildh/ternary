@@ -1026,6 +1026,8 @@ pairs; budget = bits per head relative to a full 16-bit attention cache (`result
 
 ## 36. The recommended architecture: a ternary attention cache next to triadic fact stores (`reason.py --kv-bits 2`)
 
+**Status: provisional** — the recommendation rests on the synthetic CoT two-hop task (seed 0). On real text it has not shown the advantage: at 10M TinyStories tokens the hybrid is 0.19-0.21 nats/token worse than the matched transformer (docs/modelbench.md), and its pruning / relearning benefits (sections 30-31) were not measured on the d768 models (fact writing was: docs/fact_editing.md, with mixed results). See docs/research_status.md.
+
 Section 35's conclusion as a model: attention whose keys and values are ternary (2 bits, trained
 straight-through), with triadic FFNs as the fact store, on the CoT two-hop task (section 28's setup, seed 0),
 then pruning and the relearning attack (sections 30-31). OOD over the evaluations from 4k steps on
@@ -2221,6 +2223,391 @@ equal scales in all three, where the merge is the int16 masters' own; at w = 100
 - Runs: `runs/fork-merge/` (data `web/`, `babi/`, forks `fork-web/`, `fork-babi/`, merges `m-*`). Not done: other
   seeds / lr, smaller fine-tunes (whose deltas would interfere less), merges of the momentum state, TIES / DARE
   sparsified deltas on this model.
+
+## 56. Learning a triadic memory's projections with no weight transport: SAM (`sam_mqar.py`)
+
+Every trained model above learns its code projections (keys, queries, values) by backprop through the cube
+reads. Backprop has two parts here:
+
+- **Through the cube, nothing is copied.** Every gradient of a read r_t = C ×₁ qx_t ×₂ qy_t is itself a read of a
+  triadic memory. For the queries it is the memory cube read along its other axes: e_qx_t = C ×₂ qy_t ×₃ e_t,
+  e_qy_t = C ×₁ qx_t ×₃ e_t. For the writes it is an "error cube" E = Σ_t qx_t ⊗ qy_t ⊗ e_t written by the
+  queries' errors: e_x_s = E ×₂ y_s ×₃ v_s, and likewise for y and v. These reads use only activities.
+- **The weight transport is in the readout.** The query errors e_t come back through the readout MLP's
+  transposed weights.
+
+`sam_mqar.py` replaces that last part with local rules and leaves the cube's reverse reads as they are.
+
+**This is not Overmann's memory.** The cube here is the trained mixers' kind (sections 10 and 31): dense float codes
+from learned projections, float cells, and a raw weighted read with no top-p cleanup. Its recall is limited by
+crosstalk between dense codes, and that is the only reason there is anything to learn. Overmann's memory instead
+uses sparse binary codes (p of n), 1-bit cells, OR writes and top-p reads, and recalls exactly from one write.
+On this same task with a fixed random SDR per token (n = 300, p = 10) it needs no training at all: recall 1.000
+at 16, 32 and 64 pairs. So the result below is about learning encoders into a soft, dense cube, not about
+Overmann's memory, whose recall is already exact. The model
+is one triadic layer and an MLP readout, in numpy:
+
+- **Write.** For each pair, x_s = Wx h_s, y_s = Wy h_s, v_s = Wv h_s.
+- **Read.** For each query, r_t = Σ_s (x_s·qx_t)(y_s·qy_t) v_s / N.
+- **Readout.** a = relu(W1 r), then logits = Wo a.
+- **Training.** Adam at 3e-3, batch 32, 16 queries. The embeddings are fixed random vectors.
+
+The task is fused MQAR (mqar.py `--fused`): 64 keys and 64 values, with chance at 1/64. The readout's feedback is
+one of four rules:
+
+- **bp:** backprop, Wᵀ.
+- **fa:** fixed random feedback matrices.
+- **kp:** Kolen–Pollack, feedback learned by the forward weights' rule.
+- **sam:** the Self-Assembling Motif (docs/sam.md): a downstream stream with learned W̄ and cross-connections V,
+  V̄, plus a third V̄ that delivers the error to the read.
+
+`tests/test_sam.py` checks the bp drives against finite differences, and the matrix form against an explicit cube's
+reverse read. Recall at the queries, 6000 steps, 3 seeds:
+
+| readout feedback | 16 pairs | 32 pairs | 64 pairs |
+|---|---|---|---|
+| bp | 0.998 ± 0.001 | 0.997 ± 0.001 | 0.996 ± 0.001 |
+| **sam** | **0.920 ± 0.080** | **0.991 ± 0.001** | **0.971 ± 0.028** |
+| kp | 0.565 ± 0.332 | 0.396 ± 0.329 | 0.034 ± 0.007 |
+| fa | 0.135 ± 0.088 | 0.038 ± 0.005 | 0.031 ± 0.002 |
+
+At 3000 steps SAM had 0.851 / 0.928 / 0.692: it is slower than bp but gets there (`results/sam_mqar_*.txt`).
+
+- **The triadic model learns without weight transport.** With SAM in the readout and reverse reads through the
+  cube, the projections learn to address the memory: 0.97–0.99 recall at 32–64 pairs, within 0.03 of backprop.
+- **The usual alternatives fail here.** Feedback alignment stays near chance at every size. Kolen–Pollack works on
+  some seeds and not on others. This is the opposite of the HTM autoencoders (docs/htm.md), where kp matched bp
+  and SAM trailed.
+- **It is not simple alignment.** The error each rule delivers to the read, compared with backprop's (cosine, one
+  batch at the end, 32 pairs): sam 0.30–0.43, kp 0.00–0.63, fa 0.12–0.16. kp's error points more nearly along the
+  gradient than SAM's, yet it learns far worse. What SAM's circuit adds beyond alignment, for example the learned
+  matrix learning rate of its theorem, was not isolated.
+- **Weight decay hurts.** Decoupled decay, which should pull kp's feedback toward Woᵀ (Adam is elementwise, so its
+  updates match), hurts both local rules. At 32 pairs and 3000 steps, kp scored 0.088 at wd 0.1 and 0.32–0.40 at
+  0.01–0.03; sam went 0.89 → 0.53 → 0.36 at wd 0.01 / 0.03 / 0.1. At wd 0.3 and above everything but bp falls to
+  chance.
+
+**Recall is not generalization.** Pairs are random and new in every sequence, so nothing above can be memorized:
+the models learn how to address the cube, and that procedure is scored on fresh sequences. But those sequences have
+the same tokens and length as training. Two generalization tests, trained at 16 pairs for 6000 steps, 3 seeds:
+
+| readout feedback | 16 pairs (as trained) | 32 pairs | 64 pairs | held-out keys (16 pairs) | seen keys, same run |
+|---|---|---|---|---|---|
+| bp | 0.998 ± 0.001 | 0.990 ± 0.004 | 0.955 ± 0.016 | 0.128 ± 0.069 | 0.999 ± 0.000 |
+| **sam** | 0.920 ± 0.080 | 0.850 ± 0.132 | 0.707 ± 0.206 | 0.241 ± 0.124 | 0.989 ± 0.015 |
+| kp | 0.565 ± 0.332 | 0.478 ± 0.360 | 0.385 ± 0.359 | 0.087 ± 0.026 | 0.787 ± 0.182 |
+| fa | 0.135 ± 0.088 | 0.089 ± 0.061 | 0.058 ± 0.034 | 0.058 ± 0.017 | 0.200 ± 0.132 |
+
+- **Longer contexts: partly.** bp keeps 0.96 at 4× the training length. SAM loses more: 0.85 at 2×, 0.71 at 4×,
+  with large seed variation.
+- **Unseen tokens: no rule generalizes.** The held-out run trains on 32 of the 64 keys and tests only on the other
+  32. With fixed random embeddings, a new key points partly in directions the projections never saw, so how they
+  map it is arbitrary: bp reaches 0.13 and SAM 0.24 there, against 0.99+ on the seen keys. Generalizing to new
+  tokens needs shared structure between them (like the country blocks of section 2's city codes), which this task
+  doesn't have.
+- **Holding out values tests nothing.** The readout classifies the 64 value ids, so a value never seen as a target
+  scores exactly 0 for every rule (`--holdout-values`). That measures the readout's vocabulary, not the memory.
+
+Where learning would matter for Overmann's memory: inputs that are not symbols with given SDRs (images, noisy or
+continuous vectors), whose encoder into sparse codes must be learned so that similar inputs get the same code, with
+exact one-shot storage on top. That is also the generalization test this task lacks.
+
+Not done: a structured generalization test (section 2's held-out cities with learned codes); ternary codes or cells;
+the chunked and position-addressed mixers; the two-hop hybrid; and a second layer. One task and one model size.
+
+```sh
+uv run python -m triadic.sam_mqar --rules bp,fa,kp,sam --pairs 16,32,64 --steps 6000   # ~15 min on 4 cores
+```
+
+## 57. Learned ternary codes for the generalizing memory (`sam_codes.py`)
+
+Sections 2-7 generalize with hand-built codes ("the similarity is in the codes"). Here the codes are learned from raw
+city features (a country prototype plus individual noise; `share` = how much of a city is its country): an MLP
+encoder to sparse ternary codes (top-p with signs), trained through reverse reads of the memory (leave-one-out
+country facts: answer a stored city's country facts from its siblings alone), with backprop, feedback alignment,
+Kolen-Pollack or SAM (docs/sam.md) for the hidden layer; scored on section 3's delta-rule cube, exact recall, 3
+seeds (`results/` via `runs/triadic/codes_*.json`):
+
+| encoder | held-out -> country, share 0.3 / 0.5 | stored -> own, 0.3 / 0.5 | shared entries in a country, 0.5 |
+|---|---|---|---|
+| random (untrained) | 0.20 / 0.49 | 0.96 / 0.93 | 2.2 |
+| linear (one layer: local, no transport) | 0.50 / 0.75 | 1.00 / 0.95 | 2.8 |
+| bp | 0.44 / 0.88 | 0.90 / 0.11 | 6.0 |
+| fa | 0.46 / 0.81 | 0.99 / 0.38 | 4.5 |
+| kp | 0.56 / 0.86 | 0.91 / 0.14 | 5.8 |
+| **sam** | **0.58 / 0.92** | 0.75 / 0.13 | 6.0 |
+| hand-built, s = 4 | 1.00 / 1.00 | 1.00 / 1.00 | 4.1 |
+
+- SAM is the best learned generalizer, but no learned encoder gets both: trained only to generalize, the codes
+  over-share (6 of 10 entries within a country at share 0.5) and drown the own facts. Adding an own-fact read to the
+  objective (weight 0.03-0.3) flips them to about one shared entry: own facts 1.00, generalization 0.55-0.69.
+- The memory recovers all three directions of a triple when reads are decoded against the lexicon (Overmann's
+  nearest stored symbol): z, x and y 0.99-1.00 for hand-built and learned codes under delta writes, though exact
+  top-p reads in x and y are poor (the delta rule corrects only the z read). A delta rule for all three directions
+  (each correction a local outer product of that direction's read error, at a third of a step, x only where it is a
+  function) raises exact y recall 0.68 -> 0.93 and x 0 -> 0.17, but costs exact own-fact z (1.00 -> 0.5), at 4 or 12
+  passes alike.
+
+## 58. Two memories: one generalizes, one recalls exactly (`dual_memory.py`)
+
+Section 57's trade-off, split between two memories (complementary learning systems; Overmann's SHR / SDR split):
+G with shared codes generalizes, E with a random code per city recalls exactly. Combinations: arbitrate (both
+store everything, the more confident read answers), residual (E stores only what G gets wrong), and frame
+(Overmann's frames with defaults: the countries recovered from the stored facts, an exact default memory of
+(country, relation) -> value, own facts in E, a held-out city's country from its 5 nearest stored cities on an SDR
+of its features). Lexicon-decoded recall (exact), 3 seeds (`results/dual_memory.txt`):
+
+| system | share | held-out -> country | stored -> country | stored -> own |
+|---|---|---|---|---|
+| E alone | 0.3 / 0.5 | 0.09 (0.00) / 0.09 (0.00) | 1.00 / 1.00 | 1.00 (1.00) / 1.00 (1.00) |
+| G alone, hand s = 8 | both | 1.00 (1.00) | 1.00 | 0.76 (0.11) |
+| arbitrate, hand s = 8 | both | **1.00 (1.00)** | 1.00 | **1.00 (1.00)** |
+| G alone, SAM-learned | 0.3 / 0.5 | 0.91 (0.53) / 0.99 (0.90) | 1.00 | 0.98 (0.78) / 0.51 (0.15) |
+| arbitrate, SAM-learned | 0.3 / 0.5 | 0.79 (0.53) / 0.99 (0.89) | 1.00 | 1.00 (1.00) / 1.00 (1.00) |
+| residual, SAM-learned | 0.3 / 0.5 | 0.91 (0.53) / 0.99 (0.90) | 1.00 | 0.81 (0.66) / 0.99 (0.64) |
+| frame, flyhash SDR | 0.3 / 0.5 | 0.56 (0.56) / 0.82 (0.82) | 1.00 | 1.00 (1.00) / 1.00 (1.00) |
+| **frame, SAM-learned SDR** | 0.3 / 0.5 | **0.88 (0.88) / 0.99 (0.99)** | 1.00 | **1.00 (1.00) / 1.00 (1.00)** |
+
+- Two memories get both properties: arbitration with hand-built G is 1.00 everywhere, and with SAM-learned G at share
+  0.5 it is 0.99 held-out and 1.00 own. At share 0.3 it loses held-out queries to E's confident wrong reads (0.79).
+- The frame is the best design with learned codes: own facts exact at both shares, and generalization exact too
+  (0.88 / 0.99: the default it retrieves is a stored fact, not a vote), equal to how well the city is placed in its
+  country. Learned codes place cities far better than Overmann's fixed flyhash projection (0.90 vs 0.56 at share 0.3).
+- The residual store holds 126-3626 of 15,000 facts (G's errors); its fixed confidence threshold misroutes some own
+  facts at share 0.3.
+
+## 59. Images and words: which is the symbol? (`examples/vlm_memory.tern`, `vlm_memory_data.py`)
+
+Overmann's split, applied to images and their captions: a symbol is a random SHR (a pointer: exact, no overlap),
+a description is an SDR (overlap = similarity). Three mappings, in tern on `examples/triadic_memory.tern`:
+
+- **A, image = SHR**: each image is a random code (a pointer to that one episode), and its words are its
+  description: the memory maps the image's code to the bundle of its word codes, and a bundle of words back to the
+  image (retrieval by Overmann's subset matching: 3 of the image's 5 words, chosen at random).
+- **B, image = SDR**: each image is the ternary flyhash code of its features (Overmann's encoder: a sparse random
+  projection, the p largest |values| with signs), so similar images overlap; words are SHRs.
+- **C, both**: arbitrate (the more confident of A's and B's reads), or frame (a new image takes the A reads of its 5
+  nearest stored images by SDR overlap).
+
+Dyadic memories (the cube addressed by the pairs of one key code), n = 300, p = 10, 2 delta passes with the bundle as
+the target (one write per image: writing the K words as separate rows of one batch makes the second delta pass
+overshoot to (2 - K) times the bundle). Scores: precision of the top 5 words for stored and for new images (never
+written), retrieval top-1 among the stored images.
+
+On synthetic data (`vlm_memory_data.py synthetic`: 20 scene types, each image 3 words of its scene's 6 and 2 rare
+words of its own, so a new image's best possible score is 0.6), 600 stored + 200 new images:
+
+| mapping | words: stored | words: new | retrieval |
+|---|---|---|---|
+| frequency baseline | 0.03 | 0.03 | |
+| A, image = SHR | **1.00** | 0.02 | **0.95** |
+| B, image = SDR | 1.00 | 0.38 | 0.78 |
+| C, arbitrate | 1.00 | 0.37 | |
+| **C, frame (5 nearest)** | **1.00** | **0.40** | |
+
+As designed: the pointer is exact and blind to new images, the SDR carries scene words to new images but retrieves
+less precisely (similar images share code), and the frame gets both. The real run is on the Mac, from docs/vlm.md's
+data (COCO captions, cached SigLIP 2 features: one mean-pooled 768-vector per image, int8):
+
+```sh
+uv run python -m triadic.vlm_memory_data real --vlm data/vlm --out runs/vlm_memory --stored 2000 --new 500 --k 5
+uv run python -m tern.compiler examples/vlm_memory.tern --run -- runs/vlm_memory   # [n] [p] [passes] [knn] [seed]
+```
+
+Not yet: LLaVA-Instruct's question-answer pairs as triples (image, question, answer), a SAM-learned encoder in place
+of flyhash, and larger stores (n = 300 holds about 20k dyadic associations; a cube is n^3 int32: 108 MB).
+
+## 60. The triadic memory as an image generator (`examples/tri_gen_digits.tern`, `gen_digits.py`)
+
+Can the memory generate images, the way the triadic language model generates text? On scikit-learn's 8x8 digits,
+pixels quantized to three levels (background, mid, ink), every training pixel is a triple (x = label and position,
+y = its left, upper and upper-left neighbours' values, z = its value), written as plain counters (equal triples
+merged with their count, so a read gives count-weighted value codes). Generation: raster order, each pixel sampled
+from its value scores (proportional to max(s, 0)^sharp; greedy: the largest). Scored by a logistic regression trained
+on the real training digits (0.946 on real held-out digits; chance 0.10), the Hamming distance to the nearest
+training digit (0 would be a copy; real held-out digits: 7.7 of 64 pixels), the spread within a label (real digits:
+17.8) and roughness, the fraction of adjacent pixel pairs that differ (speckle raises it; real digits: 0.387). 20
+samples per label:
+
+| contexts | decoding | label accuracy | nearest training digit | spread | roughness |
+|---|---|---|---|---|---|
+| bundles (label + position, the neighbours' role codes) | sharp 2 | 0.095 | 15.7 | 12.8 | 0.184 |
+| chunks, (label, position) only | sharp 1 | 0.945 | 11.5 | 19.0 | 0.424 |
+| chunks, neighbourhoods, back-off where unseen | sharp 1 | 0.63 | 17.7 | 27.1 | 0.500 |
+| chunks, neighbourhoods, back-off | sharp 2 | 0.755 | 14.4 | 20.2 | 0.445 |
+| chunks, neighbourhoods x (label, position)^0.5 | sharp 1 | 0.91 | 11.9 | 18.9 | 0.427 |
+| chunks, neighbourhoods x (label, position)^1 | sharp 1 | **0.975** | 8.9 | 13.3 | **0.382** |
+| chunks, neighbourhoods x (label, position)^1 | sharp 2 | 0.995 | 7.5 | 8.5 | 0.359 |
+| chunks, neighbourhoods, back-off | greedy | 0.90 | 10.5 | 0 | 0.408 |
+
+- **Contexts must be chunks, not bundles.** With bundled contexts a read weighs each stored triple by how much of
+  its context overlaps, and the partial matches (the same label at the other 63 positions, every label at this
+  position) outnumber the exact ones and swamp them: noise at chance. Overmann's binding fixes it: each combination
+  (label, position) and each neighbourhood gets its own random code, so a read is an exact lookup of the stored
+  counts, and an explicit back-off memory covers contexts never seen.
+- **The two memories are a product of experts** (`lam`): P ~ P_neighbourhood P_(label, position)^lam. The
+  neighbourhood memory knows strokes (it keeps neighbours consistent) but forgets the label within a few pixels:
+  its contexts (label, position, neighbours) are rare, and where it backs off or its counts are thin the chain
+  drifts to another digit (0.63-0.755). The (label, position) memory keeps the label but draws each pixel
+  independently: speckle (roughness 0.424). Their product gets both: 0.975 of the samples read as the requested
+  label and real digits' roughness (0.382 vs 0.387), 8.9 pixels from any training digit (new real digits: 7.7, so
+  not copies), less varied than real digits (13.3 vs 17.8); lam 0.5 trades accuracy for variety (0.91, 18.9).
+- **A (label, position) memory needs two codes per context.** Written with one fixed y code, all 640 contexts share
+  one plane of the cube (p^2 of the n^2 rows each, near-capacity in that plane) and its crosstalk is about as large
+  as the counts (scores 900 / -100 / 1600 where one count reads 1000 / 0 / 0); the first version of this table had
+  that bug (indep 0.74). Now y is a second random chunk code of (label, position), and the pairs x (x) y barely
+  overlap.
+- **Learned codes predict pixels better but generate worse** (`gen_learn.py`, numpy): an encoder from (label, row,
+  column, neighbours) to the two codes x, y, trained to predict each training pixel from the others through the
+  memory, lowers the held-out loss from 0.753 (random chunks, 3 neighbours) to 0.542 (SAM, 3 neighbours) and 0.520
+  (backprop, 5 neighbours) nats per pixel, since similar contexts now share code and pool their counts. As
+  samplers, with the same (label, position) expert (lam 1, sharp 1), they read as their label less often (SAM 0.920,
+  bp 0.925 vs chunks 0.985) and are less varied (12.0-12.2 vs 13.7); alone (lam 0) the label is lost within a few
+  pixels (0.20-0.23 vs 0.505). Pooling smooths the conditional toward what all digits share, and the chain then
+  wanders between digits; the exact chunk lookups keep them apart. So SAM learns the codes here as well as backprop
+  does, but neither beats random chunks for generation.
+- **More data by shifting hurts.** With every training digit also shifted one pixel in each direction (9x the
+  pixels), held-out loss rises (0.753 -> 0.990 nats per pixel) and samples degrade (0.985 -> 0.435 with lam 1):
+  the digits are centred, so a (label, position) context's counts from shifted copies are another distribution.
+- Sparse counts: about 120 training digits per label, most neighbourhood contexts seen once or twice. A pixel n-gram, like non-parametric texture synthesis (Efros and Leung 1999),
+  read from an associative memory. For COCO the same program would run on patch codewords (a k-means codebook,
+  decoded back to pixels by table lookup); not done.
+
+```sh
+uv run --with scikit-learn python -m triadic.gen_digits prep --out runs/gen_digits
+uv run python -m tern examples/tri_gen_digits.tern runs/gen_digits full 20 0 1 1 0 1   # mode samples greedy seed sharp mix lam
+uv run --with scikit-learn python -m triadic.gen_digits score --out runs/gen_digits
+uv run --with matplotlib python -m triadic.gen_digits render --out runs/gen_digits     # gen.png: a grid of samples
+uv run --with scikit-learn python -m triadic.gen_learn sam 3 0 1500    # mode (chunk, bp, sam) neighbours shifts steps
+```
+
+
+### MNIST at 28 x 28 (`gen_mnist.py`): more memories, patch tokens
+
+Does the generator scale to MNIST, and do more memories help? 10,000 real MNIST digits (the npm package `mnist`
+1.1.0, MIT; the full set from `data/mnist`'s idx files works the same), binarized, 8,000 for training and 2,000 held
+out (1,000 to fit weights, 1,000 to report). Pixels would make every context unique, so each digit is a 7 x 7 grid of
+4 x 4 patch tokens (a k-means codebook of K = 64 patches; decoding the held-out tokens gets 2% of pixels wrong; the
+logistic-regression scorer reads 0.878 of real held-out digits, 0.866 of their token reconstructions). Each memory
+is an expert on one context, written with chunk codes (x (x) y -> token): (label, position) `lp`, (label, position,
+left) x up `nbp`, and five more neighbourhood contexts (diagonals, two back, row; one without the label). The
+largest holds 81k distinct triples, well within one n = 300 cube, so sharding the stores across cubes is not needed
+at this size. Tokens are sampled from a log-linear product, log P = sum_i lam_i N_i / (N_i + kappa_i) log P_i, N_i
+the context's count read from the memory itself:
+
+| memories | weights | held-out nats/token | sharp 1: accuracy / nearest / spread | sharp 2: accuracy / nearest / spread |
+|---|---|---|---|---|
+| 1 (`lp`) | fitted | 1.709 | 0.56 / 128 / 210 | **0.94** / 52 / 62 |
+| 2 (`lp`, `nbp`) | fitted | 1.654 | 0.54 / 127 / 209 | 0.85 / 51 / 64 |
+| 3 | fitted | 1.640 | 0.45 / 129 / 212 | 0.78 / 52 / 66 |
+| 5 | fitted | 1.614 | 0.39 / 130 / 213 | 0.64 / 52 / 65 |
+| 7 | fitted | **1.532** | 0.39 / 130 / 212 | 0.40 / 47 / 53 |
+| 2 | lam 1 (plain product) | 2.038 | 0.37 / 119 / 194 | 0.61 / 71 / 90 |
+| 7 | lam 1 (plain product) | 4.392 | 0.15 / 25 / 5 | 0.13 / 24 / 2 |
+
+(nearest: Hamming distance to the nearest training digit, of 784 pixels; real held-out digits: 41.6. One sampling
+seed, 10 samples per label: differences under about 0.1 in accuracy are noise. Log: `results/gen_mnist.txt`.)
+
+- **More memories make a better model and worse samples.** With fitted weights the held-out loss falls with every
+  memory (1.709 -> 1.532 nats per token, 10%); at full weight (a plain product) it rises with every memory (2.04 ->
+  4.39) and the samples collapse to a few strokes (spread 5): each expert is overconfident on its own sparse
+  contexts, and their errors multiply. But even fitted, sample label accuracy falls with more memories (sharp 2:
+  0.94 -> 0.40): the neighbourhood experts know local stroke continuations shared by all digits, and the chain
+  follows them away from the label, as on the 8 x 8 digits. Likelihood and sample quality disagree.
+- **It reaches MNIST, roughly.** One (label, position) memory at sharp 2 draws recognizable digits (0.94 read as
+  their label), 52 pixels from any training digit (new real digits: 42): new, not copies, but broken strokes at
+  patch edges. At sharp 1 the samples are noise (128 pixels from any digit). Patches, not pixels, are what make it
+  work at all; the label memory, not more memories, is what keeps samples on their digit.
+
+```sh
+uv run python -m triadic.gen_mnist prep --npm PATH/package/src/digits --out runs/gen_mnist   # or --idx data/mnist
+uv run --with scikit-learn --with scipy python -m triadic.gen_mnist run --out runs/gen_mnist --weights fit --sharp 1 2 \
+    --sets "lp;lp,nbp;lp,nbp,diag;lp,nbp,diag,far;lp,nbp,diag,far,rowc;lp,nbp,diag,far,rowc,nbu,nb"
+```
+
+## 61. Two follow-ups after RePR: label guidance by PMI, and codes trained to factorize PMI (`gen_sweep.py`, `gen_learn.py pmi`)
+
+RePR (Baade et al., arXiv:2610.20533) suggests two changes to section 60's generator. Both fail here; this section
+says why. Seeds: settings chosen on seeds 11-13, reported on 1-3 (mean +- sd); 20 samples per label; section 60's
+metrics (real digits: roughness 0.387, spread 17.8; new real digits sit 7.7 pixels from the nearest training digit).
+
+**Label guidance** (`tri_gen_digits.tern`'s 9th argument w). A second pair of memories without the label, (position,
+neighbours) and (position) for back-off, gives P_u; each pixel is sampled from log P_c + w (log P_c - log P_u) + lam
+log P_lp. The bracket is the information the label adds given the neighbourhood (RePR's eq. 13; the form of
+classifier-free guidance). Where the labelled context (label, position, neighbours) has no count, both terms drop
+one level, (label, position) against (position), so the bracket always compares contexts that differ by the label
+alone. Its reads are rounded to whole counts: cube crosstalk of 0.1-0.2 count would otherwise dominate the small
+probabilities in it (a value one memory never saw has 0.1 count of smoothing).
+
+| sampler | sharp | w | label accuracy | nearest | spread | roughness |
+|---|---|---|---|---|---|---|
+| `lam 1` (section 60) | 1 | - | **0.982 +- 0.008** | 8.6 +- 0.3 | 12.8 +- 0.6 | **0.378 +- 0.006** |
+| `lam 1` + guidance | 1 | 0.5 | 0.967 +- 0.028 | 10.9 +- 0.9 | 15.3 +- 1.2 | 0.416 +- 0.011 |
+| | 1 | 1 | 0.935 +- 0.033 | 14.4 +- 0.3 | 18.1 +- 0.2 | 0.463 +- 0.006 |
+| | 1 | 2 | 0.868 +- 0.025 | 20.7 +- 1.5 | 20.9 +- 0.5 | 0.553 +- 0.015 |
+| | 1 | 4 | 0.760 +- 0.017 | 26.9 +- 2.2 | 21.6 +- 1.5 | 0.614 +- 0.017 |
+| `lam 1` (section 60) | 2 | - | 0.997 +- 0.003 | 7.2 +- 0.3 | 8.0 +- 0.7 | 0.354 +- 0.005 |
+| `lam 1` + guidance | 2 | 1 | 0.952 +- 0.045 | 13.2 +- 0.3 | 12.3 +- 0.1 | 0.443 +- 0.009 |
+| guidance alone (lam 0) | 1 | 0 | 0.628 +- 0.037 | 17.5 +- 0.3 | 27.5 +- 0.2 | 0.494 +- 0.005 |
+| | 1 | 1 | 0.557 +- 0.025 | 26.2 +- 1.7 | 30.1 +- 0.7 | 0.595 +- 0.011 |
+| | 1 | 4 | 0.463 +- 0.130 | 33.4 +- 1.8 | 25.6 +- 0.7 | 0.646 +- 0.015 |
+| | 2 | 1 | 0.633 +- 0.049 | 25.3 +- 2.0 | 23.2 +- 0.4 | 0.578 +- 0.007 |
+
+Held-out loss of the guided model, exact counts (teacher forcing on the real held-out digits, nats per pixel):
+
+| w | -0.5 | -0.25 | 0 | 0.5 | 1 | 2 | 4 |
+|---|---|---|---|---|---|---|---|
+| lam 0 | 0.424 | **0.418** | 0.426 | 0.472 | 0.550 | 0.811 | 2.095 |
+| lam 1 | **0.475** | 0.482 | 0.497 | 0.542 | 0.604 | 0.771 | 1.272 |
+
+- **Guidance does not beat `lam 1`.** Every w > 0 lowers label accuracy, raises roughness and moves samples away
+  from the training digits, with or without the `lam` expert; the chosen w is 0, which is `lam 1` draw for draw.
+  The model itself gets worse, not only the samples, and the best weight is slightly negative: the labelled memory
+  is already overconfident, and pooling toward the unlabelled one helps.
+- **Why: the smoothing, in the sparse contexts.** A value neither context saw gets the bracket log((N_u + 3 alpha) /
+  (N_c + 3 alpha)) > 0 whenever the labelled context is the rarer one, and it always is (it is the unlabelled one
+  restricted to one label). So guidance raises values the label never produced, in proportion to how little it saw:
+  speckle. The bracket does carry the label on average (+0.05 to +0.13 nats at the true value, by the labelled
+  context's count), but not enough to pay for that; and `lam 1` already reads 0.98-0.997 as the label, which leaves
+  guidance little to gain. Classifier-free guidance works on smooth learned conditionals, not on smoothed counts.
+
+**Codes trained to factorize PMI** (`gen_learn.py` mode `pmi`). Two encoder MLPs, one per view ((label, position) and
+the neighbourhood), trained so that their inner product equals the views' PMI, log p(lp, nb) - log p(lp) - log p(nb),
+from the training counts with add-k smoothing over the whole 640 x 64 table (the target fixed, squared error over
+every cell; k 0.5 set in advance); then x, y = top-p of the two encoders' vectors in the memory, as the other modes.
+3 neighbours, seeds 0-2, sharp 1 (uniform guessing: ln 3 = 1.099 nats):
+
+| codes | held-out nats/pixel | lam 0: accuracy / nearest / spread / roughness | lam 1: accuracy / nearest / spread / roughness |
+|---|---|---|---|
+| chunk (random) | 0.745 +- 0.015 | 0.447 +- 0.054 / 20.3 / 30.4 / 0.515 | **0.970 +- 0.022** / 9.0 / 13.9 / 0.388 |
+| bp | 0.579 +- 0.021 | 0.138 +- 0.041 / 14.4 / 25.1 / 0.394 | 0.895 +- 0.023 / 8.7 / 12.6 / 0.313 |
+| sam | **0.548 +- 0.008** | 0.193 +- 0.050 / 13.9 / 24.4 / 0.388 | 0.928 +- 0.014 / 8.5 / 12.2 / 0.311 |
+| pmi | 1.128 +- 0.087 | 0.098 +- 0.003 / 21.4 / 30.2 / 0.292 | 0.545 +- 0.113 / 12.6 / 18.1 / 0.322 |
+
+add-k on seed 0 (k 0.01 / 0.1 / 0.5 / 2): held-out 1.343 / 0.991 / 1.152 / 0.973 nats per pixel; `lam 1` accuracy
+0.385 / 0.680 / 0.575 / 0.530; the encoders' fit to the target on seen cells, correlation 0.817 / 0.897 / 0.941 /
+0.959.
+
+- **The targets are too sparse to be useful.** The encoders fit them well (correlation 0.98 over all cells), but
+  87.8% of the 640 x 64 cells have no count and a third of the rest were seen once or twice (counts 1 / 2 / 3+: 2.5%
+  / 1.3% / 8.3% of cells): most of the target is the smoothing prior, and which cells rank highest changes with k.
+- **And the codes merge the contexts the memory needs apart.** PMI over these views is low-rank, and top-p
+  ternarization puts it on a few shared positions: the (label, position) codes overlap 0.43 of their positions on
+  average (random codes: 0.03), 617 distinct codes of 640, on 177 of the 300 positions. The memory no longer tells
+  labels or positions apart: held-out loss at or above uniform for every k, samples at chance without the label
+  expert (0.10) and 0.55 with it. bp and sam, trained on prediction, stay as section 60 found them (better
+  likelihood, worse samples, and over-smooth: roughness 0.31 against real digits' 0.39); random chunk codes remain
+  the best for generation. A stop-gradient on the target does not stop pooling: PMI rewards exactly the sharing that
+  loses the label.
+
+```sh
+uv run --with scikit-learn python -m triadic.gen_digits prep --out runs/gen_digits
+uv run --with scikit-learn python -m triadic.gen_sweep guidance --out runs/gen_digits --seeds 11,12,13   # choose w
+uv run --with scikit-learn python -m triadic.gen_sweep guidance --out runs/gen_digits --seeds 1,2,3      # report
+uv run --with scikit-learn python -m triadic.gen_sweep nll                                                # exact counts
+uv run python -m tern examples/tri_gen_digits.tern runs/gen_digits full 20 0 1 1 0 1 0.5   # ... sharp mix lam w
+uv run --with scikit-learn python -m triadic.gen_learn pmi 3 0 3000 0 0.5                  # mode k shifts steps seed add-k
+```
 
 ## Open
 

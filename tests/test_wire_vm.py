@@ -11,14 +11,13 @@ import os
 import re
 import subprocess
 import sys
-from pathlib import Path
 
 import pytest
 
 from tern import target
 from tern.compiler import build
+from ternary.paths import ROOT
 
-ROOT = Path(__file__).resolve().parent.parent
 WIRE = ROOT / "examples" / "wire"
 native = pytest.mark.skipif(
     not target.RUNS_COMPILED,
