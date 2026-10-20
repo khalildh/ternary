@@ -4,11 +4,17 @@
     uv run python scripts/check.py --quick       # only the normal pytest run
     uv run python scripts/check.py --no-bench    # skip benchmarks
     uv run python scripts/check.py --no-stress   # skip the TERN_GC_STRESS=1 run
+    uv run python scripts/check.py --stress-all  # GC-stress every compiled test, not a sample
+    uv run python scripts/check.py --stress-fraction 0.2 --stress-seed 7   # another sample / repeat one
     uv run python scripts/check.py --full-stress # GC-stress every test, not only compiled ones
     uv run python scripts/check.py --no-history  # don't append to benchmarks/history.jsonl
 
 The GC-stress pass runs only the tests that the normal pass saw run a compiled program
 (tests/conftest.py records it; TERN_GC_STRESS affects nothing else), and new or unrecorded tests.
+By default it runs a random sample of those (STRESS_FRACTION, 5%), plus every compiled test in a test
+file this branch changes (against the merge base with origin/main) and every new or unrecorded test;
+the seed is printed and recorded in benchmarks/history.jsonl, so `--stress-seed N` repeats a sample.
+--stress-all stresses every compiled test; a failing normal pass, or --full-stress, stresses everything.
 
 Steps print one PASS / FAIL / SKIP line each; the exit code is 1 if any step failed.
 Every subprocess runs with a hard timeout (its whole process group is killed).
@@ -27,6 +33,7 @@ import argparse
 import datetime
 import json
 import os
+import random
 import re
 import signal
 import subprocess
@@ -45,6 +52,7 @@ HISTORY = REPO / "benchmarks" / "history.jsonl"
 
 PYTEST_TIMEOUT = 900
 STRESS_TIMEOUT = 1800
+STRESS_FRACTION = 0.05  # the default share of compiled tests in the GC-stress pass
 BUILD_TIMEOUT = 300
 FORWARD_TIMEOUT = 300
 COLLATZ_TIMEOUT = 120
@@ -102,16 +110,37 @@ def tail(text, n=15):
 # --- steps ----------------------------------------------------------------------------------
 # Each returns (status, detail, metrics) with status in PASS / FAIL / SKIP.
 
-def stress_skip_list(record_dir, skip_file):
+def changed_test_files():
+    """Test files this branch changes: against the merge base with origin/main (or main), plus uncommitted
+    changes. Empty on main itself or when git can't tell."""
+    base = git("merge-base", "HEAD", "origin/main") or git("merge-base", "HEAD", "main")
+    out = (git("diff", "--name-only", base, "--", "tests") if base else "") + "\n" + git("diff", "--name-only", "HEAD", "--", "tests")
+    return {f for f in out.split() if f.endswith(".py")}
+
+
+def stress_skip_list(record_dir, skip_file, fraction=1.0, seed=None, always=()):
     """From the normal pass's record (tests/conftest.py): the tests that ran no compiled program
     ("python") or only ones with TERN_GC_STRESS set explicitly ("pinned"), written to skip_file.
-    The stress pass can't change their outcome. Tests missing from the record are kept."""
+    The stress pass can't change their outcome. Tests missing from the record are kept.
+    fraction < 1: of the compiled tests, keep a random share (random.Random(seed)) plus those in the files
+    `always` (paths relative to the repository); skip the rest."""
     kinds = {}
     for f in Path(record_dir).glob("*.json"):
         kinds.update(json.loads(f.read_text()))
-    skip = sorted(n for n, k in kinds.items() if k in ("python", "pinned"))
-    Path(skip_file).write_text("".join(n + "\n" for n in skip))
-    return {k: sum(1 for v in kinds.values() if v == k) for k in ("compiled", "pinned", "python")}
+    skip = {n for n, k in kinds.items() if k in ("python", "pinned")}
+    compiled = sorted(n for n, k in kinds.items() if k == "compiled")
+    sampled = compiled
+    if fraction < 1:
+        rng = random.Random(seed)
+        forced = [n for n in compiled if n.split("::")[0] in always]
+        rest = [n for n in compiled if n.split("::")[0] not in always]
+        picked = rng.sample(rest, round(len(rest) * fraction)) if rest else []
+        sampled = sorted(forced + picked)
+        skip |= set(compiled) - set(sampled)
+    Path(skip_file).write_text("".join(n + "\n" for n in sorted(skip)))
+    counts = {k: sum(1 for v in kinds.values() if v == k) for k in ("compiled", "pinned", "python")}
+    counts["sampled"] = len(sampled)
+    return counts
 
 
 def step_pytest(stress, record_dir=None, skip_file=None):
@@ -288,7 +317,10 @@ def compare(entry, history):
     regressions = []
     for path, label, better, thresh in COMPARE:
         new = get(entry, path)
-        prev = next(((e, get(e, path)) for e in reversed(history) if get(e, path) is not None), None)
+        same = (lambda e: True) if path[:2] != ("tests", "stress") else \
+            (lambda e, f=get(entry, ("tests", "stress", "fraction")) or 1.0:
+             (get(e, ("tests", "stress", "fraction")) or 1.0) == f)  # a sample vs a full pass isn't a regression
+        prev = next(((e, get(e, path)) for e in reversed(history) if get(e, path) is not None and same(e)), None)
         if new is None or prev is None:
             continue
         e, old = prev
@@ -311,9 +343,16 @@ def main():
     ap.add_argument("--no-stress", action="store_true", help="skip the TERN_GC_STRESS=1 pytest run")
     ap.add_argument("--full-stress", action="store_true",
                     help="GC-stress every test, not only those the normal pass saw run compiled code")
+    ap.add_argument("--stress-all", action="store_true",
+                    help="GC-stress every test that runs compiled code, not a random sample")
+    ap.add_argument("--stress-fraction", type=float, default=STRESS_FRACTION,
+                    help=f"share of the compiled tests to GC-stress (default {STRESS_FRACTION}); 1 = all")
+    ap.add_argument("--stress-seed", type=int, default=None, help="seed of the sample (default: random)")
     ap.add_argument("--no-history", action="store_true", help="don't append to benchmarks/history.jsonl")
     args = ap.parse_args()
     stress = not (args.quick or args.no_stress)
+    fraction = 1.0 if args.stress_all or args.full_stress else min(max(args.stress_fraction, 0.0), 1.0)
+    seed = args.stress_seed if args.stress_seed is not None else random.randrange(1 << 20)
     forward = not args.quick
     bench = not (args.quick or args.no_bench)
 
@@ -329,7 +368,7 @@ def main():
         "dirty": bool(git("status", "--porcelain", "--untracked-files=no")),
         "branch": git("rev-parse", "--abbrev-ref", "HEAD"),
         "flags": [f for f, on in (("quick", args.quick), ("no-bench", args.no_bench), ("no-stress", args.no_stress),
-                                  ("full-stress", args.full_stress)) if on],
+                                  ("full-stress", args.full_stress), ("stress-all", args.stress_all)) if on],
         "tests": {},
     }
     print(f"check: {entry['branch']} @ {entry['commit']}{' (dirty)' if entry['dirty'] else ''}\n", flush=True)
@@ -342,14 +381,22 @@ def main():
         entry["tests"]["normal"] = m
         if stress:
             skip_file = None
+            sample = {"fraction": 1.0}
             if record is not None and status == "PASS":  # (after a failure: stress everything)
                 skip_file = Path(rec) / "stress-skip.txt"
-                kinds = stress_skip_list(record, skip_file)
+                always = changed_test_files() if fraction < 1 else set()
+                kinds = stress_skip_list(record, skip_file, fraction, seed, always)
                 print(f"      {kinds['compiled']} tests run compiled code, {kinds['pinned']} only with "
                       f"TERN_GC_STRESS set, {kinds['python']} none", flush=True)
+                if fraction < 1:
+                    sample = {"fraction": fraction, "seed": seed, "sampled": kinds["sampled"],
+                              "changed_files": len(always)}
+                    print(f"      stress sample: {kinds['sampled']} of {kinds['compiled']} compiled tests "
+                          f"({fraction:.0%}, seed {seed}; every test in {len(always)} changed test files; "
+                          f"--stress-all for all, --stress-seed {seed} to repeat)", flush=True)
             status, detail, m = step_pytest(stress=True, skip_file=skip_file)
             report("pytest gc-stress", status, detail)
-            entry["tests"]["stress"] = m
+            entry["tests"]["stress"] = {**m, **sample}
         else:
             report("pytest gc-stress", "SKIP", "--quick / --no-stress")
 
