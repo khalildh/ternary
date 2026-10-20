@@ -169,18 +169,21 @@ are an "unexpected character"; the repr of unprintable non-ASCII characters in m
 among LANGUAGE.md's error blocks, the string literals of `tests/*.py` (the diagnostics / errors tests' snippets and
 any other string: every input must give the same error) and the corpus files):
 
-| inputs | identical | differing | unsupported (equations) |
+| inputs | identical | differing | unsupported |
 |---|---|---|---|
-| corpus files + LANGUAGE.md program blocks: 302 programs, 1955 KB | 289 | 0 | 13 |
-| programs embedded in tests/*.py that Python accepts: 4312, 259 KB | 4294 | 0 | 18 |
-| rejected inputs (error parity): 3323 | 3301 same error | 1 | 21 |
+| corpus files + LANGUAGE.md program blocks: 488 programs, 2711 KB | 488 | 0 | 0 |
+| programs embedded in tests/*.py that Python accepts: 5232, 298 KB | 5232 | 0 | 0 |
+| rejected inputs (error parity): 4216 | 4215 same error | 1 | 0 |
 
-The one differing error is a test string with an Arabic-Indic digit (`٣`), which Python's lexer reads as the int 3
-(`str.isdigit`) and the tern lexer rejects. Left out of the error count: 21 theorem-prover verdicts (tern/prove.py
-rejects the program after parsing it) and 2 strings with NUL bytes (not tern text).
+(Before equations, on the smaller corpus of the time: 289 of 302, 4294 of 4312 and 3301 of 3323 the same, with 13,
+18 and 21 unsupported (equations); the interpreted run takes 136 s for the dumps on 2 processes.) The one differing
+error is a test string with an Arabic-Indic digit (`٣`), which Python's lexer reads as the int 3 (`str.isdigit`)
+and the tern lexer rejects. Left out of the error count: 29 theorem-prover verdicts (the parser corpus runs tparse
+without a prover: they are scripts/tprove_corpus.py's, track 3) and 2 strings with NUL bytes (not tern text).
 
 `tests/test_tparse.py` runs a subset in the interpreter (the learn and auto demos, std modules, GPU kernels, a
-snippet per construct, ~55 rejected programs, the API from tern, the tokens against tern/lexer.py).
+snippet per construct, ~55 rejected programs, three equation programs and ten rejected ones, the API from tern, the
+tokens against tern/lexer.py; 8 s at `-n 2`).
 `scripts/tparse_diff.py prog.tern` / `-e 'source'` compares single files or snippets.
 
 **Speed.** In the interpreter (machine load 6 on 4 cores, so roughly halve these on an idle
