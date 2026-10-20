@@ -123,16 +123,17 @@ def test_ternlf_head_latent_free_update():
     p = exp.init(cfg, jax.random.PRNGKey(0))
     assert p["ha"].dtype == jnp.int8 and p["hs"].shape == (1,) and set(np.unique(np.asarray(p["ha"]))) <= {-1, 0, 1}
     x = np.random.default_rng(0).integers(0, 300, (2, 17)).astype(np.int32)
-    loss, g, gha = exp.lf_loss_and_grads(p, x, cfg)
+    loss, g, gt = exp.lf_loss_and_grads(p, x, cfg)
+    gha = gt["ha"]
     assert abs(float(loss) / x[:, 1:].size - math.log(300)) < 1.0 and "ha" not in g and gha.shape == p["ha"].shape
     assert np.isfinite(np.asarray(gha)).all() and np.abs(np.asarray(gha)).max() > 0
     # a full step: AdamW on the floats, the rule on the trits (the scale moved, the trits stay trits)
     opt = exp.make_opt(optax.constant_schedule(1e-3), p)
     st = opt.init({k: v for k, v in p.items() if k != "ha"})
     step = exp.make_step(cfg, opt)
-    p2, st, lf, l = step(p, st, exp.lf_init(p["ha"]), x, 1e-2, jax.random.PRNGKey(1))
+    p2, st, lf, l = step(p, st, {"ha": exp.lf_init(p["ha"])}, x, 1e-2, jax.random.PRNGKey(1))
     assert p2["ha"].dtype == jnp.int8 and set(np.unique(np.asarray(p2["ha"]))) <= {-1, 0, 1}
-    assert float(p2["hs"][0]) != float(p["hs"][0]) and int(lf["t"]) == 1 and float(lf["g2"]) > 0
+    assert float(p2["hs"][0]) != float(p["hs"][0]) and int(lf["ha"]["t"]) == 1 and float(lf["ha"]["g2"]) > 0
     # a large pressure (gamma = 1: a = the normalized gradient) moves many trits, against the gradient's sign
     t3, lf3 = exp.lf_update(p["ha"], exp.lf_init(p["ha"]), gha, 1.0)
     t3, h0 = np.asarray(t3), np.asarray(p["ha"])
@@ -150,3 +151,22 @@ def test_ternlf_head_latent_free_update():
     q = 0.05 / 2 / 4
     lv = np.asarray(lf5["a"]) / q
     assert np.allclose(lv, np.round(lv), atol=1e-4) and np.abs(lv).max() <= 16 and set(np.unique(np.asarray(t5))) <= {-1, 0, 1}
+
+
+def test_ternlf_embedding_latent_free():
+    """--emb ternlf:R: an int8 trit code at the input, stepped by the same rule as the head's."""
+    import jax.numpy as jnp
+    import optax
+    cfg = dict(variant="tok", D=32, L=1, H=2, V=300, T=16, head="full", emb="ternlf:8", lf=dict(exp.LF_DEFAULTS, frac=None))
+    p = exp.init(cfg, jax.random.PRNGKey(0))
+    assert exp.trit_keys(p) == ("ea",) and p["ea"].dtype == jnp.int8 and p["ea"].shape == (300, 8) and p["ew"].shape == (8, 32)
+    x = np.random.default_rng(0).integers(0, 300, (2, 17)).astype(np.int32)
+    loss, g, gt = exp.lf_loss_and_grads(p, x, cfg)
+    assert abs(float(loss) / x[:, 1:].size - math.log(300)) < 1.0 and set(gt) == {"ea"} and "ea" not in g
+    opt = exp.make_opt(optax.constant_schedule(1e-3), p)
+    st = opt.init({k: v for k, v in p.items() if k != "ea"})
+    step = exp.make_step(cfg, opt)
+    p2, st, lf, l = step(p, st, {"ea": exp.lf_init(p["ea"])}, x, 1.0, jax.random.PRNGKey(1))
+    e2 = np.asarray(p2["ea"])
+    assert p2["ea"].dtype == jnp.int8 and set(np.unique(e2)) <= {-1, 0, 1} and (e2 != np.asarray(p["ea"])).sum() > 50
+    assert float(p2["es"][0]) != float(p["es"][0]) and np.isfinite(np.asarray(p2["ew"])).all()

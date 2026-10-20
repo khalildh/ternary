@@ -14,6 +14,7 @@ Metric: bits per byte on a held-out tail of the corpus.
 Input embeddings of `tok` (--emb):
   table       a learned V x D table (default)
   golay:M / rand:L   a fixed code (as the heads below) times a learned 3L x D matrix: e_t = C_t We
+  ternlf:R    a learned latent-free trit code (V x R int8 trits + a scale, as the ternlf head) times a learned R x D matrix
 
 Output heads of `tok` (--head):
   tied        logits = h E^T, the input embedding table (default; needs --emb table)
@@ -284,6 +285,14 @@ def lf_init(trits):
     return dict(a=jnp.zeros(trits.shape, jnp.float32), g2=jnp.zeros((), jnp.float32), t=jnp.zeros((), jnp.int32))
 
 
+LF_SCALE = {"ha": "hs", "ea": "es"}   # trit matrix -> its per-tensor scale (the head's code, the embedding's code)
+
+
+def trit_keys(p):
+    """The latent-free trit matrices of p (int8), in a fixed order."""
+    return tuple(k for k in LF_SCALE if k in p and p[k].dtype == jnp.int8)
+
+
 def lf_update(trits, lf, g, gamma, tau=0.05, beta=0.99, frac=None, key=None, eps=1e-12):
     """One latent-free step on int8 trits from the gradient g w.r.t. the effective weight (scale * trits).
 
@@ -309,12 +318,13 @@ def lf_update(trits, lf, g, gamma, tau=0.05, beta=0.99, frac=None, key=None, eps
 
 
 def lf_loss_and_grads(p, x, cfg):
-    """Loss, gradients of the float parameters (without `ha`) and the gradient w.r.t. the effective head
-    weight scale * A, for a ternlf head (the int8 trits are not differentiable, so A enters as a float copy)."""
-    q = {k: v for k, v in p.items() if k != "ha"}
-    f = lambda q, haf: nll_fn({**q, "ha": haf}, x, cfg)
-    l, (g, gha) = jax.value_and_grad(f, argnums=(0, 1))(q, p["ha"].astype(jnp.float32))
-    return l, g, gha / p["hs"]   # d/d(haf) = d/d(A_eff) * scale
+    """Loss, gradients of the float parameters (without the trit matrices) and, per trit matrix, the gradient
+    w.r.t. its effective weight scale * A (the int8 trits are not differentiable, so A enters as a float copy)."""
+    keys = trit_keys(p)
+    q = {k: v for k, v in p.items() if k not in keys}
+    f = lambda q, tf: nll_fn({**q, **tf}, x, cfg)
+    l, (g, gt) = jax.value_and_grad(f, argnums=(0, 1))(q, {k: p[k].astype(jnp.float32) for k in keys})
+    return l, g, {k: gt[k] / p[LF_SCALE[k]] for k in keys}   # d/d(A float) = d/d(A_eff) * scale
 
 
 def golay_onehot():
@@ -334,9 +344,12 @@ def golay_snap(q):
 
 
 def embed(p, inp, cfg):
-    if cfg.get("emb", "table") == "table":
+    emb = cfg.get("emb", "table")
+    if emb == "table":
         return p["emb"][inp]
-    return CODE["emb:" + cfg["emb"]][inp] @ p["ew"]
+    if emb.split(":")[0] == "ternlf":
+        return (p["ea"].astype(jnp.float32) * p["es"])[inp] @ p["ew"]
+    return CODE["emb:" + emb][inp] @ p["ew"]
 
 
 def head_logits(p, h, cfg, aux=None):
@@ -372,6 +385,10 @@ def init(cfg, key):
         emb = cfg.get("emb", "table")
         if emb == "table":
             p["emb"] = jax.random.normal(next(k), (cfg["V"], D)) * 0.02
+        elif emb.split(":")[0] == "ternlf":  # a row of scale * trits has norm ~1: We at 0.02 gives the table's scale
+            n = head_dim(emb)
+            p["ea"], p["es"] = lf_codes(jax.random.normal(next(k), (cfg["V"], n)) * (1.0 / math.sqrt(n)))
+            p["ew"] = jax.random.normal(next(k), (n, D)) * 0.02
         else:  # e_t sums L rows of We: std 0.02 / sqrt(L) gives the table's scale
             n = head_dim(emb)
             p["ew"] = jax.random.normal(next(k), (n, D)) * (0.02 / math.sqrt(n // 3))
@@ -517,15 +534,16 @@ def load(cfg, path):
 
 def make_opt(sched, p):
     """The AdamW of every run; a ternlf head's scale `hs` is not weight-decayed (phase0/optim.py decays matrices only)."""
-    wd = optax.adamw(sched, 0.9, 0.95, weight_decay=0.05, mask=lambda q: {k: (k != "hs") for k in q})
+    wd = optax.adamw(sched, 0.9, 0.95, weight_decay=0.05, mask=lambda q: {k: (k not in LF_SCALE.values()) for k in q})
     return optax.chain(optax.clip_by_global_norm(1.0), wd)
 
 
 def make_step(cfg, opt):
-    """The jitted training step. ternlf heads: (p, st, lf, x, gamma, key) -> (p, st, lf, loss), the floats by
-    AdamW and then the trits by lf_update on the gradient w.r.t. scale * A; others: (p, st, x, aux) -> (p, st, loss)
+    """The jitted training step. With latent-free trit matrices (a ternlf head and / or embedding):
+    (p, st, lf, x, gamma, key) -> (p, st, lf, loss), the floats by AdamW and then each trit matrix by lf_update on
+    the gradient w.r.t. its scale * A (lf: state per matrix); others: (p, st, x, aux) -> (p, st, loss)
     (aux: the head's non-parameter inputs, golay1to1's assignment table, else None)."""
-    if cfg.get("head", "tied").split(":")[0] != "ternlf":
+    if not cfg.get("lf"):
         @jax.jit
         def step(p, st, x, aux):
             l, g = jax.value_and_grad(lambda q: nll_fn(q, x, cfg, aux))(p)
@@ -536,12 +554,15 @@ def make_step(cfg, opt):
 
     @jax.jit
     def step(p, st, lf, x, gamma, key):
-        l, g, gha = lf_loss_and_grads(p, x, cfg)
-        q = {k: v for k, v in p.items() if k != "ha"}
+        l, g, gt = lf_loss_and_grads(p, x, cfg)
+        keys = trit_keys(p)
+        q = {k: v for k, v in p.items() if k not in keys}
         u, st = opt.update(g, st, q)
         q = optax.apply_updates(q, u)
-        trits, lf = lf_update(p["ha"], lf, gha, gamma, hp["tau"], hp["beta"], hp.get("frac"), key)
-        return {**q, "ha": trits}, st, lf, l
+        lf = dict(lf)
+        for i, k in enumerate(keys):
+            q[k], lf[k] = lf_update(p[k], lf[k], gt[k], gamma, hp["tau"], hp["beta"], hp.get("frac"), jax.random.fold_in(key, i))
+        return q, st, lf, l
     return step
 
 
@@ -569,10 +590,10 @@ def main():
     cfg.update(json.loads(a.cfg))
     cfg["head"] = a.head
     cfg["emb"] = a.emb
-    lf_on = a.head.split(":")[0] == "ternlf"
+    lf_on = "ternlf" in (a.head.split(":")[0], a.emb.split(":")[0])
     if lf_on:
         cfg["lf"] = dict(LF_DEFAULTS, gamma=a.lf_gamma, frac=None if a.lf_frac < 0 else a.lf_frac)
-    if a.emb != "table":
+    if a.emb.split(":")[0] in ("golay", "rand"):
         CODE["emb:" + a.emb] = jnp.asarray(make_code(a.emb, cfg["V"], seed=4321)[1])
     if a.head.split(":")[0] in ("golay", "rand"):
         CODE[a.head] = jnp.asarray(make_code(a.head, cfg["V"])[1])
@@ -587,17 +608,17 @@ def main():
     steps = int(a.bytes / (B * cfg["T"] * bpt))
     p = init(cfg, jax.random.PRNGKey(a.seed))
     fpb = flops_per_byte(cfg, p, bpt)
-    emb_params = sum(count(p[k]) for k in ("emb", "gemb", "lemb", "genc", "lenc", "head", "thead", "thead2", "hw", "ha", "hs", "hfull", "ew")
+    emb_params = sum(count(p[k]) for k in ("emb", "gemb", "lemb", "genc", "lenc", "head", "thead", "thead2", "hw", "ha", "hs", "hfull", "ew", "ea", "es")
                      if k in p)
     print(json.dumps(dict(cfg=cfg, bytes_per_unit=bpt, B=B, steps=steps, params=count(p),
                           emb_head_params=emb_params, fwd_flops_per_byte=fpb)), flush=True)
     warmup = min(200, steps // 10)
     sched = optax.warmup_cosine_decay_schedule(0, a.lr, warmup, steps, a.lr * 0.05)
     opt = make_opt(sched, p)
-    st = opt.init({k: v for k, v in p.items() if k != "ha"} if lf_on else p)
+    st = opt.init({k: v for k, v in p.items() if k not in trit_keys(p)} if lf_on else p)
     # the trits' gamma follows the same shape as phase0/train.py (optim.cosine: warmup, cosine to 0.1 peak)
     gsched = optax.warmup_cosine_decay_schedule(0, a.lf_gamma, warmup, steps, a.lf_gamma * 0.1)
-    lf = lf_init(p["ha"]) if lf_on else None
+    lf = {k: lf_init(p[k]) for k in trit_keys(p)} if lf_on else None
     step = make_step(cfg, opt)
 
     # golay1to1: the assignment table is a jit argument (not a captured constant), so a new table needs no re-jit
@@ -623,7 +644,7 @@ def main():
 
     rng = np.random.default_rng(a.seed)
     freq = np.bincount(tr, minlength=cfg["V"]) if a.variant == "tok" else None  # training frequency per token
-    ha0 = np.asarray(p["ha"]) if lf_on else None
+    t0s = {k: np.asarray(p[k]) for k in trit_keys(p)}   # the initial trits, to count moves
     t0, log = time.time(), []
     for s in range(1, steps + 1):
         starts = rng.integers(0, len(tr) - T, B)
@@ -640,9 +661,11 @@ def main():
             if kind == "golay1to1":
                 r["tokens_moved"] = int((assign != assign0).any(1).sum())
                 r["reassign_fallbacks"] = fallbacks
-            if lf_on:
-                ha = np.asarray(p["ha"])
-                r.update(scale=float(p["hs"][0]), zeros=float((ha == 0).mean()), moved=int((ha != ha0).sum()))
+            for k in trit_keys(p):   # the head's trits as scale / zeros / moved, the embedding's as emb_*
+                pre = "" if k == "ha" else "emb_"
+                t = np.asarray(p[k])
+                r.update({pre + "scale": float(p[LF_SCALE[k]][0]), pre + "zeros": float((t == 0).mean()),
+                          pre + "moved": int((t != t0s[k]).sum())})
             if s % a.eval_every == 0 or s == steps:
                 r["val_bpb"] = evaluate(p)
             print(json.dumps(r), flush=True)
