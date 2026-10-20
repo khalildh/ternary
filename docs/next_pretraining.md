@@ -146,6 +146,15 @@ trits name a path; p(token) = the product of the choices on it), per token at d7
   token (a group of 0.40 spread over many mediocre tokens loses to one of 0.35 with one token at 0.9). Sampling level
   by level is exact (it draws from the same distribution as a flat softmax); for argmax score the top few groups
   (top 3: ~2400 rows, ~2 %) or the tree with a beam; exact search prunes on the running product (it only shrinks).
+  The two-level search can be certified: p(token) <= p(group), so once the best token found beats the next unscored
+  group's probability it is the true argmax (else score that group and check again); the same bound gives exact
+  top-k. Rare tokens are not at risk here: one is the argmax only when its context makes it likely, and then its
+  group ranks high too.
+- **Rare tokens and the grouping**: a token's probability is capped by its group's, so a rare token in a group that
+  does not fit its contexts stays underpredicted however well the in-group softmax learns, and clustering on output
+  rows is least reliable for exactly those tokens (their rows are poorly trained). Mitigations: group rare tokens by
+  their pieces (shared sub-tokens, or their sub-piece embeddings), re-cluster once the rows settle (ids remap),
+  mix frequent and rare tokens in each group. The test's frequency buckets show whether the cost is there.
 - **Speed is in the kernel**: the decoder is dispatch-bound (the trit E gained 2.4 %), so a head of 11 (or 2)
   sequential decisions must run as one fused kernel, not one dispatch per level.
 - **What it costs elsewhere**: anything needing the full distribution (distillation's KL to a teacher, evaluations
