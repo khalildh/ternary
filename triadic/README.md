@@ -2609,6 +2609,69 @@ uv run python -m tern examples/tri_gen_digits.tern runs/gen_digits full 20 0 1 1
 uv run --with scikit-learn python -m triadic.gen_learn pmi 3 0 3000 0 0.5                  # mode k shifts steps seed add-k
 ```
 
+## 62. Is the two-memory generalization real? A fluke check, and compositional generalization (`dual_compose.py`)
+
+Section 58's frame answers a held-out city's country facts at 0.88 / 0.99 (share 0.3 / 0.5). Its default memory is
+exact, so that number is just its country classifier's accuracy: kNN-5 over the learned codes. Is that
+generalization, or does the task make it easy?
+
+**The fluke check** (`dual_memory.py`, shares 0.1-0.5, 5 seeds, `results/dual_check.txt`): the held-out -> country
+score of the frame with each classifier, against a plain nearest-centroid classifier on the raw features (the mean of
+each country's stored cities; no memory):
+
+| frame's country classifier | share 0.1 | 0.2 | 0.3 | 0.5 |
+|---|---|---|---|---|
+| flyhash SDR, kNN-5 | 0.20 | 0.40 | 0.57 | 0.82 |
+| SAM-learned SDR, kNN-5 (section 58) | 0.37 | 0.79 | 0.89 | 0.99 |
+| SAM-learned SDR, vote (every stored city, weighted by code overlap) | 0.42 | 0.84 | 0.92 | 0.99 |
+| raw features, nearest centroid | **0.65** | **0.94** | **0.99** | **1.00** |
+| G alone (SAM-learned codes, one cube) | 0.46 | 0.80 | 0.91 | 0.99 |
+
+- **Not a fluke, but not more than a classifier either.** The result reproduces (0.89 +- 0.07 at share 0.3 over 5
+  seeds), and the frame keeps own facts exact at every share (1.00). But its generalization is the classifier's,
+  and the learned SDR is worse than the raw features it came from: top-p ternary codes (10 of 300) lose information
+  the nearest centroid keeps. A vote over all stored cities beats kNN-5 (+0.03 to +0.05), but the gap to the raw
+  features stays (0.23 at share 0.1). At share 0.5 the task is too easy to show anything. What the two memories add
+  is the split itself: exact own facts (1.00) next to generalized country facts, where one cube trades them (G
+  alone: 0.45 own at share 0.5).
+
+**Compositional generalization** (`dual_compose.py`): a test a classifier on one label cannot pass. Cities have
+two independent attributes, country (10) and climate (4): features sqrt(a) mu_country + sqrt(a) nu_climate + noise; 30
+country-level, 30 climate-level and 30 city-level relations; 5 cities per (country, climate), one combination per
+country never stored (10 unseen combinations, 50 cities), one city of every other combination held out, 120 cities
+(10,800 facts) stored. The question: a city from a combination never seen. 5 seeds, lexicon-decoded recall:
+
+| system | share | new combination -> country | new combination -> climate | held-out, seen combination: country / climate | own facts |
+|---|---|---|---|---|---|
+| E alone (random codes) | 0.25 | 0.10 | 0.25 | 0.09 / 0.23 | 1.00 |
+| G alone (one cube, flyhash codes) | 0.25 | 0.43 +- 0.11 | 0.71 +- 0.05 | 0.70 / 0.84 | 1.00 |
+| nearest stored city, copied | 0.25 | 0.28 +- 0.13 | 0.67 +- 0.16 | 0.94 / 0.98 | 1.00 |
+| flat frame (a group per seen combination) | 0.25 | 0.34 +- 0.13 | 0.64 +- 0.15 | 1.00 / 1.00 | 1.00 |
+| factored frame (a frame per attribute) | 0.25 | 0.74 +- 0.10 | 0.99 +- 0.02 | 0.99 / 1.00 | 1.00 |
+| **factored frame, explaining away** | 0.25 | **1.00 +- 0.00** | **0.99 +- 0.02** | 1.00 / 1.00 | 1.00 |
+| factored frame, explaining away | 0.15 | 0.91 +- 0.03 | 0.92 +- 0.04 | 0.88 / 0.97 | 1.00 |
+| nearest stored city, copied | 0.15 | 0.28 +- 0.09 | 0.65 +- 0.12 | 0.64 / 0.86 | 1.00 |
+| factored frame, explaining away | 0.35 | 1.00 +- 0.00 | 1.00 +- 0.00 | 1.00 / 1.00 | 1.00 |
+
+- **Copying and flat lookup fail on new combinations by design.** The nearest stored city, or the nearest seen
+  combination, shares at most one of the two attributes, so one of the two answers is wrong: 0.28-0.34 on country
+  (chance 0.10) at every share, though they are near-perfect on held-out cities of seen combinations. One cube with
+  shared codes blends similar cities and does no better (0.43).
+- **Factoring is what generalizes.** Two frames, one per attribute: the groups are recovered from the stored facts
+  (cities sharing a relation kind's values), each frame has its own default memory and its own classifier, and own
+  facts stay in E. Climate is then exact on unseen combinations (0.99). Country lags (0.74) for a clear reason:
+  every country's stored cities lack exactly the climate the new city has, so that climate pulls it toward the
+  countries that stored it. **Explaining away** fixes it: classify the climate first, subtract its mean, classify
+  the country on what is left (from the stored cities' features with their climate means removed): 1.00 / 0.99 at
+  share 0.25, 0.91 / 0.92 at the hardest share, against 0.28 for copying.
+- What does the work: the structure (attributes recovered from the facts, a default memory per attribute, one
+  attribute explained away before the other), not code overlap in a cube; the memories store the defaults and the
+  exceptions exactly. The classifiers here are nearest centroids on the raw features; the flyhash vote is much weaker
+  (0.40 / 0.77 at share 0.25, without explaining away), as in the fluke check.
+
+```sh
+uv run python -m triadic.dual_memory --share 0.1,0.2,0.3,0.5 --seeds 0,1,2,3,4 --tag dual_check
+uv run python -m triadic.dual_compose --share 0.15,0.25,0.35 --seeds 0,1,2,3,4
 ## 63. Text with chained memories: Overmann's deep temporal memory, ternary memories, borrowed codes, a fast in-context cube
 
 Can triadic memories, chained and written by local rules (no backprop), learn text that generalizes? Section 50's
