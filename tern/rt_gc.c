@@ -21,11 +21,15 @@
 // compiler registers with rt_gc_init() at the top of _main.
 //
 // A collection runs when the bytes in use (live after the last collection plus bytes
-// allocated since) reach a target: max(GC_MIN_HEAP x min(threads, 8), 2 x live). Swept pages are kept
-// and reused (no madvise), which avoids fresh-page faults in hot loops.
+// allocated since) reach a target: max(GC_MIN_HEAP x min(threads, 8), 2 x live, live + 3 x scanned),
+// where "scanned" is the live bytes of objects that are not atomic (GC_GROWTH). Swept pages are kept
+// and reused (not returned to the OS), which avoids fresh-page faults in hot loops.
 //
 // Env vars: TERN_GC_STRESS=1 collects on every allocation (testing); TERN_GC_STATS=1
-// prints a summary to stderr at exit.
+// prints a summary to stderr at exit (with the time spent marking and sweeping); TERN_GC_GROWTH=g
+// (an integer >= 2, default 4) sets the target to max(2 x live, live + (g - 1) x scanned):
+// 2 collects as often as before it existed, larger trades memory for fewer collections;
+// TERN_GC_HUGEPAGES=1 (Linux) asks for transparent huge pages for the heap (see init()).
 //
 // Threads (tasks, tern/rt_conc.c): stop-the-world at safepoints. Every mutator thread has a
 // record in `threads`; all heap state is guarded by gc_lock once a second thread exists
@@ -49,6 +53,7 @@
 #include <string.h>
 #include <sched.h>
 #include <sys/mman.h>
+#include <time.h>
 #include "rt_platform.h"
 #include <unistd.h>
 
@@ -59,6 +64,10 @@ void rt_error(const char *msg);
 #define HEAP_RESERVE ((size_t)64 << 30)  // address space only; pages are touched on use
 #define MAX_PAGES (HEAP_RESERVE >> PAGE_SHIFT)
 #define GC_MIN_HEAP ((size_t)8 << 20)
+// Collect when the heap in use reaches max(2 x live, live + (GC_GROWTH - 1) x scanned live): marking
+// costs time in proportion to the live bytes it scans, so those earn the headroom that spaces
+// collections out; pointer-free (atomic) bytes cost nothing to mark and get the old 2 x live.
+#define GC_GROWTH 4
 #define SMALL_MAX 8192
 
 enum { P_FREE, P_SMALL, P_LARGE, P_CONT };
@@ -76,6 +85,13 @@ static const uint32_t class_size[] = {16,   32,   48,   64,   80,   96,   112,  
                                       256,  320,  384,  448,  512,  640,  768,  896,  1024, 1280, 1536,
                                       1792, 2048, 2720, 3264, 4096, 5456, 8192};
 #define NCLASSES (int)(sizeof class_size / sizeof class_size[0])
+// Slot lookup without a division: for an offset x < PAGE_SIZE into a page of class c, the slot is
+// (x * class_recip[c]) >> 32 with class_recip[c] = floor(2^32 / size) + 1. Exact: with
+// class_recip[c] x size = 2^32 + e, 0 < e <= size, it is floor(x / size + x e / (size 2^32)), and
+// x e <= PAGE_SIZE x SMALL_MAX = 2^27 < 2^32 keeps the extra term below 1 / size (checked for every
+// class and offset by tests/test_gc.py). class_slots[c]: slots per page.
+static uint32_t class_recip[NCLASSES], class_slots[NCLASSES];
+static inline uint32_t slot_of(size_t x, int c) { return (uint32_t)((x * class_recip[c]) >> 32); }
 
 static char *heap;        // reserved range
 static size_t frontier;   // pages ever handed out
@@ -85,9 +101,11 @@ static void *freelist[NCLASSES][2];  // [class][atomic]: slots ready to hand out
 // [class][atomic]: pages with free slots (each with its own list in page_t.free), as left by the
 // last sweep; linked through page_t.next, ascending, `partial_head` is page index + 1 (0: none)
 static uint32_t partial_head[NCLASSES][2], partial_tail[NCLASSES][2];
-static size_t live_bytes, since_gc, target = GC_MIN_HEAP;
+static size_t live_bytes, scanned_bytes, since_gc, target = GC_MIN_HEAP;  // scanned: live and not atomic
 static int stress, stats;
+static size_t growth = GC_GROWTH;  // TERN_GC_GROWTH
 static size_t n_collections, total_allocated, max_heap_pages;
+static double mark_secs, sweep_secs;  // (measured with TERN_GC_STATS only)
 static int64_t *globals_lo, *globals_hi;
 
 // ---- threads
@@ -136,8 +154,15 @@ static uintptr_t *mark_stack;  // pairs (start, words)
 static size_t mark_len, mark_cap;
 
 static void report(void) {
-    fprintf(stderr, "gc: %zu collections, %zu MB allocated, %zu KB live, heap high-water %zu MB\n", n_collections,
-            total_allocated >> 20, live_bytes >> 10, (max_heap_pages * PAGE_SIZE) >> 20);
+    fprintf(stderr, "gc: %zu collections, %zu MB allocated, %zu KB live, heap high-water %zu MB, mark %.3f s, sweep %.3f s\n",
+            n_collections, total_allocated >> 20, live_bytes >> 10, (max_heap_pages * PAGE_SIZE) >> 20, mark_secs,
+            sweep_secs);
+}
+
+static double now(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec + 1e-9 * (double)ts.tv_nsec;
 }
 
 static void init(void) {
@@ -145,8 +170,19 @@ static void init(void) {
     pages = mmap(NULL, MAX_PAGES * sizeof(page_t), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE,
                  -1, 0);
     if (heap == MAP_FAILED || pages == MAP_FAILED) rt_error("gc: cannot reserve the heap");
-    for (int c = NCLASSES - 1; c >= 0; c--)
+#ifdef MADV_HUGEPAGE
+    // Linux, TERN_GC_HUGEPAGES=1: back the heap with transparent huge pages (where THP is "madvise"
+    // or "always"): fewer first-touch faults and TLB misses (tc compiling itself: ~3 s less user
+    // time of ~20), but RSS grows in 2 MB steps and a fault can stall in direct compaction (seconds,
+    // under THP defrag "madvise", when memory is fragmented), so it is opt-in.
+    const char *huge = getenv("TERN_GC_HUGEPAGES");
+    if (huge && *huge && *huge != '0') madvise(heap, HEAP_RESERVE, MADV_HUGEPAGE);
+#endif
+    for (int c = NCLASSES - 1; c >= 0; c--) {
         for (uint32_t s = 0; s <= class_size[c] / 16; s++) size_to_class[s] = (uint8_t)c;
+        class_recip[c] = (uint32_t)(((uint64_t)1 << 32) / class_size[c] + 1);
+        class_slots[c] = (uint32_t)(PAGE_SIZE / class_size[c]);
+    }
     main_rec.stack_hi = (uintptr_t)rt_stack_hi(pthread_self());
     main_rec.xregs = XREGS();
     threads = self_rec = &main_rec;
@@ -155,6 +191,8 @@ static void init(void) {
     e = getenv("TERN_GC_STATS");
     stats = e && *e && *e != '0';
     if (stats) atexit(report);
+    e = getenv("TERN_GC_GROWTH");
+    if (e && atoi(e) >= 2) growth = (size_t)atoi(e);
 }
 
 void rt_gc_init(int64_t *globals_start, int64_t *globals_end) {
@@ -196,26 +234,34 @@ static uint32_t take_pages(size_t n, int *fresh) {
 
 // ---- marking
 
-static inline void mark_word(uintptr_t w) {
+static void __attribute__((noinline)) grow_mark_stack(void) {
+    mark_cap = mark_cap ? 2 * mark_cap : 4096;
+    mark_stack = realloc(mark_stack, mark_cap * sizeof(uintptr_t));
+    if (!mark_stack) rt_error("out of memory");
+}
+
+static inline void push_object(uintptr_t start, size_t words) {
+    scanned_bytes += words * 8;
+    if (mark_len + 2 > mark_cap) grow_mark_stack();
+    mark_stack[mark_len++] = start;
+    mark_stack[mark_len++] = words;
+}
+
+static inline __attribute__((always_inline)) void mark_word(uintptr_t w) {
     uintptr_t off = w - (uintptr_t)heap;
     if (off >= (frontier << PAGE_SHIFT)) return;
     size_t pi = off >> PAGE_SHIFT;
     page_t *p = &pages[pi];
     if (p->kind == P_SMALL) {
-        uint32_t size = class_size[p->cls];
-        size_t slot = (off & (PAGE_SIZE - 1)) / size;
-        if (slot >= PAGE_SIZE / size) return;
+        int c = p->cls;
+        uint32_t slot = slot_of(off & (PAGE_SIZE - 1), c);
+        if (slot >= class_slots[c]) return;  // past the page's last slot
         uint64_t bit = 1ULL << (slot & 63), *alloc = p->bits, *mark = p->bits + 16;
         if (!(alloc[slot >> 6] & bit) || (mark[slot >> 6] & bit)) return;
         mark[slot >> 6] |= bit;
+        uint32_t size = class_size[c];
         live_bytes += size;
-        if (p->atomic) return;
-        if (mark_len + 2 > mark_cap) {
-            mark_cap = mark_cap ? 2 * mark_cap : 4096;
-            mark_stack = realloc(mark_stack, mark_cap * sizeof(uintptr_t));
-        }
-        mark_stack[mark_len++] = (uintptr_t)heap + (pi << PAGE_SHIFT) + slot * size;
-        mark_stack[mark_len++] = size / 8;
+        if (!p->atomic) push_object((uintptr_t)heap + (pi << PAGE_SHIFT) + (size_t)slot * size, size / 8);
         return;
     }
     if (p->kind == P_CONT) pi = p->head, p = &pages[pi];
@@ -224,31 +270,38 @@ static inline void mark_word(uintptr_t w) {
     if (w >= start + p->size || p->marked) return;
     p->marked = 1;
     live_bytes += p->size;
-    if (p->atomic) return;
-    if (mark_len + 2 > mark_cap) {
-        mark_cap = mark_cap ? 2 * mark_cap : 4096;
-        mark_stack = realloc(mark_stack, mark_cap * sizeof(uintptr_t));
-    }
-    mark_stack[mark_len++] = start;
-    mark_stack[mark_len++] = p->size / 8;
+    if (!p->atomic) push_object(start, p->size / 8);
 }
 
 static void mark_range(const void *lo, const void *hi) {
     for (const uintptr_t *w = lo; (const void *)(w + 1) <= hi; w++) mark_word(*w);
 }
 
+// Objects popped from the mark stack wait in a small FIFO while their first lines are fetched, so
+// several cache misses are in flight at once instead of one per scanned object.
+#define MARK_AHEAD 16
 static void drain(void) {
-    while (mark_len) {
-        size_t words = mark_stack[--mark_len];
-        const uintptr_t *start = (const uintptr_t *)mark_stack[--mark_len];
+    uintptr_t ahead[MARK_AHEAD][2];  // (start, words)
+    unsigned head = 0, n = 0;
+    for (;;) {
+        while (n < MARK_AHEAD && mark_len) {
+            unsigned k = (head + n++) % MARK_AHEAD;
+            ahead[k][1] = mark_stack[--mark_len];
+            ahead[k][0] = mark_stack[--mark_len];
+            __builtin_prefetch((const void *)ahead[k][0]);
+        }
+        if (!n) break;
+        const uintptr_t *start = (const uintptr_t *)ahead[head][0];
+        size_t words = ahead[head][1];
+        head = (head + 1) % MARK_AHEAD, n--;
         for (size_t i = 0; i < words; i++) mark_word(start[i]);
     }
 }
 
 // ---- thread-local caches
 
-static inline void set_alloc_bit(char *obj, uint32_t size, int on) {
-    size_t pi = (size_t)(obj - heap) >> PAGE_SHIFT, slot = (size_t)(obj - heap - (pi << PAGE_SHIFT)) / size;
+static inline void set_alloc_bit(char *obj, int c, int on) {
+    size_t pi = (size_t)(obj - heap) >> PAGE_SHIFT, slot = slot_of((size_t)(obj - heap) & (PAGE_SIZE - 1), c);
     uint64_t bit = 1ULL << (slot & 63), *w = &pages[pi].bits[slot >> 6];
     *w = on ? *w | bit : *w & ~bit;
 }
@@ -267,7 +320,7 @@ static void flush_cache(thread_rec *t, int give_back) {
             t->cache[c][a] = NULL;
             while (obj) {
                 char *next = *(char **)obj;
-                set_alloc_bit(obj, class_size[c], 0);
+                set_alloc_bit(obj, c, 0);
                 if (give_back) *(void **)obj = freelist[c][a], freelist[c][a] = obj;
                 obj = next;
             }
@@ -392,7 +445,8 @@ void rt_gc_extra_roots(const void *lo, const void *hi) {
 }
 
 static void __attribute__((noinline)) collect_from(void *sp) {
-    live_bytes = 0;
+    double t0 = stats ? now() : 0;
+    live_bytes = scanned_bytes = 0;
     if (multi) {  // stop the world: every other thread must be safe (they cannot leave: we hold gc_lock)
         rt_gc_stop = 1;
         for (thread_rec *t = threads; t; t = t->next)
@@ -413,12 +467,16 @@ static void __attribute__((noinline)) collect_from(void *sp) {
     if (globals_lo) mark_range(globals_lo, globals_hi);
     if (extra_lo) mark_range(extra_lo, extra_hi);
     drain();
+    double t1 = stats ? now() : 0;
     sweep();
     for (thread_rec *t = threads; t; t = t->next) prune_lens(t);
+    if (stats) mark_secs += t1 - t0, sweep_secs += now() - t1;
     since_gc = 0;
     // (each running thread gets GC_MIN_HEAP of headroom, up to 8: fewer stop-the-world pauses)
     size_t floor = GC_MIN_HEAP * (n_threads < 8 ? n_threads : 8);
-    target = 2 * live_bytes > floor ? 2 * live_bytes : floor;
+    size_t want = live_bytes + (growth - 1) * scanned_bytes;
+    if (want < 2 * live_bytes) want = 2 * live_bytes;
+    target = want > floor ? want : floor;
     n_collections++;
     rt_gc_stop = 0;
 }
@@ -618,7 +676,7 @@ static void refill(thread_rec *t, int c, int atomic) {
         }
         char *obj = *fl;
         *fl = *(void **)obj;
-        set_alloc_bit(obj, size, 1);
+        set_alloc_bit(obj, c, 1);
         *(void **)obj = *dst, *dst = obj;
     }
 }
@@ -645,7 +703,7 @@ static inline __attribute__((always_inline)) void *alloc(size_t n, int atomic, i
             if (obj && live_bytes + since_gc < target && !stress) {
                 uint32_t size = class_size[c];
                 freelist[c][atomic] = *(void **)obj;
-                set_alloc_bit(obj, size, 1);
+                set_alloc_bit(obj, c, 1);
                 since_gc += size;
                 total_allocated += size;
                 if (zero) memset(obj, 0, size);
@@ -680,7 +738,7 @@ static void *alloc_locked(size_t n, int atomic, int zero) {
         }
         char *obj = *fl;
         *fl = *(void **)obj;
-        set_alloc_bit(obj, size, 1);
+        set_alloc_bit(obj, c, 1);
         since_gc += size;
         total_allocated += size;
         if (zero) memset(obj, 0, size);
