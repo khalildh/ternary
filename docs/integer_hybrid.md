@@ -314,6 +314,55 @@ same windows, val at 2M tokens; `uv run python -m triadic.hybrid_rule_sim runs/h
 | SR + momentum 7/8 lr 2e-3 / 1e-3, 10M schedule (val @ 10M; AdamW: 2.297) | 2.281 / 2.331 |
 | d384 (F 56): SR + momentum 7/8 lr 2e-3 / **1e-3**, 10M (val @ 10M; AdamW: 2.227) | 2.329 / **2.184** |
 
+## Trit E and distillation (`etrit=1`, `teacher=`)
+
+A model whose tied embedding / head E is **ternary** keeps the checkpoint format: E's int16 master is `t << 8` with
+t ∈ {−1, 0, +1} (so the int8 copy `rshr(P, 8)` is t) and `E.e` is the per-row scale (real row = t·e/2³²). The forward,
+the decoders and every checkpoint reader run such a model as they are, bit for bit. `etrit=1` keeps E ternary while
+the rest of the model trains with `srm`:
+
+- E is stepped by the project's trit update (`docs/integer_update.md`, with the finer accumulators: `efrac=` fraction
+  bits, default 5; `tern/intref_update.py` / `examples/trit_update.tern`, per-tensor normalizer: an MLX probe found
+  per-row normalization makes the updates too small) on E's integer gradient after global clipping
+  (`rshr(G·gmul, 16)`, E's rows still count in the clipping norm). Its settings follow
+  `phase0/optim.LatentFree(gamma=5e-4, tau=0.05, acc_frac=5)`: `egamma=` (γ, default 5e-4, Q16 33) and `etau=` (τ,
+  default 0.05) give the pressure gain η = 2γ/τ (Q16 1311); both are scaled by the run's lr schedule (×lr/peak lr,
+  floor), so they warm up and decay with it.
+- E's row scales are frozen by default; `elr=` (e.g. 1e-4) steps them by sign at that relative size per update
+  (scheduled): `e −= sign(Σ_c G t)·rshr(e·es, 24)`, es = elr·2²⁴ at the peak (the trits before the step).
+- E's srm state (momentum, normalizer) is not used; the update's state is saved with every checkpoint
+  (`E.tacc.npy` the int8 accumulators, `E.tst.npy` = [t, flips, rms, K, S, c, frac], `E.tr2hi/lo.npy`) and resumed.
+- A non-ternary E (e.g. `from=` an ordinary checkpoint) is ternarized at the start: per row of the int8 copy keep
+  sign(w) where |w| > 0.7·mean|w| (the absmean rule), least-squares row scale e' = e·Σ_kept|w| / count
+  (`intref_hybrid.ternarize_rows`, `HM.ternarize_mat`).
+
+`teacher=STATE` (distillation; any trainer run, with or without `etrit`): the loss is KL(teacher ‖ student) of the
+next-token distributions instead of the cross-entropy. The teacher (a checkpoint of the same shape; the batch shape may
+differ) runs forward-only in its own context on the same windows (`HM.teacher_ctx`, `HM.forward_kd`; images too), then
+per token (`intref_hybrid.kl_loss`; the gpu kernel `kl`, tensor code `HM.kl`):
+
+    p = ((iexp(l − m) << 24) + S/2) // S   (Q24, both models; m = max l, S = Σ iexp(l − m))
+    log p = (l − m) − iln(S)               (Q16)
+    loss  = rshr(Σ_v rshr(p_t (log p_t − log p_s), 16), 8)      (Q16)
+    dlogits = p_s − p_t                    (Q24; masked targets: 0)
+
+The train lines report the KL (nats per token), the val lines the cross-entropy as always. In the MLX probe (vlm-v3,
+trit E, 2000 steps) distillation recovered 54 % of the ternarization gap against 50 % for the plain loss.
+
+`scripts/trit_e_ckpt.py SRC OUT` writes a trit-E copy of a checkpoint (E.npy, E.e.npy; the other files symlinked, the
+run's cfg.npy too): ternarized by the rule above, or imported with `--trits T.npy --scales S.npy` (int8 (V, D) trits,
+float (V, 1) scales with real row = t·s: e = round(s·2³²)). Fine-tuning vlm3-s2mix with a trit E:
+
+    uv run python scripts/trit_e_ckpt.py runs/vlm3-s2mix/step_13917 runs/tritE-int/vlm3_tritE_init
+    hybrid_int_train train runs/tritE-int/kd from=runs/tritE-int/vlm3_tritE_init etrit=1 \
+        teacher=runs/vlm3-s2mix/step_13917 data=data/mix tokens=8192000      # drop teacher= for the plain loss
+
+Memory: the teacher's context and parameters add a few GB at d768, B 4, T 1024 (the trainer with a teacher: 7.4 GB).
+E's trit step runs on the CPU after the GPU batch (one fused pass over V·D), then E's half copies are remade.
+`tests/test_hybrid_trit_e.py`: reference == interpreter == compiled CPU == GPU bit for bit with `etrit=1` and with a
+teacher (losses, every parameter, E in {−1, 0, 1}, its accumulators and statistics), the default path unchanged, a
+stopped and resumed `etrit` + teacher run byte for byte, KL against float, the ternarization and the tool.
+
 ## Codes of 45 levels (`codeq`)
 
 `codeq=45` (a new run's cfg.npy gets a 9th entry CQ; without it CQ = 127, and every result above is unchanged bit for

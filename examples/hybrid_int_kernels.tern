@@ -1112,6 +1112,92 @@ gpu kernel xent(L: buf[int32], tgt: buf[int64], LOSS: buf[int64], V: uint32) gro
     }
 }
 
+# distillation (tern/intref_hybrid.py kl_loss): KL(teacher || student) of each row of the student's logits L and the
+# teacher's LT (N x V, Q16), one threadgroup per row: the per-token loss rshr(sum_v rshr(pt (log pt - log ps), 16), 8)
+# (Q16) into LOSS, the dlogits ps - pt (Q24) into L in place (p = ((iexp(l - m) << 24) + S / 2) / S, log p = (l - m) -
+# iln(S)); a target < 0 (masked): loss 0, dlogits 0
+gpu kernel kl(L: buf[int32], LT: buf[int32], tgt: buf[int64], LOSS: buf[int64], V: uint32) group 256 {
+    let red_a = shared("int64", 8)
+    let red_b = shared("int64", 8)
+    let row = group_id()
+    let tid = local_index()
+    let o = uint64(row) * uint64(V)
+    if tgt[row] < 0 {
+        let j = tid
+        while j < V {
+            L[o + uint64(j)] = 0
+            j = j + 256
+        }
+        if tid == 0 { LOSS[row] = 0 }
+        return
+    }
+    let ms = int64(-4611686018427387904)
+    let mt = int64(-4611686018427387904)
+    let i = tid
+    while i < V {
+        ms = max(ms, int64(L[o + uint64(i)]))
+        mt = max(mt, int64(LT[o + uint64(i)]))
+        i = i + 256
+    }
+    ms = simd_max(ms)
+    mt = simd_max(mt)
+    if lane_id() == 0 {
+        red_a[simd_id()] = ms
+        red_b[simd_id()] = mt
+    }
+    barrier()
+    for s in uint32(0)..8 {
+        ms = max(ms, red_a[s])
+        mt = max(mt, red_b[s])
+    }
+    barrier()
+    let Ss = int64(0)
+    let St = int64(0)
+    i = tid
+    while i < V {
+        Ss = Ss + iexp(int64(L[o + uint64(i)]) - ms)
+        St = St + iexp(int64(LT[o + uint64(i)]) - mt)
+        i = i + 256
+    }
+    Ss = simd_sum(Ss)
+    St = simd_sum(St)
+    if lane_id() == 0 {
+        red_a[simd_id()] = Ss
+        red_b[simd_id()] = St
+    }
+    barrier()
+    Ss = 0
+    St = 0
+    for s in uint32(0)..8 {
+        Ss = Ss + red_a[s]
+        St = St + red_b[s]
+    }
+    barrier()
+    let ls_ = iln(Ss)
+    let lt_ = iln(St)
+    let hs = bit_shr(Ss, 1)
+    let ht = bit_shr(St, 1)
+    let acc = int64(0)
+    i = tid
+    while i < V {
+        let a = int64(L[o + uint64(i)]) - ms
+        let b = int64(LT[o + uint64(i)]) - mt
+        let ps = divq(bit_shl(iexp(a), 24) + hs, Ss)
+        let pt = divq(bit_shl(iexp(b), 24) + ht, St)
+        acc = acc + rshr(pt * ((b - lt_) - (a - ls_)), 16)
+        L[o + uint64(i)] = int32(ps - pt)
+        i = i + 256
+    }
+    acc = simd_sum(acc)
+    if lane_id() == 0 { red_a[simd_id()] = acc }
+    barrier()
+    if tid == 0 {
+        let t = int64(0)
+        for s in uint32(0)..8 { t = t + red_a[s] }
+        LOSS[row] = rshr(t, 8)
+    }
+}
+
 # ---------------------------------------------------------------- backward: error quantizers
 
 # dX's quantizer (q as halves at Q[t ld + j], 0 up to a multiple of 8), one simdgroup per row t of w = dY e (|w| <
