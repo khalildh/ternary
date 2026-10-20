@@ -6,6 +6,7 @@
     uv run python scripts/check.py --no-stress   # skip the TERN_GC_STRESS=1 run
     uv run python scripts/check.py --full-stress # GC-stress every test, not only compiled ones
     uv run python scripts/check.py --no-history  # don't append to benchmarks/history.jsonl
+    uv run python scripts/check.py --real-ckpt   # also the tests that load trained checkpoints from runs/
 
 The GC-stress pass runs only the tests that the normal pass saw run a compiled program
 (tests/conftest.py records it; TERN_GC_STRESS affects nothing else), and new or unrecorded tests.
@@ -312,7 +313,11 @@ def main():
     ap.add_argument("--full-stress", action="store_true",
                     help="GC-stress every test, not only those the normal pass saw run compiled code")
     ap.add_argument("--no-history", action="store_true", help="don't append to benchmarks/history.jsonl")
+    ap.add_argument("--real-ckpt", action="store_true",
+                    help="also run the tests that load trained checkpoints from runs/ (TERN_REAL_CKPT=1; slow, GPU)")
     args = ap.parse_args()
+    if args.real_ckpt:
+        os.environ["TERN_REAL_CKPT"] = "1"
     stress = not (args.quick or args.no_stress)
     forward = not args.quick
     bench = not (args.quick or args.no_bench)
@@ -329,7 +334,7 @@ def main():
         "dirty": bool(git("status", "--porcelain", "--untracked-files=no")),
         "branch": git("rev-parse", "--abbrev-ref", "HEAD"),
         "flags": [f for f, on in (("quick", args.quick), ("no-bench", args.no_bench), ("no-stress", args.no_stress),
-                                  ("full-stress", args.full_stress)) if on],
+                                  ("full-stress", args.full_stress), ("real-ckpt", args.real_ckpt)) if on],
         "tests": {},
     }
     print(f"check: {entry['branch']} @ {entry['commit']}{' (dirty)' if entry['dirty'] else ''}\n", flush=True)

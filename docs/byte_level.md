@@ -228,6 +228,262 @@ done; done
 Then, if `byte` / `tritin` close the gap, repeat at `--cfg '{"D":512,"L":8,"H":8,"d":256,"de":128}'`
 to look for the crossover; `trit` / `trit2` are not worth more compute.
 
+## Ternary code output heads (token model)
+
+Can the output head of a token model be a **ternary code** instead of a float softmax table: each token a
+codeword of trits, logits = C (W h), with W a small learned matrix? With a fixed code from an
+error-correcting family (the ternary Golay [11,6,5] code, `ecoc/`, docs/golay_ecoc.md) the head would be
+fixed trits plus one small matmul, decodable with syndromes and tolerant of 2 wrong trits per codeword.
+`bytelevel/exp.py tok --head ...` (tests: `tests/test_bytelevel.py`):
+
+| head | logits | rank |
+|---|---|---|
+| `tied` | h E^T (the input embedding table) | up to D |
+| `golay:M` | C (W h): each token one codeword in each of M Golay codebooks (distinct M-tuples, random assignment), each trit a one-hot triple; W learned (33M x D) | 22M + 1 |
+| `rand:L` | the same with a uniformly random code of L trits (the control for the Golay structure) | 2L + 1 |
+| `lowrank:R` | A (W h), A (V x R) and W (R x D) learned floats (the same rank, a free subspace) | R |
+| `ternlr:R` | the same with A ternary (absmean trits, straight-through): a learned trit code | R |
+| `ternlf:R` | the same with A latent-free: int8 trits plus a float scale, stepped by the project's latent-free rule (below) | R |
+
+Setup: the repo-text corpus above, BPE V = 4096 (2.7 bytes/token), `--cfg '{"D":128,"d":64,"de":32}' --ctx 256
+--batch_bytes 8192 --bytes 6e6` (721 steps), seed 0, one core per run. The fixed-code heads start W at 0.02
+(each logit sums 2-3 L entries of z; unit scale started them at 11.6 nats instead of ln 4096 = 8.3).
+
+| head | rank | val bits per byte | vs `tied` |
+|---|---|---|---|
+| `tied` | 128 | **1.878** | |
+| `lowrank:45` | 45 | 1.906 | +0.03 |
+| `ternlr:45` | 45 | 1.953 | +0.08 |
+| `golay:4` | 89 | 2.577 | +0.70 |
+| `golay:2` | 45 | 2.821 | +0.94 |
+| `rand:22` | 45 | 2.817 | +0.94 |
+
+- **Rank is cheap**: a learned rank-45 head loses 0.03 (the softmax bottleneck is small here).
+- **A fixed code is not**: at the same rank 45, fixing the subspace costs 0.9 bits per byte, and doubling
+  the Golay codebooks (rank 89) still loses 0.7. With a fixed assignment, related tokens get unrelated logit
+  patterns.
+- **The Golay structure does nothing for prediction**: Golay and random trits are equal (2.821 vs 2.817). Its
+  distance only protects a hard-decision decoder.
+- **A learned trit code works**: `ternlr:45` loses 0.08. The ternary output head has to be learned, like a
+  tokenizer, not assigned.
+
+### Rank, learned trits, learned assignment, and the input side
+
+The same setup (D = 128, V = 4096, 6 M bytes, 721 steps); where two seeds were run, both are given.
+
+**Full rank.** The hidden width is 128, so a rank-128 head has no rank handicap:
+
+| head | rank | seed 0 | seed 1 | mean | vs `tied` |
+|---|---|---|---|---|---|
+| `tied` | 128 | 1.878 | 1.878 | 1.878 | |
+| `lowrank:128` (separate float head) | 128 | 1.800 | | 1.800 | −0.08 |
+| `ternlr:128` (learned trit code) | 128 | 1.833 | 1.826 | **1.830** | −0.05 |
+
+The learned trit head beats the tied float table; most of that is having a separate output table at all
+(`lowrank:128`), and the cost of trits over floats at the same shape is 0.03. Seed spread: 0.000 (`tied`),
+0.007 (`ternlr:128`).
+
+**A Golay code with a learned assignment** (`golaylearn:M`): each token keeps a latent of 11M one-hot triples,
+snapped in every forward pass to the nearest Golay codeword per block, gradients straight through (as VQ-VAE
+codebooks). Rank 45 throughout:
+
+| head | seed 0 | seed 1 | mean |
+|---|---|---|---|
+| `golay:2` (random fixed assignment) | 2.821 | 2.823 | 2.822 |
+| `golaylearn:2` | 2.121 | 2.132 | **2.126** |
+| `ternlr:45` (free learned trits) | 1.953 | 1.950 | 1.951 |
+
+Learning the assignment recovers 0.70 of the 0.87 gap; 4064 / 4054 of the 4096 tokens moved. But the snapping
+leaves only 1940 / 2026 **distinct** codeword pairs: about half the tokens share a pair with another token
+(identical logits, undecodable), so this is not yet a valid code, and part of the gain comes from that
+freedom. A one-to-one assignment (periodic greedy reassignment on the host) is `golay1to1`, below.
+
+**The input side** (`--emb`): the embedding table replaced by a fixed code times a learned 3L x D matrix, every
+run with the same separate float head (`--head full`):
+
+| input embedding | rank | val bits per byte | vs table | parameters |
+|---|---|---|---|---|
+| learned table | 128 | **1.770** | | 524k |
+| `golay:4` | 89 | 1.911 | +0.14 | 17k |
+| `rand:44` | 89 | 1.906 | +0.14 | 17k |
+| `golay:2` | 45 | 1.929 | +0.16 | 8k |
+
+A fixed code is cheaper at the input than at the output (the layers after it are nonlinear and can decode
+any injective code) but not free: 0.14 bits per byte at 4096 tokens, against no cost for a fixed 7-feature
+byte code (`tritlin` above, 256 symbols). Golay and random codes are again identical.
+
+**Conclusion.** Fixed codes lose at both ends of the model, learned codes work, and the Golay structure never
+changes prediction accuracy (it is a decoding property: it protects a hard-decision decoder against wrong
+trits). The ternary output head that works is a **learned** trit code (`ternlr`), trained like every other
+BitLinear layer: 0.03 bits per byte behind a float head of the same shape, ahead of the tied embedding. The
+next test is that head on the 32k-token hybrid (`phase0/model.py`, where the head is the last float layer).
+
+### A one-to-one learned Golay assignment
+
+`golaylearn` lets tokens collide; `golay1to1:M` keeps the assignment a bijection. The code the forward pass
+uses is a host-side table (V, M) of codeword indices (started at `golay:M`'s random assignment, so the run
+starts exactly where `golay:2` started), passed to the jitted step as an argument; each token's latent (11M
+one-hot triples) only receives the straight-through gradients, as in `golaylearn`. Every `--reassign_every`
+steps (20) the table is recomputed greedily on the host: each 33-wide block of a latent scores the 729
+codewords (latent block · codeword one-hot); tokens are taken in order of decreasing training frequency and
+each gets its best-scoring M-tuple not yet taken, over the combinations of its top-8 codewords per block
+(`--reassign_topk`), falling back to its current tuple or a random free one if all 64 are taken. Same setup as
+above (rank 45, 721 steps):
+
+| head | seed 0 | seed 1 | mean | distinct tuples | tokens moved |
+|---|---|---|---|---|---|
+| `golay:2` (random fixed assignment) | 2.821 | 2.823 | 2.822 | 4096 | 0 |
+| `golaylearn:2` (collisions allowed) | 2.121 | 2.132 | 2.126 | 1940 / 2026 | 4064 / 4054 |
+| `golay1to1:2` (bijection) | 2.182 | 2.181 | **2.182** | 4096 / 4096 | 4050 / 4047 |
+| `ternlr:45` (free learned trits) | 1.953 | 1.950 | 1.951 | | |
+
+The table stays a bijection (4096 distinct pairs, checked every reassignment), and the bijection costs 0.06
+bits per byte against the colliding `golaylearn` (2.182 vs 2.126): most of the learned-assignment gain was
+real, not collisions. Frequent tokens get what they ask for, rare ones compete for the same codewords: by the
+end 521 / 522 of the 4096 tokens (the rarest) found all 64 of their top-8 x top-8 pairs taken at the last
+reassignment and fell back, and the tokens that moved (4050 / 4047) match `golaylearn`'s (4064 / 4054).
+
+**Conclusion.** A valid Golay code with a learned one-to-one assignment recovers 0.64 of the 0.87 bits per
+byte between the random assignment and the free learned trit code (2.182 against 2.822 and 1.951), so it is a
+decodable code that works, but it does not approach `ternlr:45`: the remaining 0.23 is the cost of restricting
+the rows to Golay codewords (and a one-hot latent that only moves by snapping) rather than letting every trit
+be learned, which the fixed structure buys back only as hard-decision error correction.
+
+### The latent-free trit head (`ternlf:R`)
+
+`ternlr` learns its trits the BitNet way: a float latent, ternarized in the forward pass, trained by AdamW
+through a straight-through estimator. `ternlf:R` is the same head with this project's training method
+instead: A is stored as int8 trits plus one float per-tensor scale (as a `latent_free` BitLinear in
+`phase0/model.py`), there is no float master copy, and after each AdamW step of the other parameters the trits
+are stepped by the latent-free rule of `phase0/optim.py` (`LatentFree`, ported to JAX in `exp.lf_update`) from
+the gradient w.r.t. the effective weight scale·A: the gradient is normalized by a bias-corrected EMA of its mean
+square (β = 0.99), accumulated per weight as a = (1 − γ) a + γ ĝ, and a trit moves one notch against sign(a)
+where |a| > τ (clipped to ±1; a reset to 0 where it moved). Hyperparameters are the trainer's defaults
+(`phase0/train.py` "ternary-latentfree"): γ = 10⁻² peak on the same warmup-cosine schedule as the AdamW
+learning rate (to 0.1 γ), τ = 0.05, deterministic flips, float32 accumulators; the scale is trained by AdamW
+(not weight-decayed). `--lf_frac F` gives the int8 accumulator with F fractional bits of docs/integer_update.md
+(stochastic rounding; implemented and tested, not run here). Same setup as above (D = 128, V = 4096, 6 M bytes,
+721 steps), no tuning:
+
+| head | rank | seed 0 | seed 1 | mean | vs `ternlr:128` |
+|---|---|---|---|---|---|
+| `lowrank:128` (float A) | 128 | 1.800 | | 1.800 | −0.03 |
+| `ternlr:128` (STE trits) | 128 | 1.833 | 1.826 | 1.830 | |
+| `ternlf:128` (latent-free trits) | 128 | **1.804** | **1.802** | **1.803** | −0.03 |
+| `tied` | 128 | 1.878 | 1.878 | 1.878 | +0.05 |
+
+The latent-free trits moved 178k / 172k of the 524k entries from their initial values (29% zeros at the end,
+the scale grew from 0.07 to 0.165); the trailing eval points were 2.11 / 2.15 (step 200), 1.93 / 1.94 (400),
+1.83 / 1.83 (600).
+
+**Conclusion.** With the project's default hyperparameters and no float latent, the latent-free update beats
+the STE-trained trit head by 0.03 bits per byte on both seeds (four times the seed spread) and reaches the
+float head's number (1.803 vs 1.800). On this head, storing trits plus a one-float accumulator costs nothing
+against the BitNet recipe. Not run yet: `ternlf:45`, the `frac` accumulator, and other γ.
+
+### The latent-free trit embedding (`--emb ternlf:R`), and both tables as trits
+
+The input side with a **learned** latent-free trit code (V x R int8 trits, a scale, a learned R x D matrix; the
+same rule as the head's, `--emb ternlf:R`), every run with a separate float output table (`--head full`); and the
+fully-trit vocabulary interface (trit embedding and trit head). Same setup (D = 128, V = 4096, 6 M bytes, 721
+steps):
+
+| input embedding | output head | seed 0 | seed 1 | mean | vs float tables |
+|---|---|---|---|---|---|
+| learned float table | float table (`full`) | 1.770 | 1.777 | **1.774** | |
+| `ternlf:128` | float table | 1.803 | 1.807 | 1.805 | +0.03 |
+| `ternlf:128` | `ternlf:128` | 1.841 | | 1.841 | +0.07 |
+| fixed `golay:4` (above) | float table | 1.911 | | 1.911 | +0.14 |
+
+The trit embedding moved 228k / 221k of its 524k trits (27% zeros, scale 0.28). So a learned trit code at the
+input costs 0.03 bits per byte against a float table (a fixed code cost 0.14), the trit head costs 0.03 against a
+*direct* float table (`full`, 1.770; the earlier "matches float" compared `ternlf:128` with the factored float
+head `lowrank:128`, 1.800, which is itself 0.03 behind the direct table), and both tables as trits cost 0.07, with
+seed spreads of 0.004-0.007. The whole vocabulary interface of the model can be learned trits for less than a tenth
+of a bit per byte at this scale.
+
+### Porting the latent-free head to the model (`phase0/model.py`)
+
+The `ternlf:R` head and embedding are now options of the MLX model, so the comparison above can be run on the
+real 114M hybrid (the `100m` preset: d 768, 12 layers, V 32k) instead of the JAX proxy:
+
+- `ModelConfig.head`: `tied` (the default: today's behaviour, logits = h Eᵀ), `untied` (a separate float
+  V x D `Linear`), or `lf:R` (`LFHead`: a float `Linear(D, R)` without activation quantization into a
+  `latent_free` `Linear(R, V)`, logits = q(h Wᵀ)(s A)ᵀ with A the V x R trits and s one float; q is the int8
+  per-token activation quantization every BitLinear applies). `ModelConfig.emb`: `table` (the default) or `lf:R`
+  (`TritEmbedding`: V x R latent-free trits `weight` with one `scale` times a learned R x D float `proj`,
+  e_t = (s A)[t] P). Both reuse the storage convention of a `latent_free` `Linear` (`weight` = the trits as a
+  float array, `scale` shape (1,)), so `phase0.optim.LatentFree` steps them with no new optimizer code: the
+  trainer's `make_optimizer` now puts every `latent_free` module's `weight` (BitLinears, `head.codes`, `embed`)
+  under `LatentFree` and the rest under the run's float optimizer, on any run (a float run with an `lf` head
+  gets the `ternary-latentfree` defaults for γ / τ / β). Trits start as `ternary_codes` of a N(0, 1/R) matrix
+  (rows of s·A of norm ≈ 1), `proj` / W at std 0.02 / 1/√D, as in `bytelevel/exp.py`. The trits' gradient is
+  the gradient w.r.t. `weight` (i.e. s × the gradient w.r.t. the effective weight, as for every latent-free
+  BitLinear; the rule normalizes the gradient per tensor, so the factor only matters as s drifts), where
+  `exp.py` divides by s first.
+- `phase0/train.py`: `--head tied|untied|lf:R`, `--emb table|lf:R` (`--emb lf:R` needs an untied or lf head).
+  The start-up line, `config.json` and `summary.json` report the configuration and the parameter / trit
+  counts of the embedding and the head (`emb_params`, `head_params`, `emb_trits`, `head_trits`; a tied head
+  counts 0: it is the table), so tied vs untied vs `lf:R` E is in every run's record. With an `lf` head every
+  `--log-every` line also carries the head trits' zero fraction, how many moved since the start and the scale
+  (`head_zeros`, `head_moved`, `head_scale`; the per-eval `flip_rate` / `zero_frac` now include the head's and
+  embedding's trits).
+- `phase0/lf_head_ref.py`: a numpy reference for the head forward (`lf_head_forward`) and one `LatentFree`
+  step (`lf_step`: normalization, accumulator, `det` / `soft` flips, `zero` / `sub` / `none` resets, the `frac`
+  accumulator), the thing both ports are checked against in `tests/test_lf_head.py`: `exp.lf_update` where
+  jax is installed, the MLX `LFHead` / `TritEmbedding` / `LatentFree` and a smoke-preset `Transformer` with
+  `head="untied"` and `head="lf:32", emb="lf:32"` where MLX runs (skipped on Linux).
+
+The comparison on the Mac, one run per head (the 114M preset, 50 M tokens is the default budget):
+
+```sh
+uv run python -m phase0.train --run ternary-latentfree --head tied   --name lfhead-tied
+uv run python -m phase0.train --run ternary-latentfree --head untied --name lfhead-untied
+uv run python -m phase0.train --run ternary-latentfree --head lf:768 --name lfhead-lf768
+uv run python -m phase0.train --run ternary-latentfree --head lf:768 --emb lf:768 --name lfhead-lf768-emb
+```
+
+Use full rank (R = D = 768): the trained hybrid's E uses all of its rank (below), so a factored code at R < D
+starts from a bottleneck the small proxy never had (there R = D = 128).
+
+GPU runs on the Mac are queued through the `runs/night.log` brackets. The MLX port is the quick comparison;
+**the real target is the integer trainer** (`examples/hybrid_int_train.tern`: the trit update with the finer
+accumulator `frac` F = 5 of `docs/integer_update.md`) on the 32k tied embedding, where the head is the last
+float layer of the hybrid. That port, a V x R trit head stepped by the integer update next to the model's
+other trit matrices, is the follow-up once the MLX numbers say which R (and whether the embedding side too)
+is worth it.
+
+### Not a conversion recipe: a post-hoc trit E on the 114M hybrid
+
+The results above **train** the trit code from scratch with the latent-free rule. Converting a trained float
+E after the fact is a different operation, and it fails. On the 114M hybrid (d 768, 12 layers, V 32k, tied int8
+E), replacing E post hoc, with no training, and measuring held-out loss (nats per token) on the mixed corpus and
+on chat:
+
+| E variant | mix | chat |
+|---|---|---|
+| original int8 E | 2.8129 | 1.9794 |
+| requantized (a control for the swap itself) | 2.8132 | 1.9794 |
+| full rank, ternarized (32k x 768 trits, threshold 0.7) | 3.31 (+0.50) | |
+| rank 512, float factors | 3.1919 (+0.38) | 2.3911 (+0.41) |
+| rank 384, float factors | 3.4916 (+0.68) | 2.7248 (+0.75) |
+| rank 512, ternarized factor | 7.0405 (+4.2) | 6.6446 |
+| rank 384, ternarized factor | 7.5478 (+4.7) | 7.3957 |
+
+- **The trained E uses its full rank**: a float factorization alone costs 0.38-0.68 nats (rank 384 keeps 85% of
+  E's energy). What bounds a factorization is the hidden width D, not the vocabulary: E is V x D, so rank 384 is
+  half of the possible 768, and in the proxy above R = D = 128 was full rank. So a trit E for the hybrid should
+  be **full rank**, not factored.
+- **Ternarizing a low-rank factor after training destroys the model** (+4.2 to +4.7 nats, near no information),
+  as post-hoc quantization without training in the loop generally does (it is why BitNet trains with it).
+- **Full-rank post-hoc ternarization costs +0.50 nats**: not small, but far from destroyed, which makes a
+  **recovery fine-tune** worth trying: start from the ternarized E and train it (and the model) with the
+  latent-free rule for a short phase. That, and a trit E learned from scratch at full rank (first on a d192 /
+  d384 proxy against the tied float E), are the two experiments; neither is run yet.
+
+The small-scale results in this document are evidence that a trit vocabulary table **can be learned**; they say
+nothing about converting one.
+
 ## RePR: PMI-factorizing patch representations (`bytelevel/repr.py`)
 
 Can a patch representation trained the way RePR trains image tokenizers (Baade et al., *Generative

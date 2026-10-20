@@ -3,7 +3,7 @@
 
     uv run python scripts/tfront_corpus.py           # build tern/tc natively, then compare on the whole corpus
     uv run python scripts/tfront_corpus.py -v        # list every difference in full
-    uv run python scripts/tfront_corpus.py --exe build/ternc --no-snippets
+    uv run python scripts/tfront_corpus.py --exe build/ternc/bin/ternc --no-snippets
 
 Inputs: every examples/**/*.tern, tern/std/*.tern, tests/**/*.tern and ```tern block of docs/LANGUAGE.md (as files
 in their directory: imports resolve next to them), and the string literals of tests/*.py that tern/parser.py

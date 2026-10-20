@@ -286,7 +286,7 @@ def test_interpreter(tmp_path, tc, sdk):
 
 def test_tc_compiles_link(tmp_path, tc):
     """tc (compiled) compiles the linker to compiler.py's assembly (so it still compiles itself)."""
-    for name in ("link.tern", "sha256.tern"):
+    for name in ("link.tern", "ar.tern", "sha256.tern"):
         (tmp_path / name).write_text((ROOT / "tern" / "tc" / name).read_text())
     path = tmp_path / "drv.tern"
     path.write_text('import link\nprint(link.link(args()[0], [args()[1]], ["-lSystem"], args()[2], ""))\n')

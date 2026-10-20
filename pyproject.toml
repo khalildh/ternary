@@ -22,3 +22,4 @@ dev = [
 [tool.pytest.ini_options]
 pythonpath = ["."]
 addopts = "-n auto"  # parallel (pytest-xdist); use -n0 to debug a single test
+markers = ["real_checkpoint: loads a trained model from runs/ (slow, GPU); skipped unless TERN_REAL_CKPT=1"]

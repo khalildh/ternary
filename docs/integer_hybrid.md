@@ -10,7 +10,7 @@ reproduces; this one answers whether the hybrid trains without floats, and how c
 |---|---|
 | the spec (numpy, exact) | `tern/intref_hybrid.py` (formats, ops, `Trainer`; CLI `steps`); the rule: `tern/intref_params.py` (`srm`) |
 | tern: the model, tensor code (CPU path) and the GPU path's host code | `examples/hybrid_int_model.tern` |
-| tern: gpu kernels (GPU path) | `examples/hybrid_int_kernels.tern` (35 kernels; 3 more for decoding) |
+| tern: gpu kernels (GPU path) | `examples/hybrid_int_kernels.tern` (36 kernels; 3 more for decoding) |
 | tern: the rule | `examples/int_params.tern` (`embed16m`, `update_m`) |
 | tern: driver (steps / train, checkpoints, resume) | `examples/hybrid_int_train.tern` |
 | one-step gradient comparison with MLX | `triadic/hybrid_int_compare.py` |
@@ -136,6 +136,69 @@ the chat read KVQ from the checkpoint's `cfg.npy`, so ternary checkpoints keep w
 `TERN_DEVICE=auto` (the default) or `gpu` runs the step's gpu kernels, one GPU batch per step; `cpu` runs the tensor
 code. Every path computes the same integers.
 
+### Long windows: `attn=recompute`, `rope=yarn`
+
+Windows up to T = 8192 train exactly (N = B·T ≤ 16384; the bounds below: dK̂'s column sums are the one integer that
+needed a change, exact blocks of 1024 queries). Two options make them practical, both off by default (the default
+step is unchanged bit for bit):
+
+- `attn=recompute` (GPU; `attn_chunk=N`, a multiple of 32 up to 1024, default: the largest that keeps the chunk's
+  scratch at 2^25 elements): no T × T tensor is kept between the forward and the backward. The forward runs the
+  attention by chunks of TC query rows (rows r0 .. r0 + TC − 1 against keys ≤ r0 + TC − 1: `attn_s`, `softmax`,
+  `attn_v`, the stored kernels with a row offset) and keeps only each row's maximum m and sum Ss (`softmax` mode 1:
+  16 bytes per row and head per layer). The backward, per chunk: the scores again (`attn_s`), P from the kept m and Ss
+  in one pass (`softmax` mode 2: ((iexp(S − m) << 15) + Ss/2) // Ss, the forward's integers), dP (`attn_s` mode 1),
+  rd and dS' (`dsoft`), the chunk's rows of dQ (`attn_r` mode 1, complete: a row's keys are all in the chunk's
+  columns), and the chunk's parts of dK̂ and dV̂ (`attn_r` modes 2 / 3 with `accm` = 1: hi = sum >> sh and lo = sum &
+  (2^sh − 1) added into int64 buffers), rounded and saturated once by `attn_fin`. The integers are the stored
+  attention's (S is the same expression, P is computed from the same m and Ss, every sum is exact and order-free; the
+  spec's `Trainer(attn="recompute")` and `attn_bwd_recompute`). Cost: one more score pass and one softmax pass per
+  layer. Memory: B·H·TC·T·24 bytes of scratch (S, P, dP, dS' of one chunk; ≤ 805 MB with the default chunk) plus 32·N·D
+  bytes for the dK̂ / dV̂ parts, instead of B·H·T²·4 bytes of P per layer plus B·H·T²·20 of scratch (at d768 B 4 T 1024:
+  2.3 GB → 0.9 GB; at T 4096 B 1 9 GB → 0.9 GB). The CPU path (tensor code) always stores P (same integers).
+- `rope=yarn [yarn=L] [yarn_base=T0]`: YaRN's RoPE tables for the target length L (default: the window `seq`) of a
+  model trained on T0 positions (default: the `from=` checkpoint's window), the decoder's tables bit for bit
+  (`tern/intref_hybrid.py` `rope_tables`, `examples/hybrid_int_model.tern` `rope_for`; [long_context.md](long_context.md)):
+  q's table (the angles with the attention temperature (0.1 ln s + 1)²) rotates q in the forward and dq in the
+  backward (`rope_bwd`'s `tabq`), k's (plain magnitude) k and dk. The run keeps [T0, L] in `RUN/rope.npy`: a resume,
+  `eval` and the decoder (`hybrid_int_gen` reads the checkpoint's or its run's `rope.npy`: YaRN for L over T0 by
+  default, `rope=plain` to override) use the same tables; `rope=plain` on a resume drops it.
+
+`eval STATE seq=T batch=B` evaluates other windows (with `rope=yarn`: YaRN over the checkpoint's window). Tests
+(`tests/test_hybrid_long.py`): the bounds and `rshr_sum` (a column sum past 2^63, exact); `Trainer(attn="recompute")` ==
+stored over 3 steps (every state array; chunks of 16-256 rows, T 40, 100, 1100); `attn_bwd_recompute` == `attn_bwd` on
+random rows (chunks of 1-256); the trainer's YaRN tables == the decoder's; in the interpreter (the kernels' simulation:
+races, divergent barriers, the matrix units' exactness) recompute in 2-4 chunks, YaRN on both paths, T 1100 stored (the
+folds) and recomputed; compiled CPU and GPU == the spec (chunks of 32, auto, T 1100 stored / recomputed / CPU, DH 96 at
+T 2048 with YaRN for 8192 over 1024, YaRN on the CPU); `train` with `from=` + `seq=64 rope=yarn attn=recompute`
+stopped and resumed == not stopped (checkpoints byte for byte), `eval` == the logged val loss, and the decoder on the
+fine-tuned checkpoint (its `rope.npy`) == the reference decoder with `yarn_t0` == the trainer's forward. By hand on
+`runs/mix-d768-l12-v3-decay100m/step_268556`: 2 steps at T 1024 (B 1), stored vs recompute in 4 chunks: all 419
+checkpoint files byte for byte.
+
+Speed and memory (d768 L12 from `runs/mix-d768-l12-v3-decay100m/step_268556`, `from=` with `lr=268435 sched=wsd
+decay=0.2`, 400k tokens on `data/longdoc` (books); M4 Pro, every timed interval with no other GPU job bracketed in
+runs/night.log, the median of the 10-step intervals without a checkpoint; memory: the GC heap's high-water mark
+(`TERN_GC_STATS=1`, every tensor, the GPU's buffers included), the process's own footprint adds ~1-3 GB; val: the first
+65536 tokens of `data/longdoc/valid.bin` in windows of T, at the run's middle and end, and of the base checkpoint
+without training (plain RoPE at 1024, YaRN for T over 1024 past it)):
+
+| T × B | attention, RoPE | tokens/s | heap high-water | val: base → step 49 → step 98 |
+|---|---|---|---|---|
+| 1024 × 4 | stored, plain | 4154 | 6.7 GB | 3.746 → 3.783 → 3.776 |
+| 1024 × 4 | recompute (one chunk of 1024), plain | 3946 (−5 %) | 5.4 GB | the same, bit for bit |
+| 2048 × 2 | recompute, YaRN 2048 | 2917 | 5.5 GB | 3.733 → 3.761 → 3.759 |
+| 4096 × 1 | recompute, YaRN 4096 | 1921 | 5.8 GB | 3.761 → 3.759 → 3.749 |
+| 4096 × 1 | the same with `from_opt=1` (the checkpoint's momentum and normalizers) | 1917 | 5.8 GB | 3.761 → **3.731 → 3.721** |
+| 4096 × 2 | recompute, YaRN 4096 (2 steps) | — | 8.2 GB | — |
+| 8192 × 1 | recompute, YaRN 8192 (49 steps of 8192) | 1132 | 8.5 GB | 3.844 → 3.746 (step 25) → 3.741 |
+
+The stored attention at 4096 × 1 would hold ~9 GB more (P 6.4 GB, scratch 2.7 GB; not run), at 4096 × 4 ~36 GB more.
+Per token the attention grows with T (the causal triangle), the rest of the step does not: 4096 runs at 0.46× the speed
+of 1024, 8192 at 0.27×. A fresh optimizer (`from=` alone) first costs loss (every run's step-49 val is above the
+base's at T ≤ 2048); `from_opt=1` keeps the checkpoint's optimizer state and the loss goes down from the start. At 8192
+YaRN without training costs 0.1 nat at these lengths and 400k tokens recover it.
+
 ## Formats
 
 Notation: Qf = value · 2^f; `rshr(v, s)` = (v + 2^(s−1)) >> s (floor shift, ties up); satc = symmetric saturation to
@@ -172,14 +235,38 @@ Notation: Qf = value · 2^f; `rshr(v, s)` = (v + 2^(s−1)) >> s (floor shift, t
 | clipping | S2 = Σ_mats (ΣG²) >> 24 + Σ_gains (ΣG²) >> 32 (exact, Q8 units of the sum loss), gmul = ⌊N·2^8·2^16/√S2⌋ when S2 > (N·2^8)² | MLX's clip_grad_norm(1.0) of the mean loss |
 
 Bounds (asserted in the spec, `tern/intref_hybrid.Cfg`, with the proofs; the model refuses other shapes; counted where
-saturation is possible): D ≤ 1024, F ≤ 90, T ≤ 1024, N ≤ 2^14, V ≤ 2^15, DH ≤ 128; every product of the step stays below
+saturation is possible): D ≤ 1024, F ≤ 90, T ≤ 8192, N ≤ 2^14, V ≤ 2^15, DH ≤ 128; every product of the step stays below
 2^63 given the clamps above and e < 2^29 (rows of |w| < 16, checked at every update). Every int8 × int8 product sums at
 most 1024 terms per float accumulator on the matrix units (|·| < 2^24, exact) before it is added into int32 accumulators;
 int32 sums are exact for K < 2^17 (the head's dX sums V = 2^15 terms). The cube's int16 pair code runs as two int8 limbs:
-a 2-way K split (hi, lo) into int32 partials combined as 128·hi + lo in int64. The attention's sums over T keys are
-bounded by the rows' probability mass (Σ_j p_j ≤ 2^15 + T/2), so O and dQ do not grow with T; dK̂ (a column sum of dS'·q)
-does: ≤ 2^62 at T = 1024. With Q15 probabilities a uniform row over 1024 keys has p = 32 ± ½ per key: that rounding moves
-O by about the int8 quantization of O that follows.
+a 2-way K split (hi, lo) into int32 partials combined as 128·hi + lo in int64. The attention's bounds that depend on T
+(until 2026-10 `Cfg` stopped at T = 1024; "Long windows" below):
+
+| integer | bound | at T = 1024 | at T = 8192 |
+|---|---|---|---|
+| Σ_j iexp(S_j − m) (the softmax's sum Ss) | 2^30·T | 2^40 | 2^43 |
+| (e << 15) + Ss/2 before the exact division | 2^45 + 2^30·T/2 | < 2^46 | < 2^46 |
+| a row's probability mass Σ_j p_j (rounding: ±½ per key) | 2^15 + T/2 | 2^15.04 | 2^15.17 |
+| O = Σ_j p_j v̂_j (|v̂| ≤ 2^20) | (2^15 + T/2)·2^20 | 2^35.1 | 2^35.2 |
+| rd = Σ_j p_j dP_j (dP satc'd to 2^31) | 2^31·(2^15 + T/2) | 2^46.1 | 2^46.2 |
+| dS = rshr(p (dP − rd), 15), per element | 2^15·2^32.1 / 2^15 | 2^32.1 | 2^32.1 |
+| dQ = Σ_j dS'_ij k̂_j (the row's mass again) | (2^32.1/√DH + T)·2^20 | < 2^53 | < 2^53 |
+| dV̂ = Σ_i p_ij dO_i (a column: no mass bound) | 2^15·2^31·T | 2^56 | 2^59 |
+| **dK̂ = Σ_i dS'_ij q_i** (a column) | 2^52.1·T/√DH | 2^62 (any DH ≥ 2) | **past 2^63 for DH < 19** |
+| attn_r's int32 slices, the 11-bit pieces on the matrix units | per slice of 32 terms (by their values) | any T | any T |
+| the counted clamps (q, k after RoPE; O; dP, dQ, dK̂, dV̂ satc) | count elements | — | — |
+
+dK̂ is the only sum past int64, so it is summed in **exact blocks**: the queries i in blocks of at most 1024 (each
+block's int64 partial P_b < 2^62 at any DH ≥ 2), combined as rshr(Σ_b P_b, 12) = Σ_b (P_b >> 12) + ((Σ_b (P_b & 4095) +
+2048) >> 12) — the true rshr of the sum (`tern/intref_hybrid.py` `rshr_sum`, `colsum_dk`); one block is rshr(P, 12),
+so T ≤ 1024 computes exactly what it did. The GPU's `attn_r` folds its int64 sums into (hi, lo) the same way every 1024
+terms (every mode: a fold never changes a sum that fits), the tensor code sums 1024-row blocks past T = 1024, and the
+recomputed attention adds each query chunk's part (`attn_fin`). No other shift or format changes with T.
+The Q15 probabilities: a uniform row over T keys has p = 2^15/T ± ½ per key (32 at 1024, 8 at 4096, 4 at 8192) and a key
+below 2^-16 rounds to 0, so the rounding moves O by about 2^-15·√(T/12)·|v|: ~0.9 % of a uniform row's |O| (~|v|/√T) at
+1024 (about the int8 quantization of O that follows), ~3.6 % at 4096, ~7 % at 8192. Peaked rows (most heads) lose far
+less, and the decoder computes these same Q15 integers at any length (its YaRN runs hold the trained-range loss to 8192
+positions, below), so the format is kept: a finer probability for long windows would change the decoder's integers too.
 With CQ ≤ 45 the pair code runs in one pass: terms \|xy·C8\| ≤ 2025·127 < 2^18, flushed every 64 terms (< 2^24),
 int32 sums of at most 8192 terms (< 2^31: F² ≤ 8100, d768 F80: 6400; the dC GEMM's K split covers ≤ 8192 tokens). CQ
 enters the bounds through the units: ac ≤ 2^32/CQ, a_xy ≤ 2^40/CQ², so the cube's row factor a'·e < 2^63 needs CQ ≥ 30
@@ -302,7 +389,7 @@ with trit q runs the 5-dispatch `pf_*` attention instead of `dn_attn` / `attn_sp
 passes, int128 sums for the normalizers), the RMSNorm forward / backward, attention softmax and cross-entropy as in
 `examples/int_tensor.tern`.
 
-**GPU**: 35 gpu kernels; a step is one GPU batch: forward, backward and the whole rule, with no CPU work in between
+**GPU**: 36 gpu kernels; a step is one GPU batch: forward, backward and the whole rule, with no CPU work in between
 (the rows' 128-bit sums of squares, the clipping factor, every row's normalizer with the int128 running mean square
 kept on the GPU as two int64 limbs, the update one threadgroup per row; the host only folds each tensor's step count
 and reads gmul and the clip count after the batch). The driver reads the next batch's windows while the GPU runs the
@@ -312,7 +399,8 @@ step:
   memory as halves, 64 × 64 tiles of 4 simdgroups, K slices of 32, float accumulators flushed into int32 every 1024
   terms; epilogues: raw / K-split partials, the forward rescale (+ residual), the dX rescale.
 - attention: tiled scores and P·v̂ (int64 sums), a row softmax with iexp and exact division, the backward as dP,
-  the softmax backward, and three tiled products (dQ, dK̂, dV̂).
+  the softmax backward, and three tiled products (dQ, dK̂, dV̂); with `attn=recompute` the same kernels by chunks of query
+  rows, the softmax keeping / reading each row's m and Ss, and `attn_fin` rounding dK̂ / dV̂ ("Long windows").
 - norms (one simdgroup per row, `tern/gpu/iops.tern`'s algorithm), RoPE + ternary K / V, codes, the pair code (limbs or one pass),
   the cube's epilogue, cross-entropy (a threadgroup per row), the error quantizers (dX per row; dW per output
   channel in three passes), the dW rescale, column sums, the embedding scatter, the rule (`rowsq`, `rclip`, `rnorm`,
@@ -596,18 +684,9 @@ Decode past 1024 positions (`attn_split`) keeps its stored scores: a step's scor
 (4 MB per layer at 8192 positions, ~2 % of a step), while recomputing them means reading the cache's keys (DH bytes
 per head and position, 12x the scores) twice more per layer, so the split step would get slower.
 
-Training (estimate, not implemented): the trainer's forward stores per layer P (int32, B H T T, for the backward) and
-shares S (int64), DPS (int32) and DS (int64) of B H T T across layers. At d768 L12 H8, B 4, T 1024 that is 134 MB
-of P per layer (1.6 GB for 12) plus 0.67 GB of scratch, and per step ~28 GB of traffic over them (S, P written and read
-in the forward; P read three times, DPS and DS written and read in the backward), ~0.1 s of a ~1 s step at the
-GPU's ~270 GB/s. A recomputing version keeps only m and Ss per row (512 KB per layer): the backward recomputes S
-and p by tiles, needs rd = Σ_j p_j dP_j per row first (a pass recomputing S, p and dP = dO·v̂), then dS by tiles
-into dQ (by rows) and into dK, dV (by columns: a second traversal, the int32 atomics can't hold the int64 sums),
-so three to four recomputations of S and two of dP per step: at T = 1024 it saves ~2.3 GB and at most ~10 % of the
-step, likely less after the extra matrix work. At T = 4096 (the same tokens per step, B = 1) P alone is 537 MB per
-layer (6.4 GB) and the scratch 2.7 GB, ~9 GB with ~110 GB of traffic per step (~0.4 s), and at B = 4 36 GB, which
-doesn't fit the machine's 24 GB: there the recomputation is what makes the length trainable at all (the forward's
-bounds hold: dK^ ≤ 2^59 at T = 4096 and DH 96; `Cfg`'s T ≤ 1024 assert would move).
+Training: the stored attention keeps per layer P (int32, B H T T) and shares S (int64), DPS (int32) and DS (int64) of
+B H T T across layers (at d768 B 4 T 1024: 1.6 GB of P plus 0.67 GB); the trainer's `attn=recompute` keeps only each
+row's m and Ss and recomputes the probabilities in the backward by chunks of query rows ("Long windows" above).
 
 **KV cache per token** (all 4 layers, one sequence; the 10M checkpoints are KVQ 1; with KVQ 4 the int8 storage is
 the same and packed levels take 4 bits):

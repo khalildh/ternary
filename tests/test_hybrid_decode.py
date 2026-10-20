@@ -250,6 +250,7 @@ REAL = RUNS / "mix-d768-l12-v3-decay100m" / "step_268556"
 
 # a real checkpoint (d768, V 32768; skipped without it): score= over 300 positions == ref_logprobs on the same
 # decoder's logits (check=), plain RoPE and YaRN
+@pytest.mark.real_checkpoint
 @pytest.mark.parametrize("rope", ["plain", "yarn"])
 def test_score_real(exe, tmp_path, rope):
     if not REAL.exists():

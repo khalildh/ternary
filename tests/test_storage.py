@@ -134,6 +134,7 @@ def test_load_trits_t5_and_save_trits(tmp_path):
 # ------------------------------------------------------------ real checkpoint
 
 
+@pytest.mark.real_checkpoint
 @pytest.mark.skipif(not CHECKPOINT.exists(), reason="trained checkpoint not available")
 def test_checkpoint_layers_roundtrip():
     import json

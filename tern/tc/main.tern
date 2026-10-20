@@ -1,14 +1,20 @@
 # The tern compiler in tern (docs/selfhost.md, track 3): type checker and ARM64 code generator.
 #
+# As ternc (docs/ternc.md, tern/tc/driver.tern), from source to a signed executable in one step:
+#
+#   ternc prog.tern [-o out] [-S] [-c] [--run] [-- args...]
+#
+# Below: the modes the tests and the bootstrap use, each a step of that.
+#
 #   uv run python -m tern.astdump prog.tern --linked > prog.ast
 #   uv run python -m tern tern/tc/main.tern prog.ast PATH CWD [ROOT] > prog.s
 #
 # Or from source, with no Python (the front end in tern: tern/tc/front.tern parses, links and checks):
 #
-#   build/ternc prog.tern [CWD [ROOT]] > prog.s     # the same text as `python -m tern.compiler -S prog.tern`
-#   build/ternc prog.tern [CWD [ROOT]] --linked     # the text of `python -m tern.astdump prog.tern --linked`
+#   tc prog.tern CWD [ROOT] > prog.s     # the same text as `python -m tern.compiler -S prog.tern`
+#   tc prog.tern CWD [ROOT] --linked     # the text of `python -m tern.astdump prog.tern --linked`
 #
-# (prog.tern is PATH as well; CWD defaults to $PWD; errors are `ERROR <message>` as below.)
+# (prog.tern is PATH as well; errors are `ERROR <message>` as below. `tc prog.tern` alone is ternc's.)
 #
 # PATH: the program's file as the compiler names it in its debug info (absolute), CWD: the
 # directory relative names resolve against (tern/std/*.tern, <prelude>), ROOT: the repository (for
@@ -27,8 +33,8 @@
 # `ERROR <file>:<line>: <message>` (exit 1).
 #
 # Linking (tern/tc/link.tern, docs/selfhost.md track 5):
-#   --link out in.o... [-framework X] [-lX] [--sdk DIR] [--minos VERSION]
-# writes the signed arm64 macOS executable linked from the objects against the SDK's dylibs (DIR: the SDK, default
+#   --link out in.o... [lib.a...] [-framework X] [-lX] [x.dylib] [--sdk DIR] [--minos VERSION]
+# writes the signed arm64 macOS executable linked from the objects (and archives' objects) against the SDK's dylibs (DIR: the SDK, default
 # $SDKROOT or the Xcode / command line tools one; VERSION: default the first object's), or prints `ERROR <message>`
 # (exit 1).
 #
@@ -42,16 +48,18 @@ import ast
 import front
 import types
 import check
+import driver
 import gen
 import link
 import sexpr
 import x86
 from sexpr import SX, SList, SNil
 
+let given = args()
+if driver.wanted(given) { exit(driver.main(given)) }
 let argv: list[str] = []
 let want_x86 = false
 let want_linked = false
-let given = args()
 for i in 0..len(given) {
     if i > 0 && given[i] == "--x86" {
         want_x86 = true
@@ -92,7 +100,7 @@ if argv[0] == "--link" {
             if a == "--sdk" { sdk = argv[k + 1] }
             if a == "--minos" { minos = argv[k + 1] }
             k = k + 1
-        } else if starts_with(a, "-l") {
+        } else if starts_with(a, "-l") || ends_with(a, ".dylib") {
             push(libs, a)
         } else {
             push(objs, a)
