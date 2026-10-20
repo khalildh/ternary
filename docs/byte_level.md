@@ -380,3 +380,51 @@ the scale grew from 0.07 to 0.165); the trailing eval points were 2.11 / 2.15 (s
 the STE-trained trit head by 0.03 bits per byte on both seeds (four times the seed spread) and reaches the
 float head's number (1.803 vs 1.800). On this head, storing trits plus a one-float accumulator costs nothing
 against the BitNet recipe. Not run yet: `ternlf:45`, the `frac` accumulator, and other γ.
+
+### Porting the latent-free head to the model (`phase0/model.py`)
+
+The `ternlf:R` head and embedding are now options of the MLX model, so the comparison above can be run on the
+real 114M hybrid (the `100m` preset: d 768, 12 layers, V 32k) instead of the JAX proxy:
+
+- `ModelConfig.head`: `tied` (the default: today's behaviour, logits = h Eᵀ), `untied` (a separate float
+  V x D `Linear`), or `lf:R` (`LFHead`: a float `Linear(D, R)` without activation quantization into a
+  `latent_free` `Linear(R, V)`, logits = q(h Wᵀ)(s A)ᵀ with A the V x R trits and s one float; q is the int8
+  per-token activation quantization every BitLinear applies). `ModelConfig.emb`: `table` (the default) or `lf:R`
+  (`TritEmbedding`: V x R latent-free trits `weight` with one `scale` times a learned R x D float `proj`,
+  e_t = (s A)[t] P). Both reuse the storage convention of a `latent_free` `Linear` (`weight` = the trits as a
+  float array, `scale` shape (1,)), so `phase0.optim.LatentFree` steps them with no new optimizer code: the
+  trainer's `make_optimizer` now puts every `latent_free` module's `weight` (BitLinears, `head.codes`, `embed`)
+  under `LatentFree` and the rest under the run's float optimizer, on any run (a float run with an `lf` head
+  gets the `ternary-latentfree` defaults for γ / τ / β). Trits start as `ternary_codes` of a N(0, 1/R) matrix
+  (rows of s·A of norm ≈ 1), `proj` / W at std 0.02 / 1/√D, as in `bytelevel/exp.py`. The trits' gradient is
+  the gradient w.r.t. `weight` (i.e. s × the gradient w.r.t. the effective weight, as for every latent-free
+  BitLinear; the rule normalizes the gradient per tensor, so the factor only matters as s drifts), where
+  `exp.py` divides by s first.
+- `phase0/train.py`: `--head tied|untied|lf:R`, `--emb table|lf:R` (`--emb lf:R` needs an untied or lf head).
+  The start-up line, `config.json` and `summary.json` report the configuration and the parameter / trit
+  counts of the embedding and the head (`emb_params`, `head_params`, `emb_trits`, `head_trits`; a tied head
+  counts 0: it is the table), so tied vs untied vs `lf:R` E is in every run's record. With an `lf` head every
+  `--log-every` line also carries the head trits' zero fraction, how many moved since the start and the scale
+  (`head_zeros`, `head_moved`, `head_scale`; the per-eval `flip_rate` / `zero_frac` now include the head's and
+  embedding's trits).
+- `phase0/lf_head_ref.py`: a numpy reference for the head forward (`lf_head_forward`) and one `LatentFree`
+  step (`lf_step`: normalization, accumulator, `det` / `soft` flips, `zero` / `sub` / `none` resets, the `frac`
+  accumulator), the thing both ports are checked against in `tests/test_lf_head.py`: `exp.lf_update` where
+  jax is installed, the MLX `LFHead` / `TritEmbedding` / `LatentFree` and a smoke-preset `Transformer` with
+  `head="untied"` and `head="lf:32", emb="lf:32"` where MLX runs (skipped on Linux).
+
+The comparison on the Mac, one run per head (the 114M preset, 50 M tokens is the default budget):
+
+```sh
+uv run python -m phase0.train --run ternary-latentfree --head tied   --name lfhead-tied
+uv run python -m phase0.train --run ternary-latentfree --head untied --name lfhead-untied
+uv run python -m phase0.train --run ternary-latentfree --head lf:384 --name lfhead-lf384
+uv run python -m phase0.train --run ternary-latentfree --head lf:384 --emb lf:384 --name lfhead-lf384-emb
+```
+
+GPU runs on the Mac are queued through the `runs/night.log` brackets. The MLX port is the quick comparison;
+**the real target is the integer trainer** (`examples/hybrid_int_train.tern`: the trit update with the finer
+accumulator `frac` F = 5 of `docs/integer_update.md`) on the 32k tied embedding, where the head is the last
+float layer of the hybrid. That port, a V x R trit head stepped by the integer update next to the model's
+other trit matrices, is the follow-up once the MLX numbers say which R (and whether the embedding side too)
+is worth it.
