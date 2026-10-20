@@ -26,6 +26,12 @@
 # VERSION: LC_BUILD_VERSION's minimum macOS, default $MACOSX_DEPLOYMENT_TARGET or 26.0), or prints
 # `ERROR <file>:<line>: <message>` (exit 1).
 #
+# Linking (tern/tc/link.tern, docs/selfhost.md track 5):
+#   --link out in.o... [-framework X] [-lX] [--sdk DIR] [--minos VERSION]
+# writes the signed arm64 macOS executable linked from the objects against the SDK's dylibs (DIR: the SDK, default
+# $SDKROOT or the Xcode / command line tools one; VERSION: default the first object's), or prints `ERROR <message>`
+# (exit 1).
+#
 # Test modes, with a mode word for PATH:
 #   prog.ast --types CWD [ROOT]    the type of every typed node (line:col kind type)
 #   prog.ast --reader              SAME if the tern compiler's reader (ast.read_sx) gives the same tree as
@@ -37,6 +43,7 @@ import front
 import types
 import check
 import gen
+import link
 import sexpr
 import x86
 from sexpr import SX, SList, SNil
@@ -70,6 +77,37 @@ if argv[0] == "--asm" {
         exit(1)
     }
     write_bytes(argv[2], obj)
+    exit(0)
+}
+if argv[0] == "--link" {
+    let objs: list[str] = []
+    let libs: list[str] = []
+    let sdk = env("SDKROOT")
+    let minos = ""
+    let k = 2
+    while k < len(argv) {
+        let a = argv[k]
+        if (a == "-framework" || a == "--sdk" || a == "--minos") && k + 1 < len(argv) {
+            if a == "-framework" { push(libs, "-framework " + argv[k + 1]) }
+            if a == "--sdk" { sdk = argv[k + 1] }
+            if a == "--minos" { minos = argv[k + 1] }
+            k = k + 1
+        } else if starts_with(a, "-l") {
+            push(libs, a)
+        } else {
+            push(objs, a)
+        }
+        k = k + 1
+    }
+    if sdk == "" {
+        sdk = "/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk"
+        if -file_exists(sdk) { sdk = "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk" }
+    }
+    let e = link.link(argv[1], objs, libs, sdk, minos)
+    if e != "" {
+        print("ERROR " + e)
+        exit(1)
+    }
     exit(0)
 }
 let from_source = ends_with(argv[0], ".tern")

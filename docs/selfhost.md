@@ -2,7 +2,7 @@
 
 tern starts in Python: the lexer, parser, tree-walking interpreter (the reference semantics) and the ARM64
 compiler are Python (`tern/*.py`). The C / Objective-C runtime stays native, and the standard library is already
-tern (`tern/std/*.tern`). This document tracks moving the rest into tern, in four tracks:
+tern (`tern/std/*.tern`). This document tracks moving the rest into tern, in five tracks:
 
 1. **The prover and the rewrite pass in tern** (done, below). `theorem` checking and the compiler's rule pass
    reimplemented normal forms and rule checking that `tern/std/sym.tern` already has. They moved to tern
@@ -15,7 +15,9 @@ tern (`tern/std/*.tern`). This document tracks moving the rest into tern, in fou
    its front end in tern (parsing, linking, the static checks) it goes from `.tern` source to assembly
    without Python.
 4. **The assembler in tern** (below). The compilers' ARM64 assembly to a Mach-O object file, byte-identical to
-   `clang -c`'s, so clang is no longer needed to assemble (it still links, and builds the C runtime).
+   `clang -c`'s, so clang is no longer needed to assemble.
+5. **The linker in tern** (below). Objects (tern's and the C runtime's) to a signed macOS executable, so clang
+   is no longer needed to link either; it still builds the C runtime's objects.
 
 The Python interpreter stays as the reference semantics and the bootstrap.
 
@@ -428,6 +430,10 @@ With tensors and gpu kernels as well (tc 21,300 lines, from 17,500), under load 
 stages 1 and 2 73 s and 62 s, stage 3 41 s (48 / 47 / 36 s at load 6, before the prover and equations).
 Run in the interpreter, the same work takes 10 minutes or more.
 
+`--tasm` assembles the stages with tern's assembler (track 4) and `--tlink` links them with tern's linker
+(track 5): with both, tc1 is built with no clang step after the C runtime's objects, and tc1 links itself
+again from stage 2's object into the same executable.
+
 By hand (on a Mac):
 
 1. Compile the compiler in tern with the Python compiler: `uv run python -m tern.compiler
@@ -452,8 +458,8 @@ By hand (on a Mac):
   tern front end's now.
 - The rule pass (`TERN_RULES`, track 1) is not looked at (its default is assumed); `TERN_FUSE=0` and
   `TERN_FZK=0` are read at compile time as compiler.py does.
-- Linking stays outside (clang's ld64, and clang builds the C runtime); assembling can be tern's (track 4,
-  `scripts/bootstrap.py --tasm`).
+- clang builds the C runtime's objects; assembling and linking can be tern's (tracks 4 and 5,
+  `scripts/bootstrap.py --tasm --tlink`). compiler.py's `build()` still assembles and links with clang.
 - Speed in the interpreter (the corpus test keeps to small programs).
 
 ## Track 4: the assembler (`tern/tc/asm.tern`)
@@ -552,15 +558,134 @@ lines in 8 s, loading tc's modules included).
 
 ### What's left
 
-- **Linking** (the next step, not this track): an executable for macOS needs what ld64 adds: `__PAGEZERO`,
-  `__TEXT` / `__DATA_CONST` / `__DATA` / `__LINKEDIT` segments with page alignment, LC_MAIN, LC_LOAD_DYLINKER,
-  LC_LOAD_DYLIB for libSystem and the frameworks (Metal, Foundation), stubs and GOT entries for the BRANCH26 /
-  PAGE21 references to dylib symbols, chained fixups (LC_DYLD_CHAINED_FIXUPS: rebases for the UNSIGNED pointers,
-  binds for imports), the export trie, LC_UUID, LC_BUILD_VERSION, and an ad-hoc code signature (arm64 macOS
-  refuses unsigned binaries). The C runtime objects are clang's (`compiler.runtime_object`), so a linker in tern
-  links them as inputs: it must also handle what clang's C objects use and tern's assembly never emits
-  (`rt.c`'s object: GOT_LOAD_PAGE21 / PAGEOFF12 and TLVP_LOAD relocations, thread-local `__thread_vars` /
-  `__thread_bss`, zerofill `__bss`, `__mod_init_func`, literal sections, `__LD,__compact_unwind` to turn into
-  `__unwind_info`).
+- **Linking**: track 5.
 - A `.subsections_via_symbols` input, zerofill sections, CFI, and `.file` numbers with gaps are refused.
 - ELF / x86-64 (Linux) are not covered: there, the system assembler stays.
+
+## Track 5: the linker (`tern/tc/link.tern`)
+
+`tern/tc/link.tern` links arm64 Mach-O objects (tern's assembler's, and clang's C and Objective-C runtime objects)
+into a macOS executable (MH_EXECUTE, PIE, two-level namespace), against the SDK's dylibs, with a linker-signed
+ad-hoc code signature. The tern compiler's binary does it (`main.tern` imports it):
+
+    build/bootstrap/tc1 --link out a.o b.o ... [-framework X] [-lX] [--sdk DIR] [--minos VERSION]
+
+Libraries are looked up in the SDK (DIR: default `$SDKROOT`, else Xcode's or the command line tools' SDK; Python
+callers pass `xcrun --show-sdk-path`): `-framework X` is `System/Library/Frameworks/X.framework/X.tbd`, `-lX`
+`usr/lib/libX.tbd`. The minimum OS defaults to the first object's. An error is `ERROR <message>` (exit 1, no
+executable): an undefined symbol names the object referring to it, as ld64 does.
+
+### Design
+
+One pass per step, over flat lists (the style of asm.tern):
+
+1. **Read** every object: its sections, symbols (with their resolution to fill in) and, later, its relocations
+   straight from the file's bytes.
+2. **Resolve** symbols: external definitions (a weak one gives way to a strong one; two strong ones are an
+   error), then commons (`int x;` in C: the largest size and alignment, in a `__common` zerofill section), then
+   imports. `_objc_msgSend$sel` references become objc_msgSend stubs.
+3. **Scan** the relocations for what they need: a stub for each import called with BRANCH26, a GOT slot for each
+   GOT_LOAD / TLVP_LOAD / POINTER_TO_GOT target (an import: a bind; a definition: a rebase), and the compact unwind
+   entries' personalities (a GOT slot each).
+4. **Imports** are looked up in the SDK's `.tbd` stubs (TAPI v4 YAML), in command-line order, each library with
+   its re-exported ones (inline documents, as in libSystem's and Accelerate's stubs, or other stubs in the SDK);
+   only the `arm64-macos` export lists count. A symbol found in a re-exported library that a program may link
+   directly (`/usr/lib/x.dylib`, a top-level framework) binds to that library, which is added to the load
+   commands: Foundation brings CoreFoundation and libobjc, as with ld64; one found in a private one
+   (`/usr/lib/system/*`, an umbrella's subframework) binds to the library named on the command line. The stubs
+   rather than a checked-in symbol table: they are what ld64 reads, they cover every library a program names
+   (`extern "m"`, `extern framework`), and nothing goes stale when the runtime or the SDK changes. Reading them
+   costs ~45 ms per link, mostly Foundation's 5.6 MB stub (lines split by the C string builtins; a token is kept
+   only when it names an import).
+5. **Lay out** `__PAGEZERO`; `__TEXT` (the header and load commands, `__text`, `__stubs` (12 bytes: adrp, ldr,
+   br x16), `__objc_stubs` (32 bytes: the selector reference into x1, then objc_msgSend from the GOT), the
+   read-only input sections in input order, `__objc_methname`, `__unwind_info`, `__eh_frame`); `__DATA` (`__got`,
+   the writable input sections, `__objc_selrefs`, `__thread_vars`, then the zerofill sections: `__thread_bss`,
+   `__bss`, `__common`); `__LINKEDIT`. 16 KB pages from 0x100000000. Input sections are concatenated (each at its
+   alignment), nothing is dead-stripped or merged, except the objc image info, kept once.
+6. **Copy and relocate**: BRANCH26 (to the stub of an import), PAGE21 / PAGEOFF12 (the offset scaled by the
+   access size the instruction encodes, 16 for q registers), with ARM64_RELOC_ADDEND, GOT_LOAD and TLVP_LOAD
+   pairs (to the GOT slot: a thread-local variable's descriptor is a rebased slot), UNSIGNED pointers (a rebase,
+   or a bind with its addend for an import; in `__thread_vars`, the variable's offset in the thread's block),
+   SUBTRACTOR / UNSIGNED differences (`__eh_frame`), POINTER_TO_GOT (32-bit, pc-relative: the LSDA type tables of
+   Objective-C exceptions).
+7. **Unwind information**: the `__LD,__compact_unwind` entries become `__unwind_info` (version 1, regular
+   second-level pages of up to 511 entries, a personality array of GOT slot offsets, LSDA descriptors); code
+   without entries (tern's) gets an encoding-0 entry at its section's start, and a DWARF-mode entry the offset of
+   its FDE in `__eh_frame`, found by reading the copied `__eh_frame`'s CIEs and FDEs.
+8. **`__LINKEDIT`**: chained fixups (LC_DYLD_CHAINED_FIXUPS: `DYLD_CHAINED_PTR_64_OFFSET`, a chain per 16 KB
+   page of `__DATA` with 4-byte strides, imports as `DYLD_CHAINED_IMPORT`), the export trie (`__mh_execute_header`
+   and every external definition), the symbol table (named locals, external definitions, imports with their
+   library ordinals), the indirect symbols of `__stubs` and `__got` (for `otool -tV`), the strings.
+9. **Load commands**: LC_SEGMENT_64 ×4, LC_DYLD_CHAINED_FIXUPS, LC_DYLD_EXPORTS_TRIE, LC_SYMTAB, LC_DYSYMTAB,
+   LC_LOAD_DYLINKER, LC_UUID, LC_BUILD_VERSION (the SDK version from its `SDKSettings.json`), LC_MAIN, an
+   LC_LOAD_DYLIB per library (versions from the stubs), LC_CODE_SIGNATURE. The header's flags are ld64's
+   (NOUNDEFS, DYLDLINK, TWOLEVEL, PIE, and HAS_TLV_DESCRIPTORS when there are thread locals).
+10. **Signature**: a SuperBlob with one CodeDirectory (version 0x20400, flags adhoc | linker-signed, the
+    identifier the file's name, the executable segment `__TEXT`), a SHA-256 per 4 KB page up to the signature.
+    SHA-256 is tern (`tern/tc/sha256.tern`); the pages are hashed in a `parallel for` (the state and the message
+    schedule's window as scalars, since a parallel body allocates nothing). The UUID is the hash of the page
+    hashes, taken with the UUID zero; page 0 is hashed again after it is written. So the output depends only on
+    the inputs: linking the same objects twice gives the same bytes.
+
+What the runtime's objects use, and so the linker covers (18 runtime objects, from `scripts/tlink_check.py`'s
+inventory): relocations UNSIGNED (extern and section-relative), BRANCH26, PAGE21, PAGEOFF12, GOT_LOAD_PAGE21 /
+PAGEOFF12, TLVP_LOAD_PAGE21 / PAGEOFF12, ADDEND, and (in the fused kernels' objects and Objective-C code)
+SUBTRACTOR and POINTER_TO_GOT; sections `__text`, `__cstring`, `__const` (both segments), `__literal8`,
+`__literal16`, `__gcc_except_tab`, `__data`, `__bss`, `__thread_vars`, `__thread_bss`, `__mod_init_func`,
+`__cfstring`, `__objc_classrefs`, `__objc_imageinfo`, `__compact_unwind`, `__eh_frame`; commons; weak definitions;
+214 imports from libSystem, libobjc, Foundation, CoreFoundation, Metal and Accelerate (with 50
+`_objc_msgSend$sel` stubs).
+
+### Verification
+
+The oracle is behavior: ld64's layout is not copied (it merges literals, moves `__got` / `__const` /
+`__cfstring` to `__DATA_CONST`, turns `__mod_init_func` into `__init_offsets`, writes compressed unwind pages
+and LC_FUNCTION_STARTS / LC_DATA_IN_CODE / LC_SOURCE_VERSION). `scripts/tlink_check.py compare a b` lists the
+differences in load commands, sections and bound symbols between two executables:
+
+- **tc itself**: `scripts/bootstrap.py --tasm --tlink` assembles stage 1 with tc0, links tc1 with tc0's linker,
+  and tc1 (no clang step after the C runtime's objects) compiles tern/tc to the fixed point (stages 2 and 3);
+  tc1 then links itself again from stage 2's object: the same executable, byte for byte. It binds the same 159
+  symbols from the same 6 dylibs as ld64's tc1.
+- **Programs**: `scripts/tlink_check.py corpus`: the 272 `tests/tc_corpus` and `examples/**` programs that
+  compile (2 don't), linked with the runtime by clang and by the linker, run with the same output (10-11 print
+  run-dependent output, timings or threads, and differ between two runs of clang's executable as well); 36 of
+  them link a fused-kernel object with `__eh_frame`. Every tern-linked executable passes `codesign -v`. The
+  272 links take 20.0 s, against 24.1 s for clang's.
+- **Exceptions and unwinding**: an Objective-C exception thrown five frames down is caught (`@try` / `@catch` /
+  `@finally`, the personality and LSDA through `__unwind_info`, the type table through a GOT slot), and
+  `_Unwind_Backtrace` counts the same frames as in clang's link.
+- `dyld_info -fixups` names the same bound symbols and libraries as for ld64's output; `otool -l` / `-tV` read
+  the outputs (stubs named by the indirect symbol table).
+
+`tests/test_tlink.py` (~17 s with `-n 2`, 3 minutes with `TERN_GC_STRESS=1`; macOS only): a libSystem-only program from tern's assembler (one
+dylib, a stub, deterministic output, a changed byte breaks the signature), a C program with thread locals,
+commons, GOT loads, binds, rebases, an initializer, a switch and a backtrace, the Objective-C program, errors
+(undefined and duplicate symbols, a missing library or object, no `_main`), `tc_corpus/strings.tern` with no
+clang step after the runtime's objects (compiler.py's assembly, tern's assembler, tern's linker; the output
+the interpreter prints), the linker run in the interpreter (the same bytes), and tc compiling link.tern to
+compiler.py's assembly.
+
+### Speed
+
+Compiled (best of 3 on this Mac, shared, load 4-5): tc (2.8 MB out, 18 runtime objects in) in 0.10 s wall, 0.22 s
+CPU, against 0.09-0.11 s for ld64 through clang; `tc_corpus/strings.tern` with the runtime in 0.07 s (clang:
+0.10 s); a libSystem-only program in 0.01 s (clang: 0.03 s). Of the 0.10 s for tc: reading the objects 6 ms,
+resolving and scanning 6 ms, the `.tbd` stubs 45 ms, relocating 15 ms, the signature 15 ms (SHA-256 of 2.8 MB across
+the cores; 105 ms on one). In the interpreter, a libSystem-only program links in 7 s (most of it SHA-256 and the
+libSystem stub). Executables are about as large as ld64's (tc: 2.80 MB against 2.92 MB; no function starts, no
+literal merging).
+
+### What's left
+
+- clang still compiles the C / Objective-C runtime into objects, and compiler.py's `build()` still links with
+  clang (the linker is used by the bootstrap, the tests and `tc --link`).
+- Not implemented: dylib and static-archive inputs (an `extern` library given as a `.dylib` / `.a` path:
+  `tlink_check.py` skips such programs; there are none in the corpus), TAPI v5 (JSON) stubs, dead stripping and
+  literal merging, `__DATA_CONST` (read-only after fixups), LC_FUNCTION_STARTS / LC_DATA_IN_CODE, the debug
+  map (N_OSO stabs: `dsymutil` can't find the object files, so `tern.compiler -g` needs ld64), other output
+  kinds (dylibs, bundles), arm64e, x86-64 and ELF.
+- Refused with an error: scattered and other relocation kinds, section-relative SUBTRACTOR pairs, pointers
+  outside `__DATA`, 32-bit absolute pointers, more than three personalities, segments other than `__TEXT` /
+  `__DATA` / `__DATA_CONST`.
