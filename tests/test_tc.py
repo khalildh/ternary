@@ -14,7 +14,7 @@ import pytest
 
 from tern import astdump
 from tern import compiler as C
-from tern import ffi
+from tern import ffi, gpuk, gpuk_ptx
 from tern.runtime import TernError
 from ternary.paths import ROOT
 
@@ -24,6 +24,9 @@ EXAMPLES = ["demo", "algorithms/golay", "algorithms/quicksort3", "bitlinear", "f
             "concurrency", "algorithms/wildcard_match", "parallel"]
 PROGRAMS = sorted(CORPUS.glob("*.tern")) + [ROOT / "examples" / f"{e}.tern" for e in EXAMPLES]
 ERRORS = sorted((CORPUS / "errors").glob("*.tern"))
+# gpu kernel programs covering tern/gpuk_ptx.py: every operation, sync code (divergent collectives, early exits),
+# matrices; the PTX compiler.py embeds on Linux (the corpus's launches check it there, in test_same_assembly)
+PTX_PROGRAMS = [ROOT / "tests" / "gpu_kernels.tern", ROOT / "tests" / "gpu_ptx_paths.tern", ROOT / "tern" / "gpu" / "imma.tern"]
 
 
 @pytest.fixture(autouse=True)
@@ -66,6 +69,18 @@ def test_same_error(path, tmp_path):
     got, code, err = tern_compiler(path, tmp_path)
     assert code == 1, got + err[-3000:]
     assert got == want
+
+
+@pytest.mark.parametrize("path", PTX_PROGRAMS, ids=[p.stem for p in PTX_PROGRAMS])
+def test_same_ptx(path, tmp_path):
+    """`--ptx`: the program's gpu kernels as PTX (tern/tc/ptx.tern), the text of tern/gpuk_ptx.py, on any target."""
+    want = gpuk_ptx.source(gpuk.check(gpuk.program_funcs(C.load_program(path.read_text(), str(path)))), prefix="tk_")
+    ast = tmp_path / f"{path.stem}.ast"
+    ast.write_text(astdump.dump_program(path.read_text(), str(path), linked=True))
+    r = subprocess.run([sys.executable, "-m", "tern", str(ROOT / "tern" / "tc" / "main.tern"), str(ast), str(path),
+                        os.getcwd(), str(ROOT), "--ptx"], capture_output=True, text=True, timeout=600)
+    assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-3000:]
+    assert r.stdout == want
 
 
 def test_reader_matches_sexpr(tmp_path):

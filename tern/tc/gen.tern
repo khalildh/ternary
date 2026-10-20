@@ -12,6 +12,7 @@ import ranges
 import par
 import fzk
 import gpuk
+import ptx
 from ranges import Env
 from types import Ty, TC, TV, TL, TA, comps
 from ast import kind as nk, sv, iv, kids, strs, K_INT, K_FLOAT, K_STR, K_UNIT, K_TRIT, K_LOGIC, K_NAME, K_UNARY
@@ -5552,13 +5553,19 @@ fn fused_block(node) {
 
 # ------------------------------------------------------------------ gpu kernels (CodeGen.launch)
 
-let gpu_src = [""]  # the program's gpu kernels as MSL (tern/gpuk_msl.py): made at the first launch
+let gpu_src = [""]  # the program's gpu kernels as MSL (tern/gpuk_msl.py), or PTX on Linux: made at the first launch
 
-# rt_gpuk_launch(src, name, sig, argv, groups, groups_is_list) (tern/rt_gpu_lang.m): argv holds the tensors and
-# scalar values, in the kernel's parameter order
+# rt_gpuk_launch(src, name, sig, argv, groups, groups_is_list) (tern/rt_gpu_lang.m; on Linux tern/rt_cuda.c, src
+# the PTX): argv holds the tensors and scalar values, in the kernel's parameter order
 fn launch(args) {
     let name = sv[args[0]]
-    if gpu_src[0] == "" { gpu_src[0] = gpuk.source("tk_") }
+    if gpu_src[0] == "" {
+        if ptx.linux_target() {  # PTX for the CUDA driver API (tern/rt_cuda.c, docs/cuda.md)
+            gpu_src[0] = ptx.source("tk_")
+        } else {
+            gpu_src[0] = gpuk.source("tk_")
+        }
+    }
     let g = unwrap(map_get(gpuk.fn_group, name))
     let sig = format("{};{},{},{}", name, g[0], g[1], g[2])
     let pn = unwrap(map_get(gpuk.fn_pnames, name))

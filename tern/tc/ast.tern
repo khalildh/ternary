@@ -788,7 +788,7 @@ fn load_files(parsed, prelude_lines, main_path, std_dir, known: list[str]) {
                 in_prelude = false
             }
         }
-        if -in_prelude & (k == "Func" | k == "TypeDecl" | k == "Let") & _has_dot(name) {
+        if -in_prelude & (k == "Func" | k == "TypeDecl" | k == "Let" | k == "GpuFunc") & _has_dot(name) {
             if _pfx(name, "std.") {
                 if -_pfx(name, "std.builtin_value.") { f = file_index("tern/std/" + split(name, ".")[1] + ".tern") }
             } else {
