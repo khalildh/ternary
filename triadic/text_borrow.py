@@ -70,7 +70,12 @@ def run(train, tests, ctx, tgt, n, p, passes, lexicon):
     Z = dense(*tgt, n)[lexicon]                                       # (L, n): the candidates' target codes
     lex_of = {int(v): i for i, v in enumerate(lexicon)}
     code = lambda v: (ctx[0][v], ctx[1][v])
-    out = {"train": []}
+    from collections import Counter, defaultdict
+    cont = defaultdict(Counter)
+    for t in range(2, len(train)):
+        cont[(int(train[t - 2]), int(train[t - 1]))][int(train[t])] += 1
+    out = {"train": [], "ceiling": sum(c.most_common(1)[0][1] for c in cont.values()) / (len(train) - 2)}
+    uniq = []
     for ps in range(passes):
         hits = []
         for t in range(2, len(train)):
@@ -78,11 +83,14 @@ def run(train, tests, ctx, tgt, n, p, passes, lexicon):
             r = cube.read(idx, w)
             if ps == passes - 1:
                 hits.append(lexicon[int(np.argmax(Z @ r))] == train[t])
+                if len(cont[(int(train[t - 2]), int(train[t - 1]))]) == 1:
+                    uniq.append(hits[-1])
             zt = np.zeros(n, np.float32)
             zt[tgt[0][train[t]]] = tgt[1][train[t]]
             cube.write(idx, w, zt, r)
         if hits:
             out["train"] = np.array(hits)
+            out["unique"] = float(np.mean(uniq))
     seen = set(zip(train[:-1].tolist(), train[1:].tolist()))
     for nm, x in tests.items():
         hit, new = np.zeros(len(x), bool), np.zeros(len(x), bool)
@@ -124,13 +132,15 @@ def main():
     print(f"{len(train)} training tokens ({len(lexicon)} distinct), {a.passes} passes, then frozen; held-out "
           f"{', '.join(f'{k} {len(v)}' for k, v in tests.items())} tokens; n {a.n}, p {a.p}; top-1 on targets in the "
           f"training vocabulary (all / seen / new (t-2, t-1) context)", flush=True)
-    print("| context codes | target codes | training text, last pass | " + " | ".join(tests) + " |")
-    print("|---|---|---|" + "---|" * len(tests))
+    print("| context codes | target codes | training text, last pass (ceiling) | one-answer contexts recalled | "
+          + " | ".join(tests) + " |")
+    print("|---|---|---|---|" + "---|" * len(tests))
     for spec in a.codes.split(","):
         t0 = time.time()
         o = run(train, tests, codes[spec[0]], codes[spec[1]], a.n, a.p, a.passes, lexicon)
         name = {"r": "random", "b": "borrowed"}
-        print(f"| {name[spec[0]]} | {name[spec[1]]} | {o['train'].mean():.3f} | " + " | ".join(
+        print(f"| {name[spec[0]]} | {name[spec[1]]} | {o['train'].mean():.3f} ({o['ceiling']:.3f}) | {o['unique']:.3f} | "
+              + " | ".join(
             f"{o[k][0]:.3f} / {o[k][1]:.3f} / {o[k][2]:.3f} (new {o[k][3]:.2f})" for k in tests)
             + f" | ({time.time() - t0:.0f} s)", flush=True)
 
