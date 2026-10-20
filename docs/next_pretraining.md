@@ -45,14 +45,28 @@ attention that does not store T² probabilities (above).
 
 ## A trit vocabulary table (embedding / tied head)
 
-Factoring E (32768 x 768, tied input embedding and output head) as a trit code (V x R) times a small R x D matrix
-would cut the export by ~20 MB and the decoder's weight reads by ~15-18 % per token. Post hoc it does not work on the
-current model (runs/mix-d768-l12-v3-decay100m/step_268556, E's energy at rank 128 / 256 / 384 / 512: 0.68 / 0.78 /
-0.85 / 0.91; requantized to int8 rows, held-out loss on data/mix, 2.8129 unedited): float rank 512 3.19, float rank
-384 3.49, trit code rank 512 7.04, trit code rank 384 7.55 (the requantization alone 2.8132). The byte-level study
-where a rank-128 trit table cost ~0.03 bits / byte had a vocabulary of ~256 (rank ≈ vocabulary); at 32k the rank is
-the bottleneck. So a trit E has to be trained from the start (latent-free, frac F = 5), probably at a higher rank;
-test at d192 / d384 against the int8 table first.
+A trit E (32768 x 768, the tied input embedding and output head; int8 rows today) would cut the export by ~20 MB and
+the decoder's weight reads by ~15-18 % per token. Post-hoc conversions of the current model
+(runs/mix-d768-l12-v3-decay100m/step_268556; requantized to int8 rows; held-out loss on data/mix, unedited 2.8129;
+`runs/tritE/`):
+
+| E | data/mix | data/sft-mix |
+|---|---:|---:|
+| the model (int8 rows) | 2.8129 | 1.9794 |
+| the same requantized (control of the swap) | 2.8132 | 1.9794 |
+| float, rank 512 / 384 (SVD) | 3.192 / 3.492 | 2.391 / 2.725 |
+| trit code rank 512 / 384, per-row scale, B refit | 7.041 / 7.548 | 6.645 / 7.396 |
+| **full-rank trits** (E itself, per-row scale; threshold 0.7 / 0.5 / 0.3 of mean abs) | **3.314** / 3.407 / 3.618 | 2.479 / 2.556 / 2.752 |
+
+- Post-hoc conversion is not usable as is; nobody proposed it (the small-scale trit tables were trained from
+  scratch, latent-free, as BitNet-style results need quantization in the loop).
+- The trained E uses its full rank: E's energy at rank 128 / 256 / 384 / 512 is 0.68 / 0.78 / 0.85 / 0.91 of D = 768,
+  and a float rank-384 E alone costs +0.68. The rank bound is D, not the vocabulary: the byte-level proxy's rank-128
+  trit code was full rank at D = 128 (docs/byte_level.md, PR #41). So a trit E should be full rank, not factored.
+- Most of the factored codes' +4 nats is the rank: full-rank trits post hoc cost +0.50 (threshold 0.7). A short
+  latent-free recovery fine-tune from the full-rank trits (the trit update with frac F = 5 on E, the rest of the
+  model as is) is the cheap test; the expensive one is a trit E trained from scratch at d192 / d384 against the int8
+  table.
 
 ## A matched float baseline
 
