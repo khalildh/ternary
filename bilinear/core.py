@@ -139,7 +139,7 @@ class Model:
     # -------------------------------------------------------------- forward
     def rope(self, T):
         if T not in self._rope:
-            self._rope[T] = IH.rope_table(T, self.cfg.D // self.cfg.H)
+            self._rope[T] = IH.ckpt_tables(self.cfg, T)
         return self._rope[T]
 
     def forward(self, ids, hooks=None, keep=False, rows=None, xy_hook=None):
@@ -151,7 +151,7 @@ class Model:
         cfg = self.cfg
         T = len(ids)
         c = IH.Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, 1, T, cfg.CQ, D0=cfg.D0)
-        table = self.rope(T)
+        table, tableq = self.rope(T)
         D = c.D
         hooks = hooks or {}
         x = IH.embed(self.W8["E"], self.e["E"], np.asarray(ids, I64))
@@ -159,7 +159,7 @@ class Model:
         for l in range(c.NL):
             hq, ha, _ = RT.inorm(x, self.g[f"{l}.ga"], c.D0)
             qkv = IH.lin(hq, ha, self.W8[f"{l}.qkv"], self.e[f"{l}.qkv"], 20, IH.QKV_MAX)
-            q = IH.rope(qkv[:, :D], c, table)
+            q = IH.rope(qkv[:, :D], c, tableq)
             k = IH.kv_quant(IH.rope(qkv[:, D:2 * D], c, table), c)
             v = IH.kv_quant(qkv[:, 2 * D:], c)
             o8, ao = IH.quant(IH.attend(q, k, v, c))
