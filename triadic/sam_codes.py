@@ -33,11 +33,12 @@ import argparse
 import json
 import time
 from concurrent.futures import ProcessPoolExecutor
-from pathlib import Path
 
 import numpy as np
 
-RUNS = Path(__file__).resolve().parent.parent / "runs" / "triadic"
+from ternary import paths
+
+RUNS = paths.RUNS / "triadic"
 n, p = 300, 10
 NC, CPC, HOLD = 10, 20, 5
 RC, RS = 50, 50

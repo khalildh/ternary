@@ -31,7 +31,7 @@ import mlx.optimizers as optim
 import numpy as np
 from mlx.utils import tree_flatten
 
-from phase0.data import TokenStream, CORPUS, CORPUS_HELP, set_corpus, vocab_size
+from ternary.corpus import CORPUS, CORPUS_HELP, TokenStream, set_corpus, vocab_size
 from phase0.model import EPS, MLP, Attention, ModelConfig
 
 

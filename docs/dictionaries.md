@@ -1,10 +1,10 @@
 # Sparse dictionaries in the chat harness
 
-`chat/dictionaries.py` connects sae/ (docs/sae.md: TopK, BatchTopK, Matryoshka and ternary-code SAEs, trained on
+`lens/dictionaries.py` connects sae/ (docs/sae.md: TopK, BatchTopK, Matryoshka and ternary-code SAEs, trained on
 the hybrid trainer's activation dumps) to the models the chat inspector traces: the integer transformer
 (`tern/intref.py`, an `.npz`) and the integer hybrid (`tern/intref_hybrid.py`, `RUN/step_NNNNN`). It adds:
 
-- **sites** on the inspector's traces (`chat/inspector.py` `trace`: the integers the tern programs compute, as real
+- **sites** on the inspector's traces (`lens/inspector.py` `trace`: the integers the tern programs compute, as real
   values Q16 / 2^16);
 - **TopK transcoders** of the FFNs (Dunefsky et al. 2024; Anthropic's circuit tracing, 2025): an FFN replaced by a
   sparse sum read from its input, so a feature's input side and output side are both residual-stream directions;
@@ -22,11 +22,11 @@ sae/'s `ffn_in` site (the FFN's normed int8 input) has no site of its own here: 
 trained on it, reach it through their input transform (below).
 
 ```sh
-uv run python -m chat.dictionaries train --model data/int_train/model.npz --corpus tinystories \
+uv run python -m lens.dictionaries train --model data/int_train/model.npz --corpus tinystories \
     --sites all --width 3072 --k 32 --windows 256 --len 128 --steps 4000
-uv run python -m chat.dictionaries train --model runs/hyb/step_02000 --text story.txt --sites resid.6 \
+uv run python -m lens.dictionaries train --model runs/hyb/step_02000 --text story.txt --sites resid.6 \
     --code trit --pre-norm --gain --anneal 0.5                  # sae/train.py (MLX)
-uv run python -m chat.dictionaries add --model runs/hyb/step_02000 --sae runs/sae/l6-trit-k32.npz --text story.txt
+uv run python -m lens.dictionaries add --model runs/hyb/step_02000 --sae runs/sae/l6-trit-k32.npz --text story.txt
 ```
 
 `train` collects the windows' activations, trains, evaluates on the held-out windows (an eighth, at least one),
@@ -109,7 +109,7 @@ it and writes its dashboards. `kind` is `transcoder`, `code` `tc-mlp` / `tc-spar
 
 **The input transform.** The contract feeds an `ffn.L` dictionary `Trace.mid[L]`. Every `Dictionary` has
 `in_gain` (a fixed per-dimension gain, (d,)) and `in_scale(x)` (per-row factors, (T,)): the encoder reads
-`h = (x * in_gain) * in_scale(x)`; both are 1 for the SAEs and chat.dictionaries' own transcoders. For a TCDictionary,
+`h = (x * in_gain) * in_scale(x)`; both are 1 for the SAEs and lens.dictionaries' own transcoders. For a TCDictionary,
 bound to its hybrid (`Dictionary.load(path, model=CKPT or backend)`; default: the checkpoint whose `dictionaries/`
 holds the file, else the config's `checkpoint`):
 

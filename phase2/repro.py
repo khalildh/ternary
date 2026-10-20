@@ -37,8 +37,10 @@ import numpy as np
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+from ternary.paths import RUNS  # noqa: E402
+
 DATA = ROOT / "data"
-OUT = ROOT / "runs" / "repro"
+OUT = RUNS / "repro"
 SNAPS = (1, 2, 5, 10, 20, 50, 100, 200, 300, 500)
 
 

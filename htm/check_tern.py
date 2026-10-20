@@ -22,10 +22,11 @@ from pathlib import Path
 
 import numpy as np
 
+from ternary.paths import ROOT
+
 from .core import ScalarEncoder, SpatialPooler
 from .series import make_series
 
-ROOT = Path(__file__).resolve().parent.parent
 CHECK = ROOT / "data" / "check" / "htm"
 PROGRAM = ROOT / "examples" / "htm_sp.tern"
 FULL = ROOT / "examples" / "htm.tern"

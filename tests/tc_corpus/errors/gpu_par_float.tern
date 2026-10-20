@@ -1,0 +1,5 @@
+let xs = [1.5, 2.5]
+let out = ints_zeros(2)
+gpu parallel for i in 0..2 {
+    out[i] = int(xs[i])
+}

@@ -8,6 +8,7 @@
     uv run python scripts/check.py --stress-fraction 0.2 --stress-seed 7   # another sample / repeat one
     uv run python scripts/check.py --full-stress # GC-stress every test, not only compiled ones
     uv run python scripts/check.py --no-history  # don't append to benchmarks/history.jsonl
+    uv run python scripts/check.py --real-ckpt   # also the tests that load trained checkpoints from runs/
 
 The GC-stress pass runs only the tests that the normal pass saw run a compiled program
 (tests/conftest.py records it; TERN_GC_STRESS affects nothing else), and new or unrecorded tests.
@@ -349,7 +350,11 @@ def main():
                     help=f"share of the compiled tests to GC-stress (default {STRESS_FRACTION}); 1 = all")
     ap.add_argument("--stress-seed", type=int, default=None, help="seed of the sample (default: random)")
     ap.add_argument("--no-history", action="store_true", help="don't append to benchmarks/history.jsonl")
+    ap.add_argument("--real-ckpt", action="store_true",
+                    help="also run the tests that load trained checkpoints from runs/ (TERN_REAL_CKPT=1; slow, GPU)")
     args = ap.parse_args()
+    if args.real_ckpt:
+        os.environ["TERN_REAL_CKPT"] = "1"
     stress = not (args.quick or args.no_stress)
     fraction = 1.0 if args.stress_all or args.full_stress else min(max(args.stress_fraction, 0.0), 1.0)
     seed = args.stress_seed if args.stress_seed is not None else random.randrange(1 << 20)
@@ -368,7 +373,8 @@ def main():
         "dirty": bool(git("status", "--porcelain", "--untracked-files=no")),
         "branch": git("rev-parse", "--abbrev-ref", "HEAD"),
         "flags": [f for f, on in (("quick", args.quick), ("no-bench", args.no_bench), ("no-stress", args.no_stress),
-                                  ("full-stress", args.full_stress), ("stress-all", args.stress_all)) if on],
+                                  ("full-stress", args.full_stress), ("stress-all", args.stress_all),
+                                  ("real-ckpt", args.real_ckpt)) if on],
         "tests": {},
     }
     print(f"check: {entry['branch']} @ {entry['commit']}{' (dirty)' if entry['dirty'] else ''}\n", flush=True)

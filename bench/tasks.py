@@ -23,7 +23,8 @@ import re
 import urllib.request
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+from ternary.paths import ROOT
+
 OUT = ROOT / "data" / "tasks"
 HF = "https://huggingface.co/datasets"
 GH = "https://raw." + "githubusercontent.com"

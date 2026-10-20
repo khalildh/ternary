@@ -6,7 +6,6 @@ its spec (sam/intref.py), and the HTM benchmark's SAM autoencoder (htm/sam_ae.py
 
 import subprocess
 import sys
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -14,8 +13,8 @@ import pytest
 from sam import intref, ref
 from tern import target
 from tern.compiler import build
+from ternary.paths import ROOT
 
-ROOT = Path(__file__).resolve().parent.parent
 PROG = ROOT / "examples" / "sam.tern"
 PROG_INT = ROOT / "examples" / "sam_int.tern"
 native = pytest.mark.skipif(

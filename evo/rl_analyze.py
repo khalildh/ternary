@@ -9,11 +9,14 @@ clock and environment steps until the evaluated return first reached the task's 
 import glob
 import json
 import os
+import sys
 from collections import defaultdict
 
 import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)  # the repo (run as a script)
+from ternary.paths import RUNS  # noqa: E402
 THRESH = {"cartpole": 475.0, "acrobot": -150.0, "mountaincar": -150.0,   # "learned" / "solved"
           # harder MountainCar: the energy-pumping policy's return + 30 (-181 and -200 at 400 steps)
           "mountaincar-p0.0007-T400": -210.0, "mountaincar-p0.0005-T400": -230.0}
@@ -21,7 +24,7 @@ THRESH = {"cartpole": 475.0, "acrobot": -150.0, "mountaincar": -150.0,   # "lear
 
 def main():
     runs = defaultdict(list)
-    for p in sorted(glob.glob(os.path.join(ROOT, "runs", "evo", "rl_*.json"))):
+    for p in sorted(glob.glob(os.path.join(RUNS, "evo", "rl_*.json"))):
         r = json.load(open(p))
         runs[(r["env"], r["method"] + r["settings"]["tag"])].append(r)
     for env in THRESH:

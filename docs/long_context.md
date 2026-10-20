@@ -80,6 +80,43 @@ overflowed its 1024-entry score buffer (65 / 44 / 27 tokens/s, wrong output). `r
 apparent 9× slowdown measured earlier was GPU contention with another job). Prefill runs one decode step per prompt
 token (batched prefill: in progress).
 
+## Fine-tuning at 4k (training)
+
+The integer trainer trains windows up to 8192 exactly (docs/integer_hybrid.md "Long windows": the bounds, dK̂'s exact
+block sums), with two options for long windows:
+
+- `attn=recompute`: no T × T tensor kept per layer (the backward recomputes the probabilities from each row's m and
+  Ss by chunks of query rows; the same integers as the stored attention, bit for bit). The stored attention needs
+  B·H·T²·4 bytes per layer for P plus ~5× that of scratch: 9 GB at T 4096 B 1, 36 GB at B 4.
+- `rope=yarn` (`yarn=L`, default the window; `yarn_base=T0`, default the `from=` checkpoint's 1024): the decoder's YaRN
+  tables (q with the temperature, k plain), so the fine-tuned model decodes with exactly the tables it was trained on;
+  the run keeps them in `RUN/rope.npy`, which `hybrid_int_gen` reads for its checkpoints (default `rope=yarn yarn=L`
+  over T0; `rope=plain` overrides).
+
+Data: `data/longdoc` (`train.bin` = `data/mix/tokens/train.gutenberg.bin`, 84.6M tokens in 752 books, ~112k tokens
+each; `valid.bin` = `data/mix/valid_gutenberg.bin`, 14 books; the mix tokenizer): windows of 4096 rarely cross a
+document boundary there (in `data/mix/train.bin` the documents average ~1k tokens, so most 4k windows would span
+several unrelated documents).
+
+Measured (docs/integer_hybrid.md "Long windows" has the table; d768, 400k-token runs): 4096 × 1 trains at ~1920
+tokens/s with a 5.8 GB heap (1024 × 4: 4150 stored, 3950 recomputed), 8192 × 1 at ~1130 tokens/s with 8.5 GB; the
+val loss at 4096 (65536 tokens of book windows) went 3.761 (YaRN, no training) → 3.721 after 400k tokens with
+`from_opt=1`, and at 8192 3.844 → 3.741.
+
+The 4k fine-tune (about 87 min per 10M tokens at 1920 tokens/s, plus ~1 min per checkpoint's val and save; 8k: ~2.5 h
+per 10M):
+
+```sh
+uv run python -m tern.compiler examples/hybrid_int_train.tern -o build/hybrid_int_train
+./build/hybrid_int_train train runs/mix-d768-yarn4k from=runs/mix-d768-l12-v3-decay100m/step_268556 from_opt=1 \
+    data=data/longdoc seq=4096 batch=1 rope=yarn yarn=4096 attn=recompute \
+    tokens=10000000 lr=268435 sched=wsd decay=0.2 seed=2
+./build/hybrid_int_gen runs/mix-d768-yarn4k/step_02442 tokenizer=data/mix/tokenizer.json tmax=4096 text="..."   # YaRN from rope.npy
+```
+
+(`batch=2` fits in ~8 GB and keeps 8192 tokens per step; books only drift the model toward book text, so a mix with
+`data/mix`'s documents would be the next step.)
+
 ## Files
 
 `scripts/research/ctxlen.py` (CPU: T, windows, modes; the per-head attention and the chunked FFN keep T = 8192

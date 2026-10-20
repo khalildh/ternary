@@ -178,7 +178,7 @@ def main():
         rng = np.random.default_rng(a.seed + 7)
         B, T, S = cfg["B"], cfg["T"], a.steps
         if a.from_data:
-            from phase0.data import TokenStream
+            from ternary.corpus import TokenStream
             ts = TokenStream("train")
             w = np.stack([np.asarray(ts.tokens[s:s + T + 1], dtype=np.int64)
                           for s in rng.integers(0, len(ts) - T - 1, size=S * B)]).reshape(S, B, T + 1)
@@ -322,7 +322,7 @@ def main():
     elif a.cmd == "starts":
         out = a.args[0]
         rng = np.random.default_rng(a.seed)
-        from phase0.data import TokenStream
+        from ternary.corpus import TokenStream
         n = len(TokenStream("train"))
         st = np.stack([rng.integers(0, n - a.seq_len - 1, size=a.batch_size) for _ in range(a.steps)])
         np.save(out, st.reshape(-1).astype(np.int64))
@@ -338,7 +338,7 @@ def main():
         pv, d = a.args
         cfg = load_cfg(d)
         m = with_params(cfg, np.load(pv))
-        from phase0.data import TokenStream
+        from ternary.corpus import TokenStream
         val = TokenStream("valid")
         ls = [tm.loss_fn(m, x, y).item() for x, y in val.sequential(a.batch_size, a.seq_len, a.eval_tokens)]
         print(json.dumps({"val": float(np.mean(ls)), "batches": len(ls)}))

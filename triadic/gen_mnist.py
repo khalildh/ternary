@@ -29,6 +29,8 @@ import time
 
 import numpy as np
 
+from ternary.paths import RUNS
+
 n, p = 300, 10
 G = 7          # tokens per side
 PS = 4         # patch side
@@ -319,7 +321,7 @@ def main():
     import argparse
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("what", choices=["prep", "run"])
-    ap.add_argument("--out", default="runs/gen_mnist")
+    ap.add_argument("--out", default=str(RUNS / "gen_mnist"))
     ap.add_argument("--idx", help="prep: a directory of the MNIST idx .gz files")
     ap.add_argument("--npm", help="prep: the npm mnist package's src/digits directory")
     ap.add_argument("--n", type=int, default=10000, help="prep: digits kept")

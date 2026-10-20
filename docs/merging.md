@@ -1,7 +1,8 @@
 # Merging branches
 
-Agents work on their own branches (git worktrees). Merging into `main` is done by one person or
-agent at a time, one branch at a time, and every merge is gated by `scripts/check.py`.
+Agents work on their own branches (git worktrees locally, branches in cloud containers) and land
+their work through a PR, which they merge themselves after running `scripts/check.py` on it as
+fully as their environment allows (below).
 
 ## The check
 
@@ -64,36 +65,52 @@ on different branches merge without conflicts.
 
 ## Procedure
 
-For each branch, one at a time:
+Work lands through a PR, and the agent that did the work lands it. There is no CI on GitHub:
+`scripts/check.py` is the gate, run by whoever merges, on the PR branch with the latest `main`
+merged in.
 
-1. On `main` with a clean tree: `git merge --no-ff <branch>`. Resolve conflicts if any.
-2. `uv run python scripts/check.py`.
-3. On `RESULT: PASS`: read any `WARN regression` lines, then commit the new history line
-   (`git commit -m "Check after merging <branch>" benchmarks/history.jsonl`) and go on to the
-   next branch.
-4. On `RESULT: FAIL`: never push. Fix on `main` and rerun, or undo the merge
-   (`git reset --hard ORIG_HEAD` before anything else is committed) and send the branch back to
-   its author with the FAIL output.
-5. Push only after the last merge's check passed.
+1. **Open a PR** for the branch (`gh pr create`) and push fixes to the same branch.
+2. **Merge the latest `main` into the PR branch** (`git fetch origin && git merge origin/main`) and
+   resolve conflicts yourself, keeping both sides' features. You understand your change best.
+3. **Run the check on the PR branch**, as fully as the environment allows:
+   `uv run python scripts/check.py --no-history`.
+   - On this Mac (Apple Silicon, Metal, `data/`) everything runs. The machine is shared: follow
+     the GPU coordination in `runs/night.log` below, and use `TERN_NO_GPU=1` for runs that must
+     stay off the GPU.
+   - In a cloud container, on Linux or on x86, run it anyway. Tests that need Apple Silicon,
+     Metal or `data/` skip, and so do the forward check and the GPU benchmarks.
+   - Every step must be PASS or SKIP. A FAIL that `main` already has (run the same test on
+     `origin/main`) is not the PR's fault: say so in the PR, with the output.
+4. **Write the result in the PR**: what ran, the `RESULT:` line, any `WARN regression` lines,
+   and what couldn't run here and why (for example "no Metal: 410 GPU tests skipped").
+5. **Merge the PR** (`gh pr merge --merge`). Never push to `main` directly, and don't merge
+   failures the PR caused. If the check couldn't cover the PR's own change (a GPU kernel changed
+   in a container without Metal), say so in the PR and ask for a run on the Mac before merging.
 
-Never merge several branches and then check once: a failure must point at exactly one branch.
+One PR, one check: a PR may combine several branches, but a FAIL in its check must be fixed
+before it merges.
+
+### GPU coordination on the shared Mac
+
+Before a full check, append `<date> selfhost check start (...)` to `runs/night.log`, and after it
+`<date> selfhost check done (...)`. Don't start a full check while the log's last GPU job (a
+`start` line with no matching `done`) is running. Other sessions don't start GPU training inside
+a check window.
 
 ## For agents
 
 Paste into agent instructions:
 
-> Before you report a task as done, first merge the latest `main` into your branch
-> (`git merge main` in your worktree; worktrees share the repository, so no pull is needed) and
-> resolve any conflicts yourself, keeping both sides' features. `main` moves while you work, and
-> you understand your change best. If you add syntax that binds names, teach the module resolver
-> (tern/modules.py) about it; if you add or change language features, update docs/LANGUAGE.md
-> (its code blocks run as tests). Report what conflicted and how you resolved it. Then
-> run `uv run python scripts/check.py --no-history` in your
-> worktree (`--quick` while iterating; the full run takes about a minute on an idle machine).
-> If `data/` is missing, run `ln -s /Volumes/PRO-G40/Code/ternary/data data` first and don't
-> commit the symlink. Every step must be PASS or SKIP; include the final `RESULT:` line and any
-> `WARN regression` lines in your report. Push your own branch so the work is not lost with the
-> worktree or container, but never push to `main`, and never merge into `main` yourself: the
-> merger runs the full check on `main` after each merge. If you change the output of
+> Work on your own branch and push it after committing, so the work is not lost with the worktree
+> or container. When the work is ready, open a PR (`gh pr create`), merge the latest `main` into
+> the branch and resolve any conflicts yourself, keeping both sides' features. If you add syntax
+> that binds names, teach the module resolver (tern/modules.py) about it; if you add or change
+> language features, update docs/LANGUAGE.md (its code blocks run as tests). Then run
+> `uv run python scripts/check.py --no-history` on the branch (`--quick` while iterating), as fully
+> as your environment allows: outside this Mac the steps that need Apple Silicon, Metal or `data/`
+> skip. If `data/` is missing on the Mac, run `ln -s /Volumes/PRO-G40/Code/ternary/data data`
+> first and don't commit the symlink. Every step must be PASS or SKIP. Put the `RESULT:` line, any
+> `WARN regression` lines, and what couldn't run in the PR, then merge it yourself with
+> `gh pr merge --merge`. Never push to `main` directly. If you change the output of
 > `examples/forward.tern` on purpose, regenerate `tests/data/forward_tokens_ref.npy` from the
 > interpreter and say so.

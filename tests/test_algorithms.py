@@ -6,14 +6,13 @@ import re
 import sqlite3
 import subprocess
 import sys
-from pathlib import Path
 
 import pytest
 
 from tern import target
 from tern.compiler import build
+from ternary.paths import ROOT
 
-ROOT = Path(__file__).resolve().parent.parent
 ALGO = ROOT / "examples" / "algorithms"
 needs_arm64 = pytest.mark.skipif(
     not target.RUNS_COMPILED,

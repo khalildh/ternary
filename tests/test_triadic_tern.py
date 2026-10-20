@@ -5,14 +5,13 @@ erases remove them, shared code bits generalize; interpreted and compiled output
 import os
 import subprocess
 import sys
-from pathlib import Path
 
 import pytest
 
 from tern import target
 from tern.compiler import build
+from ternary.paths import ROOT
 
-ROOT = Path(__file__).resolve().parent.parent
 PROG = ROOT / "examples" / "triadic_demo.tern"
 ARGS = ["60", "4", "1000"]
 needs_arm64 = pytest.mark.skipif(

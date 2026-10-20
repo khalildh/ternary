@@ -26,6 +26,8 @@ from pathlib import Path
 
 import numpy as np
 
+from ternary.paths import RUNS
+
 EDGE = 3
 
 
@@ -159,7 +161,7 @@ def render(a, k=10):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("what", choices=["prep", "score", "render"])
-    ap.add_argument("--out", default="runs/gen_digits")
+    ap.add_argument("--out", default=str(RUNS / "gen_digits"))
     a = ap.parse_args()
     {"prep": prep, "score": score, "render": render}[a.what](a)
 
