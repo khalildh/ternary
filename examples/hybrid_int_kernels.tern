@@ -359,6 +359,95 @@ gpu kernel rope_tern(RAW: buf[int32], QKV: buf[int32], tab: buf[int64], tabq: bu
     add_cnt(SAT, 1, ns)
 }
 
+# rope_tern with one simdgroup per (row n, head h) (the training forward; the same integers): lane l the elements j = l +
+# 32 q (DH <= 128), each from RAW alone (the RoPE pair partner read, not exchanged), max / sum of the head vector by
+# simd_max / simd_sum
+gpu kernel rope_tern_sg(RAW: buf[int32], QKV: buf[int32], tab: buf[int64], tabq: buf[int64], SKV: buf[int64],
+                        KN: buf[int8], N: uint32, T: uint32, H: uint32, DH: uint32, KVQ: uint32,
+                        SAT: buf[atomic_uint32]) group 256 {
+    let i = floordiv(global_id(), 32)
+    let lane = lane_id()
+    let ns: uint32 = 0
+    let zs = local("int64", 4)
+    if i < N * H {
+        let n = floordiv(i, H)
+        let h = floormod(i, H)
+        let D = H * DH
+        let hd = floordiv(DH, 2)
+        let pos = floormod(n, T)
+        let base = uint64(n) * uint64(3 * D) + uint64(h * DH)
+        let tb = uint64(pos) * uint64(hd) * 2
+        for part in uint32(0)..3 {
+            let o = base + uint64(part * D)
+            let M = int64(0)
+            let S1 = int64(0)
+            for q in uint32(0)..4 {
+                let j = lane + 32 * q
+                let z = int64(0)
+                if j < DH {
+                    if part == 2 {
+                        z = int64(RAW[o + uint64(j)])
+                    } else {
+                        let jj = select(j < hd, j, j - hd)
+                        let c = int64(0)
+                        let sn = int64(0)
+                        if part == 0 {
+                            c = tabq[tb + uint64(2 * jj)]
+                            sn = tabq[tb + uint64(2 * jj + 1)]
+                        } else {
+                            c = tab[tb + uint64(2 * jj)]
+                            sn = tab[tb + uint64(2 * jj + 1)]
+                        }
+                        let x1 = int64(RAW[o + uint64(jj)])
+                        let x2 = int64(RAW[o + uint64(jj + hd)])
+                        let y = int64(0)
+                        if j < hd { y = rshr(x1 * c - x2 * sn, 14) } else { y = rshr(x1 * sn + x2 * c, 14) }
+                        ns = ns + clampn(y, 1048575)
+                        z = clamp(y, -1048575, 1048575)
+                    }
+                    if part == 0 { QKV[o + uint64(j)] = int32(z) }
+                }
+                zs[q] = z
+                M = max(M, abs(z))
+                S1 = S1 + abs(z)
+            }
+            if part > 0 {
+                let ko = uint64(n) * uint64(2 * D) + uint64((part - 1) * D + h * DH)
+                if KVQ == 1 {
+                    let S = simd_sum(S1)
+                    let sc = udiv(2 * S + int64(DH), 2 * int64(DH))
+                    if lane == 0 { SKV[2 * i + part - 1] = sc }
+                    for q in uint32(0)..4 {
+                        let j = lane + 32 * q
+                        if j < DH {
+                            let z = zs[q]
+                            let m = select(2 * int64(DH) * abs(z) > S & sc > 0, sgn(z), 0)
+                            QKV[o + uint64(j)] = int32(m * sc)
+                            KN[ko + uint64(j)] = int8(m)
+                        }
+                    }
+                } else {
+                    let L = int64(KVQ)
+                    let MM = simd_max(M)
+                    let sc = udiv(2 * MM + L, 2 * L)
+                    let den = max(2 * MM, int64(1))
+                    if lane == 0 { SKV[2 * i + part - 1] = sc }
+                    for q in uint32(0)..4 {
+                        let j = lane + 32 * q
+                        if j < DH {
+                            let z = zs[q]
+                            let m = select(sc > 0, sgn(z) * udiv(2 * L * abs(z) + MM, den), 0)
+                            QKV[o + uint64(j)] = int32(m * sc)
+                            KN[ko + uint64(j)] = int8(m)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    add_cnt(SAT, 1, ns)
+}
+
 # causal integer softmax per row (one simdgroup per row (bh, i)): P (Q15, int32) for j <= i (above the diagonal P stays
 # as allocated, 0: no kernel reads it)
 gpu kernel softmax(S: buf[int64], P: buf[int32], rows: uint32, T: uint32) group 256 {
@@ -611,12 +700,14 @@ gpu kernel attn_v(P: buf[int32], KN: buf[int8], SKV: buf[int64], O: buf[int32], 
 # The sums over keys / queries of the attention backward and P v^, on the ALUs (int64, exact): out(r, d) = sum_k A(r, k)
 # B(k, d) per head, modes
 #   0 O     O[n, h DH + d] = satc(rshr(sum_{j <= i} (P_ij s_j) t_jd, 11))         r = i, k = j, t / s of v^ (SAT[1])
-#   1 dQ    satc(rshr(sum_{j <= i} (dS'_ij s_j) t_jd, 12)) into DQKV's q part     r = i, k = j, t / s of k^
+#   1 dQ    satc(rshr(sum_{j <= i} dS'_ij k^_jd, 12)) into DQKV's q part          r = i, k = j, k^ = s t (X = QKV)
 #   2 dK^   satc(rshr(sum_{i >= j} dS'_ij q_id, 12)) into DQKV's k part            r = j, k = i
 #   3 dV^   satc(rshr(sum_{i >= j} P_ij dO_id, 15)) into DQKV's v part             r = j, k = i
-# (k^ = s t, so the ternary products are signed sums). A threadgroup: 32 rows r x 64 columns d of one head (256 threads
-# of 2 x 4 outputs), k in slices of 32 through threadgroup memory; a slice whose A values all fit in int32 takes the
-# 32-bit path (widening products / sums), else int64 products.
+# (mode 0: the ternary products are signed sums; mode 1 reads k^ = s t as QKV holds it, not (dS' s) t: the same integer
+# sum, with A = dS' small enough for the int32 slices below and no per-element scale on the loads). A threadgroup: 32 rows r x 64 columns d of one head (256 threads
+# of 2 x 4 outputs), k in slices of 32 through threadgroup memory; a slice whose sums cannot leave int32 (max |A| max |B|
+# 32 < 2^31) is summed in int32 and added to the int64 sums once (the common case: 64-bit adds are what the ALU path
+# costs), a slice whose A values all fit in int32 takes widening 32-bit products, else int64 products.
 # attn_r's slice k0 into registers: this thread's 4 A values (pa) and 8 B values (pv)
 gpu fn attn_r_ld(P: buf[int32], DS: buf[int64], X: buf[int32], KN: buf[int8], SKV: buf[int64], pa: local[int64],
                  pv: local[int32],
@@ -632,8 +723,7 @@ gpu fn attn_r_ld(P: buf[int32], DS: buf[int64], X: buf[int32], KN: buf[int8], SK
         let v = int64(0)
         if mode < 2 {
             if r < T & k <= r {
-                if mode == 0 { v = int64(P[bTT + r * T + k]) } else { v = DS[bTT + r * T + k] }
-                v = v * SKV[2 * (rowb + k) * H + sko]
+                if mode == 0 { v = int64(P[bTT + r * T + k]) * SKV[2 * (rowb + k) * H + sko] } else { v = DS[bTT + r * T + k] }
             }
         } else {
             if k < T & r < T & k >= r {
@@ -648,7 +738,7 @@ gpu fn attn_r_ld(P: buf[int32], DS: buf[int64], X: buf[int32], KN: buf[int8], SK
         let dd = floormod(e, 64)
         let v = int32(0)
         if k0 + kk < T & dd < dn {
-            if mode < 2 { v = int32(KN[xb + (k0 + kk) * xs + dd]) } else { v = X[xb + (k0 + kk) * xs + dd] }
+            if mode == 0 { v = int32(KN[xb + (k0 + kk) * xs + dd]) } else { v = X[xb + (k0 + kk) * xs + dd] }
         }
         pv[q] = v
     }
@@ -657,9 +747,13 @@ gpu fn attn_r_ld(P: buf[int32], DS: buf[int64], X: buf[int32], KN: buf[int8], SK
 gpu kernel attn_r(P: buf[int32], DS: buf[int64], X: buf[int32], KN: buf[int8], SKV: buf[int64], O: buf[int32],
                   SAT: buf[atomic_uint32], T: uint32, H: uint32, DH: uint32, mode: uint32) group 256 {
     let As = shared("int64", 1056)                     # 32 (k) x 33 (r)
+    let A32 = shared("int32", 1056)                    # the same, as int32 (the slice's A values fit)
     let Bs = shared("int32", 2112)                     # 32 (k) x 66 (d)
     let red = shared("uint32", 8)
+    let rma = shared("int64", 8)
+    let rmb = shared("int64", 8)
     let acc = local("int64", 8)
+    let a32 = local("int32", 8)
     let t = local_index()
     let bh = group_id(2)
     let b = floordiv(bh, H)
@@ -669,10 +763,9 @@ gpu kernel attn_r(P: buf[int32], DS: buf[int64], X: buf[int32], KN: buf[int8], S
     let d0 = group_id(0) * 64
     let rowb = b * T
     let bTT = bh * T * T
-    # B(k, d) = KN[xb + k xs + d] (the levels m of v^ / k^, modes 0, 1) or X[...]: q (QKV) or dO (X = DO)
-    let xs = select(mode < 2, 2 * D, select(mode == 3, D, 3 * D))
-    let part = select(mode == 0, uint32(1), uint32(0))
-    let xb = rowb * xs + select(mode < 2, part * D, uint32(0)) + h * DH + d0
+    # B(k, d) = KN[xb + k xs + d] (the levels m of v^, mode 0) or X[...]: k^ or q (QKV, modes 1, 2) or dO (X = DO)
+    let xs = select(mode == 0, 2 * D, select(mode == 3, D, 3 * D))
+    let xb = rowb * xs + select(mode < 2, D, uint32(0)) + h * DH + d0
     let sko = 2 * h + select(mode == 0, uint32(1), uint32(0))
     let tr = floordiv(t, 16) * 2                       # this thread's rows r0 + tr, + 1 and columns d0 + td .. + 3
     let td = floormod(t, 16) * 4
@@ -684,23 +777,49 @@ gpu kernel attn_r(P: buf[int32], DS: buf[int64], X: buf[int32], KN: buf[int8], S
     if k0 < khi { attn_r_ld(P, DS, X, KN, SKV, pa, pv, k0, r0, T, H, mode, bTT, rowb, sko, xb, xs, DH - d0) }
     while k0 < khi {
         let fits = true
+        let ma = int64(0)
+        let mb = int64(0)
         for q in uint32(0)..4 {
             let e = t + 256 * q
             let kk = select(mode < 2, floormod(e, 32), floordiv(e, 32))
             let rr = select(mode < 2, floordiv(e, 32), floormod(e, 32))
             As[kk * 33 + rr] = pa[q]
+            A32[kk * 33 + rr] = int32(pa[q])
             fits = fits & pa[q] >= -2147483647 & pa[q] <= 2147483647
+            ma = max(ma, min(abs(pa[q]), int64(2147483647)))
         }
         for q in uint32(0)..8 {
             let e = t + 256 * q
             Bs[floordiv(e, 64) * 66 + floormod(e, 64)] = pv[q]
+            mb = max(mb, abs(int64(pv[q])))
         }
         let f = simd_and(fits)
-        if lane_id() == 0 { red[simd_id()] = select(f, uint32(1), uint32(0)) }
+        let sma = simd_max(ma)
+        let smb = simd_max(mb)
+        if lane_id() == 0 {
+            red[simd_id()] = select(f, uint32(1), uint32(0))
+            rma[simd_id()] = sma
+            rmb[simd_id()] = smb
+        }
         barrier()
         let all = min(min(min(red[0], red[1]), min(red[2], red[3])), min(min(red[4], red[5]), min(red[6], red[7])))
+        let MA = max(max(max(rma[0], rma[1]), max(rma[2], rma[3])), max(max(rma[4], rma[5]), max(rma[6], rma[7])))
+        let MB = max(max(max(rmb[0], rmb[1]), max(rmb[2], rmb[3])), max(max(rmb[4], rmb[5]), max(rmb[6], rmb[7])))
+        if all == 1 & MA * MB <= 67108863 { all = 2 }   # 32 terms of at most MA MB: |sum| < 2^31
         if k0 + 32 < khi { attn_r_ld(P, DS, X, KN, SKV, pa, pv, k0 + 32, r0, T, H, mode, bTT, rowb, sko, xb, xs, DH - d0) }
-        if all == 1 {
+        if all == 2 {
+            for c in uint32(0)..8 { a32[c] = 0 }
+            for kk in uint32(0)..32 {
+                let a0 = A32[kk * 33 + tr]
+                let a1 = A32[kk * 33 + tr + 1]
+                for c in uint32(0)..4 {
+                    let x = Bs[kk * 66 + td + c]
+                    a32[c] = a32[c] + a0 * x
+                    a32[4 + c] = a32[4 + c] + a1 * x
+                }
+            }
+            for c in uint32(0)..8 { acc[c] = acc[c] + int64(a32[c]) }
+        } else if all == 1 {
             for kk in uint32(0)..32 {
                 let a0 = int32(As[kk * 33 + tr])
                 let a1 = int32(As[kk * 33 + tr + 1])

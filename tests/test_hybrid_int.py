@@ -206,6 +206,28 @@ def test_compiled_matches_reference(tmp_path, exe, device):
     check_state(state, d / "tern")
 
 
+@needs_metal
+def test_compiled_profile_hooks(tmp_path, exe):
+    """The profiling hooks (docs/gpu_training.md "Profiling the hybrid trainer") change no result: TERN_GPU_BATCH_PROF=3
+    (every kernel in its own command buffer, timed per kernel, grid and tern call site) and TERN_GPU_BATCH_WHY=1 (each
+    batch wait's call site); without the profile a step is one batch (one wait per step)."""
+    d = make_dir(tmp_path / "m", seed=2)
+    lines, state = reference(d, 3, 10, 2)
+    cmd = ["perl", "-e", "alarm 300; exec @ARGV", str(exe), "steps", str(d), "3", "10", "2"]
+    env = dict(os.environ, TERN_DEVICE="gpu", TERN_GPU_BATCH_PROF="3")
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=600, cwd=ROOT, env=env)
+    assert r.returncode == 0, r.stderr[-3000:]
+    assert lines_of(r.stdout) == lines
+    check_state(state, d / "tern")
+    assert any(ln.startswith("hybrid_int_kernels.immh[") and "@" in ln and " ops " in ln for ln in r.stderr.splitlines())
+    env = dict(os.environ, TERN_DEVICE="gpu", TERN_GPU_BATCH_WHY="1")
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=600, cwd=ROOT, env=env)
+    assert r.returncode == 0, r.stderr[-3000:]
+    assert lines_of(r.stdout) == lines
+    waits = [ln for ln in r.stderr.splitlines() if ln.startswith("tern: batch wait at line")]
+    assert len(waits) == 3, waits
+
+
 def test_gains_no_weight_decay_by_default(tmp_path):
     """The spec: weight decay (lr / 10) on the matrices, not on the RMSNorm gains (gain_wd=1: on both). With zero
     gradients only the decay moves a parameter."""

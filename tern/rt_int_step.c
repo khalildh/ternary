@@ -61,15 +61,16 @@ static FILE *open_u16(const char *path, int64_t *n) {
     return f;
 }
 
+// u16_len and load_u16 do not wait for an open GPU batch: they touch no memory a queued kernel uses (a file, a fresh
+// result), so a trainer reads its next batch's tokens while the GPU runs the step (an error still waits first:
+// rt_error_hook)
 int64_t rt_u16_len(const char *path) {
-    rt_batch_sync();  // queued GPU work first (tern/rt_batch.h)
     int64_t n;
     fclose(open_u16(path, &n));
     return n;
 }
 
 ints_t *rt_load_u16(const char *path, int64_t start, int64_t count) {
-    rt_batch_sync();  // queued GPU work first (tern/rt_batch.h)
     int64_t n;
     FILE *f = open_u16(path, &n);
     if (start < 0 || count < 0 || start + count > n) {

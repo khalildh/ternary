@@ -340,6 +340,18 @@ save_tensor("{tmp_path}/outq.npy", cast(f, "q4"))
 
 
 @native
+def test_saved_files_are_np_saves(tmp_path):
+    """Compiled save_tensor writes np.save's bytes: the header's shape is Python's tuple repr ((7,), (3, 5))."""
+    shapes = [[7], [3, 5], [2, 3, 4]]
+    src = "".join(f'save_tensor("{tmp_path}/s{i}.npy", zeros("float32", {s}) + 1.5)\n' for i, s in enumerate(shapes))
+    assert compiled(src, tmp_path) == ("", 0)
+    for i, s in enumerate(shapes):
+        want = tmp_path / f"w{i}.npy"
+        np.save(want, np.full(s, 1.5, np.float32))
+        assert (tmp_path / f"s{i}.npy").read_bytes() == want.read_bytes(), s
+
+
+@native
 def test_reload_a_changed_file(tmp_path):
     """load_tensor reads a file saved again, or replaced by a rename, anew (compiled: the runtime keeps files
     mapped for .npz entries loaded one by one, and reuses a mapping only while the file is unchanged)."""
