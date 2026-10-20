@@ -98,7 +98,7 @@ def test_backward_is_straight_through(tmp_path):
 
     g0 = grads(0)
     c13, c4, c1 = cos(grads(13), g0), cos(G, g0), cos(grads(1), g0)
-    assert c13 > 0.99 and c4 > 0.95 and c1 > 0.5, (c13, c4, c1)
+    assert c13 > 0.999 and c4 > 0.99 and c1 > 0.9, (c13, c4, c1)
 
 
 def _dx_at_attention(tr, f, tok):
