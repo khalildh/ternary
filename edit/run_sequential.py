@@ -6,7 +6,8 @@ Facts: the 15 real counterfacts (Italy -> Paris, ...; Chile -> Vienna, ...) firs
 cities (`generated`, deterministic). Written by rome at the subject's last token in batches of --batch (10) on top
 of each other, each batch's v* optimized on the model as edited so far. After stages (10, 30, 100, 300, 1000):
   retention   exact / paraphrase success of every earlier edit (a deterministic sample of --sample past 300, with
-              the first batch always in it; `first` = the first batch alone: the oldest edits)
+              the first batch always in it; `first` = the first batch alone: the oldest edits; `last` = the batch
+              just written; `ok` = (index, exact success) of the sample and the last batch: retention by age)
   real        real facts not edited (16 neighbors + 10 more capitals the model knows): still answered correctly,
               as a fraction of those the unedited model got right; bleed: neighbors now answering an edited target
   unrel KL, and held-out loss on data/mix and data/sft-mix (edit.evaluate.heldout)
@@ -131,10 +132,16 @@ def main():
             past = facts[:n_done]
             S = sample(past, a.sample, min(a.batch, n_done))
             r = EV.evaluate(ctx.base, par, S, chat=False, bleed_facts=past)
-            first = EV.target_scores(ctx.cfg, par, ctx.tok, [(f["prompt"], f) for f in past[:a.batch]])
+            ids = sorted(set(sample(list(range(n_done)), a.sample, min(a.batch, n_done)))
+                         | set(range(max(0, n_done - a.batch), n_done)))
+            sc = EV.target_scores(ctx.cfg, par, ctx.tok, [(past[i]["prompt"], past[i]) for i in ids])
+            ok = {i: bool(s[0]) for i, s in zip(ids, sc)}
+            first = [(ok[i],) for i in range(min(a.batch, n_done))]
+            last = [ok[i] for i in range(max(0, n_done - a.batch), n_done)]
             rr = EV.target_scores(ctx.cfg, par, ctx.tok, [(f["prompt"], f) for f in real])
             row = dict(config=a.config, layers=layers, keys=cf["keys"], n=n_done, sampled=len(S),
                        exact=r["exact"], para=r["para"], first=float(np.mean([s[0] for s in first])),
+                       last=float(np.mean(last)), ok=sorted(ok.items()),
                        real_kept=float(np.mean([s[0] for s, k in zip(rr, known0) if k])), real_known0=int(sum(known0)),
                        nbr_bleed=r["nbr_bleed"], nbr_same=r["nbr_same"], unrel_kl=r["unrel_kl"],
                        unrel_same=r["unrel_same"], rescaled=rescaled, write_s=round(t_write, 1),
