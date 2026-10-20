@@ -27,12 +27,12 @@ import numpy as np
 from edit import model as M
 
 mx.set_cache_limit(1 << 30)            # a shared machine: keep MLX's buffer cache small
-mx.set_memory_limit(6 << 30)
+mx.set_memory_limit(8 << 30)
 
 DEFAULTS = dict(ck="runs/vlm3-s2mix/step_13917", tokens=2e6, B=8, T=256, gamma=5e-4, tau=0.05, sched="cos",
                 gmin=0.1, thr=0.7, scales="frozen", refit=200, lr_s=1e-5, teacher="full", k=64, pool=2000,
                 ce=0.0, kl=1.0, unfreeze=-1, lr_rest=1e-5, flip="det", evals=10, tag="base", seed=1,
-                out="runs/tritE/distill", save=1, compile=0)
+                out="runs/tritE/distill", save=1, compile=0, init="", warm=0)
 
 
 def parse(argv):
@@ -177,10 +177,20 @@ def main(argv):
         return new, a_, g2, mx.sum(moved)
 
     params = {"t": mx.array(T0), "s": mx.array(s0)}
-    if rest_names:
-        params["rest"] = dict(rest0)
+    st0 = 0
     acc = mx.zeros(T0.shape, mx.float32)
     g2 = mx.zeros((), mx.float32)
+    if o["init"]:                                   # continue from a saved run: trits, scales, and (if saved) the
+        pre = o["init"]                             # accumulators + normalizer (a restart without them costs)
+        params = {"t": mx.array(np.load(pre + "_t.npy").astype(np.float32)), "s": mx.array(np.load(pre + "_s.npy"))}
+        if Path(pre + "_acc.npy").exists() and o["warm"] >= 0:
+            acc = mx.array(np.load(pre + "_acc.npy").astype(np.float32) * q)
+            g2_, st0 = np.load(pre + "_g2.npy")
+            g2, st0 = mx.array(np.float32(g2_)), int(st0)
+        print(f"init from {pre} (accumulators {'restored' if st0 else 'zero'}): val "
+              f"{val_loss(params['t'] * params['s']):.4f}", flush=True)
+    if rest_names:
+        params["rest"] = dict(rest0)
     opt_s = mo.Adam(learning_rate=o["lr_s"])
     opt_r = mo.Adam(learning_rate=o["lr_rest"])
 
@@ -202,8 +212,8 @@ def main(argv):
             ii = mx.array(rng.integers(0, pool[0].shape[0], B).astype(np.int32))
             batch = (pool[0][ii], pool[1][ii], pool[2][ii], pool[3][ii])
         (L, (kl, ce)), g = vg(params, batch)
-        nt, acc, g2, moved = lf_update(params["t"], g["t"], acc, g2, mx.array(gamma_at(st), mx.float32),
-                                       mx.array(float(st), mx.float32))
+        nt, acc, g2, moved = lf_update(params["t"], g["t"], acc, g2, mx.array(gamma_at(st) * min(1.0, st / max(o["warm"], 1)), mx.float32),
+                                       mx.array(float(st + st0), mx.float32))
         newp = {"t": nt, "s": params["s"]}
         if o["scales"] == "adam":
             newp["s"] = opt_s.apply_gradients({"s": g["s"]}, {"s": params["s"]})["s"]
@@ -231,6 +241,8 @@ def main(argv):
     if o["save"]:
         np.save(out / f"{o['tag']}_t.npy", np.array(params["t"]).astype(np.int8))
         np.save(out / f"{o['tag']}_s.npy", np.array(params["s"]).astype(np.float32))
+        np.save(out / f"{o['tag']}_acc.npy", np.round(np.array(acc) / q).astype(np.int8))   # the int8 levels
+        np.save(out / f"{o['tag']}_g2.npy", np.array([float(g2.item()), steps + st0], np.float64))
     print(f"done: best val {best[0]:.4f} at step {best[1]}; {time.time() - t0:.0f}s", flush=True)
 
 
