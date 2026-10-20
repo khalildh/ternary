@@ -217,6 +217,9 @@ class Cfg:
         # the base width (cfg.npy's 11th entry; 0 or absent: D): the RMSNorms' mean-square divisor and the cube's sqrt
         # in place of D, so a residual stream zero-padded from D0 to D computes the same integers (docs/grow.md)
         self.D0 = D0 or D
+        # causal = False: every row attends to every position of its window (bidirectional; masked diffusion,
+        # docs/diffusion.md); not stored in cfg.npy, and only the stored-attention path (probs, attn_bwd) has it
+        self.causal = True
         self.N = B * T
         self.DH = D // H
         assert D % H == 0 and self.DH % 2 == 0 and self.DH <= 128 and 1 <= KVQ <= 13
@@ -487,12 +490,18 @@ def unheads(x, cfg):
     return x.transpose(0, 2, 1, 3).reshape(cfg.N, cfg.D)
 
 
+def attn_mask(cfg):
+    """(T, T): the keys j a query i attends to: j <= i (causal), or all of them (cfg.causal False)."""
+    m = np.ones((cfg.T, cfg.T), dtype=bool)
+    return np.tril(m) if getattr(cfg, "causal", True) else m
+
+
 def probs(q, k, cfg):
-    """Q15 causal attention probabilities (B, H, T, T) from q, k^ (Q12)."""
+    """Q15 attention probabilities (B, H, T, T) from q, k^ (Q12), causal unless cfg.causal is False."""
     qh, kh = heads(q, cfg), heads(k, cfg)
     d = mm(qh, kh.transpose(0, 1, 3, 2))
     S = rshr(d * isq(cfg.DH), 23)
-    mask = np.tril(np.ones((cfg.T, cfg.T), dtype=bool))
+    mask = attn_mask(cfg)
     S = np.where(mask, S, np.iinfo(I64).min // 4)
     mx = S.max(axis=-1, keepdims=True)
     e = np.where(mask, R.iexp(np.where(mask, S - mx, 0)), 0)
@@ -520,6 +529,7 @@ def attend_3pass(q, k, v, cfg, block=256, probs_out=None, stats=False):
     rshr 11 and the clamp. The maximum and the sums are order-free integers, so the result is attend's bit for bit.
     probs_out: an int64 array (B, H, T, T) that receives the p of pass 3 (for tests: == probs). stats: also return
     each row's m and Ss ((B, H, T, 1) int64: what the training backward's recomputation needs, attn_bwd_recompute)."""
+    assert getattr(cfg, "causal", True), "attend_3pass: causal attention only"
     qh, kh, vh = heads(q, cfg), heads(k, cfg), heads(v, cfg)
     T = cfg.T
     blocks = [(j0, min(j0 + block, T)) for j0 in range(0, T, block)]
@@ -662,7 +672,7 @@ def lin_dw(dY, a, X8, A, seed, ctr, cube_sqd=0):
 def attn_bwd(q, k, v, dO, cfg):
     p = probs(q, k, cfg)
     qh, kh, vh, dh = heads(q, cfg), heads(k, cfg), heads(v, cfg), heads(dO, cfg)
-    mask = np.tril(np.ones((cfg.T, cfg.T), dtype=bool))
+    mask = attn_mask(cfg)
     dV = satc(rshr(mm(p.transpose(0, 1, 3, 2), dh), 15))
     dP = satc(np.where(mask, rshr(mm(dh, vh.transpose(0, 1, 3, 2)), 12), 0))
     rd = rshr((p * dP).sum(axis=-1, keepdims=True), 15)
@@ -679,7 +689,7 @@ def attn_bwd_recompute(q, k, v, dO, mx, Ss, cfg, chunk=256):
     rows (<= COL_BLOCK): rows i0..i1 against keys 0..i1, S = rshr((q . k^) isq, 23) recomputed, p = ((iexp(S - m) << 15)
     + (Ss >> 1)) // Ss (the forward's integers), dP, rd, dS' as attn_bwd; dQ of the chunk's rows complete, dK^ and dV^
     the chunks' partial column sums added exactly (rshr_sum). Equal to attn_bwd bit for bit."""
-    assert 1 <= chunk <= COL_BLOCK
+    assert 1 <= chunk <= COL_BLOCK and getattr(cfg, "causal", True), "attn_bwd_recompute: causal attention only"
     qh, kh, vh, dh = heads(q, cfg), heads(k, cfg), heads(v, cfg), heads(dO, cfg)
     T = cfg.T
     dQ = np.zeros(qh.shape, I64)
