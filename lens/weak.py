@@ -128,11 +128,11 @@ class HybridRefH(P.HybridRef):
             return v.reshape(N, w)
 
         x = hook("embed", IH.embed(W["E"], e["E"], toks.reshape(-1))) if start == 0 else np.asarray(x0, I64).reshape(N, D)
-        table = self.table
+        table, tableq = self.table, self.tableq
         for l in range(start, c.NL):
             hq, ha, _ = RT.inorm(x, gn[f"{l}.ga"], c.D0)
             qkv = IH.lin(hq, ha, W[f"{l}.qkv"], e[f"{l}.qkv"], 20, IH.QKV_MAX)
-            q = IH.rope(qkv[:, :D], c, table)
+            q = IH.rope(qkv[:, :D], c, tableq)
             k = IH.kv_quant(IH.rope(qkv[:, D:2 * D], c, table), c)
             v = IH.kv_quant(qkv[:, 2 * D:], c)
             O = hook(f"{l}.heads", IH.attend(q, k, v, c))

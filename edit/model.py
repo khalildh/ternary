@@ -36,9 +36,16 @@ EPS = 1e-5
 _SRC = {}
 
 
+# a YaRN fine-tune's RoPE (L, T0) of the last checkpoint load() read (HD.rope_of: rope.npy; (0, 0) the plain table):
+# the integer model's forwards (int_logits, int_greedy, the compiled batch: write_params copies it) and the float
+# replica's tables use it
+ROPE = [0, 0]
+
+
 def load(ckpt):
     """(cfg, par) of an integer hybrid checkpoint RUN/step_NNNNN (RUN/cfg.npy)."""
     cfg, par = HD.load_params(str(ckpt))
+    ROPE[:] = HD.rope_of(str(ckpt))
     for n, a in par.items():
         _SRC[id(a)] = (a, (Path(ckpt) / f"{n}.npy").resolve())
     return cfg, par
@@ -48,8 +55,10 @@ def real(par, n):
     return H.real_mat(par, n).astype(np.float32)
 
 
-def rope_tables(T, DH):
-    tb = H.rope_table(T, DH).astype(np.float32) / 16384.0
+def rope_tables(T, DH, q=False):
+    """cos, sin (T, DH / 2) of k's table, or q's (q=True; the same unless YaRN: ROPE)."""
+    tk, tq = H.rope_tables(T, DH, ROPE[1], ROPE[0])
+    tb = (tq if q else tk).astype(np.float32) / 16384.0
     return mx.array(tb[..., 0]), mx.array(tb[..., 1])
 
 
@@ -75,6 +84,7 @@ class FloatHybrid:
                 xy=mx.array(real(par, f"{l}.xy")), C=mx.array(real(par, f"{l}.C"))))
         self.gf = mx.array((par["gf"] / 65536.0).astype(np.float32))
         self.cos, self.sin = rope_tables(tmax, self.DH)
+        self.cosq, self.sinq = rope_tables(tmax, self.DH, q=True)
         self.sqd = math.sqrt(c.D)
         self.master = {}
 
@@ -106,11 +116,12 @@ class FloatHybrid:
     def norm(self, x, g):
         return x * mx.rsqrt((x * x).mean(axis=-1, keepdims=True) + EPS) * g
 
-    def rope(self, x, T):
+    def rope(self, x, T, q=False):
         B = x.shape[0]
         v = x.reshape(B, T, self.H, self.DH)
         hd = self.DH // 2
-        c, s = self.cos[:T][None, :, None, :], self.sin[:T][None, :, None, :]
+        cos, sin = (self.cosq, self.sinq) if q else (self.cos, self.sin)
+        c, s = cos[:T][None, :, None, :], sin[:T][None, :, None, :]
         x1, x2 = v[..., :hd], v[..., hd:]
         return mx.concatenate([x1 * c - x2 * s, x1 * s + x2 * c], axis=-1).reshape(B, T, self.D)
 
@@ -157,7 +168,7 @@ class FloatHybrid:
             P = self.L[l]
             h = self.norm(x, P["ga"])
             qkv = h @ P["qkv"].T
-            q = self.rope(qkv[..., :self.D], T)
+            q = self.rope(qkv[..., :self.D], T, q=True)
             k = self.kvq(self.rope(qkv[..., self.D:2 * self.D], T), T)
             v = self.kvq(qkv[..., 2 * self.D:], T)
             sh = lambda z: z.reshape(B, T, self.H, self.DH).transpose(0, 2, 1, 3)  # noqa: E731
@@ -235,7 +246,7 @@ def int_logits(cfg, par, seqs):
         for j in range(0, len(idx), 16):
             chunk = idx[j:j + 16]
             c = H.Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, len(chunk), T, cfg.CQ, D0=cfg.D0)
-            tr = H.Trainer(c, par)
+            tr = H.Trainer(c, par, yarn=ROPE[0], yarn_t0=ROPE[1])
             tok = np.concatenate([np.asarray(seqs[i], I64) for i in chunk])
             lg = tr.forward(tok, np.zeros(len(tok), I64))["logits"].reshape(len(chunk), T, -1)
             for k, i in enumerate(chunk):
@@ -252,7 +263,7 @@ def int_greedy(cfg, par, prompts, n, stop=()):
     for T, idx in by.items():
         for j in range(0, len(idx), 32):
             chunk = idx[j:j + 32]
-            gen = HD.generate(HD.Decoder(cfg, par, rows=len(chunk), tmax=T + n), [prompts[i] for i in chunk], n)
+            gen = HD.generate(HD.Decoder(cfg, par, rows=len(chunk), tmax=T + n, yarn=ROPE[0], yarn_t0=ROPE[1]), [prompts[i] for i in chunk], n)
             for k, i in enumerate(chunk):
                 g = list(gen[k])
                 for t, tk in enumerate(g):
@@ -321,6 +332,10 @@ def write_params(cfg, par, run):
         shutil.rmtree(d)
     d.mkdir(parents=True)
     np.save(run / "cfg.npy", cfg.vec())
+    if ROPE[1] > 0:
+        np.save(run / "rope.npy", np.array([ROPE[1], ROPE[0]], I64))      # [T0, L], as hybrid_int_train writes it
+    elif (run / "rope.npy").exists():
+        (run / "rope.npy").unlink()
     names = [(n, np.int16) for n, _, _ in H.mat_names(cfg)] + [(n + ".e", I64) for n, _, _ in H.mat_names(cfg)] + \
         [(n, I64) for n in H.gain_names(cfg)]
     for n, dt in names:

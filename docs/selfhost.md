@@ -254,10 +254,11 @@ Output: the assembly, or `ERROR <the TernError's text>` (exit status 1), or `UNS
 | `gen.tern` | code generation: storage and registers, monomorphized instances, closures, ints with the fast / slow paths, constant folding, division by constants, user types and their print / == / hash helpers, maps (std functions), tasks and copy descriptors, safepoints, parallel bodies and their Metal kernels (`msl.py`), extern calls, tensors (rt_tensor.c calls, fused elementwise passes and `fused { }` blocks), `launch`, peephole, the position table and DWARF | `CodeGen`, `DataGen`, `TensorGen`, `FuseBuild`, `peephole`, `msl.py`, `kernels.py` |
 | `fzk.tern` | the native kernels of fused tensor programs: their C source (carried in the assembly as `// FZK` lines), value ranges exact as rationals (Python's ints there reach 2^126) | `fzk.py` |
 | `gpuk.tern` | `gpu kernel` / `gpu fn`: the checker (fixed-width types, arrays, simdgroup operations, call order) and the Metal source a launch carries | `gpuk.py` (`Checker`), `gpuk_msl.py` |
+| `ptx.tern` | the PTX a launch carries instead when the target is Linux (`TERN_TARGET_OS`, else the host's, as `target.py`): the CUDA driver API's module (docs/cuda.md); `main.tern --ptx` prints it (`test_same_ptx`) | `gpuk_ptx.py` |
 | `front.tern` | the front end: parsing (track 2's tparse), linking imports, builtin-value wrappers, the std functions used, the prelude (below) | `load_program`, `modules.py`, `builtin_values`, `std.with_std`, `datatypes.with_prelude` |
 | `statics.tern` | the static checks: type declarations, annotations, patterns, exhaustiveness, `?` placement; the AST walks | `datatypes.check_program`, `TypeEnv` |
 | `fronttab.tern` | generated (`scripts/gen_tfront_tables.py`): the builtin names, which builtins are values and their arity, the std bindings, the type names | `interp.builtins`, `builtin_arity`, `std.BINDINGS` |
-| `main.tern` | the driver, from the dump or from source (also `--types`: every node's type, `--reader`; `--linked`: the linked dump; `--x86`: print the x86-64 translation) | `compile_source` |
+| `main.tern` | the driver, from the dump or from source (also `--types`: every node's type, `--reader`; `--linked`: the linked dump; `--x86`: print the x86-64 translation; `--ptx`: the gpu kernels' PTX) | `compile_source` |
 | `x86.tern` | the x86-64 translation of the ARM64 assembly (docs/linux.md "x86-64"), byte-identical to `x86.to_x86` (`tests/test_tc_x86.py`) | `tern/x86.py`, `target._line` |
 
 It follows compiler.py's *order of work* exactly, since the output depends on it: label and instance
@@ -383,7 +384,7 @@ sets, the prelude and std modules, annotations, imports, tasks and channels, par
 and the GPU, the model and integer builtins, tensors (`tensor[dtype, rank]`: the types and their errors,
 every operator and builtin, ptrit decoding, fused elementwise passes and trailing reductions with their
 native kernels' C source, `fused { }` blocks; `tensor_types.py`, `fzk.py`), `gpu kernel` / `gpu fn` /
-`launch` (`gpuk.py`, and the Metal source of `gpuk_msl.py` the launch carries), extern C functions (the library
+`launch` (`gpuk.py`, and the Metal source of `gpuk_msl.py` the launch carries, or on Linux the PTX of `gpuk_ptx.py`), extern C functions (the library
 loaded and the symbol looked up with dlopen / dlsym while checking, through `extern` itself: tern/tc/clib.tern,
 as compiler.py does; tests/test_tc.py and test_tfront.py still stub compiler.py's lookup for containers without
 libSystem). One

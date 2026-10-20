@@ -37,6 +37,7 @@ def load_params(d, cfg=None):
     """Parameters of a checkpoint directory (examples/hybrid_int_train.tern save_state): {name: P, name.e: e, gains}."""
     if cfg is None:
         cfg = H.Cfg.load(os.path.dirname(os.path.abspath(d)))
+    cfg.yarn = rope_of(d)               # a YaRN fine-tune's (L, T0), (0, 0) without rope.npy: H.ckpt_tables, H.yarn_kw
     par = {}
     for n, _, _ in H.mat_names(cfg):
         par[n] = np.load(os.path.join(d, n + ".npy")).astype(I64)
@@ -46,12 +47,28 @@ def load_params(d, cfg=None):
     return cfg, par
 
 
-def train_logits(cfg, par, tok, thr=None, qlevels=0):
+def rope_of(d):
+    """A YaRN fine-tune's RoPE (examples/hybrid_int_train.tern rope=yarn): (L, T0) from rope.npy = [T0, L] in the
+    checkpoint directory d or its run directory, as examples/hybrid_int_gen.tern and the trainer's eval read it;
+    (0, 0) without one (the plain table). Pass them on as yarn=L, yarn_t0=T0 (Decoder, H.Trainer, train_logits)."""
+    d = os.path.abspath(str(d))
+    for f in (os.path.join(d, "rope.npy"), os.path.join(os.path.dirname(d), "rope.npy")):
+        if os.path.exists(f):
+            t0, L = (int(x) for x in np.load(f).reshape(-1)[:2])
+            if t0 > 0:
+                return L, t0
+    return 0, 0
+
+
+def train_logits(cfg, par, tok, thr=None, qlevels=0, yarn=None, yarn_t0=0):
     """The training forward's logits (Q16, (T, V)) of one window tok (T tokens); thr: the cube's pair thresholds
-    (NL, F^2) (H.sparse_pairs) or None (dense); qlevels: quantized queries (H.q_quant; 0: none)."""
+    (NL, F^2) (H.sparse_pairs) or None (dense); qlevels: quantized queries (H.q_quant; 0: none); yarn, yarn_t0:
+    YaRN's tables for L = yarn over T0 = yarn_t0 (rope_of; 0: the plain table; None: the checkpoint's, cfg.yarn)."""
+    if yarn is None:
+        yarn, yarn_t0 = getattr(cfg, "yarn", (0, 0))
     T = len(tok)
     c = H.Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, 1, T, cfg.CQ, D0=cfg.D0)
-    tr = H.Trainer(c, par)
+    tr = H.Trainer(c, par, yarn=yarn, yarn_t0=yarn_t0)
     tr.thr = thr
     tr.qlevels = qlevels
     tok = np.asarray(tok, I64)
@@ -67,12 +84,15 @@ class Decoder:
     """R rows (independent sequences, all at the same position) of at most tmax tokens; thr: the cube's pair
     thresholds (NL, F^2) int64 (H.sparse_pairs: pairs below them zeroed before the C product), or None (dense);
     yarn: 0 (the plain RoPE table, extrapolated past T) or the target length of YaRN's table (rope_tables) for a model
-    trained on yarn_t0 positions (0: cfg.T; a YaRN fine-tune's rope.npy holds [yarn_t0, yarn]);
+    trained on yarn_t0 positions (0: cfg.T; a YaRN fine-tune's rope.npy holds [yarn_t0, yarn]); None (the default):
+    the checkpoint's (cfg.yarn of load_params: a YaRN fine-tune's tables, else the plain table);
     qlevels: quantized queries (docs/integer_hybrid.md "Trit queries"; 0: int32 q, the default): q after RoPE
     quantized per head vector as K is with KVQ = qlevels (H.q_quant; 4: two trits, 1: ternary), q^ = s_q n_q, and the
     scores read s_q s_j (n_q . n_j), the same integers as (q^ . k^_j): the training forward with H.q_quant's q."""
 
-    def __init__(self, cfg, par, rows=1, tmax=None, thr=None, yarn=0, qlevels=0, yarn_t0=0):
+    def __init__(self, cfg, par, rows=1, tmax=None, thr=None, yarn=None, qlevels=0, yarn_t0=0):
+        if yarn is None:
+            yarn, yarn_t0 = getattr(cfg, "yarn", (0, 0))
         self.cfg, self.R = cfg, rows
         self.thr = thr
         self.qlevels = qlevels
@@ -350,7 +370,9 @@ def main():
     a = ap.parse_args()
     cfg, par = load_params(a.ckpt)
     ids = [int(x) for x in a.ids.split(",")]
-    dec = Decoder(cfg, par, rows=a.rows, tmax=a.tmax or None, thr=H.load_thr(a.sparse, cfg) if a.sparse else None)
+    yarn, t0 = rope_of(a.ckpt)                      # a YaRN fine-tune's tables (rope.npy), as hybrid_int_gen
+    dec = Decoder(cfg, par, rows=a.rows, tmax=a.tmax or None, thr=H.load_thr(a.sparse, cfg) if a.sparse else None,
+                  yarn=yarn, yarn_t0=t0)
     if a.diffusion:
         outs, _ = generate_diffusion(dec, [ids] * a.rows, a.n, a.dblock, a.dsteps or None, a.temp, a.top_k, a.seed,
                                      a.mask_id)

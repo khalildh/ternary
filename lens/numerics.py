@@ -176,7 +176,7 @@ def forward_hybrid(cfg, par, ids):
     from tern import intref_train as RT
     T = len(ids)
     c = IH.Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, 1, T, cfg.CQ, D0=cfg.D0)
-    tr = IH.Trainer(c, par)
+    tr = IH.Trainer(c, par, **IH.yarn_kw(cfg))
     D, F, H, DH = c.D, c.F, c.H, c.DH
     tok = np.asarray(ids, I64)
     P = Probe(T)

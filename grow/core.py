@@ -379,7 +379,9 @@ class StepModel(H.Trainer):
     def __init__(self, step, B, T):
         self.cfg = load_cfg(step, B, T)
         self.dir = step
-        self.table = H.rope_table(T, self.cfg.DH)
+        from tern import intref_hybrid_decode as HD
+        self.cfg.yarn = HD.rope_of(step)                    # a YaRN fine-tune's tables (rope.npy)
+        self.table, self.tableq = H.ckpt_tables(self.cfg, T)
         self.freeze = False
         self.thr = None             # dense cube (Trainer.forward reads the sparse pairs' thresholds)
 

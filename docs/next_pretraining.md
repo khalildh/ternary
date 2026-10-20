@@ -44,6 +44,26 @@ remove the short-range cost. Both prerequisites are done: the trainer takes wind
 column sums run exactly in blocks of 1024) with recomputed attention (`attn=recompute`, no stored T² probabilities)
 and YaRN tables (`rope=yarn`); docs/integer_hybrid.md, docs/long_context.md.
 
+## Local / global attention
+
+Most layers attend only to the last W tokens (sliding window, e.g. W = 1024), every 3rd or 4th layer attends to the
+whole context (Mistral 7B: a 4k window in every layer; Gemma 2: local / global alternating; Gemma 3: 5 local per
+global, 1k window; Llama 4: local chunked layers with RoPE, global layers without positions; GPT-OSS: alternating).
+Most heads look at the last few dozen tokens, so full attention in every layer is mostly wasted at long context.
+
+- Cost model from the measured trainer speeds (docs/long_context.md: ~4000 / 1920 / 1130 tokens/s at 1024 / 4096 /
+  8192): time per token ~0.16 ms + 0.089 ms per 1000 tokens of window (attention ~82 % of the time at 8k). With 3
+  global + 9 local layers (W = 1024), estimated: training 8k ~1130 -> ~2400 tokens/s, 32k ~330 -> ~1040; decoding at
+  128k ~35 -> ~110 tokens/s; the K/V cache (~18 KB per token today: K and V at a byte per value, 12 layers) at 128k
+  ~2.4 -> ~0.6 GB. Training memory barely changes (with `attn=recompute` it is the per-token activations: 5.8 / 8.5
+  GB at 4k / 8k, ~25 GB at 32k, more than this 24 GB machine).
+- Length: local layers never see a distance above W, so they need no extrapolation; only the global layers need
+  YaRN (or no positional encoding there, as Llama 4).
+- Integers: a window is a mask on the keys; the exact attention and the integer softmax are unchanged.
+- Test before deciding (cheap, no training): on pile5 over 4k windows, the attention mass beyond 1024 tokens back per
+  layer and head; mask the layers that put almost none there and measure the loss. If small, a fine-tune may even
+  retrofit it; otherwise it goes into the next pretraining (and new layers added by grow/ could be local).
+
 ## A trit vocabulary table (embedding / tied head)
 
 A trit E (32768 x 768, the tied input embedding and output head; int8 rows today) would cut the export by ~20 MB and
@@ -82,6 +102,146 @@ the decoder's weight reads by ~15-18 % per token. Post-hoc conversions of the cu
   3.020 (54 %; ahead of the plain loss by ~0.03 from step 1000 on; KL 0.37 -> 0.23). runs/tritE/ft_t_*.npy.
   Order for a real model: fine-tune first, ternarize E and distill it last, against the final model (E is
   fitted to the rest of the network).
+
+## Grow as you learn (a curriculum with exact growth)
+
+Train a very small model on one dataset to a good loss, grow it with `grow/` (exact: the grown model computes the
+same function, docs/grow.md), then train the bigger model on the next dataset while keeping the first: repeat. The
+idea combines curriculum learning with model growth; growing a trained model and continuing tends to reach a given
+quality with less total compute than training the large model from scratch (Net2Net, bert2BERT, LiGO, the 2024
+"stacking" results).
+
+- Forgetting: training the grown model only on the next dataset pulls it away from the first (the forgetting seen in
+  every fine-tune of the d768: chat SFT, VLM stage 2); keep ~20-30 % replay of the earlier data at every stage.
+- Over-specialization: a tiny model trained to the last fraction of a nat on one narrow dataset can lose plasticity
+  (features fit for A that the later stages have to unlearn); start with broad, simple data and stop at "good".
+- The tokenizer is fixed for all stages: choose it for the final mix.
+- Bounds: width <= 1024, layers <= 31, F <= 90 (docs/grow.md); a d192 -> d384 -> d768 path fits; repeated widening
+  goes through the base width D0 (check that grow composes it).
+- Test (small, a few GPU hours): d192 L4 on dataset A (TinyStories or Gutenberg) to a good loss -> grow to d384 L8 ->
+  train on A + B with replay (B: Wikipedia / textbooks); against a d384 trained from scratch on the same total
+  tokens and compute; measure loss on A and on B, total compute, modelbench.
+
+## The tokenizer: a 3^11-token BPE, a trit E and a factored output head
+
+The current tokenizer (data/mix/tokenizer.json: byte-level BPE, 32768 tokens, ByteLevel pre-splitting only) merges
+digits arbitrarily ("936" -> "9" "36"); the chain-of-thought errors of the postv4 run were mostly in reading digits out
+of such chunks. Open models checked 2026-10-20 (their tokenizer.json): DeepSeek-V4-Flash byte-level BPE 128000 (+1283
+special, vocab_size 129280, untied), numbers split in groups of <= 3 digits (`\p{N}{1,3}`), CJK runs split first;
+Qwen3 151643, single digits; SmolLM2-135M 49152, single digits (`individual_digits`); reported: Llama 4 ~200k,
+GLM-4 ~150k, Gemma 2/3 256k (SentencePiece, single digits).
+
+Plan (the user's choice): a byte-level BPE of exactly 3^11 = 177147 tokens (ids = 11 trits), DeepSeek-style
+pre-splitting (digit groups or single digits; CJK; punctuation / whitespace runs), trained on the final mix
+(English, es/fr/de/pt/it, Python, tern, math), our special tokens kept (chat, think, image, mask).
+- Growth leaves the vocabulary alone (grow/ widens E with zero columns), so the tokenizer is fixed once and the model
+  starts small (~d384) and grows when it saturates (above: grow as you learn).
+- The embedding dominates a small model: 177k x 384 = 68M parameters vs ~20M in the layers; keep it cheap with a trit
+  E (~1.6 bits / value: ~14 MB at d384) and a factored output head (below) instead of a flat 177k-way softmax.
+- Rare tokens are under-trained: initialize a token's row from its pieces (the mean of its sub-token / byte
+  embeddings), and place related tokens under shared tree branches (clustering / co-training: the trit-tree study
+  found byte order no better than arbitrary).
+
+### The output head for 3^11 tokens
+
+A flat head over 177147 tokens at d768 is 136M multiply-adds per token, more than the rest of the d768 model
+(~85M), and in training its logits would be ~2.9 GB of int32 per 4096-token sequence if stored (streaming avoids that, below). Factored heads (the token id's
+trits name a path; p(token) = the product of the choices on it), per token at d768:
+
+| head | rows scored | multiply-adds | vs the rest |
+|---|---:|---:|---:|
+| flat, 32768 (today) | 32768 | 25M | ~30 % |
+| flat, 177147 | 177147 | 136M | ~160 % |
+| 11-level ternary tree, greedy / beam 9 | 33 / ~300 | 25k / 230k | 0.03 / 0.3 % |
+| **two-level, 3^5 groups x 3^6 tokens** | 243 + 729 = 972 | 750k | **~1 %** |
+
+- **Two-level** (class-based softmax: Goodman 2001, Mikolov et al. 2011): a 243-way softmax over groups, then a
+  729-way softmax over the chosen group's tokens; id = 5 group trits + 6 in-group trits (243 x 729 = 3^11; the most
+  balanced split, ~421 x 421, would not be whole trits). The favourite: two rich softmaxes instead of eleven linear
+  3-way decisions (the likely source of the tree's ~0.1 bits / byte on bytes, docs/trit_tree.md), and two sequential
+  steps for the dispatch-bound decoder instead of eleven. Token rows tied to E; the group rows add ~190k parameters.
+  Training touches the 243 group rows and the target group's 729 per position. It depends on the grouping: groups of
+  tokens interchangeable in context (clustering a flat model's output rows), not arbitrary ones.
+- **Picking the most likely token is not greedy per level**: p is a product, so the best group need not hold the best
+  token (a group of 0.40 spread over many mediocre tokens loses to one of 0.35 with one token at 0.9). Sampling level
+  by level is exact (it draws from the same distribution as a flat softmax); for argmax score the top few groups
+  (top 3: ~2400 rows, ~2 %) or the tree with a beam; exact search prunes on the running product (it only shrinks).
+  The two-level search can be certified: p(token) <= p(group), so once the best token found beats the next unscored
+  group's probability it is the true argmax (else score that group and check again); the same bound gives exact
+  top-k. Rare tokens are not at risk here: one is the argmax only when its context makes it likely, and then its
+  group ranks high too.
+- **Rare tokens and the grouping**: a token's probability is capped by its group's, so a rare token in a group that
+  does not fit its contexts stays underpredicted however well the in-group softmax learns, and clustering on output
+  rows is least reliable for exactly those tokens (their rows are poorly trained). Mitigations: group rare tokens by
+  their pieces (shared sub-tokens, or their sub-piece embeddings), re-cluster once the rows settle (ids remap),
+  mix frequent and rare tokens in each group. The test's frequency buckets show whether the cost is there.
+- **Getting the groups** (they are needed before training, and the best ones come from a trained model):
+  1. Borrow from the current model (the favourite): run it over the corpus, locate the new tokenizer's tokens, and
+     average per token the hidden state just before it ("the contexts that predict it", the same h the linear group
+     decision reads); for rare tokens add the token's text through the old embeddings (the mean of its old-tokenizer
+     pieces). One forward pass over some tens of millions of tokens plus clustering.
+  2. Brown clustering (Brown et al. 1992, made for class-based LMs): classes from bigram co-occurrence counts, no
+     model, CPU; the fallback and a baseline.
+  3. Refine during training: re-cluster on the model's own rows at checkpoints (each grow stage). The groups are a
+     permutation table (token -> group, slot), not the tokenizer's ids, so a regroup permutes E's and the head's rows
+     with no re-tokenizing; not function-preserving (the head's structure changes): expect a small bump that recovers.
+  Constraints: exactly 729 tokens per group (size-constrained k-means, or recursive 3-way splits as in
+  docs/trit_tree.md: 243 = 3^5), frequent and rare tokens mixed, special tokens (chat, think, image, mask) in a
+  fixed group.
+- **A shared group part in E** (optional): E[t] = R[t] + G[group(t)], R the trit rows, G one int8 row per group (243
+  x D, ~190k parameters at d768), shared with the head's group rows. G is trained by every member, so a rare token
+  starts from its group's meaning and R learns only the difference; G = 0 at the start leaves the model unchanged.
+  Only useful with meaningful groups. Related: subword-sum / hashed / cluster-shared embeddings for rare words.
+- **Speed is in the kernel**: the decoder is dispatch-bound (the trit E gained 2.4 %), so a head of 11 (or 2)
+  sequential decisions must run as one fused kernel, not one dispatch per level.
+- **What it costs elsewhere**: anything needing the full distribution (distillation's KL to a teacher, evaluations
+  ranking all tokens) has to work on the top groups / top-k or search the tree.
+- **Is a factored head a step backwards?** Large models went flat because factored heads lose some quality, one
+  big matmul suits GPUs, and their head is a small share of the work (DeepSeek-V4-Flash: 129k x 7168 = 0.9B
+  multiply-adds vs ~13B active, ~7 %). At 114M with 177k tokens the flat head would be ~160 % of the model, which is
+  why small models use small vocabularies (SmolLM2: 49k). The factored head is only needed for 3^11 on a small
+  model; the alternatives are (A) a ~48k flat vocabulary (the safe default) and (C) a large input vocabulary with a
+  small output one (reported to help small models: "Over-Tokenized Transformers", 2025; to verify). Decide by the
+  test: two-level at <= ~0.03 bits / byte over flat, or fall back to A / C.
+- **Both at once**: a flat head is exactly a two-level head with p(token | group) = the flat softmax restricted to the
+  group (the same tied rows) and p(group) = the sum of its tokens' flat probabilities (group score log-sum-exp of
+  theirs). So the in-group part is the flat head itself, and only a group scorer (243 rows, w_g . h) is new: trained
+  to match the flat group probabilities, it gives one model with an exact mode (all 177k scores) and a fast mode
+  (scored groups only; in-group probabilities exact), switchable at any time; adding it to a flat model leaves the
+  exact mode unchanged.
+- **Training both ways**: the two-level loss at every position (~1k rows), the flat loss plus the group scorer's
+  distillation on a sample of positions. The flat sample is required: the in-group softmax is unchanged by adding a
+  constant to a group's scores, so two-level training alone lets the groups' offsets drift and miscalibrates the
+  exact mode. Head cost per position at d768: flat everywhere 136M multiply-adds (~160 % of the rest), flat on 1 in
+  16 ~9.3M (~11 %), 1 in 64 ~2.9M (~3.5 %). Possibly more flat positions in the decay. The mixed scheme saves
+  compute, not memory: the flat loss never needs its logits stored. It streams over chunks of E (Cut Cross-Entropy,
+  Wijmans et al. 2024): the forward keeps per position only the target's score and the log-sum-exp, the backward
+  recomputes p_t chunk by chunk (dh = sum p_t e_t - e_target, dE_t = p_t h), and skipping negligible p_t saves part
+  of the backward. In integers the one-pass rescaled sum is not exact (as for attention above), so three exact
+  passes (max, sum, gradients) as `attn=recompute` does; memory is then one chunk, plus E and its optimizer state. Integer detail: the softmax sum over 177k exponentials can
+  overflow int32 (64-bit accumulator; check the kernel).
+- **Nested vocabularies**: building the 3^11 BPE so that its first ~48k merges are a 48k BPE's makes the small
+  vocabulary a prefix of the large one (shared ids), which eases moving between the two.
+- **Evidence so far**: bytes (256 outputs), trees cost ~0.1 bits / byte vs flat whatever the grouping
+  (docs/trit_tree.md); tokens (V = 4096), learned trit codes cost 0.03-0.08 (docs/byte_level.md). Not tested on
+  tokens with a tree or a two-level head, nor the growth of the cost with depth. Test (a cloud CPU job on the
+  bytelevel/ token proxy): flat vs tree vs two-level at V = 3^6, 3^8, 3^9 on FineWeb-Edu, bits per byte, the trend
+  with depth extrapolated to 3^11, groupings (id order, frequency-balanced, Brown clusters, context-vector clusters), with and without G, a flat model with a group scorer trained on top, and mixed training (flat on 1/4, 1/16, 1/64 of positions), greedy-vs-argmax agreement
+  and beams, rare-token buckets.
+
+- Test first: small models with 3^10 vs 3^11 on the same compute (nats per byte, speed) before a large run.
+- A trit-alphabet BPE (bytes as 6 trits, merges over 3 symbols) was considered and set aside: it rebuilds bytes in
+  its first merges and ends up equivalent to byte BPE.
+
+## Looped layers (InfiLoop)
+
+Small-scale check of looping (docs/infiloop.md, loops/): InfiLoop (arXiv 2610.11570) beats carry-last between
+iterations, but at ~1M parameters looping loses to distinct layers at equal compute (1.25 vs 1.19 nats/byte), and
+neither from-scratch loops nor an exact (R = 1) retrofit of trained middle layers learn extra multi-hop lookups: the
+learned gate switches iterations 2+ off. Not worth a d768 retrofit on this evidence; the open test is a from-scratch
+looped model with a loss on every iteration (the paper's deep supervision). In masked diffusion (docs/infiloop.md section 3) a latent
+carried between denoising steps collapses past the trained step count (carry-last 0 % at 26 steps); InfiLoop delays
+but does not prevent it.
 
 ## A matched float baseline
 

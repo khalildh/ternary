@@ -1,0 +1,38 @@
+{
+ "args": {
+  "mode": "plain",
+  "nv": 12,
+  "maxd": 1,
+  "curr": 0,
+  "layers": 4,
+  "d": 128,
+  "heads": 4,
+  "S": 4,
+  "Smin": 1,
+  "B": 32,
+  "steps": 800,
+  "lr": 0.002,
+  "ternary": 1,
+  "seed": 0,
+  "evalK": "4",
+  "neval": 300,
+  "onpolicy": 1,
+  "eval_every": 200,
+  "ckpt_every": 0,
+  "load": "",
+  "out": "dh2/diag.json"
+ },
+ "params": 902401,
+ "train_s": 515.0242795944214,
+ "eval": {
+  "4": {
+   "exact": 0.0,
+   "sum": 0.26416666666666666,
+   "by_chain": {
+    "1": 0.26416666666666666
+   },
+   "gamma": []
+  }
+ },
+ "beta": 0.550000011920929
+}

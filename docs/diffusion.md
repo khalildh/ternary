@@ -1,7 +1,7 @@
 # Masked and block diffusion in the integer hybrid
 
-**Status: provisional.** The objective is measured only on a tiny model (d64, 2 layers, a byte-level corpus of this
-repo's docs, the numpy spec on a CPU, one seed). The trainer side (spec, tensor code, gpu kernels) is checked bit for
+**Status: provisional.** The objective is measured only on tiny models (d64, 2 layers, a byte-level corpus of this
+repo's docs, on a CPU: the numpy spec and the compiled trainer, one seed). The trainer side (spec, tensor code, gpu kernels) is checked bit for
 bit, but no real-scale run exists yet: the fine-tune of the trit-E d768 model and the decoder timings below decide it.
 
 One model, two kinds of inference: the autoregressive (AR) mode the hybrid has, and a diffusion mode that fills masked
@@ -34,6 +34,41 @@ loss (nats per character, validation, 64 windows):
   they are letter soup, at 54 they reproduce the docs' markdown table structure but no words; AR's are near-words.
 - Caveats: one seed, d64, a 2M-character corpus, uncapped T / k weights (the windows with one or two masked tokens
   saturated up to 70 values of a step; the trainer caps the weight at 8).
+
+## End to end in the trainer (x86-64, CPU)
+
+The compiled tern trainer (`TERN_DEVICE=cpu`) on the same byte corpus: d64, 2 layers, F 12, AR windows of 256 (B 4),
+2000 steps (2M tokens, one epoch), AR-only against `mixed=2 dlen=64 dblock=16 mask_id=96` (diffusion on 64-token
+windows doubled to 128; the plan's 4096 / 1024 ratio), seed 1. Validation, nats per character:
+
+| run | AR val | block-diffusion `vald` (bound) |
+|---|---|---|
+| AR only | **1.878** | — |
+| mixed | 2.067 | 2.660 |
+
+The AR cost is 0.19 at equal compute and ~0.0 at equal AR steps (the AR run's step 1000: 2.073); the block bound
+(2.66) is much closer to AR than the full-window one of the spec experiment (2.73 against 1.84), as a block reads a
+clean causal prefix. Samples (`scripts/research_diffusion/bd3_sample.py`: 8 prompts of 16 characters, 48 generated,
+temperature 0.8, blocks of 16 unmasked by confidence; the AR-only model judges each continuation by its AR loss):
+
+| generator | judge loss | forwards per token |
+|---|---|---|
+| AR-only model, AR | 1.61 | 1 |
+| mixed model, AR | 2.32 | 1 |
+| mixed model, block diffusion, 1 / 2 / 4 steps per block | 4.78 / 3.79 / 2.87 | 0.06 / 0.13 / 0.25 |
+| mixed model, block diffusion, 16 steps per block | 1.58 (degenerate) | 1 |
+
+At 16 steps the confidence order collapses into runs of spaces ("t the thhe g          -        "), which the judge
+finds very likely: the judge loss is not a quality measure there (the AR-only model, never trained for diffusion,
+fills every block with spaces and scores 1.80). At 1-4 steps the samples are letter statistics with few words; AR
+samples have near-words. A sampler with remasking or a confidence floor, and a judge that penalizes repetition, are
+needed before reading more into this table.
+
+Step times on this CPU: an all-diffusion run (`mixed=1`) trains at 3310 tokens/s against AR's 2633 (the doubled
+windows' attention is lighter, as expected). The decoder (`hybrid_int_gen`, the AR-only checkpoint, 200 steps): 1
+row 0.76-0.91 ms per step, 4 rows 2.6-2.7, 8 rows 8.7-9.8, 16 rows 15-22, 32 rows 20-27: on a CPU at d64 a row costs
+about what a step costs, so block diffusion cannot win here. The criterion below is about the Mac's GPU at d768,
+where one row is latency (8 rows 2.2x one row) and is still to be measured.
 
 ## Speed: why blocks, and the kill criterion
 
@@ -82,9 +117,19 @@ dbatch = B T / (2 dlen) windows of dlen clean tokens (the trainer: the first hal
 doubles them, masks k ~ U{1..b} positions of every block with MASK_ID (7, `<|reserved_0|>` of the data/mix tokenizer:
 no vocabulary change) and trains on those positions, weighted min(b / k, 8) (the per-block any-order bound; the cap
 keeps the backward from saturating). Its draws are their own PRNG stream (seed + 3·2³², ctr = the step). Diffusion
-steps skip the teacher (distillation is the AR steps' loss) and its cache, run without image rows (a model with a
-projector, as vlm3's: zeros, as text), and take no loss masks. `etrit=1` composes: E stays trits, and the MASK row
+steps skip the teacher (distillation is the AR steps' loss) and its cache, and run without image rows (a model with a
+projector, as vlm3's: zeros, as text). `etrit=1` composes: E stays trits, and the MASK row
 learns through the trit update. The full-window variant (`dmode="full"`, the experiment above) is in the spec only.
+
+**Loss masks and images** (SFT / VLM data dirs: `train.mask.bin`, `train.img.bin`; `diff_eligible`, the driver's
+`fill_elig`): a position of a diffusion window is *eligible* when its token is a trained target (mask byte 1) and not
+an image placeholder (its `img.bin` row is -1: the diffusion steps have no image rows). Only eligible positions are
+noised and scored; the others (system / user turns, markers, placeholders) stay clean in the noisy copy, as context.
+A block of n eligible positions masks k = 1 + ((r n) >> 32) ~ U{1..n} of them (the k eligible of smallest (r, j);
+an ineligible position ranks as r = 2³², after all of them), weighted min(n / k, 8); a block with n = 0 contributes no
+loss. Without masks or images every position is eligible (n = b), which is the rule above, bit for bit. `vald` is then
+the bound per eligible token (valid's mask and rows). The data must not use the MASK id elsewhere: data/pile-v5's
+image placeholder is token 7, so it trains with `mask_id=8` (`<|reserved_1|>`).
 
 At T 4096 and dlen 1024 a diffusion step is 2 windows of 2048 rows: the AR step's 4096 rows, so its context
 (`HM.mask_ctx`) uses the AR context's buffers with another mask and RoPE rows; no memory is added. Its attention
@@ -176,10 +221,10 @@ same block pass, `pf_rows` with bd 0, and the AR sampler's acceptance).
 
 | part | file |
 |---|---|
-| spec: masks, stored and recomputed attention, `diffusion_batch`, `bd3_batch`, `Trainer(mixed=...)`, `evaluate_diff` | `tern/intref_hybrid.py` |
+| spec: masks, stored and recomputed attention, `diffusion_batch`, `bd3_batch`, `diff_eligible`, `Trainer(mixed=...)`, `evaluate_diff` | `tern/intref_hybrid.py` |
 | tensor code: `amask`, `mask_ctx`, `scale_rows`, `ktiles` | `examples/hybrid_int_model.tern` |
 | gpu kernels: `allow` / `kend` in `softmax`, `attn_s`, `attn_v`, `attn_r`, `dsoft`; `row_scale` | `examples/hybrid_int_kernels.tern` |
-| driver: `mixed=`, `bd3_batch`, `dstep`, `eval_diff`, logs, resume | `examples/hybrid_int_train.tern` |
+| driver: `mixed=`, `bd3_batch`, `fill_elig`, `dstep`, `eval_diff`, logs, resume | `examples/hybrid_int_train.tern` |
 | the d64 experiment | `scripts/research_diffusion/masked_diffusion.py` |
 | tests | `tests/test_hybrid_bidir.py`, `tests/test_hybrid_bd3.py`, `tests/test_hybrid_mixed.py` |
 | sampler: `generate_diffusion`, `Decoder.block_logits`, `sample_conf` (spec); `diffuse`, `block_logits`, `cpu_block`, `gpu_block` (tern); `pf_last` / `bd` in the pf_* kernels | `tern/intref_hybrid_decode.py`, `examples/hybrid_int_decode.tern`, `examples/hybrid_int_gen.tern` (`diffusion=1`), `examples/hybrid_int_kernels.tern` |
@@ -188,7 +233,11 @@ same block pass, `pf_rows` with bd 0, and the AR sampler's acceptance).
 Checked bit for bit against the spec: the recomputed attention == the stored one under every mask and chunk size; the
 tensor code in the interpreter, the gpu kernels in the interpreter's simulation (stored and recomputed attention,
 blocks across 32-row tiles, a trit E with a teacher, a model with a projector), the x86-64 compiled CPU path; train
-stopped and resumed == not stopped; eval's bound == `evaluate_diff`. Written, not run yet (Apple Silicon): the compiled
+stopped and resumed == not stopped; eval's bound == `evaluate_diff`. With loss masks and image placeholders (an
+eligibility per position): `bd3_batch` never masks or scores an ineligible position, k covers 1..n, all-eligible ==
+the unmasked rule bit for bit; the steps (elig.npy) in the interpreter, the kernels' simulation and the compiled
+program (compiler.py, CPU and Metal) == the spec; train on a masked data dir with images stopped and resumed == not
+stopped; eval's bound == `evaluate_diff(mask=, rows=)` (`tests/test_hybrid_mixed.py`, the masked tests). Written, not run yet (Apple Silicon): the compiled
 program (ternc) on the CPU and on Metal (`tests/test_hybrid_mixed.py` `test_compiled_*`, skipped elsewhere), the
 timings, the real fine-tune.
 

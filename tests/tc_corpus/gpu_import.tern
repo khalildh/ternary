@@ -1,0 +1,11 @@
+# gpu kernels imported from a module (lib/gk.tern): the launch carries the module's kernels (the Metal source,
+# or PTX on Linux, whose comments quote the module's lines)
+import lib.gk as gk
+from lib.gk import fill
+
+let x = tensor([1, 2, 3, 4], "int32")
+let y = zeros("int32", [1])
+gk.run(x, y, 4)
+let z = zeros("int64", [64])
+launch(fill, 1, z, -7)
+print(y, z[0..3])
