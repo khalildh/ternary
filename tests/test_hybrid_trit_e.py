@@ -175,6 +175,18 @@ def test_compiled_matches_reference(tmp_path, exe, device, teacher):
 
 
 @needs_metal
+def test_compiled_etrit_one_batch(tmp_path, exe):
+    """With E's step in the batch a step is one GPU batch (one wait) from the update's second step on (the first:
+    E's step on the CPU, then its half copies: one more)."""
+    d = make_dir(tmp_path / "m", seed=12)
+    r = subprocess.run(CAP + [str(exe), "steps", str(d), "4", "10", "2", "0", str(IH.LR), *ARGS], capture_output=True,
+                       text=True, timeout=600, cwd=ROOT, env=dict(os.environ, TERN_DEVICE="gpu", TERN_GPU_BATCH_WHY="1"))
+    assert r.returncode == 0, r.stderr[-3000:]
+    waits = [ln for ln in r.stderr.splitlines() if ln.startswith("tern: batch wait at line")]
+    assert len(waits) == 5, waits
+
+
+@needs_metal
 def test_compiled_default_unchanged(tmp_path, exe):
     """Without the options: the plain reference (no trit state written)."""
     d = make_dir(tmp_path / "m", seed=6)
