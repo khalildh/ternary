@@ -171,7 +171,7 @@ def test_mcp_hidden_tools_and_trimming(served):
 
 def test_mcp_json_registered():
     cfg = json.loads((ROOT / ".mcp.json").read_text())["mcpServers"]["ternary-inspector"]
-    assert cfg["command"] == "uv" and cfg["args"] == ["run", "python", "-m", "chat.mcp_server"]
+    assert cfg["command"] == "uv" and cfg["args"] == ["run", "python", "-m", "lens.mcp_server"]
 
 
 # ------------------------------------------------------------------ /api/claude
