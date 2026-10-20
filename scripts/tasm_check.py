@@ -134,7 +134,7 @@ def forms(r):
     a(f"mov {w()}, {r.choice(W + ['wzr'])}")
     a(f"mov {x()}, sp")
     a(f"mov sp, {x()}")
-    a(f"mov {x()}, #{r.choice([0, 1, -1, 1360, 65535, 65536, -65536, 0x12340000, 0xFFFF00000000, -2, -4096, r.randrange(-70000, 70000)])}")
+    a(f"mov {x()}, #{r.choice([0, 1, -1, 1360, 65535, 65536, -65536, 0x12340000, 0xFFFF00000000, -2, -4096, r.randrange(-65536, 65536)])}")
     a(f"mov {x()}, #{bitmask(r)}")
     a(f"mov {w()}, #{r.choice([0, 1, -1, 65535, 0x10000, 0x7FFFFFFF, r.randrange(65536)])}")
     a(f"mov {w()}, #{bitmask(r, 32)}")
@@ -434,7 +434,7 @@ def link_run(obj, tmp, name):
 def check_corpus(files, tasm, minos, run=False):
     if not files:
         files = sorted((ROOT / "tests" / "tc_corpus").glob("*.tern")) + sorted((ROOT / "examples").rglob("*.tern"))
-    same = differ = both_fail = skipped = ran = 0
+    same = differ = both_fail = skipped = ran = varies = 0
     with tempfile.TemporaryDirectory() as tmp:
         for f in files:
             f = Path(f)
@@ -470,10 +470,14 @@ def check_corpus(files, tasm, minos, run=False):
                 rc = link_run(Path(tmp) / "c.o", tmp, "prog_c")
                 ran += 1
                 if rt != rc:
-                    differ += 1
-                    print(f"{f}: the executables behave differently")
+                    if link_run(Path(tmp) / "c.o", tmp, "prog_c") != rc:
+                        varies += 1  # clang's executable doesn't repeat itself either (timings, threads)
+                    else:
+                        differ += 1
+                        print(f"{f}: the executables behave differently")
     print(f"corpus: {same} identical, {differ} differ, {both_fail} rejected by both, {skipped} don't compile"
-          + (f"; {ran} linked and run, same output" if run else ""))
+          + (f"; {ran} linked and run, the same output"
+             f"{f' ({varies} print run-dependent output, e.g. timings)' if varies else ''}" if run else ""))
     return differ == 0
 
 

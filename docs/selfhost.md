@@ -2,7 +2,7 @@
 
 tern starts in Python: the lexer, parser, tree-walking interpreter (the reference semantics) and the ARM64
 compiler are Python (`tern/*.py`). The C / Objective-C runtime stays native, and the standard library is already
-tern (`tern/std/*.tern`). This document tracks moving the rest into tern, in three tracks:
+tern (`tern/std/*.tern`). This document tracks moving the rest into tern, in four tracks:
 
 1. **The prover and the rewrite pass in tern** (done, below). `theorem` checking and the compiler's rule pass
    reimplemented normal forms and rule checking that `tern/std/sym.tern` already has. They moved to tern
@@ -12,6 +12,8 @@ tern (`tern/std/*.tern`). This document tracks moving the rest into tern, in thr
 3. **The compiler in tern.** A type checker and ARM64 code generator written in tern, checked against
    `tern/compiler.py`: the same verdicts, and byte-identical assembly (`python -m tern.compiler -S`) for a
    growing subset of programs. It's compiled by the Python compiler first and then by itself, on a Mac.
+4. **The assembler in tern** (below). The compilers' ARM64 assembly to a Mach-O object file, byte-identical to
+   `clang -c`'s, so clang is no longer needed to assemble (it still links, and builds the C runtime).
 
 The Python interpreter stays as the reference semantics and the bootstrap.
 
@@ -291,5 +293,113 @@ By hand (on a Mac):
 - Linking in tern: imports, the prelude and the std modules a program uses, builtin-value wrappers and
   `datatypes.check_program`'s static checks (exhaustiveness, ...) are done by Python before the dump.
 - The rule pass (`TERN_RULES`, track 1) and `TERN_FUSE=0` are not looked at (their defaults are assumed).
-- Assembling and linking (clang and the C runtime) stay outside (`scripts/bootstrap.py` drives them).
+- Linking stays outside (clang's ld64, and clang builds the C runtime); assembling can be tern's (track 4,
+  `scripts/bootstrap.py --tasm`).
 - Speed in the interpreter (the corpus test keeps to small programs).
+
+## Track 4: the assembler (`tern/tc/asm.tern`)
+
+`tern/tc/asm.tern` assembles the ARM64 assembly the compilers write (Apple's dialect: `compiler.py -S`, tc's
+output) into a Mach-O object file (MH_OBJECT, arm64), **byte-identical** to what `clang -c` writes for the same
+text: section contents, relocations, symbol and string tables, load commands, and the DWARF line table that
+clang's assembler builds from `.file` / `.loc`. The tern compiler's binary does it (`main.tern` imports it):
+
+    build/bootstrap/tc1 --asm prog.s prog.o [--comp-dir DIR] [--minos 26.0]
+
+DIR is the directory clang would run in, as `getcwd` gives it (the line table's directory 0; default `$PWD`), and
+the version is LC_BUILD_VERSION's minimum macOS (clang's default deployment target; default
+`$MACOSX_DEPLOYMENT_TARGET`, else 26.0). An error is `ERROR prog.s:LINE: message` (exit status 1), with no
+object; everything clang rejects in the tests is rejected (the messages are not clang's).
+
+### Design
+
+One pass over the text (as bytes: indexing a long `str` is slow in compiled code, since `rt_str_get` takes its
+`strlen`; names are cut from the current line) appends each section's bytes and leaves a fixup wherever a symbol's
+value is needed. Every instruction is 4 bytes and nothing relaxes, so all offsets are final in that pass. Then the
+line table is appended to `__debug_line`, the sections are laid out, the fixups resolved, and the file written.
+What decides the bytes is LLVM MC's behavior, reproduced:
+
+- **Sections** in creation order (`__text` first: the assembler starts there), each at the next multiple of its
+  alignment (the largest `.p2align` in it), with file offset = header + load commands + address. Known sections
+  keep MC's type whatever the directive says (`__TEXT,__cstring` is S_CSTRING_LITERALS); `__text` gets
+  S_ATTR_SOME_INSTRUCTIONS once it holds one. Code alignment pads with nops.
+- **Symbols** in the order MC registers them: first mention, label or reference. Each section outside `__DWARF`
+  gets a linker-private `ltmpN` label at its first use. `L` labels are temporary (not in the table);
+  `l_` ones are listed. The table is the locals in registration order, then the external definitions and
+  the undefined symbols, each sorted by name. The string table follows `llvm::StringTableBuilder`: names
+  sorted on their reversed bytes (greater first, a suffix after the names ending with it, so it shares their
+  bytes), a leading NUL, padded to 8.
+- **Fixups.** Branches (`b bl b.cond cbz tbz adr`) to a label of the same section are resolved in place (no
+  `.subsections_via_symbols`, so even calls between functions need no relocation). `bl` / `b` elsewhere:
+  ARM64_RELOC_BRANCH26; `@PAGE` / `@PAGEOFF`: PAGE21 / PAGEOFF12, always; `.quad sym`: UNSIGNED. A relocation
+  names a symbol (extern); a temporary label goes through its atom (the last listed label before it in its
+  section, at worst the `ltmp`), with the offset as an ARM64_RELOC_ADDEND on code or as the stored value on
+  data; in `__DWARF` sections they are section-relative with the address stored. Each section's relocations
+  are written in reverse order, as MC does. `.set` differences of labels in one section are absolute.
+- **Instructions**: the forms the compilers emit and their neighbors (32-bit registers, other access sizes,
+  the aliases), with MC's choices where the text leaves one: `mov #imm` is movz, else movn, else orr with a
+  logical immediate; a negative add / sub / cmp / cmn immediate flips the operation, a multiple of 4096 takes
+  `lsl #12`; a load / store offset that isn't a scaled 12-bit one is ldur / stur; `mov` with sp is `add #0`.
+  Immediates are kept as 64-bit halves where they can pass a tern int (`#0xaaaaaaaaaaaaaaaa`).
+- **The line table**: MC's DWARF 5 table. Every `.loc` gets a row, at the next instruction or the next `.loc`,
+  whichever comes first (two `.loc`s in a row give two rows at one address); a section switch drops a pending
+  one. The header lists the compilation directory, each `.file`'s directory (absolute paths split at the last
+  `/`) and the files, file 0 a copy of file 1, as `__debug_line_str` offsets; the program is
+  `MCDwarfLineAddr::encode` (line base -5, range 14, opcode base 13, special opcodes, `const_add_pc`, an
+  end-of-sequence at the section's end) with a section-relative `DW_LNE_set_address`.
+
+Coverage: the instructions are mov movz movk movn, add adds sub subs cmp cmn neg negs (immediate, shifted and
+extended register, `@PAGEOFF`), and orr eor ands bic orn eon bics tst mvn (register and logical immediate), lsl
+lsr asr ror, sxtw sxth sxtb uxth uxtb, mul madd msub mneg smulh umulh sdiv udiv, csel csinc csinv csneg cset csetm
+cinc cinv cneg, ccmn ccmp, b bl b.cond cbz cbnz tbz tbnz br blr ret brk nop adrp adr, ldr str ldrb strb ldrh strh
+ldrsb ldrsh ldrsw ldur stur ldurb sturb (X W Q D S registers; unsigned / unscaled / pre / post / register-offset
+with shifts and extends / `@PAGEOFF`), ldp stp (X W Q D S, all three modes), and the vector and fp ones: movi,
+add / sub / and / orr / eor / mov on vectors, tbl tbx, saddw(2) uaddw(2), sshll(2) ushll(2) sxtl(2) uxtl(2), ld1 st1
+(1-4 registers, post-index), fadd fsub fmul fdiv fmax fmin fnmul, fabs fneg fsqrt frint*, fcmp fcmpe, fmov,
+fcvt, scvtf ucvtf, fcvtzs fcvtzu fcvtms fcvtps fcvtns fcvtas. Directives: .text .data .section (types regular /
+cstring_literals ..., attributes debug / pure_instructions / no_dead_strip), .globl, .p2align / .align, .quad
+.long .short .byte (numbers, symbols, `sym+n`), .asciz .ascii (C escapes), .zero, .set, .file, .loc. Comments
+`//` and `;`.
+
+### Verification
+
+The oracle is `clang -c` on the same text (Apple clang 17, `scripts/tasm_check.py`; `scripts/macho_cmp.py a.o b.o`
+compares two objects part by part and names what differs):
+
+- **tc itself**: the assembly of `tern/tc` (stage 1, 5.1 MB, 310k lines) gives clang's object byte for byte.
+  `scripts/bootstrap.py --tasm` assembles stage 1 with tc0 (compared with clang's object), links tc1 from it,
+  and has tc1 assemble stage 2: the same object again, and tc1 reaches the fixed point.
+- **Programs**: of the 273 `tests/tc_corpus` and `examples/**` programs, 270 assemble to clang's object byte for
+  byte, 2 don't compile with compiler.py, and 1 (`examples/tensor_logic/slides.tern`) is rejected by both: its
+  frame (`sub sp, sp, #4432`) is beyond the 12-bit immediate, a compiler.py bug. Linked with the runtime, the
+  tc_corpus programs and test_tc's examples (37) run as clang's do (the same output, except for timings).
+- **Instruction forms**: 1000 rounds of random operands for every form (422 instructions a round, with data
+  directives, relocations of every kind and a line table around them): all identical, instruction by
+  instruction.
+- So there is no difference to explain: the files are equal byte for byte, not only part by part (no
+  ordering where clang's choice is arbitrary is left to chance).
+
+`tests/test_tasm.py` (~6 s with `-n 4`, macOS only): three rounds of the forms, the directives, the relocations,
+19 rejected inputs, `tc_corpus/strings.tern` end to end (assembled, linked, run, compared with the interpreter),
+the assembler run in the interpreter (the same bytes), and tc compiling asm.tern to compiler.py's assembly.
+
+### Speed
+
+Compiled (tc1, best of 3 on this Mac at load 13): tc's own 5.1 MB assembly in 0.19 s (173 MB RSS), against
+1.5 s for `clang -c`; a 2,500-line program in 0.02 s. In the interpreter, about 500 lines a second (the 2,500
+lines in 8 s, loading tc's modules included).
+
+### What's left
+
+- **Linking** (the next step, not this track): an executable for macOS needs what ld64 adds: `__PAGEZERO`,
+  `__TEXT` / `__DATA_CONST` / `__DATA` / `__LINKEDIT` segments with page alignment, LC_MAIN, LC_LOAD_DYLINKER,
+  LC_LOAD_DYLIB for libSystem and the frameworks (Metal, Foundation), stubs and GOT entries for the BRANCH26 /
+  PAGE21 references to dylib symbols, chained fixups (LC_DYLD_CHAINED_FIXUPS: rebases for the UNSIGNED pointers,
+  binds for imports), the export trie, LC_UUID, LC_BUILD_VERSION, and an ad-hoc code signature (arm64 macOS
+  refuses unsigned binaries). The C runtime objects are clang's (`compiler.runtime_object`), so a linker in tern
+  links them as inputs: it must also handle what clang's C objects use and tern's assembly never emits
+  (`rt.c`'s object: GOT_LOAD_PAGE21 / PAGEOFF12 and TLVP_LOAD relocations, thread-local `__thread_vars` /
+  `__thread_bss`, zerofill `__bss`, `__mod_init_func`, literal sections, `__LD,__compact_unwind` to turn into
+  `__unwind_info`).
+- A `.subsections_via_symbols` input, zerofill sections, CFI, and `.file` numbers with gaps are refused.
+- ELF / x86-64 (Linux) are not covered: there, the system assembler stays.

@@ -8,6 +8,10 @@ stage 1: tc0 compiles tern/tc itself: its assembly must equal compiler.py's (`-S
          Apple dialect, which is rewritten for ELF on Linux (target.to_elf).
 stage 2: tc1 compiles tern/tc again: its output must equal stage 1's (the fixed point).
 
+--tasm (macOS): the stages are assembled by tern's assembler (`--asm`, tern/tc/asm.tern) instead of clang: tc0
+assembles stage 1 (the object must equal clang's for the same text) and tc1 is linked from that object; tc1 then
+assembles stage 2, which must give the same object again. clang still links.
+
 Python is used for the AST dump (the parser), building the C runtime and the stage-0 compile only.
 """
 
@@ -34,7 +38,10 @@ def run(cmd, out):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", default=str(ROOT / "build" / "bootstrap"))
+    ap.add_argument("--tasm", action="store_true", help="assemble with tern's assembler (macOS)")
     args = ap.parse_args()
+    if args.tasm and target.LINUX:
+        sys.exit("--tasm: the assembler writes Mach-O objects (macOS only)")
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     main_tern = ROOT / "tern" / "tc" / "main.tern"
@@ -61,6 +68,17 @@ def main():
     linked = out / "stage1.native.s"
     linked.write_text(native_asm(s1.read_text()))
     objs = [str(compiler.runtime_object(r)) for r in compiler.RUNTIMES]
+    if args.tasm:
+        comp_dir = os.path.realpath(out)  # the directory clang names in the line table (its cwd)
+        obj = out / "stage1.o"
+        t = time.time()
+        subprocess.run([str(out / "tc0"), "--asm", str(linked), str(obj), "--comp-dir", comp_dir], check=True, cwd=out)
+        dt = time.time() - t
+        subprocess.run(target.cc("-c", "-o", str(out / "stage1.clang.o"), str(linked)), check=True, cwd=out)
+        if obj.read_bytes() != (out / "stage1.clang.o").read_bytes():
+            sys.exit(f"stage 1: tc0's object differs from clang's ({obj}; scripts/macho_cmp.py compares them)")
+        print(f"stage 1: tc0 assembled it in {dt:.2f} s: the same object as clang -c")
+        linked = obj
     subprocess.run(target.cc(*compiler.CFLAGS, "-o", str(out / "tc1"), str(linked), *objs,
                              *(a for f in compiler.FRAMEWORKS for a in ("-framework", f)), *target.LINK_FLAGS),
                    check=True)
@@ -69,6 +87,14 @@ def main():
     if s2.read_text() != s1.read_text():
         sys.exit(f"stage 2: tc1's output differs from tc0's ({s2})")
     print(f"stage 2: tc1 (tc compiled by itself) compiled tern/tc in {dt:.1f} s: the same output (fixed point)")
+    if args.tasm:
+        t = time.time()
+        subprocess.run([str(out / "tc1"), "--asm", str(s2), str(out / "stage2.o"), "--comp-dir", comp_dir], check=True,
+                       cwd=out)
+        dt = time.time() - t
+        if (out / "stage2.o").read_bytes() != obj.read_bytes():
+            sys.exit(f"stage 2: tc1's object differs from tc0's ({out / 'stage2.o'})")
+        print(f"stage 2: tc1 assembled it in {dt:.2f} s: the same object")
     print(f"the self-built compiler: {out / 'tc1'}")
 
 
