@@ -2440,6 +2440,130 @@ gpu kernel dn_lin(QW: buf[int32], A: buf[int64], W: buf[int32], e: buf[int64], Y
     add_cnt(SAT, 1, nsat)
 }
 
+# ---------------------------------------------------------------- the tied embedding / head as packed trits
+#
+# A model whose E holds only trits (int8 values in -1..1: a trit-E fine-tune) decodes with E as 2-bit codes, 16 per
+# int32 word (column 16 w + j at bits 2 j, 2 j + 1: two's complement, 01 = +1, 11 = -1, 00 = 0; rows of KT = D / 16
+# words, D a multiple of 16): a quarter of the int8 words' bytes. The head's sums and epilogue and the embedding's
+# integers are dn_lin's / embed's on the int8 values, bit for bit (examples/hybrid_int_decode.tern new_opts etrit).
+
+# E8 (rows x cols int8 trits) as 2-bit codes: T[r KT + w] = the codes of E8[r, 16 w .. 16 w + 15] (cols = 16 KT)
+gpu kernel dn_pack_t(W: buf[int8], T: buf[int32], rows: uint32, KT: uint32) group 256 {
+    let i = global_id()
+    if i >= rows * KT { return }
+    let o = uint64(i) * 16
+    let t: int32 = 0
+    for j in uint32(0)..16 { t = bit_or(t, bit_shl(bit_and(int32(W[o + uint64(j)]), 3), 2 * j)) }
+    T[i] = t
+}
+
+# the trits of the low byte of u (bits 2 j, 2 j + 1: trit j) times the int8 values of the word q
+gpu fn dott4(u: int32, q: int32) -> int32 {
+    return bit_shr(bit_shl(u, 30), 30) * b0(q) + bit_shr(bit_shl(u, 28), 30) * b1(q) + bit_shr(bit_shl(u, 26), 30) * b2(q) +
+           bit_shr(bit_shl(u, 24), 30) * b3(q)
+}
+# the 16 trits of t times the int8 values of the words q0 .. q3
+gpu fn dott(t: int32, q0: int32, q1: int32, q2: int32, q3: int32) -> int32 {
+    return dott4(t, q0) + dott4(bit_shr(t, 8), q1) + dott4(bit_shr(t, 16), q2) + dott4(bit_shr(t, 24), q3)
+}
+
+# dn_lin on the packed trits T (N x KT words; KW = 4 KT the activations' words, KT <= 64): one row (rb = 1) a
+# simdgroup per no consecutive outputs, lane w holding the activation words of its trit words w, w + 32 (read once);
+# rows 4 g .. 4 g + 3 (rb = 4, no = 1) a simdgroup per output. Sums int32 across the lanes too (|.| <= 127 D)
+gpu kernel dn_lin_t(QW: buf[int32], A: buf[int64], T: buf[int32], e: buf[int64], Y: buf[int32], RES: buf[int32],
+                    SAT: buf[atomic_uint32], R: uint32, N: uint32, KT: uint32, s2: int64, lim: int64, beta: uint32,
+                    rb: uint32, no: uint32) group 256 {
+    let r0 = group_id(1) * rb
+    let KW = 4 * KT
+    let w0 = lane_id()
+    let w1 = w0 + 32
+    let nsat: uint32 = 0
+    let nb = (group_id(0) * 8 + simd_id()) * no
+    if rb == 1 {
+        let q = uint64(r0) * uint64(KW)
+        let a0: int32 = 0
+        let a1: int32 = 0
+        let a2: int32 = 0
+        let a3: int32 = 0
+        let c0: int32 = 0
+        let c1: int32 = 0
+        let c2: int32 = 0
+        let c3: int32 = 0
+        if w0 < KT {
+            a0 = QW[q + uint64(4 * w0)]
+            a1 = QW[q + uint64(4 * w0 + 1)]
+            a2 = QW[q + uint64(4 * w0 + 2)]
+            a3 = QW[q + uint64(4 * w0 + 3)]
+        }
+        if w1 < KT {
+            c0 = QW[q + uint64(4 * w1)]
+            c1 = QW[q + uint64(4 * w1 + 1)]
+            c2 = QW[q + uint64(4 * w1 + 2)]
+            c3 = QW[q + uint64(4 * w1 + 3)]
+        }
+        for j in uint32(0)..no {
+            let n = nb + j
+            if n < N {
+                let wo = uint64(n) * uint64(KT)
+                let s: int32 = 0
+                if w0 < KT { s = dott(T[wo + uint64(w0)], a0, a1, a2, a3) }
+                if w1 < KT { s = s + dott(T[wo + uint64(w1)], c0, c1, c2, c3) }
+                let s0 = int64(simd_sum(s))
+                if simd_is_first() { nsat = nsat + lin_out(s0, A[r0], r0, n, N, e, Y, RES, s2, lim, beta) }
+            }
+        }
+    } else if nb < N {
+        let n = nb
+        let wo = uint64(n) * uint64(KT)
+        let s0: int32 = 0
+        let s1: int32 = 0
+        let s2r: int32 = 0
+        let s3: int32 = 0
+        let w = w0
+        while w < KT {
+            let t = T[wo + uint64(w)]
+            let p = uint64(4 * w)
+            let q0 = uint64(r0) * uint64(KW) + p
+            let q1 = uint64(min(r0 + 1, R - 1)) * uint64(KW) + p
+            let q2 = uint64(min(r0 + 2, R - 1)) * uint64(KW) + p
+            let q3 = uint64(min(r0 + 3, R - 1)) * uint64(KW) + p
+            s0 = s0 + dott(t, QW[q0], QW[q0 + 1], QW[q0 + 2], QW[q0 + 3])
+            s1 = s1 + dott(t, QW[q1], QW[q1 + 1], QW[q1 + 2], QW[q1 + 3])
+            s2r = s2r + dott(t, QW[q2], QW[q2 + 1], QW[q2 + 2], QW[q2 + 3])
+            s3 = s3 + dott(t, QW[q3], QW[q3 + 1], QW[q3 + 2], QW[q3 + 3])
+            w = w + 32
+        }
+        let u0 = int64(simd_sum(s0))
+        let u1 = int64(simd_sum(s1))
+        let u2 = int64(simd_sum(s2r))
+        let u3 = int64(simd_sum(s3))
+        if simd_is_first() {
+            nsat = lin_out(u0, A[r0], r0, n, N, e, Y, RES, s2, lim, beta)
+            if r0 + 1 < R { nsat = nsat + lin_out(u1, A[r0 + 1], r0 + 1, n, N, e, Y, RES, s2, lim, beta) }
+            if r0 + 2 < R { nsat = nsat + lin_out(u2, A[r0 + 2], r0 + 2, n, N, e, Y, RES, s2, lim, beta) }
+            if r0 + 3 < R { nsat = nsat + lin_out(u3, A[r0 + 3], r0 + 3, n, N, e, Y, RES, s2, lim, beta) }
+        }
+    }
+    add_cnt(SAT, 1, nsat)
+}
+
+# embed on the packed trits T (rows of KT words): X[n, d] = clamp(rshr(trit(tok[n], d) e[tok[n]], 16))
+gpu kernel embed_t(T: buf[int32], e: buf[int64], tok: buf[int64], X: buf[int32], N: uint32, D: uint32, KT: uint32,
+                   SAT: buf[atomic_uint32]) group 256 {
+    let i = global_id()
+    let ns: uint32 = 0
+    if i < N * D {
+        let n = floordiv(i, D)
+        let c = floormod(i, D)
+        let t = tok[n]
+        let u = T[uint64(t) * uint64(KT) + uint64(floordiv(c, 16))]
+        let v = rshr(int64(bit_shr(bit_shl(u, 30 - 2 * floormod(c, 16)), 30)) * e[t], 16)
+        ns = clampn(v, 2147483647)
+        X[i] = int32(clamp(v, -2147483647, 2147483647))
+    }
+    add_cnt(SAT, 1, ns)
+}
+
 # cube_dec's epilogue for row r, output d: X = clamp(XM + clamp(rshr(a rshr(a2 e[d], 34), 22))); the count of clamps
 gpu fn cube_out(a: int64, a2: int64, r: uint32, d: uint32, D: uint32, e: buf[int64], XM: buf[int32],
                 X: buf[int32]) -> uint32 {
