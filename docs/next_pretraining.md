@@ -233,7 +233,41 @@ trits name a path; p(token) = the product of the choices on it), per token at d7
 - A trit-alphabet BPE (bytes as 6 trits, merges over 3 symbols) was considered and set aside: it rebuilds bytes in
   its first merges and ends up equivalent to byte BPE.
 
-## Looped layers (InfiLoop)
+## Block diffusion alongside next-token prediction
+
+Train the model as both an autoregressive and a masked block-diffusion model (BD3-LM; the trainer's `mixed=2`:
+every other step diffuses 16-token blocks, docs/diffusion.md), from the start of pretraining rather than as a
+fine-tune. pile5 (60M tokens from postv4) did it as a fine-tune: the next-token loss kept improving (2.723 -> 2.316
+on pile-v5) and the diffusion bound reached 3.387 (gap 1.07 nats; published block-diffusion models at block 16 come
+within a few tenths, trained as diffusion models from the start and much longer). Whether diffusion helped the
+next-token mode is not measured (no next-token-only control).
+
+- Uses: parallel drafting (a block in a few denoising steps), and self-speculative decoding: diffusion drafts a
+  block, the next-token mode checks it in one pass (one model; the decoder is dispatch-bound, so checking 16 tokens
+  costs about one step).
+- Expected side effect: masked prediction in every direction is reported to ease the reversal curse ("A is B" ->
+  "B is A"; LLaDA 2025). Test: forward vs reversed fact questions, pile5 against postv4.
+- Revision in the sampler: remasking low-confidence filled tokens (ReMDM 2025) lets the diffusion mode correct
+  itself; a sampler change, no retraining.
+
+## Self-correction
+
+- In-text corrections in reasoning traces: traces with injected slips (a wrong digit, a dropped carry) that a check
+  catches, then redo. Evidence that it is needed: pile5's CoT exact match fell from postv4's 77 % to 44.5 % (200
+  held-out problems): it switched to the pile's newer trace format (spell, column digits, check), whose column
+  alignment it gets wrong ("6508 + 11" adds the 1s to the wrong columns), and whose check always "passes" (in the
+  data every check is correct, so the model learned to write a passing check, not to verify: "check : 11 - 6 =
+  105"). Training data needs failing checks followed by a redo; aligned columns (leading zeros) would also help.
+- A backspace token `<|back|>` (reserved id 9; ids 9-16 are free, 8 is the diffusion mask): `wrong token, <|back|>,
+  right token`, the wrong token with loss mask 0 (SequenceMatch, Cundy & Ermon 2023). Errors to inject: exact ones in
+  generated traces, and the model's own confident mistakes on text (its argmax where it differs from the data). The
+  decoder pops the token and shortens the K/V cache by one. Keep corrupted examples to ~5-10 %.
+- Data: self-generated traces with corrections, `<|back|>` examples, search traces with backtracking (countdown,
+  logic grids, mazes; Stream of Search, 2024), and public sets with real mistakes (PRM800K, Math-Shepherd; grammar
+  correction: JFLEG, W&I+LOCNESS, C4_200M; bug-fix commits); ~3-5 % of the pile.
+- Later: RL on final-answer correctness (the planned GRPO port) rewards checks that actually catch errors.
+
+## Looped layers (InfiLoop): not pursued
 
 Small-scale check of looping (docs/infiloop.md, loops/): InfiLoop (arXiv 2610.11570) beats carry-last between
 iterations, but at ~1M parameters looping loses to distinct layers at equal compute (1.25 vs 1.19 nats/byte), and
