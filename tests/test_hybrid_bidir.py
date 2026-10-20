@@ -89,13 +89,14 @@ def test_diffusion_batch():
     tok = np.random.default_rng(0).integers(10, cfg.V, cfg.N)
     a, b = IH.diffusion_batch(tok, cfg, 5, 3), IH.diffusion_batch(tok, cfg, 5, 3)
     assert all(np.array_equal(x, y) for x, y in zip(a, b))
-    t2, tg, wq = a
+    t2, tg, wq, kr = a
     m = (t2 == IH.MASK_ID).reshape(cfg.B, cfg.T)
     k = m.sum(axis=1)
     assert (k >= 1).all() and (k <= cfg.T).all() and (np.diff(k) >= 0).all()   # stratified: k grows with b
     assert ((tg >= 0).reshape(cfg.B, cfg.T) == m).all()
     assert (tg[tg >= 0] == tok[tg >= 0]).all() and (t2[t2 != IH.MASK_ID] == tok[t2 != IH.MASK_ID]).all()
-    assert (wq == np.minimum(((cfg.T << 16) + k // 2) // k, IH.DIFF_CAP << 16)).all()
+    assert (kr == np.repeat(k, cfg.T)).all()
+    assert (wq == np.repeat(np.minimum(((cfg.T << 16) + k // 2) // k, IH.DIFF_CAP << 16), cfg.T)).all()
     ks = [(IH.diffusion_batch(tok, cfg, 5, c)[1] >= 0).sum() for c in range(200)]
     assert abs(np.mean(ks) / cfg.N - 0.5) < 0.05                                 # k uniform-ish on 1..T
 
@@ -114,12 +115,12 @@ def test_mixed_ar_steps_unchanged_and_weight_one_is_plain():
     # a diffusion step with every weight 1 (2^16) is a plain step on the masked windows with bidirectional attention
     a = IH.Trainer(cfg, params(cfg), seed=3, steps=6, warmup=1)
     b = IH.Trainer(cfg, params(cfg), seed=3, steps=6, warmup=1)
-    tok, tgt, _ = IH.diffusion_batch(toks[2], cfg, 3, 1)
+    tok, tgt, _, _ = IH.diffusion_batch(toks[2], cfg, 3, 1)
     cfg.causal = False
     try:
         a.step(tok, tgt)
         b.t += 1
-        b._step(tok, tgt, None, 1, np.full(cfg.B, 1 << 16))
+        b._step(tok, tgt, None, 1, np.full(cfg.N, 1 << 16))
     finally:
         cfg.causal = True
     assert same_state(a, b)
