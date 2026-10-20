@@ -323,14 +323,45 @@ ridge probe from the code to each of the patch's 4 bytes, trained on 40k train p
   first stage easier; nothing in an autoregressive byte model plays that role, since its global state is
   already a learned latent of the next patch, trained end to end on the exact likelihood.
 
+### Round 2: iterative feature prediction (`teacher --prev`)
+
+The paper's largest gain comes from a second round (its section 5.4, Table 1e: FID-10K 30.7 -> 24.7 -> 23.8 over
+three rounds): the prediction model predicts the previous round's features instead of the data, and a fresh R
+factorizes that PMI. Here M (same masked global model) predicts round-1 R's in-context latent of each patch
+(64 dims, standardized to sd 0.5 as the paper's latent normalization) through a **Gaussian head with a learned
+per-dimension variance**, so the PMI is a difference of two variance-weighted squared errors, the form of the
+paper's eq. 8; the paper uses a diffusion head, so this is the cheap approximation, not its method. Same views,
+16 M bytes (12 min). R fits less well than in round 1: **R² 0.52** (untrained -0.20). Students at the round-1
+weights, seeds 0-2 (seed 9, none 2.318: `repr` 2.349 at 0.03, 2.410 at 0.1; `reprfree` 2.376 at 0.1, 2.412
+at 0.3):
+
+| student | latent / input | weight | round 1 | **round 2** |
+|---|---|---|---|---|
+| byte | none | | 2.324 ± 0.017 | |
+| byte | target `repr` | 0.03 | 2.335 ± 0.008 | 2.349 ± 0.021 |
+| byte | target `reprfree` | 0.1 | 2.328 ± 0.011 | 2.362 ± 0.022 |
+| byte | input: R's code, floats | | 2.900 ± 0.008 | 3.013 ± 0.002 |
+| tritlin | none | | 2.568 ± 0.015 | |
+| tritlin | target `repr` | 0.03 | 2.558 ± 0.014 | 2.583 ± 0.023 |
+| tritlin | input: R's code, trits | | 3.007 ± 0.027 | 3.366 ± 0.005 |
+
+Round 2's code keeps about as much of a patch in floats (ridge byte accuracy 0.34-0.40, still injective), but its
+trit code collapses: **260 distinct codes for 4551 distinct patches** (round 1: 2615). So iterating moves the
+code further from the patch, as feature prediction is meant to (it predicts round 1's abstraction of each
+patch, not its bytes), and that is the wrong direction for a byte model's tokenizer; as a target it is now
+mildly harmful, not neutral. One reservation about the approximation: with a learned variance the Gaussian
+density sharpens as M trains (feature nll 37.5 -> 1.85 nats per patch over the run) and the PMI targets grow
+with it (mean 5.0 -> 15.2 nats per patch, variance 129 -> 1173), so their scale is set by the most predictable
+dimensions; a diffusion head, or a fixed variance, would weight the dimensions differently.
+
 ### Caveats
 
 - One teacher, one masking schedule (mine, not the paper's), one R size; small models (1 M params), 8 M bytes,
   a repetitive technical corpus. The teacher saw 2x the student's bytes, each through 3 views plus R (several
   times a student's compute), not counted against the students.
-- The paper's iterative feature prediction (its section 5.4: a second round predicting the first round's
-  features) and its loss-weight / grad-clip values (0.005 / 0.2; the clip is used, the weight is moot here because
-  R and M share no parameters) were not explored; neither was a joint (unfrozen) tokenizer.
+- Iterative feature prediction only to round 2, with a Gaussian head (above). The paper's loss weight (0.005)
+  is moot here (R and M share no parameters; its grad clip 0.2 is used); a joint (unfrozen) tokenizer was not
+  tried.
 
 ### Reproduce
 
@@ -342,4 +373,5 @@ uv run $W python -m bytelevel.repr student --data corpus.txt --out s.json --seed
 uv run $W python -m bytelevel.repr student --data corpus.txt --out s.json --teacher teacher.pkl --target repr --lam 0.03
 uv run $W python -m bytelevel.repr student --data corpus.txt --out s.json --teacher teacher.pkl --variant tritlin --input reprtrit
 uv run $W python -m bytelevel.repr probe --data corpus.txt --out /dev/null --teacher teacher.pkl
+uv run $W python -m bytelevel.repr teacher --prev teacher.pkl --data corpus.txt --out teacher2.pkl --bytes 16e6  # round 2
 ```
