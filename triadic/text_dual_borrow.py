@@ -35,6 +35,56 @@ from triadic.text_dtm import Chunks, bundle
 LAMS = (0.0, 0.25, 0.5, 1.0, 2.0, 4.0, "general only")
 
 
+MUS = (0.0, 0.25, 0.5, 1.0, 2.0, 4.0, "fast only")
+
+
+def fast_eval(a, tests, step, lexicon, seen, V, nf=300, pf=10):
+    """the frozen slow pair (exact + general, mixed at --slow-lam) beside a fast cube for the current document:
+    random sparse codes keyed (t-2, t-1), delta writes, one-shot, emptied every --fast-doc tokens"""
+    fcode = random_codes(V, nf, pf, a.seed + 21)
+    ftgt = random_codes(V, nf, pf, a.seed + 23)
+    Zf = dense(*ftgt, nf)[lexicon]
+    res = {}
+    for nm, x in tests.items():
+        h = {mu: np.zeros(len(x), bool) for mu in MUS}
+        new, rep_ = np.zeros(len(x), bool), np.zeros(len(x), bool)
+        fast, doc_ctx = None, set()
+        for t in range(2, len(x)):
+            if (t - 2) % a.fast_doc == 0:
+                fast, doc_ctx = Cube(nf, pf), set()
+            pred = step(x, t, False)
+            se, sg = pred["scores"]
+            slow = se + a.slow_lam * sg
+            key = (int(x[t - 2]), int(x[t - 1]))
+            fi, fw = fast.rows((fcode[0][key[0]], fcode[1][key[0]]), (fcode[0][key[1]], fcode[1][key[1]]))
+            r = fast.read(fi, fw)
+            sf = zs(Zf @ r)
+            for mu in MUS:
+                sc = sf if mu == "fast only" else slow + mu * sf
+                h[mu][t] = lexicon[int(np.argmax(sc))] == x[t]
+            new[t] = key not in seen
+            rep_[t] = key in doc_ctx
+            doc_ctx.add(key)
+            zt = np.zeros(nf, np.float32)
+            zt[ftgt[0][x[t]]] = ftgt[1][x[t]]
+            fast.write(fi, fw, zt, r)
+        ok = np.isin(x, lexicon)
+        ok[:2] = False
+        res[nm] = {mu: (h[mu][ok].mean(), h[mu][ok & new].mean(), h[mu][ok & rep_].mean(), h[mu][ok & ~rep_].mean(),
+                        rep_[ok].mean()) for mu in MUS}
+    best = max([mu for mu in MUS if mu != "fast only"], key=lambda mu: res["wiki val"][mu][0])
+    print(f"\nfast in-context cube: documents of {a.fast_doc} tokens; slow pair mixed at {a.slow_lam}; mu chosen on wiki val: "
+          f"{best}; contexts already seen earlier in the same document: "
+          + ", ".join(f"{nm} {res[nm][0.0][4]:.2f}" for nm in tests))
+    print("| model | " + " | ".join(f"{nm}: all / new to training / repeated in document / not repeated" for nm in tests) + " |")
+    print("|---|" + "---|" * len(tests))
+    for mu in MUS:
+        name = {0.0: "slow only (exact + general)", "fast only": "fast in-context cube only"}.get(
+            mu, f"slow + fast, mu {mu}" + (" (chosen)" if mu == best else ""))
+        print(f"| {name} | " + " | ".join(" / ".join(f"{v:.3f}" for v in res[nm][mu][:4]) for nm in tests) + " |",
+              flush=True)
+
+
 def zs(s):
     return (s - s.mean()) / (s.std() + 1e-9)
 
@@ -55,6 +105,9 @@ def main():
     ap.add_argument("--window", type=int, default=1, help="the general memory's x: the K tokens before the last one, "
                     "each borrowed embedding through its own random projection, weighted decay^k, summed, ternarized")
     ap.add_argument("--decay", type=float, default=0.7)
+    ap.add_argument("--fast-doc", type=int, default=0, help="add a fast in-context cube on the held-out text, emptied every "
+                    "this many tokens (a document): each token written one-shot right after it is predicted")
+    ap.add_argument("--slow-lam", type=float, default=0.5, help="the slow pair's own mix when the fast cube is added")
     ap.add_argument("--seed", type=int, default=0)
     a = ap.parse_args()
     from tokenizers import Tokenizer
@@ -113,6 +166,7 @@ def main():
             sc = sg if lam == "general only" else se + lam * sg
             pred[lam] = lexicon[int(np.argmax(sc))]
             pred[(lam, 5)] = lexicon[np.argpartition(-sc, 5)[:5]]
+        pred["scores"] = (se, sg)
         if learn:
             exact.write(rows, wt, y, est, 0.5)
             zt = np.zeros(ng, np.float32)
@@ -139,6 +193,8 @@ def main():
               f"{np.mean(hits['general only']):.3f} ({time.time() - t0:.0f} s)", flush=True)
     seen = set(cont)
     res = {}
+    if a.fast_doc:
+        return fast_eval(a, tests, step, lexicon, seen, V)
     for nm, x in tests.items():
         h = {lam: np.zeros(len(x), bool) for lam in LAMS}
         h5 = {lam: np.zeros(len(x), bool) for lam in LAMS}
