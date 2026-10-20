@@ -38,6 +38,7 @@ def test_three_pass_equals_probs_random(T, H, DH, kvq, ql, block):
     check(q, k, v, cfg, block)
 
 
+@pytest.mark.real_checkpoint
 @pytest.mark.skipif(not (REAL.is_dir() and VALID.exists()), reason="needs the real checkpoint and data/mix/valid.bin")
 @pytest.mark.parametrize("ql", [0, 4])
 def test_three_pass_equals_attend_real(monkeypatch, ql):

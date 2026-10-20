@@ -26,6 +26,10 @@ TERN_NO_GPU=1 keeps the run off the GPU, for when other jobs need it: compiled p
 (tern/rt_metal.m `rt_no_gpu`: their GPU paths fall back to the CPU), tern.target.METAL is False (so tests gated on
 Metal skip), MLX can't be imported (tests/nogpu/mlx), and a test or test file that fails only for that (a
 "TERN_NO_GPU", "no Metal device" or "no Metal GPU available" error) is reported as skipped.
+
+Tests marked `real_checkpoint` load a trained model from runs/ (the d768 hybrid, the BitNet run): minutes each,
+mostly on the GPU, and far longer under TERN_GC_STRESS. They are skipped unless TERN_REAL_CKPT=1
+(scripts/check.py --real-ckpt).
 """
 
 import json
@@ -165,7 +169,15 @@ def pytest_sessionfinish(session):
         os.replace(tmp, Path(out) / f"{os.getpid()}-{uuid.uuid4().hex[:8]}.json")
 
 
+REAL_CKPT = os.environ.get("TERN_REAL_CKPT") == "1"
+
+
 def pytest_collection_modifyitems(config, items):
+    if not REAL_CKPT:
+        skip_real = pytest.mark.skip(reason="loads a trained checkpoint: TERN_REAL_CKPT=1 to run")
+        for item in items:
+            if item.get_closest_marker("real_checkpoint"):
+                item.add_marker(skip_real)
     skip_file = os.environ.get("TERN_STRESS_SKIP")
     if not skip_file:
         return

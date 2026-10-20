@@ -156,6 +156,7 @@ def decode_ref(cfg, par, tok, thr=None, scores=None):
         IH.cube = cube
 
 
+@pytest.mark.real_checkpoint
 def test_real_checkpoint(exe, tmp_path):
     """A few tokens of the d768 L12 F80 checkpoint, thresholds the per-pair medians on them: the compiled GPU decoder
     (the matrix-vector step's sparse cube) and the GPU training forward equal the reference decoder. (~2 GB: the
