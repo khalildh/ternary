@@ -404,7 +404,7 @@ fn step(X: HM.Ctx, P: HM.Params, Bw: HM.Bwd, tok, tgt, t, seed, lr) -> list[int]
 # those with weights min(dblock / k, dcap=) (default 8). The other steps are the AR steps as without mixed=. A diffusion
 # step reads the first B T / 2 tokens of its step's batch as B T / (2 dlen) windows of dlen (dlen divides T: at T 4096
 # and dlen 1024 two windows, 2 x 2048 rows = the AR step's 4096), skips the teacher and its cache (distillation applies
-# to the AR steps), and has no image rows or loss masks. The spec: tern/intref_hybrid.py Trainer(mixed=M, dmode="bd3").
+# to the AR steps), and has no loss masks and no image rows (a model with a projector: zero rows, as text). The spec: tern/intref_hybrid.py Trainer(mixed=M, dmode="bd3").
 let MIXED = parse_int(opt("mixed", "0"))
 let DLEN = parse_int(opt("dlen", "1024"))
 let DBLOCK = parse_int(opt("dblock", "16"))
@@ -428,7 +428,7 @@ fn mixed_setup(X: HM.Ctx) {
                      c.T, DBLOCK, X.N))
     }
     if MASK_ID < 0 | MASK_ID >= c.V | DCAP < 1 { panic(format("mixed=: mask_id={} (< vocab {}), dcap={} >= 1", MASK_ID, c.V, DCAP)) }
-    if c.DI > 0 { panic("mixed=: a model with images (diffusion steps have no image rows)") }
+    if opt("freeze", "0") == "1" { panic("mixed=: with freeze=1 (only the image projector trains)") }
     push(XDS, HM.mask_ctx(X, 3, DBLOCK, fdiv(X.N, 2 * DLEN), 2 * DLEN))
     print(format("mixed: every step t with t % {} == 0 is block diffusion: {} windows of {} tokens doubled, blocks of {}, mask id {}, weight cap {}",
                  MIXED, fdiv(X.N, 2 * DLEN), DLEN, DBLOCK, MASK_ID, DCAP))
@@ -470,6 +470,7 @@ fn col(v) { return reshape(v, [len(v), 1]) }
 # clips] as step
 fn dstep(XD: HM.Ctx, P: HM.Params, Bw: HM.Bwd, tok: tensor[int64, 1], t, seed, lr) -> list[int] {
     let (t2, g2, w2, k2) = bd3_batch(contiguous(take(tok, HM.range_t(fdiv(XD.N, 2)))), XD.cfg.B, XD.L, XD.blk, seed, t)
+    if XD.cfg.DI > 0 { HM.set_img(XD, zeros("int8", [XD.N, XD.cfg.DI]), zeros("int64", [XD.N])) }
     gpu_batch_begin()
     HM.forward(XD, P, t2, g2)
     HM.scale_rows(XD, w2)
@@ -485,6 +486,7 @@ fn dstep(XD: HM.Ctx, P: HM.Params, Bw: HM.Bwd, tok: tensor[int64, 1], t, seed, l
 fn diff_bound(XD: HM.Ctx, P: HM.Params, tok: tensor[int64, 1], seed, ctr) -> list[int] {
     let b = XD.blk
     let (t2, g2, w2, k2) = bd3_batch(tok, XD.cfg.B, XD.L, b, seed, ctr)
+    if XD.cfg.DI > 0 { HM.set_img(XD, zeros("int8", [XD.N, XD.cfg.DI]), zeros("int64", [XD.N])) }
     gpu_batch_begin()
     HM.forward(XD, P, t2, g2)
     gpu_batch_end()

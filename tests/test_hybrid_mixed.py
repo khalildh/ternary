@@ -2,7 +2,8 @@
 dblock=; docs/diffusion.md) against its spec tern/intref_hybrid.py Trainer(mixed=M, dmode="bd3"): the diffusion steps
 (BD3-LM's doubled window over the first half of the step's tokens, the bd3 attention mask, the masked rows' weights)
 and the AR steps between them print the same lines and end in the same state, bit for bit: the tensor code in the
-interpreter here; the gpu kernels' simulation, the compiled CPU and the GPU on Apple Silicon (needs_metal)."""
+interpreter and the gpu kernels' simulation everywhere; the compiled program (ternc) on the CPU and the GPU on Apple
+Silicon (the `exe` fixture skips elsewhere)."""
 
 import sys
 
@@ -63,7 +64,7 @@ def test_interpreter_gpu_kernels_match_reference(tmp_path, cfg, extra, kw):
     recomputed attention's chunks over every key, row_scale): AR and diffusion steps == the reference. At T 64, dlen
     32, blocks of 8: two 32-row tiles per doubled window (the clean copy's and the noisy copy's); at T 96, dlen 48,
     blocks of 24: blocks across tiles (a noisy key's queries start in the tile before it)."""
-    m = {16: MIX, 64: dict(mixed=2, dlen=32, dblock=8), 96: dict(mixed=2, dlen=48, dblock=24)}[cfg[7]]
+    m = sim_mix(cfg)
     d = make_dir(tmp_path / "m", cfg=cfg, batches=2, seed=3)
     lines, state = reference(d, 4, 8, 2, m=m, **kw)
     out = run([sys.executable, "-m", "tern", str(PROG), "steps", str(d), "4", "8", "2", "0", str(IH.LR)] + args(m) + extra,
@@ -110,10 +111,38 @@ def test_train_resume_and_eval(tmp_path):
     assert got == tot / 65536 / n
 
 
+def sim_mix(cfg):
+    return {16: MIX, 64: dict(mixed=2, dlen=32, dblock=8), 96: dict(mixed=2, dlen=48, dblock=24)}[cfg[7]]
+
+
+@pytest.mark.parametrize("device", ["cpu", "gpu"])
+@pytest.mark.parametrize("cfg,extra,kw", SIM)
+def test_compiled_matches_reference(tmp_path, exe, device, cfg, extra, kw):
+    """The compiled program (ternc; Apple Silicon) on the CPU and on the GPU (Metal) == the reference, the cases of
+    the simulation test."""
+    m = sim_mix(cfg)
+    d = make_dir(tmp_path / "m", cfg=cfg, batches=2, seed=3)
+    lines, state = reference(d, 4, 8, 2, m=m, **kw)
+    out = run(["perl", "-e", "alarm 600; exec @ARGV", str(exe), "steps", str(d), "4", "8", "2", "0", str(IH.LR)] + args(m)
+              + extra, {"TERN_DEVICE": device})
+    assert lines_of(out) == lines
+    check_state(state, d / "tern")
+
+
+@pytest.mark.parametrize("device", ["cpu", "gpu"])
+def test_compiled_trit_e_and_teacher(tmp_path, exe, device):
+    """test_trit_e_and_teacher with the compiled program (Apple Silicon)."""
+    trit_e_and_teacher(tmp_path, ["perl", "-e", "alarm 600; exec @ARGV", str(exe)], device)
+
+
 @pytest.mark.parametrize("device", ["cpu", "gpu"])
 def test_trit_e_and_teacher(tmp_path, device):
     """mixed=2 with a trit E (etrit=1) and a teacher (KL on the AR steps; the diffusion steps' plain masked loss): the
     tensor code and the kernels' simulation == the reference, and E stays ternary."""
+    trit_e_and_teacher(tmp_path, [sys.executable, "-m", "tern", str(PROG)], device)
+
+
+def trit_e_and_teacher(tmp_path, prog, device):
     from test_hybrid_trit_e import ARGS, OPTS, teacher_dir
     d = make_dir(tmp_path / "m", cfg=CFG, batches=3, seed=6)
     cfg = IH.Cfg.load(d)
@@ -122,8 +151,38 @@ def test_trit_e_and_teacher(tmp_path, device):
     par["E"], par["E.e"] = IH.ternarize_rows(par["E"], par["E.e"])
     lines, state = reference(d, 4, 8, 2, par=par, teacher=tpar, etrit=1, **OPTS)
     t = teacher_dir(d, tpar)
-    out = run([sys.executable, "-m", "tern", str(PROG), "steps", str(d), "4", "8", "2", "0", str(IH.LR)] + ARGS +
-              [f"teacher={t}"] + args(), {"TERN_DEVICE": device}, t=1800)
+    out = run(prog + ["steps", str(d), "4", "8", "2", "0", str(IH.LR)] + ARGS + [f"teacher={t}"] + args(),
+              {"TERN_DEVICE": device}, t=1800)
     assert lines_of(out) == lines
     check_state(state, d / "tern")
     assert set(np.unique(np.load(d / "tern" / "E.npy"))) <= {-256, 0, 256}
+
+
+@pytest.mark.parametrize("device", ["cpu", "gpu"])
+def test_model_with_projector(tmp_path, device):
+    """A model with an image projector (cfg DI 8, as vlm3's) and image rows on the AR steps: the diffusion steps run
+    without image rows (zeros, the reference's img None) == the reference."""
+    d = make_dir(tmp_path / "m", cfg=CFG, batches=2, seed=9)
+    np.save(d / "cfg.npy", np.array(CFG + [127, 8], np.int64))
+    rng = np.random.default_rng(2)
+    img8 = rng.integers(-127, 128, (4, 32, 8)).astype(np.int8)
+    imga = np.where(rng.random((4, 32)) < 0.3, rng.integers(1 << 20, 1 << 23, (4, 32)), 0).astype(np.int64)
+    np.save(d / "img8.npy", img8)
+    np.save(d / "imga.npy", imga)
+    cfg = IH.Cfg.load(d)
+    tr = IH.Trainer(cfg, IH.from_float(cfg, np.load(d / "params.npy")), seed=0, steps=8, warmup=2, mixed=2, dmode="bd3",
+                    dlen=8, dblock=4, dbatch=2)
+    toks, tgts = np.load(d / "tok.npy"), np.load(d / "tgt.npy")
+    lines = []
+    for s in range(4):
+        tok, tgt = toks[s % 2], tgts[s % 2]
+        if tr.is_diff(s + 1):
+            i = tr.step(tok[:16], np.abs(tgt[:16]))
+        else:
+            i = tr.step(tok, tgt, img=IH.image_rows(np.where(imga[s] > 0, np.arange(32), -1), img8[s], imga[s]))
+        lines.append(f"step {s + 1} loss {i['loss']} sat {i['sat']} {i['sat_fwd']} {i['sat_g']} gmul {i['gmul']} "
+                     f"clips {i['clips']}")
+    out = run([sys.executable, "-m", "tern", str(PROG), "steps", str(d), "4", "8", "2", "0", str(IH.LR)] + args(),
+              {"TERN_DEVICE": device}, t=1800)
+    assert lines_of(out) == lines
+    check_state(tr.state(), d / "tern")
