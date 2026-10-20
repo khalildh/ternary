@@ -42,7 +42,8 @@ ternary-weight LLMs, on Apple Silicon. Background and goals: `ternary_project_br
   `chat/<module>.py` are shims for the old paths (`python -m chat.<module>` still works).
 - `docs/LANGUAGE.md` — the language reference (executable: tested by `tests/test_docs.py`).
   `llms.txt` indexes the docs for agents. `docs/integer_*.md`, `docs/data_parallel.md`: integer
-  model / training kernels. `docs/merging.md`: merge procedure.
+  model / training kernels. `docs/diffusion.md`: the hybrid's diffusion mode (`mixed=`, attention masks).
+  `docs/merging.md`: merge procedure.
 - `examples/*.tern` — demo, concurrency, parallel loops, BitLinear, float and integer-only model
   forward passes, integer training (the trainer: `train_int_tensor.tern` / `int_tensor_trainer.tern` on the
   tensor ops of `int_tensor.tern`, `trit_update.tern`, `int_params.tern`).

@@ -18,7 +18,11 @@ McNaughton and O'Reilly 1995; Overmann's SHR / SDR split, "Creating Intelligence
                 country-level values), each gets a random code, and one exact memory D stores (country, relation) ->
                 value; E stores the own facts. A query takes E's answer when confident, else the city's country's
                 default; a held-out city's country is its nearest stored cities' (k = 5 by code overlap) on an SDR
-                of its features: flyhash (Overmann's encoder: a sparse random projection, top-p) or G's learned codes
+                of its features: flyhash (Overmann's encoder: a sparse random projection, top-p) or G's learned codes.
+                Variants (section 62): `vote`, the country whose stored cities' summed code overlap is largest (a
+                read of a membership memory: every stored city votes, weighted by overlap, not only the 5 nearest);
+                `raw centroid`, the nearest country mean of the raw features (a plain classifier, no memory: the
+                ceiling the SDRs are measured against)
 
 Every memory is section 3's cube (delta writes, 4 passes). Scores: held-out city -> country fact, stored city ->
 country fact, stored city -> own fact, decoded against the lexicon (the relation's candidate values) and exactly
@@ -166,15 +170,23 @@ def run(job):
     XK = M.topp(np.random.default_rng(seed + 456).normal(0, 1, (K, n)))                 # a random code per country
     gval = {group[i]: task.country[i] for i in task.stored}
     D = cube(XK, task.rel, [(k, r, task.cval[gval[k], r]) for k in range(K) for r in range(M.RC)], seed=seed)
-    sdrs = {"flyhash": flyhash(task.f, seed), "sam-learned": G_codes["sam-learned"]}
-    for sname, S in sdrs.items():
-        st = task.stored
-        def country_of(i, S=S):
-            if group[i] >= 0:
-                return group[i]
-            ov = S[st] @ S[i]
-            nb = st[np.argsort(-ov, kind="stable")[:5]]
-            return int(np.bincount(group[nb], minlength=K).argmax())
+    st = task.stored
+    fn = task.f / np.linalg.norm(task.f, axis=1, keepdims=True)
+    cent = np.stack([fn[st][group[st] == k].mean(0) for k in range(K)])
+
+    def knn5(S):
+        return lambda i: int(np.bincount(group[st[np.argsort(-(S[st] @ S[i]), kind="stable")[:5]]], minlength=K).argmax())
+
+    def vote(S):
+        return lambda i: int(np.argmax(np.bincount(group[st], weights=np.maximum(S[st] @ S[i], 0), minlength=K)))
+
+    fly = flyhash(task.f, seed)
+    sdrs = {"flyhash SDR": knn5(fly), "sam-learned SDR": knn5(G_codes["sam-learned"]),
+            "flyhash SDR, vote": vote(fly), "sam-learned SDR, vote": vote(G_codes["sam-learned"]),
+            "raw centroid": lambda i: int(np.argmax(cent @ fn[i]))}
+    for sname, cls in sdrs.items():
+        def country_of(i, cls=cls):
+            return group[i] if group[i] >= 0 else cls(i)
         acc = float(np.mean([gval[country_of(i)] == task.country[i] for i in task.held]))
 
         def frame(i, r, country_of=country_of):
@@ -185,7 +197,7 @@ def run(job):
             if r < M.RC:
                 return pick(decode(task, D(country_of(i), r), r))
             return pick(decode(task, E_own(i, r), r))
-        rows.append(dict(system=f"frame ({sname} SDR)", heldout_country_classified=acc, **score(frame)))
+        rows.append(dict(system=f"frame ({sname})", heldout_country_classified=acc, **score(frame)))
     for r in rows:
         r.update(share=share, seed=seed)
     return rows, time.perf_counter() - t0

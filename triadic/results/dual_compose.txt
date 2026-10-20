@@ -1,0 +1,42 @@
+# uv run python -m triadic.dual_compose --share 0.15,0.25,0.35 --seeds 0,1,2,3,4
+share 0.15 seed 0: 32 s
+share 0.15 seed 1: 32 s
+share 0.15 seed 2: 31 s
+share 0.15 seed 3: 30 s
+share 0.15 seed 4: 29 s
+share 0.25 seed 0: 31 s
+share 0.25 seed 1: 30 s
+share 0.25 seed 2: 31 s
+share 0.25 seed 3: 29 s
+share 0.25 seed 4: 30 s
+share 0.35 seed 0: 30 s
+share 0.35 seed 1: 30 s
+share 0.35 seed 2: 31 s
+share 0.35 seed 3: 31 s
+share 0.35 seed 4: 31 s
+
+lexicon-decoded recall, mean ± sd over seeds (novel: a never-stored (country, climate) combination)
+
+| system | share | novel -> country | novel -> climate | held -> country | held -> climate | stored -> own |
+|---|---|---|---|---|---|---|
+| E alone | 0.15 | 0.10 ± 0.05 | 0.25 ± 0.04 | 0.09 ± 0.06 | 0.23 ± 0.09 | 1.00 ± 0.00 |
+| E alone | 0.25 | 0.10 ± 0.05 | 0.25 ± 0.04 | 0.09 ± 0.06 | 0.23 ± 0.09 | 1.00 ± 0.00 |
+| E alone | 0.35 | 0.10 ± 0.05 | 0.25 ± 0.04 | 0.09 ± 0.06 | 0.23 ± 0.09 | 1.00 ± 0.00 |
+| G alone (flyhash codes) | 0.15 | 0.29 ± 0.05 | 0.59 ± 0.05 | 0.43 ± 0.11 | 0.69 ± 0.07 | 1.00 ± 0.00 |
+| G alone (flyhash codes) | 0.25 | 0.43 ± 0.11 | 0.71 ± 0.05 | 0.70 ± 0.09 | 0.84 ± 0.07 | 1.00 ± 0.00 |
+| G alone (flyhash codes) | 0.35 | 0.58 ± 0.14 | 0.84 ± 0.08 | 0.89 ± 0.07 | 0.95 ± 0.04 | 1.00 ± 0.00 |
+| nearest city | 0.15 | 0.28 ± 0.09 | 0.65 ± 0.12 | 0.64 ± 0.06 | 0.86 ± 0.04 | 1.00 ± 0.00 |
+| nearest city | 0.25 | 0.28 ± 0.13 | 0.67 ± 0.16 | 0.94 ± 0.04 | 0.98 ± 0.03 | 1.00 ± 0.00 |
+| nearest city | 0.35 | 0.31 ± 0.18 | 0.66 ± 0.18 | 1.00 ± 0.00 | 1.00 ± 0.00 | 1.00 ± 0.00 |
+| flat frame (centroid) | 0.15 | 0.33 ± 0.08 | 0.64 ± 0.10 | 0.79 ± 0.07 | 0.89 ± 0.03 | 1.00 ± 0.00 |
+| flat frame (centroid) | 0.25 | 0.34 ± 0.13 | 0.64 ± 0.15 | 1.00 ± 0.01 | 1.00 ± 0.00 | 1.00 ± 0.00 |
+| flat frame (centroid) | 0.35 | 0.34 ± 0.18 | 0.64 ± 0.17 | 1.00 ± 0.00 | 1.00 ± 0.00 | 1.00 ± 0.00 |
+| factored frame (centroid) | 0.15 | 0.58 ± 0.07 | 0.92 ± 0.04 | 0.85 ± 0.10 | 0.97 ± 0.02 | 1.00 ± 0.00 |
+| factored frame (centroid) | 0.25 | 0.74 ± 0.10 | 0.99 ± 0.02 | 0.99 ± 0.02 | 1.00 ± 0.01 | 1.00 ± 0.00 |
+| factored frame (centroid) | 0.35 | 0.89 ± 0.10 | 1.00 ± 0.00 | 0.99 ± 0.02 | 1.00 ± 0.00 | 1.00 ± 0.00 |
+| factored frame (flyhash vote) | 0.15 | 0.29 ± 0.03 | 0.62 ± 0.12 | 0.51 ± 0.11 | 0.76 ± 0.04 | 1.00 ± 0.00 |
+| factored frame (flyhash vote) | 0.25 | 0.40 ± 0.13 | 0.77 ± 0.08 | 0.73 ± 0.07 | 0.89 ± 0.05 | 1.00 ± 0.00 |
+| factored frame (flyhash vote) | 0.35 | 0.46 ± 0.17 | 0.84 ± 0.08 | 0.92 ± 0.05 | 0.97 ± 0.03 | 1.00 ± 0.00 |
+| factored frame, explain away | 0.15 | 0.91 ± 0.03 | 0.92 ± 0.04 | 0.88 ± 0.08 | 0.97 ± 0.02 | 1.00 ± 0.00 |
+| factored frame, explain away | 0.25 | 1.00 ± 0.00 | 0.99 ± 0.02 | 1.00 ± 0.00 | 1.00 ± 0.01 | 1.00 ± 0.00 |
+| factored frame, explain away | 0.35 | 1.00 ± 0.00 | 1.00 ± 0.00 | 1.00 ± 0.00 | 1.00 ± 0.00 | 1.00 ± 0.00 |

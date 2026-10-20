@@ -53,6 +53,18 @@ fn ms(t0) { return (clock_ns() - t0) / 1000000 }
 let CK = argv[0]
 let REQ = argv[1]
 let C = Dec.load_cfg(opt("cfg", parent(CK)))
+# a YaRN fine-tune (rope.npy = [T0, L] in CK or its run, as hybrid_int_gen reads it; edit/model.py write_params copies
+# it): every forward and the decoder with YaRN's tables for L over T0
+let RY = [0, 0]
+for f in [CK + "/rope.npy", parent(CK) + "/rope.npy"] {
+    if RY[0] == 0 & file_exists(f) {
+        let t = load_tensor(f, "int64", 1)
+        RY = [t[0], t[1]]
+    }
+}
+if RY[0] > 0 { HM.set_yarn(RY[0], RY[1]) }
+let CY = C
+if RY[0] > 0 { CY = Dec.with_bt(C, C.B, RY[0]) }
 let TOKENS = parse_int(opt("tokens", "2048"))
 let MAXR = max(parse_int(opt("rows", "64")), 1)
 
@@ -189,7 +201,7 @@ if file_exists(REQ + "/greedy_meta.npy") {
     fn by_len(a: int, b: int) -> trit { return len(prompts[a]) <=> len(prompts[b]) }
     sort_by(order, by_len)
     let R = min(MVR, G)
-    let D = Dec.new(C, P, R, tmax, GPU)
+    let D = Dec.new_rope(CY, P, R, tmax, GPU, RY[1])
     let i = 0
     while i < G {
         let k = min(i + R, G)
