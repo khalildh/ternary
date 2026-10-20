@@ -1563,8 +1563,8 @@ fn overload_undecided(name, ts) {
 
 # ------------------------------------------------------------------ generalization
 
-# (pending, deferred, type_log, relets) lengths
-fn mark() { return [len(pending), len(deferred), len(type_log), len(relets)] }
+# (pending, deferred, type_log, relets) lengths and the number of type variables
+fn mark() { return [len(pending), len(deferred), len(type_log), len(relets), len(types.tv_ref)] }
 
 # type variables the environment fixes; exclude: (scope id, name) pairs left out
 fn env_vars(mk, ex_scope, ex_names, grp) {
@@ -1614,18 +1614,33 @@ fn con_vars(c) {
     return acc
 }
 
-# returns the qvars (and records a Scheme for every node of the group)
-fn generalize(nodes, fntypes, mk, ex_scope, ex_names) {
+# returns the qvars (and records a Scheme for every node of the group); lv: the let-depth the group is
+# defined at, its own variables are above it (INT_MAX: not known, scan the environment)
+fn generalize(nodes, fntypes, mk, ex_scope, ex_names, lv) {
     for r in relets[mk[3]..len(relets)] {
         if set_has(boxed, r.key) { unify(r.old, r.new, r.pos) }
     }
     solve(mk[0])
-    let env = env_vars(mk, ex_scope, ex_names, nodes)
-    determined(env, pending[mk[0]..len(pending)])
     let free_all: list[int] = []
     let fseen = set_new()
     for t in fntypes { types.ftv(t, free_all, fseen) }
     for t in type_log[mk[2]..len(type_log)] { types.ftv(t, free_all, fseen) }
+    # which of the variables asked about the environment fixes: by their levels, else by a scan of it
+    let env = set_new()
+    if env_known(env, free_all, mk, lv, ex_scope) {
+        env = env_vars(mk, ex_scope, ex_names, nodes)
+        if has_env("TC_LVL_STATS") { print("LVLSTAT scan") }
+    } else if has_env("TC_LVL_STATS") { print("LVLSTAT skip") }
+    determined(env, pending[mk[0]..len(pending)])
+    if has_env("TC_LVL_CHECK") {  # DEBUG
+        let full = env_vars(mk, ex_scope, ex_names, nodes)
+        determined(full, pending[mk[0]..len(pending)])
+        for v in free_all {
+            if -set_has(all_qvars, v) & set_has(full, v) != set_has(env, v) {
+                panic("LVL MISMATCH var " + str(v) + " lvl " + str(types.tv_lvl[v]) + " lv " + str(lv) + " full " + str(set_has(full, v)))
+            }
+        }
+    }
     let free: list[int] = []
     let free_set = set_new()
     for v in free_all {
@@ -1692,7 +1707,43 @@ fn generalize(nodes, fntypes, mk, ex_scope, ex_names) {
     for i in 0..len(nodes) {
         schemes[nodes[i]] = Some(Scheme { qvars: qvars, ty: fntypes[i], cons: constraints })
     }
+    # the group is done: what it leaves behind belongs to the level it is defined at
+    for i in mk[4]..len(types.tv_lvl) {
+        if types.tv_lvl[i] > lv { types.tv_lvl[i] = lv }
+    }
+    for t in fntypes { types.lower(t, lv) }
     return qvars
+}
+
+# The variables generalize asks the environment about: the body's (but those already quantified) and
+# those of the group's tensor constraints (for determined). Adds those certainly in it (level -1: under
+# a global's type) to env; true if some may or may not be in it (0 <= level <= lv): that takes a scan.
+fn env_known(env, free_all, mk, lv, ex_scope) {
+    let globals = scopes[0].id == global_vars.id & ex_scope != global_vars.id
+    for v in free_all {
+        if -set_has(all_qvars, v) {
+            if _env_var(env, v, lv, globals) { return true }
+        }
+    }
+    for c in pending[mk[0]..len(pending)] {
+        if c.kind == "tensor" {
+            for t in c.ts {
+                for v in types.ftvs(t) {
+                    if _env_var(env, v, lv, globals) { return true }
+                }
+            }
+        }
+    }
+    return false
+}
+
+fn _env_var(env, v, lv, globals) {
+    let l = types.tv_lvl[v]
+    if l == -1 & globals {
+        set_add(env, v)
+        return false
+    }
+    return l <= lv
 }
 
 fn mine(c, qset) {
@@ -1799,8 +1850,15 @@ fn program(stmts) {
     for s in stmts {
         if nk[s] == ast.K_LET & -map_has(global_vars.m, sv[s]) { map_set(global_vars.m, sv[s], VT(new_tv())) }
     }
+    for (_, b) in map_items(global_vars.m) { types.lower(vt_of(b), -1) }  # level -1: under a global's type
     for grp in call_groups() {
         let mk = mark()
+        types.cur_lvl[0] = 1
+        for node in grp {  # unused before its group
+            for v in types.ftvs(fn_types[node]) {
+                if types.tv_lvl[v] == 0 { types.tv_lvl[v] = 1 }
+            }
+        }
         for node in grp {
             let ft = fn_types[node]
             let params = types.fn_params(ft)
@@ -1832,7 +1890,8 @@ fn program(stmts) {
         fstack = []
         let fts: list[Ty] = []
         for node in grp { push(fts, fn_types[node]) }
-        generalize(grp, fts, mk, -1, [""])
+        types.cur_lvl[0] = 0
+        generalize(grp, fts, mk, -1, [""], 0)
         release(grp)
     }
     scopes = [new_scope()]
@@ -2763,7 +2822,7 @@ fn func_group(grp, decl, snap_scope, snap_defs) {
         let sc = scopes[top]
         let names: list[str] = []
         for s in grp { push(names, sv[s]) }
-        let qs = generalize(grp, fts, mk, sc.id, names)
+        let qs = generalize(grp, fts, mk, sc.id, names, INT_MAX)
         if len(qs) > 0 {
             for s in grp { map_set(sc.m, sv[s], VS(s)) }
             release(grp)
@@ -2814,16 +2873,23 @@ fn nested_func(s) {
         multi = blocks_multi[len(blocks_multi) - 1]
         assigned = blocks_assigned[len(blocks_assigned) - 1]
     }
+    let lv = types.cur_lvl[0]
+    types.cur_lvl[0] = lv + 1
     let ft = fn_type(s)
     define(sv[s], ft, s)
     let generic = in_block & -set_has(multi, sv[s]) & -set_has(assigned, sv[s]) & alias[s] < 0
+    if -generic {
+        types.cur_lvl[0] = lv
+        types.lower(ft, lv)
+    }
     let top = len(scopes) - 1
     if generic { fn_bindings[unwrap(map_get(defs[top], sv[s]))] = s }
     let mk = mark()
     func_body(s, ft)
+    types.cur_lvl[0] = lv
     if generic {
         let sc = scopes[top]
-        let qs = generalize([s], [ft], mk, sc.id, [sv[s]])
+        let qs = generalize([s], [ft], mk, sc.id, [sv[s]], lv)
         if len(qs) > 0 {
             map_set(sc.m, sv[s], VS(s))
             release([s])
