@@ -1,0 +1,18 @@
+# fused blocks (tensor_types.fused_block): new tensors, stores, reductions, outer reductions, ordinary lets
+let a = tensor([[1, 2, 3], [4, 5, 6]], "int64")
+let d = zeros("int64", [2, 3])
+let n = 3
+let (s, t, u) = fused {
+    let k = n * 2
+    let x = a * k + 1
+    let y = rshr(x, 1)
+    assign(d, y - a)
+    (tsum(tsum(x)), y, tmax(cast(lt(a, 3), "int64")))
+}
+print(s, t, u, d)
+let v = tensor([1, -2, 3], "int64")
+let m = fused {
+    let w = v * v
+    tsum(w + v)
+}
+print(m, fused { tsum(cast(v, "int128") * cast(v, "int128")) })

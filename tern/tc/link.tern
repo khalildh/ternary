@@ -1,0 +1,2241 @@
+# The Mach-O linker in tern (docs/selfhost.md, track 5): arm64 object files (tern's assembler's, clang's C and
+# Objective-C runtime objects) to a macOS executable, against the SDK's dylibs, ad-hoc signed.
+#
+#   link.link(out, objs, libs, sdk, minos)   write the executable out; "" or the error (link.error_text())
+#
+# objs: the object files' paths; libs: "-framework X" / "-lX" words in command-line order (each X is looked
+# up in the SDK as a .tbd stub); sdk: the SDK's root (`xcrun --show-sdk-path`); minos: LC_BUILD_VERSION's
+# minimum macOS ("" takes the first object's).
+#
+# The output: __PAGEZERO, __TEXT (header and load commands, __text, __stubs, __objc_stubs, the read-only input
+# sections, __objc_methname, __unwind_info, __eh_frame), __DATA (__got, the writable input sections, the
+# thread-local ones, then the zerofill ones and __common), __LINKEDIT (chained fixups, the export trie, the symbol
+# table, the indirect symbol table, the string table, the code signature), all 16 KB aligned at 0x100000000.
+#
+# Method. Read every object (sections, symbols, relocations); resolve the external symbols (definitions, then
+# commons, then the dylibs' exports, read from the SDK's .tbd stubs, in library order, with re-exports); scan
+# the relocations for the synthesized parts (a stub per called import, a GOT slot per GOT / TLV load, an
+# objc_msgSend stub and selector reference per `_objc_msgSend$sel`); lay the sections out; copy the input
+# sections and apply their relocations, recording each pointer as a rebase or a bind; turn the compact unwind
+# entries into __unwind_info; write the fixups as chains (DYLD_CHAINED_PTR_64_OFFSET), the export trie, the
+# symbol tables, the load commands, and a linker-signed ad-hoc signature (a SHA-256 per 4 KB page).
+# Nothing is dead-stripped or merged, except the objc image info (one copy).
+
+import sha256
+
+extern fn chmod(path: str, mode: int32) -> int32
+
+# ------------------------------------------------------------------ constants
+
+fn hexval(c) {
+    if c >= 48 && c <= 57 { return c - 48 }
+    if c >= 97 && c <= 102 { return c - 87 }
+    return -1
+}
+
+# a hex constant (tern has no hex literals)
+fn hx(s) {
+    let v = 0
+    for c in s { v = v * 16 + hexval(c) }
+    return v
+}
+
+let M32 = hx("ffffffff")
+let BASE = hx("100000000")
+let PAGE = 16384
+
+let N_STAB = hx("e0")
+let N_TYPE = hx("e")
+let N_EXT = 1
+let N_PEXT = hx("10")
+let N_UNDF = 0
+let N_ABS = 2
+let N_SECT = hx("e")
+let N_WEAK_REF = hx("40")
+let N_WEAK_DEF = hx("80")
+
+let R_UNSIGNED = 0
+let R_SUBTRACTOR = 1
+let R_BRANCH26 = 2
+let R_PAGE21 = 3
+let R_PAGEOFF12 = 4
+let R_GOT_PAGE21 = 5
+let R_GOT_PAGEOFF12 = 6
+let R_POINTER_TO_GOT = 7
+let R_TLVP_PAGE21 = 8
+let R_TLVP_PAGEOFF12 = 9
+let R_ADDEND = 10
+let RELOC_NAMES = ["UNSIGNED", "SUBTRACTOR", "BRANCH26", "PAGE21", "PAGEOFF12", "GOT_LOAD_PAGE21", "GOT_LOAD_PAGEOFF12",
+                   "POINTER_TO_GOT", "TLVP_LOAD_PAGE21", "TLVP_LOAD_PAGEOFF12", "ADDEND"]
+
+# section types (flags & 0xff)
+let S_ZEROFILL = 1
+let S_NON_LAZY_SYMBOL_POINTERS = 6
+let S_GB_ZEROFILL = 12
+let S_THREAD_LOCAL_REGULAR = hx("11")
+let S_THREAD_LOCAL_ZEROFILL = hx("12")
+let S_THREAD_LOCAL_VARIABLES = hx("13")
+let S_ATTR_DEBUG = hx("2000000")
+
+# target kinds of a symbol reference
+let T_DEF = 1
+let T_COM = 2
+let T_IMP = 3
+let T_OBJC = 4
+
+let err = ""
+
+fn fail(msg) {
+    if err == "" { err = msg }
+}
+
+fn failed() { return err != "" }
+
+fn error_text() { return err }
+
+# ------------------------------------------------------------------ bytes
+
+# n bytes little-endian at d[o] (n <= 8; values below 2^62)
+fn rd(d: ints, o, n) {
+    let v = 0
+    let k = n - 1
+    while k >= 0 {
+        v = v * 256 + d[o + k]
+        k = k - 1
+    }
+    return v
+}
+
+# a signed 64-bit value
+fn rd64s(d: ints, o) {
+    let lo = rd(d, o, 4)
+    let hi = rd(d, o + 4, 4)
+    if hi >= hx("80000000") { return (hi - BASE) * BASE + lo }
+    return hi * BASE + lo
+}
+
+fn cstr(d: ints, o) -> str {
+    let cs: list[str] = []
+    let k = o
+    while d[k] != 0 {
+        push(cs, chr(d[k]))
+        k = k + 1
+    }
+    return join(cs, "")
+}
+
+# a 16-byte name field
+fn name16(d: ints, o) -> str {
+    let cs: list[str] = []
+    let k = 0
+    while k < 16 && d[o + k] != 0 {
+        push(cs, chr(d[o + k]))
+        k = k + 1
+    }
+    return join(cs, "")
+}
+
+fn get32(d: ints, o) { return d[o] + bit_shl(d[o + 1], 8) + bit_shl(d[o + 2], 16) + bit_shl(d[o + 3], 24) }
+
+fn put32(d: ints, o, v) {
+    d[o] = bit_and(v, 255)
+    d[o + 1] = bit_and(bit_shr(v, 8), 255)
+    d[o + 2] = bit_and(bit_shr(v, 16), 255)
+    d[o + 3] = bit_and(bit_shr(v, 24), 255)
+}
+
+# v up to a multiple of a (a power of two)
+fn align_to(v, a) { return bit_and(v + a - 1, -a) }
+
+fn uleb(o: list[int], v0) {
+    let v = v0
+    while true {
+        let b = bit_and(v, 127)
+        v = bit_shr(v, 7)
+        if v == 0 {
+            push(o, b)
+            return
+        }
+        push(o, b + 128)
+    }
+}
+
+fn uleb_len(v0) {
+    let v = bit_shr(v0, 7)
+    let n = 1
+    while v != 0 {
+        v = bit_shr(v, 7)
+        n = n + 1
+    }
+    return n
+}
+
+# ------------------------------------------------------------------ inputs
+
+let obj_path: list[str] = []
+let obj_bytes: list[ints] = []
+let obj_sec0: list[int] = []
+let obj_sym0: list[int] = []
+let obj_minos: list[int] = []
+
+# input sections (all objects)
+let is_obj: list[int] = []
+let is_seg: list[str] = []
+let is_name: list[str] = []
+let is_flags: list[int] = []
+let is_align: list[int] = []
+let is_addr: list[int] = []
+let is_size: list[int] = []
+let is_foff: list[int] = []
+let is_reloff: list[int] = []
+let is_nreloc: list[int] = []
+let is_out: list[int] = []
+let is_pos: list[int] = []
+
+# symbols (all objects)
+let sy_name: list[str] = []
+let sy_type: list[int] = []
+let sy_sect: list[int] = []
+let sy_desc: list[int] = []
+let sy_value: list[int] = []
+let sy_obj: list[int] = []
+# what an undefined symbol resolves to (T_DEF and the definition, T_COM, T_IMP, T_OBJC and its index)
+let sy_tk: list[int] = []
+let sy_ti: list[int] = []
+
+fn read_object(path) {
+    let d = ints_zeros(0)
+    match try_read_bytes(path) {
+        Ok(b) => { d = b }
+        Err(e) => {
+            fail(e)
+            return
+        }
+    }
+    if len(d) < 32 || rd(d, 0, 4) != hx("feedfacf") || rd(d, 4, 4) != hx("100000c") || rd(d, 12, 4) != 1 {
+        fail(path + ": not an arm64 Mach-O object file")
+        return
+    }
+    let ob = len(obj_path)
+    push(obj_path, path)
+    push(obj_bytes, d)
+    push(obj_sec0, len(is_obj))
+    push(obj_sym0, len(sy_name))
+    push(obj_minos, 0)
+    let ncmds = rd(d, 16, 4)
+    let o = 32
+    let symoff = 0
+    let nsyms = 0
+    let stroff = 0
+    for c in 0..ncmds {
+        let cmd = rd(d, o, 4)
+        if cmd == hx("19") {
+            let ns = rd(d, o + 64, 4)
+            for k in 0..ns {
+                let p = o + 72 + 80 * k
+                push(is_obj, ob)
+                push(is_name, name16(d, p))
+                push(is_seg, name16(d, p + 16))
+                push(is_addr, rd(d, p + 32, 8))
+                push(is_size, rd(d, p + 40, 8))
+                push(is_foff, rd(d, p + 48, 4))
+                push(is_align, rd(d, p + 52, 4))
+                push(is_reloff, rd(d, p + 56, 4))
+                push(is_nreloc, rd(d, p + 60, 4))
+                push(is_flags, rd(d, p + 64, 4))
+                push(is_out, -1)
+                push(is_pos, 0)
+            }
+        } else if cmd == 2 {
+            symoff = rd(d, o + 8, 4)
+            nsyms = rd(d, o + 12, 4)
+            stroff = rd(d, o + 16, 4)
+        } else if cmd == hx("32") {
+            obj_minos[ob] = rd(d, o + 12, 4)
+        }
+        o = o + rd(d, o + 4, 4)
+    }
+    for i in 0..nsyms {
+        let p = symoff + 16 * i
+        let t = d[p + 4]
+        push(sy_name, cstr(d, stroff + rd(d, p, 4)))
+        push(sy_type, t)
+        if bit_and(t, N_STAB) == 0 && bit_and(t, N_TYPE) == N_SECT {
+            push(sy_sect, obj_sec0[ob] + d[p + 5] - 1)
+        } else {
+            push(sy_sect, -1)
+        }
+        push(sy_desc, rd(d, p + 6, 2))
+        push(sy_value, rd64s(d, p + 8))
+        push(sy_obj, ob)
+        push(sy_tk, 0)
+        push(sy_ti, -1)
+    }
+}
+
+fn sec_type(s) { return bit_and(is_flags[s], 255) }
+
+fn zerofill_type(t) { return t == S_ZEROFILL || t == S_GB_ZEROFILL || t == S_THREAD_LOCAL_ZEROFILL }
+
+# ------------------------------------------------------------------ symbol resolution
+
+let gdef = map_new()
+let com_ids = map_new()
+let com_name: list[str] = []
+let com_size: list[int] = []
+let com_align: list[int] = []
+let com_pos: list[int] = []
+
+let imp_ids = map_new()
+let imp_name: list[str] = []
+let imp_weak: list[logic] = []
+let imp_from: list[str] = []
+let imp_lib: list[int] = []
+let imp_got: list[int] = []
+let imp_stub: list[int] = []
+
+let objc_ids = map_new()
+let objc_sel: list[str] = []
+let objc_msgsend = -1
+
+fn is_defined(k) {
+    let ty = bit_and(sy_type[k], N_TYPE)
+    return bit_and(sy_type[k], N_STAB) == 0 && (ty == N_SECT || ty == N_ABS)
+}
+
+fn import_of(name, k) {
+    match map_get(imp_ids, name) {
+        Some(i) => {
+            if bit_and(sy_desc[k], N_WEAK_REF) == 0 { imp_weak[i] = false }
+            return i
+        }
+        None => {
+            let i = len(imp_name)
+            map_set(imp_ids, name, i)
+            push(imp_name, name)
+            push(imp_weak, bit_and(sy_desc[k], N_WEAK_REF) != 0)
+            push(imp_from, obj_path[sy_obj[k]])
+            push(imp_lib, -1)
+            push(imp_got, -1)
+            push(imp_stub, -1)
+            return i
+        }
+    }
+}
+
+fn resolve_symbols() {
+    let n = len(sy_name)
+    for k in 0..n {
+        let t = sy_type[k]
+        if bit_and(t, N_STAB) == 0 && bit_and(t, N_EXT) != 0 && is_defined(k) {
+            match map_get(gdef, sy_name[k]) {
+                Some(j) => {
+                    let weak_j = bit_and(sy_desc[j], N_WEAK_DEF) != 0
+                    let weak_k = bit_and(sy_desc[k], N_WEAK_DEF) != 0
+                    if weak_j && -weak_k {
+                        map_set(gdef, sy_name[k], k)
+                    } else if -weak_j && -weak_k {
+                        fail(format("duplicate symbol {} in {} and {}", sy_name[k], obj_path[sy_obj[j]],
+                                    obj_path[sy_obj[k]]))
+                    }
+                }
+                None => { map_set(gdef, sy_name[k], k) }
+            }
+        }
+    }
+    # commons: tentative definitions, unless defined somewhere
+    for k in 0..n {
+        let t = sy_type[k]
+        if bit_and(t, N_STAB) == 0 && bit_and(t, N_TYPE) == N_UNDF && bit_and(t, N_EXT) != 0 && sy_value[k] != 0 {
+            if is_none(map_get(gdef, sy_name[k])) {
+                let al = bit_and(bit_shr(sy_desc[k], 8), 15)
+                match map_get(com_ids, sy_name[k]) {
+                    Some(c) => {
+                        com_size[c] = max(com_size[c], sy_value[k])
+                        com_align[c] = max(com_align[c], al)
+                    }
+                    None => {
+                        map_set(com_ids, sy_name[k], len(com_name))
+                        push(com_name, sy_name[k])
+                        push(com_size, sy_value[k])
+                        push(com_align, al)
+                        push(com_pos, 0)
+                    }
+                }
+            }
+        }
+    }
+    for k in 0..n {
+        let t = sy_type[k]
+        if bit_and(t, N_STAB) == 0 && -is_defined(k) {
+            let ty = bit_and(t, N_TYPE)
+            let name = sy_name[k]
+            if ty != N_UNDF {
+                fail(format("{}: unsupported symbol type {} ({})", obj_path[sy_obj[k]], ty, name))
+            } else {
+                match map_get(gdef, name) {
+                    Some(j) => {
+                        sy_tk[k] = T_DEF
+                        sy_ti[k] = j
+                    }
+                    None => {
+                        match map_get(com_ids, name) {
+                            Some(c) => {
+                                sy_tk[k] = T_COM
+                                sy_ti[k] = c
+                            }
+                            None => {
+                                if starts_with(name, "_objc_msgSend$") {
+                                    sy_tk[k] = T_OBJC
+                                    match map_get(objc_ids, name) {
+                                        Some(i) => { sy_ti[k] = i }
+                                        None => {
+                                            sy_ti[k] = len(objc_sel)
+                                            map_set(objc_ids, name, len(objc_sel))
+                                            push(objc_sel, substr(name, 14, len(name)))
+                                        }
+                                    }
+                                    if objc_msgsend < 0 { objc_msgsend = import_of("_objc_msgSend", k) }
+                                } else {
+                                    sy_tk[k] = T_IMP
+                                    sy_ti[k] = import_of(name, k)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else if bit_and(t, N_STAB) == 0 {
+            sy_tk[k] = T_DEF
+            sy_ti[k] = k
+        }
+    }
+}
+
+# ------------------------------------------------------------------ GOT, stubs
+
+let got_imp: list[int] = []
+let got_def: list[int] = []
+let got_com: list[int] = []
+let def_got = map_new()
+let com_got = map_new()
+let stub_imp: list[int] = []
+
+# the GOT slot of a target
+fn got_for(tk, ti) {
+    if tk == T_IMP {
+        if imp_got[ti] < 0 {
+            imp_got[ti] = len(got_imp)
+            push(got_imp, ti)
+            push(got_def, -1)
+            push(got_com, -1)
+        }
+        return imp_got[ti]
+    }
+    let m = def_got
+    if tk == T_COM { m = com_got }
+    match map_get(m, ti) {
+        Some(g) => { return g }
+        None => {
+            let g = len(got_imp)
+            map_set(m, ti, g)
+            push(got_imp, -1)
+            if tk == T_DEF {
+                push(got_def, ti)
+                push(got_com, -1)
+            } else {
+                push(got_def, -1)
+                push(got_com, ti)
+            }
+            return g
+        }
+    }
+}
+
+fn stub_for(i) {
+    if imp_stub[i] < 0 {
+        imp_stub[i] = len(stub_imp)
+        push(stub_imp, i)
+        got_for(T_IMP, i)
+    }
+    return imp_stub[i]
+}
+
+fn kept(s) {
+    let seg = is_seg[s]
+    if seg == "__DWARF" || seg == "__LD" || bit_and(is_flags[s], S_ATTR_DEBUG) != 0 { return false }
+    return true
+}
+
+fn reloc_info(d: ints, r) { return rd(d, r + 4, 4) }
+
+# the relocations' needs: stubs, GOT slots
+fn scan() {
+    for s in 0..len(is_obj) {
+        if kept(s) && is_nreloc[s] > 0 {
+            let ob = is_obj[s]
+            let d = obj_bytes[ob]
+            for i in 0..is_nreloc[s] {
+                let r = is_reloff[s] + 8 * i
+                let info = reloc_info(d, r)
+                let t = bit_shr(info, 28)
+                let ext = bit_and(bit_shr(info, 27), 1)
+                if rd(d, r, 4) >= hx("80000000") {
+                    fail(obj_path[ob] + ": scattered relocations are not supported")
+                    return
+                }
+                if t > 10 || (t == R_POINTER_TO_GOT && ext == 0) || (t == R_SUBTRACTOR && ext == 0) {
+                    fail(format("{}: unsupported relocation {} in {},{}", obj_path[ob], t, is_seg[s], is_name[s]))
+                    return
+                }
+                if ext == 1 && t != R_ADDEND {
+                    let k = obj_sym0[ob] + bit_and(info, hx("ffffff"))
+                    let tk = sy_tk[k]
+                    let ti = sy_ti[k]
+                    if t == R_BRANCH26 && tk == T_IMP { stub_for(ti) }
+                    if t == R_GOT_PAGE21 || t == R_GOT_PAGEOFF12 || t == R_TLVP_PAGE21 || t == R_TLVP_PAGEOFF12 ||
+                       t == R_POINTER_TO_GOT {
+                        got_for(tk, ti)
+                    }
+                    if (t == R_PAGE21 || t == R_PAGEOFF12) && tk == T_IMP {
+                        fail(format("{}: a page reference to the dylib symbol {}", obj_path[ob], sy_name[k]))
+                    }
+                }
+            }
+        }
+    }
+    if len(objc_sel) > 0 { got_for(T_IMP, objc_msgsend) }
+}
+
+# ------------------------------------------------------------------ dylibs (.tbd stubs)
+
+let doc_install: list[str] = []
+let doc_cur: list[int] = []
+let doc_compat: list[int] = []
+let doc_reexp: list[list[str]] = []
+let doc_ids = map_new()
+let tbd_seen = map_new()
+let doc_has = map_new()
+
+# dylibs loaded by the executable (LC_LOAD_DYLIB, in this order: the ordinals)
+let dy_doc: list[int] = []
+let dy_ids = map_new()
+
+fn version(s) {
+    let parts = split(s, ".")
+    let v = 0
+    for k in 0..3 {
+        v = v * 256
+        if k < len(parts) {
+            match try_parse_int(parts[k]) {
+                Ok(x) => { v = v + x }
+                Err(e) => { v = v + 0 }
+            }
+        }
+    }
+    return v
+}
+
+# the names a token of each list kind must be to name an import (symbols, objc-classes, -eh-types, -ivars)
+let need_sym = map_new()
+let need_class = map_new()
+let need_eh = map_new()
+let need_ivar = map_new()
+
+fn need_names() {
+    for name in imp_name {
+        map_set(need_sym, name, true)
+        if starts_with(name, "_OBJC_CLASS_$_") { map_set(need_class, substr(name, 14, len(name)), true) }
+        if starts_with(name, "_OBJC_METACLASS_$_") { map_set(need_class, substr(name, 18, len(name)), true) }
+        if starts_with(name, "_OBJC_EHTYPE_$_") { map_set(need_eh, substr(name, 15, len(name)), true) }
+        if starts_with(name, "_OBJC_IVAR_$_") { map_set(need_ivar, substr(name, 13, len(name)), true) }
+    }
+}
+
+# the names in a YAML flow list's text (`[ a, 'b', ... ]`, or part of one): split by the C builtins, which is
+# several times faster than a loop over the bytes in tern
+fn list_tokens(t) -> list[str] {
+    let x = t
+    if contains(x, "'") { x = replace(x, "'", "") }
+    if contains(x, "[") { x = replace(x, "[", "") }
+    if contains(x, "]") { x = replace(x, "]", "") }
+    let out: list[str] = []
+    for piece in split(x, ",") {
+        let w = trim(piece)
+        if len(w) > 0 { push(out, w) }
+    }
+    return out
+}
+
+fn is_key_char(c) { return (c >= 97 && c <= 122) || c == 45 }
+
+# the key a (trimmed) line starts with (`symbols:`), or ""
+fn line_key(t) {
+    let k = find(t, ":")
+    if k <= 0 || k > 32 { return "" }
+    for j in 0..k {
+        if -is_key_char(t[j]) { return "" }
+    }
+    return substr(t, 0, k)
+}
+
+# load a .tbd file (TAPI v4, YAML: one document per dylib); the index of its first document, or -1. Only what the
+# link needs is kept: install names, versions, re-exported libraries, and which imports each document exports.
+fn load_tbd(path) {
+    match map_get(tbd_seen, path) {
+        Some(d) => { return d }
+        None => {}
+    }
+    let lines: list[str] = []
+    match try_read_lines(path) {
+        Ok(ls) => { lines = ls }
+        Err(e) => {
+            map_set(tbd_seen, path, -1)
+            return -1
+        }
+    }
+    let first = len(doc_install)
+    map_set(tbd_seen, path, first)
+    let doc = -1
+    let top = ""
+    let key = ""
+    let item_ok = false
+    for line in lines {
+        if len(line) == 0 { continue }
+        let c0 = line[0]
+        if c0 == 45 && starts_with(line, "---") {
+            doc = len(doc_install)
+            push(doc_install, "")
+            push(doc_cur, hx("10000"))
+            push(doc_compat, hx("10000"))
+            let rs: list[str] = []
+            push(doc_reexp, rs)
+            top = ""
+            key = ""
+            continue
+        }
+        if c0 == 123 {
+            fail(path + ": TAPI v5 (JSON) stubs are not supported")
+            return -1
+        }
+        if doc < 0 || (c0 == 46 && starts_with(line, "...")) { continue }
+        let t = trim(line)
+        if starts_with(t, "- ") {
+            item_ok = false
+            t = trim(substr(t, 2, len(t)))
+        }
+        let k = line_key(t)
+        if k != "" {
+            key = k
+            if c0 != 32 { top = k }
+            t = substr(t, len(k) + 1, len(t))
+        }
+        if top == "install-name" {
+            let ts = list_tokens(t)
+            if len(ts) > 0 {
+                doc_install[doc] = ts[0]
+                if -map_has(doc_ids, ts[0]) { map_set(doc_ids, ts[0], doc) }
+            }
+        } else if top == "current-version" {
+            doc_cur[doc] = version(trim(t))
+        } else if top == "compatibility-version" {
+            doc_compat[doc] = version(trim(t))
+        } else if top == "exports" || top == "reexports" || top == "reexported-libraries" {
+            if key == "targets" {
+                if contains(t, "arm64-macos") {
+                    for w in list_tokens(t) {
+                        if w == "arm64-macos" { item_ok = true }
+                    }
+                }
+            } else if item_ok {
+                if key == "libraries" {
+                    for w in list_tokens(t) { push(doc_reexp[doc], w) }
+                } else if key == "symbols" || key == "weak-symbols" || key == "thread-local-symbols" {
+                    for w in list_tokens(t) {
+                        if map_has(need_sym, w) { note_export(doc, w) }
+                    }
+                } else if key == "objc-classes" {
+                    for w in list_tokens(t) {
+                        if map_has(need_class, w) {
+                            note_export(doc, "_OBJC_CLASS_$_" + w)
+                            note_export(doc, "_OBJC_METACLASS_$_" + w)
+                        }
+                    }
+                } else if key == "objc-eh-types" {
+                    for w in list_tokens(t) {
+                        if map_has(need_eh, w) { note_export(doc, "_OBJC_EHTYPE_$_" + w) }
+                    }
+                } else if key == "objc-ivars" {
+                    for w in list_tokens(t) {
+                        if map_has(need_ivar, w) { note_export(doc, "_OBJC_IVAR_$_" + w) }
+                    }
+                }
+            }
+        }
+    }
+    if first == len(doc_install) { return -1 }
+    return first
+}
+
+# only the names the link needs are kept
+fn note_export(doc, name) {
+    if is_some(map_get(imp_ids, name)) { map_set(doc_has, format("{} {}", doc, name), true) }
+}
+
+# the document of a dylib's install name: inline in a file already read, else its stub in the SDK
+fn doc_of(install, sdk) {
+    match map_get(doc_ids, install) {
+        Some(d) => { return d }
+        None => {}
+    }
+    let p = sdk + install
+    if ends_with(p, ".dylib") { p = substr(p, 0, len(p) - 6) }
+    load_tbd(p + ".tbd")
+    match map_get(doc_ids, install) {
+        Some(d) => { return d }
+        None => { return -1 }
+    }
+}
+
+# the document exporting name: doc itself, or one of its re-exported libraries (depth first, in order)
+fn exporter(doc, name, sdk, depth) {
+    if map_has(doc_has, format("{} {}", doc, name)) { return doc }
+    if depth > 8 { return -1 }
+    for r in doc_reexp[doc] {
+        let d = doc_of(r, sdk)
+        if d >= 0 {
+            let e = exporter(d, name, sdk, depth + 1)
+            if e >= 0 { return e }
+        }
+    }
+    return -1
+}
+
+# a re-exported library that a program may link directly (ld64 then binds to it): /usr/lib/x.dylib, a top-level
+# framework; not /usr/lib/system/*, nor an umbrella framework's subframeworks
+fn public_lib(p) {
+    if starts_with(p, "/usr/lib/") { return -contains(substr(p, 9, len(p)), "/") }
+    if starts_with(p, "/System/Library/Frameworks/") { return -contains(substr(p, 27, len(p)), "/Frameworks/") }
+    return false
+}
+
+# (by install name: libm.tbd is libSystem again)
+fn add_dylib(doc) {
+    match map_get(dy_ids, doc_install[doc]) {
+        Some(i) => { return i }
+        None => {
+            let i = len(dy_doc)
+            map_set(dy_ids, doc_install[doc], i)
+            push(dy_doc, doc)
+            return i
+        }
+    }
+}
+
+fn lib_path(lib, sdk) {
+    if starts_with(lib, "-framework ") {
+        let f = substr(lib, 11, len(lib))
+        return format("{}/System/Library/Frameworks/{}.framework/{}.tbd", sdk, f, f)
+    }
+    if starts_with(lib, "-l") { return format("{}/usr/lib/lib{}.tbd", sdk, substr(lib, 2, len(lib))) }
+    return lib
+}
+
+fn resolve_imports(libs: list[str], sdk) {
+    need_names()
+    let tops: list[int] = []
+    for lib in libs {
+        let p = lib_path(lib, sdk)
+        let d = load_tbd(p)
+        if failed() { return }
+        if d < 0 {
+            fail(format("library not found: {} ({})", lib, p))
+            return
+        }
+        push(tops, d)
+        add_dylib(d)
+    }
+    for i in 0..len(imp_name) {
+        let found = false
+        for d in tops {
+            if -found {
+                let e = exporter(d, imp_name[i], sdk, 0)
+                if e >= 0 {
+                    found = true
+                    if e != d && public_lib(doc_install[e]) {
+                        imp_lib[i] = add_dylib(e)
+                    } else {
+                        imp_lib[i] = add_dylib(d)
+                    }
+                }
+            }
+        }
+        if -found && -imp_weak[i] {
+            fail(format("undefined symbol: {} (referenced from {})", imp_name[i], imp_from[i]))
+            return
+        }
+    }
+}
+
+# ------------------------------------------------------------------ output sections and layout
+
+let os_seg: list[int] = []
+let os_name: list[str] = []
+let os_flags: list[int] = []
+let os_align: list[int] = []
+let os_rank: list[int] = []
+let os_size: list[int] = []
+let os_addr: list[int] = []
+let os_foff: list[int] = []
+let os_r1: list[int] = []
+let os_r2: list[int] = []
+let os_ids = map_new()
+let order: list[int] = []
+
+# synthesized sections (-1 if absent) and where synthesized content starts in them
+let o_stubs = -1
+let o_objc_stubs = -1
+let o_methname = -1
+let o_unwind = -1
+let o_got = -1
+let o_selrefs = -1
+let o_common = -1
+let selrefs_pos = 0
+let methname_pos: list[int] = []
+let tlv_start = -1
+
+fn out_section(seg, name, flags) {
+    let key = format("{},{}", seg, name)
+    match map_get(os_ids, key) {
+        Some(i) => {
+            os_flags[i] = bit_or(os_flags[i], bit_and(flags, hx("ffffff00")))
+            return i
+        }
+        None => {
+            let i = len(os_name)
+            map_set(os_ids, key, i)
+            push(os_seg, seg)
+            push(os_name, name)
+            push(os_flags, flags)
+            push(os_align, 0)
+            let t = bit_and(flags, 255)
+            let r = 3
+            if seg == 0 {
+                if name == "__text" { r = 0 }
+                if name == "__stubs" { r = 1 }
+                if name == "__objc_stubs" { r = 2 }
+                if name == "__objc_methname" { r = 4 }
+                if name == "__unwind_info" { r = 5 }
+                if name == "__eh_frame" { r = 6 }
+            } else {
+                r = 11
+                if name == "__got" { r = 10 }
+                if t == S_THREAD_LOCAL_VARIABLES { r = 12 }
+                if t == S_THREAD_LOCAL_REGULAR { r = 13 }
+                if t == S_THREAD_LOCAL_ZEROFILL { r = 14 }
+                if t == S_ZEROFILL || t == S_GB_ZEROFILL { r = 15 }
+                if name == "__common" { r = 16 }
+            }
+            push(os_rank, r)
+            push(os_size, 0)
+            push(os_addr, 0)
+            push(os_foff, 0)
+            push(os_r1, 0)
+            push(os_r2, 0)
+            return i
+        }
+    }
+}
+
+# room for n bytes aligned to 2^al in output section o; their offset
+fn reserve(o, n, al) {
+    os_align[o] = max(os_align[o], al)
+    let p = align_to(os_size[o], bit_shl(1, al))
+    os_size[o] = p + n
+    return p
+}
+
+fn by_rank(a, b) { return cmp_then(os_rank[a] <=> os_rank[b], a <=> b) }
+
+fn is_zf(o) { return zerofill_type(bit_and(os_flags[o], 255)) }
+
+fn assign_sections() {
+    unwind_prepare()
+    if failed() { return }
+    let seen_imageinfo = false
+    let text = out_section(0, "__text", hx("80000400"))
+    for s in 0..len(is_obj) {
+        if kept(s) {
+            let seg = is_seg[s]
+            let name = is_name[s]
+            let sg = -1
+            if seg == "__TEXT" { sg = 0 }
+            if seg == "__DATA" || seg == "__DATA_CONST" { sg = 1 }
+            if sg < 0 {
+                fail(format("{}: unsupported segment {}", obj_path[is_obj[s]], seg))
+                return
+            }
+            if name == "__objc_imageinfo" {
+                if seen_imageinfo { continue }
+                seen_imageinfo = true
+            }
+            let o = out_section(sg, name, is_flags[s])
+            is_out[s] = o
+            is_pos[s] = reserve(o, is_size[s], is_align[s])
+        }
+    }
+    if len(stub_imp) > 0 {
+        o_stubs = out_section(0, "__stubs", hx("80000408"))  # S_SYMBOL_STUBS, instructions
+        reserve(o_stubs, 12 * len(stub_imp), 2)
+        os_r2[o_stubs] = 12
+    }
+    if len(objc_sel) > 0 {
+        o_objc_stubs = out_section(0, "__objc_stubs", hx("80000400"))
+        reserve(o_objc_stubs, 32 * len(objc_sel), 5)
+        o_methname = out_section(0, "__objc_methname", 2)
+        for sel in objc_sel { push(methname_pos, reserve(o_methname, len(sel) + 1, 0)) }
+        o_selrefs = out_section(1, "__objc_selrefs", hx("10000005"))
+        selrefs_pos = reserve(o_selrefs, 8 * len(objc_sel), 3)
+    }
+    if len(got_imp) > 0 {
+        o_got = out_section(1, "__got", S_NON_LAZY_SYMBOL_POINTERS)
+        reserve(o_got, 8 * len(got_imp), 3)
+        os_r1[o_got] = len(stub_imp)
+    }
+    if len(com_name) > 0 {
+        o_common = out_section(1, "__common", S_ZEROFILL)
+        for c in 0..len(com_name) { com_pos[c] = reserve(o_common, com_size[c], com_align[c]) }
+    }
+    if uw_size > 0 {
+        o_unwind = out_section(0, "__unwind_info", 0)
+        reserve(o_unwind, uw_size, 2)
+    }
+    order = []
+    for o in 0..len(os_name) { push(order, o) }
+    sort_by(order, by_rank)
+}
+
+# segment layout (filled by layout())
+let text_size = 0
+let data_addr = 0
+let data_foff = 0
+let data_fsize = 0
+let data_vmsize = 0
+let link_addr = 0
+let link_foff = 0
+let n_text = 0
+let n_data = 0
+
+fn layout(cmds_size) {
+    let a = 32 + cmds_size
+    n_text = 0
+    n_data = 0
+    for o in order {
+        if os_seg[o] == 0 {
+            n_text = n_text + 1
+            a = align_to(a, bit_shl(1, os_align[o]))
+            os_addr[o] = BASE + a
+            os_foff[o] = a
+            a = a + os_size[o]
+        }
+    }
+    text_size = align_to(a, PAGE)
+    data_addr = BASE + text_size
+    data_foff = text_size
+    let v = 0
+    let fend = 0
+    for o in order {
+        if os_seg[o] == 1 {
+            n_data = n_data + 1
+            v = align_to(v, bit_shl(1, os_align[o]))
+            os_addr[o] = data_addr + v
+            if is_zf(o) {
+                os_foff[o] = 0
+            } else {
+                os_foff[o] = data_foff + v
+                fend = v + os_size[o]
+            }
+            let t = bit_and(os_flags[o], 255)
+            if (t == S_THREAD_LOCAL_REGULAR || t == S_THREAD_LOCAL_ZEROFILL) && tlv_start < 0 { tlv_start = os_addr[o] }
+            v = v + os_size[o]
+        }
+    }
+    data_fsize = align_to(fend, PAGE)
+    data_vmsize = align_to(v, PAGE)
+    link_addr = data_addr + data_vmsize
+    link_foff = data_foff + data_fsize
+    if n_data == 0 {
+        link_addr = data_addr
+        link_foff = data_foff
+    }
+}
+
+fn def_addr(k) {
+    let s = sy_sect[k]
+    if s < 0 { return sy_value[k] }
+    if is_out[s] < 0 {
+        fail(format("{}: {} is in a section that is not linked ({},{})", obj_path[sy_obj[k]], sy_name[k], is_seg[s],
+                    is_name[s]))
+        return 0
+    }
+    return os_addr[is_out[s]] + is_pos[s] + sy_value[k] - is_addr[s]
+}
+
+fn com_addr(c) { return os_addr[o_common] + com_pos[c] }
+
+fn got_addr(g) { return os_addr[o_got] + 8 * g }
+
+fn stub_addr(i) { return os_addr[o_stubs] + 12 * i }
+
+fn objc_stub_addr(i) { return os_addr[o_objc_stubs] + 32 * i }
+
+# the address a symbol reference means (an import: its stub, when it has one)
+fn target_addr(tk, ti) {
+    if tk == T_DEF { return def_addr(ti) }
+    if tk == T_COM { return com_addr(ti) }
+    if tk == T_OBJC { return objc_stub_addr(ti) }
+    if imp_stub[ti] >= 0 { return stub_addr(imp_stub[ti]) }
+    return 0
+}
+
+# ------------------------------------------------------------------ writing sections, relocations
+
+let out = ints_zeros(0)
+
+# pointers to fix at load time: rebases (target address) and binds (import, addend)
+let fx_addr: list[int] = []
+let fx_bind: list[logic] = []
+let fx_val: list[int] = []
+let fx_add: list[int] = []
+
+fn rebase(at, target) {
+    push(fx_addr, at)
+    push(fx_bind, false)
+    push(fx_val, target)
+    push(fx_add, 0)
+}
+
+fn bind(at, i, add) {
+    push(fx_addr, at)
+    push(fx_bind, true)
+    push(fx_val, i)
+    push(fx_add, add)
+}
+
+# the file offset of an address in __TEXT / __DATA's file part
+fn foff_of(a) {
+    if a >= data_addr { return a - data_addr + data_foff }
+    return a - BASE
+}
+
+fn set_branch26(q, at, target) {
+    let delta = target - at
+    if delta < -hx("8000000") || delta >= hx("8000000") || bit_and(delta, 3) != 0 {
+        fail(format("branch out of range at {}", at))
+        return
+    }
+    put32(out, q, bit_and(get32(out, q), hx("fc000000")) + bit_and(bit_shr(delta, 2), hx("3ffffff")))
+}
+
+fn set_page21(q, at, target) {
+    let delta = bit_shr(target, 12) - bit_shr(at, 12)
+    if delta < -hx("100000") || delta >= hx("100000") {
+        fail(format("adrp out of range at {}", at))
+        return
+    }
+    let imm = bit_and(delta, hx("1fffff"))
+    put32(out, q, bit_and(get32(out, q), hx("9f00001f")) + bit_shl(bit_and(imm, 3), 29) + bit_shl(bit_shr(imm, 2), 5))
+}
+
+fn set_pageoff12(q, target) {
+    let insn = get32(out, q)
+    let lo = bit_and(target, 4095)
+    let scale = 0
+    if bit_and(insn, hx("3b000000")) == hx("39000000") {
+        scale = bit_shr(insn, 30)
+        if scale == 0 && bit_and(insn, hx("4800000")) == hx("4800000") { scale = 4 }
+    }
+    if bit_and(lo, bit_shl(1, scale) - 1) != 0 {
+        fail(format("misaligned page offset {} for a {}-byte access", lo, bit_shl(1, scale)))
+        return
+    }
+    put32(out, q, bit_and(insn, hx("ffc003ff")) + bit_shl(bit_shr(lo, scale), 10))
+}
+
+fn copy_sections() {
+    for s in 0..len(is_obj) {
+        let o = is_out[s]
+        if o >= 0 && -is_zf(o) {
+            let d = obj_bytes[is_obj[s]]
+            let src = is_foff[s]
+            let dst = os_foff[o] + is_pos[s]
+            for k in 0..is_size[s] { out[dst + k] = d[src + k] }
+        }
+    }
+}
+
+fn apply_relocs(s) {
+    let ob = is_obj[s]
+    let d = obj_bytes[ob]
+    let o = is_out[s]
+    let base_addr = os_addr[o] + is_pos[s]
+    let base_off = os_foff[o] + is_pos[s]
+    let tlv_vars = sec_type(s) == S_THREAD_LOCAL_VARIABLES
+    let addend = 0
+    let have_addend = false
+    let minus = 0
+    let have_minus = false
+    for i in 0..is_nreloc[s] {
+        let r = is_reloff[s] + 8 * i
+        let off = rd(d, r, 4)
+        let info = reloc_info(d, r)
+        let num = bit_and(info, hx("ffffff"))
+        let len_code = bit_and(bit_shr(info, 25), 3)
+        let ext = bit_and(bit_shr(info, 27), 1) == 1
+        let t = bit_shr(info, 28)
+        let at = base_addr + off
+        let q = base_off + off
+        if t == R_ADDEND {
+            addend = num
+            if num >= hx("800000") { addend = num - hx("1000000") }
+            have_addend = true
+            continue
+        }
+        if t == R_SUBTRACTOR {
+            # minus this symbol's address, in the UNSIGNED relocation that follows (a difference: no fixup)
+            let k = obj_sym0[ob] + num
+            minus = target_addr(sy_tk[k], sy_ti[k])
+            have_minus = true
+            continue
+        }
+        let tk = T_DEF
+        let ti = -1
+        let k = -1
+        if ext {
+            k = obj_sym0[ob] + num
+            tk = sy_tk[k]
+            ti = sy_ti[k]
+        } else if t != R_UNSIGNED {
+            fail(format("{}: unsupported section-relative {} relocation", obj_path[ob], RELOC_NAMES[t]))
+            return
+        }
+        if t == R_UNSIGNED && have_minus {
+            let n = bit_shl(1, len_code)
+            let a = 0
+            if ext {
+                a = target_addr(tk, ti)
+            } else {
+                fail(format("{}: a section-relative difference", obj_path[ob]))
+                return
+            }
+            if len_code == 2 {
+                let stored = rd(out, q, 4)
+                if stored >= hx("80000000") { stored = stored - BASE }
+                put32(out, q, bit_and(a - minus + stored, M32))
+            } else if len_code == 3 {
+                let v = a - minus + rd64s(out, q)
+                put32(out, q, bit_and(v, M32))
+                put32(out, q + 4, bit_and(bit_shr(v, 32), M32))
+            } else {
+                fail(format("{}: a {}-byte difference", obj_path[ob], n))
+                return
+            }
+            have_minus = false
+            continue
+        }
+        if have_minus {
+            fail(format("{}: SUBTRACTOR before a {} relocation", obj_path[ob], RELOC_NAMES[t]))
+            return
+        }
+        if t == R_UNSIGNED {
+            if len_code != 3 {
+                fail(format("{}: a {}-byte pointer in {},{}", obj_path[ob], bit_shl(1, len_code), is_seg[s],
+                            is_name[s]))
+                return
+            }
+            let stored = rd64s(out, q)
+            for z in 0..8 { out[q + z] = 0 }
+            if -ext {
+                let ts = obj_sec0[ob] + num - 1
+                if is_out[ts] < 0 {
+                    fail(format("{}: a pointer into a section that is not linked", obj_path[ob]))
+                    return
+                }
+                rebase(at, os_addr[is_out[ts]] + is_pos[ts] + stored - is_addr[ts])
+            } else if tk == T_IMP {
+                if stored < 0 || stored > 255 {
+                    fail(format("{}: addend {} to {} is out of range", obj_path[ob], stored, sy_name[k]))
+                    return
+                }
+                bind(at, ti, stored)
+            } else if tk == T_OBJC {
+                fail(format("{}: a pointer to {}", obj_path[ob], sy_name[k]))
+                return
+            } else {
+                let a = target_addr(tk, ti) + stored
+                let ttype = -1
+                if tk == T_DEF && sy_sect[ti] >= 0 { ttype = sec_type(sy_sect[ti]) }
+                if tlv_vars && (ttype == S_THREAD_LOCAL_REGULAR || ttype == S_THREAD_LOCAL_ZEROFILL) {
+                    # a thread-local variable's offset in the thread's block
+                    let v = a - tlv_start
+                    for z in 0..8 { out[q + z] = bit_and(bit_shr(v, 8 * z), 255) }
+                } else {
+                    rebase(at, a)
+                }
+            }
+        } else if t == R_BRANCH26 {
+            if tk == T_IMP && imp_stub[ti] < 0 {
+                fail("internal: no stub for " + sy_name[k])
+                return
+            }
+            set_branch26(q, at, target_addr(tk, ti) + addend)
+        } else if t == R_PAGE21 {
+            set_page21(q, at, target_addr(tk, ti) + addend)
+        } else if t == R_PAGEOFF12 {
+            set_pageoff12(q, target_addr(tk, ti) + addend)
+        } else if t == R_GOT_PAGE21 || t == R_TLVP_PAGE21 {
+            set_page21(q, at, got_addr(got_for(tk, ti)))
+        } else if t == R_GOT_PAGEOFF12 || t == R_TLVP_PAGEOFF12 {
+            set_pageoff12(q, got_addr(got_for(tk, ti)))
+        } else if t == R_POINTER_TO_GOT {
+            # the GOT slot's address: 32-bit pc-relative (an LSDA's type table; what the object holds there is not
+            # an addend, ld64 ignores it too), or a pointer
+            let g = got_addr(got_for(tk, ti))
+            let pcrel = bit_and(bit_shr(info, 24), 1) == 1
+            if pcrel && len_code == 2 {
+                put32(out, q, bit_and(g - at, M32))
+            } else if -pcrel && len_code == 3 {
+                for z in 0..8 { out[q + z] = 0 }
+                rebase(at, g)
+            } else {
+                fail(format("{}: unsupported POINTER_TO_GOT form", obj_path[ob]))
+                return
+            }
+        }
+        if failed() { return }
+        if have_addend && t != R_BRANCH26 && t != R_PAGE21 && t != R_PAGEOFF12 {
+            fail(format("{}: ADDEND before a {} relocation", obj_path[ob], RELOC_NAMES[t]))
+            return
+        }
+        addend = 0
+        have_addend = false
+    }
+}
+
+fn adrp(reg, at, target) {
+    let imm = bit_and(bit_shr(target, 12) - bit_shr(at, 12), hx("1fffff"))
+    return hx("90000000") + reg + bit_shl(bit_and(imm, 3), 29) + bit_shl(bit_shr(imm, 2), 5)
+}
+
+# ldr x<rt>, [x<rn>, #lo12(target)]
+fn ldr_x(rt, rn, target) {
+    return hx("f9400000") + rt + bit_shl(rn, 5) + bit_shl(bit_shr(bit_and(target, 4095), 3), 10)
+}
+
+fn write_synthesized() {
+    for i in 0..len(stub_imp) {
+        let a = stub_addr(i)
+        let g = got_addr(imp_got[stub_imp[i]])
+        let q = foff_of(a)
+        put32(out, q, adrp(16, a, g))
+        put32(out, q + 4, ldr_x(16, 16, g))
+        put32(out, q + 8, hx("d61f0200"))
+    }
+    for i in 0..len(objc_sel) {
+        let a = objc_stub_addr(i)
+        let sr = os_addr[o_selrefs] + selrefs_pos + 8 * i
+        let g = got_addr(imp_got[objc_msgsend])
+        let q = foff_of(a)
+        put32(out, q, adrp(1, a, sr))
+        put32(out, q + 4, ldr_x(1, 1, sr))
+        put32(out, q + 8, adrp(16, a + 8, g))
+        put32(out, q + 12, ldr_x(16, 16, g))
+        put32(out, q + 16, hx("d61f0200"))
+        for k in 0..3 { put32(out, q + 20 + 4 * k, hx("d4200020")) }
+        let m = os_foff[o_methname] + methname_pos[i]
+        let sel = objc_sel[i]
+        for k in 0..len(sel) { out[m + k] = sel[k] }
+        rebase(sr, os_addr[o_methname] + methname_pos[i])
+    }
+    for g in 0..len(got_imp) {
+        if got_imp[g] >= 0 {
+            bind(got_addr(g), got_imp[g], 0)
+        } else if got_def[g] >= 0 {
+            rebase(got_addr(g), def_addr(got_def[g]))
+        } else {
+            rebase(got_addr(g), com_addr(got_com[g]))
+        }
+    }
+}
+
+# ------------------------------------------------------------------ compact unwind -> __unwind_info
+
+# the input entries (__LD,__compact_unwind, 32 bytes: function, length, encoding, personality, LSDA), each function
+# and LSDA as (input section, offset); then one encoding-0 entry at the start of each __text input section that has
+# no entry there (code without unwind information: tern's)
+let uw_size = 0
+let uw_sec: list[int] = []
+let uw_off: list[int] = []
+let uw_enc: list[int] = []
+let uw_lsec: list[int] = []
+let uw_loff: list[int] = []
+let uw_pers_got: list[int] = []
+let uw_addr: list[int] = []
+let pers_got: list[int] = []
+let UW_PAGE = 511
+
+# the (section, offset) a pointer field of a compact unwind entry refers to, from its relocation
+fn uw_ref(ob, ext, num, stored) -> (int, int) {
+    if ext {
+        let k = obj_sym0[ob] + num
+        if sy_tk[k] != T_DEF || sy_sect[sy_ti[k]] < 0 {
+            fail(format("{}: compact unwind entry refers to {}", obj_path[ob], sy_name[k]))
+            return (-1, 0)
+        }
+        let j = sy_ti[k]
+        return (sy_sect[j], sy_value[j] - is_addr[sy_sect[j]] + stored)
+    }
+    let s = obj_sec0[ob] + num - 1
+    return (s, stored - is_addr[s])
+}
+
+fn unwind_prepare() {
+    let starts = map_new()
+    for s in 0..len(is_obj) {
+        if is_seg[s] == "__LD" && is_name[s] == "__compact_unwind" {
+            let ob = is_obj[s]
+            let d = obj_bytes[ob]
+            # the relocations by the offset they patch
+            let rel = map_new()
+            for i in 0..is_nreloc[s] {
+                let r = is_reloff[s] + 8 * i
+                map_set(rel, rd(d, r, 4), rd(d, r + 4, 4))
+            }
+            let n = bit_shr(is_size[s], 5)
+            for e in 0..n {
+                let p = is_foff[s] + 32 * e
+                let enc = rd(d, p + 12, 4)
+                let fs = -1
+                let fo = 0
+                match map_get(rel, 32 * e) {
+                    Some(info) => {
+                        let (a, b) = uw_ref(ob, bit_and(bit_shr(info, 27), 1) == 1, bit_and(info, hx("ffffff")),
+                                            rd64s(d, p))
+                        fs = a
+                        fo = b
+                    }
+                    None => {}
+                }
+                if fs < 0 {
+                    fail(obj_path[ob] + ": a compact unwind entry without its function")
+                    return
+                }
+                let pg = -1
+                match map_get(rel, 32 * e + 16) {
+                    Some(info) => {
+                        if bit_and(bit_shr(info, 27), 1) != 1 {
+                            fail(obj_path[ob] + ": a section-relative personality")
+                            return
+                        }
+                        let k = obj_sym0[ob] + bit_and(info, hx("ffffff"))
+                        pg = got_for(sy_tk[k], sy_ti[k])
+                    }
+                    None => {}
+                }
+                let ls = -1
+                let lo = 0
+                match map_get(rel, 32 * e + 24) {
+                    Some(info) => {
+                        let (a, b) = uw_ref(ob, bit_and(bit_shr(info, 27), 1) == 1, bit_and(info, hx("ffffff")),
+                                            rd64s(d, p + 24))
+                        ls = a
+                        lo = b
+                    }
+                    None => {}
+                }
+                if failed() { return }
+                push(uw_sec, fs)
+                push(uw_off, fo)
+                push(uw_enc, enc)
+                push(uw_lsec, ls)
+                push(uw_loff, lo)
+                push(uw_pers_got, pg)
+                if pg >= 0 && -has_int(pers_got, pg) { push(pers_got, pg) }
+                if fo == 0 { map_set(starts, fs, true) }
+            }
+        }
+    }
+    if len(uw_sec) == 0 {
+        uw_size = 0
+        return
+    }
+    if len(pers_got) > 3 {
+        fail("more than 3 personality functions")
+        return
+    }
+    for s in 0..len(is_obj) {
+        if kept(s) && is_seg[s] == "__TEXT" && is_name[s] == "__text" && is_size[s] > 0 && -map_has(starts, s) {
+            push(uw_sec, s)
+            push(uw_off, 0)
+            push(uw_enc, 0)
+            push(uw_lsec, -1)
+            push(uw_loff, 0)
+            push(uw_pers_got, -1)
+        }
+    }
+    let n = len(uw_sec)
+    let nl = 0
+    for i in 0..n {
+        if uw_lsec[i] >= 0 { nl = nl + 1 }
+    }
+    let pages = 0
+    let left = n
+    while left > 0 {
+        pages = pages + 1
+        left = left - UW_PAGE
+    }
+    uw_size = 28 + 4 * len(pers_got) + 12 * (pages + 1) + 8 * nl + 8 * pages + 8 * n
+}
+
+fn has_int(xs: list[int], v) {
+    for x in xs {
+        if x == v { return true }
+    }
+    return false
+}
+
+fn by_uw_addr(a, b) { return uw_addr[a] <=> uw_addr[b] }
+
+# function address -> offset of its FDE in the output __eh_frame
+let fde_of = map_new()
+
+# a pointer of DWARF encoding enc at q (address at): its value
+fn eh_pointer(q, at, enc) {
+    let fmt = bit_and(enc, 15)
+    let v = 0
+    if fmt == 0 || fmt == 4 || fmt == 12 {
+        v = rd64s(out, q)
+    } else if fmt == 3 || fmt == 11 {
+        v = rd(out, q, 4)
+        if fmt == 11 && v >= hx("80000000") { v = v - BASE }
+    } else {
+        fail(format("__eh_frame: unsupported pointer encoding {}", enc))
+        return 0
+    }
+    if bit_and(enc, hx("70")) == hx("10") { v = v + at }
+    return v
+}
+
+# the FDEs of the output __eh_frame (after relocation): their functions
+fn index_eh_frame() {
+    let o = -1
+    match map_get(os_ids, "0,__eh_frame") {
+        Some(i) => { o = i }
+        None => { return }
+    }
+    let cie_enc = map_new()
+    let p = 0
+    while p + 4 <= os_size[o] {
+        let q = os_foff[o] + p
+        let n = rd(out, q, 4)
+        if n == 0 || n == M32 { return }
+        let id = rd(out, q + 4, 4)
+        if id == 0 {
+            # CIE: version, augmentation, code / data alignment, return register, augmentation data
+            let a = q + 9
+            let aug: list[int] = []
+            while out[a] != 0 {
+                push(aug, out[a])
+                a = a + 1
+            }
+            a = a + 1
+            while out[a] >= 128 { a = a + 1 }
+            a = a + 1
+            while out[a] >= 128 { a = a + 1 }
+            a = a + 1
+            a = a + 1
+            let enc = 0
+            if len(aug) > 0 && aug[0] == 122 {
+                while out[a] >= 128 { a = a + 1 }
+                a = a + 1
+                for c in aug[1..len(aug)] {
+                    if c == 82 {
+                        enc = out[a]
+                        a = a + 1
+                    } else if c == 76 {
+                        a = a + 1
+                    } else if c == 80 {
+                        let pe = out[a]
+                        a = a + 1
+                        let f = bit_and(pe, 15)
+                        if f == 3 || f == 11 { a = a + 4 } else { a = a + 8 }
+                    }
+                }
+            }
+            map_set(cie_enc, p, enc)
+        } else {
+            let cie = p + 4 - id
+            let enc = 0
+            match map_get(cie_enc, cie) {
+                Some(e) => { enc = e }
+                None => {
+                    fail("__eh_frame: an FDE without its CIE")
+                    return
+                }
+            }
+            let f = eh_pointer(q + 8, os_addr[o] + p + 8, enc)
+            if failed() { return }
+            map_set(fde_of, f, p)
+        }
+        p = p + 4 + n
+    }
+}
+
+fn write_unwind() {
+    if uw_size == 0 { return }
+    index_eh_frame()
+    if failed() { return }
+    let n = len(uw_sec)
+    uw_addr = []
+    let idx: list[int] = []
+    for i in 0..n {
+        let s = uw_sec[i]
+        if is_out[s] < 0 {
+            fail("compact unwind entry for a section that is not linked")
+            return
+        }
+        push(uw_addr, os_addr[is_out[s]] + is_pos[s] + uw_off[i])
+        push(idx, i)
+    }
+    sort_by(idx, by_uw_addr)
+    let b: list[int] = []
+    let np = len(pers_got)
+    let pages = 0
+    let left = n
+    while left > 0 {
+        pages = pages + 1
+        left = left - UW_PAGE
+    }
+    let nl = 0
+    for i in 0..n {
+        if uw_lsec[i] >= 0 { nl = nl + 1 }
+    }
+    let pers_off = 28
+    let index_off = pers_off + 4 * np
+    let lsda_off = index_off + 12 * (pages + 1)
+    let page_off = lsda_off + 8 * nl
+    le_push(b, 1, 4)
+    le_push(b, 28, 4)
+    le_push(b, 0, 4)
+    le_push(b, pers_off, 4)
+    le_push(b, np, 4)
+    le_push(b, index_off, 4)
+    le_push(b, pages + 1, 4)
+    for g in pers_got { le_push(b, got_addr(g) - BASE, 4) }
+    # the top-level index, then the LSDA descriptors, then the pages
+    let lsda: list[int] = []
+    let first_lsda: list[int] = []
+    let po = page_off
+    let k = 0
+    for p in 0..pages {
+        let i = idx[k]
+        le_push(b, uw_addr[i] - BASE, 4)
+        le_push(b, po, 4)
+        push(first_lsda, len(b))
+        le_push(b, 0, 4)
+        let m = min(UW_PAGE, n - k)
+        po = po + 8 + 8 * m
+        k = k + m
+    }
+    let tend = os_addr[is_out[uw_sec[idx[n - 1]]]] + os_size[is_out[uw_sec[idx[n - 1]]]]
+    le_push(b, tend - BASE, 4)
+    le_push(b, 0, 4)
+    le_push(b, lsda_off + 8 * nl, 4)
+    k = 0
+    let nlsda = 0
+    for p in 0..pages {
+        le_set(b, first_lsda[p], lsda_off + 8 * nlsda, 4)
+        let m = min(UW_PAGE, n - k)
+        for j in k..k + m {
+            let i = idx[j]
+            if uw_lsec[i] >= 0 {
+                let ls = uw_lsec[i]
+                le_push(b, uw_addr[i] - BASE, 4)
+                le_push(b, os_addr[is_out[ls]] + is_pos[ls] + uw_loff[i] - BASE, 4)
+                nlsda = nlsda + 1
+            }
+        }
+        k = k + m
+    }
+    k = 0
+    for p in 0..pages {
+        let m = min(UW_PAGE, n - k)
+        le_push(b, 2, 4)
+        le_push(b, 8, 2)
+        le_push(b, m, 2)
+        for j in k..k + m {
+            let i = idx[j]
+            let enc = uw_enc[i]
+            if uw_pers_got[i] >= 0 {
+                for q in 0..np {
+                    if pers_got[q] == uw_pers_got[i] { enc = bit_or(enc, bit_shl(q + 1, 28)) }
+                }
+            }
+            if uw_lsec[i] >= 0 { enc = bit_or(enc, hx("40000000")) }
+            if bit_and(enc, hx("f000000")) == hx("3000000") {
+                match map_get(fde_of, uw_addr[i]) {
+                    Some(f) => { enc = bit_and(enc, hx("ff000000")) + f }
+                    None => {
+                        fail(format("no __eh_frame entry for the function at {}", uw_addr[i]))
+                        return
+                    }
+                }
+            }
+            le_push(b, uw_addr[i] - BASE, 4)
+            le_push(b, enc, 4)
+        }
+        k = k + m
+    }
+    if len(b) != uw_size {
+        fail(format("internal: __unwind_info is {} bytes, not {}", len(b), uw_size))
+        return
+    }
+    let q = os_foff[o_unwind]
+    for j in 0..len(b) { out[q + j] = b[j] }
+}
+
+# ------------------------------------------------------------------ __LINKEDIT
+
+let fixups_blob: list[int] = []
+let trie_blob: list[int] = []
+let sym_blob: list[int] = []
+let ind_blob: list[int] = []
+let str_blob: list[int] = []
+let n_locals = 0
+let n_extdefs = 0
+let n_undefs = 0
+let imp_symidx: list[int] = []
+
+fn le_push(o: list[int], v, n) {
+    for k in 0..n { push(o, bit_and(bit_shr(v, 8 * k), 255)) }
+}
+
+fn le_set(o: list[int], at, v, n) {
+    for k in 0..n { o[at + k] = bit_and(bit_shr(v, 8 * k), 255) }
+}
+
+fn chained_fixups() {
+    # the pointers, in address order (4-byte slots of __DATA's file part)
+    let nslots = bit_shr(data_fsize, 2)
+    let slot = ints_zeros(nslots + 1)
+    for f in 0..len(fx_addr) {
+        let a = fx_addr[f]
+        if a < data_addr || a + 8 > data_addr + data_fsize || bit_and(a, 3) != 0 {
+            fail(format("a pointer to fix at {} is outside __DATA's contents", a))
+            return
+        }
+        let sl = bit_shr(a - data_addr, 2)
+        if slot[sl] != 0 {
+            fail(format("two pointers to fix at {}", a))
+            return
+        }
+        slot[sl] = f + 1
+    }
+    let npages = bit_shr(data_fsize, 14)
+    let page_start = ints_zeros(npages + 1)
+    for p in 0..npages { page_start[p] = hx("ffff") }
+    let prev = -1
+    let prev_off = 0
+    let nexts = ints_zeros(len(fx_addr) + 1)
+    for sl in 0..nslots {
+        if slot[sl] != 0 {
+            let f = slot[sl] - 1
+            let off = 4 * sl
+            let pg = bit_shr(off, 14)
+            if prev >= 0 && bit_shr(prev_off, 14) == pg {
+                nexts[prev] = bit_shr(off - prev_off, 2)
+            } else {
+                page_start[pg] = off - bit_shl(pg, 14)
+            }
+            prev = f
+            prev_off = off
+        }
+    }
+    let any = len(fx_addr) > 0
+    for f in 0..len(fx_addr) {
+        let q = foff_of(fx_addr[f])
+        let lo = 0
+        let hi = bit_shl(nexts[f], 19)
+        if fx_bind[f] {
+            lo = fx_val[f] + bit_shl(fx_add[f], 24)
+            hi = hi + hx("80000000")
+        } else {
+            let t = fx_val[f] - BASE
+            lo = bit_and(t, M32)
+            hi = hi + bit_and(bit_shr(t, 32), 15)
+        }
+        put32(out, q, lo)
+        put32(out, q + 4, hi)
+    }
+    # dyld_chained_fixups_header, starts in image, starts in __DATA, imports, symbol names
+    let b: list[int] = []
+    for k in 0..32 { push(b, 0) }
+    let nsegs = 3
+    if n_data > 0 { nsegs = 4 }
+    let starts = len(b)
+    le_push(b, nsegs, 4)
+    for k in 0..nsegs { le_push(b, 0, 4) }
+    while bit_and(len(b), 7) != 0 { push(b, 0) }
+    if any {
+        le_set(b, starts + 4 + 4 * 2, len(b) - starts, 4)
+        le_push(b, 22 + 2 * npages, 4)
+        le_push(b, PAGE, 2)
+        le_push(b, 6, 2)
+        le_push(b, data_addr - BASE, 8)
+        le_push(b, 0, 4)
+        le_push(b, npages, 2)
+        for p in 0..npages { le_push(b, page_start[p], 2) }
+    }
+    while bit_and(len(b), 3) != 0 { push(b, 0) }
+    let imports = len(b)
+    let names: list[int] = []
+    for i in 0..len(imp_name) {
+        let ordinal = imp_lib[i] + 1
+        let weak = 0
+        if imp_weak[i] {
+            weak = 256
+            if imp_lib[i] < 0 { ordinal = 254 }
+        }
+        le_push(b, ordinal + weak + bit_shl(len(names), 9), 4)
+        for c in imp_name[i] { push(names, c) }
+        push(names, 0)
+    }
+    let symbols = len(b)
+    for c in names { push(b, c) }
+    while bit_and(len(b), 7) != 0 { push(b, 0) }
+    le_set(b, 0, 0, 4)
+    le_set(b, 4, starts, 4)
+    le_set(b, 8, imports, 4)
+    le_set(b, 12, symbols, 4)
+    le_set(b, 16, len(imp_name), 4)
+    le_set(b, 20, 1, 4)
+    le_set(b, 24, 0, 4)
+    fixups_blob = b
+}
+
+# the export trie (every external definition and __mh_execute_header)
+let tr_names: list[str] = []
+let tr_vals: list[int] = []
+let tn_term: list[int] = []
+let tn_edges: list[list[str]] = []
+let tn_kids: list[list[int]] = []
+let tn_off: list[int] = []
+
+fn trie_node(lo, hi, depth) {
+    let node = len(tn_term)
+    push(tn_term, -1)
+    let es: list[str] = []
+    let ks: list[int] = []
+    push(tn_edges, es)
+    push(tn_kids, ks)
+    push(tn_off, 0)
+    let k = lo
+    if len(tr_names[lo]) == depth {
+        tn_term[node] = tr_vals[lo]
+        k = lo + 1
+    }
+    while k < hi {
+        let c = tr_names[k][depth]
+        let e = k
+        while e < hi && tr_names[e][depth] == c { e = e + 1 }
+        let a = tr_names[k]
+        let z = tr_names[e - 1]
+        let l = depth + 1
+        while l < len(a) && l < len(z) && a[l] == z[l] { l = l + 1 }
+        let child = trie_node(k, e, l)
+        push(tn_edges[node], substr(a, depth, l))
+        push(tn_kids[node], child)
+        k = e
+    }
+    return node
+}
+
+fn trie_node_size(n) {
+    let s = 1
+    if tn_term[n] >= 0 {
+        let info = 1 + uleb_len(tn_term[n])
+        s = uleb_len(info) + info
+    }
+    s = s + 1
+    for j in 0..len(tn_kids[n]) { s = s + len(tn_edges[n][j]) + 1 + uleb_len(tn_off[tn_kids[n][j]]) }
+    return s
+}
+
+fn by_trie_name(a, b) { return tr_names[a] <=> tr_names[b] }
+
+fn export_trie(names: list[str], vals: list[int]) {
+    let idx: list[int] = []
+    for i in 0..len(names) { push(idx, i) }
+    tr_names = names
+    sort_by(idx, by_trie_name)
+    let sn: list[str] = []
+    let sv: list[int] = []
+    for i in idx {
+        push(sn, names[i])
+        push(sv, vals[i])
+    }
+    tr_names = sn
+    tr_vals = sv
+    tn_term = []
+    tn_edges = []
+    tn_kids = []
+    tn_off = []
+    trie_node(0, len(sn), 0)
+    # node offsets in creation (preorder) order, until the ULEB sizes settle
+    let changed = true
+    while changed {
+        changed = false
+        let o = 0
+        for n in 0..len(tn_term) {
+            if tn_off[n] != o {
+                tn_off[n] = o
+                changed = true
+            }
+            o = o + trie_node_size(n)
+        }
+    }
+    let b: list[int] = []
+    for n in 0..len(tn_term) {
+        if tn_term[n] >= 0 {
+            uleb(b, 1 + uleb_len(tn_term[n]))
+            push(b, 0)
+            uleb(b, tn_term[n])
+        } else {
+            push(b, 0)
+        }
+        push(b, len(tn_kids[n]))
+        for j in 0..len(tn_kids[n]) {
+            for c in tn_edges[n][j] { push(b, c) }
+            push(b, 0)
+            uleb(b, tn_off[tn_kids[n][j]])
+        }
+    }
+    while bit_and(len(b), 7) != 0 { push(b, 0) }
+    trie_blob = b
+}
+
+let st_name: list[str] = []
+let st_type: list[int] = []
+let st_sect: list[int] = []
+let st_desc: list[int] = []
+let st_value: list[int] = []
+
+fn by_st_name(a, b) { return st_name[a] <=> st_name[b] }
+
+fn st_add(name, t, sect, desc, value) {
+    push(st_name, name)
+    push(st_type, t)
+    push(st_sect, sect)
+    push(st_desc, desc)
+    push(st_value, value)
+}
+
+let sect_ord: list[int] = []
+
+fn symbol_tables() {
+    sect_ord = []
+    for o in 0..len(os_name) { push(sect_ord, 0) }
+    for j in 0..len(order) { sect_ord[order[j]] = j + 1 }
+    # locals (named ones: ld64 drops l / L / ltmp labels), external definitions, imports
+    for k in 0..len(sy_name) {
+        let t = sy_type[k]
+        let name = sy_name[k]
+        if bit_and(t, N_STAB) == 0 && sy_sect[k] >= 0 && is_out[sy_sect[k]] >= 0 {
+            let local = bit_and(t, N_EXT) == 0 || bit_and(t, N_PEXT) != 0
+            if local && len(name) > 0 && name[0] != 76 && name[0] != 108 {
+                st_add(name, N_SECT, sect_ord[is_out[sy_sect[k]]], 0, def_addr(k))
+            }
+        }
+    }
+    n_locals = len(st_name)
+    let ext: list[int] = []
+    let ex_names: list[str] = ["__mh_execute_header"]
+    let ex_vals: list[int] = [0]
+    st_add("__mh_execute_header", N_SECT + N_EXT, 1, hx("10"), BASE)
+    push(ext, len(st_name) - 1)
+    for k in 0..len(sy_name) {
+        let t = sy_type[k]
+        if bit_and(t, N_STAB) == 0 && bit_and(t, N_EXT) != 0 && bit_and(t, N_PEXT) == 0 && is_defined(k) {
+            match map_get(gdef, sy_name[k]) {
+                Some(j) => {
+                    if j == k {
+                        let a = def_addr(k)
+                        let sect = 0
+                        let ty = N_ABS + N_EXT
+                        if sy_sect[k] >= 0 {
+                            sect = sect_ord[is_out[sy_sect[k]]]
+                            ty = N_SECT + N_EXT
+                        }
+                        st_add(sy_name[k], ty, sect, bit_and(sy_desc[k], N_WEAK_DEF), a)
+                        push(ext, len(st_name) - 1)
+                        push(ex_names, sy_name[k])
+                        push(ex_vals, a - BASE)
+                    }
+                }
+                None => {}
+            }
+        }
+    }
+    for c in 0..len(com_name) {
+        st_add(com_name[c], N_SECT + N_EXT, sect_ord[o_common], 0, com_addr(c))
+        push(ext, len(st_name) - 1)
+        push(ex_names, com_name[c])
+        push(ex_vals, com_addr(c) - BASE)
+    }
+    sort_by(ext, by_st_name)
+    n_extdefs = len(ext)
+    let und: list[int] = []
+    for i in 0..len(imp_name) {
+        let desc = bit_shl(bit_and(imp_lib[i] + 1, 255), 8)
+        if imp_weak[i] { desc = desc + N_WEAK_REF }
+        st_add(imp_name[i], N_EXT, 0, desc, 0)
+        push(und, len(st_name) - 1)
+    }
+    n_undefs = len(und)
+    let all: list[int] = []
+    for i in 0..n_locals { push(all, i) }
+    for i in ext { push(all, i) }
+    let und_sorted: list[int] = []
+    for i in und { push(und_sorted, i) }
+    sort_by(und_sorted, by_st_name)
+    for i in und_sorted { push(all, i) }
+    # the imports' indexes in the table, for the indirect symbols
+    let pos = ints_zeros(len(st_name))
+    for j in 0..len(all) { pos[all[j]] = j }
+    imp_symidx = []
+    for i in 0..len(imp_name) { push(imp_symidx, pos[und[i]]) }
+    let strs: list[int] = [32, 0]
+    let sb: list[int] = []
+    for e in all {
+        le_push(sb, len(strs), 4)
+        for c in st_name[e] { push(strs, c) }
+        push(strs, 0)
+        push(sb, st_type[e])
+        push(sb, st_sect[e])
+        le_push(sb, st_desc[e], 2)
+        le_push(sb, st_value[e], 8)
+    }
+    while bit_and(len(strs), 7) != 0 { push(strs, 0) }
+    sym_blob = sb
+    str_blob = strs
+    let ib: list[int] = []
+    for i in stub_imp { le_push(ib, imp_symidx[i], 4) }
+    for g in 0..len(got_imp) {
+        if got_imp[g] >= 0 {
+            le_push(ib, imp_symidx[got_imp[g]], 4)
+        } else {
+            le_push(ib, hx("80000000"), 4)
+        }
+    }
+    while bit_and(len(ib), 7) != 0 { push(ib, 0) }
+    ind_blob = ib
+    export_trie(ex_names, ex_vals)
+}
+
+# ------------------------------------------------------------------ load commands, signature
+
+fn w(o, v, n) {
+    for k in 0..n { out[o + k] = bit_and(bit_shr(v, 8 * k), 255) }
+}
+
+fn wbe(o, v, n) {
+    for k in 0..n { out[o + k] = bit_and(bit_shr(v, 8 * (n - 1 - k)), 255) }
+}
+
+fn wname(o, s) {
+    for k in 0..len(s) { out[o + k] = s[k] }
+}
+
+fn dylib_cmd_size(d) { return align_to(24 + len(doc_install[dy_doc[d]]) + 1, 8) }
+
+fn cmds_size() {
+    let s = 72 + 72 + 80 * n_text + 72 + 16 + 16 + 24 + 80 + 32 + 24 + 24 + 24 + 16
+    if n_data > 0 { s = s + 72 + 80 * n_data }
+    for d in 0..len(dy_doc) { s = s + dylib_cmd_size(d) }
+    return s
+}
+
+fn count_segments() {
+    n_text = 0
+    n_data = 0
+    for o in order {
+        if os_seg[o] == 0 { n_text = n_text + 1 } else { n_data = n_data + 1 }
+    }
+}
+
+fn seg_cmd(o, name, vmaddr, vmsize, fileoff, filesize, prot, nsects) {
+    w(o, hx("19"), 4)
+    w(o + 4, 72 + 80 * nsects, 4)
+    wname(o + 8, name)
+    w(o + 24, vmaddr, 8)
+    w(o + 32, vmsize, 8)
+    w(o + 40, fileoff, 8)
+    w(o + 48, filesize, 8)
+    w(o + 56, prot, 4)
+    w(o + 60, prot, 4)
+    w(o + 64, nsects, 4)
+    let p = o + 72
+    let seg = 0
+    if name == "__DATA" { seg = 1 }
+    for j in 0..len(order) {
+        let s = order[j]
+        if os_seg[s] == seg && nsects > 0 {
+            wname(p, os_name[s])
+            wname(p + 16, name)
+            w(p + 32, os_addr[s], 8)
+            w(p + 40, os_size[s], 8)
+            w(p + 48, os_foff[s], 4)
+            w(p + 52, os_align[s], 4)
+            w(p + 64, os_flags[s], 4)
+            w(p + 68, os_r1[s], 4)
+            w(p + 72, os_r2[s], 4)
+            p = p + 80
+        }
+    }
+    return p
+}
+
+fn basename(p) {
+    let parts = split(p, "/")
+    return parts[len(parts) - 1]
+}
+
+fn sdk_version(sdk) {
+    match try_read_file(sdk + "/SDKSettings.json") {
+        Ok(text) => {
+            match try_find(text, "\"Version\":\"") {
+                Some(i) => {
+                    let rest = substr(text, i + 11, min(len(text), i + 40))
+                    match try_find(rest, "\"") {
+                        Some(j) => { return version(substr(rest, 0, j)) }
+                        None => { return 0 }
+                    }
+                }
+                None => { return 0 }
+            }
+        }
+        Err(e) => { return 0 }
+    }
+}
+
+fn link(out_path, objs: list[str], libs: list[str], sdk, minos_text) {
+    for p in objs {
+        read_object(p)
+        if failed() { return err }
+    }
+    if len(obj_path) == 0 { fail("no object files") }
+    if failed() { return err }
+    resolve_symbols()
+    if failed() { return err }
+    let main_sym = -1
+    match map_get(gdef, "_main") {
+        Some(k) => { main_sym = k }
+        None => {
+            fail("undefined symbol: _main (the entry point)")
+            return err
+        }
+    }
+    scan()
+    if failed() { return err }
+    resolve_imports(libs, sdk)
+    if failed() { return err }
+    assign_sections()
+    if failed() { return err }
+    count_segments()
+    let cs = cmds_size()
+    layout(cs)
+    let tlv = false
+    for o in order {
+        if bit_and(os_flags[o], 255) == S_THREAD_LOCAL_VARIABLES { tlv = true }
+    }
+    # the file up to the end of __DATA's contents; __LINKEDIT is appended once built
+    out = ints_zeros(link_foff)
+    copy_sections()
+    for s in 0..len(is_obj) {
+        if is_out[s] >= 0 && is_nreloc[s] > 0 {
+            apply_relocs(s)
+            if failed() { return err }
+        }
+    }
+    write_synthesized()
+    write_unwind()
+    if failed() { return err }
+    chained_fixups()
+    if failed() { return err }
+    symbol_tables()
+    if failed() { return err }
+    # __LINKEDIT: fixups, export trie, symbols, indirect symbols, strings, signature
+    let fix_off = link_foff
+    let trie_off = fix_off + len(fixups_blob)
+    let sym_off = trie_off + len(trie_blob)
+    let ind_off = sym_off + len(sym_blob)
+    let str_off = ind_off + len(ind_blob)
+    let sig_off = align_to(str_off + len(str_blob), 16)
+    let ident = basename(out_path)
+    let nslots = bit_shr(sig_off + 4095, 12)
+    let cd_len = 88 + len(ident) + 1 + 32 * nslots
+    let sig_len = align_to(20 + cd_len, 16)
+    let total = sig_off + sig_len
+    let big = ints_zeros(total)
+    for k in 0..link_foff { big[k] = out[k] }
+    out = big
+    let blobs = [fixups_blob, trie_blob, sym_blob, ind_blob, str_blob]
+    let offs = [fix_off, trie_off, sym_off, ind_off, str_off]
+    for j in 0..5 {
+        let b = blobs[j]
+        let o = offs[j]
+        for k in 0..len(b) { out[o + k] = b[k] }
+    }
+    # header
+    let flags = 1 + 4 + hx("80") + hx("200000")
+    if tlv { flags = flags + hx("800000") }
+    let ncmds = 12 + len(dy_doc)
+    if n_data > 0 { ncmds = ncmds + 1 }
+    w(0, hx("feedfacf"), 4)
+    w(4, hx("100000c"), 4)
+    w(8, 0, 4)
+    w(12, 2, 4)
+    w(16, ncmds, 4)
+    w(20, cs, 4)
+    w(24, flags, 4)
+    let o = 32
+    o = seg_cmd(o, "__PAGEZERO", 0, BASE, 0, 0, 0, 0)
+    o = seg_cmd(o, "__TEXT", BASE, text_size, 0, text_size, 5, n_text)
+    if n_data > 0 { o = seg_cmd(o, "__DATA", data_addr, data_vmsize, data_foff, data_fsize, 3, n_data) }
+    let link_size = total - link_foff
+    o = seg_cmd(o, "__LINKEDIT", link_addr, align_to(link_size, PAGE), link_foff, link_size, 1, 0)
+    # LC_DYLD_CHAINED_FIXUPS, LC_DYLD_EXPORTS_TRIE
+    w(o, hx("80000034"), 4)
+    w(o + 4, 16, 4)
+    w(o + 8, fix_off, 4)
+    w(o + 12, len(fixups_blob), 4)
+    w(o + 16, hx("80000033"), 4)
+    w(o + 20, 16, 4)
+    w(o + 24, trie_off, 4)
+    w(o + 28, len(trie_blob), 4)
+    o = o + 32
+    # LC_SYMTAB, LC_DYSYMTAB
+    w(o, 2, 4)
+    w(o + 4, 24, 4)
+    w(o + 8, sym_off, 4)
+    w(o + 12, n_locals + n_extdefs + n_undefs, 4)
+    w(o + 16, str_off, 4)
+    w(o + 20, len(str_blob), 4)
+    o = o + 24
+    w(o, hx("b"), 4)
+    w(o + 4, 80, 4)
+    w(o + 8, 0, 4)
+    w(o + 12, n_locals, 4)
+    w(o + 16, n_locals, 4)
+    w(o + 20, n_extdefs, 4)
+    w(o + 24, n_locals + n_extdefs, 4)
+    w(o + 28, n_undefs, 4)
+    w(o + 56, ind_off, 4)
+    w(o + 60, len(stub_imp) + len(got_imp), 4)
+    o = o + 80
+    # LC_LOAD_DYLINKER
+    w(o, hx("e"), 4)
+    w(o + 4, 32, 4)
+    w(o + 8, 12, 4)
+    wname(o + 12, "/usr/lib/dyld")
+    o = o + 32
+    # LC_UUID (set below)
+    w(o, hx("1b"), 4)
+    w(o + 4, 24, 4)
+    let uuid_off = o + 8
+    o = o + 24
+    # LC_BUILD_VERSION (macOS, minimum OS, SDK)
+    let minos = obj_minos[0]
+    if minos_text != "" { minos = version(minos_text) }
+    w(o, hx("32"), 4)
+    w(o + 4, 24, 4)
+    w(o + 8, 1, 4)
+    w(o + 12, minos, 4)
+    w(o + 16, sdk_version(sdk), 4)
+    w(o + 20, 0, 4)
+    o = o + 24
+    # LC_MAIN
+    w(o, hx("80000028"), 4)
+    w(o + 4, 24, 4)
+    w(o + 8, def_addr(main_sym) - BASE, 8)
+    w(o + 16, 0, 8)
+    o = o + 24
+    for d in 0..len(dy_doc) {
+        let doc = dy_doc[d]
+        let size = dylib_cmd_size(d)
+        w(o, hx("c"), 4)
+        w(o + 4, size, 4)
+        w(o + 8, 24, 4)
+        w(o + 12, 2, 4)
+        w(o + 16, doc_cur[doc], 4)
+        w(o + 20, doc_compat[doc], 4)
+        wname(o + 24, doc_install[doc])
+        o = o + size
+    }
+    # LC_CODE_SIGNATURE
+    w(o, hx("1d"), 4)
+    w(o + 4, 16, 4)
+    w(o + 8, sig_off, 4)
+    w(o + 12, sig_len, 4)
+    o = o + 16
+    if o != 32 + cs {
+        fail(format("internal: load commands are {} bytes, not {}", o - 32, cs))
+        return err
+    }
+    sign(sig_off, ident, uuid_off)
+    write_bytes(out_path, out)
+    if chmod(out_path, 493) != 0 { fail(out_path + ": chmod failed") }
+    return err
+}
+
+# the ad-hoc, linker-signed signature: a SuperBlob holding one CodeDirectory (SHA-256 of every 4 KB page up to
+# the signature). The UUID is taken from the page hashes (with the UUID zero), and page 0 hashed again.
+fn sign(sig_off, ident, uuid_off) {
+    let nslots = bit_shr(sig_off + 4095, 12)
+    let cd = sig_off + 20
+    let hash_off = 88 + len(ident) + 1
+    let cd_len = hash_off + 32 * nslots
+    let hashes = sha256.pages(out, sig_off, 4096)
+    let u = sha256.digest(hashes, 0, len(hashes))
+    for k in 0..16 { out[uuid_off + k] = u[k] }
+    out[uuid_off + 6] = bit_and(u[6], 15) + hx("30")
+    out[uuid_off + 8] = bit_and(u[8], hx("3f")) + hx("80")
+    let h0 = sha256.digest(out, 0, min(sig_off, 4096))
+    for k in 0..32 { hashes[k] = h0[k] }
+    # SuperBlob: magic, length, count, (type CodeDirectory, offset)
+    wbe(sig_off, hx("fade0cc0"), 4)
+    wbe(sig_off + 4, 20 + cd_len, 4)
+    wbe(sig_off + 8, 1, 4)
+    wbe(sig_off + 12, 0, 4)
+    wbe(sig_off + 16, 20, 4)
+    # CodeDirectory 0x20400
+    wbe(cd, hx("fade0c02"), 4)
+    wbe(cd + 4, cd_len, 4)
+    wbe(cd + 8, hx("20400"), 4)
+    wbe(cd + 12, hx("20002"), 4)
+    wbe(cd + 16, hash_off, 4)
+    wbe(cd + 20, 88, 4)
+    wbe(cd + 24, 0, 4)
+    wbe(cd + 28, nslots, 4)
+    wbe(cd + 32, sig_off, 4)
+    out[cd + 36] = 32
+    out[cd + 37] = 2
+    out[cd + 38] = 0
+    out[cd + 39] = 12
+    # executable segment: __TEXT, the main binary's
+    wbe(cd + 64, 0, 8)
+    wbe(cd + 72, text_size, 8)
+    wbe(cd + 80, 1, 8)
+    wname(cd + 88, ident)
+    for k in 0..len(hashes) { out[cd + hash_off + k] = hashes[k] }
+}

@@ -9,6 +9,8 @@ import types
 import check
 import ranges
 import par
+import fzk
+import gpuk
 from ranges import Env
 from types import Ty, TC, TV, TL, TA, comps
 from ast import kind as nk, sv, iv, kids, strs, K_INT, K_FLOAT, K_STR, K_UNIT, K_TRIT, K_LOGIC, K_NAME, K_UNARY
@@ -84,7 +86,8 @@ let par_queue: list[ParJob] = []
 let par_count = [0]
 let trips = map_new()  # For node -> most iterations (range analysis), for safepoint elision
 let copy_descs = map_new()  # ground type key -> copy descriptor label
-let copy_rows: list[(str, list[str])] = []  # (label, words): copy descriptors and spawn specs (.quad rows)
+let copy_rows: list[(str, list[str])] = []  # (label, words): copy descriptors, spawn specs, fused programs (.quad rows)
+let preval = map_new()  # node -> where its value already is (a fused block's outputs: fused_block)
 let POLL_BATCH = 1024
 let POLL_FREE_TRIPS = 1024  # the function being generated reads INT_MAX from x28
 
@@ -632,7 +635,7 @@ fn program(stmts, path, cwd) {
     scopes = [globals_]
     let top: list[int] = []
     for s in stmts {
-        if nk[s] != K_FUNC & nk[s] != ast.K_EXTERN { push(top, s) }
+        if nk[s] != K_FUNC & nk[s] != ast.K_EXTERN & nk[s] != ast.K_GPUFUNC { push(top, s) }
     }
     let none: list[str] = []
     function("_main", none, top, "Lmain_ret", -1, false, none)
@@ -682,7 +685,16 @@ fn program(stmts, path, cwd) {
     let uc = map_keys(unit_ctors)
     sort(uc)
     for lab in uc { push(out, format("{}: .quad {}", lab, unwrap(map_get(unit_ctors, lab)))) }
-    for (lab, words) in copy_rows { push(out, lab + ": .quad " + join(words, ", ")) }
+    for (lab, words) in copy_rows {  # a fused program is preceded by its kernel's address (or 0)
+        match map_get(fzk_syms, lab) {
+            Some(sym) => push(out, "    .quad " + sym)
+            None => ()
+        }
+        push(out, lab + ": .quad " + join(words, ", "))
+    }
+    if len(fzk_sources) > 0 {  # their C source, compiled by build (compiler.fzk_object)
+        for l in fzk.source_lines(fzk_sources) { push(out, l) }
+    }
     return join(out, "\n") + "\n"
 }
 
@@ -1718,8 +1730,29 @@ fn expr_(node) {
         emits(mov_imm("x0", c))
         return ()
     }
+    match map_get(preval, node) {
+        Some(w) => {
+            load(w, "x0")
+            return ()
+        }
+        None => ()
+    }
+    if maybe_fuse_reduce(node) { return () }  # elementwise tensor expressions (and a trailing tsum / tmax / tmin): one pass
+    if maybe_fuse(node, -1, false, -1) { return () }
     let k = nk[node]
     let ks = kids[node]
+    if k == K_INDEX | k == K_SLICE | k == K_UNARY {
+        if is_tensor_t(type_(ks[0])) {
+            if k == K_INDEX {
+                tensor_index(ks[0], ks[1])
+            } else if k == K_SLICE {
+                tcall("_rt_t_slice", tnodes(ks))
+            } else {
+                tensor_unary(sv[node], ks[0])
+            }
+            return ()
+        }
+    }
     if k == K_UNIT {
         emit("mov x0, #0")
     } else if k == K_STR {
@@ -1833,7 +1866,11 @@ fn expr_(node) {
             match_(node)
         }
     } else if k == K_BLOCK {
-        block(node, true)
+        if iv[node] == 1 {
+            if -fused_block(node) { block(node, true) }
+        } else {
+            block(node, true)
+        }
     } else if k == ast.K_SPAWN {
         spawn_expr(node)
     } else if k == ast.K_PARREDUCE {
@@ -1891,6 +1928,10 @@ fn binary_expr(node) {
     let right = ks[1]
     let t = type_(left)
     let rt = type_(right)
+    if op == "@" | is_tensor_t(t) | is_tensor_t(rt) {
+        tensor_binary(op, left, right)
+        return ()
+    }
     if (types.is_ground(t, "floats") & types.is_ground(rt, "float")) | (types.is_ground(t, "float") & types.is_ground(rt, "floats")) {
         let (a, b, rc) = operands(left, right)
         normalize(a, b, rc)
@@ -2269,6 +2310,12 @@ fn call_expr(node) {
     let ks = kids[node]
     let func = ks[0]
     let args = ks[1..len(ks)]
+    if nk[func] == K_NAME & sv[func] == "launch" & gpuk.active[0] {
+        if is_none_w(resolve("launch")) & -check.is_func("launch") {
+            launch(args)
+            return ()
+        }
+    }
     if nk[func] == K_NAME & sv[func] == "print" {
         print_call(args)
         return ()
@@ -2356,6 +2403,16 @@ fn call(name, args, fname, node) {
         }
         emit("bl " + CONC_SYMS[ci])
         if name == "send" | name == "close" { emit("mov x0, #0") }
+        return ()
+    }
+    let tensor_arg = false
+    if has(check.OVERLOADS_L, name) | name == "len" {
+        for a in args {
+            if is_tensor_t(type_(a)) { tensor_arg = true }
+        }
+    }
+    if set_has(check.TTY_FNS, name) | tensor_arg {
+        tensor_builtin(name, args)
         return ()
     }
     let int_of_num = false
@@ -2665,6 +2722,10 @@ fn arm_body(body) {
 }
 
 fn set_index(obj, index, value) {
+    if is_tensor_t(type_(obj)) {
+        tensor_set(obj, index, value)
+        return ()
+    }
     let kd = types.kind(type_(obj))
     let f = "_rt_list_set"
     if kd == "ints" { f = "_rt_ints_set" }
@@ -4380,4 +4441,1140 @@ fn trit_op(name) {
     if name == "gf3_mul" { return ["mul x0, x0, x1"] }
     if name == "consensus" { return ["cmp x0, x1", "csel x0, x0, xzr, eq"] }
     return ["add x0, x0, x1", "cmp x0, #0", "cset x1, gt", "csetm x2, lt", "orr x0, x1, x2"]  # accept: sign(a + b)
+}
+
+# ------------------------------------------------------------------ tensors (tern/tensor_types.py TensorGen)
+# A tensor value is a pointer to a tensor_t (tern/rt_tensor.c); every operation is a call `bl _rt_t_<op>` with
+# tensors / ints / float bits in x0.., static facts as immediates; a scalar operand of a tensor operator is
+# first made a rank-0 tensor of the other operand's dtype (rt_t_scalar).
+
+# an argument of tcall: a node, an immediate, or a scalar made a rank-0 tensor of a dtype
+type TItem = TN(int) | TImm(int) | TSc(int, str)
+
+let BINOPS = ["+", "-", "*", "/", "&", "|", "min", "max", "floordiv"]  # rt_t_binary op codes
+let UNARY_NAMES = ["-", "rot", "abs", "sign", "isqrt", "bitlen", "iexp"]  # fused op codes 16..; unfused: code - 16
+let F_NEG = 16
+let F_RSHR = 32
+let F_SHL = 33
+let F_CLAMP = 40
+let F_WHERE = 41
+let F_CAST = 48
+let F_LT = 56
+let REDUCE_WIDE = 4
+let FUSE_MAX = 64
+let FO_NEW = 0
+let FO_STORE = 1
+let FO_RED = 2
+let D_RAND = 9
+# calls that take a ptrit tensor as it is, by argument index; every other ptrit argument is decoded first
+let PTRIT_AWARE0 = ["_rt_t_get", "_rt_t_row", "_rt_t_set", "_rt_t_setrow", "_rt_t_slice", "_rt_t_transpose", "_rt_t_len",
+    "_rt_t_shape", "_rt_t_matmul", "_rt_t_matmul_to", "_rt_t_cast", "_rt_t_to_trits", "_rt_t_assign"]
+let fzk_syms = map_new()  # fused program label -> its kernel's symbol, or "0"
+let fzk_sources: list[str] = []  # the kernels' C sources, in label order
+
+fn is_tensor_t(t) { return types.kind(t) == "tensor" }
+
+fn typed(n) { return -types.is_none(check.types_of[n]) }
+
+fn tdtype_of(n) { return check.tdtype(type_(n)) }
+
+fn ptrit_aware(symbol, i) {
+    if i == 0 { return has(PTRIT_AWARE0, symbol) }
+    return i == 1 & (symbol == "_rt_t_matmul" | symbol == "_rt_t_matmul_to")
+}
+
+# evaluate items left to right into x0.. and call symbol
+fn tcall(symbol, items) {
+    let slots: list[logic] = []
+    for i in 0..len(items) {
+        match items[i] {
+            TN(n) => {
+                expr(n)
+                if -ptrit_aware(symbol, i) { unpack_ptrit(n) }
+                push_x0()
+                push(slots, true)
+            }
+            TSc(n, d) => {
+                scalar_tensor(n, d)
+                push_x0()
+                push(slots, true)
+            }
+            TImm(_) => push(slots, false)
+        }
+    }
+    let n = 0
+    for s in slots {
+        if s { n = n + 1 }
+    }
+    let k = n
+    let i = len(items) - 1
+    while i >= 0 {
+        if slots[i] {
+            k = k - 1
+            emit(format("ldr x{}, [sp, #{}]", i, 16 * (n - 1 - k)))
+        }
+        i = i - 1
+    }
+    if n > 0 { emit(format("add sp, sp, #{}", 16 * n)) }
+    for i2 in 0..len(items) {
+        match items[i2] {
+            TImm(v) => emits(mov_imm(format("x{}", i2), v))
+            _ => ()
+        }
+    }
+    emit("bl " + symbol)
+}
+
+fn tnodes(ns) {
+    let out: list[TItem] = []
+    for n in ns { push(out, TN(n)) }
+    return out
+}
+
+# x0 holds node's value: a ptrit tensor is decoded to the trit tensor the operation reads
+fn unpack_ptrit(node) {
+    if typed(node) {
+        if tdtype_of(node) == "ptrit" { emit("bl _rt_t_unpack") }
+    }
+}
+
+fn scalar_tensor(node, d0) {
+    let d = d0
+    if d == "ptrit" { d = "trit" }
+    expr(node)
+    emits(mov_imm("x1", check.dtype_code(d)))
+    let f = 0
+    if types.is_ground(type_(node), "float") { f = 1 }
+    emits(mov_imm("x2", f))
+    emit("bl _rt_t_scalar")
+}
+
+fn toperand(node, d) {
+    if is_tensor_t(type_(node)) { return TN(node) }
+    return TSc(node, d)
+}
+
+# the dtype of the first tensor among two nodes
+fn dtype2(a, b) {
+    let d = tdtype_of(a)
+    if d == "" { d = tdtype_of(b) }
+    return d
+}
+
+fn tensor_binary(op, left, right) {
+    if op == "==" | op == "!=" {
+        tcall("_rt_t_eq", [TN(left), TN(right)])
+        if op == "!=" { emit("neg x0, x0") }
+        return ()
+    }
+    if op == "@" {
+        tcall("_rt_t_matmul", [TN(left), TN(right)])
+        return ()
+    }
+    let d = dtype2(left, right)
+    tcall("_rt_t_binary", [toperand(left, d), toperand(right, d), TImm(index_of(BINOPS, op))])
+}
+
+fn tensor_unary(op, operand) {
+    let c = 1
+    if op == "-" { c = 0 }
+    tcall("_rt_t_unary", [TN(operand), TImm(c)])
+}
+
+fn tensor_index(obj, index) {
+    if check.trank(type_(obj)) == 1 {
+        tcall("_rt_t_get", [TN(obj), TN(index)])
+    } else {
+        tcall("_rt_t_row", [TN(obj), TN(index)])
+    }
+}
+
+fn tensor_set(obj, index, value) {
+    let (d, r) = check.tinfo(type_(obj))
+    if r == 1 {
+        let f = 0
+        if check.is_tfloat(d) { f = 1 }
+        tcall("_rt_t_set", [TN(obj), TN(index), TN(value), TImm(f)])
+    } else {
+        tcall("_rt_t_setrow", [TN(obj), TN(index), TN(value)])
+    }
+}
+
+let FMATH = ["texp", "tlog", "tsqrt", "ttanh", "sigmoid", "tsin", "tcos"]
+let REDUCE_NAMES = ["tsum", "tmax", "tmin", "targmax"]
+
+fn tensor_builtin(name, args) {
+    if name == "abs" | name == "sign" | name == "isqrt" | name == "bitlen" | name == "iexp" {
+        tcall("_rt_t_unary", [TN(args[0]), TImm(index_of(UNARY_NAMES, name))])
+        return ()
+    }
+    if has(check.CMPS, name) {
+        let sd = cmp_scalar_dtype(dtype2(args[0], args[1]))
+        tcall("_rt_t_compare", [toperand(args[0], sd), toperand(args[1], sd), TImm(index_of(check.CMPS, name))])
+        return ()
+    }
+    if name == "where" {
+        let d = dtype2(args[1], args[2])
+        tcall("_rt_t_where", [TN(args[0]), toperand(args[1], d), toperand(args[2], d)])
+        return ()
+    }
+    if name == "min" | name == "max" | name == "floordiv" {
+        let d = dtype2(args[0], args[1])
+        tcall("_rt_t_binary", [toperand(args[0], d), toperand(args[1], d), TImm(index_of(BINOPS, name))])
+        return ()
+    }
+    if name == "len" {
+        tcall("_rt_t_len", [TN(args[0])])
+        return ()
+    }
+    if name == "assign" {
+        if -is_tensor_t(type_(args[1])) {
+            tcall("_rt_t_assign", [TN(args[0]), TSc(args[1], tdtype_of(args[0]))])
+        } else {
+            tcall("_rt_t_assign", [TN(args[0]), TN(args[1])])
+        }
+        emit("mov x0, #0")
+        return ()
+    }
+    if name == "tensor_of" {
+        let g = types.ground_name(type_(args[0]))
+        tcall("_rt_t_tensor_of", [TN(args[0]), TImm(index_of(["ints", "floats", "trits", "tvec"], g))])
+        return ()
+    }
+    if name == "tensor" {
+        let t = type_(args[0])
+        let depth = 0
+        while types.head(t) == "list" {
+            depth = depth + 1
+            t = comps(t)[0]
+        }
+        let f = 0
+        if types.is_ground(t, "float") { f = 1 }
+        tcall("_rt_t_from_list", [TN(args[0]), TImm(depth), TImm(check.dtype_code(sv[args[1]])), TImm(f)])
+        return ()
+    }
+    if name == "zeros" {
+        tcall("_rt_t_zeros", [TImm(check.dtype_code(sv[args[0]])), TN(args[1])])
+        return ()
+    }
+    if name == "load_tensor" {
+        tcall("_rt_t_load", [TN(args[0]), TImm(check.dtype_code(sv[args[1]])), TImm(iv[args[2]])])
+        return ()
+    }
+    if name == "save_tensor" {
+        tcall("_rt_t_save", [TN(args[0]), TN(args[1])])
+        emit("mov x0, #0")
+        return ()
+    }
+    if name == "cast" {
+        let mc = matmul_cast(args)
+        if mc >= 0 {  # cast(a @ b, d): the product stored as d directly (rt_t_matmul_to), errors at the '@'
+            let old = at(args[0])
+            tcall("_rt_t_matmul_to", [TN(kids[mc][0]), TN(kids[mc][1]), TImm(check.dtype_code(sv[args[1]]))])
+            pos[0] = old
+            return ()
+        }
+        tcall("_rt_t_cast", [TN(args[0]), TImm(check.dtype_code(sv[args[1]]))])
+        return ()
+    }
+    if name == "cast_sr" {
+        tcall("_rt_t_cast_sr", [TN(args[0]), TImm(check.dtype_code(sv[args[1]])), TN(args[2]), TN(args[3])])
+        return ()
+    }
+    if name == "rshr_sr" {
+        tcall("_rt_t_rshr_sr", tnodes(args))
+        return ()
+    }
+    if name == "rshr" | name == "shl" {
+        let sym = "_rt_t_shl"
+        if name == "rshr" { sym = "_rt_t_rshr" }
+        if is_tensor_t(type_(args[1])) {
+            tcall(sym, [TN(args[0]), TN(args[1])])
+        } else {
+            tcall(sym, [TN(args[0]), TSc(args[1], "int64")])
+        }
+        return ()
+    }
+    if name == "clamp" {
+        let d = tdtype_of(args[0])
+        tcall("_rt_t_clamp", [TN(args[0]), TSc(args[1], d), TSc(args[2], d)])
+        return ()
+    }
+    if name == "reshape" {
+        tcall("_rt_t_reshape", [TN(args[0]), TN(args[1])])
+        return ()
+    }
+    if name == "transpose" {
+        if len(args) == 2 {
+            tcall("_rt_t_transpose", [TN(args[0]), TN(args[1])])
+        } else {
+            tcall("_rt_t_transpose", [TN(args[0]), TImm(0)])
+        }
+        return ()
+    }
+    if has(REDUCE_NAMES, name) {
+        tcall("_rt_t_reduce", [TN(args[0]), TImm(index_of(REDUCE_NAMES, name))])
+        return ()
+    }
+    if has(FMATH, name) {
+        tcall("_rt_t_fmath", [TN(args[0]), TImm(index_of(FMATH, name))])
+        return ()
+    }
+    tcall("_rt_t_" + name, tnodes(args))  # take, contiguous, shape, to_*, relu, step, widen, tmean, shift, ...
+}
+
+# scalars of a comparison are compared exactly: int64 / float64 (qN raw)
+fn cmp_scalar_dtype(d) {
+    if check.is_tfloat(d) { return "float64" }
+    if check.qbits(d) > 0 { return d }
+    return "int64"
+}
+
+# the `@` node of cast(a @ b, d) with an integer product and d a narrower integer dtype, else -1
+fn matmul_cast(args) {
+    if len(args) != 2 { return -1 }
+    if nk[args[0]] != K_BINARY { return -1 }
+    if sv[args[0]] != "@" { return -1 }
+    if nk[args[1]] != K_STR { return -1 }
+    if -has(["trit", "int8", "int16", "int32"], sv[args[1]]) { return -1 }
+    if typed(args[0]) {
+        if tdtype_of(args[0]) == "int64" { return args[0] }
+    }
+    return -1
+}
+
+# -- fusion: a tree of elementwise tensor ops becomes one pass (rt_t_fused, tern/rt_tensor.c)
+
+# a fusable elementwise op: kind ("" if none), op code, operand nodes
+type FK = { kind: str, code: int, ops: list[int] }
+
+fn no_fk() {
+    let none: list[int] = []
+    return FK { kind: "", code: 0, ops: none }
+}
+
+fn builtin_named(n, name) { return -check.is_func(name) & is_none_w(resolve(name)) }
+
+fn fuse_kind(node) {
+    let k = nk[node]
+    if k != K_BINARY & k != K_UNARY & k != K_CALL { return no_fk() }
+    if -typed(node) { return no_fk() }
+    if -is_tensor_t(type_(node)) { return no_fk() }
+    let fk = fuse_kind1(node)
+    if fk.kind != "" {
+        if tdtype_of(node) == check.WIDE { return no_fk() }  # int128 runs op by op (rt_tensor.c wide_*)
+        for o in fk.ops {
+            if is_tensor_t(type_(o)) {
+                if tdtype_of(o) == check.WIDE { return no_fk() }
+            }
+        }
+    }
+    return fk
+}
+
+fn fuse_kind1(node) {
+    let k = nk[node]
+    let ks = kids[node]
+    if k == K_BINARY {
+        let op = sv[node]
+        if op == "+" | op == "-" | op == "*" | op == "/" | op == "&" | op == "|" {
+            return FK { kind: "bin", code: index_of(BINOPS, op), ops: [ks[0], ks[1]] }
+        }
+        return no_fk()
+    }
+    if k == K_UNARY { return FK { kind: "un", code: F_NEG + index_of(UNARY_NAMES, sv[node]), ops: [ks[0]] } }
+    let f = ks[0]
+    if nk[f] != K_NAME { return no_fk() }
+    let name = sv[f]
+    if -builtin_named(node, name) { return no_fk() }
+    let args = ks[1..len(ks)]
+    if (name == "abs" | name == "sign" | name == "isqrt" | name == "bitlen" | name == "iexp") & len(args) == 1 {
+        return FK { kind: "un", code: F_NEG + index_of(UNARY_NAMES, name), ops: args }
+    }
+    if has(check.CMPS, name) & len(args) == 2 { return FK { kind: "cmp", code: F_LT + index_of(check.CMPS, name), ops: args } }
+    if name == "where" & len(args) == 3 { return FK { kind: "where", code: F_WHERE, ops: args } }
+    if (name == "min" | name == "max" | name == "floordiv") & len(args) == 2 {
+        return FK { kind: "bin", code: index_of(BINOPS, name), ops: args }
+    }
+    if name == "clamp" { return FK { kind: "clamp", code: F_CLAMP, ops: args } }
+    if name == "rshr" { return FK { kind: "shift", code: F_RSHR, ops: args } }
+    if name == "shl" { return FK { kind: "shift", code: F_SHL, ops: args } }
+    if name == "cast" {
+        if matmul_cast(args) >= 0 { return no_fk() }  # a leaf: one call
+        if sv[args[1]] == "ptrit" { return no_fk() }
+        return FK { kind: "cast", code: F_CAST, ops: [args[0]] }
+    }
+    return no_fk()
+}
+
+fn fusable_node(n) { return fuse_kind(n).kind != "" }
+
+# x of tsum(cast(x, "int128")) with x of a narrower integer dtype, else -1
+fn wide_sum_arg(name, arg) {
+    if name != "tsum" | nk[arg] != K_CALL { return -1 }
+    let ks = kids[arg]
+    if nk[ks[0]] != K_NAME | sv[ks[0]] != "cast" | len(ks) != 3 { return -1 }
+    if nk[ks[2]] != K_STR | sv[ks[2]] != "int128" { return -1 }
+    if -builtin_named(arg, "cast") { return -1 }
+    let x = ks[1]
+    if typed(x) {
+        if has(["trit", "int8", "int16", "int32", "int64"], tdtype_of(x)) { return x }
+    }
+    return -1
+}
+
+# a call of the builtin rand32: a virtual input of a fused pass (rt_t_rand_lazy), never materialized
+fn is_rand(n) {
+    if nk[n] != K_CALL { return false }
+    let f = kids[n][0]
+    if nk[f] != K_NAME | sv[f] != "rand32" | len(kids[n]) != 4 { return false }
+    return builtin_named(n, "rand32") & typed(n)
+}
+
+# tsum / tmax / tmin of an elementwise tensor expression: one fused pass that folds every row as it computes
+# it (rt_t_fused_reduce)
+fn maybe_fuse_reduce(node) {
+    if env("TERN_FUSE") == "0" { return false }
+    if nk[node] != K_CALL { return false }
+    let ks = kids[node]
+    if nk[ks[0]] != K_NAME | len(ks) != 2 { return false }
+    let name = sv[ks[0]]
+    if -(name == "tsum" | name == "tmax" | name == "tmin") { return false }
+    if -builtin_named(node, name) { return false }
+    let arg = ks[1]
+    let wide = wide_sum_arg(name, arg)
+    if wide >= 0 {  # tsum(cast(x, "int128")): x's rows summed exactly into int128
+        if fusable_node(wide) { return maybe_fuse(wide, REDUCE_WIDE, check.trank(type_(wide)) == 1, node) }
+        tcall("_rt_t_reduce", [TN(wide), TImm(REDUCE_WIDE)])
+        return true
+    }
+    if -fusable_node(arg) { return false }
+    return maybe_fuse(arg, index_of(REDUCE_NAMES, name), check.trank(type_(arg)) == 1, node)
+}
+
+# a fused program under construction: leaves (node, scalar dtype or "", kind "" / "rand" / "dst") and
+# instructions (op, dtype code, a, b, c, src dtype code, node) with slot references 2i ("in", i) / 2k + 1
+# ("t", k) / -1; names: Name node -> the fused let value it reads
+type FB = { ln: list[int], lsd: list[str], lkind: list[str], ins: list[list[int]], memo: map[int, int],
+    cmemo: map[str, int], names: map[int, int], too_big: list[logic] }
+
+fn fb_new(names) {
+    let ln: list[int] = []
+    let lsd: list[str] = []
+    let lk: list[str] = []
+    let ins: list[list[int]] = []
+    return FB { ln: ln, lsd: lsd, lkind: lk, ins: ins, memo: map_new(), cmemo: map_new(), names: names, too_big: [false] }
+}
+
+fn fb_leaf(b, n, sd, kind) {
+    if kind == "" & sd != "" {
+        let (c, ok) = const(n)
+        if ok {  # one slot per constant scalar (no side effects to repeat)
+            let key = format("{}|{}|{}", c, sd, types.key(type_(n)))
+            match map_get(b.cmemo, key) {
+                Some(r) => { return r }
+                None => ()
+            }
+            push(b.ln, n)
+            push(b.lsd, sd)
+            push(b.lkind, kind)
+            let r = 2 * (len(b.ln) - 1)
+            map_set(b.cmemo, key, r)
+            return r
+        }
+    }
+    push(b.ln, n)
+    push(b.lsd, sd)
+    push(b.lkind, kind)
+    return 2 * (len(b.ln) - 1)
+}
+
+fn fb_value(b, n0, scalar_dtype) {
+    let n = n0
+    while nk[n] == K_NAME & map_has(b.names, n) { n = unwrap(map_get(b.names, n)) }
+    match map_get(b.memo, n) {
+        Some(r) => { return r }
+        None => ()
+    }
+    if is_rand(n) {
+        let r = fb_leaf(b, n, "", "rand")
+        map_set(b.memo, n, r)
+        return r
+    }
+    let fk = fuse_kind(n)
+    if fk.kind == "" | len(b.ln) + len(b.ins) >= FUSE_MAX - 2 {
+        if fk.kind != "" { b.too_big[0] = true }
+        if is_tensor_t(type_(n)) { return fb_leaf(b, n, "", "") }
+        return fb_leaf(b, n, scalar_dtype, "")
+    }
+    let d = tdtype_of(n)
+    let ops = fk.ops
+    let refs: list[int] = []
+    if fk.kind == "shift" {
+        push(refs, fb_value(b, ops[0], d))
+        push(refs, fb_value(b, ops[1], "int64"))
+    } else if fk.kind == "cmp" {  # scalars compare exactly: int64 / float64 (qN raw)
+        let td = ""
+        for a in ops {
+            if td == "" & is_tensor_t(type_(a)) { td = tdtype_of(a) }
+        }
+        let sd = cmp_scalar_dtype(td)
+        for a in ops { push(refs, fb_value(b, a, sd)) }
+    } else if fk.kind == "where" {
+        push(refs, fb_value(b, ops[0], ""))
+        push(refs, fb_value(b, ops[1], d))
+        push(refs, fb_value(b, ops[2], d))
+    } else {
+        for a in ops { push(refs, fb_value(b, a, d)) }
+    }
+    let row = [fk.code, check.dtype_code(d)]
+    for r in refs { push(row, r) }
+    while len(row) < 5 { push(row, -1) }
+    push(row, fb_slot_dtype(b, refs[0]))
+    push(row, n)
+    push(b.ins, row)
+    let r = 2 * (len(b.ins) - 1) + 1
+    map_set(b.memo, n, r)
+    return r
+}
+
+fn fb_slot(b, ref) {
+    if ref < 0 { return -1 }
+    if ref % 2 == 0 { return ref / 2 }
+    return len(b.ln) + (ref - 1) / 2
+}
+
+fn fb_slot_dtype(b, ref) {
+    if ref % 2 == 0 { return fb_leaf_code(b, ref / 2) }
+    return b.ins[(ref - 1) / 2][1]
+}
+
+fn fb_leaf_code(b, i) {
+    let n = b.ln[i]
+    let sd = b.lsd[i]
+    let kind = b.lkind[i]
+    if kind == "rand" { return D_RAND }
+    if sd != "" {
+        if sd == "ptrit" { return check.dtype_code("trit") }
+        return check.dtype_code(sd)
+    }
+    let d = tdtype_of(n)
+    if kind == "dst" { return check.dtype_code(d) }
+    if d == "ptrit" { return check.dtype_code("trit") }  # ptrit leaves: read in place as trits (gather_pk)
+    return check.dtype_code(d)
+}
+
+# [n_in, n_ins, leaf dtypes..., 6 words per instruction] (rt_tensor.c)
+fn fb_words(b) {
+    let w = [len(b.ln), len(b.ins)]
+    for i in 0..len(b.ln) { push(w, fb_leaf_code(b, i)) }
+    for row in b.ins {
+        push(w, row[0])
+        push(w, row[1])
+        push(w, fb_slot(b, row[2]))
+        push(w, fb_slot(b, row[3]))
+        push(w, fb_slot(b, row[4]))
+        push(w, row[5])
+    }
+    return w
+}
+
+fn words_str(w) {
+    let out: list[str] = []
+    for x in w { push(out, str(x)) }
+    return out
+}
+
+fn fzk_kernel(b, lab, prog, kout) {
+    let si: list[int] = []
+    let sval: list[int] = []
+    let sc: list[logic] = []
+    for i in 0..len(b.ln) {
+        if b.lsd[i] != "" & b.lkind[i] == "" {
+            push(si, i)
+            let (c, ok) = const(b.ln[i])
+            push(sval, c)
+            push(sc, ok)
+        }
+    }
+    let src = fzk.kernel_c("tfzk" + lab[4..len(lab)], prog, kout, si, sval, sc)
+    if src == "" {
+        map_set(fzk_syms, lab, "0")
+    } else {
+        map_set(fzk_syms, lab, "_tfzk" + lab[4..len(lab)])
+        push(fzk_sources, src)
+    }
+}
+
+# node as one fused pass if it is a tree of at least two elementwise tensor ops (a rand32 counts as one; with a
+# reduction red >= 0 (its code; rank1: the argument has rank 1; rnode: the reduction's node): of at least one)
+fn maybe_fuse(node, red, rank1, rnode) {
+    if env("TERN_FUSE") == "0" { return false }
+    let k = fuse_kind(node)
+    if k.kind == "" { return false }
+    if red < 0 {
+        let any = false
+        for a in k.ops {
+            if -any {
+                if fusable_node(a) | is_rand(a) { any = true }
+            }
+        }
+        if -any { return false }
+    }
+    let b = fb_new(map_new())
+    let top = fb_value(b, node, "")
+    if top % 2 == 0 { return false }
+    let words = fb_words(b)
+    let lab = format("_tfz{}", len(copy_rows))
+    push(copy_rows, (lab, words_str(words)))
+    let last = len(b.ln) + len(b.ins) - 1
+    let kout: list[(int, int, int)] = []
+    if red < 0 {
+        push(kout, (FO_NEW, last, words[len(words) - 5]))
+    } else {
+        push(kout, (FO_RED, last, red))
+    }
+    fzk_kernel(b, lab, words, kout)
+    for i in 0..len(b.ln) { emit_leaf(b, i) }
+    let n_in = len(b.ln)
+    let done = new_label("fused")
+    if red < 0 {
+        emits([format("adrp x0, {}@PAGE", lab), format("add x0, x0, {}@PAGEOFF", lab), "mov x1, sp", "bl _rt_t_fused",
+            "cbnz x0, " + done])
+    } else {
+        let unfused = new_label("unfused")
+        emits([format("adrp x0, {}@PAGE", lab), format("add x0, x0, {}@PAGEOFF", lab), "mov x1, sp"])
+        emits(mov_imm("x2", red))
+        emits(["bl _rt_t_fused_reduce", "cbz x0, " + unfused])
+        if rank1 { emit("bl _rt_t_first") }
+        emit("b " + done)
+        label(unfused)
+    }
+    # fallback (an error, or an empty result): the same ops one by one, each at its own position
+    let none: list[Store] = []
+    unfused_ops(b, none)
+    emit("ldr x0, [sp], #16")  # the last op's result
+    emit(format("add sp, sp, #{}", 16 * (len(b.ins) - 1)))
+    if red >= 0 {  # then the reduction, also at its own position
+        let old = at(rnode)
+        emits(mov_imm("x1", red))
+        emit("bl _rt_t_reduce")
+        pos[0] = old
+    }
+    label(done)
+    emit(format("add sp, sp, #{}", 16 * n_in))
+    return true
+}
+
+# evaluate a leaf of a fused program and push it (its stack slot)
+fn emit_leaf(b, i) {
+    let n = b.ln[i]
+    let kind = b.lkind[i]
+    if kind == "rand" {
+        let old = at(n)
+        tcall("_rt_t_rand_lazy", tnodes(kids[n][1..len(kids[n])]))
+        pos[0] = old
+    } else if kind == "dst" {  # an assign's destination: as it is (a ptrit one is written in place)
+        expr(n)
+    } else if b.lsd[i] == "" {
+        expr(n)  # (a ptrit leaf is read in place: rt_tensor.c gather_pk; unfused_ops decodes it)
+    } else {
+        scalar_tensor(n, b.lsd[i])
+    }
+    push_x0()
+}
+
+# a store of a fused block: before instruction mark, assign(leaf dst, value ref) (its node)
+type Store = { mark: int, dst: int, ref: int, node: int }
+
+let fz_depth = [0]
+
+fn fz_load(b, ref, reg, extra) {
+    let p = fb_slot(b, ref)  # stack slot index from the bottom (leaves first, then temps)
+    emit(format("ldr {}, [sp, #{}]", reg, 16 * (fz_depth[0] + extra - 1 - p)))
+}
+
+# a ptrit leaf read by the ops (not a store's destination)
+fn packed_leaf(b, ref) {
+    if ref < 0 | ref % 2 != 0 { return false }
+    let i = ref / 2
+    if b.lkind[i] != "" | b.lsd[i] != "" { return false }
+    return tdtype_of(b.ln[i]) == "ptrit"
+}
+
+# the ops read a ptrit leaf as trits: decoded (a copy) when the op runs, so it sees the stores before it in
+# the block; decoded copies are pushed until every operand is loaded
+fn fz_operands(b, refs, regs) {
+    let pk: list[int] = []
+    for j in 0..len(refs) {
+        if packed_leaf(b, refs[j]) { push(pk, j) }
+    }
+    for k in 0..len(pk) {
+        fz_load(b, refs[pk[k]], "x0", k)
+        emits(["bl _rt_t_unpack", "str x0, [sp, #-16]!"])
+    }
+    for j in 0..len(refs) {
+        if -packed_leaf(b, refs[j]) { fz_load(b, refs[j], regs[j], len(pk)) }
+    }
+    let k = len(pk) - 1
+    while k >= 0 {
+        emit(format("ldr {}, [sp], #16", regs[pk[k]]))
+        k = k - 1
+    }
+}
+
+fn fz_store(b, st) {
+    let old = at(st.node)
+    fz_operands(b, [2 * st.dst, st.ref], ["x0", "x1"])
+    emit("bl _rt_t_assign")
+    pos[0] = old
+}
+
+# the fused program b op by op from its stacked leaves (rand32 ones materialized first), pushing every result;
+# returns the stack depth in slots
+fn unfused_ops(b, stores) {
+    let n_in = len(b.ln)
+    for i in 0..n_in {
+        if b.lkind[i] == "rand" {
+            let off = 16 * (n_in - 1 - i)
+            emits([format("ldr x0, [sp, #{}]", off), "bl _rt_t_rand_mat", format("str x0, [sp, #{}]", off)])
+        }
+    }
+    let saved = fz_depth[0]
+    fz_depth[0] = n_in
+    for q in 0..len(b.ins) {
+        let row = b.ins[q]
+        for st in stores {
+            if st.mark == q { fz_store(b, st) }
+        }
+        let old = at(row[6])
+        let refs: list[int] = []
+        let regs: list[str] = []
+        let rn = ["x0", "x1", "x2"]
+        for j in 0..3 {
+            if row[2 + j] >= 0 {
+                push(refs, row[2 + j])
+                push(regs, rn[j])
+            }
+        }
+        fz_operands(b, refs, regs)
+        let op = row[0]
+        if op >= 0 & op <= 8 {
+            emits(mov_imm("x2", op))
+            emit("bl _rt_t_binary")
+        } else if op >= 16 & op <= 22 {
+            emits(mov_imm("x1", op - F_NEG))
+            emit("bl _rt_t_unary")
+        } else if op == F_CLAMP {
+            emit("bl _rt_t_clamp")
+        } else if op == F_WHERE {
+            emit("bl _rt_t_where")
+        } else if op >= F_LT {
+            emits(mov_imm("x2", op - F_LT))
+            emit("bl _rt_t_compare")
+        } else if op == F_RSHR {
+            emit("bl _rt_t_rshr")
+        } else if op == F_SHL {
+            emit("bl _rt_t_shl")
+        } else {
+            emits(mov_imm("x1", row[1]))
+            emit("bl _rt_t_cast")
+        }
+        pos[0] = old
+        push_x0()
+        fz_depth[0] = fz_depth[0] + 1
+    }
+    for st in stores {
+        if st.mark == len(b.ins) { fz_store(b, st) }
+    }
+    let depth = fz_depth[0]
+    fz_depth[0] = saved
+    return depth
+}
+
+# -- `fused { ... }`: several outputs (new tensors, stores, reductions) from one pass (rt_t_fused_multi)
+
+# an output of a fused block: kind FO_NEW / FO_STORE / FO_RED, its value ref, arg (a dtype code, the dst leaf, a
+# reduction code), mark / dst / node (a store: before instruction mark, assign's node), item (the final value's
+# item it stands for), chain (outer reductions), rank1 (a reduction of a rank-1 argument), rnode (its node)
+type FOut = { kind: int, ref: int, arg: int, mark: int, dst: int, node: int, item: int, chain: list[int], rank1: logic }
+
+# a statement of a fused block and the leaves it evaluates (has_leaves false: an ordinary statement)
+type FStmt = { s: int, has_leaves: logic, lo: int, hi: int }
+
+type FPlan = { ok: logic, b: FB, stmts: list[FStmt], outs: list[FOut], final: int }
+
+fn builtin_call_of(n, names) {
+    if nk[n] != K_CALL { return false }
+    let f = kids[n][0]
+    if nk[f] != K_NAME { return false }
+    if -has(names, sv[f]) { return false }
+    return builtin_named(n, sv[f])
+}
+
+fn call_args(n) { return kids[n][1..len(kids[n])] }
+
+let fp_env = map_new()  # name -> fused Let node, or -1
+let fp_names = map_new()  # Name node -> the fused let value it reads
+let fp_used = set_new()
+let fp_mat = set_new()
+let fp_grow = [false]
+
+fn fp_env_get(name) { return map_get_or(fp_env, name, -1) }
+
+fn fp_fusable(x) {
+    if nk[x] == K_NAME { return fp_env_get(sv[x]) >= 0 }
+    if -typed(x) { return false }
+    return is_tensor_t(type_(x)) & (fusable_node(x) | is_rand(x))
+}
+
+# ("red", arg, code, chain, node) / ("new", x) / none: kind "" (FOut fields: arg node in ref, code in arg)
+type IK = { kind: str, x: int, code: int, chain: list[int], node: int }
+
+fn item_kind(x0) {
+    let chain: list[int] = []
+    let x = x0
+    while builtin_call_of(x, REDUCE_NAMES) & len(kids[x]) == 2 {
+        let arg = kids[x][1]
+        let name = sv[kids[x][0]]
+        if name != "targmax" {
+            let wide = wide_sum_arg(name, arg)
+            if wide >= 0 {
+                if fp_fusable(wide) { return IK { kind: "red", x: wide, code: REDUCE_WIDE, chain: chain, node: x } }
+            } else if fp_fusable(arg) {
+                return IK { kind: "red", x: arg, code: index_of(REDUCE_NAMES, name), chain: chain, node: x }
+            }
+        }
+        let c2 = [x]
+        for c in chain { push(c2, c) }
+        chain = c2
+        x = arg
+    }
+    if len(chain) == 0 & fp_fusable(x) { return IK { kind: "new", x: x, code: -1, chain: chain, node: x } }
+    let none: list[int] = []
+    return IK { kind: "", x: -1, code: -1, chain: none, node: -1 }
+}
+
+fn fp_scan(x, fused) {
+    if fused {
+        if nk[x] == K_NAME {
+            let s = fp_env_get(sv[x])
+            if s >= 0 {
+                map_set(fp_names, x, kids[s][0])
+                set_add(fp_used, s)
+                return ()
+            }
+        }
+        let fk = fuse_kind(x)
+        if fk.kind != "" {
+            for a in fk.ops { fp_scan(a, true) }
+            return ()
+        }
+    }
+    for n in ast.walked(x) {  # a leaf: every fused let it reads is computed first, as a value
+        if nk[n] == K_NAME {
+            let s = fp_env_get(sv[n])
+            if s >= 0 {
+                set_add(fp_mat, s)
+                fp_grow[0] = true
+            }
+        }
+    }
+}
+
+# a leaf that reads no elements: may be evaluated before a store that precedes it
+fn fp_simple(b, i) {
+    let kind = b.lkind[i]
+    if kind == "rand" | kind == "dst" { return true }
+    let n = b.ln[i]
+    let k = nk[n]
+    if k == K_NAME | k == K_INT | k == K_FLOAT | k == K_STR | k == K_UNIT { return true }
+    let (_, ok) = const(n)
+    return ok
+}
+
+fn no_plan(b) {
+    let ss: list[FStmt] = []
+    let os: list[FOut] = []
+    return FPlan { ok: false, b: b, stmts: ss, outs: os, final: -1 }
+}
+
+fn fused_plan(node) {
+    let all = kids[node]
+    let last = all[len(all) - 1]
+    let final = -1
+    let stmts = all
+    let dummy = fb_new(map_new())
+    if nk[last] != K_LET & -builtin_call_of(last, ["assign"]) {
+        final = last
+        stmts = all[0..len(all) - 1]
+    }
+    let items: list[int] = []
+    if final >= 0 {
+        if nk[final] == K_TUPLE {
+            items = kids[final]
+        } else {
+            items = [final]
+        }
+    }
+    for s in stmts {
+        if nk[s] != K_LET {
+            if -is_tensor_t(type_(call_args(s)[1])) { return no_plan(dummy) }  # assign(dst, scalar)
+        }
+    }
+    let lets: list[int] = []
+    for s in stmts {
+        if nk[s] == K_LET { push(lets, s) }
+    }
+    let cand = set_new()
+    for s in lets {
+        let v = kids[s][0]
+        if typed(v) {
+            if is_tensor_t(type_(v)) & (fusable_node(v) | is_rand(v)) { set_add(cand, s) }
+        }
+    }
+    fp_mat = set_new()
+    while true {  # until no more candidates must be materialized
+        fp_env = map_new()
+        fp_names = map_new()
+        fp_used = set_new()
+        fp_grow[0] = false
+        for s in stmts {
+            if nk[s] == K_LET {
+                let f = set_has(cand, s) & -set_has(fp_mat, s)
+                fp_scan(kids[s][0], f)
+                if f {
+                    map_set(fp_env, sv[s], s)
+                } else {
+                    map_set(fp_env, sv[s], -1)
+                }
+            } else {
+                let a = call_args(s)
+                fp_scan(a[0], false)
+                fp_scan(a[1], true)
+            }
+        }
+        for it in items {
+            let k = item_kind(it)
+            if k.kind == "" {
+                fp_scan(it, false)
+            } else {
+                fp_scan(k.x, true)
+            }
+        }
+        for s in lets {  # candidates nothing reads: ordinary lets (their leaves still run, in order)
+            if set_has(cand, s) & -set_has(fp_mat, s) & -set_has(fp_used, s) {
+                set_add(fp_mat, s)
+                fp_grow[0] = true
+            }
+        }
+        if -fp_grow[0] { break }
+    }
+    # build the program, statement by statement (a store's mark is the number of instructions before it)
+    let b = fb_new(fp_names)
+    let plan_stmts: list[FStmt] = []
+    let outs: list[FOut] = []
+    let after_store = false
+    let none: list[int] = []
+    for s in stmts {
+        let k = len(b.ln)
+        if nk[s] == K_LET {
+            if -set_has(cand, s) | set_has(fp_mat, s) {
+                if after_store { return no_plan(b) }  # (an ordinary let after a store: it runs before the pass)
+                push(plan_stmts, FStmt { s: s, has_leaves: false, lo: 0, hi: 0 })
+                continue
+            }
+            fb_value(b, kids[s][0], "")
+        } else {
+            let a = call_args(s)
+            let dst = fb_leaf(b, a[0], "", "dst") / 2
+            let ref = fb_value(b, a[1], "")
+            push(outs, FOut { kind: FO_STORE, ref: ref, arg: dst, mark: len(b.ins), dst: dst, node: s, item: -1, chain: none, rank1: false })
+        }
+        if after_store {
+            for i in k..len(b.ln) {
+                if -fp_simple(b, i) { return no_plan(b) }
+            }
+        }
+        after_store = after_store | nk[s] != K_LET
+        push(plan_stmts, FStmt { s: s, has_leaves: true, lo: k, hi: len(b.ln) })
+    }
+    let k = len(b.ln)
+    for it in items {
+        let ik = item_kind(it)
+        if ik.kind == "" { continue }
+        let ref = fb_value(b, ik.x, "")
+        if ik.kind == "red" {
+            push(outs, FOut { kind: FO_RED, ref: ref, arg: ik.code, mark: 0, dst: -1, node: ik.node, item: it, chain: ik.chain,
+                rank1: check.trank(type_(ik.x)) == 1 })
+        } else {
+            push(outs, FOut { kind: FO_NEW, ref: ref, arg: check.dtype_code(tdtype_of(ik.x)), mark: 0, dst: -1, node: -1, item: it,
+                chain: none, rank1: false })
+        }
+    }
+    if after_store {
+        for i in k..len(b.ln) {
+            if -fp_simple(b, i) { return no_plan(b) }
+        }
+    }
+    if len(b.ln) > k { push(plan_stmts, FStmt { s: -1, has_leaves: true, lo: k, hi: len(b.ln) }) }
+    if len(outs) == 0 | len(b.ins) == 0 | b.too_big[0] | len(outs) > 16 | len(b.ln) + len(b.ins) > FUSE_MAX { return no_plan(b) }
+    for i in 0..len(b.ln) {
+        if b.lkind[i] != "rand" {
+            if tdtype_of(b.ln[i]) == check.WIDE { return no_plan(b) }
+        }
+    }
+    return FPlan { ok: true, b: b, stmts: plan_stmts, outs: outs, final: final }
+}
+
+# compile a `fused { lets; assign(dst, v)...; value }` block as one pass if it has elementwise tensor work, else
+# false (compiled as an ordinary block, which means the same)
+fn fused_block(node) {
+    if env("TERN_FUSE") == "0" | len(kids[node]) == 0 { return false }
+    let plan = fused_plan(node)
+    if -plan.ok { return false }
+    let b = plan.b
+    let outs = plan.outs
+    let prog = fb_words(b)
+    let words: list[int] = []
+    for w in prog { push(words, w) }
+    push(words, len(outs))
+    for o in outs {
+        push(words, o.kind)
+        push(words, fb_slot(b, o.ref))
+        push(words, o.arg)
+        push(words, o.mark)
+    }
+    let lab = format("_tfz{}", len(copy_rows))
+    push(copy_rows, (lab, words_str(words)))
+    let kout: list[(int, int, int)] = []
+    for o in outs {
+        if o.kind == FO_STORE {
+            push(kout, (o.kind, fb_slot(b, o.ref), prog[2 + o.arg]))
+        } else {
+            push(kout, (o.kind, fb_slot(b, o.ref), o.arg))
+        }
+    }
+    fzk_kernel(b, lab, prog, kout)
+    push_scope()
+    # the statements in order: ordinary lets bound, the leaves of the fused ones evaluated and pushed
+    for st in plan.stmts {
+        if -st.has_leaves { stmt(st.s) }
+        for i in st.lo..st.hi { emit_leaf(b, i) }
+    }
+    let n_in = len(b.ln)
+    let n_out = len(outs)
+    let wheres: list[W] = []
+    for i in 0..n_out { push(wheres, declare(format("%fz{}_{}", len(copy_rows), i), false)) }
+    let area = 16 * ((n_out + 1) / 2)
+    let done = new_label("fused")
+    let unfused = new_label("unfused")
+    emits([format("sub sp, sp, #{}", area), format("adrp x0, {}@PAGE", lab), format("add x0, x0, {}@PAGEOFF", lab),
+        format("add x1, sp, #{}", area), "mov x2, sp", "bl _rt_t_fused_multi", "cbz x0, " + unfused])
+    for k in 0..n_out {  # (first all into their variables: no call in between)
+        if outs[k].kind != FO_STORE {
+            emit(format("ldr x0, [sp, #{}]", 8 * k))
+            store(wheres[k])
+        }
+    }
+    emit(format("add sp, sp, #{}", area))
+    for k in 0..n_out {
+        if outs[k].kind == FO_RED & outs[k].rank1 {
+            load(wheres[k], "x0")
+            emit("bl _rt_t_first")
+            store(wheres[k])
+        }
+    }
+    emit("b " + done)
+    label(unfused)
+    emit(format("add sp, sp, #{}", area))
+    let sts: list[Store] = []
+    for o in outs {
+        if o.kind == FO_STORE { push(sts, Store { mark: o.mark, dst: o.dst, ref: o.ref, node: o.node }) }
+    }
+    let depth = unfused_ops(b, sts)
+    for k in 0..n_out {
+        let o = outs[k]
+        if o.kind == FO_STORE { continue }
+        emit(format("ldr x0, [sp, #{}]", 16 * (depth - 1 - fb_slot(b, o.ref))))
+        if o.kind == FO_RED {
+            let old = at(o.node)
+            emits(mov_imm("x1", o.arg))
+            emit("bl _rt_t_reduce")
+            pos[0] = old
+        }
+        store(wheres[k])
+    }
+    emit(format("add sp, sp, #{}", 16 * len(b.ins)))
+    label(done)
+    emit(format("add sp, sp, #{}", 16 * n_in))
+    for k in 0..n_out {  # outer reductions (tsum(tsum(...)): the inner one was in the pass)
+        for c in outs[k].chain {
+            let old = at(c)
+            load(wheres[k], "x0")
+            emits(mov_imm("x1", index_of(REDUCE_NAMES, sv[kids[c][0]])))
+            emit("bl _rt_t_reduce")
+            store(wheres[k])
+            pos[0] = old
+        }
+    }
+    let saved = map_new()
+    for (kk, vv) in map_items(preval) { map_set(saved, kk, vv) }
+    for k in 0..n_out {
+        if outs[k].kind != FO_STORE { map_set(preval, outs[k].item, wheres[k]) }
+    }
+    if plan.final < 0 {
+        emit("mov x0, #0")
+    } else {
+        expr(plan.final)
+    }
+    for kk in map_keys(preval) { map_remove(preval, kk) }
+    for (kk, vv) in map_items(saved) { map_set(preval, kk, vv) }
+    pop_scope()
+    return true
+}
+
+# ------------------------------------------------------------------ gpu kernels (CodeGen.launch)
+
+let gpu_src = [""]  # the program's gpu kernels as MSL (tern/gpuk_msl.py): made at the first launch
+
+# rt_gpuk_launch(src, name, sig, argv, groups, groups_is_list) (tern/rt_gpu_lang.m): argv holds the tensors and
+# scalar values, in the kernel's parameter order
+fn launch(args) {
+    let name = sv[args[0]]
+    if gpu_src[0] == "" { gpu_src[0] = gpuk.source("tk_") }
+    let g = unwrap(map_get(gpuk.fn_group, name))
+    let sig = format("{};{},{},{}", name, g[0], g[1], g[2])
+    let pn = unwrap(map_get(gpuk.fn_pnames, name))
+    let pt = unwrap(map_get(gpuk.fn_ptypes, name))
+    for i in 0..len(pn) {
+        let t = pt[i]
+        if gpuk.is_buf(t) {
+            sig = sig + ";b:" + pn[i]
+        } else {
+            let c = ["l", "L", "i", "I", "f"][index_of(["int64", "uint64", "int32", "uint32", "float32"], t)]
+            sig = sig + ";s" + c + ":" + pn[i]
+        }
+    }
+    let rest = args[2..len(args)]
+    for a in rest {
+        expr(a)
+        push_x0()
+    }
+    expr(args[1])
+    push_x0()
+    let n = len(rest)
+    let q = (8 * n + 15) / 16
+    if q * 16 > 8 * n + 15 { q = q - 1 }
+    let size = q * 16
+    if size > 0 { emit(format("sub sp, sp, #{}", size)) }
+    for k in 0..n { emits([format("ldr x0, [sp, #{}]", size + 16 * (n - k)), format("str x0, [sp, #{}]", 8 * k)]) }
+    let gt = type_(args[1])
+    string(gpu_src[0], "x0")
+    string("tk_" + gpuk.ident(name), "x1")
+    string(sig, "x2")
+    let is_list = 0
+    if -types.is_ground(gt, "int") { is_list = 1 }
+    emits(["mov x3, sp", format("ldr x4, [sp, #{}]", size), format("mov x5, #{}", is_list), "bl _rt_gpuk_launch",
+        format("add sp, sp, #{}", size + 16 * (n + 1)), "mov x0, #0"])
 }

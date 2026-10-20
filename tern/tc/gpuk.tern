@@ -1,0 +1,1561 @@
+# GPU kernels written in tern (`gpu kernel` / `gpu fn`, docs/LANGUAGE.md §32), for the tern compiler in tern
+# (docs/selfhost.md, track 3): a transcription of tern/gpuk.py's checker (check: the same errors) and of
+# tern/gpuk_msl.py (source: the same Metal Shading Language text, byte for byte).
+#
+# Types are strings: a scalar ("int64" ... "uint8", "float32", "float16", "logic", "unit"), an array "B<space>:<elem>"
+# (space device / shared / local / mats: gpuk.Buf), a matrix "M:<elem>" (gpuk.Mat); "" for none.
+
+import ast
+from ast import kind as nk, sv, iv, kids, strs, K_INT, K_FLOAT, K_STR, K_UNIT, K_BOOL, K_LOGIC, K_NAME, K_UNARY, K_BINARY
+from ast import K_CALL, K_INDEX, K_BLOCK, K_LET, K_ASSIGN, K_RETURN, K_IF, K_WHILE, K_FOR, K_BREAK, K_CONTINUE
+from ast import K_SETINDEX, K_TYNAME
+
+let INTS = ["int64", "uint64", "int32", "uint32", "int16", "uint16", "int8", "uint8"]
+let INT_W = [64, 64, 32, 32, 16, 16, 8, 8]
+let FLOATS = ["float32", "float16"]
+let ARITH = ["int64", "uint64", "int32", "uint32", "float32"]
+let ARITH_INTS = ["int64", "uint64", "int32", "uint32"]
+let PARAM_SCALARS = ["int64", "uint64", "int32", "uint32", "float32"]
+let ATOMICS = ["atomic_uint32", "atomic_int32"]
+let ELEMS = ["int64", "uint64", "int32", "uint32", "int16", "uint16", "int8", "uint8", "float32", "float16", "atomic_uint32",
+    "atomic_int32"]
+let MSL_FROM = ["int64", "uint64", "int32", "uint32", "int16", "uint16", "int8", "uint8", "float32", "float16", "logic",
+    "atomic_uint32", "atomic_int32"]
+let MSL_TO = ["long", "ulong", "int", "uint", "short", "ushort", "char", "uchar", "float", "half", "bool", "atomic_uint",
+    "atomic_int"]
+# tensor dtypes a buffer of each element type accepts (same width; the bits are reinterpreted)
+let TF_FROM = ["int64", "uint64", "int32", "uint32", "atomic_uint32", "atomic_int32", "int16", "uint16", "float16", "int8",
+    "uint8", "float32"]
+let TF_TO = ["int64", "int64", "int32", "int32", "int32", "int32", "int16", "int16", "int16", "int8|trit", "int8|trit", "float32"]
+let IDS = ["global_id", "local_id", "group_id", "grid_groups"]
+let IDS_FIELD = ["gid", "lid", "tgid", "ngroups"]
+let SIMD_RED = ["simd_sum", "simd_max", "simd_min", "simd_or", "simd_and", "simd_xor"]
+let ATOMIC_OPS = ["atomic_add", "atomic_or", "atomic_and", "atomic_min", "atomic_max"]
+let ATOMIC_ALL = ["atomic_add", "atomic_or", "atomic_and", "atomic_min", "atomic_max", "atomic_store", "atomic_load"]
+let BUILTINS = ["global_id", "local_id", "group_id", "grid_groups", "local_index", "lane_id", "simd_id", "group_size",
+    "int64", "uint64", "int32", "uint32", "int16", "uint16", "int8", "uint8", "float32", "float16", "abs", "min", "max",
+    "clamp", "select", "floordiv", "floormod", "quot", "rem", "bit_and", "bit_or", "bit_xor", "bit_not", "bit_shl",
+    "bit_shr", "clz", "sqrt", "mulhi", "barrier", "simdgroup_barrier", "simd_sum", "simd_max", "simd_min", "simd_or",
+    "simd_and", "simd_xor", "simd_shuffle_xor", "simd_shuffle", "simd_broadcast_first", "simd_is_first", "simd_any",
+    "simd_all", "atomic_add", "atomic_or", "atomic_and", "atomic_min", "atomic_max", "atomic_store", "atomic_load",
+    "shared", "local", "mats", "mat_zeros", "mat_load", "mat_load_t", "mat_mma", "mat_elem", "mat_store", "mat_row",
+    "mat_col"]
+let SIMD = ["simd_sum", "simd_max", "simd_min", "simd_or", "simd_and", "simd_xor", "simd_shuffle_xor", "simd_shuffle",
+    "simd_broadcast_first", "simd_is_first", "simd_any", "simd_all", "mat_zeros", "mat_load", "mat_load_t", "mat_mma",
+    "mat_store", "mat_elem", "mat_row", "mat_col", "lane_id", "simd_id", "simdgroup_barrier"]
+
+fn has(xs, s) {
+    for x in xs {
+        if x == s { return true }
+    }
+    return false
+}
+
+fn index_of(xs, s) {
+    for i in 0..len(xs) {
+        if xs[i] == s { return i }
+    }
+    return -1
+}
+
+fn msl_t(t) { return MSL_TO[index_of(MSL_FROM, t)] }
+
+fn is_buf(t) { return len(t) > 1 & t[0] == 66 }  # "B..."
+
+fn is_mat(t) { return len(t) > 1 & t[0] == 77 }  # "M:..."
+
+fn buf_space(t) { return split(t[1..len(t)], ":")[0] }
+
+fn elem_of(t) {
+    let p = split(t, ":")
+    return p[len(p) - 1]
+}
+
+fn Buf(space, e) { return "B" + space + ":" + e }
+
+fn Mat(e) { return "M:" + e }
+
+fn tensor_for(e) { return split(TF_TO[index_of(TF_FROM, e)], "|") }
+
+fn show(t) {
+    if is_buf(t) {
+        let sp = buf_space(t)
+        let name = sp
+        if sp == "device" { name = "buf" }
+        return name + "[" + elem_of(t) + "]"
+    }
+    if is_mat(t) { return "mat[" + elem_of(t) + "]" }
+    if t == "" { return "None" }
+    return t
+}
+
+fn is_int(t) { return has(INTS, t) }
+
+fn is_num(t) { return has(INTS, t) | has(FLOATS, t) }
+
+fn pow2(k) {
+    let r = 1
+    for _ in 0..k { r = r * 2 }
+    return r
+}
+
+fn fits(v, t) {
+    let i = index_of(INTS, t)
+    if i < 0 { return true }
+    let w = INT_W[i]
+    if w == 64 {  # (every int fits int64; uint64 takes the non-negative ones)
+        if t == "uint64" { return v >= 0 }
+        return true
+    }
+    if t[0] == 117 { return 0 <= v & v < pow2(w) }  # "u..."
+    return -pow2(w - 1) <= v & v < pow2(w - 1)
+}
+
+# -- literal expressions: the value (exact; kind 0 none, 1 int, 2 float)
+type CV = { kind: int, i: int, f: float }
+
+fn literalish(e) {
+    let k = nk[e]
+    if k == K_INT | k == K_FLOAT { return true }
+    if k == K_UNARY { return sv[e] == "-" && literalish(kids[e][0]) }
+    if k == K_BINARY {
+        let op = sv[e]
+        if op == "+" | op == "-" | op == "*" { return literalish(kids[e][0]) && literalish(kids[e][1]) }
+    }
+    return false
+}
+
+fn cv_none() { return CV { kind: 0, i: 0, f: 0.0 } }
+
+fn cv_float(c) {
+    if c.kind == 2 { return c.f }
+    return float(c.i)
+}
+
+fn const_value(e) {
+    let k = nk[e]
+    if k == K_INT { return CV { kind: 1, i: iv[e], f: 0.0 } }
+    if k == K_FLOAT { return CV { kind: 2, i: 0, f: parse_float(sv[e]) } }
+    if k == K_UNARY & sv[e] == "-" {
+        let v = const_value(kids[e][0])
+        if v.kind == 0 { return v }
+        return CV { kind: v.kind, i: -v.i, f: -v.f }
+    }
+    if k == K_BINARY {
+        let op = sv[e]
+        if op == "+" | op == "-" | op == "*" {
+            let a = const_value(kids[e][0])
+            let b = const_value(kids[e][1])
+            if a.kind == 0 | b.kind == 0 { return cv_none() }
+            if a.kind == 1 & b.kind == 1 {
+                if op == "+" { return CV { kind: 1, i: a.i + b.i, f: 0.0 } }
+                if op == "-" { return CV { kind: 1, i: a.i - b.i, f: 0.0 } }
+                return CV { kind: 1, i: a.i * b.i, f: 0.0 }
+            }
+            let x = cv_float(a)
+            let y = cv_float(b)
+            if op == "+" { return CV { kind: 2, i: 0, f: x + y } }
+            if op == "-" { return CV { kind: 2, i: 0, f: x - y } }
+            return CV { kind: 2, i: 0, f: x * y }
+        }
+    }
+    return cv_none()
+}
+
+# ---------------------------------------------------------------- the checker (gpuk.Checker)
+
+# the program: function names in order (its fns), per name its node and declaration, every node's type
+let fn_names: list[str] = []
+let fn_node = map_new()
+let fn_kernel = map_new()
+let fn_pnames = map_new()  # name -> parameter names
+let fn_ptypes = map_new()  # name -> parameter types
+let fn_ret = map_new()  # name -> result type ("": none)
+let fn_group = map_new()  # name -> [x, y, z]
+let fn_calls = map_new()  # name -> set of callees
+let fn_sites = map_new()  # name -> [(callee, [(its device parameter, our argument)])]
+let fn_written = map_new()  # name -> set of buffer parameters written
+let fn_simd = map_new()
+let fn_barrier = map_new()
+let ty = map_new()  # expression node -> type
+let vars = map_new()  # Let / For node -> the bound name's type
+let arrays = map_new()  # Let node of shared / local / mats -> its size (the type is in vars)
+let order: list[str] = []
+let active = [false]
+
+let where_ = [""]
+let cur = [""]  # the function being checked
+type Bind = { t: str, kind: str }
+let scopes: list[map[str, Bind]] = []
+
+fn is_fn(name) { return map_has(fn_node, name) }
+
+fn is_kernel(name) {
+    if -is_fn(name) { return false }
+    return unwrap(map_get(fn_kernel, name))
+}
+
+fn kfail(msg, pos) { return ast.fail(where_[0] + ": " + msg, pos) }
+
+fn ptype(ann, kernel, what) {
+    let bad = what + ": parameter types are int64 uint64 int32 uint32 float32"
+    if kernel {
+        bad = bad + ", buf[T] (T an integer, float32, float16, atomic_uint32 or atomic_int32)"
+    } else {
+        bad = bad + ", logic, buf[T], shared[T], local[T], mat[float16 | float32], mats[float16 | float32]"
+    }
+    if nk[ann] != K_TYNAME { return ast.fail(bad, ann) }
+    let name = sv[ann]
+    let args = kids[ann]
+    if len(args) == 0 {
+        if has(PARAM_SCALARS, name) | (-kernel & name == "logic") { return name }
+        return ast.fail(bad, ann)
+    }
+    if len(args) != 1 { return ast.fail(bad, ann) }
+    if nk[args[0]] != K_TYNAME { return ast.fail(bad, ann) }
+    if len(kids[args[0]]) > 0 { return ast.fail(bad, ann) }
+    let e = sv[args[0]]
+    if name == "buf" & has(ELEMS, e) { return Buf("device", e) }
+    if -kernel & (name == "shared" | name == "local") & (is_num(e) | (name == "shared" & has(ATOMICS, e))) { return Buf(name, e) }
+    if -kernel & (name == "mat" | name == "mats") & has(FLOATS, e) {
+        if name == "mat" { return Mat(e) }
+        return Buf("mats", e)
+    }
+    return ast.fail(bad, ann)
+}
+
+fn declare(f) {
+    let name = sv[f]
+    let kernel = iv[f] == 1
+    let what = "gpu fn " + name
+    if kernel { what = "gpu kernel " + name }
+    let ps = strs[f]
+    for i in 0..len(ps) {
+        for j in 0..i {
+            if ps[i] == ps[j] { ast.fail(what + ": a parameter name is repeated", f) }
+        }
+    }
+    let pts: list[str] = []
+    for i in 0..len(ps) { push(pts, ptype(kids[f][2 + i], kernel, what)) }
+    let ret = ""
+    let r = kids[f][1]
+    if r >= 0 {
+        let ok = false
+        if nk[r] == K_TYNAME {
+            if len(kids[r]) == 0 & (has(ARITH, sv[r]) | sv[r] == "logic") {
+                ret = sv[r]
+                ok = true
+            } else if sv[r] == "mat" & len(kids[r]) == 1 {
+                if has(FLOATS, sv[kids[r][0]]) {
+                    ret = Mat(sv[kids[r][0]])
+                    ok = true
+                }
+            }
+        }
+        if -ok {
+            ast.fail(what + ": the result type must be int64 uint64 int32 uint32 float32 logic or mat[float16 | float32]", r)
+        }
+    }
+    let group = [1, 1, 1]
+    if kernel {
+        let g = unwrap(map_get(ast.gpu_group, f))
+        let bad = len(g) < 1 | len(g) > 3
+        for x in g {
+            if x < 1 { bad = true }
+        }
+        if bad { ast.fail(what + ": group takes 1 to 3 positive sizes (group 256, group [32, 8])", f) }
+        for i in 0..len(g) { group[i] = g[i] }
+        if group[0] * group[1] * group[2] > 1024 { ast.fail(what + ": at most 1024 threads per threadgroup", f) }
+    }
+    map_set(fn_kernel, name, kernel)
+    map_set(fn_pnames, name, ps)
+    map_set(fn_ptypes, name, pts)
+    map_set(fn_ret, name, ret)
+    map_set(fn_group, name, group)
+    map_set(fn_calls, name, set_new())
+    let none: list[(str, list[(str, str)])] = []
+    map_set(fn_sites, name, none)
+    map_set(fn_written, name, set_new())
+    map_set(fn_simd, name, false)
+    map_set(fn_barrier, name, false)
+}
+
+fn written_of(name) { return unwrap(map_get(fn_written, name)) }
+
+fn set_simd() { map_set(fn_simd, cur[0], true) }
+
+# check the gpu kernels / fns (GpuFunc nodes, one program's): the program state above, or an error
+fn check(funcs) {
+    active[0] = true
+    for f in funcs {
+        if -map_has(fn_node, sv[f]) { push(fn_names, sv[f]) }
+        map_set(fn_node, sv[f], f)
+    }
+    for name in fn_names { declare(unwrap(map_get(fn_node, name))) }
+    for name in fn_names {
+        let f = unwrap(map_get(fn_node, name))
+        if is_kernel(name) {
+            where_[0] = "gpu kernel " + name
+        } else {
+            where_[0] = "gpu fn " + name
+        }
+        cur[0] = name
+        let ps = map_new()
+        let pn = unwrap(map_get(fn_pnames, name))
+        let pt = unwrap(map_get(fn_ptypes, name))
+        for i in 0..len(pn) { map_set(ps, pn[i], Bind { t: pt[i], kind: "param" }) }
+        scopes = [ps]
+        block(kids[kids[f][0]], true)
+    }
+    call_order()
+    for name in order {  # simd use and writes through device parameters are transitive
+        for c in set_items(unwrap(map_get(fn_calls, name))) {
+            if unwrap(map_get(fn_simd, c)) { map_set(fn_simd, name, true) }
+            if unwrap(map_get(fn_barrier, c)) { map_set(fn_barrier, name, true) }
+        }
+        for (c, pairs) in unwrap(map_get(fn_sites, name)) {
+            for (p, a) in pairs {
+                if set_has(written_of(c), p) { set_add(written_of(name), a) }
+            }
+        }
+        let g = unwrap(map_get(fn_group, name))
+        let n = g[0] * g[1] * g[2]
+        if is_kernel(name) & unwrap(map_get(fn_simd, name)) & n % 32 != 0 {
+            ast.fail(format("gpu kernel {}: simdgroup operations need threadgroups of whole simdgroups (a multiple of 32 threads), got {}", name, n), unwrap(map_get(fn_node, name)))
+        }
+    }
+}
+
+let visit_state = map_new()
+
+fn call_order() {
+    for name in fn_names { visit(name, []) }
+}
+
+fn visit(name, chain) {
+    let st = map_get_or(visit_state, name, 0)
+    if st == 2 { return () }
+    if st == 1 {
+        let cyc: list[str] = []
+        let i = index_of(chain, name)
+        for c in chain[i..len(chain)] { push(cyc, c + "()") }
+        push(cyc, name + "()")
+        ast.fail("gpu fn " + name + ": " + join(cyc, " -> ") + " is recursive; the GPU cannot run recursive functions", unwrap(map_get(fn_node, name)))
+    }
+    map_set(visit_state, name, 1)
+    let cs = set_items(unwrap(map_get(fn_calls, name)))
+    sort(cs)
+    let ch2: list[str] = []
+    for c in chain { push(ch2, c) }
+    push(ch2, name)
+    for c in cs { visit(c, ch2) }
+    map_set(visit_state, name, 2)
+    push(order, name)
+}
+
+fn lookup(name, pos) {
+    let j = len(scopes) - 1
+    while j >= 0 {
+        match map_get(scopes[j], name) {
+            Some(b) => { return b }
+            None => ()
+        }
+        j = j - 1
+    }
+    if is_fn(name) { kfail(name + " is a gpu function; call it", pos) }
+    return kfail("undefined name " + ast.quote(name) + " (a gpu kernel sees only its parameters, its locals and gpu fns)", pos)
+}
+
+fn bind(name, t, kind) { map_set(scopes[len(scopes) - 1], name, Bind { t: t, kind: kind }) }
+
+fn block(stmts, top) {
+    push(scopes, map_new())
+    for s in stmts { stmt(s, top) }
+    pop(scopes)
+}
+
+fn set_ty(n, t) { map_set(ty, n, t) }
+
+fn ty_of(n) { return map_get_or(ty, n, "") }
+
+fn stmt(s, top) {
+    let k = nk[s]
+    let ks = kids[s]
+    if k == K_LET {
+        let name = sv[s]
+        let value = ks[0]
+        let ann = ks[1]
+        let arr = array_decl(value, top)
+        if arr != "" {
+            if ann >= 0 { kfail("an array declaration takes no annotation", ann) }
+            map_set(vars, s, arr)
+            bind(name, arr, "array")
+            return ()
+        }
+        let want = ""
+        if ann >= 0 {
+            let ok = nk[ann] == K_TYNAME
+            if ok { ok = len(kids[ann]) == 0 & (has(ARITH, sv[ann]) | sv[ann] == "logic") }
+            if -ok { kfail("a local's annotation must be int64 uint64 int32 uint32 float32 or logic", ann) }
+            want = sv[ann]
+        }
+        let t = expr(value, want)
+        if want != "" & t != want { kfail(name + " is annotated " + want + " but its value is " + show(t), value) }
+        if t == "unit" { kfail(name + ": the value has no type (a call that returns nothing)", value) }
+        if is_buf(t) { kfail(name + ": arrays cannot be copied or aliased (use the original name)", value) }
+        map_set(vars, s, t)
+        bind(name, t, "var")
+    } else if k == K_ASSIGN {
+        let name = sv[s]
+        let b = lookup(name, s)
+        if b.kind != "var" {
+            let why = "an array: assign its elements"
+            if b.kind == "param" { why = "a parameter: copy it into a let first" }
+            if b.kind == "loop" { why = "the loop variable" }
+            kfail("cannot assign to " + ast.quote(name) + " (" + why + ")", s)
+        }
+        let v = expr(ks[0], b.t)
+        if v != b.t { kfail("cannot assign a " + show(v) + " to " + ast.quote(name) + " (" + show(b.t) + "); convert explicitly", ks[0]) }
+    } else if k == K_SETINDEX {
+        let obj = ks[0]
+        if nk[obj] != K_NAME { kfail("only a named array can be written (a[i] = v)", s) }
+        let b = lookup(sv[obj], obj)
+        let t = b.t
+        if -is_buf(t) { kfail(ast.quote(sv[obj]) + " is not an array", obj) }
+        index_type(ks[1])
+        if has(ATOMICS, elem_of(t)) { kfail(ast.quote(sv[obj]) + " is atomic: write it with atomic_add / atomic_or / ... ", s) }
+        let want = elem_of(t)
+        if buf_space(t) == "mats" { want = Mat(elem_of(t)) }
+        let v = expr(ks[2], want)
+        if v != want { kfail("cannot store a " + show(v) + " into " + ast.quote(sv[obj]) + " (" + show(t) + "); convert explicitly", ks[2]) }
+        if buf_space(t) == "device" { set_add(written_of(cur[0]), sv[obj]) }
+        set_ty(obj, t)
+    } else if k == K_IF {
+        cond(ks[0])
+        block(kids[ks[1]], false)
+        if ks[2] >= 0 {
+            if nk[ks[2]] == K_BLOCK {
+                block(kids[ks[2]], false)
+            } else {
+                block([ks[2]], false)
+            }
+        }
+    } else if k == K_WHILE {
+        cond(ks[0])
+        block(kids[ks[1]], false)
+    } else if k == K_FOR {
+        let lo = ks[0]
+        let hi = ks[1]
+        if hi < 0 { kfail("for over an array is not supported in a gpu kernel; use for i in lo..hi", s) }
+        let t = ""
+        if literalish(lo) & -literalish(hi) {
+            t = expr(hi, "")
+            expr(lo, t)
+        } else {
+            t = expr(lo, "")
+            expr(hi, t)
+        }
+        if -is_int(t) | ty_of(hi) != t {
+            kfail("for: the bounds must be integers of one type, got " + show(t) + " and " + show(ty_of(hi)), s)
+        }
+        map_set(vars, s, t)
+        let sc = map_new()
+        map_set(sc, sv[s], Bind { t: t, kind: "loop" })
+        push(scopes, sc)
+        block(kids[ks[2]], false)
+        pop(scopes)
+    } else if k == K_BREAK | k == K_CONTINUE {
+        ()
+    } else if k == K_BLOCK {
+        block(ks, false)
+    } else if k == K_RETURN {
+        let value = ks[0]
+        let ret = unwrap(map_get(fn_ret, cur[0]))
+        if is_kernel(cur[0]) {
+            if value >= 0 { kfail("a kernel returns no value (return alone ends the thread)", s) }
+        } else if ret == "" {
+            if value >= 0 { kfail("this gpu fn declares no result type", s) }
+        } else {
+            if value < 0 { kfail("return needs a " + show(ret) + " value", s) }
+            let v = expr(value, ret)
+            if v != ret { kfail("returns " + show(v) + ", declared " + show(ret), value) }
+        }
+    } else if k == ast.K_LETPAT | k == ast.K_FUNC | k == ast.K_GPUFUNC | k == ast.K_PARFOR | k == ast.K_EXTERN | k == ast.K_TYPEDECL {
+        kfail(ast.kind_name(s) + " is not supported in a gpu kernel", s)
+    } else {
+        expr(s, "")
+    }
+}
+
+fn cond(e) {
+    let t = expr(e, "")
+    if t != "logic" { kfail("a condition must be logic, got " + show(t), e) }
+}
+
+# a shared / local / mats declaration's array type (its size in arrays), or ""
+fn array_decl(value, top) {
+    if nk[value] != K_CALL { return "" }
+    let f = kids[value][0]
+    if nk[f] != K_NAME { return "" }
+    let kind = sv[f]
+    if kind != "shared" & kind != "local" & kind != "mats" { return "" }
+    let args = kids[value][1..len(kids[value])]
+    let ok = len(args) == 2
+    if ok { ok = nk[args[0]] == K_STR }
+    if -ok { kfail(kind + "(dtype, n): a dtype string literal and a constant size, e.g. " + kind + "(\"int64\", 256)", value) }
+    let d = sv[args[0]]
+    let allowed = ["int64", "uint64", "int32", "uint32", "int16", "uint16", "int8", "uint8", "float32", "float16"]
+    if kind == "mats" { allowed = FLOATS }
+    if kind == "shared" { allowed = ELEMS }
+    if -has(allowed, d) { kfail(kind + ": dtype must be one of " + join(allowed, ", ") + ", got " + ast.quote(d), args[0]) }
+    let n = const_value(args[1])
+    if n.kind != 1 | n.i < 1 { kfail(kind + ": the size must be a positive constant (literals, + - *)", args[1]) }
+    if kind == "shared" & -(top & is_kernel(cur[0])) {
+        kfail("shared arrays are declared at the top level of a kernel's body (pass them to gpu fns)", value)
+    }
+    if -top { kfail(kind + " arrays are declared at the top level of a body", value) }
+    if kind == "mats" { set_simd() }
+    let t = Buf(kind, d)
+    set_ty(value, t)
+    map_set(arrays, value, n.i)
+    return t
+}
+
+fn index_type(index) {
+    let want = ""
+    if literalish(index) { want = "uint32" }
+    let t = expr(index, want)
+    if -is_int(t) { kfail("an index must be an integer, got " + show(t), index) }
+    return t
+}
+
+fn expr(e, want) {
+    let t = expr_(e, want)
+    set_ty(e, t)
+    return t
+}
+
+fn lit(e, want) {
+    let v = const_value(e)
+    if v.kind == 2 {
+        if want == "" | want == "float32" { return "float32" }
+        kfail("a float literal where " + show(want) + " is expected", e)
+    }
+    let t = ""
+    if want == "" {
+        t = "int64"
+    } else if is_int(want) {
+        t = want
+    } else if has(FLOATS, want) {
+        kfail(format("an int literal where {} is expected: write {}.0 (no implicit conversions)", want, v.i), e)
+    } else {
+        kfail("an int literal where " + show(want) + " is expected", e)
+    }
+    if -fits(v.i, t) { kfail(format("the literal {} does not fit {}", v.i, t), e) }
+    return t
+}
+
+# every node of a literal expression gets type t
+fn lit_tree(e, t) {
+    set_ty(e, t)
+    let k = nk[e]
+    if k == K_UNARY | k == K_BINARY {
+        for c in kids[e] { lit_tree(c, t) }
+    }
+}
+
+fn expr_(e, want) {
+    if literalish(e) {
+        let t = lit(e, want)
+        lit_tree(e, t)
+        return t
+    }
+    let k = nk[e]
+    let ks = kids[e]
+    if k == K_STR { return kfail("str values are not supported in a gpu kernel", e) }
+    if k == K_UNIT { return kfail("NoneType values are not supported in a gpu kernel", e) }
+    if k == K_BOOL { return kfail("bool values are not supported in a gpu kernel", e) }
+    if k == K_LOGIC {
+        if iv[e] == 0 { kfail("unknown is not a value in a gpu kernel (logic there is true / false)", e) }
+        return "logic"
+    }
+    if k == K_NAME { return lookup(sv[e], e).t }
+    if k == K_UNARY {
+        let op = sv[e]
+        let t = expr(ks[0], want)
+        if op == "-" & (t == "logic" | has(ARITH, t)) { return t }
+        let hint = ""
+        if is_int(t) { hint = " (use bit_not for the bits)" }
+        return kfail("unary " + op + " is not defined for " + show(t) + " in a gpu kernel" + hint, e)
+    }
+    if k == K_BINARY { return binary(e, sv[e], ks[0], ks[1], want) }
+    if k == K_INDEX {
+        let obj = ks[0]
+        if nk[obj] != K_NAME { kfail("only a named array can be indexed", e) }
+        let t = expr(obj, "")
+        if -is_buf(t) { kfail(ast.quote(sv[obj]) + " (" + show(t) + ") is not an array", e) }
+        if has(ATOMICS, elem_of(t)) {
+            kfail(ast.quote(sv[obj]) + " is atomic: it is only updated with atomic_* (read it after the launch)", e)
+        }
+        index_type(ks[1])
+        if buf_space(t) == "mats" { return Mat(elem_of(t)) }
+        return elem_of(t)
+    }
+    if k == K_CALL {
+        if nk[ks[0]] == K_NAME { return call(e, sv[ks[0]], ks[1..len(ks)], want) }
+    }
+    return kfail(ast.kind_name(e) + " is not supported in a gpu kernel", e)
+}
+
+# types of two operands that must agree; a literal side takes the other side's type
+fn pair(l, r, want) {
+    if literalish(l) & -literalish(r) {
+        let b = expr(r, want)
+        let w = ""
+        if is_num(b) { w = b }
+        let a = expr(l, w)
+        return (a, b)
+    }
+    if literalish(r) & -literalish(l) {
+        let a = expr(l, want)
+        let w = ""
+        if is_num(a) { w = a }
+        let b = expr(r, w)
+        return (a, b)
+    }
+    let a = expr(l, want)
+    let b = expr(r, want)
+    return (a, b)
+}
+
+fn binary(e, op, l, r, want) {
+    if op == "<" | op == "<=" | op == ">" | op == ">=" | op == "==" | op == "!=" {
+        let (a, b) = pair(l, r, "")
+        if a != b { kfail(op + ": operand types differ (" + show(a) + " and " + show(b) + "); convert explicitly", e) }
+        if -has(ARITH, a) & -(a == "logic" & (op == "==" | op == "!=")) { kfail(op + " is not defined for " + show(a), e) }
+        return "logic"
+    }
+    if op == "&" | op == "|" {
+        let a = expr(l, "")
+        let b = expr(r, "")
+        if a == "logic" & b == "logic" { return "logic" }
+        let bit = "or"
+        if op == "&" { bit = "and" }
+        return kfail(op + " takes logic operands in a gpu kernel (for the bits of integers use bit_" + bit + ")", e)
+    }
+    if op == "+" | op == "-" | op == "*" | op == "/" {
+        let (a, b) = pair(l, r, want)
+        if a != b {
+            kfail(op + ": operand types differ (" + show(a) + " and " + show(b) + "); convert explicitly (int64(x), uint32(x), float32(x), ...)", e)
+        }
+        if -has(ARITH, a) {
+            let hint = ""
+            if is_int(a) { hint = " (narrow integers are for storage: convert to int32 / int64 first)" }
+            kfail(op + " is not defined for " + show(a) + hint, e)
+        }
+        if op == "/" & is_int(a) {
+            kfail("integer / is not defined in a gpu kernel (tern's / rounds to nearest): use floordiv(a, b) (floor) or quot(a, b) (toward zero, as C)", e)
+        }
+        return a
+    }
+    if op == "%" {
+        kfail("% is not defined in a gpu kernel (tern's % is balanced): use floormod(a, b) (the divisor's sign) or rem(a, b) (the dividend's, as C)", e)
+    }
+    if op == "<<" | op == ">>" {
+        let b = "shr"
+        if op == "<<" { b = "shl" }
+        kfail(op + " is a ternary shift in tern: in a gpu kernel use bit_" + b + "(x, k)", e)
+    }
+    return kfail("operator " + op + " is not supported in a gpu kernel", e)
+}
+
+fn nargs(name, args, n, pos, usage) {
+    if len(args) != n { kfail(format("{}{}: wrong number of arguments ({})", name, usage, len(args)), pos) }
+}
+
+# arguments of one type (literals adapt): their type
+fn same(name, args, want, pos, allowed) {
+    let ts: list[str] = []
+    for _ in args { push(ts, "") }
+    let anchor = -1
+    for i in 0..len(args) {
+        if anchor < 0 & -literalish(args[i]) { anchor = i }
+    }
+    let t = ""
+    if anchor >= 0 {
+        t = expr(args[anchor], want)
+        ts[anchor] = t
+    }
+    let base = want
+    if is_num(t) { base = t }
+    for i in 0..len(args) {
+        if i != anchor { ts[i] = expr(args[i], base) }
+    }
+    let differ = false
+    for x in ts {
+        if x != ts[0] { differ = true }
+    }
+    if differ {
+        let parts: list[str] = []
+        for x in ts { push(parts, show(x)) }
+        kfail(name + ": argument types differ (" + join(parts, ", ") + "); convert explicitly", pos)
+    }
+    if -has(allowed, ts[0]) { kfail(name + " is not defined for " + show(ts[0]), pos) }
+    return ts[0]
+}
+
+fn axis(name, args, pos) {
+    if len(args) == 0 { return 0 }
+    let ok = len(args) == 1
+    if ok { ok = nk[args[0]] == K_INT }
+    if ok { ok = iv[args[0]] >= 0 & iv[args[0]] <= 2 }
+    if -ok { kfail(name + "(axis): the axis is a literal 0, 1 or 2", pos) }
+    set_ty(args[0], "uint32")
+    return iv[args[0]]
+}
+
+fn call(e, name, args, want) {
+    let pos = e
+    for s in scopes {
+        if map_has(s, name) { kfail(ast.quote(name) + " is not a function", pos) }
+    }
+    if is_fn(name) {
+        if is_kernel(name) { kfail(name + " is a kernel: launch it from the host with launch(" + name + ", groups, ...)", pos) }
+        let pn = unwrap(map_get(fn_pnames, name))
+        let pt = unwrap(map_get(fn_ptypes, name))
+        if len(args) != len(pn) { kfail(format("{}() takes {} arguments, got {}", name, len(pn), len(args)), pos) }
+        let pairs: list[(str, str)] = []
+        for i in 0..len(args) {
+            let a = args[i]
+            let p = pn[i]
+            let t = pt[i]
+            if is_buf(t) & buf_space(t) == "device" & nk[a] == K_NAME { push(pairs, (p, sv[a])) }
+            if is_buf(t) | is_mat(t) {
+                let v = expr(a, "")
+                let ok = v == t
+                if is_buf(t) & is_buf(v) {
+                    if elem_of(v) == elem_of(t) & buf_space(v) == buf_space(t) { ok = true }
+                }
+                if -ok { kfail(name + "(): parameter " + p + " is " + show(t) + ", the argument is " + show(v), a) }
+                if is_buf(t) & nk[a] != K_NAME { kfail(name + "(): pass an array by its name", a) }
+                if is_buf(t) & has(ATOMICS, elem_of(t)) { set_add(written_of(cur[0]), sv[a]) }
+            } else {
+                let v = expr(a, t)
+                if v != t { kfail(name + "(): parameter " + p + " is " + show(t) + ", the argument is " + show(v) + "; convert explicitly", a) }
+            }
+        }
+        set_add(unwrap(map_get(fn_calls, cur[0])), name)
+        push(unwrap(map_get(fn_sites, cur[0])), (name, pairs))
+        let r = unwrap(map_get(fn_ret, name))
+        if r == "" { return "unit" }
+        return r
+    }
+    if -has(BUILTINS, name) { kfail(name + "() is not available in a gpu kernel", pos) }
+    if has(SIMD, name) { set_simd() }
+    if has(IDS, name) {
+        axis(name, args, pos)
+        return "uint32"
+    }
+    if name == "group_size" {
+        axis(name, args, pos)
+        if -is_kernel(cur[0]) { kfail("group_size() is only available in a kernel's body", pos) }
+        return "uint32"
+    }
+    if name == "local_index" | name == "lane_id" | name == "simd_id" | name == "mat_row" | name == "mat_col" {
+        nargs(name, args, 0, pos, "()")
+        return "uint32"
+    }
+    if is_num(name) {
+        nargs(name, args, 1, pos, "(x)")
+        let t = ""
+        if literalish(args[0]) {
+            let v = const_value(args[0])
+            let isf = has(FLOATS, name)
+            let same_ = isf == (v.kind == 2)
+            if same_ & -isf { same_ = fits(v.i, name) }
+            let w = ""
+            if same_ & has(ARITH, name) { w = name }
+            t = expr(args[0], w)
+        } else {
+            t = expr(args[0], "")
+        }
+        if -is_num(t) { kfail(name + "(x) converts numbers, got " + show(t), pos) }
+        return name
+    }
+    if name == "abs" {
+        nargs(name, args, 1, pos, "(x)")
+        return same(name, args, want, pos, ARITH)
+    }
+    if name == "min" | name == "max" {
+        nargs(name, args, 2, pos, "(a, b)")
+        return same(name, args, want, pos, ARITH)
+    }
+    if name == "clamp" {
+        nargs(name, args, 3, pos, "(x, lo, hi)")
+        return same(name, args, want, pos, ARITH)
+    }
+    if name == "select" {
+        nargs(name, args, 3, pos, "(cond, a, b)")
+        cond(args[0])
+        return same(name, args[1..3], want, pos, ["int64", "uint64", "int32", "uint32", "float32", "logic"])
+    }
+    if has(["floordiv", "floormod", "quot", "rem", "bit_and", "bit_or", "bit_xor"], name) {
+        nargs(name, args, 2, pos, "(a, b)")
+        return same(name, args, want, pos, ARITH_INTS)
+    }
+    if name == "bit_not" | name == "clz" {
+        nargs(name, args, 1, pos, "(x)")
+        return same(name, args, want, pos, ARITH_INTS)
+    }
+    if name == "bit_shl" | name == "bit_shr" {
+        nargs(name, args, 2, pos, "(x, k)")
+        let t = same(name, args[0..1], want, pos, ARITH_INTS)
+        let w = ""
+        if literalish(args[1]) { w = t }
+        let k = expr(args[1], w)
+        if -is_int(k) { kfail(name + ": the shift must be an integer, got " + show(k), args[1]) }
+        return t
+    }
+    if name == "sqrt" {
+        nargs(name, args, 1, pos, "(x)")
+        return same(name, args, want, pos, ["float32"])
+    }
+    if name == "barrier" | name == "simdgroup_barrier" {
+        nargs(name, args, 0, pos, "()")
+        map_set(fn_barrier, cur[0], true)
+        return "unit"
+    }
+    if name == "mulhi" {
+        nargs(name, args, 2, pos, "(a, b)")
+        return same(name, args, want, pos, ["int32", "uint32"])
+    }
+    if has(SIMD_RED, name) {
+        nargs(name, args, 1, pos, "(v)")
+        let ok = ["int64", "uint64", "int32", "uint32"]
+        if name == "simd_or" | name == "simd_and" { push(ok, "logic") }
+        return same(name, args, want, pos, ok)
+    }
+    if name == "simd_shuffle_xor" | name == "simd_shuffle" {
+        nargs(name, args, 2, pos, "(v, lane)")
+        let t = same(name, args[0..1], want, pos, ["int64", "uint64", "int32", "uint32", "float32", "logic"])
+        let k = expr(args[1], "uint32")
+        if k != "uint32" { kfail(name + ": the lane (mask) is a uint32, got " + show(k), args[1]) }
+        return t
+    }
+    if name == "simd_broadcast_first" {
+        nargs(name, args, 1, pos, "(v)")
+        return same(name, args, want, pos, ["int64", "uint64", "int32", "uint32", "float32", "logic"])
+    }
+    if name == "simd_is_first" {
+        nargs(name, args, 0, pos, "()")
+        return "logic"
+    }
+    if name == "simd_any" | name == "simd_all" {
+        nargs(name, args, 1, pos, "(c)")
+        cond(args[0])
+        return "logic"
+    }
+    if has(ATOMIC_ALL, name) {
+        if name == "atomic_load" {
+            nargs(name, args, 2, pos, "(array, i)")
+        } else {
+            nargs(name, args, 3, pos, "(array, i, v)")
+        }
+        let b = expr(args[0], "")
+        let ok = is_buf(b)
+        if ok { ok = has(ATOMICS, elem_of(b)) & nk[args[0]] == K_NAME }
+        if -ok {
+            kfail(name + ": the first argument must be an atomic array (buf[atomic_uint32], shared(\"atomic_uint32\", n), ...)", args[0])
+        }
+        index_type(args[1])
+        let et = "int32"
+        if elem_of(b) == "atomic_uint32" { et = "uint32" }
+        if name == "atomic_load" { return et }
+        let v = expr(args[2], et)
+        if v != et { kfail(name + ": the value must be " + et + ", got " + show(v), args[2]) }
+        set_add(written_of(cur[0]), sv[args[0]])
+        return "unit"
+    }
+    if name == "shared" | name == "local" | name == "mats" {
+        kfail(name + "(...) declares an array: let name = " + name + "(dtype, n) at the top level of a body", pos)
+    }
+    if name == "mat_zeros" {
+        nargs(name, args, 0, pos, "()")
+        return Mat("float32")
+    }
+    if name == "mat_load" | name == "mat_load_t" {
+        nargs(name, args, 3, pos, "(array, offset, stride)")
+        let b = expr(args[0], "")
+        let ok = is_buf(b)
+        if ok { ok = (buf_space(b) == "device" | buf_space(b) == "shared") & has(FLOATS, elem_of(b)) & nk[args[0]] == K_NAME }
+        if -ok { kfail(name + ": the array must be a buf / shared array of float16 or float32", args[0]) }
+        for a in args[1..3] {
+            if expr(a, "uint32") != "uint32" { kfail(name + ": offset and stride are uint32", a) }
+        }
+        return Mat(elem_of(b))
+    }
+    if name == "mat_mma" {
+        nargs(name, args, 3, pos, "(a, b, c)")
+        let ta = expr(args[0], "")
+        let tb = expr(args[1], "")
+        let tc = expr(args[2], "")
+        if -(is_mat(ta) & ta == tb & tc == Mat("float32")) {
+            kfail("mat_mma(a, b, c): a and b matrices of one type, c a mat[float32], got " + show(ta) + ", " + show(tb) + ", " + show(tc), pos)
+        }
+        return Mat("float32")
+    }
+    if name == "mat_elem" {
+        nargs(name, args, 2, pos, "(m, e)")
+        let t = expr(args[0], "")
+        if -is_mat(t) { kfail("mat_elem: the first argument is a matrix, got " + show(t), args[0]) }
+        let ok = nk[args[1]] == K_INT
+        if ok { ok = iv[args[1]] == 0 | iv[args[1]] == 1 }
+        if -ok { kfail("mat_elem(m, e): e is a literal 0 or 1 (the lane's two elements)", args[1]) }
+        set_ty(args[1], "uint32")
+        return elem_of(t)
+    }
+    if name == "mat_store" {
+        nargs(name, args, 4, pos, "(m, array, offset, stride)")
+        let t = expr(args[0], "")
+        let b = expr(args[1], "")
+        let ok = is_mat(t) & is_buf(b)
+        if ok { ok = (buf_space(b) == "device" | buf_space(b) == "shared") & elem_of(b) == elem_of(t) & nk[args[1]] == K_NAME }
+        if -ok { kfail("mat_store: a matrix into a buf / shared array of its element type, got " + show(t) + ", " + show(b), pos) }
+        for a in args[2..4] {
+            if expr(a, "uint32") != "uint32" { kfail("mat_store: offset and stride are uint32", a) }
+        }
+        if buf_space(b) == "device" { set_add(written_of(cur[0]), sv[args[1]]) }
+        return "unit"
+    }
+    return kfail(name + "() is not available in a gpu kernel", pos)
+}
+
+# ---------------------------------------------------------------- Metal Shading Language (gpuk_msl.Msl)
+
+let PRELUDE_LINES = [
+    "#include <metal_stdlib>",
+    "using namespace metal;",
+    "#pragma METAL fp math_mode(safe)",
+    "#pragma METAL fp contract(off)",
+    "#pragma clang diagnostic ignored \"-Wparentheses-equality\"",
+    "#pragma clang diagnostic ignored \"-Wunused-variable\"",
+    "#pragma clang diagnostic ignored \"-Wunused-parameter\"",
+    "",
+    "#define TERN_WRAP(T, U, W)                                                                   \\",
+    "    inline T w_add(T a, T b) { return as_type<T>(as_type<U>(a) + as_type<U>(b)); }          \\",
+    "    inline T w_sub(T a, T b) { return as_type<T>(as_type<U>(a) - as_type<U>(b)); }          \\",
+    "    inline T w_mul(T a, T b) { return as_type<T>(as_type<U>(a) * as_type<U>(b)); }          \\",
+    "    inline T w_neg(T a) { return as_type<T>(U(0) - as_type<U>(a)); }                        \\",
+    "    inline T w_abs(T a) { return a < 0 ? w_neg(a) : a; }                                    \\",
+    "    inline T w_shl(T a, ulong k) { return as_type<T>(as_type<U>(a) << U(k & (W - 1))); }    \\",
+    "    inline T w_shr(T a, ulong k) { return a >> T(k & (W - 1)); }                            \\",
+    "    inline T w_clz(T a) { return T(clz(as_type<U>(a))); }                                   \\",
+    "    inline T w_quot(T a, T b) { return b == 0 ? T(0) : b == -1 ? w_neg(a) : a / b; }         \\",
+    "    inline T w_rem(T a, T b) { return b == 0 || b == -1 ? T(0) : a - (a / b) * b; }         \\",
+    "    inline T w_floordiv(T a, T b) {                                                          \\",
+    "        if (b == 0) return 0;                                                                \\",
+    "        if (b == -1) return w_neg(a);                                                        \\",
+    "        T q = a / b;                                                                         \\",
+    "        return (a - q * b != 0 && ((a < 0) != (b < 0))) ? q - 1 : q;                        \\",
+    "    }                                                                                        \\",
+    "    inline T w_floormod(T a, T b) {                                                          \\",
+    "        if (b == 0 || b == -1) return 0;                                                     \\",
+    "        T r = a - (a / b) * b;                                                               \\",
+    "        return (r != 0 && ((r < 0) != (b < 0))) ? r + b : r;                                 \\",
+    "    }",
+    "#define TERN_UWRAP(U, W)                                                                     \\",
+    "    inline U w_add(U a, U b) { return a + b; }                                               \\",
+    "    inline U w_sub(U a, U b) { return a - b; }                                               \\",
+    "    inline U w_mul(U a, U b) { return a * b; }                                               \\",
+    "    inline U w_neg(U a) { return U(0) - a; }                                                 \\",
+    "    inline U w_abs(U a) { return a; }                                                        \\",
+    "    inline U w_shl(U a, ulong k) { return a << U(k & (W - 1)); }                             \\",
+    "    inline U w_shr(U a, ulong k) { return a >> U(k & (W - 1)); }                             \\",
+    "    inline U w_clz(U a) { return U(clz(a)); }                                                \\",
+    "    inline U w_floordiv(U a, U b) { return b ? a / b : U(0); }                               \\",
+    "    inline U w_floormod(U a, U b) { return b ? a - (a / b) * b : U(0); }                     \\",
+    "    inline U w_quot(U a, U b) { return b ? a / b : U(0); }                                   \\",
+    "    inline U w_rem(U a, U b) { return b ? a - (a / b) * b : U(0); }",
+    "TERN_WRAP(long, ulong, 64)",
+    "TERN_WRAP(int, uint, 32)",
+    "TERN_UWRAP(ulong, 64)",
+    "TERN_UWRAP(uint, 32)",
+    "",
+    "// 64-bit simdgroup operations as 32-bit shuffles (every lane of the simdgroup active)",
+    "inline ulong w_shfl_xor(ulong v, ushort m) {",
+    "    uint2 p = as_type<uint2>(v);",
+    "    return as_type<ulong>(uint2(simd_shuffle_xor(p.x, m), simd_shuffle_xor(p.y, m)));",
+    "}",
+    "inline long w_shfl_xor(long v, ushort m) { return as_type<long>(w_shfl_xor(as_type<ulong>(v), m)); }",
+    "inline ulong w_shfl(ulong v, ushort l) {",
+    "    uint2 p = as_type<uint2>(v);",
+    "    return as_type<ulong>(uint2(simd_shuffle(p.x, l), simd_shuffle(p.y, l)));",
+    "}",
+    "inline long w_shfl(long v, ushort l) { return as_type<long>(w_shfl(as_type<ulong>(v), l)); }",
+    "inline ulong w_bfirst(ulong v) {",
+    "    uint2 p = as_type<uint2>(v);",
+    "    return as_type<ulong>(uint2(simd_broadcast_first(p.x), simd_broadcast_first(p.y)));",
+    "}",
+    "inline long w_bfirst(long v) { return as_type<long>(w_bfirst(as_type<ulong>(v))); }",
+    "#define TERN_SG64(T)                                                                          \\",
+    "    inline T w_sg_sum(T v) { for (ushort m = 16; m > 0; m >>= 1) v = w_add(v, w_shfl_xor(v, m)); return v; } \\",
+    "    inline T w_sg_max(T v) { for (ushort m = 16; m > 0; m >>= 1) v = max(v, w_shfl_xor(v, m)); return v; }   \\",
+    "    inline T w_sg_min(T v) { for (ushort m = 16; m > 0; m >>= 1) v = min(v, w_shfl_xor(v, m)); return v; }   \\",
+    "    inline T w_sg_or(T v) { for (ushort m = 16; m > 0; m >>= 1) v = v | w_shfl_xor(v, m); return v; }        \\",
+    "    inline T w_sg_and(T v) { for (ushort m = 16; m > 0; m >>= 1) v = v & w_shfl_xor(v, m); return v; }       \\",
+    "    inline T w_sg_xor(T v) { for (ushort m = 16; m > 0; m >>= 1) v = v ^ w_shfl_xor(v, m); return v; }",
+    "TERN_SG64(long)",
+    "TERN_SG64(ulong)",
+    "",
+    "// the lane's elements of an 8 x 8 simdgroup matrix: row, and the first of two columns",
+    "inline uint w_mat_row(uint lane) { return ((lane / 4) & 4) + (lane / 2) % 4; }",
+    "inline uint w_mat_col(uint lane) { return ((lane / 4) & 2) * 2 + (lane % 2) * 2; }",
+    "",
+    "struct tern_ids { uint3 gid, lid, tgid, ngroups; uint lindex, lane, sg; };",
+    "",
+]
+
+fn mat_t(e) {
+    if e == "float16" { return "simdgroup_half8x8" }
+    return "simdgroup_float8x8"
+}
+
+fn ctype(t) {
+    if is_mat(t) { return mat_t(elem_of(t)) }
+    return msl_t(t)
+}
+
+# floor(a / b) of ints, b > 0
+fn fdiv(a, b) {
+    let q = a / b
+    if q * b > a { return q - 1 }
+    return q
+}
+
+# the IEEE float32 bits of a float (rounded to nearest even, as struct.pack("<f", v))
+fn f32_bits(x) {
+    let neg = x < 0.0
+    if x == 0.0 { neg = 1.0 / x < 0.0 }
+    let sign = 0
+    if neg { sign = pow2(31) }
+    let a = x
+    if neg { a = -x }
+    if a == 0.0 { return sign }
+    if a != a { return 2143289344 }  # NaN
+    let two52 = 4503599627370496.0
+    let two53 = 9007199254740992.0
+    if a - a != 0.0 { return sign + 2139095040 }  # inf
+    let e = 0
+    while a >= two53 {
+        a = a / 2.0
+        e = e + 1
+    }
+    while a < two52 {
+        a = a * 2.0
+        e = e - 1
+    }
+    let m = int(a)  # value = m * 2^e, 2^52 <= m < 2^53
+    let exp = e + 52 + 127  # the biased exponent of a normal float32
+    if exp >= 255 { return sign + 2139095040 }
+    let s = 29
+    if exp <= 0 { s = 29 + 1 - exp }  # subnormal: fewer mantissa bits
+    let mm = 0
+    if s < 60 {
+        let p = pow2(s)
+        let q = fdiv(m, p)
+        let r = m - q * p
+        let half = p / 2
+        if r > half | (r == half & q % 2 != 0) { q = q + 1 }
+        mm = q
+    }
+    if exp <= 0 { return sign + mm }  # (2^23 rounds up into the smallest normal: the same bits)
+    if mm == pow2(24) {
+        mm = pow2(23)
+        exp = exp + 1
+        if exp >= 255 { return sign + 2139095040 }
+    }
+    return sign + exp * pow2(23) + (mm - pow2(23))
+}
+
+fn literal(v, t) {
+    if has(FLOATS, t) {
+        let bits = f32_bits(cv_float(v))
+        if t == "float32" { return format("as_type<float>({}u)", bits) }
+        return format("half(as_type<float>({}u))", bits)
+    }
+    if t == "logic" {
+        if v.i != 0 { return "true" }
+        return "false"
+    }
+    let i = index_of(INTS, t)
+    if INT_W[i] == 64 {
+        if t[0] != 117 { return format("{}({}L)", msl_t(t), v.i) }
+        return format("{}UL", v.i)
+    }
+    return format("{}({})", msl_t(t), v.i)
+}
+
+fn cvi(i) { return CV { kind: 1, i: i, f: 0.0 } }
+
+fn ident(name) {
+    let out: list[str] = []
+    let b = str_bytes(name)
+    for i in 0..len(b) {
+        let c = b[i]
+        if (c >= 48 & c <= 57) | (c >= 65 & c <= 90) | (c >= 97 & c <= 122) {
+            push(out, name[i..i + 1])
+        } else {
+            push(out, "_")
+        }
+    }
+    return join(out, "")
+}
+
+type MB = { v: str, t: str }
+let m_n = [0]
+let m_out: list[str] = []
+let m_depth = [0]
+let m_scopes: list[map[str, MB]] = []
+let m_fn = [""]
+
+fn fresh(p) {
+    m_n[0] = m_n[0] + 1
+    return format("{}{}", p, m_n[0])
+}
+
+fn mline(s) {
+    let pad = ""
+    for _ in 0..m_depth[0] { pad = pad + "    " }
+    push(m_out, pad + s)
+}
+
+fn mlookup(name) {
+    let j = len(m_scopes) - 1
+    while j >= 0 {
+        match map_get(m_scopes[j], name) {
+            Some(b) => { return b }
+            None => ()
+        }
+        j = j - 1
+    }
+    return panic("gpuk: no " + name)
+}
+
+fn mset(name, v, t) { map_set(m_scopes[len(m_scopes) - 1], name, MB { v: v, t: t }) }
+
+# the MSL of the program checked by check: every gpu fn and kernel, callees first; kernels named prefix + name
+fn source(prefix) {
+    m_n[0] = 0
+    let out = [join(PRELUDE_LINES, "\n")]
+    for name in order { push(out, function(name, prefix)) }
+    return join(out, "\n")
+}
+
+fn function(name, prefix) {
+    m_fn[0] = name
+    m_out = []
+    m_depth[0] = 1
+    m_scopes = [map_new()]
+    let head: list[str] = []
+    let f = unwrap(map_get(fn_node, name))
+    let pn = unwrap(map_get(fn_pnames, name))
+    let pt = unwrap(map_get(fn_ptypes, name))
+    let written = written_of(name)
+    let ret = unwrap(map_get(fn_ret, name))
+    if is_kernel(name) {
+        let kname = prefix + ident(name)
+        let params: list[str] = []
+        let structs: list[list[str]] = []
+        let buf = 0
+        let run = -1
+        for i in 0..len(pn) {
+            let p = pn[i]
+            let t = pt[i]
+            if is_buf(t) {
+                run = -1
+                let q = "const "
+                if set_has(written, p) | has(ATOMICS, elem_of(t)) { q = "" }
+                push(params, format("device {}{} *b_{} [[buffer({})]]", q, msl_t(elem_of(t)), ident(p), buf))
+                mset(p, "b_" + ident(p), t)
+                buf = buf + 1
+            } else {
+                if run < 0 {
+                    run = len(structs)
+                    let none: list[str] = []
+                    push(structs, none)
+                    push(params, format("constant {}_p{} &P{} [[buffer({})]]", kname, run, run, buf))
+                    buf = buf + 1
+                }
+                push(structs[run], format("    {} {};", msl_t(t), ident(p)))
+                mset(p, format("P{}.{}", run, ident(p)), t)
+            }
+        }
+        for k in 0..len(structs) {
+            push(head, format("struct {}_p{} {{", kname, k))
+            for l in structs[k] { push(head, l) }
+            push(head, "};")
+        }
+        for l in ["uint3 _gid [[thread_position_in_grid]]", "uint3 _lid [[thread_position_in_threadgroup]]",
+                  "uint3 _tgid [[threadgroup_position_in_grid]]", "uint3 _ng [[threadgroups_per_grid]]",
+                  "uint _li [[thread_index_in_threadgroup]]", "uint _lane [[thread_index_in_simdgroup]]",
+                  "uint _sg [[simdgroup_index_in_threadgroup]]"] {
+            push(params, l)
+        }
+        let g = unwrap(map_get(fn_group, name))
+        push(head, format("[[max_total_threads_per_threadgroup({})]]", g[0] * g[1] * g[2]))
+        push(head, "kernel void " + kname + "(" + join(params, ",\n        ") + ") {")
+        mline("const tern_ids I = {_gid, _lid, _tgid, _ng, _li, _lane, _sg};")
+    } else {
+        let params: list[str] = []
+        for i in 0..len(pn) {
+            let p = pn[i]
+            let t = pt[i]
+            let v = "a_" + ident(p)
+            mset(p, v, t)
+            if is_buf(t) {
+                let sp = buf_space(t)
+                let q = "thread"
+                if sp == "device" {
+                    q = "device const"
+                    if has(ATOMICS, elem_of(t)) | set_has(written, p) { q = "device" }
+                } else if sp == "shared" {
+                    q = "threadgroup"
+                }
+                let et = msl_t(elem_of(t))
+                if sp == "mats" { et = mat_t(elem_of(t)) }
+                push(params, q + " " + et + " *" + v)
+            } else {
+                push(params, ctype(t) + " " + v)
+            }
+        }
+        push(params, "thread const tern_ids &I")
+        let rt = "void"
+        if ret != "" { rt = ctype(ret) }
+        push(head, "inline " + rt + " f_" + ident(name) + "(" + join(params, ", ") + ") {")
+    }
+    mblock(kids[kids[f][0]])
+    if -is_kernel(name) & ret != "" {
+        if is_mat(ret) {
+            mline("return make_filled_simdgroup_matrix<float, 8, 8>(0.0f);")
+        } else {
+            mline("return " + literal(cvi(0), ret) + ";")
+        }
+    }
+    let all: list[str] = []
+    for l in head { push(all, l) }
+    for l in m_out { push(all, l) }
+    push(all, "}")
+    push(all, "")
+    return join(all, "\n")
+}
+
+fn mblock(stmts) {
+    push(m_scopes, map_new())
+    for s in stmts { mstmt(s) }
+    pop(m_scopes)
+}
+
+fn mnested(stmts) {
+    m_depth[0] = m_depth[0] + 1
+    mblock(stmts)
+    m_depth[0] = m_depth[0] - 1
+}
+
+fn else_stmts(n) {
+    if nk[n] == K_BLOCK { return kids[n] }
+    return [n]
+}
+
+fn mstmt(s) {
+    let k = nk[s]
+    let ks = kids[s]
+    if k == K_LET {
+        let name = sv[s]
+        let t = unwrap(map_get(vars, s))
+        let v = fresh("v") + "_" + ident(name)
+        if map_has(arrays, ks[0]) {
+            let n = unwrap(map_get(arrays, ks[0]))
+            let sp = buf_space(t)
+            let e = elem_of(t)
+            if sp == "shared" {
+                mline(format("threadgroup {} {}[{}];", msl_t(e), v, n))
+            } else if sp == "local" {
+                mline(format("{} {}[{}] = {{}};", msl_t(e), v, n))
+            } else {
+                mline(format("{} {}[{}];", mat_t(e), v, n))
+                let kk = fresh("k")
+                mline(format("for (uint {} = 0; {} < {}; {}++) {}[{}] = make_filled_simdgroup_matrix<{}, 8, 8>(0);", kk, kk, n, kk, v, kk, msl_t(e)))
+            }
+        } else {
+            let x = mexpr(ks[0])
+            mline(ctype(t) + " " + v + " = " + x + ";")
+        }
+        mset(name, v, t)
+    } else if k == K_ASSIGN {
+        let b = mlookup(sv[s])
+        mline(b.v + " = " + mexpr(ks[0]) + ";")
+    } else if k == K_SETINDEX {
+        let a = mlookup(sv[ks[0]]).v
+        let i = mexpr(ks[1])
+        let x = mexpr(ks[2])
+        mline(a + "[" + i + "] = " + x + ";")
+    } else if k == K_IF {
+        let c = mexpr(ks[0])
+        mline("if (" + c + ") {")
+        mnested(kids[ks[1]])
+        if ks[2] >= 0 {
+            mline("} else {")
+            mnested(else_stmts(ks[2]))
+        }
+        mline("}")
+    } else if k == K_WHILE {
+        mline("while (true) {")
+        m_depth[0] = m_depth[0] + 1
+        let c = mexpr(ks[0])
+        mline("if (!(" + c + ")) break;")
+        mblock(kids[ks[1]])
+        m_depth[0] = m_depth[0] - 1
+        mline("}")
+    } else if k == K_FOR {
+        let t = unwrap(map_get(vars, s))
+        let lo = ks[0]
+        let hi = ks[1]
+        let lo_ = mexpr(lo)
+        let hi_ = mexpr(hi)
+        let kk = fresh("i")
+        let h = fresh("hi")
+        mline("const " + msl_t(t) + " " + h + " = " + hi_ + ";")
+        let lv = cv_none()
+        if literalish(lo) { lv = const_value(lo) }
+        if lv.kind == 0 & nk[lo] == K_CALL & len(kids[lo]) == 2 {  # uint32(0)
+            if literalish(kids[lo][1]) { lv = const_value(kids[lo][1]) }
+        }
+        let hv = cv_none()
+        if literalish(hi) { hv = const_value(hi) }
+        if lv.kind != 0 & hv.kind != 0 {
+            let unroll = false
+            if lv.kind == 1 & hv.kind == 1 {
+                unroll = 0 < hv.i - lv.i & hv.i - lv.i <= 64
+            } else {
+                let d = cv_float(hv) - cv_float(lv)
+                unroll = 0.0 < d & d <= 64.0
+            }
+            if unroll { mline("_Pragma(\"unroll\")") }
+        }
+        mline(format("for ({} {} = {}; {} < {}; {} = {} + {}) {{", msl_t(t), kk, lo_, kk, h, kk, kk, literal(cvi(1), t)))
+        let sc = map_new()
+        map_set(sc, sv[s], MB { v: kk, t: t })
+        push(m_scopes, sc)
+        mnested(kids[ks[2]])
+        pop(m_scopes)
+        mline("}")
+    } else if k == K_BREAK {
+        mline("break;")
+    } else if k == K_CONTINUE {
+        mline("continue;")
+    } else if k == K_BLOCK {
+        mline("{")
+        mnested(ks)
+        mline("}")
+    } else if k == K_RETURN {
+        if ks[0] < 0 {
+            mline("return;")
+        } else {
+            mline("return " + mexpr(ks[0]) + ";")
+        }
+    } else {
+        let x = mexpr(s)
+        if x != "" { mline("(void)(" + x + ");") }
+    }
+}
+
+fn tmp(t, code) {
+    let v = fresh("t")
+    mline("const " + ctype(t) + " " + v + " = " + code + ";")
+    return v
+}
+
+fn mexpr(e) {
+    let t = ty_of(e)
+    if literalish(e) { return literal(const_value(e), t) }
+    let k = nk[e]
+    let ks = kids[e]
+    if k == K_LOGIC {
+        if iv[e] > 0 { return "true" }
+        return "false"
+    }
+    if k == K_NAME { return mlookup(sv[e]).v }
+    if k == K_UNARY {
+        let x = mexpr(ks[0])
+        if t == "logic" { return "(!" + x + ")" }
+        if is_int(t) { return "w_neg(" + x + ")" }
+        return "(-" + x + ")"
+    }
+    if k == K_BINARY {
+        let op = sv[e]
+        let a = mexpr(ks[0])
+        let b = mexpr(ks[1])
+        let lt = ty_of(ks[0])
+        if op == "&" | op == "|" { return "bool(int(" + a + ") " + op + " int(" + b + "))" }
+        if has(["<", "<=", ">", ">=", "==", "!="], op) { return "(" + a + " " + op + " " + b + ")" }
+        if is_int(lt) {
+            let f = "w_mul"
+            if op == "+" { f = "w_add" }
+            if op == "-" { f = "w_sub" }
+            return f + "(" + a + ", " + b + ")"
+        }
+        return "(" + a + " " + op + " " + b + ")"
+    }
+    if k == K_INDEX {
+        let a = mlookup(sv[ks[0]]).v
+        return a + "[" + mexpr(ks[1]) + "]"
+    }
+    return mcall(e, sv[ks[0]], ks[1..len(ks)], t)
+}
+
+fn mcall(e, name, args, t) {
+    if is_fn(name) {
+        let xs: list[str] = []
+        for a in args {
+            if is_buf(ty_of(a)) {
+                push(xs, mlookup(sv[a]).v)
+            } else {
+                push(xs, mexpr(a))
+            }
+        }
+        push(xs, "I")
+        let code = "f_" + ident(name) + "(" + join(xs, ", ") + ")"
+        if t == "unit" {
+            mline(code + ";")
+            return ""
+        }
+        return tmp(t, code)
+    }
+    let ax = 0
+    if len(args) > 0 & (has(IDS, name) | name == "group_size") { ax = iv[args[0]] }
+    let xyz = "xyz"[ax..ax + 1]
+    if has(IDS, name) { return "I." + IDS_FIELD[index_of(IDS, name)] + "." + xyz }
+    if name == "group_size" { return format("{}u", unwrap(map_get(fn_group, m_fn[0]))[ax]) }
+    if name == "local_index" { return "I.lindex" }
+    if name == "lane_id" { return "I.lane" }
+    if name == "simd_id" { return "I.sg" }
+    if name == "mat_row" { return "w_mat_row(I.lane)" }
+    if name == "mat_col" { return "w_mat_col(I.lane)" }
+    if name == "barrier" {
+        mline("threadgroup_barrier(mem_flags::mem_threadgroup);")
+        return ""
+    }
+    if name == "simdgroup_barrier" {
+        mline("simdgroup_barrier(mem_flags::mem_threadgroup);")
+        return ""
+    }
+    if name == "atomic_store" {
+        let a = mlookup(sv[args[0]]).v
+        let i = mexpr(args[1])
+        let v = mexpr(args[2])
+        mline("atomic_store_explicit(&" + a + "[" + i + "], " + v + ", memory_order_relaxed);")
+        return ""
+    }
+    if name == "atomic_load" {
+        let a = mlookup(sv[args[0]]).v
+        let i = mexpr(args[1])
+        return tmp(t, "atomic_load_explicit(&" + a + "[" + i + "], memory_order_relaxed)")
+    }
+    if has(ATOMIC_OPS, name) {
+        let a = mlookup(sv[args[0]]).v
+        let i = mexpr(args[1])
+        let v = mexpr(args[2])
+        let op = split(name, "_")[1]
+        mline("atomic_fetch_" + op + "_explicit(&" + a + "[" + i + "], " + v + ", memory_order_relaxed);")
+        return ""
+    }
+    if name == "mat_load" | name == "mat_load_t" {
+        let a = mlookup(sv[args[0]]).v
+        let o = mexpr(args[1])
+        let st = mexpr(args[2])
+        let v = fresh("t")
+        mline(ctype(t) + " " + v + ";")
+        let tr = ""
+        if name == "mat_load_t" { tr = ", ulong2(0, 0), true" }
+        mline("simdgroup_load(" + v + ", " + a + " + " + o + ", " + st + tr + ");")
+        return v
+    }
+    if name == "mat_store" {
+        let c = mexpr(args[0])
+        let a = mlookup(sv[args[1]]).v
+        let o = mexpr(args[2])
+        let st = mexpr(args[3])
+        mline("simdgroup_store(" + c + ", " + a + " + " + o + ", " + st + ");")
+        return ""
+    }
+    if name == "mat_zeros" { return tmp(t, "make_filled_simdgroup_matrix<float, 8, 8>(0.0f)") }
+    if name == "mat_elem" {
+        let c = mexpr(args[0])
+        return tmp(t, format("{}.thread_elements()[{}]", c, iv[args[1]]))
+    }
+    if name == "mat_mma" {
+        let a = mexpr(args[0])
+        let b = mexpr(args[1])
+        let c = mexpr(args[2])
+        let v = fresh("t")
+        mline(ctype(t) + " " + v + ";")
+        mline("simdgroup_multiply_accumulate(" + v + ", " + a + ", " + b + ", " + c + ");")
+        return v
+    }
+    let xs: list[str] = []
+    for a in args { push(xs, mexpr(a)) }
+    if is_num(name) {
+        let src = ty_of(args[0])
+        if name == "float16" & is_int(src) { return "half(float(" + xs[0] + "))" }
+        return msl_t(name) + "(" + xs[0] + ")"
+    }
+    let it = is_int(t)
+    if name == "abs" {
+        if it { return "w_abs(" + xs[0] + ")" }
+        return "fabs(" + xs[0] + ")"
+    }
+    if name == "min" | name == "max" {
+        if it { return name + "(" + xs[0] + ", " + xs[1] + ")" }
+        return "f" + name + "(" + xs[0] + ", " + xs[1] + ")"
+    }
+    if name == "clamp" {
+        if it { return "min(max(" + xs[0] + ", " + xs[1] + "), " + xs[2] + ")" }
+        return "fmin(fmax(" + xs[0] + ", " + xs[1] + "), " + xs[2] + ")"
+    }
+    if name == "select" { return "(" + xs[0] + " ? " + xs[1] + " : " + xs[2] + ")" }
+    if has(["floordiv", "floormod", "quot", "rem"], name) { return "w_" + name + "(" + xs[0] + ", " + xs[1] + ")" }
+    if name == "bit_and" { return "(" + xs[0] + " & " + xs[1] + ")" }
+    if name == "bit_or" { return "(" + xs[0] + " | " + xs[1] + ")" }
+    if name == "bit_xor" { return "(" + xs[0] + " ^ " + xs[1] + ")" }
+    if name == "bit_not" { return "(~" + xs[0] + ")" }
+    if name == "bit_shl" | name == "bit_shr" { return "w_" + name[4..len(name)] + "(" + xs[0] + ", ulong(" + xs[1] + "))" }
+    if name == "clz" { return "w_clz(" + xs[0] + ")" }
+    if name == "mulhi" { return "mulhi(" + xs[0] + ", " + xs[1] + ")" }
+    if name == "sqrt" { return tmp(t, "precise::sqrt(" + xs[0] + ")") }
+    let wide = t == "int64" | t == "uint64"
+    if has(SIMD_RED, name) {
+        let op = name[5..len(name)]
+        if t == "logic" {
+            let w = "all"
+            if op == "or" { w = "any" }
+            return tmp(t, "simd_" + w + "(" + xs[0] + ")")
+        }
+        if wide { return tmp(t, "w_sg_" + op + "(" + xs[0] + ")") }
+        return tmp(t, name + "(" + xs[0] + ")")
+    }
+    if name == "simd_shuffle_xor" {
+        if wide { return tmp(t, "w_shfl_xor(" + xs[0] + ", ushort(" + xs[1] + "))") }
+        return tmp(t, "simd_shuffle_xor(" + xs[0] + ", ushort(" + xs[1] + "))")
+    }
+    if name == "simd_shuffle" {
+        if wide { return tmp(t, "w_shfl(" + xs[0] + ", ushort(" + xs[1] + "))") }
+        return tmp(t, "simd_shuffle(" + xs[0] + ", ushort(" + xs[1] + "))")
+    }
+    if name == "simd_broadcast_first" {
+        if wide { return tmp(t, "w_bfirst(" + xs[0] + ")") }
+        return tmp(t, "simd_broadcast_first(" + xs[0] + ")")
+    }
+    if name == "simd_is_first" { return tmp(t, "simd_is_first()") }
+    if name == "simd_any" | name == "simd_all" { return tmp(t, name + "(" + xs[0] + ")") }
+    return ast.fail("gpu kernel: cannot translate " + name + "()", e)
+}
