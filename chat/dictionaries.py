@@ -1314,10 +1314,10 @@ def text_windows(ids, n, T):
 
 
 def corpus_windows(corpus, n, T, seed=0, split="valid"):
-    """n random windows of T tokens of a prepared corpus (phase0/data.py's layout: data/ for tinystories, else
-    data/<corpus>/; uint16 {split}.bin). phase0.data itself imports MLX, so its layout is read here."""
-    from ternary.paths import ROOT
-    d = ROOT / "data" if corpus == "tinystories" else ROOT / "data" / corpus
+    """n random windows of T tokens of a prepared corpus (ternary/corpus.py's layout: data/ for tinystories, else
+    data/<corpus>/; uint16 {split}.bin)."""
+    from ternary.corpus import corpus_dir
+    d = corpus_dir(corpus)
     f = d / f"{split}.bin"
     if not f.exists():
         raise SystemExit(f"corpus {corpus!r}: {f} missing (prepare it: phase0/data.py, phase0/web_data.py)")

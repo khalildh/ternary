@@ -1,13 +1,15 @@
-"""Training corpora (phase0/data.py corpus_dir / set_corpus, phase0/web_data.py build): a corpus directory from
+"""Training corpora (ternary/corpus.py corpus_dir / set_corpus, phase0/web_data.py build): a corpus directory from
 document batches, without the network (the download and parquet reading are the only untested parts)."""
 
 import json
 
 import numpy as np
 import pytest
+from tokenizers import Tokenizer
 
 import phase0.data as D
 from phase0 import web_data as W
+from ternary import corpus as C
 
 DOCS = [f"Document {i}: the {w} river flows {i % 7} miles to the sea, past {i * 3} houses."
         for i, w in enumerate(["long", "wide", "cold", "slow"] * 60)]
@@ -19,8 +21,8 @@ def batches(docs, size=16):
 
 @pytest.fixture
 def data_dir(tmp_path, monkeypatch):
-    monkeypatch.setattr(D, "DATA_DIR", tmp_path)
-    monkeypatch.setattr(D, "CORPUS", "tinystories")
+    monkeypatch.setattr(C, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(C, "CORPUS", "tinystories")
     monkeypatch.delenv("TERN_CORPUS", raising=False)
     return tmp_path
 
@@ -33,8 +35,8 @@ def test_build_corpus(data_dir):
     out = data_dir / "web"
     n_train, n_valid = W.build(out, batches(DOCS[:200]), batches(DOCS[200:]), vocab_size=400, tokens=3000,
                                valid_tokens=10 ** 6, tokenizer_bytes=4000)
-    tok = D.Tokenizer.from_file(str(out / "tokenizer.json"))
-    assert tok.get_vocab_size() == 400 and tok.token_to_id(D.EOT) == 0
+    tok = Tokenizer.from_file(str(out / "tokenizer.json"))
+    assert tok.get_vocab_size() == 400 and tok.token_to_id(C.EOT) == 0
     train = np.fromfile(out / "train.bin", dtype=np.uint16)
     valid = np.fromfile(out / "valid.bin", dtype=np.uint16)
     assert (len(train), len(valid)) == (n_train, n_valid) and n_train == 3000   # cut at --tokens
@@ -42,10 +44,10 @@ def test_build_corpus(data_dir):
     assert valid.tolist() == want                                               # all of it: docs, <|endoftext|>
     assert tok.decode(train[:len(tok.encode(DOCS[0]).ids)].tolist()) == DOCS[0]
 
-    assert D.set_corpus("web") == "web" and D.CORPUS == "web"
-    assert D.vocab_size() == 400 and D.tokenizer_path() == out / "tokenizer.json"
-    assert D.TokenStream("valid").tokens.tolist() == want
-    x, y = D.TokenStream("train").sample(np.random.default_rng(0), 4, 32)
+    assert C.set_corpus("web") == "web" and C.CORPUS == "web" and D.CORPUS == "web"  # (the phase0.data shim follows)
+    assert C.vocab_size() == 400 and C.tokenizer_path() == out / "tokenizer.json"
+    assert C.TokenStream("valid").tokens.tolist() == want
+    x, y = C.TokenStream("train").sample(np.random.default_rng(0), 4, 32)
     assert x.shape == y.shape == (4, 32) and int(x.max()) < 400
 
 
@@ -63,8 +65,8 @@ def test_vocab_limit(data_dir):
 
 def test_missing_corpus(data_dir):
     with pytest.raises(SystemExit, match=r"'nope': tokenizer.json, train.bin, valid.bin missing .*phase0.web_data nope"):
-        D.set_corpus("nope")
-    assert D.CORPUS == "tinystories" and D.corpus_dir() == data_dir and D.corpus_dir("web") == data_dir / "web"
+        C.set_corpus("nope")
+    assert C.CORPUS == "tinystories" and C.corpus_dir() == data_dir and C.corpus_dir("web") == data_dir / "web"
 
 
 @pytest.mark.skipif(not W.native_ok(), reason="the tern compiler targets ARM64 macOS")
