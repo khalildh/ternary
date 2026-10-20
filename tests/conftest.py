@@ -28,6 +28,9 @@ TERN_NO_GPU=1 keeps the run off the GPU, for when other jobs need it: compiled p
 Metal skip), MLX can't be imported (tests/nogpu/mlx), and a test or test file that fails only for that (a
 "TERN_NO_GPU", "no Metal device" or "no Metal GPU available" error) is reported as skipped.
 
+On Linux, MLX (Apple's, for the GPU of a Mac) is never run: it can't be imported there either (tests/nogpu/mlx), and
+a test or test file that fails only for that is reported as skipped. Everything else runs.
+
 Tests marked `real_checkpoint` load a trained model from runs/ (the d768 hybrid, the BitNet run): minutes each,
 mostly on the GPU, and far longer under TERN_GC_STRESS. They are skipped unless TERN_REAL_CKPT=1
 (scripts/check.py --real-ckpt).
@@ -47,7 +50,9 @@ os.environ.setdefault("TERN_SEED", "0")
 
 NO_GPU = os.environ.get("TERN_NO_GPU") == "1"
 NO_GPU_ERRORS = ("TERN_NO_GPU", "no Metal device", "no Metal GPU available")
-if NO_GPU:
+LINUX = sys.platform.startswith("linux")
+NO_MLX_ERROR = "MLX is disabled"  # (tests/nogpu/mlx's ImportError)
+if NO_GPU or LINUX:
     _stubs = str(Path(__file__).resolve().with_name("nogpu"))
     sys.path.insert(0, _stubs)
     os.environ["PYTHONPATH"] = os.pathsep.join([_stubs, *filter(None, [os.environ.get("PYTHONPATH")])])
@@ -192,22 +197,31 @@ def pytest_collection_modifyitems(config, items):
         items[:] = keep
 
 
-# --- TERN_NO_GPU=1: what fails only for want of the GPU is skipped --------------------------------------------------
+# --- TERN_NO_GPU=1, and MLX on Linux: what fails only for want of the GPU / MLX is skipped ------------------------
 
-def _needs_gpu(rep):
-    return NO_GPU and rep.failed and any(e in str(rep.longrepr) for e in NO_GPU_ERRORS)
+def _skip_reason(rep):
+    """Why a failed report is a skip instead (None: it is a failure)."""
+    if not rep.failed:
+        return None
+    text = str(rep.longrepr)
+    if NO_GPU and any(e in text for e in NO_GPU_ERRORS):
+        return "Skipped: needs the GPU (TERN_NO_GPU=1)"
+    if LINUX and NO_MLX_ERROR in text:
+        return "Skipped: needs MLX (macOS only)"
+    return None
 
 
 @pytest.hookimpl(hookwrapper=True)
 def pytest_make_collect_report(collector):
     rep = (yield).get_result()
-    if _needs_gpu(rep):
-        rep.outcome, rep.longrepr = "skipped", (str(collector.path), 0, "Skipped: needs the GPU (TERN_NO_GPU=1)")
+    why = _skip_reason(rep)
+    if why:
+        rep.outcome, rep.longrepr = "skipped", (str(collector.path), 0, why)
 
 
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_makereport(item, call):
     rep = (yield).get_result()
-    if _needs_gpu(rep):
-        rep.outcome, rep.longrepr = "skipped", (str(item.path), item.location[1] or 0,
-                                                "Skipped: needs the GPU (TERN_NO_GPU=1)")
+    why = _skip_reason(rep)
+    if why:
+        rep.outcome, rep.longrepr = "skipped", (str(item.path), item.location[1] or 0, why)

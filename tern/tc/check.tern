@@ -3831,6 +3831,9 @@ fn resolve_c(d, lib, framework) {
         names = [lib]
     } else if lib != "" {
         names = [format("lib{}.dylib", lib), lib + ".dylib", format("{}.framework/{}", lib, lib), format("lib{}.so", lib), lib]
+        # (Linux: ffi.py takes the soname from ctypes.util.find_library, e.g. libm.so.6; libm.so exists only with
+        # the development package)
+        for v in 0..10 { push(names, format("lib{}.so.{}", lib, v)) }
     }
     for n in names {
         let h = clib.library(n)

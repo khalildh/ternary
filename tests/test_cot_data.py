@@ -44,7 +44,10 @@ def test_word_and_cmp_answers():
 
 def test_encoding_and_parse():
     from tokenizers import Tokenizer
-    tok = Tokenizer.from_file(str(CD.DATA / "mix" / "tokenizer.json"))
+    path = CD.DATA / "mix" / "tokenizer.json"
+    if not path.exists():
+        pytest.skip("no data/mix/tokenizer.json")
+    tok = Tokenizer.from_file(str(path))
     kind, q, t, ans = next(CD.problems(1, 0))
     ids = CD.encode_conv(tok, CD.conversation(q, t, ans))
     assert ids[0] == 2 and ids[-1] == 0 and 3 in ids and 5 in ids and 6 in ids
