@@ -673,7 +673,9 @@ print("héllo"[0..2])
 ## 11. Strings
 
 Immutable UTF-8; lengths, indices and offsets count **bytes** (`len("é") == 2`). Compiled
-strings are NUL-terminated, so they cannot contain NUL bytes.
+strings are NUL-terminated, so they cannot contain NUL bytes. They store no length, but the
+runtime remembers the lengths of recently used long strings, so `len(s)`, `s[i]`, `s[a..b]` and
+`substr` on one string in a loop cost O(1) (plus the bytes they copy), not a scan of `s` each.
 
 - `a + b` concatenates; `== != < <= > >= <=>` compare bytewise (= code point order).
 - `len(s)`; `s[i]` is the byte at i as an int 0..255 (bounds-checked);

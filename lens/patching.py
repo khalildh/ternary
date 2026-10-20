@@ -194,7 +194,7 @@ class HybridRef:
         self.W = {n: IH.w8(par[n]) for n, _, _ in IH.mat_names(cfg)}
         self.e = {n: np.asarray(par[n + ".e"], I64) for n, _, _ in IH.mat_names(cfg)}
         self.g = {n: np.asarray(par[n], I64).reshape(-1) for n in IH.gain_names(cfg)}
-        self.table = IH.rope_table(cfg.T, cfg.DH)
+        self.table, self.tableq = IH.ckpt_tables(cfg, cfg.T)
 
     def forward(self, toks, edits=None, start=0, x0=None, want=None, record=False, keep=()):
         IH, RT, c0 = self.IH, self.RT, self.cfg
@@ -224,7 +224,7 @@ class HybridRef:
         for l in range(start, c.NL):
             hq, ha, _ = RT.inorm(x, gn[f"{l}.ga"], c.D0)
             qkv = IH.lin(hq, ha, W[f"{l}.qkv"], e[f"{l}.qkv"], 20, IH.QKV_MAX)
-            q = IH.rope(qkv[:, :D], c, self.table)
+            q = IH.rope(qkv[:, :D], c, self.tableq)
             k = IH.kv_quant(IH.rope(qkv[:, D:2 * D], c, self.table), c)
             v = IH.kv_quant(qkv[:, 2 * D:], c)
             O = hook(f"{l}.heads", IH.attend(q, k, v, c))

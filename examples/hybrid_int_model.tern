@@ -349,6 +349,8 @@ fn rope_tables(c: Cfg) -> Rope {
 type Ctx = {
     cfg: Cfg, N: int, DH: int, gpu: logic, isq: int, sqd: int, rope: Rope, KP: int,
     rc: int, TC: int,                                # the recomputed attention (GPU; ATT): 1, its chunk of query rows
+    mk: int, blk: int, L: int,                       # the attention mask (amask): 0 causal, 1 full, 2 block-causal
+                                                     # (blocks of blk), 3 bd3 (block diffusion's doubled window, L)
     gwd: int,                                        # 1: weight decay on the RMSNorm gains too (the old rule; ctx: 0)
     X: list[tensor[int32, 2]],                       # residual stream into layer l (l = NL: the final norm)
     XM: list[tensor[int32, 2]],                      # after layer l's attention
@@ -611,7 +613,7 @@ fn ctx(c: Cfg, gpu: logic) -> Ctx {
     }
     return Ctx {
         cfg: c, N: N, DH: D / c.H, gpu: gpu, isq: isqrt_int(fdiv(1073741824, D / c.H)), sqd: isqrt_int(c.D0 * 268435456),
-        rope: rope_for(c), KP: KP, gwd: 0, rc: rc, TC: TC,
+        rope: rope_for(c), KP: KP, gwd: 0, rc: rc, TC: TC, mk: 0, blk: 1, L: 0,
         X: X, XM: XM, HQ: HQ, HA: HA, QKV: QKV, PR: PR, O8: O8, OA: OA, MQ: MQ, MA: MA, PC: PC, C8: C8, AC: AC,
         NC: NC, XY: XY, AXY: AXY, XYL: XYL,
         FQ: zeros("int8", [N, D]), FA: zeros("int64", [N]), LOG: zeros("int32", [N, c.V]), LOSS: zeros("int64", [N]),
@@ -622,6 +624,79 @@ fn ctx(c: Cfg, gpu: logic) -> Ctx {
 
 # X with weight decay on the gains (gwd 1, the rule before the gains were exempted) or without (0)
 fn with_gain_wd(X: Ctx, gwd) -> Ctx { return Ctx { gwd: gwd, ..X } }
+
+# Another mask and window shape over X's buffers (tern/intref_hybrid.py Cfg.with_mask; docs/diffusion.md): B windows of
+# T rows with B T = X's N rows, mask mk (as Ctx.mk) with blocks of blk; mk 3 (bd3, T = 2 L): rows 0..L-1 of a window
+# the clean tokens, L..2L-1 their noisy copies, RoPE at t mod L (the rope tables' rows taken at those positions; L <=
+# X's T). Every per-row buffer, the GPU scratch and the half copies of the matrices are X's (the same N); the CPU path's
+# stored probabilities get tensors of the new shape, the GPU's stored ones use X's (as flat buffers, large enough).
+# For the diffusion steps of a mixed run (the AR steps keep X).
+fn mask_ctx(X: Ctx, mk, blk, B, T) -> Ctx {
+    let c = X.cfg
+    if B * T != X.N | mk < 0 | mk > 3 | blk < 1 { panic(format("mask_ctx: B {} T {} mask {} block {} for {} rows", B, T, mk, blk, X.N)) }
+    let L = 0
+    if mk == 3 {
+        L = fdiv(T, 2)
+        if 2 * L != T | L > c.T | L - blk * fdiv(L, blk) != 0 {
+            panic(format("mask_ctx: bd3 needs T = 2 L with L <= {} and the block {} dividing L (T {})", c.T, blk, T))
+        }
+    }
+    let cv = cfg_vec(c)
+    cv[6] = B
+    cv[7] = T
+    let dc = cfg_of(cv)
+    let pos = range_t(T)
+    if mk == 3 { pos = pos - cast(ge(pos, L), "int64") * L }
+    let R = X.rope
+    let rope = Rope { rc: take(R.rc, pos), rs: take(R.rs, pos), nrs: take(R.nrs, pos), swap: R.swap,
+                      tab: take(R.tab, pos), rcq: take(R.rcq, pos), rsq: take(R.rsq, pos), nrsq: take(R.nrsq, pos),
+                      tabq: take(R.tabq, pos) }
+    let PR = X.PR
+    if -X.gpu {
+        PR = []
+        for l in 0..c.NL { push(PR, zeros("int32", [B, c.H, T, T])) }
+    }
+    let TC = T
+    if X.rc == 1 { TC = min(X.TC, cdiv(T, 32) * 32) }
+    return Ctx { cfg: dc, rope: rope, PR: PR, TC: TC, mk: mk, blk: blk, L: L, ..X }
+}
+
+# the 32-wide key tiles a launch over the queries before `upto` covers: the causal mask's keys stop there, the others'
+# reach T
+fn ktiles(X: Ctx, upto) {
+    if X.mk == 0 { return cdiv(upto, 32) }
+    return cdiv(X.cfg.T, 32)
+}
+
+# whether query i attends to key j, (T, T) (tern/intref_hybrid.py mask_block): causal j <= i; full all; block-causal j /
+# blk <= i / blk; bd3 a clean i (i < L) the clean j <= i, a noisy i the noisy j of its own block and the clean j of the
+# blocks before it
+fn amask(X: Ctx) {
+    let T = X.cfg.T
+    let i = col(range_t(T))
+    let j = range_t(T)
+    if X.mk == 0 { return ge(i, j) }
+    if X.mk == 1 { return ge(i * 0 + j * 0, 0) }
+    let b = X.blk
+    if X.mk == 2 { return ge(floordiv(i, b), floordiv(j, b)) }
+    let L = X.L
+    let ic = cast(lt(i, L), "int64")
+    let jc = cast(lt(j, L), "int64")
+    let bi = floordiv(max(i - L, 0), b)
+    let own = (1 - ic) * (1 - jc) * cast(eq(bi, floordiv(max(j - L, 0), b)), "int64")
+    let prev = (1 - ic) * jc * cast(lt(floordiv(j, b), bi), "int64")
+    return gt(ic * jc * cast(ge(i, j), "int64") + own + prev, 0)
+}
+
+# the dlogits rows (X.LOG, Q24) times their Q16 weights w (N): rshr(dl w, 16) (a diffusion step's T / k or b / k per row;
+# tern/intref_hybrid.py Trainer._step)
+fn scale_rows(X: Ctx, w: tensor[int64, 1]) {
+    if X.gpu {
+        launch(K.row_scale, cdiv(X.N * X.cfg.V, 256), X.LOG, w, X.N, X.cfg.V)
+    } else {
+        assign(X.LOG, cast(rshr(cast(X.LOG, "int64") * col(w), 16), "int32"))
+    }
+}
 
 # column block [lo, hi) of a (rows, cols) tensor: a view
 fn cols(t, lo, hi) { return transpose(transpose(t)[lo..hi]) }
@@ -709,15 +784,14 @@ fn heads(x, X: Ctx) { return transpose(reshape(x, [X.cfg.B, X.cfg.T, X.cfg.H, X.
 fn tr(x) { return transpose(x, [0, 1, 3, 2]) }
 fn unheads(y, X: Ctx) { return reshape(contiguous(transpose(y, [0, 2, 1, 3])), [X.N, X.cfg.D]) }
 
-# causal softmax of the scores rshr(q k^ isq, 23) (Q16): Q15 probabilities (B, H, T, T)
+# softmax of the scores rshr(q k^ isq, 23) (Q16) over the keys of the mask (amask): Q15 probabilities (B, H, T, T)
 fn probs(X: Ctx, l) -> tensor[int64, 4] {
     let c = X.cfg
     let D = c.D
     let qkv = X.QKV[l]
     let qh = heads(cols(qkv, 0, D), X)
     let kh = heads(cols(qkv, D, 2 * D), X)
-    let causal = ge(col(range_t(c.T)), range_t(c.T))
-    let s = where(causal, rshr((qh @ tr(kh)) * X.isq, 23), MASKED)
+    let s = where(amask(X), rshr((qh @ tr(kh)) * X.isq, 23), MASKED)
     let mx = reshape(tmax(s), [c.B, c.H, c.T, 1])
     let S = reshape(tsum(iexp(s - mx)), [c.B, c.H, c.T, 1])
     return floordiv(shl(iexp(s - mx), 15) + floordiv(S, 2), S)
@@ -1091,7 +1165,7 @@ fn norm_bwd(x: tensor[int32, 2], g: tensor[int64, 1], dy: tensor[int32, 2], dx: 
     assign(dg, tsum(transpose(rshr(cast(dy, "int64") * cast(xh, "int64"), 16))))
 }
 
-# causal attention backward (tern/intref_hybrid.py attn_bwd): dQ, dK^, dV^ (Q24) into DQKV's three parts
+# attention backward (tern/intref_hybrid.py attn_bwd; the mask: amask): dQ, dK^, dV^ (Q24) into DQKV's three parts
 fn attn_bwd(X: Ctx, l, dO: tensor[int32, 2], DQKV: tensor[int32, 2]) {
     let c = X.cfg
     let D = c.D
@@ -1101,9 +1175,8 @@ fn attn_bwd(X: Ctx, l, dO: tensor[int32, 2], DQKV: tensor[int32, 2]) {
     let vh = heads(cols(qkv, 2 * D, 3 * D), X)
     let dh = heads(dO, X)
     let p = cast(X.PR[l], "int64")
-    let causal = ge(col(range_t(c.T)), range_t(c.T))
     assign(cols(DQKV, 2 * D, 3 * D), satc(unheads(rshr(tr(p) @ dh, 15), X)))
-    let dP = cast(satc(where(causal, rshr(dh @ tr(vh), 12), 0)), "int64")
+    let dP = cast(satc(where(amask(X), rshr(dh @ tr(vh), 12), 0)), "int64")
     let rd = reshape(rshr(tsum(p * dP), 15), [c.B, c.H, c.T, 1])
     let dS = rshr(rshr(p * (dP - rd), 15) * X.isq, 15)
     assign(cols(DQKV, 0, D), satc(unheads(rshr(dS @ kh, 12), X)))
@@ -1622,20 +1695,20 @@ fn gpu_run(X: Ctx, P: Params, tok: tensor[int64, 1], emb: logic, head: logic) {
             let r0 = 0
             while r0 < T {
                 let tc = min(X.TC, T - r0)
-                launch(K.attn_s, [cdiv(r0 + tc, 32), cdiv(tc, 32), BH], X.QKV[l], G.KN[l], G.SKV[l], G.S, G.Z32, G.SAT, T,
-                       c.H, X.DH, 0, X.isq, r0, X.TC)
-                launch(K.softmax, cdiv(BH * X.TC * 32, 256), G.S, G.PCH, BH * X.TC, T, r0, X.TC, G.MS[l], 1)
+                launch(K.attn_s, [ktiles(X, r0 + tc), cdiv(tc, 32), BH], X.QKV[l], G.KN[l], G.SKV[l], G.S, G.Z32, G.SAT, T,
+                       c.H, X.DH, 0, X.isq, r0, X.TC, X.mk, X.blk, X.L)
+                launch(K.softmax, cdiv(BH * X.TC * 32, 256), G.S, G.PCH, BH * X.TC, T, r0, X.TC, G.MS[l], 1, X.mk, X.blk, X.L)
                 launch(K.attn_v, [cdiv(X.DH, cw), cdiv(tc, 32), BH], G.PCH, G.KN[l], G.SKV[l], G.O32, G.SAT, T, c.H, X.DH,
-                       cw, r0, X.TC)
+                       cw, r0, X.TC, X.mk, X.blk, X.L)
                 r0 = r0 + X.TC
             }
         } else {
             let PRf = reshape(X.PR[l], [-1])
             launch(K.attn_s, [cdiv(T, 32), cdiv(T, 32), BH], X.QKV[l], G.KN[l], G.SKV[l], G.S, G.Z32, G.SAT, T, c.H, X.DH,
-                   0, X.isq, 0, T)
-            launch(K.softmax, cdiv(BH * T * 32, 256), G.S, PRf, BH * T, T, 0, T, G.Z64, 0)
+                   0, X.isq, 0, T, X.mk, X.blk, X.L)
+            launch(K.softmax, cdiv(BH * T * 32, 256), G.S, PRf, BH * T, T, 0, T, G.Z64, 0, X.mk, X.blk, X.L)
             launch(K.attn_v, [cdiv(X.DH, cw), cdiv(T, 32), BH], PRf, G.KN[l], G.SKV[l], G.O32, G.SAT, T, c.H, X.DH, cw, 0,
-                   T)
+                   T, X.mk, X.blk, X.L)
         }
         launch(K.quant, cdiv(N * 32, 256), G.O32, G.AH[3 * l + 1], X.OA[l], D, N, ld)
         glin(X, G.AH[3 * l + 1], X.OA[l], mi(l, 1), P.mats[mi(l, 1)], X.XM[l], X.X[l], [16, HI32, 1])
@@ -1737,20 +1810,20 @@ fn gpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int64, 1], t, seed) {
             let r0 = 0
             while r0 < T {
                 let tc = min(X.TC, T - r0)
-                launch(K.attn_s, [cdiv(r0 + tc, 32), cdiv(tc, 32), BH], X.QKV[l], G.KN[l], G.SKV[l], G.S, G.Z32, G.SAT, T,
-                       c.H, X.DH, 0, X.isq, r0, X.TC)
-                launch(K.softmax, cdiv(BH * X.TC * 32, 256), G.S, G.PCH, BH * X.TC, T, r0, X.TC, G.MS[l], 2)
-                launch(K.attn_s, [cdiv(r0 + tc, 32), cdiv(tc, 32), BH], Bw.DO, G.KN[l], G.SKV[l], G.Z64, G.DPS, G.SAT, T,
-                       c.H, X.DH, 1, 0, r0, X.TC)
-                launch(K.dsoft, cdiv(BH * X.TC * 32, 256), G.PCH, G.DPS, G.DS, BH * X.TC, T, X.isq, r0, X.TC)
+                launch(K.attn_s, [ktiles(X, r0 + tc), cdiv(tc, 32), BH], X.QKV[l], G.KN[l], G.SKV[l], G.S, G.Z32, G.SAT, T,
+                       c.H, X.DH, 0, X.isq, r0, X.TC, X.mk, X.blk, X.L)
+                launch(K.softmax, cdiv(BH * X.TC * 32, 256), G.S, G.PCH, BH * X.TC, T, r0, X.TC, G.MS[l], 2, X.mk, X.blk, X.L)
+                launch(K.attn_s, [ktiles(X, r0 + tc), cdiv(tc, 32), BH], Bw.DO, G.KN[l], G.SKV[l], G.Z64, G.DPS, G.SAT, T,
+                       c.H, X.DH, 1, 0, r0, X.TC, X.mk, X.blk, X.L)
+                launch(K.dsoft, cdiv(BH * X.TC * 32, 256), G.PCH, G.DPS, G.DS, BH * X.TC, T, X.isq, r0, X.TC, X.mk, X.blk, X.L)
                 let aq = [cdiv(X.DH, 64), cdiv(tc, 32), BH]
-                let ak = [cdiv(X.DH, 64), cdiv(r0 + tc, 32), BH]
+                let ak = [cdiv(X.DH, 64), ktiles(X, r0 + tc), BH]
                 launch(K.attn_r, aq, G.Z32, G.DS, X.QKV[l], G.KN[l], G.SKV[l], Bw.DQKV, G.SAT, T, c.H, X.DH, 1, r0, X.TC,
-                       G.Z64, G.Z64, 0)
+                       G.Z64, G.Z64, 0, X.mk, X.blk, X.L)
                 launch(K.attn_r, ak, G.Z32, G.DS, X.QKV[l], G.KN[l], G.SKV[l], Bw.DQKV, G.SAT, T, c.H, X.DH, 2, r0, X.TC,
-                       G.KH, G.KL, 1)
+                       G.KH, G.KL, 1, X.mk, X.blk, X.L)
                 launch(K.attn_r, ak, G.PCH, G.Z64, Bw.DO, G.KN[l], G.SKV[l], Bw.DQKV, G.SAT, T, c.H, X.DH, 3, r0, X.TC,
-                       G.KH, G.KL, 1)
+                       G.KH, G.KL, 1, X.mk, X.blk, X.L)
                 r0 = r0 + X.TC
             }
             launch(K.attn_fin, cdiv(N * 2 * D, 256), G.KH, G.KL, Bw.DQKV, N, D, G.SAT)
@@ -1758,14 +1831,14 @@ fn gpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int64, 1], t, seed) {
             let PRf = reshape(X.PR[l], [-1])
             let ag = [cdiv(X.DH, 64), cdiv(T, 32), BH]
             launch(K.attn_s, [cdiv(T, 32), cdiv(T, 32), BH], Bw.DO, G.KN[l], G.SKV[l], G.Z64, G.DPS, G.SAT, T, c.H, X.DH, 1,
-                   0, 0, T)
-            launch(K.dsoft, cdiv(BH * T * 32, 256), PRf, G.DPS, G.DS, BH * T, T, X.isq, 0, T)
+                   0, 0, T, X.mk, X.blk, X.L)
+            launch(K.dsoft, cdiv(BH * T * 32, 256), PRf, G.DPS, G.DS, BH * T, T, X.isq, 0, T, X.mk, X.blk, X.L)
             launch(K.attn_r, ag, G.Z32, G.DS, X.QKV[l], G.KN[l], G.SKV[l], Bw.DQKV, G.SAT, T, c.H, X.DH, 1, 0, T, G.Z64,
-                   G.Z64, 0)
+                   G.Z64, 0, X.mk, X.blk, X.L)
             launch(K.attn_r, ag, G.Z32, G.DS, X.QKV[l], G.KN[l], G.SKV[l], Bw.DQKV, G.SAT, T, c.H, X.DH, 2, 0, T, G.Z64,
-                   G.Z64, 0)
+                   G.Z64, 0, X.mk, X.blk, X.L)
             launch(K.attn_r, ag, PRf, G.Z64, Bw.DO, G.KN[l], G.SKV[l], Bw.DQKV, G.SAT, T, c.H, X.DH, 3, 0, T, G.Z64, G.Z64,
-                   0)
+                   0, X.mk, X.blk, X.L)
         }
         launch(K.rope_bwd, cdiv(N * c.H, 64), Bw.DQKV, X.rope.tab, X.rope.tabq, N, T, c.H, X.DH, G.SAT)
         let MQKV = P.mats[mi(l, 0)]

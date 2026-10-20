@@ -303,7 +303,7 @@ Interpreted by `tern/stdlib.py`, compiled to calls into `tern/rt_std.c` (except 
 
 **Lists and errors.** `pop(l)` removes and returns the last item (an empty list is an error; compiled, `rt_list_pop` clears the freed slot so the collector does not keep its object alive). The prelude reports its errors (asserts, `slice` bounds) with `panic(msg)`. `str(x)` / `format` also take records, sum values and tuples (compiled: their print helper through `rt_show_via`).
 
-Implementation notes: compiled `args()` reads the argc / argv that `_main`'s prologue saves (`bl _rt_args_init`, before the collector starts). `str(x)` of the less common types runs their `rt_print_<type>` with `stdout` pointed at a memory stream (under a lock). String operations scan with `strlen`, so `s[i]` in a loop over a long string is quadratic.
+Implementation notes: compiled `args()` reads the argc / argv that `_main`'s prologue saves (`bl _rt_args_init`, before the collector starts). `str(x)` of the less common types runs their `rt_print_<type>` with `stdout` pointed at a memory stream (under a lock). Strings carry no length (they are plain `char *` across the C boundary); `len`, `s[i]`, `s[a..b]` and `substr` get it from `rt_gc_strlen` (tern/rt_gc.c), which remembers the lengths of long (32+ byte) heap strings per thread, by address, and drops an entry when a sweep frees its string, so a loop indexing or slicing one long string is linear, not quadratic. Other operations (`+`, comparisons, `split` ...) still scan with `strlen`.
 
 ## Prelude library: sorting, collections, asserts; `tern.test`
 
