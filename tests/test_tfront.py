@@ -166,6 +166,31 @@ PROGRAMS = [
     ("try_outside_fn_in_module", {"lib.tern": "let x = Some(1)?\n", "main.tern": "import lib\n"}),
     ("annotation_in_module", {"lib.tern": "fn f(x: Nope) { return x }\n", "main.tern": "import lib\n"}),
     ("type_decl_in_module", {"lib.tern": "type T = { a: int, a: int }\n", "main.tern": "import lib\n"}),
+    # equations { ... } (tern/std/tequations.tern): in the main file, in a module (its names resolved), std tlogic
+    ("equations", {"main.tern": "let P = zeros(\"trit\", [3, 3])\nP[0][1] = '+'\nlet k = 2\nequations {\n"
+                                "    A[x, z] max= P[x, z]\n    A[x, z] max= A[x, y] P[y, z]\n    S[i] = P[i, j] * k\n"
+                                "    Q(Alice, Bob)\n    R(x) :- Q(x, y)\n    R(x)?\n    grad S wrt P\n}\nprint(A, dP)\n"}),
+    ("equations_in_module", {
+        "rel.tern": "fn scale(t, f) { return t * f }\nlet W = tensor([1.0, 2.0], \"float64\")\nequations {\n"
+                    "    Y[i] = scale(W[i], 3.0) W[i]\n    Z = W[i] W[i]\n    grad Z wrt W\n    Y?\n}\n",
+        "main.tern": "import rel\nprint(rel.Y, rel.Z, rel.dW)\n",
+    }),
+    ("equations_tlogic", {"main.tern": "import tlogic\nlet T = tensor([[1.0, 2.0], [2.0, 4.0]], \"float64\")\n"
+                                       "print(shape(tlogic.tucker2(T, 1, 1, 3).0))\n"}),
+    ("equations_error_in_module", {"lib.tern": "let A = zeros(\"int8\", [2, 2])\nequations {\n    B[i, k] = A[i, j]\n}\n",
+                                   "main.tern": "import lib\n"}),
+    # theorems (tern/std/prove.tern's check_program): proved, false, unprovable, in a module
+    ("theorem_proved", {"main.tern": "fn sum_to(n) {\n    let s = 0\n    for i in 0..n {\n"
+                                     "        invariant 2 * s == i * i - i\n        s = s + i\n    }\n    return s\n}\n"
+                                     "theorem gauss(n) {\n    requires n >= 0\n    ensures 2 * sum_to(n) == n * n - n\n}\n"
+                                     "print(sum_to(10))\n"}),
+    ("theorem_false", {"main.tern": "fn sq(n) { return n * n + 1 }\ntheorem t(n) {\n    ensures sq(n) == n * n\n}\n"}),
+    ("theorem_unprovable", {"main.tern": "fn f(n) {\n    let s = 0\n    let i = 0\n    while i < n {\n"
+                                         "        s = s + i\n        i = i + 1\n    }\n    return s\n}\n"
+                                         "theorem t(n) {\n    requires n >= 0\n    ensures f(n) == f(n) + 0 * n\n}\n"}),
+    ("theorem_in_module", {"lib.tern": "fn g(x) {\n    if x > 3 { return x }\n    return 0\n}\n"
+                                       "theorem t(x) {\n    requires x > 0\n    ensures g(x) == x\n}\n",
+                           "main.tern": "import lib\nprint(lib.g(5))\n"}),
 ]
 
 # single-file check_program errors (the main file: line:col only)
@@ -250,6 +275,25 @@ def test_relative_main_path(ternc):
 E2E = ["tests/tc_corpus/imports.tern", "tests/tc_corpus/maps.tern", "tests/tc_corpus/prelude.tern",
        "tests/tc_corpus/strings.tern", "examples/demo.tern", "examples/concurrency.tern",
        "tests/tc_corpus/errors/" + sorted(os.listdir(ROOT / "tests/tc_corpus/errors"))[0]]
+
+# source to assembly with an equations block (scalars only: no tensors) and with theorems, proved or not
+E2E_SRC = {
+    "scalar_equations": "let x = 3\nlet y = 4\nequations {\n    Z = x * x + y * y\n    H = Z / 5 - 2\n    H?\n}\n"
+                        "print(Z)\n",
+    "theorem_proved": "fn twice(n) { return n + n }\ntheorem t(n) {\n    ensures twice(n) == 2 * n\n}\nprint(twice(4))\n",
+    "theorem_false": "fn twice(n) { return n + n + 1 }\ntheorem t(n) {\n    ensures twice(n) == 2 * n\n}\n",
+}
+
+
+@pytest.mark.parametrize("name", list(E2E_SRC))
+def test_source_to_assembly_equations_theorems(ternc, tmp_path, name):
+    path = write(tmp_path, {"main.tern": E2E_SRC[name]})
+    try:
+        want = C.compile_source(path.read_text(), str(path))
+    except TernError as e:
+        want = f"ERROR {e}\n"
+    assert want.startswith("ERROR") == (name == "theorem_false"), want
+    assert tern_run(ternc, path) == want
 
 
 @pytest.mark.parametrize("rel", E2E, ids=[Path(p).stem for p in E2E])

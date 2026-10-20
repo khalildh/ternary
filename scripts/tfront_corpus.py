@@ -9,9 +9,10 @@ Inputs: every examples/**/*.tern, tern/std/*.tern, tests/**/*.tern and ```tern b
 in their directory: imports resolve next to them), and the string literals of tests/*.py that tern/parser.py
 parses (the programs and snippets embedded in the tests; written to a temporary directory). For each, the compiled
 tern/tc/main.tern with `--linked` must print `python -m tern.astdump prog --linked`'s text byte for byte, or the
-error compiler.load_program raises (`ERROR <its text>`). Programs whose theorem fails to prove (tern/prove.py: not
-part of the front end), whose syntax errors are not the linker's (parse errors are tparse_corpus.py's business:
-counted, compared all the same), and `equations` blocks (unsupported by the tern parser) are counted apart.
+error compiler.load_program raises (`ERROR <its text>`), a theorem the prover rejects included (the strings of
+tests/*.py that tern/parser.py rejects only for a theorem are compared too). Programs whose syntax errors are not the
+linker's (parse errors are tparse_corpus.py's business: counted, compared all the same) and constructs the tern
+parser does not support are counted apart. The programs with theorems are also counted on their own.
 """
 
 import argparse
@@ -91,8 +92,11 @@ def main():
                 continue
             try:
                 P.parse(src)
+            except TernError as e:
+                if not PROVER.search(e.msg):
+                    continue  # a syntax error: the parser's corpus, tparse_corpus.py
             except Exception:
-                continue  # not a program (or a syntax error: the parser's corpus, tparse_corpus.py)
+                continue  # not a program
             path = snips / f"s{i}.tern"
             path.write_text(src)
             items.append((name, str(path), "snippets"))
@@ -105,13 +109,15 @@ def main():
     t_tern = time.time() - t0
     bad = 0
     for cat in ("files", "docs", "snippets"):
-        same = errors = differ = unsupported = prover = 0
+        same = errors = differ = unsupported = 0
+        theorems = [0, 0, 0]  # programs with theorems: the same, of them rejected by the prover, differing
         for (name, path, c), g, w in zip(items, got, want):
             if c != cat:
                 continue
-            if w.startswith("ERROR") and PROVER.search(w.split(": ", 1)[-1]):
-                prover += 1
-            elif UNSUPPORTED in g:
+            if "theorem" in (ROOT / path).read_text():
+                theorems[0 if g == w else 2] += 1
+                theorems[1] += g == w and w.startswith("ERROR") and bool(PROVER.search(w.split(": ", 1)[-1]))
+            if UNSUPPORTED in g:
                 unsupported += 1
             elif g == w:
                 same += 1
@@ -121,10 +127,11 @@ def main():
                 print(f"DIFF {name} ({path}): " + (f"tern {g.strip()[:300]!r} / py {w.strip()[:300]!r}"
                                                    if g.startswith("ERROR") or w.startswith("ERROR") or len(g) < 200
                                                    else first_diff(g, w)))
-        n = same + differ + unsupported + prover
+        n = same + differ + unsupported
         if n:
             print(f"{cat}: {n} programs: {same} same ({errors} of them the same error), {differ} differing, "
-                  f"{unsupported} unsupported (equations), {prover} theorem-prover verdicts")
+                  f"{unsupported} unsupported; with theorems: {theorems[0]} same ({theorems[1]} of them rejected by "
+                  f"the prover), {theorems[2]} differing")
         bad += differ
     print(f"python load_program + dump: {t_py:.1f} s in one process; tern: {t_tern:.1f} s with {args.jobs} processes")
     sys.exit(1 if bad else 0)

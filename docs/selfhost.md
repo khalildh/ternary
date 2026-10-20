@@ -52,9 +52,10 @@ reading piece by piece; the first, byte-by-byte version read 6 KB); compiled, th
 - `tern/std/sexpr.tern` reads the AST text piece by piece (`split` at spaces, then brackets / head / string /
   atom per piece) instead of byte by byte: the same trees and errors, about 3x faster in the interpreter.
 
-**Still Python, and why:**
+**Still Python, and why** (for the Python pipeline only: the tern front end runs the prover itself, track 3's
+"Theorems"):
 
-- `tern/prove.py`: parsing and lowering `theorem` / `invariant` / `decreases` (the parser is track 2), and
+- `tern/prove.py`: parsing and lowering `theorem` / `invariant` / `decreases` for tern/parser.py, and
   `check_theorems`: it dumps the theorems and only the functions they reach (calls, transitively) with
   `astdump.dump`, runs `prove.check_text` in-process and raises its verdict (`"LINE COL message"`) as a
   `TernError` at the node's full position (file included). Verdicts are deterministic, so they are cached by
@@ -134,15 +135,32 @@ matches, fused-block contents, `check_jumps`, and `learn.check_writes` (knob wri
 the generated tern source (the same text as in Python) is parsed by the tern parser and its placeholders replaced by
 the user's subtrees, every generated node at the construct's position. `invariant` / `decreases` become the marked
 `assert` calls (the marker text is the tokens' values joined by spaces, as Python writes them); `theorem` blocks are
-collected and appended after the statements (they are not proved: the prover is tern/prove.py, track 1); `auto
+collected and appended after the statements, and proved by the prover the parser is given (below); `auto
 [gpu] parallel for` and auto reductions (tern/autofor.py) with the `_lrn_backend` import; `learn` blocks
 (tern/learn.py: knobs, clauses, the miss / score / gradient / claims / holds functions, reverse-mode gradients with
 the same fresh-name order, finite differences, sym claims, knob markers) with the `_lrn_adapt` / `_lrn_sym` imports.
 
-**Not ported.** `equations { ... }` (tern/equations.py, ~2200 lines): the tern parser stops with "equations { ... }
-blocks are not supported by the tern parser yet" at the block. Index names (`p'`) are lexed and rejected outside
-equations as in Python. Theorem proofs (`prove.check_theorems`, run by `Parser.program()`) are not run: a program
-whose theorem fails to prove parses in tern. Non-ASCII decimal digits (`٣`), which Python's lexer reads as an int,
+**Equations** (`equations [backward] { ... }`, tern/equations.py). The equations lowering builds AST nodes, not
+source text, with each node at its own position (a factor's, a constant's, the block's), so it is transcribed
+instead of rendered and re-parsed. tparse reads the block's statements: objects, sparse declarations, `grad`,
+facts, rules, queries and equations, with index names (`p'`, accepted only in index positions and rejected
+elsewhere as in Python). `tern/std/tequations.tern` (3,300 lines) then does what equations.py's `resolve`,
+`Program` and `Lowering` do, on SX trees: the right-hand sides in an arena of nodes indexed by id (Python's object
+identity, which the projection points depend on), the same order of fresh names (`_tlN_k`, the Program's and the
+Lowering's counters), projection points, contractions as batched `@`, sparse relations and joins, fixpoints for
+cycles, backward chaining with specialized copies, the tape and the reverse sweep (through fixpoints), the queries'
+answers, and every error message and position. Python sets are only used for membership there, so lists in
+insertion order give the same output. One Python bug turned up: the lowering reused nodes (a temporary's `Name` in
+every expression that reads it), and the module resolver renames in place, so a block at the top level of an
+imported module failed ("undefined name 'rel._tl1_1'"). `equations.parse_block` now unshares its statements;
+the dumps are unchanged.
+
+**Theorems.** `tparse.parse_with(src, file, prover)` / `parse_program_with` run `prover(theorems, stmts)` where
+`Parser.program()` runs `prove.check_theorems`: after the learn write check, before the learn twins, so the first
+error is the same one. `parse` / `parse_program` pass none (the parser corpus leaves the prover's verdicts out).
+The front end in tern passes `prove.check_program` (track 3).
+
+**Not ported.** Non-ASCII decimal digits (`٣`), which Python's lexer reads as an int,
 are an "unexpected character"; the repr of unprintable non-ASCII characters in messages covers the usual ones
 (controls, NBSP, Unicode spaces and format characters), not every unassigned code point.
 
@@ -189,9 +207,11 @@ parser is compiled (track 3): then the front end can call the compiled `tparse` 
 
 **Compiled.** compiler.py compiles `examples/tparse_dump.tern` (tlex, tparse, sexpr) in about 1 s, and the native
 parser gives the same results on the whole corpus as the interpreted one (`scripts/tparse_corpus.py --native`;
-the corpus has grown since the table above): 473 of 486 corpus programs identical, 13 unsupported (equations); 5064
-of 5082 programs embedded in tests/*.py identical, 18 unsupported; 4131 of 4153 rejected inputs the same error, the
-Arabic-Indic digit differing, 21 unsupported. On this Mac (M-series, shared with other jobs), over the 395 corpus
+the corpus has grown since the table above). With equations (before them: 13, 18 and 21 unsupported): 488 of 488
+corpus programs identical, 5212 of 5212 programs embedded in tests/*.py identical, 4213 of 4214 rejected inputs the
+same error (the Arabic-Indic digit differing), 0 unsupported. The equation programs lower in under 10 ms each,
+process start included (`examples/tensor_logic/slides.tern`, nine blocks: 10 ms; Python's parser: 26 ms in
+process). On this Mac (M-series, shared with other jobs), over the 395 corpus
 files Python parses (2.5 MB), in one process each: the native tern parser takes 1.0 s (about 2.5 MB/s, dumping
 included), Python's parser and astdump 2.6 s (about 970 KB/s on this machine): 2.6x faster than Python, and
 roughly 500x faster than interpreted. `examples/attn_model.tern` (28.8 KB) takes 12 ms.
@@ -252,8 +272,9 @@ in the same order, on the `SX` tree of the interchange format:
 (`build/ternc`: tern/tc/main.tern compiled, as in "Bootstrap" below; CWD defaults to `$PWD`, ROOT, the
 repository, to `.`. In the interpreter: `uv run python -m tern tern/tc/main.tern prog.tern ...`.)
 
-1. **Parse** the main file with `tparse.parse` (theorems set aside: they go after the statements in the dump,
-   unproved).
+1. **Parse** the main file with `tparse.parse_with(src, file, prove.check_program)`: equations lowered, theorems
+   proved (below) and then set aside (they go after the statements in the dump). Each module is parsed the same
+   way.
 2. **Link** (`tern/modules.py`): the import search (next to the importing file, the main file's directory,
    `TERN_PATH`, the standard library), module names and their unique prefixes, the load order (depth
    first, each module once, after its imports), cycles, the import and definition bindings of each file,
@@ -285,21 +306,44 @@ date; a test runs it).
 or against `load_program`'s error, on every corpus program of track 2: examples, std, tests, LANGUAGE.md's blocks,
 and the strings of tests/*.py the Python parser accepts):
 
-| inputs | identical | (of them the same error) | differing | unsupported (equations) | prover verdicts |
+| inputs | identical | (of them the same error) | differing | unsupported | with theorems: identical (rejected by the prover) |
 |---|---|---|---|---|---|
-| corpus files: 395 | 387 | 8 | 0 | 8 | 0 |
-| LANGUAGE.md program blocks: 150 | 137 | 17 | 0 | 12 | 1 |
-| programs embedded in tests/*.py: 5071 | 5052 | 140 | 0 | 19 | 0 |
+| corpus files: 397 | 397 | 8 | 0 | 0 | 6 (0) |
+| LANGUAGE.md program blocks: 150 | 150 | 21 | 0 | 0 | 3 (1) |
+| programs embedded in tests/*.py: 5249 | 5249 | 227 | 0 | 0 | 39 (28) |
+
+(Before equations and theorems: 387, 137 and 5052 identical; 8, 12 and 19 unsupported (equations); the prover's
+verdicts were left out, and the strings of tests/*.py that Python rejects only for a theorem were not in the
+corpus. The script now includes them.)
 
 `tests/test_tfront.py` adds multi-file programs (link order, packages, a module's sibling import, std modules,
 scoping and shadowing, builtin values and annotations across modules, gpu kernels and parallel loops in a module,
 `TERN_PATH`, a relative main path) and the errors: the linker's (cycles, missing modules, undefined names,
 syntax errors in a module, the name errors of tests/test_modules.py, qualified type names) and check_program's
-(35 single-file cases, and some in modules); and source to assembly on seven programs, one of them an error.
+(35 single-file cases, and some in modules); equations (in the main file, at the top level of a module, std
+`tlogic`, an error in a module); theorems (proved, false, unprovable, in a module); and source to assembly on ten
+programs, two of them errors (one a false theorem), one with an equations block (scalars: no tensors).
 All of `tests/tc_corpus` (27 programs, 87 errors) and tc itself give compiler.py's assembly from source.
 
-Not covered: what the Python parser does beyond parsing (track 2's "Not ported": `equations`; theorem proofs,
-so a program whose theorem fails still compiles), and the rule pass (`TERN_RULES`). A known divergence, found
+**Theorems.** `prove.check_program(theorems, stmts)` (tern/std/prove.tern) does what `prove.check_theorems` does
+without the dump: it picks the theorems' functions (the names reached from requires / ensures / decreases through
+the file's top-level functions, transitively, walked as `P_walk` walks them; the last definition of a name, in the
+order of the first) and runs check_text's checking on the SX tree. A failing theorem is the TernError's message and
+position (`file:line:col` in a module), as for a syntax error in that file. tc rejects a failing theorem the way
+`python -m tern.compiler` does, and compiles a proved one. There is no verdict cache: compiled, the prover decides
+the 33 programs with theorems of `scripts/tprove_corpus.py` in 0.2 s in all, with each process's start, the front
+end and the prelude included. Python's prover takes 6.6 s on the same programs with its cache off (it runs in the
+interpreter). `scripts/tprove_corpus.py` compares tc's `--linked` output with Python's on every program
+tests/test_prove.py parses that holds a theorem (collected by running those tests with the parser hooked, so the
+programs they build by concatenation are included), the LANGUAGE.md blocks and the corpus files with one:
+
+| inputs | programs with theorems | the same | of them rejected by the prover | differing |
+|---|---|---|---|---|
+| tests/test_prove.py | 27 | 27 | 21 | 0 |
+| LANGUAGE.md blocks (§34) | 3 | 3 | 1 | 0 |
+| corpus files (examples/learn_demo.tern, ...) | 3 | 3 | 0 | 0 |
+
+Not covered: the rule pass (`TERN_RULES`). A known divergence, found
 reading the code and not seen in the corpus: a builtin used as a value inside an `invariant` condition (Python
 walks the marker a second time and fails on the renamed name; the tern front end wraps it once).
 
@@ -359,7 +403,10 @@ one (where tc emits x86-64 with `--x86`, tern/tc/x86.tern, [linux.md](linux.md#x
    output must equal stage 1's again.
 
 On a loaded 4-core x86-64 Linux machine, stage 0 takes about 7 s, and stages 1 and 2 about 16 s each.
-On this Mac (shared): stage 0 5.6 s, stages 1 and 2 27 s each, stage 3 18 s; peak RSS 300 MB.
+On this Mac (shared): stage 0 5.6 s, stages 1 and 2 27 s each, stage 3 18 s; peak RSS 300 MB. With the prover
+(prove, sym) and the equations lowering (tequations) in the front end, tc is larger (its assembly 12.5 MB, was
+9.1 MB) and compiling it takes longer: stage 0 8.2 s, stages 1 and 2 66-68 s, stage 3 43 s at load 4-5. At the
+same load tc1 compiles the previous tc source in 24 s and the current one in 41 s.
 Run in the interpreter, the same work takes 10 minutes or more.
 
 By hand (on a Mac):
@@ -382,8 +429,8 @@ By hand (on a Mac):
   `gpuk_msl.py`): UNSUPPORTED today; most of `examples/` uses tensors.
 - Still Python around the front end: the stage-0 build (compiler.py compiles tc once; after that tc compiles
   itself), `fronttab.tern`'s facts (generated from the Python builtin tables, checked in), the prelude's
-  header (the text in `tern/datatypes.py`, read by tern code as data), theorem proofs (`tern/prove.py`) and
-  `equations` (unsupported by the tern parser).
+  header (the text in `tern/datatypes.py`, read by tern code as data). Theorems and `equations` blocks are the
+  tern front end's now.
 - The rule pass (`TERN_RULES`, track 1) and `TERN_FUSE=0` are not looked at (their defaults are assumed).
 - Linking stays outside (clang's ld64, and clang builds the C runtime); assembling can be tern's (track 4,
   `scripts/bootstrap.py --tasm`).
