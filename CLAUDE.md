@@ -82,9 +82,11 @@ ternary-weight LLMs, on Apple Silicon. Background and goals: `ternary_project_br
   `wire_patch/` — a compiled, checked patch (an adder) inside the integer model (`docs/wire_patch.md`).
   `wire_stark/` — Rust STARK prover / verifier for wire-net evaluations (`docs/wire_stark.md`; `./bench.sh`).
   `fuzz/findings/` — minimized reproducers saved by the differential fuzzer `python -m tern.fuzz` (`docs/fuzzing.md`).
-- `ternary/` — Python shared by the packages outside `tern/`: `ternary/paths.py` (`ROOT`; `DATA` / `RUNS` / `BUILD`,
-  the main checkout's when a worktree has none: use it instead of hardcoding `/Volumes/...`). `docs/organization.md`:
-  how the repo is organized and the planned moves.
+- `ternary/` — shared Python code for the experiments and tools (paths, tokenizer, corpora), not the language (that's
+  `tern/`, which imports nothing from it): `paths.py` (`ROOT`; `DATA` / `RUNS` / `BUILD`, the main checkout's when a
+  worktree has none: use it instead of hardcoding `/Volumes/...`), `tokens.py` (the corpus tokenizer, chat
+  rendering, prompts; `chat/prompts.py` re-exports it), `corpus.py` (the corpus layout, `--corpus`, `TokenStream`;
+  `phase0/data.py` re-exports it). `docs/organization.md`: how the repo is organized and the planned moves.
 - `scripts/` — `check.py` and tools run as scripts; `scripts/research*/`: one-off measurement scripts behind docs.
 - `tests/` — pytest (parallel via xdist). `scripts/check.py` — pre-merge check.
   `benchmarks/history.jsonl` — check history (union merge driver).

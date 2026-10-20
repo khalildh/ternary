@@ -16,7 +16,8 @@ the rest are in "Decisions".
 1. Steps 8 (shared base) and 9 (chat split) are approved, to start after the current branches (`tasm`, `tfront`,
    `mac-fixes`) merge: 8 first, then 9 in a window when no one works in `chat/`.
 2. The interpretability package is called `lens`.
-3. The shared package stays `ternary/`.
+3. The shared package stays `ternary/` (settled): shared Python code for the experiments and tools (paths, tokenizer,
+   corpora), not the language, which stays `tern/`. CLAUDE.md's Layout says so explicitly.
 4. Outputs written as `ROOT / "runs" / ...`, and every other run directory, go to `RUNS` (the main checkout's
    `runs/` from a worktree): done.
 5. No `wire/` move for now (step 10 dropped).
