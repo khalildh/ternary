@@ -23,7 +23,9 @@
 #   PRecord [pats...] (strs: field names, iv: rest)  PLit (sv: "trit" / "logic" / "int", iv: value)
 #   Spawn [call]
 
+import diag
 import sexpr
+import vfs
 from sexpr import SX, SNode, SList, STuple, SStr, SInt, SFloat, SBool, SNil
 
 let K_INT = 1
@@ -475,8 +477,10 @@ fn conv_node(k, l, c, fs, f) {
         }
         return n
     }
-    if k == "Extern" {  # kids: its ExternFn nodes
+    if k == "Extern" {  # kids: its ExternFn nodes; sv: the library ("": none), iv: 1 for a framework
         let n = node(K_EXTERN, l, c, f)
+        sv[n] = _str(fs, 0)
+        if _bool(_f(fs, 1)) { iv[n] = 1 }
         kids[n] = _list(_f(fs, 2), f)
         return n
     }
@@ -861,7 +865,7 @@ fn has_str(xs, s) {
 # then tern/std/prelude.tern), as the parser numbers its lines.
 fn prelude_lines(root) {
     let out = map_new()
-    let py = read_lines(root + "/tern/datatypes.py")
+    let py = vfs.lines(root + "/tern/datatypes.py")
     let i = 0
     while py[i] != "PRELUDE = \"\"\"" { i = i + 1 }
     let n = 1  # line 1 of PRELUDE is the empty rest of the `PRELUDE = """` line
@@ -871,7 +875,7 @@ fn prelude_lines(root) {
         _scan_fn(out, py[i], n)
         i = i + 1
     }
-    let pre = read_lines(root + "/tern/std/prelude.tern")
+    let pre = vfs.lines(root + "/tern/std/prelude.tern")
     for j in 0..len(pre) { _scan_fn(out, pre[j], n + j + 1) }
     return out
 }
@@ -1001,16 +1005,27 @@ fn where(pos) {
     return format("{}:{}:{}: ", f, line[pos], col[pos])
 }
 
+# ternc (driver.tern) shows errors as python -m tern.compiler does (diag.tern): the main file as it was given
+let rendered: list[str] = []
+
 # A compile error ends the program: `ERROR <the TernError's text>`, status 1.
 fn fail(msg, pos) {
-    print("ERROR " + where(pos) + msg)
+    if len(rendered) > 0 {
+        diag.eprint(diag.render(where(pos) + msg, "", rendered[0]))
+    } else {
+        print("ERROR " + where(pos) + msg)
+    }
     exit(1)
     return panic("unreachable")
 }
 
 # A construct the tern compiler does not cover yet: `UNSUPPORTED <what> (<position>)`, status 2.
 fn unsupported(what, pos) {
-    print("UNSUPPORTED " + what + " (" + where(pos) + ")")
+    if len(rendered) > 0 {
+        diag.eprint(diag.render(where(pos) + "not supported by ternc: " + what, "", rendered[0]))
+    } else {
+        print("UNSUPPORTED " + what + " (" + where(pos) + ")")
+    }
     exit(2)
     return panic("unreachable")
 }

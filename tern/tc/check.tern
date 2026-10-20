@@ -9,6 +9,7 @@
 # `UNSUPPORTED <what>` and exits with status 2.
 
 import ast
+import clib
 import types
 import par
 import gpuk
@@ -1765,7 +1766,8 @@ fn program(stmts) {
     for s in stmts {
         if nk[s] == ast.K_EXTERN {
             for d in kids[s] {
-                check_decl(d)  # (compiler.py also resolves the C symbol here: assumed to exist)
+                check_decl(d)
+                resolve_c(d, sv[s], iv[s] == 1)  # a missing library / C symbol: error at the declaration
                 if map_has(externs, sv[d]) | sv[d] == "print" | sv[d] == "INT_MAX" { fail(quote(sv[d]) + " is already defined", d) }
                 map_set(externs, sv[d], d)
             }
@@ -3763,6 +3765,27 @@ fn ffi_type(t) { return TC(FFI_TERN[index_of(FFI_NAMES, t)]) }
 fn ffi_kind(t) { return FFI_KINDS[index_of(FFI_NAMES, t)] }
 
 fn is_extern(name) { return map_has(externs, name) }
+
+# ffi.resolve: the C function an extern declaration names must be found (dlsym) in its library, which must load
+# (ffi.load_library's candidates on macOS), as compiler.py and the interpreter check before the program runs
+fn resolve_c(d, lib, framework) {
+    let names = ["/usr/lib/libSystem.B.dylib"]
+    if framework {
+        names = [format("/System/Library/Frameworks/{}.framework/{}", lib, lib)]
+    } else if contains(lib, "/") | ends_with(lib, ".dylib") | ends_with(lib, ".so") {
+        names = [lib]
+    } else if lib != "" {
+        names = [format("lib{}.dylib", lib), lib + ".dylib", format("{}.framework/{}", lib, lib), format("lib{}.so", lib), lib]
+    }
+    for n in names {
+        let h = clib.library(n)
+        if -ptr_is_null(h) {
+            if -clib.has_symbol(h, sv[d]) { fail("cannot find C function " + quote(sv[d]), d) }
+            return ()
+        }
+    }
+    fail("cannot load library " + quote(lib), d)
+}
 
 fn check_decl(d) {
     for i in 0..len(strs[d]) {
