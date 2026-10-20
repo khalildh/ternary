@@ -75,6 +75,12 @@ the decoder's weight reads by ~15-18 % per token. Post-hoc conversions of the cu
   worse (3.50 with no trit moved). Next: per-row gradient normalization (a batch touches few rows, the per-tensor
   normalizer inflates them), 10-50M tokens with a decaying gamma, scales at a lr matched to their size, the rest of
   the model adapting too.
+- 2000 steps (~4M tokens, gamma 5e-4 cosine to 0.1x, scales frozen; ~11-18 min on the GPU): next-token loss with
+  the per-tensor normalizer 3.285 -> 3.042 (50 % of the gap, still falling); a per-row normalizer 3.215 (14 %: the
+  updates get too small, almost no flips); **distillation** (KL to the original model's next-token distribution)
+  3.020 (54 %; ahead of the plain loss by ~0.03 from step 1000 on; KL 0.37 -> 0.23). runs/tritE/ft_t_*.npy.
+  Order for a real model: fine-tune first, ternarize E and distill it last, against the final model (E is
+  fitted to the rest of the network).
 
 ## A matched float baseline
 
