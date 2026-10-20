@@ -3,9 +3,9 @@
 #
 #   link.link(out, objs, libs, sdk, minos)   write the executable out; "" or the error (link.error_text())
 #
-# objs: the object files' paths; libs: "-framework X" / "-lX" words in command-line order (each X is looked
-# up in the SDK as a .tbd stub); sdk: the SDK's root (`xcrun --show-sdk-path`); minos: LC_BUILD_VERSION's
-# minimum macOS ("" takes the first object's).
+# objs: the object files' paths (a static archive, ar.tern: all its object members); libs: "-framework X" / "-lX"
+# words in command-line order (each X is looked up in the SDK as a .tbd stub) and dylibs by path; sdk: the SDK's
+# root (`xcrun --show-sdk-path`); minos: LC_BUILD_VERSION's minimum macOS ("" takes the first object's).
 #
 # The output: __PAGEZERO, __TEXT (header and load commands, __text, __stubs, __objc_stubs, the read-only input
 # sections, __objc_methname, __unwind_info, __eh_frame), __DATA (__got, the writable input sections, the
@@ -21,6 +21,7 @@
 # symbol tables, the load commands, and a linker-signed ad-hoc signature (a SHA-256 per 4 KB page).
 # Nothing is dead-stripped or merged, except the objc image info (one copy).
 
+import ar
 import sha256
 
 extern fn chmod(path: str, mode: int32) -> int32
@@ -203,7 +204,8 @@ let sy_obj: list[int] = []
 let sy_tk: list[int] = []
 let sy_ti: list[int] = []
 
-fn read_object(path) {
+# an object file, or every object member of a static archive (path.a(member.o))
+fn read_input(path) {
     let d = ints_zeros(0)
     match try_read_bytes(path) {
         Ok(b) => { d = b }
@@ -212,6 +214,24 @@ fn read_object(path) {
             return
         }
     }
+    if -ar.is_archive(d) {
+        read_object(path, d)
+        return
+    }
+    match ar.members(d) {
+        Ok(ms) => {
+            for (name, start, n) in ms {
+                if ends_with(name, ".o") {
+                    read_object(format("{}({})", path, name), d[start..start + n])
+                    if failed() { return }
+                }
+            }
+        }
+        Err(e) => { fail(path + ": " + e) }
+    }
+}
+
+fn read_object(path, d: ints) {
     if len(d) < 32 || rd(d, 0, 4) != hx("feedfacf") || rd(d, 4, 4) != hx("100000c") || rd(d, 12, 4) != 1 {
         fail(path + ": not an arm64 Mach-O object file")
         return
@@ -677,6 +697,114 @@ fn load_tbd(path) {
     return first
 }
 
+# n bytes big-endian (a universal binary's header)
+fn rd_be(d: ints, o, n) {
+    let v = 0
+    for k in 0..n { v = v * 256 + d[o + k] }
+    return v
+}
+
+# a ULEB128 at d[o]: (value, the offset after it)
+fn rd_uleb(d: ints, o0) -> (int, int) {
+    let v = 0
+    let sh = 0
+    let o = o0
+    while o < len(d) {
+        let b = d[o]
+        v = v + bit_shl(bit_and(b, 127), sh)
+        o = o + 1
+        if b < 128 { return (v, o) }
+        sh = sh + 7
+    }
+    return (v, o)
+}
+
+# the names an export trie holds (DFS from its root), noted for doc when the link needs them
+fn walk_trie(d: ints, base, size, o, prefix, doc, depth) {
+    if o >= size || depth > 4096 { return }
+    let (term, p) = rd_uleb(d, base + o)
+    if term > 0 { note_export(doc, prefix) }
+    let c = p + term
+    let n = d[c]
+    c = c + 1
+    for _ in 0..n {
+        let e = c
+        while d[e] != 0 { e = e + 1 }
+        let edge = cstr(d, c)
+        let (child, after) = rd_uleb(d, e + 1)
+        walk_trie(d, base, size, child, prefix + edge, doc, depth + 1)
+        c = after
+    }
+}
+
+# load a dylib given by its path (an `extern "/path/libx.dylib"` library): one document, its install name and
+# versions from LC_ID_DYLIB, its exports from the export trie, its re-exported libraries; -1 if it can't be read
+fn load_dylib(path) {
+    match map_get(tbd_seen, path) {
+        Some(d) => { return d }
+        None => {}
+    }
+    map_set(tbd_seen, path, -1)
+    let d = ints_zeros(0)
+    match try_read_bytes(path) {
+        Ok(b) => { d = b }
+        Err(_) => { return -1 }
+    }
+    let at = 0
+    if len(d) >= 8 && rd_be(d, 0, 4) == hx("cafebabe") {
+        at = -1
+        for k in 0..rd_be(d, 4, 4) {
+            let f = 8 + 20 * k
+            if rd_be(d, f, 4) == hx("100000c") { at = rd_be(d, f + 8, 4) }
+        }
+        if at < 0 {
+            fail(path + ": no arm64 slice in the universal binary")
+            return -1
+        }
+    }
+    if len(d) < at + 32 || rd(d, at, 4) != hx("feedfacf") || rd(d, at + 4, 4) != hx("100000c") ||
+            rd(d, at + 12, 4) != 6 {
+        fail(path + ": not an arm64 Mach-O dynamic library")
+        return -1
+    }
+    let doc = len(doc_install)
+    push(doc_install, path)
+    push(doc_cur, hx("10000"))
+    push(doc_compat, hx("10000"))
+    let rs: list[str] = []
+    push(doc_reexp, rs)
+    map_set(tbd_seen, path, doc)
+    let trie_off = -1
+    let trie_size = 0
+    let o = at + 32
+    for _ in 0..rd(d, at + 16, 4) {
+        let cmd = rd(d, o, 4)
+        if cmd == hx("d") {
+            doc_install[doc] = cstr(d, o + rd(d, o + 8, 4))
+            doc_cur[doc] = rd(d, o + 16, 4)
+            doc_compat[doc] = rd(d, o + 20, 4)
+        } else if cmd == hx("8000001f") {
+            push(doc_reexp[doc], cstr(d, o + rd(d, o + 8, 4)))
+        } else if cmd == hx("80000033") {
+            trie_off = rd(d, o + 8, 4)
+            trie_size = rd(d, o + 12, 4)
+        } else if (cmd == hx("22") || cmd == hx("80000022")) && rd(d, o + 44, 4) > 0 {
+            trie_off = rd(d, o + 40, 4)
+            trie_size = rd(d, o + 44, 4)
+        }
+        o = o + rd(d, o + 4, 4)
+    }
+    if -map_has(doc_ids, doc_install[doc]) { map_set(doc_ids, doc_install[doc], doc) }
+    if trie_off >= 0 && trie_size > 0 { walk_trie(d, at + trie_off, trie_size, 0, "", doc, 0) }
+    return doc
+}
+
+# a library on the command line: an SDK stub, or a dylib by its path
+fn load_lib(path) {
+    if ends_with(path, ".dylib") { return load_dylib(path) }
+    return load_tbd(path)
+}
+
 # only the names the link needs are kept
 fn note_export(doc, name) {
     if is_some(map_get(imp_ids, name)) { map_set(doc_has, format("{} {}", doc, name), true) }
@@ -746,7 +874,7 @@ fn resolve_imports(libs: list[str], sdk) {
     let tops: list[int] = []
     for lib in libs {
         let p = lib_path(lib, sdk)
-        let d = load_tbd(p)
+        let d = load_lib(p)
         if failed() { return }
         if d < 0 {
             fail(format("library not found: {} ({})", lib, p))
@@ -2030,7 +2158,7 @@ fn sdk_version(sdk) {
 
 fn link(out_path, objs: list[str], libs: list[str], sdk, minos_text) {
     for p in objs {
-        read_object(p)
+        read_input(p)
         if failed() { return err }
     }
     if len(obj_path) == 0 { fail("no object files") }

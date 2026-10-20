@@ -1,0 +1,423 @@
+# ternc, the tern compiler's driver (docs/ternc.md): from a .tern file to a signed arm64 macOS executable in one
+# process, with the front end, checker and code generator of tern/tc, its assembler (asm.tern) and its linker
+# (link.tern). The command line follows `python -m tern.compiler`'s:
+#
+#   ternc prog.tern [-o out]             build the executable (default: prog, next to prog.tern)
+#   ternc prog.tern -S                   print the assembly (the text of `python -m tern.compiler -S`)
+#   ternc prog.tern -c [-o prog.o]       write the object file only
+#   ternc prog.tern --run [-- args...]   build, then run it with args (runtime errors shown as python -m tern does)
+#   ternc --version                      the version and the commit it was built from
+#
+#   --root DIR    read the standard library from the repository (or install) DIR instead of the copy embedded in
+#                 ternc (also TERN_ROOT)
+#   --rt LIB      the runtime library (also TERN_RT; default: ../lib/libtern_rt.a from the directory ternc is in)
+#   --sdk DIR     the macOS SDK to link against (default: $SDKROOT, else Xcode's or the command line tools')
+#
+# Errors are python -m tern.compiler's: `file:line:col: error: message`, the source line and a caret, on stderr,
+# status 1 (diag.tern). Fused tensor kernels (the `// FZK` C source in the assembly) are compiled by $TERN_CC or
+# clang, as compiler.py does; that is ternc's only use of another tool.
+#
+# Building ternc itself (scripts/bootstrap.py --dist, docs/ternc.md):
+#
+#   ternc --embed-object out.o --root DIR [--as PATH] [--version V] [--commit C] [--id K]
+#       an object holding DIR's standard library and prelude (vfs.tern), to link into ternc; PATH: the directory
+#       the embedded files are named under (default DIR)
+#   ternc --rt-lib out.a [--version V] [--commit C] [--id K] [-framework X] [-lX] obj...
+#       the runtime library: the objects and a manifest (tern_rt.manifest: the build's facts and the libraries
+#       every program links)
+
+import ar
+import asm
+import ast
+import check
+import clib
+import diag
+import front
+import gen
+import link
+import paths
+import vfs
+from sexpr import SX, SList
+
+let MANIFEST = "tern_rt.manifest"
+let USAGE = "usage: ternc prog.tern [-o out] [-S] [-c] [--run] [--root DIR] [--rt LIB] [--sdk DIR] [-- args...]\n" +
+    "       ternc --version"
+
+# does this command line ask for the driver (rather than tc's test modes, main.tern)?
+fn wanted(argv: list[str]) -> logic {
+    if len(argv) == 0 { return true }
+    let a = argv[0]
+    if a == "--asm" || a == "--link" { return false }
+    if starts_with(a, "-") { return true }
+    if -ends_with(a, ".tern") { return false }
+    if len(argv) == 1 { return true }
+    let b = argv[1]
+    return starts_with(b, "-") && b != "--linked" && b != "--x86" && b != "--types" && b != "--reader"
+}
+
+fn die(msg: str) -> int {
+    diag.eprint("ternc: " + msg)
+    return 1
+}
+
+fn tmp_name(name: str) -> str {
+    let dir = env("TMPDIR")
+    if dir == "" { dir = "/tmp" }
+    if ends_with(dir, "/") { dir = substr(dir, 0, len(dir) - 1) }
+    return format("{}/ternc-{}-{}", dir, clib.pid(), name)
+}
+
+fn without_suffix(p: str) -> str {
+    let slash = -1
+    let dot = -1
+    for i in 0..len(p) {
+        if p[i] == 47 { slash = i }
+        if p[i] == 46 { dot = i }
+    }
+    if dot > slash + 1 { return substr(p, 0, dot) }
+    return p
+}
+
+fn minos() -> str {
+    let m = env("MACOSX_DEPLOYMENT_TARGET")
+    if m == "" { return "26.0" }
+    return m
+}
+
+# ------------------------------------------------------------------ the standard library
+
+# where the front end reads tern/std and the prelude: --root / TERN_ROOT, else the embedded copy, else the
+# repository the working directory is in; "" if none
+fn find_root(given: str, here: str) -> str {
+    if given != "" { return paths.resolve(given, here) }
+    if env("TERN_ROOT") != "" { return paths.resolve(env("TERN_ROOT"), here) }
+    if vfs.has_embedded() {
+        let r = paths.resolve(vfs.meta("root"), here)
+        vfs.mount(r)
+        return r
+    }
+    let d = here
+    while d != "/" && d != "." {
+        if file_exists(d + "/tern/std/prelude.tern") && file_exists(d + "/tern/datatypes.py") { return d }
+        d = paths.parent(d)
+    }
+    return ""
+}
+
+# ------------------------------------------------------------------ compiling
+
+# the assembly of python -m tern.compiler -S path; an error ends the program (rendered, status 1)
+fn compile(path: str, here: str, root: str) -> str {
+    let all: list[SX] = []
+    match front.load(path, here, root) {
+        Ok(prog) => {
+            for s in prog.stmts { push(all, s) }
+            for t in prog.theorems { push(all, t) }
+        }
+        Err(e) => {
+            diag.eprint(diag.render(e, "", path))
+            exit(1)
+        }
+    }
+    let stmts = ast.load_sx(SList(all), ast.prelude_lines(root), path, root + "/tern/std")
+    check.init(ast.count())
+    check.program(stmts)
+    return gen.program(stmts, path, here)
+}
+
+# ffi.link_flags: the libraries the program's extern declarations name, in order, each once
+fn extern_libs() -> list[str] {
+    let out: list[str] = []
+    for n in 0..ast.count() {
+        if ast.kind[n] == ast.K_EXTERN && ast.sv[n] != "" {
+            let lib = ast.sv[n]
+            let flag = "-l" + lib
+            if ast.iv[n] == 1 {
+                flag = "-framework " + lib
+            } else if contains(lib, "/") || ends_with(lib, ".dylib") || ends_with(lib, ".so") || ends_with(lib, ".a") {
+                flag = lib
+            }
+            if -has(out, flag) { push(out, flag) }
+        }
+    }
+    return out
+}
+
+# the fused programs' native kernels (compiler.fzk_object): their C source in the assembly, compiled by clang;
+# false if there are none
+fn fzk_object(code: str, obj: str) -> Result[logic, str] {
+    let src: list[str] = []
+    for l in split(code, "\n") {
+        if starts_with(l, "// FZK ") { push(src, substr(l, 7, len(l))) }
+    }
+    if len(src) == 0 { return Ok(false) }
+    let c = obj + ".c"
+    write_file(c, join(src, "\n") + "\n")
+    let cc = env("TERN_CC")
+    if cc == "" { cc = "clang" }
+    let st = clib.run(format("{} -O2 -ffp-contract=off -c -o {} {}", cc, clib.quote(obj), clib.quote(c)))
+    clib.remove(c)
+    if st != 0 { return Err(format("{} could not compile the fused kernels", cc)) }
+    return Ok(true)
+}
+
+# the runtime library's manifest: key -> value
+fn manifest(lib: str) -> Result[map[str, str], str] {
+    let m: map[str, str] = map_new()
+    let d = try_read_bytes(lib)?
+    let b = ok_or(ar.member(d, MANIFEST), lib + ": not a tern runtime library (it has no " + MANIFEST + ")")?
+    for l in split(bytes_str(b), "\n") {
+        let sp = find(l, " ")
+        if sp > 0 { map_set(m, substr(l, 0, sp), substr(l, sp + 1, len(l))) }
+    }
+    return Ok(m)
+}
+
+fn find_rt(given: str, here: str) -> str {
+    if given != "" { return paths.resolve(given, here) }
+    if env("TERN_RT") != "" { return paths.resolve(env("TERN_RT"), here) }
+    if vfs.executable() == "" { return "" }
+    return paths.parent(paths.parent(paths.resolve(vfs.executable(), here))) + "/lib/libtern_rt.a"
+}
+
+# run the executable; a runtime error is shown as python -m tern shows it (compiler.run_rendered)
+fn run(exe: str, prog_args: list[str], path: str) -> int {
+    let errfile = tmp_name("error")
+    clib.remove(errfile)
+    clib.set_env("TERN_ERROR_FILE", errfile)
+    let words = [clib.quote(exe)]
+    for a in prog_args { push(words, clib.quote(a)) }
+    let st = clib.run(join(words, " "))
+    if -file_exists(errfile) { return st }
+    let text = read_file(errfile)
+    clib.remove(errfile)
+    let nl = find(text, "\n")
+    diag.eprint(diag.render(substr(text, nl + 1, len(text)), substr(text, 0, nl), path))
+    return 1
+}
+
+fn version_line() -> str {
+    if vfs.meta("version") == "" { return "ternc (development build: no version embedded)" }
+    let c = vfs.meta("commit")
+    if c != "" { c = c + ", " }
+    return format("ternc {} ({}macos-arm64)", vfs.meta("version"), c)
+}
+
+# ------------------------------------------------------------------ building ternc
+
+fn opt(argv: list[str], name: str) -> str {
+    for i in 0..len(argv) - 1 {
+        if argv[i] == name { return argv[i + 1] }
+    }
+    return ""
+}
+
+fn facts(argv: list[str]) -> (list[str], list[str]) {
+    let keys: list[str] = []
+    let values: list[str] = []
+    for k in ["version", "commit", "id"] {
+        if opt(argv, "--" + k) != "" {
+            push(keys, k)
+            push(values, opt(argv, "--" + k))
+        }
+    }
+    return (keys, values)
+}
+
+fn embed_object(argv: list[str], here: str) -> int {
+    let root = opt(argv, "--root")
+    if root == "" { return die("--embed-object: --root DIR is required") }
+    root = paths.resolve(root, here)
+    let names: list[str] = []
+    for n in clib.lines_of("ls -1 " + clib.quote(root + "/tern/std")) {
+        if ends_with(n, ".tern") { push(names, n) }
+    }
+    if len(names) == 0 { return die("--embed-object: no tern/std/*.tern in " + root) }
+    let (keys, values) = facts(argv)
+    push(keys, "root")
+    let as_root = opt(argv, "--as")
+    if as_root == "" { as_root = root }
+    push(values, as_root)
+    let obj = asm.assemble(vfs.blob_asm(vfs.make_blob(root, names, keys, values)), here, minos())
+    if asm.error_text() != "" { return die("--embed-object: " + asm.error_text()) }
+    write_bytes(argv[1], obj)
+    return 0
+}
+
+# an object's name in the archive: its file's, without the hash compiler.runtime_object's cache adds (rt-<hash>.o)
+fn member_name(path: str) -> str {
+    let parts = split(path, "/")
+    let name = parts[len(parts) - 1]
+    let dash = -1
+    for i in 0..len(name) {
+        if name[i] == 45 { dash = i }
+    }
+    if dash > 0 && ends_with(name, ".o") && len(name) - dash - 3 >= 8 { return substr(name, 0, dash) + ".o" }
+    return name
+}
+
+fn rt_lib(argv: list[str]) -> int {
+    let names: list[str] = []
+    let datas: list[ints] = []
+    let libs: list[str] = []
+    let text = ["tern runtime library"]
+    let (keys, values) = facts(argv)
+    for i in 0..len(keys) { push(text, keys[i] + " " + values[i]) }
+    let k = 2
+    while k < len(argv) {
+        let a = argv[k]
+        if a == "--version" || a == "--commit" || a == "--id" {
+            k = k + 1
+        } else if a == "-framework" && k + 1 < len(argv) {
+            push(libs, "-framework " + argv[k + 1])
+            k = k + 1
+        } else if starts_with(a, "-l") {
+            push(libs, a)
+        } else {
+            match try_read_bytes(a) {
+                Ok(d) => {
+                    push(names, member_name(a))
+                    push(datas, d)
+                }
+                Err(e) => { return die(e) }
+            }
+        }
+        k = k + 1
+    }
+    push(text, "link " + join(libs, ","))
+    push(names, MANIFEST)
+    push(datas, str_bytes(join(text, "\n") + "\n"))
+    write_bytes(argv[1], ar.pack(names, datas))
+    return 0
+}
+
+# ------------------------------------------------------------------ the command line
+
+fn main(argv: list[str]) -> int {
+    vfs.load_embedded()
+    let here = clib.cwd()
+    if len(argv) == 0 || argv[0] == "--help" || argv[0] == "-h" {
+        diag.eprint(USAGE)
+        if len(argv) == 0 { return 2 }
+        return 0
+    }
+    if argv[0] == "--version" {
+        print(version_line())
+        return 0
+    }
+    if argv[0] == "--embed-object" && len(argv) > 1 { return embed_object(argv, here) }
+    if argv[0] == "--rt-lib" && len(argv) > 1 { return rt_lib(argv) }
+    let file = ""
+    let out = ""
+    let want_s = false
+    let want_c = false
+    let want_run = false
+    let root_opt = ""
+    let rt_opt = ""
+    let sdk = env("SDKROOT")
+    let prog_args: list[str] = []
+    let k = 0
+    while k < len(argv) {
+        let a = argv[k]
+        let has_next = k + 1 < len(argv)
+        if a == "--" {
+            prog_args = argv[k + 1..len(argv)]
+            k = len(argv)
+        } else if a == "-S" {
+            want_s = true
+        } else if a == "-c" {
+            want_c = true
+        } else if a == "--run" {
+            want_run = true
+        } else if (a == "-o" || a == "--output") && has_next {
+            out = argv[k + 1]
+            k = k + 1
+        } else if a == "--root" && has_next {
+            root_opt = argv[k + 1]
+            k = k + 1
+        } else if a == "--rt" && has_next {
+            rt_opt = argv[k + 1]
+            k = k + 1
+        } else if a == "--sdk" && has_next {
+            sdk = argv[k + 1]
+            k = k + 1
+        } else if a == "-g" {
+            return die("-g: ternc's linker writes no debug map for dsymutil; use python -m tern.compiler -g")
+        } else if starts_with(a, "-") || file != "" {
+            diag.eprint(USAGE)
+            return die("unexpected argument " + a)
+        } else {
+            file = a
+        }
+        k = k + 1
+    }
+    if file == "" {
+        diag.eprint(USAGE)
+        return 2
+    }
+    if -file_exists(file) { return die("no such file: " + file) }
+    let root = find_root(root_opt, here)
+    if root == "" { return die("cannot find the standard library (this ternc has none embedded): pass --root DIR") }
+    push(ast.rendered, file)
+    let code = compile(file, here, root)
+    if want_s {
+        print(code[0..len(code) - 1])
+        return 0
+    }
+    let obj = asm.assemble(code, here, minos())
+    if asm.error_text() != "" { return die("assembler: " + asm.error_text()) }
+    if want_c {
+        if out == "" { out = without_suffix(file) + ".o" }
+        write_bytes(out, obj)
+        return 0
+    }
+    if out == "" { out = without_suffix(file) }
+    let rt = find_rt(rt_opt, here)
+    let libs: list[str] = []
+    match manifest(rt) {
+        Ok(m) => {
+            let mine = vfs.meta("id")
+            let theirs = map_get_or(m, "id", "")
+            if mine != "" && theirs != mine {
+                return die(format("{} is from another build (runtime {}, ternc {}): use the runtime library ternc " +
+                                  "was built with", rt, map_get_or(m, "version", "?") + " " + theirs,
+                                  vfs.meta("version") + " " + mine))
+            }
+            for l in split(map_get_or(m, "link", ""), ",") {
+                if l != "" { push(libs, l) }
+            }
+        }
+        Err(e) => { return die("runtime library: " + e + " (pass --rt LIB)") }
+    }
+    let ext = extern_libs()
+    let all_libs: list[str] = []
+    for l in libs {
+        if l != "-lSystem" { push(all_libs, l) }
+    }
+    for l in ext { push(all_libs, l) }
+    push(all_libs, "-lSystem")
+    let prog_o = tmp_name("prog.o")
+    write_bytes(prog_o, obj)
+    let objs = [prog_o]
+    let kernels = tmp_name("fzk.o")
+    match fzk_object(code, kernels) {
+        Ok(built) => {
+            if built { push(objs, kernels) }
+        }
+        Err(e) => {
+            clib.remove(prog_o)
+            return die(e)
+        }
+    }
+    push(objs, rt)
+    if sdk == "" {
+        sdk = "/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk"
+        if -file_exists(sdk) { sdk = "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk" }
+    }
+    let e = link.link(out, objs, all_libs, sdk, "")
+    clib.remove(prog_o)
+    clib.remove(kernels)
+    if e != "" { return die("link: " + e) }
+    if want_run { return run(paths.resolve(out, here), prog_args, file) }
+    return 0
+}

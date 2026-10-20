@@ -1,0 +1,78 @@
+# Errors as `python -m tern.compiler` shows them (tern/diagnostics.py render, compiler.render_error), for ternc
+# (driver.tern): `file:line:col: error: message`, the source line and a caret under the column. The hint line
+# Python adds for some messages is not printed (`python -m tern.check` gives it).
+#
+#   diag.render(text, file, main)   the text of a TernError: "line:col: message" in the main file, else
+#                                   "file:line:col: message"; file: the error's file if known ("" to take it
+#                                   from the text); main: the main file as the compiler was given it
+#   diag.eprint(s)                  s and a newline on standard error
+
+import clib
+import vfs
+
+fn eprint(s: str) { clib.eprint(s) }
+
+fn _digits_end(s: str, i: int) -> int {
+    let k = i
+    while k < len(s) && s[k] >= 48 && s[k] <= 57 { k = k + 1 }
+    return k
+}
+
+# (line, col, the rest) if s starts with "line:col: ", else (0, 0, s)
+fn _pos(s: str) -> (int, int, str) {
+    let a = _digits_end(s, 0)
+    if a == 0 || a >= len(s) || s[a] != 58 { return (0, 0, s) }
+    let b = _digits_end(s, a + 1)
+    if b == a + 1 || b + 1 >= len(s) || s[b] != 58 || s[b + 1] != 32 { return (0, 0, s) }
+    return (parse_int(substr(s, 0, a)), parse_int(substr(s, a + 1, b)), substr(s, b + 2, len(s)))
+}
+
+# the file an error names before its position ("file:line:col: "), or ""
+fn _file_of(text: str) -> str {
+    let i = 0
+    while i < len(text) {
+        if text[i] == 58 && i > 0 {
+            let (l, _, _) = _pos(substr(text, i + 1, len(text)))
+            if l > 0 { return substr(text, 0, i) }
+        }
+        if text[i] == 10 { return "" }
+        i = i + 1
+    }
+    return ""
+}
+
+fn _spaces(n: int) -> str {
+    let out: list[str] = []
+    for _ in 0..n { push(out, " ") }
+    return join(out, "")
+}
+
+fn render(text: str, file0: str, main: str) -> str {
+    let file = file0
+    if file == "" { file = _file_of(text) }
+    let t = text
+    if file != "" && starts_with(t, file + ":") { t = substr(t, len(file) + 1, len(t)) }
+    let (line, col, msg) = _pos(t)
+    let filename = main
+    if file != "" { filename = file }
+    let where = filename
+    if line > 0 { where = format("{}:{}:{}", filename, line, col) }
+    let out = [format("{}: error: {}", where, msg)]
+    let src = ""
+    match vfs.try_read(filename) {
+        Ok(s) => { src = s }
+        Err(_) => ()
+    }
+    let lines = split(src, "\n")
+    if len(lines) > 0 && lines[len(lines) - 1] == "" { pop(lines) }
+    if line > 0 && line <= len(lines) {
+        let l = lines[line - 1]
+        if ends_with(l, "\r") { l = substr(l, 0, len(l) - 1) }
+        if l != "" {
+            let num = str(line)
+            push(out, "  " + _spaces(4 - len(num)) + num + " | " + l)
+            push(out, "       | " + _spaces(max(col, 1) - 1) + "^")
+        }
+    }
+    return join(out, "\n")
+}
