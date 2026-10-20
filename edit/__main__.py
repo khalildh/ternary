@@ -27,7 +27,7 @@ from chat.prompts import Tokenizer
 from . import core, delta as DL, evaluate as EV, facts as FS, model as M
 
 DEFAULTS = dict(method="grad", layers=[8], pos="last", steps=40, lr=1.0, opt="sgd", kl=0.0, lam=0.1, moment=True,
-                sequential=0, augment=False, n_train=3, headroom=1.0)
+                sequential=0, augment=False, n_train=3, headroom=1.0, sparse="")
 
 
 class Context:
@@ -75,7 +75,8 @@ def write(ctx: Context, facts, c, log=print):
                                c["kl"], ctx.preserve() if c["kl"] > 0 else None, log=log)
         elif c["method"] == "rome":
             mom = {l: ctx.moment(l) for l in c["layers"]} if c["moment"] else None
-            d = core.edit_rome(ctx.fm, ctx.tok, chunk, c["layers"], c["pos"], c["lam"], mom, log=log)
+            d = core.edit_rome(ctx.fm, ctx.tok, chunk, c["layers"], c["pos"], c["lam"], mom, log=log,
+                               sparse=c["sparse"])
         else:
             raise ValueError(c["method"])
         par, st = M.apply_delta(par, d, rescale=c["method"] == "rome", headroom=c["headroom"])
@@ -146,6 +147,8 @@ def main():
     ap.add_argument("--augment", action="store_true", help="also write the relation's extra training prompts")
     ap.add_argument("--n-train", type=int, default=DEFAULTS["n_train"], help="--augment: training prompts per fact")
     ap.add_argument("--headroom", type=float, default=DEFAULTS["headroom"], help="rescaled rows' max / 32512")
+    ap.add_argument("--sparse", default="", help="rome: sparse patch, e.g. mag:0.05, cols:256, scols:256, rows:64, "
+                    "cols:256,rows:128 (edit/core.py sparse_solve)")
     ap.add_argument("--sequential", type=int, default=0, help="write in chunks of this many facts (0: all at once)")
     ap.add_argument("--out", help="write the edited checkpoint to OUT/step_NNNNN")
     ap.add_argument("--delta", help="save the edit as an exact integer delta (.npz; edit/delta.py)")
@@ -159,7 +162,7 @@ def main():
     ctx = Context(a.ckpt, chat=not a.no_chat)
     c = dict(method=a.method, layers=a.layers, pos=a.pos, steps=a.steps, lr=a.lr, opt=a.opt, kl=a.kl, lam=a.lam,
              moment=not a.no_moment, sequential=a.sequential, augment=a.augment,
-             n_train=a.n_train, headroom=a.headroom)
+             n_train=a.n_train, headroom=a.headroom, sparse=a.sparse)
     r, _ = run(ctx, facts, c, out=a.out, heldout=a.heldout, logfile=a.log, delta=a.delta)
     for k, v in r.items():
         print(f"{k:>12}: {v}")

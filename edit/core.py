@@ -168,11 +168,56 @@ def optimize_residual(fm, tok, facts, layer, pos, steps=150, lr=0.1, decay=1e-4,
     return d, km
 
 
+def parse_sparse(spec):
+    """'mag:0.05', 'cols:256', 'scols:256', 'rows:64' or a comma-separated combination -> {kind: value}."""
+    out = {}
+    for part in filter(None, (spec or "").split(",")):
+        k, v = part.split(":")
+        if k not in ("mag", "cols", "scols", "rows"):
+            raise ValueError(f"--sparse {part}: mag:FRACTION, cols:N, scols:N, rows:N")
+        out[k] = float(v) if k == "mag" else int(v)
+    return out
+
+
+def sparse_solve(K, R, A, S, sp):
+    """The write dC (D, F^2) = R^T K A^-1 under the sparsity spec sp (parse_sparse):
+      cols:N   only the N pair columns where the keys are largest (sum over keys of |k_j|), re-solved: the least-
+               squares write restricted to those columns, dC_J = R^T K_J A_JJ^-1 (A's other columns dropped)
+      scols:N  the same with the columns ranked by |S^-1 k| (the direction ROME's rank-one update writes)
+      rows:N   only the N output dimensions where the residual R is largest (the rows of the least-squares
+               problem are independent, so the kept rows are already optimal)
+      mag:f    then keep the largest fraction f of |dC| (plain magnitude pruning, no re-solve)."""
+    F2 = K.shape[1]
+    J = np.arange(F2)
+    if "cols" in sp or "scols" in sp:
+        if "scols" in sp:
+            w = np.abs(np.linalg.solve(S + 1e-6 * np.trace(S) / F2 * np.eye(F2), K.T)).sum(1)
+            n = sp["scols"]
+        else:
+            w = np.abs(K).sum(0)
+            n = sp["cols"]
+        J = np.sort(np.argsort(-w)[:n])
+    dC = np.zeros((R.shape[1], F2))
+    dC[:, J] = np.linalg.solve(A[np.ix_(J, J)], K[:, J].T @ R).T
+    if "rows" in sp:
+        keep = np.argsort(-np.linalg.norm(R, axis=0))[:sp["rows"]]
+        m = np.zeros(R.shape[1], bool)
+        m[keep] = True
+        dC[~m] = 0
+    if "mag" in sp:
+        k = max(1, int(round(sp["mag"] * dC.size)))
+        thr = np.partition(np.abs(dC).ravel(), dC.size - k)[dC.size - k]
+        dC[np.abs(dC) < thr] = 0
+    return dC
+
+
 def edit_rome(fm, tok, facts, layers, pos="last", lam=1.0, moment=None, steps=150, lr=0.1, log=print, prior=None,
-              keys=None):
+              keys=None, sparse=None):
     """Method rome (MEMIT for several layers): returns {l: dC}. moment: {l: E[k k^T]} (None: lam I).
     prior: {l: P (F^2, F^2)} added to the normal matrix, e.g. the sum of earlier edits' K^T K (sequential editing:
-    the write then keeps the earlier keys' outputs, as MEMIT's C0 keeps the text's); keys: {} filled with {l: K}."""
+    the write then keeps the earlier keys' outputs, as MEMIT's C0 keeps the text's); keys: {} filled with {l: K}.
+    sparse: a sparsity spec (parse_sparse; sparse_solve)."""
+    sp = parse_sparse(sparse) if isinstance(sparse, str) else (sparse or {})
     layers = sorted(layers)
     top = layers[-1]
     x, _, _, km = batch(tok, facts, pos)
@@ -194,7 +239,10 @@ def edit_rome(fm, tok, facts, layers, pos="last", lam=1.0, moment=None, steps=15
             A += prior[l]
         if keys is not None:
             keys[l] = K
-        dC = np.linalg.solve(A, K.T @ R).T                # (D, F^2) = R^T K A^-1
+        if sp:
+            dC = sparse_solve(K, R, A, moment[l] if moment is not None else np.eye(F2) / F2, sp)
+        else:
+            dC = np.linalg.solve(A, K.T @ R).T            # (D, F^2) = R^T K A^-1
         deltas[l] = mx.array(dC.astype(np.float32))
         log(f"  layer {l}: {len(K)} keys, |dC| {np.linalg.norm(dC):.3f}, residual left {np.linalg.norm(R):.3f}")
     return {l: np.array(v) for l, v in deltas.items()}
