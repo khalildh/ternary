@@ -141,6 +141,82 @@ block-diffusion bound per token of the first `eval_tokens` of valid.bin (batches
 masked with ctr 2³¹ + b; the spec's `evaluate_diff`), and every 10 steps a `dtrain` line (the diffusion steps' mean
 loss over their masked tokens, unweighted). `eval STATE mixed=1 dlen= dblock=` prints both.
 
+## The sampler
+
+`examples/hybrid_int_gen.tern diffusion=1` (`examples/hybrid_int_decode.tern` `diffuse`, `block_logits`,
+`sample_conf`; spec `tern/intref_hybrid_decode.py` `generate_diffusion`, `Decoder.block_logits`, `sample_conf`):
+
+```sh
+B=./build/hybrid_int_gen
+$B runs/tritE-mixed/step_NNNNN tokenizer=data/mix/tokenizer.json text="..." n=256 \
+    diffusion=1 dblock=16 dsteps=4 mask_id=8 temp=0.8 topk=40 seed=1      # 16-token blocks in 4 steps
+```
+
+- **Blocks** are aligned to multiples of `dblock` from position 0, as in training (a window's blocks start at its
+  position 0). The block holding the prompt's end starts at g0 = P - P mod dblock; the prompt's tail g0 .. P - 1 sits
+  in it as known tokens (a noisy block with those positions unmasked), the rest is `mask_id`.
+- **The cache** holds the clean rows of positions < g0: the prompt's head, then every finished block. They are
+  ordinary causal rows, so they are exactly the bd3 window's clean copy (a clean row never reads a noisy one).
+- **A denoising step** runs the block's rows over the cache (`block_logits`): every row attends to the whole cache
+  and the whole block, its own position included, bidirectionally; RoPE at the absolute positions g0 + j, which is
+  the training convention (a noisy row sits at its clean twin's position, `Cfg.pos()`). Its K / V go into the cache
+  slots g0 .. g0 + dblock - 1 for the step's attention only. A step draws a token and a confidence at every
+  still-masked position and unmasks the k = ceil(left / steps left) most confident; `dsteps` steps per block
+  (default `dblock`: one token per step; `dsteps=1`: all at once).
+- **Then** the finished block is fed as clean causal rows (the AR decoder's `feed`, so its batched prefill on the GPU),
+  overwriting the noisy rows' cache slots, and the next block starts. A block costs dsteps block passes plus one
+  clean pass of dblock rows (the clean re-encode is BD3-LM's; the last block skips it).
+- **The draw** (`sample_conf`, integers only): `mask_id`'s logit is set below every int32 logit (MASK is never
+  generated), then the AR sampler (`temp` in Q16, `topk`, `seed`; greedy at temp=0) draws with the PRNG's counter =
+  the position and its element s R + r (step s, row r). The confidence is the drawn token's probability under the
+  sampler's integer weights, floor(w_y 2^30 / S) (Q30): the top-k weights at temperature `temp`, and for greedy the
+  argmax's weight at temperature 1 over the whole vocabulary. Ties go to the lower position.
+- **Ends**: n tokens per row, the context (only positions below `tmax`: the last block is cut to `tmax`, and an AR
+  run would draw one more token, from the last position), or stop ids: a row ends at its first stop id (the rest of
+  that block is filled but dropped); generation ends when every row has stopped (`stream=1`: when row 0 has, as the
+  AR stream; its `t <id>` lines come a block at a time).
+- **dblock=1 is not AR decoding.** A block of one position predicts position p from the row at p with MASK as input
+  (the diffusion mode's prediction), the AR decoder from the row at p - 1 with the previous token: different
+  functions of the same weights. What does hold (the first two tested): a one-position block is one decoder step on the MASK
+  token (the bidirectional bound of one row is the causal one); the cache after a block equals the AR prefill of the
+  same tokens; dblock=1 dsteps=1 draws with the AR sampler's PRNG element at that position.
+- Positions past the diffusion training window `dlen` (1024 for the trit-E fine-tune) were seen by the AR steps
+  only: blocks beyond 1024 run, but the diffusion mode was not trained there.
+- On the GPU the block runs through the batched prefill's kernels (`pf_rows`: the trainer's GEMMs and the pf_*
+  attention) with the bound `bd = 1` (`hybrid_int_kernels.tern` `pf_last`: every query's keys are j <= g0 + C - 1, not
+  j <= its own position), then the head on all the block's rows; `diffusion=1` makes the decoder keep the cache as
+  words and the prefill chunk at least `dblock` (also at 33 rows and more, where it otherwise would not). The
+  sampling of the block's positions is on the CPU (the logits read back per step).
+
+Checks (`tests/test_hybrid_diffusion_decode.py`, a d32 model trained 4 steps with mixed=2 and MASK id 8, KVQ 4 and
+1): the spec equals an independent generator on the bd3 training window (`Trainer.forward` of the doubled window per
+step, no cache) token for token, greedy and sampled, dsteps = dblock, 1 and between, blocks of 1, 4, 8 with the
+prompt's tail inside a block; the tern decoder equals the spec in the interpreter (tensor code, and the gpu kernels'
+simulation: pf_sc, pf_scm, pf_sct with two-trit queries, the recomputed pf_rcs / pf_rcv), with rows, stop ids, the
+stream protocol, a one-token prompt, tmax inside a block.
+
+**To run on the Mac** (not run here: no Metal, and the machine's GPU was busy):
+
+```sh
+uv run pytest -q tests/test_hybrid_diffusion_decode.py          # test_compiled: the compiled CPU path and Metal
+uv run pytest -q tests/test_hybrid_decode.py tests/test_hybrid_long.py tests/test_hybrid_decode_trit_e.py \
+    tests/test_hybrid_sparse.py tests/test_hybrid_codeq.py         # the pf_* kernels' new bd argument (causal: bd 0)
+uv run python -m tern.compiler examples/hybrid_int_gen.tern -o build/hybrid_int_gen
+for s in 16 8 4 2 1; do                                           # tokens/s vs dsteps (and AR below) on the trit-E model
+  $B runs/tritE-mixed/step_NNNNN tokenizer=data/mix/tokenizer.json text="Once upon a time" n=256 temp=0 stop=-1 \
+      diffusion=1 dblock=16 dsteps=$s mask_id=8 | tail -1
+done
+$B runs/tritE-mixed/step_NNNNN tokenizer=data/mix/tokenizer.json text="Once upon a time" n=256 temp=0 stop=-1 | tail -1
+for b in 1 4 8 16; do                                             # the kill criterion: one block pass of b rows
+  $B runs/tritE-mixed/step_NNNNN tokenizer=data/mix/tokenizer.json text="Once upon a time" n=256 temp=0 stop=-1 \
+      diffusion=1 dblock=$b dsteps=$b mask_id=8 | tail -1         # ms / block steps ~ one pass (+ the clean feed)
+done
+```
+
+The summary line gives the block steps and the milliseconds, so ms per step and tokens/s against AR's line. Not
+built yet: self-speculative decoding (the diffusion mode drafts a block, one causal pass of its rows verifies it: the
+same block pass, `pf_rows` with bd 0, and the AR sampler's acceptance).
+
 ## Files and checks
 
 | part | file |
@@ -151,6 +227,8 @@ loss over their masked tokens, unweighted). `eval STATE mixed=1 dlen= dblock=` p
 | driver: `mixed=`, `bd3_batch`, `fill_elig`, `dstep`, `eval_diff`, logs, resume | `examples/hybrid_int_train.tern` |
 | the d64 experiment | `scripts/research_diffusion/masked_diffusion.py` |
 | tests | `tests/test_hybrid_bidir.py`, `tests/test_hybrid_bd3.py`, `tests/test_hybrid_mixed.py` |
+| sampler: `generate_diffusion`, `Decoder.block_logits`, `sample_conf` (spec); `diffuse`, `block_logits`, `cpu_block`, `gpu_block` (tern); `pf_last` / `bd` in the pf_* kernels | `tern/intref_hybrid_decode.py`, `examples/hybrid_int_decode.tern`, `examples/hybrid_int_gen.tern` (`diffusion=1`), `examples/hybrid_int_kernels.tern` |
+| sampler tests | `tests/test_hybrid_diffusion_decode.py` |
 
 Checked bit for bit against the spec: the recomputed attention == the stored one under every mask and chunk size; the
 tensor code in the interpreter, the gpu kernels in the interpreter's simulation (stored and recomputed attention,
@@ -177,5 +255,5 @@ $B eval runs/tritE-mixed/step_NNNNN data=data/mix mixed=2 dlen=1024 dblock=16   
 ```
 
 Kill criteria: the AR `val` more than ~0.02-0.03 nats above the parent's after the fine-tune (the d64 cost was 0.17);
-the decoder timing above. Not built yet: the block-diffusion sampler in the decoder (`hybrid_int_gen`: a block's
-noisy rows over the cache, unmasking by confidence) and self-speculative decoding.
+the decoder timing above. Generation in diffusion mode: "The sampler" above (`hybrid_int_gen diffusion=1`). Not
+built yet: self-speculative decoding.
