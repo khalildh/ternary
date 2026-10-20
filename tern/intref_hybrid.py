@@ -217,6 +217,10 @@ class Cfg:
         # the base width (cfg.npy's 11th entry; 0 or absent: D): the RMSNorms' mean-square divisor and the cube's sqrt
         # in place of D, so a residual stream zero-padded from D0 to D computes the same integers (docs/grow.md)
         self.D0 = D0 or D
+        # the attention mask (mask_block; not stored in cfg.npy): "causal" (the AR model), "full" (bidirectional),
+        # "block" (block-causal, blocks of `block`), "bd3" (block diffusion's doubled window: L clean positions, then
+        # their L noisy copies; L = T / 2); docs/diffusion.md
+        self.mask, self.block, self.L = "causal", 1, 0
         self.N = B * T
         self.DH = D // H
         assert D % H == 0 and self.DH % 2 == 0 and self.DH <= 128 and 1 <= KVQ <= 13
@@ -226,6 +230,29 @@ class Cfg:
         assert 1 <= self.D0 <= D
         assert 1 <= CQ <= 127 and ((((1 << 40) // (CQ * CQ) + 1) * sqd(self.D0)) >> 14) * E_MAX < 1 << 63
         assert 0 <= DI <= 1024          # the projector is a lin of int8 rows like h (D <= 1024's bounds)
+
+    @property
+    def causal(self):
+        return self.mask == "causal"
+
+    @causal.setter
+    def causal(self, on):
+        self.mask = "causal" if on else "full"
+
+    def with_mask(self, mask, block=1, B=None, T=None):
+        """A copy of this shape with another mask (and batch / window): "bd3" takes T = 2 L, block | L."""
+        c = Cfg(self.V, self.D, self.NL, self.H, self.F, self.KVQ, B or self.B, T or self.T, self.CQ, self.DI, self.D0)
+        c.mask, c.block = mask, block
+        assert mask in ("causal", "full", "block", "bd3") and block >= 1
+        if mask == "bd3":
+            assert c.T % 2 == 0 and (c.T // 2) % block == 0, "bd3: T = 2 L with the block size dividing L"
+            c.L = c.T // 2
+        return c
+
+    def pos(self):
+        """The RoPE position of each row of a window: t, or for "bd3" t mod L (a noisy copy at its clean twin's)."""
+        t = np.arange(self.T)
+        return t % self.L if self.mask == "bd3" else t
 
     @staticmethod
     def load(d):
@@ -429,7 +456,7 @@ def rope(x, cfg, table):
     H, DH, T = cfg.H, cfg.DH, cfg.T
     hd = DH // 2
     v = x.reshape(N, H, DH)
-    tb = table[np.arange(N) % T]  # (N, hd, 2)
+    tb = table[np.tile(cfg.pos(), N // T)] if hasattr(cfg, "pos") else table[np.arange(N) % T]  # (N, hd, 2)
     c, s = tb[:, None, :, 0], tb[:, None, :, 1]
     x1, x2 = v[..., :hd], v[..., hd:]
     o = np.concatenate([rshr(x1 * c - x2 * s, 14), rshr(x1 * s + x2 * c, 14)], axis=-1)
@@ -487,12 +514,41 @@ def unheads(x, cfg):
     return x.transpose(0, 2, 1, 3).reshape(cfg.N, cfg.D)
 
 
+def mask_block(cfg, i0, i1, j0, j1):
+    """(i1 - i0, j1 - j0) bool: whether query i attends to key j, by cfg.mask (b = cfg.block, L = cfg.L):
+    causal j <= i; full every j; block j // b <= i // b; bd3 (rows 0..L-1 the clean window, L..2L-1 its noisy copy):
+    a clean i the clean j <= i (ordinary causal), a noisy i the noisy j of its own block ((j - L) // b == (i - L) // b)
+    and the clean j of the blocks before it (j // b < (i - L) // b). Every row has a key: its own position."""
+    i = np.arange(i0, i1)[:, None]
+    j = np.arange(j0, j1)[None, :]
+    m, b = getattr(cfg, "mask", "causal"), cfg.block if hasattr(cfg, "block") else 1
+    if m == "causal":
+        return j <= i
+    if m == "full":
+        return np.ones((i1 - i0, j1 - j0), dtype=bool)
+    if m == "block":
+        return j // b <= i // b
+    L = cfg.L
+    bi = (i - L) // b
+    return ((i < L) & (j <= i)) | ((i >= L) & (((j >= L) & ((j - L) // b == bi)) | ((j < L) & (j // b < bi))))
+
+
+def attn_mask(cfg):
+    """(T, T): mask_block over the whole window."""
+    return mask_block(cfg, 0, cfg.T, 0, cfg.T)
+
+
+def key_end(cfg, i1):
+    """The keys rows ..i1 - 1 can attend to lie below this: i1 for the causal mask, T otherwise."""
+    return i1 if getattr(cfg, "mask", "causal") == "causal" else cfg.T
+
+
 def probs(q, k, cfg):
-    """Q15 causal attention probabilities (B, H, T, T) from q, k^ (Q12)."""
+    """Q15 attention probabilities (B, H, T, T) from q, k^ (Q12) over the keys of cfg's mask (mask_block)."""
     qh, kh = heads(q, cfg), heads(k, cfg)
     d = mm(qh, kh.transpose(0, 1, 3, 2))
     S = rshr(d * isq(cfg.DH), 23)
-    mask = np.tril(np.ones((cfg.T, cfg.T), dtype=bool))
+    mask = attn_mask(cfg)
     S = np.where(mask, S, np.iinfo(I64).min // 4)
     mx = S.max(axis=-1, keepdims=True)
     e = np.where(mask, R.iexp(np.where(mask, S - mx, 0)), 0)
@@ -509,8 +565,7 @@ def _scores_block(qh, kh, j0, j1, cfg):
     """The scores S of keys j0..j1 (B, H, T, j1 - j0) and their causal mask, as probs computes them."""
     d = mm(qh, kh[:, :, j0:j1].transpose(0, 1, 3, 2))
     S = rshr(d * isq(cfg.DH), 23)
-    mask = np.arange(j0, j1)[None, :] <= np.arange(cfg.T)[:, None]
-    return S, mask
+    return S, mask_block(cfg, 0, cfg.T, j0, j1)
 
 
 def attend_3pass(q, k, v, cfg, block=256, probs_out=None, stats=False):
@@ -662,7 +717,7 @@ def lin_dw(dY, a, X8, A, seed, ctr, cube_sqd=0):
 def attn_bwd(q, k, v, dO, cfg):
     p = probs(q, k, cfg)
     qh, kh, vh, dh = heads(q, cfg), heads(k, cfg), heads(v, cfg), heads(dO, cfg)
-    mask = np.tril(np.ones((cfg.T, cfg.T), dtype=bool))
+    mask = attn_mask(cfg)
     dV = satc(rshr(mm(p.transpose(0, 1, 3, 2), dh), 15))
     dP = satc(np.where(mask, rshr(mm(dh, vh.transpose(0, 1, 3, 2)), 12), 0))
     rd = rshr((p * dP).sum(axis=-1, keepdims=True), 15)
@@ -686,21 +741,22 @@ def attn_bwd_recompute(q, k, v, dO, mx, Ss, cfg, chunk=256):
     pk, pv = [], []
     for i0 in range(0, T, chunk):
         i1 = min(i0 + chunk, T)
-        d = mm(qh[:, :, i0:i1], kh[:, :, :i1].transpose(0, 1, 3, 2))
+        je = key_end(cfg, i1)
+        d = mm(qh[:, :, i0:i1], kh[:, :, :je].transpose(0, 1, 3, 2))
         S = rshr(d * isq(cfg.DH), 23)
-        mask = np.arange(i1)[None, :] <= np.arange(i0, i1)[:, None]
+        mask = mask_block(cfg, i0, i1, 0, je)
         m, s = mx[:, :, i0:i1], Ss[:, :, i0:i1]
         e = np.where(mask, R.iexp(np.where(mask, S - m, 0)), 0)
         p = ((e << 15) + (s >> 1)) // s
-        dP = satc(np.where(mask, rshr(mm(dh[:, :, i0:i1], vh[:, :, :i1].transpose(0, 1, 3, 2)), 12), 0))
+        dP = satc(np.where(mask, rshr(mm(dh[:, :, i0:i1], vh[:, :, :je].transpose(0, 1, 3, 2)), 12), 0))
         rd = rshr((p * dP).sum(axis=-1, keepdims=True), 15)
         dS = rshr(rshr(p * (dP - rd), 15) * isq(cfg.DH), 15)
-        dQ[:, :, i0:i1] = rshr(mm(dS, kh[:, :, :i1]), 12)
+        dQ[:, :, i0:i1] = rshr(mm(dS, kh[:, :, :je]), 12)
         z = np.zeros(qh.shape, I64)
-        z[:, :, :i1] = mm(dS.transpose(0, 1, 3, 2), qh[:, :, i0:i1])
+        z[:, :, :je] = mm(dS.transpose(0, 1, 3, 2), qh[:, :, i0:i1])
         pk.append(z)
         z = np.zeros(qh.shape, I64)
-        z[:, :, :i1] = mm(p.transpose(0, 1, 3, 2), dh[:, :, i0:i1])
+        z[:, :, :je] = mm(p.transpose(0, 1, 3, 2), dh[:, :, i0:i1])
         pv.append(z)
     dK = satc(rshr_sum(pk, 12))
     dV = satc(rshr_sum(pv, 15))
@@ -708,7 +764,7 @@ def attn_bwd_recompute(q, k, v, dO, mx, Ss, cfg, chunk=256):
 
 
 def rope_bwd(dy, cfg, table):
-    pos = np.arange(cfg.T)[None, :]
+    pos = (cfg.pos() if hasattr(cfg, "pos") else np.arange(cfg.T))[None, :]
     return B.irope_bwd(np.asarray(dy).reshape(cfg.B, cfg.T, cfg.D), pos, cfg.H, table).reshape(cfg.N, cfg.D)
 
 
@@ -848,6 +904,63 @@ def is_trit_master(P):
     return bool(np.isin(P, (-256, 0, 256)).all())
 
 
+# ------------------------------------------------------------------ mixed training: AR and masked diffusion steps
+
+MASK_ID = 7             # the MASK input token: <|reserved_0|> of the data/mix tokenizer (phase0/mix_data.py SPECIALS)
+DIFF_STREAM = 3         # the masking draws: seed + 3 2^32, ctr = the step (evaluate_diff: 2^31 + its batch)
+DIFF_CAP = 8            # a window's weight T / k is capped at 8 (uncapped, windows of 1-2 masked tokens saturate)
+
+
+def _ranks(r, G, n):
+    """Each position's rank within its group of n (G groups) by (r, position): the inverse of np.lexsort's order."""
+    r = r.reshape(G, n)
+    return np.stack([np.argsort(np.lexsort((np.arange(n), r[g]))) for g in range(G)])
+
+
+def diffusion_batch(tok, cfg, seed, ctr, mask_id=MASK_ID, cap=DIFF_CAP):
+    """A full-window diffusion step's inputs from B clean windows tok (N), integers only. Draws r_i = rnd32(i, key),
+    key = prng_key(seed + DIFF_STREAM 2^32, ctr). Window b masks k_b = max(1, ((b 2^32 + r_0) T + B 2^32 - 1) //
+    (B 2^32)) of its T positions (k stratified over the batch: one u = r_0 / 2^32 for all), the k_b positions j of
+    smallest (r_{1 + bT + j}, j). Returns tok' (tok with mask_id there), tgt' (tok there, IGNORE elsewhere), the rows'
+    Q16 weights w (N) = min((T 2^16 + k // 2) // k, cap 2^16) of their window's k (the any-order bound weights each
+    window's masked loss by T / k; the dlogits are scaled by rshr(dl w, 16)) and the rows' k (N)."""
+    B_, T = cfg.B, cfg.T
+    tok = np.asarray(tok, I64).reshape(B_, T)
+    assert 0 <= mask_id < cfg.V
+    key = B.prng_key(seed + (DIFF_STREAM << 32), ctr)
+    r = B.rnd32(np.arange(1 + B_ * T), key)
+    k = np.maximum(1, ((np.arange(B_, dtype=I64) << 32) + r[0]) * T + (B_ << 32) - 1) // (B_ << 32)
+    k = np.minimum(k, T)
+    m = _ranks(r[1:], B_, T) < k[:, None]
+    wq = np.minimum(((T << 16) + k // 2) // k, cap << 16)
+    return (np.where(m, mask_id, tok).reshape(-1), np.where(m, tok, IGNORE).reshape(-1),
+            np.repeat(wq, T).astype(I64), np.repeat(k, T).astype(I64))
+
+
+def bd3_batch(tok, dcfg, seed, ctr, mask_id=MASK_ID, cap=DIFF_CAP):
+    """A block-diffusion step's inputs (BD3-LM's doubled window, dcfg.mask "bd3", L = dcfg.L, b = dcfg.block) from B
+    clean windows tok (B L). Draws as diffusion_batch (r_i = rnd32(i, key)): block g (B L / b of them, in order)
+    masks k_g = 1 + ((r_g b) >> 32) of its b positions, the k_g of smallest (r_{G + gb + j}, j) (G = B L / b).
+    Window b's rows: its L clean tokens (targets IGNORE: the clean copy is context), then the noisy copy (mask_id at
+    the masked positions, targets the clean token there, IGNORE elsewhere). Returns tok', tgt', the rows' Q16 weights
+    min((b 2^16 + k // 2) // k, cap 2^16) of their block's k (the clean rows 2^16) and the rows' k (clean rows 1)."""
+    B_, L, b = dcfg.B, dcfg.L, dcfg.block
+    tok = np.asarray(tok, I64).reshape(B_, L)
+    assert 0 <= mask_id < dcfg.V
+    G = B_ * L // b
+    key = B.prng_key(seed + (DIFF_STREAM << 32), ctr)
+    r = B.rnd32(np.arange(G + B_ * L), key)
+    k = 1 + ((r[:G] * b) >> 32)
+    m = (_ranks(r[G:], G, b) < k[:, None]).reshape(B_, L)
+    kr = np.repeat(k, b).reshape(B_, L)
+    noisy = np.where(m, mask_id, tok)
+    tgt = np.where(m, tok, IGNORE)
+    w = np.minimum(((b << 16) + kr // 2) // kr, cap << 16)
+    one = np.ones((B_, L), I64)
+    cat = lambda a, c: np.concatenate([a, c], axis=1).reshape(-1).astype(I64)  # noqa: E731
+    return cat(tok, noisy), cat(np.full((B_, L), IGNORE), tgt), cat(one << 16, w), cat(one, kr)
+
+
 ETRIT_GAMMA = 33        # gamma = 5e-4 in Q16 (phase0/optim.LatentFree(gamma=5e-4, tau=0.05, acc_frac=5))
 ETRIT_ETA = 1311        # the pressure gain gamma T / tau = 5e-4 2 / 0.05 = 0.02 in Q16
 ETRIT_FRAC = 5
@@ -860,7 +973,8 @@ class Trainer:
 
     def __init__(self, cfg, par, seed=0, steps=1, warmup=1, lr=LR, clip=1, rule="srm", freeze=False, gain_wd=0,
                  attn="stored", attn_chunk=256, yarn=0, yarn_t0=0, etrit=0, eeta=ETRIT_ETA, egamma=ETRIT_GAMMA,
-                 efrac=ETRIT_FRAC, escale=0, teacher=None, teacher_topk=0):
+                 efrac=ETRIT_FRAC, escale=0, teacher=None, teacher_topk=0, mixed=0, mask_id=MASK_ID, dcap=DIFF_CAP,
+                 dmode="full", dblock=16, dlen=0, dbatch=0):
         """gain_wd=1: weight decay on the RMSNorm gains as on the matrices (the rule before the gains were exempted;
         the trainer's gain_wd=1). attn="recompute": the forward keeps each attention row's m and Ss instead of its
         probabilities and the backward recomputes them by chunks of attn_chunk query rows (attn_bwd_recompute; the
@@ -873,7 +987,14 @@ class Trainer:
         its srm state stays untouched; escale > 0 (Q24) also steps the row scales by sign: e -= sign(sum_c G t)
         rshr(e es, 24), es = escale lr // self.lr (0: frozen). teacher: the parameters of a teacher (the same Cfg):
         the step's loss is KL(teacher || student) (kl_loss) on the teacher's logits of the same windows;
-        teacher_topk = K > 0: on its top K tokens and a tail bucket (kl_topk_loss)."""
+        teacher_topk = K > 0: on its top K tokens and a tail bucket (kl_topk_loss). mixed = M > 0: every step t with t % M
+        == 0 is a masked-diffusion step (M = 1: all of them, M = 2: every other one), the others AR steps of the same
+        weights: the window's tokens masked by diffusion_batch (mask_id, the weight cap dcap), bidirectional attention,
+        the loss on the masked positions with each window's dlogits scaled by its weight, and no teacher (the KL is
+        the AR steps' loss only). dmode = "full": the diffusion step masks the step's own windows (diffusion_batch,
+        full attention); "bd3": block diffusion (bd3_batch) on dbatch windows of dlen tokens doubled to 2 dlen rows
+        (clean + noisy copies, the "bd3" mask, blocks of dblock; RoPE at each copy's clean position, so dlen <= T): the
+        step's tok are then those dbatch dlen clean tokens (the AR steps keep the cfg's B windows of T)."""
         self.cfg, self.seed, self.steps, self.warmup, self.lr, self.clip = cfg, seed, steps, warmup, lr, clip
         self.rule, self.gain_wd = rule, gain_wd
         # freeze: the LM's parameters stay as they are (no gradients of its matrices, no update of any of its
@@ -906,6 +1027,13 @@ class Trainer:
             self.teacher = Trainer(cfg, teacher, seed, attn=attn, attn_chunk=attn_chunk, yarn=yarn, yarn_t0=yarn_t0)
         assert 0 <= teacher_topk <= min(cfg.V, 256), "teacher_topk: K in 0..min(V, 256)"
         self.teacher_topk = teacher_topk
+        assert mixed >= 0 and dmode in ("full", "bd3")
+        self.mixed, self.mask_id, self.dcap, self.dmode = mixed, mask_id, dcap, dmode
+        if dmode == "bd3":
+            assert 1 <= dlen <= cfg.T and dbatch >= 1, "bd3: dlen in 1..T (the RoPE table's rows), dbatch >= 1"
+            self.dcfg = cfg.with_mask("bd3", dblock, B=dbatch, T=2 * dlen)
+        else:
+            self.dcfg = cfg.with_mask("full")
         self.t = 0
         self.last = {}
         self.thr = None         # (NL, F^2) pair thresholds of the forward's cube (sparse_pairs; inference), or None
@@ -1091,14 +1219,33 @@ class Trainer:
             if (st.e >= E_MAX).any():
                 raise ValueError("E: row scale beyond 2^29")
 
+    def is_diff(self, t):
+        return self.mixed > 0 and t % self.mixed == 0
+
     def step(self, tok, tgt, img=None):
+        """One step: an AR step on (tok, tgt), or (mixed, is_diff(t)) a diffusion step on the clean tokens tok (tgt
+        then only checked: no loss mask), with the diffusion shape dcfg for the step."""
         self.t += 1
         t = self.t
+        if not self.is_diff(t):
+            return self._step(tok, tgt, img, t, None)
+        assert img is None and (np.asarray(tgt) >= 0).all(), "mixed: a diffusion step takes plain windows"
+        mk = bd3_batch if self.dmode == "bd3" else diffusion_batch
+        tok, tgt, w, _ = mk(tok, self.dcfg, self.seed, t, self.mask_id, self.dcap)
+        cfg, self.cfg = self.cfg, self.dcfg
+        try:
+            return self._step(tok, tgt, None, t, w)
+        finally:
+            self.cfg = cfg
+
+    def _step(self, tok, tgt, img, t, wq):
         B.sat_count()
         SAT["fwd"] = 0
         SAT_G["n"] = 0
         f = self.forward(tok, tgt, img)
-        if self.teacher is not None:                  # (the teacher's clamps are not counted)
+        if wq is not None:                            # a diffusion step: each window's dlogits times its weight
+            f["dlogits"] = rshr(f["dlogits"] * np.asarray(wq, I64)[:, None], 16)
+        elif self.teacher is not None:                # (the teacher's clamps are not counted)
             n0, s0 = B.SAT["n"], SAT["fwd"]
             lt = self.teacher.forward(tok, tgt, img)["logits"]
             B.SAT["n"], SAT["fwd"] = n0, s0
@@ -1108,7 +1255,8 @@ class Trainer:
                 f["loss"], f["dlogits"] = kl_loss(f["logits"], lt, tgt)
         G = self.backward(f, tok, t)
         info = self.update(G, t)
-        info.update(loss=int(f["loss"].sum()), n=int((np.asarray(tgt) >= 0).sum()), sat=B.sat_count(), sat_fwd=SAT["fwd"], sat_g=SAT_G["n"])
+        info.update(loss=int(f["loss"].sum()), n=int((np.asarray(tgt) >= 0).sum()), sat=B.sat_count(), sat_fwd=SAT["fwd"], sat_g=SAT_G["n"],
+                    diff=int(wq is not None))
         self.last = dict(f=f, G=G)
         return info
 
@@ -1132,6 +1280,30 @@ class Trainer:
             f = self.forward(w[:, :-1].reshape(-1), tgt.reshape(-1), img)
             tot += int(f["loss"].sum())
             n += int((tgt >= 0).sum())
+        return tot, n
+
+    def evaluate_diff(self, valid, eval_tokens, reps=1):
+        """The diffusion bound per token on consecutive windows of valid (dmode "full": evaluate's windows, the T
+        inputs of each; "bd3": dbatch windows of dlen per batch), batch b's repetition i masked with ctr 2^31 + reps b
+        + i and weighted without the cap (T / k per window, b / k per block): sum of rdiv(n L, k) over the masked
+        rows (L their loss, Q16; n = T or b). Returns (sum, tokens): sum / tokens / 2^16 nats per token."""
+        dc = self.dcfg
+        bd3 = self.dmode == "bd3"
+        n_tok = dc.B * (dc.L if bd3 else dc.T)
+        mk = bd3_batch if bd3 else diffusion_batch
+        tot = n = 0
+        cfg, self.cfg = self.cfg, dc
+        try:
+            for b in range(max(1, eval_tokens // n_tok)):
+                w = np.asarray(valid[b * n_tok:(b + 1) * n_tok], I64)
+                for i in range(reps):
+                    tok, tgt, _, k = mk(w, dc, self.seed, (1 << 31) + reps * b + i, self.mask_id)
+                    L = self.forward(tok, tgt)["loss"]
+                    nn = dc.block if bd3 else dc.T
+                    tot += int(np.where(tgt >= 0, (nn * L + k // 2) // k, 0).sum())
+                    n += n_tok
+        finally:
+            self.cfg = cfg
         return tot, n
 
     # -------------------------------------------------------------- state for comparisons

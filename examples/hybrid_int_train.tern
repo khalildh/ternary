@@ -395,6 +395,122 @@ fn step(X: HM.Ctx, P: HM.Params, Bw: HM.Bwd, tok, tgt, t, seed, lr) -> list[int]
     return step_end(X, P, lr)
 }
 
+# ---------------------------------------------------------------- mixed AR / block-diffusion training
+
+# mixed=M (docs/diffusion.md): every M-th step (t % M == 0) is a block-diffusion step of the same weights on BD3-LM's
+# doubled window: dlen= clean tokens (default 1024; ordinary causal attention), then their noisy copy, whose blocks of
+# dblock= (default 16) attend to themselves and to the clean copies of the blocks before them (HM.mask_ctx mask 3),
+# mask_id= (default 7, <|reserved_0|> of the data/mix tokenizer) at k ~ U{1..dblock} positions per block, the loss on
+# those with weights min(dblock / k, dcap=) (default 8). The other steps are the AR steps as without mixed=. A diffusion
+# step reads the first B T / 2 tokens of its step's batch as B T / (2 dlen) windows of dlen (dlen divides T: at T 4096
+# and dlen 1024 two windows, 2 x 2048 rows = the AR step's 4096), skips the teacher and its cache (distillation applies
+# to the AR steps), and has no loss masks and no image rows (a model with a projector: zero rows, as text). The spec: tern/intref_hybrid.py Trainer(mixed=M, dmode="bd3").
+let MIXED = parse_int(opt("mixed", "0"))
+let DLEN = parse_int(opt("dlen", "1024"))
+let DBLOCK = parse_int(opt("dblock", "16"))
+let MASK_ID = parse_int(opt("mask_id", "7"))
+let DCAP = parse_int(opt("dcap", "8"))
+let XDS: list[HM.Ctx] = []                        # the diffusion steps' context over X's buffers (mixed_setup)
+
+fn is_diff(t) {
+    if MIXED <= 0 { return false }                # (& does not short-circuit)
+    return t - MIXED * fdiv(t, MIXED) == 0
+}
+
+fn mixed_setup(X: HM.Ctx) {
+    if MIXED <= 0 { return () }
+    let c = X.cfg
+    if DLEN < 1 | DBLOCK < 1 | DLEN > c.T {
+        panic(format("mixed=: dlen={} dblock={} (1 <= dlen <= the window {})", DLEN, DBLOCK, c.T))
+    }
+    if c.T - DLEN * fdiv(c.T, DLEN) != 0 | DLEN - DBLOCK * fdiv(DLEN, DBLOCK) != 0 | X.N - 2 * DLEN * fdiv(X.N, 2 * DLEN) != 0 {
+        panic(format("mixed=: dlen={} must divide the window {}, dblock={} divide dlen, 2 dlen divide B T = {}", DLEN,
+                     c.T, DBLOCK, X.N))
+    }
+    if MASK_ID < 0 | MASK_ID >= c.V | DCAP < 1 { panic(format("mixed=: mask_id={} (< vocab {}), dcap={} >= 1", MASK_ID, c.V, DCAP)) }
+    if opt("freeze", "0") == "1" { panic("mixed=: with freeze=1 (only the image projector trains)") }
+    push(XDS, HM.mask_ctx(X, 3, DBLOCK, fdiv(X.N, 2 * DLEN), 2 * DLEN))
+    print(format("mixed: every step t with t % {} == 0 is block diffusion: {} windows of {} tokens doubled, blocks of {}, mask id {}, weight cap {}",
+                 MIXED, fdiv(X.N, 2 * DLEN), DLEN, DBLOCK, MASK_ID, DCAP))
+}
+
+# A block-diffusion step's inputs (tern/intref_hybrid.py bd3_batch) from B L clean tokens (B windows of L): G = B L / b
+# blocks, draws r = rand32([G + B L], seed + 3 2^32, ctr); block g masks k_g = 1 + ((r_g b) >> 32) of its b positions,
+# those of smallest (r_{G + g b + j}, j). Returns the doubled windows' tokens (B 2L: each window's clean tokens, then
+# its noisy copy with mask_id at the masked positions), targets (-1 but at the masked positions: the clean token), the
+# rows' Q16 weights (min((b 2^16 + k / 2) / k, cap 2^16); 2^16 on the clean rows) and the rows' k (clean rows 1)
+fn bd3_batch(tok: tensor[int64, 1], B, L, b, seed, ctr) -> (tensor[int64, 1], tensor[int64, 1], tensor[int64, 1], tensor[int64, 1]) {
+    let G = fdiv(B * L, b)
+    let r = rand32([G + B * L], seed + 3 * 4294967296, ctr)
+    let k = 1 + floordiv(take(r, HM.range_t(G)) * b, 4294967296)
+    let rp = reshape(take(r, HM.range_t(B * L) + G), [G, b, 1])
+    let rq = reshape(rp, [G, 1, b])
+    # [g, i, j] = 1 when position i comes before j in block g's order (r, then the position): j's rank is the column sum
+    let before = cast(lt(rp, rq), "int64") + cast(eq(rp, rq), "int64") * cast(lt(col(HM.range_t(b)), HM.range_t(b)), "int64")
+    let rank = tsum(contiguous(transpose(before, [0, 2, 1])))
+    let kr = reshape(col(k) + zeros("int64", [G, b]), [B, L])
+    let m = reshape(cast(lt(rank, col(k)), "int64"), [B, L])
+    let cl = reshape(tok, [B, L])
+    let n = 2 * L
+    let t2 = zeros("int64", [B, n])
+    let g2 = zeros("int64", [B, n]) - 1
+    let w2 = zeros("int64", [B, n]) + 65536
+    let k2 = zeros("int64", [B, n]) + 1
+    assign(HM.cols(t2, 0, L), cl)
+    assign(HM.cols(t2, L, n), where(m, MASK_ID, cl))
+    assign(HM.cols(g2, L, n), where(m, cl, -1))
+    assign(HM.cols(w2, L, n), min(floordiv(kr * 0 + b * 65536 + floordiv(kr, 2), kr), DCAP * 65536))
+    assign(HM.cols(k2, L, n), kr)
+    return (reshape(t2, [B * n]), reshape(g2, [B * n]), reshape(w2, [B * n]), reshape(k2, [B * n]))
+}
+fn col(v) { return reshape(v, [len(v), 1]) }
+
+# One block-diffusion step t (mixed=) on the first half of the step's tokens tok (N): forward of the doubled windows in
+# XD, the dlogits rows scaled by their weights, backward and update, as one GPU batch; returns [loss sum Q16, gmul,
+# clips] as step
+fn dstep(XD: HM.Ctx, P: HM.Params, Bw: HM.Bwd, tok: tensor[int64, 1], t, seed, lr) -> list[int] {
+    let (t2, g2, w2, k2) = bd3_batch(contiguous(take(tok, HM.range_t(fdiv(XD.N, 2)))), XD.cfg.B, XD.L, XD.blk, seed, t)
+    if XD.cfg.DI > 0 { HM.set_img(XD, zeros("int8", [XD.N, XD.cfg.DI]), zeros("int64", [XD.N])) }
+    gpu_batch_begin()
+    HM.forward(XD, P, t2, g2)
+    HM.scale_rows(XD, w2)
+    HM.backward(XD, P, Bw, t2, t, seed)
+    HM.update_queue(XD, P, lr, CLIP)
+    gpu_batch_end()
+    let r = HM.update_result(XD, P, lr, CLIP)
+    return [loss_sum(XD), r[0], r[1], tsum(cast(ge(g2, 0), "int64"))]
+}
+
+# the block-diffusion bound (tern/intref_hybrid.py evaluate_diff, dmode "bd3") of the windows of dlen at tokens
+# (dbatch dlen of them) masked with ctr: [sum over the masked rows of (b L_row + k / 2) / k (Q16), the tokens]
+fn diff_bound(XD: HM.Ctx, P: HM.Params, tok: tensor[int64, 1], seed, ctr) -> list[int] {
+    let b = XD.blk
+    let (t2, g2, w2, k2) = bd3_batch(tok, XD.cfg.B, XD.L, b, seed, ctr)
+    if XD.cfg.DI > 0 { HM.set_img(XD, zeros("int8", [XD.N, XD.cfg.DI]), zeros("int64", [XD.N])) }
+    gpu_batch_begin()
+    HM.forward(XD, P, t2, g2)
+    gpu_batch_end()
+    let v = where(ge(g2, 0), floordiv(XD.LOSS * b + floordiv(k2, 2), k2), 0)
+    return [tsum(v), XD.cfg.B * XD.L]
+}
+
+# the block-diffusion bound per token (nats) of the first eval_tokens of path (tern/intref_hybrid.py evaluate_diff,
+# reps 1): batches of dbatch consecutive windows of dlen, batch b masked with ctr 2^31 + b
+fn eval_diff(XD: HM.Ctx, P: HM.Params, path, eval_tokens, seed) -> float {
+    let n = fdiv(XD.N, 2)
+    let tot = 0
+    let cnt = 0
+    let buf = ints_zeros(n)
+    for b in 0..max(1, fdiv(eval_tokens, n)) {
+        let w = load_u16(path, b * n, n)
+        for i in 0..n { buf[i] = w[i] }
+        let r = diff_bound(XD, P, tensor_of(buf), seed, 2147483648 + b)
+        tot = tot + r[0]
+        cnt = cnt + r[1]
+    }
+    return float(tot) / 65536.0 / float(max(1, cnt))
+}
+
 # ---------------------------------------------------------------- images (docs/vlm.md)
 
 # freeze=1: only the image projector trains (the model needs one: cfg DI > 0)
@@ -515,6 +631,7 @@ if mode == "steps" {
     let X = HM.with_gain_wd(HM.ctx(c, GPU), parse_int(opt("gain_wd", "0")))
     let Bw = HM.bwd_bufs(X)
     setup_teacher(c, seed)
+    mixed_setup(X)
     let toks = load_tensor(dir + "/tok.npy", "int64", 2)
     let tgts = load_tensor(dir + "/tgt.npy", "int64", 2)
     let im8 = zeros("int8", [0, 0, 0])
@@ -530,7 +647,8 @@ if mode == "steps" {
             HM.set_img(X, contiguous(im8[s - len(im8) * fdiv(s, len(im8))]), contiguous(ima[s - len(ima) * fdiv(s, len(ima))]))
         }
         let lrs = fdiv(lr * HM.sched(s, total, warm), 65536)
-        let r = step(X, P, Bw, tok, tgt, s + 1, seed, lrs)
+        let r = [0, 0, 0]
+        if is_diff(s + 1) { r = dstep(XDS[0], P, Bw, tok, s + 1, seed, lrs) } else { r = step(X, P, Bw, tok, tgt, s + 1, seed, lrs) }
         let sc = HM.sat_counts(X)
         print(format("step {} loss {} sat {} {} {} gmul {} clips {}", s + 1, r[0], sc[0], sc[1], sc[2], r[1], r[2]))
     }
@@ -729,6 +847,8 @@ fn train(run) {
     let train_ns = 0
     let recent: list[int] = []                      # the train loss sums (Q16) since the last train line
     let recent_n: list[int] = []                    # their target counts (N; with a mask the unmasked targets)
+    let recent_d: list[int] = []                    # (mixed=) the diffusion steps' loss sums and masked counts
+    let recent_dn: list[int] = []
     let last_resume = -1                            # the step of RUN/resume_NNNNN (removed after the next one)
     let src = ""                                    # the state to start from (resumed or branched)
     if have {
@@ -747,6 +867,10 @@ fn train(run) {
             for v in to_ints(load_tensor(src + "/recent_n.npy", "int64", 1)) { push(recent_n, v) }
         } else {
             for _ in recent { push(recent_n, c.B * c.T) }
+        }
+        if file_exists(src + "/recent_d.npy") {
+            for v in to_ints(load_tensor(src + "/recent_d.npy", "int64", 1)) { push(recent_d, v) }
+            for v in to_ints(load_tensor(src + "/recent_dn.npy", "int64", 1)) { push(recent_dn, v) }
         }
     } else if src != "" {
         step0 = path_num(src)                       # a step_NNNNN checkpoint: its data PRNG replayed
@@ -838,6 +962,8 @@ fn train(run) {
     set_gains(c, P, opt("set_gain", ""), seed)
     setup_etrit(c, P, seed, lr, src)
     setup_teacher(c, seed)
+    mixed_setup(X)
+    if MIXED > 0 & (train_mask != "" | valid_mask != "") { panic("mixed=: a data dir with loss masks (SFT): diffusion steps train every token") }
     let sname = "cos"
     if len(sc) > 0 { sname = format("wsd (decay over the last {} steps)", sc[4]) }
     print(format("hybrid (integer): {} steps x {} tokens, warmup {}, lr {} (Q32), {}, gain decay {}, checkpoints every {} steps, {}",
@@ -918,6 +1044,10 @@ fn train(run) {
         save_state(c, X, P, r)
         save_tensor(r + "/recent.npy", ints_tensor(recent))
         save_tensor(r + "/recent_n.npy", ints_tensor(recent_n))
+        if MIXED > 0 {
+            save_tensor(r + "/recent_d.npy", ints_tensor(recent_d))
+            save_tensor(r + "/recent_dn.npy", ints_tensor(recent_dn))
+        }
         save_tensor(r + "/state.npy", tensor([s, rs, train_ns], "int64"))
         save_tensor(run + "/resume.tmp.npy", tensor([s], "int64"))
         rename(run + "/resume.tmp.npy", run + "/resume.npy")
@@ -936,13 +1066,21 @@ fn train(run) {
         let lrs = fdiv(lr * f, 65536)
         let n_cur = BN[cur]
         if c.DI > 0 { HM.set_img(X, BF[cur], BFA[cur]) }
-        step_begin(X, P, Bw, BT[cur], BG[cur], s, seed, lrs)
+        let dif = is_diff(s)                        # (mixed=: a block-diffusion step, run after the next batch's read)
+        if -dif { step_begin(X, P, Bw, BT[cur], BG[cur], s, seed, lrs) }
         let rs = rng                                # the data PRNG after this step (for its resume state)
         if s < steps & s != stop { fill_train(s + 1, 1 - cur) }   # the next batch while the GPU runs this one
-        let r = step_end(X, P, lrs)
+        let r = [0, 0, 0]
+        if dif {
+            r = dstep(XDS[0], P, Bw, BT[cur], s, seed, lrs)
+            push(recent_d, r[0])
+            push(recent_dn, r[3])
+        } else {
+            r = step_end(X, P, lrs)
+            push(recent, r[0])
+            push(recent_n, n_cur)
+        }
         train_ns = train_ns + clock_ns() - t0
-        push(recent, r[0])
-        push(recent_n, n_cur)
         if s % 10 == 0 | s == steps {
             let k = min(10, len(recent))
             let m = 0
@@ -957,9 +1095,22 @@ fn train(run) {
             print(format("step {} | train {} | {}s | {} tok/s | gmul {} | sat {} {} {}", s, lm, int(secs),
                          int(float((s - step0) * N) * 1000000000.0 / float(train_ns - ns0)), r[1], sat[0], sat[1], sat[2]))
             append_file(run + "/log.txt", format("train {} {} {} {}\n", s, s * N, lm, secs))
+            if len(recent_d) > 0 {
+                let dm = 0
+                let dc = 0
+                for i in 0..len(recent_d) {
+                    dm = dm + recent_d[i]
+                    dc = dc + recent_dn[i]
+                }
+                let ld = float(dm) / 65536.0 / float(max(1, dc))    # (the masked tokens' mean, unweighted)
+                print(format("step {} | diffusion {} over {} masked tokens", s, ld, dc))
+                append_file(run + "/log.txt", format("dtrain {} {} {} {}\n", s, s * N, ld, secs))
+            }
             if s % 10 == 0 {
                 recent = []
                 recent_n = []
+                recent_d = []
+                recent_dn = []
             }               # (kept at a session end: an extended run logs the same)
         }
         if s % every == 0 | s == steps | s == stop {
@@ -967,6 +1118,11 @@ fn train(run) {
             let secs = float(train_ns) / 1000000000.0
             print(format("val {} | tokens {} | {} | {}s", s, s * N, v, secs))
             append_file(run + "/log.txt", format("val {} {} {} {}\n", s, s * N, v, secs))
+            if MIXED > 0 {
+                let vd = eval_diff(XDS[0], P, valid_path, eval_tokens, seed)
+                print(format("vald {} | tokens {} | {} (the block-diffusion bound)", s, s * N, vd))
+                append_file(run + "/log.txt", format("vald {} {} {} {}\n", s, s * N, vd, secs))
+            }
             save_state(c, X, P, run + "/step_" + pad5(s))
             save_resume(s, rs)
         }
@@ -1025,6 +1181,11 @@ if mode == "eval" {
         HM.forward(X, P, tensor_of(tok), tensor_of(tgt))
         gpu_batch_end()
         tot = tot + loss_sum(X)
+    }
+    if MIXED > 0 {          # mixed= dlen= dblock=: also the block-diffusion bound (seed= as the run's)
+        mixed_setup(X)
+        print(format("eval-diffusion {} {} {}", dir, opt("data", "data"),
+                     eval_diff(XDS[0], P, path, parse_int(opt("eval_tokens", "65536")), parse_int(opt("seed", "0")))))
     }
     if mpath != "" {        # the mean over the unmasked targets (valid.mask.bin)
         print(format("eval {} {} {} masked {} of {}", dir, opt("data", "data"), float(tot) / 65536.0 / float(max(1, cnt)),
