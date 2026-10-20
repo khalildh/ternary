@@ -102,7 +102,7 @@ quality with less total compute than training the large model from scratch (Net2
   train on A + B with replay (B: Wikipedia / textbooks); against a d384 trained from scratch on the same total
   tokens and compute; measure loss on A and on B, total compute, modelbench.
 
-## The tokenizer: a 3^11-token BPE, a trit E and a ternary tree head
+## The tokenizer: a 3^11-token BPE, a trit E and a factored output head
 
 The current tokenizer (data/mix/tokenizer.json: byte-level BPE, 32768 tokens, ByteLevel pre-splitting only) merges
 digits arbitrarily ("936" -> "9" "36"); the chain-of-thought errors of the postv4 run were mostly in reading digits out
@@ -117,11 +117,46 @@ pre-splitting (digit groups or single digits; CJK; punctuation / whitespace runs
 - Growth leaves the vocabulary alone (grow/ widens E with zero columns), so the tokenizer is fixed once and the model
   starts small (~d384) and grows when it saturates (above: grow as you learn).
 - The embedding dominates a small model: 177k x 384 = 68M parameters vs ~20M in the layers; keep it cheap with a trit
-  E (~1.6 bits / value: ~14 MB at d384) and a ternary tree output head (11 three-way choices instead of a 177k-way
-  softmax; docs/trit_tree.md: trees cost ~0.1 bits / byte at small scale).
+  E (~1.6 bits / value: ~14 MB at d384) and a factored output head (below) instead of a flat 177k-way softmax.
 - Rare tokens are under-trained: initialize a token's row from its pieces (the mean of its sub-token / byte
   embeddings), and place related tokens under shared tree branches (clustering / co-training: the trit-tree study
   found byte order no better than arbitrary).
+
+### The output head for 3^11 tokens
+
+A flat head over 177147 tokens at d768 is 136M multiply-adds per token, more than the rest of the d768 model
+(~85M), and in training its logits alone are ~2.9 GB of int32 per 4096-token sequence. Factored heads (the token id's
+trits name a path; p(token) = the product of the choices on it), per token at d768:
+
+| head | rows scored | multiply-adds | vs the rest |
+|---|---:|---:|---:|
+| flat, 32768 (today) | 32768 | 25M | ~30 % |
+| flat, 177147 | 177147 | 136M | ~160 % |
+| 11-level ternary tree, greedy / beam 9 | 33 / ~300 | 25k / 230k | 0.03 / 0.3 % |
+| **two-level, 3^5 groups x 3^6 tokens** | 243 + 729 = 972 | 750k | **~1 %** |
+
+- **Two-level** (class-based softmax: Goodman 2001, Mikolov et al. 2011): a 243-way softmax over groups, then a
+  729-way softmax over the chosen group's tokens; id = 5 group trits + 6 in-group trits (243 x 729 = 3^11; the most
+  balanced split, ~421 x 421, would not be whole trits). The favourite: two rich softmaxes instead of eleven linear
+  3-way decisions (the likely source of the tree's ~0.1 bits / byte on bytes, docs/trit_tree.md), and two sequential
+  steps for the dispatch-bound decoder instead of eleven. Token rows tied to E; the group rows add ~190k parameters.
+  Training touches the 243 group rows and the target group's 729 per position. It depends on the grouping: groups of
+  tokens interchangeable in context (clustering a flat model's output rows), not arbitrary ones.
+- **Picking the most likely token is not greedy per level**: p is a product, so the best group need not hold the best
+  token (a group of 0.40 spread over many mediocre tokens loses to one of 0.35 with one token at 0.9). Sampling level
+  by level is exact (it draws from the same distribution as a flat softmax); for argmax score the top few groups
+  (top 3: ~2400 rows, ~2 %) or the tree with a beam; exact search prunes on the running product (it only shrinks).
+- **Speed is in the kernel**: the decoder is dispatch-bound (the trit E gained 2.4 %), so a head of 11 (or 2)
+  sequential decisions must run as one fused kernel, not one dispatch per level.
+- **What it costs elsewhere**: anything needing the full distribution (distillation's KL to a teacher, evaluations
+  ranking all tokens) has to work on the top groups / top-k or search the tree.
+- **Evidence so far**: bytes (256 outputs), trees cost ~0.1 bits / byte vs flat whatever the grouping
+  (docs/trit_tree.md); tokens (V = 4096), learned trit codes cost 0.03-0.08 (docs/byte_level.md). Not tested on
+  tokens with a tree or a two-level head, nor the growth of the cost with depth. Test (a cloud CPU job on the
+  bytelevel/ token proxy): flat vs tree vs two-level at V = 3^6, 3^8, 3^9 on FineWeb-Edu, bits per byte, the trend
+  with depth extrapolated to 3^11, groupings (id order, frequency-balanced, clustered), greedy-vs-argmax agreement
+  and beams, rare-token buckets.
+
 - Test first: small models with 3^10 vs 3^11 on the same compute (nats per byte, speed) before a large run.
 - A trit-alphabet BPE (bytes as 6 trits, merges over 3 symbols) was considered and set aside: it rebuilds bytes in
   its first merges and ends up equivalent to byte BPE.
