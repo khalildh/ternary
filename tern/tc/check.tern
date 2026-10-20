@@ -2464,7 +2464,7 @@ fn tarjan(nodes, deps) {
 }
 
 fn visit(tj, n, deps) {
-    let i = len(map_keys(tj.index))
+    let i = len(tj.index)
     map_set(tj.index, n, i)
     map_set(tj.low, n, i)
     push(tj.stack, n)
