@@ -779,6 +779,51 @@ def kl_loss(logits, tlogits, tgt):
     return np.where(keep, lv, 0), np.where(keep[:, None], dl, 0)
 
 
+def teacher_topk(tlogits, k):
+    """The teacher's part of kl_topk_loss, per position (all a cache would need to keep): the k largest logits'
+    indices (ties: the lower index first; ascending index order), their a = l - m (Q16, <= 0) and S = sum_v iexp(l - m)
+    (Q30) over the whole vocabulary."""
+    lt = np.asarray(tlogits, I64)
+    m = lt.max(axis=-1, keepdims=True)
+    S = R.iexp(lt - m).sum(axis=-1)
+    cols = np.broadcast_to(np.arange(lt.shape[-1], dtype=I64), lt.shape)
+    idx = np.sort(np.lexsort((cols, ~lt), axis=-1)[..., :k], axis=-1)
+    return idx, np.take_along_axis(lt, idx, -1) - m, S
+
+
+def kl_topk_loss(logits, tlogits, tgt, k):
+    """KL(teacher || student) on the teacher's top k tokens and one tail bucket (teacher_topk=K; docs/integer_hybrid.md
+    "Trit E and distillation"). The teacher's k largest logits (set T: teacher_topk) with pt = ((iexp(a) << 24) + S/2)
+    // S and log pt = a - iln(S) as in kl_loss; its tail Pr = max(2^24 - sum_T pt, 0), log Pr = iln(Pr << 6). The
+    student's ps, log ps over the whole vocabulary as in kl_loss, its tail Qr = sum_{v not in T} ps_v, log Qr =
+    iln(max(Qr, 1) << 6). loss = rshr(sum_T rshr(pt (log pt - log ps), 16) + rshr(Pr (log Pr - log Qr), 16), 8) (the
+    tail term 0 when Pr = 0) (Q16): the KL of the two distributions coarsened to T and the tail. Its gradient:
+    dlogits_v = ps_v - pt_v on T, ps_v - (Pr ps_v + Q/2) // Q off T (Q = max(Qr, 1)) (the tail's mass spread as the
+    student's). A target < 0: loss 0, dlogits 0."""
+    ls = np.asarray(logits, I64)
+    idx, a, St = teacher_topk(tlogits, k)
+    ms = ls.max(axis=-1, keepdims=True)
+    e = R.iexp(ls - ms)
+    Ss = e.sum(axis=-1, keepdims=True)
+    ps = ((e << RT.F_PL) + (Ss >> 1)) // Ss
+    lps = (ls - ms) - RT.iln(Ss[..., 0])[..., None]
+    pt = ((R.iexp(a) << RT.F_PL) + (St[:, None] >> 1)) // St[:, None]
+    lpt = a - RT.iln(St)[:, None]
+    psT = np.take_along_axis(ps, idx, -1)
+    lpsT = np.take_along_axis(lps, idx, -1)
+    Pr = np.maximum((1 << RT.F_PL) - pt.sum(-1), 0)
+    Qr = ps.sum(-1) - psT.sum(-1)
+    Qr1 = np.maximum(Qr, 1)
+    lPr = RT.iln(np.maximum(Pr, 1) << 6)
+    lQr = RT.iln(Qr1 << 6)
+    tail = np.where(Pr > 0, rshr(Pr * (lPr - lQr), 16), 0)
+    lv = rshr(rshr(pt * (lpt - lpsT), 16).sum(-1) + tail, 8)
+    dl = ps - (Pr[:, None] * ps + (Qr1[:, None] >> 1)) // Qr1[:, None]
+    np.put_along_axis(dl, idx, psT - pt, -1)
+    keep = np.asarray(tgt, I64) >= 0
+    return np.where(keep, lv, 0), np.where(keep[:, None], dl, 0)
+
+
 # ------------------------------------------------------------------ trit E (etrit=)
 
 def ternarize_rows(P, e):
@@ -815,7 +860,7 @@ class Trainer:
 
     def __init__(self, cfg, par, seed=0, steps=1, warmup=1, lr=LR, clip=1, rule="srm", freeze=False, gain_wd=0,
                  attn="stored", attn_chunk=256, yarn=0, yarn_t0=0, etrit=0, eeta=ETRIT_ETA, egamma=ETRIT_GAMMA,
-                 efrac=ETRIT_FRAC, escale=0, teacher=None):
+                 efrac=ETRIT_FRAC, escale=0, teacher=None, teacher_topk=0):
         """gain_wd=1: weight decay on the RMSNorm gains as on the matrices (the rule before the gains were exempted;
         the trainer's gain_wd=1). attn="recompute": the forward keeps each attention row's m and Ss instead of its
         probabilities and the backward recomputes them by chunks of attn_chunk query rows (attn_bwd_recompute; the
@@ -827,7 +872,8 @@ class Trainer:
         with eta = eeta lr // self.lr and gamma = egamma lr // self.lr (Q16: the lr schedule's factor), instead of srm;
         its srm state stays untouched; escale > 0 (Q24) also steps the row scales by sign: e -= sign(sum_c G t)
         rshr(e es, 24), es = escale lr // self.lr (0: frozen). teacher: the parameters of a teacher (the same Cfg):
-        the step's loss is KL(teacher || student) (kl_loss) on the teacher's logits of the same windows."""
+        the step's loss is KL(teacher || student) (kl_loss) on the teacher's logits of the same windows;
+        teacher_topk = K > 0: on its top K tokens and a tail bucket (kl_topk_loss)."""
         self.cfg, self.seed, self.steps, self.warmup, self.lr, self.clip = cfg, seed, steps, warmup, lr, clip
         self.rule, self.gain_wd = rule, gain_wd
         # freeze: the LM's parameters stay as they are (no gradients of its matrices, no update of any of its
@@ -858,6 +904,8 @@ class Trainer:
         self.teacher = None
         if teacher is not None:
             self.teacher = Trainer(cfg, teacher, seed, attn=attn, attn_chunk=attn_chunk, yarn=yarn, yarn_t0=yarn_t0)
+        assert 0 <= teacher_topk <= min(cfg.V, 256), "teacher_topk: K in 0..min(V, 256)"
+        self.teacher_topk = teacher_topk
         self.t = 0
         self.last = {}
         self.thr = None         # (NL, F^2) pair thresholds of the forward's cube (sparse_pairs; inference), or None
@@ -1054,7 +1102,10 @@ class Trainer:
             n0, s0 = B.SAT["n"], SAT["fwd"]
             lt = self.teacher.forward(tok, tgt, img)["logits"]
             B.SAT["n"], SAT["fwd"] = n0, s0
-            f["loss"], f["dlogits"] = kl_loss(f["logits"], lt, tgt)
+            if self.teacher_topk:
+                f["loss"], f["dlogits"] = kl_topk_loss(f["logits"], lt, tgt, self.teacher_topk)
+            else:
+                f["loss"], f["dlogits"] = kl_loss(f["logits"], lt, tgt)
         G = self.backward(f, tok, t)
         info = self.update(G, t)
         info.update(loss=int(f["loss"].sum()), n=int((np.asarray(tgt) >= 0).sum()), sat=B.sat_count(), sat_fwd=SAT["fwd"], sat_g=SAT_G["n"])

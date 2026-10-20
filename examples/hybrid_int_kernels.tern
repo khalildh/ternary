@@ -1198,6 +1198,201 @@ gpu kernel kl(L: buf[int32], LT: buf[int32], tgt: buf[int64], LOSS: buf[int64], 
     }
 }
 
+# the threadgroup's (256 threads) sum of v (every thread gets it); red: 8 int64
+gpu fn tg_sum64(red: shared[int64], v: int64) -> int64 {
+    let s = simd_sum(v)
+    if lane_id() == 0 { red[simd_id()] = s }
+    barrier()
+    let r = int64(0)
+    for k in uint32(0)..8 { r = r + red[k] }
+    barrier()
+    return r
+}
+
+# distillation on the teacher's top k tokens and a tail bucket (teacher_topk=K; tern/intref_hybrid.py kl_topk_loss,
+# examples/hybrid_int_model.tern kl_topk), in two kernels, one threadgroup per row, k <= 256. tk_sel: the teacher's
+# part (what a cache keeps, teacher_cache=): the set T of the k largest logits of LT (ties: the lower index) in
+# ascending order into TI (N x k), their a = l - m into TA, S = sum iexp(l - m) into TS; by a binary search for the
+# k-th largest value tau (the largest tau with #{l >= tau} >= k) and, of the values equal to tau, the first ones in
+# index order (each thread a contiguous chunk of the row, a prefix over the threads). kl_tk: the loss into LOSS and
+# the dlogits into L in place from the student's logits L and TI, TA, TS. A target < 0: loss 0, dlogits 0 (tk_sel
+# writes the row's TI, TA, TS as 0).
+gpu kernel tk_sel(LT: buf[int32], tgt: buf[int64], TI: buf[int32], TA: buf[int64], TS: buf[int64], V: uint32,
+                  k: uint32) group 256 {
+    let red = shared("int64", 8)
+    let red_b = shared("int64", 8)
+    let pe = shared("int64", 256)                     # per thread: its ties' prefix, then
+    let pq = shared("int64", 256)                     # its selected ones' prefix
+    let row = group_id()
+    let tid = local_index()
+    if tgt[row] < 0 {
+        if tid < k {
+            TI[uint64(row) * uint64(k) + uint64(tid)] = 0
+            TA[uint64(row) * uint64(k) + uint64(tid)] = 0
+        }
+        if tid == 0 { TS[row] = 0 }
+        return
+    }
+    let o = uint64(row) * uint64(V)
+    let ch = floordiv(V + 255, 256)
+    let c0 = min(tid * ch, V)
+    let c1 = min(c0 + ch, V)
+    let mt = int64(-4611686018427387904)
+    let mn = int64(4611686018427387904)
+    for c in c0..c1 {
+        let b = int64(LT[o + uint64(c)])
+        mt = max(mt, b)
+        mn = min(mn, b)
+    }
+    mt = simd_max(mt)
+    mn = simd_min(mn)
+    if lane_id() == 0 {
+        red[simd_id()] = mt
+        red_b[simd_id()] = mn
+    }
+    barrier()
+    for s in uint32(0)..8 {
+        mt = max(mt, red[s])
+        mn = min(mn, red_b[s])
+    }
+    barrier()
+    let St = int64(0)
+    for c in c0..c1 { St = St + iexp(int64(LT[o + uint64(c)]) - mt) }
+    St = tg_sum64(red, St)
+    # tau: the largest value with at least k values >= it (lo keeps #{>= lo} >= k, hi + 1 has fewer)
+    let lo = mn
+    let hi = mt
+    while lo < hi {
+        let mid = lo + bit_shr(hi - lo + 1, 1)
+        let n = int64(0)
+        for c in c0..c1 { n = n + select(int64(LT[o + uint64(c)]) >= mid, int64(1), int64(0)) }
+        if tg_sum64(red, n) >= int64(k) { lo = mid } else { hi = mid - 1 }
+    }
+    let ngt = int64(0)
+    let neq = int64(0)
+    for c in c0..c1 {
+        let b = int64(LT[o + uint64(c)])
+        ngt = ngt + select(b > lo, int64(1), int64(0))
+        neq = neq + select(b == lo, int64(1), int64(0))
+    }
+    let cgt = tg_sum64(red, ngt)
+    pe[tid] = neq
+    pq[tid] = ngt
+    barrier()
+    if tid == 0 {
+        let re = int64(0)
+        let rq = int64(0)
+        for z in uint32(0)..256 {
+            let e = pe[z]
+            let g = pq[z]
+            pe[z] = re
+            pq[z] = rq
+            rq = rq + g + clamp(int64(k) - cgt - re, 0, e)
+            re = re + e
+        }
+        TS[row] = St
+    }
+    barrier()
+    let te = pe[tid]
+    let pos = uint64(row) * uint64(k) + uint64(pq[tid])
+    let need = int64(k) - cgt
+    for c in c0..c1 {
+        let a = int64(LT[o + uint64(c)])
+        let tk = a > lo
+        if a == lo {
+            tk = te < need
+            te = te + 1
+        }
+        if tk {
+            TI[pos] = int32(c)
+            TA[pos] = a - mt
+            pos = pos + 1
+        }
+    }
+}
+
+gpu kernel kl_tk(L: buf[int32], TI: buf[int32], TA: buf[int64], TS: buf[int64], tgt: buf[int64], LOSS: buf[int64],
+                 V: uint32, k: uint32) group 256 {
+    let red = shared("int64", 8)
+    let row = group_id()
+    let tid = local_index()
+    let o = uint64(row) * uint64(V)
+    if tgt[row] < 0 {
+        let j = tid
+        while j < V {
+            L[o + uint64(j)] = 0
+            j = j + 256
+        }
+        if tid == 0 { LOSS[row] = 0 }
+        return
+    }
+    # (each thread reads and writes only its chunk c0..c1 of L: device memory another thread wrote is never read)
+    let ch = floordiv(V + 255, 256)
+    let c0 = min(tid * ch, V)
+    let c1 = min(c0 + ch, V)
+    let ok = uint64(row) * uint64(k)
+    let ms = int64(-4611686018427387904)
+    for c in c0..c1 { ms = max(ms, int64(L[o + uint64(c)])) }
+    ms = simd_max(ms)
+    if lane_id() == 0 { red[simd_id()] = ms }
+    barrier()
+    for s in uint32(0)..8 { ms = max(ms, red[s]) }
+    barrier()
+    let Ss = int64(0)
+    for c in c0..c1 { Ss = Ss + iexp(int64(L[o + uint64(c)]) - ms) }
+    Ss = tg_sum64(red, Ss)
+    let St = TS[row]
+    let hs = bit_shr(Ss, 1)
+    let ht = bit_shr(St, 1)
+    let ls_ = iln(Ss)
+    let lt_ = iln(St)
+    # this thread's part of T: TI[j0 .. j1) (ascending)
+    let j0 = int64(0)
+    while j0 < int64(k) & int64(TI[ok + uint64(min(j0, int64(k) - 1))]) < int64(c0) { j0 = j0 + 1 }
+    let j1 = j0
+    while j1 < int64(k) & int64(TI[ok + uint64(min(j1, int64(k) - 1))]) < int64(c1) { j1 = j1 + 1 }
+    let sp = int64(0)
+    for c in c0..c1 { sp = sp + divq(bit_shl(iexp(int64(L[o + uint64(c)]) - ms), 24) + hs, Ss) }
+    let spt_ = int64(0)
+    let spsT = int64(0)
+    let acc = int64(0)
+    let j = j0
+    while j < j1 {
+        let q = ok + uint64(j)
+        let ad = TA[q]
+        let pt = divq(bit_shl(iexp(ad), 24) + ht, St)
+        let b = int64(L[o + uint64(TI[q])]) - ms
+        spt_ = spt_ + pt
+        spsT = spsT + divq(bit_shl(iexp(b), 24) + hs, Ss)
+        acc = acc + rshr(pt * ((ad - lt_) - (b - ls_)), 16)
+        j = j + 1
+    }
+    sp = tg_sum64(red, sp)
+    let Pr = max(16777216 - tg_sum64(red, spt_), 0)
+    let Q = max(sp - tg_sum64(red, spsT), 1)
+    acc = tg_sum64(red, acc)
+    let hq = bit_shr(Q, 1)
+    j = j0
+    for c in c0..c1 {
+        let ps = divq(bit_shl(iexp(int64(L[o + uint64(c)]) - ms), 24) + hs, Ss)
+        let inT = false
+        if j < j1 { inT = int64(TI[ok + uint64(j)]) == int64(c) }
+        let dl = int64(0)
+        if inT {
+            dl = ps - divq(bit_shl(iexp(TA[ok + uint64(j)]), 24) + ht, St)
+            j = j + 1
+        } else {
+            dl = ps - divq(Pr * ps + hq, Q)
+        }
+        L[o + uint64(c)] = int32(dl)
+    }
+    if tid == 0 {
+        let tail = int64(0)
+        if Pr > 0 { tail = rshr(Pr * (iln(bit_shl(Pr, 6)) - iln(bit_shl(Q, 6))), 16) }
+        LOSS[row] = rshr(acc + tail, 8)
+    }
+}
+
 # ---------------------------------------------------------------- backward: error quantizers
 
 # dX's quantizer (q as halves at Q[t ld + j], 0 up to a multiple of 8), one simdgroup per row t of w = dY e (|w| <
@@ -2082,6 +2277,86 @@ gpu kernel rule32(G: buf[int64], P: buf[int64], M: buf[int16], R2: buf[int64], K
     }
     let tc = simd_sum(nclip)
     if simd_is_first() & tc != 0 { atomic_add(FL, 0, tc) }
+}
+
+# trit E's step (etrit=1; examples/trit_update.tern step_frac on E's clipped gradient, examples/hybrid_int_model.tern
+# etrit_step), one threadgroup per row r of E (rows x n): g = G (gmul = 2^16) or rshr(G gmul, 16) (gmul = GM[0], this
+# step's), the trits w = W (int8 in -1..1) and the accumulators A (units of 2^-F levels) in place:
+#   u  = clamp(floor(A decay / 2^F) + floor(g K / 2^S), -2^30, 2^30)         (decay = 2^16 - gamma)
+#   w' = clamp(w - ([u > 2^17] - [u < -2^17]), -1, 1)
+#   A' = clamp(floor(([w' = w] u + floor(rand / 2^(16 + F))) / 2^(16 - F)), -4 2^F, min(4 2^F, 127))
+# with rand = lowbias32(r n + j + key) (rand32 of the update's seed and step: key), and the master P = w' << 8, the
+# GEMMs' half copies WH, WT; with es > 0 the row scale e -= sign(sum_j g w) rshr(e es, 24) (the trits before the step),
+# at least 1 (FL[1] |= 1 at 2^29). Per row into ES[3 r ..]: the sum of g^2 (mod 2^62, >> 62) and the trits that moved.
+# (K, S: the normalizer of the earlier steps, examples/trit_update.tern params, from the host.)
+gpu kernel etrit_row(G: buf[int32], GM: buf[int64], W: buf[int8], P: buf[int16], A: buf[int8], e: buf[int64],
+                     WH: buf[float16], WT: buf[float16], ES: buf[int64], FL: buf[atomic_uint32], n: uint32, K: int64,
+                     S: int64, key: uint32, decay: int64, F: int64, es: int64, ldh: uint32, ldt: uint32) group 256 {
+    let red = shared("int64", 8)
+    let sl = shared("uint64", 8)
+    let sh = shared("int64", 8)
+    let tmp = local("int64", 2)
+    let w = local("uint64", 2)
+    let r = group_id()
+    let t = local_index()
+    let gmul = GM[0]
+    let lo = 0 - bit_shl(int64(4), F)
+    let hi = min(bit_shl(int64(4), F), 127)
+    let gr = int64(0)
+    let fl = int64(0)
+    let j = t
+    while j < n {
+        let i = r * n + j
+        let g = int64(G[i])
+        if gmul != 65536 { g = rshr(g * gmul, 16) }
+        let wt = int64(W[i])
+        gr = gr + g * wt
+        let nl = uint64(tmp[0]) + uint64(g * g)
+        tmp[1] = tmp[1] + select(nl < uint64(tmp[0]), int64(1), int64(0))
+        tmp[0] = int64(nl)
+        let u = clamp(bit_shr(int64(A[i]) * decay, F) + bit_shr(g * K, S), -1073741824, 1073741824)
+        let d = select(u > 131072, int64(1), int64(0)) - select(u < -131072, int64(1), int64(0))
+        let nt = clamp(wt - d, -1, 1)
+        let uu = u
+        if nt != wt {
+            uu = 0
+            fl = fl + 1
+        }
+        let rh = bit_shr(int64(lowbias32(i + key)), 16 + F)
+        A[i] = int8(clamp(bit_shr(uu + rh, 16 - F), lo, hi))
+        W[i] = int8(nt)
+        P[i] = int16(nt * 256)
+        WH[r * ldh + j] = float16(int32(nt))
+        WT[j * ldt + r] = float16(int32(nt))
+        j = j + 256
+    }
+    tg_sum128s(tmp, sl, sh, 8, w)
+    barrier()
+    gr = simd_sum(gr)
+    fl = simd_sum(fl)
+    if lane_id() == 0 {
+        red[simd_id()] = gr
+        sh[simd_id()] = fl
+    }
+    barrier()
+    if t == 0 {
+        let tg = int64(0)
+        let tf = int64(0)
+        for k in uint32(0)..8 {
+            tg = tg + red[k]
+            tf = tf + sh[k]
+        }
+        let l = w[1]
+        ES[3 * r] = int64(bit_and(l, uint64(4611686018427387903)))
+        ES[3 * r + 1] = bit_shl(int64(w[0]), 2) + int64(bit_shr(l, 62))
+        ES[3 * r + 2] = tf
+        if es > 0 {
+            let er = e[r]
+            let e2 = max(er - sgn(tg) * rshr(er * es, 24), 1)
+            e[r] = e2
+            if e2 >= 536870912 { atomic_or(FL, 1, 1) }
+        }
+    }
 }
 
 # ---------------------------------------------------------------- decoding (examples/hybrid_int_decode.tern)

@@ -754,7 +754,11 @@ let PRELUDE_TYPES = ["Option", "Result", "Deque", "Heap"]
 fn load(text, prelude_lines, main_path, std_dir) { return load_sx(read_sx(text), prelude_lines, main_path, std_dir) }
 
 # The program from its SX tree (sexpr.parse of the dump, or the parser in tern, track 2).
-fn load_sx(parsed, prelude_lines, main_path, std_dir) {
+fn load_sx(parsed, prelude_lines, main_path, std_dir) { return load_files(parsed, prelude_lines, main_path, std_dir, []) }
+
+# load_sx, with the file of each statement as the front end found it (front.Linked's files: "" for the main file), which
+# names an imported module's statements by the module's display path instead of guessing it from its prefix
+fn load_files(parsed, prelude_lines, main_path, std_dir, known: list[str]) {
     let xs: list[SX] = []
     for x in sexpr.items(parsed) {
         if sexpr.kind(x) != "Theorem" { push(xs, x) }
@@ -814,7 +818,14 @@ fn load_sx(parsed, prelude_lines, main_path, std_dir) {
     for i in 0..len(xs) {
         let x = xs[i]
         let f = files[i]
-        if mods[i] != "" { f = file_index(module_file(mods[i], main_path, std_dir)) }
+        if mods[i] != "" {
+            if i < len(known) {
+                f = 0
+                if known[i] != "" { f = file_index(known[i]) }
+            } else {
+                f = file_index(module_file(mods[i], main_path, std_dir))
+            }
+        }
         let n = conv(x, f)
         let name = sexpr.str_of(sexpr.field(x, 0))
         if sexpr.kind(x) == "Func" & _pfx(name, "std.builtin_value.") {  # return <call>: a library position
