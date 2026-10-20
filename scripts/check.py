@@ -1,6 +1,7 @@
 """Pre-merge check: tests, GC-stress tests, model forward check, benchmarks, history.
 
-    uv run python scripts/check.py               # everything
+    uv run python scripts/check.py               # what this branch's changes can affect (tiers, below)
+    uv run python scripts/check.py --full        # everything, whatever changed
     uv run python scripts/check.py --quick       # only the normal pytest run
     uv run python scripts/check.py --no-bench    # skip benchmarks
     uv run python scripts/check.py --no-stress   # skip the TERN_GC_STRESS=1 run
@@ -9,6 +10,15 @@
     uv run python scripts/check.py --full-stress # GC-stress every test, not only compiled ones
     uv run python scripts/check.py --no-history  # don't append to benchmarks/history.jsonl
     uv run python scripts/check.py --real-ckpt   # also the tests that load trained checkpoints from runs/
+
+Tiers (scripts/affected.py): the files this branch changes against the merge base with origin/main (plus
+uncommitted and untracked ones) choose how much runs.
+  full      a change to the language, runtime or compilers (tern/), the test harness (tests/conftest.py,
+            tests/nogpu/) or the dependencies (pyproject.toml, uv.lock); a run on main; --full. Every step below.
+  targeted  only the test files the changes reach (imports, references by name, directories they glob, the
+            experiment's own tests); every compiled test among them is GC-stressed; no forward check, no benchmarks.
+  none      nothing reaches a test (docs, results tables): no tests run, the check passes.
+`uv run python scripts/affected.py --why` shows the selection and how each test file was reached.
 
 The GC-stress pass runs only the tests that the normal pass saw run a compiled program
 (tests/conftest.py records it; TERN_GC_STRESS affects nothing else), and new or unrecorded tests.
@@ -46,6 +56,8 @@ from pathlib import Path
 import numpy as np
 
 REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import affected  # noqa: E402  (scripts/affected.py: the tiers)
 FORWARD_SRC = REPO / "examples" / "forward.tern"
 FORWARD_DATA = REPO / "data" / "check" / "forward"
 FORWARD_REF = REPO / "tests" / "data" / "forward_tokens_ref.npy"
@@ -144,9 +156,9 @@ def stress_skip_list(record_dir, skip_file, fraction=1.0, seed=None, always=()):
     return counts
 
 
-def step_pytest(stress, record_dir=None, skip_file=None):
+def step_pytest(stress, record_dir=None, skip_file=None, tests=None):
     """record_dir: the normal pass records which tests run compiled code; skip_file: the stress
-    pass deselects the tests listed there (stress_skip_list)."""
+    pass deselects the tests listed there (stress_skip_list); tests: the test files to run (None: all)."""
     env = dict(os.environ)
     if stress:
         env["TERN_GC_STRESS"] = "1"
@@ -156,7 +168,8 @@ def step_pytest(stress, record_dir=None, skip_file=None):
         env["TERN_TEST_RECORD"] = str(record_dir)
     t0 = time.perf_counter()
     try:
-        code, out = run([sys.executable, "-m", "pytest", "-q", "tests"], STRESS_TIMEOUT if stress else PYTEST_TIMEOUT, env)
+        code, out = run([sys.executable, "-m", "pytest", "-q", *(tests or ["tests"])],
+                        STRESS_TIMEOUT if stress else PYTEST_TIMEOUT, env)
     except Timeout as e:
         return "FAIL", str(e), {"duration_s": round(time.perf_counter() - t0, 2)}
     dur = time.perf_counter() - t0
@@ -321,6 +334,9 @@ def compare(entry, history):
         same = (lambda e: True) if path[:2] != ("tests", "stress") else \
             (lambda e, f=get(entry, ("tests", "stress", "fraction")) or 1.0:
              (get(e, ("tests", "stress", "fraction")) or 1.0) == f)  # a sample vs a full pass isn't a regression
+        if path[0] == "tests":  # (test counts only between runs of one tier; entries before tiers were full)
+            same = (lambda e, s=same, t=entry.get("tier", "full"): s(e) and e.get("tier", "full") == t
+                    and (t == "full" or e.get("test_files") == entry.get("test_files")))
         prev = next(((e, get(e, path)) for e in reversed(history) if get(e, path) is not None and same(e)), None)
         if new is None or prev is None:
             continue
@@ -339,6 +355,7 @@ def compare(entry, history):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--full", action="store_true", help="the full tier whatever changed: every test, forward, benchmarks")
     ap.add_argument("--quick", action="store_true", help="only the normal pytest run")
     ap.add_argument("--no-bench", action="store_true", help="skip benchmarks")
     ap.add_argument("--no-stress", action="store_true", help="skip the TERN_GC_STRESS=1 pytest run")
@@ -355,11 +372,18 @@ def main():
     args = ap.parse_args()
     if args.real_ckpt:
         os.environ["TERN_REAL_CKPT"] = "1"
+    changed = affected.changed_files()
+    if args.full:
+        tier, tests, why = "full", [], {"": ["--full"]}
+    else:
+        tier, tests, why = affected.select(changed)
     stress = not (args.quick or args.no_stress)
     fraction = 1.0 if args.stress_all or args.full_stress else min(max(args.stress_fraction, 0.0), 1.0)
+    if tier == "targeted":
+        fraction = 1.0  # (a few test files: stress all their compiled tests)
     seed = args.stress_seed if args.stress_seed is not None else random.randrange(1 << 20)
-    forward = not args.quick
-    bench = not (args.quick or args.no_bench)
+    forward = not args.quick and tier == "full"
+    bench = not (args.quick or args.no_bench) and tier == "full"
 
     results = {}
 
@@ -374,37 +398,54 @@ def main():
         "branch": git("rev-parse", "--abbrev-ref", "HEAD"),
         "flags": [f for f, on in (("quick", args.quick), ("no-bench", args.no_bench), ("no-stress", args.no_stress),
                                   ("full-stress", args.full_stress), ("stress-all", args.stress_all),
-                                  ("real-ckpt", args.real_ckpt)) if on],
+                                  ("real-ckpt", args.real_ckpt), ("full", args.full)) if on],
+        "tier": tier,
         "tests": {},
     }
-    print(f"check: {entry['branch']} @ {entry['commit']}{' (dirty)' if entry['dirty'] else ''}\n", flush=True)
+    print(f"check: {entry['branch']} @ {entry['commit']}{' (dirty)' if entry['dirty'] else ''}", flush=True)
+    if tier == "full":
+        print(f"tier: full ({why[''][0]})\n", flush=True)
+    else:
+        print(f"tier: {tier} ({len(changed)} changed files reach {len(tests)} test files; --full for everything)",
+              flush=True)
+        for t in tests:
+            print(f"      {t}", flush=True)
+        print(flush=True)
+        entry["test_files"] = len(tests)
     t_start = time.perf_counter()
 
     with tempfile.TemporaryDirectory(prefix="tern-check-record-") as rec:
-        record = None if args.full_stress or not stress else Path(rec) / "record"
-        status, detail, m = step_pytest(stress=False, record_dir=record)
-        report("pytest", status, detail)
-        entry["tests"]["normal"] = m
-        if stress:
-            skip_file = None
-            sample = {"fraction": 1.0}
-            if record is not None and status == "PASS":  # (after a failure: stress everything)
-                skip_file = Path(rec) / "stress-skip.txt"
-                always = changed_test_files() if fraction < 1 else set()
-                kinds = stress_skip_list(record, skip_file, fraction, seed, always)
-                print(f"      {kinds['compiled']} tests run compiled code, {kinds['pinned']} only with "
-                      f"TERN_GC_STRESS set, {kinds['python']} none", flush=True)
-                if fraction < 1:
-                    sample = {"fraction": fraction, "seed": seed, "sampled": kinds["sampled"],
-                              "changed_files": len(always)}
-                    print(f"      stress sample: {kinds['sampled']} of {kinds['compiled']} compiled tests "
-                          f"({fraction:.0%}, seed {seed}; every test in {len(always)} changed test files; "
-                          f"--stress-all for all, --stress-seed {seed} to repeat)", flush=True)
-            status, detail, m = step_pytest(stress=True, skip_file=skip_file)
-            report("pytest gc-stress", status, detail)
-            entry["tests"]["stress"] = {**m, **sample}
+        if tier == "none":
+            report("pytest", "SKIP", "no test reaches the changed files (tier none)")
+            report("pytest gc-stress", "SKIP", "tier none")
         else:
-            report("pytest gc-stress", "SKIP", "--quick / --no-stress")
+            record = None if args.full_stress or not stress else Path(rec) / "record"
+            status, detail, m = step_pytest(stress=False, record_dir=record, tests=tests)
+            report("pytest", status, detail)
+            entry["tests"]["normal"] = m
+            if stress:
+                skip_file = None
+                sample = {"fraction": 1.0}
+                if record is not None and status == "PASS":  # (after a failure: stress everything)
+                    skip_file = Path(rec) / "stress-skip.txt"
+                    always = changed_test_files() if fraction < 1 else set()
+                    kinds = stress_skip_list(record, skip_file, fraction, seed, always)
+                    print(f"      {kinds['compiled']} tests run compiled code, {kinds['pinned']} only with "
+                          f"TERN_GC_STRESS set, {kinds['python']} none", flush=True)
+                    if fraction < 1:
+                        sample = {"fraction": fraction, "seed": seed, "sampled": kinds["sampled"],
+                                  "changed_files": len(always)}
+                        print(f"      stress sample: {kinds['sampled']} of {kinds['compiled']} compiled tests "
+                              f"({fraction:.0%}, seed {seed}; every test in {len(always)} changed test files; "
+                              f"--stress-all for all, --stress-seed {seed} to repeat)", flush=True)
+                if tests and skip_file and kinds["sampled"] == 0:
+                    report("pytest gc-stress", "SKIP", "no selected test runs compiled code")
+                else:
+                    status, detail, m = step_pytest(stress=True, skip_file=skip_file, tests=tests)
+                    report("pytest gc-stress", status, detail)
+                    entry["tests"]["stress"] = {**m, **sample}
+            else:
+                report("pytest gc-stress", "SKIP", "--quick / --no-stress")
 
     with tempfile.TemporaryDirectory(prefix="tern-check-") as tmp:
         timings = []
@@ -412,7 +453,7 @@ def main():
             status, detail, m, timings = step_forward(tmp, BENCH_RUNS if bench else 1)
             report("forward", status, detail)
         else:
-            report("forward", "SKIP", "--quick")
+            report("forward", "SKIP", "--quick" if args.quick else f"tier {tier} (--full runs it)")
         if bench:
             if results["forward"] == "SKIP":
                 report("bench forward", "SKIP", "no model data")
@@ -426,8 +467,9 @@ def main():
             report("bench collatz", status, detail)
             entry.update(m)
         else:
-            report("bench forward", "SKIP", "--quick / --no-bench")
-            report("bench collatz", "SKIP", "--quick / --no-bench")
+            why_not = "--quick / --no-bench" if args.quick or args.no_bench else f"tier {tier} (--full runs it)"
+            report("bench forward", "SKIP", why_not)
+            report("bench collatz", "SKIP", why_not)
 
     entry["steps"] = results
     failed = [n for n, s in results.items() if s == "FAIL"]
