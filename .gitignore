@@ -23,3 +23,4 @@ examples/hybrid_train
 examples/modelbench_bigram
 examples/modelbench_int
 examples/hybrid_int_train
+examples/trit_tree/tree_lm

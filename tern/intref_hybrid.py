@@ -85,6 +85,7 @@ from . import intref as R
 from . import intref_bwd as B
 from . import intref_params as PR
 from . import intref_train as RT
+from . import intref_update as TU
 from .intref_trainstep import lcg, sched
 
 I64 = np.int64
@@ -754,19 +755,125 @@ def masked_loss(logits, tgt):
     return np.where(keep, lv, 0), np.where(keep[:, None], dl, 0)
 
 
+# ------------------------------------------------------------------ distillation (teacher=)
+
+def kl_loss(logits, tlogits, tgt):
+    """KL(teacher || student) of the next-token distributions, per token (docs/integer_hybrid.md "Trit E and
+    distillation"): from the student's logits ls and the teacher's lt (Q16), m = max, S = sum iexp(l - m) (Q30),
+    p = ((iexp(l - m) << 24) + S / 2) // S (Q24, as intref_train.loss), log p = (l - m) - iln(S) (Q16);
+    loss = rshr(sum_v rshr(pt_v (log pt_v - log ps_v), 16), 8) (Q16), dlogits = ps - pt (Q24). A target < 0 (masked):
+    loss 0, dlogits 0 (the targets are used for the mask only)."""
+    ls, lt = np.asarray(logits, I64), np.asarray(tlogits, I64)
+
+    def soft(lg):
+        m = lg.max(axis=-1, keepdims=True)
+        e = R.iexp(lg - m)
+        S = e.sum(axis=-1, keepdims=True)
+        return ((e << RT.F_PL) + (S >> 1)) // S, (lg - m) - RT.iln(S[..., 0])[..., None]
+
+    ps, lps = soft(ls)
+    pt, lpt = soft(lt)
+    lv = rshr(rshr(pt * (lpt - lps), 16).sum(axis=-1), 8)
+    dl = ps - pt
+    keep = np.asarray(tgt, I64) >= 0
+    return np.where(keep, lv, 0), np.where(keep[:, None], dl, 0)
+
+
+def teacher_topk(tlogits, k):
+    """The teacher's part of kl_topk_loss, per position (all a cache would need to keep): the k largest logits'
+    indices (ties: the lower index first; ascending index order), their a = l - m (Q16, <= 0) and S = sum_v iexp(l - m)
+    (Q30) over the whole vocabulary."""
+    lt = np.asarray(tlogits, I64)
+    m = lt.max(axis=-1, keepdims=True)
+    S = R.iexp(lt - m).sum(axis=-1)
+    cols = np.broadcast_to(np.arange(lt.shape[-1], dtype=I64), lt.shape)
+    idx = np.sort(np.lexsort((cols, ~lt), axis=-1)[..., :k], axis=-1)
+    return idx, np.take_along_axis(lt, idx, -1) - m, S
+
+
+def kl_topk_loss(logits, tlogits, tgt, k):
+    """KL(teacher || student) on the teacher's top k tokens and one tail bucket (teacher_topk=K; docs/integer_hybrid.md
+    "Trit E and distillation"). The teacher's k largest logits (set T: teacher_topk) with pt = ((iexp(a) << 24) + S/2)
+    // S and log pt = a - iln(S) as in kl_loss; its tail Pr = max(2^24 - sum_T pt, 0), log Pr = iln(Pr << 6). The
+    student's ps, log ps over the whole vocabulary as in kl_loss, its tail Qr = sum_{v not in T} ps_v, log Qr =
+    iln(max(Qr, 1) << 6). loss = rshr(sum_T rshr(pt (log pt - log ps), 16) + rshr(Pr (log Pr - log Qr), 16), 8) (the
+    tail term 0 when Pr = 0) (Q16): the KL of the two distributions coarsened to T and the tail. Its gradient:
+    dlogits_v = ps_v - pt_v on T, ps_v - (Pr ps_v + Q/2) // Q off T (Q = max(Qr, 1)) (the tail's mass spread as the
+    student's). A target < 0: loss 0, dlogits 0."""
+    ls = np.asarray(logits, I64)
+    idx, a, St = teacher_topk(tlogits, k)
+    ms = ls.max(axis=-1, keepdims=True)
+    e = R.iexp(ls - ms)
+    Ss = e.sum(axis=-1, keepdims=True)
+    ps = ((e << RT.F_PL) + (Ss >> 1)) // Ss
+    lps = (ls - ms) - RT.iln(Ss[..., 0])[..., None]
+    pt = ((R.iexp(a) << RT.F_PL) + (St[:, None] >> 1)) // St[:, None]
+    lpt = a - RT.iln(St)[:, None]
+    psT = np.take_along_axis(ps, idx, -1)
+    lpsT = np.take_along_axis(lps, idx, -1)
+    Pr = np.maximum((1 << RT.F_PL) - pt.sum(-1), 0)
+    Qr = ps.sum(-1) - psT.sum(-1)
+    Qr1 = np.maximum(Qr, 1)
+    lPr = RT.iln(np.maximum(Pr, 1) << 6)
+    lQr = RT.iln(Qr1 << 6)
+    tail = np.where(Pr > 0, rshr(Pr * (lPr - lQr), 16), 0)
+    lv = rshr(rshr(pt * (lpt - lpsT), 16).sum(-1) + tail, 8)
+    dl = ps - (Pr[:, None] * ps + (Qr1[:, None] >> 1)) // Qr1[:, None]
+    np.put_along_axis(dl, idx, psT - pt, -1)
+    keep = np.asarray(tgt, I64) >= 0
+    return np.where(keep, lv, 0), np.where(keep[:, None], dl, 0)
+
+
+# ------------------------------------------------------------------ trit E (etrit=)
+
+def ternarize_rows(P, e):
+    """A matrix (int16 master P, Q32 row scales e) as trits with per-row scales, integers only: on the int8 copy W8 =
+    rshr(P, 8) of each row, keep t = sign(W8) where 10 cols |W8| > 7 sum |W8| (|w| > 0.7 mean |w|, the absmean rule),
+    and the least-squares scale e' = (e A + cnt / 2) // cnt (A = sum of the kept |W8|, cnt their number; a row with
+    none keeps e). Returns (t << 8 (the int16 master: rshr(P, 8) = t), e')."""
+    W = w8(np.asarray(P, I64))
+    e = np.asarray(e, I64)
+    S = np.abs(W).sum(axis=1, keepdims=True)
+    keep = 10 * W.shape[1] * np.abs(W) > 7 * S
+    t = np.sign(W) * keep
+    cnt = keep.sum(axis=1)
+    A = (np.abs(W) * keep).sum(axis=1)
+    e2 = np.where(cnt > 0, (e * A + cnt // 2) // np.maximum(cnt, 1), e)
+    assert (e2 < E_MAX).all() and (e2 > 0).all(), "ternarize_rows: a row scale outside 1 .. 2^29"
+    return t << 8, e2
+
+
+def is_trit_master(P):
+    P = np.asarray(P, I64)
+    return bool(np.isin(P, (-256, 0, 256)).all())
+
+
+ETRIT_GAMMA = 33        # gamma = 5e-4 in Q16 (phase0/optim.LatentFree(gamma=5e-4, tau=0.05, acc_frac=5))
+ETRIT_ETA = 1311        # the pressure gain gamma T / tau = 5e-4 2 / 0.05 = 0.02 in Q16
+ETRIT_FRAC = 5
+
+
 # ------------------------------------------------------------------ the trainer
 
 class Trainer:
     """Integer parameters and rule states, data, one step at a time (the spec of examples/hybrid_int_train.tern)."""
 
     def __init__(self, cfg, par, seed=0, steps=1, warmup=1, lr=LR, clip=1, rule="srm", freeze=False, gain_wd=0,
-                 attn="stored", attn_chunk=256, yarn=0, yarn_t0=0):
+                 attn="stored", attn_chunk=256, yarn=0, yarn_t0=0, etrit=0, eeta=ETRIT_ETA, egamma=ETRIT_GAMMA,
+                 efrac=ETRIT_FRAC, escale=0, teacher=None, teacher_topk=0):
         """gain_wd=1: weight decay on the RMSNorm gains as on the matrices (the rule before the gains were exempted;
         the trainer's gain_wd=1). attn="recompute": the forward keeps each attention row's m and Ss instead of its
         probabilities and the backward recomputes them by chunks of attn_chunk query rows (attn_bwd_recompute; the
         same integers as "stored", the trainer's attn=recompute). yarn = L > 0: YaRN's RoPE tables for the target
         length L of a model trained on yarn_t0 positions (rope_tables; the decoder's rope=yarn yarn=L for that model):
-        q's table (with the attention temperature) for q in the forward and dq in the backward, k's for k and dk."""
+        q's table (with the attention temperature) for q in the forward and dq in the backward, k's for k and dk.
+        etrit=1: E stays ternary (its master t << 8, |t| <= 1, row scales e): E is stepped by the trit update
+        (intref_update.apply_update, accumulators at efrac fractional bits) on its clipped gradient (rshr(G gmul, 16))
+        with eta = eeta lr // self.lr and gamma = egamma lr // self.lr (Q16: the lr schedule's factor), instead of srm;
+        its srm state stays untouched; escale > 0 (Q24) also steps the row scales by sign: e -= sign(sum_c G t)
+        rshr(e es, 24), es = escale lr // self.lr (0: frozen). teacher: the parameters of a teacher (the same Cfg):
+        the step's loss is KL(teacher || student) (kl_loss) on the teacher's logits of the same windows;
+        teacher_topk = K > 0: on its top K tokens and a tail bucket (kl_topk_loss)."""
         self.cfg, self.seed, self.steps, self.warmup, self.lr, self.clip = cfg, seed, steps, warmup, lr, clip
         self.rule, self.gain_wd = rule, gain_wd
         # freeze: the LM's parameters stay as they are (no gradients of its matrices, no update of any of its
@@ -789,6 +896,16 @@ class Trainer:
             self.st[n] = PR.ParamState(par[n], self.rseed(n), rule, e=par[n + ".e"], qmax=QMAX16, ebits=40)
         for n in gain_names(cfg):
             self.st[n] = PR.ParamState(par[n].reshape(1, -1), self.rseed(n), rule, f=16)
+        self.etrit, self.eeta, self.egamma, self.escale = etrit, eeta, egamma, escale
+        self.tst = None
+        if etrit:
+            assert is_trit_master(par["E"]), "etrit: E is not ternary (ternarize_rows, scripts/trit_e_ckpt.py)"
+            self.tst = TU.TrainState(cfg.V, cfg.D, self.rseed("E"), frac=efrac)
+        self.teacher = None
+        if teacher is not None:
+            self.teacher = Trainer(cfg, teacher, seed, attn=attn, attn_chunk=attn_chunk, yarn=yarn, yarn_t0=yarn_t0)
+        assert 0 <= teacher_topk <= min(cfg.V, 256), "teacher_topk: K in 0..min(V, 256)"
+        self.teacher_topk = teacher_topk
         self.t = 0
         self.last = {}
         self.thr = None         # (NL, F^2) pair thresholds of the forward's cube (sparse_pairs; inference), or None
@@ -944,6 +1061,9 @@ class Trainer:
             if not self.trains(n):
                 continue
             st = self.st[n]
+            if n == "E" and self.etrit:
+                self.etrit_step(G[n], lr, gmul)
+                continue
             clips += PR.update(st, G[n], lr, lrwd, lag=False, gmul=gmul)
             if (st.e >= E_MAX).any():
                 raise ValueError(f"{n}: row scale beyond 2^29 (a row of |w| >= 16)")
@@ -954,6 +1074,23 @@ class Trainer:
             clips += PR.update(st, G[n].reshape(1, -1), lr, lrwd if self.gain_wd else 0, lag=False, gmul=gmul)
         return dict(lr=lr, gmul=gmul, S2=S2, clips=clips)
 
+    def etrit_step(self, G, lr, gmul):
+        """E's trit step (etrit=1): the trit update on rshr(G gmul, 16), then (escale > 0) the row scales."""
+        st = self.st["E"]
+        G = np.asarray(G, I64)
+        if gmul != 1 << 16:
+            G = (G * gmul + (1 << 15)) >> 16
+        frac = (lambda v: (v * lr) // self.lr) if self.lr > 0 else (lambda v: 0)
+        t = (st.P >> 8).astype(np.int8)
+        g = (G * t).sum(axis=1)                       # d loss / d e_r in units: sum_c G t (the old trits)
+        TU.apply_update(t, self.tst, G, frac(self.eeta), frac(self.egamma))
+        st.P = t.astype(I64) << 8
+        es = frac(self.escale)
+        if es > 0:
+            st.e = np.maximum(st.e - np.sign(g) * rshr(st.e * es, 24), 1)
+            if (st.e >= E_MAX).any():
+                raise ValueError("E: row scale beyond 2^29")
+
     def step(self, tok, tgt, img=None):
         self.t += 1
         t = self.t
@@ -961,6 +1098,14 @@ class Trainer:
         SAT["fwd"] = 0
         SAT_G["n"] = 0
         f = self.forward(tok, tgt, img)
+        if self.teacher is not None:                  # (the teacher's clamps are not counted)
+            n0, s0 = B.SAT["n"], SAT["fwd"]
+            lt = self.teacher.forward(tok, tgt, img)["logits"]
+            B.SAT["n"], SAT["fwd"] = n0, s0
+            if self.teacher_topk:
+                f["loss"], f["dlogits"] = kl_topk_loss(f["logits"], lt, tgt, self.teacher_topk)
+            else:
+                f["loss"], f["dlogits"] = kl_loss(f["logits"], lt, tgt)
         G = self.backward(f, tok, t)
         info = self.update(G, t)
         info.update(loss=int(f["loss"].sum()), n=int((np.asarray(tgt) >= 0).sum()), sat=B.sat_count(), sat_fwd=SAT["fwd"], sat_g=SAT_G["n"])
@@ -1000,6 +1145,12 @@ class Trainer:
             out[n + ".ct"] = np.array([st.norm.c, st.t], I64)
             if st.rule == "srm":
                 out[n + ".m"] = st.m.reshape(-1).astype(I64)
+        if self.tst is not None:                     # E's trit update (etrit): accumulators, [t flips rms K S c frac], r2
+            ts = self.tst
+            out["E.tacc"] = ts.acc.reshape(-1).astype(I64)
+            out["E.tst"] = np.array([ts.t, ts.flips, ts.rms_q, ts.K, ts.S, ts.c, ts.frac], I64)
+            out["E.tr2hi"] = np.array([ts.r2 >> 62], I64)
+            out["E.tr2lo"] = np.array([ts.r2 - ((ts.r2 >> 62) << 62)], I64)
         return out
 
 

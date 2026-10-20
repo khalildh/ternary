@@ -54,6 +54,7 @@ ternary-weight LLMs, on Apple Silicon. Background and goals: `ternary_project_br
   "Boost" idea: `examples/evo_boost.tern`, reference `evo/boost.py`; all-trit deep stagewise version with a
   straight-through backprop baseline: `examples/evo_boost_deep.tern`, reference `evo/boost_deep.py`).
   `bytelevel/` — tokens vs byte patches vs trit-coded bytes, a JAX/CPU proxy (`docs/byte_level.md`; RePR
+  `examples/trit_tree/` — a byte LM whose output is a grown tree of 3-way softmax choices (`docs/trit_tree.md`).
   patch representations as targets / tokenizer: `bytelevel/repr.py`).
   `htm/` — HTM (spatial pooler, temporal memory) with float / integer / ternary synapses (`docs/htm.md`).
   `examples/wire/` — tern programs as exact ternary-weight nets, no training (`docs/wire.md`).
