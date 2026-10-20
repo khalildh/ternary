@@ -724,6 +724,20 @@ Samples (prompt "Once upon a time, there was a little dog named Max.", temp 0.8,
 > ball, but the ball was stuck in a tree. He asked his friend, a small bird. The bird said, "Hi, Max! Do you want to
 > help me?" ...
 
+**A trit E** (`hybrid_int_gen etrit=auto`, the default; `Dec.new_opts(..., [yarn, qlevels, N, rc, etrit])`: −1 auto,
+0 int8, 1 an error unless trits). A checkpoint whose tied embedding / head E holds only trits (int8 values in −1..1,
+the row scales in E.e: a trit-E fine-tune saved as E = t << 8, E.e = round(s 2^32)) decodes in the matrix-vector step
+with E as 2-bit codes, 16 per int32 word (`dn_pack_t` at load, the int8 words of E then not kept; D a multiple of 16):
+6 MB instead of 25 MB at V 32768 × D 768. The head `dn_lin_t` (one row: a simdgroup per 4 outputs, each lane holding
+the activation words of its two trit words in registers; 2-32 rows: groups of 4 rows as `dn_lin`) and the embedding
+`embed_t` compute dn_lin's / embed's integers (the same sums, `lin_out`), so the logits and tokens are the int8
+path's bit for bit. From 33 rows (the GPU step: the trainer's GEMMs) E stays int8. Tests
+(`tests/test_hybrid_decode_trit_e.py`): a tiny trit-E checkpoint's logits == the training forward (1 / 3 / 6 / 33
+rows compiled, 1 / 5 rows in the interpreter's simulation of the kernels), sampled tokens and the batched prefill's
+last logits packed == int8 == the reference decoder; a non-trit E stays int8. On step_268556 with the trit E of
+runs/tritE (`ft_t_tensor_kd`): decoder == training forward at 128 positions, and 256 greedy tokens (1 row) and 200
+sampled tokens (4 rows) the same as `etrit=0`.
+
 ### Sparse pairs
 
 An inference option: drop the weak pair activations of the triadic FFN before the cube's C product. Thresholds
