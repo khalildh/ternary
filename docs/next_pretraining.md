@@ -40,6 +40,9 @@ probabilities, backward recomputing them exactly).
 Quantizing q per head vector like K (levels −4..4) costs 0.002–0.008 nats untrained (docs/integer_hybrid.md "Trit
 queries"); trained in, likely ~0. Makes every score a small-int dot product (cheap recomputation, int8 / packed
 kernels, multiplication-light hardware). Pure ternary q costs 0.46–1.02 nats untrained: worth a trained test.
+Trainable now: `hybrid_int_train qlevels=4` (straight through; kept in RUN/qlevels.npy, read by eval and the
+decoders; docs/integer_hybrid.md "Trit queries"). 300 steps of fine-tuning the pile5 model at seq 1024: val 2.4238 → 2.3778 with
+qlevels=4 against 2.4147 → 2.3731 without (gap 0.009 → 0.005 nats).
 
 ## Softmax-free attention (sigmoid, ReLU / T): deferred
 
