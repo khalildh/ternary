@@ -1,0 +1,32 @@
+# triadic/text_trit.py, online top-1 on known targets (all / seen / new two-word context); stream 120k Wikipedia training + 77k held-out Wikipedia + 66k news
+stream: 120000 training + 77081 held-out Wikipedia + 65721 news tokens; vocabulary 2000, 64 classes, n 300, p 10; online top-1 on known targets (all / seen / new two-word context)
+| counts, two words backing off to one | wiki held-out 0.213 / 0.211 / 0.225 | news 0.186 / 0.186 / 0.186 |
+| trit memory, context codes s 0, target codes s 0 | wiki held-out 0.202 / 0.201 / 0.208 | news 0.177 / 0.177 / 0.178 |
+| trit memory, context codes s 3, target codes s 0 | wiki held-out 0.204 / 0.202 / 0.211 | news 0.177 / 0.177 / 0.178 |
+
+## trit_v2000_c3_t3
+stream: 120000 training + 77081 held-out Wikipedia + 65721 news tokens; vocabulary 2000, 64 classes, n 300, p 10; online top-1 on known targets (all / seen / new two-word context)
+| counts, two words backing off to one | wiki held-out 0.213 / 0.211 / 0.225 | news 0.186 / 0.186 / 0.186 |
+| trit memory, context codes s 3, target codes s 3 | wiki held-out 0.208 / 0.207 / 0.212 | news 0.182 / 0.183 / 0.177 |
+
+## trit_v2000_c5_t0
+stream: 120000 training + 77081 held-out Wikipedia + 65721 news tokens; vocabulary 2000, 64 classes, n 300, p 10; online top-1 on known targets (all / seen / new two-word context)
+| counts, two words backing off to one | wiki held-out 0.213 / 0.211 / 0.225 | news 0.186 / 0.186 / 0.186 |
+| trit memory, context codes s 5, target codes s 0 | wiki held-out 0.202 / 0.201 / 0.212 | news 0.176 / 0.177 / 0.170 |
+
+## trit_v8000_c0_t0
+stream: 120000 training + 77081 held-out Wikipedia + 65721 news tokens; vocabulary 8000, 64 classes, n 300, p 10; online top-1 on known targets (all / seen / new two-word context)
+| counts, two words backing off to one | wiki held-out 0.187 / 0.189 / 0.182 | news 0.165 / 0.165 / 0.167 |
+| trit memory, context codes s 0, target codes s 0 | wiki held-out 0.184 / 0.191 / 0.164 | news 0.168 / 0.171 / 0.155 |
+
+## trit_v8000_c5_t0
+stream: 120000 training + 77081 held-out Wikipedia + 65721 news tokens; vocabulary 8000, 64 classes, n 300, p 10; online top-1 on known targets (all / seen / new two-word context)
+| counts, two words backing off to one | wiki held-out 0.187 / 0.189 / 0.182 | news 0.165 / 0.165 / 0.167 |
+| trit memory, context codes s 5, target codes s 0 | wiki held-out 0.186 / 0.192 / 0.172 | news 0.168 / 0.171 / 0.156 |
+
+# triadic/deep_temporal.py --train 150000 --classes 32 (held-out = Wikipedia from token 150k, then news)
+n 500, p 5, classes 32; online top-1 (all / seen / new two-word context)
+dtm      wiki held-out 0.009 / 0.009 / 0.009   news 0.000 / 0.000 / 0.000
+ngram    wiki held-out 0.158 / 0.156 / 0.164   news 0.160 / 0.163 / 0.147
+chain    wiki held-out 0.067 / 0.069 / 0.059   news 0.032 / 0.034 / 0.023
+cls_hit  wiki held-out 0.197 / 0.203 / 0.174   news 0.180 / 0.187 / 0.149

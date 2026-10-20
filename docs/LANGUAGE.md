@@ -8,7 +8,8 @@ kernels. Two implementations have the same semantics:
 
 ```sh
 uv run python -m tern prog.tern [args]                     # tree-walking interpreter (dynamic checks)
-uv run python -m tern.compiler prog.tern --run [-- args]   # ARM64 native compiler (static types, Apple Silicon)
+uv run python -m tern.compiler prog.tern --run [-- args]   # ARM64 native compiler (static types, Apple Silicon;
+                                                           # ternc by default, docs/ternc.md)
 uv run python -m tern.check prog.tern [--json]             # parse + type-check only, with fix hints
 ```
 
@@ -672,7 +673,9 @@ print("héllo"[0..2])
 ## 11. Strings
 
 Immutable UTF-8; lengths, indices and offsets count **bytes** (`len("é") == 2`). Compiled
-strings are NUL-terminated, so they cannot contain NUL bytes.
+strings are NUL-terminated, so they cannot contain NUL bytes. They store no length, but the
+runtime remembers the lengths of recently used long strings, so `len(s)`, `s[i]`, `s[a..b]` and
+`substr` on one string in a loop cost O(1) (plus the bytes they copy), not a scan of `s` each.
 
 - `a + b` concatenates; `== != < <= > >= <=>` compare bytewise (= code point order).
 - `len(s)`; `s[i]` is the byte at i as an int 0..255 (bounds-checked);
@@ -2016,6 +2019,7 @@ print([f])
 | `TERN_GPU_COPY`, `TERN_GPU_LOG`, `TERN_METAL_LOG` | GPU loops: force copy-in/out; logging |
 | `TERN_GPU_KERNELS` | `metal`: the runtime's hand-written Metal kernels instead of the ones written in tern (§32; same bits); `tern`: the tern ones everywhere (by default the head's stay hand-written) |
 | `TERN_GC_STRESS`, `TERN_GC_STATS` | compiled GC: collect on every allocation; print statistics |
+| `TERN_GC_GROWTH`, `TERN_GC_HUGEPAGES` | compiled GC: heap headroom per scanned live byte (default 4; 2 = collect at 2 × live); Linux: transparent huge pages for the heap |
 | `TERN_BACKEND` | `seq` / `cpu` / `gpu`: the backend of every `auto` loop and reduction (§18) |
 | `TERN_RULES`, `TERN_RULES_REPORT` | compiler: rewrite int arithmetic with a proved rule database (`default`: `tern/std/default.rules`, or a file written by `sym.save_rules`); `TERN_RULES_REPORT=1` prints each rewrite with its proof (§34) |
 | `TERN_RULES_MEASURE`, `TERN_RULES_CACHE` | `TERN_RULES_MEASURE=1`: keep a rewrite only when a native benchmark measures it faster (at most 97% of the time); timings cached in `TERN_RULES_CACHE` (default `~/.cache/tern/rules-measure.json`) (§34) |

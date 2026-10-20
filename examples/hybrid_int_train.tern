@@ -2,7 +2,8 @@
 # (tensor code on the CPU, gpu kernels on the GPU), the spec tern/intref_hybrid.py, docs/integer_hybrid.md.
 #
 #   hybrid_int_train steps DIR S [total warmup seed lr]   S steps on DIR's batches (DIR/cfg.npy, DIR/params.npy:
-#                                                        float parameters to quantize, DIR/tok.npy, DIR/tgt.npy);
+#                                                        float parameters to quantize, DIR/tok.npy, DIR/tgt.npy;
+#                                                        mixed=: DIR/elig.npy (S, N), the diffusion steps' eligibility);
 #                                                        prints one line per step, writes the state to DIR/tern/
 #   hybrid_int_train train RUN key=value ...             train with checkpoints (below)
 #
@@ -17,6 +18,7 @@
 import hybrid_int_model as HM
 import hybrid_model as FM
 import int_params as IP
+import trit_update as U
 
 extern {
     fn mkdir(path: str, mode: int32) -> int32       # libc (an existing directory: -1, ignored)
@@ -64,6 +66,168 @@ fn pad5(n) {
     return s
 }
 
+# a state directory's cfg.npy: its own (a merge's output) or its run's (RUN/step_NNNNN -> RUN/cfg.npy)
+fn cfg_path(dir) {
+    if file_exists(dir + "/cfg.npy") { return dir + "/cfg.npy" }
+    let i = len(dir) - 1
+    while i > 0 & dir[i] != 47 { i = i - 1 }                    # the last '/'
+    return substr(dir, 0, i) + "/cfg.npy"
+}
+
+fn if_str(c: logic, a: str, b: str) -> str {
+    if c { return a }
+    return b
+}
+
+# ---------------------------------------------------------------- trit E and distillation (docs/integer_hybrid.md
+# "Trit E and distillation")
+#
+# etrit=1: the tied embedding / head E stays ternary (its int16 master t << 8, row scales e: real row = t e / 2^32, the
+# checkpoint format unchanged): E is stepped by the trit update (examples/trit_update.tern, accumulators at efrac=
+# fraction bits, default 5) on its clipped gradient, with gamma = egamma= (default 5e-4) and the pressure gain eta =
+# 2 egamma / etau= (tau default 0.05), both following the lr schedule (x lr / peak lr), instead of the srm rule; its
+# row scales stay frozen unless elr= (a relative step per update, e.g. 1e-4: e -= sign(dL/de) e elr, scheduled). An E
+# that is not ternary is ternarized first (HM.ternarize_mat: |w| > 0.7 mean |w| per row, least-squares row scales;
+# scripts/trit_e_ckpt.py makes such checkpoints, or imports trits and scales). The update's state is saved with the
+# checkpoints (E.tacc.npy, E.tst.npy, E.tr2hi / tr2lo.npy) and resumed.
+# teacher=STATE: distillation: the loss is KL(teacher || student) of the next-token distributions (the teacher: a
+# checkpoint of the same model shape, run forward-only on the same windows) instead of the cross-entropy; the train
+# lines report the KL, the val lines the cross-entropy as always. teacher_topk=K (1..256): the KL on the teacher's K
+# most likely tokens and one tail bucket instead (HM.kl_tk; not the default: it changes the loss). teacher_cache=DIR
+# (with teacher_topk): the teacher's part of step s (its top K indices, l - m, S per position: HM.TK) is read from
+# DIR/step_NNNNN.* when there (the step's tokens must match the stored ones), else computed by the teacher and written
+# there: a later run on the same windows (same data, seed, batch shape) skips the teacher's forward; without teacher=
+# every step must be in the cache.
+let ETRIT = opt("etrit", "0") == "1"
+let TEACHER = opt("teacher", "")
+let TCACHE = opt("teacher_cache", "")
+
+# the cache's files of step t
+fn tc_path(t) { return TCACHE + "/step_" + pad5(t) }
+
+# before step t: its teacher part from the cache (HM.tk_loaded), if there
+fn tc_load(t, tok: tensor[int64, 1]) {
+    HM.tk_loaded(false)
+    if TCACHE == "" { return () }
+    let p = tc_path(t)
+    if -file_exists(p + ".ts.npy") {
+        if TEACHER == "" { panic(format("teacher_cache: {} has no step {} (and no teacher=)", TCACHE, t)) }
+        return ()
+    }
+    let tt = load_tensor(p + ".tok.npy", "int64", 1)
+    if -(tt == tok) { panic(format("teacher_cache: step {} of {} has other tokens (data, seed or batch changed)", t, TCACHE)) }
+    let T = HM.tk()
+    assign(T.I, load_tensor(p + ".ti.npy", "int32", 2))
+    assign(T.A, load_tensor(p + ".ta.npy", "int64", 2))
+    assign(T.S, load_tensor(p + ".ts.npy", "int64", 1))
+    HM.tk_loaded(true)
+}
+
+# after step t (computed by the teacher): its teacher part into the cache
+fn tc_save(t, tok: tensor[int64, 1]) {
+    if TCACHE == "" | HM.TOPK[1] == 1 { return () }
+    let r = mkdir(TCACHE, 493)
+    let p = tc_path(t)
+    let T = HM.tk()
+    save_tensor(p + ".tok.npy", tok)
+    save_tensor(p + ".ti.npy", T.I)
+    save_tensor(p + ".ta.npy", T.A)
+    save_tensor(p + ".ts.npy", T.S)                 # (last: its presence marks the step complete)
+}
+fn qround(x) { return int(floor(x + 0.5)) }
+fn etrit_files() -> list[str] { return [".tacc.npy", ".tst.npy", ".tr2hi.npy", ".tr2lo.npy"] }
+
+# turn trit E on for P (lr: the peak lr, Q32): E ternarized if it is not ternary; the update's state from dir's
+# E.tacc.npy ... when dir != "" has them (a resume), else fresh
+fn setup_etrit(c: HM.Cfg, P: HM.Params, seed, lr, dir) {
+    if -ETRIT { return () }
+    let k = HM.rseed(seed, 0)
+    if -HM.is_trit_mat(P.mats[0]) {
+        P.mats[0] = HM.ternarize_mat(P.mats[0], k)
+        print("etrit: E ternarized (|w| > 0.7 mean |w| per row, least-squares row scales)")
+    }
+    let g = parse_float(opt("egamma", "0.0005"))
+    let tau = parse_float(opt("etau", "0.05"))
+    let frac = parse_int(opt("efrac", "5"))
+    let eta = qround(g * 2.0 / tau * 65536.0)
+    let gamma = qround(g * 65536.0)
+    let escale = qround(parse_float(opt("elr", "0")) * 16777216.0)
+    let st = U.state_frac(cast(P.mats[0].W, "ptrit"), k, frac)
+    if dir != "" & file_exists(dir + "/E.tacc.npy") {
+        let p = dir + "/E"
+        assign(st.acc[0], load_tensor(p + ".tacc.npy", "int8", 2))
+        let v = to_ints(load_tensor(p + ".tst.npy", "int64", 1))
+        if v[6] != frac { panic(format("etrit: {} has accumulators of {} fraction bits, efrac={}", dir, v[6], frac)) }
+        let hi = cast(load_tensor(p + ".tr2hi.npy", "int64", 1), "int128")
+        let lo = cast(load_tensor(p + ".tr2lo.npy", "int64", 1), "int128")
+        let r2 = st.r2
+        r2[0] = hi * 4611686018427387904 + lo
+        let ss = st.s
+        for i in 0..5 { ss[i] = v[i] }
+        ss[U.S_C] = v[5]
+        print(format("etrit: the trit update's state of {} (step {})", dir, v[0]))
+    }
+    HM.set_etrit(P, st, eta, gamma, escale, lr)
+    HM.set_etrit_cpu(opt("etrit_gpu", "1") == "0")
+    let nz = tsum(tsum(cast(ne(P.mats[0].W, 0), "int64")))
+    print(format("etrit: E ternary ({} of {} nonzero), trit update eta {} gamma {} (Q16) frac {}, row scales {}", nz,
+                 c.V * c.D, eta, gamma, frac, if_str(escale > 0, format("elr {} (Q24)", escale), "frozen")))
+    if GPU {
+        print(if_str(opt("etrit_gpu", "1") == "0", "etrit: E's step on the CPU after each GPU batch (etrit_gpu=0)",
+                     "etrit: E's step in the GPU batch (etrit_row; a fresh update's first step on the CPU)"))
+    }
+}
+
+fn save_etrit(dir) {
+    if -HM.etrit() { return () }
+    let st = HM.ETS[0]
+    let p = dir + "/E"
+    save_tensor(p + ".tacc.npy", st.acc[0])
+    let v = zeros("int64", [7])
+    for i in 0..5 { v[i] = st.s[i] }
+    v[5] = st.s[U.S_C]
+    v[6] = st.s[U.S_F]
+    save_tensor(p + ".tst.npy", v)
+    let hi = floordiv(st.r2[0], 4611686018427387904)
+    save_tensor(p + ".tr2hi.npy", cast(hi, "int64"))
+    save_tensor(p + ".tr2lo.npy", cast(st.r2[0] - hi * 4611686018427387904, "int64"))
+}
+
+# the teacher (teacher=STATE): its parameters and a forward-only context (TX, TP: empty without)
+let TX: list[HM.Ctx] = []
+let TP: list[HM.Params] = []
+fn setup_teacher(c: HM.Cfg, seed) {
+    let k = parse_int(opt("teacher_topk", "0"))
+    if TCACHE != "" & k == 0 { panic("teacher_cache= needs teacher_topk=K") }
+    if TEACHER == "" {
+        if TCACHE == "" { return () }
+        HM.set_topk(c.B * c.T, k)
+        print(format("distillation: KL(teacher || student) on the teacher's top {} tokens + tail, from the cache {}", k,
+                     TCACHE))
+        return ()
+    }
+    let tc = HM.cfg_of(load_tensor(cfg_path(TEACHER), "int64", 1))
+    let a = to_ints(HM.cfg_vec(tc))
+    let b = to_ints(HM.cfg_vec(c))
+    let same = len(a) == len(b)
+    if same {
+        for i in 0..len(a) {
+            if i != 6 & i != 7 & a[i] != b[i] { same = false }      # (the batch shape may differ)
+        }
+    }
+    if -same { panic(format("teacher={}: cfg {} does not match the model's {}", TEACHER, a, b)) }
+    push(TP, load_params(c, TEACHER, seed, false))
+    push(TX, HM.teacher_ctx(c, GPU))
+    if k < 0 | k > min(256, c.V) { panic(format("teacher_topk={}: K in 0..{}", k, min(256, c.V))) }
+    HM.set_topk(c.B * c.T, k)
+    if k > 0 {
+        print(format("distillation: KL(teacher || student) on the teacher's top {} tokens + tail, teacher {}{}", k,
+                     TEACHER, if_str(TCACHE != "", ", cache " + TCACHE, "")))
+    } else {
+        print(format("distillation: KL(teacher || student), teacher {}", TEACHER))
+    }
+}
+
 # ---------------------------------------------------------------- state files
 
 fn mat_name(c: HM.Cfg, i) { return HM.mat_name(c, i) }
@@ -99,6 +263,7 @@ fn save_state(c: HM.Cfg, X: HM.Ctx, P: HM.Params, dir) {
         save_tensor(p + ".m.npy", m.M)
         save_rule(p, m.st)
     }
+    save_etrit(dir)
     for i in 0..len(P.gains) {
         let g = P.gains[i]
         let p = dir + "/" + gain_name(c, i)
@@ -157,6 +322,7 @@ fn remove_state(c: HM.Cfg, dir) {
         let p = dir + "/" + mat_name(c, i)
         for suf in [".npy", ".e.npy", ".m.npy", ".r2hi.npy", ".r2lo.npy", ".ct.npy"] { remove(p + suf) }
     }
+    for suf in etrit_files() { remove(dir + "/E" + suf) }
     for i in 0..2 * c.NL + 1 {
         let p = dir + "/" + gain_name(c, i)
         for suf in [".npy", ".m.npy", ".r2hi.npy", ".r2lo.npy", ".ct.npy"] { remove(p + suf) }
@@ -199,20 +365,191 @@ fn set_gains(c: HM.Cfg, P: HM.Params, spec, seed) {
 # One training step on (tok, tgt): forward, backward and update as one GPU batch (the gpu path: no CPU work in
 # between), in two halves: step_begin queues it (the CPU can prepare the next batch meanwhile), step_end waits and
 # returns [loss sum Q16, gmul, clips]
+let TCS = ints_zeros(1)                            # (the step's t and tokens, for tc_save)
+let TCK: list[tensor[int64, 1]] = []
 fn step_begin(X: HM.Ctx, P: HM.Params, Bw: HM.Bwd, tok, tgt, t, seed, lr) {
+    if TCACHE != "" {
+        tc_load(t, tok)
+        TCS[0] = t
+        while len(TCK) > 0 { let a = pop(TCK) }
+        push(TCK, tok)
+    }
     gpu_batch_begin()
-    HM.forward(X, P, tok, tgt)
+    if len(TX) > 0 {
+        HM.forward_kd(X, P, TX[0], TP[0], tok, tgt)
+    } else if TCACHE != "" {
+        HM.forward_kd(X, P, X, P, tok, tgt)          # (every step from the cache: no teacher)
+    } else {
+        HM.forward(X, P, tok, tgt)
+    }
     HM.backward(X, P, Bw, tok, t, seed)
     HM.update_queue(X, P, lr, CLIP)
 }
 fn step_end(X: HM.Ctx, P: HM.Params, lr) -> list[int] {
     gpu_batch_end()
+    if TCACHE != "" { tc_save(TCS[0], TCK[0]) }
     let r = HM.update_result(X, P, lr, CLIP)
     return [loss_sum(X), r[0], r[1]]
 }
 fn step(X: HM.Ctx, P: HM.Params, Bw: HM.Bwd, tok, tgt, t, seed, lr) -> list[int] {
     step_begin(X, P, Bw, tok, tgt, t, seed, lr)
     return step_end(X, P, lr)
+}
+
+# ---------------------------------------------------------------- mixed AR / block-diffusion training
+
+# mixed=M (docs/diffusion.md): every M-th step (t % M == 0) is a block-diffusion step of the same weights on BD3-LM's
+# doubled window: dlen= clean tokens (default 1024; ordinary causal attention), then their noisy copy, whose blocks of
+# dblock= (default 16) attend to themselves and to the clean copies of the blocks before them (HM.mask_ctx mask 3),
+# mask_id= (default 7, <|reserved_0|> of the data/mix tokenizer) at k ~ U{1..dblock} positions per block, the loss on
+# those with weights min(dblock / k, dcap=) (default 8). The other steps are the AR steps as without mixed=. A diffusion
+# step reads the first B T / 2 tokens of its step's batch as B T / (2 dlen) windows of dlen (dlen divides T: at T 4096
+# and dlen 1024 two windows, 2 x 2048 rows = the AR step's 4096), skips the teacher and its cache (distillation applies
+# to the AR steps), and runs without image rows (a model with a projector: zero rows, as text). A data dir with loss
+# masks (SFT) or images: only the eligible positions (loss mask 1, not an image placeholder; fill_elig) are masked and
+# scored, k ~ U{1..n} of a block's n eligible, weights min(n / k, dcap); the others stay clean in the noisy copy (context).
+# The spec: tern/intref_hybrid.py Trainer(mixed=M, dmode="bd3").
+let MIXED = parse_int(opt("mixed", "0"))
+let DLEN = parse_int(opt("dlen", "1024"))
+let DBLOCK = parse_int(opt("dblock", "16"))
+let MASK_ID = parse_int(opt("mask_id", "7"))
+let DCAP = parse_int(opt("dcap", "8"))
+let XDS: list[HM.Ctx] = []                        # the diffusion steps' context over X's buffers (mixed_setup)
+
+fn is_diff(t) {
+    if MIXED <= 0 { return false }                # (& does not short-circuit)
+    return t - MIXED * fdiv(t, MIXED) == 0
+}
+
+fn mixed_setup(X: HM.Ctx) {
+    if MIXED <= 0 { return () }
+    let c = X.cfg
+    if DLEN < 1 | DBLOCK < 1 | DLEN > c.T {
+        panic(format("mixed=: dlen={} dblock={} (1 <= dlen <= the window {})", DLEN, DBLOCK, c.T))
+    }
+    if c.T - DLEN * fdiv(c.T, DLEN) != 0 | DLEN - DBLOCK * fdiv(DLEN, DBLOCK) != 0 | X.N - 2 * DLEN * fdiv(X.N, 2 * DLEN) != 0 {
+        panic(format("mixed=: dlen={} must divide the window {}, dblock={} divide dlen, 2 dlen divide B T = {}", DLEN,
+                     c.T, DBLOCK, X.N))
+    }
+    if MASK_ID < 0 | MASK_ID >= c.V | DCAP < 1 { panic(format("mixed=: mask_id={} (< vocab {}), dcap={} >= 1", MASK_ID, c.V, DCAP)) }
+    if opt("freeze", "0") == "1" { panic("mixed=: with freeze=1 (only the image projector trains)") }
+    push(XDS, HM.mask_ctx(X, 3, DBLOCK, fdiv(X.N, 2 * DLEN), 2 * DLEN))
+    print(format("mixed: every step t with t % {} == 0 is block diffusion: {} windows of {} tokens doubled, blocks of {}, mask id {}, weight cap {}",
+                 MIXED, fdiv(X.N, 2 * DLEN), DLEN, DBLOCK, MASK_ID, DCAP))
+}
+
+# A block-diffusion step's inputs (tern/intref_hybrid.py bd3_batch) from B L clean tokens (B windows of L) and their
+# eligibility el (B L: 1 where a position may be masked, 0 where it stays clean: a loss mask's 0, an image placeholder;
+# fill_elig): G = B L / b blocks, draws r = rand32([G + B L], seed + 3 2^32, ctr); block g of n_g eligible positions
+# masks k_g = 1 + ((r_g n_g) >> 32) of them, the eligible of smallest (r_{G + g b + j}, j) (n_g = 0: none). Returns the
+# doubled windows' tokens (B 2L: each window's clean tokens, then its noisy copy with mask_id at the masked positions),
+# targets (-1 but at the masked positions: the clean token), the rows' Q16 weights (min((n_g 2^16 + k / 2) / k, cap
+# 2^16); 2^16 on the clean rows), the rows' k (clean rows 1) and the rows' n_g (clean rows 0)
+fn bd3_batch(tok: tensor[int64, 1], el: tensor[int64, 1], B, L, b, seed, ctr) -> (tensor[int64, 1], tensor[int64, 1], tensor[int64, 1], tensor[int64, 1], tensor[int64, 1]) {
+    let G = fdiv(B * L, b)
+    let r = rand32([G + B * L], seed + 3 * 4294967296, ctr)
+    let eb = reshape(el, [G, b])
+    let nb = tsum(eb)
+    let k = 1 + floordiv(take(r, HM.range_t(G)) * nb, 4294967296)
+    # (an ineligible position's draw 2^32: ranked after every eligible one)
+    let rv = where(eb, reshape(take(r, HM.range_t(B * L) + G), [G, b]), 4294967296)
+    let rp = reshape(rv, [G, b, 1])
+    let rq = reshape(rp, [G, 1, b])
+    # [g, i, j] = 1 when position i comes before j in block g's order (r, then the position): j's rank is the column sum
+    let before = cast(lt(rp, rq), "int64") + cast(eq(rp, rq), "int64") * cast(lt(col(HM.range_t(b)), HM.range_t(b)), "int64")
+    let rank = tsum(contiguous(transpose(before, [0, 2, 1])))
+    let kr = reshape(col(k) + zeros("int64", [G, b]), [B, L])
+    let nr = reshape(col(nb) + zeros("int64", [G, b]), [B, L])
+    let m = reshape(cast(lt(rank, col(k)), "int64") * eb, [B, L])
+    let cl = reshape(tok, [B, L])
+    let n = 2 * L
+    let t2 = zeros("int64", [B, n])
+    let g2 = zeros("int64", [B, n]) - 1
+    let w2 = zeros("int64", [B, n]) + 65536
+    let k2 = zeros("int64", [B, n]) + 1
+    let n2 = zeros("int64", [B, n])
+    assign(HM.cols(t2, 0, L), cl)
+    assign(HM.cols(t2, L, n), where(m, MASK_ID, cl))
+    assign(HM.cols(g2, L, n), where(m, cl, -1))
+    assign(HM.cols(w2, L, n), min(floordiv(nr * 65536 + floordiv(kr, 2), kr), DCAP * 65536))
+    assign(HM.cols(k2, L, n), kr)
+    assign(HM.cols(n2, L, n), nr)
+    return (reshape(t2, [B * n]), reshape(g2, [B * n]), reshape(w2, [B * n]), reshape(k2, [B * n]), reshape(n2, [B * n]))
+}
+fn col(v) { return reshape(v, [len(v), 1]) }
+
+# One block-diffusion step t (mixed=) on the first half of the step's tokens tok (N) and of their eligibility el (N,
+# fill_elig): forward of the doubled windows in XD, the dlogits rows scaled by their weights, backward and update, as
+# one GPU batch; returns [loss sum Q16, gmul, clips, masked tokens] as step
+fn dstep(XD: HM.Ctx, P: HM.Params, Bw: HM.Bwd, tok: tensor[int64, 1], el: tensor[int64, 1], t, seed, lr) -> list[int] {
+    let h = HM.range_t(fdiv(XD.N, 2))
+    let (t2, g2, w2, k2, n2) = bd3_batch(contiguous(take(tok, h)), contiguous(take(el, h)), XD.cfg.B, XD.L, XD.blk, seed, t)
+    if XD.cfg.DI > 0 { HM.set_img(XD, zeros("int8", [XD.N, XD.cfg.DI]), zeros("int64", [XD.N])) }
+    gpu_batch_begin()
+    HM.forward(XD, P, t2, g2)
+    HM.scale_rows(XD, w2)
+    HM.backward(XD, P, Bw, t2, t, seed)
+    HM.update_queue(XD, P, lr, CLIP)
+    gpu_batch_end()
+    let r = HM.update_result(XD, P, lr, CLIP)
+    return [loss_sum(XD), r[0], r[1], tsum(cast(ge(g2, 0), "int64"))]
+}
+
+# the block-diffusion bound (tern/intref_hybrid.py evaluate_diff, dmode "bd3") of the windows of dlen at tokens
+# (dbatch dlen of them, eligibility el) masked with ctr: [sum over the masked rows of (n_g L_row + k / 2) / k (Q16),
+# the eligible tokens]
+fn diff_bound(XD: HM.Ctx, P: HM.Params, tok: tensor[int64, 1], el: tensor[int64, 1], seed, ctr) -> list[int] {
+    let (t2, g2, w2, k2, n2) = bd3_batch(tok, el, XD.cfg.B, XD.L, XD.blk, seed, ctr)
+    if XD.cfg.DI > 0 { HM.set_img(XD, zeros("int8", [XD.N, XD.cfg.DI]), zeros("int64", [XD.N])) }
+    gpu_batch_begin()
+    HM.forward(XD, P, t2, g2)
+    gpu_batch_end()
+    let v = where(ge(g2, 0), floordiv(XD.LOSS * n2 + floordiv(k2, 2), k2), 0)
+    return [tsum(v), tsum(el)]
+}
+
+# The diffusion eligibility (tern/intref_hybrid.py diff_eligible) of the B windows of T tokens at st[b] of a token file
+# into el (B T): 1 when the token may be masked, 0 when it stays clean: its byte of the loss mask mpath is 0 (a token
+# not trained: a system / user turn, a marker), or it is an image placeholder (its row of ipath >= 0: the diffusion
+# steps run without image rows). Without mpath and ipath ("") every token is eligible.
+fn fill_elig(mpath, ipath, st: list[int], B, T, el: ints) {
+    for i in 0..B * T { el[i] = 1 }
+    for b in 0..B {
+        if mpath != "" {
+            let m = read_bytes_at(mpath, st[b], T)
+            for i in 0..T {
+                if m[i] == 0 { el[b * T + i] = 0 }
+            }
+        }
+        if ipath != "" {
+            let ib = read_bytes_at(ipath, st[b] * 4, T * 4)
+            for i in 0..T {
+                if i32_at(ib, i) >= 0 { el[b * T + i] = 0 }
+            }
+        }
+    }
+}
+
+# the block-diffusion bound per (eligible) token (nats) of the first eval_tokens of path (tern/intref_hybrid.py
+# evaluate_diff, reps 1, with path's loss mask and image rows): batches of dbatch consecutive windows of dlen, batch b
+# masked with ctr 2^31 + b
+fn eval_diff(XD: HM.Ctx, P: HM.Params, path, eval_tokens, seed) -> float {
+    let n = fdiv(XD.N, 2)
+    let mpath = mask_of(path)
+    let ipath = img_of(path)
+    let tot = 0
+    let cnt = 0
+    let buf = ints_zeros(n)
+    let el = ints_zeros(n)
+    for b in 0..max(1, fdiv(eval_tokens, n)) {
+        let w = load_u16(path, b * n, n)
+        for i in 0..n { buf[i] = w[i] }
+        fill_elig(mpath, ipath, [b * n], 1, n, el)
+        let r = diff_bound(XD, P, tensor_of(buf), tensor_of(el), seed, 2147483648 + b)
+        tot = tot + r[0]
+        cnt = cnt + r[1]
+    }
+    return float(tot) / 65536.0 / float(max(1, cnt))
 }
 
 # ---------------------------------------------------------------- images (docs/vlm.md)
@@ -331,8 +668,11 @@ if mode == "steps" {
     let P = HM.from_float(c, load_tensor(dir + "/params.npy", "float32", 1), seed)
     set_freeze(c)
     set_gains(c, P, opt("set_gain", ""), seed)
+    setup_etrit(c, P, seed, lr, "")
     let X = HM.with_gain_wd(HM.ctx(c, GPU), parse_int(opt("gain_wd", "0")))
     let Bw = HM.bwd_bufs(X)
+    setup_teacher(c, seed)
+    mixed_setup(X)
     let toks = load_tensor(dir + "/tok.npy", "int64", 2)
     let tgts = load_tensor(dir + "/tgt.npy", "int64", 2)
     let im8 = zeros("int8", [0, 0, 0])
@@ -341,6 +681,8 @@ if mode == "steps" {
         im8 = load_tensor(dir + "/img8.npy", "int8", 3)
         ima = load_tensor(dir + "/imga.npy", "int64", 2)
     }
+    let els = reshape(zeros("int64", [1, c.B * c.T]) + 1, [1, c.B * c.T])
+    if file_exists(dir + "/elig.npy") { els = load_tensor(dir + "/elig.npy", "int64", 2) }
     for s in 0..S {
         let tok = contiguous(toks[s - len(toks) * fdiv(s, len(toks))])   # (s mod len: tern % is balanced)
         let tgt = contiguous(tgts[s - len(tgts) * fdiv(s, len(tgts))])
@@ -348,19 +690,12 @@ if mode == "steps" {
             HM.set_img(X, contiguous(im8[s - len(im8) * fdiv(s, len(im8))]), contiguous(ima[s - len(ima) * fdiv(s, len(ima))]))
         }
         let lrs = fdiv(lr * HM.sched(s, total, warm), 65536)
-        let r = step(X, P, Bw, tok, tgt, s + 1, seed, lrs)
+        let r = [0, 0, 0]
+        if is_diff(s + 1) { r = dstep(XDS[0], P, Bw, tok, contiguous(els[s - len(els) * fdiv(s, len(els))]), s + 1, seed, lrs) } else { r = step(X, P, Bw, tok, tgt, s + 1, seed, lrs) }
         let sc = HM.sat_counts(X)
         print(format("step {} loss {} sat {} {} {} gmul {} clips {}", s + 1, r[0], sc[0], sc[1], sc[2], r[1], r[2]))
     }
     save_state(c, X, P, dir + "/" + opt("out", "tern"))
-}
-
-# a state directory's cfg.npy: its own (a merge's output) or its run's (RUN/step_NNNNN -> RUN/cfg.npy)
-fn cfg_path(dir) {
-    if file_exists(dir + "/cfg.npy") { return dir + "/cfg.npy" }
-    let i = len(dir) - 1
-    while i > 0 & dir[i] != 47 { i = i - 1 }                    # the last '/'
-    return substr(dir, 0, i) + "/cfg.npy"
 }
 
 # ---------------------------------------------------------------- loss masks (SFT)
@@ -374,10 +709,6 @@ fn mask_of(path) {
     if -file_exists(m) { return "" }
     if file_size(m) != u16_len(path) { panic(format("{}: {} bytes, {} tokens in {}", m, file_size(m), u16_len(path), path)) }
     return m
-}
-fn if_str(c: logic, a: str, b: str) -> str {
-    if c { return a }
-    return b
 }
 
 # the B windows of T + 1 tokens at st[b] of path into tok (inputs) and tgt (targets, -1 where mpath's mask is 0):
@@ -559,6 +890,8 @@ fn train(run) {
     let train_ns = 0
     let recent: list[int] = []                      # the train loss sums (Q16) since the last train line
     let recent_n: list[int] = []                    # their target counts (N; with a mask the unmasked targets)
+    let recent_d: list[int] = []                    # (mixed=) the diffusion steps' loss sums and masked counts
+    let recent_dn: list[int] = []
     let last_resume = -1                            # the step of RUN/resume_NNNNN (removed after the next one)
     let src = ""                                    # the state to start from (resumed or branched)
     if have {
@@ -577,6 +910,10 @@ fn train(run) {
             for v in to_ints(load_tensor(src + "/recent_n.npy", "int64", 1)) { push(recent_n, v) }
         } else {
             for _ in recent { push(recent_n, c.B * c.T) }
+        }
+        if file_exists(src + "/recent_d.npy") {
+            for v in to_ints(load_tensor(src + "/recent_d.npy", "int64", 1)) { push(recent_d, v) }
+            for v in to_ints(load_tensor(src + "/recent_dn.npy", "int64", 1)) { push(recent_dn, v) }
         }
     } else if src != "" {
         step0 = path_num(src)                       # a step_NNNNN checkpoint: its data PRNG replayed
@@ -666,6 +1003,12 @@ fn train(run) {
         write_file(run + "/log.txt", "")
     }
     set_gains(c, P, opt("set_gain", ""), seed)
+    setup_etrit(c, P, seed, lr, src)
+    setup_teacher(c, seed)
+    mixed_setup(X)
+    if MIXED > 0 & (train_mask != "" | train_img != "") {
+        print("mixed: diffusion steps mask only the trained targets (loss mask 1), never an image placeholder")
+    }
     let sname = "cos"
     if len(sc) > 0 { sname = format("wsd (decay over the last {} steps)", sc[4]) }
     print(format("hybrid (integer): {} steps x {} tokens, warmup {}, lr {} (Q32), {}, gain decay {}, checkpoints every {} steps, {}",
@@ -690,6 +1033,8 @@ fn train(run) {
     let BN = [N, N, N, N]                           # the batches' target counts (masked: the unmasked ones)
     let BF = [zeros("int8", [N, c.DI]), zeros("int8", [N, c.DI]), zeros("int8", [N, c.DI]), zeros("int8", [N, c.DI])]
     let BFA = [zeros("int64", [N]), zeros("int64", [N]), zeros("int64", [N]), zeros("int64", [N])]   # (image rows)
+    let EI = ints_zeros(N)                          # mixed=: the training batches' diffusion eligibility (fill_elig)
+    let BE = [zeros("int64", [N]) + 1, zeros("int64", [N]) + 1]
     let n_starts = u16_len(train_path) - c.T - 1
     fn next_start() {
         rng = 48271 * rng
@@ -714,6 +1059,10 @@ fn train(run) {
             if len(starts) > 0 { push(st, starts[(s - 1) * c.B + b]) } else { push(st, next_start()) }
         }
         fill(train_path, train_mask, st, k)
+        if is_diff(s) & (train_mask != "" | train_img != "") {
+            fill_elig(train_mask, train_img, st, c.B, c.T, EI)
+            BE[k] = tensor_of(EI)
+        }
     }
     # train_memory.py's val: the first eval_tokens of valid.bin as batches of B consecutive windows (the mean of
     # the integer per-token losses, Q16 -> nats for the log)
@@ -746,6 +1095,10 @@ fn train(run) {
         save_state(c, X, P, r)
         save_tensor(r + "/recent.npy", ints_tensor(recent))
         save_tensor(r + "/recent_n.npy", ints_tensor(recent_n))
+        if MIXED > 0 {
+            save_tensor(r + "/recent_d.npy", ints_tensor(recent_d))
+            save_tensor(r + "/recent_dn.npy", ints_tensor(recent_dn))
+        }
         save_tensor(r + "/state.npy", tensor([s, rs, train_ns], "int64"))
         save_tensor(run + "/resume.tmp.npy", tensor([s], "int64"))
         rename(run + "/resume.tmp.npy", run + "/resume.npy")
@@ -764,13 +1117,21 @@ fn train(run) {
         let lrs = fdiv(lr * f, 65536)
         let n_cur = BN[cur]
         if c.DI > 0 { HM.set_img(X, BF[cur], BFA[cur]) }
-        step_begin(X, P, Bw, BT[cur], BG[cur], s, seed, lrs)
+        let dif = is_diff(s)                        # (mixed=: a block-diffusion step, run after the next batch's read)
+        if -dif { step_begin(X, P, Bw, BT[cur], BG[cur], s, seed, lrs) }
         let rs = rng                                # the data PRNG after this step (for its resume state)
         if s < steps & s != stop { fill_train(s + 1, 1 - cur) }   # the next batch while the GPU runs this one
-        let r = step_end(X, P, lrs)
+        let r = [0, 0, 0]
+        if dif {
+            r = dstep(XDS[0], P, Bw, BT[cur], BE[cur], s, seed, lrs)
+            push(recent_d, r[0])
+            push(recent_dn, r[3])
+        } else {
+            r = step_end(X, P, lrs)
+            push(recent, r[0])
+            push(recent_n, n_cur)
+        }
         train_ns = train_ns + clock_ns() - t0
-        push(recent, r[0])
-        push(recent_n, n_cur)
         if s % 10 == 0 | s == steps {
             let k = min(10, len(recent))
             let m = 0
@@ -785,9 +1146,22 @@ fn train(run) {
             print(format("step {} | train {} | {}s | {} tok/s | gmul {} | sat {} {} {}", s, lm, int(secs),
                          int(float((s - step0) * N) * 1000000000.0 / float(train_ns - ns0)), r[1], sat[0], sat[1], sat[2]))
             append_file(run + "/log.txt", format("train {} {} {} {}\n", s, s * N, lm, secs))
+            if len(recent_d) > 0 {
+                let dm = 0
+                let dc = 0
+                for i in 0..len(recent_d) {
+                    dm = dm + recent_d[i]
+                    dc = dc + recent_dn[i]
+                }
+                let ld = float(dm) / 65536.0 / float(max(1, dc))    # (the masked tokens' mean, unweighted)
+                print(format("step {} | diffusion {} over {} masked tokens", s, ld, dc))
+                append_file(run + "/log.txt", format("dtrain {} {} {} {}\n", s, s * N, ld, secs))
+            }
             if s % 10 == 0 {
                 recent = []
                 recent_n = []
+                recent_d = []
+                recent_dn = []
             }               # (kept at a session end: an extended run logs the same)
         }
         if s % every == 0 | s == steps | s == stop {
@@ -795,6 +1169,11 @@ fn train(run) {
             let secs = float(train_ns) / 1000000000.0
             print(format("val {} | tokens {} | {} | {}s", s, s * N, v, secs))
             append_file(run + "/log.txt", format("val {} {} {} {}\n", s, s * N, v, secs))
+            if MIXED > 0 {
+                let vd = eval_diff(XDS[0], P, valid_path, eval_tokens, seed)
+                print(format("vald {} | tokens {} | {} (the block-diffusion bound)", s, s * N, vd))
+                append_file(run + "/log.txt", format("vald {} {} {} {}\n", s, s * N, vd, secs))
+            }
             save_state(c, X, P, run + "/step_" + pad5(s))
             save_resume(s, rs)
         }
@@ -853,6 +1232,11 @@ if mode == "eval" {
         HM.forward(X, P, tensor_of(tok), tensor_of(tgt))
         gpu_batch_end()
         tot = tot + loss_sum(X)
+    }
+    if MIXED > 0 {          # mixed= dlen= dblock=: also the block-diffusion bound (seed= as the run's)
+        mixed_setup(X)
+        print(format("eval-diffusion {} {} {}", dir, opt("data", "data"),
+                     eval_diff(XDS[0], P, path, parse_int(opt("eval_tokens", "65536")), parse_int(opt("seed", "0")))))
     }
     if mpath != "" {        # the mean over the unmasked targets (valid.mask.bin)
         print(format("eval {} {} {} masked {} of {}", dir, opt("data", "data"), float(tot) / 65536.0 / float(max(1, cnt)),

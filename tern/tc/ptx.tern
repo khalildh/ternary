@@ -1,0 +1,1604 @@
+# PTX for gpu kernels, for the tern compiler in tern (docs/selfhost.md, track 3): a transcription of
+# tern/gpuk_ptx.py (source: the same PTX text, byte for byte), over the program tern/tc/gpuk.tern checked.
+# compiler.py embeds it in place of the Metal source when the target is Linux (tern/target.py: TERN_TARGET_OS,
+# else the host's), for the CUDA driver API (tern/rt_cuda.c, docs/cuda.md). The design (free and sync code,
+# the masks, matrices) is described in tern/gpuk_ptx.py.
+#
+# A value is a register name; a matrix value is its two registers joined by "|"; an array is bound to the
+# register holding its base address, with the type "B<space>:<elem>" of the array (gpuk.Arr's space and elem).
+
+import ast
+import gpuk
+from ast import kind as nk, sv, iv, kids, K_LOGIC, K_NAME, K_UNARY, K_BINARY, K_CALL, K_INDEX, K_BLOCK, K_LET
+from ast import K_ASSIGN, K_RETURN, K_IF, K_WHILE, K_FOR, K_BREAK, K_CONTINUE, K_SETINDEX
+from gpuk import has, index_of, is_buf, is_mat, buf_space, elem_of, Buf, INTS, INT_W, FLOATS, SIMD_RED, ident
+from gpuk import literalish, const_value, cv_float, f32_bits, ty_of, pow2, fdiv
+
+let HEADER = ".version 7.8\n.target sm_90\n.address_size 64\n"
+let FULL = "0xffffffff"  # the membermask of sync code: every lane of the warp
+let SYNC_OPS = ["simd_sum", "simd_max", "simd_min", "simd_or", "simd_and", "simd_xor", "simd_shuffle_xor",
+    "simd_shuffle", "simd_broadcast_first", "simd_is_first", "simd_any", "simd_all", "simdgroup_barrier", "mat_mma"]
+let ELEM_FROM = ["int64", "uint64", "int32", "uint32", "int16", "uint16", "int8", "uint8", "float32", "float16",
+    "atomic_uint32", "atomic_int32"]
+let LDST = ["s64", "u64", "s32", "u32", "s16", "u16", "s8", "u8", "f32", "b16", "u32", "s32"]
+let SIZE = [8, 8, 4, 4, 2, 2, 1, 1, 4, 2, 4, 4]
+let PARAM_FROM = ["int64", "uint64", "int32", "uint32", "float32"]
+let PARAM_T = ["s64", "u64", "s32", "u32", "f32"]
+let CLASSES = ["b64", "b32", "f32", "pred", "b16"]
+let TEMP = ["rd", "r", "f", "p", "h"]
+let CMP_OPS = ["<", "<=", ">", ">=", "==", "!="]
+let CMP_INT = ["lt", "le", "gt", "ge", "eq", "ne"]
+let CMP_FLOAT = ["lt", "le", "gt", "ge", "eq", "neu"]
+
+# is the target Linux? (tern/target.py: TERN_TARGET_OS, else the host's system)
+fn linux_target() {
+    let os = env("TERN_TARGET_OS")
+    if os != "" { return os == "linux" }
+    return -file_exists("/System/Library/CoreServices/SystemVersion.plist")
+}
+
+fn ldst(e) { return LDST[index_of(ELEM_FROM, e)] }
+
+fn size_of(e) { return SIZE[index_of(ELEM_FROM, e)] }
+
+fn space(s) {
+    if s == "device" { return "global" }
+    if s == "shared" { return "shared" }
+    return "local"  # local, mats
+}
+
+fn int_w(t) {
+    let i = index_of(INTS, t)
+    if i < 0 { return 32 }
+    return INT_W[i]
+}
+
+fn signed(t) { return t[0] != 117 }  # not "u..."
+
+# the register class of a tern value type
+fn rclass(t) {
+    if t == "logic" { return "pred" }
+    if has(FLOATS, t) { return "f32" }
+    if int_w(t) == 64 { return "b64" }
+    return "b32"
+}
+
+fn width(t) {
+    let w = int_w(t)
+    if w < 32 { return 32 }
+    return w
+}
+
+# the PTX integer type of the operations on t (narrow types are held normalized in 32 bits)
+fn ity(t) {
+    if signed(t) { return format("s{}", width(t)) }
+    return format("u{}", width(t))
+}
+
+fn hex(v) { return hex_in(v, "0123456789abcdef") }
+
+fn hex_in(v, ds) {
+    if v == 0 { return "0" }
+    let s = ""
+    let x = v
+    while x > 0 {
+        let q = fdiv(x, 16)
+        let d = x - q * 16
+        s = ds[d..d + 1] + s
+        x = q
+    }
+    return s
+}
+
+fn hex8(v) { return pad8(hex(v)) }
+
+fn pad8(h) {
+    let s = h
+    while len(s) < 8 { s = "0" + s }
+    return s
+}
+
+fn f32_imm(x) { return "0f" + pad8(hex_in(f32_bits(x), "0123456789ABCDEF")) }
+
+# an integer immediate: the two's complement bits of v in t's register width
+fn int_imm(v, t) {
+    let m = pow2(32)
+    if width(t) == 32 {
+        let u = v - fdiv(v, m) * m
+        if u < pow2(31) { return str(u) }
+        return "0x" + hex(u)
+    }
+    if v >= 0 { return str(v) }  # (every int is below 2^63)
+    let hi = fdiv(v, m)
+    let lo = v - hi * m
+    return "0x" + hex(hi + m) + hex8(lo)
+}
+
+# an integer literal expression's value modulo 2^64 (Python folds it exactly, past tern's ints: only the bits
+# int_imm keeps matter), as four 16-bit limbs, the lowest first
+fn limbs_of(v) {
+    let out: list[int] = []
+    let x = v
+    for _ in 0..4 {
+        let q = fdiv(x, 65536)
+        push(out, x - q * 65536)
+        x = q
+    }
+    return out
+}
+
+fn limbs_add(a, b, sign) {
+    let out: list[int] = []
+    let c = 0
+    for i in 0..4 {
+        let d = a[i] + sign * b[i] + c
+        let q = fdiv(d, 65536)
+        push(out, d - q * 65536)
+        c = q
+    }
+    return out
+}
+
+fn limbs_mul(a, b) {
+    let out: list[int] = []
+    let c = 0
+    for k in 0..4 {
+        let d = c
+        for i in 0..k + 1 { d = d + a[i] * b[k - i] }
+        let q = fdiv(d, 65536)
+        push(out, d - q * 65536)
+        c = q
+    }
+    return out
+}
+
+fn lit_limbs(e) {
+    let k = nk[e]
+    if k == K_UNARY { return limbs_add(limbs_of(0), lit_limbs(kids[e][0]), -1) }
+    if k == K_BINARY {
+        let a = lit_limbs(kids[e][0])
+        let b = lit_limbs(kids[e][1])
+        if sv[e] == "+" { return limbs_add(a, b, 1) }
+        if sv[e] == "-" { return limbs_add(a, b, -1) }
+        return limbs_mul(a, b)
+    }
+    return limbs_of(iv[e])
+}
+
+fn pad4(h) {
+    let s = h
+    while len(s) < 4 { s = "0" + s }
+    return s
+}
+
+# int_imm of the value the limbs hold
+fn limbs_imm(l, t) {
+    if width(t) == 32 { return int_imm(l[0] + l[1] * 65536, t) }
+    if l[3] >= 32768 { return "0x" + hex(l[3]) + pad4(hex(l[2])) + pad4(hex(l[1])) + pad4(hex(l[0])) }
+    let x = [l[0], l[1], l[2], l[3]]
+    let digits = ""
+    while true {  # (the decimal digits: divisions of the limbs by 10)
+        let r = 0
+        let i = 3
+        while i >= 0 {
+            let cur = r * 65536 + x[i]
+            x[i] = fdiv(cur, 10)
+            r = cur - x[i] * 10
+            i = i - 1
+        }
+        digits = str(r) + digits
+        if x[0] == 0 && x[1] == 0 && x[2] == 0 && x[3] == 0 { return digits }
+    }
+    return digits
+}
+
+# the immediates of the extremes of t (int64's are past tern's ints)
+fn min_imm(t) {
+    if width(t) == 64 { return "0x8000000000000000" }
+    return int_imm(-pow2(int_w(t) - 1), t)
+}
+
+fn max_imm(t) {
+    if width(t) == 64 { return "9223372036854775807" }
+    return int_imm(pow2(int_w(t) - 1) - 1, t)
+}
+
+fn umax_imm(t) {
+    if width(t) == 64 { return "0xffffffffffffffff" }
+    return int_imm(pow2(int_w(t)) - 1, t)
+}
+
+type Loop = { mode: str, exit: str, next: str, brk: str, cont: str }
+# one function body being emitted (the kernel, or an inlined gpu fn instance); skip: inside a free statement
+# of sync code, the label after it
+type Ctx = { mode: str, end: str, ret: str, rv: str, act: str, dn: str, loops: list[Loop], skip: str }
+type PB = { v: str, t: str }
+
+let sync_fn = map_new()
+let memo = map_new()
+let lines_of = map_new()
+let k_fn = [""]  # the kernel being emitted
+let n_ = [0]
+let regs: list[list[str]] = []
+let out: list[str] = []
+let pro: list[str] = []
+let decls: list[str] = []
+let consts = map_new()
+let specials = map_new()
+let scopes: list[map[str, PB]] = []
+let none_loops: list[Loop] = []
+let cx = [Ctx { mode: "free", end: "", ret: "", rv: "", act: "", dn: "", loops: none_loops, skip: "" }]
+
+# does a statement / expression contain a warp collective (directly or in a called gpu fn)?
+fn has_sync(n) {
+    match map_get(memo, n) {
+        Some(r) => { return r }
+        None => ()
+    }
+    let r = false
+    if nk[n] == K_CALL && nk[kids[n][0]] == K_NAME {
+        let f = sv[kids[n][0]]
+        r = has(SYNC_OPS, f) || map_get_or(sync_fn, f, false)
+    }
+    if -r {
+        for c in kids[n] {
+            if c >= 0 && has_sync(c) {
+                r = true
+                break
+            }
+        }
+    }
+    map_set(memo, n, r)
+    return r
+}
+
+# the PTX of the program gpuk.check checked: one .entry per kernel, gpu fns inlined; kernels named prefix + name
+fn source(prefix) {
+    sync_fn = map_new()
+    memo = map_new()
+    lines_of = map_new()
+    for name in gpuk.order {  # callees first
+        map_set(sync_fn, name, has_sync(unwrap(map_get(gpuk.fn_node, name))))
+    }
+    let parts = [HEADER]
+    for name in gpuk.order {
+        if gpuk.is_kernel(name) { push(parts, kernel(name, prefix)) }
+    }
+    return join(parts, "\n")
+}
+
+# ------------------------------------------------------------------ registers, labels, lines
+
+fn rg(cls) {
+    n_[0] = n_[0] + 1
+    let name = format("%{}{}", TEMP[index_of(CLASSES, cls)], n_[0])
+    push(regs[index_of(CLASSES, cls)], name)
+    return name
+}
+
+fn vreg(cls, hint) {
+    n_[0] = n_[0] + 1
+    let name = format("%v{}_{}", n_[0], ident(hint))
+    push(regs[index_of(CLASSES, cls)], name)
+    return name
+}
+
+fn label(hint) {
+    n_[0] = n_[0] + 1
+    return format("L{}_{}", n_[0], hint)
+}
+
+fn put(s) { push(out, "    " + s) }
+
+fn place(lab) { push(out, lab + ":") }
+
+fn ctx() { return cx[0] }
+
+fn is_sync() { return cx[0].mode == "sync" && cx[0].skip == "" }
+
+# an instruction; side effects (memory, assignments) are guarded with the active predicate in sync code
+fn ins(s, side) {
+    if side && is_sync() {
+        put("@" + cx[0].act + " " + s + ";")
+    } else {
+        put(s + ";")
+    }
+}
+
+fn base_name(p) {
+    let parts = split(p, "/")
+    return parts[len(parts) - 1]
+}
+
+fn comment(n, what) {
+    let l = ast.line[n]
+    let file = ast.file_names[ast.file[n]]
+    let text = ""
+    if file != "" {
+        if -map_has(lines_of, file) {
+            let ls: list[str] = []
+            match try_read_file(file) {
+                Ok(src) => {
+                    ls = split(src, "\n")
+                    if len(ls) > 0 && ls[len(ls) - 1] == "" { pop(ls) }
+                }
+                Err(_) => ()
+            }
+            map_set(lines_of, file, ls)
+        }
+        let ls = unwrap(map_get(lines_of, file))
+        if 0 < l && l <= len(ls) { text = trim(ls[l - 1]) }
+        put(format("// {}:{}: {}{}", base_name(file), l, what, text))
+    } else {
+        put(format("// line {}: {}{}", l, what, text))
+    }
+}
+
+# a register holding an immediate (moved once, in the prologue)
+fn const_imm(cls, imm) {
+    let key = cls + ":" + imm
+    match map_get(consts, key) {
+        Some(r) => { return r }
+        None => ()
+    }
+    let r = rg(cls)
+    map_set(consts, key, r)
+    if cls == "pred" {
+        let b = 1
+        if imm == "true" { b = 0 }
+        push(pro, format("    setp.eq.u32 {}, 0, {};", r, b))
+    } else {
+        push(pro, format("    mov.{} {}, {};", cls, r, imm))
+    }
+    return r
+}
+
+fn const_b(b) {
+    if b { return const_imm("pred", "true") }
+    return const_imm("pred", "false")
+}
+
+fn const_i(v, t) {
+    let cls = rclass(t)
+    if cls == "f32" { return const_imm(cls, f32_imm(float(v))) }
+    return const_imm(cls, int_imm(v, t))
+}
+
+fn const_cv(c, t) {
+    let cls = rclass(t)
+    if cls == "f32" { return const_imm(cls, f32_imm(cv_float(c))) }
+    return const_imm(cls, int_imm(c.i, t))
+}
+
+fn u32(v) { return const_i(v, "uint32") }
+
+# thread / group positions, computed once in the prologue (uint32 registers); key: tid ctaid nctaid ntid gid
+# with the axis, or lindex lane sg mrow mcol
+fn sreg(name) {
+    let r = rg("b32")
+    push(pro, format("    mov.u32 {}, {};", r, name))
+    return r
+}
+
+fn special(key) {
+    match map_get(specials, key) {
+        Some(r) => { return r }
+        None => ()
+    }
+    let g = unwrap(map_get(gpuk.fn_group, k_fn[0]))
+    let kind = key
+    let ax = 0
+    let last = key[len(key) - 1]
+    if last >= 48 && last <= 50 {
+        kind = key[0..len(key) - 1]
+        ax = last - 48
+    }
+    let xyz = "xyz"[ax..ax + 1]
+    let r = ""
+    if kind == "tid" || kind == "ctaid" || kind == "nctaid" || kind == "ntid" {
+        r = sreg(format("%{}.{}", kind, xyz))
+    } else if kind == "gid" {
+        let c = special(format("ctaid{}", ax))
+        let nt = special(format("ntid{}", ax))
+        let t = special(format("tid{}", ax))
+        r = rg("b32")
+        push(pro, format("    mad.lo.u32 {}, {}, {}, {};", r, c, nt, t))
+    } else if kind == "lindex" {  # tid.x + tid.y ntid.x + tid.z ntid.x ntid.y
+        let tx = special("tid0")
+        let ty = special("tid1")
+        let tz = special("tid2")
+        let r1 = rg("b32")
+        r = rg("b32")
+        let g1 = u32(g[1])
+        push(pro, format("    mad.lo.u32 {}, {}, {}, {};", r1, tz, g1, ty))
+        let g0 = u32(g[0])
+        push(pro, format("    mad.lo.u32 {}, {}, {}, {};", r, r1, g0, tx))
+    } else if kind == "lane" {
+        r = rg("b32")
+        push(pro, format("    and.b32 {}, {}, 31;", r, special("lindex")))
+    } else if kind == "sg" {
+        r = rg("b32")
+        push(pro, format("    shr.u32 {}, {}, 5;", r, special("lindex")))
+    } else if kind == "mrow" {  # 4 b4 + 2 b2 + b1 = ((lane >> 2) & 4) | ((lane >> 1) & 3)
+        let ln = special("lane")
+        let a = rg("b32")
+        let b = rg("b32")
+        r = rg("b32")
+        for l in [format("shr.u32 {}, {}, 2;", a, ln), format("and.b32 {}, {}, 4;", a, a), format("shr.u32 {}, {}, 1;", b, ln),
+                  format("and.b32 {}, {}, 3;", b, b), format("or.b32 {}, {}, {};", r, a, b)] {
+            push(pro, "    " + l)
+        }
+    } else {  # mcol: 4 b3 + 2 b0 = ((lane >> 1) & 4) | ((lane & 1) << 1)
+        let ln = special("lane")
+        let a = rg("b32")
+        let b = rg("b32")
+        r = rg("b32")
+        for l in [format("shr.u32 {}, {}, 1;", a, ln), format("and.b32 {}, {}, 4;", a, a), format("and.b32 {}, {}, 1;", b, ln),
+                  format("shl.b32 {}, {}, 1;", b, b), format("or.b32 {}, {}, {};", r, a, b)] {
+            push(pro, "    " + l)
+        }
+    }
+    map_set(specials, key, r)
+    return r
+}
+
+# ------------------------------------------------------------------ kernels
+
+fn kernel(name, prefix) {
+    k_fn[0] = name
+    n_[0] = 0
+    regs = [[], [], [], [], []]
+    out = []
+    pro = []
+    decls = []
+    consts = map_new()
+    specials = map_new()
+    let kname = prefix + ident(name)
+    let pn = unwrap(map_get(gpuk.fn_pnames, name))
+    let pt = unwrap(map_get(gpuk.fn_ptypes, name))
+    let params: list[str] = []
+    let scope = map_new()
+    for k in 0..len(pn) {
+        let p = pn[k]
+        let t = pt[k]
+        let pname = format("{}_param_{}", kname, k)
+        if is_buf(t) {
+            push(params, format("    .param .u64 {}", pname))
+            let a = rg("b64")
+            let b = vreg("b64", "buf_" + p)
+            push(pro, format("    ld.param.u64 {}, [{}];", a, pname))
+            push(pro, format("    cvta.to.global.u64 {}, {};", b, a))
+            map_set(scope, p, PB { v: b, t: Buf("device", elem_of(t)) })
+        } else {
+            let ptt = PARAM_T[index_of(PARAM_FROM, t)]
+            push(params, format("    .param .{} {}", ptt, pname))
+            let r = vreg(rclass(t), p)
+            push(pro, format("    ld.param.{} {}, [{}];", ptt, r, pname))
+            map_set(scope, p, PB { v: r, t: t })
+        }
+    }
+    scopes = [scope]
+    let mode = "free"
+    if unwrap(map_get(sync_fn, name)) { mode = "sync" }
+    let loops: list[Loop] = []
+    cx[0] = Ctx { mode: mode, end: label("end"), ret: "", rv: "", act: "", dn: "", loops: loops, skip: "" }
+    if mode == "sync" {
+        let act = vreg("pred", "act")
+        let dn = vreg("pred", "dn")
+        cx[0] = Ctx { act: act, dn: dn, ..cx[0] }
+        push(pro, format("    setp.eq.u32 {}, 0, 0;", act))
+        push(pro, format("    setp.eq.u32 {}, 0, 1;", dn))
+    }
+    let f = unwrap(map_get(gpuk.fn_node, name))
+    block(kids[kids[f][0]])
+    place(cx[0].end)
+    put("ret;")
+    let g = unwrap(map_get(gpuk.fn_group, name))
+    let all = [format("// gpu kernel {} ({} code at the top level)", name, mode), format(".visible .entry {}(", kname),
+        join(params, ",\n"), ")", format(".reqntid {}, {}, {}", g[0], g[1], g[2]), "{"]
+    for c in 0..len(CLASSES) {
+        let names = regs[c]
+        let i = 0
+        while i < len(names) {
+            let j = i + 8
+            if j > len(names) { j = len(names) }
+            push(all, format("    .reg .{} {};", CLASSES[c], join(names[i..j], ", ")))
+            i = j
+        }
+    }
+    for l in decls { push(all, l) }
+    for l in pro { push(all, l) }
+    for l in out { push(all, l) }
+    push(all, "}")
+    push(all, "")
+    return join(all, "\n")
+}
+
+# ------------------------------------------------------------------ statements
+
+fn lookup(name) {
+    let j = len(scopes) - 1
+    while j >= 0 {
+        match map_get(scopes[j], name) {
+            Some(b) => { return b }
+            None => ()
+        }
+        j = j - 1
+    }
+    return panic("ptx: no " + name)
+}
+
+fn bind(name, v, t) { map_set(scopes[len(scopes) - 1], name, PB { v: v, t: t }) }
+
+# act = entry & ~dn & ~brk & ~cont (gpuk_sim.SimGen.mask_expr)
+fn mask(entry) {
+    let c = cx[0]
+    put(format("mov.pred {}, {};", c.act, entry))
+    let offs = [c.dn]
+    if len(c.loops) > 0 {
+        let lp = c.loops[len(c.loops) - 1]
+        push(offs, lp.brk)
+        push(offs, lp.cont)
+    }
+    for o in offs {
+        let t = rg("pred")
+        put(format("not.pred {}, {};", t, o))
+        put(format("and.pred {}, {}, {};", c.act, c.act, t))
+    }
+}
+
+fn is_compound(s) {
+    let k = nk[s]
+    return k == K_IF || k == K_WHILE || k == K_FOR || k == K_BLOCK
+}
+
+fn block(stmts) {
+    push(scopes, map_new())
+    let entry = ""
+    if is_sync() {
+        entry = rg("pred")
+        put(format("mov.pred {}, {};", entry, cx[0].act))
+    }
+    for s in stmts {
+        let compound = is_compound(s)
+        if compound && is_sync() && -has_sync(s) {
+            free_stmt(s)
+        } else {
+            stmt(s, false)
+        }
+        if compound && is_sync() { mask(entry) }
+    }
+    pop(scopes)
+}
+
+# a statement without collectives in sync code: only the active threads run it, with branches
+fn free_stmt(s) {
+    comment(s, "(free) ")
+    let skip = label("skip")
+    put(format("@!{} bra {};", cx[0].act, skip))
+    cx[0] = Ctx { skip: skip, ..cx[0] }
+    stmt(s, true)
+    cx[0] = Ctx { skip: "", ..cx[0] }
+    place(skip)
+}
+
+# a warp-uniform predicate: does any lane have p?
+fn wany(p) {
+    let q = rg("pred")
+    put(format("vote.sync.any.pred {}, {}, {};", q, p, FULL))
+    return q
+}
+
+fn copy(v, t) {
+    if is_mat(t) {
+        let xs = split(v, "|")
+        let a = copy(xs[0], "float32")
+        let b = copy(xs[1], "float32")
+        return a + "|" + b
+    }
+    let r = rg(rclass(t))
+    put(format("mov.{} {}, {};", rclass(t), r, v))
+    return r
+}
+
+fn assign_v(dst, v, t) {
+    if is_mat(t) {
+        let ds = split(dst, "|")
+        let xs = split(v, "|")
+        for e in 0..2 { ins(format("mov.f32 {}, {}", ds[e], xs[e]), true) }
+    } else {
+        ins(format("mov.{} {}, {}", rclass(t), dst, v), true)
+    }
+}
+
+fn else_stmts(n) {
+    if nk[n] == K_BLOCK { return kids[n] }
+    return [n]
+}
+
+fn stmt(s, quiet) {
+    let k = nk[s]
+    let ks = kids[s]
+    if -quiet && k != K_BLOCK { comment(s, "") }
+    if k == K_LET {
+        let name = sv[s]
+        let t = unwrap(map_get(gpuk.vars, s))
+        if map_has(gpuk.arrays, ks[0]) {
+            let cnt = unwrap(map_get(gpuk.arrays, ks[0]))
+            bind(name, array(name, t, cnt), t)
+            return ()
+        }
+        let x = expr(ks[0])
+        let v = ""
+        if is_mat(t) {
+            let a = vreg("f32", name + "_0")
+            let b = vreg("f32", name + "_1")
+            v = a + "|" + b
+        } else {
+            v = vreg(rclass(t), name)
+        }
+        assign_v(v, x, t)
+        bind(name, v, t)
+    } else if k == K_ASSIGN {
+        let b = lookup(sv[s])
+        let x = expr(ks[0])
+        assign_v(b.v, x, b.t)
+    } else if k == K_SETINDEX {
+        let a = lookup(sv[ks[0]])
+        let i = expr(ks[1])
+        let x = expr(ks[2])
+        if buf_space(a.t) == "mats" {
+            mat_put(a, i, ty_of(ks[1]), x)
+        } else {
+            store(a, i, ty_of(ks[1]), x)
+        }
+    } else if k == K_IF {
+        if is_sync() { if_sync(s) } else { if_free(s) }
+    } else if k == K_WHILE {
+        if is_sync() { while_sync(s) } else { while_free(s) }
+    } else if k == K_FOR {
+        if is_sync() { for_sync(s) } else { for_free(s) }
+    } else if k == K_BREAK || k == K_CONTINUE {
+        let brk = k == K_BREAK
+        let c = cx[0]
+        let lp = c.loops[len(c.loops) - 1]
+        if is_sync() {  # (the innermost loop is sync code too)
+            let p = lp.cont
+            if brk { p = lp.brk }
+            put(format("or.pred {}, {}, {};", p, p, c.act))
+            put(format("setp.eq.u32 {}, 0, 1;", c.act))
+        } else if lp.mode == "free" {
+            if brk { put(format("bra {};", lp.exit)) } else { put(format("bra {};", lp.next)) }
+        } else {  # leaving a free statement for its sync loop
+            let p = lp.cont
+            if brk { p = lp.brk }
+            put(format("setp.eq.u32 {}, 0, 0;", p))
+            put(format("bra {};", c.skip))
+        }
+    } else if k == K_BLOCK {
+        block(ks)
+    } else if k == K_RETURN {
+        let c = cx[0]
+        if ks[0] >= 0 {
+            let x = expr(ks[0])
+            assign_v(c.rv, x, c.ret)
+        }
+        if is_sync() {
+            put(format("or.pred {}, {}, {};", c.dn, c.dn, c.act))
+            put(format("setp.eq.u32 {}, 0, 1;", c.act))
+        } else if c.mode == "free" {
+            put(format("bra {};", c.end))
+        } else {
+            put(format("setp.eq.u32 {}, 0, 0;", c.dn))
+            put(format("bra {};", c.skip))
+        }
+    } else {
+        expr(s)
+    }
+}
+
+# -- if / while / for, free: branches
+fn if_free(s) {
+    let ks = kids[s]
+    let c = expr(ks[0])
+    let lelse = label("else")
+    let lend = label("endif")
+    put(format("@!{} bra {};", c, lelse))
+    block(kids[ks[1]])
+    if ks[2] >= 0 { put(format("bra {};", lend)) }
+    place(lelse)
+    if ks[2] >= 0 {
+        block(else_stmts(ks[2]))
+        place(lend)
+    }
+}
+
+fn while_free(s) {
+    let ks = kids[s]
+    let top = label("while")
+    let ex = label("wend")
+    place(top)
+    let c = expr(ks[0])
+    put(format("@!{} bra {};", c, ex))
+    push(cx[0].loops, Loop { mode: "free", exit: ex, next: top, brk: "", cont: "" })
+    block(kids[ks[1]])
+    pop(cx[0].loops)
+    put(format("bra {};", top))
+    place(ex)
+}
+
+fn for_free(s) {
+    let ks = kids[s]
+    let t = unwrap(map_get(gpuk.vars, s))
+    let lo = expr(ks[0])
+    let hi = expr(ks[1])
+    let iv_ = vreg(rclass(t), sv[s])
+    let hv = copy(hi, t)
+    put(format("mov.{} {}, {};", rclass(t), iv_, lo))
+    let top = label("for")
+    let nxt = label("fnext")
+    let ex = label("fend")
+    place(top)
+    let p = rg("pred")
+    put(format("setp.lt.{} {}, {}, {};", ity(t), p, iv_, hv))
+    put(format("@!{} bra {};", p, ex))
+    push(cx[0].loops, Loop { mode: "free", exit: ex, next: nxt, brk: "", cont: "" })
+    let sc = map_new()
+    map_set(sc, sv[s], PB { v: iv_, t: t })
+    push(scopes, sc)
+    block(kids[ks[2]])
+    pop(scopes)
+    pop(cx[0].loops)
+    place(nxt)
+    let one = const_i(1, t)
+    put(format("add.{} {}, {}, {};", ity(t), iv_, iv_, one))
+    put(format("bra {};", top))
+    place(ex)
+}
+
+# -- if / while / for, sync: the simulation's masks, warp-uniform branches
+fn if_sync(s) {
+    let ks = kids[s]
+    let c = copy(expr(ks[0]), "logic")
+    let mi = rg("pred")
+    let act = cx[0].act
+    put(format("mov.pred {}, {};", mi, act))
+    put(format("and.pred {}, {}, {};", act, mi, c))
+    let lelse = label("else")
+    let lend = label("endif")
+    let w = wany(act)
+    put(format("@!{} bra {};", w, lelse))
+    block(kids[ks[1]])
+    place(lelse)
+    if ks[2] >= 0 {
+        let nc = rg("pred")
+        put(format("not.pred {}, {};", nc, c))
+        let m = rg("pred")
+        put(format("and.pred {}, {}, {};", m, mi, nc))
+        mask(m)
+        let w2 = wany(act)
+        put(format("@!{} bra {};", w2, lend))
+        block(else_stmts(ks[2]))
+        place(lend)
+    }
+    put(format("mov.pred {}, {};", act, mi))
+}
+
+fn loop_sync() {
+    let brk = vreg("pred", "brk")
+    let cont = vreg("pred", "cont")
+    put(format("setp.eq.u32 {}, 0, 1;", brk))
+    return Loop { mode: "sync", exit: "", next: "", brk: brk, cont: cont }
+}
+
+fn while_sync(s) {
+    let ks = kids[s]
+    let act = cx[0].act
+    let dn = cx[0].dn
+    let mw = rg("pred")
+    put(format("mov.pred {}, {};", mw, act))
+    let lp = loop_sync()
+    let top = label("while")
+    let ex = label("wend")
+    place(top)
+    put(format("setp.eq.u32 {}, 0, 1;", lp.cont))
+    let t1 = rg("pred")
+    let t2 = rg("pred")
+    put(format("not.pred {}, {};", t1, dn))
+    put(format("not.pred {}, {};", t2, lp.brk))
+    put(format("and.pred {}, {}, {};", act, mw, t1))
+    put(format("and.pred {}, {}, {};", act, act, t2))
+    let c = expr(ks[0])
+    put(format("and.pred {}, {}, {};", act, act, c))
+    let w = wany(act)
+    put(format("@!{} bra {};", w, ex))
+    push(cx[0].loops, lp)
+    block(kids[ks[1]])
+    pop(cx[0].loops)
+    put(format("bra {};", top))
+    place(ex)
+    put(format("mov.pred {}, {};", act, mw))
+}
+
+fn for_sync(s) {
+    let ks = kids[s]
+    let act = cx[0].act
+    let dn = cx[0].dn
+    let t = unwrap(map_get(gpuk.vars, s))
+    let lo = expr(ks[0])
+    let hi = expr(ks[1])
+    let iv_ = vreg(rclass(t), sv[s])
+    let hv = copy(hi, t)
+    put(format("mov.{} {}, {};", rclass(t), iv_, lo))
+    let mw = rg("pred")
+    put(format("mov.pred {}, {};", mw, act))
+    let lp = loop_sync()
+    let top = label("for")
+    let ex = label("fend")
+    place(top)
+    put(format("setp.eq.u32 {}, 0, 1;", lp.cont))
+    let p = rg("pred")
+    let t1 = rg("pred")
+    let t2 = rg("pred")
+    put(format("setp.lt.{} {}, {}, {};", ity(t), p, iv_, hv))
+    put(format("not.pred {}, {};", t1, dn))
+    put(format("not.pred {}, {};", t2, lp.brk))
+    put(format("and.pred {}, {}, {};", act, mw, t1))
+    put(format("and.pred {}, {}, {};", act, act, t2))
+    put(format("and.pred {}, {}, {};", act, act, p))
+    let w = wany(act)
+    put(format("@!{} bra {};", w, ex))
+    let mit = copy(act, "logic")
+    push(cx[0].loops, lp)
+    let sc = map_new()
+    map_set(sc, sv[s], PB { v: iv_, t: t })
+    push(scopes, sc)
+    block(kids[ks[2]])
+    pop(scopes)
+    pop(cx[0].loops)
+    let inc = rg("pred")  # iv + 1 where mit & ~dn & ~brk
+    put(format("not.pred {}, {};", t1, dn))
+    put(format("not.pred {}, {};", t2, lp.brk))
+    put(format("and.pred {}, {}, {};", inc, mit, t1))
+    put(format("and.pred {}, {}, {};", inc, inc, t2))
+    let one = const_i(1, t)
+    put(format("@{} add.{} {}, {}, {};", inc, ity(t), iv_, iv_, one))
+    put(format("bra {};", top))
+    place(ex)
+    put(format("mov.pred {}, {};", act, mw))
+}
+
+# ------------------------------------------------------------------ arrays
+
+# a shared / local / mats array declared here (its base register); local and mats arrays start zeroed (each
+# time the declaration runs, as the simulation's)
+fn array(name, t, cnt) {
+    let sp = buf_space(t)
+    let e = elem_of(t)
+    let sym = format("{}{}_{}", sp[0..2], n_[0] + 1, ident(name))
+    n_[0] = n_[0] + 1
+    let nbytes = 0
+    if sp == "mats" { nbytes = 8 * cnt } else { nbytes = size_of(e) * cnt }
+    nbytes = fdiv(nbytes + 7, 8) * 8
+    push(decls, format("    .{} .align 8 .b8 {}[{}];", space(sp), sym, nbytes))
+    let base = vreg("b64", "a_" + name)
+    push(pro, format("    mov.u64 {}, {};", base, sym))
+    if sp == "local" || sp == "mats" {
+        let z = const_i(0, "uint64")
+        let words = nbytes / 8
+        if words <= 16 {
+            for k in 0..words { put(format("st.local.u64 [{}+{}], {};", base, 8 * k, z)) }
+        } else {  # a loop over the 8-byte words
+            let a = rg("b64")
+            let en = rg("b64")
+            let p = rg("pred")
+            let top = label("zero")
+            put(format("mov.b64 {}, {};", a, base))
+            let nb = const_i(nbytes, "uint64")
+            put(format("add.u64 {}, {}, {};", en, base, nb))
+            place(top)
+            put(format("st.local.u64 [{}], {};", a, z))
+            let eight = const_i(8, "uint64")
+            put(format("add.u64 {}, {}, {};", a, a, eight))
+            put(format("setp.lt.u64 {}, {}, {};", p, a, en))
+            put(format("@{} bra {};", p, top))
+        }
+    }
+    return base
+}
+
+# an index as a 64-bit integer (sign- or zero-extended by its type)
+fn to64(v, t) {
+    if width(t) == 64 { return v }
+    let r = rg("b64")
+    if signed(t) {
+        put(format("cvt.s64.s32 {}, {};", r, v))
+    } else {
+        put(format("cvt.u64.u32 {}, {};", r, v))
+    }
+    return r
+}
+
+fn addr(a, i, it, size) {
+    let r = rg("b64")
+    let i64 = to64(i, it)
+    let sz = const_i(size, "int64")
+    put(format("mad.lo.s64 {}, {}, {}, {};", r, i64, sz, a.v))
+    return r
+}
+
+fn load(a, i, it) {
+    let e = elem_of(a.t)
+    let ad = addr(a, i, it, size_of(e))
+    let ss = space(buf_space(a.t))
+    if e == "float16" {
+        let h = rg("b16")
+        let r = rg("f32")
+        ins(format("ld.{}.b16 {}, [{}]", ss, h, ad), true)
+        put(format("cvt.f32.f16 {}, {};", r, h))
+        return r
+    }
+    let r = rg(rclass(e))
+    ins(format("ld.{}.{} {}, [{}]", ss, ldst(e), r, ad), true)
+    return r
+}
+
+fn store_at(ss, e, ad, x) {
+    if e == "float16" {
+        let h = rg("b16")
+        put(format("cvt.rn.f16.f32 {}, {};", h, x))
+        ins(format("st.{}.b16 [{}], {}", ss, ad, h), true)
+    } else {
+        ins(format("st.{}.{} [{}], {}", ss, ldst(e), ad, x), true)
+    }
+}
+
+fn store(a, i, it, x) {
+    let e = elem_of(a.t)
+    let ad = addr(a, i, it, size_of(e))
+    store_at(space(buf_space(a.t)), e, ad, x)
+}
+
+# ------------------------------------------------------------------ expressions
+
+fn expr(e) {
+    let t = ty_of(e)
+    if literalish(e) {
+        let c = const_value(e)
+        if c.kind == 1 && rclass(t) != "f32" { return const_imm(rclass(t), limbs_imm(lit_limbs(e), t)) }
+        return const_cv(c, t)
+    }
+    let k = nk[e]
+    let ks = kids[e]
+    if k == K_LOGIC { return const_b(iv[e] > 0) }
+    if k == K_NAME { return lookup(sv[e]).v }
+    if k == K_UNARY {
+        let x = expr(ks[0])
+        let r = rg(rclass(t))
+        if t == "logic" {
+            put(format("not.pred {}, {};", r, x))
+        } else if has(INTS, t) {  # wraps at MIN
+            let z = const_i(0, t)
+            put(format("sub.{} {}, {}, {};", ity(t), r, z, x))
+        } else {
+            put(format("neg.f32 {}, {};", r, x))
+        }
+        return r
+    }
+    if k == K_BINARY {
+        let a = expr(ks[0])
+        let b = expr(ks[1])
+        return binary(sv[e], a, b, ty_of(ks[0]))
+    }
+    if k == K_INDEX {
+        let arr = lookup(sv[ks[0]])
+        let i = expr(ks[1])
+        if buf_space(arr.t) == "mats" { return mat_get(arr, i, ty_of(ks[1])) }
+        return load(arr, i, ty_of(ks[1]))
+    }
+    if k == K_CALL && nk[ks[0]] == K_NAME { return call(e, sv[ks[0]], ks[1..len(ks)], t) }
+    return ast.fail("gpu kernel: cannot translate " + ast.kind_name(e) + " to PTX", e)
+}
+
+fn binary(op, a, b, lt) {
+    if op == "&" || op == "|" {
+        let r = rg("pred")
+        let mn = "or"
+        if op == "&" { mn = "and" }
+        put(format("{}.pred {}, {}, {};", mn, r, a, b))
+        return r
+    }
+    let ci = index_of(CMP_OPS, op)
+    if ci >= 0 {
+        let r = rg("pred")
+        if lt == "logic" {
+            put(format("xor.pred {}, {}, {};", r, a, b))
+            if op == "==" { put(format("not.pred {}, {};", r, r)) }
+        } else if has(FLOATS, lt) {
+            put(format("setp.{}.f32 {}, {}, {};", CMP_FLOAT[ci], r, a, b))
+        } else {
+            put(format("setp.{}.{} {}, {}, {};", CMP_INT[ci], ity(lt), r, a, b))
+        }
+        return r
+    }
+    let r = rg(rclass(lt))
+    if has(INTS, lt) {
+        let mn = "mul.lo"
+        if op == "+" { mn = "add" }
+        if op == "-" { mn = "sub" }
+        put(format("{}.{} {}, {}, {};", mn, ity(lt), r, a, b))
+    } else {
+        let mn = "div"
+        if op == "+" { mn = "add" }
+        if op == "-" { mn = "sub" }
+        if op == "*" { mn = "mul" }
+        put(format("{}.rn.f32 {}, {}, {};", mn, r, a, b))
+    }
+    return r
+}
+
+# -- conversions (gpuk_sim.h_conv)
+fn convert(x, src, dst) {
+    if src == dst || (has(FLOATS, src) && dst == "float32") { return x }  # (a float16 is held as its float32)
+    let r = rg(rclass(dst))
+    if has(INTS, src) && has(INTS, dst) {
+        let ws = width(src)
+        let wd = width(dst)
+        if int_w(dst) < 32 {  # keep the low bits, normalized: sign- / zero-extended to 32
+            let y = x
+            if ws == 64 {
+                y = rg("b32")
+                put(format("cvt.u32.u64 {}, {};", y, x))
+            }
+            let bits = int_w(dst)
+            if signed(dst) {
+                put(format("bfe.s32 {}, {}, 0, {};", r, y, bits))
+            } else {
+                put(format("and.b32 {}, {}, {};", r, y, pow2(bits) - 1))
+            }
+        } else if wd == 64 && ws == 32 {
+            if signed(src) {
+                put(format("cvt.s64.s32 {}, {};", r, x))
+            } else {
+                put(format("cvt.u64.u32 {}, {};", r, x))
+            }
+        } else if wd == 32 && ws == 64 {
+            put(format("cvt.u32.u64 {}, {};", r, x))
+        } else {
+            put(format("mov.{} {}, {};", rclass(dst), r, x))
+        }
+        return r
+    }
+    if has(INTS, src) {  # integer -> float: round to nearest even
+        put(format("cvt.rn.f32.{} {}, {};", ity(src), r, x))
+        if dst == "float16" { return to_half(r) }
+        return r
+    }
+    if has(INTS, dst) {  # float -> integer: truncate (out of range: an error in the simulation)
+        put(format("cvt.rzi.{}.f32 {}, {};", ity(dst), r, x))
+        return r
+    }
+    return to_half(x)  # float32 -> float16
+}
+
+fn to_half(x) {
+    let h = rg("b16")
+    let r = rg("f32")
+    put(format("cvt.rn.f16.f32 {}, {};", h, x))
+    put(format("cvt.f32.f16 {}, {};", r, h))
+    return r
+}
+
+# -- integer helpers
+
+# floordiv / floormod / quot / rem (gpuk_sim.h_*): divisor 0 -> 0, MIN / -1 -> MIN (rem 0)
+fn divide(name, a, b, t) {
+    let ty = ity(t)
+    let cls = rclass(t)
+    let z = rg("pred")
+    let c0 = const_i(0, t)
+    put(format("setp.eq.{} {}, {}, {};", ty, z, b, c0))
+    let bad = z
+    if signed(t) {
+        let p1 = rg("pred")
+        let p2 = rg("pred")
+        bad = rg("pred")
+        let mn = const_imm(cls, min_imm(t))
+        put(format("setp.eq.{} {}, {}, {};", ty, p1, a, mn))
+        let m1 = const_i(-1, t)
+        put(format("setp.eq.{} {}, {}, {};", ty, p2, b, m1))
+        put(format("and.pred {}, {}, {};", p1, p1, p2))
+        put(format("or.pred {}, {}, {};", bad, z, p1))
+    }
+    let bb = rg(cls)
+    let one = const_i(1, t)
+    put(format("selp.{} {}, {}, {}, {};", cls, bb, one, b, bad))
+    let q = rg(cls)
+    let r = rg(cls)
+    let is_div = name == "floordiv" || name == "quot"
+    if is_div { put(format("div.{} {}, {}, {};", ty, q, a, bb)) }
+    if name != "quot" { put(format("rem.{} {}, {}, {};", ty, r, a, bb)) }
+    let res = r
+    if is_div { res = q }
+    if signed(t) && (name == "floordiv" || name == "floormod") {  # the remainder's sign differs from the divisor's
+        let nz = rg("pred")
+        let ng = rg("pred")
+        let x = rg(cls)
+        let z1 = const_i(0, t)
+        put(format("setp.ne.{} {}, {}, {};", ty, nz, r, z1))
+        put(format("xor.{} {}, {}, {};", cls, x, r, bb))
+        let z2 = const_i(0, t)
+        put(format("setp.lt.{} {}, {}, {};", ty, ng, x, z2))
+        put(format("and.pred {}, {}, {};", nz, nz, ng))
+        let adj = rg(cls)
+        if name == "floordiv" {
+            let o = const_i(1, t)
+            put(format("sub.{} {}, {}, {};", ty, adj, q, o))
+        } else {
+            put(format("add.{} {}, {}, {};", ty, adj, r, bb))
+        }
+        let res2 = rg(cls)
+        put(format("selp.{} {}, {}, {}, {};", cls, res2, adj, res, nz))
+        res = res2
+    }
+    let o = rg(cls)
+    let z3 = const_i(0, t)
+    put(format("selp.{} {}, {}, {}, {};", cls, o, z3, res, z))
+    return o
+}
+
+# bit_shl / bit_shr: the amount modulo the width (shl / shr clamp it instead)
+fn shift_v(x, k, t, kt, left) {
+    let k32 = k
+    if width(kt) == 64 {
+        k32 = rg("b32")
+        put(format("cvt.u32.u64 {}, {};", k32, k))
+    }
+    let m = rg("b32")
+    put(format("and.b32 {}, {}, {};", m, k32, width(t) - 1))
+    let r = rg(rclass(t))
+    if left {
+        put(format("shl.b{} {}, {}, {};", width(t), r, x, m))
+    } else {
+        put(format("shr.{} {}, {}, {};", ity(t), r, x, m))
+    }
+    return r
+}
+
+fn selp(c, a, b, t) {
+    if t == "logic" {  # (c & a) | (~c & b)
+        let nc = rg("pred")
+        let x = rg("pred")
+        let y = rg("pred")
+        let r = rg("pred")
+        put(format("and.pred {}, {}, {};", x, c, a))
+        put(format("not.pred {}, {};", nc, c))
+        put(format("and.pred {}, {}, {};", y, nc, b))
+        put(format("or.pred {}, {}, {};", r, x, y))
+        return r
+    }
+    let r = rg(rclass(t))
+    put(format("selp.{} {}, {}, {}, {};", rclass(t), r, a, b, c))
+    return r
+}
+
+fn minmax(op, a, b, t) {
+    let r = rg(rclass(t))
+    if -has(FLOATS, t) {
+        put(format("{}.{} {}, {}, {};", op, ity(t), r, a, b))
+        return r
+    }
+    # numpy's fmin / fmax: (a < b | isnan(b)) ? a : b (and > for max): the non-NaN operand, and b for equal
+    # operands (+0 / -0), where min.f32 / max.f32 may order the zeros
+    let p = rg("pred")
+    let q = rg("pred")
+    let cmp = "gt"
+    if op == "min" { cmp = "lt" }
+    put(format("setp.{}.f32 {}, {}, {};", cmp, p, a, b))
+    put(format("setp.nan.f32 {}, {}, {};", q, b, b))
+    put(format("or.pred {}, {}, {};", p, p, q))
+    put(format("selp.f32 {}, {}, {}, {};", r, a, b, p))
+    return r
+}
+
+# -- calls
+fn call(e, name, args, t) {
+    if gpuk.is_fn(name) { return inline(name, args) }
+    let ax = 0
+    if len(args) > 0 && (has(["global_id", "local_id", "group_id", "grid_groups", "group_size"], name)) { ax = iv[args[0]] }
+    let fi = index_of(["global_id", "local_id", "group_id", "grid_groups"], name)
+    if fi >= 0 { return special(format("{}{}", ["gid", "tid", "ctaid", "nctaid"][fi], ax)) }
+    let fj = index_of(["local_index", "lane_id", "simd_id", "mat_row", "mat_col"], name)
+    if fj >= 0 { return special(["lindex", "lane", "sg", "mrow", "mcol"][fj]) }
+    if name == "group_size" { return u32(unwrap(map_get(gpuk.fn_group, k_fn[0]))[ax]) }
+    if name == "barrier" {  # (every thread of the threadgroup, or none, is active: the simulation)
+        ins("bar.sync 0", true)
+        return ""
+    }
+    if name == "simdgroup_barrier" {  # sync code: every lane executes it
+        put(format("bar.warp.sync {};", FULL))
+        return ""
+    }
+    if has(["atomic_add", "atomic_or", "atomic_and", "atomic_min", "atomic_max", "atomic_store", "atomic_load"], name) {
+        return atomic(name, args)
+    }
+    if name == "mat_load" || name == "mat_load_t" {
+        let a = lookup(sv[args[0]])
+        let o = expr(args[1])
+        let st = expr(args[2])
+        return mat_load(a, o, st, name == "mat_load_t")
+    }
+    if name == "mat_store" {
+        let c = expr(args[0])
+        let a = lookup(sv[args[1]])
+        let o = expr(args[2])
+        let st = expr(args[3])
+        mat_store(c, a, o, st)
+        return ""
+    }
+    if name == "mat_zeros" {
+        let z = const_i(0, "float32")
+        return z + "|" + z
+    }
+    if name == "mat_elem" { return split(expr(args[0]), "|")[iv[args[1]]] }
+    let xs: list[str] = []
+    for a in args { push(xs, expr(a)) }
+    if has(INTS, name) || has(FLOATS, name) { return convert(xs[0], ty_of(args[0]), name) }
+    if name == "mat_mma" { return mat_mma(xs[0], xs[1], xs[2]) }
+    let it = has(INTS, t)
+    if name == "abs" {
+        let r = rg(rclass(t))
+        if -it {
+            put(format("abs.f32 {}, {};", r, xs[0]))
+        } else if signed(t) {  # abs(MIN) wraps to MIN
+            let n = rg(rclass(t))
+            let p = rg("pred")
+            let z = const_i(0, t)
+            put(format("sub.{} {}, {}, {};", ity(t), n, z, xs[0]))
+            let z2 = const_i(0, t)
+            put(format("setp.lt.{} {}, {}, {};", ity(t), p, xs[0], z2))
+            put(format("selp.{} {}, {}, {}, {};", rclass(t), r, n, xs[0], p))
+        } else {
+            return xs[0]
+        }
+        return r
+    }
+    if name == "min" || name == "max" { return minmax(name, xs[0], xs[1], t) }
+    if name == "clamp" { return minmax("min", minmax("max", xs[0], xs[1], t), xs[2], t) }
+    if name == "select" { return selp(xs[0], xs[1], xs[2], t) }
+    if has(["floordiv", "floormod", "quot", "rem"], name) { return divide(name, xs[0], xs[1], t) }
+    if name == "bit_and" || name == "bit_or" || name == "bit_xor" {
+        let r = rg(rclass(t))
+        put(format("{}.b{} {}, {}, {};", name[4..len(name)], width(t), r, xs[0], xs[1]))
+        return r
+    }
+    if name == "bit_not" {
+        let r = rg(rclass(t))
+        put(format("not.b{} {}, {};", width(t), r, xs[0]))
+        return r
+    }
+    if name == "bit_shl" || name == "bit_shr" { return shift_v(xs[0], xs[1], t, ty_of(args[1]), name == "bit_shl") }
+    if name == "clz" {
+        let c = rg("b32")
+        put(format("clz.b{} {}, {};", width(t), c, xs[0]))
+        if width(t) == 32 { return c }
+        let r = rg("b64")
+        put(format("cvt.u64.u32 {}, {};", r, c))
+        return r
+    }
+    if name == "mulhi" {
+        let r = rg("b32")
+        put(format("mul.hi.{} {}, {}, {};", ity(t), r, xs[0], xs[1]))
+        return r
+    }
+    if name == "sqrt" {
+        let r = rg("f32")
+        put(format("sqrt.rn.f32 {}, {};", r, xs[0]))
+        return r
+    }
+    if has(SIMD_RED, name) { return simd_red(name, xs[0], t) }
+    if name == "simd_shuffle_xor" { return shfl("bfly", xs[0], xs[1], t) }
+    if name == "simd_shuffle" { return shfl("idx", xs[0], xs[1], t) }
+    if name == "simd_broadcast_first" { return shfl("idx", xs[0], first_lane(), t) }
+    if name == "simd_is_first" {
+        let p = rg("pred")
+        let r = rg("pred")
+        let ln = special("lane")
+        let fl = first_lane()
+        put(format("setp.eq.u32 {}, {}, {};", p, ln, fl))
+        put(format("and.pred {}, {}, {};", r, p, cx[0].act))
+        return r
+    }
+    if name == "simd_any" || name == "simd_all" {
+        let v = rg("pred")
+        let r = rg("pred")
+        if name == "simd_any" {  # any(act & c)
+            put(format("and.pred {}, {}, {};", v, cx[0].act, xs[0]))
+        } else {  # all(~act | c)
+            put(format("not.pred {}, {};", v, cx[0].act))
+            put(format("or.pred {}, {}, {};", v, v, xs[0]))
+        }
+        put(format("vote.sync.{}.pred {}, {}, {};", name[5..len(name)], r, v, FULL))
+        return r
+    }
+    return ast.fail("gpu kernel: cannot translate " + name + "() to PTX", e)
+}
+
+# a gpu fn call: its body inlined here (in the caller's mode), parameters bound to the arguments
+fn inline(name, args) {
+    let pn = unwrap(map_get(gpuk.fn_pnames, name))
+    let pt = unwrap(map_get(gpuk.fn_ptypes, name))
+    let ret = unwrap(map_get(gpuk.fn_ret, name))
+    let scope = map_new()
+    for i in 0..len(pn) {
+        if is_buf(pt[i]) {
+            map_set(scope, pn[i], lookup(sv[args[i]]))
+        } else {  # (parameters are read-only; the caller cannot run meanwhile)
+            map_set(scope, pn[i], PB { v: expr(args[i]), t: pt[i] })
+        }
+    }
+    put("// inline gpu fn " + name)
+    let outer = cx[0]
+    let outer_scopes = scopes
+    let mode = "free"
+    if is_sync() { mode = "sync" }
+    let loops: list[Loop] = []
+    let c = Ctx { mode: mode, end: label("ret_" + ident(name)), ret: ret, rv: "", act: "", dn: "", loops: loops, skip: "" }
+    if ret != "" {
+        if is_mat(ret) {
+            let r0 = vreg("f32", "rv0")
+            let r1 = vreg("f32", "rv1")
+            let z = const_i(0, "float32")
+            put(format("mov.f32 {}, {};", r0, z))
+            put(format("mov.f32 {}, {};", r1, z))
+            c = Ctx { rv: r0 + "|" + r1, ..c }
+        } else {
+            let rv = vreg(rclass(ret), "rv")
+            let z = ""
+            if ret == "logic" { z = const_b(false) } else { z = const_i(0, ret) }
+            put(format("mov.{} {}, {};", rclass(ret), rv, z))
+            c = Ctx { rv: rv, ..c }
+        }
+    }
+    if mode == "sync" {
+        let act = vreg("pred", "act")
+        let dn = vreg("pred", "dn")
+        put(format("mov.pred {}, {};", act, outer.act))
+        put(format("setp.eq.u32 {}, 0, 1;", dn))
+        c = Ctx { act: act, dn: dn, ..c }
+    }
+    cx[0] = c
+    scopes = [scope]
+    let f = unwrap(map_get(gpuk.fn_node, name))
+    block(kids[kids[f][0]])
+    place(c.end)
+    cx[0] = outer
+    scopes = outer_scopes
+    put("// end of gpu fn " + name)
+    return c.rv
+}
+
+# -- atomics
+fn atomic(name, args) {
+    let a = lookup(sv[args[0]])
+    let i = expr(args[1])
+    let ad = addr(a, i, ty_of(args[1]), 4)
+    let ss = space(buf_space(a.t))
+    let s = elem_of(a.t) == "atomic_int32"
+    if name == "atomic_load" {  # (no concurrent update: the simulation; ordered after barriers)
+        let r = rg("b32")
+        let scope = "cta"
+        if ss == "global" { scope = "gpu" }
+        let ty = "u32"
+        if s { ty = "s32" }
+        ins(format("ld.relaxed.{}.{}.{} {}, [{}]", scope, ss, ty, r, ad), true)
+        return r
+    }
+    let v = expr(args[2])
+    if name == "atomic_store" {
+        let d = rg("b32")
+        ins(format("atom.{}.exch.b32 {}, [{}], {}", ss, d, ad, v), true)
+        return ""
+    }
+    let op = name[7..len(name)]
+    let typ = "b32"
+    if op == "add" { typ = "u32" }
+    if op == "min" || op == "max" {
+        typ = "u32"
+        if s { typ = "s32" }
+    }
+    ins(format("red.{}.{}.{} [{}], {}", ss, op, typ, ad, v), true)
+    return ""
+}
+
+# -- simdgroup reductions and lane exchange (sync code: every lane, membermask 0xffffffff)
+
+# the first active lane (32 if none): clz(brev(ballot(act)))
+fn first_lane() {
+    let b = rg("b32")
+    let rb = rg("b32")
+    let f = rg("b32")
+    put(format("vote.sync.ballot.b32 {}, {}, {};", b, cx[0].act, FULL))
+    put(format("brev.b32 {}, {};", rb, b))
+    put(format("clz.b32 {}, {};", f, rb))
+    return f
+}
+
+fn shfl32(mode, v, k) {
+    let r = rg("b32")
+    put(format("shfl.sync.{}.b32 {}, {}, {}, 31, {};", mode, r, v, k, FULL))
+    return r
+}
+
+# bfly: lane ^ (k & 31); idx: lane k (c = 31: the whole warp, no segments)
+fn shfl(mode, v, k, t) {
+    if t == "logic" {
+        let u = rg("b32")
+        let r = rg("pred")
+        put(format("selp.u32 {}, 1, 0, {};", u, v))
+        let x = shfl32(mode, u, k)
+        put(format("setp.ne.u32 {}, {}, 0;", r, x))
+        return r
+    }
+    if t == "float32" {
+        let b = rg("b32")
+        let r = rg("f32")
+        put(format("mov.b32 {}, {};", b, v))
+        let x = shfl32(mode, b, k)
+        put(format("mov.b32 {}, {};", r, x))
+        return r
+    }
+    if width(t) == 32 { return shfl32(mode, v, k) }
+    let lo = rg("b32")
+    let hi = rg("b32")
+    let r = rg("b64")
+    put(format("mov.b64 {{{}, {}}}, {};", lo, hi, v))
+    let lo2 = shfl32(mode, lo, k)
+    let hi2 = shfl32(mode, hi, k)
+    put(format("mov.b64 {}, {{{}, {}}};", r, lo2, hi2))
+    return r
+}
+
+fn simd_red(name, v, t) {
+    let op = name[5..len(name)]
+    let act = cx[0].act
+    if t == "logic" {  # or: any(act & v); and: all(~act | v)
+        let x = rg("pred")
+        let r = rg("pred")
+        let w = "all"
+        if op == "or" {
+            put(format("and.pred {}, {}, {};", x, act, v))
+            w = "any"
+        } else {
+            put(format("not.pred {}, {};", x, act))
+            put(format("or.pred {}, {}, {};", x, x, v))
+        }
+        put(format("vote.sync.{}.pred {}, {}, {};", w, r, x, FULL))
+        return r
+    }
+    let w = int_w(t)
+    let cls = rclass(t)
+    let idv = "0"
+    if op == "and" { idv = umax_imm(t) }
+    if op == "max" && signed(t) { idv = min_imm(t) }
+    if op == "min" {
+        if signed(t) { idv = max_imm(t) } else { idv = umax_imm(t) }
+    }
+    let x = rg(cls)
+    let ic = const_imm(cls, idv)
+    put(format("selp.{} {}, {}, {}, {};", cls, x, v, ic, act))  # inactive lanes: the identity
+    let mn = ""
+    if op == "sum" { mn = "add." + ity(t) }
+    if op == "max" { mn = "max." + ity(t) }
+    if op == "min" { mn = "min." + ity(t) }
+    if op == "or" || op == "and" || op == "xor" { mn = format("{}.b{}", op, w) }
+    for m in [16, 8, 4, 2, 1] {  # butterfly: every lane ends with the whole warp's result
+        let y = shfl("bfly", x, u32(m), t)
+        let x2 = rg(cls)
+        put(format("{} {}, {}, {};", mn, x2, x, y))
+        x = x2
+    }
+    return x
+}
+
+# -- matrices: two float32 per lane (row mat_row, columns mat_col + 0, 1)
+
+# the array index of this lane's element e: off + row stride + col + e, or (transposed) off + (col + e) stride
+# + row, in 64 bits
+fn mat_cell(o, st, e, trans) {
+    let row = to64(special("mrow"), "uint32")
+    let col = to64(special("mcol"), "uint32")
+    let o64 = to64(o, "uint32")
+    let s64 = to64(st, "uint32")
+    let c = rg("b64")
+    let ce = const_i(e, "uint64")
+    put(format("add.u64 {}, {}, {};", c, col, ce))
+    let i = row
+    let j = c
+    if trans {
+        i = c
+        j = row
+    }
+    let r = rg("b64")
+    put(format("mad.lo.u64 {}, {}, {}, {};", r, i, s64, j))
+    put(format("add.u64 {}, {}, {};", r, r, o64))
+    return r
+}
+
+fn mat_load(a, o, st, trans) {
+    let c0 = mat_cell(o, st, 0, trans)
+    let x0 = load(a, c0, "uint64")
+    let c1 = mat_cell(o, st, 1, trans)
+    let x1 = load(a, c1, "uint64")
+    return x0 + "|" + x1
+}
+
+fn mat_store(c, a, o, st) {
+    let cs = split(c, "|")
+    let e = elem_of(a.t)
+    for k in 0..2 {
+        let cell = mat_cell(o, st, k, false)
+        let ad = addr(a, cell, "uint64", size_of(e))
+        store_at(space(buf_space(a.t)), e, ad, cs[k])
+    }
+}
+
+fn mat_get(a, i, it) {
+    let ad = addr(a, i, it, 8)
+    let r0 = rg("f32")
+    let r1 = rg("f32")
+    ins(format("ld.local.f32 {}, [{}]", r0, ad), true)
+    ins(format("ld.local.f32 {}, [{}+4]", r1, ad), true)
+    return r0 + "|" + r1
+}
+
+fn mat_put(a, i, it, x) {
+    let ad = addr(a, i, it, 8)
+    let xs = split(x, "|")
+    ins(format("st.local.f32 [{}], {}", ad, xs[0]), true)
+    ins(format("st.local.f32 [{}+4], {}", ad, xs[1]), true)
+}
+
+# d = a b + c: row mat_row of a from the 4 lanes with this lane's bits b4 b2 b1, columns mat_col + 0, 1 of b
+# from the 8 lanes with its bits b3 b0; float32 products and sums of integers within 2^24
+fn mat_mma(a, b, c) {
+    let av = split(a, "|")
+    let bv = split(b, "|")
+    let cv = split(c, "|")
+    let lane = special("lane")
+    let ra = rg("b32")
+    let rb = rg("b32")
+    put(format("and.b32 {}, {}, 22;", ra, lane))  # 0b10110: b4 b2 b1
+    put(format("and.b32 {}, {}, 9;", rb, lane))  # 0b01001: b3 b0
+    let arow: list[str] = []
+    for p in 0..4 {  # a[row][2p], a[row][2p + 1] from lane (row, col 2p): b3 = p >> 1, b0 = p & 1
+        let src = rg("b32")
+        put(format("or.b32 {}, {}, {};", src, ra, fdiv(p, 2) * 8 + p - 2 * fdiv(p, 2)))
+        push(arow, shfl("idx", av[0], src, "float32"))
+        push(arow, shfl("idx", av[1], src, "float32"))
+    }
+    let d0 = cv[0]
+    let d1 = cv[1]
+    for k in 0..8 {  # b[k][col + e] from lane (row k, col): b4 b2 b1 = the bits of k
+        let src = rg("b32")
+        let k2 = fdiv(k, 4)
+        let k1 = fdiv(k, 2) - 2 * k2
+        let k0 = k - 2 * fdiv(k, 2)
+        put(format("or.b32 {}, {}, {};", src, rb, k2 * 16 + k1 * 4 + k0 * 2))
+        let b0 = shfl("idx", bv[0], src, "float32")
+        let b1 = shfl("idx", bv[1], src, "float32")
+        let ds = [d0, d1]
+        let ys = [b0, b1]
+        let res: list[str] = []
+        for e in 0..2 {
+            let m = rg("f32")
+            let s = rg("f32")
+            put(format("mul.rn.f32 {}, {}, {};", m, arow[k], ys[e]))
+            put(format("add.rn.f32 {}, {}, {};", s, ds[e], m))
+            push(res, s)
+        }
+        d0 = res[0]
+        d1 = res[1]
+    }
+    return d0 + "|" + d1
+}

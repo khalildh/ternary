@@ -12,6 +12,11 @@ let tv_ref: list[Ty] = []
 let tv_bound: list[logic] = []
 let tv_rigid: list[str] = []
 let tv_name: list[str] = []
+# tv_lvl: the let-depth a variable was created at, lowered when binding puts it under a variable of a
+# lower level (Remy's levels). A variable reachable from the environment of a definition at depth d has
+# a level <= d, so generalize skips the environment scan when no variable it asks about is that low.
+let tv_lvl: list[int] = []
+let cur_lvl: list[int] = [0]
 
 let INT = TC("int")
 let TRIT = TC("trit")
@@ -26,6 +31,7 @@ fn new_tv() {
     push(tv_bound, false)
     push(tv_rigid, "")
     push(tv_name, "")
+    push(tv_lvl, cur_lvl[0])
     return TV(len(tv_ref) - 1)
 }
 
@@ -67,6 +73,18 @@ fn is_tv(t) { return tv_of(find(t)) >= 0 }
 fn bind(i, t) {
     tv_bound[i] = true
     tv_ref[i] = t
+    lower(t, tv_lvl[i])
+}
+
+# every unresolved variable of t to level l at most
+fn lower(t, l) {
+    let x = find(t)
+    let i = tv_of(x)
+    if i >= 0 {
+        if tv_lvl[i] > l { tv_lvl[i] = l }
+        return ()
+    }
+    for c in comps(x) { lower(c, l) }
 }
 
 fn is_none(t) {
@@ -125,12 +143,13 @@ fn if_s(c, a, b) {
 }
 
 fn comps(t) {
-    let none: list[Ty] = []
-    return match t {
-        TL(_, cs) => cs
-        TA(_, args) => args
-        _ => none
+    match t {
+        TL(_, cs) => { return cs }
+        TA(_, args) => { return args }
+        _ => ()
     }
+    let none: list[Ty] = []  # (only here: comps runs millions of times)
+    return none
 }
 
 fn adt_name(t) {

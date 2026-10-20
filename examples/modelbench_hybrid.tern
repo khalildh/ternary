@@ -20,6 +20,10 @@
 # extrapolated past T) and yarn (YaRN's tables for the target length T); defaults here: --longctx-modes plain,yarn,
 # --longctx-data data/mix/valid_gutenberg.bin (book text).
 #
+# A YaRN fine-tune (RUN/rope.npy or CKPT/rope.npy = [T0, L], hybrid_int_train rope=yarn): every scored forward and the
+# decoder use its tables (YaRN for L over T0), as examples/hybrid_int_gen.tern and the trainer's eval do; longctx's
+# "yarn" mode is YaRN over T0 for each target length, "plain" the plain table. Without rope.npy: the plain table.
+#
 # --sparse THR.npy: sparse pairs, the cube's pair thresholds (NL, F^2) int64 (docs/integer_hybrid.md "Sparse pairs"),
 # in the score forward and the decoder alike; the model's name says so.
 #
@@ -77,6 +81,20 @@ if -has_opt(argv0, "--tokenizer") {
 let cfg = B.config(argv)
 let RUN = parent(cfg.model)
 let C = Dec.load_cfg(B.opt(cfg, "cfg", RUN))
+# a YaRN fine-tune's checkpoint (hybrid_int_train rope=yarn yarn=L): [T0, L] in CKPT/rope.npy or RUN/rope.npy, as
+# hybrid_int_gen and the trainer's eval read it. Then every forward (score, score_many, the decoder) uses YaRN's tables
+# for L over T0 (q's with the attention temperature, k's plain magnitude): HM.set_yarn before any context, the decoder
+# made with T0 as its base (CY); longctx "yarn" at a target T is YaRN over T0 too, "plain" the plain table
+let RY = [0, 0]
+for f in [cfg.model + "/rope.npy", RUN + "/rope.npy"] {
+    if RY[0] == 0 & file_exists(f) {
+        let t = load_tensor(f, "int64", 1)
+        RY = [t[0], t[1]]
+    }
+}
+if RY[0] > 0 { HM.set_yarn(RY[0], RY[1]) }
+let CY = C
+if RY[0] > 0 { CY = Dec.with_bt(C, C.B, RY[0]) }
 let SPARSE = B.opt(cfg, "sparse", "")
 if SPARSE != "" { Dec.load_sparse(C, SPARSE) }
 # the parameters as inference reads them: the int8 copies W = rshr(P, 8) and the row scales e of the matrices (no
@@ -159,7 +177,7 @@ fn score_many(seqs: list[tensor[int64, 1]]) -> list[tensor[float32, 2]] {
 }
 
 # ---- the decoder: one row, the quantized K / V cache of the trained window
-let S = Dec.new(C, P, 1, C.T, GPU)
+let S = Dec.new_rope(CY, P, 1, C.T, GPU, RY[1])
 HM.inference_only(S.X)
 fn reset() { Dec.reset(S) }
 fn step(token: int) -> tensor[float32, 1] {
@@ -179,7 +197,9 @@ fn long_score(tok: tensor[int64, 1], mode: str, T: int) -> tensor[float64, 1] {
             panic(format("modelbench_hybrid: longctx mode '{}' (plain or yarn)", mode))
         }
         long_dec[0] = S                            # the previous decoder unreferenced before the next is made
-        let d = Dec.new_rope(C, P, 1, max(T, len(tok) - 1), GPU, yarn)
+        let cd = C
+        if yarn > 0 { cd = CY }                    # YaRN relative to the trained base T0 (rope.npy's, else cfg.T)
+        let d = Dec.new_rope(cd, P, 1, max(T, len(tok) - 1), GPU, yarn)
         HM.inference_only(d.X)
         long_dec[0] = d
         long_key[0] = key
@@ -205,6 +225,7 @@ let kv = "ternary"
 if C.KVQ > 1 { kv = format("{}-level", 2 * C.KVQ + 1) }
 let name = format("int-hybrid ({} K/V, triadic FFN) d{} L{} H{} F{}", kv, C.D, C.NL, C.H, C.F)
 if SPARSE != "" { name = format("{}, sparse pairs {}", name, SPARSE) }
+if RY[0] > 0 { name = format("{}, YaRN {} over {}", name, RY[1], RY[0]) }
 B.set_score_many(score_many)
 B.run(Model { name: name, vocab: C.V, max_len: C.T, params: params + gains, weight_bits: 8 * params + 32 * (rows + gains),
               state_bits: state_bits, score: score, decoder: Some(Decoder { reset: reset, step: step }) }, cfg)

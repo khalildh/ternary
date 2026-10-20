@@ -17,6 +17,7 @@ reproduces; this one answers whether the hybrid trains without floats, and how c
 | tests | `tests/test_hybrid_int.py`, `tests/test_hybrid_sft.py` (loss masks, SFT data) |
 | activation dumps and the spliced LM loss for sparse autoencoders (`acts`, `splice`: [sae.md](sae.md)) | `examples/hybrid_int_train.tern`; `sae/`; `tests/test_sae.py` |
 | images: the projector `proj` (cfg DI), `freeze=1`, data dirs with `train.img.bin` ([vlm.md](vlm.md)) | `tern/intref_hybrid.py`, `examples/hybrid_int_model.tern`, `examples/hybrid_int_train.tern`; `phase0/vlm_data.py`; `tests/test_vlm.py` |
+| mixed AR / block-diffusion training (`mixed=`, attention masks; [diffusion.md](diffusion.md)) | `tern/intref_hybrid.py`, `examples/hybrid_int_model.tern`, `examples/hybrid_int_kernels.tern`, `examples/hybrid_int_train.tern`; `tests/test_hybrid_mixed.py`, `tests/test_hybrid_bd3.py` |
 | decoding: incremental, ternary K / V cache, integer sampler ([below](#decoding)) | `examples/hybrid_int_decode.tern`, `examples/hybrid_int_gen.tern`; spec `tern/intref_hybrid_decode.py`; `tests/test_hybrid_decode.py` |
 
 ```sh
@@ -313,6 +314,99 @@ same windows, val at 2M tokens; `uv run python -m triadic.hybrid_rule_sim runs/h
 | **SR + momentum 7/8, lr 2e-3** (chosen) / 1.5e-3 / 2.5e-3 | **2.879** / 2.910 / 2.895 |
 | SR + momentum 7/8 lr 2e-3 / 1e-3, 10M schedule (val @ 10M; AdamW: 2.297) | 2.281 / 2.331 |
 | d384 (F 56): SR + momentum 7/8 lr 2e-3 / **1e-3**, 10M (val @ 10M; AdamW: 2.227) | 2.329 / **2.184** |
+
+## Trit E and distillation (`etrit=1`, `teacher=`)
+
+A model whose tied embedding / head E is **ternary** keeps the checkpoint format: E's int16 master is `t << 8` with
+t ∈ {−1, 0, +1} (so the int8 copy `rshr(P, 8)` is t) and `E.e` is the per-row scale (real row = t·e/2³²). The forward,
+the decoders and every checkpoint reader run such a model as they are, bit for bit. `etrit=1` keeps E ternary while
+the rest of the model trains with `srm`:
+
+- E is stepped by the project's trit update (`docs/integer_update.md`, with the finer accumulators: `efrac=` fraction
+  bits, default 5; `tern/intref_update.py` / `examples/trit_update.tern`, per-tensor normalizer: an MLX probe found
+  per-row normalization makes the updates too small) on E's integer gradient after global clipping
+  (`rshr(G·gmul, 16)`, E's rows still count in the clipping norm). Its settings follow
+  `phase0/optim.LatentFree(gamma=5e-4, tau=0.05, acc_frac=5)`: `egamma=` (γ, default 5e-4, Q16 33) and `etau=` (τ,
+  default 0.05) give the pressure gain η = 2γ/τ (Q16 1311); both are scaled by the run's lr schedule (×lr/peak lr,
+  floor), so they warm up and decay with it.
+- E's row scales are frozen by default; `elr=` (e.g. 1e-4) steps them by sign at that relative size per update
+  (scheduled): `e −= sign(Σ_c G t)·rshr(e·es, 24)`, es = elr·2²⁴ at the peak (the trits before the step).
+- E's srm state (momentum, normalizer) is not used; the update's state is saved with every checkpoint
+  (`E.tacc.npy` the int8 accumulators, `E.tst.npy` = [t, flips, rms, K, S, c, frac], `E.tr2hi/lo.npy`) and resumed.
+- A non-ternary E (e.g. `from=` an ordinary checkpoint) is ternarized at the start: per row of the int8 copy keep
+  sign(w) where |w| > 0.7·mean|w| (the absmean rule), least-squares row scale e' = e·Σ_kept|w| / count
+  (`intref_hybrid.ternarize_rows`, `HM.ternarize_mat`).
+
+`teacher=STATE` (distillation; any trainer run, with or without `etrit`): the loss is KL(teacher ‖ student) of the
+next-token distributions instead of the cross-entropy. The teacher (a checkpoint of the same shape; the batch shape may
+differ) runs forward-only in its own context on the same windows (`HM.teacher_ctx`, `HM.forward_kd`; images too), then
+per token (`intref_hybrid.kl_loss`; the gpu kernel `kl`, tensor code `HM.kl`):
+
+    p = ((iexp(l − m) << 24) + S/2) // S   (Q24, both models; m = max l, S = Σ iexp(l − m))
+    log p = (l − m) − iln(S)               (Q16)
+    loss  = rshr(Σ_v rshr(p_t (log p_t − log p_s), 16), 8)      (Q16)
+    dlogits = p_s − p_t                    (Q24; masked targets: 0)
+
+The train lines report the KL (nats per token), the val lines the cross-entropy as always. In the MLX probe (vlm-v3,
+trit E, 2000 steps) distillation recovered 54 % of the ternarization gap against 50 % for the plain loss.
+
+`scripts/trit_e_ckpt.py SRC OUT` writes a trit-E copy of a checkpoint (E.npy, E.e.npy; the other files symlinked, the
+run's cfg.npy too): ternarized by the rule above, or imported with `--trits T.npy --scales S.npy` (int8 (V, D) trits,
+float (V, 1) scales with real row = t·s: e = round(s·2³²)). Fine-tuning vlm3-s2mix with a trit E:
+
+    uv run python scripts/trit_e_ckpt.py runs/vlm3-s2mix/step_13917 runs/tritE-int/vlm3_tritE_init
+    hybrid_int_train train runs/tritE-int/kd from=runs/tritE-int/vlm3_tritE_init etrit=1 \
+        teacher=runs/vlm3-s2mix/step_13917 data=data/mix tokens=8192000      # drop teacher= for the plain loss
+
+Memory: the teacher's context and parameters add a few GB at d768, B 4, T 1024 (the trainer with a teacher: 7.4 GB).
+
+**E's step on the GPU.** On the GPU path E's trit step runs inside the step's batch, after the rule (gpu kernel
+`etrit_row`, one threadgroup per row of E: the clipped gradient, `step_frac`'s integers, the int8 / master / half
+copies, the row scales; per-row sums of squares and flips, folded into the update's state on the host after the
+batch). The normalizer lags a step (K, S come from the steps before), so the host computes it before the batch; only a
+fresh update's first step (which needs its own sum of squares first) runs on the CPU after the batch. A step is again
+one GPU batch. `etrit_gpu=0` keeps the earlier path (E stepped on the CPU after every batch; for timing).
+
+**Top-k teacher** (`teacher_topk=K`, 1..256; an option, not the default: it changes the loss). Per position, T = the
+teacher's K largest logits (ties: the lower index); with p, log p as above (both models over the whole vocabulary):
+
+    P_r = max(2^24 − Σ_T p_t, 0)                    the teacher's tail mass (Q24)
+    Q_r = Σ_{v∉T} p_s,  Q = max(Q_r, 1)             the student's
+    loss = rshr(Σ_T rshr(p_t (log p_t − log p_s), 16) + [P_r > 0] rshr(P_r (iln(P_r << 6) − iln(Q << 6)), 16), 8)
+    dlogits_v = p_s − p_t on T,   p_s − (P_r p_s + Q/2) // Q off T
+
+the KL of the two distributions coarsened to T plus one tail bucket, and its exact gradient (the tail's mass spread
+as the student's). Spec `intref_hybrid.kl_topk_loss` / `teacher_topk`; tensor code `HM.tk_sel` + `HM.kl_tk`; gpu
+kernels `tk_sel` (binary search for the K-th largest value, ties by index) + `kl_tk`. With K = V it is the full KL's
+dlogits and its loss up to ±2. All it needs of the teacher is, per position, T's indices, their l − m and S: with
+`teacher_cache=DIR` these are written per step (`DIR/step_NNNNN.{ti,ta,ts,tok}.npy`, ~3 MB per step at K 64) and a
+later run on the same windows (same data, seed, batch) reads them instead of running the teacher (no `teacher=`
+needed; a step whose stored tokens differ stops the run).
+
+Speed (d768, `from=runs/tritE-int/vlm3_tritE_init data=data/mix`, B 4 × T 1024; tok/s over steps 10-30 of 30-step
+runs, interleaved, medians; rough: the GPU was shared with MLX distillation runs, spreads up to ±20 %):
+
+| setup | tok/s (median) | / plain, same pairs (median, range) |
+|---|---:|---:|
+| plain fine-tune (`etrit=0`) | 2271 (set 1) / 2133 (set 2) | 1 |
+| `etrit=1`, E's step in the batch (now) | 2479 / 2352 | 1.01 (0.93-1.28; 7 pairs) |
+| `etrit=1 etrit_gpu=0` (E's step on the CPU, before) | 2066 | 0.84 (0.57-1.15; 4 pairs; in the batch / on the CPU: 1.22) |
+| `etrit=1` + full teacher | ~1650 | 0.73 (0.71-0.75; 2 pairs, a third one swapped) |
+| `etrit=1` + `teacher_topk=64` | 1578 | 0.74 (0.72-0.76; 3 pairs) |
+
+E's step in the batch costs nothing measurable (before: ~15 % of the step by the median, up to 40 % under contention; E's
+update pass alone moved ~25 M int8 accumulators on the CPU). The teacher is ~26 % of a step: its forward (12 layers + the
+V 32768 head GEMM, in the same batch, forward-only, no gradients, the attention's probabilities in one shared buffer).
+That forward has nothing left to skip exactly (the windows have no masked targets; every position's logits enter the
+KL), so the top-k KL alone does not make it cheaper (its kernels are a few ms); the saving is the cache, which removes
+the teacher's forward from every later run on the same windows (not timed here; `teacher_topk=32` not timed either).
+
+`tests/test_hybrid_trit_e.py`: reference == interpreter (tensor code, and the kernels' simulation) == compiled CPU ==
+GPU (E in the batch, and `etrit_gpu=0`) bit for bit with `etrit=1`, with a teacher and with `teacher_topk` (K 1, 8, V;
+losses, every parameter, E in {−1, 0, 1}, its accumulators and statistics); one GPU batch per step; the default path
+unchanged; a stopped and resumed `etrit` + teacher run byte for byte; KL and top-k KL against float; the cache (a
+cache-only run == the reference, the same files from CPU and GPU, other windows refused); the ternarization and the
+tool.
 
 ## Codes of 45 levels (`codeq`)
 
@@ -723,6 +817,38 @@ Samples (prompt "Once upon a time, there was a little dog named Max.", temp 0.8,
 > d384: Max loved to play in the park. One day, Max saw a big tree with a big, red ball. Max wanted to run to the
 > ball, but the ball was stuck in a tree. He asked his friend, a small bird. The bird said, "Hi, Max! Do you want to
 > help me?" ...
+
+**A trit E** (`hybrid_int_gen etrit=auto`, the default; `Dec.new_opts(..., [yarn, qlevels, N, rc, etrit])`: −1 auto,
+0 int8, 1 an error unless trits). A checkpoint whose tied embedding / head E holds only trits (int8 values in −1..1,
+the row scales in E.e: a trit-E fine-tune saved as E = t << 8, E.e = round(s 2^32)) decodes in the matrix-vector step
+with E as 2-bit codes, 16 per int32 word (`dn_pack_t` at load, the int8 words of E then not kept; D a multiple of 16):
+6 MB instead of 25 MB at V 32768 × D 768. The head `dn_lin_t` (one row: a simdgroup per 4 outputs, each lane holding
+the activation words of its two trit words in registers; 2-32 rows: groups of 4 rows as `dn_lin`) and the embedding
+`embed_t` compute dn_lin's / embed's integers (the same sums, `lin_out`), so the logits and tokens are the int8
+path's bit for bit. From 33 rows (the GPU step: the trainer's GEMMs) E stays int8. Tests
+(`tests/test_hybrid_decode_trit_e.py`): a tiny trit-E checkpoint's logits == the training forward (1 / 3 / 6 / 33
+rows compiled, 1 / 5 rows in the interpreter's simulation of the kernels), sampled tokens and the batched prefill's
+last logits packed == int8 == the reference decoder; a non-trit E stays int8. On step_268556 with the trit E of
+runs/tritE (`ft_t_tensor_kd`): decoder == training forward at 128 positions, and 256 greedy tokens (1 row) and 200
+sampled tokens (4 rows) the same as `etrit=0`.
+
+Speed (2026-10-20, step_268556 + trit E, one row, M4 Pro **under contention**: an MLX training job and other GPU
+work ran throughout, so absolute numbers are indicative only; the ratios come from interleaved runs, int8 and packed
+alternating). `examples/hybrid_int_ehead_bench.tern` (40 blocks of 100 head dispatches, then 100 steps, per path):
+
+| packed / int8 | median | quartiles |
+|---|---|---|
+| head (`dn_lin_t` vs `dn_lin` on E) | 0.52 | 0.42-0.81 |
+| a whole step | 0.976 | 0.954-1.006 |
+
+Head per dispatch: int8 min 130 / median 450 µs, packed min 85 / median 277 µs. `hybrid_int_gen` n=128 greedy, 12
+interleaved pairs: generation time packed / int8 median 0.95 (quartiles 0.86-1.06) after a 128-token prompt, 1.01
+(0.96-1.76) after 1900; prompt time 1.03 / 1.03 (the prefill's head is one position); tok/s medians 124 → 132 and
+104 → 100, swamped by the contention (single runs ranged 110-290 tok/s). So the head is ~2x cheaper, but a step is
+mostly other work (the layers' ~70 MB of int8 words and ~85 dispatches' latency): with the head ~7 % of a quiet
+step (~110 of ~1500 µs), the gain is a few percent, not the 15-20 % that a purely bandwidth-bound step would give.
+The packed head runs at ~75 GB/s, so it is bound by its ALU work and dispatch, not by reading 6 MB (a variant with
+the activations pre-extracted into registers was no faster).
 
 ### Sparse pairs
 

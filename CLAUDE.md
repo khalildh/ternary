@@ -42,7 +42,8 @@ ternary-weight LLMs, on Apple Silicon. Background and goals: `ternary_project_br
   `chat/<module>.py` are shims for the old paths (`python -m chat.<module>` still works).
 - `docs/LANGUAGE.md` — the language reference (executable: tested by `tests/test_docs.py`).
   `llms.txt` indexes the docs for agents. `docs/integer_*.md`, `docs/data_parallel.md`: integer
-  model / training kernels. `docs/merging.md`: merge procedure.
+  model / training kernels. `docs/diffusion.md`: the hybrid's diffusion mode (`mixed=`, attention masks).
+  `docs/merging.md`: merge procedure.
 - `examples/*.tern` — demo, concurrency, parallel loops, BitLinear, float and integer-only model
   forward passes, integer training (the trainer: `train_int_tensor.tern` / `int_tensor_trainer.tern` on the
   tensor ops of `int_tensor.tern`, `trit_update.tern`, `int_params.tern`).
@@ -54,6 +55,7 @@ ternary-weight LLMs, on Apple Silicon. Background and goals: `ternary_project_br
   "Boost" idea: `examples/evo_boost.tern`, reference `evo/boost.py`; all-trit deep stagewise version with a
   straight-through backprop baseline: `examples/evo_boost_deep.tern`, reference `evo/boost_deep.py`).
   `bytelevel/` — tokens vs byte patches vs trit-coded bytes, a JAX/CPU proxy (`docs/byte_level.md`; RePR
+  `examples/trit_tree/` — a byte LM whose output is a grown tree of 3-way softmax choices (`docs/trit_tree.md`).
   patch representations as targets / tokenizer: `bytelevel/repr.py`).
   `htm/` — HTM (spatial pooler, temporal memory) with float / integer / ternary synapses (`docs/htm.md`).
   `examples/wire/` — tern programs as exact ternary-weight nets, no training (`docs/wire.md`).
@@ -91,6 +93,8 @@ ternary-weight LLMs, on Apple Silicon. Background and goals: `ternary_project_br
   `ecoc/` — ternary Golay codewords as error-correcting output codes on MNIST (`docs/golay_ecoc.md`).
   `wire_patch/` — a compiled, checked patch (an adder) inside the integer model (`docs/wire_patch.md`).
   `wire_stark/` — Rust STARK prover / verifier for wire-net evaluations (`docs/wire_stark.md`; `./bench.sh`).
+  `loops/` — looped layers with InfiLoop vs carry-last vs plain stacks, and an exact retrofit, small PyTorch proxies
+  (`docs/infiloop.md`).
   `fuzz/findings/` — minimized reproducers saved by the differential fuzzer `python -m tern.fuzz` (`docs/fuzzing.md`).
 - `ternary/` — shared Python code for the experiments and tools (paths, tokenizer, corpora), not the language (that's
   `tern/`, which imports nothing from it): `paths.py` (`ROOT`; `DATA` / `RUNS` / `BUILD`, the main checkout's when a
@@ -106,15 +110,19 @@ ternary-weight LLMs, on Apple Silicon. Background and goals: `ternary_project_br
 
 ```sh
 uv run python -m tern prog.tern                  # interpret
-uv run python -m tern.compiler prog.tern --run   # compile to ARM64 and run
-uv run python -m tern.ternc prog.tern --run      # the same with ternc, the compiler written in tern (built and
-                                                 # cached in build/ternc per checkout; -o, -S, -c; docs/ternc.md)
+uv run python -m tern.compiler prog.tern --run   # compile to ARM64 and run: with ternc (the compiler written in
+                                                 # tern) on macOS arm64, as compiler.build() does; TERN_COMPILER=python
+                                                 # (and -g) use compiler.py, the reference (docs/ternc.md)
+uv run python -m tern.ternc prog.tern --run      # ternc itself (built once per source change into the main
+                                                 # checkout's build/ternc-cache, shared by worktrees; -o, -S, -c)
 uv run python -m tern.check prog.tern [--json]   # type-check with fix hints
 uv run pytest -q tests                           # tests; TERN_GC_STRESS=1 for the GC stress run;
                                                  # TERN_NO_GPU=1: off the GPU (no Metal, no MLX; tests needing them skip)
-uv run python scripts/check.py --no-history      # pre-merge check (a 5% GC-stress sample; --stress-all
-                                                 # for runtime / codegen changes; --quick while iterating;
-                                                 # --full-stress: GC-stress every test)
+uv run python scripts/check.py --no-history      # pre-merge check, tiered by what the branch changes: tern/
+                                                 # (or --full) runs everything (a 5% GC-stress sample;
+                                                 # --stress-all for runtime / codegen changes), other changes
+                                                 # only the tests they reach (scripts/affected.py --why);
+                                                 # --quick while iterating; --full-stress: GC-stress every test
 perl -e 'alarm 60; exec @ARGV' ./prog            # cap the run time of compiled programs
 ```
 
@@ -147,8 +155,9 @@ in `docs/LANGUAGE.md` first; the syntax is not Python's.
   5. Then merge the PR into `main` yourself (`gh pr merge --merge`). Never push to `main` directly,
      and don't merge with failures you caused.
 - In a worktree without `data/`: `ln -s /Volumes/PRO-G40/Code/ternary/data data` (don't commit).
-- Both `uv run pytest -q tests` and `TERN_GC_STRESS=1 uv run pytest -q tests` must pass.
+- For a change to `tern/` (check.py's full tier), both `uv run pytest -q tests` and `TERN_GC_STRESS=1 uv run
+  pytest -q tests` must pass; other changes need the tests check.py selects for them.
 - The interpreter defines semantics; the compiler must produce identical output (differential
-  tests). Language changes update `docs/LANGUAGE.md` (its examples are tests) and, for new
+  tests, compiled with ternc by default; `compiler.compile_source` stays compiler.py's: ternc is checked against it). Language changes update `docs/LANGUAGE.md` (its examples are tests) and, for new
   error messages, the hint table in `tern/diagnostics.py`.
 - The machine is shared (MLX training, other agents): cap long runs, expect noisy timings.

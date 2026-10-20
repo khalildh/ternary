@@ -933,9 +933,10 @@ def _int_forward(M, ids, layer, hook):
 
 
 @lru_cache(maxsize=8)
-def _rope_table(T, DH):
+def _rope_tables(T, DH, t0, L):
+    """(k's, q's) RoPE tables (IH.rope_tables: YaRN's for L over t0 when L > 0, a YaRN fine-tune's cfg.yarn)."""
     from tern import intref_hybrid as IH
-    return IH.rope_table(T, DH)
+    return IH.rope_tables(T, DH, t0, L)
 
 
 def _hybrid_forward(cfg, par, ids, layer, hook):
@@ -944,7 +945,8 @@ def _hybrid_forward(cfg, par, ids, layer, hook):
     from tern import intref_train as RT
     T = len(ids)
     c = IH.Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, 1, T, cfg.CQ, D0=cfg.D0)
-    table = _rope_table(T, c.DH)
+    L, t0 = getattr(cfg, "yarn", (0, 0))
+    table, tableq = _rope_tables(T, c.DH, t0, L)
 
     def W8(n):
         return IH.w8(par[n])
@@ -954,7 +956,7 @@ def _hybrid_forward(cfg, par, ids, layer, hook):
     for l in range(c.NL):
         hq, ha, _ = RT.inorm(x, par[f"{l}.ga"].reshape(-1), c.D0)
         qkv = IH.lin(hq, ha, W8(f"{l}.qkv"), par[f"{l}.qkv.e"], 20, IH.QKV_MAX)
-        q = IH.rope(qkv[:, :D], c, table)
+        q = IH.rope(qkv[:, :D], c, tableq)
         k = IH.kv_quant(IH.rope(qkv[:, D:2 * D], c, table), c)
         v = IH.kv_quant(qkv[:, 2 * D:], c)
         o8, ao = IH.quant(IH.attend(q, k, v, c))

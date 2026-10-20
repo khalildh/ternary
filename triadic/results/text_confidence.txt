@@ -1,0 +1,11 @@
+# triadic/text_dual_borrow.py --window 4 --fast-doc 3000, confidence-weighted votes (20k training tokens, 3 passes, frozen slow pair)
+
+fast in-context cube: documents of 3000 tokens; slow pair mixed at 0.5; mu chosen on wiki val per weighting; contexts already seen earlier in the same document: wiki val 0.17, wiki test 0.21, news 0.15
+| weighting | mu | wiki val: all / new to training / repeated in document / not repeated | wiki test: all / new to training / repeated in document / not repeated | news: all / new to training / repeated in document / not repeated |
+|---|---|---|---|---|
+| fixed | slow only | 0.119 / 0.102 / 0.086 / 0.126 | 0.150 / 0.136 / 0.163 / 0.147 | 0.090 / 0.086 / 0.056 / 0.096 |
+| fixed | 0.5 (chosen) | 0.133 / 0.117 / 0.190 / 0.122 | 0.185 / 0.175 / 0.329 / 0.146 | 0.108 / 0.106 / 0.222 / 0.089 |
+| peak | slow only | 0.123 / 0.106 / 0.093 / 0.129 | 0.152 / 0.138 / 0.165 / 0.149 | 0.094 / 0.091 / 0.059 / 0.100 |
+| peak | 0.25 (chosen) | 0.141 / 0.127 / 0.192 / 0.130 | 0.196 / 0.187 / 0.357 / 0.153 | 0.122 / 0.121 / 0.247 / 0.101 |
+| gap | slow only | 0.124 / 0.109 / 0.096 / 0.130 | 0.153 / 0.140 / 0.167 / 0.150 | 0.093 / 0.091 / 0.061 / 0.099 |
+| gap | 0.25 (chosen) | 0.142 / 0.130 / 0.192 / 0.132 | 0.199 / 0.189 / 0.375 / 0.152 | 0.121 / 0.120 / 0.257 / 0.098 |

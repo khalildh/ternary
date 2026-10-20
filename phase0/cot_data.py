@@ -8,7 +8,9 @@ mix tokenizer) and the answer after them:
 
 Traces write numbers one digit per token (" 3 4 7": the mix BPE merges digits unevenly, "936" -> "9" "36") and every
 step is a single-digit (or table) fact. Kinds: add, sub, mul (by one digit and by two digits: partial products),
-cmp, word (templated two-step word problems over add / sub / mul). The loss covers the assistant's reply (the trace
+cmp, word (templated two-step word problems over add / sub / mul). The spelled variant (problems(spell=True),
+`sample --spell`; phase0/pile_v5.py) first spells each operand's digits ("spell 347 -> 3 4 7"), and ends with a
+check step (the inverse operation) and the result's digits re-spelled before the answer. The loss covers the assistant's reply (the trace
 and the answer; phase0/sft_data.py chat_mask). `build` mixes the problems with replay documents of data/sft-mix
 (chat + pretraining text, their masks) and fresh pretraining documents, shuffled.
 
@@ -105,7 +107,8 @@ THINGS = ("apples", "books", "marbles", "stickers", "coins", "pencils", "cards",
 
 
 def word_problem(r):
-    """A templated two-step problem: start, change, then per-box multiply or a second change."""
+    """A templated two-step problem: start, change, then per-box multiply or a second change. Returns (question,
+    trace, answer, the numbers of the question, the check of the last step)."""
     n, t = r.choice(NAMES), r.choice(THINGS)
     a, b = r.randint(10, 99), r.randint(2, 60)
     form = r.randrange(3)
@@ -115,7 +118,7 @@ def word_problem(r):
         t1, s1 = add_trace(a, b)
         t2, s2 = mul1_trace(s1, k)
         trace = f"first {a} + {b} : {t1} . so {n} has {s1} . then {s1} * {k} : {t2}"
-        return q, trace, s2
+        return q, trace, s2, (a, b, k), f"{s2} / {k} = {s1}"
     if form == 1:
         a, b = max(a, b), min(a, b)
         c = r.randint(1, 40)
@@ -123,35 +126,46 @@ def word_problem(r):
         t1, s1 = sub_trace(a, b)
         t2, s2 = add_trace(s1, c)
         trace = f"first {a} - {b} : {t1} . so {s1} left . then {s1} + {c} : {t2}"
-        return q, trace, s2
+        return q, trace, s2, (a, b, c), f"{s2} - {c} = {s1}"
     k, m = r.randint(2, 9), r.randint(2, 9)
     per = r.randint(3, 30)
     q = f"There are {k} bags with {per} {t} in each, and {n} adds {m} more {t}. How many {t} are there in total?"
     t1, s1 = mul1_trace(per, k)
     t2, s2 = add_trace(s1, m)
     trace = f"first {per} * {k} : {t1} . so {s1} in the bags . then {s1} + {m} : {t2}"
-    return q, trace, s2
+    return q, trace, s2, (k, per, m), f"{s2} - {m} = {s1}"
 
 
-def problem(r, kind):
-    """(question, trace, answer text) for one problem of the kind."""
+def spelled(trace, operands, check, result):
+    """The spelled variant of a trace: each operand's digits first ("spell 347 -> 3 4 7"), then the trace, a check
+    step (the inverse operation) and the result's digits re-spelled before the answer."""
+    head = " . ".join(f"spell {x} -> {digits(x)}" for x in operands)
+    return f"{head} . {trace} . check : {check} . answer digits {digits(result)}"
+
+
+def problem(r, kind, spell=False):
+    """(question, trace, answer text) for one problem of the kind; spell=True: the spelled trace (spelled())."""
     if kind == "add":
         a, b = r.randint(10, 10 ** r.randint(2, 4) - 1), r.randint(10, 10 ** r.randint(2, 4) - 1)
         t, s = add_trace(a, b)
-        return r.choice(("What is {} + {}?", "Compute {} + {}.", "{} + {} = ?")).format(a, b), t, f"{a} + {b} = {s}."
-    if kind == "sub":
+        q, ans, ops, chk = (r.choice(("What is {} + {}?", "Compute {} + {}.", "{} + {} = ?")).format(a, b),
+                            f"{a} + {b} = {s}.", (a, b), f"{s} - {b} = {a}")
+    elif kind == "sub":
         a, b = sorted((r.randint(10, 9999), r.randint(10, 9999)), reverse=True)
         t, s = sub_trace(a, b)
-        return r.choice(("What is {} - {}?", "Compute {} - {}.")).format(a, b), t, f"{a} - {b} = {s}."
-    if kind == "mul1":
+        q, ans, ops, chk = (r.choice(("What is {} - {}?", "Compute {} - {}.")).format(a, b), f"{a} - {b} = {s}.",
+                            (a, b), f"{s} + {b} = {a}")
+    elif kind == "mul1":
         a, d = r.randint(10, 9999), r.randint(2, 9)
         t, s = mul1_trace(a, d)
-        return r.choice(("What is {} * {}?", "Compute {} times {}.")).format(a, d), t, f"{a} * {d} = {s}."
-    if kind == "mul2":
+        q, ans, ops, chk = (r.choice(("What is {} * {}?", "Compute {} times {}.")).format(a, d), f"{a} * {d} = {s}.",
+                            (a, d), f"{s} / {d} = {a}")
+    elif kind == "mul2":
         a, b = r.randint(10, 999), r.randint(11, 99)
         t, s = mul2_trace(a, b)
-        return r.choice(("What is {} * {}?", "Compute {} times {}.")).format(a, b), t, f"{a} * {b} = {s}."
-    if kind == "cmp":
+        q, ans, ops, chk = (r.choice(("What is {} * {}?", "Compute {} times {}.")).format(a, b), f"{a} * {b} = {s}.",
+                            (a, b), f"{s} / {b} = {a}")
+    elif kind == "cmp":
         a, b = r.randint(10, 99999), r.randint(10, 99999)
         if a == b:
             b += 1
@@ -161,10 +175,12 @@ def problem(r, kind):
         else:
             i = next(i for i in range(len(da)) if da[i] != db[i])
             t = f"same length . first different digit : {da[i]} vs {db[i]}"
-        big = max(a, b)
-        return f"Which is larger, {a} or {b}?", t, f"{big} is larger."
-    q, t, s = word_problem(r)
-    return q, t, f"The answer is {s}."
+        s = max(a, b)
+        q, ans, ops, chk = f"Which is larger, {a} or {b}?", f"{s} is larger.", (a, b), f"{s} > {min(a, b)}"
+    else:
+        q, t, s, ops, chk = word_problem(r)
+        ans = f"The answer is {s}."
+    return q, (spelled(t, ops, chk, s) if spell else t), ans
 
 
 def answer_number(text):
@@ -183,11 +199,11 @@ def conversation(q, trace, answer, think=True):
     return [("user", q), ("assistant", reply)]
 
 
-def problems(n, seed, kinds=KINDS, weights=WEIGHTS):
+def problems(n, seed, kinds=KINDS, weights=WEIGHTS, spell=False):
     r = random.Random(seed)
     for _ in range(n):
         kind = r.choices(kinds, weights)[0]
-        yield (kind,) + problem(r, kind)
+        yield (kind,) + problem(r, kind, spell)
 
 
 def encode_conv(tok, turns):
@@ -282,6 +298,7 @@ def main(argv=None):
     s = sub.add_parser("sample")
     s.add_argument("--n", type=int, default=5)
     s.add_argument("--seed", type=int, default=0)
+    s.add_argument("--spell", action="store_true", help="the spelled variant (operand digits, check step)")
     b = sub.add_parser("build")
     b.add_argument("--out", default=str(DATA / "cot-mix"))
     b.add_argument("--problems", type=int, default=300000)
@@ -297,7 +314,7 @@ def main(argv=None):
     e.add_argument("--out")
     a = ap.parse_args(argv)
     if a.cmd == "sample":
-        for kind, q, t, ans in problems(a.n, a.seed):
+        for kind, q, t, ans in problems(a.n, a.seed, spell=a.spell):
             print(f"[{kind}] {q}\n  {THINK} {t} {UNTHINK} {ans}\n")
     elif a.cmd == "build":
         build(a)

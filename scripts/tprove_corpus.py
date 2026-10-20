@@ -2,7 +2,7 @@
 check_program) against tern/prove.py's check_theorems (docs/selfhost.md, "Theorems").
 
     uv run python scripts/tprove_corpus.py                  # build tern/tc natively, then compare
-    uv run python scripts/tprove_corpus.py --exe build/ternc/bin/ternc -v
+    uv run python scripts/tprove_corpus.py --exe "$(uv run python -m tern.ternc --path)" -v
 
 Inputs: every program tests/test_prove.py parses that has a theorem (collected by running those tests with the
 parser hooked, so the programs they build by concatenation are included), the ```tern blocks of docs/LANGUAGE.md
