@@ -182,10 +182,11 @@ class FloatHybrid:
 
 # ------------------------------------------------------------------ the integer side
 
-def apply_delta(par, deltas, rescale=True):
+def apply_delta(par, deltas, rescale=True, headroom=1.0):
     """A copy of par with the float deltas {l: dC (D, F^2)} written into the cubes' int16 masters (see the module
     docstring). Returns (par', stats): stats per layer = rows rescaled, int8 weights changed. rescale=False clips
-    the masters instead (as quantized_cube, which the grad method optimizes through)."""
+    the masters instead (as quantized_cube, which the grad method optimizes through). headroom < 1: a rescaled row's
+    largest master is headroom * 32512 (else exactly the bound, so that the next write to the row rescales it again)."""
     out = dict(par)
     stats = {}
     for l, d in deltas.items():
@@ -195,7 +196,7 @@ def apply_delta(par, deltas, rescale=True):
         w = P * e[:, None] / 2.0**40 + np.asarray(d, np.float64)    # the new real master
         e2 = e.copy()
         big = (np.abs(w).max(axis=1) / (e / 2.0**40) > H.QMAX16) & rescale
-        e2[big] = np.ceil(np.abs(w[big]).max(axis=1) / H.QMAX16 * 2.0**40)
+        e2[big] = np.ceil(np.abs(w[big]).max(axis=1) / (H.QMAX16 * headroom) * 2.0**40)
         assert (e2 < H.E_MAX).all(), "row scale out of range"
         Pn = P + np.asarray(d, np.float64) * 2.0**40 / e[:, None]
         Pn[big] = w[big] * 2.0**40 / e2[big, None]
@@ -215,10 +216,11 @@ def save_checkpoint(src, dst, par, layers):
     for f in ("cfg.npy", "tokenizer.json", "sched.npy"):
         if (src.parent / f).exists():
             shutil.copy(src.parent / f, dst.parent / f)
+    from .delta import write_like                  # src's .npy headers: an unedited array stays byte-identical
     for l in layers:
         n = f"{l}.C"
-        np.save(dst / f"{n}.npy", np.ascontiguousarray(par[n], dtype=np.int16))      # C order: tern's loader
-        np.save(dst / f"{n}.e.npy", np.ascontiguousarray(par[n + ".e"], dtype=I64))
+        write_like(src / f"{n}.npy", dst / f"{n}.npy", np.ascontiguousarray(par[n], dtype=np.int16))  # C order
+        write_like(src / f"{n}.e.npy", dst / f"{n}.e.npy", np.ascontiguousarray(par[n + ".e"], dtype=I64))
     return dst
 
 
