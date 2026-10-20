@@ -543,7 +543,71 @@ in every row below; trit q changes the text, as quantized queries do.
 So with `qk=mma` (the default) prefill is 9x faster at 1900 tokens, 7x at 3900 and 5x at 8000. Generation with int32 q is
 unchanged (the same step kernels). Past ~4000 positions the prefill's attention dominates (at 8000 tokens ≈ 2.7 of the
 3.5 s), in `pf_sm` / `pf_pv` and the score buffer's traffic more than in the scores. Next: P·v̂ on the matrix units
-(`attn_v`'s 11-bit pieces of p s'), or a fused softmax that doesn't store the scores.
+(`attn_v`'s 11-bit pieces of p s'), or a fused softmax that doesn't store the scores (both: "Recomputed attention"
+below).
+
+**Recomputed attention** (`attn=recompute`; `Dec.new_opts(..., [yarn, qlevels, N, 1])`; default `attn=stored`, the
+kernels above). The batched prefill's chunks of 8 positions or more never store the scores: after `pf_rope`, three
+passes over the keys each recompute S = rshr((n_q · n_j) s_q s_j isq, 23) on the matrix units (`pf_qk`, `pf_scm`'s
+tiles of 32 queries × 32 keys, threadgroups per key chunk of 256 × query block of 32 × row and head; in `pf_rcs` the
+block's q pieces stay in threadgroup memory for DH ≤ 128, and every tile's matrix sums are flushed once, DH ≤ 256
+terms of |piece| ≤ 2048 times |level| ≤ 13 staying below 2^24):
+- `pf_rcs` mode 0: each query's maximum over the chunk into MB;
+- `pf_rcs` mode 1: m = the maximum over MB's chunks, the chunk's Σ iexp(S − m) into SC;
+- `pf_rcv`: Ss = the sum over SC's chunks, p_j s'_j = ((iexp(S_j − m) << 15) + (Ss >> 1)) // Ss · s'_j for the tile
+  into threadgroup memory (p as int32, the exact quotient from a float reciprocal of Ss, corrected), then P·v̂ on the
+  matrix units (`attn_v`'s scheme with float32 operands: p s' in the w-bit pieces its largest value needs, w = 19 −
+  bitlen(KVQ), 16 at KVQ 4, so that 32 terms times the levels n'_j, the other operand, stay ≤ 2^24; one 8 × 8
+  accumulator per block of 8 elements, flushed into int64 per piece) into the chunk's partial sums PART (int64);
+- `pf_out` as before (the chunks' sum, rshr 11, the counted clamp).
+
+Exactness: m is a maximum and Ss and Σ (p_j s'_j) n'_j are sums of integers, all independent of the order and of the
+grouping into chunks, and each pass computes the same S_j (the same integer expression), so the logits and the cache
+are the stored kernels' (and the step-by-step decoder's) bit for bit. The spec is `tern/intref_hybrid.py`
+`attend_3pass` (the three passes over blocks of keys), equal to `probs` / `attend` (`tests/test_attn_recompute.py`:
+random rows of any block size, int32 and quantized q, and every layer of a forward of step_268556 over 300 valid.bin
+tokens). Compiled (`tests/test_hybrid_decode.py` `test_recomputed_prefill`): the last logits and the whole cache ==
+the reference decoder's for 40-1100 positions, 1 / 6 / 33 rows, int32 q and qlevels 1 / 4, chunks below 8 positions
+(the stored kernels) mixed in, past the split threshold, and pf_rcv's elements in blocks (`rcw=8`); in the
+interpreter's simulation (races, the matrix units' exactness) up to two key chunks. By hand on step_268556: the
+dump (last logits and all 12 layers' cache) of `attn=recompute` == `attn=stored` at 300 and 1300 positions, int32 q
+and two-trit q. Memory: no score buffer (8 H R C Tmax bytes: 68 MB at C = 128, Tmax 8192), SC (8 H R C Tmax / 256).
+
+Speed on step_268556 (as the table above: one row, greedy, 128 new tokens, valid.bin from 777777, prompt time,
+three runs each, every run with no other GPU job logged; the generated text is the same for both, and generation
+uses the step kernels, unchanged):
+
+| prompt (tmax) | int32 q: stored | recompute | two-trit q: stored | recompute |
+|---|---|---|---|---|
+| 1900 (2028) | 410 ms | 402-410 ms | 403-412 ms | 393-394 ms |
+| 3900 (4028) | 1146-1150 ms | 1102-1119 ms | 1149-1170 ms | 1039-1050 ms |
+| 8000 (8192) | 3732-3765 ms | 3457-3465 ms (−8 %) | 3684-3708 ms | 3187-3195 ms (−14 %) |
+
+Where the time goes at 8000 tokens (the attention dispatches skipped as a measurement: everything else ≈ 0.98 s):
+the stored attention ≈ 2.75 s, of which `pf_pv` (int64 P·v̂ on the ALUs) ≈ 2.2 s; the recomputed ≈ 2.5 s (int32 q) /
+2.2 s (two-trit q): each score pass (`pf_rcs`) ≈ 0.4 s, `pf_rcv` ≈ 1.6 s (its P·v̂ products were ≈ 1.3 s with
+11-bit half pieces and 16 accumulators per thread; one accumulator and float32 pieces took ≈ 0.5 s off). Trit q halves the score passes' matrix work
+(one half piece instead of two), so the recomputation gains most with it. The score buffer's traffic itself was not
+the bottleneck (writing and reading 8 bytes per score is ~0.3 s at 8000 tokens); the gain is P·v̂ on the matrix
+units, paid for by two more score passes. Not done: larger tiles per simdgroup (the score passes run at ~25 % of the
+matrix units' rate: 4 loads per 4-8 products), which would make the recomputation clearly cheaper than storing.
+
+Decode past 1024 positions (`attn_split`) keeps its stored scores: a step's scores are 8 bytes per head and position
+(4 MB per layer at 8192 positions, ~2 % of a step), while recomputing them means reading the cache's keys (DH bytes
+per head and position, 12x the scores) twice more per layer, so the split step would get slower.
+
+Training (estimate, not implemented): the trainer's forward stores per layer P (int32, B H T T, for the backward) and
+shares S (int64), DPS (int32) and DS (int64) of B H T T across layers. At d768 L12 H8, B 4, T 1024 that is 134 MB
+of P per layer (1.6 GB for 12) plus 0.67 GB of scratch, and per step ~28 GB of traffic over them (S, P written and read
+in the forward; P read three times, DPS and DS written and read in the backward), ~0.1 s of a ~1 s step at the
+GPU's ~270 GB/s. A recomputing version keeps only m and Ss per row (512 KB per layer): the backward recomputes S
+and p by tiles, needs rd = Σ_j p_j dP_j per row first (a pass recomputing S, p and dP = dO·v̂), then dS by tiles
+into dQ (by rows) and into dK, dV (by columns: a second traversal, the int32 atomics can't hold the int64 sums),
+so three to four recomputations of S and two of dP per step: at T = 1024 it saves ~2.3 GB and at most ~10 % of the
+step, likely less after the extra matrix work. At T = 4096 (the same tokens per step, B = 1) P alone is 537 MB per
+layer (6.4 GB) and the scratch 2.7 GB, ~9 GB with ~110 GB of traffic per step (~0.4 s), and at B = 4 36 GB, which
+doesn't fit the machine's 24 GB: there the recomputation is what makes the length trainable at all (the forward's
+bounds hold: dK^ ≤ 2^59 at T = 4096 and DH 96; `Cfg`'s T ≤ 1024 assert would move).
 
 **KV cache per token** (all 4 layers, one sequence; the 10M checkpoints are KVQ 1; with KVQ 4 the int8 storage is
 the same and packed levels take 4 bits):
