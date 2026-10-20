@@ -381,6 +381,27 @@ the STE-trained trit head by 0.03 bits per byte on both seeds (four times the se
 float head's number (1.803 vs 1.800). On this head, storing trits plus a one-float accumulator costs nothing
 against the BitNet recipe. Not run yet: `ternlf:45`, the `frac` accumulator, and other γ.
 
+### The latent-free trit embedding (`--emb ternlf:R`), and both tables as trits
+
+The input side with a **learned** latent-free trit code (V x R int8 trits, a scale, a learned R x D matrix; the
+same rule as the head's, `--emb ternlf:R`), every run with a separate float output table (`--head full`); and the
+fully-trit vocabulary interface (trit embedding and trit head). Same setup (D = 128, V = 4096, 6 M bytes, 721
+steps):
+
+| input embedding | output head | seed 0 | seed 1 | mean | vs float tables |
+|---|---|---|---|---|---|
+| learned float table | float table (`full`) | 1.770 | 1.777 | **1.774** | |
+| `ternlf:128` | float table | 1.803 | 1.807 | 1.805 | +0.03 |
+| `ternlf:128` | `ternlf:128` | 1.841 | | 1.841 | +0.07 |
+| fixed `golay:4` (above) | float table | 1.911 | | 1.911 | +0.14 |
+
+The trit embedding moved 228k / 221k of its 524k trits (27% zeros, scale 0.28). So a learned trit code at the
+input costs 0.03 bits per byte against a float table (a fixed code cost 0.14), the trit head costs 0.03 against a
+*direct* float table (`full`, 1.770; the earlier "matches float" compared `ternlf:128` with the factored float
+head `lowrank:128`, 1.800, which is itself 0.03 behind the direct table), and both tables as trits cost 0.07, with
+seed spreads of 0.004-0.007. The whole vocabulary interface of the model can be learned trits for less than a tenth
+of a bit per byte at this scale.
+
 ### Porting the latent-free head to the model (`phase0/model.py`)
 
 The `ternlf:R` head and embedding are now options of the MLX model, so the comparison above can be run on the
