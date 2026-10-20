@@ -244,6 +244,18 @@ fn embed_object(argv: list[str], here: str) -> int {
     return 0
 }
 
+# an object's name in the archive: its file's, without the hash compiler.runtime_object's cache adds (rt-<hash>.o)
+fn member_name(path: str) -> str {
+    let parts = split(path, "/")
+    let name = parts[len(parts) - 1]
+    let dash = -1
+    for i in 0..len(name) {
+        if name[i] == 45 { dash = i }
+    }
+    if dash > 0 && ends_with(name, ".o") && len(name) - dash - 3 >= 8 { return substr(name, 0, dash) + ".o" }
+    return name
+}
+
 fn rt_lib(argv: list[str]) -> int {
     let names: list[str] = []
     let datas: list[ints] = []
@@ -264,8 +276,7 @@ fn rt_lib(argv: list[str]) -> int {
         } else {
             match try_read_bytes(a) {
                 Ok(d) => {
-                    let parts = split(a, "/")
-                    push(names, parts[len(parts) - 1])
+                    push(names, member_name(a))
                     push(datas, d)
                 }
                 Err(e) => { return die(e) }
@@ -330,6 +341,8 @@ fn main(argv: list[str]) -> int {
         } else if a == "--sdk" && has_next {
             sdk = argv[k + 1]
             k = k + 1
+        } else if a == "-g" {
+            return die("-g: ternc's linker writes no debug map for dsymutil; use python -m tern.compiler -g")
         } else if starts_with(a, "-") || file != "" {
             diag.eprint(USAGE)
             return die("unexpected argument " + a)
