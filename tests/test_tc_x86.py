@@ -20,10 +20,10 @@ from tern.x86 import to_x86
 
 ROOT = Path(__file__).resolve().parent.parent
 CORPUS = ROOT / "tests" / "tc_corpus"
-# floats, closures, calls with many arguments, parallel loops (CPU and GPU), data, maps, strings, tasks,
+# floats, closures, calls with many arguments, parallel loops (CPU and GPU), data, maps, strings, tasks, a big frame,
 # and the BitLinear matvec (examples/bitlinear.tern: the NEON kernel dropped)
 PROGRAMS = [CORPUS / f"{n}.tern" for n in ("floats", "closures", "closures2", "functions", "parallel", "gpu_parallel",
-                                           "ints", "control", "data", "strings", "tasks", "sums", "extern")]
+                                           "ints", "control", "data", "strings", "tasks", "sums", "extern", "big_frame")]
 PROGRAMS += [ROOT / "examples" / "bitlinear.tern"]
 
 
