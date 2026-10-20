@@ -17,6 +17,7 @@
 import hybrid_int_model as HM
 import hybrid_model as FM
 import int_params as IP
+import trit_update as U
 
 extern {
     fn mkdir(path: str, mode: int32) -> int32       # libc (an existing directory: -1, ignored)
@@ -64,6 +65,109 @@ fn pad5(n) {
     return s
 }
 
+# a state directory's cfg.npy: its own (a merge's output) or its run's (RUN/step_NNNNN -> RUN/cfg.npy)
+fn cfg_path(dir) {
+    if file_exists(dir + "/cfg.npy") { return dir + "/cfg.npy" }
+    let i = len(dir) - 1
+    while i > 0 & dir[i] != 47 { i = i - 1 }                    # the last '/'
+    return substr(dir, 0, i) + "/cfg.npy"
+}
+
+fn if_str(c: logic, a: str, b: str) -> str {
+    if c { return a }
+    return b
+}
+
+# ---------------------------------------------------------------- trit E and distillation (docs/integer_hybrid.md
+# "Trit E and distillation")
+#
+# etrit=1: the tied embedding / head E stays ternary (its int16 master t << 8, row scales e: real row = t e / 2^32, the
+# checkpoint format unchanged): E is stepped by the trit update (examples/trit_update.tern, accumulators at efrac=
+# fraction bits, default 5) on its clipped gradient, with gamma = egamma= (default 5e-4) and the pressure gain eta =
+# 2 egamma / etau= (tau default 0.05), both following the lr schedule (x lr / peak lr), instead of the srm rule; its
+# row scales stay frozen unless elr= (a relative step per update, e.g. 1e-4: e -= sign(dL/de) e elr, scheduled). An E
+# that is not ternary is ternarized first (HM.ternarize_mat: |w| > 0.7 mean |w| per row, least-squares row scales;
+# scripts/trit_e_ckpt.py makes such checkpoints, or imports trits and scales). The update's state is saved with the
+# checkpoints (E.tacc.npy, E.tst.npy, E.tr2hi / tr2lo.npy) and resumed.
+# teacher=STATE: distillation: the loss is KL(teacher || student) of the next-token distributions (the teacher: a
+# checkpoint of the same model shape, run forward-only on the same windows) instead of the cross-entropy; the train
+# lines report the KL, the val lines the cross-entropy as always.
+let ETRIT = opt("etrit", "0") == "1"
+let TEACHER = opt("teacher", "")
+fn qround(x) { return int(floor(x + 0.5)) }
+fn etrit_files() -> list[str] { return [".tacc.npy", ".tst.npy", ".tr2hi.npy", ".tr2lo.npy"] }
+
+# turn trit E on for P (lr: the peak lr, Q32): E ternarized if it is not ternary; the update's state from dir's
+# E.tacc.npy ... when dir != "" has them (a resume), else fresh
+fn setup_etrit(c: HM.Cfg, P: HM.Params, seed, lr, dir) {
+    if -ETRIT { return () }
+    let k = HM.rseed(seed, 0)
+    if -HM.is_trit_mat(P.mats[0]) {
+        P.mats[0] = HM.ternarize_mat(P.mats[0], k)
+        print("etrit: E ternarized (|w| > 0.7 mean |w| per row, least-squares row scales)")
+    }
+    let g = parse_float(opt("egamma", "0.0005"))
+    let tau = parse_float(opt("etau", "0.05"))
+    let frac = parse_int(opt("efrac", "5"))
+    let eta = qround(g * 2.0 / tau * 65536.0)
+    let gamma = qround(g * 65536.0)
+    let escale = qround(parse_float(opt("elr", "0")) * 16777216.0)
+    let st = U.state_frac(cast(P.mats[0].W, "ptrit"), k, frac)
+    if dir != "" & file_exists(dir + "/E.tacc.npy") {
+        let p = dir + "/E"
+        assign(st.acc[0], load_tensor(p + ".tacc.npy", "int8", 2))
+        let v = to_ints(load_tensor(p + ".tst.npy", "int64", 1))
+        if v[6] != frac { panic(format("etrit: {} has accumulators of {} fraction bits, efrac={}", dir, v[6], frac)) }
+        let hi = cast(load_tensor(p + ".tr2hi.npy", "int64", 1), "int128")
+        let lo = cast(load_tensor(p + ".tr2lo.npy", "int64", 1), "int128")
+        let r2 = st.r2
+        r2[0] = hi * 4611686018427387904 + lo
+        let ss = st.s
+        for i in 0..5 { ss[i] = v[i] }
+        ss[U.S_C] = v[5]
+        print(format("etrit: the trit update's state of {} (step {})", dir, v[0]))
+    }
+    HM.set_etrit(P, st, eta, gamma, escale, lr)
+    let nz = tsum(tsum(cast(ne(P.mats[0].W, 0), "int64")))
+    print(format("etrit: E ternary ({} of {} nonzero), trit update eta {} gamma {} (Q16) frac {}, row scales {}", nz,
+                 c.V * c.D, eta, gamma, frac, if_str(escale > 0, format("elr {} (Q24)", escale), "frozen")))
+}
+
+fn save_etrit(dir) {
+    if -HM.etrit() { return () }
+    let st = HM.ETS[0]
+    let p = dir + "/E"
+    save_tensor(p + ".tacc.npy", st.acc[0])
+    let v = zeros("int64", [7])
+    for i in 0..5 { v[i] = st.s[i] }
+    v[5] = st.s[U.S_C]
+    v[6] = st.s[U.S_F]
+    save_tensor(p + ".tst.npy", v)
+    let hi = floordiv(st.r2[0], 4611686018427387904)
+    save_tensor(p + ".tr2hi.npy", cast(hi, "int64"))
+    save_tensor(p + ".tr2lo.npy", cast(st.r2[0] - hi * 4611686018427387904, "int64"))
+}
+
+# the teacher (teacher=STATE): its parameters and a forward-only context (TX, TP: empty without)
+let TX: list[HM.Ctx] = []
+let TP: list[HM.Params] = []
+fn setup_teacher(c: HM.Cfg, seed) {
+    if TEACHER == "" { return () }
+    let tc = HM.cfg_of(load_tensor(cfg_path(TEACHER), "int64", 1))
+    let a = to_ints(HM.cfg_vec(tc))
+    let b = to_ints(HM.cfg_vec(c))
+    let same = len(a) == len(b)
+    if same {
+        for i in 0..len(a) {
+            if i != 6 & i != 7 & a[i] != b[i] { same = false }      # (the batch shape may differ)
+        }
+    }
+    if -same { panic(format("teacher={}: cfg {} does not match the model's {}", TEACHER, a, b)) }
+    push(TP, load_params(c, TEACHER, seed, false))
+    push(TX, HM.teacher_ctx(c, GPU))
+    print(format("distillation: KL(teacher || student), teacher {}", TEACHER))
+}
+
 # ---------------------------------------------------------------- state files
 
 fn mat_name(c: HM.Cfg, i) { return HM.mat_name(c, i) }
@@ -99,6 +203,7 @@ fn save_state(c: HM.Cfg, X: HM.Ctx, P: HM.Params, dir) {
         save_tensor(p + ".m.npy", m.M)
         save_rule(p, m.st)
     }
+    save_etrit(dir)
     for i in 0..len(P.gains) {
         let g = P.gains[i]
         let p = dir + "/" + gain_name(c, i)
@@ -157,6 +262,7 @@ fn remove_state(c: HM.Cfg, dir) {
         let p = dir + "/" + mat_name(c, i)
         for suf in [".npy", ".e.npy", ".m.npy", ".r2hi.npy", ".r2lo.npy", ".ct.npy"] { remove(p + suf) }
     }
+    for suf in etrit_files() { remove(dir + "/E" + suf) }
     for i in 0..2 * c.NL + 1 {
         let p = dir + "/" + gain_name(c, i)
         for suf in [".npy", ".m.npy", ".r2hi.npy", ".r2lo.npy", ".ct.npy"] { remove(p + suf) }
@@ -201,7 +307,7 @@ fn set_gains(c: HM.Cfg, P: HM.Params, spec, seed) {
 # returns [loss sum Q16, gmul, clips]
 fn step_begin(X: HM.Ctx, P: HM.Params, Bw: HM.Bwd, tok, tgt, t, seed, lr) {
     gpu_batch_begin()
-    HM.forward(X, P, tok, tgt)
+    if len(TX) > 0 { HM.forward_kd(X, P, TX[0], TP[0], tok, tgt) } else { HM.forward(X, P, tok, tgt) }
     HM.backward(X, P, Bw, tok, t, seed)
     HM.update_queue(X, P, lr, CLIP)
 }
@@ -331,8 +437,10 @@ if mode == "steps" {
     let P = HM.from_float(c, load_tensor(dir + "/params.npy", "float32", 1), seed)
     set_freeze(c)
     set_gains(c, P, opt("set_gain", ""), seed)
+    setup_etrit(c, P, seed, lr, "")
     let X = HM.with_gain_wd(HM.ctx(c, GPU), parse_int(opt("gain_wd", "0")))
     let Bw = HM.bwd_bufs(X)
+    setup_teacher(c, seed)
     let toks = load_tensor(dir + "/tok.npy", "int64", 2)
     let tgts = load_tensor(dir + "/tgt.npy", "int64", 2)
     let im8 = zeros("int8", [0, 0, 0])
@@ -355,14 +463,6 @@ if mode == "steps" {
     save_state(c, X, P, dir + "/" + opt("out", "tern"))
 }
 
-# a state directory's cfg.npy: its own (a merge's output) or its run's (RUN/step_NNNNN -> RUN/cfg.npy)
-fn cfg_path(dir) {
-    if file_exists(dir + "/cfg.npy") { return dir + "/cfg.npy" }
-    let i = len(dir) - 1
-    while i > 0 & dir[i] != 47 { i = i - 1 }                    # the last '/'
-    return substr(dir, 0, i) + "/cfg.npy"
-}
-
 # ---------------------------------------------------------------- loss masks (SFT)
 
 # A data dir may hold DIR/train.mask.bin / DIR/valid.mask.bin next to train.bin / valid.bin: one byte per token,
@@ -374,10 +474,6 @@ fn mask_of(path) {
     if -file_exists(m) { return "" }
     if file_size(m) != u16_len(path) { panic(format("{}: {} bytes, {} tokens in {}", m, file_size(m), u16_len(path), path)) }
     return m
-}
-fn if_str(c: logic, a: str, b: str) -> str {
-    if c { return a }
-    return b
 }
 
 # the B windows of T + 1 tokens at st[b] of path into tok (inputs) and tgt (targets, -1 where mpath's mask is 0):
@@ -666,6 +762,8 @@ fn train(run) {
         write_file(run + "/log.txt", "")
     }
     set_gains(c, P, opt("set_gain", ""), seed)
+    setup_etrit(c, P, seed, lr, src)
+    setup_teacher(c, seed)
     let sname = "cos"
     if len(sc) > 0 { sname = format("wsd (decay over the last {} steps)", sc[4]) }
     print(format("hybrid (integer): {} steps x {} tokens, warmup {}, lr {} (Q32), {}, gain decay {}, checkpoints every {} steps, {}",

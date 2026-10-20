@@ -1,0 +1,220 @@
+"""Trit E and distillation in the integer hybrid trainer (docs/integer_hybrid.md "Trit E and distillation"): with
+etrit=1 the tied embedding / head E stays ternary (master t << 8, row scales e) and is stepped by the trit update
+(tern/intref_update.py, accumulators at 5 fraction bits) instead of srm; teacher=STATE makes the loss KL(teacher ||
+student). The reference (tern/intref_hybrid.py Trainer(etrit=1, teacher=...)) == the interpreter's tensor code ==
+compiled CPU == GPU bit for bit (losses, every parameter, E's trit accumulators and statistics); E stays in {-1, 0, 1};
+the default path is unchanged; KL of a model against itself is ~0; scripts/trit_e_ckpt.py round-trips."""
+
+import subprocess
+import sys
+
+import numpy as np
+import pytest
+
+from tern import intref_hybrid as IH
+from tern.compiler import build
+
+from test_hybrid_int import PROG, ROOT, check_state, lines_of, make_dir, needs_metal, on_metal, run
+
+OPTS = dict(eeta=20000, egamma=2000, escale=1 << 14)        # (large: trits move within 3 steps)
+ARGS = ["etrit=1", "egamma=0.030517578125", "etau=0.2", "elr=0.0009765625"]   # the same in the trainer's units
+
+
+def opt_args(teacher=None):
+    return ARGS + ([f"teacher={teacher}"] if teacher else [])
+
+
+def write_state(par, d):
+    """A parameter dict of the reference as a state dir (the trainer's load_params layout)."""
+    d.mkdir(parents=True, exist_ok=True)
+    for k, v in par.items():
+        if k.endswith(".e"):
+            np.save(d / f"{k}.npy", np.asarray(v, np.int64))
+        elif np.asarray(v).ndim == 2:
+            np.save(d / f"{k}.npy", np.ascontiguousarray(v, np.int16))
+        else:
+            np.save(d / f"{k}.npy", np.asarray(v, np.int64))
+    return d
+
+
+def reference(d, steps, total, warmup, teacher=False, etrit=True):
+    cfg = IH.Cfg.load(d)
+    par = IH.from_float(cfg, np.load(d / "params.npy"))
+    tpar = dict(par)
+    if etrit:
+        par["E"], par["E.e"] = IH.ternarize_rows(par["E"], par["E.e"])
+    kw = dict(OPTS, etrit=1) if etrit else {}
+    tr = IH.Trainer(cfg, par, seed=0, steps=total, warmup=warmup, teacher=tpar if teacher else None, **kw)
+    toks, tgts = np.load(d / "tok.npy"), np.load(d / "tgt.npy")
+    lines = []
+    for s in range(steps):
+        i = tr.step(toks[s % len(toks)], tgts[s % len(tgts)])
+        lines.append(f"step {s + 1} loss {i['loss']} sat {i['sat']} {i['sat_fwd']} {i['sat_g']} gmul {i['gmul']} "
+                     f"clips {i['clips']}")
+    return lines, tr.state(), tr, tpar
+
+
+def teacher_dir(d, tpar):
+    t = write_state(tpar, d / "teacher")
+    np.save(t / "cfg.npy", np.load(d / "cfg.npy"))
+    return t
+
+
+# ---------------------------------------------------------------- the spec
+
+def test_spec_etrit_stays_ternary(tmp_path):
+    d = make_dir(tmp_path / "m", seed=3)
+    lines, st, tr, _ = reference(d, 3, 10, 2)
+    assert set(np.unique(st["E"])) <= {-256, 0, 256}
+    assert tr.tst.flips > 0 and st["E.tst"][0] == 3
+    assert np.abs(st["E.tacc"]).max() <= 127
+    e0 = IH.ternarize_rows(*[IH.from_float(IH.Cfg.load(d), np.load(d / "params.npy"))[k] for k in ("E", "E.e")])[1]
+    assert not np.array_equal(st["E.e"], e0)                  # (escale > 0: the row scales moved)
+    cfg = IH.Cfg.load(d)
+    par = IH.from_float(cfg, np.load(d / "params.npy"))
+    par["E"], par["E.e"] = IH.ternarize_rows(par["E"], par["E.e"])
+    t2 = IH.Trainer(cfg, par, steps=10, warmup=2, etrit=1, eeta=20000, egamma=2000)     # (frozen scales)
+    for s in range(2):
+        t2.step(np.load(d / "tok.npy")[s], np.load(d / "tgt.npy")[s])
+    assert np.array_equal(t2.state()["E.e"], par["E.e"])
+
+
+def test_spec_kl():
+    rng = np.random.default_rng(0)
+    lg = rng.integers(-5 << 16, 5 << 16, (6, 50))
+    lv, dl = IH.kl_loss(lg, lg, np.arange(6))
+    assert (np.abs(lv) <= 2).all() and (dl == 0).all()        # KL(p || p) = 0 up to rounding
+    lt = lg + rng.integers(-1 << 16, 1 << 16, lg.shape)
+    lv, dl = IH.kl_loss(lg, lt, np.array([0, 1, -1, 3, 4, 5]))
+    assert (lv[[0, 1, 3, 4, 5]] > 0).all() and lv[2] == 0 and (dl[2] == 0).all()
+    # against float: KL in nats
+    def sm(x):
+        x = x / 65536.0
+        x = np.exp(x - x.max(-1, keepdims=True))
+        return x / x.sum(-1, keepdims=True)
+    ps, pt = sm(lg), sm(lt)
+    kl = (pt * np.log(pt / ps)).sum(-1)
+    assert np.allclose(lv[[0, 1, 3, 4, 5]] / 65536.0, kl[[0, 1, 3, 4, 5]], atol=2e-3)
+    assert np.allclose(dl[0] / 2.0**24, ps[0] - pt[0], atol=1e-4)
+
+
+def test_ternarize_rows():
+    rng = np.random.default_rng(1)
+    w = rng.normal(0, 0.05, (40, 64))
+    P, e = IH.quantize_rows(w)
+    T, e2 = IH.ternarize_rows(P, e)
+    t = T >> 8
+    assert IH.is_trit_master(T) and set(np.unique(t)) <= {-1, 0, 1}
+    W8 = IH.w8(P)
+    m = np.abs(W8).mean(axis=1, keepdims=True)
+    assert np.array_equal(t, np.sign(W8) * (np.abs(W8) > 0.7 * m))
+    real = W8 * e[:, None] / 2.0**32
+    s = (np.abs(real) * (t != 0)).sum(1) / (t != 0).sum(1)
+    assert np.allclose(e2 / 2.0**32, s, rtol=1e-6)
+
+
+# ---------------------------------------------------------------- the trainer's paths
+
+@pytest.mark.parametrize("teacher", [False, True])
+def test_interpreter_matches_reference(tmp_path, teacher):
+    """The tensor code in the interpreter (TERN_DEVICE=cpu) == the reference: 3 steps of a 10-step schedule."""
+    d = make_dir(tmp_path / "m", seed=4)
+    lines, state, _, tpar = reference(d, 3, 10, 2, teacher=teacher)
+    t = teacher_dir(d, tpar) if teacher else None
+    out = run([sys.executable, "-m", "tern", str(PROG), "steps", str(d), "3", "10", "2", "0", str(IH.LR),
+               *opt_args(t)], {"TERN_DEVICE": "cpu"})
+    assert lines_of(out) == lines
+    check_state(state, d / "tern")
+    assert set(np.unique(np.load(d / "tern" / "E.npy"))) <= {-256, 0, 256}
+
+
+@pytest.fixture(scope="module")
+def exe(tmp_path_factory):
+    if not on_metal:
+        pytest.skip("needs clang and Metal on Apple Silicon")
+    p = tmp_path_factory.mktemp("bin") / "hybrid_int_train"
+    build(PROG.read_text(), p, PROG)
+    return p
+
+
+CAP = ["perl", "-e", "alarm 300; exec @ARGV"]
+
+
+@needs_metal
+@pytest.mark.parametrize("device", ["cpu", "gpu"])
+@pytest.mark.parametrize("teacher", [False, True])
+def test_compiled_matches_reference(tmp_path, exe, device, teacher):
+    d = make_dir(tmp_path / "m", seed=5)
+    lines, state, _, tpar = reference(d, 4, 10, 2, teacher=teacher)
+    t = teacher_dir(d, tpar) if teacher else None
+    out = run(CAP + [str(exe), "steps", str(d), "4", "10", "2", "0", str(IH.LR), *opt_args(t)], {"TERN_DEVICE": device})
+    assert lines_of(out) == lines
+    check_state(state, d / "tern")
+
+
+@needs_metal
+def test_compiled_default_unchanged(tmp_path, exe):
+    """Without the options: the plain reference (no trit state written)."""
+    d = make_dir(tmp_path / "m", seed=6)
+    lines, state, _, _ = reference(d, 3, 10, 2, etrit=False)
+    out = run(CAP + [str(exe), "steps", str(d), "3", "10", "2"], {"TERN_DEVICE": "gpu"})
+    assert lines_of(out) == lines
+    check_state(state, d / "tern")
+    assert not (d / "tern" / "E.tacc.npy").exists()
+
+
+@needs_metal
+def test_train_resume_etrit(tmp_path, exe):
+    """train with etrit=1 and a teacher: a run stopped and resumed ends byte for byte as one that was not."""
+    rng = np.random.default_rng(0)
+    data = tmp_path / "data"
+    data.mkdir()
+    rng.integers(0, 70, 6000).astype(np.uint16).tofile(data / "train.bin")
+    rng.integers(0, 70, 2000).astype(np.uint16).tofile(data / "valid.bin")
+    base = tmp_path / "base"
+    opts = ["vocab=70", "dim=32", "layers=2", "heads=2", "ffn_dk=6", "batch=2", "seq=20", "eval_tokens=80",
+            f"data={data}"]
+    run(CAP + [str(exe), "train", str(base), *opts, "tokens=400"])
+    ck = base / "step_00010"
+    ft = ["from=" + str(ck), "tokens=480", "ckpt_every=6", "eval_tokens=80", f"data={data}", "batch=2", "seq=20",
+          *opt_args(ck)]
+    a, b = tmp_path / "a", tmp_path / "b"
+    out = run(CAP + [str(exe), "train", str(a), *ft])
+    assert "etrit: E ternarized" in out and "distillation" in out
+    run(CAP + [str(exe), "train", str(b), *ft, "stop=6"])
+    out = run(CAP + [str(exe), "train", str(b), *ft])
+    assert "resumed" in out and "trit update's state" in out
+    for f in sorted((a / "step_00012").iterdir()):
+        assert f.read_bytes() == (b / "step_00012" / f.name).read_bytes(), f.name
+    assert set(np.unique(np.load(a / "step_00012" / "E.npy"))) <= {-256, 0, 256}
+    st = np.load(a / "step_00012" / "E.tst.npy")
+    assert st[0] == 12 and st[1] > 0
+
+
+def test_trit_e_tool(tmp_path):
+    """scripts/trit_e_ckpt.py: ternarize (the reference's rule) or import trits / scales; the other files symlinked."""
+    d = make_dir(tmp_path / "m", seed=7)
+    cfg = IH.Cfg.load(d)
+    par = IH.from_float(cfg, np.load(d / "params.npy"))
+    run_dir = tmp_path / "run"
+    ck = write_state(par, run_dir / "step_00005")
+    np.save(run_dir / "cfg.npy", np.load(d / "cfg.npy"))
+    out = tmp_path / "tri"
+    subprocess.run([sys.executable, str(ROOT / "scripts" / "trit_e_ckpt.py"), str(ck), str(out)], check=True,
+                   cwd=ROOT, capture_output=True)
+    T, e = IH.ternarize_rows(par["E"], par["E.e"])
+    assert np.array_equal(np.load(out / "E.npy"), T) and np.load(out / "E.npy").dtype == np.int16
+    assert np.array_equal(np.load(out / "E.e.npy"), e)
+    assert (out / "0.qkv.npy").is_symlink() and np.array_equal(np.load(out / "cfg.npy"), np.load(d / "cfg.npy"))
+    # import: real row = t s
+    t = np.random.default_rng(2).integers(-1, 2, (cfg.V, cfg.D)).astype(np.int8)
+    s = np.random.default_rng(3).uniform(0.01, 0.04, (cfg.V, 1)).astype(np.float32)
+    np.save(tmp_path / "t.npy", t)
+    np.save(tmp_path / "s.npy", s)
+    out2 = tmp_path / "imp"
+    subprocess.run([sys.executable, str(ROOT / "scripts" / "trit_e_ckpt.py"), str(ck), str(out2), "--trits",
+                    str(tmp_path / "t.npy"), "--scales", str(tmp_path / "s.npy")], check=True, cwd=ROOT,
+                   capture_output=True)
+    E, ee = np.load(out2 / "E.npy"), np.load(out2 / "E.e.npy")
+    assert np.array_equal(E >> 8, t) and np.array_equal(ee, np.round(s[:, 0].astype(np.float64) * 2**32).astype(np.int64))
+    assert np.allclose(IH.real_mat({"E": E, "E.e": ee}, "E"), t * s, rtol=1e-6)
