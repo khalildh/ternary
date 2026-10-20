@@ -428,6 +428,7 @@ class HybridRefBackend:
         self.HD = HD
         self.cfg, self.par = HD.load_params(str(ckpt))
         self.thr = IH.load_thr(sparse, self.cfg) if sparse else None
+        self.yarn, self.yarn_t0 = HD.rope_of(str(ckpt))    # a YaRN fine-tune's tables (rope.npy), as hybrid_int_gen
         self.info = hybrid_info(str(ckpt))
 
     def generate(self, prompt, params: Params, cancel=None):
@@ -435,7 +436,7 @@ class HybridRefBackend:
         prompt = list(prompt)[max(0, len(prompt) - (T - 1)):]
         tq = HD.q16(f"{float(params.temp):.6f}")
         seed = hybrid_seed(params)
-        dec = HD.Decoder(self.cfg, self.par, thr=self.thr)
+        dec = HD.Decoder(self.cfg, self.par, thr=self.thr, yarn=self.yarn, yarn_t0=self.yarn_t0)
         t0 = time.perf_counter()
         for t in prompt:
             logits = dec.step([t])[0]

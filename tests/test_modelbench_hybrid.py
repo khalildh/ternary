@@ -210,3 +210,60 @@ def test_longctx(ckpt, tmp_path):
             assert np.allclose(c["series"][f"{key}.nll"], nll.mean(1), rtol=1e-12)
             assert math.isclose(m[f"{key}.delta"], nll[:, edges[-1][0]:].mean() - nll.mean(), rel_tol=1e-9,
                                 abs_tol=1e-12)
+
+
+@pytest.fixture(scope="module")
+def yarn_ckpt(tmp_path_factory):
+    """A YaRN fine-tune's checkpoint: the window T = 32 of a model trained on T0 = 16 (RUN/rope.npy = [16, 32], as
+    examples/hybrid_int_train.tern rope=yarn writes it)."""
+    d = make_ckpt(tmp_path_factory.mktemp("hyb_yarn") / "run")
+    np.save(d.parent / "rope.npy", np.array([16, 32], np.int64))
+    return d
+
+
+def test_yarn_checkpoint_scores_with_its_tables(yarn_ckpt, tmp_path):
+    """With rope.npy every scored forward uses YaRN's tables (L = 32 over T0 = 16): the suite's losses are the
+    training forward's with those tables (tern/intref_hybrid.py Trainer yarn=32 yarn_t0=16, whose logits equal the
+    decoder's bit for bit), not the plain table's; the suite's decoder agrees with its score bit for bit."""
+    assert HD.rope_of(yarn_ckpt) == (32, 16)
+    data = np.random.default_rng(4).integers(0, 70, (3, 25))
+    np.save(tmp_path / "d.npy", data)
+    out = tmp_path / "r.jsonl"
+    tern(yarn_ckpt, "--data", tmp_path / "d.npy", "--tokenizer", "none", "--seqs", 3, "--len", 24,
+         "--only", "lm,consistency", "--out", out)
+    (rec,) = records(out)
+    cfg, par = HD.load_params(str(yarn_ckpt))
+    assert cfg.yarn == (32, 16)
+    yarn = [HD.train_logits(cfg, par, row[:-1], yarn=32, yarn_t0=16) for row in data]
+    plain = [HD.train_logits(cfg, par, row[:-1], yarn=0) for row in data]
+    for lg, row in zip(yarn, data):                     # the spec: the training forward == the decoder, bit for bit
+        dec = HD.Decoder(cfg, par, yarn=32, yarn_t0=16)
+        assert np.array_equal(np.stack([dec.step([t])[0] for t in row[:-1]]), lg)
+        assert np.array_equal(HD.train_logits(cfg, par, row[:-1]), lg)      # (the checkpoint's tables by default)
+    per_seq = [nll_rows(lg, row[1:]) for lg, row in zip(yarn, data)]
+    assert np.allclose(rec["series"]["lm.nll"], per_seq, rtol=1e-12, atol=0)
+    assert not np.allclose(rec["series"]["lm.nll"], [nll_rows(lg, row[1:]) for lg, row in zip(plain, data)],
+                           rtol=1e-6)
+    assert rec["metrics"]["consistency.decoder_max_abs_diff"] == 0.0
+    assert "YaRN 32 over 16" in rec["model"]
+
+
+def test_yarn_checkpoint_longctx(yarn_ckpt, tmp_path):
+    """longctx on a YaRN fine-tune: "plain" is the plain table, "yarn" at target T is YaRN over the base T0 = 16 of
+    rope.npy (not over the cfg's T = 32); the rows differ (the interpreter, CPU)."""
+    from test_hybrid_decode import ref_logprobs
+    toks = np.random.default_rng(6).integers(0, 70, 400).astype(np.uint16)
+    toks.tofile(tmp_path / "long.bin")
+    out = tmp_path / "r.jsonl"
+    tern(yarn_ckpt, "--tokenizer", "none", "--data", tmp_path / "long.bin", "--longctx-data", tmp_path / "long.bin",
+         "--seqs", 1, "--len", 16, "--only", "longctx", "--longctx-lens", "48", "--longctx-seqs", 1, "--out", out)
+    (rec,) = records(out)
+    m = rec["metrics"]
+    o = int(m["longctx.offset.0"])
+    w = [int(x) for x in toks[o:o + 49]]
+    cfg, par = HD.load_params(str(yarn_ckpt))
+    for mode, kw in (("plain", dict(yarn=0)), ("yarn", dict(yarn=48, yarn_t0=16))):
+        dec = HD.Decoder(cfg, par, tmax=48, **kw)
+        lg = np.stack([dec.step([t])[0] for t in w[:-1]])
+        assert math.isclose(m[f"longctx.{mode}.48.nll"], -ref_logprobs(lg, w)[0].mean(), rel_tol=1e-12), mode
+    assert m["longctx.plain.48.nll"] != m["longctx.yarn.48.nll"]

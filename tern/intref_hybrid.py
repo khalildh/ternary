@@ -394,6 +394,19 @@ def rope_table(T, DH):
     return t
 
 
+def ckpt_tables(cfg, T):
+    """The RoPE tables (k's, q's) of T positions for a checkpoint's Cfg: YaRN's for L over T0 when it carries
+    cfg.yarn = (L, T0) (intref_hybrid_decode.load_params of a YaRN fine-tune: its rope.npy), else rope_table twice."""
+    L, t0 = getattr(cfg, "yarn", (0, 0))
+    return rope_tables(T, cfg.DH, t0, L)
+
+
+def yarn_kw(cfg):
+    """Trainer's yarn / yarn_t0 for a checkpoint's Cfg (cfg.yarn, as ckpt_tables)."""
+    L, t0 = getattr(cfg, "yarn", (0, 0))
+    return {"yarn": L, "yarn_t0": t0}
+
+
 def rope_tables(tmax, DH, T0, yarn=0):
     """The RoPE tables (tmax, DH / 2, 2) Q14 of k and of q: yarn = 0 both H.rope_table; yarn = L (the target length)
     YaRN for a model trained on T0 positions: theta_j = 10000^(-2j / DH), s = L / T0, r_j = T0 / (2 pi / theta_j),

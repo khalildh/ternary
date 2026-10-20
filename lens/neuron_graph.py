@@ -383,12 +383,12 @@ def ablate_hybrid(cfg, par, ids, zero):
     from tern import intref_train as RT
     T, D = len(ids), cfg.D
     c = IH.Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, 1, T, cfg.CQ, D0=cfg.D0)
-    tr = IH.Trainer(c, par)
+    tr = IH.Trainer(c, par, **IH.yarn_kw(cfg))
     x = IH.embed(tr.W8("E"), tr.e("E"), np.asarray(ids, np.int64))
     for l in range(cfg.NL):
         hq, ha, _ = RT.inorm(x, tr.g(f"{l}.ga"), c.D0)
         qkv = IH.lin(hq, ha, tr.W8(f"{l}.qkv"), tr.e(f"{l}.qkv"), 20, IH.QKV_MAX)
-        q = IH.rope(qkv[:, :D], c, tr.table)
+        q = IH.rope(qkv[:, :D], c, tr.tableq)
         k = IH.kv_quant(IH.rope(qkv[:, D:2 * D], c, tr.table), c)
         v = IH.kv_quant(qkv[:, 2 * D:], c)
         o8, ao = IH.quant(IH.attend(q, k, v, c))
