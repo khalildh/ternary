@@ -262,6 +262,13 @@ every bucket == the reference decoder). `runs/mix-d768-l12-v3-decay100m/step_268
 | 4096 (2048-4096) | 3.61 | 5.440 | +1.827 | 3.69 | 3.747 | +0.057 |
 | 8192 (6144-8192) | 3.61 | 5.937 | +2.325 | 3.74 | 3.909 | +0.167 |
 
+A YaRN fine-tune (`hybrid_int_train rope=yarn yarn=L`: `rope.npy` = [T0, L] in the checkpoint or its run, the cfg's T
+the fine-tune's window) is benchmarked with its own tables, as `hybrid_int_gen` and the trainer's eval read them: every
+scored section and the decoder use YaRN for L over T0 (q's table with the attention temperature, k's plain magnitude),
+the model's name gets `, YaRN L over T0`, and longctx's `yarn` mode is YaRN for each target T over T0 (`plain`: the
+plain table). Without `rope.npy` nothing changes (tested: `test_yarn_checkpoint_*`; the Python scorers that load a
+checkpoint, `intref_hybrid_decode.load_params` → `cfg.yarn`, the lens / edit / caption forwards, do the same).
+
 ### Tasks
 
 Built by `bench/tasks.py` (prompts as lm-evaluation-harness builds them, zero-shot), recorded with sources, licenses,

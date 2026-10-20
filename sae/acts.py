@@ -143,7 +143,7 @@ def reference(ckpt, bin_path, layer, tokens, site="resid", start=0, skip=0, extr
     _, par = HD.load_params(ckpt, cfg)
     T = cfg.T
     c1 = H.Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, 1, T, cfg.CQ, D0=cfg.D0)
-    tr = H.Trainer(c1, par)
+    tr = H.Trainer(c1, par, **H.yarn_kw(cfg))
     data = np.fromfile(bin_path, dtype=np.uint16)
     rw = T - skip
     nw = -(-tokens // rw)

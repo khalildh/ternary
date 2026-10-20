@@ -95,15 +95,15 @@ class HybridModel:
         T, D = len(ids), cfg.D
         c = IH.Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, 1, T, cfg.CQ, D0=cfg.D0)
         if T not in self.tables:
-            self.tables[T] = IH.rope_table(T, cfg.DH)
-        table = self.tables[T]
+            self.tables[T] = IH.ckpt_tables(cfg, T)
+        table, tableq = self.tables[T]
         x = IH.embed(W8["E"], par["E.e"], np.asarray(ids, np.int64))
         # (a model with images adds lin(0 features) = 0 to the embedding: x unchanged)
         out = []
         for l in range(cfg.NL):
             hq, ha, _ = RT.inorm(x, par[f"{l}.ga"], c.D0)
             qkv = IH.lin(hq, ha, W8[f"{l}.qkv"], par[f"{l}.qkv.e"], 20, IH.QKV_MAX)
-            q = IH.rope(qkv[:, :D], c, table)
+            q = IH.rope(qkv[:, :D], c, tableq)
             k = IH.kv_quant(IH.rope(qkv[:, D:2 * D], c, table), c)
             last = l == cfg.NL - 1
             v = None if last else IH.kv_quant(qkv[:, 2 * D:], c)
