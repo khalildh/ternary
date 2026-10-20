@@ -26,10 +26,15 @@ Output heads of `tok` (--head):
   ternlr:R    the same with A ternary (absmean trits, straight-through), the BitNet-style output head
   golaylearn:M  golay:M with a learned assignment: each token a latent (11M one-hot triples, started at
               golay:M's code), snapped in every forward pass to the best Golay codeword of each block;
-              gradients reach the latent straight through (as VQ-VAE codebooks)
+              gradients reach the latent straight through (as VQ-VAE codebooks); tokens may collide
+  golay1to1:M  golaylearn:M kept one-to-one: the code is a host-side assignment table (V, M) of codeword
+              indices, a bijection from tokens to distinct M-tuples, started at golay:M's random assignment and
+              recomputed greedily every --reassign_every steps from the latents (tokens by decreasing training
+              frequency, each given its best-scoring free tuple among its top-k codewords per block); the
+              forward pass uses the table's one-hot code, gradients reach the latents straight through
 """
 
-import argparse, json, math, time
+import argparse, itertools, json, math, time
 import numpy as np
 import jax, jax.numpy as jnp
 import optax
@@ -195,13 +200,8 @@ def make_code(head, V, seed=1234):
     if kind == "golay":
         G = golay_codewords()
         assert len({tuple(c) for c in G}) == 729
-        seen, tuples = set(), []
-        while len(tuples) < V:  # distinct M-tuples of codeword indices
-            t = tuple(rng.integers(0, 729, n))
-            if t not in seen:
-                seen.add(t)
-                tuples.append(t)
-        C = np.concatenate([G[np.array(tuples)[:, m]] for m in range(n)], 1)
+        tuples = golay_assignment(n, V, rng)
+        C = np.concatenate([G[tuples[:, m]] for m in range(n)], 1)
     else:
         C = rng.integers(-1, 2, (V, n)).astype(np.int8)
         assert len({tuple(c) for c in C}) == V, "random code words must be distinct"
@@ -210,12 +210,59 @@ def make_code(head, V, seed=1234):
     return C, oh.reshape(V, -1)
 
 
+def golay_assignment(n, V, rng):
+    """V distinct random M-tuples (n = M) of Golay codeword indices, (V, M) int32: golay:M's assignment."""
+    seen, tuples = set(), []
+    while len(tuples) < V:
+        t = tuple(int(i) for i in rng.integers(0, 729, n))
+        if t not in seen:
+            seen.add(t)
+            tuples.append(t)
+    return np.array(tuples, np.int32).reshape(V, n)
+
+
+def golay_reassign(hq, assign, freq, k=8, seed=0):
+    """A one-to-one greedy reassignment (host side) of tokens to distinct M-tuples of Golay codewords.
+
+    hq: the latents (V, 33M); assign: the current table (V, M); freq: the tokens' training counts (V,).
+    Each 33-wide block of a token's latent scores all 729 codewords (latent block . codeword one-hot); tokens
+    are taken in order of decreasing frequency and each gets its best-scoring M-tuple not yet taken, over the
+    combinations of its top-k codewords per block (in order of decreasing total score); if all k^M are taken
+    it keeps its current tuple when that is free, else gets a random free one. Returns the new (V, M) table
+    and the number of tokens that fell back."""
+    hq, assign = np.asarray(hq, np.float32), np.asarray(assign)
+    V, M = assign.shape
+    G1 = np.asarray(golay_onehot())
+    scores = hq.reshape(V, M, 33) @ G1.T  # (V, M, 729)
+    topk = np.argsort(-scores, -1)[:, :, :k]  # (V, M, k)
+    rng = np.random.default_rng(seed)
+    order = np.argsort(-np.asarray(freq), kind="stable")
+    taken, new, fallbacks = set(), np.empty_like(assign), 0
+    for t in order:
+        cands = list(itertools.product(*[topk[t, m] for m in range(M)]))
+        tot = [sum(scores[t, m, c[m]] for m in range(M)) for c in cands]
+        best = None
+        for j in np.argsort(-np.asarray(tot), kind="stable"):
+            if cands[j] not in taken:
+                best = cands[j]
+                break
+        if best is None:
+            fallbacks += 1
+            best = tuple(int(i) for i in assign[t])
+            while best in taken:
+                best = tuple(int(i) for i in rng.integers(0, 729, M))
+        taken.add(best)
+        new[t] = best
+    assert len(taken) == V
+    return new, fallbacks
+
+
 CODE = {}  # head -> fixed one-hot code (a constant, not a parameter)
 
 
 def head_dim(head):
     kind, n = head.split(":")
-    return 33 * int(n) if kind in ("golay", "golaylearn") else 3 * int(n) if kind == "rand" else int(n)
+    return 33 * int(n) if kind in ("golay", "golaylearn", "golay1to1") else 3 * int(n) if kind == "rand" else int(n)
 
 
 def golay_onehot():
@@ -240,7 +287,8 @@ def embed(p, inp, cfg):
     return CODE["emb:" + cfg["emb"]][inp] @ p["ew"]
 
 
-def head_logits(p, h, cfg):
+def head_logits(p, h, cfg, aux=None):
+    """aux: non-parameter inputs of the head (golay1to1: aux["assign"], the (V, M) codeword index table)."""
     head = cfg.get("head", "tied")
     if head == "tied":
         return h @ p["emb"].T
@@ -252,6 +300,9 @@ def head_logits(p, h, cfg):
         return z @ CODE[head].T
     if kind == "golaylearn":
         C, _ = golay_snap(p["hq"])
+        return z @ (C + p["hq"] - jax.lax.stop_gradient(p["hq"])).T
+    if kind == "golay1to1":  # the table's one-hot code (a jit argument), gradients to the latent straight through
+        C = CODE["golay_oh"][aux["assign"]].reshape(p["hq"].shape)
         return z @ (C + p["hq"] - jax.lax.stop_gradient(p["hq"])).T
     A = p["ha"] if kind == "lowrank" else ternarize(p["ha"])
     return z @ A.T
@@ -279,11 +330,11 @@ def init(cfg, key):
         else:
             n = head_dim(head)
             # a fixed code sums 2-3 * L entries of z per logit: start z small (as the tied table, 0.02)
-            fixed = head.split(":")[0] in ("golay", "rand", "golaylearn")
+            fixed = head.split(":")[0] in ("golay", "rand", "golaylearn", "golay1to1")
             p["hw"] = jax.random.normal(next(k), (n, D)) * (0.02 if fixed else 1.0 / math.sqrt(D))
             if head.split(":")[0] in ("lowrank", "ternlr"):
                 p["ha"] = jax.random.normal(next(k), (cfg["V"], n)) * (1.0 / math.sqrt(n))
-            if head.split(":")[0] == "golaylearn":  # start at golay:M's code, at a scale the optimizer can move
+            if head.split(":")[0] in ("golaylearn", "golay1to1"):  # start at golay:M's code, at a scale the optimizer can move
                 p["hq"] = jnp.asarray(make_code("golay:" + head.split(":")[1], cfg["V"])[1]) * 0.1
         return p
     P, d = cfg["P"], cfg["d"]
@@ -312,13 +363,13 @@ def init(cfg, key):
     return p
 
 
-def nll_fn(p, x, cfg):
-    """Per-unit nll (nats) summed, for a batch x of shape (B, T) (tokens or bytes)."""
+def nll_fn(p, x, cfg, aux=None):
+    """Per-unit nll (nats) summed, for a batch x of shape (B, T) (tokens or bytes); aux as head_logits."""
     if cfg["variant"] == "tok":
         inp, y = x[:, :-1], x[:, 1:]
         h = embed(p, inp, cfg) + p["pos"][: inp.shape[1]]
         h = rmsnorm(p["gnorm"], stack(p["glob"], h, cfg["H"]))
-        lp = jax.nn.log_softmax(head_logits(p, h, cfg), -1)
+        lp = jax.nn.log_softmax(head_logits(p, h, cfg, aux), -1)
         return -jnp.take_along_axis(lp, y[..., None], -1).sum()
     B, T = x.shape
     P, d = cfg["P"], cfg["d"]
@@ -421,7 +472,9 @@ def main():
     ap.add_argument("--ctx", type=int, default=512, help="context in bytes (tokens: ~the same bytes)")
     ap.add_argument("--log_every", type=int, default=100)
     ap.add_argument("--eval_every", type=int, default=500)
-    ap.add_argument("--head", default="tied", help="tok output head: tied, full, golay:M, rand:L, lowrank:R, ternlr:R, golaylearn:M")
+    ap.add_argument("--head", default="tied", help="tok output head: tied, full, golay:M, rand:L, lowrank:R, ternlr:R, golaylearn:M, golay1to1:M")
+    ap.add_argument("--reassign_every", type=int, default=20, help="golay1to1: steps between greedy reassignments")
+    ap.add_argument("--reassign_topk", type=int, default=8, help="golay1to1: codewords per block searched per token")
     ap.add_argument("--emb", default="table", help="tok input embedding: table, golay:M, rand:L")
     a = ap.parse_args()
     cfg = dict(variant=a.variant, D=256, L=4, H=4, V=4096, P=4, d=128, de=64, Ll=2, Hl=2)
@@ -432,7 +485,8 @@ def main():
         CODE["emb:" + a.emb] = jnp.asarray(make_code(a.emb, cfg["V"], seed=4321)[1])
     if a.head.split(":")[0] in ("golay", "rand"):
         CODE[a.head] = jnp.asarray(make_code(a.head, cfg["V"])[1])
-    if a.head.split(":")[0] == "golaylearn":
+    kind = a.head.split(":")[0]
+    if kind in ("golaylearn", "golay1to1"):
         CODE["golay_oh"] = jnp.asarray(golay_onehot())
     tr, va, bpt, nbytes = load(cfg, a.data)
     # context: ctx bytes for byte models; ~same bytes for tokens
@@ -450,13 +504,18 @@ def main():
     opt = optax.chain(optax.clip_by_global_norm(1.0), optax.adamw(sched, 0.9, 0.95, weight_decay=0.05))
     st = opt.init(p)
 
+    # golay1to1: the assignment table is a jit argument (not a captured constant), so a new table needs no re-jit
+    assign0 = golay_assignment(int(a.head.split(":")[1]), cfg["V"], np.random.default_rng(1234)) if kind == "golay1to1" else None
+    assign, fallbacks = assign0, 0
+    aux_of = lambda assign: dict(assign=jnp.asarray(assign)) if assign is not None else None
+
     @jax.jit
-    def step(p, st, x):
-        l, g = jax.value_and_grad(lambda q: nll_fn(q, x, cfg))(p)
+    def step(p, st, x, assign):
+        l, g = jax.value_and_grad(lambda q: nll_fn(q, x, cfg, aux_of(assign)))(p)
         u, st = opt.update(g, st, p)
         return optax.apply_updates(p, u), st, l
 
-    ev = jax.jit(lambda p, x: nll_fn(p, x, cfg))
+    ev = jax.jit(lambda p, x, assign: nll_fn(p, x, cfg, aux_of(assign)))
 
     def evaluate(p):
         n = (len(va) - 1) // cfg["T"] if a.variant == "tok" else len(va) // cfg["T"]
@@ -467,28 +526,37 @@ def main():
                 x = np.stack([va[j * cfg["T"]: j * cfg["T"] + T] for j in idx])
             else:
                 x = np.stack([va[j * T: (j + 1) * T] for j in idx])
-            tot += float(ev(p, x))
+            tot += float(ev(p, x, assign))
         # bits per byte: total nats over the exact number of bytes the scored units cover
         scored = va[1: n * cfg["T"] + 1] if a.variant == "tok" else va[: n * T]
         return tot / LN2 / nbytes(scored)
 
     rng = np.random.default_rng(a.seed)
+    freq = np.bincount(tr, minlength=cfg["V"]) if a.variant == "tok" else None  # training frequency per token
     t0, log = time.time(), []
     for s in range(1, steps + 1):
         starts = rng.integers(0, len(tr) - T, B)
         x = np.stack([tr[i:i + T] for i in starts])
-        p, st, l = step(p, st, x)
+        p, st, l = step(p, st, x, assign)
+        if kind == "golay1to1" and s % a.reassign_every == 0:
+            assign, fallbacks = golay_reassign(p["hq"], assign, freq, k=a.reassign_topk, seed=s)
         if s % a.log_every == 0 or s == steps:
             units = B * (T - 1 if a.variant == "tok" else T)
             r = dict(step=s, train_bpb=float(l) / LN2 / (units * bpt), sec=round(time.time() - t0))
+            if kind == "golay1to1":
+                r["tokens_moved"] = int((assign != assign0).any(1).sum())
+                r["reassign_fallbacks"] = fallbacks
             if s % a.eval_every == 0 or s == steps:
                 r["val_bpb"] = evaluate(p)
             print(json.dumps(r), flush=True)
             log.append(r)
     extra = {}
     if "hq" in p:  # learned Golay assignment: distinct codeword tuples, and how many tokens moved
-        idx = np.asarray(golay_snap(p["hq"])[1])
-        idx0 = np.asarray(golay_snap(jnp.asarray(make_code("golay:" + a.head.split(":")[1], cfg["V"])[1]))[1])
+        if kind == "golay1to1":
+            idx, idx0 = assign, assign0
+        else:
+            idx = np.asarray(golay_snap(p["hq"])[1])
+            idx0 = np.asarray(golay_snap(jnp.asarray(make_code("golay:" + a.head.split(":")[1], cfg["V"])[1]))[1])
         extra = dict(distinct_tuples=len({tuple(r) for r in idx}), tokens_moved=int((idx != idx0).any(1).sum()))
         print(json.dumps(extra), flush=True)
     json.dump(dict(cfg=cfg, seed=a.seed, **extra, bpt=bpt, fwd_flops_per_byte=fpb, params=count(p), emb_head_params=emb_params,

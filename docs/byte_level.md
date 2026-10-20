@@ -295,7 +295,7 @@ codebooks). Rank 45 throughout:
 Learning the assignment recovers 0.70 of the 0.87 gap; 4064 / 4054 of the 4096 tokens moved. But the snapping
 leaves only 1940 / 2026 **distinct** codeword pairs: about half the tokens share a pair with another token
 (identical logits, undecodable), so this is not yet a valid code, and part of the gain comes from that
-freedom. A one-to-one assignment (periodic greedy reassignment on the host) is the open follow-up.
+freedom. A one-to-one assignment (periodic greedy reassignment on the host) is `golay1to1`, below.
 
 **The input side** (`--emb`): the embedding table replaced by a fixed code times a learned 3L x D matrix, every
 run with the same separate float head (`--head full`):
@@ -316,3 +316,34 @@ changes prediction accuracy (it is a decoding property: it protects a hard-decis
 trits). The ternary output head that works is a **learned** trit code (`ternlr`), trained like every other
 BitLinear layer: 0.03 bits per byte behind a float head of the same shape, ahead of the tied embedding. The
 next test is that head on the 32k-token hybrid (`phase0/model.py`, where the head is the last float layer).
+
+### A one-to-one learned Golay assignment
+
+`golaylearn` lets tokens collide; `golay1to1:M` keeps the assignment a bijection. The code the forward pass
+uses is a host-side table (V, M) of codeword indices (started at `golay:M`'s random assignment, so the run
+starts exactly where `golay:2` started), passed to the jitted step as an argument; each token's latent (11M
+one-hot triples) only receives the straight-through gradients, as in `golaylearn`. Every `--reassign_every`
+steps (20) the table is recomputed greedily on the host: each 33-wide block of a latent scores the 729
+codewords (latent block · codeword one-hot); tokens are taken in order of decreasing training frequency and
+each gets its best-scoring M-tuple not yet taken, over the combinations of its top-8 codewords per block
+(`--reassign_topk`), falling back to its current tuple or a random free one if all 64 are taken. Same setup as
+above (rank 45, 721 steps):
+
+| head | seed 0 | seed 1 | mean | distinct tuples | tokens moved |
+|---|---|---|---|---|---|
+| `golay:2` (random fixed assignment) | 2.821 | 2.823 | 2.822 | 4096 | 0 |
+| `golaylearn:2` (collisions allowed) | 2.121 | 2.132 | 2.126 | 1940 / 2026 | 4064 / 4054 |
+| `golay1to1:2` (bijection) | 2.182 | 2.181 | **2.182** | 4096 / 4096 | 4050 / 4047 |
+| `ternlr:45` (free learned trits) | 1.953 | 1.950 | 1.951 | | |
+
+The table stays a bijection (4096 distinct pairs, checked every reassignment), and the bijection costs 0.06
+bits per byte against the colliding `golaylearn` (2.182 vs 2.126): most of the learned-assignment gain was
+real, not collisions. Frequent tokens get what they ask for, rare ones compete for the same codewords: by the
+end 521 / 522 of the 4096 tokens (the rarest) found all 64 of their top-8 x top-8 pairs taken at the last
+reassignment and fell back, and the tokens that moved (4050 / 4047) match `golaylearn`'s (4064 / 4054).
+
+**Conclusion.** A valid Golay code with a learned one-to-one assignment recovers 0.64 of the 0.87 bits per
+byte between the random assignment and the free learned trit code (2.182 against 2.822 and 1.951), so it is a
+decodable code that works, but it does not approach `ternlr:45`: the remaining 0.23 is the cost of restricting
+the rows to Golay codewords (and a one-hot latent that only moves by snapping) rather than letting every trit
+be learned, which the fixed structure buys back only as hard-decision error correction.
