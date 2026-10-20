@@ -92,9 +92,47 @@ fn if_str(c: logic, a: str, b: str) -> str {
 # teacher=STATE: distillation: the loss is KL(teacher || student) of the next-token distributions (the teacher: a
 # checkpoint of the same model shape, run forward-only on the same windows) instead of the cross-entropy; the train
 # lines report the KL, the val lines the cross-entropy as always. teacher_topk=K (1..256): the KL on the teacher's K
-# most likely tokens and one tail bucket instead (HM.kl_topk; not the default: it changes the loss).
+# most likely tokens and one tail bucket instead (HM.kl_tk; not the default: it changes the loss). teacher_cache=DIR
+# (with teacher_topk): the teacher's part of step s (its top K indices, l - m, S per position: HM.TK) is read from
+# DIR/step_NNNNN.* when there (the step's tokens must match the stored ones), else computed by the teacher and written
+# there: a later run on the same windows (same data, seed, batch shape) skips the teacher's forward; without teacher=
+# every step must be in the cache.
 let ETRIT = opt("etrit", "0") == "1"
 let TEACHER = opt("teacher", "")
+let TCACHE = opt("teacher_cache", "")
+
+# the cache's files of step t
+fn tc_path(t) { return TCACHE + "/step_" + pad5(t) }
+
+# before step t: its teacher part from the cache (HM.tk_loaded), if there
+fn tc_load(t, tok: tensor[int64, 1]) {
+    HM.tk_loaded(false)
+    if TCACHE == "" { return () }
+    let p = tc_path(t)
+    if -file_exists(p + ".ts.npy") {
+        if TEACHER == "" { panic(format("teacher_cache: {} has no step {} (and no teacher=)", TCACHE, t)) }
+        return ()
+    }
+    let tt = load_tensor(p + ".tok.npy", "int64", 1)
+    if -(tt == tok) { panic(format("teacher_cache: step {} of {} has other tokens (data, seed or batch changed)", t, TCACHE)) }
+    let T = HM.tk()
+    assign(T.I, load_tensor(p + ".ti.npy", "int32", 2))
+    assign(T.A, load_tensor(p + ".ta.npy", "int64", 2))
+    assign(T.S, load_tensor(p + ".ts.npy", "int64", 1))
+    HM.tk_loaded(true)
+}
+
+# after step t (computed by the teacher): its teacher part into the cache
+fn tc_save(t, tok: tensor[int64, 1]) {
+    if TCACHE == "" | HM.TOPK[1] == 1 { return () }
+    let r = mkdir(TCACHE, 493)
+    let p = tc_path(t)
+    let T = HM.tk()
+    save_tensor(p + ".tok.npy", tok)
+    save_tensor(p + ".ti.npy", T.I)
+    save_tensor(p + ".ta.npy", T.A)
+    save_tensor(p + ".ts.npy", T.S)                 # (last: its presence marks the step complete)
+}
 fn qround(x) { return int(floor(x + 0.5)) }
 fn etrit_files() -> list[str] { return [".tacc.npy", ".tst.npy", ".tr2hi.npy", ".tr2lo.npy"] }
 
@@ -158,7 +196,15 @@ fn save_etrit(dir) {
 let TX: list[HM.Ctx] = []
 let TP: list[HM.Params] = []
 fn setup_teacher(c: HM.Cfg, seed) {
-    if TEACHER == "" { return () }
+    let k = parse_int(opt("teacher_topk", "0"))
+    if TCACHE != "" & k == 0 { panic("teacher_cache= needs teacher_topk=K") }
+    if TEACHER == "" {
+        if TCACHE == "" { return () }
+        HM.set_topk(c.B * c.T, k)
+        print(format("distillation: KL(teacher || student) on the teacher's top {} tokens + tail, from the cache {}", k,
+                     TCACHE))
+        return ()
+    }
     let tc = HM.cfg_of(load_tensor(cfg_path(TEACHER), "int64", 1))
     let a = to_ints(HM.cfg_vec(tc))
     let b = to_ints(HM.cfg_vec(c))
@@ -171,11 +217,11 @@ fn setup_teacher(c: HM.Cfg, seed) {
     if -same { panic(format("teacher={}: cfg {} does not match the model's {}", TEACHER, a, b)) }
     push(TP, load_params(c, TEACHER, seed, false))
     push(TX, HM.teacher_ctx(c, GPU))
-    let k = parse_int(opt("teacher_topk", "0"))
     if k < 0 | k > min(256, c.V) { panic(format("teacher_topk={}: K in 0..{}", k, min(256, c.V))) }
-    HM.set_topk(k)
+    HM.set_topk(c.B * c.T, k)
     if k > 0 {
-        print(format("distillation: KL(teacher || student) on the teacher's top {} tokens + tail, teacher {}", k, TEACHER))
+        print(format("distillation: KL(teacher || student) on the teacher's top {} tokens + tail, teacher {}{}", k,
+                     TEACHER, if_str(TCACHE != "", ", cache " + TCACHE, "")))
     } else {
         print(format("distillation: KL(teacher || student), teacher {}", TEACHER))
     }
@@ -318,14 +364,29 @@ fn set_gains(c: HM.Cfg, P: HM.Params, spec, seed) {
 # One training step on (tok, tgt): forward, backward and update as one GPU batch (the gpu path: no CPU work in
 # between), in two halves: step_begin queues it (the CPU can prepare the next batch meanwhile), step_end waits and
 # returns [loss sum Q16, gmul, clips]
+let TCS = ints_zeros(1)                            # (the step's t and tokens, for tc_save)
+let TCK: list[tensor[int64, 1]] = []
 fn step_begin(X: HM.Ctx, P: HM.Params, Bw: HM.Bwd, tok, tgt, t, seed, lr) {
+    if TCACHE != "" {
+        tc_load(t, tok)
+        TCS[0] = t
+        while len(TCK) > 0 { let a = pop(TCK) }
+        push(TCK, tok)
+    }
     gpu_batch_begin()
-    if len(TX) > 0 { HM.forward_kd(X, P, TX[0], TP[0], tok, tgt) } else { HM.forward(X, P, tok, tgt) }
+    if len(TX) > 0 {
+        HM.forward_kd(X, P, TX[0], TP[0], tok, tgt)
+    } else if TCACHE != "" {
+        HM.forward_kd(X, P, X, P, tok, tgt)          # (every step from the cache: no teacher)
+    } else {
+        HM.forward(X, P, tok, tgt)
+    }
     HM.backward(X, P, Bw, tok, t, seed)
     HM.update_queue(X, P, lr, CLIP)
 }
 fn step_end(X: HM.Ctx, P: HM.Params, lr) -> list[int] {
     gpu_batch_end()
+    if TCACHE != "" { tc_save(TCS[0], TCK[0]) }
     let r = HM.update_result(X, P, lr, CLIP)
     return [loss_sum(X), r[0], r[1]]
 }

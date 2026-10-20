@@ -5,6 +5,7 @@ student). The reference (tern/intref_hybrid.py Trainer(etrit=1, teacher=...)) ==
 compiled CPU == GPU bit for bit (losses, every parameter, E's trit accumulators and statistics); E stays in {-1, 0, 1};
 the default path is unchanged; KL of a model against itself is ~0; scripts/trit_e_ckpt.py round-trips."""
 
+import os
 import subprocess
 import sys
 
@@ -300,3 +301,29 @@ def test_topk_compiled_matches_reference(tmp_path, exe, device, k):
               {"TERN_DEVICE": device})
     assert lines_of(out) == lines
     check_state(state, d / "tern")
+
+
+@needs_metal
+@pytest.mark.parametrize("device", ["cpu", "gpu"])
+def test_topk_cache(tmp_path, exe, device):
+    """teacher_cache=DIR: a run with the teacher writes its part of every step; a run from the cache alone (no
+    teacher=) == the reference; the cache's files are the same from the CPU and the GPU; other windows are refused."""
+    d = make_dir(tmp_path / "m", seed=11)
+    lines, state, _, tpar = reference(d, 3, 10, 2, teacher=True, topk=8)
+    t = teacher_dir(d, tpar)
+    cache = tmp_path / "cache"
+    base = [str(exe), "steps", str(d), "3", "10", "2", "0", str(IH.LR), *ARGS, "teacher_topk=8", f"teacher_cache={cache}"]
+    run(CAP + base + [f"teacher={t}", "out=a"], {"TERN_DEVICE": device})
+    assert len(list(cache.glob("step_*.ts.npy"))) == 3
+    out = run(CAP + base + ["out=b"], {"TERN_DEVICE": device})
+    assert "from the cache" in out
+    assert lines_of(out) == lines
+    check_state(state, d / "b")
+    other = tmp_path / "cache2"
+    run(CAP + base[:-1] + [f"teacher_cache={other}", f"teacher={t}", "out=c"], {"TERN_DEVICE": "cpu" if device == "gpu" else "gpu"})
+    for f in sorted(cache.iterdir()):
+        assert f.read_bytes() == (other / f.name).read_bytes(), f.name
+    toks = np.load(d / "tok.npy")
+    np.save(d / "tok.npy", np.roll(toks, 1, axis=1))
+    r = subprocess.run(CAP + base + ["out=d"], capture_output=True, text=True, cwd=ROOT, env=dict(os.environ, TERN_DEVICE=device))
+    assert r.returncode != 0 and "other tokens" in r.stderr + r.stdout

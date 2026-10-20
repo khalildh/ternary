@@ -1210,72 +1210,55 @@ gpu fn tg_sum64(red: shared[int64], v: int64) -> int64 {
 }
 
 # distillation on the teacher's top k tokens and a tail bucket (teacher_topk=K; tern/intref_hybrid.py kl_topk_loss,
-# examples/hybrid_int_model.tern kl_topk), one threadgroup per row, k <= 256: the set T of the teacher's k largest
-# logits (ties: the lower index) by a binary search for the k-th largest value tau (the largest tau with
-# #{l >= tau} >= k) and, of the values equal to tau, the first ones in index order (each thread a contiguous chunk of
-# the row, a prefix over the threads); then the loss into LOSS and the dlogits into L in place as kl_topk
-gpu kernel kl_topk(L: buf[int32], LT: buf[int32], tgt: buf[int64], LOSS: buf[int64], V: uint32, k: uint32) group 256 {
+# examples/hybrid_int_model.tern kl_topk), in two kernels, one threadgroup per row, k <= 256. tk_sel: the teacher's
+# part (what a cache keeps, teacher_cache=): the set T of the k largest logits of LT (ties: the lower index) in
+# ascending order into TI (N x k), their a = l - m into TA, S = sum iexp(l - m) into TS; by a binary search for the
+# k-th largest value tau (the largest tau with #{l >= tau} >= k) and, of the values equal to tau, the first ones in
+# index order (each thread a contiguous chunk of the row, a prefix over the threads). kl_tk: the loss into LOSS and
+# the dlogits into L in place from the student's logits L and TI, TA, TS. A target < 0: loss 0, dlogits 0 (tk_sel
+# writes the row's TI, TA, TS as 0).
+gpu kernel tk_sel(LT: buf[int32], tgt: buf[int64], TI: buf[int32], TA: buf[int64], TS: buf[int64], V: uint32,
+                  k: uint32) group 256 {
     let red = shared("int64", 8)
     let red_b = shared("int64", 8)
     let pe = shared("int64", 256)                     # per thread: its ties' prefix, then
     let pq = shared("int64", 256)                     # its selected ones' prefix
-    let sidx = shared("int32", 256)                   # T, ascending
-    let spt = shared("int64", 256)                    # pt of T
     let row = group_id()
     let tid = local_index()
-    let o = uint64(row) * uint64(V)
     if tgt[row] < 0 {
-        let j = tid
-        while j < V {
-            L[o + uint64(j)] = 0
-            j = j + 256
+        if tid < k {
+            TI[uint64(row) * uint64(k) + uint64(tid)] = 0
+            TA[uint64(row) * uint64(k) + uint64(tid)] = 0
         }
-        if tid == 0 { LOSS[row] = 0 }
+        if tid == 0 { TS[row] = 0 }
         return
     }
-    # (each thread reads and writes only its chunk c0..c1 of L: device memory another thread wrote is never read)
+    let o = uint64(row) * uint64(V)
     let ch = floordiv(V + 255, 256)
     let c0 = min(tid * ch, V)
     let c1 = min(c0 + ch, V)
-    let ms = int64(-4611686018427387904)
     let mt = int64(-4611686018427387904)
     let mn = int64(4611686018427387904)
     for c in c0..c1 {
-        ms = max(ms, int64(L[o + uint64(c)]))
         let b = int64(LT[o + uint64(c)])
         mt = max(mt, b)
         mn = min(mn, b)
     }
-    ms = simd_max(ms)
     mt = simd_max(mt)
     mn = simd_min(mn)
     if lane_id() == 0 {
-        red[simd_id()] = ms
-        red_b[simd_id()] = mt
-        pe[simd_id()] = mn
+        red[simd_id()] = mt
+        red_b[simd_id()] = mn
     }
     barrier()
     for s in uint32(0)..8 {
-        ms = max(ms, red[s])
-        mt = max(mt, red_b[s])
-        mn = min(mn, pe[s])
+        mt = max(mt, red[s])
+        mn = min(mn, red_b[s])
     }
     barrier()
-    let Ss = int64(0)
     let St = int64(0)
-    for c in c0..c1 {
-        Ss = Ss + iexp(int64(L[o + uint64(c)]) - ms)
-        St = St + iexp(int64(LT[o + uint64(c)]) - mt)
-    }
-    Ss = tg_sum64(red, Ss)
+    for c in c0..c1 { St = St + iexp(int64(LT[o + uint64(c)]) - mt) }
     St = tg_sum64(red, St)
-    let hs = bit_shr(Ss, 1)
-    let ht = bit_shr(St, 1)
-    let ls_ = iln(Ss)
-    let lt_ = iln(St)
-    let sp = int64(0)                                 # sum of every ps
-    for c in c0..c1 { sp = sp + divq(bit_shl(iexp(int64(L[o + uint64(c)]) - ms), 24) + hs, Ss) }
-    sp = tg_sum64(red, sp)
     # tau: the largest value with at least k values >= it (lo keeps #{>= lo} >= k, hi + 1 has fewer)
     let lo = mn
     let hi = mt
@@ -1307,14 +1290,12 @@ gpu kernel kl_topk(L: buf[int32], LT: buf[int32], tgt: buf[int64], LOSS: buf[int
             rq = rq + g + clamp(int64(k) - cgt - re, 0, e)
             re = re + e
         }
+        TS[row] = St
     }
     barrier()
     let te = pe[tid]
-    let pos = pq[tid]
+    let pos = uint64(row) * uint64(k) + uint64(pq[tid])
     let need = int64(k) - cgt
-    let spt_ = int64(0)
-    let spsT = int64(0)
-    let acc = int64(0)
     for c in c0..c1 {
         let a = int64(LT[o + uint64(c)])
         let tk = a > lo
@@ -1322,30 +1303,83 @@ gpu kernel kl_topk(L: buf[int32], LT: buf[int32], tgt: buf[int64], LOSS: buf[int
             tk = te < need
             te = te + 1
         }
-        if tk {                                       # c in T: its pt, ps and loss term
-            let ad = a - mt
-            let pt = divq(bit_shl(iexp(ad), 24) + ht, St)
-            let b = int64(L[o + uint64(c)]) - ms
-            sidx[pos] = int32(c)
-            spt[pos] = pt
-            spt_ = spt_ + pt
-            spsT = spsT + divq(bit_shl(iexp(b), 24) + hs, Ss)
-            acc = acc + rshr(pt * ((ad - lt_) - (b - ls_)), 16)
+        if tk {
+            TI[pos] = int32(c)
+            TA[pos] = a - mt
             pos = pos + 1
         }
     }
+}
+
+gpu kernel kl_tk(L: buf[int32], TI: buf[int32], TA: buf[int64], TS: buf[int64], tgt: buf[int64], LOSS: buf[int64],
+                 V: uint32, k: uint32) group 256 {
+    let red = shared("int64", 8)
+    let row = group_id()
+    let tid = local_index()
+    let o = uint64(row) * uint64(V)
+    if tgt[row] < 0 {
+        let j = tid
+        while j < V {
+            L[o + uint64(j)] = 0
+            j = j + 256
+        }
+        if tid == 0 { LOSS[row] = 0 }
+        return
+    }
+    # (each thread reads and writes only its chunk c0..c1 of L: device memory another thread wrote is never read)
+    let ch = floordiv(V + 255, 256)
+    let c0 = min(tid * ch, V)
+    let c1 = min(c0 + ch, V)
+    let ok = uint64(row) * uint64(k)
+    let ms = int64(-4611686018427387904)
+    for c in c0..c1 { ms = max(ms, int64(L[o + uint64(c)])) }
+    ms = simd_max(ms)
+    if lane_id() == 0 { red[simd_id()] = ms }
+    barrier()
+    for s in uint32(0)..8 { ms = max(ms, red[s]) }
+    barrier()
+    let Ss = int64(0)
+    for c in c0..c1 { Ss = Ss + iexp(int64(L[o + uint64(c)]) - ms) }
+    Ss = tg_sum64(red, Ss)
+    let St = TS[row]
+    let hs = bit_shr(Ss, 1)
+    let ht = bit_shr(St, 1)
+    let ls_ = iln(Ss)
+    let lt_ = iln(St)
+    # this thread's part of T: TI[j0 .. j1) (ascending)
+    let j0 = int64(0)
+    while j0 < int64(k) & int64(TI[ok + uint64(min(j0, int64(k) - 1))]) < int64(c0) { j0 = j0 + 1 }
+    let j1 = j0
+    while j1 < int64(k) & int64(TI[ok + uint64(min(j1, int64(k) - 1))]) < int64(c1) { j1 = j1 + 1 }
+    let sp = int64(0)
+    for c in c0..c1 { sp = sp + divq(bit_shl(iexp(int64(L[o + uint64(c)]) - ms), 24) + hs, Ss) }
+    let spt_ = int64(0)
+    let spsT = int64(0)
+    let acc = int64(0)
+    let j = j0
+    while j < j1 {
+        let q = ok + uint64(j)
+        let ad = TA[q]
+        let pt = divq(bit_shl(iexp(ad), 24) + ht, St)
+        let b = int64(L[o + uint64(TI[q])]) - ms
+        spt_ = spt_ + pt
+        spsT = spsT + divq(bit_shl(iexp(b), 24) + hs, Ss)
+        acc = acc + rshr(pt * ((ad - lt_) - (b - ls_)), 16)
+        j = j + 1
+    }
+    sp = tg_sum64(red, sp)
     let Pr = max(16777216 - tg_sum64(red, spt_), 0)
     let Q = max(sp - tg_sum64(red, spsT), 1)
     acc = tg_sum64(red, acc)
     let hq = bit_shr(Q, 1)
-    let j = pq[tid]
+    j = j0
     for c in c0..c1 {
         let ps = divq(bit_shl(iexp(int64(L[o + uint64(c)]) - ms), 24) + hs, Ss)
-        let dl = int64(0)
         let inT = false
-        if j < int64(k) { inT = int64(sidx[uint32(j)]) == int64(c) }
+        if j < j1 { inT = int64(TI[ok + uint64(j)]) == int64(c) }
+        let dl = int64(0)
         if inT {
-            dl = ps - spt[uint32(j)]
+            dl = ps - divq(bit_shl(iexp(TA[ok + uint64(j)]), 24) + ht, St)
             j = j + 1
         } else {
             dl = ps - divq(Pr * ps + hq, Q)
