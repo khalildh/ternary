@@ -384,17 +384,16 @@ build/ternc [--snippets] [-v] [files...]`: the compiled tc from source against `
 
 - `tests/tc_corpus`: 31 programs (`tensors.tern`, `fused.tern`, `gpu_kernels.tern` among them) and 105
   programs with type errors (tensor rules, gpu kernel checks, launch), all the same (the test).
-- examples (246 `examples/**/*.tern`): 229 the same assembly, 2 the same error; 10 differ only in a `.file`
+- examples (246 `examples/**/*.tern`): 234 the same assembly, 2 the same error; 10 differ only in a `.file`
   name: `examples/wire/*` import `trit_update.tern` through a symbolic link, which Python's `Path.resolve()`
-  follows and the front end in tern does not (it resolves lexically: "The front end in tern"); 5 use
-  `equations` (unsupported by the tern parser). Of them 117 use tensors, fused blocks or gpu kernels (they
-  were UNSUPPORTED): 107 are the same, the 10 above differ. This includes the model, attention, hybrid and
-  training programs (`attn_model`, `hybrid_int_train`, `train_int_tensor`, `int_tensor_trainer`, `grpo`, ...),
-  their native fused kernels and their Metal kernels.
-- the ```tern blocks of `docs/LANGUAGE.md` (150): 93 the same, 44 the same error, none differ; 12 use
-  `equations`, 1 is a theorem-prover verdict.
-- the programs embedded in `tests/*.py` that mention tensors, fused blocks or gpu kernels (436, `--snippets`):
-  246 the same, 177 the same error, none differ, 13 `equations`.
+  follows and the front end in tern does not (it resolves lexically: "The front end in tern"). This includes
+  the tensor, model, attention, hybrid and training programs (`attn_model`, `hybrid_int_train`,
+  `train_int_tensor`, `int_tensor_trainer`, `grpo`, ...), their native fused kernels and their Metal kernels,
+  and the `equations` examples.
+- the ```tern blocks of `docs/LANGUAGE.md` (150): 102 the same, 48 the same error (one a false theorem),
+  none differ.
+- the programs embedded in `tests/*.py` that mention tensors, fused blocks or gpu kernels (441, `--snippets`):
+  263 the same, 177 the same error, none differ; 1 crashes compiler.py.
 - **itself**: `tern/tc/main.tern` compiled by itself in the interpreter gives compiler.py's assembly
   byte for byte.
 
@@ -426,8 +425,8 @@ On this Mac (shared): stage 0 5.6 s, stages 1 and 2 27 s each, stage 3 18 s; pea
 (prove, sym) and the equations lowering (tequations) in the front end, tc is larger (its assembly 12.5 MB, was
 9.1 MB) and compiling it takes longer: stage 0 8.2 s, stages 1 and 2 66-68 s, stage 3 43 s at load 4-5. At the
 same load tc1 compiles the previous tc source in 24 s and the current one in 41 s.
-With tensors and gpu kernels as well (tc 21,300 lines, from 17,500), under load 8.5: stage 0 8.9 s,
-stages 1 and 2 73 s and 62 s, stage 3 41 s (48 / 47 / 36 s at load 6, before the prover and equations).
+With everything in it (front end, prover, equations, tensors, gpu kernels, assembler, linker), measured on the
+combined branch at load 7-8 with `--tasm --tlink`: stage 0 14 s, stages 1 and 2 115 s each, stage 3 84 s.
 Run in the interpreter, the same work takes 10 minutes or more.
 
 `--tasm` assembles the stages with tern's assembler (track 4) and `--tlink` links them with tern's linker
