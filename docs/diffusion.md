@@ -1,7 +1,7 @@
 # Masked and block diffusion in the integer hybrid
 
-**Status: provisional.** The objective is measured only on a tiny model (d64, 2 layers, a byte-level corpus of this
-repo's docs, the numpy spec on a CPU, one seed). The trainer side (spec, tensor code, gpu kernels) is checked bit for
+**Status: provisional.** The objective is measured only on tiny models (d64, 2 layers, a byte-level corpus of this
+repo's docs, on a CPU: the numpy spec and the compiled trainer, one seed). The trainer side (spec, tensor code, gpu kernels) is checked bit for
 bit, but no real-scale run exists yet: the fine-tune of the trit-E d768 model and the decoder timings below decide it.
 
 One model, two kinds of inference: the autoregressive (AR) mode the hybrid has, and a diffusion mode that fills masked
@@ -34,6 +34,41 @@ loss (nats per character, validation, 64 windows):
   they are letter soup, at 54 they reproduce the docs' markdown table structure but no words; AR's are near-words.
 - Caveats: one seed, d64, a 2M-character corpus, uncapped T / k weights (the windows with one or two masked tokens
   saturated up to 70 values of a step; the trainer caps the weight at 8).
+
+## End to end in the trainer (x86-64, CPU)
+
+The compiled tern trainer (`TERN_DEVICE=cpu`) on the same byte corpus: d64, 2 layers, F 12, AR windows of 256 (B 4),
+2000 steps (2M tokens, one epoch), AR-only against `mixed=2 dlen=64 dblock=16 mask_id=96` (diffusion on 64-token
+windows doubled to 128; the plan's 4096 / 1024 ratio), seed 1. Validation, nats per character:
+
+| run | AR val | block-diffusion `vald` (bound) |
+|---|---|---|
+| AR only | **1.878** | — |
+| mixed | 2.067 | 2.660 |
+
+The AR cost is 0.19 at equal compute and ~0.0 at equal AR steps (the AR run's step 1000: 2.073); the block bound
+(2.66) is much closer to AR than the full-window one of the spec experiment (2.73 against 1.84), as a block reads a
+clean causal prefix. Samples (`scripts/research_diffusion/bd3_sample.py`: 8 prompts of 16 characters, 48 generated,
+temperature 0.8, blocks of 16 unmasked by confidence; the AR-only model judges each continuation by its AR loss):
+
+| generator | judge loss | forwards per token |
+|---|---|---|
+| AR-only model, AR | 1.61 | 1 |
+| mixed model, AR | 2.32 | 1 |
+| mixed model, block diffusion, 1 / 2 / 4 steps per block | 4.78 / 3.79 / 2.87 | 0.06 / 0.13 / 0.25 |
+| mixed model, block diffusion, 16 steps per block | 1.58 (degenerate) | 1 |
+
+At 16 steps the confidence order collapses into runs of spaces ("t the thhe g          -        "), which the judge
+finds very likely: the judge loss is not a quality measure there (the AR-only model, never trained for diffusion,
+fills every block with spaces and scores 1.80). At 1-4 steps the samples are letter statistics with few words; AR
+samples have near-words. A sampler with remasking or a confidence floor, and a judge that penalizes repetition, are
+needed before reading more into this table.
+
+Step times on this CPU: an all-diffusion run (`mixed=1`) trains at 3310 tokens/s against AR's 2633 (the doubled
+windows' attention is lighter, as expected). The decoder (`hybrid_int_gen`, the AR-only checkpoint, 200 steps): 1
+row 0.76-0.91 ms per step, 4 rows 2.6-2.7, 8 rows 8.7-9.8, 16 rows 15-22, 32 rows 20-27: on a CPU at d64 a row costs
+about what a step costs, so block diffusion cannot win here. The criterion below is about the Mac's GPU at d768,
+where one row is latency (8 rows 2.2x one row) and is still to be measured.
 
 ## Speed: why blocks, and the kill criterion
 
