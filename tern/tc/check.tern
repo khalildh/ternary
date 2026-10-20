@@ -2464,7 +2464,7 @@ fn tarjan(nodes, deps) {
 }
 
 fn visit(tj, n, deps) {
-    let i = len(map_keys(tj.index))
+    let i = len(tj.index)
     map_set(tj.index, n, i)
     map_set(tj.low, n, i)
     push(tj.stack, n)
@@ -3769,7 +3769,8 @@ fn is_extern(name) { return map_has(externs, name) }
 # ffi.resolve: the C function an extern declaration names must be found (dlsym) in its library, which must load
 # (ffi.load_library's candidates on macOS), as compiler.py and the interpreter check before the program runs
 fn resolve_c(d, lib, framework) {
-    let names = ["/usr/lib/libSystem.B.dylib"]
+    # (no library: libSystem on macOS; libc, then libm on Linux, where a compiled program links both)
+    let names = ["/usr/lib/libSystem.B.dylib", "libc.so.6", "libm.so.6"]
     if framework {
         names = [format("/System/Library/Frameworks/{}.framework/{}", lib, lib)]
     } else if contains(lib, "/") | ends_with(lib, ".dylib") | ends_with(lib, ".so") {
@@ -3780,10 +3781,13 @@ fn resolve_c(d, lib, framework) {
     for n in names {
         let h = clib.library(n)
         if -ptr_is_null(h) {
+            if lib == "" & -framework & clib.has_symbol(h, sv[d]) { return () }
+            if lib == "" & -framework { continue }
             if -clib.has_symbol(h, sv[d]) { fail("cannot find C function " + quote(sv[d]), d) }
             return ()
         }
     }
+    if lib == "" & -framework { fail("cannot find C function " + quote(sv[d]), d) }
     fail("cannot load library " + quote(lib), d)
 }
 

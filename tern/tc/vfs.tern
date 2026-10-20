@@ -62,7 +62,7 @@ fn load_embedded() -> logic {
 # the executable the blob is in ("" when there is none)
 fn executable() -> str { return image[0] }
 
-fn has_embedded() -> logic { return len(map_keys(embedded)) > 0 }
+fn has_embedded() -> logic { return len(embedded) > 0 }
 
 fn meta(key: str) -> str { return map_get_or(facts, key, "") }
 

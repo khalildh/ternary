@@ -438,7 +438,7 @@ fn file_no(n) {
         Some(no) => { return no }
         None => ()
     }
-    let no = len(map_keys(files)) + 1
+    let no = len(files) + 1
     map_set(files, f, no)
     return no
 }
@@ -468,8 +468,13 @@ fn new_label(hint) {
 
 # lines emitted by body() go out of line (to cold)
 fn to_cold(start) {
-    for l in lines[start..len(lines)] { push(cold, l) }
-    lines = lines[0..start]
+    for k in start..len(lines) { push(cold, lines[k]) }
+    cut_lines(start)
+}
+
+# lines = lines[0..n], in place (a copy of the whole program's lines each time is quadratic)
+fn cut_lines(n) {
+    while len(lines) > n { pop(lines) }
 }
 
 # ------------------------------------------------------------------ storage
@@ -615,7 +620,7 @@ fn string(s, reg) {
     match map_get(string_labels, s) {
         Some(l) => { lab = l }
         None => {
-            lab = format("l_str{}", len(map_keys(string_labels)))
+            lab = format("l_str{}", len(string_labels))
             map_set(string_labels, s, lab)
         }
     }
@@ -791,7 +796,7 @@ fn comp_dir() {
 }
 
 fn debug_info() {
-    if len(map_keys(files)) == 0 { return empty_strs() }
+    if len(files) == 0 { return empty_strs() }
     let out = [".section __DWARF,__debug_abbrev,regular,debug", "Ldebug_abbrev:",
         "    .byte 1, 0x11, 1",
         "    .byte 0x25, 0x08, 0x13, 0x05, 0x03, 0x08, 0x10, 0x17",
@@ -1016,7 +1021,7 @@ fn function(symbol, params, stmts, epi, node, closure, par_free) {
     let pairs = set_items(pairs_set)
     sort(pairs)
     let frame = _floor16(SAVE_AREA + 8 * frame_slots[0] + 15)
-    lines = lines[0..body_start]
+    cut_lines(body_start)
     push(lines, symbol + ":")
     if node >= 0 {
         if ast.line[node] != 0 | ast.col[node] != 0 {
@@ -1226,7 +1231,7 @@ fn instance(fnode, has_m, vs) {
         Some(f) => { top = f == fnode }
         None => ()
     }
-    let n = len(map_keys(instances))
+    let n = len(instances)
     let symbol = format("_cl{}_{}", n, name)
     if top {
         symbol = "_f_" + name
@@ -2953,7 +2958,7 @@ fn helper(kind_, t) {
         Some(s) => { return s }
         None => ()
     }
-    let s = format("_t{}{}", kind_, len(map_keys(helpers)))
+    let s = format("_t{}{}", kind_, len(helpers))
     map_set(helpers, key, s)
     push(helper_queue, (kind_, t))
     return s
@@ -3244,7 +3249,7 @@ fn desc_label(t0, pos) {
         Some(l) => { return l }
         None => ()
     }
-    let lab = format("_tcp{}", len(map_keys(copy_descs)))
+    let lab = format("_tcp{}", len(copy_descs))
     map_set(copy_descs, key, lab)
     if types.is_ground(t, "ints") | types.is_ground(t, "floats") {
         let w = "5"
@@ -4216,7 +4221,7 @@ fn mfunction(fname, kinds) {
             clean = clean + "_"
         }
     }
-    let name = format("u{}_", len(map_keys(mu_functions))) + clean
+    let name = format("u{}_", len(mu_functions)) + clean
     map_set(mu_functions, key, name)
     set_add(mu_active, key)
     let saved = subst

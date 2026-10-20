@@ -125,12 +125,13 @@ fn if_s(c, a, b) {
 }
 
 fn comps(t) {
-    let none: list[Ty] = []
-    return match t {
-        TL(_, cs) => cs
-        TA(_, args) => args
-        _ => none
+    match t {
+        TL(_, cs) => { return cs }
+        TA(_, args) => { return args }
+        _ => ()
     }
+    let none: list[Ty] = []  # (only here: comps runs millions of times)
+    return none
 }
 
 fn adt_name(t) {
