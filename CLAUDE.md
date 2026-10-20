@@ -27,10 +27,17 @@ ternary-weight LLMs, on Apple Silicon. Background and goals: `ternary_project_br
   `std/tlex.tern` + `std/tparse.tern`: the lexer and parser written in tern, the AST of `parser.py` as `sexpr` trees
   (`docs/selfhost.md` track 2; `examples/tparse_dump.tern`, `scripts/tparse_corpus.py`).
 - `chat/` — browser chat harness over the integer ternary transformer (`uv run python -m chat --model m.npz`;
-  `docs/chat.md`): server, inspector (`lens/inspector.py`, `/inspect`: activations, dictionary features, attribution graphs), backends (compiled / interpreted `examples/chat_int.tern`, or `examples/chat_attn.tern` for a triadic/train_memory.py attention run; numpy / MLX references), client.
+  `docs/chat.md`): server (it also serves lens/'s `/inspect` and `/api/...` routes), engine (backends: compiled /
+  interpreted `examples/chat_int.tern`, or `examples/chat_attn.tern` for a triadic/train_memory.py attention run;
+  numpy / MLX references), sampling, evals, client (`static/index.html`).
   Chat fine-tuning: `phase0/finetune_chat.py` (dialogue data: `phase0/chat_data.py`).
   Corpora: TinyStories (`phase0/data.py`, in `data/`) or web text (`phase0/web_data.py`: FineWeb-Edu in
   `data/fineweb-edu/`) or the mixed corpus (`phase0/mix_data.py`: web, code, math, books, chat in `data/mix/`); trainers take `--corpus` (tern trainers `corpus=`: `examples/corpus.tern`; `docs/web_data.md`).
+- `lens/` — interpretability tools for the integer models, run through the chat engine: the inspector
+  (`lens/inspector.py`, `lens/static/inspect.html`, `/inspect`: activations, dictionary features, attribution graphs),
+  sparse dictionaries, attribution and neuron graphs, tuned lens, patching, DLA, neurons, heads and sinks, NLAs
+  (`nla.py`, `nla_train.py`; MLX side in `nla/`), explanations, the MCP server (`python -m lens.mcp_server`, `.mcp.json`).
+  `chat/<module>.py` are shims for the old paths (`python -m chat.<module>` still works).
 - `docs/LANGUAGE.md` — the language reference (executable: tested by `tests/test_docs.py`).
   `llms.txt` indexes the docs for agents. `docs/integer_*.md`, `docs/data_parallel.md`: integer
   model / training kernels. `docs/merging.md`: merge procedure.

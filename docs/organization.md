@@ -35,7 +35,7 @@ the rest are in "Decisions".
 | 6 | `examples/README.md`: an index (libraries / programs / projects) | medium: the 18 libraries are findable | 1 new file | none | **done** |
 | 7 | drop the 10 redundant `sys.path.insert(ROOT)` in tests | low | 10 files | low | **done** |
 | 8 | shared base in `ternary/`: tokenizer + chat render, corpora | medium-high: removes the tokenizer / corpus edges of the cycles; prerequisite for 9 | 52 import sites, with shims | medium (chat, phase0, triadic are active) | **done** (a-c; d, the shims' removal, later); the model-level cycles remain: 8e |
-| 9 | split `chat/` into the harness and an interpretability package | high: `chat/` is 85% not chat | 17 modules, 357 references in 70 files, 98 `python -m chat.*` commands, `.mcp.json` | high (chat serving work is active) | **approved** (`lens/`): after 8, in a window with nobody in `chat/` |
+| 9 | split `chat/` into the harness and an interpretability package | high: `chat/` is 85% not chat | 17 modules, 357 references in 70 files, 98 `python -m chat.*` commands, `.mcp.json` | high (chat serving work is active) | **done** (`lens/`, with shims); the server's routes still import lens: 9b |
 | 10 | `examples/wire/` + `wire_patch/` + `wire_stark/` → one top-level `wire/` | medium | 201 files moved, 374 references in 138 files | low-medium | **not now** (decision 5) |
 | 11 | move the 18 tern libraries out of `examples/` | low | every importing program needs `TERN_PATH`: 41 programs, 299 references in 132 files, 30 `TERN_PATH=examples` uses | medium | **not worth it**: do 6 instead |
 | 12 | rename `phase0/` / `phase2/` | low: names are odd, contents documented | 371 + 194 references in 138 + 47 files, 165 `python -m phase*` commands, users' muscle memory | medium | **not worth it**: CLAUDE.md describes both |
@@ -199,6 +199,31 @@ server unchanged; (b) dictionaries + attribution + neuron_graph + inspector + in
 **Risk.** High while chat serving / GRPO work is in flight (agents `tern-chat-serving`, `grpo-v2`, `tern-grpo`
 are active): wait until those branches merge, then do (a)-(e) in one sitting with nobody else in `chat/`.
 
+**Done (2026-10-19)**, in four commits instead of the clusters above (no open branch touched `chat/`):
+(1) `git mv` of the 17 modules and `static/inspect.html` to `lens/` (history follows: `git log --follow
+lens/dictionaries.py`), their imports of the harness made absolute (`chat.engine`, `chat.server`, `chat.claude`),
+the server importing them from `lens`, loading its optional ones as `lens.<name>` and serving `/inspect` from
+`lens/static/`, the MCP server started as `lens.mcp_server`, and the importers in `bilinear/`, `nla/`, `phase0/` and
+the tests; (2) shims `chat/<module>.py`: importing one puts the `lens` module itself in `sys.modules` (one module
+object, so monkeypatching either path works), and `python -m chat.<module>` runs `lens.<module>`'s main through
+`runpy` (`tests/test_lens_shims.py`); (3) docs, llms.txt, CLAUDE.md, docstrings, argparse prog names and the
+servers' hints say `lens/` and `python -m lens.X` (66 files, 346 references); provenance labels written into output
+files (`"chat.dictionaries numpy"`, `"chat.explain audit"`, `"chat.nla"`) and committed logs keep the old names;
+(4) `.mcp.json`. `nla/` (the MLX side of `nla_train`) stays a package of its own. `chat/` is now 2.6k lines of
+harness plus 17 eleven-line shims.
+
+**Measured after.** `chat → lens` 2 files (`chat/server.py` imports `inspector`, `numerics`, `patching`, `tuned_lens`
+at the top and eight more lazily for its routes; `chat/__main__.py` imports `lens.explain` for `--explain`).
+`lens → chat` 10 files: `chat.engine` (open_backend, run_tokenizer, hybrid_info: running models), `chat.server`
+(`ApiError` in `neurons`, `nla_train`; `Chat` in `explain`'s CLI), `chat.claude` (`nla`). So `chat ↔ lens` is a
+package cycle, all back edges lazy, as `chat`'s own modules were before the move. `bilinear`, `nla` and `phase0`
+import `lens` for real tools; `bench` and `edit` only the harness (`chat.engine`, `chat.sampling`, `chat.prompts`).
+
+**9b (a proposal, not approved).** Breaking `chat ↔ lens` takes the route registry of the plan: `lens/routes.py`
+registers the `/inspect` and `/api/...` handlers on the server (the server would no longer import `lens`), and
+`ApiError` moves to a small module both use. It is a rewrite of `chat/server.py`'s dispatch (about 40 routes), so
+it's worth doing only if `chat/` must run without `lens/` or the server grows again.
+
 ## 10. One `wire/` project
 
 `examples/wire/` (201 files: 60 programs, `cvk_models/` 29, `cvk_progs/` 33, `tprog_models/` 14, `tprog_progs/` 40,
@@ -233,8 +258,8 @@ relative to the main file (`import cvk_progs.self_rand_v`), so they move intact;
 ```
 tern/            the language (imports nothing else in the repo)
 ternary/         shared Python: paths (done), tokens, corpus (step 8)
-chat/            chat harness (step 9: server, engine, sampling, evals, static/index.html)
-lens/            interpretability tools from chat/ + nla/ (step 9)
+chat/            chat harness (step 9, done: server, engine, sampling, evals, static/index.html; shims)
+lens/            interpretability tools from chat/ (step 9, done); nla/ stays beside it
 phase0/ phase2/  MLX: data pipelines, model, training; fused / merging / reproducibility (names kept)
 triadic/         triadic memory, and the hybrid's MLX trainer (train_memory.py, hybrid_ref.py, export_attn.py)
 examples/        tern programs + the libraries they import (examples/README.md index), algorithms/, tensor_logic/
@@ -269,3 +294,5 @@ for b in $(git for-each-ref --format='%(refname:short)' refs/heads refs/remotes)
 4. pyproject description.
 5. `ROOT` from `ternary.paths` in 94 files.
 6. The 8 `ROOT / "runs"` writers on `RUNS`, then every other run directory (35 files); the 10 no-op `sys.path` lines in tests; `examples/README.md`.
+7. Step 8 (a-c): `ternary/tokens.py`, `ternary/corpus.py`, 52 import sites.
+8. Step 9: `lens/`, shims, docs and commands, `.mcp.json`.
