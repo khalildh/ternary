@@ -187,6 +187,14 @@ trits name a path; p(token) = the product of the choices on it), per token at d7
 - A trit-alphabet BPE (bytes as 6 trits, merges over 3 symbols) was considered and set aside: it rebuilds bytes in
   its first merges and ends up equivalent to byte BPE.
 
+## Looped layers (InfiLoop)
+
+Small-scale check of looping (docs/infiloop.md, loops/): InfiLoop (arXiv 2610.11570) beats carry-last between
+iterations, but at ~1M parameters looping loses to distinct layers at equal compute (1.25 vs 1.19 nats/byte), and
+neither from-scratch loops nor an exact (R = 1) retrofit of trained middle layers learn extra multi-hop lookups: the
+learned gate switches iterations 2+ off. Not worth a d768 retrofit on this evidence; the open test is a from-scratch
+looped model with a loss on every iteration (the paper's deep supervision).
+
 ## A matched float baseline
 
 Not a model change but the comparison a paper needs (docs/prior_art.md): the d768 architecture, data and token count

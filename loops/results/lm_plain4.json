@@ -1,0 +1,26 @@
+{
+ "args": {
+  "mode": "plain",
+  "layers": 4,
+  "pre": 1,
+  "core": 2,
+  "R": 3,
+  "Rmin": 0,
+  "d": 128,
+  "heads": 4,
+  "T": 128,
+  "B": 32,
+  "steps": 3000,
+  "lr": 0.002,
+  "ternary": 1,
+  "seed": 0,
+  "evalR": "1,2,3,4,6,8,12,16,24,32",
+  "corpus": "corpus.txt",
+  "out": "res/plain4.json"
+ },
+ "params": 885888,
+ "train_s": 1584.3383643627167,
+ "val": {
+  "1": 1.2758018399278324
+ }
+}
