@@ -241,10 +241,12 @@ Output: the assembly, or `ERROR <the TernError's text>` (exit status 1), or `UNS
 |---|---|---|
 | `ast.tern` | reads the dump into a flat node store (parallel lists indexed by node id: kind, name, int, children, position, file); recovers each statement's file (the dump has none); `read_sx`, a faster reader of the same SX tree as `std/sexpr.tern` (`load_sx` takes a tree from either, or from track 2's parser); walks; errors | `parser.py` dataclasses, `walk`, `own_nodes`, `TernError` |
 | `types.tern` | type terms `TC(ground) / TV(var) / TL(head, comps) / TA(user type, args)`, union-find variables (rigid ones for declared type parameters), `show`, `ftv`, `subst` | `TVar`, `find`, `show_type`, ... |
-| `check.tern` | the checker: unification, deferred constraints, definition groups (Tarjan over `free_names`), generalization and instantiation, captures and boxes, nested functions declared at block entry, annotations, user types, patterns, builtins, std bindings, tasks (`check_spawns`), parallel loops, extern | `Checker` (+ the scalar part of `TensorChecker`) |
+| `check.tern` | the checker: unification, deferred constraints, definition groups (Tarjan over `free_names`), generalization and instantiation, captures and boxes, nested functions declared at block entry, annotations, user types, patterns, builtins, std bindings, tasks (`check_spawns`), parallel loops, extern, tensors (every `tensor[dtype, rank]` rule), `launch` | `Checker`, `TensorChecker` |
 | `par.tern` | the body rules of parallel loops | `parallel.analyze` |
 | `ranges.tern` | interval analysis deciding which `+ - * <<` skip the overflow check (exact bounds as rationals) | `ranges.py` |
-| `gen.tern` | code generation: storage and registers, monomorphized instances, closures, ints with the fast / slow paths, constant folding, division by constants, user types and their print / == / hash helpers, maps (std functions), tasks and copy descriptors, safepoints, parallel bodies and their Metal kernels (`msl.py`), extern calls, peephole, the position table and DWARF | `CodeGen`, `DataGen`, `peephole`, `msl.py`, `kernels.py` |
+| `gen.tern` | code generation: storage and registers, monomorphized instances, closures, ints with the fast / slow paths, constant folding, division by constants, user types and their print / == / hash helpers, maps (std functions), tasks and copy descriptors, safepoints, parallel bodies and their Metal kernels (`msl.py`), extern calls, tensors (rt_tensor.c calls, fused elementwise passes and `fused { }` blocks), `launch`, peephole, the position table and DWARF | `CodeGen`, `DataGen`, `TensorGen`, `FuseBuild`, `peephole`, `msl.py`, `kernels.py` |
+| `fzk.tern` | the native kernels of fused tensor programs: their C source (carried in the assembly as `// FZK` lines), value ranges exact as rationals (Python's ints there reach 2^126) | `fzk.py` |
+| `gpuk.tern` | `gpu kernel` / `gpu fn`: the checker (fixed-width types, arrays, simdgroup operations, call order) and the Metal source a launch carries | `gpuk.py` (`Checker`), `gpuk_msl.py` |
 | `front.tern` | the front end: parsing (track 2's tparse), linking imports, builtin-value wrappers, the std functions used, the prelude (below) | `load_program`, `modules.py`, `builtin_values`, `std.with_std`, `datatypes.with_prelude` |
 | `statics.tern` | the static checks: type declarations, annotations, patterns, exhaustiveness, `?` placement; the AST walks | `datatypes.check_program`, `TypeEnv` |
 | `fronttab.tern` | generated (`scripts/gen_tfront_tables.py`): the builtin names, which builtins are values and their arity, the std bindings, the type names | `interp.builtins`, `builtin_arity`, `std.BINDINGS` |
@@ -326,7 +328,7 @@ syntax errors in a module, the name errors of tests/test_modules.py, qualified t
 (35 single-file cases, and some in modules); equations (in the main file, at the top level of a module, std
 `tlogic`, an error in a module); theorems (proved, false, unprovable, in a module); and source to assembly on ten
 programs, two of them errors (one a false theorem), one with an equations block (scalars: no tensors).
-All of `tests/tc_corpus` (27 programs, 87 errors) and tc itself give compiler.py's assembly from source.
+All of `tests/tc_corpus` (31 programs, 105 errors) and tc itself give compiler.py's assembly from source.
 
 **Theorems.** `prove.check_program(theorems, stmts)` (tern/std/prove.tern) does what `prove.check_theorems` does
 without the dump: it picks the theorems' functions (the names reached from requires / ensures / decreases through
@@ -362,24 +364,35 @@ off: 44 s.
 
 ### Coverage
 
-Everything but tensors (`tensor[dtype, rank]`, fused blocks: `tensor_types.py`, `fzk.py`) and `gpu
-kernel` / `gpu fn` / `launch` (`gpuk.py`): ints (fast and slow paths, folding, `/ % << >>` by constants,
+Everything compiler.py compiles: ints (fast and slow paths, folding, `/ % << >>` by constants,
 the range analysis), trits / logic, floats, strings, lists, ints / floats vectors, tvec, closures and
 generic functions, records / sum types / tuples / patterns / guards, Option / Result / `?` (also on
 logic), Kleene `&&` / `||`, `< <= > >=` on Options, the trit algebra (`gf3_*`, `consensus`, `accept`),
 int digits and tfloat parts, the tvec builtins, maps and
 sets, the prelude and std modules, annotations, imports, tasks and channels, parallel loops on the CPU
-and the GPU, the model and integer builtins (not their tensor variants), extern C functions (assumed to
-resolve: compiler.py also looks the symbol up with dlsym while checking, which tern code can't).
+and the GPU, the model and integer builtins, tensors (`tensor[dtype, rank]`: the types and their errors,
+every operator and builtin, ptrit decoding, fused elementwise passes and trailing reductions with their
+native kernels' C source, `fused { }` blocks; `tensor_types.py`, `fzk.py`), `gpu kernel` / `gpu fn` /
+`launch` (`gpuk.py`, and the Metal source of `gpuk_msl.py` the launch carries), extern C functions (assumed
+to resolve: compiler.py also looks the symbol up with dlsym while checking, which tern code can't). One
+input is UNSUPPORTED: `@` with a scalar operand, on which compiler.py crashes (tensor_rule unpacks a None).
 
-Measured (byte-identical assembly, or the same error):
+Measured (byte-identical assembly, or the same error; `uv run python scripts/tc_corpus.py --exe
+build/ternc [--snippets] [-v] [files...]`: the compiled tc from source against `compiler.compile_source`):
 
-- `tests/tc_corpus`: 27 programs and 87 programs with type errors, all the same (the test).
-- examples: all 32 of the 126 `examples/**/*.tern` that use no tensors, fused blocks or gpu kernels
-  (among them `chat_int`, `tokenize`, `train_tokenizer`, `learn_demo`, `adapt_demo`, the `wire/vmc_*`
-  compiler). 93 use those (UNSUPPORTED), and 1 doesn't compile with compiler.py (a type error).
-- the ```tern blocks of `docs/LANGUAGE.md`: of the 124 that compile with compiler.py, 94 are the same,
-  30 are UNSUPPORTED (26 tensors, 4 `gpu fn`), and none differ.
+- `tests/tc_corpus`: 31 programs (`tensors.tern`, `fused.tern`, `gpu_kernels.tern` among them) and 105
+  programs with type errors (tensor rules, gpu kernel checks, launch), all the same (the test).
+- examples (246 `examples/**/*.tern`): 229 the same assembly, 2 the same error; 10 differ only in a `.file`
+  name: `examples/wire/*` import `trit_update.tern` through a symbolic link, which Python's `Path.resolve()`
+  follows and the front end in tern does not (it resolves lexically: "The front end in tern"); 5 use
+  `equations` (unsupported by the tern parser). Of them 117 use tensors, fused blocks or gpu kernels (they
+  were UNSUPPORTED): 107 are the same, the 10 above differ. This includes the model, attention, hybrid and
+  training programs (`attn_model`, `hybrid_int_train`, `train_int_tensor`, `int_tensor_trainer`, `grpo`, ...),
+  their native fused kernels and their Metal kernels.
+- the ```tern blocks of `docs/LANGUAGE.md` (150): 93 the same, 44 the same error, none differ; 12 use
+  `equations`, 1 is a theorem-prover verdict.
+- the programs embedded in `tests/*.py` that mention tensors, fused blocks or gpu kernels (436, `--snippets`):
+  246 the same, 177 the same error, none differ, 13 `equations`.
 - **itself**: `tern/tc/main.tern` compiled by itself in the interpreter gives compiler.py's assembly
   byte for byte.
 
@@ -387,7 +400,8 @@ Measured (byte-identical assembly, or the same error):
 
 In the interpreter it is slow: ~1.5 s to start (parsing its 9,800 lines), then roughly 50-100 source
 lines per second (the 270-line `examples/algorithms/nulldb.tern`: ~25 s; compiling itself, a 780 KB
-dump: about 10 minutes on a loaded 4-core Linux machine; `tests/test_tc.py` takes ~2.5 minutes there). `ast.read_sx` reads the dump about 1.5x faster than `std/sexpr.tern` in the
+dump: about 10 minutes on a loaded 4-core Linux machine; `tests/test_tc.py` takes ~2.5 minutes there, and
+3 minutes at `-n 2` on this Mac under load 8 with the tensor and gpu kernel programs). `ast.read_sx` reads the dump about 1.5x faster than `std/sexpr.tern` in the
 interpreter (fewer interpreted steps per byte; same tree, `main.tern --reader` checks it). Compiled, it
 is native: compiling itself takes ~16 s (x86-64, translated: most of it in the collector), against
 ~5 s for compiler.py.
@@ -410,6 +424,8 @@ On this Mac (shared): stage 0 5.6 s, stages 1 and 2 27 s each, stage 3 18 s; pea
 (prove, sym) and the equations lowering (tequations) in the front end, tc is larger (its assembly 12.5 MB, was
 9.1 MB) and compiling it takes longer: stage 0 8.2 s, stages 1 and 2 66-68 s, stage 3 43 s at load 4-5. At the
 same load tc1 compiles the previous tc source in 24 s and the current one in 41 s.
+With tensors and gpu kernels as well (tc 21,300 lines, from 17,500), under load 8.5: stage 0 8.9 s,
+stages 1 and 2 73 s and 62 s, stage 3 41 s (48 / 47 / 36 s at load 6, before the prover and equations).
 Run in the interpreter, the same work takes 10 minutes or more.
 
 By hand (on a Mac):
@@ -428,13 +444,14 @@ By hand (on a Mac):
 
 ### What's missing for a self-hosted compiler
 
-- Tensors and fused programs (`tensor_types.py` ~1,350 lines, `fzk.py`), `gpu kernel`s (`gpuk.py`,
-  `gpuk_msl.py`): UNSUPPORTED today; most of `examples/` uses tensors.
+- On Linux, `launch` carries PTX (`gpuk_ptx.py`, `rt_cuda.c`) instead of Metal: tc writes the Metal source
+  (the Mac's `-S`); there is no tern port of `gpuk_ptx.py`.
 - Still Python around the front end: the stage-0 build (compiler.py compiles tc once; after that tc compiles
   itself), `fronttab.tern`'s facts (generated from the Python builtin tables, checked in), the prelude's
   header (the text in `tern/datatypes.py`, read by tern code as data). Theorems and `equations` blocks are the
   tern front end's now.
-- The rule pass (`TERN_RULES`, track 1) and `TERN_FUSE=0` are not looked at (their defaults are assumed).
+- The rule pass (`TERN_RULES`, track 1) is not looked at (its default is assumed); `TERN_FUSE=0` and
+  `TERN_FZK=0` are read at compile time as compiler.py does.
 - Linking stays outside (clang's ld64, and clang builds the C runtime); assembling can be tern's (track 4,
   `scripts/bootstrap.py --tasm`).
 - Speed in the interpreter (the corpus test keeps to small programs).

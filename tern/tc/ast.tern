@@ -77,6 +77,7 @@ let K_PARFOR = 48
 let K_PARREDUCE = 49
 let K_EXTERN = 50
 let K_EXTERNFN = 51
+let K_GPUFUNC = 52
 
 let kind: list[int] = []
 let sv: list[str] = []
@@ -90,6 +91,9 @@ let file: list[int] = []
 let lib: list[logic] = []
 # the parser class name of a K_OTHER node (ParFor, GpuFunc, Extern, Import, ...)
 let other_name: list[str] = []
+
+# GpuFunc node -> its threadgroup size (a kernel's `group`)
+let gpu_group = map_new()
 
 # file index -> its name as the compiler's positions carry it ("" for the main file)
 let file_names: list[str] = [""]
@@ -491,6 +495,22 @@ fn conv_node(k, l, c, fs, f) {
         other_name[n] = _str(fs, 2)
         return n
     }
+    if k == "GpuFunc" {  # sv: name, strs: params, kids: [body, ret, anns...], iv: 1 for a kernel; gpu_group
+        let n = node(K_GPUFUNC, l, c, f)
+        sv[n] = _str(fs, 0)
+        strs[n] = _strings(_f(fs, 1))
+        let anns = _list(_f(fs, 2), f)
+        let ret = conv(_f(fs, 3), f)
+        let body = conv(_f(fs, 4), f)
+        let ks = [body, ret]
+        for a in anns { push(ks, a) }
+        kids[n] = ks
+        if _bool(_f(fs, 5)) { iv[n] = 1 }
+        let g: list[int] = []
+        for x in sexpr.items(_f(fs, 6)) { push(g, sexpr.int_of(x)) }
+        map_set(gpu_group, n, g)
+        return n
+    }
     if k == "Spawn" {
         let n = node(K_SPAWN, l, c, f)
         kids[n] = [conv(_f(fs, 0), f)]
@@ -880,6 +900,7 @@ fn walk(n, out) {
     if n < 0 { return () }
     push(out, n)
     let k = kind[n]
+    if k == K_GPUFUNC { return () }  # (typed GPU code: tern/gpuk.py; parallel.walk does not descend)
     if k == K_ARM {
         let ks = kids[n]
         walk(ks[2], out)
@@ -914,6 +935,7 @@ fn own(n, out) {
     if n < 0 { return () }
     push(out, n)
     let k = kind[n]
+    if k == K_GPUFUNC { return () }
     if k == K_TYPEDECL { return () }
     if k == K_ARM {
         own_kid(kids[n][2], out)
@@ -925,7 +947,7 @@ fn own(n, out) {
 
 fn own_kid(c, out) {
     if c >= 0 {
-        if kind[c] != K_FUNC { own(c, out) }
+        if kind[c] != K_FUNC & kind[c] != K_GPUFUNC { own(c, out) }
     }
 }
 
@@ -960,7 +982,7 @@ let KIND_NAMES = ["", "Literal", "Literal", "Literal", "Literal", "TritLit", "Lo
     "ListLit", "Index", "Slice", "Field", "Match", "Arm", "Block", "Let", "Assign", "Func", "Return", "If", "While",
     "TyName", "TyTuple", "TyFn", "TypeDecl", "Variant", "RecordLit", "TupleLit", "TupleIndex", "Try", "LetPat", "For",
     "Break", "Continue", "SetIndex", "PVar", "PCtor", "PTuple", "PRecord", "wild", "lit", "unit", "Spawn", "Literal",
-    "Other", "ParFor", "ParReduce", "Extern", "ExternFn"]
+    "Other", "ParFor", "ParReduce", "Extern", "ExternFn", "GpuFunc"]
 
 # the parser class name of node n
 fn kind_name(n) {

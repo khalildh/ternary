@@ -1,0 +1,4 @@
+fn f(t) {
+    return rshr(t, 1.5)
+}
+print(f(zeros("int64", [2])))
