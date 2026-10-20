@@ -15,8 +15,8 @@ import numpy as np
 import pytest
 from test_chat import post, tiny_tokenizer
 
-from chat import attribution as A
-from chat import dictionaries as Dm
+from lens import attribution as A
+from lens import dictionaries as Dm
 from chat.engine import HybridRefBackend
 from chat.server import Chat, serve
 from tern import intref_hybrid as IH

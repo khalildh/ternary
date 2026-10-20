@@ -61,7 +61,7 @@ def same_weights(ckpt_a, ckpt_b, names=("0.C", "E")):
 
 
 def load(path, ckpt):
-    from chat.dictionaries import Dictionary
+    from lens.dictionaries import Dictionary
     return Dictionary.load(path, model=str(ckpt))
 
 

@@ -17,8 +17,8 @@ from test_hybrid_decode import (  # noqa: F401 - the hybrid checkpoints (a fixtu
 )
 from test_int_forward import random_float_model
 
-from chat import inspector as I
-from chat import numerics as N
+from lens import inspector as I
+from lens import numerics as N
 from chat.engine import HybridRefBackend, RefBackend
 from chat.server import Chat, serve
 from tern import intref as R

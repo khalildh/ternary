@@ -10,7 +10,7 @@ import urllib.error
 import numpy as np
 import pytest
 
-from chat import patching as P
+from lens import patching as P
 from chat.engine import HybridRefBackend, RefBackend
 from ternary.tokens import BOS
 from chat.server import Chat, serve

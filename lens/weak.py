@@ -425,7 +425,7 @@ def main(argv=None):
     ap.add_argument("--ps", default=",".join(str(p) for p in PS))
     a = ap.parse_args(argv)
     from .dictionaries import _windows_of
-    from .engine import open_backend
+    from chat.engine import open_backend
     backend = open_backend("ref", a.model)
     ref = reference(backend)
     windows, T = _windows_of(a, backend)

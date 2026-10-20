@@ -5,8 +5,8 @@ import json
 import numpy as np
 import pytest
 
-from chat import head_survey as HS
-from chat import inspector as I
+from lens import head_survey as HS
+from lens import inspector as I
 from test_chat import tiny_tokenizer
 from test_dla import hybrid_ckpt
 from test_int_forward import random_float_model

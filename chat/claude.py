@@ -108,7 +108,7 @@ class Claude:
         self.dir = Path(tempfile.mkdtemp(prefix="ternchat-claude-"))      # the runs' cwd: sessions resume from it
         self.mcp_config = self.dir / "mcp.json"
         self.mcp_config.write_text(json.dumps({"mcpServers": {SERVER: {
-            "command": python, "args": ["-m", "chat.mcp_server", "--url", url],
+            "command": python, "args": ["-m", "lens.mcp_server", "--url", url],
             "env": {"PYTHONPATH": str(ROOT)}}}}, indent=1))
 
     def argv(self, question, ctx, session=None):

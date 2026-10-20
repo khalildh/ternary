@@ -225,7 +225,7 @@ def load(model_path, backend=None):
     if meta.get("model") not in (None, Path(model_path).name):
         return None
     if backend is None:
-        from .engine import open_backend
+        from chat.engine import open_backend
         backend = open_backend("ref", str(model_path))
     ro = readout(backend)
     A = z["A"]
@@ -426,13 +426,13 @@ def main(argv=None):
     s.add_argument("--model", required=True)
     a = ap.parse_args(argv)
 
-    from .engine import open_backend
+    from chat.engine import open_backend
     backend = open_backend("ref", a.model)
     if a.cmd == "show":
         print(json.dumps(table(backend), indent=1))
         return 0
 
-    from .engine import run_tokenizer
+    from chat.engine import run_tokenizer
     from ternary.tokens import BOS, Tokenizer
     T = min(a.len, int(backend.info["max_len"]))
     rng = np.random.default_rng(a.seed)

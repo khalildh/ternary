@@ -20,8 +20,8 @@ from test_chat_claude import CHROME, FAKE, PLAYWRIGHT, Stdio
 from test_int_forward import random_float_model
 
 from chat import claude as C
-from chat import explain as X
-from chat import inspector as I
+from lens import explain as X
+from lens import inspector as I
 from chat.engine import HybridRefBackend, RefBackend
 from ternary.tokens import BOS
 from chat.server import Chat, serve
@@ -281,7 +281,7 @@ def test_bundles(which, unit, int_chat, hyb_chat):
 def test_edges_add_up(int_chat):
     """The edges of layer 0's units equal the direct effect of each unit's share of the FFN output (a check of the
     signs and scales): their sum is the direct effect of the whole layer-0 FFN output on the frozen pre-activation."""
-    from chat import attribution as A
+    from lens import attribution as A
     ex = X.of(int_chat)
     ids = [BOS] + int_chat.tok.encode("the cat ran up a tree")
     u = X.parse_unit("mlp.1.5")[0]
@@ -444,7 +444,7 @@ def test_cli(files, tmp_path, capsys):
     assert (tmp_path / "m.explain_scan.npz").exists()
     X.main(["audit", "--model", str(m), "--tokenizer", str(tmp / "tok.json"), "--unit", "mlp.1.5", "--k", "2"])
     assert "scan file" in capsys.readouterr().out
-    r = subprocess.run([sys.executable, "-m", "chat.explain", "audit", *args, "--unit", "mlp.1.5", "--tests",
+    r = subprocess.run([sys.executable, "-m", "lens.explain", "audit", *args, "--unit", "mlp.1.5", "--tests",
                         str(tmp_path / "t.json"), "--json"], capture_output=True, text=True, cwd=Path(__file__).parent.parent,
                        timeout=300)
     assert r.returncode == 0, r.stderr

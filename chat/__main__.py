@@ -65,7 +65,7 @@ def main(argv=None):
     if info["vocab"] != chat.tok.vocab:
         print(f"warning: {a.tokenizer} has {chat.tok.vocab} tokens, the model {info['vocab']} (--tokenizer?)")
     if a.text or a.corpus:                          # ---- explain
-        from .explain import configure
+        from lens.explain import configure
         ex = configure(chat, a.text, a.corpus, a.explain_windows, a.explain_len)
         print(f"explanation tests: {len(ex.windows)} windows from {ex.source}")
     httpd = serve(chat, a.host, a.port)

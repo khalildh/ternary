@@ -12,7 +12,7 @@ import pytest
 from test_chat import tiny_tokenizer
 from test_int_forward import random_float_model
 
-from chat import dictionaries as SD
+from lens import dictionaries as SD
 from chat.engine import HybridRefBackend, RefBackend
 from tern import intref as R
 from tern import intref_hybrid as IH

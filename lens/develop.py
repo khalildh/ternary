@@ -100,7 +100,7 @@ class Series:
     def of(cls, path):
         """A series from a run directory, a hybrid checkpoint (its run's steps), an .npz (it and its siblings of the
         same shape) or a list of .npz files."""
-        from .engine import is_hybrid
+        from chat.engine import is_hybrid
         if isinstance(path, (list, tuple)):
             paths = [Path(p) for p in path]
             if len(paths) == 1:
@@ -588,7 +588,7 @@ def _api(chat, path, q):
 
 def _windows(a, series):
     from .dictionaries import corpus_windows, text_windows
-    from .engine import run_tokenizer
+    from chat.engine import run_tokenizer
     from ternary.paths import ROOT
     from ternary.tokens import BOS, Tokenizer
     T = min(a.len or WINDOW_LEN, series.max_len)

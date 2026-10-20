@@ -18,7 +18,7 @@ import numpy as np
 import pytest
 
 from chat import claude as C
-from chat import mcp_server as M
+from lens import mcp_server as M
 from chat.engine import RefBackend
 from chat.server import Chat, serve
 from test_chat import post, tiny_tokenizer
@@ -47,7 +47,7 @@ class Stdio:
     """An MCP client of `python -m chat.mcp_server` over stdio."""
 
     def __init__(self, url):
-        self.p = subprocess.Popen([sys.executable, "-m", "chat.mcp_server", "--url", url], cwd=ROOT, text=True,
+        self.p = subprocess.Popen([sys.executable, "-m", "lens.mcp_server", "--url", url], cwd=ROOT, text=True,
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         self.n = 0
 
@@ -250,7 +250,7 @@ def test_claude_relay(fake, tmp_path):
     assert argv[argv.index("--permission-mode") + 1] == "dontAsk"
     assert argv[argv.index("--output-format") + 1] == "stream-json" and "--verbose" in argv
     cfg = json.loads(Path(argv[argv.index("--mcp-config") + 1]).read_text())["mcpServers"]["ternary-inspector"]
-    assert cfg["args"] == ["-m", "chat.mcp_server", "--url", base]
+    assert cfg["args"] == ["-m", "lens.mcp_server", "--url", base]
     assert "--resume" not in argv and not marker.exists()
     assert calls and all(not k.get("shell") for k in calls) and calls[0]["start_new_session"]
 

@@ -522,7 +522,7 @@ def loaded(chat, name):
 
 
 def _built(chat, name, site):
-    from .server import ApiError
+    from chat.server import ApiError
     check_site(chat.get(name), site)
     ss = loaded(chat, name)
     if site not in ss:
@@ -703,7 +703,7 @@ def main(argv=None):
     b.add_argument("--top-k", type=int, default=TOP_K, help="the top-k lists the regime shares are of")
     b.add_argument("--out", default=None, help="default: <model dir>/neurons")
     a = p.parse_args(argv)
-    from .engine import open_backend
+    from chat.engine import open_backend
     backend = open_backend("ref", a.model)
     k = kind_of(backend)
     windows, T = D._windows_of(a, backend)

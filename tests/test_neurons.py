@@ -13,9 +13,9 @@ import pytest
 from test_chat import tiny_tokenizer
 from test_int_forward import random_float_model
 
-from chat import dictionaries as D
-from chat import mcp_server as M
-from chat import neurons as N
+from lens import dictionaries as D
+from lens import mcp_server as M
+from lens import neurons as N
 from chat.engine import HybridRefBackend, RefBackend
 from chat.server import Chat, serve
 from tern import intref as R

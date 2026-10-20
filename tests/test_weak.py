@@ -9,8 +9,8 @@ import urllib.error
 import numpy as np
 import pytest
 
-from chat import patching as P
-from chat import weak as Wk
+from lens import patching as P
+from lens import weak as Wk
 from chat.engine import HybridRefBackend, RefBackend
 from chat.server import Chat, serve
 from test_chat import post, tiny_tokenizer

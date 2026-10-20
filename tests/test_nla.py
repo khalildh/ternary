@@ -19,8 +19,8 @@ from test_chat import post
 from test_int_forward import random_float_model
 
 from chat import claude as C
-from chat import dictionaries as D
-from chat import nla as NL
+from lens import dictionaries as D
+from lens import nla as NL
 from chat.engine import RefBackend
 from ternary.tokens import BOS, Tokenizer
 from chat.server import Chat, serve

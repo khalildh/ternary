@@ -17,7 +17,7 @@ import mlx.optimizers as optim
 import numpy as np
 from mlx.utils import tree_flatten, tree_map, tree_unflatten
 
-from chat import nla_train as N
+from lens import nla_train as N
 
 SYSTEM = "You read the internal states of a small language model and describe them in plain words."
 AV_INSTR = ("Below is one internal state (the residual stream at one token) of a small language model, given as {k} "

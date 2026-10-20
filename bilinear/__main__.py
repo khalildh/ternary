@@ -31,7 +31,7 @@ def layers_arg(s, n):
 
 def direction(m, a):
     if a.sae:
-        from chat.dictionaries import Dictionary
+        from lens.dictionaries import Dictionary
         d = Dictionary.load(a.sae)
         W = getattr(d, "W_dec", None)
         if W is None or np.asarray(W).shape[-1] != m.D:

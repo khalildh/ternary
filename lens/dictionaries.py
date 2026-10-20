@@ -1330,7 +1330,7 @@ def corpus_windows(corpus, n, T, seed=0, split="valid"):
 
 def _windows_of(a, backend):
     """(windows, T) of the CLI's --text / --corpus options."""
-    from .engine import run_tokenizer
+    from chat.engine import run_tokenizer
     from ternary.paths import ROOT
     from ternary.tokens import BOS, Tokenizer
     T = min(a.len or min(128, int(backend.info["max_len"])), int(backend.info["max_len"]))
@@ -1410,7 +1410,7 @@ def main(argv=None):
     a_.add_argument("--copy", action="store_true", help="copy the file instead of a symbolic link")
     a = p.parse_args(argv)
 
-    from .engine import open_backend
+    from chat.engine import open_backend
     backend = open_backend("ref", a.model)
     _kind(backend)
     L = n_layers(backend)

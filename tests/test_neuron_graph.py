@@ -11,8 +11,8 @@ from test_attribution import IDS, hybrid, intmodel  # noqa: F401 (fixtures)
 from test_chat import post
 from test_int_forward import random_float_model
 
-from chat import attribution as A
-from chat import neuron_graph as NG
+from lens import attribution as A
+from lens import neuron_graph as NG
 from chat.engine import RefBackend
 from tern import intref as R
 

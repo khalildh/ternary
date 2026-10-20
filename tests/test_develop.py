@@ -11,8 +11,8 @@ import urllib.request
 import numpy as np
 import pytest
 
-from chat import develop as D
-from chat import inspector as I
+from lens import develop as D
+from lens import inspector as I
 from chat.engine import HybridRefBackend, RefBackend
 from chat.server import Chat, serve
 from test_chat import tiny_tokenizer

@@ -13,7 +13,7 @@ import urllib.error
 import numpy as np
 import pytest
 
-from chat import nla_train as N
+from lens import nla_train as N
 from chat.engine import RefBackend
 from test_chat import post, tiny_tokenizer
 from test_int_forward import random_float_model
@@ -211,7 +211,7 @@ def target(tmp_path):
 
 def test_build_data(target):
     path, tok = target
-    from chat import inspector as I
+    from lens import inspector as I
     b = RefBackend(path)
     rng = np.random.default_rng(0)
     ids = [0] + tok.encode(TEXT)

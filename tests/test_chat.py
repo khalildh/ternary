@@ -403,7 +403,7 @@ def test_chat_template_prompt_matches_sft_data():
 def test_inspect_int(model37):
     """The inspector's trace of the integer transformer is tern/intref.py's forward: the same logits (the logit lens
     of the last layer), attention rows that sum to 1 over the past; the architecture has every ternary matrix."""
-    from chat import inspector as I
+    from lens import inspector as I
     b = RefBackend(model37)
     ids = [0, 5, 9, 3, 7, 7, 1, 30]
     tr = I.trace(b, ids)

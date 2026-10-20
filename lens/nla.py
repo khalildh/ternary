@@ -883,14 +883,14 @@ class Verbalizer:
     server at all). n samples run in parallel (at most `parallel` processes)."""
 
     def __init__(self, command=None, model=None, timeout=180.0, url=None, parallel=4):
-        from . import claude as C
+        from chat import claude as C
         self.C = C
         self.command = list(command or [shutil.which("claude") or "claude"])
         self.model, self.timeout, self.url, self.parallel = model, timeout, url, parallel
         self.dir = Path(tempfile.mkdtemp(prefix="ternchat-nla-"))
         servers = {}
         if url:
-            servers[C.SERVER] = {"command": sys.executable, "args": ["-m", "chat.mcp_server", "--url", url],
+            servers[C.SERVER] = {"command": sys.executable, "args": ["-m", "lens.mcp_server", "--url", url],
                                  "env": {"PYTHONPATH": str(C.ROOT)}}
         self.mcp_config = self.dir / "mcp.json"
         self.mcp_config.write_text(json.dumps({"mcpServers": servers}))
@@ -1320,7 +1320,7 @@ def api_status(chat, q):
 # ------------------------------------------------------------------ the CLI
 
 def _setup(a):
-    from .engine import open_backend, run_tokenizer
+    from chat.engine import open_backend, run_tokenizer
     from .explain import make_windows
     from ternary.paths import ROOT
     from ternary.tokens import Tokenizer

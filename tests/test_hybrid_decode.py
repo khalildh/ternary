@@ -321,7 +321,7 @@ def test_chat_backends(ckpt, exe):
 def test_inspector_trace(ckpt):
     """The chat inspector's trace of a hybrid checkpoint (the training forward with its tape) has the decoder's
     logits, position by position, and its architecture lists every matrix."""
-    from chat import inspector as I
+    from lens import inspector as I
     from chat.engine import HybridRefBackend
     b = HybridRefBackend(ckpt)
     tr = I.trace(b, PROMPT)

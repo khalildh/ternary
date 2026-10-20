@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 from test_int_forward import random_float_model
 
-from chat import attribution as A
+from lens import attribution as A
 from chat.engine import HybridRefBackend, RefBackend
 from tern import intref as R
 from tern import intref_hybrid as IH

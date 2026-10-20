@@ -55,7 +55,7 @@ def rms(x):
 def kind_of(backend):
     """int (the integer transformer .npz), hybrid (an integer hybrid checkpoint), attn (a train_memory.py or tern
     attention run)."""
-    from . import engine as E
+    from chat import engine as E
     if isinstance(backend, (E.HybridBackend, E.HybridRefBackend)):
         return "hybrid"
     if isinstance(backend, (E.AttnBackend, E.MLXRunBackend)):
@@ -67,7 +67,7 @@ def kind_of(backend):
 
 def tensors(backend):
     """{name: array} of a backend's model."""
-    from . import engine as E
+    from chat import engine as E
     k = kind_of(backend)
     if isinstance(backend, E.RefBackend):
         return backend.M.m

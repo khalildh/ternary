@@ -496,7 +496,7 @@ def load_trained(model_path, layer):
 def api_trained_explain(chat, body):
     """POST /api/nla/trained_explain {trace, pos, layer, n, temperature}: n explanations of the trace's residual
     after `layer` at `pos` from the trained AV, each with the FVE of the trained AR's reconstruction."""
-    from .server import ApiError
+    from chat.server import ApiError
     rec = chat.traced(str(body.get("trace", "")))
     tr = rec["trace"]
     pos, layer = int(body.get("pos", 0)), int(body.get("layer", 0))
@@ -755,7 +755,7 @@ def _args(argv):
 
 def main(argv=None):
     a = _args(argv)
-    from .engine import open_backend, run_tokenizer
+    from chat.engine import open_backend, run_tokenizer
     from ternary.tokens import BOS, Tokenizer
     backend = open_backend("ref", a.model)
     tok_path = a.tokenizer or run_tokenizer(a.model) or ROOT / "data" / "tokenizer.json"

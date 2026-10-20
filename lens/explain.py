@@ -962,10 +962,10 @@ TEMPLATE = {"explanation": "fires on ...", "positives": ["..."] * 5, "near_misse
 
 
 def _chat_of(a):
-    from .engine import open_backend, run_tokenizer
+    from chat.engine import open_backend, run_tokenizer
     from ternary.paths import ROOT
     from ternary.tokens import Tokenizer
-    from .server import Chat
+    from chat.server import Chat
     tokp = a.tokenizer or run_tokenizer(a.model) or ROOT / "data" / "tokenizer.json"
     return Chat(open_backend("ref", a.model), Tokenizer(tokp))
 

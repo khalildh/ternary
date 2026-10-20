@@ -299,7 +299,7 @@ def test_rl_math_matches_nla_train(tmp_path):
     assert np.abs(out["adv"] - adv).max() < 1e-9
     assert np.all(out["adv"][4:8] == 0) and np.abs(out["adv"]).max() > 0.5
     try:                                                         # the MLX trainer's own functions, where they exist
-        from chat import nla_train as T2
+        from lens import nla_train as T2
     except ImportError:
         return
     assert np.allclose(T2.grpo_advantages(rw.reshape(B, G)).reshape(-1), adv)

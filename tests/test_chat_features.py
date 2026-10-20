@@ -42,9 +42,9 @@ def make_dictionary(model_dir, site, vocab, F=48, k=6, seed=0, n_features=None, 
              b_enc=rng.normal(0, 0.1, F).astype(np.float32), W_dec=rng.normal(0, 0.1, (F, d_out)).astype(np.float32),
              b_dec=np.zeros(d_out, np.float32), pre_bias=np.zeros(d_in, np.float32), k=np.array(k),
              kind=np.array(kind), site=np.array(site), arch=np.array(arch or ""))
-    if arch == "trit" and importlib.util.find_spec("chat.dictionaries"):
+    if arch == "trit" and importlib.util.find_spec("lens.dictionaries"):
         # the real adapter reads a ternary-code SAE in sae/model.py's format (the legacy layout is TopK only)
-        from chat.dictionaries import Dictionary
+        from lens.dictionaries import Dictionary
         z = dict(np.load(d / f"{site}.npz"))
         p = {n: z[n] for n in ("W_enc", "b_enc", "W_dec", "b_dec")}
         p["W_dec"] = p["W_dec"] / np.linalg.norm(p["W_dec"], axis=1, keepdims=True)
@@ -117,7 +117,7 @@ def standin_graph(backend, ids, transcoders, pos=-1, target=None, node_threshold
                   max_nodes=200, pieces=None):
     """A small graph of the agreed shape: embeddings of every position, each transcoder's most active features at the
     last few positions, an error node per layer, the target's logit; edges up the layers."""
-    from chat import inspector
+    from lens import inspector
     tr = inspector.trace(backend, ids)
     T, pos = len(ids), pos % len(ids)
     p = inspector.softmax(tr.logits[pos])
@@ -154,19 +154,19 @@ def standin_graph(backend, ids, transcoders, pos=-1, target=None, node_threshold
 def install_standins(monkeypatch):
     """Put the stand-ins in sys.modules where chat/dictionaries.py, chat/attribution.py are missing (undone with
     the monkeypatch)."""
-    import chat
-    if importlib.util.find_spec("chat.dictionaries") is None:
-        m = types.ModuleType("chat.dictionaries")
+    import lens
+    if importlib.util.find_spec("lens.dictionaries") is None:
+        m = types.ModuleType("lens.dictionaries")
         m.find, m.Dictionary = standin_find, StandInDictionary
-        monkeypatch.setitem(sys.modules, "chat.dictionaries", m)
-        monkeypatch.setattr(chat, "dictionaries", m, raising=False)
-    if importlib.util.find_spec("chat.attribution") is None:
-        m = types.ModuleType("chat.attribution")
+        monkeypatch.setitem(sys.modules, "lens.dictionaries", m)
+        monkeypatch.setattr(lens, "dictionaries", m, raising=False)
+    if importlib.util.find_spec("lens.attribution") is None:
+        m = types.ModuleType("lens.attribution")
         m.graph = standin_graph
         m.load_transcoders = lambda path: {d.layer: d for d in map(StandInDictionary.load, standin_find(path).values())
                                            if d.kind == "transcoder"}
-        monkeypatch.setitem(sys.modules, "chat.attribution", m)
-        monkeypatch.setattr(chat, "attribution", m, raising=False)
+        monkeypatch.setitem(sys.modules, "lens.attribution", m)
+        monkeypatch.setattr(lens, "attribution", m, raising=False)
 
 
 def feature_server(tmp_path, sites=("resid.0", "ffn.0", "resid.1", "ffn.1"), extra_models=(), trit=("resid.1",)):
@@ -299,8 +299,8 @@ def test_trace_features_and_graph(tmp_path, monkeypatch):
 
 def test_without_the_modules(tmp_path, monkeypatch):
     """No chat/dictionaries.py, chat/attribution.py: the feature endpoints answer 501 with a hint, the rest works."""
-    monkeypatch.setitem(sys.modules, "chat.dictionaries", None)
-    monkeypatch.setitem(sys.modules, "chat.attribution", None)
+    monkeypatch.setitem(sys.modules, "lens.dictionaries", None)
+    monkeypatch.setitem(sys.modules, "lens.attribution", None)
     chat, tok, httpd, base = feature_server(tmp_path)
     try:
         code, e = status(lambda: get(base, "/api/dicts"))

@@ -326,7 +326,7 @@ def split_key(ids, pos, frac):
 def load_stats(run, layer):
     """chat/nla.py's (mean, std) of the layer when that module (NLA-lite) has them, else None."""
     try:
-        from chat import nla
+        from lens import nla
         s = nla.load_stats(run, layer)
     except Exception:                                           # noqa: BLE001 - no NLA-lite: the targets' own stats
         return None
@@ -348,7 +348,7 @@ def prep(d, run, layer=None, k=4, text=None, corpus=None, windows=64, length=64,
     if text:
         ids = np.array([BOS] + tok.encode(Path(text).read_text()), np.int64)
     else:
-        from chat.tuned_lens import corpus_tokens
+        from lens.tuned_lens import corpus_tokens
         ids = np.asarray(corpus_tokens(corpus or "tinystories", "train"))
     n = max(2, min(length, len(ids)))
     starts = rng.integers(0, len(ids) - n + 1, size=windows)

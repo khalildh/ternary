@@ -11,7 +11,7 @@
                                     {"type": "error", "message"}
                                     (done also carries `context`: the token ids of the prompt and the reply)
     POST /api/tokenize           {text} -> {ids, pieces}
-    GET  /inspect                the inspector (chat/static/inspect.html): architecture and activations
+    GET  /inspect                the inspector (lens/static/inspect.html): architecture and activations
     GET  /api/arch?model=NAME    the model's blocks and tensors with their statistics (chat/inspector.py)
     GET  /api/weights?model=NAME&name=T   one tensor, strided to at most 256 x 256, int8-scaled
     POST /api/inspect            {model, ids | text | (messages, mode, system, reply)} -> the activations' summary
@@ -75,13 +75,15 @@ from urllib.parse import unquote
 import numpy as np
 
 from . import claude as claude_mod
-from . import evals, inspector, numerics, patching, tuned_lens
+from . import evals
+from lens import inspector, numerics, patching, tuned_lens
 from .engine import TextStream
 from ternary.tokens import BOS, build_prompt
 from .sampling import Params
 
 NEURON_EDGE_THRESHOLD = 0.9   # the share of edge influence a neuron graph keeps (feature graphs: 0.98)
 STATIC = Path(__file__).resolve().parent / "static"
+LENS_STATIC = Path(__file__).resolve().parent.parent / "lens" / "static"  # inspect.html
 DEFAULTS = {"max_new": 128, "temp": 0.8, "top_k": 40, "top_p": 0.95, "penalty": 0.3, "penalty_window": 64,
             "calc": False}
 EQUATION = re.compile(r"(\d+) ?([-+x×*/]) ?(\d+) ?=$")
@@ -139,13 +141,13 @@ class ApiError(Exception):
 
 
 def optional_module(name):
-    """chat.<name>, imported on first use; ApiError 501 when the module is not there."""
+    """lens.<name>, imported on first use; ApiError 501 when the module is not there."""
     try:
-        return importlib.import_module(f"chat.{name}")
+        return importlib.import_module(f"lens.{name}")
     except ModuleNotFoundError as e:
-        if e.name != f"chat.{name}":
+        if e.name != f"lens.{name}":
             raise
-        raise ApiError(501, f"this server has no chat/{name}.py: sparse dictionaries are not available",
+        raise ApiError(501, f"this server has no lens/{name}.py: sparse dictionaries are not available",
                        TRAIN_HINT) from None
 
 
@@ -536,7 +538,7 @@ EXPLAIN_POST = tuple(f"/api/explain/{op}" for op in ("score", "scan", "test", "b
 
 
 def explain_mod():
-    from . import explain
+    from lens import explain
     return explain
 
 
@@ -575,7 +577,7 @@ def make_handler(chat: Chat):
             path, _, query = self.path.partition("?")
             q = dict(kv.split("=", 1) for kv in query.split("&") if "=" in kv)
             if path in ("/", "/index.html", "/inspect"):
-                data = (STATIC / ("inspect.html" if path == "/inspect" else "index.html")).read_bytes()
+                data = (LENS_STATIC / "inspect.html" if path == "/inspect" else STATIC / "index.html").read_bytes()
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(data)))
@@ -599,7 +601,7 @@ def make_handler(chat: Chat):
                     traceback.print_exc()
                     self._json({"error": str(e)}, 500)
             elif path == "/api/inspect/dla":                 # ---- dla: direct logit attribution (chat/dla.py)
-                from . import dla
+                from lens import dla
                 try:
                     tr, tgt = chat.trace(unquote(q.get("trace", ""))), unquote(q.get("target", ""))
                     self._json(dla.dla(chat.get(getattr(tr, "model", None)), tr, int(unquote(q.get("pos", "0"))),
@@ -619,7 +621,7 @@ def make_handler(chat: Chat):
                     traceback.print_exc()
                     self._json({"error": str(e)}, 500)
             elif path == "/api/inspect/sinks":           # ---- sinks: chat/sinks.py
-                from . import sinks
+                from lens import sinks
                 try:
                     self._json(sinks.sinks(chat.trace(unquote(q.get("trace", ""))), top=int(q.get("top", 8))))
                 except (KeyError, ValueError) as e:
@@ -631,7 +633,7 @@ def make_handler(chat: Chat):
                     self._json({"error": str(e)}, 400)
             elif path in ("/api/neurons", "/api/neurons/units", "/api/neurons/unit", "/api/inspect/neurons"):
                 # ---- neurons: neuron-pole dashboards (chat/neurons.py)
-                from . import neurons
+                from lens import neurons
                 try:
                     self._json(neurons.api(chat, path, {k: unquote(v.replace("+", " ")) for k, v in q.items()}))
                 except ApiError as e:
@@ -651,10 +653,10 @@ def make_handler(chat: Chat):
                 self._explain(lambda: explain_mod().api_get(chat, path, {k: unquote(v.replace("+", " "))
                                                                          for k, v in q.items()}))
             elif path == "/api/nla":                          # ---- nla: chat/nla.py
-                from . import nla
+                from lens import nla
                 self._explain(lambda: nla.api_status(chat, {k: unquote(v.replace("+", " ")) for k, v in q.items()}))
             elif path in ("/api/develop", "/api/develop/find"):    # ---- develop: chat/develop.py
-                from . import develop
+                from lens import develop
                 try:
                     self._json(develop.api(chat, path, {k: unquote(v.replace("+", " ")) for k, v in q.items()}))
                 except (KeyError, IndexError, ValueError) as e:
@@ -698,7 +700,7 @@ def make_handler(chat: Chat):
                     except (KeyError, IndexError, ValueError) as e:
                         self._json({"error": str(e).strip("'\"")}, 400)
                 elif path == "/api/patch/weak":             # ---- weak: chat/weak.py
-                    from . import weak
+                    from lens import weak
                     try:
                         self._json(weak.api(chat, body))
                     except (KeyError, IndexError, ValueError) as e:
@@ -718,10 +720,10 @@ def make_handler(chat: Chat):
                 elif path in EXPLAIN_POST:                     # ---- explain: explanation tests (chat/explain.py)
                     self._explain(lambda: explain_mod().api(chat, path, body))
                 elif path == "/api/nla/explain":               # ---- nla: chat/nla.py
-                    from . import nla
+                    from lens import nla
                     self._explain(lambda: nla.api_explain(chat, body))
                 elif path == "/api/nla/trained_explain":       # ---- nlatrain: chat/nla_train.py
-                    from . import nla_train
+                    from lens import nla_train
                     self._explain(lambda: nla_train.api_trained_explain(chat, body))
                 else:
                     self._json({"error": "not found"}, 404)

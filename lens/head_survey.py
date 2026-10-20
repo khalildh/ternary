@@ -156,7 +156,7 @@ class IntModel:
             self.info["max_len"]
 
     def attention(self, ids):
-        from chat import inspector as I
+        from lens import inspector as I
         return I.trace_int(self.b.M, list(ids)).attn
 
 

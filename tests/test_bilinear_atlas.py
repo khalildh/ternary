@@ -111,7 +111,7 @@ def test_kinds():
 
 
 def test_concept_map(built, tmp_path):
-    from chat import dictionaries as Dm
+    from lens import dictionaries as Dm
     m, ck, d, wins, _ = built
     p, cfg = tc_params("mlp", 24, 4, seed=1)
     tc = tmp_path / "tc"
