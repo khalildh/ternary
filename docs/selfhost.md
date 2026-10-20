@@ -19,7 +19,9 @@ tern (`tern/std/*.tern`). This document tracks moving the rest into tern, in fiv
 5. **The linker in tern** (below). Objects (tern's and the C runtime's) to a signed macOS executable, so clang
    is no longer needed to link either; it still builds the C runtime's objects.
 
-The Python interpreter stays as the reference semantics and the bootstrap.
+The Python interpreter stays as the reference semantics and the bootstrap. The compiler in tern is packaged as
+`ternc` ([ternc.md](ternc.md)): compile, assemble and link in one command, the standard library embedded, the
+runtime as one library, versioned releases.
 
 ## The AST interchange format
 
@@ -273,11 +275,12 @@ statement would attribute it to the main file: none in the repository does).
 `tern/tc/front.tern` and `tern/tc/statics.tern` do what `compiler.load_program` does before the checker,
 in the same order, on the `SX` tree of the interchange format:
 
-    build/ternc prog.tern [CWD [ROOT]] > prog.s       # the assembly of `python -m tern.compiler -S prog.tern`
-    build/ternc prog.tern [CWD [ROOT]] --linked       # the text of `python -m tern.astdump prog.tern --linked`
+    build/tc prog.tern CWD [ROOT] > prog.s       # the assembly of `python -m tern.compiler -S prog.tern`
+    build/tc prog.tern [CWD [ROOT]] --linked     # the text of `python -m tern.astdump prog.tern --linked`
 
-(`build/ternc`: tern/tc/main.tern compiled, as in "Bootstrap" below; CWD defaults to `$PWD`, ROOT, the
-repository, to `.`. In the interpreter: `uv run python -m tern tern/tc/main.tern prog.tern ...`.)
+(`build/tc`: tern/tc/main.tern compiled, as in "Bootstrap" below, or ternc, `build/ternc/bin/ternc`
+([ternc.md](ternc.md)); CWD defaults to `$PWD`, ROOT, the repository, to `.`. `tc prog.tern` alone is ternc's
+driver, which builds an executable. In the interpreter: `uv run python -m tern tern/tc/main.tern prog.tern ...`.)
 
 1. **Parse** the main file with `tparse.parse_with(src, file, prove.check_program)`: equations lowered, theorems
    proved (below) and then set aside (they go after the statements in the dump). Each module is parsed the same
@@ -377,12 +380,14 @@ sets, the prelude and std modules, annotations, imports, tasks and channels, par
 and the GPU, the model and integer builtins, tensors (`tensor[dtype, rank]`: the types and their errors,
 every operator and builtin, ptrit decoding, fused elementwise passes and trailing reductions with their
 native kernels' C source, `fused { }` blocks; `tensor_types.py`, `fzk.py`), `gpu kernel` / `gpu fn` /
-`launch` (`gpuk.py`, and the Metal source of `gpuk_msl.py` the launch carries), extern C functions (assumed
-to resolve: compiler.py also looks the symbol up with dlsym while checking, which tern code can't). One
+`launch` (`gpuk.py`, and the Metal source of `gpuk_msl.py` the launch carries), extern C functions (the library
+loaded and the symbol looked up with dlopen / dlsym while checking, through `extern` itself: tern/tc/clib.tern,
+as compiler.py does; tests/test_tc.py and test_tfront.py still stub compiler.py's lookup for containers without
+libSystem). One
 input is UNSUPPORTED: `@` with a scalar operand, on which compiler.py crashes (tensor_rule unpacks a None).
 
 Measured (byte-identical assembly, or the same error; `uv run python scripts/tc_corpus.py --exe
-build/ternc [--snippets] [-v] [files...]`: the compiled tc from source against `compiler.compile_source`):
+build/ternc/bin/ternc [--snippets] [-v] [files...]`: the compiled tc from source against `compiler.compile_source`):
 
 - `tests/tc_corpus`: 31 programs (`tensors.tern`, `fused.tern`, `gpu_kernels.tern` among them) and 105
   programs with type errors (tensor rules, gpu kernel checks, launch), all the same (the test).
@@ -438,16 +443,22 @@ again from stage 2's object into the same executable.
 By hand (on a Mac):
 
 1. Compile the compiler in tern with the Python compiler: `uv run python -m tern.compiler
-   tern/tc/main.tern -o build/ternc` (its imports resolve next to `main.tern`).
-2. Use it: `uv run python -m tern.astdump prog.tern --linked > prog.ast; build/ternc prog.ast
+   tern/tc/main.tern -o build/tc` (its imports resolve next to `main.tern`).
+2. Use it: `uv run python -m tern.astdump prog.tern --linked > prog.ast; build/tc prog.ast
    "$(realpath prog.tern)" "$PWD" . > prog.s`; `diff` with `python -m tern.compiler -S prog.tern`.
-3. Self-compilation: `uv run python -m tern.astdump tern/tc/main.tern --linked > tc.ast; build/ternc tc.ast
+3. Self-compilation: `uv run python -m tern.astdump tern/tc/main.tern --linked > tc.ast; build/tc tc.ast
    "$(realpath tern/tc/main.tern)" "$PWD" . > tc.s`. `tc.s` must equal `python -m tern.compiler -S
    tern/tc/main.tern`: the compiler compiled by itself is then the same program as the one compiled by
    Python (the fixed point; checked in this container by running step 3 in the interpreter).
-4. Or from source: `build/ternc prog.tern "$PWD" . > prog.s`, and `build/ternc tern/tc/main.tern "$PWD" .`
-   for the self-compilation. Python is then needed only to build `build/ternc` the first time (stage 0);
-   the C runtime's build and the link are clang's.
+4. Or from source: `build/tc prog.tern "$PWD" . > prog.s`, and `build/tc tern/tc/main.tern "$PWD" .`
+   for the self-compilation. Python is then needed only to build `build/tc` the first time (stage 0);
+   the C runtime's build is clang's.
+5. Or all of it in one step: `build/tc prog.tern -o prog --rt LIB` (ternc's driver; [ternc.md](ternc.md)), or
+   `uv run python -m tern.ternc prog.tern`, which builds and caches a ternc for the checkout.
+
+`--dist DIR` packages the result as ternc (`DIR/bin/ternc` with the standard library embedded,
+`DIR/lib/libtern_rt.a`); `--quick --dist DIR` does stage 0 only, then packages it (the repository's ternc);
+`--seed TERNC` builds stage 0 with a released ternc instead of compiler.py ([ternc.md](ternc.md)).
 
 ### What's missing for a self-hosted compiler
 
@@ -459,8 +470,9 @@ By hand (on a Mac):
   tern front end's now.
 - The rule pass (`TERN_RULES`, track 1) is not looked at (its default is assumed); `TERN_FUSE=0` and
   `TERN_FZK=0` are read at compile time as compiler.py does.
-- clang builds the C runtime's objects; assembling and linking can be tern's (tracks 4 and 5,
-  `scripts/bootstrap.py --tasm --tlink`). compiler.py's `build()` still assembles and links with clang.
+- clang builds the C runtime's objects (and fused kernels' C); assembling and linking are tern's (tracks 4 and 5,
+  `scripts/bootstrap.py --tasm --tlink`, and ternc for every program). compiler.py's `build()` still assembles
+  and links with clang.
 - Speed in the interpreter (the corpus test keeps to small programs).
 
 ## Track 4: the assembler (`tern/tc/asm.tern`)
@@ -681,9 +693,12 @@ literal merging).
 ### What's left
 
 - clang still compiles the C / Objective-C runtime into objects, and compiler.py's `build()` still links with
-  clang (the linker is used by the bootstrap, the tests and `tc --link`).
-- Not implemented: dylib and static-archive inputs (an `extern` library given as a `.dylib` / `.a` path:
-  `tlink_check.py` skips such programs; there are none in the corpus), TAPI v5 (JSON) stubs, dead stripping and
+  clang (the linker is used by the bootstrap, the tests, `tc --link` and ternc).
+- Static archives are read whole (every object member is linked, not only the ones that resolve something: what
+  libtern_rt.a needs), and their symbol tables ignored; dylibs given by path (`extern "/path/libx.dylib"`) are read
+  for their install name, versions, re-exports and export trie (not their dependencies).
+- Not implemented: `.a` paths in `extern` (`tlink_check.py` skips such programs; there are none in the corpus),
+  TAPI v5 (JSON) stubs, dead stripping and
   literal merging, `__DATA_CONST` (read-only after fixups), LC_FUNCTION_STARTS / LC_DATA_IN_CODE, the debug
   map (N_OSO stabs: `dsymutil` can't find the object files, so `tern.compiler -g` needs ld64), other output
   kinds (dylibs, bundles), arm64e, x86-64 and ELF.

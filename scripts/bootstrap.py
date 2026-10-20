@@ -27,6 +27,9 @@ runtime's objects and a manifest). --version / --commit / --id are what `ternc -
 identity the runtime library must match (--id: default tern/ternc.py build_key); --as names the embedded files'
 directory (default the repository). --quick: stage 0 only, then package (what `python -m tern.ternc` builds: the
 same assembly as the fixed point, without checking it again).
+
+--seed TERNC: stage 0 is a released ternc compiling tern/tc (reading this repository's std, --root) instead of
+compiler.py; the stages after it are the same (stage 1 is still compared with compiler.py's assembly).
 """
 
 import argparse
@@ -60,6 +63,7 @@ def main():
     ap.add_argument("--commit", default="", help="the source commit ternc --version prints")
     ap.add_argument("--id", default="", help="the build identity (default: tern/ternc.py build_key)")
     ap.add_argument("--as", dest="as_root", default="", help="the directory the embedded std files are named under")
+    ap.add_argument("--seed", help="a released ternc that builds tc0 (stage 0) instead of compiler.py")
     args = ap.parse_args()
     if (args.dist or args.quick) and target.LINUX:
         sys.exit("--dist: ternc links Mach-O executables (macOS only)")
@@ -82,9 +86,17 @@ def main():
         return asm if target.X86 or not target.LINUX else target.to_elf(asm)
 
     t = time.time()
-    asm0 = compiler.build(main_tern.read_text(), out / "tc0", str(main_tern))
-    print(f"stage 0: compiler.py built tc0 ({time.time() - t:.1f} s)")
+    if args.seed:  # (its own std is older: it reads this repository's, --root)
+        subprocess.run([str(Path(args.seed).resolve()), str(main_tern), "-o", str(out / "tc0"), "--root", str(ROOT)],
+                       check=True, cwd=ROOT)
+        print(f"stage 0: {args.seed} built tc0 ({time.time() - t:.1f} s)")
+        asm0 = None
+    else:
+        asm0 = compiler.build(main_tern.read_text(), out / "tc0", str(main_tern))
+        print(f"stage 0: compiler.py built tc0 ({time.time() - t:.1f} s)")
     if args.quick:
+        if asm0 is None:
+            sys.exit("--quick packages compiler.py's stage 0: not with --seed")
         s0 = out / "stage0.s"
         s0.write_text(asm0)
         subprocess.run([str(out / "tc0"), "--asm", str(s0), str(out / "stage0.o")], check=True, cwd=out)
