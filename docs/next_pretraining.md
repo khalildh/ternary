@@ -155,6 +155,23 @@ trits name a path; p(token) = the product of the choices on it), per token at d7
   rows is least reliable for exactly those tokens (their rows are poorly trained). Mitigations: group rare tokens by
   their pieces (shared sub-tokens, or their sub-piece embeddings), re-cluster once the rows settle (ids remap),
   mix frequent and rare tokens in each group. The test's frequency buckets show whether the cost is there.
+- **Getting the groups** (they are needed before training, and the best ones come from a trained model):
+  1. Borrow from the current model (the favourite): run it over the corpus, locate the new tokenizer's tokens, and
+     average per token the hidden state just before it ("the contexts that predict it", the same h the linear group
+     decision reads); for rare tokens add the token's text through the old embeddings (the mean of its old-tokenizer
+     pieces). One forward pass over some tens of millions of tokens plus clustering.
+  2. Brown clustering (Brown et al. 1992, made for class-based LMs): classes from bigram co-occurrence counts, no
+     model, CPU; the fallback and a baseline.
+  3. Refine during training: re-cluster on the model's own rows at checkpoints (each grow stage). The groups are a
+     permutation table (token -> group, slot), not the tokenizer's ids, so a regroup permutes E's and the head's rows
+     with no re-tokenizing; not function-preserving (the head's structure changes): expect a small bump that recovers.
+  Constraints: exactly 729 tokens per group (size-constrained k-means, or recursive 3-way splits as in
+  docs/trit_tree.md: 243 = 3^5), frequent and rare tokens mixed, special tokens (chat, think, image, mask) in a
+  fixed group.
+- **A shared group part in E** (optional): E[t] = R[t] + G[group(t)], R the trit rows, G one int8 row per group (243
+  x D, ~190k parameters at d768), shared with the head's group rows. G is trained by every member, so a rare token
+  starts from its group's meaning and R learns only the difference; G = 0 at the start leaves the model unchanged.
+  Only useful with meaningful groups. Related: subword-sum / hashed / cluster-shared embeddings for rare words.
 - **Speed is in the kernel**: the decoder is dispatch-bound (the trit E gained 2.4 %), so a head of 11 (or 2)
   sequential decisions must run as one fused kernel, not one dispatch per level.
 - **What it costs elsewhere**: anything needing the full distribution (distillation's KL to a teacher, evaluations
@@ -163,7 +180,7 @@ trits name a path; p(token) = the product of the choices on it), per token at d7
   (docs/trit_tree.md); tokens (V = 4096), learned trit codes cost 0.03-0.08 (docs/byte_level.md). Not tested on
   tokens with a tree or a two-level head, nor the growth of the cost with depth. Test (a cloud CPU job on the
   bytelevel/ token proxy): flat vs tree vs two-level at V = 3^6, 3^8, 3^9 on FineWeb-Edu, bits per byte, the trend
-  with depth extrapolated to 3^11, groupings (id order, frequency-balanced, clustered), greedy-vs-argmax agreement
+  with depth extrapolated to 3^11, groupings (id order, frequency-balanced, Brown clusters, context-vector clusters), with and without G, greedy-vs-argmax agreement
   and beams, rare-token buckets.
 
 - Test first: small models with 3^10 vs 3^11 on the same compute (nats per byte, speed) before a large run.
