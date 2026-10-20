@@ -118,9 +118,11 @@ uv run python -m tern.ternc prog.tern --run      # ternc itself (built once per 
 uv run python -m tern.check prog.tern [--json]   # type-check with fix hints
 uv run pytest -q tests                           # tests; TERN_GC_STRESS=1 for the GC stress run;
                                                  # TERN_NO_GPU=1: off the GPU (no Metal, no MLX; tests needing them skip)
-uv run python scripts/check.py --no-history      # pre-merge check (a 5% GC-stress sample; --stress-all
-                                                 # for runtime / codegen changes; --quick while iterating;
-                                                 # --full-stress: GC-stress every test)
+uv run python scripts/check.py --no-history      # pre-merge check, tiered by what the branch changes: tern/
+                                                 # (or --full) runs everything (a 5% GC-stress sample;
+                                                 # --stress-all for runtime / codegen changes), other changes
+                                                 # only the tests they reach (scripts/affected.py --why);
+                                                 # --quick while iterating; --full-stress: GC-stress every test
 perl -e 'alarm 60; exec @ARGV' ./prog            # cap the run time of compiled programs
 ```
 
@@ -153,7 +155,8 @@ in `docs/LANGUAGE.md` first; the syntax is not Python's.
   5. Then merge the PR into `main` yourself (`gh pr merge --merge`). Never push to `main` directly,
      and don't merge with failures you caused.
 - In a worktree without `data/`: `ln -s /Volumes/PRO-G40/Code/ternary/data data` (don't commit).
-- Both `uv run pytest -q tests` and `TERN_GC_STRESS=1 uv run pytest -q tests` must pass.
+- For a change to `tern/` (check.py's full tier), both `uv run pytest -q tests` and `TERN_GC_STRESS=1 uv run
+  pytest -q tests` must pass; other changes need the tests check.py selects for them.
 - The interpreter defines semantics; the compiler must produce identical output (differential
   tests, compiled with ternc by default; `compiler.compile_source` stays compiler.py's: ternc is checked against it). Language changes update `docs/LANGUAGE.md` (its examples are tests) and, for new
   error messages, the hint table in `tern/diagnostics.py`.
