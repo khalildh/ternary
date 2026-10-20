@@ -204,9 +204,14 @@ data/sft-mix 1.9853 (1.9794, +0.006). On the chat model (`runs/sft-v3-chat/step_
 paraphrase 0.30, chat replies carrying the new target 0.40, bleed 0.06.
 
 - **Subject keys work now.** On the fact-less model a closed-form write at the subject failed completely (0 %); on
-  v3 it writes 10 and 50 counterfactuals exactly with **no neighbor bleed** (France still -> Paris) and paraphrase
-  transfer 28-33 %, and 50 facts at once do not collide (the old model kept 18-30 %). The subject's code differs per
-  fact, so the cube's keys separate.
+  v3 it writes 10 and 50 counterfactuals exactly, neighbors do not take on an edited target (bleed 0), paraphrase
+  transfer is 28-33 %, and 50 facts at once do not collide (the old model kept 18-30 %). The subject's code differs
+  per fact, so the cube's keys separate.
+- **But neighbors still move.** Bleed only counts neighbors that now say an edited target. Their 5-token greedy
+  continuations stay unchanged in only 0-25 % of the neighbor prompts and their next-token KL is 0.3-1.4 nats
+  (rome / subject: ~1-1.4), so the edit shifts other subjects' "The capital of X is" distribution substantially even
+  where it does not write its target there. Whether the neighbors still answer correctly is being measured
+  (a neighbor-correctness metric); until then "specific" is not established.
 - Last-token keys still bleed (0.44-0.94): the "... is" key is shared by every subject, as before.
 - Paraphrases: ~1 in 3 from the one prompt; writing each fact with its relation's extra training prompts
   (`--augment`, disjoint from the evaluation's paraphrases) doubles it to 0.63-0.70 with no bleed (rome) and
