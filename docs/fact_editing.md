@@ -219,6 +219,30 @@ paraphrase 0.30, chat replies carrying the new target 0.40, bleed 0.06.
 - Next: more and more varied training prompts per fact, MEMIT-style spreading over more layers, a CounterFact-
   style evaluation set, and sequential edits over time (the cube as a growing fact store).
 
+## Undo, paraphrases, sparse patches, capacity, CounterFact (v3, 2026-10-20)
+
+Summary of the sections below (v3 base `runs/mix-d768-l12-v3-decay100m/step_268556`, 10 counterfacts unless said
+otherwise; every number on the exact integer model):
+
+- **Exact undo works.** An edit saved as an integer delta (`python -m edit ... --delta`, `edit/delta.py`) and
+  reverted gives back all 419 .npy files byte for byte and the integer logits bit for bit; deltas compose and
+  revert in either order as integers. Semantically, removing an earlier edit from under a later one is not free:
+  the later edit was solved on top of it (B's facts drop to 2 / 10 when A is removed first).
+- **More training prompts raise paraphrase transfer** (0.33 -> 0.67-0.70 with 3 phrasings, 0.77-0.93 with 40),
+  at a held-out cost for rome (+0.005 -> +0.18 at 40) and none for grad + kl (+0.004). On the chat model the edit
+  reaches 80-90 % of chat replies (was 40 %), with degraded replies.
+- **Neighbor specificity, measured better:** no neighbor ever outputs an edited target (bleed 0), but rome moves
+  the neighbor capital prompts by ~1.4 nats while the same countries' language / continent prompts move 0.16: the
+  edit shifts the "The capital of X is" wording in general (and even raises the neighbors' true capitals), while
+  the edited subjects' own other facts are damaged (3 of 7 lost by rome, 6-7 of 7 by grad at layer 4).
+- **Sparse patches do not buy specificity.** Magnitude pruning keeps the edit down to 50 % of the entries and
+  loses it at 20 %; a write re-solved on 1024 of the 6400 pair columns is as good as the dense one with 21 % of
+  the integers (3.2 MB vs 9.0 MB delta), but no patch that keeps the edit moves neighbors much less.
+- **Capacity:** a plain sequential store keeps 73 % of 30 edits, 22 % of 100, 8 % of 300; keeping the earlier
+  edits' keys in the solve keeps 93 / 83 / 67 % (every real counterfact) at +0.16 held-out at 300. The limits are
+  colliding keys (made-up subjects) and the int16 master range (row scales x2-2.5 by 300 edits).
+- **CounterFact** (ROME's dataset and its own prompts): see the last of these sections.
+
 ## Exact undo: edits as integer deltas
 
 An edit changes integers only: the int16 masters P of the edited cubes and, where a row's master would leave
@@ -321,8 +345,20 @@ and the log-probability are what can be measured. Paraphrase success is over 30 
 replies degrade: unrelated chat questions all get changed replies (chat same 0.0 for every setting but grad k 0:
 0.5), and the augmented grad writes answer in loops ("Paris, Paris, Paris, ...", " Madrid, Madrid, ..."). The
 rome k 3 replies keep the form ("The capital of Paris, Paris, is Paris, and it's a city that's been around for
-centuries") with the subject itself overwritten. Best balance on the chat model: rome k 3 (chat 0.80, para 0.63,
-held-out +0.02 / +0.016 vs rome k 0) or grad k 0 (chat 0.90, para 0.40, chat same 0.5).
+centuries") with the subject itself overwritten. Held-out loss on the chat model (unedited: mix 3.0679, sft-mix
+1.6976): rome k 0 +0.008 / +0.007, rome k 3 +0.026 / +0.022, grad k 0 +0.003 / +0.001, grad k 3 +0.006 /
++0.003, grad k 40 +0.007 / +0.004. Best balance on the chat model: grad k 0 (chat 0.90, para 0.40, unrelated chat
+replies half unchanged, held-out +0.003) or rome k 3 (chat 0.80, para 0.63, +0.026).
+
+| chat model | k | exact | para | chat replies | chat same | bleed | nbr KL | subj other KL | unrel KL | mix | sft |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| unedited | | | | | 1.00 | | | | | 3.0679 | 1.6976 |
+| rome / L8 | 0 | 1.00 | 0.30 | 0.40 | 0.00 | 0.06 | 0.91 | 0.15 | 0.018 | 3.0763 | 1.7044 |
+| rome / L8 | 3 | 1.00 | 0.63 | 0.80 | 0.00 | 0.00 | 1.24 | 1.13 | 0.035 | 3.0939 | 1.7200 |
+| grad kl 4 / L4 | 0 | 1.00 | 0.40 | 0.90 | 0.50 | 0.00 | 0.31 | 0.95 | 0.016 | 3.0706 | 1.6990 |
+| grad kl 4 / L4 | 40 | 1.00 | 0.83 | 0.90 | 0.00 | 0.00 | 0.40 | 2.68 | 0.020 | 3.0749 | 1.7011 |
+| grad kl 4 / L4 | 3 | 1.00 | 0.87 | 0.90 | 0.00 | 0.00 | 0.30 | 1.82 | 0.021 | 3.0742 | 1.7006 |
+
 
 ## Sparse patches
 
@@ -393,6 +429,55 @@ section).
 - Sparse in real values is not sparse in stored integers: the write moves a cube weight by about one int8 step,
   and the row scales bound how far a weight can move before its row is requantized. The useful sparse patch is
   the one whose per-weight change still fits (cols:1024 here).
+
+## Sequential edits at scale: where the cube's fact store saturates
+
+`edit/run_sequential.py`: the 15 real counterfacts (Italy -> Paris, ...; Chile -> Vienna, ...) first, then
+generated made-up countries -> made-up cities, written by rome / layer 8 / subject in batches of 10, each batch on
+top of the previous ones (its v* optimized on the model as edited so far; headroom 7/8), evaluated after 10, 30,
+100 and 300 edits (1000 was not run). `+keys` keeps the earlier batches' keys in the solve: their K^T K is added to
+the normal matrix, so a new write leaves the old keys' outputs as they are (MEMIT's C0 term, extended to the
+edits). Generated subjects end in distinct vocabulary word pieces ("Miquaadmin", "Chelomphants"), so every
+fact has its own key token; `shared-suffix` is a first generator whose names end in 10 common suffixes ("-ia",
+"-land", ...: many subjects share the key token). Retention = exact success of every earlier edit (all of them up
+to 300); real / gen = of the 15 real counterfacts / of the generated ones; last = the batch just written;
+`runs/fact-edit/sequential.jsonl`, `sequential_shared.jsonl` (unedited held-out: mix 2.8129, sft 1.9794):
+
+| config | edits | retention | real | gen | last | para | bleed | nbr pref | nbr KL | subj other kept | unrel KL | mix | sft | rows rescaled | e growth | write s |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| L8 | 10 | 1.00 | 10/10 | - | 1.0 | 0.33 | 0.00 | 0.50 | 1.42 | 0.57 | 0.009 | 2.8183 | 1.9853 | 1 | 1.14 | 9 |
+| L8 | 30 | 0.73 | 15/15 | 7/15 | 0.7 | 0.20 | 0.00 | 0.44 | 1.59 | 0.44 | 0.013 | 2.8261 | 1.9936 | 3 | 1.26 | 15 |
+| L8 | 100 | 0.22 | 15/15 | 7/85 | 0.6 | 0.05 | 0.00 | 1.00 | 1.37 | 0.56 | 0.043 | 2.8475 | 2.0127 | 75 | 1.69 | 60 |
+| L8 | 300 | 0.08 | 12/15 | 11/285 | 0.8 | 0.01 | 0.00 | 0.94 | 1.22 | 0.33 | 0.060 | 2.8904 | 2.0494 | 856 | 2.05 | 269 |
+| L8+keys | 10 | 1.00 | 10/10 | - | 1.0 | 0.33 | 0.00 | 0.50 | 1.42 | 0.57 | 0.009 | 2.8183 | 1.9853 | 1 | 1.14 | 10 |
+| L8+keys | 30 | 0.93 | 15/15 | 13/15 | 0.8 | 0.20 | 0.00 | 0.56 | 1.78 | 0.67 | 0.014 | 2.8264 | 1.9939 | 3 | 1.23 | 31 |
+| L8+keys | 100 | 0.83 | 15/15 | 68/85 | 0.7 | 0.11 | 0.00 | 0.94 | 1.82 | 0.56 | 0.045 | 2.8568 | 2.0229 | 180 | 1.73 | 92 |
+| L8+keys | 300 | 0.67 | 15/15 | 185/285 | 0.9 | 0.04 | 0.00 | 0.94 | 1.53 | 0.33 | 0.105 | 2.9736 | 2.1335 | 2012 | 2.50 | 164 |
+| L8 shared-suffix | 10 | 1.00 | 10/10 | - | 1.0 | 0.33 | 0.00 | 0.50 | 1.42 | 0.57 | 0.009 | 2.8183 | 1.9853 | 1 | 1.14 | 3 |
+| L8 shared-suffix | 30 | 0.87 | 14/15 | 12/15 | 1.0 | 0.19 | 0.00 | 0.56 | 1.83 | 0.44 | 0.016 | 2.8258 | 1.9933 | 6 | 1.26 | 10 |
+| L8 shared-suffix | 100 | 0.27 | 14/15 | 13/85 | 1.0 | 0.04 | 0.00 | 0.75 | 1.10 | 0.56 | 0.021 | 2.8375 | 2.0048 | 21 | 1.47 | 105 |
+| L8 shared-suffix | 300 | 0.07 | 10/15 | 10/285 | 0.9 | 0.00 | 0.00 | 0.94 | 0.71 | 0.67 | 0.038 | 2.8541 | 2.0192 | 205 | 1.73 | 170 |
+| L8+keys shared-suffix | 10 | 1.00 | 10/10 | - | 1.0 | 0.33 | 0.00 | 0.50 | 1.42 | 0.57 | 0.009 | 2.8183 | 1.9853 | 1 | 1.14 | 9 |
+| L8+keys shared-suffix | 30 | 1.00 | 15/15 | 15/15 | 1.0 | 0.17 | 0.00 | 0.56 | 1.74 | 0.44 | 0.017 | 2.8271 | 1.9942 | 3 | 1.25 | 15 |
+| L8+keys shared-suffix | 100 | 0.93 | 15/15 | 78/85 | 1.0 | 0.07 | 0.00 | 0.75 | 1.53 | 0.33 | 0.057 | 2.8725 | 2.0391 | 463 | 1.91 | 58 |
+
+(rows rescaled: row rescalings summed over the writes; e growth: the largest row scale relative to the unedited
+one. The 300-edit `+keys` write kept running towards 1000 and was stopped there.)
+
+**Takeaway.** A plain sequential store saturates early: 30 edits keep 73 %, 100 keep 22 %, 300 keep 8 %, and even
+the batch just written succeeds only 60-80 % past 30 edits. Keeping the earlier keys in the solve (`+keys`) is
+what raises capacity: 93 % at 30, 83 % at 100, **67 % at 300**, every real counterfact kept. The two failure
+modes are the keys and the integers. Facts compete for the same pair columns: the real countries' keys are
+distinct and survive in both configurations (15 / 15 to 100 edits) while the made-up subjects, whose keys are
+generic word-piece codes, are overwritten by later batches (plain: 7 of 85 kept at 100); with shared key tokens
+the plain store loses them the same way (13 of 85) and `+keys` keeps 78 of 85. And the int16 masters run out
+of range: each write pushes rows past +-32512, the row scale grows (x1.7 at 100 edits, x2.0-2.5 at 300; 856-2012
+rescalings) and every rescale requantizes the row, so earlier writes lose precision and new ones get coarser.
+The cost is in the text: held-out +0.08 (plain) / +0.16 (`+keys`) on data/mix at 300 edits, unrelated KL
+0.06 / 0.10; `+keys` holds the old edits at the price of the text, since its solve protects edit keys, not text
+keys. Neighbor bleed stays 0 throughout; the neighbors' true-capital preference rises (0.38 -> 0.94), the
+"capital wording" shift of the prompts section accumulating. Spreading over layers 4, 6, 8 was not run in the
+time (the 10- and 50-fact results of the v3 section show no gain from it at one batch).
 
 ## Related work
 
