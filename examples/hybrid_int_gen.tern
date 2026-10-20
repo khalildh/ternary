@@ -41,6 +41,13 @@
 #   stop=0                    ids that end a row (default 0, <|endoftext|>; not printed); stop=-1: none
 #   stream=1                  the chat harness's protocol (chat/engine.py): `prefill <n> <ms>`, `t <id>` per token
 #                             (row 0), `end <stop | max | length> <n> <ms>`
+#   out=ids                   print each row's new ids (`[r] id,id,...`) instead of the decoded text
+#   diffusion=1               block diffusion (a model trained with mixed=; docs/diffusion.md "The sampler"): blocks of
+#                             dblock=16 positions (aligned to multiples of it from position 0) over the cache, each
+#                             filled in dsteps= steps (default dblock: one token per step; 1: all at once) that unmask
+#                             the most confident positions; mask_id=7 the MASK input token (never drawn); the sampler's
+#                             temp / topk / seed as above (examples/hybrid_int_decode.tern diffuse; stream=1: a block's
+#                             tokens as it finishes). Positions below tmax only (an AR run draws one more)
 #
 # The device: TERN_DEVICE=gpu or auto (the default) runs gpu kernels, TERN_DEVICE=cpu the tensor code; both compute
 # the same integers.
@@ -139,7 +146,13 @@ let ETO = opt("etrit", "auto")
 if ETO != "auto" & ETO != "0" & ETO != "1" { panic(format("etrit={}: auto, 0 or 1", ETO)) }
 let ET = -1
 if ETO != "auto" { ET = parse_int(ETO) }
-let D = Dec.new_opts(CY, P, R, TMAX, GPU, [YARN, QL, parse_int(opt("prefill", str(Dec.PREFILL))), RC, ET])
+let DIFF = opt("diffusion", "0") == "1"
+if -DIFF & opt("diffusion", "0") != "0" { panic(format("diffusion={}: 0 or 1", opt("diffusion", ""))) }
+let DBLOCK = parse_int(opt("dblock", "16"))
+let DSTEPS = parse_int(opt("dsteps", str(DBLOCK)))
+let DB = 0
+if DIFF { DB = DBLOCK }
+let D = Dec.new_opts(CY, P, R, TMAX, GPU, [YARN, QL, parse_int(opt("prefill", str(Dec.PREFILL))), RC, ET, DB])
 if opt("rcw", "") != "" { Dec.set_rcw(D, parse_int(opt("rcw", ""))) }
 if opt("split", "") != "" { Dec.set_split(D, parse_int(opt("split", ""))) }
 if opt("qk", "") != "" {
@@ -222,6 +235,37 @@ let top_k = parse_int(opt("topk", "40"))
 let seed = parse_int(opt("seed", "1"))
 let stream = opt("stream", "0") == "1"
 let stop = ids_of(opt("stop", "0"))
+let ids_out = opt("out", "text") == "ids"
+
+fn print_ids(outs: list[list[int]]) {
+    for r in 0..len(outs) {
+        let p = []
+        for t in outs[r] { push(p, str(t)) }
+        print(format("[{}] {}", r, join(p, ",")))
+    }
+}
+
+if DIFF {
+    let t0 = clock_ns()
+    let df = Dec.diffuse(D, prompt, n, [DBLOCK, DSTEPS, parse_int(opt("mask_id", "7")), temp, top_k, seed], stop, stream)
+    let gen_ns = clock_ns() - t0
+    if stream {
+        print(format("end {} {} {}", df.why, len(df.outs[0]), gen_ns / 1000000))
+        exit(0)
+    }
+    if ids_out {
+        print_ids(df.outs)
+    } else {
+        let tk = tokenizer()
+        for r in 0..R { print(format("[{}] {}", r, bpe.decode(tk, df.outs[r]))) }
+    }
+    let made = 0
+    for o in df.outs { made = made + len(o) }
+    print(format("d{} L{} H{} F{} KVQ {}, {}: diffusion, blocks of {} in {} steps: prompt {} tokens, {} rows, {} new tokens in {} block steps, {} ms: {} tokens/s",
+                 c.D, c.NL, c.H, c.F, c.KVQ, env("TERN_DEVICE"), DBLOCK, DSTEPS, L, R, made, df.steps, gen_ns / 1000000,
+                 made * 1000000000 / max(gen_ns, 1)))
+    exit(0)
+}
 
 let t0 = clock_ns()
 let feed = []
@@ -288,8 +332,12 @@ if stream {
     exit(0)
 }
 
-let tk = tokenizer()
-for r in 0..R { print(format("[{}] {}", r, bpe.decode(tk, outs[r]))) }
+if ids_out {
+    print_ids(outs)
+} else {
+    let tk = tokenizer()
+    for r in 0..R { print(format("[{}] {}", r, bpe.decode(tk, outs[r]))) }
+}
 let steps = max(made - 1, 1)                       # forward steps after the prefill
 let tps = R * steps * 1000000000 / max(gen_ns, 1)
 print(format("d{} L{} H{} F{} KVQ {}, {}: prompt {} tokens ({} ms), {} rows x {} new tokens, {} ms: {} tokens/s; E {}; KV cache {} bytes/token ({} packed; float16 K/V {}, float32 {})",
