@@ -4,7 +4,6 @@
 import math
 import re
 import subprocess
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -12,8 +11,8 @@ import pytest
 from tern import target
 from tern import intref as R
 from tern.interp import Interpreter
+from ternary.paths import ROOT
 
-ROOT = Path(__file__).resolve().parent.parent
 native = pytest.mark.skipif(
     not target.RUNS_COMPILED,
     reason="needs clang and an ARM64 target (macOS, or Linux natively or under qemu)",

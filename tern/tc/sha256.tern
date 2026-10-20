@@ -1,0 +1,251 @@
+# SHA-256 (FIPS 180-4) in tern, for the linker's code signature (tern/tc/link.tern, docs/selfhost.md track 5).
+#
+#   sha256.digest(d, lo, hi)   the 32-byte digest of the bytes d[lo..hi] (ints of 0..255), as ints
+#   sha256.pages(d, hi, size)  the digests of d[0..hi] cut in pages of size bytes (the last one shorter), 32 bytes
+#                              each, computed in parallel (a page per iteration of a parallel for)
+#
+# Words are ints in 0 .. 2^32 - 1, masked after every sum; shifts stay below 2^32 before the mask, since a tern
+# int holds 40 trits (about 2^63.4): no intermediate value comes near it.
+
+let M32 = 4294967295
+
+let K: list[int] = [
+    1116352408, 1899447441, 3049323471, 3921009573, 961987163, 1508970993, 2453635748, 2870763221,
+    3624381080, 310598401, 607225278, 1426881987, 1925078388, 2162078206, 2614888103, 3248222580,
+    3835390401, 4022224774, 264347078, 604807628, 770255983, 1249150122, 1555081692, 1996064986,
+    2554220882, 2821834349, 2952996808, 3210313671, 3336571891, 3584528711, 113926993, 338241895,
+    666307205, 773529912, 1294757372, 1396182291, 1695183700, 1986661051, 2177026350, 2456956037,
+    2730485921, 2820302411, 3259730800, 3345764771, 3516065817, 3600352804, 4094571909, 275423344,
+    430227734, 506948616, 659060556, 883997877, 958139571, 1322822218, 1537002063, 1747873779,
+    1955562222, 2024104815, 2227730452, 2361852424, 2428436474, 2756734187, 3204031479, 3329325298,
+]
+
+let wbuf = ints_zeros(64)
+let hs = ints_zeros(8)
+
+# one 64-byte block at d[o..o + 64]. Compiled, every bit_* builtin is a call: the fewest of them is most of the
+# time. A rotation x >>> n is (x >> n) + (x & (2^n - 1)) * 2^(32 - n) (the parts don't overlap), Ch is
+# g ^ (e & (f ^ g)), Maj (a & b) + (c & (a ^ b)) (disjoint too).
+fn block(d: ints, o) {
+    let wv = wbuf
+    for t in 0..16 {
+        let p = o + 4 * t
+        wv[t] = d[p] * 16777216 + d[p + 1] * 65536 + d[p + 2] * 256 + d[p + 3]
+    }
+    for t in 16..64 {
+        let x = wv[t - 15]
+        let y = wv[t - 2]
+        let s0a = bit_shr(x, 7) + bit_and(x, 127) * 33554432
+        let s0b = bit_shr(x, 18) + bit_and(x, 262143) * 16384
+        let s0 = bit_xor(bit_xor(s0a, s0b), bit_shr(x, 3))
+        let s1a = bit_shr(y, 17) + bit_and(y, 131071) * 32768
+        let s1b = bit_shr(y, 19) + bit_and(y, 524287) * 8192
+        let s1 = bit_xor(bit_xor(s1a, s1b), bit_shr(y, 10))
+        wv[t] = bit_and(wv[t - 16] + s0 + wv[t - 7] + s1, M32)
+    }
+    let a = hs[0]
+    let b = hs[1]
+    let c = hs[2]
+    let dd = hs[3]
+    let e = hs[4]
+    let f = hs[5]
+    let g = hs[6]
+    let h = hs[7]
+    for t in 0..64 {
+        let s1a = bit_shr(e, 6) + bit_and(e, 63) * 67108864
+        let s1b = bit_shr(e, 11) + bit_and(e, 2047) * 2097152
+        let s1c = bit_shr(e, 25) + bit_and(e, 33554431) * 128
+        let s1 = bit_xor(bit_xor(s1a, s1b), s1c)
+        let t1 = h + s1 + bit_xor(g, bit_and(e, bit_xor(f, g))) + K[t] + wv[t]
+        let s0a = bit_shr(a, 2) + bit_and(a, 3) * 1073741824
+        let s0b = bit_shr(a, 13) + bit_and(a, 8191) * 524288
+        let s0c = bit_shr(a, 22) + bit_and(a, 4194303) * 1024
+        let s0 = bit_xor(bit_xor(s0a, s0b), s0c)
+        let maj = bit_and(a, b) + bit_and(c, bit_xor(a, b))
+        h = g
+        g = f
+        f = e
+        e = bit_and(dd + t1, M32)
+        dd = c
+        c = b
+        b = a
+        a = bit_and(t1 + s0 + maj, M32)
+    }
+    hs[0] = bit_and(hs[0] + a, M32)
+    hs[1] = bit_and(hs[1] + b, M32)
+    hs[2] = bit_and(hs[2] + c, M32)
+    hs[3] = bit_and(hs[3] + dd, M32)
+    hs[4] = bit_and(hs[4] + e, M32)
+    hs[5] = bit_and(hs[5] + f, M32)
+    hs[6] = bit_and(hs[6] + g, M32)
+    hs[7] = bit_and(hs[7] + h, M32)
+}
+
+fn digest(d: ints, lo, hi) -> ints {
+    let init = [1779033703, 3144134277, 1013904242, 2773480762, 1359893119, 2600822924, 528734635, 1541459225]
+    for k in 0..8 { hs[k] = init[k] }
+    let n = hi - lo
+    let o = lo
+    while o + 64 <= hi {
+        block(d, o)
+        o = o + 64
+    }
+    # the tail, the 0x80 byte, zeros and the bit length (big-endian) in one or two blocks
+    let rest = hi - o
+    let tail = ints_zeros(128)
+    for k in 0..rest { tail[k] = d[o + k] }
+    tail[rest] = 128
+    let end = 64
+    if rest >= 56 { end = 128 }
+    let bits = n * 8
+    for k in 0..8 { tail[end - 1 - k] = bit_and(bit_shr(bits, 8 * k), 255) }
+    block(tail, 0)
+    if end == 128 { block(tail, 64) }
+    let out = ints_zeros(32)
+    for k in 0..8 {
+        for j in 0..4 { out[4 * k + j] = bit_and(bit_shr(hs[k], 24 - 8 * j), 255) }
+    }
+    return out
+}
+
+# byte i of a page's padded message: the page d[lo..lo + n], 0x80, zeros, the length in bits (big-endian) in the
+# last 8 of total bytes (parallel-safe: only parameters)
+fn msg_byte(d: ints, lo, n, total, i) {
+    if i < n { return d[lo + i] }
+    if i == n { return 128 }
+    if i >= total - 8 { return bit_and(bit_shr(n * 8, 8 * (total - 1 - i)), 255) }
+    return 0
+}
+
+fn msg_word(d: ints, lo, n, total, i) {
+    return msg_byte(d, lo, n, total, i) * 16777216 + msg_byte(d, lo, n, total, i + 1) * 65536 +
+        msg_byte(d, lo, n, total, i + 2) * 256 + msg_byte(d, lo, n, total, i + 3)
+}
+
+fn pages(d: ints, hi, size) -> ints {
+    let np = 0
+    while np * size < hi { np = np + 1 }
+    let r0 = ints_zeros(np)
+    let r1 = ints_zeros(np)
+    let r2 = ints_zeros(np)
+    let r3 = ints_zeros(np)
+    let r4 = ints_zeros(np)
+    let r5 = ints_zeros(np)
+    let r6 = ints_zeros(np)
+    let r7 = ints_zeros(np)
+    let k = K
+    # the state and the message schedule's window (W[t - 16] .. W[t - 1] in w0 .. w15) are scalars: a parallel
+    # body allocates nothing
+    parallel for p in 0..np {
+        let lo = size * p
+        let n = min(hi, lo + size) - lo
+        let total = bit_and(n + 72, -64)
+        let h0 = 1779033703
+        let h1 = 3144134277
+        let h2 = 1013904242
+        let h3 = 2773480762
+        let h4 = 1359893119
+        let h5 = 2600822924
+        let h6 = 528734635
+        let h7 = 1541459225
+        let blk = 0
+        while blk < total {
+            let w0 = msg_word(d, lo, n, total, blk + 0)
+            let w1 = msg_word(d, lo, n, total, blk + 4)
+            let w2 = msg_word(d, lo, n, total, blk + 8)
+            let w3 = msg_word(d, lo, n, total, blk + 12)
+            let w4 = msg_word(d, lo, n, total, blk + 16)
+            let w5 = msg_word(d, lo, n, total, blk + 20)
+            let w6 = msg_word(d, lo, n, total, blk + 24)
+            let w7 = msg_word(d, lo, n, total, blk + 28)
+            let w8 = msg_word(d, lo, n, total, blk + 32)
+            let w9 = msg_word(d, lo, n, total, blk + 36)
+            let w10 = msg_word(d, lo, n, total, blk + 40)
+            let w11 = msg_word(d, lo, n, total, blk + 44)
+            let w12 = msg_word(d, lo, n, total, blk + 48)
+            let w13 = msg_word(d, lo, n, total, blk + 52)
+            let w14 = msg_word(d, lo, n, total, blk + 56)
+            let w15 = msg_word(d, lo, n, total, blk + 60)
+            let a = h0
+            let b = h1
+            let c = h2
+            let dd = h3
+            let e = h4
+            let f = h5
+            let g = h6
+            let h = h7
+            for t in 0..64 {
+                let wt = w0
+                if t >= 16 {
+                    let s0a = bit_shr(w1, 7) + bit_and(w1, 127) * 33554432
+                    let s0b = bit_shr(w1, 18) + bit_and(w1, 262143) * 16384
+                    let s0 = bit_xor(bit_xor(s0a, s0b), bit_shr(w1, 3))
+                    let s1a = bit_shr(w14, 17) + bit_and(w14, 131071) * 32768
+                    let s1b = bit_shr(w14, 19) + bit_and(w14, 524287) * 8192
+                    let s1 = bit_xor(bit_xor(s1a, s1b), bit_shr(w14, 10))
+                    wt = bit_and(w0 + s0 + w9 + s1, M32)
+                }
+                w0 = w1
+                w1 = w2
+                w2 = w3
+                w3 = w4
+                w4 = w5
+                w5 = w6
+                w6 = w7
+                w7 = w8
+                w8 = w9
+                w9 = w10
+                w10 = w11
+                w11 = w12
+                w12 = w13
+                w13 = w14
+                w14 = w15
+                w15 = wt
+                let s1a = bit_shr(e, 6) + bit_and(e, 63) * 67108864
+                let s1b = bit_shr(e, 11) + bit_and(e, 2047) * 2097152
+                let s1c = bit_shr(e, 25) + bit_and(e, 33554431) * 128
+                let s1 = bit_xor(bit_xor(s1a, s1b), s1c)
+                let t1 = h + s1 + bit_xor(g, bit_and(e, bit_xor(f, g))) + k[t] + wt
+                let s0a = bit_shr(a, 2) + bit_and(a, 3) * 1073741824
+                let s0b = bit_shr(a, 13) + bit_and(a, 8191) * 524288
+                let s0c = bit_shr(a, 22) + bit_and(a, 4194303) * 1024
+                let s0 = bit_xor(bit_xor(s0a, s0b), s0c)
+                let maj = bit_and(a, b) + bit_and(c, bit_xor(a, b))
+                h = g
+                g = f
+                f = e
+                e = bit_and(dd + t1, M32)
+                dd = c
+                c = b
+                b = a
+                a = bit_and(t1 + s0 + maj, M32)
+            }
+            h0 = bit_and(h0 + a, M32)
+            h1 = bit_and(h1 + b, M32)
+            h2 = bit_and(h2 + c, M32)
+            h3 = bit_and(h3 + dd, M32)
+            h4 = bit_and(h4 + e, M32)
+            h5 = bit_and(h5 + f, M32)
+            h6 = bit_and(h6 + g, M32)
+            h7 = bit_and(h7 + h, M32)
+            blk = blk + 64
+        }
+        r0[p] = h0
+        r1[p] = h1
+        r2[p] = h2
+        r3[p] = h3
+        r4[p] = h4
+        r5[p] = h5
+        r6[p] = h6
+        r7[p] = h7
+    }
+    let out = ints_zeros(32 * np)
+    let rs = [r0, r1, r2, r3, r4, r5, r6, r7]
+    for p in 0..np {
+        for j in 0..8 {
+            let v = rs[j][p]
+            for q in 0..4 { out[32 * p + 4 * j + q] = bit_and(bit_shr(v, 24 - 8 * q), 255) }
+        }
+    }
+    return out
+}

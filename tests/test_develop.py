@@ -1,4 +1,4 @@
-"""Neuron development across checkpoints (chat/develop.py, docs/neuron_development.md): a tiny integer-hybrid run of
+"""Neuron development across checkpoints (lens/develop.py, docs/neuron_development.md): a tiny integer-hybrid run of
 three checkpoints (perturbed parameters, the last two identical) and a series of integer-transformer .npz exports.
 The cached activations at each step are a direct trace of that checkpoint; drift is 1 between identical checkpoints;
 facet shares sum to 1; find ranks a planted broadening unit first; the endpoints."""
@@ -11,8 +11,8 @@ import urllib.request
 import numpy as np
 import pytest
 
-from chat import develop as D
-from chat import inspector as I
+from lens import develop as D
+from lens import inspector as I
 from chat.engine import HybridRefBackend, RefBackend
 from chat.server import Chat, serve
 from test_chat import tiny_tokenizer

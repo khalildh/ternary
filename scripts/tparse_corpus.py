@@ -4,6 +4,7 @@ track 2).
     uv run python scripts/tparse_corpus.py              # the whole corpus: dumps, then error parity
     uv run python scripts/tparse_corpus.py --dumps      # only the dumps   (--errors: only error parity)
     uv run python scripts/tparse_corpus.py -j 4 -v      # 4 interpreter processes; -v lists every difference
+    uv run python scripts/tparse_corpus.py --native     # the parser compiled (compiler.py), natively
 
 Dumps: every examples/**/*.tern, tern/std/*.tern, tests/**/*.tern, the ```tern blocks of docs/LANGUAGE.md, and the
 string literals of tests/*.py that the Python parser accepts (the programs embedded in the tests): the tern
@@ -96,16 +97,30 @@ def py_parse_error(src):
         return "crash"
 
 
+NATIVE = []  # [path of the compiled examples/tparse_dump.tern] with --native
+
+
+def build_native(out):
+    from tern import compiler
+    t = time.time()
+    exe = Path(out) / "tparse_dump"
+    compiler.build((ROOT / "examples/tparse_dump.tern").read_text(), exe, str(ROOT / "examples/tparse_dump.tern"))
+    print(f"compiled the tern parser in {time.time() - t:.1f} s")
+    NATIVE.append(str(exe))
+
+
 def run_tern(paths, flags, jobs):
-    """The tern parser's output for each path (examples/tparse_dump.tern in `jobs` interpreter processes)."""
+    """The tern parser's output for each path (examples/tparse_dump.tern in `jobs` interpreter processes, or the
+    native build)."""
     out_dir = tempfile.mkdtemp(prefix="tparse_")
+    cmd = NATIVE[:1] or [sys.executable, "-m", "tern", str(ROOT / "examples/tparse_dump.tern")]
     chunks = [paths[i::jobs] for i in range(jobs)]
 
     def work(k):
         d = os.path.join(out_dir, str(k))
         os.makedirs(d, exist_ok=True)
         if chunks[k]:
-            r = subprocess.run([sys.executable, "-m", "tern", str(ROOT / "examples/tparse_dump.tern"), "--out", d] + flags
+            r = subprocess.run(cmd + ["--out", d] + flags
                            + chunks[k], cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
             if r.returncode != 0:
                 print(f"tern parser process {k} failed:\n" + "\n".join(r.stderr.splitlines()[-8:]))
@@ -171,8 +186,9 @@ def dumps(args, tmp):
               f"{bad} differing, {unsupported} unsupported")
         differ += bad
     nbytes = sum(len(src.encode()) for _, src, _, _ in items)
-    print(f"dumps: {nbytes / 1000:.0f} KB in {secs:.0f} s with {args.jobs} processes "
-          f"({nbytes / 1000 / secs / args.jobs:.1f} KB/s per process, interpreter startup included)")
+    print(f"dumps: {nbytes / 1000:.0f} KB in {secs:.1f} s with {args.jobs} processes "
+          f"({nbytes / 1000 / secs / args.jobs:.1f} KB/s per process, {'native' if NATIVE else 'interpreter'} "
+          f"startup included)")
     return differ
 
 
@@ -224,10 +240,13 @@ def main():
     ap.add_argument("-v", "--verbose", action="store_true")
     ap.add_argument("--dumps", action="store_true")
     ap.add_argument("--errors", action="store_true")
+    ap.add_argument("--native", action="store_true", help="run the parser compiled to a native executable")
     args = ap.parse_args()
     both = not args.dumps and not args.errors
     bad = 0
     with tempfile.TemporaryDirectory() as tmp:
+        if args.native:
+            build_native(tmp)
         if args.dumps or both:
             bad += dumps(args, tmp)
         if args.errors or both:

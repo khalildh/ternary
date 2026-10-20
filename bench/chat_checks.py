@@ -1,4 +1,4 @@
-"""Chat checks of an integer hybrid checkpoint: 50 fixed held-out questions in the chat template (chat/prompts.py
+"""Chat checks of an integer hybrid checkpoint: 50 fixed held-out questions in the chat template (ternary/tokens.py
 render_template), answered greedily by the compiled decoder (chat/engine.py HybridBackend: examples/hybrid_int_gen.tern),
 each reply checked against its answer.
 
@@ -135,7 +135,7 @@ def run_checks(ckpt, device="cpu", max_new=96, backend=None, progress=False, spa
     """The replies and metrics of a checkpoint: {"metrics": {...}, "series": {"chat.err": [...]}, "replies": [...]};
     sparse: the cube's pair thresholds .npy (docs/integer_hybrid.md "Sparse pairs")."""
     from chat.engine import HybridBackend, run_tokenizer
-    from chat.prompts import Tokenizer, render_template
+    from ternary.tokens import Tokenizer, render_template
     from chat.sampling import Params
     os.environ["TERN_DEVICE"] = device
     tok_path = Path(ckpt).parent / "tokenizer.json"

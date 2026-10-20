@@ -1,0 +1,820 @@
+# Native kernels for fused tensor programs: a transcription of tern/fzk.py (read its docstring), for the
+# tern compiler in tern (docs/selfhost.md, track 3). kernel_c writes the C function of a fused program
+# (tensor_types.FuseBuild's words) byte for byte as fzk.kernel_c does, or "" where it gives None.
+#
+# Value ranges are exact: Python's ints there reach 2^126 (a product of two int64 ranges), beyond tern's
+# 40-trit ints, so the bounds are rationals (always integers); the constant scalars are ints (they come from
+# tern int expressions and only ever get clamped to a dtype's range).
+
+let D_TRIT = 0
+let D_I8 = 1
+let D_I16 = 2
+let D_I32 = 3
+let D_I64 = 4
+let D_I128 = 7
+let D_PTRIT = 8
+let D_RAND = 9
+
+let CMP = ["<", "<=", ">", ">=", "==", "!="]
+let SWAP = [2, 3, 0, 1, 4, 5]  # a op b == b swap(op) a
+
+fn pow2(k) {
+    let r = rational(1)
+    for _ in 0..k { r = r * rational(2) }
+    return r
+}
+
+let P31 = pow2(31)
+let P63 = pow2(63)
+let I32_LO = -P31
+let I32_HI = P31 - rational(1)
+let I64_LO = -P63
+let I64_HI = P63 - rational(1)
+# per dtype code: the range (codes 5, 6, 7 have none)
+let LO = [rational(-1), rational(-128), rational(-32768), I32_LO, I64_LO, rational(0), rational(0), rational(0),
+    rational(-1), rational(0)]
+let HI = [rational(1), rational(127), rational(32767), I32_HI, I64_HI, rational(0), rational(0), rational(0), rational(1),
+    pow2(32) - rational(1)]
+# the C element type of an input / output row by dtype ("" for none)
+let CTYPE = ["int8_t", "int8_t", "int16_t", "int32_t", "int64_t", "", "", "", "int8_t", "uint32_t"]
+
+let HEADER = [
+    "#include <stdint.h>",
+    "#if defined(__aarch64__) || defined(__arm64__)",
+    "#include <arm_neon.h>",
+    "#endif",
+    "typedef int8_t VB __attribute__((ext_vector_type(4)));",
+    "typedef int16_t VS __attribute__((ext_vector_type(4)));",
+    "typedef int32_t VI __attribute__((ext_vector_type(4)));",
+    "typedef uint32_t VU __attribute__((ext_vector_type(4)));",
+    "typedef int64_t VL __attribute__((ext_vector_type(4)));",
+    "typedef uint64_t VUL __attribute__((ext_vector_type(4)));",
+    "typedef int64_t VL2 __attribute__((ext_vector_type(2)));",
+    "#define FZK_LD(T, p) ({ T t_; __builtin_memcpy(&t_, (p), sizeof t_); t_; })",
+    "#define FZK_ST(p, T, v) ({ T t_ = (v); __builtin_memcpy((p), &t_, sizeof t_); })",
+    "#define fzk_vclamp(v, lo, hi) ({ __typeof__(v) t_ = (v); t_ = t_ < (__typeof__(t_))(lo) ? (__typeof__(t_))(lo) : t_; \\",
+    "                                 t_ > (__typeof__(t_))(hi) ? (__typeof__(t_))(hi) : t_; })",
+    "#define fzk_vclamp32 fzk_vclamp",
+    "static inline VL fzk_wmul(VI a, VI b) {  // int32 x int32 -> int64 per lane (SMULL: clang does not form it here)",
+    "#if defined(__aarch64__) || defined(__arm64__)",
+    "    int32x4_t A = (int32x4_t)a, B = (int32x4_t)b;",
+    "    VL2 lo = (VL2)vmull_s32(vget_low_s32(A), vget_low_s32(B)), hi = (VL2)vmull_high_s32(A, B);",
+    "    return __builtin_shufflevector(lo, hi, 0, 1, 2, 3);",
+    "#else",
+    "    return __builtin_convertvector(a, VL) * __builtin_convertvector(b, VL);",
+    "#endif",
+    "}",
+    "static inline VU fzk_vlowbias32(VU x) {",
+    "    x ^= x >> 16; x *= 0x7FEB352Du; x ^= x >> 15; x *= 0x846CA68Bu; x ^= x >> 16;",
+    "    return x;",
+    "}",
+    "typedef struct { unsigned __int128 w; uint64_t i; double f; } fzk_acc;  // rt_tensor.c facc_t",
+    "static inline int64_t fzk_rshr(int64_t v, int64_t s) { return s == 0 ? v : s >= 64 ? 0 : (v >> s) + ((v >> (s - 1)) & 1); }",
+    "static inline uint32_t fzk_lowbias32(uint32_t x) {",
+    "    x ^= x >> 16; x *= 0x7FEB352Du; x ^= x >> 15; x *= 0x846CA68Bu; x ^= x >> 16;",
+    "    return x;",
+    "}",
+    "#define FZK_A(a, b) (a)",
+    "#define FZK_B(a, b) (b)",
+    "static inline int64_t fzk_clamp(int64_t v, int64_t lo, int64_t hi) { return v < lo ? lo : v > hi ? hi : v; }",
+    "static inline int32_t fzk_clamp32(int32_t v, int32_t lo, int32_t hi) { return v < lo ? lo : v > hi ? hi : v; }",
+    "static inline int64_t fzk_bitlen(int64_t v) {",
+    "    uint64_t u = v < 0 ? 0 - (uint64_t)v : (uint64_t)v;",
+    "    return u ? 64 - __builtin_clzll(u) : 0;",
+    "}",
+]
+
+fn has_i(xs, x) {
+    for y in xs {
+        if y == x { return true }
+    }
+    return false
+}
+
+fn is_int_code(c) { return c == D_TRIT | c == D_I8 | c == D_I16 | c == D_I32 | c == D_I64 }
+
+fn rmin(a, b) {
+    if b < a { return b }
+    return a
+}
+
+fn rmax(a, b) {
+    if b > a { return b }
+    return a
+}
+
+fn rabs(a) {
+    if a < rational(0) { return -a }
+    return a
+}
+
+# the integer text of an integral rational
+fn rstr(r) {
+    let s = str(r)
+    return s[0..len(s) - 2]
+}
+
+fn lit(v) {
+    if v == I64_LO { return "INT64_MIN" }
+    return rstr(v) + "LL"
+}
+
+# floor(r) of a rational with |r| < INT_MAX
+fn rfloor(r) {
+    let n = int(r)
+    if rational(n) > r { return rational(n - 1) }
+    return rational(n)
+}
+
+# v >> s of an integer of magnitude <= 2^63 (floor)
+fn rshift(v, s) {
+    if s == 0 { return v }
+    return rfloor(v / pow2(s))
+}
+
+fn rshr_v(v, s) {
+    if s == 0 { return v }
+    if s >= 64 { return rational(0) }
+    let w = rshift(v, s - 1)
+    return rshift(v, s) + (w - rational(2) * rfloor(w / rational(2)))
+}
+
+fn bit_length(n) {
+    let k = 0
+    let m = n
+    while m > 0 {
+        m = m / 2
+        k = k + 1
+    }
+    return k
+}
+
+fn in32(lo, hi) { return I32_LO <= lo & hi <= I32_HI }
+
+# the kernel's state (one kernel at a time)
+let R_lo: list[rational] = []
+let R_hi: list[rational] = []
+let vtyp: list[str] = []  # per slot: VI / VL ("": no vector value)
+let novec = [false]
+
+fn in32s(x) { return in32(R_lo[x], R_hi[x]) }
+
+# slot x's 4-lane value as t ("" once there is no vector loop)
+fn vcv(x, t) {
+    if x >= len(vtyp) { return "" }
+    if vtyp[x] == "" { return "" }
+    if vtyp[x] == t { return format("v{}", x) }
+    return format("__builtin_convertvector(v{}, {})", x, t)
+}
+
+fn ty(s) {
+    if in32s(s) { return "int32_t" }
+    return "int64_t"
+}
+
+fn ifs(c, a, b) {
+    if c { return a }
+    return b
+}
+
+fn with_sel(lines, sel) {
+    let out: list[str] = []
+    for ln in lines { push(out, replace(ln, "FZK_SEL(", "FZK_" + sel + "(")) }
+    return out
+}
+
+# C source of the kernel `name` for program words, or "". outs: per output (kind, slot, arg): kind 0 / 1 a new
+# tensor / a store (arg: the stored dtype), 2 a reduction (arg: 0 sum, 1 max, 2 min, 4 int128 sum). The scalar
+# inputs: sc_idx (input indices, increasing), sc_val / sc_const (their values when compile-time constants).
+fn kernel_c(name, words, outs, sc_idx, sc_val, sc_const) {
+    if env("TERN_FZK") == "0" { return "" }
+    let n_in = words[0]
+    let n_ins = words[1]
+    let codes = words[2..2 + n_in]
+    for c in codes {
+        if -is_int_code(c) & c != D_PTRIT & c != D_RAND { return "" }
+    }
+    let dt: list[int] = []
+    for c in codes { push(dt, c) }
+    let known_has: list[logic] = []
+    let known: list[int] = []
+    for _ in 0..n_in {
+        push(known_has, false)
+        push(known, 0)
+    }
+    for j in 0..len(sc_idx) {
+        let i = sc_idx[j]
+        if sc_const[j] & is_int_code(codes[i]) {
+            let lo = int(LO[codes[i]])
+            let hi = int(HI[codes[i]])  # (int64's bounds do not fit an int: clamp against them as rationals)
+            let v = sc_val[j]
+            if codes[i] == D_I64 {
+                known[i] = v
+            } else {
+                known[i] = min(max(v, lo), hi)
+            }
+            known_has[i] = true
+        }
+    }
+    let args: list[str] = []
+    let lines: list[str] = []
+    let flags: list[str] = []
+    R_lo = []
+    R_hi = []
+    for i in 0..n_in {
+        if known_has[i] {
+            push(R_lo, rational(known[i]))
+            push(R_hi, rational(known[i]))
+        } else {
+            push(R_lo, LO[codes[i]])
+            push(R_hi, HI[codes[i]])
+        }
+    }
+    novec[0] = false
+    let vlines: list[str] = []
+    let vs_keys: list[str] = []
+    let vs_vals: list[str] = []
+    vtyp = []
+    for i in 0..n_in { push(vtyp, ifs(in32s(i), "VI", "VL")) }
+    for q in 0..n_ins {
+        let w = words[2 + n_in + 6 * q..2 + n_in + 6 * q + 6]
+        let op = w[0]
+        let d = w[1]
+        let a = w[2]
+        let b = w[3]
+        let c = w[4]
+        let src = w[5]
+        if -is_int_code(d) { return "" }
+        let sl = n_in + q
+        let ops: list[int] = []
+        for x in [a, b, c] {
+            if x >= 0 { push(ops, x) }
+        }
+        let ra0 = R_lo[a]
+        let ra1 = R_hi[a]
+        let rb0 = rational(0)
+        let rb1 = rational(0)
+        if b >= 0 {
+            rb0 = R_lo[b]
+            rb1 = R_hi[b]
+        }
+        let rc0 = rational(0)
+        let rc1 = rational(0)
+        if c >= 0 {
+            rc0 = R_lo[c]
+            rc1 = R_hi[c]
+        }
+        let kb = b >= 0 & b < n_in
+        if kb { kb = known_has[b] }
+        let ex_none = false
+        let ex0 = rational(0)
+        let ex1 = rational(0)
+        let fsh = 0
+        if op == 0 {
+            ex0 = ra0 + rb0
+            ex1 = ra1 + rb1
+        } else if op == 1 {
+            ex0 = ra0 - rb1
+            ex1 = ra1 - rb0
+        } else if op == 2 {
+            let ps = [ra0 * rb0, ra0 * rb1, ra1 * rb0, ra1 * rb1]
+            ex0 = ps[0]
+            ex1 = ps[0]
+            for p in ps {
+                ex0 = rmin(ex0, p)
+                ex1 = rmax(ex1, p)
+            }
+        } else if op == 8 {  # floordiv by a constant power of two only: an arithmetic shift
+            if -kb { return "" }
+            if known[b] <= 0 | bit_and(known[b], known[b] - 1) != 0 { return "" }
+            fsh = bit_length(known[b]) - 1
+            ex0 = rshift(ra0, fsh)
+            ex1 = rshift(ra1, fsh)
+        } else if op == 4 | op == 6 {
+            ex0 = rmin(ra0, rb0)
+            ex1 = rmin(ra1, rb1)
+        } else if op == 5 | op == 7 {
+            ex0 = rmax(ra0, rb0)
+            ex1 = rmax(ra1, rb1)
+        } else if op == 16 {
+            ex0 = -ra1
+            ex1 = -ra0
+        } else if op == 18 {
+            if ra0 <= rational(0) & rational(0) <= ra1 {
+                ex0 = rational(0)
+            } else {
+                ex0 = rmin(rabs(ra0), rabs(ra1))
+            }
+            ex1 = rmax(rabs(ra0), rabs(ra1))
+        } else if op == 17 | op == 19 {
+            ex0 = rational(-1)
+            ex1 = rational(1)
+        } else if op == 21 {
+            ex0 = rational(0)
+            ex1 = rational(64)
+        } else if op == 41 {
+            ex0 = rmin(rb0, rc0)
+            ex1 = rmax(rb1, rc1)
+        } else if op == 40 {
+            let lo_ = rmax(ra0, rb0)
+            let hi_ = rmax(ra1, rb1)
+            ex0 = rmin(lo_, rc0)
+            ex1 = rmin(hi_, rc1)
+        } else if op == 32 {
+            if kb {
+                if known[b] < 0 { return "" }
+                ex0 = rshr_v(ra0, known[b])
+                ex1 = rshr_v(ra1, known[b])
+            } else {
+                ex0 = rmin(ra0, rational(0))
+                ex1 = rmax(ra1, rational(0))
+            }
+        } else if op == 33 {
+            if kb {
+                if known[b] < 0 { return "" }
+            }
+            if kb && known[b] < 64 {
+                ex0 = ra0 * pow2(known[b])
+                ex1 = ra1 * pow2(known[b])
+            } else {
+                ex_none = true
+            }
+        } else if op == 48 {
+            if -(is_int_code(src) | src == D_PTRIT | src == D_RAND) { return "" }
+            ex0 = ra0
+            ex1 = ra1
+        } else if 56 <= op & op <= 61 {
+            if -is_int_code(src) & src != D_PTRIT & src != D_RAND { return "" }
+            ex0 = rational(0)
+            ex1 = rational(1)
+        } else {
+            return ""
+        }
+        let val0 = rational(0)
+        let val1 = rational(0)
+        let clamp = false
+        if d == D_I64 {
+            if -ex_none & I64_LO <= ex0 & ex1 <= I64_HI {
+                val0 = ex0
+                val1 = ex1
+            } else {
+                val0 = I64_LO
+                val1 = I64_HI
+            }
+        } else {
+            let lo_d = LO[d]
+            let hi_d = HI[d]
+            clamp = ex_none | ex0 < lo_d | ex1 > hi_d
+            if ex_none {
+                val0 = lo_d
+                val1 = hi_d
+            } else {
+                val0 = rmin(rmax(ex0, lo_d), hi_d)
+                val1 = rmin(rmax(ex1, lo_d), hi_d)
+            }
+        }
+        let c32 = -ex_none
+        if c32 { c32 = in32(ex0, ex1) }
+        for x in ops {
+            if -(op == 41 & x == a) & -in32s(x) { c32 = false }
+        }
+        if op == 41 { c32 = c32 & in32(ra0, ra1) }
+        let ct = ifs(c32, "int32_t", "int64_t")
+        let A = format("(({})s{})", ct, a)
+        let B = ""
+        if b >= 0 { B = format("(({})s{})", ct, b) }
+        let Cc = ""
+        if c >= 0 { Cc = format("(({})s{})", ct, c) }
+        let e = ""
+        let cmp32 = false
+        let cmp_sa = 0
+        let cmp_k = 0
+        if op == 0 {
+            e = ifs(c32, format("({} + {})", A, B), format("(int64_t)((uint64_t){} + (uint64_t){})", A, B))
+        } else if op == 1 {
+            e = ifs(c32, format("({} - {})", A, B), format("(int64_t)((uint64_t){} - (uint64_t){})", A, B))
+        } else if op == 2 {
+            if c32 {
+                e = format("({} * {})", A, B)
+            } else {  # int32 x int32 -> int64 is exact (a widening multiply, vectorizable); a scalar may fit at run time
+                let fit: list[str] = []
+                let fit_none = false
+                for x in [a, b] {
+                    if fit_none | in32s(x) { continue }
+                    if -is_scalar(x, sc_idx) || known_has[x] {
+                        fit_none = true
+                    } else {
+                        push(fit, format("s{} == (int32_t)s{}", x, x))
+                    }
+                }
+                let gen = format("(int64_t)((uint64_t)((int64_t)s{}) * (uint64_t)((int64_t)s{}))", a, b)
+                if fit_none {
+                    e = gen
+                } else {
+                    e = format("((int64_t)(int32_t)s{} * (int64_t)(int32_t)s{})", a, b)
+                    if len(fit) > 0 {
+                        push(args, format("const int f{} = {};", sl, join(fit, " && ")))
+                        e = format("FZK_SEL({}, {})", e, gen)  # (two loops: all scalars fit, or not)
+                        push(flags, format("f{}", sl))
+                    }
+                }
+            }
+        } else if op == 8 {
+            e = format("({} >> {})", A, fsh)
+        } else if op == 4 | op == 6 {
+            e = format("({} < {} ? {} : {})", B, A, B, A)
+        } else if op == 5 | op == 7 {
+            e = format("({} > {} ? {} : {})", B, A, B, A)
+        } else if op == 16 {
+            e = ifs(c32, format("(-{})", A), format("(int64_t)(0 - (uint64_t){})", A))
+        } else if op == 17 {
+            e = format("(({} + 2) % 3 - 1)", A)
+        } else if op == 18 {
+            e = ifs(c32, format("({} < 0 ? -{} : {})", A, A, A), format("({} < 0 ? (int64_t)(0 - (uint64_t){}) : {})", A, A, A))
+        } else if op == 19 {
+            e = format("({})(({} > 0) - ({} < 0))", ct, A, A)
+        } else if op == 21 {
+            e = format("fzk_bitlen((int64_t)s{})", a)
+        } else if op == 41 {
+            e = format("(s{} ? {} : {})", a, B, Cc)
+        } else if op == 40 {
+            push(lines, format("{} x{} = {} > {} ? {} : {};", ct, sl, B, A, B, A))
+            e = format("({} < x{} ? {} : x{})", Cc, sl, Cc, sl)
+        } else if op == 32 {  # rshr (a negative amount fails)
+            if kb {
+                let sh = known[b]
+                let lim = 64
+                if c32 { lim = 32 }
+                if sh == 0 {
+                    e = A
+                } else if sh >= lim & in32(ra0, ra1) {
+                    e = format("(({})0)", ct)
+                } else if -c32 {
+                    e = format("fzk_rshr((int64_t)s{}, {})", a, sh)
+                } else if sh < 32 {
+                    e = format("(({} >> {}) + (({} >> {}) & 1))", A, sh, A, sh - 1)
+                } else {
+                    e = "0"
+                }
+            } else {
+                push(lines, format("bad |= s{} < 0;", b))
+                e = format("fzk_rshr((int64_t)s{}, s{} < 0 ? 0 : s{})", a, b, b)
+            }
+        } else if op == 33 {  # shl: int64 wraps, narrow saturates (|a| < 2^31: a << 32 fits)
+            if -kb { push(lines, format("bad |= s{} < 0;", b)) }
+            let amt = format("(s{} < 0 ? 0 : s{})", b, b)
+            if kb { amt = str(known[b]) }
+            if d == D_I64 {
+                if kb && known[b] < 64 {
+                    e = format("((int64_t)((uint64_t)(int64_t)s{} << {}))", a, known[b])
+                } else if kb {
+                    e = "((int64_t)0)"
+                } else {
+                    e = format("({} >= 64 ? 0 : (int64_t)((uint64_t)(int64_t)s{} << {}))", amt, a, amt)
+                }
+            } else {
+                e = format("(int64_t)((uint64_t)(int64_t)s{} << ({} > 32 ? 32 : {}))", a, amt, amt)
+            }
+        } else if op == 48 {
+            e = A
+        } else {  # comparisons: 0 / 1
+            let k = op - 56
+            if in32(ra0, ra1) & in32(rb0, rb1) {
+                e = format("(int32_t)((int32_t)s{} {} (int32_t)s{})", a, CMP[k], b)
+            } else {
+                let sa = a
+                let sb = b
+                if -in32s(sa) {
+                    sa = b
+                    sb = a
+                    k = SWAP[k]
+                }
+                let sb_free = sb < n_in & is_scalar(sb, sc_idx)
+                if sb_free { sb_free = -known_has[sb] }
+                if in32s(sa) & sb_free {
+                    # an int32 value against an int64 scalar: decided in int32 (the bounds before the loop)
+                    push(args, format("const int32_t c{} = (int32_t)fzk_clamp(s{}, INT32_MIN, INT32_MAX); const int hi{} = s{} > INT32_MAX, lo{} = s{} < INT32_MIN;", sl, sb, sl, sb, sl, sb))
+                    let x = format("((int32_t)s{} {} c{})", sa, CMP[k], sl)
+                    let forms = [format("({} | hi{})", x, sl), format("({} & !lo{})", x, sl), format("({} | lo{})", x, sl),
+                        format("({} & !hi{})", x, sl), format("({} & !hi{} & !lo{})", x, sl, sl), format("({} | hi{} | lo{})", x, sl, sl)]
+                    e = "(int32_t)" + forms[k]
+                    cmp32 = true
+                    cmp_sa = sa
+                    cmp_k = k
+                } else {
+                    e = format("(int32_t)((int64_t)s{} {} (int64_t)s{})", a, CMP[op - 56], b)
+                }
+            }
+        }
+        # the same op on 4 lanes (clang ext vectors: VI 4 x int32, VL 4 x int64), the same values
+        if -novec[0] {
+            let vt = ifs(c32, "VI", "VL")
+            let ve = ""
+            let b_sc = b >= 0 & b < n_in & is_scalar(b, sc_idx)
+            if (op == 32 | op == 33) & -kb & -b_sc {
+                novec[0] = true  # (a shift by a tensor: the scalar loop only)
+            } else if op == 21 {
+                novec[0] = true
+            } else if op == 0 {
+                ve = ifs(c32, format("({} + {})", vcv(a, vt), vcv(b, vt)), format("(VL)((VUL){} + (VUL){})", vcv(a, vt), vcv(b, vt)))
+            } else if op == 1 {
+                ve = ifs(c32, format("({} - {})", vcv(a, vt), vcv(b, vt)), format("(VL)((VUL){} - (VUL){})", vcv(a, vt), vcv(b, vt)))
+            } else if op == 2 {
+                if c32 {
+                    ve = format("({} * {})", vcv(a, vt), vcv(b, vt))
+                } else {
+                    let gen = format("(VL)((VUL){} * (VUL){})", vcv(a, "VL"), vcv(b, "VL"))
+                    let sel = has_sub(e, "FZK_SEL")
+                    if sel | (in32s(a) & in32s(b)) {
+                        for x in [a, b] {
+                            if x < n_in & is_scalar(x, sc_idx) & -in32s(x) {
+                                vsplat_set(vs_keys, vs_vals, format("vw{}", x), format("const VI vw{} = (VI)(int32_t)s{};", x, x))
+                            }
+                        }
+                        let fast = format("fzk_wmul({}, {})", wv(a, n_in, sc_idx), wv(b, n_in, sc_idx))
+                        ve = ifs(sel, format("FZK_SEL({}, {})", fast, gen), fast)
+                    } else {
+                        ve = gen
+                    }
+                }
+            } else if op == 8 {
+                ve = format("({} >> {})", vcv(a, vt), fsh)
+            } else if op == 4 | op == 6 {
+                ve = format("({} < {} ? {} : {})", vcv(b, vt), vcv(a, vt), vcv(b, vt), vcv(a, vt))
+            } else if op == 5 | op == 7 {
+                ve = format("({} > {} ? {} : {})", vcv(b, vt), vcv(a, vt), vcv(b, vt), vcv(a, vt))
+            } else if op == 16 {
+                ve = ifs(c32, format("(-{})", vcv(a, vt)), format("(VL)((VUL)0 - (VUL){})", vcv(a, vt)))
+            } else if op == 17 {
+                ve = format("(({} + 2) % 3 - 1)", vcv(a, vt))
+            } else if op == 18 {
+                let va = vcv(a, vt)
+                ve = ifs(c32, format("({} < 0 ? -{} : {})", va, va, va), format("({} < 0 ? (VL)((VUL)0 - (VUL){}) : {})", va, va, va))
+            } else if op == 19 {
+                ve = format("(({} < 0) - ({} > 0))", vcv(a, vt), vcv(a, vt))
+            } else if op == 41 {
+                ve = format("({} != 0 ? {} : {})", vcv(a, vt), vcv(b, vt), vcv(c, vt))
+            } else if op == 40 {
+                push(vlines, format("{} x{} = {} > {} ? {} : {};", vt, sl, vcv(b, vt), vcv(a, vt), vcv(b, vt), vcv(a, vt)))
+                ve = format("({} < x{} ? {} : x{})", vcv(c, vt), sl, vcv(c, vt), sl)
+            } else if op == 32 {
+                let lim = 64
+                if c32 { lim = 32 }
+                if kb {
+                    let sh = known[b]
+                    if sh == 0 {
+                        ve = vcv(a, vt)
+                    } else if sh >= lim {
+                        ve = format("(({})0)", vt)
+                    } else {
+                        ve = format("(({} >> {}) + (({} >> {}) & 1))", vcv(a, vt), sh, vcv(a, vt), sh - 1)
+                    }
+                } else {
+                    let amt = format("(s{} < 0 ? 0 : s{})", b, b)
+                    vsplat_set(vs_keys, vs_vals, format("bad{}", b), format("bad |= s{} < 0;", b))
+                    let va = vcv(a, vt)
+                    ve = format("({} == 0 ? {} : {} >= {} ? ({})0 : ({} >> {}) + (({} >> ({} - 1)) & 1))", amt, va, amt, lim, vt, va, amt, va, amt)
+                }
+            } else if op == 33 {
+                let amt = format("(s{} < 0 ? 0 : s{})", b, b)
+                if kb { amt = str(known[b]) }
+                if -kb { vsplat_set(vs_keys, vs_vals, format("bad{}", b), format("bad |= s{} < 0;", b)) }
+                let a64 = vcv(a, "VL")
+                if d == D_I64 {
+                    if kb && known[b] < 64 {
+                        ve = format("(VL)((VUL){} << {})", a64, known[b])
+                    } else if kb {
+                        ve = "((VL)0)"
+                    } else {
+                        ve = format("({} >= 64 ? (VL)0 : (VL)((VUL){} << {}))", amt, a64, amt)
+                    }
+                } else {
+                    ve = format("(VL)((VUL){} << ({} > 32 ? 32 : {}))", a64, amt, amt)
+                }
+                vt = "VL"
+            } else if op == 48 {
+                ve = vcv(a, vt)
+            } else {  # comparisons: 0 / 1 (a vector comparison gives -1 / 0)
+                let kk = op - 56
+                if in32(ra0, ra1) & in32(rb0, rb1) {
+                    ve = format("(-({} {} {}))", vcv(a, "VI"), CMP[kk], vcv(b, "VI"))
+                    vt = "VI"
+                } else if cmp32 {  # the int32-against-int64-scalar form (above)
+                    let x = format("(-({} {} (VI)c{}))", vcv(cmp_sa, "VI"), CMP[cmp_k], sl)
+                    let forms = [format("({} | (VI)hi{})", x, sl), format("({} & (VI)(!lo{}))", x, sl), format("({} | (VI)lo{})", x, sl),
+                        format("({} & (VI)(!hi{}))", x, sl), format("({} & (VI)(!hi{} & !lo{}))", x, sl, sl),
+                        format("({} | (VI)(hi{} | lo{}))", x, sl, sl)]
+                    ve = forms[cmp_k]
+                    vt = "VI"
+                } else {
+                    ve = format("(-({} {} {}))", vcv(a, "VL"), CMP[kk], vcv(b, "VL"))
+                    vt = "VL"
+                }
+            }
+            if -novec[0] {
+                if clamp {
+                    if vt == "VI" {
+                        ve = format("fzk_vclamp32({}, {}, {})", ve, rstr(LO[d]), rstr(HI[d]))
+                    } else {
+                        ve = format("fzk_vclamp({}, {}, {})", ve, lit(LO[d]), lit(HI[d]))
+                    }
+                }
+                while len(vtyp) <= sl { push(vtyp, "") }
+                vtyp[sl] = ifs(in32(val0, val1), "VI", "VL")
+                if vt != vtyp[sl] { ve = format("__builtin_convertvector({}, {})", ve, vtyp[sl]) }
+                push(vlines, format("{} v{} = {};", vtyp[sl], sl, ve))
+            }
+        }
+        push(dt, d)
+        push(R_lo, val0)
+        push(R_hi, val1)
+        if clamp & c32 {
+            e = format("fzk_clamp32({}, {}, {})", e, rstr(LO[d]), rstr(HI[d]))
+        } else if clamp {
+            e = format("fzk_clamp((int64_t){}, {}, {})", e, lit(LO[d]), lit(HI[d]))
+        }
+        push(lines, format("{} s{} = ({}){};", ty(sl), sl, ty(sl), e))
+    }
+    let used = set_new()
+    for q in 0..n_ins {
+        for w in words[2 + n_in + 6 * q + 2..2 + n_in + 6 * q + 5] {
+            if w >= 0 { set_add(used, w) }
+        }
+    }
+    for o in outs { set_add(used, o.1) }
+    let pre: list[str] = []
+    let body: list[str] = []
+    let post: list[str] = []
+    let vpre: list[str] = []
+    let vbody: list[str] = []
+    let vpost: list[str] = []
+    for i in 0..n_in {
+        if -set_has(used, i) { continue }
+        let t = CTYPE[codes[i]]
+        let vti = vtyp[i]
+        let et = ifs(vti == "VI", "int32_t", "int64_t")
+        if known_has[i] {
+            pre = concat([format("const int64_t s{} = {};", i, lit(rational(known[i])))], pre)
+            push(vpre, format("const {} v{} = ({})({})s{};", vti, i, vti, et, i))
+        } else if is_scalar(i, sc_idx) {
+            pre = concat([format("const int64_t s{} = (int64_t)(({} *)in[{}])[0];", i, t, i)], pre)
+            push(vpre, format("const {} v{} = ({})({})s{};", vti, i, vti, et, i))
+        } else if codes[i] == D_RAND {  # rand32: lowbias32(counter), the counter of element x = base + x * step
+            push(pre, format("const uint32_t rb{} = ((const uint32_t *)in[{}])[0], rs{} = ((const uint32_t *)in[{}])[1];", i, i, i, i))
+            push(body, format("int64_t s{} = (int64_t)fzk_lowbias32(rb{} + (uint32_t)x * rs{});", i, i, i))
+            push(vbody, format("VL v{} = __builtin_convertvector(fzk_vlowbias32((VU)rb{} + ((VU)(uint32_t)x + (VU){{0, 1, 2, 3}}) * (VU)rs{}), VL);", i, i, i))
+        } else {
+            push(pre, format("const {} *restrict in{} = (const {} *)in[{}];", t, i, t, i))
+            push(body, format("{} s{} = in{}[x];", ty(i), i, i))
+            push(vbody, format("{} v{} = __builtin_convertvector(FZK_LD({}, in{} + x), {});", vti, i, vt_of(t), i, vti))
+        }
+    }
+    for l in lines { push(body, l) }
+    for l in vlines { push(vbody, l) }
+    for k in 0..len(outs) {
+        let (kind, sl, arg) = outs[k]
+        if dt[sl] == D_I128 { return "" }
+        let v64 = vcv(sl, "VL")
+        if kind == 2 {  # a reduction folded here: exact integer sums / max / min of the slot's values
+            if arg == 0 {
+                push(pre, format("uint64_t r{} = acc[{}].i;", k, k))
+                push(body, format("r{} += (uint64_t)(int64_t)s{};", k, sl))
+                push(post, format("acc[{}].i = r{};", k, k))
+                push(vpre, format("VUL vr{} = 0;", k))
+                push(vbody, format("vr{} += (VUL){};", k, v64))
+                push(vpost, format("r{} += vr{}[0] + vr{}[1] + vr{}[2] + vr{}[3];", k, k, k, k, k))
+            } else if arg == 4 {  # into int128: 32-bit halves summed in int64 (at most SEG terms per call: exact)
+                push(pre, format("int64_t h{} = 0; uint64_t l{} = 0;", k, k))
+                push(body, format("h{} += (int64_t)s{} >> 32; l{} += (uint64_t)(int64_t)s{} & 0xFFFFFFFFu;", k, sl, k, sl))
+                push(post, format("acc[{}].w += (unsigned __int128)((__int128)h{} << 32) + l{};", k, k, k))
+                push(vpre, format("VL vh{} = 0; VUL vl{} = 0;", k, k))
+                push(vbody, format("vh{} += {} >> 32; vl{} += (VUL){} & 0xFFFFFFFFu;", k, v64, k, v64))
+                push(vpost, format("h{} += vh{}[0] + vh{}[1] + vh{}[2] + vh{}[3]; l{} += vl{}[0] + vl{}[1] + vl{}[2] + vl{}[3];", k, k, k, k, k, k, k, k, k, k))
+            } else if arg == 1 | arg == 2 {
+                let cmp = ifs(arg == 1, ">", "<")
+                push(pre, format("int64_t r{} = (int64_t)acc[{}].i;", k, k))
+                push(body, format("r{} = (int64_t)s{} {} r{} ? (int64_t)s{} : r{};", k, sl, cmp, k, sl, k))
+                push(post, format("acc[{}].i = (uint64_t)r{};", k, k))
+                push(vpre, format("VL vr{} = (VL)r{};", k, k))
+                push(vbody, format("vr{} = {} {} vr{} ? {} : vr{};", k, v64, cmp, k, v64, k))
+                push(vpost, format("for (int l_ = 0; l_ < 4; l_++) r{} = vr{}[l_] {} r{} ? vr{}[l_] : r{};", k, k, cmp, k, k, k))
+            } else {
+                return ""
+            }
+            continue
+        }
+        if arg < 0 | arg >= len(CTYPE) | arg == D_RAND { return "" }
+        if CTYPE[arg] == "" { return "" }
+        let fits = LO[dt[sl]] >= LO[arg] & HI[dt[sl]] <= HI[arg]
+        let v = format("s{}", sl)
+        if -fits { v = format("fzk_clamp((int64_t)s{}, {}, {})", sl, lit(LO[arg]), lit(HI[arg])) }
+        push(pre, format("{} *restrict o{} = ({} *)out[{}];", CTYPE[arg], k, CTYPE[arg], k))
+        push(body, format("o{}[x] = ({}){};", k, CTYPE[arg], v))
+        let vv = ""
+        if -fits {
+            vv = format("__builtin_convertvector(fzk_vclamp({}, {}, {}), {})", v64, lit(LO[arg]), lit(HI[arg]), vt_of(CTYPE[arg]))
+        } else {
+            vv = format("__builtin_convertvector(v{}, {})", sl, vt_of(CTYPE[arg]))
+        }
+        push(vbody, format("FZK_ST(o{} + x, {}, {});", k, vt_of(CTYPE[arg]), vv))
+    }
+    let code: list[str] = []
+    if len(flags) > 0 {  # the fast products when every scalar factor fits int32, else the general ones
+        push(code, "if (" + join(flags, " && ") + ") {")
+        for ln in loops("A", vpre, vbody, vpost, body) { push(code, "    " + ln) }
+        push(code, "} else {")
+        for ln in loops("B", vpre, vbody, vpost, body) { push(code, "    " + ln) }
+        push(code, "}")
+    } else {
+        code = loops("A", vpre, vbody, vpost, body)
+    }
+    let nsc = 0
+    for i in sc_idx {
+        if set_has(used, i) { nsc = nsc + 1 }
+    }
+    let out = [format("int {}(void *const *in, void *const *out, fzk_acc *acc, int64_t m) {{", name), "    int bad = 0;",
+        "    int64_t x = 0;"]
+    let heads: list[str] = []
+    for l in pre[0..nsc] { push(heads, l) }
+    for l in args { push(heads, l) }
+    for l in pre[nsc..len(pre)] { push(heads, l) }
+    if -novec[0] {
+        for l in vs_vals { push(heads, l) }
+    }
+    for l in heads { push(out, "    " + l) }
+    for l in code { push(out, "    " + l) }
+    for l in post { push(out, "    " + l) }
+    push(out, "    return bad;")
+    push(out, "}")
+    return join(out, "\n")
+}
+
+fn loops(sel, vpre, vbody, vpost, body) {
+    let out: list[str] = []
+    if -novec[0] {
+        push(out, "{")
+        for ln in with_sel(vpre, sel) { push(out, "    " + ln) }
+        push(out, "    for (; x + 4 <= m; x += 4) {")
+        for ln in with_sel(vbody, sel) { push(out, "        " + ln) }
+        push(out, "    }")
+        for ln in vpost { push(out, "    " + ln) }
+        push(out, "}")
+    }
+    push(out, "for (; x < m; x++) {")
+    for ln in with_sel(body, sel) { push(out, "    " + ln) }
+    push(out, "}")
+    return out
+}
+
+fn concat(a, b) {
+    let out: list[str] = []
+    for x in a { push(out, x) }
+    for x in b { push(out, x) }
+    return out
+}
+
+fn vt_of(t) {
+    if t == "int8_t" { return "VB" }
+    if t == "int16_t" { return "VS" }
+    if t == "int32_t" { return "VI" }
+    if t == "int64_t" { return "VL" }
+    return "VU"
+}
+
+fn is_scalar(x, sc_idx) { return has_i(sc_idx, x) }
+
+# an int32 operand of a widening multiply (a scalar that fits: its hoisted int32 splat)
+fn wv(x, n_in, sc_idx) {
+    if x < n_in & is_scalar(x, sc_idx) & -in32s(x) { return format("vw{}", x) }
+    return vcv(x, "VI")
+}
+
+fn vsplat_set(keys, vals, k, v) {
+    for i in 0..len(keys) {
+        if keys[i] == k {
+            vals[i] = v
+            return ()
+        }
+    }
+    push(keys, k)
+    push(vals, v)
+}
+
+fn has_sub(s, sub) {
+    let n = len(sub)
+    if n > len(s) { return false }
+    for i in 0..len(s) - n + 1 {
+        if s[i..i + n] == sub { return true }
+    }
+    return false
+}
+
+# the C source of every kernel (with the header) as the assembly carries it: `// FZK ` lines
+fn source_lines(kernels) {
+    let out: list[str] = []
+    for l in HEADER { push(out, "// FZK " + l) }
+    for k in kernels {
+        for l in split(k, "\n") { push(out, "// FZK " + l) }
+    }
+    return out
+}

@@ -33,6 +33,7 @@ import numpy as np
 
 from bilinear import core as BC
 from edit import facts as FS
+from ternary.paths import RUNS
 
 # capital -> landmark prompts with the same answer and another subject / template (single-token answers kept)
 LANDMARKS = {
@@ -84,7 +85,7 @@ def ffn_write_of_residual(m, l, h):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("ckpt")
-    ap.add_argument("--out", default="runs/q4/route")
+    ap.add_argument("--out", default=str(RUNS / "q4/route"))
     ap.add_argument("--layers", help="layers for (2) and (3), default all")
     ap.add_argument("--first-token", action="store_true", help="keep multi-token capitals (their first token)")
     a = ap.parse_args()

@@ -8,7 +8,7 @@ interpreter on tiny random hybrids (no MLX, no tokenizer):
     numpy float64 forward (phase0/nla_prep.py forward, itself checked against tern's forward);
 (c) the AR head's gradient matches numpy, the AR reader's (backward_h) finite differences;
 (d) tern's FVE equals the Python contract's;
-(e) rewards, the k1 KL and the group-normalized advantages equal chat/nla_train.py's numpy functions (local copies);
+(e) rewards, the k1 KL and the group-normalized advantages equal lens/nla_train.py's numpy functions (local copies);
 (f) sft and rl run end to end, finite, and the SFT loss falls; export + TernNLA (verbalize / reconstruct) round-trip.
 Native-only: the same compiled (bit-identical to the interpreter)."""
 
@@ -16,7 +16,6 @@ import json
 import math
 import subprocess
 import sys
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -24,8 +23,8 @@ import pytest
 from phase0 import nla_prep as NP
 
 from tern import target
+from ternary.paths import ROOT
 
-ROOT = Path(__file__).resolve().parent.parent
 PROG = ROOT / "examples" / "nla.tern"
 BASE = "f85eea4"                     # the commit before the override entry points (tests/test_nla_tern.py (a))
 native = pytest.mark.skipif(
@@ -300,7 +299,7 @@ def test_rl_math_matches_nla_train(tmp_path):
     assert np.abs(out["adv"] - adv).max() < 1e-9
     assert np.all(out["adv"][4:8] == 0) and np.abs(out["adv"]).max() > 0.5
     try:                                                         # the MLX trainer's own functions, where they exist
-        from chat import nla_train as T2
+        from lens import nla_train as T2
     except ImportError:
         return
     assert np.allclose(T2.grpo_advantages(rw.reshape(B, G)).reshape(-1), adv)

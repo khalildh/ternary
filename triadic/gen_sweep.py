@@ -28,8 +28,8 @@ from pathlib import Path
 import numpy as np
 
 from triadic.gen_digits import classifier, metrics
+from ternary.paths import ROOT, RUNS
 
-ROOT = Path(__file__).resolve().parent.parent
 PROG = ROOT / "examples" / "tri_gen_digits.tern"
 
 
@@ -111,7 +111,7 @@ def guidance_nll(alpha=0.1):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("what")
-    ap.add_argument("--out", default="runs/gen_digits")
+    ap.add_argument("--out", default=str(RUNS / "gen_digits"))
     ap.add_argument("--seeds", default="1,2,3")
     ap.add_argument("--samples", type=int, default=20)
     ap.add_argument("--jobs", type=int, default=3)

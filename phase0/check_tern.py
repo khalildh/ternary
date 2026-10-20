@@ -10,18 +10,17 @@ int8 activations, runs examples/bitlinear.tern, and compares:
 
 import json
 import time
-from pathlib import Path
 
 import mlx.core as mx
 import numpy as np
 
 from tern.interp import Interpreter
+from ternary.paths import ROOT
 
-from .data import TokenStream
+from ternary.corpus import TokenStream
 from .model import PRESETS, ModelConfig, Transformer, quantize_activations, ternarize, ternary_codes
 from .train import RUNS_DIR
 
-ROOT = Path(__file__).resolve().parent.parent
 CHECK = ROOT / "data" / "check"
 
 

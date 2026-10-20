@@ -1,7 +1,7 @@
 """Fine-tune a trained ternary model (a phase0.train run: BitNet or latent-free; or an attention run of
 triadic/train_memory.py) to answer in chat.
 
-The data is conversations rendered exactly as the chat harness renders them (chat/prompts.py render), with the loss
+The data is conversations rendered exactly as the chat harness renders them (ternary/tokens.py render), with the loss
 only on the assistant's replies and the token that ends each one. Three sources are mixed:
 
 - dialogue: JSONL files of {"messages": [...]} (phase0/chat_data.py downloads Hugging Face datasets);
@@ -40,10 +40,10 @@ import mlx.optimizers as mlx_optim
 import numpy as np
 from mlx.utils import tree_flatten
 
-from chat.prompts import BOS, Tokenizer, render
+from ternary.tokens import BOS, Tokenizer, render
 from tern import intref
 
-from .data import corpus_dir, tokenizer_path
+from ternary.corpus import corpus_dir, tokenizer_path
 from .model import ModelConfig, Transformer, ternary_codes
 from .train import RUNS_DIR, make_optimizer
 

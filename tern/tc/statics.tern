@@ -1,0 +1,739 @@
+# The static checks of tern/datatypes.py check_program, on the linked program (front.tern): the type declarations
+# (TypeEnv.declare_all), the annotations (check_annotations), constructor names that are bound, the patterns and
+# the exhaustiveness of `match`es with guards or pattern nodes (Maranget's usefulness, `missing`), irrefutable
+# `let` patterns, and `?` placement (check_try). The same errors, in the same order, at the same positions.
+#
+# Also the walks datatypes.py defines (children, nodes, pattern_vars), on the SX tree.
+
+import sexpr
+import tlex
+import fronttab as tab
+from sexpr import SX, SNode, SList, STuple, SStr, SInt, SFloat, SBool, SNil
+
+# ------------------------------------------------------------------ walks
+
+fn is_pattern_kind(k: str) -> logic { return k == "PVar" || k == "PCtor" || k == "PTuple" || k == "PRecord" }
+
+# datatypes.children: child nodes (an arm's guard, then its body; patterns left out), markers last (in Python they
+# are attributes of the node, so vars() lists them after the fields). A gpu kernel / fn has none.
+fn children(x: SX) -> list[SX] {
+    let out: list[SX] = []
+    match x {
+        SNode(k, _, _, fs, ms) => {
+            if k != "GpuFunc" {
+                for f in fs { _child(f, out) }
+                for mv in ms { _child(mv.1, out) }
+            }
+        }
+        _ => ()
+    }
+    return out
+}
+
+fn _child(v: SX, out: list[SX]) {
+    match v {
+        SList(xs) => {
+            for c in xs { _child1(c, out) }
+        }
+        _ => _child1(v, out)
+    }
+}
+
+fn _child1(c: SX, out: list[SX]) {
+    let k = sexpr.kind(c)
+    if k == "Arm" {
+        let g = sexpr.field(c, 2)
+        if -_is_nil(g) { push(out, g) }
+        push(out, sexpr.field(c, 1))
+    } else if k != "" && -is_pattern_kind(k) {
+        push(out, c)
+    }
+}
+
+# The PVar nodes of a pattern, in order.
+fn pattern_vars(p: SX) -> list[SX] {
+    let out: list[SX] = []
+    _pvars(p, out)
+    return out
+}
+
+fn _pvars(p: SX, out: list[SX]) {
+    let k = sexpr.kind(p)
+    if k == "PVar" {
+        push(out, p)
+    } else if k == "PCtor" {
+        for a in sexpr.items(sexpr.field(p, 1)) { _pvars(a, out) }
+    } else if k == "PTuple" {
+        for a in sexpr.items(sexpr.field(p, 0)) { _pvars(a, out) }
+    } else if k == "PRecord" {
+        for a in sexpr.items(sexpr.field(p, 2)) { _pvars(a, out) }
+    }
+}
+
+fn _true(x: SX) -> logic {
+    return match x {
+        SBool(b) => b
+        _ => false
+    }
+}
+
+fn _is_nil(x: SX) -> logic {
+    return match x {
+        SNil => true
+        _ => false
+    }
+}
+
+fn _name(x: SX) -> str { return sexpr.str_of(sexpr.field(x, 0)) }
+
+fn _strs(x: SX) -> list[str] {
+    let out: list[str] = []
+    for i in sexpr.items(x) { push(out, sexpr.str_of(i)) }
+    return out
+}
+
+# ------------------------------------------------------------------ errors
+
+let file_box: list[str] = [""]   # the file of the statement being checked
+
+fn _err(x: SX, msg: str) -> str { return _err_lc(sexpr.line(x), sexpr.col(x), msg) }
+
+fn _err_lc(l: int, c: int, msg: str) -> str {
+    let f = file_box[0]
+    if f == "" { return format("{}:{}: {}", l, c, msg) }
+    return format("{}:{}:{}: {}", f, l, c, msg)
+}
+
+fn _q(s: str) -> str { return tlex.py_repr(s) }
+
+# the name as declared, without a module prefix
+fn short(name: str) -> str {
+    let i = len(name) - 1
+    while i >= 0 && name[i] != 46 { i = i - 1 }
+    return name[i + 1..len(name)]
+}
+
+fn _upper1(s: str) -> logic { return len(s) > 0 && s[0] >= 65 && s[0] <= 90 }
+
+fn _lower1(s: str) -> logic { return len(s) > 0 && s[0] >= 97 && s[0] <= 122 }
+
+fn _digits(s: str) -> logic {
+    if len(s) == 0 { return false }
+    for b in s {
+        if b < 48 || b > 57 { return false }
+    }
+    return true
+}
+
+fn _has_dot(s: str) -> logic {
+    for c in s {
+        if c == 46 { return true }
+    }
+    return false
+}
+
+fn _distinct(xs: list[str]) -> logic {
+    let seen: set[str] = set_new()
+    for x in xs {
+        if set_has(seen, x) { return false }
+        set_add(seen, x)
+    }
+    return true
+}
+
+# ------------------------------------------------------------------ the declared types (datatypes.TypeEnv)
+
+let decls: map[str, SX] = map_new()       # type name -> TypeDecl
+let ctor_decl: map[str, str] = map_new()  # constructor -> its type
+let ctor_tag: map[str, int] = map_new()
+
+fn _variants(d: SX) -> list[SX] { return sexpr.items(sexpr.field(d, 3)) }
+
+fn _variant_name(v: SX) -> str { return sexpr.str_of(sexpr.items(v)[0]) }
+
+fn _variant_args(v: SX) -> list[SX] { return sexpr.items(sexpr.items(v)[1]) }
+
+fn _is_record(d: SX) -> logic { return -_is_nil(sexpr.field(d, 2)) }
+
+fn _field_names(d: SX) -> list[str] {
+    let out: list[str] = []
+    for f in sexpr.items(sexpr.field(d, 2)) { push(out, sexpr.str_of(sexpr.items(f)[0])) }
+    return out
+}
+
+fn _field_types(d: SX) -> list[SX] {
+    let out: list[SX] = []
+    if _is_record(d) {
+        for f in sexpr.items(sexpr.field(d, 2)) { push(out, sexpr.items(f)[1]) }
+    } else {
+        for v in _variants(d) {
+            for t in _variant_args(v) { push(out, t) }
+        }
+    }
+    return out
+}
+
+fn _declare_all(ds: list[SX], fs: list[str]) -> Result[(), str] {
+    for i in 0..len(ds) {
+        let d = ds[i]
+        file_box[0] = fs[i]
+        let name = _name(d)
+        if -_upper1(short(name)) { return Err(_err(d, format("type name {} must start with an uppercase letter", _q(name)))) }
+        if map_has(decls, name) || has(tab.GROUND, name) || has(tab.CONTAINERS, name) {
+            return Err(_err(d, format("type {} is already defined", _q(name))))
+        }
+        let params = _strs(sexpr.field(d, 1))
+        if -_distinct(params) { return Err(_err(d, format("type {}: repeated type parameter", name))) }
+        for p in params {
+            if has(tab.GROUND, p) || has(tab.CONTAINERS, p) || _upper1(p) {
+                return Err(_err(d, format("type parameter {} must be a lowercase name that is not a type", _q(p))))
+            }
+        }
+        map_set(decls, name, d)
+        if _is_record(d) {
+            let names = _field_names(d)
+            if len(names) == 0 { return Err(_err(d, format("record type {} needs at least one field", name))) }
+            if -_distinct(names) { return Err(_err(d, format("record type {}: repeated field", name))) }
+        } else {
+            let vs = _variants(d)
+            for tag in 0..len(vs) {
+                let c = _variant_name(vs[tag])
+                if -_upper1(short(c)) {
+                    return Err(_err(d, format("constructor name {} must start with an uppercase letter", _q(c))))
+                }
+                if map_has(ctor_decl, c) { return Err(_err(d, format("constructor {} is already defined", _q(c)))) }
+                map_set(ctor_decl, c, name)
+                map_set(ctor_tag, c, tag)
+            }
+        }
+    }
+    for i in 0..len(ds) {
+        file_box[0] = fs[i]
+        let params = _strs(sexpr.field(ds[i], 1))
+        for t in _field_types(ds[i]) { check_type(t, params, false)? }
+    }
+    return Ok(())
+}
+
+fn _is_dtype(d: str) -> logic {
+    if has(tab.DTYPES, d) { return true }
+    if len(d) < 2 || d[0] != 113 { return false }   # qN, N in 1..31 written canonically
+    let rest = d[1..len(d)]
+    if -_digits(rest) { return false }
+    let n = parse_int(rest)
+    return n >= 1 && n <= 31 && str(n) == rest
+}
+
+fn _show_ty(t: SX) -> str {
+    let k = sexpr.kind(t)
+    if k == "TyTuple" { return "(" + join(map(sexpr.items(sexpr.field(t, 0)), _show_ty), ", ") + ")" }
+    if k == "TyFn" {
+        return "fn(" + join(map(sexpr.items(sexpr.field(t, 0)), _show_ty), ", ") + ") -> " + _show_ty(sexpr.field(t, 1))
+    }
+    if k == "TyName" {
+        let args = sexpr.items(sexpr.field(t, 1))
+        if len(args) == 0 { return _name(t) }
+        return _name(t) + "[" + join(map(args, _show_ty), ", ") + "]"
+    }
+    return "?"
+}
+
+# TypeEnv.check_type: known type names with the right number of arguments (annotation: `_` is a type there)
+fn check_type(t: SX, params: list[str], annotation: logic) -> Result[(), str] {
+    let k = sexpr.kind(t)
+    if k == "TyTuple" {
+        for i in sexpr.items(sexpr.field(t, 0)) { check_type(i, params, annotation)? }
+        return Ok(())
+    }
+    if k == "TyFn" {
+        for i in sexpr.items(sexpr.field(t, 0)) { check_type(i, params, annotation)? }
+        return check_type(sexpr.field(t, 1), params, annotation)
+    }
+    if k != "TyName" { return Ok(()) }
+    let name = _name(t)
+    let args = sexpr.items(sexpr.field(t, 1))
+    if name == "tensor" {
+        if len(args) != 2 {
+            return Err(_err(t, format("type tensor takes 2 type arguments (a dtype and a rank), got {}", len(args))))
+        }
+        let d = args[0]
+        let r = args[1]
+        if -(sexpr.kind(d) == "TyName" && len(sexpr.items(sexpr.field(d, 1))) == 0 && (_is_dtype(_name(d)) || _name(d) == "_")) {
+            return Err(_err(d, "tensor dtype must be trit, ptrit, int8, int16, int32, int64, q1..q31, float32 or float64, got " + _show_ty(d)))
+        }
+        let rank_ok = false
+        if sexpr.kind(r) == "TyName" && len(sexpr.items(sexpr.field(r, 1))) == 0 {
+            let rn = _name(r)
+            if rn == "_" {
+                rank_ok = true
+            } else if _digits(rn) {
+                let v = parse_int(rn)
+                rank_ok = v >= 1 && v <= tab.MAX_RANK
+            }
+        }
+        if -rank_ok { return Err(_err(r, format("tensor rank must be 1..{}, got {}", tab.MAX_RANK, _show_ty(r)))) }
+        return Ok(())
+    }
+    if _digits(name) { return Err(_err(t, name + " is not a type (a number is only a tensor's rank)")) }
+    for a in args { check_type(a, params, annotation)? }
+    let want = -1
+    if has(params, name) || has(tab.GROUND, name) || (annotation && name == "_") {
+        want = 0
+    } else if name == "map" {
+        want = 2
+    } else if has(tab.CONTAINERS, name) {
+        want = 1
+    } else {
+        match map_get(decls, name) {
+            Some(d) => { want = len(sexpr.items(sexpr.field(d, 1))) }
+            None => ()
+        }
+    }
+    if want < 0 {
+        for i in 0..len(tab.C_TYPES) {
+            if tab.C_TYPES[i] == name {
+                let use = ""
+                if tab.C_TYPES_USE[i] != "" { use = "; use " + tab.C_TYPES_USE[i] }
+                return Err(_err(t, format("{} is a C type, only valid in extern declarations{}", _q(name), use)))
+            }
+        }
+        if annotation && _lower1(name) && -_has_dot(name) {
+            return Err(_err(t, format("unknown type {} (declare a type parameter as fn f[{}](...))", _q(name), name)))
+        }
+        return Err(_err(t, "unknown type " + _q(name)))
+    }
+    if len(args) != want { return Err(_err(t, format("type {} takes {} type arguments, got {}", name, want, len(args)))) }
+    return Ok(())
+}
+
+# ------------------------------------------------------------------ check_annotations
+
+fn _ca(node: SX, params: list[str]) -> Result[(), str] {
+    for n in children(node) { _ca_child(n, params)? }
+    return Ok(())
+}
+
+fn _ca_child(n: SX, params: list[str]) -> Result[(), str] {
+    let k = sexpr.kind(n)
+    if k == "Func" {
+        let tps = _strs(sexpr.field(n, 3))
+        for p in tps {
+            if has(tab.GROUND, p) || has(tab.CONTAINERS, p) || p == "_" || -_lower1(p) {
+                return Err(_err(n, format("type parameter {} must be a lowercase name that is not a type", _q(p))))
+            }
+            if has(params, p) {
+                return Err(_err(n, format("type parameter {} is already declared by an enclosing function", _q(p))))
+            }
+            if map_has(decls, p) { return Err(_err(n, format("type parameter {} is the name of a type", _q(p)))) }
+        }
+        if -_distinct(tps) { return Err(_err(n, format("fn {}: repeated type parameter", _name(n)))) }
+        let inner: list[str] = []
+        for p in params { push(inner, p) }
+        for p in tps { push(inner, p) }
+        for a in sexpr.items(sexpr.field(n, 4)) {
+            if -_is_nil(a) { check_type(a, inner, true)? }
+        }
+        let r = sexpr.field(n, 5)
+        if -_is_nil(r) { check_type(r, inner, true)? }
+        return _ca(n, inner)
+    }
+    if (k == "Let" || k == "LetPat") && -_is_nil(sexpr.field(n, 2)) { check_type(sexpr.field(n, 2), params, true)? }
+    return _ca(n, params)
+}
+
+# ------------------------------------------------------------------ patterns
+
+# a pattern normalized: NAny matches anything; literals (trit / logic / int and their value), constructors (type,
+# tag, subpatterns), tuples (arity, items), records (type, subpatterns in field order)
+type NP = NAny | NLit(str, int) | NCtor(str, int, list[NP]) | NTup(int, list[NP]) | NRec(str, list[NP])
+
+fn _not_ctor(name: str, x: SX) -> Result[(), str] {
+    if map_has(ctor_decl, name) { return Err(_err(x, _q(name) + " is a constructor and cannot be bound")) }
+    return Ok(())
+}
+
+fn normalize(pat: SX) -> Result[NP, str] {
+    let seen: set[str] = set_new()
+    for v in pattern_vars(pat) {
+        let name = _name(v)
+        _not_ctor(name, v)?
+        if set_has(seen, name) { return Err(_err(v, _q(name) + " is bound twice in one pattern")) }
+        set_add(seen, name)
+    }
+    return _norm(pat)
+}
+
+fn _norm_list(xs: list[SX]) -> Result[list[NP], str] {
+    let out: list[NP] = []
+    for x in xs { push(out, _norm(x)?) }
+    return Ok(out)
+}
+
+fn _norm(pat: SX) -> Result[NP, str] {
+    let k = sexpr.kind(pat)
+    if k == "" {   # a literal pattern: (kind, value), ("unit", None) or ("wild",)
+        let parts = sexpr.items(pat)
+        let lk = sexpr.str_of(parts[0])
+        if lk == "wild" || lk == "unit" { return Ok(NAny) }
+        return Ok(NLit(lk, sexpr.int_of(parts[1])))
+    }
+    if k == "PVar" { return Ok(NAny) }
+    if k == "PTuple" {
+        let items = sexpr.items(sexpr.field(pat, 0))
+        return Ok(NTup(len(items), _norm_list(items)?))
+    }
+    if k == "PCtor" {
+        let name = _name(pat)
+        let args = sexpr.items(sexpr.field(pat, 1))
+        match map_get(ctor_decl, name) {
+            Some(dn) => {
+                let d = unwrap(map_get(decls, dn))
+                let tag = unwrap(map_get(ctor_tag, name))
+                let want = len(_variant_args(_variants(d)[tag]))
+                if len(args) != want {
+                    return Err(_err(pat, format("{} has {} fields, the pattern gives {}", name, want, len(args))))
+                }
+                return Ok(NCtor(dn, tag, _norm_list(args)?))
+            }
+            None => {
+                match map_get(decls, name) {
+                    Some(d) => {
+                        if _is_record(d) { return Err(_err(pat, format("record pattern needs fields: {} {{ ... }}", name))) }
+                    }
+                    None => ()
+                }
+                return Err(_err(pat, "unknown constructor " + _q(name)))
+            }
+        }
+    }
+    if k == "PRecord" {
+        let name = _name(pat)
+        let names = _strs(sexpr.field(pat, 1))
+        let pats = sexpr.items(sexpr.field(pat, 2))
+        let rest = _true(sexpr.field(pat, 3))
+        let d = SNil
+        match map_get(decls, name) {
+            Some(x) => { d = x }
+            None => ()
+        }
+        if _is_nil(d) || -_is_record(d) { return Err(_err(pat, _q(name) + " is not a record type")) }
+        let fields = _field_names(d)
+        for f in names {
+            if -has(fields, f) { return Err(_err(pat, format("{} has no field {}", name, _q(f)))) }
+        }
+        if -_distinct(names) { return Err(_err(pat, format("record pattern {}: repeated field", name))) }
+        if -rest && len(names) != len(fields) {
+            let absent: list[str] = []
+            for f in fields {
+                if -has(names, f) { push(absent, f) }
+            }
+            return Err(_err(pat, format("record pattern {} is missing {} (add .. to ignore fields)", name, join(absent, ", "))))
+        }
+        let out: list[NP] = []
+        for f in fields {
+            let p = NAny
+            for i in 0..len(names) {
+                if names[i] == f { p = _norm(pats[i])? }
+            }
+            push(out, p)
+        }
+        return Ok(NRec(_name(d), out))
+    }
+    return Err(_err(pat, "bad pattern"))
+}
+
+# ------------------------------------------------------------------ exhaustiveness (datatypes.missing)
+
+# a constructor of a column: lit (name: the literal kind, v: the value), ctor (name: the type, v: the tag), tup
+# (v: the arity), rec (name: the type)
+type Ck = { kind: str, name: str, v: int }
+
+fn _key(c: Ck) -> str { return format("{}|{}|{}", c.kind, c.name, c.v) }
+
+fn _is_any(p: NP) -> logic {
+    return match p {
+        NAny => true
+        _ => false
+    }
+}
+
+fn _ctor_key(p: NP) -> (Ck, int) {
+    return match p {
+        NLit(k, v) => (Ck { kind: "lit", name: k, v: v }, 0)
+        NCtor(d, t, subs) => (Ck { kind: "ctor", name: d, v: t }, len(subs))
+        NTup(n, _) => (Ck { kind: "tup", name: "", v: n }, n)
+        NRec(d, subs) => (Ck { kind: "rec", name: d, v: 0 }, len(subs))
+        NAny => (Ck { kind: "", name: "", v: 0 }, 0)
+    }
+}
+
+fn _subs_of(p: NP) -> list[NP] {
+    let none: list[NP] = []
+    return match p {
+        NCtor(_, _, subs) => subs
+        NTup(_, subs) => subs
+        NRec(_, subs) => subs
+        _ => none
+    }
+}
+
+# what a pattern's outermost constructor belongs to (head), described for the mixing error
+fn _describe(p: NP) -> str {
+    return match p {
+        NLit(k, _) => {
+            let d = "logic values"
+            if k == "int" { d = "integers" }
+            if k == "trit" { d = "trits" }
+            d
+        }
+        NTup(n, _) => format("{}-tuples", n)
+        NCtor(d, _, _) => d
+        NRec(d, _) => d
+        NAny => ""
+    }
+}
+
+fn _head(p: NP) -> str {
+    return match p {
+        NLit(k, _) => "lit|" + k
+        NCtor(d, _, _) => "sum|" + d
+        NTup(n, _) => format("tup|{}", n)
+        NRec(d, _) => "rec|" + d
+        NAny => ""
+    }
+}
+
+fn _show_ctor(c: Ck, subs: list[str]) -> str {
+    if c.kind == "lit" {
+        if c.name == "trit" { return "'" + ["-", "0", "+"][c.v + 1] + "'" }
+        if c.name == "logic" { return ["false", "unknown", "true"][c.v + 1] }
+        return str(c.v)
+    }
+    if c.kind == "tup" { return "(" + join(subs, ", ") + ")" }
+    let d = unwrap(map_get(decls, c.name))
+    if c.kind == "rec" {
+        let fs = _field_names(d)
+        let parts: list[str] = []
+        for i in 0..len(fs) { push(parts, fs[i] + ": " + subs[i]) }
+        return short(c.name) + " { " + join(parts, ", ") + " }"
+    }
+    let name = short(_variant_name(_variants(d)[c.v]))
+    if len(subs) > 0 { return name + "(" + join(subs, ", ") + ")" }
+    return name
+}
+
+fn _rest(r: list[NP], start: int) -> list[NP] {
+    let out: list[NP] = []
+    for i in start..len(r) { push(out, r[i]) }
+    return out
+}
+
+# n witness strings for values no row matches, or None
+fn missing(rows: list[list[NP]], n: int, at: SX) -> Result[Option[list[str]], str] {
+    if n == 0 {
+        if len(rows) > 0 { return Ok(None) }
+        let w: list[str] = []
+        return Ok(Some(w))
+    }
+    let heads: list[NP] = []
+    for r in rows {
+        if -_is_any(r[0]) { push(heads, r[0]) }
+    }
+    let kinds: set[str] = set_new()
+    let descs: list[str] = []
+    for h in heads {
+        if -set_has(kinds, _head(h)) {
+            set_add(kinds, _head(h))
+            push(descs, _describe(h))
+        }
+    }
+    if len(descs) > 1 {
+        sort(descs)
+        return Err(_err(at, "match patterns mix " + join(descs, " and ")))
+    }
+    let allc: list[(Ck, int)] = []
+    let has_all = false   # allc is not None
+    let complete = false
+    let absent = Ck { kind: "", name: "", v: 0 }
+    let absent_arity = 0
+    if len(heads) > 0 {
+        let p = heads[0]
+        match p {
+            NCtor(dn, _, _) => {
+                let vs = _variants(unwrap(map_get(decls, dn)))
+                for t in 0..len(vs) { push(allc, (Ck { kind: "ctor", name: dn, v: t }, len(_variant_args(vs[t])))) }
+                has_all = true
+            }
+            NLit(k, _) => {
+                if k == "trit" || k == "logic" {
+                    for v in [-1, 0, 1] { push(allc, (Ck { kind: "lit", name: k, v: v }, 0)) }
+                    has_all = true
+                }
+            }
+            _ => {
+                push(allc, _ctor_key(p))
+                has_all = true
+            }
+        }
+        if has_all {
+            let used: set[str] = set_new()
+            for h in heads { set_add(used, _key(_ctor_key(h).0)) }
+            complete = true
+            for ca in allc {
+                if complete && -set_has(used, _key(ca.0)) {
+                    complete = false
+                    absent = ca.0
+                    absent_arity = ca.1
+                }
+            }
+        }
+    }
+    if complete {
+        for ca in allc {
+            let c = ca.0
+            let arity = ca.1
+            let spec: list[list[NP]] = []
+            for r in rows {
+                if _is_any(r[0]) {
+                    let row: list[NP] = []
+                    for _ in 0..arity { push(row, NAny) }
+                    for x in _rest(r, 1) { push(row, x) }
+                    push(spec, row)
+                } else if _key(_ctor_key(r[0]).0) == _key(c) {
+                    let row: list[NP] = []
+                    if arity > 0 {
+                        for x in _subs_of(r[0]) { push(row, x) }
+                    }
+                    for x in _rest(r, 1) { push(row, x) }
+                    push(spec, row)
+                }
+            }
+            match missing(spec, arity + n - 1, at)? {
+                Some(w) => {
+                    let out = [_show_ctor(c, w[0..arity])]
+                    for x in w[arity..len(w)] { push(out, x) }
+                    return Ok(Some(out))
+                }
+                None => ()
+            }
+        }
+        return Ok(None)
+    }
+    let sub: list[list[NP]] = []
+    for r in rows {
+        if _is_any(r[0]) { push(sub, _rest(r, 1)) }
+    }
+    return match missing(sub, n - 1, at)? {
+        None => Ok(None)
+        Some(w) => {
+            let first = "_"
+            if len(heads) > 0 && has_all {
+                let us: list[str] = []
+                for _ in 0..absent_arity { push(us, "_") }
+                first = _show_ctor(absent, us)
+            }
+            let out = [first]
+            for x in w { push(out, x) }
+            Ok(Some(out))
+        }
+    }
+}
+
+# ------------------------------------------------------------------ check_program
+
+fn _check_nodes(n: SX) -> Result[(), str] {
+    let k = sexpr.kind(n)
+    if k == "Let" || k == "Func" { _not_ctor(_name(n), n)? }
+    if k == "Func" {
+        for p in _strs(sexpr.field(n, 1)) { _not_ctor(p, n)? }
+    }
+    if k == "Match" && _true(sexpr.field(n, 2)) {
+        let rows: list[list[NP]] = []
+        for arm in sexpr.items(sexpr.field(n, 1)) {
+            let norm = normalize(sexpr.field(arm, 0))?
+            if _is_nil(sexpr.field(arm, 2)) { push(rows, [norm]) }
+        }
+        match missing(rows, 1, n)? {
+            Some(w) => { return Err(_err(n, "non-exhaustive match: missing " + w[0])) }
+            None => ()
+        }
+    }
+    if k == "LetPat" {
+        let norm = normalize(sexpr.field(n, 0))?
+        match missing([[norm]], 1, n)? {
+            Some(w) => { return Err(_err(n, "refutable pattern in let: missing " + w[0])) }
+            None => ()
+        }
+    }
+    for c in children(n) { _check_nodes(c)? }
+    return Ok(())
+}
+
+# ctx: 0 the top level, 1 a function, 2 a parallel body
+fn _check_try(n: SX, ctx: int) -> Result[(), str] {
+    let k = sexpr.kind(n)
+    if k == "Try" && ctx != 1 {
+        if ctx == 0 {
+            return Err(_err(n, "'?' outside a function: it returns Err / None / unknown from the enclosing function"))
+        }
+        return Err(_err(n, "'?' inside a parallel body (it would return from it)"))
+    }
+    if k == "Func" {
+        let own: list[SX] = []
+        _own(sexpr.field(n, 2), own)
+        let tried = SNil
+        let returns = false
+        for o in own {
+            let ok = sexpr.kind(o)
+            if ok == "Try" && _is_nil(tried) { tried = o }
+            if ok == "Return" { returns = true }
+        }
+        if -_is_nil(tried) && -returns {
+            return Err(_err(tried, format("{}() uses '?' but never returns a value: end it with `return Ok(...)` or `return Some(...)` (a logic value for `?` on logic)", _name(n))))
+        }
+    }
+    for c in children(n) { _check_try(c, _where(c, ctx))? }
+    return Ok(())
+}
+
+fn _where(c: SX, ctx: int) -> int {
+    let k = sexpr.kind(c)
+    if k == "Func" { return 1 }
+    if k == "ParFor" || k == "ParReduce" { return 2 }
+    return ctx
+}
+
+# datatypes.own_nodes: the nodes under x, not descending into nested functions
+fn _own(x: SX, out: list[SX]) {
+    push(out, x)
+    for c in children(x) {
+        if sexpr.kind(c) != "Func" { _own(c, out) }
+    }
+}
+
+# datatypes.check_program on the linked statements (files[i]: stmts[i]'s file, "" for the main file)
+fn check_program(stmts: list[SX], files: list[str]) -> Result[(), str] {
+    let ds: list[SX] = []
+    let dfs: list[str] = []
+    for i in 0..len(stmts) {
+        if sexpr.kind(stmts[i]) == "TypeDecl" {
+            push(ds, stmts[i])
+            push(dfs, files[i])
+        }
+    }
+    _declare_all(ds, dfs)?
+    let none: list[str] = []
+    for i in 0..len(stmts) {
+        file_box[0] = files[i]
+        _ca_child(stmts[i], none)?
+    }
+    for i in 0..len(stmts) {
+        file_box[0] = files[i]
+        _check_nodes(stmts[i])?
+    }
+    for i in 0..len(stmts) {
+        file_box[0] = files[i]
+        _check_try(stmts[i], _where(stmts[i], 0))?
+    }
+    return Ok(())
+}

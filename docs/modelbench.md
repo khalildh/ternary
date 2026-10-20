@@ -303,7 +303,7 @@ Training splits, for later task fine-tuning only, in `data/tasks/train/` (same f
 ### Chat checks
 
 `bench/chat_checks.py`: 50 fixed questions (10 capitals, 10 arithmetic, 10 yes / no facts, 8 "repeat this", 12 short
-instructions) in the chat template (`chat/prompts.py render_template`, no system prompt), greedy (temp 0) through the
+instructions) in the chat template (`ternary/tokens.py render_template`, no system prompt), greedy (temp 0) through the
 compiled decoder (`chat/engine.py HybridBackend`), 96 new tokens at most, stopping on `<|end|>`. Metrics: `chat.acc`
 (answer string match on the reply up to its first chat marker: a whole-word phrase among the first 12 words; the
 first number not in the question; the first yes / no), `chat.acc.<kind>`, `chat.stop_rate` (replies that end on

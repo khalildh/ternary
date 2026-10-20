@@ -3,9 +3,9 @@
 Two measurements from Goodfire's essay "Neural Networks Are Already Clean" (Cammarata 2026,
 <https://already-clean.goodfire.com/>), made testable on the integer models of this repo: the integer transformer
 (`.npz`) and the integer hybrid (`RUN/step_NNNNN`). Both run on the exact integer references the chat inspector
-traces (`chat/patching.py`'s hookable forwards), so every number is the served model's.
+traces (`lens/patching.py`'s hookable forwards), so every number is the served model's.
 
-## Recursive generalization: one unit over training (`chat/develop.py`)
+## Recursive generalization: one unit over training (`lens/develop.py`)
 
 The essay's claim: apparent polysemanticity mostly comes from units growing outward over training into related
 territory ("iy" -> "diy" -> "do it yourself"). You see it by following one unit across checkpoints.
@@ -29,10 +29,10 @@ territory ("iy" -> "diy" -> "do it yourself"). You see it by following one unit 
   checkpoint minus the first (clustered per unit and pole over those two steps' top contexts).
 
 ```sh
-uv run python -m chat.develop build --run runs/hyb --text story.txt          # cache every step and layer once
-uv run python -m chat.develop --run runs/hyb --layer 3 --unit x17 --text story.txt [--every 2]
-uv run python -m chat.develop find --run runs/hyb --layer 3 --text story.txt
-uv run python -m chat.develop --run a.npz b.npz c.npz --layer 1 --unit 40 --corpus tinystories
+uv run python -m lens.develop build --run runs/hyb --text story.txt          # cache every step and layer once
+uv run python -m lens.develop --run runs/hyb --layer 3 --unit x17 --text story.txt [--every 2]
+uv run python -m lens.develop find --run runs/hyb --layer 3 --text story.txt
+uv run python -m lens.develop --run a.npz b.npz c.npz --layer 1 --unit 40 --corpus tinystories
 ```
 
 Windows: `--windows 32` of `--len 64` tokens (`--text` consecutive, `--corpus` random from `valid.bin`). The
@@ -40,7 +40,7 @@ activations are cached per window set as `RUN/develop/<key>/<step>.L<l>.npz` (th
 `RUN/develop/latest` names the last set built, which the chat server uses. In the inspector: the **Over training**
 card of the Activations tab (docs/chat.md).
 
-## Weak activations matter little (`chat/weak.py`)
+## Weak activations matter little (`lens/weak.py`)
 
 The essay: keeping only each layer's strongest activations (zeroing the weakest p%) barely changes accuracy (the
 weakest 75% cost about one point), and what changes are near-ties between related answers; removing the strongest 7%
@@ -49,7 +49,7 @@ is catastrophic.
 - The site: the FFN's hidden units (int: `g` before `mlp_subln`; hybrid: the codes `c8` before the pair products,
   ranked by their scaled strength). A hook sees each layer's activations as they arrive, after any ablation upstream.
 - **layer** mode zeroes the weakest p% of a layer's |activations| (all units x all positions of the context, by
-  rank; p = 100 is the FFN block ablated, exactly `chat/patching.py`'s zero ablation); **unit** mode zeroes, per unit,
+  rank; p = 100 is the FFN block ablated, exactly `lens/patching.py`'s zero ablation); **unit** mode zeroes, per unit,
   the activations below p% of its max |activation| over the context.
 - The control removes the strongest activations of the same total |activation| mass, per layer and context.
 - Reported for p in 25, 50, 75, 90, 95, 99 at one layer or all at once: next-token loss, accuracy, KL from the
@@ -58,7 +58,7 @@ is catastrophic.
   near-tie), against the share of near-ties among all positions.
 
 ```sh
-uv run python -m chat.weak --model runs/hyb/step_02000 --text story.txt [--mode unit] [--layers 3]
+uv run python -m lens.weak --model runs/hyb/step_02000 --text story.txt [--mode unit] [--layers 3]
 ```
 
 In the inspector: the **Weak activations** card of the Interventions tab; `POST /api/patch/weak`.

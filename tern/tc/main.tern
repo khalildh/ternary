@@ -3,6 +3,13 @@
 #   uv run python -m tern.astdump prog.tern --linked > prog.ast
 #   uv run python -m tern tern/tc/main.tern prog.ast PATH CWD [ROOT] > prog.s
 #
+# Or from source, with no Python (the front end in tern: tern/tc/front.tern parses, links and checks):
+#
+#   build/ternc prog.tern [CWD [ROOT]] > prog.s     # the same text as `python -m tern.compiler -S prog.tern`
+#   build/ternc prog.tern [CWD [ROOT]] --linked     # the text of `python -m tern.astdump prog.tern --linked`
+#
+# (prog.tern is PATH as well; CWD defaults to $PWD; errors are `ERROR <message>` as below.)
+#
 # PATH: the program's file as the compiler names it in its debug info (absolute), CWD: the
 # directory relative names resolve against (tern/std/*.tern, <prelude>), ROOT: the repository (for
 # the prelude's line numbers and the standard library; default "."). Output: the assembly
@@ -13,29 +20,125 @@
 # (tern/tc/x86.tern, the text tern.x86.to_x86 gives), or `ERROR x86: <message>` (exit 1). Either text is
 # printed without its final newline, which print adds back: the output is exactly the text.
 #
+# Assembling (tern/tc/asm.tern, docs/selfhost.md track 4):
+#   --asm in.s out.o [--comp-dir DIR] [--minos VERSION]
+# writes the Mach-O object file clang -c writes for in.s (DIR: the directory clang would run in, default $PWD;
+# VERSION: LC_BUILD_VERSION's minimum macOS, default $MACOSX_DEPLOYMENT_TARGET or 26.0), or prints
+# `ERROR <file>:<line>: <message>` (exit 1).
+#
+# Linking (tern/tc/link.tern, docs/selfhost.md track 5):
+#   --link out in.o... [-framework X] [-lX] [--sdk DIR] [--minos VERSION]
+# writes the signed arm64 macOS executable linked from the objects against the SDK's dylibs (DIR: the SDK, default
+# $SDKROOT or the Xcode / command line tools one; VERSION: default the first object's), or prints `ERROR <message>`
+# (exit 1).
+#
 # Test modes, with a mode word for PATH:
 #   prog.ast --types CWD [ROOT]    the type of every typed node (line:col kind type)
 #   prog.ast --reader              SAME if the tern compiler's reader (ast.read_sx) gives the same tree as
 #                                  sexpr.parse
 
+import asm
 import ast
+import front
 import types
 import check
 import gen
+import link
 import sexpr
 import x86
+from sexpr import SX, SList, SNil
 
 let argv: list[str] = []
 let want_x86 = false
+let want_linked = false
 let given = args()
 for i in 0..len(given) {
     if i > 0 && given[i] == "--x86" {
         want_x86 = true
+    } else if i > 0 && given[i] == "--linked" {
+        want_linked = true
     } else {
         push(argv, given[i])
     }
 }
-let text = read_file(argv[0])
+if argv[0] == "--asm" {
+    let dir = env("PWD")
+    let minos = env("MACOSX_DEPLOYMENT_TARGET")
+    if minos == "" { minos = "26.0" }
+    let k = 3
+    while k + 1 < len(argv) {
+        if argv[k] == "--comp-dir" { dir = argv[k + 1] }
+        if argv[k] == "--minos" { minos = argv[k + 1] }
+        k = k + 2
+    }
+    let obj = asm.assemble(read_file(argv[1]), dir, minos)
+    if asm.error_text() != "" {
+        print("ERROR " + argv[1] + ":" + substr(asm.error_text(), 5, len(asm.error_text())))
+        exit(1)
+    }
+    write_bytes(argv[2], obj)
+    exit(0)
+}
+if argv[0] == "--link" {
+    let objs: list[str] = []
+    let libs: list[str] = []
+    let sdk = env("SDKROOT")
+    let minos = ""
+    let k = 2
+    while k < len(argv) {
+        let a = argv[k]
+        if (a == "-framework" || a == "--sdk" || a == "--minos") && k + 1 < len(argv) {
+            if a == "-framework" { push(libs, "-framework " + argv[k + 1]) }
+            if a == "--sdk" { sdk = argv[k + 1] }
+            if a == "--minos" { minos = argv[k + 1] }
+            k = k + 1
+        } else if starts_with(a, "-l") {
+            push(libs, a)
+        } else {
+            push(objs, a)
+        }
+        k = k + 1
+    }
+    if sdk == "" {
+        sdk = "/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk"
+        if -file_exists(sdk) { sdk = "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk" }
+    }
+    let e = link.link(argv[1], objs, libs, sdk, minos)
+    if e != "" {
+        print("ERROR " + e)
+        exit(1)
+    }
+    exit(0)
+}
+let from_source = ends_with(argv[0], ".tern")
+let text = ""
+let parsed = SNil
+if from_source {
+    let cwd = env("PWD")
+    if len(argv) > 1 { cwd = argv[1] }
+    let src_root = "."
+    if len(argv) > 2 { src_root = argv[2] }
+    match front.load(argv[0], cwd, src_root) {
+        Ok(prog) => {
+            if want_linked {
+                let d = front.dump(prog)
+                print(d[0..len(d) - 1])
+                exit(0)
+            }
+            let all: list[SX] = []
+            for s in prog.stmts { push(all, s) }
+            for t in prog.theorems { push(all, t) }
+            parsed = SList(all)
+        }
+        Err(e) => {
+            print("ERROR " + e)
+            exit(1)
+        }
+    }
+    argv = [argv[0], argv[0], cwd, src_root]
+} else {
+    text = read_file(argv[0])
+}
 if argv[1] == "--reader" {
     if ast.sx_eq(ast.read_sx(text), unwrap(sexpr.parse(text))) {
         print("SAME")
@@ -48,7 +151,12 @@ let root = "."
 if len(argv) > 3 { root = argv[3] }
 let std_dir = root + "/tern/std"
 if root == "." { std_dir = argv[2] + "/tern/std" }
-let stmts = ast.load(text, ast.prelude_lines(root), argv[1], std_dir)
+let stmts: list[int] = []
+if from_source {
+    stmts = ast.load_sx(parsed, ast.prelude_lines(root), argv[1], std_dir)
+} else {
+    stmts = ast.load(text, ast.prelude_lines(root), argv[1], std_dir)
+}
 check.init(ast.count())
 check.program(stmts)
 if argv[1] == "--types" {
@@ -59,15 +167,15 @@ if argv[1] == "--types" {
         }
     }
 } else {
-    let asm = gen.program(stmts, argv[1], argv[2])
+    let code = gen.program(stmts, argv[1], argv[2])
     if want_x86 {
-        let x = x86.to_x86(asm)
+        let x = x86.to_x86(code)
         if starts_with(x, "ERROR x86:") {
             print(x)
             exit(1)
         }
         print(x[0..len(x) - 1])
     } else {
-        print(asm[0..len(asm) - 1])
+        print(code[0..len(code) - 1])
     }
 }

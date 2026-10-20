@@ -1,5 +1,4 @@
 import struct
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -8,8 +7,9 @@ from tern import storage
 from tern.interp import Interpreter
 from tern.runtime import TernError
 from tern.tensors import load_trits
+from ternary.paths import RUNS
 
-CHECKPOINT = Path("/Volumes/PRO-G40/Code/ternary/runs/ternary-bitnet/model.safetensors")
+CHECKPOINT = RUNS / "ternary-bitnet" / "model.safetensors"
 
 
 def rand_trits(rng, shape):

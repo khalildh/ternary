@@ -5,7 +5,6 @@ and extremes: interpreter == Metal == the spec (intref_train.attend, intref_bwd.
 Through the runtime: tests/test_gpu_training.py test_attention_kernels_bit_exact (tern == hand-written == CPU)."""
 
 import subprocess
-from pathlib import Path
 
 import pytest
 
@@ -15,7 +14,8 @@ from tern.interp import Interpreter
 
 from test_parallel import needs_gpu
 
-ROOT = Path(__file__).resolve().parent.parent
+from ternary.paths import ROOT
+
 KERNELS = ROOT / "tern" / "gpu" / "iattn.tern"
 DRIVER = ROOT / "tests" / "gpu_iattn.tern"
 

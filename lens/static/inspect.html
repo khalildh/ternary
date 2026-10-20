@@ -323,7 +323,7 @@ svg.graph .grid { stroke: var(--line); stroke-width: 1; }
 #cl-panel-empty { color: var(--muted); font-size: 13px; }
 #cl-panel-empty li { margin: 3px 0; cursor: pointer; color: var(--accent); }
 /* claude end */
-/* explain: "Audit this unit" in the position panel (chat/explain.py) */
+/* explain: "Audit this unit" in the position panel (lens/explain.py) */
 #auditbox { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 8px; }
 #auditbox .units { display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 0 8px; }
 #auditbox .chip[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
@@ -507,7 +507,7 @@ svg.graph .grid { stroke: var(--line); stroke-width: 1; }
     <div class="card dash sticky" id="bdash"><h2>Feature</h2><p class="hint">Click a feature to see its dashboard.</p></div>
   </div>
 </section>
-<!-- patching: the Interventions tab (chat/patching.py) -->
+<!-- patching: the Interventions tab (lens/patching.py) -->
 <section id="pat" hidden>
   <div class="pat-col">
   <div class="card"><p class="hint" id="pat-ctx" style="margin:0"></p></div>
@@ -564,7 +564,7 @@ svg.graph .grid { stroke: var(--line); stroke-width: 1; }
     <div class="row pat-ctl"><button class="btn" id="ps-run" type="button">Decode</button><span id="ps-status" class="hint"></span></div>
     <div id="ps-out" class="pat-out"></div>
   </div>
-  <!-- weak: weak-activation ablation (chat/weak.py) -->
+  <!-- weak: weak-activation ablation (lens/weak.py) -->
   <div class="card" id="wk-card">
     <h2>Weak activations</h2>
     <p class="hint" style="margin:0">Keep only the strongest FFN activations: zero the weakest p% (of each layer's
@@ -587,7 +587,7 @@ svg.graph .grid { stroke: var(--line); stroke-width: 1; }
   </div>
 </section>
 <!-- /patching -->
-<!-- neurons: the Neurons tab (chat/neurons.py) -->
+<!-- neurons: the Neurons tab (lens/neurons.py) -->
 <section id="neur" hidden>
   <div class="tiles" id="ntiles"></div>
   <div class="n-split">
@@ -1299,7 +1299,7 @@ function drawGraphBox() {
   $("gtrace").disabled = !ok; tsel.disabled = !ok;
   if (!ok) {
     $("graph").replaceChildren(noDicts(dicts ? Object.assign(new Error("This model has no FFN transcoders (ffn.L dictionaries) to trace with."),
-      { status: 404, hint: "Train them with `uv run python -m chat.dictionaries train ...` (docs/chat.md, Features)." }) : dictErr));
+      { status: 404, hint: "Train them with `uv run python -m lens.dictionaries train ...` (docs/chat.md, Features)." }) : dictErr));
     return;
   }
   if (graph && graph.trace === trace.trace && graph.pos === sel.pos) renderGraph(graph);
@@ -1456,7 +1456,7 @@ async function showBrowser() {
 }
 
 addEventListener("resize", () => { if (trace && tab === "act") { drawHeat(); drawSpark(); } });
-// ---- dla: direct logit attribution of the selected position (chat/dla.py, GET /api/inspect/dla); the card #dlabox
+// ---- dla: direct logit attribution of the selected position (lens/dla.py, GET /api/inspect/dla); the card #dlabox
 const dlaState = { trace: null, cache: {}, target: {}, open: {}, mode: store.get("inspect.dla.mode", "logit") };
 document.head.append(el("style", { textContent: `
 .dla-seg { margin: 6px 0; }
@@ -1542,7 +1542,7 @@ async function drawDla() {
       (diff ? "" : ` (at most ${d.bound.toFixed(3)})`) + `. ${d.next ? `Next came ${tl(d.next)} (logit ${d.next.logit.toFixed(2)}, rank ${d.next.rank + 1}).` : ""}` }),
     el("p", { className: "hint", textContent: "What each part wrote into the residual stream contributes to the target's logit, read through the final norm with this position's scale frozen; ▸ splits a layer's attention into its heads." }));
 }
-// ---- numerics: saturation headroom, quantization loss, softmax underflow (chat/numerics.py, /api/inspect/numerics)
+// ---- numerics: saturation headroom, quantization loss, softmax underflow (lens/numerics.py, /api/inspect/numerics)
 const NUM_METRICS = {
   clipped: ["Clipped entries", "sites", "Entries clipped by each saturation (embedding, norm gains, projections, RoPE, attention output, residual adds, head); red: clipped."],
   headroom: ["Headroom (bits)", "sites", "log2(limit / max |value|) before each saturation: darker is closer to the limit; red: clipped."],
@@ -1655,7 +1655,7 @@ async function drawNumerics() {
 const drawHeatBase = drawHeat;          // the numerics redraw with the layers x positions heatmap (selection, resize)
 drawHeat = function () { drawHeatBase(); drawNumerics(); };
 // ---- /numerics
-// ---- sinks: attention sinks, previous-token heads, massive activations (chat/sinks.py, /api/inspect/sinks)
+// ---- sinks: attention sinks, previous-token heads, massive activations (lens/sinks.py, /api/inspect/sinks)
 let skData = null, skFor = null;
 const SK_MARK = { "previous-token": "‹", self: "•" };
 const skRatio = (r) => r == null ? "–" : "×" + (r >= 1000 ? (r / 1000).toFixed(1) + "k" : r >= 10 ? r.toFixed(0) : r.toFixed(1));
@@ -1755,8 +1755,8 @@ function lensSwitch() {
   const ok = !!(trace ? trace.tuned_lens : tunedInfo && tunedInfo.available);
   const tb = document.querySelector('#lens-mode [data-lens="tuned"]');
   tb.disabled = !ok;
-  tb.title = ok ? "Read the layers through the trained translators (chat/tuned_lens.py)"
-    : "No tuned lens for this model: train one with python -m chat.tuned_lens train";
+  tb.title = ok ? "Read the layers through the trained translators (lens/tuned_lens.py)"
+    : "No tuned lens for this model: train one with python -m lens.tuned_lens train";
   const mode = ok ? lensMode : "logit";
   document.querySelectorAll("#lens-mode button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.lens === mode)));
   const name = mode === "tuned" ? "Tuned lens" : "Logit lens";
@@ -1784,7 +1784,7 @@ function drawTuned() {
   if (!t || !t.available) {
     kids.push(el("p", { className: "hint", textContent: "No tuned lens is trained for this model. Train one (it is saved next to the model and used here on the next inspection):" }),
       el("pre", { className: "mono", style: "font-size:11px;white-space:pre-wrap;overflow-wrap:anywhere;margin:6px 0 0;color:var(--muted)",
-        textContent: (t && t.train) || "uv run python -m chat.tuned_lens train --model PATH --text FILE" }));
+        textContent: (t && t.train) || "uv run python -m lens.tuned_lens train --model PATH --text FILE" }));
     return box.replaceChildren(...kids);
   }
   const rows = t.layers, mx = Math.max(1e-9, ...rows.flatMap(r => [r.logit_kl || 0, r.tuned_kl || 0]));
@@ -1999,7 +1999,7 @@ $("cl-q").onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey) { e.prevent
   if (location.hash === "#claude") clOpen();
 })();
 // ---- claude end
-// ---- patching: the Interventions tab (chat/patching.py) and an "ablate" button per attention head
+// ---- patching: the Interventions tab (lens/patching.py) and an "ablate" button per attention head
 (() => {
   const nL = () => arch ? (arch.n_layers ?? arch.layers.length) : 0;
   const nH = () => (trace && trace.heads) || (arch && arch.heads) || 0;
@@ -2241,13 +2241,13 @@ $("cl-q").onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey) { e.prevent
   for (const w of ["c", "x"]) if ($(TA[w][0]).value) count(w);
 })();
 // ---- /patching
-// ---- neurons: the model's own units, a + and a − pole each (chat/neurons.py; /api/neurons*, /api/inspect/neurons)
+// ---- neurons: the model's own units, a + and a − pole each (lens/neurons.py; /api/neurons*, /api/inspect/neurons)
 (() => {
   const N = { model: null, p: null, sites: null, err: null, unit: {}, live: {}, hl: null, shown: new Map(),
               hideEcho: store.get("inspect.neur.hideEcho", false), offset: 0, limit: 40 };
   const REG = { "++": ["--pos", "gate+ up+"], "+-": ["--neg", "gate+ up−"], "-+": ["--logit", "gate− up+"], "--": ["--feat", "gate− up− (echo)"] };
   const REGS = Object.keys(REG);
-  const HINT = "Build them with `uv run python -m chat.neurons build --model PATH --text FILE --windows 64 --len 128` (docs/neurons.md); the live view on the Activations tab needs no build.";
+  const HINT = "Build them with `uv run python -m lens.neurons build --model PATH --text FILE --windows 64 --len 128` (docs/neurons.md); the live view on the Activations tab needs no build.";
   const SORTS = { max: "largest max", rate: "firing rate", echo: "echo (gate− up−)", cliff: "sharpest cliff", id: "id" };
   const polName = (name, sign) => `${name}${sign < 0 ? "−" : "+"}`;
   const siteOf = (site) => N.sites && N.sites.sites.find(s => s.site === site);
@@ -2541,7 +2541,7 @@ $("cl-q").onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey) { e.prevent
   const _modelChange = $("model-select").onchange;
   $("model-select").onchange = async (e) => { await _modelChange(e); if (tab === "neur") showNeurons(); };
   window.ternNeurons = { openUnit, showNeurons, drawNeurons, selectNeuron };
-  // the neuron graph's nodes (chat/neuron_graph.py) open here: the unit's page in the Neurons tab when the site is built
+  // the neuron graph's nodes (lens/neuron_graph.py) open here: the unit's page in the Neurons tab when the site is built
   window.openNeuronDashboard = async (layer, unit, ctx) => {
     const code = trace && trace.ffn_name && /code/.test(trace.ffn_name);
     await sitesP();
@@ -2553,7 +2553,7 @@ $("cl-q").onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey) { e.prevent
   };
 })();
 // ---- /neurons
-// ---- explain: "Audit this unit" for the FFN units of the selected position (chat/explain.py; only with --claude):
+// ---- explain: "Audit this unit" for the FFN units of the selected position (lens/explain.py; only with --claude):
 // the strongest units of the selected layer as chips (or a click on the FFN rows above, or a typed spec); the button
 // opens the Ask Claude panel with "Audit <unit><pole> using the explanation protocol"
 const EX = { unit: null };
@@ -2611,7 +2611,7 @@ async function drawAudit() {
 }
 // ---- explain end
 
-// ---- ngraph: native-neuron attribution graphs (chat/neuron_graph.py): a source toggle (Neurons / Transcoder
+// ---- ngraph: native-neuron attribution graphs (lens/neuron_graph.py): a source toggle (Neurons / Transcoder
 // features) around the attribution graph panel; neuron nodes coloured by pole; a click shows the neuron. Wraps
 // drawGraphBox, runGraph and renderGraph.
 (() => {
@@ -2694,7 +2694,7 @@ async function drawAudit() {
   async function showNeuron(g, n) {
     const card = $("ngcard");
     if (!card) return;
-    // the unit's page in the Neurons tab (chat/neurons.py) when its site is built, else the card below
+    // the unit's page in the Neurons tab (lens/neurons.py) when its site is built, else the card below
     if (typeof window.openNeuronDashboard === "function" &&
         await window.openNeuronDashboard(n.layer, g.unit_kind === "code" ? name(g, n) : n.unit, { trace: g.trace, pos: n.pos })) return;
     card.replaceChildren(inlineCard(g, n));
@@ -2725,7 +2725,7 @@ async function drawAudit() {
   if (trace) drawGraphBox();
 })();
 // ---- /ngraph
-// ---- develop: a unit over training (chat/develop.py, GET /api/develop, /api/develop/find); the card #devbox
+// ---- develop: a unit over training (lens/develop.py, GET /api/develop, /api/develop/find); the card #devbox
 (() => {
   document.head.append(el("style", { textContent: `
 .dev-ctl { margin: 6px 0; gap: 6px 10px; }
@@ -2802,7 +2802,7 @@ async function drawAudit() {
       el("h2", { textContent: "Over training" }),
       el("p", { className: "hint", style: "margin:0", textContent: `${n} checkpoints (${inf.checkpoints[0].name} … ${inf.checkpoints[n - 1].name}) · ${inf.unit_kind}` +
         (need ? "" : ` · ${inf.windows} windows, ${inf.tokens} tokens`) }),
-      need ? el("p", { className: "hint", textContent: "No window set is built for this run, so the inspected context is the only window. For a fuller picture: uv run python -m chat.develop build --run " + inf.root + " --text FILE" }) : null,
+      need ? el("p", { className: "hint", textContent: "No window set is built for this run, so the inspected context is the only window. For a fuller picture: uv run python -m lens.develop build --run " + inf.root + " --text FILE" }) : null,
       el("div", { className: "row dev-ctl" }, el("label", {}, "layer ", layerSel), el("label", {}, "unit ", unitIn), go, fnd, status),
       out].filter(Boolean));
     const ctx = () => need ? trace.tokens.join(",") : null;
@@ -2925,7 +2925,7 @@ async function drawAudit() {
   drawPos = function (...args) { const r = _drawPos(...args); draw(); return r; };   // eslint-disable-line no-func-assign
 })();
 // ---- /develop
-// ---- weak: weak-activation ablation (chat/weak.py, POST /api/patch/weak); the card #wk-card on the Interventions tab
+// ---- weak: weak-activation ablation (lens/weak.py, POST /api/patch/weak); the card #wk-card on the Interventions tab
 (() => {
   document.head.append(el("style", { textContent: `
 #wk-card input[type=number] { width: 56px; }
@@ -3025,7 +3025,7 @@ async function drawAudit() {
   };
 })();
 // ---- /weak
-// ---- nla: "Explain this activation (NLA)", the card #nlabox under the position card (chat/nla.py, docs/nla.md;
+// ---- nla: "Explain this activation (NLA)", the card #nlabox under the position card (lens/nla.py, docs/nla.md;
 // POST /api/nla/explain, GET /api/nla). Wraps drawPos and resetAct.
 (() => {
   document.head.append(el("style", { textContent: `
@@ -3150,12 +3150,12 @@ async function drawAudit() {
     render(box, S.res[key()]);
     box.append(trainedSection());
   }
-  // the trained NLA (chat/nla_train.py, MLX): its AV's explanations with the FVE of its AR, when the model has one
+  // the trained NLA (lens/nla_train.py, MLX): its AV's explanations with the FVE of its AR, when the model has one
   S.trained = {};
   function trainedSection() {
     const k = key(), r = S.trained[k];
     const go = el("button", { className: "btn ghost small", type: "button", textContent: "Trained NLA",
-      title: "Explanations from the trained verbalizer, scored by the trained reconstructor (chat/nla_train.py)" });
+      title: "Explanations from the trained verbalizer, scored by the trained reconstructor (lens/nla_train.py)" });
     go.onclick = async () => {
       const want = trace;
       S.trained[k] = { busy: true }; draw();

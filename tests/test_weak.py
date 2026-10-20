@@ -1,5 +1,5 @@
-"""Weak-activation ablation (chat/weak.py): the hidden-unit hook leaves the reference bit for bit; p = 0 is the
-identity; removing every activation at a layer is chat/patching.py's FFN ablation; the masks; the curves on a toy; the
+"""Weak-activation ablation (lens/weak.py): the hidden-unit hook leaves the reference bit for bit; p = 0 is the
+identity; removing every activation at a layer is lens/patching.py's FFN ablation; the masks; the curves on a toy; the
 flip list on a constructed near-tie; the endpoint."""
 
 import json
@@ -9,8 +9,8 @@ import urllib.error
 import numpy as np
 import pytest
 
-from chat import patching as P
-from chat import weak as Wk
+from lens import patching as P
+from lens import weak as Wk
 from chat.engine import HybridRefBackend, RefBackend
 from chat.server import Chat, serve
 from test_chat import post, tiny_tokenizer

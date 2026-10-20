@@ -5,13 +5,12 @@ disagree, kept as a strict xfail with the issue described until it is fixed: whe
 one pass (XPASS fails the run), drop its xfail mark and the matching gen.KNOWN entry.
 """
 
-from pathlib import Path
-
 import pytest
 
 from tern import target
 from tern.fuzz import gen as G
 from tern.fuzz.run import compare, describe
+from ternary.paths import ROOT
 
 pytestmark = pytest.mark.skipif(
     not target.RUNS_COMPILED,
@@ -19,7 +18,6 @@ pytestmark = pytest.mark.skipif(
 )
 
 SMOKE_SEED = 900
-ROOT = Path(__file__).resolve().parent.parent
 
 
 @pytest.mark.parametrize("i", range(30))

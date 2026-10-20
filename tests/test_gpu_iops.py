@@ -11,7 +11,6 @@ tern/rt_gpu_batch.m in place of the hand-written tern/metal/iops.metal):
 
 import os
 import subprocess
-from pathlib import Path
 
 import pytest
 
@@ -21,7 +20,8 @@ from tern.interp import Interpreter
 
 from test_parallel import needs_gpu
 
-ROOT = Path(__file__).resolve().parent.parent
+from ternary.paths import ROOT
+
 KERNELS = ROOT / "tern" / "gpu" / "iops.tern"
 DRIVER = ROOT / "tests" / "gpu_iops.tern"
 

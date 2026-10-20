@@ -38,7 +38,7 @@ def mcp_call(config, name, arguments):
     return resp[-1]["result"]
 
 
-# ---- nla: the NLA verbalizer's prompts (chat/nla.py): an explanation of the views, or the flip audit's JSON
+# ---- nla: the NLA verbalizer's prompts (lens/nla.py): an explanation of the views, or the flip audit's JSON
 def nla_answer(session, prompt):
     rnd = random.Random(os.getpid())
     if "<activation_views>" in prompt:

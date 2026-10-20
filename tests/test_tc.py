@@ -9,7 +9,6 @@ in the interpreter here (slowly: a few seconds per small program), on the linked
 import os
 import subprocess
 import sys
-from pathlib import Path
 
 import pytest
 
@@ -17,8 +16,8 @@ from tern import astdump
 from tern import compiler as C
 from tern import ffi
 from tern.runtime import TernError
+from ternary.paths import ROOT
 
-ROOT = Path(__file__).resolve().parent.parent
 CORPUS = ROOT / "tests" / "tc_corpus"
 # programs whose assembly must be identical: the corpus, and examples covering whole programs
 EXAMPLES = ["demo", "algorithms/golay", "algorithms/quicksort3", "bitlinear", "forward", "forward_int", "int_decode",
@@ -82,11 +81,11 @@ def test_reader_matches_sexpr(tmp_path):
 
 
 def test_unsupported_is_reported(tmp_path):
-    """A construct the tern compiler does not cover yet: UNSUPPORTED, exit status 2 (not wrong code)."""
-    src = tmp_path / "tensor.tern"
-    src.write_text('let t = zeros("int8", [2])\nprint(t)\n')
+    """A construct the tern compiler does not cover: UNSUPPORTED, exit status 2 (not wrong code)."""
+    src = tmp_path / "matmul.tern"  # (compiler.py crashes on it: tensor_types.tensor_rule unpacks a None)
+    src.write_text('print(zeros("int64", [2]) @ 3)\n')
     got, code, _ = tern_compiler(src, tmp_path)
-    assert code == 2 and got.startswith("UNSUPPORTED tensors"), got
+    assert code == 2 and got.startswith("UNSUPPORTED '@' with a scalar operand"), got
 
 
 def test_compiler_type_checks():

@@ -1,0 +1,3 @@
+let a = zeros("float32", [2])
+let b = zeros("float64", [2])
+print(a @ b)
