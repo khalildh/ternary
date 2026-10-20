@@ -80,6 +80,26 @@ overflowed its 1024-entry score buffer (65 / 44 / 27 tokens/s, wrong output). `r
 apparent 9× slowdown measured earlier was GPU contention with another job). Prefill runs one decode step per prompt
 token (batched prefill: in progress).
 
+## Fine-tuning at 4k (training)
+
+The integer trainer trains windows up to 8192 exactly (docs/integer_hybrid.md "Long windows": the bounds, dK̂'s exact
+block sums), with two options for long windows:
+
+- `attn=recompute`: no T × T tensor kept per layer (the backward recomputes the probabilities from each row's m and
+  Ss by chunks of query rows; the same integers as the stored attention, bit for bit). The stored attention needs
+  B·H·T²·4 bytes per layer for P plus ~5× that of scratch: 9 GB at T 4096 B 1, 36 GB at B 4.
+- `rope=yarn` (`yarn=L`, default the window; `yarn_base=T0`, default the `from=` checkpoint's 1024): the decoder's YaRN
+  tables (q with the temperature, k plain), so the fine-tuned model decodes with exactly the tables it was trained on;
+  the run keeps them in `RUN/rope.npy`, which `hybrid_int_gen` reads for its checkpoints (default `rope=yarn yarn=L`
+  over T0; `rope=plain` overrides).
+
+Data: `data/longdoc` (`train.bin` = `data/mix/tokens/train.gutenberg.bin`, 84.6M tokens in 752 books, ~112k tokens
+each; `valid.bin` = `data/mix/valid_gutenberg.bin`, 14 books; the mix tokenizer): windows of 4096 rarely cross a
+document boundary there (in `data/mix/train.bin` the documents average ~1k tokens, so most 4k windows would span
+several unrelated documents).
+
+LONG_TRAIN_RESULTS
+
 ## Files
 
 `scripts/research/ctxlen.py` (CPU: T, windows, modes; the per-head attention and the chunked FFN keep T = 8192

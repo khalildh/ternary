@@ -810,12 +810,20 @@ if mode == "train" { train(arg(1, "runs/hybrid-int")) }
 
 # hybrid_int_train eval STATE data=DIR eval_tokens=N: the val loss (nats per token) of a state on DIR/valid.bin,
 # as train's checkpoints measure it (the first eval_tokens as batches of B consecutive windows); with DIR/valid.img.bin
-# the image rows too (noimg=1, or a model without a projector: without them)
+# the image rows too (noimg=1, or a model without a projector: without them). seq= / batch= evaluate other windows
+# (e.g. a 1024-token model at 4096 with rope=yarn: YaRN over its window); a YaRN run's rope.npy gives its tables
 if mode == "eval" {
     let dir = arg(1, "")
     let c = HM.cfg_of(load_tensor(cfg_path(dir), "int64", 1))
     let P = load_state(c, dir, 0)
-    let ry = yarn_of(c, rope_file(dir), c.T)               # (a YaRN run's tables: its rope.npy)
+    let t_cfg = c.T
+    if opt("batch", "") != "" | opt("seq", "") != "" {
+        let cv = HM.cfg_vec(c)
+        cv[6] = parse_int(opt("batch", str(c.B)))
+        cv[7] = parse_int(opt("seq", str(c.T)))
+        c = HM.cfg_of(cv)
+    }
+    let ry = yarn_of(c, rope_file(dir), t_cfg)             # (a YaRN run's tables: its rope.npy)
     if len(ry) == 2 { HM.set_yarn(ry[0], ry[1]) }
     let X = HM.ctx(c, GPU)
     let path = opt("data", "data") + "/valid.bin"
