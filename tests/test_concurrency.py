@@ -430,6 +430,80 @@ def test_gc_thread_caches_stress(tmp_path):
     assert (out, rc) == (expected, 0)
 
 
+# Remembered string lengths (tern/rt_gc.c, rt_gc_strlen): every task builds strings of 7..57 bytes
+# (lengths from 32 on are cached), indexes and slices them, and drops most, so the collector frees and
+# reuses their addresses for strings of other lengths; a length kept past the sweep that freed its
+# string shows up as a wrong count or an out-of-range slice.
+STR_LENGTHS = """
+    fn work(id, n) {
+        let parts = []
+        for k in 0..100 {
+            push(parts, "abcdefghij")
+        }
+        let base = join(parts, "")
+        let keep = []
+        let bad = 0
+        let total = 0
+        let i = 0
+        while i < n {
+            let w = 32 + (i * 7 + id) % 50
+            let tag = str(i)
+            let s = base[0..w] + tag
+            if len(s) != w + len(tag) | s[len(s) - 1] != tag[len(tag) - 1] | s[w..len(s)] != tag {
+                bad = bad + 1
+            }
+            total = total + len(substr(s, 1, len(s)))
+            if i % 10 == 0 {
+                push(keep, [w, i])
+                push(keep, [0, len(s)])
+            }
+            if i % 10 == 0 {
+                push(parts, s)
+            }
+            i = i + 1
+        }
+        let k = 0
+        while k + 1 < len(keep) {
+            let s = parts[100 + k / 2]
+            if len(s) != keep[k + 1][1] | s[keep[k][0]..len(s)] != str(keep[k][1]) {
+                bad = bad + 1
+            }
+            k = k + 2
+        }
+        return [bad, total]
+    }
+    let ts = []
+    for t in 0..N_TASKS {
+        push(ts, spawn work(t, N_ITERS))
+    }
+    let r = work(N_TASKS, N_ITERS)
+    for t in 0..N_TASKS {
+        let q = join(ts[t])
+        r = [r[0] + q[0], r[1] + q[1]]
+    }
+    print(r[0], r[1])
+"""
+
+
+def str_lengths(tasks, iters):
+    return STR_LENGTHS.replace("N_TASKS", str(tasks)).replace("N_ITERS", str(iters))
+
+
+@needs_arm64
+def test_str_lengths_across_collections(tmp_path):
+    src = str_lengths(3, 300)
+    expected, _ = interpret(src)
+    assert expected == "0 40960\n"
+    out, rc = native(src, tmp_path, stress=True, seconds=120)
+    assert (out, rc) == (expected, 0)
+
+
+@needs_arm64
+def test_str_lengths_many_collections(tmp_path):
+    out, rc = native(str_lengths(8, 100000), tmp_path, stress=False, seconds=120)
+    assert (out, rc) == ("0 32750010\n", 0)
+
+
 # -- deadlock, errors
 
 DEADLOCK = """
