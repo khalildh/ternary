@@ -125,7 +125,7 @@ pre-splitting (digit groups or single digits; CJK; punctuation / whitespace runs
 ### The output head for 3^11 tokens
 
 A flat head over 177147 tokens at d768 is 136M multiply-adds per token, more than the rest of the d768 model
-(~85M), and in training its logits alone are ~2.9 GB of int32 per 4096-token sequence. Factored heads (the token id's
+(~85M), and in training its logits would be ~2.9 GB of int32 per 4096-token sequence if stored (streaming avoids that, below). Factored heads (the token id's
 trits name a path; p(token) = the product of the choices on it), per token at d768:
 
 | head | rows scored | multiply-adds | vs the rest |
@@ -193,8 +193,12 @@ trits name a path; p(token) = the product of the choices on it), per token at d7
   distillation on a sample of positions. The flat sample is required: the in-group softmax is unchanged by adding a
   constant to a group's scores, so two-level training alone lets the groups' offsets drift and miscalibrates the
   exact mode. Head cost per position at d768: flat everywhere 136M multiply-adds (~160 % of the rest), flat on 1 in
-  16 ~9.3M (~11 %), 1 in 64 ~2.9M (~3.5 %); logits only at sampled positions (4096-token window at 1/16: ~180 MB
-  vs ~2.9 GB). Possibly more flat positions in the decay. Integer detail: the softmax sum over 177k exponentials can
+  16 ~9.3M (~11 %), 1 in 64 ~2.9M (~3.5 %). Possibly more flat positions in the decay. The mixed scheme saves
+  compute, not memory: the flat loss never needs its logits stored. It streams over chunks of E (Cut Cross-Entropy,
+  Wijmans et al. 2024): the forward keeps per position only the target's score and the log-sum-exp, the backward
+  recomputes p_t chunk by chunk (dh = sum p_t e_t - e_target, dE_t = p_t h), and skipping negligible p_t saves part
+  of the backward. In integers the one-pass rescaled sum is not exact (as for attention above), so three exact
+  passes (max, sum, gradients) as `attn=recompute` does; memory is then one chunk, plus E and its optimizer state. Integer detail: the softmax sum over 177k exponentials can
   overflow int32 (64-bit accumulator; check the kernel).
 - **Nested vocabularies**: building the 3^11 BPE so that its first ~48k merges are a 48k BPE's makes the small
   vocabulary a prefix of the large one (shared ids), which eases moving between the two.
