@@ -21,7 +21,7 @@ import mlx.core as mx
 import numpy as np
 
 import triadic.train_memory as T
-from phase0.data import TokenStream, set_corpus, vocab_size
+from ternary.corpus import TokenStream, set_corpus, vocab_size
 from phase0.model import ModelConfig
 
 PROMPT, NEW = 32, 20

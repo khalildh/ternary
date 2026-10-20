@@ -1,0 +1,2 @@
+let a = zeros("int8", [2])
+print(lt(a, 1) & a)

@@ -1,0 +1,13 @@
+# triadic/sam_mqar.py, tag gen_length: {'lr': 0.003, 'xscale': 1.0, 'wd': 0.0} {'pairs': [32, 64], 'holdout': 0} trained at 16 pairs, steps 6000
+bp seed 0 recall 0.9968 recall_32 0.9869 recall_64 0.9429
+bp seed 1 recall 0.9971 recall_32 0.9889 recall_64 0.9507
+bp seed 2 recall 0.999 recall_32 0.9951 recall_64 0.9729
+fa seed 0 recall 0.2343 recall_32 0.1586 recall_64 0.0975
+fa seed 1 recall 0.103 recall_32 0.0602 recall_64 0.0427
+fa seed 2 recall 0.0665 recall_32 0.0482 recall_64 0.0342
+kp seed 0 recall 0.4034 recall_32 0.3041 recall_64 0.2095
+kp seed 1 recall 0.9468 recall_32 0.8916 recall_64 0.7981
+kp seed 2 recall 0.3439 recall_32 0.2383 recall_64 0.147
+sam seed 0 recall 0.9381 recall_32 0.8656 recall_64 0.704
+sam seed 1 recall 0.8318 recall_32 0.7117 recall_64 0.5032
+sam seed 2 recall 0.989 recall_32 0.9738 recall_64 0.9146

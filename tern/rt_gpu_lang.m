@@ -57,10 +57,12 @@ static NSMutableDictionary<NSNumber *, id<MTLComputePipelineState>> *pipelines;
 static int gpu_state;  // 0 not tried, 1 ready, -1 unavailable
 static int gpu_log;    // TERN_GPU_LOG=1: one line per GPU loop on stderr
 
+int rt_no_gpu(void);  // tern/rt_metal.m: TERN_NO_GPU=1
+
 static int gpu_init(void) {
     if (gpu_state == 0) {
         @autoreleasepool {
-            device = MTLCreateSystemDefaultDevice();
+            device = rt_no_gpu() ? nil : MTLCreateSystemDefaultDevice();
             queue = device ? [device newCommandQueue] : nil;
             pipelines = [NSMutableDictionary new];
             gpu_state = queue ? 1 : -1;
@@ -368,6 +370,7 @@ static id<MTLComputePipelineState> gk_pipeline_new(const char *msl, const char *
 typedef struct { char kind, code; const char *name; int nlen; } gk_param_t;
 
 #include "rt_gpu_batch.h"
+int rt_pos_line(const void *pc);  // tern/rt.c
 
 // A launch inside a GPU batch (gpu_batch_begin .. gpu_batch_end, tern/rt_gpu_batch.m): encoded into the batch's
 // command buffer after a buffer barrier (so it sees every earlier queued kernel's writes), not waited for. Every
@@ -383,9 +386,29 @@ static void gk_launch_batched(const char *msl, const char *mname, const char *na
     @autoreleasepool {
         id<MTLComputePipelineState> pipe = gk_pipeline(msl, mname, name);
         rt_batch_op(0, NULL, 0, NULL, 0, NULL, 0, NULL);
-        static int prof_grid = -1;  // TERN_GPU_BATCH_PROF=2: the profile per kernel and grid
-        if (prof_grid < 0) prof_grid = getenv("TERN_GPU_BATCH_PROF") && !strcmp(getenv("TERN_GPU_BATCH_PROF"), "2");
-        if (prof_grid) {
+        // TERN_GPU_BATCH_PROF=2: the profile per kernel and grid; 3: per kernel, grid and the tern functions
+        // calling launch (the source lines of the three innermost tern call sites), e.g. immh[12x64x1]@1093<1247<1296
+        static int prof_grid = -1;
+        if (prof_grid < 0) {
+            const char *e = getenv("TERN_GPU_BATCH_PROF");
+            prof_grid = e && !strcmp(e, "2") ? 1 : e && !strcmp(e, "3") ? 2 : 0;
+        }
+        if (prof_grid == 2) {
+            char pn[256];
+            int o = snprintf(pn, sizeof pn, "%s[%lldx%lldx%lld]", name, (long long)g[0], (long long)g[1],
+                             (long long)g[2]);
+            void **fp = __builtin_frame_address(0);
+            int got = 0;
+            for (int d = 0; fp && d < 64 && got < 3; d++) {
+                int line = rt_pos_line(fp[1]);
+                if (line >= 0 && o < (int)sizeof pn - 1)
+                    o += snprintf(pn + o, sizeof pn - o, "%s%d", got ? "<" : "@", line), got++;
+                void **next = fp[0];
+                if (next <= fp || ((uintptr_t)next & 7)) break;
+                fp = next;
+            }
+            rt_batch_prof_name(pn);
+        } else if (prof_grid) {
             char pn[160];
             snprintf(pn, sizeof pn, "%s[%lldx%lldx%lld]", name, (long long)g[0], (long long)g[1], (long long)g[2]);
             rt_batch_prof_name(pn);

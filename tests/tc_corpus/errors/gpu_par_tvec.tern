@@ -1,0 +1,3 @@
+let v = tvec(['+'])
+let a = [0]
+gpu parallel for i in 0..1 { a[i] = tvec_count(v, '+') }

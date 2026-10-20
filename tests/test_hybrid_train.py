@@ -11,7 +11,6 @@ phase0/finetune_chat.py --dump-batches end to end."""
 import re
 import subprocess
 import sys
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -19,9 +18,9 @@ import pytest
 pytest.importorskip("mlx.core")
 
 from tern import target
-from tern.compiler import build  # noqa: E402
+from tern.compiler import build
+from ternary.paths import ROOT
 
-ROOT = Path(__file__).resolve().parent.parent
 PROG = ROOT / "examples" / "hybrid_train.tern"
 on_metal = target.METAL
 needs_metal = pytest.mark.skipif(not on_metal, reason="needs clang and Metal on Apple Silicon")
@@ -174,7 +173,6 @@ def test_finetune_chat_batches_in_tern(tmp_path, exe):
     run = tmp_path / "run"
     run.mkdir()
     cfg = dict(V=8192, D=32, NL=1, H=2, F=6, KVQ=1, B=2, T=64)
-    sys.path.insert(0, str(ROOT))
     from triadic import hybrid_ref
     hybrid_ref.model(cfg).save_weights(str(run / "model.safetensors"))
     (run / "args.json").write_text(json.dumps(dict(

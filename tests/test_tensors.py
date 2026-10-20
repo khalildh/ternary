@@ -5,7 +5,6 @@ existing builtins, checker errors, and the tensor rewrite of the integer forward
 
 import os
 import subprocess
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -16,8 +15,8 @@ from tern.check import check_source
 from tern.compiler import build
 from tern.interp import Interpreter
 from tern.runtime import TernError
+from ternary.paths import ROOT
 
-ROOT = Path(__file__).resolve().parent.parent
 native = pytest.mark.skipif(
     not target.RUNS_COMPILED,
     reason="needs clang and an ARM64 target (macOS, or Linux natively or under qemu)",
@@ -338,6 +337,18 @@ save_tensor("{tmp_path}/outq.npy", cast(f, "q4"))
     assert out.startswith("<tensor int32 [3, 4]: [[-6, -5, -4, -3]")
     assert np.array_equal(np.load(tmp_path / "out.npy"), a.astype(np.int32) * 2)
     assert np.load(tmp_path / "outq.npy").tolist() == [8, 20]
+
+
+@native
+def test_saved_files_are_np_saves(tmp_path):
+    """Compiled save_tensor writes np.save's bytes: the header's shape is Python's tuple repr ((7,), (3, 5))."""
+    shapes = [[7], [3, 5], [2, 3, 4]]
+    src = "".join(f'save_tensor("{tmp_path}/s{i}.npy", zeros("float32", {s}) + 1.5)\n' for i, s in enumerate(shapes))
+    assert compiled(src, tmp_path) == ("", 0)
+    for i, s in enumerate(shapes):
+        want = tmp_path / f"w{i}.npy"
+        np.save(want, np.full(s, 1.5, np.float32))
+        assert (tmp_path / f"s{i}.npy").read_bytes() == want.read_bytes(), s
 
 
 @native

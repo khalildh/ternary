@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from chat.engine import RefBackend
-from chat.prompts import Tokenizer, build_prompt
+from ternary.tokens import Tokenizer, build_prompt
 from chat.sampling import Params
 from phase0.chat_data import convert, normalize
 from test_chat import tiny_tokenizer, tokens

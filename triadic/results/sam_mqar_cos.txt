@@ -1,0 +1,10 @@
+# triadic/sam_mqar.py, tag cos: {'lr': 0.003, 'xscale': 1.0, 'wd': 0.0} steps 6000
+fa pairs 32 seed 0 recall 0.0332 cos 0.163
+fa pairs 32 seed 1 recall 0.0363 cos 0.136
+fa pairs 32 seed 2 recall 0.0431 cos 0.12
+kp pairs 32 seed 0 recall 0.5155 cos 0.626
+kp pairs 32 seed 1 recall 0.0244 cos 0.0
+kp pairs 32 seed 2 recall 0.6489 cos 0.605
+sam pairs 32 seed 0 recall 0.9902 cos 0.305
+sam pairs 32 seed 1 recall 0.9924 cos 0.384
+sam pairs 32 seed 2 recall 0.991 cos 0.433

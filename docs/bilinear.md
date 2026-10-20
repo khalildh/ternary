@@ -22,8 +22,8 @@ M_u is input-free. Since |a^| = |b^| = 1, sigma_1 sqrt(D0) bounds |u . y| for an
 (a_s, b_s) are the code directions (one per half) whose co-occurrence writes u.
 
 Directions u: a token's logit direction through the tied head and the final norm gain, u = (E_v - mean_w E_w) * gf
-(centered: the logit minus the mean logit, as chat/dla.py's `diff`; `--raw` drops the centering), so that u . x / rms
-is the token's (centered) logit for a final state x; or a residual-space decoder row of a chat/dictionaries.py SAE or
+(centered: the logit minus the mean logit, as lens/dla.py's `diff`; `--raw` drops the centering), so that u . x / rms
+is the token's (centered) logit for a final state x; or a residual-space decoder row of a lens/dictionaries.py SAE or
 TopK transcoder (`--sae PATH --feature I`).
 
 Labels: a code direction a_s is driven by the residual direction gm * (Wxy_x^T a_s) (the gradient of a_s . p; the
@@ -218,7 +218,7 @@ the final checkpoint, these are not atlas-wide statistics):
 kind, layer, the checkpoint in its config) and whether that checkpoint holds the same weights as CKPT; then, for the
 dictionaries with one output direction per feature (sae/transcoder.py tc-mlp; tc-sparse / tc-dense units have none
 and are skipped), per feature: the push of each layer's FFN along its unit decoder row, its usage and top activating
-context on a text sample (the exact forward's FFN inputs encoded by chat/dictionaries.py's TCDictionary), and for the
+context on a text sample (the exact forward's FFN inputs encoded by lens/dictionaries.py's TCDictionary), and for the
 most used: the logit tokens of its decoder row, M_u's top pair at its layer with input labels, and the reading side:
 the features of the same transcoder whose reading directions gm * W_enc[:, g] align best with that pair's input
 directions gm * (Wxy_half^T a_0). Baseline: the same push for 256 random unit directions.

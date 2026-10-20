@@ -53,6 +53,7 @@ import mlx.optimizers as optim
 import numpy as np
 
 from chat.prompts import Tokenizer
+from ternary.paths import RUNS
 
 from . import core
 from . import evaluate as EV
@@ -190,7 +191,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("ckpt", nargs="?")
     ap.add_argument("--table", help="print the summary of a log and exit")
-    ap.add_argument("--log", default="runs/q4/2x2.jsonl")
+    ap.add_argument("--log", default=str(RUNS / "q4/2x2.jsonl"))
     ap.add_argument("--cells", default=",".join(CELLS))
     ap.add_argument("--removals", default=",".join(REMOVALS))
     ap.add_argument("--attacks", default=",".join(ATTACKS))

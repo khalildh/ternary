@@ -27,6 +27,10 @@ extern {
 }
 
 if -has_env("TERN_DEVICE") { setenv("TERN_DEVICE", "auto", 0) }
+# One GPU batch per step: every buffer the step's kernels use is the Ctx's (allocated once), so holding them until the
+# batch ends costs no memory, and the default cap (1 GB of results, then a wait) would split a d768 step into ~45 waits
+# with the GPU idle at each (~2.5% of the step; docs/gpu_training.md "Profiling the hybrid trainer")
+if -has_env("TERN_GPU_BATCH_MB") { setenv("TERN_GPU_BATCH_MB", "1048576", 0) }
 let GPU = env("TERN_DEVICE") == "gpu" | env("TERN_DEVICE") == "auto"
 
 let argv = args()
@@ -41,6 +45,14 @@ fn opt(key, d) {
     return d
 }
 let CLIP = parse_int(opt("clip", "1"))           # clip=0: no gradient clipping (tests)
+# attn=recompute (GPU): no T x T tensor kept per layer; the backward recomputes the probabilities by chunks of
+# attn_chunk= query rows (0: auto); the same integers as attn=stored, the default (docs/integer_hybrid.md "Long windows")
+let ATTN = opt("attn", "stored")
+if ATTN == "recompute" {
+    HM.set_attn(1, parse_int(opt("attn_chunk", "0")))
+} else if ATTN != "stored" {
+    panic(format("attn={}: stored or recompute", ATTN))
+}
 fn fdiv(a, b) {
     let q = a / b
     if q * b > a { q = q - 1 }
@@ -273,6 +285,38 @@ fn with_di(c: HM.Cfg, di) -> HM.Cfg {
     return HM.cfg_of(tensor([c.V, c.D, c.NL, c.H, c.F, c.KVQ, c.B, c.T, c.CQ, di, c.D0], "int64"))
 }
 
+# YaRN's RoPE (rope=yarn yarn=L yarn_base=T0: the decoder's tables for the target length L of a model trained on T0
+# positions; docs/long_context.md "Fine-tuning at 4k"): a run keeps [T0, L] in RUN/rope.npy (read on a resume, by eval
+# and by the decoder for its checkpoints); rope=plain the plain table
+fn rope_file(dir) {
+    if file_exists(dir + "/rope.npy") { return dir + "/rope.npy" }
+    let i = len(dir) - 1
+    while i > 0 & dir[i] != 47 { i = i - 1 }                    # the last '/'
+    let p = substr(dir, 0, i) + "/rope.npy"
+    if i > 0 & file_exists(p) { return p }
+    return ""
+}
+# [T0, L] of the options (rope=yarn: yarn= default the window, yarn_base= default kept's T0 or base_t), or of the
+# kept file (no rope= option), [] for the plain table
+fn yarn_of(c: HM.Cfg, kept, base_t) -> list[int] {
+    let r = opt("rope", "")
+    let kt: list[int] = []
+    if kept != "" {
+        for v in to_ints(load_tensor(kept, "int64", 1)) { push(kt, v) }
+    }
+    if r == "yarn" {
+        let t0 = base_t
+        if len(kt) == 2 { t0 = kt[0] }
+        t0 = parse_int(opt("yarn_base", str(t0)))
+        let L = parse_int(opt("yarn", str(c.T)))
+        if t0 <= 0 | L <= 0 { panic(format("rope=yarn: yarn={} yarn_base={}", L, t0)) }
+        return [t0, L]
+    }
+    if r == "plain" { return [] }
+    if r != "" { panic(format("rope={}: plain or yarn", r)) }
+    return kt
+}
+
 let mode = arg(0, "steps")
 if mode == "steps" {
     let dir = arg(1, "")
@@ -282,6 +326,8 @@ if mode == "steps" {
     let seed = parse_int(arg(5, "0"))
     let lr = parse_int(arg(6, str(HM.LR)))
     let c = HM.cfg_of(load_tensor(dir + "/cfg.npy", "int64", 1))
+    let ry = yarn_of(c, "", c.T)
+    if len(ry) == 2 { HM.set_yarn(ry[0], ry[1]) }
     let P = HM.from_float(c, load_tensor(dir + "/params.npy", "float32", 1), seed)
     set_freeze(c)
     set_gains(c, P, opt("set_gain", ""), seed)
@@ -434,6 +480,7 @@ fn train(run) {
     if file_exists(data + "/tokenizer.json") { write_file(run + "/tokenizer.json", read_file(data + "/tokenizer.json")) }
     let have = resume & file_exists(run + "/resume.npy")
     let c = HM.cfg_of(tensor([8192, 192, 4, 4, 40, 4, 8, 256], "int64"))
+    let base_t = 0                                  # (YaRN's trained length: a from= checkpoint's window)
     if have {
         c = HM.cfg_of(load_tensor(run + "/cfg.npy", "int64", 1))
     } else if branch != "" {
@@ -442,6 +489,7 @@ fn train(run) {
     } else {
         if opt("from", "") != "" {
             c = HM.cfg_of(load_tensor(cfg_path(opt("from", "")), "int64", 1))
+            base_t = c.T
             if opt("batch", "") != "" | opt("seq", "") != "" {     # the batch's shape (no parameter) may change
                 let cv = HM.cfg_vec(c)
                 cv[6] = parse_int(opt("batch", str(c.B)))
@@ -581,6 +629,19 @@ fn train(run) {
         }
     }
     set_freeze(c)
+    let kept = ""
+    if have { kept = rope_file(run) } else if branch != "" { kept = rope_file(branch) } else if opt("from", "") != "" {
+        kept = rope_file(opt("from", ""))
+    }
+    if base_t == 0 { base_t = c.T }
+    let ry = yarn_of(c, kept, base_t)
+    if len(ry) == 2 {
+        HM.set_yarn(ry[0], ry[1])
+        save_tensor(run + "/rope.npy", ints_tensor(ry))
+        print(format("RoPE: YaRN for {} positions of a model trained on {}", ry[1], ry[0]))
+    } else if file_exists(run + "/rope.npy") {
+        remove(run + "/rope.npy")
+    }
     let starts_file = opt("starts", "")
     let starts = zeros("int64", [0])
     if starts_file != "" { starts = load_tensor(starts_file, "int64", 1) }
@@ -609,6 +670,7 @@ fn train(run) {
     if len(sc) > 0 { sname = format("wsd (decay over the last {} steps)", sc[4]) }
     print(format("hybrid (integer): {} steps x {} tokens, warmup {}, lr {} (Q32), {}, gain decay {}, checkpoints every {} steps, {}",
                  steps, N, warm, lr, sname, if_str(gwd == 1, "on", "off"), every, env("TERN_DEVICE")))
+    if X.rc == 1 { print(format("attention: recomputed in the backward, chunks of {} query rows", X.TC)) }
     if train_mask != "" | valid_mask != "" {
         print(format("loss masks: train {}, valid {}", if_str(train_mask != "", train_mask, "none"),
                      if_str(valid_mask != "", valid_mask, "none")))
@@ -748,11 +810,21 @@ if mode == "train" { train(arg(1, "runs/hybrid-int")) }
 
 # hybrid_int_train eval STATE data=DIR eval_tokens=N: the val loss (nats per token) of a state on DIR/valid.bin,
 # as train's checkpoints measure it (the first eval_tokens as batches of B consecutive windows); with DIR/valid.img.bin
-# the image rows too (noimg=1, or a model without a projector: without them)
+# the image rows too (noimg=1, or a model without a projector: without them). seq= / batch= evaluate other windows
+# (e.g. a 1024-token model at 4096 with rope=yarn: YaRN over its window); a YaRN run's rope.npy gives its tables
 if mode == "eval" {
     let dir = arg(1, "")
     let c = HM.cfg_of(load_tensor(cfg_path(dir), "int64", 1))
     let P = load_state(c, dir, 0)
+    let t_cfg = c.T
+    if opt("batch", "") != "" | opt("seq", "") != "" {
+        let cv = HM.cfg_vec(c)
+        cv[6] = parse_int(opt("batch", str(c.B)))
+        cv[7] = parse_int(opt("seq", str(c.T)))
+        c = HM.cfg_of(cv)
+    }
+    let ry = yarn_of(c, rope_file(dir), t_cfg)             # (a YaRN run's tables: its rope.npy)
+    if len(ry) == 2 { HM.set_yarn(ry[0], ry[1]) }
     let X = HM.ctx(c, GPU)
     let path = opt("data", "data") + "/valid.bin"
     let mpath = mask_of(path)

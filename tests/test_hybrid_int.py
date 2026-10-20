@@ -10,7 +10,6 @@ import os
 import shutil
 import subprocess
 import sys
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -18,8 +17,8 @@ import pytest
 from tern import target
 from tern import intref_hybrid as IH
 from tern.compiler import build
+from ternary.paths import ROOT
 
-ROOT = Path(__file__).resolve().parent.parent
 PROG = ROOT / "examples" / "hybrid_int_train.tern"
 on_metal = target.METAL
 needs_metal = pytest.mark.skipif(not on_metal, reason="needs clang and Metal on Apple Silicon")
@@ -158,11 +157,12 @@ def test_compiled_long_window_and_wide(tmp_path, exe, device, cfg, steps):
 
 
 def test_shape_bounds():
-    """The spec's bounds (tern/intref_hybrid.Cfg's proofs) admit the 1024-token d768 model and refuse what they don't
-    cover."""
+    """The spec's bounds (tern/intref_hybrid.Cfg's proofs) admit the 1024-token d768 model (and its long windows up to
+    8192, tests/test_hybrid_long.py) and refuse what they don't cover."""
     IH.Cfg(32768, 768, 12, 8, 80, 4, 4, 1024)
     IH.Cfg(32768, 1024, 12, 8, 90, 4, 16, 1024)
-    for bad in ([32768, 768, 12, 8, 80, 4, 4, 2048], [32768, 1536, 12, 12, 80, 4, 4, 1024],
+    IH.Cfg(32768, 768, 12, 8, 80, 4, 4, 4096)
+    for bad in ([32768, 768, 12, 8, 80, 4, 1, 16384], [32768, 1536, 12, 12, 80, 4, 4, 1024],
                 [32768, 768, 12, 8, 96, 4, 4, 1024], [65536, 768, 12, 8, 80, 4, 4, 1024],
                 [32768, 768, 12, 8, 80, 4, 32, 1024]):
         with pytest.raises(AssertionError):
@@ -205,6 +205,28 @@ def test_compiled_matches_reference(tmp_path, exe, device):
     out = run(["perl", "-e", "alarm 300; exec @ARGV", str(exe), "steps", str(d), "3", "10", "2"], {"TERN_DEVICE": device})
     assert lines_of(out) == lines
     check_state(state, d / "tern")
+
+
+@needs_metal
+def test_compiled_profile_hooks(tmp_path, exe):
+    """The profiling hooks (docs/gpu_training.md "Profiling the hybrid trainer") change no result: TERN_GPU_BATCH_PROF=3
+    (every kernel in its own command buffer, timed per kernel, grid and tern call site) and TERN_GPU_BATCH_WHY=1 (each
+    batch wait's call site); without the profile a step is one batch (one wait per step)."""
+    d = make_dir(tmp_path / "m", seed=2)
+    lines, state = reference(d, 3, 10, 2)
+    cmd = ["perl", "-e", "alarm 300; exec @ARGV", str(exe), "steps", str(d), "3", "10", "2"]
+    env = dict(os.environ, TERN_DEVICE="gpu", TERN_GPU_BATCH_PROF="3")
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=600, cwd=ROOT, env=env)
+    assert r.returncode == 0, r.stderr[-3000:]
+    assert lines_of(r.stdout) == lines
+    check_state(state, d / "tern")
+    assert any(ln.startswith("hybrid_int_kernels.immh[") and "@" in ln and " ops " in ln for ln in r.stderr.splitlines())
+    env = dict(os.environ, TERN_DEVICE="gpu", TERN_GPU_BATCH_WHY="1")
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=600, cwd=ROOT, env=env)
+    assert r.returncode == 0, r.stderr[-3000:]
+    assert lines_of(r.stdout) == lines
+    waits = [ln for ln in r.stderr.splitlines() if ln.startswith("tern: batch wait at line")]
+    assert len(waits) == 3, waits
 
 
 def test_gains_no_weight_decay_by_default(tmp_path):

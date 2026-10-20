@@ -48,6 +48,7 @@ import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
+from ternary.paths import RUNS  # noqa: E402
 from tern import intref_update as iu  # noqa: E402
 from evo.boost import fit30, mm, rshr  # noqa: E402
 from evo.int_es import A0, DATA, quantize, rand32, steps  # noqa: E402
@@ -218,7 +219,7 @@ def main():
     ap.add_argument("--val", action="store_true", help="score on validation images 55,000-59,999 (tuning)")
     ap.add_argument("--data", default=DATA)
     ap.add_argument("--tag", default="")
-    ap.add_argument("--out", default=os.path.join(ROOT, "runs", "evo", "boost_deep_ref"))
+    ap.add_argument("--out", default=os.path.join(RUNS, "evo", "boost_deep_ref"))
     args = ap.parse_args()
     kw = dict(L=args.layers, H=args.hidden, B=args.batch, ETA=args.eta, GAMMA=args.gamma, MSHIFT=args.mshift,
               seed=args.seed, method=args.method, WD=args.wd, SQ=args.sq, ACC=args.acc)
@@ -250,9 +251,9 @@ def main():
     split = "val" if args.val else "test"
     res = dict(method=f"int-{args.method}-deep", seed=args.seed, seconds=args.seconds, steps=bo.t, final=final, split=split,
                dataset=args.dataset, curve=curve, settings=kw)
-    os.makedirs(os.path.join(ROOT, "runs", "evo"), exist_ok=True)
+    os.makedirs(os.path.join(RUNS, "evo"), exist_ok=True)
     name = f"int-{args.method}-deep{args.tag}_L{args.layers}_{args.dataset}_{split}_s{args.seed}.json"
-    with open(os.path.join(ROOT, "runs", "evo", name), "w") as f:
+    with open(os.path.join(RUNS, "evo", name), "w") as f:
         json.dump(res, f)
     print(f"FINAL int-{args.method}-deep{args.tag} L={args.layers} {split}={final:.4f} steps={bo.t}")
 

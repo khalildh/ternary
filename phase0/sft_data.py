@@ -26,7 +26,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .data import DATA_DIR, EOT
+from ternary.corpus import DATA_DIR, EOT
 from .mix_data import SPECIALS
 from .web_data import count
 

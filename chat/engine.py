@@ -33,9 +33,10 @@ from pathlib import Path
 
 import numpy as np
 
+from ternary.paths import ROOT
+
 from .sampling import Params, Sampler
 
-ROOT = Path(__file__).resolve().parent.parent
 PROGRAM = ROOT / "examples" / "chat_int.tern"
 SOURCES = [PROGRAM, ROOT / "examples" / "int_decode.tern", ROOT / "examples" / "chat_gen.tern"]
 ATTN_PROGRAM = ROOT / "examples" / "chat_attn.tern"
@@ -161,7 +162,7 @@ def run_tokenizer(run):
         if (run / f).exists():
             corpus = json.load(open(run / f)).get("corpus")
             if corpus:
-                from phase0.data import tokenizer_path
+                from ternary.corpus import tokenizer_path
                 return tokenizer_path(corpus)
     return None
 
@@ -402,12 +403,18 @@ class HybridBackend:
             self.cmd = [sys.executable, "-u", "-m", "tern", str(HYBRID_PROGRAM)]
         self.name = "tern-hybrid-compiled" if self.compiled else "tern-hybrid-interpreter"
         self.info = hybrid_info(self.model_path)
+        # TERN_HYBRID_ARGS: extra decoder options, e.g. "tmax=8192 rope=yarn" (docs/long_context.md); tmax= sets the
+        # context the chat keeps
+        self.extra = os.environ.get("TERN_HYBRID_ARGS", "").split()
+        for a in self.extra:
+            if a.startswith("tmax="):
+                self.info = dict(self.info, max_len=int(a[5:]))
 
     def generate(self, prompt, params: Params, cancel=None):
         prompt = list(prompt)[max(0, len(prompt) - (self.info["max_len"] - 1)):]
         argv = [*self.cmd, self.model_path, "ids=" + ",".join(map(str, prompt)), f"n={params.max_new}",
                 f"temp={float(params.temp):.6f}", f"topk={params.top_k}", f"seed={hybrid_seed(params)}",
-                "stop=" + (",".join(map(str, params.stop)) or "-1"), "stream=1", *self.sparse]
+                "stop=" + (",".join(map(str, params.stop)) or "-1"), "stream=1", *self.sparse, *self.extra]
         return run_stream(self.name, self.compiled, argv, cancel)
 
 

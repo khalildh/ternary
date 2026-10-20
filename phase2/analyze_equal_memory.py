@@ -22,6 +22,8 @@ from pathlib import Path
 
 import numpy as np
 
+from ternary.paths import RUNS
+
 METHODS = ["float-adamw", "bitnet", "lf-fused"]
 CHALLENGER, BASELINES = "lf-fused", ["float-adamw", "bitnet"]
 MIN_SEEDS = 3
@@ -192,7 +194,7 @@ def report(runs, out=print):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--dir", default="runs/equal_memory")
+    p.add_argument("--dir", default=str(RUNS / "equal_memory"))
     p.add_argument("--json", help="also write the verdicts here")
     p.add_argument("--include-busy", action="store_true",
                    help="keep runs that started on a busy machine (dry runs only: their timings are not valid)")

@@ -1,4 +1,4 @@
-"""The inspector's integer-numerics diagnostics (chat/numerics.py, docs/chat.md Inspector): the instrumented forward
+"""The inspector's integer-numerics diagnostics (lens/numerics.py, docs/chat.md Inspector): the instrumented forward
 passes compute the references' logits bit for bit (the integer transformer, the integer hybrid), inflated weights and
 gains clip where expected, the quantization error of an input already on the int8 grid is 0, and the endpoint
 serves a trace's numerics."""
@@ -17,8 +17,8 @@ from test_hybrid_decode import (  # noqa: F401 - the hybrid checkpoints (a fixtu
 )
 from test_int_forward import random_float_model
 
-from chat import inspector as I
-from chat import numerics as N
+from lens import inspector as I
+from lens import numerics as N
 from chat.engine import HybridRefBackend, RefBackend
 from chat.server import Chat, serve
 from tern import intref as R

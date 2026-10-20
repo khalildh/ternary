@@ -6,7 +6,6 @@ database = sym's (LANGUAGE.md §34, docs/adapt.md)."""
 import os
 import subprocess
 import sys
-from pathlib import Path
 
 import pytest
 
@@ -17,8 +16,8 @@ from tern import rules as R
 from tern.check import check_source
 from tern.interp import Interpreter
 from tern.runtime import TernError
+from ternary.paths import ROOT
 
-ROOT = Path(__file__).resolve().parent.parent
 native = pytest.mark.skipif(
     not target.RUNS_COMPILED,
     reason="needs clang on Apple Silicon",

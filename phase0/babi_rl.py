@@ -8,7 +8,7 @@ them and trains; Python only prepares the input directory and reads the results.
 
 prep writes DIR/cfg.npy (V D NL H F KVQ B T: B rows of T tokens per training chunk), DIR/params.npy (the run's weights
 as tern's flat float32 vector, triadic/hybrid_ref.py), the questions (bAbI's train split renamed with the TRAIN name
-pool, tasks drawn uniformly) as DIR/q_tok.npy + q_off.npy (prompt token ids, rendered as chat/prompts.py render does),
+pool, tasks drawn uniformly) as DIR/q_tok.npy + q_off.npy (prompt token ids, rendered as ternary/tokens.py render does),
 DIR/q_tgt.npy + q_tgt_off.npy (the bytes of "so the answer is <answer>.", whitespace and case normalized: what
 phase0.babi.check_strict compares), DIR/q_facts.npy + q_facts_off.npy (the question's supporting-fact sentences,
 renamed, joined by "\n": grpo.tern's step=λ reward, phase0.babi.step_score; also q_facts.json), DIR/q_task.npy, and
@@ -21,8 +21,10 @@ from pathlib import Path
 
 import numpy as np
 
+from ternary.paths import RUNS
+from ternary.corpus import DATA_DIR
+
 from .babi import Names, check_strict, example, read_task, step_score, task_files, vocabulary
-from .data import DATA_DIR
 
 CHAT_STOPS = ("\nUser:", "\nAssistant:")
 
@@ -90,7 +92,7 @@ def write_model(d, run, rows, seq_len):
 
 
 def prep(d, run, n_questions, seed=0, rows=16, max_tokens=240):
-    from chat.prompts import Tokenizer, render
+    from ternary.tokens import Tokenizer, render
     d = Path(d)
     d.mkdir(parents=True, exist_ok=True)
     tok = Tokenizer(DATA_DIR / "tokenizer.json")
@@ -133,7 +135,7 @@ def read_samples(out):
 
 def samples(d, out, iters=(0, -1), show=4):
     """The replies of some iterations as text, and tern's rewards checked against check_strict on every reply."""
-    from chat.prompts import Tokenizer
+    from ternary.tokens import Tokenizer
     tok = Tokenizer(DATA_DIR / "tokenizer.json")
     answers = json.load(open(Path(d) / "q_answers.json"))
     rows = read_samples(out)
@@ -184,7 +186,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("mode", choices=["prep", "export", "samples"])
     ap.add_argument("args", nargs="*")
-    ap.add_argument("--run", default="runs/hybrid-d384-10m-babi-names")
+    ap.add_argument("--run", default=str(RUNS / "hybrid-d384-10m-babi-names"))
     ap.add_argument("--questions", type=int, default=8000)
     ap.add_argument("--rows", type=int, default=16, help="prep: rows per training chunk")
     ap.add_argument("--seed", type=int, default=0)

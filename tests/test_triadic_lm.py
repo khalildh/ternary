@@ -11,7 +11,6 @@ its integer cube writes learn new text."""
 import json
 import subprocess
 import sys
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -20,8 +19,8 @@ mx = pytest.importorskip("mlx.core")
 
 from tern import target
 from tern.compiler import build  # noqa: E402
+from ternary.paths import ROOT  # noqa: E402
 
-ROOT = Path(__file__).resolve().parent.parent
 PROG = ROOT / "examples" / "triadic_lm.tern"
 needs_arm64 = pytest.mark.skipif(
     not target.RUNS_COMPILED,
@@ -31,7 +30,6 @@ needs_arm64 = pytest.mark.skipif(
 
 def make_run(tmp, tern, levels=1):
     """A small random all-triadic model saved like train_memory.py --save (levels: code levels per sign)."""
-    sys.path.insert(0, str(ROOT))
     import triadic.train_memory as T
     from phase0.model import ModelConfig
     args = {"mixer": "tri-tern" if tern else "tri", "ffn": "tri-tern" if tern else "tri", "token_codes": "all-embed",

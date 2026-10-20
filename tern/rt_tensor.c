@@ -3450,7 +3450,9 @@ void rt_t_save(const char *path, const tensor_t *t) {
     static const char *descr[] = {"|i1", "|i1", "<i2", "<i4", "<i8", "<f4", "<f8"};
     char header[400], shape[300] = "";
     size_t k = 0;
-    for (int64_t i = 0; i < c->rank; i++) k += (size_t)snprintf(shape + k, sizeof shape - k, "%lld,%s", (long long)c->shape[i], i + 1 < c->rank ? " " : "");
+    // the shape as Python's tuple repr (np.save's header): (7,) (3, 5)
+    for (int64_t i = 0; i < c->rank; i++)
+        k += (size_t)snprintf(shape + k, sizeof shape - k, "%s%lld%s", i ? ", " : "", (long long)c->shape[i], c->rank == 1 ? "," : "");
     int n = snprintf(header, sizeof header, "{'descr': '%s', 'fortran_order': False, 'shape': (%s), }",
                      is_q(c->dtype) ? "<i4" : descr[c->dtype], shape);
     int total = (10 + n + 1 + 63) / 64 * 64;

@@ -17,11 +17,11 @@ import mlx.core as mx
 import numpy as np
 
 from tern import storage
+from ternary.paths import BUILD, RUNS
 
 from .model import ModelConfig, Transformer, ternary_codes
 
-RUN = Path("/Volumes/PRO-G40/Code/ternary/runs/ternary-bitnet")
-BUILD = Path("/Volumes/PRO-G40/Code/ternary/build")
+RUN = RUNS / "ternary-bitnet"
 
 
 def bitlinear_codes(model):

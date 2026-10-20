@@ -14,6 +14,11 @@ Stages (each reuses the previous ones' output under --root, default data/vlm; ru
             256 patch rows of 768 per image, average-pooled 2 x 2 to 8 x 8 = 64 rows, float16, in resumable shards
             ROOT/feats/f16_NNNNN.npy (n, 64, 768) + names_NNNNN.txt; then the trainer's int8 store (below)
   build     the trainer's data dirs ROOT/stage1 (captions) and ROOT/stage2 (instructions), below
+  replay    (not in `all`) ROOT/stage2-mix: stage 2's documents + text replay against forgetting: --replay-chat
+            tokens of whole documents of --replay-sft (data/sft-mix: chat + pretraining, their masks) and
+            --replay-pretrain tokens of fresh pretraining documents of --replay-bin (data/mix/train.bin, all
+            trained), shuffled together; valid, tokenizer and feature links as stage 2's (docs/modelbench.md: 10M +
+            10M keeps the text skills that stage 2 alone loses)
   caption   (not in `all`) greedy replies of a checkpoint with a projector (--ckpt RUN/step_NNNNN) to the first --n
             valid images of --stage-dir, computed by the spec tern/intref_hybrid.py (numpy: slow; --noimg: blind)
 
@@ -48,6 +53,7 @@ LLaVA-Instruct-150K CC BY 4.0 (generated with GPT-4: OpenAI's terms apply to the
 
 import argparse
 import json
+import os
 import threading
 import time
 import urllib.request
@@ -57,7 +63,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .data import DATA_DIR
+from ternary.corpus import DATA_DIR
 
 ROOT = DATA_DIR / "vlm"
 COCO_ANN = "http://images.cocodataset.org/annotations/annotations_trainval2017.zip"
@@ -373,6 +379,54 @@ def build(a):
     print(f"build: {out}: train {m2['train']}, valid {m2['valid']}", flush=True)
 
 
+def split_docs(ids, *arrs):
+    """Documents (each ending with <|endoftext|> = 0) of a token array and its per-token side arrays."""
+    ends = np.flatnonzero(ids == 0) + 1
+    starts = np.r_[0, ends[:-1]]
+    return [tuple(x[a:b] for x in (ids,) + arrs) for a, b in zip(starts, ends)]
+
+
+def replay(a):
+    from .sft_data import pretrain_docs
+    root = Path(a.root)
+    s2, out = root / "stage2", root / "stage2-mix"
+    rng = np.random.default_rng(a.seed + 7)
+    docs = split_docs(np.fromfile(s2 / "train.bin", np.uint16), np.fromfile(s2 / "train.mask.bin", np.uint8),
+                      np.fromfile(s2 / "train.img.bin", "<i4"))
+    n_img = len(docs)
+    sft = Path(a.replay_sft)
+    sd = split_docs(np.fromfile(sft / "train.bin", np.uint16), np.fromfile(sft / "train.mask.bin", np.uint8))
+    n_chat = 0
+    for i in rng.permutation(len(sd)):
+        if n_chat >= a.replay_chat:
+            break
+        ids, m = sd[i]
+        docs.append((ids, m, np.full(len(ids), -1, np.int32)))
+        n_chat += len(ids)
+    n_pre = 0
+    for d in pretrain_docs(Path(a.replay_bin), a.replay_pretrain, rng):
+        docs.append((d, np.ones(len(d), np.uint8), np.full(len(d), -1, np.int32)))
+        n_pre += len(d)
+    out.mkdir(parents=True, exist_ok=True)
+    order = rng.permutation(len(docs))
+    cat = lambda k: np.concatenate([docs[i][k] for i in order])  # noqa: E731
+    ids, m, r = cat(0), cat(1), cat(2)
+    ids.astype(np.uint16).tofile(out / "train.bin")
+    m.astype(np.uint8).tofile(out / "train.mask.bin")
+    r.astype("<i4").tofile(out / "train.img.bin")
+    for f in ("valid.bin", "valid.mask.bin", "valid.img.bin", "tokenizer.json"):
+        (out / f).write_bytes((s2 / f).read_bytes())
+    for f in ("feats.i8", "feats.unit", "feats.npy"):
+        if (s2 / f).is_symlink() and not (out / f).exists():
+            os.symlink(os.readlink(s2 / f), out / f)
+    meta = json.loads((s2 / "meta.json").read_text())
+    meta.update(train=dict(tokens=len(ids), trained=int(m.sum()), image_tokens=int((r >= 0).sum()), docs=len(docs),
+                           image_docs=n_img, replay_chat_tokens=int(n_chat), replay_pretrain_tokens=int(n_pre)),
+                replay=dict(sft=str(sft), pretrain=str(a.replay_bin), seed=a.seed + 7))
+    (out / "meta.json").write_text(json.dumps(meta, indent=1) + "\n")
+    print(f"replay: {out}: {meta['train']}", flush=True)
+
+
 # ---------------------------------------------------------------- captions from a checkpoint (the spec)
 
 def caption(a):
@@ -434,7 +488,7 @@ STAGES = ("fetch", "encoder", "feats", "build")
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("stage", choices=STAGES + ("all", "caption"))
+    p.add_argument("stage", choices=STAGES + ("all", "caption", "replay"))
     p.add_argument("--root", default=str(ROOT))
     p.add_argument("--images", type=int, default=60000, help="train2017 images (of LLaVA-Instruct's 81479)")
     p.add_argument("--val-images", type=int, default=1000, help="val2017 images (stage 1's valid)")
@@ -445,6 +499,11 @@ def main(argv=None):
     p.add_argument("--shard", type=int, default=2048, help="images per feature shard")
     p.add_argument("--heldout", type=int, default=500, help="train images held out for stage 2's valid")
     p.add_argument("--text-frac", type=float, default=0.1, help="stage 2: fraction of text-only chat tokens")
+    p.add_argument("--replay-chat", dest="replay_chat", type=int, default=10_000_000, help="replay: sft tokens")
+    p.add_argument("--replay-pretrain", dest="replay_pretrain", type=int, default=10_000_000,
+                   help="replay: pretraining tokens")
+    p.add_argument("--replay-sft", dest="replay_sft", default=str(DATA_DIR / "sft-mix"))
+    p.add_argument("--replay-bin", dest="replay_bin", default=str(DATA_DIR / "mix" / "train.bin"))
     p.add_argument("--tokenizer", default=str(DATA_DIR / "mix" / "tokenizer.json"))
     p.add_argument("--ckpt", help="caption: a checkpoint with a projector (RUN/step_NNNNN)")
     p.add_argument("--stage-dir", dest="stage_dir", default="stage1", help="caption: the data dir under --root")
@@ -454,6 +513,8 @@ def main(argv=None):
     a = p.parse_args(argv)
     if a.stage == "caption":
         return caption(a)
+    if a.stage == "replay":
+        return replay(a)
     for s in STAGES if a.stage == "all" else (a.stage,):
         globals()[s](a)
 

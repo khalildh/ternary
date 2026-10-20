@@ -43,58 +43,38 @@ def load_params(d, cfg=None):
     return cfg, par
 
 
-def train_logits(cfg, par, tok, thr=None):
+def train_logits(cfg, par, tok, thr=None, qlevels=0):
     """The training forward's logits (Q16, (T, V)) of one window tok (T tokens); thr: the cube's pair thresholds
-    (NL, F^2) (H.sparse_pairs) or None (dense)."""
+    (NL, F^2) (H.sparse_pairs) or None (dense); qlevels: quantized queries (H.q_quant; 0: none)."""
     T = len(tok)
     c = H.Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, 1, T, cfg.CQ, D0=cfg.D0)
     tr = H.Trainer(c, par)
     tr.thr = thr
+    tr.qlevels = qlevels
     tok = np.asarray(tok, I64)
     return tr.forward(tok, np.zeros(T, I64))["logits"]
 
 
 def rope_tables(tmax, DH, T0, yarn=0):
-    """The RoPE tables (tmax, DH / 2, 2) Q14 of k and of q: yarn = 0 both H.rope_table; yarn = L (the target length)
-    YaRN for a model trained on T0 positions: theta_j = 10000^(-2j / DH), s = L / T0, r_j = T0 / (2 pi / theta_j),
-    g_j = clip((r_j - 1) / 31, 0, 1), theta'_j = (1 - g_j) theta_j / s + g_j theta_j (the high frequencies kept, the
-    low ones interpolated); k: round(cos / sin(p theta'_j) 16384), q: the same angles with magnitude 16384 (0.1 ln s
-    + 1)^2 (the attention temperature, on q only: k is quantized per head vector). In float64 with libm, in this order
-    (examples/hybrid_int_decode.tern rope_tab computes the same floats)."""
-    if yarn <= 0:
-        t = H.rope_table(tmax, DH)
-        return t, t
-    hd = DH // 2
-    s = float(yarn) / float(T0)
-    th = []
-    for j in range(hd):
-        f = math.exp(-float(2 * j) / float(DH) * math.log(10000.0))
-        r = float(T0) / (2.0 * math.pi / f)
-        g = min(max((r - 1.0) / 31.0, 0.0), 1.0)
-        th.append((1.0 - g) * f / s + g * f)
-    u = 0.1 * math.log(s) + 1.0
-    mag = u * u
-    tk = np.zeros((tmax, hd, 2), dtype=I64)
-    tq = np.zeros((tmax, hd, 2), dtype=I64)
-    for p in range(tmax):
-        for j in range(hd):
-            a = float(p) * th[j]
-            c, sn = math.cos(a) * 16384.0, math.sin(a) * 16384.0
-            tk[p, j] = round(c), round(sn)
-            tq[p, j] = round(c * mag), round(sn * mag)
-    return tk, tq
+    """The RoPE tables of k and q (H.rope_tables: plain, or YaRN's for the target length yarn over T0 positions)."""
+    return H.rope_tables(tmax, DH, T0, yarn)
 
 
 class Decoder:
     """R rows (independent sequences, all at the same position) of at most tmax tokens; thr: the cube's pair
     thresholds (NL, F^2) int64 (H.sparse_pairs: pairs below them zeroed before the C product), or None (dense);
-    yarn: 0 (the plain RoPE table, extrapolated past T) or the target length of YaRN's table (rope_tables)."""
+    yarn: 0 (the plain RoPE table, extrapolated past T) or the target length of YaRN's table (rope_tables) for a model
+    trained on yarn_t0 positions (0: cfg.T; a YaRN fine-tune's rope.npy holds [yarn_t0, yarn]);
+    qlevels: quantized queries (docs/integer_hybrid.md "Trit queries"; 0: int32 q, the default): q after RoPE
+    quantized per head vector as K is with KVQ = qlevels (H.q_quant; 4: two trits, 1: ternary), q^ = s_q n_q, and the
+    scores read s_q s_j (n_q . n_j), the same integers as (q^ . k^_j): the training forward with H.q_quant's q."""
 
-    def __init__(self, cfg, par, rows=1, tmax=None, thr=None, yarn=0):
+    def __init__(self, cfg, par, rows=1, tmax=None, thr=None, yarn=0, qlevels=0, yarn_t0=0):
         self.cfg, self.R = cfg, rows
         self.thr = thr
+        self.qlevels = qlevels
         self.tmax = tmax or cfg.T
-        self.table, self.tableq = rope_tables(self.tmax, cfg.DH, cfg.T, yarn)
+        self.table, self.tableq = rope_tables(self.tmax, cfg.DH, yarn_t0 or cfg.T, yarn)
         self.W8 = {n: H.w8(par[n]) for n, _, _ in H.mat_names(cfg)}
         self.e = {n: par[n + ".e"] for n, _, _ in H.mat_names(cfg)}
         self.g = {n: par[n] for n in H.gain_names(cfg)}
@@ -104,46 +84,65 @@ class Decoder:
         self.KS, self.VS = np.zeros(shp[:4], np.int32), np.zeros(shp[:4], np.int32)
         self.pos = 0
 
-    def rope_at(self, x, q=False):
-        """RoPE of rows (R, D) Q12 at the current position (q: the queries' table)."""
-        cfg = self.cfg
-        hd = cfg.DH // 2
-        v = x.reshape(self.R, cfg.H, cfg.DH)
-        tab = self.tableq if q else self.table
-        c, s = tab[self.pos, :, 0], tab[self.pos, :, 1]
-        x1, x2 = v[..., :hd], v[..., hd:]
-        o = np.concatenate([H.rshr(x1 * c - x2 * s, 14), H.rshr(x1 * s + x2 * c, 14)], axis=-1)
-        return H.clampc(o, H.QKV_MAX).reshape(self.R, cfg.D)
-
     def step(self, tok):
         """Feed tok (R ids) at the current position: the logits (R, V) Q16 of the next token."""
-        cfg, D, Hh, DH, t = self.cfg, self.cfg.D, self.cfg.H, self.cfg.DH, self.pos
-        assert t < self.tmax
-        tok = np.asarray(tok, I64).reshape(self.R)
-        x = H.embed(self.W8["E"], self.e["E"], tok)
+        return self.forward_rows(np.asarray(tok, I64).reshape(1, self.R))
+
+    def prefill(self, toks, chunk=128):
+        """Feed the prompt toks (n, R) (row t: the R ids at position pos + t) in chunks of `chunk` positions, every
+        chunk's chunk R rows at once (row t R + r: position pos + t of row r; causal within the chunk and over the
+        cache), writing the cache: the logits (R, V) of the last position, and the cache, equal step's token by
+        token (examples/hybrid_int_decode.tern feed's batched prefill)."""
+        toks = np.asarray(toks, I64).reshape(-1, self.R)
+        lg = None
+        for a in range(0, len(toks), chunk):
+            lg = self.forward_rows(toks[a:a + chunk])
+        return lg
+
+    def scale_levels(self, zh):
+        """The cache's form of quantized head vectors zh (..., DH): levels n (int8) and scales s = max |z^| / L."""
+        s = np.abs(zh).max(axis=-1) // self.cfg.KVQ
+        return zh // np.maximum(s, 1)[..., None], s
+
+    def forward_rows(self, tok):
+        """Positions pos .. pos + C - 1 of the R rows (tok (C, R)) at once: the logits (R, V) of the last one."""
+        cfg, D, Hh, DH, p0 = self.cfg, self.cfg.D, self.cfg.H, self.cfg.DH, self.pos
+        C, Rr = tok.shape
+        assert Rr == self.R and p0 + C <= self.tmax
+        N = C * Rr
+        L = p0 + C
+        x = H.embed(self.W8["E"], self.e["E"], tok.reshape(N))
+        posn = p0 + np.arange(N) // Rr                  # the rows' positions
         for l in range(cfg.NL):
             hq, ha, _ = RT.inorm(x, self.g[f"{l}.ga"], cfg.D0)
             qkv = H.lin(hq, ha, self.W8[f"{l}.qkv"], self.e[f"{l}.qkv"], 20, H.QKV_MAX)
-            q = self.rope_at(qkv[:, :D], q=True)
-            k = H.kv_quant(self.rope_at(qkv[:, D:2 * D]), self.c)
+            q = self.rope_rows(qkv[:, :D], posn, True)
+            k = H.kv_quant(self.rope_rows(qkv[:, D:2 * D], posn, False), self.c)
             v = H.kv_quant(qkv[:, 2 * D:], self.c)
             for z, Tc, Sc in ((k, self.KT, self.KS), (v, self.VT, self.VS)):
-                zh = z.reshape(self.R, Hh, DH)
-                s = np.abs(zh).max(axis=-1) // cfg.KVQ
-                Tc[l, t] = zh // np.maximum(s, 1)[..., None]
-                Sc[l, t] = s
-            # scores of the t + 1 cached keys: (R, H, t + 1)
-            qh = q.reshape(self.R, Hh, DH)
-            kt = self.KT[l, :t + 1].astype(I64)            # (t + 1, R, H, DH)
-            d = np.einsum("rhd,jrhd->rhj", qh, kt) * self.KS[l, :t + 1].astype(I64).transpose(1, 2, 0)
-            S = H.rshr(d * H.isq(DH), 23)
+                n_, s_ = self.scale_levels(z.reshape(C, Rr, Hh, DH))
+                Tc[l, p0:L] = n_
+                Sc[l, p0:L] = s_
+            qh = q.reshape(C, Rr, Hh, DH)
+            kt = self.KT[l, :L].astype(I64)                 # (L, R, H, DH)
+            ks = self.KS[l, :L].astype(I64)                 # (L, R, H)
+            if self.qlevels:
+                # trit queries: q^ = s_q n_q, the scores s_q s_j (n_q . n_j) (|n_q . n_j| <= L KVQ DH)
+                qn, qs = self.scale_levels_q(H.q_quant(q, cfg, self.qlevels).reshape(C, Rr, Hh, DH))
+                d = np.einsum("crhd,jrhd->crhj", qn, kt) * qs[..., None] * ks.transpose(1, 2, 0)[None]
+            else:
+                d = np.einsum("crhd,jrhd->crhj", qh, kt) * ks.transpose(1, 2, 0)[None]
+            # (C, R, H, L): query position p0 + c sees the keys j <= p0 + c
+            mask = np.arange(L)[None, :] <= (p0 + np.arange(C))[:, None]           # (C, L)
+            mask = mask[:, None, None, :]
+            S = np.where(mask, H.rshr(d * H.isq(DH), 23), np.iinfo(I64).min // 4)
             mx = S.max(axis=-1, keepdims=True)
-            e = R.iexp(S - mx)
+            e = np.where(mask, R.iexp(np.where(mask, S - mx, 0)), 0)
             Ss = e.sum(axis=-1, keepdims=True)
             p = ((e << 15) + (Ss >> 1)) // Ss
-            pw = p * self.VS[l, :t + 1].astype(I64).transpose(1, 2, 0)
-            O = np.einsum("rhj,jrhd->rhd", pw, self.VT[l, :t + 1].astype(I64))
-            O = H.clampc(H.rshr(O, 11).reshape(self.R, D), H.I32MAX)
+            pw = p * self.VS[l, :L].astype(I64).transpose(1, 2, 0)[None]
+            O = np.einsum("crhj,jrhd->crhd", pw, self.VT[l, :L].astype(I64))
+            O = H.clampc(H.rshr(O, 11).reshape(N, D), H.I32MAX)
             o8, ao = H.quant(O)
             xm = H.lin(o8, ao, self.W8[f"{l}.o"], self.e[f"{l}.o"], 16, H.I32MAX, res=x)
             mq, ma, _ = RT.inorm(xm, self.g[f"{l}.gm"], cfg.D0)
@@ -151,9 +150,26 @@ class Decoder:
             c8, ac, _ = H.codes(pp, cfg)
             xy, axy = H.pair(c8, ac, cfg)
             x = H.cube(xy, axy, self.W8[f"{l}.C"], self.e[f"{l}.C"], xm, cfg, None if self.thr is None else self.thr[l])
-        fq, fa, _ = RT.inorm(x, self.g["gf"], cfg.D0)
-        self.pos += 1
+        xl = x[N - Rr:]
+        fq, fa, _ = RT.inorm(xl, self.g["gf"], cfg.D0)
+        self.pos = L
         return H.lin(fq, fa, self.W8["E"], self.e["E"], 16, H.I32MAX)
+
+    def scale_levels_q(self, zh):
+        """q^'s levels and scales (C, R, H, DH), (C, R, H): s_q = max |q^| / qlevels (as the cache's)."""
+        s = np.abs(zh).max(axis=-1) // self.qlevels
+        return zh // np.maximum(s, 1)[..., None], s
+
+    def rope_rows(self, x, posn, q=False):
+        """RoPE of rows (N, D) Q12 at their positions posn (N) (q: the queries' table), clamped."""
+        cfg = self.cfg
+        hd = cfg.DH // 2
+        v = x.reshape(len(x), cfg.H, cfg.DH)
+        tab = self.tableq if q else self.table
+        c, s = tab[posn, :, 0][:, None], tab[posn, :, 1][:, None]
+        x1, x2 = v[..., :hd], v[..., hd:]
+        o = np.concatenate([H.rshr(x1 * c - x2 * s, 14), H.rshr(x1 * s + x2 * c, 14)], axis=-1)
+        return H.clampc(o, H.QKV_MAX).reshape(len(x), cfg.D)
 
     def kv_bytes_per_token(self):
         """Cache bytes per token and row as stored here: int8 levels + an int32 scale per head, for k and v."""

@@ -10,7 +10,7 @@ reproduces; this one answers whether the hybrid trains without floats, and how c
 |---|---|
 | the spec (numpy, exact) | `tern/intref_hybrid.py` (formats, ops, `Trainer`; CLI `steps`); the rule: `tern/intref_params.py` (`srm`) |
 | tern: the model, tensor code (CPU path) and the GPU path's host code | `examples/hybrid_int_model.tern` |
-| tern: gpu kernels (GPU path) | `examples/hybrid_int_kernels.tern` (35 kernels; 3 more for decoding) |
+| tern: gpu kernels (GPU path) | `examples/hybrid_int_kernels.tern` (36 kernels; 3 more for decoding) |
 | tern: the rule | `examples/int_params.tern` (`embed16m`, `update_m`) |
 | tern: driver (steps / train, checkpoints, resume) | `examples/hybrid_int_train.tern` |
 | one-step gradient comparison with MLX | `triadic/hybrid_int_compare.py` |
@@ -39,7 +39,10 @@ The attention keeps B·H·T² Q15 probabilities per layer (128 MB per layer at b
 gradients: peak footprint 7-10 GB at batch 4 (10.4 GB over a 2M-token run with 10 checkpoints); batch 8 would add
 ~4 GB. Speed (M4 Pro, shared with other GPU work): 2.1-2.7k tokens/s, ~0.85× the per-token speed at seq 256 with the same
 vocabulary; attention is ~30% of the step (`attn_r`, the backward's int64 sums, is the largest part), the cube's GEMMs
-most of the rest.
+most of the rest. On an idle GPU (codeq 45, fine-tuning on data/sft-mix): 4.2k tokens/s, `freeze=1` 5.8k (4.1k / 5.3k
+before one batch per step and the attention-backward / RoPE kernel changes); the per-kernel profile, how to take it
+(`TERN_GPU_BATCH_PROF=3`) and the remaining opportunities: [gpu_training.md](gpu_training.md) "Profiling the hybrid
+trainer".
 
 ### A base model over many sessions: warmup-stable-decay
 
@@ -133,6 +136,69 @@ the chat read KVQ from the checkpoint's `cfg.npy`, so ternary checkpoints keep w
 `TERN_DEVICE=auto` (the default) or `gpu` runs the step's gpu kernels, one GPU batch per step; `cpu` runs the tensor
 code. Every path computes the same integers.
 
+### Long windows: `attn=recompute`, `rope=yarn`
+
+Windows up to T = 8192 train exactly (N = B·T ≤ 16384; the bounds below: dK̂'s column sums are the one integer that
+needed a change, exact blocks of 1024 queries). Two options make them practical, both off by default (the default
+step is unchanged bit for bit):
+
+- `attn=recompute` (GPU; `attn_chunk=N`, a multiple of 32 up to 1024, default: the largest that keeps the chunk's
+  scratch at 2^25 elements): no T × T tensor is kept between the forward and the backward. The forward runs the
+  attention by chunks of TC query rows (rows r0 .. r0 + TC − 1 against keys ≤ r0 + TC − 1: `attn_s`, `softmax`,
+  `attn_v`, the stored kernels with a row offset) and keeps only each row's maximum m and sum Ss (`softmax` mode 1:
+  16 bytes per row and head per layer). The backward, per chunk: the scores again (`attn_s`), P from the kept m and Ss
+  in one pass (`softmax` mode 2: ((iexp(S − m) << 15) + Ss/2) // Ss, the forward's integers), dP (`attn_s` mode 1),
+  rd and dS' (`dsoft`), the chunk's rows of dQ (`attn_r` mode 1, complete: a row's keys are all in the chunk's
+  columns), and the chunk's parts of dK̂ and dV̂ (`attn_r` modes 2 / 3 with `accm` = 1: hi = sum >> sh and lo = sum &
+  (2^sh − 1) added into int64 buffers), rounded and saturated once by `attn_fin`. The integers are the stored
+  attention's (S is the same expression, P is computed from the same m and Ss, every sum is exact and order-free; the
+  spec's `Trainer(attn="recompute")` and `attn_bwd_recompute`). Cost: one more score pass and one softmax pass per
+  layer. Memory: B·H·TC·T·24 bytes of scratch (S, P, dP, dS' of one chunk; ≤ 805 MB with the default chunk) plus 32·N·D
+  bytes for the dK̂ / dV̂ parts, instead of B·H·T²·4 bytes of P per layer plus B·H·T²·20 of scratch (at d768 B 4 T 1024:
+  2.3 GB → 0.9 GB; at T 4096 B 1 9 GB → 0.9 GB). The CPU path (tensor code) always stores P (same integers).
+- `rope=yarn [yarn=L] [yarn_base=T0]`: YaRN's RoPE tables for the target length L (default: the window `seq`) of a
+  model trained on T0 positions (default: the `from=` checkpoint's window), the decoder's tables bit for bit
+  (`tern/intref_hybrid.py` `rope_tables`, `examples/hybrid_int_model.tern` `rope_for`; [long_context.md](long_context.md)):
+  q's table (the angles with the attention temperature (0.1 ln s + 1)²) rotates q in the forward and dq in the
+  backward (`rope_bwd`'s `tabq`), k's (plain magnitude) k and dk. The run keeps [T0, L] in `RUN/rope.npy`: a resume,
+  `eval` and the decoder (`hybrid_int_gen` reads the checkpoint's or its run's `rope.npy`: YaRN for L over T0 by
+  default, `rope=plain` to override) use the same tables; `rope=plain` on a resume drops it.
+
+`eval STATE seq=T batch=B` evaluates other windows (with `rope=yarn`: YaRN over the checkpoint's window). Tests
+(`tests/test_hybrid_long.py`): the bounds and `rshr_sum` (a column sum past 2^63, exact); `Trainer(attn="recompute")` ==
+stored over 3 steps (every state array; chunks of 16-256 rows, T 40, 100, 1100); `attn_bwd_recompute` == `attn_bwd` on
+random rows (chunks of 1-256); the trainer's YaRN tables == the decoder's; in the interpreter (the kernels' simulation:
+races, divergent barriers, the matrix units' exactness) recompute in 2-4 chunks, YaRN on both paths, T 1100 stored (the
+folds) and recomputed; compiled CPU and GPU == the spec (chunks of 32, auto, T 1100 stored / recomputed / CPU, DH 96 at
+T 2048 with YaRN for 8192 over 1024, YaRN on the CPU); `train` with `from=` + `seq=64 rope=yarn attn=recompute`
+stopped and resumed == not stopped (checkpoints byte for byte), `eval` == the logged val loss, and the decoder on the
+fine-tuned checkpoint (its `rope.npy`) == the reference decoder with `yarn_t0` == the trainer's forward. By hand on
+`runs/mix-d768-l12-v3-decay100m/step_268556`: 2 steps at T 1024 (B 1), stored vs recompute in 4 chunks: all 419
+checkpoint files byte for byte.
+
+Speed and memory (d768 L12 from `runs/mix-d768-l12-v3-decay100m/step_268556`, `from=` with `lr=268435 sched=wsd
+decay=0.2`, 400k tokens on `data/longdoc` (books); M4 Pro, every timed interval with no other GPU job bracketed in
+runs/night.log, the median of the 10-step intervals without a checkpoint; memory: the GC heap's high-water mark
+(`TERN_GC_STATS=1`, every tensor, the GPU's buffers included), the process's own footprint adds ~1-3 GB; val: the first
+65536 tokens of `data/longdoc/valid.bin` in windows of T, at the run's middle and end, and of the base checkpoint
+without training (plain RoPE at 1024, YaRN for T over 1024 past it)):
+
+| T × B | attention, RoPE | tokens/s | heap high-water | val: base → step 49 → step 98 |
+|---|---|---|---|---|
+| 1024 × 4 | stored, plain | 4154 | 6.7 GB | 3.746 → 3.783 → 3.776 |
+| 1024 × 4 | recompute (one chunk of 1024), plain | 3946 (−5 %) | 5.4 GB | the same, bit for bit |
+| 2048 × 2 | recompute, YaRN 2048 | 2917 | 5.5 GB | 3.733 → 3.761 → 3.759 |
+| 4096 × 1 | recompute, YaRN 4096 | 1921 | 5.8 GB | 3.761 → 3.759 → 3.749 |
+| 4096 × 1 | the same with `from_opt=1` (the checkpoint's momentum and normalizers) | 1917 | 5.8 GB | 3.761 → **3.731 → 3.721** |
+| 4096 × 2 | recompute, YaRN 4096 (2 steps) | — | 8.2 GB | — |
+| 8192 × 1 | recompute, YaRN 8192 (49 steps of 8192) | 1132 | 8.5 GB | 3.844 → 3.746 (step 25) → 3.741 |
+
+The stored attention at 4096 × 1 would hold ~9 GB more (P 6.4 GB, scratch 2.7 GB; not run), at 4096 × 4 ~36 GB more.
+Per token the attention grows with T (the causal triangle), the rest of the step does not: 4096 runs at 0.46× the speed
+of 1024, 8192 at 0.27×. A fresh optimizer (`from=` alone) first costs loss (every run's step-49 val is above the
+base's at T ≤ 2048); `from_opt=1` keeps the checkpoint's optimizer state and the loss goes down from the start. At 8192
+YaRN without training costs 0.1 nat at these lengths and 400k tokens recover it.
+
 ## Formats
 
 Notation: Qf = value · 2^f; `rshr(v, s)` = (v + 2^(s−1)) >> s (floor shift, ties up); satc = symmetric saturation to
@@ -169,14 +235,38 @@ Notation: Qf = value · 2^f; `rshr(v, s)` = (v + 2^(s−1)) >> s (floor shift, t
 | clipping | S2 = Σ_mats (ΣG²) >> 24 + Σ_gains (ΣG²) >> 32 (exact, Q8 units of the sum loss), gmul = ⌊N·2^8·2^16/√S2⌋ when S2 > (N·2^8)² | MLX's clip_grad_norm(1.0) of the mean loss |
 
 Bounds (asserted in the spec, `tern/intref_hybrid.Cfg`, with the proofs; the model refuses other shapes; counted where
-saturation is possible): D ≤ 1024, F ≤ 90, T ≤ 1024, N ≤ 2^14, V ≤ 2^15, DH ≤ 128; every product of the step stays below
+saturation is possible): D ≤ 1024, F ≤ 90, T ≤ 8192, N ≤ 2^14, V ≤ 2^15, DH ≤ 128; every product of the step stays below
 2^63 given the clamps above and e < 2^29 (rows of |w| < 16, checked at every update). Every int8 × int8 product sums at
 most 1024 terms per float accumulator on the matrix units (|·| < 2^24, exact) before it is added into int32 accumulators;
 int32 sums are exact for K < 2^17 (the head's dX sums V = 2^15 terms). The cube's int16 pair code runs as two int8 limbs:
-a 2-way K split (hi, lo) into int32 partials combined as 128·hi + lo in int64. The attention's sums over T keys are
-bounded by the rows' probability mass (Σ_j p_j ≤ 2^15 + T/2), so O and dQ do not grow with T; dK̂ (a column sum of dS'·q)
-does: ≤ 2^62 at T = 1024. With Q15 probabilities a uniform row over 1024 keys has p = 32 ± ½ per key: that rounding moves
-O by about the int8 quantization of O that follows.
+a 2-way K split (hi, lo) into int32 partials combined as 128·hi + lo in int64. The attention's bounds that depend on T
+(until 2026-10 `Cfg` stopped at T = 1024; "Long windows" below):
+
+| integer | bound | at T = 1024 | at T = 8192 |
+|---|---|---|---|
+| Σ_j iexp(S_j − m) (the softmax's sum Ss) | 2^30·T | 2^40 | 2^43 |
+| (e << 15) + Ss/2 before the exact division | 2^45 + 2^30·T/2 | < 2^46 | < 2^46 |
+| a row's probability mass Σ_j p_j (rounding: ±½ per key) | 2^15 + T/2 | 2^15.04 | 2^15.17 |
+| O = Σ_j p_j v̂_j (|v̂| ≤ 2^20) | (2^15 + T/2)·2^20 | 2^35.1 | 2^35.2 |
+| rd = Σ_j p_j dP_j (dP satc'd to 2^31) | 2^31·(2^15 + T/2) | 2^46.1 | 2^46.2 |
+| dS = rshr(p (dP − rd), 15), per element | 2^15·2^32.1 / 2^15 | 2^32.1 | 2^32.1 |
+| dQ = Σ_j dS'_ij k̂_j (the row's mass again) | (2^32.1/√DH + T)·2^20 | < 2^53 | < 2^53 |
+| dV̂ = Σ_i p_ij dO_i (a column: no mass bound) | 2^15·2^31·T | 2^56 | 2^59 |
+| **dK̂ = Σ_i dS'_ij q_i** (a column) | 2^52.1·T/√DH | 2^62 (any DH ≥ 2) | **past 2^63 for DH < 19** |
+| attn_r's int32 slices, the 11-bit pieces on the matrix units | per slice of 32 terms (by their values) | any T | any T |
+| the counted clamps (q, k after RoPE; O; dP, dQ, dK̂, dV̂ satc) | count elements | — | — |
+
+dK̂ is the only sum past int64, so it is summed in **exact blocks**: the queries i in blocks of at most 1024 (each
+block's int64 partial P_b < 2^62 at any DH ≥ 2), combined as rshr(Σ_b P_b, 12) = Σ_b (P_b >> 12) + ((Σ_b (P_b & 4095) +
+2048) >> 12) — the true rshr of the sum (`tern/intref_hybrid.py` `rshr_sum`, `colsum_dk`); one block is rshr(P, 12),
+so T ≤ 1024 computes exactly what it did. The GPU's `attn_r` folds its int64 sums into (hi, lo) the same way every 1024
+terms (every mode: a fold never changes a sum that fits), the tensor code sums 1024-row blocks past T = 1024, and the
+recomputed attention adds each query chunk's part (`attn_fin`). No other shift or format changes with T.
+The Q15 probabilities: a uniform row over T keys has p = 2^15/T ± ½ per key (32 at 1024, 8 at 4096, 4 at 8192) and a key
+below 2^-16 rounds to 0, so the rounding moves O by about 2^-15·√(T/12)·|v|: ~0.9 % of a uniform row's |O| (~|v|/√T) at
+1024 (about the int8 quantization of O that follows), ~3.6 % at 4096, ~7 % at 8192. Peaked rows (most heads) lose far
+less, and the decoder computes these same Q15 integers at any length (its YaRN runs hold the trained-range loss to 8192
+positions, below), so the format is kept: a finer probability for long windows would change the decoder's integers too.
 With CQ ≤ 45 the pair code runs in one pass: terms \|xy·C8\| ≤ 2025·127 < 2^18, flushed every 64 terms (< 2^24),
 int32 sums of at most 8192 terms (< 2^31: F² ≤ 8100, d768 F80: 6400; the dC GEMM's K split covers ≤ 8192 tokens). CQ
 enters the bounds through the units: ac ≤ 2^32/CQ, a_xy ≤ 2^40/CQ², so the cube's row factor a'·e < 2^63 needs CQ ≥ 30
@@ -256,13 +346,50 @@ the backward's mean) and in the cube's √D (SQD = isqrt(D0 << 28)): a model who
 width D0 to D (`grow --dmodel`, [grow.md](grow.md)) computes the source's integers. Every path takes it (the spec, the
 tensor code, the gpu kernels `norm_fwd` / `norm_bwd` / `dn_norm`, the decoder); with D0 = D nothing changes.
 
+## Trit queries (measured, not trained)
+
+K and V are already quantized per head vector (KVQ = 4: two balanced trits, −4..4 times round(max/4)); q stays an
+int32 Q12 row. Quantizing q after RoPE the same way, with no training (`scripts/research/tritq.py`, the exact numpy
+forward of bilinear/core.py; runs/mix-d768-l12-v3-decay100m/step_268556; 32 held-out windows of 256 tokens and 6 of
+1024 of data/mix/valid.bin, the recitation passages and capitals / facts of `bilinear/sparsity.py`):
+
+| q | loss @256 | loss @1024 | recite | capitals | facts |
+|---|---:|---:|---:|---:|---:|
+| int32 Q12 (the model) | 2.6761 | 2.8697 | 2.444 | 88.7 | 72.7 |
+| 27 levels (−13..13) | 2.6755 | 2.8701 | 2.449 | 88.7 | 70.5 |
+| **two trits (−4..4)** | **2.6775** | **2.8779** | 2.442 | 86.8 | 72.7 |
+| −2..2 | 2.7137 | 2.9499 | 2.475 | 86.8 | 72.7 |
+| ternary (absmean rule) | 3.1373 | 3.8874 | 2.612 | 81.1 | 65.9 |
+
+Two-trit queries cost 0.002 nats at 256 tokens and 0.008 at 1024 (one capital of 53): with them every attention
+score is a dot product of two vectors of −4..4 (|q·k| ≤ 16·96 per head, an int16 sum) times two per-vector scales,
+and the attention is trit-coded end to end but for the integer softmax. Ternary queries cost 0.46 / 1.02 nats
+untrained (the long-range attention suffers most); a short fine-tune with ternary q (or training with it from the
+start) is the untested next step.
+
+**In the decoder** (`hybrid_int_gen qlevels=L`, `qtrit=1` = `qlevels=4`; `Dec.new_opts(c, P, R, Tmax, gpu, [yarn, L,
+prefill])`; inference only, default 0: the model as trained, unchanged bit for bit): q after RoPE and its clamp is
+quantized per head vector exactly as K is with KVQ = L (`tern/intref_hybrid.py` `q_quant`: L = 1 the absmean rule
+`ternary`, L > 1 `levels`), q̂ = s_q n_q with n_q in −L..L and one scale s_q = max |q̂| / L per head vector, and every
+score is rshr(s_q s_j (n_q · n_j) isq, 23) — the int64 product (q̂ · n_j) s_j isq in another order, so the logits are
+the training forward's with q̂ for q (`Trainer.qlevels`, `train_logits(..., qlevels=L)`), position by position. With
+L = 4 and the two-trit cache |n_q · n_j| ≤ 16 DH (1536 at DH 96). Every path takes it: the CPU's tensor code
+(`q_quant` after `rope_at`), and on the GPU the `pf_*` attention below at every step (the matrix-vector step and the
+GPU step; the cache as words, so the GPU needs DH ≤ 256 and a multiple of 4): `pf_rope` writes n_q and s_q; the
+scores of a prefill chunk run on the matrix units (`pf_scm`: n_q in one exact half piece, where int32 q needs two),
+a step's on the ALUs (`pf_sct`: n_q packed as words of 4 int8, a key word times a query word summed in int32,
+`dotw`). `qk=alu|packed|mma` (tests, timing) picks the kernel; all give the same integers. Speed: "Batched prefill"
+below. Two-trit q makes the prefill's scores ~2x cheaper on the matrix units, but the scores are no longer the
+prefill's bottleneck (the softmax, P·v̂ and the score buffer's traffic are), so the prefill is ~1 % faster; a step
+with trit q runs the 5-dispatch `pf_*` attention instead of `dn_attn` / `attn_split`, so generation is 15-17 % slower.
+
 ## Implementations
 
 **Tensor code (CPU)**: the spec's operations as tern tensor ops (`int8 @ int8` exact products, fused elementwise
 passes, int128 sums for the normalizers), the RMSNorm forward / backward, attention softmax and cross-entropy as in
 `examples/int_tensor.tern`.
 
-**GPU**: 35 gpu kernels; a step is one GPU batch: forward, backward and the whole rule, with no CPU work in between
+**GPU**: 36 gpu kernels; a step is one GPU batch: forward, backward and the whole rule, with no CPU work in between
 (the rows' 128-bit sums of squares, the clipping factor, every row's normalizer with the int128 running mean square
 kept on the GPU as two int64 limbs, the update one threadgroup per row; the host only folds each tensor's step count
 and reads gmul and the clip count after the batch). The driver reads the next batch's windows while the GPU runs the
@@ -272,7 +399,8 @@ step:
   memory as halves, 64 × 64 tiles of 4 simdgroups, K slices of 32, float accumulators flushed into int32 every 1024
   terms; epilogues: raw / K-split partials, the forward rescale (+ residual), the dX rescale.
 - attention: tiled scores and P·v̂ (int64 sums), a row softmax with iexp and exact division, the backward as dP,
-  the softmax backward, and three tiled products (dQ, dK̂, dV̂).
+  the softmax backward, and three tiled products (dQ, dK̂, dV̂); with `attn=recompute` the same kernels by chunks of query
+  rows, the softmax keeping / reading each row's m and Ss, and `attn_fin` rounding dK̂ / dV̂ ("Long windows").
 - norms (one simdgroup per row, `tern/gpu/iops.tern`'s algorithm), RoPE + ternary K / V, codes, the pair code (limbs or one pass),
   the cube's epilogue, cross-entropy (a threadgroup per row), the error quantizers (dX per row; dW per output
   channel in three passes), the dW rescale, column sums, the embedding scatter, the rule (`rowsq`, `rclip`, `rnorm`,
@@ -356,6 +484,7 @@ uv run python -m tern.compiler examples/hybrid_int_gen.tern -o build/hybrid_int_
 ./build/hybrid_int_gen runs/hybrid-int-d192-10m/step_04883 text="Once upon a time" n=100 temp=0.8 topk=40 seed=1 rows=4
 ./build/hybrid_int_gen runs/hybrid-int-d192-10m/step_04883 ids=0,412,9 check=/tmp/c   # decoder vs training forward
 ./build/hybrid_int_gen $CK tokenizer=data/mix/tokenizer.json text="..." tmax=4096 rope=yarn   # long context, YaRN RoPE
+./build/hybrid_int_gen $CK idsfile=win.npy tmax=8192 rope=yarn score=/tmp/s   # log p per position ("Scoring")
 uv run python -m chat --model runs/hybrid-int-d384-10m/step_04883                    # the chat harness (docs/chat.md)
 ```
 
@@ -401,8 +530,8 @@ position also does `dn_attn`'s RoPE, quantization and cache write of it), `dn_as
 S = Σ iexp(s − m)), `dn_apv` (per chunk: p_j s'_j by the exact division and the chunk's Σ (p_j s'_j) n'_j, int64),
 `dn_aout` (the chunks' sum, rshr 11, the counted clamp). Integer sums are order-free, so the logits are `dn_attn`'s
 bit for bit. Up to 1024 positions the step is unchanged (`dn_attn`); the GPU step (33+ rows) with Tmax > 1024 keeps
-the cache as words too and runs `attn_split` at every position. Prompt processing is the same step per token in one
-GPU batch, so it is fast at long T as well. Memory per row: the cache 2 · NL · Tmax · (D + 4H) bytes (d768 L12: 37 KB
+the cache as words too and runs `attn_split` at every position. Prompt processing ran the same step per token in one
+GPU batch (`prefill=0`); now it runs in chunks of rows ("Batched prefill" below). Memory per row: the cache 2 · NL · Tmax · (D + 4H) bytes (d768 L12: 37 KB
 per position, 300 MB at 8192) plus the scores 8 H Tmax bytes.
 
 RoPE past the trained window: the plain table extrapolates; `rope=yarn yarn=L` (default L = `tmax`) uses YaRN's
@@ -418,7 +547,14 @@ reference decoder; the split attention at short contexts (`split=N`, one to thre
 compiled and in the kernels' simulation; YaRN on the CPU, both GPU attentions and the GPU step == the reference, and
 its tables at DH 96 == the expressions it was specified by. By hand on `runs/mix-d768-l12-v3-decay100m/step_268556`:
 the GPU decoder's logits at all 1300 positions of a valid.bin prompt (tmax 1400) == the reference decoder's, and with
-`rope=yarn yarn=4096` at 1100 positions.
+`rope=yarn yarn=4096` at 1100 positions. Batched prefill and quantized queries (`tests/test_hybrid_decode.py`
+`test_trit_queries`, `test_batched_prefill*`): the reference decoder with `qlevels` equals the training forward
+with `q_quant`. Compiled, both of them equal the reference, position by position or as the last logits plus the whole
+cache, on the CPU, in the matrix-vector step and in the GPU step (1, 6, 33 rows), up to 1100 positions with every score
+kernel. They also pass in the interpreter's kernel simulation (races, the matrix units' exactness). By hand on
+step_268556 with `qlevels` 0 and 4: the batched prefill's last logits and whole cache equal the reference's at 300
+and 1300 positions (`qk` packed and mma), and the GPU's step-by-step logits with two-trit q equal the training forward
+with `q_quant` at all 300 positions.
 
 Speed on that checkpoint (one row, greedy, 128 new tokens, `tmax` = prompt + 128; M-series GPU, a shared machine:
 ±10 %); before, contexts past 1024 ran the GPU step, whose output past 1024 positions was garbage ("civil civil ..."):
@@ -433,6 +569,124 @@ Speed on that checkpoint (one row, greedy, 128 new tokens, `tmax` = prompt + 128
 
 (`split=256` runs the split attention from 257 positions: at 880-1008 positions ~5-10 % more tokens/s than `dn_attn`,
 so the crossover could move below 1024.)
+
+YaRN costs nothing per step: its tables are made once in `Dec.new_rope` (on the GPU path only the (Tmax, DH / 2, 2)
+tables, per position views bound to `dn_attn` / `dn_asc` like the plain table's), and the kernels are the same.
+On that checkpoint, an idle GPU, 128 greedy tokens: prompt 1900 (tmax 8192) 3.6 s and 505-509 tok/s for both,
+prompt 8000 18.0-18.1 s and 347-353 tok/s for both. `check=` at 8192 positions runs ~19 s per window for both (plus
+~1 GB of logits written). An earlier measurement of 8 windows that took 249 s (plain) and then 2254 s (YaRN)
+did not reproduce with the same binary and script (21 s per window for each): the GPU was shared at the time.
+
+**Scoring** (`score=PREFIX`): the prompt's tokens fed one by one (L − 1 steps: the last token is only a target, so a
+window of `tmax + 1` tokens fits), and after step t the log-probability of token t + 1 from the integer logits l (Q16)
+of row 0 (`Dec.logprob`): m = max l, lse = ln Σ_j exp((l_j − m) / 65536) in float64 (l_j − m exact, the sum the left
+fold in index order, the platform libm's exp / ln), log p = (l_y − m) / 65536 − lse. Written: `PREFIX.npy` (float64,
+L − 1) and `PREFIX_int.npy` (int64 (L − 1, 2): l_y and m, exact); printed: the sum of log p and the mean NLL. Nothing
+of the V logits leaves the step but these (`check=` writes them all: 1 GB per 8192-token window at V 32768).
+`idsfile=F.npy` (int64, rank 1) takes a long prompt. Tests (`tests/test_hybrid_decode.py` `test_score`,
+`test_score_real`): equal bit for bit to the same formula in numpy (`math.exp`, a sequential sum) on the reference
+decoder's logits (CPU, GPU matrix-vector step, split attention, GPU step, YaRN, the interpreter; a prompt of tmax + 1
+tokens), and on 300 positions of `runs/mix-d768-l12-v3-decay100m/step_268556` (plain and YaRN) on the logits `check=`
+saves. modelbench's `longctx` (docs/modelbench.md) is built on it.
+
+The logits are read back after every step (a GPU batch per step) and the float64 row reduction runs on the CPU: 8000
+positions score in 19.6 s against 18.0 s for the batched prefill (+9 %), plain and YaRN alike. 8 windows of 8192 book
+tokens (`data/mix/text/gutenberg.valid.txt`), plain and YaRN, take 171 s + 168 s, ~21 s per window including
+loading. Mean NLL by position bucket (nats) on those windows: plain RoPE climbs past the trained window T = 1024,
+YaRN (`yarn=8192`) stays flat at the cost of ~0.1 nat inside it:
+
+| positions | 0-256 | 256-512 | 512-1024 | 1024-2048 | 2048-4096 | 4096-6144 | 6144-8192 |
+|---|---|---|---|---|---|---|---|
+| plain | 3.815 | 3.633 | 3.592 | 4.464 | 5.318 | 5.645 | 5.703 |
+| YaRN 8192 | 3.915 | 3.751 | 3.712 | 3.733 | 3.670 | 3.745 | 3.661 |
+
+**Batched prefill** (`prefill=N`, default 128 in `hybrid_int_gen`; `Dec.new_opts(..., [yarn, qlevels, N])`, `Dec.feed`;
+on the GPU whenever the cache is words: the matrix-vector step or Tmax > 1024, else one step per token; `prefill=0`:
+one step per token). The prompt goes in chunks of C ≤ N positions. A chunk's C R rows (row t R + u is position p0 + t of
+row u) go through the trainer's own kernels once: norms, GEMMs over the first C R rows (`HM.glin_rows`,
+`HM.gcube_rows`), codes, pair code. The weights are read once per chunk instead of once per token, and only the last
+position's rows run the head (`pf_copy`, then the decoder's own norm and head). Attention is five `pf_*` dispatches per
+layer (`examples/hybrid_int_kernels.tern` "batched prefill"):
+- `pf_rope` writes the chunk's k̂ / v̂ to the cache, with q (or n_q, s_q) at each row's own position (the full RoPE tables `Dec.tab` / `tabq`).
+- The scores are causal within the chunk and over the cache: `pf_scm` on the matrix units (32 queries × 256 keys per threadgroup), or `pf_sc` / `pf_sct` on the ALUs (8 queries per threadgroup).
+- `pf_sm` computes the softmax's m and S per query.
+- `pf_pv` computes p_j s'_j (exact division) times the key chunk's levels, in int64. A step's single query is split over the threadgroup's threads.
+- `pf_out` sums the chunks, applies rshr 11 and the counted clamp.
+
+Integer sums don't depend on order, so the last logits and the whole cache are the step-by-step decoder's, bit for bit.
+The spec is `Decoder.prefill` / `forward_rows` in `tern/intref_hybrid_decode.py`, which equals `step` token by token.
+Memory: the scores take 8 H R C Tmax bytes (68 MB at d768, C = 128, Tmax 8192; C is halved while they would pass
+512 MB).
+
+Speed on that checkpoint: one row, greedy (`temp=0 topk=0 stop=-1`), 128 new tokens, valid.bin ids from offset
+777777, M4 Pro shared with other runs (±10 %). The generated text of the batched prefill with int32 q equals main's
+in every row below; trit q changes the text, as quantized queries do.
+
+| prompt (tmax) | main: prompt, gen | prefill, int32 q (`qk=alu` / `mma`) | prefill + two-trit q (`packed` / `mma`) |
+|---|---|---|---|
+| 1900 (2028) | 3.6-3.9 s, 403-506 tok/s | 0.43 / 0.39 s, 501-517 tok/s | 0.42 / 0.39-0.41 s, 428-433 tok/s |
+| 3900 (4028) | 7.7 s, 442 tok/s | 1.25 / 1.09 s, 435-441 tok/s | 1.18-1.23 / 1.08-1.13 s, 366-370 tok/s |
+| 8000 (8192) | 18.0 s, 348 tok/s | 4.2 / 3.5-3.7 s, 345 tok/s | 3.9-4.1 / 3.5-3.7 s, 286 tok/s |
+
+So with `qk=mma` (the default) prefill is 9x faster at 1900 tokens, 7x at 3900 and 5x at 8000. Generation with int32 q is
+unchanged (the same step kernels). Past ~4000 positions the prefill's attention dominates (at 8000 tokens ≈ 2.7 of the
+3.5 s), in `pf_sm` / `pf_pv` and the score buffer's traffic more than in the scores. Next: P·v̂ on the matrix units
+(`attn_v`'s 11-bit pieces of p s'), or a fused softmax that doesn't store the scores (both: "Recomputed attention"
+below).
+
+**Recomputed attention** (`attn=recompute`; `Dec.new_opts(..., [yarn, qlevels, N, 1])`; the default of `hybrid_int_gen` since 2026-10-19 (`attn=stored`: the
+kernels above). The batched prefill's chunks of 8 positions or more never store the scores: after `pf_rope`, three
+passes over the keys each recompute S = rshr((n_q · n_j) s_q s_j isq, 23) on the matrix units (`pf_qk`, `pf_scm`'s
+tiles of 32 queries × 32 keys, threadgroups per key chunk of 256 × query block of 32 × row and head; in `pf_rcs` the
+block's q pieces stay in threadgroup memory for DH ≤ 128, and every tile's matrix sums are flushed once, DH ≤ 256
+terms of |piece| ≤ 2048 times |level| ≤ 13 staying below 2^24):
+- `pf_rcs` mode 0: each query's maximum over the chunk into MB;
+- `pf_rcs` mode 1: m = the maximum over MB's chunks, the chunk's Σ iexp(S − m) into SC;
+- `pf_rcv`: Ss = the sum over SC's chunks, p_j s'_j = ((iexp(S_j − m) << 15) + (Ss >> 1)) // Ss · s'_j for the tile
+  into threadgroup memory (p as int32, the exact quotient from a float reciprocal of Ss, corrected), then P·v̂ on the
+  matrix units (`attn_v`'s scheme with float32 operands: p s' in the w-bit pieces its largest value needs, w = 19 −
+  bitlen(KVQ), 16 at KVQ 4, so that 32 terms times the levels n'_j, the other operand, stay ≤ 2^24; one 8 × 8
+  accumulator per block of 8 elements, flushed into int64 per piece) into the chunk's partial sums PART (int64);
+- `pf_out` as before (the chunks' sum, rshr 11, the counted clamp).
+
+Exactness: m is a maximum and Ss and Σ (p_j s'_j) n'_j are sums of integers, all independent of the order and of the
+grouping into chunks, and each pass computes the same S_j (the same integer expression), so the logits and the cache
+are the stored kernels' (and the step-by-step decoder's) bit for bit. The spec is `tern/intref_hybrid.py`
+`attend_3pass` (the three passes over blocks of keys), equal to `probs` / `attend` (`tests/test_attn_recompute.py`:
+random rows of any block size, int32 and quantized q, and every layer of a forward of step_268556 over 300 valid.bin
+tokens). Compiled (`tests/test_hybrid_decode.py` `test_recomputed_prefill`): the last logits and the whole cache ==
+the reference decoder's for 40-1100 positions, 1 / 6 / 33 rows, int32 q and qlevels 1 / 4, chunks below 8 positions
+(the stored kernels) mixed in, past the split threshold, and pf_rcv's elements in blocks (`rcw=8`); in the
+interpreter's simulation (races, the matrix units' exactness) up to two key chunks. By hand on step_268556: the
+dump (last logits and all 12 layers' cache) of `attn=recompute` == `attn=stored` at 300 and 1300 positions, int32 q
+and two-trit q. Memory: no score buffer (8 H R C Tmax bytes: 68 MB at C = 128, Tmax 8192), SC (8 H R C Tmax / 256).
+
+Speed on step_268556 (as the table above: one row, greedy, 128 new tokens, valid.bin from 777777, prompt time,
+three runs each, every run with no other GPU job logged; the generated text is the same for both, and generation
+uses the step kernels, unchanged):
+
+| prompt (tmax) | int32 q: stored | recompute | two-trit q: stored | recompute |
+|---|---|---|---|---|
+| 1900 (2028) | 410 ms | 402-410 ms | 403-412 ms | 393-394 ms |
+| 3900 (4028) | 1146-1150 ms | 1102-1119 ms | 1149-1170 ms | 1039-1050 ms |
+| 8000 (8192) | 3732-3765 ms | 3457-3465 ms (−8 %) | 3684-3708 ms | 3187-3195 ms (−14 %) |
+
+Where the time goes at 8000 tokens (the attention dispatches skipped as a measurement: everything else ≈ 0.98 s):
+the stored attention ≈ 2.75 s, of which `pf_pv` (int64 P·v̂ on the ALUs) ≈ 2.2 s; the recomputed ≈ 2.5 s (int32 q) /
+2.2 s (two-trit q): each score pass (`pf_rcs`) ≈ 0.4 s, `pf_rcv` ≈ 1.6 s (its P·v̂ products were ≈ 1.3 s with
+11-bit half pieces and 16 accumulators per thread; one accumulator and float32 pieces took ≈ 0.5 s off). Trit q halves the score passes' matrix work
+(one half piece instead of two), so the recomputation gains most with it. The score buffer's traffic itself was not
+the bottleneck (writing and reading 8 bytes per score is ~0.3 s at 8000 tokens); the gain is P·v̂ on the matrix
+units, paid for by two more score passes. Not done: larger tiles per simdgroup (the score passes run at ~25 % of the
+matrix units' rate: 4 loads per 4-8 products), which would make the recomputation clearly cheaper than storing.
+
+Decode past 1024 positions (`attn_split`) keeps its stored scores: a step's scores are 8 bytes per head and position
+(4 MB per layer at 8192 positions, ~2 % of a step), while recomputing them means reading the cache's keys (DH bytes
+per head and position, 12x the scores) twice more per layer, so the split step would get slower.
+
+Training: the stored attention keeps per layer P (int32, B H T T) and shares S (int64), DPS (int32) and DS (int64) of
+B H T T across layers (at d768 B 4 T 1024: 1.6 GB of P plus 0.67 GB); the trainer's `attn=recompute` keeps only each
+row's m and Ss and recomputes the probabilities in the backward by chunks of query rows ("Long windows" above).
 
 **KV cache per token** (all 4 layers, one sequence; the 10M checkpoints are KVQ 1; with KVQ 4 the int8 storage is
 the same and packed levels take 4 bits):

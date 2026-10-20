@@ -29,6 +29,7 @@ import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
+from ternary.paths import RUNS  # noqa: E402
 from evo.ternary_evo import LF, accuracy, cosine, forward_backward, init_trits, load_mnist  # noqa: E402
 
 GAMMA_RANGE = (1e-3, 1e-1)
@@ -124,9 +125,9 @@ def main():
     res = dict(mode=args.mode, dataset=args.dataset, seed=args.seed, split=args.split, final=final,
                gamma=members[best].gamma, tau=members[best].tau, history=members[best].history,
                steps_per_member=S, pop=N, rounds=R, seconds=round(time.time() - t_start, 1), trace=trace)
-    os.makedirs(os.path.join(ROOT, "runs", "evo"), exist_ok=True)
+    os.makedirs(os.path.join(RUNS, "evo"), exist_ok=True)
     name = f"pbt_{args.mode}{args.tag}_{args.dataset}_{args.split}_s{args.seed}.json"
-    with open(os.path.join(ROOT, "runs", "evo", name), "w") as f:
+    with open(os.path.join(RUNS, "evo", name), "w") as f:
         json.dump(res, f, default=str)
     print(f"FINAL {args.mode}{args.tag} {args.split}={final:.4f} gamma={members[best].gamma:.3g} "
           f"tau={members[best].tau:.3g} {res['seconds']}s -> {name}")

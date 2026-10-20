@@ -170,13 +170,20 @@ static id<MTLComputePipelineState> pipeline(id<MTLLibrary> lib, const char *name
     return p;
 }
 
+// TERN_NO_GPU=1: act as if there were no Metal device (every GPU path takes its CPU fallback), so test runs leave
+// the GPU to other jobs (tests/conftest.py). Also read by tern/rt_gpu_lang.m.
+int rt_no_gpu(void) {
+    const char *e = getenv("TERN_NO_GPU");
+    return e && !strcmp(e, "1");
+}
+
 static int metal_ready(void) {
     if (metal_state) return metal_state > 0;
     @autoreleasepool {
         int64_t t0 = now_ns();
         metal_log = getenv("TERN_METAL_LOG") && *getenv("TERN_METAL_LOG") == '1';
         page_size = (size_t)getpagesize();
-        device = MTLCreateSystemDefaultDevice();
+        device = rt_no_gpu() ? nil : MTLCreateSystemDefaultDevice();
         if (!device) {
             metal_state = -1;
             return 0;
@@ -444,7 +451,7 @@ id<MTLBuffer> rt_metal_view(const void *p, size_t n, NSUInteger *off) { return v
 
 // for tern/rt_gpu_lang.m (the same system device): a heap window holding [p, p + n), or NULL
 void *rt_metal_heap_view(const void *p, size_t n, size_t *off) {
-    if (!device && metal_state >= 0) device = MTLCreateSystemDefaultDevice();  // no kernel libraries needed
+    if (!device && metal_state >= 0 && !rt_no_gpu()) device = MTLCreateSystemDefaultDevice();  // no kernel libraries needed
     if (!device) return NULL;
     NSUInteger o = 0;
     id<MTLBuffer> b = heap_view(p, n, &o);

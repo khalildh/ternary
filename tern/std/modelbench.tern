@@ -25,6 +25,9 @@
 #                output token and its p50 / p90 / p99, step time at the start and end of a context
 #   memory       parameters, weight storage bits, inference state at several context lengths
 #   consistency  score twice (bit-identical?), decoder vs score, a fingerprint of the logits
+#   longctx      (opt-in: --only ...,longctx) loss by position bucket on long windows of book text at several context
+#                lengths and adapter-defined modes (e.g. RoPE variants: set_long_score), the last bucket minus the
+#                first 1024 positions
 #
 # Every run appends one JSON line (--out) with the metrics, the per-sequence losses (for paired comparisons,
 # examples/modelbench_compare.tern) and a hash of the evaluation tokens: results are comparable only when the
@@ -34,7 +37,9 @@ import json
 import bpe
 
 let VERSION = "modelbench/2"
-let BENCHES = ["lm", "induction", "recall", "needle", "tasks", "kl", "speed", "memory", "consistency"]
+let BENCHES = ["lm", "induction", "recall", "needle", "tasks", "kl", "speed", "memory", "consistency", "longctx"]
+# what runs without --only: every benchmark but longctx (opt-in: minutes per window length on long contexts)
+let DEFAULT_BENCHES = ["lm", "induction", "recall", "needle", "tasks", "kl", "speed", "memory", "consistency"]
 let LN2 = 0.6931471805599453
 
 type Decoder = { reset: fn() -> unit, step: fn(int) -> tensor[float32, 1] }
@@ -60,7 +65,7 @@ fn _usage() -> str {
 }
 
 fn config(argv: list[str]) -> Config {
-    let c = Config { model: "", name: "", data: "data/valid.bin", seqs: 64, len: 256, out: "", only: BENCHES, seed: 1,
+    let c = Config { model: "", name: "", data: "data/valid.bin", seqs: 64, len: 256, out: "", only: DEFAULT_BENCHES, seed: 1,
                      reps: 3, tok_lo: 1, commit: env("MODELBENCH_COMMIT"), tokenizer: "data/tokenizer.json", tasks: [],
                      kl_ref: "", save_logprobs: "", opts: [] }
     let opts = []
@@ -940,6 +945,95 @@ fn bench_speed(M: Model, c: Config, D: Data) -> BenchResult {
     return r
 }
 
+# ------------------------------------------------------------------ longctx: loss by position on long windows
+
+# The adapter's long-context scorer (set_long_score): f(tokens, mode, T) -> the log-probabilities (float64, n - 1) of
+# tokens[1..n] given the ones before, under the adapter's named mode (e.g. a RoPE variant) for a context of T
+# positions. Without one, longctx scores with M.score (mode "score") up to the model's max_len.
+let _LONG: list[fn(tensor[int64, 1], str, int) -> tensor[float64, 1]] = []
+fn set_long_score(f: fn(tensor[int64, 1], str, int) -> tensor[float64, 1]) { push(_LONG, f) }
+
+# the position buckets of longctx: [lo, hi) for consecutive entries below T (the last ends at T)
+let _LONG_EDGES = [0, 256, 512, 1024, 2048, 4096, 6144, 8192, 12288, 16384, 24576, 32768, 49152, 65536]
+
+fn _long_lp(M: Model, tok: tensor[int64, 1], mode: str, T) -> tensor[float64, 1] {
+    if len(_LONG) > 0 { return _LONG[0](tok, mode, T) }
+    let n = len(tok) - 1
+    let lg = M.score(contiguous(tok[0..n]))
+    _check_logits(M, lg, n)
+    let out = zeros("float64", [n])
+    for t in 0..n { out[t] = -token_stats(lg[t], tok[t + 1]).nll }
+    return out
+}
+
+# --longctx-seqs K windows of T + 1 tokens of --longctx-data (uint16 .bin; default the --data file) at random offsets
+# (seeded; the same offsets for every T and mode: window T is the first T + 1 tokens of the longest), for T in
+# --longctx-lens and each mode of --longctx-modes: the mean NLL per bucket, overall, and the last bucket's minus
+# the first 1024 positions' (delta: > 0 when the loss rises past the start)
+fn bench_longctx(M: Model, c: Config) -> BenchResult {
+    let r = _new()
+    let path = opt(c, "longctx-data", c.data)
+    let K = parse_int(opt(c, "longctx-seqs", "4"))
+    let lens = []
+    for s in split(opt(c, "longctx-lens", "2048,4096,8192"), ",") { push(lens, parse_int(trim(s))) }
+    let modes = split(opt(c, "longctx-modes", "score"), ",")
+    if len(_LONG) == 0 { modes = ["score"] }
+    let Tmax = 0
+    for T in lens { Tmax = max(Tmax, T) }
+    let n = u16_len(path)
+    if n < Tmax + 2 { panic(format("modelbench: longctx needs {} tokens, {} has {}", Tmax + 1, path, n)) }
+    rand_seed(c.seed * 1000 + 29)
+    let offs = []
+    let h = 0
+    for _ in 0..K {
+        let off = rand_int(0, n - Tmax - 2)
+        push(offs, off)
+        h = hash_ints(load_u16(path, off, Tmax + 1), h)
+    }
+    for mode in modes {
+        for T in lens {
+            if len(_LONG) == 0 & M.max_len > 0 & T > M.max_len { continue }
+            let nb = 0
+            while nb + 1 < len(_LONG_EDGES) & _LONG_EDGES[nb] < T { nb = nb + 1 }
+            let bsum = floats_zeros(nb)
+            let per = []
+            let t0 = clock_ns()
+            for off in offs {
+                let lp = _long_lp(M, tensor_of(load_u16(path, off, T + 1)), mode, T)
+                let s = 0.0
+                for b in 0..nb {
+                    let hi = min(_LONG_EDGES[b + 1], T)
+                    let sb = -tsum(lp[_LONG_EDGES[b]..hi])
+                    bsum[b] = bsum[b] + sb
+                    s = s + sb
+                }
+                push(per, s / float(T))
+            }
+            let key = format("longctx.{}.{}", mode, T)
+            let first = 0.0
+            let nfirst = 0
+            for b in 0..nb {
+                let hi = min(_LONG_EDGES[b + 1], T)
+                let v = bsum[b] / float(K * (hi - _LONG_EDGES[b]))
+                _put(r, format("{}.nll@{}-{}", key, _LONG_EDGES[b], hi), v)
+                if hi <= 1024 {
+                    first = first + bsum[b]
+                    nfirst = nfirst + K * (hi - _LONG_EDGES[b])
+                }
+                if b == nb - 1 & nfirst > 0 { _put(r, key + ".delta", v - first / float(nfirst)) }
+            }
+            _put(r, key + ".nll", _mean(per))
+            _put(r, key + ".nll_se", _se(per))
+            _put(r, key + ".secs_per_window", _secs(t0) / float(K))
+            _put(r, key + ".hash", float(h))       # the windows' tokens: the compare tool pairs only equal hashes
+            push(r.series, (key + ".nll", per))
+        }
+    }
+    for i in 0..K { _put(r, format("longctx.offset.{}", i), float(offs[i])) }   # the windows' first tokens in the file
+    _put(r, "longctx.seqs", float(K))
+    return r
+}
+
 # ------------------------------------------------------------------ memory
 
 fn bench_memory(M: Model, c: Config) -> BenchResult {
@@ -1044,6 +1138,8 @@ fn run(M: Model, c: Config) {
             res = bench_speed(M, c, D)
         } else if b == "memory" {
             res = bench_memory(M, c)
+        } else if b == "longctx" {
+            res = bench_longctx(M, c)
         } else {
             res = bench_consistency(M, c, D)
         }

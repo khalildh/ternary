@@ -70,7 +70,7 @@ def test_check_strict():
 def test_tern_reward_is_check_strict(tmp_path):
     """grpo.tern's reward on the reply's tokens (bytes, cut at "\\nUser:" as the harness does) equals check_strict on
     the decoded text, over hand-written and randomly perturbed replies."""
-    from chat.prompts import Tokenizer
+    from ternary.tokens import Tokenizer
     from phase0.babi_rl import reply_text
     tok = Tokenizer(TOKENIZER)
     answers = ["kitchen", "apple, football", "yes", "north, west"]
@@ -115,7 +115,7 @@ def test_step_score():
 def test_tern_step_score_is_step_score(tmp_path, exe):
     """grpo.tern's step counts (on the reply's bytes, cut at "\nUser:") equal phase0.babi.step_score on the decoded
     text, over hand-written and randomly assembled replies, interpreted and compiled."""
-    from chat.prompts import Tokenizer
+    from ternary.tokens import Tokenizer
     from phase0.babi_rl import reply_text
     tok = Tokenizer(TOKENIZER)
     facts = [["Mia went to the kitchen.", "Mia took the apple."], ["Omar is in the park."], []]
@@ -155,7 +155,7 @@ def attn_dir(tmp, prompts, seq_len=64):
     d = tmp / "d"
     d.mkdir()
     write_model(d, run_dir, 4, seq_len)
-    from chat.prompts import Tokenizer
+    from ternary.tokens import Tokenizer
     write_questions(d, prompts, ["x"] * len(prompts), [1] * len(prompts))
     write_vocab(d, Tokenizer(TOKENIZER))
     return run_dir, d

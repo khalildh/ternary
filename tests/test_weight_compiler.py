@@ -4,15 +4,14 @@ Every compiler must compute exactly W x: exhaustively on tiny matrices (every in
 
 import subprocess
 import sys
-from pathlib import Path
 
 import numpy as np
 import pytest
 
 from tern import wcomp as wc
 from tern.diagnostics import check_source
+from ternary.paths import ROOT
 
-ROOT = Path(__file__).resolve().parent.parent
 HAVE_CC = wc._cc() is not None
 IMPLS = ["py", "c"] if HAVE_CC else ["py"]
 
