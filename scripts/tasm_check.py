@@ -418,11 +418,15 @@ def tern_asm(path):
     return r.stdout if r.returncode == 0 else None
 
 
-def link_run(obj, tmp, name):
-    """Link obj with the C runtime as compiler.build does; run it; (exit status, output)."""
+def link_run(obj, tmp, name, asm=""):
+    """Link obj with the C runtime (and the fused kernels of its assembly) as compiler.build does; run it;
+    (exit status, output)."""
     from tern import compiler, target
     exe = Path(tmp) / name
     objs = [str(compiler.runtime_object(rt)) for rt in compiler.RUNTIMES]
+    kernels = compiler.fzk_object(asm)
+    if kernels is not None:
+        objs.append(str(kernels))
     subprocess.run(target.cc(*compiler.CFLAGS, "-o", str(exe), str(obj), *objs,
                              *(a for f in compiler.FRAMEWORKS for a in ("-framework", f)), *target.LINK_FLAGS),
                    check=True, capture_output=True)
@@ -466,11 +470,12 @@ def check_corpus(files, tasm, minos, run=False):
             if run and f.suffix == ".tern":
                 (Path(tmp) / "t.o").write_bytes(t)
                 (Path(tmp) / "c.o").write_bytes(c)
-                rt = link_run(Path(tmp) / "t.o", tmp, "prog_t")
-                rc = link_run(Path(tmp) / "c.o", tmp, "prog_c")
+                asm = s.read_text()
+                rt = link_run(Path(tmp) / "t.o", tmp, "prog_t", asm)
+                rc = link_run(Path(tmp) / "c.o", tmp, "prog_c", asm)
                 ran += 1
                 if rt != rc:
-                    if link_run(Path(tmp) / "c.o", tmp, "prog_c") != rc:
+                    if link_run(Path(tmp) / "c.o", tmp, "prog_c", asm) != rc:
                         varies += 1  # clang's executable doesn't repeat itself either (timings, threads)
                     else:
                         differ += 1

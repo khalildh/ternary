@@ -214,14 +214,29 @@ def test_errors(tmp_path, tasm, minos):
         assert t is None and terr.startswith("ERROR ") and ":4: " in terr, (line, terr)
 
 
+def test_shifted_immediates(tmp_path, tasm, minos):
+    """Frames over 4095 bytes: `sub dst, src, #hi, lsl #12` then `sub dst, dst, #lo` (the sh bit), and the same
+    immediates written as plain multiples of 4096."""
+    lines = ["sub sp, sp, #1, lsl #12", "sub sp, sp, #336", "sub x9, x29, #1, lsl #12", "sub x9, x9, #8",
+             "add sp, sp, #4095, lsl #12", "add x0, sp, #0, lsl #12", "subs x1, x2, #7, lsl #12", "cmp x3, #2, lsl #12",
+             "cmn x3, #4, lsl #12", "add x4, x5, #8192", "sub w6, w7, #3, lsl #12"]
+    t = same(".text\n_main:\n" + "".join(f"    {ln}\n" for ln in lines), tmp_path, tasm, minos)
+    words = macho_cmp.parse(t)["sections"][0]["data"]
+    assert int.from_bytes(words[0:4], "little") == 0xD14007FF  # sub sp, sp, #1, lsl #12
+
+
 def test_program(tmp_path, tasm, minos):
     """A whole program: compiler.py's assembly assembled by both, the same object; linked with the runtime, it
     runs and prints what the interpreter prints."""
-    path = ROOT / "tests" / "tc_corpus" / "strings.tern"
+    for path in (ROOT / "tests" / "tc_corpus" / "strings.tern", ROOT / "tests" / "tc_corpus" / "big_frame.tern"):
+        run_program(path, tmp_path, tasm, minos)
+
+
+def run_program(path, tmp_path, tasm, minos):
     text = tasm_check.tern_asm(path)
     t = same(text, tmp_path, tasm, minos)
     (tmp_path / "p.o").write_bytes(t)
-    code, out = tasm_check.link_run(tmp_path / "p.o", tmp_path, "p")
+    code, out = tasm_check.link_run(tmp_path / "p.o", tmp_path, "p", text)
     want = subprocess.run([sys.executable, "-m", "tern", str(path)], capture_output=True, text=True, cwd=ROOT,
                           env={**os.environ, "TERN_NO_GPU": "1"})
     assert code == 0 and out == want.stdout + want.stderr
