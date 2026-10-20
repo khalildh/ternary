@@ -141,7 +141,7 @@ def main():
                        w8_changed=int(sum((M.H.w8(par[f"{l}.C"]) != M.H.w8(ctx.base.par[f"{l}.C"])).sum()
                                           for l in layers)),
                        e_growth=float(max((par[f"{l}.C.e"] / ctx.base.par[f"{l}.C.e"]).max() for l in layers)))
-            row.update({x: r[x] for x in r if x.endswith(("_true", "_true0", "_kl"))})
+            row.update({x: r[x] for x in r if x.endswith(("_true", "_true0", "_kl", "_dlogp", "_pref", "_pref0"))})
             if not a.no_heldout:
                 dst = Path(a.out) / a.config / ctx.ckpt.name
                 M.save_checkpoint(ctx.ckpt, dst, par, layers)

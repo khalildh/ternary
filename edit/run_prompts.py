@@ -54,7 +54,7 @@ def main():
                 ctx = E.Context(a.ckpt, chat=a.chat)
             r, _ = E.run(ctx, facts, c, out="runs/fact-edit/tmp-prompts", heldout=not a.no_heldout, log=lambda s: None)
         row = dict(ckpt=a.ckpt, name=m, k=k, config=c, **{x: r[x] for x in r if x in KEEP or x.endswith(
-            ("_true", "_true0", "_kl"))})
+            ("_true", "_true0", "_kl", "_dlogp", "_pref", "_pref0"))})
         print(json.dumps(row))
         with open(a.log, "a") as f:
             f.write(json.dumps(row) + "\n")
