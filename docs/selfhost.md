@@ -388,7 +388,7 @@ build/ternc [--snippets] [-v] [files...]`: the compiled tc from source against `
   the tensor, model, attention, hybrid and training programs (`attn_model`, `hybrid_int_train`,
   `train_int_tensor`, `int_tensor_trainer`, `grpo`, ...), their native fused kernels and their Metal kernels,
   and the `equations` examples.
-- the ```tern blocks of `docs/LANGUAGE.md` (150): 103 the same, 47 the same error (one a false theorem),
+- the ```tern blocks of `docs/LANGUAGE.md` (150): 102 the same, 48 the same error (one a false theorem),
   none differ.
 - the programs embedded in `tests/*.py` that mention tensors, fused blocks or gpu kernels (441, `--snippets`):
   263 the same, 177 the same error, none differ; 1 crashes compiler.py.
