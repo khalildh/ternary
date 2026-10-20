@@ -83,7 +83,7 @@ def counts(seq, part, V):
         k2, k1 = (int(seq[t - 2]), int(seq[t - 1])), int(seq[t - 1])
         c = c2[k2] if sum(c2[k2].values()) >= 2 else c1[k1]
         mc = [w for w, _ in c.most_common(2) if w != V - 1]
-        hit[t] = bool(mc) and mc[0] == seq[t]
+        hit[t] = (mc[0] if mc else 0) == seq[t]                         # nothing known: word 0, the most frequent
         c1[k1][int(seq[t])] += 1
         c2[k2][int(seq[t])] += 1
     return hit
