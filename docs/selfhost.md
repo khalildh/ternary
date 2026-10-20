@@ -302,8 +302,10 @@ repository, to `.`. In the interpreter: `uv run python -m tern tern/tc/main.tern
 
 Errors are the `TernError`'s text, `file:line:col: message` (`line:col: message` in the main file, which
 `load_program` parses without a name); tc prints them as `ERROR <text>` with exit status 1, like its own.
-Paths are spelled as pathlib does (`str(Path(p))`); `Path.resolve()` is done lexically (no symbolic links are
-followed: tern has no `realpath`), which matters only when one module is reached through two linked paths. The
+Paths are spelled as pathlib does (`str(Path(p))`), and `Path.resolve()` follows symbolic links as Python's
+does (`tern/tc/paths.tern`, shared with gen.tern's `.file` names: the C library's `realpath` through `extern`, for
+the part of the path that exists; an `extern` declaration rather than a new builtin, so the interpreter, compiler.py
+and tc all call the same libc function with no new runtime code). The
 facts the linker takes from the Python implementation (every builtin's name; the builtins that are function
 values and their wrapper's arity; the std bindings; the ground and container type names, C types, tensor
 dtypes) are in `tern/tc/fronttab.tern`, generated from it by `scripts/gen_tfront_tables.py` (`--check`: up to
@@ -384,9 +386,9 @@ build/ternc [--snippets] [-v] [files...]`: the compiled tc from source against `
 
 - `tests/tc_corpus`: 31 programs (`tensors.tern`, `fused.tern`, `gpu_kernels.tern` among them) and 105
   programs with type errors (tensor rules, gpu kernel checks, launch), all the same (the test).
-- examples (246 `examples/**/*.tern`): 234 the same assembly, 2 the same error; 10 differ only in a `.file`
-  name: `examples/wire/*` import `trit_update.tern` through a symbolic link, which Python's `Path.resolve()`
-  follows and the front end in tern does not (it resolves lexically: "The front end in tern"). This includes
+- examples (246 `examples/**/*.tern`): 244 the same assembly, 2 the same error, none differ (the 11 programs
+  that reach `examples/trit_update.tern` through the symbolic link `examples/wire/trit_update.tern` differed in a
+  `.file` name or the DWARF directory until tc's paths followed links as `Path.resolve()` does). This includes
   the tensor, model, attention, hybrid and training programs (`attn_model`, `hybrid_int_train`,
   `train_int_tensor`, `int_tensor_trainer`, `grpo`, ...), their native fused kernels and their Metal kernels,
   and the `equations` examples.

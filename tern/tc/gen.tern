@@ -5,6 +5,7 @@
 # positions of runtime-error sites all come from that order.
 
 import ast
+import paths
 import types
 import check
 import ranges
@@ -762,8 +763,8 @@ fn debug_files() {
         let path = main_path[0]
         if name != "" {
             path = name
-            if name[0] != 47 { path = main_cwd[0] + "/" + name }  # relative: resolved against the cwd
         }
+        if path != "" { path = paths.resolve(path, main_cwd[0]) }  # Path(path).resolve(): links followed
         push(out, format(".file {} {}", no, asm_string(path)))
     }
     return out
@@ -774,9 +775,10 @@ fn basename(p) {
     return parts[len(parts) - 1]
 }
 
-fn dirname(p) {
-    let parts = split(p, "/")
-    return join(parts[0..len(parts) - 1], "/")
+# the compile unit's directory: Path(path).resolve().parent, links followed (the cwd without a path)
+fn comp_dir() {
+    if main_path[0] == "" { return main_cwd[0] }
+    return paths.parent(paths.resolve(main_path[0], main_cwd[0]))
 }
 
 fn debug_info() {
@@ -795,7 +797,7 @@ fn debug_info() {
         "    .byte 1", "    .asciz \"tern\"", "    .short 0x0c",
         "    .asciz " + asm_string(basename(main_path[0])),
         ".set Ldebug_line_off, Lline_table_start-Ldebug_line", "    .long Ldebug_line_off",
-        "    .asciz " + asm_string(dirname(main_path[0])),
+        "    .asciz " + asm_string(comp_dir()),
         "    .quad Ltext_start", ".set Ldebug_text_len, Ltext_end-Ltext_start", "    .long Ldebug_text_len"]
     for k in 0..len(func_ranges) {
         let sym = func_ranges[k]
