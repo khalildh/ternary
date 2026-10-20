@@ -19,7 +19,8 @@ from pathlib import Path
 from ternary.paths import RUNS
 
 from .engine import open_backend, run_tokenizer
-from .prompts import ROOT, Tokenizer
+from ternary.paths import ROOT
+from ternary.tokens import Tokenizer
 from .server import Chat, model_name, serve
 
 

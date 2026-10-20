@@ -169,7 +169,7 @@ def evaluate(run, n=40, seed=12345, show=2):
     """Greedy final-answer accuracy per family of a train_memory run (chat MLX backend), on fresh problems; recorded
     in RUN/evals.jsonl (suite stepwise, chat/evals.py)."""
     from chat.engine import MLXRunBackend
-    from chat.prompts import CHAT_STOPS, Tokenizer, render
+    from ternary.tokens import CHAT_STOPS, Tokenizer, render
     from chat.sampling import Params
     from phase0.data import DATA_DIR
     tok = Tokenizer(DATA_DIR / "tokenizer.json")

@@ -12,7 +12,7 @@ import pytest
 
 from chat import patching as P
 from chat.engine import HybridRefBackend, RefBackend
-from chat.prompts import BOS
+from ternary.tokens import BOS
 from chat.server import Chat, serve
 from test_chat import post, tiny_tokenizer
 from test_hybrid_decode import ckpt  # noqa: F401 - the hybrid checkpoints (a fixture)

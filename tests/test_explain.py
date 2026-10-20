@@ -23,7 +23,7 @@ from chat import claude as C
 from chat import explain as X
 from chat import inspector as I
 from chat.engine import HybridRefBackend, RefBackend
-from chat.prompts import BOS
+from ternary.tokens import BOS
 from chat.server import Chat, serve
 from tern import intref as R
 from tern import intref_hybrid as IH

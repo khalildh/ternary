@@ -676,7 +676,7 @@ def grpo(nla, train, mean, std, a, log):
 
 def windows_for(a, backend, tok):
     """Training windows from --text (the whole file) or --corpus (train split)."""
-    from .prompts import BOS
+    from ternary.tokens import BOS
     from .tuned_lens import corpus_tokens, windows_of
     T = min(a.len, int(backend.info["max_len"]))
     rng = np.random.default_rng(a.seed)
@@ -756,7 +756,7 @@ def _args(argv):
 def main(argv=None):
     a = _args(argv)
     from .engine import open_backend, run_tokenizer
-    from .prompts import BOS, Tokenizer
+    from ternary.tokens import BOS, Tokenizer
     backend = open_backend("ref", a.model)
     tok_path = a.tokenizer or run_tokenizer(a.model) or ROOT / "data" / "tokenizer.json"
     tok = Tokenizer(tok_path)

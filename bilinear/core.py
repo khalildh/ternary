@@ -58,7 +58,7 @@ class Model:
         cfg, par = HD.load_params(str(ckpt), load_cfg(ckpt))
         tok = None
         if tokenizer:
-            from chat.prompts import Tokenizer
+            from ternary.tokens import Tokenizer
             try:
                 tok = Tokenizer(tokenizer_path(ckpt))
             except FileNotFoundError:

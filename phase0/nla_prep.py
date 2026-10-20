@@ -208,7 +208,7 @@ def load_ragged(d, name):
 
 
 def prompt_ids(encode, k, bos=0):
-    """The AV's prompt in the chat format (chat/prompts.py render): "<bos>User: Describe this activation: S..S\\n"
+    """The AV's prompt in the chat format (ternary/tokens.py render): "<bos>User: Describe this activation: S..S\\n"
     "Assistant:" with k placeholder rows S (id bos; the soft tokens replace them). Returns (ids, ph)."""
     ids = [bos] + encode("User:") + encode(" " + PROMPT)
     ph = len(ids)
@@ -340,7 +340,7 @@ def load_stats(run, layer):
 def prep(d, run, layer=None, k=4, text=None, corpus=None, windows=64, length=64, positions=8, heldout=0.2,
          max_new=48, rows=8, seed=0, tokenizer=None):
     from chat.engine import run_tokenizer
-    from chat.prompts import BOS, Tokenizer
+    from ternary.tokens import BOS, Tokenizer
     cfg, P = load_reader(run)
     layer = cfg["NL"] // 2 if layer is None else layer
     tok = Tokenizer(tokenizer or run_tokenizer(run) or ROOT / "data" / "tokenizer.json")
@@ -465,7 +465,7 @@ class TernNLA:
     @property
     def tok(self):
         if self._tok is None:
-            from chat.prompts import Tokenizer
+            from ternary.tokens import Tokenizer
             self._tok = Tokenizer(self.cfg.get("tokenizer") or ROOT / "data" / "tokenizer.json")
         return self._tok
 

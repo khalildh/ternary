@@ -77,7 +77,7 @@ import numpy as np
 from . import claude as claude_mod
 from . import evals, inspector, numerics, patching, tuned_lens
 from .engine import TextStream
-from .prompts import BOS, build_prompt
+from ternary.tokens import BOS, build_prompt
 from .sampling import Params
 
 NEURON_EDGE_THRESHOLD = 0.9   # the share of edge influence a neuron graph keeps (feature graphs: 0.98)

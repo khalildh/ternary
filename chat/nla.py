@@ -49,7 +49,7 @@ from pathlib import Path
 import numpy as np
 
 from . import dictionaries as D
-from .prompts import BOS
+from ternary.tokens import BOS
 
 NLA_DIR = "nla"
 EXPLANATIONS = "explanations.jsonl"
@@ -1322,7 +1322,8 @@ def api_status(chat, q):
 def _setup(a):
     from .engine import open_backend, run_tokenizer
     from .explain import make_windows
-    from .prompts import ROOT, Tokenizer
+    from ternary.paths import ROOT
+    from ternary.tokens import Tokenizer
     backend = open_backend("ref", a.model)
     tok = Tokenizer(a.tokenizer or run_tokenizer(a.model) or ROOT / "data" / "tokenizer.json")
     T = min(a.len, int(backend.info["max_len"]))

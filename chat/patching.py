@@ -483,7 +483,7 @@ def patchscope(backend, src_ids, layer, pos, target_ids, target_pos, target_laye
 # ------------------------------------------------------------------ the server's requests
 
 def _context(chat, v, what):
-    from .prompts import BOS
+    from ternary.tokens import BOS
     if isinstance(v, list):
         return [int(t) for t in v]
     if not isinstance(v, str):
@@ -539,7 +539,7 @@ def api(chat, path, body):
             if text.count("{x}") != 1:
                 raise ValueError("the target prompt needs one {x} (the placeholder the residual is written into)")
             pre, post = text.split("{x}")
-            from .prompts import BOS
+            from ternary.tokens import BOS
             space = pre.endswith(" ")                 # the placeholder takes the space: " x" (one token, usually)
             head = [BOS] + chat.tok.encode(pre[:-1] if space else pre)
             x = chat.tok.encode(" x" if space else "x")

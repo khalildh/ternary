@@ -367,7 +367,7 @@ one of a run.
 | `examples/attn_model.tern` | the attention models' GPU forward with a KV cache (`A.load`, `A.forward`, `A.step`) |
 | `chat/engine.py` | backends (below) and `TextStream`: token ids to text deltas, holding back split UTF-8 characters and stop strings |
 | `chat/sampling.py` | the tern sampler in Python, for the reference backend |
-| `chat/prompts.py` | the tokenizer, chat / complete prompts, dropping the oldest turns to fit the context |
+| `ternary/tokens.py` | the tokenizer, chat / complete prompts, dropping the oldest turns to fit the context |
 | `chat/server.py` | HTTP server: the client, `/api/*`, a minimal OpenAI-style `/v1/chat/completions` |
 | `chat/static/index.html` | the client: one file, no dependencies; settings and the conversation are kept in the browser |
 | `chat/inspector.py` | architecture, weights and activation traces of a backend's model (from the numpy references) |
@@ -424,7 +424,7 @@ uv run python -m phase0.finetune_chat --checkpoint runs/ternary-bitnet \
 uv run python -m chat --model runs/ternary-bitnet-chat/model_int.npz
 ```
 
-- **Format**: `chat/prompts.py` `render` builds both the training rows and the harness's prompts, segment by segment, so
+- **Format**: `ternary/tokens.py` `render` builds both the training rows and the harness's prompts, segment by segment, so
   the two are the same tokens. The loss covers each assistant reply and what ends it: the `User:` that hands the turn
   back (the harness stops there) or `<|endoftext|>` after the last reply. The prompt, system text and user turns get no
   loss.

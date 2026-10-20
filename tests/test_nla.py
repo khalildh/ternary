@@ -22,7 +22,7 @@ from chat import claude as C
 from chat import dictionaries as D
 from chat import nla as NL
 from chat.engine import RefBackend
-from chat.prompts import BOS, Tokenizer
+from ternary.tokens import BOS, Tokenizer
 from chat.server import Chat, serve
 from tern import intref as R
 

@@ -656,7 +656,7 @@ def survey(model, data, seqs=256, seq_len=None, cal=None, min_query=1, seed=0, s
         if tok is None and Path(data).is_dir() and (Path(data) / "tokenizer.json").exists():
             tok = Path(data) / "tokenizer.json"
     if tok is not None:
-        from chat.prompts import Tokenizer
+        from ternary.tokens import Tokenizer
         pieces = Tokenizer(tok).pieces
     rep = S.report(pieces)
     total = time.perf_counter() - t0

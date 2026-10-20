@@ -1316,7 +1316,7 @@ def text_windows(ids, n, T):
 def corpus_windows(corpus, n, T, seed=0, split="valid"):
     """n random windows of T tokens of a prepared corpus (phase0/data.py's layout: data/ for tinystories, else
     data/<corpus>/; uint16 {split}.bin). phase0.data itself imports MLX, so its layout is read here."""
-    from .prompts import ROOT
+    from ternary.paths import ROOT
     d = ROOT / "data" if corpus == "tinystories" else ROOT / "data" / corpus
     f = d / f"{split}.bin"
     if not f.exists():
@@ -1331,7 +1331,8 @@ def corpus_windows(corpus, n, T, seed=0, split="valid"):
 def _windows_of(a, backend):
     """(windows, T) of the CLI's --text / --corpus options."""
     from .engine import run_tokenizer
-    from .prompts import BOS, ROOT, Tokenizer
+    from ternary.paths import ROOT
+    from ternary.tokens import BOS, Tokenizer
     T = min(a.len or min(128, int(backend.info["max_len"])), int(backend.info["max_len"]))
     if a.text:
         tokp = a.tokenizer or run_tokenizer(a.model) or ROOT / "data" / "tokenizer.json"

@@ -433,7 +433,7 @@ def main(argv=None):
         return 0
 
     from .engine import run_tokenizer
-    from .prompts import BOS, Tokenizer
+    from ternary.tokens import BOS, Tokenizer
     T = min(a.len, int(backend.info["max_len"]))
     rng = np.random.default_rng(a.seed)
     nh = a.heldout if a.heldout is not None else max(1, a.windows // 4)

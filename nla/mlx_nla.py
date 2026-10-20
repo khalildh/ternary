@@ -39,7 +39,7 @@ class ReaderTok:
             self.eos = set(int(t) for t in tok.eos_token_ids)
             self.chat = getattr(tok, "chat_template", None) is not None
             self.pad = int(next(iter(sorted(self.eos))))
-        else:                                       # chat/prompts.py Tokenizer: <|endoftext|> = 0 ends a text
+        else:                                       # ternary/tokens.py Tokenizer: <|endoftext|> = 0 ends a text
             self.eos, self.chat, self.pad = {0}, False, 0
 
     def encode(self, s):
@@ -75,7 +75,7 @@ def open_reader(name, tokenizer=None, reader_args=None, seed=0):
     """(model, ReaderTok, reader args or None): an mlx-lm model by HF repo / path, or tiny[:DIM:LAYERS] (random
     init, a Qwen2 config, the target model's tokenizer)."""
     if name.startswith("tiny"):
-        from chat.prompts import Tokenizer
+        from ternary.tokens import Tokenizer
         from mlx_lm.models import qwen2
         tok = Tokenizer(tokenizer)
         if reader_args is None:

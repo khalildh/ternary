@@ -14,7 +14,7 @@ import pytest
 
 from chat.engine import (ATTN_PROGRAM, ATTN_SOURCES, AttnBackend, RefBackend, TernBackend, TextStream, build_binary,
                          open_backend)
-from chat.prompts import BOS, CHAT_STOPS, Tokenizer, build_prompt, render
+from ternary.tokens import BOS, CHAT_STOPS, Tokenizer, build_prompt, render
 from chat.sampling import Params, Sampler
 from chat.server import Chat, params_of, serve
 from test_int_forward import random_float_model
@@ -383,7 +383,7 @@ def test_chat_template_prompt_matches_sft_data():
     path = ROOT / "data" / "mix" / "tokenizer.json"
     if not path.exists():
         pytest.skip("no data/mix/tokenizer.json")
-    from chat.prompts import TEMPLATE_STOPS, render_template
+    from ternary.tokens import TEMPLATE_STOPS, render_template
     from phase0.sft_data import chat_mask
     tok = Tokenizer(path)
     assert tok.template

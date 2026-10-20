@@ -537,7 +537,7 @@ def _wset(chat, s, q):
     if q.get("ids"):
         return Windows([[int(v) for v in q["ids"].split(",") if v.strip()][-s.max_len:]])
     if q.get("text"):
-        from .prompts import BOS
+        from ternary.tokens import BOS
         return Windows([([BOS] + chat.tok.encode(q["text"]))[-s.max_len:]])
     return latest(s)
 
@@ -589,7 +589,8 @@ def _api(chat, path, q):
 def _windows(a, series):
     from .dictionaries import corpus_windows, text_windows
     from .engine import run_tokenizer
-    from .prompts import BOS, ROOT, Tokenizer
+    from ternary.paths import ROOT
+    from ternary.tokens import BOS, Tokenizer
     T = min(a.len or WINDOW_LEN, series.max_len)
     tokp = a.tokenizer or run_tokenizer(series.paths[-1]) or ROOT / "data" / "tokenizer.json"
     if a.text:

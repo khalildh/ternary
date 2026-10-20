@@ -48,7 +48,7 @@ from pathlib import Path
 import numpy as np
 
 from . import patching
-from .prompts import BOS
+from ternary.tokens import BOS
 
 STRONG = 0.30                 # "strong": at least this share of the reference maximum
 WIN_SEPARATION = 0.80         # verdict thresholds (module docstring)
@@ -963,7 +963,8 @@ TEMPLATE = {"explanation": "fires on ...", "positives": ["..."] * 5, "near_misse
 
 def _chat_of(a):
     from .engine import open_backend, run_tokenizer
-    from .prompts import ROOT, Tokenizer
+    from ternary.paths import ROOT
+    from ternary.tokens import Tokenizer
     from .server import Chat
     tokp = a.tokenizer or run_tokenizer(a.model) or ROOT / "data" / "tokenizer.json"
     return Chat(open_backend("ref", a.model), Tokenizer(tokp))

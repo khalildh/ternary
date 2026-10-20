@@ -186,7 +186,7 @@ def vocabulary():
 
 
 def generate(out, names="train", direct=False, seed=0, max_tokens=240):
-    from chat.prompts import Tokenizer
+    from ternary.tokens import Tokenizer
     tok = Tokenizer(DATA_DIR / "tokenizer.json")
     rng, nm = random.Random(seed), Names(names, vocabulary())
     n = dropped = 0
@@ -210,7 +210,7 @@ def evaluate(run, n=50, names="heldout", seed=7, show=1, dump=None):
     answer, reply), for `faith`."""
     from chat import evals
     from chat.engine import MLXRunBackend
-    from chat.prompts import CHAT_STOPS, Tokenizer, render
+    from ternary.tokens import CHAT_STOPS, Tokenizer, render
     from chat.sampling import Params
     tok = Tokenizer(DATA_DIR / "tokenizer.json")
     b = MLXRunBackend(run)
