@@ -58,9 +58,44 @@ def generated(n, seed=0):
     return out
 
 
-def fact_list(n):
+SYL = ["ka", "ro", "vel", "dun", "mi", "tor", "sa", "len", "bri", "gon", "ul", "fe", "zar", "ni", "qua", "do",
+       "rek", "pi", "lom", "she", "va", "tu", "ber", "go", "xi", "mon", "che", "ras", "il", "po", "dra", "ke", "lu",
+       "wen", "or", "fi", "sto", "ya", "bel", "nu", "cra", "hi", "mur", "te", "jo", "pra", "al", "zo", "vin", "e"]
+
+
+def generated_unique(n, tok, seed=0):
+    """n made-up (country, city) pairs whose subjects' last tokens (the key position) are all distinct and distinct
+    from every real country's in edit/facts.py: a 1-2 syllable stem + a word-piece token of the vocabulary (3-7
+    lowercase letters, e.g. "Kavel" + "oslav"), kept when the piece is the name's last token in the prompt."""
+    import re
+    rng = np.random.default_rng(seed)
+    pieces = sorted(t for t in tok.tok.get_vocab() if re.fullmatch("[a-z]{3,7}", t))
+
+    def last(name):
+        return ([0] + tok.encode(f"The capital of {name}"))[-1]
+    taken = {last(c) for c, _ in FS.REAL + FS.NEIGHBORS + list(FS.COUNTER) + COUNTER2}
+    names = set()
+    out = []
+    while len(out) < n:
+        p = str(rng.choice(pieces))
+        c = "".join(rng.choice(SYL, rng.integers(1, 3))).capitalize() + p
+        t = "".join(rng.choice(SYL, rng.integers(2, 4))).capitalize() + str(rng.choice(TEND))
+        k = last(c)
+        if c in names or t in names or k in taken or tok.decode([k]) != p:
+            continue
+        taken.add(k)
+        names |= {c, t}
+        out.append((c, t))
+    return out
+
+
+def fact_list(n, tok=None):
+    """The real counterfacts, then generated facts: with tok, generated_unique (distinct subject keys); without,
+    `generated` (whose names end in 10 shared suffixes: "-ia", "-land", ...: the same last token, i.e. the same key
+    position token, for many subjects)."""
     real = list(FS.COUNTER) + COUNTER2
-    return [FS.make(s, t) for s, t in real + generated(n - len(real))][:n]
+    gen = generated_unique(n - len(real), tok) if tok is not None else generated(n - len(real))
+    return [FS.make(s, t) for s, t in real + gen][:n]
 
 
 def real_facts():
@@ -80,6 +115,8 @@ def main():
     ap.add_argument("ckpt", nargs="?", default=CKPT)
     ap.add_argument("--config", default="L8", choices=sorted(CONFIGS))
     ap.add_argument("--n", type=int, default=1000)
+    ap.add_argument("--shared-suffix", action="store_true", help="the generated names of `generated` (shared last "
+                    "tokens) instead of generated_unique")
     ap.add_argument("--batch", type=int, default=10)
     ap.add_argument("--stages", type=int, nargs="+", default=STAGES)
     ap.add_argument("--sample", type=int, default=300)
@@ -94,7 +131,9 @@ def main():
     mx.set_memory_limit(5 << 30)
     cf = CONFIGS[a.config]
     layers = cf["layers"]
-    facts = fact_list(a.n)
+    from chat.prompts import Tokenizer
+    facts = fact_list(a.n, None if a.shared_suffix else Tokenizer(M.tokenizer_path(a.ckpt)))
+    name = a.config + (" shared-suffix" if a.shared_suffix else "")
     stages = [s for s in a.stages if s <= a.n]
     real = real_facts()
     with bracket(f"sequential {a.config}: baseline"):
@@ -139,7 +178,7 @@ def main():
             first = [(ok[i],) for i in range(min(a.batch, n_done))]
             last = [ok[i] for i in range(max(0, n_done - a.batch), n_done)]
             rr = EV.target_scores(ctx.cfg, par, ctx.tok, [(f["prompt"], f) for f in real])
-            row = dict(config=a.config, layers=layers, keys=cf["keys"], n=n_done, sampled=len(S),
+            row = dict(config=name, layers=layers, keys=cf["keys"], n=n_done, sampled=len(S),
                        exact=r["exact"], para=r["para"], first=float(np.mean([s[0] for s in first])),
                        last=float(np.mean(last)), ok=sorted(ok.items()),
                        real_kept=float(np.mean([s[0] for s, k in zip(rr, known0) if k])), real_known0=int(sum(known0)),
