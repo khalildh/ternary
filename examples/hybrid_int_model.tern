@@ -349,6 +349,18 @@ fn inference_only(X: Ctx) {
     if X.gpu & len(SHARED_W) == 0 { push(SHARED_W, X.G) }
 }
 
+# one forward-only context of config c sharing X's half copies of the matrices (as inference_only's contexts), without
+# making the later contexts inference-only (examples/hybrid_int_decode.tern: the batched prefill's rows)
+fn infer_ctx(X: Ctx, c: Cfg) -> Ctx {
+    let had_i = len(INFER) > 0
+    let had_w = len(SHARED_W) > 0
+    inference_only(X)
+    let Y = ctx(c, X.gpu)
+    if -had_i { let a = pop(INFER) }
+    if -had_w & X.gpu { let b = pop(SHARED_W) }
+    return Y
+}
+
 # Sparse pairs (inference; tern/intref_hybrid.py sparse_pairs, docs/integer_hybrid.md "Sparse pairs"): with
 # thresholds set (set_sparse), every forward's cube keeps pair k of row n iff |xy[n, k]| a_xy[n] >= thr[l, k]
 # (int64), else xy[n, k] := 0 before the C product. The CPU path zeroes them (rows of the decoder, T = 1: gathers
@@ -1120,17 +1132,24 @@ fn gpair_fwd(X: Ctx, l, rows) {
 # into out (N x out)
 fn glin(X: Ctx, ah: tensor[int16, 1], a: tensor[int64, 1], i, M: Mat, out: tensor[int32, 2], res: tensor[int32, 2],
         sl: list[int]) {
+    glin_rows(X, X.N, ah, a, i, M, [out, res], sl)
+}
+
+# glin over the first N rows (examples/hybrid_int_decode.tern prefill: a last chunk of fewer rows); oy = [out, res]
+fn glin_rows(X: Ctx, N, ah: tensor[int16, 1], a: tensor[int64, 1], i, M: Mat, oy: list[tensor[int32, 2]], sl: list[int]) {
     let n = shape(M.W)[1]
     let m = shape(M.W)[0]
-    gemm(X, Op { A: ah, B: X.G.WT[i], C: flat32(out), R: flat32(res), RA: a, CE: M.e, RK: X.G.Z64 },
-         [X.N, m, n, 0, 1, sl[2], 1, cdiv(n, 8), 24, sl[0], sl[1], p64(n), p64(m), 0, m, 1, 0])
+    gemm(X, Op { A: ah, B: X.G.WT[i], C: flat32(oy[0]), R: flat32(oy[1]), RA: a, CE: M.e, RK: X.G.Z64 },
+         [N, m, n, 0, 1, sl[2], 1, cdiv(n, 8), 24, sl[0], sl[1], p64(n), p64(m), 0, m, 1, 0])
 }
 
 # the cube: x' = clamp(xm + rshr(acc rshr(a' e, 34), 22)), acc = xy16 C8^T: one pass, the GEMM's forward epilogue
 # (mode 1, a' = A2 as the row unit); or acc = 128 (hi C8^T) + lo C8^T over the pair code's limbs: a 2-way K split (hi |
 # lo columns of XH, int32 partials each) and the epilogue cube_epi
-fn gcube(X: Ctx, l, MC: Mat) {
-    let N = X.N
+fn gcube(X: Ctx, l, MC: Mat) { gcube_rows(X, X.N, l, MC) }
+
+# gcube over the first N rows
+fn gcube_rows(X: Ctx, N, l, MC: Mat) {
     let D = X.cfg.D
     let z1 = X.G.Z64
     if one_pass(X) {
@@ -1147,13 +1166,13 @@ fn gcube(X: Ctx, l, MC: Mat) {
 # the matrices' half copies from their int8 copies and the rule states' r2 (once: the rule keeps them)
 fn gpu_sync(X: Ctx, P: Params) {
     if X.G.sync[0] == 1 { return () }
+    rule_push(X, P)                                   # (first: its tensor writes would wait for queued kernels)
     for i in 0..len(P.mats) {
         let W = P.mats[i].W
         let r = shape(W)[0]
         let n = shape(W)[1]
         launch(K.w2h, [cdiv(n, 256), r], flat8(W), X.G.WH[i], X.G.WT[i], r, n, p64(n), p64(r))
     }
-    rule_push(X, P)
     X.G.sync[0] = 1
 }
 
@@ -1196,8 +1215,8 @@ fn gpu_run(X: Ctx, P: Params, tok: tensor[int64, 1], emb: logic, head: logic) {
     for l in 0..c.NL {
         launch(K.norm_fwd, cdiv(N * 32, 256), X.X[l], P.gains[gi(l, 0)].g, G.AH[3 * l], X.HA[l], D, c.D0, N, ld)
         glin(X, G.AH[3 * l], X.HA[l], mi(l, 0), P.mats[mi(l, 0)], X.RAW, none, [20, QKV_MAX, 0])
-        launch(K.rope_tern, cdiv(N * c.H, 64), X.RAW, X.QKV[l], X.rope.tab, X.rope.tab, G.SKV[l], G.KN[l], N, T, c.H, X.DH,
-               c.KVQ, G.SAT)
+        launch(K.rope_tern_sg, cdiv(N * c.H * 32, 256), X.RAW, X.QKV[l], X.rope.tab, X.rope.tab, G.SKV[l], G.KN[l], N, T,
+               c.H, X.DH, c.KVQ, G.SAT)
         let PRf = reshape(X.PR[l], [-1])
         launch(K.attn_s, [cdiv(T, 32), cdiv(T, 32), BH], X.QKV[l], G.KN[l], G.SKV[l], G.S, G.Z32, G.SAT, T, c.H, X.DH, 0,
                X.isq)

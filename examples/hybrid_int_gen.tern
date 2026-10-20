@@ -3,7 +3,8 @@
 #
 #   hybrid_int_gen CKPT key=value ...      CKPT = RUN/step_NNNNN (the config: RUN/cfg.npy, or cfg=PATH)
 #
-#   text="Once upon a time"   the prompt (data/tokenizer.json's BPE), after <|endoftext|> (id 0); or ids=0,412,9
+#   text="Once upon a time"   the prompt (data/tokenizer.json's BPE), after <|endoftext|> (id 0); or ids=0,412,9, or
+#                             idsfile=F.npy (int64, rank 1: used as given)
 #   n=64                      new tokens per row (fewer when the context fills)
 #   temp=0.8 topk=40 seed=1   the integer sampler (temp parsed to Q16; temp=0: greedy)
 #   rows=1                    sequences decoded together (same prompt, the PRNG's element `row` each)
@@ -14,8 +15,23 @@
 #                             "Sparse pairs"; the check's training forward uses them too)
 #   check=PREFIX              the prompt's logits from the decoder (PREFIX_dec.npy) and the training forward
 #                             (PREFIX_train.npy, examples/hybrid_int_model.tern logits), compared; no sampling. Past
-#                             1024 positions (the training forward's bound) or with rope=yarn only PREFIX_dec.npy
+#                             1024 positions (the training forward's bound) with rope=yarn or qlevels only PREFIX_dec.npy
+#   score=PREFIX              the prompt scored: per position t the log-probability (nats) of the prompt's token t + 1,
+#                             exactly from the integer logits (examples/hybrid_int_decode.tern logprob) into
+#                             PREFIX.npy (float64, L - 1) and its integers [l_y, max l] into PREFIX_int.npy (int64,
+#                             (L - 1, 2)); prints the sum and the mean NLL; no sampling (L - 1 positions fed: L may
+#                             be tmax + 1; docs/integer_hybrid.md "Scoring")
 #   split=N                   (tests) the GPU decoder's attention split into chunks from N positions (default 1024)
+#   qlevels=L                 quantized queries: q after RoPE quantized per head vector as K is with KVQ = L (4: two
+#                             trits, -4..4; 1: ternary), every score s_q s_k (n_q . n_k) (docs/integer_hybrid.md
+#                             "Trit queries"; the model was trained with int32 q); qtrit=1: qlevels=4. Default 0
+#   prefill=128               the batched prefill on the GPU: the prompt in chunks of that many positions, each chunk's
+#                             rows in one pass (the same integers as one step per token); prefill=0: one step per token
+#   attn=recompute            the batched prefill's attention without stored scores: three passes over the keys, each
+#                             recomputing them (the same integers; docs/integer_hybrid.md "Recomputed attention");
+#                             (the default); attn=stored stores them; rcw=N (tests) its elements per threadgroup
+#   dump=PREFIX               (tests) feed the prompt (as the prompt of a generation), save the last position's logits
+#                             (PREFIX_last.npy) and the cache (PREFIX_{k,v}{c,w,s}L.npy per layer L), no sampling
 #   stop=0                    ids that end a row (default 0, <|endoftext|>; not printed); stop=-1: none
 #   stream=1                  the chat harness's protocol (chat/engine.py): `prefill <n> <ms>`, `t <id>` per token
 #                             (row 0), `end <stop | max | length> <n> <ms>`
@@ -78,21 +94,56 @@ fn tokenizer() {
 }
 
 let prompt = [0]
-if opt("ids", "") != "" {
+if opt("idsfile", "") != "" {
+    prompt = []
+    let f = load_tensor(opt("idsfile", ""), "int64", 1)
+    for i in 0..len(f) { push(prompt, f[i]) }
+} else if opt("ids", "") != "" {
     prompt = ids_of(opt("ids", ""))
 } else {
     for i in bpe.encode(tokenizer(), opt("text", "Once upon a time")) { push(prompt, i) }
 }
 let L = len(prompt)
-if L > TMAX { panic(format("the prompt ({} tokens) is longer than the context ({})", L, TMAX)) }
+let FED = L                                         # positions fed (score: the last token is only a target)
+if opt("score", "") != "" { FED = L - 1 }
+if FED > TMAX { panic(format("the prompt ({} tokens) is longer than the context ({})", L, TMAX)) }
 
-let D = Dec.new_rope(c, P, R, TMAX, GPU, YARN)
+let QL = parse_int(opt("qlevels", "0"))
+if opt("qtrit", "0") == "1" { QL = 4 } else if opt("qtrit", "0") != "0" { panic(format("qtrit={}: 0 or 1", opt("qtrit", ""))) }
+let ATTN = opt("attn", "recompute")
+if ATTN != "stored" & ATTN != "recompute" { panic(format("attn={}: stored or recompute", ATTN)) }
+let RC = 0
+if ATTN == "recompute" { RC = 1 }
+let D = Dec.new_opts(c, P, R, TMAX, GPU, [YARN, QL, parse_int(opt("prefill", str(Dec.PREFILL))), RC])
+if opt("rcw", "") != "" { Dec.set_rcw(D, parse_int(opt("rcw", ""))) }
 if opt("split", "") != "" { Dec.set_split(D, parse_int(opt("split", ""))) }
+if opt("qk", "") != "" {
+    let ks = ["alu", "packed", "mma"]
+    let k = -1
+    for i in 0..3 {
+        if ks[i] == opt("qk", "") { k = i }
+    }
+    if k < 0 { panic(format("qk={}: alu, packed or mma", opt("qk", ""))) }
+    Dec.set_qk(D, k)
+}
 
 fn row_ids(t) -> tensor[int64, 1] {
     let v = []
     for r in 0..R { push(v, t) }
     return tensor(v, "int64")
+}
+
+if opt("score", "") != "" {
+    let pre = opt("score", "")
+    let t0 = clock_ns()
+    let sc = Dec.score(D, tensor(prompt, "int64"))
+    let t1 = clock_ns()
+    save_tensor(pre + ".npy", sc.lp)
+    save_tensor(pre + "_int.npy", sc.li)
+    let total = tsum(sc.lp)
+    print(format("score {} positions: sum log p {}, mean nll {} (decode {} ms, device {})", L - 1, total,
+                 -total / float(L - 1), (t1 - t0) / 1000000, env("TERN_DEVICE")))
+    exit(0)
 }
 
 if opt("check", "") != "" {
@@ -107,7 +158,7 @@ if opt("check", "") != "" {
     }
     let t1 = clock_ns()
     save_tensor(pre + "_dec.npy", out)
-    if L > 1024 | YARN > 0 {
+    if L > 1024 | YARN > 0 | QL > 0 {
         print(format("check {} positions, {} rows (agree: {}): decoder logits saved (decode {} ms, device {})", L, R,
                      rows_agree, (t1 - t0) / 1000000, env("TERN_DEVICE")))
         exit(0)
@@ -116,6 +167,27 @@ if opt("check", "") != "" {
     save_tensor(pre + "_train.npy", tl)
     print(format("check {} positions, {} rows (agree: {}): decoder == training forward: {} (decode {} ms, device {})",
                  L, R, rows_agree, out == tl, (t1 - t0) / 1000000, env("TERN_DEVICE")))
+    exit(0)
+}
+
+if opt("dump", "") != "" {
+    let pre = opt("dump", "")
+    let fd = []
+    for t in 0..L { push(fd, row_ids(prompt[t])) }
+    let t0 = clock_ns()
+    let lg = Dec.feed(D, fd)
+    let t1 = clock_ns()
+    save_tensor(pre + "_last.npy", lg)
+    for l in 0..c.NL {
+        let (kc, vc, kw, vw, ks, vs) = Dec.cache_of(D, l, L)
+        save_tensor(format("{}_kc{}.npy", pre, l), kc)
+        save_tensor(format("{}_vc{}.npy", pre, l), vc)
+        save_tensor(format("{}_kw{}.npy", pre, l), kw)
+        save_tensor(format("{}_vw{}.npy", pre, l), vw)
+        save_tensor(format("{}_ks{}.npy", pre, l), ks)
+        save_tensor(format("{}_vs{}.npy", pre, l), vs)
+    }
+    print(format("dump {} positions, {} rows: prefill {} ms (device {})", L, R, (t1 - t0) / 1000000, env("TERN_DEVICE")))
     exit(0)
 }
 

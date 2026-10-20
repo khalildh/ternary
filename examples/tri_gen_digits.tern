@@ -1,7 +1,7 @@
 # The triadic memory as an image generator (triadic/README.md section 60): 8x8 digits, one pixel at a time, like the
 # triadic language model generates words. Inputs and scoring: triadic/gen_digits.py.
 #
-#   uv run python -m tern examples/tri_gen_digits.tern DIR [mode] [samples] [greedy] [seed] [sharp] [mix] [lam]
+#   uv run python -m tern examples/tri_gen_digits.tern DIR [mode] [samples] [greedy] [seed] [sharp] [mix] [lam] [w]
 #
 # DIR/table.npy: (M, 7) int64 [label, position, left, up, upleft, value, count]: every training pixel as a triple,
 # equal ones merged with their count (values 0 background, 1 mid, 2 ink; 3 = off the image). Codes are random
@@ -23,6 +23,13 @@
 #   lam    full, lam > 0: a product of experts instead, P ~ P_nb P_lp^lam with P = (max(s, 0) + UNIT/10) normalized:
 #          the neighbourhood memory knows strokes but forgets the label within a few pixels (its contexts repeat
 #          across digits); the (label, position) memory keeps the label
+#   w      full, w given: label guidance by incremental PMI (RePR, Baade et al.: eq. 13; the form of classifier-free
+#          guidance), log P = log P_c + w (log P_c - log P_u) + lam log P_lp: P_c the neighbourhood memory (label,
+#          position, neighbours), P_u a second one without the label (position, neighbours); the bracket is what the
+#          label adds to this pixel given its neighbourhood. Back-off: where the labelled context has no count, both
+#          terms drop one level, to (label, position) and (position) memories, so the bracket always compares contexts
+#          that differ by the label alone (an unseen labelled context's unlabelled one may still have counts); the
+#          bracket's reads rounded to whole counts (crosstalk would otherwise dominate the small probabilities)
 # Writes DIR/gen.npy ((10 x samples, 64) values: `samples` digits per label) and DIR/gen_labels.npy.
 import triadic_memory as tm
 
@@ -43,7 +50,11 @@ if len(argv) > 5 { SHARP = parse_float(argv[5]) }
 if len(argv) > 6 { MIX = parse_float(argv[6]) }
 let LAM = 0.0
 if len(argv) > 7 { LAM = parse_float(argv[7]) }
+let W = 0.0
+let GUIDE = len(argv) > 8
+if GUIDE { W = parse_float(argv[8]) }
 if MODE != "full" && MODE != "indep" && MODE != "bundle" { panic(format("unknown mode {}", MODE)) }
+if GUIDE && MODE != "full" { panic("w (guidance) needs mode full") }
 let n = 300
 let p = 10
 let EDGE = 3
@@ -64,6 +75,8 @@ let none_c = rand_codes(1, SEED, 13)
 let lp2_c = rand_codes(640, SEED, 19)                        # second chunks of (label, position): y without a neighbourhood
 let lp_c = rand_codes(640, SEED, 15)                         # chunks: (label, position)
 let nb_c = rand_codes(64, SEED, 17)                          # chunks: (left, up, up-left)
+let ps_c = rand_codes(64, SEED, 21)                          # chunks: position (the memories without the label)
+let ps2_c = rand_codes(64, SEED, 23)                         # second chunks of position: y without a neighbourhood
 let PX = 1
 let PY = 1
 if MODE == "bundle" {
@@ -77,12 +90,15 @@ fn bundle(a: tensor[trit, 2], b: tensor[trit, 2]) -> tensor[trit, 2] { return ca
 # the contexts of a batch: x (label and position), y (the neighbourhood; none: a second code of label and position,
 # so the (label, position) memory's pairs are near-orthogonal; one fixed y code for all 640 would put them all in one
 # plane of the cube, near its capacity: crosstalk about as large as the counts)
-fn context_x(lab: tensor[int64, 1], pos: tensor[int64, 1]) -> tensor[trit, 2] {
+# (nolab: the same contexts without the label: x position, y the neighbourhood or a second position code)
+fn context_x(lab: tensor[int64, 1], pos: tensor[int64, 1], nolab) -> tensor[trit, 2] {
     if MODE == "bundle" { return bundle(take(lab_c, lab), take(pos_c, pos)) }
+    if nolab { return take(ps_c, pos) }
     return take(lp_c, lab * 64 + pos)
 }
-fn context_y(lab: tensor[int64, 1], pos: tensor[int64, 1], l: tensor[int64, 1], u: tensor[int64, 1], ul: tensor[int64, 1], none) -> tensor[trit, 2] {
+fn context_y(lab: tensor[int64, 1], pos: tensor[int64, 1], l: tensor[int64, 1], u: tensor[int64, 1], ul: tensor[int64, 1], none, nolab) -> tensor[trit, 2] {
     if none && MODE == "bundle" { return take(none_c, l * 0) }
+    if none && nolab { return take(ps2_c, pos) }
     if none { return take(lp2_c, lab * 64 + pos) }
     if MODE == "bundle" { return bundle(bundle(take(left_c, l), take(up_c, u)), take(ul_c, ul)) }
     return take(nb_c, l * 16 + u * 4 + ul)
@@ -96,14 +112,14 @@ fn rows(X: tensor[trit, 2], Y: tensor[trit, 2]) -> (tensor[int64, 2], tensor[int
     let w = reshape(reshape(sx.1, [b, PX * p, 1]) * reshape(sy.1, [b, 1, PY * p]), [b, PX * PY * p * p])
     return (idx, w)
 }
-fn write_all(table: tensor[int64, 2], none) -> tensor[int32, 2] {
+fn write_all(table: tensor[int64, 2], none, nolab) -> tensor[int32, 2] {
     let M = len(table)
     let C = tm.new_memory(n)
     let b = 0
     while b < M {
         let e = min(b + 256, M)
         let t = table[b..e]
-        let (idx, w) = rows(context_x(col(t, 0), col(t, 1)), context_y(col(t, 0), col(t, 1), col(t, 2), col(t, 3), col(t, 4), none))
+        let (idx, w) = rows(context_x(col(t, 0), col(t, 1), nolab), context_y(col(t, 0), col(t, 1), col(t, 2), col(t, 3), col(t, 4), none, nolab))
         let Z = cast(take(val_c, col(t, 5)), "int64") * reshape(col(t, 6), [e - b, 1])
         C = tm.add_rows(C, idx, w, Z)
         b = e
@@ -115,15 +131,33 @@ fn write_all(table: tensor[int64, 2], none) -> tensor[int32, 2] {
 
 let table = load_tensor(DIR + "/table.npy", "int64", 2)
 let M = len(table)
-let C1 = write_all(table, MODE == "indep")                  # the neighbourhood memory (indep: label and position)
+let C1 = write_all(table, MODE == "indep", false)           # the neighbourhood memory (indep: label and position)
 let C0 = C1
-if MODE == "full" { C0 = write_all(table, true) }            # the back-off memory: label and position only
+if MODE == "full" { C0 = write_all(table, true, false) }     # the back-off memory: label and position only
+let C2 = C1
+let C3 = C1
+if GUIDE {
+    C2 = write_all(table, false, true)                       # without the label: position and neighbourhood
+    C3 = write_all(table, true, true)                        # its back-off: position only
+}
+let USE_PL = LAM > 0.0 || GUIDE                              # sample from the log-linear PL
 let UNIT = p * p * p                                         # one count's score
 let how = "sampled"
 if GREEDY { how = "greedy" }
 print(format("tri_gen_digits: {} distinct triples written, mode {}, {} samples per label, {}", M, MODE, G, how))
 
 # ---------------------------------------------------------------- generate
+
+# log P from value scores: (max(s, 0) + 0.1 count) normalized
+# a read rounded to whole counts (times UNIT): exact while crosstalk stays under half a count. The bracket needs it:
+# it is a ratio of small probabilities, and 0.2 count of crosstalk on a value one memory never saw (0.1 count of
+# smoothing) is a factor 3 in it
+fn counts(S: tensor[int64, 2]) -> tensor[int64, 2] { return floordiv(max(S, 0) + UNIT / 2, UNIT) * UNIT }
+fn logp(S: tensor[int64, 2]) -> tensor[float64, 2] {
+    let alpha = float(UNIT) / 10.0
+    let f = cast(max(S, 0), "float64") + alpha
+    return tlog(f) - reshape(tlog(tsum(f)), [len(S), 1])
+}
 
 let B = 10 * G
 let lab = floordiv(trange(B), G)
@@ -140,26 +174,32 @@ for r in 0..8 { for c in 0..8 {
     if r > 0 { u = contiguous(Vt[pos - 8]) }
     if r > 0 && c > 0 { ul = contiguous(Vt[pos - 9]) }
     let P = zeros("int64", [B]) + pos
-    let X = context_x(lab, P)
-    let (idx, w) = rows(X, context_y(lab, P, l, u, ul, MODE == "indep"))
+    let X = context_x(lab, P, false)
+    let (idx, w) = rows(X, context_y(lab, P, l, u, ul, MODE == "indep", false))
     let S = tm.read_rows(C1, idx, w) @ transpose(val_c)               # (B, 3) value scores
     if MODE == "full" {                                                # no count for this neighbourhood: back off
-        let (i0, w0) = rows(X, context_y(lab, P, l, u, ul, true))
+        let (i0, w0) = rows(X, context_y(lab, P, l, u, ul, true, false))
         let S0 = tm.read_rows(C0, i0, w0) @ transpose(val_c)
-        S = where(reshape(lt(tsum(max(S, 0)), UNIT / 2), [B, 1]), S0, S)
+        let unseen = reshape(lt(tsum(max(S, 0)), UNIT / 2), [B, 1])
+        S = where(unseen, S0, S)
         if MIX > 0.0 { S = S + cast(cast(S0, "float64") * MIX, "int64") }
-        if LAM > 0.0 {
-            let alpha = float(UNIT) / 10.0
-            let lp = tlog(cast(max(S, 0), "float64") + alpha) - reshape(tlog(tsum(cast(max(S, 0), "float64") + alpha)), [B, 1])
-            let lp0 = tlog(cast(max(S0, 0), "float64") + alpha) - reshape(tlog(tsum(cast(max(S0, 0), "float64") + alpha)), [B, 1])
-            PL = lp + lp0 * LAM                                         # log P_nb + lam log P_lp
+        if USE_PL {
+            let lp = logp(S)
+            PL = lp + logp(S0) * LAM                                    # log P_nb + lam log P_lp
+            if GUIDE {                                                  # + w (log P_c - log P_u)
+                let Xu = context_x(lab, P, true)
+                let (iu, wu) = rows(Xu, context_y(lab, P, l, u, ul, false, true))
+                let (i3, w3) = rows(Xu, context_y(lab, P, l, u, ul, true, true))
+                let Su = where(unseen, tm.read_rows(C3, i3, w3) @ transpose(val_c), tm.read_rows(C2, iu, wu) @ transpose(val_c))
+                PL = PL + (logp(counts(S)) - logp(counts(Su))) * W
+            }
         }
     }
     let v = targmax(S)
-    if LAM > 0.0 { v = targmax(PL) }
+    if USE_PL { v = targmax(PL) }
     if GREEDY == false {
         let sp = texp(tlog(cast(max(S, 0), "float64") + 1.0) * SHARP) - 1.0   # max(s, 0)^sharp, about
-        if LAM > 0.0 { sp = texp((PL - reshape(tmax(PL), [B, 1])) * SHARP) }
+        if USE_PL { sp = texp((PL - reshape(tmax(PL), [B, 1])) * SHARP) }
         let tot = tsum(sp)
         let s0 = contiguous(transpose(sp)[0])
         let s1 = contiguous(transpose(sp)[1])

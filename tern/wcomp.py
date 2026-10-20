@@ -670,6 +670,8 @@ BENCH_C = r"""
 
 static double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + 1e-9 * t.tv_nsec; }
 static volatile int32_t sink;
+// 64-byte aligned: aligned_alloc wants a size that is a multiple of the alignment (macOS returns NULL otherwise)
+static void *alloc64(size_t n) { return aligned_alloc(64, (n + 63) / 64 * 64); }
 
 // dense: int8 weights, int8 x, int32 accumulate (the compiler vectorizes the inner loop)
 __attribute__((noinline)) static void dense1(const int8_t *restrict W, const int8_t *restrict x, int32_t *restrict y) {
@@ -697,7 +699,7 @@ __attribute__((noinline)) static void dense1(const int8_t *restrict W, const int
 static int32_t *wsum;
 static int8_t *Wp;  // MB x K4 x 64
 static void pack_vnni(const int8_t *W) {
-    Wp = aligned_alloc(64, (size_t)MB * K4 * 64);
+    Wp = alloc64((size_t)MB * K4 * 64);
     memset(Wp, 0, (size_t)MB * K4 * 64);
     wsum = calloc((size_t)MB * 16, sizeof *wsum);
     for (int i = 0; i < M; i++)
@@ -827,7 +829,7 @@ int main(int argc, char **argv) {
         }
 #ifdef HAVE_VNNI
     pack_vnni(W);
-    uint8_t *xu = aligned_alloc(64, (size_t)K4 * 4 * BATCH + 64);
+    uint8_t *xu = alloc64((size_t)K4 * 4 * BATCH + 64);
     memset(xu, 128, (size_t)K4 * 4 * BATCH + 64);
 #endif
     srand(1);
@@ -850,8 +852,8 @@ int main(int argc, char **argv) {
 #else
     int8_t (*X)[BATCH] = malloc((size_t)K * BATCH);
     for (int j = 0; j < K; j++) for (int b = 0; b < BATCH; b++) X[j][b] = (int8_t)(rand() % 255 - 127);
-    vB *Y0 = aligned_alloc(64, sizeof(vB) * M), *Y1 = aligned_alloc(64, sizeof(vB) * M), *Y2 = aligned_alloc(64, sizeof(vB) * M);
-    vB *xv = aligned_alloc(64, sizeof(vB) * K), *t = aligned_alloc(64, sizeof(vB) * LAYER_TEMPS), *lut = aligned_alloc(64, sizeof(vB) * 32 * G);
+    vB *Y0 = alloc64(sizeof(vB) * M), *Y1 = alloc64(sizeof(vB) * M), *Y2 = alloc64(sizeof(vB) * M);
+    vB *xv = alloc64(sizeof(vB) * K), *t = alloc64(sizeof(vB) * LAYER_TEMPS), *lut = alloc64(sizeof(vB) * 32 * G);
     denseB(W, X, xv, Y0); lutB(idx, X, Y1, lut); compiledB(X, xv, Y2, t);
     for (int i = 0; i < M; i++) for (int b = 0; b < BATCH; b++) bad |= (Y0[i][b] != Y1[i][b]) | (Y0[i][b] != Y2[i][b]);
     TIME("dense_int8", (denseB(W, X, xv, Y0), sink = Y0[0][0]));
@@ -912,7 +914,7 @@ def bench(p, W, batch=1, cflags=("-O3", "-march=native"), budget=0.05, workdir=N
         out = subprocess.run([str(d / "bench"), str(d / "w.bin"), str(budget)], capture_output=True, text=True,
                              timeout=timeout)
         if out.returncode not in (0, 1):
-            raise RuntimeError(out.stderr)
+            raise RuntimeError(f"bench exited with {out.returncode}: {out.stderr}")
         r = json.loads(out.stdout)
         r["code_bytes"] = text_size(d / "layer.o")
         r["cc_s"] = compile_s

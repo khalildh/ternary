@@ -419,6 +419,21 @@ def kv_quant(z, cfg):
     return ternary(z, cfg) if cfg.KVQ == 1 else levels(z, cfg)
 
 
+class _QL:
+    def __init__(self, cfg, L):
+        self.H, self.DH, self.KVQ = cfg.H, cfg.DH, L
+
+
+def q_quant(q, cfg, L):
+    """Quantized queries (inference; docs/integer_hybrid.md "Trit queries"): q after RoPE (and its clamp) quantized
+    per head vector exactly as K and V are with KVQ = L (L = 1: ternary, the absmean rule; L > 1: levels -L..L, L = 4
+    two balanced trits); L = 0: q unchanged. Then q^ = s_q n_q, so every score q^ . k^_j = s_q s_j (n_q . n_j)."""
+    if L == 0:
+        return q
+    c = _QL(cfg, L)
+    return ternary(q, c) if L == 1 else levels(q, c)
+
+
 def heads(x, cfg):
     return x.reshape(cfg.B, cfg.T, cfg.H, cfg.DH).transpose(0, 2, 1, 3)
 
@@ -443,6 +458,42 @@ def probs(q, k, cfg):
 def attend(q, k, v, cfg):
     p = probs(q, k, cfg)
     return clampc(unheads(rshr(mm(p, heads(v, cfg)), 11), cfg), I32MAX)
+
+
+def _scores_block(qh, kh, j0, j1, cfg):
+    """The scores S of keys j0..j1 (B, H, T, j1 - j0) and their causal mask, as probs computes them."""
+    d = mm(qh, kh[:, :, j0:j1].transpose(0, 1, 3, 2))
+    S = rshr(d * isq(cfg.DH), 23)
+    mask = np.arange(j0, j1)[None, :] <= np.arange(cfg.T)[:, None]
+    return S, mask
+
+
+def attend_3pass(q, k, v, cfg, block=256, probs_out=None):
+    """attend recomputed in three passes over blocks of keys, the scores never stored (the decoder's attn=recompute,
+    docs/integer_hybrid.md "Recomputed attention"): pass 1 the running row maximum m of S, pass 2 S again and the sum
+    Ss of iexp(S - m), pass 3 S again, p = ((iexp(S - m) << 15) + (Ss >> 1)) // Ss and the int64 sum of p v^, then
+    rshr 11 and the clamp. The maximum and the sums are order-free integers, so the result is attend's bit for bit.
+    probs_out: an int64 array (B, H, T, T) that receives the p of pass 3 (for tests: == probs)."""
+    qh, kh, vh = heads(q, cfg), heads(k, cfg), heads(v, cfg)
+    T = cfg.T
+    blocks = [(j0, min(j0 + block, T)) for j0 in range(0, T, block)]
+    mx = np.full(qh.shape[:3] + (1,), np.iinfo(I64).min // 4, I64)
+    for j0, j1 in blocks:                                   # pass 1: the maximum
+        S, mask = _scores_block(qh, kh, j0, j1, cfg)
+        mx = np.maximum(mx, np.where(mask, S, np.iinfo(I64).min // 4).max(axis=-1, keepdims=True))
+    Ss = np.zeros_like(mx)
+    for j0, j1 in blocks:                                   # pass 2: the sum of iexp(S - m)
+        S, mask = _scores_block(qh, kh, j0, j1, cfg)
+        Ss += np.where(mask, R.iexp(np.where(mask, S - mx, 0)), 0).sum(axis=-1, keepdims=True)
+    acc = np.zeros(qh.shape[:3] + (vh.shape[-1],), I64)
+    for j0, j1 in blocks:                                   # pass 3: p and the sum of p v^
+        S, mask = _scores_block(qh, kh, j0, j1, cfg)
+        e = np.where(mask, R.iexp(np.where(mask, S - mx, 0)), 0)
+        p = ((e << 15) + (Ss >> 1)) // Ss
+        if probs_out is not None:
+            probs_out[..., j0:j1] = p
+        acc += mm(p, vh[:, :, j0:j1])
+    return clampc(unheads(rshr(acc, 11), cfg), I32MAX)
 
 
 def codes(p, cfg):
@@ -630,6 +681,7 @@ class Trainer:
         self.t = 0
         self.last = {}
         self.thr = None         # (NL, F^2) pair thresholds of the forward's cube (sparse_pairs; inference), or None
+        self.qlevels = 0        # quantized queries (q_quant; inference: the backward treats q^ as q), 0: none
 
     def set_gain(self, name, value):
         """The trainer's set_gain=NAME:VALUE: every entry of gain `name` = round(value 2^16), fresh rule state."""
@@ -676,7 +728,7 @@ class Trainer:
             hq, ha, _ = RT.inorm(x, self.g(f"{l}.ga"), cfg.D0)
             L["hq"], L["ha"] = hq, ha
             qkv = lin(hq, ha, self.W8(f"{l}.qkv"), self.e(f"{l}.qkv"), 20, QKV_MAX)
-            q = rope(qkv[:, :D], cfg, self.table)
+            q = q_quant(rope(qkv[:, :D], cfg, self.table), cfg, getattr(self, "qlevels", 0))
             k = kv_quant(rope(qkv[:, D:2 * D], cfg, self.table), cfg)
             v = kv_quant(qkv[:, 2 * D:], cfg)
             L["q"], L["k"], L["v"] = q, k, v
