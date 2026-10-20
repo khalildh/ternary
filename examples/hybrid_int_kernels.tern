@@ -235,7 +235,13 @@ gpu kernel immh(A: buf[float16], B: buf[float16], C: buf[int32], R: buf[int32], 
                     } else {
                         let y = rshr(a * RA[m], 40 - RK[m])
                         nsat = nsat + clampn(y, 2147483647)
-                        C[ci] = int32(clamp(y, -2147483647, 2147483647))
+                        y = clamp(y, -2147483647, 2147483647)
+                        if beta == 1 {                  # (the two-level head's dh: added to the E head's)
+                            y = int64(R[ci]) + y
+                            nsat = nsat + clampn(y, 2147483647)
+                            y = clamp(y, -2147483647, 2147483647)
+                        }
+                        C[ci] = int32(y)
                     }
                 }
             }
@@ -1145,6 +1151,114 @@ gpu kernel xent(L: buf[int32], tgt: buf[int64], LOSS: buf[int64], V: uint32) gro
     while i < V {
         let p = divq(bit_shl(int64(L[o + uint64(i)]), 24) + h, S)
         L[o + uint64(i)] = int32(select(i == y, p - 16777216, p))
+        i = i + 256
+    }
+}
+
+# the two-level loss (tern/intref_head2.py loss2) of each row, one threadgroup per row: target y in group g = GRP[y],
+# the cross-entropy of the group scores GL (N x NG, Q16) against g plus that of the logits L (N x V, Q16) at g's S
+# members (MEM[g S ..], ascending ids) against y: the loss (Q16) into LOSS, pg - onehot(g) (Q24) into GL in place,
+# pt - onehot(y) (Q24) at the members and 0 elsewhere into L in place; a target < 0: loss 0, GL and L rows 0. S <= 1024.
+gpu kernel xent2(L: buf[int32], GL: buf[int32], tgt: buf[int64], GRP: buf[int32], MEM: buf[int32], LOSS: buf[int64],
+                 V: uint32, NG: uint32, S: uint32) group 256 {
+    let red_m = shared("int64", 8)
+    let red_s = shared("int64", 8)
+    let red_m2 = shared("int64", 8)
+    let red_s2 = shared("int64", 8)
+    let ex = shared("int64", 1024)
+    let lt_s = shared("int64", 2)
+    let row = group_id()
+    let tid = local_index()
+    let o = uint64(row) * uint64(V)
+    let og = uint64(row) * uint64(NG)
+    if tgt[row] < 0 {
+        let j = tid
+        while j < V {
+            L[o + uint64(j)] = 0
+            j = j + 256
+        }
+        j = tid
+        while j < NG {
+            GL[og + uint64(j)] = 0
+            j = j + 256
+        }
+        if tid == 0 { LOSS[row] = 0 }
+        return
+    }
+    let y = uint32(tgt[row])
+    let g = uint32(GRP[y])
+    let mb = uint64(g) * uint64(S)
+    # the groups
+    let m = int64(-4611686018427387904)
+    let i = tid
+    while i < NG {
+        m = max(m, int64(GL[og + uint64(i)]))
+        i = i + 256
+    }
+    m = simd_max(m)
+    if lane_id() == 0 { red_m[simd_id()] = m }
+    if floormod(g, 256) == tid { lt_s[0] = int64(GL[og + uint64(g)]) }     # (each device location: one thread)
+    barrier()
+    for s in uint32(0)..8 { m = max(m, red_m[s]) }
+    let Sg = int64(0)
+    i = tid
+    while i < NG {
+        let e = iexp(int64(GL[og + uint64(i)]) - m)
+        GL[og + uint64(i)] = int32(e)
+        Sg = Sg + e
+        i = i + 256
+    }
+    Sg = simd_sum(Sg)
+    if lane_id() == 0 { red_s[simd_id()] = Sg }
+    barrier()
+    Sg = 0
+    for s in uint32(0)..8 { Sg = Sg + red_s[s] }
+    let hg = bit_shr(Sg, 1)
+    i = tid
+    while i < NG {
+        let p = divq(bit_shl(int64(GL[og + uint64(i)]), 24) + hg, Sg)
+        GL[og + uint64(i)] = int32(select(i == g, p - 16777216, p))
+        i = i + 256
+    }
+    # the group's tokens
+    let mt = int64(-4611686018427387904)
+    i = tid
+    while i < S {
+        let v = uint32(MEM[mb + uint64(i)])
+        let lv = int64(L[o + uint64(v)])
+        mt = max(mt, lv)
+        if v == y { lt_s[1] = lv }
+        i = i + 256
+    }
+    mt = simd_max(mt)
+    if lane_id() == 0 { red_m2[simd_id()] = mt }
+    barrier()
+    for s in uint32(0)..8 { mt = max(mt, red_m2[s]) }
+    let St = int64(0)
+    i = tid
+    while i < S {
+        let e = iexp(int64(L[o + uint64(MEM[mb + uint64(i)])]) - mt)
+        ex[i] = e
+        St = St + e
+        i = i + 256
+    }
+    St = simd_sum(St)
+    if lane_id() == 0 { red_s2[simd_id()] = St }
+    barrier()
+    St = 0
+    for s in uint32(0)..8 { St = St + red_s2[s] }
+    if tid == 0 { LOSS[row] = iln(Sg) - (lt_s[0] - m) + iln(St) - (lt_s[1] - mt) }
+    i = tid                                             # (the members' columns: by their own threads, below)
+    while i < V {
+        if uint32(GRP[i]) != g { L[o + uint64(i)] = 0 }
+        i = i + 256
+    }
+    let ht = bit_shr(St, 1)
+    i = tid
+    while i < S {
+        let v = uint32(MEM[mb + uint64(i)])
+        let p = divq(bit_shl(ex[i], 24) + ht, St)
+        L[o + uint64(v)] = int32(select(v == y, p - 16777216, p))
         i = i + 256
     }
 }
