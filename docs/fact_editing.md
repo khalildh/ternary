@@ -214,6 +214,111 @@ paraphrase 0.30, chat replies carrying the new target 0.40, bleed 0.06.
 - Next: more and more varied training prompts per fact, MEMIT-style spreading over more layers, a CounterFact-
   style evaluation set, and sequential edits over time (the cube as a growing fact store).
 
+## Exact undo: edits as integer deltas
+
+An edit changes integers only: the int16 masters P of the edited cubes and, where a row's master would leave
++-32512, that row's scale e. `edit/delta.py` saves an edit as those integer differences (per changed array of
+the checkpoint, any .npy file: edited - base in the narrowest type that holds it, plus the SHA-256 of the base and
+the edited array) and applies / reverts it in int64, range-checked against the trainer's bounds (|P| <= 32512,
+1 <= e < 2^29). Nothing is clipped, so revert(apply(x)) = x exactly, and since integer addition commutes, deltas
+compose in any order while every intermediate stays in range. The hashes make apply / revert strict by default
+(the delta must meet the arrays it was made from / wrote); `--any-order` applies it as a plain integer difference
+with a warning. Files are written with the replaced file's .npy header bytes, so equal values mean equal files.
+
+```sh
+uv run python -m edit CKPT --facts counter --n 10 --method rome --pos subject --out OUT --delta OUT/A.npz
+uv run python -m edit revert OUT/step_268556 OUT/A.npz --out BACK     # BACK/step_268556 = edited - A
+uv run python -m edit compare CKPT BACK/step_268556                     # every .npy, value and bytes
+uv run python -m edit diff BASE EDITED D.npz; uv run python -m edit apply CKPT D.npz --out RUN
+uv run python -m edit.run_undo                                          # the demonstration below
+```
+
+`--headroom h` (new; default 1): a rescaled row's largest master becomes h * 32512 instead of the bound itself.
+At h = 1 a rescaled row sits on the bound and any later write to it rescales it again (requantizing the whole
+row); the demo and the sequential runs use 7/8.
+
+**The demonstration** (`edit/run_undo.py`, v3 base, `runs/fact-edit/undo/undo.json`): A = the 10 counterfacts
+(rome, layer 8, subject keys, headroom 7/8):
+
+- edited: exact 10 / 10, paraphrase 0.33, bleed 0, unrelated KL 0.009; the delta changes 4,914,282 integers of
+  2 arrays (8.C, 8.C.e: 1 row rescaled), 9.0 MB compressed (the checkpoint: 438 MB).
+- reverted: **all 419 .npy files** (masters, row scales, gains, momenta, rule states) equal the original in
+  value **and in bytes**; the integer model's logits on 5 prompts (34 rows x 32768) are identical bit for bit
+  (they differed on all 5 when edited).
+- B = 10 more facts (5 counterfacts Chile -> Vienna, ..., 5 made-up countries) written on top of A at the same
+  layer. A + B - B (last in, first out) = A, byte for byte. A + B - A (out of order, `--any-order`) = original + B
+  as integers, byte for byte; then - B = the original, byte for byte, logits identical.
+
+| state | A's facts (exact, p) | B's facts (exact, p) |
+|---|---|---|
+| original | 0.0, 0.004 | 0.0, 0.005 |
+| A | 1.0, 0.86 | 0.0, 0.002 |
+| A + B | 0.9, 0.71 | 1.0, 0.77 |
+| A + B - B | 1.0, 0.86 | 0.0, 0.002 |
+| A + B - A | 0.0, 0.003 | **0.2**, 0.12 |
+| A + B - A - B | 0.0, 0.004 | 0.0, 0.005 |
+
+The integers are exact in every order, the meaning is not: B's write was solved on top of A (its v* and the keys'
+residuals include A's effect on B's subjects), so removing A first leaves B at 2 / 10. A + B also costs A one fact
+(0.9): the second write disturbs the first. Undo is exact for the last edit and for the whole stack; removing an
+edit from the middle needs the later edits re-solved without it. The one row A
+rescaled and B wrote again (`delta.overlap`) is the other caveat of out-of-order reverts: there B's master change
+is read on A's old scale. Without headroom the same out-of-order revert still stayed in range here (1 row).
+
+## More varied training prompts (v3)
+
+`edit/facts.py` RELATIONS["capital"]["train"] now holds 40 training phrasings ("{s}, whose capital is", "The
+parliament of {s} meets in", "Country: {s}. Capital:", ...; the first 3 are the earlier set), disjoint from the 3
+evaluation paraphrases (unchanged) and from edit/multi.py's held-out ones; `--augment --n-train k` writes each
+fact with the edit prompt plus the first k of them. 10 counterfacts on the v3 base, keys at the subject
+(`edit/run_prompts.py`, `runs/fact-edit/prompts.jsonl`; unedited held-out loss: mix 2.8129, sft-mix 1.9794):
+
+| method | k | exact | para | bleed | nbr same | nbr KL | nbr pref (0.38) | nbr other KL | subj other kept | subj other KL | states KL | unrel KL | mix | sft | s |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| rome / L8 | 0 | 1.00 | 0.33 | 0.00 | 0.00 | 1.42 | 0.50 | 0.16 | 0.57 | 0.15 | 0.30 | 0.009 | 2.8183 | 1.9853 | 5 |
+| rome / L8 | 3 | 1.00 | 0.67 | 0.00 | 0.00 | 1.32 | 0.56 | 0.30 | 0.57 | 0.43 | 0.42 | 0.019 | 2.8295 | 1.9971 | 10 |
+| rome / L8 | 5 | 1.00 | 0.57 | 0.00 | 0.06 | 1.00 | 0.50 | 0.23 | 0.57 | 0.32 | 0.36 | 0.014 | 2.8273 | 1.9945 | 13 |
+| rome / L8 | 10 | 1.00 | 0.50 | 0.00 | 0.19 | 0.77 | 0.56 | 0.31 | 0.43 | 0.40 | 0.26 | 0.033 | 2.8491 | 2.0174 | 21 |
+| rome / L8 | 20 | 1.00 | 0.50 | 0.00 | 0.19 | 0.99 | 0.50 | 0.58 | 0.00 | 1.07 | 0.53 | 0.043 | 2.8801 | 2.0506 | 43 |
+| rome / L8 | 40 | 1.00 | 0.93 | 0.00 | 0.19 | 0.83 | 0.75 | 0.55 | 0.00 | 1.15 | 0.48 | 0.166 | 2.9944 | 2.1739 | 92 |
+| grad kl 4 / L4 | 0 | 1.00 | 0.33 | 0.06 | 0.25 | 0.22 | 0.38 | 0.15 | 0.14 | 0.44 | 0.19 | 0.014 | 2.8149 | 1.9803 | 8 |
+| grad kl 4 / L4 | 3 | 1.00 | 0.70 | 0.06 | 0.06 | 0.29 | 0.44 | 0.42 | 0.00 | 1.47 | 0.10 | 0.015 | 2.8167 | 1.9814 | 10 |
+| grad kl 4 / L4 | 5 | 1.00 | 0.57 | 0.06 | 0.06 | 0.26 | 0.50 | 0.37 | 0.00 | 1.31 | 0.14 | 0.014 | 2.8164 | 1.9816 | 12 |
+| grad kl 4 / L4 | 10 | 1.00 | 0.53 | 0.06 | 0.12 | 0.29 | 0.44 | 0.32 | 0.00 | 1.36 | 0.16 | 0.015 | 2.8160 | 1.9814 | 15 |
+| grad kl 4 / L4 | 20 | 1.00 | 0.70 | 0.06 | 0.12 | 0.28 | 0.31 | 0.41 | 0.00 | 1.61 | 0.09 | 0.016 | 2.8168 | 1.9818 | 22 |
+| grad kl 4 / L4 | 40 | 1.00 | 0.77 | 0.06 | 0.12 | 0.33 | 0.31 | 0.44 | 0.00 | 1.62 | 0.09 | 0.015 | 2.8173 | 1.9819 | 39 |
+
+Columns as before; nbr pref = neighbor prompts whose true capital is more likely than every edited target
+(CounterFact's neighborhood comparison; 0.38 unedited), nbr other KL = the neighbor countries' language and
+continent prompts, subj other kept / KL = the edited countries' own language and continent prompts (of the 7 of 20
+the unedited model answers), states KL = "The capital of the state of Texas is" (same wording, other subjects).
+The base model almost never answers a capital greedily ("The capital of France is the capital of the French
+Empire"), so "neighbor still answers the true capital" is undefined here (0 of 16 before any edit); the preference
+and the log-probability are what can be measured. Paraphrase success is over 30 prompts (steps of 0.033).
+
+- **Transfer rises with the prompts, but not smoothly, and the two methods pay differently.** One extra set of 3
+  phrasings doubles paraphrase transfer for both (0.33 -> 0.67 / 0.70); 5-20 add nothing (0.50-0.70); 40 reach
+  0.93 (rome) / 0.77 (grad). rome pays in the text: held-out +0.005 (k 0) -> +0.017 (3) -> +0.07 (20) -> +0.18
+  (40) and unrelated KL 0.009 -> 0.17: the closed form must fit 410 keys exactly and the solve spends the cube on
+  them. grad + kl stays at +0.004 for every k (its KL term holds the text).
+- **The neighbors' KL is the capital wording, not the neighbors.** rome moves the neighbor capital prompts by
+  1.42 nats but the same countries' language / continent prompts by 0.16, and US-state capital prompts by 0.30:
+  the edit shifts what follows "The capital of ... is" in general (from " the capital of the ..." towards naming a
+  city), which even raises the neighbors' true capitals (log p +0.3 nats, preference 0.38 -> 0.50). No neighbor
+  starts with an edited target (bleed 0). grad at layer 4 changes the wording much less (nbr KL 0.22-0.33).
+- **The edited subjects themselves are damaged** (the ripple the bleed metric did not see): rome k = 0 keeps 4 of
+  the 7 language / continent facts of the edited countries it knew (KL 0.15), k >= 20 none; grad at layer 4 keeps
+  1 of 7 at k = 0 and none with any augmentation (KL 0.4-1.6): rewriting "Italy" at layer 4 rewrites Italy, not
+  only its capital ("The official language of Italy is" no longer " Italian").
+
+**On the chat model** (`runs/sft-v3-chat/step_19532`, `--chat`): chat replies carrying the new capital rise from
+0.40 (rome, k 0) to 0.80 (rome, k 3) and 0.90 (grad L4, k 0 / 3 / 40), paraphrase 0.63-0.87, bleed 0; but the
+replies degrade: unrelated chat questions all get changed replies (chat same 0.0 for every setting but grad k 0:
+0.5), and the augmented grad writes answer in loops ("Paris, Paris, Paris, ...", " Madrid, Madrid, ..."). The
+rome k 3 replies keep the form ("The capital of Paris, Paris, is Paris, and it's a city that's been around for
+centuries") with the subject itself overwritten. Best balance on the chat model: rome k 3 (chat 0.80, para 0.63,
+held-out +0.02 / +0.016 vs rome k 0) or grad k 0 (chat 0.90, para 0.40, chat same 0.5).
+
 ## Related work
 
 - ROME (Meng et al. 2022, "Locating and Editing Factual Associations in GPT", arXiv 2202.05262): causal tracing
