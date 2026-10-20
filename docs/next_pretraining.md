@@ -283,6 +283,12 @@ trits name a path; p(token) = the product of the choices on it), per token at d7
   of the backward. In integers the one-pass rescaled sum is not exact (as for attention above), so three exact
   passes (max, sum, gradients) as `attn=recompute` does; memory is then one chunk, plus E and its optimizer state. Integer detail: the softmax sum over 177k exponentials can
   overflow int32 (64-bit accumulator; check the kernel).
+- **The full distribution streams exactly**: with two-level training only, all 177k probabilities (for distillation or
+  ranking every token) come from one 243-way softmax over the groups and 243 independent 729-way softmaxes, multiplied
+  in Q30 (p(group) x p(token | group): 64-bit or Q30 arithmetic, so rare tokens near 1e-6 do not round to 0). No softmax
+  spans the vocabulary, so each is exact in one block (max, then sum) with none of the order-dependent rescaling of a
+  single-pass flat softmax; groups are independent (one threadgroup each on the GPU, the same integers in any order),
+  and each group's scores can be dropped once its softmax is done. A separate streaming flat loss is not needed.
 - **Nested vocabularies**: building the 3^11 BPE so that its first ~48k merges are a 48k BPE's makes the small
   vocabulary a prefix of the large one (shared ids), which eases moving between the two.
 - **Evidence so far**: bytes (256 outputs), trees cost ~0.1 bits / byte vs flat whatever the grouping
