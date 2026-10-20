@@ -4,6 +4,7 @@
 #
 #   import prove
 #   prove.check_text(text)      # "" when every theorem is proved, else "LINE COL message" for the first that isn't
+#   prove.check_program(theorems, stmts)   # the same on a parsed file (tparse.parse_with): Ok(()) or Err((msg, l, c))
 #
 # **What a proof is.** tern's int `+ - *` and `<< k` wrap to 40 trits: they are the ring operations of Z/3^40.
 # The prover executes the functions symbolically: values are polynomials over Z/3^40 (sym.Poly) in the theorem's
@@ -2737,10 +2738,80 @@ fn _run_at(th, funcs, vals) {
 fn check_text(text) {
     let parsed = sexpr.parse(text)
     if is_err(parsed) { return "0 0 prove: unreadable input" }
+    return match _verdict(sexpr.items(unwrap(parsed))) {
+        Some(f) => format("{} {} {}", f.line, f.col, f.msg)
+        None => ""
+    }
+}
+
+# A parsed file's theorems checked, as tern/prove.py check_theorems does it (for the tern parser, tparse.parse_with):
+# theorems are the parser's Theorem nodes, stmts the file's statements; the theorems and the functions they reach
+# (calls, transitively; the last definition of a name, in the order of the first) go to check_text's checking.
+# The first theorem that isn't proved is an error (message, line, col).
+fn check_program(theorems: list[SX], stmts: list[SX]) -> Result[(), (str, int, int)] {
+    let order: list[str] = []
+    let funcs: map[str, SX] = map_new()
+    for s in stmts {
+        if _k(s) == "Func" {
+            let name = _fs(s, 0)
+            if -map_has(funcs, name) { push(order, name) }
+            map_set(funcs, name, s)
+        }
+    }
+    let todo: list[str] = []
+    for th in theorems {
+        for i in 2..5 { _reach_names(sexpr.field(th, i), todo) }   # requires, ensures, decreases
+    }
+    let keep: set[str] = set_new()
+    while len(todo) > 0 {
+        let name = pop(todo)
+        match map_get(funcs, name) {
+            Some(f) => {
+                if -set_has(keep, name) {
+                    set_add(keep, name)
+                    _reach_names(f, todo)
+                }
+            }
+            None => ()
+        }
+    }
+    let items: list[SX] = []
+    for name in order {
+        if set_has(keep, name) { push(items, unwrap(map_get(funcs, name))) }
+    }
+    for th in theorems { push(items, th) }
+    return match _verdict(items) {
+        Some(f) => Err((f.msg, f.line, f.col))
+        None => Ok(())
+    }
+}
+
+# the names under x as prove.py's P_walk finds them: nodes' fields and the nodes in lists (not tuples, not lists in
+# lists, not markers)
+fn _reach_names(x: SX, out: list[str]) {
+    match x {
+        SNode(k, _, _, fs, _) => {
+            if k == "Name" { push(out, sexpr.str_of(fs[0])) }
+            for f in fs { _reach_names(f, out) }
+        }
+        SList(xs) => {
+            for i in xs {
+                match i {
+                    SNode(_, _, _, _, _) => _reach_names(i, out)
+                    _ => ()
+                }
+            }
+        }
+        _ => ()
+    }
+}
+
+# the first failure among the theorems of items (functions and theorems), or None
+fn _verdict(items) {
     let fnodes = []
     let names: list[str] = []
     let ths = []
-    for x in sexpr.items(unwrap(parsed)) {
+    for x in items {
         if _k(x) == "Func" {
             push(fnodes, x)
             push(names, _fs(x, 0))
@@ -2753,10 +2824,7 @@ fn check_text(text) {
     }
     for t in ths {
         let r = check(_theorem(t), funcs)
-        if is_some(r) {
-            let f = unwrap(r)
-            return format("{} {} {}", f.line, f.col, f.msg)
-        }
+        if is_some(r) { return r }
     }
-    return ""
+    return None
 }
