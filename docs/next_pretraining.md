@@ -67,6 +67,14 @@ the decoder's weight reads by ~15-18 % per token. Post-hoc conversions of the cu
   latent-free recovery fine-tune from the full-rank trits (the trit update with frac F = 5 on E, the rest of the
   model as is) is the cheap test; the expensive one is a trit E trained from scratch at d192 / d384 against the int8
   table.
+- First probe of that recovery (the float twin edit/model.FloatHybrid in MLX, within ~0.004 nats of the integer
+  model; only E's trits train, phase0/optim.LatentFree with acc_frac 5, tau 0.05, row scales frozen; batches of
+  8 x 256 data/mix tokens; val on 48 windows; original E 2.795, ternarized 3.285): gamma 5e-4 reaches 3.15-3.18 in 50
+  steps and holds through 300 (~27 % of the gap, ~500 of 25M trits flipped per step); gamma 1e-3 gets to 3.236 then
+  drifts back to 3.39; 3e-3 and 1e-2 diverge (3.9, 5.8); training the row scales with Adam at lr 1e-3 alone makes it
+  worse (3.50 with no trit moved). Next: per-row gradient normalization (a batch touches few rows, the per-tensor
+  normalizer inflates them), 10-50M tokens with a decaying gamma, scales at a lr matched to their size, the rest of
+  the model adapting too.
 
 ## A matched float baseline
 
