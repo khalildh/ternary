@@ -228,7 +228,9 @@ uv run python -m tern examples/modelbench_compare.tern runs/bench_hybrid.jsonl -
 `bench.run` builds `build/modelbench_hybrid` (`examples/modelbench_hybrid.tern`) when its sources changed, runs the
 suite (`lm,induction,recall,needle,tasks,memory,consistency,speed` on every file of `data/tasks/`), then the chat checks
 below, and appends one record (the suite's JSON line plus `chat.*` metrics, the `chat.err` series and the replies) to
-`runs/bench_hybrid.jsonl`. `--device gpu` (default) runs the forward on the GPU in batches of at most 8 sequences
+`runs/bench_hybrid.jsonl`. The metrics print as each part finishes (`# NAME done (S s)` after each part and
+`# TASK acc A (N items, S s)` after each task file; `TERN_LINE_BUFFERED=1` keeps them flowing into a redirected log).
+`--device gpu` (default) runs the forward on the GPU in batches of at most 8 sequences
 (it shares the GPU with a training run: ~35 min per checkpoint while one trains, and the trainer slows ~20 %);
 `--device cpu` gives the same integers on the tensor code, ~3x slower. `--bigram` adds the bigram floor (Witten-Bell
 on the first 10M tokens of `data/mix/train.bin`; 500 items per task: its decoder rebuilds a 32768-logit row per token).
