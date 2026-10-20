@@ -7,8 +7,10 @@ fully as their environment allows (below).
 ## The check
 
 ```sh
-uv run python scripts/check.py               # full: tests, GC-stress tests, forward check, benchmarks
+uv run python scripts/check.py               # what the branch's changes can affect (tiers, below)
+uv run python scripts/check.py --full        # everything: all tests, GC-stress tests, forward check, benchmarks
 uv run python scripts/check.py --quick       # only the normal pytest run (fast iteration)
+uv run python scripts/affected.py --why      # which tier, which test files, and how each was reached
 uv run python scripts/check.py --no-bench    # skip benchmarks
 uv run python scripts/check.py --no-stress   # skip the TERN_GC_STRESS=1 run
 uv run python scripts/check.py --stress-all  # GC-stress every compiled test (default: a 5% sample)
@@ -16,6 +18,25 @@ uv run python scripts/check.py --stress-seed N  # repeat a printed sample (--str
 uv run python scripts/check.py --full-stress # GC-stress every test, not only those running compiled code
 uv run python scripts/check.py --no-history  # don't append to benchmarks/history.jsonl
 ```
+
+### Tiers
+
+The files the branch changes (against the merge base with `origin/main`, plus uncommitted and untracked
+files) decide how much runs (`scripts/affected.py`):
+
+| tier | when | runs |
+|---|---|---|
+| full | a change under `tern/` (language, runtime, compilers, std), `tests/conftest.py`, `tests/nogpu/`, `pyproject.toml`, `uv.lock`; a run on `main`; `--full` | every step below |
+| targeted | anything else that reaches a test | those test files, all their compiled tests GC-stressed; no forward check or benchmarks |
+| none | nothing reaches a test (docs, results tables) | nothing: the check passes |
+
+A changed file reaches a test file through Python imports (transitively; `python -m pkg` in a test's
+subprocess counts), tern imports between programs, a string naming the file (`"chat_int.tern"`, an
+example's stem `"forward"`, a path), a directory the code globs (every part of the directory named), and its
+experiment directory (a test naming `wire_stark` is reached by any file in `wire_stark/`). Comments and
+docstrings don't count, chains end at test files and never pass through `tern/`. The rules over-include
+rather than miss, but a dependency no source names can't be seen: when in doubt, `--full`, and the full
+tier runs on `main` (a check on `main` changes nothing, so it is full).
 
 Steps, each printing one `PASS` / `FAIL` / `SKIP` line:
 
@@ -73,7 +94,8 @@ merged in.
 2. **Merge the latest `main` into the PR branch** (`git fetch origin && git merge origin/main`) and
    resolve conflicts yourself, keeping both sides' features. You understand your change best.
 3. **Run the check on the PR branch**, as fully as the environment allows:
-   `uv run python scripts/check.py --no-history`.
+   `uv run python scripts/check.py --no-history`. Its tier follows from what the branch changes; a
+   change to `tern/` runs everything.
    - On this Mac (Apple Silicon, Metal, `data/`) everything runs. The machine is shared: follow
      the GPU coordination in `runs/night.log` below, and use `TERN_NO_GPU=1` for runs that must
      stay off the GPU.
