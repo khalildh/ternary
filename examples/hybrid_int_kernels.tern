@@ -2084,6 +2084,86 @@ gpu kernel rule32(G: buf[int64], P: buf[int64], M: buf[int16], R2: buf[int64], K
     if simd_is_first() & tc != 0 { atomic_add(FL, 0, tc) }
 }
 
+# trit E's step (etrit=1; examples/trit_update.tern step_frac on E's clipped gradient, examples/hybrid_int_model.tern
+# etrit_step), one threadgroup per row r of E (rows x n): g = G (gmul = 2^16) or rshr(G gmul, 16) (gmul = GM[0], this
+# step's), the trits w = W (int8 in -1..1) and the accumulators A (units of 2^-F levels) in place:
+#   u  = clamp(floor(A decay / 2^F) + floor(g K / 2^S), -2^30, 2^30)         (decay = 2^16 - gamma)
+#   w' = clamp(w - ([u > 2^17] - [u < -2^17]), -1, 1)
+#   A' = clamp(floor(([w' = w] u + floor(rand / 2^(16 + F))) / 2^(16 - F)), -4 2^F, min(4 2^F, 127))
+# with rand = lowbias32(r n + j + key) (rand32 of the update's seed and step: key), and the master P = w' << 8, the
+# GEMMs' half copies WH, WT; with es > 0 the row scale e -= sign(sum_j g w) rshr(e es, 24) (the trits before the step),
+# at least 1 (FL[1] |= 1 at 2^29). Per row into ES[3 r ..]: the sum of g^2 (mod 2^62, >> 62) and the trits that moved.
+# (K, S: the normalizer of the earlier steps, examples/trit_update.tern params, from the host.)
+gpu kernel etrit_row(G: buf[int32], GM: buf[int64], W: buf[int8], P: buf[int16], A: buf[int8], e: buf[int64],
+                     WH: buf[float16], WT: buf[float16], ES: buf[int64], FL: buf[atomic_uint32], n: uint32, K: int64,
+                     S: int64, key: uint32, decay: int64, F: int64, es: int64, ldh: uint32, ldt: uint32) group 256 {
+    let red = shared("int64", 8)
+    let sl = shared("uint64", 8)
+    let sh = shared("int64", 8)
+    let tmp = local("int64", 2)
+    let w = local("uint64", 2)
+    let r = group_id()
+    let t = local_index()
+    let gmul = GM[0]
+    let lo = 0 - bit_shl(int64(4), F)
+    let hi = min(bit_shl(int64(4), F), 127)
+    let gr = int64(0)
+    let fl = int64(0)
+    let j = t
+    while j < n {
+        let i = r * n + j
+        let g = int64(G[i])
+        if gmul != 65536 { g = rshr(g * gmul, 16) }
+        let wt = int64(W[i])
+        gr = gr + g * wt
+        let nl = uint64(tmp[0]) + uint64(g * g)
+        tmp[1] = tmp[1] + select(nl < uint64(tmp[0]), int64(1), int64(0))
+        tmp[0] = int64(nl)
+        let u = clamp(bit_shr(int64(A[i]) * decay, F) + bit_shr(g * K, S), -1073741824, 1073741824)
+        let d = select(u > 131072, int64(1), int64(0)) - select(u < -131072, int64(1), int64(0))
+        let nt = clamp(wt - d, -1, 1)
+        let uu = u
+        if nt != wt {
+            uu = 0
+            fl = fl + 1
+        }
+        let rh = bit_shr(int64(lowbias32(i + key)), 16 + F)
+        A[i] = int8(clamp(bit_shr(uu + rh, 16 - F), lo, hi))
+        W[i] = int8(nt)
+        P[i] = int16(nt * 256)
+        WH[r * ldh + j] = float16(int32(nt))
+        WT[j * ldt + r] = float16(int32(nt))
+        j = j + 256
+    }
+    tg_sum128s(tmp, sl, sh, 8, w)
+    barrier()
+    gr = simd_sum(gr)
+    fl = simd_sum(fl)
+    if lane_id() == 0 {
+        red[simd_id()] = gr
+        sh[simd_id()] = fl
+    }
+    barrier()
+    if t == 0 {
+        let tg = int64(0)
+        let tf = int64(0)
+        for k in uint32(0)..8 {
+            tg = tg + red[k]
+            tf = tf + sh[k]
+        }
+        let l = w[1]
+        ES[3 * r] = int64(bit_and(l, uint64(4611686018427387903)))
+        ES[3 * r + 1] = bit_shl(int64(w[0]), 2) + int64(bit_shr(l, 62))
+        ES[3 * r + 2] = tf
+        if es > 0 {
+            let er = e[r]
+            let e2 = max(er - sgn(tg) * rshr(er * es, 24), 1)
+            e[r] = e2
+            if e2 >= 536870912 { atomic_or(FL, 1, 1) }
+        }
+    }
+}
+
 # ---------------------------------------------------------------- decoding (examples/hybrid_int_decode.tern)
 #
 # The K / V cache of R rows (sequences) at position pos: per layer KC, VC (Tmax, R, D) int8 levels n (KVQ = L: -L..L;

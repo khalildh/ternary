@@ -1229,11 +1229,17 @@ fn cpu_update(X: Ctx, P: Params, lr, clip) -> list[int] {
 
 # ---------------------------------------------------------------- trit E (etrit=; tern/intref_hybrid.py etrit_step)
 
-# ETR = [on, eta (Q16), gamma (Q16), accumulator fraction bits, escale (Q24), the peak lr (Q32)]; ETS: E's trit update
-# state; EPT: E's trits as a ptrit tensor (the update's weights)
-let ETR = ints_zeros(6)
+# ETR = [on, eta (Q16), gamma (Q16), accumulator fraction bits, escale (Q24), the peak lr (Q32), 1: this step's E
+# update queued on the GPU (etrit_queue), 1: EPT stale (the GPU stepped E), 1: the GPU path steps E on the CPU after
+# the batch (set_etrit_cpu: the earlier path, for timing)]; ETS: E's trit update state; EPT: E's trits as a ptrit
+# tensor (the CPU update's weights); ESB: the GPU step's per-row results (etrit_row: sum of g^2 as two limbs, flips)
+let ETR = ints_zeros(9)
 let ETS: list[U.TState] = []
 let EPT: list[tensor[ptrit, 2]] = []
+let ESB: list[tensor[int64, 1]] = []
+fn set_etrit_cpu(on: logic) {
+    if on { ETR[8] = 1 } else { ETR[8] = 0 }
+}
 
 # E's matrix ternary? (its master in {-256, 0, 256}: the int8 copy in {-1, 0, 1})
 fn is_trit_mat(m: Mat) -> logic {
@@ -1270,8 +1276,12 @@ fn set_etrit(P: Params, st: U.TState, eta, gamma, escale, lrpeak) {
     ETR[5] = lrpeak
     while len(ETS) > 0 { let a = pop(ETS) }
     while len(EPT) > 0 { let b = pop(EPT) }
+    while len(ESB) > 0 { let b2 = pop(ESB) }
     push(ETS, st)
     push(EPT, cast(P.mats[0].W, "ptrit"))
+    push(ESB, zeros("int64", [3 * shape(P.mats[0].W)[0]]))
+    ETR[6] = 0
+    ETR[7] = 0
 }
 fn etrit() -> logic { return ETR[0] == 1 }
 
@@ -1290,6 +1300,10 @@ fn etrit_step(X: Ctx, P: Params, lr, gmul) {
     let es = efrac(ETR[4], lr)
     let gr = zeros("int64", [0])
     if es > 0 { gr = tsum(g * cast(m.W, "int64")) }
+    if ETR[7] == 1 {                                  # (the GPU stepped E: its trits from the int8 copy)
+        EPT[0] = cast(m.W, "ptrit")
+        ETR[7] = 0
+    }
     let W = EPT[0]
     let fl = U.update(W, ETS[0], g, efrac(ETR[1], lr), efrac(ETR[2], lr))
     assign(m.W, cast(W, "int8"))
@@ -1300,9 +1314,43 @@ fn etrit_step(X: Ctx, P: Params, lr, gmul) {
     }
 }
 
-# the GPU path: after the step's batch, E's trit step on the CPU, then its half copies remade
+# The GPU path: E's step in the step's batch after the rule (etrit_row: the same integers as etrit_step; the
+# normalizer K, S lags a step, so the host computes it before the batch from the earlier steps' statistics), from
+# the second step of the update's state on (its first step needs that step's own sum of squares first: on the CPU
+# after the batch, as with set_etrit_cpu(true))
+fn etrit_queue(X: Ctx, P: Params, lr) {
+    ETR[6] = 0
+    if -etrit() | -trains(X.cfg, 0) | ETR[8] == 1 { return () }
+    let st = ETS[0]
+    if st.s[U.S_T] < 1 { return () }
+    let m = P.mats[0]
+    let s = st.s
+    s[U.S_T] = s[U.S_T] + 1
+    let gamma = efrac(ETR[2], lr)
+    U.params(st, efrac(ETR[1], lr), gamma)
+    let rows = shape(m.W)[0]
+    let n = shape(m.W)[1]
+    launch(K.etrit_row, rows, flat32(m.G), X.G.RB.GM, flat8(m.W), reshape(m.P, [-1]), reshape(st.acc[0], [-1]), m.e,
+           X.G.WH[0], X.G.WT[0], ESB[0], X.G.FL, n, s[U.S_K], s[U.S_S], prng_key(s[U.S_SEED], s[U.S_T]), 65536 - gamma,
+           s[U.S_F], efrac(ETR[4], lr), p64(n), p64(rows))
+    ETR[6] = 1
+    ETR[7] = 1
+}
+
+# after the batch: the GPU step's statistics into the update's state (examples/trit_update.tern step_end), or (not
+# queued) E's trit step on the CPU, then its half copies remade
 fn etrit_gpu(X: Ctx, P: Params, lr) {
     if -etrit() | -trains(X.cfg, 0) { return () }
+    if ETR[6] == 1 {
+        ETR[6] = 0
+        if X.G.FL[1] != 0 { panic("E: a row scale reached 2^29") }
+        let v = tsum(cast(transpose(reshape(ESB[0], [-1, 3])), "int128"))   # [sum lo, sum hi, flips]
+        let st = ETS[0]
+        U.ema(st, shl(v[1..2], 62) + v[0..1])
+        let s = st.s
+        s[U.S_FLIPS] = s[U.S_FLIPS] + cast(v[2..3], "int64")[0]
+        return ()
+    }
     etrit_step(X, P, lr, X.G.RB.GM[0])
     let W = P.mats[0].W
     gpu_batch_begin()
@@ -1781,8 +1829,9 @@ fn gpu_update_queue(X: Ctx, P: Params, lr, clip) {
     if clip == 1 { cl = 1 }
     launch(K.rclip, 1, RB.SQ, RB.TB, RB.GM, G.FL, nm + ng, X.N * 256, cl)
     launch(K.rnorm, cdiv(RB.R, 64), RB.SQ, RB.R2, RB.KS, RB.RI, RB.TB, RB.GM, RB.R)
+    etrit_queue(X, P, lr)                             # (trit E: etrit_row, or after the batch: etrit_gpu)
     for i in 0..nm {
-        if -trains(X.cfg, i) | (i == 0 & etrit()) { continue }    # (trit E: its step after the batch, etrit_gpu)
+        if -trains(X.cfg, i) | (i == 0 & etrit()) { continue }
         let m = P.mats[i]
         let n = shape(m.P)[1]
         let rows = shape(m.P)[0]

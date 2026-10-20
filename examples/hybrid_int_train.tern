@@ -128,9 +128,14 @@ fn setup_etrit(c: HM.Cfg, P: HM.Params, seed, lr, dir) {
         print(format("etrit: the trit update's state of {} (step {})", dir, v[0]))
     }
     HM.set_etrit(P, st, eta, gamma, escale, lr)
+    HM.set_etrit_cpu(opt("etrit_gpu", "1") == "0")
     let nz = tsum(tsum(cast(ne(P.mats[0].W, 0), "int64")))
     print(format("etrit: E ternary ({} of {} nonzero), trit update eta {} gamma {} (Q16) frac {}, row scales {}", nz,
                  c.V * c.D, eta, gamma, frac, if_str(escale > 0, format("elr {} (Q24)", escale), "frozen")))
+    if GPU {
+        print(if_str(opt("etrit_gpu", "1") == "0", "etrit: E's step on the CPU after each GPU batch (etrit_gpu=0)",
+                     "etrit: E's step in the GPU batch (etrit_row; a fresh update's first step on the CPU)"))
+    }
 }
 
 fn save_etrit(dir) {

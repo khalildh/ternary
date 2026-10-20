@@ -128,6 +128,20 @@ def test_interpreter_matches_reference(tmp_path, teacher):
     assert set(np.unique(np.load(d / "tern" / "E.npy"))) <= {-256, 0, 256}
 
 
+@pytest.mark.parametrize("teacher", [False, True])
+def test_simulated_gpu_matches_reference(tmp_path, teacher):
+    """The gpu kernels in the interpreter's simulation (TERN_DEVICE=gpu): E's step in the batch (etrit_row, from the
+    update's second step on; it stops on races and divergent barriers) == the reference."""
+    d = make_dir(tmp_path / "m", seed=8)
+    lines, state, _, tpar = reference(d, 3, 10, 2, teacher=teacher)
+    t = teacher_dir(d, tpar) if teacher else None
+    out = run([sys.executable, "-m", "tern", str(PROG), "steps", str(d), "3", "10", "2", "0", str(IH.LR),
+               *opt_args(t)], {"TERN_DEVICE": "gpu"})
+    assert "E's step in the GPU batch" in out
+    assert lines_of(out) == lines
+    check_state(state, d / "tern")
+
+
 @pytest.fixture(scope="module")
 def exe(tmp_path_factory):
     if not on_metal:
@@ -141,13 +155,19 @@ CAP = ["perl", "-e", "alarm 300; exec @ARGV"]
 
 
 @needs_metal
-@pytest.mark.parametrize("device", ["cpu", "gpu"])
+@pytest.mark.parametrize("device", ["cpu", "gpu", "gpu-cpustep"])
 @pytest.mark.parametrize("teacher", [False, True])
 def test_compiled_matches_reference(tmp_path, exe, device, teacher):
+    """gpu: E's step in the batch (etrit_row) from the second step on; gpu-cpustep (etrit_gpu=0): on the CPU after
+    each batch (the earlier path)."""
     d = make_dir(tmp_path / "m", seed=5)
     lines, state, _, tpar = reference(d, 4, 10, 2, teacher=teacher)
     t = teacher_dir(d, tpar) if teacher else None
-    out = run(CAP + [str(exe), "steps", str(d), "4", "10", "2", "0", str(IH.LR), *opt_args(t)], {"TERN_DEVICE": device})
+    extra = ["etrit_gpu=0"] if device == "gpu-cpustep" else []
+    out = run(CAP + [str(exe), "steps", str(d), "4", "10", "2", "0", str(IH.LR), *opt_args(t), *extra],
+              {"TERN_DEVICE": device.split("-")[0]})
+    if device != "cpu":
+        assert ("on the CPU after" in out) == (device == "gpu-cpustep")
     assert lines_of(out) == lines
     check_state(state, d / "tern")
 
