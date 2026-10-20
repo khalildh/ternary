@@ -507,7 +507,7 @@ the backward's mean) and in the cube's √D (SQD = isqrt(D0 << 28)): a model who
 width D0 to D (`grow --dmodel`, [grow.md](grow.md)) computes the source's integers. Every path takes it (the spec, the
 tensor code, the gpu kernels `norm_fwd` / `norm_bwd` / `dn_norm`, the decoder); with D0 = D nothing changes.
 
-## Trit queries (measured, not trained)
+## Trit queries
 
 K and V are already quantized per head vector (KVQ = 4: two balanced trits, −4..4 times round(max/4)); q stays an
 int32 Q12 row. Quantizing q after RoPE the same way, with no training (`scripts/research/tritq.py`, the exact numpy
@@ -527,6 +527,34 @@ score is a dot product of two vectors of −4..4 (|q·k| ≤ 16·96 per head, an
 and the attention is trit-coded end to end but for the integer softmax. Ternary queries cost 0.46 / 1.02 nats
 untrained (the long-range attention suffers most); a short fine-tune with ternary q (or training with it from the
 start) is the untested next step.
+
+**In the trainer** (`hybrid_int_train train RUN qlevels=L`, also `steps ... qlevels=L`; default 0: int32 q, unchanged
+bit for bit): q after RoPE and its clamp is quantized in the forward exactly as the decoder does (`q_quant`, the
+`Trainer(qlevels=L)` of the spec), on every path: the CPU's tensor code (`hybrid_int_model.tern` `rope_tern`), the GPU's
+`rope_tern_sg` (its `QL` argument: q^ written into QKV's q part as int32), attn=stored and attn=recompute, with YaRN's
+tables, in distillation the teacher's forward too. The backward is straight through: the attention backward reads q^
+where it read q (so dK^ = Σ dS' q^, and dq^ from k^), and dq^ is taken as dq, through the quantizer with no mask. No
+clamp mask applies: with levels the scale is max |q| / L, so n_q in −L..L covers every entry and nothing clips (the
+absmean rule's zeros, L = 1, pass their gradient as K's and V's do); the clamp before it is RoPE's, whose backward is
+the plain one as without qlevels. Tested bit for bit against the spec (`tests/test_hybrid_qtrain.py`: the CPU tensor
+code, the kernels' simulation, compiled CPU and Metal, stored and recomputed, DH 96 past 1024 positions), and the
+spec's forward against the reference decoder's with qlevels. A run keeps L in `RUN/qlevels.npy` (`[L]`; read on a
+resume and a branch, the default of a `from=` fine-tune of its checkpoints, `qlevels=0` drops it); the trainer's `eval`,
+`hybrid_int_gen` (its `qlevels=` default), `modelbench_hybrid` and the chat harness's reference backend read it, so a
+model trained with quantized queries is evaluated and decoded with them.
+
+A short check that it trains (runs/pile5/step_11824, the d768 L12 pile-v5 model; 300 steps of `from=` fine-tuning at
+seq 1024, batch 1, from_opt=1 etrit=1 attn=recompute lr=268435 seed=5, the same windows for both; val: the first
+32768 tokens of data/pile-v5/valid.bin, nats; ~0.35 s / step on the GPU for both, within the shared machine's noise):
+
+| | step 0 | step 150 | step 300 | step 300 evaluated with int32 q |
+|---|---:|---:|---:|---:|
+| qlevels=0 | 2.4147 | 2.4005 | 2.3731 | — |
+| qlevels=4 | 2.4238 | 2.4105 | 2.3778 | 2.3711 |
+
+The loss falls as fast with two-trit queries as without, and the gap to int32 q narrows from 0.009 to 0.005 nats in
+300 steps (307k tokens); the model trained with q^ still loses 0.007 when evaluated with them rather than with int32
+q, so the adaptation is only starting. A pretraining run with qlevels=4 from the start is the real test.
 
 **In the decoder** (`hybrid_int_gen qlevels=L`, `qtrit=1` = `qlevels=4`; `Dec.new_opts(c, P, R, Tmax, gpu, [yarn, L,
 prefill])`; inference only, default 0: the model as trained, unchanged bit for bit): q after RoPE and its clamp is

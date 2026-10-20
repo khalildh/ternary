@@ -677,13 +677,25 @@ fn with_di(c: HM.Cfg, di) -> HM.Cfg {
 # YaRN's RoPE (rope=yarn yarn=L yarn_base=T0: the decoder's tables for the target length L of a model trained on T0
 # positions; docs/long_context.md "Fine-tuning at 4k"): a run keeps [T0, L] in RUN/rope.npy (read on a resume, by eval
 # and by the decoder for its checkpoints); rope=plain the plain table
-fn rope_file(dir) {
-    if file_exists(dir + "/rope.npy") { return dir + "/rope.npy" }
+fn rope_file(dir) { return run_file(dir, "rope.npy") }
+# DIR/name, else (DIR a checkpoint RUN/step_NNNNN) RUN/name, "" without
+fn run_file(dir, name) {
+    if file_exists(dir + "/" + name) { return dir + "/" + name }
     let i = len(dir) - 1
     while i > 0 & dir[i] != 47 { i = i - 1 }                    # the last '/'
-    let p = substr(dir, 0, i) + "/rope.npy"
+    let p = substr(dir, 0, i) + "/" + name
     if i > 0 & file_exists(p) { return p }
     return ""
+}
+
+# Quantized queries (qlevels=L; docs/integer_hybrid.md "Trit queries"): q after RoPE quantized per head vector as K is
+# with KVQ = L (4: two trits, 1: ternary; 0: int32 q, the default), in the forward of every path (the teacher's too)
+# and trained straight through (HM.set_qlevels; tern/intref_hybrid.py Trainer qlevels). A run keeps L in
+# RUN/qlevels.npy ([L]; absent: 0), read on a resume and a branch, by from= (its default), eval and the decoder.
+fn qlevels_of(kept) {
+    let L = 0
+    if kept != "" { L = load_tensor(kept, "int64", 1)[0] }
+    return parse_int(opt("qlevels", str(L)))
 }
 # [T0, L] of the options (rope=yarn: yarn= default the window, yarn_base= default kept's T0 or base_t), or of the
 # kept file (no rope= option), [] for the plain table
@@ -719,6 +731,7 @@ if mode == "steps" {
     if len(ry) == 2 { HM.set_yarn(ry[0], ry[1]) }
     setup_groups(c, dir)                                # (a two-level head: DIR/groups.npy)
     check_head_opts(c)
+    HM.set_qlevels(qlevels_of(""))
     let P = HM.from_float(c, load_tensor(dir + "/params.npy", "float32", 1), seed)
     set_freeze(c)
     set_gains(c, P, opt("set_gain", ""), seed)
@@ -797,7 +810,8 @@ fn fill_window(path, mpath, st: list[int], B, T, tok: ints, tgt: ints) -> int {
 # e.g. MLX's initialization from triadic/hybrid_ref.py init), starts=FILE (window starts, as the float runs), tokens=,
 # lr= (Q32; default 2e-3 192 / dim), kvq= (K / V levels: 4 two trits, the default for new runs, also over init's
 # cfg; 1 ternary; a resumed run keeps its cfg.npy), codeq= (the codes' levels: 127 default; <= 45 runs the cube's
-# products in one pass on the GPU), seed=, eval_tokens=, ckpt_every=, stop=, data=, vocab= dim= layers= heads= ffn_dk= batch= seq=
+# products in one pass on the GPU), qlevels= (quantized queries: 4 two trits, 1 ternary, 0 int32 q, the default;
+# trained straight through, kept in RUN/qlevels.npy: qlevels_of below), seed=, eval_tokens=, ckpt_every=, stop=, data=, vocab= dim= layers= heads= ffn_dk= batch= seq=
 # from=STATE (fine-tune: start from a checkpoint's parameters, e.g. RUN/step_04883, with its cfg (the model's shape
 # options and kvq= / codeq= are ignored; batch= and seq= set the batch's shape) and a fresh optimizer: momentum 0, new
 # rule states; from_opt=1 keeps the checkpoint's momentum and rule states; the lr schedule (cos or wsd) restarts over
@@ -1055,6 +1069,18 @@ fn train(run) {
     } else if file_exists(run + "/rope.npy") {
         remove(run + "/rope.npy")
     }
+    let qk = ""
+    if have { qk = run_file(run, "qlevels.npy") } else if branch != "" { qk = run_file(branch, "qlevels.npy") } else if opt("from", "") != "" {
+        qk = run_file(opt("from", ""), "qlevels.npy")
+    }
+    let ql = qlevels_of(qk)
+    HM.set_qlevels(ql)
+    if ql > 0 {
+        save_tensor(run + "/qlevels.npy", ints_tensor([ql]))
+        print(format("queries: quantized per head vector, levels -{}..{}", ql, ql))
+    } else if file_exists(run + "/qlevels.npy") {
+        remove(run + "/qlevels.npy")
+    }
     let starts_file = opt("starts", "")
     let starts = zeros("int64", [0])
     if starts_file != "" { starts = load_tensor(starts_file, "int64", 1) }
@@ -1281,6 +1307,7 @@ if mode == "eval" {
     }
     let ry = yarn_of(c, rope_file(dir), t_cfg)             # (a YaRN run's tables: its rope.npy)
     if len(ry) == 2 { HM.set_yarn(ry[0], ry[1]) }
+    HM.set_qlevels(qlevels_of(run_file(dir, "qlevels.npy")))  # (a run with quantized queries: its qlevels.npy)
     let X = HM.ctx(c, GPU)
     let path = opt("data", "data") + "/valid.bin"
     let mpath = mask_of(path)

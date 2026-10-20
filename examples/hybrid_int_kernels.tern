@@ -367,9 +367,10 @@ gpu kernel rope_tern(RAW: buf[int32], QKV: buf[int32], tab: buf[int64], tabq: bu
 
 # rope_tern with one simdgroup per (row n, head h) (the training forward; the same integers): lane l the elements j = l +
 # 32 q (DH <= 128), each from RAW alone (the RoPE pair partner read, not exchanged), max / sum of the head vector by
-# simd_max / simd_sum
+# simd_max / simd_sum. QL = L > 0 (quantized queries, hybrid_int_model.tern set_qlevels): q^ too, per head vector as k^
+# with KVQ = L, into QKV's q part (its levels and scale not kept: the attention reads q^ as int32); 0: q as RoPE'd
 gpu kernel rope_tern_sg(RAW: buf[int32], QKV: buf[int32], tab: buf[int64], tabq: buf[int64], SKV: buf[int64],
-                        KN: buf[int8], N: uint32, T: uint32, H: uint32, DH: uint32, KVQ: uint32,
+                        KN: buf[int8], N: uint32, T: uint32, H: uint32, DH: uint32, KVQ: uint32, QL: uint32,
                         SAT: buf[atomic_uint32]) group 256 {
     let i = floordiv(global_id(), 32)
     let lane = lane_id()
@@ -411,40 +412,43 @@ gpu kernel rope_tern_sg(RAW: buf[int32], QKV: buf[int32], tab: buf[int64], tabq:
                         ns = ns + clampn(y, 1048575)
                         z = clamp(y, -1048575, 1048575)
                     }
-                    if part == 0 { QKV[o + uint64(j)] = int32(z) }
+                    if part == 0 & QL == 0 { QKV[o + uint64(j)] = int32(z) }
                 }
                 zs[q] = z
                 M = max(M, abs(z))
                 S1 = S1 + abs(z)
             }
-            if part > 0 {
-                let ko = uint64(n) * uint64(2 * D) + uint64((part - 1) * D + h * DH)
-                if KVQ == 1 {
+            if part > 0 | QL > 0 {
+                let kv = part > 0
+                let LQ = select(kv, KVQ, QL)                        # (q^: levels -QL..QL; k^, v^: KVQ)
+                let pk = select(kv, part - 1, uint32(0))
+                let ko = uint64(n) * uint64(2 * D) + uint64(pk * D + h * DH)
+                if LQ == 1 {
                     let S = simd_sum(S1)
                     let sc = udiv(2 * S + int64(DH), 2 * int64(DH))
-                    if lane == 0 { SKV[2 * i + part - 1] = sc }
+                    if kv & lane == 0 { SKV[2 * i + pk] = sc }
                     for q in uint32(0)..4 {
                         let j = lane + 32 * q
                         if j < DH {
                             let z = zs[q]
                             let m = select(2 * int64(DH) * abs(z) > S & sc > 0, sgn(z), 0)
                             QKV[o + uint64(j)] = int32(m * sc)
-                            KN[ko + uint64(j)] = int8(m)
+                            if kv { KN[ko + uint64(j)] = int8(m) }
                         }
                     }
                 } else {
-                    let L = int64(KVQ)
+                    let L = int64(LQ)
                     let MM = simd_max(M)
                     let sc = udiv(2 * MM + L, 2 * L)
                     let den = max(2 * MM, int64(1))
-                    if lane == 0 { SKV[2 * i + part - 1] = sc }
+                    if kv & lane == 0 { SKV[2 * i + pk] = sc }
                     for q in uint32(0)..4 {
                         let j = lane + 32 * q
                         if j < DH {
                             let z = zs[q]
                             let m = select(sc > 0, sgn(z) * udiv(2 * L * abs(z) + MM, den), 0)
                             QKV[o + uint64(j)] = int32(m * sc)
-                            KN[ko + uint64(j)] = int8(m)
+                            if kv { KN[ko + uint64(j)] = int8(m) }
                         }
                     }
                 }
