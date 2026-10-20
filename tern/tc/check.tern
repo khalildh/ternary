@@ -1627,20 +1627,8 @@ fn generalize(nodes, fntypes, mk, ex_scope, ex_names, lv) {
     for t in type_log[mk[2]..len(type_log)] { types.ftv(t, free_all, fseen) }
     # which of the variables asked about the environment fixes: by their levels, else by a scan of it
     let env = set_new()
-    if env_known(env, free_all, mk, lv, ex_scope) {
-        env = env_vars(mk, ex_scope, ex_names, nodes)
-        if has_env("TC_LVL_STATS") { print("LVLSTAT scan") }
-    } else if has_env("TC_LVL_STATS") { print("LVLSTAT skip") }
+    if env_known(env, free_all, mk, lv, ex_scope) { env = env_vars(mk, ex_scope, ex_names, nodes) }
     determined(env, pending[mk[0]..len(pending)])
-    if has_env("TC_LVL_CHECK") {  # DEBUG
-        let full = env_vars(mk, ex_scope, ex_names, nodes)
-        determined(full, pending[mk[0]..len(pending)])
-        for v in free_all {
-            if -set_has(all_qvars, v) & set_has(full, v) != set_has(env, v) {
-                panic("LVL MISMATCH var " + str(v) + " lvl " + str(types.tv_lvl[v]) + " lv " + str(lv) + " full " + str(set_has(full, v)))
-            }
-        }
-    }
     let free: list[int] = []
     let free_set = set_new()
     for v in free_all {
