@@ -126,12 +126,21 @@ in `docs/LANGUAGE.md` first; the syntax is not Python's.
   no process builtin), and the reference implementations (`tern/*.py`, `intref*.py`) that tern is
   checked against. When something is missing from tern, prefer adding it to the language or to
   `tern/std` over working around it in Python.
-- Agents work on their own branch (locally: a git worktree under `.claude/worktrees/`), commit
-  there with clear messages, and **push that branch** (`git push -u origin <branch>`) after
-  committing, so the work survives the session: cloud containers are discarded and worktrees get
-  cleaned up, and unpushed commits in either are lost. Open a PR when asked. Never push to `main`
-  and never merge yourself: merging into `main` is done one branch at a time, gated by
-  `scripts/check.py` (`docs/merging.md`), and only `main` after a passing check is pushed as `main`.
+- **Work lands through PRs, and agents land their own** (`docs/merging.md`). Work on your own branch
+  (locally: a git worktree under `.claude/worktrees/`), commit with clear messages, and **push it**
+  (`git push -u origin <branch>`) after committing: cloud containers are discarded and worktrees get
+  cleaned up, and unpushed commits are lost. Then:
+  1. Open a PR (`gh pr create`) when the work is ready, and keep committing and pushing to its
+     branch for fixes.
+  2. Merge the latest `main` into the PR branch and resolve conflicts yourself, keeping both sides'
+     features.
+  3. Run the merge check as fully as your environment allows: `uv run python scripts/check.py
+     --no-history` on the PR branch. On this Mac that runs everything. Elsewhere (cloud
+     containers, Linux, x86) run it anyway: steps that need Apple Silicon or Metal skip. Fix
+     what fails. A failure that `main` already has is not yours: show that it fails on `main` too.
+  4. Write in the PR what you ran, the `RESULT:` line, and what couldn't run here and why.
+  5. Then merge the PR into `main` yourself (`gh pr merge --merge`). Never push to `main` directly,
+     and don't merge with failures you caused.
 - In a worktree without `data/`: `ln -s /Volumes/PRO-G40/Code/ternary/data data` (don't commit).
 - Both `uv run pytest -q tests` and `TERN_GC_STRESS=1 uv run pytest -q tests` must pass.
 - The interpreter defines semantics; the compiler must produce identical output (differential
