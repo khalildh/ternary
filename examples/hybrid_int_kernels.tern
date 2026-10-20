@@ -3688,6 +3688,220 @@ gpu kernel dn_aout(PART: buf[int64], O: buf[int32], SAT: buf[atomic_uint32], R: 
     add_cnt(SAT, 1, ns)
 }
 
+# ---------------------------------------------------------------- the two-level head at generation (tern/intref_head2.py)
+
+# the dot product of the activation words QW[qo ..] and the matrix row words W[wo ..] (KW words), over a simdgroup
+gpu fn dot_row(QW: buf[int32], qo: uint64, W: buf[int32], wo: uint64, KW: uint32) -> int64 {
+    let a: int32 = 0
+    let w = lane_id()
+    while w < KW {
+        a = a + dotw(W[wo + uint64(w)], QW[qo + uint64(w)])
+        w = w + 32
+    }
+    return simd_sum(int64(a))
+}
+
+# One level of the sampler (examples/hybrid_int_decode.tern sample, temperature tq > 0) over the n scores XS (shared,
+# max mx): the top k by (score desc, index asc), weights w = rshr(iexp(floor(((s - mx) << 16) / tq)), 10) into WS (0
+# off the top k), u = ((lowbias32(el + key) >> 8) S) >> 24, the index whose prefix in that order holds u: into sel[0]
+gpu fn pick(XS: shared[int64], WS: shared[int64], sel: shared[int64], red: shared[int64], n: uint32, k: uint32,
+            mx: int64, tq: int64, el: uint32, key: uint32) {
+    let t = local_index()
+    let ws = int64(0)
+    let j = t
+    while j < n {
+        let x = XS[j]
+        let rk: uint32 = 0
+        for i in uint32(0)..n {
+            if XS[i] > x | (XS[i] == x & i < j) { rk = rk + 1 }
+        }
+        let w = select(rk < k, rshr(iexp(floordiv(bit_shl(x - mx, 16), tq)), 10), 0)
+        WS[j] = w
+        ws = ws + w
+        j = j + 256
+    }
+    let S = red_sum(ws, red)
+    let u = bit_shr(int64(bit_shr(lowbias32(el + key), 8)) * S, 24)
+    j = t
+    while j < n {
+        let x = XS[j]
+        let pre = int64(0)
+        for i in uint32(0)..n {
+            if XS[i] > x | (XS[i] == x & i < j) { pre = pre + WS[i] }
+        }
+        if pre <= u & u < pre + WS[j] { sel[0] = int64(j) }
+        j = j + 256
+    }
+    barrier()
+}
+
+# The two-level head of row r = group_id() in one dispatch, from the final norm's int8 words QW (R x KW) and units QA:
+# the NG group scores (lin of the scorer's words PG, scales eG), then
+#   tq <= 0: the certified greedy search: the groups' Q30 probabilities pg, groups taken by (pg desc, id asc) while pg >=
+#            the best p found, each group's S token scores (lin of E's words PE at the members MEM[g S ..], scales eE),
+#            its Q30 softmax pt, p = rshr(pg pt, 30); the best (p desc, id asc): the argmax of the full distribution
+#   tq > 0:  the group drawn by the sampler's level (pick: top k, PRNG element r), then the token in it (element R + r)
+# The token into TOK[r] and OUT[slot R + r]; the scores' clamps counted in SAT[1]. NG, S <= 1024; ids < 2^18.
+gpu kernel dn_head2(QW: buf[int32], QA: buf[int64], PG: buf[int32], eG: buf[int64], PE: buf[int32], eE: buf[int64],
+                    MEM: buf[int32], TOK: buf[int64], OUT: buf[int64], SAT: buf[atomic_uint32], KW: uint32, NG: uint32,
+                    S: uint32, tq: int64, k: uint32, key: uint32, R: uint32, slot: uint32) group 256 {
+    let GS = shared("int64", 1024)
+    let XS = shared("int64", 1024)
+    let WS = shared("int64", 1024)
+    let sel = shared("int64", 2)
+    let r1 = shared("int64", 8)
+    let r2 = shared("int64", 8)
+    let r3 = shared("int64", 8)
+    let r4 = shared("int64", 8)
+    let r5 = shared("int64", 8)
+    let row = group_id()
+    let t = local_index()
+    let sg = simd_id()
+    let qo = uint64(row) * uint64(KW)
+    let a = QA[row]
+    let ns: uint32 = 0
+    let g = sg
+    while g < NG {
+        let acc = dot_row(QW, qo, PG, uint64(g) * uint64(KW), KW)
+        if simd_is_first() {
+            let y = rshr(acc * rshr(a * eG[g], 24), 16)
+            ns = ns + clampn(y, 2147483647)
+            GS[g] = clamp(y, -2147483647, 2147483647)
+        }
+        g = g + 8
+    }
+    barrier()
+    let mg = int64(-4611686018427387904)
+    let i = t
+    while i < NG {
+        mg = max(mg, GS[i])
+        i = i + 256
+    }
+    mg = red_max(mg, r1)
+    if tq > 0 {
+        i = t
+        while i < NG {
+            XS[i] = GS[i]
+            i = i + 256
+        }
+        barrier()
+        pick(XS, WS, sel, r2, NG, min(k, NG), mg, tq, row, key)
+        let gs = uint32(sel[0])
+        barrier()                                       # (XS rewritten below)
+        let mb = uint64(gs) * uint64(S)
+        let j = sg
+        while j < S {
+            let v = uint64(MEM[mb + uint64(j)])
+            let acc = dot_row(QW, qo, PE, v * uint64(KW), KW)
+            if simd_is_first() {
+                let y = rshr(acc * rshr(a * eE[v], 24), 16)
+                ns = ns + clampn(y, 2147483647)
+                XS[j] = clamp(y, -2147483647, 2147483647)
+            }
+            j = j + 8
+        }
+        barrier()
+        let mt = int64(-4611686018427387904)
+        i = t
+        while i < S {
+            mt = max(mt, XS[i])
+            i = i + 256
+        }
+        mt = red_max(mt, r3)
+        pick(XS, WS, sel, r4, S, min(k, S), mt, tq, R + row, key)
+        if t == 0 {
+            let y = int64(MEM[mb + uint64(sel[0])])
+            TOK[row] = y
+            OUT[uint64(slot) * uint64(R) + uint64(row)] = y
+        }
+        add_cnt(SAT, 1, ns)
+        return
+    }
+    # greedy: pg (Q30) per group into WS (-1 once scored)
+    let sg_ = int64(0)
+    i = t
+    while i < NG {
+        sg_ = sg_ + iexp(GS[i] - mg)
+        i = i + 256
+    }
+    let Sg = red_sum(sg_, r2)
+    i = t
+    while i < NG {
+        WS[i] = divq(bit_shl(iexp(GS[i] - mg), 30) + bit_shr(Sg, 1), Sg)
+        i = i + 256
+    }
+    barrier()
+    let best_p = int64(-1)
+    let best_t = int64(-1)
+    let go = true
+    while go {
+        # the next group: the largest pg, the lower id first (key pg 2^11 + 2047 - g; scored groups -1)
+        let kb = int64(-1)
+        i = t
+        while i < NG {
+            if WS[i] >= 0 { kb = max(kb, WS[i] * 2048 + 2047 - int64(i)) }
+            i = i + 256
+        }
+        kb = red_max(kb, r3)
+        let pgs = bit_shr(kb, 11)
+        if kb < 0 | pgs < best_p {
+            go = false
+        } else {
+            let gs = uint32(2047 - (kb - pgs * 2048))
+            let mb = uint64(gs) * uint64(S)
+            let j = sg
+            while j < S {
+                let v = uint64(MEM[mb + uint64(j)])
+                let acc = dot_row(QW, qo, PE, v * uint64(KW), KW)
+                if simd_is_first() {
+                    let y = rshr(acc * rshr(a * eE[v], 24), 16)
+                    ns = ns + clampn(y, 2147483647)
+                    XS[j] = clamp(y, -2147483647, 2147483647)
+                }
+                j = j + 8
+            }
+            if floormod(gs, 256) == t { WS[gs] = -1 }
+            barrier()
+            let mt = int64(-4611686018427387904)
+            i = t
+            while i < S {
+                mt = max(mt, XS[i])
+                i = i + 256
+            }
+            mt = red_max(mt, r4)
+            let st = int64(0)
+            i = t
+            while i < S {
+                st = st + iexp(XS[i] - mt)
+                i = i + 256
+            }
+            let St = red_sum(st, r5)
+            # the group's best (p desc, id asc): key p 2^18 + 2^18 - 1 - id
+            let kc = int64(-1)
+            i = t
+            while i < S {
+                let pt = divq(bit_shl(iexp(XS[i] - mt), 30) + bit_shr(St, 1), St)
+                let p = rshr(pgs * pt, 30)
+                kc = max(kc, p * 262144 + 262143 - int64(MEM[mb + uint64(i)]))
+                i = i + 256
+            }
+            kc = red_max(kc, r1)
+            let cp = bit_shr(kc, 18)
+            let ct = 262143 - (kc - cp * 262144)
+            if cp > best_p | (cp == best_p & ct < best_t) {
+                best_p = cp
+                best_t = ct
+            }
+        }
+        barrier()                                       # (the reductions' arrays and XS reused)
+    }
+    if t == 0 {
+        TOK[row] = best_t
+        OUT[uint64(slot) * uint64(R) + uint64(row)] = best_t
+    }
+    add_cnt(SAT, 1, ns)
+}
+
 # The sampler (examples/hybrid_int_decode.tern sample) of row g = group_id() of the logits LOG (R x V, Q16), one
 # threadgroup per row. tq <= 0: the first maximum. Else the k largest (ties in index order; k <= 1024): a radix select
 # of the k-th value tau (the order-preserving uint32(l) xor 2^31 a byte at a time, high first), then the elements > tau
