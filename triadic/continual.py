@@ -24,7 +24,7 @@ import mlx.nn as nn
 import mlx.optimizers as optim
 import numpy as np
 
-from phase0.data import TokenStream, set_corpus, vocab_size
+from ternary.corpus import TokenStream, set_corpus, vocab_size
 from phase0.model import ModelConfig
 import triadic.train_memory as T
 

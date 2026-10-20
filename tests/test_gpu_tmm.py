@@ -5,7 +5,6 @@ axis, a K split; int64 values up to 2^62 with wrapping sums). Through the runtim
 (tern == hand-written == CPU)."""
 
 import subprocess
-from pathlib import Path
 
 import pytest
 
@@ -15,7 +14,8 @@ from tern.interp import Interpreter
 
 from test_parallel import needs_gpu
 
-ROOT = Path(__file__).resolve().parent.parent
+from ternary.paths import ROOT
+
 KERNELS = ROOT / "tern" / "gpu" / "tmm.tern"
 DRIVER = ROOT / "tests" / "gpu_tmm.tern"
 

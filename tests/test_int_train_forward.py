@@ -4,7 +4,6 @@
 tests/test_train_int_tensor.py and tests/test_tensor_narrow.py."""
 
 import re
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -14,7 +13,8 @@ from tern import intref_train as RT
 
 from test_int_forward import random_float_model
 
-ROOT = Path(__file__).resolve().parent.parent
+from ternary.paths import ROOT
+
 VOCAB = 150  # > 64 rows: several head chunks in the compiled version
 
 

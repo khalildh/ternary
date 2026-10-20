@@ -9,7 +9,6 @@ in the interpreter here (slowly: a few seconds per small program), on the linked
 import os
 import subprocess
 import sys
-from pathlib import Path
 
 import pytest
 
@@ -17,8 +16,8 @@ from tern import astdump
 from tern import compiler as C
 from tern import ffi
 from tern.runtime import TernError
+from ternary.paths import ROOT
 
-ROOT = Path(__file__).resolve().parent.parent
 CORPUS = ROOT / "tests" / "tc_corpus"
 # programs whose assembly must be identical: the corpus, and examples covering whole programs
 EXAMPLES = ["demo", "algorithms/golay", "algorithms/quicksort3", "bitlinear", "forward", "forward_int", "int_decode",

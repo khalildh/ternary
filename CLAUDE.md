@@ -27,10 +27,17 @@ ternary-weight LLMs, on Apple Silicon. Background and goals: `ternary_project_br
   `std/tlex.tern` + `std/tparse.tern`: the lexer and parser written in tern, the AST of `parser.py` as `sexpr` trees
   (`docs/selfhost.md` track 2; `examples/tparse_dump.tern`, `scripts/tparse_corpus.py`).
 - `chat/` — browser chat harness over the integer ternary transformer (`uv run python -m chat --model m.npz`;
-  `docs/chat.md`): server, inspector (`chat/inspector.py`, `/inspect`: activations, dictionary features, attribution graphs), backends (compiled / interpreted `examples/chat_int.tern`, or `examples/chat_attn.tern` for a triadic/train_memory.py attention run; numpy / MLX references), client.
+  `docs/chat.md`): server (it also serves lens/'s `/inspect` and `/api/...` routes), engine (backends: compiled /
+  interpreted `examples/chat_int.tern`, or `examples/chat_attn.tern` for a triadic/train_memory.py attention run;
+  numpy / MLX references), sampling, evals, client (`static/index.html`).
   Chat fine-tuning: `phase0/finetune_chat.py` (dialogue data: `phase0/chat_data.py`).
   Corpora: TinyStories (`phase0/data.py`, in `data/`) or web text (`phase0/web_data.py`: FineWeb-Edu in
   `data/fineweb-edu/`) or the mixed corpus (`phase0/mix_data.py`: web, code, math, books, chat in `data/mix/`); trainers take `--corpus` (tern trainers `corpus=`: `examples/corpus.tern`; `docs/web_data.md`).
+- `lens/` — interpretability tools for the integer models, run through the chat engine: the inspector
+  (`lens/inspector.py`, `lens/static/inspect.html`, `/inspect`: activations, dictionary features, attribution graphs),
+  sparse dictionaries, attribution and neuron graphs, tuned lens, patching, DLA, neurons, heads and sinks, NLAs
+  (`nla.py`, `nla_train.py`; MLX side in `nla/`), explanations, the MCP server (`python -m lens.mcp_server`, `.mcp.json`).
+  `chat/<module>.py` are shims for the old paths (`python -m chat.<module>` still works).
 - `docs/LANGUAGE.md` — the language reference (executable: tested by `tests/test_docs.py`).
   `llms.txt` indexes the docs for agents. `docs/integer_*.md`, `docs/data_parallel.md`: integer
   model / training kernels. `docs/merging.md`: merge procedure.
@@ -72,6 +79,22 @@ ternary-weight LLMs, on Apple Silicon. Background and goals: `ternary_project_br
   `sam/` — the Self-Assembling Motif (Liao et al. 2026: learning with no weight transport, four plastic pathways
   under one local rule) in tern, `examples/sam.tern`, numpy reference `sam/ref.py`; integer-only `examples/sam_int.tern` (spec `sam/intref.py`);
   HTM detectors `htm/sam_ae.py`; triadic memory `triadic/sam_mqar.py` (`docs/sam.md`, `docs/htm.md`).
+  `edit/` — fact editing: writing facts into the triadic FFN cubes of the integer hybrid (`python -m edit`;
+  `docs/fact_editing.md`, `docs/research_q4_fact_editing_v3.md`).
+  `bench/` — one-command benchmark of integer hybrid checkpoints: modelbench + chat checks (`python -m bench.run`;
+  `docs/modelbench.md`). `nla/` — the MLX side of the trained natural language autoencoder `lens/nla_train.py`
+  (`docs/nla_train.md`; `uv sync --extra nla`).
+  `mergelab/` — Q6, merging ternary forks (numpy; `docs/research_q6_ternary_merging.md`; tables in `mergelab/results/`).
+  `ecoc/` — ternary Golay codewords as error-correcting output codes on MNIST (`docs/golay_ecoc.md`).
+  `wire_patch/` — a compiled, checked patch (an adder) inside the integer model (`docs/wire_patch.md`).
+  `wire_stark/` — Rust STARK prover / verifier for wire-net evaluations (`docs/wire_stark.md`; `./bench.sh`).
+  `fuzz/findings/` — minimized reproducers saved by the differential fuzzer `python -m tern.fuzz` (`docs/fuzzing.md`).
+- `ternary/` — shared Python code for the experiments and tools (paths, tokenizer, corpora), not the language (that's
+  `tern/`, which imports nothing from it): `paths.py` (`ROOT`; `DATA` / `RUNS` / `BUILD`, the main checkout's when a
+  worktree has none: use it instead of hardcoding `/Volumes/...`), `tokens.py` (the corpus tokenizer, chat
+  rendering, prompts; `chat/prompts.py` re-exports it), `corpus.py` (the corpus layout, `--corpus`, `TokenStream`;
+  `phase0/data.py` re-exports it). `docs/organization.md`: how the repo is organized and the planned moves.
+- `scripts/` — `check.py` and tools run as scripts; `scripts/research*/`: one-off measurement scripts behind docs.
 - `tests/` — pytest (parallel via xdist). `scripts/check.py` — pre-merge check.
   `benchmarks/history.jsonl` — check history (union merge driver).
 - `data/`, `runs/`, `build/` — large local artifacts, git-ignored. **Never commit them.**

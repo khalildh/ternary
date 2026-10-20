@@ -33,6 +33,7 @@ import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
+from ternary.paths import RUNS  # noqa: E402
 from tern.intref_bwd import prng_key, rnd32  # noqa: E402  (the PRNG of tern's rand32)
 from evo.ternary_evo import add_sparse, load_mnist  # noqa: E402
 
@@ -177,7 +178,7 @@ def main():
     ap.add_argument("--units", type=int, default=0, help="block mode: hidden units probed per generation")
     ap.add_argument("--data", default=DATA)
     ap.add_argument("--tag", default="")
-    ap.add_argument("--out", default=os.path.join(ROOT, "runs", "evo", "int_ref"))
+    ap.add_argument("--out", default=os.path.join(RUNS, "evo", "int_ref"))
     args = ap.parse_args()
     if args.cmd == "export":
         (xtr, ytr), _, (xte, yte) = load_mnist()
@@ -214,8 +215,8 @@ def main():
     final = es.correct(xq, yte) / len(yte)
     res = dict(method="int-es", seed=args.seed, seconds=args.seconds, gens=es.g, final=final, curve=curve,
                settings=kw, fwd=es.g * args.pop * args.batch)
-    os.makedirs(os.path.join(ROOT, "runs", "evo"), exist_ok=True)
-    with open(os.path.join(ROOT, "runs", "evo", f"int-es{args.tag}_test_s{args.seed}.json"), "w") as f:
+    os.makedirs(os.path.join(RUNS, "evo"), exist_ok=True)
+    with open(os.path.join(RUNS, "evo", f"int-es{args.tag}_test_s{args.seed}.json"), "w") as f:
         json.dump(res, f)
     print(f"FINAL int-es test={final:.4f} gens={es.g}")
 

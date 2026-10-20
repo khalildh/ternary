@@ -16,8 +16,11 @@ import argparse
 import sys
 from pathlib import Path
 
+from ternary.paths import RUNS
+
 from .engine import open_backend, run_tokenizer
-from .prompts import ROOT, Tokenizer
+from ternary.paths import ROOT
+from ternary.tokens import Tokenizer
 from .server import Chat, model_name, serve
 
 
@@ -32,13 +35,13 @@ def main(argv=None):
                         "compiled / interp take a run directory too (examples/chat_attn.tern); mlx: a run in MLX")
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8000)
-    p.add_argument("--bench", default=str(ROOT / "runs" / "bench.jsonl"),
+    p.add_argument("--bench", default=str(RUNS / "bench.jsonl"),
                    help="modelbench results shown with each model (docs/modelbench.md --out)")
     p.add_argument("--claude", action="store_true", help="enable Ask Claude: the inspector's panel runs Claude Code "
                    "(`claude -p`) with only the inspector's MCP tools (docs/chat.md, Ask Claude); off by default")
     p.add_argument("--claude-timeout", type=float, default=300.0, help="seconds an Ask Claude answer may take")
     p.add_argument("--claude-model", default=None, help="the model Claude Code uses (default: its own default)")
-    # ---- explain: the windows of the explanation tests' quick scan (chat/explain.py, docs/explanations.md)
+    # ---- explain: the windows of the explanation tests' quick scan (lens/explain.py, docs/explanations.md)
     p.add_argument("--text", default=None, help="a text file: windows of it are the reference corpus of the "
                    "explanation tests (/api/explain/*) when the model has no scan file")
     p.add_argument("--corpus", default=None, help="a prepared corpus (tinystories, data/<name>): the same, from random "
@@ -62,7 +65,7 @@ def main(argv=None):
     if info["vocab"] != chat.tok.vocab:
         print(f"warning: {a.tokenizer} has {chat.tok.vocab} tokens, the model {info['vocab']} (--tokenizer?)")
     if a.text or a.corpus:                          # ---- explain
-        from .explain import configure
+        from lens.explain import configure
         ex = configure(chat, a.text, a.corpus, a.explain_windows, a.explain_len)
         print(f"explanation tests: {len(ex.windows)} windows from {ex.source}")
     httpd = serve(chat, a.host, a.port)

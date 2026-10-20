@@ -16,7 +16,7 @@ from bilinear import core as BC
 from test_dla import hybrid_ckpt
 from test_tc_inspector import tc_params
 
-ROOT = Path(__file__).resolve().parent.parent
+from ternary.paths import ROOT
 
 
 class Tok:
@@ -111,7 +111,7 @@ def test_kinds():
 
 
 def test_concept_map(built, tmp_path):
-    from chat import dictionaries as Dm
+    from lens import dictionaries as Dm
     m, ck, d, wins, _ = built
     p, cfg = tc_params("mlp", 24, 4, seed=1)
     tc = tmp_path / "tc"

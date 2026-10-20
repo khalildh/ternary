@@ -15,8 +15,8 @@ from test_int_forward import random_float_model
 from test_train_int import native
 from tern import intref as R
 from tern.compiler import build
+from ternary.paths import ROOT
 
-ROOT = Path(__file__).resolve().parent.parent
 EX = ROOT / "examples"
 TIMING = ("speed.", )   # wall-clock metrics differ between runs
 

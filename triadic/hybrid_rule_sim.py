@@ -22,7 +22,7 @@ import mlx.optimizers as optim
 import numpy as np
 from mlx.utils import tree_flatten, tree_unflatten
 
-from phase0.data import TokenStream
+from ternary.corpus import TokenStream
 from triadic import hybrid_ref as HR
 from triadic import train_memory as tm
 

@@ -1,9 +1,9 @@
 # Explanations that can lose
 
-`chat/explain.py` tests explanations of single units of this repo's models the way Cammarata 2026, "Neural Networks
+`lens/explain.py` tests explanations of single units of this repo's models the way Cammarata 2026, "Neural Networks
 Are Already Clean" (Goodfire, <https://already-clean.goodfire.com/>) does: an explanation of a neuron is worth
 something only if it is specific enough to lose, so it is turned into predictions about new texts and the model is
-asked. The tests are HTTP endpoints of the chat server, MCP tools for Claude Code (`chat/mcp_server.py`, with an
+asked. The tests are HTTP endpoints of the chat server, MCP tools for Claude Code (`lens/mcp_server.py`, with an
 `audit_neuron` prompt), a button in the inspector, and a CLI that needs no LLM.
 
 ## The protocol
@@ -36,7 +36,7 @@ which the positive has the larger share (ties count half):
 
 The report also warns when distant controls fire strongly more than 10% of the time, when most near misses are strong
 (too broad) and when most positives are not (wrong or too narrow). The thresholds are constants at the top of
-`chat/explain.py`.
+`lens/explain.py`.
 
 ## Units
 
@@ -46,9 +46,9 @@ One string names any unit, with an optional pole suffix (`+` the default, `-`):
 |---|---|---|
 | `mlp.L.U` | the integer transformer's MLP hidden unit U of layer L | SiLU(gate) · up before the sub-layer norm (real units, Q16 / 2^16) |
 | `codes.L.xI`, `codes.L.yI` | the integer hybrid's FFN code unit I of layer L (the x or y family) | the code / CQ, in [-1, 1] |
-| `dict:SITE:F` | feature F of the model's sparse dictionary SITE (`chat/dictionaries.py`, e.g. `dict:resid.0:12`) | the dictionary's encoding of the residual (resid.L) or the FFN input (ffn.L) |
+| `dict:SITE:F` | feature F of the model's sparse dictionary SITE (`lens/dictionaries.py`, e.g. `dict:resid.0:12`) | the dictionary's encoding of the residual (resid.L) or the FFN input (ffn.L) |
 
-Everything runs in the integer reference forward (`chat/patching.py`'s hookable copy of `tern/intref.py` and
+Everything runs in the integer reference forward (`lens/patching.py`'s hookable copy of `tern/intref.py` and
 `tern/intref_hybrid.py`, bit for bit the served model; tests/test_explain.py checks the scores against the
 inspector's trace), batched over texts. A text gets BOS in front; position 0 (BOS) never counts. Its score on a pole
 is its largest pole-signed activation (for `-`, every activation times −1), with the position and token; its share is
@@ -56,18 +56,18 @@ that over the reference max.
 
 **The reference max** is the top of a corpus scan, from (in this order) a scan cached in the server process, the
 model's scan file (`<model dir>/<model>.explain_scan.npz` for a `.npz`, `explain_scan.npz` in a checkpoint directory;
-`python -m chat.explain scan` writes it: every FFN unit's top 32 windows per pole), or a quick scan of the windows of
+`python -m lens.explain scan` writes it: every FFN unit's top 32 windows per pole), or a quick scan of the windows of
 the server's `--text FILE` / `--corpus NAME` (one pass recording every layer's hidden units; a dictionary feature is
 scanned on its own). Every answer's `reference.source` says which, with the number of windows. Without any, scores
 still come but shares, strong rates and verdicts are undefined (`null`). Shares are only comparable on the same
 reference: a quick scan of a short text is a weak maximum.
 
 **Ablation.** `ablate: [unit specs]` zeroes FFN units (MLP hidden units or codes) at every position through
-`chat/patching.py`'s `L.hidden` hook, before the sub-layer norm / pair products, so the rest of the forward is the
+`lens/patching.py`'s `L.hidden` hook, before the sub-layer norm / pair products, so the rest of the forward is the
 integer model's own.
 
 **Bundles.** At the unit's strongest corpus context (or a given text and position), the direct-effect edges from
-every earlier layer's FFN units into the unit's pre-activation, in the frozen linear model of `chat/attribution.py`:
+every earlier layer's FFN units into the unit's pre-activation, in the frozen linear model of `lens/attribution.py`:
 attention patterns and RMSNorm scales frozen, and the unit's gate frozen at its value (the activation is c · w·mid
 with c = activation / pre-activation, w the up row of an MLP unit or the code row of a hybrid unit). An upstream MLP
 unit's contribution is its share of the FFN output through the down projection (the sub-layer norm's scale per
@@ -111,7 +111,7 @@ curl -s localhost:8000/api/explain/test -d '{"unit": "mlp.3.117", "explanation":
 
 ## Claude Code
 
-The MCP server (`chat/mcp_server.py`, docs/chat.md "Claude Code") has the tools `explain_scan`, `explain_score`,
+The MCP server (`lens/mcp_server.py`, docs/chat.md "Claude Code") has the tools `explain_scan`, `explain_score`,
 `explain_test`, `explain_bundles` and `explain_notes`, whose descriptions teach the protocol (specific enough to lose,
 texts written before scoring, the blind maximum from the explanation only, strong = 30%, the negative pole, SwiGLU
 echoes). It also serves MCP prompts (`prompts/list`, `prompts/get`): `audit_neuron(unit, pole?, model?)` walks an
@@ -128,9 +128,9 @@ explanation protocol". The panel's system prompt has a short paragraph on the pr
 ## The CLI (no LLM)
 
 ```sh
-uv run python -m chat.explain scan  --model m.npz --text story.txt --windows 256 --len 64    # the scan file
-uv run python -m chat.explain audit --model m.npz --unit mlp.1.17 --pole + --text story.txt  # top contexts
-uv run python -m chat.explain audit --model m.npz --unit mlp.1.17 --tests t.json [--note] [--json] [--ablate mlp.0.3]
+uv run python -m lens.explain scan  --model m.npz --text story.txt --windows 256 --len 64    # the scan file
+uv run python -m lens.explain audit --model m.npz --unit mlp.1.17 --pole + --text story.txt  # top contexts
+uv run python -m lens.explain audit --model m.npz --unit mlp.1.17 --tests t.json [--note] [--json] [--ablate mlp.0.3]
 ```
 
 `audit` prints the unit's top contexts (the max token in brackets) and, with `--tests`, reads `{explanation,

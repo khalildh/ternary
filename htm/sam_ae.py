@@ -31,11 +31,12 @@ from pathlib import Path
 import numpy as np
 
 from tern.intref_update import TrainState, apply_update
+from ternary import paths
 
 from .run import evaluate, table
 from .series import make_series
 
-RUNS = Path(__file__).resolve().parent.parent / "runs" / "htm"
+RUNS = paths.RUNS / "htm"
 RULES = ("bp", "fa", "kp", "sam")
 LRS = {"adam": (1e-3, 3e-3, 1e-2), "sgd": (3e-3, 1e-2, 3e-2)}
 TUNE_SEED = 10

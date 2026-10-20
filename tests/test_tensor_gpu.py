@@ -11,17 +11,14 @@
 
 import os
 import subprocess
-import sys
-from pathlib import Path
 
 import pytest
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT))
+from ternary.paths import ROOT
 
 from tern import target
-from tern.compiler import build  # noqa: E402
-from tern.interp import Interpreter  # noqa: E402
+from tern.compiler import build
+from tern.interp import Interpreter
 
 pytestmark = pytest.mark.skipif(
     not target.METAL,

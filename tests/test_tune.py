@@ -5,14 +5,11 @@ timings simulated where this machine can't build native code (docs/adapt.md, LAN
 import json
 import subprocess
 import sys
-from pathlib import Path
-
 
 from tern import rules as R
 from tern import tune as T
 from tern.interp import Interpreter
-
-ROOT = Path(__file__).resolve().parent.parent
+from ternary.paths import ROOT
 
 AUTO_PROG = """let n = 60
 let steps = ints_zeros(n)

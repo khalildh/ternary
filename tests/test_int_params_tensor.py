@@ -8,7 +8,6 @@ compiled, for 1 and 10 threads."""
 import os
 import subprocess
 import sys
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -16,7 +15,8 @@ import pytest
 from tern import intref_params as PR
 from test_tensors import native
 
-ROOT = Path(__file__).resolve().parent.parent
+from ternary.paths import ROOT
+
 I32 = (1 << 31) - 1
 
 DRIVER = """

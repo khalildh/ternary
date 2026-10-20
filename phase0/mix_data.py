@@ -33,7 +33,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .data import DATA_DIR, EOT
+from ternary.corpus import DATA_DIR, EOT
 from .web_data import count, run_tern, tern_binary
 
 OUT = DATA_DIR / "mix"

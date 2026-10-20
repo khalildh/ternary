@@ -11,14 +11,12 @@
 import os
 import shutil
 import subprocess
-from pathlib import Path
 
 import pytest
 
 from tern import target
 from tern.interp import Interpreter
-
-ROOT = Path(__file__).resolve().parent.parent
+from ternary.paths import ROOT
 
 # (kernels prepended to the driver or None, driver, argv): small shapes, edge values (the simulator is slow)
 PROGRAMS = {

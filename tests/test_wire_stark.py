@@ -10,7 +10,8 @@ from pathlib import Path
 
 import pytest
 
-ROOT = Path(__file__).resolve().parent.parent
+from ternary.paths import ROOT
+
 CRATE = ROOT / "wire_stark"
 BIN = CRATE / "target" / "release" / "wire_stark"
 

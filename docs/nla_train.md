@@ -2,7 +2,7 @@
 
 **Status: provisional** — the trainer has run only with a tiny random-init reader (MLX CPU) on random integer models; no run with a real reader (Qwen2.5-0.5B) on a trained model exists yet, so there are no trained-NLA results. See [research_status.md](research_status.md).
 
-`chat/nla_train.py` (CLI: `python -m chat.nla_train`) trains a *natural language autoencoder* (NLA) for one layer of
+`lens/nla_train.py` (CLI: `python -m lens.nla_train`) trains a *natural language autoencoder* (NLA) for one layer of
 our integer models. It uses the MLX model in `nla/mlx_nla.py`. A trained NLA has two halves:
 - an **activation verbalizer** (AV) writes a text explanation of a residual-stream activation;
 - an **activation reconstructor** (AR) maps the text back to the activation.
@@ -15,15 +15,15 @@ d ~ 64–768). So this is the **cross-model** version, after "Universal Activati
 "One Adapter Pair per Model" (arXiv 2608.09521): a capable *reader* LLM reads the foreign activation through a
 learned injection adapter.
 
-`chat/nla.py` (NLA-lite, a separate module) is the untrained counterpart: a prompted Claude verbalizer and a numpy
+`lens/nla.py` (NLA-lite, a separate module) is the untrained counterpart: a prompted Claude verbalizer and a numpy
 reconstructor. Its records in `<model dir>/nla/explanations.jsonl` are this trainer's warm-start data.
 
 ## Architecture
 
 ```
-target model (integer, numpy reference forward: chat/inspector.py trace)
+target model (integer, numpy reference forward: lens/inspector.py trace)
   window of tokens ──► Trace.x[L+1][t] = a  (D,)  real units, the residual after layer L at position t
-                          │  z = (a - mean) / std        (stats: chat/nla.py's load_stats, else the train targets)
+                          │  z = (a - mean) / std        (stats: lens/nla.py's load_stats, else the train targets)
                           ▼
   ┌──────────────────────── AV = reader + LoRA_av + adapter ─────────────────────────┐
   │ adapter: z ─► Linear(D, kE)  or  Linear(D, h) ─ GELU ─ Linear(h, kE)  ─► k soft   │
@@ -41,7 +41,7 @@ target model (integer, numpy reference forward: chat/inspector.py trace)
   └──────────────────────────────────────────────────────────────────────────────────┘
                           │  a_hat = z_hat * std + mean
                           ▼
-  FVE = 1 - |a - a_hat|^2 / |a - mean|^2          (real units; chat/nla.py's definition)
+  FVE = 1 - |a - a_hat|^2 / |a - mean|^2          (real units; lens/nla.py's definition)
 ```
 
 Both halves share one copy of the reader's base weights. The LoRA layers are added once, on every linear map of the
@@ -58,7 +58,7 @@ last `--lora-layers` blocks. Their weights are swapped in per call: the AV's set
   of their context.
 - Warm-start texts come from `explanations.jsonl`: one record per (ids, pos), source `claude` preferred, then the
   highest stored `fve`.
-- Every row also gets a *template* explanation. It comes from chat/nla.py's `template_explanation` when that exists;
+- Every row also gets a *template* explanation. It comes from lens/nla.py's `template_explanation` when that exists;
   otherwise it is the logit-lens template here: the current and previous token, and the logit lens' top 3 next
   tokens at layer L.
 - `--sft-source auto` uses the record where there is one, else the template; `claude` uses only Claude records;
@@ -94,7 +94,7 @@ last `--lora-layers` blocks. Their weights are swapped in per call: the AV's set
    learning rate. This is the paper's joint optimization. `--freeze-ar` keeps the SFT AR fixed instead (see the caveat
    below).
 
-All of these objectives are numpy functions in `chat/nla_train.py`: `grpo_advantages`, `clipped_pg_loss`,
+All of these objectives are numpy functions in `lens/nla_train.py`: `grpo_advantages`, `clipped_pg_loss`,
 `kl_estimate`, `rewards`, `fve_rows`, `adapter_apply`. The losses take `xp` (numpy or `mlx.core`), so the MLX trainer
 differentiates the same code the tests check in numpy.
 
@@ -141,7 +141,7 @@ Two measures here:
 ## Using a trained NLA
 
 ```python
-from chat.nla_train import load_trained
+from lens.nla_train import load_trained
 t = load_trained("RUN/step_NNNNN", layer=6)      # None if <model dir>/nla/trained/ has none for layer 6
 texts = t.verbalize(a, n=4, temperature=1.0)     # a: (D,) real units -> 4 explanations
 a_hat = t.reconstruct(texts)                     # (4, D) real units
@@ -153,7 +153,7 @@ The server answers `POST /api/nla/trained_explain {"trace", "pos", "layer", "n",
 with a hint when the model has no trained NLA for that layer. CLI:
 
 ```sh
-uv run python -m chat.nla_train explain --model RUN/step_NNNNN --layer 6 --text "Once upon a time" --pos 3 --n 4
+uv run python -m lens.nla_train explain --model RUN/step_NNNNN --layer 6 --text "Once upon a time" --pos 3 --n 4
 ```
 
 Files in `<model dir>/nla/trained/` (the model dir is the model path if it is a directory, else its parent):
@@ -176,14 +176,14 @@ Hugging Face on first use. Layer = the middle one, which is the default (`layers
 ```sh
 uv pip install mlx-lm                    # not yet a project dependency (see below)
 M=runs/hybrid_web/step_20000             # an integer hybrid checkpoint, or an integer model .npz
-# optional, better warm start: NLA-lite Claude explanations into $M/../nla/explanations.jsonl (chat/nla.py)
-uv run python -m chat.nla_train train --model $M --corpus fineweb-edu \
+# optional, better warm start: NLA-lite Claude explanations into $M/../nla/explanations.jsonl (lens/nla.py)
+uv run python -m lens.nla_train train --model $M --corpus fineweb-edu \
     --windows 256 --len 64 --positions 8 \
     --reader Qwen/Qwen2.5-0.5B-Instruct --k 4 --adapter mlp \
     --sft-steps 600 --sft-lr 2e-4 --batch 16 \
     --rl-steps 300 --rl-batch 8 --group 6 --max-new 64 --rl-lr 2e-5 --beta 0.02 --len-penalty 0.05
 # the private-code control: same seed, the AR frozen during RL
-uv run python -m chat.nla_train train --model $M --corpus fineweb-edu --windows 256 --len 64 --positions 8 \
+uv run python -m lens.nla_train train --model $M --corpus fineweb-edu --windows 256 --len 64 --positions 8 \
     --reader Qwen/Qwen2.5-0.5B-Instruct --rl-steps 300 --freeze-ar --out $M/../nla/trained/freeze_ar
 tail -n 1 $M/../nla/trained/log.jsonl | python -m json.tool
 uv run python -m chat --model $M          # Inspect -> POST /api/nla/trained_explain on a trace
@@ -268,7 +268,7 @@ The MLX tests use a tiny random-init Qwen2 reader with the target's tokenizer (`
   tiny random-init reader ran (MLX CPU on Linux). A random reader's explanations are meaningless; those runs check
   only the machinery.
 - The AR is not re-fitted periodically from scratch. Only `--freeze-ar` is implemented.
-- Claim flips are rule-based. An LLM edit (Claude through chat/nla.py) would flip claims that are not quoted tokens.
+- Claim flips are rule-based. An LLM edit (Claude through lens/nla.py) would flip claims that are not quoted tokens.
 - GRPO recomputes the policy's log-probs in a separate forward. With `--ppo-epochs 1`, the sampling pass's own
   log-probs could replace it and save one forward per step.
 - One layer per trained directory. Reusing an adapter pair across layers (as in 2608.09521) would need a layer

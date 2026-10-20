@@ -31,13 +31,13 @@ import argparse
 import json
 import time
 from concurrent.futures import ProcessPoolExecutor
-from pathlib import Path
 
 import numpy as np
 
 from triadic import sam_codes as M
+from ternary import paths
 
-RUNS = Path(__file__).resolve().parent.parent / "runs" / "triadic"
+RUNS = paths.RUNS / "triadic"
 n, p = M.n, M.p
 ar = np.arange(n)
 TH = 0.5

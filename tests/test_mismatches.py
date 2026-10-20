@@ -8,7 +8,6 @@ docs/LANGUAGE.md §26 lists the differences that remain.
 import json
 import subprocess
 import sys
-from pathlib import Path
 
 import pytest
 
@@ -16,13 +15,12 @@ from tern import target
 from tern import compiler, parser as P
 from tern.diagnostics import check_source
 from tern.runtime import TernError
+from ternary.paths import ROOT
 
 pytestmark = pytest.mark.skipif(
     not target.RUNS_COMPILED,
     reason="needs clang and an ARM64 target (macOS, or Linux natively or under qemu)",
 )
-
-ROOT = Path(__file__).resolve().parent.parent
 
 
 def run(args, cwd):

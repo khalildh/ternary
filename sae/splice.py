@@ -21,10 +21,11 @@ from pathlib import Path
 
 import numpy as np
 
+from ternary.paths import ROOT
+
 from . import model as SM
 from .acts import Dump, write_like
 
-ROOT = Path(__file__).resolve().parent.parent
 PROG = ROOT / "examples" / "hybrid_int_train.tern"
 
 

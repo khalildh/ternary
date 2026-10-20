@@ -14,7 +14,6 @@ used by tern/rt_metal.m in place of the hand-written tern/metal/imma.metal):
 """
 
 import subprocess
-from pathlib import Path
 
 import pytest
 
@@ -25,7 +24,8 @@ from tern.runtime import TernError
 
 from test_parallel import needs_gpu
 
-ROOT = Path(__file__).resolve().parent.parent
+from ternary.paths import ROOT
+
 KERNELS = ROOT / "tern" / "gpu" / "imma.tern"
 DRIVER = ROOT / "tests" / "gpu_imma.tern"
 
