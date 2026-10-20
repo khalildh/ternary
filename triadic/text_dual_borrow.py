@@ -52,6 +52,9 @@ def main():
     ap.add_argument("--ng", type=int, default=500, help="the general memory's code width")
     ap.add_argument("--pg", type=int, default=60, help="the general memory's active positions")
     ap.add_argument("--general", default="borrowed", choices=["borrowed", "random"])
+    ap.add_argument("--window", type=int, default=1, help="the general memory's x: the K tokens before the last one, "
+                    "each borrowed embedding through its own random projection, weighted decay^k, summed, ternarized")
+    ap.add_argument("--decay", type=float, default=0.7)
     ap.add_argument("--seed", type=int, default=0)
     a = ap.parse_args()
     from tokenizers import Tokenizer
@@ -77,23 +80,39 @@ def main():
     exact = Mem(n * n, n, p, wcode.astype(np.float32), np.random.default_rng(101))
     # the general memory: dense context codes, sparse random target codes
     ctx = borrowed_codes(E, ng, pg, a.seed) if a.general == "borrowed" else random_codes(V, ng, pg, a.seed + 5)
+    K = a.window
+    if K > 1:                                       # one projection per offset: the order is in the code
+        gR = np.random.default_rng(a.seed + 11)
+        Ec = E - E.mean(0)
+        Rk = [gR.normal(0, 1, (E.shape[1], ng)).astype(np.float32) / np.sqrt(E.shape[1]) for _ in range(K)]
+
+    def window_code(hist):
+        h = sum(a.decay ** k * (Ec[hist[-2 - k]] @ Rk[k]) for k in range(K))
+        pos = np.argsort(-np.abs(h))[:pg]
+        return pos, np.sign(h[pos])
     tgt = random_codes(V, ng, p, a.seed + 9)
     Zg = dense(*tgt, ng)[lexicon]
     general = Cube(ng, pg)
 
     def step(x, t, learn):
         y = int(x[t])
-        hist = tuple(int(v) for v in x[max(t - 8, 0): t])
-        hist = (0,) * (8 - len(hist)) + hist
+        L = max(8, K + 1)
+        hist = tuple(int(v) for v in x[max(t - L, 0): t])
+        hist = (0,) * (L - len(hist)) + hist
         lv = {k: chunks(hist[-(k + 1):]) for k in (1, 2, 4, 7)}
         w = wcode[hist[-1]]
         (px, sx), (py, sy) = bundle([lv[1], lv[4], w]), bundle([lv[2], lv[7], w])
         rows, wt = (px[:, None] * n + py[None, :]).ravel(), (sx[:, None] * sy[None, :]).ravel()
         _, est = exact.read(rows, wt)
-        gi, gw = general.rows((ctx[0][hist[-2]], ctx[1][hist[-2]]), (ctx[0][hist[-1]], ctx[1][hist[-1]]))
+        xg = window_code(hist) if K > 1 else (ctx[0][hist[-2]], ctx[1][hist[-2]])
+        gi, gw = general.rows(xg, (ctx[0][hist[-1]], ctx[1][hist[-1]]))
         r = general.read(gi, gw)
         se, sg = zs(lex_e @ est), zs(Zg @ r)
-        pred = {lam: lexicon[int(np.argmax(sg if lam == "general only" else se + lam * sg))] for lam in LAMS}
+        pred = {}
+        for lam in LAMS:
+            sc = sg if lam == "general only" else se + lam * sg
+            pred[lam] = lexicon[int(np.argmax(sc))]
+            pred[(lam, 5)] = lexicon[np.argpartition(-sc, 5)[:5]]
         if learn:
             exact.write(rows, wt, y, est, 0.5)
             zt = np.zeros(ng, np.float32)
@@ -122,18 +141,21 @@ def main():
     res = {}
     for nm, x in tests.items():
         h = {lam: np.zeros(len(x), bool) for lam in LAMS}
+        h5 = {lam: np.zeros(len(x), bool) for lam in LAMS}
         new = np.zeros(len(x), bool)
         for t in range(2, len(x)):
             pred = step(x, t, False)
             for lam in LAMS:
                 h[lam][t] = pred[lam] == x[t]
+                h5[lam][t] = x[t] in pred[(lam, 5)]
             new[t] = (int(x[t - 2]), int(x[t - 1])) not in seen
         ok = np.isin(x, lexicon)
         ok[:2] = False
-        res[nm] = {lam: (h[lam][ok].mean(), h[lam][ok & ~new].mean(), h[lam][ok & new].mean(), new[ok].mean())
+        res[nm] = {lam: (h[lam][ok].mean(), h[lam][ok & ~new].mean(), h[lam][ok & new].mean(), new[ok].mean(),
+                         h5[lam][ok & new].mean())
                    for lam in LAMS}
     best = max([lam for lam in LAMS if lam != "general only"], key=lambda lam: res["wiki val"][lam][0])
-    print(f"\ngeneral memory codes: {a.general} ({pg} of {ng}); {len(train)} training tokens, {a.passes} passes, frozen; "
+    print(f"\ngeneral memory codes: {a.general} ({pg} of {ng}), window {K} (decay {a.decay}); {len(train)} training tokens, {a.passes} passes, frozen; "
           f"training ceiling (most frequent continuation) {ceiling:.3f}; new (t-2, t-1) contexts: "
           + ", ".join(f"{nm} {res[nm][0.0][3]:.2f}" for nm in tests) + f"; lam chosen on wiki val: {best}")
     print("| model | training text, last pass | one-answer contexts | " + " | ".join(tests) + " |")
@@ -142,7 +164,8 @@ def main():
         name = {0.0: "exact (deep temporal memory) alone", "general only": f"general ({a.general} codes) alone"}.get(
             lam, f"dual, lam {lam}" + (" (chosen)" if lam == best else ""))
         print(f"| {name} | {np.mean(hits[lam]):.3f} | {np.mean(one[lam]):.3f} | " + " | ".join(
-            f"{res[nm][lam][0]:.3f} / {res[nm][lam][1]:.3f} / {res[nm][lam][2]:.3f}" for nm in tests) + " |", flush=True)
+            f"{res[nm][lam][0]:.3f} / {res[nm][lam][1]:.3f} / {res[nm][lam][2]:.3f} (top-5 new {res[nm][lam][4]:.3f})"
+            for nm in tests) + " |", flush=True)
 
 
 if __name__ == "__main__":
