@@ -83,6 +83,25 @@ the decoder's weight reads by ~15-18 % per token. Post-hoc conversions of the cu
   Order for a real model: fine-tune first, ternarize E and distill it last, against the final model (E is
   fitted to the rest of the network).
 
+## Grow as you learn (a curriculum with exact growth)
+
+Train a very small model on one dataset to a good loss, grow it with `grow/` (exact: the grown model computes the
+same function, docs/grow.md), then train the bigger model on the next dataset while keeping the first: repeat. The
+idea combines curriculum learning with model growth; growing a trained model and continuing tends to reach a given
+quality with less total compute than training the large model from scratch (Net2Net, bert2BERT, LiGO, the 2024
+"stacking" results).
+
+- Forgetting: training the grown model only on the next dataset pulls it away from the first (the forgetting seen in
+  every fine-tune of the d768: chat SFT, VLM stage 2); keep ~20-30 % replay of the earlier data at every stage.
+- Over-specialization: a tiny model trained to the last fraction of a nat on one narrow dataset can lose plasticity
+  (features fit for A that the later stages have to unlearn); start with broad, simple data and stop at "good".
+- The tokenizer is fixed for all stages: choose it for the final mix.
+- Bounds: width <= 1024, layers <= 31, F <= 90 (docs/grow.md); a d192 -> d384 -> d768 path fits; repeated widening
+  goes through the base width D0 (check that grow composes it).
+- Test (small, a few GPU hours): d192 L4 on dataset A (TinyStories or Gutenberg) to a good loss -> grow to d384 L8 ->
+  train on A + B with replay (B: Wikipedia / textbooks); against a d384 trained from scratch on the same total
+  tokens and compute; measure loss on A and on B, total compute, modelbench.
+
 ## A matched float baseline
 
 Not a model change but the comparison a paper needs (docs/prior_art.md): the d768 architecture, data and token count
