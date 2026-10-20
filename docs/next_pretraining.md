@@ -82,6 +82,54 @@ the decoder's weight reads by ~15-18 % per token. Post-hoc conversions of the cu
   Order for a real model: fine-tune first, ternarize E and distill it last, against the final model (E is
   fitted to the rest of the network).
 
+### Recipe sweep on runs/vlm3-s2mix/step_13917 (phase0/trit_e_distill.py)
+
+The model we will use. Float twin: original E 3.0803, ternarized (threshold 0.7, per-row LS scale) 3.6740 on the
+48 val windows; exact integer held-out (data/mix / data/sft-mix): original **3.1048 / 1.8040**, ternarized post hoc
+3.6978 / 2.2620. `uv run python -m phase0.trit_e_distill key=value ...` (logs runs/tritE/distill/<tag>.jsonl);
+`python -m phase0.trit_e_ckpt SRC T.npy S.npy DST` writes the checkpoint (E = t << 8 int16, E.e = round(s 2^32)).
+Every run: 1.02M tokens, gamma 5e-4 (cosine to 0.1x unless said), tau 0.05, F = 5, scales frozen, KL to the original
+model; "frac" = share of the 0.594 gap recovered (float twin). Wall-clock times are under heavy contention (other
+GPU / CPU jobs), 0.45-1.3 s per 8 x 256 step; compare tokens, not seconds.
+
+| run | 128k | 256k | 512k | 768k | 1.02M tokens | flips/step at end |
+|---|---:|---:|---:|---:|---:|---:|
+| base (B 8 x 256, cosine) | 3.624 | 3.523 | 3.474 | 3.451 | 3.437 (40 %) | 51 |
+| constant gamma 5e-4 | 3.771 | 3.584 | 3.502 | 3.553 | 3.471 (34 %) | 627 |
+| B 32 x 256 (same gamma, 4x fewer steps) | 3.589 | 3.634 | 3.523 | 3.501 | 3.487 (32 %) | 42 |
+| **layers 8-11 train too** (Adam lr 1e-5, float) | 3.517 | 3.485 | 3.409 | 3.377 | **3.366 (52 %)** | 46 |
+| top-k teacher, k 64 + tail (pool of 4000 windows, 1M positions) | TOPK |
+
+For reference, the 3000-step (6.1M token) frozen-rest run above: 3.340 (56 %); its checkpoint
+runs/tritE/vlm-trit/step_13917 (trits / scales runs/tritE/best_vlm_t.npy / best_vlm_s.npy) measures **3.3516 / 2.0584**
+exact integer (+0.247 / +0.254 over the int8 E; post hoc +0.593 / +0.458), i.e. 58 % of the exact gap on data/mix.
+
+- The schedule is the main lever: a constant gamma keeps flipping ~600 trits per step and its val oscillates
+  (3.50-3.55); the cosine decay converts the same flips into gains as the flip rate falls. The gain comes late,
+  when gamma is low: noise-limited, not step-limited.
+- Larger batches at the same gamma are worse per token (4x fewer steps, same per-step pressure); per step they
+  are better (125 steps of B 32: 3.487 vs base 3.474 at 250 steps). Bigger batches need gamma scaled with them.
+- The rest of the model adapting is worth more than everything else tried: training layers 8-11 (float Adam lr 1e-5,
+  same KL to the frozen original model) reaches the 6M-token frozen result's level in 1M tokens (3.366 vs 3.437 at
+  1M; it leads from the first eval). In the real fine-tune the trit E trains with the rest of the model, so the
+  frozen-rest numbers are a pessimistic bound.
+- A warm restart from saved trits with fresh accumulators costs (3.340 -> 3.36-3.37 over the first 200-400 steps):
+  the accumulators hold the half-way pressure of ~25M trits. The script now saves them (int8 levels, <tag>_acc.npy,
+  and the normalizer + step, <tag>_g2.npy) and `init=<prefix>` restores them; `init=... warm=-1` restarts without
+  them, `warm=N` ramps gamma over N steps.
+
+Recommended setting for the integer trainer's etrit option (the E trits trained in the next fine-tune, teacher =
+the pre-fine-tune model, or the same model in KD mode):
+- init: t = sign(E) where |E| > 0.7 mean|E| of the row, s = per-row least squares (t . E) / (t . t), frozen
+  (training s with Adam at 1e-3 was harmful; a refit is untested here).
+- trit update F = 5, tau 0.05, per-tensor g^2 normalizer, gamma 5e-4 peak with a cosine (or any) decay to 0.1x over
+  the run; no constant tail at 5e-4. ~8 x 256 tokens per step; with B x T 4x larger, try gamma ~1e-3 (untested).
+- loss: KL(teacher || student) on the next-token distributions (ahead of plain CE by ~0.03 at 4M tokens on the
+  d768 base model); top-k teacher: see the table.
+- train the rest of the model at the same time (it is the fine-tune); budget >= 1M tokens for E, more as gamma decays.
+- continuing from a saved trit E: restore the accumulators with the trits (they are the trainer's E state anyway);
+  without them, start at a low gamma (the decayed end value) rather than the peak.
+
 ## A matched float baseline
 
 Not a model change but the comparison a paper needs (docs/prior_art.md): the d768 architecture, data and token count
