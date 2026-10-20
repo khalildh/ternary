@@ -580,16 +580,17 @@ differences in load commands, sections and bound symbols between two executables
   tc1 then links itself again from stage 2's object: the same executable, byte for byte. It binds the same 159
   symbols from the same 6 dylibs as ld64's tc1.
 - **Programs**: `scripts/tlink_check.py corpus`: the 272 `tests/tc_corpus` and `examples/**` programs that
-  compile (2 don't), linked with the runtime by clang and by the linker, run with the same output (10 print
+  compile (2 don't), linked with the runtime by clang and by the linker, run with the same output (10-11 print
   run-dependent output, timings or threads, and differ between two runs of clang's executable as well); 36 of
-  them link a fused-kernel object with `__eh_frame`. Every tern-linked executable passes `codesign -v`.
+  them link a fused-kernel object with `__eh_frame`. Every tern-linked executable passes `codesign -v`. The
+  272 links take 20.0 s, against 24.1 s for clang's.
 - **Exceptions and unwinding**: an Objective-C exception thrown five frames down is caught (`@try` / `@catch` /
   `@finally`, the personality and LSDA through `__unwind_info`, the type table through a GOT slot), and
   `_Unwind_Backtrace` counts the same frames as in clang's link.
 - `dyld_info -fixups` names the same bound symbols and libraries as for ld64's output; `otool -l` / `-tV` read
   the outputs (stubs named by the indirect symbol table).
 
-`tests/test_tlink.py` (~17 s with `-n 2`, macOS only): a libSystem-only program from tern's assembler (one
+`tests/test_tlink.py` (~17 s with `-n 2`, 3 minutes with `TERN_GC_STRESS=1`; macOS only): a libSystem-only program from tern's assembler (one
 dylib, a stub, deterministic output, a changed byte breaks the signature), a C program with thread locals,
 commons, GOT loads, binds, rebases, an initializer, a switch and a backtrace, the Objective-C program, errors
 (undefined and duplicate symbols, a missing library or object, no `_main`), `tc_corpus/strings.tern` with no
