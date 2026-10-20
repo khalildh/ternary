@@ -243,6 +243,7 @@ fixed trits plus one small matmul, decodable with syndromes and tolerant of 2 wr
 | `rand:L` | the same with a uniformly random code of L trits (the control for the Golay structure) | 2L + 1 |
 | `lowrank:R` | A (W h), A (V x R) and W (R x D) learned floats (the same rank, a free subspace) | R |
 | `ternlr:R` | the same with A ternary (absmean trits, straight-through): a learned trit code | R |
+| `ternlf:R` | the same with A latent-free: int8 trits plus a float scale, stepped by the project's latent-free rule (below) | R |
 
 Setup: the repo-text corpus above, BPE V = 4096 (2.7 bytes/token), `--cfg '{"D":128,"d":64,"de":32}' --ctx 256
 --batch_bytes 8192 --bytes 6e6` (721 steps), seed 0, one core per run. The fixed-code heads start W at 0.02
