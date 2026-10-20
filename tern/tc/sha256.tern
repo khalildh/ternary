@@ -1,0 +1,101 @@
+# SHA-256 (FIPS 180-4) in tern, for the linker's code signature (tern/tc/link.tern, docs/selfhost.md track 5).
+#
+#   sha256.digest(d, lo, hi)   the 32-byte digest of the bytes d[lo..hi] (ints of 0..255), as ints
+#
+# Words are ints in 0 .. 2^32 - 1, masked after every sum; shifts stay below 2^32 before the mask, since a tern
+# int holds 40 trits (about 2^63.4): no intermediate value comes near it.
+
+let M32 = 4294967295
+
+let K: list[int] = [
+    1116352408, 1899447441, 3049323471, 3921009573, 961987163, 1508970993, 2453635748, 2870763221,
+    3624381080, 310598401, 607225278, 1426881987, 1925078388, 2162078206, 2614888103, 3248222580,
+    3835390401, 4022224774, 264347078, 604807628, 770255983, 1249150122, 1555081692, 1996064986,
+    2554220882, 2821834349, 2952996808, 3210313671, 3336571891, 3584528711, 113926993, 338241895,
+    666307205, 773529912, 1294757372, 1396182291, 1695183700, 1986661051, 2177026350, 2456956037,
+    2730485921, 2820302411, 3259730800, 3345764771, 3516065817, 3600352804, 4094571909, 275423344,
+    430227734, 506948616, 659060556, 883997877, 958139571, 1322822218, 1537002063, 1747873779,
+    1955562222, 2024104815, 2227730452, 2361852424, 2428436474, 2756734187, 3204031479, 3329325298,
+]
+
+# rotate right by n (0 < n < 32)
+fn rotr(x, n) {
+    return bit_or(bit_shr(x, n), bit_shl(bit_and(x, bit_shl(1, n) - 1), 32 - n))
+}
+
+let wbuf = ints_zeros(64)
+let hs = ints_zeros(8)
+
+# one 64-byte block at d[o..o + 64]
+fn block(d: ints, o) {
+    let wv = wbuf
+    for t in 0..16 {
+        let p = o + 4 * t
+        wv[t] = bit_or(bit_or(bit_shl(d[p], 24), bit_shl(d[p + 1], 16)), bit_or(bit_shl(d[p + 2], 8), d[p + 3]))
+    }
+    for t in 16..64 {
+        let x = wv[t - 15]
+        let y = wv[t - 2]
+        let s0 = bit_xor(bit_xor(rotr(x, 7), rotr(x, 18)), bit_shr(x, 3))
+        let s1 = bit_xor(bit_xor(rotr(y, 17), rotr(y, 19)), bit_shr(y, 10))
+        wv[t] = bit_and(wv[t - 16] + s0 + wv[t - 7] + s1, M32)
+    }
+    let a = hs[0]
+    let b = hs[1]
+    let c = hs[2]
+    let dd = hs[3]
+    let e = hs[4]
+    let f = hs[5]
+    let g = hs[6]
+    let h = hs[7]
+    for t in 0..64 {
+        let s1 = bit_xor(bit_xor(rotr(e, 6), rotr(e, 11)), rotr(e, 25))
+        let ch = bit_xor(bit_and(e, f), bit_and(bit_xor(e, M32), g))
+        let t1 = h + s1 + ch + K[t] + wv[t]
+        let s0 = bit_xor(bit_xor(rotr(a, 2), rotr(a, 13)), rotr(a, 22))
+        let maj = bit_xor(bit_xor(bit_and(a, b), bit_and(a, c)), bit_and(b, c))
+        h = g
+        g = f
+        f = e
+        e = bit_and(dd + t1, M32)
+        dd = c
+        c = b
+        b = a
+        a = bit_and(t1 + s0 + maj, M32)
+    }
+    hs[0] = bit_and(hs[0] + a, M32)
+    hs[1] = bit_and(hs[1] + b, M32)
+    hs[2] = bit_and(hs[2] + c, M32)
+    hs[3] = bit_and(hs[3] + dd, M32)
+    hs[4] = bit_and(hs[4] + e, M32)
+    hs[5] = bit_and(hs[5] + f, M32)
+    hs[6] = bit_and(hs[6] + g, M32)
+    hs[7] = bit_and(hs[7] + h, M32)
+}
+
+fn digest(d: ints, lo, hi) -> ints {
+    let init = [1779033703, 3144134277, 1013904242, 2773480762, 1359893119, 2600822924, 528734635, 1541459225]
+    for k in 0..8 { hs[k] = init[k] }
+    let n = hi - lo
+    let o = lo
+    while o + 64 <= hi {
+        block(d, o)
+        o = o + 64
+    }
+    # the tail, the 0x80 byte, zeros and the bit length (big-endian) in one or two blocks
+    let rest = hi - o
+    let tail = ints_zeros(128)
+    for k in 0..rest { tail[k] = d[o + k] }
+    tail[rest] = 128
+    let end = 64
+    if rest >= 56 { end = 128 }
+    let bits = n * 8
+    for k in 0..8 { tail[end - 1 - k] = bit_and(bit_shr(bits, 8 * k), 255) }
+    block(tail, 0)
+    if end == 128 { block(tail, 64) }
+    let out = ints_zeros(32)
+    for k in 0..8 {
+        for j in 0..4 { out[4 * k + j] = bit_and(bit_shr(hs[k], 24 - 8 * j), 255) }
+    }
+    return out
+}
