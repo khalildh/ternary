@@ -33,7 +33,6 @@ from tern.runtime import TernError  # noqa: E402
 from tparse_corpus import doc_blocks, test_strings  # noqa: E402
 from tern import parser as P  # noqa: E402
 
-PROVER = re.compile(r"^ERROR \S+ theorem \S+( is false|: could not prove|: can't prove)")
 
 OUT = ROOT / "build" / "tc_corpus"
 ffi.resolve = lambda decl, lib, framework: ffi.check_decl(decl)
@@ -152,8 +151,6 @@ def main():
             r = "unsupported"
             if not g.startswith("UNSUPPORTED"):
                 g = "UNSUPPORTED equations"
-        elif PROVER.search(w):
-            r = "prover"
         elif g == w:
             r = "same error" if w.startswith("ERROR") else "same"
         else:
@@ -175,7 +172,7 @@ def main():
         n = sum(v for k, v in c.items() if not k.startswith("u:"))
         us = ", ".join(f"{k[2:]} {v}" for k, v in sorted(c.items(), key=lambda kv: -kv[1]) if k.startswith("u:"))
         print(f"{cat}: {n}: {c['same']} same, {c['same error']} same error, {c['differ']} differ, "
-              f"{c['unsupported']} unsupported ({us}), {c['python crash']} python crash, {c['prover']} theorem-prover verdicts")
+              f"{c['unsupported']} unsupported ({us}), {c['python crash']} python crash")
     print(f"python: {t_py:.1f} s; tern: {t_tern:.1f} s ({args.jobs} jobs)")
     if args.json:
         Path(args.json).write_text(json.dumps(results, indent=1))
