@@ -2383,7 +2383,7 @@ gpu fn dott(t: int32, q0: int32, q1: int32, q2: int32, q3: int32) -> int32 {
 
 # dn_lin on the packed trits T (N x KT words; KW = 4 KT the activations' words, KT <= 64): one row (rb = 1) a
 # simdgroup per no consecutive outputs, lane w holding the activation words of its trit words w, w + 32 (read once);
-# rows 4 g .. 4 g + 3 (rb = 4, no = 1) a simdgroup per output
+# rows 4 g .. 4 g + 3 (rb = 4, no = 1) a simdgroup per output. Sums int32 across the lanes too (|.| <= 127 D)
 gpu kernel dn_lin_t(QW: buf[int32], A: buf[int64], T: buf[int32], e: buf[int64], Y: buf[int32], RES: buf[int32],
                     SAT: buf[atomic_uint32], R: uint32, N: uint32, KT: uint32, s2: int64, lim: int64, beta: uint32,
                     rb: uint32, no: uint32) group 256 {
@@ -2422,7 +2422,7 @@ gpu kernel dn_lin_t(QW: buf[int32], A: buf[int64], T: buf[int32], e: buf[int64],
                 let s: int32 = 0
                 if w0 < KT { s = dott(T[wo + uint64(w0)], a0, a1, a2, a3) }
                 if w1 < KT { s = s + dott(T[wo + uint64(w1)], c0, c1, c2, c3) }
-                let s0 = simd_sum(int64(s))
+                let s0 = int64(simd_sum(s))
                 if simd_is_first() { nsat = nsat + lin_out(s0, A[r0], r0, n, N, e, Y, RES, s2, lim, beta) }
             }
         }
@@ -2447,10 +2447,10 @@ gpu kernel dn_lin_t(QW: buf[int32], A: buf[int64], T: buf[int32], e: buf[int64],
             s3 = s3 + dott(t, QW[q3], QW[q3 + 1], QW[q3 + 2], QW[q3 + 3])
             w = w + 32
         }
-        let u0 = simd_sum(int64(s0))
-        let u1 = simd_sum(int64(s1))
-        let u2 = simd_sum(int64(s2r))
-        let u3 = simd_sum(int64(s3))
+        let u0 = int64(simd_sum(s0))
+        let u1 = int64(simd_sum(s1))
+        let u2 = int64(simd_sum(s2r))
+        let u3 = int64(simd_sum(s3))
         if simd_is_first() {
             nsat = lin_out(u0, A[r0], r0, n, N, e, Y, RES, s2, lim, beta)
             if r0 + 1 < R { nsat = nsat + lin_out(u1, A[r0 + 1], r0 + 1, n, N, e, Y, RES, s2, lim, beta) }
