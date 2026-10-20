@@ -55,11 +55,13 @@ let N_WEAK_REF = hx("40")
 let N_WEAK_DEF = hx("80")
 
 let R_UNSIGNED = 0
+let R_SUBTRACTOR = 1
 let R_BRANCH26 = 2
 let R_PAGE21 = 3
 let R_PAGEOFF12 = 4
 let R_GOT_PAGE21 = 5
 let R_GOT_PAGEOFF12 = 6
+let R_POINTER_TO_GOT = 7
 let R_TLVP_PAGE21 = 8
 let R_TLVP_PAGEOFF12 = 9
 let R_ADDEND = 10
@@ -489,7 +491,7 @@ fn scan() {
                     fail(obj_path[ob] + ": scattered relocations are not supported")
                     return
                 }
-                if t == 1 || t == 7 || t > 10 {
+                if t > 10 || (t == R_POINTER_TO_GOT && ext == 0) || (t == R_SUBTRACTOR && ext == 0) {
                     fail(format("{}: unsupported relocation {} in {},{}", obj_path[ob], t, is_seg[s], is_name[s]))
                     return
                 }
@@ -498,7 +500,8 @@ fn scan() {
                     let tk = sy_tk[k]
                     let ti = sy_ti[k]
                     if t == R_BRANCH26 && tk == T_IMP { stub_for(ti) }
-                    if t == R_GOT_PAGE21 || t == R_GOT_PAGEOFF12 || t == R_TLVP_PAGE21 || t == R_TLVP_PAGEOFF12 {
+                    if t == R_GOT_PAGE21 || t == R_GOT_PAGEOFF12 || t == R_TLVP_PAGE21 || t == R_TLVP_PAGEOFF12 ||
+                       t == R_POINTER_TO_GOT {
                         got_for(tk, ti)
                     }
                     if (t == R_PAGE21 || t == R_PAGEOFF12) && tk == T_IMP {
@@ -619,7 +622,7 @@ fn load_tbd(path) {
                 }
                 if top == "install-name" && key == "install-name" {
                     doc_install[doc] = strip_value(line, i)
-                    map_set(doc_ids, doc_install[doc], doc)
+                    if -map_has(doc_ids, doc_install[doc]) { map_set(doc_ids, doc_install[doc], doc) }
                 } else if top == "current-version" && key == "current-version" {
                     doc_cur[doc] = version(strip_value(line, i))
                 } else if top == "compatibility-version" && key == "compatibility-version" {
@@ -696,12 +699,13 @@ fn public_lib(p) {
     return false
 }
 
+# (by install name: libm.tbd is libSystem again)
 fn add_dylib(doc) {
-    match map_get(dy_ids, doc) {
+    match map_get(dy_ids, doc_install[doc]) {
         Some(i) => { return i }
         None => {
             let i = len(dy_doc)
-            map_set(dy_ids, doc, i)
+            map_set(dy_ids, doc_install[doc], i)
             push(dy_doc, doc)
             return i
         }
@@ -801,6 +805,7 @@ fn out_section(seg, name, flags) {
                 if name == "__objc_stubs" { r = 2 }
                 if name == "__objc_methname" { r = 4 }
                 if name == "__unwind_info" { r = 5 }
+                if name == "__eh_frame" { r = 6 }
             } else {
                 r = 11
                 if name == "__got" { r = 10 }
@@ -834,6 +839,8 @@ fn by_rank(a, b) { return cmp_then(os_rank[a] <=> os_rank[b], a <=> b) }
 fn is_zf(o) { return zerofill_type(bit_and(os_flags[o], 255)) }
 
 fn assign_sections() {
+    unwind_prepare()
+    if failed() { return }
     let seen_imageinfo = false
     let text = out_section(0, "__text", hx("80000400"))
     for s in 0..len(is_obj) {
@@ -845,10 +852,6 @@ fn assign_sections() {
             if seg == "__DATA" || seg == "__DATA_CONST" { sg = 1 }
             if sg < 0 {
                 fail(format("{}: unsupported segment {}", obj_path[is_obj[s]], seg))
-                return
-            }
-            if name == "__eh_frame" {
-                fail(format("{}: __eh_frame is not supported", obj_path[is_obj[s]]))
                 return
             }
             if name == "__objc_imageinfo" {
@@ -882,8 +885,6 @@ fn assign_sections() {
         o_common = out_section(1, "__common", S_ZEROFILL)
         for c in 0..len(com_name) { com_pos[c] = reserve(o_common, com_size[c], com_align[c]) }
     }
-    unwind_prepare()
-    if failed() { return }
     if uw_size > 0 {
         o_unwind = out_section(0, "__unwind_info", 0)
         reserve(o_unwind, uw_size, 2)
@@ -1061,6 +1062,8 @@ fn apply_relocs(s) {
     let tlv_vars = sec_type(s) == S_THREAD_LOCAL_VARIABLES
     let addend = 0
     let have_addend = false
+    let minus = 0
+    let have_minus = false
     for i in 0..is_nreloc[s] {
         let r = is_reloff[s] + 8 * i
         let off = rd(d, r, 4)
@@ -1077,6 +1080,13 @@ fn apply_relocs(s) {
             have_addend = true
             continue
         }
+        if t == R_SUBTRACTOR {
+            # minus this symbol's address, in the UNSIGNED relocation that follows (a difference: no fixup)
+            let k = obj_sym0[ob] + num
+            minus = target_addr(sy_tk[k], sy_ti[k])
+            have_minus = true
+            continue
+        }
         let tk = T_DEF
         let ti = -1
         let k = -1
@@ -1086,6 +1096,34 @@ fn apply_relocs(s) {
             ti = sy_ti[k]
         } else if t != R_UNSIGNED {
             fail(format("{}: unsupported section-relative {} relocation", obj_path[ob], RELOC_NAMES[t]))
+            return
+        }
+        if t == R_UNSIGNED && have_minus {
+            let n = bit_shl(1, len_code)
+            let a = 0
+            if ext {
+                a = target_addr(tk, ti)
+            } else {
+                fail(format("{}: a section-relative difference", obj_path[ob]))
+                return
+            }
+            if len_code == 2 {
+                let stored = rd(out, q, 4)
+                if stored >= hx("80000000") { stored = stored - BASE }
+                put32(out, q, bit_and(a - minus + stored, M32))
+            } else if len_code == 3 {
+                let v = a - minus + rd64s(out, q)
+                put32(out, q, bit_and(v, M32))
+                put32(out, q + 4, bit_and(bit_shr(v, 32), M32))
+            } else {
+                fail(format("{}: a {}-byte difference", obj_path[ob], n))
+                return
+            }
+            have_minus = false
+            continue
+        }
+        if have_minus {
+            fail(format("{}: SUBTRACTOR before a {} relocation", obj_path[ob], RELOC_NAMES[t]))
             return
         }
         if t == R_UNSIGNED {
@@ -1137,6 +1175,20 @@ fn apply_relocs(s) {
             set_page21(q, at, got_addr(got_for(tk, ti)))
         } else if t == R_GOT_PAGEOFF12 || t == R_TLVP_PAGEOFF12 {
             set_pageoff12(q, got_addr(got_for(tk, ti)))
+        } else if t == R_POINTER_TO_GOT {
+            # the GOT slot's address: 32-bit pc-relative (an LSDA's type table; what the object holds there is not
+            # an addend, ld64 ignores it too), or a pointer
+            let g = got_addr(got_for(tk, ti))
+            let pcrel = bit_and(bit_shr(info, 24), 1) == 1
+            if pcrel && len_code == 2 {
+                put32(out, q, bit_and(g - at, M32))
+            } else if -pcrel && len_code == 3 {
+                for z in 0..8 { out[q + z] = 0 }
+                rebase(at, g)
+            } else {
+                fail(format("{}: unsupported POINTER_TO_GOT form", obj_path[ob]))
+                return
+            }
         }
         if failed() { return }
         if have_addend && t != R_BRANCH26 && t != R_PAGE21 && t != R_PAGEOFF12 {
@@ -1194,23 +1246,338 @@ fn write_synthesized() {
 
 # ------------------------------------------------------------------ compact unwind -> __unwind_info
 
+# the input entries (__LD,__compact_unwind, 32 bytes: function, length, encoding, personality, LSDA), each function
+# and LSDA as (input section, offset); then one encoding-0 entry at the start of each __text input section that has
+# no entry there (code without unwind information: tern's)
 let uw_size = 0
-let uw_func: list[int] = []
-let uw_fsym: list[int] = []
-let uw_fsec: list[int] = []
-let uw_foff: list[int] = []
-let uw_len: list[int] = []
+let uw_sec: list[int] = []
+let uw_off: list[int] = []
 let uw_enc: list[int] = []
-let uw_pers: list[int] = []
-let uw_lsda_sec: list[int] = []
-let uw_lsda_off: list[int] = []
+let uw_lsec: list[int] = []
+let uw_loff: list[int] = []
+let uw_pers_got: list[int] = []
+let uw_addr: list[int] = []
+let pers_got: list[int] = []
+let UW_PAGE = 511
 
-# (filled in by later stages)
-fn unwind_prepare() {
-    uw_size = 0
+# the (section, offset) a pointer field of a compact unwind entry refers to, from its relocation
+fn uw_ref(ob, ext, num, stored) -> (int, int) {
+    if ext {
+        let k = obj_sym0[ob] + num
+        if sy_tk[k] != T_DEF || sy_sect[sy_ti[k]] < 0 {
+            fail(format("{}: compact unwind entry refers to {}", obj_path[ob], sy_name[k]))
+            return (-1, 0)
+        }
+        let j = sy_ti[k]
+        return (sy_sect[j], sy_value[j] - is_addr[sy_sect[j]] + stored)
+    }
+    let s = obj_sec0[ob] + num - 1
+    return (s, stored - is_addr[s])
 }
 
-fn write_unwind() {}
+fn unwind_prepare() {
+    let starts = map_new()
+    for s in 0..len(is_obj) {
+        if is_seg[s] == "__LD" && is_name[s] == "__compact_unwind" {
+            let ob = is_obj[s]
+            let d = obj_bytes[ob]
+            # the relocations by the offset they patch
+            let rel = map_new()
+            for i in 0..is_nreloc[s] {
+                let r = is_reloff[s] + 8 * i
+                map_set(rel, rd(d, r, 4), rd(d, r + 4, 4))
+            }
+            let n = bit_shr(is_size[s], 5)
+            for e in 0..n {
+                let p = is_foff[s] + 32 * e
+                let enc = rd(d, p + 12, 4)
+                let fs = -1
+                let fo = 0
+                match map_get(rel, 32 * e) {
+                    Some(info) => {
+                        let (a, b) = uw_ref(ob, bit_and(bit_shr(info, 27), 1) == 1, bit_and(info, hx("ffffff")), rd64s(d, p))
+                        fs = a
+                        fo = b
+                    }
+                    None => {}
+                }
+                if fs < 0 {
+                    fail(obj_path[ob] + ": a compact unwind entry without its function")
+                    return
+                }
+                let pg = -1
+                match map_get(rel, 32 * e + 16) {
+                    Some(info) => {
+                        if bit_and(bit_shr(info, 27), 1) != 1 {
+                            fail(obj_path[ob] + ": a section-relative personality")
+                            return
+                        }
+                        let k = obj_sym0[ob] + bit_and(info, hx("ffffff"))
+                        pg = got_for(sy_tk[k], sy_ti[k])
+                    }
+                    None => {}
+                }
+                let ls = -1
+                let lo = 0
+                match map_get(rel, 32 * e + 24) {
+                    Some(info) => {
+                        let (a, b) = uw_ref(ob, bit_and(bit_shr(info, 27), 1) == 1, bit_and(info, hx("ffffff")),
+                                            rd64s(d, p + 24))
+                        ls = a
+                        lo = b
+                    }
+                    None => {}
+                }
+                if failed() { return }
+                push(uw_sec, fs)
+                push(uw_off, fo)
+                push(uw_enc, enc)
+                push(uw_lsec, ls)
+                push(uw_loff, lo)
+                push(uw_pers_got, pg)
+                if pg >= 0 && -has_int(pers_got, pg) { push(pers_got, pg) }
+                if fo == 0 { map_set(starts, fs, true) }
+            }
+        }
+    }
+    if len(uw_sec) == 0 {
+        uw_size = 0
+        return
+    }
+    if len(pers_got) > 3 {
+        fail("more than 3 personality functions")
+        return
+    }
+    for s in 0..len(is_obj) {
+        if kept(s) && is_seg[s] == "__TEXT" && is_name[s] == "__text" && is_size[s] > 0 && -map_has(starts, s) {
+            push(uw_sec, s)
+            push(uw_off, 0)
+            push(uw_enc, 0)
+            push(uw_lsec, -1)
+            push(uw_loff, 0)
+            push(uw_pers_got, -1)
+        }
+    }
+    let n = len(uw_sec)
+    let nl = 0
+    for i in 0..n {
+        if uw_lsec[i] >= 0 { nl = nl + 1 }
+    }
+    let pages = 0
+    let left = n
+    while left > 0 {
+        pages = pages + 1
+        left = left - UW_PAGE
+    }
+    uw_size = 28 + 4 * len(pers_got) + 12 * (pages + 1) + 8 * nl + 8 * pages + 8 * n
+}
+
+fn has_int(xs: list[int], v) {
+    for x in xs {
+        if x == v { return true }
+    }
+    return false
+}
+
+fn by_uw_addr(a, b) { return uw_addr[a] <=> uw_addr[b] }
+
+# function address -> offset of its FDE in the output __eh_frame
+let fde_of = map_new()
+
+# a pointer of DWARF encoding enc at q (address at): its value
+fn eh_pointer(q, at, enc) {
+    let fmt = bit_and(enc, 15)
+    let v = 0
+    if fmt == 0 || fmt == 4 || fmt == 12 {
+        v = rd64s(out, q)
+    } else if fmt == 3 || fmt == 11 {
+        v = rd(out, q, 4)
+        if fmt == 11 && v >= hx("80000000") { v = v - BASE }
+    } else {
+        fail(format("__eh_frame: unsupported pointer encoding {}", enc))
+        return 0
+    }
+    if bit_and(enc, hx("70")) == hx("10") { v = v + at }
+    return v
+}
+
+# the FDEs of the output __eh_frame (after relocation): their functions
+fn index_eh_frame() {
+    let o = -1
+    match map_get(os_ids, "0,__eh_frame") {
+        Some(i) => { o = i }
+        None => { return }
+    }
+    let cie_enc = map_new()
+    let p = 0
+    while p + 4 <= os_size[o] {
+        let q = os_foff[o] + p
+        let n = rd(out, q, 4)
+        if n == 0 || n == M32 { return }
+        let id = rd(out, q + 4, 4)
+        if id == 0 {
+            # CIE: version, augmentation, code / data alignment, return register, augmentation data
+            let a = q + 9
+            let aug: list[int] = []
+            while out[a] != 0 {
+                push(aug, out[a])
+                a = a + 1
+            }
+            a = a + 1
+            while out[a] >= 128 { a = a + 1 }
+            a = a + 1
+            while out[a] >= 128 { a = a + 1 }
+            a = a + 1
+            a = a + 1
+            let enc = 0
+            if len(aug) > 0 && aug[0] == 122 {
+                while out[a] >= 128 { a = a + 1 }
+                a = a + 1
+                for c in aug[1..len(aug)] {
+                    if c == 82 {
+                        enc = out[a]
+                        a = a + 1
+                    } else if c == 76 {
+                        a = a + 1
+                    } else if c == 80 {
+                        let pe = out[a]
+                        a = a + 1
+                        let f = bit_and(pe, 15)
+                        if f == 3 || f == 11 { a = a + 4 } else { a = a + 8 }
+                    }
+                }
+            }
+            map_set(cie_enc, p, enc)
+        } else {
+            let cie = p + 4 - id
+            let enc = 0
+            match map_get(cie_enc, cie) {
+                Some(e) => { enc = e }
+                None => {
+                    fail("__eh_frame: an FDE without its CIE")
+                    return
+                }
+            }
+            let f = eh_pointer(q + 8, os_addr[o] + p + 8, enc)
+            if failed() { return }
+            map_set(fde_of, f, p)
+        }
+        p = p + 4 + n
+    }
+}
+
+fn write_unwind() {
+    if uw_size == 0 { return }
+    index_eh_frame()
+    if failed() { return }
+    let n = len(uw_sec)
+    uw_addr = []
+    let idx: list[int] = []
+    for i in 0..n {
+        let s = uw_sec[i]
+        if is_out[s] < 0 {
+            fail("compact unwind entry for a section that is not linked")
+            return
+        }
+        push(uw_addr, os_addr[is_out[s]] + is_pos[s] + uw_off[i])
+        push(idx, i)
+    }
+    sort_by(idx, by_uw_addr)
+    let b: list[int] = []
+    let np = len(pers_got)
+    let pages = 0
+    let left = n
+    while left > 0 {
+        pages = pages + 1
+        left = left - UW_PAGE
+    }
+    let nl = 0
+    for i in 0..n {
+        if uw_lsec[i] >= 0 { nl = nl + 1 }
+    }
+    let pers_off = 28
+    let index_off = pers_off + 4 * np
+    let lsda_off = index_off + 12 * (pages + 1)
+    let page_off = lsda_off + 8 * nl
+    le_push(b, 1, 4)
+    le_push(b, 28, 4)
+    le_push(b, 0, 4)
+    le_push(b, pers_off, 4)
+    le_push(b, np, 4)
+    le_push(b, index_off, 4)
+    le_push(b, pages + 1, 4)
+    for g in pers_got { le_push(b, got_addr(g) - BASE, 4) }
+    # the top-level index, then the LSDA descriptors, then the pages
+    let lsda: list[int] = []
+    let first_lsda: list[int] = []
+    let po = page_off
+    let k = 0
+    for p in 0..pages {
+        let i = idx[k]
+        le_push(b, uw_addr[i] - BASE, 4)
+        le_push(b, po, 4)
+        push(first_lsda, len(b))
+        le_push(b, 0, 4)
+        let m = min(UW_PAGE, n - k)
+        po = po + 8 + 8 * m
+        k = k + m
+    }
+    let tend = os_addr[is_out[uw_sec[idx[n - 1]]]] + os_size[is_out[uw_sec[idx[n - 1]]]]
+    le_push(b, tend - BASE, 4)
+    le_push(b, 0, 4)
+    le_push(b, lsda_off + 8 * nl, 4)
+    k = 0
+    let nlsda = 0
+    for p in 0..pages {
+        le_set(b, first_lsda[p], lsda_off + 8 * nlsda, 4)
+        let m = min(UW_PAGE, n - k)
+        for j in k..k + m {
+            let i = idx[j]
+            if uw_lsec[i] >= 0 {
+                let ls = uw_lsec[i]
+                le_push(b, uw_addr[i] - BASE, 4)
+                le_push(b, os_addr[is_out[ls]] + is_pos[ls] + uw_loff[i] - BASE, 4)
+                nlsda = nlsda + 1
+            }
+        }
+        k = k + m
+    }
+    k = 0
+    for p in 0..pages {
+        let m = min(UW_PAGE, n - k)
+        le_push(b, 2, 4)
+        le_push(b, 8, 2)
+        le_push(b, m, 2)
+        for j in k..k + m {
+            let i = idx[j]
+            let enc = uw_enc[i]
+            if uw_pers_got[i] >= 0 {
+                for q in 0..np {
+                    if pers_got[q] == uw_pers_got[i] { enc = bit_or(enc, bit_shl(q + 1, 28)) }
+                }
+            }
+            if uw_lsec[i] >= 0 { enc = bit_or(enc, hx("40000000")) }
+            if bit_and(enc, hx("f000000")) == hx("3000000") {
+                match map_get(fde_of, uw_addr[i]) {
+                    Some(f) => { enc = bit_and(enc, hx("ff000000")) + f }
+                    None => {
+                        fail(format("no __eh_frame entry for the function at {}", uw_addr[i]))
+                        return
+                    }
+                }
+            }
+            le_push(b, uw_addr[i] - BASE, 4)
+            le_push(b, enc, 4)
+        }
+        k = k + m
+    }
+    if len(b) != uw_size {
+        fail(format("internal: __unwind_info is {} bytes, not {}", len(b), uw_size))
+        return
+    }
+    let q = os_foff[o_unwind]
+    for j in 0..len(b) { out[q + j] = b[j] }
+}
 
 # ------------------------------------------------------------------ __LINKEDIT
 
