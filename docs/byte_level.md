@@ -265,3 +265,54 @@ Setup: the repo-text corpus above, BPE V = 4096 (2.7 bytes/token), `--cfg '{"D":
   distance only protects a hard-decision decoder.
 - **A learned trit code works**: `ternlr:45` loses 0.08. The ternary output head has to be learned, like a
   tokenizer, not assigned.
+
+### Rank, learned trits, learned assignment, and the input side
+
+The same setup (D = 128, V = 4096, 6 M bytes, 721 steps); where two seeds were run, both are given.
+
+**Full rank.** The hidden width is 128, so a rank-128 head has no rank handicap:
+
+| head | rank | seed 0 | seed 1 | mean | vs `tied` |
+|---|---|---|---|---|---|
+| `tied` | 128 | 1.878 | 1.878 | 1.878 | |
+| `lowrank:128` (separate float head) | 128 | 1.800 | | 1.800 | −0.08 |
+| `ternlr:128` (learned trit code) | 128 | 1.833 | 1.826 | **1.830** | −0.05 |
+
+The learned trit head beats the tied float table; most of that is having a separate output table at all
+(`lowrank:128`), and the cost of trits over floats at the same shape is 0.03. Seed spread: 0.000 (`tied`),
+0.007 (`ternlr:128`).
+
+**A Golay code with a learned assignment** (`golaylearn:M`): each token keeps a latent of 11M one-hot triples,
+snapped in every forward pass to the nearest Golay codeword per block, gradients straight through (as VQ-VAE
+codebooks). Rank 45 throughout:
+
+| head | seed 0 | seed 1 | mean |
+|---|---|---|---|
+| `golay:2` (random fixed assignment) | 2.821 | 2.823 | 2.822 |
+| `golaylearn:2` | 2.121 | 2.132 | **2.126** |
+| `ternlr:45` (free learned trits) | 1.953 | 1.950 | 1.951 |
+
+Learning the assignment recovers 0.70 of the 0.87 gap; 4064 / 4054 of the 4096 tokens moved. But the snapping
+leaves only 1940 / 2026 **distinct** codeword pairs: about half the tokens share a pair with another token
+(identical logits, undecodable), so this is not yet a valid code, and part of the gain comes from that
+freedom. A one-to-one assignment (periodic greedy reassignment on the host) is the open follow-up.
+
+**The input side** (`--emb`): the embedding table replaced by a fixed code times a learned 3L x D matrix, every
+run with the same separate float head (`--head full`):
+
+| input embedding | rank | val bits per byte | vs table | parameters |
+|---|---|---|---|---|
+| learned table | 128 | **1.770** | | 524k |
+| `golay:4` | 89 | 1.911 | +0.14 | 17k |
+| `rand:44` | 89 | 1.906 | +0.14 | 17k |
+| `golay:2` | 45 | 1.929 | +0.16 | 8k |
+
+A fixed code is cheaper at the input than at the output (the layers after it are nonlinear and can decode
+any injective code) but not free: 0.14 bits per byte at 4096 tokens, against no cost for a fixed 7-feature
+byte code (`tritlin` above, 256 symbols). Golay and random codes are again identical.
+
+**Conclusion.** Fixed codes lose at both ends of the model, learned codes work, and the Golay structure never
+changes prediction accuracy (it is a decoding property: it protects a hard-decision decoder against wrong
+trits). The ternary output head that works is a **learned** trit code (`ternlr`), trained like every other
+BitLinear layer: 0.03 bits per byte behind a float head of the same shape, ahead of the tied embedding. The
+next test is that head on the 32k-token hybrid (`phase0/model.py`, where the head is the last float layer).
