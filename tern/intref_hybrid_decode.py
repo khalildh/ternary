@@ -60,6 +60,17 @@ def rope_of(d):
     return 0, 0
 
 
+def qlevels_of(d):
+    """A run trained with quantized queries (examples/hybrid_int_train.tern qlevels=L): L from qlevels.npy = [L] in the
+    checkpoint directory d or its run directory (the checkpoint's first), as examples/hybrid_int_gen.tern reads it; 0
+    without one. Pass it on as qlevels=L (Decoder, H.Trainer, train_logits)."""
+    d = os.path.abspath(str(d))
+    for f in (os.path.join(d, "qlevels.npy"), os.path.join(os.path.dirname(d), "qlevels.npy")):
+        if os.path.exists(f):
+            return int(np.load(f).reshape(-1)[0])
+    return 0
+
+
 def train_logits(cfg, par, tok, thr=None, qlevels=0, yarn=None, yarn_t0=0):
     """The training forward's logits (Q16, (T, V)) of one window tok (T tokens); thr: the cube's pair thresholds
     (NL, F^2) (H.sparse_pairs) or None (dense); qlevels: quantized queries (H.q_quant; 0: none); yarn, yarn_t0:
@@ -372,7 +383,7 @@ def main():
     ids = [int(x) for x in a.ids.split(",")]
     yarn, t0 = rope_of(a.ckpt)                      # a YaRN fine-tune's tables (rope.npy), as hybrid_int_gen
     dec = Decoder(cfg, par, rows=a.rows, tmax=a.tmax or None, thr=H.load_thr(a.sparse, cfg) if a.sparse else None,
-                  yarn=yarn, yarn_t0=t0)
+                  yarn=yarn, yarn_t0=t0, qlevels=qlevels_of(a.ckpt))
     if a.diffusion:
         outs, _ = generate_diffusion(dec, [ids] * a.rows, a.n, a.dblock, a.dsteps or None, a.temp, a.top_k, a.seed,
                                      a.mask_id)

@@ -27,7 +27,8 @@
 #   split=N                   (tests) the GPU decoder's attention split into chunks from N positions (default 1024)
 #   qlevels=L                 quantized queries: q after RoPE quantized per head vector as K is with KVQ = L (4: two
 #                             trits, -4..4; 1: ternary), every score s_q s_k (n_q . n_k) (docs/integer_hybrid.md
-#                             "Trit queries"; the model was trained with int32 q); qtrit=1: qlevels=4. Default 0
+#                             "Trit queries"); qtrit=1: qlevels=4. Default: the checkpoint's qlevels.npy (a model
+#                             trained with them, hybrid_int_train qlevels=L), else 0 (int32 q)
 #   prefill=128               the batched prefill on the GPU: the prompt in chunks of that many positions, each chunk's
 #                             rows in one pass (the same integers as one step per token); prefill=0: one step per token
 #   attn=recompute            the batched prefill's attention without stored scores: three passes over the keys, each
@@ -136,7 +137,13 @@ let FED = L                                         # positions fed (score: the 
 if opt("score", "") != "" { FED = L - 1 }
 if FED > TMAX { panic(format("the prompt ({} tokens) is longer than the context ({})", L, TMAX)) }
 
-let QL = parse_int(opt("qlevels", "0"))
+# quantized queries: qlevels= (default: a checkpoint trained with them, CKPT/qlevels.npy = [L] or its run's, written by
+# hybrid_int_train qlevels=L; else 0)
+let QK = [0]
+for f in [CK + "/../qlevels.npy", CK + "/qlevels.npy"] {
+    if file_exists(f) { QK[0] = load_tensor(f, "int64", 1)[0] }
+}
+let QL = parse_int(opt("qlevels", str(QK[0])))
 if opt("qtrit", "0") == "1" { QL = 4 } else if opt("qtrit", "0") != "0" { panic(format("qtrit={}: 0 or 1", opt("qtrit", ""))) }
 let ATTN = opt("attn", "recompute")
 if ATTN != "stored" & ATTN != "recompute" { panic(format("attn={}: stored or recompute", ATTN)) }

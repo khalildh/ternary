@@ -240,14 +240,22 @@ fn init_proj(c: Cfg, E: Mat, seed) -> Mat {
 # <= 1024; 0: the largest that keeps the chunk's scratch at 2^25 elements); the same integers as the stored attention
 # (tern/intref_hybrid.py attn_bwd_recompute; the CPU path always stores). set_yarn(T0, L): YaRN's RoPE tables for the
 # target length L of a model trained on T0 positions (rope_yarn: the decoder's, examples/hybrid_int_decode.tern), q's
-# with the attention temperature for q and dq, k's for k and dk; L = 0: the plain table.
-let ATT = ints_zeros(4)
+# with the attention temperature for q and dq, k's for k and dk; L = 0: the plain table. set_qlevels(L) (ATT[4]; the
+# trainer's qlevels=L): quantized queries (docs/integer_hybrid.md "Trit queries"; tern/intref_hybrid.py q_quant), q after
+# RoPE and its clamp quantized per head vector as K is with KVQ = L (4: two trits, 1: ternary), in the forward of every
+# path; the backward reads q^ where it read q (straight through: dq^ is dq); 0: int32 q, unchanged.
+let ATT = ints_zeros(5)
 fn set_attn(mode, chunk) {
     if mode != 0 & mode != 1 { panic("hybrid_int_model: set_attn mode 0 (stored) or 1 (recompute)") }
     if chunk < 0 | chunk > 1024 | chunk % 32 != 0 { panic(format("attn_chunk={}: a multiple of 32 in 32..1024 (0: auto)", chunk)) }
     ATT[0] = mode
     ATT[1] = chunk
 }
+fn set_qlevels(L) {
+    if L < 0 | L > 13 { panic(format("qlevels={}: 0..13 (4: two trits, 1: ternary)", L)) }
+    ATT[4] = L
+}
+fn qlevels() { return ATT[4] }
 fn set_yarn(t0, L) {
     if L > 0 & t0 <= 0 { panic("hybrid_int_model: set_yarn needs the trained length T0") }
     ATT[2] = L
@@ -759,9 +767,9 @@ fn ternary(z, X: Ctx) {
 }
 # KVQ = L > 1 (L = 4: two balanced trits per entry): per head vector M = max |z|, n = round(L |z| / M) (half up,
 # 0..L), z^ = sign(z) n round(M / L); M = 0 gives 0 (tern/intref_hybrid.py levels)
-fn levels(z, X: Ctx) {
+fn levels(z, X: Ctx) { return levels_of(z, X.cfg.KVQ, X) }
+fn levels_of(z, L, X: Ctx) {
     let c = X.cfg
-    let L = c.KVQ
     let v = reshape(z, [X.N * c.H, X.DH])
     let M = col(tmax(abs(v)))
     let n = floordiv(abs(v) * (2 * L) + M, max(M * 2, 1))
@@ -771,11 +779,18 @@ fn kv_quant(z, X: Ctx) {
     if X.cfg.KVQ == 1 { return ternary(z, X) }
     return levels(z, X)
 }
+# quantized queries (set_qlevels): q as kv_quant with KVQ = L
+fn q_quant(q, L, X: Ctx) {
+    if L == 0 { return q }
+    if L == 1 { return ternary(q, X) }
+    return levels_of(q, L, X)
+}
 fn rope_tern(X: Ctx, l) {
     let D = X.cfg.D
     let raw = X.RAW
     let out = X.QKV[l]
-    assign(cols(out, 0, D), cast(rope_part(contiguous(cols(raw, 0, D)), X, X.rope.rcq, X.rope.rsq), "int32"))
+    let q = q_quant(rope_part(contiguous(cols(raw, 0, D)), X, X.rope.rcq, X.rope.rsq), ATT[4], X)
+    assign(cols(out, 0, D), cast(q, "int32"))
     assign(cols(out, D, 2 * D), cast(kv_quant(rope_part(contiguous(cols(raw, D, 2 * D)), X, X.rope.rc, X.rope.rs), X), "int32"))
     assign(cols(out, 2 * D, 3 * D), cast(kv_quant(cast(contiguous(cols(raw, 2 * D, 3 * D)), "int64"), X), "int32"))
 }
@@ -1689,7 +1704,7 @@ fn gpu_run(X: Ctx, P: Params, tok: tensor[int64, 1], emb: logic, head: logic) {
         launch(K.norm_fwd, cdiv(N * 32, 256), X.X[l], P.gains[gi(l, 0)].g, G.AH[3 * l], X.HA[l], D, c.D0, N, ld)
         glin(X, G.AH[3 * l], X.HA[l], mi(l, 0), P.mats[mi(l, 0)], X.RAW, none, [20, QKV_MAX, 0])
         launch(K.rope_tern_sg, cdiv(N * c.H * 32, 256), X.RAW, X.QKV[l], X.rope.tab, X.rope.tabq, G.SKV[l], G.KN[l], N,
-               T, c.H, X.DH, c.KVQ, G.SAT)
+               T, c.H, X.DH, c.KVQ, ATT[4], G.SAT)
         if X.rc == 1 {
             # the recomputed attention: by chunks of TC query rows (scores, softmax keeping m and Ss, P v^)
             let r0 = 0

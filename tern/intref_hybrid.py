@@ -1009,7 +1009,7 @@ class Trainer:
     def __init__(self, cfg, par, seed=0, steps=1, warmup=1, lr=LR, clip=1, rule="srm", freeze=False, gain_wd=0,
                  attn="stored", attn_chunk=256, yarn=0, yarn_t0=0, etrit=0, eeta=ETRIT_ETA, egamma=ETRIT_GAMMA,
                  efrac=ETRIT_FRAC, escale=0, teacher=None, teacher_topk=0, mixed=0, mask_id=MASK_ID, dcap=DIFF_CAP,
-                 dmode="full", dblock=16, dlen=0, dbatch=0):
+                 dmode="full", dblock=16, dlen=0, dbatch=0, qlevels=0):
         """gain_wd=1: weight decay on the RMSNorm gains as on the matrices (the rule before the gains were exempted;
         the trainer's gain_wd=1). attn="recompute": the forward keeps each attention row's m and Ss instead of its
         probabilities and the backward recomputes them by chunks of attn_chunk query rows (attn_bwd_recompute; the
@@ -1029,7 +1029,9 @@ class Trainer:
         the AR steps' loss only). dmode = "full": the diffusion step masks the step's own windows (diffusion_batch,
         full attention); "bd3": block diffusion (bd3_batch) on dbatch windows of dlen tokens doubled to 2 dlen rows
         (clean + noisy copies, the "bd3" mask, blocks of dblock; RoPE at each copy's clean position, so dlen <= T): the
-        step's tok are then those dbatch dlen clean tokens (the AR steps keep the cfg's B windows of T)."""
+        step's tok are then those dbatch dlen clean tokens (the AR steps keep the cfg's B windows of T). qlevels = L
+        > 0: queries quantized per head vector after RoPE as K is with KVQ = L (q_quant; 4: two trits), trained
+        straight through (the trainer's qlevels=L; docs/integer_hybrid.md "Trit queries")."""
         self.cfg, self.seed, self.steps, self.warmup, self.lr, self.clip = cfg, seed, steps, warmup, lr, clip
         self.rule, self.gain_wd = rule, gain_wd
         # freeze: the LM's parameters stay as they are (no gradients of its matrices, no update of any of its
@@ -1059,7 +1061,8 @@ class Trainer:
             self.tst = TU.TrainState(cfg.V, cfg.D, self.rseed("E"), frac=efrac)
         self.teacher = None
         if teacher is not None:
-            self.teacher = Trainer(cfg, teacher, seed, attn=attn, attn_chunk=attn_chunk, yarn=yarn, yarn_t0=yarn_t0)
+            self.teacher = Trainer(cfg, teacher, seed, attn=attn, attn_chunk=attn_chunk, yarn=yarn, yarn_t0=yarn_t0,
+                                   qlevels=qlevels)        # (its forward as the student's: the trainer's)
         assert 0 <= teacher_topk <= min(cfg.V, 256), "teacher_topk: K in 0..min(V, 256)"
         self.teacher_topk = teacher_topk
         assert mixed >= 0 and dmode in ("full", "bd3")
@@ -1072,7 +1075,13 @@ class Trainer:
         self.t = 0
         self.last = {}
         self.thr = None         # (NL, F^2) pair thresholds of the forward's cube (sparse_pairs; inference), or None
-        self.qlevels = 0        # quantized queries (q_quant; inference: the backward treats q^ as q), 0: none
+        # quantized queries (q_quant; docs/integer_hybrid.md "Trit queries"), 0: none. Trained straight through: the
+        # forward's q is q^ = q_quant(rope(q)) (so the attention, its tape and its backward read q^), and dq^ (the
+        # attention backward's) is taken as dq, passed through the quantizer unmasked: q^'s levels never clip (M = max
+        # |q|: n in -L..L covers every entry; the absmean rule's zeros pass their gradient too, as K's and V's do); the
+        # clamp before it is RoPE's, whose backward (rope_bwd) is the plain one, as without qlevels.
+        assert 0 <= qlevels <= 13, "qlevels: 0..13 (4: two trits, 1: ternary)"
+        self.qlevels = qlevels
 
     def set_gain(self, name, value):
         """The trainer's set_gain=NAME:VALUE: every entry of gain `name` = round(value 2^16), fresh rule state."""
