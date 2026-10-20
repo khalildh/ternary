@@ -927,21 +927,25 @@ KEEP = ("val_bpb", "bpb_top10", "bpb_mid40", "bpb_bot50", "bits_per_tok_top10", 
         "argmax_agree_beam9", "top1_true_beam1", "argmax_in_top_group", "certified_top1_within1",
         "certified_top1_within3", "certified_top1_within9", "certified_top1_mean_groups", "certified_top10_within1",
         "certified_top10_within3", "certified_top10_within9", "certified_top10_mean_groups", "sample_tv",
-        "sample_tv_floor", "train_sec")
+        "sample_tv_floor", "train_sec", "group_kl_bits", "group_offset_sd")
 
 
 def summarize(root, out, bench_json=None, baseline="tied"):
-    """Collect <root>/v<V>/<run>_s<seed>/result.json into one small JSON: per V and run the final metrics per seed,
+    """Collect <root>/v<V>/<run>_s<seed>/result.json (or <root>/v<V>/<run>_s<seed>.json, the collected copies under
+    bytelevel/results/factored) into one small JSON: per V and run the final metrics per seed,
     the mean bpb, the gap to the baseline (the mean over the seeds both have), and the depth fit of each run's gap,
     gap = a + b n over n = log3 V (least squares on the seed means), with standard errors, extrapolated to n = 11."""
     res = {}
     for vd in sorted(Path(root).glob("v*"), key=lambda d: int(d.name[1:])):
         V = int(vd.name[1:])
         runs = {}
-        for f in sorted(vd.glob("*_s*/result.json")):
-            name, seed = f.parent.name.rsplit("_s", 1)
+        files = [(f.parent.name, f) for f in vd.glob("*_s*/result.json")] + [(f.stem, f) for f in vd.glob("*_s*.json")]
+        for stem, f in sorted(files):
+            name, seed = stem.rsplit("_s", 1)
             r = json.load(open(f))
             d = {k: r["final"][k] for k in KEEP if k in r["final"]}
+            if "exact" in r["final"]:      # scorer / mixed: the exact (flat) mode
+                d["exact"] = {k: r["final"]["exact"][k] for k in KEEP if k in r["final"]["exact"]}
             d.update(steps=r["steps"], head_params=r["head_params"])
             if "regroup" in r:
                 d["regroup"] = r["regroup"]
@@ -956,6 +960,9 @@ def summarize(root, out, bench_json=None, baseline="tied"):
                 seeds = [s for s in by if s.startswith("s") and s in runs[baseline]]
                 if seeds:
                     by["gap"] = float(np.mean([by[s]["val_bpb"] - runs[baseline][s]["val_bpb"] for s in seeds]))
+                    ex = [by[s]["exact"]["val_bpb"] - runs[baseline][s]["val_bpb"] for s in seeds if "exact" in by[s]]
+                    if ex:
+                        by["exact_gap"] = float(np.mean(ex))
         res[V] = runs
     fits = {}
     for name in sorted({n for r in res.values() for n in r if "gap" in r[n]}):
