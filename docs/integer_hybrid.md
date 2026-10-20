@@ -546,7 +546,7 @@ unchanged (the same step kernels). Past ~4000 positions the prefill's attention 
 (`attn_v`'s 11-bit pieces of p s'), or a fused softmax that doesn't store the scores (both: "Recomputed attention"
 below).
 
-**Recomputed attention** (`attn=recompute`; `Dec.new_opts(..., [yarn, qlevels, N, 1])`; default `attn=stored`, the
+**Recomputed attention** (`attn=recompute`; `Dec.new_opts(..., [yarn, qlevels, N, 1])`; the default of `hybrid_int_gen` since 2026-10-19 (`attn=stored`: the
 kernels above). The batched prefill's chunks of 8 positions or more never store the scores: after `pf_rope`, three
 passes over the keys each recompute S = rshr((n_q · n_j) s_q s_j isq, 23) on the matrix units (`pf_qk`, `pf_scm`'s
 tiles of 32 queries × 32 keys, threadgroups per key chunk of 256 × query block of 32 × row and head; in `pf_rcs` the

@@ -29,7 +29,7 @@
 #                             rows in one pass (the same integers as one step per token); prefill=0: one step per token
 #   attn=recompute            the batched prefill's attention without stored scores: three passes over the keys, each
 #                             recomputing them (the same integers; docs/integer_hybrid.md "Recomputed attention");
-#                             attn=stored (the default) stores them; rcw=N (tests) its elements per threadgroup
+#                             (the default); attn=stored stores them; rcw=N (tests) its elements per threadgroup
 #   dump=PREFIX               (tests) feed the prompt (as the prompt of a generation), save the last position's logits
 #                             (PREFIX_last.npy) and the cache (PREFIX_{k,v}{c,w,s}L.npy per layer L), no sampling
 #   stop=0                    ids that end a row (default 0, <|endoftext|>; not printed); stop=-1: none
@@ -110,7 +110,7 @@ if FED > TMAX { panic(format("the prompt ({} tokens) is longer than the context 
 
 let QL = parse_int(opt("qlevels", "0"))
 if opt("qtrit", "0") == "1" { QL = 4 } else if opt("qtrit", "0") != "0" { panic(format("qtrit={}: 0 or 1", opt("qtrit", ""))) }
-let ATTN = opt("attn", "stored")
+let ATTN = opt("attn", "recompute")
 if ATTN != "stored" & ATTN != "recompute" { panic(format("attn={}: stored or recompute", ATTN)) }
 let RC = 0
 if ATTN == "recompute" { RC = 1 }
