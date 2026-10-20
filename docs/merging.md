@@ -33,7 +33,8 @@ files) decide how much runs (`scripts/affected.py`):
 A changed file reaches a test file through Python imports (transitively; `python -m pkg` in a test's
 subprocess counts), tern imports between programs, a string naming the file (`"chat_int.tern"`, an
 example's stem `"forward"`, a path), a directory the code globs (every part of the directory named), and its
-experiment directory (a test naming `wire_stark` is reached by any file in `wire_stark/`). Comments and
+experiment directory (a test naming `wire_stark` is reached by any file in `wire_stark/`, except text, tables
+and images: a results table or README runs nothing unless code names it). Comments and
 docstrings don't count, chains end at test files and never pass through `tern/`. The rules over-include
 rather than miss, but a dependency no source names can't be seen: when in doubt, `--full`, and the full
 tier runs on `main` (a check on `main` changes nothing, so it is full).

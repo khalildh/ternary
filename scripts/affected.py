@@ -21,7 +21,9 @@ A changed file reaches a test file through any chain of:
     of one of the file's directories in its strings ("triadic" and "results", or "triadic/results") reaches
     every file in it; for a directory of one part only examples/ counts (rule 5 covers the experiments);
   - the experiment directory: a test that names the file's top-level directory (`wire_stark`, `triadic`: an
-    import or the name in quotes) is reached by any file in it (cargo builds, subprocess runs, data files).
+    import or the name in quotes) is reached by any file in it (cargo builds, subprocess runs), except text,
+    tables and images (TEXT_SUFFIXES: a results table, a README), which only count where code names them or
+    globs their directory.
 Test files are where chains end: nothing is reached from one. Chains never enter CORE: the language imports
 nothing from the rest of the repository, so a word there that happens to name a file ("forward", a hint citing
 LANGUAGE.md) is not a dependency. A bare name that several files share (interp.py, train.py) counts only from a
@@ -49,6 +51,7 @@ SKIP_DIRS = {".git", ".venv", "data", "runs", "build", "__pycache__", "node_modu
 SOURCE_SUFFIXES = {".py", ".tern", ".sh"}
 # Top-level directories too general to stand for "the experiment" (rule 5): their files go by the other rules.
 GENERAL_DIRS = {"examples", "tests", "scripts", "docs", "benchmarks"}
+TEXT_SUFFIXES = {".md", ".txt", ".rst", ".csv", ".tsv", ".log", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".pdf"}
 GLOBBING = re.compile(r"\b(r?glob|iterdir|listdir|scandir|walk)\(")
 
 
@@ -177,7 +180,7 @@ class Repo:
     def experiment_tests(self, f):
         """Test files naming f's top-level directory (an import of it, or its name in quotes)."""
         top = f.split("/", 1)[0]
-        if "/" not in f or top in GENERAL_DIRS:
+        if "/" not in f or top in GENERAL_DIRS or Path(f).suffix.lower() in TEXT_SUFFIXES:
             return set()
         pat = re.compile(rf"""(^\s*(from|import)\s+{re.escape(top)}\b|["']{re.escape(top)}["'/])""", re.M)
         return {rel for rel, text in self.text.items() if is_test(rel) and pat.search(text)}

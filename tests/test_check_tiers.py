@@ -68,6 +68,10 @@ def test_experiment_directory(tmp_path):
     files = {"wire_stark/src/main.rs": "fn main() {}\n",
              "tests/test_stark.py": 'ROOT = "wire_stark"\n', "tests/test_x.py": "import json\n"}
     assert chosen(tmp_path, files, ["wire_stark/src/main.rs"]) == ("targeted", ["tests/test_stark.py"])
+    files["wire_stark/results.txt"] = "1.2 s\n"  # (text no code names: nothing to run)
+    assert chosen(tmp_path, files, ["wire_stark/results.txt"]) == ("none", [])
+    files["tests/test_reads.py"] = 'T = open("wire_stark/results.txt").read()\n'
+    assert chosen(tmp_path, files, ["wire_stark/results.txt"]) == ("targeted", ["tests/test_reads.py"])
 
 
 def test_shared_names_need_a_path_from_elsewhere(tmp_path):
