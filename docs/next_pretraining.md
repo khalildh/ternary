@@ -4,7 +4,14 @@ Changes that would alter the model's function, so they cannot be retrofitted bit
 checkpoints (runs/mix-d768-l12-v3-*), but that measurements so far say are worth deciding before the next pretraining
 run. Each entry: the idea, the evidence, the cost, and how to test it. Add to it as results come in.
 
-## Base-2 integer softmax exponent (exact single-pass attention)
+## Decision (2026-10-20): the attention mechanism stays
+
+The next pretraining keeps the exact integer softmax attention. The base-2 exponent, softmax-free attention and
+linear / delta-rule hybrids below are deferred: they change what attention computes (not drop-in like the other
+changes here), so testing them together with the tokenizer, head and growth changes would leave too many variables.
+Local / global attention keeps the softmax (a mask on the keys) and stays a candidate, to be measured on pile5 first.
+
+## Base-2 integer softmax exponent (exact single-pass attention): deferred
 
 The attention's integer softmax (tern/intref_hybrid.py `probs`) computes e_j = iexp(S_j − max) and rounds each
 probability as p_j = round(e_j · 2^15 / Σ e). An online, single-pass ("FlashAttention") version keeps a running max
@@ -14,6 +21,10 @@ the decoder's `attn=recompute` work). With a **base-2 exponent and scores rounde
 e_j = 2^(S_j − max) for integer S_j, and the online rescale by 2^(m_old − m_new) is an exact bit shift: single-pass
 attention with no stored scores becomes bit-exact, in inference and in training (forward without storing the
 probabilities, backward recomputing them exactly).
+  Correction: the rescale is a right shift of the running sums, which drops low bits that depend on the order the keys
+  are processed in, so it is deterministic for one order but not order-independent (a GPU combining partial rows
+  would differ). Exact and order-independent needs per-exponent bookkeeping: a count, and a value sum, per power of
+  two below the running max (~30 accumulators per query row), which costs much of the gain.
 
 - Evidence: at long context the attention's cost is the softmax and the score buffer, not q·k (batched prefill at
   8000 tokens: attention ≈ 2.7 of 3.5 s, mostly the softmax passes and score traffic; docs/integer_hybrid.md
@@ -30,11 +41,15 @@ Quantizing q per head vector like K (levels −4..4) costs 0.002–0.008 nats un
 queries"); trained in, likely ~0. Makes every score a small-int dot product (cheap recomputation, int8 / packed
 kernels, multiplication-light hardware). Pure ternary q costs 0.46–1.02 nats untrained: worth a trained test.
 
-## Softmax-free attention (sigmoid, ReLU / T)
+## Softmax-free attention (sigmoid, ReLU / T): deferred
 
 Sigmoid attention (Ramapuram et al. 2024) and ReLU / sequence-length attention (Wortsman et al. 2023) match softmax
 when trained in and need no row-wide max / sum, so they stream without recomputation; ReLU / T with T a power of two
 is a comparison and a shift. Not a drop-in for trained softmax weights. Test like the base-2 exponent.
+
+Production practice (2025-26, from memory; check before citing): sigmoid / ReLU attention remain research; the
+softmax-free layers in released LLMs are linear attention / state-space layers in hybrids that keep some softmax
+layers (MiniMax-01, Qwen3-Next's Gated DeltaNet, Kimi Linear, Jamba, Nemotron-H). Also deferred.
 
 ## Context length
 
