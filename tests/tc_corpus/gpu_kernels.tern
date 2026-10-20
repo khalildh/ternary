@@ -1,0 +1,51 @@
+# gpu kernels (tern/gpuk.py, gpuk_msl.py): the checker and the Metal source carried by the launch
+gpu fn rshr(v: int64, s: int64) -> int64 {
+    if s == 0 {
+        return v
+    }
+    return w_add(bit_shr(v, s), bit_and(bit_shr(v, s - 1), 1))
+}
+gpu fn w_add(a: int64, b: int64) -> int64 {
+    return a + b
+}
+gpu fn total(xs: shared[int64], n: uint32) -> int64 {
+    let s: int64 = 0
+    for i in uint32(0)..n {
+        s = s + xs[i]
+    }
+    return s
+}
+gpu kernel scale(x: buf[int64], y: buf[int64], n: uint32, k: int64, h: float32) group 64 {
+    let i = global_id()
+    let tmp = shared("int64", 64)
+    let loc = local("int32", 4)
+    loc[0] = int32(3)
+    if i < n {
+        tmp[local_id()] = rshr(x[i] * k, 2)
+    } else {
+        tmp[local_id()] = 0
+    }
+    barrier()
+    let f = float32(x[0]) * h + 0.5
+    let m = max(int64(f), -7)
+    if local_id() == uint32(0) {
+        y[group_id()] = total(tmp, uint32(64)) + m + int64(loc[0])
+    }
+}
+gpu kernel count(c: buf[atomic_uint32], v: buf[int32]) group [32, 2] {
+    let x = v[global_id()]
+    let s = simd_sum(x)
+    if simd_is_first() & s > 0 {
+        atomic_add(c, 0, uint32(1))
+    }
+    let k = 0
+    while k < 3 {
+        k = k + 1
+    }
+}
+let x = tensor([1, 2, 3, 4], "int64")
+let y = zeros("int64", [2])
+let c = zeros("int32", [1])
+launch(scale, 2, x, y, 4, 3, 0.25)
+launch(count, [1, 1], c, cast(x, "int32"))
+print(y, c)

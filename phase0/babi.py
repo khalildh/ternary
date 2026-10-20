@@ -22,7 +22,7 @@ import re
 import zlib
 from pathlib import Path
 
-from .data import DATA_DIR
+from ternary.corpus import DATA_DIR
 
 BABI = DATA_DIR / "babi" / "tasks_1-20_v1-2" / "en-10k"
 FEMALE = {"Mary", "Sandra", "Julie", "Lily", "Jessica", "Emily", "Winona", "Gertrude"}
@@ -186,7 +186,7 @@ def vocabulary():
 
 
 def generate(out, names="train", direct=False, seed=0, max_tokens=240):
-    from chat.prompts import Tokenizer
+    from ternary.tokens import Tokenizer
     tok = Tokenizer(DATA_DIR / "tokenizer.json")
     rng, nm = random.Random(seed), Names(names, vocabulary())
     n = dropped = 0
@@ -210,7 +210,7 @@ def evaluate(run, n=50, names="heldout", seed=7, show=1, dump=None):
     answer, reply), for `faith`."""
     from chat import evals
     from chat.engine import MLXRunBackend
-    from chat.prompts import CHAT_STOPS, Tokenizer, render
+    from ternary.tokens import CHAT_STOPS, Tokenizer, render
     from chat.sampling import Params
     tok = Tokenizer(DATA_DIR / "tokenizer.json")
     b = MLXRunBackend(run)

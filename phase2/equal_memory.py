@@ -57,7 +57,7 @@ import numpy as np
 from mlx.utils import tree_flatten
 
 from phase0 import optim
-from phase0.data import TokenStream, CORPUS, CORPUS_HELP, corpus_dir, set_corpus, vocab_size
+from ternary.corpus import CORPUS, CORPUS_HELP, TokenStream, corpus_dir, set_corpus, vocab_size
 from phase0.model import ModelConfig, Transformer, loss_fn
 from phase0.train import RUNS, RUNS_DIR
 from phase2.fused import make_model, setup

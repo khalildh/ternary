@@ -28,7 +28,6 @@ import itertools
 import json
 import math
 import time
-from pathlib import Path
 
 import mlx.core as mx
 import mlx.nn as nn
@@ -38,12 +37,13 @@ import numpy as np
 from mlx.utils import tree_flatten
 
 from phase0 import optim
+from ternary import paths
 
 from .data import TASKS
 from .metrics import auroc, average_precision  # noqa: F401  (re-exported)
 from .model import AutoEncoder, loss_fn, scores, ternarize_model
 
-RUNS = Path(__file__).resolve().parent.parent / "runs" / "anomaly"
+RUNS = paths.RUNS / "anomaly"
 METHODS = ["pca", "float", "ptq", "bitnet", "latentfree"]
 
 GRIDS = {

@@ -185,4 +185,5 @@ def _runs_compiled():
 # how much slower compiled programs run here than on the hardware (qemu-user emulation), for tests' time limits
 TIME_SCALE = 6 if CROSS and not X86 else 1
 RUNS_COMPILED = _runs_compiled()  # compiled programs can be built and run here (the tests' gate)
-METAL = RUNS_COMPILED and not LINUX  # ... and the Metal GPU runtimes are linked (macOS)
+NO_GPU = os.environ.get("TERN_NO_GPU") == "1"  # stay off the GPU (tests/conftest.py; tern/rt_metal.m rt_no_gpu)
+METAL = RUNS_COMPILED and not LINUX and not NO_GPU  # ... and the Metal GPU runtimes are linked (macOS) and may be used

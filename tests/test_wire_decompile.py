@@ -5,9 +5,9 @@ of tier a is run (interpreted) against its net on the whole domain (or a sample 
 import re
 import subprocess
 import sys
-from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+from ternary.paths import ROOT
+
 WIRE = ROOT / "examples" / "wire"
 
 

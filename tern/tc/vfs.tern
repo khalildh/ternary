@@ -1,0 +1,162 @@
+# The files the front end reads from the standard library (tern/std/*.tern, the prelude's text in
+# tern/datatypes.py), either from disk or from the copy embedded in the ternc executable (docs/ternc.md).
+#
+#   vfs.load_embedded()        the executable's embedded files, if it has them (true)
+#   vfs.mount(root)            make them visible under root: root + "/" + their path inside the repository
+#   vfs.put(p, text)           serve text as the file p (ternc --source)
+#   vfs.exists(p), vfs.read_text(p), vfs.try_read(p), vfs.lines(p)    a mounted file, else the file on disk
+#   vfs.meta(key)              the build's facts: "version", "commit", "id", "root" ("" when not embedded)
+#
+# The embedded copy is a text blob, the symbol tern_embedded_files (in __TEXT,__tern_files), which
+# `ternc --embed-object` writes and the build links into ternc (tern/tc/driver.tern): "TERNC-FILES 1\n", then per file
+# "@<path> <bytes>\n<text>\n", and "!<key> <value>\n" lines for the facts; NUL-terminated, so the C library reads it
+# out as one string. A program without it (tc0, the interpreter) has no embedded files.
+
+import clib
+
+let SYMBOL = "tern_embedded_files"
+let SEGMENT = "__TEXT"
+let SECTION = "__tern_files"
+let MAGIC = "TERNC-FILES 1\n"
+
+let embedded: map[str, str] = map_new()   # path inside the repository -> text
+let facts: map[str, str] = map_new()
+let mounted: map[str, str] = map_new()    # absolute path -> text
+let image: list[str] = [""]
+
+# the facts and files of a blob (the format above); false if it isn't one
+fn parse_blob(b: str) -> logic {
+    if -starts_with(b, MAGIC) { return false }
+    let i = len(MAGIC)
+    while i < len(b) {
+        let e = i
+        while e < len(b) && b[e] != 10 { e = e + 1 }
+        let head = substr(b, i, e)
+        let sp = find(head, " ")
+        if sp < 1 { return false }
+        let name = substr(head, 1, sp)
+        let rest = substr(head, sp + 1, len(head))
+        if head[0] == 33 {
+            map_set(facts, name, rest)
+            i = e + 1
+        } else if head[0] == 64 {
+            let n = unwrap_or(ok(try_parse_int(rest)), -1)
+            if n < 0 || e + 1 + n > len(b) { return false }
+            map_set(embedded, name, substr(b, e + 1, e + 1 + n))
+            i = e + 2 + n
+        } else {
+            return false
+        }
+    }
+    return true
+}
+
+# the blob linked into this executable, if any
+fn load_embedded() -> logic {
+    let p = clib.program_symbol(SYMBOL)
+    if ptr_is_null(p) { return false }
+    image[0] = clib.image_of(p)
+    return parse_blob(ptr_str(p))
+}
+
+# the executable the blob is in ("" when there is none)
+fn executable() -> str { return image[0] }
+
+fn has_embedded() -> logic { return len(map_keys(embedded)) > 0 }
+
+fn meta(key: str) -> str { return map_get_or(facts, key, "") }
+
+fn mount(root: str) {
+    for (rel, text) in map_items(embedded) { map_set(mounted, root + "/" + rel, text) }
+}
+
+fn put(p: str, text: str) { map_set(mounted, p, text) }
+
+fn exists(p: str) -> logic { return map_has(mounted, p) || file_exists(p) }
+
+fn try_read(p: str) -> Result[str, str] {
+    match map_get(mounted, p) {
+        Some(t) => { return Ok(t) }
+        None => { return try_read_file(p) }
+    }
+}
+
+fn read_text(p: str) -> str {
+    match map_get(mounted, p) {
+        Some(t) => { return t }
+        None => { return read_file(p) }
+    }
+}
+
+# read_lines' lines: split at \n, without a trailing \r, no empty last line for a final \n
+fn lines(p: str) -> list[str] {
+    match map_get(mounted, p) {
+        Some(t) => {
+            let out: list[str] = []
+            if t == "" { return out }
+            let ls = split(t, "\n")
+            if ls[len(ls) - 1] == "" { pop(ls) }
+            for l in ls {
+                if ends_with(l, "\r") { push(out, substr(l, 0, len(l) - 1)) } else { push(out, l) }
+            }
+            return out
+        }
+        None => { return read_lines(p) }
+    }
+}
+
+# ------------------------------------------------------------------ writing the blob
+
+# the blob of a repository's standard library: tern/std/<name> for each name, the prelude's text out of
+# tern/datatypes.py (as tern/datatypes.py: only its PRELUDE assignment, which is all the front end reads), the facts
+fn make_blob(root: str, std_names: list[str], keys: list[str], values: list[str]) -> str {
+    let parts = [MAGIC]
+    for i in 0..len(keys) { push(parts, format("!{} {}\n", keys[i], values[i])) }
+    let py: list[str] = []
+    let inside = false
+    for l in read_lines(root + "/tern/datatypes.py") {
+        if l == "PRELUDE = \"\"\"" { inside = true }
+        if inside { push(py, l) }
+        if inside && l == "\"\"\"" { inside = false }
+    }
+    let files = [("tern/datatypes.py", join(py, "\n") + "\n")]
+    for n in std_names { push(files, ("tern/std/" + n, read_file(root + "/tern/std/" + n))) }
+    for (name, text) in files { push(parts, format("@{} {}\n{}\n", name, len(text), text)) }
+    return join(parts, "")
+}
+
+# assembly for an object holding the blob in __TEXT,__tern_files (assembled by asm.tern): a line of .ascii per line
+# of text, with the bytes the assembler's strings can't hold as they are in octal escapes
+fn blob_asm(b: str) -> str {
+    let out = [format(".section {},{}\n.globl _{}\n_{}:\n", SEGMENT, SECTION, SYMBOL, SYMBOL)]
+    let ls = split(b, "\n")
+    for i in 0..len(ls) {
+        let nl = "\\012"
+        if i == len(ls) - 1 { nl = "" }
+        let t = replace(replace(replace(ls[i], "\\", "\\134"), "\"", "\\042"), "\t", "\\011")
+        if -_plain(t) { t = _escaped(ls[i]) }
+        push(out, "    .ascii \"" + t + nl + "\"\n")
+    }
+    push(out, "    .byte 0\n")
+    return join(out, "")
+}
+
+# (no control bytes left: the assembler takes the other bytes as they are)
+fn _plain(t: str) -> logic {
+    for c in t {
+        if c < 32 || c == 127 { return false }
+    }
+    return true
+}
+
+fn _escaped(l: str) -> str {
+    let parts: list[str] = []
+    for c in l {
+        if c == 34 || c == 92 || c < 32 || c >= 127 {
+            push(parts, format("\\{}{}{}", bit_and(bit_shr(c, 6), 7), bit_and(bit_shr(c, 3), 7), bit_and(c, 7)))
+        } else {
+            push(parts, chr(c))
+        }
+    }
+    return join(parts, "")
+}

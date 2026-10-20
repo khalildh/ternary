@@ -38,6 +38,7 @@ import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
+from ternary.paths import RUNS  # noqa: E402
 from evo.ternary_evo import LF, centered_ranks, cosine, init_trits, standardize, std_backward  # noqa: E402
 
 MAX_STEPS = 500
@@ -373,9 +374,9 @@ def main():
     final = evaluate(eenv, erng, T)
     res = dict(env=name_env, method=args.method, seed=args.seed, seconds=args.seconds, final=final,
                env_steps=env_steps, gens=gens, curve=curve, settings=vars(args))
-    os.makedirs(os.path.join(ROOT, "runs", "evo"), exist_ok=True)
+    os.makedirs(os.path.join(RUNS, "evo"), exist_ok=True)
     name = f"rl_{name_env}_{args.method}{args.tag}_s{args.seed}.json"
-    with open(os.path.join(ROOT, "runs", "evo", name), "w") as f:
+    with open(os.path.join(RUNS, "evo", name), "w") as f:
         json.dump(res, f)
     print(f"FINAL rl {name_env} {args.method}{args.tag} return={final:.1f} env_steps={env_steps:.3g} gens={gens} -> {name}")
 

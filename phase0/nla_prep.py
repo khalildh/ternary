@@ -46,7 +46,8 @@ from pathlib import Path
 
 import numpy as np
 
-ROOT = Path(__file__).resolve().parent.parent
+from ternary.paths import ROOT
+
 PROG = ROOT / "examples" / "nla.tern"
 NLA_DIR = "nla"
 TERN_DIR = "tern"
@@ -155,7 +156,7 @@ def emb_rms(c, P):
     return float(np.sqrt((E * E).mean()))
 
 
-# ------------------------------------------------------------------ the shared NLA math (chat/nla_train.py's)
+# ------------------------------------------------------------------ the shared NLA math (lens/nla_train.py's)
 
 def fve(a_hat, a, mean):
     """The contract: 1 - sum |a - a_hat|^2 / sum |a - mean|^2 over all rows."""
@@ -169,7 +170,7 @@ def fve_rows(a_hat, a, mean):
 
 
 def grpo_advantages(rewards, eps=1e-6):
-    """chat/nla_train.py: (r - group mean) / (group std + eps), 0 for a group of equal rewards. rewards (B, G)."""
+    """lens/nla_train.py: (r - group mean) / (group std + eps), 0 for a group of equal rewards. rewards (B, G)."""
     r = np.asarray(rewards, np.float64)
     m = r.mean(-1, keepdims=True)
     s = r.std(-1, keepdims=True)
@@ -177,13 +178,13 @@ def grpo_advantages(rewards, eps=1e-6):
 
 
 def rewards(fve_r, lengths, kl, max_new, len_penalty=0.0, beta=0.0, floor=-1.0):
-    """chat/nla_train.py: clip(FVE, floor, 1) - len_penalty * length / max_new - beta * KL."""
+    """lens/nla_train.py: clip(FVE, floor, 1) - len_penalty * length / max_new - beta * KL."""
     f = np.clip(np.asarray(fve_r, np.float64), floor, 1.0)
     return f - len_penalty * np.asarray(lengths, np.float64) / max(1, max_new) - beta * np.asarray(kl, np.float64)
 
 
 def kl_k1(logp, logp_ref, mask):
-    """chat/nla_train.py kl_estimate(kind="k1"): sum over a sequence's tokens of logp - logp_ref."""
+    """lens/nla_train.py kl_estimate(kind="k1"): sum over a sequence's tokens of logp - logp_ref."""
     return ((np.asarray(logp, np.float64) - np.asarray(logp_ref, np.float64)) * np.asarray(mask)).sum(-1)
 
 
@@ -207,7 +208,7 @@ def load_ragged(d, name):
 
 
 def prompt_ids(encode, k, bos=0):
-    """The AV's prompt in the chat format (chat/prompts.py render): "<bos>User: Describe this activation: S..S\\n"
+    """The AV's prompt in the chat format (ternary/tokens.py render): "<bos>User: Describe this activation: S..S\\n"
     "Assistant:" with k placeholder rows S (id bos; the soft tokens replace them). Returns (ids, ph)."""
     ids = [bos] + encode("User:") + encode(" " + PROMPT)
     ph = len(ids)
@@ -292,7 +293,7 @@ def piece(s):
 
 
 def template_explanation(cur, prev, lens_top):
-    """chat/nla_train.py's logit-lens template."""
+    """lens/nla_train.py's logit-lens template."""
     nxt = ", ".join(piece(p) for p in lens_top)
     before = f" after {piece(prev)}" if prev is not None else ""
     return f"The current token is {piece(cur)}{before}. At this layer the state already predicts {nxt} as the next token."
@@ -323,9 +324,9 @@ def split_key(ids, pos, frac):
 
 
 def load_stats(run, layer):
-    """chat/nla.py's (mean, std) of the layer when that module (NLA-lite) has them, else None."""
+    """lens/nla.py's (mean, std) of the layer when that module (NLA-lite) has them, else None."""
     try:
-        from chat import nla
+        from lens import nla
         s = nla.load_stats(run, layer)
     except Exception:                                           # noqa: BLE001 - no NLA-lite: the targets' own stats
         return None
@@ -339,7 +340,7 @@ def load_stats(run, layer):
 def prep(d, run, layer=None, k=4, text=None, corpus=None, windows=64, length=64, positions=8, heldout=0.2,
          max_new=48, rows=8, seed=0, tokenizer=None):
     from chat.engine import run_tokenizer
-    from chat.prompts import BOS, Tokenizer
+    from ternary.tokens import BOS, Tokenizer
     cfg, P = load_reader(run)
     layer = cfg["NL"] // 2 if layer is None else layer
     tok = Tokenizer(tokenizer or run_tokenizer(run) or ROOT / "data" / "tokenizer.json")
@@ -347,7 +348,7 @@ def prep(d, run, layer=None, k=4, text=None, corpus=None, windows=64, length=64,
     if text:
         ids = np.array([BOS] + tok.encode(Path(text).read_text()), np.int64)
     else:
-        from chat.tuned_lens import corpus_tokens
+        from lens.tuned_lens import corpus_tokens
         ids = np.asarray(corpus_tokens(corpus or "tinystories", "train"))
     n = max(2, min(length, len(ids)))
     starts = rng.integers(0, len(ids) - n + 1, size=windows)
@@ -464,7 +465,7 @@ class TernNLA:
     @property
     def tok(self):
         if self._tok is None:
-            from chat.prompts import Tokenizer
+            from ternary.tokens import Tokenizer
             self._tok = Tokenizer(self.cfg.get("tokenizer") or ROOT / "data" / "tokenizer.json")
         return self._tok
 

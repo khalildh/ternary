@@ -200,7 +200,7 @@ the tern model (`examples/hybrid_int_model.tern`: `Cfg` field `D0`, `cfg_of` / `
 next to the row length `n`), the decoder (`examples/hybrid_int_decode.tern`), the trainer's cfg handling (`with_di`,
 `sub_cfg` keep D0), and the numpy analysis tools that re-implement the forward (`chat/` dla, neuron_graph, neurons,
 inspector, patching, attribution, dictionaries' forward, numerics, weak; `sae/acts.py`, `sae/transcoder.py`,
-`edit/model.py`, `phase0/vlm_data.py`; `chat/dictionaries.py`'s transcoder binding reads D0 from the model it binds
+`edit/model.py`, `phase0/vlm_data.py`; `lens/dictionaries.py`'s transcoder binding reads D0 from the model it binds
 to, `test_dmodel_transcoder_binding`).
 
 **The d1024 cap**: the spec's proofs (`Cfg`: the lin bound acc·rshr(a e, 24) ≤ 2^55 at D 1024, the norms' sums

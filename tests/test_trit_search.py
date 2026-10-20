@@ -5,15 +5,14 @@ the numpy computation in scripts/trit_search.py, and interpreted and compiled ou
 import importlib.util
 import subprocess
 import sys
-from pathlib import Path
 
 import numpy as np
 import pytest
 
 from tern import target
 from tern.compiler import build
+from ternary.paths import ROOT
 
-ROOT = Path(__file__).resolve().parent.parent
 PROG = ROOT / "examples" / "trit_search.tern"
 needs_arm64 = pytest.mark.skipif(
     not target.RUNS_COMPILED,

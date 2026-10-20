@@ -10,7 +10,10 @@
 #   rows=1                    sequences decoded together (same prompt, the PRNG's element `row` each)
 #   tmax=T                    the cache's positions (default: the trained window T; any length, the memory permitting)
 #   rope=yarn yarn=L          YaRN's RoPE table for the target length L (default L = tmax; docs/integer_hybrid.md
-#                             "Long contexts"); default rope=plain: the trained table, extrapolated past T
+#                             "Long contexts"); default rope=plain: the trained table, extrapolated past T. A checkpoint
+#                             of a YaRN fine-tune (rope.npy = [T0, L] next to it or in its run dir, written by
+#                             hybrid_int_train rope=yarn) decodes with its tables by default: YaRN for L over T0 (yarn=
+#                             still sets L; rope=plain the plain table)
 #   sparse=THR.npy            sparse pairs: the cube's pair thresholds (NL, F^2) int64 (docs/integer_hybrid.md
 #                             "Sparse pairs"; the check's training forward uses them too)
 #   check=PREFIX              the prompt's logits from the decoder (PREFIX_dec.npy) and the training forward
@@ -27,8 +30,14 @@
 #                             "Trit queries"; the model was trained with int32 q); qtrit=1: qlevels=4. Default 0
 #   prefill=128               the batched prefill on the GPU: the prompt in chunks of that many positions, each chunk's
 #                             rows in one pass (the same integers as one step per token); prefill=0: one step per token
+#   attn=recompute            the batched prefill's attention without stored scores: three passes over the keys, each
+#                             recomputing them (the same integers; docs/integer_hybrid.md "Recomputed attention");
+#                             (the default); attn=stored stores them; rcw=N (tests) its elements per threadgroup
 #   dump=PREFIX               (tests) feed the prompt (as the prompt of a generation), save the last position's logits
 #                             (PREFIX_last.npy) and the cache (PREFIX_{k,v}{c,w,s}L.npy per layer L), no sampling
+#   etrit=auto                the tied embedding / head E as packed trits (2 bits each) in the GPU's matrix-vector step
+#                             when all of E's values are trits (a trit-E model; the same integers); etrit=0 the int8
+#                             values, etrit=1 an error unless E is all trits
 #   stop=0                    ids that end a row (default 0, <|endoftext|>; not printed); stop=-1: none
 #   stream=1                  the chat harness's protocol (chat/engine.py): `prefill <n> <ms>`, `t <id>` per token
 #                             (row 0), `end <stop | max | length> <n> <ms>`
@@ -78,11 +87,26 @@ if opt("sparse", "") != "" { Dec.load_sparse(c, opt("sparse", "")) }
 let R = parse_int(opt("rows", "1"))
 let TMAX = parse_int(opt("tmax", str(c.T)))
 let YARN = 0
-if opt("rope", "plain") == "yarn" {
-    YARN = parse_int(opt("yarn", str(TMAX)))
-} else if opt("rope", "plain") != "plain" {
+# a YaRN fine-tune's checkpoint: [T0, L] in CKPT/rope.npy or its run's (hybrid_int_train rope=yarn)
+let RY = [0, 0]
+for f in [CK + "/rope.npy", CK + "/../rope.npy"] {
+    if RY[0] == 0 & file_exists(f) {
+        let t = load_tensor(f, "int64", 1)
+        RY = [t[0], t[1]]
+    }
+}
+let ROPE = opt("rope", "plain")
+if RY[0] > 0 { ROPE = opt("rope", "yarn") }
+if ROPE == "yarn" {
+    let dl = TMAX
+    if RY[0] > 0 { dl = RY[1] }
+    YARN = parse_int(opt("yarn", str(dl)))
+} else if ROPE != "plain" {
     panic(format("rope={}: plain or yarn", opt("rope", "")))
 }
+# YaRN's trained length T0: the cfg's window, or the fine-tune's base (rope.npy)
+let CY = c
+if RY[0] > 0 { CY = Dec.with_bt(c, c.B, RY[0]) }
 
 let tk_list = []
 fn tokenizer() {
@@ -107,7 +131,16 @@ if FED > TMAX { panic(format("the prompt ({} tokens) is longer than the context 
 
 let QL = parse_int(opt("qlevels", "0"))
 if opt("qtrit", "0") == "1" { QL = 4 } else if opt("qtrit", "0") != "0" { panic(format("qtrit={}: 0 or 1", opt("qtrit", ""))) }
-let D = Dec.new_opts(c, P, R, TMAX, GPU, [YARN, QL, parse_int(opt("prefill", str(Dec.PREFILL)))])
+let ATTN = opt("attn", "recompute")
+if ATTN != "stored" & ATTN != "recompute" { panic(format("attn={}: stored or recompute", ATTN)) }
+let RC = 0
+if ATTN == "recompute" { RC = 1 }
+let ETO = opt("etrit", "auto")
+if ETO != "auto" & ETO != "0" & ETO != "1" { panic(format("etrit={}: auto, 0 or 1", ETO)) }
+let ET = -1
+if ETO != "auto" { ET = parse_int(ETO) }
+let D = Dec.new_opts(CY, P, R, TMAX, GPU, [YARN, QL, parse_int(opt("prefill", str(Dec.PREFILL))), RC, ET])
+if opt("rcw", "") != "" { Dec.set_rcw(D, parse_int(opt("rcw", ""))) }
 if opt("split", "") != "" { Dec.set_split(D, parse_int(opt("split", ""))) }
 if opt("qk", "") != "" {
     let ks = ["alu", "packed", "mma"]
@@ -259,6 +292,6 @@ let tk = tokenizer()
 for r in 0..R { print(format("[{}] {}", r, bpe.decode(tk, outs[r]))) }
 let steps = max(made - 1, 1)                       # forward steps after the prefill
 let tps = R * steps * 1000000000 / max(gen_ns, 1)
-print(format("d{} L{} H{} F{} KVQ {}, {}: prompt {} tokens ({} ms), {} rows x {} new tokens, {} ms: {} tokens/s; KV cache {} bytes/token ({} packed; float16 K/V {}, float32 {})",
-             c.D, c.NL, c.H, c.F, c.KVQ, env("TERN_DEVICE"), L, prefill_ms, R, made, gen_ns / 1000000, tps, Dec.kv_bytes(c),
+print(format("d{} L{} H{} F{} KVQ {}, {}: prompt {} tokens ({} ms), {} rows x {} new tokens, {} ms: {} tokens/s; E {}; KV cache {} bytes/token ({} packed; float16 K/V {}, float32 {})",
+             c.D, c.NL, c.H, c.F, c.KVQ, env("TERN_DEVICE"), L, prefill_ms, R, made, gen_ns / 1000000, tps, ["int8", "packed trits"][Dec.etrit(D)], Dec.kv_bytes(c),
              Dec.kv_bytes_packed(c), 4 * c.NL * c.D, 8 * c.NL * c.D))

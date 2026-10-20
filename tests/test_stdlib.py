@@ -8,7 +8,6 @@ import struct
 import subprocess
 import sys
 import time
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -18,13 +17,12 @@ from tern.compiler import build, compile_source
 from tern.interp import Interpreter
 from tern.runtime import TernError
 from tern.stdlib import Rng, TernExit
+from ternary.paths import ROOT
 
 pytestmark = pytest.mark.skipif(
     not target.RUNS_COMPILED,
     reason="needs clang and an ARM64 target (macOS, or Linux natively or under qemu)",
 )
-
-ROOT = Path(__file__).resolve().parent.parent
 
 
 def interpret(src, argv=()):

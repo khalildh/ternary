@@ -36,7 +36,7 @@
 #   nla check DIR | grad DIR OUT | fve DIR Q | rlmath Q    tests (tests/test_nla_tern.py)
 #
 # The RL step is grpo.tern's: on-policy, one gradient step per sampled batch, so the PPO ratio is 1 and its clipping
-# never acts (chat/nla_train.py's clipped loss has this gradient at ppo_epochs=1); the loss is
+# never acts (lens/nla_train.py's clipped loss has this gradient at ppo_epochs=1); the loss is
 #     (1 / R) Σ_samples A Σ_{reply tokens} -log p        (R: the reply tokens of all groups with a signal)
 # through hybrid_model.tern's weighted loss with the soft-token override. Every option: see `defaults` below.
 
@@ -154,7 +154,7 @@ fn fve_parts(z: tensor[float32, 1], zh: tensor[float32, 1], s2: tensor[float64, 
 
 fn fve_of(p: list[float]) -> float { return 1.0 - p[0] / max(p[1], 0.000000000000000000000000000001) }
 
-# chat/nla_train.py rewards: clip(fve, -1, 1) - len_pen · length / max_new - beta · kl
+# lens/nla_train.py rewards: clip(fve, -1, 1) - len_pen · length / max_new - beta · kl
 fn rewards_of(fv: list[float], lens: list[int], kl: list[float], max_new: int, len_pen: float, beta: float) -> list[float] {
     let out = []
     for i in 0..len(fv) {
@@ -164,7 +164,7 @@ fn rewards_of(fv: list[float], lens: list[int], kl: list[float], max_new: int, l
     return out
 }
 
-# chat/nla_train.py grpo_advantages: per group of G, (r - mean) / (std + 1e-6) (population std), 0 for a group whose
+# lens/nla_train.py grpo_advantages: per group of G, (r - mean) / (std + 1e-6) (population std), 0 for a group whose
 # std is at most 1e-12
 fn advantages(r: list[float], G: int) -> list[float] {
     let out = []

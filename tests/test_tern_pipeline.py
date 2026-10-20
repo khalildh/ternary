@@ -8,9 +8,7 @@ tern/intref_init.py's distribution, and an end-to-end micro run
 import json
 import os
 import subprocess
-import sys
 import zipfile
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -19,9 +17,8 @@ from tern import target
 from tern.compiler import build
 from tern.interp import Interpreter
 from tern.runtime import TernError
+from ternary.paths import ROOT
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT))
 DATA = ROOT / "data"
 EXAMPLES = ROOT / "examples"
 

@@ -115,7 +115,7 @@ def test_edited_params_written(model, tmp_path, monkeypatch, binary):
 def chat_tokenizer(path):
     from tokenizers import Tokenizer as T, decoders, models, pre_tokenizers, trainers
 
-    from chat.prompts import Tokenizer
+    from ternary.tokens import Tokenizer
     tok = T(models.BPE())
     tok.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
     tok.decoder = decoders.ByteLevel()

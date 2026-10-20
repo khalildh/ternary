@@ -6,7 +6,6 @@ output equals interpreted."""
 import os
 import subprocess
 import sys
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -14,8 +13,8 @@ import pytest
 from tern import target
 from tern.compiler import build
 from tern.tensor import _rnd
+from ternary.paths import ROOT
 
-ROOT = Path(__file__).resolve().parent.parent
 PROG = ROOT / "examples" / "triadic_predict.tern"
 needs_arm64 = pytest.mark.skipif(
     not target.RUNS_COMPILED,

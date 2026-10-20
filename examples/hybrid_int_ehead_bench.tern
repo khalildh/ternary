@@ -1,0 +1,79 @@
+# The decoder's head (and a whole step) with E as int8 words vs packed trits (etrit), on a trit-E checkpoint, one row,
+# on the GPU: blocks of K head dispatches (one GPU batch each) and of K steps, alternating int8 / packed, so that a
+# concurrent GPU job slows both alike (docs/integer_hybrid.md "A trit E").
+#   hybrid_int_ehead_bench CKPT [blocks=10] [k=200]
+import hybrid_int_model as HM
+import hybrid_int_decode as Dec
+
+let argv = args()
+fn opt(key, d) {
+    for a in argv {
+        if starts_with(a, key + "=") { return substr(a, len(key) + 1, len(a)) }
+    }
+    return d
+}
+let CK = argv[0]
+let c = Dec.load_cfg(CK + "/..")
+let P = Dec.load_params(c, CK)
+let NB = parse_int(opt("blocks", "10"))
+let K = parse_int(opt("k", "200"))
+let ds = [Dec.new_opts(c, P, 1, 2 * K * NB + 16, true, [0, 0, 0, 0, 0]),
+          Dec.new_opts(c, P, 1, 2 * K * NB + 16, true, [0, 0, 0, 0, 1])]
+let tok = tensor([0], "int64")
+for d in ds { let lg = Dec.step(d, tok) }
+assert(Dec.etrit(ds[0]) == 0 & Dec.etrit(ds[1]) == 1, "etrit")
+let lg0 = Dec.step(ds[0], tok)
+let lg1 = Dec.step(ds[1], tok)
+assert(lg0 == lg1, "the same logits")
+
+fn head_block(d: Dec.Dec, k) -> int {
+    let t0 = clock_ns()
+    gpu_batch_begin()
+    for i in 0..k { Dec.mvlin(d, 0, d.X.LOG, d.none, [16, HM.HI32, 0]) }
+    gpu_batch_end()
+    return clock_ns() - t0
+}
+fn step_block(d: Dec.Dec, k) -> int {
+    let t = tensor([412], "int64")
+    let t0 = clock_ns()
+    gpu_batch_begin()
+    for i in 0..k { Dec.mv_step(d, t) }
+    gpu_batch_end()
+    return clock_ns() - t0
+}
+let HR = []
+let SR = []
+let HT = [[], []]
+let ST = [[], []]
+for b in 0..NB {
+    let h = [0, 0]
+    let s = [0, 0]
+    # the order alternates per block (int8 first, then packed first)
+    for k in 0..2 {
+        let e = (k + b) % 2
+        if e < 0 { e = e + 2 }
+        h[e] = head_block(ds[e], K)
+        s[e] = step_block(ds[e], K)
+    }
+    for e in 0..2 {
+        push(HT[e], h[e] / (1000 * K))
+        push(ST[e], s[e] / (1000 * K))
+    }
+    push(HR, float(h[1]) / float(h[0]))
+    push(SR, float(s[1]) / float(s[0]))
+    print(format("block {}: head us int8 {} packed {}; step us int8 {} packed {}", b, h[0] / (1000 * K),
+                 h[1] / (1000 * K), s[0] / (1000 * K), s[1] / (1000 * K)))
+}
+fn q(l: list[float], f: float) -> float {
+    let c = sorted(l)
+    return c[int(f * float(len(c) - 1))]
+}
+fn qi(l: list[int], f: float) -> int {
+    let c = sorted(l)
+    return c[int(f * float(len(c) - 1))]
+}
+print(format("head packed/int8: median {} (quartiles {} .. {}); step packed/int8: median {} (quartiles {} .. {})",
+             q(HR, 0.5), q(HR, 0.25), q(HR, 0.75), q(SR, 0.5), q(SR, 0.25), q(SR, 0.75)))
+print(format("head us: int8 min {} median {}, packed min {} median {}; step us: int8 min {} median {}, packed min {} median {}",
+             qi(HT[0], 0.0), qi(HT[0], 0.5), qi(HT[1], 0.0), qi(HT[1], 0.5), qi(ST[0], 0.0), qi(ST[0], 0.5),
+             qi(ST[1], 0.0), qi(ST[1], 0.5)))

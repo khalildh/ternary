@@ -20,7 +20,7 @@ import numpy as np
 from mlx.utils import tree_flatten
 
 import triadic.train_memory as T
-from phase0.data import TokenStream, vocab_size
+from ternary.corpus import TokenStream, vocab_size
 from phase0.model import ModelConfig
 
 

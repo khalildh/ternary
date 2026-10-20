@@ -1,0 +1,95 @@
+# Static archives (`ar`'s format, BSD flavor as on macOS): libtern_rt.a, the C runtime's objects in one file
+# (docs/ternc.md). The linker (link.tern) reads every object member of an archive; ternc writes one with a text
+# member, tern_rt.manifest, naming the build it belongs to and the libraries its objects need.
+#
+#   ar.pack(names, datas)      the archive's bytes: members in this order, no timestamps or owners (reproducible)
+#   ar.members(d)              its members, (name, offset, size) in d; Err(message) if d is not an archive
+#   ar.member(d, name)         one member's bytes, if it is there
+
+let MAGIC = "!<arch>\n"
+
+fn _field(s: str, width: int) -> str {
+    let out = s
+    while len(out) < width { out = out + " " }
+    return out
+}
+
+fn _put(out: ints, at: int, s: str) {
+    let b = str_bytes(s)
+    for k in 0..len(b) { out[at + k] = b[k] }
+}
+
+# a member's header: its name stored after it ("#1/<length>", as BSD ar and libtool write long names)
+fn _header(name: str, size: int) -> str {
+    return _field(format("#1/{}", len(name)), 16) + _field("0", 12) + _field("0", 6) + _field("0", 6) +
+        _field("100644", 8) + _field(str(len(name) + size), 10) + "`\n"
+}
+
+fn pack(names: list[str], datas: list[ints]) -> ints {
+    let total = len(MAGIC)
+    for i in 0..len(names) {
+        let n = 60 + len(names[i]) + len(datas[i])
+        total = total + n + bit_and(n, 1)
+    }
+    let out = ints_zeros(total)
+    _put(out, 0, MAGIC)
+    let at = len(MAGIC)
+    for i in 0..len(names) {
+        _put(out, at, _header(names[i], len(datas[i])))
+        _put(out, at + 60, names[i])
+        let o = at + 60 + len(names[i])
+        let d = datas[i]
+        for k in 0..len(d) { out[o + k] = d[k] }
+        let n = 60 + len(names[i]) + len(d)
+        if bit_and(n, 1) != 0 { out[at + n] = 10 }
+        at = at + n + bit_and(n, 1)
+    }
+    return out
+}
+
+fn _text(d: ints, a: int, b: int) -> str {
+    let cs: list[str] = []
+    for k in a..b {
+        if d[k] != 0 { push(cs, chr(d[k])) }
+    }
+    return trim(join(cs, ""))
+}
+
+fn is_archive(d: ints) -> logic { return len(d) >= 8 && _text(d, 0, 8) == "!<arch>" }
+
+fn members(d: ints) -> Result[list[(str, int, int)], str] {
+    let out: list[(str, int, int)] = []
+    if -is_archive(d) { return Err("not an archive") }
+    let at = 8
+    while at + 60 <= len(d) {
+        let name = _text(d, at, at + 16)
+        let size = unwrap_or(ok(try_parse_int(_text(d, at + 48, at + 58))), -1)
+        if size < 0 || at + 60 + size > len(d) { return Err("truncated or malformed archive member header") }
+        let start = at + 60
+        let n = size
+        if starts_with(name, "#1/") {
+            let k = unwrap_or(ok(try_parse_int(substr(name, 3, len(name)))), -1)
+            if k < 0 || k > size { return Err("malformed archive member name") }
+            name = _text(d, start, start + k)
+            start = start + k
+            n = size - k
+        } else if ends_with(name, "/") && name != "/" && name != "//" {
+            name = substr(name, 0, len(name) - 1)   # (GNU ar)
+        }
+        push(out, (name, start, n))
+        at = at + 60 + size + bit_and(size, 1)
+    }
+    return Ok(out)
+}
+
+fn member(d: ints, want: str) -> Option[ints] {
+    match members(d) {
+        Ok(ms) => {
+            for (name, start, n) in ms {
+                if name == want { return Some(d[start..start + n]) }
+            }
+            return None
+        }
+        Err(_) => { return None }
+    }
+}

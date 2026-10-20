@@ -10,9 +10,36 @@ Variants (all with the same global transformer: dim D, L layers):
   tritlin tritin with a purely linear trit encoder (embeddings confined to a 7-dim subspace).
   trit2   trit input, trit output through a deeper head that sees h and the trit prefix jointly.
 Metric: bits per byte on a held-out tail of the corpus.
+
+Input embeddings of `tok` (--emb):
+  table       a learned V x D table (default)
+  golay:M / rand:L   a fixed code (as the heads below) times a learned 3L x D matrix: e_t = C_t We
+  ternlf:R    a learned latent-free trit code (V x R int8 trits + a scale, as the ternlf head) times a learned R x D matrix
+
+Output heads of `tok` (--head):
+  tied        logits = h E^T, the input embedding table (default; needs --emb table)
+  full        a separate learned V x D table
+  golay:M     each token one codeword in each of M ternary Golay [11,6,5] codebooks (distinct M-tuples,
+              assigned at random): a fixed code C of 11M trits, each trit as a one-hot triple, and
+              logits = C (W h) with W learned (3 * 11M x D); rank 2 * 11M + 1
+  rand:L      the same with a uniformly random code of L trits (the control for the Golay structure)
+  lowrank:R   logits = A (W h), A (V x R) and W (R x D) learned floats (the same rank, a free subspace)
+  ternlr:R    the same with A ternary (absmean trits, straight-through), the BitNet-style output head
+  ternlf:R    the same with A latent-free: int8 trits plus one float scale, no float master copy; the trits
+              are stepped by the project's latent-free rule (phase0/optim.py LatentFree, ported in lf_update)
+              from the gradient w.r.t. scale * A, after each AdamW step of the other parameters
+              (--lf_gamma, --lf_frac: the finer accumulator of docs/integer_update.md)
+  golaylearn:M  golay:M with a learned assignment: each token a latent (11M one-hot triples, started at
+              golay:M's code), snapped in every forward pass to the best Golay codeword of each block;
+              gradients reach the latent straight through (as VQ-VAE codebooks); tokens may collide
+  golay1to1:M  golaylearn:M kept one-to-one: the code is a host-side assignment table (V, M) of codeword
+              indices, a bijection from tokens to distinct M-tuples, started at golay:M's random assignment and
+              recomputed greedily every --reassign_every steps from the latents (tokens by decreasing training
+              frequency, each given its best-scoring free tuple among its top-k codewords per block); the
+              forward pass uses the table's one-hot code, gradients reach the latents straight through
 """
 
-import argparse, json, math, time
+import argparse, itertools, json, math, time
 import numpy as np
 import jax, jax.numpy as jnp
 import optax
@@ -143,6 +170,211 @@ def trit_head2_nll(p, h, y):
     return nll
 
 
+# ---------------- code heads ----------------
+GOLAY_G = [-1, 0, 1, -1, 1, 1]  # as ecoc/train_mnist.py: g(x) = x^5 + x^4 - x^3 + x^2 - 1
+
+
+def golay_codewords():
+    """The 729 codewords of the ternary Golay [11,6,5] code (systematic cyclic encoder, ecoc/train_mnist.py)."""
+    bal3 = lambda x: ((x + 1) % 3) - 1
+    out = []
+    for mi in range(729):
+        x, m = mi - 364, []
+        for _ in range(6):
+            t = bal3(x)
+            m.append(t)
+            x = (x - t) // 3
+        c = [0] * 5 + m
+        r = list(c)
+        for d in range(10, 4, -1):
+            if r[d]:
+                k = r[d]
+                for j in range(6):
+                    r[d - 5 + j] = bal3(r[d - 5 + j] - k * GOLAY_G[j])
+        for i in range(5):
+            c[i] = -r[i]
+        out.append(c)
+    return np.array(out, np.int8)
+
+
+def make_code(head, V, seed=1234):
+    """The fixed (V, L) trit code of a golay:M / rand:L head, as one-hot triples (V, 3L) float32."""
+    kind, n = head.split(":")
+    n = int(n)
+    rng = np.random.default_rng(seed)
+    if kind == "golay":
+        G = golay_codewords()
+        assert len({tuple(c) for c in G}) == 729
+        tuples = golay_assignment(n, V, rng)
+        C = np.concatenate([G[tuples[:, m]] for m in range(n)], 1)
+    else:
+        C = rng.integers(-1, 2, (V, n)).astype(np.int8)
+        assert len({tuple(c) for c in C}) == V, "random code words must be distinct"
+    oh = np.zeros((V, C.shape[1], 3), np.float32)
+    oh[np.arange(V)[:, None], np.arange(C.shape[1])[None, :], C + 1] = 1.0
+    return C, oh.reshape(V, -1)
+
+
+def golay_assignment(n, V, rng):
+    """V distinct random M-tuples (n = M) of Golay codeword indices, (V, M) int32: golay:M's assignment."""
+    seen, tuples = set(), []
+    while len(tuples) < V:
+        t = tuple(int(i) for i in rng.integers(0, 729, n))
+        if t not in seen:
+            seen.add(t)
+            tuples.append(t)
+    return np.array(tuples, np.int32).reshape(V, n)
+
+
+def golay_reassign(hq, assign, freq, k=8, seed=0):
+    """A one-to-one greedy reassignment (host side) of tokens to distinct M-tuples of Golay codewords.
+
+    hq: the latents (V, 33M); assign: the current table (V, M); freq: the tokens' training counts (V,).
+    Each 33-wide block of a token's latent scores all 729 codewords (latent block . codeword one-hot); tokens
+    are taken in order of decreasing frequency and each gets its best-scoring M-tuple not yet taken, over the
+    combinations of its top-k codewords per block (in order of decreasing total score); if all k^M are taken
+    it keeps its current tuple when that is free, else gets a random free one. Returns the new (V, M) table
+    and the number of tokens that fell back."""
+    hq, assign = np.asarray(hq, np.float32), np.asarray(assign)
+    V, M = assign.shape
+    G1 = np.asarray(golay_onehot())
+    scores = hq.reshape(V, M, 33) @ G1.T  # (V, M, 729)
+    topk = np.argsort(-scores, -1)[:, :, :k]  # (V, M, k)
+    rng = np.random.default_rng(seed)
+    order = np.argsort(-np.asarray(freq), kind="stable")
+    taken, new, fallbacks = set(), np.empty_like(assign), 0
+    for t in order:
+        cands = list(itertools.product(*[topk[t, m] for m in range(M)]))
+        tot = [sum(scores[t, m, c[m]] for m in range(M)) for c in cands]
+        best = None
+        for j in np.argsort(-np.asarray(tot), kind="stable"):
+            if cands[j] not in taken:
+                best = cands[j]
+                break
+        if best is None:
+            fallbacks += 1
+            best = tuple(int(i) for i in assign[t])
+            while best in taken:
+                best = tuple(int(i) for i in rng.integers(0, 729, M))
+        taken.add(best)
+        new[t] = best
+    assert len(taken) == V
+    return new, fallbacks
+
+
+CODE = {}  # head -> fixed one-hot code (a constant, not a parameter)
+
+
+def head_dim(head):
+    kind, n = head.split(":")
+    return 33 * int(n) if kind in ("golay", "golaylearn", "golay1to1") else 3 * int(n) if kind == "rand" else int(n)
+
+
+# ---------------- latent-free trits (phase0/optim.py LatentFree, flip="det", reset="zero") ----------------
+LF_DEFAULTS = dict(gamma=1e-2, tau=0.05, beta=0.99)  # phase0/train.py "ternary-latentfree"
+
+
+def lf_codes(w):
+    """Trits and the per-tensor absmean scale of a float matrix (phase0/model.py ternary_codes)."""
+    s = jnp.maximum(jnp.mean(jnp.abs(w)), EPS)
+    return jnp.clip(jnp.round(w / s), -1, 1).astype(jnp.int8), s.reshape(1)
+
+
+def lf_init(trits):
+    """The optimizer state of a trit matrix: one float accumulator per weight, a per-tensor EMA of mean g^2, t."""
+    return dict(a=jnp.zeros(trits.shape, jnp.float32), g2=jnp.zeros((), jnp.float32), t=jnp.zeros((), jnp.int32))
+
+
+LF_SCALE = {"ha": "hs", "ea": "es"}   # trit matrix -> its per-tensor scale (the head's code, the embedding's code)
+
+
+def trit_keys(p):
+    """The latent-free trit matrices of p (int8), in a fixed order."""
+    return tuple(k for k in LF_SCALE if k in p and p[k].dtype == jnp.int8)
+
+
+def lf_update(trits, lf, g, gamma, tau=0.05, beta=0.99, frac=None, key=None, eps=1e-12):
+    """One latent-free step on int8 trits from the gradient g w.r.t. the effective weight (scale * trits).
+
+        g2  = beta g2 + (1 - beta) mean(g^2);  g_n = g / sqrt(g2 / (1 - beta^t))
+        a   = (1 - gamma) a + gamma g_n
+        trit stepped one notch against sign(a) where |a| > tau, clipped to [-1, 1]; a = 0 where it moved
+    frac=F (0..5) then rounds a stochastically to tau / 2 / 2^F (levels of tau/2, F fractional bits, clipped to
+    -4..4 levels): the int8 accumulator of docs/integer_update.md, held as a float multiple of the quantum.
+    Returns the new trits (int8) and state; the update is a function of (trits, state, g) only."""
+    t = lf["t"] + 1
+    g2 = beta * lf["g2"] + (1 - beta) * jnp.mean(g * g)
+    g_n = g / (jnp.sqrt(g2 / (1 - beta ** t.astype(jnp.float32))) + eps)
+    a = (1 - gamma) * lf["a"] + gamma * g_n
+    want = jnp.abs(a) > tau
+    w = trits.astype(jnp.int32)
+    new = jnp.clip(w - jnp.where(want, jnp.sign(a).astype(jnp.int32), 0), -1, 1)
+    a = jnp.where(new != w, 0.0, a)
+    if frac is not None:
+        q = tau / 2 / (1 << frac)
+        lvl = jnp.floor(a / q + jax.random.uniform(key, a.shape))
+        a = jnp.clip(lvl, -(4 << frac), min(4 << frac, 127)) * q
+    return new.astype(jnp.int8), dict(a=a, g2=g2, t=t)
+
+
+def lf_loss_and_grads(p, x, cfg):
+    """Loss, gradients of the float parameters (without the trit matrices) and, per trit matrix, the gradient
+    w.r.t. its effective weight scale * A (the int8 trits are not differentiable, so A enters as a float copy)."""
+    keys = trit_keys(p)
+    q = {k: v for k, v in p.items() if k not in keys}
+    f = lambda q, tf: nll_fn({**q, **tf}, x, cfg)
+    l, (g, gt) = jax.value_and_grad(f, argnums=(0, 1))(q, {k: p[k].astype(jnp.float32) for k in keys})
+    return l, g, {k: gt[k] / p[LF_SCALE[k]] for k in keys}   # d/d(A float) = d/d(A_eff) * scale
+
+
+def golay_onehot():
+    """The 729 Golay codewords as one-hot triples (729, 33)."""
+    G = golay_codewords()
+    oh = np.zeros((729, 11, 3), np.float32)
+    oh[np.arange(729)[:, None], np.arange(11)[None, :], G + 1] = 1.0
+    return oh.reshape(729, 33)
+
+
+def golay_snap(q):
+    """Each 33-wide block of the latent q (V, 33M) replaced by its best Golay codeword (one-hot), and the indices."""
+    V = q.shape[0]
+    G1 = CODE["golay_oh"]
+    idx = jnp.argmax(q.reshape(V, -1, 33) @ G1.T, -1)  # (V, M)
+    return G1[idx].reshape(V, -1), idx
+
+
+def embed(p, inp, cfg):
+    emb = cfg.get("emb", "table")
+    if emb == "table":
+        return p["emb"][inp]
+    if emb.split(":")[0] == "ternlf":
+        return (p["ea"].astype(jnp.float32) * p["es"])[inp] @ p["ew"]
+    return CODE["emb:" + emb][inp] @ p["ew"]
+
+
+def head_logits(p, h, cfg, aux=None):
+    """aux: non-parameter inputs of the head (golay1to1: aux["assign"], the (V, M) codeword index table)."""
+    head = cfg.get("head", "tied")
+    if head == "tied":
+        return h @ p["emb"].T
+    if head == "full":
+        return h @ p["hfull"].T
+    z = h @ p["hw"].T
+    kind = head.split(":")[0]
+    if kind in ("golay", "rand"):
+        return z @ CODE[head].T
+    if kind == "golaylearn":
+        C, _ = golay_snap(p["hq"])
+        return z @ (C + p["hq"] - jax.lax.stop_gradient(p["hq"])).T
+    if kind == "golay1to1":  # the table's one-hot code (a jit argument), gradients to the latent straight through
+        C = CODE["golay_oh"][aux["assign"]].reshape(p["hq"].shape)
+        return z @ (C + p["hq"] - jax.lax.stop_gradient(p["hq"])).T
+    if kind == "ternlf":
+        return z @ (p["ha"].astype(jnp.float32) * p["hs"]).T
+    A = p["ha"] if kind == "lowrank" else ternarize(p["ha"])
+    return z @ A.T
+
+
 # ---------------- models ----------------
 def init(cfg, key):
     k = iter(jax.random.split(key, 64))
@@ -150,8 +382,33 @@ def init(cfg, key):
     f = int(D * 2.75) // 16 * 16
     p = dict(glob=[init_block(next(k), D, f) for _ in range(L)], gnorm=jnp.ones(D))
     if cfg["variant"] == "tok":
-        p["emb"] = jax.random.normal(next(k), (cfg["V"], D)) * 0.02
+        emb = cfg.get("emb", "table")
+        if emb == "table":
+            p["emb"] = jax.random.normal(next(k), (cfg["V"], D)) * 0.02
+        elif emb.split(":")[0] == "ternlf":  # a row of scale * trits has norm ~1: We at 0.02 gives the table's scale
+            n = head_dim(emb)
+            p["ea"], p["es"] = lf_codes(jax.random.normal(next(k), (cfg["V"], n)) * (1.0 / math.sqrt(n)))
+            p["ew"] = jax.random.normal(next(k), (n, D)) * 0.02
+        else:  # e_t sums L rows of We: std 0.02 / sqrt(L) gives the table's scale
+            n = head_dim(emb)
+            p["ew"] = jax.random.normal(next(k), (n, D)) * (0.02 / math.sqrt(n // 3))
         p["pos"] = jax.random.normal(next(k), (cfg["T"], D)) * 0.02
+        head = cfg.get("head", "tied")
+        if head == "tied":
+            assert emb == "table", "a tied head needs --emb table"
+        elif head == "full":
+            p["hfull"] = jax.random.normal(next(k), (cfg["V"], D)) * 0.02
+        else:
+            n = head_dim(head)
+            # a fixed code sums 2-3 * L entries of z per logit: start z small (as the tied table, 0.02)
+            fixed = head.split(":")[0] in ("golay", "rand", "golaylearn", "golay1to1")
+            p["hw"] = jax.random.normal(next(k), (n, D)) * (0.02 if fixed else 1.0 / math.sqrt(D))
+            if head.split(":")[0] in ("lowrank", "ternlr", "ternlf"):
+                p["ha"] = jax.random.normal(next(k), (cfg["V"], n)) * (1.0 / math.sqrt(n))
+            if head.split(":")[0] == "ternlf":  # int8 trits + float scale, as phase0/model.py latent_free
+                p["ha"], p["hs"] = lf_codes(p["ha"])
+            if head.split(":")[0] in ("golaylearn", "golay1to1"):  # start at golay:M's code, at a scale the optimizer can move
+                p["hq"] = jnp.asarray(make_code("golay:" + head.split(":")[1], cfg["V"])[1]) * 0.1
         return p
     P, d = cfg["P"], cfg["d"]
     fl = int(d * 2.75) // 16 * 16
@@ -179,13 +436,13 @@ def init(cfg, key):
     return p
 
 
-def nll_fn(p, x, cfg):
-    """Per-unit nll (nats) summed, for a batch x of shape (B, T) (tokens or bytes)."""
+def nll_fn(p, x, cfg, aux=None):
+    """Per-unit nll (nats) summed, for a batch x of shape (B, T) (tokens or bytes); aux as head_logits."""
     if cfg["variant"] == "tok":
         inp, y = x[:, :-1], x[:, 1:]
-        h = p["emb"][inp] + p["pos"][: inp.shape[1]]
+        h = embed(p, inp, cfg) + p["pos"][: inp.shape[1]]
         h = rmsnorm(p["gnorm"], stack(p["glob"], h, cfg["H"]))
-        lp = jax.nn.log_softmax(h @ p["emb"].T, -1)
+        lp = jax.nn.log_softmax(head_logits(p, h, cfg, aux), -1)
         return -jnp.take_along_axis(lp, y[..., None], -1).sum()
     B, T = x.shape
     P, d = cfg["P"], cfg["d"]
@@ -218,7 +475,11 @@ def flops_per_byte(cfg, p, bpt):
     D, L, T = cfg["D"], cfg["L"], cfg["T"]
     gblock = count(p["glob"]) / L
     if cfg["variant"] == "tok":
-        per_tok = 2 * (L * gblock + cfg["V"] * D) + L * 4 * T / 2 * D
+        head = cfg.get("head", "tied")
+        hcost = cfg["V"] * D if head in ("tied", "full") else head_dim(head) * (D + cfg["V"])
+        if cfg.get("emb", "table") != "table":
+            hcost += head_dim(cfg["emb"]) * D
+        per_tok = 2 * (L * gblock + hcost) + L * 4 * T / 2 * D
         return per_tok / bpt
     P, d = cfg["P"], cfg["d"]
     Tp = T // P
@@ -271,6 +532,40 @@ def load(cfg, path):
     return t, v, len(tr) / len(t), nbytes
 
 
+def make_opt(sched, p):
+    """The AdamW of every run; a ternlf head's scale `hs` is not weight-decayed (phase0/optim.py decays matrices only)."""
+    wd = optax.adamw(sched, 0.9, 0.95, weight_decay=0.05, mask=lambda q: {k: (k not in LF_SCALE.values()) for k in q})
+    return optax.chain(optax.clip_by_global_norm(1.0), wd)
+
+
+def make_step(cfg, opt):
+    """The jitted training step. With latent-free trit matrices (a ternlf head and / or embedding):
+    (p, st, lf, x, gamma, key) -> (p, st, lf, loss), the floats by AdamW and then each trit matrix by lf_update on
+    the gradient w.r.t. its scale * A (lf: state per matrix); others: (p, st, x, aux) -> (p, st, loss)
+    (aux: the head's non-parameter inputs, golay1to1's assignment table, else None)."""
+    if not cfg.get("lf"):
+        @jax.jit
+        def step(p, st, x, aux):
+            l, g = jax.value_and_grad(lambda q: nll_fn(q, x, cfg, aux))(p)
+            u, st = opt.update(g, st, p)
+            return optax.apply_updates(p, u), st, l
+        return step
+    hp = cfg.get("lf", LF_DEFAULTS)
+
+    @jax.jit
+    def step(p, st, lf, x, gamma, key):
+        l, g, gt = lf_loss_and_grads(p, x, cfg)
+        keys = trit_keys(p)
+        q = {k: v for k, v in p.items() if k not in keys}
+        u, st = opt.update(g, st, q)
+        q = optax.apply_updates(q, u)
+        lf = dict(lf)
+        for i, k in enumerate(keys):
+            q[k], lf[k] = lf_update(p[k], lf[k], gt[k], gamma, hp["tau"], hp["beta"], hp.get("frac"), jax.random.fold_in(key, i))
+        return q, st, lf, l
+    return step
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("variant", choices=["tok", "byte", "trit", "tritin", "tritlin", "trit2"])
@@ -284,9 +579,27 @@ def main():
     ap.add_argument("--ctx", type=int, default=512, help="context in bytes (tokens: ~the same bytes)")
     ap.add_argument("--log_every", type=int, default=100)
     ap.add_argument("--eval_every", type=int, default=500)
+    ap.add_argument("--head", default="tied", help="tok output head: tied, full, golay:M, rand:L, lowrank:R, ternlr:R, golaylearn:M, golay1to1:M")
+    ap.add_argument("--reassign_every", type=int, default=20, help="golay1to1: steps between greedy reassignments")
+    ap.add_argument("--reassign_topk", type=int, default=8, help="golay1to1: codewords per block searched per token")
+    ap.add_argument("--emb", default="table", help="tok input embedding: table, golay:M, rand:L")
+    ap.add_argument("--lf_gamma", type=float, default=LF_DEFAULTS["gamma"], help="ternlf: peak accumulator rate gamma")
+    ap.add_argument("--lf_frac", type=int, default=-1, help="ternlf: accumulator fractional bits F (0..5); -1: float32")
     a = ap.parse_args()
     cfg = dict(variant=a.variant, D=256, L=4, H=4, V=4096, P=4, d=128, de=64, Ll=2, Hl=2)
     cfg.update(json.loads(a.cfg))
+    cfg["head"] = a.head
+    cfg["emb"] = a.emb
+    lf_on = "ternlf" in (a.head.split(":")[0], a.emb.split(":")[0])
+    if lf_on:
+        cfg["lf"] = dict(LF_DEFAULTS, gamma=a.lf_gamma, frac=None if a.lf_frac < 0 else a.lf_frac)
+    if a.emb.split(":")[0] in ("golay", "rand"):
+        CODE["emb:" + a.emb] = jnp.asarray(make_code(a.emb, cfg["V"], seed=4321)[1])
+    if a.head.split(":")[0] in ("golay", "rand"):
+        CODE[a.head] = jnp.asarray(make_code(a.head, cfg["V"])[1])
+    kind = a.head.split(":")[0]
+    if kind in ("golaylearn", "golay1to1"):
+        CODE["golay_oh"] = jnp.asarray(golay_onehot())
     tr, va, bpt, nbytes = load(cfg, a.data)
     # context: ctx bytes for byte models; ~same bytes for tokens
     cfg["T"] = a.ctx if a.variant != "tok" else int(round(a.ctx / bpt / 16) * 16)
@@ -295,20 +608,25 @@ def main():
     steps = int(a.bytes / (B * cfg["T"] * bpt))
     p = init(cfg, jax.random.PRNGKey(a.seed))
     fpb = flops_per_byte(cfg, p, bpt)
-    emb_params = sum(count(p[k]) for k in ("emb", "gemb", "lemb", "genc", "lenc", "head", "thead", "thead2") if k in p)
+    emb_params = sum(count(p[k]) for k in ("emb", "gemb", "lemb", "genc", "lenc", "head", "thead", "thead2", "hw", "ha", "hs", "hfull", "ew", "ea", "es")
+                     if k in p)
     print(json.dumps(dict(cfg=cfg, bytes_per_unit=bpt, B=B, steps=steps, params=count(p),
                           emb_head_params=emb_params, fwd_flops_per_byte=fpb)), flush=True)
-    sched = optax.warmup_cosine_decay_schedule(0, a.lr, min(200, steps // 10), steps, a.lr * 0.05)
-    opt = optax.chain(optax.clip_by_global_norm(1.0), optax.adamw(sched, 0.9, 0.95, weight_decay=0.05))
-    st = opt.init(p)
+    warmup = min(200, steps // 10)
+    sched = optax.warmup_cosine_decay_schedule(0, a.lr, warmup, steps, a.lr * 0.05)
+    opt = make_opt(sched, p)
+    st = opt.init({k: v for k, v in p.items() if k not in trit_keys(p)} if lf_on else p)
+    # the trits' gamma follows the same shape as phase0/train.py (optim.cosine: warmup, cosine to 0.1 peak)
+    gsched = optax.warmup_cosine_decay_schedule(0, a.lf_gamma, warmup, steps, a.lf_gamma * 0.1)
+    lf = {k: lf_init(p[k]) for k in trit_keys(p)} if lf_on else None
+    step = make_step(cfg, opt)
 
-    @jax.jit
-    def step(p, st, x):
-        l, g = jax.value_and_grad(lambda q: nll_fn(q, x, cfg))(p)
-        u, st = opt.update(g, st, p)
-        return optax.apply_updates(p, u), st, l
+    # golay1to1: the assignment table is a jit argument (not a captured constant), so a new table needs no re-jit
+    assign0 = golay_assignment(int(a.head.split(":")[1]), cfg["V"], np.random.default_rng(1234)) if kind == "golay1to1" else None
+    assign, fallbacks = assign0, 0
+    aux_of = lambda assign: dict(assign=jnp.asarray(assign)) if assign is not None else None
 
-    ev = jax.jit(lambda p, x: nll_fn(p, x, cfg))
+    ev = jax.jit(lambda p, x, assign: nll_fn(p, x, cfg, aux_of(assign)))
 
     def evaluate(p):
         n = (len(va) - 1) // cfg["T"] if a.variant == "tok" else len(va) // cfg["T"]
@@ -319,25 +637,49 @@ def main():
                 x = np.stack([va[j * cfg["T"]: j * cfg["T"] + T] for j in idx])
             else:
                 x = np.stack([va[j * T: (j + 1) * T] for j in idx])
-            tot += float(ev(p, x))
+            tot += float(ev(p, x, assign))
         # bits per byte: total nats over the exact number of bytes the scored units cover
         scored = va[1: n * cfg["T"] + 1] if a.variant == "tok" else va[: n * T]
         return tot / LN2 / nbytes(scored)
 
     rng = np.random.default_rng(a.seed)
+    freq = np.bincount(tr, minlength=cfg["V"]) if a.variant == "tok" else None  # training frequency per token
+    t0s = {k: np.asarray(p[k]) for k in trit_keys(p)}   # the initial trits, to count moves
     t0, log = time.time(), []
     for s in range(1, steps + 1):
         starts = rng.integers(0, len(tr) - T, B)
         x = np.stack([tr[i:i + T] for i in starts])
-        p, st, l = step(p, st, x)
+        if lf_on:
+            p, st, lf, l = step(p, st, lf, x, gsched(s - 1), jax.random.fold_in(jax.random.PRNGKey(a.seed), s))
+        else:
+            p, st, l = step(p, st, x, aux_of(assign))
+        if kind == "golay1to1" and s % a.reassign_every == 0:
+            assign, fallbacks = golay_reassign(p["hq"], assign, freq, k=a.reassign_topk, seed=s)
         if s % a.log_every == 0 or s == steps:
             units = B * (T - 1 if a.variant == "tok" else T)
             r = dict(step=s, train_bpb=float(l) / LN2 / (units * bpt), sec=round(time.time() - t0))
+            if kind == "golay1to1":
+                r["tokens_moved"] = int((assign != assign0).any(1).sum())
+                r["reassign_fallbacks"] = fallbacks
+            for k in trit_keys(p):   # the head's trits as scale / zeros / moved, the embedding's as emb_*
+                pre = "" if k == "ha" else "emb_"
+                t = np.asarray(p[k])
+                r.update({pre + "scale": float(p[LF_SCALE[k]][0]), pre + "zeros": float((t == 0).mean()),
+                          pre + "moved": int((t != t0s[k]).sum())})
             if s % a.eval_every == 0 or s == steps:
                 r["val_bpb"] = evaluate(p)
             print(json.dumps(r), flush=True)
             log.append(r)
-    json.dump(dict(cfg=cfg, seed=a.seed, bpt=bpt, fwd_flops_per_byte=fpb, params=count(p), emb_head_params=emb_params,
+    extra = {}
+    if "hq" in p:  # learned Golay assignment: distinct codeword tuples, and how many tokens moved
+        if kind == "golay1to1":
+            idx, idx0 = assign, assign0
+        else:
+            idx = np.asarray(golay_snap(p["hq"])[1])
+            idx0 = np.asarray(golay_snap(jnp.asarray(make_code("golay:" + a.head.split(":")[1], cfg["V"])[1]))[1])
+        extra = dict(distinct_tuples=len({tuple(r) for r in idx}), tokens_moved=int((idx != idx0).any(1).sum()))
+        print(json.dumps(extra), flush=True)
+    json.dump(dict(cfg=cfg, seed=a.seed, **extra, bpt=bpt, fwd_flops_per_byte=fpb, params=count(p), emb_head_params=emb_params,
                    log=log, final_val_bpb=log[-1]["val_bpb"]), open(a.out, "w"), indent=1)
 
 

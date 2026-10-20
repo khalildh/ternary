@@ -11,7 +11,6 @@ examples/forward.tern, and compares with MLX in float32:
 
 import json
 import time
-from pathlib import Path
 
 import mlx.core as mx
 import numpy as np
@@ -20,12 +19,12 @@ from tokenizers import Tokenizer
 
 from tern import tensors
 from tern.interp import Interpreter
+from ternary.paths import ROOT
 
-from .data import DATA_DIR, TokenStream
+from ternary.corpus import DATA_DIR, TokenStream
 from .model import ModelConfig, Transformer, ternary_codes
 from .train import RUNS_DIR
 
-ROOT = Path(__file__).resolve().parent.parent
 OUT = DATA_DIR / "check" / "forward"
 PROMPT_TOKENS = 12
 N_NEW = 20  # must match n_new in examples/forward.tern

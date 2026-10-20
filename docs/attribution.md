@@ -1,9 +1,9 @@
 # Attribution graphs
 
-`chat/attribution.py` (numpy only) builds attribution graphs in the style of circuit tracing (Ameisen et al. 2025,
+`lens/attribution.py` (numpy only) builds attribution graphs in the style of circuit tracing (Ameisen et al. 2025,
 "Circuit Tracing: Revealing Computational Graphs in Language Models"; `safety-research/circuit-tracer`) for the
 integer transformer (`tern/intref.py`) and the integer hybrid (`tern/intref_hybrid.py`), on the inspector's trace of a
-context (`chat/inspector.py`, [chat.md](chat.md#inspector)): which embeddings, transcoder features and error terms
+context (`lens/inspector.py`, [chat.md](chat.md#inspector)): which embeddings, transcoder features and error terms
 drive one logit, and through which features.
 
 ```python
@@ -15,7 +15,7 @@ g = A.graph(backend, ids, tcs, pos=-1, target=None, node_threshold=0.8, edge_thr
 
 ## The replacement model
 
-Transcoders (`chat/dictionaries.py`) replace the FFNs: the transcoder of layer `l` reads `Trace.mid[l]` (the residual
+Transcoders (`lens/dictionaries.py`) replace the FFNs: the transcoder of layer `l` reads `Trace.mid[l]` (the residual
 stream after attention, before the FFN's norm) and writes `x[l+1] - mid[l]` (the FFN's whole output; for the hybrid
 the triadic cube, so the cube's nonlinearity is inside the transcoder). Any object with `W_enc (D, F)`, `b_enc`,
 `W_dec (F, D)`, `b_dec`, `pre_bias`, `k`, `encode(x)` and `decode(a) = a W_dec + b_dec` will do; optionally
@@ -125,7 +125,7 @@ Node ids: `emb.{pos}`, `f.{layer}.{pos}.{feature}`, `err.{layer}.{pos}`, `logit.
 
 ## Native-neuron graphs
 
-`chat/neuron_graph.py` builds the same graphs over the model's own FFN units, with no dictionary, as Cammarata 2026
+`lens/neuron_graph.py` builds the same graphs over the model's own FFN units, with no dictionary, as Cammarata 2026
 ("Neural Networks Are Already Clean", https://already-clean.goodfire.com/) does for MLP neurons: no transcoder, so no
 reconstruction loss and no FFN error nodes. It reuses this module's frozen linear model, influence and pruning.
 

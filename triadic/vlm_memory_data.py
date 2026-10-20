@@ -27,6 +27,8 @@ from pathlib import Path
 
 import numpy as np
 
+from ternary.paths import RUNS
+
 STOP = set("""a an the and or but if of to in on at by for with from as is are was were be been being this that these
 those there here it its it's they them their he she his her we our you your i me my one two three four some many
 several other another very just also into onto over under near next behind front top side while each up down out off
@@ -114,7 +116,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("what", choices=["real", "synthetic"])
     ap.add_argument("--vlm", default="data/vlm")
-    ap.add_argument("--out", default="runs/vlm_memory")
+    ap.add_argument("--out", default=str(RUNS / "vlm_memory"))
     ap.add_argument("--stored", type=int, default=2000)
     ap.add_argument("--new", type=int, default=500)
     ap.add_argument("--k", type=int, default=5)

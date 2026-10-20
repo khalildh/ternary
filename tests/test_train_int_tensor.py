@@ -7,12 +7,11 @@ and device."""
 import os
 import subprocess
 import sys
-from pathlib import Path
 
 import numpy as np
 import pytest
 
-from test_train_int import native, setup  # (first: puts the repo root on sys.path for phase2)
+from test_train_int import native, setup
 from phase2 import check_train_int as C  # noqa: E402
 from tern import intops_step  # noqa: E402
 from tern import intref as R  # noqa: E402
@@ -22,7 +21,8 @@ from tern import target  # noqa: E402
 from tern.compiler import build  # noqa: E402
 from test_int_forward import random_float_model  # noqa: E402
 
-ROOT = Path(__file__).resolve().parent.parent
+from ternary.paths import ROOT
+
 FWD = ROOT / "examples" / "train_forward_int_tensor.tern"
 PROG = C.PROG
 

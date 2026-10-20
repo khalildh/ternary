@@ -12,6 +12,8 @@ import sys
 
 import mlx.core as mx
 
+from ternary.paths import RUNS
+
 from . import facts as FS
 from .__main__ import Context, run
 
@@ -78,7 +80,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("ckpt")
     ap.add_argument("groups", nargs="+")
-    ap.add_argument("--log", default="runs/fact-edit/sweep.jsonl")
+    ap.add_argument("--log", default=str(RUNS / "fact-edit/sweep.jsonl"))
     ap.add_argument("--heldout", action="store_true", help="held-out losses for the configs marked _heldout")
     ap.add_argument("--only", nargs="*", help="run only these names")
     ap.add_argument("--start", type=int, default=0, help="skip the first configs of the groups")

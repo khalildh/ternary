@@ -11,6 +11,13 @@ the output projections of attention and MLP.
 With latent_free=True (Phase 1) there is no latent weight: each BitLinear stores
 its trits directly as `weight` plus one float `scale`, and phase0.optim.LatentFree
 steps the trits. Only the scale (and embeddings, norms) are trained by AdamW.
+
+The output head (`head`) is "tied" (the embedding table, the default), "untied" (a separate float V x D
+Linear) or "lf:R": a float Linear(D, R) followed by a latent_free Linear(R, V), i.e. logits = q(h W^T) (s A)^T
+with A a V x R trit matrix stepped by LatentFree like every other latent-free BitLinear (the `ternlf:R` head
+of bytelevel/exp.py, docs/byte_level.md). The input embedding (`emb`) is "table" (the default) or "lf:R": a
+V x R latent-free trit matrix times a learned R x D float matrix (TritEmbedding, stored as a latent_free
+Linear stores its trits: `weight` the trits, `scale` one float, so the same optimizer steps them).
 """
 
 import math
@@ -18,6 +25,7 @@ from dataclasses import dataclass
 
 import mlx.core as mx
 import mlx.nn as nn
+from mlx.utils import tree_flatten
 
 EPS = 1e-5
 
@@ -32,6 +40,8 @@ class ModelConfig:
     ternary: bool = False
     latent_free: bool = False
     compute_dtype: str = "bfloat16"
+    head: str = "tied"      # "tied" | "untied" | "lf:R"
+    emb: str = "table"      # "table" | "lf:R"
 
 
 PRESETS = {
@@ -62,6 +72,16 @@ def ternary_mode(cfg):
     return ("latent_free" if cfg.latent_free else "bitnet") if cfg.ternary else None
 
 
+def lf_rank(spec):
+    """R of an "lf:R" head / embedding spec, else None."""
+    if not isinstance(spec, str) or not spec.startswith("lf:"):
+        return None
+    r = int(spec[3:])
+    if r <= 0:
+        raise ValueError(f"{spec!r}: the rank must be positive")
+    return r
+
+
 class Linear(nn.Module):
     """`ternary` is None (float), "bitnet" (latent weight + STE) or "latent_free"."""
 
@@ -86,6 +106,39 @@ class Linear(nn.Module):
 
     def codes(self):
         return self.weight if self.ternary == "latent_free" else ternary_codes(self.weight)[0]
+
+
+class TritEmbedding(nn.Module):
+    """V x R latent-free trits (`weight`, with one float `scale`, exactly as a latent_free Linear stores them,
+    so LatentFree steps them) times a learned R x D float matrix `proj`: e_t = (scale * trits)[t] @ proj.
+    The trits start as the ternary codes of a N(0, 1/R) matrix (rows of scale * trits of norm ~1), proj at
+    std 0.02 (the table's scale), as bytelevel/exp.py's ternlf embedding. Output in float32."""
+
+    def __init__(self, vocab_size, rank, dim):
+        super().__init__()
+        codes, scale = ternary_codes(mx.random.normal((vocab_size, rank)) * (1.0 / math.sqrt(rank)))
+        self.weight, self.scale = codes, scale.reshape(1)
+        self.proj = mx.random.normal((rank, dim)) * 0.02
+        self.ternary = "latent_free"
+
+    def __call__(self, tokens):
+        return (self.weight[tokens] * self.scale) @ self.proj
+
+    def codes(self):
+        return self.weight
+
+
+class LFHead(nn.Module):
+    """logits = q(h W^T) (scale * A)^T: a float Linear(D, R) `proj` (no activation quantization) into a
+    latent_free Linear(R, V) `codes` (int8 activation quantization of z, trits A with one scale)."""
+
+    def __init__(self, dim, rank, vocab_size, dtype):
+        super().__init__()
+        self.proj = Linear(dim, rank, None, dtype, std=1.0 / math.sqrt(dim))
+        self.codes = Linear(rank, vocab_size, "latent_free", dtype, std=1.0 / math.sqrt(rank))
+
+    def __call__(self, h):
+        return self.codes(self.proj(h))
 
 
 class Attention(nn.Module):
@@ -147,10 +200,24 @@ class Transformer(nn.Module):
         super().__init__()
         dtype = getattr(mx, cfg.compute_dtype)
         out_std = 0.02 / math.sqrt(2 * cfg.n_layers)
-        self.embed = nn.Embedding(cfg.vocab_size, cfg.dim)
-        self.embed.weight = mx.random.normal((cfg.vocab_size, cfg.dim)) * 0.02
+        self.head_kind, self.emb_kind = cfg.head, cfg.emb
+        if cfg.head == "tied" and cfg.emb != "table":
+            raise ValueError(f"head='tied' needs emb='table' (got emb={cfg.emb!r}); use head='untied' or 'lf:R'")
+        if cfg.head not in ("tied", "untied") and lf_rank(cfg.head) is None:
+            raise ValueError(f"head={cfg.head!r}: 'tied', 'untied' or 'lf:R'")
+        if cfg.emb != "table" and lf_rank(cfg.emb) is None:
+            raise ValueError(f"emb={cfg.emb!r}: 'table' or 'lf:R'")
+        if lf_rank(cfg.emb):
+            self.embed = TritEmbedding(cfg.vocab_size, lf_rank(cfg.emb), cfg.dim)
+        else:
+            self.embed = nn.Embedding(cfg.vocab_size, cfg.dim)
+            self.embed.weight = mx.random.normal((cfg.vocab_size, cfg.dim)) * 0.02
         self.layers = [Block(cfg, dtype, out_std) for _ in range(cfg.n_layers)]
         self.norm = nn.RMSNorm(cfg.dim, eps=EPS)
+        if cfg.head == "untied":
+            self.head = Linear(cfg.dim, cfg.vocab_size, None, dtype)
+        elif cfg.head != "tied":
+            self.head = LFHead(cfg.dim, lf_rank(cfg.head), cfg.vocab_size, dtype)
         self.dtype = dtype
 
     def __call__(self, tokens):
@@ -158,18 +225,40 @@ class Transformer(nn.Module):
         for layer in self.layers:
             x = layer(x)
         h = self.norm(x).astype(self.dtype)
-        return (h @ self.embed.weight.astype(self.dtype).T).astype(mx.float32)
+        if self.head_kind == "tied":
+            return (h @ self.embed.weight.astype(self.dtype).T).astype(mx.float32)
+        return self.head(h).astype(mx.float32)
 
     def bitlinears(self):
-        """Every BitLinear, keyed by module path."""
+        """Every BitLinear (including an lf head's `head.codes`), keyed by module path."""
         return {name: m for name, m in self.named_modules() if isinstance(m, Linear) and m.ternary}
 
+    def trit_modules(self):
+        """Every module holding trits the trit optimizer steps: the BitLinears and an lf embedding."""
+        mods = self.bitlinears()
+        if isinstance(self.embed, TritEmbedding):
+            mods["embed"] = self.embed
+        return mods
+
     def ternary_weights(self):
-        """Weights of every BitLinear (latent floats, or trits if latent-free), keyed by parameter path."""
-        return {f"{name}.weight": m.weight for name, m in self.bitlinears().items()}
+        """Weights of every trit module (latent floats, or trits if latent-free), keyed by parameter path."""
+        return {f"{name}.weight": m.weight for name, m in self.trit_modules().items()}
 
     def trit_codes(self):
-        return {f"{name}.weight": m.codes() for name, m in self.bitlinears().items()}
+        return {f"{name}.weight": m.codes() for name, m in self.trit_modules().items()}
+
+    def embed_head_params(self):
+        """Parameter counts of the input embedding and the output head (0 for a tied head: it is the table),
+        and the number of trits in each, for the tied / untied / lf:R comparison."""
+        count = lambda m: sum(v.size for _, v in tree_flatten(m.parameters()))
+        emb_trits = self.embed.weight.size if isinstance(self.embed, TritEmbedding) else 0
+        if self.head_kind == "tied":
+            head, head_trits = 0, 0
+        else:
+            head = count(self.head)
+            head_trits = self.head.codes.weight.size if isinstance(self.head, LFHead) else 0
+        return dict(emb=self.emb_kind, emb_params=count(self.embed), emb_trits=emb_trits,
+                    head=self.head_kind, head_params=head, head_trits=head_trits)
 
 
 def loss_fn(model, x, y):

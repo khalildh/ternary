@@ -23,12 +23,13 @@ import subprocess
 import sys
 from pathlib import Path
 
+from ternary.paths import ROOT, RUNS
+
 from .tasks import EVAL_TASKS
 
-ROOT = Path(__file__).resolve().parent.parent
 EX = ROOT / "examples"
 STD = ROOT / "tern" / "std"
-OUT = ROOT / "runs" / "bench_hybrid.jsonl"
+OUT = RUNS / "bench_hybrid.jsonl"
 TASK_DIR = ROOT / "data" / "tasks"
 ADAPTER = EX / "modelbench_hybrid.tern"
 ADAPTER_SOURCES = [ADAPTER, STD / "modelbench.tern", STD / "bpe.tern", STD / "json.tern",

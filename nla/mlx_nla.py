@@ -1,6 +1,6 @@
-"""The MLX side of chat/nla_train.py (docs/nla_train.md): one reader LLM (mlx-lm) with LoRA layers whose weights are
+"""The MLX side of lens/nla_train.py (docs/nla_train.md): one reader LLM (mlx-lm) with LoRA layers whose weights are
 swapped between parameter sets: the AV's (LoRA + the injection adapter), the AR's (LoRA + the linear head) and the
-frozen SFT AV (the KL reference of GRPO). Every objective is chat/nla_train.py's numpy function evaluated with
+frozen SFT AV (the KL reference of GRPO). Every objective is lens/nla_train.py's numpy function evaluated with
 xp = mlx.core; this file only builds the inputs, runs the reader and applies Adam.
 
     AV prompt   [prefix tokens] [k soft tokens = adapter(z)] [suffix tokens] -> explanation tokens, end token
@@ -17,7 +17,7 @@ import mlx.optimizers as optim
 import numpy as np
 from mlx.utils import tree_flatten, tree_map, tree_unflatten
 
-from chat import nla_train as N
+from lens import nla_train as N
 
 SYSTEM = "You read the internal states of a small language model and describe them in plain words."
 AV_INSTR = ("Below is one internal state (the residual stream at one token) of a small language model, given as {k} "
@@ -39,7 +39,7 @@ class ReaderTok:
             self.eos = set(int(t) for t in tok.eos_token_ids)
             self.chat = getattr(tok, "chat_template", None) is not None
             self.pad = int(next(iter(sorted(self.eos))))
-        else:                                       # chat/prompts.py Tokenizer: <|endoftext|> = 0 ends a text
+        else:                                       # ternary/tokens.py Tokenizer: <|endoftext|> = 0 ends a text
             self.eos, self.chat, self.pad = {0}, False, 0
 
     def encode(self, s):
@@ -75,7 +75,7 @@ def open_reader(name, tokenizer=None, reader_args=None, seed=0):
     """(model, ReaderTok, reader args or None): an mlx-lm model by HF repo / path, or tiny[:DIM:LAYERS] (random
     init, a Qwen2 config, the target model's tokenizer)."""
     if name.startswith("tiny"):
-        from chat.prompts import Tokenizer
+        from ternary.tokens import Tokenizer
         from mlx_lm.models import qwen2
         tok = Tokenizer(tokenizer)
         if reader_args is None:
@@ -108,7 +108,7 @@ def _f32(x):
 
 
 class NLA:
-    """The AV / AR pair on one reader (chat/nla_train.py's NLA). Z: normalized activations (numpy, (B, D))."""
+    """The AV / AR pair on one reader (lens/nla_train.py's NLA). Z: normalized activations (numpy, (B, D))."""
 
     def __init__(self, reader, rtok, cfg, av, ar, ref=None):
         from mlx_lm.tuner.utils import linear_to_lora_layers

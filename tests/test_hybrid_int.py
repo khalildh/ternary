@@ -10,7 +10,6 @@ import os
 import shutil
 import subprocess
 import sys
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -18,8 +17,8 @@ import pytest
 from tern import target
 from tern import intref_hybrid as IH
 from tern.compiler import build
+from ternary.paths import ROOT
 
-ROOT = Path(__file__).resolve().parent.parent
 PROG = ROOT / "examples" / "hybrid_int_train.tern"
 on_metal = target.METAL
 needs_metal = pytest.mark.skipif(not on_metal, reason="needs clang and Metal on Apple Silicon")
@@ -158,11 +157,12 @@ def test_compiled_long_window_and_wide(tmp_path, exe, device, cfg, steps):
 
 
 def test_shape_bounds():
-    """The spec's bounds (tern/intref_hybrid.Cfg's proofs) admit the 1024-token d768 model and refuse what they don't
-    cover."""
+    """The spec's bounds (tern/intref_hybrid.Cfg's proofs) admit the 1024-token d768 model (and its long windows up to
+    8192, tests/test_hybrid_long.py) and refuse what they don't cover."""
     IH.Cfg(32768, 768, 12, 8, 80, 4, 4, 1024)
     IH.Cfg(32768, 1024, 12, 8, 90, 4, 16, 1024)
-    for bad in ([32768, 768, 12, 8, 80, 4, 4, 2048], [32768, 1536, 12, 12, 80, 4, 4, 1024],
+    IH.Cfg(32768, 768, 12, 8, 80, 4, 4, 4096)
+    for bad in ([32768, 768, 12, 8, 80, 4, 1, 16384], [32768, 1536, 12, 12, 80, 4, 4, 1024],
                 [32768, 768, 12, 8, 96, 4, 4, 1024], [65536, 768, 12, 8, 80, 4, 4, 1024],
                 [32768, 768, 12, 8, 80, 4, 32, 1024]):
         with pytest.raises(AssertionError):

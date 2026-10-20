@@ -6,6 +6,11 @@ per-layer trit flip rate and zero fraction between evals.
 
     uv run python -m phase0.train --run float-adamw
     uv run python -m phase0.train --run ternary-bitnet --bench 20
+    uv run python -m phase0.train --run ternary-latentfree --head lf:384 --emb lf:384
+
+--head tied|untied|lf:R and --emb table|lf:R pick the output head and the input embedding (phase0/model.py,
+docs/byte_level.md "Porting the latent-free head to the model"); the log and the summary report their
+parameter counts, and for an lf head the trits' zero fraction and how many moved since the start.
 """
 
 import argparse
@@ -13,7 +18,6 @@ import json
 import math
 import time
 from functools import partial
-from pathlib import Path
 
 import mlx.core as mx
 import mlx.nn as nn
@@ -21,9 +25,11 @@ import mlx.optimizers as mlx_optim
 import numpy as np
 from mlx.utils import tree_flatten
 
+from ternary import paths
+from ternary.corpus import CORPUS, CORPUS_HELP, TokenStream, set_corpus, vocab_size
+
 from . import optim
-from .data import TokenStream, CORPUS, CORPUS_HELP, set_corpus, vocab_size
-from .model import PRESETS, ModelConfig, Transformer, loss_fn
+from .model import PRESETS, LFHead, ModelConfig, Transformer, lf_rank, loss_fn
 
 RUNS = {
     "float-adamw": dict(ternary=False, optimizer="adamw", lr=6e-4, wd=0.1, schedule="cosine"),
@@ -36,24 +42,38 @@ RUNS = {
                                schedule="cosine", gamma=1e-2, tau=0.05, beta=0.99, flip="det", reset="zero",
                                acc_frac=-1),  # acc_frac -1: float32 accumulators; 0..5: quantized (optim.LatentFree)
 }
-RUNS_DIR = Path(__file__).resolve().parent.parent / "runs"
+RUNS_DIR = paths.RUNS  # (RUNS here is the table of run configurations above)
+
+
+LF_KEYS = ("gamma", "tau", "beta", "flip", "reset", "acc_frac")
+
+
+def latent_free_paths(model):
+    """Parameter paths of the trits LatentFree steps: every latent_free module's `weight` (BitLinears, an lf
+    head's codes, an lf embedding). Empty unless the model is latent-free or has an lf head / embedding."""
+    return {path for path, m in ((f"{n}.weight", m) for n, m in model.trit_modules().items())
+            if m.ternary == "latent_free"}
 
 
 def make_optimizer(spec, total, warmup, model):
-    if spec["optimizer"] == "latentfree":
-        trit_paths = set(model.ternary_weights())
-        trits = optim.LatentFree(gamma=optim.cosine(spec["gamma"], total, warmup), tau=spec["tau"],
-                                 beta=spec["beta"], flip=spec["flip"], reset=spec["reset"],
-                                 acc_frac=None if spec.get("acc_frac", -1) < 0 else spec["acc_frac"])
-        floats = optim.AdamW(learning_rate=optim.cosine(spec["lr"], total, warmup), weight_decay=spec["wd"])
-        return mlx_optim.MultiOptimizer([trits, floats], [lambda path, _: path in trit_paths])
+    """AdamW (or the run's float optimizer) on the float parameters; where the model holds latent-free trits
+    (a latent-free run, or an lf head / embedding on any run) LatentFree on those, with the run's gamma / tau /
+    beta / flip / reset / acc_frac, else the "ternary-latentfree" defaults."""
     if spec["schedule"] == "bitnet":
         lr = optim.bitnet_lr(spec["lr"], total, warmup)
         wd = optim.bitnet_wd(spec["wd"], total)
     else:
         lr, wd = optim.cosine(spec["lr"], total, warmup), spec["wd"]
-    cls = {"adamw": optim.AdamW, "adamw8": optim.AdamW8bit, "lion": optim.Lion}
-    return cls[spec["optimizer"]](learning_rate=lr, weight_decay=wd)
+    cls = {"adamw": optim.AdamW, "adamw8": optim.AdamW8bit, "lion": optim.Lion, "latentfree": optim.AdamW}
+    floats = cls[spec["optimizer"]](learning_rate=lr, weight_decay=wd)
+    trit_paths = latent_free_paths(model)
+    if not trit_paths:
+        return floats
+    lf = {k: spec.get(k, RUNS["ternary-latentfree"][k]) for k in LF_KEYS}
+    trits = optim.LatentFree(gamma=optim.cosine(lf["gamma"], total, warmup), tau=lf["tau"], beta=lf["beta"],
+                             flip=lf["flip"], reset=lf["reset"],
+                             acc_frac=None if lf["acc_frac"] < 0 else lf["acc_frac"])
+    return mlx_optim.MultiOptimizer([trits, floats], [lambda path, _: path in trit_paths])
 
 
 def peak_memory_gb():
@@ -94,10 +114,39 @@ class FlipTracker:
         )
 
 
+class HeadTracker:
+    """An lf head's trits: zero fraction and how many moved since the start (cheap: V x R int8 compares)."""
+
+    def __init__(self, model):
+        self.head = model.head if isinstance(getattr(model, "head", None), LFHead) else None
+        if self.head is not None:
+            self.start = self.head.codes.weight.astype(mx.int8)
+            mx.eval(self.start)
+
+    def stats(self):
+        if self.head is None:
+            return {}
+        cur = self.head.codes.weight.astype(mx.int8)
+        return dict(head_scale=self.head.codes.scale.item(), head_zeros=mx.mean(cur == 0).item(),
+                    head_moved=mx.sum(cur != self.start).item())
+
+
+def head_spec(value, kinds, flag):
+    if value in kinds or lf_rank(value) is not None:
+        return value
+    raise argparse.ArgumentTypeError(f"{flag} {value!r}: {' | '.join(kinds)} | lf:R")
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--run", required=True, choices=RUNS)
     p.add_argument("--preset", default="100m", choices=PRESETS)
+    p.add_argument("--head", default="tied", type=lambda v: head_spec(v, ("tied", "untied"), "--head"),
+                   help="output head: tied (the embedding table), untied (a float V x D Linear) or lf:R "
+                        "(a float D x R Linear into a latent-free V x R trit code with one scale)")
+    p.add_argument("--emb", default="table", type=lambda v: head_spec(v, ("table",), "--emb"),
+                   help="input embedding: table (float V x D) or lf:R (latent-free V x R trits times R x D floats; "
+                        "needs --head untied or lf:R)")
     p.add_argument("--tokens", type=float, default=50e6, help="training token budget")
     p.add_argument("--batch-size", type=int, default=16)
     p.add_argument("--seq-len", type=int, default=512)
@@ -122,14 +171,18 @@ def main():
             p.error(f"--set {key}: {args.run} has no setting {key!r} (has {', '.join(spec)})")
         spec[key] = type(spec[key])(value) if not isinstance(spec[key], bool) else value == "True"
     vocab = vocab_size()
+    if args.head == "tied" and args.emb != "table":
+        p.error(f"--emb {args.emb} needs --head untied or lf:R (a tied head is the embedding table)")
     cfg = ModelConfig(**PRESETS[args.preset], vocab_size=vocab, ternary=spec["ternary"],
-                      latent_free=spec.get("latent_free", False), compute_dtype=args.compute_dtype)
+                      latent_free=spec.get("latent_free", False), compute_dtype=args.compute_dtype,
+                      head=args.head, emb=args.emb)
 
     mx.random.seed(args.seed)
     model = Transformer(cfg)
     mx.eval(model.parameters())
     n_params = sum(v.size for _, v in tree_flatten(model.parameters()))
     n_ternary = sum(w.size for w in model.ternary_weights().values())
+    eh = model.embed_head_params()
 
     tokens_per_step = args.batch_size * args.seq_len
     total_steps = args.bench or math.ceil(args.tokens / tokens_per_step)
@@ -150,6 +203,9 @@ def main():
     train = TokenStream("train")
     print(f"{args.run}: {n_params / 1e6:.1f}M params ({n_ternary / 1e6:.1f}M ternary), "
           f"{total_steps} steps x {tokens_per_step} tokens")
+    print(f"embedding {eh['emb']}: {eh['emb_params'] / 1e6:.2f}M params ({eh['emb_trits'] / 1e6:.2f}M trits) | "
+          f"head {eh['head']}: {eh['head_params'] / 1e6:.2f}M params ({eh['head_trits'] / 1e6:.2f}M trits)"
+          + (" (tied: the embedding table)" if eh["head"] == "tied" else ""))
 
     if args.bench:
         for _ in range(3):  # compile + warm up
@@ -167,10 +223,12 @@ def main():
 
     out = RUNS_DIR / (args.name or args.run)
     out.mkdir(parents=True, exist_ok=True)
-    (out / "config.json").write_text(json.dumps(dict(vars(args), spec=spec, model=vars(cfg), n_params=n_params), indent=2))
+    (out / "config.json").write_text(json.dumps(dict(vars(args), spec=spec, model=vars(cfg), n_params=n_params,
+                                                     **eh), indent=2))
     log = open(out / "log.jsonl", "w")
     val = TokenStream("valid")
-    flips = FlipTracker(model) if cfg.ternary else None
+    flips = FlipTracker(model) if model.trit_modules() else None
+    head_trits = HeadTracker(model)
 
     train_time, tokens, best_val, recent = 0.0, 0, float("inf"), []
 
@@ -190,6 +248,12 @@ def main():
         print(msg)
         return val_loss
 
+    def head_msg(row):
+        row.update(head_trits.stats())
+        if "head_zeros" not in row:
+            return ""
+        return f" | head zeros {row['head_zeros']:.1%} moved {row['head_moved']} scale {row['head_scale']:.4f}"
+
     record(0)
     for step in range(1, total_steps + 1):
         x, y = train.sample(rng, args.batch_size, args.seq_len)
@@ -205,10 +269,11 @@ def main():
             break
         if step % args.log_every == 0:
             lr = opt.learning_rate.item()
+            row = dict(step=step, tokens=tokens, train_time_s=round(train_time, 2),
+                       train_loss=float(np.mean(recent)), lr=lr, grad_norm=grad_norm.item())
             print(f"step {step:5d} | loss {np.mean(recent):.4f} | lr {lr:.2e} | gnorm {grad_norm.item():.2f} "
-                  f"| {tokens / train_time:,.0f} tok/s")
-            log.write(json.dumps(dict(step=step, tokens=tokens, train_time_s=round(train_time, 2),
-                                      train_loss=float(np.mean(recent)), lr=lr, grad_norm=grad_norm.item())) + "\n")
+                  f"| {tokens / train_time:,.0f} tok/s" + head_msg(row))
+            log.write(json.dumps(row) + "\n")
             recent = []
         if step % args.eval_every == 0 and step != total_steps:
             record(step)
@@ -217,7 +282,8 @@ def main():
     model.save_weights(str(out / "model.safetensors"))
     opt_bytes = optim.state_bytes(opt)
     summary = dict(
-        run=args.run, n_params=n_params, n_ternary_params=n_ternary, steps=step, tokens=tokens,
+        run=args.run, n_params=n_params, n_ternary_params=n_ternary, steps=step, tokens=tokens, **eh,
+        **head_trits.stats(),
         final_val_loss=final_val, best_val_loss=best_val, final_val_ppl=math.exp(final_val),
         train_time_h=train_time / 3600, tokens_per_s=tokens / train_time, peak_mem_gb=peak_memory_gb(),
         bytes_per_param=dict(

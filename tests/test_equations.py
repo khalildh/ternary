@@ -906,3 +906,14 @@ print(C, L, dW, dC)
     assert run(src) == ("11.0 124.3166247903554 <tensor float64 [2]: [66.45226701686664, 88.60302268915552]> "
                         "22.15075567228888\n")
     checks(src)
+
+
+def test_block_in_a_module(tmp_path):
+    # the lowered statements share no nodes: the module resolver renames the top-level names of a module in place
+    (tmp_path / "rel.tern").write_text('let W = tensor([1.0, 2.0], "float64")\nequations {\n    Z = W[i] W[i]\n'
+                                       '    Y[i] = W[i] * Z\n    grad Z wrt W\n}\n')
+    main = tmp_path / "main.tern"
+    main.write_text("import rel\nprint(rel.Z, rel.Y, rel.dW)\n")
+    out = []
+    Interpreter(out=out.append).run(main.read_text(), str(main))
+    assert out == ["5.0 <tensor float64 [2]: [5.0, 10.0]> <tensor float64 [2]: [2.0, 4.0]>"]

@@ -12,7 +12,8 @@ uses) is classified, conservatively:
     the string TERN_GC_STRESS (every program linked with the tern runtime does; a standalone C
     test helper doesn't);
   - `python -m tern` / `tern.check` / `tern.test` without `--compiled` runs the interpreter;
-  - a few system tools (clang, git, ...) build or inspect but run nothing;
+  - a few system tools (clang, git, ...) build or inspect but run nothing, and so does ternc (the compiler build()
+    runs) without --run;
   - anything else (other python commands, shells, scripts, unreadable paths) counts as compiled.
 
 A compiled run whose env sets TERN_GC_STRESS explicitly (while the ambient environment doesn't)
@@ -21,6 +22,15 @@ is "pinned": the stress pass can't change it. With TERN_TEST_RECORD=<dir>, each 
 TERN_STRESS_SKIP=<file> (one node id per line, written by scripts/check.py from such a record),
 those tests are deselected. A test missing from the record (new, crashed, renamed) is never in
 the skip file, so it runs in the stress pass by default.
+
+TERN_NO_GPU=1 keeps the run off the GPU, for when other jobs need it: compiled programs see no Metal device
+(tern/rt_metal.m `rt_no_gpu`: their GPU paths fall back to the CPU), tern.target.METAL is False (so tests gated on
+Metal skip), MLX can't be imported (tests/nogpu/mlx), and a test or test file that fails only for that (a
+"TERN_NO_GPU", "no Metal device" or "no Metal GPU available" error) is reported as skipped.
+
+Tests marked `real_checkpoint` load a trained model from runs/ (the d768 hybrid, the BitNet run): minutes each,
+mostly on the GPU, and far longer under TERN_GC_STRESS. They are skipped unless TERN_REAL_CKPT=1
+(scripts/check.py --real-ckpt).
 """
 
 import json
@@ -34,6 +44,13 @@ from pathlib import Path
 import pytest
 
 os.environ.setdefault("TERN_SEED", "0")
+
+NO_GPU = os.environ.get("TERN_NO_GPU") == "1"
+NO_GPU_ERRORS = ("TERN_NO_GPU", "no Metal device", "no Metal GPU available")
+if NO_GPU:
+    _stubs = str(Path(__file__).resolve().with_name("nogpu"))
+    sys.path.insert(0, _stubs)
+    os.environ["PYTHONPATH"] = os.pathsep.join([_stubs, *filter(None, [os.environ.get("PYTHONPATH")])])
 
 # --- run classification -----------------------------------------------------------------------
 
@@ -68,6 +85,8 @@ def _runs_compiled(argv, cwd, env, executable):
     if path is None:
         return True  # (Popen will fail; count it anyway)
     if path.startswith(SYSTEM_DIRS) and os.path.basename(path) in TOOLS:  # (not a test's ./file)
+        return False
+    if os.path.basename(path) == "ternc" and "--run" not in map(str, argv):  # compiles (compiler.build), runs nothing
         return False
     try:
         st = os.stat(path)
@@ -153,7 +172,15 @@ def pytest_sessionfinish(session):
         os.replace(tmp, Path(out) / f"{os.getpid()}-{uuid.uuid4().hex[:8]}.json")
 
 
+REAL_CKPT = os.environ.get("TERN_REAL_CKPT") == "1"
+
+
 def pytest_collection_modifyitems(config, items):
+    if not REAL_CKPT:
+        skip_real = pytest.mark.skip(reason="loads a trained checkpoint: TERN_REAL_CKPT=1 to run")
+        for item in items:
+            if item.get_closest_marker("real_checkpoint"):
+                item.add_marker(skip_real)
     skip_file = os.environ.get("TERN_STRESS_SKIP")
     if not skip_file:
         return
@@ -163,3 +190,24 @@ def pytest_collection_modifyitems(config, items):
     if dropped:
         config.hook.pytest_deselected(items=dropped)
         items[:] = keep
+
+
+# --- TERN_NO_GPU=1: what fails only for want of the GPU is skipped --------------------------------------------------
+
+def _needs_gpu(rep):
+    return NO_GPU and rep.failed and any(e in str(rep.longrepr) for e in NO_GPU_ERRORS)
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_make_collect_report(collector):
+    rep = (yield).get_result()
+    if _needs_gpu(rep):
+        rep.outcome, rep.longrepr = "skipped", (str(collector.path), 0, "Skipped: needs the GPU (TERN_NO_GPU=1)")
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_makereport(item, call):
+    rep = (yield).get_result()
+    if _needs_gpu(rep):
+        rep.outcome, rep.longrepr = "skipped", (str(item.path), item.location[1] or 0,
+                                                "Skipped: needs the GPU (TERN_NO_GPU=1)")

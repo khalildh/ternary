@@ -1,0 +1,3312 @@
+# tequations: the lowering of `equations { ... }` blocks (tensor logic, docs/LANGUAGE.md §33) for the tern parser
+# (tern/std/tparse.tern, docs/selfhost.md track 2): a transcription of tern/equations.py that builds the same
+# statements, node for node and position for position, as the SX tree of the interchange format. tparse reads the
+# block's statements into the types below (new_state, ref, scalar, ..., the Item list); lower() resolves them and
+# writes the statements: facts and rules as equations, the equations in dependency order (fixpoints for cycles),
+# backward chaining, gradients (reverse mode over the recorded operations) and the queries' answers.
+
+from sexpr import SX, SNode, SList, STuple, SStr, SInt, SFloat, SBool, SNil
+
+# ------------------------------------------------------------------ the right-hand side
+
+# An index item of a reference (equations.Ref.idx): before resolve IVar / ISym (an object: name, position) /
+# IConst (a tern expression) / IAddN (v + name: v, sign, name, position) / IAddE (v + (expr): v, sign, expr);
+# after resolve IVar / IShift (v + c) / IPair (v + w) / IConst.
+type Ix =
+    | IVar(str)
+    | ISym(str, int, int)
+    | IConst(SX)
+    | IAddN(str, int, str, int, int)
+    | IAddE(str, int, SX)
+    | IShift(str, SX)
+    | IPair(str, str)
+
+# The nodes of the right-hand sides, in an arena indexed by node id (equations.py's dataclasses; the id is the
+# object's identity): kind (the K_* below), position, name (Ref / ScalarRef / Fn name, IndexVal index), ast
+# (Scalar), kids (Sum terms, Prod factors, Div [num, den], Neg / Pow [arg], Fn args), signs (Sum), k (Pow),
+# paren (Ref: written R(..)), idx (Ref).
+type Tree = {
+    kind: list[int],
+    line: list[int],
+    col: list[int],
+    name: list[str],
+    ast: list[SX],
+    kids: list[list[int]],
+    signs: list[list[int]],
+    k: list[int],
+    paren: list[logic],
+    idx: list[list[Ix]],
+}
+
+let K_REF = 0
+let K_SCALAR = 1
+let K_SCALARREF = 2
+let K_INDEXVAL = 3
+let K_SUM = 4
+let K_PROD = 5
+let K_DIV = 6
+let K_NEG = 7
+let K_POW = 8
+let K_FN = 9
+
+# The equations (equations.Equation), indexed by id: lhs items (var, kind "plain" | "dot" | "pool" | "shift",
+# extra: the divisor / offset, SNil), agg (sum / max / min / avg), rhs (a node id), vars (the right side's
+# indices), sizes (declared index lengths), consts (constants on the left: position, ISym / IConst).
+type Eqs = {
+    line: list[int],
+    col: list[int],
+    name: list[str],
+    lhs: list[list[(str, str, SX)]],
+    agg: list[str],
+    rhs: list[int],
+    vars: list[list[str]],
+    sizes: list[map[str, SX]],
+    consts: list[list[(int, Ix)]],
+}
+
+type State = { tr: Tree, eq: Eqs }
+
+# A block's statements as parsed: objects (names), sparse (name, sizes, value, weights: SNil if absent), grad
+# (loss, wrt), queries (a bare name, or a reference node), facts (name, args), rules (name, head args, body:
+# (negated, reference node)), equations (an equation id).
+type Item =
+    | TObjects(int, int, list[str])
+    | TSparse(int, int, str, list[SX], SX, SX)
+    | TGrad(int, int, str, list[str])
+    | TQName(int, int, str)
+    | TQRef(int, int, int)
+    | TFact(int, int, str, list[Ix])
+    | TRule(int, int, str, list[Ix], list[(logic, int)])
+    | TEq(int)
+
+let _AGGS = [("=", "sum"), ("+=", "sum"), ("max=", "max"), ("min=", "min"), ("avg=", "avg")]
+
+fn new_state() -> State {
+    let a: list[int] = []
+    let b: list[int] = []
+    let c: list[int] = []
+    let d: list[str] = []
+    let e: list[SX] = []
+    let f: list[list[int]] = []
+    let g: list[list[int]] = []
+    let h: list[int] = []
+    let i: list[logic] = []
+    let j: list[list[Ix]] = []
+    let tr = Tree { kind: a, line: b, col: c, name: d, ast: e, kids: f, signs: g, k: h, paren: i, idx: j }
+    let el: list[int] = []
+    let ec: list[int] = []
+    let en: list[str] = []
+    let elh: list[list[(str, str, SX)]] = []
+    let eag: list[str] = []
+    let erh: list[int] = []
+    let evs: list[list[str]] = []
+    let esz: list[map[str, SX]] = []
+    let eco: list[list[(int, Ix)]] = []
+    let eq = Eqs { line: el, col: ec, name: en, lhs: elh, agg: eag, rhs: erh, vars: evs, sizes: esz, consts: eco }
+    return State { tr: tr, eq: eq }
+}
+
+fn agg_of(op: str) -> str {
+    for (o, a) in _AGGS {
+        if o == op { return a }
+    }
+    return "sum"
+}
+
+fn _node(tr: Tree, kind: int, l: int, c: int, name: str, ast: SX, kids: list[int], signs: list[int]) -> int {
+    let n = len(tr.kind)
+    let none: list[Ix] = []
+    push(tr.kind, kind)
+    push(tr.line, l)
+    push(tr.col, c)
+    push(tr.name, name)
+    push(tr.ast, ast)
+    push(tr.kids, kids)
+    push(tr.signs, signs)
+    push(tr.k, 0)
+    push(tr.paren, false)
+    push(tr.idx, none)
+    return n
+}
+
+let _NOKIDS: list[int] = []
+
+fn ref(st: State, l: int, c: int, name: str, idx: list[Ix], paren: logic) -> int {
+    let n = _node(st.tr, K_REF, l, c, name, SNil, [], [])
+    st.tr.idx[n] = idx
+    st.tr.paren[n] = paren
+    return n
+}
+
+fn scalar(st: State, l: int, c: int, ast: SX) -> int {
+    return _node(st.tr, K_SCALAR, l, c, "", ast, [], [])
+}
+
+fn sum(st: State, l: int, c: int, signs: list[int], terms: list[int]) -> int {
+    return _node(st.tr, K_SUM, l, c, "", SNil, terms, signs)
+}
+
+fn prod(st: State, l: int, c: int, factors: list[int]) -> int {
+    return _node(st.tr, K_PROD, l, c, "", SNil, factors, [])
+}
+
+fn div(st: State, l: int, c: int, num: int, den: int) -> int {
+    return _node(st.tr, K_DIV, l, c, "", SNil, [num, den], [])
+}
+
+fn neg(st: State, l: int, c: int, arg: int) -> int {
+    return _node(st.tr, K_NEG, l, c, "", SNil, [arg], [])
+}
+
+fn pow(st: State, l: int, c: int, base: int, k: int) -> int {
+    let n = _node(st.tr, K_POW, l, c, "", SNil, [base], [])
+    st.tr.k[n] = k
+    return n
+}
+
+fn fn_node(st: State, l: int, c: int, name: str, args: list[int]) -> int {
+    return _node(st.tr, K_FN, l, c, name, SNil, args, [])
+}
+
+fn _scalar_ref(tr: Tree, l: int, c: int, name: str) -> int {
+    return _node(tr, K_SCALARREF, l, c, name, SNil, [], [])
+}
+
+fn _index_val(tr: Tree, l: int, c: int, v: str) -> int {
+    return _node(tr, K_INDEXVAL, l, c, v, SNil, [], [])
+}
+
+fn _ref_node(tr: Tree, l: int, c: int, name: str, idx: list[Ix], paren: logic) -> int {
+    let n = _node(tr, K_REF, l, c, name, SNil, [], [])
+    tr.idx[n] = idx
+    tr.paren[n] = paren
+    return n
+}
+
+fn _scalar_node(tr: Tree, l: int, c: int, ast: SX) -> int {
+    return _node(tr, K_SCALAR, l, c, "", ast, [], [])
+}
+
+# a new equation (equations.Equation(pos, name, lhs, agg, rhs, sizes=, consts=))
+fn equation(st: State, pos: (int, int), name: str, lhs: list[(str, str, SX)], agg: str, rhs: int, sizes: map[str, SX],
+            consts: list[(int, Ix)]) -> int {
+    return _eq_new(st.eq, pos, name, lhs, agg, rhs, sizes, consts)
+}
+
+fn _eq_new(e: Eqs, pos: (int, int), name: str, lhs: list[(str, str, SX)], agg: str, rhs: int, sizes: map[str, SX],
+           consts: list[(int, Ix)]) -> int {
+    let n = len(e.name)
+    let (l, c) = pos
+    let none: list[str] = []
+    push(e.line, l)
+    push(e.col, c)
+    push(e.name, name)
+    push(e.lhs, lhs)
+    push(e.agg, agg)
+    push(e.rhs, rhs)
+    push(e.vars, none)
+    push(e.sizes, sizes)
+    push(e.consts, consts)
+    return n
+}
+
+fn _no_sizes() -> map[str, SX] {
+    let m: map[str, SX] = map_new()
+    return m
+}
+
+fn _no_consts() -> list[(int, Ix)] {
+    let xs: list[(int, Ix)] = []
+    return xs
+}
+
+fn _plain(vs: list[str]) -> list[(str, str, SX)] {
+    let out: list[(str, str, SX)] = []
+    for v in vs { push(out, (v, "plain", SNil)) }
+    return out
+}
+
+# ------------------------------------------------------------------ small helpers
+
+fn _has(xs: list[str], x: str) -> logic {
+    for y in xs {
+        if y == x { return true }
+    }
+    return false
+}
+
+fn _at(xs: list[str], x: str) -> int {
+    let i = 0
+    while i < len(xs) {
+        if xs[i] == x { return i }
+        i = i + 1
+    }
+    return -1
+}
+
+fn _add_new(xs: list[str], x: str) {
+    if -_has(xs, x) { push(xs, x) }
+}
+
+fn _union(a: list[str], b: list[str]) -> list[str] {
+    let out: list[str] = []
+    for x in a { _add_new(out, x) }
+    for x in b { _add_new(out, x) }
+    return out
+}
+
+fn _minus(a: list[str], b: list[str]) -> list[str] {
+    let out: list[str] = []
+    for x in a {
+        if -_has(b, x) { push(out, x) }
+    }
+    return out
+}
+
+fn _inter(a: list[str], b: list[str]) -> list[str] {
+    let out: list[str] = []
+    for x in a {
+        if _has(b, x) { push(out, x) }
+    }
+    return out
+}
+
+fn _same(a: list[str], b: list[str]) -> logic {
+    if len(a) != len(b) { return false }
+    for i in 0..len(a) {
+        if a[i] != b[i] { return false }
+    }
+    return true
+}
+
+fn _count(xs: list[str], x: str) -> int {
+    let n = 0
+    for y in xs {
+        if y == x { n = n + 1 }
+    }
+    return n
+}
+
+fn _copy_s(xs: list[str]) -> list[str] {
+    let out: list[str] = []
+    for x in xs { push(out, x) }
+    return out
+}
+
+fn _is_upper(s: str) -> logic {
+    if len(s) == 0 { return false }
+    return s[0] >= 65 & s[0] <= 90
+}
+
+fn _err(msg: str, l: int, c: int) -> (str, int, int) {
+    return (msg, l, c)
+}
+
+# ------------------------------------------------------------------ SX builders (the tern AST nodes)
+
+fn _n(k: str, l: int, c: int, fs: list[SX]) -> SX {
+    return SNode(k, l, c, fs, [])
+}
+
+fn _nm(l: int, c: int, s: str) -> SX {
+    return SNode("Name", l, c, [SStr(s)], [])
+}
+
+fn _int(l: int, c: int, i: int) -> SX {
+    return SNode("Literal", l, c, [SInt(i)], [])
+}
+
+fn _strl(l: int, c: int, s: str) -> SX {
+    return SNode("Literal", l, c, [SStr(s)], [])
+}
+
+fn _flt(l: int, c: int, s: str) -> SX {
+    return SNode("Literal", l, c, [SFloat(s)], [])
+}
+
+fn _trit1(l: int, c: int) -> SX {
+    return SNode("TritLit", l, c, [SInt(1)], [])
+}
+
+fn _call(l: int, c: int, f: str, args: list[SX]) -> SX {
+    return SNode("Call", l, c, [_nm(l, c, f), SList(args)], [])
+}
+
+fn _bin(l: int, c: int, op: str, a: SX, b: SX) -> SX {
+    return SNode("Binary", l, c, [SStr(op), a, b], [])
+}
+
+fn _un(l: int, c: int, a: SX) -> SX {
+    return SNode("Unary", l, c, [SStr("-"), a], [])
+}
+
+fn _index(l: int, c: int, o: SX, i: SX) -> SX {
+    return SNode("Index", l, c, [o, i], [])
+}
+
+fn _let(l: int, c: int, name: str, v: SX) -> SX {
+    return SNode("Let", l, c, [SStr(name), v, SNil], [])
+}
+
+fn _assign(l: int, c: int, name: str, v: SX) -> SX {
+    return SNode("Assign", l, c, [SStr(name), v], [])
+}
+
+fn _block(l: int, c: int, stmts: list[SX]) -> SX {
+    return SNode("Block", l, c, [SList(stmts), SBool(false)], [])
+}
+
+fn _if(l: int, c: int, cond: SX, stmts: list[SX]) -> SX {
+    return SNode("If", l, c, [cond, _block(l, c, stmts), SNil], [])
+}
+
+fn _plist(l: int, c: int, items: list[SX]) -> SX {
+    return SNode("ListLit", l, c, [SList(items)], [])
+}
+
+fn _set_index(l: int, c: int, o: SX, i: SX, v: SX) -> SX {
+    return SNode("SetIndex", l, c, [o, i, v], [])
+}
+
+fn _ints(l: int, c: int, xs: list[int]) -> SX {
+    let items: list[SX] = []
+    for x in xs { push(items, _int(l, c, x)) }
+    return _plist(l, c, items)
+}
+
+fn _mul_all(l: int, c: int, items: list[SX]) -> SX {
+    if len(items) == 0 { return _int(l, c, 1) }
+    let e = items[0]
+    for i in 1..len(items) { e = _bin(l, c, "*", e, items[i]) }
+    return e
+}
+
+fn _index_chain(l: int, c: int, obj: SX, idxs: list[SX]) -> SX {
+    let e = obj
+    for i in idxs { e = _index(l, c, e, i) }
+    return e
+}
+
+fn _concat_str(l: int, c: int, parts: list[SX]) -> SX {
+    let e = parts[0]
+    for i in 1..len(parts) { e = _bin(l, c, "+", e, parts[i]) }
+    return e
+}
+
+fn _kd(x: SX) -> str {
+    return match x {
+        SNode(k, _, _, _, _) => k
+        _ => ""
+    }
+}
+
+fn _ln(x: SX) -> int {
+    return match x {
+        SNode(_, l, _, _, _) => l
+        _ => 0
+    }
+}
+
+fn _cl(x: SX) -> int {
+    return match x {
+        SNode(_, _, c, _, _) => c
+        _ => 0
+    }
+}
+
+# the name of a Name node, else "" (equations.py: `i.name if isinstance(i, P.Name) else None`)
+fn _name_of(x: SX) -> str {
+    return match x {
+        SNode(k, _, _, fs, _) => _if_name(k, fs)
+        _ => ""
+    }
+}
+
+fn _if_name(k: str, fs: list[SX]) -> str {
+    if k != "Name" { return "" }
+    return match fs[0] {
+        SStr(s) => s
+        _ => ""
+    }
+}
+
+# an int literal (equations.is_literal), and its value
+fn _is_int_lit(x: SX) -> logic {
+    return match x {
+        SNode(k, _, _, fs, _) => k == "Literal" && _is_sint(fs[0])
+        _ => false
+    }
+}
+
+fn _is_sint(x: SX) -> logic {
+    return match x {
+        SInt(_) => true
+        _ => false
+    }
+}
+
+fn _int_of(x: SX) -> int {
+    return match x {
+        SNode(_, _, _, fs, _) => _sint(fs[0])
+        _ => 0
+    }
+}
+
+fn _sint(x: SX) -> int {
+    return match x {
+        SInt(i) => i
+        _ => 0
+    }
+}
+
+# the names of the Name nodes in an AST (equations.walk_ast: parser nodes and lists; not into match arms)
+fn _ast_names(x: SX, out: list[str]) {
+    match x {
+        SNode(k, _, _, fs, ms) => {
+            if k == "Arm" { return () }
+            if k == "Name" { _add_new(out, _if_name(k, fs)) }
+            for f in fs { _ast_names(f, out) }
+            for (_, m) in ms { _ast_names(m, out) }
+        }
+        SList(xs) => {
+            for i in xs { _ast_names(i, out) }
+        }
+        _ => ()
+    }
+}
+
+# ------------------------------------------------------------------ tree walks (equations.py children, indices, ...)
+
+fn _ix_vars(it: Ix) -> list[str] {
+    return match it {
+        IVar(v) => [v]
+        IShift(v, _) => [v]
+        IPair(v, u) => [v, u]
+        _ => []
+    }
+}
+
+fn ref_vars(tr: Tree, n: int) -> list[str] {
+    let out: list[str] = []
+    for it in tr.idx[n] {
+        for v in _ix_vars(it) { push(out, v) }
+    }
+    return out
+}
+
+# the nodes of the tree in preorder (equations._walk)
+fn _preorder(tr: Tree, n: int) -> list[int] {
+    let out: list[int] = []
+    _pre_into(tr, n, out)
+    return out
+}
+
+fn _pre_into(tr: Tree, n: int, out: list[int]) {
+    push(out, n)
+    for k in tr.kids[n] { _pre_into(tr, k, out) }
+}
+
+# the index names a node uses
+fn indices(tr: Tree, n: int) -> list[str] {
+    let out: list[str] = []
+    for x in _preorder(tr, n) {
+        let k = tr.kind[x]
+        if k == K_REF {
+            for v in ref_vars(tr, x) { _add_new(out, v) }
+        } else if k == K_INDEXVAL {
+            _add_new(out, tr.name[x])
+        }
+    }
+    return out
+}
+
+# the tensor / variable names a node reads (for dependencies)
+fn names_read(tr: Tree, n: int) -> list[str] {
+    let out: list[str] = []
+    for x in _preorder(tr, n) {
+        let k = tr.kind[x]
+        if k == K_SCALARREF {
+            _add_new(out, tr.name[x])
+        } else if k == K_REF {
+            _add_new(out, tr.name[x])
+            for it in tr.idx[x] {
+                match it {
+                    IConst(a) => _ast_names(a, out)
+                    IShift(_, a) => _ast_names(a, out)
+                    _ => ()
+                }
+            }
+        } else if k == K_SCALAR {
+            _ast_names(tr.ast[x], out)
+        }
+    }
+    return out
+}
+
+# whether a node reads a tensor or an index; scalar_refs: whether a block tensor without indices counts
+fn has_tensor(tr: Tree, n: int, scalar_refs: logic) -> logic {
+    let k = tr.kind[n]
+    if k == K_REF | k == K_INDEXVAL | (scalar_refs & k == K_SCALARREF) { return true }
+    for x in tr.kids[n] {
+        if has_tensor(tr, x, scalar_refs) { return true }
+    }
+    return false
+}
+
+# an index-free node as a plain tern expression (a Fn keeps its own name: a tern call)
+fn to_tern(tr: Tree, n: int) -> Result[SX, (str, int, int)] {
+    let k = tr.kind[n]
+    let l = tr.line[n]
+    let c = tr.col[n]
+    if k == K_SCALAR { return Ok(tr.ast[n]) }
+    if k == K_SCALARREF { return Ok(_nm(l, c, tr.name[n])) }
+    if k == K_NEG { return Ok(_un(l, c, to_tern(tr, tr.kids[n][0])?)) }
+    if k == K_DIV {
+        let a = to_tern(tr, tr.kids[n][0])?
+        let b = to_tern(tr, tr.kids[n][1])?
+        return Ok(_bin(l, c, "/", a, b))
+    }
+    if k == K_POW {
+        let b = to_tern(tr, tr.kids[n][0])?
+        let e = b
+        for _ in 0..(tr.k[n] - 1) { e = _bin(l, c, "*", e, b) }
+        return Ok(e)
+    }
+    if k == K_PROD {
+        let fs = tr.kids[n]
+        let e = to_tern(tr, fs[0])?
+        for i in 1..len(fs) { e = _bin(l, c, "*", e, to_tern(tr, fs[i])?) }
+        return Ok(e)
+    }
+    if k == K_SUM {
+        let ts = tr.kids[n]
+        let sg = tr.signs[n]
+        let e = to_tern(tr, ts[0])?
+        if sg[0] <= 0 { e = _un(l, c, e) }
+        for i in 1..len(ts) {
+            let op = "-"
+            if sg[i] > 0 { op = "+" }
+            e = _bin(l, c, op, e, to_tern(tr, ts[i])?)
+        }
+        return Ok(e)
+    }
+    if k == K_FN {
+        let args: list[SX] = []
+        for a in tr.kids[n] { push(args, to_tern(tr, a)?) }
+        return Ok(SNode("Call", l, c, [_nm(l, c, tr.name[n]), SList(args)], []))
+    }
+    return Err(_err("internal: tensor reference in a scalar expression", l, c))
+}
+
+fn _copy_ix(xs: list[Ix]) -> list[Ix] {
+    let out: list[Ix] = []
+    for x in xs { push(out, x) }
+    return out
+}
+
+fn _copy_i(xs: list[int]) -> list[int] {
+    let out: list[int] = []
+    for x in xs { push(out, x) }
+    return out
+}
+
+# a copy of the tree with f applied bottom-up (f returns a replacement node; equations._map)
+fn _map(tr: Tree, n: int, f: fn(int) -> Result[int, (str, int, int)]) -> Result[int, (str, int, int)] {
+    let k = tr.kind[n]
+    let m = n
+    if k == K_SUM | k == K_PROD | k == K_DIV | k == K_NEG | k == K_POW | k == K_FN {
+        let kids: list[int] = []
+        for x in tr.kids[n] { push(kids, _map(tr, x, f)?) }
+        m = _node(tr, k, tr.line[n], tr.col[n], tr.name[n], SNil, kids, _copy_i(tr.signs[n]))
+        tr.k[m] = tr.k[n]
+    } else if k == K_REF {
+        m = _ref_node(tr, tr.line[n], tr.col[n], tr.name[n], _copy_ix(tr.idx[n]), tr.paren[n])
+    }
+    return f(m)
+}
+
+fn _has_concat(tr: Tree, n: int) -> logic {
+    for x in _preorder(tr, n) {
+        if tr.kind[x] == K_FN & tr.name[x] == "concat" { return true }
+    }
+    return false
+}
+
+fn _contains_quote(s: str) -> logic {
+    for i in 0..len(s) {
+        if s[i] == 39 { return true }
+    }
+    return false
+}
+
+# ------------------------------------------------------------------ resolving an equation
+
+# Symbols to constants, index names vs tern variables, indices as values, index-free subtrees to tern
+# expressions, left-hand shifts moved to the right; checks of the equation's indices (equations.resolve).
+fn resolve(st: State, e: int, symbols: map[str, int], scalars: list[str]) -> Result[(), (str, int, int)] {
+    let tr = st.tr
+    let eqs = st.eq
+    let name = eqs.name[e]
+    let el = eqs.line[e]
+    let ec = eqs.col[e]
+    let consts: list[(int, Ix)] = []
+    for (k, c) in eqs.consts[e] {
+        match c {
+            ISym(s, l, cc) => push(consts, (k, IConst(_int(l, cc, map_get_or(symbols, s, 0)))))
+            _ => push(consts, (k, c))
+        }
+    }
+    eqs.consts[e] = consts
+    let lvars: list[str] = []
+    for (v, _, _) in eqs.lhs[e] { push(lvars, v) }
+    let seen: list[str] = []
+    for v in lvars {
+        if -_has(seen, v) {
+            push(seen, v)
+            if _count(lvars, v) > 1 {
+                for (x, kind, _) in eqs.lhs[e] {
+                    if x == v & kind != "plain" & kind != "shift" {
+                        return Err(_err(format("{} is repeated on the left of the equation for {}: a diagonal index " +
+                                               "can't be pooled or normalized", v, name), el, ec))
+                    }
+                }
+                for (x, kind, _) in eqs.lhs[e] {
+                    if x == v & kind == "shift" {
+                        return Err(_err(format("{} is repeated on the left of the equation for {}: a diagonal index " +
+                                               "can't be offset", v, name), el, ec))
+                    }
+                }
+            }
+        }
+    }
+    let plain = _copy_s(lvars)
+    for x in _preorder(tr, eqs.rhs[e]) {
+        if tr.kind[x] == K_REF {
+            for it in tr.idx[x] {
+                match it {
+                    IVar(v) => _add_new(plain, v)
+                    IAddN(v, _, _, _, _) => _add_new(plain, v)
+                    IAddE(v, _, _) => _add_new(plain, v)
+                    _ => ()
+                }
+            }
+        }
+    }
+    fn fix(n: int) -> Result[int, (str, int, int)] {
+        let k = tr.kind[n]
+        let l = tr.line[n]
+        let c = tr.col[n]
+        if k == K_SCALAR {
+            let nm = _name_of(tr.ast[n])
+            if nm != "" & _has(plain, nm) { return Ok(_index_val(tr, l, c, nm)) }
+            if nm != "" & _has(scalars, nm) { return Ok(_scalar_ref(tr, l, c, nm)) }
+        }
+        if k == K_FN {
+            let any = false
+            for a in tr.kids[n] {
+                if has_tensor(tr, a, true) { any = true }
+            }
+            if -any { return Ok(_scalar_node(tr, l, c, to_tern(tr, n)?)) }
+        }
+        if k != K_REF { return Ok(n) }
+        let rname = tr.name[n]
+        let new: list[Ix] = []
+        for it in tr.idx[n] {
+            match it {
+                ISym(s, sl, sc) => {
+                    if -map_has(symbols, s) { return Err(_err("internal: unknown object " + s, sl, sc)) }
+                    push(new, IConst(_int(sl, sc, map_get_or(symbols, s, 0))))
+                }
+                IAddN(v, sign, o, ol, oc) => {
+                    if _has(plain, o) {
+                        if sign < 0 {
+                            return Err(_err(format("{} - {}: an index may be offset by another index only as {} + {}",
+                                                   v, o, v, o), l, c))
+                        }
+                        push(new, IPair(v, o))
+                    } else {
+                        if _contains_quote(o) { return Err(_err(format("index {} is not used anywhere else", o), l, c)) }
+                        let cn = _nm(ol, oc, o)
+                        if sign > 0 {
+                            push(new, IShift(v, cn))
+                        } else {
+                            push(new, IShift(v, _un(_ln(cn), _cl(cn), cn)))
+                        }
+                    }
+                }
+                IAddE(v, sign, x) => {
+                    if sign > 0 {
+                        push(new, IShift(v, x))
+                    } else {
+                        push(new, IShift(v, _un(_ln(x), _cl(x), x)))
+                    }
+                }
+                _ => push(new, it)
+            }
+        }
+        tr.idx[n] = new
+        # a repeated index is a diagonal (A[i, i]); not with offsets or windows on it
+        let special: list[str] = []
+        let plain_used: list[str] = []
+        for it in new {
+            match it {
+                IShift(v, _) => push(special, v)
+                IPair(v, u) => {
+                    push(special, v)
+                    push(special, u)
+                }
+                IVar(v) => push(plain_used, v)
+                _ => ()
+            }
+        }
+        let uniq: list[str] = []
+        for x in special { _add_new(uniq, x) }
+        if len(uniq) != len(special) | len(_inter(uniq, plain_used)) > 0 {
+            return Err(_err(rname + ": an index with an offset or a window appears twice in one tensor reference", l, c))
+        }
+        return Ok(n)
+    }
+    eqs.rhs[e] = _map(tr, eqs.rhs[e], fix)?
+    # an index offset on the left (X[i, t + 1] = ... X[j, t]) is the same index offset the other way on the right
+    for (v, kind, extra) in eqs.lhs[e] {
+        if kind == "shift" {
+            fn move(n: int) -> Result[int, (str, int, int)] {
+                let k = tr.kind[n]
+                if k == K_INDEXVAL & tr.name[n] == v {
+                    return Err(_err(v + " is offset on the left and used as a value on the right", tr.line[n], tr.col[n]))
+                }
+                if k != K_REF { return Ok(n) }
+                let out: list[Ix] = []
+                for it in tr.idx[n] {
+                    match it {
+                        IVar(x) => {
+                            if x == v {
+                                push(out, IShift(v, _un(_ln(extra), _cl(extra), extra)))
+                            } else {
+                                push(out, it)
+                            }
+                        }
+                        IShift(x, a) => {
+                            if x == v {
+                                push(out, IShift(v, _bin(_ln(extra), _cl(extra), "-", a, extra)))
+                            } else {
+                                push(out, it)
+                            }
+                        }
+                        IPair(x, u) => {
+                            if x == v | u == v {
+                                return Err(_err(v + " is offset on the left and paired with another index on the right",
+                                                tr.line[n], tr.col[n]))
+                            }
+                            push(out, it)
+                        }
+                        _ => push(out, it)
+                    }
+                }
+                tr.idx[n] = out
+                return Ok(n)
+            }
+            eqs.rhs[e] = _map(tr, eqs.rhs[e], move)?
+        }
+    }
+    let lhs: list[(str, str, SX)] = []
+    for (v, kind, extra) in eqs.lhs[e] {
+        if kind == "shift" {
+            push(lhs, (v, "plain", SNil))
+        } else {
+            push(lhs, (v, kind, extra))
+        }
+    }
+    eqs.lhs[e] = lhs
+    eqs.vars[e] = indices(tr, eqs.rhs[e])
+    for v in lvars {
+        if -_has(eqs.vars[e], v) & -_has_concat(tr, eqs.rhs[e]) & -map_has(eqs.sizes[e], v) {
+            return Err(_err(format("index {} on the left of the equation for {} does not appear on the right", v, name),
+                            el, ec))
+        }
+    }
+    let dots = 0
+    for (_, kind, _) in eqs.lhs[e] {
+        if kind == "dot" { dots = dots + 1 }
+    }
+    if dots > 1 { return Err(_err("at most one index on the left may be marked with '.' (the normalized index)", el, ec)) }
+    return Ok(())
+}
+
+# ------------------------------------------------------------------ the program: facts, rules, queries
+
+# The statements a block lowers to (equations.Program.lower): items as parsed, prefix `_tlN`, mode "forward" /
+# "backward", the block's position.
+fn lower(st: State, items: list[Item], prefix: str, mode: str, l: int, c: int) -> Result[list[SX], (str, int, int)] {
+    let tr = st.tr
+    let eqd = st.eq
+    let pk = [0]
+    fn hidden(what: str) -> str {
+        pk[0] = pk[0] + 1
+        return prefix + "_" + what + str(pk[0])
+    }
+    let symbols: map[str, int] = map_new()
+    for it in items {
+        match it {
+            TObjects(_, _, names) => {
+                for n in names {
+                    if -map_has(symbols, n) { map_set(symbols, n, len(symbols)) }
+                }
+            }
+            _ => ()
+        }
+    }
+    fn note_syms(idx: list[Ix]) {
+        for x in idx {
+            match x {
+                ISym(s, _, _) => {
+                    if -map_has(symbols, s) { map_set(symbols, s, len(symbols)) }
+                }
+                _ => ()
+            }
+        }
+    }
+    for it in items {
+        match it {
+            TFact(_, _, _, args) => note_syms(args)
+            TRule(_, _, _, args, body) => {
+                note_syms(args)
+                for (_, a) in body { note_syms(tr.idx[a]) }
+            }
+            TQRef(_, _, r) => note_syms(tr.idx[r])
+            TEq(e) => {
+                let cs: list[Ix] = []
+                for (_, x) in eqd.consts[e] {
+                    match x {
+                        ISym(_, _, _) => push(cs, x)
+                        _ => ()
+                    }
+                }
+                note_syms(cs)
+                for x in _preorder(tr, eqd.rhs[e]) {
+                    if tr.kind[x] == K_REF { note_syms(tr.idx[x]) }
+                }
+            }
+            _ => ()
+        }
+    }
+    let size = len(symbols)
+    for it in items {
+        match it {
+            TFact(fl, fc, _, args) => {
+                for a in args {
+                    match a {
+                        IVar(v) => {
+                            return Err(_err(format("a fact holds objects (Capitalized names) or ints, not the index " +
+                                                   "{}: write a rule with :- for a general statement", v), fl, fc))
+                        }
+                        IConst(x) => {
+                            if _is_int_lit(x) {
+                                if _int_of(x) + 1 > size { size = _int_of(x) + 1 }
+                            }
+                        }
+                        _ => ()
+                    }
+                }
+            }
+            _ => ()
+        }
+    }
+    let pre: list[SX] = []
+    for (n, i) in map_items(symbols) { push(pre, _let(l, c, n, _int(l, c, i))) }
+    let arity: map[str, int] = map_new()
+    fn check_arity(nm: str, k: int, wl: int, wc: int) -> Result[(), (str, int, int)] {
+        if -map_has(arity, nm) { map_set(arity, nm, k) }
+        let a = map_get_or(arity, nm, 0)
+        if a != k { return Err(_err(format("{} has {} arguments elsewhere, {} here", nm, a, k), wl, wc)) }
+        return Ok(())
+    }
+    let facts: map[str, list[(int, int, list[Ix])]] = map_new()
+    let rules: map[str, list[(int, int, list[Ix], list[(logic, int)])]] = map_new()
+    let eqs: list[int] = []
+    let queries: list[Item] = []
+    let grads: list[(int, int, str, list[str])] = []
+    let sparse: map[str, list[SX]] = map_new()
+    let negdeps: list[(str, str, str, int, int)] = []
+    let sparse_w: map[str, str] = map_new()
+    for it in items {
+        match it {
+            TFact(fl, fc, nm, args) => {
+                check_arity(nm, len(args), fl, fc)?
+                if -map_has(facts, nm) {
+                    let fs: list[(int, int, list[Ix])] = []
+                    map_set(facts, nm, fs)
+                }
+                match map_get(facts, nm) {
+                    Some(fs) => push(fs, (fl, fc, args))
+                    None => ()
+                }
+            }
+            TRule(rl, rc, nm, args, body) => {
+                check_arity(nm, len(args), rl, rc)?
+                for (_, a) in body { check_arity(tr.name[a], len(tr.idx[a]), tr.line[a], tr.col[a])? }
+                if -map_has(rules, nm) {
+                    let rs: list[(int, int, list[Ix], list[(logic, int)])] = []
+                    map_set(rules, nm, rs)
+                }
+                match map_get(rules, nm) {
+                    Some(rs) => push(rs, (rl, rc, args, body))
+                    None => ()
+                }
+            }
+            TEq(e) => push(eqs, e)
+            TQName(_, _, _) => push(queries, it)
+            TQRef(_, _, _) => push(queries, it)
+            TGrad(gl, gc, loss, wrt) => push(grads, (gl, gc, loss, wrt))
+            TSparse(sl, sc, nm, sizes, value, weights) => {
+                map_set(sparse, nm, sizes)
+                if _kd(value) != "" { push(pre, _let(sl, sc, nm, value)) }
+                if _kd(weights) != "" {   # a variable is used as it is (gradients reach it), else a new let
+                    let wname = _name_of(weights)
+                    if wname == "" {
+                        wname = hidden("w_" + nm + "_")
+                        push(pre, _let(sl, sc, wname, weights))
+                    }
+                    map_set(sparse_w, nm, wname)
+                }
+            }
+            _ => ()
+        }
+    }
+    if (len(facts) > 0 | len(rules) > 0) & size == 0 { size = 1 }
+    fn sym_const(x: Ix) -> SX {
+        return match x {
+            ISym(s, sl, sc) => _int(sl, sc, map_get_or(symbols, s, 0))
+            IConst(a) => a
+            IVar(v) => SStr(v)
+            IAddN(v, _, _, _, _) => SStr(v)
+            IAddE(v, _, _) => SStr(v)
+            IShift(v, _) => SStr(v)
+            IPair(v, _) => SStr(v)
+        }
+    }
+    fn arg_vars(k: int) -> list[str] {
+        let out: list[str] = []
+        for i in 0..k { push(out, "a'" + str(i)) }
+        return out
+    }
+    fn var_items(vs: list[str]) -> list[Ix] {
+        let out: list[Ix] = []
+        for v in vs { push(out, IVar(v)) }
+        return out
+    }
+    # facts: a 0 / 1 trit tensor over the objects; with rules for the same relation it is one more equation
+    for (nm, fs) in map_items(facts) {
+        let k = map_get_or(arity, nm, 0)
+        let tname = nm
+        if map_has(rules, nm) { tname = hidden("facts_" + nm + "_") }
+        let dims: list[SX] = []
+        let one = _int(l, c, size)
+        for _ in 0..k { push(dims, one) }
+        push(pre, _let(l, c, tname, _call(l, c, "zeros", [_strl(l, c, "trit"), _plist(l, c, dims)])))
+        for (fl, fc, args) in fs {
+            let idxs: list[SX] = []
+            for a in args { push(idxs, sym_const(a)) }
+            let last = idxs[len(idxs) - 1]
+            let chain = _index_chain(fl, fc, _nm(fl, fc, tname), idxs[0..len(idxs) - 1])
+            push(pre, _set_index(fl, fc, chain, last, _trit1(fl, fc)))
+        }
+        if map_has(rules, nm) {
+            let av = arg_vars(k)
+            push(eqs, _eq_new(eqd, (l, c), nm, _plain(av), "max", _ref_node(tr, l, c, tname, var_items(av), false),
+                              _no_sizes(), _no_consts()))
+        }
+    }
+    # rules: each is a hidden tensor step(body), combined into the head relation with max (or)
+    for (nm, rs) in map_items(rules) {
+        let k = map_get_or(arity, nm, 0)
+        for (rl, rc, args, body) in rs {
+            let head_vars: list[str] = []
+            let extra: list[int] = []
+            for i in 0..len(args) {
+                let a = args[i]
+                match a {
+                    IVar(v) => push(head_vars, v)
+                    ISym(_, _, _) => {
+                        let v = "h'" + str(i)
+                        let one = hidden("one")
+                        let cx = sym_const(a)
+                        let zs = _call(l, c, "zeros", [_strl(l, c, "trit"), _plist(l, c, [_int(l, c, size)])])
+                        push(pre, _let(l, c, one, zs))
+                        push(pre, _set_index(l, c, _nm(l, c, one), cx, _trit1(l, c)))
+                        push(head_vars, v)
+                        push(extra, _ref_node(tr, rl, rc, one, [IVar(v)], false))
+                    }
+                    IConst(_) => {
+                        let v = "h'" + str(i)
+                        let one = hidden("one")
+                        let cx = sym_const(a)
+                        let zs = _call(l, c, "zeros", [_strl(l, c, "trit"), _plist(l, c, [_int(l, c, size)])])
+                        push(pre, _let(l, c, one, zs))
+                        push(pre, _set_index(l, c, _nm(l, c, one), cx, _trit1(l, c)))
+                        push(head_vars, v)
+                        push(extra, _ref_node(tr, rl, rc, one, [IVar(v)], false))
+                    }
+                    _ => { return Err(_err(nm + ": a rule's head takes index names and objects", rl, rc)) }
+                }
+            }
+            let pos_vars: list[str] = []
+            for (ng, a) in body {
+                if -ng {
+                    for x in tr.idx[a] {
+                        match x {
+                            IVar(v) => _add_new(pos_vars, v)
+                            _ => ()
+                        }
+                    }
+                }
+            }
+            let factors = _copy_i(extra)
+            for (ng, a) in body {
+                if ng {
+                    for x in tr.idx[a] {
+                        match x {
+                            IVar(v) => {
+                                if -_has(pos_vars, v) {
+                                    return Err(_err(v + " in a negated atom must appear in a positive atom of the rule",
+                                                    tr.line[a], tr.col[a]))
+                                }
+                            }
+                            _ => ()
+                        }
+                    }
+                    let al = tr.line[a]
+                    let ac = tr.col[a]
+                    let one = _scalar_node(tr, al, ac, _int(al, ac, 1))
+                    let stp = _node(tr, K_FN, al, ac, "step", SNil, [a], [])
+                    push(factors, _node(tr, K_SUM, al, ac, "", SNil, [one, stp], [1, -1]))
+                } else {
+                    push(factors, a)
+                }
+            }
+            let bnode = 0
+            if len(factors) == 1 {
+                bnode = factors[0]
+            } else {
+                bnode = _node(tr, K_PROD, rl, rc, "", SNil, factors, [])
+            }
+            let rt = hidden(nm + "_r")
+            for (ng, a) in body {
+                if ng { push(negdeps, (rt, tr.name[a], nm, tr.line[a], tr.col[a])) }
+            }
+            let stepped = _node(tr, K_FN, rl, rc, "step", SNil, [bnode], [])
+            push(eqs, _eq_new(eqd, (rl, rc), rt, _plain(head_vars), "sum", stepped,
+                              _no_sizes(), _no_consts()))
+            let av = arg_vars(k)
+            push(eqs, _eq_new(eqd, (rl, rc), nm, _plain(av), "max", _ref_node(tr, rl, rc, rt, var_items(av), false),
+                              _no_sizes(), _no_consts()))
+        }
+    }
+    # queries become hidden equations (their answers are printed after the block's work)
+    let qplans: list[(int, int, str, str, int, list[str])] = []
+    for q in queries {
+        match q {
+            TQName(ql, qc, nm) => push(qplans, (ql, qc, "value", nm, -1, []))
+            TQRef(ql, qc, r) => {
+                let vs: list[str] = []
+                for x in tr.idx[r] {
+                    match x {
+                        IVar(v) => _add_new(vs, v)
+                        _ => ()
+                    }
+                }
+                if len(vs) == 0 {
+                    push(qplans, (ql, qc, "ground", "", r, vs))
+                } else {
+                    let qt = hidden("q")
+                    let rn = _ref_node(tr, ql, qc, tr.name[r], _copy_ix(tr.idx[r]), tr.paren[r])
+                    push(eqs, _eq_new(eqd, (ql, qc), qt, _plain(vs), "sum", rn, _no_sizes(), _no_consts()))
+                    let kind = "tensor"
+                    if tr.paren[r] { kind = "relation" }
+                    push(qplans, (ql, qc, kind, qt, r, vs))
+                }
+            }
+            _ => ()
+        }
+    }
+    let scalars: list[str] = []
+    for e in eqs {
+        if len(eqd.lhs[e]) == 0 & len(eqd.consts[e]) == 0 { _add_new(scalars, eqd.name[e]) }
+    }
+    for e in eqs { resolve(st, e, symbols, scalars)? }
+    let names = map_keys(symbols)
+    let w = _lowering(st, eqs, prefix, sparse)
+    w.need_hist[0] = len(grads) > 0
+    for x in negdeps { push(w.negdeps, x) }
+    for (k, v) in map_items(sparse_w) { map_set(w.sparse_w, k, v) }
+    if mode == "backward" {
+        let roots: list[str] = []
+        for (_, _, kind, rname, r, _) in qplans {
+            if kind != "ground" {
+                _add_new(roots, rname)
+            } else {
+                _add_new(roots, tr.name[r])
+            }
+        }
+        let keep: list[str] = []
+        for (_, _, loss, wrt) in grads {
+            _add_new(roots, loss)
+            _add_new(keep, loss)
+            for x in wrt { _add_new(keep, x) }
+        }
+        _backward(w, roots, keep)?
+    }
+    let stmts = concat(pre, _program(w, l, c)?)
+    w.out[0] = stmts
+    for g in grads { _gradient(w, g)? }
+    for qp in qplans {
+        w.out[0] = stmts
+        _answer(w, qp, names, stmts)?
+    }
+    return Ok(stmts)
+}
+
+fn _answer(w: Lw, qp: (int, int, str, str, int, list[str]), names: list[str],
+           out: list[SX]) -> Result[(), (str, int, int)] {
+    let tr = w.st.tr
+    let (l, c, kind, rname, r, vs) = qp
+    if kind == "value" | kind == "tensor" {
+        push(out, _call(l, c, "print", [_nm(l, c, rname)]))
+        return Ok(())
+    }
+    if kind == "ground" {
+        let idxs: list[SX] = []
+        for x in tr.idx[r] {
+            match x {
+                ISym(s, sl, sc) => push(idxs, _int(sl, sc, _at(names, s)))
+                IConst(a) => push(idxs, a)
+                _ => { return Err(_err("a query's arguments are index names and objects", l, c)) }
+            }
+        }
+        let m = _tmp(w, l, c, _call(l, c, "step", [_nm(l, c, tr.name[r])]))
+        push(out, _call(l, c, "print", [_bin(l, c, "==", _index_chain(l, c, m, idxs), _trit1(l, c))]))
+        return Ok(())
+    }
+    # a relation query with variables: the tuples of objects for which it holds, as a set
+    let m = _tmp(w, l, c, _call(l, c, "step", [_nm(l, c, rname)]))
+    let lits: list[SX] = []
+    for s in names { push(lits, _strl(l, c, s)) }
+    let nv = SNil
+    if len(names) > 0 {
+        nv = _tmp(w, l, c, _plist(l, c, lits))
+    } else {
+        nv = _tmp(w, l, c, _call(l, c, "split", [_strl(l, c, ""), _strl(l, c, ",")]))
+    }
+    let acc = _fresh(w, "s")
+    let cnt = _fresh(w, "n")
+    push(out, _let(l, c, acc, _strl(l, c, "")))
+    push(out, _let(l, c, cnt, _int(l, c, 0)))
+    let loopv: list[str] = []
+    for _ in vs { push(loopv, _fresh(w, "v")) }
+    let labels: list[SX] = []
+    let body: list[SX] = []
+    for v in loopv {
+        let lbl = _fresh(w, "w")
+        push(body, _let(l, c, lbl, _call(l, c, "str", [_nm(l, c, v)])))
+        push(body, _if(l, c, _bin(l, c, "<", _nm(l, c, v), _call(l, c, "len", [nv])),
+                       [_assign(l, c, lbl, _index(l, c, nv, _nm(l, c, v)))]))
+        push(labels, _nm(l, c, lbl))
+    }
+    let item = labels[0]
+    if len(labels) != 1 {
+        let parts: list[SX] = [_strl(l, c, "(")]
+        for i in 0..len(labels) {
+            if i > 0 { push(parts, _strl(l, c, ", ")) }
+            push(parts, labels[i])
+        }
+        push(parts, _strl(l, c, ")"))
+        item = _concat_str(l, c, parts)
+    }
+    push(body, _if(l, c, _bin(l, c, ">", _nm(l, c, cnt), _int(l, c, 0)),
+                   [_assign(l, c, acc, _bin(l, c, "+", _nm(l, c, acc), _strl(l, c, ", ")))]))
+    push(body, _assign(l, c, acc, _bin(l, c, "+", _nm(l, c, acc), item)))
+    push(body, _assign(l, c, cnt, _bin(l, c, "+", _nm(l, c, cnt), _int(l, c, 1))))
+    let vnames: list[SX] = []
+    for v in loopv { push(vnames, _nm(l, c, v)) }
+    let inner: list[SX] = [_if(l, c, _bin(l, c, "==", _index_chain(l, c, m, vnames), _trit1(l, c)), body)]
+    let d = len(loopv) - 1
+    while d >= 0 {
+        let hi = _index(l, c, _call(l, c, "shape", [m]), _int(l, c, d))
+        inner = [SNode("For", l, c, [SStr(loopv[d]), _int(l, c, 0), hi, _block(l, c, inner)], [])]
+        d = d - 1
+    }
+    for s in inner { push(out, s) }
+    push(out, _call(l, c, "print", [_concat_str(l, c, [_strl(l, c, "{"), _nm(l, c, acc), _strl(l, c, "}")])]))
+    return Ok(())
+}
+
+# ------------------------------------------------------------------ lowering to statements
+
+# An operation recorded on the tape, for gradients (equations.py's (kind, out, ins, params, pos)): perm
+# (transpose), n1 (reshape / select: src_rank; shift / unfold: axis; diag / embed: a), n2 (diag / embed: b), s (bin:
+# op; reduce: agg; call: f), stop (reduce), x1 (bin: a; shift / select / slice1: k; mask: m), x2 (bin: b), extra
+# (call), comp / hist / avail (fixpoint). ins: the input names ("" for none).
+type Op = {
+    kind: str,
+    out: str,
+    ins: list[str],
+    line: int,
+    col: int,
+    perm: list[int],
+    n1: int,
+    n2: int,
+    s: str,
+    stop: logic,
+    x1: SX,
+    x2: SX,
+    extra: list[SX],
+    comp: list[str],
+    hist: map[str, str],
+    avail: list[str],
+}
+
+# A lowered value: a tern expression (usually a temporary's Name) and the index names of its axes; order == []
+# with scalar false is a [1]-shaped tensor; rank -1: no value (equations.py's None).
+type Val = { ast: SX, order: list[str], scalar: logic, rank: int }
+
+# The lowering's state (equations.Lowering): the fields Python reassigns are one-element lists.
+type Lw = {
+    st: State,
+    prefix: str,
+    k: list[int],
+    out: list[list[SX]],
+    tape: list[list[Op]],
+    taping: list[logic],
+    ranks: map[str, int],
+    gval: list[map[str, (str, str)]],
+    rename: list[map[str, str]],
+    cycle: list[list[str]],
+    sparse: map[str, list[SX]],
+    sparse_w: map[str, str],
+    negdeps: list[(str, str, str, int, int)],
+    need_hist: list[logic],
+    final_adj: list[map[str, str]],
+    groups: map[str, list[int]],
+    block_names: list[str],
+    eqs: list[list[int]],
+    demand: list[list[str]],
+    has_demand: list[logic],
+    parent: list[map[int, int]],
+    where: list[map[str, int]],
+    lvars: list[list[str]],
+}
+
+fn _lowering(st: State, eqs: list[int], prefix: str, sparse: map[str, list[SX]]) -> Lw {
+    let out: list[SX] = []
+    let tape: list[Op] = []
+    let ranks: map[str, int] = map_new()
+    let gval: map[str, (str, str)] = map_new()
+    let rename: map[str, str] = map_new()
+    let cyc: list[str] = []
+    let sw: map[str, str] = map_new()
+    let nd: list[(str, str, str, int, int)] = []
+    let fa: map[str, str] = map_new()
+    let groups: map[str, list[int]] = map_new()
+    let bn: list[str] = []
+    let dem: list[str] = []
+    let par: map[int, int] = map_new()
+    let wh: map[str, int] = map_new()
+    let lv: list[str] = []
+    return Lw { st: st, prefix: prefix, k: [0], out: [out], tape: [tape], taping: [false], ranks: ranks, gval: [gval],
+                rename: [rename], cycle: [cyc], sparse: sparse, sparse_w: sw, negdeps: nd, need_hist: [false],
+                final_adj: [fa], groups: groups, block_names: bn, eqs: [eqs], demand: [dem], has_demand: [false],
+                parent: [par], where: [wh], lvars: [lv] }
+}
+
+fn _op(kind: str, ins: list[SX]) -> Op {
+    let names: list[str] = []
+    for x in ins { push(names, _name_of(x)) }
+    let none: list[int] = []
+    let ex: list[SX] = []
+    let comp: list[str] = []
+    let hist: map[str, str] = map_new()
+    let av: list[str] = []
+    return Op { kind: kind, out: "", ins: names, line: 0, col: 0, perm: none, n1: 0, n2: 0, s: "", stop: false,
+                x1: SNil, x2: SNil, extra: ex, comp: comp, hist: hist, avail: av }
+}
+
+let _NOVAL: list[str] = []
+
+fn _val(ast: SX, order: list[str], scalar: logic, rank: int) -> Val {
+    return Val { ast: ast, order: _copy_s(order), scalar: scalar, rank: rank }
+}
+
+fn _none() -> Val {
+    return Val { ast: SNil, order: _NOVAL, scalar: false, rank: -1 }
+}
+
+fn _is_none(v: Val) -> logic {
+    return v.rank < 0
+}
+
+# the name holding tensor x now (a recomputed fixpoint iteration renames the cycle's tensors)
+fn _cur(w: Lw, x: str) -> str {
+    return map_get_or(w.rename[0], x, x)
+}
+
+fn _fresh(w: Lw, what: str) -> str {
+    w.k[0] = w.k[0] + 1
+    return w.prefix + "_" + what + str(w.k[0])
+}
+
+fn _tmp(w: Lw, l: int, c: int, value: SX) -> SX {
+    let n = _fresh(w, "")
+    push(w.out[0], _let(l, c, n, value))
+    return _nm(l, c, n)
+}
+
+# a new temporary holding value (a tensor with axes order, of rank rank), recorded on the tape
+fn _emit(w: Lw, l: int, c: int, value: SX, order: list[str], rank: int, op: Op) -> Val {
+    let t = _tmp(w, l, c, value)
+    let tn = _name_of(t)
+    map_set(w.ranks, tn, rank)
+    if w.taping[0] & op.kind != "" {
+        push(w.tape[0], Op { out: tn, line: l, col: c, ..op })
+    }
+    return _val(t, order, false, rank)
+}
+
+fn _rank_default(w: Lw, x: str, r: int) {
+    if -map_has(w.ranks, x) { map_set(w.ranks, x, r) }
+}
+
+# the length of axis i of value v
+fn _size(l: int, c: int, v: Val, i: int) -> SX {
+    return _index(l, c, _call(l, c, "shape", [v.ast]), _int(l, c, i))
+}
+
+fn _permute(w: Lw, l: int, c: int, v: Val, order: list[str]) -> Val {
+    if _same(order, v.order) | len(order) <= 1 { return _val(v.ast, order, v.scalar, v.rank) }
+    let perm: list[int] = []
+    for x in order { push(perm, _at(v.order, x)) }
+    let op = Op { perm: perm, .._op("transpose", [v.ast]) }
+    return _emit(w, l, c, _call(l, c, "transpose", [v.ast, _ints(l, c, perm)]), order, v.rank, op)
+}
+
+fn _reshape(w: Lw, l: int, c: int, v: Val, dims: list[SX], order: list[str]) -> Val {
+    let op = Op { n1: v.rank, .._op("reshape", [v.ast]) }
+    return _emit(w, l, c, _call(l, c, "reshape", [v.ast, _plist(l, c, dims)]), order, len(dims), op)
+}
+
+fn _widen(w: Lw, l: int, c: int, v: Val) -> Val {
+    if v.scalar { return v }
+    return _emit(w, l, c, _call(l, c, "widen", [v.ast]), v.order, v.rank, _op("widen", [v.ast]))
+}
+
+# a op b elementwise (+ - * / max min): tensors (broadcast) or scalars
+fn _binop(w: Lw, l: int, c: int, op: str, a: Val, b: Val, order: list[str]) -> Val {
+    let rank = a.rank
+    if b.rank > rank { rank = b.rank }
+    let expr = SNil
+    if op == "max" | op == "min" {
+        expr = _call(l, c, op, [a.ast, b.ast])
+    } else {
+        expr = _bin(l, c, op, a.ast, b.ast)
+    }
+    if a.scalar & b.scalar { return _val(_tmp(w, l, c, expr), _NOVAL, true, 0) }
+    let ia = a.ast
+    if a.scalar { ia = SNil }
+    let ib = b.ast
+    if b.scalar { ib = SNil }
+    let o = Op { s: op, x1: a.ast, x2: b.ast, .._op("bin", [ia, ib]) }
+    return _emit(w, l, c, expr, order, rank, o)
+}
+
+fn _reduce_fn(agg: str) -> str {
+    if agg == "max" { return "tmax" }
+    if agg == "min" { return "tmin" }
+    if agg == "avg" { return "tmean" }
+    return "tsum"
+}
+
+# v aggregated over the axes drop (agg: sum / max / min / avg)
+fn _reduce(w: Lw, l: int, c: int, v: Val, drop0: list[str], agg: str, stop: logic) -> Val {
+    let drop = _inter(v.order, drop0)
+    if len(drop) == 0 { return v }
+    let keep = _minus(v.order, drop)
+    let wv = _permute(w, l, c, v, concat(keep, drop))
+    let dims: list[SX] = []
+    for i in 0..len(keep) { push(dims, _size(l, c, wv, i)) }
+    if len(dims) == 0 { push(dims, _int(l, c, 1)) }
+    let ds: list[SX] = []
+    for i in 0..len(drop) { push(ds, _size(l, c, wv, len(keep) + i)) }
+    push(dims, _mul_all(l, c, ds))
+    let flat = _reshape(w, l, c, wv, dims, concat(keep, ["'flat"]))
+    let r = len(keep)
+    if r < 1 { r = 1 }
+    let op = Op { s: agg, stop: stop, .._op("reduce", [flat.ast]) }
+    return _emit(w, l, c, _call(l, c, _reduce_fn(agg), [flat.ast]), keep, r, op)
+}
+
+# v broadcastable against the union of indices: axes in union order, size 1 where v lacks one
+fn _align(w: Lw, l: int, c: int, v: Val, union: list[str]) -> Val {
+    if v.scalar | len(union) == 0 { return v }
+    let mine = _inter(union, v.order)
+    let wv = _permute(w, l, c, v, mine)
+    if len(mine) == len(union) & wv.rank == len(union) { return _val(wv.ast, union, false, wv.rank) }
+    let dims: list[SX] = []
+    for x in union {
+        if _has(mine, x) {
+            push(dims, _size(l, c, wv, _at(mine, x)))
+        } else {
+            push(dims, _int(l, c, 1))
+        }
+    }
+    return _reshape(w, l, c, wv, dims, union)
+}
+
+fn _union_vals(vals: list[Val]) -> list[str] {
+    let out: list[str] = []
+    for v in vals {
+        for x in v.order { _add_new(out, x) }
+    }
+    return out
+}
+
+fn _at_i(xs: list[int], x: int) -> int {
+    let i = 0
+    while i < len(xs) {
+        if xs[i] == x { return i }
+        i = i + 1
+    }
+    return -1
+}
+
+# xs[:k] / xs[k:] as Python slices them (clamped)
+fn _take(xs: list[SX], k: int) -> list[SX] {
+    let out: list[SX] = []
+    for i in 0..len(xs) {
+        if i < k { push(out, xs[i]) }
+    }
+    return out
+}
+
+fn _drop(xs: list[SX], k: int) -> list[SX] {
+    let out: list[SX] = []
+    for i in 0..len(xs) {
+        if i >= k { push(out, xs[i]) }
+    }
+    return out
+}
+
+fn _take_s(xs: list[str], k: int) -> list[str] {
+    let out: list[str] = []
+    for i in 0..len(xs) {
+        if i < k { push(out, xs[i]) }
+    }
+    return out
+}
+
+fn _drop_s(xs: list[str], k: int) -> list[str] {
+    let out: list[str] = []
+    for i in 0..len(xs) {
+        if i >= k { push(out, xs[i]) }
+    }
+    return out
+}
+
+fn _ix_head(it: Ix) -> str {
+    return match it {
+        IVar(v) => v
+        IShift(v, _) => v
+        IPair(v, _) => v
+        _ => ""
+    }
+}
+
+# a block tensor that has no value yet
+fn _absent(w: Lw, nm: str, avail: list[str]) -> logic {
+    return _has(w.block_names, nm) & -_has(avail, nm)
+}
+
+fn _absent_any(w: Lw, names: list[str], avail: list[str]) -> logic {
+    for x in names {
+        if _absent(w, x, avail) { return true }
+    }
+    return false
+}
+
+fn _lhs_vars(w: Lw, e: int) -> list[str] {
+    let out: list[str] = []
+    for (v, _, _) in w.st.eq.lhs[e] { push(out, v) }
+    return out
+}
+
+# -- projection points
+
+# For each index of e's right side that is not on the left, the node where it is aggregated (-1: the root).
+fn _plan(w: Lw, e: int) {
+    let tr = w.st.tr
+    let rhs = w.st.eq.rhs[e]
+    let parent: map[int, int] = map_new()
+    let pre = _preorder(tr, rhs)
+    for n in pre {
+        for x in tr.kids[n] { map_set(parent, x, n) }
+    }
+    let occ: map[str, list[int]] = map_new()
+    for n in pre {
+        let vs: list[str] = []
+        if tr.kind[n] == K_REF {
+            vs = ref_vars(tr, n)
+        } else if tr.kind[n] == K_INDEXVAL {
+            vs = [tr.name[n]]
+        }
+        for v in vs {
+            if -map_has(occ, v) {
+                let ns: list[int] = []
+                map_set(occ, v, ns)
+            }
+            match map_get(occ, v) {
+                Some(ns) => push(ns, n)
+                None => ()
+            }
+        }
+    }
+    fn path(n: int) -> list[int] {
+        let out = [n]
+        let x = n
+        while map_has(parent, x) {
+            x = map_get_or(parent, x, -1)
+            push(out, x)
+        }
+        let rev: list[int] = []
+        let i = len(out) - 1
+        while i >= 0 {
+            push(rev, out[i])
+            i = i - 1
+        }
+        return rev
+    }
+    let lvars = _lhs_vars(w, e)
+    let where: map[str, int] = map_new()
+    for (v, nodes) in map_items(occ) {
+        if -_has(lvars, v) {
+            let paths: list[list[int]] = []
+            for n in nodes { push(paths, path(n)) }
+            let depth = len(paths[0])
+            for p in paths {
+                if len(p) < depth { depth = len(p) }
+            }
+            let lca = -1
+            let i = 0
+            let going = true
+            while going & i < depth {
+                let x = paths[0][i]
+                let all = true
+                for p in paths {
+                    if p[i] != x { all = false }
+                }
+                if all {
+                    lca = x
+                    i = i + 1
+                } else {
+                    going = false
+                }
+            }
+            let node = lca
+            while node != -1 && tr.kind[node] != K_PROD && tr.kind[node] != K_FN {
+                node = map_get_or(parent, node, -1)
+            }
+            map_set(where, v, node)
+        }
+    }
+    w.parent[0] = parent
+    w.where[0] = where
+    w.lvars[0] = lvars
+}
+
+# whether node (a projection point) lies in the subtree of n
+fn _within(w: Lw, node: int, n: int) -> logic {
+    let x = node
+    while x != -1 {
+        if x == n { return true }
+        x = map_get_or(w.parent[0], x, -1)
+    }
+    return false
+}
+
+# the indices aggregated at node n
+fn _here(w: Lw, n: int) -> list[str] {
+    let out: list[str] = []
+    for (v, x) in map_items(w.where[0]) {
+        if x == n { push(out, v) }
+    }
+    return out
+}
+
+# the indices that survive node n (used above it)
+fn _keeps(w: Lw, n: int) -> list[str] {
+    let out: list[str] = []
+    for v in indices(w.st.tr, n) {
+        if _has(w.lvars[0], v) | -_within(w, map_get_or(w.where[0], v, -1), n) { push(out, v) }
+    }
+    return out
+}
+
+fn _hidden_t(w: Lw, g: str) -> str {
+    return w.prefix + "_" + replace(g, "'", "") + "_t"
+}
+
+# the group value of g: ("", "") when it has none (or is a plain scalar)
+fn _gv(w: Lw, g: str) -> (str, str) {
+    return map_get_or(w.gval[0], g, ("", ""))
+}
+
+# -- nodes
+
+# Node n lowered (its indices aggregated at or below it are gone from the result); no value (_none) if it reads
+# a tensor without a value yet (avail: the block's tensors that have one).
+fn _lower(w: Lw, n: int, avail: list[str], e: int) -> Result[Val, (str, int, int)] {
+    let tr = w.st.tr
+    let k = tr.kind[n]
+    let l = tr.line[n]
+    let c = tr.col[n]
+    if k == K_SCALAR {
+        if _absent_any(w, names_read(tr, n), avail) { return Ok(_none()) }
+        return Ok(_val(tr.ast[n], _NOVAL, true, 0))
+    }
+    if k == K_INDEXVAL {
+        let d = _domain(w, e, tr.name[n], l, c, avail, "", true)?
+        return Ok(_emit(w, l, c, _call(l, c, "trange", [d]), [tr.name[n]], 1, _op("const", [])))
+    }
+    if k == K_SCALARREF {
+        let nm = tr.name[n]
+        if _absent(w, nm, avail) { return Ok(_none()) }
+        let gv = _gv(w, nm)
+        if gv.0 != "elem" { return Ok(_val(_nm(l, c, nm), _NOVAL, true, 0)) }   # (a plain scalar: no tensor behind it)
+        let h = _cur(w, _hidden_t(w, nm))
+        _rank_default(w, h, 1)
+        return Ok(_val(_nm(l, c, h), _NOVAL, false, 1))
+    }
+    if k == K_REF {
+        if map_has(w.sparse, tr.name[n]) { return _product(w, n, [n], avail, e) }
+        return _ref(w, n, avail, e)
+    }
+    if k == K_NEG {
+        let v = _lower(w, tr.kids[n][0], avail, e)?
+        if _is_none(v) { return Ok(v) }
+        if v.scalar { return Ok(_val(_un(l, c, v.ast), _NOVAL, true, 0)) }
+        return Ok(_emit(w, l, c, _un(l, c, v.ast), v.order, v.rank, _op("neg", [v.ast])))
+    }
+    if k == K_POW {
+        let v0 = _lower(w, tr.kids[n][0], avail, e)?
+        if _is_none(v0) { return Ok(v0) }
+        let v = _widen(w, l, c, v0)
+        let acc = v
+        for _ in 0..(tr.k[n] - 1) { acc = _binop(w, l, c, "*", acc, v, v.order) }
+        return Ok(acc)
+    }
+    if k == K_SUM {
+        let signs: list[int] = []
+        let vals: list[Val] = []
+        let ts = tr.kids[n]
+        for i in 0..len(ts) {
+            let v = _lower(w, ts[i], avail, e)?
+            if -_is_none(v) {
+                push(signs, tr.signs[n][i])
+                push(vals, _widen(w, l, c, v))
+            }
+        }
+        if len(vals) == 0 { return Ok(_none()) }
+        let union = _union_vals(vals)
+        # tensors first: a scalar joins a tensor (a stable sort)
+        let ss: list[int] = []
+        let vs: list[Val] = []
+        for i in 0..len(vals) {
+            if -vals[i].scalar {
+                push(ss, signs[i])
+                push(vs, vals[i])
+            }
+        }
+        for i in 0..len(vals) {
+            if vals[i].scalar {
+                push(ss, signs[i])
+                push(vs, vals[i])
+            }
+        }
+        let acc = _align(w, l, c, vs[0], union)
+        if ss[0] < 0 {
+            if acc.scalar {
+                acc = _val(_un(l, c, acc.ast), _NOVAL, true, 0)
+            } else {
+                acc = _emit(w, l, c, _un(l, c, acc.ast), acc.order, acc.rank, _op("neg", [acc.ast]))
+            }
+        }
+        for i in 1..len(vs) {
+            let op = "-"
+            if ss[i] > 0 { op = "+" }
+            let b = _align(w, l, c, vs[i], union)
+            acc = _binop(w, l, c, op, acc, b, union)
+        }
+        return Ok(acc)
+    }
+    if k == K_DIV {
+        let a0 = _lower(w, tr.kids[n][0], avail, e)?
+        let b0 = _lower(w, tr.kids[n][1], avail, e)?
+        if _is_none(a0) | _is_none(b0) { return Ok(_none()) }
+        let a = _widen(w, l, c, a0)
+        let b = _widen(w, l, c, b0)
+        let union = _union_vals([a, b])
+        let aa = _align(w, l, c, a, union)
+        let bb = _align(w, l, c, b, union)
+        return Ok(_binop(w, l, c, "/", aa, bb, union))
+    }
+    if k == K_PROD { return _product(w, n, tr.kids[n], avail, e) }
+    if k == K_FN { return _function(w, n, avail, e) }
+    return Err(_err("internal: unknown equation node", l, c))
+}
+
+fn _ref(w: Lw, n: int, avail: list[str], e: int) -> Result[Val, (str, int, int)] {
+    let tr = w.st.tr
+    let l = tr.line[n]
+    let c = tr.col[n]
+    let rname = tr.name[n]
+    if _absent(w, rname, avail) { return Ok(_none()) }
+    let idx = tr.idx[n]
+    let rank = len(idx)
+    let nm = _cur(w, rname)
+    _rank_default(w, nm, rank)
+    let v = _val(_nm(l, c, nm), _NOVAL, false, rank)
+    let axes: list[str] = []
+    let ci: list[int] = []
+    let cx: list[SX] = []
+    for i in 0..len(idx) {
+        push(axes, _ix_head(idx[i]))
+        match idx[i] {
+            IConst(a) => {
+                push(ci, i)
+                push(cx, a)
+            }
+            _ => ()
+        }
+    }
+    let cur: list[int] = []
+    for i in 0..len(idx) { push(cur, i) }
+    for q in 0..len(ci) {   # each constant axis moved to the front, then indexed
+        let i = ci[q]
+        let cst = cx[q]
+        let r = len(cur)
+        let j = _at_i(cur, i)
+        if j != 0 {
+            let perm = [j]
+            for kk in 0..r {
+                if kk != j { push(perm, kk) }
+            }
+            let op = Op { perm: perm, .._op("transpose", [v.ast]) }
+            v = _emit(w, l, c, _call(l, c, "transpose", [v.ast, _ints(l, c, perm)]), _NOVAL, r, op)
+            let nc: list[int] = []
+            for kk in perm { push(nc, cur[kk]) }
+            cur = nc
+        }
+        let rest: list[int] = []
+        for kk in 1..len(cur) { push(rest, cur[kk]) }
+        cur = rest
+        if len(cur) == 0 {   # every index a constant: the element as a [1]-shaped slice (gradients flow through it)
+            let hi = _bin(l, c, "+", cst, _int(l, c, 1))
+            let op = Op { x1: cst, .._op("slice1", [v.ast]) }
+            return Ok(_emit(w, l, c, SNode("Slice", l, c, [v.ast, cst, hi], []), _NOVAL, 1, op))
+        }
+        let op = Op { x1: cst, n1: r, .._op("select", [v.ast]) }
+        v = _emit(w, l, c, _index(l, c, v.ast, cst), _NOVAL, r - 1, op)
+    }
+    let order: list[str] = []
+    let items: list[Ix] = []
+    for i in cur {
+        push(order, axes[i])
+        push(items, idx[i])
+    }
+    v = _val(v.ast, order, false, len(order))
+    if _has(w.cycle[0], rname) & len(ci) == 0 {
+        # a tensor of the cycle being iterated may still be shorter than its indices' lengths elsewhere (a first
+        # round's base case): elements not computed yet are 0, so it is padded with zeros to those lengths
+        let dims: list[SX] = []
+        let grow = false
+        for i in 0..len(items) {
+            let own = _size(l, c, v, i)
+            let other = _domain(w, e, _ix_head(items[i]), l, c, avail, rname, false)?
+            if _kd(other) == "" {
+                push(dims, own)
+            } else {
+                push(dims, _call(l, c, "max", [own, other]))
+                grow = true
+            }
+        }
+        if grow {
+            v = _emit(w, l, c, _call(l, c, "tpad", [v.ast, _plist(l, c, dims)]), v.order, v.rank, _op("pad", [v.ast]))
+        }
+    }
+    while _has_dup(v.order) {   # a repeated index: the diagonal of its two axes
+        let x = _first_dup(v.order)
+        let a = _at(v.order, x)
+        let b = a + 1
+        while v.order[b] != x { b = b + 1 }
+        let no = concat(_take_s(v.order, b), _drop_s(v.order, b + 1))
+        let op = Op { n1: a, n2: b, .._op("diag", [v.ast]) }
+        v = _emit(w, l, c, _call(l, c, "tdiag", [v.ast, _int(l, c, a), _int(l, c, b)]), no, v.rank - 1, op)
+        let ni: list[Ix] = []
+        for kk in 0..len(items) {
+            if kk != b { push(ni, items[kk]) }
+        }
+        items = ni
+    }
+    for it in items {   # index functions: T[v + c] shifts, T[v + w] unfolds (w a new axis after v's)
+        match it {
+            IShift(x, a) => {
+                let ax = _at(v.order, x)
+                let op = Op { n1: ax, x1: a, .._op("shift", [v.ast]) }
+                v = _emit(w, l, c, _call(l, c, "shift", [v.ast, _int(l, c, ax), a]), v.order, v.rank, op)
+            }
+            _ => ()
+        }
+    }
+    for it in items {
+        match it {
+            IPair(a, b) => {
+                let ax = _at(v.order, a)
+                let no = concat(concat(_take_s(v.order, ax + 1), [b]), _drop_s(v.order, ax + 1))
+                let d = _domain(w, e, b, l, c, avail, "", true)?
+                let op = Op { n1: ax, .._op("unfold", [v.ast]) }
+                v = _emit(w, l, c, _call(l, c, "unfold", [v.ast, _int(l, c, ax), d]), no, v.rank + 1, op)
+            }
+            _ => ()
+        }
+    }
+    return Ok(v)
+}
+
+fn _has_dup(xs: list[str]) -> logic {
+    return _first_dup(xs) != ""
+}
+
+fn _first_dup(xs: list[str]) -> str {
+    for x in xs {
+        if _count(xs, x) > 1 { return x }
+    }
+    return ""
+}
+
+# The length of index v: declared on the left (T[v: n]), else from a plain occurrence of v in a tensor reference
+# of the equation (a sparse relation: its declared size); exclude: a tensor not to take it from; SNil if none and
+# not required.
+fn _domain(w: Lw, e: int, v: str, l: int, c: int, avail: list[str], exclude: str,
+           required: logic) -> Result[SX, (str, int, int)] {
+    let tr = w.st.tr
+    match map_get(w.st.eq.sizes[e], v) {
+        Some(x) => { return Ok(x) }
+        None => ()
+    }
+    let found = SNil
+    let done = false
+    for n in _preorder(tr, w.st.eq.rhs[e]) {
+        let nm = tr.name[n]
+        if tr.kind[n] == K_REF & nm != exclude & -_absent(w, nm, avail) {
+            let idx = tr.idx[n]
+            for i in 0..len(idx) {   # (a shifted index or a window's base keeps the axis's length)
+                if _ix_head(idx[i]) == v & -done {
+                    match map_get(w.sparse, nm) {
+                        Some(sizes) => { found = sizes[i] }
+                        None => { found = _index(l, c, _call(l, c, "shape", [_nm(l, c, _cur(w, nm))]), _int(l, c, i)) }
+                    }
+                    done = true
+                }
+            }
+        }
+    }
+    if -done {
+        if -required { return Ok(SNil) }
+        return Err(_err(format("index {} has no length: use it alone (T[..., {}, ...]) in some tensor of the " +
+                               "equation", v, v), l, c))
+    }
+    return Ok(found)
+}
+
+fn _product(w: Lw, n: int, factors: list[int], avail: list[str], e: int) -> Result[Val, (str, int, int)] {
+    let tr = w.st.tr
+    let l = tr.line[n]
+    let c = tr.col[n]
+    let agg = w.st.eq.agg[e]
+    let here = _here(w, n)
+    let out_keep = _keeps(w, n)
+    let sparse: list[int] = []
+    for f in factors {
+        if tr.kind[f] == K_REF & map_has(w.sparse, tr.name[f]) { push(sparse, f) }
+    }
+    if len(sparse) > 0 { return _sparse_product(w, n, factors, sparse, avail, e) }
+    let tens: list[Val] = []
+    let scal: list[Val] = []
+    let own: list[list[str]] = []
+    for f in factors { push(own, indices(tr, f)) }
+    for i in 0..len(factors) {
+        let v = _lower(w, factors[i], avail, e)?
+        if _is_none(v) { return Ok(v) }
+        if -v.scalar & agg == "sum" {   # sums distribute: an index private to a factor is summed in it
+            let others: list[str] = []
+            if len(factors) > 1 {
+                for j in 0..len(factors) {
+                    if j != i { others = _union(others, own[j]) }
+                }
+            }
+            v = _reduce(w, l, c, v, _minus(_inter(here, v.order), others), "sum", false)
+        }
+        if v.scalar {
+            push(scal, v)
+        } else {
+            push(tens, v)
+        }
+    }
+    let sasts: list[SX] = []
+    for v in scal { push(sasts, v.ast) }
+    if len(tens) == 0 { return Ok(_val(_tmp(w, l, c, _mul_all(l, c, sasts)), _NOVAL, true, 0)) }
+    let acc = tens[0]
+    for j in 1..len(tens) {
+        let need: list[str] = []
+        if agg == "sum" {
+            need = _copy_s(out_keep)
+            for q in (j + 1)..len(tens) { need = _union(need, tens[q].order) }
+        } else {
+            for t in tens { need = _union(need, t.order) }
+        }
+        acc = _combine(w, l, c, acc, tens[j], need, agg)
+    }
+    if len(scal) > 0 {
+        acc = _widen(w, l, c, acc)
+        acc = _binop(w, l, c, "*", acc, _val(_mul_all(l, c, sasts), _NOVAL, true, 0), acc.order)
+    }
+    return Ok(_reduce(w, l, c, acc, _minus(acc.order, out_keep), agg, false))
+}
+
+fn _prod_size(l: int, c: int, v: Val, names: list[str]) -> SX {
+    let xs: list[SX] = []
+    for x in names { push(xs, _size(l, c, v, _at(v.order, x))) }
+    return _mul_all(l, c, xs)
+}
+
+# the product of L and R over their shared indices, aggregating the shared ones not in need
+fn _combine(w: Lw, l: int, c: int, lv: Val, rv: Val, need: list[str], agg: str) -> Val {
+    let shared = _inter(lv.order, rv.order)
+    let batch = _inter(shared, need)
+    let contr = _minus(shared, need)
+    if agg != "sum" {   # an elementwise product over the union, then the max / min / mean
+        let union = _union_vals([lv, rv])
+        let a = _align(w, l, c, _widen(w, l, c, lv), union)
+        let b = _align(w, l, c, _widen(w, l, c, rv), union)
+        return _reduce(w, l, c, _binop(w, l, c, "*", a, b, union), contr, agg, false)
+    }
+    let fl = _minus(lv.order, shared)
+    let fr = _minus(rv.order, shared)
+    let a = _permute(w, l, c, lv, concat(concat(batch, fl), contr))
+    let b = _permute(w, l, c, rv, concat(concat(batch, contr), fr))
+    let a3 = _reshape(w, l, c, a, [_prod_size(l, c, a, batch), _prod_size(l, c, a, fl), _prod_size(l, c, a, contr)],
+                      ["'b", "'m", "'k"])
+    let b3 = _reshape(w, l, c, b, [_prod_size(l, c, b, batch), _prod_size(l, c, b, contr), _prod_size(l, c, b, fr)],
+                      ["'b", "'k", "'n"])
+    let m = _emit(w, l, c, _bin(l, c, "@", a3.ast, b3.ast), ["'b", "'m", "'n"], 3, _op("matmul", [a3.ast, b3.ast]))
+    let order = concat(concat(batch, fl), fr)
+    let dims: list[SX] = []
+    for x in concat(batch, fl) { push(dims, _size(l, c, a, _at(a.order, x))) }
+    for x in fr { push(dims, _size(l, c, b, _at(b.order, x))) }
+    if len(dims) == 0 { push(dims, _int(l, c, 1)) }
+    return _reshape(w, l, c, m, dims, order)
+}
+
+# A sparse relation's tuples as columns along a tuple index (equations.Lowering.sparse_relation).
+type Rel = { tix: str, vars: list[str], cols: map[str, Val], same: list[(Val, Val)], size: map[str, SX], wt: Val }
+
+fn _sparse_relation(w: Lw, r: int) -> Result[Rel, (str, int, int)] {
+    let tr = w.st.tr
+    let l = tr.line[r]
+    let c = tr.col[r]
+    let rname = tr.name[r]
+    let rv: list[str] = []
+    for it in tr.idx[r] {
+        match it {
+            IVar(v) => push(rv, v)
+            _ => { return Err(_err(rname + ": a sparse relation takes index names", l, c)) }
+        }
+    }
+    let sizes = map_get_or(w.sparse, rname, [])
+    if len(sizes) != len(rv) {
+        return Err(_err(format("{} is declared with {} arguments, used with {}", rname, len(sizes), len(rv)), l, c))
+    }
+    let tix = "t'" + rname
+    let rt = _call(l, c, "transpose", [_nm(l, c, rname)])
+    let cols: map[str, Val] = map_new()
+    let same: list[(Val, Val)] = []
+    let size: map[str, SX] = map_new()
+    for j in 0..len(rv) {
+        let v = rv[j]
+        let col = _val(_tmp(w, l, c, _index(l, c, rt, _int(l, c, j))), [tix], false, 1)
+        match map_get(cols, v) {   # a repeated index R(x, x): the tuples whose two columns are equal (a mask)
+            Some(old) => push(same, (old, col))
+            None => {
+                map_set(cols, v, col)
+                map_set(size, v, sizes[j])
+            }
+        }
+    }
+    let wv = _none()
+    match map_get(w.sparse_w, rname) {
+        Some(wname) => {
+            _rank_default(w, wname, 1)
+            wv = _val(_nm(l, c, wname), [tix], false, 1)
+        }
+        None => ()
+    }
+    return Ok(Rel { tix: tix, vars: map_keys(cols), cols: cols, same: same, size: size, wt: wv })
+}
+
+fn _col(rel: Rel, v: str) -> Val {
+    return map_get_or(rel.cols, v, _none())
+}
+
+fn _rsize(rel: Rel, v: str) -> SX {
+    return map_get_or(rel.size, v, SNil)
+}
+
+# the row-major linear index of the columns vs of a relation (an int64 tensor along its tuples); sizes: vs' lengths
+fn _linear(w: Lw, l: int, c: int, rel: Rel, vs: list[str], sizes: list[SX]) -> Val {
+    let e = _col(rel, vs[0]).ast
+    for i in 1..len(vs) {
+        e = _bin(l, c, "+", _bin(l, c, "*", e, sizes[i]), _col(rel, vs[i]).ast)
+    }
+    return _emit(w, l, c, e, [rel.tix], 1, _op("const", []))
+}
+
+# the join of two sparse relations on their shared indices (sjoin of the keys): a relation of tuple pairs,
+# columns gathered from both, weights multiplied
+fn _sparse_join(w: Lw, l: int, c: int, a: Rel, b: Rel) -> Rel {
+    let shared = _inter(a.vars, b.vars)
+    let tix = a.tix + "*" + b.tix
+    let ka = _none()
+    let kb = _none()
+    if len(shared) > 0 {
+        let ss: list[SX] = []
+        for v in shared { push(ss, _rsize(a, v)) }
+        ka = _linear(w, l, c, a, shared, ss)
+        kb = _linear(w, l, c, b, shared, ss)
+    } else {   # no shared index: every pair
+        ka = _val(_tmp(w, l, c, _call(l, c, "zeros_like", [_col(a, a.vars[0]).ast])), [a.tix], false, 1)
+        kb = _val(_tmp(w, l, c, _call(l, c, "zeros_like", [_col(b, b.vars[0]).ast])), [b.tix], false, 1)
+    }
+    let pairs = _tmp(w, l, c, _call(l, c, "transpose", [_call(l, c, "sjoin", [ka.ast, kb.ast])]))
+    let ia = _tmp(w, l, c, _index(l, c, pairs, _int(l, c, 0)))
+    let ib = _tmp(w, l, c, _index(l, c, pairs, _int(l, c, 1)))
+    fn gather(col: Val, at: SX) -> Val {
+        return _val(_tmp(w, l, c, _call(l, c, "take", [col.ast, at])), [tix], false, 1)
+    }
+    let cols: map[str, Val] = map_new()
+    for v in a.vars { map_set(cols, v, gather(_col(a, v), ia)) }
+    for v in b.vars {
+        if -map_has(cols, v) { map_set(cols, v, gather(_col(b, v), ib)) }
+    }
+    let same: list[(Val, Val)] = []
+    for (c1, c2) in a.same {
+        let g1 = gather(c1, ia)
+        push(same, (g1, gather(c2, ia)))
+    }
+    for (c1, c2) in b.same {
+        let g1 = gather(c1, ib)
+        push(same, (g1, gather(c2, ib)))
+    }
+    let ws: list[Val] = []
+    if -_is_none(a.wt) {
+        push(ws, _emit(w, l, c, _call(l, c, "take", [a.wt.ast, ia]), [tix], 1, _op("take", [a.wt.ast, ia])))
+    }
+    if -_is_none(b.wt) {
+        push(ws, _emit(w, l, c, _call(l, c, "take", [b.wt.ast, ib]), [tix], 1, _op("take", [b.wt.ast, ib])))
+    }
+    let wv = _none()
+    if len(ws) > 0 { wv = ws[0] }
+    if len(ws) == 2 { wv = _binop(w, l, c, "*", ws[0], ws[1], [tix]) }
+    let size: map[str, SX] = map_new()
+    for (k, x) in map_items(b.size) { map_set(size, k, x) }
+    for (k, x) in map_items(a.size) { map_set(size, k, x) }
+    return Rel { tix: tix, vars: map_keys(cols), cols: cols, same: same, size: size, wt: wv }
+}
+
+# A product with sparse relations: the other factors are gathered along the tuples (take), multiplied per tuple,
+# and scattered back (scatter_add) to the relations' indices that are kept.
+fn _sparse_product(w: Lw, n: int, factors: list[int], sparse: list[int], avail: list[str],
+                   e: int) -> Result[Val, (str, int, int)] {
+    let tr = w.st.tr
+    let l = tr.line[n]
+    let c = tr.col[n]
+    if w.st.eq.agg[e] != "sum" { return Err(_err("products with a sparse relation aggregate with = (sum)", l, c)) }
+    let rel = _sparse_relation(w, sparse[0])?
+    for i in 1..len(sparse) { rel = _sparse_join(w, l, c, rel, _sparse_relation(w, sparse[i])?) }
+    let rv = rel.vars
+    let tix = rel.tix
+    let out_keep = _keeps(w, n)
+    let here = _here(w, n)
+    let tens: list[Val] = []
+    let scal: list[Val] = []
+    for f in factors {
+        if _at_i(sparse, f) < 0 {
+            let v = _lower(w, f, avail, e)?
+            if _is_none(v) { return Ok(v) }
+            if v.scalar {
+                push(scal, v)
+            } else {
+                let mine = _inter(v.order, rv)
+                if len(mine) > 0 {
+                    let rest = _minus(v.order, rv)
+                    let wv = _permute(w, l, c, v, concat(mine, rest))
+                    let ms: list[SX] = []
+                    for i in 0..len(mine) { push(ms, _size(l, c, wv, i)) }
+                    let dims = [_mul_all(l, c, ms)]
+                    for i in 0..len(rest) { push(dims, _size(l, c, wv, len(mine) + i)) }
+                    let flat = _reshape(w, l, c, wv, dims, concat(["'g"], rest))
+                    let ls: list[SX] = []
+                    for x in mine { push(ls, _size(l, c, wv, _at(wv.order, x))) }
+                    let lin = _linear(w, l, c, rel, mine, ls)
+                    v = _emit(w, l, c, _call(l, c, "take", [flat.ast, lin.ast]), concat([tix], rest), 1 + len(rest),
+                              _op("take", [flat.ast, lin.ast]))
+                }
+                push(tens, v)
+            }
+        }
+    }
+    if -_is_none(rel.wt) {   # a weighted relation: each tuple's value is one more factor along the tuples
+        tens = concat([rel.wt], tens)
+    } else {
+        let any = false
+        for t in tens {
+            if _has(t.order, tix) { any = true }
+        }
+        if -any {   # no dense factor uses the relation's indices: one per tuple
+            let ones = _emit(w, l, c, _call(l, c, "ones_like", [_col(rel, rv[0]).ast]), [tix], 1, _op("const", []))
+            tens = concat([ones], tens)
+        }
+    }
+    let acc = tens[0]
+    for j in 1..len(tens) {
+        let need = _copy_s(out_keep)
+        for q in (j + 1)..len(tens) { need = _union(need, tens[q].order) }
+        need = _union(need, [tix])
+        acc = _combine(w, l, c, acc, tens[j], need, "sum")
+    }
+    if len(scal) > 0 {
+        let sasts: list[SX] = []
+        for v in scal { push(sasts, v.ast) }
+        acc = _widen(w, l, c, acc)
+        acc = _binop(w, l, c, "*", acc, _val(_mul_all(l, c, sasts), _NOVAL, true, 0), acc.order)
+    }
+    for (c1, c2) in rel.same {
+        let m0 = _val(_tmp(w, l, c, _call(l, c, "eq", [c1.ast, c2.ast])), [tix], false, 1)
+        let m = _align(w, l, c, m0, acc.order)
+        let op = Op { x1: m.ast, .._op("mask", [acc.ast]) }
+        let z = _call(l, c, "zeros_like", [acc.ast])
+        acc = _emit(w, l, c, _call(l, c, "where", [m.ast, acc.ast, z]), acc.order, acc.rank, op)
+    }
+    acc = _reduce(w, l, c, acc, _inter(_minus(_minus(acc.order, out_keep), [tix]), here), "sum", false)
+    let ko = _inter(rv, out_keep)
+    if len(ko) == 0 { return Ok(_reduce(w, l, c, acc, [tix], "sum", false)) }
+    acc = _widen(w, l, c, acc)
+    let rest = _minus(acc.order, [tix])
+    acc = _permute(w, l, c, acc, concat([tix], rest))
+    let ks: list[SX] = []
+    for x in ko { push(ks, _rsize(rel, x)) }
+    let lin = _linear(w, l, c, rel, ko, ks)
+    let nflat = _mul_all(l, c, ks)
+    let dims = [nflat]
+    for i in 0..len(rest) { push(dims, _size(l, c, acc, 1 + i)) }
+    let zero = _emit(w, l, c, _call(l, c, "tzeros", [acc.ast, _plist(l, c, dims)]), concat(["'s"], rest), len(dims),
+                     _op("const", []))
+    let sc = _emit(w, l, c, _call(l, c, "scatter_add", [zero.ast, lin.ast, acc.ast]), concat(["'s"], rest), len(dims),
+                   _op("scatter", [zero.ast, lin.ast, acc.ast]))
+    let out_dims: list[SX] = []
+    for x in ko { push(out_dims, _rsize(rel, x)) }
+    for i in 0..len(rest) { push(out_dims, _size(l, c, sc, 1 + i)) }
+    return Ok(_reshape(w, l, c, sc, out_dims, concat(ko, rest)))
+}
+
+fn _norm_index(w: Lw, e: int, v: Val, l: int, c: int) -> Result[str, (str, int, int)] {
+    let lhs = w.st.eq.lhs[e]
+    let ix = ""
+    for (x, kind, _) in lhs {
+        if kind == "dot" & ix == "" { ix = x }
+    }
+    if ix == "" & len(lhs) > 0 { ix = lhs[len(lhs) - 1].0 }
+    if ix == "" | -_has(v.order, ix) {
+        return Err(_err("softmax / norm normalize over the index marked with '.' on the left (else the last index on " +
+                        "the left), which must be an index of their argument", l, c))
+    }
+    return Ok(ix)
+}
+
+# f (tmax / tsum / tmean) over v's last axis, shaped to broadcast back against v
+fn _last_axis_stat(w: Lw, l: int, c: int, v: Val, f: str, stop: logic) -> Val {
+    let n = len(v.order)
+    let lead: list[SX] = []
+    for i in 0..(n - 1) { push(lead, _size(l, c, v, i)) }
+    if len(lead) == 0 { push(lead, _int(l, c, 1)) }
+    let fd = _copy_x(lead)
+    push(fd, _size(l, c, v, n - 1))
+    let flat = _reshape(w, l, c, v, fd, concat(_take_s(v.order, n - 1), ["'r"]))
+    let agg = "sum"
+    if f == "tmax" { agg = "max" }
+    if f == "tmean" { agg = "avg" }
+    let op = Op { s: agg, stop: stop, .._op("reduce", [flat.ast]) }
+    let r = _emit(w, l, c, _call(l, c, f, [flat.ast]), _take_s(v.order, n - 1), len(lead), op)
+    let back: list[SX] = []
+    for i in 0..(n - 1) { push(back, _size(l, c, v, i)) }
+    push(back, _int(l, c, 1))
+    return _reshape(w, l, c, r, back, v.order)
+}
+
+fn _copy_x(xs: list[SX]) -> list[SX] {
+    let out: list[SX] = []
+    for x in xs { push(out, x) }
+    return out
+}
+
+# equation function names -> the tensor builtins they apply (equations.FNS)
+fn _fn_builtin(f: str) -> str {
+    if f == "exp" { return "texp" }
+    if f == "log" { return "tlog" }
+    if f == "sqrt" { return "tsqrt" }
+    if f == "tanh" { return "ttanh" }
+    if f == "sig" | f == "sigmoid" { return "sigmoid" }
+    if f == "sin" { return "tsin" }
+    if f == "cos" { return "tcos" }
+    return f
+}
+
+fn _function(w: Lw, n: int, avail: list[str], e: int) -> Result[Val, (str, int, int)] {
+    let tr = w.st.tr
+    let l = tr.line[n]
+    let c = tr.col[n]
+    let fname = tr.name[n]
+    let args = tr.kids[n]
+    for i in 1..len(args) {
+        if has_tensor(tr, args[i], false) {
+            return Err(_err(fname + "(): only the first argument may hold tensor references", l, c))
+        }
+    }
+    let extra: list[SX] = []
+    for i in 1..len(args) { push(extra, to_tern(tr, args[i])?) }
+    if fname == "concat" { return _concat(w, n, avail, e) }
+    let v0 = _lower(w, args[0], avail, e)?
+    if _is_none(v0) { return Ok(v0) }
+    if v0.scalar { return Ok(_val(_tmp(w, l, c, _call(l, c, fname, concat([v0.ast], extra))), _NOVAL, true, 0)) }
+    let v = _reduce(w, l, c, v0, _inter(_here(w, n), v0.order), w.st.eq.agg[e], false)
+    if fname == "softmax" | fname == "norm" {
+        let ix = _norm_index(w, e, v, l, c)?
+        let order = v.order
+        let wv = _permute(w, l, c, v, concat(_minus(order, [ix]), [ix]))
+        let out = _none()
+        let none: list[SX] = []
+        if fname == "softmax" {
+            let mx = _last_axis_stat(w, l, c, wv, "tmax", true)
+            let d = _binop(w, l, c, "-", wv, mx, wv.order)
+            let ex = _emit(w, l, c, _call(l, c, "texp", [d.ast]), wv.order, wv.rank,
+                           Op { s: "texp", extra: none, .._op("call", [d.ast]) })
+            let sm = _last_axis_stat(w, l, c, ex, "tsum", false)
+            out = _binop(w, l, c, "/", ex, sm, wv.order)
+        } else {
+            let mean = _last_axis_stat(w, l, c, wv, "tmean", false)
+            let d = _binop(w, l, c, "-", wv, mean, wv.order)
+            let sq = _binop(w, l, c, "*", d, d, wv.order)
+            let var = _last_axis_stat(w, l, c, sq, "tmean", false)
+            let ve = _binop(w, l, c, "+", var, _val(_flt(l, c, "1e-05"), _NOVAL, true, 0), var.order)
+            let den = _emit(w, l, c, _call(l, c, "tsqrt", [ve.ast]), var.order, var.rank,
+                            Op { s: "tsqrt", extra: none, .._op("call", [ve.ast]) })
+            out = _binop(w, l, c, "/", d, den, wv.order)
+        }
+        return Ok(_permute(w, l, c, out, order))
+    }
+    let f = _fn_builtin(fname)
+    return Ok(_emit(w, l, c, _call(l, c, f, concat([v.ast], extra)), v.order, v.rank,
+                    Op { s: f, extra: extra, .._op("call", [v.ast]) }))
+}
+
+# concat(e): the indices of e that the left side does not have are flattened (in order of appearance) into the one
+# index of the left side that the right side does not use
+fn _concat(w: Lw, n: int, avail: list[str], e: int) -> Result[Val, (str, int, int)] {
+    let tr = w.st.tr
+    let l = tr.line[n]
+    let c = tr.col[n]
+    if len(tr.kids[n]) != 1 { return Err(_err("concat() takes one argument in a tensor equation", l, c)) }
+    let arg = tr.kids[n][0]
+    let new: list[str] = []
+    for (x, _, _) in w.st.eq.lhs[e] {
+        if -_has(w.st.eq.vars[e], x) { push(new, x) }
+    }
+    if len(new) != 1 {
+        return Err(_err("concat(e) flattens the indices of e that are not on the left into the one index on the left " +
+                        "that the right side does not use", l, c))
+    }
+    let mine = _here(w, n)
+    let merged = _inter(_first_order(tr, arg), mine)
+    let v = _lower(w, arg, avail, e)?
+    if _is_none(v) { return Ok(v) }
+    let rest = _minus(v.order, merged)
+    let wv = _permute(w, l, c, v, concat(rest, merged))
+    let dims: list[SX] = []
+    for i in 0..len(rest) { push(dims, _size(l, c, wv, i)) }
+    let ms: list[SX] = []
+    for i in 0..len(merged) { push(ms, _size(l, c, wv, len(rest) + i)) }
+    push(dims, _mul_all(l, c, ms))
+    return Ok(_reshape(w, l, c, wv, dims, concat(rest, new)))
+}
+
+fn _first_order(tr: Tree, n: int) -> list[str] {
+    let out: list[str] = []
+    for x in _preorder(tr, n) {
+        if tr.kind[x] == K_REF {
+            for v in ref_vars(tr, x) { _add_new(out, v) }
+        } else if tr.kind[x] == K_INDEXVAL {
+            _add_new(out, tr.name[x])
+        }
+    }
+    return out
+}
+
+# -- equations, groups, the program
+
+# whether n's tensors have values (else the equation contributes nothing this round)
+fn _has_value(w: Lw, n: int, avail: list[str]) -> logic {
+    let tr = w.st.tr
+    let k = tr.kind[n]
+    if k == K_REF | k == K_SCALARREF { return -_absent(w, tr.name[n], avail) }
+    if k == K_SCALAR { return -_absent_any(w, names_read(tr, n), avail) }
+    if k == K_INDEXVAL { return true }
+    if k == K_SUM {
+        for x in tr.kids[n] {
+            if _has_value(w, x, avail) { return true }
+        }
+        return false
+    }
+    for x in tr.kids[n] {
+        if -_has_value(w, x, avail) { return false }
+    }
+    return true
+}
+
+# every index has one length: a run-time check of each pair of tensor axes it names
+fn _length_checks(w: Lw, e: int, avail: list[str]) {
+    let tr = w.st.tr
+    let l = w.st.eq.line[e]
+    let c = w.st.eq.col[e]
+    let seen: map[str, list[(str, int)]] = map_new()
+    for n in _preorder(tr, w.st.eq.rhs[e]) {
+        let nm = tr.name[n]
+        # (a cycle's tensor is padded to the others' lengths)
+        if tr.kind[n] == K_REF & -_absent(w, nm, avail) & -map_has(w.sparse, nm) & -_has(w.cycle[0], nm) {
+            let idx = tr.idx[n]
+            for i in 0..len(idx) {
+                let v = _ix_head(idx[i])
+                if v != "" {
+                    if -map_has(seen, v) {
+                        let xs: list[(str, int)] = []
+                        map_set(seen, v, xs)
+                    }
+                    match map_get(seen, v) {
+                        Some(xs) => push(xs, (nm, i))
+                        None => ()
+                    }
+                }
+            }
+        }
+    }
+    let ename = _public(w, w.st.eq.name[e])
+    for (x, srcs) in map_items(seen) {
+        let (n0, a0) = srcs[0]
+        for q in 1..len(srcs) {
+            let (n1, a1) = srcs[q]
+            if n1 != n0 | a1 != a0 {
+                let l0 = _index(l, c, _call(l, c, "shape", [_nm(l, c, _cur(w, n0))]), _int(l, c, a0))
+                let l1 = _index(l, c, _call(l, c, "shape", [_nm(l, c, _cur(w, n1))]), _int(l, c, a1))
+                let msg = _concat_str(l, c, [_strl(l, c, format("tensor equation for {}: index {} has length ", ename, x)),
+                                             _call(l, c, "str", [l0]),
+                                             _strl(l, c, format(" in {} (axis {}) and ", _public(w, n0), a0)),
+                                             _call(l, c, "str", [l1]),
+                                             _strl(l, c, format(" in {} (axis {})", _public(w, n1), a1))])
+                push(w.out[0], _if(l, c, _bin(l, c, "!=", l0, l1), [_call(l, c, "panic", [msg])]))
+            }
+        }
+    }
+}
+
+fn _public(w: Lw, n: str) -> str {
+    if starts_with(n, w.prefix) { return "a rule" }
+    return n
+}
+
+# statements computing equation e into the current statement list; its value (in left-hand order), or no value
+fn _equation(w: Lw, e: int, avail: list[str]) -> Result[Val, (str, int, int)] {
+    let eqd = w.st.eq
+    let l = eqd.line[e]
+    let c = eqd.col[e]
+    let ename = eqd.name[e]
+    let agg = eqd.agg[e]
+    let lvars = _lhs_vars(w, e)
+    if _has_value(w, eqd.rhs[e], avail) { _length_checks(w, e, avail) }
+    _plan(w, e)
+    let v0 = _lower(w, eqd.rhs[e], avail, e)?
+    if _is_none(v0) { return Ok(v0) }
+    if v0.scalar {
+        if len(lvars) > 0 | len(eqd.consts[e]) > 0 {
+            return Err(_err(format("the right side of the equation for {} has no indices", ename), l, c))
+        }
+        return Ok(v0)
+    }
+    let v = _reduce(w, l, c, v0, _minus(v0.order, lvars), agg, false)
+    for x in lvars {
+        if -_has(v.order, x) {
+            return Err(_err(format("index {} on the left of the equation for {} does not appear on the right", x, ename),
+                            l, c))
+        }
+    }
+    let uniq: list[str] = []
+    for x in lvars { _add_new(uniq, x) }
+    v = _permute(w, l, c, v, uniq)
+    if len(uniq) != len(lvars) {   # B[i, i] = ...: each repeat of an index is a new axis, the values on a diagonal
+        for q in 0..len(lvars) {
+            let x = lvars[q]
+            if _has(_take_s(lvars, q), x) {
+                let a = _at(v.order, x)
+                let no = concat(concat(_take_s(v.order, q), [x]), _drop_s(v.order, q))
+                let op = Op { n1: a, n2: q, .._op("embed", [v.ast]) }
+                v = _emit(w, l, c, _call(l, c, "tdiag_embed", [v.ast, _int(l, c, a), _int(l, c, q)]), no, v.rank + 1, op)
+            }
+        }
+    }
+    let tags: list[str] = []
+    for (x, kind, cx) in eqd.lhs[e] {   # pooling: X[x / S] aggregates S consecutive elements
+        if kind == "pool" {
+            let i = _at(v.order, x)
+            let n_ = _size(l, c, v, i)
+            let msg = _bin(l, c, "+", _strl(l, c, format("tensor equation for {}: the length of {} is not a multiple of " +
+                                                         "the pooling size ", ename, x)), _call(l, c, "str", [cx]))
+            push(w.out[0], _if(l, c, _bin(l, c, "!=", _bin(l, c, "%", n_, cx), _int(l, c, 0)),
+                               [_call(l, c, "panic", [msg])]))
+            let dims: list[SX] = []
+            for kk in 0..i { push(dims, _size(l, c, v, kk)) }
+            push(dims, _bin(l, c, "/", n_, cx))
+            push(dims, cx)
+            for kk in (i + 1)..len(v.order) { push(dims, _size(l, c, v, kk)) }
+            let tag = x + "'pool"
+            push(tags, tag)
+            v = _reshape(w, l, c, v, dims, concat(concat(_take_s(v.order, i + 1), [tag]), _drop_s(v.order, i + 1)))
+        }
+    }
+    v = _reduce(w, l, c, v, tags, agg, false)   # all pooled axes at once (avg= rounds once)
+    let consts = eqd.consts[e]
+    for (k, ci) in consts {   # X[.., c, ..] = ...: a new axis of length c + 1 with the value at position c
+        let cx = match ci {
+            IConst(a) => a
+            _ => SNil
+        }
+        let start = v
+        if -(len(v.order) == 0 & len(eqd.lhs[e]) == 0 & k == consts[0].0 & v.rank == 1) {
+            let dims: list[SX] = []
+            for i in 0..len(v.order) { push(dims, _size(l, c, v, i)) }
+            let nd = concat(concat(_take(dims, k), [_int(l, c, 1)]), _drop(dims, k))
+            let no = concat(concat(_take_s(v.order, k), ["c'" + str(k)]), _drop_s(v.order, k))
+            start = _reshape(w, l, c, v, nd, no)
+        }
+        let dims: list[SX] = []
+        for i in 0..start.rank { push(dims, _size(l, c, start, i)) }
+        dims[k] = _bin(l, c, "+", cx, _int(l, c, 1))
+        let order = start.order
+        if len(order) == 0 { order = ["c'" + str(k)] }
+        let padded = _emit(w, l, c, _call(l, c, "tpad", [start.ast, _plist(l, c, dims)]), order, start.rank,
+                           _op("pad", [start.ast]))
+        let op = Op { n1: k, x1: _un(l, c, cx), .._op("shift", [padded.ast]) }
+        v = _emit(w, l, c, _call(l, c, "shift", [padded.ast, _int(l, c, k), _un(l, c, cx)]), order, start.rank, op)
+    }
+    return Ok(v)
+}
+
+# statements computing a tensor of the block; the expression that holds its value (SNil: none)
+fn _group_value(w: Lw, g: str, eqs: list[int], avail: list[str]) -> Result[SX, (str, int, int)] {
+    let eqd = w.st.eq
+    let vals: list[Val] = []
+    for e in eqs {
+        let v = _equation(w, e, avail)?
+        if -_is_none(v) { push(vals, v) }
+    }
+    if len(vals) == 0 { return Ok(SNil) }
+    let l = eqd.line[eqs[0]]
+    let c = eqd.col[eqs[0]]
+    let agg = eqd.agg[eqs[0]]
+    let res = vals[0]
+    if len(eqs) > 1 {
+        if agg == "avg" {
+            return Err(_err(format("avg= takes one equation per tensor ({} has {})", g, len(eqs)), eqd.line[eqs[1]],
+                            eqd.col[eqs[1]]))
+        }
+        let wide: list[Val] = []
+        for v in vals { push(wide, _widen(w, l, c, v)) }
+        vals = wide
+        let any_consts = false
+        for e in eqs {
+            if len(eqd.consts[e]) > 0 { any_consts = true }
+        }
+        if any_consts & len(vals) > 1 {   # lengths differ: zeros past each one's end
+            let r = vals[0].rank
+            let dims: list[SX] = []
+            for i in 0..r {
+                let d = _size(l, c, vals[0], i)
+                for j in 1..len(vals) { d = _call(l, c, "max", [d, _size(l, c, vals[j], i)]) }
+                push(dims, _tmp(w, l, c, d))
+            }
+            let padded: list[Val] = []
+            for v in vals {
+                push(padded, _emit(w, l, c, _call(l, c, "tpad", [v.ast, _plist(l, c, dims)]), v.order, v.rank,
+                                   _op("pad", [v.ast])))
+            }
+            vals = padded
+        }
+        let acc = vals[0]
+        let op = agg
+        if agg == "sum" { op = "+" }
+        for j in 1..len(vals) { acc = _binop(w, l, c, op, acc, vals[j], acc.order) }
+        res = acc
+    }
+    if res.scalar {
+        map_set(w.gval[0], g, ("", ""))
+        return Ok(res.ast)
+    }
+    if len(res.order) == 0 {
+        map_set(w.gval[0], g, ("elem", _name_of(res.ast)))
+        return Ok(_index(l, c, res.ast, _int(l, c, 0)))   # no indices: the element
+    }
+    map_set(w.gval[0], g, ("alias", _name_of(res.ast)))
+    map_set(w.ranks, g, res.rank)
+    return Ok(res.ast)
+}
+
+# Statements binding a group's value to g (assign: an existing variable); a value without indices also keeps its
+# [1]-shaped tensor (hidden_t), which later equations and gradients read.
+fn _bind(w: Lw, out: list[SX], g: str, value: SX, l: int, c: int, assign: logic) -> str {
+    fn node(nm: str, v: SX) -> SX {
+        if assign { return _assign(l, c, nm, v) }
+        return _let(l, c, nm, v)
+    }
+    let gv = _gv(w, g)
+    if gv.0 == "elem" {
+        let h = _hidden_t(w, g)
+        push(out, node(h, _nm(l, c, gv.1)))
+        push(out, node(g, _index(l, c, _nm(l, c, h), _int(l, c, 0))))
+        map_set(w.ranks, h, 1)
+        return h
+    }
+    push(out, node(g, value))
+    return g
+}
+
+# the name of the tensor holding group g (its [1]-shaped tensor when it has no indices)
+fn _tensor_of(w: Lw, g: str) -> str {
+    if _gv(w, g).0 == "elem" { return _hidden_t(w, g) }
+    return g
+}
+
+fn _alias_op(t: str, src: str, l: int, c: int) -> Op {
+    return Op { out: t, ins: [src], line: l, col: c, .._op("alias", []) }
+}
+
+fn _group(w: Lw, g: str) -> list[int] {
+    let none: list[int] = []
+    return map_get_or(w.groups, g, none)
+}
+
+fn _program(w: Lw, l: int, c: int) -> Result[list[SX], (str, int, int)] {
+    let eqd = w.st.eq
+    let tr = w.st.tr
+    let order: list[str] = []
+    for e in w.eqs[0] {
+        let nm = eqd.name[e]
+        if -map_has(w.groups, nm) {
+            let es: list[int] = []
+            map_set(w.groups, nm, es)
+            push(order, nm)
+        } else if eqd.agg[_group(w, nm)[0]] != eqd.agg[e] {
+            return Err(_err(format("the equations for {} use different aggregations", nm), eqd.line[e], eqd.col[e]))
+        }
+        push(_group(w, nm), e)
+    }
+    for g in order { push(w.block_names, g) }
+    let deps: map[str, list[str]] = map_new()
+    for g in order {
+        let ds: list[str] = []
+        for e in _group(w, g) {
+            for x in names_read(tr, eqd.rhs[e]) {
+                if _has(w.block_names, x) { _add_new(ds, x) }
+            }
+        }
+        map_set(deps, g, ds)
+    }
+    if w.has_demand[0] {
+        let need: list[str] = []
+        let todo: list[str] = []
+        for g in order {
+            if _has(w.demand[0], g) { push(todo, g) }
+        }
+        while len(todo) > 0 {
+            let g = pop(todo)
+            if -_has(need, g) {
+                push(need, g)
+                for x in map_get_or(deps, g, []) { push(todo, x) }
+            }
+        }
+        order = _inter(order, need)
+    }
+    let stmts: list[SX] = []
+    let tape: list[Op] = []
+    w.tape[0] = tape
+    w.taping[0] = true
+    let avail: list[str] = []
+    for comp in _sccs(order, deps) {
+        let cyclic = len(comp) > 1 | _has(map_get_or(deps, comp[0], []), comp[0])
+        if -cyclic {
+            let g = comp[0]
+            let ge = _group(w, g)
+            let gl = eqd.line[ge[0]]
+            let gc = eqd.col[ge[0]]
+            w.out[0] = stmts
+            let value = _group_value(w, g, ge, avail)?
+            if _kd(value) == "" { return Err(_err(format("internal: {} has no value", g), gl, gc)) }
+            let t = _bind(w, stmts, g, value, gl, gc, false)
+            push(avail, g)
+            let gv = _gv(w, g)
+            if gv.0 != "" { push(w.tape[0], _alias_op(t, gv.1, gl, gc)) }
+        } else {
+            # a cycle: first rounds in which tensors without a value read as empty, then rounds to the fixpoint
+            for (rt, ng, head, nl, nc) in w.negdeps {
+                if _has(comp, rt) & _has(comp, ng) {
+                    return Err(_err(format("not {}(...) in a rule for {} that {} depends on: negation inside a " +
+                                           "recursive cycle has no fixpoint semantics (stratify the rules)", ng, head, ng),
+                                    nl, nc))
+                }
+            }
+            w.cycle[0] = _copy_s(comp)
+            let todo = _copy_s(comp)
+            while len(todo) > 0 {
+                let progress = false
+                for g in _copy_s(todo) {
+                    let ge = _group(w, g)
+                    let gl = eqd.line[ge[0]]
+                    let gc = eqd.col[ge[0]]
+                    w.out[0] = stmts
+                    let value = _group_value(w, g, ge, avail)?
+                    if _kd(value) != "" {
+                        let t = _bind(w, stmts, g, value, gl, gc, false)
+                        push(avail, g)
+                        todo = _minus(todo, [g])
+                        progress = true
+                        let gv = _gv(w, g)
+                        if gv.0 != "" { push(w.tape[0], _alias_op(t, gv.1, gl, gc)) }   # (the first rounds: on the tape)
+                    }
+                }
+                if -progress {
+                    let g = todo[0]
+                    let ge = _group(w, g)
+                    let pubs: list[str] = []
+                    for x in comp { push(pubs, _public(w, x)) }
+                    sort(pubs)
+                    return Err(_err(format("{} has no starting value: every equation for it reads a tensor of its cycle " +
+                                           "({}) that has none (give it a base case, e.g. {}[...] = <tensors computed " +
+                                           "before>)", _public(w, g), join(pubs, ", "), g), eqd.line[ge[0]], eqd.col[ge[0]]))
+                }
+            }
+            let saved = w.tape[0]
+            w.taping[0] = false
+            let body: list[SX] = []
+            let olds: list[(str, str)] = []
+            let hist: map[str, str] = map_new()
+            for g in comp {
+                let old = _fresh(w, "old")
+                push(body, _let(l, c, old, _nm(l, c, g)))
+                push(olds, (g, old))
+                if w.need_hist[0] & _gv(w, g).0 != "" {
+                    # gradients: the inputs (tensors) of every iteration, for the backward pass
+                    let h = _fresh(w, "hist")
+                    map_set(hist, g, h)
+                    push(stmts, _let(l, c, h, _plist(l, c, [])))
+                    push(body, _call(l, c, "push", [_nm(l, c, h), _nm(l, c, _tensor_of(w, g))]))
+                }
+            }
+            for g in comp {
+                let ge = _group(w, g)
+                w.out[0] = body
+                let value = _group_value(w, g, ge, avail)?
+                _bind(w, body, g, value, eqd.line[ge[0]], eqd.col[ge[0]], true)
+            }
+            let cond = SNil
+            for (g, old) in olds {
+                let cmp = _bin(l, c, "==", _nm(l, c, g), _nm(l, c, old))
+                if _kd(cond) == "" {
+                    cond = cmp
+                } else {
+                    cond = _bin(l, c, "&", cond, cmp)
+                }
+            }
+            push(body, _if(l, c, cond, [SNode("Break", l, c, [], [])]))
+            push(stmts, SNode("While", l, c, [SNode("LogicLit", l, c, [SInt(1)], []), _block(l, c, body)], []))
+            w.tape[0] = saved
+            w.taping[0] = true
+            let nocyc: list[str] = []
+            w.cycle[0] = nocyc
+            if len(hist) > 0 {
+                let hc: list[str] = []
+                for g in comp {
+                    if map_has(hist, g) { push(hc, g) }
+                }
+                push(w.tape[0], Op { comp: hc, hist: hist, avail: _copy_s(avail), line: l, col: c, .._op("fixpoint", []) })
+            }
+        }
+    }
+    return Ok(stmts)
+}
+
+# strongly connected components of the dependency graph (Tarjan), dependencies first
+type Tj = {
+    index: map[str, int],
+    low: map[str, int],
+    on: set[str],
+    stack: list[str],
+    out: list[list[str]],
+    counter: list[int],
+}
+
+fn _sccs(order: list[str], deps: map[str, list[str]]) -> list[list[str]] {
+    let ix: map[str, int] = map_new()
+    let lo: map[str, int] = map_new()
+    let on: set[str] = set_new()
+    let stack: list[str] = []
+    let out: list[list[str]] = []
+    let t = Tj { index: ix, low: lo, on: on, stack: stack, out: out, counter: [0] }
+    for v in order {
+        if -map_has(t.index, v) { _visit(t, v, order, deps) }
+    }
+    return t.out
+}
+
+fn _visit(t: Tj, v: str, order: list[str], deps: map[str, list[str]]) {
+    map_set(t.index, v, t.counter[0])
+    map_set(t.low, v, t.counter[0])
+    t.counter[0] = t.counter[0] + 1
+    push(t.stack, v)
+    set_add(t.on, v)
+    for x in _inter(order, map_get_or(deps, v, [])) {
+        if -map_has(t.index, x) {
+            _visit(t, x, order, deps)
+            let a = map_get_or(t.low, v, 0)
+            let b = map_get_or(t.low, x, 0)
+            if b < a { map_set(t.low, v, b) }
+        } else if set_has(t.on, x) {
+            let a = map_get_or(t.low, v, 0)
+            let b = map_get_or(t.index, x, 0)
+            if b < a { map_set(t.low, v, b) }
+        }
+    }
+    if map_get_or(t.low, v, 0) == map_get_or(t.index, v, 0) {
+        let comp: list[str] = []
+        let going = true
+        while going {
+            let x = pop(t.stack)
+            set_remove(t.on, x)
+            push(comp, x)
+            if x == v { going = false }
+        }
+        push(t.out, _inter(order, comp))
+    }
+}
+
+# -- backward chaining: demand and constants pushed into rules
+
+# Compute only what the roots need; references with constant arguments to a tensor of the block get a specialized
+# copy of its equations (the constants substituted), recursively.
+fn _backward(w: Lw, roots: list[str], keep: list[str]) -> Result[(), (str, int, int)] {
+    let tr = w.st.tr
+    let eqd = w.st.eq
+    let groups: map[str, list[int]] = map_new()
+    for e in w.eqs[0] {
+        if -map_has(groups, eqd.name[e]) {
+            let es: list[int] = []
+            map_set(groups, eqd.name[e], es)
+        }
+        match map_get(groups, eqd.name[e]) {
+            Some(es) => push(es, e)
+            None => ()
+        }
+    }
+    let made: map[str, str] = map_new()
+    let work = _copy_i(w.eqs[0])
+    let new_eqs = _copy_i(w.eqs[0])
+    let prefix = w.prefix
+    fn spec_name(gname: str, ci: list[int], cx: list[SX]) -> Result[str, (str, int, int)] {
+        let parts: list[str] = [gname]
+        for q in 0..len(ci) { push(parts, str(ci[q]) + "=" + str(_int_of(cx[q]))) }
+        let key = join(parts, "|")
+        match map_get(made, key) {
+            Some(nm) => { return Ok(nm) }
+            None => ()
+        }
+        let none: list[int] = []
+        let eqs = map_get_or(groups, gname, none)
+        if len(eqs) == 0 | _has(keep, gname) { return Ok("") }
+        for e in eqs {
+            let lv = _lhs_vars(w, e)
+            let uniq: list[str] = []
+            for x in lv { _add_new(uniq, x) }
+            if len(uniq) != len(lv) | len(eqd.consts[e]) > 0 { return Ok("") }
+            for i in ci {
+                let kind = eqd.lhs[e][i].1
+                if kind != "plain" & kind != "dot" { return Ok("") }
+            }
+        }
+        let base = gname
+        if starts_with(gname, prefix + "_") { base = substr(gname, len(prefix) + 1, len(gname)) }
+        let nm = format("{}_{}_at{}", prefix, base, len(made) + 1)
+        map_set(made, key, nm)
+        fn subst_of(e: int) -> map[str, SX] {
+            let sub: map[str, SX] = map_new()
+            for q in 0..len(ci) { map_set(sub, eqd.lhs[e][ci[q]].0, cx[q]) }
+            return sub
+        }
+        for e in eqs {
+            for (v, _) in map_items(subst_of(e)) {
+                if _blocks_subst(tr, eqd.rhs[e], v) {
+                    map_remove(made, key)
+                    return Ok("")
+                }
+            }
+        }
+        for e in eqs {
+            let sub = subst_of(e)
+            let lhs: list[(str, str, SX)] = []
+            let lh = eqd.lhs[e]
+            for i in 0..len(lh) {
+                if _at_i(ci, i) < 0 { push(lhs, lh[i]) }
+            }
+            fn substitute(n: int) -> Result[int, (str, int, int)] {
+                return Ok(_substitute(tr, n, sub))
+            }
+            let rhs = _map(tr, eqd.rhs[e], substitute)?
+            let ne = _eq_new(eqd, (eqd.line[e], eqd.col[e]), nm, lhs, eqd.agg[e], rhs, _no_sizes(), _no_consts())
+            eqd.vars[ne] = indices(tr, rhs)
+            push(new_eqs, ne)
+            push(work, ne)
+        }
+        return Ok(nm)
+    }
+    fn rewrite(n: int) -> Result[int, (str, int, int)] {
+        if tr.kind[n] != K_REF | -map_has(groups, tr.name[n]) { return Ok(n) }
+        let idx = tr.idx[n]
+        let ci: list[int] = []
+        let cx: list[SX] = []
+        for i in 0..len(idx) {
+            match idx[i] {
+                IConst(a) => {
+                    if _is_int_lit(a) {
+                        push(ci, i)
+                        push(cx, a)
+                    }
+                }
+                _ => ()
+            }
+        }
+        if len(ci) == 0 { return Ok(n) }
+        let nm = spec_name(tr.name[n], ci, cx)?
+        if nm == "" { return Ok(n) }
+        let rest: list[Ix] = []
+        for i in 0..len(idx) {
+            if _at_i(ci, i) < 0 { push(rest, idx[i]) }
+        }
+        return Ok(_ref_node(tr, tr.line[n], tr.col[n], nm, rest, tr.paren[n]))
+    }
+    while len(work) > 0 {
+        let e = pop(work)
+        eqd.rhs[e] = _map(tr, eqd.rhs[e], rewrite)?
+    }
+    w.eqs[0] = new_eqs
+    w.demand[0] = _copy_s(roots)
+    w.has_demand[0] = true
+    return Ok(())
+}
+
+# whether substituting a constant for index v is not possible in n (v offset or paired)
+fn _blocks_subst(tr: Tree, n: int, v: str) -> logic {
+    for x in _preorder(tr, n) {
+        if tr.kind[x] == K_REF {
+            for it in tr.idx[x] {
+                match it {
+                    IShift(a, _) => {
+                        if a == v { return true }
+                    }
+                    IPair(a, b) => {
+                        if a == v | b == v { return true }
+                    }
+                    _ => ()
+                }
+            }
+        }
+    }
+    return false
+}
+
+fn _substitute(tr: Tree, n: int, sub: map[str, SX]) -> int {
+    if tr.kind[n] == K_INDEXVAL {
+        match map_get(sub, tr.name[n]) {
+            Some(x) => { return _scalar_node(tr, tr.line[n], tr.col[n], x) }
+            None => ()
+        }
+    }
+    if tr.kind[n] == K_REF {
+        let out: list[Ix] = []
+        for it in tr.idx[n] {
+            match it {
+                IVar(v) => {
+                    match map_get(sub, v) {
+                        Some(x) => push(out, IConst(x))
+                        None => push(out, it)
+                    }
+                }
+                _ => push(out, it)
+            }
+        }
+        tr.idx[n] = out
+    }
+    return n
+}
+
+# -- gradients
+
+# an adjoint map and the position of the statements that add into it
+type Adj = { m: map[str, str], l: int, c: int }
+
+fn _add(w: Lw, a: Adj, nm: str, contrib: SX) {
+    if nm == "" { return () }
+    match map_get(a.m, nm) {
+        Some(old) => map_set(a.m, nm, _name_of(_tmp(w, a.l, a.c, _bin(a.l, a.c, "+", _nm(a.l, a.c, old), contrib))))
+        None => map_set(a.m, nm, _name_of(_tmp(w, a.l, a.c, contrib)))
+    }
+}
+
+# grad Loss wrt A, ...: dA, ... by reverse-mode differentiation of the recorded operations
+fn _gradient(w: Lw, g: (int, int, str, list[str])) -> Result[(), (str, int, int)] {
+    let (l, c, loss, wrt) = g
+    if -map_has(w.gval[0], loss) { return Err(_err(format("grad: {} is not a tensor computed by this block", loss), l, c)) }
+    if _gv(w, loss).0 == "" { return Err(_err(format("grad: {} is a constant (it reads no tensors)", loss), l, c)) }
+    let m: map[str, str] = map_new()
+    let adj = Adj { m: m, l: l, c: c }
+    let lt = _tensor_of(w, loss)
+    _add(w, adj, lt, _call(l, c, "ones_like", [_nm(l, c, lt)]))
+    let fa: map[str, str] = map_new()
+    w.final_adj[0] = fa
+    _sweep(w, w.tape[0], adj)?
+    for x in wrt {
+        let wt = x
+        if map_has(w.gval[0], x) { wt = _tensor_of(w, x) }
+        let a = map_get_or(adj.m, wt, "")   # (a recursive tensor: the adjoint of its final value)
+        match map_get(w.final_adj[0], wt) {
+            Some(f) => { a = f }
+            None => ()
+        }
+        let value = SNil
+        if a != "" {
+            value = _nm(l, c, a)
+        } else {
+            value = _call(l, c, "zeros_like", [_call(l, c, "widen", [_nm(l, c, wt)])])
+        }
+        if wt != x { value = _index(l, c, value, _int(l, c, 0)) }   # a block tensor without indices: a scalar gradient
+        push(w.out[0], _let(l, c, "d" + x, value))
+    }
+    return Ok(())
+}
+
+# the reverse pass over tape: each operation adds its output's adjoint into its inputs' adjoints
+fn _sweep(w: Lw, tape: list[Op], adj: Adj) -> Result[(), (str, int, int)] {
+    let i = len(tape) - 1
+    while i >= 0 {
+        let op = tape[i]
+        i = i - 1
+        if op.kind == "fixpoint" {
+            _fixpoint_adjoint(w, op, adj)?
+        } else if map_has(adj.m, op.out) & op.kind != "elem" {
+            let dy = _nm(adj.l, adj.c, map_get_or(adj.m, op.out, ""))
+            if op.kind == "alias" {   # a block tensor's adjoint reaches the temporary that holds its value
+                _add(w, adj, op.ins[0], dy)
+            } else {
+                _adjoint(w, op, dy, adj)?
+            }
+        }
+    }
+    return Ok(())
+}
+
+fn _copy_map(m: map[str, str]) -> map[str, str] {
+    let out: map[str, str] = map_new()
+    for (k, v) in map_items(m) { map_set(out, k, v) }
+    return out
+}
+
+fn _copy_gval(m: map[str, (str, str)]) -> map[str, (str, str)] {
+    let out: map[str, (str, str)] = map_new()
+    for (k, v) in map_items(m) { map_set(out, k, v) }
+    return out
+}
+
+fn _zeros_wide(l: int, c: int, x: str) -> SX {
+    return _call(l, c, "zeros_like", [_call(l, c, "widen", [_nm(l, c, x)])])
+}
+
+# Backpropagation through a fixpoint's iterations, last to first: each iteration is recomputed from its recorded
+# inputs (hist) and differentiated; the adjoints of the cycle's tensors flow to the inputs of the iteration
+# before, those of tensors read from outside the cycle are summed over the iterations.
+fn _fixpoint_adjoint(w: Lw, op: Op, adj: Adj) -> Result[(), (str, int, int)] {
+    let comp = op.comp
+    let hist = op.hist
+    let avail = op.avail
+    let l = op.line
+    let c = op.col
+    let outer = w.out[0]
+    let tn: map[str, str] = map_new()
+    for g in comp { map_set(tn, g, _tensor_of(w, g)) }
+    fn tnof(g: str) -> str {
+        return map_get_or(tn, g, g)
+    }
+    let any = false
+    for g in comp {
+        if map_has(adj.m, tnof(g)) { any = true }
+    }
+    if -any { return Ok(()) }
+    let dcur: map[str, str] = map_new()
+    for g in comp {
+        let t = tnof(g)
+        if -map_has(w.final_adj[0], t) { map_set(w.final_adj[0], t, map_get_or(adj.m, t, "")) }
+        let d = _fresh(w, "dfix")
+        let src = _zeros_wide(l, c, t)
+        match map_get(adj.m, t) {
+            Some(a) => { src = _nm(l, c, a) }
+            None => ()
+        }
+        push(outer, _let(l, c, d, src))
+        map_set(dcur, g, d)
+    }
+    let k = _fresh(w, "k")
+    let body: list[SX] = []
+    w.out[0] = body
+    let ins: map[str, str] = map_new()
+    for g in comp {
+        let x = _fresh(w, "in")
+        map_set(ins, g, x)
+        push(body, _let(l, c, x, _index(l, c, _nm(l, c, map_get_or(hist, g, "")), _nm(l, c, k))))
+    }
+    let saved_tape = w.tape[0]
+    let saved_taping = w.taping[0]
+    let saved_val = w.gval[0]
+    let saved_rename = w.rename[0]
+    w.gval[0] = _copy_gval(saved_val)
+    let sub: list[Op] = []
+    w.tape[0] = sub
+    w.taping[0] = true
+    let saved_cycle = w.cycle[0]
+    w.cycle[0] = _copy_s(comp)
+    let rn: map[str, str] = map_new()
+    for g in comp { map_set(rn, tnof(g), map_get_or(ins, g, "")) }
+    w.rename[0] = rn
+    let final: map[str, str] = map_new()
+    for g in comp {   # the iteration again, in the forward loop's order (Gauss-Seidel: later tensors read new values)
+        _group_value(w, g, _group(w, g), avail)?
+        let gv = _gv(w, g)
+        if gv.0 == "" { return Err(_err(format("internal: the recursive {} has no tensor", _public(w, g)), l, c)) }
+        let nm = _fresh(w, "new")
+        push(body, _let(l, c, nm, _nm(l, c, gv.1)))   # (the value's tensor: [1]-shaped without indices)
+        push(w.tape[0], _alias_op(nm, gv.1, l, c))
+        map_set(w.ranks, nm, map_get_or(w.ranks, gv.1, 1))
+        map_set(w.rename[0], tnof(g), nm)
+        map_set(final, g, nm)
+    }
+    w.tape[0] = saved_tape
+    w.taping[0] = saved_taping
+    w.gval[0] = saved_val
+    w.rename[0] = saved_rename
+    w.cycle[0] = saved_cycle
+    let sm: map[str, str] = map_new()
+    let sadj = Adj { m: sm, l: l, c: c }
+    for g in comp { _add(w, sadj, map_get_or(final, g, ""), _nm(l, c, map_get_or(dcur, g, ""))) }
+    _sweep(w, sub, sadj)?
+    let internal: list[str] = []
+    for o in sub { _add_new(internal, o.out) }
+    for (_, x) in map_items(final) { _add_new(internal, x) }
+    for (_, x) in map_items(ins) { _add_new(internal, x) }
+    let outside: list[str] = []
+    for (x, _) in map_items(sadj.m) {
+        if -_has(internal, x) { push(outside, x) }
+    }
+    for g in comp {
+        let i = map_get_or(ins, g, "")
+        let nxt = _zeros_wide(l, c, i)
+        match map_get(sadj.m, i) {
+            Some(a) => { nxt = _nm(l, c, a) }
+            None => ()
+        }
+        push(body, _assign(l, c, map_get_or(dcur, g, ""), nxt))
+    }
+    let accs: list[(str, str)] = []
+    for x in outside {
+        let a = _fresh(w, "acc")
+        push(accs, (x, a))
+        push(body, _assign(l, c, a, _bin(l, c, "+", _nm(l, c, a), _nm(l, c, map_get_or(sadj.m, x, "")))))
+    }
+    push(body, _assign(l, c, k, _bin(l, c, "-", _nm(l, c, k), _int(l, c, 1))))
+    w.out[0] = outer
+    for (x, a) in accs { push(outer, _let(l, c, a, _zeros_wide(l, c, x))) }
+    push(outer, _let(l, c, k, _bin(l, c, "-", _call(l, c, "len", [_nm(l, c, map_get_or(hist, comp[0], ""))]),
+                                   _int(l, c, 1))))
+    push(outer, SNode("While", l, c, [_bin(l, c, ">=", _nm(l, c, k), _int(l, c, 0)), _block(l, c, body)], []))
+    for g in comp { map_set(adj.m, tnof(g), map_get_or(dcur, g, "")) }   # the adjoints of the first round's values
+    for (x, a) in accs { _add(w, adj, x, _nm(l, c, a)) }
+    return Ok(())
+}
+
+fn _shape_list(l: int, c: int, nm: str, r: int) -> SX {
+    let xs: list[SX] = []
+    for i in 0..r { push(xs, _index(l, c, _call(l, c, "shape", [_nm(l, c, nm)]), _int(l, c, i))) }
+    return _plist(l, c, xs)
+}
+
+fn _lead_dims(l: int, c: int, x: SX, r: int) -> SX {
+    let xs: list[SX] = []
+    for i in 0..(r - 1) { push(xs, _index(l, c, _call(l, c, "shape", [x]), _int(l, c, i))) }
+    push(xs, _int(l, c, 1))
+    return _plist(l, c, xs)
+}
+
+# add the contributions of op's output adjoint dy to its inputs' adjoints
+fn _adjoint(w: Lw, op: Op, dy: SX, adj: Adj) -> Result[(), (str, int, int)] {
+    let l = op.line
+    let c = op.col
+    let k = op.kind
+    let y = _nm(l, c, op.out)
+    let in0 = ""
+    if len(op.ins) > 0 { in0 = op.ins[0] }
+    if k == "transpose" {
+        let inv: list[int] = []
+        for _ in op.perm { push(inv, 0) }
+        for i in 0..len(op.perm) { inv[op.perm[i]] = i }
+        _add(w, adj, in0, _call(l, c, "transpose", [dy, _ints(l, c, inv)]))
+    } else if k == "reshape" {
+        _add(w, adj, in0, _call(l, c, "reshape", [dy, _shape_list(l, c, in0, op.n1)]))
+    } else if k == "widen" {
+        _add(w, adj, in0, dy)
+    } else if k == "neg" {
+        _add(w, adj, in0, _un(l, c, dy))
+    } else if k == "reduce" {
+        if op.stop { return Ok(()) }
+        let x = _nm(l, c, in0)
+        let r = map_get_or(w.ranks, in0, 0)
+        let dyr = _call(l, c, "reshape", [dy, _lead_dims(l, c, dy, r)])
+        if op.s == "sum" {
+            _add(w, adj, in0, _call(l, c, "bcast", [dyr, x]))
+        } else if op.s == "avg" {
+            let cnt = _call(l, c, "tsum", [_call(l, c, "ones_like", [x])])
+            let q = _call(l, c, "reshape", [_bin(l, c, "/", dy, cnt), _lead_dims(l, c, dy, r)])
+            _add(w, adj, in0, _call(l, c, "bcast", [q, x]))
+        } else {
+            let yr = _call(l, c, "reshape", [y, _lead_dims(l, c, y, r)])
+            let b = _tmp(w, l, c, _call(l, c, "bcast", [dyr, x]))
+            _add(w, adj, in0, _call(l, c, "where", [_call(l, c, "eq", [x, _call(l, c, "bcast", [yr, x])]), b,
+                                                    _call(l, c, "zeros_like", [b])]))
+        }
+    } else if k == "bin" {
+        let o = op.s
+        let a = op.x1
+        let b = op.x2
+        let in1 = op.ins[1]
+        if o == "+" | o == "-" {
+            if in0 != "" { _add(w, adj, in0, _call(l, c, "sum_like", [dy, a])) }
+            if in1 != "" {
+                let d = dy
+                if o == "-" { d = _un(l, c, dy) }
+                _add(w, adj, in1, _call(l, c, "sum_like", [d, b]))
+            }
+        } else if o == "*" {
+            if in0 != "" { _add(w, adj, in0, _call(l, c, "sum_like", [_bin(l, c, "*", dy, b), a])) }
+            if in1 != "" { _add(w, adj, in1, _call(l, c, "sum_like", [_bin(l, c, "*", dy, a), b])) }
+        } else if o == "/" {
+            if in0 != "" { _add(w, adj, in0, _call(l, c, "sum_like", [_bin(l, c, "/", dy, b), a])) }
+            if in1 != "" {
+                let q = _un(l, c, _bin(l, c, "/", _bin(l, c, "*", dy, a), _bin(l, c, "*", b, b)))
+                _add(w, adj, in1, _call(l, c, "sum_like", [q, b]))
+            }
+        } else {   # max / min of two tensors: the adjoint goes to the chosen one (ties: the first)
+            let cmp = "le"
+            if o == "max" { cmp = "ge" }
+            let first = _call(l, c, cmp, [a, b])
+            let z = _call(l, c, "zeros_like", [dy])
+            _add(w, adj, in0, _call(l, c, "where", [first, dy, z]))
+            _add(w, adj, in1, _call(l, c, "where", [first, _call(l, c, "zeros_like", [dy]), dy]))
+        }
+    } else if k == "matmul" {
+        let a = _nm(l, c, in0)
+        let b = _nm(l, c, op.ins[1])
+        _add(w, adj, in0, _bin(l, c, "@", dy, _call(l, c, "transpose", [b, _ints(l, c, [0, 2, 1])])))
+        _add(w, adj, op.ins[1], _bin(l, c, "@", _call(l, c, "transpose", [a, _ints(l, c, [0, 2, 1])]), dy))
+    } else if k == "call" {
+        let f = op.s
+        let x = _nm(l, c, in0)
+        if f == "texp" {
+            _add(w, adj, in0, _bin(l, c, "*", dy, y))
+        } else if f == "tlog" {
+            _add(w, adj, in0, _bin(l, c, "/", dy, x))
+        } else if f == "tsqrt" {
+            _add(w, adj, in0, _bin(l, c, "/", dy, _bin(l, c, "+", y, y)))
+        } else if f == "ttanh" {
+            _add(w, adj, in0, _bin(l, c, "*", dy, _bin(l, c, "-", _flt(l, c, "1.0"), _bin(l, c, "*", y, y))))
+        } else if f == "sigmoid" {
+            _add(w, adj, in0, _bin(l, c, "*", dy, _bin(l, c, "*", y, _bin(l, c, "-", _flt(l, c, "1.0"), y))))
+        } else if f == "tsin" {
+            _add(w, adj, in0, _bin(l, c, "*", dy, _call(l, c, "tcos", [x])))
+        } else if f == "tcos" {
+            _add(w, adj, in0, _un(l, c, _bin(l, c, "*", dy, _call(l, c, "tsin", [x]))))
+        } else if f == "relu" {
+            _add(w, adj, in0, _call(l, c, "where", [_call(l, c, "step", [x]), dy, _call(l, c, "zeros_like", [dy])]))
+        } else if f == "abs" {
+            _add(w, adj, in0, _bin(l, c, "*", dy, _call(l, c, "sign", [x])))
+        } else if f != "step" {
+            return Err(_err(format("grad: no derivative for {}() (gradients flow through exp log sqrt tanh sig sin cos " +
+                                   "relu abs step softmax norm and the arithmetic)", f), l, c))
+        }
+    } else if k == "shift" {
+        _add(w, adj, in0, _call(l, c, "shift", [dy, _int(l, c, op.n1), _un(l, c, op.x1)]))
+    } else if k == "unfold" {
+        _add(w, adj, in0, _call(l, c, "tfold", [dy, _int(l, c, op.n1)]))
+    } else if k == "select" {
+        let z = _fresh(w, "z")
+        push(w.out[0], _let(l, c, z, _zeros_wide(l, c, in0)))
+        push(w.out[0], _set_index(l, c, _nm(l, c, z), op.x1, dy))
+        _add(w, adj, in0, _nm(l, c, z))
+    } else if k == "pad" {
+        _add(w, adj, in0, _call(l, c, "tcrop", [dy, _shape_list(l, c, in0, map_get_or(w.ranks, in0, 0))]))
+    } else if k == "diag" {
+        _add(w, adj, in0, _call(l, c, "tdiag_embed", [dy, _int(l, c, op.n1), _int(l, c, op.n2)]))
+    } else if k == "embed" {
+        _add(w, adj, in0, _call(l, c, "tdiag", [dy, _int(l, c, op.n1), _int(l, c, op.n2)]))
+    } else if k == "mask" {
+        _add(w, adj, in0, _call(l, c, "where", [op.x1, dy, _call(l, c, "zeros_like", [dy])]))
+    } else if k == "slice1" {
+        let z = _fresh(w, "z")
+        push(w.out[0], _let(l, c, z, _zeros_wide(l, c, in0)))
+        push(w.out[0], _set_index(l, c, _nm(l, c, z), op.x1, _index(l, c, dy, _int(l, c, 0))))
+        _add(w, adj, in0, _nm(l, c, z))
+    } else if k == "take" {
+        let t = _nm(l, c, in0)
+        _add(w, adj, in0, _call(l, c, "scatter_add", [_call(l, c, "zeros_like", [_call(l, c, "widen", [t])]),
+                                                      _nm(l, c, op.ins[1]), dy]))
+    } else if k == "scatter" {
+        _add(w, adj, op.ins[2], _call(l, c, "take", [dy, _nm(l, c, op.ins[1])]))
+    } else if k != "const" {
+        return Err(_err("internal: no adjoint for " + k, l, c))
+    }
+    return Ok(())
+}

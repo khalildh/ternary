@@ -5,7 +5,6 @@ the loss row's max / sum / dlogits, the backward products whole and split, the r
 runtime: tests/test_gpu_training.py test_head_loss_kernels_bit_exact (tern == hand-written == CPU)."""
 
 import subprocess
-from pathlib import Path
 
 import pytest
 
@@ -15,7 +14,8 @@ from tern.interp import Interpreter
 
 from test_parallel import needs_gpu
 
-ROOT = Path(__file__).resolve().parent.parent
+from ternary.paths import ROOT
+
 KERNELS = ROOT / "tern" / "gpu" / "ihead.tern"
 DRIVER = ROOT / "tests" / "gpu_ihead.tern"
 

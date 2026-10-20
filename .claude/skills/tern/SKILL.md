@@ -136,15 +136,18 @@ report the same results (LANGUAGE.md §25).
 ## Merging
 
 Agents work in their own git worktree/branch, commit there, and push that branch
-(`git push -u origin <branch>`: unpushed work dies with a cloud container or a cleaned-up worktree);
-they never push to or merge into `main`.
-Before reporting done:
+(`git push -u origin <branch>`: unpushed work dies with a cloud container or a cleaned-up worktree).
+They land their work through a PR, which they merge themselves (`docs/merging.md`): open it
+(`gh pr create`), merge the latest `main` into the branch, run the check as fully as the
+environment allows, write the result in the PR, then `gh pr merge --merge`. Never push to `main` directly.
+The check:
 
 ```sh
 ln -s /Volumes/PRO-G40/Code/ternary/data data    # in a worktree, if data/ is missing; never commit it
 uv run python scripts/check.py --no-history      # --quick while iterating
 ```
 
-Every step must be PASS or SKIP; report the `RESULT:` line and any `WARN regression` lines.
-The merger merges one branch at a time on `main` and runs the full check after each
-(`docs/merging.md`). Never commit `data/`, `runs/` or `build/`.
+Every step must be PASS or SKIP; put the `RESULT:` line, any `WARN regression` lines, and what
+couldn't run in the PR. Outside this Mac (a cloud container, Linux, x86) run it anyway: the steps that
+need Apple Silicon, Metal or `data/` skip. A FAIL that `main` already has is not the PR's: show it
+fails on `main` too. Never commit `data/`, `runs/` or `build/`.

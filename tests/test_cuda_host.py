@@ -15,7 +15,6 @@ import os
 import subprocess
 import sys
 import types
-from pathlib import Path
 
 import pytest
 from test_parallel import interpret
@@ -23,11 +22,11 @@ from test_parallel import interpret
 import tern
 from tern import gpuk, gpuk_msl, target
 from tern.compiler import build
+from ternary.paths import ROOT
 
 pytestmark = pytest.mark.skipif(not (target.LINUX and target.RUNS_COMPILED),
                                 reason="the CUDA host runtime is Linux's; needs to run compiled programs")
 
-ROOT = Path(__file__).resolve().parent.parent
 FAKE = ROOT / "tests" / "fake_cuda" / "fake_cuda.c"
 PTX_TYPES = {"int64": "s64", "uint64": "u64", "int32": "s32", "uint32": "u32", "float32": "f32"}
 

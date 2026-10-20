@@ -32,6 +32,7 @@ import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
+from ternary.paths import RUNS  # noqa: E402
 from evo.boost_deep import BoostDeep  # noqa: E402
 
 KEEP = "abcdefghijklmnopqrstuvwxyz0123456789 \n.,:;'\"()-_`*#|=/<>[]+{}"   # V = len(KEEP) + 1 (other)
@@ -138,7 +139,7 @@ def main():
     ap.add_argument("--baselines", action="store_true")
     ap.add_argument("--val", action="store_true", help="score on the fit half (tuning), not the report half")
     ap.add_argument("--tag", default="")
-    ap.add_argument("--out", default=os.path.join(ROOT, "runs", "evo", "lm"))
+    ap.add_argument("--out", default=os.path.join(RUNS, "evo", "lm"))
     args = ap.parse_args()
 
     ids, V = encode(corpus(args.text))

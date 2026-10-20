@@ -10,17 +10,15 @@
 
 import subprocess
 import sys
-from pathlib import Path
 
 import numpy as np
 import pytest
 
 from tern import target
 from tern.compiler import build
+from ternary.paths import ROOT
 
-ROOT = Path(__file__).resolve().parent.parent
 PROG = ROOT / "examples" / "evo_trit_es.tern"
-sys.path.insert(0, str(ROOT))
 from evo import int_es, ternary_evo as te  # noqa: E402
 
 needs_arm64 = pytest.mark.skipif(

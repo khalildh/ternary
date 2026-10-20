@@ -1,0 +1,88 @@
+# The C library functions tern/tc calls beyond the builtins, each declared once (a program may declare a C function
+# in one extern only) and wrapped for the other modules. Only functions that both macOS's libSystem and glibc have:
+# compiler.py and the interpreter look every extern up before a program runs, and tc is compiled on Linux too.
+
+extern {
+    fn malloc(n: int) -> ptr
+    fn strdup(s: str) -> ptr
+    fn strsep(stringp: ptr, delim: str) -> ptr
+    fn dlopen(path: ptr, mode: int32) -> ptr
+    fn dlsym(handle: ptr, name: str) -> ptr
+    fn dladdr(addr: ptr, info: ptr) -> int32
+    fn write(fd: int32, buf: str, n: int) -> int
+    fn getpid() -> int32
+    fn getcwd(buf: ptr, size: int) -> ptr
+    fn system(command: str) -> int32
+    fn setenv(name: str, value: str, overwrite: int32) -> int32
+    fn unlink(path: str) -> int32
+    fn popen(command: str, mode: str) -> ptr
+    fn pclose(stream: ptr) -> int32
+    fn fgets(buf: ptr, n: int32, stream: ptr) -> ptr
+}
+
+let RTLD_LAZY = 1
+
+# n bytes from the C heap (never freed: for the few C calls that fill a buffer)
+fn buffer(n: int) { return malloc(n) }
+
+# a library loaded by its path or name (dlopen), a null pointer if it doesn't load
+fn library(path: str) { return dlopen(strdup(path), RTLD_LAZY) }
+
+fn has_symbol(lib, name: str) -> logic { return -ptr_is_null(dlsym(lib, name)) }
+
+# a symbol of the running program (its executable and the libraries loaded), a null pointer if there is none
+fn program_symbol(name: str) { return dlsym(dlopen(ptr_null(), RTLD_LAZY), name) }
+
+# the path of the executable or library that holds addr (dladdr's dli_fname, the first field of its Dl_info,
+# read out by strsep, which returns the pointer a char ** points to), "" if none
+fn image_of(addr) -> str {
+    let info = malloc(64)
+    if dladdr(addr, info) == 0 { return "" }
+    let p = strsep(info, "")
+    if ptr_is_null(p) { return "" }
+    return ptr_str(p)
+}
+
+# s and a newline on standard error
+fn eprint(s: str) {
+    let t = s + "\n"
+    write(2, t, len(t))
+}
+
+fn pid() -> int { return getpid() }
+
+fn cwd() -> str {
+    let p = getcwd(malloc(4096), 4096)
+    if ptr_is_null(p) { return env("PWD") }
+    return ptr_str(p)
+}
+
+fn set_env(name: str, value: str) { setenv(name, value, 1) }
+
+fn remove(path: str) { unlink(path) }
+
+# a command run by the shell; its exit status as Python's subprocess gives it (a signal: 256 - signal)
+fn run(command: str) -> int {
+    let st = system(command)
+    let sig = bit_and(st, 127)
+    if sig != 0 { return 256 - sig }
+    return bit_and(bit_shr(st, 8), 255)
+}
+
+# a command's standard output, line by line
+fn lines_of(command: str) -> list[str] {
+    let out: list[str] = []
+    let f = popen(command, "r")
+    if ptr_is_null(f) { return out }
+    let buf = malloc(4096)
+    while -ptr_is_null(fgets(buf, 4096, f)) {
+        let l = ptr_str(buf)
+        if ends_with(l, "\n") { l = substr(l, 0, len(l) - 1) }
+        push(out, l)
+    }
+    pclose(f)
+    return out
+}
+
+# a word for the shell
+fn quote(s: str) -> str { return "'" + replace(s, "'", "'\\''") + "'" }
