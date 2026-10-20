@@ -278,7 +278,7 @@ fn new_opts(c: HM.Cfg, P: HM.Params, R, Tmax, gpu: logic, o: list[int]) -> Dec {
                  TOK: zeros("int64", [R]), OUT: zeros("int64", [CHUNK, R]), none: zeros("int32", [1, 1]),
                  sp: sp, CW: CW, KI: zeros("int32", [R, sp_n(sp, c.F * c.F)]), KX: zeros("int32", [R, sp_n(sp, c.F * c.F)]),
                  NK: zeros("int32", [R]), A2: zeros("int64", [R]), PART: zeros("int64", [R * SP_SPLIT * c.D]),
-                 ql: ql, tab: kt.tab, tabq: qt.tab, pfc: pfc, PX: PX, PB: PB, qp: [2, rc, 128] }
+                 ql: ql, tab: kt.tab, tabq: qt.tab, pfc: pfc, PX: PX, PB: PB, qp: [2, rc, 96] }
     if wd & (Tmax > ATTN_MAX | -mv) { split_bufs(d) }
     return d
 }
@@ -301,10 +301,18 @@ fn pf_bufs(c: HM.Cfg, R, Tmax, C, DH, rc) -> PfBufs {
 # words; else pf_sc), 2 (the default) pf_scm (the matrix units: q in two half pieces, n_q in one; a step, C < 8: 1)
 fn set_qk(d: Dec, v) { d.qp[0] = v }
 
-# (tests, timing) the recomputed attention's elements per pf_rcv threadgroup: at most cw (a multiple of 8, <= 128)
+# (tests, timing) the recomputed attention's elements per pf_rcv threadgroup: at most cw (a multiple of 8, <= 96)
 fn set_rcw(d: Dec, cw) {
-    if cw < 8 | cw > 128 | cw % 8 != 0 { panic(format("hybrid_int_decode: rcw={}: a multiple of 8 in 8..128", cw)) }
+    if cw < 8 | cw > 96 | cw % 8 != 0 { panic(format("hybrid_int_decode: rcw={}: a multiple of 8 in 8..96", cw)) }
     d.qp[2] = cw
+}
+
+# pf_rcv's piece width w of p s' (float32 operands): 32 terms of |piece| <= 2^w times levels |n'| <= KVQ (<= 13) sum
+# to at most 2^(5 + w + bitlen(KVQ)) = 2^24, the matrix units' exact range
+fn pv_bits(KVQ) -> int {
+    let b = 4
+    if KVQ < 2 { b = 1 } else if KVQ < 4 { b = 2 } else if KVQ < 8 { b = 3 }
+    return 19 - b
 }
 
 # 1 when the batched prefill recomputes the scores (new_opts' rc)
@@ -598,7 +606,7 @@ fn pf_attn(d: Dec, l, RAW: tensor[int32, 2], C, O: tensor[int32, 2], SAT: tensor
         launch(K.pf_rcs, gr, B.QB, B.QS, d.KW[l], d.KS[l], B.MB, B.SC, R, p0, C, c.H, DH, d.X.isq, d.NCM, np, 0)
         launch(K.pf_rcs, gr, B.QB, B.QS, d.KW[l], d.KS[l], B.MB, B.SC, R, p0, C, c.H, DH, d.X.isq, d.NCM, np, 1)
         launch(K.pf_rcv, [nkc, HM.cdiv(C, 32), RH * nd], B.QB, B.QS, d.KW[l], d.KS[l], d.VW[l], d.VS[l], B.MB, B.SC,
-               B.PART, R, p0, C, c.H, DH, d.X.isq, d.NCM, np, cw, nd)
+               B.PART, R, p0, C, c.H, DH, d.X.isq, d.NCM, np, cw, nd, pv_bits(c.KVQ))
         launch(K.pf_out, HM.cdiv(N * c.D, 256), B.PART, O, SAT, R, p0, C, c.H, DH, d.NCM)
         return ()
     }
