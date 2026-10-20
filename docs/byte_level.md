@@ -439,9 +439,12 @@ The comparison on the Mac, one run per head (the 114M preset, 50 M tokens is the
 ```sh
 uv run python -m phase0.train --run ternary-latentfree --head tied   --name lfhead-tied
 uv run python -m phase0.train --run ternary-latentfree --head untied --name lfhead-untied
-uv run python -m phase0.train --run ternary-latentfree --head lf:384 --name lfhead-lf384
-uv run python -m phase0.train --run ternary-latentfree --head lf:384 --emb lf:384 --name lfhead-lf384-emb
+uv run python -m phase0.train --run ternary-latentfree --head lf:768 --name lfhead-lf768
+uv run python -m phase0.train --run ternary-latentfree --head lf:768 --emb lf:768 --name lfhead-lf768-emb
 ```
+
+Use full rank (R = D = 768): the trained hybrid's E uses all of its rank (below), so a factored code at R < D
+starts from a bottleneck the small proxy never had (there R = D = 128).
 
 GPU runs on the Mac are queued through the `runs/night.log` brackets. The MLX port is the quick comparison;
 **the real target is the integer trainer** (`examples/hybrid_int_train.tern`: the trit update with the finer
@@ -449,3 +452,34 @@ accumulator `frac` F = 5 of `docs/integer_update.md`) on the 32k tied embedding,
 float layer of the hybrid. That port, a V x R trit head stepped by the integer update next to the model's
 other trit matrices, is the follow-up once the MLX numbers say which R (and whether the embedding side too)
 is worth it.
+
+### Not a conversion recipe: a post-hoc trit E on the 114M hybrid
+
+The results above **train** the trit code from scratch with the latent-free rule. Converting a trained float
+E after the fact is a different operation, and it fails. On the 114M hybrid (d 768, 12 layers, V 32k, tied int8
+E), replacing E post hoc, with no training, and measuring held-out loss (nats per token) on the mixed corpus and
+on chat:
+
+| E variant | mix | chat |
+|---|---|---|
+| original int8 E | 2.8129 | 1.9794 |
+| requantized (a control for the swap itself) | 2.8132 | 1.9794 |
+| full rank, ternarized (32k x 768 trits, threshold 0.7) | 3.31 (+0.50) | |
+| rank 512, float factors | 3.1919 (+0.38) | 2.3911 (+0.41) |
+| rank 384, float factors | 3.4916 (+0.68) | 2.7248 (+0.75) |
+| rank 512, ternarized factor | 7.0405 (+4.2) | 6.6446 |
+| rank 384, ternarized factor | 7.5478 (+4.7) | 7.3957 |
+
+- **The trained E uses its full rank**: a float factorization alone costs 0.38-0.68 nats (rank 384 keeps 85% of
+  E's energy). What bounds a factorization is the hidden width D, not the vocabulary: E is V x D, so rank 384 is
+  half of the possible 768, and in the proxy above R = D = 128 was full rank. So a trit E for the hybrid should
+  be **full rank**, not factored.
+- **Ternarizing a low-rank factor after training destroys the model** (+4.2 to +4.7 nats, near no information),
+  as post-hoc quantization without training in the loop generally does (it is why BitNet trains with it).
+- **Full-rank post-hoc ternarization costs +0.50 nats**: not small, but far from destroyed, which makes a
+  **recovery fine-tune** worth trying: start from the ternarized E and train it (and the model) with the
+  latent-free rule for a short phase. That, and a trit E learned from scratch at full rank (first on a d192 /
+  d384 proxy against the tied float E), are the two experiments; neither is run yet.
+
+The small-scale results in this document are evidence that a trit vocabulary table **can be learned**; they say
+nothing about converting one.
