@@ -91,6 +91,7 @@ static size_t n_collections, total_allocated, max_heap_pages;
 static int64_t *globals_lo, *globals_hi;
 
 // ---- threads
+#define STRLEN_SLOTS 64
 typedef struct thread_rec {
     struct thread_rec *next;
     uintptr_t stack_hi;  // top of the thread's stack; 0 until the thread starts running
@@ -105,6 +106,9 @@ typedef struct thread_rec {
     void *cache[NCLASSES][2];
     size_t pending;
     int64_t *xregs;  // x86-64: the thread's ARM registers kept in memory (tern/rt_x86.c), scanned as roots
+    // String lengths this thread looked up (rt_gc_strlen), direct-mapped by address; the owner reads
+    // and writes it without the lock, a collection drops the entries of objects it freed.
+    struct { const char *s; int64_t n; } lens[STRLEN_SLOTS];
 } thread_rec;
 
 #if defined(__x86_64__)
@@ -331,6 +335,54 @@ static void sweep(void) {
     if (run_len) frontier = run_start;  // the trailing run goes back to the frontier (pages stay mapped)
 }
 
+// ---- string lengths
+//
+// Strings are NUL-terminated `char *` with no stored length (they cross the C boundary as they are:
+// literals, FFI, the std primitives), so len(s), s[i], s[a..b] and substr would each take a strlen:
+// quadratic for a loop walking a long string by index. rt_gc_strlen remembers the lengths of long
+// strings in the collected heap, per thread, by address. That is exact because heap strings are
+// immutable once built (nothing writes into a string after handing it out; C may not keep or write
+// a passed string, LANGUAGE.md section 16) and an object's address is reused only after a sweep
+// frees it, which drops its entries (prune_lens). Strings outside the heap (literals, a C caller's)
+// are measured every time.
+
+static thread_rec *me(void);
+
+#define STRLEN_MIN 32  // shorter strings are measured: cheaper than an entry evicting a long one
+
+static inline size_t lens_slot(const char *s) { return ((uintptr_t)s >> 4 ^ (uintptr_t)s >> 10) & (STRLEN_SLOTS - 1); }
+
+// After a sweep: is address w inside an allocated object?
+static int is_live(uintptr_t w) {
+    uintptr_t off = w - (uintptr_t)heap;
+    if (off >= (frontier << PAGE_SHIFT)) return 0;
+    size_t pi = off >> PAGE_SHIFT;
+    page_t *p = &pages[pi];
+    if (p->kind == P_SMALL) {
+        uint32_t size = class_size[p->cls];
+        size_t slot = (off & (PAGE_SIZE - 1)) / size;
+        return slot < PAGE_SIZE / size && (p->bits[slot >> 6] >> (slot & 63) & 1);
+    }
+    if (p->kind == P_CONT) pi = p->head, p = &pages[pi];
+    else if (p->kind != P_LARGE) return 0;
+    return w < (uintptr_t)heap + (pi << PAGE_SHIFT) + p->size;
+}
+
+static void prune_lens(thread_rec *t) {
+    for (int k = 0; k < STRLEN_SLOTS; k++)
+        if (t->lens[k].s && !is_live((uintptr_t)t->lens[k].s)) t->lens[k].s = NULL;
+}
+
+int64_t rt_gc_strlen(const char *s) {
+    if ((uintptr_t)s - (uintptr_t)heap >= HEAP_RESERVE || !heap) return (int64_t)strlen(s);
+    thread_rec *t = self_rec ? self_rec : me();
+    size_t k = lens_slot(s);
+    if (t->lens[k].s == s) return t->lens[k].n;
+    int64_t n = (int64_t)strlen(s);
+    if (n >= STRLEN_MIN) t->lens[k].s = s, t->lens[k].n = n;
+    return n;
+}
+
 // One extra root range, registered by a runtime that keeps collected objects in malloc'd memory (the
 // GPU batch of tern/rt_gpu_batch.m: every object its queued kernels read or write stays alive).
 static const void *extra_lo, *extra_hi;
@@ -362,6 +414,7 @@ static void __attribute__((noinline)) collect_from(void *sp) {
     if (extra_lo) mark_range(extra_lo, extra_hi);
     drain();
     sweep();
+    for (thread_rec *t = threads; t; t = t->next) prune_lens(t);
     since_gc = 0;
     // (each running thread gets GC_MIN_HEAP of headroom, up to 8: fewer stop-the-world pauses)
     size_t floor = GC_MIN_HEAP * (n_threads < 8 ? n_threads : 8);
