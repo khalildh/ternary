@@ -131,11 +131,42 @@ def test_same_errors(tmp_path):
     assert not bad, "\n".join(bad)
 
 
-def test_equations_not_supported(tmp_path):
-    p = tmp_path / "eq.tern"
-    p.write_text("let a = 1\nequations {\n    y[i] = x[i]\n}\n")
-    (got,) = run_tern_parser([p], tmp_path)
-    assert got.startswith("error: 2:1: equations { ... } blocks are not supported by the tern parser yet"), got
+# equations { ... } (tern/equations.py, lowered by tern/std/tequations.tern): facts, rules, queries, backward
+# chaining, gradients through a fixpoint, sparse relations, softmax / pooling / windows / diagonals
+EQUATIONS = [
+    "equations {\n    Parent(Alice, Bob)\n    Parent(Bob, Chris)\n    Anc(x, y) :- Parent(x, y)\n"
+    "    Anc(x, z) :- Anc(x, y), Parent(y, z)\n    Root(x) :- Parent(x, y), not Child(x)\n    Child(y) :- Parent(x, y)\n"
+    "    Anc(Alice, x)?\n    Anc(Bob, Chris)?\n    Root(x)?\n}\n",
+    "equations backward {\n    objects A, B, C\n    E(A, B)\n    E(B, C)\n    R(x, y) :- E(x, y)\n"
+    "    R(x, z) :- R(x, y), E(y, z)\n    R(B, x)?\n}\n",
+    "let W = tensor([[0.0, 1.0], [1.0, 0.0]], \"float64\")\nlet I = tensor([1.0, 0.0], \"float64\")\n"
+    "let E = tensor([[0, 1]], \"int64\")\nequations {\n    S[i, 0] = I[i]\n    S[i, t + 1] = W[i, j] S[j, t]\n"
+    "    L = S[i, t] S[i, t]\n    C[p, p'.] = softmax(W[p, d] W[p', d] / sqrt(2.0))\n    P[x / 2] max= I[x]\n"
+    "    D[i, i] = W[i, j]\n    sparse N(2, 2) = E\n    G[n] = N(n, m) I[m]\n    grad L wrt W, I\n    C?\n}\n",
+]
+
+EQ_ERRORS = [
+    "equations {\n}", "equations {\n    A[i] = B[i]", "equations {\n    A[i, k] = B[i, j]\n}",
+    "equations {\n    E(A, B)\n    W(x) :- E(x, y), not W(y)\n}", "equations {\n    B[i, j] = B[i, k] A[k, j]\n}",
+    "equations {\n    A[i] = p' B[i]\n}", "equations {\n    A[i] = B[i] ^ 0\n}", "equations {\n    E(x)\n}",
+    "equations {\n    A[i] => 2\n}", "equations {\n    grad L wrt A\n}",
+]
+
+
+def test_equations(tmp_path):
+    paths = []
+    for i, src in enumerate(EQUATIONS + EQ_ERRORS):
+        p = tmp_path / f"eq{i}.tern"
+        p.write_text(src)
+        paths.append(p)
+    got = run_tern_parser(paths, tmp_path, jumps=True)
+    bad = []
+    for i, (p, g) in enumerate(zip(paths, got)):
+        want = python_text(p.read_text(), str(p), jumps=True)
+        assert want.startswith("error") == (i >= len(EQUATIONS)), (p.read_text(), want)
+        if g != want:
+            bad.append(f"{p.read_text()!r}:\n  tern {g[:300]!r}\n  py   {want[:300]!r}")
+    assert not bad, "\n".join(bad)
 
 
 def test_tokens_match_python_lexer():
