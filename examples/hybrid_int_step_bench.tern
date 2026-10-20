@@ -1,0 +1,108 @@
+# One decode step of the GPU's matrix-vector path (examples/hybrid_int_decode.tern mv_step) taken apart: blocks of k
+# dispatches of each of its kernels (one GPU batch per block, as the step's dispatches run: a buffer barrier between
+# consecutive ones) at a cache position, and of k whole steps; µs per dispatch / step, the minimum and median over the
+# blocks (docs/integer_hybrid.md "Fewer dispatches"). The cache's contents don't matter for the timing (zeros).
+# The whole step's variants alternate within every block, so that a concurrent GPU job slows them alike.
+#   hybrid_int_step_bench CKPT [pos=1000] [blocks=10] [k=100] [rows=1] [kvpack=1] [split=1024]
+import hybrid_int_model as HM
+import hybrid_int_decode as Dec
+import hybrid_int_kernels as K
+
+let argv = args()
+fn opt(key, d) {
+    for a in argv {
+        if starts_with(a, key + "=") { return substr(a, len(key) + 1, len(a)) }
+    }
+    return d
+}
+let CK = argv[0]
+let c = Dec.load_cfg(CK + "/..")
+let P = Dec.load_params(c, CK)
+let POS = parse_int(opt("pos", "1000"))
+let NB = parse_int(opt("blocks", "10"))
+let NK = parse_int(opt("k", "100"))
+let R = parse_int(opt("rows", "1"))
+let d = Dec.new_opts(c, P, R, POS + 2, true, [0, 0, 0, 0, -1])
+Dec.set_kvpack(d, parse_int(opt("kvpack", "1")))
+if opt("split", "") != "" { Dec.set_split(d, parse_int(opt("split", ""))) }
+let tok = zeros("int64", [R]) + 412
+let lg = Dec.step(d, tok)
+d.pos[0] = POS
+let X = d.X
+let G = X.G
+let D = c.D
+let l = 0
+let p = POS
+let g0 = P.gains[HM.gi(l, 0)].g
+let one = zeros("int32", [1])
+let one2 = zeros("int32", [1])
+
+# the kernel number w of the list below, once
+fn run1(w) {
+    if w == 0 {
+        launch(K.pf_copy, 1, one, one2, 0, 1)
+    } else if w == 1 {
+        Dec.mvnorm(d, X.X[l], g0)
+    } else if w == 2 {
+        Dec.mvlin(d, HM.mi(l, 0), X.RAW, d.none, [20, HM.QKV_MAX, 0])
+    } else if w == 3 {
+        if p < d.split[0] {
+            launch(K.dn_attn, R * c.H, X.RAW, d.tabs[p], d.tabsq[p], d.KW[l], d.VW[l], d.KS[l], d.VS[l], G.O32, G.SAT,
+                   R, p + 1, c.H, X.DH, c.KVQ, X.isq, d.kp[0])
+        } else {
+            Dec.attn_split(d, l)
+        }
+    } else if w == 4 {
+        launch(K.dn_quant, R, G.O32, d.QW, d.QA, D, HM.cdiv(D, 4))
+    } else if w == 5 {
+        Dec.mvlin(d, HM.mi(l, 1), X.XM[l], X.X[l], [16, HM.HI32, 1])
+    } else if w == 6 {
+        Dec.mvlin(d, HM.mi(l, 2), X.PC[l], d.none, [16, HM.P_MAX, 0])
+    } else if w == 7 {
+        let MC = P.mats[HM.mi(l, 3)]
+        launch(K.dn_cube, [HM.cdiv(D, 8), HM.cdiv(R, Dec.rb(d))], X.PC[l], d.PW[HM.mi(l, 3)], MC.e, X.XM[l], X.X[l + 1],
+               G.SAT, R, D, c.F, HM.cdiv(c.F, 4), Dec.rb(d), X.sqd, c.CQ)
+    } else if w == 8 {
+        Dec.mvlin(d, 0, X.LOG, d.none, [16, HM.HI32, 0])
+    } else if w == 9 {
+        launch(K.dn_sample, d.R, d.X.LOG, d.TOK, d.OUT, d.c.V, 0, d.c.V, 1, d.R, 0)
+    } else if w == 10 {
+        Dec.embed_gpu(d, d.TOK, X.X[0], R, G.SAT)
+    } else {
+        Dec.set_fuse(d, FZ[w - 11])
+        Dec.mv_step(d, tok)
+    }
+}
+# the whole step with these fusions (Dec.set_fuse)
+let FZ = [0, 2, 4, 6, 7]
+let names = ["empty dispatch", "dn_norm", "dn_lin qkv", "attention", "dn_quant", "dn_lin o", "dn_lin xy", "dn_cube",
+             "head", "dn_sample", "embed", "step fuse=0", "step fuse=2", "step fuse=4",
+             "step fuse=6", "step fuse=7"]
+# per layer: dispatches of each kind in a step
+let per = [0, 2, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+
+fn block(w, k) -> int {
+    let t0 = clock_ns()
+    gpu_batch_begin()
+    for i in 0..k { run1(w) }
+    gpu_batch_end()
+    return clock_ns() - t0
+}
+fn q(l: list[int], f: float) -> int {
+    let s = sorted(l)
+    return s[int(f * float(len(s) - 1))]
+}
+let T = []
+for w in 0..len(names) { push(T, []) }
+for b in 0..NB {
+    for w in 0..len(names) { push(T[w], block(w, NK) / NK) }
+}
+print(format("d{} L{} H{} pos {} rows {} kvpack {}: ns per dispatch (whole step: per step), min / median of {} blocks of {}",
+             c.D, c.NL, c.H, POS, R, d.kp[0], NB, NK))
+let sum = 0
+for w in 0..len(names) {
+    print(format("  {}: {} / {}", names[w], q(T[w], 0.0), q(T[w], 0.5)))
+    sum = sum + per[w] * q(T[w], 0.5) * c.NL
+}
+sum = sum + q(T[8], 0.5) + q(T[1], 0.5) + q(T[9], 0.5) + q(T[10], 0.5)
+print(format("  the stages' medians summed over a step (+ head, sampler, embedding): {} ns", sum))

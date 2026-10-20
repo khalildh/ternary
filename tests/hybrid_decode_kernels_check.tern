@@ -1,5 +1,5 @@
 # The decoder's GPU kernels (examples/hybrid_int_kernels.tern dn_*) on shapes the decoding tests' small models don't
-# reach, against the tensor code: dn_norm / dn_quant + dn_lin with long rows (the unrolled loop of 4 words, 1 row and
+# reach, against the tensor code: dn_norm / dn_quant + dn_lin (and fused: dn_nlin) with long rows (the unrolled loop of 4 words, 1 row and
 # 4-row groups with a partial last one), dn_cube with a large F, and the sampler dn_sample against
 # examples/hybrid_int_decode.tern sample on logits full of ties. Run by tests/test_hybrid_decode.py (TERN_PATH=examples),
 # in the interpreter's simulation and compiled.
@@ -42,6 +42,11 @@ fn lin_check(R, n, N, seed) -> logic {
         let out = zeros("int32", [R, N])
         launch(K.dn_lin, [HM.cdiv(N, 8), HM.cdiv(R, rb)], QW, QA, PW, M.e, out, res, SAT, R, N, kw, 16, HM.HI32, mode, rb)
         ok = ok & out == ref & QA == a
+        # dn_nlin: the same quantization by every threadgroup in threadgroup memory, then dn_lin's product
+        let out2 = zeros("int32", [R, N])
+        launch(K.dn_nlin, [HM.cdiv(N, 8), HM.cdiv(R, rb)], x, g, PW, M.e, out2, res, SAT, R, N, kw, 16, HM.HI32, mode, rb,
+               n, n, mode)
+        ok = ok & out2 == ref
     }
     return ok
 }

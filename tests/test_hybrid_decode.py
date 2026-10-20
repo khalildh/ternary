@@ -443,3 +443,61 @@ def test_recomputed_prefill_interpreter(ckpt, tmp_path, request):
         dump_matches(interp, ckpt, tmp_path, PROMPT, 16, 2, ql, ["prefill=8", "attn=recompute", f"rcw={cw}"])
     # two key chunks (270 positions: chunks of 200 and 70)
     dump_matches(interp, ckpt, tmp_path, LONG[:270], 300, 1, 0, ["prefill=200", "attn=recompute"])
+
+
+# The packed cache (kvpack=1, the default on the GPU: 4-bit levels, 8 per int32 word) == the words of 4 int8 levels
+# (kvpack=0) == the reference: every position's logits (the matrix-vector step's dn_attn and, past split / 1024,
+# attn_split; 33 rows the GPU step's attn_split), the batched prefill's last logits and whole cache (pf_rope, the score
+# kernels, pf_pv / the recomputed attention read the packed words), and the sampled tokens
+@pytest.mark.parametrize("rows,n,extra", [(1, 40, []), (6, 40, ["split=8"]), (1, 1100, []), (33, 1100, []),
+                                          (1, 40, ["qlevels=4"])])
+def test_packed_cache(exe, ckpt, tmp_path, rows, n, extra):
+    toks = LONG[:n]
+    tmax = 64 if n <= 64 else 1200
+    ql = int(extra[0].split("=")[1]) if extra and extra[0].startswith("qlevels") else 0
+    want = ref_full(ckpt, toks, tmax, rows, ql)[0]
+    for kp in ("1", "0"):
+        got = dec_logits([str(exe)], ckpt, tmp_path, "gpu", toks, [f"tmax={tmax}", f"rows={rows}", f"kvpack={kp}",
+                                                                   *extra])
+        assert np.array_equal(got, want), kp
+
+
+@pytest.mark.parametrize("n,rows,ql,extra", [(40, 1, 0, ["prefill=16", "attn=stored", "qk=alu"]),
+                                             (40, 6, 4, ["prefill=9", "attn=stored", "qk=packed"]),
+                                             (300, 1, 0, ["prefill=64", "attn=stored", "qk=mma"]),
+                                             (300, 1, 4, ["prefill=64"]), (1100, 6, 1, ["prefill=50", "rcw=8"])])
+def test_packed_cache_prefill(exe, ckpt, tmp_path, n, rows, ql, extra):
+    toks = LONG[:n]
+    for kp in ("1", "0"):
+        dump_matches([str(exe)], ckpt, tmp_path, toks, 64 if n <= 64 else 1200, rows, ql, [f"kvpack={kp}", *extra])
+
+
+def test_packed_cache_sampler(ckpt, exe):
+    ref = ref_tokens(ckpt, 12, HD.q16("4.0"), 5, 11, 3)
+    for kp in ("1", "0"):
+        out = run([str(exe), str(ckpt), "ids=" + ",".join(map(str, PROMPT[:4])), "n=12", "temp=4.0", "topk=5", "seed=11",
+                   "rows=3", "stop=-1", "out=ids", f"kvpack={kp}"], env={"TERN_DEVICE": "gpu"})
+        got = [[int(x) for x in ln.split()[1].split(",")] for ln in out.splitlines() if ln.startswith("[")]
+        assert got == ref, kp
+
+
+# the fused norms / quantization of the matrix-vector step (fuse=: bits 1 qkv, 2 o, 4 xy; dn_nlin) == the reference,
+# 1 row and groups of 4 rows (6 = 4 + 2), in the dn_attn and the attn_split ranges
+@pytest.mark.parametrize("fuse", ["0", "1", "2", "4", "7"])
+@pytest.mark.parametrize("rows,extra", [(1, []), (6, ["split=8"])])
+def test_fused_step(exe, ckpt, tmp_path, fuse, rows, extra):
+    toks = LONG[:40]
+    got = dec_logits([str(exe)], ckpt, tmp_path, "gpu", toks, ["tmax=64", f"rows={rows}", f"fuse={fuse}", *extra])
+    assert np.array_equal(got, ref_full(ckpt, toks, 64, rows, 0)[0])
+
+
+def test_packed_fused_interpreter(ckpt, tmp_path, request):
+    """The packed cache and dn_nlin in the interpreter's simulation of the kernels (races, divergent barriers): every
+    fusion, the unpacked words, dn_attn and attn_split (split=8), 1 and 5 rows."""
+    if request.node.callspec.id != "kvq4":
+        pytest.skip("interpreted on the kvq4 checkpoint only")
+    interp = ["uv", "run", "python", "-m", "tern", str(PROG)]
+    toks = LONG[:12]
+    for rows, extra in ((1, ["fuse=7"]), (5, ["fuse=7", "split=8"]), (1, ["kvpack=0", "fuse=0"])):
+        got = dec_logits(interp, ckpt, tmp_path, "gpu", toks, ["tmax=16", f"rows={rows}", *extra])
+        assert np.array_equal(got, ref_full(ckpt, toks, 16, rows, 0)[0]), extra
