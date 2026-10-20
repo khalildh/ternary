@@ -212,6 +212,10 @@ Metal == the CPU builtins / tensor ops, and the generated .metal files up to dat
 tests/test_gpu_training.py and tests/test_tensor_gpu.py (through the runtime: tern == hand-written == CPU).
 Speed and what stays hand-written: docs/gpu_training.md "Kernels written in tern".
 
+Output: stdout is buffered when it goes to a file or a pipe (the C default); `TERN_LINE_BUFFERED=1` flushes it at
+every newline instead, in compiled programs (tern/rt.c) and the interpreter, for the progress of long runs
+(bench/run.py sets it for the benchmark).
+
 ## Modules and imports
 
 ```

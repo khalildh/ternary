@@ -717,6 +717,7 @@ fn bench_tasks(M: Model, c: Config, K: Tok) -> BenchResult {
     let group = max(parse_int(opt(c, "task-batch", "8")), 1)
     for path in c.tasks {
         let name = "tasks." + _basename(path) + "."
+        let t0 = clock_ns()
         let items = []
         let skipped = 0
         for line in read_lines(path) {
@@ -797,6 +798,7 @@ fn bench_tasks(M: Model, c: Config, K: Tok) -> BenchResult {
         _put(r, name + "skipped", float(skipped))
         _put(r, name + "hash", float(hash_ints(read_bytes(path), 0)))   # results compare only on the same file
         push(r.series, (name + "err", errs))
+        print(format("# {} acc {} ({} items, {} s)", _basename(path), acc / float(n), len(errs), _secs(t0)))
     }
     return r
 }
@@ -1145,6 +1147,7 @@ fn run(M: Model, c: Config) {
         }
         let secs = _secs(t0)
         for (k, v) in res.metrics { print(format("{} {}", k, v)) }
+        print(format("# {} done ({} s)", b, secs))
         push(results, (b, res, secs))
     }
     let rec = _record(M, c, D, K, results)

@@ -40,6 +40,8 @@ def main():
         from .test import main as test_main
         sys.exit(test_main(sys.argv[2:]))
     src = open(sys.argv[1]).read()
+    if os.environ.get("TERN_LINE_BUFFERED"):  # as compiled programs: flush stdout at every newline
+        sys.stdout.reconfigure(line_buffering=True)
     try:
         Interpreter(argv=sys.argv[2:]).run_file(sys.argv[1])
     except TernError as e:  # errors in imported modules name their own file
