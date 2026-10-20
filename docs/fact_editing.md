@@ -241,7 +241,8 @@ otherwise; every number on the exact integer model):
 - **Capacity:** a plain sequential store keeps 73 % of 30 edits, 22 % of 100, 8 % of 300; keeping the earlier
   edits' keys in the solve keeps 93 / 83 / 67 % (every real counterfact) at +0.16 held-out at 300. The limits are
   colliding keys (made-up subjects) and the int16 master range (row scales x2-2.5 by 300 edits).
-- **CounterFact** (ROME's dataset and its own prompts): see the last of these sections.
+- **CounterFact** (ROME's dataset and its own prompts, 39-60 records, one edit at a time): ES 100, PS 56 (73 with
+  ROME's prefix augmentation), NS 66-68 = the unedited model's own (GPT-2 XL + ROME: 100 / 96.4 / 75.4).
 
 ## Exact undo: edits as integer deltas
 
@@ -478,6 +479,57 @@ The cost is in the text: held-out +0.08 (plain) / +0.16 (`+keys`) on data/mix at
 keys. Neighbor bleed stays 0 throughout; the neighbors' true-capital preference rises (0.38 -> 0.94), the
 "capital wording" shift of the prompts section accumulating. Spreading over layers 4, 6, 8 was not run in the
 time (the 10- and 50-fact results of the v3 section show no gain from it at one batch).
+
+## CounterFact
+
+CounterFact (Meng et al. 2022; `data/counterfact/counterfact.json` from rome.baulab.info, 21,919 records) with
+`edit/counterfact.py`: each record's rewrite (e.g. "The mother tongue of Danielle Darrieux is" French -> English)
+written by rome at the subject's last token, layer 8, **one record at a time on the unedited model** (ROME's
+protocol), and scored on the exact integer model with the dataset's own prompts: ES / PS = rewrite / paraphrase
+prompts with p(new) > p(true), NS = neighborhood prompts (other subjects with the same true object) with p(true) >
+p(new), EM / PM / NM the mean probability differences, S = harmonic mean of ES, PS, NS; p = the target's
+per-token geometric-mean probability (teacher-forced; ROME compares mean token NLLs, the same order). Variants:
+`plain` (the rewrite prompt only) and `prefix` (+ 10 text prefixes of 8 tokens from data/mix before the rewrite
+prompt, ROME's context templates). The run was cut for time: the first 60 (plain) / 39 (prefix) of 100 evenly
+spaced records (case ids 0-13062, 26 relations), `runs/fact-edit/counterfact.jsonl`; `rel` and `rel+prefix`
+(other templates of the same relation as training prompts) are implemented but not run.
+
+| model / editor | records | S | ES | EM | PS | PM | NS | NM |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| v3 hybrid (114M), unedited | 60 | 35.7 | 28.3 | -1.2 | 29.2 | -1.3 | 68.7 | 1.4 |
+| v3 + rome, plain | 60 | 70.3 | 100.0 | 91.4 | 55.8 | 1.8 | 67.7 | 1.3 |
+| v3, unedited (the prefix run's records) | 39 | 39.3 | 33.3 | -1.3 | 32.1 | -1.4 | 66.2 | 1.5 |
+| v3 + rome, plain (same 39) | 39 | 69.7 | 100.0 | 90.8 | 56.4 | 2.0 | 65.4 | 1.5 |
+| v3 + rome, prefix (same 39) | 39 | **77.3** | 100.0 | 91.1 | **73.1** | 12.5 | 66.2 | 1.5 |
+
+How much the unedited model knows: on the rewrite prompt it prefers the true object to the new one in 72 % of
+records (ES 28.3; GPT-2 XL: 78 %, GPT-J: 84 %), and the true object's first token is its top-1 next token in 0 of
+60 (its greedy continuations are "the ...", "a ..."). So the comparison is meaningful but the model's own
+"knowledge" of these facts is a preference, not an answer, and its neighborhood baseline is lower (NS 66-69 vs
+78 / 83).
+
+Published numbers (CounterFact, in %; **verified** against the papers' PDFs: ROME, arXiv 2202.05262, Table 4;
+MEMIT, arXiv 2210.07229, Table 2):
+
+| model / editor | setting | S | ES | EM | PS | PM | NS | NM |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| GPT-2 XL (1.5B), unedited | ROME Table 4, 7,500 records | 30.5 | 22.2 | -4.8 | 24.7 | -5.0 | 78.1 | 5.0 |
+| GPT-2 XL + ROME | one edit at a time | 89.2 | 100.0 | 97.9 | 96.4 | 62.7 | 75.4 | 4.2 |
+| GPT-2 XL + MEND | one edit at a time | 57.9 | 99.1 | 70.9 | 65.4 | 12.2 | 37.9 | -11.6 |
+| GPT-2 XL + FT+L | one edit at a time | 66.9 | 99.1 | 91.5 | 48.7 | 28.9 | 70.3 | 3.5 |
+| GPT-J (6B), unedited | ROME Table 4, 2,000 records | 23.6 | 16.3 | -7.2 | 18.6 | -7.4 | 83.0 | 7.3 |
+| GPT-J + ROME | one edit at a time | 91.5 | 99.9 | 99.4 | 99.1 | 74.1 | 78.9 | 5.2 |
+| GPT-J, unedited | MEMIT Table 2 | 22.4 | 15.2 | | 17.7 | | 83.5 | |
+| GPT-J + ROME | 10,000 edits, one after another | 50.3 | 50.2 | | 50.4 | | 50.2 | |
+| GPT-J + MEMIT | 10,000 edits at once | 85.8 | 98.9 | | 88.6 | | 73.7 | |
+
+**Takeaway.** On CounterFact's own prompts the integer hybrid's rome writes are fully effective (ES 100, EM 91,
+GPT-2 XL + ROME: 100 / 97.9) and leave the neighborhood exactly where the unedited model has it (NS 65-68 vs
+66-69 unedited; ROME on GPT-2 XL loses 2.7 points, on GPT-J 4.1). Generalization is the gap: paraphrase score
+56 (plain) and 73 with ROME's own prefix augmentation, vs 96.4 / 99.1 for ROME on the 13-50x larger models;
+CounterFact's paraphrases are a random sentence followed by another phrasing, and the prefixes target exactly
+that. The 114M model's edit therefore reaches about three quarters of ROME's paraphrase generalization with no
+specificity cost, on a subset of 39-60 records (one seed; the 95 % interval on PS is roughly +-10).
 
 ## Related work
 
