@@ -103,6 +103,54 @@ the decoder's weight reads by ~15-18 % per token. Post-hoc conversions of the cu
   Order for a real model: fine-tune first, ternarize E and distill it last, against the final model (E is
   fitted to the rest of the network).
 
+### Recipe sweep on runs/vlm3-s2mix/step_13917 (phase0/trit_e_distill.py)
+
+The model we will use. Float twin: original E 3.0803, ternarized (threshold 0.7, per-row LS scale) 3.6740 on the
+48 val windows; exact integer held-out (data/mix / data/sft-mix): original **3.1048 / 1.8040**, ternarized post hoc
+3.6978 / 2.2620. `uv run python -m phase0.trit_e_distill key=value ...` (logs runs/tritE/distill/<tag>.jsonl);
+`python -m phase0.trit_e_ckpt SRC T.npy S.npy DST` writes the checkpoint (E = t << 8 int16, E.e = round(s 2^32)).
+Every run: 1.02M tokens, gamma 5e-4 (cosine to 0.1x unless said), tau 0.05, F = 5, scales frozen, KL to the original
+model; "frac" = share of the 0.594 gap recovered (float twin). Wall-clock times are under heavy contention (other
+GPU / CPU jobs), 0.45-1.3 s per 8 x 256 step; compare tokens, not seconds.
+
+| run | 128k | 256k | 512k | 768k | 1.02M tokens | flips/step at end |
+|---|---:|---:|---:|---:|---:|---:|
+| base (B 8 x 256, cosine) | 3.624 | 3.523 | 3.474 | 3.451 | 3.437 (40 %) | 51 |
+| constant gamma 5e-4 | 3.771 | 3.584 | 3.502 | 3.553 | 3.471 (34 %) | 627 |
+| B 32 x 256 (same gamma, 4x fewer steps) | 3.589 | 3.634 | 3.523 | 3.501 | 3.487 (32 %) | 42 |
+| **layers 8-11 train too** (Adam lr 1e-5, float) | 3.517 | 3.485 | 3.409 | 3.377 | **3.366 (52 %)** | 46 |
+| top-k teacher, k 64 + tail (pool of 4000 windows, 1M positions) | TOPK |
+
+For reference, the 3000-step (6.1M token) frozen-rest run above: 3.340 (56 %); its checkpoint
+runs/tritE/vlm-trit/step_13917 (trits / scales runs/tritE/best_vlm_t.npy / best_vlm_s.npy) measures **3.3516 / 2.0584**
+exact integer (+0.247 / +0.254 over the int8 E; post hoc +0.593 / +0.458), i.e. 58 % of the exact gap on data/mix.
+
+- The schedule is the main lever: a constant gamma keeps flipping ~600 trits per step and its val oscillates
+  (3.50-3.55); the cosine decay converts the same flips into gains as the flip rate falls. The gain comes late,
+  when gamma is low: noise-limited, not step-limited.
+- Larger batches at the same gamma are worse per token (4x fewer steps, same per-step pressure); per step they
+  are better (125 steps of B 32: 3.487 vs base 3.474 at 250 steps). Bigger batches need gamma scaled with them.
+- The rest of the model adapting is worth more than everything else tried: training layers 8-11 (float Adam lr 1e-5,
+  same KL to the frozen original model) reaches the 6M-token frozen result's level in 1M tokens (3.366 vs 3.437 at
+  1M; it leads from the first eval). In the real fine-tune the trit E trains with the rest of the model, so the
+  frozen-rest numbers are a pessimistic bound.
+- A warm restart from saved trits with fresh accumulators costs (3.340 -> 3.36-3.37 over the first 200-400 steps):
+  the accumulators hold the half-way pressure of ~25M trits. The script now saves them (int8 levels, <tag>_acc.npy,
+  and the normalizer + step, <tag>_g2.npy) and `init=<prefix>` restores them; `init=... warm=-1` restarts without
+  them, `warm=N` ramps gamma over N steps.
+
+Recommended setting for the integer trainer's etrit option (the E trits trained in the next fine-tune, teacher =
+the pre-fine-tune model, or the same model in KD mode):
+- init: t = sign(E) where |E| > 0.7 mean|E| of the row, s = per-row least squares (t . E) / (t . t), frozen
+  (training s with Adam at 1e-3 was harmful; a refit is untested here).
+- trit update F = 5, tau 0.05, per-tensor g^2 normalizer, gamma 5e-4 peak with a cosine (or any) decay to 0.1x over
+  the run; no constant tail at 5e-4. ~8 x 256 tokens per step; with B x T 4x larger, try gamma ~1e-3 (untested).
+- loss: KL(teacher || student) on the next-token distributions (ahead of plain CE by ~0.03 at 4M tokens on the
+  d768 base model); top-k teacher: see the table.
+- train the rest of the model at the same time (it is the fine-tune); budget >= 1M tokens for E, more as gamma decays.
+- continuing from a saved trit E: restore the accumulators with the trits (they are the trainer's E state anyway);
+  without them, start at a low gamma (the decayed end value) rather than the peak.
+
 ## Grow as you learn (a curriculum with exact growth)
 
 Train a very small model on one dataset to a good loss, grow it with `grow/` (exact: the grown model computes the
@@ -233,13 +281,49 @@ trits name a path; p(token) = the product of the choices on it), per token at d7
 - A trit-alphabet BPE (bytes as 6 trits, merges over 3 symbols) was considered and set aside: it rebuilds bytes in
   its first merges and ends up equivalent to byte BPE.
 
-## Looped layers (InfiLoop)
+## Block diffusion alongside next-token prediction
+
+Train the model as both an autoregressive and a masked block-diffusion model (BD3-LM; the trainer's `mixed=2`:
+every other step diffuses 16-token blocks, docs/diffusion.md), from the start of pretraining rather than as a
+fine-tune. pile5 (60M tokens from postv4) did it as a fine-tune: the next-token loss kept improving (2.723 -> 2.316
+on pile-v5) and the diffusion bound reached 3.387 (gap 1.07 nats; published block-diffusion models at block 16 come
+within a few tenths, trained as diffusion models from the start and much longer). Whether diffusion helped the
+next-token mode is not measured (no next-token-only control).
+
+- Uses: parallel drafting (a block in a few denoising steps), and self-speculative decoding: diffusion drafts a
+  block, the next-token mode checks it in one pass (one model; the decoder is dispatch-bound, so checking 16 tokens
+  costs about one step).
+- Expected side effect: masked prediction in every direction is reported to ease the reversal curse ("A is B" ->
+  "B is A"; LLaDA 2025). Test: forward vs reversed fact questions, pile5 against postv4.
+- Revision in the sampler: remasking low-confidence filled tokens (ReMDM 2025) lets the diffusion mode correct
+  itself; a sampler change, no retraining.
+
+## Self-correction
+
+- In-text corrections in reasoning traces: traces with injected slips (a wrong digit, a dropped carry) that a check
+  catches, then redo. Evidence that it is needed: pile5's CoT exact match fell from postv4's 77 % to 44.5 % (200
+  held-out problems): it switched to the pile's newer trace format (spell, column digits, check), whose column
+  alignment it gets wrong ("6508 + 11" adds the 1s to the wrong columns), and whose check always "passes" (in the
+  data every check is correct, so the model learned to write a passing check, not to verify: "check : 11 - 6 =
+  105"). Training data needs failing checks followed by a redo; aligned columns (leading zeros) would also help.
+- A backspace token `<|back|>` (reserved id 9; ids 9-16 are free, 8 is the diffusion mask): `wrong token, <|back|>,
+  right token`, the wrong token with loss mask 0 (SequenceMatch, Cundy & Ermon 2023). Errors to inject: exact ones in
+  generated traces, and the model's own confident mistakes on text (its argmax where it differs from the data). The
+  decoder pops the token and shortens the K/V cache by one. Keep corrupted examples to ~5-10 %.
+- Data: self-generated traces with corrections, `<|back|>` examples, search traces with backtracking (countdown,
+  logic grids, mazes; Stream of Search, 2024), and public sets with real mistakes (PRM800K, Math-Shepherd; grammar
+  correction: JFLEG, W&I+LOCNESS, C4_200M; bug-fix commits); ~3-5 % of the pile.
+- Later: RL on final-answer correctness (the planned GRPO port) rewards checks that actually catch errors.
+
+## Looped layers (InfiLoop): not pursued
 
 Small-scale check of looping (docs/infiloop.md, loops/): InfiLoop (arXiv 2610.11570) beats carry-last between
 iterations, but at ~1M parameters looping loses to distinct layers at equal compute (1.25 vs 1.19 nats/byte), and
 neither from-scratch loops nor an exact (R = 1) retrofit of trained middle layers learn extra multi-hop lookups: the
 learned gate switches iterations 2+ off. Not worth a d768 retrofit on this evidence; the open test is a from-scratch
-looped model with a loss on every iteration (the paper's deep supervision).
+looped model with a loss on every iteration (the paper's deep supervision). In masked diffusion (docs/infiloop.md section 3) a latent
+carried between denoising steps collapses past the trained step count (carry-last 0 % at 26 steps); InfiLoop delays
+but does not prevent it.
 
 ## A matched float baseline
 
