@@ -1,9 +1,9 @@
 # The front end in tern (docs/selfhost.md, "The front end"): from a program's source to the linked tree that
 # `python -m tern.astdump prog.tern --linked` writes, as compiler.load_program builds it:
 #
-#   parse (tparse, track 2) -> link imports (tern/modules.py Linker / Resolver) -> builtin-value wrappers
-#   (compiler.builtin_values) -> the std functions used (tern/std/__init__.py with_std) -> the prelude
-#   (datatypes.with_prelude) -> the static checks (datatypes.check_program: statics.tern)
+#   parse (tparse, track 2; theorems proved by prove.check_program) -> link imports (tern/modules.py Linker /
+#   Resolver) -> builtin-value wrappers (compiler.builtin_values) -> the std functions used (tern/std/__init__.py
+#   with_std) -> the prelude (datatypes.with_prelude) -> the static checks (datatypes.check_program: statics.tern)
 #
 #   import front
 #   match front.load(path, cwd, root) {
@@ -19,6 +19,7 @@
 import sexpr
 import tlex
 import tparse
+import prove
 import fronttab as tab
 import statics
 from sexpr import SX, SNode, SList, STuple, SStr, SInt, SFloat, SBool, SNil
@@ -385,10 +386,10 @@ fn _load(imp: SX, importer: int) -> Result[int, str] {
     return Ok(mi)
 }
 
-# a file's statements (tparse.parse, theorems left out), or its syntax error
+# a file's statements (tparse.parse, theorems proved and left out), or its syntax error or failing theorem
 fn _parse(src: str, file: str) -> Result[list[SX], str] {
     let out: list[SX] = []
-    match tparse.parse(src, file) {
+    match tparse.parse_with(src, file, prove.check_program) {
         Ok(prog) => {
             for s in sexpr.items(prog) {
                 if _kind(s) != "Theorem" { push(out, s) }
@@ -1083,7 +1084,7 @@ fn _init(cwd: str, root: str) -> Result[(), str] {
 fn link(src: str, path: str) -> Result[(list[SX], list[str], list[SX]), str] {
     let stmts: list[SX] = []
     let theorems: list[SX] = []
-    match tparse.parse(src, "") {
+    match tparse.parse_with(src, "", prove.check_program) {
         Ok(prog) => {
             for s in sexpr.items(prog) {
                 if _kind(s) == "Theorem" { push(theorems, s) } else { push(stmts, s) }

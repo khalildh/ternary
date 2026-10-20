@@ -1,9 +1,9 @@
 # tparse: the tern parser written in tern (docs/selfhost.md, track 2). It reads tern source and gives exactly the
 # AST tern/parser.py gives, as the SX tree of the shared interchange format (tern/astdump.py, tern/std/sexpr.tern),
 # with the same syntax errors (message and line:col). The constructs the Python parser lowers while parsing are
-# lowered the same way: `invariant` / `decreases`, `theorem` (collected, appended after the statements; not proved
-# here: that is tern/prove.py), `auto [gpu] parallel for` and auto reductions (tern/autofor.py), `learn` blocks
-# (tern/learn.py). Not ported: `equations { ... }` (tern/equations.py): an error.
+# lowered the same way: `invariant` / `decreases`, `theorem` (collected, appended after the statements; proved by
+# the prover parse_with is given: tern/std/prove.tern's check_program), `auto [gpu] parallel for` and auto reductions
+# (tern/autofor.py), `learn` blocks (tern/learn.py), `equations { ... }` (tern/equations.py: tern/std/tequations.tern).
 #
 #   import tparse
 #   match tparse.parse(src, "prog.tern") {
@@ -15,11 +15,15 @@
 # astdump dumps). file ("" for none) only appears in the positions of `from m import a` names, as in Python.
 
 import tlex
+import tequations
 from sexpr import SX, SNode, SList, STuple, SStr, SInt, SFloat, SBool, SNil
+from tequations import State, Item, Ix, IVar, ISym, IConst, IAddN, IAddE
+from tequations import TObjects, TSparse, TGrad, TQName, TQRef, TFact, TRule, TEq
 
 # Parser state: the tokens (tlex.Toks fields) and st: 0 token index, 1 block depth, 2 head (parsing an if / while /
-# for / match header), 3 auto loops so far, 4 learn blocks so far, 5 uses learn, 6 uses auto. twins: the twins the
-# learn blocks' claims call (learn.Stager.commit's parser.learn_twins): (function, mask), mask "*" for a builtin.
+# for / match header), 3 auto loops so far, 4 learn blocks so far, 5 uses learn, 6 uses auto, 7 equations blocks
+# so far. twins: the twins the learn blocks' claims call (learn.Stager.commit's parser.learn_twins): (function,
+# mask), mask "*" for a builtin. prover: checks the file's theorems (tern/prove.py check_theorems; parse_with).
 type Parser = {
     kind: list[int],
     val: list[str],
@@ -31,6 +35,7 @@ type Parser = {
     theorems: list[SX],
     file: str,
     twins: list[(str, str)],
+    prover: fn(list[SX], list[SX]) -> Result[(), (str, int, int)],
 }
 
 let _EMPTY: list[SX] = []
@@ -73,25 +78,43 @@ let _PREC1 = _prec1()
 # ------------------------------------------------------------------ the API
 
 # The program's statements, then its theorems (astdump.dump_program's list), or the first syntax error.
+# Theorems are not proved (parse_program_with: by a prover).
 fn parse_program(src: str, file: str) -> Result[SX, (str, int, int)] {
+    return parse_program_with(src, file, _no_prover)
+}
+
+# parse_program, then the checks tern/parser.py parse() adds (break / continue placement).
+fn parse(src: str, file: str) -> Result[SX, (str, int, int)] {
+    return parse_with(src, file, _no_prover)
+}
+
+# parse_program / parse with the file's theorems checked by prover (theorems, statements) where Parser.program()
+# checks them (prove.check_theorems: after the learn writes check, before the learn twins): tern/std/prove.tern's
+# check_program, as tern/tc/front.tern passes it.
+fn parse_program_with(src: str, file: str,
+                      prover: fn(list[SX], list[SX]) -> Result[(), (str, int, int)]) -> Result[SX, (str, int, int)] {
     let t = tlex.lex(src)?
-    let p = _parser(t, file)
+    let p = _parser(t, file, prover)
     let stmts = _program(p)?
     for th in p.theorems { push(stmts, th) }
     return Ok(SList(stmts))
 }
 
-# parse_program, then the checks tern/parser.py parse() adds (break / continue placement).
-fn parse(src: str, file: str) -> Result[SX, (str, int, int)] {
+fn parse_with(src: str, file: str,
+              prover: fn(list[SX], list[SX]) -> Result[(), (str, int, int)]) -> Result[SX, (str, int, int)] {
     let t = tlex.lex(src)?
-    let p = _parser(t, file)
+    let p = _parser(t, file, prover)
     let stmts = _program(p)?
     _check_jumps(stmts)?
     for th in p.theorems { push(stmts, th) }
     return Ok(SList(stmts))
 }
 
-fn _parser(t: tlex.Toks, file: str) -> Parser {
+fn _no_prover(theorems: list[SX], stmts: list[SX]) -> Result[(), (str, int, int)] {
+    return Ok(())
+}
+
+fn _parser(t: tlex.Toks, file: str, prover: fn(list[SX], list[SX]) -> Result[(), (str, int, int)]) -> Parser {
     let th: list[SX] = []
     let tw: list[(str, str)] = []
     let last = len(t.kind) - 1
@@ -103,7 +126,8 @@ fn _parser(t: tlex.Toks, file: str) -> Parser {
         push(t.col, t.col[last])
     }
     return Parser { kind: t.kind, val: t.val, num: t.num, line: t.line, col: t.col, n: len(t.kind),
-                    st: [0, 0, 0, 0, 0, 0, 0], theorems: th, file: file, twins: tw }
+                    st: [0, 0, 0, 0, 0, 0, 0, 0], theorems: th, file: file, twins: tw,
+                    prover: prover }
 }
 
 # ------------------------------------------------------------------ SX helpers
@@ -331,6 +355,7 @@ fn _program(p: Parser) -> Result[list[SX], (str, int, int)] {
         _end_statement(p)?
     }
     _check_writes(stmts)?
+    if len(p.theorems) > 0 { p.prover(p.theorems, stmts)? }
     if len(p.twins) > 0 {   # the functions the learn blocks' claims run on sym values (learn.make_twins)
         stmts = _make_twins(stmts, p.twins)?
     }
@@ -618,8 +643,7 @@ fn _statement(p: Parser) -> Result[list[SX], (str, int, int)] {
     if k == 6 & v == "extern" { return Ok(_one(_extern(p)?)) }
     if k == 4 {
         if v == "equations" & (_peek_op(p, 1, "{") | (_at_word(p, "backward", 1) & _peek_op(p, 2, "{"))) {
-            return Err(_err(p, i, "equations { ... } blocks are not supported by the tern parser yet " +
-                                  "(tern/std/tparse.tern; tern/equations.py lowers them)"))
+            return _equations(p)
         }
         if v == "theorem" & p.kind[i + 1] == 4 & _peek_op(p, 2, "(") { return _theorem(p) }
         if (v == "invariant" | v == "decreases") & _at_claim(p) { return Ok(_one(_invariant(p)?)) }
@@ -1459,6 +1483,401 @@ fn _theorem(p: Parser) -> Result[list[SX], (str, int, int)] {
     return Ok(_EMPTY)
 }
 
+# ------------------------------------------------------------------ tensor equations (tern/equations.py)
+
+# `equations [backward] { statement* }` -> the statements it lowers to (tern/std/tequations.tern lowers them)
+fn _equations(p: Parser) -> Result[list[SX], (str, int, int)] {
+    let pos = _adv(p)
+    let mode = "forward"
+    if _at_word(p, "backward", 0) {
+        _adv(p)
+        mode = "backward"
+    }
+    _expect(p, 7, "{")?
+    _skip_newlines(p)
+    let st = tequations.new_state()
+    let items: list[Item] = []
+    while -_at_op(p, "}") {
+        if p.kind[p.st[0]] == 9 { return Err(_err(p, pos, "unclosed '{' of equations")) }
+        push(items, _eq_statement(p, st)?)
+        _end_statement(p)?
+    }
+    _adv(p)
+    if len(items) == 0 { return Err(_err(p, pos, "an equations block holds at least one equation")) }
+    p.st[7] = p.st[7] + 1
+    return tequations.lower(st, items, "_tl" + str(p.st[7]), mode, p.line[pos], p.col[pos])
+}
+
+fn _eq_statement(p: Parser, st: State) -> Result[Item, (str, int, int)] {
+    let t = p.st[0]
+    let tl = p.line[t]
+    let tc = p.col[t]
+    if _at_word(p, "objects", 0) & p.kind[t + 1] == 4 {
+        _adv(p)
+        let names = [_expect_name(p)?]
+        while _at_op(p, ",") {
+            _adv(p)
+            push(names, _expect_name(p)?)
+        }
+        return Ok(TObjects(tl, tc, names))
+    }
+    if _at_word(p, "sparse", 0) & p.kind[t + 1] == 4 & p.kind[t + 2] == 7 & p.val[t + 2] == "(" {
+        _adv(p)
+        let name = p.val[_adv(p)]
+        _adv(p)
+        let sizes = [_expression(p)?]
+        while _at_op(p, ",") {
+            _adv(p)
+            push(sizes, _expression(p)?)
+        }
+        _expect(p, 7, ")")?
+        let value = SNil
+        let weights = SNil
+        if _at_op(p, "=") {   # sparse R(N, M) = tuples: an integer tensor, one tuple per row
+            _adv(p)
+            value = _expression(p)?
+            if _at_op(p, ",") {   # ..., weights: one value per tuple (a rank-1 tensor)
+                _adv(p)
+                weights = _expression(p)?
+            }
+        }
+        return Ok(TSparse(tl, tc, name, sizes, value, weights))
+    }
+    if _at_word(p, "grad", 0) & p.kind[t + 1] == 4 & p.kind[t + 2] == 4 & p.val[t + 2] == "wrt" {
+        _adv(p)
+        let loss = p.val[_adv(p)]
+        _adv(p)
+        let wrt = [_expect_name(p)?]
+        while _at_op(p, ",") {
+            _adv(p)
+            push(wrt, _expect_name(p)?)
+        }
+        return Ok(TGrad(tl, tc, loss, wrt))
+    }
+    if p.kind[t] != 4 {
+        return Err(_err(p, t, "expected a tensor equation (Name[i, ...] = ...), a fact, a rule or a query, got " +
+                              _vrepr(p, t)))
+    }
+    let start = t
+    let name = p.val[_adv(p)]
+    let lhs: list[(str, str, SX)] = []
+    let args: list[Ix] = []
+    let form = "bare"
+    let sizes: map[str, SX] = map_new()
+    let lconsts: list[(int, Ix)] = []
+    if _at_op(p, "[") {
+        form = "bracket"
+        _adv(p)
+        let going = true
+        while going {
+            let t2 = p.st[0]
+            let k2 = p.kind[t2]
+            if k2 == 0 | _at_op(p, "(") | (k2 == 4 & _is_upper_name(p.val[t2])) {
+                # a constant on the left: X[i, 0] = ... writes that position (an int, (expression), an object)
+                if k2 == 4 {
+                    _adv(p)
+                    push(lconsts, (len(lhs) + len(lconsts), ISym(p.val[t2], p.line[t2], p.col[t2])))
+                } else {
+                    let cx = _eq_const(p)?
+                    push(lconsts, (len(lhs) + len(lconsts), IConst(cx)))
+                }
+            } else {
+                let v = _eq_index_name(p)?
+                if _at_op(p, ":") {   # a declared length: PE[p: Pn, d] = ...
+                    _adv(p)
+                    map_set(sizes, v, _eq_const(p)?)
+                }
+                if _at_op(p, ".") {
+                    _adv(p)
+                    push(lhs, (v, "dot", SNil))
+                } else if _at_op(p, "/") {
+                    _adv(p)
+                    push(lhs, (v, "pool", _eq_const(p)?))
+                } else if _at_op(p, "+") | _at_op(p, "-") {
+                    let sg = p.val[_adv(p)]
+                    let cx = _eq_const(p)?
+                    if sg == "+" {
+                        push(lhs, (v, "shift", cx))
+                    } else {
+                        push(lhs, (v, "shift", SNode("Unary", _ln(cx), _cl(cx), [SStr("-"), cx], [])))
+                    }
+                } else {
+                    push(lhs, (v, "plain", SNil))
+                }
+            }
+            if _at_op(p, "]") {
+                _adv(p)
+                going = false
+            } else {
+                _expect(p, 7, ",")?
+            }
+        }
+    } else if _at_op(p, "(") {
+        form = "paren"
+        _adv(p)
+        args = _eq_ref_args(p, st, ")")?
+    }
+    if _at_op(p, "?") {
+        _adv(p)
+        if form == "bare" { return Ok(TQName(tl, tc, name)) }
+        if form == "bracket" {   # a query on a tensor with an index pattern: re-read the brackets as a reference
+            let save = p.st[0]
+            p.st[0] = start + 1
+            _adv(p)
+            let idx = _eq_ref_args(p, st, "]")?
+            p.st[0] = save
+            return Ok(TQRef(tl, tc, tequations.ref(st, tl, tc, name, idx, false)))
+        }
+        return Ok(TQRef(tl, tc, tequations.ref(st, tl, tc, name, args, true)))
+    }
+    if _at_op(p, ":") & _peek_op(p, 1, "-") {
+        if form != "paren" { return Err(_err(p, t, "a rule's head is a relation: Name(x, ...) :- ...")) }
+        p.st[0] = p.st[0] + 2
+        _skip_inline_newlines(p)
+        let body = [_eq_atom(p, st)?]
+        while _at_op(p, ",") {
+            _adv(p)
+            _skip_inline_newlines(p)
+            push(body, _eq_atom(p, st)?)
+        }
+        return Ok(TRule(tl, tc, name, args, body))
+    }
+    let i = p.st[0]
+    let at_end = p.kind[i] == 8 | p.kind[i] == 9 | _at_op(p, "}") | _at_op(p, ";")
+    if form == "paren" & at_end { return Ok(TFact(tl, tc, name, args)) }
+    if form == "paren" {
+        for it in args {
+            match it {
+                IVar(v) => push(lhs, (v, "plain", SNil))
+                _ => { return Err(_err(p, t, "a relation on the left of an equation takes index names: R(x, y) = ...")) }
+            }
+        }
+    }
+    let agg = ""
+    if _at_op(p, "=") {
+        _adv(p)
+        agg = "="
+    } else if _at_op(p, "+") & _peek_op(p, 1, "=") {
+        p.st[0] = p.st[0] + 2
+        agg = "+="
+    } else if p.kind[i] == 4 & (p.val[i] == "max" | p.val[i] == "min" | p.val[i] == "avg") & _peek_op(p, 1, "=") {
+        agg = p.val[_adv(p)] + "="
+        _adv(p)
+    } else {
+        return Err(_err(p, i, "expected '=', '+=', 'max=', 'min=' or 'avg=' in a tensor equation, got " + _vrepr(p, i)))
+    }
+    _skip_inline_newlines(p)
+    let rhs = _eq_sum(p, st)?
+    return Ok(TEq(tequations.equation(st, (tl, tc), name, lhs, tequations.agg_of(agg), rhs, sizes, lconsts)))
+}
+
+fn _eq_index_name(p: Parser) -> Result[str, (str, int, int)] {
+    let i = p.st[0]
+    if p.kind[i] == 4 | p.kind[i] == 5 {
+        _adv(p)
+        return Ok(p.val[i])
+    }
+    return Err(_err(p, i, "expected an index name, got " + _vrepr(p, i)))
+}
+
+# an index constant: an int literal, a parenthesized tern expression, or a tern variable (divisors and offsets)
+fn _eq_const(p: Parser) -> Result[SX, (str, int, int)] {
+    let t = p.st[0]
+    if p.kind[t] == 0 {
+        _adv(p)
+        return Ok(_nd("Literal", p, t, [SInt(p.num[t])]))
+    }
+    if _at_op(p, "(") {
+        _adv(p)
+        let e = _expression(p)?
+        _expect(p, 7, ")")?
+        return Ok(e)
+    }
+    if p.kind[t] == 4 {
+        _adv(p)
+        return Ok(_nd("Name", p, t, [SStr(p.val[t])]))
+    }
+    return Err(_err(p, t, "expected an index, an int or (expression), got " + _vrepr(p, t)))
+}
+
+# the index items of a reference, after its opening bracket, up to and including close
+fn _eq_ref_args(p: Parser, st: State, close: str) -> Result[list[Ix], (str, int, int)] {
+    let idx: list[Ix] = []
+    while true {
+        push(idx, _eq_ref_index(p)?)
+        if _at_op(p, close) {
+            _adv(p)
+            return Ok(idx)
+        }
+        _expect(p, 7, ",")?
+    }
+    return Ok(idx)
+}
+
+fn _eq_ref_index(p: Parser) -> Result[Ix, (str, int, int)] {
+    let t = p.st[0]
+    let k = p.kind[t]
+    if k == 4 | k == 5 {
+        let v = p.val[t]
+        _adv(p)
+        if _at_op(p, "+") | _at_op(p, "-") {
+            let sign = 1
+            if p.val[_adv(p)] == "-" { sign = -1 }
+            let o = p.st[0]
+            if p.kind[o] == 4 | p.kind[o] == 5 {
+                _adv(p)
+                return Ok(IAddN(v, sign, p.val[o], p.line[o], p.col[o]))
+            }
+            return Ok(IAddE(v, sign, _eq_const(p)?))
+        }
+        if k == 4 & _is_upper_name(v) { return Ok(ISym(v, p.line[t], p.col[t])) }
+        return Ok(IVar(v))
+    }
+    return Ok(IConst(_eq_const(p)?))
+}
+
+fn _eq_atom(p: Parser, st: State) -> Result[(logic, int), (str, int, int)] {
+    let ng = false
+    if _at_word(p, "not", 0) {
+        _adv(p)
+        ng = true
+    }
+    let t = p.st[0]
+    if p.kind[t] != 4 | -_peek_op(p, 1, "(") {
+        return Err(_err(p, t, "expected a relation R(x, ...) in the body of a rule, got " + _vrepr(p, t)))
+    }
+    p.st[0] = t + 2
+    let idx = _eq_ref_args(p, st, ")")?
+    return Ok((ng, tequations.ref(st, p.line[t], p.col[t], p.val[t], idx, true)))
+}
+
+fn _eq_sum(p: Parser, st: State) -> Result[int, (str, int, int)] {
+    let t = p.st[0]
+    let signs: list[int] = []
+    let terms: list[int] = []
+    let sign = 1
+    if _at_op(p, "-") {
+        _adv(p)
+        sign = -1
+    }
+    push(signs, sign)
+    push(terms, _eq_product(p, st)?)
+    while (_at_op(p, "+") | _at_op(p, "-")) & -_peek_op(p, 1, "=") {
+        sign = 1
+        if p.val[_adv(p)] == "-" { sign = -1 }
+        push(signs, sign)
+        push(terms, _eq_product(p, st)?)
+    }
+    if len(terms) == 1 & signs[0] > 0 { return Ok(terms[0]) }
+    return Ok(tequations.sum(st, p.line[t], p.col[t], signs, terms))
+}
+
+fn _eq_starts_factor(p: Parser) -> logic {
+    let k = p.kind[p.st[0]]
+    return k == 4 | k == 0 | k == 1 | k == 3 | k == 2 | _at_op(p, "(")
+}
+
+fn _eq_product(p: Parser, st: State) -> Result[int, (str, int, int)] {
+    let t = p.st[0]
+    let l = p.line[t]
+    let c = p.col[t]
+    let factors = [_eq_factor(p, st)?]
+    let going = true
+    while going {
+        let i = p.st[0]
+        if _at_op(p, "*") {
+            _adv(p)
+            push(factors, _eq_factor(p, st)?)
+        } else if _at_op(p, "/") {
+            _adv(p)
+            let den = _eq_factor(p, st)?
+            let num = factors[0]
+            if len(factors) != 1 { num = tequations.prod(st, l, c, factors) }
+            factors = [tequations.div(st, l, c, num, den)]
+        } else if _eq_starts_factor(p) & -(p.kind[i] == 4 & (p.val[i] == "max" | p.val[i] == "min" | p.val[i] == "avg") &
+                                           _peek_op(p, 1, "=")) {
+            push(factors, _eq_factor(p, st)?)   # juxtaposition: a product
+        } else {
+            going = false
+        }
+    }
+    if len(factors) == 1 { return Ok(factors[0]) }
+    return Ok(tequations.prod(st, l, c, factors))
+}
+
+fn _eq_factor(p: Parser, st: State) -> Result[int, (str, int, int)] {
+    let t = p.st[0]
+    if _at_op(p, "-") {
+        _adv(p)
+        let arg = _eq_factor(p, st)?
+        return Ok(tequations.neg(st, p.line[t], p.col[t], arg))
+    }
+    let node = _eq_primary(p, st)?
+    while _at_op(p, "^") {
+        let op = _adv(p)
+        let k = p.st[0]
+        if p.kind[k] != 0 | p.num[k] < 1 {
+            return Err(_err(p, k, "the exponent of ^ in a tensor equation is an int literal >= 1"))
+        }
+        _adv(p)
+        node = tequations.pow(st, p.line[op], p.col[op], node, p.num[k])
+    }
+    return Ok(node)
+}
+
+fn _eq_primary(p: Parser, st: State) -> Result[int, (str, int, int)] {
+    let t = p.st[0]
+    let k = p.kind[t]
+    let l = p.line[t]
+    let c = p.col[t]
+    if k == 0 {
+        _adv(p)
+        return Ok(tequations.scalar(st, l, c, _nd("Literal", p, t, [SInt(p.num[t])])))
+    }
+    if k == 1 {
+        _adv(p)
+        return Ok(tequations.scalar(st, l, c, _nd("Literal", p, t, [SFloat(p.val[t])])))
+    }
+    if k == 3 {
+        _adv(p)
+        return Ok(tequations.scalar(st, l, c, _nd("Literal", p, t, [SStr(p.val[t])])))
+    }
+    if k == 2 {
+        _adv(p)
+        return Ok(tequations.scalar(st, l, c, _nd("TritLit", p, t, [SInt(p.num[t])])))
+    }
+    if _at_op(p, "(") {
+        _adv(p)
+        let e = _eq_sum(p, st)?
+        _expect(p, 7, ")")?
+        return Ok(e)
+    }
+    if k == 5 { return Err(_err(p, t, "index name " + tlex.py_repr(p.val[t]) + " outside the brackets of a tensor")) }
+    if k != 4 { return Err(_err(p, t, "unexpected " + _got(p, t) + " in a tensor equation")) }
+    let name = p.val[t]
+    _adv(p)
+    if _at_op(p, "[") {
+        _adv(p)
+        let idx = _eq_ref_args(p, st, "]")?
+        return Ok(tequations.ref(st, l, c, name, idx, false))
+    }
+    if _at_op(p, "(") {
+        _adv(p)
+        if _is_upper_name(name) {   # a relation R(x, y): Capitalized, like the objects
+            let idx = _eq_ref_args(p, st, ")")?
+            return Ok(tequations.ref(st, l, c, name, idx, true))
+        }
+        let args: list[int] = []
+        while -_at_op(p, ")") {
+            push(args, _eq_sum(p, st)?)
+            if -_at_op(p, ")") { _expect(p, 7, ",")? }
+        }
+        _adv(p)
+        return Ok(tequations.fn_node(st, l, c, name, args))
+    }
+    return Ok(tequations.scalar(st, l, c, _nd("Name", p, t, [SStr(name)])))
+}
+
 # ------------------------------------------------------------------ auto parallel loops (tern/autofor.py)
 
 fn _at_auto_reduce(p: Parser) -> logic {
@@ -1487,7 +1906,7 @@ fn _at_auto(p: Parser) -> logic {
 # The statements of generated source (a learn / auto lowering), parsed by a fresh parser.
 fn _parse_text(src: str) -> Result[list[SX], (str, int, int)] {
     let t = tlex.lex(src)?
-    return _program(_parser(t, ""))
+    return _program(_parser(t, "", _no_prover))
 }
 
 fn _auto_reduce(p: Parser) -> Result[list[SX], (str, int, int)] {

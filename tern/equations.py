@@ -35,7 +35,8 @@ constant arguments are pushed into the rules that define a relation (a query Anc
 Alice, by a fixpoint over vectors when the recursion keeps that argument in place).
 """
 
-from dataclasses import dataclass, field
+import copy
+from dataclasses import dataclass, field, fields, is_dataclass
 
 from . import parser as P
 from .runtime import TernError
@@ -326,7 +327,23 @@ def parse_block(p):
     if not items:
         raise TernError("an equations block holds at least one equation", pos)
     p.eq_count = getattr(p, "eq_count", 0) + 1
-    return Program(items, f"_tl{p.eq_count}", mode, pos).lower()
+    return [_unshare(s) for s in Program(items, f"_tl{p.eq_count}", mode, pos).lower()]
+
+
+def _unshare(x):
+    """A copy of a lowered statement in which no node appears twice: the lowering reuses nodes (a temporary's Name in
+    each expression that reads it, the user's subtrees in several statements), and the module resolver renames in
+    place (tern/modules.py), so a shared node of a module's top-level block would be renamed twice."""
+    if is_dataclass(x) and not isinstance(x, type):  # (nodes, and match arms)
+        y = copy.copy(x)
+        for f in fields(x):
+            setattr(y, f.name, _unshare(getattr(x, f.name)))
+        return y
+    if isinstance(x, list):
+        return [_unshare(v) for v in x]
+    if isinstance(x, tuple):
+        return tuple(_unshare(v) for v in x)
+    return x
 
 
 def _index_name(p):
