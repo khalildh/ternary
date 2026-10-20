@@ -1,0 +1,46 @@
+{
+ "corpus": {
+  "bytes": 101869965,
+  "books": 201,
+  "sha256": "d75ee6c1f4ae3d882ba4c2cc8b8ebc684091337c4fc53fc54bb4267227051344"
+ },
+ "v729": {
+  "meta": {
+   "V": 729,
+   "vocab_used": 729,
+   "train_tokens": 45296856,
+   "val_tokens": 2388823,
+   "train_bytes": 96776466,
+   "val_bytes": 5093499,
+   "bytes_per_token": 2.136494108995114
+  },
+  "train_sha256": "670854d74731c5fcce31fcf9eef3f460961d67afba4206ec992b558ba5c3aefc",
+  "val_sha256": "2778ea39e0d3a5f157fd6ae157d4dfbc12c97ba76a19d6d22e9d18d5d691d79a"
+ },
+ "v6561": {
+  "meta": {
+   "V": 6561,
+   "vocab_used": 6561,
+   "train_tokens": 30638384,
+   "val_tokens": 1643076,
+   "train_bytes": 96776466,
+   "val_bytes": 5093499,
+   "bytes_per_token": 3.158667441468192
+  },
+  "train_sha256": "05afa7e94547b13b27093fb87e492f154e762ad9e9a14bf16b8b06068a588634",
+  "val_sha256": "2e500e0c3c63ea9c3c29af0e4463a1e1ed06ce9007a75a34be3d73c1f4405b1f"
+ },
+ "v19683": {
+  "meta": {
+   "V": 19683,
+   "vocab_used": 19683,
+   "train_tokens": 27001935,
+   "val_tokens": 1450538,
+   "train_bytes": 96776466,
+   "val_bytes": 5093499,
+   "bytes_per_token": 3.584056698158854
+  },
+  "train_sha256": "c97511a2a4d9f7ae8c37486505ccb8b693c2310e4f2aaf964f8b5acc9f9e0f0b",
+  "val_sha256": "4336a41ed897b64e0d31290d765ee94c7f798003e2c63320f2eb877de728c595"
+ }
+}

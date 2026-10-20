@@ -11,9 +11,15 @@ then build the corpus (one text per repository, the Project Gutenberg header and
 pseudo-random order so the held-out last 5% is a few whole books):
 
     python -m bytelevel.gutenberg_corpus DIR OUT.txt [--max_mb 100]
+
+The study's corpus is the 201 books of bytelevel/results/factored/gutenberg_books.txt, in that order (101,869,965
+bytes; sha256 in bytelevel/results/factored/corpus.json). To rebuild it exactly (cloning needs git, hence Python):
+
+    python -m bytelevel.gutenberg_corpus DIR OUT.txt --list bytelevel/results/factored/gutenberg_books.txt --clone
 """
 
-import argparse, hashlib, re
+import argparse, hashlib, re, subprocess
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 START = re.compile(r"\*\*\* ?START OF (THE|THIS) PROJECT GUTENBERG[^\n]*\n", re.I)
@@ -45,7 +51,28 @@ def strip(s):
     return s.strip() + "\n"
 
 
-def build(src, max_mb=100.0):
+def clone(names, dst, jobs=8):
+    """Shallow, sparse clones of the GITenberg repositories `names` (their top-level .txt files only) under dst."""
+    def one(r):
+        d = Path(dst) / r
+        if d.exists():
+            return
+        git = lambda *a: subprocess.run(["git", *a], capture_output=True, timeout=300)
+        git("clone", "-q", "--depth", "1", "--filter=blob:none", "--no-checkout", f"https://github.com/GITenberg/{r}.git", str(d))
+        git("-C", str(d), "sparse-checkout", "set", "--no-cone", "/*.txt")
+        git("-C", str(d), "checkout", "-q")
+    with ThreadPoolExecutor(jobs) as ex:
+        list(ex.map(one, names))
+
+
+def build(src, max_mb=100.0, names=None):
+    """names: the repositories to use, in order (all of them, no size cap); default: every repository under src in
+    sha1 order up to max_mb."""
+    if names is not None:
+        out = [book_text(Path(src) / r) for r in names]
+        missing = [r for r, t in zip(names, out) if not t]
+        assert not missing, f"missing books: {missing[:5]}"
+        return "\n\n".join(out), list(names)
     repos = sorted((p for p in Path(src).iterdir() if p.is_dir()), key=lambda p: hashlib.sha1(p.name.encode()).hexdigest())
     out, n, used = [], 0, []
     for r in repos:
@@ -65,8 +92,13 @@ if __name__ == "__main__":
     ap.add_argument("src")
     ap.add_argument("out")
     ap.add_argument("--max_mb", type=float, default=100.0)
+    ap.add_argument("--list", help="a file of repository names: exactly these books, in this order")
+    ap.add_argument("--clone", action="store_true", help="clone the listed repositories into SRC first")
     a = ap.parse_args()
-    text, used = build(a.src, a.max_mb)
+    names = Path(a.list).read_text().split() if a.list else None
+    if a.clone:
+        clone(names, a.src)
+    text, used = build(a.src, a.max_mb, names)
     Path(a.out).write_text(text, encoding="utf-8")
     Path(a.out).with_suffix(".books.txt").write_text("\n".join(used) + "\n")
     print(f"{len(text.encode('utf-8'))} bytes, {len(used)} books")
