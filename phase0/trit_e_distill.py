@@ -26,6 +26,9 @@ import numpy as np
 
 from edit import model as M
 
+mx.set_cache_limit(1 << 30)            # a shared machine: keep MLX's buffer cache small
+mx.set_memory_limit(6 << 30)
+
 DEFAULTS = dict(ck="runs/vlm3-s2mix/step_13917", tokens=2e6, B=8, T=256, gamma=5e-4, tau=0.05, sched="cos",
                 gmin=0.1, thr=0.7, scales="frozen", refit=200, lr_s=1e-5, teacher="full", k=64, pool=2000,
                 ce=0.0, kl=1.0, unfreeze=-1, lr_rest=1e-5, flip="det", evals=10, tag="base", seed=1,
