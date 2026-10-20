@@ -37,7 +37,7 @@ def build_tasm(out=TASM):
     from tern import compiler
     out.parent.mkdir(parents=True, exist_ok=True)
     main = ROOT / "tern" / "tc" / "main.tern"
-    compiler.build(main.read_text(), out, str(main))
+    compiler.python_build(main.read_text(), out, str(main))
     return out
 
 
@@ -414,7 +414,7 @@ def check_forms(n, seed, tasm, minos):
 def tern_asm(path):
     """compiler.py's assembly for a .tern file (as `-S` prints it), or None if it doesn't compile."""
     r = subprocess.run([sys.executable, "-m", "tern.compiler", "-S", str(path)], capture_output=True, text=True,
-                       cwd=ROOT, timeout=300, env={**os.environ, "TERN_NO_GPU": "1"})
+                       cwd=ROOT, timeout=300, env={**os.environ, "TERN_NO_GPU": "1", "TERN_COMPILER": "python"})
     return r.stdout if r.returncode == 0 else None
 
 

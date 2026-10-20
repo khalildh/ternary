@@ -121,6 +121,7 @@ if argv[0] == "--link" {
 let from_source = ends_with(argv[0], ".tern")
 let text = ""
 let parsed = SNil
+let front_files: list[str] = []
 if from_source {
     let cwd = env("PWD")
     if len(argv) > 1 { cwd = argv[1] }
@@ -137,6 +138,7 @@ if from_source {
             for s in prog.stmts { push(all, s) }
             for t in prog.theorems { push(all, t) }
             parsed = SList(all)
+            front_files = prog.files
         }
         Err(e) => {
             print("ERROR " + e)
@@ -161,7 +163,7 @@ let std_dir = root + "/tern/std"
 if root == "." { std_dir = argv[2] + "/tern/std" }
 let stmts: list[int] = []
 if from_source {
-    stmts = ast.load_sx(parsed, ast.prelude_lines(root), argv[1], std_dir)
+    stmts = ast.load_files(parsed, ast.prelude_lines(root), argv[1], std_dir, front_files)
 } else {
     stmts = ast.load(text, ast.prelude_lines(root), argv[1], std_dir)
 }

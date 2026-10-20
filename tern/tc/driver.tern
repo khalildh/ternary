@@ -12,6 +12,9 @@
 #                 ternc (also TERN_ROOT)
 #   --rt LIB      the runtime library (also TERN_RT; default: ../lib/libtern_rt.a from the directory ternc is in)
 #   --sdk DIR     the macOS SDK to link against (default: $SDKROOT, else Xcode's or the command line tools')
+#   --source F    read the program's text from F; prog.tern only names it (its imports, its errors, the debug
+#                 line table), and may be left out (a program without a file: compiler.build(src, out))
+#   --asm-out F   also write the assembly (the text -S prints) to F (compiler.build returns it)
 #
 # Errors are python -m tern.compiler's: `file:line:col: error: message`, the source line and a caret, on stderr,
 # status 1 (diag.tern). Fused tensor kernels (the `// FZK` C source in the assembly) are compiled by $TERN_CC or
@@ -40,7 +43,8 @@ import vfs
 from sexpr import SX, SList
 
 let MANIFEST = "tern_rt.manifest"
-let USAGE = "usage: ternc prog.tern [-o out] [-S] [-c] [--run] [--root DIR] [--rt LIB] [--sdk DIR] [-- args...]\n" +
+let USAGE = "usage: ternc prog.tern [-o out] [-S] [-c] [--run] [--root DIR] [--rt LIB] [--sdk DIR] [--source F] " +
+    "[--asm-out F] [-- args...]\n" +
     "       ternc --version"
 
 # does this command line ask for the driver (rather than tc's test modes, main.tern)?
@@ -109,8 +113,10 @@ fn find_root(given: str, here: str) -> str {
 # the assembly of python -m tern.compiler -S path; an error ends the program (rendered, status 1)
 fn compile(path: str, here: str, root: str) -> str {
     let all: list[SX] = []
+    let files: list[str] = []
     match front.load(path, here, root) {
         Ok(prog) => {
+            files = prog.files
             for s in prog.stmts { push(all, s) }
             for t in prog.theorems { push(all, t) }
         }
@@ -119,7 +125,7 @@ fn compile(path: str, here: str, root: str) -> str {
             exit(1)
         }
     }
-    let stmts = ast.load_sx(SList(all), ast.prelude_lines(root), path, root + "/tern/std")
+    let stmts = ast.load_files(SList(all), ast.prelude_lines(root), path, root + "/tern/std", files)
     check.init(ast.count())
     check.program(stmts)
     return gen.program(stmts, path, here)
@@ -315,6 +321,8 @@ fn main(argv: list[str]) -> int {
     let root_opt = ""
     let rt_opt = ""
     let sdk = env("SDKROOT")
+    let source = ""
+    let asm_out = ""
     let prog_args: list[str] = []
     let k = 0
     while k < len(argv) {
@@ -341,6 +349,12 @@ fn main(argv: list[str]) -> int {
         } else if a == "--sdk" && has_next {
             sdk = argv[k + 1]
             k = k + 1
+        } else if a == "--source" && has_next {
+            source = argv[k + 1]
+            k = k + 1
+        } else if a == "--asm-out" && has_next {
+            asm_out = argv[k + 1]
+            k = k + 1
         } else if a == "-g" {
             return die("-g: ternc's linker writes no debug map for dsymutil; use python -m tern.compiler -g")
         } else if starts_with(a, "-") || file != "" {
@@ -351,15 +365,23 @@ fn main(argv: list[str]) -> int {
         }
         k = k + 1
     }
-    if file == "" {
+    if file == "" && source == "" {
         diag.eprint(USAGE)
         return 2
     }
-    if -file_exists(file) { return die("no such file: " + file) }
+    if source == "" && -file_exists(file) { return die("no such file: " + file) }
     let root = find_root(root_opt, here)
     if root == "" { return die("cannot find the standard library (this ternc has none embedded): pass --root DIR") }
+    if source != "" {
+        match try_read_file(source) {
+            Ok(text) => { vfs.put(file, text) }
+            Err(e) => { return die(e) }
+        }
+    }
+    if file == "" && out == "" && -want_s { return die("--source without prog.tern: name the output with -o") }
     push(ast.rendered, file)
     let code = compile(file, here, root)
+    if asm_out != "" { write_file(asm_out, code) }
     if want_s {
         print(code[0..len(code) - 1])
         return 0
