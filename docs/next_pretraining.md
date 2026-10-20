@@ -75,9 +75,25 @@ Most heads look at the last few dozen tokens, so full attention in every layer i
 - Length: local layers never see a distance above W, so they need no extrapolation; only the global layers need
   YaRN (or no positional encoding there, as Llama 4).
 - Integers: a window is a mask on the keys; the exact attention and the integer softmax are unchanged.
-- Test before deciding (cheap, no training): on pile5 over 4k windows, the attention mass beyond 1024 tokens back per
-  layer and head; mask the layers that put almost none there and measure the loss. If small, a fine-tune may even
-  retrofit it; otherwise it goes into the next pretraining (and new layers added by grow/ could be local).
+- Measured on pile5 (runs/pile5/step_14783, its YaRN tables; no training). Attention mass beyond 1024 tokens back
+  (one 3000-token Gutenberg passage, queries at >= 1024, through the inspector's API): layers 1 / 3 / 8 1.3 / 2.9 /
+  1.7 %, layers 2 / 5 / 6 / 7 4-7 % (single heads to 21-27 %), layer 4 11 % (heads to 33 %), layers 9 / 10 / 11
+  23 / 22 / 11 %; layer 0 spreads its attention evenly over the prefix (its known collapse). Loss with layers or heads
+  windowed to the last 1024 keys (`scripts/research/localglobal.py CKPT 4096 6 1024 CONFIGS`: the exact integer forward,
+  6 held-out 4096-token book windows; the first 1024 positions are unchanged by construction):
+
+  | local (window 1024) | loss diff | last 1k positions |
+  |---|---:|---:|
+  | layers 1, 3, 8 | +0.0015 | +0.0025 |
+  | layers 1, 2, 3, 5, 7, 8 | +0.0021 | +0.0036 |
+  | all but 9, 10, 11 (9 local + 3 global) | +0.0045 | +0.0097 |
+  | all but 0, 9, 10, 11 | +0.0051 | +0.0091 |
+  | **all but 4, 9, 10, 11 (8 local + 4 global)** | **+0.0023** | +0.0033 |
+  | per head: 60 of 96 heads local (the 36 with > 10 % beyond 1024, and layer 0, global) | +0.0013 | +0.0042 |
+
+  Every layout costs < 0.006 nats untrained, so local / global goes into the next model; the choice: layers 4, 9, 10,
+  11 global (layer 0 can be local). The cost grows toward the end of the window (largest in the last 1k positions),
+  so measure at 8k before long-context phases; training with the windows should absorb much of it.
 
 ## A trit vocabulary table (embedding / tied head)
 
