@@ -125,7 +125,7 @@ pre-splitting (digit groups or single digits; CJK; punctuation / whitespace runs
 ### The output head for 3^11 tokens
 
 A flat head over 177147 tokens at d768 is 136M multiply-adds per token, more than the rest of the d768 model
-(~85M), and in training its logits alone are ~2.9 GB of int32 per 4096-token sequence. Factored heads (the token id's
+(~85M), and in training its logits would be ~2.9 GB of int32 per 4096-token sequence if stored (streaming avoids that, below). Factored heads (the token id's
 trits name a path; p(token) = the product of the choices on it), per token at d768:
 
 | head | rows scored | multiply-adds | vs the rest |
@@ -176,11 +176,37 @@ trits name a path; p(token) = the product of the choices on it), per token at d7
   sequential decisions must run as one fused kernel, not one dispatch per level.
 - **What it costs elsewhere**: anything needing the full distribution (distillation's KL to a teacher, evaluations
   ranking all tokens) has to work on the top groups / top-k or search the tree.
+- **Is a factored head a step backwards?** Large models went flat because factored heads lose some quality, one
+  big matmul suits GPUs, and their head is a small share of the work (DeepSeek-V4-Flash: 129k x 7168 = 0.9B
+  multiply-adds vs ~13B active, ~7 %). At 114M with 177k tokens the flat head would be ~160 % of the model, which is
+  why small models use small vocabularies (SmolLM2: 49k). The factored head is only needed for 3^11 on a small
+  model; the alternatives are (A) a ~48k flat vocabulary (the safe default) and (C) a large input vocabulary with a
+  small output one (reported to help small models: "Over-Tokenized Transformers", 2025; to verify). Decide by the
+  test: two-level at <= ~0.03 bits / byte over flat, or fall back to A / C.
+- **Both at once**: a flat head is exactly a two-level head with p(token | group) = the flat softmax restricted to the
+  group (the same tied rows) and p(group) = the sum of its tokens' flat probabilities (group score log-sum-exp of
+  theirs). So the in-group part is the flat head itself, and only a group scorer (243 rows, w_g . h) is new: trained
+  to match the flat group probabilities, it gives one model with an exact mode (all 177k scores) and a fast mode
+  (scored groups only; in-group probabilities exact), switchable at any time; adding it to a flat model leaves the
+  exact mode unchanged.
+- **Training both ways**: the two-level loss at every position (~1k rows), the flat loss plus the group scorer's
+  distillation on a sample of positions. The flat sample is required: the in-group softmax is unchanged by adding a
+  constant to a group's scores, so two-level training alone lets the groups' offsets drift and miscalibrates the
+  exact mode. Head cost per position at d768: flat everywhere 136M multiply-adds (~160 % of the rest), flat on 1 in
+  16 ~9.3M (~11 %), 1 in 64 ~2.9M (~3.5 %). Possibly more flat positions in the decay. The mixed scheme saves
+  compute, not memory: the flat loss never needs its logits stored. It streams over chunks of E (Cut Cross-Entropy,
+  Wijmans et al. 2024): the forward keeps per position only the target's score and the log-sum-exp, the backward
+  recomputes p_t chunk by chunk (dh = sum p_t e_t - e_target, dE_t = p_t h), and skipping negligible p_t saves part
+  of the backward. In integers the one-pass rescaled sum is not exact (as for attention above), so three exact
+  passes (max, sum, gradients) as `attn=recompute` does; memory is then one chunk, plus E and its optimizer state. Integer detail: the softmax sum over 177k exponentials can
+  overflow int32 (64-bit accumulator; check the kernel).
+- **Nested vocabularies**: building the 3^11 BPE so that its first ~48k merges are a 48k BPE's makes the small
+  vocabulary a prefix of the large one (shared ids), which eases moving between the two.
 - **Evidence so far**: bytes (256 outputs), trees cost ~0.1 bits / byte vs flat whatever the grouping
   (docs/trit_tree.md); tokens (V = 4096), learned trit codes cost 0.03-0.08 (docs/byte_level.md). Not tested on
   tokens with a tree or a two-level head, nor the growth of the cost with depth. Test (a cloud CPU job on the
   bytelevel/ token proxy): flat vs tree vs two-level at V = 3^6, 3^8, 3^9 on FineWeb-Edu, bits per byte, the trend
-  with depth extrapolated to 3^11, groupings (id order, frequency-balanced, Brown clusters, context-vector clusters), with and without G, greedy-vs-argmax agreement
+  with depth extrapolated to 3^11, groupings (id order, frequency-balanced, Brown clusters, context-vector clusters), with and without G, a flat model with a group scorer trained on top, and mixed training (flat on 1/4, 1/16, 1/64 of positions), greedy-vs-argmax agreement
   and beams, rare-token buckets.
 
 - Test first: small models with 3^10 vs 3^11 on the same compute (nats per byte, speed) before a large run.
