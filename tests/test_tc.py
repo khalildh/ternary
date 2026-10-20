@@ -83,10 +83,10 @@ def test_reader_matches_sexpr(tmp_path):
 
 def test_unsupported_is_reported(tmp_path):
     """A construct the tern compiler does not cover yet: UNSUPPORTED, exit status 2 (not wrong code)."""
-    src = tmp_path / "tensor.tern"
-    src.write_text('let t = zeros("int8", [2])\nprint(t)\n')
+    src = tmp_path / "fused.tern"
+    src.write_text('let t = zeros("int64", [2])\nlet s = fused { let u = t + 1\nu * u }\nprint(s)\n')
     got, code, _ = tern_compiler(src, tmp_path)
-    assert code == 2 and got.startswith("UNSUPPORTED tensors"), got
+    assert code == 2 and got.startswith("UNSUPPORTED fused blocks"), got
 
 
 def test_compiler_type_checks():
