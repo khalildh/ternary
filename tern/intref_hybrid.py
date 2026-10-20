@@ -99,6 +99,8 @@ F_GG = 24               # gain gradients: Q24
 W_BITS = 22             # dW error quantizer: u shifted to 22 bits
 CLIP_F = 8              # clipping norm unit (sum loss, Q8), as tern/intref_trainstep.py
 CTR_STRIDE = 256
+T_MAX = 8192            # the window (Cfg's bounds); T <= 1024 is the trained d768 window, longer ones fine-tune YaRN
+COL_BLOCK = 1024        # dK^'s column sums over the queries in exact blocks of at most this many rows (rshr_sum)
 SITES = ("qkv", "o", "xy", "C")
 LR = 8589935            # 2e-3 in Q32 (the rule's peak lr; the float trainer's AdamW peaks at 1e-3)
 WD_DIV = 10
@@ -163,7 +165,7 @@ class Cfg:
     |c8| <= CQ. CQ <= 45 keeps the pair code |c8x c8y| <= 2025 exact in half precision, so the GPU's cube products read
     it in one pass instead of two int8 limbs (the integers are the same either way). Its bounds (asserted;
     examples/hybrid_int_model.tern ctx checks the same) keep every integer of the step exact: D <= 1024, F <= 90,
-    T <= 1024, N = B T <= 2^14, V <= 2^15, DH <= 128, KVQ <= 13, NL <= 31, and CQ >= 30 / 39 / 43 / 46 at D = 192 /
+    T <= 8192 (T_MAX), N = B T <= 2^14, V <= 2^15, DH <= 128, KVQ <= 13, NL <= 31, and CQ >= 30 / 39 / 43 / 46 at D = 192 /
     512 / 768 / 1024 (the cube's a' e below: so codeq = 45 is allowed up to D = 1023, e.g. d768 F80).
 
     Proofs (|.| bounds; e < 2^29, gains |g| < 2^4 real, h / o8 / q8 int8 <= 127, codes c8 <= 127, xy16 <= 127^2):
@@ -184,17 +186,28 @@ class Cfg:
           l2norm backward: sum xh rshr(dc, k) <= 2^28 2^24 F < 2^58.5.
       norms: |x^| <= sqrt(D) (Q16: < 2^21), sum x^ g dy <= D 2^40 = 2^50; gain terms over N rows <= 2^36 N <= 2^50.
       head: dX acc c <= 127^2 V 2^31 = 2^60; xent: sum of iexp over V keys <= 2^30 V = 2^45, p = (ex << 24) / S < 2^55.
-      attention (per head; |q|, |k^|, |v^| <= 2^20, k^ = s m with levels |m| <= KVQ; isq = 2^15 / sqrt(DH)): scores
-          q . k^ isq <= 2^40 DH 2^15 / sqrt(DH) <= 2^58.5 (DH <= 128); the probabilities (Q15): sum_j e_j <= 2^30 T =
-          2^40, (e << 15) < 2^45, sum_j p_j <= 2^15 + T / 2 (rounding); O = sum_j p_j v^_j <= (2^15 + T / 2) 2^20 (the
-          row's mass, any T); dP = dO . v^ <= 2^31 2^20 DH <= 2^58; rd <= 2^31 (2^15 + T / 2) < 2^47; dS <= 2^32.1,
-          dS' = rshr(dS isq, 15) <= 2^32.1 / sqrt(DH) and sum_j |dS'_ij| <= that + T (the row's mass again), so dQ =
-          sum_j dS'_ij k^_j <= 2^53; dK^ = sum_{i >= j} dS'_ij q_i <= 2^32.1 2^20 T / sqrt(DH) (a column has no mass
-          bound) <= 2^62 at T = 1024 for any DH >= 2 (2^57 at DH 96); dV^ = sum_i p_ij dO_i <= 2^15 2^31 T = 2^56.
+      attention (per head; |q|, |k^|, |v^| <= 2^20, k^ = s m with levels |m| <= KVQ; isq = 2^15 / sqrt(DH)); the T
+      dependence, every bound at T = 8192: scores q . k^ isq <= 2^40 DH 2^15 / sqrt(DH) <= 2^58.5 (DH <= 128, any T);
+          the probabilities (Q15): sum_j e_j <= 2^30 T <= 2^43, (e << 15) < 2^45, sum_j p_j <= 2^15 + T / 2 <= 2^15.17
+          (rounding); O = sum_j p_j v^_j <= (2^15 + T / 2) 2^20 < 2^36 (the row's mass); dP = dO . v^ <= 2^31 2^20 DH
+          <= 2^58 (any T); rd <= 2^31 (2^15 + T / 2) < 2^47; dS <= 2^32.1, dS' = rshr(dS isq, 15) <= 2^32.1 / sqrt(DH)
+          and sum_j |dS'_ij| <= that + T (the row's mass again), so dQ = sum_j dS'_ij k^_j <= 2^53; dV^ = sum_i p_ij dO_i
+          <= 2^15 2^31 T <= 2^59. dK^ = sum_{i >= j} dS'_ij q_i has no mass bound (a column): <= 2^52.1 T / sqrt(DH),
+          2^62 at T = 1024 for any DH >= 2, but past 2^63 at T = 8192 for DH < 19. So it is summed exactly in blocks
+          (attn_bwd, rshr_sum): rows i in blocks of at most COL_BLOCK = 1024 (each block's partial P_b < 2^62 in
+          int64), combined as rshr(sum_b P_b, 12) = sum_b (P_b >> 12) + ((sum_b (P_b & 4095) + 2048) >> 12) (exact,
+          the true rshr of the sum; one block: rshr(P, 12), so T <= 1024 computes what it did); the GPU kernels fold
+          their int64 sums the same way every 1024 rows, and the recomputed attention's query chunks each add one
+          partial. The counted clamps (q / k after RoPE, O, the satc of dP, dQ, dK^, dV^) count elements, not T.
       On the matrix units the attention products split their wide operand into 11-bit pieces against the levels
-      (|.| <= KVQ): every 32-term slice sums to <= 32 2^11 13 < 2^20 and is added into int64 (any T). The Q15
-      probabilities over 1024 keys: a uniform row is p = 32 +- 1/2 per key; that rounding moves O by about
-      2^-16 sqrt(T / 12) |v| (~0.5% of a uniform row's |O|), the size of the int8 quantization of O that follows."""
+      (|.| <= KVQ): every 32-term slice sums to <= 32 2^11 13 < 2^20 and is added into int64 (any T); attn_r's int32
+      slices are chosen per slice of 32 terms by their own values (any T). The Q15 probabilities: a uniform row over T
+      keys is p = 2^15 / T +- 1/2 per key (32 at 1024, 8 at 4096, 4 at 8192), and a key below 2^-16 rounds to 0
+      (the row's mass is 2^15 +- T / 2); that rounding moves O by about 2^-15 sqrt(T / 12) |v|: ~0.9% of a uniform row's
+      |O| ~ |v| / sqrt(T) at 1024 (the size of the int8 quantization of O that follows), ~3.6% at 4096, ~7% at 8192.
+      Peaked rows (most heads) lose far less; the decoder computes the same Q15 integers at any length (its YaRN
+      runs at 8192 positions hold the trained-range loss), so the format is kept: a finer probability for long T
+      would change the decoder's integers too."""
 
     def __init__(self, V, D, NL, H, F, KVQ, B, T, CQ=127, DI=0, D0=0):
         self.V, self.D, self.NL, self.H, self.F, self.KVQ, self.B, self.T = V, D, NL, H, F, KVQ, B, T
@@ -206,7 +219,7 @@ class Cfg:
         self.N = B * T
         self.DH = D // H
         assert D % H == 0 and self.DH % 2 == 0 and self.DH <= 128 and 1 <= KVQ <= 13
-        assert T <= 1024 and D <= 1024 and F <= 90
+        assert T <= T_MAX and D <= 1024 and F <= 90
         assert self.N <= 1 << 14 and V <= 1 << 15 and NL <= 31
         # the cube's row factor: a_xy <= 2^40 / CQ^2 (|code| <= 1), a' = rshr(a_xy sqd, 14), a' e < 2^63 (e < 2^29)
         assert 1 <= self.D0 <= D
@@ -353,6 +366,37 @@ def rope_table(T, DH):
     return t
 
 
+def rope_tables(tmax, DH, T0, yarn=0):
+    """The RoPE tables (tmax, DH / 2, 2) Q14 of k and of q: yarn = 0 both H.rope_table; yarn = L (the target length)
+    YaRN for a model trained on T0 positions: theta_j = 10000^(-2j / DH), s = L / T0, r_j = T0 / (2 pi / theta_j),
+    g_j = clip((r_j - 1) / 31, 0, 1), theta'_j = (1 - g_j) theta_j / s + g_j theta_j (the high frequencies kept, the
+    low ones interpolated); k: round(cos / sin(p theta'_j) 16384), q: the same angles with magnitude 16384 (0.1 ln s
+    + 1)^2 (the attention temperature, on q only: k is quantized per head vector). In float64 with libm, in this order
+    (examples/hybrid_int_decode.tern rope_tab computes the same floats)."""
+    if yarn <= 0:
+        t = rope_table(tmax, DH)
+        return t, t
+    hd = DH // 2
+    s = float(yarn) / float(T0)
+    th = []
+    for j in range(hd):
+        f = math.exp(-float(2 * j) / float(DH) * math.log(10000.0))
+        r = float(T0) / (2.0 * math.pi / f)
+        g = min(max((r - 1.0) / 31.0, 0.0), 1.0)
+        th.append((1.0 - g) * f / s + g * f)
+    u = 0.1 * math.log(s) + 1.0
+    mag = u * u
+    tk = np.zeros((tmax, hd, 2), dtype=I64)
+    tq = np.zeros((tmax, hd, 2), dtype=I64)
+    for p in range(tmax):
+        for j in range(hd):
+            a = float(p) * th[j]
+            c, sn = math.cos(a) * 16384.0, math.sin(a) * 16384.0
+            tk[p, j] = round(c), round(sn)
+            tq[p, j] = round(c * mag), round(sn * mag)
+    return tk, tq
+
+
 # ------------------------------------------------------------------ forward ops
 
 def embed(E8, e, tok):
@@ -468,12 +512,13 @@ def _scores_block(qh, kh, j0, j1, cfg):
     return S, mask
 
 
-def attend_3pass(q, k, v, cfg, block=256, probs_out=None):
+def attend_3pass(q, k, v, cfg, block=256, probs_out=None, stats=False):
     """attend recomputed in three passes over blocks of keys, the scores never stored (the decoder's attn=recompute,
     docs/integer_hybrid.md "Recomputed attention"): pass 1 the running row maximum m of S, pass 2 S again and the sum
     Ss of iexp(S - m), pass 3 S again, p = ((iexp(S - m) << 15) + (Ss >> 1)) // Ss and the int64 sum of p v^, then
     rshr 11 and the clamp. The maximum and the sums are order-free integers, so the result is attend's bit for bit.
-    probs_out: an int64 array (B, H, T, T) that receives the p of pass 3 (for tests: == probs)."""
+    probs_out: an int64 array (B, H, T, T) that receives the p of pass 3 (for tests: == probs). stats: also return
+    each row's m and Ss ((B, H, T, 1) int64: what the training backward's recomputation needs, attn_bwd_recompute)."""
     qh, kh, vh = heads(q, cfg), heads(k, cfg), heads(v, cfg)
     T = cfg.T
     blocks = [(j0, min(j0 + block, T)) for j0 in range(0, T, block)]
@@ -493,7 +538,26 @@ def attend_3pass(q, k, v, cfg, block=256, probs_out=None):
         if probs_out is not None:
             probs_out[..., j0:j1] = p
         acc += mm(p, vh[:, :, j0:j1])
-    return clampc(unheads(rshr(acc, 11), cfg), I32MAX)
+    O = clampc(unheads(rshr(acc, 11), cfg), I32MAX)
+    return (O, mx, Ss) if stats else O
+
+
+def rshr_sum(parts, s):
+    """rshr(sum of parts, s) exactly, the parts int64 arrays each below 2^62 in magnitude (their sum need not fit):
+    sum_b (P_b >> s) + ((sum_b (P_b & (2^s - 1)) + 2^(s - 1)) >> s). One part: rshr(P, s)."""
+    hi = lo = 0
+    for p in parts:
+        p = np.asarray(p, I64)
+        hi = hi + (p >> s)
+        lo = lo + (p & ((1 << s) - 1))
+    return hi + ((lo + (1 << (s - 1))) >> s)
+
+
+def colsum_dk(dS, qh):
+    """dK^ = rshr(sum_{i} dS'_ij q_i, 12) per head: the rows i in blocks of COL_BLOCK (exact; Cfg's proof)."""
+    T = dS.shape[2]
+    return rshr_sum([mm(dS[:, :, i0:i0 + COL_BLOCK].transpose(0, 1, 3, 2), qh[:, :, i0:i0 + COL_BLOCK])
+                     for i0 in range(0, T, COL_BLOCK)], 12)
 
 
 def codes(p, cfg):
@@ -604,8 +668,42 @@ def attn_bwd(q, k, v, dO, cfg):
     dS = rshr(p * (dP - rd), 15)
     dS = rshr(dS * isq(cfg.DH), 15)
     dQ = satc(rshr(mm(dS, kh), 12))
-    dK = satc(rshr(mm(dS.transpose(0, 1, 3, 2), qh), 12))
+    dK = satc(colsum_dk(dS, qh))
     return unheads(dQ, cfg), unheads(dK, cfg), unheads(dV, cfg)
+
+
+def attn_bwd_recompute(q, k, v, dO, mx, Ss, cfg, chunk=256):
+    """attn_bwd with the probabilities recomputed from each row's m and Ss (the forward's attend_3pass stats; the
+    trainer's attn=recompute: no T x T tensor kept between the forward and the backward), by chunks of `chunk` query
+    rows (<= COL_BLOCK): rows i0..i1 against keys 0..i1, S = rshr((q . k^) isq, 23) recomputed, p = ((iexp(S - m) << 15)
+    + (Ss >> 1)) // Ss (the forward's integers), dP, rd, dS' as attn_bwd; dQ of the chunk's rows complete, dK^ and dV^
+    the chunks' partial column sums added exactly (rshr_sum). Equal to attn_bwd bit for bit."""
+    assert 1 <= chunk <= COL_BLOCK
+    qh, kh, vh, dh = heads(q, cfg), heads(k, cfg), heads(v, cfg), heads(dO, cfg)
+    T = cfg.T
+    dQ = np.zeros(qh.shape, I64)
+    pk, pv = [], []
+    for i0 in range(0, T, chunk):
+        i1 = min(i0 + chunk, T)
+        d = mm(qh[:, :, i0:i1], kh[:, :, :i1].transpose(0, 1, 3, 2))
+        S = rshr(d * isq(cfg.DH), 23)
+        mask = np.arange(i1)[None, :] <= np.arange(i0, i1)[:, None]
+        m, s = mx[:, :, i0:i1], Ss[:, :, i0:i1]
+        e = np.where(mask, R.iexp(np.where(mask, S - m, 0)), 0)
+        p = ((e << 15) + (s >> 1)) // s
+        dP = satc(np.where(mask, rshr(mm(dh[:, :, i0:i1], vh[:, :, :i1].transpose(0, 1, 3, 2)), 12), 0))
+        rd = rshr((p * dP).sum(axis=-1, keepdims=True), 15)
+        dS = rshr(rshr(p * (dP - rd), 15) * isq(cfg.DH), 15)
+        dQ[:, :, i0:i1] = rshr(mm(dS, kh[:, :, :i1]), 12)
+        z = np.zeros(qh.shape, I64)
+        z[:, :, :i1] = mm(dS.transpose(0, 1, 3, 2), qh[:, :, i0:i1])
+        pk.append(z)
+        z = np.zeros(qh.shape, I64)
+        z[:, :, :i1] = mm(p.transpose(0, 1, 3, 2), dh[:, :, i0:i1])
+        pv.append(z)
+    dK = satc(rshr_sum(pk, 12))
+    dV = satc(rshr_sum(pv, 15))
+    return unheads(satc(dQ), cfg), unheads(dK, cfg), unheads(dV, cfg)
 
 
 def rope_bwd(dy, cfg, table):
@@ -661,9 +759,14 @@ def masked_loss(logits, tgt):
 class Trainer:
     """Integer parameters and rule states, data, one step at a time (the spec of examples/hybrid_int_train.tern)."""
 
-    def __init__(self, cfg, par, seed=0, steps=1, warmup=1, lr=LR, clip=1, rule="srm", freeze=False, gain_wd=0):
+    def __init__(self, cfg, par, seed=0, steps=1, warmup=1, lr=LR, clip=1, rule="srm", freeze=False, gain_wd=0,
+                 attn="stored", attn_chunk=256, yarn=0, yarn_t0=0):
         """gain_wd=1: weight decay on the RMSNorm gains as on the matrices (the rule before the gains were exempted;
-        the trainer's gain_wd=1)."""
+        the trainer's gain_wd=1). attn="recompute": the forward keeps each attention row's m and Ss instead of its
+        probabilities and the backward recomputes them by chunks of attn_chunk query rows (attn_bwd_recompute; the
+        same integers as "stored", the trainer's attn=recompute). yarn = L > 0: YaRN's RoPE tables for the target
+        length L of a model trained on yarn_t0 positions (rope_tables; the decoder's rope=yarn yarn=L for that model):
+        q's table (with the attention temperature) for q in the forward and dq in the backward, k's for k and dk."""
         self.cfg, self.seed, self.steps, self.warmup, self.lr, self.clip = cfg, seed, steps, warmup, lr, clip
         self.rule, self.gain_wd = rule, gain_wd
         # freeze: the LM's parameters stay as they are (no gradients of its matrices, no update of any of its
@@ -671,7 +774,15 @@ class Trainer:
         # projector trains (docs/vlm.md stage 1); the clipping norm is the projector's
         assert not freeze or cfg.DI, "freeze: only the projector trains, so the model needs one (cfg DI > 0)"
         self.freeze = freeze
-        self.table = rope_table(cfg.T, cfg.DH)
+        assert attn in ("stored", "recompute")
+        self.attn, self.attn_chunk = attn, attn_chunk
+        self.yarn, self.yarn_t0 = yarn, yarn_t0
+        if yarn > 0:
+            assert yarn_t0 > 0, "yarn: give the trained length yarn_t0"
+            self.table, self.tableq = rope_tables(cfg.T, cfg.DH, yarn_t0, yarn)
+        else:
+            self.table = rope_table(cfg.T, cfg.DH)
+            self.tableq = self.table
         self.st = {}
         for n, rows, cols in mat_names(cfg):
             assert par[n].shape == (rows, cols)
@@ -728,11 +839,14 @@ class Trainer:
             hq, ha, _ = RT.inorm(x, self.g(f"{l}.ga"), cfg.D0)
             L["hq"], L["ha"] = hq, ha
             qkv = lin(hq, ha, self.W8(f"{l}.qkv"), self.e(f"{l}.qkv"), 20, QKV_MAX)
-            q = q_quant(rope(qkv[:, :D], cfg, self.table), cfg, getattr(self, "qlevels", 0))
+            q = q_quant(rope(qkv[:, :D], cfg, getattr(self, "tableq", self.table)), cfg, getattr(self, "qlevels", 0))
             k = kv_quant(rope(qkv[:, D:2 * D], cfg, self.table), cfg)
             v = kv_quant(qkv[:, 2 * D:], cfg)
             L["q"], L["k"], L["v"] = q, k, v
-            O = attend(q, k, v, cfg)
+            if getattr(self, "attn", "stored") == "recompute":
+                O, L["mx"], L["Ss"] = attend_3pass(q, k, v, cfg, stats=True)
+            else:
+                O = attend(q, k, v, cfg)
             o8, ao = quant(O)
             L["o8"], L["ao"] = o8, ao
             xm = lin(o8, ao, self.W8(f"{l}.o"), self.e(f"{l}.o"), 16, I32MAX, res=x)
@@ -783,8 +897,11 @@ class Trainer:
             dO = lin_dx(dx, self.e(f"{l}.o"), self.W8(f"{l}.o"), se, ctr(j + 1, 0))
             if tr:
                 G[f"{l}.o"] = lin_dw(dx, L["ao"], L["o8"], 24, se, ctr(j + 1, 1))
-            dq, dk, dv = attn_bwd(L["q"], L["k"], L["v"], dO, cfg)
-            dq, dk = rope_bwd(dq, cfg, self.table), rope_bwd(dk, cfg, self.table)
+            if getattr(self, "attn", "stored") == "recompute":
+                dq, dk, dv = attn_bwd_recompute(L["q"], L["k"], L["v"], dO, L["mx"], L["Ss"], cfg, self.attn_chunk)
+            else:
+                dq, dk, dv = attn_bwd(L["q"], L["k"], L["v"], dO, cfg)
+            dq, dk = rope_bwd(dq, cfg, getattr(self, "tableq", self.table)), rope_bwd(dk, cfg, self.table)
             dqkv = np.concatenate([dq, dk, dv], axis=-1)
             dha = lin_dx(dqkv, self.e(f"{l}.qkv"), self.W8(f"{l}.qkv"), se, ctr(j, 0))
             if tr:
