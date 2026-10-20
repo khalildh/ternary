@@ -53,8 +53,10 @@ type Dec = {
     ql: int,                                                   # quantized queries: q's levels L (0: int32 q)
     tab: tensor[int64, 3], tabq: tensor[int64, 3],             # (GPU) RoPE (Tmax, DH / 2, 2): k, q (pf_rope)
     pfc: int, PX: list[HM.Ctx],                                # (pf) batched prefill: positions per chunk, its rows' context
-    PB: list[PfBufs], qp: list[int]                            # (pf or ql > 0 on the GPU) pf_*'s buffers; [the score
+    PB: list[PfBufs], qp: list[int],                           # (pf or ql > 0 on the GPU) pf_*'s buffers; [the score
                                                                # kernel (set_qk), 1: recomputed attention, its cw]
+    ET: list[tensor[int32, 2]]                                 # (mv) a trit E as 2-bit codes (V x D / 16; etrit): the
+                                                               # head (dn_lin_t) and the embedding (embed_t); else []
 }
 
 # the buffers of the pf_* kernels (examples/hybrid_int_kernels.tern "batched prefill") for up to C positions of the R
@@ -176,7 +178,9 @@ let PREFILL = 128
 # the batched prefill (feed: the prompt in chunks of pfc positions, every chunk's rows in one pass of the trainer's
 # GEMMs and the pf_* attention; on the GPU with the cache as words, else one step per token), rc = 1 the recomputed
 # attention in the batched prefill's chunks of 8 positions or more (the scores not stored: pf_rcs, pf_rcv; the same
-# integers; default 0: the stored scores, pf_scm / pf_sm / pf_pv)
+# integers; default 0: the stored scores, pf_scm / pf_sm / pf_pv), etrit (o[4]; default -1): the tied embedding / head E
+# as packed trits in the matrix-vector step (2 bits per trit, a quarter of the int8 words' bytes; the same integers) when
+# every value of E is a trit (-1: when it is, 0: never, 1: an error if it is not; needs D a multiple of 16)
 fn new_opts(c: HM.Cfg, P: HM.Params, R, Tmax, gpu: logic, o: list[int]) -> Dec {
     let yarn = o[0]
     let ql = o[1]
@@ -244,12 +248,30 @@ fn new_opts(c: HM.Cfg, P: HM.Params, R, Tmax, gpu: logic, o: list[int]) -> Dec {
         push(VS, zeros("int32", [Tmax, R, c.H]))
     }
     let sp = mv & HM.sparse()
+    let et = -1
+    if len(o) > 4 { et = o[4] }
+    if et < -1 | et > 1 { panic(format("hybrid_int_decode: etrit={}: -1 (auto), 0 or 1", et)) }
+    let ET = []
+    if mv & et != 0 & c.D % 16 == 0 {
+        if is_trit(P.mats[0].W) {
+            push(ET, zeros("int32", [c.V, c.D / 16]))
+        } else if et == 1 {
+            panic("hybrid_int_decode: etrit=1 but E is not all trits (int8 values beyond -1..1)")
+        }
+    } else if et == 1 {
+        panic(format("hybrid_int_decode: etrit=1 needs the matrix-vector step on the GPU and D a multiple of 16 (D = {})", c.D))
+    }
     let PW = []
     let CW = []
     if mv {
         gpu_batch_begin()
         for i in 0..HM.n_mats(c) {
             let W = P.mats[i].W
+            if i == 0 & len(ET) > 0 {
+                launch(K.dn_pack_t, HM.cdiv(c.V * (c.D / 16), 256), W, ET[0], c.V, c.D / 16)
+                push(PW, zeros("int32", [1, 1]))
+                continue
+            }
             if sp & i > 0 & HM.mat_kind(i) == "C" {
                 # the sparse cube reads C^T's rows (dn_cube_sp), not the dense words
                 let WT = contiguous(transpose(W))
@@ -278,10 +300,29 @@ fn new_opts(c: HM.Cfg, P: HM.Params, R, Tmax, gpu: logic, o: list[int]) -> Dec {
                  TOK: zeros("int64", [R]), OUT: zeros("int64", [CHUNK, R]), none: zeros("int32", [1, 1]),
                  sp: sp, CW: CW, KI: zeros("int32", [R, sp_n(sp, c.F * c.F)]), KX: zeros("int32", [R, sp_n(sp, c.F * c.F)]),
                  NK: zeros("int32", [R]), A2: zeros("int64", [R]), PART: zeros("int64", [R * SP_SPLIT * c.D]),
-                 ql: ql, tab: kt.tab, tabq: qt.tab, pfc: pfc, PX: PX, PB: PB, qp: [2, rc, 96] }
+                 ql: ql, tab: kt.tab, tabq: qt.tab, pfc: pfc, PX: PX, PB: PB, qp: [2, rc, 96], ET: ET }
     if wd & (Tmax > ATTN_MAX | -mv) { split_bufs(d) }
     return d
 }
+
+# every value of the int8 matrix W in -1..1
+fn is_trit(W: tensor[int8, 2]) -> logic { return tmax(tmax(abs(cast(W, "int64")))) <= 1 }
+
+# 1 when the decoder runs E as packed trits (new_opts etrit)
+fn etrit(d: Dec) -> int { return min(len(d.ET), 1) }
+
+# the embedding of the N ids tok into X (N x D): from E's int8 values (embed) or its packed trits (embed_t)
+fn embed_gpu(d: Dec, tok: tensor[int64, 1], X: tensor[int32, 2], N, SAT: tensor[int32, 1]) {
+    let E = d.P.mats[0]
+    if len(d.ET) > 0 {
+        launch(K.embed_t, HM.cdiv(N * d.c.D, 256), d.ET[0], E.e, tok, X, N, d.c.D, d.c.D / 16, SAT)
+    } else {
+        launch(K.embed, HM.cdiv(N * d.c.D, 256), E.W, E.e, tok, X, N, d.c.D, SAT)
+    }
+}
+
+# the head outputs per simdgroup of dn_lin_t (one row)
+let ET_NO = 4
 
 fn pf_bufs(c: HM.Cfg, R, Tmax, C, DH, rc) -> PfBufs {
     let RH = R * c.H
@@ -465,6 +506,13 @@ fn rb(d: Dec) {
 # sl = [s2, lim, beta]
 fn mvlin(d: Dec, i, out: tensor[int32, 2], res: tensor[int32, 2], sl: list[int]) {
     let n = shape(d.P.mats[i].W)[0]
+    if i == 0 & len(d.ET) > 0 {
+        let no = 1
+        if d.R == 1 { no = ET_NO }
+        launch(K.dn_lin_t, [HM.cdiv(n, 8 * no), HM.cdiv(d.R, rb(d))], d.QW, d.QA, d.ET[0], d.P.mats[i].e, out, res,
+               d.X.G.SAT, d.R, n, d.c.D / 16, sl[0], sl[1], sl[2], rb(d), no)
+        return ()
+    }
     launch(K.dn_lin, [HM.cdiv(n, 8), HM.cdiv(d.R, rb(d))], d.QW, d.QA, d.PW[i], d.P.mats[i].e, out, res, d.X.G.SAT, d.R,
            n, HM.cdiv(d.c.D, 4), sl[0], sl[1], sl[2], rb(d))
 }
@@ -484,9 +532,8 @@ fn mv_step(d: Dec, tok: tensor[int64, 1]) {
     let D = c.D
     let R = d.R
     let p = d.pos[0]
-    let E = P.mats[0]
     gpu_batch_begin()
-    launch(K.embed, HM.cdiv(R * D, 256), E.W, E.e, tok, X.X[0], R, D, G.SAT)
+    embed_gpu(d, tok, X.X[0], R, G.SAT)
     for l in 0..c.NL {
         mvnorm(d, X.X[l], P.gains[HM.gi(l, 0)].g)
         mvlin(d, HM.mi(l, 0), X.RAW, d.none, [20, HM.QKV_MAX, 0])
@@ -654,7 +701,7 @@ fn prefill(d: Dec, toks: list[tensor[int64, 1]]) {
             let row = toks[a + t]
             for u in 0..R { tk[t * R + u] = row[u] }
         }
-        launch(K.embed, HM.cdiv(N * D, 256), E.W, E.e, tk, X.X[0], N, D, G.SAT)
+        embed_gpu(d, tk, X.X[0], N, G.SAT)
         for l in 0..c.NL {
             launch(K.norm_fwd, HM.cdiv(N * 32, 256), X.X[l], P.gains[HM.gi(l, 0)].g, G.AH[3 * l], X.HA[l], D, c.D0, N, ld)
             HM.glin_rows(X, N, G.AH[3 * l], X.HA[l], HM.mi(l, 0), P.mats[HM.mi(l, 0)], [X.RAW, none], [20, HM.QKV_MAX, 0])
