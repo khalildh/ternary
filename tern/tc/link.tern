@@ -543,34 +543,51 @@ fn version(s) {
     return v
 }
 
-fn is_key_char(c) { return (c >= 97 && c <= 122) || c == 45 }
+# the names a token of each list kind must be to name an import (symbols, objc-classes, -eh-types, -ivars)
+let need_sym = map_new()
+let need_class = map_new()
+let need_eh = map_new()
+let need_ivar = map_new()
 
-# the tokens of a YAML flow list's text (names, quoted or not)
-fn tokens(line, i0) -> list[str] {
+fn need_names() {
+    for name in imp_name {
+        map_set(need_sym, name, true)
+        if starts_with(name, "_OBJC_CLASS_$_") { map_set(need_class, substr(name, 14, len(name)), true) }
+        if starts_with(name, "_OBJC_METACLASS_$_") { map_set(need_class, substr(name, 18, len(name)), true) }
+        if starts_with(name, "_OBJC_EHTYPE_$_") { map_set(need_eh, substr(name, 15, len(name)), true) }
+        if starts_with(name, "_OBJC_IVAR_$_") { map_set(need_ivar, substr(name, 13, len(name)), true) }
+    }
+}
+
+# the names in a YAML flow list's text (`[ a, 'b', ... ]`, or part of one): split by the C builtins, which is
+# several times faster than a loop over the bytes in tern
+fn list_tokens(t) -> list[str] {
+    let x = t
+    if contains(x, "'") { x = replace(x, "'", "") }
+    if contains(x, "[") { x = replace(x, "[", "") }
+    if contains(x, "]") { x = replace(x, "]", "") }
     let out: list[str] = []
-    let n = len(line)
-    let i = i0
-    while i < n {
-        let c = line[i]
-        if c == 32 || c == 44 || c == 91 || c == 93 || c == 39 {
-            i = i + 1
-        } else {
-            let j = i
-            while j < n && line[j] != 32 && line[j] != 44 && line[j] != 93 && line[j] != 39 { j = j + 1 }
-            push(out, substr(line, i, j))
-            i = j
-        }
+    for piece in split(x, ",") {
+        let w = trim(piece)
+        if len(w) > 0 { push(out, w) }
     }
     return out
 }
 
-fn strip_value(line, i0) {
-    let t = tokens(line, i0)
-    if len(t) == 0 { return "" }
-    return t[0]
+fn is_key_char(c) { return (c >= 97 && c <= 122) || c == 45 }
+
+# the key a (trimmed) line starts with (`symbols:`), or ""
+fn line_key(t) {
+    let k = find(t, ":")
+    if k <= 0 || k > 32 { return "" }
+    for j in 0..k {
+        if -is_key_char(t[j]) { return "" }
+    }
+    return substr(t, 0, k)
 }
 
-# load a .tbd file (TAPI v4, YAML: one document per dylib); the index of its first document, or -1
+# load a .tbd file (TAPI v4, YAML: one document per dylib); the index of its first document, or -1. Only what the
+# link needs is kept: install names, versions, re-exported libraries, and which imports each document exports.
 fn load_tbd(path) {
     match map_get(tbd_seen, path) {
         Some(d) => { return d }
@@ -591,63 +608,73 @@ fn load_tbd(path) {
     let key = ""
     let item_ok = false
     for line in lines {
-        let n = len(line)
-        let i = 0
-        while i < n && line[i] == 32 { i = i + 1 }
-        if i < n {
-            if i == 0 && starts_with(line, "---") {
-                doc = len(doc_install)
-                push(doc_install, "")
-                push(doc_cur, hx("10000"))
-                push(doc_compat, hx("10000"))
-                let rs: list[str] = []
-                push(doc_reexp, rs)
-                top = ""
-                key = ""
-            } else if i == 0 && starts_with(line, "{") {
-                fail(path + ": TAPI v5 (JSON) stubs are not supported")
-                return -1
-            } else if doc >= 0 && -starts_with(line, "...") {
-                if line[i] == 45 && i + 1 < n && line[i + 1] == 32 {
-                    item_ok = false
-                    i = i + 2
-                    while i < n && line[i] == 32 { i = i + 1 }
+        if len(line) == 0 { continue }
+        let c0 = line[0]
+        if c0 == 45 && starts_with(line, "---") {
+            doc = len(doc_install)
+            push(doc_install, "")
+            push(doc_cur, hx("10000"))
+            push(doc_compat, hx("10000"))
+            let rs: list[str] = []
+            push(doc_reexp, rs)
+            top = ""
+            key = ""
+            continue
+        }
+        if c0 == 123 {
+            fail(path + ": TAPI v5 (JSON) stubs are not supported")
+            return -1
+        }
+        if doc < 0 || (c0 == 46 && starts_with(line, "...")) { continue }
+        let t = trim(line)
+        if starts_with(t, "- ") {
+            item_ok = false
+            t = trim(substr(t, 2, len(t)))
+        }
+        let k = line_key(t)
+        if k != "" {
+            key = k
+            if c0 != 32 { top = k }
+            t = substr(t, len(k) + 1, len(t))
+        }
+        if top == "install-name" {
+            let ts = list_tokens(t)
+            if len(ts) > 0 {
+                doc_install[doc] = ts[0]
+                if -map_has(doc_ids, ts[0]) { map_set(doc_ids, ts[0], doc) }
+            }
+        } else if top == "current-version" {
+            doc_cur[doc] = version(trim(t))
+        } else if top == "compatibility-version" {
+            doc_compat[doc] = version(trim(t))
+        } else if top == "exports" || top == "reexports" || top == "reexported-libraries" {
+            if key == "targets" {
+                if contains(t, "arm64-macos") {
+                    for w in list_tokens(t) {
+                        if w == "arm64-macos" { item_ok = true }
+                    }
                 }
-                let j = i
-                while j < n && is_key_char(line[j]) { j = j + 1 }
-                if j > i && j < n && line[j] == 58 {
-                    key = substr(line, i, j)
-                    if i == 0 { top = key }
-                    i = j + 1
-                }
-                if top == "install-name" && key == "install-name" {
-                    doc_install[doc] = strip_value(line, i)
-                    if -map_has(doc_ids, doc_install[doc]) { map_set(doc_ids, doc_install[doc], doc) }
-                } else if top == "current-version" && key == "current-version" {
-                    doc_cur[doc] = version(strip_value(line, i))
-                } else if top == "compatibility-version" && key == "compatibility-version" {
-                    doc_compat[doc] = version(strip_value(line, i))
-                } else if top == "exports" || top == "reexports" || top == "reexported-libraries" {
-                    let ts = tokens(line, i)
-                    if key == "targets" {
-                        for t in ts {
-                            if t == "arm64-macos" { item_ok = true }
+            } else if item_ok {
+                if key == "libraries" {
+                    for w in list_tokens(t) { push(doc_reexp[doc], w) }
+                } else if key == "symbols" || key == "weak-symbols" || key == "thread-local-symbols" {
+                    for w in list_tokens(t) {
+                        if map_has(need_sym, w) { note_export(doc, w) }
+                    }
+                } else if key == "objc-classes" {
+                    for w in list_tokens(t) {
+                        if map_has(need_class, w) {
+                            note_export(doc, "_OBJC_CLASS_$_" + w)
+                            note_export(doc, "_OBJC_METACLASS_$_" + w)
                         }
-                    } else if item_ok {
-                        if key == "libraries" {
-                            for t in ts { push(doc_reexp[doc], t) }
-                        } else if key == "symbols" || key == "weak-symbols" || key == "thread-local-symbols" {
-                            for t in ts { note_export(doc, t) }
-                        } else if key == "objc-classes" {
-                            for t in ts {
-                                note_export(doc, "_OBJC_CLASS_$_" + t)
-                                note_export(doc, "_OBJC_METACLASS_$_" + t)
-                            }
-                        } else if key == "objc-eh-types" {
-                            for t in ts { note_export(doc, "_OBJC_EHTYPE_$_" + t) }
-                        } else if key == "objc-ivars" {
-                            for t in ts { note_export(doc, "_OBJC_IVAR_$_" + t) }
-                        }
+                    }
+                } else if key == "objc-eh-types" {
+                    for w in list_tokens(t) {
+                        if map_has(need_eh, w) { note_export(doc, "_OBJC_EHTYPE_$_" + w) }
+                    }
+                } else if key == "objc-ivars" {
+                    for w in list_tokens(t) {
+                        if map_has(need_ivar, w) { note_export(doc, "_OBJC_IVAR_$_" + w) }
                     }
                 }
             }
@@ -722,6 +749,7 @@ fn lib_path(lib, sdk) {
 }
 
 fn resolve_imports(libs: list[str], sdk) {
+    need_names()
     let tops: list[int] = []
     for lib in libs {
         let p = lib_path(lib, sdk)
@@ -2180,11 +2208,7 @@ fn sign(sig_off, ident, uuid_off) {
     let cd = sig_off + 20
     let hash_off = 88 + len(ident) + 1
     let cd_len = hash_off + 32 * nslots
-    let hashes = ints_zeros(32 * nslots)
-    for p in 0..nslots {
-        let h = sha256.digest(out, 4096 * p, min(sig_off, 4096 * (p + 1)))
-        for k in 0..32 { hashes[32 * p + k] = h[k] }
-    }
+    let hashes = sha256.pages(out, sig_off, 4096)
     let u = sha256.digest(hashes, 0, len(hashes))
     for k in 0..16 { out[uuid_off + k] = u[k] }
     out[uuid_off + 6] = bit_and(u[6], 15) + hx("30")
