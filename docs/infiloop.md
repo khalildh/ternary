@@ -62,12 +62,46 @@ steps with R from 1..4. The control fine-tunes the same steps at R = 1. Accuracy
 - No R unlocks a second hop. The loop damps passes 2+ (γ = 1, then 0.08–0.17; b ≈ 0.61) instead of re-applying the
   lookup.
 
+## 3. Masked diffusion (`loops/diffmath.py`, `loops/diffhops.py`)
+
+In masked diffusion the loop is the denoising itself: the same network runs every step, with a loss at every noise
+level (the deep supervision of the paper's recipe). InfiLoop needs a continuous state between iterations, so here a
+per-position latent is carried across denoising steps (a learned self-conditioning) and enters the next step as
+emb(tokens) + W rms(h), W zero-initialized: plain (nothing carried), carry (the last step's final hidden state) or
+infiloop (N_t / D_t over all steps, N_0 = D_0 = 0). Bidirectional, ternary weights, d = 128, 4 layers.
+
+**Addition with written-out carries** (10 digits, least significant first; the carries and the sum are masked).
+Training unrolls 4 denoising steps (random reveal order, ground truth revealed), 4000 steps; sampling unmasks the
+most confident positions. Exact accuracy on 2000 problems against K, the number of denoising steps:
+
+| K | 1 | 2 | 4 | 8 | 13 | 26 |
+|---|---:|---:|---:|---:|---:|---:|
+| plain | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 |
+| carry | 1.000 | 1.000 | 1.000 | 0.989 | 0.014 | 0.000 |
+| infiloop (seed 0 / 1) | 0.974 / 0.998 | 0.999 / 0.998 | 0.999 / 0.998 | 0.993 / 0.996 | 0.540 / 0.901 | 0.019 / 0.000 |
+
+- The task is too easy for the question: one bidirectional pass computes the whole carry chain (carry lookahead),
+  at every chain length, so iteration has nothing to add.
+- The paper's failure shows plainly once sampling runs past the trained number of steps: the carried latent drifts
+  and carry-last collapses (1.4 % at K = 13, 0 at 26). InfiLoop delays the collapse (54 / 90 % at 13) but not past
+  K = 26. Its gate shuts after the first step inside the trained range (γ ≈ 0.02) and opens out of it (γ rising to
+  0.18–0.46), letting the drifting latent in: the protection holds only where it was trained.
+
+**Variable substitution** (`3K;kB;bX;...|X_K_B_`: every name's value, depths 1–8, the answers masked and committed
+as written-out working). Trained on-policy (the sampler unrolled for 1–8 steps, its own predictions committed),
+with a curriculum of chain lengths. No variant learned even a single lookup within the CPU budget: about 41 % at
+every depth after 500–1000 steps (guessing from the digits present), and a depth-1-only diagnostic stayed at 0.26
+after 800 steps (`loops/results/diffhops_*`). The causal version (section 2) learned 1-hop lookup in ~500 steps with
+1024 supervised answers per step (here 384). Untested here: whether a carried latent helps diffusion on deep chains; the next step
+is the same scripts on a GPU (PyTorch MPS on the Mac) with larger batches.
+
 ## Verdict
 
 At this scale, looping adds no capability. That holds for loss at equal parameters or equal compute, and for
 multi-step lookup, whether the model is looped from scratch or retrofitted. InfiLoop is the better connection
 when looping (stable at any R, ahead of carry-last). Its learned gate switches extra iterations off; it does not
 use them. A d768 retrofit (exact at R = 1, then distillation with `teacher=`) is feasible but not supported by
-these results. The paper's gains are on puzzles, with models looped from the start and trained with deep
+these results. In masked diffusion a latent carried between denoising steps reproduces the paper's overthinking
+collapse past the trained step count; InfiLoop delays it but does not prevent it. The paper's gains are on puzzles, with models looped from the start and trained with deep
 supervision. That setup would be the next test: a from-scratch looped model with a loss on every iteration.
 These are ~1M-parameter models on CPU, so this does not settle the d768 case.
