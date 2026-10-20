@@ -43,6 +43,17 @@ range at 2× / 4× / 8× (docs/long_context.md). Pretraining with a longer windo
 remove the short-range cost; it needs the training backward's T ≤ 1024 bound lifted (Cfg; the dK̂ sum) and an
 attention that does not store T² probabilities (above).
 
+## A trit vocabulary table (embedding / tied head)
+
+Factoring E (32768 x 768, tied input embedding and output head) as a trit code (V x R) times a small R x D matrix
+would cut the export by ~20 MB and the decoder's weight reads by ~15-18 % per token. Post hoc it does not work on the
+current model (runs/mix-d768-l12-v3-decay100m/step_268556, E's energy at rank 128 / 256 / 384 / 512: 0.68 / 0.78 /
+0.85 / 0.91; requantized to int8 rows, held-out loss on data/mix, 2.8129 unedited): float rank 512 3.19, float rank
+384 3.49, trit code rank 512 7.04, trit code rank 384 7.55 (the requantization alone 2.8132). The byte-level study
+where a rank-128 trit table cost ~0.03 bits / byte had a vocabulary of ~256 (rank ≈ vocabulary); at 32k the rank is
+the bottleneck. So a trit E has to be trained from the start (latent-free, frac F = 5), probably at a higher rank;
+test at d192 / d384 against the int8 table first.
+
 ## A matched float baseline
 
 Not a model change but the comparison a paper needs (docs/prior_art.md): the d768 architecture, data and token count
