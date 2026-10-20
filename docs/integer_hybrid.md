@@ -358,10 +358,54 @@ float (V, 1) scales with real row = t·s: e = round(s·2³²)). Fine-tuning vlm3
         teacher=runs/vlm3-s2mix/step_13917 data=data/mix tokens=8192000      # drop teacher= for the plain loss
 
 Memory: the teacher's context and parameters add a few GB at d768, B 4, T 1024 (the trainer with a teacher: 7.4 GB).
-E's trit step runs on the CPU after the GPU batch (one fused pass over V·D), then E's half copies are remade.
-`tests/test_hybrid_trit_e.py`: reference == interpreter == compiled CPU == GPU bit for bit with `etrit=1` and with a
-teacher (losses, every parameter, E in {−1, 0, 1}, its accumulators and statistics), the default path unchanged, a
-stopped and resumed `etrit` + teacher run byte for byte, KL against float, the ternarization and the tool.
+
+**E's step on the GPU.** On the GPU path E's trit step runs inside the step's batch, after the rule (gpu kernel
+`etrit_row`, one threadgroup per row of E: the clipped gradient, `step_frac`'s integers, the int8 / master / half
+copies, the row scales; per-row sums of squares and flips, folded into the update's state on the host after the
+batch). The normalizer lags a step (K, S come from the steps before), so the host computes it before the batch; only a
+fresh update's first step (which needs its own sum of squares first) runs on the CPU after the batch. A step is again
+one GPU batch. `etrit_gpu=0` keeps the earlier path (E stepped on the CPU after every batch; for timing).
+
+**Top-k teacher** (`teacher_topk=K`, 1..256; an option, not the default: it changes the loss). Per position, T = the
+teacher's K largest logits (ties: the lower index); with p, log p as above (both models over the whole vocabulary):
+
+    P_r = max(2^24 − Σ_T p_t, 0)                    the teacher's tail mass (Q24)
+    Q_r = Σ_{v∉T} p_s,  Q = max(Q_r, 1)             the student's
+    loss = rshr(Σ_T rshr(p_t (log p_t − log p_s), 16) + [P_r > 0] rshr(P_r (iln(P_r << 6) − iln(Q << 6)), 16), 8)
+    dlogits_v = p_s − p_t on T,   p_s − (P_r p_s + Q/2) // Q off T
+
+the KL of the two distributions coarsened to T plus one tail bucket, and its exact gradient (the tail's mass spread
+as the student's). Spec `intref_hybrid.kl_topk_loss` / `teacher_topk`; tensor code `HM.tk_sel` + `HM.kl_tk`; gpu
+kernels `tk_sel` (binary search for the K-th largest value, ties by index) + `kl_tk`. With K = V it is the full KL's
+dlogits and its loss up to ±2. All it needs of the teacher is, per position, T's indices, their l − m and S: with
+`teacher_cache=DIR` these are written per step (`DIR/step_NNNNN.{ti,ta,ts,tok}.npy`, ~3 MB per step at K 64) and a
+later run on the same windows (same data, seed, batch) reads them instead of running the teacher (no `teacher=`
+needed; a step whose stored tokens differ stops the run).
+
+Speed (d768, `from=runs/tritE-int/vlm3_tritE_init data=data/mix`, B 4 × T 1024; tok/s over steps 10-30 of 30-step
+runs, interleaved, medians; rough: the GPU was shared with MLX distillation runs, spreads up to ±20 %):
+
+| setup | tok/s (median) | / plain, same pairs (median, range) |
+|---|---:|---:|
+| plain fine-tune (`etrit=0`) | 2271 (set 1) / 2133 (set 2) | 1 |
+| `etrit=1`, E's step in the batch (now) | 2479 / 2352 | 1.01 (0.93-1.28; 7 pairs) |
+| `etrit=1 etrit_gpu=0` (E's step on the CPU, before) | 2066 | 0.84 (0.57-1.15; 4 pairs; in the batch / on the CPU: 1.22) |
+| `etrit=1` + full teacher | ~1650 | 0.73 (0.71-0.75; 2 pairs, a third one swapped) |
+| `etrit=1` + `teacher_topk=64` | 1578 | 0.74 (0.72-0.76; 3 pairs) |
+
+E's step in the batch costs nothing measurable (before: ~15 % of the step by the median, up to 40 % under contention; E's
+update pass alone moved ~25 M int8 accumulators on the CPU). The teacher is ~26 % of a step: its forward (12 layers + the
+V 32768 head GEMM, in the same batch, forward-only, no gradients, the attention's probabilities in one shared buffer).
+That forward has nothing left to skip exactly (the windows have no masked targets; every position's logits enter the
+KL), so the top-k KL alone does not make it cheaper (its kernels are a few ms); the saving is the cache, which removes
+the teacher's forward from every later run on the same windows (not timed here; `teacher_topk=32` not timed either).
+
+`tests/test_hybrid_trit_e.py`: reference == interpreter (tensor code, and the kernels' simulation) == compiled CPU ==
+GPU (E in the batch, and `etrit_gpu=0`) bit for bit with `etrit=1`, with a teacher and with `teacher_topk` (K 1, 8, V;
+losses, every parameter, E in {−1, 0, 1}, its accumulators and statistics); one GPU batch per step; the default path
+unchanged; a stopped and resumed `etrit` + teacher run byte for byte; KL and top-k KL against float; the cache (a
+cache-only run == the reference, the same files from CPU and GPU, other windows refused); the ternarization and the
+tool.
 
 ## Codes of 45 levels (`codeq`)
 

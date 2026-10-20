@@ -5,6 +5,7 @@ student). The reference (tern/intref_hybrid.py Trainer(etrit=1, teacher=...)) ==
 compiled CPU == GPU bit for bit (losses, every parameter, E's trit accumulators and statistics); E stays in {-1, 0, 1};
 the default path is unchanged; KL of a model against itself is ~0; scripts/trit_e_ckpt.py round-trips."""
 
+import os
 import subprocess
 import sys
 
@@ -37,14 +38,15 @@ def write_state(par, d):
     return d
 
 
-def reference(d, steps, total, warmup, teacher=False, etrit=True):
+def reference(d, steps, total, warmup, teacher=False, etrit=True, topk=0):
     cfg = IH.Cfg.load(d)
     par = IH.from_float(cfg, np.load(d / "params.npy"))
     tpar = dict(par)
     if etrit:
         par["E"], par["E.e"] = IH.ternarize_rows(par["E"], par["E.e"])
     kw = dict(OPTS, etrit=1) if etrit else {}
-    tr = IH.Trainer(cfg, par, seed=0, steps=total, warmup=warmup, teacher=tpar if teacher else None, **kw)
+    tr = IH.Trainer(cfg, par, seed=0, steps=total, warmup=warmup, teacher=tpar if teacher else None,
+                    teacher_topk=topk, **kw)
     toks, tgts = np.load(d / "tok.npy"), np.load(d / "tgt.npy")
     lines = []
     for s in range(steps):
@@ -128,6 +130,20 @@ def test_interpreter_matches_reference(tmp_path, teacher):
     assert set(np.unique(np.load(d / "tern" / "E.npy"))) <= {-256, 0, 256}
 
 
+@pytest.mark.parametrize("teacher", [False, True])
+def test_simulated_gpu_matches_reference(tmp_path, teacher):
+    """The gpu kernels in the interpreter's simulation (TERN_DEVICE=gpu): E's step in the batch (etrit_row, from the
+    update's second step on; it stops on races and divergent barriers) == the reference."""
+    d = make_dir(tmp_path / "m", seed=8)
+    lines, state, _, tpar = reference(d, 3, 10, 2, teacher=teacher)
+    t = teacher_dir(d, tpar) if teacher else None
+    out = run([sys.executable, "-m", "tern", str(PROG), "steps", str(d), "3", "10", "2", "0", str(IH.LR),
+               *opt_args(t)], {"TERN_DEVICE": "gpu"})
+    assert "E's step in the GPU batch" in out
+    assert lines_of(out) == lines
+    check_state(state, d / "tern")
+
+
 @pytest.fixture(scope="module")
 def exe(tmp_path_factory):
     if not on_metal:
@@ -141,15 +157,33 @@ CAP = ["perl", "-e", "alarm 300; exec @ARGV"]
 
 
 @needs_metal
-@pytest.mark.parametrize("device", ["cpu", "gpu"])
+@pytest.mark.parametrize("device", ["cpu", "gpu", "gpu-cpustep"])
 @pytest.mark.parametrize("teacher", [False, True])
 def test_compiled_matches_reference(tmp_path, exe, device, teacher):
+    """gpu: E's step in the batch (etrit_row) from the second step on; gpu-cpustep (etrit_gpu=0): on the CPU after
+    each batch (the earlier path)."""
     d = make_dir(tmp_path / "m", seed=5)
     lines, state, _, tpar = reference(d, 4, 10, 2, teacher=teacher)
     t = teacher_dir(d, tpar) if teacher else None
-    out = run(CAP + [str(exe), "steps", str(d), "4", "10", "2", "0", str(IH.LR), *opt_args(t)], {"TERN_DEVICE": device})
+    extra = ["etrit_gpu=0"] if device == "gpu-cpustep" else []
+    out = run(CAP + [str(exe), "steps", str(d), "4", "10", "2", "0", str(IH.LR), *opt_args(t), *extra],
+              {"TERN_DEVICE": device.split("-")[0]})
+    if device != "cpu":
+        assert ("on the CPU after" in out) == (device == "gpu-cpustep")
     assert lines_of(out) == lines
     check_state(state, d / "tern")
+
+
+@needs_metal
+def test_compiled_etrit_one_batch(tmp_path, exe):
+    """With E's step in the batch a step is one GPU batch (one wait) from the update's second step on (the first:
+    E's step on the CPU, then its half copies: one more)."""
+    d = make_dir(tmp_path / "m", seed=12)
+    r = subprocess.run(CAP + [str(exe), "steps", str(d), "4", "10", "2", "0", str(IH.LR), *ARGS], capture_output=True,
+                       text=True, timeout=600, cwd=ROOT, env=dict(os.environ, TERN_DEVICE="gpu", TERN_GPU_BATCH_WHY="1"))
+    assert r.returncode == 0, r.stderr[-3000:]
+    waits = [ln for ln in r.stderr.splitlines() if ln.startswith("tern: batch wait at line")]
+    assert len(waits) == 5, waits
 
 
 @needs_metal
@@ -218,3 +252,90 @@ def test_trit_e_tool(tmp_path):
     E, ee = np.load(out2 / "E.npy"), np.load(out2 / "E.e.npy")
     assert np.array_equal(E >> 8, t) and np.array_equal(ee, np.round(s[:, 0].astype(np.float64) * 2**32).astype(np.int64))
     assert np.allclose(IH.real_mat({"E": E, "E.e": ee}, "E"), t * s, rtol=1e-6)
+
+
+# ---------------------------------------------------------------- the top-k teacher (teacher_topk=K)
+
+def test_spec_kl_topk():
+    rng = np.random.default_rng(4)
+    N, V = 7, 90
+    ls = rng.integers(-6 << 16, 6 << 16, (N, V))
+    lt = ls + rng.integers(-2 << 16, 2 << 16, (N, V))
+    lt[0, :] = lt[0, 0]                                       # (one row of ties: the lower indices are T)
+    tgt = np.array([0, 1, 2, -1, 4, 5, 6])
+    idx, a, S = IH.teacher_topk(lt, 5)
+    assert list(idx[0]) == [0, 1, 2, 3, 4] and (a <= 0).all()
+    # K = V: the full KL's dlogits (no tail), its loss up to the tail's rounding
+    lf, df = IH.kl_loss(ls, lt, tgt)
+    lk, dk = IH.kl_topk_loss(ls, lt, tgt, V)
+    assert np.array_equal(dk, df) and np.abs(lk - lf).max() <= 2
+    # against float: the KL of the distributions coarsened to T and the tail
+    def sm(x):
+        x = x / 65536.0
+        x = np.exp(x - x.max(-1, keepdims=True))
+        return x / x.sum(-1, keepdims=True)
+    ps, pt = sm(ls), sm(lt)
+    for k in (1, 8, 32):
+        lv, dl = IH.kl_topk_loss(ls, lt, tgt, k)
+        idx = IH.teacher_topk(lt, k)[0]
+        for n in (1, 2, 4, 5, 6):
+            T = np.zeros(V, bool)
+            T[idx[n]] = True
+            q, p = np.append(pt[n][T], pt[n][~T].sum()), np.append(ps[n][T], ps[n][~T].sum())
+            kl = (q * np.log(q / p)).sum()
+            assert abs(lv[n] / 65536.0 - kl) < 3e-3, (k, n)
+            g = ps[n] - np.where(T, pt[n], pt[n][~T].sum() * ps[n] / ps[n][~T].sum())
+            assert np.abs(dl[n] / 2.0**24 - g).max() < 1e-4
+        assert lv[3] == 0 and (dl[3] == 0).all()
+
+
+@pytest.mark.parametrize("device", ["cpu", "gpu"])
+def test_topk_interpreter_matches_reference(tmp_path, device):
+    """teacher_topk=8: the tensor code (cpu) and the kernels' simulation (gpu, kl_topk) == the reference."""
+    d = make_dir(tmp_path / "m", seed=9)
+    lines, state, _, tpar = reference(d, 2, 10, 2, teacher=True, topk=8)
+    t = teacher_dir(d, tpar)
+    out = run([sys.executable, "-m", "tern", str(PROG), "steps", str(d), "2", "10", "2", "0", str(IH.LR),
+               *opt_args(t), "teacher_topk=8"], {"TERN_DEVICE": device})
+    assert "top 8 tokens" in out
+    assert lines_of(out) == lines
+    check_state(state, d / "tern")
+
+
+@needs_metal
+@pytest.mark.parametrize("device", ["cpu", "gpu"])
+@pytest.mark.parametrize("k", [1, 8, 70])
+def test_topk_compiled_matches_reference(tmp_path, exe, device, k):
+    d = make_dir(tmp_path / "m", seed=10)
+    lines, state, _, tpar = reference(d, 3, 10, 2, teacher=True, topk=k)
+    t = teacher_dir(d, tpar)
+    out = run(CAP + [str(exe), "steps", str(d), "3", "10", "2", "0", str(IH.LR), *opt_args(t), f"teacher_topk={k}"],
+              {"TERN_DEVICE": device})
+    assert lines_of(out) == lines
+    check_state(state, d / "tern")
+
+
+@needs_metal
+@pytest.mark.parametrize("device", ["cpu", "gpu"])
+def test_topk_cache(tmp_path, exe, device):
+    """teacher_cache=DIR: a run with the teacher writes its part of every step; a run from the cache alone (no
+    teacher=) == the reference; the cache's files are the same from the CPU and the GPU; other windows are refused."""
+    d = make_dir(tmp_path / "m", seed=11)
+    lines, state, _, tpar = reference(d, 3, 10, 2, teacher=True, topk=8)
+    t = teacher_dir(d, tpar)
+    cache = tmp_path / "cache"
+    base = [str(exe), "steps", str(d), "3", "10", "2", "0", str(IH.LR), *ARGS, "teacher_topk=8", f"teacher_cache={cache}"]
+    run(CAP + base + [f"teacher={t}", "out=a"], {"TERN_DEVICE": device})
+    assert len(list(cache.glob("step_*.ts.npy"))) == 3
+    out = run(CAP + base + ["out=b"], {"TERN_DEVICE": device})
+    assert "from the cache" in out
+    assert lines_of(out) == lines
+    check_state(state, d / "b")
+    other = tmp_path / "cache2"
+    run(CAP + base[:-1] + [f"teacher_cache={other}", f"teacher={t}", "out=c"], {"TERN_DEVICE": "cpu" if device == "gpu" else "gpu"})
+    for f in sorted(cache.iterdir()):
+        assert f.read_bytes() == (other / f.name).read_bytes(), f.name
+    toks = np.load(d / "tok.npy")
+    np.save(d / "tok.npy", np.roll(toks, 1, axis=1))
+    r = subprocess.run(CAP + base + ["out=d"], capture_output=True, text=True, cwd=ROOT, env=dict(os.environ, TERN_DEVICE=device))
+    assert r.returncode != 0 and "other tokens" in r.stderr + r.stdout
