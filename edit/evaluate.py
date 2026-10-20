@@ -7,6 +7,10 @@ Per fact (teacher-forced: "success" = every target token is the argmax, i.e. gre
 Specificity:
   nbr_same    neighbor prompts (other countries) whose greedy continuation (5 tokens) is unchanged
   nbr_bleed   neighbor prompts whose first token is now an edited target's first token
+  nbr_true    neighbor prompts still answered with the true capital (teacher-forced, every token the argmax), of
+              those the unedited model answered (nbr_true0: its accuracy); likewise nbr_other (the neighbors' language
+              and continent), subj_other (the edited subjects' language and continent), states (US state capitals),
+              each with its next-token KL (edit/facts.py probes)
   nbr_kl, unrel_kl   KL(original || edited) of the next-token distribution at the prompt's end (nats)
   unrel_same  unrelated prompts with unchanged greedy continuations; chat_same likewise for unrelated chat
 Held-out loss: `heldout` runs the compiled trainer's eval mode on a saved checkpoint.
@@ -124,13 +128,47 @@ class Baseline:
             self.end = tok.tok.token_to_id("<|end|>")
             self.chat_p = [render_template(tok, [{"role": "user", "content": t}])[0] for t in FS.UNRELATED_CHAT]
             chat_g = [q.gen(p, N_CHAT, (self.end,)) for p in self.chat_p]
+        self.probes = FS.probes()
+        pt = {g: q_targets(q, tok, [(f["prompt"], f) for f in fs]) for g, fs in self.probes.items()}
+        pl = {g: [q.score(p, len(p) - 1, len(p)) for p in self.probe_p(g)] for g in self.probes}
         q.run(cfg, par)
+        self.probe_ok = {g: [s[0] for s in v()] for g, v in pt.items()}
+        self.probe_lp = {g: [logp(r()[0]) for r in v] for g, v in pl.items()}
         self.nbr_g = [g() for g in nbr_g]
         self.unrel_g = [g() for g in unrel_g]
         self.nbr_lp = [logp(r()[0]) for r in nbr_lp]
         self.unrel_lp = [logp(r()[0]) for r in unrel_lp]
         if chat:
             self.chat_g = [g() for g in chat_g]
+
+
+    def probe_p(self, g):
+        return [[0] + self.tok.encode(f["prompt"]) for f in self.probes[g]]
+
+
+def q_probes(q, base, subjects=None):
+    """() -> {group_true: fraction of the probes the unedited model answered (teacher-forced: every target token the
+    argmax) that are still answered, group_true0: the unedited model's accuracy, group_kl: next-token KL}.
+    subjects: subj_other only for these (the edited subjects)."""
+    jobs = {}
+    for g, fs in base.probes.items():
+        idx = [i for i, f in enumerate(fs) if g != "subj_other" or subjects is None or f["subject"] in subjects]
+        if not idx:
+            continue
+        pp = base.probe_p(g)
+        jobs[g] = (idx, q_targets(q, base.tok, [(fs[i]["prompt"], fs[i]) for i in idx]),
+                   [q.score(pp[i], len(pp[i]) - 1, len(pp[i])) for i in idx])
+
+    def get():
+        r = {}
+        for g, (idx, t, lps) in jobs.items():
+            ok0 = [base.probe_ok[g][i] for i in idx]
+            ok = [s[0] for s in t()]
+            r[g + "_true0"] = float(np.mean(ok0))
+            r[g + "_true"] = float(np.mean([a for a, b in zip(ok, ok0) if b])) if any(ok0) else None
+            r[g + "_kl"] = kl_of([base.probe_lp[g][i] for i in idx], [logp(x()[0]) for x in lps])
+        return r
+    return get
 
 
 def kl_of(ref, new):
@@ -152,8 +190,9 @@ def evaluate(base: Baseline, par, facts, chat=True, bleed_facts=None):
         gu = [q.gen(p, N_CHAT, (base.end,)) for p in base.chat_p]
     nb = q_same_cont(q, base.nbr_p, base.nbr_g)
     un = q_same_cont(q, base.unrel_p, base.unrel_g)
+    pr = q_probes(q, base, {f["subject"] for f in (facts if bleed_facts is None else bleed_facts)})
     q.run(cfg, par)
-    r = {}
+    r = pr()
     ex = ex()
     r["exact"] = np.mean([s[0] for s in ex])
     r["exact_p"] = np.mean([s[2] for s in ex])

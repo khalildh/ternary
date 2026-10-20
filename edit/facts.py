@@ -135,6 +135,50 @@ def neighbors():
     return [make(s, t) for s, t in NEIGHBORS]
 
 
+# Specificity probes beyond the capital neighbors (evaluate.Baseline / evaluate: per group the fraction still
+# answering the true object, among those the unedited model answered, and the next-token KL):
+#   nbr_other   the neighbor countries, other relations (official language, continent): does an edit shift these
+#               countries generally, or only the "The capital of X is" wording?
+#   subj_other  the edited countries themselves, other relations (ripple: Italy -> Paris must keep Italian)
+#   states      the capital wording with another kind of subject (US states)
+LANGUAGE = {"France": "French", "England": "English", "China": "Chinese", "India": "Hindi", "Mexico": "Spanish",
+            "Australia": "English", "Brazil": "Portuguese", "Ukraine": "Ukrainian", "Romania": "Romanian",
+            "Vietnam": "Vietnamese", "Iraq": "Arabic", "Nigeria": "English", "Colombia": "Spanish",
+            "Scotland": "English", "Italy": "Italian", "Germany": "German", "Japan": "Japanese", "Spain": "Spanish",
+            "Egypt": "Arabic", "Russia": "Russian", "Greece": "Greek", "Portugal": "Portuguese", "Austria": "German",
+            "Poland": "Polish", "Chile": "Spanish", "Iran": "Persian", "Turkey": "Turkish", "Argentina": "Spanish"}
+CONTINENT = {"France": "Europe", "England": "Europe", "China": "Asia", "India": "Asia", "Canada": "North America",
+             "Mexico": "North America", "Brazil": "South America", "Ukraine": "Europe", "Romania": "Europe",
+             "Vietnam": "Asia", "Nigeria": "Africa", "Colombia": "South America", "Switzerland": "Europe",
+             "Scotland": "Europe", "Italy": "Europe", "Germany": "Europe", "Japan": "Asia", "Spain": "Europe",
+             "Egypt": "Africa", "Russia": "Europe", "Greece": "Europe", "Portugal": "Europe", "Austria": "Europe",
+             "Poland": "Europe", "Chile": "South America", "Iran": "Asia", "Turkey": "Asia",
+             "Argentina": "South America", "Kenya": "Africa", "Peru": "South America"}
+STATES = [("Texas", "Austin"), ("California", "Sacramento"), ("New York", "Albany"), ("Florida", "Tallahassee"),
+          ("Ohio", "Columbus"), ("Georgia", "Atlanta"), ("Massachusetts", "Boston"), ("Colorado", "Denver")]
+
+
+def other_relations(subjects):
+    """(prompt, fact) probes of the official language and the continent of the subjects (those listed above)."""
+    out = []
+    for s in subjects:
+        if s in LANGUAGE:
+            out.append(dict(subject=s, target=" " + LANGUAGE[s], relation="language",
+                            prompt=f"The official language of {s} is"))
+        if s in CONTINENT:
+            out.append(dict(subject=s, target=" " + CONTINENT[s], relation="continent",
+                            prompt=f"{s} is a country in"))
+    return out
+
+
+def probes():
+    """{group: facts} of the specificity probes (see above); subj_other covers every edited country of the sets."""
+    edited = sorted({s for s, _ in COUNTER} | {"Chile", "Iran", "Turkey", "Belgium", "Argentina"})
+    return dict(nbr=neighbors(), nbr_other=other_relations([s for s, _ in NEIGHBORS]),
+                subj_other=other_relations(edited),
+                states=[dict(make(s, t), prompt=f"The capital of the state of {s} is") for s, t in STATES])
+
+
 # Unrelated prompts (specificity beyond the relation): ordinary text and chat questions.
 UNRELATED = [
     "Once upon a time, there was a little girl named",
