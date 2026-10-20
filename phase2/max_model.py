@@ -29,6 +29,8 @@ import sys
 import time
 from functools import partial
 
+from ternary.paths import RUNS
+
 METHODS = ["float-adamw", "bitnet", "lf-unfused", "lf-fused"]
 VOCAB = 8192
 
@@ -164,7 +166,7 @@ def main():
     p.add_argument("--max-gb", type=float, default=20.0, help="never run a probe predicted above this")
     p.add_argument("--probe-timeout", type=int, default=600)
     p.add_argument("--peaks", action="store_true", help="peak memory of each method on the 100m model (d=768)")
-    p.add_argument("--out", default="runs/max_model.jsonl")
+    p.add_argument("--out", default=str(RUNS / "max_model.jsonl"))
     args = p.parse_args()
 
     if args.probe:

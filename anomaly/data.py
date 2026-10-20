@@ -19,11 +19,11 @@ digits / cancer need scikit-learn: `uv run --with scikit-learn python -m anomaly
 
 import gzip
 from dataclasses import dataclass
-from pathlib import Path
 
 import numpy as np
 
-ROOT = Path(__file__).resolve().parent.parent
+from ternary.paths import ROOT
+
 MNIST_DIR = ROOT / "data" / "mnist"
 
 

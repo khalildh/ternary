@@ -23,6 +23,7 @@ import mlx.core as mx
 import numpy as np
 
 from chat.prompts import Tokenizer
+from ternary.paths import RUNS
 
 from . import core, delta as DL, evaluate as EV, facts as FS, model as M
 
@@ -112,7 +113,7 @@ def run(ctx, facts, c, out=None, heldout=False, logfile=None, name=None, log=pri
         r["delta"] = str(delta)
         log(f"delta {delta}: {DL.summary(d)}")
     if out or heldout:
-        dst = Path(out or "runs/fact-edit/tmp") / ctx.ckpt.name
+        dst = Path(out or RUNS / "fact-edit/tmp") / ctx.ckpt.name
         M.save_checkpoint(ctx.ckpt, dst, par, sorted(stats))
         r["out"] = str(dst)
         if heldout:
@@ -154,7 +155,7 @@ def main():
     ap.add_argument("--delta", help="save the edit as an exact integer delta (.npz; edit/delta.py)")
     ap.add_argument("--heldout", action="store_true", help="held-out loss on data/mix and data/sft-mix (compiled)")
     ap.add_argument("--no-chat", action="store_true", help="skip the chat-template evaluation (base models)")
-    ap.add_argument("--log", default="runs/fact-edit/results.jsonl")
+    ap.add_argument("--log", default=str(RUNS / "fact-edit/results.jsonl"))
     ap.add_argument("--mem-gb", type=float, default=6.0)
     a = ap.parse_args()
     mx.set_memory_limit(int(a.mem_gb * 2**30))

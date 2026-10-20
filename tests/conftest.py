@@ -21,6 +21,11 @@ is "pinned": the stress pass can't change it. With TERN_TEST_RECORD=<dir>, each 
 TERN_STRESS_SKIP=<file> (one node id per line, written by scripts/check.py from such a record),
 those tests are deselected. A test missing from the record (new, crashed, renamed) is never in
 the skip file, so it runs in the stress pass by default.
+
+TERN_NO_GPU=1 keeps the run off the GPU, for when other jobs need it: compiled programs see no Metal device
+(tern/rt_metal.m `rt_no_gpu`: their GPU paths fall back to the CPU), tern.target.METAL is False (so tests gated on
+Metal skip), MLX can't be imported (tests/nogpu/mlx), and a test or test file that fails only for that (a
+"TERN_NO_GPU", "no Metal device" or "no Metal GPU available" error) is reported as skipped.
 """
 
 import json
@@ -34,6 +39,13 @@ from pathlib import Path
 import pytest
 
 os.environ.setdefault("TERN_SEED", "0")
+
+NO_GPU = os.environ.get("TERN_NO_GPU") == "1"
+NO_GPU_ERRORS = ("TERN_NO_GPU", "no Metal device", "no Metal GPU available")
+if NO_GPU:
+    _stubs = str(Path(__file__).resolve().with_name("nogpu"))
+    sys.path.insert(0, _stubs)
+    os.environ["PYTHONPATH"] = os.pathsep.join([_stubs, *filter(None, [os.environ.get("PYTHONPATH")])])
 
 # --- run classification -----------------------------------------------------------------------
 
@@ -163,3 +175,24 @@ def pytest_collection_modifyitems(config, items):
     if dropped:
         config.hook.pytest_deselected(items=dropped)
         items[:] = keep
+
+
+# --- TERN_NO_GPU=1: what fails only for want of the GPU is skipped --------------------------------------------------
+
+def _needs_gpu(rep):
+    return NO_GPU and rep.failed and any(e in str(rep.longrepr) for e in NO_GPU_ERRORS)
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_make_collect_report(collector):
+    rep = (yield).get_result()
+    if _needs_gpu(rep):
+        rep.outcome, rep.longrepr = "skipped", (str(collector.path), 0, "Skipped: needs the GPU (TERN_NO_GPU=1)")
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_makereport(item, call):
+    rep = (yield).get_result()
+    if _needs_gpu(rep):
+        rep.outcome, rep.longrepr = "skipped", (str(item.path), item.location[1] or 0,
+                                                "Skipped: needs the GPU (TERN_NO_GPU=1)")

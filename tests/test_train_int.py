@@ -2,22 +2,16 @@
 clipping, units, error quantizer, placeholder rule), and the trainer (examples/train_int_tensor.tern)
 learns and saves a loadable model; its bit-exactness against the spec: tests/test_train_int_tensor.py."""
 
-import sys
-from pathlib import Path
-
 import numpy as np
 import pytest
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT))
-
-from phase2 import check_train_int as C  # noqa: E402
+from phase2 import check_train_int as C
 from tern import target
-from tern import intops_step  # noqa: E402
-from tern import intref_bwd as B  # noqa: E402
-from tern import intref_init as I  # noqa: E402
-from tern import intref_signsgd as PU  # noqa: E402
-from tern import intref_trainstep as S  # noqa: E402
+from tern import intops_step
+from tern import intref_bwd as B
+from tern import intref_init as I
+from tern import intref_signsgd as PU
+from tern import intref_trainstep as S
 
 native = pytest.mark.skipif(
     not target.RUNS_COMPILED,

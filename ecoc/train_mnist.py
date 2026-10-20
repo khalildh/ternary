@@ -38,6 +38,8 @@ import mlx.nn as nn
 import mlx.optimizers as optim
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)  # the repo (run as a script)
+from ternary.paths import RUNS  # noqa: E402
 DATA = os.path.join(ROOT, "data", "mnist")
 
 
@@ -356,7 +358,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--seeds", type=int, nargs="+", default=[0])
     ap.add_argument("--epochs", type=int, default=15)
-    ap.add_argument("--out", default=os.path.join(ROOT, "runs", "ecoc"))
+    ap.add_argument("--out", default=os.path.join(RUNS, "ecoc"))
     args = ap.parse_args()
     os.makedirs(args.out, exist_ok=True)
 

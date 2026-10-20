@@ -5,13 +5,12 @@ the same thing."""
 import os
 import subprocess
 import sys
-from pathlib import Path
 
 import pytest
 
 from tern import target
+from ternary.paths import ROOT
 
-ROOT = Path(__file__).resolve().parent.parent
 ENV = {**os.environ, "PYTHONPATH": str(ROOT)}
 
 compiled_ok = target.RUNS_COMPILED

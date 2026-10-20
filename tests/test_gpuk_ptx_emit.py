@@ -8,15 +8,14 @@ without it. Whether the PTX computes what the simulation does is tests/test_gpu_
 import re
 import shutil
 import subprocess
-from pathlib import Path
 
 import pytest
 
 from tern import gpuk, gpuk_ptx
 from tern import parser as P
 from tern.compiler import load_program
+from ternary.paths import ROOT
 
-ROOT = Path(__file__).resolve().parent.parent
 PTXAS = shutil.which("ptxas")
 needs_ptxas = pytest.mark.skipif(PTXAS is None, reason="ptxas is not on PATH")
 

@@ -25,8 +25,10 @@ instead): same bits, for A/B timing. `TERN_TGPU_SKIP=k` (tests) makes every k-th
 tensor-op fallbacks run in the middle of a GPU run and of a batch.
 
 `TERN_GPU_BATCH_PROF=1` runs every queued op in its own command buffer and prints the GPU time per entry point at
-exit; `TERN_GPU_BATCH_MB` (1024) caps the results queued before a batch waits; `TERN_GPU_BATCH_FIRST` (2) /
-`TERN_GPU_BATCH_CHUNK` (8): ops in a batch's first / later command buffers.
+exit (`=2`: per gpu kernel and grid; `=3`: per gpu kernel, grid and the source lines of the three innermost tern
+call sites, e.g. `immh[100x64x1]@1094<1244<1304`); `TERN_GPU_BATCH_WHY=1` prints each batch wait with its tern call
+site, the ops queued and the MB of results; `TERN_GPU_BATCH_MB` (1024) caps the results queued before a batch waits;
+`TERN_GPU_BATCH_FIRST` (2) / `TERN_GPU_BATCH_CHUNK` (8): ops in a batch's first / later command buffers.
 
 `TERN_GPU_KERNELS=metal` uses the hand-written Metal kernels (tern/metal/*.metal) instead of the same
 kernels written in tern (tern/gpu/*.tern; below, "Kernels written in tern"), `TERN_GPU_KERNELS=tern` the
@@ -508,6 +510,61 @@ opt-in until it is.
   separate kernels sharing gpu fns today), vector loads (`short2`, `uint4`: the tiles are copied element
   by element; the Metal compiler merges most of them), and struct / array-valued scalar parameters
   (tmm's `bshape[4]` are 4 scalars).
+
+## Profiling the hybrid trainer
+
+The integer hybrid (examples/hybrid_int_train.tern, docs/integer_hybrid.md) runs a step as gpu kernels in one batch.
+Profile of one fine-tuning step of the d768 model (V 32768, 12 layers, 8 heads of 96, F 80, codeq 45; 4 × 1024 tokens;
+`runs/mix-d768-l12-v3-decay100m/step_268556` on data/sft-mix; M4 Pro, idle GPU; `TERN_GPU_BATCH_PROF=3`, 5 steps,
+GPU ms per step, before the changes below; the per-kernel times add up to the batch's GPU busy time, 986 ms):
+
+| phase | ms | % |
+|---|---:|---:|
+| cube C: forward GEMM (xy16 C^T, K = F^2 = 6400) / dX GEMM / dW GEMM | 79 / 77 / 77 | 24 |
+| attention backward: dQ / dK / dV (`attn_r`, int64 sums on the ALUs) | 76 / 67 / 69 | 21 |
+| attention backward: dP (`attn_s`), softmax backward (`dsoft`) | 29 + 15 | 4.5 |
+| attention forward: P v (`attn_v`) / scores (`attn_s`) / softmax / RoPE + K, V quant (`rope_tern`) | 59 / 25 / 17 / 16 | 12 |
+| head: forward GEMM / dX / dW (V 32768) + cross-entropy | 33 / 33 / 32 + 9 | 11 |
+| qkv GEMMs fwd / dX / dW | 29 / 28 / 28 | 8.6 |
+| o, xy GEMMs (all) | 39 | 3.9 |
+| error quantizers (dX `qrow`; dW `ucol*` / `uquant`) and the dW rescale (`dw_conv`) | 18 + 21 + 23 | 6.3 |
+| the rule (srm): `rule16` / `rule32` updates; sums of squares, clip, normalizers | 34 + 2.5 | 3.7 |
+| RMSNorm forward / backward | 5 / 20 | 2.5 |
+| codes, pair code, l2 backward, RoPE backward, embedding, attn output quant | 21 | 2.1 |
+
+Host side: 838 kernel launches per step, encoded in ~4 ms (overlapped); the CPU's work between steps (data, schedule,
+logging) < 1 ms. The GPU was busy ~97% of the step: the rest were the batch's waits. The GEMMs (immh, 8 × 8 matrix
+units) run at ~3.1 T multiply-adds/s, ~75% of the M4 Pro's half-precision peak; the attention kernels at ~0.3 T/s.
+
+**What changed** (all bit-identical; checkpoints after 40 steps byte for byte equal to main's, full fine-tuning and
+`freeze=1`; tests/test_hybrid_int.py):
+- One batch per step. The default cap (1 GB of queued results) split a step into ~45 batches, each wait draining the
+  GPU; and `load_u16` (the next batch's tokens, read while the GPU runs the step) waited for the batch, so the data
+  reading ran with the GPU idle (for `freeze=1` also `fill_img`'s image rows). Now `load_u16` / `u16_len` don't wait (a
+  file into a fresh result: no memory a kernel uses) and the trainer sets `TERN_GPU_BATCH_MB` high (its buffers are
+  allocated once; peak RSS unchanged); the first step's `rule_push` moved before the weights' half copies (its tensor
+  writes waited for them).
+- `attn_r`: a slice of 32 keys whose sums can't leave int32 (32 max |A| max |B| < 2^31) is summed in int32 and added to
+  the int64 sums once; dQ reads k^ = s t as QKV holds it instead of scaling dS' by s per element (the same integer
+  sum, and dS' fits the int32 slices): dQ 6.3 → 5.3 ms, dK 5.6 → 4.9 ms per layer.
+- `rope_tern_sg`: RoPE and the K / V levels with one simdgroup per head vector (was one thread): 1.3 → 0.8 ms per layer.
+
+Speed (same command, `stop=40`, back to back, idle GPU): full fine-tuning 4084 → 4246 tokens/s (+4.0%), `freeze=1`
+(data/vlm/stage1) 5285 → 5854 tokens/s (+10.8%).
+
+**Remaining opportunities** (estimates):
+- The attention products on the matrix units: the ALU int64 sums of `attn_r` (~190 ms) and the piecewise `attn_v`
+  (~59 ms) run at a tenth of the GEMMs' rate. Experiments: a 96-column tile (A loaded once) and widening products
+  (mulhi) gave nothing; removing the inner loop leaves 2-3 ms of the 5-6 (loads, the int64 dS' and P reads). An
+  exact matrix-unit version needs pieces on both operands for dK / dV (q, dO are wide): 4-6 passes; with a
+  flash-style fused kernel (dP, dS and the three products per tile, no T × T arrays) perhaps 2x on the 37% the
+  attention takes: ~15-20% of the step.
+- The GEMMs are near the hardware (~75% of peak): a better tiling (128 × 64 tiles, double-buffered loads) ~10% of
+  their 45%: ~4%.
+- The rule: `rule16` one threadgroup per row, 34 ms: fusing `rowsq` / the dW rescale into it, ~2%.
+- `softmax` / `dsoft` (iexp and an exact division per element): ~3% together; fusing them into `attn_s` saves the
+  T × T writes and reads.
+- Between steps the GPU now idles < 1%; queuing step s + 1 before step s's wait would save that.
 
 ## Dispatch overhead and batching
 

@@ -1,16 +1,12 @@
 """triadic/train_memory.py: the chunkwise delta rule (chunked_delta) equals the per-token recurrence of the
 triadic and the matrix delta memory, outputs and gradients, with float and ternary codes."""
 
-import sys
-from pathlib import Path
-
 import numpy as np
 import pytest
 
 mx = pytest.importorskip("mlx.core")
 nn = pytest.importorskip("mlx.nn")
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import triadic.train_memory as T  # noqa: E402
 from phase0.model import ModelConfig  # noqa: E402
 

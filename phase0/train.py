@@ -13,7 +13,6 @@ import json
 import math
 import time
 from functools import partial
-from pathlib import Path
 
 import mlx.core as mx
 import mlx.nn as nn
@@ -21,8 +20,10 @@ import mlx.optimizers as mlx_optim
 import numpy as np
 from mlx.utils import tree_flatten
 
+from ternary import paths
+from ternary.corpus import CORPUS, CORPUS_HELP, TokenStream, set_corpus, vocab_size
+
 from . import optim
-from .data import TokenStream, CORPUS, CORPUS_HELP, set_corpus, vocab_size
 from .model import PRESETS, ModelConfig, Transformer, loss_fn
 
 RUNS = {
@@ -36,7 +37,7 @@ RUNS = {
                                schedule="cosine", gamma=1e-2, tau=0.05, beta=0.99, flip="det", reset="zero",
                                acc_frac=-1),  # acc_frac -1: float32 accumulators; 0..5: quantized (optim.LatentFree)
 }
-RUNS_DIR = Path(__file__).resolve().parent.parent / "runs"
+RUNS_DIR = paths.RUNS  # (RUNS here is the table of run configurations above)
 
 
 def make_optimizer(spec, total, warmup, model):

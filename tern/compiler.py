@@ -2134,6 +2134,17 @@ def mov_imm(reg, value):
     return out
 
 
+def sub_imm(dst, src, n):
+    """`sub dst, src, #n` for 0 <= n < 2**24: an add/sub immediate has 12 bits, so a larger n (a big
+    stack frame, a far slot) is `#hi, lsl #12` then `#lo`."""
+    if n < 4096:
+        return [f"sub {dst}, {src}, #{n}"]
+    out = [f"sub {dst}, {src}, #{n // 4096}, lsl #12"]
+    if n % 4096:
+        out.append(f"sub {dst}, {dst}, #{n % 4096}")
+    return out
+
+
 def peephole(lines):
     """Local clean-ups of adjacent instructions (no label between them):
     `mov x0, xN; ldr x0, [x0, #k]` -> `ldr x0, [xN, #k]`; `mov xA, x0; mov x0, xA` -> the first;
@@ -2620,7 +2631,7 @@ class CodeGen(DataGen, TTY.TensorGen):
         if kind == "global":
             self.emit(f"adrp x9, {loc}@PAGE", f"add x9, x9, {loc}@PAGEOFF")
         else:
-            self.emit(f"sub x9, x29, #{loc}")
+            self.emit(*sub_imm("x9", "x29", loc))
 
     def box_ptr(self, where, reg):
         """Load the address of a boxed / captured variable's cell into reg."""
@@ -2837,7 +2848,7 @@ class CodeGen(DataGen, TTY.TensorGen):
             if where[0] == "reg":
                 self.emit(f"mov {where[1]}, {src}")
             else:
-                self.emit(f"sub x9, x29, #{where[1]}", f"str {src}, [x9]")
+                self.emit(*sub_imm("x9", "x29", where[1]), f"str {src}, [x9]")
         self.env_where = self.resolve("%env") if closure else None
         for i, p in enumerate(params):  # captured parameters move into heap boxes
             if node is not None and (id(node), i) in self.ck.boxed:
@@ -2873,7 +2884,7 @@ class CodeGen(DataGen, TTY.TensorGen):
             self.pos = node.pos
             self.loc()
             self.pos = None
-        self.emit("stp x29, x30, [sp, #-16]!", "mov x29, sp", f"sub sp, sp, #{frame}")
+        self.emit("stp x29, x30, [sp, #-16]!", "mov x29, sp", *sub_imm("sp", "sp", frame))
         for k in pairs:
             self.emit(f"stp x{19 + 2 * k}, x{20 + 2 * k}, [x29, #-{16 * (k + 1)}]")
         if uses_max:

@@ -60,6 +60,12 @@ static const tern_pos_t *pos_of(const void *pc) {
     return NULL;
 }
 
+// the tern source line of a call site's return address, -1 if pc is none (TERN_GPU_BATCH_PROF=3)
+int rt_pos_line(const void *pc) {
+    const tern_pos_t *p = pos_of(pc);
+    return p ? p->line : -1;
+}
+
 static const tern_pos_t *error_pos(void **fp) {
     for (int depth = 0; fp && depth < 100000; depth++) {
         const tern_pos_t *p = pos_of(fp[1]);

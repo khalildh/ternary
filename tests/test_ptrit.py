@@ -7,7 +7,6 @@ values, `@` on the kernels, every thread count and device; and the integer trit 
 
 import os
 import subprocess
-from pathlib import Path
 
 import pytest
 
@@ -15,7 +14,7 @@ from tern import target
 from tern.compiler import build
 from test_tensors import compiled, interpret, native
 
-ROOT = Path(__file__).resolve().parent.parent
+from ternary.paths import ROOT
 
 SHAPES = [(1, 1), (1, 5), (3, 1), (5, 7), (64, 3), (65, 4), (63, 66), (67, 130), (130, 67), (2, 200)]
 

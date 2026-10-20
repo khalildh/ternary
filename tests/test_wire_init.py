@@ -6,13 +6,12 @@ experiment prints its summary table."""
 import os
 import subprocess
 import sys
-from pathlib import Path
 
 import pytest
 
 from tern import target
+from ternary.paths import ROOT
 
-ROOT = Path(__file__).resolve().parent.parent
 WIRE = ROOT / "examples" / "wire"
 ENV = {**os.environ, "TERN_PATH": str(ROOT / "examples")}   # init.tern imports examples/trit_update.tern
 native = pytest.mark.skipif(

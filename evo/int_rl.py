@@ -49,6 +49,7 @@ import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
+from ternary.paths import RUNS  # noqa: E402
 from evo.int_es import rand32, steps  # noqa: E402  (tern's rand32; +-1 steps with probability a / 2^32)
 from tern.intref import iexp  # noqa: E402  (tern's iexp: Q16 <= 0 -> Q30)
 
@@ -267,7 +268,7 @@ def main():
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--eval-every", type=int, default=25)
     ap.add_argument("--tag", default="")
-    ap.add_argument("--out", default=os.path.join(ROOT, "runs", "evo", "int_rl_ref"))
+    ap.add_argument("--out", default=os.path.join(RUNS, "evo", "int_rl_ref"))
     args = ap.parse_args()
     rl = IntRL(H=args.hidden, P=args.pop, A=args.a, U=args.units, method=args.method, L=args.lam, G0=args.g0,
                TAU=args.tau, T=args.steps, power=args.power, gens=args.gens, seed=args.seed)
@@ -290,9 +291,9 @@ def main():
     curve.append(dict(t=round(time.time() - t0, 1), gen=rl.g, env_steps=rl.env_steps, ret=final))
     res = dict(method="int-" + args.method, seed=args.seed, final=final, gens=rl.g, env_steps=rl.env_steps,
                seconds=round(time.time() - t0, 1), curve=curve, settings=vars(args))
-    os.makedirs(os.path.join(ROOT, "runs", "evo"), exist_ok=True)
+    os.makedirs(os.path.join(RUNS, "evo"), exist_ok=True)
     name = f"intrl_{args.method}{args.tag}_s{args.seed}.json"
-    with open(os.path.join(ROOT, "runs", "evo", name), "w") as f:
+    with open(os.path.join(RUNS, "evo", name), "w") as f:
         json.dump(res, f)
     print(f"FINAL int-rl {args.method}{args.tag} return={final:.2f} env_steps={rl.env_steps:.3g} -> {name}")
 

@@ -8,7 +8,6 @@ import json
 import math
 import subprocess
 import sys
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -19,7 +18,8 @@ from tern import intref_hybrid_decode as HD
 from tern.compiler import build
 from test_modelbench import bigram_logp, records, text_setup
 
-ROOT = Path(__file__).resolve().parent.parent
+from ternary.paths import ROOT
+
 EX = ROOT / "examples"
 PROG = EX / "modelbench_hybrid.tern"
 on_metal = target.METAL

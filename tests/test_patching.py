@@ -1,4 +1,4 @@
-"""Causal interventions (chat/patching.py, docs/chat.md Inspector): the hookable forward with no edits is the integer
+"""Causal interventions (lens/patching.py, docs/chat.md Inspector): the hookable forward with no edits is the integer
 reference bit for bit (the integer transformer and the integer hybrid, one row or a batch, started mid-way from a
 recorded residual); patching identities (everything clean = clean, the last residual at the last position = the clean
 prediction); ablating nothing is the identity; the endpoints."""
@@ -10,9 +10,9 @@ import urllib.error
 import numpy as np
 import pytest
 
-from chat import patching as P
+from lens import patching as P
 from chat.engine import HybridRefBackend, RefBackend
-from chat.prompts import BOS
+from ternary.tokens import BOS
 from chat.server import Chat, serve
 from test_chat import post, tiny_tokenizer
 from test_hybrid_decode import ckpt  # noqa: F401 - the hybrid checkpoints (a fixture)

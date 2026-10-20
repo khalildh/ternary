@@ -1,0 +1,4 @@
+gpu kernel k(x: buf[int32], n: uint32) group 32 {
+    x[global_id()] = int32(n)
+}
+launch(k, 1, zeros("int64", [4]), 4)

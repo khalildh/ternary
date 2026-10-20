@@ -227,3 +227,151 @@ done; done
 
 Then, if `byte` / `tritin` close the gap, repeat at `--cfg '{"D":512,"L":8,"H":8,"d":256,"de":128}'`
 to look for the crossover; `trit` / `trit2` are not worth more compute.
+
+## RePR: PMI-factorizing patch representations (`bytelevel/repr.py`)
+
+Can a patch representation trained the way RePR trains image tokenizers (Baade et al., *Generative
+Representation Learning for Scalable Latent Tokenization*, arXiv:2610.20533) help the byte-patch models, as a
+target for the global model or as their tokenizer? **No, at this scale.** As a regression target it is
+at best neutral (no better than an untrained encoder's latent), and as the tokenizer it is much worse
+than a random encoder's code, in floats and in trits, because it drops patch identity.
+Code: `bytelevel/repr.py`; numbers: `bytelevel/repr_results.json`; test: `tests/test_bytelevel_repr.py`.
+
+**The method, adapted.** RePR trains R so that `<R(a), R(b, p) - R(b)> = PMI(a; p | b)` for two masked views
+a, b of a datum and a target patch p, with the PMI read off a generative model trained alongside (stop-gradient;
+the paper's Algorithm 1 and eq. 15). For images the PMI needs a diffusion ELBO; for text it is exact, a difference
+of two cross-entropies. Here:
+
+- **Teacher M:** `exp.py`'s byte model with its global input patches randomly masked (per sequence, a
+  visible fraction ~ U[0, 0.5] for view A and U[0, 0.25] for B, then per patch Bernoulli; the paper uses MAR's
+  random ratios with 75% / 93.75% minimum masking, text keeps more context). The local model sees only the bytes
+  of its own patch, so `log p(patch k | visible patches < k)` comes from the masked global input alone. Trained
+  on full, A u B and B views.
+- **R:** a causal ternary transformer over masked patch views (no positions, the paper's spatial equivariance)
+  with a slot head `out(c_k, q_k)`: `c_k` summarizes the visible patches < k, `q_k` is patch k's content or a
+  mask query. Per slot k: `<out(c^A_k, mask), out(c^B_k, p_k) - out(c^B_k, mask)>` regresses
+  `log p(p_k | A u B) - log p(p_k | B)`. The paper's timestep weighting has no counterpart (the PMI is exact);
+  its bootstrapping is the per-patch increment itself.
+- **Students** (`exp.py`'s byte / tritlin model, small config, 8 M bytes):
+  - *target*: the global state of slot k (it has read patches < k) also regresses a latent of patch k, before
+    the local model decodes its bytes (Latent Forcing's order: latent first). Latents: R's `out(c^full_k, p_k)`
+    (`repr`), R's context-free code of patch k (`reprfree`), the same from the untrained R (`rand`, `randfree`),
+    or the teacher's own global state after reading patch k (`distill`). Targets standardized per dimension.
+  - *input*: the global model reads patch k-1 as R's frozen context-free code (64 floats, or 64 trits:
+    sign beyond the per-dimension median |value|) instead of its learned byte embeddings.
+
+**Setup.** HuggingFace and GitHub raw were blocked, so the corpus is `local_corpus.py`'s repo + `/usr/share/doc`
+text (10.8 MB, 95/5 split), as in the first run above. Small config (D 128, L 4, d 64, de 32, P 4, ctx 256,
+8 KB batches); R: Dr 128, 3 layers, 64-dim output. One teacher, 16 M bytes (1953 steps, ~32 min on 4 cores):
+teacher val 1.97 bpb with full context; **R explains 65% of the variance of the PMI targets on held-out text**
+(R² 0.654; the untrained R: -0.28), mean PMI 1.27 nats per patch. The loss weight was chosen on seed 9, then
+3 seeds (0-2) per row, each with the weight that hurt least there (controls at the same weight). Linux
+container, JAX 0.10.2 CPU, ~4-5 min per student run with 4 in parallel.
+
+### Results: val bits per byte, 8 M training bytes (mean ± sd over seeds 0-2)
+
+| student | latent / input | weight | val bpb |
+|---|---|---|---|
+| byte | none | | **2.324 ± 0.017** |
+| byte | target `repr` (R, in context) | 0.03 | 2.335 ± 0.008 |
+| byte | target `rand` (untrained R, in context) | 0.03 | 2.324 ± 0.012 |
+| byte | target `distill` (teacher's state) | 0.03 | 2.330 ± 0.023 |
+| byte | target `reprfree` (R, patch alone) | 0.1 | 2.328 ± 0.011 |
+| byte | target `randfree` (untrained R, patch alone) | 0.1 | 2.324 ± 0.017 |
+| byte | input: R's code, floats | | 2.900 ± 0.008 |
+| byte | input: untrained R's code, floats | | 2.391 ± 0.008 |
+| tritlin | none (the fixed 6-trit byte code) | | **2.568 ± 0.015** |
+| tritlin | target `repr` | 0.03 | 2.558 ± 0.014 |
+| tritlin | input: R's code, trits | | 3.007 ± 0.027 |
+| tritlin | input: untrained R's code, trits | | 2.689 ± 0.004 |
+
+Weight selection, seed 9 (byte student; none: 2.318):
+
+| target | 0.03 | 0.1 | 0.3 | 1 | 3 |
+|---|---|---|---|---|---|
+| `repr` | 2.327 | 2.357 | 2.428 | 2.539 | 2.717 |
+| `reprfree` | | 2.330 | 2.390 | 2.452 | |
+
+What R's context-free code keeps (`python -m bytelevel.repr probe`; 10k val patches, 4551 distinct; a
+ridge probe from the code to each of the patch's 4 bytes, trained on 40k train patches):
+
+| code | byte accuracy (4 positions) | distinct codes |
+|---|---|---|
+| byte one-hot (1024 dims) | 0.997-1.000 | 4551 |
+| R, 64 floats | 0.34-0.37 | 4551 |
+| untrained R, 64 floats | 0.29-0.38 | 4551 |
+| R, 64 trits | 0.18-0.26 | **2615** |
+| untrained R, 64 trits | 0.51-0.54 | 4551 |
+
+### What it says
+
+- **As a target, nothing.** Every latent costs more the more weight it gets; at the weight that hurts least
+  all are within a seed's spread of no target, and the RePR latent is no better than an untrained encoder's
+  (2.335 vs 2.324) or than distilling the teacher (2.330). On the tritlin student the -0.010 is inside the seed
+  spread too. The in-context latent is nearly predictable from the context the student already reads (val
+  error 0.03 of its variance at weight 1), so it mostly asks the global model to re-derive R's context summary.
+- **As a tokenizer, much worse than random.** R's code makes the global model's input lossy in the way the paper
+  argues representations should be: a PMI factorization keeps what predicts other patches and drops the rest.
+  Its float code is still injective but no more linearly decodable than a random encoder's, and its trit code
+  merges 43% of distinct patches (2615 codes for 4551), while the untrained R's trit code stays injective and
+  twice as decodable. The byte models need the patch exactly (the local model decodes from the global state), so
+  the RePR code costs 0.58 bpb over the learned table and 0.51 over the random code; in trits 0.44 over the
+  fixed balanced-ternary code and 0.32 over the random trits. The fixed 6-trit code stays the best table-free
+  input.
+- **The mismatch is the setting, not the PMI fit.** R fits its targets (R² 0.65). The paper's gains are on
+  diffusability: a generator first *generates* the RePR latent and then the pixels, and the latent makes that
+  first stage easier; nothing in an autoregressive byte model plays that role, since its global state is
+  already a learned latent of the next patch, trained end to end on the exact likelihood.
+
+### Round 2: iterative feature prediction (`teacher --prev`)
+
+The paper's largest gain comes from a second round (its section 5.4, Table 1e: FID-10K 30.7 -> 24.7 -> 23.8 over
+three rounds): the prediction model predicts the previous round's features instead of the data, and a fresh R
+factorizes that PMI. Here M (same masked global model) predicts round-1 R's in-context latent of each patch
+(64 dims, standardized to sd 0.5 as the paper's latent normalization) through a **Gaussian head with a learned
+per-dimension variance**, so the PMI is a difference of two variance-weighted squared errors, the form of the
+paper's eq. 8; the paper uses a diffusion head, so this is the cheap approximation, not its method. Same views,
+16 M bytes (12 min). R fits less well than in round 1: **R² 0.52** (untrained -0.20). Students at the round-1
+weights, seeds 0-2 (seed 9, none 2.318: `repr` 2.349 at 0.03, 2.410 at 0.1; `reprfree` 2.376 at 0.1, 2.412
+at 0.3):
+
+| student | latent / input | weight | round 1 | **round 2** |
+|---|---|---|---|---|
+| byte | none | | 2.324 ± 0.017 | |
+| byte | target `repr` | 0.03 | 2.335 ± 0.008 | 2.349 ± 0.021 |
+| byte | target `reprfree` | 0.1 | 2.328 ± 0.011 | 2.362 ± 0.022 |
+| byte | input: R's code, floats | | 2.900 ± 0.008 | 3.013 ± 0.002 |
+| tritlin | none | | 2.568 ± 0.015 | |
+| tritlin | target `repr` | 0.03 | 2.558 ± 0.014 | 2.583 ± 0.023 |
+| tritlin | input: R's code, trits | | 3.007 ± 0.027 | 3.366 ± 0.005 |
+
+Round 2's code keeps about as much of a patch in floats (ridge byte accuracy 0.34-0.40, still injective), but its
+trit code collapses: **260 distinct codes for 4551 distinct patches** (round 1: 2615). So iterating moves the
+code further from the patch, as feature prediction is meant to (it predicts round 1's abstraction of each
+patch, not its bytes), and that is the wrong direction for a byte model's tokenizer; as a target it is now
+mildly harmful, not neutral. One reservation about the approximation: with a learned variance the Gaussian
+density sharpens as M trains (feature nll 37.5 -> 1.85 nats per patch over the run) and the PMI targets grow
+with it (mean 5.0 -> 15.2 nats per patch, variance 129 -> 1173), so their scale is set by the most predictable
+dimensions; a diffusion head, or a fixed variance, would weight the dimensions differently.
+
+### Caveats
+
+- One teacher, one masking schedule (mine, not the paper's), one R size; small models (1 M params), 8 M bytes,
+  a repetitive technical corpus. The teacher saw 2x the student's bytes, each through 3 views plus R (several
+  times a student's compute), not counted against the students.
+- Iterative feature prediction only to round 2, with a Gaussian head (above). The paper's loss weight (0.005)
+  is moot here (R and M share no parameters; its grad clip 0.2 is used); a joint (unfrozen) tokenizer was not
+  tried.
+
+### Reproduce
+
+```sh
+W='--with jax[cpu] --with optax --with tokenizers'
+uv run $W python -m bytelevel.local_corpus corpus.txt
+uv run $W python -m bytelevel.repr teacher --data corpus.txt --out teacher.pkl --bytes 16e6
+uv run $W python -m bytelevel.repr student --data corpus.txt --out s.json --seed 0          # baseline
+uv run $W python -m bytelevel.repr student --data corpus.txt --out s.json --teacher teacher.pkl --target repr --lam 0.03
+uv run $W python -m bytelevel.repr student --data corpus.txt --out s.json --teacher teacher.pkl --variant tritlin --input reprtrit
+uv run $W python -m bytelevel.repr probe --data corpus.txt --out /dev/null --teacher teacher.pkl
+uv run $W python -m bytelevel.repr teacher --prev teacher.pkl --data corpus.txt --out teacher2.pkl --bytes 16e6  # round 2
+```

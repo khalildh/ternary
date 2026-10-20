@@ -26,12 +26,12 @@ import numpy as np
 
 from tern import intref_hybrid as H
 from tern import intref_hybrid_decode as HD
+from ternary.paths import ROOT
 
 I64 = np.int64
 EPS = 1e-5
 
 
-ROOT = Path(__file__).resolve().parent.parent
 # the file each loaded array came from (id -> (array, path)): write_params links unchanged arrays instead of writing them
 _SRC = {}
 

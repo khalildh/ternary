@@ -1,0 +1,57 @@
+# Paths spelled as Python's pathlib spells them (str(Path(p))), and Path.resolve(): absolute, with symbolic links
+# followed (the C library's realpath, for the part of the path that exists, as Python's non-strict resolve does).
+# Shared by the front end (front.tern: module identity and names) and the code generator (gen.tern: `.file`).
+
+extern fn realpath(path: str, resolved: ptr) -> ptr
+
+fn norm(p: str) -> str {
+    let parts: list[str] = []
+    for c in split(p, "/") {
+        if c != "" && c != "." { push(parts, c) }
+    }
+    let s = join(parts, "/")
+    if len(p) > 0 && p[0] == 47 { return "/" + s }
+    if s == "" { return "." }
+    return s
+}
+
+fn parent(p: str) -> str {
+    let q = norm(p)
+    let i = len(q) - 1
+    while i >= 0 && q[i] != 47 { i = i - 1 }
+    if i < 0 { return "." }
+    if i == 0 { return "/" }
+    return q[0..i]
+}
+
+fn join_path(a: str, b: str) -> str {
+    if len(b) > 0 && b[0] == 47 { return norm(b) }
+    return norm(a + "/" + b)
+}
+
+fn _real(p: str) -> Option[str] {
+    let r = realpath(p, ptr_null())   # (malloc'd; not freed: a few per module)
+    if ptr_is_null(r) { return None }
+    return Some(ptr_str(r))
+}
+
+# Path(p).resolve(), relative paths taken from cwd
+fn resolve(p: str, cwd: str) -> str {
+    let full = p
+    if len(p) == 0 || p[0] != 47 { full = cwd + "/" + p }
+    match _real(full) {
+        Some(r) => { return r }
+        None => ()
+    }
+    # a path that doesn't exist (all of it): component by component, links followed while they exist
+    let res = "/"
+    for c in split(full, "/") {
+        if c == ".." {
+            res = parent(res)
+        } else if c != "" && c != "." {
+            let cand = join_path(res, c)
+            res = unwrap_or(_real(cand), cand)
+        }
+    }
+    return res
+}

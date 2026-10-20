@@ -7,8 +7,19 @@ stage 1: tc0 compiles tern/tc itself: its assembly must equal compiler.py's (`-S
          C runtime into tc1. On x86-64 Linux, tc emits x86-64 (`--x86`, tern/tc/x86.tern); on ARM64 the
          Apple dialect, which is rewritten for ELF on Linux (target.to_elf).
 stage 2: tc1 compiles tern/tc again: its output must equal stage 1's (the fixed point).
+stage 3: tc1 compiles tern/tc from its source, with its own front end (tern/tc/front.tern: parsing, linking and
+         the static checks in tern; no AST dump): the same output again.
 
-Python is used for the AST dump (the parser), building the C runtime and the stage-0 compile only.
+--tasm (macOS): the stages are assembled by tern's assembler (`--asm`, tern/tc/asm.tern) instead of clang: tc0
+assembles stage 1 (the object must equal clang's for the same text) and tc1 is linked from that object; tc1 then
+assembles stage 2, which must give the same object again. clang still links.
+
+--tlink (macOS): the stages are linked by tern's linker (`--link`, tern/tc/link.tern) instead of clang: tc0 links tc1
+(from tc0's object with --tasm, else clang's), and tc1 links tc1 again from stage 2's object: the same executable
+byte for byte (the linker's fixed point). Every executable it writes must pass `codesign -v`.
+
+Python is used for the AST dump of stages 1-2, building the C runtime and the stage-0 compile only; stage 3 uses
+none of it.
 """
 
 import argparse
@@ -34,7 +45,13 @@ def run(cmd, out):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", default=str(ROOT / "build" / "bootstrap"))
+    ap.add_argument("--tasm", action="store_true", help="assemble with tern's assembler (macOS)")
+    ap.add_argument("--tlink", action="store_true", help="link with tern's linker (macOS)")
     args = ap.parse_args()
+    if args.tasm and target.LINUX:
+        sys.exit("--tasm: the assembler writes Mach-O objects (macOS only)")
+    if args.tlink and target.LINUX:
+        sys.exit("--tlink: the linker writes Mach-O executables (macOS only)")
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     main_tern = ROOT / "tern" / "tc" / "main.tern"
@@ -61,14 +78,69 @@ def main():
     linked = out / "stage1.native.s"
     linked.write_text(native_asm(s1.read_text()))
     objs = [str(compiler.runtime_object(r)) for r in compiler.RUNTIMES]
-    subprocess.run(target.cc(*compiler.CFLAGS, "-o", str(out / "tc1"), str(linked), *objs,
-                             *(a for f in compiler.FRAMEWORKS for a in ("-framework", f)), *target.LINK_FLAGS),
-                   check=True)
+    if args.tasm:
+        comp_dir = os.path.realpath(out)  # the directory clang names in the line table (its cwd)
+        obj = out / "stage1.o"
+        t = time.time()
+        subprocess.run([str(out / "tc0"), "--asm", str(linked), str(obj), "--comp-dir", comp_dir], check=True, cwd=out)
+        dt = time.time() - t
+        subprocess.run(target.cc("-c", "-o", str(out / "stage1.clang.o"), str(linked)), check=True, cwd=out)
+        if obj.read_bytes() != (out / "stage1.clang.o").read_bytes():
+            sys.exit(f"stage 1: tc0's object differs from clang's ({obj}; scripts/macho_cmp.py compares them)")
+        print(f"stage 1: tc0 assembled it in {dt:.2f} s: the same object as clang -c")
+        linked = obj
+    if args.tlink:
+        sdk = subprocess.run(["xcrun", "--show-sdk-path"], capture_output=True, text=True, check=True).stdout.strip()
+        libs = [*(a for f in compiler.FRAMEWORKS for a in ("-framework", f)), "-lSystem", "--sdk", sdk]
+
+        def tlink(tc, exe, obj):  # tc links exe from obj and the runtime; the time it took
+            t = time.time()
+            r = subprocess.run([str(tc), "--link", str(exe), str(obj), *objs, *libs], capture_output=True, text=True)
+            dt = time.time() - t
+            if r.returncode != 0:
+                sys.exit(f"{tc} --link {exe}: {(r.stdout + r.stderr).strip()}")
+            if subprocess.run(["codesign", "-v", str(exe)], capture_output=True).returncode != 0:
+                sys.exit(f"codesign -v rejects {exe}")
+            return dt
+
+        if not args.tasm:
+            linked = out / "stage1.o"
+            subprocess.run(target.cc("-c", "-o", str(linked), str(out / "stage1.native.s")), check=True, cwd=out)
+        dt = tlink(out / "tc0", out / "tc1", linked)
+        print(f"stage 1: tc0 linked tc1 in {dt:.2f} s (tern's linker; codesign -v accepts it)")
+    else:
+        subprocess.run(target.cc(*compiler.CFLAGS, "-o", str(out / "tc1"), str(linked), *objs,
+                                 *(a for f in compiler.FRAMEWORKS for a in ("-framework", f)), *target.LINK_FLAGS),
+                       check=True)
     s2 = out / "stage2.s"
     dt = run([str(out / "tc1"), *tc_args], s2)
     if s2.read_text() != s1.read_text():
         sys.exit(f"stage 2: tc1's output differs from tc0's ({s2})")
     print(f"stage 2: tc1 (tc compiled by itself) compiled tern/tc in {dt:.1f} s: the same output (fixed point)")
+    if args.tasm:
+        t = time.time()
+        subprocess.run([str(out / "tc1"), "--asm", str(s2), str(out / "stage2.o"), "--comp-dir", comp_dir], check=True,
+                       cwd=out)
+        dt = time.time() - t
+        if (out / "stage2.o").read_bytes() != obj.read_bytes():
+            sys.exit(f"stage 2: tc1's object differs from tc0's ({out / 'stage2.o'})")
+        print(f"stage 2: tc1 assembled it in {dt:.2f} s: the same object")
+    if args.tlink:
+        obj2 = out / "stage2.o"
+        if not args.tasm:
+            subprocess.run(target.cc("-c", "-o", str(obj2), str(s2)), check=True, cwd=out)
+        again = out / "tlink2" / "tc1"  # the same name: the signature's identifier is the file's name
+        again.parent.mkdir(exist_ok=True)
+        dt = tlink(out / "tc1", again, obj2)
+        if again.read_bytes() != (out / "tc1").read_bytes():
+            sys.exit(f"stage 2: tc1 linked itself into a different executable ({again}; scripts/tlink_check.py "
+                     f"compare names the parts)")
+        print(f"stage 2: tc1 linked itself in {dt:.2f} s: the same executable byte for byte")
+    s3 = out / "stage3.s"
+    dt = run([str(out / "tc1"), str(main_tern), str(ROOT), str(ROOT)] + (["--x86"] if target.X86 else []), s3)
+    if s3.read_text() != s1.read_text():
+        sys.exit(f"stage 3: tc1's output from source differs from its output from the AST dump ({s3})")
+    print(f"stage 3: tc1 compiled tern/tc from source (its own front end, no astdump) in {dt:.1f} s: the same output")
     print(f"the self-built compiler: {out / 'tc1'}")
 
 

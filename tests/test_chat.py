@@ -8,21 +8,20 @@ import subprocess
 import sys
 import threading
 import urllib.request
-from pathlib import Path
 
 import numpy as np
 import pytest
 
 from chat.engine import (ATTN_PROGRAM, ATTN_SOURCES, AttnBackend, RefBackend, TernBackend, TextStream, build_binary,
                          open_backend)
-from chat.prompts import BOS, CHAT_STOPS, Tokenizer, build_prompt, render
+from ternary.tokens import BOS, CHAT_STOPS, Tokenizer, build_prompt, render
 from chat.sampling import Params, Sampler
 from chat.server import Chat, params_of, serve
 from test_int_forward import random_float_model
 from test_train_int import native
 from tern import intref as R
+from ternary.paths import ROOT
 
-ROOT = Path(__file__).resolve().parent.parent
 PROMPT = [0, 5, 9, 3]
 SETTINGS = [
     Params(max_new=24, temp=0.0),                                                         # greedy
@@ -384,7 +383,7 @@ def test_chat_template_prompt_matches_sft_data():
     path = ROOT / "data" / "mix" / "tokenizer.json"
     if not path.exists():
         pytest.skip("no data/mix/tokenizer.json")
-    from chat.prompts import TEMPLATE_STOPS, render_template
+    from ternary.tokens import TEMPLATE_STOPS, render_template
     from phase0.sft_data import chat_mask
     tok = Tokenizer(path)
     assert tok.template
@@ -404,7 +403,7 @@ def test_chat_template_prompt_matches_sft_data():
 def test_inspect_int(model37):
     """The inspector's trace of the integer transformer is tern/intref.py's forward: the same logits (the logit lens
     of the last layer), attention rows that sum to 1 over the past; the architecture has every ternary matrix."""
-    from chat import inspector as I
+    from lens import inspector as I
     b = RefBackend(model37)
     ids = [0, 5, 9, 3, 7, 7, 1, 30]
     tr = I.trace(b, ids)

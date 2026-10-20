@@ -1,0 +1,6 @@
+
+let out = zeros("int32", [2 * 6 * 8])
+launch(grid3, [2, 3], out, 8, 6)
+print(sum(out))
+print(out[0], out[1], out[8], out[47], out[48], out[95])
+launch(grid3, [2, 3, 1], out, 8, 6)

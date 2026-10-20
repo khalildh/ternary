@@ -1166,13 +1166,13 @@ fn gcube_rows(X: Ctx, N, l, MC: Mat) {
 # the matrices' half copies from their int8 copies and the rule states' r2 (once: the rule keeps them)
 fn gpu_sync(X: Ctx, P: Params) {
     if X.G.sync[0] == 1 { return () }
+    rule_push(X, P)                                   # (first: its tensor writes would wait for queued kernels)
     for i in 0..len(P.mats) {
         let W = P.mats[i].W
         let r = shape(W)[0]
         let n = shape(W)[1]
         launch(K.w2h, [cdiv(n, 256), r], flat8(W), X.G.WH[i], X.G.WT[i], r, n, p64(n), p64(r))
     }
-    rule_push(X, P)
     X.G.sync[0] = 1
 }
 
@@ -1215,8 +1215,8 @@ fn gpu_run(X: Ctx, P: Params, tok: tensor[int64, 1], emb: logic, head: logic) {
     for l in 0..c.NL {
         launch(K.norm_fwd, cdiv(N * 32, 256), X.X[l], P.gains[gi(l, 0)].g, G.AH[3 * l], X.HA[l], D, c.D0, N, ld)
         glin(X, G.AH[3 * l], X.HA[l], mi(l, 0), P.mats[mi(l, 0)], X.RAW, none, [20, QKV_MAX, 0])
-        launch(K.rope_tern, cdiv(N * c.H, 64), X.RAW, X.QKV[l], X.rope.tab, X.rope.tab, G.SKV[l], G.KN[l], N, T, c.H, X.DH,
-               c.KVQ, G.SAT)
+        launch(K.rope_tern_sg, cdiv(N * c.H * 32, 256), X.RAW, X.QKV[l], X.rope.tab, X.rope.tab, G.SKV[l], G.KN[l], N, T,
+               c.H, X.DH, c.KVQ, G.SAT)
         let PRf = reshape(X.PR[l], [-1])
         launch(K.attn_s, [cdiv(T, 32), cdiv(T, 32), BH], X.QKV[l], G.KN[l], G.SKV[l], G.S, G.Z32, G.SAT, T, c.H, X.DH, 0,
                X.isq)

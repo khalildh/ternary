@@ -2,14 +2,15 @@
 RoPE plain / position interpolation (PI) / NTK-aware base / YaRN (by-parts + temperature on q)."""
 import math, sys, time, json
 import numpy as np
-sys.path.insert(0, "/Volumes/PRO-G40/Code/ternary")
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[2]))  # the repo (tern/, bilinear/)
 from bilinear.core import Model
 from tern import intref_hybrid as IH
 from tern import intref_train as RT
+from ternary.paths import DATA, RUNS
 I64 = np.int64
 CK = sys.argv[1]; T = int(sys.argv[2]); N = int(sys.argv[3]); MODES = sys.argv[4].split(",")
 m = Model.load(CK); c0 = m.cfg; DH = c0.D // c0.H; hd = DH // 2; L0 = 1024
-text = open("data/mix/text/gutenberg.valid.txt").read()
+text = open(DATA / "mix/text/gutenberg.valid.txt").read()
 ids = np.array(m.tok.encode(text), I64)
 rng = np.random.default_rng(0)
 wins = [ids[o:o + T + 1] for o in rng.integers(0, len(ids) - T - 1, N)]
@@ -90,4 +91,4 @@ for mode in MODES:
     nll /= N
     res[mode] = {f"{a}-{b}": round(float(nll[a:b].mean()), 4) for a, b in B}
     print(f"{mode:6s} " + "  ".join(f"{k}: {v:.3f}" for k, v in res[mode].items()) + f"   ({time.time()-t0:.0f}s)", flush=True)
-json.dump({"ckpt": CK, "T": T, "N": N, "res": res}, open(f"runs/ctxlen_T{T}.json", "w"), indent=1)
+json.dump({"ckpt": CK, "T": T, "N": N, "res": res}, open(RUNS / f"ctxlen_T{T}.json", "w"), indent=1)

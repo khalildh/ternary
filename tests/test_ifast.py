@@ -7,16 +7,12 @@ tern/intref.py iexp on its whole domain and on large negative inputs (tests/ifas
 import platform
 import shutil
 import subprocess
-import sys
-from pathlib import Path
 
 import numpy as np
 import pytest
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT))
-
-from tern import intref as R  # noqa: E402
+from tern import intref as R
+from ternary.paths import ROOT
 
 pytestmark = pytest.mark.skipif(platform.machine() != "arm64" or not shutil.which("clang"),
                                 reason="needs clang on arm64 (NEON)")
