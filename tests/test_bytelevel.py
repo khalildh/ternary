@@ -81,3 +81,41 @@ def test_tok_code_embedding(emb):
     loss, g = jax.value_and_grad(lambda q: exp.nll_fn(q, x, cfg))(p)
     assert abs(float(loss) / x[:, 1:].size - math.log(300)) < 1.0
     assert all(np.isfinite(np.asarray(a)).all() for a in jax.tree_util.tree_leaves(g))
+
+
+def test_ternlf_head_latent_free_update():
+    """ternlf: int8 trits plus a float scale; the latent-free rule keeps the trits in {-1, 0, 1}, moves them
+    where the gradient pressure is large, leaves them where it is zero, and `frac` quantizes the accumulator."""
+    import jax.numpy as jnp
+    import optax
+    cfg = dict(variant="tok", D=32, L=1, H=2, V=300, T=16, head="ternlf:8", lf=dict(exp.LF_DEFAULTS, frac=None))
+    p = exp.init(cfg, jax.random.PRNGKey(0))
+    assert p["ha"].dtype == jnp.int8 and p["hs"].shape == (1,) and set(np.unique(np.asarray(p["ha"]))) <= {-1, 0, 1}
+    x = np.random.default_rng(0).integers(0, 300, (2, 17)).astype(np.int32)
+    loss, g, gha = exp.lf_loss_and_grads(p, x, cfg)
+    assert abs(float(loss) / x[:, 1:].size - math.log(300)) < 1.0 and "ha" not in g and gha.shape == p["ha"].shape
+    assert np.isfinite(np.asarray(gha)).all() and np.abs(np.asarray(gha)).max() > 0
+    # a full step: AdamW on the floats, the rule on the trits (the scale moved, the trits stay trits)
+    opt = exp.make_opt(optax.constant_schedule(1e-3), p)
+    st = opt.init({k: v for k, v in p.items() if k != "ha"})
+    step = exp.make_step(cfg, opt)
+    p2, st, lf, l = step(p, st, exp.lf_init(p["ha"]), x, 1e-2, jax.random.PRNGKey(1))
+    assert p2["ha"].dtype == jnp.int8 and set(np.unique(np.asarray(p2["ha"]))) <= {-1, 0, 1}
+    assert float(p2["hs"][0]) != float(p["hs"][0]) and int(lf["t"]) == 1 and float(lf["g2"]) > 0
+    # a large pressure (gamma = 1: a = the normalized gradient) moves many trits, against the gradient's sign
+    t3, lf3 = exp.lf_update(p["ha"], exp.lf_init(p["ha"]), gha, 1.0)
+    t3, h0 = np.asarray(t3), np.asarray(p["ha"])
+    moved = t3 != h0
+    assert set(np.unique(t3)) <= {-1, 0, 1} and moved.sum() > 100
+    gs = np.sign(np.asarray(gha))
+    assert np.all((t3 - h0)[moved] == -gs[moved]) and np.all(np.asarray(lf3["a"])[moved] == 0)
+    a3 = np.asarray(lf3["a"])  # unmoved: pressure below tau, or a trit already at the clip the pressure pushes to
+    assert np.all(((np.abs(a3) <= 0.05 + 1e-6) | (h0 == -gs))[~moved])
+    # no gradient: nothing moves
+    t4, _ = exp.lf_update(p["ha"], exp.lf_init(p["ha"]), jnp.zeros_like(gha), 1.0)
+    assert np.array_equal(np.asarray(t4), h0)
+    # frac = 2: the accumulator lives on the grid tau / 2 / 4 within -4..4 levels
+    t5, lf5 = exp.lf_update(p["ha"], exp.lf_init(p["ha"]), gha, 1e-2, frac=2, key=jax.random.PRNGKey(2))
+    q = 0.05 / 2 / 4
+    lv = np.asarray(lf5["a"]) / q
+    assert np.allclose(lv, np.round(lv), atol=1e-4) and np.abs(lv).max() <= 16 and set(np.unique(np.asarray(t5))) <= {-1, 0, 1}
