@@ -1,6 +1,6 @@
 """GPU work brackets in runs/night.log (other jobs time the GPU): `with bracket("what"):` waits while the log's latest
-"cot start" or "selfhost check start" has no matching "done", writes "factedit start (what)", and "factedit done"
-on the way out, also on failure."""
+"cot start", "selfhost check start" or "longtrain start" has no matching "done", writes "factedit start (what)",
+and "factedit done" on the way out, also on failure."""
 
 import contextlib
 import re
@@ -9,7 +9,7 @@ from datetime import datetime
 from pathlib import Path
 
 LOG = Path(__file__).resolve().parent.parent / "runs" / "night.log"
-BLOCKERS = ("cot", "selfhost check")
+BLOCKERS = ("cot", "selfhost check", "longtrain")
 
 
 def _line(msg):
