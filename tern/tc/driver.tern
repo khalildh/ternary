@@ -56,7 +56,7 @@ fn wanted(argv: list[str]) -> logic {
     if -ends_with(a, ".tern") { return false }
     if len(argv) == 1 { return true }
     let b = argv[1]
-    return starts_with(b, "-") && b != "--linked" && b != "--x86" && b != "--types" && b != "--reader"
+    return starts_with(b, "-") && b != "--linked" && b != "--x86" && b != "--ptx" && b != "--types" && b != "--reader"
 }
 
 fn die(msg: str) -> int {
