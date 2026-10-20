@@ -357,7 +357,7 @@ float (V, 1) scales with real row = t·s: e = round(s·2³²)). Fine-tuning vlm3
     hybrid_int_train train runs/tritE-int/kd from=runs/tritE-int/vlm3_tritE_init etrit=1 \
         teacher=runs/vlm3-s2mix/step_13917 data=data/mix tokens=8192000      # drop teacher= for the plain loss
 
-Memory: the teacher's context and parameters add about 2.5 GB at d768, B 4, T 1024 (the trainer's footprint ~7.4 GB).
+Memory: the teacher's context and parameters add a few GB at d768, B 4, T 1024 (the trainer with a teacher: 7.4 GB).
 E's trit step runs on the CPU after the GPU batch (one fused pass over V·D), then E's half copies are remade.
 `tests/test_hybrid_trit_e.py`: reference == interpreter == compiled CPU == GPU bit for bit with `etrit=1` and with a
 teacher (losses, every parameter, E in {−1, 0, 1}, its accumulators and statistics), the default path unchanged, a
