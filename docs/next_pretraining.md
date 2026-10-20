@@ -44,6 +44,26 @@ remove the short-range cost. Both prerequisites are done: the trainer takes wind
 column sums run exactly in blocks of 1024) with recomputed attention (`attn=recompute`, no stored T² probabilities)
 and YaRN tables (`rope=yarn`); docs/integer_hybrid.md, docs/long_context.md.
 
+## Local / global attention
+
+Most layers attend only to the last W tokens (sliding window, e.g. W = 1024), every 3rd or 4th layer attends to the
+whole context (Mistral 7B: a 4k window in every layer; Gemma 2: local / global alternating; Gemma 3: 5 local per
+global, 1k window; Llama 4: local chunked layers with RoPE, global layers without positions; GPT-OSS: alternating).
+Most heads look at the last few dozen tokens, so full attention in every layer is mostly wasted at long context.
+
+- Cost model from the measured trainer speeds (docs/long_context.md: ~4000 / 1920 / 1130 tokens/s at 1024 / 4096 /
+  8192): time per token ~0.16 ms + 0.089 ms per 1000 tokens of window (attention ~82 % of the time at 8k). With 3
+  global + 9 local layers (W = 1024), estimated: training 8k ~1130 -> ~2400 tokens/s, 32k ~330 -> ~1040; decoding at
+  128k ~35 -> ~110 tokens/s; the K/V cache (~18 KB per token today: K and V at a byte per value, 12 layers) at 128k
+  ~2.4 -> ~0.6 GB. Training memory barely changes (with `attn=recompute` it is the per-token activations: 5.8 / 8.5
+  GB at 4k / 8k, ~25 GB at 32k, more than this 24 GB machine).
+- Length: local layers never see a distance above W, so they need no extrapolation; only the global layers need
+  YaRN (or no positional encoding there, as Llama 4).
+- Integers: a window is a mask on the keys; the exact attention and the integer softmax are unchanged.
+- Test before deciding (cheap, no training): on pile5 over 4k windows, the attention mass beyond 1024 tokens back per
+  layer and head; mask the layers that put almost none there and measure the loss. If small, a fine-tune may even
+  retrofit it; otherwise it goes into the next pretraining (and new layers added by grow/ could be local).
+
 ## A trit vocabulary table (embedding / tied head)
 
 A trit E (32768 x 768, the tied input embedding and output head; int8 rows today) would cut the export by ~20 MB and
