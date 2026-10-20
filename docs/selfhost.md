@@ -369,18 +369,20 @@ compares two objects part by part and names what differs):
 - **tc itself**: the assembly of `tern/tc` (stage 1, 5.1 MB, 310k lines) gives clang's object byte for byte.
   `scripts/bootstrap.py --tasm` assembles stage 1 with tc0 (compared with clang's object), links tc1 from it,
   and has tc1 assemble stage 2: the same object again, and tc1 reaches the fixed point.
-- **Programs**: of the 273 `tests/tc_corpus` and `examples/**` programs, 270 assemble to clang's object byte for
-  byte, 2 don't compile with compiler.py, and 1 (`examples/tensor_logic/slides.tern`) is rejected by both: its
-  frame (`sub sp, sp, #4432`) is beyond the 12-bit immediate, a compiler.py bug. Linked with the runtime, the
-  tc_corpus programs and test_tc's examples (37) run as clang's do (the same output, except for timings).
+- **Programs**: of the 273 `tests/tc_corpus` and `examples/**` programs, 270 assembled to clang's object byte for
+  byte, 2 don't compile with compiler.py, and 1 (`examples/tensor_logic/slides.tern`) was rejected by both: its
+  frame (`sub sp, sp, #4432`) was beyond the 12-bit immediate. Since the compilers split large frames
+  (`sub sp, sp, #1, lsl #12` then `sub sp, sp, #336`), it and `tc_corpus/big_frame.tern` assemble identically
+  too. Linked with the runtime, the tc_corpus programs and test_tc's examples (37) run as clang's do (the same
+  output, except for timings).
 - **Instruction forms**: 1000 rounds of random operands for every form (422 instructions a round, with data
   directives, relocations of every kind and a line table around them): all identical, instruction by
   instruction.
 - So there is no difference to explain: the files are equal byte for byte, not only part by part (no
   ordering where clang's choice is arbitrary is left to chance).
 
-`tests/test_tasm.py` (~6 s with `-n 4`, macOS only): three rounds of the forms, the directives, the relocations,
-19 rejected inputs, `tc_corpus/strings.tern` end to end (assembled, linked, run, compared with the interpreter),
+`tests/test_tasm.py` (~8 s with `-n 4`, macOS only): three rounds of the forms, the directives, the relocations,
+shifted (`lsl #12`) immediates, 19 rejected inputs, `tc_corpus/strings.tern` and `big_frame.tern` end to end (assembled, linked, run, compared with the interpreter),
 the assembler run in the interpreter (the same bytes), and tc compiling asm.tern to compiler.py's assembly.
 
 ### Speed
