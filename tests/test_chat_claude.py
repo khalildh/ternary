@@ -1,4 +1,4 @@
-"""Claude Code and the chat harness (docs/chat.md, "Claude Code"): the MCP server chat/mcp_server.py over stdio against a
+"""Claude Code and the chat harness (docs/chat.md, "Claude Code"): the MCP server lens/mcp_server.py over stdio against a
 live chat server on a tiny random model, and POST /api/claude (chat/claude.py) with a fake `claude` executable
 (tests/fake_claude.py) that records its argv; the Ask Claude panel in headless Chromium when Playwright is available."""
 
@@ -18,14 +18,14 @@ import numpy as np
 import pytest
 
 from chat import claude as C
-from chat import mcp_server as M
+from lens import mcp_server as M
 from chat.engine import RefBackend
 from chat.server import Chat, serve
 from test_chat import post, tiny_tokenizer
 from test_int_forward import random_float_model
 from tern import intref as R
+from ternary.paths import ROOT
 
-ROOT = Path(__file__).resolve().parent.parent
 FAKE = Path(__file__).resolve().parent / "fake_claude.py"
 CHROME = os.environ.get("TERN_CHROME", "/opt/pw-browsers/chromium-1194/chrome-linux/chrome")
 PLAYWRIGHT = os.environ.get("TERN_PLAYWRIGHT")         # a directory with node_modules/playwright (npm i playwright)
@@ -44,10 +44,10 @@ def served(tmp_path):
 
 
 class Stdio:
-    """An MCP client of `python -m chat.mcp_server` over stdio."""
+    """An MCP client of `python -m lens.mcp_server` over stdio."""
 
     def __init__(self, url):
-        self.p = subprocess.Popen([sys.executable, "-m", "chat.mcp_server", "--url", url], cwd=ROOT, text=True,
+        self.p = subprocess.Popen([sys.executable, "-m", "lens.mcp_server", "--url", url], cwd=ROOT, text=True,
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         self.n = 0
 
@@ -171,7 +171,7 @@ def test_mcp_hidden_tools_and_trimming(served):
 
 def test_mcp_json_registered():
     cfg = json.loads((ROOT / ".mcp.json").read_text())["mcpServers"]["ternary-inspector"]
-    assert cfg["command"] == "uv" and cfg["args"] == ["run", "python", "-m", "chat.mcp_server"]
+    assert cfg["command"] == "uv" and cfg["args"] == ["run", "python", "-m", "lens.mcp_server"]
 
 
 # ------------------------------------------------------------------ /api/claude
@@ -250,7 +250,7 @@ def test_claude_relay(fake, tmp_path):
     assert argv[argv.index("--permission-mode") + 1] == "dontAsk"
     assert argv[argv.index("--output-format") + 1] == "stream-json" and "--verbose" in argv
     cfg = json.loads(Path(argv[argv.index("--mcp-config") + 1]).read_text())["mcpServers"]["ternary-inspector"]
-    assert cfg["args"] == ["-m", "chat.mcp_server", "--url", base]
+    assert cfg["args"] == ["-m", "lens.mcp_server", "--url", base]
     assert "--resume" not in argv and not marker.exists()
     assert calls and all(not k.get("shell") for k in calls) and calls[0]["start_new_session"]
 

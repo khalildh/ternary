@@ -11,6 +11,7 @@
 import ast
 import types
 import par
+import gpuk
 from par import ParInfo, Resolver
 from types import Ty, TC, TV, TL, TA, find, show, new_tv, kind, comps, FnT, ListT, OptionT, ResultT, TupT, MapT
 from ast import kind as nk, sv, iv, kids, strs, strs2
@@ -315,7 +316,8 @@ let TTY_FNS = set_of(["assign", "bcast", "bitlen", "cast", "cast_sr", "clamp", "
     "tensor_of", "texp", "tfold", "tlog", "tmax", "tmean", "tmin", "to_floats", "to_ints", "to_trits", "topk", "tpad",
     "trange", "transpose", "tsin", "tsqrt", "tsum", "ttanh", "tzeros", "unfold", "where", "widen", "zeros",
     "zeros_like"])
-let OVERLOADS = set_of(["abs", "min", "max", "sign"])
+let OVERLOADS_L = ["abs", "min", "max", "sign"]
+let OVERLOADS = set_of(OVERLOADS_L)
 let CONC = set_of(["chan", "send", "recv", "try_recv", "recv_timeout", "close", "join"])
 let MAP_NAMES = ["map_new", "set_new", "map_of", "set_of", "map_set", "map_get", "map_get_or", "map_has",
     "map_remove", "map_keys", "map_values", "map_items", "set_add", "set_has", "set_remove", "set_items"]
@@ -592,9 +594,28 @@ fn attempt(c) {
     if types.is_tv(t) { return false }
     let pos = c.pos
     let tk = kind(t)
-    if k == "index" {
-        if tk == "tensor" { return unsupported("tensors", pos) }
+    if k == "gpuk_buf" {  # ex: the dtypes, then the message
+        let d = tdtype(t)
+        if d == "" | -has(c.ex[0..len(c.ex) - 1], d) { fail(c.ex[len(c.ex) - 1] + ", got " + show(t), pos) }
+        return true
+    }
+    if k == "gpuk_groups" {
         if tk == "list" {
+            unify(comps(t)[0], INT, pos)
+        } else if -types.is_ground(t, "int") {
+            fail("launch " + c.ex[0] + ": groups is an int or a list of 1 to 3 ints >= 0 (threadgroups per axis), got " + show(t), pos)
+        }
+        return true
+    }
+    if k == "index" {
+        if tk == "tensor" {  # rank 1: an element; else a view of one fewer dimension
+            let (d, r) = tinfo(t)
+            if r == 1 {
+                unify(c.ts[1], elem(d), pos)
+            } else {
+                unify(c.ts[1], TensorT(d, r - 1), pos)
+            }
+        } else if tk == "list" {
             unify(c.ts[1], comps(t)[0], pos)
         } else if tk == "ints" {
             unify(c.ts[1], INT, pos)
@@ -610,10 +631,8 @@ fn attempt(c) {
             fail("cannot index " + show(t), pos)
         }
     } else if k == "slice" {
-        if tk == "list" | tk == "ints" | tk == "floats" | tk == "tvec" | tk == "str" {
+        if tk == "list" | tk == "ints" | tk == "floats" | tk == "tvec" | tk == "str" | tk == "tensor" {
             unify(c.ts[1], t, pos)
-        } else if tk == "tensor" {
-            return unsupported("tensors", pos)
         } else {
             fail("cannot slice " + show(t), pos)
         }
@@ -656,7 +675,6 @@ fn attempt(c) {
                 unify(c.ts[1], comps(t)[0], pos)
             }
         } else {
-            if has(TENSOR_RECORDS, tk) { return unsupported("builtin records of tensors", pos) }
             let ft = NONE
             if types.head(t) == "" { ft = record_field_type(types.ground_name(t), name) }
             if types.is_none(ft) { fail(show(t) + " has no field " + quote(name), pos) }
@@ -751,15 +769,93 @@ fn log_type(t) {
     return t
 }
 
-# ------------------------------------------------------------------ tensors (tern/tensor_types.py): only
-# what decides the scalar meaning of an operator whose operand types are not known yet
+# ------------------------------------------------------------------ tensors (tern/tensor_types.py TensorChecker)
+# A tensor type is the ground type "tensor[<dtype>, <rank>]". Operations whose result depends on their
+# arguments' dtype / rank are deferred constraints of kind "tensor": ts = argument types + result, ex =
+# [rule, data] (data a name, an op, a dtype; "" for None), exi: an int datum (a rank; -1 for None).
 
-fn tensor_deferred(ts, rule, data, pos, what) {
+let CMPS = ["lt", "le", "gt", "ge", "eq", "ne"]
+let FMATH = ["texp", "tlog", "tsqrt", "ttanh", "sigmoid", "tsin", "tcos"]
+let BINOP_NAMES = ["+", "-", "*", "/", "&", "|", "min", "max", "floordiv"]
+let REDUCE_NAMES = ["tsum", "tmax", "tmin", "targmax"]
+let MAX_RANK = 6
+let WIDE = "int128"
+let TFLOATS = ["float32", "float64"]
+let TINTS = ["trit", "ptrit", "int8", "int16", "int32", "int64"]
+let NP_DTYPES = ["trit", "ptrit", "int8", "int16", "int32", "int64", "float32", "float64", "int128"]
+let DTYPE_CODES = [0, 8, 1, 2, 3, 4, 5, 6, 7]
+let DTYPE_MSG = "the dtype must be a string literal: \"trit\", \"ptrit\", \"int8\", \"int16\", \"int32\", \"int64\", \"int128\", \"q1\"..\"q31\", \"float32\" or \"float64\""
+
+# N of a qN dtype (1..31), else 0
+fn qbits(d) {
+    if len(d) < 2 | d[0] != 113 { return 0 }
+    let rest = d[1..len(d)]
+    for i in 0..len(rest) {
+        if rest[i] < 48 | rest[i] > 57 { return 0 }
+    }
+    let n = parse_int(rest)
+    if n < 1 | n > 31 | str(n) != rest { return 0 }
+    return n
+}
+
+fn is_dtype(d) { return has(NP_DTYPES, d) | qbits(d) > 0 }
+
+fn dtype_code(d) {
+    let i = index_of(NP_DTYPES, d)
+    if i >= 0 { return DTYPE_CODES[i] }
+    return 32 + qbits(d)
+}
+
+fn is_tfloat(d) { return d == "float32" | d == "float64" }
+
+fn TensorT(d, r) { return TC("tensor[" + d + ", " + str(r) + "]") }
+
+# (dtype, rank) of a tensor type, else ("", -1)
+fn tinfo(t) {
+    let s = types.ground_name(find(t))
+    if starts_with(s, "tensor[") {
+        let parts = split(s[7..len(s) - 1], ", ")
+        return (parts[0], parse_int(parts[1]))
+    }
+    return ("", -1)
+}
+
+fn tdtype(t) { return tinfo(t).0 }
+
+fn trank(t) { return tinfo(t).1 }
+
+# the scalar type of a dtype's elements
+fn elem(d) {
+    if d == "trit" | d == "ptrit" { return TRIT }
+    if is_tfloat(d) { return FLOAT }
+    return INT
+}
+
+# a ptrit tensor read by an operation that is not layout-aware: the trit tensor it is decoded to
+fn as_trit(t) {
+    let (d, r) = tinfo(t)
+    if d == "ptrit" { return TensorT("trit", r) }
+    return t
+}
+
+fn ptrit_rank(r, what, pos) {
+    if r < 1 | r > 2 { fail(format("{}: a ptrit tensor has rank 1 or 2, got {}", what, r), pos) }
+}
+
+fn matmul_dtype(da, db) {
+    if has(TINTS, da) & has(TINTS, db) { return "int64" }
+    if is_tfloat(da) & da == db { return da }
+    return ""
+}
+
+fn tensor_deferred(ts, rule, data, pos, what) { return tensor_deferred_i(ts, rule, data, -1, pos, what) }
+
+fn tensor_deferred_i(ts, rule, data, di, pos, what) {
     let result = new_tv()
     let all: list[Ty] = []
     for t in ts { push(all, t) }
     push(all, result)
-    when_known(con("tensor", all, [rule, data], 0, pos, what))
+    when_known(con("tensor", all, [rule, data], di, pos, what))
     return result
 }
 
@@ -781,19 +877,530 @@ fn tensor_attempt(c) {
             if types.tv_rigid[i] == "" { any_flex = true }
         }
     }
-    if any_tensor { return unsupported("tensors", c.pos) }
-    if rule == "arith" {
-        let res = find(c.ts[n])
-        if any_var & (types.is_tv(res) | is_tensor(res)) { return false }
-        arith_default(c)
-        return true
+    if rule == "arith" {  # a + b where one side was unknown: a tensor op, or both one scalar type
+        if -any_tensor {
+            let res = find(c.ts[n])
+            if any_var & (types.is_tv(res) | is_tensor(res)) { return false }
+            arith_default(c)
+            return true
+        }
+        rule = "binop"
     }
-    if rule == "over" {
+    if rule == "over" {  # abs / sign / min / max whose argument types were unknown
+        if any_tensor {
+            unify(c.ts[n], tensor_overload(c.ex[1], args, c.pos), c.pos)
+            return true
+        }
         if any_flex { return false }
         over_default(c)
         return true
     }
-    return unsupported("tensors", c.pos)
+    let res = tensor_rule(rule, c.ex[1], c.exi, args, c.pos, c.what)
+    if types.is_none(res) { return false }
+    unify(c.ts[n], res, c.pos)
+    return true
+}
+
+fn tensor_binary(op, lt, rt, pos) {
+    if has(COMPARISONS, op) {
+        if op != "==" & op != "!=" { fail("'" + op + "' is not defined on tensors (only == and != compare whole tensors)", pos) }
+        unify(lt, rt, pos)
+        return LOGIC
+    }
+    if op == "@" { return tensor_deferred([lt, rt], "matmul", "", pos, "'@'") }
+    if -has(BINOP_NAMES, op) { fail("'" + op + "' is not defined on tensors", pos) }
+    return tensor_deferred([lt, rt], "binop", op, pos, "'" + op + "'")
+}
+
+fn tensor_overload(name, ts, pos) {
+    if name == "abs" | name == "sign" {
+        if len(ts) != 1 { fail(format("{}() takes 1 argument, got {}", name, len(ts)), pos) }
+        let data = ""
+        if name == "sign" { data = "nosign" }
+        return tensor_deferred([ts[0]], "same", data, pos, name + "()")
+    }
+    if len(ts) != 2 { fail(format("{}() takes 2 arguments, got {}", name, len(ts)), pos) }
+    return tensor_deferred(ts, "binop", name, pos, name + "()")
+}
+
+let ARITY_NAMES = ["tensor", "zeros", "load_tensor", "save_tensor", "clamp", "cast", "cast_sr", "rshr_sr", "rshr", "shl",
+    "floordiv", "take", "reshape", "where", "scatter_add", "rand32", "assign", "take_wsum", "scatter_wadd", "topk", "lt",
+    "le", "gt", "ge", "eq", "ne", "shift", "unfold", "tconcat", "bcast", "sum_like", "tfold", "tzeros", "tdiag",
+    "tdiag_embed", "tpad", "tcrop", "sjoin"]
+let ARITY_NS = [2, 2, 3, 2, 3, 2, 4, 4, 2, 2, 2, 2, 2, 3, 3, 3, 2, 3, 4, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 2, 2, 2, 2, 3, 3,
+    2, 2, 2]
+
+fn exprs(args) {
+    let ts: list[Ty] = []
+    for a in args { push(ts, expr(a)) }
+    return ts
+}
+
+fn ints_args(args) {
+    for a in args { unify(expr(a), INT, a) }
+}
+
+# the tensor builtins (tensor_types.FNS)
+fn tensor_call(name, args, pos) {
+    let what = name + "()"
+    let arity = 1
+    let ai = index_of(ARITY_NAMES, name)
+    if ai >= 0 { arity = ARITY_NS[ai] }
+    if name == "transpose" & len(args) == 2 { arity = 2 }
+    if len(args) != arity { fail(format("{}() takes {} argument{}, got {}", name, arity, plural(arity, 1), len(args)), pos) }
+    if name == "tensor" {
+        let d = dtype_arg(args[1], what)
+        return tensor_deferred([expr(args[0])], "tlist", d, pos, what)
+    }
+    if name == "zeros" {
+        let d = dtype_arg(args[0], what)
+        let n = shape_arg(args[1], what)
+        if d == "ptrit" { ptrit_rank(n, what, pos) }
+        return TensorT(d, n)
+    }
+    if name == "packed" {
+        unify(expr(args[0]), TC("trits"), args[0])
+        return TensorT("ptrit", 2)
+    }
+    if name == "assign" {
+        let a = expr(args[0])
+        tensor_deferred([a, expr(args[1])], "assign", "", pos, what)
+        return UNIT
+    }
+    if name == "load_tensor" {
+        unify(expr(args[0]), STR, args[0])
+        let d = dtype_arg(args[1], what)
+        if d == WIDE { fail("load_tensor() is not defined on int128 tensors", args[1]) }
+        let r = args[2]
+        if -(nk[r] == ast.K_INT & 1 <= iv[r] & iv[r] <= MAX_RANK) {
+            fail(format("load_tensor(): the rank must be an int literal 1..{}", MAX_RANK), r)
+        }
+        expr(r)
+        if d == "ptrit" { ptrit_rank(iv[r], what, pos) }
+        return TensorT(d, iv[r])
+    }
+    if name == "save_tensor" {
+        unify(expr(args[0]), STR, args[0])
+        tensor_deferred([expr(args[1])], "any", "", pos, what)
+        return UNIT
+    }
+    if name == "cast" | name == "cast_sr" {
+        let t = expr(args[0])
+        let d = dtype_arg(args[1], what)
+        ints_args(args[2..len(args)])
+        return tensor_deferred([t], name, d, pos, what)
+    }
+    if name == "reshape" {
+        let t = expr(args[0])
+        let n = shape_arg(args[1], what)
+        return tensor_deferred_i([t], "reshape", "", n, pos, what)
+    }
+    if name == "topk" {
+        let t = expr(args[0])
+        unify(expr(args[1]), INT, args[1])
+        return tensor_deferred([t], "topk", "", pos, what)
+    }
+    if name == "shift" | name == "unfold" | name == "tconcat" {
+        let k = 1
+        if name == "tconcat" { k = 2 }
+        let ts = exprs(args[0..k])
+        ints_args(args[k..len(args)])
+        let rule = name
+        if name == "shift" { rule = "tshift" }
+        return tensor_deferred(ts, rule, "", pos, what)
+    }
+    if name == "zeros_like" | name == "ones_like" { return tensor_deferred([expr(args[0])], "tl_like", name, pos, what) }
+    if name == "bcast" | name == "sum_like" {
+        let a = expr(args[0])
+        return tensor_deferred([a, expr(args[1])], "tl_shape", name, pos, what)
+    }
+    if name == "tpad" | name == "tcrop" {
+        let t = expr(args[0])
+        let n = shape_arg(args[1], what)
+        return tensor_deferred_i([t], "tl_pad", "", n, pos, what)
+    }
+    if name == "sjoin" {
+        let a = expr(args[0])
+        return tensor_deferred([a, expr(args[1])], "tl_join", "", pos, what)
+    }
+    if name == "tdiag" | name == "tdiag_embed" {
+        let t = expr(args[0])
+        ints_args(args[1..len(args)])
+        return tensor_deferred([t], "tl_diag", name, pos, what)
+    }
+    if name == "tfold" {
+        let t = expr(args[0])
+        unify(expr(args[1]), INT, args[1])
+        return tensor_deferred([t], "tl_fold", "", pos, what)
+    }
+    if name == "trange" {
+        unify(expr(args[0]), INT, args[0])
+        return TensorT("int64", 1)
+    }
+    if name == "tzeros" {
+        let t = expr(args[0])
+        let n = shape_arg(args[1], what)
+        return tensor_deferred_i([t], "tl_zeros", "", n, pos, what)
+    }
+    if has(FMATH, name) | name == "relu" | name == "step" | name == "widen" | name == "tmean" {
+        return tensor_deferred([expr(args[0])], "tl1", name, pos, what)
+    }
+    if name == "rand32" {
+        let n = shape_arg(args[0], what)
+        ints_args(args[1..len(args)])
+        return TensorT("int64", n)
+    }
+    if name == "transpose" {
+        let t = expr(args[0])
+        let n = -1
+        if len(args) == 2 { n = shape_arg(args[1], what) }
+        return tensor_deferred_i([t], "transpose", "", n, pos, what)
+    }
+    if name == "clamp" {
+        let t = expr(args[0])
+        let lo = expr(args[1])
+        return tensor_deferred([t, lo, expr(args[2])], "clamp", "", pos, what)
+    }
+    if name == "rshr_sr" {
+        let t = expr(args[0])
+        ints_args(args[1..len(args)])
+        return tensor_deferred([t], "same", "narrow", pos, what)
+    }
+    let ts = exprs(args)
+    if has(CMPS, name) { return tensor_deferred(ts, "cmp", name, pos, what) }
+    if name == "where" { return tensor_deferred(ts, "where", "", pos, what) }
+    if name == "isqrt" | name == "bitlen" | name == "iexp" {
+        let data = "int"
+        if name == "iexp" { data = "narrow" }
+        return tensor_deferred(ts, "same", data, pos, what)
+    }
+    if name == "scatter_add" { return tensor_deferred(ts, "scatter", "", pos, what) }
+    if name == "take_wsum" | name == "scatter_wadd" { return tensor_deferred(ts, "wsum", name, pos, what) }
+    if name == "rshr" | name == "shl" { return tensor_deferred(ts, "shift", "", pos, what) }
+    if name == "floordiv" { return tensor_deferred(ts, "binop", "floordiv", pos, what) }
+    if name == "take" { return tensor_deferred(ts, "take", "", pos, what) }
+    if has(REDUCE_NAMES, name) { return tensor_deferred(ts, "reduce", name, pos, what) }
+    if name == "tensor_of" { return tensor_deferred(ts, "tensor_of", "", pos, what) }
+    if name == "to_ints" | name == "to_floats" | name == "to_trits" { return tensor_deferred(ts, "to", name, pos, what) }
+    if name == "shape" {
+        tensor_deferred(ts, "any", "", pos, what)
+        return ListT(INT)
+    }
+    if name == "contiguous" { return tensor_deferred(ts, "same", "", pos, what) }
+    return fail("undefined function " + quote(name), pos)
+}
+
+fn dtype_arg(node, what) {
+    if -(nk[node] == ast.K_STR & is_dtype(sv[node])) { fail(what + ": " + DTYPE_MSG, node) }
+    expr(node)
+    return sv[node]
+}
+
+fn shape_arg(node, what) {
+    if nk[node] != ast.K_LIST | len(kids[node]) < 1 | len(kids[node]) > MAX_RANK {
+        fail(format("{}: the shape must be a list literal of 1..{} ints, like [rows, cols] (its length is the rank)", what, MAX_RANK), node)
+    }
+    unify(expr(node), ListT(INT), node)
+    return len(kids[node])
+}
+
+fn tshow(t) { return show(t) }
+
+# the result type of a tensor rule, or NONE while an argument is not known yet (tensor_types.tensor_rule)
+fn tensor_rule(rule, data, di, args0, pos, what) {
+    let args: list[Ty] = []
+    let keep = rule == "any" | rule == "transpose" | rule == "to" | rule == "cast" | rule == "assign" | rule == "matmul"
+    for a in args0 {
+        if keep {
+            push(args, a)
+        } else {
+            push(args, as_trit(a))
+        }
+    }
+    let ds: list[str] = []
+    let rs: list[int] = []
+    for a in args {
+        let (d, r) = tinfo(a)
+        push(ds, d)
+        push(rs, r)
+    }
+    if rule == "cmp" {  # the operand rules of a binary op; a 0 / 1 trit result
+        let res = tensor_rule("binop", data, -1, args, pos, what)
+        if types.is_none(res) { return NONE }
+        return TensorT("trit", trank(res))
+    }
+    if rule == "where" {
+        let m = args[0]
+        let a = args[1]
+        let b = args[2]
+        if types.is_tv(m) { return NONE }
+        if ds[0] == "" | is_tfloat(ds[0]) { fail(what + ": the mask must be an integer tensor, got " + show(m), pos) }
+        if ds[1] == "" & ds[2] == "" & -(types.is_tv(a) | types.is_tv(b)) {
+            fail(what + ": one of the two values must be a tensor (a 0 / 1 mask as numbers: cast(mask, \"int64\"))", pos)
+        }
+        let res = tensor_rule("binop", "where", -1, [a, b], pos, what)
+        if types.is_none(res) { return NONE }
+        return TensorT(tdtype(res), max(trank(res), rs[0]))
+    }
+    if rule == "binop" {
+        let a = args[0]
+        let b = args[1]
+        let d = ""
+        let r = 0
+        if ds[0] == "" & ds[1] == "" {
+            if types.is_tv(a) | types.is_tv(b) { return NONE }
+            fail(what + " is not defined on " + show(a) + " and " + show(b), pos)
+        }
+        if ds[0] != "" & ds[1] != "" {
+            if ds[0] != ds[1] { fail(what + " between " + show(a) + " and " + show(b) + ": dtypes differ (convert with cast)", pos) }
+            d = ds[0]
+            r = max(rs[0], rs[1])
+        } else {
+            let other = b  # (the tensor's info, the other operand)
+            d = ds[0]
+            r = rs[0]
+            if ds[0] == "" {
+                other = a
+                d = ds[1]
+                r = rs[1]
+            }
+            if types.is_tv(other) { return NONE }
+            if -types.eq(other, elem(d)) {
+                fail(what + " between " + show(a) + " and " + show(b) + " (a scalar operand must be " + show(elem(d)) + ", the element type)", pos)
+            }
+        }
+        if (data == "&" | data == "|") & d != "trit" { fail(what + " on tensors needs dtype trit, got " + d, pos) }
+        if data == "floordiv" & is_tfloat(d) { fail("floordiv() needs integer tensors, got " + types.ground_name(TensorT(d, r)), pos) }
+        return TensorT(d, r)
+    }
+    if rule != "clamp" {
+        for a in args {
+            if types.is_tv(a) { return NONE }
+        }
+        if ds[0] == "" & rule != "shift" & rule != "tensor_of" & rule != "tlist" {
+            fail(what + " needs a tensor, got " + show(args[0]), pos)
+        }
+    }
+    if rule == "any" { return UNIT }
+    if rule == "same" {
+        let d = ds[0]
+        if (data == "int" | data == "narrow") & is_tfloat(d) { fail(what + " needs an integer tensor, got " + show(args[0]), pos) }
+        if data == "narrow" & d == WIDE { fail(what + " is not defined on int128 tensors", pos) }
+        if data == "nosign" & qbits(d) > 0 { fail(what + " is not defined on " + d + " tensors", pos) }
+        return args[0]
+    }
+    if rule == "clamp" {
+        if types.is_tv(args[0]) { return NONE }
+        if ds[0] == "" { fail(what + " needs a tensor, got " + show(args[0]), pos) }
+        let e = elem(ds[0])
+        unify(args[1], e, pos)
+        unify(args[2], e, pos)
+        return args[0]
+    }
+    if rule == "matmul" {
+        if ds[1] == "" { return unsupported("'@' with a scalar operand (compiler.py crashes on it)", pos) }
+        let d = matmul_dtype(ds[0], ds[1])
+        if d == "" {
+            fail("'@' between " + show(args[0]) + " and " + show(args[1]) + " (integer dtypes give int64; floats need the same dtype; cast qN first)", pos)
+        }
+        let ra = rs[0]
+        let rb = rs[1]
+        if ra == 1 & rb == 1 { return elem(d) }
+        let r = max(ra, rb)
+        if rb == 1 {
+            r = ra - 1
+        } else if ra == 1 {
+            r = rb - 1
+        }
+        return TensorT(d, r)
+    }
+    if rule == "reshape" { return TensorT(ds[0], di) }
+    if rule == "transpose" {
+        if di >= 0 & di != rs[0] { fail(format("transpose(): the permutation has {} axes, the tensor {}", di, rs[0]), pos) }
+        return args[0]
+    }
+    if rule == "shift" {
+        if ds[0] == "" { fail(what + " needs an integer tensor, got " + show(args[0]), pos) }
+        if is_tfloat(ds[0]) { fail(what + " needs an integer tensor, got " + show(args[0]), pos) }
+        if ds[1] == "" {
+            if -types.is_ground(args[1], "int") { fail(what + ": the shift must be an int or an integer tensor, got " + show(args[1]), pos) }
+            return args[0]
+        }
+        if is_tfloat(ds[1]) { fail(what + ": the shift must be an int or an integer tensor, got " + show(args[1]), pos) }
+        return TensorT(ds[0], max(rs[0], rs[1]))
+    }
+    if rule == "tl1" {  # one-tensor ops of tensor logic: float functions, relu, step, widen, tmean
+        let d = ds[0]
+        let r = rs[0]
+        if has(FMATH, data) {
+            if -is_tfloat(d) { fail(data + "(): needs a float tensor, got " + show(args[0]) + " (convert with cast(t, \"float64\"))", pos) }
+            return args[0]
+        }
+        if data == "step" { return TensorT("trit", r) }
+        if d == WIDE | (data == "widen" & qbits(d) > 0) { fail(what + " is not defined on " + d + " tensors", pos) }
+        if data == "relu" { return args[0] }
+        if data == "widen" {
+            if is_tfloat(d) { return args[0] }
+            return TensorT("int64", r)
+        }
+        let rd = "int64"  # tmean
+        if is_tfloat(d) { rd = d }
+        if r == 1 { return elem(rd) }
+        return TensorT(rd, r - 1)
+    }
+    if rule == "tl_like" { return args[0] }
+    if rule == "tl_zeros" { return TensorT(ds[0], di) }
+    if rule == "tl_pad" {
+        if rs[0] != di { fail(format("{}: the shape has {} entries, the tensor's rank is {}", what, di, rs[0]), pos) }
+        return args[0]
+    }
+    if rule == "tl_join" {
+        for i in 0..len(args) {
+            if ds[i] == "" | rs[i] != 1 | is_tfloat(ds[i]) | ds[i] == WIDE {
+                fail("sjoin(): the keys must be rank-1 integer tensors, got " + show(args[i]), pos)
+            }
+        }
+        return TensorT("int64", 2)
+    }
+    if rule == "tl_diag" {
+        let d = ds[0]
+        let r = rs[0]
+        if data == "tdiag" {
+            if r < 2 { fail("tdiag() needs a tensor of rank >= 2, got " + show(args[0]), pos) }
+            return TensorT(d, r - 1)
+        }
+        if r + 1 > MAX_RANK { fail(format("tdiag_embed(): result rank above {}", MAX_RANK), pos) }
+        return TensorT(d, r + 1)
+    }
+    if rule == "tl_fold" {
+        if rs[0] < 2 { fail("tfold() needs a tensor of rank >= 2, got " + show(args[0]), pos) }
+        if ds[0] == WIDE { fail("tfold() is not defined on int128 tensors", pos) }
+        return TensorT(ds[0], rs[0] - 1)
+    }
+    if rule == "tl_shape" {  # bcast(t, like) / sum_like(t, like): t's dtype, like's rank
+        if ds[1] == "" { fail(what + " needs a tensor, got " + show(args[1]), pos) }
+        if data == "bcast" & rs[0] > rs[1] { fail(format("bcast(): cannot broadcast a rank-{} tensor to rank {}", rs[0], rs[1]), pos) }
+        if data == "sum_like" & rs[0] < rs[1] { fail(format("sum_like(): cannot sum a rank-{} tensor down to rank {}", rs[0], rs[1]), pos) }
+        if data == "sum_like" & ds[0] == WIDE { fail("sum_like() is not defined on int128 tensors", pos) }
+        return TensorT(ds[0], rs[1])
+    }
+    if rule == "tshift" | rule == "unfold" {
+        if rule == "unfold" {
+            if rs[0] + 1 > MAX_RANK { fail(format("unfold(): result rank above {}", MAX_RANK), pos) }
+            return TensorT(ds[0], rs[0] + 1)
+        }
+        return args[0]
+    }
+    if rule == "tconcat" {
+        for i in 0..len(args) {
+            if ds[i] == "" { fail(what + " needs tensors, got " + show(args[i]), pos) }
+        }
+        if ds[0] != ds[1] { fail(what + " between " + show(args[0]) + " and " + show(args[1]) + ": dtypes differ (convert with cast)", pos) }
+        if rs[0] != rs[1] { fail(what + " between " + show(args[0]) + " and " + show(args[1]) + ": ranks differ", pos) }
+        return args[0]
+    }
+    if rule == "topk" {
+        if ds[0] == "" | is_tfloat(ds[0]) | ds[0] == WIDE { fail("topk(): needs an integer tensor (not int128), got " + show(args[0]), pos) }
+        return TensorT("int64", rs[0])
+    }
+    if rule == "wsum" {
+        let names = ["table", "indices", "weights", "src"]
+        if data != "take_wsum" { names[0] = "t" }
+        for k in 0..len(args) {
+            if ds[k] == "" | is_tfloat(ds[k]) | ds[k] == WIDE | rs[k] != 2 {
+                fail(data + "(): " + names[k] + " must be a rank-2 integer tensor (not int128), got " + show(args[k]), pos)
+            }
+        }
+        if data == "take_wsum" { return TensorT("int64", 2) }
+        return args[0]
+    }
+    if rule == "scatter" {
+        let dt = ds[0]
+        let rt = rs[0]
+        if ds[1] == "" | is_tfloat(ds[1]) { fail("scatter_add(): indices must be an integer tensor, got " + show(args[1]), pos) }
+        if dt == WIDE { fail("scatter_add() is not defined on int128 tensors", pos) }
+        if ds[1] == WIDE { fail("scatter_add(): indices must be an integer tensor (not int128), got " + show(args[1]), pos) }
+        if ds[2] == "" | ds[2] != dt { fail("scatter_add() between " + show(args[0]) + " and " + show(args[2]) + ": dtypes differ (convert with cast)", pos) }
+        if rs[2] != rs[1] + rt - 1 {
+            fail(format("scatter_add(): src must have rank {} (rank(idx) + rank(t) - 1), got {}", rs[1] + rt - 1, rs[2]), pos)
+        }
+        return args[0]
+    }
+    if rule == "take" {
+        if ds[1] == "" | is_tfloat(ds[1]) | ds[1] == WIDE { fail("take(): indices must be an integer tensor (not int128), got " + show(args[1]), pos) }
+        let r = rs[1] + rs[0] - 1
+        if r > MAX_RANK { fail(format("take(): result rank above {}", MAX_RANK), pos) }
+        return TensorT(ds[0], r)
+    }
+    if rule == "cast" {
+        if data == "ptrit" { ptrit_rank(rs[0], what, pos) }
+        let d = ds[0]
+        if (d == WIDE | data == WIDE) & (is_tfloat(d) | is_tfloat(data) | qbits(d) > 0 | qbits(data) > 0) {
+            fail("cast(): int128 converts only to and from the integer dtypes (trit, int8 ... int64), got " + d + " to " + data, pos)
+        }
+        return TensorT(data, rs[0])
+    }
+    if rule == "assign" {
+        let dd = ds[0]
+        let src = args[1]
+        if ds[1] == "" {
+            unify(src, elem(dd), pos)
+        } else if -(ds[1] == dd | (ds[1] == "trit" & dd == "ptrit") | (ds[1] == "ptrit" & dd == "trit")) {
+            fail(what + " between " + show(args[0]) + " and " + show(src) + ": dtypes differ (convert with cast)", pos)
+        }
+        return UNIT
+    }
+    if rule == "cast_sr" {
+        if -is_tfloat(ds[0]) | is_tfloat(data) | data == WIDE {
+            fail("cast_sr() converts a float tensor to an integer dtype, got " + show(args[0]) + " to " + data, pos)
+        }
+        return TensorT(data, rs[0])
+    }
+    if rule == "reduce" {
+        let d = ds[0]
+        let r = rs[0]
+        let rd = d
+        if -(data == "tmax" | data == "tmin" | (data == "tsum" & d == WIDE)) {
+            if data == "targmax" | -is_tfloat(d) { rd = "int64" }
+        }
+        if r == 1 { return elem(rd) }
+        return TensorT(rd, r - 1)
+    }
+    if rule == "tensor_of" {
+        let t = types.ground_name(args[0])
+        if t == "ints" { return TensorT("int64", 1) }
+        if t == "floats" { return TensorT("float64", 1) }
+        if t == "trits" { return TensorT("trit", 2) }
+        if t == "tvec" { return TensorT("trit", 1) }
+        return fail("tensor_of() needs ints, floats, trits or a tvec, got " + show(args[0]), pos)
+    }
+    if rule == "to" {
+        let d = ds[0]
+        let r = rs[0]
+        if data == "to_ints" & -is_tfloat(d) & d != WIDE { return TC("ints") }
+        if data == "to_floats" & is_tfloat(d) { return TC("floats") }
+        if data == "to_trits" & (d == "trit" | d == "ptrit") & (r == 1 | r == 2) {
+            if r == 2 { return TC("trits") }
+            return TC("tvec")
+        }
+        return fail(what + " is not defined on " + show(args[0]), pos)
+    }
+    if rule == "tlist" {
+        let t = find(args[0])
+        let depth = 0
+        while types.head(t) == "list" {
+            depth = depth + 1
+            t = find(comps(t)[0])
+        }
+        if types.is_tv(t) { return NONE }
+        if depth == 0 | -(types.is_ground(t, "int") | types.is_ground(t, "float") | types.is_ground(t, "trit")) {
+            fail("tensor() needs a list (of lists ...) of int, float or trit, got " + show(args[0]), pos)
+        }
+        if depth > MAX_RANK { fail(format("tensor(): rank above {}", MAX_RANK), pos) }
+        if data == "ptrit" { ptrit_rank(depth, what, pos) }
+        return TensorT(data, depth)
+    }
+    return fail("internal: unknown tensor rule " + rule, pos)
 }
 
 fn over_default(c) {
@@ -1164,10 +1771,24 @@ fn program(stmts) {
             }
         }
     }
+    let gfuncs: list[int] = []
+    for s in stmts {
+        if nk[s] == ast.K_GPUFUNC { push(gfuncs, s) }
+    }
+    if len(gfuncs) > 0 { gpuk.check(gfuncs) }  # gpu kernels (tern/gpuk.py): before anything else
+    for s in gfuncs {  # kernels are host names; gpu fns only gpu code sees
+        let cnt = 0
+        for g in gfuncs {
+            if sv[g] == sv[s] { cnt = cnt + 1 }
+        }
+        if cnt > 1 | (iv[s] == 1 & (map_has(externs, sv[s]) | sv[s] == "print" | sv[s] == "INT_MAX")) {
+            fail(quote(sv[s]) + " is already defined", s)
+        }
+    }
     for s in stmts {
         if nk[s] == ast.K_FUNC {
             let name = sv[s]
-            if map_has(funcs, name) | map_has(externs, name) | name == "print" | name == "INT_MAX" { fail(quote(name) + " is already defined", s) }
+            if map_has(funcs, name) | map_has(externs, name) | name == "print" | name == "INT_MAX" | gpu_kernel(name) { fail(quote(name) + " is already defined", s) }
             fn_types[s] = fn_type(s)
             map_set(funcs, name, s)
             parent[s] = -1
@@ -1218,7 +1839,7 @@ fn program(stmts) {
     frame_caps = [map_new()]
     frame_has = [false]
     for s in stmts {
-        if nk[s] != ast.K_FUNC & nk[s] != ast.K_EXTERN { stmt(s) }
+        if nk[s] != ast.K_FUNC & nk[s] != ast.K_EXTERN & nk[s] != ast.K_GPUFUNC { stmt(s) }
     }
     for r in relets {
         if set_has(boxed, r.key) { unify(r.old, r.new, r.pos) }
@@ -1440,7 +2061,12 @@ fn conv(te, pm) {
         None => ()
     }
     if name == "_" { return new_tv() }
-    if name == "tensor" { return unsupported("tensors", te) }
+    if name == "tensor" {  # tensor[dtype, rank]; a `_` part leaves the whole type inferred
+        let d = sv[args[0]]
+        let r = sv[args[1]]
+        if d == "_" | r == "_" { return new_tv() }
+        return TensorT(d, parse_int(r))
+    }
     if name == "map" { return MapT(conv(args[0], pm), conv(args[1], pm)) }
     if has(CONTAINERS, name) { return TL(name, [conv(args[0], pm)]) }
     if has(GROUND, name) { return TC(name) }
@@ -2459,7 +3085,7 @@ fn expr(node) {
                 for a in args { push(ts, expr(a)) }
                 let t = NONE
                 if maybe_tensor(ts) {
-                    t = unsupported("tensors", node)
+                    t = tensor_overload(name, ts, node)
                 } else if overload_undecided(name, ts) {
                     t = tensor_deferred(ts, "over", name, node, name + "()")
                 } else {
@@ -2592,6 +3218,7 @@ fn expr_(node) {
     }
     if k == ast.K_NAME {
         let name = sv[node]
+        if gpu_kernel(name) & -bound(name) { fail(name + " is a gpu kernel: run it with launch(" + name + ", groups, ...)", node) }
         if is_func(name) & -bound(name) { return top_ref(name, node) }
         if map_has(externs, name) & -bound(name) {
             fail("extern function " + quote(name) + " can only be called, not used as a value", node)
@@ -2614,7 +3241,6 @@ fn expr_(node) {
         return simple_match(node)
     }
     if k == ast.K_BLOCK {
-        if iv[node] == 1 { return unsupported("fused blocks", node) }
         return block(node)
     }
     if k == ast.K_TRY {
@@ -2644,8 +3270,8 @@ fn binary(node) {
     }
     let lt = expr(ks[0])
     let rt = expr(ks[1])
-    if op == "@" { return unsupported("tensors", node) }
-    if maybe_tensor([lt, rt]) { return unsupported("tensors", node) }
+    if op == "@" { return tensor_binary(op, lt, rt, node) }
+    if maybe_tensor([lt, rt]) { return tensor_binary(op, lt, rt, node) }
     let arith = op == "+" | op == "-" | op == "*" | op == "/"
     if arith & fvec_float(lt, rt) { return TC("floats") }
     if (arith | op == "&" | op == "|") & undecided(lt, rt) {
@@ -2728,7 +3354,8 @@ fn call(node) {
     let name = sv[func]
     if name == "print" { return print_call(args) }
     if starts_with(name, "prim.") { return prim_call(name[5..len(name)], args, node) }
-    if name == "launch" & -is_func(name) { return unsupported("gpu kernels", node) }
+    if name == "launch" & -is_func(name) { return launch(args, node) }
+    if gpu_kernel(name) { return expr(func) }  # (the error: a gpu kernel / fn is not a host value)
     if is_ctor(name) { return ctor_call(func, args, node) }
     if map_has(externs, name) {
         let d = unwrap(map_get(externs, name))
@@ -2737,7 +3364,7 @@ fn call(node) {
         if ast.other_name[d] == "" { return UNIT }
         return ffi_type(ast.other_name[d])
     }
-    if set_has(TTY_FNS, name) & -is_func(name) { return unsupported("tensors", node) }
+    if set_has(TTY_FNS, name) & -is_func(name) { return tensor_call(name, args, node) }
     if set_has(poly_set, name) & -is_func(name) { return polymorphic(name, args, node) }
     if is_builtin(name) | is_func(name) {
         let params = empty_tys()
@@ -2751,7 +3378,6 @@ fn call(node) {
         } else {
             params = unwrap(map_get(builtin_params, name))
             r = unwrap(map_get(builtin_ret, name))
-            if -set_has(std_builtin, name) & -supported_builtin(name) { return unsupported("builtin " + name, node) }
         }
         if len(args) != len(params) { fail(format("{}() takes {} arguments, got {}", name, len(params), len(args)), node) }
         for i in 0..len(args) { argument(args[i], params[i], fnode, i) }
@@ -2760,17 +3386,7 @@ fn call(node) {
     return fail("undefined name " + quote(name), node)
 }
 
-# builtins outside STD_BUILTINS the tern compiler lowers (CodeGen.call): all but the tensor ones
-fn supported_builtin(name) {
-    for p in unwrap(map_get(builtin_params, name)) {
-        if starts_with(types.ground_name(p), "tensor[") { return false }
-    }
-    let r = types.ground_name(unwrap(map_get(builtin_ret, name)))
-    return -starts_with(r, "tensor[") & -has(TENSOR_RECORDS, r)
-}
-
-# RECORDS (compiler.py): the builtin records, field names and types (the tensor ones not covered)
-let TENSOR_RECORDS = ["tglu", "tlinb", "tattn", "tattnb", "tloss", "theadb", "tnorm", "tnormb", "tglub", "tdpg"]
+# RECORDS (compiler.py): the builtin records, field names and types
 let RECORD_FIELDS = [
     "bitlinear|w:trits;scale:float",
     "quant|ints:ints;scale:float",
@@ -2781,6 +3397,16 @@ let RECORD_FIELDS = [
     "ilayer|attn_norm:ints;q:ibitlinear;k:ibitlinear;v:ibitlinear;o:ibitlinear;attn_subln:ints;mlp_norm:ints;gate:ibitlinear;up:ibitlinear;down:ibitlinear;mlp_subln:ints",
     "imodel|n_heads:int;layers:list[ilayer];norm:ints;rope:ints;silu:ints;embed:i8mat",
     "igrads|a:ints;b:ints;c:ints",
+    "tglu|gate:tensor[int16, 2];up:tensor[int16, 2];g:tensor[int32, 2]",
+    "tlinb|dx:tensor[int64, 2];dw:ints;sat:int",
+    "tattn|out:tensor[int32, 2];mx:tensor[int32, 2];sum:tensor[int64, 2]",
+    "tattnb|dq:tensor[int32, 2];dk:tensor[int32, 2];dv:tensor[int32, 2];sat:int",
+    "tloss|loss:tensor[int64, 1];lmx:tensor[int64, 1];lsum:tensor[int64, 1];dlogits:tensor[int64, 2]",
+    "theadb|dh:tensor[int32, 2];de:tensor[int64, 2];sat:int",
+    "tnorm|q:tensor[int8, 2];a:tensor[int64, 1];rms:tensor[int64, 1];q64:tensor[int64, 2]",
+    "tnormb|dx:tensor[int32, 2];dg:tensor[int64, 1]",
+    "tglub|dgate:tensor[int32, 2];dup:tensor[int32, 2]",
+    "tdpg|dx:tensor[int64, 2];g:tensor[int64, 2]",
 ]
 
 # the field names of builtin record rec (empty if it is none)
@@ -3041,6 +3667,50 @@ fn number_call(name, args, node) {
     allow(t, allowed, node, name + "()")
     if name == "float" { return FLOAT }
     return TC(name)
+}
+
+# ------------------------------------------------------------------ gpu kernels (tern/gpuk.py)
+
+fn gpu_kernel(name) { return gpuk.active[0] & gpuk.is_kernel(name) }
+
+# launch(kernel, groups, args...): a gpu kernel on groups threadgroups (an int or a list of 1..3 ints); buffers
+# take tensors of the matching dtype, scalars ints / floats
+fn launch(args, pos) {
+    let ok = len(args) > 0
+    if ok { ok = nk[args[0]] == ast.K_NAME }
+    if ok { ok = gpu_kernel(sv[args[0]]) & -bound(sv[args[0]]) }
+    if -ok {
+        let got = ""
+        if len(args) > 0 {
+            if nk[args[0]] == ast.K_NAME { got = " (" + sv[args[0]] + " is not one)" }
+        }
+        fail("launch: the first argument must be a gpu kernel" + got, pos)
+    }
+    let name = sv[args[0]]
+    if len(args) < 2 { fail("launch " + name + ": give the threadgroups: launch(" + name + ", groups, ...)", pos) }
+    when_known(con("gpuk_groups", [expr(args[1])], [name], 0, args[1], "launch"))
+    let pn = unwrap(map_get(gpuk.fn_pnames, name))
+    let pt = unwrap(map_get(gpuk.fn_ptypes, name))
+    if len(args) - 2 != len(pn) {
+        fail(format("launch: kernel {} takes {} arguments after the groups, got {}", name, len(pn), len(args) - 2), pos)
+    }
+    for i in 0..len(pn) {
+        let a = args[2 + i]
+        let at = expr(a)
+        let t = pt[i]
+        if gpuk.is_buf(t) {
+            let ok_d = gpuk.tensor_for(gpuk.elem_of(t))
+            let ex: list[str] = []
+            for d in ok_d { push(ex, d) }
+            push(ex, "launch " + name + ": " + pn[i] + " is " + gpuk.show(t) + ", which takes a tensor of dtype " + join(ok_d, " or "))
+            when_known(con("gpuk_buf", [at], ex, 0, a, "launch"))
+        } else if t == "float32" {
+            unify(at, FLOAT, a)
+        } else {
+            unify(at, INT, a)
+        }
+    }
+    return UNIT
 }
 
 # ------------------------------------------------------------------ parallel loops

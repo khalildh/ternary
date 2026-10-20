@@ -19,22 +19,20 @@
 import contextlib
 import os
 import subprocess
-import sys
 from pathlib import Path
 
 import numpy as np
 import pytest
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT))
+from ternary.paths import ROOT
 
-from phase2 import check_train_int as C  # noqa: E402
+from phase2 import check_train_int as C
 from tern import target
-from tern import intref_bwd as B  # noqa: E402
-from tern import intref_init as I  # noqa: E402
-from tern import intref_trainstep as S  # noqa: E402
-from tern.compiler import build  # noqa: E402
-from tern.interp import Interpreter  # noqa: E402
+from tern import intref_bwd as B
+from tern import intref_init as I
+from tern import intref_trainstep as S
+from tern.compiler import build
+from tern.interp import Interpreter
 
 pytestmark = pytest.mark.skipif(
     not target.METAL,

@@ -18,13 +18,12 @@ from tern import target
 from tern.compiler import build
 from tern.interp import Interpreter
 from tern.runtime import TernError
+from ternary.paths import ROOT
 
 pytestmark = pytest.mark.skipif(
     not target.RUNS_COMPILED,
     reason="needs clang and an ARM64 target (macOS, or Linux natively or under qemu)",
 )
-
-ROOT = Path(__file__).resolve().parent.parent
 
 
 def interpret(main):

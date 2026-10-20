@@ -38,8 +38,10 @@ import time
 import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)  # the repo (run as a script)
+from ternary.paths import RUNS  # noqa: E402
 DATA = os.path.join(ROOT, "data", "mnist")   # --dataset fashion: data/fashion (Fashion-MNIST, same format)
-OUT = os.path.join(ROOT, "runs", "evo")
+OUT = os.path.join(RUNS, "evo")
 EPS = 1e-5
 TEMP = 4.0  # logits = TEMP * standardized output pre-activations
 

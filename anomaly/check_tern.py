@@ -18,18 +18,17 @@ and the AUROC of all three.
 import argparse
 import subprocess
 import time
-from pathlib import Path
 
 import mlx.core as mx
 import numpy as np
 
 from phase0.model import EPS
+from ternary.paths import ROOT
 
 from .data import TASKS
 from .model import scores
 from .run import DEFAULTS, auroc, train
 
-ROOT = Path(__file__).resolve().parent.parent
 CHECK = ROOT / "data" / "check" / "anomaly"
 PROGRAM = ROOT / "examples" / "anomaly_score.tern"
 

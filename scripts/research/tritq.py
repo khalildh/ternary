@@ -2,13 +2,14 @@
 the ternary absmean rule), exact integer forward; held-out loss (256- and 1024-token windows), recitation, facts."""
 import sys, time, types, json
 import numpy as np
-sys.path.insert(0, "/Volumes/PRO-G40/Code/ternary")
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[2]))  # the repo (tern/, bilinear/)
 from bilinear.core import Model
 from bilinear import sparsity as BS
 from tern import intref_hybrid as IH
 from tern import intref_train as RT
+from ternary.paths import RUNS
 I64 = np.int64
-m = Model.load(sys.argv[1] if len(sys.argv) > 1 else "runs/mix-d768-l12-v3-decay100m/step_268556"); c0 = m.cfg
+m = Model.load(sys.argv[1] if len(sys.argv) > 1 else str(RUNS / "mix-d768-l12-v3-decay100m/step_268556")); c0 = m.cfg
 
 def qquant(q, L):
     cf = types.SimpleNamespace(H=c0.H, DH=c0.D // c0.H, KVQ=L)
@@ -54,4 +55,4 @@ for L in [0, 13, 4, 2, 1]:
     res[L] = r
     name = {0: "q int (today)", 13: "q 27 levels", 4: "q two trits", 2: "q -2..2", 1: "q ternary"}[L]
     print(f"{name:14s} loss256 {r['loss']:.4f}  loss1k {r['loss1k']:.4f}  recite {r['recite']:.3f}  capitals {r['capitals']:.1f}  facts {r['facts']:.1f}   ({time.time()-t0:.0f}s)", flush=True)
-json.dump({str(k): v for k, v in res.items()}, open("runs/tritq.json", "w"), indent=1)
+json.dump({str(k): v for k, v in res.items()}, open(RUNS / "tritq.json", "w"), indent=1)

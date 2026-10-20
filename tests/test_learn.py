@@ -5,7 +5,6 @@ compiler's checker on every program, parse-time errors, compiled vs interpreted 
 
 import os
 import subprocess
-from pathlib import Path
 
 import pytest
 
@@ -14,8 +13,8 @@ from tern.check import check_source
 from tern.compiler import build
 from tern.interp import Interpreter
 from tern.runtime import TernError
+from ternary.paths import ROOT
 
-ROOT = Path(__file__).resolve().parent.parent
 native = pytest.mark.skipif(
     not target.RUNS_COMPILED,
     reason="needs clang on Apple Silicon",

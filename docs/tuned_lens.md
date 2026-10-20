@@ -1,6 +1,6 @@
 # Tuned lens
 
-The chat inspector's tuned lens (`chat/tuned_lens.py`), after Belrose et al. 2023, "Eliciting Latent Predictions
+The chat inspector's tuned lens (`lens/tuned_lens.py`), after Belrose et al. 2023, "Eliciting Latent Predictions
 from Transformers with the Tuned Lens". It covers the integer transformer and the integer hybrid, which are the
 models the inspector can trace.
 
@@ -20,7 +20,7 @@ checks that. With A = I and b = 0 the tuned lens is the logit lens.
 ## Training
 
 The translators minimise the mean over positions of `KL(p_final || p_lens)`, where `p_final` is the model's own
-distribution at that position. The data is the inspector's traces (`chat.inspector.trace`) of token windows. Each
+distribution at that position. The data is the inspector's traces (`lens.inspector.trace`) of token windows. Each
 layer has its own translator, all trained on the same minibatches of positions with Adam in numpy, a cosine decay to
 lr / 10 and a fixed seed, so a run is deterministic. The gradient goes through the norm and the head analytically:
 
@@ -34,9 +34,9 @@ step size matches A's. There are three translator shapes: full (`A = I + M`), lo
 for a wide model) and diagonal (`--diag`). All three are stored as a dense A.
 
 ```sh
-uv run python -m chat.tuned_lens train --model m.npz --text story.txt --windows 64 --len 128 --steps 300
-uv run python -m chat.tuned_lens train --model RUN/step_01000 --corpus fineweb-edu --windows 256 --rank 64
-uv run python -m chat.tuned_lens show --model m.npz
+uv run python -m lens.tuned_lens train --model m.npz --text story.txt --windows 64 --len 128 --steps 300
+uv run python -m lens.tuned_lens train --model RUN/step_01000 --corpus fineweb-edu --windows 256 --rank 64
+uv run python -m lens.tuned_lens show --model m.npz
 ```
 
 Where the windows come from:

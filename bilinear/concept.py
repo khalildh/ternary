@@ -3,13 +3,13 @@ and which features read the FFN's top input directions.
 
 Writing side: a feature's decoder row w_f (residual space, unit-normalized) is a direction u; per layer, M_u's top
 singular value times sqrt(D0) is the most that layer's FFN can write along it (`push`, per unit direction).
-Reading side: for a transcoder of layer L (sae/transcoder.py tc-mlp, chat/dictionaries.py TCDictionary), feature g
+Reading side: for a transcoder of layer L (sae/transcoder.py tc-mlp, lens/dictionaries.py TCDictionary), feature g
 reads h = x gm / rms, i.e. the residual direction gm * W_enc[:, g]; the input directions of M_u's top pair,
 gm * (Wxy_half^T a_s), are compared with those (cosine) to name the features that drive the pair's codes.
 Usage and top activating tokens come from encoding the FFN inputs of a text sample in the exact integer forward.
 
 Only dictionaries with one output direction per feature (tc-mlp, SAEs of the residual) give a u; tc-sparse /
-tc-dense units do not (chat/dictionaries.py) and are listed as skipped.
+tc-dense units do not (lens/dictionaries.py) and are listed as skipped.
 """
 
 import json
@@ -17,12 +17,14 @@ from pathlib import Path
 
 import numpy as np
 
+from ternary.paths import RUNS
+
 from . import core as BC
 
 SCAN_DIRS = ("tc", "dictionaries", "sae", "transcoder")
 
 
-def find_dictionaries(root="runs", max_depth=3):
+def find_dictionaries(root=RUNS, max_depth=3):
     """Every dictionary .npz with a config under root's tc/ dictionaries/ sae*/ transcoder*/ directories: path, kind,
     layer, the checkpoint it names (None if not recorded)."""
     out = []
@@ -59,7 +61,7 @@ def same_weights(ckpt_a, ckpt_b, names=("0.C", "E")):
 
 
 def load(path, ckpt):
-    from chat.dictionaries import Dictionary
+    from lens.dictionaries import Dictionary
     return Dictionary.load(path, model=str(ckpt))
 
 

@@ -1,5 +1,5 @@
 """Ask Claude from the browser: POST /api/claude runs Claude Code headless with the inspector's MCP server
-(chat/mcp_server.py) attached and relays its stream to the client as server-sent events (docs/chat.md, Ask Claude).
+(lens/mcp_server.py) attached and relays its stream to the client as server-sent events (docs/chat.md, Ask Claude).
 
 Off unless the server starts with --claude. Claude gets the inspector's tools only: no built-in tools (`--tools ""`),
 `--allowedTools mcp__ternary-inspector__*`, the shell / file / web tools denied by name as well, only the MCP servers of
@@ -23,7 +23,8 @@ import threading
 import time
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+from ternary.paths import ROOT
+
 SERVER = "ternary-inspector"
 ALLOWED = f"mcp__{SERVER}__*"
 DENIED = ("Bash", "Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch")
@@ -107,7 +108,7 @@ class Claude:
         self.dir = Path(tempfile.mkdtemp(prefix="ternchat-claude-"))      # the runs' cwd: sessions resume from it
         self.mcp_config = self.dir / "mcp.json"
         self.mcp_config.write_text(json.dumps({"mcpServers": {SERVER: {
-            "command": python, "args": ["-m", "chat.mcp_server", "--url", url],
+            "command": python, "args": ["-m", "lens.mcp_server", "--url", url],
             "env": {"PYTHONPATH": str(ROOT)}}}}, indent=1))
 
     def argv(self, question, ctx, session=None):

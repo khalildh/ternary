@@ -8,7 +8,6 @@ import json
 import os
 import subprocess
 import sys
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -17,8 +16,8 @@ mx = pytest.importorskip("mlx.core")
 
 from tern import target
 from tern.compiler import build  # noqa: E402
+from ternary.paths import ROOT  # noqa: E402
 
-ROOT = Path(__file__).resolve().parent.parent
 PROG = ROOT / "examples" / "attn_lm.tern"
 needs_metal = pytest.mark.skipif(
     not target.RUNS_COMPILED,
@@ -28,7 +27,6 @@ needs_metal = pytest.mark.skipif(
 
 def make_run(tmp, ffn, kv_bits):
     """A small random attention model saved like train_memory.py --save."""
-    sys.path.insert(0, str(ROOT))
     import triadic.train_memory as T
     from phase0.model import ModelConfig
     args = {"mixer": "attn", "ffn": ffn, "kv_bits": kv_bits, "token_codes": "", "ffn_c_init": 1.0, "dim": 32,

@@ -1,6 +1,6 @@
 # Neuron poles and sign regimes
 
-`chat/neurons.py` shows a model's own units in the chat inspector before any dictionary decomposes them. It follows
+`lens/neurons.py` shows a model's own units in the chat inspector before any dictionary decomposes them. It follows
 Cammarata 2026, "Neural Networks Are Already Clean" (Goodfire, https://already-clean.goodfire.com/):
 
 - study the network's own neurons first;
@@ -68,8 +68,8 @@ Each pole reports its regimes' shares of its top-k list (k = 50 by default). A u
 ## Build and files
 
 ```sh
-uv run python -m chat.neurons build --model data/int_train/model.npz --text story.txt --windows 64 --len 128
-uv run python -m chat.neurons build --model runs/hyb/step_02000 --corpus tinystories --windows 256 --layers 0,6
+uv run python -m lens.neurons build --model data/int_train/model.npz --text story.txt --windows 64 --len 128
+uv run python -m lens.neurons build --model runs/hyb/step_02000 --corpus tinystories --windows 256 --layers 0,6
 ```
 
 The build writes `<model dir>/neurons/<site>.json` (the site, its summary, and per unit both poles' shape, logits and
@@ -87,7 +87,7 @@ loads them lazily. Memory: one site's activations are tokens x units float32 (64
   With a build, each unit also has `of_max` and `echo_neuron`.
 
 The MCP tools `neurons`, `neuron_units`, `neuron` (examples as text, the max in ⟦..⟧) and `trace_neurons` wrap these
-endpoints (`chat/mcp_server.py`).
+endpoints (`lens/mcp_server.py`).
 
 ## On the tiny random test models
 

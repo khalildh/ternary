@@ -553,7 +553,7 @@ Partly, and the limits are concrete:
   variables would need the table route to give up and the algebraic route to simplify much more.
 
 How many heads of a real model fit these strategies is measured by the [head survey](head_survey.md)
-(`python -m chat.head_survey`): over sampled text, each head of a trained integer model gets its best rule and that
+(`python -m lens.head_survey`): over sampled text, each head of a trained integer model gets its best rule and that
 rule's fidelity, how well a fixed blend by distance fits it, and an estimate of the number of key-token classes it
 needs. It then classifies the head as rule (harden), fixed blend, content (function of the inputs) or opaque
 (transcription). These numbers are statistics on samples, not verification.

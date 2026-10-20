@@ -13,7 +13,6 @@ tern/gpuk_msl.py, tern/rt_gpu_lang.m rt_gpuk_launch):
 
 import os
 import subprocess
-from pathlib import Path
 
 import pytest
 
@@ -23,7 +22,7 @@ from tern.runtime import TernError
 
 from test_parallel import interpret, needs_gpu
 
-ROOT = Path(__file__).resolve().parent.parent
+from ternary.paths import ROOT
 
 
 def run_interp(path):

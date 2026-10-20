@@ -5,7 +5,6 @@ ops are checked op by op in tests/test_tensor_narrow.py and tests/test_gpu_train
 
 import shutil
 import subprocess
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -14,6 +13,7 @@ from tern import target
 from tern import intref as R
 from tern import intref_bwd as B
 from tern.interp import Interpreter
+from ternary.paths import ROOT
 
 mx = pytest.importorskip("mlx.core")
 
@@ -27,7 +27,6 @@ def _mlx_on_cpu():
     yield
     mx.set_default_device(previous)
 
-ROOT = Path(__file__).resolve().parent.parent
 native = pytest.mark.skipif(
     not target.RUNS_COMPILED,
     reason="needs clang and an ARM64 target (macOS, or Linux natively or under qemu)",

@@ -22,7 +22,6 @@ import argparse
 import resource
 import subprocess
 import time
-from pathlib import Path
 
 import numpy as np
 
@@ -30,8 +29,8 @@ from tern import intref, intref_train
 from tern.intops_step import load_ragged
 from tern.compiler import build
 from tern.interp import Interpreter
+from ternary.paths import ROOT
 
-ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "data"
 MODEL = DATA / "check" / "forward_int" / "model_int.npz"
 OUT = DATA / "check" / "train_forward_int"
