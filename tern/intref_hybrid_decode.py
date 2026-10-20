@@ -13,8 +13,11 @@ Sampling is integer too (no float after loading): temperature tq in Q16 (0: gree
 key prng_key(seed, ctr), ctr = the position of the drawn token), the token is the first whose running sum of w
 exceeds u.
 
-CLI: uv run python -m tern.intref_hybrid_decode RUN/step_NNNNN --ids 0,1,2 --n 20 [--temp 0.8 --top-k 40 --seed 1]
-     [--sparse THR.npy]
+Block diffusion (a checkpoint trained with mixed=, docs/diffusion.md): generate_diffusion, blocks of dblock positions
+over the cache, each filled in dsteps steps that unmask the most confident positions (sample_conf).
+
+CLI: uv run python -m tern.intref_hybrid_decode RUN/step_NNNNN --ids 0,1,2 --n 20 [--temp 52429 --top-k 40 --seed 1]
+     [--sparse THR.npy] [--diffusion --dblock 16 --dsteps 4 --mask-id 8]
 """
 
 import math
@@ -104,8 +107,11 @@ class Decoder:
         s = np.abs(zh).max(axis=-1) // self.cfg.KVQ
         return zh // np.maximum(s, 1)[..., None], s
 
-    def forward_rows(self, tok):
-        """Positions pos .. pos + C - 1 of the R rows (tok (C, R)) at once: the logits (R, V) of the last one."""
+    def forward_rows(self, tok, bidir=False):
+        """Positions pos .. pos + C - 1 of the R rows (tok (C, R)) at once: the logits (R, V) of the last one.
+        bidir: a block-diffusion step (block_logits): the C positions attend to the cache and to each other (all
+        of [0, pos + C)), the logits of all of them (C R, V) are returned and pos stays (their K / V are written to
+        the cache's slots pos .. pos + C - 1, to be overwritten by the block's clean rows)."""
         cfg, D, Hh, DH, p0 = self.cfg, self.cfg.D, self.cfg.H, self.cfg.DH, self.pos
         C, Rr = tok.shape
         assert Rr == self.R and p0 + C <= self.tmax
@@ -134,6 +140,8 @@ class Decoder:
                 d = np.einsum("crhd,jrhd->crhj", qh, kt) * ks.transpose(1, 2, 0)[None]
             # (C, R, H, L): query position p0 + c sees the keys j <= p0 + c
             mask = np.arange(L)[None, :] <= (p0 + np.arange(C))[:, None]           # (C, L)
+            if bidir:
+                mask = np.ones((C, L), bool)
             mask = mask[:, None, None, :]
             S = np.where(mask, H.rshr(d * H.isq(DH), 23), np.iinfo(I64).min // 4)
             mx = S.max(axis=-1, keepdims=True)
@@ -150,10 +158,18 @@ class Decoder:
             c8, ac, _ = H.codes(pp, cfg)
             xy, axy = H.pair(c8, ac, cfg)
             x = H.cube(xy, axy, self.W8[f"{l}.C"], self.e[f"{l}.C"], xm, cfg, None if self.thr is None else self.thr[l])
-        xl = x[N - Rr:]
+        xl = x if bidir else x[N - Rr:]
         fq, fa, _ = RT.inorm(xl, self.g["gf"], cfg.D0)
-        self.pos = L
+        if not bidir:
+            self.pos = L
         return H.lin(fq, fa, self.W8["E"], self.e["E"], 16, H.I32MAX)
+
+    def block_logits(self, tok):
+        """A block-diffusion step: the block tok (C, R) at positions pos .. pos + C - 1 over the cache, bidirectional
+        within the block (BD3-LM's noisy rows: the cache is the clean copy of the earlier blocks), the logits of every
+        position (C, R, V); pos stays."""
+        tok = np.asarray(tok, I64)
+        return self.forward_rows(tok, bidir=True).reshape(tok.shape[0], self.R, -1)
 
     def scale_levels_q(self, zh):
         """q^'s levels and scales (C, R, H, DH), (C, R, H): s_q = max |q^| / qlevels (as the cache's)."""
@@ -201,6 +217,94 @@ def sample(logits, temp, top_k, seed, ctr, row=0):
     return int(idx[j])
 
 
+MASK_FLOOR = -(1 << 31)  # the MASK id's logit in the diffusion sampler: below every int32 logit, never drawn
+
+
+def sample_conf(logits, temp, top_k, seed, ctr, row=0, mask_id=H.MASK_ID):
+    """The block-diffusion sampler's draw at a masked position: (token, confidence), with the logit of mask_id set to
+    MASK_FLOOR first (the MASK input is never generated). The token is sample()'s; the confidence its probability
+    under the sampler's integer weights, floor(w_y 2^30 / S) (Q30): for temp > 0 the top-k weights of sample(), for
+    greedy (temp 0) the weights at temperature 1 over the whole vocabulary, w = rshr(iexp(l - l_max), 10) (the
+    argmax's w is 2^20)."""
+    lg = np.array(logits, I64)
+    if 0 <= mask_id < len(lg):
+        lg[mask_id] = MASK_FLOOR
+    y = sample(lg, temp, top_k, seed, ctr, row)
+    if temp <= 0:
+        w = R.rshr(R.iexp(lg - lg.max()), 10)
+        return y, (int(w[y]) << 30) // int(w.sum())
+    V = len(lg)
+    k = V if top_k <= 0 or top_k >= V else top_k
+    idx = np.argsort(-lg, kind="stable")[:k]
+    w = R.rshr(R.iexp(((lg[idx] - lg[idx[0]]) << 16) // temp), 10)
+    return y, (int(w[int(np.flatnonzero(idx == y)[0])]) << 30) // int(w.sum())
+
+
+def generate_diffusion(dec, prompts, n, dblock=16, dsteps=None, temp=0, top_k=0, seed=0, mask_id=H.MASK_ID,
+                       stop=()):
+    """Block-diffusion generation (BD3-LM; docs/diffusion.md "The sampler") of the R prompts (lists of the same
+    length P) by n tokens each: the R lists of new ids (each cut before its first stop id) and the number of block
+    steps (forwards of a block's rows).
+
+    Blocks are aligned to multiples of dblock from position 0, as in training: the block holding position P starts
+    at g0 = P - P mod dblock, the prompt's tail g0 .. P - 1 sits in it as known tokens. The cache holds the clean
+    rows of positions < g0 (the prompt's head, then every finished block; ordinary causal rows: the clean copy of the
+    bd3 window). A block of nb = min(dblock, tmax - g0) positions starts with mask_id at every position >= P;
+    those below P + n are to fill (todo; the rest stay mask_id). Each of the dsteps steps (default dblock: one token
+    per step) runs the block's rows over the cache (Decoder.block_logits: RoPE at the absolute positions, which is
+    the noisy copy's convention: a noisy row sits at its clean twin's position), draws a token and its confidence at
+    every todo position (sample_conf, never mask_id; the PRNG's counter = the position, its element s R + r for step s
+    and row r: so one block of one token, one step, draws as the AR sampler at that position) and unmasks the
+    k = ceil(|todo| / (steps left)) most confident (ties: the lower position). When the block is full its tokens
+    are fed as clean rows (Decoder.prefill: the causal rows that overwrite the noisy ones' cache slots) and the next
+    block starts; generation ends at P + n positions, at tmax, or when every row has met a stop id (a row's
+    tokens after its first stop are dropped; the rest of that block is still filled)."""
+    R_ = dec.R
+    P = np.asarray(prompts, I64).reshape(R_, -1)
+    L0 = P.shape[1]
+    b = dblock
+    S = dsteps or b
+    assert b >= 1 and S >= 1 and dec.pos == 0
+    end = min(L0 + n, dec.tmax)
+    g0 = (L0 // b) * b
+    if g0 > 0:
+        dec.prefill(P[:, :g0].T)
+    out = [[] for _ in range(R_)]
+    done = [False] * R_
+    steps = 0
+    while g0 < end:
+        nb = min(b, dec.tmax - g0)
+        cur = np.full((nb, R_), mask_id, I64)
+        kn = max(0, min(nb, L0 - g0))
+        cur[:kn] = P[:, g0:g0 + kn].T
+        todo = [[j for j in range(kn, nb) if g0 + j < end] for _ in range(R_)]
+        for s in range(S):
+            if not todo[0]:
+                break
+            lg = dec.block_logits(cur)
+            steps += 1
+            k = -(-len(todo[0]) // (S - s))
+            for r in range(R_):
+                dc = {j: sample_conf(lg[j, r], temp, top_k, seed, g0 + j, s * R_ + r, mask_id) for j in todo[r]}
+                pick = sorted(todo[r], key=lambda j: (-dc[j][1], j))[:k]
+                for j in pick:
+                    cur[j, r] = dc[j][0]
+                todo[r] = [j for j in todo[r] if j not in pick]
+        for r in range(R_):
+            for j in range(kn, nb):
+                if g0 + j >= end or done[r]:
+                    break
+                if int(cur[j, r]) in stop:
+                    done[r] = True
+                else:
+                    out[r].append(int(cur[j, r]))
+        if all(done) or g0 + nb >= end:
+            break
+        dec.prefill(cur)
+        g0 += nb
+    return out, steps
+
+
 def q16(s):
     """A decimal string ("0.8") as Q16, as examples/hybrid_int_decode.tern q16: round half up, 12 digits at most."""
     whole, _, frac = s.partition(".")
@@ -238,11 +342,21 @@ def main():
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--rows", type=int, default=1)
     ap.add_argument("--sparse", default="", help="the cube's pair thresholds (NL, F^2) .npy (H.sparse_pairs)")
+    ap.add_argument("--diffusion", action="store_true", help="block diffusion (generate_diffusion)")
+    ap.add_argument("--dblock", type=int, default=16)
+    ap.add_argument("--dsteps", type=int, default=0, help="denoising steps per block (0: dblock)")
+    ap.add_argument("--mask-id", type=int, default=H.MASK_ID)
+    ap.add_argument("--tmax", type=int, default=0)
     a = ap.parse_args()
     cfg, par = load_params(a.ckpt)
     ids = [int(x) for x in a.ids.split(",")]
-    dec = Decoder(cfg, par, rows=a.rows, thr=H.load_thr(a.sparse, cfg) if a.sparse else None)
-    for r, o in enumerate(generate(dec, [ids] * a.rows, a.n, a.temp, a.top_k, a.seed)):
+    dec = Decoder(cfg, par, rows=a.rows, tmax=a.tmax or None, thr=H.load_thr(a.sparse, cfg) if a.sparse else None)
+    if a.diffusion:
+        outs, _ = generate_diffusion(dec, [ids] * a.rows, a.n, a.dblock, a.dsteps or None, a.temp, a.top_k, a.seed,
+                                     a.mask_id)
+    else:
+        outs = generate(dec, [ids] * a.rows, a.n, a.temp, a.top_k, a.seed)
+    for r, o in enumerate(outs):
         print(r, ",".join(map(str, o)))
 
 
