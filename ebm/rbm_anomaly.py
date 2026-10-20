@@ -17,8 +17,8 @@ from pathlib import Path
 import numpy as np
 
 from anomaly import data
+from ternary.paths import ROOT
 
-ROOT = Path(__file__).resolve().parent.parent
 PROG = ROOT / "examples" / "energy_rbm.tern"
 
 

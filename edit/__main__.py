@@ -2,7 +2,9 @@
 
     uv run python -m edit CKPT --facts mixed --n 10 --method grad --layers 8 --out runs/fact-edit/NAME
     uv run python -m edit CKPT --fact "Zorbania" "Quellport" --out runs/fact-edit/zorbania     # one fact, defaults
-    uv run python -m edit CKPT ... --no-save --heldout                                        # measure only
+    uv run python -m edit CKPT ... --heldout                                                  # + held-out loss
+    uv run python -m edit CKPT ... --out OUT --delta OUT/edit.npz        # also the edit as an exact integer delta
+    uv run python -m edit {diff,apply,revert,compare} ...                # deltas: edit/delta.py (exact undo)
 
 Facts: a named set of edit/facts.py (--facts real|fake|counter|person|mixed, the first --n), or --fact SUBJECT
 TARGET (repeatable; relation --relation capital|home). The edited checkpoint OUT/step_NNNNN is CKPT with the edited
@@ -13,6 +15,7 @@ EDIT_INT=numpy for the numpy spec, the same integers) and appended to --log (JSO
 
 import argparse
 import json
+import sys
 import time
 from pathlib import Path
 
@@ -20,11 +23,12 @@ import mlx.core as mx
 import numpy as np
 
 from chat.prompts import Tokenizer
+from ternary.paths import RUNS
 
-from . import core, evaluate as EV, facts as FS, model as M
+from . import core, delta as DL, evaluate as EV, facts as FS, model as M
 
 DEFAULTS = dict(method="grad", layers=[8], pos="last", steps=40, lr=1.0, opt="sgd", kl=0.0, lam=0.1, moment=True,
-                sequential=0, augment=False)
+                sequential=0, augment=False, n_train=3, headroom=1.0, sparse="")
 
 
 class Context:
@@ -66,16 +70,17 @@ def write(ctx: Context, facts, c, log=print):
     k = c["sequential"] or len(facts)
     stats = {}
     for i in range(0, len(facts), k):
-        chunk = FS.augmented(facts[i:i + k]) if c["augment"] else facts[i:i + k]
+        chunk = FS.augmented(facts[i:i + k], c["n_train"]) if c["augment"] else facts[i:i + k]
         if c["method"] == "grad":
             d = core.edit_grad(ctx.fm, ctx.tok, chunk, c["layers"], c["pos"], c["steps"], c["lr"], c["opt"],
                                c["kl"], ctx.preserve() if c["kl"] > 0 else None, log=log)
         elif c["method"] == "rome":
             mom = {l: ctx.moment(l) for l in c["layers"]} if c["moment"] else None
-            d = core.edit_rome(ctx.fm, ctx.tok, chunk, c["layers"], c["pos"], c["lam"], mom, log=log)
+            d = core.edit_rome(ctx.fm, ctx.tok, chunk, c["layers"], c["pos"], c["lam"], mom, log=log,
+                               sparse=c["sparse"])
         else:
             raise ValueError(c["method"])
-        par, st = M.apply_delta(par, d, rescale=c["method"] == "rome")
+        par, st = M.apply_delta(par, d, rescale=c["method"] == "rome", headroom=c["headroom"])
         ctx.fm.set_cubes(par, c["layers"])
         for l, v in st.items():
             s = stats.setdefault(l, dict(rescaled=0, w8_changed=0))
@@ -86,7 +91,15 @@ def write(ctx: Context, facts, c, log=print):
     return par, stats
 
 
-def run(ctx, facts, c, out=None, heldout=False, logfile=None, name=None, log=print):
+def save_delta(ctx, par, layers, path, meta=None):
+    """The edit (par vs the checkpoint ctx was loaded from) as an exact integer delta file (edit/delta.py)."""
+    names = [f"{l}.C" for l in layers] + [f"{l}.C.e" for l in layers]
+    d = DL.make(DL.arrays(ctx.ckpt), {n: par[n] for n in names}, dict(meta or {}, ckpt=str(ctx.ckpt)))
+    DL.save(path, d)
+    return d
+
+
+def run(ctx, facts, c, out=None, heldout=False, logfile=None, name=None, log=print, delta=None):
     t0 = time.time()
     par, stats = write(ctx, facts, c, log=log)
     t1 = time.time()
@@ -94,8 +107,13 @@ def run(ctx, facts, c, out=None, heldout=False, logfile=None, name=None, log=pri
     r.update(name=name, n=len(facts), config={**DEFAULTS, **c}, w8_changed=sum(s["w8_changed"] for s in stats.values()),
              rescaled=sum(s["rescaled"] for s in stats.values()), edit_s=round(t1 - t0, 1),
              ckpt=str(ctx.ckpt))
+    if delta:
+        d = save_delta(ctx, par, sorted(stats), delta, dict(config={**DEFAULTS, **c},
+                                                            facts=[(f["subject"], f["target"]) for f in facts]))
+        r["delta"] = str(delta)
+        log(f"delta {delta}: {DL.summary(d)}")
     if out or heldout:
-        dst = Path(out or "runs/fact-edit/tmp") / ctx.ckpt.name
+        dst = Path(out or RUNS / "fact-edit/tmp") / ctx.ckpt.name
         M.save_checkpoint(ctx.ckpt, dst, par, sorted(stats))
         r["out"] = str(dst)
         if heldout:
@@ -110,6 +128,8 @@ def run(ctx, facts, c, out=None, heldout=False, logfile=None, name=None, log=pri
 
 
 def main():
+    if len(sys.argv) > 1 and sys.argv[1] in ("diff", "apply", "revert", "compare"):
+        return DL.main(sys.argv[1:])
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("ckpt")
     ap.add_argument("--facts", default="mixed")
@@ -126,19 +146,25 @@ def main():
     ap.add_argument("--lam", type=float, default=DEFAULTS["lam"], help="rome: weight of the key moment")
     ap.add_argument("--no-moment", action="store_true", help="rome: identity instead of the text keys' moment")
     ap.add_argument("--augment", action="store_true", help="also write the relation's extra training prompts")
+    ap.add_argument("--n-train", type=int, default=DEFAULTS["n_train"], help="--augment: training prompts per fact")
+    ap.add_argument("--headroom", type=float, default=DEFAULTS["headroom"], help="rescaled rows' max / 32512")
+    ap.add_argument("--sparse", default="", help="rome: sparse patch, e.g. mag:0.05, cols:256, scols:256, rows:64, "
+                    "cols:256,rows:128 (edit/core.py sparse_solve)")
     ap.add_argument("--sequential", type=int, default=0, help="write in chunks of this many facts (0: all at once)")
     ap.add_argument("--out", help="write the edited checkpoint to OUT/step_NNNNN")
+    ap.add_argument("--delta", help="save the edit as an exact integer delta (.npz; edit/delta.py)")
     ap.add_argument("--heldout", action="store_true", help="held-out loss on data/mix and data/sft-mix (compiled)")
     ap.add_argument("--no-chat", action="store_true", help="skip the chat-template evaluation (base models)")
-    ap.add_argument("--log", default="runs/fact-edit/results.jsonl")
+    ap.add_argument("--log", default=str(RUNS / "fact-edit/results.jsonl"))
     ap.add_argument("--mem-gb", type=float, default=6.0)
     a = ap.parse_args()
     mx.set_memory_limit(int(a.mem_gb * 2**30))
     facts = [FS.make(s, t, a.relation) for s, t in a.fact] if a.fact else FS.fact_set(a.facts, a.n)
     ctx = Context(a.ckpt, chat=not a.no_chat)
     c = dict(method=a.method, layers=a.layers, pos=a.pos, steps=a.steps, lr=a.lr, opt=a.opt, kl=a.kl, lam=a.lam,
-             moment=not a.no_moment, sequential=a.sequential, augment=a.augment)
-    r, _ = run(ctx, facts, c, out=a.out, heldout=a.heldout, logfile=a.log)
+             moment=not a.no_moment, sequential=a.sequential, augment=a.augment,
+             n_train=a.n_train, headroom=a.headroom, sparse=a.sparse)
+    r, _ = run(ctx, facts, c, out=a.out, heldout=a.heldout, logfile=a.log, delta=a.delta)
     for k, v in r.items():
         print(f"{k:>12}: {v}")
 

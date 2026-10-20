@@ -1,4 +1,4 @@
-"""sae/transcoder.py's transcoders in the chat inspector (chat/dictionaries.py TCDictionary, chat/attribution.py,
+"""sae/transcoder.py's transcoders in the chat inspector (lens/dictionaries.py TCDictionary, lens/attribution.py,
 chat/server.py; docs/dictionaries.md, docs/transcoder.md): tiny tc-mlp / tc-sparse / tc-dense files in
 sae/transcoder.py's save format (written with numpy), their numpy forward (against a per-row restatement, and against
 sae.transcoder.forward where MLX is importable), the input transform on the integer hybrid (the FFN input bit for bit
@@ -15,8 +15,8 @@ import numpy as np
 import pytest
 from test_chat import post, tiny_tokenizer
 
-from chat import attribution as A
-from chat import dictionaries as Dm
+from lens import attribution as A
+from lens import dictionaries as Dm
 from chat.engine import HybridRefBackend
 from chat.server import Chat, serve
 from tern import intref_hybrid as IH

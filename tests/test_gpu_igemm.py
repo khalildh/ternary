@@ -4,7 +4,6 @@ directly (tests/gpu_igemm.tern): interpreter == Metal == tensor ops. Through the
 int64 fallback and TERN_METAL_MMA=0 (tests/test_gpu_training.py)."""
 
 import subprocess
-from pathlib import Path
 
 import pytest
 
@@ -14,7 +13,8 @@ from tern.interp import Interpreter
 
 from test_parallel import needs_gpu
 
-ROOT = Path(__file__).resolve().parent.parent
+from ternary.paths import ROOT
+
 KERNELS = ROOT / "tern" / "gpu" / "igemm.tern"
 DRIVER = ROOT / "tests" / "gpu_igemm.tern"
 

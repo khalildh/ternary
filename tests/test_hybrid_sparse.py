@@ -15,13 +15,13 @@ from tern import target
 from tern import intref_hybrid as IH
 from tern import intref_hybrid_decode as HD
 from tern.compiler import build
+from ternary.paths import ROOT, RUNS
 
-ROOT = Path(__file__).resolve().parent.parent
 PROG = ROOT / "examples" / "hybrid_int_gen.tern"
 on_metal = target.METAL
 PROMPT = [0, 5, 69, 12, 12, 40, 3, 7, 61, 2, 33, 18]
 # the real checkpoint's test: TERN_SPARSE_CKPT=RUN/step_NNNNN (default this one, skipped when absent)
-REAL = Path(os.environ.get("TERN_SPARSE_CKPT", ROOT / "runs" / "mix-d768-l12-v3-decay100m" / "step_268556"))
+REAL = Path(os.environ.get("TERN_SPARSE_CKPT", RUNS / "mix-d768-l12-v3-decay100m" / "step_268556"))
 
 
 def make_ckpt(run, cfgv, seed=3):
@@ -156,6 +156,7 @@ def decode_ref(cfg, par, tok, thr=None, scores=None):
         IH.cube = cube
 
 
+@pytest.mark.real_checkpoint
 def test_real_checkpoint(exe, tmp_path):
     """A few tokens of the d768 L12 F80 checkpoint, thresholds the per-pair medians on them: the compiled GPU decoder
     (the matrix-vector step's sparse cube) and the GPU training forward equal the reference decoder. (~2 GB: the

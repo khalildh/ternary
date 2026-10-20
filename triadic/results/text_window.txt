@@ -1,0 +1,46 @@
+# triadic/text_dual_borrow.py --window 1 / 4 / 16 (borrowed codes, decay 0.7; 20k training tokens, 3 passes, frozen)
+
+  pass 1: training text top-1, exact 0.131, general 0.147 (547 s)
+  pass 2: training text top-1, exact 0.518, general 0.637 (1096 s)
+  pass 3: training text top-1, exact 0.643, general 0.665 (1636 s)
+
+general memory codes: borrowed (60 of 500), window 1 (decay 0.7); 20000 training tokens, 3 passes, frozen; training ceiling (most frequent continuation) 0.769; new (t-2, t-1) contexts: wiki val 0.80, wiki test 0.79, news 0.86; lam chosen on wiki val: 0.25
+| model | training text, last pass | one-answer contexts | wiki val | wiki test | news |
+|---|---|---|---|---|---|
+| exact (deep temporal memory) alone | 0.643 | 0.746 | 0.110 / 0.184 / 0.092 (top-5 new 0.155) | 0.139 / 0.202 / 0.122 (top-5 new 0.193) | 0.082 / 0.111 / 0.078 (top-5 new 0.128) |
+| dual, lam 0.25 (chosen) | 0.689 | 0.861 | 0.118 / 0.191 / 0.100 (top-5 new 0.175) | 0.146 / 0.213 / 0.128 (top-5 new 0.199) | 0.087 / 0.122 / 0.081 (top-5 new 0.139) |
+| dual, lam 0.5 | 0.688 | 0.941 | 0.115 / 0.181 / 0.099 (top-5 new 0.184) | 0.145 / 0.197 / 0.132 (top-5 new 0.204) | 0.085 / 0.104 / 0.082 (top-5 new 0.146) |
+| dual, lam 1.0 | 0.670 | 0.974 | 0.112 / 0.152 / 0.102 (top-5 new 0.179) | 0.135 / 0.177 / 0.124 (top-5 new 0.198) | 0.077 / 0.089 / 0.075 (top-5 new 0.140) |
+| dual, lam 2.0 | 0.667 | 0.983 | 0.103 / 0.140 / 0.094 (top-5 new 0.168) | 0.117 / 0.165 / 0.105 (top-5 new 0.178) | 0.070 / 0.085 / 0.068 (top-5 new 0.133) |
+| dual, lam 4.0 | 0.666 | 0.986 | 0.098 / 0.140 / 0.088 (top-5 new 0.155) | 0.110 / 0.158 / 0.098 (top-5 new 0.165) | 0.066 / 0.084 / 0.063 (top-5 new 0.122) |
+| general (borrowed codes) alone | 0.665 | 0.986 | 0.092 / 0.140 / 0.080 (top-5 new 0.139) | 0.100 / 0.157 / 0.085 (top-5 new 0.142) | 0.061 / 0.085 / 0.057 (top-5 new 0.107) |
+
+  pass 1: training text top-1, exact 0.131, general 0.159 (583 s)
+  pass 2: training text top-1, exact 0.518, general 0.837 (1165 s)
+  pass 3: training text top-1, exact 0.643, general 0.910 (1736 s)
+
+general memory codes: borrowed (60 of 500), window 4 (decay 0.7); 20000 training tokens, 3 passes, frozen; training ceiling (most frequent continuation) 0.769; new (t-2, t-1) contexts: wiki val 0.80, wiki test 0.79, news 0.86; lam chosen on wiki val: 0.25
+| model | training text, last pass | one-answer contexts | wiki val | wiki test | news |
+|---|---|---|---|---|---|
+| exact (deep temporal memory) alone | 0.643 | 0.746 | 0.110 / 0.184 / 0.092 (top-5 new 0.155) | 0.139 / 0.202 / 0.122 (top-5 new 0.193) | 0.082 / 0.111 / 0.078 (top-5 new 0.128) |
+| dual, lam 0.25 (chosen) | 0.759 | 0.848 | 0.119 / 0.191 / 0.101 (top-5 new 0.175) | 0.145 / 0.198 / 0.131 (top-5 new 0.209) | 0.087 / 0.114 / 0.083 (top-5 new 0.139) |
+| dual, lam 0.5 | 0.837 | 0.916 | 0.119 / 0.188 / 0.102 (top-5 new 0.189) | 0.150 / 0.204 / 0.136 (top-5 new 0.208) | 0.090 / 0.114 / 0.086 (top-5 new 0.148) |
+| dual, lam 1.0 | 0.885 | 0.952 | 0.114 / 0.173 / 0.099 (top-5 new 0.189) | 0.145 / 0.197 / 0.132 (top-5 new 0.208) | 0.088 / 0.107 / 0.085 (top-5 new 0.152) |
+| dual, lam 2.0 | 0.904 | 0.967 | 0.109 / 0.172 / 0.094 (top-5 new 0.178) | 0.136 / 0.181 / 0.124 (top-5 new 0.195) | 0.082 / 0.101 / 0.079 (top-5 new 0.144) |
+| dual, lam 4.0 | 0.909 | 0.971 | 0.102 / 0.165 / 0.086 (top-5 new 0.167) | 0.127 / 0.177 / 0.114 (top-5 new 0.184) | 0.078 / 0.095 / 0.076 (top-5 new 0.138) |
+| general (borrowed codes) alone | 0.910 | 0.973 | 0.097 / 0.154 / 0.083 (top-5 new 0.154) | 0.117 / 0.169 / 0.104 (top-5 new 0.165) | 0.072 / 0.088 / 0.070 (top-5 new 0.124) |
+
+  pass 1: training text top-1, exact 0.131, general 0.160 (675 s)
+  pass 2: training text top-1, exact 0.518, general 0.851 (1349 s)
+  pass 3: training text top-1, exact 0.643, general 0.926 (2019 s)
+
+general memory codes: borrowed (60 of 500), window 16 (decay 0.7); 20000 training tokens, 3 passes, frozen; training ceiling (most frequent continuation) 0.769; new (t-2, t-1) contexts: wiki val 0.80, wiki test 0.79, news 0.86; lam chosen on wiki val: 0.25
+| model | training text, last pass | one-answer contexts | wiki val | wiki test | news |
+|---|---|---|---|---|---|
+| exact (deep temporal memory) alone | 0.643 | 0.746 | 0.110 / 0.184 / 0.092 (top-5 new 0.155) | 0.139 / 0.202 / 0.122 (top-5 new 0.193) | 0.082 / 0.111 / 0.078 (top-5 new 0.128) |
+| dual, lam 0.25 (chosen) | 0.764 | 0.849 | 0.119 / 0.188 / 0.102 (top-5 new 0.174) | 0.149 / 0.208 / 0.134 (top-5 new 0.204) | 0.088 / 0.118 / 0.083 (top-5 new 0.142) |
+| dual, lam 0.5 | 0.845 | 0.917 | 0.118 / 0.189 / 0.101 (top-5 new 0.184) | 0.150 / 0.205 / 0.135 (top-5 new 0.212) | 0.092 / 0.116 / 0.088 (top-5 new 0.148) |
+| dual, lam 1.0 | 0.896 | 0.949 | 0.117 / 0.180 / 0.102 (top-5 new 0.190) | 0.144 / 0.194 / 0.131 (top-5 new 0.217) | 0.090 / 0.108 / 0.087 (top-5 new 0.152) |
+| dual, lam 2.0 | 0.918 | 0.963 | 0.111 / 0.174 / 0.095 (top-5 new 0.187) | 0.135 / 0.186 / 0.121 (top-5 new 0.205) | 0.085 / 0.104 / 0.082 (top-5 new 0.147) |
+| dual, lam 4.0 | 0.924 | 0.969 | 0.108 / 0.173 / 0.092 (top-5 new 0.178) | 0.128 / 0.181 / 0.115 (top-5 new 0.189) | 0.080 / 0.098 / 0.077 (top-5 new 0.138) |
+| general (borrowed codes) alone | 0.926 | 0.971 | 0.100 / 0.167 / 0.083 (top-5 new 0.161) | 0.113 / 0.166 / 0.099 (top-5 new 0.168) | 0.073 / 0.096 / 0.070 (top-5 new 0.127) |

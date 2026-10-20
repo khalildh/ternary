@@ -7,6 +7,13 @@ Per fact (teacher-forced: "success" = every target token is the argmax, i.e. gre
 Specificity:
   nbr_same    neighbor prompts (other countries) whose greedy continuation (5 tokens) is unchanged
   nbr_bleed   neighbor prompts whose first token is now an edited target's first token
+  nbr_true    neighbor prompts still answered with the true capital (teacher-forced, every token the argmax), of
+              those the unedited model answered (nbr_true0: its accuracy); likewise nbr_other (the neighbors' language
+              and continent), subj_other (the edited subjects' language and continent), states (US state capitals),
+              each with its next-token KL and the change of log p(true object) (edit/facts.py probes); nbr_pref:
+              neighbor prompts whose true capital is more likely than every edited target (CounterFact's NS;
+              nbr_pref0 before the edit), states_pref likewise (the base model rarely answers a capital greedily:
+              "The capital of France is the capital of the French Empire", so nbr_true is mostly undefined)
   nbr_kl, unrel_kl   KL(original || edited) of the next-token distribution at the prompt's end (nats)
   unrel_same  unrelated prompts with unchanged greedy continuations; chat_same likewise for unrelated chat
 Held-out loss: `heldout` runs the compiled trainer's eval mode on a saved checkpoint.
@@ -19,9 +26,10 @@ from pathlib import Path
 
 import numpy as np
 
+from ternary.paths import ROOT
+
 from . import core, facts as FS, model as M
 
-ROOT = Path(__file__).resolve().parent.parent
 N_CONT = 5
 N_CHAT = 24
 
@@ -124,7 +132,15 @@ class Baseline:
             self.end = tok.tok.token_to_id("<|end|>")
             self.chat_p = [render_template(tok, [{"role": "user", "content": t}])[0] for t in FS.UNRELATED_CHAT]
             chat_g = [q.gen(p, N_CHAT, (self.end,)) for p in self.chat_p]
+        self.probes = FS.probes()
+        pt = {g: q_targets(q, tok, [(f["prompt"], f) for f in fs]) for g, fs in self.probes.items()}
+        pl = {g: [q.score(p, len(p) - 1, len(p)) for p in self.probe_p(g)] for g in self.probes}
         q.run(cfg, par)
+        pt = {g: v() for g, v in pt.items()}
+        self.probe_ok = {g: [s[0] for s in v] for g, v in pt.items()}
+        self.probe_pt = {g: [s[2] for s in v] for g, v in pt.items()}
+        self._pref0 = {}
+        self.probe_lp = {g: [logp(r()[0]) for r in v] for g, v in pl.items()}
         self.nbr_g = [g() for g in nbr_g]
         self.unrel_g = [g() for g in unrel_g]
         self.nbr_lp = [logp(r()[0]) for r in nbr_lp]
@@ -133,12 +149,84 @@ class Baseline:
             self.chat_g = [g() for g in chat_g]
 
 
+    def probe_p(self, g):
+        return [[0] + self.tok.encode(f["prompt"]) for f in self.probes[g]]
+
+    def pref0(self, targets):
+        """The unedited model's q_pref for these edited targets (cached)."""
+        key = tuple(targets)
+        if key not in self._pref0:
+            q = Queries()
+            get = q_pref(q, self, targets)
+            q.run(self.cfg, self.par)
+            self._pref0[key] = get()
+        return self._pref0[key]
+
+
+PREF_GROUPS = ("nbr", "states")
+
+
+def q_pref(q, base, targets):
+    """() -> {group: [per probe: p(true) > p(t) for every edited target t]} for the capital-wording probes
+    (p: geometric mean over the target's tokens, teacher-forced; CounterFact's neighborhood comparison)."""
+    jobs = {}
+    for g in PREF_GROUPS:
+        jobs[g] = [(q_targets(q, base.tok, [(f["prompt"], f)]),
+                    q_targets(q, base.tok, [(f["prompt"], dict(f, target=t)) for t in targets if t != f["target"]]))
+                   for f in base.probes[g]]
+
+    def get():
+        return {g: [bool(all(tr()[0][2] > x[2] for x in ot())) for tr, ot in v] for g, v in jobs.items()}
+    return get
+
+
+def edited_targets(facts, k=10):
+    ts = sorted({f["target"] for f in facts})
+    return [ts[i] for i in np.linspace(0, len(ts) - 1, min(k, len(ts))).round().astype(int)] if ts else []
+
+
+def q_probes(q, base, subjects=None, targets=None):
+    """() -> per probe group (edit/facts.py probes): group_true = fraction of the probes the unedited model answered
+    (teacher-forced: every target token the argmax) that are still answered, group_true0 = the unedited model's
+    accuracy, group_dlogp = mean change of log p(true object) (per token), group_kl = next-token KL; for the capital
+    wording (nbr, states) with targets (the edits' targets, edited_targets): group_pref / group_pref0 = fraction of
+    probes whose true object is more likely than every edited target, after / before.
+    subjects: subj_other only for these (the edited subjects)."""
+    jobs = {}
+    for g, fs in base.probes.items():
+        idx = [i for i, f in enumerate(fs) if g != "subj_other" or subjects is None or f["subject"] in subjects]
+        if not idx:
+            continue
+        pp = base.probe_p(g)
+        jobs[g] = (idx, q_targets(q, base.tok, [(fs[i]["prompt"], fs[i]) for i in idx]),
+                   [q.score(pp[i], len(pp[i]) - 1, len(pp[i])) for i in idx])
+    pref = q_pref(q, base, targets) if targets else None
+
+    def get():
+        r = {}
+        for g, (idx, t, lps) in jobs.items():
+            ok0 = [base.probe_ok[g][i] for i in idx]
+            t = t()
+            ok = [s[0] for s in t]
+            r[g + "_true0"] = float(np.mean(ok0))
+            r[g + "_true"] = float(np.mean([a for a, b in zip(ok, ok0) if b])) if any(ok0) else None
+            r[g + "_dlogp"] = float(np.mean([np.log(s[2]) - np.log(base.probe_pt[g][i]) for s, i in zip(t, idx)]))
+            r[g + "_kl"] = kl_of([base.probe_lp[g][i] for i in idx], [logp(x()[0]) for x in lps])
+        if pref is not None:
+            p1, p0 = pref(), base.pref0(targets)
+            for g in PREF_GROUPS:
+                r[g + "_pref"], r[g + "_pref0"] = float(np.mean(p1[g])), float(np.mean(p0[g]))
+        return r
+    return get
+
+
 def kl_of(ref, new):
     return float(np.mean([(np.exp(a) * (a - b)).sum() for a, b in zip(ref, new)]))
 
 
-def evaluate(base: Baseline, par, facts, chat=True):
-    """Every measure above for the parameters par, its integer-model queries in one batch (Queries)."""
+def evaluate(base: Baseline, par, facts, chat=True, bleed_facts=None):
+    """Every measure above for the parameters par, its integer-model queries in one batch (Queries). bleed_facts:
+    the facts whose targets count as bleed (default: facts; e.g. every edit so far when facts is a sample)."""
     cfg, tok = base.cfg, base.tok
     q = Queries()
     ex = q_targets(q, tok, [(f["prompt"], f) for f in facts])
@@ -151,8 +239,10 @@ def evaluate(base: Baseline, par, facts, chat=True):
         gu = [q.gen(p, N_CHAT, (base.end,)) for p in base.chat_p]
     nb = q_same_cont(q, base.nbr_p, base.nbr_g)
     un = q_same_cont(q, base.unrel_p, base.unrel_g)
+    edited = facts if bleed_facts is None else bleed_facts
+    pr = q_probes(q, base, {f["subject"] for f in edited}, edited_targets(edited))
     q.run(cfg, par)
-    r = {}
+    r = pr()
     ex = ex()
     r["exact"] = np.mean([s[0] for s in ex])
     r["exact_p"] = np.mean([s[2] for s in ex])
@@ -168,7 +258,7 @@ def evaluate(base: Baseline, par, facts, chat=True):
     s, last = nb()
     r["nbr_same"] = np.mean(s)
     r["nbr_kl"] = kl_of(base.nbr_lp, last)
-    firsts = {tok.encode(f["target"])[0] for f in facts}
+    firsts = {tok.encode(f["target"])[0] for f in (facts if bleed_facts is None else bleed_facts)}
     r["nbr_bleed"] = np.mean([int(np.argmax(lp)) in firsts and int(np.argmax(lp0)) not in firsts
                               for lp, lp0 in zip(last, base.nbr_lp)])
     s, last = un()

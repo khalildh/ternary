@@ -30,8 +30,8 @@ import numpy as np
 
 from tern import intref as R
 from tern import intref_init as I
+from ternary.paths import ROOT
 
-ROOT = Path(__file__).resolve().parent.parent
 I64 = np.int64
 W = 12            # window slots
 F = 6             # features per slot

@@ -37,7 +37,7 @@ Claude Code can drive the models and the inspector through an MCP server, and an
 
 ## Inspector
 
-`/inspect` (`chat/static/inspect.html`, over `chat/inspector.py`) shows the model chosen in its dropdown:
+`/inspect` (`lens/static/inspect.html`, over `lens/inspector.py`) shows the model chosen in its dropdown:
 
 - **Architecture**: the size (parameters, width, layers, heads, vocabulary, context), the parameters by part
   (embedding, attention, MLP / FFN, norms) and the forward pass top to bottom: the embedding, each layer's attention
@@ -65,7 +65,7 @@ Claude Code can drive the models and the inspector through an MCP server, and an
     excites, red inhibits); hovering shows a node's label and connections, clicking a feature opens its dashboard. Its
     replacement score (the influence through features rather than errors) and completeness are shown above it.
     Its source toggle picks **Neurons** (the default without transcoders: the model's own FFN neurons, no dictionary,
-    green / pink by the sign of the activation, `by unit` merging a neuron's positions; `chat/neuron_graph.py`,
+    green / pink by the sign of the activation, `by unit` merging a neuron's positions; `lens/neuron_graph.py`,
     [attribution.md](attribution.md#native-neuron-graphs)) or **Transcoder features**; clicking a neuron shows its
     activations over the prompt and the tokens its output promotes / suppresses.
 - **Features**: the model's sparse dictionaries, one at a time: its metrics (FVU, L0, dead fraction, the loss
@@ -75,10 +75,10 @@ Claude Code can drive the models and the inspector through an MCP server, and an
   metadata has them, the logits its output direction promotes and suppresses, and its top activating contexts with
   each token shaded by the activation.
 
-Sparse dictionaries (`chat/dictionaries.py`) live in the model's directory under `dictionaries/`: `resid.L` an SAE on
+Sparse dictionaries (`lens/dictionaries.py`) live in the model's directory under `dictionaries/`: `resid.L` an SAE on
 the residual stream after layer L, `ffn.L` a transcoder of layer L's FFN (`<site>.npz` and its metadata `<site>.json`
-with a dashboard per feature). Train them with `uv run python -m chat.dictionaries train ...`. The attribution graphs
-(`chat/attribution.py`) need the `ffn.*` transcoders. Without dictionaries the inspector says how to train them and
+with a dashboard per feature). Train them with `uv run python -m lens.dictionaries train ...`. The attribution graphs
+(`lens/attribution.py`) need the `ffn.*` transcoders. Without dictionaries the inspector says how to train them and
 works as before. A dictionary's activations on a trace are its encoder on the trace's own vectors: the residual stream
 after layer L (`resid.L`) or the FFN's input, the residual stream after layer L's attention (`ffn.L`).
 The transcoders of `sae/transcoder.py` (docs/transcoder.md) load too, on a hybrid: the site's label names their code
@@ -96,7 +96,7 @@ trace covers at most the model's context (the end of a longer one).
 
 ### Direct logit attribution
 
-Under the position panel, **Direct logit attribution** (`chat/dla.py`) splits the selected position's logit of a
+Under the position panel, **Direct logit attribution** (`lens/dla.py`) splits the selected position's logit of a
 target token (a top prediction, by default the first, or the token that came next) into what each part of the model
 wrote into the residual stream: the token embedding, each layer's attention (**▸** opens its heads) and each layer's
 FFN, as diverging bars in layer order, with their sum and the actual logit; **logit − mean** splits the target's
@@ -116,7 +116,7 @@ integer transformer (attention per head, the MLP) and the integer hybrid (attent
 projection, the triadic FFN as one block).
 ### Numerics
 
-The **Numerics** card (Activations; `chat/numerics.py`) shows where the integer-only arithmetic loses information on
+The **Numerics** card (Activations; `lens/numerics.py`) shows where the integer-only arithmetic loses information on
 the inspected context. It re-runs the reference forward with every saturation and rounding instrumented (its logits
 are the reference's bit for bit: `tests/test_numerics.py`) and draws a sites x positions heatmap of one measure:
 
@@ -137,7 +137,7 @@ The summary line names the clipped sites (in red), the least headroom, the worst
 underflow.
 ### Heads and outliers
 
-The Activations tab's **Heads and outliers** card (`chat/sinks.py`, from the trace: no new forward) looks for two
+The Activations tab's **Heads and outliers** card (`lens/sinks.py`, from the trace: no new forward) looks for two
 things found in large models: *attention sinks* (Xiao et al. 2023, "Efficient Streaming Language Models with
 Attention Sinks": heads that park their attention on the first token when they have nothing to read) and *massive
 activations* (Sun et al. 2024, "Massive Activations in Large Language Models": a few residual dimensions, at a few
@@ -154,16 +154,16 @@ positions such as the first, far above the rest).
   of the others'. Clicking a dimension selects its layer and first position.
 The same per-head statistics over a whole corpus sample, plus rule detectors (offset, same token, induction,
 delimiter token sets), positional-vs-content fits and a classification of every head for decompilation, come from
-the command-line [head survey](head_survey.md) (`uv run python -m chat.head_survey --model CKPT --data DIR`).
+the command-line [head survey](head_survey.md) (`uv run python -m lens.head_survey --model CKPT --data DIR`).
 ### Tuned lens
 
 The logit lens reads an early layer through the final norm and head as if the remaining layers were not there, which
-for early layers is often far from the model's own prediction. The *tuned lens* (`chat/tuned_lens.py`,
+for early layers is often far from the model's own prediction. The *tuned lens* (`lens/tuned_lens.py`,
 [tuned_lens.md](tuned_lens.md)) first maps the residual through a per-layer affine translator trained to make that
 reading match the model's final distribution. Train one per model (it is saved next to it as `tuned_lens.npz`):
 
 ```sh
-uv run python -m chat.tuned_lens train --model m.npz --text story.txt --windows 64 --len 128 --steps 300
+uv run python -m lens.tuned_lens train --model m.npz --text story.txt --windows 64 --len 128 --steps 300
 ```
 
 When the inspected model has one, the heatmap card's **Logit lens / Tuned lens** switch chooses which lens the lens
@@ -173,7 +173,7 @@ held-out KL per layer of both lenses. Without one, the switch is disabled and th
 <!-- nlatrain -->
 ### Trained natural language autoencoders
 
-`chat/nla_train.py` ([nla_train.md](nla_train.md)) trains a cross-model NLA for one layer of the model: a reader LLM
+`lens/nla_train.py` ([nla_train.md](nla_train.md)) trains a cross-model NLA for one layer of the model: a reader LLM
 (Qwen2.5-0.5B-Instruct by default, with mlx-lm) that verbalizes the residual after the layer through a learned
 soft-token adapter (the AV), and the same reader reading the text back to the activation (the AR). It is warm-started
 on NLA-lite's explanations, then GRPO on the AV with the AR's FVE as the reward. When the model has trained weights
@@ -184,7 +184,7 @@ on NLA-lite's explanations, then GRPO on the AV with the AR's FVE as the reward.
 <!-- neurons -->
 ### Neurons
 
-The **Neurons** tab and the Activations tab's **Active neurons** card (`chat/neurons.py`, [neurons.md](neurons.md))
+The **Neurons** tab and the Activations tab's **Active neurons** card (`lens/neurons.py`, [neurons.md](neurons.md))
 show the model's own units before any dictionary decomposes them: `mlp.L`, the integer transformer's SwiGLU hidden
 units h = SiLU(gate) · up, and `codes.L`, the hybrid's signed triadic code units x0.., y0... Each unit has a + pole and
 a − pole (Cammarata 2026, "Neural Networks Are Already Clean", Goodfire). Each pole shows its top contexts (diverging
@@ -195,7 +195,7 @@ first. Active neurons lists the strongest unit poles at the selected position, l
 regime of each. Clicking one shades its activation over the text and opens its page. Build the dashboards with:
 
 ```sh
-uv run python -m chat.neurons build --model m.npz --text story.txt --windows 64 --len 128
+uv run python -m lens.neurons build --model m.npz --text story.txt --windows 64 --len 128
 ```
 
 Endpoints: `GET /api/neurons?model=`, `/api/neurons/units?model&site&offset&limit&sort=max|rate|echo|cliff|id`,
@@ -205,7 +205,7 @@ Endpoints: `GET /api/neurons?model=`, `/api/neurons/units?model&site&offset&limi
 <!-- nla -->
 ### Explain this activation (NLA)
 
-The Activations tab's **Explain this activation (NLA)** card (`chat/nla.py`, [nla.md](nla.md)) is NLA-lite, after
+The Activations tab's **Explain this activation (NLA)** card (`lens/nla.py`, [nla.md](nla.md)) is NLA-lite, after
 Anthropic's Natural Language Autoencoders (2026). A verbalizer writes n explanations of the residual stream after a
 layer at the selected position. With `--claude` the verbalizer is Claude, else a template. It sees only views of the
 vector, never the context text: the lens, neuron poles, dictionary features and the norm.
@@ -220,8 +220,8 @@ A reconstructor trained on the model's own reading of explanations rebuilds the 
 Set it up per model and layer:
 
 ```sh
-uv run python -m chat.nla bootstrap --model m.npz --layer 1 --text story.txt   # stats, templates, the AR, eval
-uv run python -m chat.nla verbalize --model m.npz --layer 1 --text story.txt --n 3 --count 8   # with Claude
+uv run python -m lens.nla bootstrap --model m.npz --layer 1 --text story.txt   # stats, templates, the AR, eval
+uv run python -m lens.nla verbalize --model m.npz --layer 1 --text story.txt --n 3 --count 8   # with Claude
 ```
 
 Endpoints: `POST /api/nla/explain {trace, pos, layer, n}` and `GET /api/nla?model&layer`. MCP tools: `nla_explain`
@@ -231,7 +231,7 @@ and `nla_status`. Files: `<model dir>/nla/` (`explanations.jsonl` and the rest o
 
 Claude Code can use the chat server's models and inspector, and the inspector can ask Claude Code.
 
-**MCP server.** `chat/mcp_server.py` is an MCP server (stdio, JSON-RPC 2.0, no `mcp` package) over the chat server's
+**MCP server.** `lens/mcp_server.py` is an MCP server (stdio, JSON-RPC 2.0, no `mcp` package) over the chat server's
 HTTP API, so it shares the server's open models and cached traces with the browser: a trace id from the inspector
 works in Claude, and the other way round. The repo's `.mcp.json` registers it as `ternary-inspector`, so `claude`
 started in this repo has its tools while a chat server runs (on port 8000; else `--url` / `$TERNCHAT_URL`):
@@ -239,7 +239,7 @@ started in this repo has its tools while a chat server runs (on port 8000; else 
 ```sh
 uv run python -m chat --model data/int_train/model.npz &        # the chat server
 claude                                                         # /mcp lists ternary-inspector
-uv run python -m chat.mcp_server --url http://127.0.0.1:8001   # by hand, for another client
+uv run python -m lens.mcp_server --url http://127.0.0.1:8001   # by hand, for another client
 ```
 
 | tool | endpoint | returns |
@@ -254,7 +254,7 @@ uv run python -m chat.mcp_server --url http://127.0.0.1:8001   # by hand, for an
 | `attention(trace, layer, query_pos, top_k)` | `GET /api/inspect/attn` | per head the top-k attended positions (tokens, weights) and entropy |
 | `position(trace, pos)` | `GET /api/inspect/pos` | the logit lens' top 5 per layer, residual and FFN norms per layer |
 
-The tools are one table (`TOOLS` in `chat/mcp_server.py`: name, description, input schema, HTTP method and path, how
+The tools are one table (`TOOLS` in `lens/mcp_server.py`: name, description, input schema, HTTP method and path, how
 the arguments map, the formatter); a new endpoint is one row. Rows marked `requires` (direct logit attribution,
 numerics, sinks, patching, tuned lens, dictionaries, attribution graphs) are listed only when the server has their
 endpoint: `tools/list` probes each once and hides it when the server answers 404. Results are compact JSON (no
@@ -262,7 +262,7 @@ base64 arrays); one larger than 24k characters is trimmed (lists cut) with a `_n
 
 <!-- explain -->
 **Explanation tests.** The tools `explain_scan`, `explain_score`, `explain_test`, `explain_bundles` and
-`explain_notes` (`chat/explain.py`, [explanations.md](explanations.md)) test an explanation of one unit (`mlp.L.U`,
+`explain_notes` (`lens/explain.py`, [explanations.md](explanations.md)) test an explanation of one unit (`mlp.L.U`,
 `codes.L.xI`, `dict:SITE:F`, pole `+` / `-`) by the protocol of Cammarata 2026, "Neural Networks Are Already Clean":
 positives, near misses and distant controls written before scoring, a blind maximum written from the explanation
 alone, each scored as a share of the unit's corpus maximum ("strong": at least 30%), a verdict (the positives must beat
@@ -288,7 +288,7 @@ The server runs Claude Code headless (`chat/claude.py`; the `claude` CLI must be
 
 ```sh
 claude -p "<the selection and the question>" --output-format stream-json --verbose --include-partial-messages \
-  --mcp-config <a generated config: python -m chat.mcp_server --url <this server>> --strict-mcp-config \
+  --mcp-config <a generated config: python -m lens.mcp_server --url <this server>> --strict-mcp-config \
   --tools "" --allowedTools "mcp__ternary-inspector__*" \
   --disallowedTools Bash,Edit,Write,NotebookEdit,WebFetch,WebSearch --permission-mode dontAsk \
   --append-system-prompt "<what the inspector is>" [--resume <session id>]
@@ -303,7 +303,7 @@ UUID. One run at a time (another gets 409), a timeout, and a client that disconn
 process group. Runs work in a temporary directory, which `--resume` needs to find the session.
 ### Interventions
 
-The **Interventions** tab (`chat/patching.py`) asks causal questions of the integer model, on a hookable copy of the
+The **Interventions** tab (`lens/patching.py`) asks causal questions of the integer model, on a hookable copy of the
 same numpy reference (`tests/test_patching.py`: with no edit its logits are the reference's bit for bit, the
 transformer's and the hybrid's). Its sites, per layer: the attention output per head (the transformer's before its
 sub-layer norm and `o_proj`, the hybrid's before its int8 quantization and `o`), what the attention adds to the
@@ -333,7 +333,7 @@ arithmetic.
   `cat -> cat; 1135 -> 1135; hello -> hello; {x} ->`), after a chosen layer (default the same), and the model decodes
   a few tokens greedily with the injected residual in place; the same prompt's continuation without it is shown too.
 <!-- weak -->
-- **Weak activations** (`chat/weak.py`, docs/neuron_development.md; Cammarata 2026): zero the weakest p% of the FFN's
+- **Weak activations** (`lens/weak.py`, docs/neuron_development.md; Cammarata 2026): zero the weakest p% of the FFN's
   hidden units' activations (of each layer's |activations|, or below p% of each unit's max over the context) at one
   layer or all at once, against the control of removing the strongest activations of the same mass. A chart of the
   context's next-token loss (or accuracy, or KL from the unablated model) against p for both, and at one p the
@@ -344,14 +344,14 @@ arithmetic.
 
 ### Over training
 
-The **Over training** card of the Activations tab (`chat/develop.py`, docs/neuron_development.md) follows one FFN unit
+The **Over training** card of the Activations tab (`lens/develop.py`, docs/neuron_development.md) follows one FFN unit
 (the selected layer's strongest at the selected position, or any: an index, or `x3` / `y5` for the hybrid's code
 units) across the checkpoints of the model's run: an integer hybrid checkpoint's sibling `RUN/step_NNNNN`
 directories, or the `.npz` files of the same shape next to an integer model. It shows the facets of the unit's top
 contexts as bands per step (their share of the top-k), the activation range, the firing rate and the drift from the
 step before (top-k overlap, correlation) as lines, and each step's top contexts; a + / − pole switch; **Find
 broadening** ranks the layer's units by the growth of their facet-share entropy from the first checkpoint to the last.
-It uses the window set last built with `uv run python -m chat.develop build --run RUN --text FILE` (cached in
+It uses the window set last built with `uv run python -m lens.develop build --run RUN --text FILE` (cached in
 `RUN/develop/`), else the inspected context as one window. A model with one checkpoint gets a hint on how to serve
 one of a run.
 <!-- /develop -->
@@ -367,12 +367,12 @@ one of a run.
 | `examples/attn_model.tern` | the attention models' GPU forward with a KV cache (`A.load`, `A.forward`, `A.step`) |
 | `chat/engine.py` | backends (below) and `TextStream`: token ids to text deltas, holding back split UTF-8 characters and stop strings |
 | `chat/sampling.py` | the tern sampler in Python, for the reference backend |
-| `chat/prompts.py` | the tokenizer, chat / complete prompts, dropping the oldest turns to fit the context |
+| `ternary/tokens.py` | the tokenizer, chat / complete prompts, dropping the oldest turns to fit the context |
 | `chat/server.py` | HTTP server: the client, `/api/*`, a minimal OpenAI-style `/v1/chat/completions` |
 | `chat/static/index.html` | the client: one file, no dependencies; settings and the conversation are kept in the browser |
-| `chat/inspector.py` | architecture, weights and activation traces of a backend's model (from the numpy references) |
-| `chat/numerics.py` | the inspector's integer numerics: saturation headroom, quantization loss, softmax underflow, K / V quantization |
-| `chat/static/inspect.html` | the inspector (`/inspect`): one file, no dependencies |
+| `lens/inspector.py` | architecture, weights and activation traces of a backend's model (from the numpy references) |
+| `lens/numerics.py` | the inspector's integer numerics: saturation headroom, quantization loss, softmax underflow, K / V quantization |
+| `lens/static/inspect.html` | the inspector (`/inspect`): one file, no dependencies |
 
 Backends (`--backend`):
 
@@ -424,7 +424,7 @@ uv run python -m phase0.finetune_chat --checkpoint runs/ternary-bitnet \
 uv run python -m chat --model runs/ternary-bitnet-chat/model_int.npz
 ```
 
-- **Format**: `chat/prompts.py` `render` builds both the training rows and the harness's prompts, segment by segment, so
+- **Format**: `ternary/tokens.py` `render` builds both the training rows and the harness's prompts, segment by segment, so
   the two are the same tokens. The loss covers each assistant reply and what ends it: the `User:` that hands the turn
   back (the harness stops there) or `<|endoftext|>` after the last reply. The prompt, system text and user turns get no
   loss.
@@ -817,15 +817,15 @@ every answer that mentions tokens has their `pieces`):
   at the position (summaries with `act`), `active` (the number of nonzero features per position) and, with
   `feature`, `feature: {id, acts (per position), max_act}`;
 - `POST /api/graph {"trace", "pos", "target"?}` (and optionally `node_threshold`, `edge_threshold`, `max_nodes`) ->
-  `chat/attribution.py`'s graph: `pos`, `target {id, logit, prob}`, `tokens`, `n_layers`, `nodes` (`id`, `type`:
+  `lens/attribution.py`'s graph: `pos`, `target {id, logit, prob}`, `tokens`, `n_layers`, `nodes` (`id`, `type`:
   embedding / feature / error / logit, `layer`, `pos`, `feature`, `activation`, `influence`, `label`), `edges`
   (`source`, `target`, `weight`), `replacement_score`, `completeness`, `notes` (the untraceable transcoders whose
   FFN went to the error nodes; when none can be traced: 400 with the reason). With `"kind": "neurons"` (the default
-  when the model has no `ffn.*` transcoders; `"features"` forces the transcoders) it is `chat/neuron_graph.py`'s
+  when the model has no `ffn.*` transcoders; `"features"` forces the transcoders) it is `lens/neuron_graph.py`'s
   native-neuron graph instead (`source: "neurons"`, `neuron` nodes, `units`; `"group": "unit"` for supernodes).
 
 A model without dictionaries gets 404 `{"error": "no dictionaries for this model", "hint": ...}`, a server without
-`chat/dictionaries.py` / `chat/attribution.py` 501, a graph of kind `features` without `ffn.*` transcoders 400.
+`lens/dictionaries.py` / `lens/attribution.py` 501, a graph of kind `features` without `ffn.*` transcoders 400.
 `GET /api/inspect/numerics?trace=ID` (computed once per trace): `{T, kind, sites: [{name, layer, kind, limit_bits,
 size, clipped: [T], headroom_bits: [T]}], quant: [{name, layer, kind, levels, rel_err: [T], crest: [T],
 zero_frac: [T]}], softmax: [{layer, zero: [T], zero_frac: [T]}], kv: null | {kind, levels, layers: [{layer, k, v:
@@ -833,7 +833,7 @@ zero_frac: [T]}], softmax: [{layer, zero: [T], zero_frac: [T]}], kv: null | {kin
 worst_headroom_bits, worst_headroom_site, worst_quant_site, softmax_zero_frac}}` (`layer` null: the embedding, the
 final norm, the head).
 
-`GET /api/inspect/sinks?trace=ID[&top=K]` (heads and outliers, `chat/sinks.py`): `{heads: [{layer, head, sink, prev,
+`GET /api/inspect/sinks?trace=ID[&top=K]` (heads and outliers, `lens/sinks.py`): `{heads: [{layer, head, sink, prev,
 self, dist, kind: "sink" | "previous-token" | "self" | "mixed"}], massive: [{layer, median_abs, dims: [{dim,
 max_abs, ratio, positions}]}], pos0_norm_ratio: [per layer], thresholds, T, n_layers, heads_per_layer}`.
 `GET /api/inspect/pos?trace=ID&pos=P` (the position's vectors and logit lens). `GET /api/tuned?model=NAME`: the model's tuned lens
@@ -847,7 +847,7 @@ max_abs, ratio, positions}]}], pos0_norm_ratio: [per layer], thresholds, T, n_la
 `mcp`: the MCP server's status, `tools`), `delta` (`text`), `tool` (`id`, `name`, `args`), `tool_result` (`id`,
 `text`, `error`), `result` (`session_id`, `total_cost_usd`, `duration_ms`, `num_turns`, `error`), `error`
 (`message`), `end` (`code`). `/api/info` says whether it is on (`claude`).
-Interventions (`chat/patching.py`; a context is `"ids"` or text, tokenized after BOS; a token is an id, text that is
+Interventions (`lens/patching.py`; a context is `"ids"` or text, tokenized after BOS; a token is an id, text that is
 one token, or `"#id"`): `POST /api/patch/ablate {"model", "ids" | "text", "site": "L.head.H" | "L.attn" | "L.ffn" |
 "L.mid" | "L.resid" | "embed", "positions" (default all), "mode": "zero" | "mean", "pos" (default -1), "target"}`,
 `POST /api/patch/sweep {"model", "clean", "corrupt", "answer", "wrong", "kinds": ["resid", "attn", "ffn", "head"]}`
@@ -871,7 +871,7 @@ corr}]`, `first`, `last`.
 <!-- /develop -->
 
 <!-- explain -->
-Explanation tests (`chat/explain.py`; [explanations.md](explanations.md) has the fields): `POST /api/explain/score
+Explanation tests (`lens/explain.py`; [explanations.md](explanations.md) has the fields): `POST /api/explain/score
 {"model", "unit", "pole", "texts", "ablate"}`, `POST /api/explain/scan {"unit", "pole", "k"}` (the corpus top-k: the
 reference max), `POST /api/explain/test {"unit", "pole", "explanation", "positives", "near_misses", "distant",
 "blind"}` (strong rates, separation, the blind maximum's ratio, the verdict), `POST /api/explain/bundles {"unit",

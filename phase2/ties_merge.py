@@ -53,7 +53,7 @@ import numpy as np
 from mlx.utils import tree_flatten, tree_unflatten
 from tokenizers import Tokenizer, models, pre_tokenizers
 
-from phase0.data import DATA_DIR, EOT, TokenStream
+from ternary.corpus import DATA_DIR, EOT, TokenStream
 from phase0.model import PRESETS, ModelConfig, Transformer, loss_fn, ternary_codes
 from phase0.train import RUNS, RUNS_DIR, make_optimizer
 

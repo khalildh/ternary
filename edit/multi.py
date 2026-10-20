@@ -13,6 +13,8 @@ from pathlib import Path
 
 import mlx.core as mx
 
+from ternary.paths import RUNS
+
 from . import __main__ as E, facts as FS
 
 TRAIN = ["{s}, whose capital is", "Q: What is the capital of {s}? A:", "The government of {s} sits in",
@@ -56,7 +58,7 @@ def main():
     ap.add_argument("--facts", default="one", choices=["one", "ten"])
     ap.add_argument("--steps", type=int, default=100)
     ap.add_argument("--kl", type=float, default=4.0)
-    ap.add_argument("--log", default="runs/fact-edit/multi.jsonl")
+    ap.add_argument("--log", default=str(RUNS / "fact-edit/multi.jsonl"))
     ap.add_argument("--mem-gb", type=float, default=6.0)
     ap.add_argument("--configs", type=int, nargs="+", help="indices into CONFIGS (default: all)")
     a = ap.parse_args()

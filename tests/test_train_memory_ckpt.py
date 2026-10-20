@@ -4,12 +4,12 @@ state, the data sampler) ends with the same val loss and the same curve as the r
 import json
 import subprocess
 import sys
-from pathlib import Path
 
 import pytest
 
+from ternary.paths import ROOT
+
 pytest.importorskip("mlx.core")
-ROOT = Path(__file__).resolve().parent.parent
 if not (ROOT / "data" / "train.bin").exists() or not (ROOT / "data" / "valid.bin").exists():
     pytest.skip("needs data/train.bin and data/valid.bin (phase0/data.py)", allow_module_level=True)
 

@@ -6,7 +6,6 @@ model on the corpus's token files."""
 
 import os
 import subprocess
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -14,8 +13,8 @@ import pytest
 from phase0 import web_data as W
 from tern import target
 from tern.compiler import build
+from ternary.paths import ROOT
 
-ROOT = Path(__file__).resolve().parent.parent
 on_metal = target.METAL
 pytestmark = pytest.mark.skipif(not on_metal, reason="needs clang and Metal on Apple Silicon")
 

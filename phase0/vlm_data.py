@@ -63,7 +63,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .data import DATA_DIR
+from ternary.corpus import DATA_DIR
 
 ROOT = DATA_DIR / "vlm"
 COCO_ANN = "http://images.cocodataset.org/annotations/annotations_trainval2017.zip"

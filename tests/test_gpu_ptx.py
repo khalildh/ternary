@@ -11,14 +11,12 @@
 import os
 import shutil
 import subprocess
-from pathlib import Path
 
 import pytest
 
 from tern import target
 from tern.interp import Interpreter
-
-ROOT = Path(__file__).resolve().parent.parent
+from ternary.paths import ROOT
 
 # (kernels prepended to the driver or None, driver, argv): small shapes, edge values (the simulator is slow)
 PROGRAMS = {
@@ -62,6 +60,19 @@ def test_ptx_in_simulator_equals_interpreter(name, tmp_path):
     want = interp(path, argv)
     assert want.strip()
     assert interp(path, argv, backend="ptx") == want
+
+
+def test_simulated_float_min_max_of_equal_zeros():
+    """min / max of +0 and -0 is b on every machine (numpy's fmin / fmax order the zeros on ARM64 only)."""
+    import numpy as np
+    from tern.gpuk_sim import h_max, h_min
+    z, nz = np.float32(0.0), np.float32(-0.0)
+    for a, b in ((z, nz), (nz, z)):
+        for f in (h_min, h_max):
+            assert np.signbit(f(a, b, "float32")) == np.signbit(b)
+            r = f(np.full(40, a), np.full(40, b), "float32")
+            assert r.dtype == np.float32 and np.all(np.signbit(r) == np.signbit(b))
+    assert h_min(np.float32(np.nan), z, "float32") == 0 and h_max(z, np.float32(np.nan), "float32") == 0
 
 
 @pytest.fixture(scope="module")

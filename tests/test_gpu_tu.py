@@ -16,7 +16,6 @@ tests/gpu_tu_update.tern launches the kernel step after step against the CPU upd
 import os
 import re
 import subprocess
-from pathlib import Path
 
 import pytest
 
@@ -26,7 +25,8 @@ from tern.intref_bwd import prng_key
 
 from test_parallel import needs_gpu
 
-ROOT = Path(__file__).resolve().parent.parent
+from ternary.paths import ROOT
+
 KERNELS = ROOT / "tern" / "gpu" / "iops.tern"
 DRIVER = ROOT / "tests" / "gpu_tu_update.tern"
 

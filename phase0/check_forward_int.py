@@ -18,15 +18,14 @@ and decode speed. Run from the repository root:
 import argparse
 import subprocess
 import time
-from pathlib import Path
 
 import numpy as np
 
 from tern import intref
 from tern.compiler import build
 from tern.interp import Interpreter
+from ternary.paths import ROOT
 
-ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "data"
 SRC = DATA / "check" / "forward" / "model.npz"
 OUT = DATA / "check" / "forward_int"

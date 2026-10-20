@@ -6,7 +6,6 @@ chat backends of a hybrid checkpoint agree."""
 
 import os
 import subprocess
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -15,8 +14,8 @@ from tern import target
 from tern import intref_hybrid as IH
 from tern import intref_hybrid_decode as HD
 from tern.compiler import build
+from ternary.paths import ROOT, RUNS
 
-ROOT = Path(__file__).resolve().parent.parent
 PROG = ROOT / "examples" / "hybrid_int_gen.tern"
 on_metal = target.METAL
 SMALL = [70, 32, 2, 2, 6, 1, 1, 16]   # V D NL H F KVQ B T
@@ -246,11 +245,12 @@ def test_score(ckpt, tmp_path, request, dev, extra):
     assert line and np.isclose(float(line[0].split()[6].rstrip(",")), lp.sum(), rtol=1e-12, atol=0), out
 
 
-REAL = ROOT / "runs" / "mix-d768-l12-v3-decay100m" / "step_268556"
+REAL = RUNS / "mix-d768-l12-v3-decay100m" / "step_268556"
 
 
 # a real checkpoint (d768, V 32768; skipped without it): score= over 300 positions == ref_logprobs on the same
 # decoder's logits (check=), plain RoPE and YaRN
+@pytest.mark.real_checkpoint
 @pytest.mark.parametrize("rope", ["plain", "yarn"])
 def test_score_real(exe, tmp_path, rope):
     if not REAL.exists():
@@ -322,7 +322,7 @@ def test_chat_backends(ckpt, exe):
 def test_inspector_trace(ckpt):
     """The chat inspector's trace of a hybrid checkpoint (the training forward with its tape) has the decoder's
     logits, position by position, and its architecture lists every matrix."""
-    from chat import inspector as I
+    from lens import inspector as I
     from chat.engine import HybridRefBackend
     b = HybridRefBackend(ckpt)
     tr = I.trace(b, PROMPT)
@@ -418,3 +418,28 @@ def test_batched_prefill_interpreter(ckpt, tmp_path, request):
     interp = ["uv", "run", "python", "-m", "tern", str(PROG)]
     for ql, qk in ((0, "alu"), (4, "packed"), (0, "mma"), (4, "mma")):
         dump_matches(interp, ckpt, tmp_path, PROMPT, 16, 2, ql, ["prefill=8", f"qk={qk}"])
+
+
+# the recomputed attention (attn=recompute: pf_rcs / pf_rcv, the scores never stored; docs/integer_hybrid.md
+# "Recomputed attention"): the last logits and the whole cache == step by step (the reference), int32 and quantized q,
+# 1 / 6 / 33 rows, chunks below 8 positions (the stored path) mixed in, past the split threshold and several key chunks
+# (1100 positions), pf_rcv's elements in blocks (rcw=8: two blocks of DH 16)
+@pytest.mark.parametrize("n,rows,ql,extra", [(40, 1, 0, ["prefill=16"]), (40, 6, 4, ["prefill=9"]),
+                                             (300, 1, 4, ["prefill=64"]), (300, 1, 0, ["rcw=8"]),
+                                             (1100, 1, 0, []), (1100, 1, 4, ["prefill=100"]),
+                                             (1100, 33, 0, ["prefill=64"]), (1100, 6, 1, ["prefill=50", "rcw=8"])])
+def test_recomputed_prefill(exe, ckpt, tmp_path, n, rows, ql, extra):
+    toks = LONG[:n]
+    dump_matches([str(exe)], ckpt, tmp_path, toks, 64 if n <= 64 else 1200, rows, ql, ["attn=recompute", *extra])
+
+
+def test_recomputed_prefill_interpreter(ckpt, tmp_path, request):
+    """pf_rcs / pf_rcv in the interpreter's simulation (races, barriers, the matrix units' exactness): 2 rows, a chunk
+    of 8 then 4 (the stored path), int32 and two-trit q, one and two element blocks; 270 positions (two key chunks)."""
+    if request.node.callspec.id != "kvq4":
+        pytest.skip("interpreted on the kvq4 checkpoint only")
+    interp = ["uv", "run", "python", "-m", "tern", str(PROG)]
+    for ql, cw in ((0, 16), (4, 8)):
+        dump_matches(interp, ckpt, tmp_path, PROMPT, 16, 2, ql, ["prefill=8", "attn=recompute", f"rcw={cw}"])
+    # two key chunks (270 positions: chunks of 200 and 70)
+    dump_matches(interp, ckpt, tmp_path, LONG[:270], 300, 1, 0, ["prefill=200", "attn=recompute"])

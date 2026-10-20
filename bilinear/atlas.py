@@ -384,7 +384,7 @@ def word(atlas_dir, token, ckpt=None, tok=None, n=6, labels=True):
     at = Atlas(atlas_dir)
     ck = ckpt or str(at.meta["ckpt"])
     if tok is None:
-        from chat.prompts import Tokenizer
+        from ternary.tokens import Tokenizer
         tok = Tokenizer(BC.tokenizer_path(ck))
     tid = token if isinstance(token, (int, np.integer)) or (isinstance(token, str) and token.isdigit()) else None
     if tid is None:
