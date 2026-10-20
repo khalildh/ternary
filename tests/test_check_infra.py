@@ -39,6 +39,7 @@ def test_classifies_runs(tmp_path):
     assert compiled([sys.executable, "-m", "tern.compiler", "prog.tern", "--run"])
     assert compiled([sys.executable, "-c", "pass"])  # unknown Python: conservatively compiled
     assert compiled([str(tmp_path / "missing")])
+    assert not compiled(["/x/bin/ternc", "prog.tern", "-o", "p"]) and compiled(["/x/bin/ternc", "prog.tern", "--run"])
 
 
 @needs_clang
@@ -48,7 +49,7 @@ def test_binary_cache(tmp_path, monkeypatch):
     monkeypatch.delenv("TERN_NO_BINARY_CACHE", raising=False)
 
     def build_run(src, name):
-        C.build(src, tmp_path / name)
+        C.python_build(src, tmp_path / name)  # (compiler.py's cache: ternc links in-process and has none)
         out = subprocess.run([str(tmp_path / name)], capture_output=True, text=True, timeout=30).stdout
         return out, sorted(p.name for p in cache.iterdir() if not p.name.startswith("."))
 

@@ -764,10 +764,19 @@ fn debug_files() {
         if name != "" {
             path = name
         }
-        if path != "" { path = paths.resolve(path, main_cwd[0]) }  # Path(path).resolve(): links followed
+        if path == "" {
+            path = "<input>"  # (compiler.py's name for a program without a file)
+        } else {
+            path = paths.resolve(path, main_cwd[0])  # Path(path).resolve(): links followed
+        }
         push(out, format(".file {} {}", no, asm_string(path)))
     }
     return out
+}
+
+fn main_name() {
+    if main_path[0] == "" { return "<input>" }
+    return main_path[0]
 }
 
 fn basename(p) {
@@ -795,7 +804,7 @@ fn debug_info() {
         "    .short 5", "    .byte 1, 8",
         ".set Ldebug_abbrev_off, Ldebug_abbrev-Ldebug_abbrev", "    .long Ldebug_abbrev_off",
         "    .byte 1", "    .asciz \"tern\"", "    .short 0x0c",
-        "    .asciz " + asm_string(basename(main_path[0])),
+        "    .asciz " + asm_string(basename(main_name())),
         ".set Ldebug_line_off, Lline_table_start-Ldebug_line", "    .long Ldebug_line_off",
         "    .asciz " + asm_string(comp_dir()),
         "    .quad Ltext_start", ".set Ldebug_text_len, Ltext_end-Ltext_start", "    .long Ldebug_text_len"]

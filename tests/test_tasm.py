@@ -33,7 +33,7 @@ def tasm(tmp_path_factory):
     """tern/tc/main.tern compiled by compiler.py (the bootstrap's tc0), which assembles with --asm."""
     out = tmp_path_factory.mktemp("tasm") / "tc"
     main = ROOT / "tern" / "tc" / "main.tern"
-    C.build(main.read_text(), out, str(main))
+    C.python_build(main.read_text(), out, str(main))
     return out
 
 

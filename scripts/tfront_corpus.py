@@ -53,7 +53,7 @@ def build(out):
     t = time.time()
     exe = Path(out) / "ternc"
     main = ROOT / "tern" / "tc" / "main.tern"
-    C.build(main.read_text(), exe, str(main))
+    C.python_build(main.read_text(), exe, str(main))
     print(f"compiled tern/tc in {time.time() - t:.1f} s")
     return str(exe)
 

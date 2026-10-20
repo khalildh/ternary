@@ -12,7 +12,8 @@ uses) is classified, conservatively:
     the string TERN_GC_STRESS (every program linked with the tern runtime does; a standalone C
     test helper doesn't);
   - `python -m tern` / `tern.check` / `tern.test` without `--compiled` runs the interpreter;
-  - a few system tools (clang, git, ...) build or inspect but run nothing;
+  - a few system tools (clang, git, ...) build or inspect but run nothing, and so does ternc (the compiler build()
+    runs) without --run;
   - anything else (other python commands, shells, scripts, unreadable paths) counts as compiled.
 
 A compiled run whose env sets TERN_GC_STRESS explicitly (while the ambient environment doesn't)
@@ -84,6 +85,8 @@ def _runs_compiled(argv, cwd, env, executable):
     if path is None:
         return True  # (Popen will fail; count it anyway)
     if path.startswith(SYSTEM_DIRS) and os.path.basename(path) in TOOLS:  # (not a test's ./file)
+        return False
+    if os.path.basename(path) == "ternc" and "--run" not in map(str, argv):  # compiles (compiler.build), runs nothing
         return False
     try:
         st = os.stat(path)
