@@ -1,0 +1,17 @@
+# triadic/text_dtm.py (vocabulary 2000, n 300, p 10; stream 120k Wikipedia + 77k held-out Wikipedia + 66k news, online)
+vocabulary 2000, n 300, p 10; online top-1 on known targets (all / seen / new two-word context); lam chosen on the Wikipedia validation half: 0.5
+| counts | wiki val 0.221 / 0.220 / 0.233 | wiki test 0.205 / 0.203 / 0.217 | news 0.186 / 0.186 / 0.186 |
+| counts, up to 8 words | wiki val 0.198 / 0.193 / 0.233 | wiki test 0.182 / 0.177 / 0.217 | news 0.192 / 0.192 / 0.186 |
+| short | wiki val 0.215 / 0.213 / 0.222 | wiki test 0.199 / 0.198 / 0.203 | news 0.177 / 0.178 / 0.174 |
+| dtm | wiki val 0.097 / 0.107 / 0.026 | wiki test 0.080 / 0.088 / 0.025 | news 0.080 / 0.087 / 0.020 |
+| dtm+w | wiki val 0.205 / 0.209 / 0.178 | wiki test 0.187 / 0.189 / 0.170 | news 0.178 / 0.182 / 0.152 |
+| dual 0.0 | wiki val 0.205 / 0.209 / 0.178 | wiki test 0.187 / 0.189 / 0.169 | news 0.178 / 0.181 / 0.152 |
+| dual 0.25 | wiki val 0.221 / 0.222 / 0.214 | wiki test 0.204 / 0.205 / 0.203 | news 0.191 / 0.193 / 0.173 |
+| dual 0.5 <- chosen | wiki val 0.223 / 0.223 / 0.225 | wiki test 0.207 / 0.207 / 0.206 | news 0.192 / 0.193 / 0.177 |
+| dual 1.0 | wiki val 0.223 / 0.223 / 0.225 | wiki test 0.206 / 0.206 / 0.206 | news 0.190 / 0.191 / 0.179 |
+| dual 2.0 | wiki val 0.220 / 0.220 / 0.223 | wiki test 0.204 / 0.204 / 0.205 | news 0.186 / 0.187 / 0.175 |
+| dual 4.0 | wiki val 0.218 / 0.217 / 0.224 | wiki test 0.201 / 0.201 / 0.204 | news 0.182 / 0.183 / 0.173 |
+
+# triadic/text_learn.py --freeze --lr 0,0.01
+| lr 0.0 tau 30.0 freeze | training stream 0.171 / 0.180 / 0.150 | wiki val 0.205 / 0.203 / 0.216 | wiki test 0.191 / 0.190 / 0.198 | news 0.172 / 0.172 / 0.171 | (513 s)
+| lr 0.01 tau 30.0 freeze | training stream 0.171 / 0.181 / 0.149 | wiki val 0.205 / 0.205 / 0.210 | wiki test 0.190 / 0.189 / 0.195 | news 0.172 / 0.172 / 0.167 | (1265 s)
