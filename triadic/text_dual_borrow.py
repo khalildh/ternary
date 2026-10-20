@@ -35,33 +35,44 @@ from triadic.text_dtm import Chunks, bundle
 LAMS = (0.0, 0.25, 0.5, 1.0, 2.0, 4.0, "general only")
 
 
-MUS = (0.0, 0.25, 0.5, 1.0, 2.0, 4.0, "fast only")
+WEIGHTS = ("fixed", "peak", "gap")
+FMUS = (0.0, 0.25, 0.5, 1.0, 2.0, 4.0)
+
+
+def confidence(z, how):
+    """a cube's confidence at this position, from its standardized scores: fixed 1; peak, how many spreads the top
+    token sits above the mean (0 for an empty read); gap, the top token's lead over the second"""
+    if how == "fixed":
+        return 1.0
+    top2 = np.partition(z, len(z) - 2)[-2:]
+    return float(max(top2.max(), 0.0)) if how == "peak" else float(top2.max() - top2.min())
 
 
 def fast_eval(a, tests, step, lexicon, seen, V, nf=300, pf=10):
-    """the frozen slow pair (exact + general, mixed at --slow-lam) beside a fast cube for the current document:
-    random sparse codes keyed (t-2, t-1), delta writes, one-shot, emptied every --fast-doc tokens"""
+    """the frozen slow pair (exact + general) beside a fast cube for the current document: random sparse codes keyed
+    (t-2, t-1), delta writes, one-shot, emptied every --fast-doc tokens; the three votes added as
+    c_e z_e + slow_lam c_g z_g + mu c_f z_f, the c's each cube's confidence at this position (WEIGHTS)"""
     fcode = random_codes(V, nf, pf, a.seed + 21)
     ftgt = random_codes(V, nf, pf, a.seed + 23)
     Zf = dense(*ftgt, nf)[lexicon]
     res = {}
     for nm, x in tests.items():
-        h = {mu: np.zeros(len(x), bool) for mu in MUS}
+        h = {(wv, mu): np.zeros(len(x), bool) for wv in WEIGHTS for mu in FMUS}
         new, rep_ = np.zeros(len(x), bool), np.zeros(len(x), bool)
         fast, doc_ctx = None, set()
         for t in range(2, len(x)):
             if (t - 2) % a.fast_doc == 0:
                 fast, doc_ctx = Cube(nf, pf), set()
-            pred = step(x, t, False)
-            se, sg = pred["scores"]
-            slow = se + a.slow_lam * sg
+            se, sg = step(x, t, False)["scores"]
             key = (int(x[t - 2]), int(x[t - 1]))
             fi, fw = fast.rows((fcode[0][key[0]], fcode[1][key[0]]), (fcode[0][key[1]], fcode[1][key[1]]))
             r = fast.read(fi, fw)
             sf = zs(Zf @ r)
-            for mu in MUS:
-                sc = sf if mu == "fast only" else slow + mu * sf
-                h[mu][t] = lexicon[int(np.argmax(sc))] == x[t]
+            for wv in WEIGHTS:
+                slow = confidence(se, wv) * se + a.slow_lam * confidence(sg, wv) * sg
+                cf = confidence(sf, wv) * sf
+                for mu in FMUS:
+                    h[(wv, mu)][t] = lexicon[int(np.argmax(slow + mu * cf))] == x[t]
             new[t] = key not in seen
             rep_[t] = key in doc_ctx
             doc_ctx.add(key)
@@ -70,19 +81,20 @@ def fast_eval(a, tests, step, lexicon, seen, V, nf=300, pf=10):
             fast.write(fi, fw, zt, r)
         ok = np.isin(x, lexicon)
         ok[:2] = False
-        res[nm] = {mu: (h[mu][ok].mean(), h[mu][ok & new].mean(), h[mu][ok & rep_].mean(), h[mu][ok & ~rep_].mean(),
-                        rep_[ok].mean()) for mu in MUS}
-    best = max([mu for mu in MUS if mu != "fast only"], key=lambda mu: res["wiki val"][mu][0])
-    print(f"\nfast in-context cube: documents of {a.fast_doc} tokens; slow pair mixed at {a.slow_lam}; mu chosen on wiki val: "
-          f"{best}; contexts already seen earlier in the same document: "
-          + ", ".join(f"{nm} {res[nm][0.0][4]:.2f}" for nm in tests))
-    print("| model | " + " | ".join(f"{nm}: all / new to training / repeated in document / not repeated" for nm in tests) + " |")
-    print("|---|" + "---|" * len(tests))
-    for mu in MUS:
-        name = {0.0: "slow only (exact + general)", "fast only": "fast in-context cube only"}.get(
-            mu, f"slow + fast, mu {mu}" + (" (chosen)" if mu == best else ""))
-        print(f"| {name} | " + " | ".join(" / ".join(f"{v:.3f}" for v in res[nm][mu][:4]) for nm in tests) + " |",
-              flush=True)
+        res[nm] = {k: (v[ok].mean(), v[ok & new].mean(), v[ok & rep_].mean(), v[ok & ~rep_].mean(), rep_[ok].mean())
+                   for k, v in h.items()}
+    print(f"\nfast in-context cube: documents of {a.fast_doc} tokens; slow pair mixed at {a.slow_lam}; mu chosen on wiki "
+          f"val per weighting; contexts already seen earlier in the same document: "
+          + ", ".join(f"{nm} {res[nm][('fixed', 0.0)][4]:.2f}" for nm in tests))
+    print("| weighting | mu | " + " | ".join(f"{nm}: all / new to training / repeated in document / not repeated"
+                                          for nm in tests) + " |")
+    print("|---|---|" + "---|" * len(tests))
+    for wv in WEIGHTS:
+        best = max([mu for mu in FMUS if mu > 0], key=lambda mu: res["wiki val"][(wv, mu)][0])
+        for mu in (0.0, best):
+            label = "slow only" if mu == 0 else f"{mu} (chosen)"
+            print(f"| {wv} | {label} | " + " | ".join(" / ".join(f"{v:.3f}" for v in res[nm][(wv, mu)][:4])
+                                                    for nm in tests) + " |", flush=True)
 
 
 def zs(s):
