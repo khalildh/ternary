@@ -1,5 +1,5 @@
 """ternc (docs/ternc.md): the tern compiler in tern as one command, built by the repository's wrapper
-(tern/ternc.py, `python -m tern.ternc`) into build/ternc, against `python -m tern.compiler`.
+(tern/ternc.py, `python -m tern.ternc`) into the shared cache (build/ternc-cache/<key>), against `python -m tern.compiler`.
 
 Programs (plain, importing std modules, with extern libraries, with fused tensor kernels) build and run with the same
 output; `-S` prints the same assembly; errors are rendered the same (without Python's hint line); a copy of ternc
@@ -35,7 +35,7 @@ ENV = {**os.environ, "TERN_NO_GPU": "1", "TERN_SEED": "1"}
 
 @pytest.fixture(scope="session")
 def exe():
-    """build/ternc/bin/ternc, built by the wrapper if it isn't current (once; the lock serializes workers)."""
+    """The cache's ternc, built by the wrapper if it isn't there (once; the lock serializes workers)."""
     return W.ensure()
 
 
@@ -47,7 +47,7 @@ def ternc(exe, *args, cwd, env=None):
 
 def pycompiler(*args, cwd):
     r = subprocess.run([sys.executable, "-m", "tern.compiler", *map(str, args)], capture_output=True, text=True,
-                       cwd=cwd, env={**ENV, "PYTHONPATH": str(ROOT)}, timeout=300)
+                       cwd=cwd, env={**ENV, "PYTHONPATH": str(ROOT), "TERN_COMPILER": "python"}, timeout=300)
     return r.returncode, r.stdout, r.stderr
 
 
@@ -201,8 +201,8 @@ def test_runtime_library_must_match(exe, tmp_path):
 
 
 def test_wrapper_rebuilds_when_sources_change(tmp_path):
-    """build/ternc is reused while the sources it is keyed by are unchanged, and rebuilt (once) when one changes:
-    on a copy of those sources, with a builder that only records its calls."""
+    """The cache's ternc is reused while the sources it is keyed by are unchanged, and another is built (once) when
+    one changes: on a copy of those sources, with a builder that only records its calls."""
     root = tmp_path / "repo"
     for rel in W.sources():
         (root / rel).parent.mkdir(parents=True, exist_ok=True)
@@ -214,22 +214,27 @@ def test_wrapper_rebuilds_when_sources_change(tmp_path):
         (dist / "bin" / "ternc").write_text(key)
         built.append(key)
 
-    build = root / "build" / "ternc"
-    exe = W.ensure(root, build, builder)
-    assert exe == build / "bin" / "ternc" and len(built) == 1
-    W.ensure(root, build, builder)
+    def ensure():
+        W._keys.pop(root, None)  # (the key is computed once per process)
+        return W.ensure(root, cache, builder)
+
+    cache = tmp_path / "cache"
+    exe = ensure()
+    assert exe == cache / built[0] / "bin" / "ternc" and len(built) == 1
+    ensure()
     assert len(built) == 1
     for rel in ("tern/tc/main.tern", "tern/std/json.tern", "tern/rt.c"):
         p = root / rel
         p.write_text(p.read_text() + "\n# changed\n")
-        W.ensure(root, build, builder)
-        W.ensure(root, build, builder)
+        exe = ensure()
+        ensure()
         assert len(built) == 2 + ("tern/tc/main.tern", "tern/std/json.tern", "tern/rt.c").index(rel)
         assert exe.read_text() == built[-1] != built[-2]
     (root / "tern" / "tc" / "new.tern").write_text("print(1)\n")   # a new tc source counts too
-    W.ensure(root, build, builder)
+    ensure()
     assert len(built) == 5
     (root / "examples").mkdir()
     (root / "examples" / "x.tern").write_text("print(1)\n")       # other files don't
-    W.ensure(root, build, builder)
+    ensure()
     assert len(built) == 5
+    assert all((cache / k / "bin" / "ternc").read_text() == k for k in built)  # each key keeps its own

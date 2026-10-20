@@ -3,6 +3,7 @@
 #
 #   vfs.load_embedded()        the executable's embedded files, if it has them (true)
 #   vfs.mount(root)            make them visible under root: root + "/" + their path inside the repository
+#   vfs.put(p, text)           serve text as the file p (ternc --source)
 #   vfs.exists(p), vfs.read_text(p), vfs.try_read(p), vfs.lines(p)    a mounted file, else the file on disk
 #   vfs.meta(key)              the build's facts: "version", "commit", "id", "root" ("" when not embedded)
 #
@@ -68,6 +69,8 @@ fn meta(key: str) -> str { return map_get_or(facts, key, "") }
 fn mount(root: str) {
     for (rel, text) in map_items(embedded) { map_set(mounted, root + "/" + rel, text) }
 }
+
+fn put(p: str, text: str) { map_set(mounted, p, text) }
 
 fn exists(p: str) -> logic { return map_has(mounted, p) || file_exists(p) }
 

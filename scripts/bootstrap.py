@@ -92,7 +92,7 @@ def main():
         print(f"stage 0: {args.seed} built tc0 ({time.time() - t:.1f} s)")
         asm0 = None
     else:
-        asm0 = compiler.build(main_tern.read_text(), out / "tc0", str(main_tern))
+        asm0 = compiler.python_build(main_tern.read_text(), out / "tc0", str(main_tern))  # (not ternc: stage 0)
         print(f"stage 0: compiler.py built tc0 ({time.time() - t:.1f} s)")
     if args.quick:
         if asm0 is None:

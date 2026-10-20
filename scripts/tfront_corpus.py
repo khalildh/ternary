@@ -3,7 +3,7 @@
 
     uv run python scripts/tfront_corpus.py           # build tern/tc natively, then compare on the whole corpus
     uv run python scripts/tfront_corpus.py -v        # list every difference in full
-    uv run python scripts/tfront_corpus.py --exe build/ternc/bin/ternc --no-snippets
+    uv run python scripts/tfront_corpus.py --exe "$(uv run python -m tern.ternc --path)" --no-snippets
 
 Inputs: every examples/**/*.tern, tern/std/*.tern, tests/**/*.tern and ```tern block of docs/LANGUAGE.md (as files
 in their directory: imports resolve next to them), and the string literals of tests/*.py that tern/parser.py
@@ -53,7 +53,7 @@ def build(out):
     t = time.time()
     exe = Path(out) / "ternc"
     main = ROOT / "tern" / "tc" / "main.tern"
-    C.build(main.read_text(), exe, str(main))
+    C.python_build(main.read_text(), exe, str(main))
     print(f"compiled tern/tc in {time.time() - t:.1f} s")
     return str(exe)
 

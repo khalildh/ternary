@@ -4,6 +4,10 @@
     uv run python -m tern.compiler prog.tern -S        # print the assembly
     uv run python -m tern.compiler prog.tern --run -- a b c   # args() == ["a", "b", "c"]
 
+build() and this command line compile with ternc (tern/tc, docs/ternc.md: the compiler written in tern, which gives
+this file's assembly byte for byte) where it runs, macOS on arm64, and with this file otherwise; TERN_COMPILER=python
+or -g (a debug build) selects this file (compiler_choice). compile_source is always this file: the reference.
+
 Encodings chosen per value:
 - int:  one 64-bit register holding the 40-trit balanced value. + - * are inlined
         with an overflow/range check; only results that leave the 40-trit range
@@ -4735,10 +4739,95 @@ def _cache_prune():
         total -= size
 
 
+COMPILERS = ("ternc", "python")
+
+
+def ternc_runs():
+    """Whether ternc can build here: it writes arm64 Mach-O executables only."""
+    return sys.platform == "darwin" and not target.LINUX and target._HOST == "arm64"
+
+
+def compiler_choice(debug=False):
+    """The compiler build() and main() use: TERN_COMPILER (ternc or python), else ternc where it runs. A debug
+    build (-g) is always python's: ternc's linker writes no debug map for dsymutil yet."""
+    v = os.environ.get("TERN_COMPILER", "")
+    if v not in ("", *COMPILERS):
+        raise SystemExit(f"TERN_COMPILER={v}: expected one of {', '.join(COMPILERS)}")
+    if debug or v == "python" or (v == "" and not ternc_runs()):
+        return "python"
+    if not ternc_runs():
+        raise SystemExit("TERN_COMPILER=ternc: ternc builds arm64 macOS executables only")
+    return "ternc"
+
+
+_ternc_broken = []  # the error, once building ternc failed in this process (the default then falls back)
+
+
+def ternc_exe():
+    """The shared ternc of this checkout's sources (tern/ternc.py), or None when TERN_COMPILER isn't set and it
+    can't be built (a warning, once; python's compiler is used instead)."""
+    from . import ternc
+    if _ternc_broken:
+        return None
+    try:
+        return ternc.ensure()
+    except (OSError, subprocess.CalledProcessError) as e:
+        if os.environ.get("TERN_COMPILER") == "ternc":
+            raise
+        _ternc_broken.append(e)
+        print(f"tern.compiler: cannot build ternc ({e}); compiling with compiler.py", file=sys.stderr)
+        return None
+
+
+def ternc_compile(src, out, path=None):
+    """build() with ternc: the assembly (as compile_source returns it), and the executable out unless out is None;
+    None when it fails (build() then compiles with compiler.py, which raises the error as it always has, or
+    finds no error: ternc_disagrees)."""
+    from . import ternc
+    _ternc_failed.clear()
+    exe = ternc_exe()
+    if exe is None:
+        return None
+    with tempfile.TemporaryDirectory() as tmp:
+        text, s = Path(tmp) / "src.tern", Path(tmp) / "prog.s"
+        text.write_text(src)
+        cmd = [str(exe), *([str(path)] if path is not None else []), "--source", str(text), "--root",
+               str(Path(__file__).resolve().parent.parent)]
+        cmd += ["-S"] if out is None else ["-o", str(out), "--asm-out", str(s)]
+        r = subprocess.run(cmd, capture_output=True, text=True, env=ternc.env())
+        if r.returncode != 0:
+            _ternc_failed.append(r.stderr)
+            return None
+        return r.stdout if out is None else s.read_text()
+
+
+_ternc_failed = []  # ternc's stderr, while build() checks the failure with compiler.py
+
+
+def ternc_disagrees(path):
+    """ternc failed on a program compiler.py compiles: a bug in ternc, reported rather than hidden."""
+    return RuntimeError(f"ternc failed on {path or 'a program'} that compiler.py compiles (TERN_COMPILER=python "
+                        f"skips ternc):\n{_ternc_failed[-1] if _ternc_failed else ''}")
+
+
 def build(src, out, path=None, debug=False):
-    """Compile and link src into the executable out. debug: also write out.dSYM (dsymutil), the
-    DWARF line table that lets lldb map instructions to tern lines (docs/debugging.md).
-    The link is skipped when the same executable is in BINARY_CACHE (binary_cache_path)."""
+    """Compile and link src into the executable out; the assembly. path names the file src came from (its imports
+    are found from there). With ternc (compiler_choice) when it is selected; an error is then raised by this file's
+    compiler, as before. debug: also write out.dSYM (dsymutil), the DWARF line table that lets lldb map
+    instructions to tern lines (docs/debugging.md), with this file's compiler."""
+    if compiler_choice(debug) == "ternc":
+        asm = ternc_compile(src, out, path)
+        if asm is not None:
+            return asm
+        if _ternc_failed:  # ternc rejected it: compiler.py raises the same error (with its exact text)
+            python_build(src, out, path)
+            raise ternc_disagrees(path)
+    return python_build(src, out, path, debug)
+
+
+def python_build(src, out, path=None, debug=False):
+    """build() with this file's compiler. The link is skipped when the same executable is in BINARY_CACHE
+    (binary_cache_path)."""
     if debug and target.LINUX:
         raise SystemExit("tern.compiler -g: the DWARF line table is written for macOS (dsymutil) only so far")
     asm = compile_source(src, path)
@@ -4796,7 +4885,12 @@ def main():
     try:
         src = Path(args.file).read_text()
         if args.S:
-            print(target.target_asm(compile_source(src, args.file)), end="")
+            asm = ternc_compile(src, None, args.file) if compiler_choice() == "ternc" else None
+            if asm is None:
+                asm = compile_source(src, args.file)
+                if _ternc_failed:
+                    raise ternc_disagrees(args.file)
+            print(target.target_asm(asm), end="")
             return
         out = Path(args.output or Path(args.file).with_suffix(""))
         build(src, out, args.file, debug=args.g)
