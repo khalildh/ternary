@@ -317,3 +317,35 @@ changes prediction accuracy (it is a decoding property: it protects a hard-decis
 trits). The ternary output head that works is a **learned** trit code (`ternlr`), trained like every other
 BitLinear layer: 0.03 bits per byte behind a float head of the same shape, ahead of the tied embedding. The
 next test is that head on the 32k-token hybrid (`phase0/model.py`, where the head is the last float layer).
+
+### The latent-free trit head (`ternlf:R`)
+
+`ternlr` learns its trits the BitNet way: a float latent, ternarized in the forward pass, trained by AdamW
+through a straight-through estimator. `ternlf:R` is the same head with this project's training method
+instead: A is stored as int8 trits plus one float per-tensor scale (as a `latent_free` BitLinear in
+`phase0/model.py`), there is no float master copy, and after each AdamW step of the other parameters the trits
+are stepped by the latent-free rule of `phase0/optim.py` (`LatentFree`, ported to JAX in `exp.lf_update`) from
+the gradient w.r.t. the effective weight scale·A: the gradient is normalized by a bias-corrected EMA of its mean
+square (β = 0.99), accumulated per weight as a = (1 − γ) a + γ ĝ, and a trit moves one notch against sign(a)
+where |a| > τ (clipped to ±1; a reset to 0 where it moved). Hyperparameters are the trainer's defaults
+(`phase0/train.py` "ternary-latentfree"): γ = 10⁻² peak on the same warmup-cosine schedule as the AdamW
+learning rate (to 0.1 γ), τ = 0.05, deterministic flips, float32 accumulators; the scale is trained by AdamW
+(not weight-decayed). `--lf_frac F` gives the int8 accumulator with F fractional bits of docs/integer_update.md
+(stochastic rounding; implemented and tested, not run here). Same setup as above (D = 128, V = 4096, 6 M bytes,
+721 steps), no tuning:
+
+| head | rank | seed 0 | seed 1 | mean | vs `ternlr:128` |
+|---|---|---|---|---|---|
+| `lowrank:128` (float A) | 128 | 1.800 | | 1.800 | −0.03 |
+| `ternlr:128` (STE trits) | 128 | 1.833 | 1.826 | 1.830 | |
+| `ternlf:128` (latent-free trits) | 128 | **1.804** | **1.802** | **1.803** | −0.03 |
+| `tied` | 128 | 1.878 | 1.878 | 1.878 | +0.05 |
+
+The latent-free trits moved 178k / 172k of the 524k entries from their initial values (29% zeros at the end,
+the scale grew from 0.07 to 0.165); the trailing eval points were 2.11 / 2.15 (step 200), 1.93 / 1.94 (400),
+1.83 / 1.83 (600).
+
+**Conclusion.** With the project's default hyperparameters and no float latent, the latent-free update beats
+the STE-trained trit head by 0.03 bits per byte on both seeds (four times the seed spread) and reaches the
+float head's number (1.803 vs 1.800). On this head, storing trits plus a one-float accumulator costs nothing
+against the BitNet recipe. Not run yet: `ternlf:45`, the `frac` accumulator, and other γ.
