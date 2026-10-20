@@ -112,7 +112,8 @@ uv run python -m tern.ternc prog.tern --run      # the same with ternc, the comp
 uv run python -m tern.check prog.tern [--json]   # type-check with fix hints
 uv run pytest -q tests                           # tests; TERN_GC_STRESS=1 for the GC stress run;
                                                  # TERN_NO_GPU=1: off the GPU (no Metal, no MLX; tests needing them skip)
-uv run python scripts/check.py --no-history      # pre-merge check (--quick while iterating;
+uv run python scripts/check.py --no-history      # pre-merge check (a 5% GC-stress sample; --stress-all
+                                                 # for runtime / codegen changes; --quick while iterating;
                                                  # --full-stress: GC-stress every test)
 perl -e 'alarm 60; exec @ARGV' ./prog            # cap the run time of compiled programs
 ```

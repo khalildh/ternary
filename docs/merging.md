@@ -11,6 +11,8 @@ uv run python scripts/check.py               # full: tests, GC-stress tests, for
 uv run python scripts/check.py --quick       # only the normal pytest run (fast iteration)
 uv run python scripts/check.py --no-bench    # skip benchmarks
 uv run python scripts/check.py --no-stress   # skip the TERN_GC_STRESS=1 run
+uv run python scripts/check.py --stress-all  # GC-stress every compiled test (default: a 5% sample)
+uv run python scripts/check.py --stress-seed N  # repeat a printed sample (--stress-fraction F: another share)
 uv run python scripts/check.py --full-stress # GC-stress every test, not only those running compiled code
 uv run python scripts/check.py --no-history  # don't append to benchmarks/history.jsonl
 ```
@@ -27,6 +29,17 @@ Steps, each printing one `PASS` / `FAIL` / `SKIP` line:
    rest, plus the tests whose compiled runs all set `TERN_GC_STRESS` themselves. A test missing
    from the record (new, renamed) stays in. If the normal pass fails, or with `--full-stress`,
    every test runs under stress.
+
+   **By default the stress pass runs a sample**: a random 5% of the compiled tests, plus every
+   compiled test in a test file the branch changes (against its merge base with `origin/main`),
+   plus every new or unrecorded test. It prints the size and the seed (`stress sample: 72 of 1437
+   compiled tests (5%, seed 83121; ...)`), and the history line records `fraction`, `seed` and
+   `sampled`; `--stress-seed 83121` repeats that sample. The full pass took 18 minutes on a loaded
+   machine (2026-10-19): use `--stress-all` when a branch changes the runtime (`tern/rt*.c`,
+   `rt*.m`), the collector, or code generation (`tern/compiler.py`, `tern/tc/gen.tern`). GC bugs in
+   widely used runtime code break many tests, so a 5% sample catches them; a bug only one test
+   reaches is caught by about one check in twenty. Stress timings are compared only with earlier
+   runs of the same share.
 3. Forward check: `examples/forward.tern` compiled natively, run on `data/check/forward/`
    (outputs go to a temp dir; the data dir is only read), its 20 tokens compared with
    `tests/data/forward_tokens_ref.npy` (the interpreter's output). SKIP if the data is missing:
