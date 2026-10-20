@@ -33,7 +33,7 @@ the rest are in "Decisions".
 | 5 | `.gitignore`: one pattern for compiled programs under `examples/` | low-medium: no more one-line additions per program (9 so far) | 1 file | `.gitignore` is edited on `trit-tree-grow` | do after that merges |
 | 6 | `examples/README.md`: an index (libraries / programs / projects) | medium: the 18 libraries are findable | 1 new file | none | **done** |
 | 7 | drop the 10 redundant `sys.path.insert(ROOT)` in tests | low | 10 files | low | **done** |
-| 8 | shared base in `ternary/`: tokenizer + chat render, corpora, model config | medium-high: removes the package cycles; prerequisite for 9 | ~60 import sites, with shims | medium (chat, phase0, triadic are active) | **approved**: after `tasm`, `tfront`, `mac-fixes` merge |
+| 8 | shared base in `ternary/`: tokenizer + chat render, corpora | medium-high: removes the tokenizer / corpus edges of the cycles; prerequisite for 9 | 52 import sites, with shims | medium (chat, phase0, triadic are active) | **done** (a-c; d, the shims' removal, later); the model-level cycles remain: 8e |
 | 9 | split `chat/` into the harness and an interpretability package | high: `chat/` is 85% not chat | 17 modules, 357 references in 70 files, 98 `python -m chat.*` commands, `.mcp.json` | high (chat serving work is active) | **approved** (`lens/`): after 8, in a window with nobody in `chat/` |
 | 10 | `examples/wire/` + `wire_patch/` + `wire_stark/` → one top-level `wire/` | medium | 201 files moved, 374 references in 138 files | low-medium | **not now** (decision 5) |
 | 11 | move the 18 tern libraries out of `examples/` | low | every importing program needs `TERN_PATH`: 41 programs, 299 references in 132 files, 30 `TERN_PATH=examples` uses | medium | **not worth it**: do 6 instead |
@@ -127,6 +127,39 @@ trivially; (b) switch importers outside chat (13 files), one commit per package;
 
 **Risk.** Medium: chat, phase0 and triadic are the most active areas. The shims make each step mergeable
 independently of open branches.
+
+**Done (2026-10-19).** (a) `ternary/tokens.py` (the code of `chat/prompts.py`, which re-exports it with `ROOT`);
+(b) 26 files import it: `chat/` itself, `bench/`, `bilinear/`, `nla/`, `phase0/`, the tests; `edit/` stays on the
+`chat.prompts` shim while the open `fact-edit-undo-scale` branch edits it. (c) `ternary/corpus.py` (corpus_dir,
+set_corpus, tokenizer_path, vocab_size, TokenStream, DATA_DIR = `ternary.paths.DATA`, EOT, CORPUS, CORPUS_HELP);
+`phase0/data.py` keeps the TinyStories download / tokenizer training / encoding and re-exports the rest, its `CORPUS`
+a module `__getattr__` so it follows `set_corpus`; 26 files import `ternary.corpus`. MLX is imported only when
+`TokenStream` makes a batch, so `phase0.data` and the data preparation modules (web_data, mix_data, sft_data,
+vlm_data, babi) now import without MLX, and `chat/dictionaries.py`'s copy of the layout (kept because phase0.data
+imported MLX) is gone. (d) The shims go when no open branch imports `chat.prompts` or phase0.data's corpus names.
+
+**Measured after (same AST scan of top-level packages).**
+
+- `chat → phase0`: gone (was `chat/engine.py`, `chat/tuned_lens.py` → `phase0.data`). So `phase0 ↔ chat` is no longer a
+  cycle; `phase0 → chat` remains one-way: `phase0/{babi,nla_prep,stepwise}.py` run models through `chat.engine` /
+  `chat.sampling` / `chat.tuned_lens` (evaluation tools using the harness, not shared format).
+- `triadic → phase0`: from 15 imports to 9, none for data or the tokenizer: `phase0.model` (ModelConfig, EPS, MLP,
+  Attention: 5 files), `phase0.finetune_chat.masked_loss` and `phase0.train.make_optimizer` (`hybrid_ref`),
+  `phase0.web_data` (`fork_merge_data`), `phase0.data.bpe_tokenizer` (`q5_corpus`).
+- `phase0 → triadic`: unchanged, 3 files (`babi_rl`, `finetune_chat`, `nla_prep` → `triadic.hybrid_ref` /
+  `export_attn`: fine-tuning and probing the hybrid). So `triadic ↔ phase0` remains a cycle, at the model level.
+- `chat → triadic`: unchanged (`chat/engine.py` loads attention runs with `triadic.export_attn`), so
+  `chat → triadic → phase0 → chat` is still a cycle through those model edges.
+- `bilinear`, `bench`, `nla` no longer import `chat` for the tokenizer; what is left is real use of chat's tools
+  (`chat.dictionaries`, `chat.engine`, `chat.nla_train`), which step 9 moves to `lens/`.
+
+**8e (not approved, a proposal).** The remaining cycles are one thing: the hybrid's MLX trainer lives in `triadic/`
+(`train_memory.py`, `hybrid_ref.py`, `export_attn.py`) but is built from `phase0`'s model blocks and training helpers,
+and `phase0`'s chat / bAbI fine-tuning trains it back. Breaking them means either moving the shared MLX model pieces
+(`ModelConfig`, the blocks, `masked_loss`, `make_optimizer`; about 30 importers) into a package of their own, or moving
+the hybrid trainer and its fine-tuning scripts into one package. Both are model-code moves in the busiest
+directories, larger than 8a-c, with no runtime problem to fix (every back edge is a lazy import). Recommendation:
+leave them until there is a reason to touch that code anyway.
 
 ## 9. Split `chat/`
 
