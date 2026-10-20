@@ -7,10 +7,10 @@
 # up in the SDK as a .tbd stub); sdk: the SDK's root (`xcrun --show-sdk-path`); minos: LC_BUILD_VERSION's
 # minimum macOS ("" takes the first object's).
 #
-# The output: __PAGEZERO, __TEXT (header and load commands, __text, __stubs, __objc_stubs, the read-only
-# input sections, __objc_methname, __unwind_info), __DATA (__got, the writable input sections, the thread-local
-# ones, then the zerofill ones and __common), __LINKEDIT (chained fixups, the export trie, the symbol table, the
-# indirect symbol table, the string table, the code signature), all 16 KB aligned at 0x100000000.
+# The output: __PAGEZERO, __TEXT (header and load commands, __text, __stubs, __objc_stubs, the read-only input
+# sections, __objc_methname, __unwind_info, __eh_frame), __DATA (__got, the writable input sections, the
+# thread-local ones, then the zerofill ones and __common), __LINKEDIT (chained fixups, the export trie, the symbol
+# table, the indirect symbol table, the string table, the code signature), all 16 KB aligned at 0x100000000.
 #
 # Method. Read every object (sections, symbols, relocations); resolve the external symbols (definitions, then
 # commons, then the dylibs' exports, read from the SDK's .tbd stubs, in library order, with re-exports); scan
@@ -71,7 +71,6 @@ let RELOC_NAMES = ["UNSIGNED", "SUBTRACTOR", "BRANCH26", "PAGE21", "PAGEOFF12", 
 # section types (flags & 0xff)
 let S_ZEROFILL = 1
 let S_NON_LAZY_SYMBOL_POINTERS = 6
-let S_SYMBOL_STUBS = 8
 let S_GB_ZEROFILL = 12
 let S_THREAD_LOCAL_REGULAR = hx("11")
 let S_THREAD_LOCAL_ZEROFILL = hx("12")
@@ -147,13 +146,6 @@ fn put32(d: ints, o, v) {
 
 # v up to a multiple of a (a power of two)
 fn align_to(v, a) { return bit_and(v + a - 1, -a) }
-
-# a mod b in 0..b-1 (tern's % is balanced)
-fn umod(a, b) {
-    let m = a % b
-    if m < 0 { m = m + b }
-    return m
-}
 
 fn uleb(o: list[int], v0) {
     let v = v0
@@ -343,7 +335,8 @@ fn resolve_symbols() {
                     if weak_j && -weak_k {
                         map_set(gdef, sy_name[k], k)
                     } else if -weak_j && -weak_k {
-                        fail(format("duplicate symbol {} in {} and {}", sy_name[k], obj_path[sy_obj[j]], obj_path[sy_obj[k]]))
+                        fail(format("duplicate symbol {} in {} and {}", sy_name[k], obj_path[sy_obj[j]],
+                                    obj_path[sy_obj[k]]))
                     }
                 }
                 None => { map_set(gdef, sy_name[k], k) }
@@ -892,7 +885,7 @@ fn assign_sections() {
         }
     }
     if len(stub_imp) > 0 {
-        o_stubs = out_section(0, "__stubs", hx("80000408"))
+        o_stubs = out_section(0, "__stubs", hx("80000408"))  # S_SYMBOL_STUBS, instructions
         reserve(o_stubs, 12 * len(stub_imp), 2)
         os_r2[o_stubs] = 12
     }
@@ -1156,7 +1149,8 @@ fn apply_relocs(s) {
         }
         if t == R_UNSIGNED {
             if len_code != 3 {
-                fail(format("{}: a {}-byte pointer in {},{}", obj_path[ob], bit_shl(1, len_code), is_seg[s], is_name[s]))
+                fail(format("{}: a {}-byte pointer in {},{}", obj_path[ob], bit_shl(1, len_code), is_seg[s],
+                            is_name[s]))
                 return
             }
             let stored = rd64s(out, q)
@@ -1234,7 +1228,9 @@ fn adrp(reg, at, target) {
 }
 
 # ldr x<rt>, [x<rn>, #lo12(target)]
-fn ldr_x(rt, rn, target) { return hx("f9400000") + rt + bit_shl(rn, 5) + bit_shl(bit_shr(bit_and(target, 4095), 3), 10) }
+fn ldr_x(rt, rn, target) {
+    return hx("f9400000") + rt + bit_shl(rn, 5) + bit_shl(bit_shr(bit_and(target, 4095), 3), 10)
+}
 
 fn write_synthesized() {
     for i in 0..len(stub_imp) {
@@ -1323,7 +1319,8 @@ fn unwind_prepare() {
                 let fo = 0
                 match map_get(rel, 32 * e) {
                     Some(info) => {
-                        let (a, b) = uw_ref(ob, bit_and(bit_shr(info, 27), 1) == 1, bit_and(info, hx("ffffff")), rd64s(d, p))
+                        let (a, b) = uw_ref(ob, bit_and(bit_shr(info, 27), 1) == 1, bit_and(info, hx("ffffff")),
+                                            rd64s(d, p))
                         fs = a
                         fo = b
                     }

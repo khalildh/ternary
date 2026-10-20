@@ -35,8 +35,12 @@ fn block(d: ints, o) {
     for t in 16..64 {
         let x = wv[t - 15]
         let y = wv[t - 2]
-        let s0 = bit_xor(bit_xor(bit_shr(x, 7) + bit_and(x, 127) * 33554432, bit_shr(x, 18) + bit_and(x, 262143) * 16384), bit_shr(x, 3))
-        let s1 = bit_xor(bit_xor(bit_shr(y, 17) + bit_and(y, 131071) * 32768, bit_shr(y, 19) + bit_and(y, 524287) * 8192), bit_shr(y, 10))
+        let s0a = bit_shr(x, 7) + bit_and(x, 127) * 33554432
+        let s0b = bit_shr(x, 18) + bit_and(x, 262143) * 16384
+        let s0 = bit_xor(bit_xor(s0a, s0b), bit_shr(x, 3))
+        let s1a = bit_shr(y, 17) + bit_and(y, 131071) * 32768
+        let s1b = bit_shr(y, 19) + bit_and(y, 524287) * 8192
+        let s1 = bit_xor(bit_xor(s1a, s1b), bit_shr(y, 10))
         wv[t] = bit_and(wv[t - 16] + s0 + wv[t - 7] + s1, M32)
     }
     let a = hs[0]
@@ -48,9 +52,15 @@ fn block(d: ints, o) {
     let g = hs[6]
     let h = hs[7]
     for t in 0..64 {
-        let s1 = bit_xor(bit_xor(bit_shr(e, 6) + bit_and(e, 63) * 67108864, bit_shr(e, 11) + bit_and(e, 2047) * 2097152), bit_shr(e, 25) + bit_and(e, 33554431) * 128)
+        let s1a = bit_shr(e, 6) + bit_and(e, 63) * 67108864
+        let s1b = bit_shr(e, 11) + bit_and(e, 2047) * 2097152
+        let s1c = bit_shr(e, 25) + bit_and(e, 33554431) * 128
+        let s1 = bit_xor(bit_xor(s1a, s1b), s1c)
         let t1 = h + s1 + bit_xor(g, bit_and(e, bit_xor(f, g))) + K[t] + wv[t]
-        let s0 = bit_xor(bit_xor(bit_shr(a, 2) + bit_and(a, 3) * 1073741824, bit_shr(a, 13) + bit_and(a, 8191) * 524288), bit_shr(a, 22) + bit_and(a, 4194303) * 1024)
+        let s0a = bit_shr(a, 2) + bit_and(a, 3) * 1073741824
+        let s0b = bit_shr(a, 13) + bit_and(a, 8191) * 524288
+        let s0c = bit_shr(a, 22) + bit_and(a, 4194303) * 1024
+        let s0 = bit_xor(bit_xor(s0a, s0b), s0c)
         let maj = bit_and(a, b) + bit_and(c, bit_xor(a, b))
         h = g
         g = f
@@ -167,8 +177,12 @@ fn pages(d: ints, hi, size) -> ints {
             for t in 0..64 {
                 let wt = w0
                 if t >= 16 {
-                    let s0 = bit_xor(bit_xor(bit_shr(w1, 7) + bit_and(w1, 127) * 33554432, bit_shr(w1, 18) + bit_and(w1, 262143) * 16384), bit_shr(w1, 3))
-                    let s1 = bit_xor(bit_xor(bit_shr(w14, 17) + bit_and(w14, 131071) * 32768, bit_shr(w14, 19) + bit_and(w14, 524287) * 8192), bit_shr(w14, 10))
+                    let s0a = bit_shr(w1, 7) + bit_and(w1, 127) * 33554432
+                    let s0b = bit_shr(w1, 18) + bit_and(w1, 262143) * 16384
+                    let s0 = bit_xor(bit_xor(s0a, s0b), bit_shr(w1, 3))
+                    let s1a = bit_shr(w14, 17) + bit_and(w14, 131071) * 32768
+                    let s1b = bit_shr(w14, 19) + bit_and(w14, 524287) * 8192
+                    let s1 = bit_xor(bit_xor(s1a, s1b), bit_shr(w14, 10))
                     wt = bit_and(w0 + s0 + w9 + s1, M32)
                 }
                 w0 = w1
@@ -187,9 +201,15 @@ fn pages(d: ints, hi, size) -> ints {
                 w13 = w14
                 w14 = w15
                 w15 = wt
-                let s1 = bit_xor(bit_xor(bit_shr(e, 6) + bit_and(e, 63) * 67108864, bit_shr(e, 11) + bit_and(e, 2047) * 2097152), bit_shr(e, 25) + bit_and(e, 33554431) * 128)
+                let s1a = bit_shr(e, 6) + bit_and(e, 63) * 67108864
+                let s1b = bit_shr(e, 11) + bit_and(e, 2047) * 2097152
+                let s1c = bit_shr(e, 25) + bit_and(e, 33554431) * 128
+                let s1 = bit_xor(bit_xor(s1a, s1b), s1c)
                 let t1 = h + s1 + bit_xor(g, bit_and(e, bit_xor(f, g))) + k[t] + wt
-                let s0 = bit_xor(bit_xor(bit_shr(a, 2) + bit_and(a, 3) * 1073741824, bit_shr(a, 13) + bit_and(a, 8191) * 524288), bit_shr(a, 22) + bit_and(a, 4194303) * 1024)
+                let s0a = bit_shr(a, 2) + bit_and(a, 3) * 1073741824
+                let s0b = bit_shr(a, 13) + bit_and(a, 8191) * 524288
+                let s0c = bit_shr(a, 22) + bit_and(a, 4194303) * 1024
+                let s0 = bit_xor(bit_xor(s0a, s0b), s0c)
                 let maj = bit_and(a, b) + bit_and(c, bit_xor(a, b))
                 h = g
                 g = f
