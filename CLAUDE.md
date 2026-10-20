@@ -118,6 +118,14 @@ in `docs/LANGUAGE.md` first; the syntax is not Python's.
 
 ## Conventions
 
+- **Write new code in tern, not Python**, wherever tern can do the job: programs, tools, model and
+  training code, data processing, std modules. tern is self-hosting (`docs/selfhost.md`), and code
+  written in it exercises the language and both compilers. Use Python only where tern can't, and say
+  why in the commit message: pytest tests and their harness (`tests/`, `scripts/check.py`), MLX
+  training and its experiments, Hugging Face / pyarrow data downloads, spawning processes (tern has
+  no process builtin), and the reference implementations (`tern/*.py`, `intref*.py`) that tern is
+  checked against. When something is missing from tern, prefer adding it to the language or to
+  `tern/std` over working around it in Python.
 - Agents work on their own branch (locally: a git worktree under `.claude/worktrees/`), commit
   there with clear messages, and **push that branch** (`git push -u origin <branch>`) after
   committing, so the work survives the session: cloud containers are discarded and worktrees get
