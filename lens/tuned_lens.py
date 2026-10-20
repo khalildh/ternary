@@ -8,7 +8,7 @@ norm and head, here in float64 from the model's integer weights (Readout):
     logits = W (g * h' / sqrt(mean(h'^2) + eps)),   W[v] = the embedding's int8 row v times its scale (tied head)
 
 The translators are trained to minimise KL(the model's final distribution || the lens' distribution), averaged over
-the positions of token windows traced by chat/inspector.py (Adam in numpy; the gradient through the norm and head is
+the positions of token windows traced by lens/inspector.py (Adam in numpy; the gradient through the norm and head is
 derived in loss_grad and checked against finite differences in tests/test_tuned_lens.py). The translator acts on
 x[l + 1], the residual after layer l: the same states as the inspector's logit lens (Trace.lens[l]).
 
@@ -17,9 +17,9 @@ Translators: full (A = I + M, M a D x D matrix), low-rank (A = I + U V^T, rank r
 model path if a directory, else its parent) with the metadata (the model's file name, tokens trained, steps, the
 held-out KL per layer of the logit lens and the tuned lens).
 
-    uv run python -m chat.tuned_lens train --model m.npz --text story.txt --windows 64 --len 128 --steps 300
-    uv run python -m chat.tuned_lens train --model m.npz --corpus tinystories --windows 256 --len 128
-    uv run python -m chat.tuned_lens show --model m.npz
+    uv run python -m lens.tuned_lens train --model m.npz --text story.txt --windows 64 --len 128 --steps 300
+    uv run python -m lens.tuned_lens train --model m.npz --corpus tinystories --windows 256 --len 128
+    uv run python -m lens.tuned_lens show --model m.npz
 
 The server (chat/server.py) calls annotate() / annotate_position() after a trace: when the traced model has a tuned
 lens, the summary's layers get tuned_top / tuned_p / tuned_next_p and the position its `tuned` top 8 per layer;
@@ -69,7 +69,7 @@ class Readout:
 
 def readout(backend):
     """The Readout of a traceable backend (the integer transformer, the integer hybrid): its final gain and its
-    embedding rows times their scales, from the same tensors chat/inspector.py reads."""
+    embedding rows times their scales, from the same tensors lens/inspector.py reads."""
     from . import inspector as I
     k, T = I.kind_of(backend), I.tensors(backend)
     if k == "int":
@@ -368,7 +368,7 @@ def table(backend):
     lens = for_backend(backend)
     if lens is None:
         return {"available": False, "path": str(lens_path(path)) if path else None,
-                "train": f"uv run python -m chat.tuned_lens train --model {path} --text FILE" if path else None}
+                "train": f"uv run python -m lens.tuned_lens train --model {path} --text FILE" if path else None}
     m = lens.meta
     kl, kt = m.get("kl_logit") or [], m.get("kl_tuned") or []
     return {"available": True, "path": str(lens_path(path)),
@@ -404,7 +404,7 @@ def corpus_tokens(corpus, split):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(prog="python -m chat.tuned_lens", description=__doc__.split("\n\n")[0])
+    ap = argparse.ArgumentParser(prog="python -m lens.tuned_lens", description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     t = sub.add_parser("train", help="train a tuned lens and save it to <model dir>/tuned_lens.npz")
     t.add_argument("--model", required=True, help="an integer model .npz or an integer hybrid checkpoint")

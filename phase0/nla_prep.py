@@ -156,7 +156,7 @@ def emb_rms(c, P):
     return float(np.sqrt((E * E).mean()))
 
 
-# ------------------------------------------------------------------ the shared NLA math (chat/nla_train.py's)
+# ------------------------------------------------------------------ the shared NLA math (lens/nla_train.py's)
 
 def fve(a_hat, a, mean):
     """The contract: 1 - sum |a - a_hat|^2 / sum |a - mean|^2 over all rows."""
@@ -170,7 +170,7 @@ def fve_rows(a_hat, a, mean):
 
 
 def grpo_advantages(rewards, eps=1e-6):
-    """chat/nla_train.py: (r - group mean) / (group std + eps), 0 for a group of equal rewards. rewards (B, G)."""
+    """lens/nla_train.py: (r - group mean) / (group std + eps), 0 for a group of equal rewards. rewards (B, G)."""
     r = np.asarray(rewards, np.float64)
     m = r.mean(-1, keepdims=True)
     s = r.std(-1, keepdims=True)
@@ -178,13 +178,13 @@ def grpo_advantages(rewards, eps=1e-6):
 
 
 def rewards(fve_r, lengths, kl, max_new, len_penalty=0.0, beta=0.0, floor=-1.0):
-    """chat/nla_train.py: clip(FVE, floor, 1) - len_penalty * length / max_new - beta * KL."""
+    """lens/nla_train.py: clip(FVE, floor, 1) - len_penalty * length / max_new - beta * KL."""
     f = np.clip(np.asarray(fve_r, np.float64), floor, 1.0)
     return f - len_penalty * np.asarray(lengths, np.float64) / max(1, max_new) - beta * np.asarray(kl, np.float64)
 
 
 def kl_k1(logp, logp_ref, mask):
-    """chat/nla_train.py kl_estimate(kind="k1"): sum over a sequence's tokens of logp - logp_ref."""
+    """lens/nla_train.py kl_estimate(kind="k1"): sum over a sequence's tokens of logp - logp_ref."""
     return ((np.asarray(logp, np.float64) - np.asarray(logp_ref, np.float64)) * np.asarray(mask)).sum(-1)
 
 
@@ -293,7 +293,7 @@ def piece(s):
 
 
 def template_explanation(cur, prev, lens_top):
-    """chat/nla_train.py's logit-lens template."""
+    """lens/nla_train.py's logit-lens template."""
     nxt = ", ".join(piece(p) for p in lens_top)
     before = f" after {piece(prev)}" if prev is not None else ""
     return f"The current token is {piece(cur)}{before}. At this layer the state already predicts {nxt} as the next token."
@@ -324,7 +324,7 @@ def split_key(ids, pos, frac):
 
 
 def load_stats(run, layer):
-    """chat/nla.py's (mean, std) of the layer when that module (NLA-lite) has them, else None."""
+    """lens/nla.py's (mean, std) of the layer when that module (NLA-lite) has them, else None."""
     try:
         from lens import nla
         s = nla.load_stats(run, layer)

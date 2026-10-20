@@ -41,7 +41,7 @@ def main(argv=None):
                    "(`claude -p`) with only the inspector's MCP tools (docs/chat.md, Ask Claude); off by default")
     p.add_argument("--claude-timeout", type=float, default=300.0, help="seconds an Ask Claude answer may take")
     p.add_argument("--claude-model", default=None, help="the model Claude Code uses (default: its own default)")
-    # ---- explain: the windows of the explanation tests' quick scan (chat/explain.py, docs/explanations.md)
+    # ---- explain: the windows of the explanation tests' quick scan (lens/explain.py, docs/explanations.md)
     p.add_argument("--text", default=None, help="a text file: windows of it are the reference corpus of the "
                    "explanation tests (/api/explain/*) when the model has no scan file")
     p.add_argument("--corpus", default=None, help="a prepared corpus (tinystories, data/<name>): the same, from random "

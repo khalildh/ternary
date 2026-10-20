@@ -1,4 +1,4 @@
-"""Attribution graphs (chat/attribution.py, docs/attribution.md) on tiny random models: every target's direct
+"""Attribution graphs (lens/attribution.py, docs/attribution.md) on tiny random models: every target's direct
 contributions sum to its value (exact), the replacement reproduces the trace, an exact transcoder has replacement score
 1, pruning respects its caps, the output is JSON."""
 
@@ -15,7 +15,7 @@ from tern import intref_hybrid as IH
 
 
 class TC:
-    """A transcoder of the contract chat/dictionaries.py follows: TopK(ReLU((x - pre_bias) W_enc + b_enc))."""
+    """A transcoder of the contract lens/dictionaries.py follows: TopK(ReLU((x - pre_bias) W_enc + b_enc))."""
 
     def __init__(self, W_enc, b_enc, W_dec, b_dec, pre_bias, k):
         self.W_enc, self.b_enc, self.W_dec, self.b_dec, self.pre_bias, self.k = W_enc, b_enc, W_dec, b_dec, pre_bias, k

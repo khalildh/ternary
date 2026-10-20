@@ -1,4 +1,4 @@
-"""Sparse dictionaries of the integer models' activations (chat/dictionaries.py, docs/dictionaries.md), the chat
+"""Sparse dictionaries of the integer models' activations (lens/dictionaries.py, docs/dictionaries.md), the chat
 harness's adapter over sae/: splicing the identity reproduces the clean logits exactly (the integer transformer and
 the integer hybrid, every site), files are sae/model.py's format (sae.model.load reads them; sae/train.py outputs
 load here), every sae/ code (topk, trit, trit2, binary; BatchTopK, gain, pre_norm, one-sided, learned scale) encodes

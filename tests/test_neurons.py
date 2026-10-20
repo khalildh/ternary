@@ -1,4 +1,4 @@
-"""Neuron-pole dashboards and sign regimes (chat/neurons.py, docs/neurons.md): gate * up recomputed from the trace is
+"""Neuron-pole dashboards and sign regimes (lens/neurons.py, docs/neurons.md): gate * up recomputed from the trace is
 Trace.ffn exactly, the hybrid's code units and their cube directions reproduce its FFN, regime classification, the echo
 flag on a planted neuron, pole dashboards (the top examples are the true extremes), shape statistics, the CLI, the
 server's endpoints (the live trace endpoint without a build) and the MCP tools against a live server."""
@@ -275,7 +275,7 @@ def test_endpoints(served):
     assert r["sites"][0]["summary"]["n_units"] == r["sites"][0]["units"] == 96 and "hint" not in r
     h = get(base, "/api/neurons?model=hyb")
     assert h["model_kind"] == "hybrid" and [s["site"] for s in h["sites"]] == ["codes.0", "codes.1"]
-    assert h["sites"][0]["units"] == 12 and not h["sites"][0]["built"] and "chat.neurons build" in h["hint"]
+    assert h["sites"][0]["units"] == 12 and not h["sites"][0]["built"] and "lens.neurons build" in h["hint"]
 
     for sort in ("max", "rate", "echo", "cliff", "id"):
         p = get(base, f"/api/neurons/units?site=mlp.0&sort={sort}&limit=10&offset=3")
@@ -298,7 +298,7 @@ def test_endpoints(served):
 
     assert status(base, "/api/neurons/units?site=mlp.1")[0] == 404
     c, e = status(base, "/api/neurons/unit?model=hyb&site=codes.0&unit=x1")
-    assert c == 404 and "chat.neurons build" in e["hint"]
+    assert c == 404 and "lens.neurons build" in e["hint"]
     assert status(base, "/api/neurons/units")[0] == 400                      # no site
     assert status(base, "/api/neurons/units?site=codes.0")[0] == 400        # not this model's sites
     assert status(base, "/api/neurons/units?site=mlp.0&sort=bogus")[0] == 400

@@ -1,6 +1,6 @@
 """Attribution graphs (docs/attribution.md): circuit tracing in the style of Ameisen et al. 2025 ("Circuit Tracing:
 Revealing Computational Graphs in Language Models"; safety-research/circuit-tracer) for the integer transformer
-(tern/intref.py) and the integer hybrid (tern/intref_hybrid.py), on a chat inspector trace (chat/inspector.py).
+(tern/intref.py) and the integer hybrid (tern/intref_hybrid.py), on a chat inspector trace (lens/inspector.py).
 
 The replacement model, linearized around one prompt (local replacement):
 - every FFN is replaced by its transcoder (site "ffn.{l}": input Trace.mid[l], output x[l+1] - mid[l]) with its
@@ -193,8 +193,8 @@ def _tc_of(transcoders, l):
 
 
 def load_transcoders(model_path):
-    """{layer: transcoder} of the FFN transcoders (sites "ffn.{l}") found for a model by chat/dictionaries.py."""
-    from . import dictionaries as Dm  # lazy: another module's (chat/dictionaries.py)
+    """{layer: transcoder} of the FFN transcoders (sites "ffn.{l}") found for a model by lens/dictionaries.py."""
+    from . import dictionaries as Dm  # lazy: another module's (lens/dictionaries.py)
     found = Dm.find(model_path)
     items = found.items() if isinstance(found, dict) else ((None, f) for f in (found or []))
     out = {}
@@ -222,7 +222,7 @@ def unsupported_reason(tc, layer):
     why = ("its frozen codes make the FFN a constant of the prompt (no linear path from the residual stream)"
            if getattr(tc, "tc", None) == "sparse" else "it has no sparse features")
     return (f"the transcoder ffn.{layer} is a {what}: attribution graphs trace TopK-MLP transcoders only (tc-mlp, or "
-            f"chat.dictionaries' topk); {why}")
+            f"lens.dictionaries' topk); {why}")
 
 
 # ------------------------------------------------------------------ attribution
@@ -262,7 +262,7 @@ class Attribution:
                 acts = np.asarray(tc.encode(X.mid[l]), np.float64)
                 W_enc, W_dec = np.asarray(tc.W_enc, np.float64), np.asarray(tc.W_dec, np.float64)
                 const = np.asarray(tc.b_enc, np.float64) - np.asarray(tc.pre_bias, np.float64) @ W_enc
-                # the input transform h = (mid * in_gain) * in_scale(mid) (identity for chat.dictionaries' own):
+                # the input transform h = (mid * in_gain) * in_scale(mid) (identity for lens.dictionaries' own):
                 # in_gain folded into the encoder, the per-row in_scale s frozen like the gate
                 g_in = np.asarray(getattr(tc, "in_gain", np.ones(D)), np.float64)
                 s_in = np.asarray(tc.in_scale(X.mid[l]) if hasattr(tc, "in_scale") else np.ones(T), np.float64)

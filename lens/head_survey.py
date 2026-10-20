@@ -37,7 +37,7 @@ Classification (THRESHOLDS; --thr NAME=VALUE): rule when the best rule's fidelit
 hard_mass (hardening keeps most of the head's output); else fixed-blend when positional >= positional; else content
 when some C <= 16 reaches class_tv; else opaque.
 
-    uv run python -m chat.head_survey --model RUN/step_NNNNN --data data/mix --seqs 256 --out runs/heads.json
+    uv run python -m lens.head_survey --model RUN/step_NNNNN --data data/mix --seqs 256 --out runs/heads.json
 
 Models: an integer hybrid checkpoint (its attention probabilities computed exactly by the numpy reference,
 tern/intref_hybrid.py, the forward without the head: the integers inspector.trace_hybrid and the tern programs
@@ -677,7 +677,7 @@ def write(rep, out):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(prog="python -m chat.head_survey", description=__doc__.split("\n\n")[0])
+    ap = argparse.ArgumentParser(prog="python -m lens.head_survey", description=__doc__.split("\n\n")[0])
     ap.add_argument("--model", required=True, help="RUN/step_NNNNN (integer hybrid) or an integer transformer .npz")
     ap.add_argument("--data", required=True, help="a corpus directory (its SPLIT.bin) or a uint16 token file")
     ap.add_argument("--split", default="valid")

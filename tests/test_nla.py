@@ -1,4 +1,4 @@
-"""NLA-lite (chat/nla.py, docs/nla.md) on a tiny random integer transformer: FVE, the ridge closed form, the
+"""NLA-lite (lens/nla.py, docs/nla.md) on a tiny random integer transformer: FVE, the ridge closed form, the
 reconstructor against the mean baseline on template explanations, views without context tokens, best-of-n with a fake
 `claude` (tests/fake_claude.py), the explanations.jsonl CONTRACT, the grounding check on a planted claim, the
 endpoints and the MCP tools against a live server, the CLI."""

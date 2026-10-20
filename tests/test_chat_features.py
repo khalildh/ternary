@@ -1,9 +1,9 @@
 """The inspector's sparse-dictionary features and attribution graphs over HTTP (chat/server.py; docs/chat.md,
 Inspector): /api/dicts, /api/dict/features, /api/dict/feature, /api/inspect/features and /api/graph, their shapes and
-their errors (no dictionaries, no transcoders, no chat.dictionaries module, bad ids).
+their errors (no dictionaries, no transcoders, no lens.dictionaries module, bad ids).
 
 The dictionaries here are made up, in the agreed layout (<model dir>/dictionaries/<site>.npz + <site>.json). When
-chat/dictionaries.py or chat/attribution.py are not there, minimal stand-ins (below) take their place in sys.modules
+lens/dictionaries.py or lens/attribution.py are not there, minimal stand-ins (below) take their place in sys.modules
 for these tests only; the real modules replace them."""
 
 import importlib.util
@@ -78,10 +78,10 @@ def make_dictionary(model_dir, site, vocab, F=48, k=6, seed=0, n_features=None, 
     (d / f"{site}.json").write_text(json.dumps(meta))
 
 
-# ------------------------------------------------------------------ stand-ins for chat.dictionaries / chat.attribution
+# ------------------------------------------------------------------ stand-ins for lens.dictionaries / lens.attribution
 
 class StandInDictionary:
-    """chat.dictionaries.Dictionary's contract: site, kind, layer, k, F, d_in, d_out, meta, encode."""
+    """lens.dictionaries.Dictionary's contract: site, kind, layer, k, F, d_in, d_out, meta, encode."""
 
     @classmethod
     def load(cls, path, model=None):
@@ -152,7 +152,7 @@ def standin_graph(backend, ids, transcoders, pos=-1, target=None, node_threshold
 
 
 def install_standins(monkeypatch):
-    """Put the stand-ins in sys.modules where chat/dictionaries.py, chat/attribution.py are missing (undone with
+    """Put the stand-ins in sys.modules where lens/dictionaries.py, lens/attribution.py are missing (undone with
     the monkeypatch)."""
     import lens
     if importlib.util.find_spec("lens.dictionaries") is None:
@@ -231,7 +231,7 @@ def test_dictionary_endpoints(tmp_path, monkeypatch):
         assert f["pieces"][str(f["top_logits"][0][0])] == tok.pieces([f["top_logits"][0][0]])[0]
 
         code, e = status(lambda: get(base, "/api/dicts?model=bare"))
-        assert code == 404 and e["error"] == "no dictionaries for this model" and "chat.dictionaries train" in e["hint"]
+        assert code == 404 and e["error"] == "no dictionaries for this model" and "lens.dictionaries train" in e["hint"]
         for bad, want in [("/api/dict/features?model=main&site=resid.9", 404),
                           ("/api/dict/features?model=main&site=ffn.0&sort=nope", 400),
                           ("/api/dict/feature?model=main&site=ffn.0&id=48", 400),
@@ -287,7 +287,7 @@ def test_trace_features_and_graph(tmp_path, monkeypatch):
             t2 = json.loads(post(base + "/api/inspect", {"model": name, "text": "the cat"}))["trace"]
             code, e = status(lambda t2=t2: post(base + "/api/graph", {"trace": t2, "pos": 1, "kind": "features"}))
             assert code == want and e.get("hint") and ("transcoders" in e["error"]) == (name == "sae_only")
-            # without transcoders the default is a native-neuron graph (chat/neuron_graph.py, tests/test_neuron_graph.py)
+            # without transcoders the default is a native-neuron graph (lens/neuron_graph.py, tests/test_neuron_graph.py)
             assert json.loads(post(base + "/api/graph", {"trace": t2, "pos": 1}))["source"] == "neurons"
         assert status(lambda: post(base + "/api/graph", {"trace": tid, "pos": T}))[0] == 400
         assert status(lambda: post(base + "/api/graph", {"trace": "gone", "pos": 0}))[0] == 400
@@ -298,7 +298,7 @@ def test_trace_features_and_graph(tmp_path, monkeypatch):
 
 
 def test_without_the_modules(tmp_path, monkeypatch):
-    """No chat/dictionaries.py, chat/attribution.py: the feature endpoints answer 501 with a hint, the rest works."""
+    """No lens/dictionaries.py, lens/attribution.py: the feature endpoints answer 501 with a hint, the rest works."""
     monkeypatch.setitem(sys.modules, "lens.dictionaries", None)
     monkeypatch.setitem(sys.modules, "lens.attribution", None)
     chat, tok, httpd, base = feature_server(tmp_path)

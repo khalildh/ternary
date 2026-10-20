@@ -10,7 +10,7 @@
     uv run python -m bilinear sparsity CKPT [--eval 32] [--runs weak:0.5,extreme:0.99] [--export 0.5]
 
 Every command takes --json PATH (the full result). The direction u: a token's centered logit direction (--token;
---raw: uncentered), or an SAE / transcoder decoder row of chat/dictionaries.py (--sae PATH --feature I).
+--raw: uncentered), or an SAE / transcoder decoder row of lens/dictionaries.py (--sae PATH --feature I).
 """
 
 import argparse

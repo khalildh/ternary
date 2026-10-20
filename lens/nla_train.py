@@ -14,13 +14,13 @@ reader, default Qwen2.5-0.5B-Instruct) with
          state -> a linear head -> z_hat (D), denormalized to a_hat
 
 The target a is the residual after layer L at position t (Trace.x[L + 1][t]), in real units. Files live in
-<model dir>/nla/ (explanations.jsonl: the NLA-lite records of chat/nla.py, the SFT warm start) and the trained weights
+<model dir>/nla/ (explanations.jsonl: the NLA-lite records of lens/nla.py, the SFT warm start) and the trained weights
 in <model dir>/nla/trained/ (config.json, the LoRA sets, the adapter, the AR head, stats.npz, log.jsonl).
 
-Stages (`python -m chat.nla_train train`):
+Stages (`python -m lens.nla_train train`):
   1. SFT warm start: AV on (activation -> explanation) cross-entropy, AR on (explanation -> z) MSE. Pairs: the
      explanations.jsonl records of the layer (source "claude" preferred, then the highest fve), topped up with template
-     explanations (chat/nla.py's if it has them, else a logit-lens template here).
+     explanations (lens/nla.py's if it has them, else a logit-lens template here).
   2. GRPO on the AV: G samples per activation, reward = FVE(AR(text)) - length penalty - beta * KL(AV || SFT AV),
      group-normalized advantages, the clipped policy-gradient loss on LoRA_av + adapter; the AR keeps regressing on
      the sampled explanations every m steps at a lower rate (the paper's joint optimization) unless --freeze-ar (the
@@ -28,8 +28,8 @@ Stages (`python -m chat.nla_train train`):
   3. Evaluation on held-out windows: the AV -> AR round trip's FVE against the mean, template and NLA-lite (Claude)
      baselines, the claim-flip grounding audit, diversity and the degenerate-output rate; to log.jsonl.
 
-    uv run python -m chat.nla_train train --model RUN/step_NNNNN --corpus fineweb-edu --reader Qwen/Qwen2.5-0.5B-Instruct
-    uv run python -m chat.nla_train explain --model RUN/step_NNNNN --layer 6 --text "Once upon a time" --pos 3 --n 4
+    uv run python -m lens.nla_train train --model RUN/step_NNNNN --corpus fineweb-edu --reader Qwen/Qwen2.5-0.5B-Instruct
+    uv run python -m lens.nla_train explain --model RUN/step_NNNNN --layer 6 --text "Once upon a time" --pos 3 --n 4
 
 This module holds the pure numpy parts (FVE, GRPO advantages, the clipped objective, the KL estimators, batching, the
 adapter's shapes, claim flips, diversity) and the data; the MLX model (nla/mlx_nla.py, with mlx-lm) is a thin layer
@@ -76,7 +76,7 @@ def mlx_available():
 
 
 def _nla_lite(name):
-    """A function of chat/nla.py (NLA-lite) if that module exists and has it, else None."""
+    """A function of lens/nla.py (NLA-lite) if that module exists and has it, else None."""
     try:
         from . import nla
     except ImportError:
@@ -84,7 +84,7 @@ def _nla_lite(name):
     return getattr(nla, name, None)
 
 
-# ------------------------------------------------------------------ FVE (the contract: chat/nla.py's definition)
+# ------------------------------------------------------------------ FVE (the contract: lens/nla.py's definition)
 
 def fve_rows(a_hat, a, mean):
     """Per row: 1 - |a - a_hat|^2 / |a - mean|^2 (rows of a, a_hat: (N, D); mean: (D,))."""
@@ -101,8 +101,8 @@ def _fve_local(a_hat, a, mean):
 
 
 def fve(a_hat, a, mean):
-    """The fraction of variance explained over a batch, pooled (ratio of sums): chat/nla.py's fve_pooled when it exists,
-    else local. One vector: the same as chat/nla.py's per-row fve."""
+    """The fraction of variance explained over a batch, pooled (ratio of sums): lens/nla.py's fve_pooled when it exists,
+    else local. One vector: the same as lens/nla.py's per-row fve."""
     ext = _nla_lite("fve_pooled")
     if ext is not None:
         try:
@@ -364,7 +364,7 @@ def split_key(ids, pos, frac):
 # ------------------------------------------------------------------ targets
 
 def collect_targets(backend, windows, layer, positions):
-    """chat/nla.py's collect_targets when it exists (with the same arguments), else the local one: the residual after
+    """lens/nla.py's collect_targets when it exists (with the same arguments), else the local one: the residual after
     layer `layer` (Trace.x[layer + 1]) at positions[i] (a list per window) of each window, (N, D) float64."""
     ext = _nla_lite("collect_targets")
     if ext is not None:
@@ -395,7 +395,7 @@ def trace_targets(backend, windows, layer, positions, lens_k=3):
 
 
 def load_stats(model_path, layer):
-    """chat/nla.py's (mean, std) of the layer's residual when it has them, else None."""
+    """lens/nla.py's (mean, std) of the layer's residual when it has them, else None."""
     ext = _nla_lite("load_stats")
     if ext is None:
         return None
@@ -411,7 +411,7 @@ def load_stats(model_path, layer):
 
 
 def templates_for(data, pieces, layer):
-    """Template explanations of trace_targets' rows: chat/nla.py's template_explanation(ids, pos, layer, ...) when it
+    """Template explanations of trace_targets' rows: lens/nla.py's template_explanation(ids, pos, layer, ...) when it
     exists, else template_explanation here."""
     ext = _nla_lite("template_explanation")
     out = []
@@ -507,7 +507,7 @@ def api_trained_explain(chat, body):
     t = load_trained(path, layer) if path and mlx_available() else None
     if t is None:
         raise ApiError(404, f"no trained NLA for layer {layer} of this model" if mlx_available() else "MLX missing",
-                       "train one: python -m chat.nla_train train --model MODEL --layer L (docs/nla_train.md)")
+                       "train one: python -m lens.nla_train train --model MODEL --layer L (docs/nla_train.md)")
     a = tr.x[layer + 1][pos]
     texts = t.verbalize(a, n, float(body.get("temperature", 1.0)))
     f = t.fve(texts, a)
@@ -691,7 +691,7 @@ def windows_for(a, backend, tok):
 
 
 def _args(argv):
-    ap = argparse.ArgumentParser(prog="python -m chat.nla_train", description=__doc__.split("\n\n")[0])
+    ap = argparse.ArgumentParser(prog="python -m lens.nla_train", description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     def common(p):
@@ -775,7 +775,7 @@ def main(argv=None):
         return 0
 
     if not mlx_available():
-        raise SystemExit("chat.nla_train needs MLX and mlx-lm (Apple Silicon; docs/nla_train.md)")
+        raise SystemExit("lens.nla_train needs MLX and mlx-lm (Apple Silicon; docs/nla_train.md)")
     from nla.mlx_nla import NLA
     out = Path(a.out) if a.out else trained_dir(a.model)
     out.mkdir(parents=True, exist_ok=True)

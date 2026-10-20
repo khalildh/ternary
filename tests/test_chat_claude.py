@@ -1,4 +1,4 @@
-"""Claude Code and the chat harness (docs/chat.md, "Claude Code"): the MCP server chat/mcp_server.py over stdio against a
+"""Claude Code and the chat harness (docs/chat.md, "Claude Code"): the MCP server lens/mcp_server.py over stdio against a
 live chat server on a tiny random model, and POST /api/claude (chat/claude.py) with a fake `claude` executable
 (tests/fake_claude.py) that records its argv; the Ask Claude panel in headless Chromium when Playwright is available."""
 
@@ -44,7 +44,7 @@ def served(tmp_path):
 
 
 class Stdio:
-    """An MCP client of `python -m chat.mcp_server` over stdio."""
+    """An MCP client of `python -m lens.mcp_server` over stdio."""
 
     def __init__(self, url):
         self.p = subprocess.Popen([sys.executable, "-m", "lens.mcp_server", "--url", url], cwd=ROOT, text=True,

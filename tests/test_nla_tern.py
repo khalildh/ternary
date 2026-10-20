@@ -8,7 +8,7 @@ interpreter on tiny random hybrids (no MLX, no tokenizer):
     numpy float64 forward (phase0/nla_prep.py forward, itself checked against tern's forward);
 (c) the AR head's gradient matches numpy, the AR reader's (backward_h) finite differences;
 (d) tern's FVE equals the Python contract's;
-(e) rewards, the k1 KL and the group-normalized advantages equal chat/nla_train.py's numpy functions (local copies);
+(e) rewards, the k1 KL and the group-normalized advantages equal lens/nla_train.py's numpy functions (local copies);
 (f) sft and rl run end to end, finite, and the SFT loss falls; export + TernNLA (verbalize / reconstruct) round-trip.
 Native-only: the same compiled (bit-identical to the interpreter)."""
 

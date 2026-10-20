@@ -1,7 +1,7 @@
 """Integer-numerics diagnostics for the chat inspector (docs/chat.md, Inspector: Numerics).
 
 The integer-only models clip and round at fixed places; this module re-runs the numpy reference forward of a context
-(the integer transformer: tern/intref.py forward_seq, as chat/inspector.py trace_int; the integer hybrid:
+(the integer transformer: tern/intref.py forward_seq, as lens/inspector.py trace_int; the integer hybrid:
 tern/intref_hybrid.py Trainer.forward's layer loop, as trace_hybrid) with every saturation and quantization
 instrumented, computing its own outputs from the instrumented values (tests/test_numerics.py: the logits are the
 reference's, bit for bit). Reported per layer and position:

@@ -1,4 +1,4 @@
-"""chat/head_survey.py: the detectors on planted attention patterns, the classifier, and the CLI on a tiny model."""
+"""lens/head_survey.py: the detectors on planted attention patterns, the classifier, and the CLI on a tiny model."""
 
 import json
 

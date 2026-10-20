@@ -11,7 +11,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-nla = ["mlx-lm>=0.32.0"]   # chat/nla_train.py, the trained NLA (docs/nla_train.md): uv sync --extra nla
+nla = ["mlx-lm>=0.32.0"]   # lens/nla_train.py, the trained NLA (docs/nla_train.md): uv sync --extra nla
 
 [dependency-groups]
 dev = [

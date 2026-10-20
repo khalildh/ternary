@@ -9,7 +9,7 @@ across checkpoints: its top contexts at each step, grouped into facets, with eac
 
 A series of checkpoints of one training run:
     hybrid      RUN/step_NNNNN directories (examples/hybrid_int_train.tern) with RUN/cfg.npy; the unit is a triadic
-                code unit x_i (i < F) or y_i (index F + i), signed: the code times its half's scale (chat/weak.py
+                code unit x_i (i < F) or y_i (index F + i), signed: the code times its half's scale (lens/weak.py
                 scaled: p_i / |p_half|, since every token's codes reach +-CQ in each half, c8 alone ties at the top)
     int         integer-transformer .npz files (several exports): given as a list, or the .npz files next to one
                 (those of the same shape); the unit is an MLP hidden unit SiLU(gate) * up, signed, g / 2^16
@@ -34,9 +34,9 @@ The activations of every checkpoint at a layer are computed once per window set 
 (<step>.L<l>.npz: the units' integers, (tokens, units); find's rankings as find.L<l>.*.json); RUN/develop/latest names the last window set built (the
 server uses it).
 
-    uv run python -m chat.develop --run runs/hyb --layer 3 --unit x17 --text story.txt [--every 2]
-    uv run python -m chat.develop find --run runs/hyb --layer 3 --text story.txt
-    uv run python -m chat.develop --run a.npz b.npz c.npz --layer 1 --unit 40 --corpus tinystories
+    uv run python -m lens.develop --run runs/hyb --layer 3 --unit x17 --text story.txt [--every 2]
+    uv run python -m lens.develop find --run runs/hyb --layer 3 --text story.txt
+    uv run python -m lens.develop --run a.npz b.npz c.npz --layer 1 --unit 40 --corpus tinystories
 """
 
 import argparse
@@ -63,7 +63,7 @@ MAX_FACETS = 8
 WINDOWS, WINDOW_LEN = 32, 64
 FACET_W = {0: 1.0, -1: 0.5, -2: 0.25, 1: 0.25}     # offset from the max -> weight of that token
 ROWS = 4096
-CACHE_VERSION = b"act-1"           # what a cached activation is (chat/weak.py's "L.act" site): part of the cache key
+CACHE_VERSION = b"act-1"           # what a cached activation is (lens/weak.py's "L.act" site): part of the cache key
 
 
 # ------------------------------------------------------------------ checkpoints
@@ -518,7 +518,7 @@ HINT = ("Point the chat at a checkpoint of a run with several: an integer hybrid
         "run's other step_* directories are its series: examples/hybrid_int_train.tern saves one every 10% of "
         "training) or an integer model .npz next to other exports of the same shape, e.g. "
         "`uv run python -m chat --model runs/hyb/step_02000`. Then build the activations once: "
-        "`uv run python -m chat.develop build --run RUN --text FILE`.")
+        "`uv run python -m lens.develop build --run RUN --text FILE`.")
 
 
 def _series(chat, name):
@@ -566,7 +566,7 @@ def _api(chat, path, q):
     w = _wset(chat, s, q)
     if w is None:
         return {**base, "need_windows": True,
-                "hint": "No window set built for this run yet: build one (`uv run python -m chat.develop build --run "
+                "hint": "No window set built for this run yet: build one (`uv run python -m lens.develop build --run "
                         f"{s.root} --text FILE` or `--corpus NAME`), or use the inspected context."}
     base["windows"], base["tokens"], base["window_key"] = len(w.windows), w.n_tokens, w.key
     every = int(q.get("every") or 1)
@@ -609,7 +609,7 @@ def _windows(a, series):
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     cmd = argv.pop(0) if argv and argv[0] in ("find", "build", "show") else "show"
-    ap = argparse.ArgumentParser(prog=f"python -m chat.develop {cmd}", description=__doc__,
+    ap = argparse.ArgumentParser(prog=f"python -m lens.develop {cmd}", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--run", nargs="+", required=True, help="a run directory, a checkpoint in it, or .npz files")
     src = ap.add_mutually_exclusive_group(required=True)

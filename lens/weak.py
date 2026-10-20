@@ -11,7 +11,7 @@ catastrophic. Here it is measured on the integer models' FFN hidden units, exact
                 projection over the half's max (every token has a code of +-CQ in each half), so the strength of a
                 code unit is the code times its half's scale: act = rshr(c8 * ac, 16), Q16 of p_i / |p_half|
 
-The forwards are chat/patching.py's hookable ones (IntRef, HybridRef) with two more sites, "L.hidden" (B, T, U: g or
+The forwards are lens/patching.py's hookable ones (IntRef, HybridRef) with two more sites, "L.hidden" (B, T, U: g or
 c8) and "L.act" (the units' strengths: g, or the hybrid's scaled codes): with no hook they are the reference bit for
 bit (tests/test_weak.py). A hook sees the layer's activations as they arrive
 (after any ablation upstream), so with every layer ablated at once each layer's threshold is computed on what it
@@ -30,7 +30,7 @@ weak removal took at that layer (the largest first, the count whose mass is clos
     flips(ref, ids, p, mode, layers, tie=TIE)               -> the positions whose top-1 changes: old / new token,
                                                                the base top-2 margin (a near-tie when below tie)
 
-    uv run python -m chat.weak --model m.npz --text story.txt [--mode unit] [--layers 3]
+    uv run python -m lens.weak --model m.npz --text story.txt [--mode unit] [--layers 3]
 """
 
 import argparse
@@ -54,7 +54,7 @@ ROWS = 4096               # batch rows x tokens per forward
 # ------------------------------------------------------------------ the hookable forwards with the hidden site
 
 class IntRefH(P.IntRef):
-    """chat/patching.py IntRef with the MLP's hidden units as a site: hidden(layer, g (B, T, F) int64, act = g) -> g,
+    """lens/patching.py IntRef with the MLP's hidden units as a site: hidden(layer, g (B, T, F) int64, act = g) -> g,
     before mlp_subln. record: True (every site) or a set of site keys; stop: return after layer `stop` (logits None)."""
 
     def forward(self, toks, edits=None, start=0, x0=None, want=None, record=False, hidden=None, stop=None):
@@ -107,7 +107,7 @@ class IntRefH(P.IntRef):
 
 
 class HybridRefH(P.HybridRef):
-    """chat/patching.py HybridRef with the code units as a site: hidden(layer, c8 (B, T, 2F) int64, act) -> c8,
+    """lens/patching.py HybridRef with the code units as a site: hidden(layer, c8 (B, T, 2F) int64, act) -> c8,
     before the pair products (x_i: columns 0..F-1, y_i: F..2F-1); act (B, T, 2F): the codes' strengths
     rshr(c8 * ac, 16) (Q16 of p_i / |p_half|), which a hook ranks by."""
 
@@ -410,7 +410,7 @@ def api(chat, body):
 # ------------------------------------------------------------------ the CLI
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(prog="python -m chat.weak", description=__doc__,
+    ap = argparse.ArgumentParser(prog="python -m lens.weak", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--model", required=True, help="an integer model .npz or a hybrid checkpoint RUN/step_N")
     src = ap.add_mutually_exclusive_group(required=True)

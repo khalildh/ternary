@@ -1,4 +1,4 @@
-"""Direct logit attribution in the chat inspector (chat/dla.py, docs/chat.md Inspector): the parts add up to the
+"""Direct logit attribution in the chat inspector (lens/dla.py, docs/chat.md Inspector): the parts add up to the
 linearized logit, the linearization's error stays within its proven bound (the final int8 quantization), the heads
 add up to their layer's attention, for the integer transformer and the integer hybrid; the HTTP endpoint serves it.
 

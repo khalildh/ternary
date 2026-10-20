@@ -32,10 +32,10 @@ shares of its top-k list; a unit whose top positive list is mostly "--" is an `e
 
 Files: <model dir>/neurons/<site>.json (the site and per unit its summaries: both poles' shape, logits and regimes) and
 <site>.npz (the examples as arrays: ids, acts, regimes, the max's position, per unit and pole), loaded lazily by the
-server. Build them over token windows like chat.dictionaries:
+server. Build them over token windows like lens.dictionaries:
 
-    uv run python -m chat.neurons build --model m.npz --text story.txt --windows 64 --len 128 [--layers 0,1]
-    uv run python -m chat.neurons build --model runs/hyb/step_02000 --corpus tinystories --windows 256
+    uv run python -m lens.neurons build --model m.npz --text story.txt --windows 64 --len 128 [--layers 0,1]
+    uv run python -m lens.neurons build --model runs/hyb/step_02000 --corpus tinystories --windows 256
 
 The live view (trace_neurons, /api/inspect/neurons) needs no build: it reads a trace.
 """
@@ -498,7 +498,7 @@ def find(model_path):
 
 # ------------------------------------------------------------------ the server's API (chat/server.py)
 
-BUILD_HINT = ("Build neuron dashboards with `uv run python -m chat.neurons build --model PATH --text FILE --windows 64 "
+BUILD_HINT = ("Build neuron dashboards with `uv run python -m lens.neurons build --model PATH --text FILE --windows 64 "
               "--len 128` (docs/neurons.md); they are saved in the model's directory under neurons/. The live view of "
               "a trace (Active neurons) needs no build.")
 
@@ -687,7 +687,7 @@ def api(chat, path, q):
 # ------------------------------------------------------------------ the CLI
 
 def main(argv=None):
-    p = argparse.ArgumentParser(prog="python -m chat.neurons", description=__doc__,
+    p = argparse.ArgumentParser(prog="python -m lens.neurons", description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
     b = sub.add_parser("build", help="trace token windows and save every site's neuron-pole dashboards")

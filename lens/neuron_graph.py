@@ -2,7 +2,7 @@
 FFN units, no dictionary, in the style of Cammarata 2026 ("Neural Networks Are Already Clean",
 https://already-clean.goodfire.com/): no transcoder, so no reconstruction loss and no FFN error nodes.
 
-Reuses chat/attribution.py's frozen linear model (Linearization: attention patterns, norm scales and int8
+Reuses lens/attribution.py's frozen linear model (Linearization: attention patterns, norm scales and int8
 quantizations frozen) and its pruning / scores; only the FFN changes.
 
 Integer transformer (tern/intref.py): a neuron is (layer l, position t, unit u) with h = SiLU(gate) up != 0. Frozen
@@ -25,7 +25,7 @@ exact, but the quantizer and the l2 norm of the code are not linear off the trac
 Ablating a unit removes its whole pairs (both halves), so it moves the logit by about twice its node's share.
 
 API: neuron_graph(backend, ids, pos=-1, target=None, node_threshold=0.8, edge_threshold=0.98, max_nodes=200,
-pieces=None, group="none" | "unit") -> the JSON of chat/attribution.graph with "neuron" nodes.
+pieces=None, group="none" | "unit") -> the JSON of lens/attribution.graph with "neuron" nodes.
 """
 
 import time
@@ -194,7 +194,7 @@ def replay(lin, ffns, zero=None, gaps=True):
 # ------------------------------------------------------------------ attribution over neurons
 
 class NeuronAttribution(A.Attribution):
-    """chat/attribution.py's Attribution with the FFN units for features: nodes [0, nF) the neurons (ordered by layer,
+    """lens/attribution.py's Attribution with the FFN units for features: nodes [0, nF) the neurons (ordered by layer,
     position, unit), then the error nodes (attention + FFN quantization gaps), embeddings, the logit. A neuron row's
     sum is its activation (exact); the logit row's its linear value. Rows are computed in order of estimated influence,
     at most max_rows (default: as many as max_entries adjacency entries allow)."""
@@ -425,7 +425,7 @@ def unit_name(f, u):
 def neuron_graph(backend, ids, pos=-1, target=None, node_threshold=0.8, edge_threshold=0.98, max_nodes=200,
                  pieces=None, group="none", max_rows=None, max_entries=1 << 25, inputs=True):
     """The pruned native-neuron attribution graph of the logit of target (default: the top token) at position pos of
-    the context ids, as a JSON-serializable dict in chat/attribution.graph's shape (docs/attribution.md).
+    the context ids, as a JSON-serializable dict in lens/attribution.graph's shape (docs/attribution.md).
     group="unit": neurons of one unit at several positions merged into one supernode (activations, influences and
     edge weights summed). inputs=False: no rows for the units (output-side attribution only: which units drive the
     logit, exactly)."""

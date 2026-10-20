@@ -1,6 +1,6 @@
-"""The MLX side of chat/nla_train.py (docs/nla_train.md): one reader LLM (mlx-lm) with LoRA layers whose weights are
+"""The MLX side of lens/nla_train.py (docs/nla_train.md): one reader LLM (mlx-lm) with LoRA layers whose weights are
 swapped between parameter sets: the AV's (LoRA + the injection adapter), the AR's (LoRA + the linear head) and the
-frozen SFT AV (the KL reference of GRPO). Every objective is chat/nla_train.py's numpy function evaluated with
+frozen SFT AV (the KL reference of GRPO). Every objective is lens/nla_train.py's numpy function evaluated with
 xp = mlx.core; this file only builds the inputs, runs the reader and applies Adam.
 
     AV prompt   [prefix tokens] [k soft tokens = adapter(z)] [suffix tokens] -> explanation tokens, end token
@@ -108,7 +108,7 @@ def _f32(x):
 
 
 class NLA:
-    """The AV / AR pair on one reader (chat/nla_train.py's NLA). Z: normalized activations (numpy, (B, D))."""
+    """The AV / AR pair on one reader (lens/nla_train.py's NLA). Z: normalized activations (numpy, (B, D))."""
 
     def __init__(self, reader, rtok, cfg, av, ar, ref=None):
         from mlx_lm.tuner.utils import linear_to_lora_layers

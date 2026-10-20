@@ -1,4 +1,4 @@
-"""Explanation tests of one unit (chat/explain.py, docs/explanations.md) on tiny random models: scores are the trace's
+"""Explanation tests of one unit (lens/explain.py, docs/explanations.md) on tiny random models: scores are the trace's
 activations, the reference max is the scan's top, the strong rates and the verdict, ablation, bundles, notes, the
 HTTP endpoints, the MCP tools and prompts over stdio, the CLI; the inspector's "Audit this unit" button in headless
 Chromium with the fake claude (tests/fake_claude.py) when Playwright is available."""

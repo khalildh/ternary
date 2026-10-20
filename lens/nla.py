@@ -14,7 +14,7 @@ text carries. Our models are too small to verbalize themselves, so here:
   - a grounding check (the cheap "flip audit" of arXiv 2607.20379): each claim of an explanation is flipped in a
     minimally edited variant and the FVE drop measured; claims whose flip costs nothing are ungrounded.
 
-CONTRACT (shared with chat/nla_train.py):
+CONTRACT (shared with lens/nla_train.py):
   target       a = the residual stream after layer L (Trace.x[L + 1]) at position t of a context; real units, (D,)
   files        <model dir>/nla/ (model dir: the model path if a directory, else its parent):
                explanations.jsonl  one JSON object per line: {"ids": [context ids up to and including t], "pos": t,
@@ -27,9 +27,9 @@ CONTRACT (shared with chat/nla_train.py):
   load_stats(model_path, layer)           {"mean": (D,), "var": float, "n": int}
   collect_targets(backend, windows, layer, positions="all" | "sample:k")   (ids_list, pos, A)
 
-    uv run python -m chat.nla bootstrap --model m.npz --layer 1 --text story.txt
-    uv run python -m chat.nla verbalize --model m.npz --layer 1 --text story.txt --n 4 --count 8 [--offline]
-    uv run python -m chat.nla eval --model m.npz --layer 1 --text story.txt
+    uv run python -m lens.nla bootstrap --model m.npz --layer 1 --text story.txt
+    uv run python -m lens.nla verbalize --model m.npz --layer 1 --text story.txt --n 4 --count 8 [--offline]
+    uv run python -m lens.nla eval --model m.npz --layer 1 --text story.txt
 """
 
 import argparse
@@ -191,10 +191,10 @@ def save_stats(model_path, layer, st, meta=None):
 
 def load_stats(model_path, layer):
     """{"mean": (D,), "var": float, "n": int, "rms_q": (21,), "meta"} of a layer (FileNotFoundError: none yet; write
-    them with `python -m chat.nla stats`)."""
+    them with `python -m lens.nla stats`)."""
     p = stats_path(model_path, layer)
     if not p.exists():
-        raise FileNotFoundError(f"no NLA statistics for layer {layer}: {p} (run `python -m chat.nla stats`)")
+        raise FileNotFoundError(f"no NLA statistics for layer {layer}: {p} (run `python -m lens.nla stats`)")
     with np.load(p) as z:
         return {"mean": z["mean"].astype(np.float64), "var": float(z["var"]), "n": int(z["n"]),
                 "rms_q": z["rms_q"].astype(np.float64), "meta": json.loads(str(z["meta"]))}
@@ -218,7 +218,7 @@ _dicts, _notes, _sites, _cache_lock = {}, {}, {}, threading.Lock()
 
 
 def _resid_dictionary(backend, layer):
-    """The model's resid.L SAE (chat/dictionaries.py), loaded once (None: there is none)."""
+    """The model's resid.L SAE (lens/dictionaries.py), loaded once (None: there is none)."""
     path = backend.info.get("path")
     if not path:
         return None
@@ -237,7 +237,7 @@ def _resid_dictionary(backend, layer):
 
 
 def _built_sites(backend):
-    """{site: chat.neurons.Site} of a model's built neuron dashboards (loaded once)."""
+    """{site: lens.neurons.Site} of a model's built neuron dashboards (loaded once)."""
     from . import neurons as N
     path = backend.info.get("path")
     if not path:
@@ -252,7 +252,7 @@ def _built_sites(backend):
 
 
 def _unit_notes(backend):
-    """{(unit, pole): the latest explanation} of chat/explain.py's notes (<model dir>/explanations.jsonl)."""
+    """{(unit, pole): the latest explanation} of lens/explain.py's notes (<model dir>/explanations.jsonl)."""
     path = backend.info.get("path")
     if not path:
         return {}
@@ -1055,7 +1055,7 @@ class NLA:
                "explanations": [{"text": t, "fve": f} for t, f in zip(texts, fs)], "best": best,
                "ms": int((time.time() - t0) * 1000), "reconstructor": self.recon.meta if self.recon else None}
         if self.recon is None or self.stats is None:
-            out["hint"] = (f"no reconstructor for layer {self.layer} yet: `uv run python -m chat.nla bootstrap --model "
+            out["hint"] = (f"no reconstructor for layer {self.layer} yet: `uv run python -m lens.nla bootstrap --model "
                            f"{self.path} --layer {self.layer} --text FILE` (FVE needs it)")
         if ground and best is not None and self.recon is not None:
             if offline:
@@ -1313,7 +1313,7 @@ def api_status(chat, q):
     out = {"model": name, "path": str(nla_dir(path)) if path else None, "n_layers": n, "claude": chat.claude is not None,
            "layers": layers if want in (None, "") else [layers[check_layer(backend, int(want))]]}
     if not any(L["reconstructor"] for L in layers):
-        out["hint"] = (f"no reconstructor yet: `uv run python -m chat.nla bootstrap --model {path} --layer L --text FILE`")
+        out["hint"] = (f"no reconstructor yet: `uv run python -m lens.nla bootstrap --model {path} --layer L --text FILE`")
     return out
 
 
@@ -1333,7 +1333,7 @@ def _setup(a):
 
 
 def main(argv=None):
-    p = argparse.ArgumentParser(prog="python -m chat.nla", description=__doc__,
+    p = argparse.ArgumentParser(prog="python -m lens.nla", description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
     cmds = {"stats": "the layer's mean activation and variance (nla/stats.L{L}.npz)",

@@ -27,7 +27,7 @@ ternary-weight LLMs, on Apple Silicon. Background and goals: `ternary_project_br
   `std/tlex.tern` + `std/tparse.tern`: the lexer and parser written in tern, the AST of `parser.py` as `sexpr` trees
   (`docs/selfhost.md` track 2; `examples/tparse_dump.tern`, `scripts/tparse_corpus.py`).
 - `chat/` — browser chat harness over the integer ternary transformer (`uv run python -m chat --model m.npz`;
-  `docs/chat.md`): server, inspector (`chat/inspector.py`, `/inspect`: activations, dictionary features, attribution graphs), backends (compiled / interpreted `examples/chat_int.tern`, or `examples/chat_attn.tern` for a triadic/train_memory.py attention run; numpy / MLX references), client.
+  `docs/chat.md`): server, inspector (`lens/inspector.py`, `/inspect`: activations, dictionary features, attribution graphs), backends (compiled / interpreted `examples/chat_int.tern`, or `examples/chat_attn.tern` for a triadic/train_memory.py attention run; numpy / MLX references), client.
   Chat fine-tuning: `phase0/finetune_chat.py` (dialogue data: `phase0/chat_data.py`).
   Corpora: TinyStories (`phase0/data.py`, in `data/`) or web text (`phase0/web_data.py`: FineWeb-Edu in
   `data/fineweb-edu/`) or the mixed corpus (`phase0/mix_data.py`: web, code, math, books, chat in `data/mix/`); trainers take `--corpus` (tern trainers `corpus=`: `examples/corpus.tern`; `docs/web_data.md`).
@@ -75,7 +75,7 @@ ternary-weight LLMs, on Apple Silicon. Background and goals: `ternary_project_br
   `edit/` — fact editing: writing facts into the triadic FFN cubes of the integer hybrid (`python -m edit`;
   `docs/fact_editing.md`, `docs/research_q4_fact_editing_v3.md`).
   `bench/` — one-command benchmark of integer hybrid checkpoints: modelbench + chat checks (`python -m bench.run`;
-  `docs/modelbench.md`). `nla/` — the MLX side of the trained natural language autoencoder `chat/nla_train.py`
+  `docs/modelbench.md`). `nla/` — the MLX side of the trained natural language autoencoder `lens/nla_train.py`
   (`docs/nla_train.md`; `uv sync --extra nla`).
   `mergelab/` — Q6, merging ternary forks (numpy; `docs/research_q6_ternary_merging.md`; tables in `mergelab/results/`).
   `ecoc/` — ternary Golay codewords as error-correcting output codes on MNIST (`docs/golay_ecoc.md`).

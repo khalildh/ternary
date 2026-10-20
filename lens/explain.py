@@ -1,18 +1,18 @@
 """Explanations that can lose (docs/explanations.md): test an explanation of one unit of a model the way Cammarata 2026,
 "Neural Networks Are Already Clean" (https://already-clean.goodfire.com/) does, with agent loops or by hand.
 
-    uv run python -m chat.explain scan  --model m.npz --text story.txt            # the per-model scan file
-    uv run python -m chat.explain audit --model m.npz --unit mlp.1.17 --pole + --text story.txt [--tests t.json]
+    uv run python -m lens.explain scan  --model m.npz --text story.txt            # the per-model scan file
+    uv run python -m lens.explain audit --model m.npz --unit mlp.1.17 --pole + --text story.txt [--tests t.json]
 
 A unit is one string:
     mlp.L.U          the integer transformer's MLP hidden unit U of layer L: SiLU(gate) * up (before the sub-layer
                      norm and the down projection), in real units
     codes.L.xI       the integer hybrid's FFN code unit I of layer L (codes.L.yI: the second family), code / CQ
-    dict:SITE:F      feature F of the model's sparse dictionary SITE (chat/dictionaries.py), e.g. dict:resid.0:12
+    dict:SITE:F      feature F of the model's sparse dictionary SITE (lens/dictionaries.py), e.g. dict:resid.0:12
 with an optional pole suffix (mlp.1.17+, codes.0.x3-) or a separate pole: + (the unit's large positive values) or -
 (its large negative values: every activation is multiplied by -1 first).
 
-Everything is measured in the integer reference forward (chat/patching.py's hookable copy of tern/intref.py and
+Everything is measured in the integer reference forward (lens/patching.py's hookable copy of tern/intref.py and
 tern/intref_hybrid.py, bit for bit the served model's), on batches of texts. A text gets BOS in front and position 0
 (BOS) never counts. A text's score on a pole is its largest pole-signed activation; its share is that over the unit's
 reference maximum, the top of a corpus scan:
@@ -29,7 +29,7 @@ positive wins, at least WIN_SEPARATION and the positives' strong rate at least W
 misses'), loses when they do not (separation at most LOSE_SEPARATION, the positives no stronger than the near
 misses, or fewer than LOSE_POS_RATE of them strong), ties in between; untested without near misses.
 
-Bundles: the direct-effect edges from earlier layers' FFN units into the unit's pre-activation (as chat/attribution.py
+Bundles: the direct-effect edges from earlier layers' FFN units into the unit's pre-activation (as lens/attribution.py
 linearizes: attention patterns and norms frozen, the unit's gate frozen at its value: SiLU(gate) for an MLP unit, the
 row scale CQ / max|p| for a code), at the unit's strongest corpus context, clustered by which upstream units act
 together (cosine of their |edge| profiles over the positions of the top contexts) into 2-4 bundles. Scoring with
@@ -337,7 +337,7 @@ class Explainer:
         if sc is None:
             return {"max": None, "source": None,
                     "note": "no reference: start the chat server with --text FILE or --corpus NAME (a quick scan of "
-                            "its windows), or write the model's scan file with `python -m chat.explain scan`"}
+                            "its windows), or write the model's scan file with `python -m lens.explain scan`"}
         top = sc.top(u, pole, 1)
         if not top:
             return {"max": None, "source": sc.describe(), "note": "the scan has no contexts"}
@@ -693,7 +693,7 @@ class Scan:
             _, width = hidden_units(ref)
             if len({k[0] for k in top}) != ref.n_layers or any(v[0].shape[0] != width for v in top.values()):
                 raise ValueError(f"the scan file {path} does not fit the model (layers or units): rebuild it with "
-                                 "`python -m chat.explain scan`")
+                                 "`python -m lens.explain scan`")
         windows = [[int(t) for t in row if t >= 0] for row in z["windows"]]
         return cls(top, windows, meta.get("source"), "scan file", path=str(path))
 
@@ -702,7 +702,7 @@ class Scan:
 
 def unit_edges(backend, ids, layer, col, pole):
     """(layer, T, width) direct effects of every earlier FFN unit at every position on the unit's pole-signed
-    activation at the last position of ids, through the frozen linear model of chat/attribution.py (attention
+    activation at the last position of ids, through the frozen linear model of lens/attribution.py (attention
     patterns and norms frozen, the unit's gate frozen at its value)."""
     from . import attribution as A
     from . import inspector as I
@@ -831,7 +831,7 @@ def text_windows(ids, n, T):
 
 
 def make_windows(tok, text=None, corpus=None, n=WINDOWS, T=WINDOW_LEN, seed=0):
-    """(windows, source) from a text file or a prepared corpus (chat/dictionaries.py's corpus_windows), each window
+    """(windows, source) from a text file or a prepared corpus (lens/dictionaries.py's corpus_windows), each window
     BOS + T - 1 tokens."""
     if text:
         ws = text_windows(tok.encode(Path(text).read_text(errors="replace")), n, T)
@@ -1007,7 +1007,7 @@ def main(argv=None):
     if not ex.windows:
         f = ex.scan_file(None)
         if not (f and f.exists()):
-            sys.exit("give --text FILE or --corpus NAME (or write the scan file first: python -m chat.explain scan)")
+            sys.exit("give --text FILE or --corpus NAME (or write the scan file first: python -m lens.explain scan)")
     print_scan(ex.scan_api(None, a.unit, a.pole, a.k))
     if not a.tests:
         print("\nwrite the explanation and its tests (before scoring!) in a JSON file and pass --tests FILE:")

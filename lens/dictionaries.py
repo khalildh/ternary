@@ -12,7 +12,7 @@ Files: <model dir>/dictionaries/*.npz in sae/model.py's format (the parameters i
 "config" json array: sae.model.load reads every SAE written here; a transcoder has kind "transcoder" there and is
 read by this module only), each with an optional <stem>.json (metrics and feature dashboards). <model dir> is the
 model's path if it is a directory (a hybrid checkpoint), else its parent. sae/train.py's outputs can be added with
-`python -m chat.dictionaries add`. sae/transcoder.py's transcoders of the hybrid's FFN (its own .npz format) load as
+`python -m lens.dictionaries add`. sae/transcoder.py's transcoders of the hybrid's FFN (its own .npz format) load as
 TCDictionary (code tc-mlp / tc-sparse / tc-dense) with an explicit input transform from Trace.mid to the FFN input
 (docs/dictionaries.md, "Transcoders of sae/transcoder.py"); `add --tc` links one in.
 
@@ -20,8 +20,8 @@ encode / decode are numpy (MLX is not everywhere): sae/model.py's inference forw
 restated; tests/test_dictionaries.py checks them against sae.model where MLX is installed. Training goes to
 sae/train.py when MLX is installed (every kind and option), else to a numpy TopK trainer (topk SAEs, transcoders).
 
-    uv run python -m chat.dictionaries train --model m.npz --text story.txt --sites all --width 512 --k 16
-    uv run python -m chat.dictionaries add --model runs/hyb/step_02000 --sae runs/sae/l6-trit-k32.npz --text t.txt
+    uv run python -m lens.dictionaries train --model m.npz --text story.txt --sites all --width 512 --k 16
+    uv run python -m lens.dictionaries add --model runs/hyb/step_02000 --sae runs/sae/l6-trit-k32.npz --text t.txt
 """
 
 import argparse
@@ -1378,7 +1378,7 @@ def _add_source(t):
 
 
 def main(argv=None):
-    p = argparse.ArgumentParser(prog="python -m chat.dictionaries", description=__doc__,
+    p = argparse.ArgumentParser(prog="python -m lens.dictionaries", description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
     t = sub.add_parser("train", help="collect activations, train (sae/train.py, or numpy), evaluate, dashboards, save")

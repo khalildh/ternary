@@ -16,7 +16,7 @@ reference's bit for bit (tests/test_patching.py). Sites, all (B, T, D) integer a
 
 Also, recorded only when asked for by name (`keep`): L.hidden, layer L's FFN hidden units before the down projection
 (the integer transformer's SiLU(gate) * up (B, T, F) in Q16, the hybrid's codes x, y (B, T, 2F)); an edit there (e.g.
-zeroing units, chat/explain.py's ablations) flows through the sub-layer norm / pair products like any other.
+zeroing units, lens/explain.py's ablations) flows through the sub-layer norm / pair products like any other.
 
 An edit sets a site's values at some positions (and columns: one head) of one row of the batch; the values are
 integers in the site's own format, so every intervention stays in the integer domain: zero is 0, a patch copies

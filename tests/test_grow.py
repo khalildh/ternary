@@ -355,7 +355,7 @@ def test_dmodel_decoder(src, wide):
 
 
 def test_dmodel_transcoder_binding(wide):
-    """chat/dictionaries.py's transcoder binding reads the model's D0: its ffn_input on the grown model's residual rows
+    """lens/dictionaries.py's transcoder binding reads the model's D0: its ffn_input on the grown model's residual rows
     is the FFN input h = q a / 2^24 the forward computes (inorm with the divisor D0)."""
     from lens import dictionaries as DI
     m = G.StepModel(str(wide), 4, 20)

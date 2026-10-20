@@ -1,4 +1,4 @@
-"""The inspector's integer-numerics diagnostics (chat/numerics.py, docs/chat.md Inspector): the instrumented forward
+"""The inspector's integer-numerics diagnostics (lens/numerics.py, docs/chat.md Inspector): the instrumented forward
 passes compute the references' logits bit for bit (the integer transformer, the integer hybrid), inflated weights and
 gains clip where expected, the quantization error of an input already on the int8 grid is 0, and the endpoint
 serves a trace's numerics."""

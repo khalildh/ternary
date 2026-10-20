@@ -1,4 +1,4 @@
-"""chat/sinks.py: attention sinks, previous-token heads and massive activations of an inspector trace."""
+"""lens/sinks.py: attention sinks, previous-token heads and massive activations of an inspector trace."""
 
 import json
 import threading

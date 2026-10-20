@@ -1,6 +1,6 @@
 """Attention sinks and massive activations of a trace (docs/chat.md, Inspect: "Heads and outliers").
 
-Computed from a chat/inspector.py Trace, no new forward:
+Computed from a lens/inspector.py Trace, no new forward:
 
 - per layer and head, the mean over query positions q >= 1 of the attention on position 0 (`sink`), on the previous
   token q - 1 (`prev`), on itself (`self`), and the mean distance sum_k p(q, k) (q - k) (`dist`); a head is a "sink"

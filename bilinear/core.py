@@ -114,7 +114,7 @@ class Model:
     # -------------------------------------------------------------- directions
     def logit_direction(self, token, center=True):
         """The residual direction whose dot with the final state (over its RMS) is the token's logit (centered: minus
-        the mean logit): (E_v - mean_w E_w) * gf, real (D,). The final norm's int8 rounding is ignored (chat/dla.py)."""
+        the mean logit): (E_v - mean_w E_w) * gf, real (D,). The final norm's int8 rounding is ignored (lens/dla.py)."""
         w = self.E[self.token_id(token)].astype(np.float64)
         if center:
             w = w - self.E_mean

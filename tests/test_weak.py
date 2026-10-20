@@ -1,5 +1,5 @@
-"""Weak-activation ablation (chat/weak.py): the hidden-unit hook leaves the reference bit for bit; p = 0 is the
-identity; removing every activation at a layer is chat/patching.py's FFN ablation; the masks; the curves on a toy; the
+"""Weak-activation ablation (lens/weak.py): the hidden-unit hook leaves the reference bit for bit; p = 0 is the
+identity; removing every activation at a layer is lens/patching.py's FFN ablation; the masks; the curves on a toy; the
 flip list on a constructed near-tie; the endpoint."""
 
 import json

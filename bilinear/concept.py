@@ -3,13 +3,13 @@ and which features read the FFN's top input directions.
 
 Writing side: a feature's decoder row w_f (residual space, unit-normalized) is a direction u; per layer, M_u's top
 singular value times sqrt(D0) is the most that layer's FFN can write along it (`push`, per unit direction).
-Reading side: for a transcoder of layer L (sae/transcoder.py tc-mlp, chat/dictionaries.py TCDictionary), feature g
+Reading side: for a transcoder of layer L (sae/transcoder.py tc-mlp, lens/dictionaries.py TCDictionary), feature g
 reads h = x gm / rms, i.e. the residual direction gm * W_enc[:, g]; the input directions of M_u's top pair,
 gm * (Wxy_half^T a_s), are compared with those (cosine) to name the features that drive the pair's codes.
 Usage and top activating tokens come from encoding the FFN inputs of a text sample in the exact integer forward.
 
 Only dictionaries with one output direction per feature (tc-mlp, SAEs of the residual) give a u; tc-sparse /
-tc-dense units do not (chat/dictionaries.py) and are listed as skipped.
+tc-dense units do not (lens/dictionaries.py) and are listed as skipped.
 """
 
 import json

@@ -1,4 +1,4 @@
-"""sae/transcoder.py's transcoders in the chat inspector (chat/dictionaries.py TCDictionary, chat/attribution.py,
+"""sae/transcoder.py's transcoders in the chat inspector (lens/dictionaries.py TCDictionary, lens/attribution.py,
 chat/server.py; docs/dictionaries.md, docs/transcoder.md): tiny tc-mlp / tc-sparse / tc-dense files in
 sae/transcoder.py's save format (written with numpy), their numpy forward (against a per-row restatement, and against
 sae.transcoder.forward where MLX is importable), the input transform on the integer hybrid (the FFN input bit for bit

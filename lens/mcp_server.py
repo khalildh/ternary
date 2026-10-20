@@ -1,6 +1,6 @@
 """An MCP server over the chat harness: Claude Code (or any MCP client) drives the served models and the inspector.
 
-    uv run python -m chat.mcp_server [--url http://127.0.0.1:8000]      # the chat server must be running
+    uv run python -m lens.mcp_server [--url http://127.0.0.1:8000]      # the chat server must be running
 
 It speaks the Model Context Protocol over stdio (JSON-RPC 2.0, one message per line; no `mcp` package) and is a thin
 client of the chat server's HTTP API (chat/server.py), so it shares the server's open models and cached traces with
@@ -254,13 +254,13 @@ def fmt_position(r, a, c):
                                for l, row in enumerate(r["lens"])],
                 "residual": resid, "ffn": ffns,
                 "ffn_note": "FFN hidden units: rms, largest |value|, share above 10% of the largest"})
-    if r.get("tuned"):                           # the model has a tuned lens (chat/tuned_lens.py)
+    if r.get("tuned"):                           # the model has a tuned lens (lens/tuned_lens.py)
         out["tuned_lens"] = [{"layer": l, "top": [[piece(lp, i), p] for i, p in row[:5]]}
                              for l, row in enumerate(r["tuned"])]
     return out
 
 
-# ---- neurons: neuron-pole dashboards (chat/neurons.py)
+# ---- neurons: neuron-pole dashboards (lens/neurons.py)
 def _logit_text(pcs, rows, n=8):
     return [[piece(pcs, i), v] for i, v in rows[:n]]
 
@@ -458,7 +458,7 @@ TOOLS = [
          {"model": MODEL, "src": S("the source text (or a list of ids)"), "layer": I(), "pos": I(),
           "target": S("the target prompt with {x}"), "target_layer": I(), "n": I()},
          "POST", "/api/patch/scope", required=("src", "layer", "pos"), requires=True),
-    # ---- weak: chat/weak.py
+    # ---- weak: lens/weak.py
     Tool("weak_ablation", "Weak-activation ablation (Cammarata 2026, 'Neural Networks Are Already Clean'): zero the "
          "weakest p% of the FFN hidden units' activations (int model: SiLU(gate)*up; hybrid: code units) at one layer "
          "or all, and as the control the strongest activations of the same total mass. Returns loss / accuracy / KL "
@@ -471,7 +471,7 @@ TOOLS = [
           "layers": {"type": "array", "items": {"type": "integer"}, "description": "default all"},
           "ps": {"type": "array", "items": {"type": "number"}}, "tie": {"type": "number"}},
          "POST", "/api/patch/weak", requires=True),
-    # ---- develop: chat/develop.py
+    # ---- develop: lens/develop.py
     Tool("neuron_development", "One FFN unit across the training checkpoints of the model's run (hybrid RUN/step_N, "
          "or sibling .npz exports): per step both poles' top-k contexts (ids, acts, max_pos, facet), max / min / firing "
          "rate, drift against the previous step (top-k overlap, activation correlation), and facets (clusters of the "
@@ -522,7 +522,7 @@ TOOLS = [
                                                    "transcoders, else neurons)"),
           "group": S("neurons only: none | unit (one supernode per unit across positions)")},
          "POST", "/api/graph", required=("trace", "pos"), requires=True),
-    # ---- neurons: the model's own units, each with a + pole and a - pole (chat/neurons.py)
+    # ---- neurons: the model's own units, each with a + pole and a - pole (lens/neurons.py)
     Tool("neurons", "A model's neuron sites (its own units, no dictionary): mlp.L, the integer transformer's SwiGLU "
          "hidden units h = SiLU(gate) * up, or codes.L, the hybrid's signed triadic code units x0.., y0... Each unit "
          "has two poles studied separately: u+ (largest positive activations) and u- (most negative). Per site: "
@@ -554,7 +554,7 @@ TOOLS = [
     # ---- /neurons
 ]
 
-# ---- explain: explanation tests of one unit (chat/explain.py, docs/explanations.md)
+# ---- explain: explanation tests of one unit (lens/explain.py, docs/explanations.md)
 UNIT = S("the unit: mlp.L.U (an MLP hidden unit, SiLU(gate)*up), codes.L.xI / codes.L.yI (a hybrid code unit) or "
          "dict:SITE:F (a dictionary feature); a + or - suffix sets the pole")
 POLE = {"type": "string", "enum": ["+", "-"], "description": "+ (large positive activations, default) or - (large "
@@ -633,7 +633,7 @@ TOOLS += EXPLAIN_TOOLS
 # ---- explain end
 
 
-# ---- nla: natural language autoencoders of the residual stream (chat/nla.py, docs/nla.md)
+# ---- nla: natural language autoencoders of the residual stream (lens/nla.py, docs/nla.md)
 def fmt_nla_explain(r, a, c):
     """The explanations with their FVE, the best, its claims' grounding (no variants), the baselines; the views."""
     g = r.get("grounding")

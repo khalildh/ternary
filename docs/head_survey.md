@@ -1,6 +1,6 @@
 # Head survey: which attention heads could be decompiled
 
-`chat/head_survey.py` measures every attention head of a trained integer model over a sample of real text and sorts
+`lens/head_survey.py` measures every attention head of a trained integer model over a sample of real text and sorts
 the heads into the decompilation strategies of
 [wire_transformer_programs.md](wire_transformer_programs.md#soft-attention-decompiling-it-exactly) (harden / fixed
 blend / function of the inputs / transcription). Those strategies are exact on toy tasks because every input can be
@@ -10,7 +10,7 @@ on all inputs. Use it to find the candidate heads, then check each candidate on 
 
 The attention probabilities are exact. For an integer hybrid checkpoint they come from the numpy reference forward
 (`tern/intref_hybrid.py`, the integers the tern trainer and decoder compute, without the LM head; a test checks them
-against `chat/inspector.py`'s `trace_hybrid`). For an integer transformer `.npz` they come from `inspector.trace_int`.
+against `lens/inspector.py`'s `trace_hybrid`). For an integer transformer `.npz` they come from `inspector.trace_int`.
 
 ## The command
 
@@ -18,7 +18,7 @@ On the Mac, from the repository root, for the trained hybrid (d768, 12 layers, 8
 corpus's held-out text:
 
 ```sh
-uv run python -m chat.head_survey --model runs/mix-d768-l12-v3-decay100m/step_268556 --data data/mix \
+uv run python -m lens.head_survey --model runs/mix-d768-l12-v3-decay100m/step_268556 --data data/mix \
     --seqs 256 --out runs/mix-d768-l12-v3-decay100m/head_survey.json
 ```
 

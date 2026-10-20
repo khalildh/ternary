@@ -1,4 +1,4 @@
-"""The trained cross-model NLA (chat/nla_train.py, nla/mlx_nla.py, docs/nla_train.md).
+"""The trained cross-model NLA (lens/nla_train.py, nla/mlx_nla.py, docs/nla_train.md).
 
 numpy (always): FVE, GRPO's group-normalized advantages, the clipped objective's gradient sign and clipping, the KL
 estimators, the reward, batching and padding, the adapter's shapes, claim flips, diversity, the grounding summary, the

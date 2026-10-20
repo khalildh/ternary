@@ -1,4 +1,4 @@
-"""Native-neuron attribution graphs (chat/neuron_graph.py, docs/attribution.md, Native-neuron graphs) on tiny random
+"""Native-neuron attribution graphs (lens/neuron_graph.py, docs/attribution.md, Native-neuron graphs) on tiny random
 models: every target's direct contributions sum to its value (exact), the nodes' activations are the trace's, the
 linear replacement reproduces the trace (exactly with the quantization gaps, within them without), ablating the
 top-influence neurons moves the logit as the graph predicts (correlation), pruning caps, JSON, the endpoint."""

@@ -1,4 +1,4 @@
-"""The tuned lens (chat/tuned_lens.py, docs/tuned_lens.md): the float readout is the integer head, the gradient through
+"""The tuned lens (lens/tuned_lens.py, docs/tuned_lens.md): the float readout is the integer head, the gradient through
 the final norm and head is the finite-difference one, the identity translator is the logit lens, training lowers the
 KL below the logit lens', the lens is saved and found again, the CLI trains one from a text file and the server adds
 it to the inspector's summary, positions and /api/tuned."""
@@ -161,7 +161,7 @@ def test_save_load(model, tmp_path):
 
 
 def test_cli_text(tmp_path, capsys):
-    """python -m chat.tuned_lens train --text: trains on the text's windows, prints the held-out KL table, saves
+    """python -m lens.tuned_lens train --text: trains on the text's windows, prints the held-out KL table, saves
     <model dir>/tuned_lens.npz; show prints the table."""
     tok = tiny_tokenizer(tmp_path / "tok.json")
     path = tmp_path / "m.npz"
