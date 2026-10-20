@@ -37,14 +37,15 @@ def write_state(par, d):
     return d
 
 
-def reference(d, steps, total, warmup, teacher=False, etrit=True):
+def reference(d, steps, total, warmup, teacher=False, etrit=True, topk=0):
     cfg = IH.Cfg.load(d)
     par = IH.from_float(cfg, np.load(d / "params.npy"))
     tpar = dict(par)
     if etrit:
         par["E"], par["E.e"] = IH.ternarize_rows(par["E"], par["E.e"])
     kw = dict(OPTS, etrit=1) if etrit else {}
-    tr = IH.Trainer(cfg, par, seed=0, steps=total, warmup=warmup, teacher=tpar if teacher else None, **kw)
+    tr = IH.Trainer(cfg, par, seed=0, steps=total, warmup=warmup, teacher=tpar if teacher else None,
+                    teacher_topk=topk, **kw)
     toks, tgts = np.load(d / "tok.npy"), np.load(d / "tgt.npy")
     lines = []
     for s in range(steps):
@@ -238,3 +239,64 @@ def test_trit_e_tool(tmp_path):
     E, ee = np.load(out2 / "E.npy"), np.load(out2 / "E.e.npy")
     assert np.array_equal(E >> 8, t) and np.array_equal(ee, np.round(s[:, 0].astype(np.float64) * 2**32).astype(np.int64))
     assert np.allclose(IH.real_mat({"E": E, "E.e": ee}, "E"), t * s, rtol=1e-6)
+
+
+# ---------------------------------------------------------------- the top-k teacher (teacher_topk=K)
+
+def test_spec_kl_topk():
+    rng = np.random.default_rng(4)
+    N, V = 7, 90
+    ls = rng.integers(-6 << 16, 6 << 16, (N, V))
+    lt = ls + rng.integers(-2 << 16, 2 << 16, (N, V))
+    lt[0, :] = lt[0, 0]                                       # (one row of ties: the lower indices are T)
+    tgt = np.array([0, 1, 2, -1, 4, 5, 6])
+    idx, a, S = IH.teacher_topk(lt, 5)
+    assert list(idx[0]) == [0, 1, 2, 3, 4] and (a <= 0).all()
+    # K = V: the full KL's dlogits (no tail), its loss up to the tail's rounding
+    lf, df = IH.kl_loss(ls, lt, tgt)
+    lk, dk = IH.kl_topk_loss(ls, lt, tgt, V)
+    assert np.array_equal(dk, df) and np.abs(lk - lf).max() <= 2
+    # against float: the KL of the distributions coarsened to T and the tail
+    def sm(x):
+        x = x / 65536.0
+        x = np.exp(x - x.max(-1, keepdims=True))
+        return x / x.sum(-1, keepdims=True)
+    ps, pt = sm(ls), sm(lt)
+    for k in (1, 8, 32):
+        lv, dl = IH.kl_topk_loss(ls, lt, tgt, k)
+        idx = IH.teacher_topk(lt, k)[0]
+        for n in (1, 2, 4, 5, 6):
+            T = np.zeros(V, bool)
+            T[idx[n]] = True
+            q, p = np.append(pt[n][T], pt[n][~T].sum()), np.append(ps[n][T], ps[n][~T].sum())
+            kl = (q * np.log(q / p)).sum()
+            assert abs(lv[n] / 65536.0 - kl) < 3e-3, (k, n)
+            g = ps[n] - np.where(T, pt[n], pt[n][~T].sum() * ps[n] / ps[n][~T].sum())
+            assert np.abs(dl[n] / 2.0**24 - g).max() < 1e-4
+        assert lv[3] == 0 and (dl[3] == 0).all()
+
+
+@pytest.mark.parametrize("device", ["cpu", "gpu"])
+def test_topk_interpreter_matches_reference(tmp_path, device):
+    """teacher_topk=8: the tensor code (cpu) and the kernels' simulation (gpu, kl_topk) == the reference."""
+    d = make_dir(tmp_path / "m", seed=9)
+    lines, state, _, tpar = reference(d, 2, 10, 2, teacher=True, topk=8)
+    t = teacher_dir(d, tpar)
+    out = run([sys.executable, "-m", "tern", str(PROG), "steps", str(d), "2", "10", "2", "0", str(IH.LR),
+               *opt_args(t), "teacher_topk=8"], {"TERN_DEVICE": device})
+    assert "top 8 tokens" in out
+    assert lines_of(out) == lines
+    check_state(state, d / "tern")
+
+
+@needs_metal
+@pytest.mark.parametrize("device", ["cpu", "gpu"])
+@pytest.mark.parametrize("k", [1, 8, 70])
+def test_topk_compiled_matches_reference(tmp_path, exe, device, k):
+    d = make_dir(tmp_path / "m", seed=10)
+    lines, state, _, tpar = reference(d, 3, 10, 2, teacher=True, topk=k)
+    t = teacher_dir(d, tpar)
+    out = run(CAP + [str(exe), "steps", str(d), "3", "10", "2", "0", str(IH.LR), *opt_args(t), f"teacher_topk={k}"],
+              {"TERN_DEVICE": device})
+    assert lines_of(out) == lines
+    check_state(state, d / "tern")

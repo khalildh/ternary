@@ -845,6 +845,41 @@ fn kl(X: Ctx, XT: Ctx, tgt: tensor[int64, 1]) {
     assign(X.LOG, where(col(keep), cast(ps - pt, "int32"), 0))
 }
 
+# distillation on the teacher's top k tokens and a tail bucket (teacher_topk=K; tern/intref_hybrid.py kl_topk_loss):
+# T = the k largest teacher logits (ties: the lower index), pt, log pt on T as in kl, the teacher's tail Pr = max(2^24 -
+# sum_T pt, 0), the student's Qr = sum_{v not in T} ps (Q = max(Qr, 1)); loss rshr(sum_T rshr(pt (log pt - log ps),
+# 16) + [Pr > 0] rshr(Pr (iln(Pr << 6) - iln(Q << 6)), 16), 8); dlogits ps - pt on T, ps - (Pr ps + Q / 2) / Q off T
+fn kl_topk(X: Ctx, XT: Ctx, tgt: tensor[int64, 1], k) {
+    let ls = cast(X.LOG, "int64")
+    let lt = cast(XT.LOG, "int64")
+    let V = shape(ls)[1]
+    let ms = col(tmax(ls))
+    let mt = col(tmax(lt))
+    let Ss = tsum(iexp(ls - ms))
+    let St = tsum(iexp(lt - mt))
+    let ps = floordiv(shl(iexp(ls - ms), 24) + col(floordiv(Ss, 2)), col(Ss))
+    let lps = ls - ms - col(iln(Ss))
+    let fi = topk(XT.LOG, k) + col(range_t(X.N) * V)          # (the flat indices of T)
+    let a = take(reshape(lt, [-1]), fi) - mt
+    let pt = floordiv(shl(iexp(a), 24) + col(floordiv(St, 2)), col(St))
+    let psT = take(reshape(ps, [-1]), fi)
+    let d = (a - col(iln(St))) - take(reshape(lps, [-1]), fi)
+    let Pr = max(16777216 - tsum(pt), 0)
+    let Q = max(tsum(ps) - tsum(psT), 1)
+    let tail = where(gt(Pr, 0), rshr(Pr * (iln(shl(max(Pr, 1), 6)) - iln(shl(Q, 6))), 16), 0)
+    let dl = ps - floordiv(col(Pr) * ps + col(floordiv(Q, 2)), col(Q))
+    let fl = reshape(fi, [-1])
+    let fix = reshape(psT - pt, [-1]) - take(reshape(dl, [-1]), fl)
+    dl = dl + reshape(scatter_add(zeros("int64", [X.N * V, 1]), fl, reshape(fix, [-1, 1])), [X.N, V])
+    let keep = ge(tgt, 0)
+    assign(X.LOSS, where(keep, rshr(tsum(rshr(pt * d, 16)) + tail, 8), 0))
+    assign(X.LOG, where(col(keep), cast(dl, "int32"), 0))
+}
+
+# the KL of forward_kd: full (TOPK[0] = 0) or on the teacher's top TOPK[0] tokens (kl_topk; set_topk)
+let TOPK = ints_zeros(1)
+fn set_topk(k) { TOPK[0] = k }
+
 # The distillation forward: the teacher's logits (XT, PT: a forward-only context, teacher_ctx) and the student's of the
 # same tokens, then the KL loss and its dlogits (kl) in X; the teacher's clamps are not counted (on the CPU path its
 # SATS are restored; on the GPU its context has its own counters)
@@ -854,13 +889,17 @@ fn forward_kd(X: Ctx, P: Params, XT: Ctx, PT: Params, tok: tensor[int64, 1], tgt
     if X.gpu {
         gpu_logits(XT, PT, tok)
         gpu_logits(X, P, tok)
-        launch(K.kl, X.N, X.LOG, XT.LOG, tgt, X.LOSS, X.cfg.V)
+        if TOPK[0] > 0 {
+            launch(K.kl_topk, X.N, X.LOG, XT.LOG, tgt, X.LOSS, X.cfg.V, TOPK[0])
+        } else {
+            launch(K.kl, X.N, X.LOG, XT.LOG, tgt, X.LOSS, X.cfg.V)
+        }
     } else {
         let s0 = [SATS[0], SATS[1], SATS[2]]
         cpu_logits(XT, PT, tok)
         for k in 0..3 { SATS[k] = s0[k] }
         cpu_logits(X, P, tok)
-        kl(X, XT, tgt)
+        if TOPK[0] > 0 { kl_topk(X, XT, tgt, TOPK[0]) } else { kl(X, XT, tgt) }
     }
 }
 

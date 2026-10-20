@@ -1198,6 +1198,167 @@ gpu kernel kl(L: buf[int32], LT: buf[int32], tgt: buf[int64], LOSS: buf[int64], 
     }
 }
 
+# the threadgroup's (256 threads) sum of v (every thread gets it); red: 8 int64
+gpu fn tg_sum64(red: shared[int64], v: int64) -> int64 {
+    let s = simd_sum(v)
+    if lane_id() == 0 { red[simd_id()] = s }
+    barrier()
+    let r = int64(0)
+    for k in uint32(0)..8 { r = r + red[k] }
+    barrier()
+    return r
+}
+
+# distillation on the teacher's top k tokens and a tail bucket (teacher_topk=K; tern/intref_hybrid.py kl_topk_loss,
+# examples/hybrid_int_model.tern kl_topk), one threadgroup per row, k <= 256: the set T of the teacher's k largest
+# logits (ties: the lower index) by a binary search for the k-th largest value tau (the largest tau with
+# #{l >= tau} >= k) and, of the values equal to tau, the first ones in index order (each thread a contiguous chunk of
+# the row, a prefix over the threads); then the loss into LOSS and the dlogits into L in place as kl_topk
+gpu kernel kl_topk(L: buf[int32], LT: buf[int32], tgt: buf[int64], LOSS: buf[int64], V: uint32, k: uint32) group 256 {
+    let red = shared("int64", 8)
+    let red_b = shared("int64", 8)
+    let pe = shared("int64", 256)                     # per thread: its ties' prefix, then
+    let pq = shared("int64", 256)                     # its selected ones' prefix
+    let sidx = shared("int32", 256)                   # T, ascending
+    let spt = shared("int64", 256)                    # pt of T
+    let row = group_id()
+    let tid = local_index()
+    let o = uint64(row) * uint64(V)
+    if tgt[row] < 0 {
+        let j = tid
+        while j < V {
+            L[o + uint64(j)] = 0
+            j = j + 256
+        }
+        if tid == 0 { LOSS[row] = 0 }
+        return
+    }
+    # (each thread reads and writes only its chunk c0..c1 of L: device memory another thread wrote is never read)
+    let ch = floordiv(V + 255, 256)
+    let c0 = min(tid * ch, V)
+    let c1 = min(c0 + ch, V)
+    let ms = int64(-4611686018427387904)
+    let mt = int64(-4611686018427387904)
+    let mn = int64(4611686018427387904)
+    for c in c0..c1 {
+        ms = max(ms, int64(L[o + uint64(c)]))
+        let b = int64(LT[o + uint64(c)])
+        mt = max(mt, b)
+        mn = min(mn, b)
+    }
+    ms = simd_max(ms)
+    mt = simd_max(mt)
+    mn = simd_min(mn)
+    if lane_id() == 0 {
+        red[simd_id()] = ms
+        red_b[simd_id()] = mt
+        pe[simd_id()] = mn
+    }
+    barrier()
+    for s in uint32(0)..8 {
+        ms = max(ms, red[s])
+        mt = max(mt, red_b[s])
+        mn = min(mn, pe[s])
+    }
+    barrier()
+    let Ss = int64(0)
+    let St = int64(0)
+    for c in c0..c1 {
+        Ss = Ss + iexp(int64(L[o + uint64(c)]) - ms)
+        St = St + iexp(int64(LT[o + uint64(c)]) - mt)
+    }
+    Ss = tg_sum64(red, Ss)
+    St = tg_sum64(red, St)
+    let hs = bit_shr(Ss, 1)
+    let ht = bit_shr(St, 1)
+    let ls_ = iln(Ss)
+    let lt_ = iln(St)
+    let sp = int64(0)                                 # sum of every ps
+    for c in c0..c1 { sp = sp + divq(bit_shl(iexp(int64(L[o + uint64(c)]) - ms), 24) + hs, Ss) }
+    sp = tg_sum64(red, sp)
+    # tau: the largest value with at least k values >= it (lo keeps #{>= lo} >= k, hi + 1 has fewer)
+    let lo = mn
+    let hi = mt
+    while lo < hi {
+        let mid = lo + bit_shr(hi - lo + 1, 1)
+        let n = int64(0)
+        for c in c0..c1 { n = n + select(int64(LT[o + uint64(c)]) >= mid, int64(1), int64(0)) }
+        if tg_sum64(red, n) >= int64(k) { lo = mid } else { hi = mid - 1 }
+    }
+    let ngt = int64(0)
+    let neq = int64(0)
+    for c in c0..c1 {
+        let b = int64(LT[o + uint64(c)])
+        ngt = ngt + select(b > lo, int64(1), int64(0))
+        neq = neq + select(b == lo, int64(1), int64(0))
+    }
+    let cgt = tg_sum64(red, ngt)
+    pe[tid] = neq
+    pq[tid] = ngt
+    barrier()
+    if tid == 0 {
+        let re = int64(0)
+        let rq = int64(0)
+        for z in uint32(0)..256 {
+            let e = pe[z]
+            let g = pq[z]
+            pe[z] = re
+            pq[z] = rq
+            rq = rq + g + clamp(int64(k) - cgt - re, 0, e)
+            re = re + e
+        }
+    }
+    barrier()
+    let te = pe[tid]
+    let pos = pq[tid]
+    let need = int64(k) - cgt
+    let spt_ = int64(0)
+    let spsT = int64(0)
+    let acc = int64(0)
+    for c in c0..c1 {
+        let a = int64(LT[o + uint64(c)])
+        let tk = a > lo
+        if a == lo {
+            tk = te < need
+            te = te + 1
+        }
+        if tk {                                       # c in T: its pt, ps and loss term
+            let ad = a - mt
+            let pt = divq(bit_shl(iexp(ad), 24) + ht, St)
+            let b = int64(L[o + uint64(c)]) - ms
+            sidx[pos] = int32(c)
+            spt[pos] = pt
+            spt_ = spt_ + pt
+            spsT = spsT + divq(bit_shl(iexp(b), 24) + hs, Ss)
+            acc = acc + rshr(pt * ((ad - lt_) - (b - ls_)), 16)
+            pos = pos + 1
+        }
+    }
+    let Pr = max(16777216 - tg_sum64(red, spt_), 0)
+    let Q = max(sp - tg_sum64(red, spsT), 1)
+    acc = tg_sum64(red, acc)
+    let hq = bit_shr(Q, 1)
+    let j = pq[tid]
+    for c in c0..c1 {
+        let ps = divq(bit_shl(iexp(int64(L[o + uint64(c)]) - ms), 24) + hs, Ss)
+        let dl = int64(0)
+        let inT = false
+        if j < int64(k) { inT = int64(sidx[uint32(j)]) == int64(c) }
+        if inT {
+            dl = ps - spt[uint32(j)]
+            j = j + 1
+        } else {
+            dl = ps - divq(Pr * ps + hq, Q)
+        }
+        L[o + uint64(c)] = int32(dl)
+    }
+    if tid == 0 {
+        let tail = int64(0)
+        if Pr > 0 { tail = rshr(Pr * (iln(bit_shl(Pr, 6)) - iln(bit_shl(Q, 6))), 16) }
+        LOSS[row] = rshr(acc + tail, 8)
+    }
+}
+
 # ---------------------------------------------------------------- backward: error quantizers
 
 # dX's quantizer (q as halves at Q[t ld + j], 0 up to a multiple of 8), one simdgroup per row t of w = dY e (|w| <

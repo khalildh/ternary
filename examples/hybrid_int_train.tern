@@ -91,7 +91,8 @@ fn if_str(c: logic, a: str, b: str) -> str {
 # checkpoints (E.tacc.npy, E.tst.npy, E.tr2hi / tr2lo.npy) and resumed.
 # teacher=STATE: distillation: the loss is KL(teacher || student) of the next-token distributions (the teacher: a
 # checkpoint of the same model shape, run forward-only on the same windows) instead of the cross-entropy; the train
-# lines report the KL, the val lines the cross-entropy as always.
+# lines report the KL, the val lines the cross-entropy as always. teacher_topk=K (1..256): the KL on the teacher's K
+# most likely tokens and one tail bucket instead (HM.kl_topk; not the default: it changes the loss).
 let ETRIT = opt("etrit", "0") == "1"
 let TEACHER = opt("teacher", "")
 fn qround(x) { return int(floor(x + 0.5)) }
@@ -170,7 +171,14 @@ fn setup_teacher(c: HM.Cfg, seed) {
     if -same { panic(format("teacher={}: cfg {} does not match the model's {}", TEACHER, a, b)) }
     push(TP, load_params(c, TEACHER, seed, false))
     push(TX, HM.teacher_ctx(c, GPU))
-    print(format("distillation: KL(teacher || student), teacher {}", TEACHER))
+    let k = parse_int(opt("teacher_topk", "0"))
+    if k < 0 | k > min(256, c.V) { panic(format("teacher_topk={}: K in 0..{}", k, min(256, c.V))) }
+    HM.set_topk(k)
+    if k > 0 {
+        print(format("distillation: KL(teacher || student) on the teacher's top {} tokens + tail, teacher {}", k, TEACHER))
+    } else {
+        print(format("distillation: KL(teacher || student), teacher {}", TEACHER))
+    }
 }
 
 # ---------------------------------------------------------------- state files
