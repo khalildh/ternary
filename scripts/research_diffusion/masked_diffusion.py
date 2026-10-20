@@ -4,6 +4,9 @@ The same integer model, rule and windows; the diffusion model attends bidirectio
 window with k of its T tokens replaced by MASK (k stratified over the batch: k_b = ceil((b + u) T / B)) and is trained
 on the masked positions, each window's dlogits scaled by T / k (integers: rdiv), the any-order ELBO weighting. Its
 validation number is that bound per token, E_k[mean CE over the k masked]; the AR number is the exact per-token loss.
+Mode "mixed": one model, the steps alternating AR (causal, odd steps) and diffusion (bidirectional, even steps), the
+attention mask switched per step; evaluated both ways. No shift: a real input token predicts the next one (AR), a MASK
+input predicts its own position (diffusion), so the one head serves both.
 
 Python, not tern: it drives the numpy reference trainer (the tern trainer has no non-causal attention yet).
 
@@ -179,28 +182,40 @@ def main():
     for mode in a.modes.split(","):
         cfg = IH.Cfg(V, a.dim, a.layers, a.heads, a.ffn, 1, a.batch, a.seq)
         cfg.causal = mode == "ar"
-        cls = DiffusionTrainer if mode == "diff" else IH.Trainer
+        cls = IH.Trainer if mode == "ar" else DiffusionTrainer
         tr = cls(cfg, init_params(cfg, a.seed), seed=a.seed, steps=a.steps, warmup=max(1, a.steps // 20))
         drng, rng = np.random.default_rng(a.seed + 1), np.random.default_rng(a.seed + 2)
         hist, t0 = [], time.time()
         for s in range(1, a.steps + 1):
             w = windows(tr_ids, drng.integers(0, len(tr_ids) - a.seq - 1, a.batch), a.seq)
-            if mode == "ar":
+            ar_step = mode == "ar" or (mode == "mixed" and s % 2 == 1)
+            cfg.causal = ar_step
+            if ar_step:
                 info = tr.step(w[:, :-1].reshape(-1), w[:, 1:].reshape(-1))
             else:
                 tok, tgt, ks = mask_batch(w[:, :-1], rng)
                 info = tr.dstep(tok, tgt, ks)
             if s % a.eval_every == 0 or s == a.steps:
-                v = eval_ar(tr, val, a.eval_windows) if mode == "ar" else eval_diff(tr, val, a.eval_windows)
-                hist.append((s, v))
-                print(f"{mode} step {s} train {info['loss'] / 65536 / max(info['n'], 1):.3f} val {v:.4f} "
-                      f"({v / np.log(2):.3f} bits/char) sat {info['sat']} {time.time() - t0:.0f}s", flush=True)
+                vals = {}
+                if mode in ("ar", "mixed"):
+                    cfg.causal = True
+                    vals["ar"] = eval_ar(tr, val, a.eval_windows)
+                if mode in ("diff", "mixed"):
+                    cfg.causal = False
+                    vals["diff"] = eval_diff(tr, val, a.eval_windows)
+                hist.append((s, vals))
+                vs = " ".join(f"val_{k} {v:.4f} ({v / np.log(2):.3f} bits/char)" for k, v in vals.items())
+                print(f"{mode} step {s} train {info['loss'] / 65536 / max(info['n'], 1):.3f} {vs} "
+                      f"sat {info['sat']} {time.time() - t0:.0f}s", flush=True)
         grng = np.random.default_rng(7)
         prompt = np.array([CHARS.index(c) for c in "The model "], I64)
-        if mode == "ar":
-            samples = {"ar": [text(r) for r in gen_ar(tr, prompt, grng)[:3]]}
-        else:
-            samples = {f"diff_{k}steps": [text(r) for r in gen_diff(tr, prompt, k, grng)[:3]] for k in (4, 16, 54)}
+        samples = {}
+        if mode in ("ar", "mixed"):
+            cfg.causal = True
+            samples["ar"] = [text(r) for r in gen_ar(tr, prompt, grng)[:3]]
+        if mode in ("diff", "mixed"):
+            cfg.causal = False
+            samples.update({f"diff_{k}steps": [text(r) for r in gen_diff(tr, prompt, k, grng)[:3]] for k in (4, 16, 54)})
         for k, v in samples.items():
             print(f"--- {k}")
             for r in v:
