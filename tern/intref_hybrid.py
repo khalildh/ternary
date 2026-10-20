@@ -460,6 +460,42 @@ def attend(q, k, v, cfg):
     return clampc(unheads(rshr(mm(p, heads(v, cfg)), 11), cfg), I32MAX)
 
 
+def _scores_block(qh, kh, j0, j1, cfg):
+    """The scores S of keys j0..j1 (B, H, T, j1 - j0) and their causal mask, as probs computes them."""
+    d = mm(qh, kh[:, :, j0:j1].transpose(0, 1, 3, 2))
+    S = rshr(d * isq(cfg.DH), 23)
+    mask = np.arange(j0, j1)[None, :] <= np.arange(cfg.T)[:, None]
+    return S, mask
+
+
+def attend_3pass(q, k, v, cfg, block=256, probs_out=None):
+    """attend recomputed in three passes over blocks of keys, the scores never stored (the decoder's attn=recompute,
+    docs/integer_hybrid.md "Recomputed attention"): pass 1 the running row maximum m of S, pass 2 S again and the sum
+    Ss of iexp(S - m), pass 3 S again, p = ((iexp(S - m) << 15) + (Ss >> 1)) // Ss and the int64 sum of p v^, then
+    rshr 11 and the clamp. The maximum and the sums are order-free integers, so the result is attend's bit for bit.
+    probs_out: an int64 array (B, H, T, T) that receives the p of pass 3 (for tests: == probs)."""
+    qh, kh, vh = heads(q, cfg), heads(k, cfg), heads(v, cfg)
+    T = cfg.T
+    blocks = [(j0, min(j0 + block, T)) for j0 in range(0, T, block)]
+    mx = np.full(qh.shape[:3] + (1,), np.iinfo(I64).min // 4, I64)
+    for j0, j1 in blocks:                                   # pass 1: the maximum
+        S, mask = _scores_block(qh, kh, j0, j1, cfg)
+        mx = np.maximum(mx, np.where(mask, S, np.iinfo(I64).min // 4).max(axis=-1, keepdims=True))
+    Ss = np.zeros_like(mx)
+    for j0, j1 in blocks:                                   # pass 2: the sum of iexp(S - m)
+        S, mask = _scores_block(qh, kh, j0, j1, cfg)
+        Ss += np.where(mask, R.iexp(np.where(mask, S - mx, 0)), 0).sum(axis=-1, keepdims=True)
+    acc = np.zeros(qh.shape[:3] + (vh.shape[-1],), I64)
+    for j0, j1 in blocks:                                   # pass 3: p and the sum of p v^
+        S, mask = _scores_block(qh, kh, j0, j1, cfg)
+        e = np.where(mask, R.iexp(np.where(mask, S - mx, 0)), 0)
+        p = ((e << 15) + (Ss >> 1)) // Ss
+        if probs_out is not None:
+            probs_out[..., j0:j1] = p
+        acc += mm(p, vh[:, :, j0:j1])
+    return clampc(unheads(rshr(acc, 11), cfg), I32MAX)
+
+
 def codes(p, cfg):
     """(c8 (N, 2F) int8, |c8| <= CQ, ac (N, 2) Q32, n (N, 2) Q16) of the code projections p (N, 2F) Q16."""
     F = cfg.F
