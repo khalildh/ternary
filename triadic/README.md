@@ -2609,6 +2609,92 @@ uv run python -m tern examples/tri_gen_digits.tern runs/gen_digits full 20 0 1 1
 uv run --with scikit-learn python -m triadic.gen_learn pmi 3 0 3000 0 0.5                  # mode k shifts steps seed add-k
 ```
 
+## 63. Text with chained memories: Overmann's deep temporal memory, ternary memories, borrowed codes, a fast in-context cube
+
+Can triadic memories, chained and written by local rules (no backprop), learn text that generalizes? Section 50's
+predictor matches exact two-word counts (0.20 top-1 on Wikipedia) and no more. All runs below: section 50's corpora
+(gensim's Wikipedia excerpt and Lee news, `creating_text.py prep`), one seed, top-1 on known targets.
+
+**Overmann's deep temporal memory** (`deep_temporal.py`: a numpy port of his deeptemporalmemory.c, MIT; seven
+chained bigram encoders giving a fresh random code per n-gram up to 8 tokens, a predictor written on mistakes). It
+learns a random 1000-digit sequence exactly (0.986 on the third pass, 0.999 on the fourth): exact long-range recall,
+because its chunk codes are rare and evenly used. On text it collapses: 0.009 top-1 online on held-out Wikipedia,
+0.000 on news (n-gram counts: 0.16). Binary cells fill on frequent contexts.
+
+**Ternary memories** (`text_trit.py`, `text_dtm.py`: signed codes, trit cells with 2-trit accumulators written with
+the prediction error, soft decode). The same deep temporal memory with ternary parts: 0.187 online (from 0.009); with
+section 50's two-word predictor as a second expert (argmax s_deep + lam s_short, the digit generator's `lam`), 0.207
+on held-out Wikipedia and 0.192 on news, level with count backoff (0.205 / 0.186). After 3 training passes then
+frozen (`text_passes.py`): 0.298 on the training text, 0.191 on unseen Wikipedia, new contexts as good as seen ones
+(0.187 / 0.192): back-off to the last word, no similarity. Codes learned online from the prediction error
+(`text_learn.py`, reverse reads of the cube) do not help: learned while writing they move under the stored cells
+(0.129 -> 0.10-0.11); learned, frozen and rewritten, they tie random codes (0.190 / 0.191).
+
+(Word classes and a topic memory as extra experts, `text_chain.py`, count-based: -2.1% and -4.4% nats per token on
+Wikipedia with 8000 words; not pursued.)
+
+**Exact recall needs evenly used symbols.** Overmann's memory with his settings (binary, 10 of 1000, counters, top-p
+read): random symbols, 128k triples, exact recall 1.000; the same with Zipf-distributed context tokens, 0.707; real
+BPE text, 0.527 of one-answer contexts. Every fact under a frequent token writes crosstalk into the rows of its other
+contexts. The delta rule fixes it (below: 0.99), as in section 42.
+
+**Codes borrowed from a trained model** (`text_borrow.py`, `text_dual_borrow.py`): the integer hybrid's tied
+embedding (32768 x 768, its BPE tokenizer: " dog" -> " dogs", " puppy"; " Paris" -> " Geneva", " Madrid"), a random
+projection, the top p entries with their signs. Sparse codes (10 of 300) keep almost none of the similarity (Paris
+shares 0 positions with its neighbours); dense ones (60 of 500) keep it (" dog" shares 20-25 positions with its
+neighbours, random pairs 3.5). A delta-rule cube keyed by (code(t-2), code(t-1)), 20k BPE training tokens, 3
+passes, frozen, beside the ternary deep temporal memory (exact, random chunk codes):
+
+| model | one-answer training contexts recalled | new contexts: wiki val / test / news |
+|---|---|---|
+| general memory, random codes (60 of 500) | 0.996 | 0.046 / 0.050 / 0.035 |
+| **general memory, borrowed codes** | 0.986 | **0.080 / 0.085 / 0.057** |
+| exact memory (deep temporal) | 0.746 | 0.092 / 0.122 / 0.078 |
+| exact + borrowed general (lam 0.25) | 0.861 | 0.100 / 0.128 / 0.081 |
+
+- Borrowed similarity transfers: the same memory does ~70% better on unseen contexts with the embedding's codes
+  than with random ones, and memorizes as exactly. Small in absolute terms; the similarity is the trained model's,
+  not discovered by the memory.
+- A longer key (`--window K`: the K tokens before the last, each through its own projection, decayed 0.7): training
+  text 0.665 -> 0.910 (K 4) -> 0.926 (K 16), above the two-token ceiling (0.769); new contexts +0.015-0.02 top-1
+  (general memory alone), top-5 on new contexts 0.142 -> 0.168 (Wikipedia test). K 16 is effectively ~5 at that
+  decay.
+
+**A fast in-context cube** (`--fast-doc D`): a delta cube for the current document, emptied every D tokens, each token
+written one-shot right after it is predicted, keyed by random codes of (t-2, t-1); its vote added to the frozen slow
+pair's. Votes standardized per cube, then weighted by each cube's confidence at that position (`gap`: the top token's
+lead over the second, standardized), the fast cube's weight chosen on Wikipedia validation (documents of 3000
+tokens; 17-21% of positions repeat a context from earlier in the same document):
+
+| votes | all: wiki val / test / news | repeated in the document: wiki test / news | not repeated: wiki test / news |
+|---|---|---|---|
+| slow pair only | 0.119 / 0.150 / 0.090 | 0.163 / 0.056 | 0.147 / 0.096 |
+| slow + fast, fixed weights | 0.133 / 0.185 / 0.108 | 0.329 / 0.222 | 0.146 / 0.089 |
+| **slow + fast, confidence-weighted (gap)** | **0.142 / 0.199 / 0.121** | **0.375 / 0.257** | 0.152 / 0.098 |
+
+- The fast cube doubles (Wikipedia) to quadruples (news) top-1 on contexts the document repeats: in-context
+  copying, as a cache or a transformer's copying heads, one-shot and fixed-size. Confidence weighting lets it vote
+  only when its read is sharp: it no longer costs anything elsewhere, and the slow pair gains too. Altogether +33%
+  over the slow pair (0.150 -> 0.199, 0.090 -> 0.121).
+- **What is generalization here:** the borrowed-code memory's transfer to unseen contexts (real, borrowed, small);
+  the exact memory's back-off to the last token; and the fast cube's copying, which is memory of the current
+  document, not abstraction. On contexts both new to training and not repeated in the document the whole system
+  is about where the slow pair was (0.15 / 0.10). Not shown: compositional generalization on text, generation
+  (every score here is next-token prediction from the real history), more seeds, larger data. Next: keys from the
+  trained model's hidden states (its whole context, selectively) in place of a fixed sum of token embeddings.
+
+Results: `results/text_trit.txt`, `text_dtm.txt`, `text_dual_borrow.txt`, `text_window.txt`, `text_fast.txt`,
+`text_confidence.txt`. The embedding and tokenizer (`runs/borrow/E.npy`, `tokenizer.json`: the hybrid's `E` as int8
+and its `tokenizer.json`) are not in the repo.
+
+```sh
+uv run python triadic/creating_text.py prep <gensim wheel> runs/text
+uv run python -m triadic.deep_temporal --train 150000 --classes 0          # Overmann's DTM, binary
+uv run python -m triadic.text_dtm                                         # ternary DTM + two-word predictor, online
+uv run python -m triadic.text_passes --passes 3                           # 3 passes, then frozen
+uv run --with tokenizers python -m triadic.text_dual_borrow --general borrowed --window 4 --fast-doc 3000
+```
+
 ## Open
 
   writes into the deeper cubes (needs the backward pass through the layers above); a vectorized float exp.
