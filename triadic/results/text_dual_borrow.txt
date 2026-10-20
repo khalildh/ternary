@@ -1,0 +1,30 @@
+# triadic/text_dual_borrow.py --general borrowed / random (20k training tokens, 3 passes, frozen)
+  pass 1: training text top-1, exact 0.131, general 0.147 (456 s)
+  pass 2: training text top-1, exact 0.518, general 0.637 (904 s)
+  pass 3: training text top-1, exact 0.643, general 0.665 (1356 s)
+
+general memory codes: borrowed (60 of 500); 20000 training tokens, 3 passes, frozen; training ceiling (most frequent continuation) 0.769; new (t-2, t-1) contexts: wiki val 0.80, wiki test 0.79, news 0.86; lam chosen on wiki val: 0.25
+| model | training text, last pass | one-answer contexts | wiki val | wiki test | news |
+|---|---|---|---|---|---|
+| exact (deep temporal memory) alone | 0.643 | 0.746 | 0.110 / 0.184 / 0.092 | 0.139 / 0.202 / 0.122 | 0.082 / 0.111 / 0.078 |
+| dual, lam 0.25 (chosen) | 0.689 | 0.861 | 0.118 / 0.191 / 0.100 | 0.146 / 0.213 / 0.128 | 0.087 / 0.122 / 0.081 |
+| dual, lam 0.5 | 0.688 | 0.941 | 0.115 / 0.181 / 0.099 | 0.145 / 0.197 / 0.132 | 0.085 / 0.104 / 0.082 |
+| dual, lam 1.0 | 0.670 | 0.974 | 0.112 / 0.152 / 0.102 | 0.135 / 0.177 / 0.124 | 0.077 / 0.089 / 0.075 |
+| dual, lam 2.0 | 0.667 | 0.983 | 0.103 / 0.140 / 0.094 | 0.117 / 0.165 / 0.105 | 0.070 / 0.085 / 0.068 |
+| dual, lam 4.0 | 0.666 | 0.986 | 0.098 / 0.140 / 0.088 | 0.110 / 0.158 / 0.098 | 0.066 / 0.084 / 0.063 |
+| general (borrowed codes) alone | 0.665 | 0.986 | 0.092 / 0.140 / 0.080 | 0.100 / 0.157 / 0.085 | 0.061 / 0.085 / 0.057 |
+
+  pass 1: training text top-1, exact 0.131, general 0.112 (461 s)
+  pass 2: training text top-1, exact 0.518, general 0.661 (913 s)
+  pass 3: training text top-1, exact 0.643, general 0.670 (1371 s)
+
+general memory codes: random (60 of 500); 20000 training tokens, 3 passes, frozen; training ceiling (most frequent continuation) 0.769; new (t-2, t-1) contexts: wiki val 0.80, wiki test 0.79, news 0.86; lam chosen on wiki val: 0.25
+| model | training text, last pass | one-answer contexts | wiki val | wiki test | news |
+|---|---|---|---|---|---|
+| exact (deep temporal memory) alone | 0.643 | 0.746 | 0.110 / 0.184 / 0.092 | 0.139 / 0.202 / 0.122 | 0.082 / 0.111 / 0.078 |
+| dual, lam 0.25 (chosen) | 0.689 | 0.882 | 0.111 / 0.188 / 0.092 | 0.137 / 0.215 / 0.116 | 0.081 / 0.113 / 0.075 |
+| dual, lam 0.5 | 0.686 | 0.973 | 0.100 / 0.156 / 0.085 | 0.127 / 0.181 / 0.113 | 0.074 / 0.091 / 0.071 |
+| dual, lam 1.0 | 0.668 | 0.992 | 0.089 / 0.142 / 0.075 | 0.110 / 0.155 / 0.098 | 0.064 / 0.088 / 0.060 |
+| dual, lam 2.0 | 0.669 | 0.995 | 0.079 / 0.142 / 0.063 | 0.093 / 0.154 / 0.077 | 0.056 / 0.088 / 0.051 |
+| dual, lam 4.0 | 0.670 | 0.996 | 0.071 / 0.142 / 0.054 | 0.084 / 0.152 / 0.066 | 0.050 / 0.088 / 0.044 |
+| general (random codes) alone | 0.670 | 0.996 | 0.065 / 0.142 / 0.046 | 0.071 / 0.152 / 0.050 | 0.042 / 0.088 / 0.035 |
