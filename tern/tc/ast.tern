@@ -552,6 +552,9 @@ fn _rws(b, pos) {
     pos[0] = i
 }
 
+# bytes i..j of the text (slicing the text itself takes its strlen: quadratic over the dump)
+fn _sub(b, i, j) { return bytes_str(b[i..j]) }
+
 # the end of the atom starting at i
 fn _rword(b, i) {
     let j = i
@@ -573,7 +576,7 @@ fn _rv(b, s, pos) {
     }
     if c == 40 {
         let j = _rword(b, i + 1)
-        let head = s[i + 1..j]
+        let head = _sub(b, i + 1, j)
         pos[0] = j
         if head == "tuple" { return STuple(_ritems(b, s, pos, 41)) }
         return _rnode(b, s, pos, i + 1, j)
@@ -581,11 +584,11 @@ fn _rv(b, s, pos) {
     if c == 34 { return SStr(_rstr(b, s, pos)) }
     let j = _rword(b, i)
     pos[0] = j
-    let w = s[i..j]
+    let w = _sub(b, i, j)
     if w == "nil" { return SNil }
     if w == "true" { return SBool(true) }
     if w == "false" { return SBool(false) }
-    if c == 102 { return SFloat(s[i + 2..j]) }  # f:<repr>
+    if c == 102 { return SFloat(_sub(b, i + 2, j)) }  # f:<repr>
     return SInt(parse_int(w))
 }
 
@@ -606,14 +609,14 @@ fn _ritems(b, s, pos, close) {
 fn _rnode(b, s, pos, h0, h1) {
     let at = h0
     while at < h1 & b[at] != 64 { at = at + 1 }
-    let kd = s[h0..at]
+    let kd = _sub(b, h0, at)
     let ln = 0
     let cl = 0
     if at < h1 {
         let colon = at + 1
         while b[colon] != 58 { colon = colon + 1 }
-        ln = parse_int(s[at + 1..colon])
-        cl = parse_int(s[colon + 1..h1])
+        ln = parse_int(_sub(b, at + 1, colon))
+        cl = parse_int(_sub(b, colon + 1, h1))
     }
     let fs: list[SX] = []
     let ms: list[(str, SX)] = []
@@ -628,7 +631,7 @@ fn _rnode(b, s, pos, h0, h1) {
             let i = pos[0] + 1
             let j = _rword(b, i)
             pos[0] = j
-            push(ms, (s[i..j], _rv(b, s, pos)))
+            push(ms, (_sub(b, i, j), _rv(b, s, pos)))
         } else {
             push(fs, _rv(b, s, pos))
         }
@@ -646,7 +649,7 @@ fn _rstr(b, s, pos) {
         if c == 34 { break }
         if c == 92 {
             escaped = true
-            push(parts, s[start..j])
+            push(parts, _sub(b, start, j))
             let e = b[j + 1]
             if e == 110 {
                 push(parts, "\n")
@@ -661,7 +664,7 @@ fn _rstr(b, s, pos) {
                 push(parts, chr(_hexv(b[j + 2]) * 16 + _hexv(b[j + 3])))
                 j = j + 4
             } else {
-                push(parts, s[j + 1..j + 2])
+                push(parts, _sub(b, j + 1, j + 2))
                 j = j + 2
             }
             start = j
@@ -670,8 +673,8 @@ fn _rstr(b, s, pos) {
         }
     }
     pos[0] = j + 1
-    if -escaped { return s[start..j] }
-    push(parts, s[start..j])
+    if -escaped { return _sub(b, start, j) }
+    push(parts, _sub(b, start, j))
     return join(parts, "")
 }
 

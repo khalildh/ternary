@@ -468,8 +468,13 @@ fn new_label(hint) {
 
 # lines emitted by body() go out of line (to cold)
 fn to_cold(start) {
-    for l in lines[start..len(lines)] { push(cold, l) }
-    lines = lines[0..start]
+    for k in start..len(lines) { push(cold, lines[k]) }
+    cut_lines(start)
+}
+
+# lines = lines[0..n], in place (a copy of the whole program's lines each time is quadratic)
+fn cut_lines(n) {
+    while len(lines) > n { pop(lines) }
 }
 
 # ------------------------------------------------------------------ storage
@@ -1007,7 +1012,7 @@ fn function(symbol, params, stmts, epi, node, closure, par_free) {
     let pairs = set_items(pairs_set)
     sort(pairs)
     let frame = _floor16(SAVE_AREA + 8 * frame_slots[0] + 15)
-    lines = lines[0..body_start]
+    cut_lines(body_start)
     push(lines, symbol + ":")
     if node >= 0 {
         if ast.line[node] != 0 | ast.col[node] != 0 {
