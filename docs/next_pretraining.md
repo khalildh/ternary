@@ -40,8 +40,9 @@ is a comparison and a shift. Not a drop-in for trained softmax weights. Test lik
 
 YaRN extends the current model to 8× its 1024-token window without training at +0.02 / +0.06 / +0.10 nats short
 range at 2× / 4× / 8× (docs/long_context.md). Pretraining with a longer window (or a final phase at 4k–8k) would
-remove the short-range cost; it needs the training backward's T ≤ 1024 bound lifted (Cfg; the dK̂ sum) and an
-attention that does not store T² probabilities (above).
+remove the short-range cost. Both prerequisites are done: the trainer takes windows up to 8192 (`T_MAX`; the dK̂
+column sums run exactly in blocks of 1024) with recomputed attention (`attn=recompute`, no stored T² probabilities)
+and YaRN tables (`rope=yarn`); docs/integer_hybrid.md, docs/long_context.md.
 
 ## A trit vocabulary table (embedding / tied head)
 

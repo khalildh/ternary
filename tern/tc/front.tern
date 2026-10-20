@@ -298,8 +298,12 @@ fn _load(imp: SX, importer: int) -> Result[int, str] {
     let path = _strs(sexpr.field(imp, 0))
     let dotted = join(path, ".")
     let rel = join(path, "/") + ".tern"
-    let here = path_parent(im.path)
-    let display_here = path_parent(im.display)
+    let here = path_resolve(_box_str(main_dir))  # (a main program without a file: from the working directory)
+    let display_here = _box_str(main_dir)
+    if im.path != "" {
+        here = path_parent(im.path)
+        display_here = path_parent(im.display)
+    }
     let fulls = [path_join(here, rel)]
     let displays = [path_join(display_here, rel)]
     let dirs = [_box_str(main_dir)]
@@ -1069,8 +1073,14 @@ fn link(src: str, path: str) -> Result[(list[SX], list[str], list[SX]), str] {
         return Ok((stmts, files, theorems))
     }
     main_dir[0] = path_parent(path)
-    let mi = _new_mod("__main__", path_resolve(path), path_norm(path), "", true, stmts)
-    map_set(by_path, mods[mi].path, mi)
+    let full = ""  # ("" and "<main>": a program without a file, compiler.build(src, out))
+    let display = "<main>"
+    if path != "" {
+        full = path_resolve(path)
+        display = path_norm(path)
+    }
+    let mi = _new_mod("__main__", full, display, "", true, stmts)
+    if path != "" { map_set(by_path, full, mi) }
     push(loading, mi)
     let r = _imports(mi)
     pop(loading)
@@ -1097,7 +1107,7 @@ fn link(src: str, path: str) -> Result[(list[SX], list[str], list[SX]), str] {
 # compiler.load_program
 fn load(path: str, cwd: str, root: str) -> Result[Linked, str] {
     _init(cwd, root)?
-    let src = read_file(path)
+    let src = vfs.read_text(path)
     let (s1, f1, theorems) = link(src, path)?
     let (s2, f2) = builtin_values(s1, f1)?
     let (s3, f3) = with_std(s2, f2)?

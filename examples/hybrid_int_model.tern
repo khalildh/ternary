@@ -845,22 +845,105 @@ fn kl(X: Ctx, XT: Ctx, tgt: tensor[int64, 1]) {
     assign(X.LOG, where(col(keep), cast(ps - pt, "int32"), 0))
 }
 
+# distillation on the teacher's top k tokens and a tail bucket (teacher_topk=K; tern/intref_hybrid.py kl_topk_loss):
+# T = the k largest teacher logits (ties: the lower index), pt, log pt on T as in kl, the teacher's tail Pr = max(2^24 -
+# sum_T pt, 0), the student's Qr = sum_{v not in T} ps (Q = max(Qr, 1)); loss rshr(sum_T rshr(pt (log pt - log ps),
+# 16) + [Pr > 0] rshr(Pr (iln(Pr << 6) - iln(Q << 6)), 16), 8); dlogits ps - pt on T, ps - (Pr ps + Q / 2) / Q off T.
+# The teacher's part, per position: TK.I the indices of T (N x k, ascending), TK.A their l - m (int64), TK.S = sum
+# iexp(l - m) (tk_sel); all the loss needs of the teacher, so a cache of them (the trainer's teacher_cache=) can stand
+# in for its forward (TOPK[1] = 1: TK holds this step's, tk_load).
+type TK = { I: tensor[int32, 2], A: tensor[int64, 2], S: tensor[int64, 1] }
+let TOPK = ints_zeros(2)
+let TKB: list[TK] = []
+fn set_topk(N, k) {
+    TOPK[0] = k
+    TOPK[1] = 0
+    while len(TKB) > 0 { let a = pop(TKB) }
+    if k > 0 { push(TKB, TK { I: zeros("int32", [N, k]), A: zeros("int64", [N, k]), S: zeros("int64", [N]) }) }
+}
+fn tk() -> TK { return TKB[0] }
+fn tk_loaded(on: logic) {
+    if on { TOPK[1] = 1 } else { TOPK[1] = 0 }
+}
+
+# the teacher's part (tensor code): from XT.LOG into TK (a masked row: 0s, as the GPU's tk_sel)
+fn tk_sel(XT: Ctx, tgt: tensor[int64, 1], k) {
+    let lt = cast(XT.LOG, "int64")
+    let mt = col(tmax(lt))
+    let idx = sort_rows(topk(XT.LOG, k))
+    let T = tk()
+    let keep = col(ge(tgt, 0))
+    assign(T.I, cast(where(keep, idx, 0), "int32"))
+    assign(T.A, where(keep, take(reshape(lt, [-1]), idx + col(range_t(XT.N) * shape(lt)[1])) - mt, 0))
+    assign(T.S, where(ge(tgt, 0), tsum(iexp(lt - mt)), 0))
+}
+
+# rows of indices in ascending order (k <= 256: as topk of the negated values, which are distinct)
+fn sort_rows(idx: tensor[int64, 2]) -> tensor[int64, 2] {
+    let k = shape(idx)[1]
+    let o = topk(-idx, k)
+    return take(reshape(idx, [-1]), o + col(range_t(shape(idx)[0]) * k))
+}
+
+# the student's part (tensor code): the loss into X.LOSS, the dlogits into X.LOG from TK
+fn kl_tk(X: Ctx, tgt: tensor[int64, 1], k) {
+    let T = tk()
+    let ls = cast(X.LOG, "int64")
+    let V = shape(ls)[1]
+    let ms = col(tmax(ls))
+    let Ss = tsum(iexp(ls - ms))
+    let St = T.S
+    let ps = floordiv(shl(iexp(ls - ms), 24) + col(floordiv(Ss, 2)), col(Ss))
+    let lps = ls - ms - col(iln(Ss))
+    let fi = cast(T.I, "int64") + col(range_t(X.N) * V)          # (the flat indices of T)
+    let a = T.A
+    let pt = floordiv(shl(iexp(a), 24) + col(floordiv(St, 2)), col(max(St, 1)))
+    let psT = take(reshape(ps, [-1]), fi)
+    let d = (a - col(iln(max(St, 1)))) - take(reshape(lps, [-1]), fi)
+    let Pr = max(16777216 - tsum(pt), 0)
+    let Q = max(tsum(ps) - tsum(psT), 1)
+    let tail = where(gt(Pr, 0), rshr(Pr * (iln(shl(max(Pr, 1), 6)) - iln(shl(Q, 6))), 16), 0)
+    let dl = ps - floordiv(col(Pr) * ps + col(floordiv(Q, 2)), col(Q))
+    let fl = reshape(fi, [-1])
+    let fix = reshape(psT - pt, [-1]) - take(reshape(dl, [-1]), fl)
+    dl = dl + reshape(scatter_add(zeros("int64", [X.N * V, 1]), fl, reshape(fix, [-1, 1])), [X.N, V])
+    let keep = ge(tgt, 0)
+    assign(X.LOSS, where(keep, rshr(tsum(rshr(pt * d, 16)) + tail, 8), 0))
+    assign(X.LOG, where(col(keep), cast(dl, "int32"), 0))
+}
+
 # The distillation forward: the teacher's logits (XT, PT: a forward-only context, teacher_ctx) and the student's of the
-# same tokens, then the KL loss and its dlogits (kl) in X; the teacher's clamps are not counted (on the CPU path its
-# SATS are restored; on the GPU its context has its own counters)
+# same tokens, then the KL loss and its dlogits (kl, or with TOPK[0] > 0 tk_sel + kl_tk; with TOPK[1] = 1 the teacher's
+# part is already in TK: no teacher forward) in X; the teacher's clamps are not counted (on the CPU path its SATS are
+# restored; on the GPU its context has its own counters)
 fn forward_kd(X: Ctx, P: Params, XT: Ctx, PT: Params, tok: tensor[int64, 1], tgt: tensor[int64, 1]) {
     XT.IMG8[0] = X.IMG8[0]
     XT.IMGA[0] = X.IMGA[0]
+    let k = TOPK[0]
+    let teach = k == 0 | TOPK[1] == 0
     if X.gpu {
-        gpu_logits(XT, PT, tok)
+        if teach { gpu_logits(XT, PT, tok) }
         gpu_logits(X, P, tok)
-        launch(K.kl, X.N, X.LOG, XT.LOG, tgt, X.LOSS, X.cfg.V)
+        if k > 0 {
+            let T = tk()
+            if teach { launch(K.tk_sel, X.N, XT.LOG, tgt, T.I, T.A, T.S, X.cfg.V, k) }
+            launch(K.kl_tk, X.N, X.LOG, T.I, T.A, T.S, tgt, X.LOSS, X.cfg.V, k)
+        } else {
+            launch(K.kl, X.N, X.LOG, XT.LOG, tgt, X.LOSS, X.cfg.V)
+        }
     } else {
-        let s0 = [SATS[0], SATS[1], SATS[2]]
-        cpu_logits(XT, PT, tok)
-        for k in 0..3 { SATS[k] = s0[k] }
+        if teach {
+            let s0 = [SATS[0], SATS[1], SATS[2]]
+            cpu_logits(XT, PT, tok)
+            for i in 0..3 { SATS[i] = s0[i] }
+        }
         cpu_logits(X, P, tok)
-        kl(X, XT, tgt)
+        if k > 0 {
+            if teach { tk_sel(XT, tgt, k) }
+            kl_tk(X, tgt, k)
+        } else {
+            kl(X, XT, tgt)
+        }
     }
 }
 
@@ -1229,11 +1312,17 @@ fn cpu_update(X: Ctx, P: Params, lr, clip) -> list[int] {
 
 # ---------------------------------------------------------------- trit E (etrit=; tern/intref_hybrid.py etrit_step)
 
-# ETR = [on, eta (Q16), gamma (Q16), accumulator fraction bits, escale (Q24), the peak lr (Q32)]; ETS: E's trit update
-# state; EPT: E's trits as a ptrit tensor (the update's weights)
-let ETR = ints_zeros(6)
+# ETR = [on, eta (Q16), gamma (Q16), accumulator fraction bits, escale (Q24), the peak lr (Q32), 1: this step's E
+# update queued on the GPU (etrit_queue), 1: EPT stale (the GPU stepped E), 1: the GPU path steps E on the CPU after
+# the batch (set_etrit_cpu: the earlier path, for timing)]; ETS: E's trit update state; EPT: E's trits as a ptrit
+# tensor (the CPU update's weights); ESB: the GPU step's per-row results (etrit_row: sum of g^2 as two limbs, flips)
+let ETR = ints_zeros(9)
 let ETS: list[U.TState] = []
 let EPT: list[tensor[ptrit, 2]] = []
+let ESB: list[tensor[int64, 1]] = []
+fn set_etrit_cpu(on: logic) {
+    if on { ETR[8] = 1 } else { ETR[8] = 0 }
+}
 
 # E's matrix ternary? (its master in {-256, 0, 256}: the int8 copy in {-1, 0, 1})
 fn is_trit_mat(m: Mat) -> logic {
@@ -1270,8 +1359,12 @@ fn set_etrit(P: Params, st: U.TState, eta, gamma, escale, lrpeak) {
     ETR[5] = lrpeak
     while len(ETS) > 0 { let a = pop(ETS) }
     while len(EPT) > 0 { let b = pop(EPT) }
+    while len(ESB) > 0 { let b2 = pop(ESB) }
     push(ETS, st)
     push(EPT, cast(P.mats[0].W, "ptrit"))
+    push(ESB, zeros("int64", [3 * shape(P.mats[0].W)[0]]))
+    ETR[6] = 0
+    ETR[7] = 0
 }
 fn etrit() -> logic { return ETR[0] == 1 }
 
@@ -1290,6 +1383,10 @@ fn etrit_step(X: Ctx, P: Params, lr, gmul) {
     let es = efrac(ETR[4], lr)
     let gr = zeros("int64", [0])
     if es > 0 { gr = tsum(g * cast(m.W, "int64")) }
+    if ETR[7] == 1 {                                  # (the GPU stepped E: its trits from the int8 copy)
+        EPT[0] = cast(m.W, "ptrit")
+        ETR[7] = 0
+    }
     let W = EPT[0]
     let fl = U.update(W, ETS[0], g, efrac(ETR[1], lr), efrac(ETR[2], lr))
     assign(m.W, cast(W, "int8"))
@@ -1300,9 +1397,43 @@ fn etrit_step(X: Ctx, P: Params, lr, gmul) {
     }
 }
 
-# the GPU path: after the step's batch, E's trit step on the CPU, then its half copies remade
+# The GPU path: E's step in the step's batch after the rule (etrit_row: the same integers as etrit_step; the
+# normalizer K, S lags a step, so the host computes it before the batch from the earlier steps' statistics), from
+# the second step of the update's state on (its first step needs that step's own sum of squares first: on the CPU
+# after the batch, as with set_etrit_cpu(true))
+fn etrit_queue(X: Ctx, P: Params, lr) {
+    ETR[6] = 0
+    if -etrit() | -trains(X.cfg, 0) | ETR[8] == 1 { return () }
+    let st = ETS[0]
+    if st.s[U.S_T] < 1 { return () }
+    let m = P.mats[0]
+    let s = st.s
+    s[U.S_T] = s[U.S_T] + 1
+    let gamma = efrac(ETR[2], lr)
+    U.params(st, efrac(ETR[1], lr), gamma)
+    let rows = shape(m.W)[0]
+    let n = shape(m.W)[1]
+    launch(K.etrit_row, rows, flat32(m.G), X.G.RB.GM, flat8(m.W), reshape(m.P, [-1]), reshape(st.acc[0], [-1]), m.e,
+           X.G.WH[0], X.G.WT[0], ESB[0], X.G.FL, n, s[U.S_K], s[U.S_S], prng_key(s[U.S_SEED], s[U.S_T]), 65536 - gamma,
+           s[U.S_F], efrac(ETR[4], lr), p64(n), p64(rows))
+    ETR[6] = 1
+    ETR[7] = 1
+}
+
+# after the batch: the GPU step's statistics into the update's state (examples/trit_update.tern step_end), or (not
+# queued) E's trit step on the CPU, then its half copies remade
 fn etrit_gpu(X: Ctx, P: Params, lr) {
     if -etrit() | -trains(X.cfg, 0) { return () }
+    if ETR[6] == 1 {
+        ETR[6] = 0
+        if X.G.FL[1] != 0 { panic("E: a row scale reached 2^29") }
+        let v = tsum(cast(transpose(reshape(ESB[0], [-1, 3])), "int128"))   # [sum lo, sum hi, flips]
+        let st = ETS[0]
+        U.ema(st, shl(v[1..2], 62) + v[0..1])
+        let s = st.s
+        s[U.S_FLIPS] = s[U.S_FLIPS] + cast(v[2..3], "int64")[0]
+        return ()
+    }
     etrit_step(X, P, lr, X.G.RB.GM[0])
     let W = P.mats[0].W
     gpu_batch_begin()
@@ -1781,8 +1912,9 @@ fn gpu_update_queue(X: Ctx, P: Params, lr, clip) {
     if clip == 1 { cl = 1 }
     launch(K.rclip, 1, RB.SQ, RB.TB, RB.GM, G.FL, nm + ng, X.N * 256, cl)
     launch(K.rnorm, cdiv(RB.R, 64), RB.SQ, RB.R2, RB.KS, RB.RI, RB.TB, RB.GM, RB.R)
+    etrit_queue(X, P, lr)                             # (trit E: etrit_row, or after the batch: etrit_gpu)
     for i in 0..nm {
-        if -trains(X.cfg, i) | (i == 0 & etrit()) { continue }    # (trit E: its step after the batch, etrit_gpu)
+        if -trains(X.cfg, i) | (i == 0 & etrit()) { continue }
         let m = P.mats[i]
         let n = shape(m.P)[1]
         let rows = shape(m.P)[0]

@@ -25,7 +25,7 @@ pytestmark = pytest.mark.skipif(not target.RUNS_COMPILED, reason="runs the tern 
 def ternc(tmp_path_factory):
     exe = tmp_path_factory.mktemp("tfront") / "ternc"
     main = ROOT / "tern" / "tc" / "main.tern"
-    C.build(main.read_text(), exe, str(main))
+    C.python_build(main.read_text(), exe, str(main))
     return str(exe)
 
 

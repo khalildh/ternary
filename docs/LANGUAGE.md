@@ -8,7 +8,8 @@ kernels. Two implementations have the same semantics:
 
 ```sh
 uv run python -m tern prog.tern [args]                     # tree-walking interpreter (dynamic checks)
-uv run python -m tern.compiler prog.tern --run [-- args]   # ARM64 native compiler (static types, Apple Silicon)
+uv run python -m tern.compiler prog.tern --run [-- args]   # ARM64 native compiler (static types, Apple Silicon;
+                                                           # ternc by default, docs/ternc.md)
 uv run python -m tern.check prog.tern [--json]             # parse + type-check only, with fix hints
 ```
 
