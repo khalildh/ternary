@@ -134,6 +134,22 @@ gpu kernel embed(E8: buf[int8], e: buf[int64], tok: buf[int64], X: buf[int32], N
     add_cnt(SAT, 1, ns)
 }
 
+# the input group rows' part of the embedding (tern/intref_hybrid.py embed_in): X[n, d] = clamp(X[n, d] + rshr(G8[g, d]
+# eG[g], 16)), g = GRP[tok[n]] (X: embed's output; both terms < 2^20, so this is clamp of their sum)
+gpu kernel gin_add(G8: buf[int8], eG: buf[int64], GRP: buf[int32], tok: buf[int64], X: buf[int32], N: uint32,
+                   D: uint32, SAT: buf[atomic_uint32]) group 256 {
+    let i = global_id()
+    let ns: uint32 = 0
+    if i < N * D {
+        let n = floordiv(i, D)
+        let g = GRP[uint32(tok[n])]
+        let v = int64(X[i]) + rshr(int64(G8[uint64(g) * uint64(D) + uint64(floormod(i, D))]) * eG[g], 16)
+        ns = clampn(v, 2147483647)
+        X[i] = int32(clamp(v, -2147483647, 2147483647))
+    }
+    add_cnt(SAT, 1, ns)
+}
+
 # RMSNorm with gains + absmax int8 per row (tern/intref_train.py inorm; tern/gpu/iops.tern norm_fwd): one
 # simdgroup per row; q (int8 values, as halves at Q[row ld + i]: the GEMM's operand) and the unit a (Q24); rows of n
 # values, the mean square's divisor nd (the cfg's D0: n but in a grown model)
@@ -2397,6 +2413,35 @@ gpu kernel egrad_rows(DE: buf[int64], tok: buf[int64], ESL: buf[uint32], GE: buf
 gpu kernel ereset(tok: buf[int64], ESL: buf[atomic_uint32], N: uint32) group 256 {
     let n = global_id()
     if n < N { atomic_store(ESL, uint32(tok[n]), 2147483647) }
+}
+
+# The input group rows' gradient (cfg GI = 1) through the same slots: tok_group writes each row's group GT[n] =
+# GRP[tok[n]] (int64), then eslot / escatter_rows / ereset on GT (DE[ESL[g]] the sums of dx over the rows of group g),
+# and ggrad, one thread per element of gin's gradient: GG[g, d] = satc(rshr(DE[ESL[g], d], 4)) (0 for a group of no
+# row; DE zeroed)
+gpu kernel tok_group(tok: buf[int64], GRP: buf[int32], GT: buf[int64], N: uint32) group 256 {
+    let n = global_id()
+    if n < N { GT[n] = int64(GRP[uint32(tok[n])]) }
+}
+
+gpu kernel ggrad(DE: buf[int64], ESL: buf[uint32], GG: buf[int32], NG: uint32, D: uint32, SAT: buf[atomic_uint32])
+        group 256 {
+    let i = global_id()
+    let ns: uint32 = 0
+    if i < NG * D {
+        let g = floordiv(i, D)
+        let d = floormod(i, D)
+        let sl = ESL[g]
+        if sl == 2147483647 {
+            GG[i] = 0
+        } else {
+            let x = rshr(DE[sl * D + d], 4)
+            ns = clampn(x, 2147483647)
+            GG[i] = int32(clamp(x, -2147483647, 2147483647))
+            DE[sl * D + d] = 0
+        }
+    }
+    add_cnt(SAT, 0, ns)
 }
 
 # The gathered head's E gradient, one simdgroup per row v of E (the integers of dw_convg + escatter / egrad + rowsq,

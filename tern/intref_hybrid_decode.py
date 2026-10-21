@@ -38,6 +38,8 @@ def load_params(d, cfg=None):
     if cfg is None:
         cfg = H.Cfg.load(os.path.dirname(os.path.abspath(d)))
     cfg.yarn = rope_of(d)               # a YaRN fine-tune's (L, T0), (0, 0) without rope.npy: H.ckpt_tables, H.yarn_kw
+    if getattr(cfg, "GI", 0):           # input group rows (H.embed_in): the map, for the embedding (Decoder, Trainer)
+        cfg.gmap = load_groups(d)
     par = {}
     for n, _, _ in H.mat_names(cfg):
         par[n] = np.load(os.path.join(d, n + ".npy")).astype(I64)
@@ -86,8 +88,9 @@ def train_logits(cfg, par, tok, thr=None, qlevels=0, yarn=None, yarn_t0=0):
     if yarn is None:
         yarn, yarn_t0 = getattr(cfg, "yarn", (0, 0))
     T = len(tok)
-    c = H.Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, 1, T, cfg.CQ, D0=cfg.D0)
-    tr = H.Trainer(c, par, yarn=yarn, yarn_t0=yarn_t0)
+    gi = getattr(cfg, "GI", 0)          # (input group rows: the two-level cfg and its map, for embed_in)
+    c = H.Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, 1, T, cfg.CQ, D0=cfg.D0, NG=cfg.NG if gi else 0, GI=gi)
+    tr = H.Trainer(c, par, yarn=yarn, yarn_t0=yarn_t0, groups=getattr(cfg, "gmap", None) if gi else None)
     tr.thr = thr
     tr.qlevels = qlevels
     tok = np.asarray(tok, I64)
@@ -109,9 +112,12 @@ class Decoder:
     quantized per head vector as K is with KVQ = qlevels (H.q_quant; 4: two trits, 1: ternary), q^ = s_q n_q, and the
     scores read s_q s_j (n_q . n_j), the same integers as (q^ . k^_j): the training forward with H.q_quant's q."""
 
-    def __init__(self, cfg, par, rows=1, tmax=None, thr=None, yarn=None, qlevels=0, yarn_t0=0):
+    def __init__(self, cfg, par, rows=1, tmax=None, thr=None, yarn=None, qlevels=0, yarn_t0=0, groups=None):
         if yarn is None:
             yarn, yarn_t0 = getattr(cfg, "yarn", (0, 0))
+        self.gmap = np.asarray(groups if groups is not None else getattr(cfg, "gmap", None) if getattr(cfg, "GI", 0)
+                               else [], I64)
+        assert not getattr(cfg, "GI", 0) or len(self.gmap) == cfg.V, "input group rows (cfg GI): give groups="
         self.cfg, self.R = cfg, rows
         self.thr = thr
         self.qlevels = qlevels
@@ -156,7 +162,10 @@ class Decoder:
         assert Rr == self.R and p0 + C <= self.tmax
         N = C * Rr
         L = p0 + C
-        x = H.embed(self.W8["E"], self.e["E"], tok.reshape(N))
+        if getattr(cfg, "GI", 0):       # input group rows (H.embed_in; the map: groups=, or load_params' cfg.gmap)
+            x = H.embed_in(self.W8["E"], self.e["E"], tok.reshape(N), self.W8["gin"], self.e["gin"], self.gmap)
+        else:
+            x = H.embed(self.W8["E"], self.e["E"], tok.reshape(N))
         posn = p0 + np.arange(N) // Rr                  # the rows' positions
         for l in range(cfg.NL):
             hq, ha, _ = RT.inorm(x, self.g[f"{l}.ga"], cfg.D0)

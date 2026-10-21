@@ -224,7 +224,9 @@ fn setup_teacher(c: HM.Cfg, seed) {
     # a two-level student (cfg NG > 0) may have a flat teacher of its shape (NG 0: its distribution over V), or a
     # two-level one with the same map (HM.kl2)
     let tng = tc.NG
+    let tgi = tc.GI                                     # (a teacher with or without input group rows: its own)
     if c.NG > 0 & tng == 0 { tc = with_ng(tc, c.NG) }
+    if c.NG > 0 { tc = with_gi(tc, c.GI) }
     let a = to_ints(HM.cfg_vec(tc))
     let b = to_ints(HM.cfg_vec(c))
     let same = len(a) == len(b)
@@ -235,6 +237,7 @@ fn setup_teacher(c: HM.Cfg, seed) {
     }
     if -same { panic(format("teacher={}: cfg {} does not match the model's {}", TEACHER, a, b)) }
     let ct = c
+    if c.NG > 0 { ct = with_gi(c, tgi) }
     if c.NG > 0 & tng == 0 { ct = with_ng(c, 0) }
     if tng > 0 {
         let gt = load_tensor(groups_file(TEACHER), "int64", 1)
@@ -276,9 +279,16 @@ fn groups_file(dir) {
     if i > 0 & file_exists(p) { return p }
     return ""
 }
-# c with NG groups (cfg's 12th entry)
+# c with NG groups (cfg's 12th entry; NG 0: no input group rows either)
 fn with_ng(c: HM.Cfg, ng) -> HM.Cfg {
-    return HM.cfg_of(tensor([c.V, c.D, c.NL, c.H, c.F, c.KVQ, c.B, c.T, c.CQ, c.DI, c.D0, ng], "int64"))
+    let gi = c.GI
+    if ng == 0 { gi = 0 }
+    return with_gi(HM.cfg_of(tensor([c.V, c.D, c.NL, c.H, c.F, c.KVQ, c.B, c.T, c.CQ, c.DI, c.D0, ng], "int64")), gi)
+}
+# c with (gi 1) or without (0) the input group rows (cfg's 13th entry GI; a two-level head)
+fn with_gi(c: HM.Cfg, gi) -> HM.Cfg {
+    if gi == 0 { return HM.cfg_of(tensor([c.V, c.D, c.NL, c.H, c.F, c.KVQ, c.B, c.T, c.CQ, c.DI, c.D0, c.NG], "int64")) }
+    return HM.cfg_of(tensor([c.V, c.D, c.NL, c.H, c.F, c.KVQ, c.B, c.T, c.CQ, c.DI, c.D0, c.NG, gi], "int64"))
 }
 # the map of a two-level model from file gf (HM.set_groups), checked against c (NG 0: c gets the map's group count)
 fn use_groups(c: HM.Cfg, gf) -> HM.Cfg {
@@ -371,6 +381,11 @@ fn load_params(c: HM.Cfg, dir, seed, opt: logic) -> HM.Params {
             push(mats, HM.init_grp(c, mats[0], seed))
             continue
         }
+        if c.GI > 0 & i == HM.ni(c) & -file_exists(p + ".npy") {   # a model without input group rows: G = 0
+            print(format("{}: no input group rows, initialized to 0 ({} groups)", dir, c.NG))
+            push(mats, HM.init_gin(c, mats[0], seed))
+            continue
+        }
         let m = HM.mat_of(load_tensor(p + ".npy", "int16", 2), load_tensor(p + ".e.npy", "int64", 1),
                           HM.rseed(seed, mat_k(c, i)))
         if opt {
@@ -392,6 +407,7 @@ fn load_params(c: HM.Cfg, dir, seed, opt: logic) -> HM.Params {
 }
 fn mat_k(c: HM.Cfg, i) {
     if i == 0 { return 0 }
+    if c.GI > 0 & i == HM.ni(c) { return HM.rule_k(c, "gin", 0) }
     if c.NG > 0 & i == HM.hi(c) { return HM.rule_k(c, "grp", 0) }
     if c.DI > 0 & i == HM.pi(c) { return HM.rule_k(c, "proj", 0) }
     return HM.rule_k(c, HM.mat_kind(i), fdiv(i - 1, 4))
@@ -974,6 +990,18 @@ fn train(run) {
         save_tensor(run + "/groups.npy", HM.groups())
         print(format("two-level head: {} groups of {} tokens ({})", c.NG, fdiv(c.V, c.NG), gf))
     }
+    # gin=1: input group rows (docs/integer_hybrid.md "Input group rows"), a two-level head's own table gin (NG x D)
+    # added to the embedding; a model without them (from= / init= / a new run) gets gin = 0 (function-preserving);
+    # cfg.npy's 13th entry GI, kept by a resume, a branch and from= of such a model
+    let gn = opt("gin", "")
+    if gn != "" & gn != "0" & gn != "1" { panic("gin=1 (input group rows) or gin=0") }
+    if gn == "1" & c.NG == 0 { panic("gin=1: input group rows need the two-level head (head=two groups=FILE)") }
+    if gn == "0" & c.GI > 0 { panic("gin=0: the model has input group rows (cfg GI = 1)") }
+    if gn == "1" & c.GI == 0 {
+        c = with_gi(c, 1)
+        save_tensor(run + "/cfg.npy", HM.cfg_vec(c))
+    }
+    if c.GI > 0 { print(format("input group rows: gin ({} x {}) added to the embedding", c.NG, c.D)) }
     let N = c.B * c.T
     let tokens = parse_int(opt("tokens", "2000000"))
     let steps = fdiv(tokens + N - 1, N)
@@ -1428,7 +1456,7 @@ if mode == "merge" {
         let name = mat_name(c, i)
         let k = HM.mat_kind(i)
         let g = "att"
-        if i == 0 | name == "grp" { g = "emb" } else if name == "proj" { g = "proj" } else if k == "xy" | k == "C" { g = "ffn" }
+        if i == 0 | name == "grp" | name == "gin" { g = "emb" } else if name == "proj" { g = "proj" } else if k == "xy" | k == "C" { g = "ffn" }
         let r = merge_mat(out, base, a, b, name, parse_int(opt(g, "50")))
         same = same + r[0]
         rows = rows + r[1]
@@ -1455,7 +1483,7 @@ if mode == "merge" {
 # layers l0..l1-1 of a checkpoint as a model of its own (cfg NL = l1 - l0, batch B): E, those layers' matrices and
 # gains, the final norm (parameters only)
 fn sub_cfg(c: HM.Cfg, nl, B) -> HM.Cfg {
-    return HM.cfg_of(tensor([c.V, c.D, nl, c.H, c.F, c.KVQ, B, c.T, c.CQ, 0, c.D0, c.NG], "int64"))
+    return with_gi(HM.cfg_of(tensor([c.V, c.D, nl, c.H, c.F, c.KVQ, B, c.T, c.CQ, 0, c.D0, c.NG], "int64")), c.GI)
 }
 fn load_mat(p) -> HM.Mat { return HM.mat_of(load_tensor(p + ".npy", "int16", 2), load_tensor(p + ".e.npy", "int64", 1), 0) }
 fn load_sub(dir, l0, l1) -> HM.Params {
@@ -1467,6 +1495,7 @@ fn load_sub(dir, l0, l1) -> HM.Params {
     }
     push(gains, HM.gain_of(load_tensor(dir + "/gf.npy", "int64", 1), 0))
     if file_exists(dir + "/grp.npy") { push(mats, load_mat(dir + "/grp")) }      # (a two-level head's group scorer)
+    if file_exists(dir + "/gin.npy") { push(mats, load_mat(dir + "/gin")) }      # (its input group rows)
     return HM.params(mats, gains)
 }
 fn jkv(k, v) { return "\"" + k + "\": " + v }

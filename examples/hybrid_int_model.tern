@@ -80,8 +80,11 @@ fn satc(v) { return cast(clampc(v, HI32, 0), "int32") }
 # sqrt(D0) in place of D, so a model grown from width D0 with zero-padded residual dims computes the same integers
 # (docs/grow.md; tern/intref_hybrid.py Cfg), then optionally NG (absent or 0: the flat head), the two-level head's group
 # count: the group scorer "grp" (NG x D), the last matrix, and the token -> group map (set_groups; tern/intref_head2.py,
-# docs/integer_hybrid.md "Two-level head")
-type Cfg = { V: int, D: int, NL: int, H: int, F: int, KVQ: int, B: int, T: int, CQ: int, DI: int, D0: int, NG: int }
+# docs/integer_hybrid.md "Two-level head"), then optionally GI (absent or 0: none; needs NG > 0): 1 for the input group
+# rows "gin" (NG x D), the last matrix, whose row of each token's group is added to its embedding (embed_in;
+# docs/integer_hybrid.md "Input group rows")
+type Cfg = { V: int, D: int, NL: int, H: int, F: int, KVQ: int, B: int, T: int, CQ: int, DI: int, D0: int, NG: int,
+             GI: int }
 
 fn cfg_of(c: tensor[int64, 1]) -> Cfg {
     let cq = 127
@@ -100,9 +103,14 @@ fn cfg_of(c: tensor[int64, 1]) -> Cfg {
             panic(format("two-level head: {} groups for a vocabulary of {} (2..1024 groups of equal size <= 1024)", ng, c[0]))
         }
     }
-    return Cfg { V: c[0], D: c[1], NL: c[2], H: c[3], F: c[4], KVQ: c[5], B: c[6], T: c[7], CQ: cq, DI: di, D0: d0, NG: ng }
+    let gi = 0
+    if len(c) > 12 { gi = c[12] }
+    if gi < 0 | gi > 1 | (gi == 1 & ng == 0) { panic(format("input group rows: gin {} (0 or 1, and 1 needs a two-level head)", gi)) }
+    return Cfg { V: c[0], D: c[1], NL: c[2], H: c[3], F: c[4], KVQ: c[5], B: c[6], T: c[7], CQ: cq, DI: di, D0: d0, NG: ng,
+                 GI: gi }
 }
 fn cfg_vec(c: Cfg) -> tensor[int64, 1] {
+    if c.GI > 0 { return tensor([c.V, c.D, c.NL, c.H, c.F, c.KVQ, c.B, c.T, c.CQ, c.DI, c.D0, c.NG, c.GI], "int64") }
     if c.NG > 0 { return tensor([c.V, c.D, c.NL, c.H, c.F, c.KVQ, c.B, c.T, c.CQ, c.DI, c.D0, c.NG], "int64") }
     if c.D0 != c.D { return tensor([c.V, c.D, c.NL, c.H, c.F, c.KVQ, c.B, c.T, c.CQ, c.DI, c.D0], "int64") }
     if c.DI > 0 { return tensor([c.V, c.D, c.NL, c.H, c.F, c.KVQ, c.B, c.T, c.CQ, c.DI], "int64") }
@@ -121,13 +129,15 @@ type Gain = { g: tensor[int64, 2], G: tensor[int64, 2], st: IP.PState, M: tensor
 # attn_norm, mlp_norm, then final
 fn mi(l, site) { return 1 + 4 * l + site }          # site: 0 qkv, 1 o, 2 xy, 3 C
 fn pi(c: Cfg) { return 1 + 4 * c.NL }               # the projector (DI > 0)
-fn hi(c: Cfg) { return n_mats(c) - 1 }              # the group scorer (NG > 0): the last matrix
+fn hi(c: Cfg) { return n_mats(c) - 1 - c.GI }       # the group scorer (NG > 0): the last matrix but gin
+fn ni(c: Cfg) { return n_mats(c) - 1 }              # the input group rows (GI = 1): the last matrix
 fn gi(l, which) { return 2 * l + which }            # which: 0 attn_norm, 1 mlp_norm
 fn rule_k(c: Cfg, kind, l) {                        # the rule's seed index (tern/intref_hybrid.py rule_index)
     if kind == "E" { return 0 }
     if kind == "gf" { return 1 + 6 * c.NL }
     if kind == "proj" { return 2 + 6 * c.NL }
     if kind == "grp" { return 3 + 6 * c.NL }
+    if kind == "gin" { return 4 + 6 * c.NL }
     let off = 0
     if kind == "qkv" { off = 1 }
     if kind == "o" { off = 2 }
@@ -138,7 +148,7 @@ fn rule_k(c: Cfg, kind, l) {                        # the rule's seed index (ter
 }
 fn mat_shape(c: Cfg, i) -> list[int] {
     if i == 0 { return [c.V, c.D] }
-    if c.NG > 0 & i == hi(c) { return [c.NG, c.D] }
+    if c.NG > 0 & (i == hi(c) | (c.GI > 0 & i == ni(c))) { return [c.NG, c.D] }
     if c.DI > 0 & i == pi(c) { return [c.D, c.DI] }
     let site = (i - 1) % 4
     if site < 0 { site = site + 4 }
@@ -160,11 +170,13 @@ fn n_mats(c: Cfg) {
     let n = 1 + 4 * c.NL
     if c.DI > 0 { n = n + 1 }
     if c.NG > 0 { n = n + 1 }
+    if c.GI > 0 { n = n + 1 }
     return n
 }
 # the checkpoint file name of matrix i (examples/hybrid_int_train.tern save_state)
 fn mat_name(c: Cfg, i) {
     if i == 0 { return "E" }
+    if c.GI > 0 & i == ni(c) { return "gin" }
     if c.NG > 0 & i == hi(c) { return "grp" }
     if c.DI > 0 & i == pi(c) { return "proj" }
     return format("{}.{}", fdiv(i - 1, 4), mat_kind(i))
@@ -233,6 +245,7 @@ fn from_float(c: Cfg, flat: tensor[float32, 1], seed) -> Params {
     push(gains, gain(rule_k(c, "gf", 0)))
     if c.DI > 0 { push(mats, init_proj(c, mats[0], seed)) }
     if c.NG > 0 { push(mats, init_grp(c, mats[0], seed)) }
+    if c.GI > 0 { push(mats, init_gin(c, mats[0], seed)) }
     return Params { mats: mats, gains: gains }
 }
 
@@ -311,6 +324,13 @@ fn init_grp(c: Cfg, E: Mat, seed) -> Mat {
     let e = max(floordiv(tmax(abs(mean)) * 2 + 127, 254), 1)
     let P = cast(clamp(floordiv(mean * 512 + col(e), col(e * 2)), -QMAX16, QMAX16), "int16")
     return mat_of(P, e, rseed(seed, rule_k(c, "grp", 0)))
+}
+
+# The input group rows of a model that has none (tern/intref_hybrid.py init_gin): P = 0 (NG x D), every row scale
+# max(1, sum(e_E) / V) floored (E's mean row scale): x0 is the model's without them
+fn init_gin(c: Cfg, E: Mat, seed) -> Mat {
+    let e = max(1, fdiv(tsum(E.e), c.V))
+    return mat_of(zeros("int16", [c.NG, c.D]), zeros("int64", [c.NG]) + e, rseed(seed, rule_k(c, "gin", 0)))
 }
 
 # The image projector's initialization (tern/intref_hybrid.py init_proj), integers only: an int16 master uniform on
@@ -846,6 +866,28 @@ fn cols(t, lo, hi) { return transpose(transpose(t)[lo..hi]) }
 # x0 = rshr(E8[tok] e[tok], 16)
 fn embed(E: Mat, tok: tensor[int64, 1], out: tensor[int32, 2]) {
     assign(out, cast(clampc(rshr(cast(take(E.W, tok), "int64") * col(take(E.e, tok)), 16), HI32, 1), "int32"))
+}
+
+# The embedding input of model P (tern/intref_hybrid.py embed_in): embed, and with input group rows (cfg GI = 1) x0 =
+# clamp(rshr(E8[t] e[t], 16) + rshr(G8[g] eG[g], 16)) with g = groups()[t] (each term < 2^20: the clamp never acts)
+fn embed_in(c: Cfg, P: Params, tok: tensor[int64, 1], out: tensor[int32, 2]) {
+    let E = P.mats[0]
+    if c.GI == 0 {
+        embed(E, tok, out)
+    } else {
+        let G = P.mats[ni(c)]
+        let g = take(groups(), tok)
+        assign(out, cast(clampc(rshr(cast(take(E.W, tok), "int64") * col(take(E.e, tok)), 16) +
+                                rshr(cast(take(G.W, g), "int64") * col(take(G.e, g)), 16), HI32, 1), "int32"))
+    }
+}
+
+# (the GPU) the input group rows' part of the embedding (cfg GI = 1): X (N x D, embed's output) += rshr(G8[g] eG[g], 16)
+fn gin_add_gpu(c: Cfg, P: Params, tok: tensor[int64, 1], X: tensor[int32, 2], N, SAT: tensor[int32, 1]) {
+    if c.GI > 0 {
+        let G = P.mats[ni(c)]
+        launch(K.gin_add, cdiv(N * c.D, 256), G.W, G.e, GRP32[0], tok, X, N, c.D, SAT)
+    }
 }
 
 # RMSNorm with gains g + absmax int8 per row (tern/intref_train.py inorm): q, the unit a (Q24); nd: the mean square's
@@ -1734,7 +1776,7 @@ fn cpu_run(X: Ctx, P: Params, tok: tensor[int64, 1], emb: logic, head: logic) {
     let D = c.D
     let none = zeros("int32", [0, 0])
     if emb {
-        embed(P.mats[0], tok, X.X[0])
+        embed_in(c, P, tok, X.X[0])
         if c.DI > 0 { lin(X.IMG8[0], X.IMGA[0], P.mats[pi(c)], X.X[0], 16, HI32, X.X[0], true) }
     }
     for l in 0..c.NL {
@@ -1916,7 +1958,7 @@ fn codes_bwd(X: Ctx, l, DXY: tensor[int32, 2], DP: tensor[int32, 2]) {
 # Backward buffers
 type Bwd = { DX: tensor[int32, 2], DX2: tensor[int32, 2], DH: tensor[int32, 2], DO: tensor[int32, 2],
              DQKV: tensor[int32, 2], DXY: tensor[int32, 2], DP: tensor[int32, 2], DE: tensor[int64, 2],
-             ESL: tensor[int32, 1] }
+             ESL: tensor[int32, 1], GT: tensor[int64, 1] }       # GT: (GI = 1, GPU) the rows' groups
 
 fn bwd_bufs(X: Ctx) -> Bwd {
     let c = X.cfg
@@ -1924,7 +1966,7 @@ fn bwd_bufs(X: Ctx) -> Bwd {
     return Bwd { DX: zeros("int32", [N, c.D]), DX2: zeros("int32", [N, c.D]), DH: zeros("int32", [N, c.D]),
                  DO: zeros("int32", [N, c.D]), DQKV: zeros("int32", [N, 3 * c.D]), DXY: zeros("int32", [N, c.F * c.F]),
                  DP: zeros("int32", [N, 2 * c.F]), DE: zeros("int64", [N, c.D]),
-                 ESL: zeros("int32", [c.V]) + 2147483647 }
+                 ESL: zeros("int32", [c.V]) + 2147483647, GT: zeros("int64", [N * c.GI]) }
 }
 
 # The rule's gradients (after forward): every Mat.G (Q20) and Gain.G (Q24); t = this step (PRNG counters)
@@ -1993,6 +2035,10 @@ fn cpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int64, 1], t, seed) {
     for g in P.gains { assign(g.G, cast(satc(g.G), "int64")) }
     if fr {
         assign(E.G, satc(cast(E.G, "int64") + rshr(scatter_add(zeros("int64", [c.V, c.D]), tok, cast(Bw.DX, "int64")), 4)))
+        if c.GI > 0 {                                 # the input group rows: their tokens' positions' dx0 summed
+            let MG = P.mats[ni(c)]
+            assign(MG.G, satc(rshr(scatter_add(zeros("int64", [c.NG, c.D]), take(groups(), tok), cast(Bw.DX, "int64")), 4)))
+        }
     }
     # the projector: dx0 through x0 = embed + lin(F8, FA, proj) (the PRNG site after the head's)
     if c.DI > 0 { lin_dw(Bw.DX, X.IMGA[0], X.IMG8[0], 24, P.mats[pi(c)], se, 256 * t + 2 * (jh + 1) + 1, 0) }
@@ -2393,10 +2439,12 @@ fn gpu_run(X: Ctx, P: Params, tok: tensor[int64, 1], emb: logic, head: logic) {
         # embed + the projected image rows: the embedding into O32 (free until the attention), the rows as halves, the
         # projector's GEMM with O32 as the residual
         launch(K.embed, cdiv(N * D, 256), E.W, E.e, tok, G.O32, N, D, G.SAT)
+        gin_add_gpu(c, P, tok, G.O32, N, G.SAT)
         launch(K.i8h, [cdiv(c.DI, 256), N], X.IMG8[0], G.IH, c.DI, p64(c.DI))
         glin(X, G.IH, X.IMGA[0], pi(c), P.mats[pi(c)], X.X[0], G.O32, [16, HI32, 1])
     } else if emb {
         launch(K.embed, cdiv(N * D, 256), E.W, E.e, tok, X.X[0], N, D, G.SAT)
+        gin_add_gpu(c, P, tok, X.X[0], N, G.SAT)
     }
     for l in 0..c.NL {
         launch(K.norm_fwd, cdiv(N * 32, 256), X.X[l], P.gains[gi(l, 0)].g, G.AH[3 * l], X.HA[l], D, c.D0, N, ld)
@@ -2599,6 +2647,16 @@ fn gpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int64, 1], t, seed) {
             launch(K.egrad_rows, [cdiv(D, 256), N], Bw.DE, tok, Bw.ESL, flat32(E.G), D, G.SAT)
         }
         launch(K.ereset, cdiv(N, 256), tok, Bw.ESL, N)
+        if c.GI > 0 {
+            # the input group rows: the rows' groups (GT), each group's first position (eslot on GT), the sums there
+            # (escatter_rows), ggrad (every row of gin.G: satc(rshr(sum, 4)), 0 for an absent group; DE zeroed), ESL reset
+            let MG = P.mats[ni(c)]
+            launch(K.tok_group, cdiv(N, 256), tok, GRP32[0], Bw.GT, N)
+            launch(K.eslot, cdiv(N, 256), Bw.GT, Bw.ESL, N)
+            launch(K.escatter_rows, [cdiv(D, 64), 16], Bw.DX, Bw.GT, Bw.ESL, Bw.DE, N, D, vb, cdiv(N, vb))
+            launch(K.ggrad, cdiv(c.NG * D, 256), Bw.DE, Bw.ESL, flat32(MG.G), c.NG, D, G.SAT)
+            launch(K.ereset, cdiv(N, 256), Bw.GT, Bw.ESL, N)
+        }
     }
     if c.DI > 0 {                                     # the projector (the rows' halves IH from the forward)
         gdw(X, Bw.DX, X.IMGA[0], G.IH, [c.DI, 24], P.mats[pi(c)], prng_key(se, 256 * t + 2 * (jh + 1) + 1), 0)

@@ -28,7 +28,8 @@ fresh. The trainer's from=OUT from_opt=1 or branch=OUT reads them; from=OUT alon
 
 A two-level head (cfg NG > 0, docs/integer_hybrid.md "Two-level head"): the group scorer grp (NG x D) widens as E does
 (its new columns zero: they read the final norm's new dims, which are 0) and the map groups.npy is copied, so the group
-scores are the source's too.
+scores are the source's too. Its input group rows gin (NG x D, cfg GI = 1) widen the same way (new columns zero: the new
+dims of x0 stay 0).
 """
 
 import os
@@ -346,7 +347,8 @@ def grow(src, out, layers=None, where="interleave", plan=None, init="copy", ffn=
     if heads is not None and heads != H2:
         raise ValueError(f"heads: the head size {cfg.DH} is kept, so d{D2} has {H2} heads")
     pl = layer_plan(cfg.NL, layers if plan else (layers or cfg.NL), where, plan)
-    cfg2 = H.Cfg(cfg.V, D2, len(pl), H2, F2, cfg.KVQ, cfg.B, cfg.T, cfg.CQ, cfg.DI, cfg.D0, cfg.NG)   # (the bounds)
+    cfg2 = H.Cfg(cfg.V, D2, len(pl), H2, F2, cfg.KVQ, cfg.B, cfg.T, cfg.CQ, cfg.DI, cfg.D0, cfg.NG,
+                 getattr(cfg, "GI", 0))   # (the bounds)
     run = os.path.dirname(os.path.abspath(out))
     if os.path.exists(out) and os.listdir(out) and not force:
         raise FileExistsError(f"{out} exists (--force replaces it)")
@@ -372,6 +374,8 @@ def grow(src, out, layers=None, where="interleave", plan=None, init="copy", ffn=
     put("gf", widen_gain(read(src, "gf", True, o), D2))
     if cfg.NG:                      # the two-level head: the group scorer as E (new columns 0), the map copied
         put("grp", regrid(read(src, "grp", False, o), np.arange(cfg.NG), cfg.NG, D2, "zero", [], rng))
+        if getattr(cfg, "GI", 0):   # (the input group rows: as E, new columns 0)
+            put("gin", regrid(read(src, "gin", False, o), np.arange(cfg.NG), cfg.NG, D2, "zero", [], rng))
         shutil.copyfile(groups_path(src), os.path.join(out, "groups.npy"))
         if not os.path.exists(os.path.join(run, "groups.npy")):
             shutil.copyfile(groups_path(src), os.path.join(run, "groups.npy"))

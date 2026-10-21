@@ -369,7 +369,8 @@ fn is_trit(W: tensor[int8, 2]) -> logic { return tmax(tmax(abs(cast(W, "int64"))
 # 1 when the decoder runs E as packed trits (new_opts etrit)
 fn etrit(d: Dec) -> int { return min(len(d.ET), 1) }
 
-# the embedding of the N ids tok into X (N x D): from E's int8 values (embed) or its packed trits (embed_t)
+# the embedding of the N ids tok into X (N x D): from E's int8 values (embed) or its packed trits (embed_t), plus the
+# input group rows' part (cfg GI = 1: gin_add)
 fn embed_gpu(d: Dec, tok: tensor[int64, 1], X: tensor[int32, 2], N, SAT: tensor[int32, 1]) {
     let E = d.P.mats[0]
     if len(d.ET) > 0 {
@@ -377,6 +378,7 @@ fn embed_gpu(d: Dec, tok: tensor[int64, 1], X: tensor[int32, 2], N, SAT: tensor[
     } else {
         launch(K.embed, HM.cdiv(N * d.c.D, 256), E.W, E.e, tok, X, N, d.c.D, SAT)
     }
+    HM.gin_add_gpu(d.c, d.P, tok, X, N, SAT)            # (input group rows: their part)
 }
 
 # the head outputs per simdgroup of dn_lin_t (one row)
@@ -544,7 +546,7 @@ fn cpu_step(d: Dec, tok: tensor[int64, 1]) {
     let p = d.pos[0]
     let L = p + 1
     let none = zeros("int32", [0, 0])
-    HM.embed(P.mats[0], tok, X.X[0])
+    HM.embed_in(c, P, tok, X.X[0])
     for l in 0..c.NL {
         HM.inorm(X.X[l], P.gains[HM.gi(l, 0)].g[0], X.HQ[l], X.HA[l], c.D0)
         HM.lin(X.HQ[l], X.HA[l], P.mats[HM.mi(l, 0)], X.RAW, 20, HM.QKV_MAX, none, false)
@@ -728,6 +730,7 @@ fn gpu_step(d: Dec, tok: tensor[int64, 1]) {
     gpu_batch_begin()
     HM.gpu_sync(X, P)
     launch(K.embed, HM.cdiv(R * D, 256), E.W, E.e, tok, X.X[0], R, D, G.SAT)
+    HM.gin_add_gpu(c, P, tok, X.X[0], R, G.SAT)
     for l in 0..c.NL {
         launch(K.norm_fwd, HM.cdiv(R * 32, 256), X.X[l], P.gains[HM.gi(l, 0)].g, G.AH[3 * l], X.HA[l], D, c.D0, R, ld)
         HM.glin(X, G.AH[3 * l], X.HA[l], HM.mi(l, 0), P.mats[HM.mi(l, 0)], X.RAW, none, [20, HM.QKV_MAX, 0])
@@ -951,7 +954,7 @@ fn cpu_block(d: Dec, tok: tensor[int64, 1], C) -> tensor[int32, 2] {
     let L = p0 + C
     let N = C * R
     let none = zeros("int32", [0, 0])
-    HM.embed(P.mats[0], tok, X.X[0])
+    HM.embed_in(c, P, tok, X.X[0])
     for l in 0..c.NL {
         HM.inorm(X.X[l], P.gains[HM.gi(l, 0)].g[0], X.HQ[l], X.HA[l], c.D0)
         HM.lin(X.HQ[l], X.HA[l], P.mats[HM.mi(l, 0)], X.RAW, 20, HM.QKV_MAX, none, false)

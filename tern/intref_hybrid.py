@@ -216,13 +216,17 @@ class Cfg:
       runs at 8192 positions hold the trained-range loss), so the format is kept: a finer probability for long T
       would change the decoder's integers too."""
 
-    def __init__(self, V, D, NL, H, F, KVQ, B, T, CQ=127, DI=0, D0=0, NG=0):
+    def __init__(self, V, D, NL, H, F, KVQ, B, T, CQ=127, DI=0, D0=0, NG=0, GI=0):
         self.V, self.D, self.NL, self.H, self.F, self.KVQ, self.B, self.T = V, D, NL, H, F, KVQ, B, T
         self.CQ = CQ
         # the two-level head's groups (cfg.npy's 12th entry; 0 or absent: the flat head): the group scorer "grp" (NG x
         # D), the map RUN/groups.npy (tern/intref_head2.py, docs/integer_hybrid.md "Two-level head")
         self.NG = NG
         assert NG == 0 or (2 <= NG <= 1024 and V % NG == 0 and V // NG <= 1024)
+        # input-side group rows (cfg.npy's 13th entry; 0 or absent: none; needs NG > 0): the table "gin" (NG x D) whose
+        # row of a token's group is added to its embedding (embed_in; docs/integer_hybrid.md "Input group rows")
+        self.GI = GI
+        assert GI in (0, 1) and (GI == 0 or NG > 0), "gin: input group rows need the two-level head (NG > 0)"
         self.DI = DI            # image features per row (cfg.npy's 10th entry; 0: no images): the projector "proj"
         # the base width (cfg.npy's 11th entry; 0 or absent: D): the RMSNorms' mean-square divisor and the cube's sqrt
         # in place of D, so a residual stream zero-padded from D0 to D computes the same integers (docs/grow.md)
@@ -252,7 +256,10 @@ class Cfg:
     def with_mask(self, mask, block=1, B=None, T=None):
         """A copy of this shape with another mask (and batch / window): "bd3" takes T = 2 L, block | L."""
         c = Cfg(self.V, self.D, self.NL, self.H, self.F, self.KVQ, B or self.B, T or self.T, self.CQ, self.DI, self.D0,
-                self.NG)
+                self.NG, self.GI)
+        for a in ("yarn", "gmap"):
+            if hasattr(self, a):
+                setattr(c, a, getattr(self, a))
         c.mask, c.block = mask, block
         assert mask in ("causal", "full", "block", "bd3") and block >= 1
         if mask == "bd3":
@@ -272,7 +279,7 @@ class Cfg:
     def vec(self):
         v = [self.V, self.D, self.NL, self.H, self.F, self.KVQ, self.B, self.T]
         if self.NG:
-            v += [self.CQ, self.DI, self.D0, self.NG]
+            v += [self.CQ, self.DI, self.D0, self.NG] + ([self.GI] if self.GI else [])
         elif self.D0 != self.D:
             v += [self.CQ, self.DI, self.D0]
         else:
@@ -290,6 +297,8 @@ def mat_names(cfg):
         out.append(("proj", D, cfg.DI))     # the image projector (docs/vlm.md): features (DI) -> residual rows (D)
     if getattr(cfg, "NG", 0):
         out.append(("grp", cfg.NG, D))      # the two-level head's group scorer (tern/intref_head2.py)
+    if getattr(cfg, "GI", 0):
+        out.append(("gin", cfg.NG, D))      # the input-side group rows (embed_in)
     return out
 
 
@@ -307,6 +316,8 @@ def rule_index(cfg, name):
         return 2 + 6 * cfg.NL
     if name == "grp":
         return 3 + 6 * cfg.NL
+    if name == "gin":
+        return 4 + 6 * cfg.NL
     l, kind = name.split(".")
     return 1 + 6 * int(l) + {"ga": 0, "qkv": 1, "o": 2, "gm": 3, "xy": 4, "C": 5}[kind]
 
@@ -352,7 +363,27 @@ def from_float(cfg, flat, seed=0, groups=None):
         from . import intref_head2 as H2
         assert groups is not None, "a two-level head (cfg NG > 0) needs its groups"
         par["grp"], par["grp.e"] = H2.init_grp(par["E"], par["E.e"], groups)
+    if getattr(cfg, "GI", 0):
+        par["gin"], par["gin.e"] = init_gin(cfg, par["E.e"])
     return par
+
+
+def init_gin(cfg, eE):
+    """The input group rows of a model that has none (a new run, or a model without them: function-preserving): P = 0
+    (NG x D) and every row scale e = max(1, sum(e_E) // V), E's mean row scale (the rule's steps then have E's
+    resolution; P = 0 is the real 0 at any e)."""
+    e = max(1, int(np.asarray(eE, I64).sum()) // cfg.V)
+    return np.zeros((cfg.NG, cfg.D), I64), np.full(cfg.NG, e, I64)
+
+
+def with_gin(cfg, par):
+    """cfg and par of a model with input group rows (GI = 1): a model without them gets gin = init_gin (G = 0)."""
+    assert cfg.NG > 0, "gin: a two-level head"
+    c = Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, cfg.B, cfg.T, cfg.CQ, cfg.DI, cfg.D0, cfg.NG, 1)
+    par = dict(par)
+    if "gin" not in par:
+        par["gin"], par["gin.e"] = init_gin(c, par["E.e"])
+    return c, par
 
 
 # ------------------------------------------------------------------ images (docs/vlm.md)
@@ -464,6 +495,18 @@ def rope_tables(tmax, DH, T0, yarn=0):
 
 def embed(E8, e, tok):
     return clampc(rshr(E8[tok] * e[tok][:, None], 16), I32MAX)
+
+
+def embed_in(E8, e, tok, G8=None, eG=None, groups=None):
+    """The embedding input x0 (Q16): embed(E8, e, tok), with input group rows (G8 (NG, D) int8, eG their row scales,
+    groups the token -> group map) x0 = clampc(rshr(E8[t] e[t], 16) + rshr(G8[g] eG[g], 16), 2^31 - 1) with g =
+    groups[t] (each term < 2^20: |W8| <= 127, e < 2^29, so the clamp never acts)."""
+    if G8 is None:
+        return embed(E8, e, tok)
+    tok = np.asarray(tok, I64)
+    g = np.asarray(groups, I64)[tok]
+    x = rshr(E8[tok] * e[tok][:, None], 16) + rshr(G8[g] * eG[g][:, None], 16)
+    return clampc(x, I32MAX)
 
 
 def quant(v):
@@ -1066,7 +1109,9 @@ class Trainer:
         with the same map. elazy=1 (a two-level head training on the gathered logits; the trainer's elazy=1): the lazy
         rule on E, a semantic change: a row of E the step does not touch (neither an input token's nor in a target
         group of a kept row) is not stepped at all (intref_params.update lazy=: no momentum step, no weight decay; its
-        normalizer still folds)."""
+        normalizer still folds). A cfg with GI = 1 (input group rows, needs groups): x0 = embed_in(E, tok) + the
+        table gin's row of each token's group (embed_in), gin trained by srm on the sum of its tokens' embedding
+        gradients (rshr(sum dx0, 4), as E's input part), rule seed index 4 + 6 NL."""
         self.cfg, self.seed, self.steps, self.warmup, self.lr, self.clip = cfg, seed, steps, warmup, lr, clip
         self.rule, self.gain_wd = rule, gain_wd
         # freeze: the LM's parameters stay as they are (no gradients of its matrices, no update of any of its
@@ -1100,6 +1145,9 @@ class Trainer:
             if teacher_flat:
                 assert getattr(cfg, "NG", 0), "teacher_flat: a two-level student"
                 tc, tg = Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, cfg.B, cfg.T, cfg.CQ, cfg.DI, cfg.D0), None
+            elif getattr(cfg, "NG", 0):     # (a two-level teacher with or without input group rows: its own)
+                tc = Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, cfg.B, cfg.T, cfg.CQ, cfg.DI, cfg.D0, cfg.NG,
+                         int("gin" in teacher))
             self.teacher = Trainer(tc, teacher, seed, attn=attn, attn_chunk=attn_chunk, yarn=yarn, yarn_t0=yarn_t0,
                                    qlevels=qlevels, groups=tg)  # (its forward as the student's: the trainer's)
         assert 0 <= teacher_topk <= min(cfg.V, 256), "teacher_topk: K in 0..min(V, 256)"
@@ -1112,6 +1160,8 @@ class Trainer:
         else:
             self.dcfg = cfg.with_mask("full")
         self.groups = None
+        if groups is None:
+            groups = getattr(cfg, "gmap", None)      # (a checkpoint's map: intref_hybrid_decode.load_params)
         if getattr(cfg, "NG", 0):
             from . import intref_head2 as H2
             assert groups is not None, "a two-level head (cfg NG > 0) needs its groups"
@@ -1167,7 +1217,10 @@ class Trainer:
         rows' placeholder token (zero where FA = 0)."""
         cfg = self.cfg
         D, F = cfg.D, cfg.F
-        x = embed(self.W8("E"), self.e("E"), tok)
+        if getattr(cfg, "GI", 0):         # input group rows (embed_in)
+            x = embed_in(self.W8("E"), self.e("E"), tok, self.W8("gin"), self.e("gin"), self.groups)
+        else:
+            x = embed(self.W8("E"), self.e("E"), tok)
         if cfg.DI:
             F8, FA = img if img is not None else (np.zeros((cfg.N, cfg.DI), I64), np.zeros(cfg.N, I64))
             x = lin(F8, FA, self.W8("proj"), self.e("proj"), 16, I32MAX, res=x)
@@ -1280,6 +1333,10 @@ class Trainer:
             dEin = np.zeros((cfg.V, D), I64)
             np.add.at(dEin, tok, dx)
             G["E"] = satc(G["E"] + rshr(dEin, 4))
+            if getattr(cfg, "GI", 0):     # input group rows: the sum of their tokens' positions' dx0, as E's rows
+                dGin = np.zeros((cfg.NG, D), I64)
+                np.add.at(dGin, self.groups[np.asarray(tok, I64)], dx)
+                G["gin"] = satc(rshr(dGin, 4))
         if cfg.DI:      # the projector: dx0 through x0 = embed + lin(F8, FA, proj) (zero where FA = 0)
             F8, FA = f["img"] if f["img"] is not None else (np.zeros((cfg.N, cfg.DI), I64), np.zeros(cfg.N, I64))
             G["proj"] = lin_dw(dx, FA, F8, 24, se, ctr(jh + 1, 1))
