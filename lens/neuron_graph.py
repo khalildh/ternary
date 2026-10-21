@@ -388,7 +388,7 @@ def ablate_hybrid(cfg, par, ids, zero):
     for l in range(cfg.NL):
         hq, ha, _ = RT.inorm(x, tr.g(f"{l}.ga"), c.D0)
         qkv = IH.lin(hq, ha, tr.W8(f"{l}.qkv"), tr.e(f"{l}.qkv"), 20, IH.QKV_MAX)
-        q = IH.rope(qkv[:, :D], c, tr.tableq)
+        q = IH.q_quant(IH.rope(qkv[:, :D], c, tr.tableq), c, tr.qlevels)
         k = IH.kv_quant(IH.rope(qkv[:, D:2 * D], c, tr.table), c)
         v = IH.kv_quant(qkv[:, 2 * D:], c)
         o8, ao = IH.quant(IH.attend(q, k, v, c))
@@ -401,7 +401,8 @@ def ablate_hybrid(cfg, par, ids, zero):
         xy, axy = IH.pair(c8, ac, c)
         x = IH.cube(xy, axy, tr.W8(f"{l}.C"), tr.e(f"{l}.C"), xm, c)
     fq, fa, _ = RT.inorm(x, tr.g("gf"), c.D0)
-    return IH.lin(fq, fa, tr.W8("E"), tr.e("E"), 16, IH.I32MAX) / Q16
+    from . import inspector as I
+    return I.hybrid_head(cfg, fq, fa, tr.W8, tr.e)["logits"] / Q16      # (a two-level head: log p(v))
 
 
 def ablate(backend, ids, zero):
@@ -448,7 +449,8 @@ def neuron_graph(backend, ids, pos=-1, target=None, node_threshold=0.8, edge_thr
 def graph_of(lin, ffns, target=None, node_threshold=0.8, edge_threshold=0.98, max_nodes=200, pieces=None, tokens=None,
              group="none", max_rows=None, max_entries=1 << 25, inputs=True, t_linearize=0.0):
     pos = len(lin.ids) - 1
-    true = np.asarray(lin.trace.logits[pos], np.float64)
+    true = np.asarray(lin.trace.logits[pos], np.float64)      # (a two-level head: log p(v))
+    sc = np.asarray(getattr(lin.trace, "scores", lin.trace.logits)[pos], np.float64)   # the linear scores
     target = int(np.argmax(true)) if target is None else int(target)
     if not 0 <= target < len(true):
         raise IndexError(f"target {target} outside the vocabulary ({len(true)})")
@@ -512,13 +514,13 @@ def graph_of(lin, ffns, target=None, node_threshold=0.8, edge_threshold=0.98, ma
             edges.append(e)
     # per unit in the graph: its activation at every position, the tokens its output promotes / suppresses (its write
     # direction through the frozen final norm and the head, at the graph's position)
-    E0 = lin.E - lin.E.mean(0)
+    Em = lin.E.mean(0)                  # (the centred rows without a second (V, D) copy)
     unit_info = {}
     for (l, u) in units:
         f = ffns[l]
         tt = int(np.argmax(np.abs(f.h[:, u])))
         w = f.out_dirs(np.asarray([tt]), np.asarray([u]))[0] * np.sign(f.h[tt, u] or 1) * lin.sf[pos]
-        lg = E0 @ w
+        lg = lin.E @ w - Em @ w
         top = np.argsort(-lg, kind="stable")[:5]
         bot = np.argsort(lg, kind="stable")[:5]
         unit_info[f"{l}.{u}"] = {"layer": l, "unit": u, "name": unit_name(f, u), "acts": f.h[:, u].tolist(),
@@ -528,7 +530,7 @@ def graph_of(lin, ffns, target=None, node_threshold=0.8, edge_threshold=0.98, ma
         nodes, edges = _group(nodes, edges)
     edges.sort(key=lambda e: -abs(e["weight"]))
     lin_val = float(at.values[0])
-    true_val = float(true[target] - true.mean())
+    true_val = float(sc[target] - sc.mean())
     eff = at.total_effects()
     nrm = lambda a, b: float(np.linalg.norm(a) / max(np.linalg.norm(b), 1e-300))
     stats = {"neurons": int(at.nF), "neuron_rows": len(at.feat_rows), "features": int(at.nF),
@@ -552,7 +554,7 @@ def graph_of(lin, ffns, target=None, node_threshold=0.8, edge_threshold=0.98, ma
     if not inputs:
         notes.append("output-side attribution only: the units are sources, no in-edges")
     return {"pos": pos, "target": {"id": target, "logit": float(true[target]), "prob": float(p[target]),
-                                   "value": true_val},
+                                   "value": true_val, "head": getattr(lin.trace, "head", "flat")},
             "tokens": list(tokens if tokens is not None else lin.ids), "n_layers": L, "kind": lin.kind,
             "source": "neurons", "group": group, "unit_kind": "code" if code else "mlp",
             "nodes": nodes, "edges": edges, "replacement_score": repl, "completeness": compl, "stats": stats,

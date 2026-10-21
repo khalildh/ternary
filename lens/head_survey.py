@@ -105,7 +105,7 @@ class HybridModel:
         for l in range(cfg.NL):
             hq, ha, _ = RT.inorm(x, par[f"{l}.ga"], c.D0)
             qkv = IH.lin(hq, ha, W8[f"{l}.qkv"], par[f"{l}.qkv.e"], 20, IH.QKV_MAX)
-            q = IH.rope(qkv[:, :D], c, tableq)
+            q = IH.q_quant(IH.rope(qkv[:, :D], c, tableq), c, getattr(cfg, "qlevels", 0))
             k = IH.kv_quant(IH.rope(qkv[:, D:2 * D], c, table), c)
             last = l == cfg.NL - 1
             v = None if last else IH.kv_quant(qkv[:, 2 * D:], c)

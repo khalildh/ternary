@@ -200,42 +200,46 @@ def forward_hybrid(cfg, par, ids):
             y = P.clampc(np.asarray(res, I64) + y, IH.I32MAX, res_name, layer, "residual")
         return y
 
-    def rope(x, name, layer):
+    def rope(x, name, layer, table):
         v = x.reshape(T, H, DH)
         hd = DH // 2
-        tb = tr.table[np.arange(T) % T]
+        tb = table[np.arange(T) % T]
         cc, s = tb[:, None, :, 0], tb[:, None, :, 1]
         x1, x2 = v[..., :hd], v[..., hd:]
         o = np.concatenate([R.rshr(x1 * cc - x2 * s, 14), R.rshr(x1 * s + x2 * cc, 14)], axis=-1)
         return P.clampc(o.reshape(T, D), IH.QKV_MAX, name, layer, "rope")
 
-    def kvq(z):
-        """kv_quant(z) and its statistics: rel_err, zero share, per-head scales (real), the levels' histogram."""
+    def kvq(z, L=c.KVQ):
+        """kv_quant(z) (L levels; the queries': q_quant at qlevels L) and its statistics: rel_err, zero share,
+        per-head scales (real), the levels' histogram."""
         zh = z.reshape(T, H, DH)
-        zq = IH.kv_quant(z, c)
+        zq = IH.q_quant(z, c, L)
         qh = zq.reshape(T, H, DH)
-        if c.KVQ == 1:
+        if L == 1:
             s = (2 * np.abs(zh).sum(-1) + DH) // (2 * DH)                      # (T, H)
         else:
             M_ = np.abs(zh).max(-1)
-            s = (2 * M_ + c.KVQ) // (2 * c.KVQ)
+            s = (2 * M_ + L) // (2 * L)
         n = np.where(s[..., None] > 0, qh // np.maximum(s[..., None], 1), 0)  # exact: qh = n s
         zf, qf = z.astype(np.float64), zq.astype(np.float64)
         nz = np.sqrt((zf * zf).sum(-1))
-        hist = np.bincount((n + c.KVQ).reshape(-1), minlength=2 * c.KVQ + 1)
+        hist = np.bincount((n + L).reshape(-1), minlength=2 * L + 1)
         return zq, {"rel_err": _r(np.where(nz > 0, np.sqrt(((qf - zf) ** 2).sum(-1)) / np.maximum(nz, 1e-300), 0)),
                     "zero_frac": _r((zq == 0).mean(-1)), "scale": _r(s / 4096.0), "hist": hist.astype(int).tolist()}
 
     E8, eE = tr.W8("E"), tr.e("E")
+    ql = getattr(cfg, "qlevels", 0)
     x = P.clampc(R.rshr(E8[tok] * eE[tok][:, None], 16), IH.I32MAX, "embed", None, "embed")
     mask = np.tril(np.ones((T, T), dtype=bool))
     for l in range(c.NL):
         hq, ha = norm(x, tr.g(f"{l}.ga"), "ga", l)
         qkv = lin(hq, ha, f"{l}.qkv", 20, IH.QKV_MAX, ("q", "k", "v"), l)
-        q = rope(qkv[:, :D], "q.rope", l)
-        k, ks = kvq(rope(qkv[:, D:2 * D], "k.rope", l))
+        q = rope(qkv[:, :D], "q.rope", l, tr.tableq)
+        if ql:                                    # quantized queries (Trainer.forward: q_quant after RoPE)
+            q, qs = kvq(q, ql)
+        k, ks = kvq(rope(qkv[:, D:2 * D], "k.rope", l, tr.table))
         v, vs = kvq(qkv[:, 2 * D:])
-        P.kv.append({"layer": l, "k": ks, "v": vs})
+        P.kv.append({"layer": l, "k": ks, "v": vs, **({"q": qs} if ql else {})})
         p = IH.probs(q, k, c)[0]                                               # (H, T, T) Q15
         z = ((p == 0) & mask).sum(axis=(0, 2))
         P.softmax.append({"layer": l, "zero": z.astype(int).tolist(), "zero_frac": _r(z / (H * (np.arange(T) + 1)))})
@@ -258,7 +262,11 @@ def forward_hybrid(cfg, par, ids):
     fq, fa = norm(x, tr.g("gf"), "gf", None)
     logits = lin(fq, fa, "E", 16, IH.I32MAX, "logits", None)
     P.sites[-1]["kind"] = "head"
-    P.kv = {"kind": "ternary" if c.KVQ == 1 else "levels", "levels": int(c.KVQ), "layers": P.kv}
+    if getattr(cfg, "NG", 0):                 # the two-level head's group scores (tern/intref_head2.py group_logits)
+        lin(fq, fa, "grp", 16, IH.I32MAX, "group_logits", None)
+        P.sites[-1]["kind"] = "head"
+    P.kv = {"kind": "ternary" if c.KVQ == 1 else "levels", "levels": int(c.KVQ), "layers": P.kv,
+            "qlevels": int(ql)}
     return logits, P
 
 

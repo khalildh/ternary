@@ -17,6 +17,12 @@ scale frozen (here: the actual int8 values, whose rounding is per entry), o_proj
 heads' column blocks, sum_h W_o[:, h] q_h, so head h contributes W_o[:, h] q_h times the position's unit. The heads'
 parts sum to the layer's attention part up to o_proj's output rounding (half a Q16 step per entry: `heads_error`).
 
+A two-level head (the hybrid with cfg.NG groups, tern/intref_head2.py): log p(v) = s_v - log Z_group - log Z_v's group
+with the linear score s_v = gl_g(v) + l_v (the group scorer's row G_g plus E_v, both read from the same final norm):
+the split attributes s_v (`actual`, `value`: the score), its `diff` s_v - mean_u s_u; the normalizers are not
+attributed (they are not linear in the residual). `logit` / `p` / `rank` of the tokens are log p(v) / p(v) of the
+exact two-level distribution; `head` says which head was attributed.
+
 Supported: the integer transformer (tern/intref.py: per head) and the integer hybrid (tern/intref_hybrid.py: its
 attention per head through its o projection, its FFN, the triadic cube, as one block).
 """
@@ -75,7 +81,7 @@ def _heads_hybrid(cfg, par, trace, l, t):
     x = _ints(trace.x[l][:t + 1])
     hq, ha, _ = RT.inorm(x, np.asarray(par[f"{l}.ga"]).reshape(-1), c.D0)
     qkv = IH.lin(hq, ha, W8(f"{l}.qkv"), par[f"{l}.qkv.e"], 20, IH.QKV_MAX)
-    q = IH.rope(qkv[:, :D], c, tableq)
+    q = IH.q_quant(IH.rope(qkv[:, :D], c, tableq), c, getattr(cfg, "qlevels", 0))
     k = IH.kv_quant(IH.rope(qkv[:, D:2 * D], c, table), c)
     v = IH.kv_quant(qkv[:, 2 * D:], c)
     O = IH.attend(q, k, v, c)
@@ -138,6 +144,16 @@ def dla(backend, trace, pos, target=None, pieces=None):
     kf = 127.0 * a / (m * 2.0 ** R.F_A) if m > 0 else 0.0
     w_t = E8[target] * (escale[target] / 2.0 ** 32)                       # the target's head row, real
     w_mean = (escale @ E8.astype(np.float64)) / Vn / 2.0 ** 32               # the mean row
+    two = I.kind_of(backend) == "hybrid" and getattr(_hybrid(backend)[0], "NG", 0)
+    if two:                                 # a two-level head: s_v's row G_g(v) + E_v, the mean over v of both
+        from tern import intref_hybrid as IH
+        cfg, par = _hybrid(backend)
+        G8, eg = np.asarray(IH.w8(par["grp"]), np.int64), np.asarray(par["grp.e"], np.float64)
+        gt = int(np.asarray(cfg.groups)[target])
+        w_g = G8[gt] * (eg[gt] / 2.0 ** 32)
+        w_t = w_t + w_g
+        w_mean = w_mean + (eg @ G8.astype(np.float64)) / len(eg) / 2.0 ** 32   # (balanced groups: mean_v G_g(v))
+    scores = np.asarray(getattr(trace, "scores", trace.logits)[pos], np.float64)
     gk = g.astype(np.float64) * kf
 
     def share(vec):
@@ -157,14 +173,16 @@ def dla(backend, trace, pos, target=None, pieces=None):
     for p in out:
         if p["kind"] == "attn" and p["layer"] in heads_sum:
             p["heads_error"] = p["value"] - heads_sum[p["layer"]]
-    actual = float(logits[target])
-    actual_d = float(logits[target] - logits.mean())
+    actual = float(scores[target])
+    actual_d = float(scores[target] - scores.mean())
     # |int8 - linear| <= 1/2 + (the gain product's rounding) 127 / (2 m) per entry; the head's multiplier and output
     # roundings add |E8 . q| / 2^33 + 2^-17
     q, _ = R.inorm(xf, g)
     per = 0.5 + (63.5 / m if m else 0.0) + 1e-6
     bound = per * float(np.abs(w_t).sum()) * a / 2.0 ** R.F_A + abs(float(E8[target] @ q)) / 2.0 ** 33 \
         + 2.0 ** -17
+    if two:                                 # the group score's own multiplier and output roundings
+        bound += abs(float(G8[gt] @ q)) / 2.0 ** 33 + 2.0 ** -17
 
     def tok(i):
         return {"id": int(i), "piece": pieces([int(i)])[0], "logit": float(logits[i]), "p": float(P[i]),
@@ -176,4 +194,5 @@ def dla(backend, trace, pos, target=None, pieces=None):
     return {"pos": pos, "target": tok(target), "next": tok(nxt) if nxt is not None else None,
             "top": [tok(i) for i in top], "parts": out, "total": total, "actual": actual, "error": actual - total,
             "bound": bound, "diff": {"total": total_d, "actual": actual_d, "error": actual_d - total_d},
-            "mean_logit": float(logits.mean()), "norm_scale": kf * Q16, "n_layers": trace.n_layers}
+            "mean_logit": float(scores.mean()), "norm_scale": kf * Q16, "n_layers": trace.n_layers,
+            "head": "two-level: s_v = group score + token score" if two else "flat: logit"}
