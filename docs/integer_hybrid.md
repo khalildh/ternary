@@ -93,6 +93,55 @@ cp -R runs/mix-d768-l12/{cfg.npy,sched.npy,resume.npy,tokenizer.json,resume_3662
 $B train runs/mix-d768-l12-v2 data=data/mix tokens=450000000      # (+ set_gain=0.ga:0.25 to force it; costs loss)
 ```
 
+### Per-layer learning rates (`lr_layers=`, `lr_E=`, `lr_grp=`, `lr_proj=`, `lr_gains=`)
+
+The lr can be scaled per tensor, for the "inspect during training, adjust rates" loop (`scripts/inspect_ckpt.py`
+reports what each layer does to the probes between two checkpoints and flags suggestions; nothing is applied
+automatically):
+
+- `lr_layers=KEY:F[,KEY:F...]`: KEY a layer `L` (all of its tensors: `L.qkv L.o L.xy L.C L.ga L.gm`) or one tensor
+  (`10.C`, `11.gm`, `gf`); e.g. `lr_layers=10:0.5,11:0.5`;
+- `lr_E=F`: the embedding / tied head E (the srm rule's lr; with `etrit=1` the trit update's eta, gamma and row-scale
+  step, which otherwise follow only the schedule's factor: a smaller `lr=` on a resume does **not** slow trit E, since
+  its peak scales too, while `lr_E=` does);
+- `lr_grp=F`: the two-level head's group scorer; `lr_proj=F`: the image projector;
+- `lr_gains=F`: every RMSNorm gain (`gf` too).
+
+F (a float ≥ 0) becomes q = round(F·2^16). A tensor's multiplier m (Q16) is the product of the factors naming it,
+folded from 2^16 as m = ⌊m·q / 2^16⌋ in the order `lr_layers` (items in order), `lr_E`, `lr_grp`, `lr_proj`,
+`lr_gains`. In the update (CPU and GPU, every rule: srm on the matrices and gains, the trit update of trit E) tensor
+k's lr of a step is ⌊lr_s·m_k / 2^16⌋ (lr_s the scheduled lr) and its weight decay ⌊that / 10⌋; trit E's eta, gamma
+and escale are scaled by that lr / the peak lr. All multipliers 1 (the default, or given as `1`) are today's
+integers bit for bit, so a run resumed by a rebuilt trainer without the options continues exactly as before. The
+spec: `tern/intref_hybrid.py` `lr_mults(cfg, layers=, E=, grp=, proj=, gains=)`, `Trainer(lr_mult=)`; the trainer:
+`HM.LRM` / `HM.lr_of` in `examples/hybrid_int_model.tern`, the options in `examples/hybrid_int_train.tern`
+(`steps` mode takes them too).
+
+A train run keeps them in `RUN/lr_mult.txt` (one `KEY=VALUE` line per option in force). A resume keeps each unless it
+is given again (`lr_layers=` replaces the whole list; `lr_E=1` or `lr_layers=none` clears one); a `branch=` starts
+from its parent run's. A change is printed (`lr_mult: from step S: ...`, and the non-1 multipliers as `lr multipliers
+(Q16, x lr): 10.qkv 32768, ...`) and logged in `RUN/log.txt` as `lr_mult S SPEC` (S: the first step it applies to;
+`none` when cleared). Tests: `tests/test_hybrid_lr_mult.py` (1 = the default; a multiplier changes only the tensors
+it names; spec = interpreter (CPU, simulated GPU) = compiled CPU / Metal with srm, trit E and the group scorer; a
+resume with a new multiplier is deterministic, kept by later resumes).
+
+```sh
+# halve the last two layers' rates from the next resume on (kept by later resumes; lr_layers=none to undo)
+$B train runs/next6 lr_layers=10:0.5,11:0.5 ...the run's other options...
+```
+
+### Checkpoint inspection (`scripts/inspect_ckpt.py`)
+
+`uv run python scripts/inspect_ckpt.py RUN/step_N [--prev RUN/step_M] [--out DIR]` writes `DIR/step_N.md` and
+`.json` (default `RUN/inspect/`): per-source validation loss (the trainer's `eval` on each `valid_<source>.bin` of
+the run's data dir, capped at `--eval-tokens`, 24576 by default, through symlinked data dirs as
+`data/next-pile-vs/`), a rotating set of fact / skill probes (capitals, simple facts, German / Spanish, arithmetic,
+code) scored through the lens's CPU spec path (the target's log-prob and rank, the per-layer direct logit
+attribution of attention and FFN), the residual stream's numerics headroom and clipping, all with the change vs
+`--prev`, and a summary of what improved / regressed with suggestions (e.g. `lr_layers=10:0.5,11:0.5` when the late
+layers' FFN / attention DLA on the fact probes falls) that are only flagged, never applied. Python because the lens
+(the two-level model's spec forward, DLA, numerics) is Python; the evals run the compiled trainer (`build/`).
+
 ### Fine-tuning with a loss mask (SFT)
 
 A data dir may hold **loss masks** next to its tokens: `train.mask.bin` / `valid.mask.bin`, one byte per token of
