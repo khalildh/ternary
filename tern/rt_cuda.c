@@ -156,6 +156,89 @@ static CUresult cu_function(CUmodule m, const char *name, CUfunction *out) {
     return 0;
 }
 
+// ---- GPU batches: device-resident buffers across the launches of one gpu_batch_begin / gpu_batch_end region
+//
+// Outside a batch every launch allocates its buffers, uploads them, runs, waits, downloads them and frees
+// (rt_gpuk_launch below): correct, and the only behaviour before this. Inside a batch a buffer group's device
+// copy is kept here and reused by the later launches of the same region -- nothing is uploaded that is already
+// there, nothing waits, and nothing is downloaded until the batch ends. LANGUAGE.md 19: inside a batch a launch
+// "is queued instead and the batch's next wait runs it", so a program that opens one has already accepted that
+// its tensors are not readable on the host until it closes it (the trainer's step is one batch, as on Metal).
+//
+// Only `gpu kernel` launches batch. rt_batch_on() stays 0 (tern/rt_nogpu.c), so the runtime's own batch-routed
+// builtins -- rt_bq_*, Metal's rt_gpu_batch.m -- are untouched and still report there is no Metal GPU.
+
+typedef struct { char *lo, *hi; CUdeviceptr dev; int dirty; } resident_t;
+
+static pthread_mutex_t res_lock = PTHREAD_MUTEX_INITIALIZER;
+static resident_t *res;
+static int nres, capres, batch_depth;
+static size_t res_bytes, res_cap;  // TERN_GPU_CACHE_MB (default 3072): flush the cache past this much device memory
+
+// Download every dirty buffer and free them all. One CtxSynchronize covers the region's launches.
+static CUresult res_flush(void) {
+    CUresult r = 0;
+    if (nres) r = cu.CtxSynchronize();
+    for (int i = 0; i < nres; i++) {
+        if (!r && res[i].dirty && res[i].hi > res[i].lo)
+            r = cu.MemcpyDtoH(res[i].lo, res[i].dev, (size_t)(res[i].hi - res[i].lo));
+        cu.MemFree(res[i].dev);
+    }
+    nres = 0;
+    res_bytes = 0;
+    return r;
+}
+
+// The entry whose range contains [lo, hi), or -1. A group that only partly overlaps an entry would alias two
+// device copies of the same host bytes, so those entries are flushed first (res_evict) and it allocates fresh.
+static int res_find(const char *lo, const char *hi) {
+    for (int i = 0; i < nres; i++)
+        if (res[i].lo <= lo && hi <= res[i].hi) return i;
+    return -1;
+}
+
+static int res_overlaps(const char *lo, const char *hi) {
+    for (int i = 0; i < nres; i++)
+        if (lo < res[i].hi && res[i].lo < hi) return 1;
+    return 0;
+}
+
+static void res_add(char *lo, char *hi, CUdeviceptr dev) {
+    if (nres == capres) {
+        capres = capres ? 2 * capres : 32;
+        res = realloc(res, (size_t)capres * sizeof *res);
+    }
+    res[nres++] = (resident_t){lo, hi, dev, 0};
+    res_bytes += (size_t)(hi - lo);
+}
+
+int64_t rt_gpu_batch_begin(void) {
+    extern int rt_metal_device_mode(void);  // tern/rt_nogpu.c: validates TERN_DEVICE, as its own begin did
+    rt_metal_device_mode();
+    if (!res_cap) {
+        const char *s = getenv("TERN_GPU_CACHE_MB");
+        long mb = s && *s ? strtol(s, NULL, 10) : 3072;
+        res_cap = (size_t)(mb > 0 ? mb : 3072) << 20;
+    }
+    pthread_mutex_lock(&res_lock);
+    batch_depth++;
+    pthread_mutex_unlock(&res_lock);
+    return 0;
+}
+
+int64_t rt_gpu_batch_end(void) {
+    pthread_mutex_lock(&res_lock);
+    CUresult r = 0;
+    if (batch_depth > 0 && --batch_depth == 0) r = res_flush();
+    pthread_mutex_unlock(&res_lock);
+    if (r) {
+        char msg[256];
+        snprintf(msg, sizeof msg, "gpu batch: the GPU command failed: %s", cu_errstr(r));
+        rt_error(msg);
+    }
+    return 0;
+}
+
 // ---- `gpu kernel`: launch(k, groups, args...) (tern/gpuk.py; PTX from tern/gpuk_ptx.py)
 //
 // src: the PTX module of every gpu kernel / fn of the program; mname: the kernel's entry name; sig as for
@@ -283,19 +366,51 @@ void rt_gpuk_launch(const char *src, const char *mname, const char *sig, const i
             }
     }
     CUdeviceptr dev[64];
+    char *base[64];      // the host address dev[k] holds, which is lo[k] unless a wider resident copy covers it
+    int kept[64];        // this group's device copy is the batch's, so it is not freed or downloaded here
     int nalloc = 0;
+    // In a batch the buffers stay on the device between launches (res_*, above): this is where a step's ~900
+    // launches stop paying an upload and a download of every tensor each. Held for the whole launch, because a
+    // flush part way through would leave earlier parameters of this launch pointing at freed memory.
+    int batched = 0;
+    pthread_mutex_lock(&res_lock);
+    batched = batch_depth > 0;
+    if (!batched) pthread_mutex_unlock(&res_lock);
     for (int k = 0; k < np && !r; k++) {
         params[k] = &vals[k];
+        kept[k] = 0;
         if (ps[k].kind == 'b') {
             if (owner[k] == k) {
                 size_t n = (size_t)(hi[k] - lo[k]);
-                r = cu.MemAlloc(&dev[k], n ? n : 1);
-                if (r) break;
-                nalloc = k + 1;
-                if (n) r = cu.MemcpyHtoD(dev[k], lo[k], n);
+                int hit = -1;
+                if (batched && n) {
+                    hit = res_find(lo[k], hi[k]);
+                    if (hit < 0) {
+                        // a partial overlap would alias; and a cache past its cap is flushed before it grows
+                        if (res_overlaps(lo[k], hi[k]) || res_bytes + n > res_cap) r = res_flush();
+                    }
+                }
+                if (hit >= 0) {
+                    dev[k] = res[hit].dev;
+                    base[k] = res[hit].lo;
+                    res[hit].dirty = 1;
+                    kept[k] = 1;
+                } else if (!r) {
+                    r = cu.MemAlloc(&dev[k], n ? n : 1);
+                    if (r) break;
+                    nalloc = k + 1;
+                    base[k] = lo[k];
+                    if (n) r = cu.MemcpyHtoD(dev[k], lo[k], n);
+                    if (!r && batched && n) {
+                        res_add(lo[k], hi[k], dev[k]);
+                        res[nres - 1].dirty = 1;
+                        kept[k] = 1;
+                    }
+                }
             }
             int o = owner[k];
-            vals[k].ptr = dev[o] + (CUdeviceptr)((const char *)((const gk_tensor_t *)argv[k])->data - lo[o]);
+            kept[k] = kept[o];
+            vals[k].ptr = dev[o] + (CUdeviceptr)((const char *)((const gk_tensor_t *)argv[k])->data - base[o]);
             continue;
         }
         switch (ps[k].code) {
@@ -312,12 +427,13 @@ void rt_gpuk_launch(const char *src, const char *mname, const char *sig, const i
     }
     double t0 = gpu_log ? now_us() : 0;
     if (!r) r = cu.LaunchKernel(fn, (unsigned)g[0], (unsigned)g[1], (unsigned)g[2], tx, ty, tz, 0, NULL, params, NULL);
-    if (!r) r = cu.CtxSynchronize();
+    if (!r && !batched) r = cu.CtxSynchronize();   // in a batch the wait is the batch's, at gpu_batch_end
     double t1 = gpu_log ? now_us() : 0;
-    for (int k = 0; k < np && !r; k++)
+    for (int k = 0; k < np && !r && !batched; k++)
         if (owner[k] == k && hi[k] > lo[k]) r = cu.MemcpyDtoH(lo[k], dev[k], (size_t)(hi[k] - lo[k]));
     for (int k = 0; k < nalloc; k++)
-        if (owner[k] == k) cu.MemFree(dev[k]);
+        if (owner[k] == k && !kept[k]) cu.MemFree(dev[k]);
+    if (batched) pthread_mutex_unlock(&res_lock);
     if (r) {
         snprintf(msg, sizeof msg, "launch %s: the GPU command failed: %s", name, cu_errstr(r));
         rt_error(msg);

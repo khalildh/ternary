@@ -204,11 +204,8 @@ __attribute__((constructor)) static void install_hook(void) { rt_matvec_hook = m
 // ---- tern/rt_gpu_batch.m: a batch never opens, so every batch-aware builtin runs as outside one
 
 int rt_batch_on(void) { return 0; }
-int64_t rt_gpu_batch_begin(void) {
-    device_mode();
-    return 0;
-}
-int64_t rt_gpu_batch_end(void) { return 0; }
+// rt_gpu_batch_begin / rt_gpu_batch_end: tern/rt_cuda.c (a batch keeps `gpu kernel` buffers on the device
+// between launches there; with no CUDA device it still only validates TERN_DEVICE and never opens one)
 int rt_batch_armed(void) { return 0; }
 void rt_batch_keep(const void *p) { (void)p; }
 void rt_batch_out_n(const void *p, int bits, int64_t bytes) { (void)p, (void)bits, (void)bytes; }
