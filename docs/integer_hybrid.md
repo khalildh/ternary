@@ -466,7 +466,8 @@ are the tied E's rows (the flat head's logits, int8 or trit E as before); the gr
   The flat head's cost grows with N·V·D; the two-level head's products no longer do (N·S·D). What still grows with V is
   per-step O(V·D) work independent of N: the rule's update of every E row (srm, momentum and weight decay on all
   rows), E's half and members-order copies, the embedding's gradient scatter and E's gradient conversion. At d512 and
-  3^11 that is most of the ~45 ms above V = 32768; at the d768+ / N = 16k scale of pretraining the body dominates.
+  3^11 that was most of the ~45 ms above V = 32768; [E's per-step cost](#es-per-step-cost-the-batchs-rows) below
+  removes all of it but the rule's update (the same integers).
 - **Vocabularies above 2^15** (tern/intref_hybrid.py Cfg's proofs, `ctx`'s bounds): the flat head's dX GEMM sums
   127² V terms in int32, so V <= 2^17; the two-level head's training products sum over one group (S <= 1024) and its
   losses over S and NG <= 1024 keys, so V = NG·S <= 2^20 (3^11 = 243 × 729 fits). The draws index the (N, V) stream mod
