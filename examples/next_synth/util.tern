@@ -1,0 +1,55 @@
+# Helpers shared by the next pile's synthetic generators (examples/next_synth/main.tern).
+
+let EOT = "<|endoftext|>"
+let BACK = "<|back|>"
+let THINK = "<|think|>"
+let UNTHINK = "<|/think|>"
+
+# floor(a / b) for a >= 0, b > 0 (tern's `/` rounds to nearest)
+fn fdiv(a: int, b: int) -> int {
+    let q = a / b
+    while q * b > a { q = q - 1 }
+    while (q + 1) * b <= a { q = q + 1 }
+    return q
+}
+
+fn fmod(a: int, b: int) -> int { return a - b * fdiv(a, b) }
+
+fn pow10(k: int) -> int {
+    let p = 1
+    for i in 0..k { p = p * 10 }
+    return p
+}
+
+fn ndig(n: int) -> int { return len(str(n)) }
+
+# n >= 0 with leading zeros to width w
+fn pad(n: int, w: int) -> str {
+    let s = str(n)
+    while len(s) < w { s = "0" + s }
+    return s
+}
+
+# digit c (0 = units) of n >= 0
+fn dig(n: int, c: int) -> int {
+    let s = str(n)
+    if c >= len(s) { return 0 }
+    return s[len(s) - 1 - c] - 48
+}
+
+fn pick(l: list[str]) -> str { return l[rand_int(0, len(l) - 1)] }
+
+fn chance(p: float) -> logic { return rand_float() < p }
+
+# a conversation in the chat template (phase0/sft_data.py): the trainer's loss mask is the assistant turn
+fn chat_doc(q: str, reply: str) -> str {
+    return "<|user|>" + q + "<|end|><|assistant|>" + reply + "<|end|>" + EOT
+}
+
+fn max3(a: int, b: int, c: int) -> int { return max(a, max(b, c)) }
+
+# write documents to a file in chunks (out: the documents not yet written)
+fn flush(path: str, out: list[str]) {
+    append_file(path, join(out, ""))
+    while len(out) > 0 { pop(out) }
+}

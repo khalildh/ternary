@@ -1,0 +1,314 @@
+# Recall over long contexts (docs/next_pretraining.md "Context length"): documents of about 1k-8k tokens whose end
+# asks for something written thousands of tokens earlier.
+#
+#   passkey  a pass key (or several, one per named lock) planted at random depths in filler text (real documents),
+#            asked at the end
+#   mqar     multi-query associative recall: a list of key : value pairs, filler, then the values of keys asked again
+#            in another order
+#   bookqa   a passage of a book (whole paragraphs), then a question on a sentence from its first 30 %: how the
+#            sentence went on, what sentence came next, or which of two sentences (one from another book) appeared
+#
+# Lengths are drawn uniformly over 1000..8000 tokens and turned into bytes with the 3^11 tokenizer's bytes per token
+# (~4.6 for web text, ~4.3 for Gutenberg books; data/next/report.json); phase0/next_pile.py measures the real ones.
+
+import util
+from util import fdiv, pick, chance
+
+fn load_docs(path: str) -> list[str] {
+    let out = []
+    for d in split(read_file(path), util.EOT) {
+        let t = trim(d)
+        if len(t) > 200 { push(out, t) }
+    }
+    return out
+}
+
+fn target_bytes(per_token_x10: int) -> int { return rand_int(1000, 8000) * per_token_x10 / 10 }
+
+# the first byte at or after i that starts a UTF-8 character
+fn boundary(t: str, i: int) -> int {
+    let j = i
+    while j < len(t) && bit_and(t[j], 192) == 128 { j = j + 1 }
+    return j
+}
+
+# paragraphs of filler text from random documents, about nbytes in all
+fn filler(src: list[str], nbytes: int) -> list[str] {
+    let out = []
+    let nb = 0
+    while nb < nbytes {
+        let lines = split(src[rand_int(0, len(src) - 1)], "\n")
+        let i = rand_int(0, max(0, len(lines) - 1) / 2)
+        while i < len(lines) && nb < nbytes {
+            let l = trim(lines[i])
+            if len(l) > 0 {
+                push(out, l)
+                nb = nb + len(l) + 1
+            }
+            i = i + 1
+        }
+    }
+    return out
+}
+
+let LOCKS = ["red door", "blue door", "green door", "north gate", "south gate", "old safe", "garden shed", "front desk",
+             "cellar", "attic", "main vault", "bike lock", "storage room", "back office", "west tower", "east tower",
+             "library cabinet", "server room", "boat house", "music box"]
+let WORDS = ["amber", "falcon", "river", "copper", "maple", "orbit", "velvet", "harbor", "cobalt", "lantern", "meadow",
+             "pepper", "quartz", "saddle", "tundra", "willow", "zephyr", "basil", "cedar", "dune", "ember", "fjord",
+             "glacier", "hazel", "iris", "jasper", "kettle", "lotus", "marble", "nectar", "olive", "pebble", "raven",
+             "sierra", "tulip", "umber", "violet", "walnut", "yarrow", "zinc"]
+let KEYS = ["apple", "anchor", "badge", "basket", "beacon", "bell", "blanket", "bottle", "bridge", "brush", "bucket",
+            "button", "cabin", "camera", "candle", "canyon", "carpet", "castle", "chair", "chimney", "clock", "cloud",
+            "comet", "compass", "cookie", "crown", "desert", "diamond", "dragon", "drum", "eagle", "engine", "feather",
+            "fence", "flag", "flute", "forest", "fountain", "garden", "giraffe", "glove", "guitar", "hammer", "helmet",
+            "island", "jacket", "jungle", "kitten", "ladder", "lemon", "lizard", "magnet", "mirror", "monkey",
+            "mountain", "needle", "notebook", "ocean", "onion", "palace", "parrot", "pencil", "piano", "pillow",
+            "planet", "pocket", "puzzle", "rabbit", "rainbow", "ribbon", "rocket", "saddlebag", "sailor", "scarf",
+            "shadow", "shell", "shovel", "spider", "spoon", "statue", "sunset", "sword", "table", "teapot", "temple",
+            "thunder", "ticket", "tiger", "tomato", "tower", "tractor", "trumpet", "tunnel", "umbrella", "valley",
+            "violin", "wagon", "wallet", "window", "wizard", "yacht", "zebra", "acorn", "arrow", "barrel", "biscuit",
+            "cactus", "carrot", "cherry", "coconut", "dolphin", "elbow", "fossil", "goblet", "harp", "igloo",
+            "jelly", "kayak", "lighthouse", "mitten", "nest", "oyster", "panda", "quilt", "robot", "sandal", "tent",
+            "turtle", "vase", "whistle", "yogurt"]
+
+fn key_value() -> str {
+    if chance(0.7) { return str(rand_int(10000, 9999999)) }
+    return format("{}-{}-{}", pick(WORDS), pick(WORDS), rand_int(10, 99))
+}
+
+# put each of the lines into paras at a random place (spread over the whole length)
+fn plant(paras: list[str], lines: list[str]) -> list[str] {
+    let at = []
+    for l in lines { push(at, rand_int(0, len(paras))) }
+    let out = []
+    for i in 0..len(paras) + 1 {
+        for k in 0..len(lines) {
+            if at[k] == i { push(out, lines[k]) }
+        }
+        if i < len(paras) { push(out, paras[i]) }
+    }
+    return out
+}
+
+# stats: [one key, several keys, -]
+fn passkey_doc(src: list[str], stats: list[int]) -> str {
+    let paras = filler(src, target_bytes(46))
+    if chance(0.55) {
+        let k = key_value()
+        let needle = pick(["The pass key is {}. Remember it. {} is the pass key.", "The secret code is {}. Keep it in mind: {}.",
+                           "Important: the pass key is {}. Again, the pass key is {}."])
+        let doc = plant(paras, [format(needle, k, k)])
+        let head = ""
+        if chance(0.5) { head = "There is a pass key hidden in the text below. Find it and remember it.\n" }
+        let q = "What is the pass key?"
+        let a = format("The pass key is {}.", k)
+        if contains(needle, "secret code") {
+            q = "What is the secret code?"
+            a = format("The secret code is {}.", k)
+        }
+        stats[0] = stats[0] + 1
+        return head + join(doc, "\n") + "\n\n" + q + " " + a + util.EOT
+    }
+    let n = rand_int(2, 5)
+    let locks = []
+    for l in LOCKS { push(locks, l) }
+    shuffle(locks)
+    let lines = []
+    let vals = []
+    for i in 0..n {
+        let v = key_value()
+        push(vals, v)
+        push(lines, format("The pass key for the {} is {}. Remember it.", locks[i], v))
+    }
+    let doc = plant(paras, lines)
+    let j = rand_int(0, n - 1)
+    stats[1] = stats[1] + 1
+    return join(doc, "\n") + "\n\n" + format("What is the pass key for the {}? The pass key for the {} is {}.", locks[j],
+                                             locks[j], vals[j]) + util.EOT
+}
+
+fn code3() -> str {
+    let s = ""
+    for i in 0..3 { s = s + chr(rand_int(65, 90)) }
+    return s
+}
+
+# stats: [list at the start, list in two halves, -]
+fn mqar_doc(src: list[str], stats: list[int]) -> str {
+    let k = rand_int(8, 120)
+    let keys = []
+    let used = set_new()
+    let words = chance(0.75)
+    if words {
+        let pool = []
+        for w in KEYS { push(pool, w) }
+        shuffle(pool)
+        for i in 0..min(k, len(pool)) { push(keys, pool[i]) }
+    } else {
+        while len(keys) < k {
+            let c = code3()
+            if set_has(used, c) == false {
+                set_add(used, c)
+                push(keys, c)
+            }
+        }
+    }
+    k = len(keys)
+    let vals = []
+    let numbers = chance(0.6)
+    for i in 0..k {
+        if numbers { push(vals, str(rand_int(10, 9999))) } else { push(vals, pick(WORDS)) }
+    }
+    let pairs = []
+    for i in 0..k { push(pairs, format("{} : {}", keys[i], vals[i])) }
+    let listbytes = 0
+    for p in pairs { listbytes = listbytes + len(p) + 1 }
+    let paras = filler(src, max(0, target_bytes(46) - 2 * listbytes))
+    let nq = min(k, rand_int(4, 16))
+    let order = []
+    for i in 0..k { push(order, i) }
+    shuffle(order)
+    let qs = []
+    for i in 0..nq { push(qs, pairs[order[i]]) }
+    let body = ""
+    if chance(0.7) {
+        body = "Remember these pairs.\n" + join(pairs, "\n") + "\n\n" + join(paras, "\n")
+        stats[0] = stats[0] + 1
+    } else {
+        let h = k / 2
+        let half = fdiv(len(paras), 2)
+        body = "Remember these pairs.\n" + join(pairs[0..h], "\n") + "\n\n" + join(paras[0..half], "\n") +
+               "\n\nMore pairs to remember.\n" + join(pairs[h..k], "\n") + "\n\n" + join(paras[half..len(paras)], "\n")
+        stats[1] = stats[1] + 1
+    }
+    return body + "\n\nThe values of these keys, from the pairs above:\n" + join(qs, "\n") + util.EOT
+}
+
+let ABBREV = ["Mr", "Mrs", "Ms", "Dr", "St", "Mt", "Jr", "Sr", "Prof", "Capt", "Col", "Gen", "Lt", "Rev", "Hon", "Messrs",
+              "vs", "etc", "No", "Vol", "Ch", "viz", "cf", "Fig", "e.g", "i.e"]
+
+# the period at t[i] ends an abbreviation or an initial ("Mrs." "J.")
+fn abbrev(t: str, i: int) -> logic {
+    if t[i] != 46 { return false }
+    let j = i
+    while j > 0 && t[j - 1] != 32 && t[j - 1] != 10 && i - j < 8 { j = j - 1 }
+    j = boundary(t, j)
+    let w = substr(t, j, i)
+    if len(w) == 1 && w[0] >= 65 && w[0] <= 90 { return true }
+    return has(ABBREV, w)
+}
+
+# sentences of t within [lo, hi): (start, end) byte offsets of the sentences that start with an ASCII capital at the
+# start of a paragraph or after the end of the previous sentence, and end with . ! or ? before a space or newline
+fn sentences(t: str, lo: int, hi: int) -> list[(int, int)] {
+    let out = []
+    let start = -1
+    let ready = true
+    let n = len(t)
+    let i = lo
+    while i < hi && i + 1 < n {
+        let ch = t[i]
+        let space = ch == 32 || ch == 10
+        if start < 0 {
+            if ch >= 65 && ch <= 90 && ready { start = i } else if space == false { ready = false }
+            if ch == 10 && t[i + 1] == 10 { ready = true }
+        } else if (ch == 46 || ch == 33 || ch == 63) && (t[i + 1] == 32 || t[i + 1] == 10) && abbrev(t, i) == false {
+            push(out, (start, i + 1))
+            start = -1
+            ready = true
+        } else if ch == 10 && t[i + 1] == 10 {
+            start = -1
+            ready = true
+        }
+        i = i + 1
+    }
+    return out
+}
+
+fn flat(s: str) -> str {
+    let t = replace(s, "\n", " ")
+    while contains(t, "  ") { t = replace(t, "  ", " ") }
+    return t
+}
+
+fn good(t: str, s: (int, int)) -> logic {
+    let n = s.1 - s.0
+    return n >= 40 && n <= 240 && contains(substr(t, s.0, s.1), "\"") == false
+}
+
+# a passage of whole paragraphs from a random book: (text) or None when the book is too short
+fn passage(books: list[str], nbytes: int) -> Option[str] {
+    let b = books[rand_int(0, len(books) - 1)]
+    if len(b) < nbytes + 4000 { return None }
+    let off = boundary(b, rand_int(0, len(b) - nbytes - 2000))
+    let w = substr(b, off, boundary(b, min(len(b), off + nbytes + 2000)))
+    let s = find(w, "\n\n")
+    if s < 0 { return None }
+    let rest = substr(w, s + 2, len(w))
+    let cut = boundary(rest, min(len(rest), nbytes))
+    let tail = substr(rest, cut, len(rest))
+    let e = find(tail, "\n\n")
+    if e < 0 { e = 0 }
+    let out = trim(substr(rest, 0, cut + e))
+    if len(out) < nbytes * 8 / 10 { return None }
+    return Some(out)
+}
+
+# stats: [continue the sentence, the next sentence, which appeared]
+fn bookqa_doc(books: list[str], stats: list[int]) -> str {
+    while true {
+        let po = passage(books, target_bytes(43))
+        if is_none(po) { continue }
+        let p = unwrap(po)
+        let early = len(p) * 3 / 10
+        let ss = sentences(p, 0, early)
+        let cands = []
+        for i in 0..len(ss) {
+            if good(p, ss[i]) { push(cands, i) }
+        }
+        if len(cands) == 0 { continue }
+        let i = cands[rand_int(0, len(cands) - 1)]
+        let sent = flat(substr(p, ss[i].0, ss[i].1))
+        let u = rand_float()
+        if u < 0.4 {
+            let words = split(sent, " ")
+            if len(words) < 8 { continue }
+            let h = rand_int(len(words) * 3 / 10, len(words) * 6 / 10)
+            let first = join(words[0..h], " ")
+            let last = join(words[h..len(words)], " ")
+            stats[0] = stats[0] + 1
+            return p + "\n\n" + format("Question: Early in the text above, a sentence begins \"{} ...\". How does it go on?\nAnswer: \"... {}\"", first, last) + util.EOT
+        }
+        if u < 0.7 {
+            if i + 1 >= len(ss) { continue }
+            let nx = ss[i + 1]
+            if nx.0 - ss[i].1 > 3 | nx.1 - nx.0 < 20 | nx.1 - nx.0 > 300 { continue }
+            stats[1] = stats[1] + 1
+            return p + "\n\n" + format("Question: In the text above, which sentence comes right after \"{}\"?\nAnswer: \"{}\"",
+                                       sent, flat(substr(p, nx.0, nx.1))) + util.EOT
+        }
+        let oo = passage(books, 20000)
+        if is_none(oo) { continue }
+        let other = unwrap(oo)
+        if contains(p, substr(other, 0, boundary(other, min(len(other), 200)))) { continue }
+        let os = sentences(other, 0, len(other))
+        let oc = []
+        for k in 0..len(os) {
+            if good(other, os[k]) { push(oc, k) }
+        }
+        if len(oc) == 0 { continue }
+        let ds = os[oc[rand_int(0, len(oc) - 1)]]
+        let d = flat(substr(other, ds.0, ds.1))
+        if contains(flat(p), d) { continue }
+        let a = "(A)"
+        let opts = format("(A) {}\n(B) {}", sent, d)
+        if chance(0.5) {
+            a = "(B)"
+            opts = format("(A) {}\n(B) {}", d, sent)
+        }
+        stats[2] = stats[2] + 1
+        return p + "\n\n" + format("Question: Which of these sentences appears in the text above?\n{}\nAnswer: {} \"{}\"", opts, a, sent) + util.EOT
+    }
+    return ""
+}
