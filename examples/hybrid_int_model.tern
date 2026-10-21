@@ -281,6 +281,8 @@ let GATHER: list[int] = []
 fn use_gathered() { if len(GATHER) == 0 { push(GATHER, 1) } }
 fn gathered(c: Cfg) -> logic { return c.NG > 0 & len(GATHER) > 0 }
 fn groups() -> tensor[int64, 1] { return GRP[0] }
+# each token's place in the members order (g S + its slot): reshape(members(), [-1])[member_pos()[v]] == v
+fn member_pos() -> tensor[int64, 1] { return GRP[0] * shape(GMEM[0])[1] + GPOS[0] }
 fn members() -> tensor[int64, 2] { return GMEM[0] }
 fn has_groups() -> logic { return len(GRP) > 0 }
 
@@ -671,8 +673,13 @@ fn ctx(c: Cfg, gpu: logic) -> Ctx {
     }
     # the bounds of tern/intref_hybrid.py Cfg (the formats' proofs there; the gpu kernels' per-thread arrays:
     # norm_bwd D <= 1024, rule16 the cube's rows of F^2 <= 8192; the attention's flat B H TC T indices in 32 bits)
-    if D > 1024 | F > 90 | c.T > 8192 | N > 16384 | c.V > 32768 | c.B * c.H * TC * c.T >= 2147483648 {
-        panic(format("hybrid_int: shape outside the proven bounds (D <= 1024, F <= 90, T <= 8192, B T <= 16384, V <= 32768, B H T T < 2^31 (attn=recompute: B H chunk T)): {}",
+    # (V: the flat head's dX GEMM sums 127^2 V terms in int32: V <= 2^17; the two-level head's training products sum
+    # over a group's S <= 1024 tokens, its losses over S and NG <= 1024: V = NG S <= 2^20, e.g. 3^11 = 243 x 729)
+    let vmax = 131072
+    if c.NG > 0 { vmax = 1048576 }
+    if D > 1024 | F > 90 | c.T > 8192 | N > 16384 | c.V > vmax | c.B * c.H * TC * c.T >= 2147483648 {
+        panic(format("hybrid_int: shape outside the proven bounds (D <= 1024, F <= 90, T <= 8192, B T <= 16384, " +
+                     "V <= 2^17 (two-level: 2^20), B H T T < 2^31 (attn=recompute: B H chunk T)): {}",
                      to_ints(cfg_vec(c))))
     }
     # the codes' levels: the cube's row factor a' e < 2^63 (a' <= (2^40 / CQ^2 + 1) sqrt(D), e < 2^29): CQ >= 43 at

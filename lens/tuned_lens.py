@@ -36,6 +36,7 @@ from pathlib import Path
 import numpy as np
 
 from tern import intref as R
+from ternary.corpus import read_tokens
 
 FILE = "tuned_lens.npz"
 POS_TOP = 8
@@ -400,7 +401,7 @@ def corpus_tokens(corpus, split):
         f = d / f"{split}.bin"
         if not f.exists():
             raise SystemExit(f"corpus {corpus!r}: {f} missing (prepare it: see docs/web_data.md)")
-        return np.memmap(f, dtype=np.uint16, mode="r")
+        return read_tokens(f)
 
 
 def main(argv=None):

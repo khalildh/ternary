@@ -19,6 +19,7 @@ import hybrid_int_model as HM
 import hybrid_model as FM
 import int_params as IP
 import trit_update as U
+import tokfile
 
 extern {
     fn mkdir(path: str, mode: int32) -> int32       # libc (an existing directory: -1, ignored)
@@ -595,7 +596,7 @@ fn eval_diff(XD: HM.Ctx, P: HM.Params, path, eval_tokens, seed) -> float {
     let buf = ints_zeros(n)
     let el = ints_zeros(n)
     for b in 0..max(1, fdiv(eval_tokens, n)) {
-        let w = load_u16(path, b * n, n)
+        let w = tokfile.load(path, b * n, n)
         for i in 0..n { buf[i] = w[i] }
         fill_elig(mpath, ipath, [b * n], 1, n, el)
         let r = diff_bound(XD, P, tensor_of(buf), tensor_of(el), seed, 2147483648 + b)
@@ -620,7 +621,7 @@ fn set_freeze(c: HM.Cfg) {
 fn img_of(path) {
     let m = substr(path, 0, len(path) - 4) + ".img.bin"
     if -file_exists(m) { return "" }
-    if file_size(m) != 4 * u16_len(path) { panic(format("{}: {} bytes, {} tokens in {}", m, file_size(m), u16_len(path), path)) }
+    if file_size(m) != 4 * tokfile.count(path) { panic(format("{}: {} bytes, {} tokens in {}", m, file_size(m), tokfile.count(path), path)) }
     return m
 }
 fn dir_of(path) { return substr(path, 0, len(path) - len("/train.bin")) }
@@ -672,7 +673,7 @@ fn feat_dim(dir) { return load_tensor(dir + "/feats.npy", "int64", 1)[1] }
 
 # c with the image feature width di (cfg's 10th entry)
 fn with_di(c: HM.Cfg, di) -> HM.Cfg {
-    return HM.cfg_of(tensor([c.V, c.D, c.NL, c.H, c.F, c.KVQ, c.B, c.T, c.CQ, di, c.D0], "int64"))
+    return HM.cfg_of(tensor([c.V, c.D, c.NL, c.H, c.F, c.KVQ, c.B, c.T, c.CQ, di, c.D0, c.NG], "int64"))
 }
 
 # YaRN's RoPE (rope=yarn yarn=L yarn_base=T0: the decoder's tables for the target length L of a model trained on T0
@@ -775,7 +776,7 @@ if mode == "steps" {
 fn mask_of(path) {
     let m = substr(path, 0, len(path) - 4) + ".mask.bin"
     if -file_exists(m) { return "" }
-    if file_size(m) != u16_len(path) { panic(format("{}: {} bytes, {} tokens in {}", m, file_size(m), u16_len(path), path)) }
+    if file_size(m) != tokfile.count(path) { panic(format("{}: {} bytes, {} tokens in {}", m, file_size(m), tokfile.count(path), path)) }
     return m
 }
 
@@ -784,7 +785,7 @@ fn mask_of(path) {
 fn fill_window(path, mpath, st: list[int], B, T, tok: ints, tgt: ints) -> int {
     let n = 0
     for b in 0..B {
-        let w = load_u16(path, st[b], T + 1)
+        let w = tokfile.load(path, st[b], T + 1)
         for i in 0..T {
             tok[b * T + i] = w[i]
             tgt[b * T + i] = w[i + 1]
@@ -1138,7 +1139,7 @@ fn train(run) {
     let BFA = [zeros("int64", [N]), zeros("int64", [N]), zeros("int64", [N]), zeros("int64", [N])]   # (image rows)
     let EI = ints_zeros(N)                          # mixed=: the training batches' diffusion eligibility (fill_elig)
     let BE = [zeros("int64", [N]) + 1, zeros("int64", [N]) + 1]
-    let n_starts = u16_len(train_path) - c.T - 1
+    let n_starts = tokfile.count(train_path) - c.T - 1
     fn next_start() {
         rng = 48271 * rng
         rng = rng - 2147483647 * fdiv(rng, 2147483647)
@@ -1421,7 +1422,7 @@ if mode == "merge" {
 # layers l0..l1-1 of a checkpoint as a model of its own (cfg NL = l1 - l0, batch B): E, those layers' matrices and
 # gains, the final norm (parameters only)
 fn sub_cfg(c: HM.Cfg, nl, B) -> HM.Cfg {
-    return HM.cfg_of(tensor([c.V, c.D, nl, c.H, c.F, c.KVQ, B, c.T, c.CQ, 0, c.D0], "int64"))
+    return HM.cfg_of(tensor([c.V, c.D, nl, c.H, c.F, c.KVQ, B, c.T, c.CQ, 0, c.D0, c.NG], "int64"))
 }
 fn load_mat(p) -> HM.Mat { return HM.mat_of(load_tensor(p + ".npy", "int16", 2), load_tensor(p + ".e.npy", "int64", 1), 0) }
 fn load_sub(dir, l0, l1) -> HM.Params {
@@ -1432,6 +1433,7 @@ fn load_sub(dir, l0, l1) -> HM.Params {
         for g in ["ga", "gm"] { push(gains, HM.gain_of(load_tensor(format("{}/{}.{}.npy", dir, l, g), "int64", 1), 0)) }
     }
     push(gains, HM.gain_of(load_tensor(dir + "/gf.npy", "int64", 1), 0))
+    if file_exists(dir + "/grp.npy") { push(mats, load_mat(dir + "/grp")) }      # (a two-level head's group scorer)
     return HM.params(mats, gains)
 }
 fn jkv(k, v) { return "\"" + k + "\": " + v }
@@ -1520,8 +1522,8 @@ if mode == "acts" {
     let D = c.D
     let N = B * T
     let path = opt("bin", opt("data", "data") + "/train.bin")
-    if start + nw * T + 1 > u16_len(path) {
-        panic(format("acts: {} has {} tokens; {} windows of {} from {} need more", path, u16_len(path), nw, T, start))
+    if start + nw * T + 1 > tokfile.count(path) {
+        panic(format("acts: {} has {} tokens; {} windows of {} from {} need more", path, tokfile.count(path), nw, T, start))
     }
     let spw = parse_int(opt("shard_windows", str(max(1, fdiv(262144, rw)))))
     let out = opt("out", "")
@@ -1691,6 +1693,7 @@ if mode == "splice" {
     let N = B * T
     let path = opt("bin", opt("data", "data") + "/valid.bin")
     let clean = opt("clean", "0") == "1"
+    setup_groups(c0, dir)                               # (a two-level head: its map)
     let X = HM.ctx(sub_cfg(c0, c0.NL - L - 1, B), GPU)
     let P = load_sub(dir, L + 1, c0.NL)
     let XC = X

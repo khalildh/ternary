@@ -59,8 +59,22 @@ def test_reuse_tokenizer(data_dir):
 
 
 def test_vocab_limit(data_dir):
+    with pytest.raises(SystemExit, match="2\\^20"):
+        W.build(data_dir / "x", batches(DOCS), batches(DOCS), vocab_size=(1 << 20) + 1)
     with pytest.raises(SystemExit, match="uint16"):
-        W.build(data_dir / "x", batches(DOCS), batches(DOCS), vocab_size=70000)
+        W.build(data_dir / "x", batches(DOCS), batches(DOCS), vocab_size=70000, encoder="tern")
+
+
+def test_uint32_corpus(data_dir):
+    """A vocabulary above 65536 gets uint32 token files (meta.json "dtype"), read back as the same ids."""
+    W.build(data_dir / "a", batches(DOCS), batches(DOCS[:10]), vocab_size=300, tokens=500, tokenizer_bytes=4000)
+    W.build(data_dir / "w", batches(DOCS), batches(DOCS[:10]), vocab_size=177147, tokens=500,
+            tokenizer=data_dir / "a" / "tokenizer.json")
+    assert json.loads((data_dir / "w" / "meta.json").read_text())["dtype"] == "uint32"
+    assert C.token_dtype(data_dir / "w") == np.uint32 and C.token_dtype(data_dir / "a") == np.uint16
+    a = np.fromfile(data_dir / "a" / "valid.bin", np.uint16)
+    w = np.fromfile(data_dir / "w" / "valid.bin", np.uint32)
+    assert a.tolist() == w.tolist() and C.TokenStream("valid", "w").tokens.tolist() == a.tolist()
 
 
 def test_missing_corpus(data_dir):
