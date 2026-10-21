@@ -945,7 +945,7 @@ def _hybrid_forward(cfg, par, ids, layer, hook):
     from tern import intref_hybrid as IH
     from tern import intref_train as RT
     T = len(ids)
-    c = IH.Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, 1, T, cfg.CQ, D0=cfg.D0)
+    c = IH.Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, 1, T, cfg.CQ, D0=cfg.D0, NG=getattr(cfg, "NG", 0))
     L, t0 = getattr(cfg, "yarn", (0, 0))
     table, tableq = _rope_tables(T, c.DH, t0, L)
 

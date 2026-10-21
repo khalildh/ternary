@@ -405,8 +405,8 @@ def trace_hybrid(cfg, par, ids):
     from tern import intref_hybrid as IH
     from tern import intref_train as RT
     T = len(ids)
-    c = IH.Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, 1, T, cfg.CQ, D0=cfg.D0)
-    tr = IH.Trainer(c, par, **IH.yarn_kw(cfg))
+    c = IH.Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, 1, T, cfg.CQ, D0=cfg.D0, NG=getattr(cfg, "NG", 0))
+    tr = IH.Trainer(c, par, **IH.ckpt_kw(cfg))
     tok = np.asarray(ids, np.int64)
     f = tr.forward(tok, np.zeros(T, np.int64))
     xs = [Ly["x"] for Ly in f["layers"]] + [f["x"]]
@@ -417,6 +417,10 @@ def trace_hybrid(cfg, par, ids):
         return IH.lin(fq, fa, tr.W8("E"), tr.e("E"), 16, IH.I32MAX) / Q16
 
     kv = "ternary" if cfg.KVQ == 1 else f"{2 * cfg.KVQ + 1}-level"
+    final = f["logits"] / Q16
+    if getattr(cfg, "NG", 0):          # a two-level head: its exact distribution (group by group), as log-probabilities
+        from tern import intref_head2 as H2
+        final = np.log(np.maximum(H2.full_dist(f["gl"], f["logits"], cfg.groups), 1) / 2.0 ** H2.F_P)
     return Trace(ids, [x / Q16 for x in xs], [Ly["xm"] / Q16 for Ly in f["layers"]], attn,
-                 [Ly["c8"] / float(cfg.CQ) for Ly in f["layers"]], [lens(x) for x in xs[1:]], f["logits"] / Q16,
+                 [Ly["c8"] / float(cfg.CQ) for Ly in f["layers"]], [lens(x) for x in xs[1:]], final,
                  "triadic codes x, y (F each)", kv)

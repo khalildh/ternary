@@ -126,7 +126,7 @@ def ffn_hybrid(cfg, par, lin):
     from tern import intref_hybrid as IH
     from tern import intref_train as RT
     T, D, F = len(lin.ids), cfg.D, cfg.F
-    c = IH.Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, 1, T, cfg.CQ, D0=cfg.D0)
+    c = IH.Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, 1, T, cfg.CQ, D0=cfg.D0, NG=getattr(cfg, "NG", 0))
     real = lambda n: IH.w8(par[n]).astype(np.float64) * (par[n + ".e"].astype(np.float64) / 2.0 ** 32)[:, None]
     out = []
     for l in range(cfg.NL):
@@ -382,8 +382,8 @@ def ablate_hybrid(cfg, par, ids, zero):
     from tern import intref_hybrid as IH
     from tern import intref_train as RT
     T, D = len(ids), cfg.D
-    c = IH.Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, 1, T, cfg.CQ, D0=cfg.D0)
-    tr = IH.Trainer(c, par, **IH.yarn_kw(cfg))
+    c = IH.Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, 1, T, cfg.CQ, D0=cfg.D0, NG=getattr(cfg, "NG", 0))
+    tr = IH.Trainer(c, par, **IH.ckpt_kw(cfg))
     x = IH.embed(tr.W8("E"), tr.e("E"), np.asarray(ids, np.int64))
     for l in range(cfg.NL):
         hq, ha, _ = RT.inorm(x, tr.g(f"{l}.ga"), c.D0)

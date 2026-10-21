@@ -95,7 +95,7 @@ class HybridModel:
         from tern import intref_train as RT
         IH, cfg, par, W8 = self.IH, self.cfg, self.par, self.W8
         T, D = len(ids), cfg.D
-        c = IH.Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, 1, T, cfg.CQ, D0=cfg.D0)
+        c = IH.Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, 1, T, cfg.CQ, D0=cfg.D0, NG=getattr(cfg, "NG", 0))
         if T not in self.tables:
             self.tables[T] = IH.ckpt_tables(cfg, T)
         table, tableq = self.tables[T]

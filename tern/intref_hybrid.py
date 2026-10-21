@@ -423,6 +423,17 @@ def ckpt_tables(cfg, T):
     return rope_tables(T, cfg.DH, t0, L)
 
 
+def ckpt_kw(cfg):
+    """Trainer's keywords for a loaded checkpoint's Cfg (intref_hybrid_decode.load_params): its YaRN tables, a
+    two-level head's groups, its quantized queries."""
+    kw = dict(yarn_kw(cfg))
+    if getattr(cfg, "NG", 0):
+        kw["groups"] = cfg.groups
+    if getattr(cfg, "qlevels", 0):
+        kw["qlevels"] = cfg.qlevels
+    return kw
+
+
 def yarn_kw(cfg):
     """Trainer's yarn / yarn_t0 for a checkpoint's Cfg (cfg.yarn, as ckpt_tables)."""
     L, t0 = getattr(cfg, "yarn", (0, 0))

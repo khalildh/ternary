@@ -115,7 +115,7 @@ class HybridRefH(P.HybridRef):
         IH, RT, c0 = self.IH, self.RT, self.cfg
         toks = np.asarray(toks)
         B, T = toks.shape
-        c = IH.Cfg(c0.V, c0.D, c0.NL, c0.H, c0.F, c0.KVQ, B, T, c0.CQ, D0=c0.D0)
+        c = IH.Cfg(c0.V, c0.D, c0.NL, c0.H, c0.F, c0.KVQ, B, T, c0.CQ, D0=c0.D0, NG=getattr(c0, "NG", 0))
         D, N = c.D, B * T
         W, e, gn = self.W, self.e, self.g
         rec = {}

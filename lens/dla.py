@@ -68,7 +68,7 @@ def _heads_int(M, trace, l, t):
 def _heads_hybrid(cfg, par, trace, l, t):
     """The hybrid's layer l at position t: each head's share of its o projection, (H, D) real."""
     from tern import intref_hybrid as IH
-    c = IH.Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, 1, t + 1, cfg.CQ, D0=cfg.D0)
+    c = IH.Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, 1, t + 1, cfg.CQ, D0=cfg.D0, NG=getattr(cfg, "NG", 0))
     D, DH = c.D, c.DH
     table, tableq = IH.ckpt_tables(cfg, c.T)
     W8 = lambda n: IH.w8(par[n])                                            # noqa: E731
