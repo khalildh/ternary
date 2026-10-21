@@ -181,6 +181,47 @@ def test_gemm_kernel_simulated():
     assert run([sys.executable, "-m", "tern", str(GEMM_CHECK)], env) == GEMM_OUT
 
 
+HELPERS_CHECK = ROOT / "tests" / "hybrid_int_helpers_check.tern"
+
+
+def helper_inputs(d):
+    """udiv / divq / isqrt64 inputs: a in 0..2^62 at every magnitude, b at every magnitude, squares and their
+    neighbours, plus inputs outside the preconditions (b <= 0, a >= 2^62, a < 0: a bounded result, not a hang)."""
+    import math
+    rng = np.random.default_rng(1)
+    a = [int(x) for x in rng.integers(0, 1 << 62, 300, dtype=np.int64) >> rng.integers(0, 62, 300)]
+    b = [max(1, int(x)) for x in rng.integers(1, 1 << 62, 300, dtype=np.int64) >> rng.integers(0, 62, 300)]
+    for r in [1, 2, 3, 1 << 20, 3037000499 // 2, 2147483647, 2147483648]:
+        for v in (r * r - 1, r * r, r * r + 1):
+            if 0 <= v < 1 << 62:
+                a.append(v)
+                b.append(r)
+    a += [(1 << 62) - 1, (1 << 62) - 1, 127 << 32, 0, 5]
+    b += [1, 3, 1, 7, 5]
+    n = len(a)
+    a += [7, 7, 1 << 62, (1 << 63) - 1, -(1 << 40)]           # outside: b = 0, b < 0, a >= 2^62, a < 0
+    b += [0, -3, 1, 1, 7]
+    np.save(d / "a.npy", np.array(a, np.int64))
+    np.save(d / "b.npy", np.array(b, np.int64))
+    want = []
+    for x, y in zip(a[:n], b[:n]):
+        want += [x // y, x // y, math.isqrt(x)]
+    return n, want
+
+
+def test_int_helpers_simulated(tmp_path):
+    """The kernels' integer helpers exact in their domain (float estimates corrected to the floor quotient / root) and
+    bounded outside it (udiv / divq 0 for b <= 0)."""
+    n, want = helper_inputs(tmp_path)
+    env = {"TERN_DEVICE": "gpu", "TERN_PATH": str(ROOT / "examples")}
+    assert run([sys.executable, "-m", "tern", str(HELPERS_CHECK), str(tmp_path)], env) == "ok\n"
+    o = np.load(tmp_path / "o.npy")
+    assert list(o[:3 * n]) == want
+    assert list(o[3 * n:3 * n + 6]) == [0, 0, 2, 0, 0, 2]     # (b = 0, b < 0: quotient 0; isqrt64(7) = 2)
+    assert list(o[3 * n + 6:3 * n + 8]) == [1 << 62, 1 << 62] and o[3 * n + 9] == (1 << 63) - 1
+    assert o[3 * n + 12] == -(1 << 40) // 7                  # (a < 0: still the floor quotient)
+
+
 @needs_metal
 def test_gemm_kernel_compiled(tmp_path):
     env = {"TERN_DEVICE": "gpu", "TERN_PATH": str(ROOT / "examples")}

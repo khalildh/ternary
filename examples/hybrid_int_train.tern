@@ -523,6 +523,10 @@ fn mixed_setup(X: HM.Ctx) {
     push(XDS, HM.mask_ctx(X, 3, DBLOCK, fdiv(X.N, 2 * DLEN), 2 * DLEN))
     print(format("mixed: every step t with t % {} == 0 is block diffusion: {} windows of {} tokens doubled, blocks of {}, mask id {}, weight cap {}",
                  MIXED, fdiv(X.N, 2 * DLEN), DLEN, DBLOCK, MASK_ID, DCAP))
+    if XDS[0].rc != X.rc {
+        print(format("mixed: the doubled windows ({} rows) are longer than seq={}: their attention is recomputed (chunks of {} rows)",
+                     2 * DLEN, c.T, XDS[0].TC))
+    }
 }
 
 # A block-diffusion step's inputs (tern/intref_hybrid.py bd3_batch) from B L clean tokens (B windows of L) and their

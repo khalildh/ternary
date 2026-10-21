@@ -1,0 +1,14 @@
+# examples/hybrid_int_kernels.tern's integer helpers (udiv, divq, isqrt64) on the inputs DIR/a.npy, DIR/b.npy (int64)
+# into DIR/o.npy (3 per input): run by tests/test_hybrid_int.py (TERN_PATH=examples), in the interpreter's simulation
+# and compiled, against the exact floor quotients and square roots; also inputs outside the helpers' preconditions,
+# where they must end (a bounded loop) rather than spin.
+import hybrid_int_kernels as K
+
+let dir = args()[0]
+let a = load_tensor(dir + "/a.npy", "int64", 1)
+let b = load_tensor(dir + "/b.npy", "int64", 1)
+let n = len(a)
+let o = zeros("int64", [3 * n])
+launch(K.int_helpers, (n + 63) / 64 + 1, a, b, o, n)
+save_tensor(dir + "/o.npy", o)
+print("ok")

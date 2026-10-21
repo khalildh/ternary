@@ -766,7 +766,9 @@ fn with_gain_wd(X: Ctx, gwd) -> Ctx { return Ctx { gwd: gwd, ..X } }
 # T rows with B T = X's N rows, mask mk (as Ctx.mk) with blocks of blk; mk 3 (bd3, T = 2 L): rows 0..L-1 of a window
 # the clean tokens, L..2L-1 their noisy copies, RoPE at t mod L (the rope tables' rows taken at those positions; L <=
 # X's T). Every per-row buffer, the GPU scratch and the half copies of the matrices are X's (the same N); the CPU path's
-# stored probabilities get tensors of the new shape, the GPU's stored ones use X's (as flat buffers, large enough).
+# stored probabilities get tensors of the new shape, the GPU's stored ones use X's as flat buffers when they are large
+# enough (N H T rows of keys: T <= X's T); for a longer T (2 dlen > seq) the GPU context recomputes its attention by
+# chunks in X's scratch instead (the same integers; before, the kernels wrote past X's buffers and the GPU hung).
 # For the diffusion steps of a mixed run (the AR steps keep X).
 fn mask_ctx(X: Ctx, mk, blk, B, T) -> Ctx {
     let c = X.cfg
@@ -794,8 +796,40 @@ fn mask_ctx(X: Ctx, mk, blk, B, T) -> Ctx {
         for l in 0..c.NL { push(PR, zeros("int32", [B, c.H, T, T])) }
     }
     let TC = T
+    let rc = X.rc
+    let G = X.G
     if X.rc == 1 { TC = min(X.TC, cdiv(T, 32) * 32) }
-    return Ctx { cfg: dc, rope: rope, PR: PR, TC: TC, mk: mk, blk: blk, L: L, ..X }
+    if X.gpu & X.rc == 0 & T > c.T {
+        # X's stored attention (S, DPS, DS and the probabilities PR: B H T T = N H T of X's window) is too small for
+        # windows of T > X's (a bd3 window 2 dlen past the AR window: the GPU wrote past them and hung): this context
+        # recomputes its attention (the same integers) by chunks of TC query rows, N H TC <= X's N H T of scratch (a
+        # multiple of 32 <= 1024; X's T < 32: buffers of its own), with the forward's m and Ss (MS) and the backward's
+        # dK^ limbs (KH, KL) of its own
+        rc = 1
+        TC = max(32, min(1024, min(cdiv(T, 32) * 32, fdiv(c.T, 32) * 32)))
+        let need = B * c.H * TC * T
+        let MS = []
+        for l in 0..c.NL { push(MS, zeros("int64", [2 * B * c.H * T])) }
+        G = GBufs { S: big64(G.S, need), DPS: big32(G.DPS, need), DS: big64(G.DS, need), PCH: zeros("int32", [need]),
+                    MS: MS, KH: zeros("int64", [X.N * 2 * c.D]), KL: zeros("int64", [X.N * 2 * c.D]), ..G }
+    }
+    if X.gpu {
+        let need = B * c.H * TC * T
+        let pr = need
+        if rc == 0 { pr = len(reshape(PR[0], [-1])) }
+        if len(G.S) < need | pr < need | (rc == 1 & len(G.PCH) < need) {
+            panic(format("mask_ctx: the attention scratch ({} elements) is smaller than B H TC T = {}", len(G.S), need))
+        }
+    }
+    return Ctx { cfg: dc, rope: rope, PR: PR, rc: rc, TC: TC, G: G, mk: mk, blk: blk, L: L, ..X }
+}
+fn big64(t: tensor[int64, 1], n) -> tensor[int64, 1] {
+    if len(t) >= n { return t }
+    return zeros("int64", [n])
+}
+fn big32(t: tensor[int32, 1], n) -> tensor[int32, 1] {
+    if len(t) >= n { return t }
+    return zeros("int32", [n])
 }
 
 # the 32-wide key tiles a launch over the queries before `upto` covers: the causal mask's keys stop there, the others'
