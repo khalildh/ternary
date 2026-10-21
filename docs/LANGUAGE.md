@@ -2864,6 +2864,35 @@ type), `break`, `continue`, `return` (in a kernel it ends the thread). Integer `
 | `simd_sum simd_max simd_min simd_or simd_and simd_xor` | over the active lanes of the simdgroup (integers; `simd_or` / `simd_and` also logic), every lane gets the result; 64-bit ones need the whole simdgroup active |
 | `simd_shuffle_xor(v, m)` `simd_shuffle(v, lane)` `simd_broadcast_first(v)` `simd_is_first()` `simd_any(c)` `simd_all(c)` | lane exchange (reading an inactive lane is an error) |
 | `atomic_add atomic_or atomic_and atomic_min atomic_max(a, i, v)` `atomic_store(a, i, v)` `atomic_load(a, i)` | on atomic arrays (`buf[atomic_uint32]`, `shared("atomic_int32", n)`, ...). The read-modify-writes are order-free, so deterministic; concurrent `atomic_store`s must store one value, and `atomic_load` must not race with an atomic update (threadgroup atomics start undefined: `atomic_store`, then `barrier()`) |
+| `gpu_fail(code)` | a broken precondition (`code` a uint32): the launch is an error (below); the thread goes on |
+
+**Broken preconditions: `gpu_fail`.** A gpu fn that computes an exact result only under a precondition (a
+float estimate corrected by a bounded loop, a quotient that must fit 32 bits, `d <= 0` for an exponential)
+must not return some other number when an input breaks it: it calls `gpu_fail(code)`. The launch is then an
+error, `gpu kernel NAME: gpu_fail(CODE) (a broken precondition: no exact result)`, with CODE the largest code
+any thread passed. The interpreter raises it when the launch ends; compiled, the threads set status words
+(bit 31 of word 0, the code in word 3, at buffer index 30 of every kernel that can reach a `gpu_fail`, which so
+takes at most 30 buffers and scalar runs), and the host raises it when it next waits for the GPU: after the
+launch, or in a GPU batch (§19) at the batch's end (or its first earlier wait), at the failing launch's position,
+before the program goes on. On CUDA (docs/cuda.md) the kernel traps, so the launch fails. Nothing else changes:
+a kernel's results on valid inputs are the same bits, and a never-taken `gpu_fail` costs a compare. The integer
+model's kernels (examples/hybrid_int_kernels.tern, tern/gpu/*.tern) report every helper's broken precondition
+this way: no silent fallbacks in exact arithmetic (docs/integer_hybrid.md).
+
+```tern error
+gpu fn half_of(a: int64) -> int64 {              # a >> 1 is a / 2 only for a >= 0
+    if a < 0 { gpu_fail(7) }
+    return bit_shr(a, 1)
+}
+gpu kernel halve(x: buf[int64], n: uint32) group 64 {
+    let i = global_id()
+    if i < n { x[i] = half_of(x[i]) }
+}
+let x = tensor([4, -6, 8], "int64")
+launch(halve, 1, x, 3)
+print("not reached")
+# error: gpu kernel halve: gpu_fail(7) (a broken precondition: no exact result)
+```
 
 **Simdgroup matrices and the exactness rule.** `mat_load(a, off, stride)` loads the 8 × 8 matrix
 with element (i, j) = `a[off + i stride + j]` from a `buf` / `shared` array of float16 or float32

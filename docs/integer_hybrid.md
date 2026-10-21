@@ -808,6 +808,41 @@ Integer sums are associative, so every kernel's result is independent of its sch
 kernels and stops on races, divergent barriers and matrix-unit sums that could leave the exact range (the tests run
 it). The run is reproducible bit for bit and its results do not depend on the device.
 
+### No silent fallbacks
+
+The rule: **a broken precondition is an error, never a number.** The kernels' helpers that are exact only under a
+precondition (a float estimate corrected by a bounded loop, a quotient that must fit 32 bits, `d <= 0` for `iexp`)
+call `gpu_fail(code)` (docs/LANGUAGE.md §32) when an input breaks it, instead of returning a fallback value or
+whatever a capped loop reached. Such an input never comes from correct upstream code (the d768 buffer overrun of
+docs/diffusion.md is the kind of bug it catches), so the run stops: the step's GPU batch ends with `gpu kernel NAME:
+gpu_fail(CODE) (a broken precondition: no exact result)` at the failing launch, before the step's results are read
+and before any checkpoint is written. The interpreter's simulation raises the same error at that launch. On valid
+inputs nothing changes (the same integers, checkpoints and speed: one compare per helper call).
+
+| helper (file) | code | precondition broken (before: the silent result) |
+|---|---|---|
+| `udiv`, `divq` (hybrid_int_kernels) | 1 | a divisor b < 0 (0), or the remainder still outside 0..b-1 after the 16 rounds (a wrong quotient). b = 0 stays 0, as `quot`: `select` evaluates both sides, so `select(m != 0, udiv(x, m), 0)` divides by 0 in the branch it drops |
+| `isqrt64` (hybrid_int_kernels) | 2 | a < 0 (0), or a root that is not floor(sqrt(a)) after the capped corrections (a near 2^63: (x + 1)² wraps; 2^63 - 1 gave 3037000507, not 3037000499) |
+| `div127` (hybrid_int_kernels) | 3 | a < 0 (`abs` of the minimum wraps: a wrong quotient) |
+| `iexp` (hybrid_int_kernels) | 4 | d > 0 (a meaningless shift) |
+| `kdiv` (hybrid_int_kernels) | 5 | a quotient >= 2^32 or d = 0 (2^32 - 1) |
+| `div_small` (hybrid_int_kernels) | 6 | d = 0 or d > 2^32 (a quotient whose digit products wrap) |
+| `iexp` (tern/gpu/iattn.tern) | 11 | d > 0 |
+| `divp` (iattn) | 12 | S <= 0 (the correction loop never ended: a hung GPU) |
+| `iexp32` (tern/gpu/ihead.tern) | 21 | l > m (0) |
+| `iln` (ihead) | 22 | S <= 0 or S >= 2^62 |
+| `divp` (ihead) | 23 | S <= 0 (a hang) |
+| `isqrt64` (tern/gpu/iops.tern) | 31 | a < 0 (0) |
+| `q8` (tern/gpu/imma.tern) | 41 | mm <= 0 (a hang) |
+
+`divr` (softmax) and `levq` (rope_tern_sg's levels) fall back to `udiv` outside their fast path's bounds, which is exact
+(or fails as above), so they need no check of their own. The other helpers are exact on every input or saturate by the
+spec (`clamp`ed formats, counted in the `sat` counters of the log lines): saturation is the spec's arithmetic, not a
+fallback. Unbounded correction loops that are exact whenever they end (`ucol`'s quantizers, `div_small`'s digits,
+`isqrt128`, iops `isqrt64`'s Newton) are left as they are. `tests/test_hybrid_int.py` `test_int_helpers_*` checks
+every helper on valid inputs (simulation and Metal), and each broken precondition above in hybrid_int_kernels, also
+for the trainer's kernel `codes` fed garbage inside a GPU batch (no file saved after it).
+
 ## Checks
 
 `tests/test_hybrid_int.py`:

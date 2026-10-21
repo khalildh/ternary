@@ -371,13 +371,22 @@ typedef struct { char kind, code; const char *name; int nlen; } gk_param_t;
 
 #include "rt_gpu_batch.h"
 int rt_pos_line(const void *pc);  // tern/rt.c
+void rt_batch_gk(const char *sig);  // tern/rt_gpu_batch.m
+
+// gpu_fail (docs/LANGUAGE.md §32): every launch binds status words at buffer index 30 (tern/gpuk.py FAIL_INDEX; a
+// kernel that cannot call gpu_fail does not read it): in a GPU batch the op's status slot (the batch reports it at
+// its sync), else gk_fail_words, read after the wait. Bit 31 of word 0: some thread called gpu_fail; word 3: the
+// largest code. The error is tern/gpuk_sim.py fail_message's.
+#define GK_FAIL_INDEX 30
+static id<MTLBuffer> gk_fail_words;
 
 // A launch inside a GPU batch (gpu_batch_begin .. gpu_batch_end, tern/rt_gpu_batch.m): encoded into the batch's
 // command buffer after a buffer barrier (so it sees every earlier queued kernel's writes), not waited for. Every
 // buffer is bound in place (a heap window or a no-copy view, kept alive until the sync) and recorded as possibly
 // written, so a CPU op that touches it before the batch ends waits for the GPU first.
-static void gk_launch_batched(const char *msl, const char *mname, const char *name, const int64_t *argv,
-                              const gk_param_t *ps, int np, const int64_t *g, unsigned tx, unsigned ty, unsigned tz) {
+static void gk_launch_batched(const char *msl, const char *mname, const char *name, const char *sig,
+                              const int64_t *argv, const gk_param_t *ps, int np, const int64_t *g, unsigned tx,
+                              unsigned ty, unsigned tz) {
     char msg[512];
     if (!gpu_init()) {
         snprintf(msg, sizeof msg, "launch %s: no Metal device (gpu kernels need the GPU)", name);
@@ -386,6 +395,7 @@ static void gk_launch_batched(const char *msl, const char *mname, const char *na
     @autoreleasepool {
         id<MTLComputePipelineState> pipe = gk_pipeline(msl, mname, name);
         rt_batch_op(0, NULL, 0, NULL, 0, NULL, 0, NULL);
+        rt_batch_gk(sig);
         // TERN_GPU_BATCH_PROF=2: the profile per kernel and grid; 3: per kernel, grid and the tern functions
         // calling launch (the source lines of the three innermost tern call sites), e.g. immh[12x64x1]@1093<1247<1296
         static int prof_grid = -1;
@@ -417,6 +427,9 @@ static void gk_launch_batched(const char *msl, const char *mname, const char *na
         }
         id<MTLComputeCommandEncoder> enc = rt_batch_encoder();
         [enc setComputePipelineState:pipe];
+        NSUInteger so = 0;
+        id<MTLBuffer> sb = rt_batch_slot(&so);
+        [enc setBuffer:sb offset:so atIndex:GK_FAIL_INDEX];
         int index = 0;
         unsigned char blob[512];
         for (int k = 0; k < np;) {
@@ -466,6 +479,7 @@ static void gk_launch_batched(const char *msl, const char *mname, const char *na
 void rt_gpuk_launch(const char *msl, const char *mname, const char *sig, const int64_t *argv, int64_t groups,
                     int64_t groups_list) {
     char msg[512], name[128];
+    const char *sig0 = sig;
     snprintf(name, sizeof name, "%.*s", (int)(strchr(sig, ';') - sig), sig);
     sig = strchr(sig, ';') + 1;
     int64_t g[3] = {1, 1, 1};
@@ -525,7 +539,7 @@ void rt_gpuk_launch(const char *msl, const char *mname, const char *sig, const i
     }
     if (g[0] == 0 || g[1] == 0 || g[2] == 0) return;
     if (rt_batch_on()) {  // inside gpu_batch_begin .. gpu_batch_end: queued, not waited for
-        gk_launch_batched(msl, mname, name, argv, ps, np, g, tx, ty, tz);
+        gk_launch_batched(msl, mname, name, sig0, argv, ps, np, g, tx, ty, tz);
         return;
     }
     rt_batch_sync();
@@ -538,6 +552,9 @@ void rt_gpuk_launch(const char *msl, const char *mname, const char *sig, const i
         id<MTLCommandBuffer> cb = [queue commandBuffer];
         id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
         [enc setComputePipelineState:pipe];
+        if (!gk_fail_words) gk_fail_words = [device newBufferWithLength:16 options:MTLResourceStorageModeShared];
+        memset(gk_fail_words.contents, 0, 16);
+        [enc setBuffer:gk_fail_words offset:0 atIndex:GK_FAIL_INDEX];
         wrapped bufs[64];
         int written[64], nb = 0, index = 0;
         unsigned char blob[512];
@@ -588,6 +605,11 @@ void rt_gpuk_launch(const char *msl, const char *mname, const char *sig, const i
             if (bufs[b].copied && written[b]) memcpy(bufs[b].host, bufs[b].buf.contents, bufs[b].bytes);
         for (int k = 0; k < np; k++)
             if (ps[k].kind == 'b' && ((const gk_tensor_t *)argv[k])->buf) ((const gk_tensor_t *)argv[k])->buf[0]++;
+        const uint32_t *fw = gk_fail_words.contents;
+        if (fw[0] & 0x80000000u) {
+            snprintf(msg, sizeof msg, "gpu kernel %s: gpu_fail(%u) (a broken precondition: no exact result)", name, fw[3]);
+            rt_error(msg);
+        }
         if (gpu_log)
             fprintf(stderr, "gpu: kernel %s, %lld x %lld x %lld groups of %u x %u x %u, GPU %.1f us\n", name,
                     (long long)g[0], (long long)g[1], (long long)g[2], tx, ty, tz, (cb.GPUEndTime - cb.GPUStartTime) * 1e6);

@@ -882,7 +882,12 @@ inline uint f_bitlen64(ulong a_a, thread const tern_ids &I) {
     return uint(0);
 }
 
-inline long f_q8(long a_x, long a_mm, uint a_r, thread const tern_ids &I) {
+inline long f_q8(long a_x, long a_mm, uint a_r, device atomic_uint *_ferr, thread const tern_ids &I) {
+    if ((a_mm <= long(0L))) {
+        atomic_fetch_or_explicit(&_ferr[0], 2147483648u, memory_order_relaxed);
+        atomic_fetch_max_explicit(&_ferr[3], uint(41), memory_order_relaxed);
+        return long(0L);
+    }
     long v223_v = w_mul(w_abs(a_x), long(127L));
     long v224_q0 = long((float(v223_v) / float(a_mm)));
     long v225_rem = w_sub(v223_v, w_mul(v224_q0, a_mm));
@@ -1049,6 +1054,7 @@ kernel void qe_quant(device const long *b_E [[buffer(0)]],
         device half *b_QX [[buffer(4)]],
         device half *b_QW [[buffer(5)]],
         constant qe_quant_p0 &P0 [[buffer(6)]],
+        device atomic_uint *_ferr [[buffer(30)]],
         uint3 _gid [[thread_position_in_grid]],
         uint3 _lid [[thread_position_in_threadgroup]],
         uint3 _tgid [[threadgroup_position_in_grid]],
@@ -1084,12 +1090,12 @@ kernel void qe_quant(device const long *b_E [[buffer(0)]],
             uint v262_idx = w_add(w_mul(v252_t, P0.n), v259_i);
             long v263_e = b_E[w_add(w_mul(ulong(v252_t), ulong(P0.n)), ulong(v259_i))];
             const uint t264 = f_lowbias32(w_add(v262_idx, P0.key_dx), I);
-            const long t265 = f_q8(v263_e, v253_mm, t264, I);
+            const long t265 = f_q8(v263_e, v253_mm, t264, _ferr, I);
             v260_qx = half(float(t265));
             if ((P0.dw != uint(0))) {
                 const long t266 = f_rshr_u(w_mul(v263_e, v254_a), v256_k, I);
                 const uint t267 = f_lowbias32(w_add(v262_idx, P0.key_dw), I);
-                const long t268 = f_q8(t266, v255_mw, t267, I);
+                const long t268 = f_q8(t266, v255_mw, t267, _ferr, I);
                 v261_qw = half(float(t268));
             }
         }

@@ -160,7 +160,8 @@ recomputed"), and `mask_ctx` panics if any context's attention scratch is still 
 now: `udiv` / `divq` take float estimates of the remainder's quotient until it is in range (exact for |a| < 2^62, b >
 0, in at most ~6 rounds, capped at 16; 0 for b <= 0), and `isqrt64`'s correction loops are capped at 8. Results are
 unchanged: the floor is unique, and the loops end before their caps inside the preconditions. Outside the
-preconditions a bad value now gives a wrong number instead of a hung GPU. Tests: `tests/test_head2_train.py`
+preconditions a bad value now stops the run with an error (`gpu kernel NAME: gpu_fail(CODE)`, docs/integer_hybrid.md
+"No silent fallbacks") instead of hanging the GPU or giving a wrong number. Tests: `tests/test_head2_train.py`
 `test_mixed_long_windows_*` (2 dlen = 2 seq at seq 8 and 32, with qlevels=4, YaRN, trit E and the two-level head; the
 kernels' simulation failed with the out-of-range write before the fix), `tests/test_hybrid_int.py`
 `test_int_helpers_simulated` (the helpers against exact floors / roots, and inputs outside their domain).

@@ -26,8 +26,10 @@ gpu fn rshr_u(v: int64, s: uint32) -> int64 {
     return v
 }
 
-# exp(d / 2^16) in Q30 for d <= 0 (intref.iexp): z = -d / ln2 (truncated), 0 once z > 40
+# exp(d / 2^16) in Q30 for d <= 0 (intref.iexp): z = -d / ln2 (truncated), 0 once z > 40 (d > 0: gpu_fail(11),
+# docs/LANGUAGE.md §32: a broken precondition is an error, not a fallback)
 gpu fn iexp(d: int64) -> int64 {
+    if d > 0 { gpu_fail(11) }
     if 0 - d >= 1862466 { return 0 }
     let nd = uint32(0 - d)
     let z = floordiv(nd, 45426)
@@ -39,8 +41,13 @@ gpu fn iexp(d: int64) -> int64 {
     return rshr_u(y, z)
 }
 
-# floor(num / S) for 0 <= num, 0 < S: a float estimate corrected to the exact quotient
+# floor(num / S) for 0 <= num, 0 < S: a float estimate corrected to the exact quotient (S <= 0, where the correction
+# would never end: gpu_fail(12))
 gpu fn divp(num: int64, S: int64) -> int64 {
+    if S <= 0 {
+        gpu_fail(12)
+        return 0
+    }
     let q = int64(float32(num) / float32(S))
     let r = num - q * S
     while r < 0 {

@@ -18,7 +18,8 @@ st: buf[atomic_uint32])` takes the same bindings as a hand-written kernel with a
 import struct
 
 from . import parser as P
-from .gpuk import (ATOMIC_OPS, ATOMICS, FLOATS, IDS, INTS, MSL_T, SIMD_RED, Buf, Mat, const_value, literalish)
+from .gpuk import (ATOMIC_OPS, ATOMICS, FAIL_INDEX, FLOATS, IDS, INTS, MSL_T, SIMD_RED, Buf, Mat, const_value,
+                   literalish)
 from .runtime import TernError
 
 PRELUDE = r"""#include <metal_stdlib>
@@ -181,6 +182,8 @@ class Msl:
                     self.scopes[0][p] = (f"P{run}.{ident(p)}", t)
             for k, fields in enumerate(structs):
                 head += [f"struct {kname}_p{k} {{"] + fields + ["};"]
+            if fn.fails:
+                params.append(f"device atomic_uint *_ferr [[buffer({FAIL_INDEX})]]")
             params += ["uint3 _gid [[thread_position_in_grid]]", "uint3 _lid [[thread_position_in_threadgroup]]",
                        "uint3 _tgid [[threadgroup_position_in_grid]]", "uint3 _ng [[threadgroups_per_grid]]",
                        "uint _li [[thread_index_in_threadgroup]]", "uint _lane [[thread_index_in_simdgroup]]",
@@ -202,6 +205,8 @@ class Msl:
                     params.append(f"{sp} {et} *{v}")
                 else:
                     params.append(f"{ctype(t)} {v}")
+            if fn.fails:
+                params.append("device atomic_uint *_ferr")
             params.append("thread const tern_ids &I")
             ret = "void" if fn.ret is None else ctype(fn.ret)
             head.append(f"inline {ret} f_{ident(fn.name)}(" + ", ".join(params) + ") {")
@@ -345,7 +350,7 @@ class Msl:
         ty = self.prog.ty
         if name in self.prog.fns:
             xs = [self.lookup(a.name)[0] if isinstance(ty[id(a)], Buf) else self.expr(a) for a in args]
-            code = f"f_{ident(name)}({', '.join(xs + ['I'])})"
+            code = f"f_{ident(name)}({', '.join(xs + (['_ferr'] if self.prog.fns[name].fails else []) + ['I'])})"
             if t == "unit":
                 self.line(code + ";")
                 return ""
@@ -371,6 +376,11 @@ class Msl:
             return ""
         if name == "simdgroup_barrier":
             self.line("simdgroup_barrier(mem_flags::mem_threadgroup);")
+            return ""
+        if name == "gpu_fail":  # (the status words: bit 31 of word 0 flags it, word 3 the largest code)
+            c = self.expr(args[0])
+            self.line("atomic_fetch_or_explicit(&_ferr[0], 2147483648u, memory_order_relaxed);")
+            self.line(f"atomic_fetch_max_explicit(&_ferr[3], {c}, memory_order_relaxed);")
             return ""
         if name == "atomic_store":
             a = self.lookup(args[0].name)[0]

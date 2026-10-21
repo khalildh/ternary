@@ -1,0 +1,4 @@
+gpu kernel k(x: buf[int64]) group 32 {
+    if x[0] < 0 { gpu_fail(x[0]) }
+}
+print(k)
