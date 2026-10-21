@@ -17,6 +17,21 @@
 let BETA = 128                           # 2^BETA_SHIFT: the running mean's beta = 1 - 2^-7
 let ONE = 65536
 
+# The update rule of `update_m` / `embed16m`: RULE = [0 "srm" (the default), 1 "lion"; b1 (Q16), b2 (Q16)]. "lion"
+# keeps srm's state and formats (the momentum M is int16 Q11 in units of the normalized gradient z) and replaces the
+# step: m' = b2 m + (1 - b2) z (stochastically rounded with the step hash's high 16 bits), the step +-L by the sign of
+# b1 m + (1 - b1) z (m before the update), i.e. lr * sign(...) in Q16 LSBs of P. The decoupled weight decay is the
+# caller's lrwd as always. tern/intref_params.py "lionm".
+let RULE = ints_zeros(3)
+RULE[1] = 58982                                  # b1 = 0.9
+RULE[2] = 64881                                  # b2 = 0.99
+fn set_rule(r, b1, b2) {
+    RULE[0] = r
+    RULE[1] = b1
+    RULE[2] = b2
+}
+fn rule_cfg() -> list[int] { return [RULE[0], RULE[1], RULE[2]] }
+
 type PState = { r2: tensor[int128, 1], c: int, t: int, seeds: list[int] }
 
 fn pstate(groups, seeds: list[int]) -> PState {
@@ -175,11 +190,21 @@ fn update_m(st0: PState, P, G, L: tensor[int64, 2], lrwd, nolag, gmul, M: tensor
     let sh = col(max(s, 1))
     let half = col(shl(s * 0 + 1, max(s, 1) - 1))
     let h = hashes(st, shape(P)[0], shape(P)[1])
-    let mn = clamp(cast(M, "int64") + floordiv(clamp(rshr(clamp(rshr(cast(g, "int64") * col(k) - half, sh), -2147483648,
-                                                                  2147483647), 5), -32767, 32767) - cast(M, "int64") +
-                                               floordiv(h, 65536) - floordiv(h, 524288) * 8, 8), -32767, 32767)
-    assign(M, cast(mn, "int16"))
-    let v = shl(cast(P, "int64"), 16) - floordiv(mn * L, 2048) - rshr(cast(P, "int64") * lrwd - 32768, 16)
+    let z = clamp(rshr(cast(g, "int64") * col(k) - half, sh), -2147483648, 2147483647)
+    let zq = clamp(rshr(z, 5), -32767, 32767)                       # the normalized gradient in Q11
+    let m0 = cast(M, "int64")
+    let v = shl(cast(P, "int64"), 16) - rshr(cast(P, "int64") * lrwd - 32768, 16)
+    if RULE[0] == 1 {                                               # "lion": sign step, m = b2 m + (1 - b2) z
+        let dir = cast(gt(RULE[1] * m0 + (ONE - RULE[1]) * zq, 0), "int64") -
+                  cast(lt(RULE[1] * m0 + (ONE - RULE[1]) * zq, 0), "int64")
+        let mn = clamp(floordiv(RULE[2] * m0 + (ONE - RULE[2]) * zq + floordiv(h, 65536), 65536), -32767, 32767)
+        assign(M, cast(mn, "int16"))
+        v = v - dir * L
+    } else {                                                        # "srm": momentum 7/8, the step floor(m' L / 2^11)
+        let mn = clamp(m0 + floordiv(zq - m0 + floordiv(h, 65536) - floordiv(h, 524288) * 8, 8), -32767, 32767)
+        assign(M, cast(mn, "int16"))
+        v = v - floordiv(mn * L, 2048)
+    }
     if (-first) & (nolag == 0) { st = fold(st, m) }
     return (st, v, h)
 }

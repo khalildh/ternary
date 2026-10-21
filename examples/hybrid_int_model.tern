@@ -358,6 +358,22 @@ let ATT = ints_zeros(5)
 # entries instead of N H T, so mask_ctx's contexts of windows up to TW rows (block diffusion's doubled windows) keep
 # their attention stored instead of recomputing it (the same integers either way); 0: N H T
 let ATTW = [0]
+# the parameter rule of the non-ternary tensors: "srm" (the default) or "lion" (examples/int_params.tern,
+# tern/intref_params.py); b1, b2 in Q16. Give it before ctx() (the GPU path pushes it with the rule states).
+fn set_rule(name, b1, b2) {
+    if name == "srm" {
+        IP.set_rule(0, b1, b2)
+    } else if name == "lion" {
+        IP.set_rule(1, b1, b2)
+    } else {
+        panic(format("rule={}: srm or lion", name))
+    }
+}
+fn rule_name() -> str {
+    if IP.rule_cfg()[0] == 1 { return "lion" }
+    return "srm"
+}
+
 fn set_attn_rows(TW) { ATTW[0] = TW }
 fn set_attn(mode, chunk) {
     if mode != 0 & mode != 1 { panic("hybrid_int_model: set_attn mode 0 (stored) or 1 (recompute)") }
@@ -2720,7 +2736,7 @@ fn rule_bufs(c: Cfg, gpu: logic) -> RuleBufs {
     let RO = []
     if -gpu {
         return RuleBufs { SQ: zeros("int64", [0]), R2: zeros("int64", [0]), KS: zeros("int64", [0]), RI: zeros("int32", [0]),
-                          TB: zeros("int64", [0]), GM: zeros("int64", [1]), RO: RO, R: 0 }
+                          TB: zeros("int64", [0]), GM: zeros("int64", [4]), RO: RO, R: 0 }
     }
     let TB = zeros("int64", [6 * nt])
     let R = 0
@@ -2746,7 +2762,7 @@ fn rule_bufs(c: Cfg, gpu: logic) -> RuleBufs {
         for r in RO[i]..RO[i] + TB[6 * i + 1] { RI[r] = i }
     }
     return RuleBufs { SQ: zeros("int64", [2 * R]), R2: zeros("int64", [2 * R]), KS: zeros("int64", [2 * R]), RI: RI,
-                      TB: TB, GM: zeros("int64", [1]), RO: RO, R: R }
+                      TB: TB, GM: zeros("int64", [4]), RO: RO, R: R }
 }
 
 # the rows' sums of squares into RB.SQ (in the backward's batch)
@@ -2778,6 +2794,10 @@ fn rule_push(X: Ctx, P: Params) {
         assign(v[1], cast(hi, "int64"))
         X.G.RB.TB[6 * i + 4] = st.c                   # (rclip folds it every step, as the host its copy)
     }
+    let rc = IP.rule_cfg()                            # [rule, b1, b2] for rule16 / rule32 (rclip writes GM[0])
+    X.G.RB.GM[1] = rc[0]
+    X.G.RB.GM[2] = rc[1]
+    X.G.RB.GM[3] = rc[2]
 }
 
 # the GPU's r2 back into the states of P (for a checkpoint; after the batch)
