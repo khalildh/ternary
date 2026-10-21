@@ -302,6 +302,24 @@ start (docs/web_data.md "The 3^11 tokenizer").
   Gutenberg 5, Wikipedia es / fr / de / pt / it 1.6 each, Europarl 2, TinyStories 2, tern 1.2; taken after the
   tokenizer's sample where the source has enough text (all but tern). `hybrid_int_train train RUN data=data/next-small
   vocab=177147 head=two groups=data/next/groups.npy ...` trains on it.
+- **The groups** (`data/next/groups.npy`, 243 x 729, option 1 of "Getting the groups" below; `data/next/groups.json`
+  says which version it is): the current model (runs/pile5/step_14783, the 32k tokenizer) over 4.46M positions of
+  data/next-small's text (its first 12M new tokens, tokenized again with the 32k; `hybrid_int_train acts`, the GPU
+  forward, layer 11 = the residual stream the final norm reads, times the norm's gain, normalized per row). A row is
+  the context of the new token starting where its old token ends: 94 % of the new tokens start at an old boundary
+  (the others, mostly digits after the first, are left out: the old model never saw that boundary). Per token the
+  mean context direction; 121k tokens have at least one context, 7233 at least 50. Tokens with n < 50 contexts mix in
+  (weight 1 - n / 50) the direction predicted from their old-tokenizer pieces: the mean of the old E rows of the 32k
+  BPE of the token's bytes, mapped into context space by a ridge regression fitted on the frequent tokens (held-out
+  cosine 0.81, against 0.20 for the raw piece mean). Then balanced spherical k-means (each round every token proposes
+  to its best group with room, a group keeps its best proposers), 10 rounds (mean cosine to the centre 0.946); the 17
+  special tokens fixed in group 0. Groups look like contexts: Python attributes (`.values` `.count` `.update` ...),
+  German nouns, capitalized sentence starts, Spanish / Italian word pieces, frequent English nouns. The largest
+  group holds 17.5 % of the token mass (the most frequent words), the median 0.06 %. Because the GPU was shared
+  (~1.3k rows/s instead of ~2.7k alone), the forward used 4.46M of the 13.5M prepared positions, so 96 % of the
+  tokens lean mostly on their pieces: `phase0/next_groups.py acts --rows N` continues it (ctx.npz resumes), then
+  `cluster` rewrites the map (and groups.json). Memory: the trainer's `acts` holds its whole chunk (~8 GB for 2M
+  positions at d768), hence chunks of 262144.
 
 ### The output head for 3^11 tokens
 
@@ -398,9 +416,8 @@ trits name a path; p(token) = the product of the choices on it), per token at d7
   the masked positions; the `diffusion=1` sampler draws group then token), grow/ (the scorer widens as E),
   `teacher=` distillation into a two-level student (KL over every token through its two-level product, from a flat
   or a two-level teacher; the dense head). Still to do: the flat sample + group-scorer distillation of "Training both
-  ways", a 3^11 BPE (the tern BPE trainer and tokenizer write uint16:
-  65536 tokens at most), the per-step O(V D) work (the rule over all of E, its copies), and real groups
-  (context-vector clusters).
+  ways" and the per-step O(V D) work (the rule over all of E, its copies). The 3^11 BPE and context-vector groups
+  exist now ("What was built" above: data/next/tokenizer.json, data/next/groups.npy).
 - **Nested vocabularies**: building the 3^11 BPE so that its first ~48k merges are a 48k BPE's makes the small
   vocabulary a prefix of the large one (shared ids), which eases moving between the two.
 - **Evidence so far** (docs/byte_level.md, "Factored output heads at large vocabularies": the bytelevel/ token

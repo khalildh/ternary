@@ -323,7 +323,7 @@ def main(argv=None):
                    default=RUNS / "pile5" / "step_14783")
     p.add_argument("--tokens", default="12M", help="text: new tokens of data/next-small/train.bin")
     p.add_argument("--rows", default=None, help="acts: stop after this many old positions (default: all)")
-    p.add_argument("--chunk", type=int, default=1 << 21, help="acts: old positions per run of the binary")
+    p.add_argument("--chunk", type=int, default=1 << 18, help="acts: old positions per run of the binary (its memory grows with it: ~1.8 GB at 2^18, d768)")
     p.add_argument("--skip", type=int, default=64, help="acts: positions skipped at each window's start (short context)")
     p.add_argument("--batch", type=int, default=2, help="acts: windows per GPU batch")
     p.add_argument("--device", default="auto")
