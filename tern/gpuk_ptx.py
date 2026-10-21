@@ -296,7 +296,22 @@ class Ptx:
             return r
         kind, ax = key if isinstance(key, tuple) else (key, 0)
         xyz = "xyz"[ax]
-        if kind in ("tid", "ctaid", "nctaid", "ntid"):
+        if kind == "nctaid":
+            r = self.gdim[ax]                      # the logical extent, not %nctaid (the launch is 1-D)
+        elif kind == "ctaid":
+            lin = sreg("%ctaid.x")                 # gx gy gz blocks on one axis; unpack
+            r = self.reg("b32")
+            if ax == 0:
+                pro.append(f"    rem.u32 {r}, {lin}, {self.gdim[0]};")
+            elif ax == 1:
+                q = self.reg("b32")
+                pro.append(f"    div.u32 {q}, {lin}, {self.gdim[0]};")
+                pro.append(f"    rem.u32 {r}, {q}, {self.gdim[1]};")
+            else:
+                xy = self.reg("b32")
+                pro.append(f"    mul.lo.u32 {xy}, {self.gdim[0]}, {self.gdim[1]};")
+                pro.append(f"    div.u32 {r}, {lin}, {xy};")
+        elif kind in ("tid", "ntid"):
             r = sreg(f"%{kind}.{xyz}")
         elif kind == "gid":
             c, nt, t = self.special(("ctaid", ax)), self.special(("ntid", ax)), self.special(("tid", ax))
@@ -349,6 +364,19 @@ class Ptx:
                 r = self.reg(rclass(t), p)
                 self.pro.append(f"    ld.param.{PARAM_T[t]} {r}, [{pn}];")
                 scope[p] = (r, t)
+        # The logical grid, as three more parameters. CUDA takes 2^31 - 1 blocks on axis 0 but only 65535 on
+        # axes 1 and 2, and a launch like the embedding's w2h ([cdiv(D, 256), V] = [1, 177147, 1] for the 3^11
+        # vocabulary) is far past that on y while leaving x at 1. So the launch is one dimensional -- gx gy gz
+        # blocks on x -- and group_id / grid_groups are derived from these (`special`), which costs a few
+        # integer instructions per thread and lifts the limit to 2^31 - 1 blocks in total.
+        self.gdim = []
+        for i, ax in enumerate("xyz"):
+            pn = f"{kname}_grid_{ax}"
+            params.append(f"    .param .u32 {pn}")
+            r = self.reg("b32", f"grid_{ax}")
+            self.pro.append(f"    ld.param.u32 {r}, [{pn}];")
+            self.gdim.append(r)
+
         self.scopes = [scope]
         mode = "sync" if self.sync_fn[fn.name] else "free"
         self.ctx = Ctx(mode, self.label("end"))

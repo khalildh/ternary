@@ -449,14 +449,14 @@ void rt_gpuk_launch(const char *src, const char *mname, const char *sig, const i
     pthread_mutex_unlock(&cu_lock);
     const char *fail = NULL;
     if (r) fail = cu_errstr(r);
-    // CUDA's grid limits are not one number: x goes to 2^31 - 1, y and z only to 65535. Metal's are far
-    // higher, so a launch that is fine there (the embedding's w2h is [cdiv(n, 256), V], and V is 177147 for
-    // the 3^11 tokenizer) reaches the driver here as a plain "invalid argument". Say which axis and what the
-    // limit is instead -- the fix is a kernel whose rows go on x, or a linearised grid in tern/gpuk_ptx.py.
-    else if (g[0] > 2147483647LL) fail = "too many groups on axis 0 for CUDA (2^31 - 1)";
-    else if (g[1] > 65535 || g[2] > 65535) {
-        snprintf(msg, sizeof msg, "launch %s: %lld x %lld x %lld groups: CUDA allows 65535 on axes 1 and 2 "
-                 "(2^31 - 1 on axis 0)", name, (long long)g[0], (long long)g[1], (long long)g[2]);
+    // The launch is one dimensional: g[0] g[1] g[2] blocks on axis 0, with the kernel deriving group_id and
+    // grid_groups from the three logical extents passed after its own parameters (tern/gpuk_ptx.py). CUDA
+    // takes only 65535 blocks on axes 1 and 2, and the embedding's w2h wants [1, 177147, 1] for the 3^11
+    // vocabulary, so a grid mapped straight onto the axes cannot express it. Flattened, the limit is the
+    // 2^31 - 1 of axis 0 on the product.
+    else if (g[0] * g[1] * g[2] > 2147483647LL) {
+        snprintf(msg, sizeof msg, "launch %s: %lld x %lld x %lld groups is more than CUDA's 2^31 - 1 blocks",
+                 name, (long long)g[0], (long long)g[1], (long long)g[2]);
         rt_error(msg);
     }
     if (fail) {
@@ -464,8 +464,8 @@ void rt_gpuk_launch(const char *src, const char *mname, const char *sig, const i
         rt_error(msg);
     }
     // one value per parameter, as the driver reads it: kernelParams[k] points at parameter k's bytes
-    union { CUdeviceptr ptr; int64_t l; uint64_t L; int32_t i; uint32_t I; float f; } vals[64];
-    void *params[64];
+    union { CUdeviceptr ptr; int64_t l; uint64_t L; int32_t i; uint32_t I; float f; } vals[67];
+    void *params[67];   // 64 of the kernel's own, then the three grid extents
     // Buffers whose host bytes overlap (a tensor passed twice, views of one tensor) share one device allocation
     // over the union of their ranges, as they share memory on the host (and under Metal): owner[k] is the first
     // buffer of k's group, [lo, hi) the group's range (kept in its owner's slot).
@@ -562,8 +562,12 @@ void rt_gpuk_launch(const char *src, const char *mname, const char *sig, const i
             default: vals[k].l = argv[k]; break;  // l, L
         }
     }
+    for (int a = 0; a < 3; a++) {   // the logical extents the kernel unpacks its group_id from
+        vals[np + a].I = (uint32_t)g[a];
+        params[np + a] = &vals[np + a];
+    }
     double t0 = gpu_log ? now_us() : 0;
-    if (!r) r = cu.LaunchKernel(fn, (unsigned)g[0], (unsigned)g[1], (unsigned)g[2], tx, ty, tz, 0, NULL, params, NULL);
+    if (!r) r = cu.LaunchKernel(fn, (unsigned)(g[0] * g[1] * g[2]), 1, 1, tx, ty, tz, 0, NULL, params, NULL);
     if (!r && !batched) r = cu.CtxSynchronize();   // in a batch the wait is the batch's, at gpu_batch_end
     double t1 = gpu_log ? now_us() : 0;
     for (int k = 0; k < np && !r && !batched; k++)   // a buffer the kernel never writes needs no copy back
