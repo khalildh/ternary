@@ -393,6 +393,14 @@ work per token; decoding reads only the chosen experts.
 - Costs: training scatters a batch's tokens across experts (smaller matmuls, gather / scatter kernels: ~512 tokens
   per expert at 4096 x 1 with 8 experts), router balancing and stability to tune, 8x the FFN weights and optimizer
   state in training. A large variable, hence after the next model works, not in its first run.
+- Hierarchical experts (a router picks a group, a second router an expert in it: Shazeer et al. 2017; at the extreme,
+  PEER's million tiny experts by product keys, 2024; DeepSeekMoE's many small experts plus a shared one): split each
+  expert into 3 identical copies behind a 3-way router and the function is unchanged, so experts can grow exactly
+  one ternary level at a time (3, 9, 27, ...), routing by n small 3-way decisions as the two-level head chooses
+  tokens. At this scale the limit is tokens per expert (4096 tokens over 9 experts ~450 each, over 81 ~50: little
+  gradient per expert, many tiny matmuls on a dispatch-bound GPU) and balancing at every level; useful range here
+  ~8-27 experts (one or two levels): upcycle to 3 or 9 after the dense model has grown, split further only when the
+  experts saturate and tokens per expert stay reasonable.
 - Test when it comes up: upcycle a trained checkpoint (pile5 or the next model) to 4 / 8 experts, top-1, check the
   upcycled forward equals the dense one bit for bit, then continue training against the dense model on the same
   tokens: loss, facts / capitals, step time.
