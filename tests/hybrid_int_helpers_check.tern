@@ -1,5 +1,5 @@
 # examples/hybrid_int_kernels.tern's integer helpers (udiv, divq, isqrt64) on the inputs DIR/a.npy, DIR/b.npy (int64)
-# into DIR/o.npy (3 per input): run by tests/test_hybrid_int.py (TERN_PATH=examples), in the interpreter's simulation
+# into DIR/o.npy (3 per input), divr and levq on DIR/a2, b2, c2.npy into DIR/o2.npy (2 per input): run by tests/test_hybrid_int.py (TERN_PATH=examples), in the interpreter's simulation
 # and compiled, against the exact floor quotients and square roots; also inputs outside the helpers' preconditions,
 # where they must end (a bounded loop) rather than spin.
 import hybrid_int_kernels as K
@@ -11,4 +11,11 @@ let n = len(a)
 let o = zeros("int64", [3 * n])
 launch(K.int_helpers, (n + 63) / 64 + 1, a, b, o, n)
 save_tensor(dir + "/o.npy", o)
+# divr (softmax's division) and levq (rope_tern_sg's levels) on DIR/a2.npy, b2.npy, c2.npy into DIR/o2.npy
+let a2 = load_tensor(dir + "/a2.npy", "int64", 1)
+let b2 = load_tensor(dir + "/b2.npy", "int64", 1)
+let c2 = load_tensor(dir + "/c2.npy", "int64", 1)
+let o2 = zeros("int64", [2 * len(a2)])
+launch(K.int_helpers2, (len(a2) + 63) / 64 + 1, a2, b2, c2, o2, len(a2))
+save_tensor(dir + "/o2.npy", o2)
 print("ok")
