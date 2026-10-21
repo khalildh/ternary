@@ -1520,6 +1520,60 @@ fn soft_xent(L: tensor[int32, 2], t: tensor[int64, 1], m: tensor[int64, 2]) -> t
     return lv
 }
 
+# ---------------------------------------------------------------- selective backprop (selbp=)
+#
+# selbp=F (0 < F < 1, a gathered two-level head): the forward, the per-token losses X.LOSS and every evaluation stay
+# over all N positions; only the ceil(F nk) of the nk targeted positions whose loss is highest are trained. Two things
+# happen after the forward (select_bwd):
+#  - the unselected rows' dlogits are zeroed, so the body's backward sees zero gradient rows for them. Its kernels
+#    still run over every row: that is a mask, and it buys quality, not speed.
+#  - the gathered head's step (X.H2S[0]) is rebuilt over the selected rows alone, so the head's dX / dW GEMMs, its
+#    error quantizers (qrow2, ucolg, uquantg) and the rows of E its gradient touches run over the smaller set. That is
+#    a real gather: the kernels do less work, they are not multiplied by zero.
+# The error quantizers draw at n V + v (rand32_at), so a retained row's draws are the ones it would have had with the
+# full backward; the dW scales (ucolg) are over the selected rows, as a smaller batch's would be.
+# X.LOG is zeroed on the CPU path only: the GPU's head backward reads it at the gathered rows alone, and X.LOG is
+# N x S (a megabyte or three), which this backend would copy over the bus every step for nothing.
+let SELQ = ints_zeros(1)                          # the fraction, Q16 (0: off)
+let SELB = ints_zeros(1)                          # 1 while select_bwd rebuilds the step (h2_step keeps SELT then)
+let SELT: list[tensor[int64, 1]] = []             # the forward's targets, for the rebuild
+let SELN = ints_zeros(2)                          # [selected, targeted] of the last backward
+fn set_selbp(q) { SELQ[0] = q }
+fn selbp() -> logic { return SELQ[0] > 0 }
+fn selbp_counts() -> list[int] { return [SELN[0], SELN[1]] }
+
+fn select_bwd(X: Ctx) {
+    # The forward's kernels are queued: a tensor read of X.LOSS does not wait for them (only a tensor write to a
+    # buffer a queued kernel reads does), and without this the selection would be made on the previous step's losses
+    # -- the step's own losses are what it must select on. One wait per step, the step's only one.
+    if X.gpu {
+        gpu_batch_end()
+        gpu_batch_begin()
+    }
+    let c = X.cfg
+    let N = X.N
+    let st = X.H2S[0]
+    let nk = tsum(st.keep)
+    let m = fdiv(nk * SELQ[0] + 65535, 65536)
+    SELN[0] = m
+    SELN[1] = nk
+    if m >= nk { return () }
+    # the m highest losses among the targeted rows, ties by the lower row (the keys are distinct: loss N + N - 1 - row)
+    let key = where(st.keep, X.LOSS, -1) * N + (N - 1 - range_t(N))
+    let ord = reshape(topk(reshape(key, [1, N]), N), [-1])
+    let sel = scatter_add(zeros("int64", [N]), contiguous(ord[0..m]), zeros("int64", [m]) + 1)
+    assign(X.GL, where(col(sel), X.GL, 0))
+    if -X.gpu { assign(X.LOG, where(col(sel), X.LOG, 0)) }
+    SELB[0] = 1
+    let st2 = h2_step(X, where(sel, SELT[0], -1))
+    SELB[0] = 0
+    X.H2S[0] = st2
+    if X.gpu & st2.nt[0] > 0 {                    # the final norm's rows again in the new order (gpu_head2's hgather)
+        let ld = p64(c.D)
+        launch(K.hgather, [cdiv(ld, 256), st2.nt[0]], X.G.FH, X.H2B[0].FHs, st2.T32[0], ld)
+    }
+}
+
 # ---------------------------------------------------------------- the gathered two-level head (training)
 #
 # tern/intref_head2.py gathered_logits, loss2g, head_dx, head_dw: per row only the target group's S token scores and the
@@ -1528,6 +1582,9 @@ fn soft_xent(L: tensor[int32, 2], t: tensor[int64, 1], m: tensor[int64, 2]) -> t
 
 # the step's target rows and (GPU) its tables (H2Step) from the targets tgt
 fn h2_step(X: Ctx, tgt: tensor[int64, 1]) -> H2Step {
+    if SELB[0] == 0 {                                 # (select_bwd's rebuild must not replace the forward's targets)
+        if len(SELT) == 0 { push(SELT, tgt) } else { SELT[0] = tgt }
+    }
     let c = X.cfg
     let N = X.N
     let S = fdiv(c.V, c.NG)
@@ -1993,6 +2050,7 @@ fn bwd_bufs(X: Ctx) -> Bwd {
 
 # The rule's gradients (after forward): every Mat.G (Q20) and Gain.G (Q24); t = this step (PRNG counters)
 fn backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int64, 1], t, seed) {
+    if selbp() & gathered(X.cfg) & len(X.H2S) > 0 { select_bwd(X) }
     if elazy() & -X.gpu { set_erows(X, tok) }
     if X.gpu { gpu_backward(X, P, Bw, tok, t, seed) } else { cpu_backward(X, P, Bw, tok, t, seed) }
 }

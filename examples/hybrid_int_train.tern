@@ -125,6 +125,17 @@ let TCACHE = opt("teacher_cache", "")
 # reads all the logits (the dense head, HM.kl2)
 if TEACHER == "" & TCACHE == "" { HM.use_gathered() }
 
+# selbp=F (0 < F <= 1, default 1 = off; a gathered two-level head): selective backprop (examples/hybrid_int_model.tern
+# "selective backprop"). The forward, the reported train loss and every evaluation stay over all positions; only the F
+# of the step's targeted positions with the highest loss are backpropagated, with the gathered head's backward rebuilt
+# over them (a real gather) and the body's masked.
+let SELBP = parse_float(opt("selbp", "1"))
+if SELBP < 1.0 {
+    if SELBP <= 0.0 { panic(format("selbp={}: 0 < F <= 1", SELBP)) }
+    HM.set_selbp(int(floor(SELBP * 65536.0 + 0.5)))
+    print(format("selbp: backward on the top {} of each step's targeted positions (forward and eval over all)", SELBP))
+}
+
 # the cache's files of step t
 fn tc_path(t) { return TCACHE + "/step_" + pad5(t) }
 
