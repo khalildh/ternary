@@ -253,3 +253,185 @@ def test_compiled_mixed(tmp_path, exe, device):
               [f"{k}={v}" for k, v in m.items()], {"TERN_DEVICE": device})
     assert lines_of(out) == lines
     check_state(state, d / "tern")
+
+
+# ---------------------------------------------------------------- grow carries the windows
+
+def test_grow_keeps_windows(tmp_path):
+    """grow on a run with window.npy: the grown model (more layers, new heads at a larger d_model) computes the
+    source's logits with its windows (the spec's forward reads RUN/window.npy), the layout carried as documented
+    (source layers theirs, new layers their source layer's or --new-window's, new heads the layer's largest)."""
+    from grow import core as G
+    import test_grow as TG
+    src = TG.trained(tmp_path / "s", [70, 32, 2, 2, 6, 4, 2, 20], steps=2, seed=4)
+    win = IH.window_layout(2, 2, heads=[[3, 0], [0, 0]], sinks=1)
+    np.save(src.parent / "window.npy", win)
+    tok = np.random.default_rng(6).integers(0, 70, (2, 20))
+    ref = G.logits(src, tok)
+    (src.parent / "window.npy").rename(src.parent / "w.npy")
+    assert not np.array_equal(ref, G.logits(src, tok))           # (the windows matter)
+    (src.parent / "w.npy").rename(src.parent / "window.npy")
+    out = tmp_path / "g" / "step_00002"
+    G.grow(str(src), str(out), plan="0,n,1,n0", dmodel=48)
+    w2 = np.load(out.parent / "window.npy")
+    assert w2.tolist() == [1, 3, 0, 3, 3, 0, 3, 0, 0, 0, 3, 0, 3]
+    assert np.array_equal(G.logits(out, tok), ref)
+    out2 = tmp_path / "g2" / "step_00002"
+    G.grow(str(src), str(out2), layers=4, where="append", new_window="5")
+    assert np.load(out2.parent / "window.npy").tolist() == [1, 3, 0, 0, 0, 5, 5, 5, 5]
+    assert np.array_equal(G.logits(out2, tok), ref)
+    cfg, par = HD.load_params(str(out2))
+    dec = HD.Decoder(cfg, par, window=HD.window_of(str(out2)))
+    assert np.array_equal(np.stack([dec.step([t])[0] for t in tok[0]]), ref[:20])
+
+
+# ---------------------------------------------------------------- a run: train, resume, eval, decode
+
+@needs_metal
+def test_run_keeps_window_resume_eval_decode(tmp_path, exe):
+    """train window=8 global=1 sinks=2 keeps window.npy; stopped and resumed (without the options: read back) it writes
+    the same checkpoints as one not stopped; eval reproduces the logged val loss from window.npy (window=0 differs);
+    the decoders (compiled, CPU and Metal; the chat's reference backend) read window.npy and equal the spec's decoder
+    and its training forward; a fine-tune from= keeps it, window=0 drops it; window_heads= and local= layouts."""
+    data = tmp_path / "data"
+    data.mkdir()
+    rng = np.random.default_rng(36)
+    rng.integers(0, 70, 30000).astype(np.uint16).tofile(data / "train.bin")
+    rng.integers(0, 70, 5000).astype(np.uint16).tofile(data / "valid.bin")
+    shape = ["vocab=70", "dim=32", "layers=2", "heads=2", "ffn_dk=6", "batch=2", "seq=32"]
+    common = ["eval_tokens=256", f"data={data}", "tokens=640", "ckpt_every=4"]
+    env = {"TERN_DEVICE": "gpu"}
+    a, b = tmp_path / "a", tmp_path / "b"
+    out = run(cap(exe) + ["train", str(a), "window=8", "global=1", "sinks=2"] + shape + common, env)
+    assert "attention: 2 of 4 heads local (windows [8]), sinks 2" in out
+    assert np.load(a / "window.npy").tolist() == [2, 8, 8, 0, 0]
+    run(cap(exe) + ["train", str(b), "window=8", "global=1", "sinks=2", "stop=4"] + shape + common, env)
+    out = run(cap(exe) + ["train", str(b)] + shape + common, env)
+    assert "resumed" in out and "2 of 4 heads local" in out
+    for f in sorted((a / "step_00010").iterdir()):
+        assert f.read_bytes() == (b / "step_00010" / f.name).read_bytes(), f.name
+    val = [ln.split() for ln in (a / "log.txt").read_text().splitlines() if ln.startswith("val 10 ")][0][3]
+    out = run(cap(exe) + ["eval", str(a / "step_00010")] + common, env)
+    assert float(out.split()[-1]) == float(val)
+    out = run(cap(exe) + ["eval", str(a / "step_00010"), "window=0"] + common, env)
+    assert float(out.split()[-1]) != float(val)
+    # the spec's eval of the checkpoint with its windows
+    ck = a / "step_00010"
+    cfg, par = HD.load_params(str(ck))
+    win = HD.window_of(str(ck))
+    tr = IH.Trainer(cfg, par, window=win)
+    tot, n = tr.evaluate(np.fromfile(data / "valid.bin", np.uint16).astype(np.int64), 256)
+    assert abs(tot / 65536 / n - float(val)) < 1e-4
+    # the decoders: window.npy read, == the spec's decoder and the training forward
+    gen = tmp_path / "gen"
+    build(GEN.read_text(), gen, GEN)
+    toks = np.fromfile(data / "valid.bin", np.uint16)[:32].astype(np.int64)
+    dec = HD.Decoder(cfg, par, tmax=32, window=win)
+    want = np.stack([dec.step(np.array([t]))[0] for t in toks])
+    c1 = IH.Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, 1, 32, cfg.CQ)
+    assert np.array_equal(IH.Trainer(c1, par, window=win).forward(toks, toks)["logits"], want)
+    for dev in ("gpu", "cpu"):
+        pre = tmp_path / f"dec_{dev}"
+        out = run(cap(gen) + [str(ck), "ids=" + ",".join(map(str, toks)), f"check={pre}"], {"TERN_DEVICE": dev})
+        assert "(agree: true)" in out
+        assert np.array_equal(np.load(f"{pre}_dec.npy"), want), dev
+    from chat.engine import HybridRefBackend
+    assert np.array_equal(HybridRefBackend(ck).window, win)
+    # fine-tunes from the checkpoint: window.npy kept by default, dropped by window=0; other layouts
+    ft = [f"from={ck}", "tokens=128", "ckpt_every=2", "eval_tokens=128", f"data={data}"]
+    run(cap(exe) + ["train", str(tmp_path / "f1")] + ft, env)
+    assert np.load(tmp_path / "f1" / "window.npy").tolist() == [2, 8, 8, 0, 0]
+    run(cap(exe) + ["train", str(tmp_path / "f0"), "window=0"] + ft, env)
+    assert not (tmp_path / "f0" / "window.npy").exists()
+    run(cap(exe) + ["train", str(tmp_path / "f2"), "window=6", "local=0.1,1", "sinks=0"] + ft, env)
+    assert np.load(tmp_path / "f2" / "window.npy").tolist() == [0, 0, 6, 6, 6]
+    np.save(tmp_path / "wh.npy", np.array([5, 0, 0, 7], np.int64))
+    run(cap(exe) + ["train", str(tmp_path / "f3"), f"window_heads={tmp_path / 'wh.npy'}"] + ft, env)
+    assert np.load(tmp_path / "f3" / "window.npy").tolist() == [2, 5, 0, 0, 7]        # (the kept sinks)
+
+
+# ---------------------------------------------------------------- the decoders (compiled) on longer contexts
+
+LONG = [(i * 37 + 11) % 70 for i in range(1100)]
+
+
+def ckpt_with_window(tmp_path, heads, sinks, cfgv=(70, 32, 2, 2, 6, 4, 1, 16)):
+    from test_hybrid_decode import make_ckpt
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    ck = make_ckpt(run_dir, list(cfgv))
+    win = IH.window_layout(cfgv[2], cfgv[3], heads=heads, sinks=sinks)
+    np.save(run_dir / "window.npy", win)
+    return ck, win
+
+
+@pytest.fixture(scope="module")
+def gen_exe(tmp_path_factory):
+    if not on_metal:
+        pytest.skip("needs clang and Metal on Apple Silicon")
+    p = tmp_path_factory.mktemp("bin") / "hybrid_int_gen"
+    build(GEN.read_text(), p, GEN)
+    return p
+
+
+DEC = [("cpu", 300, []), ("gpu", 300, []), ("gpu", 300, ["split=4"]), ("gpu", 300, ["rows=33"]),
+       ("gpu", 300, ["qlevels=4"]), ("gpu", 1100, ["tmax=1100"]), ("gpu", 1100, ["tmax=1100", "rows=33"])]
+
+
+@needs_metal
+@pytest.mark.parametrize("dev,n,extra", DEC, ids=["cpu", "mv", "split", "gpu-step", "q4-pf", "past1024", "past1024-r33"])
+def test_decoder_matches_reference(tmp_path, gen_exe, dev, n, extra):
+    """The compiled decoder with windows of 40 / 70 / 33 keys and 3 sinks (one head global) == the reference decoder
+    step by step: the CPU's tensor code, dn_attn, attn_split (chunks below the window add 0), the GPU step's dec_attn,
+    quantized queries (the pf_* kernels every step), past 1024 positions."""
+    ck, win = ckpt_with_window(tmp_path, [[40, 0], [70, 33]], 3)
+    toks = LONG[:n]
+    ql = int(([e.split("=")[1] for e in extra if e.startswith("qlevels=")] or ["0"])[0])
+    cfg, par = HD.load_params(str(ck))
+    dec = HD.Decoder(cfg, par, tmax=max(n, 16), window=win, qlevels=ql)
+    want = np.stack([dec.step([t])[0] for t in toks])
+    pre = tmp_path / "dec"
+    run(cap(gen_exe) + [str(ck), "ids=" + ",".join(map(str, toks)), f"check={pre}", f"tmax={max(n, 16)}"] + extra,
+        {"TERN_DEVICE": dev})
+    assert np.array_equal(np.load(f"{pre}_dec.npy"), want)
+
+
+PREFILL = [["prefill=128"], ["prefill=128", "attn=stored"], ["prefill=128", "attn=stored", "qk=mma"],
+           ["prefill=128", "attn=stored", "qk=alu"], ["prefill=64", "rows=3"]]
+
+
+@needs_metal
+@pytest.mark.parametrize("extra", PREFILL, ids=["rc", "stored", "mma", "alu", "rows3"])
+def test_prefill_matches_reference(tmp_path, gen_exe, extra):
+    """The batched prefill (pf_* kernels: recomputed or stored scores, the matrix-unit and ALU score kernels; tiles
+    below the windows skipped) with windows: the last position's logits == the reference decoder's."""
+    ck, win = ckpt_with_window(tmp_path, [[40, 0], [70, 33]], 3)
+    toks = LONG[:300]
+    cfg, par = HD.load_params(str(ck))
+    dec = HD.Decoder(cfg, par, tmax=300, window=win)
+    for t in toks:
+        want = dec.step([t])
+    pre = tmp_path / "dump"
+    run(cap(gen_exe) + [str(ck), "ids=" + ",".join(map(str, toks)), f"dump={pre}", "tmax=300"] + extra,
+        {"TERN_DEVICE": "gpu"})
+    got = np.load(f"{pre}_last.npy")
+    for r in range(len(got)):
+        assert np.array_equal(got[r], want[0]), r
+
+
+@needs_metal
+@pytest.mark.parametrize("dev", ["cpu", "gpu"])
+def test_diffusion_decoder_with_windows(tmp_path, gen_exe, dev):
+    """Block diffusion (diffusion=1: blocks bidirectional over the cache, |p - j| < W within the block too) with
+    windows: the compiled sampler's tokens == the reference generate_diffusion's."""
+    ck, win = ckpt_with_window(tmp_path, [[5, 0], [3, 9]], 1, cfgv=(70, 32, 2, 2, 6, 4, 1, 64))
+    prompt = LONG[:13]
+    cfg, par = HD.load_params(str(ck))
+    dec = HD.Decoder(cfg, par, tmax=64, window=win)
+    want, _ = HD.generate_diffusion(dec, [prompt], 20, 8, 4, 0, 0, 1, stop=())
+    dec0 = HD.Decoder(cfg, par, tmax=64)
+    assert want != HD.generate_diffusion(dec0, [prompt], 20, 8, 4, 0, 0, 1, stop=())[0]
+    out = run(cap(gen_exe) + [str(ck), "ids=" + ",".join(map(str, prompt)), "n=20", "diffusion=1", "dblock=8", "dsteps=4",
+                              "temp=0", "out=ids", "stop=-1", "tmax=64"], {"TERN_DEVICE": dev})
+    rows = [ln for ln in out.splitlines() if ln.startswith("[")]
+    assert [[int(x) for x in ln.split("] ", 1)[1].split(",") if x] for ln in rows] == want

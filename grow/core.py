@@ -29,6 +29,12 @@ fresh. The trainer's from=OUT from_opt=1 or branch=OUT reads them; from=OUT alon
 A two-level head (cfg NG > 0, docs/integer_hybrid.md "Two-level head"): the group scorer grp (NG x D) widens as E does
 (its new columns zero: they read the final norm's new dims, which are 0) and the map groups.npy is copied, so the group
 scores are the source's too.
+
+Local / global attention (the source's window.npy: [S, W(l, h)...], docs/integer_hybrid.md "Local / global attention"):
+a source layer keeps its heads' windows; a new layer takes its source layer's (its input side is a copy of that layer;
+new_window=W instead: every head of every new layer W, 0 global); a widened layer's new heads take the layer's largest
+window (local if any of its heads is; their output is 0, so any window is exact). The sinks S are kept. The grown
+layout goes to NEWRUN/window.npy (the trainer, eval and the decoders read it there); every logit is the source's.
 """
 
 import os
@@ -328,8 +334,24 @@ def widen_d(L, D, D2, rng):
     return out
 
 
+def grown_window(src_vec, nl, nh, pl, H2, new_window="copy"):
+    """The grown model's window vector (H.window_layout's [S, W(l, h)...]) for the plan pl from the source's (None: all
+    global): source layers keep theirs, new layers copy their source layer's (new_window = W: W for every head of
+    them), new heads (H2 > nh) the layer's largest window. None when no head of the grown model is local."""
+    win = H.window_split(src_vec, nl, nh)
+    W, S = (win[0], win[1]) if win is not None else (np.zeros((nl, nh), I64), H.SINKS)
+    W2 = np.zeros((len(pl), H2), I64)
+    for l2, (l, new) in enumerate(pl):
+        row = W[l]
+        if new and new_window != "copy":
+            row = np.full(nh, int(new_window), I64)
+        W2[l2, :nh] = row
+        W2[l2, nh:] = row.max()
+    return H.window_layout(len(pl), H2, heads=W2, sinks=S) if W2.any() else None
+
+
 def grow(src, out, layers=None, where="interleave", plan=None, init="copy", ffn=None, opt="keep", seed=0,
-         force=False, log=print, dmodel=None, heads=None):
+         force=False, log=print, dmodel=None, heads=None, new_window="copy"):
     """Write the grown checkpoint OUT (a RUN/step_NNNNN dir; RUN/cfg.npy gets the grown shape) from SRC. One layer in
     memory at a time. dmodel: the residual width D2 (the head size kept: heads = D2 / DH; the cfg's base width D0
     stays the source's). Returns the grown Cfg."""
@@ -357,6 +379,13 @@ def grow(src, out, layers=None, where="interleave", plan=None, init="copy", ffn=
         raise FileExistsError(f"{rc} holds another shape {np.load(rc).tolist()} (a new run dir, or --force)")
     os.makedirs(out, exist_ok=True)
     np.save(rc, cfg2.vec())
+    from tern import intref_hybrid_decode as HD
+    wv = grown_window(HD.window_of(src), cfg.NL, cfg.H, pl, H2, new_window)
+    rw = os.path.join(run, "window.npy")
+    if wv is not None:
+        np.save(rw, wv)
+    elif os.path.exists(rw):
+        os.remove(rw)
     srun = os.path.dirname(os.path.abspath(src))
     for f in RUN_FILES:
         if os.path.exists(os.path.join(srun, f)) and not os.path.exists(os.path.join(run, f)):
@@ -391,7 +420,8 @@ def grow(src, out, layers=None, where="interleave", plan=None, init="copy", ffn=
     log(f"grew {src} (d{D} H{cfg.H} L{cfg.NL} F{F}) -> {out} (d{D2} H{H2} L{cfg2.NL} F{F2}, base width {cfg2.D0}): "
         + "layers "
         + " ".join(f"{l}+" if nw else str(l) for l, nw in pl)
-        + f"; optimizer state: {'none in the source' if not o else opt}")
+        + f"; optimizer state: {'none in the source' if not o else opt}"
+        + ("" if wv is None else f"; local heads {int((wv[1:] > 0).sum())} of {len(wv) - 1} (window.npy)"))
     return cfg2
 
 
@@ -406,6 +436,7 @@ class StepModel(H.Trainer):
         self.dir = step
         from tern import intref_hybrid_decode as HD
         self.cfg.yarn = HD.rope_of(step)                    # a YaRN fine-tune's tables (rope.npy)
+        self.win = H.window_split(HD.window_of(step), self.cfg.NL, self.cfg.H)   # local / global attention
         self.table, self.tableq = H.ckpt_tables(self.cfg, T)
         self.freeze = False
         self.thr = None             # dense cube (Trainer.forward reads the sparse pairs' thresholds)
