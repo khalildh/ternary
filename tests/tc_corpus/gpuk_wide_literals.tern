@@ -1,0 +1,18 @@
+# gpu kernel literal expressions fold exactly (as tern/gpuk.py does), past tern's 40-trit ints: int64 / uint64
+# constants between INT_MAX (6078832729528464400) and 2^63 / 2^64 (tern/tc/gpuk.tern exact(); a fold in tern ints
+# wrapped them, and the Metal kernels of ternc-built programs differed from the interpreter's)
+gpu kernel wide(x: buf[int64]) group 32 {
+    let i = global_id()
+    if i == 0 {
+        x[0] = bit_xor(x[0], 3074457345618258602 * 2 + 1)
+        x[1] = x[0] + (6078832729528464400 + 1000)
+        x[2] = -6078832729528464400 * 1 - 1000
+        x[3] = int64(uint64(6000000000000000000 * 3))
+        let u = uint64(x[4]) + (6000000000000000000 * 3)
+        x[4] = int64(u)
+        x[5] = int64(uint64(4611686018427387904 * 3))
+    }
+}
+let x = zeros("int64", [6])
+launch(wide, 1, x)
+print(x)

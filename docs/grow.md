@@ -220,9 +220,54 @@ changes the scores' scale isq = isqrt(2^30 / DH), the RoPE frequencies 10000^(�
 change that decouples the attention width A = H·DH from D (W_qkv 3A × D, W_o D × A): then new heads with zero W_v rows
 would be exact by the same argument, without new residual dims.
 
+## Training features
+
+Every feature the next model trains with (docs/next_pretraining.md) is kept by growth; `tests/test_grow_features.py`
+checks each one alone and all together: grown in depth + FFN width and in d_model + depth + FFN width, the logits are
+the source's bit for bit (the reference forward reads the run's qlevels and RoPE), the files are carried, the spec's
+trainer loads the grown checkpoint with the feature on and trains it; grown by nothing, two steps from the grown
+checkpoint give every integer of the state (parameters, rule states, the trit update's) that two steps from the source
+give. The compiled trainer (CPU) on a run with every feature at once: `eval` of the grown checkpoint prints the
+source's val loss, `branch=` from a checkpoint grown by nothing writes the same files bit for bit as `branch=` from
+the source, and `branch=` / `from= from_opt=1` from a grown (d48, 3 layers, F 7) one load its trit-update state and
+train on.
+
+| feature | what grow does | why it is exact / continues |
+|---|---|---|
+| **trit E** (`etrit=1`) | E's master t << 8 and row scales as any E (new columns zero: still ternary); the update's state `E.tacc` (V × D int8 accumulators) widened with **zero columns**, `E.tst` ([t flips rms K S c frac]) and `E.tr2hi/lo` (the running mean square r2) copied. `--opt reset` writes none (the trainer starts a fresh update) | E's rows are read as before (the zero columns meet x0's zero dims). The new columns start with empty accumulators; r2 is the EMA of Σ G² / (V·D), which they join from the next step; the update's PRNG indexes entries by row·cols + col, so its draws differ from the source's after a d_model growth (as a moved layer's rule PRNG; the function is unaffected) |
+| **two-trit queries** (`qlevels=4`) | `qlevels.npy` copied into the new run dir | q is quantized per head vector; the old heads' q are the same integers, the new heads' outputs are 0 (their W_v rows are zero) whatever their q |
+| **two-level head** (cfg NG) | `grp` widened as E, `groups.npy` copied (step and run dir) | above; the group scores are compared too |
+| **YaRN** (`rope.npy` = [T0, L]) | copied into the new run dir | the tables depend on the head size, T0 and L only, all kept |
+| **block diffusion** (`mixed=`) | nothing to grow: `mixed=` / `dlen=` / `dblock=` / `mask_id=` are command-line options, given again; a resume dir's diffusion loss sums `recent_d.npy` / `recent_dn.npy` are carried with `state.npy` / `recent*.npy` | the diffusion step is the same forward with another mask; `mask_id` < V (V is kept) |
+| **3^11 tokens** (V = 177,147, two-level, uint32 token files) | nothing special: E and grp have V and NG rows, the data files are not touched | checked at V = 3^11 (243 groups of 729, d16 → d32), with ids past 65535 in the windows, and the compiled `eval` on a uint32 token file |
+
+The run files (`tokenizer.json`, `sched.npy`, `qlevels.npy`, `rope.npy`) are looked up as the trainer's `run_file`
+does: the checkpoint dir first, then its run dir (scripts/trit_e_ckpt.py links them into its OUT dir), and written into
+the new run dir.
+
+The trainer's `from=STEP from_opt=1` now also loads STEP's trit-update state (it is part of "its optimizer state";
+before, only `branch=` and a resume did, and from_opt=1 restarted the accumulators). Plain `from=` still starts a fresh
+update. `load_trainer` reads the features from the files (qlevels, rope, a trit E's state; with `opt=False` a fresh
+update) and `save_trainer` writes them, as the trainer does.
+
+### Hooks: attention windows and input-side group rows
+
+Two model changes in progress are not handled yet; where they go:
+
+- **local / global attention windows**: a kept layer must keep its window (it is the function); a new layer may take
+  any (its outputs are zero) and should take its source layer's. `layer_sources(plan)` gives each grown layer's source
+  layer: a layout given as a set of global layer indices maps through it; one given as a pattern of the layer index
+  (every k-th layer global) does not survive inserted layers, so store the layout per layer (or per head). cfg.npy
+  entries past the twelve grow knows (V D NL H F KVQ B T CQ DI D0 NG) are carried unchanged (`grown_cfg_vec`); a
+  per-layer entry has to be remapped instead. A window stored in a run file needs adding to `RUN_FILES` (or a remap).
+- **input-side group rows** (`gin=1`): a matrix read by token / group like E's rows and added to the residual grows as E
+  and `grp` do (new columns zero: x0's new dims stay 0); add it next to `grp` in `grow()` and to `save_trainer` /
+  `load_trainer` through `mat_names`.
+
 ## Files
 
 `grow/core.py` (the operations, the checkpoint files, `logits` and `StepModel`: the reference forward on a checkpoint
 dir, `save_trainer` / `load_trainer`: the spec's `Trainer` to and from checkpoint files), `grow/__main__.py` (CLI),
 `tests/test_grow.py` (`uv run pytest -q tests/test_grow.py -n 2`; 40 tests, ~10 s with the compiled programs cached;
-`-k "not metal"` leaves out the 4 that run the GPU).
+`-k "not metal"` leaves out the 4 that run the GPU), `tests/test_grow_features.py` (the training features: 22 tests,
+~25 s).

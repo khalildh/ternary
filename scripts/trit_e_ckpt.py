@@ -9,6 +9,7 @@ and tokenizer.json of SRC's run when SRC has none), so the trainer (from=OUT etr
 it as any checkpoint. Ternarize: tern/intref_hybrid.py ternarize_rows on the int8 copy of each row (|w| > 0.7 mean
 |w|, least-squares row scale), the trainer's own rule (etrit=1 on a non-ternary E). Import: T int8 (V, D) in
 {-1, 0, 1} and S float (V,) or (V, 1) with real row = t s (e.g. runs/tritE/ft_t_*.npy, ft_s_*.npy): e = round(s 2^32).
+Row scales past the model's bound (E_MAX: 0.125 real per trit) are clamped to it, with a line saying how many.
 E's optimizer files (E.m.npy, E.r2*.npy, E.ct.npy) are linked unchanged; from= starts a fresh optimizer anyway."""
 
 import argparse
@@ -25,6 +26,19 @@ E_FILES = ("E.npy", "E.e.npy")
 TRIT_STATE = ("E.tacc.npy", "E.tst.npy", "E.tr2hi.npy", "E.tr2lo.npy")   # (an etrit run's: not carried over)
 
 
+def clamp_scales(e2):
+    """The row scales clamped to the model's range 1 .. E_MAX - 1 (Q32: a trit's real value at most 2^29 / 2^32 =
+    0.125; the bound the trainer's products are proved with, tern/intref_hybrid.py E_MAX), reporting the rows moved.
+    A row whose least-squares scale (or imported one) is past it gets the largest allowed scale (a smaller embedding
+    row, which the trit update and the gains then adjust); a scale <= 0 (a row of zeros) gets 1."""
+    lo, hi = 1, IH.E_MAX - 1
+    over, under = int((e2 > hi).sum()), int((e2 < lo).sum())
+    if over or under:
+        print(f"row scales: {over} rows above 2^29 / 2^32 = 0.125 (largest {e2.max() / 2**32:.4g}) clamped to it, "
+              f"{under} rows <= 0 set to 2^-32: the model's row scale bound E_MAX (tern/intref_hybrid.py)")
+    return np.clip(e2, lo, hi).astype(np.int64)
+
+
 def make(src, out, trits=None, scales=None):
     src, out = Path(src).resolve(), Path(out)
     out.mkdir(parents=True, exist_ok=True)
@@ -37,11 +51,10 @@ def make(src, out, trits=None, scales=None):
         if not np.isin(t, (-1, 0, 1)).all():
             raise SystemExit("trits: values outside {-1, 0, 1}")
         e2 = np.round(s * 2.0**32).astype(np.int64)
-        if (e2 <= 0).any() or (e2 >= IH.E_MAX).any():
-            raise SystemExit("scales: outside (0, 2^29 / 2^32) (= (0, 0.125))")
         T = t << 8
     else:
-        T, e2 = IH.ternarize_rows(P, e)
+        T, e2 = IH.ternarize_rows_unchecked(P, e)
+    e2 = clamp_scales(e2)
     for f in src.iterdir():
         if f.name in E_FILES or f.name in TRIT_STATE:
             continue
