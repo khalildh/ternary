@@ -407,6 +407,53 @@ work per token; decoding reads only the chosen experts.
 - Costs: training scatters a batch's tokens across experts (smaller matmuls, gather / scatter kernels: ~512 tokens
   per expert at 4096 x 1 with 8 experts), router balancing and stability to tune, 8x the FFN weights and optimizer
   state in training. A large variable, hence after the next model works, not in its first run.
+- Hierarchical experts (a router picks a group, a second router an expert in it: Shazeer et al. 2017; at the extreme,
+  PEER's million tiny experts by product keys, 2024; DeepSeekMoE's many small experts plus a shared one): split each
+  expert into 3 identical copies behind a 3-way router and the function is unchanged, so experts can grow exactly
+  one ternary level at a time (3, 9, 27, ...), routing by n small 3-way decisions as the two-level head chooses
+  tokens. At this scale the limit is tokens per expert (4096 tokens over 9 experts ~450 each, over 81 ~50: little
+  gradient per expert, many tiny matmuls on a dispatch-bound GPU) and balancing at every level; useful range here
+  ~8-27 experts (one or two levels): upcycle to 3 or 9 after the dense model has grown, split further only when the
+  experts saturate and tokens per expert stay reasonable.
+- Conversions between dense and experts, and which are exact:
+
+  | move | exact? |
+  |---|---|
+  | dense -> copies as experts (upcycling) | yes |
+  | dense -> partitioned experts, all run | yes (the FFN is a sum over its pairs / units) |
+  | partitioned, skipping experts whose contribution is exactly 0 | yes, and faster when the codes are sparse |
+  | partitioned, skipping small experts | approximate (MoEfication, Zhang et al. 2022; the decoder's `--sparse` per pair) |
+  | MoE -> an equal-or-larger dense network | yes: the router compiled into gate layers |
+  | MoE -> a smaller dense model | no: distillation (Switch Transformer kept ~30 % of the MoE's gain), or expert merging (mergelab/) |
+
+  MoE -> dense, exactly: the MoE output is sum_e g_e FFN_e(h) with g_e the 0/1 top-1 gate. With integer scores the gate
+  is linear layers plus saturating clamps (max(a, b) = b + relu(a - b); a clamped step of an integer difference is an
+  exact 0/1), and gating bounded activations is too (g y = relu(y + B(g - 1)) - relu(-y + B(g - 1)) for |y| <= B).
+  Put every expert's code projections side by side, gate each expert's y codes, and give the cube a block-diagonal
+  structure (each expert's pairs read only its own weights): zeroing one factor removes that expert's whole
+  contribution. The result equals the MoE bit for bit (examples/wire/ compiles programs into exact ternary-weight nets
+  the same way); it computes every expert (E x the FFN work), so it is a form for the dense tools (grow, fact
+  editing, bilinear/, the inspector) and for dense training, not a faster model. A router weight (p x output rather
+  than 0/1) is a product of two learned quantities; the cube's pair product could carry it, not worked out.
+
+  Dense -> experts by partition, tested exactly (`scripts/research/moe_split.py`: pile5, 256 held-out tokens, all 12
+  layers): splitting the cube's 6400 pairs into 8 random / 16 contiguous / 5 by-x-code groups, each expert returning
+  its partial int64 sum and the scale, rounding and residual applied once after the sum, every layer's output and the
+  logits are identical to the dense model's; rounding each expert's output separately differs by 2-5 units per layer.
+  So any partition is an exact sum-mixture (every expert's weight 1; codes scaled jointly); selecting experts with a
+  router is the step that changes the function and has to be trained.
+  The triadic FFN's output sum_ij C[:, ij] x_i y_j splits exactly into groups of codes;
+  a group with all-zero codes for a token contributes exactly 0, and "which groups have a nonzero code" is itself an
+  exact integer router, so skipping those is exact conditional computation. What it buys depends on how many codes
+  are exactly 0 per token and how well the nonzero ones cluster. Measured on pile5 (`scripts/research/ffn_sparsity.py
+  CKPT data/pile-v5 1024 8`: the exact integer forward, 8 held-out windows of the pile): in every layer 2.3-2.5 % of the
+  x / y codes are exactly 0 (|code| <= 1: ~7 %, <= 2: ~12 %), ~4.7 % of the pairs per token, and with 4 to 40 groups
+  (clustered by co-zero patterns or random) ~0 % of (token, group) have every code 0. The same share in every layer is
+  rounding, not learned sparsity (each token's codes are scaled to max |code| = CQ = 45; ~80 bell-shaped values give
+  ~2.2 % zeros): every code is active for every token. So exact skipping saves nothing on this model, approximate
+  splitting would need a learned router with a real cost, and upcycling (copies) is the way to add experts. Exact
+  conditional computation would need an FFN trained sparse (each token's top-k codes; the transcoder study found sparse
+  triadic codes competitive at equal compute, docs/research_status.md): a later model change, not a retrofit.
 - Test when it comes up: upcycle a trained checkpoint (pile5 or the next model) to 4 / 8 experts, top-1, check the
   upcycled forward equals the dense one bit for bit, then continue training against the dense model on the same
   tokens: loss, facts / capitals, step time.
