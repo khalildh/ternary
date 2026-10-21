@@ -853,6 +853,20 @@ def rand32(shape, seed, ctr):
     return Tensor(np.ascontiguousarray(_rnd(tuple(shape), seed, ctr)), "int64")
 
 
+def rand32_at(idx, seed, ctr):
+    """rand32's stream at the given flat element indices: element i is lowbias32((idx[i] + key) mod 2^32), key =
+    prng_key(seed, ctr), an int64 tensor of idx's shape (take(reshape(rand32([n], seed, ctr), ...), idx) for idx in
+    0..n-1, without making the n draws)."""
+    _need(idx, "rand32_at()")
+    _need_int(seed, "rand32_at()")
+    _need_int(ctr, "rand32_at()")
+    if not int_like(idx.dtype) or idx.dtype == W:
+        raise TernError(f"rand32_at(): indices must be an integer tensor (not int128), got {type_name(idx)}")
+    from .intref_bwd import rnd32
+    i = idx.a.astype(I64) & np.int64(0xFFFFFFFF)
+    return _fresh(np.ascontiguousarray(rnd32(i, _key(seed, ctr)).astype(I64)), "int64")
+
+
 # ------------------------------------------------------------------ reductions (last axis)
 
 
@@ -1633,6 +1647,7 @@ BUILTINS = {
     "tsum": tsum, "tmax": tmax, "tmin": tmin, "targmax": targmax,
     **{n: (lambda n: lambda x, y: compare(n, x, y))(n) for n in CMPS},
     "where": where, "isqrt": t_isqrt, "bitlen": t_bitlen, "iexp": t_iexp, "scatter_add": scatter_add, "rand32": rand32,
+    "rand32_at": rand32_at,
     "packed": packed, "assign": assign,
     "take_wsum": take_wsum, "scatter_wadd": scatter_wadd, "topk": topk,
     **{n: (lambda n: lambda t: fmath(n, t))(n) for n in FMATH},

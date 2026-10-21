@@ -136,3 +136,34 @@ def test_topk_runtime_errors(src, msg, tmp_path):
 def test_topk_checker_error():
     diags = check_source('let a = topk(tensor([1.5], "float32"), 1)')
     assert diags and "topk(): needs an integer tensor" in diags[0].message, diags
+
+
+RAND_AT = """
+let f = rand32([2000], 11, 12)
+let idx = floordiv(rand32([30, 50], 3, 4), 2147483648) * 0 + floordiv(rand32([30, 50], 3, 5), 2147484)
+let r = rand32_at(idx, 11, 12)
+print(r[2][0..4], tsum(tsum(r)), rand32_at(tensor([-1, 4294967295, 3], "int64"), 1, 2), rand32_at(tensor([1, -1], "trit"), 1, 2))
+print(r == take(f, idx), rand32_at(cast(idx, "int16"), 11, 12) == r, shape(rand32_at(reshape(idx, [3, 10, 50]), 1, 1)))
+print(rand32_at(idx + 4294967296, 11, 12) == r, rand32_at(transpose(idx), 11, 12) == transpose(r))
+"""
+
+
+def test_rand32_at_reference():
+    """rand32_at(idx, seed, ctr) is rand32's stream at the flat indices idx (mod 2^32)."""
+    f = TT.rand32([5000], 9, 10)
+    idx = TT.Tensor(np.array([[0, 17, 4999], [3, 3, 2]], np.int64), "int64")
+    assert TT.rand32_at(idx, 9, 10).a.tolist() == f.a[idx.a].tolist()
+    big = TT.Tensor(np.array([4294967296 + 5, -4294967296 + 6], np.int64), "int64")
+    assert TT.rand32_at(big, 9, 10).a.tolist() == [int(f.a[5]), int(f.a[6])]
+
+
+@native
+def test_rand32_at_compiled_equals_interpreted(tmp_path):
+    out = same(RAND_AT, tmp_path)
+    assert "error" not in out and out.count("true") == 4, out
+    assert compiled(RAND_AT, tmp_path, {"TERN_THREADS": "1"})[0] == out
+
+
+def test_rand32_at_checker_error():
+    diags = check_source('let a = rand32_at(tensor([1.5], "float32"), 1, 2)')
+    assert diags and "rand32_at(): indices must be an integer tensor" in diags[0].message, diags

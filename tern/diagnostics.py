@@ -636,6 +636,8 @@ HINTS = [
      "(T[p: n, ...]) or use it alone in a tensor reference."),
     (r"tconcat\(\)(: shapes| between)", "tconcat(a, b, axis) joins tensors of one dtype and rank whose other "
      "dimensions are equal."),
+    (r"rand32_at\(\): indices must be an integer tensor", "rand32_at(idx, seed, ctr) draws rand32's stream at flat "
+     "indices: give an integer tensor of indices (cast a float one, or an int128 one, to int64 first)."),
     (r"topk\(\): k = ", "topk(t, k) picks k elements of every last-axis row: k must be in 0..shape(t)[-1]."),
     (r"topk\(\): needs an integer tensor", "topk() ranks integers: cast a float tensor first (`cast(t, \"int64\")`, "
      "after scaling), or use a narrower integer dtype than int128."),

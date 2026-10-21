@@ -29,7 +29,7 @@ FUSE_OFF = os.environ.get("TERN_FUSE") == "0"  # TERN_FUSE=0 at compile time: no
 FNS = {"tensor", "zeros", "tensor_of", "to_ints", "to_floats", "to_trits", "load_tensor", "save_tensor", "shape",
        "reshape", "transpose", "contiguous", "rshr", "shl", "floordiv", "clamp", "take", "cast", "cast_sr", "rshr_sr",
        "tsum", "tmax", "tmin", "targmax", "where", "isqrt", "bitlen", "iexp", "scatter_add", "rand32", "packed", "assign",
-       "take_wsum", "scatter_wadd", "topk", *CMPS,
+       "take_wsum", "scatter_wadd", "topk", "rand32_at", *CMPS,
        *FMATH, "relu", "step", "widen", "tmean", "shift", "unfold", "tconcat",  # (the last lines: tensor logic)
        "zeros_like", "ones_like", "bcast", "sum_like", "tfold", "trange", "tzeros", "tdiag", "tdiag_embed", "tpad", "tcrop", "sjoin"}
 OVERLOADS = {"abs", "min", "max", "sign"}  # existing builtins that also take tensors
@@ -256,7 +256,7 @@ class TensorChecker:
         what = f"{name}()"
         arity = {"tensor": 2, "zeros": 2, "load_tensor": 3, "save_tensor": 2, "clamp": 3, "cast": 2, "cast_sr": 4,
                  "rshr_sr": 4, "rshr": 2, "shl": 2, "floordiv": 2, "take": 2, "reshape": 2, "where": 3,
-                 "scatter_add": 3, "rand32": 3, "assign": 2, "take_wsum": 3, "scatter_wadd": 4, "topk": 2, **{c: 2 for c in CMPS},
+                 "scatter_add": 3, "rand32": 3, "assign": 2, "take_wsum": 3, "scatter_wadd": 4, "topk": 2, "rand32_at": 3, **{c: 2 for c in CMPS},
                  "shift": 3, "unfold": 3, "tconcat": 3, "bcast": 2, "sum_like": 2, "tfold": 2, "tzeros": 2,
                  "tdiag": 3, "tdiag_embed": 3, "tpad": 2, "tcrop": 2, "sjoin": 2}.get(name, 1)
         if name == "transpose" and len(args) == 2:
@@ -308,6 +308,11 @@ class TensorChecker:
             t = self.expr(args[0])
             self.unify(self.expr(args[1]), C.INT, args[1].pos)
             return self.tensor_deferred("topk", (t,), None, pos, what)
+        if name == "rand32_at":
+            t = self.expr(args[0])
+            for a in args[1:]:
+                self.unify(self.expr(a), C.INT, a.pos)
+            return self.tensor_deferred("rand_at", (t,), None, pos, what)
         if name in ("shift", "unfold", "tconcat"):
             k = 2 if name == "tconcat" else 1
             ts = [self.expr(a) for a in args[:k]]
@@ -591,6 +596,14 @@ class TensorChecker:
             i = infos[0]
             if i is None or is_float(i[0]) or i[0] == WIDE:
                 raise TernError(f"topk(): needs an integer tensor (not int128), got {C.show_type(args[0])}", pos)
+            return TensorT("int64", i[1])
+        if rule == "rand_at":
+            if isinstance(args[0], C.TVar):
+                return None
+            i = infos[0]
+            if i is None or is_float(i[0]) or i[0] == WIDE:
+                raise TernError(f"rand32_at(): indices must be an integer tensor (not int128), got {C.show_type(args[0])}",
+                                pos)
             return TensorT("int64", i[1])
         if rule == "wsum":
             if any(isinstance(a, C.TVar) for a in args):

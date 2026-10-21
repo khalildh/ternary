@@ -2525,7 +2525,10 @@ its adjoint: a copy of t with each row `src[i]` added to row `t[idx[i]]` (repeat
 once at the end; float rows are added in index order. `rand32([shape], seed, ctr)` is an int64 tensor
 of uniform 32-bit integers from the counter-based PRNG (element i, row-major, is
 `lowbias32((i + key) mod 2^32)` with `key = prng_key(seed, ctr)`, the stream of `cast_sr` and of the
-integer trainer's stochastic rounding): reproducible and independent of threads.
+integer trainer's stochastic rounding): reproducible and independent of threads. `rand32_at(idx, seed, ctr)` is
+the same stream at given flat indices: an int64 tensor of idx's shape (any integer dtype, not int128) with element i
+`lowbias32((idx[i] + key) mod 2^32)`, so `rand32_at(idx, s, c) == take(rand32([n], s, c), idx)` without making the
+n draws (the integer trainer's gathered head draws element `row V + token` of a (N, V) stream this way).
 
 ```tern
 let a = tensor([[1, -2, 3], [127, -128, 0]], "int8")
@@ -2537,6 +2540,7 @@ print(isqrt(n), bitlen(n), bitlen(tensor([-128, 127], "int8")), iexp(tensor([0, 
 let dE = scatter_add(zeros("int64", [4, 2]), tensor([1, 3, 1], "int64"), tensor([[1, 2], [3, 4], [10, 20]], "int64"))
 print(dE, rand32([3], 7, 1) == rand32([3], 7, 1), rand32([3], 7, 1) == rand32([3], 7, 2))
 # expect: <tensor int64 [4, 2]: [[0, 0], [11, 22], [0, 0], [3, 4]]> true false
+print(rand32_at(tensor([2, 0], "int64"), 7, 1) == take(rand32([3], 7, 1), tensor([2, 0], "int64")))   # expect: true
 ```
 
 **Weighted gather / scatter** (the sparse read and write of a triadic memory,
