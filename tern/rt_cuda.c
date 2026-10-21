@@ -257,11 +257,92 @@ static void pool_put(CUdeviceptr dev, size_t n) {
 
 typedef struct {
     char *lo, *hi; CUdeviceptr dev; size_t n; int dirty;
-    char tag[72]; int hits;   // TEMPORARY instrumentation (TERN_GPU_DUMP=1): who made this entry
+    int arena;                // its device memory is the arena's, not the pool's: do not free it
+    char tag[72]; int hits;   // what made the entry, and how many later launches reused it (TERN_GPU_DUMP)
 } resident_t;
 
 void rt_gc_extra_roots(const void *lo, const void *hi);  // tern/rt_gc.c
 void rt_gc_heap(char **base, size_t *len);               // tern/rt_gc.c: the reserved heap range (rt_gpu_batch.m's on Metal)
+
+// ---- the device arena: one allocation mirroring the low end of the GC heap
+//
+// A step's ~190 buffers each had their own cuMemAlloc, so their device addresses bore no relation to
+// their host ones and every one had to come back in a copy of its own: ~190 of ~1.4 MB, which reached
+// 3.3 GB/s where a bulk copy on this machine does 7.0 pageable and 12.4 page-locked. The arena is one
+// cuMemAlloc over [heap, heap + arena_len) with host offset X at arena offset X, so a buffer's device
+// address is arithmetic, neighbours in the heap are neighbours on the device, and the flush can merge
+// runs of them into a few large copies (res_flush below). tern/rt_metal.m does the same with no-copy
+// heap windows; here the copies are real, so the arena is device memory and has to be paid for.
+//
+// The heap is a 64 GB MAP_NORESERVE reservation, so the arena mirrors a prefix of it, not the whole:
+// arena_len grows (at a batch boundary, never inside one -- the addresses handed to a running batch
+// must not move) to the high-water of what the kernels have asked for, up to TERN_GPU_ARENA_MB. A
+// buffer outside it, or outside the heap altogether, takes the pooled per-buffer path exactly as before,
+// so the arena is an optimisation of where the device memory comes from and never a correctness term.
+static CUdeviceptr arena_dev;
+static char *arena_host;      // the heap base (rt_gc_heap), NULL until the first batch
+static size_t arena_len;      // how much of it is mirrored
+static size_t arena_want;     // the highest end a kernel has asked for: what to grow to
+static size_t arena_cap;      // TERN_GPU_ARENA_MB (default 1536), 0 to switch the arena off
+static int arena_dead;        // the device refused the allocation: stay on the pooled path
+
+// [p, p + n) inside the mirrored prefix? *off is its arena (= heap) offset.
+static int arena_has(const char *p, size_t n, size_t *off) {
+    if (!arena_dev || !n) return 0;
+    size_t d = (size_t)((uintptr_t)p - (uintptr_t)arena_host);   // wraps below the base: then d > arena_len
+    if (d > arena_len || n > arena_len - d) return 0;
+    *off = d;
+    return 1;
+}
+
+// Note how much of the heap the kernels want mirrored. Called for every buffer, in or out of the arena.
+static void arena_note(const char *p, size_t n) {
+    if (!arena_host) return;
+    size_t d = (size_t)((uintptr_t)p - (uintptr_t)arena_host), hl;
+    char *hb;
+    rt_gc_heap(&hb, &hl);
+    if (hb != arena_host || d >= hl || n > hl - d) return;   // not in the heap
+    if (d + n > arena_want) arena_want = d + n;
+}
+
+// Grow the arena to the high-water. Only between batches: nothing is resident, so no device address of
+// the old allocation survives the swap and the contents need not be preserved.
+static void arena_grow(void) {
+    if (arena_dead) return;
+    if (!arena_cap) {
+        const char *s = getenv("TERN_GPU_ARENA_MB");
+        long mb = s && *s ? strtol(s, NULL, 10) : 1536;
+        if (mb <= 0) { arena_dead = 1; return; }
+        arena_cap = (size_t)mb << 20;
+        size_t hl;
+        rt_gc_heap(&arena_host, &hl);
+        if (!arena_host) { arena_cap = 0; return; }   // no heap yet: try again at the next batch
+    }
+    // Sized from what the batches so far have asked for: the first one runs on the pooled path (nothing
+    // is known yet, and a guess would be device memory spent on nothing), and from the second the arena
+    // covers the heap up to the high-water, with a quarter again for the heap's growth.
+    if (arena_want <= arena_len) return;
+    size_t want = arena_want + (arena_want >> 2);
+    size_t gran = want >= (64 << 20) ? (size_t)64 << 20 : (size_t)1 << 20;   // coarse only once it is large
+    want = (want + gran - 1) & ~(gran - 1);
+    if (want > arena_cap) want = arena_cap;
+    if (want <= arena_len) return;
+    // Free the old one first: holding both would want twice the arena in VRAM at the moment of the swap,
+    // and there is nothing in it to preserve (a grow happens only between batches, nothing is resident).
+    size_t had = arena_len;
+    if (arena_dev) cu.MemFree(arena_dev);
+    arena_dev = 0;
+    arena_len = 0;
+    CUdeviceptr d;
+    if (cu.MemAlloc(&d, want) && (!had || cu.MemAlloc(&d, want = had))) {
+        if (gpu_log) fprintf(stderr, "gpu: no %zu MB device arena, staying on the per-buffer path\n", want >> 20);
+        arena_dead = 1;
+        return;
+    }
+    arena_dev = d;
+    arena_len = want;
+    if (gpu_log) fprintf(stderr, "gpu: device arena %zu MB over the GC heap at %p\n", want >> 20, (void *)arena_host);
+}
 
 static pthread_mutex_t res_lock = PTHREAD_MUTEX_INITIALIZER;
 static resident_t *res;
@@ -288,6 +369,8 @@ static void keep_add(const void *t) {
     rt_gc_extra_roots(keep, keep + nkeep);   // republished: realloc may have moved the array
 }
 static size_t res_bytes, res_cap;  // TERN_GPU_CACHE_MB (default 3072): flush the cache past this much device memory
+static size_t res_gap;             // TERN_GPU_GAP_KB (default 256): merge arena ranges no further apart
+static size_t res_up;              // bytes uploaded at a buffer's first touch in this batch (reported only)
 
 // Download every dirty buffer and free them all. One CtxSynchronize covers the region's launches.
 static CUresult res_flush(void) {
@@ -295,17 +378,66 @@ static CUresult res_flush(void) {
     double t0 = gpu_log ? now_us() : 0;
     size_t down = 0;
     int n = nres;
+    size_t up = 0;
+    int ncopy = 0;
     // Queue every download on the default stream, behind the batch's launches, before waiting on any of
     // them: ~190 copies of ~1.4 MB, so blocking on each in turn cost far more than the bytes do.
+    //
+    // The arena-backed ones go first, merged: sorted by host address, a run of dirty ranges separated by
+    // no more than GAP is one copy, because their device addresses are their host offsets and so are
+    // contiguous too. The bytes in the gaps are not the batch's, and the arena's copy of them is stale --
+    // so each gap is uploaded from the host first, on the same stream and therefore ahead of the download
+    // that reads it back. That round trip leaves those host bytes exactly as they were (it is the only
+    // thing that makes merging safe at all: nothing else may be written over live memory), and costs
+    // 2 x GAP of traffic to save a copy boundary, which is why GAP is small.
+    int *ix = NULL, m = 0;
+    for (int i = 0; i < nres; i++)
+        if (res[i].arena && res[i].dirty && res[i].hi > res[i].lo) m++;
+    if (m) {
+        ix = malloc((size_t)m * sizeof *ix);
+        m = 0;
+        for (int i = 0; i < nres; i++)
+            if (res[i].arena && res[i].dirty && res[i].hi > res[i].lo) ix[m++] = i;
+        for (int i = 1; i < m; i++)   // insertion sort by host address: m is ~200 and nearly sorted
+            for (int j = i; j > 0 && res[ix[j]].lo < res[ix[j - 1]].lo; j--) {
+                int t = ix[j]; ix[j] = ix[j - 1]; ix[j - 1] = t;
+            }
+    }
+    for (int i = 0; i < m && !r;) {
+        char *rlo = res[ix[i]].lo, *rhi = res[ix[i]].hi;
+        int j = i + 1;
+        for (; j < m; j++) {
+            char *nlo = res[ix[j]].lo;
+            if (nlo > rhi && (size_t)(nlo - rhi) > res_gap) break;
+            if (nlo > rhi) {   // mirror the gap, so reading it back writes the host's own bytes
+                r = copy_to_dev(arena_dev + (CUdeviceptr)(rhi - arena_host), rhi, (size_t)(nlo - rhi));
+                up += (size_t)(nlo - rhi);
+                if (r) break;
+            }
+            if (res[ix[j]].hi > rhi) rhi = res[ix[j]].hi;
+        }
+        if (!r) {
+            r = copy_to_host(rlo, arena_dev + (CUdeviceptr)(rlo - arena_host), (size_t)(rhi - rlo));
+            down += (size_t)(rhi - rlo);
+            ncopy++;
+        }
+        i = j;
+    }
+    free(ix);
     for (int i = 0; i < nres && !r; i++)
-        if (res[i].dirty && res[i].hi > res[i].lo) {
+        if (!res[i].arena && res[i].dirty && res[i].hi > res[i].lo) {
             r = copy_to_host(res[i].lo, res[i].dev, (size_t)(res[i].hi - res[i].lo));
             down += (size_t)(res[i].hi - res[i].lo);
+            ncopy++;
         }
     double t1 = gpu_log ? now_us() : 0;
     if (nres && !r) r = cu.CtxSynchronize();   // the kernels and the downloads both land here
     double t2 = gpu_log ? now_us() : 0;
-    // TEMPORARY instrumentation: TERN_GPU_DUMP=N dumps the N largest resident entries at the flush.
+    // What the resident set is made of, for working out where a step's traffic goes: TERN_GPU_DUMP=N
+    // prints the N largest entries of the first few flushes, each with the kernel and parameter that
+    // put it there and its tensor's shape, and then how few copies the dirty ranges would merge into
+    // at a range of gap thresholds (which is what TERN_GPU_GAP_KB chooses between). Off by default,
+    // and it costs an n log n sort of ~200 entries only when it is on.
     {
         const char *ds = getenv("TERN_GPU_DUMP");
         static long dump_top = -1;
@@ -361,13 +493,15 @@ static CUresult res_flush(void) {
             free(ix);
         }
     }
-    for (int i = 0; i < nres; i++) pool_put(res[i].dev, res[i].n);
+    for (int i = 0; i < nres; i++)
+        if (!res[i].arena) pool_put(res[i].dev, res[i].n);
     if (gpu_log && n)
-        fprintf(stderr, "gpu: batch flush, %d buffers, %.1f MB resident, queue %.1f ms, %.1f MB back in %.1f ms (%.1f GB/s)\n",
-                n, res_bytes / 1048576.0, (t1 - t0) / 1000.0, down / 1048576.0, (t2 - t1) / 1000.0,
-                down / 1073.741824 / ((t2 - t1) > 0 ? (t2 - t1) : 1));
+        fprintf(stderr, "gpu: batch flush, %d buffers, %.1f MB resident, queue %.1f ms, %.1f MB back in %d copies in %.1f ms (%.1f GB/s), %.1f MB up (%.1f of it gaps)\n",
+                n, res_bytes / 1048576.0, (t1 - t0) / 1000.0, down / 1048576.0, ncopy, (t2 - t1) / 1000.0,
+                down / 1073.741824 / ((t2 - t1) > 0 ? (t2 - t1) : 1), (res_up + up) / 1048576.0, up / 1048576.0);
     nres = 0;
     res_bytes = 0;
+    res_up = 0;
     nkeep = 0;
     rt_gc_extra_roots(NULL, NULL);
     return r;
@@ -392,7 +526,7 @@ static void res_add(char *lo, char *hi, CUdeviceptr dev, const char *tag) {
         capres = capres ? 2 * capres : 32;
         res = realloc(res, (size_t)capres * sizeof *res);
     }
-    res[nres++] = (resident_t){lo, hi, dev, (size_t)(hi - lo), 0, {0}, 0};
+    res[nres++] = (resident_t){lo, hi, dev, (size_t)(hi - lo), 0, 0, {0}, 0};
     snprintf(res[nres - 1].tag, sizeof res[nres - 1].tag, "%s", tag ? tag : "?");
     res_bytes += (size_t)(hi - lo);
 }
@@ -404,9 +538,17 @@ int64_t rt_gpu_batch_begin(void) {
         const char *s = getenv("TERN_GPU_CACHE_MB");
         long mb = s && *s ? strtol(s, NULL, 10) : 3072;
         res_cap = (size_t)(mb > 0 ? mb : 3072) << 20;
+        s = getenv("TERN_GPU_GAP_KB");
+        long kb = s && *s ? strtol(s, NULL, 10) : 256;
+        res_gap = (size_t)(kb > 0 ? kb : 0) << 10;
     }
     pthread_mutex_lock(&res_lock);
-    if (batch_depth++ == 0) batch_owner = pthread_self();
+    if (batch_depth++ == 0) {
+        batch_owner = pthread_self();
+        pthread_mutex_lock(&cu_lock);          // the arena grows only here, between batches
+        if (cu_ready_locked() && !cu.CtxSetCurrent(cu_ctx)) arena_grow();
+        pthread_mutex_unlock(&cu_lock);
+    }
     pthread_mutex_unlock(&res_lock);
     return 0;
 }
@@ -560,6 +702,7 @@ void rt_gpuk_launch(const char *src, const char *mname, const char *sig, const i
     size_t dn[64];       // the device allocation's size, so it can go back to the pool
     char *base[64];      // the host address dev[k] holds, which is lo[k] unless a wider resident copy covers it
     int kept[64];        // this group's device copy is the batch's, so it is not freed or downloaded here
+    int owned[64] = {0}; // dev[k] came from the pool (not the arena): it goes back there
     int nalloc = 0;
     // In a batch the buffers stay on the device between launches (res_*, above): this is where a step's ~900
     // launches stop paying an upload and a download of every tensor each. Held for the whole launch, because a
@@ -590,14 +733,24 @@ void rt_gpuk_launch(const char *src, const char *mname, const char *sig, const i
                     kept[k] = 1;
                     keep_add((const void *)(const gk_tensor_t *)argv[k]);             // this tensor must outlive the batch that caches its bytes
                 } else if (!r) {
+                    // The arena's own memory when the range is in the mirrored prefix of the heap, and
+                    // then there is nothing to allocate or free: the device address is the host offset.
+                    size_t aoff = 0;
+                    int in_arena = batched && arena_has(lo[k], n, &aoff);
+                    if (batched) arena_note(lo[k], n);
                     size_t an = n ? n : 1;
-                    if (!pool_get(an, &dev[k])) r = cu.MemAlloc(&dev[k], an);
-                    if (r) break;
-                    dn[k] = an;
+                    if (in_arena) dev[k] = arena_dev + (CUdeviceptr)aoff;
+                    else {
+                        if (!pool_get(an, &dev[k])) r = cu.MemAlloc(&dev[k], an);
+                        if (r) break;
+                        dn[k] = an;
+                        owned[k] = 1;
+                    }
                     nalloc = k + 1;
                     base[k] = lo[k];
                     if (n) {
                         r = copy_to_dev(dev[k], lo[k], n);
+                        if (batched) res_up += n;
                     }
                     if (!r && batched && n) {
                         {
@@ -608,6 +761,7 @@ void rt_gpuk_launch(const char *src, const char *mname, const char *sig, const i
                                      (long long)(tt->rank > 1 ? tt->shape[1] : 0),
                                      (long long)(tt->rank > 2 ? tt->shape[2] : 0));
                             res_add(lo[k], hi[k], dev[k], tg);
+                            res[nres - 1].arena = in_arena;
                         }
                         res[nres - 1].dirty = grp_rw[k];
                         kept[k] = 1;
@@ -643,7 +797,7 @@ void rt_gpuk_launch(const char *src, const char *mname, const char *sig, const i
     for (int k = 0; k < np && !r && !batched; k++)   // a buffer the kernel never writes needs no copy back
         if (owner[k] == k && grp_rw[k] && hi[k] > lo[k]) r = cu.MemcpyDtoH(lo[k], dev[k], (size_t)(hi[k] - lo[k]));
     for (int k = 0; k < nalloc; k++)
-        if (owner[k] == k && !kept[k]) pool_put(dev[k], dn[k]);
+        if (owner[k] == k && owned[k] && !kept[k]) pool_put(dev[k], dn[k]);
     if (batched) pthread_mutex_unlock(&res_lock);
     if (r) {
         snprintf(msg, sizeof msg, "launch %s: the GPU command failed: %s", name, cu_errstr(r));
