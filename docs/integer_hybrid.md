@@ -952,7 +952,7 @@ to 192; old and new binaries interleaved, 3 runs each, an idle GPU; the generate
 | 3900 (4028) | 1159-1172 ms, 409-415 tok/s | 1183-1250 ms, 459-484 tok/s (+14 %) |
 | 8000 (8192) | 3574-3667 ms, 325-330 tok/s | 3595-3640 ms, 384-410 tok/s (+20 %) |
 
-On postv4 step_09766 (the same shape): prompt 3900, 408 → 458 tok/s, the same ids. The prefill is unchanged (its
+On postv4 step_09766 (the same shape): prompt 3900, 408 → 458 tok/s; prompt 8000, 322 → 385 tok/s; the same ids. The prefill is unchanged (its
 attention, `pf_*`, reads the packed words through `kvw`; its time is the GEMMs and the recomputed attention).
 
 **KV cache per token** (all 4 layers, one sequence; the 10M checkpoints are KVQ 1; with KVQ 4 the int8 storage is
