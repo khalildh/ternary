@@ -94,9 +94,23 @@ Most heads look at the last few dozen tokens, so full attention in every layer i
   | **all but 4, 9, 10, 11 (8 local + 4 global)** | **+0.0023** | +0.0033 |
   | per head: 60 of 96 heads local (the 36 with > 10 % beyond 1024, and layer 0, global) | +0.0013 | +0.0042 |
 
-  Every layout costs < 0.006 nats untrained, so local / global goes into the next model; the choice: layers 4, 9, 10,
-  11 global (layer 0 can be local). The cost grows toward the end of the window (largest in the last 1k positions),
-  so measure at 8k before long-context phases; training with the windows should absorb much of it.
+  Every layout costs < 0.006 nats untrained at 4k, so local / global goes into the next model (layer 0 can be local).
+- At 8k (`localglobal.py CKPT 8192 6 1024 CONFIGS yarn=8192`: YaRN tables for 8192 positions, as the long-context
+  benchmark; full attention 3.7987):
+
+  | local (window 1024) | loss diff | 6144-8192 |
+  |---|---:|---:|
+  | all but 4, 9, 10, 11 (8 local + 4 global) | +0.0085 | +0.0191 |
+  | all but 9, 10, 11 | +0.0088 | +0.0125 |
+  | **per head (60 of 96 local)** | **+0.0038** | +0.0060 |
+
+  The layer layouts' cost roughly quadruples from 4k to 8k (+0.0023 -> +0.0085); the per-head layout stays small, so
+  for long-context phases prefer per-head windows (the 36 far-reaching heads global). Untrained: training with the
+  windows should shrink these. With the checkpoint's own tables (YaRN to 4096) at 8k, full attention breaks past 4096
+  (4.62 overall) while windowed layers do not (-1.46 / -1.56 nats in the last 2k positions for the layer / per-head
+  layouts): local layers never see a distance over the window, so they do not need extrapolation.
+- Sinks: a plain window drops position 0 (the attention sink) past the window; keep the first token(s) in every local
+  window (StreamingLLM) when it is implemented in the trainer and decoder.
 
 ## A trit vocabulary table (embedding / tied head)
 

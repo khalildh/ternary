@@ -18,6 +18,9 @@ CK, T, N, W = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4])
 CONFIGS = [c.split("=", 1) for c in sys.argv[5].split(";")]
 cfg, par = DEC.load_params(CK)
 yarn, t0 = DEC.rope_of(CK)
+for a in sys.argv[6:]:                         # yarn=L: YaRN tables for L positions instead of the checkpoint's own
+    if a.startswith("yarn="):
+        yarn, t0 = int(a.split("=")[1]), (t0 or 1024)
 from tokenizers import Tokenizer
 import os
 tokp = os.path.join(os.path.dirname(os.path.abspath(CK)), "tokenizer.json")
@@ -120,17 +123,25 @@ if "--nocheck" not in sys.argv:
     _T = T; T = 256; STATE["local"] = set()
     assert np.allclose(nll_of(wins[0][:257]), nll_ref(wins[0][:257])), "lean forward != Trainer.forward"
     T = _T
-B = [(0, 1024), (1024, 2048), (2048, 3072), (3072, 4096), (4096, 8192)]
+B = [(0, 1024), (1024, 2048), (2048, 3072), (3072, 4096), (4096, 6144), (6144, 8192)]
 B = [b for b in B if b[1] <= T]
 res = {}
-for name, spec in CONFIGS:
-    STATE["local"] = parse(spec if spec != "base" else "")
-    t1 = time.time()
-    nll = np.mean([nll_of(w) for w in wins], axis=0)
-    res[name] = {"local": spec, "all": round(float(nll.mean()), 4),
-                 **{f"{a}-{b}": round(float(nll[a:b].mean()), 4) for a, b in B}}
-    d = "" if "base" not in res else f"  diff {res[name]['all'] - res['base']['all']:+.4f}"
-    print(f"{name:12s} " + "  ".join(f"{k}: {v}" for k, v in res[name].items() if k != "local") + d
-          + f"  ({time.time() - t1:.0f}s)", flush=True)
+sums = {name: np.zeros(T) for name, _ in CONFIGS}
+t1 = time.time()
+for wi, w in enumerate(wins):                  # windows outer: running results after every window
+    for name, spec in CONFIGS:
+        STATE["local"] = parse(spec if spec != "base" else "")
+        sums[name] += nll_of(w)
+    n = wi + 1
+    for name, spec in CONFIGS:
+        nll = sums[name] / n
+        res[name] = {"local": spec, "all": round(float(nll.mean()), 4),
+                     **{f"{a}-{b}": round(float(nll[a:b].mean()), 4) for a, b in B}}
+    print(f"after {n}/{len(wins)} windows ({time.time() - t1:.0f}s):", flush=True)
+    base = res[CONFIGS[0][0]]
+    for name, _ in CONFIGS:
+        r = res[name]
+        d = "  ".join(f"{k} {r[k] - base[k]:+.4f}" for k in r if k != "local")
+        print(f"  {name:12s} all {r['all']:.4f}   diff: {d}", flush=True)
 json.dump({"ckpt": CK, "T": T, "N": N, "W": W, "yarn": [yarn, t0], "res": res},
-          open(RUNS / f"localglobal_T{T}_W{W}.json", "w"), indent=1)
+          open(RUNS / f"localglobal_T{T}_W{W}_y{yarn}.json", "w"), indent=1)
