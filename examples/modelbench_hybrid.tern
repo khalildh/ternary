@@ -121,6 +121,28 @@ fn load_infer(c: HM.Cfg, dir) -> HM.Params {
     return HM.params(mats, gains)
 }
 let P = load_infer(C, cfg.model)
+if C.NG > 0 { Dec.load_groups(C, cfg.model) }       # (a two-level head: its map)
+
+# A two-level head (cfg NG > 0; docs/integer_hybrid.md "Two-level head"): every score row and decoder step is its
+# log-probabilities log p(g(v)) + log p(v | g(v)) (float64 from the integer group scores gl and token scores lg, Q16;
+# rounded to float32), which the suite's log-softmax keeps as they are: rows of lg (n x V) and gl (n x NG)
+fn two_level(lg: tensor[int32, 2], gl: tensor[int32, 2]) -> tensor[float32, 2] {
+    let n = shape(lg)[0]
+    let NG = C.NG
+    let S = HM.fdiv(C.V, NG)
+    let l = cast(lg, "float64") * Q16
+    let g = cast(gl, "float64") * Q16
+    # the token scores in members order, NG x n x S
+    let byg = reshape(take(contiguous(transpose(l)), reshape(HM.members(), [-1])), [NG, S, n])
+    let tm = contiguous(transpose(byg, [0, 2, 1]))
+    let mt = reshape(tmax(tm), [NG, n, 1])
+    let lse_t = tlog(tsum(texp(tm - mt))) + reshape(mt, [NG, n])
+    let mg = reshape(tmax(g), [n, 1])
+    let lpg = contiguous(transpose(g - (tlog(reshape(tsum(texp(g - mg)), [n, 1])) + mg)))     # NG x n: log p(g)
+    let lp = tm - reshape(lse_t - lpg, [NG, n, 1])
+    let flat = reshape(contiguous(transpose(lp, [0, 2, 1])), [NG * S, n])
+    return cast(contiguous(transpose(take(flat, HM.member_pos()))), "float32")
+}
 let Q16 = 1.0 / 65536.0
 let MAXB = max(parse_int(B.opt(cfg, "batch", "8")), 1)
 
@@ -158,7 +180,13 @@ fn forward_rows(seqs: list[tensor[int64, 1]], T) -> list[tensor[float32, 2]] {
     HM.logits(X, P, tok)
     if GPU { gpu_batch_end() }
     let out = []
-    for r in 0..len(seqs) { push(out, cast(X.LOG[r * T..r * T + len(seqs[r])], "float32") * Q16) }
+    for r in 0..len(seqs) {
+        if C.NG > 0 {
+            push(out, two_level(X.LOG[r * T..r * T + len(seqs[r])], X.GL[r * T..r * T + len(seqs[r])]))
+        } else {
+            push(out, cast(X.LOG[r * T..r * T + len(seqs[r])], "float32") * Q16)
+        }
+    }
     return out
 }
 
@@ -188,7 +216,9 @@ let S = Dec.new_opts(CY, P, 1, C.T, GPU, [RY[1], QL[0], 0])
 HM.inference_only(S.X)
 fn reset() { Dec.reset(S) }
 fn step(token: int) -> tensor[float32, 1] {
-    return cast(Dec.step(S, tensor([token], "int64"))[0], "float32") * Q16
+    let lg = Dec.step(S, tensor([token], "int64"))
+    if C.NG > 0 { return two_level(lg, S.X.GL)[0] }
+    return cast(lg[0], "float32") * Q16
 }
 
 # ---- longctx: a decoder of T positions per (mode, T), the last one kept (B.set_long_score)

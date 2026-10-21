@@ -21,12 +21,14 @@ def check(src, out, k, T, seed=0, log=print):
     cfg = core.load_cfg(src)
     tok = np.random.default_rng(seed).integers(0, cfg.V, (k, T))
     t0 = time.perf_counter()
-    a = core.logits(src, tok)
+    a, ga = core.scores(src, tok)
     t1 = time.perf_counter()
-    b = core.logits(out, tok)
+    b, gb = core.scores(out, tok)
     t2 = time.perf_counter()
     if a.shape != b.shape or not np.array_equal(a, b):
         raise SystemExit(f"check FAILED: {int((a != b).sum())} of {a.size} logits differ")
+    if (ga is None) != (gb is None) or (ga is not None and not np.array_equal(ga, gb)):
+        raise SystemExit("check FAILED: the two-level head's group scores differ")
     log(f"check: {k} x {T} tokens, {a.size} logits equal bit for bit (source {t1 - t0:.1f} s, grown {t2 - t1:.1f} s)")
 
 

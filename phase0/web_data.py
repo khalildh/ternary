@@ -16,9 +16,10 @@ downloads and reads the parquet shards (tern has no networking or parquet decomp
 files of <|endoftext|>-separated documents. --encoder python uses HF `tokenizers` for both (other platforms).
 
 The result is a corpus directory like data/ for TinyStories: tokenizer.json (byte-level BPE, <|endoftext|> = id 0,
-the separator between documents and the chat harness's BOS), train.bin and valid.bin (uint16 ids, so vocabularies up
-to 65536), and meta.json (source, shards, token counts). Downloaded shards stay in data/<name>/raw/ (--keep-raw 0
-deletes each one once encoded). Reading parquet needs pyarrow, which the project does not depend on:
+the separator between documents and the chat harness's BOS), train.bin and valid.bin (uint16 ids up to 65536 tokens,
+uint32 above: meta.json's "dtype"), and meta.json (source, shards, token counts, dtype). Downloaded shards stay in
+data/<name>/raw/ (--keep-raw 0 deletes each one once encoded). Reading parquet needs pyarrow, which the project does
+not depend on:
 
     uv run --with pyarrow python -m phase0.web_data fineweb-edu --tokens 300M --vocab-size 32768
     uv run python -m phase0.train --corpus fineweb-edu --run ternary-bitnet ...
@@ -38,6 +39,8 @@ from pathlib import Path
 
 import numpy as np
 from tokenizers import Tokenizer
+
+from ternary.corpus import dtype_for_vocab, file_dtype, set_dtype
 
 from ternary.paths import ROOT
 from ternary.corpus import DATA_DIR, EOT
@@ -107,13 +110,14 @@ def take_bytes(batches, n_bytes):
 
 
 def encode(tok, batches, out, n_tokens, label):
-    """Encode lists of documents (each followed by <|endoftext|>) to a uint16 file until n_tokens; the count."""
-    eot, n = tok.token_to_id(EOT), 0
+    """Encode lists of documents (each followed by <|endoftext|>) to a token file (its directory's dtype: uint16, or
+    uint32 above 65536 tokens; ternary/corpus.py) until n_tokens; the count."""
+    eot, n, dt = tok.token_to_id(EOT), 0, file_dtype(out)
     with open(out, "wb") as f:
         for docs in batches:
             ids = [i for enc in tok.encode_batch(docs) for i in (*enc.ids, eot)]
             ids = ids[:n_tokens - n]
-            np.asarray(ids, dtype=np.uint16).tofile(f)
+            np.asarray(ids, dtype=dt).tofile(f)
             n += len(ids)
             print(f"\r{label}: {n / 1e6:.1f}M tokens", end="", flush=True)
             if n >= n_tokens:
@@ -195,9 +199,12 @@ def build(out, train_batches, valid_batches, vocab_size=32768, tokens=300_000_00
     over lists of documents (the training text is read twice: a prefix for the tokenizer, then all of it).
     tokenizer: an existing tokenizer.json to use instead of training one. encoder: "python" (HF tokenizers) or "tern"
     (train_tokenizer_tern and encode_tern: the same tokenizer.json and tokens). Returns (train tokens, valid tokens)."""
-    if not 256 < vocab_size <= 65536:
-        raise SystemExit(f"--vocab-size {vocab_size}: token files are uint16, so 257..65536")
+    if not 256 < vocab_size <= 1 << 20:
+        raise SystemExit(f"--vocab-size {vocab_size}: 257..2^20 (token files are uint16 up to 65536 tokens, uint32 above)")
+    if vocab_size > 65536 and encoder == "tern":
+        raise SystemExit("--encoder tern: its token files are uint16 (at most 65536 tokens); use --encoder python")
     out.mkdir(parents=True, exist_ok=True)
+    set_dtype(out, dtype_for_vocab(vocab_size))
     if tokenizer:
         tok = Tokenizer.from_file(str(tokenizer))
         tok.save(str(out / "tokenizer.json"))
@@ -207,8 +214,8 @@ def build(out, train_batches, valid_batches, vocab_size=32768, tokens=300_000_00
         tok = train(take_bytes(train_batches(), tokenizer_bytes), vocab_size, out / "tokenizer.json")
         print(f"tokenizer ({encoder}): {tok.get_vocab_size()} tokens from {tokenizer_bytes / 1e6:.0f} MB "
               f"in {time.time() - t0:.0f}s")
-    if tok.token_to_id(EOT) != 0 or tok.get_vocab_size() > 65536:
-        raise SystemExit(f"tokenizer: needs {EOT} = id 0 and at most 65536 tokens")
+    if tok.token_to_id(EOT) != 0 or tok.get_vocab_size() > np.iinfo(file_dtype(out / "train.bin")).max + 1:
+        raise SystemExit(f"tokenizer: needs {EOT} = id 0 and at most {vocab_size} tokens")
     if encoder == "tern":
         enc = lambda batches, path, n, label: encode_tern(out / "tokenizer.json", batches, path, n, label)  # noqa: E731
     else:
@@ -238,7 +245,8 @@ def prepare(name, tokens, valid_tokens, vocab_size, tokenizer_bytes, tokenizer=N
                              tokenizer, encoder)
     meta = dict(source=src["repo"], encoder=encoder, train_shards=sorted(set(used)), valid_shard=last,
                 train_tokens=n_train, valid_tokens=n_valid,
-                vocab_size=Tokenizer.from_file(str(out / "tokenizer.json")).get_vocab_size())
+                vocab_size=Tokenizer.from_file(str(out / "tokenizer.json")).get_vocab_size(),
+                dtype=np.dtype(file_dtype(out / "train.bin")).name)
     (out / "meta.json").write_text(json.dumps(meta, indent=1))
     if n_train < tokens:
         print(f"warning: only {n_train} training tokens (asked {tokens})")

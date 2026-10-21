@@ -52,7 +52,7 @@ Options (the defaults are the **standard configuration**; compare runs only acro
 | option | default | meaning |
 |---|---|---|
 | `<model>` | | the adapter's model path |
-| `--data` | `data/valid.bin` | evaluation tokens: a `.bin` of uint16 tokens (phase0/data.py), cut into consecutive disjoint windows of `len + 1` tokens from the start; or an `.npy` int64 `[N, len + 1]` |
+| `--data` | `data/valid.bin` | evaluation tokens: a `.bin` token file (uint16, or uint32 per its directory's `meta.json`: `tern/std/tokfile.tern`), cut into consecutive disjoint windows of `len + 1` tokens from the start; or an `.npy` int64 `[N, len + 1]` |
 | `--seqs`, `--len` | 64, 256 | number and length of the evaluation windows (16,384 predicted tokens) |
 | `--only` | all but `longctx` | a comma-separated subset of `lm,induction,recall,needle,tasks,kl,speed,memory,consistency,longctx` (`tasks` and `kl` run only when given files; `longctx` only when named) |
 | `--tokenizer` | `data/tokenizer.json` | the BPE of the evaluation tokens, for bits per byte and text tasks; `none` (or a missing file): without |

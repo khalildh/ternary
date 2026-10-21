@@ -25,6 +25,10 @@ new tensors get a fresh one (momentum 0, r2 0, c 0, t 0: what the trainer gives 
 W_xy get momentum 0 and the mean r2 of their half's rows (so their first normalized steps have the size of the
 others' instead of 2^3.5 times it); widened C rows keep r2, their new entries momentum 0. opt="reset": every tensor
 fresh. The trainer's from=OUT from_opt=1 or branch=OUT reads them; from=OUT alone resets all of it anyway.
+
+A two-level head (cfg NG > 0, docs/integer_hybrid.md "Two-level head"): the group scorer grp (NG x D) widens as E does
+(its new columns zero: they read the final norm's new dims, which are 0) and the map groups.npy is copied, so the group
+scores are the source's too.
 """
 
 import os
@@ -76,6 +80,22 @@ def load_cfg(step, B=None, T=None):
     if T is not None:
         v[7] = T
     return H.Cfg(*v)
+
+
+def groups_path(step):
+    """The trainer's groups_file: STEP/groups.npy, else RUN/groups.npy (None without either)."""
+    for p in (os.path.join(step, "groups.npy"),
+              os.path.join(os.path.dirname(os.path.abspath(step)), "groups.npy")):
+        if os.path.exists(p):
+            return p
+    return None
+
+
+def load_groups(step):
+    p = groups_path(step)
+    if p is None:
+        raise FileNotFoundError(f"{step}: a two-level head without groups.npy")
+    return np.load(p)
 
 
 def has_opt(step):
@@ -326,7 +346,7 @@ def grow(src, out, layers=None, where="interleave", plan=None, init="copy", ffn=
     if heads is not None and heads != H2:
         raise ValueError(f"heads: the head size {cfg.DH} is kept, so d{D2} has {H2} heads")
     pl = layer_plan(cfg.NL, layers if plan else (layers or cfg.NL), where, plan)
-    cfg2 = H.Cfg(cfg.V, D2, len(pl), H2, F2, cfg.KVQ, cfg.B, cfg.T, cfg.CQ, cfg.DI, cfg.D0)   # (asserts the bounds)
+    cfg2 = H.Cfg(cfg.V, D2, len(pl), H2, F2, cfg.KVQ, cfg.B, cfg.T, cfg.CQ, cfg.DI, cfg.D0, cfg.NG)   # (the bounds)
     run = os.path.dirname(os.path.abspath(out))
     if os.path.exists(out) and os.listdir(out) and not force:
         raise FileExistsError(f"{out} exists (--force replaces it)")
@@ -350,6 +370,11 @@ def grow(src, out, layers=None, where="interleave", plan=None, init="copy", ffn=
     E = read(src, "E", False, o)
     put("E", regrid(E, np.arange(cfg.V), cfg.V, D2, "zero", [], rng))        # new dims of x0: 0
     put("gf", widen_gain(read(src, "gf", True, o), D2))
+    if cfg.NG:                      # the two-level head: the group scorer as E (new columns 0), the map copied
+        put("grp", regrid(read(src, "grp", False, o), np.arange(cfg.NG), cfg.NG, D2, "zero", [], rng))
+        shutil.copyfile(groups_path(src), os.path.join(out, "groups.npy"))
+        if not os.path.exists(os.path.join(run, "groups.npy")):
+            shutil.copyfile(groups_path(src), os.path.join(run, "groups.npy"))
     if cfg.DI:
         pj = read(src, "proj", False, o)
         put("proj", regrid(pj, np.arange(D), D2, cfg.DI, "zero", [(np.arange(D, D2), np.arange(D), "zero")], rng))
@@ -384,6 +409,7 @@ class StepModel(H.Trainer):
         self.table, self.tableq = H.ckpt_tables(self.cfg, T)
         self.freeze = False
         self.thr = None             # dense cube (Trainer.forward reads the sparse pairs' thresholds)
+        self.groups = load_groups(step) if self.cfg.NG else None
 
     def _ld(self, n):
         return np.load(os.path.join(self.dir, n + ".npy")).astype(I64)
@@ -400,10 +426,17 @@ class StepModel(H.Trainer):
 
 def logits(step, tok):
     """The training forward's logits (B T, V) Q16 of windows tok (B, T)."""
+    return scores(step, tok)[0]
+
+
+def scores(step, tok):
+    """The training forward's logits (B T, V) Q16 of windows tok (B, T) and (a two-level head) its group scores (B T,
+    NG), else None."""
     tok = np.asarray(tok, I64)
     B, T = tok.shape
     m = StepModel(step, B, T)
-    return m.forward(tok.reshape(-1), np.zeros(B * T, I64))["logits"]
+    f = m.forward(tok.reshape(-1), np.zeros(B * T, I64))
+    return f["logits"], f.get("gl")
 
 
 # ------------------------------------------------------------------ the spec's trainer <-> checkpoint files
@@ -416,6 +449,8 @@ def save_trainer(tr, step):
         gain = st.kind != "embed"
         write(step, n, Ten(st.P.reshape(-1) if gain else st.P, None if gain else st.e, st.m, list(st.norm.r2),
                            st.norm.c, st.t))
+    if getattr(tr, "groups", None) is not None:      # (a two-level head's map, as the trainer's checkpoints)
+        np.save(os.path.join(step, "groups.npy"), np.asarray(tr.groups, I64))
 
 
 def load_trainer(step, B=None, T=None, opt=True, **kw):
@@ -428,6 +463,8 @@ def load_trainer(step, B=None, T=None, opt=True, **kw):
         par[n + ".e"] = np.load(os.path.join(step, n + ".e.npy")).astype(I64)
     for n in H.gain_names(cfg):
         par[n] = np.load(os.path.join(step, n + ".npy")).astype(I64)
+    if cfg.NG and "groups" not in kw:
+        kw = dict(kw, groups=load_groups(step))
     tr = H.Trainer(cfg, par, **kw)
     if opt and has_opt(step):
         for n, st in tr.st.items():

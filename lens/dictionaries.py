@@ -36,6 +36,7 @@ from pathlib import Path
 import numpy as np
 
 from tern import intref as R
+from ternary.corpus import read_tokens
 
 from . import inspector as I
 
@@ -1323,7 +1324,7 @@ def corpus_windows(corpus, n, T, seed=0, split="valid"):
     f = d / f"{split}.bin"
     if not f.exists():
         raise SystemExit(f"corpus {corpus!r}: {f} missing (prepare it: phase0/data.py, phase0/web_data.py)")
-    tok = np.memmap(f, dtype=np.uint16, mode="r")
+    tok = read_tokens(f)
     starts = np.random.default_rng(seed).integers(0, len(tok) - T - 1, size=n)
     return [tok[s:s + T].astype(np.int64).tolist() for s in starts], d / "tokenizer.json"
 

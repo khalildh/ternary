@@ -1,0 +1,71 @@
+# Token files: a corpus's token ids, little-endian uint16 (the default) or uint32 (a vocabulary above 65536, such as
+# the 3^11 = 177,147 tokens of docs/next_pretraining.md). A token file DIR/X.bin is uint32 when DIR/meta.json has
+# "dtype": "uint32" (ternary/corpus.py token_dtype / write_tokens, the Python side), uint16 otherwise. Its masks
+# (X.mask.bin, a byte per token) and image rows (X.img.bin, int32 per token) count tokens either way.
+#
+#   import tokfile
+#   let n = tokfile.count(path)               # tokens in the file
+#   let w = tokfile.load(path, start, k)      # ints: the k ids from token `start`
+#   let b = tokfile.width(path)               # 2 or 4 bytes per token
+
+import json
+
+let _W = map_new()                            # directory -> bytes per token (read once)
+
+fn _dir(path) {
+    let i = len(path) - 1
+    while i >= 0 {
+        if path[i] == 47 { return substr(path, 0, max(i, 1)) }
+        i = i - 1
+    }
+    return "."
+}
+
+fn _meta_width(m) {
+    match json.read(m) {
+        Ok(v) => { return _dtype_width(m, v) }
+        Err(e) => { panic(format("{}: {}", m, e)) }
+    }
+    return 2
+}
+
+fn _dtype_width(m, v) {
+    match json.get(v, "dtype") {
+        Some(x) => {
+            let s = json.as_str(x)
+            if opt_eq(s, Some("uint32")) { return 4 }
+            if opt_eq(s, Some("uint16")) { return 2 }
+            panic(format("{}: \"dtype\" must be \"uint16\" or \"uint32\"", m))
+        }
+        None => { return 2 }
+    }
+    return 2
+}
+
+# bytes per token of the token file path: 4 when its directory's meta.json says "dtype": "uint32", else 2
+fn width(path) {
+    let d = _dir(path)
+    let w = map_get_or(_W, d, 0)
+    if w > 0 { return w }
+    w = 2
+    if file_exists(d + "/meta.json") { w = _meta_width(d + "/meta.json") }
+    map_set(_W, d, w)
+    return w
+}
+
+# the number of tokens in the file
+fn count(path) {
+    let n = u16_len(path)
+    if width(path) == 2 { return n }
+    if n % 2 != 0 { panic(format("{}: {} bytes, not whole uint32 tokens", path, 2 * n)) }
+    return n / 2
+}
+
+# k token ids from token `start` (ints)
+fn load(path, start, k) {
+    if width(path) == 2 { return load_u16(path, start, k) }
+    let w = load_u16(path, 2 * start, 2 * k)
+    let r = ints_zeros(k)
+    for i in 0..k { r[i] = w[2 * i] + 65536 * w[2 * i + 1] }
+    return r
+}

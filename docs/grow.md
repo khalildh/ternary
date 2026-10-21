@@ -12,7 +12,9 @@ its new parts get gradients from the first step (or, for a few, once a zero neig
 | **residual width with more heads**: D → D2, the head size kept (d768 / 8 heads → d960 / 10 heads) | the residual stream's new dims are zero and stay zero; the cfg's **base width D0** (the source's D) is the norms' divisor and the cube's √ | D2 ≤ 1024 |
 
 More heads at a fixed D (a smaller head size) is not exact ([below](#more-heads-at-a-fixed-d_model)). The three
-combine in one call (`--dmodel 960 --layers 24 --ffn 90`).
+combine in one call (`--dmodel 960 --layers 24 --ffn 90`). A two-level head (cfg NG > 0, integer_hybrid.md "Two-level
+head") grows too: its group scorer `grp` widens as E (new columns zero, reading the zero dims), the map `groups.npy`
+is copied, and `--check` compares the group scores as well as the logits (`tests/test_grow.py` `test_two_level*`).
 
 ```sh
 uv run python -m grow runs/mix-d768-l12-v3-decay15m/step_247804 runs/mix-d768-l24/step_247804 --layers 24 --check 3

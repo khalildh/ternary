@@ -311,7 +311,8 @@ let POLYMORPHIC = ["abs", "chan", "close", "decimal", "expect", "float", "format
     "unwrap"]
 let poly_set = set_of(POLYMORPHIC)
 let TTY_FNS = set_of(["assign", "bcast", "bitlen", "cast", "cast_sr", "clamp", "contiguous", "eq", "floordiv", "ge",
-    "gt", "iexp", "isqrt", "le", "load_tensor", "lt", "ne", "ones_like", "packed", "rand32", "relu", "reshape", "rshr",
+    "gt", "iexp", "isqrt", "le", "load_tensor", "lt", "ne", "ones_like", "packed", "rand32", "rand32_at", "relu",
+    "reshape", "rshr",
     "rshr_sr", "save_tensor", "scatter_add", "scatter_wadd", "shape", "shift", "shl", "sigmoid", "sjoin", "step",
     "sum_like", "take", "take_wsum", "targmax", "tconcat", "tcos", "tcrop", "tdiag", "tdiag_embed", "tensor",
     "tensor_of", "texp", "tfold", "tlog", "tmax", "tmean", "tmin", "to_floats", "to_ints", "to_trits", "topk", "tpad",
@@ -927,9 +928,9 @@ fn tensor_overload(name, ts, pos) {
 let ARITY_NAMES = ["tensor", "zeros", "load_tensor", "save_tensor", "clamp", "cast", "cast_sr", "rshr_sr", "rshr", "shl",
     "floordiv", "take", "reshape", "where", "scatter_add", "rand32", "assign", "take_wsum", "scatter_wadd", "topk", "lt",
     "le", "gt", "ge", "eq", "ne", "shift", "unfold", "tconcat", "bcast", "sum_like", "tfold", "tzeros", "tdiag",
-    "tdiag_embed", "tpad", "tcrop", "sjoin"]
+    "tdiag_embed", "tpad", "tcrop", "sjoin", "rand32_at"]
 let ARITY_NS = [2, 2, 3, 2, 3, 2, 4, 4, 2, 2, 2, 2, 2, 3, 3, 3, 2, 3, 4, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 2, 2, 2, 2, 3, 3,
-    2, 2, 2]
+    2, 2, 2, 3]
 
 fn exprs(args) {
     let ts: list[Ty] = []
@@ -1000,6 +1001,11 @@ fn tensor_call(name, args, pos) {
         let t = expr(args[0])
         unify(expr(args[1]), INT, args[1])
         return tensor_deferred([t], "topk", "", pos, what)
+    }
+    if name == "rand32_at" {
+        let t = expr(args[0])
+        ints_args(args[1..len(args)])
+        return tensor_deferred([t], "rand_at", "", pos, what)
     }
     if name == "shift" | name == "unfold" | name == "tconcat" {
         let k = 1
@@ -1302,6 +1308,10 @@ fn tensor_rule(rule, data, di, args0, pos, what) {
     }
     if rule == "topk" {
         if ds[0] == "" | is_tfloat(ds[0]) | ds[0] == WIDE { fail("topk(): needs an integer tensor (not int128), got " + show(args[0]), pos) }
+        return TensorT("int64", rs[0])
+    }
+    if rule == "rand_at" {
+        if ds[0] == "" | is_tfloat(ds[0]) | ds[0] == WIDE { fail("rand32_at(): indices must be an integer tensor (not int128), got " + show(args[0]), pos) }
         return TensorT("int64", rs[0])
     }
     if rule == "wsum" {

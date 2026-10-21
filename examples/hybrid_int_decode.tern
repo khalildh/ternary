@@ -264,7 +264,6 @@ fn new_opts(c: HM.Cfg, P: HM.Params, R, Tmax, gpu: logic, o: list[int]) -> Dec {
                      X.DH))
     }
     if ql < 0 | ql > 13 { panic(format("hybrid_int_decode: qlevels={}: 0..13", ql)) }
-    if c.NG > 0 & db > 0 { panic("hybrid_int_decode: block diffusion with a two-level head") }
     if c.NG > 0 & -HM.has_groups() { panic("hybrid_int_decode: a two-level head: HM.set_groups (load_params) first") }
     # the batched prefill (GPU, the cache as words): C positions per chunk, C R rows (at most 4096; the scores'
     # 8 H R C Tmax bytes at most 512 MB but for C = 8)
@@ -310,8 +309,7 @@ fn new_opts(c: HM.Cfg, P: HM.Params, R, Tmax, gpu: logic, o: list[int]) -> Dec {
     if len(o) > 4 { et = o[4] }
     if et < -1 | et > 1 { panic(format("hybrid_int_decode: etrit={}: -1 (auto), 0 or 1", et)) }
     let ET = []
-    if c.NG > 0 & et == 1 { panic("hybrid_int_decode: etrit=1 with a two-level head (its fused kernel reads E's int8 words)") }
-    if mv & et != 0 & c.D % 16 == 0 & c.NG == 0 {
+    if mv & et != 0 & c.D % 16 == 0 {
         if is_trit(P.mats[0].W) {
             push(ET, zeros("int32", [c.V, c.D / 16]))
         } else if et == 1 {
@@ -984,6 +982,7 @@ fn cpu_block(d: Dec, tok: tensor[int64, 1], C) -> tensor[int32, 2] {
     }
     HM.inorm(X.X[c.NL], P.gains[2 * c.NL].g[0], X.FQ, X.FA, c.D0)
     HM.lin(X.FQ, X.FA, P.mats[0], X.LOG, 16, HM.HI32, none, false)
+    if c.NG > 0 { HM.lin(X.FQ, X.FA, P.mats[HM.hi(c)], X.GL, 16, HM.HI32, none, false) }   # (two-level: block_gl)
     return X.LOG
 }
 
@@ -1003,6 +1002,9 @@ fn gpu_block(d: Dec, tok: tensor[int64, 1], C) -> tensor[int32, 2] {
     pf_rows(d, tok, C, 1)
     launch(K.norm_fwd, HM.cdiv(N * 32, 256), X.X[c.NL], P.gains[2 * c.NL].g, G.FH, X.FA, c.D, c.D0, N, HM.p64(c.D))
     HM.glin_rows(X, N, G.FH, X.FA, 0, P.mats[0], [X.LOG, zeros("int32", [1, 1])], [16, HM.HI32, 0])
+    if c.NG > 0 {                                     # (two-level: the group scores, block_gl)
+        HM.glin_rows(X, N, G.FH, X.FA, HM.hi(c), P.mats[HM.hi(c)], [X.GL, zeros("int32", [1, 1])], [16, HM.HI32, 0])
+    }
     gpu_batch_end()
     return X.LOG
 }
@@ -1015,6 +1017,12 @@ fn block_logits(d: Dec, tok: tensor[int64, 1], C) -> tensor[int32, 2] {
     if d.pos[0] + C > d.Tmax { panic(format("hybrid_int_decode: the context is full ({} positions)", d.Tmax)) }
     if d.gpu { return gpu_block(d, tok, C) }
     return cpu_block(d, tok, C)
+}
+
+# (a two-level head) the group scores of the last block_logits' rows (the same rows; read before the next call)
+fn block_gl(d: Dec, C) -> tensor[int32, 2] {
+    if d.gpu { return d.PX[0].GL }
+    return block_ctx(d, C).GL
 }
 
 # the MASK id's logit in the diffusion sampler: below every int32 logit, never drawn
@@ -1032,7 +1040,12 @@ fn sample_conf(lg: tensor[int32, 1], temp, top_k, seed, ctr, row, mask_id) -> (i
         let w = rshr(iexp(l - tmax(l)), 10)
         return (y, HM.fdiv(bit_shl(w[y], 30), tsum(w)))
     }
-    let k = eff_k(V, top_k)
+    return conf_draw(l, temp, top_k, seed, ctr, row)
+}
+
+# sample() at temp > 0 on the scores l, with its confidence: (the index drawn, floor(w 2^30 / S) over the top-k weights)
+fn conf_draw(l: tensor[int64, 1], temp, top_k, seed, ctr, row) -> (int, int) {
+    let k = eff_k(shape(l)[0], top_k)
     let idx = topk(l, k)
     let lv = take(l, idx)
     let w = to_ints(rshr(iexp(floordiv(shl(lv - lv[0], 16), temp)), 10))
@@ -1047,6 +1060,28 @@ fn sample_conf(lg: tensor[int32, 1], temp, top_k, seed, ctr, row, mask_id) -> (i
         if acc > u { return (ids[j], HM.fdiv(bit_shl(w[j], 30), S)) }
     }
     return (ids[k - 1], HM.fdiv(bit_shl(w[k - 1], 30), S))
+}
+
+# The block-diffusion draw of a two-level head (tern/intref_hybrid_decode.py sample_conf2): mask_id's token score (and,
+# a group of that one token, its group score) MASK_FLOOR; temp > 0 the group by conf_draw on gl (PRNG element row),
+# the token by conf_draw on its scores (element rows + row), the confidence rshr(cg ct, 30); temp 0 the certified
+# greedy token (greedy2) and its p (Q30)
+fn sample_conf2(lg: tensor[int32, 1], gl: tensor[int32, 1], o: list[int], ctr, row, rows) -> (int, int) {
+    let temp = o[3]
+    let mid = o[2]
+    let l = cast(lg, "int64")
+    let g = cast(gl, "int64")
+    if mid >= 0 & mid < shape(l)[0] {
+        l[mid] = MASK_FLOOR
+        if shape(HM.members())[1] == 1 { g[HM.groups()[mid]] = MASK_FLOOR }
+    }
+    if temp <= 0 {
+        let (y, p, n) = greedy2(cast(l, "int32"), cast(g, "int32"))
+        return (y, p)
+    }
+    let (gs, cg) = conf_draw(g, temp, o[4], o[5], ctr, row)
+    let (j, ct) = conf_draw(take(l, HM.members()[gs]), temp, o[4], o[5], ctr, rows + row)
+    return (HM.members()[gs][j], HM.fdiv(cg * ct + 536870912, 1073741824))
 }
 
 # (confidence, position, token): the most confident first, ties by position
@@ -1106,13 +1141,20 @@ fn diffuse(d: Dec, prompt: list[int], n, o: list[int], stop: list[int], stream: 
         for s in 0..S {
             if len(todo[0]) == 0 { break }
             let lg = block_logits(d, cur, nb)
+            let gl = lg
+            if d.c.NG > 0 { gl = block_gl(d, nb) }
             steps = steps + 1
             let k = HM.cdiv(len(todo[0]), S - s)
             for u in 0..R {
                 let cand = []
                 for j in todo[u] {
-                    let (y, cf) = sample_conf(lg[j * R + u], o[3], o[4], o[5], g0 + j, s * R + u, mid)
-                    push(cand, (cf, j, y))
+                    if d.c.NG > 0 {
+                        let (y, cf) = sample_conf2(lg[j * R + u], gl[j * R + u], o, g0 + j, s * R + u, S * R)
+                        push(cand, (cf, j, y))
+                    } else {
+                        let (y, cf) = sample_conf(lg[j * R + u], o[3], o[4], o[5], g0 + j, s * R + u, mid)
+                        push(cand, (cf, j, y))
+                    }
                 }
                 sort_by(cand, by_conf)
                 let keep = []
@@ -1186,9 +1228,11 @@ fn sample_launch(d: Dec, slot, temp, top_k, seed) {
     if d.h2 {
         let c = d.c
         let ng = HM.hi(c)
-        launch(K.dn_head2, d.R, d.QW, d.QA, d.PW[ng], d.P.mats[ng].e, d.PW[0], d.P.mats[0].e, HM.GMEM32[0], d.TOK, d.OUT,
+        let pe = d.PW[0]
+        if len(d.ET) > 0 { pe = d.ET[0] }                 # (a trit E: its packed codes)
+        launch(K.dn_head2, d.R, d.QW, d.QA, d.PW[ng], d.P.mats[ng].e, pe, d.P.mats[0].e, HM.GMEM32[0], d.TOK, d.OUT,
                d.X.G.SAT, HM.cdiv(c.D, 4), c.NG, HM.fdiv(c.V, c.NG), temp, eff_k(c.V, top_k), HM.prng_key(seed, d.pos[0]),
-               d.R, slot)
+               d.R, slot, etrit(d))
         return ()
     }
     launch(K.dn_sample, d.R, d.X.LOG, d.TOK, d.OUT, d.c.V, temp, eff_k(d.c.V, top_k),

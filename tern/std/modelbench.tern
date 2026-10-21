@@ -35,6 +35,7 @@
 
 import json
 import bpe
+import tokfile
 
 let VERSION = "modelbench/2"
 let BENCHES = ["lm", "induction", "recall", "needle", "tasks", "kl", "speed", "memory", "consistency", "longctx"]
@@ -50,7 +51,7 @@ type Decoder = { reset: fn() -> unit, step: fn(int) -> tensor[float32, 1] }
 type Model = { name: str, vocab: int, max_len: int, params: int, weight_bits: int, state_bits: fn(int) -> int,
                score: fn(tensor[int64, 1]) -> tensor[float32, 2], decoder: Option[Decoder] }
 
-# model: the adapter's model path; data: .bin (uint16 tokens, phase0/data.py) or .npy (int64 [N, T + 1]);
+# model: the adapter's model path; data: .bin (uint16 or uint32 tokens: tokfile) or .npy (int64 [N, T + 1]);
 # seqs x len: the evaluation windows; tokenizer: data/tokenizer.json (bits per byte, text tasks; "none": without);
 # tasks: multiple-choice JSONL files; kl_ref / save_logprobs: reference log-probabilities to compare with / to write;
 # opts: --key value pairs the suite doesn't know (for the adapter, `opt`)
@@ -257,8 +258,9 @@ fn _secs(t0) -> float { return float(clock_ns() - t0) / 1000000000.0 }
 
 # ------------------------------------------------------------------ evaluation data
 
-# N windows of T + 1 tokens: .npy (int64, rank 2, used as given, the first seqs rows) or a .bin of uint16
-# tokens (phase0/data.py valid.bin), cut into consecutive disjoint windows from the start
+# N windows of T + 1 tokens: .npy (int64, rank 2, used as given, the first seqs rows) or a .bin token file (uint16, or
+# uint32 per its directory's meta.json: tokfile; phase0/data.py valid.bin), cut into consecutive disjoint windows from
+# the start
 type Data = { tokens: tensor[int64, 2], path: str, hash: int }
 
 # The tokenizer, when there is one: the BPE (text tasks) and the bytes each token stands for (bits per byte;
@@ -292,9 +294,9 @@ fn load_data(c: Config) -> Data {
         }
         for i in 0..c.seqs { t[i] = all[i][0..w] }
     } else {
-        let n = u16_len(c.data)
+        let n = tokfile.count(c.data)
         if n < c.seqs * w { panic(format("modelbench: {} has {} tokens, need {}", c.data, n, c.seqs * w)) }
-        t = reshape(tensor_of(load_u16(c.data, 0, c.seqs * w)), [c.seqs, w])
+        t = reshape(tensor_of(tokfile.load(c.data, 0, c.seqs * w)), [c.seqs, w])
     }
     let h = 0
     for i in 0..c.seqs { h = hash_ints(to_ints(t[i]), h) }
@@ -968,7 +970,7 @@ fn _long_lp(M: Model, tok: tensor[int64, 1], mode: str, T) -> tensor[float64, 1]
     return out
 }
 
-# --longctx-seqs K windows of T + 1 tokens of --longctx-data (uint16 .bin; default the --data file) at random offsets
+# --longctx-seqs K windows of T + 1 tokens of --longctx-data (a .bin token file; default the --data file) at random offsets
 # (seeded; the same offsets for every T and mode: window T is the first T + 1 tokens of the longest), for T in
 # --longctx-lens and each mode of --longctx-modes: the mean NLL per bucket, overall, and the last bucket's minus
 # the first 1024 positions' (delta: > 0 when the loss rises past the start)
@@ -982,7 +984,7 @@ fn bench_longctx(M: Model, c: Config) -> BenchResult {
     if len(_LONG) == 0 { modes = ["score"] }
     let Tmax = 0
     for T in lens { Tmax = max(Tmax, T) }
-    let n = u16_len(path)
+    let n = tokfile.count(path)
     if n < Tmax + 2 { panic(format("modelbench: longctx needs {} tokens, {} has {}", Tmax + 1, path, n)) }
     rand_seed(c.seed * 1000 + 29)
     let offs = []
@@ -990,7 +992,7 @@ fn bench_longctx(M: Model, c: Config) -> BenchResult {
     for _ in 0..K {
         let off = rand_int(0, n - Tmax - 2)
         push(offs, off)
-        h = hash_ints(load_u16(path, off, Tmax + 1), h)
+        h = hash_ints(tokfile.load(path, off, Tmax + 1), h)
     }
     for mode in modes {
         for T in lens {
@@ -1001,7 +1003,7 @@ fn bench_longctx(M: Model, c: Config) -> BenchResult {
             let per = []
             let t0 = clock_ns()
             for off in offs {
-                let lp = _long_lp(M, tensor_of(load_u16(path, off, T + 1)), mode, T)
+                let lp = _long_lp(M, tensor_of(tokfile.load(path, off, T + 1)), mode, T)
                 let s = 0.0
                 for b in 0..nb {
                     let hi = min(_LONG_EDGES[b + 1], T)

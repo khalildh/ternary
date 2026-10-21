@@ -166,6 +166,50 @@ def test_loss_and_score_gradients():
             assert abs(H2.logprob(gl[n], lg[n], tgt[n], groups)[0] / 65536 - math.log(p[n, tgt[n]] / Q30)) < 1e-3
 
 
+def float_kl2(gl, lg, pT, groups):
+    """KL(pT || q) of the two-level q of one row (floats) and its gradients wrt the group scores and the logits."""
+    q = float_full(gl[None] * 65536, lg[None] * 65536, groups)[0]
+    kl = float(np.sum(np.where(pT > 0, pT * (np.log(np.maximum(pT, 1e-300)) - np.log(q)), 0)))
+    g = gl - gl.max()
+    qg = np.exp(g) / np.exp(g).sum()
+    PT = np.array([pT[groups == k].sum() for k in range(len(gl))])
+    dl = np.zeros(len(lg))
+    for k in range(len(gl)):
+        m = groups == k
+        e = np.exp(lg[m] - lg[m].max())
+        dl[m] = PT[k] * e / e.sum() - pT[m]
+    return kl, dl, qg - PT
+
+
+@pytest.mark.parametrize("teacher", ["flat", "two"])
+def test_kl2_loss(teacher):
+    """kl2_loss (teacher=, the two-level student): the loss and both levels' gradients against float64, for a flat
+    teacher (softmax over V) and a two-level one (the product); a teacher equal to the student gives ~0."""
+    V, NG, N = 120, 8, 6
+    rng = np.random.default_rng(11)
+    groups = H2.balanced_groups(V, NG, rng.permutation(V))
+    gl, lg = rnd_scores(rng, N, NG, 2.0), rnd_scores(rng, N, V, 2.0)
+    tl, tg = rnd_scores(rng, N, V, 2.0), (rnd_scores(rng, N, NG, 2.0) if teacher == "two" else None)
+    tgt = rng.integers(0, V, N)
+    tgt[2] = -1
+    lv, dl, dgl = H2.kl2_loss(lg, gl, tl, tg, tgt, groups)
+    assert lv[2] == 0 and not dl[2].any() and not dgl[2].any()
+    for n in range(N):
+        if tgt[n] < 0:
+            continue
+        if tg is None:
+            e = np.exp(tl[n] / 65536 - (tl[n] / 65536).max())
+            pT = e / e.sum()
+        else:
+            pT = float_full(tg[n:n + 1], tl[n:n + 1], groups)[0]
+        kl, fdl, fdgl = float_kl2(gl[n] / 65536, lg[n] / 65536, pT, groups)
+        assert abs(lv[n] / 65536 - kl) < 1e-3 * max(1, kl)
+        assert np.all(np.abs(dl[n] / 2.0**24 - fdl) <= 2e-4 * np.abs(fdl) + 2e-6)
+        assert np.all(np.abs(dgl[n] / 2.0**24 - fdgl) <= 2e-4 * np.abs(fdgl) + 3e-5)        # (iexp: ~1e-5)
+    same, dls, dgs = H2.kl2_loss(lg, gl, lg, gl, tgt, groups)
+    assert np.abs(same).max() <= 64 and np.abs(dls).max() <= 64 and np.abs(dgs).max() <= 64
+
+
 TINY = [64, 32, 1, 2, 6, 1, 2, 8]          # V D NL H F KVQ B T
 
 
@@ -193,6 +237,42 @@ def test_init_grp_is_the_mean_row():
     assert np.abs(G - want).max() <= np.abs(want).max(axis=1).max() / 127 * 0.51 + 1e-9
 
 
+def dense(dlg, idx, V):
+    """The dense (N, V) dlogits of gathered ones (dlg at idx, 0 elsewhere)."""
+    out = np.zeros((len(dlg), V), I64)
+    np.put_along_axis(out, idx, dlg, axis=1)
+    return out
+
+
+@pytest.mark.parametrize("V,NG,N,D", [(64, 8, 40, 16), (729 * 3, 3, 24, 8), (3 ** 11, 243, 6, 4)])
+def test_gathered_head_equals_dense(V, NG, N, D):
+    """The gathered training head (only the target groups' logits; intref_head2 gathered_logits / loss2g / head_dx /
+    head_dw, what the trainer computes) gives the integers of the dense path (all V logits, loss2, lin_dx / lin_dw on
+    the dense dlogits), masked rows and a 3^11 vocabulary (243 groups of 729) included."""
+    rng = np.random.default_rng(V + N)
+    groups = H2.balanced_groups(V, NG, rng.permutation(V))
+    fq = rng.integers(-127, 128, (N, D)).astype(I64)
+    fa = rng.integers(1 << 22, 1 << 26, N).astype(I64)
+    E8 = rng.integers(-127, 128, (V, D)).astype(I64)
+    eE = rng.integers(1 << 20, 1 << 27, V).astype(I64)
+    G8 = rng.integers(-127, 128, (NG, D)).astype(I64)
+    eG = rng.integers(1 << 20, 1 << 27, NG).astype(I64)
+    tgt = rng.integers(0, V, N).astype(I64)
+    tgt[::5] = -1
+    tgt[1:4] = tgt[4]                                              # rows sharing a target group
+    logits = H.lin(fq, fa, E8, eE, 16, H.I32MAX)
+    gl = H2.group_logits(fq, fa, G8, eG)
+    lv, dl, dgl = H2.loss2(logits, gl, tgt, groups)
+    lg, idx = H2.gathered_logits(fq, fa, E8, eE, tgt, groups)
+    keep = tgt >= 0
+    assert np.array_equal(lg[keep], np.take_along_axis(logits, idx, axis=1)[keep]) and not lg[~keep].any()
+    lv2, dlg, dgl2 = H2.loss2g(lg, gl, tgt, groups)
+    assert np.array_equal(lv, lv2) and np.array_equal(dgl, dgl2) and np.array_equal(dense(dlg, idx, V), dl)
+    seed, ctr = (5 << 32) + 3, 77
+    assert np.array_equal(H2.head_dx(dlg, idx, eE, E8, V, seed, ctr), H.lin_dx(dl, eE, E8, seed, ctr))
+    assert np.array_equal(H2.head_dw(dlg, idx, fa, fq, V, seed, ctr + 1), H.lin_dw(dl, fa, fq, 24, seed, ctr + 1))
+
+
 def test_trainer_gradients_match_float():
     """The integer gradients of the group scorer (all rows) and E's head part (the target groups' rows only) against
     float64 from the same forward integers: within the int8 SR error quantizers' noise."""
@@ -208,11 +288,12 @@ def test_trainer_gradients_match_float():
     # E's head gradient: no gradient rows outside the target groups (the embedding part is the input tokens')
     tr2 = H.Trainer(cfg, par, groups=groups)
     f2 = tr2.forward(tok, tgt)
-    head = H.lin_dw(f2["dlogits"], f2["fa"], f2["fq"], 24, tr2.seed + (1 << 32), 256 + 2 * 4 * cfg.NL + 1)
+    dl = dense(f2["dlg"], f2["idx"], cfg.V)
+    head = H.lin_dw(dl, f2["fa"], f2["fq"], 24, tr2.seed + (1 << 32), 256 + 2 * 4 * cfg.NL + 1)
     hit = np.zeros(cfg.V, bool)
     hit[np.isin(groups, groups[tgt])] = True
     assert not head[~hit].any() and head[hit].any()
-    wantE = (f2["dlogits"] / 2.0**24).T @ h
+    wantE = (dl / 2.0**24).T @ h
     assert np.linalg.norm(head / 2.0**20 - wantE) < 0.05 * np.linalg.norm(wantE)
 
 

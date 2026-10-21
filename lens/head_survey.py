@@ -53,6 +53,8 @@ from pathlib import Path
 
 import numpy as np
 
+from ternary.corpus import read_tokens
+
 THRESHOLDS = {
     "rule_fid": 0.9,       # rule: its position is the head's argmax on >= this share of the queries
     "hard_mass": 0.7,      # ... and gets >= this mean probability (hardening keeps most of the output)
@@ -179,7 +181,7 @@ def token_file(data, split="valid"):
 
 def windows(data, n, T, seed=0, split="valid"):
     """n windows of T tokens (n, T) at random starts (sorted) of a corpus's uint16 token file."""
-    tok = np.memmap(token_file(data, split), dtype=np.uint16, mode="r")
+    tok = read_tokens(token_file(data, split))
     if len(tok) < T:
         raise ValueError(f"{token_file(data, split)}: {len(tok)} tokens, fewer than one window of {T}")
     starts = np.sort(np.random.default_rng(seed).integers(0, len(tok) - T + 1, n))

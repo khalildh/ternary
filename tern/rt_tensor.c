@@ -1590,6 +1590,27 @@ tensor_t *rt_t_rand32(const list_t *shape, int64_t seed, int64_t ctr) {
     return o;
 }
 
+// rand32_at(idx, seed, ctr): rand32's stream at the given flat indices, element i = lowbias32((idx[i] + key) mod 2^32)
+// (int64, idx's shape)
+typedef struct { const char *a; int64_t *v, n, d; uint32_t key; } rnda_t;
+
+static void rnda_item(void *ctx, int64_t it) {
+    const rnda_t *j = ctx;
+    int64_t lo = it * CHUNK, hi = lo + CHUNK < j->n ? lo + CHUNK : j->n, es = esize(j->d);
+    for (int64_t i = lo; i < hi; i++) j->v[i] = lowbias32((uint32_t)ld_i(j->d, j->a + i * es) + j->key);
+}
+
+tensor_t *rt_t_rand32_at(const tensor_t *idx, int64_t seed, int64_t ctr) {
+    ready(idx, NULL, NULL);
+    if (is_f(idx->dtype) || idx->dtype == D_I128) FAIL("rand32_at(): indices must be an integer tensor (not int128)");
+    if (idx->dtype == D_PTRIT) idx = rt_t_unpack(idx);
+    tensor_t *o = t_new(D_I64, idx->rank, idx->shape, 0);
+    const tensor_t *a = dense(idx);
+    rnda_t j = {a->data, (int64_t *)o->data, o->size, a->dtype, prng_key(seed, ctr)};
+    if (j.n) rt_kernel_par((j.n + CHUNK - 1) / CHUNK, j.n, &j, rnda_item);
+    return o;
+}
+
 static void for_each(const tensor_t *t, void (*f)(void *ctx, const char *p), void *ctx) {
     int64_t idx[TMAX] = {0}, es = esize(t->dtype);
     if (!t->size) return;

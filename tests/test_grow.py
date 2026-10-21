@@ -475,3 +475,61 @@ def test_d0_default():
     a = IH.Trainer(c, par).forward(tok, tok)["logits"]
     b = IH.Trainer(IH.Cfg(*D0_SHAPE[:8]), par).forward(tok, tok)["logits"]
     assert not np.array_equal(a, b)
+
+
+# ---------------------------------------------------------------- the two-level head (docs/integer_hybrid.md)
+
+TWO = [72, 32, 2, 2, 6, 4, 2, 20, 127, 0, 32, 8]   # 8 groups of 9
+
+
+@pytest.fixture(scope="module")
+def src2(tmp_path_factory):
+    """A two-level checkpoint after 3 steps of the spec's trainer (the group scorer trained, groups.npy saved)."""
+    from tern import intref_head2 as H2
+    rng = np.random.default_rng(4)
+    c = IH.Cfg(*TWO)
+    groups = H2.balanced_groups(72, 8, rng.permutation(72))
+    tr = IH.Trainer(c, IH.from_float(c, float_params(TWO, rng), groups=groups), seed=4, steps=20, warmup=2,
+                    groups=groups)
+    for _ in range(3):
+        w = rng.integers(0, c.V, (c.N + 1,))
+        tr.step(w[:-1], w[1:])
+    step = tmp_path_factory.mktemp("src2") / "run" / "step_00003"
+    G.save_trainer(tr, step)
+    return step
+
+
+@pytest.mark.parametrize("kw", [dict(layers=4, ffn=8), dict(dmodel=48, layers=3), dict(dmodel=64, where="append",
+                                                                                       layers=3, ffn=7)])
+def test_two_level(src2, tmp_path, kw):
+    """grp widens as E (new columns 0) and the map is copied: the grown model's logits and group scores are the
+    source's bit for bit (grow's --check compares both), and it trains (the spec's trainer from the files)."""
+    out = tmp_path / "g" / "step_00003"
+    c = G.grow(str(src2), str(out), **kw)
+    assert c.NG == 8 and np.load(out.parent / "cfg.npy").tolist()[11] == 8
+    assert np.array_equal(np.load(out / "groups.npy"), np.load(src2 / "groups.npy"))
+    tok = windows(72, T=20)
+    (la, ga), (lb, gb) = G.scores(src2, tok), G.scores(out, tok)
+    assert np.array_equal(la, lb) and np.array_equal(ga, gb) and np.abs(ga).max() > 0
+    assert np.load(out / "grp.npy").shape == (8, c.D) and not np.load(out / "grp.npy")[:, 32:].any()
+    grow_main([str(src2), str(tmp_path / "h" / "step_00003"), "--layers", "3", "--check", "2", "--check-len", "16"])
+    tr = G.load_trainer(str(out), steps=20, warmup=2)
+    rng = np.random.default_rng(5)
+    w = rng.integers(0, 72, (tr.cfg.N + 1,))
+    l0 = tr.step(w[:-1], w[1:])["loss"]
+    for _ in range(3):
+        tr.step(w[:-1], w[1:])
+    assert tr.step(w[:-1], w[1:])["loss"] < l0
+
+
+def test_two_level_compiled_eval(src2, tmp_path, exe):
+    """The compiled trainer's eval of a grown two-level checkpoint (the scorer, the map read back) == the source's."""
+    d = tmp_path / "data"
+    d.mkdir()
+    rng = np.random.default_rng(10)
+    rng.integers(0, 72, 4000).astype(np.uint16).tofile(d / "train.bin")
+    rng.integers(0, 72, 600).astype(np.uint16).tofile(d / "valid.bin")
+    out = tmp_path / "g" / "step_00003"
+    G.grow(str(src2), str(out), dmodel=48, layers=3, ffn=7)
+    ev = [run([str(exe), "eval", str(s), f"data={d}", "eval_tokens=160"]).split() for s in (src2, out)]
+    assert ev[0][3] == ev[1][3] and float(ev[0][3]) > 0

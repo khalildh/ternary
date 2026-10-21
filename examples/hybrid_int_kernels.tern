@@ -1267,6 +1267,372 @@ gpu kernel xent2(L: buf[int32], GL: buf[int32], tgt: buf[int64], GRP: buf[int32]
     }
 }
 
+# ---------------------------------------------------------------- the gathered two-level head (training)
+#
+# The training head on each row's target group only (tern/intref_head2.py gathered_logits, loss2g, head_dx, head_dw;
+# examples/hybrid_int_model.tern gpu_head2): L is (N x S), row n's logits at its target group's members (members
+# order), then their dlogits. The rows sorted by target group in blocks of 32 (ROWS: each sorted row's original row,
+# -1 padding), E's rows in members order (eperm). The draws are the dense (N, V) stream's: lowbias32((n V + v + key)
+# mod 2^32) for token v of row n.
+
+# E's int8 rows in members order (MEM: the members of every group, flat) as halves: EP[p lp + d] and transposed EPT[d
+# lt + p], and their row scales eP[p] (grid [cdiv(D, 256), V])
+gpu kernel eperm(W: buf[int8], e: buf[int64], MEM: buf[int32], EP: buf[float16], EPT: buf[float16], eP: buf[int64],
+                 D: uint32, lp: uint32, lt: uint32) group 256 {
+    let d = group_id(0) * 256 + local_index()
+    let p = group_id(1)
+    if d >= D { return }
+    let v = uint32(MEM[p])
+    let h = float16(int32(W[v * D + d]))
+    EP[p * lp + d] = h
+    EPT[d * lt + p] = h
+    if d == 0 { eP[p] = e[v] }
+}
+
+# rows of halves (ld each) in the sorted order: HS[r] = H[ROWS[r]] (0 for padding), grid [cdiv(ld, 256), rows]
+gpu kernel hgather(H: buf[float16], HS: buf[float16], ROWS: buf[int32], ld: uint32) group 256 {
+    let c = group_id(0) * 256 + local_index()
+    let r = group_id(1)
+    if c >= ld { return }
+    let n = ROWS[r]
+    if n < 0 {
+        HS[r * ld + c] = float16(0.0)
+    } else {
+        HS[r * ld + c] = H[uint32(n) * ld + c]
+    }
+}
+
+gpu kernel fill32(X: buf[int32], n: uint32) group 256 {
+    let i = global_id()
+    if i < n { X[i] = 0 }
+}
+
+# immh over a table of 32 x 128 tiles (TT: 9 ints per tile [am0, ak0, bk0, bn0, K, mv, nv, cc0, cr0], one threadgroup
+# each, a simdgroup per 32 x 32): acc(m, n) = sum_{k < K} A(am0 + m, ak0 + k) B(bk0 + k, bn0 + n) with A(i, k) =
+# A[i lda + k] (ta 1: A[k lda + i], the rows read transposed) and B(k, j) = B[k ldb + j], on m < mv, n < nv; the output
+# row orow = ROWS[am0 + m] (rowmap 1; -1: none) or cr0 + m, column ocol = cc0 + n, at C[orow ldc + ocol] (tcf 1: C[ocol
+# ldc + orow]); modes as immh's: 0 C = acc, 1 clamp(rshr(acc rshr(RA[orow] CE[bn0 + n], s1), s2), +-lim) (SAT[1]),
+# 2 satc(rshr(acc RA[orow], 40 - RK[orow])) (SAT[0]). The operands zero beyond K up to a multiple of 8, in range for
+# every 8 x 8 load; flushed every fl steps of 8 terms (int8 x int8: 128)
+gpu kernel immg(A: buf[float16], B: buf[float16], C: buf[int32], RA: buf[int64], CE: buf[int64], RK: buf[int64],
+                SAT: buf[atomic_uint32], TT: buf[int32], ROWS: buf[int32], mode: uint32, rowmap: uint32, ta: uint32,
+                tcf: uint32, s1: int64, s2: int64, lim: int64, lda: uint32, ldb: uint32, ldc: uint32, fl: uint32)
+        group 128 {
+    let cs = mats("float32", 16)
+    let am = mats("float16", 4)
+    let bm = mats("float16", 4)
+    let acc = local("int32", 32)
+    let sg = simd_id()
+    let t = group_id() * 9
+    let am0 = uint32(TT[t])
+    let ak0 = uint32(TT[t + 1])
+    let bk0 = uint32(TT[t + 2])
+    let bn0 = uint32(TT[t + 3])
+    let K = uint32(TT[t + 4])
+    let mv = uint32(TT[t + 5])
+    let nv = uint32(TT[t + 6])
+    let cc0 = uint32(TT[t + 7])
+    let cr0 = uint32(TT[t + 8])
+    let sn = bn0 + sg * 32
+    let k: uint32 = 0
+    let k1 = floordiv(K + 7, 8) * 8
+    let run: uint32 = 0
+    while k < k1 {
+        if ta == 1 {
+            for i in uint32(0)..4 { am[i] = mat_load_t(A, (ak0 + k) * lda + am0 + 8 * i, lda) }
+        } else {
+            for i in uint32(0)..4 { am[i] = mat_load(A, (am0 + 8 * i) * lda + ak0 + k, lda) }
+        }
+        for j in uint32(0)..4 { bm[j] = mat_load(B, (bk0 + k) * ldb + sn + 8 * j, ldb) }
+        for i in uint32(0)..4 {
+            for j in uint32(0)..4 { cs[4 * i + j] = mat_mma(am[i], bm[j], cs[4 * i + j]) }
+        }
+        k = k + 8
+        run = run + 1
+        if run == fl | k >= k1 {
+            run = 0
+            for b in uint32(0)..16 {
+                acc[2 * b] = acc[2 * b] + int32(mat_elem(cs[b], 0))
+                acc[2 * b + 1] = acc[2 * b + 1] + int32(mat_elem(cs[b], 1))
+                cs[b] = mat_zeros()
+            }
+        }
+    }
+    let nsat: uint32 = 0
+    for i in uint32(0)..4 {
+        let m = 8 * i + mat_row()
+        for j in uint32(0)..4 {
+            for e in uint32(0)..2 {
+                let nl = sg * 32 + 8 * j + mat_col() + e
+                if m < mv & nl < nv {
+                    let orow = int64(cr0 + m)
+                    if rowmap == 1 { orow = int64(ROWS[am0 + m]) }
+                    if orow >= 0 {
+                        let ocol = int64(cc0 + nl)
+                        let ci = select(tcf == 1, ocol * int64(ldc) + orow, orow * int64(ldc) + ocol)
+                        let a = int64(acc[(4 * i + j) * 2 + e])
+                        if mode == 0 {
+                            C[ci] = int32(a)
+                        } else if mode == 1 {
+                            let y = rshr(a * rshr(RA[orow] * CE[bn0 + nl], s1), s2)
+                            nsat = nsat + clampn(y, lim)
+                            C[ci] = int32(clamp(y, 0 - lim, lim))
+                        } else {
+                            let y = rshr(a * RA[orow], 40 - RK[orow])
+                            nsat = nsat + clampn(y, 2147483647)
+                            C[ci] = int32(clamp(y, -2147483647, 2147483647))
+                        }
+                    }
+                }
+            }
+        }
+    }
+    add_cnt(SAT, select(mode == 2, uint32(0), uint32(1)), nsat)
+}
+
+# xent2 on the gathered logits (tern/intref_head2.py loss2g), one threadgroup per row: group RG[row] (-1: masked: loss
+# 0, the rows of GL and L 0), the target's slot RSL[row]; the group scores GL (N x NG) and the row's S logits L (N x S,
+# Q16): the loss into LOSS, pg - onehot (Q24) into GL, pt - onehot (Q24) into L in place
+gpu kernel xent2g(L: buf[int32], GL: buf[int32], RG: buf[int32], RSL: buf[int32], LOSS: buf[int64], NG: uint32,
+                  S: uint32) group 256 {
+    let red_m = shared("int64", 8)
+    let red_s = shared("int64", 8)
+    let red_m2 = shared("int64", 8)
+    let red_s2 = shared("int64", 8)
+    let lt_s = shared("int64", 2)
+    let row = group_id()
+    let tid = local_index()
+    let o = uint64(row) * uint64(S)
+    let og = uint64(row) * uint64(NG)
+    if RG[row] < 0 {
+        let j = tid
+        while j < S {
+            L[o + uint64(j)] = 0
+            j = j + 256
+        }
+        j = tid
+        while j < NG {
+            GL[og + uint64(j)] = 0
+            j = j + 256
+        }
+        if tid == 0 { LOSS[row] = 0 }
+        return
+    }
+    let g = uint32(RG[row])
+    let y = uint32(RSL[row])
+    let m = int64(-4611686018427387904)
+    let i = tid
+    while i < NG {
+        m = max(m, int64(GL[og + uint64(i)]))
+        i = i + 256
+    }
+    m = simd_max(m)
+    if lane_id() == 0 { red_m[simd_id()] = m }
+    if floormod(g, 256) == tid { lt_s[0] = int64(GL[og + uint64(g)]) }
+    barrier()
+    for s in uint32(0)..8 { m = max(m, red_m[s]) }
+    let Sg = int64(0)
+    i = tid
+    while i < NG {
+        let e = iexp(int64(GL[og + uint64(i)]) - m)
+        GL[og + uint64(i)] = int32(e)
+        Sg = Sg + e
+        i = i + 256
+    }
+    Sg = simd_sum(Sg)
+    if lane_id() == 0 { red_s[simd_id()] = Sg }
+    barrier()
+    Sg = 0
+    for s in uint32(0)..8 { Sg = Sg + red_s[s] }
+    let hg = bit_shr(Sg, 1)
+    i = tid
+    while i < NG {
+        let p = divq(bit_shl(int64(GL[og + uint64(i)]), 24) + hg, Sg)
+        GL[og + uint64(i)] = int32(select(i == g, p - 16777216, p))
+        i = i + 256
+    }
+    let mt = int64(-4611686018427387904)
+    i = tid
+    while i < S {
+        mt = max(mt, int64(L[o + uint64(i)]))
+        i = i + 256
+    }
+    mt = simd_max(mt)
+    if lane_id() == 0 { red_m2[simd_id()] = mt }
+    if floormod(y, 256) == tid { lt_s[1] = int64(L[o + uint64(y)]) }
+    barrier()
+    for s in uint32(0)..8 { mt = max(mt, red_m2[s]) }
+    let St = int64(0)
+    i = tid
+    while i < S {
+        let e = iexp(int64(L[o + uint64(i)]) - mt)
+        L[o + uint64(i)] = int32(e)
+        St = St + e
+        i = i + 256
+    }
+    St = simd_sum(St)
+    if lane_id() == 0 { red_s2[simd_id()] = St }
+    barrier()
+    St = 0
+    for s in uint32(0)..8 { St = St + red_s2[s] }
+    if tid == 0 { LOSS[row] = iln(Sg) - (lt_s[0] - m) + iln(St) - (lt_s[1] - mt) }
+    let ht = bit_shr(St, 1)
+    i = tid
+    while i < S {
+        let p = divq(bit_shl(int64(L[o + uint64(i)]), 24) + ht, St)
+        L[o + uint64(i)] = int32(select(i == y, p - 16777216, p))
+        i = i + 256
+    }
+}
+
+# dX's quantizer of the gathered dlogits (qrow on row n = ROWS[r] of w = L e, e = eP at its group's members), one
+# simdgroup per sorted row r: q as halves at Q[r ld + j] (a padding row: 0s), the GEMM's row factor and k into RC[n],
+# RK[n]; the draws at n V + MEM[g S + j]
+gpu kernel qrow2(L: buf[int32], eP: buf[int64], ROWS: buf[int32], RG: buf[int32], MEM: buf[int32], Q: buf[float16],
+                 RC: buf[int64], RK: buf[int64], S: uint32, V: uint32, key: uint32, ld: uint32, rows: uint32) group 256 {
+    let r = floordiv(global_id(), 32)
+    if r >= rows { return }
+    let n = ROWS[r]
+    if n < 0 {
+        let j = lane_id()
+        while j < S {
+            Q[r * ld + j] = float16(0.0)
+            j = j + 32
+        }
+        return
+    }
+    let pb = uint32(RG[n]) * S
+    let o = uint64(n) * uint64(S)
+    let wmax = int64(-4611686018427387904)
+    let wmin = int64(4611686018427387904)
+    let i = lane_id()
+    while i < S {
+        let w = int64(L[o + uint64(i)]) * int64(int32(eP[pb + i]))
+        wmax = max(wmax, w)
+        wmin = min(wmin, w)
+        i = i + 32
+    }
+    wmax = simd_max(wmax)
+    wmin = simd_min(wmin)
+    let k = max(bitlen(uint64(max(wmax, 0 - wmin))) - 30, 0)
+    let m2 = max(rshr(wmax, k), 0 - rshr(wmin, k))
+    let mm = max(m2, 1)
+    if lane_id() == 0 {
+        RK[n] = k
+        RC[n] = quot(bit_shl(m2, 8) + 63, 127)
+    }
+    let mi = int32(mm)
+    let nv = uint64(n) * uint64(V)
+    i = lane_id()
+    while i < S {
+        let w2 = rshr(int64(L[o + uint64(i)]) * int64(int32(eP[pb + i])), k)
+        let v = int64(int32(abs(w2))) * 127
+        let q0 = int32(float32(v) / float32(mi))
+        let rem = v - int64(q0) * int64(mi)
+        while rem < 0 {
+            q0 = q0 - 1
+            rem = rem + int64(mi)
+        }
+        while rem >= int64(mi) {
+            q0 = q0 + 1
+            rem = rem - int64(mi)
+        }
+        let h = lowbias32(uint32(nv + uint64(MEM[pb + i])) + key)
+        let q = q0 + select(mulhi(h, uint32(mi)) < uint32(rem), int32(1), int32(0))
+        Q[r * ld + i] = float16(select(w2 < 0, 0 - q, q))
+        i = i + 32
+    }
+}
+
+# dW's channel scales of the gathered dlogits (ucol over the rows of a group): thread (j, present group p) of GT[3 p ..]
+# = [first sorted row, rows, group g]: u = L[n, j] FA[n] over its rows n, k = max(0, bitlen(max |u|) - 22), M = max(max
+# |rshr(u, k)|, 1) into KM[3 (g S + j) ..] = [k, M, M]
+gpu kernel ucolg(L: buf[int32], FA: buf[int64], ROWS: buf[int32], GT: buf[int32], KM: buf[int64], S: uint32, P: uint32)
+        group 64 {
+    let j = global_id(0)
+    let p = group_id(1)
+    if j >= S | p >= P { return }
+    let r0 = uint32(GT[3 * p])
+    let nr = uint32(GT[3 * p + 1])
+    let pj = uint32(GT[3 * p + 2]) * S + j
+    let umax = int64(-4611686018427387904)
+    let umin = int64(4611686018427387904)
+    for r in r0..r0 + nr {
+        let n = ROWS[r]
+        if n >= 0 {
+            let u = int64(L[uint64(n) * uint64(S) + uint64(j)]) * FA[n]
+            umax = max(umax, u)
+            umin = min(umin, u)
+        }
+    }
+    let k = max(bitlen(uint64(max(umax, 0 - umin))) - 22, 0)
+    let M = max(max(rshr(umax, k), 0 - rshr(umin, k)), 1)
+    KM[3 * pj] = k
+    KM[3 * pj + 1] = M
+    KM[3 * pj + 2] = M
+}
+
+# dW's quantizer of the gathered dlogits (uquant): thread (j, sorted row r) of row n = ROWS[r]: q of u' = rshr(L[n, j]
+# FA[n], k) against its channel's M as halves at Q[r ld + j] (a padding row: 0), the draw at n V + MEM[g S + j]
+gpu kernel uquantg(L: buf[int32], FA: buf[int64], KM: buf[int64], ROWS: buf[int32], RG: buf[int32], MEM: buf[int32],
+                   Q: buf[float16], S: uint32, V: uint32, key: uint32, ld: uint32) group 256 {
+    let j = group_id(0) * 256 + local_index()
+    let r = group_id(1)
+    if j >= S { return }
+    let n = ROWS[r]
+    if n < 0 {
+        Q[r * ld + j] = float16(0.0)
+        return
+    }
+    let p = uint32(RG[n]) * S + j
+    let M = int32(KM[3 * p + 1])
+    let u = rshr(int64(L[uint64(n) * uint64(S) + uint64(j)]) * FA[n], KM[3 * p])
+    let v = int32(abs(u)) * 127
+    let q0 = int32(float32(v) / float32(M))
+    let rem = v - q0 * M
+    while rem < 0 {
+        q0 = q0 - 1
+        rem = rem + M
+    }
+    while rem >= M {
+        q0 = q0 + 1
+        rem = rem - M
+    }
+    let h = lowbias32(uint32(uint64(n) * uint64(V) + uint64(MEM[p])) + key)
+    let q = q0 + select(mulhi(h, uint32(M)) < uint32(rem), int32(1), int32(0))
+    Q[r * ld + j] = float16(select(u < 0, 0 - q, q))
+}
+
+# E's head gradient from the gathered dW sums (dw_conv, A = 24): token v of group g = GRP[v] at permuted position p = g
+# S + POS[v]: G = PG[p D + d], z = G M'_p, s = k_p + 20 - 24 - 24, satc(rdivs(shift(z, s), 127)) into GF[v D + d]; a
+# token of a group no row targets (GP[g] = 0): 0
+gpu kernel dw_convg(PG: buf[int32], KM: buf[int64], POS: buf[int32], GRP: buf[int32], GP: buf[int32], GF: buf[int32],
+                    V: uint32, D: uint32, S: uint32, SAT: buf[atomic_uint32]) group 256 {
+    let i = global_id()
+    let ns: uint32 = 0
+    if i < V * D {
+        let v = floordiv(i, D)
+        let d = floormod(i, D)
+        let g = uint32(GRP[v])
+        if GP[g] == 0 {
+            GF[i] = 0
+        } else {
+            let p = g * S + uint32(POS[v])
+            let z = int64(PG[p * D + d]) * KM[3 * p + 2]
+            let s = KM[3 * p] + 20 - 24 - 24
+            if s >= 0 {
+                z = bit_shl(clamp(z, -1125899906842624, 1125899906842624), s)
+            } else {
+                z = rshr(z, 0 - s)
+            }
+            let q = sgn(z) * quot(abs(z) + 63, 127)
+            ns = clampn(q, 2147483647)
+            GF[i] = int32(clamp(q, -2147483647, 2147483647))
+        }
+    }
+    add_cnt(SAT, 2, ns)
+}
+
 # distillation (tern/intref_hybrid.py kl_loss): KL(teacher || student) of each row of the student's logits L and the
 # teacher's LT (N x V, Q16), one threadgroup per row: the per-token loss rshr(sum_v rshr(pt (log pt - log ps), 16), 8)
 # (Q16) into LOSS, the dlogits ps - pt (Q24) into L in place (p = ((iexp(l - m) << 24) + S / 2) / S, log p = (l - m) -
@@ -4059,6 +4425,194 @@ gpu kernel dn_aout(PART: buf[int64], O: buf[int32], SAT: buf[atomic_uint32], R: 
     add_cnt(SAT, 1, ns)
 }
 
+# ---- distillation into a two-level student (tern/intref_head2.py kl2_loss; examples/hybrid_int_model.tern kl2)
+
+# per row (one threadgroup): the student's group level q(g), log q(g) (GL, NG scores) into QG[2 (row NG + g) ..]; a
+# two-level teacher's (tg > 0: TGL) into TG; a flat teacher's (tg 0) max and sum over V of LT into RT[2 row ..]
+gpu kernel kl2_row(GL: buf[int32], TGL: buf[int32], LT: buf[int32], QG: buf[int64], TG: buf[int64], RT: buf[int64],
+                   NG: uint32, V: uint32, tg: uint32) group 256 {
+    let r1 = shared("int64", 8)
+    let r2 = shared("int64", 8)
+    let r3 = shared("int64", 8)
+    let r4 = shared("int64", 8)
+    let row = group_id()
+    let t = local_index()
+    let og = uint64(row) * uint64(NG)
+    let m = int64(-4611686018427387904)
+    let i = t
+    while i < NG {
+        m = max(m, int64(GL[og + uint64(i)]))
+        i = i + 256
+    }
+    m = red_max(m, r1)
+    let s = int64(0)
+    i = t
+    while i < NG {
+        s = s + iexp(int64(GL[og + uint64(i)]) - m)
+        i = i + 256
+    }
+    let S = red_sum(s, r2)
+    let ls = iln(S)
+    i = t
+    while i < NG {
+        let d = int64(GL[og + uint64(i)]) - m
+        QG[2 * (og + uint64(i))] = divq(bit_shl(iexp(d), 24) + bit_shr(S, 1), S)
+        QG[2 * (og + uint64(i)) + 1] = d - ls
+        i = i + 256
+    }
+    if tg > 0 {
+        let mt = int64(-4611686018427387904)
+        i = t
+        while i < NG {
+            mt = max(mt, int64(TGL[og + uint64(i)]))
+            i = i + 256
+        }
+        mt = red_max(mt, r3)
+        let st = int64(0)
+        i = t
+        while i < NG {
+            st = st + iexp(int64(TGL[og + uint64(i)]) - mt)
+            i = i + 256
+        }
+        let St = red_sum(st, r4)
+        let lt = iln(St)
+        i = t
+        while i < NG {
+            let d = int64(TGL[og + uint64(i)]) - mt
+            TG[2 * (og + uint64(i))] = divq(bit_shl(iexp(d), 24) + bit_shr(St, 1), St)
+            TG[2 * (og + uint64(i)) + 1] = d - lt
+            i = i + 256
+        }
+        return
+    }
+    let o = uint64(row) * uint64(V)
+    let mt = int64(-4611686018427387904)
+    i = t
+    while i < V {
+        mt = max(mt, int64(LT[o + uint64(i)]))
+        i = i + 256
+    }
+    mt = red_max(mt, r3)
+    let st = int64(0)
+    i = t
+    while i < V {
+        st = st + iexp(int64(LT[o + uint64(i)]) - mt)
+        i = i + 256
+    }
+    let St = red_sum(st, r4)
+    if t == 0 {
+        RT[2 * row] = mt
+        RT[2 * row + 1] = St
+    }
+}
+
+# one simdgroup per (row n, group g) (grid [cdiv(NG, 8), N]): the student's q(v | g), log q(v) = log q(g) + log q(v |
+# g) over g's members (MEM[g S ..]) of the logits L, the teacher's p(v), log p(v) (tg > 0: rshr(pg pt, 24) with its
+# group level TG and its token level over the members of LT; tg 0: the flat softmax with RT's max and sum); the group's
+# PT(g) = sum p and KL part sum rshr(p (log p - log q), 16) into PTG, KLG [n NG + g]; dl = rshr(PT(g) q(v | g), 24) -
+# p(v) into L in place; a target < 0: the members' dl 0
+gpu kernel kl2_grp(L: buf[int32], LT: buf[int32], MEM: buf[int32], tgt: buf[int64], QG: buf[int64], TG: buf[int64],
+                   RT: buf[int64], PTG: buf[int64], KLG: buf[int64], NG: uint32, S: uint32, tg: uint32) group 256 {
+    let g = group_id(0) * 8 + simd_id()
+    let n = group_id(1)
+    if g >= NG { return }
+    let o = uint64(n) * uint64(NG) * uint64(S)
+    let mb = uint64(g) * uint64(S)
+    let gi = uint64(n) * uint64(NG) + uint64(g)
+    let lane = lane_id()
+    if tgt[n] < 0 {
+        let j = lane
+        while j < S {
+            L[o + uint64(MEM[mb + uint64(j)])] = 0
+            j = j + 32
+        }
+        if lane == 0 {
+            PTG[gi] = 0
+            KLG[gi] = 0
+        }
+        return
+    }
+    let mx = int64(-4611686018427387904)
+    let tx = int64(-4611686018427387904)
+    let j = lane
+    while j < S {
+        let v = o + uint64(MEM[mb + uint64(j)])
+        mx = max(mx, int64(L[v]))
+        tx = max(tx, int64(LT[v]))
+        j = j + 32
+    }
+    mx = simd_max(mx)
+    tx = simd_max(tx)
+    let sq = int64(0)
+    let sp = int64(0)
+    j = lane
+    while j < S {
+        let v = o + uint64(MEM[mb + uint64(j)])
+        sq = sq + iexp(int64(L[v]) - mx)
+        sp = sp + iexp(int64(LT[v]) - tx)
+        j = j + 32
+    }
+    let Sq = simd_sum(sq)
+    let Sp = simd_sum(sp)
+    let ptg = int64(0)
+    let lptg = int64(0)
+    if tg > 0 {
+        ptg = TG[2 * gi]
+        lptg = TG[2 * gi + 1]
+    } else {
+        tx = RT[2 * n]
+        Sp = RT[2 * n + 1]
+    }
+    let lq0 = QG[2 * gi + 1] - mx - iln(Sq)
+    let lp0 = lptg - tx - iln(Sp)
+    let pts = int64(0)
+    let kls = int64(0)
+    j = lane
+    while j < S {
+        let v = o + uint64(MEM[mb + uint64(j)])
+        let lt = int64(LT[v])
+        let p = divq(bit_shl(iexp(lt - tx), 24) + bit_shr(Sp, 1), Sp)
+        if tg > 0 { p = rshr(ptg * p, 24) }
+        pts = pts + p
+        kls = kls + rshr(p * ((lt + lp0) - (int64(L[v]) + lq0)), 16)
+        j = j + 32
+    }
+    let PT = simd_sum(pts)
+    let KL = simd_sum(kls)
+    j = lane
+    while j < S {
+        let v = o + uint64(MEM[mb + uint64(j)])
+        let p = divq(bit_shl(iexp(int64(LT[v]) - tx), 24) + bit_shr(Sp, 1), Sp)
+        if tg > 0 { p = rshr(ptg * p, 24) }
+        let q = divq(bit_shl(iexp(int64(L[v]) - mx), 24) + bit_shr(Sq, 1), Sq)
+        L[v] = int32(rshr(PT * q, 24) - p)
+        j = j + 32
+    }
+    if lane == 0 {
+        PTG[gi] = PT
+        KLG[gi] = KL
+    }
+}
+
+# per row: the loss rshr(sum_g KLG, 8) into LOSS, dgl = q(g) - PT(g) into GL (a target < 0: 0s)
+gpu kernel kl2_fin(GL: buf[int32], tgt: buf[int64], QG: buf[int64], PTG: buf[int64], KLG: buf[int64], LOSS: buf[int64],
+                   NG: uint32) group 256 {
+    let r1 = shared("int64", 8)
+    let row = group_id()
+    let t = local_index()
+    let og = uint64(row) * uint64(NG)
+    let keep = tgt[row] >= 0
+    let s = int64(0)
+    let i = t
+    while i < NG {
+        s = s + KLG[og + uint64(i)]
+        GL[og + uint64(i)] = int32(select(keep, QG[2 * (og + uint64(i))] - PTG[og + uint64(i)], 0))
+        i = i + 256
+    }
+    let k = red_sum(s, r1)
+    if t == 0 { LOSS[row] = select(keep, rshr(k, 8), 0) }
+}
+
 # ---------------------------------------------------------------- the two-level head at generation (tern/intref_head2.py)
 
 # the dot product of the activation words QW[qo ..] and the matrix row words W[wo ..] (KW words), over a simdgroup
@@ -4067,6 +4621,22 @@ gpu fn dot_row(QW: buf[int32], qo: uint64, W: buf[int32], wo: uint64, KW: uint32
     let w = lane_id()
     while w < KW {
         a = a + dotw(W[wo + uint64(w)], QW[qo + uint64(w)])
+        w = w + 32
+    }
+    return simd_sum(int64(a))
+}
+
+# the token scores' dot product of dn_head2: E's int8 words (et 0: KW per row) or packed trits (et 1: KT = KW / 4 words
+# per row, dn_pack_t's codes; dn_lin_t's integers), row v
+gpu fn dot_e(QW: buf[int32], qo: uint64, PE: buf[int32], v: uint64, KW: uint32, et: uint32) -> int64 {
+    if et == 0 { return dot_row(QW, qo, PE, v * uint64(KW), KW) }
+    let KT = floordiv(KW, 4)
+    let wo = v * uint64(KT)
+    let a: int32 = 0
+    let w = lane_id()
+    while w < KT {
+        let q = qo + uint64(4 * w)
+        a = a + dott(PE[wo + uint64(w)], QW[q], QW[q + 1], QW[q + 2], QW[q + 3])
         w = w + 32
     }
     return simd_sum(int64(a))
@@ -4112,10 +4682,11 @@ gpu fn pick(XS: shared[int64], WS: shared[int64], sel: shared[int64], red: share
 #            the best p found, each group's S token scores (lin of E's words PE at the members MEM[g S ..], scales eE),
 #            its Q30 softmax pt, p = rshr(pg pt, 30); the best (p desc, id asc): the argmax of the full distribution
 #   tq > 0:  the group drawn by the sampler's level (pick: top k, PRNG element r), then the token in it (element R + r)
-# The token into TOK[r] and OUT[slot R + r]; the scores' clamps counted in SAT[1]. NG, S <= 1024; ids < 2^18.
+# The token into TOK[r] and OUT[slot R + r]; the scores' clamps counted in SAT[1]. NG, S <= 1024; ids < 2^18. E's rows
+# PE: int8 words (et 0), or a trit E's packed 2-bit codes (et 1, dn_pack_t: D a multiple of 16; the same integers).
 gpu kernel dn_head2(QW: buf[int32], QA: buf[int64], PG: buf[int32], eG: buf[int64], PE: buf[int32], eE: buf[int64],
                     MEM: buf[int32], TOK: buf[int64], OUT: buf[int64], SAT: buf[atomic_uint32], KW: uint32, NG: uint32,
-                    S: uint32, tq: int64, k: uint32, key: uint32, R: uint32, slot: uint32) group 256 {
+                    S: uint32, tq: int64, k: uint32, key: uint32, R: uint32, slot: uint32, et: uint32) group 256 {
     let GS = shared("int64", 1024)
     let XS = shared("int64", 1024)
     let WS = shared("int64", 1024)
@@ -4163,7 +4734,7 @@ gpu kernel dn_head2(QW: buf[int32], QA: buf[int64], PG: buf[int32], eG: buf[int6
         let j = sg
         while j < S {
             let v = uint64(MEM[mb + uint64(j)])
-            let acc = dot_row(QW, qo, PE, v * uint64(KW), KW)
+            let acc = dot_e(QW, qo, PE, v, KW, et)
             if simd_is_first() {
                 let y = rshr(acc * rshr(a * eE[v], 24), 16)
                 ns = ns + clampn(y, 2147483647)
@@ -4223,7 +4794,7 @@ gpu kernel dn_head2(QW: buf[int32], QA: buf[int64], PG: buf[int32], eG: buf[int6
             let j = sg
             while j < S {
                 let v = uint64(MEM[mb + uint64(j)])
-                let acc = dot_row(QW, qo, PE, v * uint64(KW), KW)
+                let acc = dot_e(QW, qo, PE, v, KW, et)
                 if simd_is_first() {
                     let y = rshr(acc * rshr(a * eE[v], 24), 16)
                     ns = ns + clampn(y, 2147483647)

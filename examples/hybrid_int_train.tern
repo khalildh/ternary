@@ -19,6 +19,7 @@ import hybrid_int_model as HM
 import hybrid_model as FM
 import int_params as IP
 import trit_update as U
+import tokfile
 
 extern {
     fn mkdir(path: str, mode: int32) -> int32       # libc (an existing directory: -1, ignored)
@@ -101,6 +102,9 @@ fn if_str(c: logic, a: str, b: str) -> str {
 let ETRIT = opt("etrit", "0") == "1"
 let TEACHER = opt("teacher", "")
 let TCACHE = opt("teacher_cache", "")
+# a two-level head trains on the target groups' logits only (HM.use_gathered), but for distillation: KL over every token
+# reads all the logits (the dense head, HM.kl2)
+if TEACHER == "" & TCACHE == "" { HM.use_gathered() }
 
 # the cache's files of step t
 fn tc_path(t) { return TCACHE + "/step_" + pad5(t) }
@@ -207,6 +211,10 @@ fn setup_teacher(c: HM.Cfg, seed) {
         return ()
     }
     let tc = HM.cfg_of(load_tensor(cfg_path(TEACHER), "int64", 1))
+    # a two-level student (cfg NG > 0) may have a flat teacher of its shape (NG 0: its distribution over V), or a
+    # two-level one with the same map (HM.kl2)
+    let tng = tc.NG
+    if c.NG > 0 & tng == 0 { tc = with_ng(tc, c.NG) }
     let a = to_ints(HM.cfg_vec(tc))
     let b = to_ints(HM.cfg_vec(c))
     let same = len(a) == len(b)
@@ -216,8 +224,14 @@ fn setup_teacher(c: HM.Cfg, seed) {
         }
     }
     if -same { panic(format("teacher={}: cfg {} does not match the model's {}", TEACHER, a, b)) }
-    push(TP, load_params(c, TEACHER, seed, false))
-    push(TX, HM.teacher_ctx(c, GPU))
+    let ct = c
+    if c.NG > 0 & tng == 0 { ct = with_ng(c, 0) }
+    if tng > 0 {
+        let gt = load_tensor(groups_file(TEACHER), "int64", 1)
+        if -(gt == HM.groups()) { panic(format("teacher={}: a two-level teacher with another map", TEACHER)) }
+    }
+    push(TP, load_params(ct, TEACHER, seed, false))
+    push(TX, HM.teacher_ctx(ct, GPU))
     if k < 0 | k > min(256, c.V) { panic(format("teacher_topk={}: K in 0..{}", k, min(256, c.V))) }
     HM.set_topk(c.B * c.T, k)
     if k > 0 {
@@ -236,7 +250,9 @@ fn setup_teacher(c: HM.Cfg, seed) {
 # scorer "grp" (groups x D, initialized as the mean of its members' E rows when the state has none, e.g. from= a flat
 # checkpoint) and cfg.npy's 12th entry NG; the loss is the two-level one. The map is kept as RUN/groups.npy and in every
 # checkpoint (STATE/groups.npy), read back on a resume, a branch, from= / init= of a two-level state, eval, merge and by
-# the decoders. Not with teacher= or mixed=.
+# the decoders. Training computes the target groups' logits only (the gathered head); mixed= diffusion steps take the
+# two-level loss on their masked positions; teacher= (a flat teacher of the same shape, or a two-level one with the same
+# map; not teacher_topk= / teacher_cache=) is KL over every token through the two-level product (HM.kl2: all the logits).
 
 # a state's groups.npy (its own or its run's), "" without
 fn groups_file(dir) {
@@ -267,8 +283,8 @@ fn setup_groups(c: HM.Cfg, dir) {
     if c.NG > 0 { let c2 = use_groups(c, groups_file(dir)) }
 }
 fn check_head_opts(c: HM.Cfg) {
-    if c.NG > 0 & (MIXED > 0 | TEACHER != "" | TCACHE != "") {
-        panic("the two-level head (head=two): not with teacher=, teacher_cache= or mixed=")
+    if c.NG > 0 & (TCACHE != "" | opt("teacher_topk", "0") != "0") {
+        panic("the two-level head (head=two): distillation on the full distribution (not teacher_topk= or teacher_cache=)")
     }
 }
 
@@ -594,7 +610,7 @@ fn eval_diff(XD: HM.Ctx, P: HM.Params, path, eval_tokens, seed) -> float {
     let buf = ints_zeros(n)
     let el = ints_zeros(n)
     for b in 0..max(1, fdiv(eval_tokens, n)) {
-        let w = load_u16(path, b * n, n)
+        let w = tokfile.load(path, b * n, n)
         for i in 0..n { buf[i] = w[i] }
         fill_elig(mpath, ipath, [b * n], 1, n, el)
         let r = diff_bound(XD, P, tensor_of(buf), tensor_of(el), seed, 2147483648 + b)
@@ -619,7 +635,7 @@ fn set_freeze(c: HM.Cfg) {
 fn img_of(path) {
     let m = substr(path, 0, len(path) - 4) + ".img.bin"
     if -file_exists(m) { return "" }
-    if file_size(m) != 4 * u16_len(path) { panic(format("{}: {} bytes, {} tokens in {}", m, file_size(m), u16_len(path), path)) }
+    if file_size(m) != 4 * tokfile.count(path) { panic(format("{}: {} bytes, {} tokens in {}", m, file_size(m), tokfile.count(path), path)) }
     return m
 }
 fn dir_of(path) { return substr(path, 0, len(path) - len("/train.bin")) }
@@ -671,7 +687,7 @@ fn feat_dim(dir) { return load_tensor(dir + "/feats.npy", "int64", 1)[1] }
 
 # c with the image feature width di (cfg's 10th entry)
 fn with_di(c: HM.Cfg, di) -> HM.Cfg {
-    return HM.cfg_of(tensor([c.V, c.D, c.NL, c.H, c.F, c.KVQ, c.B, c.T, c.CQ, di, c.D0], "int64"))
+    return HM.cfg_of(tensor([c.V, c.D, c.NL, c.H, c.F, c.KVQ, c.B, c.T, c.CQ, di, c.D0, c.NG], "int64"))
 }
 
 # YaRN's RoPE (rope=yarn yarn=L yarn_base=T0: the decoder's tables for the target length L of a model trained on T0
@@ -774,7 +790,7 @@ if mode == "steps" {
 fn mask_of(path) {
     let m = substr(path, 0, len(path) - 4) + ".mask.bin"
     if -file_exists(m) { return "" }
-    if file_size(m) != u16_len(path) { panic(format("{}: {} bytes, {} tokens in {}", m, file_size(m), u16_len(path), path)) }
+    if file_size(m) != tokfile.count(path) { panic(format("{}: {} bytes, {} tokens in {}", m, file_size(m), tokfile.count(path), path)) }
     return m
 }
 
@@ -783,7 +799,7 @@ fn mask_of(path) {
 fn fill_window(path, mpath, st: list[int], B, T, tok: ints, tgt: ints) -> int {
     let n = 0
     for b in 0..B {
-        let w = load_u16(path, st[b], T + 1)
+        let w = tokfile.load(path, st[b], T + 1)
         for i in 0..T {
             tok[b * T + i] = w[i]
             tgt[b * T + i] = w[i + 1]
@@ -1137,7 +1153,7 @@ fn train(run) {
     let BFA = [zeros("int64", [N]), zeros("int64", [N]), zeros("int64", [N]), zeros("int64", [N])]   # (image rows)
     let EI = ints_zeros(N)                          # mixed=: the training batches' diffusion eligibility (fill_elig)
     let BE = [zeros("int64", [N]) + 1, zeros("int64", [N]) + 1]
-    let n_starts = u16_len(train_path) - c.T - 1
+    let n_starts = tokfile.count(train_path) - c.T - 1
     fn next_start() {
         rng = 48271 * rng
         rng = rng - 2147483647 * fdiv(rng, 2147483647)
@@ -1420,7 +1436,7 @@ if mode == "merge" {
 # layers l0..l1-1 of a checkpoint as a model of its own (cfg NL = l1 - l0, batch B): E, those layers' matrices and
 # gains, the final norm (parameters only)
 fn sub_cfg(c: HM.Cfg, nl, B) -> HM.Cfg {
-    return HM.cfg_of(tensor([c.V, c.D, nl, c.H, c.F, c.KVQ, B, c.T, c.CQ, 0, c.D0], "int64"))
+    return HM.cfg_of(tensor([c.V, c.D, nl, c.H, c.F, c.KVQ, B, c.T, c.CQ, 0, c.D0, c.NG], "int64"))
 }
 fn load_mat(p) -> HM.Mat { return HM.mat_of(load_tensor(p + ".npy", "int16", 2), load_tensor(p + ".e.npy", "int64", 1), 0) }
 fn load_sub(dir, l0, l1) -> HM.Params {
@@ -1431,6 +1447,7 @@ fn load_sub(dir, l0, l1) -> HM.Params {
         for g in ["ga", "gm"] { push(gains, HM.gain_of(load_tensor(format("{}/{}.{}.npy", dir, l, g), "int64", 1), 0)) }
     }
     push(gains, HM.gain_of(load_tensor(dir + "/gf.npy", "int64", 1), 0))
+    if file_exists(dir + "/grp.npy") { push(mats, load_mat(dir + "/grp")) }      # (a two-level head's group scorer)
     return HM.params(mats, gains)
 }
 fn jkv(k, v) { return "\"" + k + "\": " + v }
@@ -1519,8 +1536,8 @@ if mode == "acts" {
     let D = c.D
     let N = B * T
     let path = opt("bin", opt("data", "data") + "/train.bin")
-    if start + nw * T + 1 > u16_len(path) {
-        panic(format("acts: {} has {} tokens; {} windows of {} from {} need more", path, u16_len(path), nw, T, start))
+    if start + nw * T + 1 > tokfile.count(path) {
+        panic(format("acts: {} has {} tokens; {} windows of {} from {} need more", path, tokfile.count(path), nw, T, start))
     }
     let spw = parse_int(opt("shard_windows", str(max(1, fdiv(262144, rw)))))
     let out = opt("out", "")
@@ -1690,6 +1707,7 @@ if mode == "splice" {
     let N = B * T
     let path = opt("bin", opt("data", "data") + "/valid.bin")
     let clean = opt("clean", "0") == "1"
+    setup_groups(c0, dir)                               # (a two-level head: its map)
     let X = HM.ctx(sub_cfg(c0, c0.NL - L - 1, B), GPU)
     let P = load_sub(dir, L + 1, c0.NL)
     let XC = X
@@ -1725,8 +1743,8 @@ if mode == "splice" {
         let tk = tensor_of(tok)
         let tg = tensor_of(tgt)
         gpu_batch_begin()
-        HM.run(X, P, tk, false, true)
-        HM.loss(X, tg)
+        HM.run(X, P, tk, false, false)
+        HM.head_loss(X, P, tg)
         gpu_batch_end()
         tot = tot + tsum(X.LOSS[0..nb * T])
         if opt("losses", "") != "" {
