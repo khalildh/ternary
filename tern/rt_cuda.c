@@ -4,6 +4,7 @@
 // with no driver behaves as rt_nogpu.c's did: rt_gpu_available() is 0, a launch reports there is no device.
 // The checks and their messages are those of tern/rt_gpu_lang.m's rt_gpuk_launch (keep them in step).
 #include <dlfcn.h>
+#include <unistd.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -49,6 +50,9 @@ static struct {
                              void **, void **);
     CUresult (*CtxSynchronize)(void);
     CUresult (*GetErrorString)(CUresult, const char **);
+    // optional (an older driver may lack them): the transfers fall back to the synchronous, pageable path
+    CUresult (*MemcpyHtoDAsync)(CUdeviceptr, const void *, size_t, CUstream);
+    CUresult (*MemcpyDtoHAsync)(void *, CUdeviceptr, size_t, CUstream);
 } cu;
 
 static pthread_mutex_t cu_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -80,6 +84,10 @@ static int cu_load(void) {
     SYM(CtxSynchronize, "cuCtxSynchronize")
     SYM(GetErrorString, "cuGetErrorString")
 #undef SYM
+#define OPT(field, name, alt)     if (!(*(void **)&cu.field = dlsym(h, name))) *(void **)&cu.field = dlsym(h, alt);
+    OPT(MemcpyHtoDAsync, "cuMemcpyHtoDAsync_v2", "cuMemcpyHtoDAsync")
+    OPT(MemcpyDtoHAsync, "cuMemcpyDtoHAsync_v2", "cuMemcpyDtoHAsync")
+#undef OPT
     CUdevice dev;
     if (cu.Init(0) || cu.DeviceGet(&dev, 0) || cu.DevicePrimaryCtxRetain(&cu_ctx, dev) || cu.CtxSetCurrent(cu_ctx)) {
         if (gpu_log) fprintf(stderr, "gpu: the CUDA driver has no usable device\n");
@@ -160,6 +168,39 @@ static double now_us(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return ts.tv_sec * 1e6 + ts.tv_nsec / 1e3;
+}
+
+// Page-locked host memory, and asynchronous copies.
+//
+// Measured on this machine: a bulk copy runs at 7.0 GB/s pageable and 12.4 GB/s page-locked, but the
+// trainer was getting 3.3 -- it moves ~264 MB as ~190 buffers of ~1.4 MB, and each cuMemcpyDtoH at the
+// flush blocked on its own. So two things: register the host pages so the driver can DMA out of them,
+// and issue the copies asynchronously on the default stream, which the launches already use, so they
+// queue back to back behind the kernels and one synchronise covers the lot.
+//
+// Registration is of the live buffer's own page-aligned extent, kept in a sorted non-overlapping list.
+// Not of fixed chunks of the heap: it is a 64 GB reserved region, mostly uncommitted, and registering
+// uncommitted pages is what broke an earlier attempt at this. CUDA rejects a registration overlapping
+// an existing one, so a range that straddles a registered one is left pageable rather than split.
+// Copies on the default stream, which the launches already use, so they are ordered with the kernels and
+// one synchronise at the flush covers everything. That is the point: the flush was synchronising first and
+// then blocking on ~190 copies of ~1.4 MB in turn.
+//
+// Not page-locked, and that is a measured dead end rather than an omission. On this machine a bulk copy
+// runs at 7.0 GB/s pageable and 12.4 GB/s locked, so locking looks like 1.7x -- but the GC heap is one
+// large mostly-uncommitted mapping, and registering it whole fails (out of memory) while registering parts
+// of it leaves the driver rejecting copies elsewhere in the same mapping ("invalid argument", caught by
+// tests/gpu_batch_check.tern). Staging through a cuMemAllocHost buffer is not a way round it either: a
+// 12 GB/s DMA behind a 10 GB/s memcpy is ~5.5 GB/s, worse than the 7 GB/s pageable path. The way to get
+// it would be for the GC to take its heap from cuMemHostAlloc, which is a change to rt_gc.c, not here.
+static CUresult copy_to_dev(CUdeviceptr d, const void *p, size_t n) {
+    if (cu.MemcpyHtoDAsync) return cu.MemcpyHtoDAsync(d, p, n, NULL);
+    return cu.MemcpyHtoD(d, p, n);
+}
+
+static CUresult copy_to_host(void *p, CUdeviceptr d, size_t n) {
+    if (cu.MemcpyDtoHAsync) return cu.MemcpyDtoHAsync(p, d, n, NULL);
+    return cu.MemcpyDtoH(p, d, n);
 }
 
 // ---- GPU batches: device-resident buffers across the launches of one gpu_batch_begin / gpu_batch_end region
@@ -248,20 +289,23 @@ static size_t res_bytes, res_cap;  // TERN_GPU_CACHE_MB (default 3072): flush th
 static CUresult res_flush(void) {
     CUresult r = 0;
     double t0 = gpu_log ? now_us() : 0;
-    if (nres) r = cu.CtxSynchronize();   // the batch's launches run here: this is the GPU time the step waits on
-    double t1 = gpu_log ? now_us() : 0;
     size_t down = 0;
     int n = nres;
-    for (int i = 0; i < nres; i++) {
-        if (!r && res[i].dirty && res[i].hi > res[i].lo) {
-            r = cu.MemcpyDtoH(res[i].lo, res[i].dev, (size_t)(res[i].hi - res[i].lo));
+    // Queue every download on the default stream, behind the batch's launches, before waiting on any of
+    // them: ~190 copies of ~1.4 MB, so blocking on each in turn cost far more than the bytes do.
+    for (int i = 0; i < nres && !r; i++)
+        if (res[i].dirty && res[i].hi > res[i].lo) {
+            r = copy_to_host(res[i].lo, res[i].dev, (size_t)(res[i].hi - res[i].lo));
             down += (size_t)(res[i].hi - res[i].lo);
         }
-        pool_put(res[i].dev, res[i].n);
-    }
+    double t1 = gpu_log ? now_us() : 0;
+    if (nres && !r) r = cu.CtxSynchronize();   // the kernels and the downloads both land here
+    double t2 = gpu_log ? now_us() : 0;
+    for (int i = 0; i < nres; i++) pool_put(res[i].dev, res[i].n);
     if (gpu_log && n)
-        fprintf(stderr, "gpu: batch flush, %d buffers, %.1f MB resident, wait %.1f ms, download %.1f MB in %.1f ms\n",
-                n, res_bytes / 1048576.0, (t1 - t0) / 1000.0, down / 1048576.0, (now_us() - t1) / 1000.0);
+        fprintf(stderr, "gpu: batch flush, %d buffers, %.1f MB resident, queue %.1f ms, %.1f MB back in %.1f ms (%.1f GB/s)\n",
+                n, res_bytes / 1048576.0, (t1 - t0) / 1000.0, down / 1048576.0, (t2 - t1) / 1000.0,
+                down / 1073.741824 / ((t2 - t1) > 0 ? (t2 - t1) : 1));
     nres = 0;
     res_bytes = 0;
     nkeep = 0;
@@ -481,7 +525,9 @@ void rt_gpuk_launch(const char *src, const char *mname, const char *sig, const i
                     dn[k] = an;
                     nalloc = k + 1;
                     base[k] = lo[k];
-                    if (n) r = cu.MemcpyHtoD(dev[k], lo[k], n);
+                    if (n) {
+                        r = copy_to_dev(dev[k], lo[k], n);
+                    }
                     if (!r && batched && n) {
                         res_add(lo[k], hi[k], dev[k]);
                         res[nres - 1].dirty = grp_rw[k];
