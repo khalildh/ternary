@@ -14,7 +14,7 @@ reproduces; this one answers whether the hybrid trains without floats, and how c
 | tern: the rule | `examples/int_params.tern` (`embed16m`, `update_m`) |
 | tern: driver (steps / train, checkpoints, resume) | `examples/hybrid_int_train.tern` |
 | one-step gradient comparison with MLX | `triadic/hybrid_int_compare.py` |
-| tests | `tests/test_hybrid_int.py`, `tests/test_hybrid_sft.py` (loss masks, SFT data) |
+| tests | `tests/test_hybrid_int.py`, `tests/test_hybrid_sft.py` (loss masks, SFT data), `tests/test_hybrid_e_rows.py` (E's per-step work on the touched rows, `elazy`) |
 | activation dumps and the spliced LM loss for sparse autoencoders (`acts`, `splice`: [sae.md](sae.md)) | `examples/hybrid_int_train.tern`; `sae/`; `tests/test_sae.py` |
 | images: the projector `proj` (cfg DI), `freeze=1`, data dirs with `train.img.bin` ([vlm.md](vlm.md)) | `tern/intref_hybrid.py`, `examples/hybrid_int_model.tern`, `examples/hybrid_int_train.tern`; `phase0/vlm_data.py`; `tests/test_vlm.py` |
 | mixed AR / block-diffusion training (`mixed=`, attention masks; [diffusion.md](diffusion.md)) | `tern/intref_hybrid.py`, `examples/hybrid_int_model.tern`, `examples/hybrid_int_kernels.tern`, `examples/hybrid_int_train.tern`; `tests/test_hybrid_mixed.py`, `tests/test_hybrid_bd3.py` |
@@ -552,6 +552,116 @@ sampling, loss and gradients against float64 and finite differences, the gathere
 `tests/test_head2_decode.py` (the decoder: group scores, the full distribution, greedy and sampled tokens on every
 path, score), `tests/test_hybrid_decode_trit_e.py` (dn_head2 on a trit E), `tests/test_vocab_3_11.py` (3^11),
 `tests/test_hybrid_diffusion_decode.py` (the two-level diffusion sampler), `tests/test_grow.py` (growth).
+
+## E's per-step cost (the batch's rows)
+
+With the two-level head the head's products no longer grow with V, but every step still made passes over all V·D
+entries of E (V = 3^11, D = 512: 90.7 M). GPU time per step of the gathered two-level trainer (d512 L2 F48 H8, N =
+2048, `TERN_GPU_BATCH_PROF=1`, which runs every op in its own command buffer; 40 steps):
+
+| pass over V·D | before (ms) | now (ms) |
+|---|---:|---:|
+| `dw_convg`: E's head gradient from the gathered dW sums, zeros written on the rows of absent groups | 13.2 | — |
+| `egrad`: the embedding gradient added to E.G (DE: V·D int64, 725 MB, read and zeroed) | 9.0 | — |
+| `escatter` (into DE) | 0.8 | 0.5 (`escatter_rows`, into N·D) |
+| `rowsq` over E's rows (the rule's sums of squares) | ~1.4 | — |
+| `eperm`: E's rows in members order as halves (the gathered head's GEMM operands) | 3.2 | — (once) |
+| `egrow` (replaces the four above) | — | 3.6 |
+| the rule over E (`rule16s`: srm on every row; and its half copies) | ~15 | ~15 |
+| all of E's per-step work | ~42 | ~19 |
+| the whole step (every kernel) | 75.8 | 54.8 |
+
+What changed (the GPU path of a gathered context, i.e. `head=two` without `teacher=`, unless `etrit=1` or `freeze=1`;
+`HM.efast`). Every integer is the one the old path computed:
+
+- **E's gradient on the touched rows only** (`egrow`, one simdgroup per row of E): a row of a target group (a group
+  of some kept row's target: `GP`) gets dw_convg's conversion of its gathered dW sums, an input token's row adds the
+  embedding gradient (egrad's clamp and saturation count), and the row's 128-bit sum of squares goes straight to the
+  rule's `SQ` (rowsq's). A row of neither gets SQ 0 and a flag `RF = 0`; its G is not written (stale), and nothing
+  reads it. dw_convg's `quot(·, 127)` (a 64-bit division) is `div127`: sums of shifts plus a 12-bit correction.
+- **The embedding gradient through first positions** (all GPU paths, the flat head too): `eslot` (atomic min) gives
+  each input token its first position in `Bw.ESL` (V; 2^31 − 1 = none), `escatter_rows` sums dx into DE at those
+  positions (one writer per element, as escatter), `egrad_rows` (flat head) or `egrow` add them, `ereset` clears ESL.
+  DE is N·D instead of V·D (the CPU path's own scatter is unchanged).
+- **The rule reads no gradient of an untouched row** (`rule_row` mode 1: G is 0 there) and **keeps E's members-order
+  copies** itself (it writes EP, EPT, eP at the row's member position instead of WH, WT, which the gathered head
+  never reads): eperm runs only when the copies are stale (`H2Buf.cur`: after `gpu_sync`, or every step with trit E).
+- **Half copies only where a weight changed**: every rule kernel writes W and its half copies only where the new int8
+  value differs from the old one (the copies stay equal to W).
+- `rule16m`: the rule with 128 threads per row for rows of 512 < n ≤ 1024 (before: rule16's 256 threads and a
+  32-entry per-thread array; E at d768 took that path). On E alone (V = 3^11, the kernel by itself, shared GPU):
+  D 512: rule16s 15.2 ms, rule16m 14.7, rule16 22.5; D 768: rule16m 34.8, rule16 45.0.
+
+`tests/test_hybrid_e_rows.py`: batches whose targets come from 5 of 24 groups and whose inputs touch further rows
+(most of E untouched, some rows only as inputs), clipped and unclipped steps, bit for bit the spec in the interpreter
+(tensor code, the kernels' simulation) and compiled (CPU, Metal); rows of 576 (rule16m). The existing trainer tests
+(`test_hybrid_int`, `test_head2_train`, `test_vocab_3_11`, `test_hybrid_trit_e`, mixed / bd3 / SFT / VLM / codeq /
+qtrain, grow) run the new kernels unchanged.
+
+**What stays: the rule on every row.** An untouched row (G = 0) still changes every step under `srm`, and not by a
+function that can be applied later with the same integers:
+
+    M' = M + floor((u_t − M) / 8)               u_t = (h_t >> 16) mod 8, h_t = lowbias32(i + key_t): a fresh draw per
+                                                element and step (the momentum's stochastic decay)
+    v  = (P << 16) − floor(M' L_t / 2^11) − floor(P lrwd_t / 2^16)
+    P' = floor((v + (h_t mod 2^16)) / 2^16)     the weight decay's (and the momentum's) stochastic rounding
+    rows: halved / doubled by the row's max      (depends on the whole row at step t)
+
+M reaches 0 and stays there (u_t < 8), but weight decay moves P by a draw of each step's hash at every element. Catching
+a row up after k skipped steps exactly means drawing those k hashes for its D elements: the same work as stepping it
+every step. (The normalizer's part is exact and cheap: r2 − floor(r2 / 2^7) per skipped step; it is not the cost.)
+So the exact rule stays the default, a V·D pass at close to the memory's speed (a kernel that only reads G, M, P, W and
+writes M, P takes ~8 ms of the ~12-15).
+
+**`elazy=1`: the lazy rule** (an option, a semantic change; `HM.set_elazy`, spec `Trainer(elazy=1)`,
+`intref_params.update(lazy=)`): a row of E the step does not touch (neither an input token's nor in a kept row's target
+group) is not stepped at all: its values, momentum and row scale stay, its clips are not counted; its normalizer still
+folds (so a later step normalizes as the exact rule's would). The rule kernel returns early for such rows (mode 2), the
+tensor code restores them. Only for the two-level head without distillation and without trit E; give it on every resume.
+
+How much it can skip depends on how many rows a batch touches. Every token of a target group gets a gradient (the
+in-group softmax's), so the touched rows are the target groups' 729 each, plus the inputs. On data/next-small (the
+3^11 tokenizer, data/next/groups.npy), 20 random batches each:
+
+| tokens per step | target groups (of 243) | rows of E touched |
+|---:|---:|---:|
+| 2048 (8 × 256) | 185 | 76 % |
+| 4096 (4 × 1024) | 213 | 88 % |
+| 16384 (16 × 1024) | 242 | 99.4 % |
+
+So at pretraining batch sizes the lazy rule skips almost nothing (and the exact path above already skips everything
+else); it saves at most a quarter of the rule's pass at N = 2048. Its effect (d512 L2 F48 H8, data/next-small,
+seed 1, the same windows):
+
+| tokens | val, exact rule | val, `elazy=1` |
+|---:|---:|---:|
+| 0.5 M | 7.0781 | 7.0825 |
+| 1.0 M | 6.6489 | 6.6387 |
+| 1.5 M | 6.3941 | 6.3912 |
+| 2.0 M | 6.2870 | 6.2749 |
+
+(val: the first 262144 tokens of data/next-small/valid.bin; one seed, 977 steps of 2048 tokens, lr and schedule the
+defaults.) Within ~0.01 nats of the exact rule either way at this length, slightly lower at 2M; a single short run,
+not evidence that it is better. The default stays the exact rule.
+
+Step time (wall clock, ms per step over steps 21-40, N = 2048, d L F as given, H 8; data/next-small with
+data/next/groups.npy at 3^11, data/mix with groups of 256 consecutive ids at 32768; the machine shared with other jobs,
+the minimum of interleaved runs):
+
+| model, V | | before | now | `elazy=1` |
+|---|---|---:|---:|---:|
+| d512 L2 F48, 3^11 | GPU ms / step, profiled (an earlier, quieter hour; zipf tokens) | 75.8 | 54.8 | |
+| | of it E's gradient / copies (dw_convg, egrad, escatter, eperm / egrow, ...) | 26.2 | 4.1 | |
+| | GPU ms / step, profiled, contended (2 runs each) | 273 / 180 | 120 / 131 | 109 / 128 |
+| | wall ms / step, contended (best of 3 interleaved) | 415 | 242 | 226 |
+| d512 L2 F48, 32768 | GPU ms / step, profiled, contended | 106 / 72 | 56 / 82 | 94 / 72 |
+| | wall ms / step, contended (best of 2) | 170 | 100 | |
+| d768 L2 F80, 3^11 | GPU ms / step, profiled, contended; E's gradient / copies; the rule (all matrices) | 769; 257; 199 | 461; 35; 148 | |
+
+The contended numbers were taken while another agent's trainer and a group-clustering job shared the GPU and the
+memory (swap full; PR #91 measured 84.9 ms for the first row on a quieter machine), so only the ratios mean much: E's
+gradient and copies drop 6-8x, the rule (now rule16m for d768's rows) ~1.3x, the step 1.4-1.9x. The val losses of
+"before" and "now" are equal in every run (the same integers). Peak memory at d512 / 3^11: 5.9 GB -> 5.5 GB (DE).
 
 ## Codes of 45 levels (`codeq`)
 
