@@ -1,0 +1,11 @@
+# on_error(f): the handler of the program's first runtime error (a top-level fn, and a closure over a local)
+let seen = [0]
+fn handler(msg: str) { print(format("handler {}: {}", seen[0], msg)) }
+on_error(handler)
+fn setup(tag: str) {
+    fn local_handler(msg: str) { print(tag + ": " + msg) }
+    on_error(local_handler)
+}
+setup("local")
+for i in 0..3 { seen[0] = i }
+print(seen[0])

@@ -53,6 +53,7 @@ int64_t rt_call_closure(int64_t closure, const int64_t *args);
 __asm__(
     ".text\n"
     ".p2align 2\n"
+    ".globl " RT_STR(__USER_LABEL_PREFIX__) "rt_call_closure\n"  // (also tern/rt.c's on_error handler)
     RT_STR(__USER_LABEL_PREFIX__) "rt_call_closure:\n"
     "    stp x29, x30, [sp, #-16]!\n"
     "    mov x29, sp\n"

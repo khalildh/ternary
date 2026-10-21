@@ -297,6 +297,48 @@ def gain_names(cfg):
     return [f"{l}.{g}" for l in range(cfg.NL) for g in ("ga", "gm")] + ["gf"]
 
 
+LR_KEYS = ("layers", "E", "grp", "proj", "gains")
+
+
+def lr_q(v):
+    """A multiplier F as Q16: round(F 2^16) (the trainer's qround(parse_float(v) 65536.0))."""
+    f = float(v)
+    assert f >= 0.0, f"lr multiplier {v}: >= 0"
+    return math.floor(f * 65536.0 + 0.5)
+
+
+def lr_cleared(v):
+    return v in (None, "", "none", "1", "1.0")
+
+
+def lr_mults(cfg, layers="", E="", grp="", proj="", gains=""):
+    """Per-tensor lr multipliers (Q16) of the trainer's lr_layers= / lr_E= / lr_grp= / lr_proj= / lr_gains= options
+    (strings as given; docs/integer_hybrid.md "Per-layer learning rates"): a dict name -> m for every matrix and gain.
+    lr_layers=KEY:F,... with KEY a layer L (every tensor named L.*) or a tensor's name; each factor q = lr_q(F) naming
+    a tensor folds into its m (from 2^16) as m = m q >> 16, in the order lr_layers (items in order), E, grp, proj, gains
+    (every gain, gf too). The update steps tensor n with lr_n = lr m_n >> 16 and weight decay lr_n // 10 (trit E: eta,
+    gamma, escale x lr_E / the peak lr)."""
+    names = [n for n, _, _ in mat_names(cfg)] + gain_names(cfg)
+    m = {n: 1 << 16 for n in names}
+    if not lr_cleared(layers):
+        for item in layers.split(","):
+            key, v = item.split(":")
+            q = lr_q(v)
+            hit = [n for n in names if n == key or n.startswith(key + ".")]
+            assert hit, f"lr_layers: no layer or tensor {key}"
+            for n in hit:
+                m[n] = (m[n] * q) >> 16
+    for name, v in (("E", E), ("grp", grp), ("proj", proj)):
+        if not lr_cleared(v):
+            assert name in m, f"lr_{name}: the model has no {name}"
+            m[name] = (m[name] * lr_q(v)) >> 16
+    if not lr_cleared(gains):
+        q = lr_q(gains)
+        for n in gain_names(cfg):
+            m[n] = (m[n] * q) >> 16
+    return m
+
+
 def rule_index(cfg, name):
     """k of the rule's PRNG seed seed + (1000 + k) 2^32."""
     if name == "E":
@@ -421,6 +463,17 @@ def ckpt_tables(cfg, T):
     cfg.yarn = (L, T0) (intref_hybrid_decode.load_params of a YaRN fine-tune: its rope.npy), else rope_table twice."""
     L, t0 = getattr(cfg, "yarn", (0, 0))
     return rope_tables(T, cfg.DH, t0, L)
+
+
+def ckpt_kw(cfg):
+    """Trainer's keywords for a loaded checkpoint's Cfg (intref_hybrid_decode.load_params): its YaRN tables, a
+    two-level head's groups, its quantized queries."""
+    kw = dict(yarn_kw(cfg))
+    if getattr(cfg, "NG", 0):
+        kw["groups"] = cfg.groups
+    if getattr(cfg, "qlevels", 0):
+        kw["qlevels"] = cfg.qlevels
+    return kw
 
 
 def yarn_kw(cfg):
@@ -1038,7 +1091,7 @@ class Trainer:
                  attn="stored", attn_chunk=256, yarn=0, yarn_t0=0, etrit=0, eeta=ETRIT_ETA, egamma=ETRIT_GAMMA,
                  efrac=ETRIT_FRAC, escale=0, teacher=None, teacher_topk=0, mixed=0, mask_id=MASK_ID, dcap=DIFF_CAP,
                  dmode="full", dblock=16, dlen=0, dbatch=0, qlevels=0, groups=None, teacher_flat=False,
-                 elazy=0):
+                 elazy=0, lr_mult=None):
         """gain_wd=1: weight decay on the RMSNorm gains as on the matrices (the rule before the gains were exempted;
         the trainer's gain_wd=1). attn="recompute": the forward keeps each attention row's m and Ss instead of its
         probabilities and the backward recomputes them by chunks of attn_chunk query rows (attn_bwd_recompute; the
@@ -1072,7 +1125,8 @@ class Trainer:
         with the same map. elazy=1 (a two-level head training on the gathered logits; the trainer's elazy=1): the lazy
         rule on E, a semantic change: a row of E the step does not touch (neither an input token's nor in a target
         group of a kept row) is not stepped at all (intref_params.update lazy=: no momentum step, no weight decay; its
-        normalizer still folds)."""
+        normalizer still folds). lr_mult: per-tensor lr multipliers (Q16, lr_mults; None: all 2^16): tensor n's lr
+        of a step is lr m_n >> 16, its weight decay that // 10 (trit E: its eta, gamma, escale follow lr_E)."""
         self.cfg, self.seed, self.steps, self.warmup, self.lr, self.clip = cfg, seed, steps, warmup, lr, clip
         self.rule, self.gain_wd = rule, gain_wd
         # freeze: the LM's parameters stay as they are (no gradients of its matrices, no update of any of its
@@ -1127,6 +1181,7 @@ class Trainer:
         assert not elazy or (self.groups is not None and not self.dense_head and not etrit), \
             "elazy: a two-level head without distillation, E not ternary"
         self.elazy = elazy
+        self.lr_mult = dict(lr_mult or {})
         self.t = 0
         self.last = {}
         self.thr = None         # (NL, F^2) pair thresholds of the forward's cube (sparse_pairs; inference), or None
@@ -1320,21 +1375,26 @@ class Trainer:
         lrwd = lr // WD_DIV
         gmul, S2 = self.clip_gmul(G) if self.clip else (1 << 16, 0)
         clips = 0
+        def lr_n(n):        # (the tensor's lr and weight decay: lr_mult)
+            ln = (lr * self.lr_mult.get(n, 1 << 16)) >> 16
+            return ln, ln // WD_DIV
         for n, _, _ in mat_names(self.cfg):
             if not self.trains(n):
                 continue
             st = self.st[n]
+            ln, wd = lr_n(n)
             if n == "E" and self.etrit:
-                self.etrit_step(G[n], lr, gmul)
+                self.etrit_step(G[n], ln, gmul)
                 continue
-            clips += PR.update(st, G[n], lr, lrwd, lag=False, gmul=gmul, lazy=erows if n == "E" else None)
+            clips += PR.update(st, G[n], ln, wd, lag=False, gmul=gmul, lazy=erows if n == "E" else None)
             if (st.e >= E_MAX).any():
                 raise ValueError(f"{n}: row scale beyond 2^29 (a row of |w| >= 16)")
         for n in gain_names(self.cfg):
             if not self.trains(n):
                 continue
             st = self.st[n]
-            clips += PR.update(st, G[n].reshape(1, -1), lr, lrwd if self.gain_wd else 0, lag=False, gmul=gmul)
+            ln, wd = lr_n(n)
+            clips += PR.update(st, G[n].reshape(1, -1), ln, wd if self.gain_wd else 0, lag=False, gmul=gmul)
         return dict(lr=lr, gmul=gmul, S2=S2, clips=clips)
 
     def etrit_step(self, G, lr, gmul):

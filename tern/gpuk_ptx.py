@@ -948,6 +948,10 @@ class Ptx:
         if name == "simdgroup_barrier":  # sync code: every lane executes it
             self.put(f"bar.warp.sync {FULL};")
             return None
+        if name == "gpu_fail":  # (a broken precondition: the kernel traps, so the launch fails)
+            self.expr(args[0])
+            self.ins("trap", side=True)
+            return None
         if name in ("atomic_add", "atomic_or", "atomic_and", "atomic_min", "atomic_max", "atomic_store",
                     "atomic_load"):
             return self.atomic(name, args)

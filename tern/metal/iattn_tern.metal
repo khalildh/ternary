@@ -88,7 +88,11 @@ inline long f_rshr_u(long a_v, uint a_s, thread const tern_ids &I) {
     return long(0L);
 }
 
-inline long f_iexp(long a_d, thread const tern_ids &I) {
+inline long f_iexp(long a_d, device atomic_uint *_ferr, thread const tern_ids &I) {
+    if ((a_d > long(0L))) {
+        atomic_fetch_or_explicit(&_ferr[0], 2147483648u, memory_order_relaxed);
+        atomic_fetch_max_explicit(&_ferr[3], uint(11), memory_order_relaxed);
+    }
     if ((w_sub(long(0L), a_d) >= long(1862466L))) {
         return long(0L);
     }
@@ -107,7 +111,12 @@ inline long f_iexp(long a_d, thread const tern_ids &I) {
     return long(0L);
 }
 
-inline long f_divp(long a_num, long a_S, thread const tern_ids &I) {
+inline long f_divp(long a_num, long a_S, device atomic_uint *_ferr, thread const tern_ids &I) {
+    if ((a_S <= long(0L))) {
+        atomic_fetch_or_explicit(&_ferr[0], 2147483648u, memory_order_relaxed);
+        atomic_fetch_max_explicit(&_ferr[3], uint(12), memory_order_relaxed);
+        return long(0L);
+    }
     long v9_q = long((float(a_num) / float(a_S)));
     long v10_r = w_sub(a_num, w_mul(v9_q, a_S));
     while (true) {
@@ -124,9 +133,9 @@ inline long f_divp(long a_num, long a_S, thread const tern_ids &I) {
     return long(0L);
 }
 
-inline long f_prob(long a_s, long a_m, long a_S, thread const tern_ids &I) {
-    const long t11 = f_iexp(w_sub(a_s, a_m), I);
-    const long t12 = f_divp(w_add(w_shl(t11, ulong(long(15L))), w_shr(a_S, ulong(long(1L)))), a_S, I);
+inline long f_prob(long a_s, long a_m, long a_S, device atomic_uint *_ferr, thread const tern_ids &I) {
+    const long t11 = f_iexp(w_sub(a_s, a_m), _ferr, I);
+    const long t12 = f_divp(w_add(w_shl(t11, ulong(long(15L))), w_shr(a_S, ulong(long(1L)))), a_S, _ferr, I);
     return t12;
     return long(0L);
 }
@@ -220,7 +229,7 @@ inline long f_dov(threadgroup int *a_o, threadgroup short *a_v, uint a_i, uint a
     return long(0L);
 }
 
-inline void f_row_stats(device const long *a_K, threadgroup short *a_Qs, threadgroup short *a_Ks, threadgroup long *a_St, threadgroup long *a_mrow, threadgroup long *a_srow, uint a_q0, uint a_P, uint a_T, uint a_D, uint a_hd, long a_isq, ulong a_base, uint a_h, device atomic_uint *a_bad, thread const tern_ids &I) {
+inline void f_row_stats(device const long *a_K, threadgroup short *a_Qs, threadgroup short *a_Ks, threadgroup long *a_St, threadgroup long *a_mrow, threadgroup long *a_srow, uint a_q0, uint a_P, uint a_T, uint a_D, uint a_hd, long a_isq, ulong a_base, uint a_h, device atomic_uint *a_bad, device atomic_uint *_ferr, thread const tern_ids &I) {
     uint v34_tid = I.lindex;
     uint v35_i = w_floordiv(v34_tid, uint(16));
     uint v36_j = w_floormod(v34_tid, uint(16));
@@ -249,7 +258,7 @@ inline void f_row_stats(device const long *a_K, threadgroup short *a_Qs, threadg
                 if ((i39 == uint(0))) {
                     v43_v = v44_s;
                 } else {
-                    const long t46 = f_iexp(w_sub(v44_s, a_mrow[v35_i]), I);
+                    const long t46 = f_iexp(w_sub(v44_s, a_mrow[v35_i]), _ferr, I);
                     v43_v = t46;
                 }
             }
@@ -278,7 +287,7 @@ inline void f_row_stats(device const long *a_K, threadgroup short *a_Qs, threadg
     threadgroup_barrier(mem_flags::mem_threadgroup);
 }
 
-inline void f_fwd(device const long *a_Q, device const long *a_K, device const long *a_V, device long *a_out, device long *a_mx, device long *a_sum, device atomic_uint *a_bad, uint a_T, uint a_D, uint a_H, uint a_hd, long a_isq, threadgroup short *a_Qs, threadgroup short *a_Ks, threadgroup short *a_Vs, threadgroup long *a_St, threadgroup long *a_mrow, threadgroup long *a_srow, thread long *a_acc, uint a_P, uint a_NA, thread const tern_ids &I) {
+inline void f_fwd(device const long *a_Q, device const long *a_K, device const long *a_V, device long *a_out, device long *a_mx, device long *a_sum, device atomic_uint *a_bad, uint a_T, uint a_D, uint a_H, uint a_hd, long a_isq, threadgroup short *a_Qs, threadgroup short *a_Ks, threadgroup short *a_Vs, threadgroup long *a_St, threadgroup long *a_mrow, threadgroup long *a_srow, thread long *a_acc, uint a_P, uint a_NA, device atomic_uint *_ferr, thread const tern_ids &I) {
     uint v50_tid = I.lindex;
     uint v51_q0 = w_mul(I.tgid.x, uint(16));
     uint v52_h = I.tgid.y;
@@ -288,7 +297,7 @@ inline void f_fwd(device const long *a_Q, device const long *a_K, device const l
     uint v56_last = min(w_add(v51_q0, uint(16)), a_T);
     ulong v57_base = w_mul(ulong(I.tgid.z), ulong(a_T));
     f_load16(a_Qs, a_Q, v51_q0, uint(16), a_P, a_T, a_D, a_hd, v57_base, v52_h, a_bad, I);
-    f_row_stats(a_K, a_Qs, a_Ks, a_St, a_mrow, a_srow, v51_q0, a_P, a_T, a_D, a_hd, a_isq, v57_base, v52_h, a_bad, I);
+    f_row_stats(a_K, a_Qs, a_Ks, a_St, a_mrow, a_srow, v51_q0, a_P, a_T, a_D, a_hd, a_isq, v57_base, v52_h, a_bad, _ferr, I);
     if (bool(int((v50_tid < uint(16))) & int((w_add(v51_q0, v50_tid) < a_T)))) {
         ulong v58_o = w_add(w_mul(w_add(v57_base, ulong(w_add(v51_q0, v50_tid))), ulong(a_H)), ulong(v52_h));
         a_mx[v58_o] = a_mrow[v50_tid];
@@ -304,7 +313,7 @@ inline void f_fwd(device const long *a_Q, device const long *a_K, device const l
         long v60_pr = long(long(0L));
         if (bool(int((v55_t < a_T)) & int((w_add(v59_k0, v54_j) <= v55_t)))) {
             const long t61 = f_qk(a_Qs, a_Ks, v53_i, v54_j, a_P, a_hd, a_isq, I);
-            const long t62 = f_prob(t61, a_mrow[v53_i], a_srow[v53_i], I);
+            const long t62 = f_prob(t61, a_mrow[v53_i], a_srow[v53_i], _ferr, I);
             v60_pr = t62;
         }
         a_St[v50_tid] = v60_pr;
@@ -334,7 +343,7 @@ inline void f_fwd(device const long *a_Q, device const long *a_K, device const l
     }
 }
 
-inline void f_rows(device const long *a_Q, device const long *a_K, device const long *a_V, device const long *a_dO, device long *a_dQ, device long *a_stats, device atomic_uint *a_bad, uint a_T, uint a_D, uint a_H, uint a_hd, uint a_nt, long a_isq, device uint *a_sat, threadgroup short *a_Qs, threadgroup short *a_Ks, threadgroup short *a_Vs, threadgroup int *a_Os, threadgroup long *a_St, threadgroup long *a_mrow, threadgroup long *a_srow, threadgroup long *a_rdrow, threadgroup atomic_uint *a_nsat, threadgroup atomic_uint *a_wide, thread long *a_acc, uint a_P16, uint a_P32, uint a_NA, thread const tern_ids &I) {
+inline void f_rows(device const long *a_Q, device const long *a_K, device const long *a_V, device const long *a_dO, device long *a_dQ, device long *a_stats, device atomic_uint *a_bad, uint a_T, uint a_D, uint a_H, uint a_hd, uint a_nt, long a_isq, device uint *a_sat, threadgroup short *a_Qs, threadgroup short *a_Ks, threadgroup short *a_Vs, threadgroup int *a_Os, threadgroup long *a_St, threadgroup long *a_mrow, threadgroup long *a_srow, threadgroup long *a_rdrow, threadgroup atomic_uint *a_nsat, threadgroup atomic_uint *a_wide, thread long *a_acc, uint a_P16, uint a_P32, uint a_NA, device atomic_uint *_ferr, thread const tern_ids &I) {
     uint v72_tid = I.lindex;
     uint v73_q0 = w_mul(I.tgid.x, uint(16));
     uint v74_h = I.tgid.y;
@@ -349,7 +358,7 @@ inline void f_rows(device const long *a_Q, device const long *a_K, device const 
     }
     f_load16(a_Qs, a_Q, v73_q0, uint(16), a_P16, a_T, a_D, a_hd, v79_base, v74_h, a_bad, I);
     f_load32(a_Os, a_dO, v73_q0, uint(16), a_P32, a_T, a_D, a_hd, v79_base, v74_h, a_bad, I);
-    f_row_stats(a_K, a_Qs, a_Ks, a_St, a_mrow, a_srow, v73_q0, a_P16, a_T, a_D, a_hd, a_isq, v79_base, v74_h, a_bad, I);
+    f_row_stats(a_K, a_Qs, a_Ks, a_St, a_mrow, a_srow, v73_q0, a_P16, a_T, a_D, a_hd, a_isq, v79_base, v74_h, a_bad, _ferr, I);
     if ((v72_tid < uint(16))) {
         a_rdrow[v72_tid] = long(0L);
     }
@@ -363,7 +372,7 @@ inline void f_rows(device const long *a_Q, device const long *a_K, device const 
         long v82_x = long(long(0L));
         if (bool(int((v77_t < a_T)) & int((w_add(v81_k0, v76_j) <= v77_t)))) {
             const long t84 = f_qk(a_Qs, a_Ks, v75_i, v76_j, a_P16, a_hd, a_isq, I);
-            const long t85 = f_prob(t84, a_mrow[v75_i], a_srow[v75_i], I);
+            const long t85 = f_prob(t84, a_mrow[v75_i], a_srow[v75_i], _ferr, I);
             long v83_pr = t85;
             const long t87 = f_dov(a_Os, a_Vs, v75_i, v76_j, a_P32, a_P16, a_hd, I);
             const long t88 = f_rshr_u(t87, uint(11), I);
@@ -411,7 +420,7 @@ inline void f_rows(device const long *a_Q, device const long *a_K, device const 
         long v97_ds = long(long(0L));
         if (bool(int((v77_t < a_T)) & int((w_add(v81_k0, v76_j) <= v77_t)))) {
             const long t99 = f_qk(a_Qs, a_Ks, v75_i, v76_j, a_P16, a_hd, a_isq, I);
-            const long t100 = f_prob(t99, a_mrow[v75_i], a_srow[v75_i], I);
+            const long t100 = f_prob(t99, a_mrow[v75_i], a_srow[v75_i], _ferr, I);
             long v98_pr = t100;
             const long t102 = f_dov(a_Os, a_Vs, v75_i, v76_j, a_P32, a_P16, a_hd, I);
             const long t103 = f_rshr_u(t102, uint(11), I);
@@ -480,7 +489,7 @@ inline void f_rows(device const long *a_Q, device const long *a_K, device const 
     }
 }
 
-inline void f_cols(device const long *a_Q, device const long *a_K, device const long *a_V, device const long *a_dO, device long *a_dK, device long *a_dV, device const long *a_stats, uint a_T, uint a_D, uint a_H, uint a_hd, uint a_nt, long a_isq, device uint *a_sat, device atomic_uint *a_bad, threadgroup short *a_Qs, threadgroup short *a_Ks, threadgroup short *a_Vs, threadgroup int *a_Os, threadgroup long *a_Pt, threadgroup long *a_Dt, threadgroup long *a_mrow, threadgroup long *a_srow, threadgroup long *a_rdrow, threadgroup atomic_uint *a_nsat, threadgroup atomic_uint *a_wide, thread long *a_av, thread long *a_ak, uint a_P16, uint a_P32, uint a_NA, thread const tern_ids &I) {
+inline void f_cols(device const long *a_Q, device const long *a_K, device const long *a_V, device const long *a_dO, device long *a_dK, device long *a_dV, device const long *a_stats, uint a_T, uint a_D, uint a_H, uint a_hd, uint a_nt, long a_isq, device uint *a_sat, device atomic_uint *a_bad, threadgroup short *a_Qs, threadgroup short *a_Ks, threadgroup short *a_Vs, threadgroup int *a_Os, threadgroup long *a_Pt, threadgroup long *a_Dt, threadgroup long *a_mrow, threadgroup long *a_srow, threadgroup long *a_rdrow, threadgroup atomic_uint *a_nsat, threadgroup atomic_uint *a_wide, thread long *a_av, thread long *a_ak, uint a_P16, uint a_P32, uint a_NA, device atomic_uint *_ferr, thread const tern_ids &I) {
     uint v128_tid = I.lindex;
     uint v129_u0 = w_mul(I.tgid.x, uint(16));
     uint v130_h = I.tgid.y;
@@ -515,7 +524,7 @@ inline void f_cols(device const long *a_Q, device const long *a_K, device const 
         long v140_ds = long(long(0L));
         if (bool(int((v138_t < a_T)) & int((v133_u <= v138_t)))) {
             const long t141 = f_qk(a_Qs, a_Ks, v131_i, v132_j, a_P16, a_hd, a_isq, I);
-            const long t142 = f_prob(t141, a_mrow[v131_i], a_srow[v131_i], I);
+            const long t142 = f_prob(t141, a_mrow[v131_i], a_srow[v131_i], _ferr, I);
             v139_pr = t142;
             const long t144 = f_dov(a_Os, a_Vs, v131_i, v132_j, a_P32, a_P16, a_hd, I);
             const long t145 = f_rshr_u(t144, uint(11), I);
@@ -622,6 +631,7 @@ kernel void attn_fwd_64(device const long *b_Q [[buffer(0)]],
         device long *b_sum [[buffer(5)]],
         device atomic_uint *b_bad [[buffer(6)]],
         constant attn_fwd_64_p0 &P0 [[buffer(7)]],
+        device atomic_uint *_ferr [[buffer(30)]],
         uint3 _gid [[thread_position_in_grid]],
         uint3 _lid [[thread_position_in_threadgroup]],
         uint3 _tgid [[threadgroup_position_in_grid]],
@@ -637,7 +647,7 @@ kernel void attn_fwd_64(device const long *b_Q [[buffer(0)]],
     threadgroup long v186_mrow[16];
     threadgroup long v187_srow[16];
     long v188_acc[4] = {};
-    f_fwd(b_Q, b_K, b_V, b_out, b_mx, b_sum, b_bad, P0.T, P0.D, P0.H, P0.hd, P0.isq, v182_Qs, v183_Ks, v184_Vs, v185_St, v186_mrow, v187_srow, v188_acc, uint(66), uint(4), I);
+    f_fwd(b_Q, b_K, b_V, b_out, b_mx, b_sum, b_bad, P0.T, P0.D, P0.H, P0.hd, P0.isq, v182_Qs, v183_Ks, v184_Vs, v185_St, v186_mrow, v187_srow, v188_acc, uint(66), uint(4), _ferr, I);
 }
 
 struct attn_fwd_128_p0 {
@@ -658,6 +668,7 @@ kernel void attn_fwd_128(device const long *b_Q [[buffer(0)]],
         device long *b_sum [[buffer(5)]],
         device atomic_uint *b_bad [[buffer(6)]],
         constant attn_fwd_128_p0 &P0 [[buffer(7)]],
+        device atomic_uint *_ferr [[buffer(30)]],
         uint3 _gid [[thread_position_in_grid]],
         uint3 _lid [[thread_position_in_threadgroup]],
         uint3 _tgid [[threadgroup_position_in_grid]],
@@ -673,7 +684,7 @@ kernel void attn_fwd_128(device const long *b_Q [[buffer(0)]],
     threadgroup long v193_mrow[16];
     threadgroup long v194_srow[16];
     long v195_acc[8] = {};
-    f_fwd(b_Q, b_K, b_V, b_out, b_mx, b_sum, b_bad, P0.T, P0.D, P0.H, P0.hd, P0.isq, v189_Qs, v190_Ks, v191_Vs, v192_St, v193_mrow, v194_srow, v195_acc, uint(130), uint(8), I);
+    f_fwd(b_Q, b_K, b_V, b_out, b_mx, b_sum, b_bad, P0.T, P0.D, P0.H, P0.hd, P0.isq, v189_Qs, v190_Ks, v191_Vs, v192_St, v193_mrow, v194_srow, v195_acc, uint(130), uint(8), _ferr, I);
 }
 
 struct attn_rows_64_p0 {
@@ -695,6 +706,7 @@ kernel void attn_rows_64(device const long *b_Q [[buffer(0)]],
         device atomic_uint *b_bad [[buffer(6)]],
         constant attn_rows_64_p0 &P0 [[buffer(7)]],
         device uint *b_sat [[buffer(8)]],
+        device atomic_uint *_ferr [[buffer(30)]],
         uint3 _gid [[thread_position_in_grid]],
         uint3 _lid [[thread_position_in_threadgroup]],
         uint3 _tgid [[threadgroup_position_in_grid]],
@@ -714,7 +726,7 @@ kernel void attn_rows_64(device const long *b_Q [[buffer(0)]],
     threadgroup atomic_uint v204_nsat[1];
     threadgroup atomic_uint v205_wide[1];
     long v206_acc[4] = {};
-    f_rows(b_Q, b_K, b_V, b_dO, b_dQ, b_stats, b_bad, P0.T, P0.D, P0.H, P0.hd, P0.nt, P0.isq, b_sat, v196_Qs, v197_Ks, v198_Vs, v199_Os, v200_St, v201_mrow, v202_srow, v203_rdrow, v204_nsat, v205_wide, v206_acc, uint(66), uint(65), uint(4), I);
+    f_rows(b_Q, b_K, b_V, b_dO, b_dQ, b_stats, b_bad, P0.T, P0.D, P0.H, P0.hd, P0.nt, P0.isq, b_sat, v196_Qs, v197_Ks, v198_Vs, v199_Os, v200_St, v201_mrow, v202_srow, v203_rdrow, v204_nsat, v205_wide, v206_acc, uint(66), uint(65), uint(4), _ferr, I);
 }
 
 struct attn_rows_128_p0 {
@@ -736,6 +748,7 @@ kernel void attn_rows_128(device const long *b_Q [[buffer(0)]],
         device atomic_uint *b_bad [[buffer(6)]],
         constant attn_rows_128_p0 &P0 [[buffer(7)]],
         device uint *b_sat [[buffer(8)]],
+        device atomic_uint *_ferr [[buffer(30)]],
         uint3 _gid [[thread_position_in_grid]],
         uint3 _lid [[thread_position_in_threadgroup]],
         uint3 _tgid [[threadgroup_position_in_grid]],
@@ -755,7 +768,7 @@ kernel void attn_rows_128(device const long *b_Q [[buffer(0)]],
     threadgroup atomic_uint v215_nsat[1];
     threadgroup atomic_uint v216_wide[1];
     long v217_acc[8] = {};
-    f_rows(b_Q, b_K, b_V, b_dO, b_dQ, b_stats, b_bad, P0.T, P0.D, P0.H, P0.hd, P0.nt, P0.isq, b_sat, v207_Qs, v208_Ks, v209_Vs, v210_Os, v211_St, v212_mrow, v213_srow, v214_rdrow, v215_nsat, v216_wide, v217_acc, uint(130), uint(129), uint(8), I);
+    f_rows(b_Q, b_K, b_V, b_dO, b_dQ, b_stats, b_bad, P0.T, P0.D, P0.H, P0.hd, P0.nt, P0.isq, b_sat, v207_Qs, v208_Ks, v209_Vs, v210_Os, v211_St, v212_mrow, v213_srow, v214_rdrow, v215_nsat, v216_wide, v217_acc, uint(130), uint(129), uint(8), _ferr, I);
 }
 
 struct attn_cols_64_p0 {
@@ -778,6 +791,7 @@ kernel void attn_cols_64(device const long *b_Q [[buffer(0)]],
         constant attn_cols_64_p0 &P0 [[buffer(7)]],
         device uint *b_sat [[buffer(8)]],
         device atomic_uint *b_bad [[buffer(9)]],
+        device atomic_uint *_ferr [[buffer(30)]],
         uint3 _gid [[thread_position_in_grid]],
         uint3 _lid [[thread_position_in_threadgroup]],
         uint3 _tgid [[threadgroup_position_in_grid]],
@@ -799,7 +813,7 @@ kernel void attn_cols_64(device const long *b_Q [[buffer(0)]],
     threadgroup atomic_uint v228_wide[1];
     long v229_av[4] = {};
     long v230_ak[4] = {};
-    f_cols(b_Q, b_K, b_V, b_dO, b_dK, b_dV, b_stats, P0.T, P0.D, P0.H, P0.hd, P0.nt, P0.isq, b_sat, b_bad, v218_Qs, v219_Ks, v220_Vs, v221_Os, v222_Pt, v223_Dt, v224_mrow, v225_srow, v226_rdrow, v227_nsat, v228_wide, v229_av, v230_ak, uint(66), uint(65), uint(4), I);
+    f_cols(b_Q, b_K, b_V, b_dO, b_dK, b_dV, b_stats, P0.T, P0.D, P0.H, P0.hd, P0.nt, P0.isq, b_sat, b_bad, v218_Qs, v219_Ks, v220_Vs, v221_Os, v222_Pt, v223_Dt, v224_mrow, v225_srow, v226_rdrow, v227_nsat, v228_wide, v229_av, v230_ak, uint(66), uint(65), uint(4), _ferr, I);
 }
 
 struct attn_cols_128_p0 {
@@ -822,6 +836,7 @@ kernel void attn_cols_128(device const long *b_Q [[buffer(0)]],
         constant attn_cols_128_p0 &P0 [[buffer(7)]],
         device uint *b_sat [[buffer(8)]],
         device atomic_uint *b_bad [[buffer(9)]],
+        device atomic_uint *_ferr [[buffer(30)]],
         uint3 _gid [[thread_position_in_grid]],
         uint3 _lid [[thread_position_in_threadgroup]],
         uint3 _tgid [[threadgroup_position_in_grid]],
@@ -843,5 +858,5 @@ kernel void attn_cols_128(device const long *b_Q [[buffer(0)]],
     threadgroup atomic_uint v241_wide[1];
     long v242_av[8] = {};
     long v243_ak[8] = {};
-    f_cols(b_Q, b_K, b_V, b_dO, b_dK, b_dV, b_stats, P0.T, P0.D, P0.H, P0.hd, P0.nt, P0.isq, b_sat, b_bad, v231_Qs, v232_Ks, v233_Vs, v234_Os, v235_Pt, v236_Dt, v237_mrow, v238_srow, v239_rdrow, v240_nsat, v241_wide, v242_av, v243_ak, uint(130), uint(129), uint(8), I);
+    f_cols(b_Q, b_K, b_V, b_dO, b_dK, b_dV, b_stats, P0.T, P0.D, P0.H, P0.hd, P0.nt, P0.isq, b_sat, b_bad, v231_Qs, v232_Ks, v233_Vs, v234_Os, v235_Pt, v236_Dt, v237_mrow, v238_srow, v239_rdrow, v240_nsat, v241_wide, v242_av, v243_ak, uint(130), uint(129), uint(8), _ferr, I);
 }

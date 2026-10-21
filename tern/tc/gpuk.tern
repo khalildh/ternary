@@ -39,7 +39,8 @@ let BUILTINS = ["global_id", "local_id", "group_id", "grid_groups", "local_index
     "simd_and", "simd_xor", "simd_shuffle_xor", "simd_shuffle", "simd_broadcast_first", "simd_is_first", "simd_any",
     "simd_all", "atomic_add", "atomic_or", "atomic_and", "atomic_min", "atomic_max", "atomic_store", "atomic_load",
     "shared", "local", "mats", "mat_zeros", "mat_load", "mat_load_t", "mat_mma", "mat_elem", "mat_store", "mat_row",
-    "mat_col"]
+    "mat_col", "gpu_fail"]
+let FAIL_INDEX = 30  # (tern/gpuk.py FAIL_INDEX: the status words of a kernel that can call gpu_fail)
 let SIMD = ["simd_sum", "simd_max", "simd_min", "simd_or", "simd_and", "simd_xor", "simd_shuffle_xor", "simd_shuffle",
     "simd_broadcast_first", "simd_is_first", "simd_any", "simd_all", "mat_zeros", "mat_load", "mat_load_t", "mat_mma",
     "mat_store", "mat_elem", "mat_row", "mat_col", "lane_id", "simd_id", "simdgroup_barrier"]
@@ -202,6 +203,7 @@ let fn_sites = map_new()  # name -> [(callee, [(its device parameter, our argume
 let fn_written = map_new()  # name -> set of buffer parameters written
 let fn_simd = map_new()
 let fn_barrier = map_new()
+let fn_fails = map_new()  # name -> can call gpu_fail (itself or a callee)
 let ty = map_new()  # expression node -> type
 let vars = map_new()  # Let / For node -> the bound name's type
 let arrays = map_new()  # Let node of shared / local / mats -> its size (the type is in vars)
@@ -303,6 +305,25 @@ fn declare(f) {
     map_set(fn_written, name, set_new())
     map_set(fn_simd, name, false)
     map_set(fn_barrier, name, false)
+    map_set(fn_fails, name, false)
+}
+
+fn fails(name) { return unwrap(map_get(fn_fails, name)) }
+
+# a kernel's buffer indices: one per buffer parameter, one per run of consecutive scalars
+fn bindings(name) {
+    let n = 0
+    let run = false
+    for t in unwrap(map_get(fn_ptypes, name)) {
+        if is_buf(t) {
+            n = n + 1
+            run = false
+        } else if -run {
+            n = n + 1
+            run = true
+        }
+    }
+    return n
 }
 
 fn written_of(name) { return unwrap(map_get(fn_written, name)) }
@@ -337,6 +358,7 @@ fn check(funcs) {
         for c in set_items(unwrap(map_get(fn_calls, name))) {
             if unwrap(map_get(fn_simd, c)) { map_set(fn_simd, name, true) }
             if unwrap(map_get(fn_barrier, c)) { map_set(fn_barrier, name, true) }
+            if fails(c) { map_set(fn_fails, name, true) }
         }
         for (c, pairs) in unwrap(map_get(fn_sites, name)) {
             for (p, a) in pairs {
@@ -347,6 +369,9 @@ fn check(funcs) {
         let n = g[0] * g[1] * g[2]
         if is_kernel(name) & unwrap(map_get(fn_simd, name)) & n % 32 != 0 {
             ast.fail(format("gpu kernel {}: simdgroup operations need threadgroups of whole simdgroups (a multiple of 32 threads), got {}", name, n), unwrap(map_get(fn_node, name)))
+        }
+        if is_kernel(name) & fails(name) & bindings(name) > FAIL_INDEX {
+            ast.fail(format("gpu kernel {}: a kernel that can call gpu_fail has at most {} buffers and runs of scalars (buffer index {} holds its status words), got {}", name, FAIL_INDEX, FAIL_INDEX, bindings(name)), unwrap(map_get(fn_node, name)))
         }
     }
 }
@@ -851,6 +876,12 @@ fn call(e, name, args, want) {
         map_set(fn_barrier, cur[0], true)
         return "unit"
     }
+    if name == "gpu_fail" {
+        nargs(name, args, 1, pos, "(code)")
+        if expr(args[0], "uint32") != "uint32" { kfail("gpu_fail(code): the code is a uint32", args[0]) }
+        map_set(fn_fails, cur[0], true)
+        return "unit"
+    }
     if name == "mulhi" {
         nargs(name, args, 2, pos, "(a, b)")
         return same(name, args, want, pos, ["int32", "uint32"])
@@ -1221,6 +1252,7 @@ fn function(name, prefix) {
             for l in structs[k] { push(head, l) }
             push(head, "};")
         }
+        if fails(name) { push(params, format("device atomic_uint *_ferr [[buffer({})]]", FAIL_INDEX)) }
         for l in ["uint3 _gid [[thread_position_in_grid]]", "uint3 _lid [[thread_position_in_threadgroup]]",
                   "uint3 _tgid [[threadgroup_position_in_grid]]", "uint3 _ng [[threadgroups_per_grid]]",
                   "uint _li [[thread_index_in_threadgroup]]", "uint _lane [[thread_index_in_simdgroup]]",
@@ -1254,6 +1286,7 @@ fn function(name, prefix) {
                 push(params, ctype(t) + " " + v)
             }
         }
+        if fails(name) { push(params, "device atomic_uint *_ferr") }
         push(params, "thread const tern_ids &I")
         let rt = "void"
         if ret != "" { rt = ctype(ret) }
@@ -1459,6 +1492,7 @@ fn mcall(e, name, args, t) {
                 push(xs, mexpr(a))
             }
         }
+        if fails(name) { push(xs, "_ferr") }
         push(xs, "I")
         let code = "f_" + ident(name) + "(" + join(xs, ", ") + ")"
         if t == "unit" {
@@ -1483,6 +1517,12 @@ fn mcall(e, name, args, t) {
     }
     if name == "simdgroup_barrier" {
         mline("simdgroup_barrier(mem_flags::mem_threadgroup);")
+        return ""
+    }
+    if name == "gpu_fail" {  # (the status words: bit 31 of word 0 flags it, word 3 the largest code)
+        let c = mexpr(args[0])
+        mline("atomic_fetch_or_explicit(&_ferr[0], 2147483648u, memory_order_relaxed);")
+        mline("atomic_fetch_max_explicit(&_ferr[3], " + c + ", memory_order_relaxed);")
         return ""
     }
     if name == "atomic_store" {
