@@ -308,14 +308,19 @@ trits name a path; p(token) = the product of the choices on it), per token at d7
   spans the vocabulary, so each is exact in one block (max, then sum) with none of the order-dependent rescaling of a
   single-pass flat softmax; groups are independent (one threadgroup each on the GPU, the same integers in any order),
   and each group's scores can be dropped once its softmax is done. A separate streaming flat loss is not needed.
-- **What exists** (docs/integer_hybrid.md "Two-level head"): the two-level head with two-level training only, in the
+- **What exists** (docs/integer_hybrid.md "Two-level head"): the two-level head with two-level training, in the
   spec (`tern/intref_head2.py`), the trainer (`head=two groups=FILE`: the scorer `grp`, cfg's NG, the map in every
   checkpoint; CPU and GPU bit for bit the spec) and the decoder (sampling group then token, the certified greedy
-  search, the full distribution in Q30; on the GPU one fused dispatch, `dn_head2`), tested at V = 32768 as 128 x 256
-  and on small shapes. Still to do: the gathered training head (the forward computes all V logits today, so training
-  costs what the flat head does), the vocabulary bound (V <= 2^15 in the trainer's proofs: 3^11 needs the head's dX
-  bound rechecked), `dn_head2` on trit E, the flat sample + group-scorer distillation of "Training both ways", grow/,
-  and real groups (context-vector clusters).
+  search, the full distribution in Q30; on the GPU one fused dispatch, `dn_head2`, also on a trit E). Training
+  computes only the target groups' logits (the gathered head: the head's products N S D instead of N V D, the same
+  integers; at d64 / N 2048 a step is 5.0 ms at V = 32768 vs the flat head's 23.5, 12.6 ms at 3^11, where the flat
+  head is outside its bound). Vocabularies up to 2^20 (3^11 tested: the trainer bit for bit the spec, uint32 token
+  files through data, training, eval, the decoder and modelbench), block diffusion (`mixed=`: the two-level loss on
+  the masked positions; the `diffusion=1` sampler draws group then token), grow/ (the scorer widens as E). Still to
+  do: `teacher=` distillation into a two-level student (the full two-level product, the dense head), the flat sample
+  + group-scorer distillation of "Training both ways", a 3^11 BPE (the tern BPE trainer and tokenizer write uint16:
+  65536 tokens at most), the per-step O(V D) work (the rule over all of E, its copies), and real groups
+  (context-vector clusters).
 - **Nested vocabularies**: building the 3^11 BPE so that its first ~48k merges are a 48k BPE's makes the small
   vocabulary a prefix of the large one (shared ids), which eases moving between the two.
 - **Evidence so far**: bytes (256 outputs), trees cost ~0.1 bits / byte vs flat whatever the grouping

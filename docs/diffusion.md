@@ -120,6 +120,10 @@ keeps the backward from saturating). Its draws are their own PRNG stream (seed +
 steps skip the teacher (distillation is the AR steps' loss) and its cache, and run without image rows (a model with a
 projector, as vlm3's: zeros, as text). `etrit=1` composes: E stays trits, and the MASK row
 learns through the trit update. The full-window variant (`dmode="full"`, the experiment above) is in the spec only.
+The two-level head (`head=two`, docs/integer_hybrid.md "Two-level head") composes: a diffusion step scores each masked
+position as −log p(group) − log p(token | group) on the gathered head (the target group's token scores and the group
+scores), and its weight multiplies both levels' dlogits (`scale_rows`; the spec's `_step` scales `dlg` and `dgl`);
+`tests/test_head2_train.py` `test_mixed_*`.
 
 **Loss masks and images** (SFT / VLM data dirs: `train.mask.bin`, `train.img.bin`; `diff_eligible`, the driver's
 `fill_elig`): a position of a diffusion window is *eligible* when its token is a trained target (mask byte 1) and not
@@ -171,6 +175,14 @@ $B runs/tritE-mixed/step_NNNNN tokenizer=data/mix/tokenizer.json text="..." n=25
   the position and its element s R + r (step s, row r). The confidence is the drawn token's probability under the
   sampler's integer weights, floor(w_y 2^30 / S) (Q30): the top-k weights at temperature `temp`, and for greedy the
   argmax's weight at temperature 1 over the whole vocabulary. Ties go to the lower position.
+- **A two-level head** (cfg NG > 0; `sample_conf2`, spec `intref_hybrid_decode.sample_conf2`): the block step
+  computes the group scores of its rows too (`block_gl`); `mask_id`'s token score goes below every int32 logit (and its
+  group's score, if it is the group's only token); the group is drawn by the sampler on the group scores (PRNG element
+  s R + r), then the token by the sampler on its group's scores (element dsteps R + s R + r: so dsteps 1 uses the AR
+  two-level sampler's elements r and R + r); the confidence is the product of the two levels' (rshr(cg ct, 30), Q30).
+  Greedy: the certified argmax of the full distribution and its p. `tests/test_hybrid_diffusion_decode.py`
+  `test_two_level_*`: the spec over the cache == over the bd3 training window, the tern decoder == the spec
+  (interpreter CPU and simulated GPU, compiled CPU and Metal).
 - **Ends**: n tokens per row, the context (only positions below `tmax`: the last block is cut to `tmax`, and an AR
   run would draw one more token, from the last position), or stop ids: a row ends at its first stop id (the rest of
   that block is filled but dropped); generation ends when every row has stopped (`stream=1`: when row 0 has, as the

@@ -16,7 +16,10 @@ Small open chat models pretrain on filtered web text instead and then fine-tune 
 ## Corpora
 
 A corpus is a directory holding `tokenizer.json` (byte-level BPE, `<|endoftext|>` = id 0: the separator between
-documents and the chat harness's BOS), `train.bin` and `valid.bin` (uint16 token ids, so at most 65536 tokens).
+documents and the chat harness's BOS), `train.bin` and `valid.bin` (uint16 token ids; above 65536 tokens uint32,
+which the directory's `meta.json` records as `"dtype": "uint32"`: `ternary/corpus.py` `token_dtype` / `read_tokens` /
+`write_tokens`, `tern/std/tokfile.tern`; `--vocab-size` up to 2^20 with `--encoder python`, the tern encoder writes
+uint16 only).
 TinyStories is `data/` itself; the others are `data/<name>/`.
 
 ```sh

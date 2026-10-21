@@ -433,17 +433,53 @@ are the tied E's rows (the flat head's logits, int8 or trit E as before); the gr
   round(256·mean / e_g)).
 - **The loss** (no flat loss): per position with target y in group g, `[iln(Sg) − (gl_g − mg)] + [iln(St) − (l_y −
   mt)]` (Q16 nats: −log p(g) − log p(y | g), each level the flat loss's formulas on its own set); dgl = pg − onehot(g)
-  over the groups and dl = pt − onehot(y) on g's tokens, 0 elsewhere (Q24). dl is kept dense over V, so E's head
-  products (dX, dW) run unchanged and their zero columns give exactly zero rows: the gradient reaches the scorer's rows,
-  the target groups' E rows and h (`dh = satc(dX(dl, E) + dX(dgl, grp))`, on the GPU the scorer's dX GEMM adds into the
-  head's in its epilogue: `immh` mode 2 with beta 1). Masked targets (SFT) give 0. The tensor code `HM.xent2`, the gpu
-  kernel `xent2` (one threadgroup per row).
-- **Cost**: the forward still computes every logit of E (the flat head's GEMM; only the target group's are read), so
-  training costs what the flat head does, plus the scorer's NG rows. A gathered head (each row's target group only,
-  the ~1 % of docs/next_pretraining.md) is the next step; it computes the same integers (the error quantizers' draws
-  are keyed on the flat (row, token) index).
-- Not with `teacher=` or `mixed=` (their losses are flat). `grow/` does not handle the scorer yet (to do: widen
-  `grp` with zero columns as it widens E, and copy `groups.npy`).
+  over the groups and dl = pt − onehot(y) on g's tokens, 0 elsewhere (Q24). As dense dlogits over V, E's head products
+  (dX, dW) would give exactly zero rows off the target groups: the gradient reaches the scorer's rows, the target
+  groups' E rows and h (`dh = satc(dX(dl, E) + dX(dgl, grp))`, on the GPU the scorer's dX GEMM adds into the head's in
+  its epilogue: `immh` mode 2 with beta 1), and training computes just those (the gathered head, below). Masked targets
+  (SFT) give 0. The tensor code `HM.xent2g` / gpu kernel `xent2g` on the gathered logits (`xent2` on full ones: `loss`
+  after a head that computed all V).
+- **The gathered head** (training): per position only the NG group scores and the S token scores of the target's
+  group are computed, and only their backward: the head's products cost N·S·D instead of N·V·D (spec: `tern/
+  intref_head2.py` `gathered_logits`, `loss2g`, `head_dx`, `head_dw`; `tests/test_head2.py` proves them equal to the
+  full logits' loss2 / lin_dx / lin_dw, masked rows and 3^11 included). The integers are the dense path's: a row's dX
+  scale and a token's dW channel scale see only zeros off the target group, and the error quantizers draw the dense
+  (N, V) stream's elements n·V + v (the tensor code: `rand32_at`, LANGUAGE.md §31; the kernels: lowbias32 of the same
+  index). One difference: only the computed logits are clamped and counted (`sat`'s forward count), the dense path also
+  counted clamps of logits the loss never read. The trainer's contexts keep X.LOG as (N, S) (`HM.use_gathered`; the
+  decoders keep (N, V)). Tensor code: `h2_step` (the rows sorted by target group), one product per present group,
+  `head_dx` (`take_wsum`), `head_dw` (`scatter_wadd`). GPU (`hybrid_int_kernels.tern` "the gathered two-level head"):
+  E in members order as halves every step (`eperm`, V·D), the final norm's rows sorted by group in blocks of 32
+  (`hgather`), `immg` (the integer GEMM over a table of 32 × 128 tiles with a row map and transposed loads / stores:
+  forward, dX, and dW as dW^T = FH_g^T · Q_g), `xent2g`, the quantizers `qrow2`, `ucolg`, `uquantg`, and `dw_convg`
+  (E's gradient rows, 0 for tokens of no row's target group).
+- **Step time** (GPU, one shared machine, ms per step over steps 21-40, N = 2048 tokens per step; random tokens):
+
+  | model | V | flat head | two-level head |
+  |---|---|---|---|
+  | d64 L1 F8 | 32768 (128 × 256) | 23.5 | 5.0 |
+  | d64 L1 F8 | 131072 (128 × 1024) | 101.3 | 10.1 |
+  | d64 L1 F8 | 177147 = 3^11 (243 × 729) | (above the flat bound) | 12.6 |
+  | d512 L2 F48 | 32768 | 80.1 | 39.3 |
+  | d512 L2 F48 | 177147 = 3^11 | | 84.9 |
+
+  The flat head's cost grows with N·V·D; the two-level head's products no longer do (N·S·D). What still grows with V is
+  per-step O(V·D) work independent of N: the rule's update of every E row (srm, momentum and weight decay on all
+  rows), E's half and members-order copies, the embedding's gradient scatter and E's gradient conversion. At d512 and
+  3^11 that is most of the ~45 ms above V = 32768; at the d768+ / N = 16k scale of pretraining the body dominates.
+- **Vocabularies above 2^15** (tern/intref_hybrid.py Cfg's proofs, `ctx`'s bounds): the flat head's dX GEMM sums
+  127² V terms in int32, so V <= 2^17; the two-level head's training products sum over one group (S <= 1024) and its
+  losses over S and NG <= 1024 keys, so V = NG·S <= 2^20 (3^11 = 243 × 729 fits). The draws index the (N, V) stream mod
+  2^32 (distinct while N·V <= 2^32: 3^11 × 16384 = 2^31.4). Token files above 65536 tokens are uint32: a data dir whose
+  `meta.json` says `"dtype": "uint32"` (`ternary/corpus.py` `token_dtype`, `read_tokens`, `write_tokens`; the tern side
+  `tern/std/tokfile.tern`, read by the trainer, `acts`, `splice` and modelbench; `phase0/web_data.py` writes it above
+  65536 tokens; masks and image rows stay per token). `tests/test_vocab_3_11.py`: the trainer at 3^11 bit for bit the
+  spec, and a synthetic 3^11 corpus with ids above 65535 through training (CPU = GPU), eval, the decoder and modelbench.
+- **Block diffusion** (`mixed=`, docs/diffusion.md): a diffusion step's masked positions take the two-level loss
+  (−log p(group) − log p(token | group)), both levels' dlogits weighted by the row's weight; the sampler
+  (`diffusion=1`) draws the group, then the token in it (`sample_conf2`).
+- Not with `teacher=` (KL to a teacher's distribution over all tokens needs the student's full two-level product, the
+  dense head: to do). `grow/` widens the scorer as E (new columns 0) and copies the map (docs/grow.md).
 
 **At generation** (`hybrid_int_gen`; `hybrid_int_decode.tern` `sample2`, `greedy2`, `full_dist`, `logprob2`): the
 probabilities are Q30 at each level, `p = ((iexp(s − m) << 30) + S/2) // S`, multiplied in 64 bits, `p(v) = rshr(pg·pt,
@@ -460,8 +496,8 @@ digits).
 - The GPU's matrix-vector path runs both levels in **one dispatch**, `dn_head2` (one threadgroup per row: the NG group
   scores from the final norm's int8 words, then the search or the two draws, each group's token rows read from E's
   words at its members); the steps skip the flat head (`set_lazy`). The CPU and the GEMM path (≥ 33 rows) compute the
-  logits and the group scores and pick from them on the CPU (the same integers). E as packed trits (`etrit=1`) is not
-  read by `dn_head2` yet: a two-level decoder reads E's int8 words.
+  logits and the group scores and pick from them on the CPU (the same integers). A trit E (`etrit=1`, or auto) is read
+  as its packed 2-bit codes by `dn_head2` too (`dot_e`: dn_lin_t's dot; the same integers).
 - `dist=PREFIX`: the next token's full distribution, every group's softmax on its own (exact, in any order), Q30
   integers (R, V) in `PREFIX.npy`, with the certified greedy token. `score=` uses log p(g) + log p(y | g).
 - Speed (postv4 d768, V = 32768 as 128 × 256, one row, greedy / temp 0.8 top-k 40, 400 tokens, best of 3 on a shared
@@ -470,10 +506,12 @@ digits).
   is for the large vocabulary, where the flat head would read 177k rows per token.
 
 Tests: `tests/test_head2.py` (the spec: sums to 1 within the rounding bound, rare tokens, certified greedy == argmax,
-sampling, loss and gradients against float64 and finite differences), `tests/test_head2_train.py` (the trainer bit for
-bit the spec: interpreter CPU / simulated GPU, compiled CPU / Metal; train from a flat checkpoint, resume, eval),
+sampling, loss and gradients against float64 and finite differences, the gathered head == the dense one),
+`tests/test_head2_train.py` (the trainer bit for bit the spec: interpreter CPU / simulated GPU, compiled CPU / Metal;
+600-token groups over several GEMM tiles; mixed=2; train from a flat checkpoint, resume, eval),
 `tests/test_head2_decode.py` (the decoder: group scores, the full distribution, greedy and sampled tokens on every
-path, score).
+path, score), `tests/test_hybrid_decode_trit_e.py` (dn_head2 on a trit E), `tests/test_vocab_3_11.py` (3^11),
+`tests/test_hybrid_diffusion_decode.py` (the two-level diffusion sampler), `tests/test_grow.py` (growth).
 
 ## Codes of 45 levels (`codeq`)
 
