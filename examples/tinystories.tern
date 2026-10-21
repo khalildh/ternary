@@ -169,29 +169,56 @@ fn u16_bytes(ids) {
     return v
 }
 
-# chunk k of the text, encoded: (uint16 bytes, number of tokens, number of text bytes)
-fn encode_chunk(tok, path, k, size, sep, eot, spaces) {
+# uint32 little-endian bytes of the ids (0 <= id < 2^32)
+fn u32_bytes(ids) {
+    let v = ints_zeros(4 * len(ids))
+    for i in 0..len(ids) {
+        let x = ids[i]
+        for k in 0..4 {
+            let q = floor_div(x, 256)
+            v[4 * i + k] = x - 256 * q
+            x = q
+        }
+    }
+    return v
+}
+
+# the token file bytes of the ids: uint16 (width 2) or uint32 (width 4)
+fn token_bytes(ids, width) {
+    if width == 4 { return u32_bytes(ids) }
+    return u16_bytes(ids)
+}
+
+# bytes per token of a vocabulary of nv ids: 2 up to 65536, 4 above (ternary/corpus.py dtype_for_vocab)
+fn width_for_vocab(nv) {
+    if nv > 65536 { return 4 }
+    return 2
+}
+
+# chunk k of the text, encoded: (token file bytes, number of tokens, number of text bytes)
+fn encode_chunk(tok, path, k, size, sep, eot, spaces, width) {
     let lo = boundary(path, k * CHUNK, size, sep)
     let hi = boundary(path, (k + 1) * CHUNK, size, sep)
     let b = read_bytes_at(path, lo, hi - lo)
     let out = []
     encode_stories(tok, b, 0, len(b), sep, eot, spaces, out)
-    return (u16_bytes(out), len(out), hi - lo)
+    return (token_bytes(out, width), len(out), hi - lo)
 }
 
 # worker w of `workers`: encodes chunks w, w + workers, ... with one tokenizer copy (its piece
 # cache is kept across chunks) and sends each result on its own channel, in order
 fn worker(tok, path, w, workers, n_chunks, ctx, results) {
-    let (size, sep, eot, spaces) = ctx
+    let (size, sep, eot, spaces, width) = ctx
     let k = w
     while k < n_chunks {
-        send(results, encode_chunk(tok, path, k, size, sep, eot, spaces))
+        send(results, encode_chunk(tok, path, k, size, sep, eot, spaces, width))
         k = k + workers
     }
 }
 
 # Encode the text file txt (its first max_bytes bytes, rounded up to whole chunks, if
-# max_bytes > 0) to out_bin with `workers` parallel tasks; returns (tokens, text bytes).
+# max_bytes > 0) to out_bin with `workers` parallel tasks; returns (tokens, text bytes). The ids
+# are uint16, or uint32 for a vocabulary above 65536 tokens (width_for_vocab).
 fn encode_file(tok, txt, out_bin, workers, max_bytes) {
     let size = file_size(txt)
     let limit = size
@@ -202,12 +229,13 @@ fn encode_file(tok, txt, out_bin, workers, max_bytes) {
     let sep = str_bytes(EOT)
     let eot = unwrap(bpe.token_id(tok, EOT))
     let spaces = bpe.py_spaces()
+    let width = width_for_vocab(bpe.vocab_size(tok))
     let chans = []
     let tasks = []
     for w in 0..nw {
         let c = chan()
         push(chans, c)
-        push(tasks, spawn worker(tok, txt, w, nw, n_chunks, (size, sep, eot, spaces), c))
+        push(tasks, spawn worker(tok, txt, w, nw, n_chunks, (size, sep, eot, spaces, width), c))
     }
     write_bytes(out_bin, ints_zeros(0))
     let tokens = 0

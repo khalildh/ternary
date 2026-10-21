@@ -1,7 +1,8 @@
 # Byte-level BPE tokenizer (GPT-2 style), compatible with a Hugging Face `tokenizers`
 # tokenizer.json whose model is BPE and whose pre-tokenizer is ByteLevel (use_regex, no prefix
-# space), e.g. data/tokenizer.json (phase0/data.py). Token-for-token identical to the HF
-# encoder (tests/test_bpe.py).
+# space), e.g. data/tokenizer.json (phase0/data.py), or the DeepSeek-style split sequence below
+# ("split" mode, docs/next_pretraining.md: the 3^11 tokenizer). Token-for-token identical to the
+# HF encoder (tests/test_tern_pipeline.py, tests/test_bpe_split.py).
 #
 #   import bpe
 #   let tok = expect(bpe.load("data/tokenizer.json"), "no tokenizer")
@@ -16,6 +17,16 @@
 # is then merged by BPE (lowest merge rank first) over its bytes. Pieces are cached per
 # tokenizer value (hash of the bytes, verified), so repeated words cost one lookup.
 # A Tokenizer is an ordinary value: a task given one works on its own copy (and cache).
+#
+# Split mode (split_pre_tokenizer: a Sequence of three Split(..., Isolated) and ByteLevel without
+# its regex, as DeepSeek-V3's tokenizer.json, with single digits by default):
+#   1. \p{N} (or \p{N}{1,3}): every digit its own piece (or groups of <= 3 from the run's start)
+#   2. [一-龥぀-ゟ゠-ヿ]+: runs of CJK ideographs, hiragana, katakana
+#   3. in what is left, [!"#$%&'()*+,\-./:;<=>?@\[\\\]^_`{|}~][A-Za-z]+
+#        | [^\r\n\p{L}\p{P}\p{S}]?[\p{L}\p{M}]+ | ?[\p{P}\p{S}]+[\r\n]* | \s*[\r\n]+ | \s+(?!\S) | \s+
+#      (text no alternative matches is a piece of its own); the pieces of 1 and 2 cut the text
+#      into segments first, so no piece of 3 crosses them and (?!\S) sees a segment's end as
+#      the end of the text.
 
 import unicode_classes as U
 import json
@@ -31,6 +42,10 @@ type Tokenizer = {
     special_ids: set[int],
     cls: ints,
     cls_hi: ints,
+    mode: int,
+    ndig: int,
+    gc: ints,
+    gc_hi: ints,
     cache: map[int, int],
     c_next: list[int],
     c_word: list[int],
@@ -93,7 +108,19 @@ fn _codepoints(s) {
 # class of code point cp: 1 letter, 2 number, 3 whitespace, 0 other (unicode_classes.PRE)
 fn _cls(tok, cp) {
     if cp < 65536 { return tok.cls[cp] }
-    let r = tok.cls_hi
+    return _rcls(tok.cls_hi, cp)
+}
+
+# split mode's class of code point cp (unicode_classes.GC): 1 letter, 2 number, 3 whitespace,
+# 4 punctuation, 5 symbol, 6 mark, 0 other; 7 a CJK character of stage 2
+fn _gcls(tok, cp) {
+    if (cp >= 19968 & cp <= 40869) | (cp >= 12352 & cp <= 12543) { return 7 }
+    if cp < 65536 { return tok.gc[cp] }
+    return _rcls(tok.gc_hi, cp)
+}
+
+# the class of cp >= 65536 in the range triples r
+fn _rcls(r, cp) {
     let lo = 0
     let hi = len(r) / 3
     while lo < hi {
@@ -109,10 +136,12 @@ fn _cls(tok, cp) {
     return 0
 }
 
-fn _class_tables() {
+fn _class_tables() { return _range_tables(U.PRE) }
+
+# a code point -> class table below 65536 and the ranges above, of flat range triples r
+fn _range_tables(r) {
     let cls = ints_zeros(65536)
     let hi = []
-    let r = U.PRE
     let k = 0
     while k < len(r) {
         if r[k] < 65536 {
@@ -189,12 +218,26 @@ fn from_json(root) {
     if mtype != "BPE" { return Err("bpe: model type " + mtype + " is not BPE") }
     let pre = _field(root, "pre_tokenizer")?
     let ptype = _need_str(_field(pre, "type")?)?
-    if ptype != "ByteLevel" { return Err("bpe: pre-tokenizer " + ptype + " is not ByteLevel") }
-    if unwrap_or(json.as_bool(unwrap_or(json.get(pre, "add_prefix_space"), json.JBool(false))), false) == true {
-        return Err("bpe: add_prefix_space is not supported")
-    }
-    if unwrap_or(json.as_bool(unwrap_or(json.get(pre, "use_regex"), json.JBool(true))), true) == false {
-        return Err("bpe: use_regex false is not supported")
+    let mode = 0
+    let ndig = 0
+    if ptype == "Sequence" {
+        let d = json.dump(pre)
+        if d == json.dump(split_pre_tokenizer(1)) {
+            ndig = 1
+        } else if d == json.dump(split_pre_tokenizer(3)) {
+            ndig = 3
+        } else {
+            return Err("bpe: a Sequence pre-tokenizer other than split_pre_tokenizer(1 or 3)")
+        }
+        mode = 1
+    } else {
+        if ptype != "ByteLevel" { return Err("bpe: pre-tokenizer " + ptype + " is not ByteLevel") }
+        if unwrap_or(json.as_bool(unwrap_or(json.get(pre, "add_prefix_space"), json.JBool(false))), false) == true {
+            return Err("bpe: add_prefix_space is not supported")
+        }
+        if unwrap_or(json.as_bool(unwrap_or(json.get(pre, "use_regex"), json.JBool(true))), true) == false {
+            return Err("bpe: use_regex false is not supported")
+        }
     }
     let unbyte = _unbyte_table()
     let members = ok_or(json.as_members(_field(model, "vocab")?), "bpe: vocab is not an object")?
@@ -255,14 +298,187 @@ fn from_json(root) {
         map_set(vocab, content, id)
     }
     let (cls, cls_hi) = _class_tables()
+    let (gc, gc_hi) = _split_tables(mode)
     return Ok(Tokenizer {
         pieces: pieces, vocab: vocab, byte_id: byte_id, merges: merges, nv: nv, specials: specials,
-        special_ids: special_ids, cls: cls, cls_hi: cls_hi, cache: map_new(), c_next: [], c_word: [],
-        c_wpos: [0], c_tok: [], c_tpos: [0]
+        special_ids: special_ids, cls: cls, cls_hi: cls_hi, mode: mode, ndig: ndig, gc: gc, gc_hi: gc_hi,
+        cache: map_new(), c_next: [], c_word: [], c_wpos: [0], c_tok: [], c_tpos: [0]
     })
 }
 
+# the GC tables in split mode (empty otherwise)
+fn _split_tables(mode) {
+    if mode == 1 { return _range_tables(U.GC) }
+    return (ints_zeros(0), ints_zeros(0))
+}
+
+# ------------------------------------------------------------------ the split pre-tokenizer
+
+let SPLIT_CJK = "[一-龥぀-ゟ゠-ヿ]+"
+let SPLIT_MAIN = "[!\"#$%&'()*+,\\-./:;<=>?@\\[\\\\\\]^_`{|}~][A-Za-z]+|[^\\r\\n\\p{L}\\p{P}\\p{S}]?[\\p{L}\\p{M}]+| ?[\\p{P}\\p{S}]+[\\r\\n]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+"
+
+fn _split_json(pattern) {
+    return json.JObj([
+        ("type", JStr("Split")), ("pattern", json.JObj([("Regex", JStr(pattern))])), ("behavior", JStr("Isolated")),
+        ("invert", json.JBool(false))
+    ])
+}
+
+# The tokenizer.json "pre_tokenizer" of split mode with digit groups of at most ndig (1 or 3)
+fn split_pre_tokenizer(ndig) {
+    let num = "\\p{N}"
+    if ndig == 3 { num = "\\p{N}{1,3}" } else if ndig != 1 { panic("bpe: split digits must be 1 or 3") }
+    return json.JObj([
+        ("type", JStr("Sequence")),
+        ("pretokenizers", JArr([
+            _split_json(num), _split_json(SPLIT_CJK), _split_json(SPLIT_MAIN),
+            json.JObj([
+                ("type", JStr("ByteLevel")), ("add_prefix_space", json.JBool(false)), ("trim_offsets", json.JBool(true)),
+                ("use_regex", json.JBool(false))
+            ])
+        ]))
+    ])
+}
+
+# the split class at b[j] (j < hi)
+fn _gc_at(tok, b, j, hi) {
+    let c = b[j]
+    if c < 128 { return tok.gc[c] }
+    return _gcls(tok, utf8_at(b, j, hi))
+}
+
+# the end of the run of characters from j whose split class is k1 or k2 (stops at hi)
+fn _run2(tok, b, j, hi, k1, k2) {
+    while j < hi {
+        let k = _gc_at(tok, b, j, hi)
+        if k != k1 & k != k2 { break }
+        j = j + utf8_len(b[j])
+    }
+    return j
+}
+
+fn _ascii_punct(c) { return (c >= 33 & c <= 47) | (c >= 58 & c <= 64) | (c >= 91 & c <= 96) | (c >= 123 & c <= 126) }
+fn _ascii_letter(c) { return (c >= 65 & c <= 90) | (c >= 97 & c <= 122) }
+fn _crlf(c) { return c == 13 | c == 10 }
+
+# stage 3's regex at b[i] (i < hi, a segment character): the match's end, or -1. A character of
+# class 2 (number) or 7 (CJK) ends the segment.
+fn _split_match(tok, b, i, hi) {
+    let c = b[i]
+    let n = utf8_len(c)
+    let k = _gc_at(tok, b, i, hi)
+    # [ASCII punctuation][A-Za-z]+
+    if _ascii_punct(c) & i + 1 < hi {
+        if _ascii_letter(b[i + 1]) {
+            let j = i + 1
+            while j < hi {
+                if _ascii_letter(b[j]) == false { break }
+                j = j + 1
+            }
+            return j
+        }
+    }
+    # [^\r\n\p{L}\p{P}\p{S}]?[\p{L}\p{M}]+
+    if i + n < hi & _crlf(c) == false & k != 1 & k != 4 & k != 5 & k != 2 & k != 7 {
+        let k1 = _gc_at(tok, b, i + n, hi)
+        if k1 == 1 | k1 == 6 { return _run2(tok, b, i + n, hi, 1, 6) }
+    }
+    if k == 1 | k == 6 { return _run2(tok, b, i, hi, 1, 6) }
+    # ' '?[\p{P}\p{S}]+[\r\n]*
+    let p = -1
+    if c == 32 & i + 1 < hi {
+        let k1 = _gc_at(tok, b, i + 1, hi)
+        if k1 == 4 | k1 == 5 { p = i + 1 }
+    }
+    if p < 0 & (k == 4 | k == 5) { p = i }
+    if p >= 0 {
+        let j = _run2(tok, b, p, hi, 4, 5)
+        while j < hi {
+            if _crlf(b[j]) == false { break }
+            j = j + 1
+        }
+        return j
+    }
+    if k != 3 { return -1 }
+    # whitespace: the run [i, j), its last \r / \n, its last character's start
+    let j = i
+    let last_nl = -1
+    let last = i
+    let count = 0
+    while j < hi {
+        if _gc_at(tok, b, j, hi) != 3 { break }
+        if _crlf(b[j]) { last_nl = j }
+        last = j
+        j = j + utf8_len(b[j])
+        count = count + 1
+    }
+    # \s*[\r\n]+
+    if last_nl >= 0 { return last_nl + 1 }
+    # \s+(?!\S): the segment ends at j (the text's end, a number, a CJK character), or j is not
+    # whitespace and the run keeps all but its last character
+    if j >= hi { return j }
+    let kj = _gc_at(tok, b, j, hi)
+    if kj == 2 | kj == 7 { return j }
+    if count >= 2 { return last }
+    # \s+
+    return j
+}
+
+# split mode's pre-tokenizer: the end of the piece of b[i..hi) that starts at i
+fn _split_next(tok, b, i, hi) {
+    let k = _gc_at(tok, b, i, hi)
+    if k == 2 {
+        # \p{N} or \p{N}{1,3}
+        let j = i
+        let m = 0
+        while j < hi & m < tok.ndig {
+            if _gc_at(tok, b, j, hi) != 2 { break }
+            j = j + utf8_len(b[j])
+            m = m + 1
+        }
+        return j
+    }
+    if k == 7 { return _run2(tok, b, i, hi, 7, 7) }
+    let e = _split_match(tok, b, i, hi)
+    if e >= 0 { return e }
+    # no match at i: a piece up to the next match or the segment's end
+    let j = i + utf8_len(b[i])
+    while j < hi {
+        let kj = _gc_at(tok, b, j, hi)
+        if kj == 2 | kj == 7 { break }
+        if _split_match(tok, b, j, hi) >= 0 { break }
+        j = j + utf8_len(b[j])
+    }
+    return j
+}
+
 fn vocab_size(tok) { return tok.nv }
+
+# the BPE of the bytes b[a..e) as one piece (no pre-tokenization, no cache): token ids
+fn merge_bytes(tok, b, a, e) { return _bpe(tok, b, a, e) }
+
+fn _cmp_first(x, y) { return x.0 <=> y.0 }
+
+# the merges in rank order, as (a, b) pairs of ids
+fn merge_pairs(tok) {
+    let rs = []
+    for (k, v) in map_items(tok.merges) { push(rs, (_fdiv(v, tok.nv), k)) }
+    sort_by(rs, _cmp_first)
+    let out = []
+    for (r, k) in rs {
+        let a = _fdiv(k, tok.nv)
+        push(out, (a, k - a * tok.nv))
+    }
+    return out
+}
+
+# the token strings by id, as tokenizer.json has them (byte-level characters; special tokens' text)
+fn token_strings(tok) {
+    let out = []
+    for i in 0..tok.nv { push(out, "") }
+    for (s, id) in map_items(tok.vocab) { out[id] = s }
+    return out
+}
 
 # the id of a token given as its tokenizer.json string (byte-level form, or a special token)
 fn token_id(tok, s) { return map_get(tok.vocab, s) }
@@ -381,6 +597,7 @@ fn encode_ordinary(tok, b, lo, hi, out) {
 # The pre-tokenizer (the GPT-2 regex above): the end of the piece of b[i..hi) that starts at i.
 # Only tok's character classes are used (a tokenizer from load(), or splitter()).
 fn next_piece(tok, b, i, hi) {
+    if tok.mode == 1 { return _split_next(tok, b, i, hi) }
     let j = i + _contraction(b, i, hi)
     if j == i {
         let c0 = b[i]
@@ -438,12 +655,16 @@ fn next_piece(tok, b, i, hi) {
 
 # A Tokenizer holding only the character classes, for next_piece (bpe_train.tern counts words
 # with it before there is a vocabulary).
-fn splitter() {
+fn splitter() { return splitter_mode(0, 0) }
+
+# the same for split mode (mode 1, digit groups of at most ndig) or the GPT-2 regex (mode 0)
+fn splitter_mode(mode, ndig) {
     let (cls, cls_hi) = _class_tables()
+    let (gc, gc_hi) = _split_tables(mode)
     return Tokenizer {
         pieces: [], vocab: map_new(), byte_id: ints_zeros(256), merges: map_new(), nv: 0, specials: [],
-        special_ids: set_new(), cls: cls, cls_hi: cls_hi, cache: map_new(), c_next: [], c_word: [],
-        c_wpos: [0], c_tok: [], c_tpos: [0]
+        special_ids: set_new(), cls: cls, cls_hi: cls_hi, mode: mode, ndig: ndig, gc: gc, gc_hi: gc_hi,
+        cache: map_new(), c_next: [], c_word: [], c_wpos: [0], c_tok: [], c_tpos: [0]
     }
 }
 
