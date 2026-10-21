@@ -40,7 +40,7 @@ from pathlib import Path
 import numpy as np
 from tokenizers import Tokenizer
 
-from ternary.corpus import dtype_for_vocab, file_dtype, set_dtype
+from ternary.corpus import DTYPES, dtype_for_vocab, file_dtype, set_dtype
 
 from ternary.paths import ROOT
 from ternary.corpus import DATA_DIR, EOT
@@ -168,6 +168,7 @@ def encode_tern(tok_path, batches, out, n_tokens, label, workers=None):
     """encode() in tern: documents are written to a text file in pieces (each followed by <|endoftext|>), which the
     compiled examples/tokenize.tern encodes; the pieces' tokens are appended to out until n_tokens."""
     workers = workers or os.cpu_count() or 8
+    width = DTYPES[dtype_for_vocab(Tokenizer.from_file(str(tok_path)).get_vocab_size())]   # what tokenize.tern writes
     n, it, more = 0, iter(batches), True
     with tempfile.TemporaryDirectory() as tmp, open(out, "wb") as f:
         txt, piece = Path(tmp) / "piece.txt", Path(tmp) / "piece.bin"
@@ -185,8 +186,8 @@ def encode_tern(tok_path, batches, out, n_tokens, label, workers=None):
             if nb == 0:
                 break
             run_tern("tokenize", tok_path, txt, piece, workers)
-            ids = np.fromfile(piece, dtype=np.uint16)[:n_tokens - n]
-            ids.tofile(f)
+            ids = np.fromfile(piece, dtype=width)[:n_tokens - n]
+            ids.astype(file_dtype(out)).tofile(f)
             n += len(ids)
             print(f"\r{label}: {n / 1e6:.1f}M tokens (tern)", end="", flush=True)
     print()
@@ -201,8 +202,8 @@ def build(out, train_batches, valid_batches, vocab_size=32768, tokens=300_000_00
     (train_tokenizer_tern and encode_tern: the same tokenizer.json and tokens). Returns (train tokens, valid tokens)."""
     if not 256 < vocab_size <= 1 << 20:
         raise SystemExit(f"--vocab-size {vocab_size}: 257..2^20 (token files are uint16 up to 65536 tokens, uint32 above)")
-    if vocab_size > 65536 and encoder == "tern":
-        raise SystemExit("--encoder tern: its token files are uint16 (at most 65536 tokens); use --encoder python")
+    if vocab_size > 1 << 18 and encoder == "tern" and not tokenizer:
+        raise SystemExit("--encoder tern: examples/bpe_train.tern trains at most 2^18 tokens; use --encoder python")
     out.mkdir(parents=True, exist_ok=True)
     set_dtype(out, dtype_for_vocab(vocab_size))
     if tokenizer:

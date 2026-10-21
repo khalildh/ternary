@@ -33,7 +33,7 @@ from pathlib import Path
 
 import numpy as np
 
-from ternary.corpus import DATA_DIR, EOT
+from ternary.corpus import DATA_DIR, DTYPES, EOT, dtype_for_vocab
 from .web_data import count, run_tern, tern_binary
 
 OUT = DATA_DIR / "mix"
@@ -288,8 +288,8 @@ PIECE_BYTES = 384 << 20     # tokenize.tern's peak memory grows with the file (~
 
 
 def tokenize(tok_path, txt, out, workers=None):
-    """examples/tokenize.tern on a text file, in pieces of whole documents of at most ~PIECE_BYTES; the uint16 ids
-    (memory-mapped)."""
+    """examples/tokenize.tern on a text file, in pieces of whole documents of at most ~PIECE_BYTES; the ids
+    (memory-mapped: uint16, or uint32 for a vocabulary above 65536 tokens, as tokenize.tern writes them)."""
     workers = workers or os.cpu_count() or 8
     if os.path.getsize(txt) <= PIECE_BYTES:
         run_tern("tokenize", tok_path, txt, out, workers)
@@ -312,7 +312,8 @@ def tokenize(tok_path, txt, out, workers=None):
                 f.write(part.read_bytes())
         piece.unlink()
         part.unlink()
-    return np.memmap(out, dtype=np.uint16, mode="r") if os.path.getsize(out) else np.zeros(0, np.uint16)
+    dt = DTYPES[dtype_for_vocab(vocab_size(tok_path))]
+    return np.memmap(out, dtype=dt, mode="r") if os.path.getsize(out) else np.zeros(0, dt)
 
 
 def sample_text(out, total_tokens, skip_bytes=None, plain=False):

@@ -61,8 +61,20 @@ def test_reuse_tokenizer(data_dir):
 def test_vocab_limit(data_dir):
     with pytest.raises(SystemExit, match="2\\^20"):
         W.build(data_dir / "x", batches(DOCS), batches(DOCS), vocab_size=(1 << 20) + 1)
-    with pytest.raises(SystemExit, match="uint16"):
-        W.build(data_dir / "x", batches(DOCS), batches(DOCS), vocab_size=70000, encoder="tern")
+    with pytest.raises(SystemExit, match="2\\^18"):
+        W.build(data_dir / "x", batches(DOCS), batches(DOCS), vocab_size=300000, encoder="tern")
+
+
+@pytest.mark.skipif(not W.native_ok(), reason="the tern compiler targets ARM64 macOS")
+def test_uint32_corpus_tern_encoder(data_dir):
+    """encoder="tern" into a uint32 corpus (vocab_size above 65536) writes the ids HF's encoder does."""
+    W.build(data_dir / "a", batches(DOCS), batches(DOCS[:10]), vocab_size=300, tokens=500, tokenizer_bytes=4000)
+    for enc in ("python", "tern"):
+        W.build(data_dir / enc, batches(DOCS), batches(DOCS[:10]), vocab_size=177147, tokens=500,
+                tokenizer=data_dir / "a" / "tokenizer.json", encoder=enc)
+    for f in ("train.bin", "valid.bin"):
+        assert (data_dir / "python" / f).read_bytes() == (data_dir / "tern" / f).read_bytes()
+    assert len((data_dir / "tern" / "train.bin").read_bytes()) == 4 * 500
 
 
 def test_uint32_corpus(data_dir):

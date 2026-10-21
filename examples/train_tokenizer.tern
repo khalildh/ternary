@@ -1,8 +1,11 @@
 # Train a byte-level BPE tokenizer on a text file of <|endoftext|>-separated documents, in tern
 # (examples/bpe_train.tern; the tokenizer.json HF tokenizers' BpeTrainer writes for the same text).
 #   uv run python -m tern.compiler examples/train_tokenizer.tern --run -- \
-#       text.txt out/tokenizer.json [vocab_size [workers [max_bytes [specials]]]]
+#       text.txt out/tokenizer.json [vocab_size [workers [max_bytes [specials [pre [init]]]]]]
 # specials: comma-separated special tokens after <|endoftext|> (ids 1, 2, ...), e.g. <|user|>,<|end|>
+# pre: the pre-tokenizer, bytelevel (GPT-2's regex, the default), split1 or split3 (DeepSeek-style,
+# single digits / groups of <= 3: tern/std/bpe.tern); init: a tokenizer.json whose vocabulary and
+# merges the new one starts with (nested vocabularies: the same ids; examples/bpe_train.tern)
 # phase0/web_data.py runs it (--encoder tern) on the first --tokenizer-bytes of the corpus.
 
 import bpe_train
@@ -23,6 +26,7 @@ for sp in split(arg(5, ""), ",") {
 }
 
 let t0 = clock_ns()
-let (nv, nm, nw, nb) = bpe_train.train_file_specials(txt, out, vocab_size, workers, max_bytes, specials)
+let opts = (arg(6, "bytelevel"), arg(7, ""))
+let (nv, nm, nw, nb) = bpe_train.train_file_opts(txt, out, vocab_size, workers, max_bytes, specials, opts)
 let ms = max(1, (clock_ns() - t0) / 1000000)
 print(format("{}: {} tokens, {} merges from {} distinct words in {} bytes, {} ms", out, nv, nm, nw, nb, ms))
