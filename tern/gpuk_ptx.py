@@ -874,6 +874,25 @@ class Ptx:
             self.put(f"shl.b{w} {r}, {x}, {m};")
         else:
             self.put(f"shr.{ity(t)} {r}, {x}, {m};")
+            if w == 64 and ity(t) == "s64":
+                # A no-op mask, to keep ptxas off a miscompilation of its own. From -O1 up (so at every
+                # level the driver's JIT uses) ptxas rewrites add.s64(shr.s64(x, k), shl.b64(x, 64 - k))
+                # into a 64-bit rotate-left by 64 - k, which is only right for shr.u64: the sign bits the
+                # arithmetic shift replicated are dropped. In SASS the pair becomes SHF.L.W.U32.HI, and
+                # k1 (shr.s64) and k2 (shr.u64) assemble to byte-identical code -- the .s is simply
+                # ignored. It needs the amounts to constant-fold and to sum to 64, it is 64-bit only (the
+                # 32-bit form is a correct LEA.HI.SX32), and it is not Turing-specific: sm_75 through
+                # sm_90 all do it, on ptxas 12.0 and on the 572.16 driver's JIT.
+                #
+                # The mask perturbs the pass ordering so the rotate matcher misses, and ptxas folds it
+                # away afterwards -- the repro kernel is 64 SASS instructions with and without it. That
+                # makes this a heuristic, not a semantic fix: or.b64 r, 0 and xor.b64 r, 0 work too,
+                # add.s64 r, 0 and max.s64 r, r do not, and a later ptxas could see through all of them.
+                # The airtight alternative is cuModuleLoadDataEx with CU_JIT_OPTIMIZATION_LEVEL = 0 in
+                # tern/rt_cuda.c, which would turn off every JIT optimisation, not just this one.
+                r2 = self.reg(rclass(t))
+                self.put(f"and.b64 {r2}, {r}, -1;")
+                r = r2
         return r
 
     def selp(self, c, a, b, t):
