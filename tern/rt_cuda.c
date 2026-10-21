@@ -255,9 +255,13 @@ static void pool_put(CUdeviceptr dev, size_t n) {
     pool_bytes += n;
 }
 
-typedef struct { char *lo, *hi; CUdeviceptr dev; size_t n; int dirty; } resident_t;
+typedef struct {
+    char *lo, *hi; CUdeviceptr dev; size_t n; int dirty;
+    char tag[72]; int hits;   // TEMPORARY instrumentation (TERN_GPU_DUMP=1): who made this entry
+} resident_t;
 
-void rt_gc_extra_roots(const void *lo, const void *hi);  // tern/rt_gc.c (rt_gpu_batch.m's on Metal)
+void rt_gc_extra_roots(const void *lo, const void *hi);  // tern/rt_gc.c
+void rt_gc_heap(char **base, size_t *len);               // tern/rt_gc.c: the reserved heap range (rt_gpu_batch.m's on Metal)
 
 static pthread_mutex_t res_lock = PTHREAD_MUTEX_INITIALIZER;
 static resident_t *res;
@@ -301,6 +305,62 @@ static CUresult res_flush(void) {
     double t1 = gpu_log ? now_us() : 0;
     if (nres && !r) r = cu.CtxSynchronize();   // the kernels and the downloads both land here
     double t2 = gpu_log ? now_us() : 0;
+    // TEMPORARY instrumentation: TERN_GPU_DUMP=N dumps the N largest resident entries at the flush.
+    {
+        const char *ds = getenv("TERN_GPU_DUMP");
+        static long dump_top = -1;
+        static long dumped;
+        if (dump_top < 0) dump_top = ds && *ds ? strtol(ds, NULL, 10) : 0;
+        if (dump_top > 0 && n && dumped++ < 3) {
+            int *ix = malloc((size_t)n * sizeof *ix);
+            for (int i = 0; i < n; i++) ix[i] = i;
+            for (int i = 1; i < n; i++)   // insertion sort by size, descending
+                for (int j = i; j > 0 && res[ix[j]].n > res[ix[j - 1]].n; j--) {
+                    int t = ix[j]; ix[j] = ix[j - 1]; ix[j - 1] = t;
+                }
+            size_t tot = 0, dtot = 0;
+            for (int i = 0; i < n; i++) { tot += res[i].n; if (res[i].dirty) dtot += res[i].n; }
+            fprintf(stderr, "gpu: DUMP flush #%ld: %d entries, %.2f MB resident, %.2f MB dirty\n",
+                    dumped, n, tot / 1048576.0, dtot / 1048576.0);
+            size_t cum = 0;
+            for (int i = 0; i < n && i < dump_top; i++) {
+                cum += res[ix[i]].n;
+                fprintf(stderr, "gpu: DUMP %3d  %9.3f MB  cum %5.1f%%  %s  hits %d  %s\n", i,
+                        res[ix[i]].n / 1048576.0, 100.0 * cum / (tot ? tot : 1),
+                        res[ix[i]].dirty ? "DIRTY" : "clean", res[ix[i]].hits, res[ix[i]].tag);
+            }
+            // coalescing potential: sort by host address, merge runs separated by at most GAP
+            for (int i = 1; i < n; i++)
+                for (int j = i; j > 0 && res[ix[j]].lo < res[ix[j - 1]].lo; j--) {
+                    int t = ix[j]; ix[j] = ix[j - 1]; ix[j - 1] = t;
+                }
+            char *hb = NULL; size_t hl = 0;
+            rt_gc_heap(&hb, &hl);
+            fprintf(stderr, "gpu: DUMP heap base %p len %zu MB; lowest off %.2f MB, highest end %.2f MB\n",
+                    (void *)hb, hl >> 20, hb ? (res[ix[0]].lo - hb) / 1048576.0 : -1.0,
+                    hb ? (res[ix[n - 1]].hi - hb) / 1048576.0 : -1.0);
+            for (size_t gap = 0; gap <= (size_t)64 << 20; gap = gap ? gap * 8 : 65536) {
+                int runs = 1; size_t span = res[ix[0]].n, dspan = res[ix[0]].dirty ? res[ix[0]].n : 0;
+                char *rl = res[ix[0]].lo, *rh = res[ix[0]].hi;
+                int rdirty = res[ix[0]].dirty;
+                size_t druns_b = 0; int druns = 0;
+                for (int i = 1; i < n; i++) {
+                    if ((size_t)(res[ix[i]].lo - rh) <= gap) {
+                        if (res[ix[i]].hi > rh) rh = res[ix[i]].hi;
+                        rdirty |= res[ix[i]].dirty;
+                    } else {
+                        span += 0; if (rdirty) { druns++; druns_b += (size_t)(rh - rl); }
+                        runs++; rl = res[ix[i]].lo; rh = res[ix[i]].hi; rdirty = res[ix[i]].dirty;
+                    }
+                }
+                if (rdirty) { druns++; druns_b += (size_t)(rh - rl); }
+                (void)span; (void)dspan;
+                fprintf(stderr, "gpu: DUMP gap %6zu KB -> %4d runs, dirty runs %4d moving %.2f MB\n",
+                        gap >> 10, runs, druns, druns_b / 1048576.0);
+            }
+            free(ix);
+        }
+    }
     for (int i = 0; i < nres; i++) pool_put(res[i].dev, res[i].n);
     if (gpu_log && n)
         fprintf(stderr, "gpu: batch flush, %d buffers, %.1f MB resident, queue %.1f ms, %.1f MB back in %.1f ms (%.1f GB/s)\n",
@@ -327,12 +387,13 @@ static int res_overlaps(const char *lo, const char *hi) {
     return 0;
 }
 
-static void res_add(char *lo, char *hi, CUdeviceptr dev) {
+static void res_add(char *lo, char *hi, CUdeviceptr dev, const char *tag) {
     if (nres == capres) {
         capres = capres ? 2 * capres : 32;
         res = realloc(res, (size_t)capres * sizeof *res);
     }
-    res[nres++] = (resident_t){lo, hi, dev, (size_t)(hi - lo), 0};
+    res[nres++] = (resident_t){lo, hi, dev, (size_t)(hi - lo), 0, {0}, 0};
+    snprintf(res[nres - 1].tag, sizeof res[nres - 1].tag, "%s", tag ? tag : "?");
     res_bytes += (size_t)(hi - lo);
 }
 
@@ -525,6 +586,7 @@ void rt_gpuk_launch(const char *src, const char *mname, const char *sig, const i
                     dev[k] = res[hit].dev;
                     base[k] = res[hit].lo;
                     res[hit].dirty |= grp_rw[k];   // sticky: an earlier writer in this batch keeps it dirty
+                    res[hit].hits++;
                     kept[k] = 1;
                     keep_add((const void *)(const gk_tensor_t *)argv[k]);             // this tensor must outlive the batch that caches its bytes
                 } else if (!r) {
@@ -538,7 +600,15 @@ void rt_gpuk_launch(const char *src, const char *mname, const char *sig, const i
                         r = copy_to_dev(dev[k], lo[k], n);
                     }
                     if (!r && batched && n) {
-                        res_add(lo[k], hi[k], dev[k]);
+                        {
+                            char tg[72];
+                            const gk_tensor_t *tt = (const gk_tensor_t *)argv[k];
+                            snprintf(tg, sizeof tg, "%s/%.*s d%d r%d [%lld,%lld,%lld]", name, ps[k].nlen, ps[k].name,
+                                     (int)tt->dtype, (int)tt->rank, (long long)tt->shape[0],
+                                     (long long)(tt->rank > 1 ? tt->shape[1] : 0),
+                                     (long long)(tt->rank > 2 ? tt->shape[2] : 0));
+                            res_add(lo[k], hi[k], dev[k], tg);
+                        }
                         res[nres - 1].dirty = grp_rw[k];
                         kept[k] = 1;
                         keep_add((const void *)(const gk_tensor_t *)argv[k]);
