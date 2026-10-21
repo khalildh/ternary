@@ -4601,8 +4601,7 @@ RUNTIMES = [RUNTIME_C, RUNTIME_TVEC_C, RUNTIME_NUMBERS_C, RUNTIME_GC_C, RUNTIME_
             RUNTIME_CONC_C, RUNTIME_STD_C, RUNTIME_DP_C,
             RUNTIME_INT_PARAMS_C, RUNTIME_INT_STEP_C, RUNTIME_TENSOR_C, RUNTIME_TENSOR_GPU_C]
 if target.LINUX:  # (tern/target.py)
-    RUNTIMES = [r for r in RUNTIMES if r.suffix != ".m"] + [RUNTIME_NOGPU_C, RUNTIME_CUDA_C,
-                                                              RUNTIME_PINHEAP_C]
+    RUNTIMES = [r for r in RUNTIMES if r.suffix != ".m"] + [RUNTIME_NOGPU_C, RUNTIME_CUDA_C, RUNTIME_PINHEAP_C]
     if target.X86:  # register slots, rt_call_closure and the matvec kernel for translated code (tern/x86.py)
         RUNTIMES.append(Path(__file__).with_name("rt_x86.c"))
 CFLAGS = ["-O2"]
