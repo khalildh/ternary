@@ -71,9 +71,10 @@ Backward (sum loss; every activation gradient Q24 int32, satc):
 
 PRNG streams (every draw lowbias32((i + key) mod 2^32), key = prng_key(seed, ctr)):
     error quantizers: seed + 2^32, ctr = 256 t + 2 j (dX) / 2 j + 1 (dW), j = 4 l + site (Wqkv 0, Wo 1, Wxy 2,
-                      C 3), the head j = 4 L
+                      C 3), the head j = 4 L, the image projector's dW j = 4 L + 1, the two-level head's group
+                      scorer j = 4 L + 2
     the rule:         seed + (1000 + k) 2^32 keyed on its own step: k = 0 E, 1 + 6 l + (g_attn 0, Wqkv 1, Wo 2,
-                      g_mlp 3, Wxy 4, C 5), 1 + 6 L the final norm
+                      g_mlp 3, Wxy 4, C 5), 1 + 6 L the final norm, 2 + 6 L the projector, 3 + 6 L the group scorer
 """
 
 import math
@@ -210,9 +211,13 @@ class Cfg:
       runs at 8192 positions hold the trained-range loss), so the format is kept: a finer probability for long T
       would change the decoder's integers too."""
 
-    def __init__(self, V, D, NL, H, F, KVQ, B, T, CQ=127, DI=0, D0=0):
+    def __init__(self, V, D, NL, H, F, KVQ, B, T, CQ=127, DI=0, D0=0, NG=0):
         self.V, self.D, self.NL, self.H, self.F, self.KVQ, self.B, self.T = V, D, NL, H, F, KVQ, B, T
         self.CQ = CQ
+        # the two-level head's groups (cfg.npy's 12th entry; 0 or absent: the flat head): the group scorer "grp" (NG x
+        # D), the map RUN/groups.npy (tern/intref_head2.py, docs/integer_hybrid.md "Two-level head")
+        self.NG = NG
+        assert NG == 0 or (2 <= NG <= 1024 and V % NG == 0 and V // NG <= 1024)
         self.DI = DI            # image features per row (cfg.npy's 10th entry; 0: no images): the projector "proj"
         # the base width (cfg.npy's 11th entry; 0 or absent: D): the RMSNorms' mean-square divisor and the cube's sqrt
         # in place of D, so a residual stream zero-padded from D0 to D computes the same integers (docs/grow.md)
@@ -241,7 +246,8 @@ class Cfg:
 
     def with_mask(self, mask, block=1, B=None, T=None):
         """A copy of this shape with another mask (and batch / window): "bd3" takes T = 2 L, block | L."""
-        c = Cfg(self.V, self.D, self.NL, self.H, self.F, self.KVQ, B or self.B, T or self.T, self.CQ, self.DI, self.D0)
+        c = Cfg(self.V, self.D, self.NL, self.H, self.F, self.KVQ, B or self.B, T or self.T, self.CQ, self.DI, self.D0,
+                self.NG)
         c.mask, c.block = mask, block
         assert mask in ("causal", "full", "block", "bd3") and block >= 1
         if mask == "bd3":
@@ -260,7 +266,9 @@ class Cfg:
 
     def vec(self):
         v = [self.V, self.D, self.NL, self.H, self.F, self.KVQ, self.B, self.T]
-        if self.D0 != self.D:
+        if self.NG:
+            v += [self.CQ, self.DI, self.D0, self.NG]
+        elif self.D0 != self.D:
             v += [self.CQ, self.DI, self.D0]
         else:
             v += [self.CQ, self.DI] if self.DI else [self.CQ] if self.CQ != 127 else []
@@ -275,6 +283,8 @@ def mat_names(cfg):
         out += [(f"{l}.qkv", 3 * D, D), (f"{l}.o", D, D), (f"{l}.xy", 2 * F, D), (f"{l}.C", D, F * F)]
     if cfg.DI:
         out.append(("proj", D, cfg.DI))     # the image projector (docs/vlm.md): features (DI) -> residual rows (D)
+    if getattr(cfg, "NG", 0):
+        out.append(("grp", cfg.NG, D))      # the two-level head's group scorer (tern/intref_head2.py)
     return out
 
 
@@ -290,6 +300,8 @@ def rule_index(cfg, name):
         return 1 + 6 * cfg.NL
     if name == "proj":
         return 2 + 6 * cfg.NL
+    if name == "grp":
+        return 3 + 6 * cfg.NL
     l, kind = name.split(".")
     return 1 + 6 * int(l) + {"ga": 0, "qkv": 1, "o": 2, "gm": 3, "xy": 4, "C": 5}[kind]
 
@@ -304,9 +316,10 @@ def quantize_rows(w):
     return P, e
 
 
-def from_float(cfg, flat, seed=0):
+def from_float(cfg, flat, seed=0, groups=None):
     """Integer parameters from the float trainer's flat float32 parameters (examples/hybrid_model.tern layout,
-    MLX's initialization or any checkpoint): {name: P (int16 values), name.e: scales, gains Q16}."""
+    MLX's initialization or any checkpoint): {name: P (int16 values), name.e: scales, gains Q16}; a two-level head
+    (cfg.NG > 0) gets its group scorer from E and the map groups (intref_head2.init_grp)."""
     flat = np.asarray(flat, dtype=np.float32).astype(np.float64)
     V, D, NL, F = cfg.V, cfg.D, cfg.NL, cfg.F
     o = 0
@@ -330,6 +343,10 @@ def from_float(cfg, flat, seed=0):
     assert o == len(flat)
     if cfg.DI:
         par["proj"], par["proj.e"] = init_proj(cfg, par["E"], par["E.e"], seed)
+    if getattr(cfg, "NG", 0):
+        from . import intref_head2 as H2
+        assert groups is not None, "a two-level head (cfg NG > 0) needs its groups"
+        par["grp"], par["grp.e"] = H2.init_grp(par["E"], par["E.e"], groups)
     return par
 
 
@@ -1009,7 +1026,7 @@ class Trainer:
     def __init__(self, cfg, par, seed=0, steps=1, warmup=1, lr=LR, clip=1, rule="srm", freeze=False, gain_wd=0,
                  attn="stored", attn_chunk=256, yarn=0, yarn_t0=0, etrit=0, eeta=ETRIT_ETA, egamma=ETRIT_GAMMA,
                  efrac=ETRIT_FRAC, escale=0, teacher=None, teacher_topk=0, mixed=0, mask_id=MASK_ID, dcap=DIFF_CAP,
-                 dmode="full", dblock=16, dlen=0, dbatch=0):
+                 dmode="full", dblock=16, dlen=0, dbatch=0, qlevels=0, groups=None):
         """gain_wd=1: weight decay on the RMSNorm gains as on the matrices (the rule before the gains were exempted;
         the trainer's gain_wd=1). attn="recompute": the forward keeps each attention row's m and Ss instead of its
         probabilities and the backward recomputes them by chunks of attn_chunk query rows (attn_bwd_recompute; the
@@ -1029,7 +1046,11 @@ class Trainer:
         the AR steps' loss only). dmode = "full": the diffusion step masks the step's own windows (diffusion_batch,
         full attention); "bd3": block diffusion (bd3_batch) on dbatch windows of dlen tokens doubled to 2 dlen rows
         (clean + noisy copies, the "bd3" mask, blocks of dblock; RoPE at each copy's clean position, so dlen <= T): the
-        step's tok are then those dbatch dlen clean tokens (the AR steps keep the cfg's B windows of T)."""
+        step's tok are then those dbatch dlen clean tokens (the AR steps keep the cfg's B windows of T). qlevels = L
+        > 0: queries quantized per head vector after RoPE as K is with KVQ = L (q_quant; 4: two trits), trained
+        straight through (the trainer's qlevels=L; docs/integer_hybrid.md "Trit queries").
+        groups: the token -> group map (V,) of a two-level head (cfg.NG > 0; tern/intref_head2.py): the loss is the
+        two-level loss (loss2), the group scorer "grp" trains as a matrix; not with a teacher or mixed steps."""
         self.cfg, self.seed, self.steps, self.warmup, self.lr, self.clip = cfg, seed, steps, warmup, lr, clip
         self.rule, self.gain_wd = rule, gain_wd
         # freeze: the LM's parameters stay as they are (no gradients of its matrices, no update of any of its
@@ -1059,7 +1080,8 @@ class Trainer:
             self.tst = TU.TrainState(cfg.V, cfg.D, self.rseed("E"), frac=efrac)
         self.teacher = None
         if teacher is not None:
-            self.teacher = Trainer(cfg, teacher, seed, attn=attn, attn_chunk=attn_chunk, yarn=yarn, yarn_t0=yarn_t0)
+            self.teacher = Trainer(cfg, teacher, seed, attn=attn, attn_chunk=attn_chunk, yarn=yarn, yarn_t0=yarn_t0,
+                                   qlevels=qlevels)        # (its forward as the student's: the trainer's)
         assert 0 <= teacher_topk <= min(cfg.V, 256), "teacher_topk: K in 0..min(V, 256)"
         self.teacher_topk = teacher_topk
         assert mixed >= 0 and dmode in ("full", "bd3")
@@ -1069,10 +1091,23 @@ class Trainer:
             self.dcfg = cfg.with_mask("bd3", dblock, B=dbatch, T=2 * dlen)
         else:
             self.dcfg = cfg.with_mask("full")
+        self.groups = None
+        if getattr(cfg, "NG", 0):
+            from . import intref_head2 as H2
+            assert groups is not None, "a two-level head (cfg NG > 0) needs its groups"
+            assert H2.check_groups(groups, cfg.V)[0] == cfg.NG, "groups: the map's group count is not cfg's NG"
+            assert teacher is None and not mixed, "the two-level head: no distillation or mixed steps"
+            self.groups = np.asarray(groups, I64)
         self.t = 0
         self.last = {}
         self.thr = None         # (NL, F^2) pair thresholds of the forward's cube (sparse_pairs; inference), or None
-        self.qlevels = 0        # quantized queries (q_quant; inference: the backward treats q^ as q), 0: none
+        # quantized queries (q_quant; docs/integer_hybrid.md "Trit queries"), 0: none. Trained straight through: the
+        # forward's q is q^ = q_quant(rope(q)) (so the attention, its tape and its backward read q^), and dq^ (the
+        # attention backward's) is taken as dq, passed through the quantizer unmasked: q^'s levels never clip (M = max
+        # |q|: n in -L..L covers every entry; the absmean rule's zeros pass their gradient too, as K's and V's do); the
+        # clamp before it is RoPE's, whose backward (rope_bwd) is the plain one, as without qlevels.
+        assert 0 <= qlevels <= 13, "qlevels: 0..13 (4: two trits, 1: ternary)"
+        self.qlevels = qlevels
 
     def set_gain(self, name, value):
         """The trainer's set_gain=NAME:VALUE: every entry of gain `name` = round(value 2^16), fresh rule state."""
@@ -1141,6 +1176,11 @@ class Trainer:
             tape.append(L)
         fq, fa, _ = RT.inorm(x, self.g("gf"), cfg.D0)
         logits = lin(fq, fa, self.W8("E"), self.e("E"), 16, I32MAX)
+        if getattr(self, "groups", None) is not None:          # the two-level head: group scores, then loss2
+            from . import intref_head2 as H2
+            gl = H2.group_logits(fq, fa, self.W8("grp"), self.e("grp"))
+            lv, dl, dgl = H2.loss2(logits, gl, tgt, self.groups)
+            return dict(layers=tape, x=x, fq=fq, fa=fa, logits=logits, gl=gl, loss=lv, dlogits=dl, dgl=dgl, img=img)
         lv, dl = masked_loss(logits, tgt)
         return dict(layers=tape, x=x, fq=fq, fa=fa, logits=logits, loss=lv, dlogits=dl, img=img)
 
@@ -1156,6 +1196,10 @@ class Trainer:
         dh = lin_dx(f["dlogits"], self.e("E"), self.W8("E"), se, ctr(jh, 0))
         if tr:
             G["E"] = lin_dw(f["dlogits"], f["fa"], f["fq"], 24, se, ctr(jh, 1))
+        if "dgl" in f:                  # the two-level head: h's gradient through the group scorer too, its gradient
+            dh = satc(dh + lin_dx(f["dgl"], self.e("grp"), self.W8("grp"), se, ctr(jh + 2, 0)))
+            if tr:
+                G["grp"] = lin_dw(f["dgl"], f["fa"], f["fq"], 24, se, ctr(jh + 2, 1))
         dx, dg = B.inorm_bwd(f["x"], self.g("gf"), dh, cfg.D0)
         G["gf"] = satc(dg)
         S = sqd(cfg.D0)

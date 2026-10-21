@@ -62,7 +62,10 @@ type Dec = {
                                                                # kernel (set_qk), 1: recomputed attention, its cw]
     ET: list[tensor[int32, 2]],                                # (mv) a trit E as 2-bit codes (V x D / 16; etrit): the
                                                                # head (dn_lin_t) and the embedding (embed_t); else []
-    BX: list[HM.Ctx], BXC: list[int]                           # (CPU) block_logits' contexts of C R rows, their C
+    BX: list[HM.Ctx], BXC: list[int],                          # (CPU) block_logits' contexts of C R rows, their C
+    h2: logic, lz: list[int]                                   # the two-level head (cfg NG > 0); [1: the GPU's
+                                                               # matrix-vector steps skip the head's scores (dn_head2
+                                                               # computes what it needs), set_lazy]
 }
 
 # the buffers of the pf_* kernels (examples/hybrid_int_kernels.tern "batched prefill") for up to C positions of the R
@@ -83,6 +86,7 @@ fn gain_name(c: HM.Cfg, i) {
 # examples/hybrid_int_train.tern save_state writes them; the rule's state is not read)
 fn load_cfg(run) -> HM.Cfg { return HM.cfg_of(load_tensor(run + "/cfg.npy", "int64", 1)) }
 fn load_params(c: HM.Cfg, dir) -> HM.Params {
+    if c.NG > 0 { load_groups(c, dir) }
     let mats = []
     let gains = []
     for i in 0..HM.n_mats(c) {
@@ -93,6 +97,14 @@ fn load_params(c: HM.Cfg, dir) -> HM.Params {
         push(gains, HM.gain_of(load_tensor(dir + "/" + gain_name(c, i) + ".npy", "int64", 1), 0))
     }
     return HM.params(mats, gains)
+}
+
+# the two-level head's map (HM.set_groups) of a checkpoint: dir/groups.npy, else its run's
+fn load_groups(c: HM.Cfg, dir) {
+    let p = dir + "/groups.npy"
+    if -file_exists(p) { p = dir + "/../groups.npy" }
+    if -file_exists(p) { panic(format("{}: a two-level head (cfg NG = {}) without groups.npy", dir, c.NG)) }
+    HM.set_groups(c, load_tensor(p, "int64", 1))
 }
 
 # sparse pairs (HM.set_sparse; tern/intref_hybrid.py sparse_pairs) from a .npy of thresholds (NL, F^2) int64: for
@@ -252,6 +264,8 @@ fn new_opts(c: HM.Cfg, P: HM.Params, R, Tmax, gpu: logic, o: list[int]) -> Dec {
                      X.DH))
     }
     if ql < 0 | ql > 13 { panic(format("hybrid_int_decode: qlevels={}: 0..13", ql)) }
+    if c.NG > 0 & db > 0 { panic("hybrid_int_decode: block diffusion with a two-level head") }
+    if c.NG > 0 & -HM.has_groups() { panic("hybrid_int_decode: a two-level head: HM.set_groups (load_params) first") }
     # the batched prefill (GPU, the cache as words): C positions per chunk, C R rows (at most 4096; the scores'
     # 8 H R C Tmax bytes at most 512 MB but for C = 8)
     let rc = 0
@@ -296,7 +310,8 @@ fn new_opts(c: HM.Cfg, P: HM.Params, R, Tmax, gpu: logic, o: list[int]) -> Dec {
     if len(o) > 4 { et = o[4] }
     if et < -1 | et > 1 { panic(format("hybrid_int_decode: etrit={}: -1 (auto), 0 or 1", et)) }
     let ET = []
-    if mv & et != 0 & c.D % 16 == 0 {
+    if c.NG > 0 & et == 1 { panic("hybrid_int_decode: etrit=1 with a two-level head (its fused kernel reads E's int8 words)") }
+    if mv & et != 0 & c.D % 16 == 0 & c.NG == 0 {
         if is_trit(P.mats[0].W) {
             push(ET, zeros("int32", [c.V, c.D / 16]))
         } else if et == 1 {
@@ -345,7 +360,7 @@ fn new_opts(c: HM.Cfg, P: HM.Params, R, Tmax, gpu: logic, o: list[int]) -> Dec {
                  sp: sp, CW: CW, KI: zeros("int32", [R, sp_n(sp, c.F * c.F)]), KX: zeros("int32", [R, sp_n(sp, c.F * c.F)]),
                  NK: zeros("int32", [R]), A2: zeros("int64", [R]), PART: zeros("int64", [R * SP_SPLIT * c.D]),
                  ql: ql, tab: kt.tab, tabq: qt.tab, pfc: pfc, PX: PX, PB: PB, qp: [2, rc, 96], ET: ET,
-                 BX: [], BXC: [] }
+                 BX: [], BXC: [], h2: c.NG > 0, lz: [0] }
     if wd & (Tmax > SPLIT_AT | -mv) { split_bufs(d) }
     return d
 }
@@ -558,6 +573,29 @@ fn cpu_step(d: Dec, tok: tensor[int64, 1]) {
     }
     HM.inorm(X.X[c.NL], P.gains[2 * c.NL].g[0], X.FQ, X.FA, c.D0)
     HM.lin(X.FQ, X.FA, P.mats[0], X.LOG, 16, HM.HI32, none, false)
+    if d.h2 { HM.lin(X.FQ, X.FA, P.mats[HM.hi(c)], X.GL, 16, HM.HI32, none, false) }
+}
+
+# the head of the matrix-vector path on the final norm's words (QW, QA): the logits into Y.LOG and (two-level) the
+# group scores into Y.GL; a two-level decoder set lazy (set_lazy) skips them (dn_head2 scores what it needs)
+fn mv_head(d: Dec, Y: HM.Ctx) {
+    if d.h2 & d.lz[0] == 1 { return () }
+    mvlin(d, 0, Y.LOG, d.none, [16, HM.HI32, 0])
+    if d.h2 { mvlin(d, HM.hi(d.c), Y.GL, d.none, [16, HM.HI32, 0]) }
+}
+
+# the GEMM path's head on the final norm's halves (Y.G.FH, Y.FA): the logits, and (two-level) the group scores
+fn gemm_head(d: Dec, Y: HM.Ctx) {
+    let none = zeros("int32", [1, 1])
+    HM.glin(Y, Y.G.FH, Y.FA, 0, d.P.mats[0], Y.LOG, none, [16, HM.HI32, 0])
+    if d.h2 { HM.glin(Y, Y.G.FH, Y.FA, HM.hi(d.c), d.P.mats[HM.hi(d.c)], Y.GL, none, [16, HM.HI32, 0]) }
+}
+
+# a two-level decoder on the GPU's matrix-vector path: lazy = true skips the head's scores at every step (generation
+# with gpu_sample / steps_sampled: dn_head2 scores the groups and the chosen ones itself); false computes the logits
+# and the group scores (scoring, the full distribution, the CPU's sampler)
+fn set_lazy(d: Dec, on: logic) {
+    if on { d.lz[0] = 1 } else { d.lz[0] = 0 }
 }
 
 # gpu_step (when mv_step can't run: R >= MV_ROWS, D > 1024, ...): from this many rows the cube runs as the trainer's (matrix-unit
@@ -655,7 +693,7 @@ fn mv_step(d: Dec, tok: tensor[int64, 1]) {
                G.SAT, R, D, c.F, HM.cdiv(c.F, 4), rb(d), X.sqd, c.CQ)
     }
     mvnorm(d, X.X[c.NL], P.gains[2 * c.NL].g)
-    mvlin(d, 0, X.LOG, d.none, [16, HM.HI32, 0])
+    mv_head(d, X)
     gpu_batch_end()
 }
 
@@ -719,7 +757,7 @@ fn gpu_step(d: Dec, tok: tensor[int64, 1]) {
         }
     }
     launch(K.norm_fwd, HM.cdiv(R * 32, 256), X.X[c.NL], P.gains[2 * c.NL].g, G.FH, X.FA, D, c.D0, R, ld)
-    HM.glin(X, G.FH, X.FA, 0, E, X.LOG, none, [16, HM.HI32, 0])
+    gemm_head(d, X)
     gpu_batch_end()
 }
 
@@ -842,10 +880,10 @@ fn prefill(d: Dec, toks: list[tensor[int64, 1]]) {
     launch(K.pf_copy, HM.cdiv(R * D, 256), X.X[c.NL], Y.X[c.NL], (N - R) * D, R * D)
     if d.mv {
         mvnorm(d, Y.X[c.NL], P.gains[2 * c.NL].g)
-        mvlin(d, 0, Y.LOG, d.none, [16, HM.HI32, 0])
+        mv_head(d, Y)
     } else {
         launch(K.norm_fwd, HM.cdiv(R * 32, 256), Y.X[c.NL], P.gains[2 * c.NL].g, Y.G.FH, Y.FA, D, c.D0, R, ld)
-        HM.glin(Y, Y.G.FH, Y.FA, 0, E, Y.LOG, none, [16, HM.HI32, 0])
+        gemm_head(d, Y)
     }
 }
 
@@ -1140,10 +1178,19 @@ fn eff_k(V, top_k) -> int {
     return V
 }
 
-# whether the GPU samples (gpu_sample, steps_sampled): the matrix-vector path, greedy or top-k <= 1024
-fn gpu_samples(d: Dec, temp, top_k) -> logic { return d.mv & (temp <= 0 | eff_k(d.c.V, top_k) <= 1024) }
+# whether the GPU samples (gpu_sample, steps_sampled): the matrix-vector path, greedy or top-k <= 1024 (two-level:
+# any, dn_head2)
+fn gpu_samples(d: Dec, temp, top_k) -> logic { return d.mv & (d.h2 | temp <= 0 | eff_k(d.c.V, top_k) <= 1024) }
 
 fn sample_launch(d: Dec, slot, temp, top_k, seed) {
+    if d.h2 {
+        let c = d.c
+        let ng = HM.hi(c)
+        launch(K.dn_head2, d.R, d.QW, d.QA, d.PW[ng], d.P.mats[ng].e, d.PW[0], d.P.mats[0].e, HM.GMEM32[0], d.TOK, d.OUT,
+               d.X.G.SAT, HM.cdiv(c.D, 4), c.NG, HM.fdiv(c.V, c.NG), temp, eff_k(c.V, top_k), HM.prng_key(seed, d.pos[0]),
+               d.R, slot)
+        return ()
+    }
     launch(K.dn_sample, d.R, d.X.LOG, d.TOK, d.OUT, d.c.V, temp, eff_k(d.c.V, top_k),
            HM.prng_key(seed, d.pos[0]), d.R, slot)
 }
@@ -1197,6 +1244,12 @@ fn score(d: Dec, toks: tensor[int64, 1]) -> Scores {
         assign(ids, zeros("int64", [d.R]) + toks[t])
         let lg = step(d, ids)
         let (a, ly, m) = logprob(lg[0], toks[t + 1])
+        if d.h2 {
+            let (a2, ly2, m2) = logprob2(lg[0], d.X.GL[0], toks[t + 1])
+            a = a2
+            ly = ly2
+            m = m2
+        }
         lp[t] = a
         li[t][0] = ly
         li[t][1] = m
@@ -1235,6 +1288,89 @@ fn sample(lg: tensor[int32, 1], temp, top_k, seed, ctr, row) -> int {
         if acc > u { return ids[j] }
     }
     return ids[k - 1]
+}
+
+# ---------------------------------------------------------------- the two-level head (tern/intref_head2.py)
+#
+# A model with cfg NG > 0: p(token) = p(group | h) p(token | group, h). The steps leave the flat logits in X.LOG (the
+# token scores: a group's are the logits at its members) and the group scores in X.GL (but a lazy matrix-vector
+# decoder: set_lazy, dn_head2 on the GPU); sample2 / greedy2 / full_dist read one row of them.
+
+# the integer softmax of s at 30 fraction bits (Q30)
+fn isoft30(s: tensor[int64, 1]) -> tensor[int64, 1] {
+    let e = iexp(s - tmax(s))
+    let S = tsum(e)
+    return floordiv(shl(e, 30) + HM.fdiv(S, 2), S)
+}
+
+# the token scores of group g in a row of logits (members order: ascending ids)
+fn group_scores(lg: tensor[int32, 1], g) -> tensor[int64, 1] { return take(cast(lg, "int64"), HM.members()[g]) }
+
+# The certified argmax (tern/intref_head2.py greedy) of one row: the logits lg (V) and group scores gl (NG): groups in
+# order of pg (desc; ties the lower id) while pg >= the best p found; returns (token, its p (Q30), groups scored)
+fn greedy2(lg: tensor[int32, 1], gl: tensor[int32, 1]) -> (int, int, int) {
+    let pg = isoft30(cast(gl, "int64"))
+    let NG = len(pg)
+    let key = pg * 2048 + (2047 - HM.range_t(NG))
+    let best_p = -1
+    let best_t = -1
+    let n = 0
+    let go = true
+    while go {
+        let kb = tmax(key)
+        let pgs = HM.fdiv(kb, 2048)
+        if kb < 0 | pgs < best_p {
+            go = false
+        } else {
+            let g = 2047 - (kb - pgs * 2048)
+            key[g] = -1
+            n = n + 1
+            let mem = HM.members()[g]
+            let p = rshr(isoft30(group_scores(lg, g)) * pgs, 30)
+            let kc = tmax(p * 262144 + (262143 - mem))
+            let cp = HM.fdiv(kc, 262144)
+            let ct = 262143 - (kc - cp * 262144)
+            if cp > best_p | (cp == best_p & ct < best_t) {
+                best_p = cp
+                best_t = ct
+            }
+        }
+    }
+    return (best_t, best_p, n)
+}
+
+# One draw of row `row` (tern/intref_head2.py sample): temp <= 0 greedy2; else the group by sample on gl (the PRNG's
+# element row), then the token by sample on its scores (element R + row)
+fn sample2(lg: tensor[int32, 1], gl: tensor[int32, 1], temp, top_k, seed, ctr, row, R) -> int {
+    if temp <= 0 {
+        let (t, p, n) = greedy2(lg, gl)
+        return t
+    }
+    let g = sample(gl, temp, top_k, seed, ctr, row)
+    let j = sample(cast(group_scores(lg, g), "int32"), temp, top_k, seed, ctr, R + row)
+    return HM.members()[g][j]
+}
+
+# The full distribution (tern/intref_head2.py full_dist) of one row: p(v) Q30 for every token, group by group
+fn full_dist(lg: tensor[int32, 1], gl: tensor[int32, 1]) -> tensor[int64, 1] {
+    let pg = isoft30(cast(gl, "int64"))
+    let M = HM.members()
+    let PS = zeros("int64", [shape(M)[0], shape(M)[1]])
+    for g in 0..len(pg) { assign(PS[g], rshr(isoft30(group_scores(lg, g)) * pg[g], 30)) }
+    return reshape(scatter_add(zeros("int64", [len(lg), 1]), reshape(M, [-1]), reshape(PS, [-1, 1])), [-1])
+}
+
+# logprob for the two-level head: log p(y) = log p(g | h) + log p(y | g, h) (g = y's group), each level as logprob
+# (float64 from the integer scores); returns (log p, l_y, the max of y's group)
+fn logprob2(l: tensor[int32, 1], gl: tensor[int32, 1], y) -> (float, int, int) {
+    let g = HM.groups()[y]
+    let (a, gy, gm) = logprob(gl, g)
+    let ts = cast(group_scores(l, g), "int32")
+    let mem = HM.members()[g]
+    let j = 0
+    while mem[j] != y { j = j + 1 }
+    let (b, ly, m) = logprob(ts, j)
+    return (a + b, ly, m)
 }
 
 # "0.8" as Q16 (65536 = 1.0), integers only: round(x 2^16) of a decimal string

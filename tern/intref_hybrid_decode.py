@@ -47,6 +47,14 @@ def load_params(d, cfg=None):
     return cfg, par
 
 
+def load_groups(d):
+    """A two-level checkpoint's token -> group map (tern/intref_head2.py): d/groups.npy, else its run's."""
+    for f in (os.path.join(d, "groups.npy"), os.path.join(os.path.dirname(os.path.abspath(d)), "groups.npy")):
+        if os.path.exists(f):
+            return np.load(f).astype(I64)
+    raise FileNotFoundError(f"{d}: a two-level head without groups.npy")
+
+
 def rope_of(d):
     """A YaRN fine-tune's RoPE (examples/hybrid_int_train.tern rope=yarn): (L, T0) from rope.npy = [T0, L] in the
     checkpoint directory d or its run directory, as examples/hybrid_int_gen.tern and the trainer's eval read it;
@@ -58,6 +66,17 @@ def rope_of(d):
             if t0 > 0:
                 return L, t0
     return 0, 0
+
+
+def qlevels_of(d):
+    """A run trained with quantized queries (examples/hybrid_int_train.tern qlevels=L): L from qlevels.npy = [L] in the
+    checkpoint directory d or its run directory (the checkpoint's first), as examples/hybrid_int_gen.tern reads it; 0
+    without one. Pass it on as qlevels=L (Decoder, H.Trainer, train_logits)."""
+    d = os.path.abspath(str(d))
+    for f in (os.path.join(d, "qlevels.npy"), os.path.join(os.path.dirname(d), "qlevels.npy")):
+        if os.path.exists(f):
+            return int(np.load(f).reshape(-1)[0])
+    return 0
 
 
 def train_logits(cfg, par, tok, thr=None, qlevels=0, yarn=None, yarn_t0=0):
@@ -182,6 +201,8 @@ class Decoder:
         fq, fa, _ = RT.inorm(xl, self.g["gf"], cfg.D0)
         if not bidir:
             self.pos = L
+        if getattr(cfg, "NG", 0):           # the two-level head: the group scores of the same rows (self.gl)
+            self.gl = H.lin(fq, fa, self.W8["grp"], self.e["grp"], 16, H.I32MAX)
         return H.lin(fq, fa, self.W8["E"], self.e["E"], 16, H.I32MAX)
 
     def block_logits(self, tok):
@@ -333,8 +354,13 @@ def q16(s):
     return int(whole or 0) * 65536 + (num * 65536 * 2 + den) // (den * 2)
 
 
-def generate(dec, prompts, n, temp=0, top_k=0, seed=0):
-    """Continue the prompts (R lists of the same length) by n tokens each: the R lists of new ids."""
+def generate(dec, prompts, n, temp=0, top_k=0, seed=0, groups=None):
+    """Continue the prompts (R lists of the same length) by n tokens each: the R lists of new ids. groups: a two-level
+    head's map (cfg NG > 0): each draw is tern/intref_head2.py sample on the step's group scores dec.gl and the logits
+    (its token scores), temp 0 the certified greedy search."""
+    if groups is not None:
+        from . import intref_head2 as H2
+        members = H2.check_groups(groups, dec.cfg.V)[2]
     R_ = dec.R
     P = np.asarray(prompts, I64).reshape(R_, -1)
     lg = None
@@ -342,7 +368,11 @@ def generate(dec, prompts, n, temp=0, top_k=0, seed=0):
         lg = dec.step(P[:, t])
     out = [[] for _ in range(R_)]
     for i in range(n):
-        nxt = np.array([sample(lg[r], temp, top_k, seed, dec.pos, r) for r in range(R_)], I64)
+        if groups is not None:
+            nxt = np.array([H2.sample(dec.gl[r], lambda g, r=r: lg[r][members[g]], members, temp, top_k, seed, dec.pos,
+                                      r, R_) for r in range(R_)], I64)
+        else:
+            nxt = np.array([sample(lg[r], temp, top_k, seed, dec.pos, r) for r in range(R_)], I64)
         for r in range(R_):
             out[r].append(int(nxt[r]))
         if i == n - 1 or dec.pos >= dec.tmax:
@@ -372,7 +402,7 @@ def main():
     ids = [int(x) for x in a.ids.split(",")]
     yarn, t0 = rope_of(a.ckpt)                      # a YaRN fine-tune's tables (rope.npy), as hybrid_int_gen
     dec = Decoder(cfg, par, rows=a.rows, tmax=a.tmax or None, thr=H.load_thr(a.sparse, cfg) if a.sparse else None,
-                  yarn=yarn, yarn_t0=t0)
+                  yarn=yarn, yarn_t0=t0, qlevels=qlevels_of(a.ckpt))
     if a.diffusion:
         outs, _ = generate_diffusion(dec, [ids] * a.rows, a.n, a.dblock, a.dsteps or None, a.temp, a.top_k, a.seed,
                                      a.mask_id)

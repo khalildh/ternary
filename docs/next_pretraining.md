@@ -40,6 +40,9 @@ probabilities, backward recomputing them exactly).
 Quantizing q per head vector like K (levels −4..4) costs 0.002–0.008 nats untrained (docs/integer_hybrid.md "Trit
 queries"); trained in, likely ~0. Makes every score a small-int dot product (cheap recomputation, int8 / packed
 kernels, multiplication-light hardware). Pure ternary q costs 0.46–1.02 nats untrained: worth a trained test.
+Trainable now: `hybrid_int_train qlevels=4` (straight through; kept in RUN/qlevels.npy, read by eval and the
+decoders; docs/integer_hybrid.md "Trit queries"). 300 steps of fine-tuning the pile5 model at seq 1024: val 2.4238 → 2.3778 with
+qlevels=4 against 2.4147 → 2.3731 without (gap 0.009 → 0.005 nats).
 
 ## Softmax-free attention (sigmoid, ReLU / T): deferred
 
@@ -75,9 +78,25 @@ Most heads look at the last few dozen tokens, so full attention in every layer i
 - Length: local layers never see a distance above W, so they need no extrapolation; only the global layers need
   YaRN (or no positional encoding there, as Llama 4).
 - Integers: a window is a mask on the keys; the exact attention and the integer softmax are unchanged.
-- Test before deciding (cheap, no training): on pile5 over 4k windows, the attention mass beyond 1024 tokens back per
-  layer and head; mask the layers that put almost none there and measure the loss. If small, a fine-tune may even
-  retrofit it; otherwise it goes into the next pretraining (and new layers added by grow/ could be local).
+- Measured on pile5 (runs/pile5/step_14783, its YaRN tables; no training). Attention mass beyond 1024 tokens back
+  (one 3000-token Gutenberg passage, queries at >= 1024, through the inspector's API): layers 1 / 3 / 8 1.3 / 2.9 /
+  1.7 %, layers 2 / 5 / 6 / 7 4-7 % (single heads to 21-27 %), layer 4 11 % (heads to 33 %), layers 9 / 10 / 11
+  23 / 22 / 11 %; layer 0 spreads its attention evenly over the prefix (its known collapse). Loss with layers or heads
+  windowed to the last 1024 keys (`scripts/research/localglobal.py CKPT 4096 6 1024 CONFIGS`: the exact integer forward,
+  6 held-out 4096-token book windows; the first 1024 positions are unchanged by construction):
+
+  | local (window 1024) | loss diff | last 1k positions |
+  |---|---:|---:|
+  | layers 1, 3, 8 | +0.0015 | +0.0025 |
+  | layers 1, 2, 3, 5, 7, 8 | +0.0021 | +0.0036 |
+  | all but 9, 10, 11 (9 local + 3 global) | +0.0045 | +0.0097 |
+  | all but 0, 9, 10, 11 | +0.0051 | +0.0091 |
+  | **all but 4, 9, 10, 11 (8 local + 4 global)** | **+0.0023** | +0.0033 |
+  | per head: 60 of 96 heads local (the 36 with > 10 % beyond 1024, and layer 0, global) | +0.0013 | +0.0042 |
+
+  Every layout costs < 0.006 nats untrained, so local / global goes into the next model; the choice: layers 4, 9, 10,
+  11 global (layer 0 can be local). The cost grows toward the end of the window (largest in the last 1k positions),
+  so measure at 8k before long-context phases; training with the windows should absorb much of it.
 
 ## A trit vocabulary table (embedding / tied head)
 
@@ -289,6 +308,14 @@ trits name a path; p(token) = the product of the choices on it), per token at d7
   spans the vocabulary, so each is exact in one block (max, then sum) with none of the order-dependent rescaling of a
   single-pass flat softmax; groups are independent (one threadgroup each on the GPU, the same integers in any order),
   and each group's scores can be dropped once its softmax is done. A separate streaming flat loss is not needed.
+- **What exists** (docs/integer_hybrid.md "Two-level head"): the two-level head with two-level training only, in the
+  spec (`tern/intref_head2.py`), the trainer (`head=two groups=FILE`: the scorer `grp`, cfg's NG, the map in every
+  checkpoint; CPU and GPU bit for bit the spec) and the decoder (sampling group then token, the certified greedy
+  search, the full distribution in Q30; on the GPU one fused dispatch, `dn_head2`), tested at V = 32768 as 128 x 256
+  and on small shapes. Still to do: the gathered training head (the forward computes all V logits today, so training
+  costs what the flat head does), the vocabulary bound (V <= 2^15 in the trainer's proofs: 3^11 needs the head's dX
+  bound rechecked), `dn_head2` on trit E, the flat sample + group-scorer distillation of "Training both ways", grow/,
+  and real groups (context-vector clusters).
 - **Nested vocabularies**: building the 3^11 BPE so that its first ~48k merges are a 48k BPE's makes the small
   vocabulary a prefix of the large one (shared ids), which eases moving between the two.
 - **Evidence so far**: bytes (256 outputs), trees cost ~0.1 bits / byte vs flat whatever the grouping
