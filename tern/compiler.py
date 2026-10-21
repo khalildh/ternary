@@ -4254,8 +4254,12 @@ class CodeGen(DataGen, TTY.TensorGen):
             else:
                 self.gpu_src = gpuk_msl.source(self.ck.gpu_prog, prefix="tk_")
         codes = {"int64": "l", "uint64": "L", "int32": "i", "uint32": "I", "float32": "f"}
+        # A buffer the kernel never writes is marked `bc` ("const"): the host runtime can then skip copying it
+        # back (tern/rt_cuda.c; gpuk's `written` is transitive through gpu fn calls). rt_gpu_lang.m reads the
+        # kind, 'b', and ignores the character after it for buffers, so Metal is unaffected.
         sig = fn.name + ";" + ",".join(str(g) for g in fn.group) + "".join(
-            f";b:{p}" if isinstance(t, gpuk.Buf) else f";s{codes[t]}:{p}" for p, t in fn.params)
+            (f";b:{p}" if p in fn.written else f";bc:{p}") if isinstance(t, gpuk.Buf) else f";s{codes[t]}:{p}"
+            for p, t in fn.params)
         rest = args[2:]
         for a in rest:
             self.expr(a)

@@ -156,6 +156,12 @@ static CUresult cu_function(CUmodule m, const char *name, CUfunction *out) {
     return 0;
 }
 
+static double now_us(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec * 1e6 + ts.tv_nsec / 1e3;
+}
+
 // ---- GPU batches: device-resident buffers across the launches of one gpu_batch_begin / gpu_batch_end region
 //
 // Outside a batch every launch allocates its buffers, uploads them, runs, waits, downloads them and frees
@@ -178,12 +184,21 @@ static size_t res_bytes, res_cap;  // TERN_GPU_CACHE_MB (default 3072): flush th
 // Download every dirty buffer and free them all. One CtxSynchronize covers the region's launches.
 static CUresult res_flush(void) {
     CUresult r = 0;
-    if (nres) r = cu.CtxSynchronize();
+    double t0 = gpu_log ? now_us() : 0;
+    if (nres) r = cu.CtxSynchronize();   // the batch's launches run here: this is the GPU time the step waits on
+    double t1 = gpu_log ? now_us() : 0;
+    size_t down = 0;
+    int n = nres;
     for (int i = 0; i < nres; i++) {
-        if (!r && res[i].dirty && res[i].hi > res[i].lo)
+        if (!r && res[i].dirty && res[i].hi > res[i].lo) {
             r = cu.MemcpyDtoH(res[i].lo, res[i].dev, (size_t)(res[i].hi - res[i].lo));
+            down += (size_t)(res[i].hi - res[i].lo);
+        }
         cu.MemFree(res[i].dev);
     }
+    if (gpu_log && n)
+        fprintf(stderr, "gpu: batch flush, %d buffers, %.1f MB resident, wait %.1f ms, download %.1f MB in %.1f ms\n",
+                n, res_bytes / 1048576.0, (t1 - t0) / 1000.0, down / 1048576.0, (now_us() - t1) / 1000.0);
     nres = 0;
     res_bytes = 0;
     return r;
@@ -251,12 +266,6 @@ int64_t rt_gpu_batch_end(void) {
 
 typedef struct { char kind, code; const char *name; int nlen; } gk_param_t;
 
-static double now_us(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return ts.tv_sec * 1e6 + ts.tv_nsec / 1e3;
-}
-
 void rt_gpuk_launch(const char *src, const char *mname, const char *sig, const int64_t *argv, int64_t groups,
                     int64_t groups_list) {
     char msg[512], name[128];
@@ -287,7 +296,7 @@ void rt_gpuk_launch(const char *src, const char *mname, const char *sig, const i
     for (const char *p = strchr(sig, ';'); p && np < 64; p = strchr(p + 1, ';')) {
         const char *q = p + 1, *c = strchr(q, ':'), *e = strchr(q, ';');
         ps[np].kind = q[0];
-        ps[np].code = q[0] == 's' ? q[1] : 0;
+        ps[np].code = q[1];   // a scalar's type code, or 'c' for a buffer the kernel never writes (compiler.launch)
         ps[np].name = c + 1;
         ps[np].nlen = (int)((e ? e : c + 1 + strlen(c + 1)) - (c + 1));
         np++;
@@ -343,14 +352,16 @@ void rt_gpuk_launch(const char *src, const char *mname, const char *sig, const i
     // over the union of their ranges, as they share memory on the host (and under Metal): owner[k] is the first
     // buffer of k's group, [lo, hi) the group's range (kept in its owner's slot).
     char *lo[64], *hi[64];
-    int owner[64];
+    int owner[64], grp_rw[64];
     for (int k = 0; k < np; k++) {
         owner[k] = -1;
+        grp_rw[k] = 0;
         if (ps[k].kind != 'b') continue;
         const gk_tensor_t *t = (const gk_tensor_t *)argv[k];
         lo[k] = (char *)t->data;
         hi[k] = lo[k] + (size_t)t->size * gk_esize(t->dtype);
         owner[k] = k;
+        grp_rw[k] = ps[k].code != 'c';   // written by the kernel, so its device copy has to come back
     }
     for (int changed = 1; changed;) {  // merge groups until no two overlap (np <= 64)
         changed = 0;
@@ -359,6 +370,7 @@ void rt_gpuk_launch(const char *src, const char *mname, const char *sig, const i
                 if (owner[a] != a || owner[b] != b || hi[a] == lo[a] || hi[b] == lo[b]) continue;
                 if (lo[a] < hi[b] && lo[b] < hi[a]) {
                     lo[a] = lo[a] < lo[b] ? lo[a] : lo[b], hi[a] = hi[a] > hi[b] ? hi[a] : hi[b];
+                    grp_rw[a] |= grp_rw[b];   // one written member makes the merged range written
                     for (int k = 0; k < np; k++)
                         if (owner[k] == b) owner[k] = a;
                     changed = 1;
@@ -393,7 +405,7 @@ void rt_gpuk_launch(const char *src, const char *mname, const char *sig, const i
                 if (hit >= 0) {
                     dev[k] = res[hit].dev;
                     base[k] = res[hit].lo;
-                    res[hit].dirty = 1;
+                    res[hit].dirty |= grp_rw[k];   // sticky: an earlier writer in this batch keeps it dirty
                     kept[k] = 1;
                 } else if (!r) {
                     r = cu.MemAlloc(&dev[k], n ? n : 1);
@@ -403,7 +415,7 @@ void rt_gpuk_launch(const char *src, const char *mname, const char *sig, const i
                     if (n) r = cu.MemcpyHtoD(dev[k], lo[k], n);
                     if (!r && batched && n) {
                         res_add(lo[k], hi[k], dev[k]);
-                        res[nres - 1].dirty = 1;
+                        res[nres - 1].dirty = grp_rw[k];
                         kept[k] = 1;
                     }
                 }
@@ -429,8 +441,8 @@ void rt_gpuk_launch(const char *src, const char *mname, const char *sig, const i
     if (!r) r = cu.LaunchKernel(fn, (unsigned)g[0], (unsigned)g[1], (unsigned)g[2], tx, ty, tz, 0, NULL, params, NULL);
     if (!r && !batched) r = cu.CtxSynchronize();   // in a batch the wait is the batch's, at gpu_batch_end
     double t1 = gpu_log ? now_us() : 0;
-    for (int k = 0; k < np && !r && !batched; k++)
-        if (owner[k] == k && hi[k] > lo[k]) r = cu.MemcpyDtoH(lo[k], dev[k], (size_t)(hi[k] - lo[k]));
+    for (int k = 0; k < np && !r && !batched; k++)   // a buffer the kernel never writes needs no copy back
+        if (owner[k] == k && grp_rw[k] && hi[k] > lo[k]) r = cu.MemcpyDtoH(lo[k], dev[k], (size_t)(hi[k] - lo[k]));
     for (int k = 0; k < nalloc; k++)
         if (owner[k] == k && !kept[k]) cu.MemFree(dev[k]);
     if (batched) pthread_mutex_unlock(&res_lock);
@@ -439,7 +451,8 @@ void rt_gpuk_launch(const char *src, const char *mname, const char *sig, const i
         rt_error(msg);
     }
     for (int k = 0; k < np; k++)
-        if (ps[k].kind == 'b' && ((const gk_tensor_t *)argv[k])->buf) ((const gk_tensor_t *)argv[k])->buf[0]++;
+        if (ps[k].kind == 'b' && grp_rw[k] && ((const gk_tensor_t *)argv[k])->buf)
+            ((const gk_tensor_t *)argv[k])->buf[0]++;
     if (gpu_log)
         fprintf(stderr, "gpu: kernel %s, %lld x %lld x %lld groups of %u x %u x %u, GPU %.1f us\n", name,
                 (long long)g[0], (long long)g[1], (long long)g[2], tx, ty, tz, t1 - t0);
