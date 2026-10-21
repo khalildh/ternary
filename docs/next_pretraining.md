@@ -238,6 +238,71 @@ pre-splitting (digit groups or single digits; CJK; punctuation / whitespace runs
   embeddings), and place related tokens under shared tree branches (clustering / co-training: the trit-tree study
   found byte order no better than arbitrary).
 
+### What was built (2026-10-20): data/next/tokenizer.json, data/next-small, data/next/groups.npy
+
+`phase0/next_vocab.py` (stages text, sample, train, build, report) and `phase0/next_groups.py` (text, acts, cluster);
+the trainer and the encoder are tern (`examples/train_tokenizer.tern`, `examples/tokenize.tern` on
+`tern/std/bpe.tern`), extended for this: a split pre-tokenizer, vocabularies up to 2^18, uint32 token files, a nested
+start (docs/web_data.md "The 3^11 tokenizer").
+
+- **The tokenizer** (`data/next/tokenizer.json`): byte-level BPE, exactly 3^11 = 177147 ids (0..177146), an HF
+  `tokenizers` file (tern's encoder = HF's, token for token: `tests/test_bpe_split.py`). Pre-tokenizer: DeepSeek-V3's
+  sequence with single digits: `\p{N}` (each digit its own piece), `[一-龥぀-ゟ゠-ヿ]+` (CJK runs), then
+  `[ASCII punct][A-Za-z]+ | [^\r\n\p{L}\p{P}\p{S}]?[\p{L}\p{M}]+ | ?[\p{P}\p{S}]+[\r\n]* | \s*[\r\n]+ | \s+(?!\S) |
+  \s+`, then ByteLevel without its regex. Special tokens: data/mix's at the same ids (`<|endoftext|>` 0, chat 1-4,
+  think 5-6, `<|reserved_0|>` 7 = the image placeholder, `<|reserved_1|>` 8 = the diffusion mask), with id 9 renamed
+  `<|back|>` (the backspace token below); 10-16 stay reserved.
+- **Single digits, not groups of <= 3**: a number's digits are then always the same ten tokens, whatever the number's
+  length and position, which is what the postv4 chain-of-thought errors (reading digits out of arbitrary chunks) call
+  for; `\p{N}{1,3}` groups from the left of the run, so "1234" is "123" "4" while "234" is one token, and the same
+  digit's place value is spread over 1110 tokens (Qwen, SmolLM2, Gemma, Llama 1-2 also split single digits). The cost,
+  measured with a `split3` tokenizer trained the same way: math text takes ~7 % more tokens, Python ~3 %, prose 1-2 %.
+  `--pre split3` builds that variant.
+- **Nested on the 32k** (docs "Nested vocabularies"): ids 0..32767 are data/mix/tokenizer.json's tokens, and its
+  32495 merges are the first merges, unchanged (the trainer's `init=`: training continues from the words as the 32k
+  encodes them); 144379 new tokens follow. Feasible because outside numbers the split pieces are GPT-2's (letters
+  with an optional leading space, punctuation runs with an optional space); what the split makes unreachable are the
+  old tokens holding a digit next to anything (929 tokens: " 1987", "14", " 3", ...). Of the old ids, 1127 never occur
+  in the 80M tokens of data/next-small. Nesting costs nothing measurable: against a 3^11 tokenizer trained from
+  scratch on the same sample, held-out bytes per token differ by <= 0.04 % (English, Python, math), 0.2 % (German).
+- **Training text**: a 1.65 GB balanced sample (MB): FineWeb-Edu 300, Python 210, FineMath 180, Cosmopedia 120,
+  Wikipedia 120, Gutenberg 90, TinyStories 30, chat 90 (data/mix/text), Wikipedia es / fr / de / pt / it 45 each
+  (pile-v5's shards), Europarl 45 (the non-English side of the 5 pairs), pile-v5's sources 150 (data/raw-pile/cache
+  decoded: reasoning, chat, dictionaries, translations, ...), the repository's tern 4; the chat template's tokens as
+  newlines. 3.59M distinct words; 28 s on 6 workers, 6.3 GB peak (the 32k took 5 s on 295 MB).
+- **Bytes per token** on each source's held-out text (higher is better; tokens per byte is the inverse):
+
+  | source | 3^11 | 32k (data/mix) | change |
+  |---|---:|---:|---:|
+  | FineWeb-Edu | 4.82 | 4.52 | +6.6 % |
+  | Python | 3.75 | 3.31 | +13.4 % |
+  | FineMath | 3.53 | 3.51 | +0.3 % |
+  | Cosmopedia | 5.57 | 5.06 | +10.0 % |
+  | Wikipedia (en) | 4.76 | 4.41 | +7.9 % |
+  | Gutenberg | 4.27 | 3.83 | +11.5 % |
+  | TinyStories | 4.20 | 4.05 | +3.6 % |
+  | chat | 4.90 | 4.59 | +6.9 % |
+  | Wikipedia es / fr / de / pt / it | 4.22 / 4.08 / 4.11 / 4.28 / 4.26 | 2.90 / 2.60 / 2.67 / 2.85 / 2.78 | +46-57 % |
+  | Europarl (5 languages) | 5.24 | 2.89 | +81 % |
+  | pile-v5's sources | 4.26 | 4.00 | +6.5 % |
+  | tern (held-out files) | 2.94 | 2.70 | +8.8 % |
+
+  Math gains nothing: the larger vocabulary's gain is spent on single digits.
+- **Numbers**: "In 1987, 3.14159 of 1,234,567 apples cost $12.50" is `In` ` ` `1` `9` `8` `7` `,` ` ` `3` `.` `1` `4`
+  `1` `5` `9` ` of` ` ` `1` `,` `2` `3` `4` ... ` $` `1` `2` `.` `5` `0` (the 32k: ` 1987`, ` 3` `.` `14` `159`, ` 1`
+  `,` `234` `,` `5` `67`, ` $` `12` `.` `50`). The space before a number is its own token. The only tokens holding a
+  digit are single characters (the ten digits and other `\p{N}`: superscripts, fractions, Arabic-Indic digits, ...)
+  and the 929 unreachable old ones.
+- **Vocabulary use** (counts in data/next-small/train.bin, 80M tokens): seen at least 1 / 10 / 50 / 100 / 1000 times:
+  98.2 / 90.0 / 43.0 / 25.6 / 3.9 % of the 177147 ids (unseen: 1127 old ids, 1981 new). A pretraining run of a few
+  billion tokens sees ~50x these counts.
+- **The test data** (`data/next-small`): 80.2M train tokens, 2.05M valid (+ valid_<source>.bin for the 16 sources),
+  uint32 ids, `"dtype": "uint32"` in meta.json, the layout of data/mix (documents ending with 0, stratified-shuffled).
+  Shares: FineWeb-Edu 22 %, Python 14, FineMath 13, pile-v5's sources 12.8, Cosmopedia 8, Wikipedia 6, chat 6,
+  Gutenberg 5, Wikipedia es / fr / de / pt / it 1.6 each, Europarl 2, TinyStories 2, tern 1.2; taken after the
+  tokenizer's sample where the source has enough text (all but tern). `hybrid_int_train train RUN data=data/next-small
+  vocab=177147 head=two groups=data/next/groups.npy ...` trains on it.
+
 ### The output head for 3^11 tokens
 
 A flat head over 177147 tokens at d768 is 136M multiply-adds per token, more than the rest of the d768 model

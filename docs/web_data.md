@@ -131,6 +131,39 @@ Cost, measured (shared machine): fetching 3.4 GB of parquet (plus the 6 FineWeb-
 with its input, ~10 GB for 1.3 GB of text). Disk: `data/mix` 13 GB (raw 3.4 GB, text 4.6 GB, per-source tokens
 2.3 GB, samples 0.7 GB, the corpus 2.0 GB).
 
+## The 3^11 tokenizer (`data/next`, `data/next-small`)
+
+The next pretraining's tokenizer (docs/next_pretraining.md "What was built": the numbers), from
+`phase0/next_vocab.py`:
+
+```sh
+uv run --with pyarrow python -m phase0.next_vocab text   # data/next/text: wiki_es..it, europarl, pile, tern
+uv run python -m phase0.next_vocab sample                # data/next/tmp/tok_sample.txt (1.65 GB, balanced)
+uv run python -m phase0.next_vocab train                 # data/next/tokenizer.json (177147 tokens, ~30 s)
+uv run python -m phase0.next_vocab build                 # data/next-small (80M uint32 tokens)
+uv run python -m phase0.next_vocab report                # data/next/report.json
+```
+
+What the tern tools gained for it:
+
+- **The split pre-tokenizer** (`tern/std/bpe.tern` split mode, `bpe.split_pre_tokenizer(ndig)`): DeepSeek-V3's
+  pre-tokenizer sequence (digits, then CJK runs, then its letter / punctuation / whitespace regex, then ByteLevel
+  without its regex), with single digits (`split1`) or groups of <= 3 (`split3`). `bpe.load` recognizes it in a
+  tokenizer.json; the classes it needs (`\p{L} \p{N} \s \p{P} \p{S} \p{M}`) are measured from `tokenizers` into
+  `tern/std/unicode_classes.tern` (`GC`, scripts/gen_unicode_classes.py). `tests/test_bpe_split.py`: the same pieces
+  as HF on tricky strings and 3000 random strings of tricky characters per digit mode.
+- **The trainer** (`examples/train_tokenizer.tern` arguments 7 and 8: `pre`, `init`): the pre-tokenizer
+  (`bytelevel`, the default, `split1`, `split3`; with split, still HF's `BpeTrainer` step for step: the same
+  tokenizer.json); up to 2^18 tokens (pair keys a·2^18 + b, the merge queue ordered by (count, pair) instead of one
+  packed key; tested at 70000 against HF); and a nested start: `init=TOKENIZER.json` keeps that tokenizer's ids,
+  strings and merges as the first ones (its special tokens' ids, the names from the new list) and continues from the
+  words as it encodes them.
+- **uint32 token files**: `examples/tokenize.tern` writes uint32 ids for a vocabulary above 65536 tokens
+  (`tinystories.width_for_vocab`), which `phase0/web_data.py` (`--encoder tern`) and `phase0/mix_data.py`
+  (`tokenize`) read back; a data dir says so with `"dtype": "uint32"` in meta.json (`ternary/corpus.py`,
+  `tern/std/tokfile.tern`).
+- Training on 1.65 GB with 6 workers takes ~30 s, 6.3 GB peak; tokenizing data/next-small's ~400 MB of text ~40 s.
+
 ## Training on a corpus
 
 Every trainer takes `--corpus NAME` (default: `$TERN_CORPUS`, else `tinystories`), reads its token files and takes
