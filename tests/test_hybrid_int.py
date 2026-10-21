@@ -543,6 +543,84 @@ def test_checkpoint_resume(tmp_path, exe):
     assert len(list(b.glob("resume_*"))) == 1                     # older resume states are removed
 
 
+def crash_run(tmp_path, cmd, opts, env, fail, last):
+    """A run whose step `fail` hits a broken precondition (fail_test=): it stops with the gpu_fail error, writes
+    RUN/crash.json and RUN/crash_NNNNN/ (the state at the failure), and leaves resume.npy and the checkpoints as the
+    last good checkpoint (step `last`) left them. Returns the run dir and the report."""
+    import json
+    b = tmp_path / "b"
+    r = subprocess.run(cmd + [str(b)] + opts + [f"fail_test={fail}"], capture_output=True, text=True, timeout=1200,
+                       cwd=ROOT, env=dict(os.environ, **env))
+    assert r.returncode != 0, r.stdout[-2000:]
+    assert "gpu kernel hybrid_int_kernels.int_helpers3: gpu_fail(4)" in r.stderr, r.stderr[-2000:]
+    assert list(np.load(b / "resume.npy")) == [last]
+    assert sorted(p.name for p in b.glob("resume_*")) == [f"resume_{last:05d}"]
+    assert not any(int(p.name[5:]) > last for p in b.glob("step_*"))       # no checkpoint after the failure
+    rep = json.loads((b / "crash.json").read_text())
+    assert rep["step"] == fail and rep["kernel"] == "hybrid_int_kernels.int_helpers3" and rep["code"] == 4
+    assert rep["error"].startswith("gpu kernel hybrid_int_kernels.int_helpers3: gpu_fail(4)")
+    assert rep["phase"] == "step" and rep["last_checkpoint"]["resume_step"] == last
+    assert rep["last_checkpoint"]["dir"] == str(b / f"resume_{last:05d}")
+    assert len(rep["data"]["window_starts"]) == 2 and isinstance(rep["data"]["prng_before"], int)
+    dump = b / f"crash_{fail:05d}"
+    assert rep["state_dump"]["dir"] == str(dump) and rep["state_dump"]["complete"] is True
+    assert "update is applied" in rep["state_dump"]["when"]
+    names = sorted(p.name for p in dump.iterdir())
+    assert names == sorted([p.name for p in (b / f"step_{last:05d}").iterdir()] + ["crash.json"])
+    return b, rep
+
+
+def test_crash_report_simulated(tmp_path):
+    """The same in the interpreter's simulation of the gpu kernels: the same error, report and dump."""
+    data = tmp_path / "data"
+    data.mkdir()
+    rng = np.random.default_rng(4)
+    rng.integers(0, 70, 3000).astype(np.uint16).tofile(data / "train.bin")
+    rng.integers(0, 70, 1000).astype(np.uint16).tofile(data / "valid.bin")
+    opts = ["vocab=70", "dim=32", "layers=2", "heads=2", "ffn_dk=6", "batch=2", "seq=32", "tokens=192", "ckpt_every=1",
+            "eval_tokens=64", f"data={data}"]
+    env = {"TERN_DEVICE": "gpu", "TERN_PATH": str(ROOT / "examples")}
+    crash_run(tmp_path, [sys.executable, "-m", "tern", str(PROG), "train"], opts, env, 2, 1)
+
+
+@needs_metal
+def test_crash_report(tmp_path, exe):
+    """A broken precondition in step 11 of a run checkpointed every 8 steps: the error, RUN/crash.json with the step,
+    kernel, code, last good checkpoint and replay data, the state dump RUN/crash_00011/ (not a resume point: branch=
+    refuses it), resume.npy and the checkpoints untouched. The replay (the same command again) fails the same way with
+    the same report and the same dump, bit for bit; without the broken input the run resumes from step 8 and ends
+    with the same checkpoints as a run that never failed."""
+    data = tmp_path / "data"
+    data.mkdir()
+    rng = np.random.default_rng(4)
+    rng.integers(0, 70, 30000).astype(np.uint16).tofile(data / "train.bin")
+    rng.integers(0, 70, 5000).astype(np.uint16).tofile(data / "valid.bin")
+    opts = ["vocab=70", "dim=32", "layers=2", "heads=2", "ffn_dk=6", "batch=2", "seq=32", "tokens=1280", "ckpt_every=8",
+            "eval_tokens=128", f"data={data}"]
+    env = {"TERN_DEVICE": "gpu"}
+    cmd = ["perl", "-e", "alarm 300; exec @ARGV", str(exe), "train"]
+    b, rep = crash_run(tmp_path, cmd, opts, env, 11, 8)
+    dump = b / "crash_00011"
+    first = {p.name: p.read_bytes() for p in dump.iterdir()}
+    resume_bytes = (b / "resume.npy").read_bytes()
+    r = subprocess.run(cmd + [str(tmp_path / "c")] + opts + [f"branch={dump}"], capture_output=True, text=True,
+                       timeout=600, cwd=ROOT)
+    assert r.returncode != 0 and "a crash dump (RUN/crash_NNNNN), not a resume point" in r.stderr, r.stderr[-2000:]
+    _, rep2 = crash_run(tmp_path, cmd, opts, env, 11, 8)                  # the replay: the same failure, bit for bit
+    assert rep2["last_checkpoint"].pop("session_start_step") == 8 and rep["last_checkpoint"].pop("session_start_step") == 0
+    assert rep2 == rep
+    assert {p.name: p.read_bytes() for p in dump.iterdir() if p.name != "crash.json"} == \
+        {k: v for k, v in first.items() if k != "crash.json"}
+    assert (b / "resume.npy").read_bytes() == resume_bytes
+    out = run(cmd + [str(b)] + opts, env)                                   # resumed from the last good checkpoint
+    assert "resumed" in out and "at step 8" in out
+    a = tmp_path / "a"
+    run(cmd + [str(a)] + opts, env)
+    for step in ("step_00016", "step_00020"):
+        for f in sorted(p.name for p in (a / step).iterdir()):
+            assert (a / step / f).read_bytes() == (b / step / f).read_bytes(), (step, f)
+
+
 @needs_metal
 def test_kvq_default_finetune_merge_eval(tmp_path, exe):
     """New runs default to the two-trit cache (cfg KVQ 4; kvq=1 keeps ternary); from= fine-tunes a checkpoint (its

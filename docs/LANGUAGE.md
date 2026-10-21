@@ -943,6 +943,18 @@ shadowed. Model / training builtins are in §19.
 | `args()` | list of str: the arguments after the program (`python -m tern prog.tern a b`, `./prog a b`, `--run -- a b`) |
 | `env(name)`, `get_env(name)` | the variable's value, `""` if unset; `get_env` gives an `Option[str]` (`None` if unset); `has_env(name)` is logic |
 | `exit(code)` | flush stdout, end the program with status `code` (mod 256) |
+| `on_error(f)` | `f: fn(str) -> unit` is called with the message (no position) of the program's first runtime error, after the error is reported and before the program exits with status 1 (runtime errors still can't be caught): to save a report or state for a post-mortem. The last call wins; an error inside `f` is reported too, then the program exits. Run by `python -m tern` and compiled programs |
+
+```tern error
+let done = [0]
+fn post_mortem(msg: str) { print(format("stopped after {} items: {}", done[0], msg)) }
+on_error(post_mortem)
+for x in [3, 2, 0, 1] {
+    print(12 / x)
+    done[0] = done[0] + 1
+}
+# error: division by zero
+```
 
 **Files** (paths are str; text is checked to be UTF-8 without NUL; errors name the path)
 

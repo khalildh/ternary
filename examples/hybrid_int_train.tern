@@ -20,6 +20,7 @@ import hybrid_model as FM
 import int_params as IP
 import trit_update as U
 import tokfile
+import hybrid_int_kernels as K
 
 extern {
     fn mkdir(path: str, mode: int32) -> int32       # libc (an existing directory: -1, ignored)
@@ -48,6 +49,23 @@ fn opt(key, d) {
     return d
 }
 let CLIP = parse_int(opt("clip", "1"))           # clip=0: no gradient clipping (tests)
+# fail_test=S (tests of the crash report, docs/integer_hybrid.md "Crash reports"): step S's GPU batch also runs a kernel
+# helper on an input outside its precondition (iexp(5): gpu_fail(4) in hybrid_int_kernels.int_helpers3), so the run
+# fails there as a broken precondition upstream would make it
+let FAIL_TEST = parse_int(opt("fail_test", "0"))
+let FT_A = tensor([5], "int64")
+let FT_B = tensor([0], "int64")
+let FT_O = zeros("int64", [2])
+fn fail_probe(t) {
+    if FAIL_TEST > 0 & t == FAIL_TEST { launch(K.int_helpers3, 1, FT_A, FT_B, FT_O, 1, 1) }
+}
+# a JSON string of s
+fn json_str(s: str) -> str { return "\"" + replace(replace(replace(s, "\\", "\\\\"), "\"", "\\\""), "\n", "\\n") + "\"" }
+fn json_ints(l: list[int]) -> str {
+    let p: list[str] = []
+    for v in l { push(p, str(v)) }
+    return "[" + join(p, ", ") + "]"
+}
 # attn=recompute (GPU): no T x T tensor kept per layer; the backward recomputes the probabilities by chunks of
 # attn_chunk= query rows (0: auto); the same integers as attn=stored, the default (docs/integer_hybrid.md "Long windows")
 let ATTN = opt("attn", "stored")
@@ -471,6 +489,7 @@ fn step_begin(X: HM.Ctx, P: HM.Params, Bw: HM.Bwd, tok, tgt, t, seed, lr) {
     }
     HM.backward(X, P, Bw, tok, t, seed)
     HM.update_queue(X, P, lr, CLIP)
+    fail_probe(t)
 }
 fn step_end(X: HM.Ctx, P: HM.Params, lr) -> list[int] {
     gpu_batch_end()
@@ -597,6 +616,7 @@ fn dstep(XD: HM.Ctx, P: HM.Params, Bw: HM.Bwd, tok: tensor[int64, 1], el: tensor
     HM.scale_rows(XD, w2)
     HM.backward(XD, P, Bw, t2, t, seed)
     HM.update_queue(XD, P, lr, CLIP)
+    fail_probe(t)
     gpu_batch_end()
     let r = HM.update_result(XD, P, lr, CLIP)
     return [loss_sum(XD), r[0], r[1], tsum(cast(ge(g2, 0), "int64"))]
@@ -930,6 +950,9 @@ fn train(run) {
     let data = opt("data", "data")
     let resume = opt("resume", "1") == "1"
     let branch = opt("branch", "")
+    if branch != "" & file_exists(branch + "/crash.json") {
+        panic(format("branch={}: a crash dump (RUN/crash_NNNNN), not a resume point (it may hold the failing step's wrong values); explore it with from= (a fresh optimizer), eval or the chat harness", branch))
+    }
     mkdir(run, 493)
     # the corpus's tokenizer, for the chat harness and the decoders (chat/engine.py run_tokenizer)
     if file_exists(data + "/tokenizer.json") { write_file(run + "/tokenizer.json", read_file(data + "/tokenizer.json")) }
@@ -1197,6 +1220,8 @@ fn train(run) {
     let BF = [zeros("int8", [N, c.DI]), zeros("int8", [N, c.DI]), zeros("int8", [N, c.DI]), zeros("int8", [N, c.DI])]
     let BFA = [zeros("int64", [N]), zeros("int64", [N]), zeros("int64", [N]), zeros("int64", [N])]   # (image rows)
     let EI = ints_zeros(N)                          # mixed=: the training batches' diffusion eligibility (fill_elig)
+    let FST: list[list[int]] = [[], []]             # the training batches' window starts, and the data PRNG before
+    let FRNG = [0, 0]                               # them (the crash report's replay data)
     let BE = [zeros("int64", [N]) + 1, zeros("int64", [N]) + 1]
     let n_starts = tokfile.count(train_path) - c.T - 1
     fn next_start() {
@@ -1217,10 +1242,12 @@ fn train(run) {
     }
     # the windows of step s (drawn from the data PRNG without a starts file) into buffer k
     fn fill_train(s, k) {
+        FRNG[k] = rng
         let st = []
         for b in 0..c.B {
             if len(starts) > 0 { push(st, starts[(s - 1) * c.B + b]) } else { push(st, next_start()) }
         }
+        FST[k] = st
         fill(train_path, train_mask, st, k)
         if is_diff(s) & (train_mask != "" | train_img != "") {
             fill_elig(train_mask, train_img, st, c.B, c.T, EI)
@@ -1272,8 +1299,55 @@ fn train(run) {
     let s = step0 + 1
     let ns0 = train_ns                              # (tokens / s of this session)
     let cur = 0
+    # Crash reports (docs/integer_hybrid.md "Crash reports"): a runtime error once the steps began (a kernel's gpu_fail,
+    # a panic, ...) writes RUN/crash.json (the failing step, the error, kernel and code, the last good checkpoint, the
+    # replay data) and dumps the state at the failure into RUN/crash_NNNNN/ (the checkpoint format, never a resume
+    # point), then the run exits as before: no checkpoint, resume.npy untouched
+    let phase = ["start"]
+    fn on_crash(msg: str) {
+        let dump = run + "/crash_" + pad5(s)
+        let kernel = "null"
+        let code = "null"
+        let i = find(msg, ": gpu_fail(")
+        if starts_with(msg, "gpu kernel ") & i > 0 {
+            kernel = json_str(substr(msg, 11, i))
+            let j = i + 11
+            let e = j
+            while e < len(msg) && msg[e] >= 48 && msg[e] <= 57 { e = e + 1 }
+            code = substr(msg, j, e)
+        }
+        let when = format("at the error during step {}'s {} (not a consistent state)", s, phase[0])
+        if phase[0] == "step" & kernel != "null" {
+            when = format("after step {}'s GPU batch: its forward, backward and update all ran, so the update is applied (possibly with the failing step's wrong values); the host's bookkeeping after the batch did not run", s)
+        } else if phase[0] == "eval" | phase[0] == "checkpoint" {
+            when = format("after step {}'s update (the error came in its {})", s, phase[0])
+        }
+        let rd = "null"
+        if last_resume >= 0 { rd = json_str(run + "/resume_" + pad5(last_resume)) } else if src != "" { rd = json_str(src) }
+        let js = "{\"error\": " + json_str(msg) + ",\n \"kernel\": " + kernel + ",\n \"code\": " + code +
+                 ",\n \"step\": " + str(s) + ",\n \"phase\": " + json_str(phase[0]) +
+                 ",\n \"diffusion_step\": " + if_str(is_diff(s), "true", "false") +
+                 ",\n \"last_checkpoint\": {\"resume_step\": " + str(last_resume) + ", \"dir\": " + rd +
+                 ", \"session_start_step\": " + str(step0) + "}" +
+                 ",\n \"data\": {\"train\": " + json_str(train_path) + ", \"window_starts\": " + json_ints(FST[cur]) +
+                 ", \"prng_before\": " + str(FRNG[cur]) + ", \"starts_file\": " + json_str(starts_file) +
+                 ", \"seed\": " + str(seed) + ", \"tokens_per_step\": " + str(N) + "}" +
+                 ",\n \"replay\": " + json_str(format("rerun the run's command: resume.npy is unchanged, so it resumes from the last checkpoint and steps to {} again on the same windows (data.window_starts, drawn from data.prng_before) with the same integers, failing the same way; stop={} ends it there if it does not fail", s, s)) +
+                 ",\n \"state_dump\": {\"dir\": " + json_str(dump) + ", \"when\": " + json_str(when) +
+                 ", \"note\": \"not a checkpoint: never resume_NNNNN / step_NNNNN, never in resume.npy, and branch= refuses it; from=, eval and the chat harness load it for exploration\"" +
+                 ", \"complete\": "
+        write_file(run + "/crash.json", js + "false}}\n")
+        mkdir(dump, 493)
+        write_file(dump + "/crash.json", js + "false}}\n")
+        save_state(c, X, P, dump)
+        write_file(dump + "/crash.json", js + "true}}\n")
+        write_file(run + "/crash.json", js + "true}}\n")
+        print(format("crash: report {}, the state at the failure in {} (not a checkpoint)", run + "/crash.json", dump))
+    }
+    on_error(on_crash)
     if s <= steps { fill_train(s, cur) }
     while s <= steps {
+        phase[0] = "step"
         let t0 = clock_ns()
         let f = 0
         if len(sc) > 0 { f = wsd_factor(sc, s - 1) } else { f = HM.sched(s - 1, steps, warm) }
@@ -1328,6 +1402,7 @@ fn train(run) {
             }               # (kept at a session end: an extended run logs the same)
         }
         if s % every == 0 | s == steps | s == stop {
+            phase[0] = "eval"
             let v = evaluate()
             let secs = float(train_ns) / 1000000000.0
             print(format("val {} | tokens {} | {} | {}s", s, s * N, v, secs))
@@ -1337,6 +1412,7 @@ fn train(run) {
                 print(format("vald {} | tokens {} | {} (the block-diffusion bound)", s, s * N, vd))
                 append_file(run + "/log.txt", format("vald {} {} {} {}\n", s, s * N, vd, secs))
             }
+            phase[0] = "checkpoint"
             save_state(c, X, P, run + "/step_" + pad5(s))
             save_resume(s, rs)
         }

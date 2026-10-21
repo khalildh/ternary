@@ -843,6 +843,30 @@ fallback. Unbounded correction loops that are exact whenever they end (`ucol`'s 
 every helper on valid inputs (simulation and Metal), and each broken precondition above in hybrid_int_kernels, also
 for the trainer's kernel `codes` fed garbage inside a GPU batch (no file saved after it).
 
+### Crash reports
+
+When a runtime error stops `train` once its steps began (a kernel's `gpu_fail`, a panic, a file error), its
+`on_error` handler (docs/LANGUAGE.md "Program arguments, environment, exit") writes, before the program exits:
+
+- `RUN/crash.json`: `error` (the message), `kernel` and `code` (a `gpu_fail`'s; else null), `step` (the failing
+  step), `phase` (step, eval or checkpoint), `diffusion_step`, `last_checkpoint` (`resume_step`, its dir: what a
+  rerun resumes from), `data` (the failing step's `window_starts`, the data PRNG before they were drawn
+  `prng_before`, `starts_file`, `seed`), `replay` and `state_dump`.
+- `RUN/crash_NNNNN/` (NNNNN the failing step): the state at the failure in the checkpoint format (the chat harness,
+  the inspector, `eval` and `from=` load it), with a copy of crash.json. `state_dump.when` says what it holds: for a
+  `gpu_fail` in a step, the state after that step's GPU batch, whose forward, backward and update all ran (so the
+  update is applied, possibly with the wrong values; the host's bookkeeping after the batch did not run); for an
+  error in the evaluation or checkpoint save, after the step's update. `complete` is false until the dump is written.
+
+It is **not a resume point**: never named resume_NNNNN / step_NNNNN, never referenced by resume.npy, and `branch=`
+refuses it (`from=` takes it, with a fresh optimizer, for exploration only). Nothing else changes after a failure:
+no checkpoint is written and resume.npy still names the last good one. The replay is the same command again: it
+resumes from that checkpoint and runs the same windows with the same integers, so it fails at the same step with the
+same report and the same dump, byte for byte (`tests/test_hybrid_int.py test_crash_report`, which makes step 11 fail
+with `fail_test=11`, a test option that runs a helper on a broken input in that step's batch; also in the
+simulation: `test_crash_report_simulated`). Without the failure the resumed run ends with the same checkpoints as one
+that never failed.
+
 ## Checks
 
 `tests/test_hybrid_int.py`:

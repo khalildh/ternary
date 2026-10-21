@@ -6,6 +6,7 @@
 // tern/runtime.py exactly; tests/test_compiler.py checks that differentially.
 
 #include <stdint.h>
+#include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdatomic.h>
@@ -77,9 +78,20 @@ static const tern_pos_t *error_pos(void **fp) {
     return NULL;
 }
 
+// on_error(f) (docs/LANGUAGE.md §26): the closure called with the message of the program's first runtime error, after
+// it is reported and before the program exits (status 1). An error inside the handler is reported too, then exits.
+int64_t rt_error_handler;
+static _Thread_local int in_handler;
+int64_t rt_call_closure(int64_t closure, const int64_t *args);  // tern/rt_conc.c (rt_x86.c)
+
+int64_t rt_on_error(int64_t closure) {
+    rt_error_handler = closure;
+    return 0;
+}
+
 static void report(const tern_pos_t *p, const char *msg) {
     static atomic_int failing;
-    if (atomic_exchange(&failing, 1)) for (;;) pause();  // another thread is reporting (and exiting)
+    if (!in_handler && atomic_exchange(&failing, 1)) for (;;) pause();  // another thread is reporting (and exiting)
     fflush(stdout);
     char where[1100] = "";
     const char *file = NULL;
@@ -94,7 +106,16 @@ static void report(const tern_pos_t *p, const char *msg) {
         fprintf(f, "%s\n%s%s", file ? file : "", where, msg);
         fclose(f);
     } else {
-        fprintf(stderr, "error: %s%s\n", where, msg);
+        fprintf(stderr, "error: %s%s%s\n", in_handler ? "(in the on_error handler) " : "", where, msg);
+    }
+    if (rt_error_handler && !in_handler) {
+        in_handler = 1;
+        size_t n = strlen(msg);
+        char *s = rt_alloc_atomic(n + 1);
+        memcpy(s, msg, n + 1);
+        int64_t args[8] = {(int64_t)s};
+        rt_call_closure(rt_error_handler, args);
+        fflush(stdout);
     }
     exit(1);
 }

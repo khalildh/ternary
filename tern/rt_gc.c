@@ -439,6 +439,7 @@ int64_t rt_gc_strlen(const char *s) {
 // One extra root range, registered by a runtime that keeps collected objects in malloc'd memory (the
 // GPU batch of tern/rt_gpu_batch.m: every object its queued kernels read or write stays alive).
 static const void *extra_lo, *extra_hi;
+extern int64_t rt_error_handler;  // tern/rt.c: the closure on_error registered (a root)
 void rt_gc_extra_roots(const void *lo, const void *hi) {
     extra_lo = lo;
     extra_hi = hi;
@@ -466,6 +467,7 @@ static void __attribute__((noinline)) collect_from(void *sp) {
     if (XREGS_WORDS) mark_range(XREGS(), XREGS() + XREGS_WORDS);
     if (globals_lo) mark_range(globals_lo, globals_hi);
     if (extra_lo) mark_range(extra_lo, extra_hi);
+    mark_word((uintptr_t)rt_error_handler);  // on_error's closure (tern/rt.c)
     drain();
     double t1 = stats ? now() : 0;
     sweep();
