@@ -27,10 +27,14 @@ def ckpt(tmp_path_factory, request):
     """RUN/cfg.npy and RUN/step_00001 with the integer parameters of a random float model (as the trainer saves);
     K / V ternary (KVQ 1) or two-trit (KVQ 4: levels -4..4); the third: codes of 45 levels (codeq, cfg.npy's 9th
     entry) and a vocabulary past 8192."""
-    run = tmp_path_factory.mktemp("hyb")
     kvq, V, cq = request.param
     cfgv = [V] + SMALL[1:5] + [kvq] + SMALL[6:] + ([cq] if cq != 127 else [])
-    _, D, NL, H, F = cfgv[:5]
+    return make_ckpt(tmp_path_factory.mktemp("hyb"), cfgv)
+
+
+def make_ckpt(run, cfgv):
+    """A random float model's integer parameters as the trainer saves them, config cfgv (V D NL H F KVQ B T [CQ])."""
+    V, D, NL, H, F = cfgv[:5]
     T = cfgv[7]
     rng = np.random.default_rng(3)
     parts = [rng.normal(0, 0.3, V * D)]
@@ -265,7 +269,7 @@ def test_score_real(exe, tmp_path, rope):
 
 
 KCHECK = ROOT / "tests" / "hybrid_decode_kernels_check.tern"
-KCHECK_OUT = "lin true true true\ncube true true true true\nsample 80 true\nsample32k true\n"
+KCHECK_OUT = "lin true true true true\ncube true true true true\nsample 80 true\nsample32k true\n"
 KENV = {"TERN_DEVICE": "gpu", "TERN_PATH": str(ROOT / "examples")}
 
 
@@ -501,3 +505,21 @@ def test_packed_fused_interpreter(ckpt, tmp_path, request):
     for rows, extra in ((1, ["fuse=7"]), (5, ["fuse=7", "split=8"]), (1, ["kvpack=0", "fuse=0"])):
         got = dec_logits(interp, ckpt, tmp_path, "gpu", toks, ["tmax=16", f"rows={rows}", *extra])
         assert np.array_equal(got, ref_full(ckpt, toks, 16, rows, 0)[0]), extra
+
+
+def test_unpacked_odd_words(exe, tmp_path):
+    """A head dim of 12 (3 words of 4 levels: not packed, and attn_split's dn_apv takes the last word alone) on the GPU,
+    dn_attn and attn_split (split=8), 1 and 5 rows, compiled and in the interpreter: == the reference decoder."""
+    (tmp_path / "odd").mkdir()
+    ck = make_ckpt(tmp_path / "odd", [70, 24, 2, 2, 6, 4, 1, 16])
+    toks = LONG[:30]
+    cfg, par = HD.load_params(str(ck))
+    dec = HD.Decoder(cfg, par, rows=1, tmax=32)
+    want = np.stack([dec.step([t])[0] for t in toks])
+    for extra in ([], ["split=8"], ["split=8", "rows=5"]):
+        got = dec_logits([str(exe)], ck, tmp_path, "gpu", toks, ["tmax=32", *extra])
+        assert np.array_equal(got, want), extra
+    # the kernels' simulation (races, shuffles over inactive lanes)
+    got = dec_logits(["uv", "run", "python", "-m", "tern", str(PROG)], ck, tmp_path, "gpu", toks[:12],
+                     ["tmax=32", "split=8"])
+    assert np.array_equal(got, want[:12])

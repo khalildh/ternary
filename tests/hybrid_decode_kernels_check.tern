@@ -14,8 +14,9 @@ let SAT = zeros("int32", [3])
 let none = zeros("int32", [1, 1])
 
 # matrix-vector products: norm (gains) or quant of rows of n, then out = lin(...) [+ res]
-fn lin_check(R, n, N, seed) -> logic {
-    let x = cast(rnd(R, n, 2000001, seed) - 1000000, "int32")
+# (mul: the inputs' scale; |x| past 2^24 takes the norm's second pass)
+fn lin_check(R, n, N, seed, mul) -> logic {
+    let x = cast((rnd(R, n, 2000001, seed) - 1000000) * mul, "int32")
     let g = rnd(1, n, 131072, seed + 1)
     let M = HM.mat_of(cast(rnd(N, n, 65025, seed + 2) - 32512, "int16"), reshape(rnd(1, N, 1000000, seed + 3) + 3000000, [N]), 0)
     let res = cast(rnd(R, N, 2000001, seed + 4) - 1000000, "int32")
@@ -69,7 +70,8 @@ fn cube_check(R, D, F, CQ, seed) -> logic {
     return out == X.X[1]
 }
 
-print("lin", lin_check(1, 1000, 20, 1), lin_check(5, 1001, 13, 2), lin_check(3, 36, 9, 3))
+print("lin", lin_check(1, 1000, 20, 1, 1), lin_check(5, 1001, 13, 2, 1), lin_check(3, 36, 9, 3, 1),
+      lin_check(2, 768, 17, 8, 100))
 print("cube", cube_check(1, 9, 40, 127, 4), cube_check(6, 10, 37, 127, 5), cube_check(5, 12, 90, 45, 6), cube_check(1, 8, 21, 45, 7))
 
 # the sampler: rows of 300 logits with many ties (7 values; all equal; distinct), several k and temperatures

@@ -14,11 +14,12 @@
 # with r = rand32([R], seed, ctr)[row] >> 8 (the trainer's counter-based PRNG; ctr = the drawn token's position):
 # the first token whose running sum of w exceeds u.
 #
-# GPU below MV_ROWS rows: mv_step (examples/hybrid_int_kernels.tern dn_*: matrix-vector kernels, the cache as words
-# of 4 levels), the sampler on the GPU too (dn_sample: greedy or top-k <= 1024) so that steps_sampled runs up to CHUNK
-# steps per GPU batch and reads back only the tokens. From MV_ROWS rows: gpu_step, the trainer's GEMMs. The attention
-# over more than 1024 cached positions (any Tmax: the cache's memory is the limit) runs split into chunks of 256
-# positions (attn_split: dn_asc, dn_asm, dn_apv, dn_aout), in both steps.
+# GPU below MV_ROWS rows: mv_step (examples/hybrid_int_kernels.tern dn_*: matrix-vector kernels, the cache as words:
+# 8 levels of 4 bits each when KVQ <= 7 and DH % 8 == 0, else 4 int8), the sampler on the GPU too (dn_sample: greedy or
+# top-k <= 1024) so that steps_sampled runs up to CHUNK steps per GPU batch and reads back only the tokens. From MV_ROWS
+# rows: gpu_step, the trainer's GEMMs. The attention over more than SPLIT_AT cached positions (any Tmax: the cache's
+# memory is the limit) runs split into chunks of 256 positions (attn_split: dn_asc, dn_asm, dn_apv, dn_aout), in both
+# steps (gpu_step: with the cache as words, Tmax > 1024).
 #
 # RoPE: the plain table (extrapolated past the trained window T), or YaRN's (new_rope with yarn = the target length:
 # tern/intref_hybrid_decode.py rope_tables; q and k then have tables of their own).
@@ -133,34 +134,57 @@ fn yarn_mag(c: HM.Cfg, yarn) -> float {
     return u * u
 }
 
-# round(cos / sin(p theta_j) 16384 mag), the layout of HM.rope_tables; rc / rs only for the CPU (cpu)
+# the plain RoPE angles theta_j = 10000^(-2j / DH) (HM.rope_tables' expression)
+fn plain_theta(c: HM.Cfg) -> list[float] {
+    let DH = c.D / c.H
+    let out = []
+    for j in 0..DH / 2 { push(out, exp(-float(2 * j) / float(DH) * log(10000.0))) }
+    return out
+}
+
+# round(cos / sin(p theta_j) 16384 mag) (half to even, as cast and int), the layout of HM.rope_tables; rc / rs only
+# for the CPU (cpu). Built from lists of ints: no tensor or view per element (whose garbage, 2 x 393k elements at
+# Tmax 8192 and DH 96, once took the process's peak memory from 0.65 GB at 1024 positions to 1.6-2 GB at 8192)
 fn rope_yarn(c: HM.Cfg, Tmax, th: list[float], mag: float, cpu: logic) -> Tabs {
     let DH = c.D / c.H
     let hd = DH / 2
-    let tab = zeros("int64", [Tmax, hd, 2])
-    let rc = zeros("int64", [1, 1])
-    let rs = zeros("int64", [1, 1])
-    if cpu {
-        rc = zeros("int64", [Tmax, c.D])
-        rs = zeros("int64", [Tmax, c.D])
+    let tl = []
+    let cl = []
+    let sl = []
+    let cs = []
+    let sn = []
+    for j in 0..hd {
+        push(cs, 0)
+        push(sn, 0)
     }
     for p in 0..Tmax {
         for j in 0..hd {
             let a = float(p) * th[j]
-            let cv = cast(tensor([cos(a) * 16384.0 * mag, sin(a) * 16384.0 * mag], "float64"), "int64")
-            tab[p][j][0] = cv[0]
-            tab[p][j][1] = cv[1]
-            if cpu {
-                for h in 0..c.H {
-                    rc[p][h * DH + j] = cv[0]
-                    rc[p][h * DH + hd + j] = cv[0]
-                    rs[p][h * DH + j] = -cv[1]
-                    rs[p][h * DH + hd + j] = cv[1]
+            cs[j] = int(cos(a) * 16384.0 * mag)
+            sn[j] = int(sin(a) * 16384.0 * mag)
+            push(tl, cs[j])
+            push(tl, sn[j])
+        }
+        if cpu {
+            for h in 0..c.H {
+                for j in 0..hd {
+                    push(cl, cs[j])
+                    push(sl, -sn[j])
+                }
+                for j in 0..hd {
+                    push(cl, cs[j])
+                    push(sl, sn[j])
                 }
             }
         }
     }
-    return Tabs { tab: tab, rc: rc, rs: rs }
+    let rc = zeros("int64", [1, 1])
+    let rs = zeros("int64", [1, 1])
+    if cpu {
+        rc = reshape(tensor(cl, "int64"), [Tmax, c.D])
+        rs = reshape(tensor(sl, "int64"), [Tmax, c.D])
+    }
+    return Tabs { tab: reshape(tensor(tl, "int64"), [Tmax, hd, 2]), rc: rc, rs: rs }
 }
 
 fn per_pos(tab: tensor[int64, 3], Tmax) -> list[tensor[int64, 3]] {
@@ -171,6 +195,10 @@ fn per_pos(tab: tensor[int64, 3], Tmax) -> list[tensor[int64, 3]] {
 
 # the positions dn_attn's scores fit (its threadgroup memory); beyond them attn_split
 let ATTN_MAX = 1024
+# the matrix-vector step's attention: dn_attn (one dispatch, a threadgroup per row and head) up to SPLIT_AT positions,
+# attn_split (four dispatches, threadgroups per chunk of 256 too) beyond: on step_14783 (d768, DH 96) ~550 positions
+# is the crossover (docs/integer_hybrid.md "Fewer dispatches")
+let SPLIT_AT = 512
 
 # a decoder with YaRN's RoPE for the target length yarn (0: the plain table, as new)
 fn new_rope(c: HM.Cfg, P: HM.Params, R, Tmax, gpu: logic, yarn) -> Dec { return new_opts(c, P, R, Tmax, gpu, [yarn, 0, 0]) }
@@ -197,8 +225,7 @@ fn new_opts(c: HM.Cfg, P: HM.Params, R, Tmax, gpu: logic, o: list[int]) -> Dec {
         kt = rope_yarn(c, Tmax, th, 1.0, -gpu)
         qt = rope_yarn(c, Tmax, th, yarn_mag(c, yarn), -gpu)
     } else {
-        let rt = HM.rope_tables(with_bt(c, 1, Tmax))
-        kt = Tabs { tab: rt.tab, rc: rt.rc, rs: rt.rs }
+        kt = rope_yarn(c, Tmax, plain_theta(c), 1.0, -gpu)
         qt = kt
     }
     let tabs = []
@@ -310,7 +337,7 @@ fn new_opts(c: HM.Cfg, P: HM.Params, R, Tmax, gpu: logic, o: list[int]) -> Dec {
         gpu_batch_end()
     }
     let d = Dec { c: c, P: P, X: X, R: R, Tmax: Tmax, gpu: gpu, KC: KC, VC: VC, KS: KS, VS: VS, rc: kt.rc, rs: kt.rs,
-                 rcq: qt.rc, rsq: qt.rs, tabs: tabs, tabsq: tabsq, wd: wd, split: [ATTN_MAX],
+                 rcq: qt.rc, rsq: qt.rs, tabs: tabs, tabsq: tabsq, wd: wd, split: [SPLIT_AT],
                  AB: [zeros("int64", [1]), zeros("int64", [1]), zeros("int64", [1]), zeros("int64", [1])],
                  NCM: HM.cdiv(Tmax, 256), pos: [0], mv: mv, KW: KW, VW: VW, kp: [kp], PW: PW, fz: [FUSE],
                  QW: zeros("int32", [R, HM.cdiv(c.D, 4)]), QA: zeros("int64", [R]),
@@ -319,7 +346,7 @@ fn new_opts(c: HM.Cfg, P: HM.Params, R, Tmax, gpu: logic, o: list[int]) -> Dec {
                  NK: zeros("int32", [R]), A2: zeros("int64", [R]), PART: zeros("int64", [R * SP_SPLIT * c.D]),
                  ql: ql, tab: kt.tab, tabq: qt.tab, pfc: pfc, PX: PX, PB: PB, qp: [2, rc, 96], ET: ET,
                  BX: [], BXC: [] }
-    if wd & (Tmax > ATTN_MAX | -mv) { split_bufs(d) }
+    if wd & (Tmax > SPLIT_AT | -mv) { split_bufs(d) }
     return d
 }
 
@@ -377,17 +404,18 @@ fn pv_bits(KVQ) -> int {
 # 1 when the batched prefill recomputes the scores (new_opts' rc)
 fn recomputes(d: Dec) -> int { return d.qp[1] }
 
-# attn_split's buffers: the scores SB (R H, Tmax), the chunks' maxima MB (R H, NCM), MS (R H, 2): m and S, the partial
+# attn_split's buffers: the scores SB (R H, Tmax), the chunks' maxima MB (R H, NCM + 1), MS (R H, NCM + 1): m and the
+# chunks' sums of iexp, the partial
 # sums PART (R H, NCM, DH)
 fn split_bufs(d: Dec) {
     let RH = d.R * d.c.H
     d.AB[0] = zeros("int64", [RH * d.Tmax])
-    d.AB[1] = zeros("int64", [RH * d.NCM])
-    d.AB[2] = zeros("int64", [2 * RH])
+    d.AB[1] = zeros("int64", [RH * (d.NCM + 1)])
+    d.AB[2] = zeros("int64", [RH * (d.NCM + 1)])
     d.AB[3] = zeros("int64", [RH * d.NCM * d.X.DH])
 }
 
-# (tests) the matrix-vector step's attention split from L > n positions (default ATTN_MAX; n <= ATTN_MAX)
+# (tests) the matrix-vector step's attention split from L > n positions (default SPLIT_AT; n <= ATTN_MAX)
 fn set_split(d: Dec, n) {
     if d.wd & len(d.AB[0]) == 1 { split_bufs(d) }
     d.split[0] = min(n, ATTN_MAX)
@@ -562,9 +590,11 @@ fn mvlin(d: Dec, i, out: tensor[int32, 2], res: tensor[int32, 2], sl: list[int])
 
 # (tests, timing) which of the matrix-vector step's norms / quantizations run fused into the next product (dn_nlin:
 # every threadgroup quantizes its rows itself): bits 1 the attention norm (qkv), 2 the attention output's quantization
-# (o), 4 the FFN norm (xy); 0 none: dn_norm / dn_quant, then dn_lin
+# (o), 4 the FFN norm (xy); 0 none (the default): dn_norm / dn_quant, then dn_lin. Fusing saves a dispatch (~2.3 us)
+# but every threadgroup then waits for its own quantization: on step_14783 the fused qkv / o / xy took 45 / 24 / 11 us
+# against 18.6 / 12 / 11.8 us for the two dispatches (docs/integer_hybrid.md "Fewer dispatches")
 fn set_fuse(d: Dec, bits) { d.fz[0] = bits }
-let FUSE = 6
+let FUSE = 0
 
 # matrix i (out x D) times the rows of x (R x D) quantized as dn_norm with the gains g (mode 0) or dn_quant (mode 1)
 # would: out (R x out) [+ res], sl = [s2, lim, beta, fb]; fused (dn_nlin, one dispatch) when bit fb of d.fz is set,
@@ -586,8 +616,9 @@ fn mvnorm(d: Dec, x: tensor[int32, 2], g: tensor[int64, 2]) {
     launch(K.dn_norm, d.R, x, g, d.QW, d.QA, d.c.D, d.c.D0, HM.cdiv(d.c.D, 4))
 }
 
-# the GPU step below MV_ROWS rows: six dispatches per layer (examples/hybrid_int_kernels.tern dn_norm, dn_lin (qkv),
-# dn_attn, dn_nlin (the quantization and o), dn_nlin (the norm and xy), dn_cube; set_fuse: which are fused, 5 to 8)
+# the GPU step below MV_ROWS rows: eight dispatches per layer (examples/hybrid_int_kernels.tern dn_norm, dn_lin (qkv),
+# dn_attn, dn_quant, dn_lin (o), dn_norm, dn_lin (xy), dn_cube; past SPLIT_AT positions attn_split's four instead of
+# dn_attn; set_fuse: norms / quantizations fused into the products, 5 to 8)
 fn mv_step(d: Dec, tok: tensor[int64, 1]) {
     let c = d.c
     let X = d.X
@@ -637,12 +668,12 @@ fn attn_split(d: Dec, l) {
     let L = d.pos[0] + 1
     let nch = HM.cdiv(L, 256)
     let RH = d.R * c.H
-    launch(K.dn_asc, [nch, RH], X.RAW, d.tabs[L - 1], d.tabsq[L - 1], d.KW[l], d.VW[l], d.KS[l], d.VS[l], d.AB[0],
-           d.AB[1], G.SAT, d.R, L, c.H, X.DH, c.KVQ, X.isq, d.Tmax, d.NCM, d.kp[0])
-    launch(K.dn_asm, RH, d.AB[0], d.AB[1], d.AB[2], L, d.Tmax, d.NCM)
+    launch(K.dn_asc, [nch + 1, RH], X.RAW, d.tabs[L - 1], d.tabsq[L - 1], d.KW[l], d.VW[l], d.KS[l], d.VS[l],
+           d.AB[0], d.AB[1], G.SAT, d.R, L, c.H, X.DH, c.KVQ, X.isq, d.Tmax, d.NCM + 1, d.kp[0])
+    launch(K.dn_asm, [nch, RH], d.AB[0], d.AB[1], d.AB[2], L, d.Tmax, d.NCM + 1)
     launch(K.dn_apv, [nch, RH], d.AB[0], d.AB[2], d.VW[l], d.VS[l], d.AB[3], d.R, L, c.H, X.DH, d.Tmax, d.NCM,
            d.kp[0])
-    launch(K.dn_aout, HM.cdiv(d.R * c.D, 256), d.AB[3], G.O32, G.SAT, d.R, L, c.H, X.DH, d.NCM)
+    launch(K.dn_aout, HM.cdiv(8 * d.R * c.D, 256), d.AB[3], G.O32, G.SAT, d.R, L, c.H, X.DH, d.NCM)
 }
 
 fn gpu_step(d: Dec, tok: tensor[int64, 1]) {
