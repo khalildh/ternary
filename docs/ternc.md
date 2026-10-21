@@ -155,6 +155,22 @@ ternc runs without `TERN_GC_STRESS` (it is a tern program; the programs it build
 is), and `--run` runs the program from Python as before. ternc has no binary cache: it links in-process (0.1 s for
 `print(1)`), which is what compiler.py's cache saved; that cache stays for `TERN_COMPILER=python`.
 
+Where ternc and compiler.py came apart after ternc became the default (each now has a regression test):
+
+- **gpu kernel literals.** tern/tc/gpuk.tern folded a kernel's literal expressions in tern's 40-trit ints, so an
+  int64 / uint64 constant past `INT_MAX` (`3074457345618258602 * 2 + 1`) wrapped in the Metal source while gpuk.py
+  folds exactly: ternc-built kernels computed other integers than the interpreter
+  (tests/test_gpu_kernels.py::test_kernels_interpreter_equals_metal). The checker's range test and the emitter now
+  use the exact value, a `rational` (`exact()`); tests/tc_corpus/gpuk_wide_literals.tern and
+  errors/gpuk_literal_past_int64.tern.
+- **The trainer.** A ternc build of examples/hybrid_int_train.tern was reported failing with
+  `examples/int_params.tern:34:27: reshape() needs a tensor, got TVar` (a polymorphic `fn col(v)`), so runs used
+  `TERN_COMPILER=python`. It builds on main (and at 47a6d57 and ccae83c, so the report came from another
+  branch's checker), byte-identical to compiler.py: tests/test_ternc.py::test_trainer_assembly compares the whole
+  trainer's `-S`, and tests/tc_corpus/tensor_poly_reshape.tern covers tensor builtins on type variables. Every
+  program importing int_params.tern (modelbench_hybrid, int_tensor_trainer, hybrid_int_model, hybrid_int_kernels,
+  edit_eval_hybrid, train_int_tensor) builds with ternc. The trainer no longer needs `TERN_COMPILER=python`.
+
 Compile times (`build()`, warm; the suite's numbers are in the merge notes of the change that made ternc the
 default):
 

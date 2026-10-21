@@ -1,0 +1,5 @@
+gpu kernel k(x: buf[int64]) group 32 {
+    x[0] = 3074457345618258602 * 4
+}
+let x = zeros("int64", [1])
+launch(k, 1, x)

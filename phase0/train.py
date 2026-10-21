@@ -50,9 +50,14 @@ LF_KEYS = ("gamma", "tau", "beta", "flip", "reset", "acc_frac")
 
 def latent_free_paths(model):
     """Parameter paths of the trits LatentFree steps: every latent_free module's `weight` (BitLinears, an lf
-    head's codes, an lf embedding). Empty unless the model is latent-free or has an lf head / embedding."""
-    return {path for path, m in ((f"{n}.weight", m) for n, m in model.trit_modules().items())
-            if m.ternary == "latent_free"}
+    head's codes, an lf embedding). Empty unless the model is latent-free or has an lf head / embedding.
+    A model other than phase0's Transformer (triadic/train_memory.py's LM, fine-tuned by finetune_chat.py) has
+    no trit_modules(): its latent_free modules are found by walking it."""
+    if hasattr(model, "trit_modules"):
+        mods = model.trit_modules()
+    else:
+        mods = {n: m for n, m in model.named_modules() if getattr(m, "ternary", None) and "weight" in m}
+    return {f"{n}.weight" for n, m in mods.items() if m.ternary == "latent_free"}
 
 
 def make_optimizer(spec, total, warmup, model):

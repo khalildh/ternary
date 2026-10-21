@@ -1139,7 +1139,11 @@ fn train(run) {
         write_file(run + "/log.txt", "")
     }
     set_gains(c, P, opt("set_gain", ""), seed)
-    setup_etrit(c, P, seed, lr, src)
+    # E's trit update state: a resume's / branch's, or with from_opt=1 the from= checkpoint's (part of its optimizer
+    # state: e.g. a grown checkpoint, docs/grow.md), else fresh
+    let edir = src
+    if src == "" & opt("from", "") != "" & opt("from_opt", "0") == "1" { edir = opt("from", "") }
+    setup_etrit(c, P, seed, lr, edir)
     setup_elazy(c)
     setup_teacher(c, seed)
     mixed_setup(X)
