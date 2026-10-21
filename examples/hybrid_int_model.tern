@@ -298,10 +298,12 @@ let GATHER: list[int] = []
 fn use_gathered() { if len(GATHER) == 0 { push(GATHER, 1) } }
 fn gathered(c: Cfg) -> logic { return c.NG > 0 & len(GATHER) > 0 }
 
-# The per-step work on E of a gathered GPU context (but trit E or freeze=1: as before) touches only the batch's rows
-# where the integers allow (docs/integer_hybrid.md "E's per-step cost"): E's gradient written on the target groups'
-# rows and the input tokens' rows only (egrow), the rule not reading the other rows' gradient (0) and keeping E's
-# members-order copies itself (no eperm per step). set_elazy(true): the lazy rule, a semantic change: a row of E the
+# The per-step work on E of a gathered GPU context (but freeze=1: as before) touches only the batch's rows where the
+# integers allow (docs/integer_hybrid.md "E's per-step cost"): E's gradient written on the target groups' rows and the
+# input tokens' rows only (egrow), the rule not reading the other rows' gradient (0) and keeping E's members-order
+# copies itself (no eperm per step). Trit E: the same gradient (egrow) on the steps whose trit step is in the batch
+# (etrit_row with RF: every row stepped, the untouched ones on g = 0; etq), the full table on the others (etrit_step
+# on the CPU reads all of E.G). set_elazy(true): the lazy rule, a semantic change: a row of E the
 # step does not touch is not stepped at all (no momentum step, no weight decay; its normalizer still folds), on every
 # path (cpu_update; tern/intref_hybrid.py Trainer(elazy=1))
 let ELZ = [0]
@@ -2219,7 +2221,11 @@ fn set_etrit(P: Params, st: U.TState, eta, gamma, escale, lrpeak) {
 }
 fn etrit() -> logic { return ETR[0] == 1 }
 # (the fast path of E's per-step work: set_elazy above)
-fn efast(X: Ctx) -> logic { return X.gpu & gathered(X.cfg) & len(X.H2B) > 0 & -etrit() & FRZ[0] == 0 }
+fn efast(X: Ctx) -> logic { return X.gpu & gathered(X.cfg) & len(X.H2B) > 0 & FRZ[0] == 0 & (-etrit() | etq(X)) }
+# trit E: this step's trit step queued in the GPU batch (etrit_queue's condition, before it counts the step)
+fn etq(X: Ctx) -> logic {
+    return etrit() & trains(X.cfg, 0) & ETR[8] != 1 & len(ETS) > 0 && ETS[0].s[U.S_T] >= 1
+}
 # trit E on the gathered GPU path: E's members-order copies (H2Buf EP, EPT, eP) made once by eperm, then kept by
 # etrit_row (mode 1) as by the rule on the efast path; a step of E on the CPU (etrit_step) makes them stale again
 fn etkeep(X: Ctx) -> logic { return X.gpu & gathered(X.cfg) & len(X.H2B) > 0 & etrit() & FRZ[0] == 0 }
@@ -2279,6 +2285,12 @@ fn etrit_queue(X: Ctx, P: Params, lr) {
     let HP = X.G.FL
     let eh = X.G.RB.GM
     let mode = 0
+    let RF = X.G.FL                                   # (etkeep: egrow wrote E's gradient on the batch's rows, RF)
+    let rf = 0
+    if etkeep(X) {
+        RF = X.H2B[0].RF
+        rf = 1
+    }
     if etkeep(X) && X.H2B[0].cur[0] == 1 {
         let B = X.H2B[0]
         WH = B.EP
@@ -2293,7 +2305,7 @@ fn etrit_queue(X: Ctx, P: Params, lr) {
     }
     launch(K.etrit_row, rows, flat32(m.G), X.G.RB.GM, flat8(m.W), reshape(m.P, [-1]), reshape(st.acc[0], [-1]), m.e,
            WH, WT, ESB[0], X.G.FL, n, s[U.S_K], s[U.S_S], prng_key(s[U.S_SEED], s[U.S_T]), 65536 - gamma,
-           s[U.S_F], efrac(ETR[4], lr), ldh, ldt, HP, eh, mode)
+           s[U.S_F], efrac(ETR[4], lr), ldh, ldt, HP, eh, mode, RF, rf)
     ETR[6] = 1
     ETR[7] = 1
 }

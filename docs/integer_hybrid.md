@@ -621,8 +621,8 @@ entries of E (V = 3^11, D = 512: 90.7 M). GPU time per step of the gathered two-
 | all of E's per-step work | ~42 | ~19 |
 | the whole step (every kernel) | 75.8 | 54.8 |
 
-What changed (the GPU path of a gathered context, i.e. `head=two` without `teacher=`, unless `etrit=1` or `freeze=1`;
-`HM.efast`). Every integer is the one the old path computed:
+What changed (the GPU path of a gathered context, i.e. `head=two` without `teacher=`, unless `freeze=1`; with
+`etrit=1` on the steps whose trit step runs in the batch, below; `HM.efast`). Every integer is the one the old path computed:
 
 - **E's gradient on the touched rows only** (`egrow`, one simdgroup per row of E): a row of a target group (a group
   of some kept row's target: `GP`) gets dw_convg's conversion of its gathered dW sums, an input token's row adds the
@@ -642,8 +642,7 @@ What changed (the GPU path of a gathered context, i.e. `head=two` without `teach
   32-entry per-thread array; E at d768 took that path). On E alone (V = 3^11, the kernel by itself, shared GPU):
   D 512: rule16s 15.2 ms, rule16m 14.7, rule16 22.5; D 768: rule16m 34.8, rule16 45.0.
 
-**Trit E on the gathered head** (`etrit=1` with `head=two`: the efast path above is off, as the trit update replaces
-the rule on E). `eperm` used to run in every step's forward (a V·D pass with transposed writes). Now (`HM.etkeep`)
+**Trit E on the gathered head** (`etrit=1` with `head=two`; the trit update replaces the rule on E). `eperm` used to run in every step's forward (a V·D pass with transposed writes). Now (`HM.etkeep`)
 `etrit_row` keeps E's members-order copies itself (mode 1: it writes EP, EPT at the row's member position and eP's row
 scale, as `rule_row` mode 1 does), so `eperm` runs only when they are stale (`gpu_sync`, a step of E on the CPU:
 `etrit_step`, e.g. a fresh update's first step). `etrit_row` also writes W, the master and the half copies only where
@@ -660,6 +659,31 @@ them (a `sample` of the trainer at the next pretraining's options, 2 layers): ~2
 waits (`h2_step` 1%), against the batch split before. Tests: `tests/test_hybrid_trit_e.py`, `test_head2_train.py`,
 `test_hybrid_mixed.py`, `test_hybrid_int.py` `test_int_helpers_simulated` (divr, levq against exact floors), and the
 trainer at those options: the same log and checkpoint byte for byte after 40 steps.
+
+**Trit E's gradient on the touched rows** (2026-10-21). Until then trit E took the full table every step: `dw_convg`
+over all V·D entries (zeros on the rows of absent groups), `egrad_rows` on the input rows, `rowsq` over all of E for
+the clipping factor, and `etrit_row` read all of E.G. What the trit update needs from the gradient: per row g
+(rshr(G gmul, 16)) elementwise, the row's sum of g² (its statistics: ESB) and Σ g·w (the row scale's step), and the
+clipping factor's SQ. A row with G = 0 is still stepped: its accumulators decay (⌊A·decay / 2^F⌋) and take a fresh
+rounding draw every step, and a trit can move on the decayed accumulator alone (|u| > 2^17), so laziness would change
+the integers (as for srm). Now (`HM.etq`: the step's trit step is in the batch, i.e. from the update's second step on,
+not `etrit_gpu=0`) `efast` holds for trit E too: `egrow` writes E's gradient, SQ and `RF` on the touched rows, `rowsq`
+skips E, and `etrit_row` (`rf = 1`) reads G only where RF = 1, taking g = 0 elsewhere: every row still stepped, with
+the integers of g = 0 (sums 0, Σ g·w 0: the row scale stays). A step whose trit step runs on the CPU (a fresh update's
+first step, `etrit_gpu=0`) keeps the full table, which `etrit_step` reads. The CPU path (tensor code) is unchanged.
+
+GPU time, 2 layers at the next pretraining's options (d768, F80, H8, codeq 45, 4 × 1024 tokens, `head=two etrit=1
+qlevels=4 mixed=2`, YaRN; `TERN_GPU_BATCH_PROF=3`, 9 steps × 3 rounds interleaved before / after, min over rounds,
+**alongside the 12-layer run**, so noisy): `dw_convg` 46 ms per step and E's `rowsq` 7.6 ms gone, `etrit_row` 35.6 →
+32.8 ms (no G read on the untouched rows; at 4096 tokens per step ~88 % of E's rows are touched), `egrow` +12 ms
+(AR and diffusion steps); the profiled total 447 → 360 ms per step (−19 %; unchanged kernels moved by ±20 % between
+rounds, the E kernels' sum by −45 ms). Wall time unprofiled (steps 10-40, 4 rounds interleaved): median ~480 → ~410
+ms per step. At 12 layers (~1.3 s per step in the run) the same ~45 ms is ~3-4 %. The same integers: logs and every
+checkpoint file byte for byte against the trainer before (vocab 3^11 at d32 and the 2-layer d512 / d768 configs, AR and
+diffusion steps), and a stopped + resumed run against both; `tests/test_hybrid_e_rows.py` `test_trit_*` (trit E on
+batches that leave most of E untouched, clipped and unclipped, interpreter tensor code / simulation, compiled CPU /
+Metal / `etrit_gpu=0`; the spec moves untouched rows' accumulators, so the RF masking is load-bearing: without it the
+simulation diverges from the spec).
 
 `tests/test_hybrid_e_rows.py`: batches whose targets come from 5 of 24 groups and whose inputs touch further rows
 (most of E untouched, some rows only as inputs), clipped and unclipped steps, bit for bit the spec in the interpreter

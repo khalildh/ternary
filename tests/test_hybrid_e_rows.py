@@ -117,3 +117,73 @@ def test_lazy_is_a_different_rule(tmp_path):
         moved = (tr.st["E"].P != before).any(axis=1) | (tr.st["E"].m != m0).any(axis=1) | (tr.st["E"].e != e0)
         assert moved[rows].any() and (~rows).any()
         assert moved[~rows].any() == (lz == 0)
+
+
+# ---------------------------------------------------------------- trit E (etrit=1) on the gathered head
+#
+# With trit E the GPU path takes egrow too on the steps whose trit step is in the batch (etrit_row, from the update's
+# second step on): etrit_row reads no gradient of a row with RF = 0 (g = 0) but still steps it. The same integers as
+# the full table (dw_convg + rowsq + etrit_row on all of E.G).
+
+def trit_reference(d, steps, total, warmup, clip=1):
+    from test_hybrid_trit_e import OPTS
+    cfg = IH.Cfg.load(d)
+    groups = np.load(d / "groups.npy")
+    par = IH.from_float(cfg, np.load(d / "params.npy"), groups=groups)
+    par["E"], par["E.e"] = IH.ternarize_rows(par["E"], par["E.e"])
+    tr = IH.Trainer(cfg, par, seed=0, steps=total, warmup=warmup, groups=groups, clip=clip, etrit=1, **OPTS)
+    toks, tgts = np.load(d / "tok.npy"), np.load(d / "tgt.npy")
+    lines = []
+    for s in range(steps):
+        tok, tgt = toks[s % len(toks)], tgts[s % len(tgts)]
+        if s == 0:
+            assert tr.touched(tok, tgt).sum() < cfg.V // 2
+        i = tr.step(tok, tgt)
+        lines.append(f"step {s + 1} loss {i['loss']} sat {i['sat']} {i['sat_fwd']} {i['sat_g']} gmul {i['gmul']} "
+                     f"clips {i['clips']}")
+    return lines, tr.state(), tr
+
+
+def trit_args(clip, extra=()):
+    from test_hybrid_trit_e import ARGS
+    return ["0", str(IH.LR), f"clip={clip}", *ARGS, *extra]
+
+
+def test_trit_untouched_rows_move(tmp_path):
+    """The trit update moves E's untouched rows (their accumulators decay and take their rounding draw): the fast
+    path must still step them, on g = 0."""
+    d = make_dir(tmp_path / "m", seed=5)
+    _, _, tr = trit_reference(d, 1, 10, 2)
+    toks, tgts = np.load(d / "tok.npy"), np.load(d / "tgt.npy")
+    rows = tr.touched(toks[1], tgts[1])
+    V = IH.Cfg.load(d).V
+    a0 = tr.state()["E.tacc"].reshape(V, -1).copy()
+    tr.step(toks[1], tgts[1])
+    a1 = tr.state()["E.tacc"].reshape(V, -1)
+    assert (~rows).any() and (a1 != a0)[~rows].any()
+
+
+@pytest.mark.parametrize("device", ["cpu", "gpu"])
+@pytest.mark.parametrize("clip", [1, 0])
+def test_trit_interpreter(tmp_path, device, clip):
+    """gpu: the kernels' simulation, egrow + etrit_row on RF from the update's second step on."""
+    d = make_dir(tmp_path / "m", seed=6)
+    lines, state, _ = trit_reference(d, 3, 10, 2, clip)
+    out = run([sys.executable, "-m", "tern", str(PROG), "steps", str(d), "3", "10", "2", *trit_args(clip)],
+              {"TERN_DEVICE": device})
+    assert lines_of(out) == lines
+    check_state(state, d / "tern")
+
+
+@needs_metal
+@pytest.mark.parametrize("device", ["cpu", "gpu", "gpu-cpustep"])
+@pytest.mark.parametrize("clip", [1, 0])
+def test_trit_compiled(tmp_path, exe, device, clip):
+    """gpu-cpustep (etrit_gpu=0): E's step on the CPU after each batch, on the full gradient table (no egrow)."""
+    d = make_dir(tmp_path / "m", seed=7)
+    lines, state, _ = trit_reference(d, 5, 10, 2, clip)
+    extra = ["etrit_gpu=0"] if device == "gpu-cpustep" else []
+    out = run(CAP + [str(exe), "steps", str(d), "5", "10", "2", *trit_args(clip, extra)],
+              {"TERN_DEVICE": device.split("-")[0]})
+    assert lines_of(out) == lines
+    check_state(state, d / "tern")
