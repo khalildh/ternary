@@ -1175,12 +1175,19 @@ class Trainer:
             x = cube(xy, axy, self.W8(f"{l}.C"), self.e(f"{l}.C"), xm, cfg, None if self.thr is None else self.thr[l])
             tape.append(L)
         fq, fa, _ = RT.inorm(x, self.g("gf"), cfg.D0)
-        logits = lin(fq, fa, self.W8("E"), self.e("E"), 16, I32MAX)
-        if getattr(self, "groups", None) is not None:          # the two-level head: group scores, then loss2
+        if getattr(self, "groups", None) is not None:
+            # the two-level head: group scores, the target groups' token scores only (intref_head2 gathered_logits),
+            # then the loss (loss2g: loss2's integers)
             from . import intref_head2 as H2
             gl = H2.group_logits(fq, fa, self.W8("grp"), self.e("grp"))
-            lv, dl, dgl = H2.loss2(logits, gl, tgt, self.groups)
-            return dict(layers=tape, x=x, fq=fq, fa=fa, logits=logits, gl=gl, loss=lv, dlogits=dl, dgl=dgl, img=img)
+            lg, idx = H2.gathered_logits(fq, fa, self.W8("E"), self.e("E"), tgt, self.groups)
+            lv, dlg, dgl = H2.loss2g(lg, gl, tgt, self.groups)
+            s0 = SAT["fwd"]             # (the full logits for callers that read them: not the step's, not counted)
+            logits = lin(fq, fa, self.W8("E"), self.e("E"), 16, I32MAX)
+            SAT["fwd"] = s0
+            return dict(layers=tape, x=x, fq=fq, fa=fa, logits=logits, lg=lg, idx=idx, gl=gl, loss=lv, dlg=dlg, dgl=dgl,
+                        img=img)
+        logits = lin(fq, fa, self.W8("E"), self.e("E"), 16, I32MAX)
         lv, dl = masked_loss(logits, tgt)
         return dict(layers=tape, x=x, fq=fq, fa=fa, logits=logits, loss=lv, dlogits=dl, img=img)
 
@@ -1193,9 +1200,15 @@ class Trainer:
         G = {}
         jh = 4 * cfg.NL
         tr = not self.freeze           # (frozen: no matrix gradients but the projector's)
-        dh = lin_dx(f["dlogits"], self.e("E"), self.W8("E"), se, ctr(jh, 0))
-        if tr:
-            G["E"] = lin_dw(f["dlogits"], f["fa"], f["fq"], 24, se, ctr(jh, 1))
+        if "dlg" in f:                  # the two-level head's gathered dlogits (intref_head2 head_dx / head_dw)
+            from . import intref_head2 as H2
+            dh = H2.head_dx(f["dlg"], f["idx"], self.e("E"), self.W8("E"), cfg.V, se, ctr(jh, 0))
+            if tr:
+                G["E"] = H2.head_dw(f["dlg"], f["idx"], f["fa"], f["fq"], cfg.V, se, ctr(jh, 1))
+        else:
+            dh = lin_dx(f["dlogits"], self.e("E"), self.W8("E"), se, ctr(jh, 0))
+            if tr:
+                G["E"] = lin_dw(f["dlogits"], f["fa"], f["fq"], 24, se, ctr(jh, 1))
         if "dgl" in f:                  # the two-level head: h's gradient through the group scorer too, its gradient
             dh = satc(dh + lin_dx(f["dgl"], self.e("grp"), self.W8("grp"), se, ctr(jh + 2, 0)))
             if tr:

@@ -111,3 +111,19 @@ def test_train_from_flat_resume_eval(tmp_path, exe):
     val = [ln.split() for ln in (a / "log.txt").read_text().splitlines() if ln.startswith("val 10 ")][0][3]
     out = run(cap + ["ev" + "al", str(a / "step_00010")] + common, env)
     assert float(out.split()[-1]) == float(val)
+
+
+CFG_TILES = [1200, 160, 1, 2, 6, 1, 2, 48, 127, 0, 160, 2]   # 2 groups of 600: several tiles in every gathered GEMM
+
+
+@needs_metal
+@pytest.mark.parametrize("device", ["cpu", "gpu"])
+def test_gathered_tiles_compiled(tmp_path, exe, device):
+    """The gathered head (only the target groups' logits; hybrid_int_kernels.tern immg and its quantizers) with groups of
+    600 tokens (5 column tiles), D 160 (2 dX column tiles, 5 dW row tiles) and ~45 rows per group (2 row tiles and
+    padding), masked targets: bit for bit the spec."""
+    d = make_dir(tmp_path / "m", cfg=CFG_TILES, seed=4, masked=True)
+    lines, state = reference(d, 2, 10, 2)
+    out = run(["perl", "-e", "alarm 300; exec @ARGV", str(exe), "steps", str(d), "2", "10", "2"], {"TERN_DEVICE": device})
+    assert lines_of(out) == lines
+    check_state(state, d / "tern")

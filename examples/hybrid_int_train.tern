@@ -34,6 +34,7 @@ if -has_env("TERN_DEVICE") { setenv("TERN_DEVICE", "auto", 0) }
 # with the GPU idle at each (~2.5% of the step; docs/gpu_training.md "Profiling the hybrid trainer")
 if -has_env("TERN_GPU_BATCH_MB") { setenv("TERN_GPU_BATCH_MB", "1048576", 0) }
 let GPU = env("TERN_DEVICE") == "gpu" | env("TERN_DEVICE") == "auto"
+HM.use_gathered()                                   # (a two-level head: training computes the target groups' logits only)
 
 let argv = args()
 fn arg(i, d) {
@@ -1725,8 +1726,8 @@ if mode == "splice" {
         let tk = tensor_of(tok)
         let tg = tensor_of(tgt)
         gpu_batch_begin()
-        HM.run(X, P, tk, false, true)
-        HM.loss(X, tg)
+        HM.run(X, P, tk, false, false)
+        HM.head_loss(X, P, tg)
         gpu_batch_end()
         tot = tot + tsum(X.LOSS[0..nb * T])
         if opt("losses", "") != "" {

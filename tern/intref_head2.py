@@ -141,6 +141,116 @@ def loss2(logits, gl, tgt, groups):
     return np.where(keep, lv, 0), np.where(keep[:, None], dl, 0), np.where(keep[:, None], dgl, 0)
 
 
+# ------------------------------------------------------------------ training: the gathered head
+#
+# The two-level loss reads only the target group's logits, and its dlogits are 0 off that group, so training computes
+# per row only the target group's S token scores (and the NG group scores): the same integers as loss2 on the full
+# logits, the head's products (forward, dX, dW of E) costing N S D instead of N V D. The error quantizers draw the
+# flat (row, token) element of the dense (N, V) stream, r = lowbias32((n V + v + key) mod 2^32), so every draw is the
+# dense path's (tests/test_head2.py proves gathered == dense: the logits, the loss, dX and dW). Only the computed
+# logits are clamped and counted (the dense path also counted the forward clamps of the logits off the target group,
+# which the loss never read). A masked row (target < 0) computes no logits (its row of lg is 0).
+
+def target_rows(tgt, groups):
+    """Each row's target group and its members: (keep (N,) bool, g (N,) the target's group (0 when masked), slot (N,)
+    the target's position in it, idx (N, S) the group's members (ascending ids))."""
+    groups = np.asarray(groups, I64)
+    NG, S, members = check_groups(groups, len(groups))
+    t = np.asarray(tgt, I64)
+    keep = t >= 0
+    y = np.where(keep, t, 0)
+    g = groups[y]
+    slot = np.zeros(len(groups), I64)
+    slot[members.reshape(-1)] = np.tile(np.arange(S), NG)
+    return keep, g, slot[y], members[g]
+
+
+def gathered_logits(fq, fa, E8, eE, tgt, groups):
+    """The flat logits of each unmasked row at its target group's members only: lg (N, S) Q16 (members order; a masked
+    row 0) and idx (N, S) the members (H.lin's integers element by element; the clamps counted on these alone)."""
+    keep, g, _, idx = target_rows(tgt, groups)
+    fq, fa, E8, eE = (np.asarray(a, I64) for a in (fq, fa, E8, eE))
+    lg = np.zeros(idx.shape, I64)
+    for gg in np.unique(g[keep]):
+        rows = np.nonzero(keep & (g == gg))[0]
+        mem = idx[rows[0]]
+        acc = H.mm(fq[rows], E8[mem].T)
+        mult = rshr_(fa[rows][:, None] * eE[mem][None, :], 24)
+        lg[rows] = H.clampc(rshr_(acc * mult, 16), H.I32MAX)
+    return lg, idx
+
+
+def rshr_(v, s):
+    return R.rshr(v, s)
+
+
+def loss2g(lg, gl, tgt, groups):
+    """loss2 on the gathered logits lg (N, S): (lv (N,) Q16, dlg (N, S) Q24, dgl (N, NG) Q24); a masked row: 0s."""
+    keep, g, slot, _ = target_rows(tgt, groups)
+    lg_g, dgl = _xent(gl, g, np.ones(np.shape(gl), bool))
+    lv_t, dlg = _xent(lg, slot, np.ones(np.shape(lg), bool))
+    lv = lg_g + lv_t
+    return np.where(keep, lv, 0), np.where(keep[:, None], dlg, 0), np.where(keep[:, None], dgl, 0)
+
+
+def head_dx(dlg, idx, eE, E8, V, seed, ctr):
+    """H.lin_dx(dl, eE, E8, seed, ctr) of the dense dl (N, V) that is dlg at idx and 0 elsewhere: per row w = dlg e
+    (the zeros don't move the row's max), its int8 SR with the dense stream's draws at n V + idx, acc = sum_j q_j E8[idx_j]."""
+    from . import intref_bwd as B
+    w = np.asarray(dlg, I64) * np.asarray(eE, I64)[idx]
+    m = np.abs(w).max(axis=-1)
+    k = np.maximum(R.bitlen(m) - 30, 0)
+    w2 = rshr_(w, k[:, None])
+    m2 = np.abs(w2).max(axis=-1)
+    mm = np.maximum(m2, 1)[:, None]
+    v = np.abs(w2) * 127
+    q0 = v // mm
+    rem = v - q0 * mm
+    r = B.rnd32(np.arange(len(w))[:, None] * V + idx, B.prng_key(seed, ctr))
+    q = np.sign(w2) * (q0 + (r * mm < (rem << 32)))
+    c = ((m2 << 8) + 63) // 127
+    E8 = np.asarray(E8, I64)
+    acc = np.einsum("nj,njd->nd", q, E8[idx]) if len(q) * idx.shape[1] * E8.shape[1] <= 1 << 24 else \
+        np.stack([q[n] @ E8[idx[n]] for n in range(len(q))])
+    return H.satc(rshr_(acc * c[:, None], (40 - k)[:, None]))
+
+
+def head_dw(dlg, idx, a, X8, V, seed, ctr):
+    """H.lin_dw(dl, a, X8, 24, seed, ctr) (E's head gradient, Q20 (V, D)) of the dense dl that is dlg at idx: a token's
+    channel scale is over the rows whose target group holds it (the other rows' u is 0), its draws the dense stream's
+    at n V + v, G[v] = sum over those rows of q X8; a token of no row's target group gets 0 (as the dense path)."""
+    from . import intref_bwd as B
+    u = np.asarray(dlg, I64) * np.asarray(a, I64)[:, None]
+    N, S = u.shape
+    X8 = np.asarray(X8, I64)
+    G = np.zeros((V, X8.shape[1]), I64)
+    k = np.zeros(V, I64)
+    M = np.ones(V, I64)
+    key = B.prng_key(seed, ctr)
+    gid = idx[:, 0]                                  # (a group's first member identifies it)
+    for g0 in np.unique(gid):
+        rows = np.nonzero(gid == g0)[0]
+        mem = idx[rows[0]]
+        ug = u[rows]
+        kg = np.maximum(R.bitlen(np.abs(ug).max(axis=0)) - H.W_BITS, 0)
+        ug = rshr_(ug, kg[None, :])
+        Mg = np.maximum(np.abs(ug).max(axis=0), 1)
+        v = np.abs(ug) * 127
+        q0 = v // Mg[None, :]
+        rem = v - q0 * Mg[None, :]
+        r = B.rnd32(rows[:, None] * V + mem[None, :], key)
+        q = np.sign(ug) * (q0 + (r * Mg[None, :] < (rem << 32)))
+        G[mem] = H.mm(q.T, X8[rows])
+        k[mem], M[mem] = kg, Mg
+    z = G * M[:, None]
+    sh = k + H.F_GW - 24 - 24
+    z = np.where(sh[:, None] >= 0, np.clip(z, -(1 << 50), 1 << 50) << np.maximum(sh, 0)[:, None],
+                 rshr_(z, np.maximum(-sh, 0)[:, None]))
+    out = B.rdivs(z, 127)
+    H.SAT_G["n"] += int(np.count_nonzero(np.abs(out) > H.I32MAX))
+    return np.clip(out, -H.I32MAX, H.I32MAX)
+
+
 # ------------------------------------------------------------------ inference
 
 def isoft(s, f=F_P):
