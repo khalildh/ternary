@@ -1,0 +1,27 @@
+# gpu_fail (docs/LANGUAGE.md §32): a gpu fn that can fail, one calling it, kernels reaching it (they take the status
+# words at buffer index 30) and one that does not
+gpu fn half_of(a: int64) -> int64 {
+    if a < 0 { gpu_fail(7) }
+    return bit_shr(a, 1)
+}
+gpu fn quarter(a: int64, w: local[int64]) -> int64 {
+    w[0] = half_of(a)
+    return half_of(w[0])
+}
+gpu fn check(c: logic, code: uint32) {
+    if c { gpu_fail(code + 1) }
+}
+gpu kernel halve(x: buf[int64], n: uint32, k: int64) group 64 {
+    let w = local("int64", 1)
+    let i = global_id()
+    check(k < 0, uint32(3))
+    if i < n { x[i] = quarter(x[i], w) + k }
+}
+gpu kernel plain(x: buf[int64], n: uint32) group 64 {
+    let i = global_id()
+    if i < n { x[i] = x[i] + 1 }
+}
+let x = tensor([4, 8, 12], "int64")
+launch(halve, 1, x, 3, 0)
+launch(plain, 1, x, 3)
+print(x)

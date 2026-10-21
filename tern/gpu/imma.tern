@@ -390,6 +390,10 @@ gpu fn bitlen64(a: uint64) -> uint32 {
 # sgn(x) (q0 + [r mm < rem 2^32]) with (q0, rem) = divmod(|x| 127, mm), as the CPU's quantizers. For
 # |x| <= mm the quotient is at most 127, so a float estimate corrected by whole steps is the exact floor
 gpu fn q8(x: int64, mm: int64, r: uint32) -> int64 {
+    if mm <= 0 {  # (the correction would never end: gpu_fail(41); docs/LANGUAGE.md §32)
+        gpu_fail(41)
+        return 0
+    }
     let v = abs(x) * 127
     let q0 = int64(float32(v) / float32(mm))
     let rem = v - q0 * mm

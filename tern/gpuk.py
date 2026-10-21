@@ -106,7 +106,11 @@ BUILTINS = {*IDS, "local_index", "lane_id", "simd_id", "group_size", *INTS, *FLO
             "bit_shr", "clz", "sqrt", "mulhi", "barrier", "simdgroup_barrier", *SIMD_RED, "simd_shuffle_xor", "simd_shuffle",
             "simd_broadcast_first", "simd_is_first", "simd_any", "simd_all", *ATOMIC_ALL, "shared", "local",
             "mats", "mat_zeros", "mat_load", "mat_load_t", "mat_mma", "mat_elem", "mat_store", "mat_row",
-            "mat_col"}
+            "mat_col", "gpu_fail"}
+# gpu_fail(code): a broken precondition. Compiled, it sets bit 31 of word 0 of the launch's status words (and the
+# largest code into word 3), bound at this buffer index of every kernel that can reach it; the host raises
+# "gpu kernel NAME: gpu_fail(CODE)" when it next waits for the GPU. The simulation raises the same at the launch's end.
+FAIL_INDEX = 30
 COLLECTIVE = {"barrier", *SIMD_RED, "simd_shuffle_xor", "simd_shuffle", "simd_broadcast_first", "simd_is_first",
               "simd_any", "simd_all", "mat_zeros", "mat_load", "mat_load_t", "mat_mma", "mat_store"}
 SIMD = COLLECTIVE - {"barrier"} | {"mat_elem", "mat_row", "mat_col", "lane_id", "simd_id", "simdgroup_barrier"}
@@ -156,6 +160,7 @@ class Fn:
     written: set = field(default_factory=set)  # buffer parameters written (device: not const)
     simd: bool = False  # uses simdgroup operations (itself or a callee): threadgroups of whole simdgroups
     barrier: bool = False
+    fails: bool = False  # can call gpu_fail (itself or a callee): takes the status words (FAIL_INDEX)
 
 
 @dataclass
@@ -241,11 +246,16 @@ class Checker:
             for c in fn.calls:
                 fn.simd |= self.fns[c].simd
                 fn.barrier |= self.fns[c].barrier
+                fn.fails |= self.fns[c].fails
             for c, pairs in fn.sites:  # a device buffer a callee writes is written here too
                 fn.written.update(a for p, a in pairs if p in self.fns[c].written)
             if fn.kernel and fn.simd and (fn.group[0] * fn.group[1] * fn.group[2]) % 32:
                 raise TernError(f"gpu kernel {name}: simdgroup operations need threadgroups of whole simdgroups "
                                 f"(a multiple of 32 threads), got {fn.group[0] * fn.group[1] * fn.group[2]}",
+                                fn.node.pos)
+            if fn.kernel and fn.fails and bindings(fn) > FAIL_INDEX:
+                raise TernError(f"gpu kernel {name}: a kernel that can call gpu_fail has at most {FAIL_INDEX} buffers and "
+                                f"runs of scalars (buffer index {FAIL_INDEX} holds its status words), got {bindings(fn)}",
                                 fn.node.pos)
         return Program(self.fns, self.ty, self.vars, self.arrays, self.order)
 
@@ -666,6 +676,12 @@ class Checker:
             self.nargs(name, args, 0, pos, "()")
             self.fn.barrier = True
             return "unit"
+        if name == "gpu_fail":
+            self.nargs(name, args, 1, pos, "(code)")
+            if self.expr(args[0], "uint32") != "uint32":
+                self.fail("gpu_fail(code): the code is a uint32", args[0].pos)
+            self.fn.fails = True
+            return "unit"
         if name == "mulhi":
             self.nargs(name, args, 2, pos, "(a, b)")
             return self.same(name, args, want, pos, ("int32", "uint32"))
@@ -752,6 +768,17 @@ class Checker:
                 self.fn.written.add(args[1].name)
             return "unit"
         self.fail(f"{name}() is not available in a gpu kernel", pos)  # pragma: no cover
+
+
+def bindings(fn):
+    """A kernel's buffer indices: one per buffer parameter, one per run of consecutive scalars."""
+    n, run = 0, False
+    for _, t in fn.params:
+        if isinstance(t, Buf):
+            n, run = n + 1, False
+        elif not run:
+            n, run = n + 1, True
+    return n
 
 
 def check(funcs):

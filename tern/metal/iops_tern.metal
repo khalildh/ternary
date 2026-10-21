@@ -121,8 +121,12 @@ inline long f_sgn(long a_v, thread const tern_ids &I) {
     return long(0L);
 }
 
-inline long f_isqrt64(long a_a, thread const tern_ids &I) {
+inline long f_isqrt64(long a_a, device atomic_uint *_ferr, thread const tern_ids &I) {
     if ((a_a <= long(0L))) {
+        if ((a_a < long(0L))) {
+            atomic_fetch_or_explicit(&_ferr[0], 2147483648u, memory_order_relaxed);
+            atomic_fetch_max_explicit(&_ferr[3], uint(31), memory_order_relaxed);
+        }
         return long(0L);
     }
     const float t2 = precise::sqrt(float(a_a));
@@ -376,6 +380,7 @@ kernel void norm_fwd(device const long *b_X [[buffer(0)]],
         device long *b_A [[buffer(3)]],
         device long *b_RMS [[buffer(4)]],
         constant norm_fwd_p0 &P0 [[buffer(5)]],
+        device atomic_uint *_ferr [[buffer(30)]],
         uint3 _gid [[thread_position_in_grid]],
         uint3 _lid [[thread_position_in_threadgroup]],
         uint3 _tgid [[threadgroup_position_in_grid]],
@@ -422,7 +427,7 @@ kernel void norm_fwd(device const long *b_X [[buffer(0)]],
     v77_ss = t80;
     const long t82 = f_eps2(v75_s, I);
     long v81_ms = w_add(w_quot(v77_ss, long(P0.n)), t82);
-    const long t84 = f_isqrt64(w_shl(v81_ms, ulong(long(14L))), I);
+    const long t84 = f_isqrt64(w_shl(v81_ms, ulong(long(14L))), _ferr, I);
     long v83_rms = w_shl(t84, ulong(v75_s));
     if ((v65_lane == uint(0))) {
         b_RMS[v63_row] = v83_rms;
@@ -459,6 +464,7 @@ kernel void norm_bwd(device const long *b_X [[buffer(0)]],
         device long *b_C [[buffer(4)]],
         constant norm_bwd_p0 &P0 [[buffer(5)]],
         device atomic_uint *b_st [[buffer(6)]],
+        device atomic_uint *_ferr [[buffer(30)]],
         uint3 _gid [[thread_position_in_grid]],
         uint3 _lid [[thread_position_in_threadgroup]],
         uint3 _tgid [[threadgroup_position_in_grid]],
@@ -497,7 +503,7 @@ kernel void norm_bwd(device const long *b_X [[buffer(0)]],
     v95_ss = t102;
     const long t104 = f_eps2(v98_s, I);
     long v103_ms = w_add(w_quot(v95_ss, long(P0.n)), t104);
-    const long t106 = f_isqrt64(w_shl(v103_ms, ulong(long(14L))), I);
+    const long t106 = f_isqrt64(w_shl(v103_ms, ulong(long(14L))), _ferr, I);
     long v105_r = t106;
     long v107_R = w_quot(w_shl(long(long(1L)), ulong(long(62L))), v105_r);
     const long t109 = f_bitlen(ulong(v107_R), I);
