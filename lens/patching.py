@@ -195,12 +195,23 @@ class HybridRef:
         self.e = {n: np.asarray(par[n + ".e"], I64) for n, _, _ in IH.mat_names(cfg)}
         self.g = {n: np.asarray(par[n], I64).reshape(-1) for n in IH.gain_names(cfg)}
         self.table, self.tableq = IH.ckpt_tables(cfg, cfg.T)
+        self.qlevels = getattr(cfg, "qlevels", 0)        # quantized queries (IH.q_quant after RoPE, Trainer.forward)
+
+    def q(self, qkv, c):
+        """The queries as Trainer.forward computes them: RoPE (q's table), then q_quant at the checkpoint's qlevels."""
+        IH = self.IH
+        return IH.q_quant(IH.rope(qkv[:, :c.D], c, self.tableq), c, self.qlevels)
+
+    def head(self, fq, fa):
+        """The head's logits (Q16; a two-level head: log p(v), lens/inspector.py hybrid_head)."""
+        from . import inspector as I
+        return I.hybrid_head(self.cfg, fq, fa, self.W.__getitem__, self.e.__getitem__)["logits"]
 
     def forward(self, toks, edits=None, start=0, x0=None, want=None, record=False, keep=()):
         IH, RT, c0 = self.IH, self.RT, self.cfg
         toks = np.asarray(toks)
         B, T = toks.shape
-        c = IH.Cfg(c0.V, c0.D, c0.NL, c0.H, c0.F, c0.KVQ, B, T, c0.CQ, D0=c0.D0)
+        c = IH.Cfg(c0.V, c0.D, c0.NL, c0.H, c0.F, c0.KVQ, B, T, c0.CQ, D0=c0.D0, NG=getattr(c0, "NG", 0))
         D, N = c.D, B * T
         W, e, gn = self.W, self.e, self.g
         rec = {}
@@ -224,7 +235,7 @@ class HybridRef:
         for l in range(start, c.NL):
             hq, ha, _ = RT.inorm(x, gn[f"{l}.ga"], c.D0)
             qkv = IH.lin(hq, ha, W[f"{l}.qkv"], e[f"{l}.qkv"], 20, IH.QKV_MAX)
-            q = IH.rope(qkv[:, :D], c, self.tableq)
+            q = self.q(qkv, c)
             k = IH.kv_quant(IH.rope(qkv[:, D:2 * D], c, self.table), c)
             v = IH.kv_quant(qkv[:, 2 * D:], c)
             O = hook(f"{l}.heads", IH.attend(q, k, v, c))
@@ -247,7 +258,7 @@ class HybridRef:
             x = x[:, want]
         x = x.reshape(-1, D)
         fq, fa, _ = RT.inorm(x, gn["gf"], c.D0)
-        return IH.lin(fq, fa, W["E"], e["E"], 16, IH.I32MAX).reshape(B, -1, c.V), rec
+        return self.head(fq, fa).reshape(B, -1, c.V), rec
 
 
 def reference(backend):

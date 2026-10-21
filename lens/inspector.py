@@ -89,9 +89,19 @@ def tensors(backend):
     return dict(np.load(p))
 
 
+_PARAMS = {}
+
+
 def _hybrid_params(path):
+    """intref_hybrid_decode.load_params of a checkpoint, kept (the latest one; the lens's modules share it: a d768 3^11
+    model's int64 parameters are ~2 GB). Callers must not modify the arrays."""
     from tern import intref_hybrid_decode as HD
-    return HD.load_params(str(path))
+    p = Path(path).resolve()
+    key = (str(p), p.stat().st_mtime_ns if p.exists() else 0)
+    if key not in _PARAMS:
+        _PARAMS.clear()
+        _PARAMS[key] = HD.load_params(str(path))
+    return _PARAMS[key]
 
 
 def unit_of(kind, name):
@@ -297,6 +307,9 @@ class Trace:
     def __init__(self, ids, x, mid, attn, ffn, lens, logits, ffn_name, kv=None):
         self.ids, self.x, self.mid, self.attn, self.ffn = list(ids), x, mid, attn, ffn
         self.lens, self.logits, self.ffn_name, self.kv = lens, logits, ffn_name, kv
+        # the linear head scores the attributions decompose (a two-level head: s_v, hybrid_head), the head's kind,
+        # the queries' levels (0: not quantized)
+        self.scores, self.head, self.qlevels = logits, "flat", 0
 
     @property
     def n_layers(self):
@@ -338,6 +351,7 @@ class Trace:
         return {"tokens": self.ids, "pieces": dict(zip(map(str, sorted(ids_shown)), pieces(sorted(ids_shown)))),
                 "n_layers": L, "heads": int(self.attn[0].shape[0]), "ffn_name": self.ffn_name,
                 "ffn_width": int(self.ffn[0].shape[-1]), "dim": int(self.x[0].shape[-1]), "kv": self.kv,
+                "head": self.head, "qlevels": self.qlevels,
                 "positions": positions, "layers": layers}
 
     def attention(self, layer):
@@ -399,24 +413,53 @@ def trace_int(M, ids):
                  "MLP hidden: SiLU(gate) * up")
 
 
+def hybrid_head(cfg, fq, fa, W8, e):
+    """The hybrid's head on final-norm rows (fq int8, fa Q24), all Q16 integers (N, V): {logits: what the lens reads as
+    logits (the flat head's logits; a two-level head's log p(v) = H2.logprobs, the exact two-level distribution: its
+    softmax is p), flat: E's logits l_v, gl: the group scores (N, NG) or None, scores: the linear scores the
+    attributions decompose (flat: l_v; two-level: s_v = gl_g(v) + l_v, H2.scores)}. W8, e: name -> int8 rows / Q32
+    row scales."""
+    from tern import intref_hybrid as IH
+    flat = IH.lin(fq, fa, W8("E"), e("E"), 16, IH.I32MAX)
+    if not getattr(cfg, "NG", 0):
+        return {"logits": flat, "flat": flat, "gl": None, "scores": flat}
+    from tern import intref_head2 as H2
+    gl = H2.group_logits(fq, fa, W8("grp"), e("grp"))
+    return {"logits": H2.logprobs(gl, flat, cfg.groups), "flat": flat, "gl": gl,
+            "scores": H2.scores(gl, flat, cfg.groups)}
+
+
+def head_kind(cfg):
+    """How the lens reads the hybrid's output: "flat" or "two-level" (log p(v) = log p(g) + log p(v | g))."""
+    return "two-level" if getattr(cfg, "NG", 0) else "flat"
+
+
 def trace_hybrid(cfg, par, ids):
     """The integer hybrid's training forward (tern/intref_hybrid.py Trainer.forward, whose logits are the decoder's
-    position by position) on one window, with its tape."""
+    position by position) on one window, with its tape. A two-level head (cfg.NG): the trace's logits and logit lens
+    are log p(v) of the exact two-level distribution (hybrid_head), its scores the linear s_v."""
     from tern import intref_hybrid as IH
     from tern import intref_train as RT
     T = len(ids)
-    c = IH.Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, 1, T, cfg.CQ, D0=cfg.D0)
-    tr = IH.Trainer(c, par, **IH.yarn_kw(cfg))
+    c = IH.Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, 1, T, cfg.CQ, D0=cfg.D0, NG=getattr(cfg, "NG", 0))
+    tr = IH.Trainer(c, par, **IH.ckpt_kw(cfg))
     tok = np.asarray(ids, np.int64)
     f = tr.forward(tok, np.zeros(T, np.int64))
     xs = [Ly["x"] for Ly in f["layers"]] + [f["x"]]
     attn = [IH.probs(Ly["q"], Ly["k"], c)[0] / 2.0 ** 15 for Ly in f["layers"]]
 
-    def lens(x):
+    W8 = {n: tr.W8(n) for n in ("E", "grp") if n in tr.st}       # (once: E's int8 copy is V x D)
+
+    def head(x):
         fq, fa, _ = RT.inorm(x, tr.g("gf"), c.D0)
-        return IH.lin(fq, fa, tr.W8("E"), tr.e("E"), 16, IH.I32MAX) / Q16
+        return hybrid_head(cfg, fq, fa, W8.__getitem__, tr.e)
 
     kv = "ternary" if cfg.KVQ == 1 else f"{2 * cfg.KVQ + 1}-level"
-    return Trace(ids, [x / Q16 for x in xs], [Ly["xm"] / Q16 for Ly in f["layers"]], attn,
-                 [Ly["c8"] / float(cfg.CQ) for Ly in f["layers"]], [lens(x) for x in xs[1:]], f["logits"] / Q16,
-                 "triadic codes x, y (F each)", kv)
+    lens = [head(x)["logits"] / Q16 for x in xs[1:-1]]
+    h = head(xs[-1])                   # (the forward's own final logits: h["flat"] == f["logits"])
+    lens.append(h["logits"] / Q16)
+    t = Trace(ids, [x / Q16 for x in xs], [Ly["xm"] / Q16 for Ly in f["layers"]], attn,
+              [Ly["c8"] / float(cfg.CQ) for Ly in f["layers"]], lens, h["logits"] / Q16,
+              "triadic codes x, y (F each)", kv)
+    t.scores, t.head, t.qlevels = h["scores"] / Q16, head_kind(cfg), getattr(cfg, "qlevels", 0)
+    return t

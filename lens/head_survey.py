@@ -95,7 +95,7 @@ class HybridModel:
         from tern import intref_train as RT
         IH, cfg, par, W8 = self.IH, self.cfg, self.par, self.W8
         T, D = len(ids), cfg.D
-        c = IH.Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, 1, T, cfg.CQ, D0=cfg.D0)
+        c = IH.Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, 1, T, cfg.CQ, D0=cfg.D0, NG=getattr(cfg, "NG", 0))
         if T not in self.tables:
             self.tables[T] = IH.ckpt_tables(cfg, T)
         table, tableq = self.tables[T]
@@ -105,7 +105,7 @@ class HybridModel:
         for l in range(cfg.NL):
             hq, ha, _ = RT.inorm(x, par[f"{l}.ga"], c.D0)
             qkv = IH.lin(hq, ha, W8[f"{l}.qkv"], par[f"{l}.qkv.e"], 20, IH.QKV_MAX)
-            q = IH.rope(qkv[:, :D], c, tableq)
+            q = IH.q_quant(IH.rope(qkv[:, :D], c, tableq), c, getattr(cfg, "qlevels", 0))
             k = IH.kv_quant(IH.rope(qkv[:, D:2 * D], c, table), c)
             last = l == cfg.NL - 1
             v = None if last else IH.kv_quant(qkv[:, 2 * D:], c)

@@ -849,13 +849,13 @@ def n_layers(backend):
 
 
 def unembed(backend):
-    """(V, D) float64: the real-valued tied embedding rows (the head's rows; logit ~ row . normed residual)."""
+    """(V, D) float64: the real-valued head rows (logit ~ row . normed residual): the tied embedding's; a two-level
+    head's rows of its linear scores s_v = gl_g(v) + l_v, E_v + G_g(v) (lens/attribution.py head_rows)."""
     if _kind(backend) == "int":
         M = _int_model(backend)
         return M.E8.astype(np.float64) * (M.Escale.astype(np.float64) / 2.0 ** R.F_E)[:, None]
-    from tern import intref_hybrid as IH
-    _, par = _hybrid(backend)
-    return IH.w8(par["E"]).astype(np.float64) * (par["E.e"].astype(np.float64) / 2.0 ** 32)[:, None]
+    from . import attribution as A
+    return A.head_rows(*_hybrid(backend))
 
 
 def trace(backend, ids):
@@ -945,7 +945,7 @@ def _hybrid_forward(cfg, par, ids, layer, hook):
     from tern import intref_hybrid as IH
     from tern import intref_train as RT
     T = len(ids)
-    c = IH.Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, 1, T, cfg.CQ, D0=cfg.D0)
+    c = IH.Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, 1, T, cfg.CQ, D0=cfg.D0, NG=getattr(cfg, "NG", 0))
     L, t0 = getattr(cfg, "yarn", (0, 0))
     table, tableq = _rope_tables(T, c.DH, t0, L)
 
@@ -957,7 +957,7 @@ def _hybrid_forward(cfg, par, ids, layer, hook):
     for l in range(c.NL):
         hq, ha, _ = RT.inorm(x, par[f"{l}.ga"].reshape(-1), c.D0)
         qkv = IH.lin(hq, ha, W8(f"{l}.qkv"), par[f"{l}.qkv.e"], 20, IH.QKV_MAX)
-        q = IH.rope(qkv[:, :D], c, tableq)
+        q = IH.q_quant(IH.rope(qkv[:, :D], c, tableq), c, getattr(cfg, "qlevels", 0))
         k = IH.kv_quant(IH.rope(qkv[:, D:2 * D], c, table), c)
         v = IH.kv_quant(qkv[:, 2 * D:], c)
         o8, ao = IH.quant(IH.attend(q, k, v, c))
@@ -974,7 +974,7 @@ def _hybrid_forward(cfg, par, ids, layer, hook):
             x = IH.clampc(xm + IH.clampc(y, IH.I32MAX), IH.I32MAX)
             x = IH.clampc(hook("resid", x), IH.I32MAX)
     fq, fa, _ = RT.inorm(x, par["gf"].reshape(-1), c.D0)
-    return IH.lin(fq, fa, W8("E"), par["E.e"], 16, IH.I32MAX)
+    return I.hybrid_head(cfg, fq, fa, W8, lambda n: par[n + ".e"])["logits"]     # (a two-level head: log p(v))
 
 
 def nll(logits, ids):
