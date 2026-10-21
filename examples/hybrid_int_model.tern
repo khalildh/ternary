@@ -248,6 +248,7 @@ let GRP32: list[tensor[int32, 1]] = []
 let GMEM32: list[tensor[int32, 1]] = []
 let GPOS: list[tensor[int64, 1]] = []            # each token's slot in its group (members order)
 let GPOS32: list[tensor[int32, 1]] = []
+let GMP32: list[tensor[int32, 1]] = []           # each token's place in the members order (member_pos), int32
 fn set_groups(c: Cfg, groups: tensor[int64, 1]) {
     if c.NG == 0 { panic("set_groups: the model has a flat head (cfg NG = 0)") }
     if len(groups) != c.V { panic(format("groups: {} entries for a vocabulary of {}", len(groups), c.V)) }
@@ -272,6 +273,8 @@ fn set_groups(c: Cfg, groups: tensor[int64, 1]) {
     let pos = scatter_add(zeros("int64", [c.V]), mem, reshape(zeros("int64", [c.NG, S]) + range_t(S), [-1]))
     push(GPOS, pos)
     push(GPOS32, cast(pos, "int32"))
+    while len(GMP32) > 0 { let k = pop(GMP32) }
+    push(GMP32, cast(groups * S + pos, "int32"))
 }
 
 # Training computes only the target groups' token scores (the gathered head: tern/intref_head2.py gathered_logits,
@@ -280,6 +283,16 @@ fn set_groups(c: Cfg, groups: tensor[int64, 1]) {
 let GATHER: list[int] = []
 fn use_gathered() { if len(GATHER) == 0 { push(GATHER, 1) } }
 fn gathered(c: Cfg) -> logic { return c.NG > 0 & len(GATHER) > 0 }
+
+# The per-step work on E of a gathered GPU context (but trit E or freeze=1: as before) touches only the batch's rows
+# where the integers allow (docs/integer_hybrid.md "E's per-step cost"): E's gradient written on the target groups'
+# rows and the input tokens' rows only (egrow), the rule not reading the other rows' gradient (0) and keeping E's
+# members-order copies itself (no eperm per step). set_elazy(true): the lazy rule, a semantic change: a row of E the
+# step does not touch is not stepped at all (no momentum step, no weight decay; its normalizer still folds), on every
+# path (cpu_update; tern/intref_hybrid.py Trainer(elazy=1))
+let ELZ = [0]
+fn set_elazy(on: logic) { if on { ELZ[0] = 1 } else { ELZ[0] = 0 } }
+fn elazy() -> logic { return ELZ[0] == 1 }
 fn groups() -> tensor[int64, 1] { return GRP[0] }
 # each token's place in the members order (g S + its slot): reshape(members(), [-1])[member_pos()[v]] == v
 fn member_pos() -> tensor[int64, 1] { return GRP[0] * shape(GMEM[0])[1] + GPOS[0] }
@@ -477,9 +490,12 @@ type H2Step = { keep: tensor[int64, 1], g: tensor[int64, 1], slot: tensor[int64,
 # The gathered head's GPU buffers: FHs (the final norm's rows as halves in the sorted order, NSM x p64(D)), QS / QS2
 # (dX's / dW's quantized dlogits, sorted rows of LS = p128(S)), EP (E's rows in members order as halves, (V + 8) x
 # LP = p128(D)), EPT (transposed: p64(D) x LT = p64(V) + 128), eP (E's row scales in members order), PG (E's dW sums
-# per permuted token, V x D int32), KMG (the dW quantizer's [k, M, M'] per permuted token); ld = [LS, LP, LT, NSM]
+# per permuted token, V x D int32), KMG (the dW quantizer's [k, M, M'] per permuted token); ld = [LS, LP, LT, NSM];
+# cur = [1 when EP, EPT, eP are E's current rows: made by eperm, then kept by the rule (efast)]; RF (V): 1 for the rows
+# of E the step touches (egrow)
 type H2Buf = { FHs: tensor[int16, 1], QS: tensor[int16, 1], QS2: tensor[int16, 1], EP: tensor[int16, 1],
-               EPT: tensor[int16, 1], eP: tensor[int64, 1], PG: tensor[int32, 1], KMG: tensor[int64, 1], ld: list[int] }
+               EPT: tensor[int16, 1], eP: tensor[int64, 1], PG: tensor[int32, 1], KMG: tensor[int64, 1], ld: list[int],
+               cur: list[int], RF: tensor[int32, 1] }
 
 # the GPU rule's buffers (rule_bufs)
 type RuleBufs = { SQ: tensor[int64, 1], R2: tensor[int64, 1], KS: tensor[int64, 1], RI: tensor[int32, 1],
@@ -1639,7 +1655,7 @@ fn h2_bufs(c: Cfg, N, gpu: logic) -> list[H2Buf] {
     return [H2Buf { FHs: zeros("int16", [NSM * p64(c.D)]), QS: zeros("int16", [NSM * LS]), QS2: zeros("int16", [NSM * LS]),
                     EP: zeros("int16", [(c.V + 8) * LP]), EPT: zeros("int16", [p64(c.D) * LT]),
                     eP: zeros("int64", [c.V + 128]), PG: zeros("int32", [c.V * c.D]), KMG: zeros("int64", [3 * c.V]),
-                    ld: [LS, LP, LT, NSM] }]
+                    ld: [LS, LP, LT, NSM], cur: [0], RF: zeros("int32", [c.V]) }]
 }
 
 # the gathered head on the GPU (examples/hybrid_int_kernels.tern "the gathered two-level head"): the final norm, the
@@ -1657,7 +1673,10 @@ fn gpu_head2(X: Ctx, P: Params, st: H2Step) {
     let T = st.T32
     launch(K.norm_fwd, cdiv(X.N * 32, 256), X.X[c.NL], P.gains[2 * c.NL].g, G.FH, X.FA, D, c.D0, X.N, ld)
     glin(X, G.FH, X.FA, hi(c), P.mats[hi(c)], X.GL, none, [16, HI32, 0])
-    launch(K.eperm, [cdiv(D, 256), c.V], flat8(E.W), E.e, GMEM32[0], B.EP, B.EPT, B.eP, D, B.ld[1], B.ld[2])
+    if B.cur[0] == 0 | -efast(X) {                    # (efast: the rule keeps them; else every step)
+        launch(K.eperm, [cdiv(D, 256), c.V], flat8(E.W), E.e, GMEM32[0], B.EP, B.EPT, B.eP, D, B.ld[1], B.ld[2])
+        if efast(X) { B.cur[0] = 1 }
+    }
     if st.nt[0] > 0 {
         launch(K.hgather, [cdiv(ld, 256), st.nt[0]], G.FH, B.FHs, T[0], ld)
         launch(K.immg, st.nt[1], B.FHs, B.EPT, flat32(X.LOG), X.FA, B.eP, G.Z64, G.SAT, T[1], T[0], 1, 1, 0, 0, 24, 16,
@@ -1689,7 +1708,9 @@ fn gpu_head2_bwd(X: Ctx, E: Mat, st: H2Step, DH: tensor[int32, 2], kx, kw, fr: l
         launch(K.immg, st.nt[3], B.FHs, B.QS2, B.PG, G.Z64, G.Z64, G.Z64, G.SAT, T[3], T[0], 0, 0, 1, 1, 0, 0, 0,
                p64(D), B.ld[0], D, 128)
     }
-    launch(K.dw_convg, cdiv(c.V * D, 256), B.PG, B.KMG, GPOS32[0], GRP32[0], T[7], flat32(E.G), c.V, D, S, G.SAT)
+    if -efast(X) {                                    # (efast: egrow, after the embedding's gradient)
+        launch(K.dw_convg, cdiv(c.V * D, 256), B.PG, B.KMG, GPOS32[0], GRP32[0], T[7], flat32(E.G), c.V, D, S, G.SAT)
+    }
 }
 
 # The image rows of the next forward (a model with images, DI > 0): F8 (N, DI) int8 feature rows and their units FA (N,
@@ -1894,19 +1915,34 @@ fn codes_bwd(X: Ctx, l, DXY: tensor[int32, 2], DP: tensor[int32, 2]) {
 
 # Backward buffers
 type Bwd = { DX: tensor[int32, 2], DX2: tensor[int32, 2], DH: tensor[int32, 2], DO: tensor[int32, 2],
-             DQKV: tensor[int32, 2], DXY: tensor[int32, 2], DP: tensor[int32, 2], DE: tensor[int64, 2] }
+             DQKV: tensor[int32, 2], DXY: tensor[int32, 2], DP: tensor[int32, 2], DE: tensor[int64, 2],
+             ESL: tensor[int32, 1] }
 
 fn bwd_bufs(X: Ctx) -> Bwd {
     let c = X.cfg
     let N = X.N
     return Bwd { DX: zeros("int32", [N, c.D]), DX2: zeros("int32", [N, c.D]), DH: zeros("int32", [N, c.D]),
                  DO: zeros("int32", [N, c.D]), DQKV: zeros("int32", [N, 3 * c.D]), DXY: zeros("int32", [N, c.F * c.F]),
-                 DP: zeros("int32", [N, 2 * c.F]), DE: zeros("int64", [c.V, c.D]) }
+                 DP: zeros("int32", [N, 2 * c.F]), DE: zeros("int64", [N, c.D]),
+                 ESL: zeros("int32", [c.V]) + 2147483647 }
 }
 
 # The rule's gradients (after forward): every Mat.G (Q20) and Gain.G (Q24); t = this step (PRNG counters)
 fn backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int64, 1], t, seed) {
+    if elazy() & -X.gpu { set_erows(X, tok) }
     if X.gpu { gpu_backward(X, P, Bw, tok, t, seed) } else { cpu_backward(X, P, Bw, tok, t, seed) }
+}
+
+# (elazy, the CPU path) the rows of E the step touches into ERW[0] (V, 1 or 0): the input tokens' and every token of a
+# kept row's target group (the GPU's RF: egrow)
+let ERW: list[tensor[int64, 1]] = []
+fn set_erows(X: Ctx, tok: tensor[int64, 1]) {
+    let c = X.cfg
+    let st = X.H2S[0]
+    let pg = zeros("int64", [c.NG])
+    if len(st.gs) > 0 { pg = scatter_add(pg, st.gst, st.gst * 0 + 1) }
+    let rows = cast(gt(take(pg, groups()) + scatter_add(zeros("int64", [c.V]), tok, tok * 0 + 1), 0), "int64")
+    if len(ERW) == 0 { push(ERW, rows) } else { ERW[0] = rows }
 }
 
 fn cpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int64, 1], t, seed) {
@@ -1956,8 +1992,7 @@ fn cpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int64, 1], t, seed) {
     }
     for g in P.gains { assign(g.G, cast(satc(g.G), "int64")) }
     if fr {
-        assign(Bw.DE, scatter_add(zeros("int64", [c.V, c.D]), tok, cast(Bw.DX, "int64")))
-        assign(E.G, satc(cast(E.G, "int64") + rshr(Bw.DE, 4)))
+        assign(E.G, satc(cast(E.G, "int64") + rshr(scatter_add(zeros("int64", [c.V, c.D]), tok, cast(Bw.DX, "int64")), 4)))
     }
     # the projector: dx0 through x0 = embed + lin(F8, FA, proj) (the PRNG site after the head's)
     if c.DI > 0 { lin_dw(Bw.DX, X.IMGA[0], X.IMG8[0], 24, P.mats[pi(c)], se, 256 * t + 2 * (jh + 1) + 1, 0) }
@@ -2020,7 +2055,25 @@ fn cpu_update(X: Ctx, P: Params, lr, clip) -> list[int] {
             continue
         }
         let m = P.mats[i]
-        let (st, p2, e2, cl) = IP.embed16m(m.st, m.P, m.e, m.G, [lr, lrwd, 1, gmul], m.M)
+        let (st, p2, e2, cl) = (m.st, m.P, m.e, 0)
+        if i == 0 & elazy() {                         # (the lazy rule: the untouched rows as they were)
+            let M0 = m.M + 0
+            let l = min(floordiv(lr * 16777216, m.e), 2147483647)
+            let (s1, v, h) = IP.update_m(m.st, m.P, m.G, col(l), lrwd, 1, gmul, m.M)
+            let keep = gt(col(ERW[0]), 0)
+            let (p16, e16, c16) = IP.finish16(where(keep, v, 0), h, m.e)
+            st = s1
+            p2 = where(keep, p16, m.P)
+            e2 = where(gt(ERW[0], 0), e16, m.e)
+            cl = c16
+            assign(m.M, where(keep, m.M, M0))
+        } else {
+            let (s1, q2, f2, c1) = IP.embed16m(m.st, m.P, m.e, m.G, [lr, lrwd, 1, gmul], m.M)
+            st = s1
+            p2 = q2
+            e2 = f2
+            cl = c1
+        }
         if tmax(e2) >= E_MAX { panic(format("matrix {}: a row scale reached 2^29 (|w| >= 16)", i)) }
         assign(m.P, p2)
         assign(m.e, e2)
@@ -2097,6 +2150,8 @@ fn set_etrit(P: Params, st: U.TState, eta, gamma, escale, lrpeak) {
     ETR[7] = 0
 }
 fn etrit() -> logic { return ETR[0] == 1 }
+# (the fast path of E's per-step work: set_elazy above)
+fn efast(X: Ctx) -> logic { return X.gpu & gathered(X.cfg) & len(X.H2B) > 0 & -etrit() & FRZ[0] == 0 }
 
 # v lr / lrpeak (the schedule's factor; floor)
 fn efrac(v, lr) {
@@ -2297,6 +2352,7 @@ fn gcube_rows(X: Ctx, N, l, MC: Mat) {
 fn gpu_sync(X: Ctx, P: Params) {
     if X.G.sync[0] == 1 { return () }
     rule_push(X, P)                                   # (first: its tensor writes would wait for queued kernels)
+    if len(X.H2B) > 0 { X.H2B[0].cur[0] = 0 }         # (E's members-order copies: eperm again)
     for i in 0..len(P.mats) {
         let W = P.mats[i].W
         let r = shape(W)[0]
@@ -2530,9 +2586,19 @@ fn gpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int64, 1], t, seed) {
         l = l - 1
     }
     if fr {
-        let vb = cdiv(c.V, 64)
-        launch(K.escatter, [cdiv(D, 64), 16], Bw.DX, tok, Bw.DE, N, D, vb, cdiv(c.V, vb))
-        launch(K.egrad, cdiv(c.V * D, 256), Bw.DE, flat32(E.G), c.V * D, G.SAT)
+        # the embedding's gradient on the batch's rows (eslot, escatter_rows; egrad_rows, or efast: egrow with E's head
+        # gradient), ESL reset
+        let vb = cdiv(N, 16)
+        launch(K.eslot, cdiv(N, 256), tok, Bw.ESL, N)
+        launch(K.escatter_rows, [cdiv(D, 64), 16], Bw.DX, tok, Bw.ESL, Bw.DE, N, D, vb, cdiv(N, vb))
+        if efast(X) {
+            let B = X.H2B[0]
+            launch(K.egrow, cdiv(c.V * 32, 256), B.PG, B.KMG, GPOS32[0], GRP32[0], X.H2S[0].T32[7], Bw.ESL, Bw.DE,
+                   flat32(E.G), G.RB.SQ, B.RF, c.V, D, fdiv(c.V, c.NG), G.RB.RO[0], G.SAT)
+        } else {
+            launch(K.egrad_rows, [cdiv(D, 256), N], Bw.DE, tok, Bw.ESL, flat32(E.G), D, G.SAT)
+        }
+        launch(K.ereset, cdiv(N, 256), tok, Bw.ESL, N)
     }
     if c.DI > 0 {                                     # the projector (the rows' halves IH from the forward)
         gdw(X, Bw.DX, X.IMGA[0], G.IH, [c.DI, 24], P.mats[pi(c)], prng_key(se, 256 * t + 2 * (jh + 1) + 1), 0)
@@ -2594,6 +2660,7 @@ fn gsq(X: Ctx, P: Params, gmul) {
     let RB = X.G.RB
     for i in 0..len(P.mats) {
         if -trains(X.cfg, i) { continue }             # (a frozen tensor's rows keep the sums 0)
+        if i == 0 & efast(X) { continue }             # (E's rows: egrow)
         let m = P.mats[i]
         launch(K.rowsq, cdiv(shape(m.G)[0] * 32, 256), flat32(m.G), RB.SQ, shape(m.G)[1], gmul, shape(m.G)[0], RB.RO[i])
     }
@@ -2674,12 +2741,36 @@ fn gpu_update_queue(X: Ctx, P: Params, lr, clip) {
         let n = shape(m.P)[1]
         let rows = shape(m.P)[0]
         let key = prng_key(m.st.seeds[0], m.st.t)
+        # E on the fast path: rows without gradient not read, E's members-order copies kept (mode 1), elazy (mode 2):
+        # those rows not stepped
+        let WH = G.WH[i]
+        let WT = G.WT[i]
+        let ldh = p64(n)
+        let ldt = p64(rows)
+        let RF = G.FL
+        let HP = G.FL
+        let eh = RB.GM
+        let mode = 0
+        if i == 0 & efast(X) {
+            let B = X.H2B[0]
+            WH = B.EP
+            WT = B.EPT
+            ldh = B.ld[1]
+            ldt = B.ld[2]
+            RF = B.RF
+            HP = GMP32[0]
+            eh = B.eP
+            mode = 1 + ELZ[0]
+        }
         if n <= 512 {
             launch(K.rule16s, rows, flat32(m.G), reshape(m.P, [-1]), flat8(m.W), reshape(m.M, [-1]), m.e, RB.R2, RB.KS,
-                   RB.GM, G.FL, n, key, RB.RO[i], m.st.c, lr, lrwd, G.WH[i], G.WT[i], p64(n), p64(rows))
+                   RB.GM, G.FL, n, key, RB.RO[i], m.st.c, lr, lrwd, WH, WT, ldh, ldt, RF, HP, eh, mode)
+        } else if n <= 1024 {
+            launch(K.rule16m, rows, flat32(m.G), reshape(m.P, [-1]), flat8(m.W), reshape(m.M, [-1]), m.e, RB.R2, RB.KS,
+                   RB.GM, G.FL, n, key, RB.RO[i], m.st.c, lr, lrwd, WH, WT, ldh, ldt, RF, HP, eh, mode)
         } else {
             launch(K.rule16, rows, flat32(m.G), reshape(m.P, [-1]), flat8(m.W), reshape(m.M, [-1]), m.e, RB.R2, RB.KS,
-                   RB.GM, G.FL, n, key, RB.RO[i], m.st.c, lr, lrwd, G.WH[i], G.WT[i], p64(n), p64(rows))
+                   RB.GM, G.FL, n, key, RB.RO[i], m.st.c, lr, lrwd, WH, WT, ldh, ldt, RF, HP, eh, mode)
         }
     }
     for i in 0..ng {

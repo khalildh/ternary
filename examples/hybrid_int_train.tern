@@ -295,6 +295,17 @@ fn use_groups(c: HM.Cfg, gf) -> HM.Cfg {
 fn setup_groups(c: HM.Cfg, dir) {
     if c.NG > 0 { let c2 = use_groups(c, groups_file(dir)) }
 }
+# elazy=1: the lazy rule on E (a semantic change, docs/integer_hybrid.md "E's per-step cost"): a row of E the step
+# does not touch (an input token's, or in a kept row's target group) is not stepped; give it on every resume
+fn setup_elazy(c: HM.Cfg) {
+    if opt("elazy", "0") == "1" {
+        if c.NG == 0 | TEACHER != "" | TCACHE != "" | ETRIT {
+            panic("elazy=1: a two-level head (head=two) without teacher= / teacher_cache= or etrit=1")
+        }
+        HM.set_elazy(true)
+        print("elazy: E's untouched rows are not stepped (the lazy rule)")
+    }
+}
 
 # ---------------------------------------------------------------- state files
 
@@ -761,6 +772,7 @@ if mode == "steps" {
     setup_etrit(c, P, seed, lr, "")
     let X = HM.with_gain_wd(HM.ctx(c, GPU), parse_int(opt("gain_wd", "0")))
     let Bw = HM.bwd_bufs(X)
+    setup_elazy(c)
     setup_teacher(c, seed)
     mixed_setup(X)
     let toks = load_tensor(dir + "/tok.npy", "int64", 2)
@@ -1128,6 +1140,7 @@ fn train(run) {
     }
     set_gains(c, P, opt("set_gain", ""), seed)
     setup_etrit(c, P, seed, lr, src)
+    setup_elazy(c)
     setup_teacher(c, seed)
     mixed_setup(X)
     if MIXED > 0 & (train_mask != "" | train_img != "") {
