@@ -92,7 +92,14 @@ It costs 2 x gap of traffic per copy boundary saved, hence a small `TERN_GPU_GAP
 |---|---|---|
 | `TERN_GPU_ARENA_MB` | 1536 | the cap on the mirrored prefix; `0` switches the arena off and restores the per-buffer path exactly, which makes an A/B one binary with one variable |
 | `TERN_GPU_GAP_KB` | 256 | merge dirty ranges no further apart than this; `0` merges only ranges that are already adjacent, and then no gap is ever uploaded |
+| `TERN_GPU_ARENA_START_MB` | 1 | the first batch's arena, before anything about the heap is known. Small, because a guess is device memory spent on nothing -- but not zero, or a program with a single batch (tests/gpu_batch_check.tern) would never reach the arena and the path would go untested |
 | `TERN_GPU_DUMP` | 0 | print the N largest resident entries of the first few flushes, with the kernel, parameter and tensor shape behind each, then how few copies the dirty ranges merge into at a range of gap thresholds |
+
+**Read the flush line's total, not its halves.** A `cuMemcpyDtoHAsync` out of *pageable* memory
+blocks in the call, so it is paid at issue and the synchronise afterwards measures nothing; out of
+page-locked memory it is genuinely asynchronous and the cost moves to the synchronise. The line
+reports `issue + sync = total` for that reason: either half alone compares two runs by where the
+driver chose to spend the time rather than by how much it spent.
 
 Residency is still strictly within a batch, for the reason above: `res` is cleared at every
 flush, and the arena changes only where the device memory comes from. The heap is a 64 GB

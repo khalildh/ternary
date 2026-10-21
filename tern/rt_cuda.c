@@ -284,6 +284,8 @@ static char *arena_host;      // the heap base (rt_gc_heap), NULL until the firs
 static size_t arena_len;      // how much of it is mirrored
 static size_t arena_want;     // the highest end a kernel has asked for: what to grow to
 static size_t arena_cap;      // TERN_GPU_ARENA_MB (default 1536), 0 to switch the arena off
+static size_t arena_start;    // TERN_GPU_ARENA_START_MB (default 1): the first batch's size, before
+                              // anything is known about the heap -- see arena_grow
 static int arena_dead;        // the device refused the allocation: stay on the pooled path
 
 // [p, p + n) inside the mirrored prefix? *off is its arena (= heap) offset.
@@ -314,16 +316,22 @@ static void arena_grow(void) {
         long mb = s && *s ? strtol(s, NULL, 10) : 1536;
         if (mb <= 0) { arena_dead = 1; return; }
         arena_cap = (size_t)mb << 20;
+        s = getenv("TERN_GPU_ARENA_START_MB");
+        long sm = s && *s ? strtol(s, NULL, 10) : 1;
+        arena_start = (size_t)(sm > 0 ? sm : 0) << 20;
         size_t hl;
         rt_gc_heap(&arena_host, &hl);
         if (!arena_host) { arena_cap = 0; return; }   // no heap yet: try again at the next batch
     }
-    // Sized from what the batches so far have asked for: the first one runs on the pooled path (nothing
-    // is known yet, and a guess would be device memory spent on nothing), and from the second the arena
-    // covers the heap up to the high-water, with a quarter again for the heap's growth.
-    if (arena_want <= arena_len) return;
-    size_t want = arena_want + (arena_want >> 2);
+    // Sized from what the batches so far have asked for, and from the second batch on that is the heap's
+    // high-water with a quarter again for its growth. The first batch has nothing to go on, so it gets
+    // arena_start: small, because a guess is device memory spent on nothing, but not zero, because a
+    // program with only one batch (tests/gpu_batch_check.tern) would otherwise never use the arena at
+    // all and the path would go untested.
+    size_t want = arena_want ? arena_want + (arena_want >> 2) : arena_start;
+    if (want <= arena_len) return;
     size_t gran = want >= (64 << 20) ? (size_t)64 << 20 : (size_t)1 << 20;   // coarse only once it is large
+    if (want < gran) want = gran;
     want = (want + gran - 1) & ~(gran - 1);
     if (want > arena_cap) want = arena_cap;
     if (want <= arena_len) return;
@@ -496,9 +504,15 @@ static CUresult res_flush(void) {
     for (int i = 0; i < nres; i++)
         if (!res[i].arena) pool_put(res[i].dev, res[i].n);
     if (gpu_log && n)
-        fprintf(stderr, "gpu: batch flush, %d buffers, %.1f MB resident, queue %.1f ms, %.1f MB back in %d copies in %.1f ms (%.1f GB/s), %.1f MB up (%.1f of it gaps)\n",
-                n, res_bytes / 1048576.0, (t1 - t0) / 1000.0, down / 1048576.0, ncopy, (t2 - t1) / 1000.0,
-                down / 1073.741824 / ((t2 - t1) > 0 ? (t2 - t1) : 1), (res_up + up) / 1048576.0, up / 1048576.0);
+        // Issue and sync are reported apart but the rate is over their sum, because which of the two a
+        // transfer lands in is not a property of the transfer: a cuMemcpyDtoHAsync out of *pageable*
+        // memory blocks in the call, so it is paid at issue, while out of page-locked memory it is
+        // truly asynchronous and is paid at the synchronise. Reading either alone compares runs by
+        // where the driver chose to spend the time rather than by how much time it spent.
+        fprintf(stderr, "gpu: batch flush, %d buffers, %.1f MB resident | down %.1f MB in %d copies (+%.1f MB gaps up) | issue %.1f + sync %.1f = %.1f ms, %.2f GB/s | step uploads %.1f MB\n",
+                n, res_bytes / 1048576.0, down / 1048576.0, ncopy, up / 1048576.0,
+                (t1 - t0) / 1000.0, (t2 - t1) / 1000.0, (t2 - t0) / 1000.0,
+                (down + up) / 1073.741824 / ((t2 - t0) > 0 ? (t2 - t0) : 1), res_up / 1048576.0);
     nres = 0;
     res_bytes = 0;
     res_up = 0;
