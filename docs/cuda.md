@@ -256,3 +256,55 @@ Notes from the implementation (tern/ptxsim/, tests/fake_cuda):
 3. **End to end.** A compiled program with `TERN_LIBCUDA` pointing at the built fake driver
    (tests/fake_cuda) prints the same output as the interpreter.
 4. **On a real GPU** (skipped without one), the same programs run with the real `libcuda.so.1`.
+
+## A page-locked GC heap (tern/rt_pinheap.c)
+
+The backend is transfer-bound, so the host side of a copy matters. Measured here with a standalone
+probe (an RTX 2080 SUPER on WSL2; one 256 MB buffer, best of five, `cuMemcpyHtoD_v2` /
+`cuMemcpyDtoH_v2` with a synchronise around each):
+
+| host memory | HtoD | DtoH |
+|---|---:|---:|
+| the GC heap, as it was | 6.98 GB/s | 7.47 GB/s |
+| `malloc` | 8.24 GB/s | 7.80 GB/s |
+| `cuMemAllocHost` / `cuMemHostAlloc` | 12.51 GB/s | 10.99 GB/s |
+
+Page-locked memory is worth about 1.7x because the driver DMAs straight out of it. Every tensor a
+kernel reads is in the GC heap, so what is needed is for the heap's pages to *be* page-locked.
+
+**Locking the existing heap does not work, and is not an omission.** The heap is one 64 GB
+reserved mapping that is mostly never committed. `cuMemHostRegister` over the whole of it fails
+with out of memory; over 2 MB chunks of it, the registration appears to succeed and the driver
+then rejects copies elsewhere in the same mapping with "invalid argument", because a partially
+registered VMA is left inconsistent (`tests/gpu_batch_check.tern` catches it). Staging through a
+`cuMemAllocHost` bounce buffer is not a way round either: a 12 GB/s DMA behind a 10 GB/s memcpy is
+~5.5 GB/s, worse than the 7 GB/s pageable path.
+
+**So the pages come from the driver already locked.** tern/rt_gc.c grew a second heap region: an
+arena it asks for through the optional hook `rt_gc_pin_hook`, which this file installs (a
+constructor, as tern/rt_nogpu.c installs `rt_matvec_hook`) and backs with `cuMemHostAlloc`. The
+collector then prefers the arena for *atomic* (pointer-free) allocations, which is what a tensor's
+payload is, and leaves pointer-bearing objects, which no kernel ever sees, in the reserved range.
+rt_gc.c itself never mentions CUDA; without this file, or on macOS, the hook is null and the
+collector is exactly what it was. The driver is dlopened here as everywhere else, so nothing links
+against libcuda.
+
+Policy, and why:
+
+- **One arena, bounded** (`TERN_GPU_PIN_MB`, default 512 MB, 0 turns it off). Page-locked memory is
+  committed by construction, so a 64 GB reservation of it is not possible; and it is slow to
+  allocate -- measured on this machine, roughly linear at ~1 GB/s: 73 ms for 64 MB, 243 ms for
+  256 MB, 790 ms for 1 GB, 2.35 s for 2 GB (4 GB is the largest that succeeded), plus ~100 ms per
+  GB to zero it. So it must happen once, not per growth step.
+- **Asked for late**: at the first atomic allocation after the heap passes 8 MB. A program that
+  allocates almost nothing, or only pointer structures, never pays for an arena; and by then a
+  program that picks its device at run time (examples/hybrid_int_train.tern sets `TERN_DEVICE`)
+  has picked, so the hook's `TERN_DEVICE` test sees the right answer. The cost is that the first
+  8 MB of the heap stays pageable.
+- **Overflow is not an error.** What does not fit in the arena is allocated in the reserved range
+  and copies at the speed it did before. The integer hybrid at d192 L4 V8192 (batch 8 x seq 256)
+  has a heap high-water of 395 MB, so 512 MB covers it; a larger model wants a larger
+  `TERN_GPU_PIN_MB`, at the price of that much memory locked for the run. On a small machine that
+  price, not the allocation time, is the real constraint.
+
+`TERN_GC_STATS=1` reports how much of the arena the run used.

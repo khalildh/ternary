@@ -16,6 +16,13 @@
 // interior pointers count (objects get one spare byte so a one-past-the-end pointer
 // still belongs to its own object).
 //
+// A second range may join it: a page-locked ("pinned") arena, when something installs
+// rt_gc_pin_hook -- tern/rt_pinheap.c does on Linux with a CUDA driver, so that the data a GPU
+// kernel reads is already in memory the device can DMA out of at full speed (see "page-locked
+// pages" below). The two ranges share one page index space, so mapping a word to a page is two
+// range checks instead of one, and the second is against a limit that stays 0 while there is no
+// arena (macOS, or Linux with no GPU): the collector is then exactly what it was.
+//
 // Roots: the native stack from the current sp to the stack top (callee-saved
 // registers are spilled first with setjmp), and the program's global slots, which the
 // compiler registers with rt_gc_init() at the top of _main.
@@ -29,7 +36,8 @@
 // prints a summary to stderr at exit (with the time spent marking and sweeping); TERN_GC_GROWTH=g
 // (an integer >= 2, default 4) sets the target to max(2 x live, live + (g - 1) x scanned):
 // 2 collects as often as before it existed, larger trades memory for fewer collections;
-// TERN_GC_HUGEPAGES=1 (Linux) asks for transparent huge pages for the heap (see init()).
+// TERN_GC_HUGEPAGES=1 (Linux) asks for transparent huge pages for the heap (see init());
+// TERN_GPU_PIN_MB=m caps the page-locked arena in MB (default 512, 0 turns it off).
 //
 // Threads (tasks, tern/rt_conc.c): stop-the-world at safepoints. Every mutator thread has a
 // record in `threads`; all heap state is guarded by gc_lock once a second thread exists
@@ -63,6 +71,12 @@ void rt_error(const char *msg);
 #define PAGE_SIZE ((size_t)1 << PAGE_SHIFT)
 #define HEAP_RESERVE ((size_t)64 << 30)  // address space only; pages are touched on use
 #define MAX_PAGES (HEAP_RESERVE >> PAGE_SHIFT)
+// Page indices MAX_PAGES and up name pages of the page-locked arena; this is the most it may ever
+// hold. Address space and side-table entries only (both MAP_NORESERVE), never committed memory.
+#define PIN_RESERVE ((size_t)16 << 30)
+#define PIN_MAX_PAGES (PIN_RESERVE >> PAGE_SHIFT)
+#define PIN_DEFAULT_MB 512              // TERN_GPU_PIN_MB
+#define PIN_MIN_HEAP ((size_t)8 << 20)  // a program smaller than this is not worth ~1 s of locking
 #define GC_MIN_HEAP ((size_t)8 << 20)
 // Collect when the heap in use reaches max(2 x live, live + (GC_GROWTH - 1) x scanned live): marking
 // costs time in proportion to the live bytes it scans, so those earn the headroom that spaces
@@ -93,9 +107,54 @@ static const uint32_t class_size[] = {16,   32,   48,   64,   80,   96,   112,  
 static uint32_t class_recip[NCLASSES], class_slots[NCLASSES];
 static inline uint32_t slot_of(size_t x, int c) { return (uint32_t)((x * class_recip[c]) >> 32); }
 
-static char *heap;        // reserved range
-static size_t frontier;   // pages ever handed out
+// ---- heap regions
+//
+// The heap is one address range, or two once a page-locked arena exists, cut into pages of a single
+// index space: index i < MAX_PAGES is page i of the reserved mapping (R_MAIN), index MAX_PAGES + i
+// is page i of the arena (R_PIN). A page run never crosses the two -- take_pages and sweep work
+// inside one region -- so every object is contiguous, as before; page_addr and page_of convert
+// between a page index and an address.
+enum { R_PIN, R_MAIN, NREGIONS };
+typedef struct {
+    char *base;       // NULL while the region does not exist (R_PIN, until the hook supplies one)
+    size_t first;     // its first page index
+    size_t npages;    // its capacity in pages
+    size_t frontier;  // pages ever handed out
+    size_t peak;      // the high-water of frontier: pages at or past it were never written (still zero)
+    uintptr_t limit;  // frontier << PAGE_SHIFT, the range check of page_of
+} region_t;
+static region_t rg[NREGIONS] = {{NULL, MAX_PAGES, 0, 0, 0, 0}, {NULL, 0, MAX_PAGES, 0, 0, 0}};
+static char *heap;      // rg[R_MAIN].base: the reserved range
+static char *pinheap;   // rg[R_PIN].base: the page-locked arena, NULL without one
+static char *pin_end;   // one past its last byte; published last (see in_heap_range)
+static size_t pin_cap;  // TERN_GPU_PIN_MB in bytes: the most the arena may be (see take_pages)
 static page_t *pages;
+
+static inline void set_limits(void) {
+    rg[R_PIN].limit = rg[R_PIN].frontier << PAGE_SHIFT;
+    rg[R_MAIN].limit = rg[R_MAIN].frontier << PAGE_SHIFT;
+}
+
+static inline char *page_addr(size_t pi) {
+    return pi < MAX_PAGES ? heap + (pi << PAGE_SHIFT) : pinheap + ((pi - MAX_PAGES) << PAGE_SHIFT);
+}
+
+// Is w inside a page the heap has handed out? Its page index, and the offset into that page.
+// (Without an arena pinheap is NULL and rg[R_PIN].limit is 0, so the second test is a branch that is
+// never taken: w - NULL is w, and nothing is below a limit of 0.)
+static inline __attribute__((always_inline)) int page_of(uintptr_t w, size_t *pi, size_t *in) {
+    uintptr_t off = w - (uintptr_t)heap;
+    if (off < rg[R_MAIN].limit) {
+        *pi = off >> PAGE_SHIFT, *in = off & (PAGE_SIZE - 1);
+        return 1;
+    }
+    off = w - (uintptr_t)pinheap;
+    if (off < rg[R_PIN].limit) {
+        *pi = MAX_PAGES + (off >> PAGE_SHIFT), *in = off & (PAGE_SIZE - 1);
+        return 1;
+    }
+    return 0;
+}
 static uint8_t size_to_class[SMALL_MAX / 16 + 1];
 static void *freelist[NCLASSES][2];  // [class][atomic]: slots ready to hand out (alloc bit clear)
 // [class][atomic]: pages with free slots (each with its own list in page_t.free), as left by the
@@ -104,7 +163,8 @@ static uint32_t partial_head[NCLASSES][2], partial_tail[NCLASSES][2];
 static size_t live_bytes, scanned_bytes, since_gc, target = GC_MIN_HEAP;  // scanned: live and not atomic
 static int stress, stats;
 static size_t growth = GC_GROWTH;  // TERN_GC_GROWTH
-static size_t n_collections, total_allocated, max_heap_pages;
+static size_t n_collections, total_allocated;
+static size_t heap_pages(void) { return rg[R_PIN].peak + rg[R_MAIN].peak; }
 static double mark_secs, sweep_secs;  // (measured with TERN_GC_STATS only)
 static int64_t *globals_lo, *globals_hi;
 
@@ -145,18 +205,23 @@ static size_t n_threads = 1;  // records in `threads` (under gc_lock)
 static pthread_mutex_t gc_lock = PTHREAD_MUTEX_INITIALIZER;
 _Atomic int rt_gc_stop;  // a collection wants every thread at a safepoint (compiled loops poll it)
 
-// free page runs: bucket i < 64 holds runs of exactly i+1 pages; bucket 64 holds longer ones
+// free page runs, per region (a run never spans two): bucket i < 64 holds runs of exactly i+1
+// pages; bucket 64 holds longer ones
 #define NBUCKETS 65
-static uint32_t *buckets[NBUCKETS];
-static size_t bucket_len[NBUCKETS], bucket_cap[NBUCKETS];
+static uint32_t *buckets[NREGIONS][NBUCKETS];
+static size_t bucket_len[NREGIONS][NBUCKETS], bucket_cap[NREGIONS][NBUCKETS];
+static inline int region_of(size_t pi) { return pi < MAX_PAGES ? R_MAIN : R_PIN; }
 
 static uintptr_t *mark_stack;  // pairs (start, words)
 static size_t mark_len, mark_cap;
 
 static void report(void) {
-    fprintf(stderr, "gc: %zu collections, %zu MB allocated, %zu KB live, heap high-water %zu MB, mark %.3f s, sweep %.3f s\n",
-            n_collections, total_allocated >> 20, live_bytes >> 10, (max_heap_pages * PAGE_SIZE) >> 20, mark_secs,
-            sweep_secs);
+    fprintf(stderr,
+            "gc: %zu collections, %zu MB allocated, %zu KB live, heap high-water %zu MB "
+            "(%zu MB used of a %zu MB page-locked arena), "
+            "mark %.3f s, sweep %.3f s\n",
+            n_collections, total_allocated >> 20, live_bytes >> 10, (heap_pages() * PAGE_SIZE) >> 20,
+            (rg[R_PIN].peak * PAGE_SIZE) >> 20, (rg[R_PIN].npages * PAGE_SIZE) >> 20, mark_secs, sweep_secs);
 }
 
 static double now(void) {
@@ -167,9 +232,10 @@ static double now(void) {
 
 static void init(void) {
     heap = mmap(NULL, HEAP_RESERVE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
-    pages = mmap(NULL, MAX_PAGES * sizeof(page_t), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE,
-                 -1, 0);
+    pages = mmap(NULL, (MAX_PAGES + PIN_MAX_PAGES) * sizeof(page_t), PROT_READ | PROT_WRITE,
+                 MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
     if (heap == MAP_FAILED || pages == MAP_FAILED) rt_error("gc: cannot reserve the heap");
+    rg[R_MAIN].base = heap;
 #ifdef MADV_HUGEPAGE
     // Linux, TERN_GC_HUGEPAGES=1: back the heap with transparent huge pages (where THP is "madvise"
     // or "always"): fewer first-touch faults and TLB misses (tc compiling itself: ~3 s less user
@@ -193,6 +259,11 @@ static void init(void) {
     if (stats) atexit(report);
     e = getenv("TERN_GC_GROWTH");
     if (e && atoi(e) >= 2) growth = (size_t)atoi(e);
+    e = getenv("TERN_GPU_PIN_MB");
+    long mb = e && *e ? atol(e) : PIN_DEFAULT_MB;
+    if (mb < 0) mb = 0;
+    if ((size_t)mb > (PIN_RESERVE >> 20)) mb = (long)(PIN_RESERVE >> 20);
+    pin_cap = (size_t)mb << 20;
 }
 
 void rt_gc_init(int64_t *globals_start, int64_t *globals_end) {
@@ -204,32 +275,99 @@ void rt_gc_init(int64_t *globals_start, int64_t *globals_end) {
 // ---- page runs
 
 static void bucket_push(uint32_t first, size_t n) {
-    int b = n > 64 ? 64 : (int)n - 1;
-    if (bucket_len[b] == bucket_cap[b]) {
-        bucket_cap[b] = bucket_cap[b] ? 2 * bucket_cap[b] : 64;
-        buckets[b] = realloc(buckets[b], bucket_cap[b] * sizeof(uint32_t));
+    int r = region_of(first), b = n > 64 ? 64 : (int)n - 1;
+    if (bucket_len[r][b] == bucket_cap[r][b]) {
+        bucket_cap[r][b] = bucket_cap[r][b] ? 2 * bucket_cap[r][b] : 64;
+        buckets[r][b] = realloc(buckets[r][b], bucket_cap[r][b] * sizeof(uint32_t));
     }
-    buckets[b][bucket_len[b]++] = first;
+    buckets[r][b][bucket_len[r][b]++] = first;
     pages[first].size = n;
 }
 
-static uint32_t take_pages(size_t n, int *fresh) {
-    for (int b = n > 64 ? 64 : (int)n - 1; b < NBUCKETS; b++)
-        for (size_t i = bucket_len[b]; i-- > 0;) {
-            uint32_t first = buckets[b][i];
-            size_t have = pages[first].size;
-            if (have < n) continue;
-            buckets[b][i] = buckets[b][--bucket_len[b]];
-            if (have > n) bucket_push(first + (uint32_t)n, have - n);
-            *fresh = 0;
+// ---- page-locked pages
+//
+// A transfer to or from a GPU runs about 1.7x faster out of page-locked ("pinned") host memory,
+// because the driver can DMA straight out of it instead of staging through a buffer of its own
+// (measured here over PCIe on an RTX 2080 SUPER: 7.0 GB/s pageable, 12.4 GB/s page-locked). Every
+// tensor a kernel reads or writes lives in this heap, so the way to have that is for the heap's
+// pages to be page-locked when they are allocated. Locking them afterwards is not a way in: the
+// reserved range above is 64 GB that is mostly never committed, and cuMemHostRegister refuses it
+// whole (out of memory), while registering parts of it leaves the driver rejecting copies
+// elsewhere in the same mapping.
+//
+// So a runtime that can supply page-locked memory installs rt_gc_pin_hook (tern/rt_pinheap.c, via
+// the CUDA driver API; nothing installs it on macOS or where there is no driver, and this file
+// knows nothing about CUDA either way). The collector asks it once for an arena of at most
+// TERN_GPU_PIN_MB, and then prefers that arena for the allocations a kernel might read -- the
+// atomic, pointer-free ones, which is what a tensor's payload is. Objects holding pointers, which
+// no kernel ever sees, stay in the reserved range.
+//
+// The arena is bounded, and asked for late, because page-locked memory is committed by
+// construction and slow to allocate: ~790 ms per GB here, plus ~100 ms to zero it. One arena,
+// allocated once, at the first atomic allocation once the heap has passed PIN_MIN_HEAP -- not at
+// init, so a program that allocates almost nothing, or only pointer structures, never pays for
+// it, and late enough that a program choosing its device at run time
+// (examples/hybrid_int_train.tern sets TERN_DEVICE) has chosen. A program that outgrows the arena
+// simply carries on in the reserved range, at the speed it had before.
+//
+// The default cap, 512 MB, is a compromise and not a measurement: the integer hybrid at d192 L4
+// V8192 (batch 8 x seq 256) has a heap high-water of 395 MB, so it fits, but a bigger model will
+// not, and whatever the arena does not cover stays pageable. Raise TERN_GPU_PIN_MB for those --
+// at the price of that much memory locked for the run, which on a small machine is the real
+// constraint, not the allocation time.
+char *(*rt_gc_pin_hook)(size_t *bytes);  // in: the cap; out: what it allocated. NULL: do without
+
+static int pin_state;   // 0: not asked yet; 1: there is an arena; -1: asked, and doing without
+
+// With the heap lock held, at most once: ask the hook for the arena and add it as region R_PIN.
+static void __attribute__((noinline)) maybe_pin(void) {
+    pin_state = -1;
+    if (!rt_gc_pin_hook || !pin_cap) return;
+    size_t got = pin_cap;
+    char *p = rt_gc_pin_hook(&got);
+    if (!p) return;  // no driver, no device, or the program is not using one
+    size_t skip = (size_t)(-(uintptr_t)p) & (PAGE_SIZE - 1);  // the block need only be page-aligned
+    if (got < skip + PAGE_SIZE) return;
+    size_t np = (got - skip) >> PAGE_SHIFT;
+    if (np > PIN_MAX_PAGES) np = PIN_MAX_PAGES;
+    memset(p + skip, 0, np << PAGE_SHIFT);  // so take_pages may hand fresh pages out as zeroed
+    pinheap = rg[R_PIN].base = p + skip;
+    rg[R_PIN].npages = np;
+    __atomic_store_n(&pin_end, pinheap + (np << PAGE_SHIFT), __ATOMIC_RELEASE);
+    pin_state = 1;
+}
+
+// n pages, contiguous and within one region: a free run of the preferred region, then its
+// frontier, then the other region's. `pin` asks for the page-locked arena first. *fresh: the pages
+// have never been written, so they are still zero.
+static uint32_t take_pages(size_t n, int pin, int *fresh) {
+    // Asked for by the first atomic allocation once the heap is worth it: a program that only ever
+    // builds pointer structures has nothing a kernel would read, so it should not pay for an arena.
+    if (pin && !pin_state && rg[R_MAIN].frontier >= (PIN_MIN_HEAP >> PAGE_SHIFT)) maybe_pin();
+    for (int k = 0; k < NREGIONS; k++) {
+        int r = pin ? k : NREGIONS - 1 - k;  // R_PIN is region 0: first when `pin`, else last
+        if (!rg[r].base) continue;
+        for (int b = n > 64 ? 64 : (int)n - 1; b < NBUCKETS; b++)
+            for (size_t i = bucket_len[r][b]; i-- > 0;) {
+                uint32_t first = buckets[r][b][i];
+                size_t have = pages[first].size;
+                if (have < n) continue;
+                buckets[r][b][i] = buckets[r][b][--bucket_len[r][b]];
+                if (have > n) bucket_push(first + (uint32_t)n, have - n);
+                *fresh = 0;
+                return first;
+            }
+        if (rg[r].frontier + n <= rg[r].npages) {
+            uint32_t first = (uint32_t)(rg[r].first + rg[r].frontier);
+            *fresh = rg[r].frontier >= rg[r].peak;  // never touched since the mapping: still zero
+            rg[r].frontier += n;
+            if (rg[r].frontier > rg[r].peak) rg[r].peak = rg[r].frontier;
+            set_limits();
             return first;
         }
-    if (frontier + n > MAX_PAGES) rt_error("out of memory");
-    uint32_t first = (uint32_t)frontier;
-    *fresh = frontier >= max_heap_pages;  // never touched since the mmap: still zero
-    frontier += n;
-    if (frontier > max_heap_pages) max_heap_pages = frontier;
-    return first;
+    }
+    rt_error("out of memory");
+    return 0;
 }
 
 // ---- marking
@@ -248,25 +386,24 @@ static inline void push_object(uintptr_t start, size_t words) {
 }
 
 static inline __attribute__((always_inline)) void mark_word(uintptr_t w) {
-    uintptr_t off = w - (uintptr_t)heap;
-    if (off >= (frontier << PAGE_SHIFT)) return;
-    size_t pi = off >> PAGE_SHIFT;
+    size_t pi, in;
+    if (!page_of(w, &pi, &in)) return;
     page_t *p = &pages[pi];
     if (p->kind == P_SMALL) {
         int c = p->cls;
-        uint32_t slot = slot_of(off & (PAGE_SIZE - 1), c);
+        uint32_t slot = slot_of(in, c);
         if (slot >= class_slots[c]) return;  // past the page's last slot
         uint64_t bit = 1ULL << (slot & 63), *alloc = p->bits, *mark = p->bits + 16;
         if (!(alloc[slot >> 6] & bit) || (mark[slot >> 6] & bit)) return;
         mark[slot >> 6] |= bit;
         uint32_t size = class_size[c];
         live_bytes += size;
-        if (!p->atomic) push_object((uintptr_t)heap + (pi << PAGE_SHIFT) + (size_t)slot * size, size / 8);
+        if (!p->atomic) push_object((uintptr_t)page_addr(pi) + (size_t)slot * size, size / 8);
         return;
     }
     if (p->kind == P_CONT) pi = p->head, p = &pages[pi];
     else if (p->kind != P_LARGE) return;
-    uintptr_t start = (uintptr_t)heap + (pi << PAGE_SHIFT);
+    uintptr_t start = (uintptr_t)page_addr(pi);
     if (w >= start + p->size || p->marked) return;
     p->marked = 1;
     live_bytes += p->size;
@@ -301,7 +438,9 @@ static void drain(void) {
 // ---- thread-local caches
 
 static inline void set_alloc_bit(char *obj, int c, int on) {
-    size_t pi = (size_t)(obj - heap) >> PAGE_SHIFT, slot = slot_of((size_t)(obj - heap) & (PAGE_SIZE - 1), c);
+    size_t pi, in;
+    page_of((uintptr_t)obj, &pi, &in);  // (obj is one of our slots: always inside a page)
+    size_t slot = slot_of(in, c);
     uint64_t bit = 1ULL << (slot & 63), *w = &pages[pi].bits[slot >> 6];
     *w = on ? *w | bit : *w & ~bit;
 }
@@ -332,60 +471,65 @@ static void flush_cache(thread_rec *t, int give_back) {
 static void sweep(void) {
     for (int c = 0; c < NCLASSES; c++)
         for (int a = 0; a < 2; a++) freelist[c][a] = NULL, partial_head[c][a] = 0;
-    for (int b = 0; b < NBUCKETS; b++) bucket_len[b] = 0;
-    size_t run_start = 0, run_len = 0;
-    for (size_t i = 0; i < frontier; i++) {
-        page_t *p = &pages[i];
-        int free_now = 0;
-        if (p->kind == P_SMALL) {
-            uint64_t *alloc = p->bits, *mark = p->bits + 16, any = 0;
-            for (int k = 0; k < 16; k++) any |= (alloc[k] = mark[k]), mark[k] = 0;
-            if (!any) {
-                p->kind = P_FREE;
-                free_now = 1;
-            } else {  // thread the page's dead slots into its own free list; queue it if it has any
-                uint32_t size = class_size[p->cls];
-                char *base = heap + (i << PAGE_SHIFT);
-                void *fl = NULL;
-                for (size_t s = PAGE_SIZE / size; s-- > 0;)
-                    if (!(alloc[s >> 6] & (1ULL << (s & 63)))) {
-                        *(void **)(base + s * size) = fl;
-                        fl = base + s * size;
+    for (int r = 0; r < NREGIONS; r++)
+        for (int b = 0; b < NBUCKETS; b++) bucket_len[r][b] = 0;
+    for (int r = 0; r < NREGIONS; r++) {  // one region at a time: a free run never spans two
+        if (!rg[r].base) continue;
+        size_t lo = rg[r].first, hi = lo + rg[r].frontier, run_start = lo, run_len = 0;
+        for (size_t i = lo; i < hi; i++) {
+            page_t *p = &pages[i];
+            int free_now = 0;
+            if (p->kind == P_SMALL) {
+                uint64_t *alloc = p->bits, *mark = p->bits + 16, any = 0;
+                for (int k = 0; k < 16; k++) any |= (alloc[k] = mark[k]), mark[k] = 0;
+                if (!any) {
+                    p->kind = P_FREE;
+                    free_now = 1;
+                } else {  // thread the page's dead slots into its own free list; queue it if it has any
+                    uint32_t size = class_size[p->cls];
+                    char *base = page_addr(i);
+                    void *fl = NULL;
+                    for (size_t s = PAGE_SIZE / size; s-- > 0;)
+                        if (!(alloc[s >> 6] & (1ULL << (s & 63)))) {
+                            *(void **)(base + s * size) = fl;
+                            fl = base + s * size;
+                        }
+                    p->free = fl;
+                    if (fl) {
+                        uint32_t *head = &partial_head[p->cls][p->atomic], *tail = &partial_tail[p->cls][p->atomic];
+                        p->next = 0;
+                        if (*head) pages[*tail - 1].next = (uint32_t)i + 1;
+                        else *head = (uint32_t)i + 1;
+                        *tail = (uint32_t)i + 1;
                     }
-                p->free = fl;
-                if (fl) {
-                    uint32_t *head = &partial_head[p->cls][p->atomic], *tail = &partial_tail[p->cls][p->atomic];
-                    p->next = 0;
-                    if (*head) pages[*tail - 1].next = (uint32_t)i + 1;
-                    else *head = (uint32_t)i + 1;
-                    *tail = (uint32_t)i + 1;
                 }
-            }
-        } else if (p->kind == P_LARGE) {
-            size_t n = (p->size + PAGE_SIZE - 1) >> PAGE_SHIFT;
-            if (p->marked) {
-                p->marked = 0;
-                if (run_len) bucket_push((uint32_t)run_start, run_len), run_len = 0;
+            } else if (p->kind == P_LARGE) {
+                size_t n = (p->size + PAGE_SIZE - 1) >> PAGE_SHIFT;
+                if (p->marked) {
+                    p->marked = 0;
+                    if (run_len) bucket_push((uint32_t)run_start, run_len), run_len = 0;
+                    i += n - 1;
+                    continue;
+                }
+                for (size_t k = 0; k < n; k++) pages[i + k].kind = P_FREE;
+                if (!run_len) run_start = i;
+                run_len += n;
                 i += n - 1;
                 continue;
+            } else if (p->kind == P_FREE) {
+                free_now = 1;
             }
-            for (size_t k = 0; k < n; k++) pages[i + k].kind = P_FREE;
-            if (!run_len) run_start = i;
-            run_len += n;
-            i += n - 1;
-            continue;
-        } else if (p->kind == P_FREE) {
-            free_now = 1;
+            if (free_now) {
+                if (!run_len) run_start = i;
+                run_len++;
+            } else if (run_len) {
+                bucket_push((uint32_t)run_start, run_len);
+                run_len = 0;
+            }
         }
-        if (free_now) {
-            if (!run_len) run_start = i;
-            run_len++;
-        } else if (run_len) {
-            bucket_push((uint32_t)run_start, run_len);
-            run_len = 0;
-        }
+        if (run_len) rg[r].frontier = run_start - lo;  // the trailing run goes back to the frontier
     }
-    if (run_len) frontier = run_start;  // the trailing run goes back to the frontier (pages stay mapped)
+    set_limits();  // (the pages stay mapped; the frontiers only say how far to scan)
 }
 
 // ---- string lengths
@@ -407,18 +551,17 @@ static inline size_t lens_slot(const char *s) { return ((uintptr_t)s >> 4 ^ (uin
 
 // After a sweep: is address w inside an allocated object?
 static int is_live(uintptr_t w) {
-    uintptr_t off = w - (uintptr_t)heap;
-    if (off >= (frontier << PAGE_SHIFT)) return 0;
-    size_t pi = off >> PAGE_SHIFT;
+    size_t pi, in;
+    if (!page_of(w, &pi, &in)) return 0;
     page_t *p = &pages[pi];
     if (p->kind == P_SMALL) {
         uint32_t size = class_size[p->cls];
-        size_t slot = (off & (PAGE_SIZE - 1)) / size;
+        size_t slot = in / size;
         return slot < PAGE_SIZE / size && (p->bits[slot >> 6] >> (slot & 63) & 1);
     }
     if (p->kind == P_CONT) pi = p->head, p = &pages[pi];
     else if (p->kind != P_LARGE) return 0;
-    return w < (uintptr_t)heap + (pi << PAGE_SHIFT) + p->size;
+    return w < (uintptr_t)page_addr(pi) + p->size;
 }
 
 static void prune_lens(thread_rec *t) {
@@ -426,8 +569,18 @@ static void prune_lens(thread_rec *t) {
         if (t->lens[k].s && !is_live((uintptr_t)t->lens[k].s)) t->lens[k].s = NULL;
 }
 
+// Anywhere in either range, handed out or not (the test of rt_gc_strlen, which only asks whether an
+// address could ever be a heap object's). This one runs without the heap lock, so it reads the end
+// of the arena with an acquire load against the release store that publishes it (pin_end below): a
+// thread must not see the bound of an arena whose base it cannot see yet.
+static inline int in_heap_range(const char *s) {
+    if ((uintptr_t)s - (uintptr_t)heap < HEAP_RESERVE) return 1;
+    const char *hi = __atomic_load_n(&pin_end, __ATOMIC_ACQUIRE);
+    return s >= pinheap && s < hi;
+}
+
 int64_t rt_gc_strlen(const char *s) {
-    if ((uintptr_t)s - (uintptr_t)heap >= HEAP_RESERVE || !heap) return (int64_t)strlen(s);
+    if (!heap || !in_heap_range(s)) return (int64_t)strlen(s);
     thread_rec *t = self_rec ? self_rec : me();
     size_t k = lens_slot(s);
     if (t->lens[k].s == s) return t->lens[k].n;
@@ -643,13 +796,13 @@ static char *page_slots(int c, int atomic, uint32_t *page) {
         return fl;
     }
     int fresh;
-    uint32_t pi = *page = take_pages(1, &fresh);
+    uint32_t pi = *page = take_pages(1, atomic, &fresh);
     page_t *p = &pages[pi];
     p->kind = P_SMALL, p->cls = (uint8_t)c, p->atomic = (uint8_t)atomic;
     if (!p->bits) p->bits = malloc(32 * sizeof(uint64_t));
     memset(p->bits, 0, 32 * sizeof(uint64_t));
     uint32_t size = class_size[c];
-    char *base = heap + ((size_t)pi << PAGE_SHIFT), *fl = NULL;
+    char *base = page_addr(pi), *fl = NULL;
     for (size_t s = PAGE_SIZE / size; s-- > 0;) *(void **)(base + s * size) = fl, fl = base + s * size;
     return fl;
 }
@@ -749,10 +902,10 @@ static void *alloc_locked(size_t n, int atomic, int zero) {
     }
     size_t np = (n + PAGE_SIZE - 1) >> PAGE_SHIFT;
     int fresh;
-    uint32_t pi = take_pages(np, &fresh);
+    uint32_t pi = take_pages(np, atomic, &fresh);
     pages[pi].kind = P_LARGE, pages[pi].atomic = (uint8_t)atomic, pages[pi].marked = 0, pages[pi].size = n;
     for (size_t k = 1; k < np; k++) pages[pi + k].kind = P_CONT, pages[pi + k].head = pi;
-    char *obj = heap + ((size_t)pi << PAGE_SHIFT);
+    char *obj = page_addr(pi);
     if (zero && !fresh) memset(obj, 0, n);
     since_gc += np * PAGE_SIZE;
     total_allocated += np * PAGE_SIZE;
@@ -761,6 +914,8 @@ static void *alloc_locked(size_t n, int atomic, int zero) {
 
 // The reserved heap range (NULL before the first allocation): tern/rt_metal.m maps it into the GPU's
 // address space in fixed windows, once each, instead of a buffer per call (pages are never unmapped).
+// The page-locked arena, if there is one, is not part of it: on macOS there is none, and a caller that
+// wants to know whether an address is in the heap at all should ask the collector, not this.
 void rt_gc_heap(char **base, size_t *len) {
     *base = heap;
     *len = HEAP_RESERVE;
