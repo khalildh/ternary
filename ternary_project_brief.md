@@ -20,7 +20,7 @@ I've been exploring ternary computation. Key conclusions so far:
    - 5 trits per byte (243 of 256 states, 99%) for storage.
    - The unused (1,1) state can mean "conflict/both" (Belnap four-valued logic) or a fault flag; optional feature.
 
-3. **Core language features wanted:** a trit type; balanced-integer literals like `0t+-0+` (=55); comparisons returning a trit (−, 0, +) with a first-class three-way `match`; built-in min/max/negate/rotate with Kleene semantics for unknown; symmetric overflow and truncation-rounding; balanced remainder for division.
+3. **Core language features wanted:** a trit type; balanced-integer literals like `0t+-0+` (=19); comparisons returning a trit (−, 0, +) with a first-class three-way `match`; built-in min/max/negate/rotate with Kleene semantics for unknown; symmetric overflow and truncation-rounding; balanced remainder for division.
 
 4. **Numeric types planned:** `int` (40-trit, native int64), `tfloat` (m × 3^e, software, exact thirds), `float` (hardware binary f64 for speed), `decimal` (m × 10^e, software), `rational`. Ternary floats are 10–50× slower than hardware floats because renormalizing means dividing by powers of 3 instead of bit-shifting.
 
