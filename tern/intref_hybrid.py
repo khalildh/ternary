@@ -921,7 +921,14 @@ def ternarize_rows(P, e):
     """A matrix (int16 master P, Q32 row scales e) as trits with per-row scales, integers only: on the int8 copy W8 =
     rshr(P, 8) of each row, keep t = sign(W8) where 10 cols |W8| > 7 sum |W8| (|w| > 0.7 mean |w|, the absmean rule),
     and the least-squares scale e' = (e A + cnt / 2) // cnt (A = sum of the kept |W8|, cnt their number; a row with
-    none keeps e). Returns (t << 8 (the int16 master: rshr(P, 8) = t), e')."""
+    none keeps e). Returns (t << 8 (the int16 master: rshr(P, 8) = t), e'). e' must be in 1 .. 2^29 - 1 (E_MAX: the
+    row scales' bound); ternarize_rows_unchecked returns it without the check."""
+    T, e2 = ternarize_rows_unchecked(P, e)
+    assert (e2 < E_MAX).all() and (e2 > 0).all(), "ternarize_rows: a row scale outside 1 .. 2^29"
+    return T, e2
+
+
+def ternarize_rows_unchecked(P, e):
     W = w8(np.asarray(P, I64))
     e = np.asarray(e, I64)
     S = np.abs(W).sum(axis=1, keepdims=True)
@@ -930,7 +937,6 @@ def ternarize_rows(P, e):
     cnt = keep.sum(axis=1)
     A = (np.abs(W) * keep).sum(axis=1)
     e2 = np.where(cnt > 0, (e * A + cnt // 2) // np.maximum(cnt, 1), e)
-    assert (e2 < E_MAX).all() and (e2 > 0).all(), "ternarize_rows: a row scale outside 1 .. 2^29"
     return t << 8, e2
 
 

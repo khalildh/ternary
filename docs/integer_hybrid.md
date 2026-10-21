@@ -332,7 +332,8 @@ the rest of the model trains with `srm`:
 - E's row scales are frozen by default; `elr=` (e.g. 1e-4) steps them by sign at that relative size per update
   (scheduled): `e −= sign(Σ_c G t)·rshr(e·es, 24)`, es = elr·2²⁴ at the peak (the trits before the step).
 - E's srm state (momentum, normalizer) is not used; the update's state is saved with every checkpoint
-  (`E.tacc.npy` the int8 accumulators, `E.tst.npy` = [t, flips, rms, K, S, c, frac], `E.tr2hi/lo.npy`) and resumed.
+  (`E.tacc.npy` the int8 accumulators, `E.tst.npy` = [t, flips, rms, K, S, c, frac], `E.tr2hi/lo.npy`) and resumed
+  (a resume, `branch=`, and `from=` with `from_opt=1`: e.g. a grown checkpoint, docs/grow.md; plain `from=`: fresh).
 - A non-ternary E (e.g. `from=` an ordinary checkpoint) is ternarized at the start: per row of the int8 copy keep
   sign(w) where |w| > 0.7·mean|w| (the absmean rule), least-squares row scale e' = e·Σ_kept|w| / count
   (`intref_hybrid.ternarize_rows`, `HM.ternarize_mat`).
