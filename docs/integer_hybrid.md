@@ -813,6 +813,25 @@ The loss falls as fast with two-trit queries as without, and the gap to int32 q 
 300 steps (307k tokens); the model trained with q^ still loses 0.007 when evaluated with them rather than with int32
 q, so the adaptation is only starting. A pretraining run with qlevels=4 from the start is the real test.
 
+**The training kernels don't exploit two-trit q, and making them would gain ~1%** (checked 2026-10-21, after PR #101).
+With qlevels > 0, `rope_tern_sg` writes q^ = s_q n_q into QKV's q part as int32 (n_q and s_q are not kept), and every
+kernel reads it as it read int32 q: the scores (`attn_s` mode 0: the forward and the backward's recomputation) split q^
+into two 11-bit half pieces against the exact half n_k on the matrix units, and dK^ = Σ_i dS'_ij q^_id (`attn_r` mode
+2) sums int64 dS' times int32 q^ on the ALUs (its int32 fast path only when 32 max |dS'| max |q^| < 2^31). dQ, P v^,
+the softmaxes and dV^ don't read q. Bounds, measured at the next pretraining's options with 2 layers (d768, H 8 of
+96, 3^11 two-level head, etrit=1 qlevels=4 mixed=2 dlen=1024 dblock=16, YaRN, batch 4 x 1024; `TERN_GPU_BATCH_PROF=3`,
+10 steps, beside the 12-layer run, so noisy): the attention is ~30% of the profiled GPU time (`attn_r` 14%, `attn_v`
+5%, `attn_s` 5%, `softmax` 3%, `dsoft` 1.6%), the parts that read q ~8% (`attn_s` mode 0 ~3%, dK^ ~5%). An upper
+bound for the gain, from a build that is *not* exact: `attn_s` mode 0 with one piece (what n_q as the exact half
+would cost) and dK^ forced onto the int32 slices (what any smaller-operand ALU form could do at best): `attn_s` mode
+0 2.0-2.9 → 1.9-2.5 ms per launch, dK^ 6.1 → 5.3 ms (recomputed chunks) and 7.8 → 7.3 ms (stored), ~1.5 ms per layer
+per step in all. Wall time, 4 interleaved A/B pairs of 30 steps: 412 ms per step both (no change above the noise).
+At 12 layers (~1.26 s per step for the run) that is ≤ 18 ms, ≤ 1.4%. A matrix-unit dK^ (n_q as the exact half,
+dS' s_q in 11-bit pieces, as `attn_v` does P s_j) would cost about what `attn_v` does at the same shape (4.5 ms
+against dK^'s 5.9 per chunk): ≤ ~2%. Not done; the attention's real costs are `attn_r`'s loads of the int64 dS' / P
+and the T x T score traffic (a fused flash-style backward, [gpu_training.md](gpu_training.md) "Remaining
+opportunities"), not the width of q.
+
 **In the decoder** (`hybrid_int_gen qlevels=L`, `qtrit=1` = `qlevels=4`; `Dec.new_opts(c, P, R, Tmax, gpu, [yarn, L,
 prefill])`; inference only, default 0: the model as trained, unchanged bit for bit): q after RoPE and its clamp is
 quantized per head vector exactly as K is with KVQ = L (`tern/intref_hybrid.py` `q_quant`: L = 1 the absmean rule
