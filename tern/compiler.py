@@ -2184,7 +2184,8 @@ def writes_x0_only(i):
 
 
 def asm_string(s):
-    return '"' + "".join(c if c.isprintable() and c not in '"\\' else f"\\{ord(c):03o}" for c in s) + '"'
+    # as ternc's (tc/gen.tern): only control bytes, DEL, " and \ escaped; other characters stay UTF-8
+    return '"' + "".join(f"\\{ord(c):03o}" if ord(c) < 32 or c in '\x7f"\\' else c for c in s) + '"'
 
 
 CALLEE_SAVED = [f"x{i}" for i in range(19, 28)]  # locals; x28 holds INT_MAX for range checks
