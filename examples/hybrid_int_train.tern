@@ -922,7 +922,8 @@ fn fill_window(path, mpath, st: list[int], B, T, tok: ints, tgt: ints) -> int {
 # lr= (Q32; default 2e-3 192 / dim), kvq= (K / V levels: 4 two trits, the default for new runs, also over init's
 # cfg; 1 ternary; a resumed run keeps its cfg.npy), codeq= (the codes' levels: 127 default; <= 45 runs the cube's
 # products in one pass on the GPU), qlevels= (quantized queries: 4 two trits, 1 ternary, 0 int32 q, the default;
-# trained straight through, kept in RUN/qlevels.npy: qlevels_of below), seed=, eval_tokens=, ckpt_every=, stop=, data=, vocab= dim= layers= heads= ffn_dk= batch= seq=
+# trained straight through, kept in RUN/qlevels.npy: qlevels_of below), window= global= local= window_heads= sinks=
+# (local / global attention, kept in RUN/window.npy: window_of below), seed=, eval_tokens=, ckpt_every=, stop=, data=, vocab= dim= layers= heads= ffn_dk= batch= seq=
 # from=STATE (fine-tune: start from a checkpoint's parameters, e.g. RUN/step_04883, with its cfg (the model's shape
 # options and kvq= / codeq= are ignored; batch= and seq= set the batch's shape) and a fresh optimizer: momentum 0, new
 # rule states; from_opt=1 keeps the checkpoint's momentum and rule states; the lr schedule (cos or wsd) restarts over

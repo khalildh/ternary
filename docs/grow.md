@@ -30,6 +30,12 @@ row of the copied matrices permuted: the same row maxima, so the same row scales
 `--ffn F2`. `--dmodel D2` (`--heads H2`: optional, D2 / head size). `--opt keep|reset` (the optimizer state, [below](#optimizer-state)). `--seed`. `--check K`: K random windows
 of `--check-len` tokens through the reference forward of both checkpoints, compared bit for bit.
 
+Local / global attention (the source run's `window.npy`, [integer_hybrid.md](integer_hybrid.md) "Local / global
+attention"): source layers keep their windows, a new layer copies its source layer's (`--new-window W`: W for every
+head of the new layers, 0 global), and new heads at a larger `--dmodel` take their layer's largest window. The grown
+layout is written to `NEWRUN/window.npy` and `--check` applies it. Every choice is exact, because the new parts'
+outputs are zero.
+
 The output is a step dir inside a new run dir: `NEWRUN/cfg.npy` gets the grown shape (the chat, the decoders, `eval`
 and the trainer read it there), `tokenizer.json` and `sched.npy` are copied from the source run, `state.npy` /
 `recent*.npy` from a `resume_NNNNN` source. Every file has the trainer's `save_state` layout and dtypes. One layer is

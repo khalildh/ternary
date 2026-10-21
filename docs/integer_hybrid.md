@@ -760,6 +760,98 @@ below. Two-trit q makes the prefill's scores ~2x cheaper on the matrix units, bu
 prefill's bottleneck (the softmax, P·v̂ and the score buffer's traffic are), so the prefill is ~1 % faster; a step
 with trit q runs the 5-dispatch `pf_*` attention instead of `dn_attn` / `attn_split`, so generation is 15-17 % slower.
 
+## Local / global attention
+
+Each (layer, head) has a window W. W = 0 makes the head global: it sees every key its mask allows, as before. With W > 0
+the head is local: query i attends to the keys j of its mask with |pos(i) − pos(j)| < W, plus the **sinks**, the keys at
+positions pos(j) < S (the first S tokens of the sequence; StreamingLLM's attention sinks). Under the causal mask the
+window condition is i − j < W, so the query sees the last W positions, its own included. pos is the RoPE position: t,
+or for block diffusion's doubled bd3 window t mod L, so a noisy row's window is its clean twin's. The window is only a
+mask on the keys. The exact integer softmax over the kept keys does not change, and with no local head every integer is
+what it was (all-zero windows give today's step bit for bit). Measurements and the recommended layouts are in
+[next_pretraining.md](next_pretraining.md) "Local / global attention".
+
+The layout is one int64 vector, `[S, W(0, 0), .., W(0, H − 1), W(1, 0), .., W(NL − 1, H − 1)]` (1 + NL·H entries).
+Its spec is `tern/intref_hybrid.py` `window_layout` / `window_split`. `with_window(cfg, W_l, S)` gives the cfg of one
+layer, and `mask_block` then returns an (H, i, j) mask. The spec also has `Trainer(window=)`,
+`intref_hybrid_decode.Decoder(window=)`, `train_logits(window=)` and `window_of(ckpt)`.
+
+**Training** (`hybrid_int_train train RUN ...`, and `steps` the same way):
+
+- `window=W`: every head is local with the last W keys, except the layers listed in `global=L,L,..`. Example: `window=1024
+  global=4,9,10,11`.
+- `local=L|L.H,..`: with `window=W`, only these layers or heads are local, and the rest stay global.
+- `window_heads=FILE`: a .npy int64 vector of NL·H windows (layer-major), or a whole window vector (S first).
+- `sinks=S`: default 1. `sinks=0` gives a plain sliding window.
+- `window=0`: every head global. This drops a kept layout.
+
+A run keeps the layout in `RUN/window.npy`. A resume, a `branch=` and a `from=` fine-tune (its default) read it back,
+and so do `eval`, `acts`, `hybrid_int_gen` (default: the checkpoint's or its run's `window.npy`; `window=FILE` or
+`window=0` overrides it), `modelbench_hybrid` (the model's name says so) and the chat harness's reference backend.
+
+Every path takes the windows: the forward, the backward, attn=stored and attn=recompute, YaRN, qlevels, the AR and
+the diffusion steps of `mixed=` (the window on top of the bd3 mask), and the teacher's forward.
+
+- The CPU's tensor code: `HM.amask_l`, layer l's (H, T, T) mask.
+- The kernels: `allow(i, j, mk, blk, L, w, s)` takes the head's window (w = WB[wo + h]: `HM.win_buf`, `win_off`) and S.
+
+A causal local head **skips the keys outside its window** instead of computing and masking them:
+
+- `attn_s` returns early on a 32 × 32 tile whose keys all lie below the window of its first row and past the sinks.
+- `softmax` / `dsoft` visit only a row's sinks and its window (`kbeg`).
+- `attn_v` and `attn_r` modes 0 / 1 jump over the 32-key slices between the sinks and the lowest row's window (`kskip`).
+- `attn_r` modes 2 / 3 (dK̂, dV̂: sums over the queries) stop at the last query whose window holds the tile's keys.
+
+Every sum stays exact, because skipped terms are zeros and the 1024-term folds are order-free. The other masks
+(`full`, block-causal, bd3) apply the window through `allow` without skipping. The grids stay the size of full
+attention, and a skipped threadgroup exits at once.
+
+**Decoding**: the cache keeps every position (simplest, exact), and a local head's step reads only its window and its
+sinks:
+
+- the CPU's `cpu_step` / `cpu_block` (`HM.win_keep`);
+- `dec_attn` and `dn_attn`, which visit the sinks and positions ≥ p + 1 − W (`dkb`);
+- `attn_split`: `dn_asc` scores only the kept positions, `dn_asm` sums only those, and `dn_apv` gives a chunk of 256
+  positions outside the window 0 without reading its values;
+- the batched prefill: `pf_ok` / `wkeep` on top of `pf_last`, and `wtile` skips the score and value tiles below the
+  block's windows in `pf_scm`, `pf_rcs`, `pf_rcv`, `pf_sc` / `pf_sct` and `pf_pv`;
+- block diffusion, where a block's rows see |p − j| < W, the block's later keys too.
+
+The packed cache stays. The cache's memory is unchanged. A ring buffer of W + S positions per local head would cut it
+(at 128k with 60 of 96 heads local at W 1024 the cache shrinks to ~0.4×) but is left for later.
+
+**Grow** (`python -m grow ... [--new-window copy|W]`, `grow/core.py` `grown_window`):
+
+- a source layer keeps its heads' windows;
+- a new layer copies its source layer's windows (its input side is a copy of that layer), or `--new-window W` sets W for
+  every head of the new layers (0: global);
+- a widened layer's new heads take the layer's largest window (their output is 0, so any window is exact);
+- S is kept, and the grown layout goes to `NEWRUN/window.npy`.
+
+The grown model computes the source's logits through the windows (`grow.core.StepModel` reads `window.npy`).
+
+**Tests** (`tests/test_hybrid_window.py`):
+
+- the spec against `scripts/research/localglobal.py`'s windowed attention (with S = 0 they are the same integers) and
+  against its own reference decoder (step by step and the prefill);
+- recompute == stored with windows, with mixed= and qlevels;
+- the trainer against the spec bit for bit: in the interpreter (the CPU tensor code, the kernels' simulation: stored,
+  recomputed past several 32-key slices at T 160, YaRN with ternary queries) and compiled (CPU, Metal; T 300 with
+  skipped slices, T 1100 at DH 96 stored and recomputed with two-trit queries; mixed= on the CPU and the GPU);
+- `train` → stop → resume == not stopped (the checkpoints byte for byte), `eval` == the logged val loss and the spec's,
+  `from=` keeps the layout and `window=0` drops it, `local=` / `window_heads=`;
+- the compiled decoder == the reference decoder: the CPU, the matrix-vector step (`dn_attn`), `attn_split`, the GPU step
+  (`dec_attn`, 33 rows), quantized queries, past 1024 positions;
+- the batched prefill (recomputed, stored, the matrix-unit and ALU score kernels, 3 rows);
+- block diffusion's tokens, CPU and GPU;
+- grow with new layers and new heads (logits equal; the layout as documented).
+
+**Speed: not yet measured.** The GPU ran the main pretraining run while this was written, so the training and decoding
+timings still need a quiet machine. To measure training, run a `from=` fine-tune at `seq=4096` / `8192`
+`attn=recompute rope=yarn` with and without `window=1024 global=4,9,10,11` (or the per-head layout as `local=` heads)
+and compare the log's tokens/s. To measure decoding, use `hybrid_int_step_bench` / `hybrid_int_gen` at 8k and longer
+with a window.npy. The cost model of next_pretraining.md predicts ~2× at 8k for 8 local + 4 global layers.
+
 ## Implementations
 
 **Tensor code (CPU)**: the spec's operations as tern tensor ops (`int8 @ int8` exact products, fused elementwise
