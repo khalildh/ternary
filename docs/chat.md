@@ -114,6 +114,15 @@ rounding is per entry) o_proj's accumulator is a sum over the heads' column bloc
 head's share is exact up to o_proj's output rounding (half a Q16 step per entry, `heads_error`). Supported: the
 integer transformer (attention per head, the MLP) and the integer hybrid (attention per head through its o
 projection, the triadic FFN as one block).
+
+A hybrid with a two-level head (`cfg.NG` groups, `tern/intref_head2.py`; e.g. 3^11 tokens in 243 groups) and
+quantized queries (`qlevels.npy`) or YaRN tables (`rope.npy`): every lens tool runs `Trainer.forward`'s ops (q
+quantized after RoPE with q's table), and what the lens reads as a token's logit is its exact two-level
+log-probability log p(v) = log p(group) + log p(v | group) (`H2.logprobs`, the two-level loss's integers): the
+predictions, the logit lens after every layer, interventions' log-probs and logit differences, the tuned lens'
+readout. Direct logit attribution and the attribution graphs decompose the linear score s_v = gl_g(v) + l_v (the
+group scorer's row plus E_v, both read from the final norm): log p(v) is s_v minus the two softmax normalizers, which
+are not linear in the residual (the trace's `head` says which; `tests/test_lens_two_level.py`).
 ### Numerics
 
 The **Numerics** card (Activations; `lens/numerics.py`) shows where the integer-only arithmetic loses information on

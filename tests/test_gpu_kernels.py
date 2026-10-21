@@ -272,6 +272,67 @@ print("ran")
     assert err is not None and msg in err, err
 
 
+FAILS = """
+gpu fn half_of(a: int64) -> int64 {
+    if a < 0 { gpu_fail(uint32(10) - uint32(a)) }
+    return bit_shr(a, 1)
+}
+gpu fn quarter(a: int64) -> int64 { return half_of(half_of(a)) }
+gpu kernel q(x: buf[int64], n: uint32) group 32 {
+    let i = global_id()
+    if i < n { x[i] = quarter(x[i]) }
+}
+gpu kernel plain(x: buf[int64], n: uint32) group 32 {
+    let i = global_id()
+    if i < n { x[i] = x[i] + 1 }
+}
+"""
+
+
+@pytest.mark.parametrize("batch", [False, True])
+def test_gpu_fail(tmp_path, batch):
+    """gpu_fail: no effect while no thread calls it; else the launch is an error naming the kernel and the largest
+    code, in the simulation (at the launch's end) and compiled (at the next wait: after the launch, or at the GPU
+    batch's end, before what follows it), and the PTX traps."""
+    needs_gpu()
+    b0, b1 = ("gpu_batch_begin()\n", "gpu_batch_end()\n") if batch else ("", "")
+    src = FAILS + f"""let x = tensor([8, 12, 16], "int64")
+{b0}launch(q, 1, x, 3)
+launch(plain, 1, x, 3)
+{b1}print(x)
+let y = tensor([8, -1, -5, 4], "int64")
+{b0}launch(q, 1, y, 4)
+{b1}print("not reached", y)
+"""
+    out, err, cout, cerr = both(src, tmp_path)
+    msg = "gpu kernel q: gpu_fail(15) (a broken precondition: no exact result)"
+    assert out == cout == "<tensor int64 [3]: [3, 4, 5]>\n", (out, cout)
+    assert err is not None and msg in err, err
+    assert cerr is not None and msg in cerr, cerr
+    from tern import gpuk, gpuk_msl, gpuk_ptx
+    from tern import parser as P
+    prog = gpuk.check(gpuk.program_funcs(P.parse(FAILS, "f.tern")))
+    assert prog.fns["q"].fails and prog.fns["quarter"].fails and not prog.fns["plain"].fails
+    msl = gpuk_msl.source(prog)
+    assert msl.count("device atomic_uint *_ferr [[buffer(30)]]") == 1     # (q's; plain takes no status words)
+    assert "trap;" in gpuk_ptx.source(prog, prefix="tk_")
+
+
+def test_gpu_fail_rules():
+    many = ", ".join(f"b{i}: buf[int64]" for i in range(31))
+    for src, msg in [
+            ("gpu kernel k(x: buf[int64]) group 32 { gpu_fail(x[0]) }", "gpu_fail(code): the code is a uint32"),
+            ("gpu kernel k(x: buf[int64]) group 32 { gpu_fail() }", "gpu_fail(code): wrong number of arguments"),
+            (f"gpu kernel k({many}) group 32 {{ gpu_fail(1) }}",
+             "a kernel that can call gpu_fail has at most 30 buffers and runs of scalars (buffer index 30 holds its "
+             "status words), got 31")]:
+        out, err = interpret(src + "\nprint(1)\n")
+        assert err is not None and msg in err, err
+        with pytest.raises(TernError) as e:
+            compile_source(src)
+        assert msg in str(e.value)
+
+
 def test_kernels_in_modules(tmp_path):
     """A kernel imported from a module (its gpu fns stay private to gpu code: the host's rshr is the builtin)."""
     needs_gpu()

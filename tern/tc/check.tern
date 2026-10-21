@@ -222,6 +222,7 @@ let BUILTIN_SIGS = [
     "secure_bytes|int|ints",
     "now_unix||int",
     "sleep_ms|int|unit",
+    "on_error|fn(str) -> unit|unit",
     "try_parse_int|str|Result[int, str]",
     "try_parse_float|str|Result[float, str]",
     "try_read_file|str|Result[str, str]",
@@ -244,6 +245,19 @@ fn parse_type(s) {
 }
 
 fn _ptype(s, pos) {
+    if _at(s, pos[0]) == 102 & _at(s, pos[0] + 1) == 110 & _at(s, pos[0] + 2) == 40 {  # fn(a, b) -> r
+        pos[0] = pos[0] + 3
+        let ps: list[Ty] = []
+        if _at(s, pos[0]) != 41 {
+            push(ps, _ptype(s, pos))
+            while s[pos[0]] == 44 {
+                pos[0] = pos[0] + 2
+                push(ps, _ptype(s, pos))
+            }
+        }
+        pos[0] = pos[0] + 5  # ") -> "
+        return FnT(ps, _ptype(s, pos))
+    }
     if _at(s, pos[0]) == 40 {  # (a, b)
         pos[0] = pos[0] + 1
         let items: list[Ty] = [_ptype(s, pos)]

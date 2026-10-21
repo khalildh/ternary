@@ -181,6 +181,167 @@ def test_gemm_kernel_simulated():
     assert run([sys.executable, "-m", "tern", str(GEMM_CHECK)], env) == GEMM_OUT
 
 
+HELPERS_CHECK = ROOT / "tests" / "hybrid_int_helpers_check.tern"
+
+
+def helper_inputs(d):
+    """udiv / divq / isqrt64 inputs: a in 0..2^62 at every magnitude, b at every magnitude, squares and their
+    neighbours, plus the edges that are still exact (b = 0: quotient 0; a = 2^62). Inputs outside the preconditions
+    are an error (HELPER_FAILS). div127 / iexp / kdiv / div_small inputs in a3_W.npy, b3_W.npy (want3)."""
+    import math
+    rng = np.random.default_rng(1)
+    a = [int(x) for x in rng.integers(0, 1 << 62, 300, dtype=np.int64) >> rng.integers(0, 62, 300)]
+    b = [max(1, int(x)) for x in rng.integers(1, 1 << 62, 300, dtype=np.int64) >> rng.integers(0, 62, 300)]
+    for r in [1, 2, 3, 1 << 20, 3037000499 // 2, 2147483647, 2147483648]:
+        for v in (r * r - 1, r * r, r * r + 1):
+            if 0 <= v < 1 << 62:
+                a.append(v)
+                b.append(r)
+    a += [(1 << 62) - 1, (1 << 62) - 1, 127 << 32, 0, 5]
+    b += [1, 3, 1, 7, 5]
+    n = len(a)
+    a += [7, 1 << 62]                                          # edges: b = 0 (quotient 0, as quot), a = 2^62
+    b += [0, 1]
+    np.save(d / "a.npy", np.array(a, np.int64))
+    np.save(d / "b.npy", np.array(b, np.int64))
+    # divr: num in 0..2^62, den > 0 (quotients past 2^20: its udiv fallback), softmax's shape (num < 2^46, quotient
+    # <= 2^15); levq: 0 <= a <= M (M < 2^20: the 32-bit path; 2^20, 2^40: udiv's), levels 1..8 and 127
+    a2 = a[:n] + [int(x) for x in rng.integers(0, 1 << 46, 300, dtype=np.int64)]
+    b2 = b[:n] + [int(x) for x in rng.integers(1 << 31, 1 << 40, 300, dtype=np.int64)]
+    c2 = [1] * len(a2)
+    for M in [1, 2, 3, 7, 96, 1000, (1 << 20) - 1, 1 << 20, 1 << 40]:
+        for L in [1, 2, 3, 4, 8, 127]:
+            for x in sorted({0, 1, M // 3, M // 2, M - 1, M} | {int(v) for v in rng.integers(0, M + 1, 20)}):
+                if 0 <= x <= M:
+                    a2.append(x)
+                    b2.append(M)
+                    c2.append(L)
+    np.save(d / "a2.npy", np.array(a2, np.int64))
+    np.save(d / "b2.npy", np.array(b2, np.int64))
+    np.save(d / "c2.npy", np.array(c2, np.int64))
+    want = []
+    for x, y in zip(a[:n], b[:n]):
+        want += [x // y, x // y, math.isqrt(x)]
+    # int_helpers3: div127 on 0..2^63 at every magnitude; iexp on d <= 0 (past its 0 bound too); kdiv(e, d) with
+    # quotients < 2^32 (rnorm_row's e = s + 24 among them); div_small(h, l, d) with 0 < d <= 2^32
+    from tern import intref
+    A3 = [[int(x) for x in rng.integers(0, (1 << 63) - 1, 300, dtype=np.int64) >> rng.integers(0, 63, 300)]
+          + [0, 126, 127, 128, (1 << 63) - 1],
+          [-int(x) for x in rng.integers(0, 2000000, 300)] + [0, -1, -45426, -1862465, -1862466, -(1 << 40)], [], []]
+    B3 = [[0] * len(A3[0]), [0] * len(A3[1]), [], []]
+    for _ in range(300):
+        dv = max(1, int(rng.integers(1, 1 << 62)) >> int(rng.integers(0, 62)))
+        e = min(dv.bit_length() - 1 + int(rng.integers(0, 33)), 127)
+        if (1 << e) // dv < 1 << 32:
+            A3[2].append(e)
+            B3[2].append(dv)
+    for rms in [1, 2, 3, 1000, (1 << 31) - 1, 1 << 40]:
+        A3[2].append(min((rms - 1).bit_length() + 6, 62) + 24)
+        B3[2].append(rms)
+    for _ in range(300):
+        A3[3].append(int(rng.integers(0, 1 << 62)) >> int(rng.integers(0, 62)))
+        B3[3].append(max(1, int(rng.integers(1, (1 << 32) + 1)) >> int(rng.integers(0, 32))))
+    A3[3] += [0, 1, (1 << 62) - 1]
+    B3[3] += [1, 1 << 32, 1 << 32]
+    want3 = []
+    for w in range(4):
+        np.save(d / f"a3_{w}.npy", np.array(A3[w], np.int64))
+        np.save(d / f"b3_{w}.npy", np.array(B3[w], np.int64))
+        if w == 0:
+            want3.append([[x // 127, 0] for x in A3[0]])
+        elif w == 1:
+            want3.append([[intref.iexp(x), 0] for x in A3[1]])
+        elif w == 2:
+            want3.append([[(1 << e) // dv, 0] for e, dv in zip(A3[2], B3[2])])
+        else:
+            rows = []
+            for h, dv in zip(A3[3], B3[3]):
+                q = ((h << 64) | (h * 2654435761 % (1 << 64))) // dv
+                rows.append([q >> 64, q % (1 << 64) - ((1 << 64) if q % (1 << 64) >= 1 << 63 else 0)])
+            want3.append(rows)
+    return n, want, want3
+
+
+# inputs outside a helper's precondition, (which: -1 int_helpers, else int_helpers3's, a, b, the helper's gpu_fail
+# code): each must stop the launch with the error, never return a number
+HELPER_FAILS = [(-1, 7, -3, 1),                    # udiv / divq: a negative divisor
+                (-1, (1 << 63) - 1, 1, 2),         # isqrt64(a >= 2^62): the root's correction loops cannot reach it
+                (-1, -5, 1, 2),                    # isqrt64(a < 0)
+                (0, -1, 0, 3),                     # div127(a < 0)
+                (1, 5, 0, 4),                      # iexp(d > 0)
+                (2, 100, 1, 5), (2, 40, 0, 5),     # kdiv: a quotient >= 2^32, d = 0
+                (3, 1, 0, 6), (3, 1, (1 << 32) + 1, 6)]   # div_small: d = 0, d > 2^32
+
+
+def helper_fail_inputs(d, a, b):
+    np.save(d / "fa.npy", np.array([a, 3, a], np.int64))   # (a valid input between: only the bad ones fail)
+    np.save(d / "fb.npy", np.array([b, 1, b], np.int64))
+
+
+def check_helpers(d, n, want, want3):
+    o = np.load(d / "o.npy")
+    assert list(o[:3 * n]) == want
+    assert list(o[3 * n:3 * n + 6]) == [0, 0, 2, 1 << 62, 1 << 62, 1 << 31]   # (b = 0: quotient 0; isqrt64(7) = 2)
+    a2, b2, c2 = (np.load(d / f).tolist() for f in ("a2.npy", "b2.npy", "c2.npy"))
+    o2 = np.load(d / "o2.npy").reshape(-1, 2).tolist()
+    assert [r[0] for r in o2] == [x // y for x, y in zip(a2, b2)]
+    lev = [(r[1], (2 * L * x + M) // (2 * M)) for r, x, M, L in zip(o2, a2, b2, c2) if 0 <= x <= M and L > 1]
+    assert len(lev) > 300 and all(g == w for g, w in lev)
+    for w in range(4):
+        got = np.load(d / f"o3_{w}.npy").reshape(-1, 2).tolist()
+        assert got == want3[w], w
+
+
+def fails_with(cmd, env, which, code):
+    """cmd stops with the helper's gpu_fail error of its kernel, before printing a result."""
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=600, cwd=ROOT, env=dict(os.environ, **env))
+    kernel = which if isinstance(which, str) else "int_helpers" if which < 0 else "int_helpers3"
+    assert r.returncode != 0 and "not reached" not in r.stdout, (r.stdout, r.stderr[-2000:])
+    assert (f"gpu kernel hybrid_int_kernels.{kernel}: gpu_fail({code}) (a broken precondition: no exact result)"
+            in r.stderr), r.stderr[-2000:]
+
+
+def test_int_helpers_simulated(tmp_path):
+    """The kernels' integer helpers exact in their domain (float estimates corrected to the floor quotient / root,
+    the exact divisions and roots of the parameter rule), and an error outside it: no silent fallback value."""
+    n, want, want3 = helper_inputs(tmp_path)
+    env = {"TERN_DEVICE": "gpu", "TERN_PATH": str(ROOT / "examples")}
+    assert run([sys.executable, "-m", "tern", str(HELPERS_CHECK), str(tmp_path)], env) == "ok\n"
+    check_helpers(tmp_path, n, want, want3)
+    for which, a, b, code in HELPER_FAILS:
+        helper_fail_inputs(tmp_path, a, b)
+        fails_with([sys.executable, "-m", "tern", str(HELPERS_CHECK), str(tmp_path), "fail", str(which)], env, which,
+                   code)
+    fails_with([sys.executable, "-m", "tern", str(HELPERS_CHECK), str(tmp_path), "codes"], env, "codes", 2)
+    assert not (tmp_path / "saved.npy").exists()
+
+
+@needs_metal
+def test_int_helpers_compiled(tmp_path):
+    """The same compiled, on Metal: the same integers, and a broken precondition stops the program with the same
+    error (the launch's status words, read when the GPU is waited for), outside and inside a GPU batch."""
+    n, want, want3 = helper_inputs(tmp_path)
+    env = {"TERN_DEVICE": "gpu", "TERN_PATH": str(ROOT / "examples")}
+    exe = tmp_path / "helpers_check"
+    old = os.environ.get("TERN_PATH")
+    os.environ["TERN_PATH"] = env["TERN_PATH"]
+    try:
+        build(HELPERS_CHECK.read_text(), exe, HELPERS_CHECK)
+    finally:
+        if old is None:
+            del os.environ["TERN_PATH"]
+        else:
+            os.environ["TERN_PATH"] = old
+    assert run(["perl", "-e", "alarm 120; exec @ARGV", str(exe), str(tmp_path)], env) == "ok\n"
+    check_helpers(tmp_path, n, want, want3)
+    for which, a, b, code in HELPER_FAILS:
+        helper_fail_inputs(tmp_path, a, b)
+        fails_with(["perl", "-e", "alarm 120; exec @ARGV", str(exe), str(tmp_path), "fail", str(which)], env, which,
+                   code)
+    fails_with(["perl", "-e", "alarm 120; exec @ARGV", str(exe), str(tmp_path), "codes"], env, "codes", 2)
+    assert not (tmp_path / "saved.npy").exists()   # (the trainer's kernel in a GPU batch: stopped at its end)
+
+
 @needs_metal
 def test_gemm_kernel_compiled(tmp_path):
     env = {"TERN_DEVICE": "gpu", "TERN_PATH": str(ROOT / "examples")}
@@ -380,6 +541,84 @@ def test_checkpoint_resume(tmp_path, exe):
     vb = [ln for ln in (b / "log.txt").read_text().splitlines() if not ln.startswith("val 12 ")]
     assert strip(va) == strip(vb)
     assert len(list(b.glob("resume_*"))) == 1                     # older resume states are removed
+
+
+def crash_run(tmp_path, cmd, opts, env, fail, last):
+    """A run whose step `fail` hits a broken precondition (fail_test=): it stops with the gpu_fail error, writes
+    RUN/crash.json and RUN/crash_NNNNN/ (the state at the failure), and leaves resume.npy and the checkpoints as the
+    last good checkpoint (step `last`) left them. Returns the run dir and the report."""
+    import json
+    b = tmp_path / "b"
+    r = subprocess.run(cmd + [str(b)] + opts + [f"fail_test={fail}"], capture_output=True, text=True, timeout=1200,
+                       cwd=ROOT, env=dict(os.environ, **env))
+    assert r.returncode != 0, r.stdout[-2000:]
+    assert "gpu kernel hybrid_int_kernels.int_helpers3: gpu_fail(4)" in r.stderr, r.stderr[-2000:]
+    assert list(np.load(b / "resume.npy")) == [last]
+    assert sorted(p.name for p in b.glob("resume_*")) == [f"resume_{last:05d}"]
+    assert not any(int(p.name[5:]) > last for p in b.glob("step_*"))       # no checkpoint after the failure
+    rep = json.loads((b / "crash.json").read_text())
+    assert rep["step"] == fail and rep["kernel"] == "hybrid_int_kernels.int_helpers3" and rep["code"] == 4
+    assert rep["error"].startswith("gpu kernel hybrid_int_kernels.int_helpers3: gpu_fail(4)")
+    assert rep["phase"] == "step" and rep["last_checkpoint"]["resume_step"] == last
+    assert rep["last_checkpoint"]["dir"] == str(b / f"resume_{last:05d}")
+    assert len(rep["data"]["window_starts"]) == 2 and isinstance(rep["data"]["prng_before"], int)
+    dump = b / f"crash_{fail:05d}"
+    assert rep["state_dump"]["dir"] == str(dump) and rep["state_dump"]["complete"] is True
+    assert "update is applied" in rep["state_dump"]["when"]
+    names = sorted(p.name for p in dump.iterdir())
+    assert names == sorted([p.name for p in (b / f"step_{last:05d}").iterdir()] + ["crash.json"])
+    return b, rep
+
+
+def test_crash_report_simulated(tmp_path):
+    """The same in the interpreter's simulation of the gpu kernels: the same error, report and dump."""
+    data = tmp_path / "data"
+    data.mkdir()
+    rng = np.random.default_rng(4)
+    rng.integers(0, 70, 3000).astype(np.uint16).tofile(data / "train.bin")
+    rng.integers(0, 70, 1000).astype(np.uint16).tofile(data / "valid.bin")
+    opts = ["vocab=70", "dim=32", "layers=2", "heads=2", "ffn_dk=6", "batch=2", "seq=32", "tokens=192", "ckpt_every=1",
+            "eval_tokens=64", f"data={data}"]
+    env = {"TERN_DEVICE": "gpu", "TERN_PATH": str(ROOT / "examples")}
+    crash_run(tmp_path, [sys.executable, "-m", "tern", str(PROG), "train"], opts, env, 2, 1)
+
+
+@needs_metal
+def test_crash_report(tmp_path, exe):
+    """A broken precondition in step 11 of a run checkpointed every 8 steps: the error, RUN/crash.json with the step,
+    kernel, code, last good checkpoint and replay data, the state dump RUN/crash_00011/ (not a resume point: branch=
+    refuses it), resume.npy and the checkpoints untouched. The replay (the same command again) fails the same way with
+    the same report and the same dump, bit for bit; without the broken input the run resumes from step 8 and ends
+    with the same checkpoints as a run that never failed."""
+    data = tmp_path / "data"
+    data.mkdir()
+    rng = np.random.default_rng(4)
+    rng.integers(0, 70, 30000).astype(np.uint16).tofile(data / "train.bin")
+    rng.integers(0, 70, 5000).astype(np.uint16).tofile(data / "valid.bin")
+    opts = ["vocab=70", "dim=32", "layers=2", "heads=2", "ffn_dk=6", "batch=2", "seq=32", "tokens=1280", "ckpt_every=8",
+            "eval_tokens=128", f"data={data}"]
+    env = {"TERN_DEVICE": "gpu"}
+    cmd = ["perl", "-e", "alarm 300; exec @ARGV", str(exe), "train"]
+    b, rep = crash_run(tmp_path, cmd, opts, env, 11, 8)
+    dump = b / "crash_00011"
+    first = {p.name: p.read_bytes() for p in dump.iterdir()}
+    resume_bytes = (b / "resume.npy").read_bytes()
+    r = subprocess.run(cmd + [str(tmp_path / "c")] + opts + [f"branch={dump}"], capture_output=True, text=True,
+                       timeout=600, cwd=ROOT)
+    assert r.returncode != 0 and "a crash dump (RUN/crash_NNNNN), not a resume point" in r.stderr, r.stderr[-2000:]
+    _, rep2 = crash_run(tmp_path, cmd, opts, env, 11, 8)                  # the replay: the same failure, bit for bit
+    assert rep2["last_checkpoint"].pop("session_start_step") == 8 and rep["last_checkpoint"].pop("session_start_step") == 0
+    assert rep2 == rep
+    assert {p.name: p.read_bytes() for p in dump.iterdir() if p.name != "crash.json"} == \
+        {k: v for k, v in first.items() if k != "crash.json"}
+    assert (b / "resume.npy").read_bytes() == resume_bytes
+    out = run(cmd + [str(b)] + opts, env)                                   # resumed from the last good checkpoint
+    assert "resumed" in out and "at step 8" in out
+    a = tmp_path / "a"
+    run(cmd + [str(a)] + opts, env)
+    for step in ("step_00016", "step_00020"):
+        for f in sorted(p.name for p in (a / step).iterdir()):
+            assert (a / step / f).read_bytes() == (b / step / f).read_bytes(), (step, f)
 
 
 @needs_metal

@@ -87,10 +87,17 @@ class Dispatch:
         self.S = (self.N + 31) // 32
         self.exited = np.zeros(self.N, bool)
         self.shared = []
+        self.fail_code = None  # gpu_fail: the largest code of the launch (raised at its end)
 
     def fail(self, msg, pos, k=None):
         where = "" if k is None else f" (thread {int(self.t[k])} of threadgroup {int(self.g[k])})"
         raise TernError(f"{self.label}: {msg}{where}", pos)
+
+    def gpu_fail(self, code, m):
+        """gpu_fail(code) in the active lanes: recorded; the launch raises when it ends (as the GPU's host)."""
+        if np.any(m):
+            c = int(np.max(np.broadcast_to(code, (self.N,))[m]))
+            self.fail_code = c if self.fail_code is None else max(self.fail_code, c)
 
     def true(self):
         return np.ones(self.N, bool)
@@ -792,6 +799,9 @@ class SimGen:
         if name in ("barrier", "simdgroup_barrier"):
             self.line(f"X.{name}(m, {pos})")
             return "None"
+        if name == "gpu_fail":
+            self.line(f"X.gpu_fail({self.expr(args[0])}, m)")
+            return "None"
         if name in ATOMIC_OPS or name == "atomic_store":
             a = self.lookup(args[0].name)[0]
             i, v = self.expr(args[1]), self.expr(args[2])
@@ -916,3 +926,10 @@ class Compiled:
         X = Dispatch(f"gpu kernel {name}", groups, fn.group)
         with np.errstate(all="ignore"):
             self.ns[f"F{self.fid[name]}"](X, *vals)
+        if X.fail_code is not None:
+            raise TernError(fail_message(name, X.fail_code), pos)
+
+
+def fail_message(name, code):
+    """The error of a launch whose threads called gpu_fail (tern/rt_gpu_lang.m gk_fail_msg: the same text)."""
+    return f"gpu kernel {name}: gpu_fail({code}) (a broken precondition: no exact result)"

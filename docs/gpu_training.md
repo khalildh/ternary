@@ -560,11 +560,64 @@ Speed (same command, `stop=40`, back to back, idle GPU): full fine-tuning 4084 �
   flash-style fused kernel (dP, dS and the three products per tile, no T × T arrays) perhaps 2x on the 37% the
   attention takes: ~15-20% of the step.
 - The GEMMs are near the hardware (~75% of peak): a better tiling (128 × 64 tiles, double-buffered loads) ~10% of
-  their 45%: ~4%.
+  their 45%: ~4%. (Tried in 2026-10, below: neither gained.)
 - The rule: `rule16` one threadgroup per row, 34 ms: fusing `rowsq` / the dW rescale into it, ~2%.
 - `softmax` / `dsoft` (iexp and an exact division per element): ~3% together; fusing them into `attn_s` saves the
   T × T writes and reads.
 - Between steps the GPU now idles < 1%; queuing step s + 1 before step s's wait would save that.
+
+### The GEMMs at the next pretraining's shapes (2026-10): measured, no change
+
+The config of `runs/next6` (d768, 8 heads, F 80, codeq 45, V 177147 with the two-level head, etrit=1, qlevels=4,
+mixed=2, 4 × 1024 tokens), at 4 layers (memory, alongside the run) from scratch, 6 steps, `TERN_GPU_BATCH_PROF=3`,
+the GPU shared with the 12-layer run. Shares of the profiled GPU time: `immh` 25.0%, `attn_r` 15.2, `dw_convg` 6.9,
+`attn_v` 6.4, `attn_s` 6.1, `softmax` 4.5, `dw_conv` 3.6, `uquant` 3.0, `etrit_row` 2.3, `rope_tern_sg` 2.0, `immg`
+2.0 (at 2 layers: `immh` 20.2, `dw_convg` 14.7, `attn_r` 10.2, `etrit_row` 7.9). On a shared GPU the profile inflates
+small kernels most (each op in its own command buffer): `uquant` of the qkv dW profiles at 3.1 ms, alone 0.5 ms. So
+the GEMMs' own times come from `examples/hybrid_int_gemm_bench.tern` (each GEMM of one layer alone, blocks of launches
+interleaved, the minimum of 12 blocks; same GPU sharing; two runs, ranges):
+
+| GEMM (M × N × K) | immh µs | G MAC/s | ceiling µs |
+|---|---:|---:|---:|
+| qkv fwd 4096 × 2304 × 768 | 2296-2483 | 2900-3160 | 1890-1930 |
+| o fwd 4096 × 768 × 768 | 801-810 | 2980-3010 | 662-666 |
+| xy fwd 4096 × 160 × 768 | 239-248 | 2030-2100 | 185-198 |
+| cube fwd 4096 × 768 × 6400 (flush every 64 terms) | 6652-6687 | 3010-3030 | 5213-5248 |
+| qkv dX 4096 × 768 × 2304 | 2365-2378 | 3050-3060 | 1918-1928 |
+| o dX / xy dX 4096 × 768 × 768 / 160 | 812-819 / 214-222 | 2950-2980 / 2270-2350 | 660 / 184 |
+| cube dX 4096 × 6400 × 768 | 6287-6782 | 2970-3200 | 5133-5299 |
+| qkv dW 2304 × 768 × 4096 | 2407-2445 | 2960-3010 | 1911-1990 |
+| o dW / xy dW (5 splits) 768 / 160 × 768 × 4096 | 953-997 / 243-254 | 2420-2530 / 1980-2070 | 712-788 / 185-194 |
+| cube dW 768 × 6400 × 4096 (flush every 64 terms) | 6568-7069 | 2850-3070 | 5171-5622 |
+| one layer's forward + backward | 29860-31160 | | 23893-24435 |
+
+The ceiling is `mma_ceiling` (immh's grid, tiles and products with the operand loads hoisted out of the loop): the
+matrix units' rate in the same conditions, 3.6-3.9 T multiply-adds/s. MLX's float16 matmul on the same shapes and
+conditions: 5.4-6.0 ms (cube fwd), 2.0-2.6 (qkv fwd), 2.1-2.4 (qkv dX), 0.69-0.71 (o), and a hand-written MSL kernel
+of immh's design without the int32 accumulators 6.0 / 2.15 / 2.2 / 0.80 ms. So immh runs at ~80% of the ceiling and
+within ~5-10% of MLX's GEMM; every GEMM reads each operand as one half piece already (int8 values, and codeq ≤ 45:
+the one-pass pair code), so there are no passes to remove. At 12 layers the GEMMs are ~12 × 30 ms ≈ 360 ms of the
+run's ~970 ms step (~37%), the largest family; the loads' 20% is the only real headroom.
+
+Tried, timed against immh in the same blocks (min of interleaved blocks; differences under ~5% are noise here):
+
+| variant | result |
+|---|---|
+| k unrolled by 2 (16 loads, then 32 products) | 0-3% faster: noise |
+| the next k step's loads before this step's products (registers double-buffered) | 0-7% slower |
+| k unrolled by 4 (32 blocks loaded at once) | 2× slower (registers spill) |
+| 64 × 32 or 32 × 64 per simdgroup (32 accumulators) | ~20× slower (spills): 16 accumulators is the limit |
+| 128 × 64 threadgroups (8 simdgroups) | ±3% |
+| threadgroup memory staging (k slices of 32, element copies) | 10-20% slower (in MSL with half4 copies, k slices of 16 / 32 / 64, padded: ±5% of the direct loads) |
+| A read transposed (a k-major copy: whole cache lines per k step, `mat_load_t`) | 25-30% slower |
+| threadgroups swizzled in bands of 2-16 row tiles (L2 reuse) | noise |
+| no int32 accumulators when a split's K is one float accumulation (K ≤ 1024 for int8 × int8) | 1-3% (cube dX 6.27 → 6.11 ms) |
+| the cube's flush every 1024 terms instead of 64 (timing only, inexact) | 2-4% on the cube fwd / dW: the bound 64 · 2025 · 127 < 2^24 is tight (72 terms exceed it), so fewer flushes are not exact |
+| more K splits for o dW (144 tiles) | noise |
+| `uquant`'s transposed stores through 64 × 64 threadgroup tiles (coalesced) | 517 → 454 µs (qkv), 178 → 116 µs (cube): ~0.2 ms per layer, < 0.3% of a step |
+
+None pays above the noise of a shared GPU (together perhaps 2% of a step), so the kernels stay as they are. The larger
+costs left are the attention backward on the ALUs (`attn_r`, above) and the trit-E head's path (`dw_convg`, `etrit_row`).
 
 ## Dispatch overhead and batching
 

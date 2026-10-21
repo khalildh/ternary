@@ -713,6 +713,14 @@ HINTS += [  # gpu kernels (docs/LANGUAGE.md §32, tern/gpuk.py)
                                           "host builtins, printing or allocation; compute on the host before or "
                                           "after the launch."),
     (r"a gpu kernel sees only its parameters", "pass the value as a kernel parameter (a scalar or a buffer)."),
+    (r"gpu_fail\(code\): the code is a uint32", "gpu_fail takes a uint32 code naming the broken precondition: "
+                                                "gpu_fail(3), or uint32(x) of a computed one."),
+    (r"gpu kernel .+: gpu_fail\(\d+\) \(a broken precondition", "a thread of the kernel called gpu_fail: an input broke "
+     "a helper's precondition, so it had no exact result (the codes are listed where the kernel's helpers are "
+     "defined, e.g. examples/hybrid_int_kernels.tern's header). Find the upstream bug that produced the input; the "
+     "error is raised when the host next waits for the GPU (in a batch: at its end), before anything after it runs."),
+    (r"can call gpu_fail has at most \d+ buffers", "buffer index 30 of a kernel that can call gpu_fail holds its "
+                                                  "status words: pass fewer buffers (pack small ones into one)."),
     (r"shared arrays are declared at the top level of a kernel|arrays are declared at the top level of a body",
      "declare shared / local / mats arrays at the start of the kernel's body; pass shared arrays to gpu fns as "
      "parameters (b: shared[int64])."),

@@ -43,6 +43,7 @@ void rt_gc_extra_roots(const void *lo, const void *hi);
 void rt_isat_add(int64_t n);  // tern/rt_int_step.c
 int rt_metal_device_mode(void);  // 0 cpu, 1 gpu, 2 auto
 int rt_pos_line(const void *pc);  // tern/rt.c
+void rt_gpu_fail_bind(id<MTLComputeCommandEncoder> enc);  // tern/rt_metal.m
 
 #pragma clang diagnostic ignored "-Wc23-extensions"
 static const char iops_source[] = {
@@ -65,6 +66,7 @@ typedef struct {
     const char *msg[4];
     void *pcs[TRACE];
     int npc;
+    const char *gk;  // a gpu kernel's launch (its signature "NAME;..."): bit 31 of its slot is gpu_fail, word 3 the code
 } op_t;
 
 typedef struct {
@@ -281,6 +283,7 @@ __attribute__((noinline)) int rt_batch_op(uint32_t b0, const char *m0, uint32_t 
     op_t *o = &ops[nops];
     o->bit[0] = b0, o->bit[1] = b1, o->bit[2] = b2, o->bit[3] = b3;
     o->msg[0] = m0, o->msg[1] = m1, o->msg[2] = m2, o->msg[3] = m3;
+    o->gk = NULL;
     o->npc = rt_error_trace(o->pcs, TRACE);
     return nops++;
 }
@@ -294,6 +297,11 @@ void rt_batch_prof_name(const char *name) {
             return;
         }
     prof_name = strdup(name);
+}
+
+// the current op is a launch of gpu kernel sig ("NAME;..."): its slot holds the kernel's gpu_fail status words
+void rt_batch_gk(const char *sig) {
+    if (nops) ops[nops - 1].gk = sig;
 }
 
 id<MTLBuffer> rt_batch_slot(NSUInteger *off) {
@@ -373,6 +381,17 @@ void rt_batch_sync(void) {
         for (int i = 0; i < nops; i++) {
             uint32_t f = w[i * SLOT_WORDS];
             if (!f) continue;
+            if (ops[i].gk && (f & 0x80000000u)) {  // gpu_fail (tern/gpuk_sim.py fail_message: the same text)
+                char buf[256];
+                const char *e = strchr(ops[i].gk, ';');
+                snprintf(buf, sizeof buf, "gpu kernel %.*s: gpu_fail(%u) (a broken precondition: no exact result)",
+                         (int)(e ? e - ops[i].gk : (long)strlen(ops[i].gk)), ops[i].gk, w[i * SLOT_WORDS + 3]);
+                op_t o = ops[i];
+                reset();
+                in_sync = 0;
+                depth = 0;  // the program ends here
+                rt_error_traced(o.pcs, o.npc, buf);
+            }
             for (int k = 0; k < 4; k++)
                 if (ops[i].bit[k] && (f & ops[i].bit[k]) && ops[i].msg[k]) {
                     op_t o = ops[i];
@@ -439,6 +458,7 @@ static id<MTLComputeCommandEncoder> begin(int k) {
     ready();
     id<MTLComputeCommandEncoder> e = rt_batch_encoder();
     [e setComputePipelineState:pso[k]];
+    rt_gpu_fail_bind(e);  // (the status words of the kernels' gpu_fail, tern/rt_metal.m)
     return e;
 }
 

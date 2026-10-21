@@ -42,12 +42,24 @@ def main():
     src = open(sys.argv[1]).read()
     if os.environ.get("TERN_LINE_BUFFERED"):  # as compiled programs: flush stdout at every newline
         sys.stdout.reconfigure(line_buffering=True)
+    interp = Interpreter(argv=sys.argv[2:])
     try:
-        Interpreter(argv=sys.argv[2:]).run_file(sys.argv[1])
+        interp.run_file(sys.argv[1])
     except TernError as e:  # errors in imported modules name their own file
         from .diagnostics import explain, read_source
+        from .stdlib import ON_ERROR
         path = e.file or sys.argv[1]
-        sys.exit(explain(e, read_source(path) if e.file else src, path))
+        code = explain(e, read_source(path) if e.file else src, path)
+        if ON_ERROR:  # on_error(f): f(message), then exit (an error inside it is reported too)
+            f = ON_ERROR.pop()
+            try:
+                interp.call(f, [e.msg], e.pos)
+            except TernError as e2:
+                path2 = e2.file or sys.argv[1]
+                print("(in the on_error handler)", file=sys.stderr)
+                explain(e2, read_source(path2) if e2.file else src, path2)
+            sys.stdout.flush()
+        sys.exit(code)
 
 
 if __name__ == "__main__":
