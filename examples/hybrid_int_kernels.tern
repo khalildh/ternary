@@ -4601,7 +4601,8 @@ gpu kernel dn_aout(PART: buf[int64], O: buf[int32], SAT: buf[atomic_uint32], R: 
 # ---- distillation into a two-level student (tern/intref_head2.py kl2_loss; examples/hybrid_int_model.tern kl2)
 
 # per row (one threadgroup): the student's group level q(g), log q(g) (GL, NG scores) into QG[2 (row NG + g) ..]; a
-# two-level teacher's (tg > 0: TGL) into TG; a flat teacher's (tg 0) max and sum over V of LT into RT[2 row ..]
+# two-level teacher's (tg 1: TGL) into TG; a flat teacher's (tg 0) max and sum over V of LT into RT[2 row ..]; tg 2:
+# QG only
 gpu kernel kl2_row(GL: buf[int32], TGL: buf[int32], LT: buf[int32], QG: buf[int64], TG: buf[int64], RT: buf[int64],
                    NG: uint32, V: uint32, tg: uint32) group 256 {
     let r1 = shared("int64", 8)
@@ -4633,6 +4634,7 @@ gpu kernel kl2_row(GL: buf[int32], TGL: buf[int32], LT: buf[int32], QG: buf[int6
         QG[2 * (og + uint64(i)) + 1] = d - ls
         i = i + 256
     }
+    if tg == 2 { return }                             # (the group level only: kl2tk, tk_sel2)
     if tg > 0 {
         let mt = int64(-4611686018427387904)
         i = t
@@ -4784,6 +4786,375 @@ gpu kernel kl2_fin(GL: buf[int32], tgt: buf[int64], QG: buf[int64], PTG: buf[int
     }
     let k = red_sum(s, r1)
     if t == 0 { LOSS[row] = select(keep, rshr(k, 8), 0) }
+}
+
+# ---- top-k distillation into a two-level student (tern/intref_head2.py kl2_topk_loss, teacher_topk2;
+# examples/hybrid_int_model.tern kl2tk, tk_sel2)
+
+# the teacher's p (Q24) and log p (Q16) of T's entry q (tp 1: a two-level teacher's part, log p in TA, p in TP; tp 0:
+# a flat one's, a = l - m in TA and S in TS[row]) into o[0], o[1]
+gpu fn tk_entry(TA: buf[int64], TS: buf[int64], TP: buf[int64], q: uint64, row: uint32, tp: uint32, o: local[int64]) {
+    if tp == 1 {
+        o[0] = TP[q]
+        o[1] = TA[q]
+        return
+    }
+    let St = max(TS[row], 1)
+    o[0] = divq(bit_shl(iexp(TA[q]), 24) + bit_shr(St, 1), St)
+    o[1] = TA[q] - iln(St)
+}
+
+# T's position of token v in row ok's TI (ascending, k entries), -1 when not in T
+gpu fn tk_find(TI: buf[int32], ok: uint64, k: uint32, v: int64) -> int64 {
+    let lo = int64(0)
+    let hi = int64(k)
+    while lo < hi {
+        let mid = bit_shr(lo + hi, 1)
+        if int64(TI[ok + uint64(mid)]) < v { lo = mid + 1 } else { hi = mid }
+    }
+    if lo < int64(k) {
+        if int64(TI[ok + uint64(lo)]) == v { return lo }
+    }
+    return -1
+}
+
+# one simdgroup per (row n, group g): the max and the sum of iexp(l - max) of LT over g's members into GM[2 (n NG + g)
+# ..] (a two-level teacher's token level, for tk_sel2)
+gpu kernel grp_ms(LT: buf[int32], MEM: buf[int32], GM: buf[int64], NG: uint32, S: uint32) group 256 {
+    let g = group_id(0) * 8 + simd_id()
+    let n = group_id(1)
+    if g >= NG { return }
+    let o = uint64(n) * uint64(NG) * uint64(S)
+    let mb = uint64(g) * uint64(S)
+    let mx = int64(-4611686018427387904)
+    let j = lane_id()
+    while j < S {
+        mx = max(mx, int64(LT[o + uint64(MEM[mb + uint64(j)])]))
+        j = j + 32
+    }
+    mx = simd_max(mx)
+    let s = int64(0)
+    j = lane_id()
+    while j < S {
+        s = s + iexp(int64(LT[o + uint64(MEM[mb + uint64(j)])]) - mx)
+        j = j + 32
+    }
+    s = simd_sum(s)
+    if lane_id() == 0 {
+        let gi = uint64(n) * uint64(NG) + uint64(g)
+        GM[2 * gi] = mx
+        GM[2 * gi + 1] = s
+    }
+}
+
+# the key pg(g) pt(v | g) (Q48) of token c of row n and its log p (Q16) into o[0], o[1]
+gpu fn key2(LT: buf[int32], GRP: buf[int32], TQ: buf[int64], GM: buf[int64], o0: uint64, gn: uint64, c: uint32,
+            o: local[int64]) {
+    let gi = gn + uint64(GRP[c])
+    let d = int64(LT[o0 + uint64(c)]) - GM[2 * gi]
+    let Sg = GM[2 * gi + 1]
+    o[0] = TQ[2 * gi] * divq(bit_shl(iexp(d), 24) + bit_shr(Sg, 1), Sg)
+    o[1] = TQ[2 * gi + 1] + d - iln(Sg)
+}
+
+# a two-level teacher's part (one threadgroup per row; tk_sel's selection on the key pg pt' of every token, from the
+# group level TQ (kl2_row, tg 2) and the token level's max and sum GM (grp_ms)): T in ascending order into TI, log p
+# into TA, p = rshr(key, 24) into TP, 1 into TS (a target < 0: 0s)
+gpu kernel tk_sel2(LT: buf[int32], GRP: buf[int32], TQ: buf[int64], GM: buf[int64], tgt: buf[int64], TI: buf[int32],
+                   TA: buf[int64], TP: buf[int64], TS: buf[int64], V: uint32, NG: uint32, k: uint32) group 256 {
+    let red = shared("int64", 8)
+    let red_b = shared("int64", 8)
+    let pe = shared("int64", 256)
+    let pq = shared("int64", 256)
+    let kv = local("int64", 2)
+    let row = group_id()
+    let tid = local_index()
+    if tgt[row] < 0 {
+        if tid < k {
+            TI[uint64(row) * uint64(k) + uint64(tid)] = 0
+            TA[uint64(row) * uint64(k) + uint64(tid)] = 0
+            TP[uint64(row) * uint64(k) + uint64(tid)] = 0
+        }
+        if tid == 0 { TS[row] = 0 }
+        return
+    }
+    let o = uint64(row) * uint64(V)
+    let gn = uint64(row) * uint64(NG)
+    let ch = floordiv(V + 255, 256)
+    let c0 = min(tid * ch, V)
+    let c1 = min(c0 + ch, V)
+    let mt = int64(-4611686018427387904)
+    let mn = int64(4611686018427387904)
+    for c in c0..c1 {
+        key2(LT, GRP, TQ, GM, o, gn, c, kv)
+        mt = max(mt, kv[0])
+        mn = min(mn, kv[0])
+    }
+    mt = simd_max(mt)
+    mn = simd_min(mn)
+    if lane_id() == 0 {
+        red[simd_id()] = mt
+        red_b[simd_id()] = mn
+    }
+    barrier()
+    for s in uint32(0)..8 {
+        mt = max(mt, red[s])
+        mn = min(mn, red_b[s])
+    }
+    barrier()
+    let lo = mn
+    let hi = mt
+    while lo < hi {
+        let mid = lo + bit_shr(hi - lo + 1, 1)
+        let n = int64(0)
+        for c in c0..c1 {
+            key2(LT, GRP, TQ, GM, o, gn, c, kv)
+            n = n + select(kv[0] >= mid, int64(1), int64(0))
+        }
+        if tg_sum64(red, n) >= int64(k) { lo = mid } else { hi = mid - 1 }
+    }
+    let ngt = int64(0)
+    let neq = int64(0)
+    for c in c0..c1 {
+        key2(LT, GRP, TQ, GM, o, gn, c, kv)
+        ngt = ngt + select(kv[0] > lo, int64(1), int64(0))
+        neq = neq + select(kv[0] == lo, int64(1), int64(0))
+    }
+    let cgt = tg_sum64(red, ngt)
+    pe[tid] = neq
+    pq[tid] = ngt
+    barrier()
+    if tid == 0 {
+        let re = int64(0)
+        let rq = int64(0)
+        for z in uint32(0)..256 {
+            let e = pe[z]
+            let g = pq[z]
+            pe[z] = re
+            pq[z] = rq
+            rq = rq + g + clamp(int64(k) - cgt - re, 0, e)
+            re = re + e
+        }
+        TS[row] = 1
+    }
+    barrier()
+    let te = pe[tid]
+    let pos = uint64(row) * uint64(k) + uint64(pq[tid])
+    let need = int64(k) - cgt
+    for c in c0..c1 {
+        key2(LT, GRP, TQ, GM, o, gn, c, kv)
+        let tk = kv[0] > lo
+        if kv[0] == lo {
+            tk = te < need
+            te = te + 1
+        }
+        if tk {
+            TI[pos] = int32(c)
+            TA[pos] = kv[1]
+            TP[pos] = rshr(kv[0], 24)
+            pos = pos + 1
+        }
+    }
+}
+
+# one simdgroup per (row n, group g) (grid [cdiv(NG, 8), N]), the student's part: a group without a token of T
+# (untouched) gets dl = 0 at its members; a touched one: q(v | g) over its members of L, q(v) = rshr(q(g) q(v | g), 24),
+# log q(v); into W4[4 (n NG + g) ..]: [1 (touched), sum of q off T, sum of the teacher's pt on T, sum_T rshr(pt (log pt
+# - log q), 16)] (an untouched group: [0, 0, 0, 0]); a target < 0: dl 0 (kl2tk_fin, kl2tk_dl skip the row)
+gpu kernel kl2tk_grp(L: buf[int32], MEM: buf[int32], GRP: buf[int32], tgt: buf[int64], TI: buf[int32], TA: buf[int64],
+                     TS: buf[int64], TP: buf[int64], QG: buf[int64], W4: buf[int64], NG: uint32, S: uint32, k: uint32,
+                     tp: uint32) group 256 {
+    let g = group_id(0) * 8 + simd_id()
+    let n = group_id(1)
+    if g >= NG { return }
+    let o = uint64(n) * uint64(NG) * uint64(S)
+    let mb = uint64(g) * uint64(S)
+    let gi = uint64(n) * uint64(NG) + uint64(g)
+    let ok = uint64(n) * uint64(k)
+    let lane = lane_id()
+    let e2 = local("int64", 2)
+    let hit = int64(0)
+    if tgt[n] >= 0 {
+        let j = lane
+        while j < k {
+            hit = hit + select(GRP[uint64(TI[ok + uint64(j)])] == int32(g), int64(1), int64(0))
+            j = j + 32
+        }
+    }
+    hit = simd_sum(hit)
+    if hit == 0 {
+        let j = lane
+        while j < S {
+            L[o + uint64(MEM[mb + uint64(j)])] = 0
+            j = j + 32
+        }
+        if lane == 0 {
+            for z in uint32(0)..4 { W4[4 * gi + uint64(z)] = 0 }
+        }
+        return
+    }
+    let mx = int64(-4611686018427387904)
+    let j = lane
+    while j < S {
+        mx = max(mx, int64(L[o + uint64(MEM[mb + uint64(j)])]))
+        j = j + 32
+    }
+    mx = simd_max(mx)
+    let sq = int64(0)
+    j = lane
+    while j < S {
+        sq = sq + iexp(int64(L[o + uint64(MEM[mb + uint64(j)])]) - mx)
+        j = j + 32
+    }
+    let Sq = simd_sum(sq)
+    let qgg = QG[2 * gi]
+    let lq0 = QG[2 * gi + 1] - mx - iln(Sq)
+    let qoff = int64(0)
+    let pts = int64(0)
+    let kls = int64(0)
+    j = lane
+    while j < S {
+        let v = int64(MEM[mb + uint64(j)])
+        let l = int64(L[o + uint64(v)])
+        let p = tk_find(TI, ok, k, v)
+        if p < 0 {
+            qoff = qoff + rshr(qgg * divq(bit_shl(iexp(l - mx), 24) + bit_shr(Sq, 1), Sq), 24)
+        } else {
+            tk_entry(TA, TS, TP, ok + uint64(p), n, tp, e2)
+            pts = pts + e2[0]
+            kls = kls + rshr(e2[0] * (e2[1] - (l + lq0)), 16)
+        }
+        j = j + 32
+    }
+    qoff = simd_sum(qoff)
+    pts = simd_sum(pts)
+    kls = simd_sum(kls)
+    if lane == 0 {
+        W4[4 * gi] = 1
+        W4[4 * gi + 1] = qoff
+        W4[4 * gi + 2] = pts
+        W4[4 * gi + 3] = kls
+    }
+}
+
+# per row: Pr = max(2^24 - sum pt, 0), Qr = sum of the untouched groups' q(h) and the touched ones' off-T q, Q = max(Qr,
+# 1) into RQ[2 row ..]; the loss rshr(sum KL + tail, 8) into LOSS; dgl = q(h) - (Pr q(h) + Q / 2) // Q of the untouched
+# groups into GL (the touched ones': kl2tk_dl); a target < 0: loss 0, dgl 0
+gpu kernel kl2tk_fin(GL: buf[int32], tgt: buf[int64], QG: buf[int64], W4: buf[int64], RQ: buf[int64], LOSS: buf[int64],
+                     NG: uint32) group 256 {
+    let r1 = shared("int64", 8)
+    let r2 = shared("int64", 8)
+    let r3 = shared("int64", 8)
+    let row = group_id()
+    let t = local_index()
+    let og = uint64(row) * uint64(NG)
+    if tgt[row] < 0 {
+        let i = t
+        while i < NG {
+            GL[og + uint64(i)] = 0
+            i = i + 256
+        }
+        if t == 0 { LOSS[row] = 0 }
+        return
+    }
+    let qr = int64(0)
+    let pt = int64(0)
+    let kl = int64(0)
+    let i = t
+    while i < NG {
+        let w = 4 * (og + uint64(i))
+        qr = qr + select(W4[w] == 1, W4[w + 1], QG[2 * (og + uint64(i))])
+        pt = pt + W4[w + 2]
+        kl = kl + W4[w + 3]
+        i = i + 256
+    }
+    let Q = max(red_sum(qr, r1), 1)
+    let Pr = max(16777216 - red_sum(pt, r2), 0)
+    let K = red_sum(kl, r3)
+    let hq = bit_shr(Q, 1)
+    i = t
+    while i < NG {
+        if W4[4 * (og + uint64(i))] == 0 {
+            let qg = QG[2 * (og + uint64(i))]
+            GL[og + uint64(i)] = int32(qg - udiv(Pr * qg + hq, Q))
+        }
+        i = i + 256
+    }
+    if t == 0 {
+        let tail = int64(0)
+        if Pr > 0 { tail = rshr(Pr * (iln(bit_shl(Pr, 6)) - iln(bit_shl(Q, 6))), 16) }
+        LOSS[row] = rshr(K + tail, 8)
+        RQ[2 * row] = Pr
+        RQ[2 * row + 1] = Q
+    }
+}
+
+# one simdgroup per touched (row n, group g): r(v) = pt on T, (Pr q(v) + Q / 2) // Q off T, R(g) = sum r; dl = rshr(R
+# q(v | g), 24) - r(v) into L at g's members, dgl = q(g) - R(g) into GL
+gpu kernel kl2tk_dl(L: buf[int32], MEM: buf[int32], tgt: buf[int64], TI: buf[int32], TA: buf[int64], TS: buf[int64],
+                    TP: buf[int64], QG: buf[int64], W4: buf[int64], RQ: buf[int64], GL: buf[int32], NG: uint32, S: uint32,
+                    k: uint32, tp: uint32) group 256 {
+    let g = group_id(0) * 8 + simd_id()
+    let n = group_id(1)
+    if g >= NG { return }
+    if tgt[n] < 0 { return }
+    let gi = uint64(n) * uint64(NG) + uint64(g)
+    if W4[4 * gi] == 0 { return }
+    let o = uint64(n) * uint64(NG) * uint64(S)
+    let mb = uint64(g) * uint64(S)
+    let ok = uint64(n) * uint64(k)
+    let lane = lane_id()
+    let e2 = local("int64", 2)
+    let mx = int64(-4611686018427387904)
+    let j = lane
+    while j < S {
+        mx = max(mx, int64(L[o + uint64(MEM[mb + uint64(j)])]))
+        j = j + 32
+    }
+    mx = simd_max(mx)
+    let sq = int64(0)
+    j = lane
+    while j < S {
+        sq = sq + iexp(int64(L[o + uint64(MEM[mb + uint64(j)])]) - mx)
+        j = j + 32
+    }
+    let Sq = simd_sum(sq)
+    let qgg = QG[2 * gi]
+    let Pr = RQ[2 * n]
+    let Q = RQ[2 * n + 1]
+    let hq = bit_shr(Q, 1)
+    let hs = bit_shr(Sq, 1)
+    let rs = int64(0)
+    j = lane
+    while j < S {
+        let v = int64(MEM[mb + uint64(j)])
+        let p = tk_find(TI, ok, k, v)
+        if p < 0 {
+            let q = rshr(qgg * divq(bit_shl(iexp(int64(L[o + uint64(v)]) - mx), 24) + hs, Sq), 24)
+            rs = rs + udiv(Pr * q + hq, Q)
+        } else {
+            tk_entry(TA, TS, TP, ok + uint64(p), n, tp, e2)
+            rs = rs + e2[0]
+        }
+        j = j + 32
+    }
+    let R = simd_sum(rs)
+    j = lane
+    while j < S {
+        let v = int64(MEM[mb + uint64(j)])
+        let qt = divq(bit_shl(iexp(int64(L[o + uint64(v)]) - mx), 24) + hs, Sq)
+        let p = tk_find(TI, ok, k, v)
+        let r = int64(0)
+        if p < 0 {
+            r = udiv(Pr * rshr(qgg * qt, 24) + hq, Q)
+        } else {
+            tk_entry(TA, TS, TP, ok + uint64(p), n, tp, e2)
+            r = e2[0]
+        }
+        L[o + uint64(v)] = int32(rshr(R * qt, 24) - r)
+        j = j + 32
+    }
+    if lane == 0 { GL[gi] = int32(qgg - R) }
 }
 
 # ---------------------------------------------------------------- the two-level head at generation (tern/intref_head2.py)

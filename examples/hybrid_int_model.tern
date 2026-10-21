@@ -1072,15 +1072,24 @@ fn kl(X: Ctx, XT: Ctx, tgt: tensor[int64, 1]) {
 # 16) + [Pr > 0] rshr(Pr (iln(Pr << 6) - iln(Q << 6)), 16), 8); dlogits ps - pt on T, ps - (Pr ps + Q / 2) / Q off T.
 # The teacher's part, per position: TK.I the indices of T (N x k, ascending), TK.A their l - m (int64), TK.S = sum
 # iexp(l - m) (tk_sel); all the loss needs of the teacher, so a cache of them (the trainer's teacher_cache=) can stand
-# in for its forward (TOPK[1] = 1: TK holds this step's, tk_load).
-type TK = { I: tensor[int32, 2], A: tensor[int64, 2], S: tensor[int64, 1] }
-let TOPK = ints_zeros(2)
+# in for its forward (TOPK[1] = 1: TK holds this step's, tk_load). A two-level teacher's part (tk_sel2, for a
+# two-level student: TOPK[2] = 1) holds log p in A, p (Q24) in P and 1 in S (0: a masked row).
+type TK = { I: tensor[int32, 2], A: tensor[int64, 2], S: tensor[int64, 1], P: tensor[int64, 2] }
+let TOPK = ints_zeros(3)
 let TKB: list[TK] = []
 fn set_topk(N, k) {
     TOPK[0] = k
     TOPK[1] = 0
+    TOPK[2] = 0
     while len(TKB) > 0 { let a = pop(TKB) }
-    if k > 0 { push(TKB, TK { I: zeros("int32", [N, k]), A: zeros("int64", [N, k]), S: zeros("int64", [N]) }) }
+    if k > 0 {
+        push(TKB, TK { I: zeros("int32", [N, k]), A: zeros("int64", [N, k]), S: zeros("int64", [N]),
+                       P: zeros("int64", [N, k]) })
+    }
+}
+# TK in the two-level teacher's format (A log p, P p: TOPK[2] = 1), or the flat one's (A = l - m, S)
+fn tk_two(on: logic) {
+    if on { TOPK[2] = 1 } else { TOPK[2] = 0 }
 }
 fn tk() -> TK { return TKB[0] }
 fn tk_loaded(on: logic) {
@@ -1145,7 +1154,9 @@ fn forward_kd(X: Ctx, P: Params, XT: Ctx, PT: Params, tok: tensor[int64, 1], tgt
     if X.gpu {
         if teach { gpu_logits(XT, PT, tok) }
         gpu_logits(X, P, tok)
-        if X.cfg.NG > 0 {
+        if X.cfg.NG > 0 & k > 0 {
+            gpu_kl2tk(X, XT, tgt, k, teach)
+        } else if X.cfg.NG > 0 {
             gpu_kl2(X, XT, tgt)
         } else if k > 0 {
             let T = tk()
@@ -1161,7 +1172,13 @@ fn forward_kd(X: Ctx, P: Params, XT: Ctx, PT: Params, tok: tensor[int64, 1], tgt
             for i in 0..3 { SATS[i] = s0[i] }
         }
         cpu_logits(X, P, tok)
-        if X.cfg.NG > 0 {
+        if X.cfg.NG > 0 & k > 0 {
+            if teach {
+                if XT.cfg.NG > 0 { tk_sel2(XT, tgt, k) } else { tk_sel(XT, tgt, k) }
+                tk_two(XT.cfg.NG > 0)
+            }
+            kl2tk(X, tgt, k)
+        } else if X.cfg.NG > 0 {
             kl2(X, XT, tgt)
         } else if k > 0 {
             if teach { tk_sel(XT, tgt, k) }
@@ -1232,6 +1249,119 @@ fn gpu_kl2(X: Ctx, XT: Ctx, tgt: tensor[int64, 1]) {
     launch(K.kl2_grp, [cdiv(NG, 8), X.N], X.LOG, XT.LOG, GMEM32[0], tgt, KD2[0], KD2[1], KD2[2], KD2[3], KD2[4],
            NG, S, tg)
     launch(K.kl2_fin, X.N, X.GL, tgt, KD2[0], KD2[3], KD2[4], X.LOSS, NG)
+}
+
+# Top-k distillation into a two-level student (teacher_topk=K with head=two; tern/intref_head2.py kl2_topk_loss): the
+# teacher's part in TK (a flat teacher's: tk_sel; a two-level one's: tk_sel2), the student's p(token) = q(g) q(v | g)
+# on T from X.GL and the touched groups' logits of X.LOG (the groups holding a token of T); the loss into X.LOSS, dl =
+# rshr(R(g) q(v | g), 24) - r(v) in the touched groups (0 in the others) into X.LOG, dgl = q(h) - R(h) into X.GL
+# (Q24); a target < 0: 0s
+
+# the teacher's p (Q24) and log p (Q16) on T from TK (either format)
+fn tk_pt() -> (tensor[int64, 2], tensor[int64, 2]) {
+    let T = tk()
+    if TOPK[2] == 1 { return (T.P, T.A) }
+    let St = max(T.S, 1)
+    return (floordiv(shl(iexp(T.A), 24) + col(floordiv(St, 2)), col(St)), T.A - col(iln(St)))
+}
+
+# a two-level teacher's part (tensor code, intref_head2.teacher_topk2): T = the k largest pg pt' (Q48; ties: the lower
+# id) in ascending order into TK.I, log p = log pg + log pt' into TK.A, p = rshr(pg pt', 24) into TK.P, 1 into TK.S (a
+# masked row: 0s)
+fn tk_sel2(XT: Ctx, tgt: tensor[int64, 1], k) {
+    let c = XT.cfg
+    let N = XT.N
+    let NG = c.NG
+    let S = fdiv(c.V, NG)
+    let base = col(range_t(N) * c.V)
+    let (pg, lpg) = soft_rows(cast(XT.GL, "int64"))
+    let (pt, lpt) = soft_rows(reshape(take(reshape(cast(XT.LOG, "int64"), [-1]), base + reshape(members(), [-1])),
+                                      [N * NG, S]))
+    let back = base + member_pos()
+    let key = take(reshape(pt * reshape(pg, [N * NG, 1]), [-1]), back)
+    let lp = take(reshape(lpt + reshape(lpg, [N * NG, 1]), [-1]), back)
+    let idx = sort_rows(topk(key, k))
+    let fi = idx + base
+    let T = tk()
+    let keep = col(ge(tgt, 0))
+    assign(T.I, cast(where(keep, idx, 0), "int32"))
+    assign(T.A, where(keep, take(reshape(lp, [-1]), fi), 0))
+    assign(T.P, where(keep, rshr(take(reshape(key, [-1]), fi), 24), 0))
+    assign(T.S, cast(ge(tgt, 0), "int64"))
+}
+
+# the student's part (tensor code): every group's softmax is computed here (the touched ones' are read)
+fn kl2tk(X: Ctx, tgt: tensor[int64, 1], k) {
+    let c = X.cfg
+    let N = X.N
+    let NG = c.NG
+    let V = c.V
+    let S = fdiv(V, NG)
+    let T = tk()
+    let (pt, lpt) = tk_pt()
+    let base = col(range_t(N) * V)
+    let (qg, lqg) = soft_rows(cast(X.GL, "int64"))
+    let (qt, lqt) = soft_rows(reshape(take(reshape(cast(X.LOG, "int64"), [-1]), base + reshape(members(), [-1])),
+                                      [N * NG, S]))
+    let q = rshr(qt * reshape(qg, [N * NG, 1]), 24)                 # (N NG x S: members order)
+    let ti = cast(T.I, "int64")
+    let one = zeros("int64", [N * k, 1]) + 1
+    let tg = reshape(take(groups(), ti) + col(range_t(N) * NG), [-1])
+    let touched = reshape(min(scatter_add(zeros("int64", [N * NG, 1]), tg, one), 1), [N, NG])
+    let mp = take(member_pos(), ti) + base                           # (T's places in the members-order rows)
+    let fl = reshape(mp, [-1])
+    let inT = reshape(min(scatter_add(zeros("int64", [N * V, 1]), fl, one), 1), [N * NG, S])
+    let ptm = reshape(scatter_add(zeros("int64", [N * V, 1]), fl, reshape(pt, [-1, 1])), [N * NG, S])
+    let lqT = take(reshape(lqt + reshape(lqg, [N * NG, 1]), [-1]), mp)
+    let tch = reshape(touched, [N * NG, 1])
+    let Pr = max(16777216 - tsum(pt), 0)
+    let Qr = tsum(where(eq(touched, 1), 0, qg)) + tsum(reshape(tsum(tch * (1 - inT) * q), [N, NG]))
+    let Q = max(Qr, 1)
+    let tail = where(gt(Pr, 0), rshr(Pr * (iln(shl(max(Pr, 1), 6)) - iln(shl(Q, 6))), 16), 0)
+    let lv = rshr(tsum(rshr(pt * (lpt - lqT), 16)) + tail, 8)
+    let Pm = reshape(col(Pr) + zeros("int64", [N, NG]), [N * NG, 1])
+    let Qm = reshape(col(Q) + zeros("int64", [N, NG]), [N * NG, 1])
+    let r = where(eq(inT, 1), ptm, floordiv(Pm * q + floordiv(Qm, 2), Qm))
+    let Rg = where(eq(touched, 1), reshape(tsum(r), [N, NG]), floordiv(col(Pr) * qg + col(floordiv(Q, 2)), col(Q)))
+    let dlm = where(eq(tch, 1), rshr(qt * reshape(Rg, [N * NG, 1]), 24) - r, 0)
+    let dl = take(reshape(dlm, [-1]), base + member_pos())
+    let keep = ge(tgt, 0)
+    assign(X.LOSS, where(keep, lv, 0))
+    assign(X.LOG, cast(where(col(keep), dl, 0), "int32"))
+    assign(X.GL, cast(where(col(keep), qg - Rg, 0), "int32"))
+}
+
+# kl2tk on the GPU (examples/hybrid_int_kernels.tern kl2tk_grp, kl2tk_fin, kl2tk_dl after kl2_row's group level;
+# teach: the teacher's part first, tk_sel or a two-level teacher's tk_sel2 after its group level and grp_ms); scratch
+# KT2 (made once): [QG 2 N NG, W4 4 N NG, RQ 2 N, the teacher's group level 2 N NG, its token level's max / sum 2 N NG]
+let KT2: list[tensor[int64, 1]] = []
+fn gpu_kl2tk(X: Ctx, XT: Ctx, tgt: tensor[int64, 1], k, teach: logic) {
+    let c = X.cfg
+    let N = X.N
+    let NG = c.NG
+    let S = fdiv(c.V, NG)
+    if len(KT2) == 0 || len(KT2[0]) < 2 * N * NG {
+        while len(KT2) > 0 { let a = pop(KT2) }
+        for n in [2 * N * NG, 4 * N * NG, 2 * N, 2 * N * NG, 2 * N * NG] { push(KT2, zeros("int64", [n])) }
+    }
+    let T = tk()
+    if teach {
+        if XT.cfg.NG > 0 {
+            launch(K.kl2_row, N, XT.GL, XT.GL, XT.LOG, KT2[3], KT2[3], KT2[2], NG, c.V, 2)
+            launch(K.grp_ms, [cdiv(NG, 8), N], XT.LOG, GMEM32[0], KT2[4], NG, S)
+            launch(K.tk_sel2, N, XT.LOG, GRP32[0], KT2[3], KT2[4], tgt, T.I, T.A, T.P, T.S, c.V, NG, k)
+        } else {
+            launch(K.tk_sel, N, XT.LOG, tgt, T.I, T.A, T.S, c.V, k)
+        }
+        tk_two(XT.cfg.NG > 0)
+    }
+    let tp = TOPK[2]
+    launch(K.kl2_row, N, X.GL, X.GL, X.LOG, KT2[0], KT2[0], KT2[2], NG, c.V, 2)
+    launch(K.kl2tk_grp, [cdiv(NG, 8), N], X.LOG, GMEM32[0], GRP32[0], tgt, T.I, T.A, T.S, T.P, KT2[0], KT2[1], NG, S, k,
+           tp)
+    launch(K.kl2tk_fin, N, X.GL, tgt, KT2[0], KT2[1], KT2[2], X.LOSS, NG)
+    launch(K.kl2tk_dl, [cdiv(NG, 8), N], X.LOG, GMEM32[0], tgt, T.I, T.A, T.S, T.P, KT2[0], KT2[1], KT2[2], X.GL, NG, S,
+           k, tp)
 }
 
 # a forward-only context for a teacher's parameters (its own half copies of the matrices: not shared)

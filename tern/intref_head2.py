@@ -297,6 +297,96 @@ def kl2_loss(logits, gl, tlogits, tgl, tgt, groups):
     return np.where(keep, lv, 0), np.where(keep[:, None], dl, 0), np.where(keep[:, None], dgl, 0)
 
 
+# ------------------------------------------------------------------ distillation on the teacher's top k (teacher_topk=)
+#
+# The flat top-k KL (intref_hybrid.kl_topk_loss: the teacher's k most likely tokens T and one tail bucket) with the
+# student's probability q(v) = q(g) q(v | g) through its two-level product. Only the group scores (all NG) and the token
+# scores of the touched groups (the groups holding a token of T, at most k) are read: the dlogits are 0 in every other
+# group, so a teacher's part per position is k tokens (a cache, the trainer's teacher_cache=, keeps those) and the
+# student needs the touched groups' rows of E only (the gradient reaches the group scorer, the touched groups' E rows
+# and h).
+
+def teacher_part_flat(idx, a, St):
+    """A flat teacher's part (intref_hybrid.teacher_topk: indices, a = l - m, S) as (pt Q24, log pt Q16) on T, the
+    formulas of kl_topk_loss (S of a masked row may be 0: max(S, 1))."""
+    St = np.maximum(np.asarray(St, I64), 1)[:, None]
+    a = np.asarray(a, I64)
+    return ((R.iexp(a) << RT.F_PL) + (St >> 1)) // St, a - RT.iln(St[:, 0])[:, None]
+
+
+def teacher_topk2(tlogits, tgl, groups, k):
+    """A two-level teacher's part: T = the k tokens of the largest key pg(g) pt(v | g) (Q48: the exact product of its
+    two Q24 levels, kl_loss's softmax at each; ties: the lower id), in ascending id order (N, k); its p = rshr(key, 24)
+    (teacher_dist's p, Q24) and log p = log pg + log pt (Q16) on T. Returns (idx, lpt, pt): a cache keeps lpt in the
+    place of the flat part's a, and pt."""
+    NG, S, members = check_groups(groups, np.shape(tlogits)[-1])
+    lt = np.asarray(tlogits, I64)
+    pg, lpg = _soft(tgl)
+    pt, lpt = _soft(lt[:, members])
+    key = np.zeros(lt.shape, I64)
+    lp = np.zeros(lt.shape, I64)
+    key[:, members] = pg[..., None] * pt
+    lp[:, members] = lpg[..., None] + lpt
+    cols = np.broadcast_to(np.arange(lt.shape[-1], dtype=I64), lt.shape)
+    idx = np.sort(np.lexsort((cols, -key), axis=-1)[..., :k], axis=-1)
+    return idx, np.take_along_axis(lp, idx, -1), R.rshr(np.take_along_axis(key, idx, -1), RT.F_PL)
+
+
+def kl2_topk_loss(logits, gl, idx, pt, lpt, tgt, groups):
+    """KL(teacher || student) of a two-level student on the teacher's top k tokens T and one tail bucket (teacher_topk=K
+    with head=two; docs/integer_hybrid.md "Two-level head"). idx (N, k): T (ascending ids), pt (Q24) and lpt (Q16) the
+    teacher's p and log p on T (teacher_part_flat or teacher_topk2). The student, per row: q(g), log q(g) over the NG
+    group scores (kl_loss's softmax); for each touched group g (one holding a token of T) q(v | g), log q(v | g) over
+    its members' logits and q(v) = rshr(q(g) q(v | g), 24), log q(v) = log q(g) + log q(v | g). The tails: the
+    teacher's Pr = max(2^24 - sum_T pt, 0), the student's Qr = sum_{untouched h} q(h) + sum_{v touched, not in T} q(v)
+    (Q = max(Qr, 1)), and
+
+        loss = rshr(sum_T rshr(pt (lpt - log q), 16) + [Pr > 0] rshr(Pr (iln(Pr << 6) - iln(Q << 6)), 16), 8)  (Q16)
+
+    (kl_topk_loss's formula with q for ps: the KL of the two distributions coarsened to T and the tail). Its gradient
+    is the cross-entropy's against the target r = pt on T and the teacher's tail spread as the student's mass, r(v) =
+    (Pr q(v) + Q / 2) // Q off T in a touched group (an untouched group h as a whole: R(h) = (Pr q(h) + Q / 2) // Q;
+    a touched one R(g) = sum_{v in g} r(v)):
+
+        dgl_h = q(h) - R(h)                                      (Q24, every group)
+        dl_v  = rshr(R(g) q(v | g), 24) - r(v)                   (Q24, v in a touched group g; 0 in the others)
+
+    With k = V (every token in T, every group touched, Qr = 0) dl and dgl are kl2_loss's and the loss differs by the
+    tail term only (Pr: the teacher's rounding). Returns (loss (N,), dl (N, V), dgl (N, NG)); a target < 0: 0s."""
+    NG, S, members = check_groups(groups, np.shape(logits)[-1])
+    groups = np.asarray(groups, I64)
+    ls = np.asarray(logits, I64)
+    N, V = ls.shape
+    idx, pt, lpt = (np.asarray(x, I64) for x in (idx, pt, lpt))
+    qg, lqg = _soft(gl)
+    qt, lqt = _soft(ls[:, members])                # (every group's: only the touched groups' are read)
+    q = R.rshr(qg[..., None] * qt, RT.F_PL)        # (N, NG, S)
+    rows = np.arange(N)[:, None]
+    touched = np.zeros((N, NG), bool)
+    touched[rows, groups[idx]] = True
+    inT = np.zeros((N, V), bool)
+    inT[rows, idx] = True
+    ptv = np.zeros((N, V), I64)
+    ptv[rows, idx] = pt
+    inTm, ptm = inT[:, members], ptv[:, members]
+    lqv = np.zeros((N, V), I64)
+    lqv[:, members] = lqg[..., None] + lqt
+    lqT = np.take_along_axis(lqv, idx, -1)
+    Pr = np.maximum((1 << RT.F_PL) - pt.sum(-1), 0)
+    off = touched[..., None] & ~inTm
+    Qr = np.where(touched, 0, qg).sum(-1) + np.where(off, q, 0).sum(axis=(1, 2))
+    Q = np.maximum(Qr, 1)
+    tail = np.where(Pr > 0, R.rshr(Pr * (RT.iln(np.maximum(Pr, 1) << 6) - RT.iln(Q << 6)), 16), 0)
+    lv = R.rshr(R.rshr(pt * (lpt - lqT), 16).sum(-1) + tail, 8)
+    r = np.where(inTm, ptm, (Pr[:, None, None] * q + (Q[:, None, None] >> 1)) // Q[:, None, None])
+    Rg = np.where(touched, r.sum(-1), (Pr[:, None] * qg + (Q[:, None] >> 1)) // Q[:, None])
+    dgl = qg - Rg
+    dl = np.zeros(ls.shape, I64)
+    dl[:, members] = np.where(touched[..., None], R.rshr(Rg[..., None] * qt, RT.F_PL) - r, 0)
+    keep = np.asarray(tgt, I64) >= 0
+    return np.where(keep, lv, 0), np.where(keep[:, None], dl, 0), np.where(keep[:, None], dgl, 0)
+
+
 # ------------------------------------------------------------------ inference
 
 def isoft(s, f=F_P):

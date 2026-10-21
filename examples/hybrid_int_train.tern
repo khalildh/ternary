@@ -94,7 +94,8 @@ fn if_str(c: logic, a: str, b: str) -> str {
 # teacher=STATE: distillation: the loss is KL(teacher || student) of the next-token distributions (the teacher: a
 # checkpoint of the same model shape, run forward-only on the same windows) instead of the cross-entropy; the train
 # lines report the KL, the val lines the cross-entropy as always. teacher_topk=K (1..256): the KL on the teacher's K
-# most likely tokens and one tail bucket instead (HM.kl_tk; not the default: it changes the loss). teacher_cache=DIR
+# most likely tokens and one tail bucket instead (HM.kl_tk; a two-level student: HM.kl2tk, "the two-level head" below;
+# not the default: it changes the loss). teacher_cache=DIR
 # (with teacher_topk): the teacher's part of step s (its top K indices, l - m, S per position: HM.TK) is read from
 # DIR/step_NNNNN.* when there (the step's tokens must match the stored ones), else computed by the teacher and written
 # there: a later run on the same windows (same data, seed, batch shape) skips the teacher's forward; without teacher=
@@ -124,6 +125,14 @@ fn tc_load(t, tok: tensor[int64, 1]) {
     assign(T.I, load_tensor(p + ".ti.npy", "int32", 2))
     assign(T.A, load_tensor(p + ".ta.npy", "int64", 2))
     assign(T.S, load_tensor(p + ".ts.npy", "int64", 1))
+    let two = file_exists(p + ".tp.npy")              # (a two-level teacher's part: log p in A, p)
+    if two {
+        if -HM.has_groups() {
+            panic(format("teacher_cache: step {} of {} is a two-level teacher's (for a two-level student)", t, TCACHE))
+        }
+        assign(T.P, load_tensor(p + ".tp.npy", "int64", 2))
+    }
+    HM.tk_two(two)
     HM.tk_loaded(true)
 }
 
@@ -136,6 +145,7 @@ fn tc_save(t, tok: tensor[int64, 1]) {
     save_tensor(p + ".tok.npy", tok)
     save_tensor(p + ".ti.npy", T.I)
     save_tensor(p + ".ta.npy", T.A)
+    if HM.TOPK[2] == 1 { save_tensor(p + ".tp.npy", T.P) }
     save_tensor(p + ".ts.npy", T.S)                 # (last: its presence marks the step complete)
 }
 fn qround(x) { return int(floor(x + 0.5)) }
@@ -252,7 +262,10 @@ fn setup_teacher(c: HM.Cfg, seed) {
 # checkpoint (STATE/groups.npy), read back on a resume, a branch, from= / init= of a two-level state, eval, merge and by
 # the decoders. Training computes the target groups' logits only (the gathered head); mixed= diffusion steps take the
 # two-level loss on their masked positions; teacher= (a flat teacher of the same shape, or a two-level one with the same
-# map; not teacher_topk= / teacher_cache=) is KL over every token through the two-level product (HM.kl2: all the logits).
+# map) is KL over every token through the two-level product (HM.kl2: all the logits); with teacher_topk=K the KL on the
+# teacher's top K tokens and a tail bucket through the product (HM.kl2tk: the group scores and the touched groups'
+# logits are read, the dlogits 0 in the other groups; a two-level teacher's top K by its product, HM.tk_sel2), and
+# teacher_cache= keeps that teacher part (a two-level teacher's also its p: step_NNNNN.tp.npy).
 
 # a state's groups.npy (its own or its run's), "" without
 fn groups_file(dir) {
@@ -282,14 +295,13 @@ fn use_groups(c: HM.Cfg, gf) -> HM.Cfg {
 fn setup_groups(c: HM.Cfg, dir) {
     if c.NG > 0 { let c2 = use_groups(c, groups_file(dir)) }
 }
-fn check_head_opts(c: HM.Cfg) {
-    if c.NG > 0 & (TCACHE != "" | opt("teacher_topk", "0") != "0") {
-        panic("the two-level head (head=two): distillation on the full distribution (not teacher_topk= or teacher_cache=)")
-    }
-    # elazy=1: the lazy rule on E (a semantic change, docs/integer_hybrid.md "E's per-step cost"): a row of E the step
-    # does not touch (an input token's, or in a kept row's target group) is not stepped; give it on every resume
+# elazy=1: the lazy rule on E (a semantic change, docs/integer_hybrid.md "E's per-step cost"): a row of E the step
+# does not touch (an input token's, or in a kept row's target group) is not stepped; give it on every resume
+fn setup_elazy(c: HM.Cfg) {
     if opt("elazy", "0") == "1" {
-        if c.NG == 0 | TEACHER != "" | ETRIT { panic("elazy=1: a two-level head (head=two) without teacher= or etrit=1") }
+        if c.NG == 0 | TEACHER != "" | TCACHE != "" | ETRIT {
+            panic("elazy=1: a two-level head (head=two) without teacher= / teacher_cache= or etrit=1")
+        }
         HM.set_elazy(true)
         print("elazy: E's untouched rows are not stepped (the lazy rule)")
     }
@@ -753,7 +765,6 @@ if mode == "steps" {
     let ry = yarn_of(c, "", c.T)
     if len(ry) == 2 { HM.set_yarn(ry[0], ry[1]) }
     setup_groups(c, dir)                                # (a two-level head: DIR/groups.npy)
-    check_head_opts(c)
     HM.set_qlevels(qlevels_of(""))
     let P = HM.from_float(c, load_tensor(dir + "/params.npy", "float32", 1), seed)
     set_freeze(c)
@@ -761,6 +772,7 @@ if mode == "steps" {
     setup_etrit(c, P, seed, lr, "")
     let X = HM.with_gain_wd(HM.ctx(c, GPU), parse_int(opt("gain_wd", "0")))
     let Bw = HM.bwd_bufs(X)
+    setup_elazy(c)
     setup_teacher(c, seed)
     mixed_setup(X)
     let toks = load_tensor(dir + "/tok.npy", "int64", 2)
@@ -962,7 +974,6 @@ fn train(run) {
         save_tensor(run + "/groups.npy", HM.groups())
         print(format("two-level head: {} groups of {} tokens ({})", c.NG, fdiv(c.V, c.NG), gf))
     }
-    check_head_opts(c)
     let N = c.B * c.T
     let tokens = parse_int(opt("tokens", "2000000"))
     let steps = fdiv(tokens + N - 1, N)
@@ -1129,6 +1140,7 @@ fn train(run) {
     }
     set_gains(c, P, opt("set_gain", ""), seed)
     setup_etrit(c, P, seed, lr, src)
+    setup_elazy(c)
     setup_teacher(c, seed)
     mixed_setup(X)
     if MIXED > 0 & (train_mask != "" | train_img != "") {
