@@ -1649,6 +1649,55 @@ gpu kernel xent2g(L: buf[int32], GL: buf[int32], RG: buf[int32], RSL: buf[int32]
     }
 }
 
+# ---------------------------------------------------------------- selective backprop (selbp=)
+# The backward uses only the k positions of the batch with the largest loss; the loss and the evaluation still cover
+# every position. selthr (one threadgroup over the N rows) finds tau = the largest value with at least k rows at a
+# loss >= tau and writes KEEP (ties are kept, so the kept count is >= k: the smallest such set, no index tie-break);
+# selmask zeroes the dlogits of the other rows (their loss in LOSS is untouched). The tensor code's sel_rows /
+# xent2g computes the same tau by the same bisection.
+gpu kernel selthr(LOSS: buf[int64], KEEP: buf[int32], N: uint32, k: uint32) group 256 {
+    let red = shared("int64", 8)
+    let tid = local_index()
+    let ch = floordiv(N + 255, 256)
+    let c0 = min(tid * ch, N)
+    let c1 = min(c0 + ch, N)
+    let mx = int64(0)
+    for c in c0..c1 { mx = max(mx, LOSS[c]) }
+    mx = simd_max(mx)
+    if lane_id() == 0 { red[simd_id()] = mx }
+    barrier()
+    for z in uint32(0)..8 { mx = max(mx, red[z]) }
+    barrier()
+    let lo = int64(0)
+    let hi = mx
+    while lo < hi {
+        let mid = lo + bit_shr(hi - lo + 1, 1)
+        let n = int64(0)
+        for c in c0..c1 { n = n + select(LOSS[c] >= mid, int64(1), int64(0)) }
+        if tg_sum64(red, n) >= int64(k) { lo = mid } else { hi = mid - 1 }
+    }
+    for c in c0..c1 { KEEP[c] = select(LOSS[c] >= lo, int32(1), int32(0)) }
+}
+
+# the dlogits of a row the backward skips: 0 (as a masked target's)
+gpu kernel selmask(L: buf[int32], GL: buf[int32], KEEP: buf[int32], NG: uint32, S: uint32) group 256 {
+    let row = group_id()
+    if KEEP[row] != 0 { return }
+    let tid = local_index()
+    let o = uint64(row) * uint64(S)
+    let og = uint64(row) * uint64(NG)
+    let j = tid
+    while j < S {
+        L[o + uint64(j)] = 0
+        j = j + 256
+    }
+    j = tid
+    while j < NG {
+        GL[og + uint64(j)] = 0
+        j = j + 256
+    }
+}
+
 # dX's quantizer of the gathered dlogits (qrow on row n = ROWS[r] of w = L e, e = eP at its group's members), one
 # simdgroup per sorted row r: q as halves at Q[r ld + j] (a padding row: 0s), the GEMM's row factor and k into RC[n],
 # RK[n]; the draws at n V + MEM[g S + j]

@@ -374,6 +374,33 @@ fn rule_name() -> str {
     return "srm"
 }
 
+# Selective backprop (selbp=F, 0 < F < 1): the backward uses only the F fraction of a batch's positions with the
+# largest loss (the loss the run reports and every evaluation still cover all of them). SELF: F in Q16; SEL: the
+# resulting k rows per step (0: off); SELB: the GPU's per-row keep flags. setup_selbp after ctx().
+let SELF = ints_zeros(1)
+let SEL = ints_zeros(1)
+let SELB: list[tensor[int32, 1]] = []
+fn set_selbp(fq16) { SELF[0] = fq16 }
+fn selbp_on() -> logic { return SEL[0] > 0 }
+fn sel_k() -> int { return SEL[0] }
+fn setup_selbp(X: Ctx) {
+    if SELF[0] <= 0 | SELF[0] >= 65536 { return () }
+    if X.cfg.NG == 0 { panic("selbp=: the gathered two-level head (head=two groups=FILE)") }
+    SEL[0] = max(1, fdiv(SELF[0] * X.N, 65536))
+    if X.gpu { push(SELB, zeros("int32", [X.N])) }
+}
+
+# the keep mask: the largest tau with at least SEL[0] positions at a loss >= tau (ties kept, as the gpu kernel selthr)
+fn sel_rows(LOSS: tensor[int64, 1]) -> tensor[int64, 1] {
+    let lo = 0
+    let hi = tmax(LOSS)
+    while lo < hi {
+        let mid = lo + fdiv(hi - lo + 1, 2)
+        if tsum(cast(gt(LOSS, mid - 1), "int64")) >= SEL[0] { lo = mid } else { hi = mid - 1 }
+    }
+    return cast(gt(LOSS, lo - 1), "int64")
+}
+
 fn set_attn_rows(TW) { ATTW[0] = TW }
 fn set_attn(mode, chunk) {
     if mode != 0 & mode != 1 { panic("hybrid_int_model: set_attn mode 0 (stored) or 1 (recompute)") }
@@ -1668,8 +1695,10 @@ fn xent2g(X: Ctx, st: H2Step) {
     let lg = soft_xent(X.GL, st.g, one)
     let lt_ = soft_xent(X.LOG, st.slot, one)
     assign(X.LOSS, where(st.keep, lg + lt_, 0))
-    assign(X.GL, where(col(st.keep), X.GL, 0))
-    assign(X.LOG, where(col(st.keep), X.LOG, 0))
+    let kp = st.keep
+    if selbp_on() { kp = st.keep * sel_rows(X.LOSS) }      # (selective backprop: the other rows' dlogits are 0)
+    assign(X.GL, where(col(kp), X.GL, 0))
+    assign(X.LOG, where(col(kp), X.LOG, 0))
 }
 
 # head_dx (tensor code): lin_dx of E on the dense dlogits that X.LOG gathers: per row w = dl e, k, m', the SR draws at
@@ -1763,6 +1792,10 @@ fn gpu_head2(X: Ctx, P: Params, st: H2Step) {
                HI32, ld, B.ld[2], S, 128)
     }
     launch(K.xent2g, X.N, X.LOG, X.GL, T[4], T[5], X.LOSS, c.NG, S)
+    if selbp_on() {
+        launch(K.selthr, 1, X.LOSS, SELB[0], X.N, SEL[0])
+        launch(K.selmask, X.N, X.LOG, X.GL, SELB[0], c.NG, S)
+    }
 }
 
 # the gathered head's backward on the GPU: dh (rows of no target group 0; qrow2, immg mode 2) into DH, and (fr) E's head
