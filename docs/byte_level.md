@@ -484,6 +484,326 @@ on chat:
 The small-scale results in this document are evidence that a trit vocabulary table **can be learned**; they say
 nothing about converting one.
 
+## Factored output heads at large vocabularies
+
+Which output head should the planned 3^11 = 177,147-token vocabulary use (docs/next_pretraining.md, "The output
+head for 3^11 tokens")? A flat softmax over 177k tokens would be ~160 % of a d768 model's compute; the factored
+heads score ~1k rows per position. This study measures their cost in bits per byte on the token proxy at
+V = 3^6, 3^8, 3^9, how it changes with depth, how much the grouping matters, the "both at once" schemes (a group
+scorer on a flat model, mixed flat + two-level training), the streaming flat loss, and decoding. Code:
+`bytelevel/factored_head.py` (JAX, CPU; tests `tests/test_factored_head.py`), the grid `bytelevel/factored_grid.py`,
+the corpus `bytelevel/gutenberg_corpus.py`; results: `bytelevel/results/factored_heads.json` (summary) and
+`bytelevel/results/factored/v<V>/<run>.json` (every run).
+
+**Short answer.** The two-level head is viable at 3^11 and the 48k fallback is not needed: with context-vector
+groups it is 0.01 worse than the tied flat softmax at V = 729 and 0.03-0.04 better at 6561 and 19683, and with an
+untied shared group embedding G it is better at every V (-0.012, -0.043, -0.058), matching a flat head with its
+own output table at 19683 for 20k extra parameters instead of 2.5M. **The cost does not grow with depth; it
+shrinks**: every factored head gains on the tied flat from V = 729 to 19683 (0.01-0.03 bits per byte per trit
+level). The grouping matters (context vectors beat id order, frequency balancing and Brown classes by
+0.02-0.05). The "both at once" schemes do not work as specified: mixed training keeps the fast (two-level) mode
+good but lets the exact (flat) mode drift by +0.04 to +0.69, and a scorer on a trained flat model loses
+0.02-0.09 in fast mode. Recommendation: **two-level, 243 x 729, context-vector groups from the current model,
+untied G, trained two-level only**; the two-level product is itself the exact full distribution when one is
+needed. Trees with context-vector groups are better still (-0.11 at 19683), but each node has its own rows
+(+3.8M parameters at V = 19683, more than the rest of the proxy; ~200M at 3^11 x d768), and how much of their gain
+comes from those parameters is untested.
+
+### Setup
+
+- **Corpus.** FineWeb-Edu and TinyStories were not reachable from the cloud container (huggingface.co is
+  blocked by its network policy), so the corpus is 201 Project Gutenberg books cloned from the GITenberg
+  repositories on GitHub (`bytelevel/gutenberg_corpus.py --list bytelevel/results/factored/gutenberg_books.txt
+  --clone`; 101.9 MB; header and license cut; books in a fixed pseudo-random order, the last 5% held out: a few
+  whole books, 5.09 MB). English prose, not web text: absolute numbers are not comparable with FineWeb.
+- **Tokenizers.** Byte-level BPE (HF `tokenizers`, ByteLevel pre-tokenizer after single-digit splitting) with
+  V = 729, 6561, 19683: 2.14, 3.16, 3.58 bytes per token. Deterministic: the corpus and token arrays have the
+  same sha256 on every machine that ran (`bytelevel/results/factored/corpus.json`).
+- **Model.** exp.py's token proxy: D = 128, 4 layers, 4 heads, BitNet b1.58 ternary weights, context 256 bytes,
+  16 kB batches, 20 M training bytes per run (~1220 steps), AdamW lr 2e-3, warmup and cosine. Metric: val bits per
+  byte over the whole held-out tail (exact bytes per token). Seeds 0 and 1 for the main comparisons: the seed
+  spread is 0.0006-0.004 (flat 2.432 / 2.432, 2.255 / 2.254, 2.209 / 2.205; two-level ctx 0.004-0.006), so
+  differences above ~0.01 are real for this setup (one corpus, small models, short training).
+- **Flat losses** stream over chunks of 2187 rows of E (Cut Cross-Entropy, below); the first four V = 19683 flat
+  runs used the materialized loss, which the test shows equal to float tolerance.
+- **Heads.** `tied`: flat, logits h E^T (the baseline). `full`: flat with its own V x D output table. `two`:
+  3^a groups x 3^b tokens (27 x 27, 81 x 81, 81 x 243; 243 x 729 at 3^11): a softmax over the groups (one row and
+  a bias per group) times a softmax over the true group's tokens with the rows tied to E. `tree`: 3-ary, depth
+  log3 V, every node a 3-way softmax with its own rows and biases; `tree9`: 9-way nodes, half the depth.
+  `--G`: E[t] = R[t] + G[group(t)], G one row per group started at 0, tied to the group scorer's rows or untied.
+- **Groupings** (a permutation table token -> leaf; leaves of a group are contiguous): `id` (BPE id order),
+  `freqbal` (each node's children get equal training frequency, exact sizes), `brown` (size-balanced classes of
+  the class-bigram LM, the exchange algorithm as hard EM under a size cap, 10 passes over the bigram counts),
+  `ctx` (per token the mean final hidden state at the positions just before its occurrences, over 4 M training
+  tokens of the flat model with its own table; tokens seen < 50 times mixed toward the mean of their two BPE
+  parents' vectors; recursive balanced 3-way k-means on the unit vectors, the two-level groups being the top a
+  levels), `ctx-regroup` (ctx, then at 50% of the steps a balanced k-means of the model's own unit token rows
+  into 3^a groups started at the current groups' centroids).
+- **Group scorer on a flat model** (`scorer`): the flat model of seed 1 frozen, a group scorer (one row and a bias
+  per group) trained for 4 M bytes by cross-entropy to the flat group probabilities (log of the sum of each
+  group's tokens' flat probabilities); exact mode = the flat model, fast mode = the scorer's groups times the
+  flat rows' in-group softmax.
+- **Mixed** (`mix<k>`): the two-level loss everywhere plus, at a random 1/k of the positions, the streaming flat
+  loss and the scorer's distillation to the flat group probabilities; `mix16decay`: 1/4 in the last 20%.
+
+### Results: val bits per byte, gap to the tied flat softmax (same seed; negative = better)
+
+| head | V = 729 (n = 6) | 6561 (n = 8) | 19683 (n = 9) |
+|---|---:|---:|---:|
+| flat, tied (bits per byte) | 2.432 / 2.432 | 2.255 / 2.254 | 2.209 / 2.205 |
+| flat, own output table | -0.072 | -0.089 | -0.055 |
+| two-level, id order | +0.034 / +0.029 | +0.021 / +0.018 | -0.012 |
+| two-level, frequency-balanced | +0.026 | +0.012 | +0.000 |
+| two-level, Brown classes | +0.044 | +0.003 | -0.022 |
+| two-level, context vectors | +0.013 / +0.009 | -0.024 / -0.029 | -0.039 / -0.032 |
+| two-level, context vectors, regrouped at 50% | +0.057 | +0.036 | +0.000 |
+| two-level, id + G tied | +0.057 | +0.038 | – |
+| two-level, id + G untied | +0.018 | +0.005 | -0.018 |
+| two-level, ctx + G tied | +0.035 | -0.007 | – |
+| two-level, ctx + G untied | -0.012 | -0.043 | -0.058 |
+| tree (3-way), id order | +0.016 | -0.007 | -0.035 |
+| tree (3-way), context vectors | -0.028 | -0.079 | -0.106 |
+| tree (9-way), context vectors | -0.038 | -0.086 | -0.107 |
+
+Bits per token by frequency bucket (training-frequency rank: top 10% of the vocabulary, middle 40%, bottom 50%; seed 0):
+
+| head | V | top 10% | middle 40% | bottom 50% |
+|---|---:|---:|---:|---:|
+| tied | 729 | 4.33 | 6.01 | 6.93 |
+| tied | 6561 | 5.65 | 9.71 | 11.28 |
+| tied | 19683 | 6.16 | 12.22 | 14.88 |
+| full | 729 | 4.17 | 5.86 | 6.74 |
+| full | 6561 | 5.44 | 9.30 | 10.79 |
+| full | 19683 | 6.00 | 11.94 | 14.58 |
+| two-id | 729 | 4.38 | 6.10 | 7.04 |
+| two-id | 6561 | 5.67 | 9.84 | 11.48 |
+| two-id | 19683 | 6.14 | 12.18 | 14.60 |
+| two-ctx | 729 | 4.34 | 6.06 | 6.95 |
+| two-ctx | 6561 | 5.59 | 9.61 | 11.06 |
+| two-ctx | 19683 | 6.11 | 11.88 | 14.22 |
+| two-ctx-Guntied | 729 | 4.31 | 5.98 | 6.89 |
+| two-ctx-Guntied | 6561 | 5.55 | 9.52 | 10.96 |
+| two-ctx-Guntied | 19683 | 6.06 | 11.77 | 14.13 |
+| tree-id | 729 | 4.32 | 6.06 | 7.11 |
+| tree-id | 6561 | 5.60 | 9.75 | 11.31 |
+| tree-id | 19683 | 6.09 | 12.11 | 14.03 |
+| tree-ctx | 729 | 4.25 | 5.97 | 6.86 |
+| tree-ctx | 6561 | 5.47 | 9.36 | 10.74 |
+| tree-ctx | 19683 | 5.96 | 11.54 | 13.35 |
+| tree9-ctx | 729 | 4.25 | 5.93 | 6.83 |
+| tree9-ctx | 6561 | 5.45 | 9.33 | 10.74 |
+| tree9-ctx | 19683 | 5.96 | 11.53 | 13.32 |
+
+- **Factored heads lose nothing at this scale, and gain with V.** Two-level with arbitrary (id) groups is +0.03
+  at V = 729 and -0.01 at 19683; with context-vector groups +0.01, -0.03, -0.035; the trees likewise. The likely
+  reason for the trend: the tied flat head is the weakest flat head (its own table is 0.055-0.09 better), and the
+  factored heads' extra rows (group rows, node rows) and the in-group softmax over a few hundred related tokens
+  help more as V grows and each token is rarer.
+- **The grouping matters, and it has to come from a model.** Context vectors are the best two-level grouping at
+  every V (0.02-0.05 better than id order); frequency balancing helps a little at small V and not at 19683;
+  Brown classes are the worst at 729 and the second best at 19683 (-0.022).
+- **G untied helps, G tied hurts.** Untied, G is worth a further 0.02 at every V and brings two-level level with
+  the flat head that has its own 2.5M-parameter table (2.151 vs 2.153 at 19683). Tied to the group scorer's rows
+  it costs 0.02-0.03 (with id and with ctx groups, V = 729 and 6561): one vector apparently cannot be both the
+  group's shared meaning and the direction that scores it.
+- **Trees with context-vector groups are the best heads** (-0.028, -0.079, -0.106; the 9-way tree equal to the
+  3-way one at half the depth) and the best on rare tokens (13.3 bits per bottom-bucket token at 19683 vs 14.9
+  for the tied flat). But they carry their own rows at every node, ~1.5 V x D: 3.8M parameters at V = 19683, more
+  than the rest of the model, against 10k for the two-level group scorer. At 3^11 x d768 that is ~200M parameters,
+  so a tree is only a candidate with its leaf rows tied to E (not tested).
+- **Regrouping mid-training, as done here, hurts at every V**: at 50% of the steps it moved 54-80% of the
+  tokens to other groups (392 / 729, 5213 / 6561, 11316 / 19683); the val loss on a 400-window slice jumped
+  from 2.57 / 2.26 / 2.17 to 4.33 / 5.06 / 4.85, was back near the old level ~150 steps later, and the runs ended
+  0.04-0.06 worse than keeping the context-vector groups (+0.057 / +0.036 / +0.000 vs +0.011 / -0.026 / -0.036).
+  A gentler regroup (capped moves, the group rows refitted to their new members before training goes on) would
+  be needed; the plan's "small bump that recovers" is not what happened.
+
+### Exact and fast modes: the group scorer and mixed training
+
+| run | V | fast mode | exact mode | KL(flat groups ‖ scorer), bits | group offset sd |
+|---|---:|---:|---:|---:|---:|
+| scorer-ctx | 729 | +0.086 | +0.000 | 0.142 | 0.09 |
+| scorer-ctx | 6561 | +0.032 | +0.000 | 0.089 | 0.11 |
+| scorer-ctx | 19683 | +0.017 | +0.000 | 0.099 | 0.08 |
+| mix4-ctx | 729 | +0.027 | +0.042 | 0.104 | 0.11 |
+| mix4-ctx | 6561 | -0.012 | +0.047 | 0.219 | 0.26 |
+| mix4-ctx | 19683 | -0.018 | +0.135 | 0.324 | 0.32 |
+| mix16-ctx | 729 | +0.014 | +0.094 | 0.313 | 0.26 |
+| mix16-ctx | 6561 | -0.024 | +0.235 | 0.815 | 0.41 |
+| mix16-ctx | 19683 | -0.031 | +0.370 | 1.014 | 0.60 |
+| mix64-ctx | 729 | +0.007 | +0.285 | 0.972 | 0.56 |
+| mix64-ctx | 6561 | -0.021 | +0.520 | 2.072 | 0.78 |
+| mix64-ctx | 19683 | -0.035 | +0.686 | 2.466 | 1.00 |
+| mix16decay-ctx | 729 | +0.019 | +0.075 | 0.199 | 0.18 |
+| mix16decay-ctx | 6561 | -0.008 | +0.189 | 0.485 | 0.32 |
+
+- **Mixed training keeps the fast mode, not the exact mode.** The fast (two-level) mode of mixed training is as
+  good as plain two-level training (mix16 at 6561: 2.2307 vs 2.2311), so the sampled flat loss does not hurt it.
+  But the flat mode drifts: the in-group softmax is unchanged by a constant added to a group's scores, so
+  two-level training leaves each group's score level free, and the flat loss on a sample of positions does not
+  pin them: at V = 19683 +0.135 (1/4), +0.370 (1/16), +0.686 (1/64), and the drift grows with V at every
+  fraction (1/16: +0.094, +0.235, +0.370). The group offsets' spread (log of the flat over the scorer group mass,
+  weighted sd) grows from 0.1 to 1.0 nats as the flat fraction falls and V grows. A denser flat phase at the end
+  (1/4 in the last 20%) only removes a fifth of the drift. No flat fraction tried keeps the two modes within
+  0.01; even 1/4 is 0.04-0.15 apart, so the smallest fraction that would is above 1/4.
+- **A scorer on a trained flat model** gives a fast mode 0.086 / 0.032 / 0.017 behind the flat model: the
+  linear group decision cannot fit the flat model's group probabilities well at small V, better at large V.
+- **So the exact mode is not worth its cost.** The two-level product p(group) p(token | group) is a complete,
+  exactly normalized distribution over all V tokens; it is what the two-level numbers above measure. When
+  something needs every token's probability (distillation from a teacher, rankings), compute it for all tokens
+  (one pass over E and the group rows: flat cost, only then) instead of training a second, flat calibration.
+
+### Decoding
+
+Sampling and the loss need no search (level-by-level ancestral sampling matched the exact product distribution in
+every run: total variation 0.013-0.054 against the same noise floor from 200k samples). Only the most likely token
+(greedy, temperature 0) and exact top-k need one. Two-level: the certified search scores groups in order of
+probability and stops when the best token found beats the next group's probability (valid since
+p(token) <= p(group)); first 4096 val positions:
+
+| head | V | argmax in top group | certified top-1 within 1 / 3 / 9 groups | mean groups | top-10 within 9 | mean groups (top-10) |
+|---|---:|---:|---:|---:|---:|---:|
+| two-id | 729 | 0.73 | 0.49 / 0.87 / 1.00 | 2.0 | 0.52 | 9.0 |
+| two-id | 6561 | 0.79 | 0.55 / 0.84 / 0.97 | 2.4 | 0.46 | 13.2 |
+| two-id | 19683 | 0.77 | 0.45 / 0.88 / 0.96 | 2.6 | 0.56 | 12.2 |
+| two-freqbal | 729 | 0.78 | 0.62 / 0.86 / 0.99 | 2.0 | 0.10 | 14.0 |
+| two-freqbal | 6561 | 0.89 | 0.84 / 0.94 / 0.97 | 1.8 | 0.02 | 23.3 |
+| two-freqbal | 19683 | 0.92 | 0.87 / 0.93 / 0.97 | 2.0 | 0.00 | 27.1 |
+| two-brown | 729 | 0.77 | 0.46 / 0.86 / 1.00 | 2.1 | 0.80 | 7.4 |
+| two-brown | 6561 | 0.81 | 0.55 / 0.86 / 0.97 | 2.4 | 0.55 | 11.4 |
+| two-brown | 19683 | 0.89 | 0.64 / 0.87 / 0.95 | 2.4 | 0.61 | 10.1 |
+| two-ctx | 729 | 0.74 | 0.41 / 0.80 / 1.00 | 2.3 | 0.81 | 7.4 |
+| two-ctx | 6561 | 0.72 | 0.52 / 0.79 / 0.97 | 2.5 | 0.49 | 11.4 |
+| two-ctx | 19683 | 0.74 | 0.49 / 0.81 / 0.96 | 2.6 | 0.42 | 12.5 |
+
+Trees: how often greedy decoding level by level gives the argmax of the full product distribution, and with a beam
+of 3 / 9 partial paths per level:
+
+| head | V | greedy = argmax | beam 3 | beam 9 | sampling TV (noise floor) |
+|---|---:|---:|---:|---:|---:|
+| tree-id | 729 | 0.574 | 0.928 | 0.999 | 0.013 (0.014) |
+| tree-id | 6561 | 0.652 | 0.933 | 0.991 | 0.032 (0.033) |
+| tree-id | 19683 | 0.720 | 0.952 | 0.991 | 0.054 (0.054) |
+| tree-ctx | 729 | 0.551 | 0.924 | 1.000 | 0.014 (0.014) |
+| tree-ctx | 6561 | 0.592 | 0.880 | 0.990 | 0.036 (0.037) |
+| tree-ctx | 19683 | 0.629 | 0.900 | 0.993 | 0.057 (0.057) |
+| tree9-ctx | 729 | 0.580 | 0.955 | 1.000 | 0.015 (0.015) |
+| tree9-ctx | 6561 | 0.633 | 0.917 | 0.995 | 0.034 (0.034) |
+| tree9-ctx | 19683 | 0.681 | 0.916 | 0.995 | 0.051 (0.052) |
+
+- Two-level greedy (the top group's best token) is the true argmax 72-89% of the time; the certified search
+  needs 2.0-2.6 groups on average (at 3^11: ~243 + 2.5 x 729 ≈ 2100 rows, ~1.2% of a flat head) and proves the
+  argmax within 3 groups 79-94% of the time. Exact top-10 needs 7-13 groups (frequency-balanced groups 14-23:
+  each group then mixes frequent and rare tokens).
+- Trees need a beam: greedy is right 55-72% of the time, a beam of 3 88-95%, a beam of 9 99.0-99.9%.
+
+### Depth trend and the extrapolation to 3^11
+
+Gap to the tied flat against the number of trit levels n (least squares on the seed means, 3 points):
+
+| head | gaps at n = 6 / 8 / 9 | slope per level | linear fit at n = 11 |
+|---|---|---:|---:|
+| mix16-ctx | +0.014 / -0.024 / -0.031 | -0.0157 ± 0.0030 | -0.066 ± 0.011 |
+| mix4-ctx | +0.027 / -0.012 / -0.018 | -0.0156 ± 0.0035 | -0.053 ± 0.013 |
+| mix64-ctx | +0.007 / -0.021 / -0.035 | -0.0142 ± 0.0000 | -0.064 ± 0.000 |
+| scorer-ctx | +0.086 / +0.032 / +0.017 | -0.0236 ± 0.0028 | -0.034 ± 0.010 |
+| tree-ctx | -0.028 / -0.079 / -0.106 | -0.0257 ± 0.0005 | -0.156 ± 0.002 |
+| tree-id | +0.016 / -0.007 / -0.035 | -0.0161 ± 0.0041 | -0.063 ± 0.014 |
+| tree9-ctx | -0.038 / -0.086 / -0.107 | -0.0230 ± 0.0007 | -0.154 ± 0.003 |
+| two-brown | +0.044 / +0.003 / -0.022 | -0.0217 ± 0.0012 | -0.064 ± 0.004 |
+| two-ctx | +0.011 / -0.026 / -0.036 | -0.0160 ± 0.0023 | -0.070 ± 0.008 |
+| two-ctx-Guntied | -0.012 / -0.043 / -0.058 | -0.0154 ± 0.0002 | -0.089 ± 0.001 |
+| two-ctx-regroup | +0.057 / +0.036 / +0.000 | -0.0178 ± 0.0063 | -0.028 ± 0.022 |
+| two-freqbal | +0.026 / +0.012 / +0.000 | -0.0082 ± 0.0012 | -0.015 ± 0.004 |
+| two-id | +0.031 / +0.019 / -0.012 | -0.0133 ± 0.0063 | -0.032 ± 0.023 |
+| two-id-Guntied | +0.018 / +0.005 / -0.018 | -0.0111 ± 0.0043 | -0.036 ± 0.015 |
+
+The slope is negative for every factored head (-0.008 to -0.026 per level); with three points and one degree of
+freedom the standard errors are far too optimistic, and a trend that levels off past n = 9 fits as well. What
+the data support at 3^11: the factored heads' cost does not grow with depth; two-level with context-vector groups
+should be at or below the tied flat (between its n = 9 gap, -0.035, and the linear -0.07), well inside the doc's
+<= 0.03 bar. The larger caveat is scale: small models, 20 M bytes, one corpus; a flat head that is better trained
+may close the gap, which is what the planned 3^10 vs 3^11 run on the real model would show.
+
+### Compute, memory and the streaming flat loss
+
+Head forward + backward over 1024 positions at D = 128 (one CPU core, JAX; `factored_head bench`; temp = XLA's temporary
+buffers; measured next to two training runs, so noisy):
+
+| head | rows / position | V = 19683: ms | temp MB | V = 177147: ms | temp MB |
+|---|---:|---:|---:|---:|---:|
+| flat-dense | 19683 / 177147 | 278 | 81 | 3859 | 1451 |
+| flat-stream1 | 19683 / 177147 | 270 | 12 | 2092 | 12 |
+| flat-stream3 | 19683 / 177147 | 287 | 12 | 2556 | 12 |
+| flat-stream1-thr1e-6 | 19683 / 177147 | 232 | 12 | 2165 | 12 |
+| two | 324 / 972 | 188 | 257 | 588 | 770 |
+| mixed-1/4 | 5245 / 45259 | 284 | 279 | 1398 | 952 |
+| mixed-1/16 | 1554 / 12044 | 215 | 278 | 998 | 951 |
+| mixed-1/64 | 632 / 3740 | 205 | 277 | 871 | 950 |
+| tree | 27 / 33 | 11 | 26 | 63 | 32 |
+| tree9 | 39 / 48 | 12 | 31 | 78 | 40 |
+
+- **Rows per position** are what a kernel pays: at 3^11 flat 177,147, two-level 972 (~0.5%), the tree 33, mixed
+  at 1/16 ~12k. At d768 that is 136M vs 0.75M multiply-adds per token (the doc's table).
+- **Memory**: the materialized flat loss needs 1.45 GB of temporaries per 1024 positions at 177k (logits and
+  their softmax); the streaming loss 12 MB, at any V, and it is faster here (2.1 s vs 3.9 s: the dense softmax
+  is memory-bound). Three exact passes cost 22% more than one at 177k.
+- **JAX's two-level is gather-bound**: it copies each position's 729 group rows (770 MB at 177k) and is only 3.6x
+  faster than the streaming flat head on the CPU, although it touches 180x fewer rows; a kernel that reads the
+  group's rows in place (they are contiguous in leaf order) would not copy them. The tree gathers 3 rows per
+  level and is 33x faster.
+
+The streaming loss (`flat_nll_stream`, a `jax.custom_vjp`): the forward keeps per position the target's score and
+the log-sum-exp (a running max and a rescaled sum over chunks of 2187 rows: one pass); the backward recomputes
+each chunk's probabilities, dh = sum_t p_t e_t - e_target, dE_t = p_t h. The three-pass version (pass 1 the max,
+pass 2 the sum of exp(s - max) with no rescaling, pass 3 the gradients, each recomputing the scores) is the form
+an integer trainer needs; both equal the materialized loss and its gradients to float tolerance (tests, with
+chunks that do not divide V). Dropping p_t < thr in the backward changes only the gradients (bounded by the
+dropped mass, tested); on trained flat models:
+
+| V | skipped, p < 1e-8 / 1e-6 / 1e-4 | rel. error of dh | rel. error of dE |
+|---:|---:|---:|---:|
+| 729 | 0.07 / 0.18 / 0.69 | 6.4e-07 / 3.0e-05 / 2.7e-03 | 8.3e-08 / 1.2e-05 / 2.3e-03 |
+| 6561 | 0.01 / 0.22 / 0.91 | 7.8e-07 / 5.3e-04 / 4.3e-02 | 1.1e-07 / 6.3e-05 / 6.9e-03 |
+| 19683 | 0.01 / 0.34 / 0.97 | 3.7e-06 / 3.5e-03 / 1.1e-01 | 2.7e-07 / 1.6e-04 / 8.3e-03 |
+
+1e-6 skips a fifth to a third of the backward's terms with a relative error in dh of 3e-5 to 4e-3; 1e-4 skips
+69-97% at 0.3-11% error. A sparse kernel could skip that work; JAX here computes it densely (the same time).
+
+### Recommendation for 3^11
+
+- **Two-level, 3^5 groups x 3^6 tokens, token rows tied to E**, at ~1k rows per position (~1% of the d768
+  model) instead of 177k (~160%).
+- **Groups from context vectors of the current model** (the plan's option 1): the averaged hidden state before
+  each token, rare tokens leaning on their pieces; balanced recursive 3-way splits.
+- **Untied G** (E[t] = R[t] + G[group(t)], G at 0): worth ~0.02 here for 243 x D parameters. Not tied to the group
+  scorer.
+- **Train two-level only.** No flat positions, no exact mode: use the two-level product as the distribution;
+  for greedy decoding the certified search (2-3 groups); for sampling the two softmaxes in turn.
+- **Not:** the mixed scheme (its exact mode drifts at every flat fraction tried), a scorer on a flat model, a
+  mid-training regroup as implemented, G tied to the group rows, trees with their own rows (parameters).
+- **Worth testing next:** a tree (or 9-way tree) with leaf rows tied to E, the best quality here if its
+  internal rows alone carry the gain; and the plan's 3^10 vs 3^11 run on the real model.
+
+### Reproduce
+
+```sh
+uv pip install jax optax
+uv run python -m bytelevel.gutenberg_corpus data/gutenberg/raw data/gutenberg/corpus.txt \
+    --list bytelevel/results/factored/gutenberg_books.txt --clone        # check sha256: results/factored/corpus.json
+for V in 729 6561 19683; do
+  uv run python -m bytelevel.factored_head tokenize --data data/gutenberg/corpus.txt --V $V --out runs/tt/v$V
+  uv run python -m bytelevel.factored_grid --V $V --root $PWD/runs/tt --repo $PWD > runs/tt/Makefile.$V
+  make -f runs/tt/Makefile.$V -j4 -k && make -f runs/tt/Makefile.$V collect
+done
+uv run python -m bytelevel.factored_head bench --V 19683 177147 --out bytelevel/results/factored/bench.json
+uv run python -m bytelevel.factored_head summary --root bytelevel/results/factored --bench bytelevel/results/factored/bench.json \
+    --out bytelevel/results/factored_heads.json
+```
+
+Each vocabulary's 22 runs took ~3-4 h on 4 cores (one core per run; the three vocabularies ran on three cloud
+machines). Cloud containers are reclaimed when their session sits idle: keep the session busy while runs go.
+
 ## RePR: PMI-factorizing patch representations (`bytelevel/repr.py`)
 
 Can a patch representation trained the way RePR trains image tokenizers (Baade et al., *Generative

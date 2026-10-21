@@ -1,0 +1,84 @@
+{
+ "cfg": {
+  "variant": "tok",
+  "D": 128,
+  "L": 4,
+  "H": 4,
+  "V": 19683,
+  "head": "two",
+  "G": null,
+  "T": 64
+ },
+ "head": "scorer",
+ "assign": "ctx",
+ "seed": 1,
+ "B": 71,
+ "steps": 245,
+ "bytes_per_token": 3.584056698158854,
+ "params": 3342033,
+ "head_params": 10449,
+ "regroup_at": 0.0,
+ "mix": 0.0,
+ "mix_decay": 0.0,
+ "flat_from": "/home/user/ternary/runs/tt/v19683/tied_s1",
+ "log": [
+  {
+   "step": 100,
+   "train_loss": 1.0354834085205233,
+   "sec": 67
+  },
+  {
+   "step": 200,
+   "train_loss": 0.983461507513871,
+   "sec": 132
+  },
+  {
+   "step": 245,
+   "train_loss": 1.0853376647586357,
+   "sec": 160
+  }
+ ],
+ "final": {
+  "val_bpb": 2.221898317337036,
+  "val_bytes": 5093339,
+  "bpb_top10": 1.3549326658248901,
+  "bits_per_tok_top10": 6.224183559417725,
+  "share_top10": 0.7644012806653724,
+  "bpb_mid40": 0.6009030342102051,
+  "bits_per_tok_mid40": 12.221536636352539,
+  "share_mid40": 0.1726492179226968,
+  "bpb_bot50": 0.26606255769729614,
+  "bits_per_tok_bot50": 14.8414888381958,
+  "share_bot50": 0.06294950141193081,
+  "top1_true_exact": 0.197021484375,
+  "argmax_in_top_group": 0.719482421875,
+  "certified_top1_within1": 0.513916015625,
+  "certified_top1_within3": 0.83056640625,
+  "certified_top1_within9": 0.97216796875,
+  "certified_top1_mean_groups": 2.434814453125,
+  "certified_top10_within1": 0.0,
+  "certified_top10_within3": 0.130126953125,
+  "certified_top10_within9": 0.400146484375,
+  "certified_top10_mean_groups": 13.118408203125,
+  "decode_positions": 4096,
+  "sample_tv": 0.06433692165350671,
+  "sample_tv_floor": 0.06412163726644295,
+  "sum_p": 0.9999998867895197,
+  "train_sec": 160,
+  "exact": {
+   "val_bpb": 2.2052440643310547,
+   "val_bytes": 5093339,
+   "bpb_top10": 1.3405673503875732,
+   "bits_per_tok_top10": 6.158193111419678,
+   "share_top10": 0.7644012806653724,
+   "bpb_mid40": 0.5992419719696045,
+   "bits_per_tok_mid40": 12.187753677368164,
+   "share_mid40": 0.1726492179226968,
+   "bpb_bot50": 0.265434592962265,
+   "bits_per_tok_bot50": 14.806462287902832,
+   "share_bot50": 0.06294950141193081
+  },
+  "group_kl_bits": 0.09947309643030167,
+  "group_offset_sd": 0.07914824038743973
+ }
+}
