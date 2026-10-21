@@ -408,6 +408,73 @@ unchanged; a stopped and resumed `etrit` + teacher run byte for byte; KL and top
 cache-only run == the reference, the same files from CPU and GPU, other windows refused); the ternarization and the
 tool.
 
+## Two-level head (`head=two groups=FILE`)
+
+The class-factored output head that docs/next_pretraining.md ("The output head for 3^11 tokens") chose for a 3^11
+vocabulary: the tokens are split by a fixed map into NG groups of S = V / NG tokens each, and
+
+    p(token) = p(group | h) · p(token | group, h)
+
+with an integer softmax over the NG group scores and one over the S token scores of the chosen group. The token scores
+are the tied E's rows (the flat head's logits, int8 or trit E as before); the group scores come from the group scorer
+`grp` (NG × D, int16 master + Q32 row scales like every matrix, its own parameters, trained by `srm`). The spec is
+`tern/intref_head2.py` (and `tern/intref_hybrid.py` Trainer(groups=), `tern/intref_hybrid_decode.py`).
+
+    hybrid_int_train train RUN head=two groups=GROUPS.npy ...    # a new run, or from= / init= a flat model
+
+- **The map**: a `.npy` of V ints, each token's group; every group the same size (2..1024 groups, at most 1024
+  tokens per group: 3^5 × 3^6 = 243 × 729 fits); a group's tokens in ascending id order are its slots. It is kept as
+  `RUN/groups.npy` and in every checkpoint (`STATE/groups.npy`), and read back on a resume, a branch, `from=` /
+  `init=` of a two-level state, `eval`, `merge` (the scorer merges with `emb=`) and by the decoders. cfg.npy gets a
+  12th entry NG (`[V, D, NL, H, F, KVQ, B, T, CQ, DI, D0, NG]`; NG 0 or absent: the flat head).
+- **The scorer** is the last matrix (`grp.npy`, `grp.e.npy`; rule seed index 3 + 6 NL, error-quantizer site 4 L + 2).
+  A state without one (`from=` a flat checkpoint, a new run from float parameters) starts from the mean of each
+  group's E rows, integers only (`init_grp`: w = Σ E8·e, mean = round(w / S), e_g = round(max|mean| / 127), P =
+  round(256·mean / e_g)).
+- **The loss** (no flat loss): per position with target y in group g, `[iln(Sg) − (gl_g − mg)] + [iln(St) − (l_y −
+  mt)]` (Q16 nats: −log p(g) − log p(y | g), each level the flat loss's formulas on its own set); dgl = pg − onehot(g)
+  over the groups and dl = pt − onehot(y) on g's tokens, 0 elsewhere (Q24). dl is kept dense over V, so E's head
+  products (dX, dW) run unchanged and their zero columns give exactly zero rows: the gradient reaches the scorer's rows,
+  the target groups' E rows and h (`dh = satc(dX(dl, E) + dX(dgl, grp))`, on the GPU the scorer's dX GEMM adds into the
+  head's in its epilogue: `immh` mode 2 with beta 1). Masked targets (SFT) give 0. The tensor code `HM.xent2`, the gpu
+  kernel `xent2` (one threadgroup per row).
+- **Cost**: the forward still computes every logit of E (the flat head's GEMM; only the target group's are read), so
+  training costs what the flat head does, plus the scorer's NG rows. A gathered head (each row's target group only,
+  the ~1 % of docs/next_pretraining.md) is the next step; it computes the same integers (the error quantizers' draws
+  are keyed on the flat (row, token) index).
+- Not with `teacher=` or `mixed=` (their losses are flat). `grow/` does not handle the scorer yet (to do: widen
+  `grp` with zero columns as it widens E, and copy `groups.npy`).
+
+**At generation** (`hybrid_int_gen`; `hybrid_int_decode.tern` `sample2`, `greedy2`, `full_dist`, `logprob2`): the
+probabilities are Q30 at each level, `p = ((iexp(s − m) << 30) + S/2) // S`, multiplied in 64 bits, `p(v) = rshr(pg·pt,
+30)` (Q15 or Q24 would round an in-group probability below 2^−16 / 2^−25 to 0; at Q30 a token near 1e−6 keeps ~3
+digits).
+
+- `temp=0`: the **certified greedy search**: groups in order of pg (largest first, ties the lower id), each scored in
+  full; stop before a group whose pg is below the best p found (p(v) ≤ pg for every token of the group). The result is
+  the argmax of the full distribution (ties: the lowest id). On postv4's E with groups by id order (a meaningless
+  grouping) and the mean-row scorer, a prompt's next token needed 9 of 128 groups.
+- `temp > 0`: the group, then the token in it, each by the flat sampler's integer level (`sample`: top-k, weights
+  `rshr(iexp(((s − s_max) << 16) // tq), 10)`), the PRNG's element r for the group and R + r for the token. At
+  temperature 1 with no top-k this draws exactly p(v); otherwise temperature and top-k act per level.
+- The GPU's matrix-vector path runs both levels in **one dispatch**, `dn_head2` (one threadgroup per row: the NG group
+  scores from the final norm's int8 words, then the search or the two draws, each group's token rows read from E's
+  words at its members); the steps skip the flat head (`set_lazy`). The CPU and the GEMM path (≥ 33 rows) compute the
+  logits and the group scores and pick from them on the CPU (the same integers). E as packed trits (`etrit=1`) is not
+  read by `dn_head2` yet: a two-level decoder reads E's int8 words.
+- `dist=PREFIX`: the next token's full distribution, every group's softmax on its own (exact, in any order), Q30
+  integers (R, V) in `PREFIX.npy`, with the certified greedy token. `score=` uses log p(g) + log p(y | g).
+- Speed (postv4 d768, V = 32768 as 128 × 256, one row, greedy / temp 0.8 top-k 40, 400 tokens, best of 3 on a shared
+  machine): flat 580 / 528 tokens/s, two-level 573 / 560. At this vocabulary the flat head is ~30 % of the multiply-adds
+  and one wide matrix-vector product; the two-level head's single threadgroup per row reads ~10 groups' rows. The gain
+  is for the large vocabulary, where the flat head would read 177k rows per token.
+
+Tests: `tests/test_head2.py` (the spec: sums to 1 within the rounding bound, rare tokens, certified greedy == argmax,
+sampling, loss and gradients against float64 and finite differences), `tests/test_head2_train.py` (the trainer bit for
+bit the spec: interpreter CPU / simulated GPU, compiled CPU / Metal; train from a flat checkpoint, resume, eval),
+`tests/test_head2_decode.py` (the decoder: group scores, the full distribution, greedy and sampled tokens on every
+path, score).
+
 ## Codes of 45 levels (`codeq`)
 
 `codeq=45` (a new run's cfg.npy gets a 9th entry CQ; without it CQ = 127, and every result above is unchanged bit for

@@ -308,6 +308,14 @@ trits name a path; p(token) = the product of the choices on it), per token at d7
   spans the vocabulary, so each is exact in one block (max, then sum) with none of the order-dependent rescaling of a
   single-pass flat softmax; groups are independent (one threadgroup each on the GPU, the same integers in any order),
   and each group's scores can be dropped once its softmax is done. A separate streaming flat loss is not needed.
+- **What exists** (docs/integer_hybrid.md "Two-level head"): the two-level head with two-level training only, in the
+  spec (`tern/intref_head2.py`), the trainer (`head=two groups=FILE`: the scorer `grp`, cfg's NG, the map in every
+  checkpoint; CPU and GPU bit for bit the spec) and the decoder (sampling group then token, the certified greedy
+  search, the full distribution in Q30; on the GPU one fused dispatch, `dn_head2`), tested at V = 32768 as 128 x 256
+  and on small shapes. Still to do: the gathered training head (the forward computes all V logits today, so training
+  costs what the flat head does), the vocabulary bound (V <= 2^15 in the trainer's proofs: 3^11 needs the head's dX
+  bound rechecked), `dn_head2` on trit E, the flat sample + group-scorer distillation of "Training both ways", grow/,
+  and real groups (context-vector clusters).
 - **Nested vocabularies**: building the 3^11 BPE so that its first ~48k merges are a 48k BPE's makes the small
   vocabulary a prefix of the large one (shared ids), which eases moving between the two.
 - **Evidence so far**: bytes (256 outputs), trees cost ~0.1 bits / byte vs flat whatever the grouping

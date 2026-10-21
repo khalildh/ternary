@@ -78,8 +78,10 @@ fn satc(v) { return cast(clampc(v, HI32, 0), "int32") }
 # feature rows: a model with images has the projector "proj" (D x DI), the last matrix (docs/vlm.md), then optionally D0
 # (absent or 0: D), the base width: the RMSNorms' mean-square divisor (forward and the backward's mean) and the cube's
 # sqrt(D0) in place of D, so a model grown from width D0 with zero-padded residual dims computes the same integers
-# (docs/grow.md; tern/intref_hybrid.py Cfg)
-type Cfg = { V: int, D: int, NL: int, H: int, F: int, KVQ: int, B: int, T: int, CQ: int, DI: int, D0: int }
+# (docs/grow.md; tern/intref_hybrid.py Cfg), then optionally NG (absent or 0: the flat head), the two-level head's group
+# count: the group scorer "grp" (NG x D), the last matrix, and the token -> group map (set_groups; tern/intref_head2.py,
+# docs/integer_hybrid.md "Two-level head")
+type Cfg = { V: int, D: int, NL: int, H: int, F: int, KVQ: int, B: int, T: int, CQ: int, DI: int, D0: int, NG: int }
 
 fn cfg_of(c: tensor[int64, 1]) -> Cfg {
     let cq = 127
@@ -91,9 +93,17 @@ fn cfg_of(c: tensor[int64, 1]) -> Cfg {
     let d0 = c[1]
     if len(c) > 10 { if c[10] > 0 { d0 = c[10] } }
     if d0 < 1 | d0 > c[1] { panic(format("base width {} out of 1..{}", d0, c[1])) }
-    return Cfg { V: c[0], D: c[1], NL: c[2], H: c[3], F: c[4], KVQ: c[5], B: c[6], T: c[7], CQ: cq, DI: di, D0: d0 }
+    let ng = 0
+    if len(c) > 11 { ng = c[11] }
+    if ng != 0 {
+        if ng < 2 | ng > 1024 | c[0] - ng * fdiv(c[0], ng) != 0 | fdiv(c[0], ng) > 1024 {
+            panic(format("two-level head: {} groups for a vocabulary of {} (2..1024 groups of equal size <= 1024)", ng, c[0]))
+        }
+    }
+    return Cfg { V: c[0], D: c[1], NL: c[2], H: c[3], F: c[4], KVQ: c[5], B: c[6], T: c[7], CQ: cq, DI: di, D0: d0, NG: ng }
 }
 fn cfg_vec(c: Cfg) -> tensor[int64, 1] {
+    if c.NG > 0 { return tensor([c.V, c.D, c.NL, c.H, c.F, c.KVQ, c.B, c.T, c.CQ, c.DI, c.D0, c.NG], "int64") }
     if c.D0 != c.D { return tensor([c.V, c.D, c.NL, c.H, c.F, c.KVQ, c.B, c.T, c.CQ, c.DI, c.D0], "int64") }
     if c.DI > 0 { return tensor([c.V, c.D, c.NL, c.H, c.F, c.KVQ, c.B, c.T, c.CQ, c.DI], "int64") }
     if c.CQ != 127 { return tensor([c.V, c.D, c.NL, c.H, c.F, c.KVQ, c.B, c.T, c.CQ], "int64") }
@@ -111,11 +121,13 @@ type Gain = { g: tensor[int64, 2], G: tensor[int64, 2], st: IP.PState, M: tensor
 # attn_norm, mlp_norm, then final
 fn mi(l, site) { return 1 + 4 * l + site }          # site: 0 qkv, 1 o, 2 xy, 3 C
 fn pi(c: Cfg) { return 1 + 4 * c.NL }               # the projector (DI > 0)
+fn hi(c: Cfg) { return n_mats(c) - 1 }              # the group scorer (NG > 0): the last matrix
 fn gi(l, which) { return 2 * l + which }            # which: 0 attn_norm, 1 mlp_norm
 fn rule_k(c: Cfg, kind, l) {                        # the rule's seed index (tern/intref_hybrid.py rule_index)
     if kind == "E" { return 0 }
     if kind == "gf" { return 1 + 6 * c.NL }
     if kind == "proj" { return 2 + 6 * c.NL }
+    if kind == "grp" { return 3 + 6 * c.NL }
     let off = 0
     if kind == "qkv" { off = 1 }
     if kind == "o" { off = 2 }
@@ -126,6 +138,7 @@ fn rule_k(c: Cfg, kind, l) {                        # the rule's seed index (ter
 }
 fn mat_shape(c: Cfg, i) -> list[int] {
     if i == 0 { return [c.V, c.D] }
+    if c.NG > 0 & i == hi(c) { return [c.NG, c.D] }
     if c.DI > 0 & i == pi(c) { return [c.D, c.DI] }
     let site = (i - 1) % 4
     if site < 0 { site = site + 4 }
@@ -144,12 +157,15 @@ fn mat_kind(i) {
     return "C"
 }
 fn n_mats(c: Cfg) {
-    if c.DI > 0 { return 2 + 4 * c.NL }
-    return 1 + 4 * c.NL
+    let n = 1 + 4 * c.NL
+    if c.DI > 0 { n = n + 1 }
+    if c.NG > 0 { n = n + 1 }
+    return n
 }
 # the checkpoint file name of matrix i (examples/hybrid_int_train.tern save_state)
 fn mat_name(c: Cfg, i) {
     if i == 0 { return "E" }
+    if c.NG > 0 & i == hi(c) { return "grp" }
     if c.DI > 0 & i == pi(c) { return "proj" }
     return format("{}.{}", fdiv(i - 1, 4), mat_kind(i))
 }
@@ -216,7 +232,56 @@ fn from_float(c: Cfg, flat: tensor[float32, 1], seed) -> Params {
     }
     push(gains, gain(rule_k(c, "gf", 0)))
     if c.DI > 0 { push(mats, init_proj(c, mats[0], seed)) }
+    if c.NG > 0 { push(mats, init_grp(c, mats[0], seed)) }
     return Params { mats: mats, gains: gains }
+}
+
+# ---------------------------------------------------------------- the two-level head (tern/intref_head2.py)
+#
+# A model with NG > 0 groups: p(token) = p(group | h) p(token | group, h), the group scores gl = lin(hf, grp) (NG x D,
+# its own parameters), the token scores the flat head's logits of E restricted to the group. The map: GRP = [groups
+# (V) int64: each token's group, members (NG x S) int64: each group's tokens in ascending id order, the same two as
+# int32 for the gpu kernels] (set_groups; one map for every context).
+let GRP: list[tensor[int64, 1]] = []
+let GMEM: list[tensor[int64, 2]] = []
+let GRP32: list[tensor[int32, 1]] = []
+let GMEM32: list[tensor[int32, 1]] = []
+fn set_groups(c: Cfg, groups: tensor[int64, 1]) {
+    if c.NG == 0 { panic("set_groups: the model has a flat head (cfg NG = 0)") }
+    if len(groups) != c.V { panic(format("groups: {} entries for a vocabulary of {}", len(groups), c.V)) }
+    if tmin(groups) < 0 | tmax(groups) >= c.NG { panic(format("groups: ids outside 0..{}", c.NG - 1)) }
+    let S = fdiv(c.V, c.NG)
+    let cnt = tsum(cast(eq(col(range_t(c.NG)), groups), "int64"))
+    if tmin(cnt) != S | tmax(cnt) != S { panic(format("groups: sizes {}..{}, want {} each", tmin(cnt), tmax(cnt), S)) }
+    # members: the tokens in ascending (group, id) order (topk of the negated keys, which are distinct)
+    let mem = reshape(topk(reshape(-(groups * c.V + range_t(c.V)), [1, c.V]), c.V), [-1])
+    while len(GRP) > 0 {
+        let a = pop(GRP)
+        let b = pop(GMEM)
+        let d = pop(GRP32)
+        let e = pop(GMEM32)
+    }
+    push(GRP, contiguous(groups))
+    push(GMEM, reshape(mem, [c.NG, S]))
+    push(GRP32, cast(groups, "int32"))
+    push(GMEM32, cast(reshape(mem, [-1]), "int32"))
+}
+fn groups() -> tensor[int64, 1] { return GRP[0] }
+fn members() -> tensor[int64, 2] { return GMEM[0] }
+fn has_groups() -> logic { return len(GRP) > 0 }
+
+# The group scorer's initialization from E (tern/intref_head2.py init_grp), integers only: row g = the mean of its
+# members' real rows: w = sum E8 e (Q32), mean = (2 w + S) / (2 S) floored, m = max |mean|, e_g = max(1, (2 m + 127) / 254),
+# P = clamp((512 mean + e_g) / (2 e_g), +-32512) floored
+fn init_grp(c: Cfg, E: Mat, seed) -> Mat {
+    if -has_groups() { panic("a two-level head (cfg NG > 0): set_groups before the parameters") }
+    let S = fdiv(c.V, c.NG)
+    let r = cast(E.W, "int64") * col(E.e)
+    let w = tsum(contiguous(transpose(reshape(take(r, reshape(members(), [-1])), [c.NG, S, c.D]), [0, 2, 1])))
+    let mean = floordiv(w * 2 + S, 2 * S)
+    let e = max(floordiv(tmax(abs(mean)) * 2 + 127, 254), 1)
+    let P = cast(clamp(floordiv(mean * 512 + col(e), col(e * 2)), -QMAX16, QMAX16), "int16")
+    return mat_of(P, e, rseed(seed, rule_k(c, "grp", 0)))
 }
 
 # The image projector's initialization (tern/intref_hybrid.py init_proj), integers only: an int16 master uniform on
@@ -373,6 +438,7 @@ type Ctx = {
     XYL: list[tensor[int8, 2]],                      # (unused)
     FQ: tensor[int8, 2], FA: tensor[int64, 1],       # final norm
     LOG: tensor[int32, 2], LOSS: tensor[int64, 1],   # logits, then dlogits in place (Q24); per-token loss Q16
+    GL: tensor[int32, 2],                            # (NG > 0) the group scores (N x NG, Q16), then their dlogits (Q24)
     RAW: tensor[int32, 2],                           # scratch: the qkv projection before RoPE (N, 3D)
     G: GBufs,                                        # the GPU path's scratch (empty on the CPU)
     IMG8: list[tensor[int8, 2]], IMGA: list[tensor[int64, 1]]  # (DI > 0) the batch's image rows (N, DI), units Q24 (set_img)
@@ -495,7 +561,7 @@ fn gbufs(c: Cfg, N, KP, gpu: logic, TC, rcm) -> GBufs {
         push(KN, zeros("int8", [2 * N * c.D]))
     }
     let part = 2 * N * c.D                            # the cube's two limb partials
-    for mn in [[c.V, c.D], [3 * c.D, c.D], [c.D, c.D], [2 * c.F, c.D], [c.D, 2 * KP], [c.D, max(c.DI, 1)]] {
+    for mn in [[c.V, c.D], [3 * c.D, c.D], [c.D, c.D], [2 * c.F, c.D], [c.D, 2 * KP], [c.D, max(c.DI, 1)], [max(c.NG, 1), c.D]] {
         let sp = split_of(mn[0], mn[1], N)
         part = max(part, sp[0] * mn[0] * mn[1])
     }
@@ -625,6 +691,7 @@ fn ctx(c: Cfg, gpu: logic) -> Ctx {
         X: X, XM: XM, HQ: HQ, HA: HA, QKV: QKV, PR: PR, O8: O8, OA: OA, MQ: MQ, MA: MA, PC: PC, C8: C8, AC: AC,
         NC: NC, XY: XY, AXY: AXY, XYL: XYL,
         FQ: zeros("int8", [N, D]), FA: zeros("int64", [N]), LOG: zeros("int32", [N, c.V]), LOSS: zeros("int64", [N]),
+        GL: zeros("int32", [N * min(c.NG, 1), c.NG]),
         RAW: zeros("int32", [N, 3 * D]), G: gbufs(c, N, KP, gpu, TC, rc),
         IMG8: [zeros("int8", [N, c.DI])], IMGA: [zeros("int64", [N])]
     }
@@ -1063,9 +1130,52 @@ fn run(X: Ctx, P: Params, tok: tensor[int64, 1], emb: logic, head: logic) {
     if X.gpu { gpu_run(X, P, tok, emb, head) } else { cpu_run(X, P, tok, emb, head) }
 }
 
-# the loss of X.LOG (after run with head) against tgt: per-token losses (Q16) into X.LOSS, dlogits into X.LOG
+# the loss of X.LOG (after run with head) against tgt: per-token losses (Q16) into X.LOSS, dlogits into X.LOG (and,
+# two-level, X.GL)
 fn loss(X: Ctx, tgt: tensor[int64, 1]) {
-    if X.gpu { launch(K.xent, X.N, X.LOG, tgt, X.LOSS, X.cfg.V) } else { xent(X, tgt) }
+    if X.cfg.NG > 0 {
+        if X.gpu {
+            launch(K.xent2, X.N, X.LOG, X.GL, tgt, GRP32[0], GMEM32[0], X.LOSS, X.cfg.V, X.cfg.NG, fdiv(X.cfg.V, X.cfg.NG))
+        } else {
+            xent2(X, tgt)
+        }
+    } else if X.gpu {
+        launch(K.xent, X.N, X.LOG, tgt, X.LOSS, X.cfg.V)
+    } else {
+        xent(X, tgt)
+    }
+}
+
+# The two-level loss (tern/intref_head2.py loss2): per row with target y in group g, the cross-entropy of the group
+# scores X.GL against g plus that of the token scores of g's members (the logits X.LOG at them) against y: the loss
+# (Q16) into X.LOSS, dgl = pg - onehot(g) (Q24) into X.GL, dl = pt - onehot(y) at g's members and 0 elsewhere (Q24)
+# into X.LOG; a target < 0: loss 0, dgl = dl = 0
+fn xent2(X: Ctx, tgt: tensor[int64, 1]) {
+    let keep = ge(tgt, 0)
+    let y = where(keep, tgt, 0)
+    let g = take(groups(), y)
+    let one = zeros("int64", [X.N, 1]) + 1
+    let lg = soft_xent(X.GL, g, one)
+    let inm = cast(eq(col(g), groups()), "int64")
+    let lt_ = soft_xent(X.LOG, y, inm)
+    assign(X.LOSS, where(keep, lg + lt_, 0))
+    assign(X.GL, where(col(keep), X.GL, 0))
+    assign(X.LOG, where(col(keep), X.LOG, 0))
+}
+
+# intref_train.loss over the columns of L (N x K, Q16) where m (N x K, or N x 1 for all) is 1: returns the losses (Q16),
+# writes p - onehot(t) (Q24) there and 0 elsewhere into L
+fn soft_xent(L: tensor[int32, 2], t: tensor[int64, 1], m: tensor[int64, 2]) -> tensor[int64, 1] {
+    let K = shape(L)[1]
+    let lg = cast(L, "int64")
+    let mx = tmax(where(m, lg, MASKED))
+    let S = tsum(where(m, iexp(where(m, lg - col(mx), 0)), 0))
+    let lt_ = take(reshape(lg, [-1]), range_t(len(t)) * K + t)
+    let lv = iln(S) - (lt_ - mx)
+    let p = floordiv(shl(where(m, iexp(where(m, lg - col(mx), 0)), 0), 24) + col(floordiv(S, 2)), col(S)) -
+            shl(cast(eq(col(t), range_t(K)), "int64"), 24)
+    assign(L, cast(where(m, p, 0), "int32"))
+    return lv
 }
 
 # The image rows of the next forward (a model with images, DI > 0): F8 (N, DI) int8 feature rows and their units FA (N,
@@ -1079,7 +1189,7 @@ fn set_img(X: Ctx, F8: tensor[int8, 2], FA: tensor[int64, 1]) {
 
 fn cpu_forward(X: Ctx, P: Params, tok: tensor[int64, 1], tgt: tensor[int64, 1]) {
     cpu_logits(X, P, tok)
-    xent(X, tgt)
+    loss(X, tgt)
 }
 
 fn cpu_logits(X: Ctx, P: Params, tok: tensor[int64, 1]) { cpu_run(X, P, tok, true, true) }
@@ -1106,6 +1216,7 @@ fn cpu_run(X: Ctx, P: Params, tok: tensor[int64, 1], emb: logic, head: logic) {
     if -head { return () }
     inorm(X.X[c.NL], P.gains[2 * c.NL].g[0], X.FQ, X.FA, c.D0)
     lin(X.FQ, X.FA, P.mats[0], X.LOG, 16, HI32, none, false)
+    if c.NG > 0 { lin(X.FQ, X.FA, P.mats[hi(c)], X.GL, 16, HI32, none, false) }
 }
 
 # ---------------------------------------------------------------- backward ops (CPU: tensor code)
@@ -1287,6 +1398,12 @@ fn cpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int64, 1], t, seed) {
     let fr = FRZ[0] == 0                              # (frozen: only the projector's gradient)
     lin_dx(X.LOG, E, Bw.DH, se, 256 * t + 2 * jh, 0)
     if fr { lin_dw(X.LOG, X.FA, X.FQ, 24, E, se, 256 * t + 2 * jh + 1, 0) }
+    if c.NG > 0 {                                     # the two-level head: dh through the group scorer too, its gradient
+        let MG = P.mats[hi(c)]
+        lin_dx(X.GL, MG, Bw.DX, se, 256 * t + 2 * (jh + 2), 0)
+        assign(Bw.DH, satc(cast(Bw.DH, "int64") + cast(Bw.DX, "int64")))
+        if fr { lin_dw(X.GL, X.FA, X.FQ, 24, MG, se, 256 * t + 2 * (jh + 2) + 1, 0) }
+    }
     norm_bwd(X.X[c.NL], P.gains[2 * c.NL].g[0], Bw.DH, Bw.DX, none, false, P.gains[2 * c.NL].G[0], c.D0)
     let l = c.NL - 1
     while l >= 0 {
@@ -1673,7 +1790,7 @@ fn attn_cw(X: Ctx) {
 
 fn gpu_forward(X: Ctx, P: Params, tok: tensor[int64, 1], tgt: tensor[int64, 1]) {
     gpu_logits(X, P, tok)
-    launch(K.xent, X.N, X.LOG, tgt, X.LOSS, X.cfg.V)
+    loss(X, tgt)
 }
 
 fn gpu_logits(X: Ctx, P: Params, tok: tensor[int64, 1]) { gpu_run(X, P, tok, true, true) }
@@ -1736,6 +1853,7 @@ fn gpu_run(X: Ctx, P: Params, tok: tensor[int64, 1], emb: logic, head: logic) {
     if -head { return () }
     launch(K.norm_fwd, cdiv(N * 32, 256), X.X[c.NL], P.gains[2 * c.NL].g, G.FH, X.FA, D, c.D0, N, ld)
     glin(X, G.FH, X.FA, 0, E, X.LOG, none, [16, HI32, 0])
+    if c.NG > 0 { glin(X, G.FH, X.FA, hi(c), P.mats[hi(c)], X.GL, none, [16, HI32, 0]) }
 }
 
 # dX through matrix i (examples/hybrid_int_kernels.tern qrow + immh mode 2): dY (N x out), M.W (out x in) into dX
@@ -1746,6 +1864,16 @@ fn gdx(X: Ctx, dY: tensor[int32, 2], i, M: Mat, dX: tensor[int32, 2], key, sqd) 
     launch(K.qrow, cdiv(X.N * 32, 256), dY, M.e, G.QH, G.RC, G.RK, out, X.N, key, sqd, p64(out))
     gemm(X, Op { A: G.QH, B: G.WH[i], C: flat32(dX), R: G.Z32, RA: G.RC, CE: M.e, RK: G.RK },
          [X.N, n, out, 0, 2, 0, 1, cdiv(out, 8), 0, 0, 0, p64(out), p64(n), 0, n, 1, 0])
+}
+
+# gdx added to dX: dX = satc(dX + satc(dY through matrix i)) (immh mode 2 with beta 1, dX also its residual)
+fn gdx_add(X: Ctx, dY: tensor[int32, 2], i, M: Mat, dX: tensor[int32, 2], key) {
+    let out = shape(M.W)[0]
+    let n = shape(M.W)[1]
+    let G = X.G
+    launch(K.qrow, cdiv(X.N * 32, 256), dY, M.e, G.QH, G.RC, G.RK, out, X.N, key, 0, p64(out))
+    gemm(X, Op { A: G.QH, B: G.WH[i], C: flat32(dX), R: flat32(dX), RA: G.RC, CE: M.e, RK: G.RK },
+         [X.N, n, out, 0, 2, 1, 1, cdiv(out, 8), 0, 0, 0, p64(out), p64(n), 0, n, 1, 0])
 }
 
 # the rule's gradient of a weight (ucol_part, ucol, uquant, immh mode 0, dw_conv) from dY (N x out) and the input as
@@ -1799,6 +1927,11 @@ fn gpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int64, 1], t, seed) {
     let fr = FRZ[0] == 0                              # (frozen: only the projector's gradient)
     gdx(X, X.LOG, 0, E, Bw.DH, prng_key(se, 256 * t + 2 * jh), 0)
     if fr { gdw(X, X.LOG, X.FA, G.FH, [D, 24], E, prng_key(se, 256 * t + 2 * jh + 1), 0) }
+    if c.NG > 0 {                                     # the two-level head's group scorer
+        let MG = P.mats[hi(c)]
+        gdx_add(X, X.GL, hi(c), MG, Bw.DH, prng_key(se, 256 * t + 2 * (jh + 2)))
+        if fr { gdw(X, X.GL, X.FA, G.FH, [D, 24], MG, prng_key(se, 256 * t + 2 * (jh + 2) + 1), 0) }
+    }
     gnorm_bwd(X, X.X[c.NL], P.gains[2 * c.NL], Bw.DH, Bw.DX, Bw.DX2, 0)
     let l = c.NL - 1
     while l >= 0 {

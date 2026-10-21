@@ -39,6 +39,9 @@
 #   etrit=auto                the tied embedding / head E as packed trits (2 bits each) in the GPU's matrix-vector step
 #                             when all of E's values are trits (a trit-E model; the same integers); etrit=0 the int8
 #                             values, etrit=1 an error unless E is all trits
+#   dist=PREFIX               (a two-level head) feed the prompt and save the next token's full distribution: p(v) for
+#                             every token, Q30 integers (R, V) in PREFIX.npy (examples/hybrid_int_decode.tern full_dist),
+#                             and the certified greedy token per row; no sampling
 #   stop=0                    ids that end a row (default 0, <|endoftext|>; not printed); stop=-1: none
 #   stream=1                  the chat harness's protocol (chat/engine.py): `prefill <n> <ms>`, `t <id>` per token
 #                             (row 0), `end <stop | max | length> <n> <ms>`
@@ -52,6 +55,11 @@
 #
 # The device: TERN_DEVICE=gpu or auto (the default) runs gpu kernels, TERN_DEVICE=cpu the tensor code; both compute
 # the same integers.
+#
+# A two-level head (cfg NG > 0, CKPT/groups.npy; docs/integer_hybrid.md "Two-level head"): the sampler draws the group,
+# then the token in it (temp / topk per level); temp=0 is the certified greedy search (the argmax of the full
+# distribution). On the GPU's matrix-vector path both levels run in one dispatch (dn_head2) and the steps skip the flat
+# head; score= uses log p(group) + log p(token | group).
 
 import hybrid_int_decode as Dec
 import bpe
@@ -274,6 +282,24 @@ if DIFF {
     exit(0)
 }
 
+if opt("dist", "") != "" {
+    if c.NG == 0 { panic("dist=: a two-level head's distribution (the model's cfg has NG = 0)") }
+    let fd = []
+    for t in 0..L { push(fd, row_ids(prompt[t])) }
+    let lg = Dec.feed(D, fd)
+    let out = zeros("int64", [R, c.V])
+    let gr = []
+    for r in 0..R {
+        assign(out[r], Dec.full_dist(lg[r], D.X.GL[r]))
+        let (tok, p, ng) = Dec.greedy2(lg[r], D.X.GL[r])
+        push(gr, format("{}:{}:{}", tok, p, ng))
+    }
+    save_tensor(opt("dist", "") + ".npy", out)
+    print(format("dist {} positions, {} rows: greedy (token:p Q30:groups scored) {}", L, R, join(gr, " ")))
+    exit(0)
+}
+let on_gpu = Dec.gpu_samples(D, temp, top_k)
+if c.NG > 0 & on_gpu { Dec.set_lazy(D, true) }     # (dn_head2 scores what it needs)
 let t0 = clock_ns()
 let feed = []
 for t in 0..L { push(feed, row_ids(prompt[t])) }
@@ -290,7 +316,6 @@ let why = "max"
 let t1 = clock_ns()
 # the GPU samples (examples/hybrid_int_decode.tern steps_sampled): up to CHUNK steps per GPU batch, the tokens read
 # back after it; else the CPU samples after every step. The same tokens.
-let on_gpu = Dec.gpu_samples(D, temp, top_k)
 let queue = []
 while made < n {
     let pos = Dec.position(D)
@@ -308,6 +333,8 @@ while made < n {
         nxt = queue[0]
         queue = slice(queue, 1, len(queue))
         pos = Dec.position(D) - len(queue)
+    } else if c.NG > 0 {
+        for r in 0..R { push(nxt, Dec.sample2(lg[r], D.X.GL[r], temp, top_k, seed, pos, r, R)) }
     } else {
         for r in 0..R { push(nxt, Dec.sample(lg[r], temp, top_k, seed, pos, r)) }
     }
