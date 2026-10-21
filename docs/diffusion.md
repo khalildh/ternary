@@ -140,6 +140,31 @@ At T 4096 and dlen 1024 a diffusion step is 2 windows of 2048 rows: the AR step'
 (clean triangle, plus the noisy rows over the clean half and their own block; the kernels skip the tiles past a tile's
 last key) is roughly 0.4x an AR step's at 4096 (expected, not measured).
 
+**Doubled windows longer than seq** (2 dlen > T, e.g. the next pretraining's `seq=1024 dlen=1024`: 2 windows of 2048
+rows per step of 4 x 1024). The rows still match the AR context's, but the stored attention doesn't: its GPU buffers
+(the scores S, the probabilities, DPS, DS) hold N H T entries of the AR window, and a doubled window needs N H 2 dlen
+of them. Before the fix the diffusion context used those buffers anyway, so the first diffusion step's `attn_s` /
+`softmax` / `attn_v` wrote past them, over whatever buffers came next. The GPU then hung in some later kernel (the
+sampled process was stuck in `rt_metal_wait` under `head2`): the kernels' division and square-root helpers (`udiv`,
+`divq`, `isqrt64`: float estimates corrected by loops) loop for a very long time on garbage inputs, e.g. a zero or
+negative divisor. The simulation reports it directly (`attn_s: index ... out of range for S`). Without `mixed=`, at seq
+4096 with dlen 1024 (2 dlen <= T), and on the CPU path (its own probability tensors) nothing overflowed. A small model
+at seq 1024 dlen 1024 overflowed too, but by luck nothing it overwrote made a kernel spin.
+
+The fix (`HM.mask_ctx`): when 2 dlen > seq on the GPU with stored attention, the diffusion context recomputes its
+attention instead (`attn=recompute`'s path, the same integers: `tests/test_hybrid_bd3.py`). It works in chunks of TC =
+min(1024, seq) query rows (a multiple of 32), so its N H TC entries of scratch fit in the AR context's buffers. It gets
+its own per-row m / Ss (MS), the dK^ limbs (KH, KL) and the chunk's probabilities (PCH): about 230 MB at d768, seq
+1024, batch 4. Below seq 32 it gets scratch of its own. The trainer says so at the start ("their attention is
+recomputed"), and `mask_ctx` panics if any context's attention scratch is still too small. The helpers are also bounded
+now: `udiv` / `divq` take float estimates of the remainder's quotient until it is in range (exact for |a| < 2^62, b >
+0, in at most ~6 rounds, capped at 16; 0 for b <= 0), and `isqrt64`'s correction loops are capped at 8. Results are
+unchanged: the floor is unique, and the loops end before their caps inside the preconditions. Outside the
+preconditions a bad value now gives a wrong number instead of a hung GPU. Tests: `tests/test_head2_train.py`
+`test_mixed_long_windows_*` (2 dlen = 2 seq at seq 8 and 32, with qlevels=4, YaRN, trit E and the two-level head; the
+kernels' simulation failed with the out-of-range write before the fix), `tests/test_hybrid_int.py`
+`test_int_helpers_simulated` (the helpers against exact floors / roots, and inputs outside their domain).
+
 **Evaluation**: `val` lines are the AR loss as before; with `mixed=` every checkpoint also logs `vald`, the
 block-diffusion bound per token of the first `eval_tokens` of valid.bin (batches of dbatch windows of dlen, batch b
 masked with ctr 2³¹ + b; the spec's `evaluate_diff`), and every 10 steps a `dtrain` line (the diffusion steps' mean

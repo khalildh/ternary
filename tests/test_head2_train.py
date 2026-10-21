@@ -160,6 +160,61 @@ def test_mixed_compiled(tmp_path, exe, device):
     check_state(state, d / "tern")
 
 
+# Diffusion windows longer than the AR window (2 dlen > T: the next pretraining's seq=1024 dlen=1024): the GPU's
+# stored attention buffers are X's (N H T), too small for the doubled windows (N H 2 dlen); before the fix the
+# kernels wrote past them (the simulation: attn_s "index out of range for S"; the GPU hung in the first diffusion
+# step). T 8: the diffusion context's own scratch (X's T < 32); T 32: chunks of 32 rows in X's scratch, 2 per window.
+# With the next pretraining's options: two-trit queries (qlevels=4), YaRN, trit E.
+LONG = {8: [72, 32, 1, 2, 6, 4, 2, 8, 127, 0, 32, 8], 32: [72, 32, 1, 2, 6, 4, 2, 32, 127, 0, 32, 8]}
+
+
+def long_reference(d, T, steps, total, warmup):
+    cfg = IH.Cfg.load(d)
+    groups = np.load(d / "groups.npy")
+    from test_hybrid_trit_e import OPTS
+    par = IH.from_float(cfg, np.load(d / "params.npy"), groups=groups)
+    par["E"], par["E.e"] = IH.ternarize_rows(par["E"], par["E.e"])
+    tr = IH.Trainer(cfg, par, seed=0, steps=total, warmup=warmup, groups=groups, mixed=2, dmode="bd3", dlen=T, dblock=4,
+                    dbatch=cfg.N // (2 * T), qlevels=4, yarn=2 * T, yarn_t0=T, etrit=1, **OPTS)
+    toks, tgts = np.load(d / "tok.npy"), np.load(d / "tgt.npy")
+    lines = []
+    for s in range(steps):
+        tok, tgt = toks[s % len(toks)], tgts[s % len(tgts)]
+        if tr.is_diff(s + 1):
+            tok, tgt = tok[:cfg.N // 2], np.abs(tgt[:cfg.N // 2])
+        i = tr.step(tok, tgt)
+        lines.append(f"step {s + 1} loss {i['loss']} sat {i['sat']} {i['sat_fwd']} {i['sat_g']} gmul {i['gmul']} "
+                     f"clips {i['clips']}")
+    return lines, tr.state()
+
+
+def long_opts(T):
+    from test_hybrid_trit_e import ARGS
+    return ["mixed=2", f"dlen={T}", "dblock=4", "qlevels=4", "rope=yarn", f"yarn={2 * T}", f"yarn_base={T}"] + ARGS
+
+
+@pytest.mark.parametrize("T", [8, 32])
+@pytest.mark.parametrize("device", ["cpu", "gpu"])
+def test_mixed_long_windows_interpreter(tmp_path, device, T):
+    d = make_dir(tmp_path / "m", cfg=LONG[T], seed=7, masked=True)
+    lines, state = long_reference(d, T, 2, 8, 2)
+    out = run([sys.executable, "-m", "tern", str(PROG), "steps", str(d), "2", "8", "2", "0", str(IH.LR)] + long_opts(T),
+              {"TERN_DEVICE": device}, t=1800)
+    assert lines_of(out) == lines
+    check_state(state, d / "tern")
+
+
+@needs_metal
+@pytest.mark.parametrize("device", ["cpu", "gpu"])
+def test_mixed_long_windows_compiled(tmp_path, exe, device):
+    d = make_dir(tmp_path / "m", cfg=LONG[32], seed=8, masked=True)
+    lines, state = long_reference(d, 32, 4, 8, 2)
+    out = run(["perl", "-e", "alarm 300; exec @ARGV", str(exe), "steps", str(d), "4", "8", "2", "0", str(IH.LR)]
+              + long_opts(32), {"TERN_DEVICE": device})
+    assert lines_of(out) == lines
+    check_state(state, d / "tern")
+
+
 def kd_setup(d, teacher):
     """A distillation run on dir d (a two-level student): the teacher's state dir (flat: the float parameters of the
     same shape quantized flat, perturbed; two: a two-level model with the student's map and another scorer) and the

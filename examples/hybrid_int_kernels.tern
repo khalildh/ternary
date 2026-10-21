@@ -36,20 +36,22 @@ gpu fn lowbias32(v: uint32) -> uint32 {
     return bit_xor(x, bit_shr(x, 16))
 }
 
-# floor(a / b) for a >= 0, b >= 0 (0 for b = 0, as quot): two float estimates, then exact (no 64-bit division)
+# floor(a / b) for b > 0 and |a| < 2^62 (b <= 0: 0, as quot for b = 0), without a 64-bit division: float estimates of
+# the remainder's quotient until the remainder is in 0..b-1. An estimate d of r / b leaves r - d b with |.| <= 2^-21 |r|
+# + b, so from |a| < 2^62 the remainder is in range after at most 6 rounds; the cap of 16 only bounds the loop on
+# values outside that (garbage, e.g. read past a buffer: a wrong quotient, but the kernel ends instead of spinning)
 gpu fn udiv(a: int64, b: int64) -> int64 {
-    if b == 0 { return 0 }
-    let q = int64(float32(a) / float32(b))
-    let r = a - q * b
-    q = q + int64(float32(r) / float32(b))
-    r = a - q * b
-    while r < 0 {
-        q = q - 1
-        r = r + b
-    }
-    while r >= b {
-        q = q + 1
-        r = r - b
+    if b <= 0 { return 0 }
+    let q = int64(0)
+    let r = a
+    let n = uint32(0)
+    let lim = float32(int64(4611686018427387904))
+    while (r < 0 | r >= b) & n < 16 {
+        let d = int64(min(max(float32(r) / float32(b), float32(0) - lim), lim))
+        if d == 0 { d = select(r < 0, int64(-1), int64(1)) }
+        q = q + d
+        r = r - d * b
+        n = n + 1
     }
     return q
 }
@@ -66,29 +68,36 @@ gpu fn div127(a: int64) -> int64 {
     return q + bit_shr((a - q * 127) * 4129, 19)
 }
 
-# floor(sqrt(a)) for 0 <= a < 2^62: a float estimate, one Newton step, then exact
+# floor(sqrt(a)) for 0 <= a < 2^62: a float estimate, one Newton step (at most 2 off), then exact (each correction
+# loop capped: a >= 2^62 would overflow x^2 and spin)
 gpu fn isqrt64(a: int64) -> int64 {
     if a <= 0 { return 0 }
     let x = int64(sqrt(float32(a))) + 1
     x = bit_shr(x + udiv(a, x), 1)
-    while x * x > a { x = x - 1 }
-    while (x + 1) * (x + 1) <= a { x = x + 1 }
+    let n = uint32(0)
+    while x * x > a & n < 8 {
+        x = x - 1
+        n = n + 1
+    }
+    n = uint32(0)
+    while (x + 1) * (x + 1) <= a & n < 8 {
+        x = x + 1
+        n = n + 1
+    }
     return x
 }
 
-# floor(num / den) for 0 <= num < 2^62, 0 < den: a float estimate corrected to the exact quotient
-gpu fn divq(num: int64, den: int64) -> int64 {
-    let q = int64(float32(num) / float32(den))
-    let r = num - q * den
-    while r < 0 {
-        q = q - 1
-        r = r + den
-    }
-    while r >= den {
-        q = q + 1
-        r = r - den
-    }
-    return q
+# floor(num / den) for |num| < 2^62, 0 < den (udiv: bounded, 0 for den <= 0)
+gpu fn divq(num: int64, den: int64) -> int64 { return udiv(num, den) }
+
+# the helpers on n inputs (tests/test_hybrid_kernels_helpers.py): O[3 i ..] = udiv(A[i], B[i]), divq(A[i], B[i]),
+# isqrt64(A[i])
+gpu kernel int_helpers(A: buf[int64], B: buf[int64], O: buf[int64], n: uint32) group 64 {
+    let i = global_id()
+    if i >= n { return }
+    O[3 * uint64(i)] = udiv(A[i], B[i])
+    O[3 * uint64(i) + 1] = divq(A[i], B[i])
+    O[3 * uint64(i) + 2] = isqrt64(A[i])
 }
 
 # exp(d / 2^16) in Q30 for d <= 0 (tern/intref.py iexp): every intermediate fits in int32 (|r| < 45426, y < 2^31), so
