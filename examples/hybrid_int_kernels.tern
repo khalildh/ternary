@@ -3153,11 +3153,13 @@ gpu kernel rule32(G: buf[int64], P: buf[int64], M: buf[int16], R2: buf[int64], K
 # are written only where a trit moves (they hold w, w << 8 and w before: P = W << 8 for a trit E, and the copies are
 # current). mode 0: the copies' row is r (WH, WT: E's own); mode 1 (the gathered two-level head): the copies are E in
 # members order (WH = EP, WT = EPT, at row HP[r], the member position; eh = eP gets the row scale), as rule16's mode 1:
-# they stay E's current rows and eperm is not needed again
+# they stay E's current rows and eperm is not needed again. rf = 1 (the gathered head's egrow wrote E's gradient on
+# the batch's rows only): a row with RF[r] = 0 has g = 0, its G not read (stale), as rule16's mode 1; such a row is
+# still stepped (its accumulators decay and take their rounding draw, a trit may move: the update of g = 0)
 gpu kernel etrit_row(G: buf[int32], GM: buf[int64], W: buf[int8], P: buf[int16], A: buf[int8], e: buf[int64],
                      WH: buf[float16], WT: buf[float16], ES: buf[int64], FL: buf[atomic_uint32], n: uint32, K: int64,
                      S: int64, key: uint32, decay: int64, F: int64, es: int64, ldh: uint32, ldt: uint32, HP: buf[int32],
-                     eh: buf[int64], mode: uint32) group 256 {
+                     eh: buf[int64], mode: uint32, RF: buf[int32], rf: uint32) group 256 {
     let red = shared("int64", 8)
     let sl = shared("uint64", 8)
     let sh = shared("int64", 8)
@@ -3168,6 +3170,7 @@ gpu kernel etrit_row(G: buf[int32], GM: buf[int64], W: buf[int8], P: buf[int16],
     let hr = r                                       # (the copies' row: mode 1, E's members order)
     if mode != 0 { hr = uint32(HP[r]) }
     let gmul = GM[0]
+    let hg = rf == 0 | RF[select(rf == 0, uint32(0), r)] != 0    # (a row of no gradient: G not read, 0)
     let lo = 0 - bit_shl(int64(4), F)
     let hi = min(bit_shl(int64(4), F), 127)
     let gr = int64(0)
@@ -3175,7 +3178,8 @@ gpu kernel etrit_row(G: buf[int32], GM: buf[int64], W: buf[int8], P: buf[int16],
     let j = t
     while j < n {
         let i = r * n + j
-        let g = int64(G[i])
+        let g = int64(0)
+        if hg { g = int64(G[i]) }
         if gmul != 65536 { g = rshr(g * gmul, 16) }
         let wt = int64(W[i])
         gr = gr + g * wt
