@@ -193,24 +193,33 @@ def long_opts(T):
     return ["mixed=2", f"dlen={T}", "dblock=4", "qlevels=4", "rope=yarn", f"yarn={2 * T}", f"yarn_base={T}"] + ARGS
 
 
-@pytest.mark.parametrize("T", [8, 32])
+# dattn: the doubled windows' attention on the GPU, recomputed by chunks in the AR window's buffers (the default) or
+# stored in buffers sized for them (dattn=stored)
+@pytest.mark.parametrize("T,dattn", [(8, "recompute"), (32, "recompute"), (8, "stored"), (32, "stored")])
 @pytest.mark.parametrize("device", ["cpu", "gpu"])
-def test_mixed_long_windows_interpreter(tmp_path, device, T):
+def test_mixed_long_windows_interpreter(tmp_path, device, T, dattn):
+    if device == "cpu" and dattn != "recompute":
+        pytest.skip("dattn= is the GPU path's")
     d = make_dir(tmp_path / "m", cfg=LONG[T], seed=7, masked=True)
     lines, state = long_reference(d, T, 2, 8, 2)
-    out = run([sys.executable, "-m", "tern", str(PROG), "steps", str(d), "2", "8", "2", "0", str(IH.LR)] + long_opts(T),
-              {"TERN_DEVICE": device}, t=1800)
+    out = run([sys.executable, "-m", "tern", str(PROG), "steps", str(d), "2", "8", "2", "0", str(IH.LR)] + long_opts(T)
+              + [f"dattn={dattn}"], {"TERN_DEVICE": device}, t=1800)
+    if device == "gpu":
+        assert ("recomputed" in out) == (dattn == "recompute") and ("sized for them" in out) == (dattn == "stored")
     assert lines_of(out) == lines
     check_state(state, d / "tern")
 
 
 @needs_metal
+@pytest.mark.parametrize("dattn", ["recompute", "stored"])
 @pytest.mark.parametrize("device", ["cpu", "gpu"])
-def test_mixed_long_windows_compiled(tmp_path, exe, device):
+def test_mixed_long_windows_compiled(tmp_path, exe, device, dattn):
+    if device == "cpu" and dattn != "recompute":
+        pytest.skip("dattn= is the GPU path's")
     d = make_dir(tmp_path / "m", cfg=LONG[32], seed=8, masked=True)
     lines, state = long_reference(d, 32, 4, 8, 2)
     out = run(["perl", "-e", "alarm 300; exec @ARGV", str(exe), "steps", str(d), "4", "8", "2", "0", str(IH.LR)]
-              + long_opts(32), {"TERN_DEVICE": device})
+              + long_opts(32) + [f"dattn={dattn}"], {"TERN_DEVICE": device})
     assert lines_of(out) == lines
     check_state(state, d / "tern")
 

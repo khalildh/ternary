@@ -203,6 +203,21 @@ def helper_inputs(d):
     b += [0, -3, 1, 1, 7]
     np.save(d / "a.npy", np.array(a, np.int64))
     np.save(d / "b.npy", np.array(b, np.int64))
+    # divr: num in 0..2^62, den > 0 (quotients past 2^20: its udiv fallback), softmax's shape (num < 2^46, quotient
+    # <= 2^15); levq: 0 <= a <= M (M < 2^20: the 32-bit path; 2^20, 2^40: udiv's), levels 1..8 and 127
+    a2 = a[:n] + [int(x) for x in rng.integers(0, 1 << 46, 300, dtype=np.int64)]
+    b2 = b[:n] + [int(x) for x in rng.integers(1 << 31, 1 << 40, 300, dtype=np.int64)]
+    c2 = [1] * len(a2)
+    for M in [1, 2, 3, 7, 96, 1000, (1 << 20) - 1, 1 << 20, 1 << 40]:
+        for L in [1, 2, 3, 4, 8, 127]:
+            for x in sorted({0, 1, M // 3, M // 2, M - 1, M} | {int(v) for v in rng.integers(0, M + 1, 20)}):
+                if 0 <= x <= M:
+                    a2.append(x)
+                    b2.append(M)
+                    c2.append(L)
+    np.save(d / "a2.npy", np.array(a2, np.int64))
+    np.save(d / "b2.npy", np.array(b2, np.int64))
+    np.save(d / "c2.npy", np.array(c2, np.int64))
     want = []
     for x, y in zip(a[:n], b[:n]):
         want += [x // y, x // y, math.isqrt(x)]
@@ -220,6 +235,11 @@ def test_int_helpers_simulated(tmp_path):
     assert list(o[3 * n:3 * n + 6]) == [0, 0, 2, 0, 0, 2]     # (b = 0, b < 0: quotient 0; isqrt64(7) = 2)
     assert list(o[3 * n + 6:3 * n + 8]) == [1 << 62, 1 << 62] and o[3 * n + 9] == (1 << 63) - 1
     assert o[3 * n + 12] == -(1 << 40) // 7                  # (a < 0: still the floor quotient)
+    a2, b2, c2 = (np.load(tmp_path / f).tolist() for f in ("a2.npy", "b2.npy", "c2.npy"))
+    o2 = np.load(tmp_path / "o2.npy").reshape(-1, 2).tolist()
+    assert [r[0] for r in o2] == [x // y for x, y in zip(a2, b2)]
+    lev = [(r[1], (2 * L * x + M) // (2 * M)) for r, x, M, L in zip(o2, a2, b2, c2) if 0 <= x <= M and L > 1]
+    assert len(lev) > 300 and all(g == w for g, w in lev)
 
 
 @needs_metal
