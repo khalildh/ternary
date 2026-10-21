@@ -1,0 +1,3 @@
+plain step 0 loss 4.7632 0s
+plain step 500 acc@K=8 exact 0.032 values 0.432 by_depth 1:0.41 2:0.42 3:0.44 4:0.45 5:0.45 6:0.47 7:0.46 8:0.36
+plain step 500 loss 1.7448 577s

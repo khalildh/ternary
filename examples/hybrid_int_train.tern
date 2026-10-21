@@ -228,6 +228,50 @@ fn setup_teacher(c: HM.Cfg, seed) {
     }
 }
 
+# ---------------------------------------------------------------- the two-level head (docs/integer_hybrid.md
+# "Two-level head")
+#
+# head=two groups=FILE: the output head p(token) = p(group | h) p(token | group, h) (tern/intref_head2.py): FILE a .npy
+# of V ints, each token's group (every group the same size, <= 1024 tokens, 2..1024 groups); the model gets the group
+# scorer "grp" (groups x D, initialized as the mean of its members' E rows when the state has none, e.g. from= a flat
+# checkpoint) and cfg.npy's 12th entry NG; the loss is the two-level one. The map is kept as RUN/groups.npy and in every
+# checkpoint (STATE/groups.npy), read back on a resume, a branch, from= / init= of a two-level state, eval, merge and by
+# the decoders. Not with teacher= or mixed=.
+
+# a state's groups.npy (its own or its run's), "" without
+fn groups_file(dir) {
+    if file_exists(dir + "/groups.npy") { return dir + "/groups.npy" }
+    let i = len(dir) - 1
+    while i > 0 & dir[i] != 47 { i = i - 1 }
+    let p = substr(dir, 0, i) + "/groups.npy"
+    if i > 0 & file_exists(p) { return p }
+    return ""
+}
+# c with NG groups (cfg's 12th entry)
+fn with_ng(c: HM.Cfg, ng) -> HM.Cfg {
+    return HM.cfg_of(tensor([c.V, c.D, c.NL, c.H, c.F, c.KVQ, c.B, c.T, c.CQ, c.DI, c.D0, ng], "int64"))
+}
+# the map of a two-level model from file gf (HM.set_groups), checked against c (NG 0: c gets the map's group count)
+fn use_groups(c: HM.Cfg, gf) -> HM.Cfg {
+    if gf == "" | -file_exists(gf) { panic(format("two-level head: no groups file ({}): groups=FILE, a .npy of {} group ids", gf, c.V)) }
+    let g = load_tensor(gf, "int64", 1)
+    let ng = tmax(g) + 1
+    if c.NG > 0 & ng != c.NG { panic(format("{}: {} groups, the model has {}", gf, ng, c.NG)) }
+    let c2 = c
+    if c.NG == 0 { c2 = with_ng(c, ng) }
+    HM.set_groups(c2, g)
+    return c2
+}
+# a state directory's map (dir/groups.npy or its run's), for a model with NG > 0
+fn setup_groups(c: HM.Cfg, dir) {
+    if c.NG > 0 { let c2 = use_groups(c, groups_file(dir)) }
+}
+fn check_head_opts(c: HM.Cfg) {
+    if c.NG > 0 & (MIXED > 0 | TEACHER != "" | TCACHE != "") {
+        panic("the two-level head (head=two): not with teacher=, teacher_cache= or mixed=")
+    }
+}
+
 # ---------------------------------------------------------------- state files
 
 fn mat_name(c: HM.Cfg, i) { return HM.mat_name(c, i) }
@@ -271,6 +315,7 @@ fn save_state(c: HM.Cfg, X: HM.Ctx, P: HM.Params, dir) {
         save_tensor(p + ".m.npy", g.M)
         save_rule(p, g.st)
     }
+    if c.NG > 0 { save_tensor(dir + "/groups.npy", HM.groups()) }
 }
 fn load_state(c: HM.Cfg, dir, seed) -> HM.Params { return load_params(c, dir, seed, true) }
 
@@ -284,6 +329,11 @@ fn load_params(c: HM.Cfg, dir, seed, opt: logic) -> HM.Params {
         if c.DI > 0 & i == HM.pi(c) & -file_exists(p + ".npy") {   # a model without images: a new projector
             print(format("{}: no image projector, initialized (seed {})", dir, seed))
             push(mats, HM.init_proj(c, mats[0], seed))
+            continue
+        }
+        if c.NG > 0 & i == HM.hi(c) & -file_exists(p + ".npy") {   # a flat model: a new group scorer (two-level head)
+            print(format("{}: no group scorer, initialized from E's rows ({} groups)", dir, c.NG))
+            push(mats, HM.init_grp(c, mats[0], seed))
             continue
         }
         let m = HM.mat_of(load_tensor(p + ".npy", "int16", 2), load_tensor(p + ".e.npy", "int64", 1),
@@ -307,6 +357,7 @@ fn load_params(c: HM.Cfg, dir, seed, opt: logic) -> HM.Params {
 }
 fn mat_k(c: HM.Cfg, i) {
     if i == 0 { return 0 }
+    if c.NG > 0 & i == HM.hi(c) { return HM.rule_k(c, "grp", 0) }
     if c.DI > 0 & i == HM.pi(c) { return HM.rule_k(c, "proj", 0) }
     return HM.rule_k(c, HM.mat_kind(i), fdiv(i - 1, 4))
 }
@@ -327,6 +378,7 @@ fn remove_state(c: HM.Cfg, dir) {
         let p = dir + "/" + gain_name(c, i)
         for suf in [".npy", ".m.npy", ".r2hi.npy", ".r2lo.npy", ".ct.npy"] { remove(p + suf) }
     }
+    remove(dir + "/groups.npy")
     remove(dir + "/recent.npy")
     remove(dir + "/recent_n.npy")
     remove(dir + "/state.npy")
@@ -625,13 +677,25 @@ fn with_di(c: HM.Cfg, di) -> HM.Cfg {
 # YaRN's RoPE (rope=yarn yarn=L yarn_base=T0: the decoder's tables for the target length L of a model trained on T0
 # positions; docs/long_context.md "Fine-tuning at 4k"): a run keeps [T0, L] in RUN/rope.npy (read on a resume, by eval
 # and by the decoder for its checkpoints); rope=plain the plain table
-fn rope_file(dir) {
-    if file_exists(dir + "/rope.npy") { return dir + "/rope.npy" }
+fn rope_file(dir) { return run_file(dir, "rope.npy") }
+# DIR/name, else (DIR a checkpoint RUN/step_NNNNN) RUN/name, "" without
+fn run_file(dir, name) {
+    if file_exists(dir + "/" + name) { return dir + "/" + name }
     let i = len(dir) - 1
     while i > 0 & dir[i] != 47 { i = i - 1 }                    # the last '/'
-    let p = substr(dir, 0, i) + "/rope.npy"
+    let p = substr(dir, 0, i) + "/" + name
     if i > 0 & file_exists(p) { return p }
     return ""
+}
+
+# Quantized queries (qlevels=L; docs/integer_hybrid.md "Trit queries"): q after RoPE quantized per head vector as K is
+# with KVQ = L (4: two trits, 1: ternary; 0: int32 q, the default), in the forward of every path (the teacher's too)
+# and trained straight through (HM.set_qlevels; tern/intref_hybrid.py Trainer qlevels). A run keeps L in
+# RUN/qlevels.npy ([L]; absent: 0), read on a resume and a branch, by from= (its default), eval and the decoder.
+fn qlevels_of(kept) {
+    let L = 0
+    if kept != "" { L = load_tensor(kept, "int64", 1)[0] }
+    return parse_int(opt("qlevels", str(L)))
 }
 # [T0, L] of the options (rope=yarn: yarn= default the window, yarn_base= default kept's T0 or base_t), or of the
 # kept file (no rope= option), [] for the plain table
@@ -665,6 +729,9 @@ if mode == "steps" {
     let c = HM.cfg_of(load_tensor(dir + "/cfg.npy", "int64", 1))
     let ry = yarn_of(c, "", c.T)
     if len(ry) == 2 { HM.set_yarn(ry[0], ry[1]) }
+    setup_groups(c, dir)                                # (a two-level head: DIR/groups.npy)
+    check_head_opts(c)
+    HM.set_qlevels(qlevels_of(""))
     let P = HM.from_float(c, load_tensor(dir + "/params.npy", "float32", 1), seed)
     set_freeze(c)
     set_gains(c, P, opt("set_gain", ""), seed)
@@ -743,7 +810,8 @@ fn fill_window(path, mpath, st: list[int], B, T, tok: ints, tgt: ints) -> int {
 # e.g. MLX's initialization from triadic/hybrid_ref.py init), starts=FILE (window starts, as the float runs), tokens=,
 # lr= (Q32; default 2e-3 192 / dim), kvq= (K / V levels: 4 two trits, the default for new runs, also over init's
 # cfg; 1 ternary; a resumed run keeps its cfg.npy), codeq= (the codes' levels: 127 default; <= 45 runs the cube's
-# products in one pass on the GPU), seed=, eval_tokens=, ckpt_every=, stop=, data=, vocab= dim= layers= heads= ffn_dk= batch= seq=
+# products in one pass on the GPU), qlevels= (quantized queries: 4 two trits, 1 ternary, 0 int32 q, the default;
+# trained straight through, kept in RUN/qlevels.npy: qlevels_of below), seed=, eval_tokens=, ckpt_every=, stop=, data=, vocab= dim= layers= heads= ffn_dk= batch= seq=
 # from=STATE (fine-tune: start from a checkpoint's parameters, e.g. RUN/step_04883, with its cfg (the model's shape
 # options and kvq= / codeq= are ignored; batch= and seq= set the batch's shape) and a fresh optimizer: momentum 0, new
 # rule states; from_opt=1 keeps the checkpoint's momentum and rule states; the lr schedule (cos or wsd) restarts over
@@ -850,6 +918,28 @@ fn train(run) {
         }
         save_tensor(run + "/cfg.npy", HM.cfg_vec(c))
     }
+    # the two-level head: the run's map (resumed), the branch's / from= / init= state's, or groups= with head=two
+    let hd = opt("head", "")
+    if hd != "" & hd != "two" & hd != "flat" { panic("head=flat (the default) or head=two groups=FILE") }
+    if hd == "flat" & c.NG > 0 { panic("head=flat: the model has a two-level head (cfg NG > 0)") }
+    if hd == "two" | c.NG > 0 {
+        let gf = opt("groups", "")
+        if have {
+            gf = run + "/groups.npy"
+        } else if gf == "" & branch != "" {
+            gf = groups_file(branch)
+        } else if gf == "" & opt("from", "") != "" {
+            gf = groups_file(opt("from", ""))
+        } else if gf == "" & opt("init", "") != "" {
+            gf = groups_file(opt("init", ""))
+        }
+        let ng0 = c.NG
+        c = use_groups(c, gf)
+        if ng0 == 0 { save_tensor(run + "/cfg.npy", HM.cfg_vec(c)) }
+        save_tensor(run + "/groups.npy", HM.groups())
+        print(format("two-level head: {} groups of {} tokens ({})", c.NG, fdiv(c.V, c.NG), gf))
+    }
+    check_head_opts(c)
     let N = c.B * c.T
     let tokens = parse_int(opt("tokens", "2000000"))
     let steps = fdiv(tokens + N - 1, N)
@@ -978,6 +1068,18 @@ fn train(run) {
         print(format("RoPE: YaRN for {} positions of a model trained on {}", ry[1], ry[0]))
     } else if file_exists(run + "/rope.npy") {
         remove(run + "/rope.npy")
+    }
+    let qk = ""
+    if have { qk = run_file(run, "qlevels.npy") } else if branch != "" { qk = run_file(branch, "qlevels.npy") } else if opt("from", "") != "" {
+        qk = run_file(opt("from", ""), "qlevels.npy")
+    }
+    let ql = qlevels_of(qk)
+    HM.set_qlevels(ql)
+    if ql > 0 {
+        save_tensor(run + "/qlevels.npy", ints_tensor([ql]))
+        print(format("queries: quantized per head vector, levels -{}..{}", ql, ql))
+    } else if file_exists(run + "/qlevels.npy") {
+        remove(run + "/qlevels.npy")
     }
     let starts_file = opt("starts", "")
     let starts = zeros("int64", [0])
@@ -1194,6 +1296,7 @@ if mode == "train" { train(arg(1, "runs/hybrid-int")) }
 if mode == "eval" {
     let dir = arg(1, "")
     let c = HM.cfg_of(load_tensor(cfg_path(dir), "int64", 1))
+    setup_groups(c, dir)
     let P = load_state(c, dir, 0)
     let t_cfg = c.T
     if opt("batch", "") != "" | opt("seq", "") != "" {
@@ -1204,6 +1307,7 @@ if mode == "eval" {
     }
     let ry = yarn_of(c, rope_file(dir), t_cfg)             # (a YaRN run's tables: its rope.npy)
     if len(ry) == 2 { HM.set_yarn(ry[0], ry[1]) }
+    HM.set_qlevels(qlevels_of(run_file(dir, "qlevels.npy")))  # (a run with quantized queries: its qlevels.npy)
     let X = HM.ctx(c, GPU)
     let path = opt("data", "data") + "/valid.bin"
     let mpath = mask_of(path)
@@ -1281,6 +1385,7 @@ if mode == "merge" {
     let c = HM.cfg_of(load_tensor(cfg_path(base), "int64", 1))
     mkdir(out, 493)
     save_tensor(out + "/cfg.npy", HM.cfg_vec(c))
+    if c.NG > 0 { save_tensor(out + "/groups.npy", load_tensor(groups_file(base), "int64", 1)) }
     let same = 0
     let rows = 0
     let clipped = 0
@@ -1288,7 +1393,7 @@ if mode == "merge" {
         let name = mat_name(c, i)
         let k = HM.mat_kind(i)
         let g = "att"
-        if i == 0 { g = "emb" } else if name == "proj" { g = "proj" } else if k == "xy" | k == "C" { g = "ffn" }
+        if i == 0 | name == "grp" { g = "emb" } else if name == "proj" { g = "proj" } else if k == "xy" | k == "C" { g = "ffn" }
         let r = merge_mat(out, base, a, b, name, parse_int(opt(g, "50")))
         same = same + r[0]
         rows = rows + r[1]

@@ -24,10 +24,11 @@
 #                             PREFIX.npy (float64, L - 1) and its integers [l_y, max l] into PREFIX_int.npy (int64,
 #                             (L - 1, 2)); prints the sum and the mean NLL; no sampling (L - 1 positions fed: L may
 #                             be tmax + 1; docs/integer_hybrid.md "Scoring")
-#   split=N                   (tests) the GPU decoder's attention split into chunks from N positions (default 1024)
+#   split=N                   (tests) the GPU decoder's attention split into chunks from N positions (default 512)
 #   qlevels=L                 quantized queries: q after RoPE quantized per head vector as K is with KVQ = L (4: two
 #                             trits, -4..4; 1: ternary), every score s_q s_k (n_q . n_k) (docs/integer_hybrid.md
-#                             "Trit queries"; the model was trained with int32 q); qtrit=1: qlevels=4. Default 0
+#                             "Trit queries"); qtrit=1: qlevels=4. Default: the checkpoint's qlevels.npy (a model
+#                             trained with them, hybrid_int_train qlevels=L), else 0 (int32 q)
 #   prefill=128               the batched prefill on the GPU: the prompt in chunks of that many positions, each chunk's
 #                             rows in one pass (the same integers as one step per token); prefill=0: one step per token
 #   attn=recompute            the batched prefill's attention without stored scores: three passes over the keys, each
@@ -35,15 +36,35 @@
 #                             (the default); attn=stored stores them; rcw=N (tests) its elements per threadgroup
 #   dump=PREFIX               (tests) feed the prompt (as the prompt of a generation), save the last position's logits
 #                             (PREFIX_last.npy) and the cache (PREFIX_{k,v}{c,w,s}L.npy per layer L), no sampling
+#   kvpack=1                  (tests) the GPU cache of words with 4-bit levels (8 per int32 word: KVQ <= 7, DH a multiple
+#                             of 8; the default, the same integers); kvpack=0 words of 4 int8 levels
+#   fuse=0                    (tests, timing) the GPU's matrix-vector step with norms / quantizations fused into the
+#                             layers' products (bits: 1 qkv, 2 o, 4 xy; the same integers, fewer dispatches, slower on
+#                             d768); default 0: none
 #   etrit=auto                the tied embedding / head E as packed trits (2 bits each) in the GPU's matrix-vector step
 #                             when all of E's values are trits (a trit-E model; the same integers); etrit=0 the int8
 #                             values, etrit=1 an error unless E is all trits
+#   dist=PREFIX               (a two-level head) feed the prompt and save the next token's full distribution: p(v) for
+#                             every token, Q30 integers (R, V) in PREFIX.npy (examples/hybrid_int_decode.tern full_dist),
+#                             and the certified greedy token per row; no sampling
 #   stop=0                    ids that end a row (default 0, <|endoftext|>; not printed); stop=-1: none
 #   stream=1                  the chat harness's protocol (chat/engine.py): `prefill <n> <ms>`, `t <id>` per token
 #                             (row 0), `end <stop | max | length> <n> <ms>`
+#   out=ids                   print each row's new ids (`[r] id,id,...`) instead of the decoded text
+#   diffusion=1               block diffusion (a model trained with mixed=; docs/diffusion.md "The sampler"): blocks of
+#                             dblock=16 positions (aligned to multiples of it from position 0) over the cache, each
+#                             filled in dsteps= steps (default dblock: one token per step; 1: all at once) that unmask
+#                             the most confident positions; mask_id=7 the MASK input token (never drawn); the sampler's
+#                             temp / topk / seed as above (examples/hybrid_int_decode.tern diffuse; stream=1: a block's
+#                             tokens as it finishes). Positions below tmax only (an AR run draws one more)
 #
 # The device: TERN_DEVICE=gpu or auto (the default) runs gpu kernels, TERN_DEVICE=cpu the tensor code; both compute
 # the same integers.
+#
+# A two-level head (cfg NG > 0, CKPT/groups.npy; docs/integer_hybrid.md "Two-level head"): the sampler draws the group,
+# then the token in it (temp / topk per level); temp=0 is the certified greedy search (the argmax of the full
+# distribution). On the GPU's matrix-vector path both levels run in one dispatch (dn_head2) and the steps skip the flat
+# head; score= uses log p(group) + log p(token | group).
 
 import hybrid_int_decode as Dec
 import bpe
@@ -129,7 +150,13 @@ let FED = L                                         # positions fed (score: the 
 if opt("score", "") != "" { FED = L - 1 }
 if FED > TMAX { panic(format("the prompt ({} tokens) is longer than the context ({})", L, TMAX)) }
 
-let QL = parse_int(opt("qlevels", "0"))
+# quantized queries: qlevels= (default: a checkpoint trained with them, CKPT/qlevels.npy = [L] or its run's, written by
+# hybrid_int_train qlevels=L; else 0)
+let QK = [0]
+for f in [CK + "/../qlevels.npy", CK + "/qlevels.npy"] {
+    if file_exists(f) { QK[0] = load_tensor(f, "int64", 1)[0] }
+}
+let QL = parse_int(opt("qlevels", str(QK[0])))
 if opt("qtrit", "0") == "1" { QL = 4 } else if opt("qtrit", "0") != "0" { panic(format("qtrit={}: 0 or 1", opt("qtrit", ""))) }
 let ATTN = opt("attn", "recompute")
 if ATTN != "stored" & ATTN != "recompute" { panic(format("attn={}: stored or recompute", ATTN)) }
@@ -139,9 +166,17 @@ let ETO = opt("etrit", "auto")
 if ETO != "auto" & ETO != "0" & ETO != "1" { panic(format("etrit={}: auto, 0 or 1", ETO)) }
 let ET = -1
 if ETO != "auto" { ET = parse_int(ETO) }
-let D = Dec.new_opts(CY, P, R, TMAX, GPU, [YARN, QL, parse_int(opt("prefill", str(Dec.PREFILL))), RC, ET])
+let DIFF = opt("diffusion", "0") == "1"
+if -DIFF & opt("diffusion", "0") != "0" { panic(format("diffusion={}: 0 or 1", opt("diffusion", ""))) }
+let DBLOCK = parse_int(opt("dblock", "16"))
+let DSTEPS = parse_int(opt("dsteps", str(DBLOCK)))
+let DB = 0
+if DIFF { DB = DBLOCK }
+let D = Dec.new_opts(CY, P, R, TMAX, GPU, [YARN, QL, parse_int(opt("prefill", str(Dec.PREFILL))), RC, ET, DB])
 if opt("rcw", "") != "" { Dec.set_rcw(D, parse_int(opt("rcw", ""))) }
 if opt("split", "") != "" { Dec.set_split(D, parse_int(opt("split", ""))) }
+if opt("kvpack", "") != "" { Dec.set_kvpack(D, parse_int(opt("kvpack", ""))) }
+if opt("fuse", "") != "" { Dec.set_fuse(D, parse_int(opt("fuse", ""))) }
 if opt("qk", "") != "" {
     let ks = ["alu", "packed", "mma"]
     let k = -1
@@ -222,7 +257,56 @@ let top_k = parse_int(opt("topk", "40"))
 let seed = parse_int(opt("seed", "1"))
 let stream = opt("stream", "0") == "1"
 let stop = ids_of(opt("stop", "0"))
+let ids_out = opt("out", "text") == "ids"
 
+fn print_ids(outs: list[list[int]]) {
+    for r in 0..len(outs) {
+        let p = []
+        for t in outs[r] { push(p, str(t)) }
+        print(format("[{}] {}", r, join(p, ",")))
+    }
+}
+
+if DIFF {
+    let t0 = clock_ns()
+    let df = Dec.diffuse(D, prompt, n, [DBLOCK, DSTEPS, parse_int(opt("mask_id", "7")), temp, top_k, seed], stop, stream)
+    let gen_ns = clock_ns() - t0
+    if stream {
+        print(format("end {} {} {}", df.why, len(df.outs[0]), gen_ns / 1000000))
+        exit(0)
+    }
+    if ids_out {
+        print_ids(df.outs)
+    } else {
+        let tk = tokenizer()
+        for r in 0..R { print(format("[{}] {}", r, bpe.decode(tk, df.outs[r]))) }
+    }
+    let made = 0
+    for o in df.outs { made = made + len(o) }
+    print(format("d{} L{} H{} F{} KVQ {}, {}: diffusion, blocks of {} in {} steps: prompt {} tokens, {} rows, {} new tokens in {} block steps, {} ms: {} tokens/s",
+                 c.D, c.NL, c.H, c.F, c.KVQ, env("TERN_DEVICE"), DBLOCK, DSTEPS, L, R, made, df.steps, gen_ns / 1000000,
+                 made * 1000000000 / max(gen_ns, 1)))
+    exit(0)
+}
+
+if opt("dist", "") != "" {
+    if c.NG == 0 { panic("dist=: a two-level head's distribution (the model's cfg has NG = 0)") }
+    let fd = []
+    for t in 0..L { push(fd, row_ids(prompt[t])) }
+    let lg = Dec.feed(D, fd)
+    let out = zeros("int64", [R, c.V])
+    let gr = []
+    for r in 0..R {
+        assign(out[r], Dec.full_dist(lg[r], D.X.GL[r]))
+        let (tok, p, ng) = Dec.greedy2(lg[r], D.X.GL[r])
+        push(gr, format("{}:{}:{}", tok, p, ng))
+    }
+    save_tensor(opt("dist", "") + ".npy", out)
+    print(format("dist {} positions, {} rows: greedy (token:p Q30:groups scored) {}", L, R, join(gr, " ")))
+    exit(0)
+}
+let on_gpu = Dec.gpu_samples(D, temp, top_k)
+if c.NG > 0 & on_gpu { Dec.set_lazy(D, true) }     # (dn_head2 scores what it needs)
 let t0 = clock_ns()
 let feed = []
 for t in 0..L { push(feed, row_ids(prompt[t])) }
@@ -239,7 +323,6 @@ let why = "max"
 let t1 = clock_ns()
 # the GPU samples (examples/hybrid_int_decode.tern steps_sampled): up to CHUNK steps per GPU batch, the tokens read
 # back after it; else the CPU samples after every step. The same tokens.
-let on_gpu = Dec.gpu_samples(D, temp, top_k)
 let queue = []
 while made < n {
     let pos = Dec.position(D)
@@ -257,6 +340,8 @@ while made < n {
         nxt = queue[0]
         queue = slice(queue, 1, len(queue))
         pos = Dec.position(D) - len(queue)
+    } else if c.NG > 0 {
+        for r in 0..R { push(nxt, Dec.sample2(lg[r], D.X.GL[r], temp, top_k, seed, pos, r, R)) }
     } else {
         for r in 0..R { push(nxt, Dec.sample(lg[r], temp, top_k, seed, pos, r)) }
     }
@@ -288,10 +373,14 @@ if stream {
     exit(0)
 }
 
-let tk = tokenizer()
-for r in 0..R { print(format("[{}] {}", r, bpe.decode(tk, outs[r]))) }
+if ids_out {
+    print_ids(outs)
+} else {
+    let tk = tokenizer()
+    for r in 0..R { print(format("[{}] {}", r, bpe.decode(tk, outs[r]))) }
+}
 let steps = max(made - 1, 1)                       # forward steps after the prefill
 let tps = R * steps * 1000000000 / max(gen_ns, 1)
-print(format("d{} L{} H{} F{} KVQ {}, {}: prompt {} tokens ({} ms), {} rows x {} new tokens, {} ms: {} tokens/s; E {}; KV cache {} bytes/token ({} packed; float16 K/V {}, float32 {})",
-             c.D, c.NL, c.H, c.F, c.KVQ, env("TERN_DEVICE"), L, prefill_ms, R, made, gen_ns / 1000000, tps, ["int8", "packed trits"][Dec.etrit(D)], Dec.kv_bytes(c),
-             Dec.kv_bytes_packed(c), 4 * c.NL * c.D, 8 * c.NL * c.D))
+print(format("d{} L{} H{} F{} KVQ {}, {}: prompt {} tokens ({} ms), {} rows x {} new tokens, {} ms: {} tokens/s; E {}; KV cache {} bytes/token as stored, {} MB at tmax (int8 levels {}; float16 K/V {}, float32 {})",
+             c.D, c.NL, c.H, c.F, c.KVQ, env("TERN_DEVICE"), L, prefill_ms, R, made, gen_ns / 1000000, tps, ["int8", "packed trits"][Dec.etrit(D)], Dec.cache_bytes(D),
+             Dec.cache_bytes(D) * R * TMAX / 1000000, Dec.kv_bytes(c), 4 * c.NL * c.D, 8 * c.NL * c.D))

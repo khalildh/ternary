@@ -72,10 +72,13 @@ int64_t rt_exit(int64_t code) {
 
 // ---- strings
 
-int64_t rt_str_len(const char *s) { return (int64_t)strlen(s); }
+// (lengths of long heap strings are remembered: tern/rt_gc.c, rt_gc_strlen)
+int64_t rt_gc_strlen(const char *s);
+
+int64_t rt_str_len(const char *s) { return rt_gc_strlen(s); }
 
 int64_t rt_str_get(const char *s, int64_t i) {
-    int64_t n = (int64_t)strlen(s);
+    int64_t n = rt_gc_strlen(s);
     if (i < 0 || i >= n) FAIL("index %lld out of range for length %lld", (long long)i, (long long)n);
     return (unsigned char)s[i];
 }
@@ -96,7 +99,7 @@ int64_t rt_str_cmp(const char *a, const char *b) {  // bytewise: code point orde
 static int boundary(const char *s, int64_t i) { return ((unsigned char)s[i] & 0xC0) != 0x80; }
 
 const char *rt_substr(const char *s, int64_t start, int64_t end) {
-    int64_t n = (int64_t)strlen(s);
+    int64_t n = rt_gc_strlen(s);
     if (start < 0 || start > end || end > n)
         FAIL("substr(%lld, %lld) out of range for length %lld", (long long)start, (long long)end, (long long)n);
     if (!boundary(s, start) || !boundary(s, end))
@@ -105,7 +108,7 @@ const char *rt_substr(const char *s, int64_t start, int64_t end) {
 }
 
 const char *rt_str_slice(const char *s, int64_t lo, int64_t hi) {  // s[lo..hi]: bytes, on char boundaries
-    int64_t n = (int64_t)strlen(s);
+    int64_t n = rt_gc_strlen(s);
     if (lo < 0 || lo > hi || hi > n)
         FAIL("slice %lld..%lld out of range for length %lld", (long long)lo, (long long)hi, (long long)n);
     if (!boundary(s, lo) || !boundary(s, hi))

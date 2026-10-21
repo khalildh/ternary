@@ -174,6 +174,8 @@ void rt_thread_overflow_guard(void) {
 }
 
 __attribute__((constructor)) static void install_overflow_handler(void) {
+    // TERN_LINE_BUFFERED=1: stdout flushed at every newline even into a file or pipe (progress of long runs)
+    if (getenv("TERN_LINE_BUFFERED")) setvbuf(stdout, NULL, _IOLBF, 0);
     pthread_key_create(&alt_key, free_alt_stack);
     static char alt[ALT_STACK_SIZE];
     stack_t ss = {.ss_sp = alt, .ss_size = sizeof alt, .ss_flags = 0};

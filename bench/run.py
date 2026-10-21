@@ -79,7 +79,7 @@ def label(ckpt):
 
 
 def run_bench(cmd, device, tmp):
-    env = {**os.environ, "TERN_DEVICE": device}
+    env = {**os.environ, "TERN_DEVICE": device, "TERN_LINE_BUFFERED": "1"}  # results as each task finishes
     if tmp.exists():
         tmp.unlink()
     r = subprocess.run(["nice", "-n", "10", *cmd, "--out", str(tmp)], cwd=ROOT, env=env, text=True)

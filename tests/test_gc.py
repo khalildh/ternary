@@ -6,6 +6,7 @@ survive collections intact, checked against the interpreter with TERN_GC_STRESS=
 import os
 import re
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -233,3 +234,43 @@ def test_live_data_survives_collections(name, tmp_path):
     build(src, exe)
     assert run(exe)[:2] == expect
     assert run(exe, stress=True)[:2] == expect  # a collection on every allocation
+
+
+def test_slot_lookup_is_exact():
+    """mark_word and set_alloc_bit find a slot as (offset * class_recip) >> 32 (rt_gc.c slot_of): it must
+    equal offset // size for every size class and every offset into a page."""
+    src = (Path(__file__).parent.parent / "tern" / "rt_gc.c").read_text()
+    page = 1 << int(re.search(r"#define PAGE_SHIFT (\d+)", src).group(1))
+    sizes = [int(x) for x in re.search(r"class_size\[\] = \{([^}]*)\}", src).group(1).split(",")]
+    assert len(sizes) > 20 and max(sizes) * page <= 1 << 27
+    for size in sizes:
+        recip = (1 << 32) // size + 1
+        assert recip < 1 << 32
+        assert all((x * recip) >> 32 == x // size for x in range(page)), size
+
+
+GROWTH = """
+    let keep = []
+    let i = 0
+    while i < 200000 {
+        push(keep, [i, i + 1])
+        let junk = [i, i, i, i]
+        i = i + 1
+    }
+    print(len(keep), keep[123][1])
+"""
+
+
+def test_growth_policy(tmp_path):
+    """Pointer-holding live data earns headroom: by default the heap grows to live + 3 x scanned before a
+    collection, TERN_GC_GROWTH=2 collects at 2 x live (more often), and the output is the same."""
+    exe = tmp_path / "prog"
+    build(GROWTH, exe)
+    stats = {}
+    for g in ("2", "4", ""):
+        env = dict(os.environ, TERN_GC_STATS="1", TERN_GC_STRESS="0", TERN_GC_GROWTH=g)
+        r = subprocess.run([str(exe)], capture_output=True, text=True, env=env, timeout=60)
+        assert r.returncode == 0 and r.stdout == "200000 124\n", r.stderr
+        stats[g] = int(re.search(r"gc: (\d+) collections", r.stderr).group(1))
+        assert re.search(r"mark [\d.]+ s, sweep [\d.]+ s", r.stderr), r.stderr
+    assert stats[""] == stats["4"] < stats["2"], stats
