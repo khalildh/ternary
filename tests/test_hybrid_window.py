@@ -255,6 +255,79 @@ def test_compiled_mixed(tmp_path, exe, device):
     check_state(state, d / "tern")
 
 
+# ---------------------------------------------------------------- the next phases' options together
+
+# The next pretraining's options with windows: the two-level head, trit E, two-trit queries (qlevels=4), YaRN, block
+# diffusion (mixed=2: the window on top of bd3's mask, the doubled windows recomputed or stored), per-layer lr
+# (lr_layers), attn=recompute; T 96 with windows of 20 / 40 keys (the AR steps skip key slices below the windows).
+NEXT = [72, 32, 2, 2, 6, 4, 2, 96, 127, 0, 32, 8]                 # V D NL H F KVQ B T CQ DI D0 NG: 8 groups of 9
+NEXT_HEADS = [[20, 0], [40, 7]]
+
+
+def next_reference(d, T, steps, total, warmup, win, attn="stored"):
+    import test_hybrid_trit_e as TE
+    cfg = IH.Cfg.load(d)
+    groups = np.load(d / "groups.npy")
+    par = IH.from_float(cfg, np.load(d / "params.npy"), groups=groups)
+    par["E"], par["E.e"] = IH.ternarize_rows(par["E"], par["E.e"])
+    kw = dict(attn="recompute", attn_chunk=32) if attn == "recompute" else {}
+    tr = IH.Trainer(cfg, par, seed=0, steps=total, warmup=warmup, groups=groups, mixed=2, dmode="bd3", dlen=T,
+                    dblock=4, dbatch=cfg.N // (2 * T), qlevels=4, yarn=2 * T, yarn_t0=T, etrit=1, window=win,
+                    lr_mult=IH.lr_mults(cfg, layers="1:0.5", E="0.5"), **TE.OPTS, **kw)
+    toks, tgts = np.load(d / "tok.npy"), np.load(d / "tgt.npy")
+    lines = []
+    for s in range(steps):
+        tok, tgt = toks[s % len(toks)], tgts[s % len(tgts)]
+        if tr.is_diff(s + 1):
+            tok, tgt = tok[:cfg.N // 2], np.abs(tgt[:cfg.N // 2])
+        i = tr.step(tok, tgt)
+        lines.append(f"step {s + 1} loss {i['loss']} sat {i['sat']} {i['sat_fwd']} {i['sat_g']} gmul {i['gmul']} "
+                     f"clips {i['clips']}")
+    return lines, tr.state()
+
+
+def next_opts(T, d, attn):
+    from test_hybrid_trit_e import ARGS
+    return (["mixed=2", f"dlen={T}", "dblock=4", "qlevels=4", "rope=yarn", f"yarn={2 * T}", f"yarn_base={T}",
+             "lr_layers=1:0.5", "lr_E=0.5", f"window_heads={d / 'win.npy'}"] + ARGS
+            + (["attn=recompute", "attn_chunk=32"] if attn == "recompute" else []))
+
+
+def next_dir(tmp_path, cfg, seed):
+    import test_head2_train as T2
+    d = T2.make_dir(tmp_path / "m", cfg=cfg, seed=seed, masked=True)
+    win = IH.window_layout(cfg[2], cfg[3], heads=NEXT_HEADS, sinks=1)
+    np.save(d / "win.npy", win)
+    return d, win
+
+
+@pytest.mark.parametrize("device", ["cpu", "gpu"])
+def test_interpreter_next_options(tmp_path, device):
+    """The next phases' options with windows in the interpreter (tensor code; the kernels' simulation), T 32."""
+    cfg = NEXT[:7] + [32] + NEXT[8:]
+    d, win = next_dir(tmp_path, cfg, 9)
+    lines, state = next_reference(d, 32, 2, 8, 2, win)
+    out = run([sys.executable, "-m", "tern", str(PROG), "steps", str(d), "2", "8", "2", "0", str(IH.LR)]
+              + next_opts(32, d, "stored"), {"TERN_DEVICE": device}, t=1800)
+    assert lines_of(out) == lines
+    check_state(state, d / "tern")
+
+
+@needs_metal
+@pytest.mark.parametrize("device,attn,dattn", [("cpu", "stored", "recompute"), ("gpu", "stored", "recompute"),
+                                               ("gpu", "recompute", "recompute"), ("gpu", "recompute", "stored")])
+def test_compiled_next_options(tmp_path, exe, device, attn, dattn):
+    """The same compiled at T 96 (AR and diffusion steps), CPU and Metal, stored and recomputed attention, the doubled
+    windows recomputed or in buffers sized for them; the windows matter (without them the integers differ)."""
+    d, win = next_dir(tmp_path, NEXT, 10)
+    lines, state = next_reference(d, 96, 4, 8, 2, win, attn)
+    assert lines != next_reference(d, 96, 4, 8, 2, None, attn)[0]
+    out = run(cap(exe) + ["steps", str(d), "4", "8", "2", "0", str(IH.LR)] + next_opts(96, d, attn)
+              + [f"dattn={dattn}"], {"TERN_DEVICE": device})
+    assert lines_of(out) == lines
+    check_state(state, d / "tern")
+
+
 # ---------------------------------------------------------------- grow carries the windows
 
 def test_grow_keeps_windows(tmp_path):
