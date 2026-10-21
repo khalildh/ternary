@@ -261,10 +261,16 @@ def cluster(a):
     seen = cnt > 0
     # the ridge map from piece means to context directions, on the frequent tokens
     fr = (cnt >= a.rare) & (np.diff(ptr) > 0)
-    lam = a.ridge * fr.sum()
-    Wm = np.linalg.solve(P[fr].T @ P[fr] + lam * np.eye(D), P[fr].T @ H[fr])
+
+    def ridge(m):
+        return np.linalg.solve(P[m].T @ P[m] + a.ridge * m.sum() * np.eye(D), P[m].T @ H[m])
+    # the fit on held-out frequent tokens (every 10th), then on all of them
+    ho = fr & (np.arange(V) % 10 == 0)
+    Wh = ridge(fr & ~ho)
+    fit = float((unit(P[ho] @ Wh) * H[ho]).sum(1).mean())
+    base = float((P[ho] * H[ho]).sum(1).mean())
+    Wm = ridge(fr)
     PH = unit(P @ Wm)
-    fit = float((unit(P[fr] @ Wm) * H[fr]).sum(1).mean())
     w = np.minimum(cnt / a.rare, 1.0)[:, None]
     X = unit(w * H + (1 - w) * PH)
     nopiece = (np.diff(ptr) == 0) & ~seen
@@ -292,7 +298,7 @@ def cluster(a):
     sizes = np.bincount(groups, minlength=NG)
     freq_share = np.bincount(groups, weights=cnt, minlength=NG) / max(cnt.sum(), 1)
     rep = dict(model=str(a.model), groups=NG, size=S, rows=int(cnt.sum()), tokens_seen=int(seen.sum()),
-               rare_threshold=a.rare, tokens_below_rare=int((cnt < a.rare).sum()), ridge_fit_cosine=round(fit, 4),
+               rare_threshold=a.rare, tokens_below_rare=int((cnt < a.rare).sum()), frequent_tokens=int(fr.sum()), ridge_heldout_cosine=round(fit, 4), pieces_raw_cosine=round(base, 4),
                kmeans_mean_cosine=[round(h, 4) for h in hist], sizes=[int(sizes.min()), int(sizes.max())],
                group_mass_share=dict(min=float(freq_share.min()), max=float(freq_share.max()),
                                      median=float(np.median(freq_share))),
