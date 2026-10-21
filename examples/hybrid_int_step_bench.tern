@@ -3,7 +3,9 @@
 # consecutive ones) at a cache position, and of k whole steps; µs per dispatch / step, the minimum and median over the
 # blocks (docs/integer_hybrid.md "Fewer dispatches"). The cache's contents don't matter for the timing (zeros).
 # The whole step's variants alternate within every block, so that a concurrent GPU job slows them alike.
-#   hybrid_int_step_bench CKPT [pos=1000] [blocks=10] [k=100] [rows=1] [kvpack=1] [split=1024]
+#   hybrid_int_step_bench CKPT [pos=1000] [blocks=10] [k=100] [rows=1] [kvpack=1] [split=1024] [window=FILE]
+# window=FILE: local / global attention's window vector (hybrid_int_gen's window=; default the checkpoint's window.npy,
+# window=0 every head global)
 import hybrid_int_model as HM
 import hybrid_int_decode as Dec
 import hybrid_int_kernels as K
@@ -28,6 +30,13 @@ let POS = parse_int(opt("pos", "1000"))
 let NB = parse_int(opt("blocks", "10"))
 let NK = parse_int(opt("k", "100"))
 let R = parse_int(opt("rows", "1"))
+if opt("window", "") == "" {
+    Dec.load_window(c, CK)
+} else if opt("window", "") == "0" {
+    Dec.set_window(c, zeros("int64", [1 + c.NL * c.H]))
+} else {
+    Dec.set_window(c, load_tensor(opt("window", ""), "int64", 1))
+}
 let d = Dec.new_opts(c, P, R, POS + 2, true, [0, 0, 0, 0, -1])
 Dec.set_kvpack(d, parse_int(opt("kvpack", "1")))
 if opt("split", "") != "" { Dec.set_split(d, parse_int(opt("split", ""))) }

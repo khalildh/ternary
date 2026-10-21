@@ -423,6 +423,36 @@ def test_run_keeps_window_resume_eval_decode(tmp_path, exe):
     assert np.load(tmp_path / "f3" / "window.npy").tolist() == [2, 5, 0, 0, 7]        # (the kept sinks)
 
 
+@needs_metal
+def test_crash_report_with_windows(tmp_path, exe):
+    """The crash path with windows (tests/test_hybrid_int.py test_crash_report): a broken precondition in step 11 of a
+    run with window=8 global=1 writes the report and the dump, window.npy untouched; eval of the dump reads the run's
+    window.npy (window=0 differs); the resumed run (the layout read back) ends with a never-failed run's checkpoints."""
+    from test_hybrid_int import crash_run
+    data = tmp_path / "data"
+    data.mkdir()
+    rng = np.random.default_rng(4)
+    rng.integers(0, 70, 30000).astype(np.uint16).tofile(data / "train.bin")
+    rng.integers(0, 70, 5000).astype(np.uint16).tofile(data / "valid.bin")
+    opts = ["vocab=70", "dim=32", "layers=2", "heads=2", "ffn_dk=6", "batch=2", "seq=32", "tokens=1280", "ckpt_every=8",
+            "eval_tokens=128", f"data={data}", "window=8", "global=1"]
+    env = {"TERN_DEVICE": "gpu"}
+    cmd = cap(exe) + ["train"]
+    b, rep = crash_run(tmp_path, cmd, opts, env, 11, 8)
+    assert np.load(b / "window.npy").tolist() == [1, 8, 8, 0, 0]
+    dump = b / "crash_00011"
+    ev = run(cap(exe) + ["eval", str(dump), "eval_tokens=128", f"data={data}"], env)
+    ev0 = run(cap(exe) + ["eval", str(dump), "eval_tokens=128", f"data={data}", "window=0"], env)
+    assert float(ev.split()[-1]) != float(ev0.split()[-1])
+    out = run(cmd + [str(b)] + opts, env)
+    assert "resumed" in out and "at step 8" in out and "2 of 4 heads local" in out
+    a = tmp_path / "a"
+    run(cmd + [str(a)] + opts, env)
+    for step in ("step_00016", "step_00020"):
+        for f in sorted(p.name for p in (a / step).iterdir()):
+            assert (a / step / f).read_bytes() == (b / step / f).read_bytes(), (step, f)
+
+
 # ---------------------------------------------------------------- the decoders (compiled) on longer contexts
 
 LONG = [(i * 37 + 11) % 70 for i in range(1100)]
