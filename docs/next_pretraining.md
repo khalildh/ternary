@@ -401,6 +401,33 @@ work per token; decoding reads only the chosen experts.
   gradient per expert, many tiny matmuls on a dispatch-bound GPU) and balancing at every level; useful range here
   ~8-27 experts (one or two levels): upcycle to 3 or 9 after the dense model has grown, split further only when the
   experts saturate and tokens per expert stay reasonable.
+- Conversions between dense and experts, and which are exact:
+
+  | move | exact? |
+  |---|---|
+  | dense -> copies as experts (upcycling) | yes |
+  | dense -> partitioned experts, all run | yes (the FFN is a sum over its pairs / units) |
+  | partitioned, skipping experts whose contribution is exactly 0 | yes, and faster when the codes are sparse |
+  | partitioned, skipping small experts | approximate (MoEfication, Zhang et al. 2022; the decoder's `--sparse` per pair) |
+  | MoE -> an equal-or-larger dense network | yes: the router compiled into gate layers |
+  | MoE -> a smaller dense model | no: distillation (Switch Transformer kept ~30 % of the MoE's gain), or expert merging (mergelab/) |
+
+  MoE -> dense, exactly: the MoE output is sum_e g_e FFN_e(h) with g_e the 0/1 top-1 gate. With integer scores the gate
+  is linear layers plus saturating clamps (max(a, b) = b + relu(a - b); a clamped step of an integer difference is an
+  exact 0/1), and gating bounded activations is too (g y = relu(y + B(g - 1)) - relu(-y + B(g - 1)) for |y| <= B).
+  Put every expert's code projections side by side, gate each expert's y codes, and give the cube a block-diagonal
+  structure (each expert's pairs read only its own weights): zeroing one factor removes that expert's whole
+  contribution. The result equals the MoE bit for bit (examples/wire/ compiles programs into exact ternary-weight nets
+  the same way); it computes every expert (E x the FFN work), so it is a form for the dense tools (grow, fact
+  editing, bilinear/, the inspector) and for dense training, not a faster model. A router weight (p x output rather
+  than 0/1) is a product of two learned quantities; the cube's pair product could carry it, not worked out.
+
+  Dense -> experts by partition: the triadic FFN's output sum_ij C[:, ij] x_i y_j splits exactly into groups of codes;
+  a group with all-zero codes for a token contributes exactly 0, and "which groups have a nonzero code" is itself an
+  exact integer router, so skipping those is exact conditional computation. What it buys depends on how many codes
+  are exactly 0 per token and how well the nonzero ones cluster. Test (queued, no training): on pile5, per layer the
+  share of x / y codes exactly 0 per token, and how co-activation clusters into groups (the fraction of groups
+  untouched per token for 4 / 8 / 16 / 32 balanced groups from clustering the codes' co-activation).
 - Test when it comes up: upcycle a trained checkpoint (pile5 or the next model) to 4 / 8 experts, top-1, check the
   upcycled forward equals the dense one bit for bit, then continue training against the dense model on the same
   tokens: loss, facts / capitals, step time.
