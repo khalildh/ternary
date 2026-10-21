@@ -1,10 +1,43 @@
 # examples/hybrid_int_kernels.tern's integer helpers (udiv, divq, isqrt64) on the inputs DIR/a.npy, DIR/b.npy (int64)
-# into DIR/o.npy (3 per input), divr and levq on DIR/a2, b2, c2.npy into DIR/o2.npy (2 per input): run by tests/test_hybrid_int.py (TERN_PATH=examples), in the interpreter's simulation
-# and compiled, against the exact floor quotients and square roots; also inputs outside the helpers' preconditions,
-# where they must end (a bounded loop) rather than spin.
+# into DIR/o.npy (3 per input), divr and levq on DIR/a2, b2, c2.npy into DIR/o2.npy (2 per input), div127, iexp, kdiv
+# and div_small on DIR/a3.npy, b3.npy into DIR/o3_W.npy (W = 0..3, int_helpers3's which): run by tests/test_hybrid_int.py
+# (TERN_PATH=examples), in the interpreter's simulation and compiled, against the exact floor quotients and square
+# roots. `DIR fail W`: the inputs DIR/fa.npy, fb.npy, outside a helper's precondition, through int_helpers (W = -1) or
+# int_helpers3 (which W): the launch must stop the program with the helper's gpu_fail error (no silent fallback).
 import hybrid_int_kernels as K
 
 let dir = args()[0]
+if len(args()) > 1 && args()[1] == "codes" {
+    # the trainer's kernel `codes` (examples/hybrid_int_model.tern's FFN pair codes) on garbage, as a buffer overrun
+    # upstream would leave it: |PC| far past its clamp, so the row's sum of squares wraps negative and isqrt64 fails.
+    # In a GPU batch, as the trainer's step: the error stops the program at the batch's end, before the save
+    let F = 4
+    let pc = zeros("int32", [2 * F]) + 2147483647
+    let c8 = zeros("int8", [2 * F])
+    let ac = zeros("int64", [2])
+    let nc = zeros("int64", [2])
+    let axy = zeros("int64", [1])
+    let a2 = zeros("int64", [1])
+    gpu_batch_begin()
+    launch(K.codes, 1, pc, c8, ac, nc, axy, a2, 1, F, 1, 127)
+    gpu_batch_end()
+    save_tensor(dir + "/saved.npy", ac)
+    print("not reached:", ac)
+    exit(0)
+}
+if len(args()) > 1 {
+    let fa = load_tensor(dir + "/fa.npy", "int64", 1)
+    let fb = load_tensor(dir + "/fb.npy", "int64", 1)
+    let fo = zeros("int64", [3 * len(fa)])
+    let w = parse_int(args()[2])
+    if w < 0 {
+        launch(K.int_helpers, (len(fa) + 63) / 64, fa, fb, fo, len(fa))
+    } else {
+        launch(K.int_helpers3, (len(fa) + 63) / 64, fa, fb, fo, len(fa), w)
+    }
+    print("not reached:", fo)
+    exit(0)
+}
 let a = load_tensor(dir + "/a.npy", "int64", 1)
 let b = load_tensor(dir + "/b.npy", "int64", 1)
 let n = len(a)
@@ -18,4 +51,11 @@ let c2 = load_tensor(dir + "/c2.npy", "int64", 1)
 let o2 = zeros("int64", [2 * len(a2)])
 launch(K.int_helpers2, (len(a2) + 63) / 64 + 1, a2, b2, c2, o2, len(a2))
 save_tensor(dir + "/o2.npy", o2)
+for w in 0..4 {
+    let a3 = load_tensor(dir + "/a3_" + str(w) + ".npy", "int64", 1)
+    let b3 = load_tensor(dir + "/b3_" + str(w) + ".npy", "int64", 1)
+    let o3 = zeros("int64", [2 * len(a3)])
+    launch(K.int_helpers3, (len(a3) + 63) / 64, a3, b3, o3, len(a3), w)
+    save_tensor(dir + "/o3_" + str(w) + ".npy", o3)
+}
 print("ok")

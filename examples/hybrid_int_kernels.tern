@@ -7,6 +7,13 @@
 #
 # Saturation counters (SAT, 3 x uint32 atomics, as examples/hybrid_int_model.tern SATS): [0] activation and
 # gain gradients, [1] forward clamps, [2] weight gradients.
+#
+# No silent fallbacks: a helper whose precondition fails (an input no correct upstream kernel produces: a buffer
+# overrun, an overflow) calls gpu_fail(code) (docs/LANGUAGE.md §32) instead of returning a number that is not the
+# exact one, and the run stops with "gpu kernel NAME: gpu_fail(CODE)" at the next GPU wait (the end of the step's
+# batch), before anything is saved. The codes: 1 udiv (a negative divisor, or the remainder not in range after its
+# rounds), 2 isqrt64 (a < 0, or the root not exact), 3 div127 (a < 0), 4 iexp (d > 0), 5 kdiv (a quotient >= 2^32 or
+# d = 0), 6 div_small (d = 0 or d > 2^32). (docs/integer_hybrid.md "No silent fallbacks")
 
 
 # ---------------------------------------------------------------- helpers
@@ -36,12 +43,16 @@ gpu fn lowbias32(v: uint32) -> uint32 {
     return bit_xor(x, bit_shr(x, 16))
 }
 
-# floor(a / b) for b > 0 and |a| < 2^62 (b <= 0: 0, as quot for b = 0), without a 64-bit division: float estimates of
-# the remainder's quotient until the remainder is in 0..b-1. An estimate d of r / b leaves r - d b with |.| <= 2^-21 |r|
-# + b, so from |a| < 2^62 the remainder is in range after at most 6 rounds; the cap of 16 only bounds the loop on
-# values outside that (garbage, e.g. read past a buffer: a wrong quotient, but the kernel ends instead of spinning)
+# floor(a / b) for b > 0 and |a| < 2^62 (b = 0: 0, as quot; b < 0: gpu_fail), without a 64-bit division: float
+# estimates of the remainder's quotient until the remainder is in 0..b-1. An estimate d of r / b leaves r - d b with
+# |.| <= 2^-21 |r| + b, so from |a| < 2^62 the remainder is in range after at most 6 rounds; the cap of 16 only bounds
+# the loop on values outside that (garbage, e.g. read past a buffer): a remainder still out of range is gpu_fail(1), not
+# a quotient
 gpu fn udiv(a: int64, b: int64) -> int64 {
-    if b <= 0 { return 0 }
+    if b <= 0 {
+        if b < 0 { gpu_fail(1) }
+        return 0
+    }
     let q = int64(0)
     let r = a
     let n = uint32(0)
@@ -53,12 +64,14 @@ gpu fn udiv(a: int64, b: int64) -> int64 {
         r = r - d * b
         n = n + 1
     }
+    if r < 0 | r >= b { gpu_fail(1) }
     return q
 }
 
 # floor(a / 127) for 0 <= a < 2^63 without a 64-bit division: q = sum_k floor(a / 2^(7 k)) (k = 1..9) is at most 9
-# short, r = a - 127 q < 1144 (and >= 0), and floor(r / 127) = (4129 r) >> 19 for 0 <= r < 4096
+# short, r = a - 127 q < 1144 (and >= 0), and floor(r / 127) = (4129 r) >> 19 for 0 <= r < 4096 (a < 0: gpu_fail(3))
 gpu fn div127(a: int64) -> int64 {
+    if a < 0 { gpu_fail(3) }
     let q = int64(0)
     let s: int64 = 7
     while s < 64 {
@@ -69,9 +82,13 @@ gpu fn div127(a: int64) -> int64 {
 }
 
 # floor(sqrt(a)) for 0 <= a < 2^62: a float estimate, one Newton step (at most 2 off), then exact (each correction
-# loop capped: a >= 2^62 would overflow x^2 and spin)
+# loop capped: a >= 2^62 would overflow x^2 and spin); a < 0, or a root that is not exact (0 <= x <= 3037000499, x^2 <=
+# a < (x + 1)^2), is gpu_fail(2)
 gpu fn isqrt64(a: int64) -> int64 {
-    if a <= 0 { return 0 }
+    if a <= 0 {
+        if a < 0 { gpu_fail(2) }
+        return 0
+    }
     let x = int64(sqrt(float32(a))) + 1
     x = bit_shr(x + udiv(a, x), 1)
     let n = uint32(0)
@@ -84,10 +101,11 @@ gpu fn isqrt64(a: int64) -> int64 {
         x = x + 1
         n = n + 1
     }
+    if x < 0 | x > 3037000499 { gpu_fail(2) } else if x * x > a | (x < 3037000499 & (x + 1) * (x + 1) <= a) { gpu_fail(2) }
     return x
 }
 
-# floor(num / den) for |num| < 2^62, 0 < den (udiv: bounded, 0 for den <= 0)
+# floor(num / den) for |num| < 2^62, 0 < den (udiv: 0 for den = 0, gpu_fail outside its range)
 gpu fn divq(num: int64, den: int64) -> int64 { return udiv(num, den) }
 
 # the helpers on n inputs (tests/test_hybrid_kernels_helpers.py): O[3 i ..] = udiv(A[i], B[i]), divq(A[i], B[i]),
@@ -105,6 +123,26 @@ gpu kernel int_helpers2(A: buf[int64], B: buf[int64], C: buf[int64], O: buf[int6
     if i >= n { return }
     O[2 * uint64(i)] = divr(A[i], B[i], float32(1.0) / float32(max(B[i], int64(1))))
     O[2 * uint64(i) + 1] = levq(A[i], B[i], C[i], max(2 * B[i], int64(1)))
+}
+# (tests/test_hybrid_int.py) which = 0: O[2 i] = div127(A[i]); 1: iexp(A[i]); 2: kdiv(A[i], B[i]); 3: O[2 i ..] =
+# div_small(A[i], A[i] 2654435761, B[i]) (high limb, low)
+gpu kernel int_helpers3(A: buf[int64], B: buf[int64], O: buf[int64], n: uint32, which: uint32) group 64 {
+    let w = local("uint64", 2)
+    let i = global_id()
+    if i >= n { return }
+    let a = A[i]
+    let o = 2 * uint64(i)
+    if which == 0 {
+        O[o] = div127(a)
+    } else if which == 1 {
+        O[o] = iexp(a)
+    } else if which == 2 {
+        O[o] = kdiv(a, uint64(B[i]))
+    } else {
+        div_small(uint64(a), uint64(a) * 2654435761, uint64(B[i]), w)
+        O[o] = int64(w[0])
+        O[o + 1] = int64(w[1])
+    }
 }
 
 # floor(num / den) for 0 <= num < 2^62, den > 0, with rinv = 1 / float32(den) computed once per den (softmax: one row's
@@ -126,8 +164,9 @@ gpu fn divr(num: int64, den: int64, rinv: float32) -> int64 {
 }
 
 # exp(d / 2^16) in Q30 for d <= 0 (tern/intref.py iexp): every intermediate fits in int32 (|r| < 45426, y < 2^31), so
-# 32-bit values with widening products
+# 32-bit values with widening products (d > 0: gpu_fail(4))
 gpu fn iexp(d: int64) -> int64 {
+    if d > 0 { gpu_fail(4) }
     if 0 - d >= 1862466 { return 0 }
     let nd = int32(0 - d)
     let z = quot(nd, int32(45426))
@@ -2703,8 +2742,10 @@ gpu kernel rowsq64(G: buf[int64], SQ: buf[int64], n: uint32, gmul: int64, ro: ui
     }
 }
 
-# floor((h 2^64 + l) / d), 0 < d <= 2^32, into w[0] (high limb), w[1] (low): by 32-bit digits (remainders < d)
+# floor((h 2^64 + l) / d), 0 < d <= 2^32, into w[0] (high limb), w[1] (low): by 32-bit digits (remainders < d; d
+# outside: gpu_fail(6))
 gpu fn div_small(h: uint64, l: uint64, d: uint64, w: local[uint64]) {
+    if d == 0 | d > 4294967296 { gpu_fail(6) }
     let qh = quot(h, d)
     let r = h - qh * d
     let cur = bit_or(bit_shl(r, 32), bit_shr(l, 32))
@@ -2748,7 +2789,8 @@ gpu fn isqrt128(h0: uint64, l0: uint64) -> uint64 {
     return rl
 }
 
-# floor(2^e / d) for d > 0 and a quotient < 2^32 (e <= 127): restoring division
+# floor(2^e / d) for d > 0 and a quotient < 2^32 (e <= 127): restoring division (a remainder left >= d: the quotient
+# needs more bits, or d = 0: gpu_fail(5))
 gpu fn kdiv(e: int64, d: uint64) -> int64 {
     let ah: uint64 = 0
     let al: uint64 = 0
@@ -2766,6 +2808,7 @@ gpu fn kdiv(e: int64, d: uint64) -> int64 {
         }
         i = i - 1
     }
+    if d == 0 | ah > 0 | al >= d { gpu_fail(5) }
     return q
 }
 

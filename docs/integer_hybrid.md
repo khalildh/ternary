@@ -93,6 +93,55 @@ cp -R runs/mix-d768-l12/{cfg.npy,sched.npy,resume.npy,tokenizer.json,resume_3662
 $B train runs/mix-d768-l12-v2 data=data/mix tokens=450000000      # (+ set_gain=0.ga:0.25 to force it; costs loss)
 ```
 
+### Per-layer learning rates (`lr_layers=`, `lr_E=`, `lr_grp=`, `lr_proj=`, `lr_gains=`)
+
+The lr can be scaled per tensor, for the "inspect during training, adjust rates" loop (`scripts/inspect_ckpt.py`
+reports what each layer does to the probes between two checkpoints and flags suggestions; nothing is applied
+automatically):
+
+- `lr_layers=KEY:F[,KEY:F...]`: KEY a layer `L` (all of its tensors: `L.qkv L.o L.xy L.C L.ga L.gm`) or one tensor
+  (`10.C`, `11.gm`, `gf`); e.g. `lr_layers=10:0.5,11:0.5`;
+- `lr_E=F`: the embedding / tied head E (the srm rule's lr; with `etrit=1` the trit update's eta, gamma and row-scale
+  step, which otherwise follow only the schedule's factor: a smaller `lr=` on a resume does **not** slow trit E, since
+  its peak scales too, while `lr_E=` does);
+- `lr_grp=F`: the two-level head's group scorer; `lr_proj=F`: the image projector;
+- `lr_gains=F`: every RMSNorm gain (`gf` too).
+
+F (a float ≥ 0) becomes q = round(F·2^16). A tensor's multiplier m (Q16) is the product of the factors naming it,
+folded from 2^16 as m = ⌊m·q / 2^16⌋ in the order `lr_layers` (items in order), `lr_E`, `lr_grp`, `lr_proj`,
+`lr_gains`. In the update (CPU and GPU, every rule: srm on the matrices and gains, the trit update of trit E) tensor
+k's lr of a step is ⌊lr_s·m_k / 2^16⌋ (lr_s the scheduled lr) and its weight decay ⌊that / 10⌋; trit E's eta, gamma
+and escale are scaled by that lr / the peak lr. All multipliers 1 (the default, or given as `1`) are today's
+integers bit for bit, so a run resumed by a rebuilt trainer without the options continues exactly as before. The
+spec: `tern/intref_hybrid.py` `lr_mults(cfg, layers=, E=, grp=, proj=, gains=)`, `Trainer(lr_mult=)`; the trainer:
+`HM.LRM` / `HM.lr_of` in `examples/hybrid_int_model.tern`, the options in `examples/hybrid_int_train.tern`
+(`steps` mode takes them too).
+
+A train run keeps them in `RUN/lr_mult.txt` (one `KEY=VALUE` line per option in force). A resume keeps each unless it
+is given again (`lr_layers=` replaces the whole list; `lr_E=1` or `lr_layers=none` clears one); a `branch=` starts
+from its parent run's. A change is printed (`lr_mult: from step S: ...`, and the non-1 multipliers as `lr multipliers
+(Q16, x lr): 10.qkv 32768, ...`) and logged in `RUN/log.txt` as `lr_mult S SPEC` (S: the first step it applies to;
+`none` when cleared). Tests: `tests/test_hybrid_lr_mult.py` (1 = the default; a multiplier changes only the tensors
+it names; spec = interpreter (CPU, simulated GPU) = compiled CPU / Metal with srm, trit E and the group scorer; a
+resume with a new multiplier is deterministic, kept by later resumes).
+
+```sh
+# halve the last two layers' rates from the next resume on (kept by later resumes; lr_layers=none to undo)
+$B train runs/next6 lr_layers=10:0.5,11:0.5 ...the run's other options...
+```
+
+### Checkpoint inspection (`scripts/inspect_ckpt.py`)
+
+`uv run python scripts/inspect_ckpt.py RUN/step_N [--prev RUN/step_M] [--out DIR]` writes `DIR/step_N.md` and
+`.json` (default `RUN/inspect/`): per-source validation loss (the trainer's `eval` on each `valid_<source>.bin` of
+the run's data dir, capped at `--eval-tokens`, 24576 by default, through symlinked data dirs as
+`data/next-pile-vs/`), a rotating set of fact / skill probes (capitals, simple facts, German / Spanish, arithmetic,
+code) scored through the lens's CPU spec path (the target's log-prob and rank, the per-layer direct logit
+attribution of attention and FFN), the residual stream's numerics headroom and clipping, all with the change vs
+`--prev`, and a summary of what improved / regressed with suggestions (e.g. `lr_layers=10:0.5,11:0.5` when the late
+layers' FFN / attention DLA on the fact probes falls) that are only flagged, never applied. Python because the lens
+(the two-level model's spec forward, DLA, numerics) is Python; the evals run the compiled trainer (`build/`).
+
 ### Fine-tuning with a loss mask (SFT)
 
 A data dir may hold **loss masks** next to its tokens: `train.mask.bin` / `valid.mask.bin`, one byte per token of
@@ -807,6 +856,65 @@ step:
 Integer sums are associative, so every kernel's result is independent of its schedule; the interpreter simulates the
 kernels and stops on races, divergent barriers and matrix-unit sums that could leave the exact range (the tests run
 it). The run is reproducible bit for bit and its results do not depend on the device.
+
+### No silent fallbacks
+
+The rule: **a broken precondition is an error, never a number.** The kernels' helpers that are exact only under a
+precondition (a float estimate corrected by a bounded loop, a quotient that must fit 32 bits, `d <= 0` for `iexp`)
+call `gpu_fail(code)` (docs/LANGUAGE.md §32) when an input breaks it, instead of returning a fallback value or
+whatever a capped loop reached. Such an input never comes from correct upstream code (the d768 buffer overrun of
+docs/diffusion.md is the kind of bug it catches), so the run stops: the step's GPU batch ends with `gpu kernel NAME:
+gpu_fail(CODE) (a broken precondition: no exact result)` at the failing launch, before the step's results are read
+and before any checkpoint is written. The interpreter's simulation raises the same error at that launch. On valid
+inputs nothing changes (the same integers, checkpoints and speed: one compare per helper call).
+
+| helper (file) | code | precondition broken (before: the silent result) |
+|---|---|---|
+| `udiv`, `divq` (hybrid_int_kernels) | 1 | a divisor b < 0 (0), or the remainder still outside 0..b-1 after the 16 rounds (a wrong quotient). b = 0 stays 0, as `quot`: `select` evaluates both sides, so `select(m != 0, udiv(x, m), 0)` divides by 0 in the branch it drops |
+| `isqrt64` (hybrid_int_kernels) | 2 | a < 0 (0), or a root that is not floor(sqrt(a)) after the capped corrections (a near 2^63: (x + 1)² wraps; 2^63 - 1 gave 3037000507, not 3037000499) |
+| `div127` (hybrid_int_kernels) | 3 | a < 0 (`abs` of the minimum wraps: a wrong quotient) |
+| `iexp` (hybrid_int_kernels) | 4 | d > 0 (a meaningless shift) |
+| `kdiv` (hybrid_int_kernels) | 5 | a quotient >= 2^32 or d = 0 (2^32 - 1) |
+| `div_small` (hybrid_int_kernels) | 6 | d = 0 or d > 2^32 (a quotient whose digit products wrap) |
+| `iexp` (tern/gpu/iattn.tern) | 11 | d > 0 |
+| `divp` (iattn) | 12 | S <= 0 (the correction loop never ended: a hung GPU) |
+| `iexp32` (tern/gpu/ihead.tern) | 21 | l > m (0) |
+| `iln` (ihead) | 22 | S <= 0 or S >= 2^62 |
+| `divp` (ihead) | 23 | S <= 0 (a hang) |
+| `isqrt64` (tern/gpu/iops.tern) | 31 | a < 0 (0) |
+| `q8` (tern/gpu/imma.tern) | 41 | mm <= 0 (a hang) |
+
+`divr` (softmax) and `levq` (rope_tern_sg's levels) fall back to `udiv` outside their fast path's bounds, which is exact
+(or fails as above), so they need no check of their own. The other helpers are exact on every input or saturate by the
+spec (`clamp`ed formats, counted in the `sat` counters of the log lines): saturation is the spec's arithmetic, not a
+fallback. Unbounded correction loops that are exact whenever they end (`ucol`'s quantizers, `div_small`'s digits,
+`isqrt128`, iops `isqrt64`'s Newton) are left as they are. `tests/test_hybrid_int.py` `test_int_helpers_*` checks
+every helper on valid inputs (simulation and Metal), and each broken precondition above in hybrid_int_kernels, also
+for the trainer's kernel `codes` fed garbage inside a GPU batch (no file saved after it).
+
+### Crash reports
+
+When a runtime error stops `train` once its steps began (a kernel's `gpu_fail`, a panic, a file error), its
+`on_error` handler (docs/LANGUAGE.md "Program arguments, environment, exit") writes, before the program exits:
+
+- `RUN/crash.json`: `error` (the message), `kernel` and `code` (a `gpu_fail`'s; else null), `step` (the failing
+  step), `phase` (step, eval or checkpoint), `diffusion_step`, `last_checkpoint` (`resume_step`, its dir: what a
+  rerun resumes from), `data` (the failing step's `window_starts`, the data PRNG before they were drawn
+  `prng_before`, `starts_file`, `seed`), `replay` and `state_dump`.
+- `RUN/crash_NNNNN/` (NNNNN the failing step): the state at the failure in the checkpoint format (the chat harness,
+  the inspector, `eval` and `from=` load it), with a copy of crash.json. `state_dump.when` says what it holds: for a
+  `gpu_fail` in a step, the state after that step's GPU batch, whose forward, backward and update all ran (so the
+  update is applied, possibly with the wrong values; the host's bookkeeping after the batch did not run); for an
+  error in the evaluation or checkpoint save, after the step's update. `complete` is false until the dump is written.
+
+It is **not a resume point**: never named resume_NNNNN / step_NNNNN, never referenced by resume.npy, and `branch=`
+refuses it (`from=` takes it, with a fresh optimizer, for exploration only). Nothing else changes after a failure:
+no checkpoint is written and resume.npy still names the last good one. The replay is the same command again: it
+resumes from that checkpoint and runs the same windows with the same integers, so it fails at the same step with the
+same report and the same dump, byte for byte (`tests/test_hybrid_int.py test_crash_report`, which makes step 11 fail
+with `fail_test=11`, a test option that runs a helper on a broken input in that step's batch; also in the
+simulation: `test_crash_report_simulated`). Without the failure the resumed run ends with the same checkpoints as one
+that never failed.
 
 ## Checks
 

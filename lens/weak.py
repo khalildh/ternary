@@ -115,7 +115,7 @@ class HybridRefH(P.HybridRef):
         IH, RT, c0 = self.IH, self.RT, self.cfg
         toks = np.asarray(toks)
         B, T = toks.shape
-        c = IH.Cfg(c0.V, c0.D, c0.NL, c0.H, c0.F, c0.KVQ, B, T, c0.CQ, D0=c0.D0)
+        c = IH.Cfg(c0.V, c0.D, c0.NL, c0.H, c0.F, c0.KVQ, B, T, c0.CQ, D0=c0.D0, NG=getattr(c0, "NG", 0))
         D, N = c.D, B * T
         W, e, gn = self.W, self.e, self.g
         rec = {}
@@ -128,11 +128,11 @@ class HybridRefH(P.HybridRef):
             return v.reshape(N, w)
 
         x = hook("embed", IH.embed(W["E"], e["E"], toks.reshape(-1))) if start == 0 else np.asarray(x0, I64).reshape(N, D)
-        table, tableq = self.table, self.tableq
+        table = self.table
         for l in range(start, c.NL):
             hq, ha, _ = RT.inorm(x, gn[f"{l}.ga"], c.D0)
             qkv = IH.lin(hq, ha, W[f"{l}.qkv"], e[f"{l}.qkv"], 20, IH.QKV_MAX)
-            q = IH.rope(qkv[:, :D], c, tableq)
+            q = self.q(qkv, c)
             k = IH.kv_quant(IH.rope(qkv[:, D:2 * D], c, table), c)
             v = IH.kv_quant(qkv[:, 2 * D:], c)
             O = hook(f"{l}.heads", IH.attend(q, k, v, c))
@@ -160,7 +160,7 @@ class HybridRefH(P.HybridRef):
             x = x[:, want]
         x = x.reshape(-1, D)
         fq, fa, _ = RT.inorm(x, gn["gf"], c.D0)
-        return IH.lin(fq, fa, W["E"], e["E"], 16, IH.I32MAX).reshape(B, -1, c.V), rec
+        return self.head(fq, fa).reshape(B, -1, c.V), rec
 
 
 def scaled(c8, ac, F):

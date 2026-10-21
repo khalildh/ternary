@@ -37,7 +37,10 @@ gpu fn sgn(v: int64) -> int64 { return select(v > 0, 1, select(v < 0, -1, 0)) }
 # floor(sqrt(a)) (tern/intref_train.py (the spec; the C builtin is retired) isqrt64): integer Newton from above ends at floor(sqrt(a)) from any
 # start >= it; a float estimate raised by more than its error (2^-10 relative + 2) saves most steps
 gpu fn isqrt64(a: int64) -> int64 {
-    if a <= 0 { return 0 }
+    if a <= 0 {
+        if a < 0 { gpu_fail(31) }  # (docs/LANGUAGE.md §32: a broken precondition is an error, not a fallback)
+        return 0
+    }
     let f = sqrt(float32(a))
     let x = int64(f + f * 0.0009765625) + 2
     while true {

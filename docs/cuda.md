@@ -166,7 +166,8 @@ is an error in the simulator, not a guess.
   unordered forms) with `.and` / `.or` / `.xor` predicate combining, `selp`, `slct`, and the predicate
   logic `and.pred` / `or.pred` / `xor.pred` / `not.pred`.
 - **Control:** `@p` / `@!p` guards on any instruction, `bra` (`.uni` optional), `call` / `ret` (for
-  `.func`), `exit`. Branches may diverge inside a warp. The simulator runs each thread's control
+  `.func`), `exit`, `trap` (a fault: `gpu_fail` emits it, so a broken precondition fails the launch). Branches may
+  diverge inside a warp. The simulator runs each thread's control
   flow on its own and reconverges as the ISA allows (independent thread scheduling, sm_70+).
 - **Collectives:** `bar.sync 0` / `barrier.sync 0` (the whole block), `bar.warp.sync membermask`,
   `shfl.sync.{bfly,idx,up,down}.b32` (with membermask, clamp and the predicate output), and
