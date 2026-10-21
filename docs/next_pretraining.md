@@ -363,6 +363,26 @@ next-token mode is not measured (no next-token-only control).
   correction: JFLEG, W&I+LOCNESS, C4_200M; bug-fix commits); ~3-5 % of the pile.
 - Later: RL on final-answer correctness (the planned GRPO port) rewards checks that actually catch errors.
 
+## Mixture of experts, as a later growth step (not in the next model's first run)
+
+Each layer's FFN becomes E experts (triadic FFN cubes) and a router (a small int8 matrix) sends each token to the top
+k (1 or 2) by integer scores (deterministic; ties by a fixed rule), outputs combined by the router's weights; a
+balancing term (auxiliary loss, or DeepSeek's per-expert bias) keeps the experts used evenly. More parameters at the
+same compute per token: knowledge capacity, where the small model is weakest (capitals 83 -> 40 over post-training).
+At d768: a cube is ~4.9M parameters (59M over 12 layers); 8 experts ~470M FFN parameters (~0.5 GB int8), the same
+work per token; decoding reads only the chosen experts.
+
+- Upcycling fits exact growth: start every expert as an exact copy of the trained FFN, so the output does not depend
+  on the routing and the model computes the same function (as grow/); training then specializes them (sparse
+  upcycling, Komatsuzaki et al. 2022). So: train dense, grow width / depth, then upcycle to experts and continue.
+- Fact editing (docs/fact_editing.md) writes facts into FFN cubes; experts give separate places for them.
+- Costs: training scatters a batch's tokens across experts (smaller matmuls, gather / scatter kernels: ~512 tokens
+  per expert at 4096 x 1 with 8 experts), router balancing and stability to tune, 8x the FFN weights and optimizer
+  state in training. A large variable, hence after the next model works, not in its first run.
+- Test when it comes up: upcycle a trained checkpoint (pile5 or the next model) to 4 / 8 experts, top-1, check the
+  upcycled forward equals the dense one bit for bit, then continue training against the dense model on the same
+  tokens: loss, facts / capitals, step time.
+
 ## Looped layers (InfiLoop): not pursued
 
 Small-scale check of looping (docs/infiloop.md, loops/): InfiLoop (arXiv 2610.11570) beats carry-last between
