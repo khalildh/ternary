@@ -478,7 +478,7 @@ are the tied E's rows (the flat head's logits, int8 or trit E as before); the gr
 - **Block diffusion** (`mixed=`, docs/diffusion.md): a diffusion step's masked positions take the two-level loss
   (−log p(group) − log p(token | group)), both levels' dlogits weighted by the row's weight; the sampler
   (`diffusion=1`) draws the group, then the token in it (`sample_conf2`).
-- **Distillation** (`teacher=STATE`; not `teacher_topk=` / `teacher_cache=`): KL(teacher || student) over every token
+- **Distillation** (`teacher=STATE`): KL(teacher || student) over every token
   through the student's full two-level product, log q(v) = log q(g) + log q(v | g) (spec `intref_head2.kl2_loss`;
   tensor code `HM.kl2`; kernels `kl2_row`, `kl2_grp` (one simdgroup per row and group), `kl2_fin`). The teacher is a
   flat model of the student's shape (cfg NG 0: its softmax over V, e.g. the model the student was made from with
@@ -487,6 +487,37 @@ are the tied E's rows (the flat head's logits, int8 or trit E as before); the gr
   q), 16), 8) as the flat KL's. Every logit is read, so a distillation run uses the dense head (all V logits and their
   backward; its diffusion steps' loss2 too) instead of the gathered one. `tests/test_head2.py` (against float64),
   `tests/test_head2_train.py` `test_distill_*` (flat and two-level teachers, mixed=2; every path bit for bit the spec).
+- **Top-k distillation** (`teacher=STATE teacher_topk=K`, and `teacher_cache=DIR`): the flat top-k KL (the teacher's K
+  most likely tokens T and one tail bucket, "Trit E and distillation" above) with the student's q(v) = q(g) q(v | g).
+  Per position the student needs q(g) over all NG groups and q(v | g) only in the touched groups (those holding a
+  token of T, at most K of them); the teacher's part is K tokens' p and log p, so a 3^11-vocabulary run's cache keeps
+  K values per position instead of 177k. In Q24 / Q16, with q(v) = rshr(q(g) q(v | g), 24), log q(v) = log q(g) + log
+  q(v | g):
+
+      P_r = max(2^24 − Σ_T p_t, 0)                                 the teacher's tail mass
+      Q_r = Σ_{untouched h} q(h) + Σ_{v touched, not in T} q(v)    the student's (Q = max(Q_r, 1))
+      loss = rshr(Σ_T rshr(p_t (log p_t − log q_v), 16) + [P_r > 0] rshr(P_r (iln(P_r << 6) − iln(Q << 6)), 16), 8)
+
+  The gradient is the cross-entropy's against the target r: r = p_t on T, the teacher's tail spread as the student's
+  mass, r(v) = (P_r q(v) + Q/2) // Q for v off T in a touched group, an untouched group h as a whole R(h) = (P_r q(h)
+  + Q/2) // Q, a touched one R(g) = Σ_{v in g} r(v); then dgl_h = q(h) − R(h) for every group and dl_v = rshr(R(g)
+  q(v | g), 24) − r(v) in the touched groups, **0 in the others** (exactly: in an untouched group the target is the
+  student's own in-group shape, R(h) q(v | h) = r(v)). So the gradient reaches the group scorer,
+  the touched groups' rows of E and h. With K = V (T is every token) dl and dgl are `kl2_loss`'s exactly and the loss
+  differs by the tail term (the teacher's rounding, ±2). Spec `intref_head2.kl2_topk_loss`; tensor code `HM.kl2tk`;
+  kernels `kl2_row` (tg 2: the group level only), `kl2tk_grp` (one simdgroup per row and group: touched or not, the
+  touched group's off-T mass, Σ_T p, its KL part), `kl2tk_fin` (per row: P_r, Q, the loss, the untouched groups' dgl),
+  `kl2tk_dl` (per touched group: R(g), dl, dgl). The teacher is flat (its part as the flat option's: `HM.tk_sel` /
+  `tk_sel`, indices, l − m, S; the same cache files a flat student writes) or two-level with the student's map: T =
+  the K largest keys pg(g) pt(v | g) (Q48, the exact product of its two Q24 levels; ties: the lower id), p = rshr(key,
+  24), log p = log pg + log pt (spec `teacher_topk2`; `HM.tk_sel2`; kernels `grp_ms` (each group's max and sum) and
+  `tk_sel2` (tk_sel's selection on the key)); its cache keeps log p in `ta.npy` and p in an extra `tp.npy` (a flat
+  student refuses such a cache). The student still computes every logit (the dense head, as `teacher=`): only the
+  loss is restricted to the touched groups, so a gathered head over them (the target-group head generalized to K groups
+  per row) would give the same integers and is left for later. `tests/test_head2_topk.py`: against float64 (k 1..40,
+  flat and two-level teachers), k = V against `kl2_loss`, the tensor code and the kernels (simulated and on Metal,
+  V 72 and 1280 in 20 groups, k 1..256, masked targets) bit for bit the spec, cache round trips (CPU = GPU files, a
+  cache-only run = the spec, other windows refused), and 60 steps of a tiny model whose top-8 KL falls by >10x.
 - `grow/` widens the scorer as E (new columns 0) and copies the map (docs/grow.md).
 
 **At generation** (`hybrid_int_gen`; `hybrid_int_decode.tern` `sample2`, `greedy2`, `full_dist`, `logprob2`): the
