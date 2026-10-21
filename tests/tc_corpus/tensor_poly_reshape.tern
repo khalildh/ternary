@@ -1,0 +1,16 @@
+# tensor builtins on a type variable: a polymorphic helper (examples/int_params.tern's col), checked when it is
+# generalized and again at every use (the trainer's ternc build once failed with "reshape() needs a tensor, got TVar")
+fn col(v) { return reshape(v, [len(v), 1]) }
+fn shifts(s) { return col(max(s, 1)) }
+fn halves(s) { return col(shl(s * 0 + 1, max(s, 1) - 1)) }
+let s = zeros("int64", [3])
+for i in 0..3 { s[i] = i + 1 }
+let k = cast(s, "int32")
+print(col(s), shifts(s), halves(s))
+print(col(k), shifts(k))
+let g = zeros("int32", [3, 2])
+for i in 0..3 {
+    g[i][0] = 10 * i + 7
+    g[i][1] = -5 * i
+}
+print(rshr(cast(g, "int64") * col(s) - halves(s), shifts(s)))
