@@ -938,6 +938,18 @@ fn train(run) {
     let base_t = 0                                  # (YaRN's trained length: a from= checkpoint's window)
     if have {
         c = HM.cfg_of(load_tensor(run + "/cfg.npy", "int64", 1))
+        # a resume may change the batch shape: no parameter or optimizer state depends on B or T, so a session can
+        # continue the same run at another window (short-window warmup, then the full window)
+        if opt("batch", "") != "" | opt("seq", "") != "" {
+            let cv0 = HM.cfg_vec(c)
+            cv0[6] = parse_int(opt("batch", str(c.B)))
+            cv0[7] = parse_int(opt("seq", str(c.T)))
+            if cv0[6] != c.B | cv0[7] != c.T {
+                print(format("resume: batch {} x seq {} (was {} x {})", cv0[6], cv0[7], c.B, c.T))
+                c = HM.cfg_of(cv0)
+                save_tensor(run + "/cfg.npy", HM.cfg_vec(c))
+            }
+        }
     } else if branch != "" {
         c = HM.cfg_of(load_tensor(cfg_path(branch), "int64", 1))
         save_tensor(run + "/cfg.npy", HM.cfg_vec(c))
