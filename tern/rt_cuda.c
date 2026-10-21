@@ -174,11 +174,74 @@ static double now_us(void) {
 // Only `gpu kernel` launches batch. rt_batch_on() stays 0 (tern/rt_nogpu.c), so the runtime's own batch-routed
 // builtins -- rt_bq_*, Metal's rt_gpu_batch.m -- are untouched and still report there is no Metal GPU.
 
-typedef struct { char *lo, *hi; CUdeviceptr dev; int dirty; } resident_t;
+// A pool of device allocations, reused by size. cuMemFree synchronises the device, and a step frees ~190
+// buffers, so returning them here instead costs nothing and removes that. The contents are still uploaded and
+// downloaded exactly as before: this changes only where the memory comes from, never what a kernel reads.
+typedef struct { CUdeviceptr dev; size_t n; } block_t;
+
+static block_t *pool;
+static int npool, cappool;
+static size_t pool_bytes, pool_cap;   // TERN_GPU_POOL_MB (default 1024): free rather than keep past this
+
+// An exact size match only: the ranges repeat step after step, and a loose fit would waste device memory
+// and make the reuse depend on allocation order.
+static int pool_get(size_t n, CUdeviceptr *out) {
+    for (int i = 0; i < npool; i++)
+        if (pool[i].n == n) {
+            *out = pool[i].dev;
+            pool_bytes -= n;
+            pool[i] = pool[--npool];
+            return 1;
+        }
+    return 0;
+}
+
+static void pool_put(CUdeviceptr dev, size_t n) {
+    if (!pool_cap) {   // also reached by a program that never opens a batch
+        const char *s = getenv("TERN_GPU_POOL_MB");
+        long mb = s && *s ? strtol(s, NULL, 10) : 1024;
+        pool_cap = (size_t)(mb > 0 ? mb : 1024) << 20;
+    }
+    if (pool_bytes + n > pool_cap) {
+        cu.MemFree(dev);
+        return;
+    }
+    if (npool == cappool) {
+        cappool = cappool ? 2 * cappool : 64;
+        pool = realloc(pool, (size_t)cappool * sizeof *pool);
+    }
+    pool[npool++] = (block_t){dev, n};
+    pool_bytes += n;
+}
+
+typedef struct { char *lo, *hi; CUdeviceptr dev; size_t n; int dirty; } resident_t;
+
+void rt_gc_extra_roots(const void *lo, const void *hi);  // tern/rt_gc.c (rt_gpu_batch.m's on Metal)
 
 static pthread_mutex_t res_lock = PTHREAD_MUTEX_INITIALIZER;
 static resident_t *res;
 static int nres, capres, batch_depth;
+static pthread_t batch_owner;   // a batch is the opening thread's, as rt_gpu_batch.m:128 has it
+
+// The tensors a batch holds device copies of, as GC roots. The collector cannot see `res` (it is realloc'd,
+// and tern/rt_gc.c: "memory from malloc is invisible to the collector"), and an address is reused after a
+// sweep (rt_gc.c), so without this a tensor dropped by the tern code mid-step can be collected, its page
+// handed to something else, and res_flush then writes the device copy over whatever now lives there.
+// rt_gpu_lang.m:429 does the same with rt_batch_keep(t); on Linux rt_gpu_batch.m is not linked, so the
+// single rt_gc_extra_roots range is ours to own.
+static const void **keep;
+static int nkeep, capkeep;
+
+static void keep_add(const void *t) {
+    for (int i = 0; i < nkeep; i++)
+        if (keep[i] == t) return;
+    if (nkeep == capkeep) {
+        capkeep = capkeep ? 2 * capkeep : 64;
+        keep = realloc(keep, (size_t)capkeep * sizeof *keep);
+    }
+    keep[nkeep++] = t;
+    rt_gc_extra_roots(keep, keep + nkeep);   // republished: realloc may have moved the array
+}
 static size_t res_bytes, res_cap;  // TERN_GPU_CACHE_MB (default 3072): flush the cache past this much device memory
 
 // Download every dirty buffer and free them all. One CtxSynchronize covers the region's launches.
@@ -194,13 +257,15 @@ static CUresult res_flush(void) {
             r = cu.MemcpyDtoH(res[i].lo, res[i].dev, (size_t)(res[i].hi - res[i].lo));
             down += (size_t)(res[i].hi - res[i].lo);
         }
-        cu.MemFree(res[i].dev);
+        pool_put(res[i].dev, res[i].n);
     }
     if (gpu_log && n)
         fprintf(stderr, "gpu: batch flush, %d buffers, %.1f MB resident, wait %.1f ms, download %.1f MB in %.1f ms\n",
                 n, res_bytes / 1048576.0, (t1 - t0) / 1000.0, down / 1048576.0, (now_us() - t1) / 1000.0);
     nres = 0;
     res_bytes = 0;
+    nkeep = 0;
+    rt_gc_extra_roots(NULL, NULL);
     return r;
 }
 
@@ -223,7 +288,7 @@ static void res_add(char *lo, char *hi, CUdeviceptr dev) {
         capres = capres ? 2 * capres : 32;
         res = realloc(res, (size_t)capres * sizeof *res);
     }
-    res[nres++] = (resident_t){lo, hi, dev, 0};
+    res[nres++] = (resident_t){lo, hi, dev, (size_t)(hi - lo), 0};
     res_bytes += (size_t)(hi - lo);
 }
 
@@ -236,7 +301,7 @@ int64_t rt_gpu_batch_begin(void) {
         res_cap = (size_t)(mb > 0 ? mb : 3072) << 20;
     }
     pthread_mutex_lock(&res_lock);
-    batch_depth++;
+    if (batch_depth++ == 0) batch_owner = pthread_self();
     pthread_mutex_unlock(&res_lock);
     return 0;
 }
@@ -378,6 +443,7 @@ void rt_gpuk_launch(const char *src, const char *mname, const char *sig, const i
             }
     }
     CUdeviceptr dev[64];
+    size_t dn[64];       // the device allocation's size, so it can go back to the pool
     char *base[64];      // the host address dev[k] holds, which is lo[k] unless a wider resident copy covers it
     int kept[64];        // this group's device copy is the batch's, so it is not freed or downloaded here
     int nalloc = 0;
@@ -386,7 +452,7 @@ void rt_gpuk_launch(const char *src, const char *mname, const char *sig, const i
     // flush part way through would leave earlier parameters of this launch pointing at freed memory.
     int batched = 0;
     pthread_mutex_lock(&res_lock);
-    batched = batch_depth > 0;
+    batched = batch_depth > 0 && pthread_equal(batch_owner, pthread_self());
     if (!batched) pthread_mutex_unlock(&res_lock);
     for (int k = 0; k < np && !r; k++) {
         params[k] = &vals[k];
@@ -407,9 +473,12 @@ void rt_gpuk_launch(const char *src, const char *mname, const char *sig, const i
                     base[k] = res[hit].lo;
                     res[hit].dirty |= grp_rw[k];   // sticky: an earlier writer in this batch keeps it dirty
                     kept[k] = 1;
+                    keep_add((const void *)(const gk_tensor_t *)argv[k]);             // this tensor must outlive the batch that caches its bytes
                 } else if (!r) {
-                    r = cu.MemAlloc(&dev[k], n ? n : 1);
+                    size_t an = n ? n : 1;
+                    if (!pool_get(an, &dev[k])) r = cu.MemAlloc(&dev[k], an);
                     if (r) break;
+                    dn[k] = an;
                     nalloc = k + 1;
                     base[k] = lo[k];
                     if (n) r = cu.MemcpyHtoD(dev[k], lo[k], n);
@@ -417,6 +486,7 @@ void rt_gpuk_launch(const char *src, const char *mname, const char *sig, const i
                         res_add(lo[k], hi[k], dev[k]);
                         res[nres - 1].dirty = grp_rw[k];
                         kept[k] = 1;
+                        keep_add((const void *)(const gk_tensor_t *)argv[k]);
                     }
                 }
             }
@@ -444,7 +514,7 @@ void rt_gpuk_launch(const char *src, const char *mname, const char *sig, const i
     for (int k = 0; k < np && !r && !batched; k++)   // a buffer the kernel never writes needs no copy back
         if (owner[k] == k && grp_rw[k] && hi[k] > lo[k]) r = cu.MemcpyDtoH(lo[k], dev[k], (size_t)(hi[k] - lo[k]));
     for (int k = 0; k < nalloc; k++)
-        if (owner[k] == k && !kept[k]) cu.MemFree(dev[k]);
+        if (owner[k] == k && !kept[k]) pool_put(dev[k], dn[k]);
     if (batched) pthread_mutex_unlock(&res_lock);
     if (r) {
         snprintf(msg, sizeof msg, "launch %s: the GPU command failed: %s", name, cu_errstr(r));
