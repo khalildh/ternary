@@ -2183,7 +2183,22 @@ def writes_x0_only(i):
 
 
 def asm_string(s):
-    return '"' + "".join(c if c.isprintable() and c not in '"\\' else f"\\{ord(c):03o}" for c in s) + '"'
+    """The assembler's quoted form of s, written as tc/gen.tern's asm_string writes it: the bytes an
+    assembler must not take literally are escaped in octal, and every other byte goes through as itself
+    (the file is written as UTF-8, so a non-ASCII character's bytes land unchanged -- none of them is in
+    the escape set, so iterating characters here and bytes there give the same text).
+
+    Not `c.isprintable()`: that is false for an unassigned code point such as U+3040, and the escape was
+    then the octal of the CODE POINT rather than of its UTF-8 bytes -- "\\30100" for U+3040, which an
+    assembler reads as \\301 (three octal digits at most) followed by a literal "00". The string came out
+    as the wrong bytes. tern/std/bpe.tern's split pre-tokenizer has U+3040 in its CJK class, so
+    `train_tokenizer ... split1` died in bytes_str() on Linux, where compiler.py is always the compiler;
+    ternc escapes by byte and was right, which is why a Mac (ternc by default) never saw it."""
+    out = []
+    for ch in s:
+        o = ord(ch)
+        out.append(f"\\{o:03o}" if o < 32 or o in (34, 92, 127) else ch)
+    return '"' + "".join(out) + '"'
 
 
 CALLEE_SAVED = [f"x{i}" for i in range(19, 28)]  # locals; x28 holds INT_MAX for range checks

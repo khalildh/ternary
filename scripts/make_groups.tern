@@ -1,0 +1,75 @@
+# A token -> group map for the two-level output head (docs/integer_hybrid.md "Two-level head",
+# the trainer's `head=two groups=FILE`): a .npy of V ints, each token's group, every group the same size.
+#
+#   make_groups TOKEN_FILE OUT.npy VOCAB NGROUPS
+#
+# This is NOT phase0/next_groups.py. That one clusters each token's mean context direction, taken from a
+# trained model's residual stream, into balanced spherical k-means -- which needs a model that has already
+# been trained on this tokenizer, so it cannot start a run from scratch. This builds the map the only way
+# available before there is such a model: count each token in the corpus, order by count, and deal the
+# tokens round robin into the groups.
+#
+# Dealing round robin rather than cutting the sorted list into blocks balances the frequency mass: block i
+# would otherwise hold tokens of very similar frequency, so the group scorer would see one group carrying
+# most of the probability and the rest almost none. Round robin gives every group one of the commonest
+# tokens, one of the next commonest, and so on. Tokens never seen still land somewhere, spread evenly.
+#
+# It is a starting map, not a good one -- it knows nothing about which tokens share a context, which is the
+# whole point of the real clustering. For an A/B experiment that is fine as long as every arm uses the same
+# file; for a run meant to be good, regenerate it with next_groups.py once a model exists.
+
+import tokfile
+
+let argv = args()
+fn arg(i, d) {
+    if i < len(argv) { return argv[i] }
+    return d
+}
+
+let path = arg(0, "")
+let out = arg(1, "")
+let V = parse_int(arg(2, "19683"))
+let NG = parse_int(arg(3, "81"))
+if path == "" | out == "" { panic("make_groups TOKEN_FILE OUT.npy VOCAB NGROUPS") }
+if V % NG != 0 { panic(format("vocab {} is not a multiple of {} groups", V, NG)) }
+let S = V / NG
+if NG < 2 | NG > 1024 | S > 1024 { panic(format("{} x {}: the checker wants 2 <= NG <= 1024 and V / NG <= 1024", NG, S)) }
+
+# counts over the whole file, read in blocks (the file is tens of millions of tokens)
+let n = tokfile.count(path)
+let count = ints_zeros(V)
+let BLOCK = 1 << 20
+let at = 0
+while at < n {
+    let k = min(BLOCK, n - at)
+    for t in tokfile.load(path, at, k) {
+        if t >= 0 & t < V { count[t] = count[t] + 1 }
+    }
+    at = at + k
+}
+
+# order by count descending, ties by id so the map is reproducible (no packing the pair into one int:
+# tern's / and % are balanced, so the usual count * V + id trick does not decode the way it would in C)
+fn by_count(a, b) { return cmp_then(count[b] <=> count[a], a <=> b) }
+
+let order = []
+for t in 0..V { push(order, t) }
+sort_by(order, by_count)
+
+# deal round robin. Not `i % NG`: tern's remainder is balanced, so 8 % 3 is -1, which would be a group id
+# of -1 for a third of the vocabulary. Wrap a counter instead.
+let grp = zeros("int64", [V])
+let g = 0
+for i in 0..V {
+    grp[order[i]] = g
+    g = g + 1
+    if g == NG { g = 0 }
+}
+
+save_tensor(out, grp)
+
+let seen = 0
+for t in 0..V {
+    if count[t] > 0 { seen = seen + 1 }
+}
+print(format("{}: {} tokens of {} seen in {} tokens of {}; {} groups x {}", out, seen, V, n, path, NG, S))
