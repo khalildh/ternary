@@ -425,9 +425,15 @@ work per token; decoding reads only the chosen experts.
   Dense -> experts by partition: the triadic FFN's output sum_ij C[:, ij] x_i y_j splits exactly into groups of codes;
   a group with all-zero codes for a token contributes exactly 0, and "which groups have a nonzero code" is itself an
   exact integer router, so skipping those is exact conditional computation. What it buys depends on how many codes
-  are exactly 0 per token and how well the nonzero ones cluster. Test (queued, no training): on pile5, per layer the
-  share of x / y codes exactly 0 per token, and how co-activation clusters into groups (the fraction of groups
-  untouched per token for 4 / 8 / 16 / 32 balanced groups from clustering the codes' co-activation).
+  are exactly 0 per token and how well the nonzero ones cluster. Measured on pile5 (`scripts/research/ffn_sparsity.py
+  CKPT data/pile-v5 1024 8`: the exact integer forward, 8 held-out windows of the pile): in every layer 2.3-2.5 % of the
+  x / y codes are exactly 0 (|code| <= 1: ~7 %, <= 2: ~12 %), ~4.7 % of the pairs per token, and with 4 to 40 groups
+  (clustered by co-zero patterns or random) ~0 % of (token, group) have every code 0. The same share in every layer is
+  rounding, not learned sparsity (each token's codes are scaled to max |code| = CQ = 45; ~80 bell-shaped values give
+  ~2.2 % zeros): every code is active for every token. So exact skipping saves nothing on this model, approximate
+  splitting would need a learned router with a real cost, and upcycling (copies) is the way to add experts. Exact
+  conditional computation would need an FFN trained sparse (each token's top-k codes; the transcoder study found sparse
+  triadic codes competitive at equal compute, docs/research_status.md): a later model change, not a retrofit.
 - Test when it comes up: upcycle a trained checkpoint (pile5 or the next model) to 4 / 8 experts, top-1, check the
   upcycled forward equals the dense one bit for bit, then continue training against the dense model on the same
   tokens: loss, facts / capitals, step time.
