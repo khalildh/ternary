@@ -446,7 +446,7 @@ def trace_hybrid(cfg, par, ids):
     tok = np.asarray(ids, np.int64)
     f = tr.forward(tok, np.zeros(T, np.int64))
     xs = [Ly["x"] for Ly in f["layers"]] + [f["x"]]
-    attn = [IH.probs(Ly["q"], Ly["k"], c)[0] / 2.0 ** 15 for Ly in f["layers"]]
+    attn = [IH.probs(Ly["q"], Ly["k"], IH.ckpt_lcfg(cfg, c, l))[0] / 2.0 ** 15 for l, Ly in enumerate(f["layers"])]
 
     W8 = {n: tr.W8(n) for n in ("E", "grp") if n in tr.st}       # (once: E's int8 copy is V x D)
 

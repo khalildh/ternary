@@ -40,6 +40,7 @@ def load_params(d, cfg=None):
     cfg.yarn = rope_of(d)               # a YaRN fine-tune's (L, T0), (0, 0) without rope.npy: H.ckpt_tables, H.yarn_kw
     cfg.groups = load_groups(d) if getattr(cfg, "NG", 0) else None   # a two-level head's map (H.ckpt_kw)
     cfg.qlevels = qlevels_of(d)         # quantized queries (qlevels.npy; 0: none): H.ckpt_kw
+    cfg.window = window_of(d)           # local / global attention (window.npy; None: all global): H.ckpt_kw, ckpt_lcfg
     par = {}
     for n, _, _ in H.mat_names(cfg):
         par[n] = np.load(os.path.join(d, n + ".npy")).astype(I64)

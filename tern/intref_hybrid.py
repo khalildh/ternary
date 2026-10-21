@@ -467,13 +467,23 @@ def ckpt_tables(cfg, T):
 
 def ckpt_kw(cfg):
     """Trainer's keywords for a loaded checkpoint's Cfg (intref_hybrid_decode.load_params): its YaRN tables, a
-    two-level head's groups, its quantized queries."""
+    two-level head's groups, its quantized queries, its windows (local / global attention)."""
     kw = dict(yarn_kw(cfg))
     if getattr(cfg, "NG", 0):
         kw["groups"] = cfg.groups
     if getattr(cfg, "qlevels", 0):
         kw["qlevels"] = cfg.qlevels
+    if getattr(cfg, "window", None) is not None:
+        kw["window"] = cfg.window
     return kw
+
+
+def ckpt_lcfg(cfg, c, l):
+    """c (a Cfg made for a loaded checkpoint's cfg, e.g. of another T) for layer l's attention: with the layer's
+    windows when the checkpoint has local heads (cfg.window: intref_hybrid_decode.load_params, its window.npy), as
+    Trainer.lcfg; c itself without."""
+    win = window_split(getattr(cfg, "window", None), c.NL, c.H)
+    return c if win is None else with_window(c, win[0][l], win[1])
 
 
 def yarn_kw(cfg):
