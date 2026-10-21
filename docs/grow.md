@@ -15,6 +15,8 @@ More heads at a fixed D (a smaller head size) is not exact ([below](#more-heads-
 combine in one call (`--dmodel 960 --layers 24 --ffn 90`). A two-level head (cfg NG > 0, integer_hybrid.md "Two-level
 head") grows too: its group scorer `grp` widens as E (new columns zero, reading the zero dims), the map `groups.npy`
 is copied, and `--check` compares the group scores as well as the logits (`tests/test_grow.py` `test_two_level*`).
+Its input group rows `gin` (cfg GI = 1, integer_hybrid.md "Input group rows") widen as E too (new columns zero, so
+the new dims of x0 stay 0; `tests/test_gin.py` `test_grow`).
 
 ```sh
 uv run python -m grow runs/mix-d768-l12-v3-decay15m/step_247804 runs/mix-d768-l24/step_247804 --layers 24 --check 3

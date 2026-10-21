@@ -553,6 +553,50 @@ sampling, loss and gradients against float64 and finite differences, the gathere
 path, score), `tests/test_hybrid_decode_trit_e.py` (dn_head2 on a trit E), `tests/test_vocab_3_11.py` (3^11),
 `tests/test_hybrid_diffusion_decode.py` (the two-level diffusion sampler), `tests/test_grow.py` (growth).
 
+## Input group rows (`gin=1`)
+
+The "untied G" of docs/byte_level.md ("Factored output heads at large vocabularies" -> "Recommendation for 3^11"): a
+two-level model's own small table `gin` (NG × D, an int16 master with Q32 row scales like every matrix, its own srm
+state), whose row of each token's group is added to the token's embedding. Input side only: the head still scores
+with E's rows (a trit E stays ternary). Merging G into E's rows (one table E[t] + G[g(t)], read by the head too) was
+tested on pile5: it changed the in-group probabilities and broke the trit E, so G is its own table.
+
+    hybrid_int_train train RUN head=two groups=GROUPS.npy gin=1 ...     # also from= / init= a model without gin
+
+- **The embedding** (spec `tern/intref_hybrid.py` `embed_in`), Q16, g = groups[t]:
+
+      x0 = clampc(rshr(E8[t] e_E[t], 16) + rshr(G8[g] e_G[g], 16), 2^31 - 1)
+
+  (each term below 2^20: |W8| <= 127, e < 2^29, so the clamp never acts; it counts as embed's forward clamp). The
+  image projector's rows are added after it, as before.
+- **The gradient**: dG[g] = satc(rshr(Σ_{n: groups[tok[n]] = g} dx0[n], 4)), the sum of the embedding gradients of
+  the group's positions with E's input part's shift and saturation (E's own gradient is unchanged). Trained by `srm`
+  like E (weight decay, clipping, the global norm includes it); rule seed index 4 + 6 NL; no error quantizer (no
+  product). G is small (243 × 768 = 187k at d768), so no sparse tricks: every row steps every step.
+- **Start at 0**: a model without gin (from= / init= a flat or a two-level checkpoint, or a new run) gets P = 0 and
+  every row scale E's mean row scale, max(1, Σ e_E // V) (`init_gin`): the model's function is exactly the one
+  without (`tests/test_gin.py`: the forward, every logit and group score, the first step's gradients of the other
+  parameters, eval of a checkpoint with gin = 0 and its decoder all equal the model's without). Training differs from
+  the first update on (the global clipping norm counts gin's gradient).
+- **Stored**: `gin.npy`, `gin.e.npy` (and its momentum / rule state) in every checkpoint, the last matrix; cfg.npy
+  gets a 13th entry GI = 1 (`[V, D, NL, H, F, KVQ, B, T, CQ, DI, D0, NG, GI]`; GI needs NG > 0). Read by a resume, a
+  branch, from= (kept; `gin=0` on such a model is refused), eval, merge (with `emb=`), acts, the decoders
+  (hybrid_int_gen, chat, modelbench) and grow/ (widened as E: new columns 0). A teacher (`teacher=`) has its own
+  (two-level with or without gin, or flat).
+- **Tensor code / kernels**: `HM.embed_in` (the CPU forward and decoders), `gin_add` after every `embed` / `embed_t`
+  on the GPU (the training forward, the decoder's matrix-vector step, the batched prefill, the GEMM path), and for
+  the gradient the embedding's first-position machinery on the rows' groups: `tok_group` (GT = groups[tok]), `eslot` /
+  `escatter_rows` on GT (after E's pass, which leaves DE zero), `ggrad` (gin's gradient rows, 0 for an absent group).
+  The Python decoder spec reads the map with the checkpoint (`intref_hybrid_decode.load_params`: `cfg.gmap`). (lens/
+  tools that rebuild a flat Cfg from a checkpoint do not see gin.)
+
+`tests/test_gin.py`: the spec (G = 0 is the model without, the gradient against the captured dx0), the trainer bit for
+bit the spec in the interpreter (tensor code, the kernels' simulation) and compiled (CPU, Metal), with mixed=2, qlevels=4,
+teacher= (flat, two-level with its own gin) and teacher_topk=; a fresh run's first step equal to the run's without;
+train a two-level run, from= it with gin=1, stop and resume byte for byte, eval == the logged val == the spec's
+evaluate, the decoder of the result; the decoder (CPU, GPU at 1 / 3 / 33 rows, prefill=0) against the spec (logits,
+the full distribution, sampled and greedy tokens); modelbench; grow.
+
 ## E's per-step cost (the batch's rows)
 
 With the two-level head the head's products no longer grow with V, but every step still made passes over all V·D
