@@ -1,7 +1,8 @@
 """Garbage collector (tern/rt_gc.c): churn programs must run in bounded memory, and data
 that stays reachable (through lists of lists, closures and their boxes, globals) must
 survive collections intact, checked against the interpreter with TERN_GC_STRESS=1
-(a collection on every allocation)."""
+(a collection on every allocation). The page-locked second heap region is driven from C
+(tests/gc_pin_region.c), which installs its own rt_gc_pin_hook, so it needs no GPU."""
 
 import os
 import re
@@ -274,3 +275,41 @@ def test_growth_policy(tmp_path):
         stats[g] = int(re.search(r"gc: (\d+) collections", r.stderr).group(1))
         assert re.search(r"mark [\d.]+ s, sweep [\d.]+ s", r.stderr), r.stderr
     assert stats[""] == stats["4"] < stats["2"], stats
+
+
+PIN_C = Path(__file__).parent / "gc_pin_region.c"
+
+
+def build_pin_region(tmp_path):
+    """tests/gc_pin_region.c linked against the collector: it installs its own rt_gc_pin_hook, so the
+    second heap region can be exercised with no GPU and no CUDA driver."""
+    exe = tmp_path / "gc_pin_region"
+    gc = Path(__file__).parent.parent / "tern" / "rt_gc.c"
+    cmd = target.cc("-O2", "-o", str(exe), str(PIN_C), str(gc), "-I", str(gc.parent), "-pthread",
+                    *target.LINK_FLAGS)
+    subprocess.run(cmd, capture_output=True, text=True, check=True)
+    return exe
+
+
+def run_pin_region(exe, args, **env):
+    r = subprocess.run([str(exe), *args], capture_output=True, text=True, timeout=600 * target.TIME_SCALE,
+                       env=dict(os.environ, **env))
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    return dict(kv.split("=") for kv in r.stdout.split())
+
+
+def test_page_locked_region(tmp_path):
+    """The page-locked arena is a second heap region (rt_gc.c "page-locked pages"): with a hook installed
+    the collector allocates pointer-free objects there and spills the rest into the reserved range, and
+    every object survives collections with its bytes and its pointers intact. TERN_GPU_PIN_MB=0 turns the
+    arena off and the same program must still be correct, with nothing in it."""
+    exe = build_pin_region(tmp_path)
+    off = run_pin_region(exe, ["8", "5000"], TERN_GPU_PIN_MB="0", TERN_GC_STRESS="0")
+    assert off["calls"] == "0" and off["in_arena"] == "0", off
+    on = run_pin_region(exe, ["8", "5000"], TERN_GC_STRESS="0")
+    assert on["calls"] == "1" and int(on["arena_mb"]) > 0, on
+    assert int(on["in_arena"]) > 0, on  # the payloads a GPU would read are in the arena
+    assert on["nodes"] == off["nodes"], (on, off)
+    # a collection on every allocation, with both regions in use
+    stress = run_pin_region(exe, ["4", "300"], TERN_GC_STRESS="1")
+    assert stress["calls"] == "1" and int(stress["in_arena"]) > 0, stress
