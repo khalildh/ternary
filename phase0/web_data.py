@@ -202,6 +202,8 @@ def build(out, train_batches, valid_batches, vocab_size=32768, tokens=300_000_00
     (train_tokenizer_tern and encode_tern: the same tokenizer.json and tokens). Returns (train tokens, valid tokens)."""
     if not 256 < vocab_size <= 1 << 20:
         raise SystemExit(f"--vocab-size {vocab_size}: 257..2^20 (token files are uint16 up to 65536 tokens, uint32 above)")
+    if vocab_size > 1 << 18 and encoder == "tern" and not tokenizer:
+        raise SystemExit("--encoder tern: examples/bpe_train.tern trains at most 2^18 tokens; use --encoder python")
     out.mkdir(parents=True, exist_ok=True)
     set_dtype(out, dtype_for_vocab(vocab_size))
     if tokenizer:
