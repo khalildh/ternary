@@ -1031,7 +1031,8 @@ class Trainer:
     def __init__(self, cfg, par, seed=0, steps=1, warmup=1, lr=LR, clip=1, rule="srm", freeze=False, gain_wd=0,
                  attn="stored", attn_chunk=256, yarn=0, yarn_t0=0, etrit=0, eeta=ETRIT_ETA, egamma=ETRIT_GAMMA,
                  efrac=ETRIT_FRAC, escale=0, teacher=None, teacher_topk=0, mixed=0, mask_id=MASK_ID, dcap=DIFF_CAP,
-                 dmode="full", dblock=16, dlen=0, dbatch=0, qlevels=0, groups=None, teacher_flat=False):
+                 dmode="full", dblock=16, dlen=0, dbatch=0, qlevels=0, groups=None, teacher_flat=False,
+                 elazy=0):
         """gain_wd=1: weight decay on the RMSNorm gains as on the matrices (the rule before the gains were exempted;
         the trainer's gain_wd=1). attn="recompute": the forward keeps each attention row's m and Ss instead of its
         probabilities and the backward recomputes them by chunks of attn_chunk query rows (attn_bwd_recompute; the
@@ -1061,7 +1062,10 @@ class Trainer:
         is intref_head2.kl2_loss, KL to the teacher's distribution over all tokens through the student's full two-level
         product: the dense head (every logit; the diffusion steps' loss2 too); teacher_flat: the teacher is the flat
         model of the same shape (cfg NG 0; e.g. the model the two-level student was made from), else a two-level model
-        with the same map."""
+        with the same map. elazy=1 (a two-level head training on the gathered logits; the trainer's elazy=1): the lazy
+        rule on E, a semantic change: a row of E the step does not touch (neither an input token's nor in a target
+        group of a kept row) is not stepped at all (intref_params.update lazy=: no momentum step, no weight decay; its
+        normalizer still folds)."""
         self.cfg, self.seed, self.steps, self.warmup, self.lr, self.clip = cfg, seed, steps, warmup, lr, clip
         self.rule, self.gain_wd = rule, gain_wd
         # freeze: the LM's parameters stay as they are (no gradients of its matrices, no update of any of its
@@ -1114,6 +1118,9 @@ class Trainer:
             assert teacher is None or not teacher_topk, "the two-level head: distillation on the full distribution"
             self.groups = np.asarray(groups, I64)
         self.dense_head = self.groups is not None and teacher is not None   # (KL over every token: all the logits)
+        assert not elazy or (self.groups is not None and not self.dense_head and not etrit), \
+            "elazy: a two-level head without distillation, E not ternary"
+        self.elazy = elazy
         self.t = 0
         self.last = {}
         self.thr = None         # (NL, F^2) pair thresholds of the forward's cube (sparse_pairs; inference), or None
@@ -1294,7 +1301,14 @@ class Trainer:
             return 1 << 16, S2
         return (nt << 16) // math.isqrt(S2), S2
 
-    def update(self, G, t):
+    def touched(self, tok, tgt):
+        """The rows of E a step touches (elazy): the input tokens' and every token of a kept row's target group."""
+        tgt = np.asarray(tgt, I64).reshape(-1)
+        rows = np.isin(self.groups, self.groups[tgt[tgt >= 0]])
+        rows[np.asarray(tok, I64).reshape(-1)] = True
+        return rows
+
+    def update(self, G, t, erows=None):
         sc = sched(t - 1, self.steps, self.warmup)
         lr = (self.lr * sc) >> 16
         lrwd = lr // WD_DIV
@@ -1307,7 +1321,7 @@ class Trainer:
             if n == "E" and self.etrit:
                 self.etrit_step(G[n], lr, gmul)
                 continue
-            clips += PR.update(st, G[n], lr, lrwd, lag=False, gmul=gmul)
+            clips += PR.update(st, G[n], lr, lrwd, lag=False, gmul=gmul, lazy=erows if n == "E" else None)
             if (st.e >= E_MAX).any():
                 raise ValueError(f"{n}: row scale beyond 2^29 (a row of |w| >= 16)")
         for n in gain_names(self.cfg):
@@ -1386,7 +1400,7 @@ class Trainer:
             else:
                 f["loss"], f["dlogits"] = kl_loss(f["logits"], lt, tgt)
         G = self.backward(f, tok, t)
-        info = self.update(G, t)
+        info = self.update(G, t, self.touched(tok, tgt) if self.elazy else None)
         info.update(loss=int(f["loss"].sum()), n=int((np.asarray(tgt) >= 0).sum()), sat=B.sat_count(), sat_fwd=SAT["fwd"], sat_g=SAT_G["n"],
                     diff=int(wq is not None))
         self.last = dict(f=f, G=G)

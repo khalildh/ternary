@@ -54,6 +54,18 @@ gpu fn udiv(a: int64, b: int64) -> int64 {
     return q
 }
 
+# floor(a / 127) for 0 <= a < 2^63 without a 64-bit division: q = sum_k floor(a / 2^(7 k)) (k = 1..9) is at most 9
+# short, r = a - 127 q < 1144 (and >= 0), and floor(r / 127) = (4129 r) >> 19 for 0 <= r < 4096
+gpu fn div127(a: int64) -> int64 {
+    let q = int64(0)
+    let s: int64 = 7
+    while s < 64 {
+        q = q + bit_shr(a, s)
+        s = s + 7
+    }
+    return q + bit_shr((a - q * 127) * 4129, 19)
+}
+
 # floor(sqrt(a)) for 0 <= a < 2^62: a float estimate, one Newton step, then exact
 gpu fn isqrt64(a: int64) -> int64 {
     if a <= 0 { return 0 }
@@ -2340,6 +2352,125 @@ gpu kernel egrad(DE: buf[int64], GE: buf[int32], n: uint32, SAT: buf[atomic_uint
     add_cnt(SAT, 0, ns)
 }
 
+# The embedding's input gradient on the batch's rows only (the integers of escatter + egrad, without V x D passes):
+# ESL (V, uint32; ESLN = none, its value between steps) gets each input token's first position (eslot), DE (N x D,
+# int64, 0 between steps) the sums at those positions (escatter_rows: DE[ESL[v], d] = sum of dx[n, d] over the n with
+# tok[n] = v, one writer per element as in escatter), then egrad_rows (one row per first position: GE[v] = satc(GE[v] +
+# rshr(DE, 4)), DE zeroed) and ereset (ESL back to ESLN); the gathered head's egrow reads them instead of egrad_rows
+gpu kernel eslot(tok: buf[int64], ESL: buf[atomic_uint32], N: uint32) group 256 {
+    let n = global_id()
+    if n < N { atomic_min(ESL, uint32(tok[n]), n) }
+}
+
+gpu kernel escatter_rows(DX: buf[int32], tok: buf[int64], ESL: buf[uint32], DE: buf[int64], N: uint32, D: uint32,
+                         vb: uint32, nb: uint32) group [64, 4] {
+    let d = global_id(0)
+    let z = global_id(1)
+    if d >= D | z >= nb { return }
+    for n in uint32(0)..N {
+        let r = ESL[uint32(tok[n])]
+        if floordiv(r, vb) == z {
+            let gi = r * D + d
+            DE[gi] = DE[gi] + int64(DX[n * D + d])
+        }
+    }
+}
+
+# grid [cdiv(D, 256), N]: the threadgroups of the first positions n (ESL[tok[n]] == n)
+gpu kernel egrad_rows(DE: buf[int64], tok: buf[int64], ESL: buf[uint32], GE: buf[int32], D: uint32,
+                      SAT: buf[atomic_uint32]) group 256 {
+    let d = group_id(0) * 256 + local_index()
+    let n = group_id(1)
+    let v = uint32(tok[n])
+    if ESL[v] != n { return }
+    let ns: uint32 = 0
+    if d < D {
+        let i = v * D + d
+        let x = int64(GE[i]) + rshr(DE[n * D + d], 4)
+        ns = clampn(x, 2147483647)
+        GE[i] = int32(clamp(x, -2147483647, 2147483647))
+        DE[n * D + d] = 0
+    }
+    add_cnt(SAT, 0, ns)
+}
+
+gpu kernel ereset(tok: buf[int64], ESL: buf[atomic_uint32], N: uint32) group 256 {
+    let n = global_id()
+    if n < N { atomic_store(ESL, uint32(tok[n]), 2147483647) }
+}
+
+# The gathered head's E gradient, one simdgroup per row v of E (the integers of dw_convg + escatter / egrad + rowsq,
+# with no write for a row the batch does not touch): a row of a target group (GP[GRP[v]] != 0) gets dw_convg's
+# conversion of its gathered dW sums, an input token's row (ESL[v] != ESLN) adds rshr(DE, 4) (egrad: its clamp and
+# count; DE zeroed; ereset after it), and the row's sum of squares goes to SQ (rowsq with gmul 2^16), RF[v] = 1. A row of
+# neither: SQ 0, RF[v] = 0, its G not written (the rule reads it as 0: rule16e)
+gpu kernel egrow(PG: buf[int32], KM: buf[int64], POS: buf[int32], GRP: buf[int32], GP: buf[int32], ESL: buf[uint32],
+                 DE: buf[int64], GF: buf[int32], SQ: buf[int64], RF: buf[int32], V: uint32, D: uint32, S: uint32,
+                 ro: uint32, SAT: buf[atomic_uint32]) group 256 {
+    let acc = local("int64", 2)
+    let r = floordiv(global_id(), 32)
+    if r >= V { return }
+    let g = uint32(GRP[r])
+    let ing = GP[g] != 0
+    let sl = ESL[r]
+    let hase = sl != 2147483647
+    if -ing & -hase {
+        if simd_is_first() {
+            SQ[2 * (ro + r)] = 0
+            SQ[2 * (ro + r) + 1] = 0
+            RF[r] = 0
+        }
+        return
+    }
+    let p = g * S + uint32(POS[r])
+    let km = KM[3 * p + 2]
+    let s = KM[3 * p] + 20 - 24 - 24
+    let n2: uint32 = 0
+    let n0: uint32 = 0
+    let j = lane_id()
+    while j < D {
+        let x = int64(0)
+        if ing {
+            let z = int64(PG[p * D + j]) * km
+            if s >= 0 {
+                z = bit_shl(clamp(z, -1125899906842624, 1125899906842624), s)
+            } else {
+                z = rshr(z, 0 - s)
+            }
+            let q = sgn(z) * div127(abs(z) + 63)                  # (dw_convg's quot(., 127))
+            n2 = n2 + clampn(q, 2147483647)
+            x = clamp(q, -2147483647, 2147483647)
+        }
+        if hase {
+            let y = x + rshr(DE[sl * D + j], 4)
+            n0 = n0 + clampn(y, 2147483647)
+            x = clamp(y, -2147483647, 2147483647)
+            DE[sl * D + j] = 0
+        }
+        GF[r * D + j] = int32(x)
+        rowsq_part(x, 65536, uint64(acc[0]), acc[1], acc)
+        j = j + 32
+    }
+    let l = uint64(acc[0])
+    let h = acc[1]
+    let m: uint32 = 16
+    while m > 0 {
+        let l2 = simd_shuffle_xor(l, m)
+        let h2 = simd_shuffle_xor(h, m)
+        let nl = l + l2
+        h = h + h2 + select(nl < l, int64(1), int64(0))
+        l = nl
+        m = bit_shr(m, 1)
+    }
+    if simd_is_first() {
+        SQ[2 * (ro + r)] = int64(l)
+        SQ[2 * (ro + r) + 1] = h
+        RF[r] = 1
+    }
+    add_cnt(SAT, 2, n2)
+    add_cnt(SAT, 0, n0)
+}
+
 
 # ---------------------------------------------------------------- the parameter rule (examples/int_params.tern srm)
 #
@@ -2663,20 +2794,33 @@ gpu fn row_ks(clipped: logic, w: local[uint64], R2: buf[int64], KS: buf[int64], 
 
 # examples/int_params.tern embed16m on row r = group_id() of an int16 master (rows x n, n <= 32 nt): the step size
 # L = min(floor(lr 2^24 / e), 2^31 - 1) in Q16 LSBs, key = prng_key(the tensor's seed, its step); the momentum M, the
-# master P, its int8 copy W (and the GEMMs' half copies WH, WT) and the row scale e in place. nt threads per group.
-# FL: [0] clipped values, [1] |= 1 when a row scale reaches 2^29
+# master P, its int8 copy W (and the GEMMs' half copies WH, WT: written where W changes) and the row scale e in place.
+# nt threads per group. FL: [0] clipped values, [1] |= 1 when a row scale reaches 2^29. mode 0: every row has its
+# gradient in G, the half copies' row is r; mode 1 (E of the gathered two-level head, egrow): a row with RF[r] = 0 has
+# gradient 0 (G not read), the copies are E in members order (WH = EP, WT = EPT at row HP[r], the member position;
+# eh = eP gets the row scale); mode 2 (elazy): as 1, but a row with RF[r] = 0 is not stepped at all (its values,
+# momentum and scale stay; its normalizer is folded as every row's)
 gpu fn rule_row(G: buf[int32], P: buf[int16], W: buf[int8], M: buf[int16], e: buf[int64], R2: buf[int64],
                 KS: buf[int64], GM: buf[int64], FL: buf[atomic_uint32], n: uint32, key: uint32, ro: uint32, c: int64,
                 lr: int64, lrwd: int64, WH: buf[float16], WT: buf[float16], ldh: uint32, ldt: uint32, nt: uint32,
                 red: shared[int64], ks: shared[int64], sl: shared[uint64], sh: shared[int64], vl: local[int64],
-                tmp: local[int64], w: local[uint64]) {
+                tmp: local[int64], w: local[uint64], RF: buf[int32], HP: buf[int32], eh: buf[int64], mode: uint32) {
     let r = group_id()
     let t = local_index()
     let nsg = bit_shr(nt, 5)
     let gmul = GM[0]
+    let hg = mode == 0 | RF[select(mode == 0, uint32(0), r)] != 0    # (a row of no gradient: G not read, 0)
+    if mode == 2 & -hg {                             # (lazy: an untouched row keeps its values; only its normalizer)
+        if t == 0 & gmul != 65536 {
+            w[0] = 0
+            w[1] = 0
+            row_ks(true, w, R2, KS, ro + r, n, c, ks, tmp)
+        }
+        return
+    }
     if gmul != 65536 {                               # a clipped step: the row's sum of squares of the clipped gradient
         let j = t
-        while j < n {
+        while j < n & hg {
             rowsq_part(int64(G[r * n + j]), gmul, uint64(tmp[0]), tmp[1], tmp)
             j = j + nt
         }
@@ -2697,7 +2841,9 @@ gpu fn rule_row(G: buf[int32], P: buf[int16], W: buf[int8], M: buf[int16], e: bu
     let j = t
     while j < n {
         let i = r * n + j
-        rule_elem(int64(G[i]), int64(M[i]), int64(P[i]), int64(lowbias32(i + key)), Kr, Sr, Lr, gmul, lrwd, tmp)
+        let g0 = int64(0)
+        if hg { g0 = int64(G[i]) }
+        rule_elem(g0, int64(M[i]), int64(P[i]), int64(lowbias32(i + key)), Kr, Sr, Lr, gmul, lrwd, tmp)
         M[i] = int16(tmp[0])
         vl[q] = tmp[1]
         vmax = max(vmax, abs(tmp[1]))
@@ -2723,15 +2869,19 @@ gpu fn rule_row(G: buf[int32], P: buf[int16], W: buf[int8], M: buf[int16], e: bu
     pmax = tg_maxn(red, pmax, nsg)
     let e1 = bit_shl(ks[3], up)
     let down = select(pmax > 0 & pmax < 8129 & e1 > 1 & up == 0, int64(1), int64(0))
+    let hr = r                                       # the row of the half copies (mode > 0: E's members order)
+    if mode != 0 { hr = uint32(HP[r]) }
     q = 0
     j = t
     while j < n {
         let p = bit_shl(vl[q], down)
         P[r * n + j] = int16(p)
         let w8 = int32(rshr(p, 8))
-        W[r * n + j] = int8(w8)
-        WH[r * ldh + j] = float16(w8)
-        WT[j * ldt + r] = float16(w8)
+        if w8 != int32(W[r * n + j]) {               # (the copies of an unchanged value stay as they are)
+            W[r * n + j] = int8(w8)
+            WH[hr * ldh + j] = float16(w8)
+            WT[j * ldt + hr] = float16(w8)
+        }
         q = q + 1
         j = j + nt
     }
@@ -2740,13 +2890,15 @@ gpu fn rule_row(G: buf[int32], P: buf[int16], W: buf[int8], M: buf[int16], e: bu
     if t == 0 {
         let e2 = bit_shr(e1, down)
         e[r] = e2
+        if mode != 0 { eh[hr] = e2 }
         if e2 >= 536870912 { atomic_or(FL, 1, 1) }
     }
 }
 
 gpu kernel rule16(G: buf[int32], P: buf[int16], W: buf[int8], M: buf[int16], e: buf[int64], R2: buf[int64],
                   KS: buf[int64], GM: buf[int64], FL: buf[atomic_uint32], n: uint32, key: uint32, ro: uint32, c: int64,
-                  lr: int64, lrwd: int64, WH: buf[float16], WT: buf[float16], ldh: uint32, ldt: uint32) group 256 {
+                  lr: int64, lrwd: int64, WH: buf[float16], WT: buf[float16], ldh: uint32, ldt: uint32,
+                  RF: buf[int32], HP: buf[int32], eh: buf[int64], mode: uint32) group 256 {
     let red = shared("int64", 8)
     let ks = shared("int64", 4)                      # K, S, L, e[r] (thread 0 writes them; it writes e[r] back)
     let sl = shared("uint64", 8)
@@ -2754,13 +2906,15 @@ gpu kernel rule16(G: buf[int32], P: buf[int16], W: buf[int8], M: buf[int16], e: 
     let vl = local("int64", 32)                      # n <= 8192 (the cube's F^2 up to F = 90)
     let tmp = local("int64", 2)
     let w = local("uint64", 2)
-    rule_row(G, P, W, M, e, R2, KS, GM, FL, n, key, ro, c, lr, lrwd, WH, WT, ldh, ldt, 256, red, ks, sl, sh, vl, tmp, w)
+    rule_row(G, P, W, M, e, R2, KS, GM, FL, n, key, ro, c, lr, lrwd, WH, WT, ldh, ldt, 256, red, ks, sl, sh, vl, tmp, w,
+             RF, HP, eh, mode)
 }
 
 # rule16 for rows of n <= 512: threadgroups of 64
 gpu kernel rule16s(G: buf[int32], P: buf[int16], W: buf[int8], M: buf[int16], e: buf[int64], R2: buf[int64],
                    KS: buf[int64], GM: buf[int64], FL: buf[atomic_uint32], n: uint32, key: uint32, ro: uint32, c: int64,
-                   lr: int64, lrwd: int64, WH: buf[float16], WT: buf[float16], ldh: uint32, ldt: uint32) group 64 {
+                   lr: int64, lrwd: int64, WH: buf[float16], WT: buf[float16], ldh: uint32, ldt: uint32,
+                   RF: buf[int32], HP: buf[int32], eh: buf[int64], mode: uint32) group 64 {
     let red = shared("int64", 8)
     let ks = shared("int64", 4)
     let sl = shared("uint64", 8)
@@ -2768,7 +2922,26 @@ gpu kernel rule16s(G: buf[int32], P: buf[int16], W: buf[int8], M: buf[int16], e:
     let vl = local("int64", 8)
     let tmp = local("int64", 2)
     let w = local("uint64", 2)
-    rule_row(G, P, W, M, e, R2, KS, GM, FL, n, key, ro, c, lr, lrwd, WH, WT, ldh, ldt, 64, red, ks, sl, sh, vl, tmp, w)
+    rule_row(G, P, W, M, e, R2, KS, GM, FL, n, key, ro, c, lr, lrwd, WH, WT, ldh, ldt, 64, red, ks, sl, sh, vl, tmp, w,
+             RF, HP, eh, mode)
+}
+
+
+# rule16 for rows of n <= 1024: threadgroups of 128 (fewer threads per row and a smaller per-thread array than rule16's:
+# more rows in flight)
+gpu kernel rule16m(G: buf[int32], P: buf[int16], W: buf[int8], M: buf[int16], e: buf[int64], R2: buf[int64],
+                   KS: buf[int64], GM: buf[int64], FL: buf[atomic_uint32], n: uint32, key: uint32, ro: uint32, c: int64,
+                   lr: int64, lrwd: int64, WH: buf[float16], WT: buf[float16], ldh: uint32, ldt: uint32,
+                   RF: buf[int32], HP: buf[int32], eh: buf[int64], mode: uint32) group 128 {
+    let red = shared("int64", 8)
+    let ks = shared("int64", 4)
+    let sl = shared("uint64", 8)
+    let sh = shared("int64", 8)
+    let vl = local("int64", 8)
+    let tmp = local("int64", 2)
+    let w = local("uint64", 2)
+    rule_row(G, P, W, M, e, R2, KS, GM, FL, n, key, ro, c, lr, lrwd, WH, WT, ldh, ldt, 128, red, ks, sl, sh, vl, tmp, w,
+             RF, HP, eh, mode)
 }
 
 # the rule on a gain vector (one row of n Q16 values, `fixed` with f = 16: L = lr): P' = clamp(floor((v + (h mod

@@ -149,7 +149,7 @@ def hashes(n, key):
     return lowbias32(idx + np.uint32(key)).astype(np.int64)
 
 
-def update(st, G, lr, lrwd=0, eta=1 << 17, b1=58982, b2=64881, lag=True, gmul=ONE):
+def update(st, G, lr, lrwd=0, eta=1 << 17, b1=58982, b2=64881, lag=True, gmul=ONE, lazy=None):
     """One step of `st` from the integer gradient G (same shape as st.P). Mutates st.
 
     lr:   step size in Q32 (lr * 2^32); lrwd: lr * weight decay in Q32 (applied as decoupled decay).
@@ -157,6 +157,9 @@ def update(st, G, lr, lrwd=0, eta=1 << 17, b1=58982, b2=64881, lag=True, gmul=ON
           b1, b2 = beta1, beta2 in Q16. sr ignores eta / b1 / b2 (it uses eta = 2^16).
     lag:  True: the normalizer lags one step (the trit rule's); False: it includes this step.
     gmul: Q16 multiplier in [0, 2^16] applied to G first (G = rshr(G gmul, 16)): global gradient clipping.
+    lazy: None, or (embedding) a bool per row: the lazy rule (the integer hybrid's elazy=1, a semantic change): a row
+          not in it is not stepped (its values, momentum and scale stay, its clips are not counted); the normalizer
+          folds every row as without it (the caller passes a G that is 0 on those rows).
     """
     G = np.asarray(G, dtype=np.int64)
     if G.shape != st.P.shape:
@@ -209,6 +212,7 @@ def update(st, G, lr, lrwd=0, eta=1 << 17, b1=58982, b2=64881, lag=True, gmul=ON
         d = (z * L) >> 16
     v = (P << 16) - d - ((P * lrwd) >> 16)
 
+    e_old = st.e if emb else None
     if emb:
         vmax = np.abs(v).max(axis=1)
         up = vmax > (st.qmax << 16)
@@ -220,15 +224,25 @@ def update(st, G, lr, lrwd=0, eta=1 << 17, b1=58982, b2=64881, lag=True, gmul=ON
         st.e = np.where(down, st.e >> 1, st.e)
         st.n_up += int(up.sum())
         st.n_down += int(down.sum())
-        if (st.e >= 1 << 40).any():
-            raise ValueError("embedding row scale overflow")
         lim = st.qmax
     else:
         Pn = (v + (h & 0xFFFF)) >> 16
         lim = I32
     clipped = np.abs(Pn) > lim
+    Pn = np.clip(Pn, -lim, lim)
+    if lazy is not None:                              # (the lazy rule: the other rows as they were)
+        assert emb, "lazy: an embedding's rows"
+        keep = np.asarray(lazy, bool).reshape(-1, 1)
+        assert keep.shape[0] == rows and not np.abs(Gr[~keep[:, 0]]).any(), "lazy: G is 0 off its rows"
+        clipped &= keep
+        Pn = np.where(keep, Pn, P)
+        st.e = np.where(keep[:, 0], st.e, e_old)
+        if m_new is not None:
+            m_new = np.where(keep, m_new, st.m.reshape(rows, -1))
+    if emb and (st.e >= 1 << 40).any():
+        raise ValueError("embedding row scale overflow")
     st.n_clip += int(clipped.sum())
-    st.P = np.clip(Pn, -lim, lim).reshape(st.P.shape)
+    st.P = Pn.reshape(st.P.shape)
     if m_new is not None:
         st.m = m_new.astype(st.m.dtype).reshape(st.P.shape)
     if st.t >= 2 and lag:

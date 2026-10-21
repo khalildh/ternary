@@ -286,6 +286,13 @@ fn check_head_opts(c: HM.Cfg) {
     if c.NG > 0 & (TCACHE != "" | opt("teacher_topk", "0") != "0") {
         panic("the two-level head (head=two): distillation on the full distribution (not teacher_topk= or teacher_cache=)")
     }
+    # elazy=1: the lazy rule on E (a semantic change, docs/integer_hybrid.md "E's per-step cost"): a row of E the step
+    # does not touch (an input token's, or in a kept row's target group) is not stepped; give it on every resume
+    if opt("elazy", "0") == "1" {
+        if c.NG == 0 | TEACHER != "" | ETRIT { panic("elazy=1: a two-level head (head=two) without teacher= or etrit=1") }
+        HM.set_elazy(true)
+        print("elazy: E's untouched rows are not stepped (the lazy rule)")
+    }
 }
 
 # ---------------------------------------------------------------- state files
