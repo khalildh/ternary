@@ -70,9 +70,37 @@ such mechanism because it never copies at all: unified memory and persistent
 `rt_batch_writes` there track *when* queued work has run, not *where* the bytes are.
 
 What is left to try, none of it needing a coherence mechanism: a dirty sub-range per resident
-entry instead of one sticky bit over a merged group; `cuMemcpyHtoDAsync` / `DtoHAsync` on a
-stream over pinned memory (`rt_gc_heap()` already exposes the heap for exactly this, as
-rt_metal.m uses it); and putting several steps inside one batch.
+entry instead of one sticky bit over a merged group; and putting several steps inside one batch.
+
+### The device arena
+
+The ~190 downloads had to be separate because each buffer had its own `cuMemAlloc`, so two
+tensors next to each other in the GC heap were nowhere near each other on the device. The arena
+(tern/rt_cuda.c) is one `cuMemAlloc` over a prefix of the heap with **host offset X at arena
+offset X**: a buffer's device address is arithmetic rather than an allocation, and neighbours in
+the heap are neighbours on the device. The flush then sorts the dirty ranges by host address and
+merges runs of them into a few large copies. It is the same idea as rt_metal.m's heap windows,
+except that on CUDA the copies are real, so the arena is device memory and has to be paid for.
+
+Merging across a gap is safe only because **the gap is uploaded from the host first**, on the
+same stream and so ahead of the download that reads it back: the round trip leaves those host
+bytes exactly as they were. Nothing else would -- the arena's copy of a gap is stale, and the
+hazard this whole file is organised around is writing stale device bytes over live host memory.
+It costs 2 x gap of traffic per copy boundary saved, hence a small `TERN_GPU_GAP_KB`.
+
+| variable | default | |
+|---|---|---|
+| `TERN_GPU_ARENA_MB` | 1536 | the cap on the mirrored prefix; `0` switches the arena off and restores the per-buffer path exactly, which makes an A/B one binary with one variable |
+| `TERN_GPU_GAP_KB` | 256 | merge dirty ranges no further apart than this; `0` merges only ranges that are already adjacent, and then no gap is ever uploaded |
+| `TERN_GPU_DUMP` | 0 | print the N largest resident entries of the first few flushes, with the kernel, parameter and tensor shape behind each, then how few copies the dirty ranges merge into at a range of gap thresholds |
+
+Residency is still strictly within a batch, for the reason above: `res` is cleared at every
+flush, and the arena changes only where the device memory comes from. The heap is a 64 GB
+`MAP_NORESERVE` reservation, so the arena mirrors a prefix of it, sized from the high-water of
+what the kernels have asked for -- the first batch runs on the pooled path and measures it. It
+grows only between batches (the addresses handed to a running batch must not move) and frees the
+old allocation before taking the new one, so the swap never wants two arenas in VRAM at once. A
+buffer past the prefix, or outside the heap, takes the pooled per-buffer path as before.
 
 ## A ptxas miscompilation of shr.s64 next to shl (fixed in CUDA 13.3)
 
