@@ -339,6 +339,12 @@ fn init_proj(c: Cfg, E: Mat, seed) -> Mat {
 # RoPE and its clamp quantized per head vector as K is with KVQ = L (4: two trits, 1: ternary), in the forward of every
 # path; the backward reads q^ where it read q (straight through: dq^ is dq); 0: int32 q, unchanged.
 let ATT = ints_zeros(5)
+# set_attn_rows(TW) (TW > T; the trainer's mixed= with 2 dlen > seq, dattn=): the GPU's stored attention sized for
+# windows of TW rows over the same N = B T rows: S, DPS, DS and each layer's probabilities (as flat buffers) hold N H TW
+# entries instead of N H T, so mask_ctx's contexts of windows up to TW rows (block diffusion's doubled windows) keep
+# their attention stored instead of recomputing it (the same integers either way); 0: N H T
+let ATTW = [0]
+fn set_attn_rows(TW) { ATTW[0] = TW }
 fn set_attn(mode, chunk) {
     if mode != 0 & mode != 1 { panic("hybrid_int_model: set_attn mode 0 (stored) or 1 (recompute)") }
     if chunk < 0 | chunk > 1024 | chunk % 32 != 0 { panic(format("attn_chunk={}: a multiple of 32 in 32..1024 (0: auto)", chunk)) }
@@ -590,7 +596,7 @@ fn sparse_ct(l, M: Mat) -> tensor[int8, 2] {
     return SPCT[l]
 }
 
-fn gbufs(c: Cfg, N, KP, gpu: logic, TC, rcm) -> GBufs {
+fn gbufs(c: Cfg, N, KP, gpu: logic, TC, rcm, TW) -> GBufs {
     if -gpu {
         return GBufs { S: zeros("int64", [0]), DPS: zeros("int32", [0]), DS: zeros("int64", [0]), O32: zeros("int32", [0, 0]),
                        PCH: zeros("int32", [0]), MS: [], KH: zeros("int64", [0]), KL: zeros("int64", [0]),
@@ -601,7 +607,8 @@ fn gbufs(c: Cfg, N, KP, gpu: logic, TC, rcm) -> GBufs {
                        CT: zeros("int64", [0, 0]), CP: zeros("int64", [0]), UM: zeros("int64", [0]),
                        SAT: zeros("int32", [0]), FL: zeros("int32", [0]), RB: rule_bufs(c, false), IH: zeros("int16", [0]) }
     }
-    let BHTT = c.B * c.H * TC * c.T                   # (TC = T but for the recomputed attention's chunks)
+    let BHTT = c.B * c.H * TC * TW                    # (TC = T but for the recomputed attention's chunks; TW = T but
+                                                      # for set_attn_rows)
     let A2 = []
     let SKV = []
     let KN = []
@@ -687,13 +694,15 @@ fn ctx(c: Cfg, gpu: logic) -> Ctx {
         if TC == 0 { TC = max(32, min(1024, fdiv(fdiv(33554432, c.B * c.H * c.T), 32) * 32)) }
         TC = min(TC, cdiv(c.T, 32) * 32)
     }
+    let TW = c.T                                      # (set_attn_rows: the stored attention's rows per window)
+    if gpu & rc == 0 & len(INFER) == 0 & ATTW[0] > c.T { TW = ATTW[0] }
     # the bounds of tern/intref_hybrid.py Cfg (the formats' proofs there; the gpu kernels' per-thread arrays:
     # norm_bwd D <= 1024, rule16 the cube's rows of F^2 <= 8192; the attention's flat B H TC T indices in 32 bits)
     # (V: the flat head's dX GEMM sums 127^2 V terms in int32: V <= 2^17; the two-level head's training products sum
     # over a group's S <= 1024 tokens, its losses over S and NG <= 1024: V = NG S <= 2^20, e.g. 3^11 = 243 x 729)
     let vmax = 131072
     if c.NG > 0 { vmax = 1048576 }
-    if D > 1024 | F > 90 | c.T > 8192 | N > 16384 | c.V > vmax | c.B * c.H * TC * c.T >= 2147483648 {
+    if D > 1024 | F > 90 | c.T > 8192 | N > 16384 | c.V > vmax | c.B * c.H * TC * TW >= 2147483648 {
         panic(format("hybrid_int: shape outside the proven bounds (D <= 1024, F <= 90, T <= 8192, B T <= 16384, " +
                      "V <= 2^17 (two-level: 2^20), B H T T < 2^31 (attn=recompute: B H chunk T)): {}",
                      to_ints(cfg_vec(c))))
@@ -732,6 +741,8 @@ fn ctx(c: Cfg, gpu: logic) -> Ctx {
             push(PR, PR[0])
         } else if rc == 1 {
             push(PR, zeros("int32", [1, 1, 1, 1]))   # (recomputed: the chunk's PCH instead)
+        } else if TW > c.T {
+            push(PR, zeros("int32", [1, 1, 1, N * c.H * TW]))   # (the GPU path reads it flat)
         } else {
             push(PR, zeros("int32", [c.B, c.H, c.T, c.T]))
         }
@@ -754,7 +765,7 @@ fn ctx(c: Cfg, gpu: logic) -> Ctx {
         NC: NC, XY: XY, AXY: AXY, XYL: XYL,
         FQ: zeros("int8", [N, D]), FA: zeros("int64", [N]), LOG: zeros("int32", [N, nlog]), LOSS: zeros("int64", [N]),
         GL: zeros("int32", [N * min(c.NG, 1), c.NG]),
-        RAW: zeros("int32", [N, 3 * D]), G: gbufs(c, N, KP, gpu, TC, rc),
+        RAW: zeros("int32", [N, 3 * D]), G: gbufs(c, N, KP, gpu, TC, rc, TW),
         IMG8: [zeros("int8", [N, c.DI])], IMGA: [zeros("int64", [N])], H2S: [], H2B: h2_bufs(c, N, gpu)
     }
 }
@@ -799,9 +810,11 @@ fn mask_ctx(X: Ctx, mk, blk, B, T) -> Ctx {
     let rc = X.rc
     let G = X.G
     if X.rc == 1 { TC = min(X.TC, cdiv(T, 32) * 32) }
-    if X.gpu & X.rc == 0 & T > c.T {
-        # X's stored attention (S, DPS, DS and the probabilities PR: B H T T = N H T of X's window) is too small for
-        # windows of T > X's (a bd3 window 2 dlen past the AR window: the GPU wrote past them and hung): this context
+    let fits = len(reshape(PR[0], [-1])) >= B * c.H * T * T & len(G.S) >= B * c.H * T * T & len(G.DPS) >= B * c.H * T * T
+    if X.gpu & X.rc == 0 & T > c.T & -fits {
+        # X's stored attention (S, DPS, DS and the probabilities PR: B H T T = N H T of X's window, or N H TW of
+        # set_attn_rows) is too small for windows of T > X's (a bd3 window 2 dlen past the AR window: the GPU wrote past
+        # them and hung): this context
         # recomputes its attention (the same integers) by chunks of TC query rows, N H TC <= X's N H T of scratch (a
         # multiple of 32 <= 1024; X's T < 32: buffers of its own), with the forward's m and Ss (MS) and the backward's
         # dK^ limbs (KH, KL) of its own
@@ -1410,8 +1423,11 @@ fn teacher_ctx(c: Cfg, gpu: logic) -> Ctx {
 # The forward pass of tokens tok (N) with targets tgt: the tape in X, per-token losses in X.LOSS, dlogits in X.LOG
 fn forward(X: Ctx, P: Params, tok: tensor[int64, 1], tgt: tensor[int64, 1]) {
     if gathered(X.cfg) {
+        # (the head's tables first: h2_step's tensor writes would wait for the layers' queued kernels, a GPU batch's
+        # wait in the middle of every step)
+        let st = h2_step(X, tgt)
         run(X, P, tok, true, false)
-        head2(X, P, tgt)
+        head2_of(X, P, st)
         return ()
     }
     if X.gpu { gpu_forward(X, P, tok, tgt) } else { cpu_forward(X, P, tok, tgt) }
@@ -1590,8 +1606,8 @@ fn ints_of(l: list[int]) {
 
 # the head of a gathered context on X.X[NL]: the final norm, the group scores into X.GL, the target groups' logits into
 # X.LOG (N x S), then the two-level loss (X.LOSS; the dlogits into X.LOG, X.GL)
-fn head2(X: Ctx, P: Params, tgt: tensor[int64, 1]) {
-    let st = h2_step(X, tgt)
+fn head2(X: Ctx, P: Params, tgt: tensor[int64, 1]) { head2_of(X, P, h2_step(X, tgt)) }
+fn head2_of(X: Ctx, P: Params, st: H2Step) {
     if len(X.H2S) == 0 { push(X.H2S, st) } else { X.H2S[0] = st }
     if X.gpu { gpu_head2(X, P, st) } else { cpu_head2(X, P, st) }
 }
@@ -1707,9 +1723,9 @@ fn gpu_head2(X: Ctx, P: Params, st: H2Step) {
     let T = st.T32
     launch(K.norm_fwd, cdiv(X.N * 32, 256), X.X[c.NL], P.gains[2 * c.NL].g, G.FH, X.FA, D, c.D0, X.N, ld)
     glin(X, G.FH, X.FA, hi(c), P.mats[hi(c)], X.GL, none, [16, HI32, 0])
-    if B.cur[0] == 0 | -efast(X) {                    # (efast: the rule keeps them; else every step)
+    if B.cur[0] == 0 | -(efast(X) | etkeep(X)) {     # (efast: the rule keeps them, etkeep: etrit_row; else every step)
         launch(K.eperm, [cdiv(D, 256), c.V], flat8(E.W), E.e, GMEM32[0], B.EP, B.EPT, B.eP, D, B.ld[1], B.ld[2])
-        if efast(X) { B.cur[0] = 1 }
+        if efast(X) | etkeep(X) { B.cur[0] = 1 }
     }
     if st.nt[0] > 0 {
         launch(K.hgather, [cdiv(ld, 256), st.nt[0]], G.FH, B.FHs, T[0], ld)
@@ -2186,6 +2202,9 @@ fn set_etrit(P: Params, st: U.TState, eta, gamma, escale, lrpeak) {
 fn etrit() -> logic { return ETR[0] == 1 }
 # (the fast path of E's per-step work: set_elazy above)
 fn efast(X: Ctx) -> logic { return X.gpu & gathered(X.cfg) & len(X.H2B) > 0 & -etrit() & FRZ[0] == 0 }
+# trit E on the gathered GPU path: E's members-order copies (H2Buf EP, EPT, eP) made once by eperm, then kept by
+# etrit_row (mode 1) as by the rule on the efast path; a step of E on the CPU (etrit_step) makes them stale again
+fn etkeep(X: Ctx) -> logic { return X.gpu & gathered(X.cfg) & len(X.H2B) > 0 & etrit() & FRZ[0] == 0 }
 
 # v lr / lrpeak (the schedule's factor; floor)
 fn efrac(v, lr) {
@@ -2207,6 +2226,7 @@ fn etrit_step(X: Ctx, P: Params, lr, gmul) {
         ETR[7] = 0
     }
     let W = EPT[0]
+    if len(X.H2B) > 0 { X.H2B[0].cur[0] = 0 }         # (E's members-order copies: eperm again)
     let fl = U.update(W, ETS[0], g, efrac(ETR[1], lr), efrac(ETR[2], lr))
     assign(m.W, cast(W, "int8"))
     assign(m.P, cast(shl(cast(m.W, "int64"), 8), "int16"))
@@ -2232,9 +2252,30 @@ fn etrit_queue(X: Ctx, P: Params, lr) {
     U.params(st, efrac(ETR[1], lr), gamma)
     let rows = shape(m.W)[0]
     let n = shape(m.W)[1]
+    # the half copies it keeps: E's own (mode 0), or (the gathered head, its members-order copies current: etkeep) those,
+    # mode 1 (E's own then go stale: nothing reads them in a gathered context, as on the efast path)
+    let WH = X.G.WH[0]
+    let WT = X.G.WT[0]
+    let ldh = p64(n)
+    let ldt = p64(rows)
+    let HP = X.G.FL
+    let eh = X.G.RB.GM
+    let mode = 0
+    if etkeep(X) && X.H2B[0].cur[0] == 1 {
+        let B = X.H2B[0]
+        WH = B.EP
+        WT = B.EPT
+        ldh = B.ld[1]
+        ldt = B.ld[2]
+        HP = GMP32[0]
+        eh = B.eP
+        mode = 1
+    } else if len(X.H2B) > 0 {
+        X.H2B[0].cur[0] = 0
+    }
     launch(K.etrit_row, rows, flat32(m.G), X.G.RB.GM, flat8(m.W), reshape(m.P, [-1]), reshape(st.acc[0], [-1]), m.e,
-           X.G.WH[0], X.G.WT[0], ESB[0], X.G.FL, n, s[U.S_K], s[U.S_S], prng_key(s[U.S_SEED], s[U.S_T]), 65536 - gamma,
-           s[U.S_F], efrac(ETR[4], lr), p64(n), p64(rows))
+           WH, WT, ESB[0], X.G.FL, n, s[U.S_K], s[U.S_S], prng_key(s[U.S_SEED], s[U.S_T]), 65536 - gamma,
+           s[U.S_F], efrac(ETR[4], lr), ldh, ldt, HP, eh, mode)
     ETR[6] = 1
     ETR[7] = 1
 }

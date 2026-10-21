@@ -501,6 +501,19 @@ let DLEN = parse_int(opt("dlen", "1024"))
 let DBLOCK = parse_int(opt("dblock", "16"))
 let MASK_ID = parse_int(opt("mask_id", "7"))
 let DCAP = parse_int(opt("dcap", "8"))
+# dattn= (the GPU's stored attention, attn=stored): the attention of the diffusion steps' doubled windows when they are
+# longer than the AR window (2 dlen > seq, docs/diffusion.md): recompute (the default: by chunks in the AR window's
+# buffers) or stored (the stored-attention buffers sized for windows of 2 dlen rows, HM.set_attn_rows: N H 2 dlen
+# entries in S, DPS, DS and each layer's probabilities, against N H seq: about twice the attention's memory). The same
+# integers either way; stored was no faster (d768, seq 1024, dlen 1024: within the noise with memory to spare, much
+# slower beside another large GPU job), so it stays an option.
+let DATTN = opt("dattn", "recompute")
+if DATTN != "stored" & DATTN != "recompute" { panic(format("dattn={}: recompute or stored", DATTN)) }
+fn attn_bytes(c: HM.Cfg, TW) { return c.B * c.T * c.H * TW * (4 * c.NL + 20) }
+fn mixed_rows(c: HM.Cfg) {
+    if MIXED <= 0 | -GPU | ATTN != "stored" | 2 * DLEN <= c.T { return () }
+    if DATTN == "stored" { HM.set_attn_rows(2 * DLEN) }
+}
 let XDS: list[HM.Ctx] = []                        # the diffusion steps' context over X's buffers (mixed_setup)
 
 fn is_diff(t) {
@@ -526,6 +539,9 @@ fn mixed_setup(X: HM.Ctx) {
     if XDS[0].rc != X.rc {
         print(format("mixed: the doubled windows ({} rows) are longer than seq={}: their attention is recomputed (chunks of {} rows)",
                      2 * DLEN, c.T, XDS[0].TC))
+    } else if X.gpu & X.rc == 0 & 2 * DLEN > c.T {
+        print(format("mixed: the doubled windows ({} rows) are longer than seq={}: the stored attention is sized for them ({} MB, against {} MB)",
+                     2 * DLEN, c.T, fdiv(attn_bytes(c, 2 * DLEN), 1048576), fdiv(attn_bytes(c, c.T), 1048576)))
     }
 }
 
@@ -774,6 +790,7 @@ if mode == "steps" {
     set_freeze(c)
     set_gains(c, P, opt("set_gain", ""), seed)
     setup_etrit(c, P, seed, lr, "")
+    mixed_rows(c)
     let X = HM.with_gain_wd(HM.ctx(c, GPU), parse_int(opt("gain_wd", "0")))
     let Bw = HM.bwd_bufs(X)
     setup_elazy(c)
@@ -1123,6 +1140,7 @@ fn train(run) {
     let starts = zeros("int64", [0])
     if starts_file != "" { starts = load_tensor(starts_file, "int64", 1) }
 
+    mixed_rows(c)
     let X = HM.with_gain_wd(HM.ctx(c, GPU), gwd)
     let Bw = HM.bwd_bufs(X)
     let P = HM.params([], [])
@@ -1351,6 +1369,7 @@ if mode == "eval" {
     let ry = yarn_of(c, rope_file(dir), t_cfg)             # (a YaRN run's tables: its rope.npy)
     if len(ry) == 2 { HM.set_yarn(ry[0], ry[1]) }
     HM.set_qlevels(qlevels_of(run_file(dir, "qlevels.npy")))  # (a run with quantized queries: its qlevels.npy)
+    mixed_rows(c)
     let X = HM.ctx(c, GPU)
     let path = opt("data", "data") + "/valid.bin"
     let mpath = mask_of(path)

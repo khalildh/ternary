@@ -165,6 +165,40 @@ preconditions a bad value now gives a wrong number instead of a hung GPU. Tests:
 kernels' simulation failed with the out-of-range write before the fix), `tests/test_hybrid_int.py`
 `test_int_helpers_simulated` (the helpers against exact floors / roots, and inputs outside their domain).
 
+**Speed of the doubled windows** (`examples/hybrid_int_kernels.tern` `kgap_*`, `qgap_*`, `qfirst`, `qend`). Most of a
+bd3 window's (i, j) are masked: a noisy row attends only the clean blocks before its own and its own noisy block, a
+clean key only clean queries from it on and the noisy rows of later blocks, a noisy key only its own block's rows. The
+kernels used to skip only the tiles past a row tile's last key, so a diffusion step computed the noisy rows against the
+whole clean half and, in the dK / dV sums (`attn_r` modes 2 and 3), every key against every query of its chunk (4x
+the needed work). Now each kernel skips the ranges no allowed (i, j) falls in: `attn_s` whole 32 x 32 tiles, `attn_v` /
+`attn_r` 32-wide slices (the noisy rows' gap of clean keys; for keys, the query range from `qfirst` to `qend` and the
+noisy rows before the block after a clean key's), `softmax` / `dsoft` the per-row gap (each lane's index past it by a
+multiple of 32). The skipped terms were 0 or never read, so the integers are the same (block-causal masks, `mk` 2, get
+the tighter query range too). Tests: `tests/test_hybrid_mixed.py` `test_*_gpu_kernels_*` / `test_compiled_*` at T 128,
+dlen 64, blocks of 16 (whole tiles and slices skipped), with the stored and the recomputed attention, besides the
+earlier shapes; and the trainer at the next pretraining's options (d768, 2 layers, 3^11 two-level head, trit E,
+qlevels=4, YaRN, mixed=2 dlen=1024 dblock=16; 40 steps): the same log and checkpoint byte for byte as before.
+
+Measured there (d768, 2 layers, batch 4 x 1024, on the GPU shared with a 12-layer training run, so the times are noisy
+and inflated; GPU busy ms per step, min / median over 22 steps of `TERN_METAL_LOG=1`): diffusion steps (mixed=1,
+dlen=1024) 251 / 356 before, 198 / 281 after; per-kernel `attn_r` (the dK / dV sums) 10.5 → 6.9 ms per launch, the
+diffusion steps' attention in all ~36% less. Wall time of mixed=2 steps 10 → 40, 3 interleaved runs each: 26.5 / 28.7 /
+25.0 s before, 22.6 / 15.3 / 19.3 s after (with the trainer's other changes, docs/integer_hybrid.md "Trit E on the
+gathered head").
+
+**dattn=stored** (an option; the default `dattn=recompute` keeps the chunks above): the stored-attention buffers sized
+for the doubled windows (`HM.set_attn_rows(2 dlen)`: S, DPS, DS and every layer's probabilities hold N H 2 dlen
+entries, read flat by the GPU path), so the diffusion steps keep their attention stored (the same integers; tests:
+`test_mixed_long_windows_*` with both). It doubles the attention's memory (12 layers, seq 1024, batch 4: 4.5 GB
+instead of 2.3 GB) and was no faster: at V 32768 (memory to spare) mixed=2 steps took 16.6 / 16.2 s per 30 stored
+against 16.1 / 16.9 recomputed, and at 3^11 beside the 12-layer run (memory pressure) it was 30-50% slower.
+
+**dlen=512 instead of 1024** at seq 1024: the doubled windows are 1024 rows, which fit the AR buffers (the stored path,
+no recomputation, no memory added), and the attention per step halves (4 windows of 512² clean-triangle + noisy-block
+pairs instead of 2 of 1024²). GPU busy per diffusion step (same setup, min / median): 151 / 162 ms at dlen 512 against
+198 / 281 at dlen 1024 (before this change: 162 / 296 and 251 / 356). It trains the noisy blocks with half the clean
+context (512 tokens): a modeling choice, not a speed-only one.
+
 **Evaluation**: `val` lines are the AR loss as before; with `mixed=` every checkpoint also logs `vald`, the
 block-diffusion bound per token of the first `eval_tokens` of valid.bin (batches of dbatch windows of dlen, batch b
 masked with ctr 2³¹ + b; the spec's `evaluate_diff`), and every 10 steps a `dtrain` line (the diffusion steps' mean

@@ -593,6 +593,25 @@ What changed (the GPU path of a gathered context, i.e. `head=two` without `teach
   32-entry per-thread array; E at d768 took that path). On E alone (V = 3^11, the kernel by itself, shared GPU):
   D 512: rule16s 15.2 ms, rule16m 14.7, rule16 22.5; D 768: rule16m 34.8, rule16 45.0.
 
+**Trit E on the gathered head** (`etrit=1` with `head=two`: the efast path above is off, as the trit update replaces
+the rule on E). `eperm` used to run in every step's forward (a V·D pass with transposed writes). Now (`HM.etkeep`)
+`etrit_row` keeps E's members-order copies itself (mode 1: it writes EP, EPT at the row's member position and eP's row
+scale, as `rule_row` mode 1 does), so `eperm` runs only when they are stale (`gpu_sync`, a step of E on the CPU:
+`etrit_step`, e.g. a fresh update's first step). `etrit_row` also writes W, the master and the half copies only where
+a trit moves (they hold the old values elsewhere: P = W << 8 for a trit E), instead of all V·D of them every step; E's
+own half copies (WH[0], WT[0]) are then stale on this path, as on the efast path (a gathered context never reads
+them). Other exact changes in the same pass: `dw_convg` / `dw_conv` divide by 127 with `div127` (no 64-bit division,
+as `egrow`); the head's tables (`h2_step`, whose tensor element writes wait for queued kernels) are built before the
+forward's layers are queued, so a step is one GPU batch again (it was two, with the GPU idle while the host built
+them); `softmax` divides by the row's normalizer with a per-row float reciprocal and one correction (`divr`; udiv's
+loop as a checked fallback); `rope_tern_sg` takes the levels of q^ / k^ / v^ as a 32-bit float estimate with one
+correction each way (`levq`, checked, udiv beyond its bounds) instead of a 64-bit udiv per element; and the bd3 mask's
+skipped ranges in the attention kernels (docs/diffusion.md "Speed of the doubled windows"). Host time per step after
+them (a `sample` of the trainer at the next pretraining's options, 2 layers): ~2% of the main thread outside the GPU
+waits (`h2_step` 1%), against the batch split before. Tests: `tests/test_hybrid_trit_e.py`, `test_head2_train.py`,
+`test_hybrid_mixed.py`, `test_hybrid_int.py` `test_int_helpers_simulated` (divr, levq against exact floors), and the
+trainer at those options: the same log and checkpoint byte for byte after 40 steps.
+
 `tests/test_hybrid_e_rows.py`: batches whose targets come from 5 of 24 groups and whose inputs touch further rows
 (most of E untouched, some rows only as inputs), clipped and unclipped steps, bit for bit the spec in the interpreter
 (tensor code, the kernels' simulation) and compiled (CPU, Metal); rows of 576 (rule16m). The existing trainer tests
