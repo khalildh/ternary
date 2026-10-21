@@ -913,13 +913,17 @@ the diffusion steps of `mixed=` (the window on top of the bd3 mask), and the tea
 A causal local head **skips the keys outside its window** instead of computing and masking them:
 
 - `attn_s` returns early on a 32 × 32 tile whose keys all lie below the window of its first row and past the sinks.
-- `softmax` / `dsoft` visit only a row's sinks and its window (`kbeg`).
-- `attn_v` and `attn_r` modes 0 / 1 jump over the 32-key slices between the sinks and the lowest row's window (`kskip`).
+- `softmax` / `dsoft` jump over a row's keys between its sinks and its window (`rgap_*`: the gap [min(S, kbeg(i)),
+  kbeg(i)), stepped over by the strided lanes as bd3's gaps are, `jfirst` / `jnext`).
+- `attn_v` and `attn_r` modes 0 / 1 jump over the 32-key slices between the sinks and the lowest row's window
+  (`tgap_*`, through `knext`).
 - `attn_r` modes 2 / 3 (dK̂, dV̂: sums over the queries) stop at the last query whose window holds the tile's keys.
 
-Every sum stays exact, because skipped terms are zeros and the 1024-term folds are order-free. The other masks
-(`full`, block-causal, bd3) apply the window through `allow` without skipping. The grids stay the size of full
-attention, and a skipped threadgroup exits at once.
+The window's gaps and block diffusion's (`kgap_*`, docs/diffusion.md "Speed of the doubled windows") are one mechanism:
+`rgap_*` / `tgap_*` give a causal local head's gap and fall back to bd3's otherwise. Every sum stays exact, because
+skipped terms are zeros and the 1024-term folds are order-free. The other masks (`full`, block-causal, bd3) apply the
+window through `allow` without skipping (bd3 skips its own gaps). The grids stay the size of full attention, and a
+skipped threadgroup exits at once.
 
 **Decoding**: the cache keeps every position (simplest, exact), and a local head's step reads only its window and its
 sinks:
@@ -959,7 +963,17 @@ The grown model computes the source's logits through the windows (`grow.core.Ste
   (`dec_attn`, 33 rows), quantized queries, past 1024 positions;
 - the batched prefill (recomputed, stored, the matrix-unit and ALU score kernels, 3 rows);
 - block diffusion's tokens, CPU and GPU;
-- grow with new layers and new heads (logits equal; the layout as documented).
+- grow with new layers and new heads (logits equal; the layout as documented);
+- the next phases' options together with windows (the two-level head, trit E, qlevels=4, YaRN, mixed=2, lr_layers;
+  T 96 compiled, CPU and Metal, attn=stored / recompute, dattn= recompute / stored; T 32 in the interpreter);
+- the crash path (`fail_test=`): the report and dump, `eval` of the dump with the run's layout, the resumed run ==
+  a never-failed one.
+
+**The lens** reads the layout too: `intref_hybrid_decode.load_params` keeps `window.npy` as `cfg.window`,
+`intref_hybrid.ckpt_kw` passes it to the Trainer, and `ckpt_lcfg(cfg, c, l)` gives layer l's windowed cfg to the tools
+that compute attention themselves (the inspector's probabilities, numerics, the head survey, DLA, dictionaries,
+patching, the weak-unit ablations, neuron graphs). `tests/test_lens_two_level.py` runs every tool with and without a
+`window.npy`.
 
 **Speed: not yet measured.** The GPU ran the main pretraining run while this was written, so the training and decoding
 timings still need a quiet machine. To measure training, run a `from=` fine-tune at `seq=4096` / `8192`
