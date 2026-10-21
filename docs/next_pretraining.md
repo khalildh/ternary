@@ -422,7 +422,13 @@ work per token; decoding reads only the chosen experts.
   editing, bilinear/, the inspector) and for dense training, not a faster model. A router weight (p x output rather
   than 0/1) is a product of two learned quantities; the cube's pair product could carry it, not worked out.
 
-  Dense -> experts by partition: the triadic FFN's output sum_ij C[:, ij] x_i y_j splits exactly into groups of codes;
+  Dense -> experts by partition, tested exactly (`scripts/research/moe_split.py`: pile5, 256 held-out tokens, all 12
+  layers): splitting the cube's 6400 pairs into 8 random / 16 contiguous / 5 by-x-code groups, each expert returning
+  its partial int64 sum and the scale, rounding and residual applied once after the sum, every layer's output and the
+  logits are identical to the dense model's; rounding each expert's output separately differs by 2-5 units per layer.
+  So any partition is an exact sum-mixture (every expert's weight 1; codes scaled jointly); selecting experts with a
+  router is the step that changes the function and has to be trained.
+  The triadic FFN's output sum_ij C[:, ij] x_i y_j splits exactly into groups of codes;
   a group with all-zero codes for a token contributes exactly 0, and "which groups have a nonzero code" is itself an
   exact integer router, so skipping those is exact conditional computation. What it buys depends on how many codes
   are exactly 0 per token and how well the nonzero ones cluster. Measured on pile5 (`scripts/research/ffn_sparsity.py
