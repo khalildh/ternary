@@ -68,6 +68,7 @@ exactness rule, checked by the simulation), so every order gives the simulation'
 array is per-lane local memory, 2 floats per matrix.
 """
 
+import os
 import struct
 from dataclasses import dataclass, field, fields
 from pathlib import Path
@@ -79,8 +80,13 @@ from .gpuk import ATOMICS, FLOATS, INTS, SIMD_RED, Buf, Mat, const_value, litera
 from .gpuk_msl import ident
 from .runtime import TernError
 
-HEADER = """.version 7.8
-.target sm_90
+# The PTX target. sm_90 is the default (docs/cuda.md); TERN_PTX_ARCH names another, for a device whose
+# compute capability is lower -- the emitter's instructions are all sm_70 or older (vote.sync, shfl.sync,
+# bar.warp.sync, activemask, atom), so sm_70 and up accept the same modules. A driver rejects PTX whose
+# .target is above the device's capability, so a Turing card (sm_75) needs TERN_PTX_ARCH=sm_75.
+ARCH = os.environ.get("TERN_PTX_ARCH", "sm_90")
+HEADER = f""".version 7.8
+.target {ARCH}
 .address_size 64
 """
 

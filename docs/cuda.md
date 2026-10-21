@@ -1,6 +1,6 @@
 # gpu kernels on NVIDIA: PTX and the CUDA driver API
 
-**Status: provisional** — never run on a real NVIDIA GPU. Checked without one (x86-64 Linux, 2026-10-19): `ptxas` 12.9 (from the `nvidia-cuda-nvcc-cu12` wheel) accepts the PTX of every gpu kernel program for sm_90, and the ptxsim and fake-driver tests pass (`tests/test_gpuk_ptx_emit.py`, `test_gpu_ptx.py`, `test_ptxsim.py`: 225 passed, 8 skipped for want of a GPU). Whether a real driver and GPU give the same bits is untested. See [research_status.md](research_status.md).
+**Status: provisional** — first run on a real NVIDIA GPU 2026-10-21 (RTX 2080 SUPER, sm_75, driver 572.16, WSL2 / Ubuntu 24.04, `TERN_PTX_ARCH=sm_75`): `ptxas -arch=sm_75` accepts all six kernel modules, 7 of the 8 `tests/test_gpu_ptx.py` real-GPU programs match the interpreter, and `examples/hybrid_int_train.tern` trains with `TERN_DEVICE=gpu` producing **the CPU path's losses bit for bit** over 100 steps (d192 L4 V8192, 944 tok/s vs 597 on the CPU). One divergence remains: `paths` (`tests/gpu_shift_add_repro.tern`). Earlier, checked without one. Checked without one (x86-64 Linux, 2026-10-19): `ptxas` 12.9 (from the `nvidia-cuda-nvcc-cu12` wheel) accepts the PTX of every gpu kernel program for sm_90, and the ptxsim and fake-driver tests pass (`tests/test_gpuk_ptx_emit.py`, `test_gpu_ptx.py`, `test_ptxsim.py`: 225 passed, 8 skipped for want of a GPU). Whether a real driver and GPU give the same bits is untested. See [research_status.md](research_status.md).
 
 Step 2 of [porting_plan.md](porting_plan.md). On Linux, tern compiles `gpu kernel`s (docs/LANGUAGE.md §32,
 tern/gpuk.py) to **PTX** (NVIDIA's documented virtual ISA) and launches them through the **CUDA driver API**
@@ -16,6 +16,25 @@ This page is the contract between the parts:
 | simulator | tern/ptxsim.py | runs PTX (the subset below) on the CPU, from the PTX ISA's definitions; the test oracle while no NVIDIA GPU is at hand |
 | host runtime | tern/rt_cuda.c | `rt_gpuk_launch` / `rt_gpu_available` on Linux, through the driver API |
 | test driver | tests/fake_cuda/fake_cuda.c | a `libcuda.so.1` stand-in that runs each launch through tern/ptxsim.py |
+
+## Known divergence on real hardware (sm_75, 2026-10-21)
+
+`tests/gpu_shift_add_repro.tern` (reduced from `tests/gpu_ptx_paths.tern`'s `conv` kernel, `out[o + 13]`):
+
+```
+out[i * 4]     = bit_shr(x, -1)                     # -1 for x < 0, on every executor
+out[i * 4 + 3] = bit_shr(x, -1) + bit_shl(x, int32(65)) + select(bit_not(uint64(x)) == 0, 1, 0)
+```
+
+Stored on its own the shift is right everywhere. Summed, a real GPU's total is **+2** off whenever
+`bit_shr(x, -1)` is -1 (it contributes +1, as a logical shift would), for every x < 0 and no other
+delta. The interpreter and tern/ptxsim.py agree with each other on the same PTX text, and the emitted
+PTX reads correctly (`shr.s64` -> `add.s64` -> `add.s64` -> `st.global.s64`), so this is the emitter or
+ptxas disagreeing about something the PTX does not guarantee, not a shift-amount or signedness bug in
+gpuk_ptx.shift (which masks the amount with width - 1 as it should). Suspect: registers reused across
+statement boundaries (`%r27` in the dump) against ptxas's liveness assumptions. Not yet root-caused.
+It does not reach the trainer: the six production kernel modules all match, and a 100-step
+hybrid_int_train run is bit-identical between TERN_DEVICE=gpu and cpu.
 
 Not in this round: `gpu parallel for` on CUDA (it runs on CPU cores, as it does now on Linux), the
 runtime's own GPU builtins (rt_metal.m's matmul / tmm / imma / attention / head and the GPU batches:
