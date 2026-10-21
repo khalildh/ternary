@@ -17,6 +17,63 @@ This page is the contract between the parts:
 | host runtime | tern/rt_cuda.c | `rt_gpuk_launch` / `rt_gpu_available` on Linux, through the driver API |
 | test driver | tests/fake_cuda/fake_cuda.c | a `libcuda.so.1` stand-in that runs each launch through tern/ptxsim.py |
 
+## Speed on NVIDIA (sm_75, 2026-10-21)
+
+RTX 2080 SUPER, WSL2 / Ubuntu 24.04, `examples/hybrid_int_train.tern`, d192 L4 H4 F40 V8192,
+batch 8 x seq 256, 100 steps, random tokens. Every figure below keeps the CPU path's losses bit
+for bit.
+
+| | tok/s |
+|---|---|
+| `TERN_DEVICE=cpu` | ~600 |
+| GPU, a launch at a time | ~940 |
+| GPU, batched (buffers stay on the device within a batch) | ~4000-6000 |
+
+**Read those with the spread in mind.** Repeats of identical code range 4189-7407 tok/s, so a
+single run says little and an unpaired comparison cannot see a 20 % effect. Measure A against B
+interleaved. (An early single run of 6099 was quoted in the commit message of the batching change
+as if it were the steady state; it is the top of the range, not the middle.)
+
+Where a step goes, from `TERN_GPU_LOG=1` (which prints per batch: buffers resident, MB resident,
+the wait on `CtxSynchronize`, and the download):
+
+    buffers resident 190, resident 264.1 MB, wait 0.6 ms, download 264.1 MB in 88.5 ms
+
+0.6 ms of kernel execution against 88.5 ms of copying back, plus the matching upload. **The
+kernels are not the cost; the transfers are.** Two consequences:
+
+- `mma.sync` / tensor cores ("step 3" above) would optimise the 0.6 ms. Not worth doing at this
+  size, whatever the GEMM looks like in isolation.
+- The device allocation pool (`TERN_GPU_POOL_MB`, default 1024) is worth ~19 %, because
+  `cuMemFree` synchronises the device and a step frees ~190 buffers.
+
+Larger shapes, vocab 32768, batch 4 x seq 256, codeq 45, 40 steps:
+
+| | GPU | CPU |
+|---|---|---|
+| d384 L6 H6 F60 | 1429 tok/s | 177 tok/s |
+| d768 L12 H8 F80 | 373 tok/s | (over 1500 s) |
+
+Peak device memory at d768 L12 was 1062 MiB of 8192, so 8 GB is not the constraint at seq 256.
+
+### Why buffers are not kept on the device across batches
+
+Tempting -- it would remove the download and the upload both -- and unsafe. tern/rt_gc.c reuses
+an object's address after a sweep, and the trainer makes a fresh tensor every step
+(`tensor_of(TI)`, examples/hybrid_int_train.tern), so a cached range is very likely handed to a
+different live tensor next step: the kernel would read the previous step's bytes and the flush
+would write them back over the new ones, silently. The `tbuf_t` version cannot detect it either
+(a fresh buffer is zeroed, so its version is 0, and the `tbuf_t` is a separate allocation that is
+also recycled), and nothing in the runtime reports a host write to the GPU layer. Metal needs no
+such mechanism because it never copies at all: unified memory and persistent
+`newBufferWithBytesNoCopy` windows over the GC heap (rt_metal.m), so `rt_batch_out` /
+`rt_batch_writes` there track *when* queued work has run, not *where* the bytes are.
+
+What is left to try, none of it needing a coherence mechanism: a dirty sub-range per resident
+entry instead of one sticky bit over a merged group; `cuMemcpyHtoDAsync` / `DtoHAsync` on a
+stream over pinned memory (`rt_gc_heap()` already exposes the heap for exactly this, as
+rt_metal.m uses it); and putting several steps inside one batch.
+
 ## Known divergence on real hardware (sm_75, 2026-10-21)
 
 `tests/gpu_shift_add_repro.tern` (reduced from `tests/gpu_ptx_paths.tern`'s `conv` kernel, `out[o + 13]`):
