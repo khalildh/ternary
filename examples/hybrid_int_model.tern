@@ -812,10 +812,13 @@ fn amask(X: Ctx) {
 # the dlogits rows (X.LOG, Q24) times their Q16 weights w (N): rshr(dl w, 16) (a diffusion step's T / k or b / k per row;
 # tern/intref_hybrid.py Trainer._step)
 fn scale_rows(X: Ctx, w: tensor[int64, 1]) {
+    let n = shape(X.LOG)[1]                           # (V, or a gathered context's S: then the group scores' too)
     if X.gpu {
-        launch(K.row_scale, cdiv(X.N * X.cfg.V, 256), X.LOG, w, X.N, X.cfg.V)
+        launch(K.row_scale, cdiv(X.N * n, 256), X.LOG, w, X.N, n)
+        if gathered(X.cfg) { launch(K.row_scale, cdiv(X.N * X.cfg.NG, 256), X.GL, w, X.N, X.cfg.NG) }
     } else {
         assign(X.LOG, cast(rshr(cast(X.LOG, "int64") * col(w), 16), "int32"))
+        if gathered(X.cfg) { assign(X.GL, cast(rshr(cast(X.GL, "int64") * col(w), 16), "int32")) }
     }
 }
 

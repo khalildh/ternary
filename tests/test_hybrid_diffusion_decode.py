@@ -249,3 +249,139 @@ def test_compiled(exe, ckpt, dev):
         for extra in ([], ["attn=stored"], ["attn=stored", "qk=mma"], ["attn=stored", "qk=alu"]):
             assert tern_ids([str(exe)], ckpt, case[0], case[1], args_of(case) + extra, dev) == expect(ckpt, case), \
                 (case, extra)
+
+
+# ------------------------------------------------------------------ the two-level head (docs/integer_hybrid.md)
+
+CFG2 = [72, 32, 2, 2, 6, 4, 2, 16, 127, 0, 32, 8]   # 8 groups of 9
+
+
+def train_mixed2(run, steps=4, seed=1):
+    """train_mixed for a two-level model (the spec's Trainer(groups=, mixed=2)): RUN/cfg.npy with NG, the checkpoint
+    with grp and groups.npy."""
+    from tern import intref_head2 as H2
+    cfg = IH.Cfg(*CFG2)
+    V, D, NL, F, T = cfg.V, cfg.D, cfg.NL, cfg.F, cfg.T
+    rng = np.random.default_rng(seed)
+    parts = [rng.normal(0, 0.3, V * D)]
+    for _ in range(NL):
+        parts += [1 + rng.normal(0, 0.1, D), rng.normal(0, 0.15, 3 * D * D), rng.normal(0, 0.05, D * D),
+                  1 + rng.normal(0, 0.1, D), rng.uniform(-D ** -0.5, D ** -0.5, 2 * F * D), rng.normal(0, 0.05, F * F * D)]
+    parts.append(1 + rng.normal(0, 0.1, D))
+    groups = H2.balanced_groups(V, CFG2[11], rng.permutation(V))
+    par = IH.from_float(cfg, np.concatenate(parts).astype(np.float32), groups=groups)
+    par["grp"] = rng.integers(-32512, 32513, (CFG2[11], D))       # (a random scorer: the search skips groups)
+    dlen = T // 2
+    tr = IH.Trainer(cfg, par, seed=seed, steps=steps, warmup=1, mixed=2, mask_id=MASK, dmode="bd3", dlen=dlen,
+                    dblock=4, dbatch=cfg.N // (2 * dlen), groups=groups)
+    for s in range(steps):
+        w = rng.integers(0, V, cfg.N + 1)
+        tok, tgt = w[:-1].astype(np.int64), w[1:].astype(np.int64)
+        if tr.is_diff(s + 1):
+            tok, tgt = tok[:cfg.N // 2], tgt[:cfg.N // 2]
+        tr.step(tok, tgt)
+    par = tr.params()
+    np.save(run / "cfg.npy", np.array(CFG2, dtype=np.int64))
+    d = run / f"step_{steps:05d}"
+    d.mkdir()
+    for n, _, _ in IH.mat_names(cfg):
+        np.save(d / f"{n}.npy", np.ascontiguousarray(par[n], dtype=np.int16))
+        np.save(d / f"{n}.e.npy", par[n + ".e"].astype(np.int64))
+    for n in IH.gain_names(cfg):
+        np.save(d / f"{n}.npy", par[n].astype(np.int64))
+    np.save(d / "groups.npy", groups)
+    return d
+
+
+@pytest.fixture(scope="module")
+def ckpt2(tmp_path_factory):
+    return train_mixed2(tmp_path_factory.mktemp("bd3dec2"))
+
+
+def window_gen2(cfg, par, groups, prompt, n, b, S, temp, top_k, seed, rows=1):
+    """window_gen with the two-level draw (HD.sample_conf2 on the noisy rows' group scores and logits)."""
+    outs = []
+    for r in range(rows):
+        tok = list(prompt)
+        end = len(prompt) + n
+        while len(tok) < end:
+            g0 = (len(tok) // b) * b
+            cur = tok[g0:] + [MASK] * (b - (len(tok) - g0))
+            kn = len(tok) - g0
+            todo = [j for j in range(kn, b) if g0 + j < end]
+            for s in range(S):
+                if not todo:
+                    break
+                L = g0 + b
+                c = IH.Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, 1, 2 * L, cfg.CQ, cfg.DI, cfg.D0,
+                           cfg.NG).with_mask("bd3", b)
+                f = IH.Trainer(c, par, groups=groups).forward(
+                    np.asarray(tok[:g0] + [MASK] * b + tok[:g0] + cur, np.int64), np.full(2 * L, IH.IGNORE, np.int64))
+                lg, gl = f["logits"][2 * L - b:], f["gl"][2 * L - b:]
+                k = -(-len(todo) // (S - s))
+                dc = {j: HD.sample_conf2(gl[j], lg[j], groups, temp, top_k, seed, g0 + j, s * rows + r, S * rows, MASK)
+                      for j in todo}
+                pick = sorted(todo, key=lambda j: (-dc[j][1], j))[:k]
+                for j in pick:
+                    cur[j] = dc[j][0]
+                todo = [j for j in todo if j not in pick]
+            tok = tok[:g0] + cur[:min(b, end - g0)]
+        outs.append(tok[len(prompt):end])
+    return outs
+
+
+def spec2(ckpt, prompt, n, b, S, temp=0, top_k=0, seed=0, rows=1, tmax=None, stop=()):
+    cfg, par = HD.load_params(str(ckpt))
+    dec = HD.Decoder(cfg, par, rows=rows, tmax=tmax)
+    return HD.generate_diffusion(dec, [prompt] * rows, n, b, S, temp, top_k, seed, MASK, stop,
+                                 groups=HD.load_groups(str(ckpt)))[0]
+
+
+CASES2 = [(PROMPT, 9, 4, 4, "0", 0, 0, 1, 16, -1, 0), (PROMPT, 9, 4, 2, "1.5", 3, 3, 2, 16, -1, 0),
+          ([0], 12, 4, 3, "4.0", 0, 5, 1, 16, -1, 0), (PROMPT, 9, 1, 1, "1.5", 0, 1, 2, 16, -1, 0)]
+
+
+def expect2(ckpt, case):
+    prompt, n, b, S, temp, top_k, seed, rows, tmax, stop, _ = case
+    return spec2(ckpt, prompt, n, b, S, HD.q16(temp), top_k, seed, rows, tmax, () if stop < 0 else (stop,))
+
+
+def test_two_level_spec_is_the_training_window(ckpt2):
+    """The two-level draw (sample_conf2: the group, then the token in it; MASK never drawn; greedy: the certified
+    argmax) over the cache == over BD3-LM's doubled training window; one block of one position, one step, is the AR
+    sampler's draw (intref_head2.sample: the PRNG elements r and R + r)."""
+    cfg, par = HD.load_params(str(ckpt2))
+    groups = HD.load_groups(str(ckpt2))
+    n = 16 - len(PROMPT)
+    for b, S, temp, top_k, seed in ((4, 4, 0, 0, 0), (4, 2, 98304, 3, 3), (8, 3, 262144, 0, 5)):
+        out = spec2(ckpt2, PROMPT, n, b, S, temp, top_k, seed, rows=2)
+        assert out == window_gen2(cfg, par, groups, PROMPT, n, b, S, temp, top_k, seed, rows=2), (b, S, temp)
+        assert all(MASK not in o and len(o) == n for o in out)
+    # the draw itself: intref_head2.sample's (row r of R) on the scores with MASK at the floor
+    from tern import intref_head2 as H2
+    members = H2.check_groups(groups, cfg.V)[2]
+    rng = np.random.default_rng(2)
+    for i in range(40):
+        gl = rng.integers(-3 << 16, 3 << 16, cfg.NG)
+        lg = rng.integers(-5 << 16, 5 << 16, cfg.V)
+        temp, k = (98304, 0) if i % 2 else (65536, 4)
+        y, cf = HD.sample_conf2(gl, lg, groups, temp, k, 9, i, 1, 2, MASK)
+        lm = lg.copy()
+        lm[MASK] = HD.MASK_FLOOR
+        assert y == H2.sample(gl, lambda g: lm[members[g]], members, temp, k, 9, i, 1, 2) and 0 < cf <= 1 << 30
+        assert HD.sample_conf2(gl, lg, groups, 0, 0, 0, i, 1, 2, MASK) == H2.greedy(gl, lambda g: lm[members[g]],
+                                                                                       members)[:2]
+
+
+def test_two_level_interpreter(ckpt2):
+    """The tern decoder (the tensor code; the gpu kernels' simulation) == the spec with a two-level head."""
+    for case in CASES2:
+        assert tern_ids(INTERP, ckpt2, case[0], case[1], args_of(case), "cpu") == expect2(ckpt2, case), case
+    for case in CASES2[:2]:
+        assert tern_ids(INTERP, ckpt2, case[0], case[1], args_of(case), "gpu") == expect2(ckpt2, case), case
+
+
+@pytest.mark.parametrize("dev", ["cpu", "gpu"])
+def test_two_level_compiled(exe, ckpt2, dev):
+    for case in CASES2 + [(PROMPT, 9, 4, 2, "1.5", 3, 3, 40, 16, -1, 0)]:
+        assert tern_ids([str(exe)], ckpt2, case[0], case[1], args_of(case), dev) == expect2(ckpt2, case), case

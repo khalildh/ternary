@@ -269,8 +269,8 @@ fn setup_groups(c: HM.Cfg, dir) {
     if c.NG > 0 { let c2 = use_groups(c, groups_file(dir)) }
 }
 fn check_head_opts(c: HM.Cfg) {
-    if c.NG > 0 & (MIXED > 0 | TEACHER != "" | TCACHE != "") {
-        panic("the two-level head (head=two): not with teacher=, teacher_cache= or mixed=")
+    if c.NG > 0 & (TEACHER != "" | TCACHE != "") {
+        panic("the two-level head (head=two): not with teacher= or teacher_cache=")
     }
 }
 

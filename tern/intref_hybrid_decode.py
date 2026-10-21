@@ -281,8 +281,41 @@ def sample_conf(logits, temp, top_k, seed, ctr, row=0, mask_id=H.MASK_ID):
     return y, (int(w[int(np.flatnonzero(idx == y)[0])]) << 30) // int(w.sum())
 
 
+def _wconf(lg, temp, top_k, i):
+    """The sampler's confidence in index i of the scores lg (temp > 0): floor(w_i 2^30 / S) over its top-k weights."""
+    lg = np.asarray(lg, I64)
+    V = len(lg)
+    k = V if top_k <= 0 or top_k >= V else top_k
+    idx = np.argsort(-lg, kind="stable")[:k]
+    w = R.rshr(R.iexp(((lg[idx] - lg[idx[0]]) << 16) // temp), 10)
+    return (int(w[int(np.flatnonzero(idx == i)[0])]) << 30) // int(w.sum())
+
+
+def sample_conf2(gl, logits, groups, temp, top_k, seed, ctr, row, rows, mask_id=H.MASK_ID):
+    """sample_conf for a two-level head (tern/intref_head2.py): the group scores gl (NG) and the logits (V, its token
+    scores), mask_id's token score MASK_FLOOR first (a group of that one token: its group score too). temp > 0: the
+    group by sample() on gl (the PRNG's element row), the token by sample() on its scores (element rows + row), as
+    intref_head2.sample; the confidence rshr(cg ct, 30) of the two levels' sampler confidences (Q30). temp 0: the
+    certified greedy token (intref_head2.greedy) and its probability p (Q30)."""
+    from . import intref_head2 as H2
+    lg = np.array(logits, I64)
+    g = np.array(gl, I64)
+    NG, S, members = H2.check_groups(groups, len(lg))
+    if 0 <= mask_id < len(lg):
+        lg[mask_id] = MASK_FLOOR
+        if S == 1:
+            g[int(groups[mask_id])] = MASK_FLOOR
+    if temp <= 0:
+        y, p, _ = H2.greedy(g, lambda gg: lg[members[gg]], members)
+        return y, p
+    gs = sample(g, temp, top_k, seed, ctr, row)
+    ts = lg[members[gs]]
+    j = sample(ts, temp, top_k, seed, ctr, rows + row)
+    return int(members[gs][j]), R.rshr(_wconf(g, temp, top_k, gs) * _wconf(ts, temp, top_k, j), 30)
+
+
 def generate_diffusion(dec, prompts, n, dblock=16, dsteps=None, temp=0, top_k=0, seed=0, mask_id=H.MASK_ID,
-                       stop=()):
+                       stop=(), groups=None):
     """Block-diffusion generation (BD3-LM; docs/diffusion.md "The sampler") of the R prompts (lists of the same
     length P) by n tokens each: the R lists of new ids (each cut before its first stop id) and the number of block
     steps (forwards of a block's rows).
@@ -299,7 +332,9 @@ def generate_diffusion(dec, prompts, n, dblock=16, dsteps=None, temp=0, top_k=0,
     k = ceil(|todo| / (steps left)) most confident (ties: the lower position). When the block is full its tokens
     are fed as clean rows (Decoder.prefill: the causal rows that overwrite the noisy ones' cache slots) and the next
     block starts; generation ends at P + n positions, at tmax, or when every row has met a stop id (a row's
-    tokens after its first stop are dropped; the rest of that block is still filled)."""
+    tokens after its first stop are dropped; the rest of that block is still filled). groups: a two-level head's map
+    (cfg NG > 0): each draw is sample_conf2 on the position's group scores (dec.gl) and logits, the token level's PRNG
+    elements after every step's group draws (element dsteps R + s R + r: dsteps 1 draws as the AR sampler)."""
     R_ = dec.R
     P = np.asarray(prompts, I64).reshape(R_, -1)
     L0 = P.shape[1]
@@ -326,7 +361,12 @@ def generate_diffusion(dec, prompts, n, dblock=16, dsteps=None, temp=0, top_k=0,
             steps += 1
             k = -(-len(todo[0]) // (S - s))
             for r in range(R_):
-                dc = {j: sample_conf(lg[j, r], temp, top_k, seed, g0 + j, s * R_ + r, mask_id) for j in todo[r]}
+                if groups is not None:
+                    gl = np.asarray(dec.gl).reshape(nb, R_, -1)
+                    dc = {j: sample_conf2(gl[j, r], lg[j, r], groups, temp, top_k, seed, g0 + j, s * R_ + r, S * R_,
+                                          mask_id) for j in todo[r]}
+                else:
+                    dc = {j: sample_conf(lg[j, r], temp, top_k, seed, g0 + j, s * R_ + r, mask_id) for j in todo[r]}
                 pick = sorted(todo[r], key=lambda j: (-dc[j][1], j))[:k]
                 for j in pick:
                     cur[j, r] = dc[j][0]

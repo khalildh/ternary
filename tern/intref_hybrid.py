@@ -1055,7 +1055,9 @@ class Trainer:
         > 0: queries quantized per head vector after RoPE as K is with KVQ = L (q_quant; 4: two trits), trained
         straight through (the trainer's qlevels=L; docs/integer_hybrid.md "Trit queries").
         groups: the token -> group map (V,) of a two-level head (cfg.NG > 0; tern/intref_head2.py): the loss is the
-        two-level loss (loss2), the group scorer "grp" trains as a matrix; not with a teacher or mixed steps."""
+        two-level loss (loss2 on the target groups' logits: gathered_logits, loss2g), the group scorer "grp" trains as
+        a matrix; not with a teacher. A diffusion step (mixed) scores its masked positions the same way, -log p(group)
+        - log p(token | group), and weights both levels' dlogits by the row's weight."""
         self.cfg, self.seed, self.steps, self.warmup, self.lr, self.clip = cfg, seed, steps, warmup, lr, clip
         self.rule, self.gain_wd = rule, gain_wd
         # freeze: the LM's parameters stay as they are (no gradients of its matrices, no update of any of its
@@ -1101,7 +1103,7 @@ class Trainer:
             from . import intref_head2 as H2
             assert groups is not None, "a two-level head (cfg NG > 0) needs its groups"
             assert H2.check_groups(groups, cfg.V)[0] == cfg.NG, "groups: the map's group count is not cfg's NG"
-            assert teacher is None and not mixed, "the two-level head: no distillation or mixed steps"
+            assert teacher is None, "the two-level head: no distillation"
             self.groups = np.asarray(groups, I64)
         self.t = 0
         self.last = {}
@@ -1347,7 +1349,11 @@ class Trainer:
         SAT_G["n"] = 0
         f = self.forward(tok, tgt, img)
         if wq is not None:                            # a diffusion step: each window's dlogits times its weight
-            f["dlogits"] = rshr(f["dlogits"] * np.asarray(wq, I64)[:, None], 16)
+            w = np.asarray(wq, I64)[:, None]
+            if "dlg" in f:                            # (the two-level head: both levels' dlogits)
+                f["dlg"], f["dgl"] = rshr(f["dlg"] * w, 16), rshr(f["dgl"] * w, 16)
+            else:
+                f["dlogits"] = rshr(f["dlogits"] * w, 16)
         elif self.teacher is not None:                # (the teacher's clamps are not counted)
             n0, s0 = B.SAT["n"], SAT["fwd"]
             lt = self.teacher.forward(tok, tgt, img)["logits"]
