@@ -603,6 +603,91 @@ sampling, loss and gradients against float64 and finite differences, the gathere
 path, score), `tests/test_hybrid_decode_trit_e.py` (dn_head2 on a trit E), `tests/test_vocab_3_11.py` (3^11),
 `tests/test_hybrid_diffusion_decode.py` (the two-level diffusion sampler), `tests/test_grow.py` (growth).
 
+## Selective backprop (`selbp=`)
+
+Forward every position, backpropagate only the positions that are still being got wrong. `selbp=F` (0 < F <= 1,
+default 1 = off; needs a gathered two-level head, so not with `teacher=` / `teacher_cache=`) backpropagates the
+ceil(F * nk) of the step's nk targeted positions whose loss is highest. **The forward, the per-token losses
+`X.LOSS`, the reported train loss and every evaluation stay over all N positions** -- only the backward is reduced.
+
+    hybrid_int_train train RUN selbp=0.5 head=two groups=GROUPS.npy ...
+
+`select_bwd` (examples/hybrid_int_model.tern) runs between the forward and the backward and does two *different*
+things, which must not be conflated when reading timings:
+
+- **A mask, for the body.** The unselected rows' dlogits (`X.GL`, and `X.LOG` on the CPU path) are zeroed, so every
+  layer's backward sees zero gradient rows for them. The body's kernels still run over all N rows: this changes the
+  gradient, and so the quality, but it cannot make the body faster. Multiplying by zero is not skipping.
+- **A gather, for the head.** The gathered head's step `X.H2S[0]` is rebuilt by calling `h2_step` on the masked
+  targets, so its tiling tables (`TTX`, `TTW`), its padded row list `ROWS` and its present-group list cover the
+  selected rows alone. The head's dX and dW GEMM tiles (`immg`), its error quantizers (`qrow2`, `ucolg`, `uquantg`)
+  and the rows of E its gradient touches then genuinely run over the smaller set. `hgather` is re-run so `FHs` is in
+  the new order.
+
+What is *not* reduced, and why the saving is smaller than F suggests:
+
+- **The 32-row group padding.** A group contributes `ceil(n_k / 32) * 32` rows whatever `n_k` is, and the batch's
+  targets are spread thinly over the 243 groups. At N = 1024 (batch 4 x seq 256) on data/next-small the padded row
+  count `NS` is about 3630 for the full backward, about 2450 at F = 0.5 and about 1950 at F = 0.3 (random subsets of
+  40 windows; selection by loss will differ somewhat). So halving the positions removes about a third of the head's
+  backward rows, not half.
+- **`dw_convg` and the rule are dense over V.** `dw_convg` dispatches V * D threads whatever is selected (it zeroes
+  `E.G` on the absent groups), and the trit-E / `srm` update walks all V * D = 34 M entries of E every step. Those
+  are per-vocabulary-entry costs, independent of how many positions are trained, and selective backprop cannot touch
+  them.
+- **One extra batch flush per step.** A tensor read does not wait for queued kernels, so `select_bwd` ends and
+  restarts the GPU batch before reading `X.LOSS` -- otherwise the selection would be made on the *previous* step's
+  losses. On a transfer-bound backend that extra flush is a real added cost and may well exceed the kernel time the
+  gather saves.
+
+So on a backend whose step time is set by host-device copies rather than by arithmetic, `selbp=` is not expected to
+change wall time at all, in either direction by much. The quantity it does move is kernel time, and that has to be
+read directly.
+
+### Measuring it
+
+Quality (val loss at equal tokens), three arms, two seeds, interleaved so neighbouring runs share machine state:
+
+    SEL=$HOME/ternrun/hselbp          # python -m tern.compiler examples/hybrid_int_train.tern -o $SEL
+    BASE="data=data/next-small dim=192 layers=4 heads=4 ffn_dk=40 vocab=177147 head=two           groups=data/next/groups.npy etrit=1 sched=wsd warmup_tokens=32768 ckpt_every=32           batch=4 seq=256 tokens=524288 eval_tokens=32768"
+    for seed in 1 2; do for F in 1 0.5 0.3; do
+        TERN_DEVICE=gpu $SEL train RUN/s${seed}_f${F} $BASE seed=$seed selbp=$F
+    done; done
+
+`selbp=1` is the control: it is bit for bit the trainer without the flag. Read `RUN/*/log.txt`: `val S TOKENS LOSS
+SECS` (and `train S TOKENS LOSS SECS`). All three arms must reach the same TOKENS and the same step count -- check
+that before comparing anything.
+
+Kernel time (the evidence that the gather works), one short run per arm:
+
+    TERN_GPU_LOG=1 TERN_DEVICE=gpu $SEL train RUN/prof_$F $BASE tokens=8192 ckpt_every=10000 selbp=$F 2> log-$F.txt
+
+Each launch prints `gpu: kernel NAME, G0 x G1 x G2 groups of ..., GPU U us`. A training step makes exactly three
+one-dimensional `immg` launches: the head's forward GEMM, then its dX and dW GEMMs. Identify them by `G0`, which is
+the tile count:
+
+| `immg` launch | `G0` at F = 1 | expected at F = 0.5 | at F = 0.3 |
+|---|---:|---:|---:|
+| head forward (unchanged: the forward is over all positions) | ~680 | ~680 | ~680 |
+| head dX | ~230 | ~155 (-32%) | ~120 (-46%) |
+| head dW | ~3560 | ~2590 (-27%) | ~2140 (-40%) |
+
+and `qrow2` / `uquantg` are launched over `NS` rows, so they shrink by the same ~32% / ~46%. A win for the mechanism
+is those `G0` values and those kernels' `GPU us` dropping by roughly those fractions. Anything smaller means the
+gather is not reaching the kernels. `dw_convg` and the rule kernels should *not* move: if they do, something else
+changed. The `gpu: batch flush, ... queue X ms, Y MB back in Z ms` lines give the transfer cost; expect two flushes
+per step with `selbp=` against one without, and compare the total `MB back` between arms before reading any
+wall-clock difference as an effect of the technique.
+
+### Checks
+
+`selbp=1` is bit for bit the trainer without the flag, and `TERN_DEVICE=gpu` and `=cpu` agree bit for bit at
+`selbp=` 1, 0.5 and 0.3 (checked on 2-4 steps of d192 L4 V 3^11 with a 243 x 729 head and `etrit=1`). The CPU path
+zeroes `X.LOG` and the GPU path does not: the GPU's head backward reads `X.LOG` only at the gathered rows, and
+`X.LOG` is N x S, which a transfer-bound backend would copy every step for nothing. The error quantizers draw at
+n V + v (`rand32_at`), so a retained row's draws are the ones the full backward would have given it; the dW scales
+(`ucolg`) are taken over the selected rows, as a smaller batch's would be.
+
 ## E's per-step cost (the batch's rows)
 
 With the two-level head the head's products no longer grow with V, but every step still made passes over all V·D
