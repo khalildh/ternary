@@ -1057,8 +1057,9 @@ class Trainer:
         groups: the token -> group map (V,) of a two-level head (cfg.NG > 0; tern/intref_head2.py): the loss is the
         two-level loss (loss2 on the target groups' logits: gathered_logits, loss2g), the group scorer "grp" trains as
         a matrix. A diffusion step (mixed) scores its masked positions the same way, -log p(group) - log p(token |
-        group), and weights both levels' dlogits by the row's weight. With a teacher (no teacher_topk) the AR steps' loss
-        is intref_head2.kl2_loss, KL to the teacher's distribution over all tokens through the student's full two-level
+        group), and weights both levels' dlogits by the row's weight. With a teacher the AR steps' loss is
+        intref_head2.kl2_loss (with teacher_topk: kl2_topk_loss on the teacher's top K, teacher_topk2 for a two-level
+        teacher), KL to the teacher's distribution over all tokens through the student's full two-level
         product: the dense head (every logit; the diffusion steps' loss2 too); teacher_flat: the teacher is the flat
         model of the same shape (cfg NG 0; e.g. the model the two-level student was made from), else a two-level model
         with the same map."""
@@ -1111,7 +1112,6 @@ class Trainer:
             from . import intref_head2 as H2
             assert groups is not None, "a two-level head (cfg NG > 0) needs its groups"
             assert H2.check_groups(groups, cfg.V)[0] == cfg.NG, "groups: the map's group count is not cfg's NG"
-            assert teacher is None or not teacher_topk, "the two-level head: distillation on the full distribution"
             self.groups = np.asarray(groups, I64)
         self.dense_head = self.groups is not None and teacher is not None   # (KL over every token: all the logits)
         self.t = 0
@@ -1379,8 +1379,18 @@ class Trainer:
             B.SAT["n"], SAT["fwd"], SAT_G["n"] = n0, s0, g0
             if getattr(self, "groups", None) is not None:      # a two-level student: KL through its full product
                 from . import intref_head2 as H2
-                f["loss"], f["dlogits"], f["dgl"] = H2.kl2_loss(f["logits"], f["gl"], lt, ft.get("gl"), tgt,
-                                                                self.groups)
+                if self.teacher_topk:                    # (the top-k KL: intref_head2.kl2_topk_loss)
+                    k = self.teacher_topk
+                    if ft.get("gl") is not None:
+                        idx, lpt, pt = H2.teacher_topk2(lt, ft["gl"], self.groups, k)
+                    else:
+                        idx, a, St = teacher_topk(lt, k)
+                        pt, lpt = H2.teacher_part_flat(idx, a, St)
+                    f["loss"], f["dlogits"], f["dgl"] = H2.kl2_topk_loss(f["logits"], f["gl"], idx, pt, lpt, tgt,
+                                                                         self.groups)
+                else:
+                    f["loss"], f["dlogits"], f["dgl"] = H2.kl2_loss(f["logits"], f["gl"], lt, ft.get("gl"), tgt,
+                                                                    self.groups)
             elif self.teacher_topk:
                 f["loss"], f["dlogits"] = kl_topk_loss(f["logits"], lt, tgt, self.teacher_topk)
             else:
