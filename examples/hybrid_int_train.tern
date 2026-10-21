@@ -732,6 +732,81 @@ fn qlevels_of(kept) {
     if kept != "" { L = load_tensor(kept, "int64", 1)[0] }
     return parse_int(opt("qlevels", str(L)))
 }
+
+# Local / global attention (docs/integer_hybrid.md "Local / global attention"; HM.set_window): the window vector [S,
+# W(0, 0), .., W(NL - 1, H - 1)] of the options over the kept one (RUN/window.npy of a resume, a branch or from=):
+# window=W every head local with the last W keys (0: none local, every head global: drops the kept layout) but the
+# layers of global=L,L,.. (e.g. window=1024 global=4,9,10,11), or with local=L|L.H,.. only those layers / heads local;
+# window_heads=FILE a .npy int64 vector of NL H windows (layer-major) or a whole window vector (1 + NL H: S first);
+# sinks=S the first S positions every local head also attends to (default 1; 0: a plain sliding window). Zeros: all
+# global (the default, today's attention bit for bit).
+fn window_of(c: HM.Cfg, kept) -> tensor[int64, 1] {
+    let n = 1 + c.NL * c.H
+    let w = zeros("int64", [n])
+    if kept != "" { w = load_tensor(kept, "int64", 1) }
+    if len(w) != n { panic(format("{}: {} entries, the model needs 1 + NL H = {}", kept, len(w), n)) }
+    let s0 = w[0]
+    if tmax(w[1..n]) == 0 { s0 = 1 }                    # (the default sinks of a new layout)
+    let fh = opt("window_heads", "")
+    if fh != "" {
+        let f = load_tensor(fh, "int64", 1)
+        if len(f) == n {
+            w = contiguous(f + 0)
+            s0 = f[0]
+        } else if len(f) == n - 1 {
+            w = zeros("int64", [n])
+            assign(w[1..n], f)
+        } else {
+            panic(format("window_heads={}: {} entries, the model needs NL H = {} (or 1 + NL H)", fh, len(f), n - 1))
+        }
+    }
+    if opt("window", "") != "" {
+        let W = parse_int(opt("window", ""))
+        if W < 0 { panic(format("window={}: >= 0 (0: every head global)", W)) }
+        let loc = opt("local", "")
+        w = zeros("int64", [n])
+        if loc == "" { assign(w[1..n], W) }
+        for x in split(loc, ",") {
+            if x != "" {
+                let p = split(x, ".")
+                let l = parse_int(p[0])
+                if l < 0 | l >= c.NL { panic(format("local={}: layer {} of 0..{}", loc, l, c.NL - 1)) }
+                if len(p) == 1 {
+                    for h in 0..c.H { w[1 + l * c.H + h] = W }
+                } else {
+                    let h = parse_int(p[1])
+                    if h < 0 | h >= c.H { panic(format("local={}: head {} of 0..{}", loc, h, c.H - 1)) }
+                    w[1 + l * c.H + h] = W
+                }
+            }
+        }
+        for x in split(opt("global", ""), ",") {
+            if x != "" {
+                let l = parse_int(x)
+                if l < 0 | l >= c.NL { panic(format("global={}: layer {} of 0..{}", opt("global", ""), l, c.NL - 1)) }
+                for h in 0..c.H { w[1 + l * c.H + h] = 0 }
+            }
+        }
+    } else if opt("local", "") != "" | opt("global", "") != "" {
+        panic("local= / global=: give the window with window=W")
+    }
+    w[0] = parse_int(opt("sinks", str(s0)))
+    if tmin(w) < 0 { panic("window: the windows and sinks= are >= 0") }
+    if tmax(w[1..n]) == 0 { return zeros("int64", [n]) }
+    return w
+}
+# the layout of window_of in words (the log's line)
+fn window_desc(c: HM.Cfg, w: tensor[int64, 1]) -> str {
+    let nl = 0
+    let ws: list[int] = []
+    for i in 1..len(w) {
+        if w[i] > 0 {
+            nl = nl + 1
+            if -has(ws, w[i]) { push(ws, w[i]) }
+        }
+    }
+    return format("{} of {} heads local (windows {}), sinks {}", nl, c.NL * c.H, ws, w[0])
+}
 # [T0, L] of the options (rope=yarn: yarn= default the window, yarn_base= default kept's T0 or base_t), or of the
 # kept file (no rope= option), [] for the plain table
 fn yarn_of(c: HM.Cfg, kept, base_t) -> list[int] {
@@ -766,6 +841,7 @@ if mode == "steps" {
     if len(ry) == 2 { HM.set_yarn(ry[0], ry[1]) }
     setup_groups(c, dir)                                # (a two-level head: DIR/groups.npy)
     HM.set_qlevels(qlevels_of(""))
+    HM.set_window(c, window_of(c, ""))
     let P = HM.from_float(c, load_tensor(dir + "/params.npy", "float32", 1), seed)
     set_freeze(c)
     set_gains(c, P, opt("set_gain", ""), seed)
@@ -1115,6 +1191,18 @@ fn train(run) {
     } else if file_exists(run + "/qlevels.npy") {
         remove(run + "/qlevels.npy")
     }
+    let wk = ""
+    if have { wk = run_file(run, "window.npy") } else if branch != "" { wk = run_file(branch, "window.npy") } else if opt("from", "") != "" {
+        wk = run_file(opt("from", ""), "window.npy")
+    }
+    let wv = window_of(c, wk)
+    HM.set_window(c, wv)
+    if HM.win_local(c, -1) {
+        save_tensor(run + "/window.npy", wv)
+        print(format("attention: {}", window_desc(c, wv)))
+    } else if file_exists(run + "/window.npy") {
+        remove(run + "/window.npy")
+    }
     let starts_file = opt("starts", "")
     let starts = zeros("int64", [0])
     if starts_file != "" { starts = load_tensor(starts_file, "int64", 1) }
@@ -1343,6 +1431,7 @@ if mode == "eval" {
     let ry = yarn_of(c, rope_file(dir), t_cfg)             # (a YaRN run's tables: its rope.npy)
     if len(ry) == 2 { HM.set_yarn(ry[0], ry[1]) }
     HM.set_qlevels(qlevels_of(run_file(dir, "qlevels.npy")))  # (a run with quantized queries: its qlevels.npy)
+    HM.set_window(c, window_of(c, run_file(dir, "window.npy")))   # (local / global attention: its window.npy)
     let X = HM.ctx(c, GPU)
     let path = opt("data", "data") + "/valid.bin"
     let mpath = mask_of(path)
@@ -1511,6 +1600,7 @@ if mode == "acts" {
     let c0 = HM.cfg_of(load_tensor(cfg_path(dir), "int64", 1))
     let L = parse_int(opt("layer", "-1"))
     if L < 0 | L >= c0.NL { panic(format("acts: layer= 0..{}", c0.NL - 1)) }
+    HM.set_window(c0, window_of(c0, run_file(dir, "window.npy")))   # (local / global attention: its window.npy)
     let site = opt("site", "resid")
     let sc = 0
     if site == "mid" {

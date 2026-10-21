@@ -79,15 +79,28 @@ def qlevels_of(d):
     return 0
 
 
-def train_logits(cfg, par, tok, thr=None, qlevels=0, yarn=None, yarn_t0=0):
+def window_of(d):
+    """A run with local / global attention (examples/hybrid_int_train.tern window=): its window vector [S, W(l, h)...]
+    (H.window_layout) from window.npy in the checkpoint directory d or its run directory (the checkpoint's first), as
+    examples/hybrid_int_gen.tern reads it; None without one (every head global). Pass it on as window= (Decoder,
+    H.Trainer, train_logits)."""
+    d = os.path.abspath(str(d))
+    for f in (os.path.join(d, "window.npy"), os.path.join(os.path.dirname(d), "window.npy")):
+        if os.path.exists(f):
+            return np.load(f).astype(I64).reshape(-1)
+    return None
+
+
+def train_logits(cfg, par, tok, thr=None, qlevels=0, yarn=None, yarn_t0=0, window=None):
     """The training forward's logits (Q16, (T, V)) of one window tok (T tokens); thr: the cube's pair thresholds
     (NL, F^2) (H.sparse_pairs) or None (dense); qlevels: quantized queries (H.q_quant; 0: none); yarn, yarn_t0:
-    YaRN's tables for L = yarn over T0 = yarn_t0 (rope_of; 0: the plain table; None: the checkpoint's, cfg.yarn)."""
+    YaRN's tables for L = yarn over T0 = yarn_t0 (rope_of; 0: the plain table; None: the checkpoint's, cfg.yarn);
+    window: local / global attention's window vector (window_of; None: all global)."""
     if yarn is None:
         yarn, yarn_t0 = getattr(cfg, "yarn", (0, 0))
     T = len(tok)
     c = H.Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, 1, T, cfg.CQ, D0=cfg.D0)
-    tr = H.Trainer(c, par, yarn=yarn, yarn_t0=yarn_t0)
+    tr = H.Trainer(c, par, yarn=yarn, yarn_t0=yarn_t0, window=window)
     tr.thr = thr
     tr.qlevels = qlevels
     tok = np.asarray(tok, I64)
@@ -107,14 +120,18 @@ class Decoder:
     the checkpoint's (cfg.yarn of load_params: a YaRN fine-tune's tables, else the plain table);
     qlevels: quantized queries (docs/integer_hybrid.md "Trit queries"; 0: int32 q, the default): q after RoPE
     quantized per head vector as K is with KVQ = qlevels (H.q_quant; 4: two trits, 1: ternary), q^ = s_q n_q, and the
-    scores read s_q s_j (n_q . n_j), the same integers as (q^ . k^_j): the training forward with H.q_quant's q."""
+    scores read s_q s_j (n_q . n_j), the same integers as (q^ . k^_j): the training forward with H.q_quant's q.
+    window: local / global attention (H.window_layout's vector [S, W(l, h)...]; window_of; None: all global): a local
+    head's query at position p reads the cached keys j with p - j < W and the sinks j < S (the training forward's
+    mask; the cache keeps every position, the attention reads only those)."""
 
-    def __init__(self, cfg, par, rows=1, tmax=None, thr=None, yarn=None, qlevels=0, yarn_t0=0):
+    def __init__(self, cfg, par, rows=1, tmax=None, thr=None, yarn=None, qlevels=0, yarn_t0=0, window=None):
         if yarn is None:
             yarn, yarn_t0 = getattr(cfg, "yarn", (0, 0))
         self.cfg, self.R = cfg, rows
         self.thr = thr
         self.qlevels = qlevels
+        self.win = H.window_split(window, cfg.NL, cfg.H)
         self.tmax = tmax or cfg.T
         self.table, self.tableq = rope_tables(self.tmax, cfg.DH, yarn_t0 or cfg.T, yarn)
         self.W8 = {n: H.w8(par[n]) for n, _, _ in H.mat_names(cfg)}
@@ -182,6 +199,12 @@ class Decoder:
             if bidir:
                 mask = np.ones((C, L), bool)
             mask = mask[:, None, None, :]
+            if self.win is not None and self.win[0][l].any():
+                # local heads: the keys of the window (|p - j| < W: bidir's block too) and the sinks (j < S)
+                w = self.win[0][l][None, None, :, None]                                # (1, 1, H, 1)
+                dist = np.abs((p0 + np.arange(C))[:, None] - np.arange(L)[None, :])    # (C, L)
+                keep = (w == 0) | (dist[:, None, None, :] < w) | (np.arange(L) < self.win[1])[None, None, None, :]
+                mask = mask & keep
             S = np.where(mask, H.rshr(d * H.isq(DH), 23), np.iinfo(I64).min // 4)
             mx = S.max(axis=-1, keepdims=True)
             e = np.where(mask, R.iexp(np.where(mask, S - mx, 0)), 0)
@@ -442,7 +465,7 @@ def main():
     ids = [int(x) for x in a.ids.split(",")]
     yarn, t0 = rope_of(a.ckpt)                      # a YaRN fine-tune's tables (rope.npy), as hybrid_int_gen
     dec = Decoder(cfg, par, rows=a.rows, tmax=a.tmax or None, thr=H.load_thr(a.sparse, cfg) if a.sparse else None,
-                  yarn=yarn, yarn_t0=t0, qlevels=qlevels_of(a.ckpt))
+                  yarn=yarn, yarn_t0=t0, qlevels=qlevels_of(a.ckpt), window=window_of(a.ckpt))
     if a.diffusion:
         outs, _ = generate_diffusion(dec, [ids] * a.rows, a.n, a.dblock, a.dsteps or None, a.temp, a.top_k, a.seed,
                                      a.mask_id)

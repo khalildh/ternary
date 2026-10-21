@@ -111,6 +111,17 @@ fn load_groups(c: HM.Cfg, dir) {
 # every forward and decoder made after it
 fn load_sparse(c: HM.Cfg, path: str) { HM.set_sparse(c, load_tensor(path, "int64", 2)) }
 
+# local / global attention (HM.set_window: the window vector [S, W(0, 0), .., W(NL - 1, H - 1)]) for every decoder and
+# forward: a local head's step reads the cached keys j with p - j < W and the sinks j < S (the cache keeps every
+# position: the kernels skip the others); load_window: a checkpoint's window.npy (DIR/window.npy, else its run's),
+# all global without one
+fn set_window(c: HM.Cfg, w: tensor[int64, 1]) { HM.set_window(c, w) }
+fn load_window(c: HM.Cfg, dir) {
+    let f = dir + "/window.npy"
+    if -file_exists(f) { f = dir + "/../window.npy" }
+    if file_exists(f) { HM.set_window(c, load_tensor(f, "int64", 1)) } else { HM.set_window(c, zeros("int64", [1 + c.NL * c.H])) }
+}
+
 fn with_bt(c: HM.Cfg, B, T) -> HM.Cfg {
     let v = HM.cfg_vec(c)
     v[6] = B
@@ -557,6 +568,9 @@ fn cpu_step(d: Dec, tok: tensor[int64, 1]) {
         # scores (R, H, 1, L), the integer softmax, O = rshr(sum_j (p_j s_j) n'_j, 11)
         let kt = cast(reshape(d.KC[l][0..L], [L, R, H, DH]), "int64")
         let s = rshr((reshape(q, [R, H, 1, DH]) @ transpose(kt, [1, 2, 3, 0])) * scales(d.KS[l], L, d) * X.isq, 23)
+        if HM.win_local(c, l) {                       # local heads: the window and the sinks (HM.set_window)
+            s = where(gt(HM.win_keep(c, l, HM.range_t(1) + p, HM.range_t(L)), 0), s, HM.MASKED)
+        }
         let mx = reshape(tmax(s), [R, H, 1, 1])
         let S = reshape(tsum(iexp(s - mx)), [R, H, 1, 1])
         let pw = floordiv(shl(iexp(s - mx), 15) + floordiv(S, 2), S) * scales(d.VS[l], L, d)
@@ -672,7 +686,7 @@ fn mv_step(d: Dec, tok: tensor[int64, 1]) {
             pf_attn(d, l, X.RAW, 1, G.O32, G.SAT)
         } else if p < d.split[0] {
             launch(K.dn_attn, R * c.H, X.RAW, d.tabs[p], d.tabsq[p], d.KW[l], d.VW[l], d.KS[l], d.VS[l], G.O32, G.SAT, R,
-                   p + 1, c.H, X.DH, c.KVQ, X.isq, d.kp[0])
+                   p + 1, c.H, X.DH, c.KVQ, X.isq, d.kp[0], HM.win_buf(c), HM.win_off(c, l))
         } else {
             attn_split(d, l)
         }
@@ -705,10 +719,10 @@ fn attn_split(d: Dec, l) {
     let nch = HM.cdiv(L, 256)
     let RH = d.R * c.H
     launch(K.dn_asc, [nch + 1, RH], X.RAW, d.tabs[L - 1], d.tabsq[L - 1], d.KW[l], d.VW[l], d.KS[l], d.VS[l],
-           d.AB[0], d.AB[1], G.SAT, d.R, L, c.H, X.DH, c.KVQ, X.isq, d.Tmax, d.NCM + 1, d.kp[0])
-    launch(K.dn_asm, [nch, RH], d.AB[0], d.AB[1], d.AB[2], L, d.Tmax, d.NCM + 1)
+           d.AB[0], d.AB[1], G.SAT, d.R, L, c.H, X.DH, c.KVQ, X.isq, d.Tmax, d.NCM + 1, d.kp[0], HM.win_buf(c), HM.win_off(c, l))
+    launch(K.dn_asm, [nch, RH], d.AB[0], d.AB[1], d.AB[2], L, d.Tmax, d.NCM + 1, c.H, HM.win_buf(c), HM.win_off(c, l))
     launch(K.dn_apv, [nch, RH], d.AB[0], d.AB[2], d.VW[l], d.VS[l], d.AB[3], d.R, L, c.H, X.DH, d.Tmax, d.NCM,
-           d.kp[0])
+           d.kp[0], HM.win_buf(c), HM.win_off(c, l))
     launch(K.dn_aout, HM.cdiv(8 * d.R * c.D, 256), d.AB[3], G.O32, G.SAT, d.R, L, c.H, X.DH, d.NCM)
 }
 
@@ -739,7 +753,7 @@ fn gpu_step(d: Dec, tok: tensor[int64, 1]) {
             launch(K.rope_tern, HM.cdiv(R * H, 64), X.RAW, X.QKV[l], d.tabs[p], d.tabsq[p], G.SKV[l], G.KN[l], R, 1, H,
                    X.DH, c.KVQ, G.SAT)
             launch(K.kv_put, HM.cdiv(R * H, 64), X.QKV[l], d.KC[l], d.VC[l], d.KS[l], d.VS[l], R, p, H, X.DH, c.KVQ)
-            launch(K.dec_attn, R * H, X.QKV[l], d.KC[l], d.VC[l], d.KS[l], d.VS[l], G.O32, R, p + 1, H, X.DH, X.isq, G.SAT)
+            launch(K.dec_attn, R * H, X.QKV[l], d.KC[l], d.VC[l], d.KS[l], d.VS[l], G.O32, R, p + 1, H, X.DH, X.isq, G.SAT, HM.win_buf(c), HM.win_off(c, l))
         }
         launch(K.quant, HM.cdiv(R * 32, 256), G.O32, G.AH[3 * l + 1], X.OA[l], D, R, ld)
         HM.glin(X, G.AH[3 * l + 1], X.OA[l], HM.mi(l, 1), P.mats[HM.mi(l, 1)], X.XM[l], X.X[l], [16, HM.HI32, 1])
@@ -787,11 +801,11 @@ fn pf_attn_b(d: Dec, l, RAW: tensor[int32, 2], C, O: tensor[int32, 2], SAT: tens
         let cw = 8 * HM.cdiv(HM.cdiv(DH, nd), 8)
         let gr = [nkc, HM.cdiv(C, 32), RH]
         launch(K.pf_rcs, gr, B.QB, B.QS, d.KW[l], d.KS[l], B.MB, B.SC, R, p0, C, c.H, DH, d.X.isq, d.NCM, np, 0, bd,
-               d.kp[0])
+               d.kp[0], HM.win_buf(c), HM.win_off(c, l))
         launch(K.pf_rcs, gr, B.QB, B.QS, d.KW[l], d.KS[l], B.MB, B.SC, R, p0, C, c.H, DH, d.X.isq, d.NCM, np, 1, bd,
-               d.kp[0])
+               d.kp[0], HM.win_buf(c), HM.win_off(c, l))
         launch(K.pf_rcv, [nkc, HM.cdiv(C, 32), RH * nd], B.QB, B.QS, d.KW[l], d.KS[l], d.VW[l], d.VS[l], B.MB, B.SC,
-               B.PART, R, p0, C, c.H, DH, d.X.isq, d.NCM, np, cw, nd, pv_bits(c.KVQ), bd, d.kp[0])
+               B.PART, R, p0, C, c.H, DH, d.X.isq, d.NCM, np, cw, nd, pv_bits(c.KVQ), bd, d.kp[0], HM.win_buf(c), HM.win_off(c, l))
         launch(K.pf_out, HM.cdiv(N * c.D, 256), B.PART, O, SAT, R, p0, C, c.H, DH, d.NCM, bd)
         return ()
     }
@@ -799,17 +813,17 @@ fn pf_attn_b(d: Dec, l, RAW: tensor[int32, 2], C, O: tensor[int32, 2], SAT: tens
     if qk == 2 & C < 8 { qk = 1 }               # (a step: the ALU kernels)
     if qk == 2 {
         launch(K.pf_scm, [nkc, HM.cdiv(C, 32), RH], B.QB, B.QS, d.KW[l], d.KS[l], B.SB, B.MB, R, p0, C, c.H, DH, d.X.isq,
-               d.Tmax, d.NCM, np, bd, d.kp[0])
+               d.Tmax, d.NCM, np, bd, d.kp[0], HM.win_buf(c), HM.win_off(c, l))
     } else if d.ql > 0 & qk == 1 {
         launch(K.pf_sct, [nkc, nqb, RH], B.QB, B.QS, d.KW[l], d.KS[l], B.SB, B.MB, R, p0, C, c.H, DH, d.X.isq, d.Tmax,
-               d.NCM, bd, d.kp[0])
+               d.NCM, bd, d.kp[0], HM.win_buf(c), HM.win_off(c, l))
     } else {
         launch(K.pf_sc, [nkc, nqb, RH], B.QB, B.QS, d.KW[l], d.KS[l], B.SB, B.MB, R, p0, C, c.H, DH, d.X.isq, d.Tmax,
-               d.NCM, bd, d.kp[0])
+               d.NCM, bd, d.kp[0], HM.win_buf(c), HM.win_off(c, l))
     }
-    launch(K.pf_sm, RH * C, B.SB, B.MB, B.MS, p0, C, d.Tmax, d.NCM, bd)
+    launch(K.pf_sm, RH * C, B.SB, B.MB, B.MS, p0, C, d.Tmax, d.NCM, bd, c.H, HM.win_buf(c), HM.win_off(c, l))
     launch(K.pf_pv, [nkc, nqb, RH], B.SB, B.MS, d.VW[l], d.VS[l], B.PART, R, p0, C, c.H, DH, d.Tmax, d.NCM, bd,
-           d.kp[0])
+           d.kp[0], HM.win_buf(c), HM.win_off(c, l))
     launch(K.pf_out, HM.cdiv(N * c.D, 256), B.PART, O, SAT, R, p0, C, c.H, DH, d.NCM, bd)
 }
 
@@ -967,6 +981,9 @@ fn cpu_block(d: Dec, tok: tensor[int64, 1], C) -> tensor[int32, 2] {
         let qh = contiguous(transpose(reshape(q, [C, R, H, DH]), [1, 2, 0, 3]))
         let kt = cast(reshape(d.KC[l][0..L], [L, R, H, DH]), "int64")
         let s = rshr((qh @ transpose(kt, [1, 2, 3, 0])) * scales(d.KS[l], L, d) * X.isq, 23)
+        if HM.win_local(c, l) {                       # local heads: |p - j| < W (the block's later keys too), sinks
+            s = where(gt(HM.win_keep(c, l, HM.range_t(C) + p0, HM.range_t(L)), 0), s, HM.MASKED)
+        }
         let mx = reshape(tmax(s), [R, H, C, 1])
         let S = reshape(tsum(iexp(s - mx)), [R, H, C, 1])
         let pw = floordiv(shl(iexp(s - mx), 15) + floordiv(S, 2), S) * scales(d.VS[l], L, d)
