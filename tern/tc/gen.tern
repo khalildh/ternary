@@ -5573,7 +5573,13 @@ fn launch(args) {
     for i in 0..len(pn) {
         let t = pt[i]
         if gpuk.is_buf(t) {
-            sig = sig + ";b:" + pn[i]
+            # `bc`: a buffer the kernel never writes, so the host runtime can skip copying it back
+            # (tern/rt_cuda.c). compiler.py's Codegen.launch does the same, from gpuk.py's `written`.
+            if set_has(gpuk.written_of(name), pn[i]) {
+                sig = sig + ";b:" + pn[i]
+            } else {
+                sig = sig + ";bc:" + pn[i]
+            }
         } else {
             let c = ["l", "L", "i", "I", "f"][index_of(["int64", "uint64", "int32", "uint32", "float32"], t)]
             sig = sig + ";s" + c + ":" + pn[i]
