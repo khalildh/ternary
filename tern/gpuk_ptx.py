@@ -882,7 +882,14 @@ class Ptx:
                 # k1 (shr.s64) and k2 (shr.u64) assemble to byte-identical code -- the .s is simply
                 # ignored. It needs the amounts to constant-fold and to sum to 64, it is 64-bit only (the
                 # 32-bit form is a correct LEA.HI.SX32), and it is not Turing-specific: sm_75 through
-                # sm_90 all do it, on ptxas 12.0 and on the 572.16 driver's JIT.
+                # sm_90 all do it. Combining with add or sub triggers it; or and xor do not.
+                #
+                # NVIDIA fixed it in CUDA 13.3: ptxas 12.0, 12.9 and 13.2.86 all emit the rotate,
+                # 13.3.73 and 13.4.92 emit a correct sign-replicating SHF.R.S. That does not retire
+                # this, because nothing here runs ptxas -- rt_cuda.c hands the PTX to the driver's JIT
+                # through cuModuleLoadData, and the JIT is the driver's, not the toolkit's. A driver
+                # older than the 13.3 generation still miscompiles it (572.16, a 12.8-era JIT, does:
+                # measured on hardware). Drop this once the oldest driver worth supporting is past it.
                 #
                 # The mask perturbs the pass ordering so the rotate matcher misses, and ptxas folds it
                 # away afterwards -- the repro kernel is 64 SASS instructions with and without it. That

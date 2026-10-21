@@ -74,6 +74,28 @@ entry instead of one sticky bit over a merged group; `cuMemcpyHtoDAsync` / `DtoH
 stream over pinned memory (`rt_gc_heap()` already exposes the heap for exactly this, as
 rt_metal.m uses it); and putting several steps inside one batch.
 
+## A ptxas miscompilation of shr.s64 next to shl (fixed in CUDA 13.3)
+
+From -O1 up, ptxas rewrites `add.s64(shr.s64(x, k), shl.b64(x, 64 - k))` into a 64-bit rotate left by
+64 - k. That is right for `shr.u64` -- the operands share no bits, so `+` is `|` and the pair is a
+rotate -- and wrong for `shr.s64`, whose replicated sign bits the rotate drops, leaving the result 2
+too high for every x < 0. The two spellings assemble to byte-identical SASS, so the `.s` is simply
+ignored. Triggers on `add` and `sub`, not on `or` or `xor`; needs the amounts to constant-fold and sum
+to 64; 64-bit only (the 32-bit form is a correct `LEA.HI.SX32`).
+
+| ptxas | k_add |
+|---|---|
+| 12.0, 12.9, 13.2.86 | rotate (wrong) |
+| 13.3.73, 13.4.92 | correct |
+
+So it is fixed upstream, and there is nothing to report to NVIDIA. It still matters here because
+nothing in this backend runs ptxas: tern/rt_cuda.c loads PTX with `cuModuleLoadData`, so the compiler
+is the **driver's** JIT, which ships with the driver and not with any toolkit installed beside it.
+Driver 572.16 (a 12.8-era JIT) miscompiles it on hardware. A driver from the 13.3 generation or later
+is the real fix; until then tern/gpuk_ptx.py's `shift` emits a no-op `and.b64 r, r, -1` after every
+64-bit arithmetic right shift, which costs nothing (the repro kernel is 16 SASS instructions with and
+without it) but works by perturbing pass ordering rather than semantically.
+
 ## Known divergence on real hardware (sm_75, 2026-10-21)
 
 `tests/gpu_shift_add_repro.tern` (reduced from `tests/gpu_ptx_paths.tern`'s `conv` kernel, `out[o + 13]`):
