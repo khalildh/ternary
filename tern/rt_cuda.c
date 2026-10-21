@@ -449,7 +449,16 @@ void rt_gpuk_launch(const char *src, const char *mname, const char *sig, const i
     pthread_mutex_unlock(&cu_lock);
     const char *fail = NULL;
     if (r) fail = cu_errstr(r);
-    else if (g[0] > UINT32_MAX || g[1] > UINT32_MAX || g[2] > UINT32_MAX) fail = "too many groups for CUDA (2^32 per axis)";
+    // CUDA's grid limits are not one number: x goes to 2^31 - 1, y and z only to 65535. Metal's are far
+    // higher, so a launch that is fine there (the embedding's w2h is [cdiv(n, 256), V], and V is 177147 for
+    // the 3^11 tokenizer) reaches the driver here as a plain "invalid argument". Say which axis and what the
+    // limit is instead -- the fix is a kernel whose rows go on x, or a linearised grid in tern/gpuk_ptx.py.
+    else if (g[0] > 2147483647LL) fail = "too many groups on axis 0 for CUDA (2^31 - 1)";
+    else if (g[1] > 65535 || g[2] > 65535) {
+        snprintf(msg, sizeof msg, "launch %s: %lld x %lld x %lld groups: CUDA allows 65535 on axes 1 and 2 "
+                 "(2^31 - 1 on axis 0)", name, (long long)g[0], (long long)g[1], (long long)g[2]);
+        rt_error(msg);
+    }
     if (fail) {
         snprintf(msg, sizeof msg, "launch %s: the GPU command failed: %s", name, fail);
         rt_error(msg);
