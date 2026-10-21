@@ -35,7 +35,6 @@ if -has_env("TERN_DEVICE") { setenv("TERN_DEVICE", "auto", 0) }
 # with the GPU idle at each (~2.5% of the step; docs/gpu_training.md "Profiling the hybrid trainer")
 if -has_env("TERN_GPU_BATCH_MB") { setenv("TERN_GPU_BATCH_MB", "1048576", 0) }
 let GPU = env("TERN_DEVICE") == "gpu" | env("TERN_DEVICE") == "auto"
-HM.use_gathered()                                   # (a two-level head: training computes the target groups' logits only)
 
 let argv = args()
 fn arg(i, d) {
@@ -103,6 +102,9 @@ fn if_str(c: logic, a: str, b: str) -> str {
 let ETRIT = opt("etrit", "0") == "1"
 let TEACHER = opt("teacher", "")
 let TCACHE = opt("teacher_cache", "")
+# a two-level head trains on the target groups' logits only (HM.use_gathered), but for distillation: KL over every token
+# reads all the logits (the dense head, HM.kl2)
+if TEACHER == "" & TCACHE == "" { HM.use_gathered() }
 
 # the cache's files of step t
 fn tc_path(t) { return TCACHE + "/step_" + pad5(t) }
@@ -209,6 +211,10 @@ fn setup_teacher(c: HM.Cfg, seed) {
         return ()
     }
     let tc = HM.cfg_of(load_tensor(cfg_path(TEACHER), "int64", 1))
+    # a two-level student (cfg NG > 0) may have a flat teacher of its shape (NG 0: its distribution over V), or a
+    # two-level one with the same map (HM.kl2)
+    let tng = tc.NG
+    if c.NG > 0 & tng == 0 { tc = with_ng(tc, c.NG) }
     let a = to_ints(HM.cfg_vec(tc))
     let b = to_ints(HM.cfg_vec(c))
     let same = len(a) == len(b)
@@ -218,8 +224,14 @@ fn setup_teacher(c: HM.Cfg, seed) {
         }
     }
     if -same { panic(format("teacher={}: cfg {} does not match the model's {}", TEACHER, a, b)) }
-    push(TP, load_params(c, TEACHER, seed, false))
-    push(TX, HM.teacher_ctx(c, GPU))
+    let ct = c
+    if c.NG > 0 & tng == 0 { ct = with_ng(c, 0) }
+    if tng > 0 {
+        let gt = load_tensor(groups_file(TEACHER), "int64", 1)
+        if -(gt == HM.groups()) { panic(format("teacher={}: a two-level teacher with another map", TEACHER)) }
+    }
+    push(TP, load_params(ct, TEACHER, seed, false))
+    push(TX, HM.teacher_ctx(ct, GPU))
     if k < 0 | k > min(256, c.V) { panic(format("teacher_topk={}: K in 0..{}", k, min(256, c.V))) }
     HM.set_topk(c.B * c.T, k)
     if k > 0 {
@@ -238,7 +250,9 @@ fn setup_teacher(c: HM.Cfg, seed) {
 # scorer "grp" (groups x D, initialized as the mean of its members' E rows when the state has none, e.g. from= a flat
 # checkpoint) and cfg.npy's 12th entry NG; the loss is the two-level one. The map is kept as RUN/groups.npy and in every
 # checkpoint (STATE/groups.npy), read back on a resume, a branch, from= / init= of a two-level state, eval, merge and by
-# the decoders. Not with teacher= or mixed=.
+# the decoders. Training computes the target groups' logits only (the gathered head); mixed= diffusion steps take the
+# two-level loss on their masked positions; teacher= (a flat teacher of the same shape, or a two-level one with the same
+# map; not teacher_topk= / teacher_cache=) is KL over every token through the two-level product (HM.kl2: all the logits).
 
 # a state's groups.npy (its own or its run's), "" without
 fn groups_file(dir) {
@@ -269,8 +283,8 @@ fn setup_groups(c: HM.Cfg, dir) {
     if c.NG > 0 { let c2 = use_groups(c, groups_file(dir)) }
 }
 fn check_head_opts(c: HM.Cfg) {
-    if c.NG > 0 & (TEACHER != "" | TCACHE != "") {
-        panic("the two-level head (head=two): not with teacher= or teacher_cache=")
+    if c.NG > 0 & (TCACHE != "" | opt("teacher_topk", "0") != "0") {
+        panic("the two-level head (head=two): distillation on the full distribution (not teacher_topk= or teacher_cache=)")
     }
 }
 

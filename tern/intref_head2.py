@@ -251,6 +251,52 @@ def head_dw(dlg, idx, a, X8, V, seed, ctr):
     return np.clip(out, -H.I32MAX, H.I32MAX)
 
 
+# ------------------------------------------------------------------ distillation: KL(teacher || the two-level student)
+
+def _soft(lg):
+    """intref_hybrid.kl_loss's softmax of each row (last axis): (p Q24, log p Q16)."""
+    lg = np.asarray(lg, I64)
+    m = lg.max(axis=-1, keepdims=True)
+    e = R.iexp(lg - m)
+    S = e.sum(axis=-1, keepdims=True)
+    return ((e << RT.F_PL) + (S >> 1)) // S, (lg - m) - RT.iln(S[..., 0])[..., None]
+
+
+def teacher_dist(tlogits, tgl, groups):
+    """The teacher's distribution over all tokens in members order (N, NG, S): (p Q24, log p Q16). A flat teacher (tgl
+    None): kl_loss's softmax over V; a two-level teacher (its group scores tgl, the same map): the product group by
+    group, p = rshr(pg pt, 24), log p = log pg + log pt."""
+    NG, S, members = check_groups(groups, np.shape(tlogits)[-1])
+    lt = np.asarray(tlogits, I64)
+    if tgl is None:
+        p, lp = _soft(lt)
+        return p[:, members], lp[:, members]
+    pg, lpg = _soft(tgl)
+    pt, lpt = _soft(lt[:, members])
+    return R.rshr(pg[..., None] * pt, RT.F_PL), lpg[..., None] + lpt
+
+
+def kl2_loss(logits, gl, tlogits, tgl, tgt, groups):
+    """KL(teacher || student) of a two-level student (teacher=; docs/integer_hybrid.md "Two-level head"): the student's
+    log q(v) = log q(g) + log q(v | g) from its group scores gl (N, NG) and logits (N, V) (each level kl_loss's
+    softmax), the teacher's pT (teacher_dist); loss = rshr(sum_v rshr(pT (log pT - log q), 16), 8) (Q16, as kl_loss).
+    Its gradient: with PT(g) = sum_{v in g} pT(v), dgl = q(g) - PT(g), dl_v = rshr(PT(g) q(v | g), 24) - pT(v) (Q24).
+    Returns (loss (N,), dl (N, V), dgl (N, NG)); a target < 0 (masked): 0s. Every group's logits are read: the dense
+    head (not the gathered one)."""
+    NG, S, members = check_groups(groups, np.shape(logits)[-1])
+    ls = np.asarray(logits, I64)
+    qg, lqg = _soft(gl)
+    qt, lqt = _soft(ls[:, members])
+    pT, lpT = teacher_dist(tlogits, tgl, groups)
+    lv = R.rshr(R.rshr(pT * (lpT - (lqg[..., None] + lqt)), 16).sum(axis=(1, 2)), 8)
+    PT = pT.sum(axis=-1)
+    dgl = qg - PT
+    dl = np.zeros(ls.shape, I64)
+    dl[:, members] = R.rshr(PT[..., None] * qt, RT.F_PL) - pT
+    keep = np.asarray(tgt, I64) >= 0
+    return np.where(keep, lv, 0), np.where(keep[:, None], dl, 0), np.where(keep[:, None], dgl, 0)
+
+
 # ------------------------------------------------------------------ inference
 
 def isoft(s, f=F_P):

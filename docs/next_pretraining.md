@@ -330,9 +330,10 @@ trits name a path; p(token) = the product of the choices on it), per token at d7
   integers; at d64 / N 2048 a step is 5.0 ms at V = 32768 vs the flat head's 23.5, 12.6 ms at 3^11, where the flat
   head is outside its bound). Vocabularies up to 2^20 (3^11 tested: the trainer bit for bit the spec, uint32 token
   files through data, training, eval, the decoder and modelbench), block diffusion (`mixed=`: the two-level loss on
-  the masked positions; the `diffusion=1` sampler draws group then token), grow/ (the scorer widens as E). Still to
-  do: `teacher=` distillation into a two-level student (the full two-level product, the dense head), the flat sample
-  + group-scorer distillation of "Training both ways", a 3^11 BPE (the tern BPE trainer and tokenizer write uint16:
+  the masked positions; the `diffusion=1` sampler draws group then token), grow/ (the scorer widens as E),
+  `teacher=` distillation into a two-level student (KL over every token through its two-level product, from a flat
+  or a two-level teacher; the dense head). Still to do: the flat sample + group-scorer distillation of "Training both
+  ways", a 3^11 BPE (the tern BPE trainer and tokenizer write uint16:
   65536 tokens at most), the per-step O(V D) work (the rule over all of E, its copies), and real groups
   (context-vector clusters).
 - **Nested vocabularies**: building the 3^11 BPE so that its first ~48k merges are a 48k BPE's makes the small

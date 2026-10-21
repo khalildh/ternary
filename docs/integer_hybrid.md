@@ -478,8 +478,16 @@ are the tied E's rows (the flat head's logits, int8 or trit E as before); the gr
 - **Block diffusion** (`mixed=`, docs/diffusion.md): a diffusion step's masked positions take the two-level loss
   (−log p(group) − log p(token | group)), both levels' dlogits weighted by the row's weight; the sampler
   (`diffusion=1`) draws the group, then the token in it (`sample_conf2`).
-- Not with `teacher=` (KL to a teacher's distribution over all tokens needs the student's full two-level product, the
-  dense head: to do). `grow/` widens the scorer as E (new columns 0) and copies the map (docs/grow.md).
+- **Distillation** (`teacher=STATE`; not `teacher_topk=` / `teacher_cache=`): KL(teacher || student) over every token
+  through the student's full two-level product, log q(v) = log q(g) + log q(v | g) (spec `intref_head2.kl2_loss`;
+  tensor code `HM.kl2`; kernels `kl2_row`, `kl2_grp` (one simdgroup per row and group), `kl2_fin`). The teacher is a
+  flat model of the student's shape (cfg NG 0: its softmax over V, e.g. the model the student was made from with
+  `from= head=two`) or a two-level one with the same map (p = rshr(pg pt, 24) group by group). With PT(g) the teacher's
+  mass of group g: dgl = q(g) − PT(g), dl_v = rshr(PT(g) q(v | g), 24) − p(v) (Q24), loss rshr(Σ_v rshr(p (log p − log
+  q), 16), 8) as the flat KL's. Every logit is read, so a distillation run uses the dense head (all V logits and their
+  backward; its diffusion steps' loss2 too) instead of the gathered one. `tests/test_head2.py` (against float64),
+  `tests/test_head2_train.py` `test_distill_*` (flat and two-level teachers, mixed=2; every path bit for bit the spec).
+- `grow/` widens the scorer as E (new columns 0) and copies the map (docs/grow.md).
 
 **At generation** (`hybrid_int_gen`; `hybrid_int_decode.tern` `sample2`, `greedy2`, `full_dist`, `logprob2`): the
 probabilities are Q30 at each level, `p = ((iexp(s − m) << 30) + S/2) // S`, multiplied in 64 bits, `p(v) = rshr(pg·pt,

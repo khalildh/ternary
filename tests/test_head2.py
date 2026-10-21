@@ -166,6 +166,50 @@ def test_loss_and_score_gradients():
             assert abs(H2.logprob(gl[n], lg[n], tgt[n], groups)[0] / 65536 - math.log(p[n, tgt[n]] / Q30)) < 1e-3
 
 
+def float_kl2(gl, lg, pT, groups):
+    """KL(pT || q) of the two-level q of one row (floats) and its gradients wrt the group scores and the logits."""
+    q = float_full(gl[None] * 65536, lg[None] * 65536, groups)[0]
+    kl = float(np.sum(np.where(pT > 0, pT * (np.log(np.maximum(pT, 1e-300)) - np.log(q)), 0)))
+    g = gl - gl.max()
+    qg = np.exp(g) / np.exp(g).sum()
+    PT = np.array([pT[groups == k].sum() for k in range(len(gl))])
+    dl = np.zeros(len(lg))
+    for k in range(len(gl)):
+        m = groups == k
+        e = np.exp(lg[m] - lg[m].max())
+        dl[m] = PT[k] * e / e.sum() - pT[m]
+    return kl, dl, qg - PT
+
+
+@pytest.mark.parametrize("teacher", ["flat", "two"])
+def test_kl2_loss(teacher):
+    """kl2_loss (teacher=, the two-level student): the loss and both levels' gradients against float64, for a flat
+    teacher (softmax over V) and a two-level one (the product); a teacher equal to the student gives ~0."""
+    V, NG, N = 120, 8, 6
+    rng = np.random.default_rng(11)
+    groups = H2.balanced_groups(V, NG, rng.permutation(V))
+    gl, lg = rnd_scores(rng, N, NG, 2.0), rnd_scores(rng, N, V, 2.0)
+    tl, tg = rnd_scores(rng, N, V, 2.0), (rnd_scores(rng, N, NG, 2.0) if teacher == "two" else None)
+    tgt = rng.integers(0, V, N)
+    tgt[2] = -1
+    lv, dl, dgl = H2.kl2_loss(lg, gl, tl, tg, tgt, groups)
+    assert lv[2] == 0 and not dl[2].any() and not dgl[2].any()
+    for n in range(N):
+        if tgt[n] < 0:
+            continue
+        if tg is None:
+            e = np.exp(tl[n] / 65536 - (tl[n] / 65536).max())
+            pT = e / e.sum()
+        else:
+            pT = float_full(tg[n:n + 1], tl[n:n + 1], groups)[0]
+        kl, fdl, fdgl = float_kl2(gl[n] / 65536, lg[n] / 65536, pT, groups)
+        assert abs(lv[n] / 65536 - kl) < 1e-3 * max(1, kl)
+        assert np.all(np.abs(dl[n] / 2.0**24 - fdl) <= 2e-4 * np.abs(fdl) + 2e-6)
+        assert np.all(np.abs(dgl[n] / 2.0**24 - fdgl) <= 2e-4 * np.abs(fdgl) + 3e-5)        # (iexp: ~1e-5)
+    same, dls, dgs = H2.kl2_loss(lg, gl, lg, gl, tgt, groups)
+    assert np.abs(same).max() <= 64 and np.abs(dls).max() <= 64 and np.abs(dgs).max() <= 64
+
+
 TINY = [64, 32, 1, 2, 6, 1, 2, 8]          # V D NL H F KVQ B T
 
 

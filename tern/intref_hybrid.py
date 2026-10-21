@@ -1031,7 +1031,7 @@ class Trainer:
     def __init__(self, cfg, par, seed=0, steps=1, warmup=1, lr=LR, clip=1, rule="srm", freeze=False, gain_wd=0,
                  attn="stored", attn_chunk=256, yarn=0, yarn_t0=0, etrit=0, eeta=ETRIT_ETA, egamma=ETRIT_GAMMA,
                  efrac=ETRIT_FRAC, escale=0, teacher=None, teacher_topk=0, mixed=0, mask_id=MASK_ID, dcap=DIFF_CAP,
-                 dmode="full", dblock=16, dlen=0, dbatch=0, qlevels=0, groups=None):
+                 dmode="full", dblock=16, dlen=0, dbatch=0, qlevels=0, groups=None, teacher_flat=False):
         """gain_wd=1: weight decay on the RMSNorm gains as on the matrices (the rule before the gains were exempted;
         the trainer's gain_wd=1). attn="recompute": the forward keeps each attention row's m and Ss instead of its
         probabilities and the backward recomputes them by chunks of attn_chunk query rows (attn_bwd_recompute; the
@@ -1056,8 +1056,12 @@ class Trainer:
         straight through (the trainer's qlevels=L; docs/integer_hybrid.md "Trit queries").
         groups: the token -> group map (V,) of a two-level head (cfg.NG > 0; tern/intref_head2.py): the loss is the
         two-level loss (loss2 on the target groups' logits: gathered_logits, loss2g), the group scorer "grp" trains as
-        a matrix; not with a teacher. A diffusion step (mixed) scores its masked positions the same way, -log p(group)
-        - log p(token | group), and weights both levels' dlogits by the row's weight."""
+        a matrix. A diffusion step (mixed) scores its masked positions the same way, -log p(group) - log p(token |
+        group), and weights both levels' dlogits by the row's weight. With a teacher (no teacher_topk) the AR steps' loss
+        is intref_head2.kl2_loss, KL to the teacher's distribution over all tokens through the student's full two-level
+        product: the dense head (every logit; the diffusion steps' loss2 too); teacher_flat: the teacher is the flat
+        model of the same shape (cfg NG 0; e.g. the model the two-level student was made from), else a two-level model
+        with the same map."""
         self.cfg, self.seed, self.steps, self.warmup, self.lr, self.clip = cfg, seed, steps, warmup, lr, clip
         self.rule, self.gain_wd = rule, gain_wd
         # freeze: the LM's parameters stay as they are (no gradients of its matrices, no update of any of its
@@ -1087,8 +1091,12 @@ class Trainer:
             self.tst = TU.TrainState(cfg.V, cfg.D, self.rseed("E"), frac=efrac)
         self.teacher = None
         if teacher is not None:
-            self.teacher = Trainer(cfg, teacher, seed, attn=attn, attn_chunk=attn_chunk, yarn=yarn, yarn_t0=yarn_t0,
-                                   qlevels=qlevels)        # (its forward as the student's: the trainer's)
+            tc, tg = cfg, groups
+            if teacher_flat:
+                assert getattr(cfg, "NG", 0), "teacher_flat: a two-level student"
+                tc, tg = Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, cfg.B, cfg.T, cfg.CQ, cfg.DI, cfg.D0), None
+            self.teacher = Trainer(tc, teacher, seed, attn=attn, attn_chunk=attn_chunk, yarn=yarn, yarn_t0=yarn_t0,
+                                   qlevels=qlevels, groups=tg)  # (its forward as the student's: the trainer's)
         assert 0 <= teacher_topk <= min(cfg.V, 256), "teacher_topk: K in 0..min(V, 256)"
         self.teacher_topk = teacher_topk
         assert mixed >= 0 and dmode in ("full", "bd3")
@@ -1103,8 +1111,9 @@ class Trainer:
             from . import intref_head2 as H2
             assert groups is not None, "a two-level head (cfg NG > 0) needs its groups"
             assert H2.check_groups(groups, cfg.V)[0] == cfg.NG, "groups: the map's group count is not cfg's NG"
-            assert teacher is None, "the two-level head: no distillation"
+            assert teacher is None or not teacher_topk, "the two-level head: distillation on the full distribution"
             self.groups = np.asarray(groups, I64)
+        self.dense_head = self.groups is not None and teacher is not None   # (KL over every token: all the logits)
         self.t = 0
         self.last = {}
         self.thr = None         # (NL, F^2) pair thresholds of the forward's cube (sparse_pairs; inference), or None
@@ -1182,6 +1191,13 @@ class Trainer:
             x = cube(xy, axy, self.W8(f"{l}.C"), self.e(f"{l}.C"), xm, cfg, None if self.thr is None else self.thr[l])
             tape.append(L)
         fq, fa, _ = RT.inorm(x, self.g("gf"), cfg.D0)
+        if getattr(self, "groups", None) is not None and getattr(self, "dense_head", False):
+            # the two-level head with every logit (distillation): loss2 on the full logits (the dense path)
+            from . import intref_head2 as H2
+            gl = H2.group_logits(fq, fa, self.W8("grp"), self.e("grp"))
+            logits = lin(fq, fa, self.W8("E"), self.e("E"), 16, I32MAX)
+            lv, dl, dgl = H2.loss2(logits, gl, tgt, self.groups)
+            return dict(layers=tape, x=x, fq=fq, fa=fa, logits=logits, gl=gl, loss=lv, dlogits=dl, dgl=dgl, img=img)
         if getattr(self, "groups", None) is not None:
             # the two-level head: group scores, the target groups' token scores only (intref_head2 gathered_logits),
             # then the loss (loss2g: loss2's integers)
@@ -1351,14 +1367,21 @@ class Trainer:
         if wq is not None:                            # a diffusion step: each window's dlogits times its weight
             w = np.asarray(wq, I64)[:, None]
             if "dlg" in f:                            # (the two-level head: both levels' dlogits)
-                f["dlg"], f["dgl"] = rshr(f["dlg"] * w, 16), rshr(f["dgl"] * w, 16)
+                f["dlg"] = rshr(f["dlg"] * w, 16)
             else:
                 f["dlogits"] = rshr(f["dlogits"] * w, 16)
+            if "dgl" in f:
+                f["dgl"] = rshr(f["dgl"] * w, 16)
         elif self.teacher is not None:                # (the teacher's clamps are not counted)
-            n0, s0 = B.SAT["n"], SAT["fwd"]
-            lt = self.teacher.forward(tok, tgt, img)["logits"]
-            B.SAT["n"], SAT["fwd"] = n0, s0
-            if self.teacher_topk:
+            n0, s0, g0 = B.SAT["n"], SAT["fwd"], SAT_G["n"]
+            ft = self.teacher.forward(tok, tgt, img)
+            lt = ft["logits"]
+            B.SAT["n"], SAT["fwd"], SAT_G["n"] = n0, s0, g0
+            if getattr(self, "groups", None) is not None:      # a two-level student: KL through its full product
+                from . import intref_head2 as H2
+                f["loss"], f["dlogits"], f["dgl"] = H2.kl2_loss(f["logits"], f["gl"], lt, ft.get("gl"), tgt,
+                                                                self.groups)
+            elif self.teacher_topk:
                 f["loss"], f["dlogits"] = kl_topk_loss(f["logits"], lt, tgt, self.teacher_topk)
             else:
                 f["loss"], f["dlogits"] = kl_loss(f["logits"], lt, tgt)
