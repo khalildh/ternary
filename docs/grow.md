@@ -258,7 +258,7 @@ update) and `save_trainer` writes them, as the trainer does.
 
 ### Hooks: input-side group rows
 
-Attention windows are handled (window.npy, remapped through the layer plan: see "Local / global attention" above).
+Attention windows are handled (window.npy, remapped through the layer plan: the local / global paragraph at the top).
 One model change in progress is not handled yet; where it goes:
 
 - **input-side group rows** (`gin=1`): a matrix read by token / group like E's rows and added to the residual grows as E
