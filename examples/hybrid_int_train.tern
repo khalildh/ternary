@@ -1550,7 +1550,8 @@ if mode == "train" { train(arg(1, "runs/hybrid-int")) }
 
 # ---------------------------------------------------------------- evaluation and merging of checkpoints
 
-# hybrid_int_train eval STATE data=DIR eval_tokens=N: the val loss (nats per token) of a state on DIR/valid.bin,
+# hybrid_int_train eval STATE data=DIR eval_tokens=N [valid=FILE,...]: the val loss (nats per token) of a state on
+# DIR/valid.bin (valid=: on each FILE, one line each),
 # as train's checkpoints measure it (the first eval_tokens as batches of B consecutive windows); with DIR/valid.img.bin
 # the image rows too (noimg=1, or a model without a projector: without them). seq= / batch= evaluate other windows
 # (e.g. a 1024-token model at 4096 with rope=yarn: YaRN over its window); a YaRN run's rope.npy gives its tables
@@ -1571,44 +1572,55 @@ if mode == "eval" {
     HM.set_qlevels(qlevels_of(run_file(dir, "qlevels.npy")))  # (a run with quantized queries: its qlevels.npy)
     mixed_rows(c)
     let X = HM.ctx(c, GPU)
-    let path = opt("data", "data") + "/valid.bin"
-    let mpath = mask_of(path)
-    let ipath = img_of(path)
-    if ipath != "" & (c.DI == 0 | opt("noimg", "0") == "1") {
-        # without the image rows (a model without a projector, or noimg=1): the placeholders' embeddings only, the
-        # loss of a blind model
-        print(format("eval: {} without its images", path))
-        ipath = ""
-    }
-    let N = c.B * c.T
-    let nb = max(1, fdiv(parse_int(opt("eval_tokens", "65536")), N))
-    let tot = 0
-    let cnt = 0
-    let tok = ints_zeros(N)
-    let tgt = ints_zeros(N)
-    for b in 0..nb {
-        let st = []
-        for r in 0..c.B { push(st, b * N + r * c.T) }
-        cnt = cnt + fill_window(path, mpath, st, c.B, c.T, tok, tgt)
-        if ipath != "" {
-            let (f8, fa) = fill_img(ipath, opt("data", "data"), st, c.B, c.T, c.DI)
-            HM.set_img(X, f8, fa)
-        }
-        gpu_batch_begin()
-        HM.forward(X, P, tensor_of(tok), tensor_of(tgt))
-        gpu_batch_end()
-        tot = tot + loss_sum(X)
-    }
-    if MIXED > 0 {          # mixed= dlen= dblock=: also the block-diffusion bound (seed= as the run's)
-        mixed_setup(X)
-        print(format("eval-diffusion {} {} {}", dir, opt("data", "data"),
-                     eval_diff(XDS[0], P, path, parse_int(opt("eval_tokens", "65536")), parse_int(opt("seed", "0")))))
-    }
-    if mpath != "" {        # the mean over the unmasked targets (valid.mask.bin)
-        print(format("eval {} {} {} masked {} of {}", dir, opt("data", "data"), float(tot) / 65536.0 / float(max(1, cnt)),
-                     cnt, nb * N))
+    # valid=FILE[,FILE...]: each file (token files, with their .mask.bin) evaluated in turn by the one loaded state, an
+    # eval line per file naming it (scripts/inspect_ckpt.py's per-source losses); without: DIR/valid.bin
+    let paths: list[str] = []
+    if opt("valid", "") != "" {
+        for f in split(opt("valid", ""), ",") { push(paths, f) }
     } else {
-        print(format("eval {} {} {}", dir, opt("data", "data"), float(tot) / 65536.0 / float(max(1, cnt))))
+        push(paths, opt("data", "data") + "/valid.bin")
+    }
+    for path in paths {
+        let shown = opt("data", "data")
+        if opt("valid", "") != "" { shown = path }
+        let mpath = mask_of(path)
+        let ipath = img_of(path)
+        if ipath != "" & (c.DI == 0 | opt("noimg", "0") == "1") {
+            # without the image rows (a model without a projector, or noimg=1): the placeholders' embeddings only, the
+            # loss of a blind model
+            print(format("eval: {} without its images", path))
+            ipath = ""
+        }
+        let N = c.B * c.T
+        let nb = max(1, fdiv(parse_int(opt("eval_tokens", "65536")), N))
+        let tot = 0
+        let cnt = 0
+        let tok = ints_zeros(N)
+        let tgt = ints_zeros(N)
+        for b in 0..nb {
+            let st = []
+            for r in 0..c.B { push(st, b * N + r * c.T) }
+            cnt = cnt + fill_window(path, mpath, st, c.B, c.T, tok, tgt)
+            if ipath != "" {
+                let (f8, fa) = fill_img(ipath, opt("data", "data"), st, c.B, c.T, c.DI)
+                HM.set_img(X, f8, fa)
+            }
+            gpu_batch_begin()
+            HM.forward(X, P, tensor_of(tok), tensor_of(tgt))
+            gpu_batch_end()
+            tot = tot + loss_sum(X)
+        }
+        if MIXED > 0 {          # mixed= dlen= dblock=: also the block-diffusion bound (seed= as the run's)
+            mixed_setup(X)
+            print(format("eval-diffusion {} {} {}", dir, opt("data", "data"),
+                         eval_diff(XDS[0], P, path, parse_int(opt("eval_tokens", "65536")), parse_int(opt("seed", "0")))))
+        }
+        if mpath != "" {        # the mean over the unmasked targets (valid.mask.bin)
+            print(format("eval {} {} {} masked {} of {}", dir, shown, float(tot) / 65536.0 / float(max(1, cnt)),
+                         cnt, nb * N))
+        } else {
+            print(format("eval {} {} {}", dir, shown, float(tot) / 65536.0 / float(max(1, cnt))))
+        }
     }
 }
 
