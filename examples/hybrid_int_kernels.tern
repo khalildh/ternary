@@ -4071,6 +4071,22 @@ gpu fn dot_row(QW: buf[int32], qo: uint64, W: buf[int32], wo: uint64, KW: uint32
     return simd_sum(int64(a))
 }
 
+# the token scores' dot product of dn_head2: E's int8 words (et 0: KW per row) or packed trits (et 1: KT = KW / 4 words
+# per row, dn_pack_t's codes; dn_lin_t's integers), row v
+gpu fn dot_e(QW: buf[int32], qo: uint64, PE: buf[int32], v: uint64, KW: uint32, et: uint32) -> int64 {
+    if et == 0 { return dot_row(QW, qo, PE, v * uint64(KW), KW) }
+    let KT = floordiv(KW, 4)
+    let wo = v * uint64(KT)
+    let a: int32 = 0
+    let w = lane_id()
+    while w < KT {
+        let q = qo + uint64(4 * w)
+        a = a + dott(PE[wo + uint64(w)], QW[q], QW[q + 1], QW[q + 2], QW[q + 3])
+        w = w + 32
+    }
+    return simd_sum(int64(a))
+}
+
 # One level of the sampler (examples/hybrid_int_decode.tern sample, temperature tq > 0) over the n scores XS (shared,
 # max mx): the top k by (score desc, index asc), weights w = rshr(iexp(floor(((s - mx) << 16) / tq)), 10) into WS (0
 # off the top k), u = ((lowbias32(el + key) >> 8) S) >> 24, the index whose prefix in that order holds u: into sel[0]
@@ -4111,10 +4127,11 @@ gpu fn pick(XS: shared[int64], WS: shared[int64], sel: shared[int64], red: share
 #            the best p found, each group's S token scores (lin of E's words PE at the members MEM[g S ..], scales eE),
 #            its Q30 softmax pt, p = rshr(pg pt, 30); the best (p desc, id asc): the argmax of the full distribution
 #   tq > 0:  the group drawn by the sampler's level (pick: top k, PRNG element r), then the token in it (element R + r)
-# The token into TOK[r] and OUT[slot R + r]; the scores' clamps counted in SAT[1]. NG, S <= 1024; ids < 2^18.
+# The token into TOK[r] and OUT[slot R + r]; the scores' clamps counted in SAT[1]. NG, S <= 1024; ids < 2^18. E's rows
+# PE: int8 words (et 0), or a trit E's packed 2-bit codes (et 1, dn_pack_t: D a multiple of 16; the same integers).
 gpu kernel dn_head2(QW: buf[int32], QA: buf[int64], PG: buf[int32], eG: buf[int64], PE: buf[int32], eE: buf[int64],
                     MEM: buf[int32], TOK: buf[int64], OUT: buf[int64], SAT: buf[atomic_uint32], KW: uint32, NG: uint32,
-                    S: uint32, tq: int64, k: uint32, key: uint32, R: uint32, slot: uint32) group 256 {
+                    S: uint32, tq: int64, k: uint32, key: uint32, R: uint32, slot: uint32, et: uint32) group 256 {
     let GS = shared("int64", 1024)
     let XS = shared("int64", 1024)
     let WS = shared("int64", 1024)
@@ -4162,7 +4179,7 @@ gpu kernel dn_head2(QW: buf[int32], QA: buf[int64], PG: buf[int32], eG: buf[int6
         let j = sg
         while j < S {
             let v = uint64(MEM[mb + uint64(j)])
-            let acc = dot_row(QW, qo, PE, v * uint64(KW), KW)
+            let acc = dot_e(QW, qo, PE, v, KW, et)
             if simd_is_first() {
                 let y = rshr(acc * rshr(a * eE[v], 24), 16)
                 ns = ns + clampn(y, 2147483647)
@@ -4222,7 +4239,7 @@ gpu kernel dn_head2(QW: buf[int32], QA: buf[int64], PG: buf[int32], eG: buf[int6
             let j = sg
             while j < S {
                 let v = uint64(MEM[mb + uint64(j)])
-                let acc = dot_row(QW, qo, PE, v * uint64(KW), KW)
+                let acc = dot_e(QW, qo, PE, v, KW, et)
                 if simd_is_first() {
                     let y = rshr(acc * rshr(a * eE[v], 24), 16)
                     ns = ns + clampn(y, 2147483647)

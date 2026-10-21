@@ -277,8 +277,7 @@ fn new_opts(c: HM.Cfg, P: HM.Params, R, Tmax, gpu: logic, o: list[int]) -> Dec {
     if len(o) > 4 { et = o[4] }
     if et < -1 | et > 1 { panic(format("hybrid_int_decode: etrit={}: -1 (auto), 0 or 1", et)) }
     let ET = []
-    if c.NG > 0 & et == 1 { panic("hybrid_int_decode: etrit=1 with a two-level head (its fused kernel reads E's int8 words)") }
-    if mv & et != 0 & c.D % 16 == 0 & c.NG == 0 {
+    if mv & et != 0 & c.D % 16 == 0 {
         if is_trit(P.mats[0].W) {
             push(ET, zeros("int32", [c.V, c.D / 16]))
         } else if et == 1 {
@@ -1092,9 +1091,11 @@ fn sample_launch(d: Dec, slot, temp, top_k, seed) {
     if d.h2 {
         let c = d.c
         let ng = HM.hi(c)
-        launch(K.dn_head2, d.R, d.QW, d.QA, d.PW[ng], d.P.mats[ng].e, d.PW[0], d.P.mats[0].e, HM.GMEM32[0], d.TOK, d.OUT,
+        let pe = d.PW[0]
+        if len(d.ET) > 0 { pe = d.ET[0] }                 # (a trit E: its packed codes)
+        launch(K.dn_head2, d.R, d.QW, d.QA, d.PW[ng], d.P.mats[ng].e, pe, d.P.mats[0].e, HM.GMEM32[0], d.TOK, d.OUT,
                d.X.G.SAT, HM.cdiv(c.D, 4), c.NG, HM.fdiv(c.V, c.NG), temp, eff_k(c.V, top_k), HM.prng_key(seed, d.pos[0]),
-               d.R, slot)
+               d.R, slot, etrit(d))
         return ()
     }
     launch(K.dn_sample, d.R, d.X.LOG, d.TOK, d.OUT, d.c.V, temp, eff_k(d.c.V, top_k),
