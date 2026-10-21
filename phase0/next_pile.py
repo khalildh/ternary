@@ -13,6 +13,7 @@ and the new synthetic sources (self-correcting arithmetic traces, backtracking s
     long_docs.npy                  int64 [start, length] of the train documents of >= 4096 tokens (a long-context
                                    phase draws its windows from them)
     meta.json, README.md           sources, shares, token counts, repeats, how it was built
+    READY                          the train token count, written last
 
 Backspace in text (SequenceMatch, Cundy & Ermon 2023): in a share (--inject, 6 %) of the documents of the text sources,
 1-3 tokens get a plausible wrong token inserted before them, followed by <|back|>: `prev WRONG <|back|> right`, the
@@ -296,6 +297,7 @@ def text(a):
 # ---------------------------------------------------------------- tokenize
 
 def tokenize(a):
+    M.PIECE_BYTES = a.piece_mb << 20          # tokenize.tern's peak memory grows with its piece (~2.5 GB at 256 MB)
     (OUT / "tok").mkdir(parents=True, exist_ok=True)
     (OUT / "tok" / "meta.json").write_text(json.dumps(dict(dtype="uint32")))     # (read_tokens: the width)
     for name in SOURCES:
@@ -326,6 +328,7 @@ def followers(a, per_source=3_000_000, top=8):
     out = OUT / "tok" / "followers.npz"
     if out.exists() and not a.force:
         return
+    wait_memory()
     t0 = time.time()
     keys = []
     V = 3 ** 11
@@ -474,6 +477,8 @@ def lengths(arr):
 
 
 def build(a):
+    (OUT / "READY").unlink(missing_ok=True)
+    wait_memory()
     names = list(SOURCES)
     tr = {n: load(n, "train") for n in names}
     va = {n: load(n, "valid") for n in names}
@@ -559,6 +564,7 @@ def build(a):
                  f"uv run python -m phase0.next_pile build --tokens {a.tokens} --seed {a.seed}"])
     (OUT / "meta.json").write_text(json.dumps(meta, indent=1) + "\n")
     (OUT / "README.md").write_text(readme(meta))
+    (OUT / "READY").write_text(f"{n_train}\n")
     print(json.dumps(dict(train=n_train, valid=n_valid, groups=groups), indent=1))
 
 
@@ -601,7 +607,8 @@ def main(argv=None):
     p.add_argument("--valid-tokens", default="2M")
     p.add_argument("--max-repeat", type=float, default=2.0, help="build: at most this many passes over a source")
     p.add_argument("--inject", type=float, default=0.06, help="build: share of text documents with <|back|> errors")
-    p.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 8) // 2))
+    p.add_argument("--piece-mb", type=int, default=192, help="tokenize: text handed to tokenize.tern at a time")
+    p.add_argument("--workers", type=int, default=4)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--force", action="store_true")
     a = p.parse_args(argv)
