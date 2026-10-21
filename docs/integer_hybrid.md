@@ -738,7 +738,10 @@ gradient and copies drop 6-8x, the rule (now rule16m for d768's rows) ~1.3x, the
 bit) quantizes the codes to −45..45 instead of −127..127. The pair code x8·y8 then fits half precision exactly
 (\|·\| ≤ 2025 ≤ 2048), so the GPU reads it as one half per pair (`pair1`) instead of two int8 limbs: the cube's forward
 is one GEMM with the forward epilogue (residual included) instead of a 2-way K split plus `cube_epi`, and the dC GEMM
-reads K = F² columns instead of 2·F². The float accumulators are flushed every 64 terms instead of 1024 (`immh`'s `fl`).
+reads K = F² columns instead of 2·F². The float accumulators are flushed every 64 terms instead of 1024 (`immh`'s `fl`:
+64 · 2025 · 127 < 2^24, while 72 terms could exceed it; the flushes cost the cube's GEMMs 2-4%, docs/gpu_training.md
+"The GEMMs at the next pretraining's shapes", which also times every GEMM of a d768 layer against the matrix units'
+ceiling: `examples/hybrid_int_gemm_bench.tern`).
 The decoder reads CQ from the run's cfg.npy (the codes kernel takes it; `cube_dec` is exact for any CQ).
 `tests/test_hybrid_codeq.py`: reference == interpreter (tensor code, the kernels' simulation) == compiled CPU == GPU
 (small shapes, one d192 step), the GEMM at its bound, the decoder (1 and 17 rows).

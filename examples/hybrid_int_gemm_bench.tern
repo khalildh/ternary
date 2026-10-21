@@ -1,0 +1,147 @@
+# The integer hybrid trainer's GEMMs (examples/hybrid_int_kernels.tern immh) on one layer's shapes of a config, timed
+# alone: blocks of k launches (one GPU batch per block), the minimum and median µs per launch over the blocks and the
+# rate in G multiply-adds/s at the minimum; next to each, the matrix units' ceiling on the same grid (mma_ceiling: immh's
+# loop with the operand loads hoisted out, the same products without the memory traffic; its sums are not the GEMM's).
+# The shapes run interleaved, so that a concurrent GPU job slows them alike (docs/gpu_training.md "Profiling the hybrid
+# trainer": the GEMMs at the next pretraining's shapes).
+#   hybrid_int_gemm_bench [dim=768] [ffn_dk=80] [tokens=4096] [blocks=10] [k=6] [shapes=0,1,...]
+import hybrid_int_kernels as K
+
+extern {
+    fn setenv(name: str, value: str, overwrite: int32) -> int32
+}
+if -has_env("TERN_DEVICE") { setenv("TERN_DEVICE", "gpu", 0) }
+
+let argv = args()
+fn opt(key, d) {
+    for a in argv {
+        if starts_with(a, key + "=") { return substr(a, len(key) + 1, len(a)) }
+    }
+    return d
+}
+fn cdiv(a, b) {
+    let q = (a + b - 1) / b
+    if q * b > a + b - 1 { q = q - 1 }
+    return q
+}
+fn p64(x) { return cdiv(x, 64) * 64 }
+fn tmod(x: tensor[int64, 1], m) -> tensor[int64, 1] { return x - floordiv(x, m) * m }
+fn i8(n, seed) -> tensor[int8, 1] { return cast(tmod(rand32([n], seed, 1), 255) - 127, "int8") }
+
+# the matrix units' ceiling: immh's tiles, splits and products, the loads once before the loop
+gpu kernel mma_ceiling(A: buf[float16], B: buf[float16], C: buf[int32], M: uint32, N: uint32, K: uint32, kc: uint32,
+                       lda: uint32, ldb: uint32) group 128 {
+    let cs = mats("float32", 16)
+    let am = mats("float16", 4)
+    let bm = mats("float16", 4)
+    let sg = simd_id()
+    let sm = group_id(1) * 64 + floordiv(sg, 2) * 32
+    let sn = group_id(0) * 64 + floormod(sg, 2) * 32
+    for i in uint32(0)..4 { am[i] = mat_load(A, (sm + 8 * i) * lda, lda) }
+    for j in uint32(0)..4 { bm[j] = mat_load(B, sn + 8 * j, ldb) }
+    let k = group_id(2) * kc * 8
+    let k1 = min(floordiv(K + 7, 8) * 8, k + kc * 8)
+    while k < k1 {
+        for i in uint32(0)..4 {
+            for j in uint32(0)..4 { cs[4 * i + j] = mat_mma(am[i], bm[j], cs[4 * i + j]) }
+        }
+        k = k + 8
+    }
+    for i in uint32(0)..4 {
+        let m = sm + 8 * i + mat_row()
+        for j in uint32(0)..4 {
+            let n = sn + 8 * j + mat_col()
+            if m < M & n < N { C[(group_id(2) * M + m) * N + n] = int32(mat_elem(cs[4 * i + j], 0)) }
+        }
+    }
+}
+
+let D = parse_int(opt("dim", "768"))
+let F = parse_int(opt("ffn_dk", "80"))
+let NT = parse_int(opt("tokens", "4096"))
+let NB = parse_int(opt("blocks", "10"))
+let NK = parse_int(opt("k", "6"))
+# (name, M, N, K, fl): the forward (A = the norm / attention / pair-code halves, B = W^T), dX (A = qrow's errors, B =
+# W), dW (A = uquant's errors transposed, B = the layer input's halves); fl 8 for the one-pass pair code
+let names = ["qkv fwd", "o fwd", "xy fwd", "cube fwd", "qkv dX", "o dX", "xy dX", "cube dX", "qkv dW", "o dW", "xy dW",
+             "cube dW"]
+let SH = [[NT, 3 * D, D, 128], [NT, D, D, 128], [NT, 2 * F, D, 128], [NT, D, F * F, 8],
+          [NT, D, 3 * D, 128], [NT, D, D, 128], [NT, D, 2 * F, 128], [NT, F * F, D, 128],
+          [3 * D, D, NT, 128], [D, D, NT, 128], [2 * F, D, NT, 128], [D, F * F, NT, 8]]
+let sel = split(opt("shapes", "0,1,2,3,4,5,6,7,8,9,10,11"), ",")
+let SAT = zeros("int32", [3])
+let z32 = zeros("int32", [1])
+let z64 = zeros("int64", [1])
+
+# examples/hybrid_int_model.tern split_of (+ gdw's cap for the pair code)
+fn split_of(M, N, Kk, fl) -> list[int] {
+    let tiles = cdiv(M, 64) * cdiv(N, 64)
+    let steps = cdiv(Kk, 8)
+    let sp = 1
+    if tiles < 80 { sp = max(1, min(cdiv(160, tiles), steps)) }
+    let kc = cdiv(steps, sp)
+    if fl == 8 & kc > 1024 { return [cdiv(steps, 1024), 1024] }
+    return [cdiv(steps, kc), kc]
+}
+
+type G = { A: tensor[int16, 1], B: tensor[int16, 1], C: tensor[int32, 1], M: int, N: int, Kk: int, fl: int, sp: int,
+           kc: int }
+fn run1(g: G, v) {
+    if v == 0 {
+        launch(K.immh, [cdiv(g.N, 64), cdiv(g.M, 64), g.sp], g.A, g.B, g.C, z32, z64, z64, z64, SAT, g.M, g.N, g.Kk, 0,
+               0, 0, g.kc, 0, 0, 0, p64(g.Kk), p64(g.N), 0, g.N, 1, g.M * g.N, g.fl)
+    } else {
+        launch(mma_ceiling, [cdiv(g.N, 64), cdiv(g.M, 64), g.sp], g.A, g.B, g.C, g.M, g.N, g.Kk, g.kc, p64(g.Kk),
+               p64(g.N))
+    }
+}
+
+fn if_s(n) {
+    if n == 1 { return "" }
+    return "s"
+}
+
+let gs: list[G] = []
+for ss in sel {
+    let s = parse_int(ss)
+    let M = SH[s][0]
+    let N = SH[s][1]
+    let Kk = SH[s][2]
+    let fl = SH[s][3]
+    # the halves as the trainer lays them out: A (p64(M) x p64(K)), B (p64(K) x p64(N)), zero-padded (w2h)
+    let A = zeros("int16", [p64(M) * p64(Kk)])
+    let B = zeros("int16", [p64(Kk) * p64(N)])
+    let BH = zeros("int16", [p64(N) * p64(Kk)])
+    let AT = zeros("int16", [p64(Kk) * p64(M)])
+    launch(K.w2h, [cdiv(Kk, 256), M], i8(M * Kk, 2 * s + 1), A, AT, M, Kk, p64(Kk), p64(M))
+    launch(K.w2h, [cdiv(Kk, 256), N], i8(N * Kk, 2 * s + 2), BH, B, N, Kk, p64(Kk), p64(N))
+    let sp = split_of(M, N, Kk, fl)
+    push(gs, G { A: A, B: B, C: zeros("int32", [sp[0] * M * N]), M: M, N: N, Kk: Kk, fl: fl, sp: sp[0], kc: sp[1] })
+}
+let T: list[list[int]] = []
+for i in 0..2 * len(gs) { push(T, []) }
+for b in 0..NB {
+    for gi in 0..len(gs) {
+        for v in 0..2 {
+            let t0 = clock_ns()
+            gpu_batch_begin()
+            for i in 0..NK { run1(gs[gi], v) }
+            gpu_batch_end()
+            push(T[2 * gi + v], (clock_ns() - t0) / NK)
+        }
+    }
+}
+let tot = [0, 0]
+for gi in 0..len(gs) {
+    let g = gs[gi]
+    let line = format("{} (M {} N {} K {}, {} split{}):", names[parse_int(sel[gi])], g.M, g.N, g.Kk, g.sp,
+                      if_s(g.sp))
+    for v in 0..2 {
+        let st = sorted(T[2 * gi + v])
+        tot[v] = tot[v] + st[0]
+        line = line + format("  {} {} us (med {}, {} G/s)", ["immh", "ceiling"][v], st[0] / 1000,
+                             st[len(st) / 2] / 1000, g.M * g.N * g.Kk / st[0])
+    }
+    print(line)
+}
+print(format("sum of the minima: immh {} us, ceiling {} us", tot[0] / 1000, tot[1] / 1000))
