@@ -14,7 +14,7 @@ docs/integer_hybrid.md "Two-level head": a .npy of V ints, each token's group, e
            n / rare) with the direction predicted from the mean of the old model's E rows of the token's old-tokenizer
            pieces (a ridge map from piece means to context means, fitted on the frequent tokens); then balanced
            spherical k-means into exactly 243 x 729, the 17 special tokens fixed in group 0 -> data/next/groups.npy,
-           data/next/groups/report.json
+           data/next/groups.json (which map this is: positions used, rounds, date), data/next/groups/report.json
 
     uv run python -m phase0.next_groups text
     uv run python -m phase0.next_groups acts
@@ -304,6 +304,13 @@ def cluster(a):
                                      median=float(np.median(freq_share))),
                examples=look)
     (G / "report.json").write_text(json.dumps(rep, indent=1, ensure_ascii=False))
+    # which groups.npy this is
+    info = dict(file="data/next/groups.npy", status=a.status, date=time.strftime("%Y-%m-%d %H:%M"),
+                model=rep["model"], old_positions_used=int(z["done"]), context_rows=int(cnt.sum()),
+                tokens_seen=int(seen.sum()), tokens_below_rare=rep["tokens_below_rare"], rare_threshold=a.rare,
+                kmeans_rounds=len(hist), kmeans_mean_cosine=round(hist[-1], 4), groups=NG, size=S,
+                note="refresh with more positions: phase0/next_groups.py acts --rows N (resumes ctx.npz), then cluster")
+    (NEXT / "groups.json").write_text(json.dumps(info, indent=1))
     print(json.dumps({k: v for k, v in rep.items() if k != "examples"}, indent=1))
     for k, v in look.items():
         print(k, v)
@@ -325,6 +332,7 @@ def main(argv=None):
     p.add_argument("--iters", type=int, default=25)
     p.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 8) // 2))
     p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--status", default="final", help="cluster: recorded in data/next/groups.json (final / provisional)")
     p.add_argument("--force", action="store_true")
     a = p.parse_args(argv)
     from pathlib import Path
