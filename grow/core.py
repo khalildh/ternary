@@ -35,6 +35,12 @@ a source layer keeps its heads' windows; a new layer takes its source layer's (i
 new_window=W instead: every head of every new layer W, 0 global); a widened layer's new heads take the layer's largest
 window (local if any of its heads is; their output is 0, so any window is exact). The sinks S are kept. The grown
 layout goes to NEWRUN/window.npy (the trainer, eval and the decoders read it there); every logit is the source's.
+
+The training features the trainer keeps in files next to the parameters (docs/grow.md "Training features"): a trit E's
+update state (etrit=1: E.tacc / E.tst / E.tr2hi / E.tr2lo, the accumulators widened with zero columns as E), the run
+files of quantized queries (qlevels.npy) and YaRN (rope.npy) with the tokenizer and the schedule, and a resume dir's
+block-diffusion loss sums (recent_d / recent_dn). cfg.npy entries past the ones this module knows are carried as they
+are (grown_cfg_vec).
 """
 
 import os
@@ -47,8 +53,19 @@ from tern import intref_hybrid as H
 I64 = np.int64
 KINDS = ("ga", "qkv", "o", "gm", "xy", "C")
 GAINS = ("ga", "gm")
-CARRY = ("state.npy", "recent.npy", "recent_n.npy")     # a resume_NNNNN dir's driver state (the data PRNG, step)
-RUN_FILES = ("tokenizer.json", "sched.npy")             # the run dir's, copied for the chat / branch=
+# a resume_NNNNN dir's driver state (the data PRNG, step; mixed=: the diffusion steps' loss sums)
+CARRY = ("state.npy", "recent.npy", "recent_n.npy", "recent_d.npy", "recent_dn.npy")
+# the run's files (the checkpoint dir's first, as the trainer's run_file reads them), copied into the new run dir: the
+# chat's tokenizer, branch='s schedule, quantized queries (qlevels=: [L]) and YaRN's RoPE (rope.npy: [T0, L]); each
+# is read on a resume / branch= / from= / eval and by the decoders, so the grown run computes what the source did
+RUN_FILES = ("tokenizer.json", "sched.npy", "qlevels.npy", "rope.npy")
+# a trit E's update state (etrit=1; examples/hybrid_int_train.tern save_etrit): the accumulators (V, D) int8, the
+# scalars [t flips rms K S c frac] and the running mean square r2 split at 2^62
+ETRIT = ("E.tacc", "E.tst", "E.tr2hi", "E.tr2lo")
+# cfg.npy's entries this module grows (V D NL H F KVQ B T CQ DI D0 NG); the ones after them (a later model change,
+# e.g. a future model option) are carried unchanged by grown_cfg_vec. A per-layer entry would have to be remapped
+# through the layer plan (layer_sources) instead, as the attention windows (window.npy, not cfg.npy) are: grown_window.
+KNOWN_CFG = 12
 
 
 # ------------------------------------------------------------------ checkpoint files
@@ -104,8 +121,59 @@ def load_groups(step):
     return np.load(p)
 
 
+def run_file(step, name):
+    """The trainer's run_file: STEP/name, else RUN/name (None without either)."""
+    for p in (os.path.join(step, name), os.path.join(os.path.dirname(os.path.abspath(step)), name)):
+        if os.path.exists(p):
+            return p
+    return None
+
+
 def has_opt(step):
     return os.path.exists(os.path.join(step, "E.m.npy"))
+
+
+def has_etrit(step):
+    return all(os.path.exists(os.path.join(step, n + ".npy")) for n in ETRIT)
+
+
+def read_etrit(step):
+    """A trit E's update state: (acc (V, D) int8, tst [t flips rms K S c frac], r2 (a Python int))."""
+    ld = lambda n: np.load(os.path.join(step, n + ".npy"))  # noqa: E731
+    acc, tst = ld("E.tacc"), [int(x) for x in ld("E.tst")]
+    r2 = (int(ld("E.tr2hi").reshape(-1)[0]) << 62) + int(ld("E.tr2lo").reshape(-1)[0])
+    return acc, tst, r2
+
+
+def write_etrit(step, acc, tst, r2):
+    """In save_etrit's layout and dtypes."""
+    assert acc.dtype == np.int8 and acc.ndim == 2 and len(tst) == 7
+    np.save(os.path.join(step, "E.tacc.npy"), acc)
+    np.save(os.path.join(step, "E.tst.npy"), np.array(tst, I64))
+    np.save(os.path.join(step, "E.tr2hi.npy"), np.array([r2 >> 62], I64))
+    np.save(os.path.join(step, "E.tr2lo.npy"), np.array([r2 - ((r2 >> 62) << 62)], I64))
+
+
+def widen_etrit(acc, D2):
+    """The accumulators of a trit E widened to D2 columns as E is (zero: a new column's trits are 0 and start with an
+    empty accumulator). The scalars and r2 stay: r2 is the running mean square of E's gradient over its entries (an
+    EMA of sum G^2 / (V D)), which the new columns join from the next step; the update's PRNG indexes the entries by
+    row * cols + col, so the draws differ from the source's as a moved layer's do (the function is unaffected)."""
+    V, D = acc.shape
+    if D2 == D:
+        return acc
+    return np.concatenate([acc, np.zeros((V, D2 - D), np.int8)], axis=1)
+
+
+def grown_cfg_vec(src, cfg2):
+    """cfg.npy of the grown model: cfg2.vec(), and the source's entries past the known ones (KNOWN_CFG) after it as
+    they are (with the 12 known ones written out)."""
+    raw = [int(x) for x in np.load(cfg_path(src))]
+    v = cfg2.vec()
+    if len(raw) <= KNOWN_CFG:
+        return v
+    return np.array([cfg2.V, cfg2.D, cfg2.NL, cfg2.H, cfg2.F, cfg2.KVQ, cfg2.B, cfg2.T, cfg2.CQ, cfg2.DI, cfg2.D0,
+                     cfg2.NG] + raw[KNOWN_CFG:], I64)
 
 
 def read(step, name, gain, opt=True):
@@ -181,6 +249,13 @@ def layer_plan(NL, NL2, where="interleave", plan=None):
         out.append((i, False))
         out += [(i, True)] * ((i + 1) * k // NL - i * k // NL)
     return out
+
+
+def layer_sources(pl):
+    """The source layer of each grown layer (a kept layer's own index, a new layer's copied one): the map a per-layer
+    setting goes through (the attention windows: grown_window, which maps window.npy's layers the same way: a kept
+    layer keeps its window, a new layer takes its source layer's)."""
+    return [src for src, _ in pl]
 
 
 def _cube_cols(F, F2):
@@ -375,10 +450,15 @@ def grow(src, out, layers=None, where="interleave", plan=None, init="copy", ffn=
     if os.path.abspath(src) == os.path.abspath(out):
         raise ValueError("OUT is SRC")
     rc = os.path.join(run, "cfg.npy")
-    if os.path.exists(rc) and not np.array_equal(np.load(rc), cfg2.vec()) and not force:
+    v2 = grown_cfg_vec(src, cfg2)
+    if os.path.exists(rc) and not np.array_equal(np.load(rc), v2) and not force:
         raise FileExistsError(f"{rc} holds another shape {np.load(rc).tolist()} (a new run dir, or --force)")
     os.makedirs(out, exist_ok=True)
-    np.save(rc, cfg2.vec())
+    np.save(rc, v2)
+    for f in RUN_FILES:             # (the step dir's own first, as run_file: e.g. scripts/trit_e_ckpt.py's links)
+        p = run_file(src, f)
+        if p is not None and (force or not os.path.exists(os.path.join(run, f))):
+            shutil.copyfile(p, os.path.join(run, f))
     from tern import intref_hybrid_decode as HD
     wv = grown_window(HD.window_of(src), cfg.NL, cfg.H, pl, H2, new_window)
     rw = os.path.join(run, "window.npy")
@@ -386,10 +466,6 @@ def grow(src, out, layers=None, where="interleave", plan=None, init="copy", ffn=
         np.save(rw, wv)
     elif os.path.exists(rw):
         os.remove(rw)
-    srun = os.path.dirname(os.path.abspath(src))
-    for f in RUN_FILES:
-        if os.path.exists(os.path.join(srun, f)) and not os.path.exists(os.path.join(run, f)):
-            shutil.copyfile(os.path.join(srun, f), os.path.join(run, f))
     for f in CARRY:
         if os.path.exists(os.path.join(src, f)):
             shutil.copyfile(os.path.join(src, f), os.path.join(out, f))
@@ -397,7 +473,13 @@ def grow(src, out, layers=None, where="interleave", plan=None, init="copy", ffn=
     put = (lambda n, x: write(out, n, x.fresh())) if (o and opt == "reset") else (lambda n, x: write(out, n, x))
     rng = np.random.default_rng(seed)
     E = read(src, "E", False, o)
-    put("E", regrid(E, np.arange(cfg.V), cfg.V, D2, "zero", [], rng))        # new dims of x0: 0
+    put("E", regrid(E, np.arange(cfg.V), cfg.V, D2, "zero", [], rng))        # new dims of x0: 0 (a trit E stays one)
+    et = o and opt == "keep" and has_etrit(src)
+    if et:                          # a trit E's update state, widened as E (opt reset / none: the trainer's fresh one)
+        acc, tst, r2 = read_etrit(src)
+        write_etrit(out, widen_etrit(acc, D2), tst, r2)
+    # (hook: input-side group rows (gin=1, not in the model yet) are read by token like E's rows and write the
+    # residual: they grow as E and grp do, new columns zero; docs/grow.md "Hooks")
     put("gf", widen_gain(read(src, "gf", True, o), D2))
     if cfg.NG:                      # the two-level head: the group scorer as E (new columns 0), the map copied
         put("grp", regrid(read(src, "grp", False, o), np.arange(cfg.NG), cfg.NG, D2, "zero", [], rng))
@@ -417,10 +499,13 @@ def grow(src, out, layers=None, where="interleave", plan=None, init="copy", ffn=
             if not o:
                 x = Ten(x.P, x.e)
             put(f"{l2}.{k}", x)
+    feats = [f for f, on in (("trit E state", et), ("qlevels", run_file(src, "qlevels.npy")),
+                             ("YaRN", run_file(src, "rope.npy")), ("two-level head", cfg.NG)) if on]
     log(f"grew {src} (d{D} H{cfg.H} L{cfg.NL} F{F}) -> {out} (d{D2} H{H2} L{cfg2.NL} F{F2}, base width {cfg2.D0}): "
         + "layers "
         + " ".join(f"{l}+" if nw else str(l) for l, nw in pl)
         + f"; optimizer state: {'none in the source' if not o else opt}"
+        + (f"; carried: {', '.join(feats)}" if feats else "")
         + ("" if wv is None else f"; local heads {int((wv[1:] > 0).sum())} of {len(wv) - 1} (window.npy)"))
     return cfg2
 
@@ -438,6 +523,7 @@ class StepModel(H.Trainer):
         self.cfg.yarn = HD.rope_of(step)                    # a YaRN fine-tune's tables (rope.npy)
         self.win = H.window_split(HD.window_of(step), self.cfg.NL, self.cfg.H)   # local / global attention
         self.table, self.tableq = H.ckpt_tables(self.cfg, T)
+        self.qlevels = HD.qlevels_of(step)                  # quantized queries (qlevels.npy)
         self.freeze = False
         self.thr = None             # dense cube (Trainer.forward reads the sparse pairs' thresholds)
         self.groups = load_groups(step) if self.cfg.NG else None
@@ -482,11 +568,22 @@ def save_trainer(tr, step):
                            st.norm.c, st.t))
     if getattr(tr, "groups", None) is not None:      # (a two-level head's map, as the trainer's checkpoints)
         np.save(os.path.join(step, "groups.npy"), np.asarray(tr.groups, I64))
+    if tr.tst is not None:                           # a trit E's update state (save_etrit)
+        ts = tr.tst
+        write_etrit(step, ts.acc.astype(np.int8), [ts.t, ts.flips, ts.rms_q, ts.K, ts.S, ts.c, ts.frac], ts.r2)
+    run = os.path.dirname(os.path.abspath(step))     # the run files (the trainer writes them in RUN)
+    if getattr(tr, "qlevels", 0):
+        np.save(os.path.join(run, "qlevels.npy"), np.array([tr.qlevels], I64))
+    if tr.yarn > 0:
+        np.save(os.path.join(run, "rope.npy"), np.array([tr.yarn_t0, tr.yarn], I64))
 
 
 def load_trainer(step, B=None, T=None, opt=True, **kw):
     """A Trainer on a checkpoint dir (kw: Trainer's seed, steps, warmup, lr, ...), with its rule states (opt and the
-    files present: momentum, r2, c, t) or a fresh optimizer, as the trainer's from=STEP from_opt=1 / from=STEP."""
+    files present: momentum, r2, c, t) or a fresh optimizer, as the trainer's from=STEP from_opt=1 / from=STEP. The
+    run's features come from its files unless kw gives them: qlevels (qlevels.npy), YaRN (rope.npy) and a trit E (E's
+    update state E.tacc ...: etrit=1, its frac; with opt the state itself, else a fresh update)."""
+    from tern import intref_hybrid_decode as HD
     cfg = load_cfg(step, B, T)
     par = {}
     for n, _, _ in H.mat_names(cfg):
@@ -496,10 +593,22 @@ def load_trainer(step, B=None, T=None, opt=True, **kw):
         par[n] = np.load(os.path.join(step, n + ".npy")).astype(I64)
     if cfg.NG and "groups" not in kw:
         kw = dict(kw, groups=load_groups(step))
+    L, t0 = HD.rope_of(step)
+    kw = {"qlevels": HD.qlevels_of(step), "yarn": L, "yarn_t0": t0, "window": HD.window_of(step), **kw}
+    et = read_etrit(step) if has_etrit(step) else None
+    if et is not None:
+        kw = {"etrit": 1, "efrac": et[1][6], **kw}
     tr = H.Trainer(cfg, par, **kw)
     if opt and has_opt(step):
         for n, st in tr.st.items():
             x = read(step, n, st.kind != "embed")
             st.m = np.asarray(x.m, np.int16).reshape(st.P.shape)
             st.norm.r2, st.norm.c, st.t = list(x.r2), x.c, x.t
+    if opt and et is not None and tr.tst is not None:
+        acc, v, r2 = et
+        ts = tr.tst
+        assert acc.shape == ts.acc.shape and v[6] == ts.frac, "etrit: the update state's shape / frac"
+        ts.acc[:] = acc
+        ts.t, ts.flips, ts.rms_q, ts.K, ts.S, ts.c = v[:6]
+        ts.r2 = r2
     return tr

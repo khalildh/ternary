@@ -252,6 +252,25 @@ def test_trit_e_tool(tmp_path):
     E, ee = np.load(out2 / "E.npy"), np.load(out2 / "E.e.npy")
     assert np.array_equal(E >> 8, t) and np.array_equal(ee, np.round(s[:, 0].astype(np.float64) * 2**32).astype(np.int64))
     assert np.allclose(IH.real_mat({"E": E, "E.e": ee}, "E"), t * s, rtol=1e-6)
+    # row scales past the model's bound (E_MAX: 0.125 per trit) are clamped to it and reported, not an assertion
+    s[:3] = 0.5
+    s[3] = 0.0
+    np.save(tmp_path / "s.npy", s)
+    out3 = tmp_path / "clamp"
+    r = subprocess.run([sys.executable, str(ROOT / "scripts" / "trit_e_ckpt.py"), str(ck), str(out3), "--trits",
+                        str(tmp_path / "t.npy"), "--scales", str(tmp_path / "s.npy")], check=True, cwd=ROOT,
+                       capture_output=True, text=True)
+    assert "3 rows above" in r.stdout and "1 rows <= 0" in r.stdout
+    ee = np.load(out3 / "E.e.npy")
+    assert (ee[:3] == IH.E_MAX - 1).all() and ee[3] == 1 and np.array_equal(ee[4:], np.load(out2 / "E.e.npy")[4:])
+    P = par["E"].copy()
+    P[0] = 0
+    P[0, 0] = 127 << 8                               # one large weight: its least-squares scale e 127 > E_MAX
+    e0 = par["E.e"].copy()
+    e0[0] = IH.E_MAX // 8
+    with pytest.raises(AssertionError):
+        IH.ternarize_rows(P, e0)
+    assert IH.ternarize_rows_unchecked(P, e0)[1][0] > IH.E_MAX
 
 
 # ---------------------------------------------------------------- the top-k teacher (teacher_topk=K)

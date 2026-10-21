@@ -146,6 +146,19 @@ def test_assembly(src, exe, tmp_path):
     assert (code, out) == pycompiler("s.tern", "-S", cwd=tmp_path)[:2]
 
 
+def test_trainer_assembly(exe):
+    """The integer hybrid trainer (examples/hybrid_int_train.tern with int_params.tern, int_tensor.tern, ...) builds
+    with ternc to compiler.py's assembly: its build once failed in ternc's checker (`examples/int_params.tern:34:27:
+    reshape() needs a tensor, got TVar`, a polymorphic helper; tests/tc_corpus/tensor_poly_reshape.tern), and runs
+    used TERN_COMPILER=python."""
+    src = Path("examples") / "hybrid_int_train.tern"
+    code, out, err = ternc(exe, src, "-S", cwd=ROOT)
+    assert code == 0, err[-3000:]
+    want = pycompiler(src, "-S", cwd=ROOT)
+    assert want[0] == 0, want[2][-3000:]
+    assert out == want[1]
+
+
 @pytest.mark.parametrize("files, args", [
     ({"e.tern": "let x = 1\nprint(x + \"a\")\n"}, []),                                 # a type error
     ({"e.tern": "import helper\nprint(helper.f(1))\n",                                # in an imported module

@@ -99,16 +99,41 @@ fn pow2(k) {
     return r
 }
 
-fn fits(v, t) {
+fn rpow2(k) {
+    let r = rational(1)
+    for _ in 0..k { r = r * rational(2) }
+    return r
+}
+
+# does the exact value r (a rational, from exact()) fit the integer type t
+fn fits(r, t) {
     let i = index_of(INTS, t)
     if i < 0 { return true }
     let w = INT_W[i]
-    if w == 64 {  # (every int fits int64; uint64 takes the non-negative ones)
-        if t == "uint64" { return v >= 0 }
-        return true
+    if t[0] == 117 { return rational(0) <= r & r < rpow2(w) }  # "u..."
+    return -rpow2(w - 1) <= r & r < rpow2(w - 1)
+}
+
+# the exact value of an int literal expression (literalish, no floats) as a rational: Python folds it
+# exactly, and a fold in tern's 40-trit ints wraps where int64 / uint64 (wider) don't
+# (`3074457345618258602 * 2 + 1` is 6148914691236517205, past INT_MAX)
+fn exact(e) {
+    let k = nk[e]
+    if k == K_UNARY { return rational(0) - exact(kids[e][0]) }
+    if k == K_BINARY {
+        let a = exact(kids[e][0])
+        let b = exact(kids[e][1])
+        if sv[e] == "+" { return a + b }
+        if sv[e] == "-" { return a - b }
+        return a * b
     }
-    if t[0] == 117 { return 0 <= v & v < pow2(w) }  # "u..."
-    return -pow2(w - 1) <= v & v < pow2(w - 1)
+    return rational(iv[e])
+}
+
+# an exact integer's decimal digits (str of a rational n/1 is "n/1")
+fn exact_str(r) {
+    let s = str(r)
+    return s[0..len(s) - 2]
 }
 
 # -- literal expressions: the value (exact; kind 0 none, 1 int, 2 float)
@@ -551,7 +576,8 @@ fn lit(e, want) {
     } else {
         kfail("an int literal where " + show(want) + " is expected", e)
     }
-    if -fits(v.i, t) { kfail(format("the literal {} does not fit {}", v.i, t), e) }
+    let x = exact(e)
+    if -fits(x, t) { kfail(format("the literal {} does not fit {}", exact_str(x), t), e) }
     return t
 }
 
@@ -772,7 +798,7 @@ fn call(e, name, args, want) {
             let v = const_value(args[0])
             let isf = has(FLOATS, name)
             let same_ = isf == (v.kind == 2)
-            if same_ & -isf { same_ = fits(v.i, name) }
+            if same_ & -isf { same_ = fits(exact(args[0]), name) }
             let w = ""
             if same_ & has(ARITH, name) { w = name }
             t = expr(args[0], w)
@@ -1377,7 +1403,17 @@ fn tmp(t, code) {
 
 fn mexpr(e) {
     let t = ty_of(e)
-    if literalish(e) { return literal(const_value(e), t) }
+    if literalish(e) {
+        let c = const_value(e)
+        if c.kind == 1 & is_int(t) {  # (exactly, past tern's ints: int64 / uint64 literals)
+            if INT_W[index_of(INTS, t)] == 64 {
+                let x = exact_str(exact(e))
+                if t[0] != 117 { return format("{}({}L)", msl_t(t), x) }
+                return x + "UL"
+            }
+        }
+        return literal(c, t)
+    }
     let k = nk[e]
     let ks = kids[e]
     if k == K_LOGIC {
