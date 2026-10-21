@@ -94,9 +94,23 @@ Most heads look at the last few dozen tokens, so full attention in every layer i
   | **all but 4, 9, 10, 11 (8 local + 4 global)** | **+0.0023** | +0.0033 |
   | per head: 60 of 96 heads local (the 36 with > 10 % beyond 1024, and layer 0, global) | +0.0013 | +0.0042 |
 
-  Every layout costs < 0.006 nats untrained, so local / global goes into the next model; the choice: layers 4, 9, 10,
-  11 global (layer 0 can be local). The cost grows toward the end of the window (largest in the last 1k positions),
-  so measure at 8k before long-context phases; training with the windows should absorb much of it.
+  Every layout costs < 0.006 nats untrained at 4k, so local / global goes into the next model (layer 0 can be local).
+- At 8k (`localglobal.py CKPT 8192 6 1024 CONFIGS yarn=8192`: YaRN tables for 8192 positions, as the long-context
+  benchmark; full attention 3.7987):
+
+  | local (window 1024) | loss diff | 6144-8192 |
+  |---|---:|---:|
+  | all but 4, 9, 10, 11 (8 local + 4 global) | +0.0085 | +0.0191 |
+  | all but 9, 10, 11 | +0.0088 | +0.0125 |
+  | **per head (60 of 96 local)** | **+0.0038** | +0.0060 |
+
+  The layer layouts' cost roughly quadruples from 4k to 8k (+0.0023 -> +0.0085); the per-head layout stays small, so
+  for long-context phases prefer per-head windows (the 36 far-reaching heads global). Untrained: training with the
+  windows should shrink these. With the checkpoint's own tables (YaRN to 4096) at 8k, full attention breaks past 4096
+  (4.62 overall) while windowed layers do not (-1.46 / -1.56 nats in the last 2k positions for the layer / per-head
+  layouts): local layers never see a distance over the window, so they do not need extrapolation.
+- Sinks: a plain window drops position 0 (the attention sink) past the window; keep the first token(s) in every local
+  window (StreamingLLM) when it is implemented in the trainer and decoder.
 
 ## A trit vocabulary table (embedding / tied head)
 
@@ -367,6 +381,61 @@ next-token mode is not measured (no next-token-only control).
   logic grids, mazes; Stream of Search, 2024), and public sets with real mistakes (PRM800K, Math-Shepherd; grammar
   correction: JFLEG, W&I+LOCNESS, C4_200M; bug-fix commits); ~3-5 % of the pile.
 - Later: RL on final-answer correctness (the planned GRPO port) rewards checks that actually catch errors.
+
+## Mixture of experts, as a later growth step (not in the next model's first run)
+
+Each layer's FFN becomes E experts (triadic FFN cubes) and a router (a small int8 matrix) sends each token to the top
+k (1 or 2) by integer scores (deterministic; ties by a fixed rule), outputs combined by the router's weights; a
+balancing term (auxiliary loss, or DeepSeek's per-expert bias) keeps the experts used evenly. More parameters at the
+same compute per token: knowledge capacity, where the small model is weakest (capitals 83 -> 40 over post-training).
+At d768: a cube is ~4.9M parameters (59M over 12 layers); 8 experts ~470M FFN parameters (~0.5 GB int8), the same
+work per token; decoding reads only the chosen experts.
+
+- Upcycling fits exact growth: start every expert as an exact copy of the trained FFN, so the output does not depend
+  on the routing and the model computes the same function (as grow/); training then specializes them (sparse
+  upcycling, Komatsuzaki et al. 2022). So: train dense, grow width / depth, then upcycle to experts and continue.
+- Fact editing (docs/fact_editing.md) writes facts into FFN cubes; experts give separate places for them.
+- Costs: training scatters a batch's tokens across experts (smaller matmuls, gather / scatter kernels: ~512 tokens
+  per expert at 4096 x 1 with 8 experts), router balancing and stability to tune, 8x the FFN weights and optimizer
+  state in training. A large variable, hence after the next model works, not in its first run.
+- Hierarchical experts (a router picks a group, a second router an expert in it: Shazeer et al. 2017; at the extreme,
+  PEER's million tiny experts by product keys, 2024; DeepSeekMoE's many small experts plus a shared one): split each
+  expert into 3 identical copies behind a 3-way router and the function is unchanged, so experts can grow exactly
+  one ternary level at a time (3, 9, 27, ...), routing by n small 3-way decisions as the two-level head chooses
+  tokens. At this scale the limit is tokens per expert (4096 tokens over 9 experts ~450 each, over 81 ~50: little
+  gradient per expert, many tiny matmuls on a dispatch-bound GPU) and balancing at every level; useful range here
+  ~8-27 experts (one or two levels): upcycle to 3 or 9 after the dense model has grown, split further only when the
+  experts saturate and tokens per expert stay reasonable.
+- Conversions between dense and experts, and which are exact:
+
+  | move | exact? |
+  |---|---|
+  | dense -> copies as experts (upcycling) | yes |
+  | dense -> partitioned experts, all run | yes (the FFN is a sum over its pairs / units) |
+  | partitioned, skipping experts whose contribution is exactly 0 | yes, and faster when the codes are sparse |
+  | partitioned, skipping small experts | approximate (MoEfication, Zhang et al. 2022; the decoder's `--sparse` per pair) |
+  | MoE -> an equal-or-larger dense network | yes: the router compiled into gate layers |
+  | MoE -> a smaller dense model | no: distillation (Switch Transformer kept ~30 % of the MoE's gain), or expert merging (mergelab/) |
+
+  MoE -> dense, exactly: the MoE output is sum_e g_e FFN_e(h) with g_e the 0/1 top-1 gate. With integer scores the gate
+  is linear layers plus saturating clamps (max(a, b) = b + relu(a - b); a clamped step of an integer difference is an
+  exact 0/1), and gating bounded activations is too (g y = relu(y + B(g - 1)) - relu(-y + B(g - 1)) for |y| <= B).
+  Put every expert's code projections side by side, gate each expert's y codes, and give the cube a block-diagonal
+  structure (each expert's pairs read only its own weights): zeroing one factor removes that expert's whole
+  contribution. The result equals the MoE bit for bit (examples/wire/ compiles programs into exact ternary-weight nets
+  the same way); it computes every expert (E x the FFN work), so it is a form for the dense tools (grow, fact
+  editing, bilinear/, the inspector) and for dense training, not a faster model. A router weight (p x output rather
+  than 0/1) is a product of two learned quantities; the cube's pair product could carry it, not worked out.
+
+  Dense -> experts by partition: the triadic FFN's output sum_ij C[:, ij] x_i y_j splits exactly into groups of codes;
+  a group with all-zero codes for a token contributes exactly 0, and "which groups have a nonzero code" is itself an
+  exact integer router, so skipping those is exact conditional computation. What it buys depends on how many codes
+  are exactly 0 per token and how well the nonzero ones cluster. Test (queued, no training): on pile5, per layer the
+  share of x / y codes exactly 0 per token, and how co-activation clusters into groups (the fraction of groups
+  untouched per token for 4 / 8 / 16 / 32 balanced groups from clustering the codes' co-activation).
+- Test when it comes up: upcycle a trained checkpoint (pile5 or the next model) to 4 / 8 experts, top-1, check the
+  upcycled forward equals the dense one bit for bit, then continue training against the dense model on the same
+  tokens: loss, facts / capitals, step time.
 
 ## Looped layers (InfiLoop): not pursued
 

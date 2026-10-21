@@ -24,7 +24,7 @@
 #                             PREFIX.npy (float64, L - 1) and its integers [l_y, max l] into PREFIX_int.npy (int64,
 #                             (L - 1, 2)); prints the sum and the mean NLL; no sampling (L - 1 positions fed: L may
 #                             be tmax + 1; docs/integer_hybrid.md "Scoring")
-#   split=N                   (tests) the GPU decoder's attention split into chunks from N positions (default 1024)
+#   split=N                   (tests) the GPU decoder's attention split into chunks from N positions (default 512)
 #   qlevels=L                 quantized queries: q after RoPE quantized per head vector as K is with KVQ = L (4: two
 #                             trits, -4..4; 1: ternary), every score s_q s_k (n_q . n_k) (docs/integer_hybrid.md
 #                             "Trit queries"); qtrit=1: qlevels=4. Default: the checkpoint's qlevels.npy (a model
@@ -36,6 +36,11 @@
 #                             (the default); attn=stored stores them; rcw=N (tests) its elements per threadgroup
 #   dump=PREFIX               (tests) feed the prompt (as the prompt of a generation), save the last position's logits
 #                             (PREFIX_last.npy) and the cache (PREFIX_{k,v}{c,w,s}L.npy per layer L), no sampling
+#   kvpack=1                  (tests) the GPU cache of words with 4-bit levels (8 per int32 word: KVQ <= 7, DH a multiple
+#                             of 8; the default, the same integers); kvpack=0 words of 4 int8 levels
+#   fuse=0                    (tests, timing) the GPU's matrix-vector step with norms / quantizations fused into the
+#                             layers' products (bits: 1 qkv, 2 o, 4 xy; the same integers, fewer dispatches, slower on
+#                             d768); default 0: none
 #   etrit=auto                the tied embedding / head E as packed trits (2 bits each) in the GPU's matrix-vector step
 #                             when all of E's values are trits (a trit-E model; the same integers); etrit=0 the int8
 #                             values, etrit=1 an error unless E is all trits
@@ -170,6 +175,8 @@ if DIFF { DB = DBLOCK }
 let D = Dec.new_opts(CY, P, R, TMAX, GPU, [YARN, QL, parse_int(opt("prefill", str(Dec.PREFILL))), RC, ET, DB])
 if opt("rcw", "") != "" { Dec.set_rcw(D, parse_int(opt("rcw", ""))) }
 if opt("split", "") != "" { Dec.set_split(D, parse_int(opt("split", ""))) }
+if opt("kvpack", "") != "" { Dec.set_kvpack(D, parse_int(opt("kvpack", ""))) }
+if opt("fuse", "") != "" { Dec.set_fuse(D, parse_int(opt("fuse", ""))) }
 if opt("qk", "") != "" {
     let ks = ["alu", "packed", "mma"]
     let k = -1
@@ -374,6 +381,6 @@ if ids_out {
 }
 let steps = max(made - 1, 1)                       # forward steps after the prefill
 let tps = R * steps * 1000000000 / max(gen_ns, 1)
-print(format("d{} L{} H{} F{} KVQ {}, {}: prompt {} tokens ({} ms), {} rows x {} new tokens, {} ms: {} tokens/s; E {}; KV cache {} bytes/token ({} packed; float16 K/V {}, float32 {})",
-             c.D, c.NL, c.H, c.F, c.KVQ, env("TERN_DEVICE"), L, prefill_ms, R, made, gen_ns / 1000000, tps, ["int8", "packed trits"][Dec.etrit(D)], Dec.kv_bytes(c),
-             Dec.kv_bytes_packed(c), 4 * c.NL * c.D, 8 * c.NL * c.D))
+print(format("d{} L{} H{} F{} KVQ {}, {}: prompt {} tokens ({} ms), {} rows x {} new tokens, {} ms: {} tokens/s; E {}; KV cache {} bytes/token as stored, {} MB at tmax (int8 levels {}; float16 K/V {}, float32 {})",
+             c.D, c.NL, c.H, c.F, c.KVQ, env("TERN_DEVICE"), L, prefill_ms, R, made, gen_ns / 1000000, tps, ["int8", "packed trits"][Dec.etrit(D)], Dec.cache_bytes(D),
+             Dec.cache_bytes(D) * R * TMAX / 1000000, Dec.kv_bytes(c), 4 * c.NL * c.D, 8 * c.NL * c.D))
