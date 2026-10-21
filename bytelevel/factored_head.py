@@ -930,6 +930,10 @@ KEEP = ("val_bpb", "bpb_top10", "bpb_mid40", "bpb_bot50", "bits_per_tok_top10", 
         "sample_tv_floor", "train_sec", "group_kl_bits", "group_offset_sd")
 
 
+def is_seed(k):
+    return k[0] == "s" and k[1:].isdigit()
+
+
 def summarize(root, out, bench_json=None, baseline="tied"):
     """Collect <root>/v<V>/<run>_s<seed>/result.json (or <root>/v<V>/<run>_s<seed>.json, the collected copies under
     bytelevel/results/factored) into one small JSON: per V and run the final metrics per seed,
@@ -952,12 +956,12 @@ def summarize(root, out, bench_json=None, baseline="tied"):
                 d["slice_curve"] = [(e["step"], e["slice_bpb"]) for e in r["log"] if "slice_bpb" in e]
             runs.setdefault(name, {})[f"s{seed}"] = d
         for name, by in runs.items():
-            v = [by[s]["val_bpb"] for s in by if s.startswith("s")]
+            v = [by[s]["val_bpb"] for s in by if is_seed(s)]
             by["mean_val_bpb"] = float(np.mean(v))
             if len(v) > 1:
                 by["seed_spread"] = float(max(v) - min(v))
             if baseline in runs and name != baseline:
-                seeds = [s for s in by if s.startswith("s") and s in runs[baseline]]
+                seeds = [s for s in by if is_seed(s) and s in runs[baseline]]
                 if seeds:
                     by["gap"] = float(np.mean([by[s]["val_bpb"] - runs[baseline][s]["val_bpb"] for s in seeds]))
                     ex = [by[s]["exact"]["val_bpb"] - runs[baseline][s]["val_bpb"] for s in seeds if "exact" in by[s]]

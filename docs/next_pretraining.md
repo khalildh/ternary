@@ -332,12 +332,26 @@ trits name a path; p(token) = the product of the choices on it), per token at d7
   and real groups (context-vector clusters).
 - **Nested vocabularies**: building the 3^11 BPE so that its first ~48k merges are a 48k BPE's makes the small
   vocabulary a prefix of the large one (shared ids), which eases moving between the two.
-- **Evidence so far**: bytes (256 outputs), trees cost ~0.1 bits / byte vs flat whatever the grouping
-  (docs/trit_tree.md); tokens (V = 4096), learned trit codes cost 0.03-0.08 (docs/byte_level.md). Not tested on
-  tokens with a tree or a two-level head, nor the growth of the cost with depth. Test (a cloud CPU job on the
-  bytelevel/ token proxy): flat vs tree vs two-level at V = 3^6, 3^8, 3^9 on FineWeb-Edu, bits per byte, the trend
-  with depth extrapolated to 3^11, groupings (id order, frequency-balanced, Brown clusters, context-vector clusters), with and without G, a flat model with a group scorer trained on top, and mixed training (flat on 1/4, 1/16, 1/64 of positions), greedy-vs-argmax agreement
-  and beams, rare-token buckets.
+- **Evidence so far** (docs/byte_level.md, "Factored output heads at large vocabularies": the bytelevel/ token
+  proxy, D = 128, 20 M bytes per run, V = 3^6, 3^8, 3^9, a Gutenberg book corpus since FineWeb was not reachable
+  from the cloud job, 2 seeds for the main runs, seed spread <= 0.006): the two-level head with context-vector
+  groups is +0.01 / -0.03 / -0.035 bits per byte against the tied flat softmax, and with an untied G -0.012 /
+  -0.043 / -0.058 (level with a flat head that has its own output table, for 20k parameters instead of 2.5M).
+  **The cost shrinks with depth** (every factored head gains 0.01-0.03 per trit level), so at 3^11 the two-level
+  head should sit at or below flat, inside the <= 0.03 bar: no need for the 48k fallback, at this scale.
+  Groupings: context vectors best at every V (0.02-0.05 ahead of id order); Brown and frequency-balanced
+  groups land on either side of id order depending on V; a
+  mid-training regroup as tried (balanced k-means on the token rows) moved 54-80% of the tokens and ended
+  0.04-0.06 worse; G tied to the group scorer's rows hurts (+0.02-0.03), untied helps (~-0.02). **"Both at once"
+  does not hold up**: mixed training keeps the fast (two-level) mode as good as two-level training but the exact
+  (flat) mode drifts, +0.04-0.14 (flat on 1/4 of positions) to +0.29-0.69 (1/64), worse at larger V; a scorer trained on a
+  flat model loses 0.02-0.09 in fast mode. So train two-level only and use the two-level product, an exact
+  distribution over all tokens, wherever a full distribution is needed. Decoding: sampling is exact level by
+  level; the certified two-level argmax needs 2.0-2.6 groups on average (exact top-10: 7-13). Trees with
+  context-vector groups are better still (-0.11 at 3^9) but carry ~1.5 V x D node rows (~200M parameters at 3^11
+  x d768); a tree with leaf rows tied to E is the untested variant worth a look. The streaming flat loss (one-pass
+  and the integer trainer's three exact passes) is implemented and checked: 12 MB instead of 1.45 GB per 1024
+  positions at 177k. Caveat: small models and short training; the 3^10 vs 3^11 run below is the real test.
 
 - Test first: small models with 3^10 vs 3^11 on the same compute (nats per byte, speed) before a large run.
 - A trit-alphabet BPE (bytes as 6 trits, merges over 3 symbols) was considered and set aside: it rebuilds bytes in
