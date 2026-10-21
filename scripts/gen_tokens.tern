@@ -1,0 +1,45 @@
+# Random token files for benchmarking the integer trainer: DIR/train.bin and DIR/valid.bin, little-endian
+# uint16, the layout tern/std/tokfile.tern reads and examples/hybrid_int_train.tern's data= expects
+# (tokfile reads; nothing in tern wrote one before this). Random tokens have nothing to learn -- the loss
+# sits at log(vocab) -- so these are for timing, and for the bit-exactness checks between TERN_DEVICE=gpu
+# and =cpu, not for training a model.
+#
+#   gen_tokens DIR [vocab train_tokens valid_tokens seed]
+#
+# valid.bin has to cover the evaluator's batch of B consecutive windows and it reads whole batches, so the
+# default is generous; too small a one fails inside tokfile.load, not here.
+
+import tokfile
+
+let argv = args()
+fn arg(i, d) {
+    if i < len(argv) { return argv[i] }
+    return d
+}
+
+let dir = arg(0, "")
+if dir == "" { panic("gen_tokens DIR [vocab train_tokens valid_tokens seed]") }
+let vocab = parse_int(arg(1, "8192"))
+let ntrain = parse_int(arg(2, "2000000"))
+let nvalid = parse_int(arg(3, "400000"))
+let seed = parse_int(arg(4, "1"))
+
+if vocab < 2 | vocab > 65536 { panic(format("vocab {}: a uint16 token file holds 2..65536", vocab)) }
+
+# tern's own xoshiro256** (LANGUAGE.md "Random"), seeded, so a seed gives the same file on every platform.
+# write_bytes takes an `ints` of 0..255, so the ids go out two bytes at a time, low byte first.
+fn write_tokens(path, n, v, s) {
+    rand_seed(s)
+    let b = ints_zeros(2 * n)
+    for i in 0..n {
+        let t = rand_int(0, v - 1)
+        b[2 * i] = bit_and(t, 255)
+        b[2 * i + 1] = bit_shr(t, 8)
+    }
+    write_bytes(path, b)
+}
+
+write_tokens(dir + "/train.bin", ntrain, vocab, seed)
+write_tokens(dir + "/valid.bin", nvalid, vocab, seed + 7919)
+print(format("{}: train.bin {} tokens, valid.bin {} tokens, vocab {}", dir, tokfile.count(dir + "/train.bin"),
+             tokfile.count(dir + "/valid.bin"), vocab))
