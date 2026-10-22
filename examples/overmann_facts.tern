@@ -214,7 +214,7 @@ fn token_codes(V) -> tensor[int64, 2] {
 
 fn fit_states(m: OM.Model, layer) -> tensor[int64, 2] {
     rand_seed(11)
-    let T = m.C.T
+    let T = min(m.C.T, 256)                          # 24 windows of 256 book tokens (at most the model's window)
     let k = 24
     let H = zeros("int64", [k * T, m.C.D])
     for i in 0..k {
@@ -290,13 +290,13 @@ type Edit = { model: OM.Model, side: list[Side] }      # side: [] or one tam
 
 # log-probs of rows of a sequence under an edit, and how many rows the tam answered
 fn rows_lp(e: Edit, seq: list[int], rows: list[int]) -> (tensor[float64, 2], int) {
-    OM.run_window(e.model, seq)
+    let X = OM.run_window(e.model, seq)
     let lp = zeros("float64", [len(rows), e.model.C.V])
-    for i in 0..len(rows) { assign(lp[i], OM.window_lp(e.model, rows[i], rows[i] + 1)[0]) }
+    for i in 0..len(rows) { assign(lp[i], OM.ctx_lp(X, rows[i], rows[i] + 1)[0]) }
     let hits = 0
     if len(e.side) > 0 {
         let sd = e.side[0]
-        let H = cast(e.model.X.MQ[sd.layer][0..len(seq)], "int64")
+        let H = cast(X.MQ[sd.layer][0..len(seq)], "int64")
         let K = tam.hash_rows(sd.fh, H)
         for i in 0..len(rows) {
             let a = answer(sd, key_at(sd, K, seq, rows[i]))

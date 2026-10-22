@@ -9,7 +9,10 @@ import hybrid_int_decode as Dec
 import int_params as IP
 from hybrid_int_model import Mat
 
-type Model = { C: HM.Cfg, P: HM.Params, X: HM.Ctx }
+# X: the context of the full window T; the forward of a shorter sequence runs in a context of the next power of two
+# (at least 32: causal attention, so padding after a sequence leaves its rows as they are, as
+# examples/edit_eval_hybrid.tern's length buckets); xs / ts: those contexts, made on first use
+type Model = { C: HM.Cfg, P: HM.Params, X: HM.Ctx, xs: list[HM.Ctx], ts: list[int] }
 
 fn parent(path: str) -> str {
     let p = path
@@ -42,23 +45,40 @@ fn load(ck) -> Model {
     let P = load_infer(C, ck)
     let X = HM.ctx(Dec.with_bt(C, 1, C.T), false)
     HM.inference_only(X)
-    return Model { C: C, P: P, X: X }
+    return Model { C: C, P: P, X: X, xs: [X], ts: [C.T] }
 }
 
 fn with_params(m: Model, P: HM.Params) -> Model { return Model { P: P, ..m } }
 
-# the logits of tokens (at most T, zero-padded) into m.X.LOG and the tape
-fn run_window(m: Model, toks) {
-    let T = m.C.T
-    let tok = zeros("int64", [T])
-    let n = len(toks)
-    assign(tok[0..n], tensor(toks, "int64"))
-    HM.logits(m.X, m.P, tok)
+# the context for n tokens: the smallest power of two >= n (>= 32, <= T)
+fn ctx_for(m: Model, n) -> HM.Ctx {
+    let T = 32
+    while T < n { T = T * 2 }
+    T = min(T, m.C.T)
+    for i in 0..len(m.ts) {
+        if m.ts[i] == T { return m.xs[i] }
+    }
+    let X = HM.ctx(Dec.with_bt(m.C, 1, T), false)
+    HM.inference_only(X)
+    push(m.xs, X)
+    push(m.ts, T)
+    return X
 }
 
-# rows lo..hi of the window's next-token log-probabilities (float64, natural log)
-fn window_lp(m: Model, lo, hi) -> tensor[float64, 2] {
-    let z = cast(m.X.LOG[lo..hi], "float64") / 65536.0
+# the logits of tokens (at most T, zero-padded to their context's length) into the context's LOG and tape; returns
+# that context
+fn run_window(m: Model, toks) -> HM.Ctx {
+    let n = len(toks)
+    let X = ctx_for(m, n)
+    let tok = zeros("int64", [X.cfg.T])
+    assign(tok[0..n], tensor(toks, "int64"))
+    HM.logits(X, m.P, tok)
+    return X
+}
+
+# rows lo..hi of a context's next-token log-probabilities (float64, natural log)
+fn ctx_lp(X: HM.Ctx, lo, hi) -> tensor[float64, 2] {
+    let z = cast(X.LOG[lo..hi], "float64") / 65536.0
     let mx = reshape(tmax(z), [hi - lo, 1])
     let s = reshape(tlog(tsum(texp(z - mx))), [hi - lo, 1])
     return z - mx - s
@@ -77,8 +97,8 @@ fn logprobs(m: Model, ids, stride) -> tensor[float64, 2] {
         let b = min(n, a + T)
         let w = []
         for i in a..b { push(w, ids[i]) }
-        run_window(m, w)
-        assign(out[s..b], window_lp(m, s - a, b - a))
+        let X = run_window(m, w)
+        assign(out[s..b], ctx_lp(X, s - a, b - a))
         s = b
     }
     return out
@@ -86,6 +106,6 @@ fn logprobs(m: Model, ids, stride) -> tensor[float64, 2] {
 
 # the FFN input (mlp_norm output, int8 as int64) at layer l of the positions of a window's tokens (at most T)
 fn ffn_in(m: Model, toks, l) -> tensor[int64, 2] {
-    run_window(m, toks)
-    return cast(m.X.MQ[l][0..len(toks)], "int64")
+    let X = run_window(m, toks)
+    return cast(X.MQ[l][0..len(toks)], "int64")
 }
