@@ -238,3 +238,54 @@ for i in 0..128 { hf[i] = float(i % 7) }
 launch(to_half, 2, hf, hm, 128)
 launch(more_k, 1, am, om, fl, hm)
 print("more", om[0..64], om[64..97], om[97..129], fl)
+
+# 64-bit integer <-> float32 conversions (tern/gpuk_msl.py's prelude does them in 32-bit operations): every bit
+# position with the rounding cases (exact, ties to even both ways, just above / below a tie) and random values, signed
+# and unsigned, both signs; then floats back to integers (fractions, both signs, up to 2^62)
+gpu fn conv_val(i: uint32, r: int64) -> int64 {
+    let p = int64(floormod(i, 64))
+    let kind = floormod(floordiv(i, 64), 16)
+    let one = int64(1)
+    let b = bit_shl(one, p)
+    let h = bit_shl(one, max(p - 24, 0))              # half an ulp of float32 at 2^p (p >= 24)
+    let k = floormod(kind, 8)
+    let v = b
+    if k == 1 { v = b - 1 }
+    if k == 2 { v = b + 1 }
+    if k == 3 { v = b + h }                           # a tie: to even (down)
+    if k == 4 { v = b + h + 1 }
+    if k == 5 { v = b + 3 * h }                       # a tie: to even (up)
+    if k == 6 { v = b + 3 * h - 1 }
+    if k == 7 { v = bit_shr(r, 63 - p) }               # p + 1 random bits
+    if kind >= 8 { v = 0 - v }
+    return v
+}
+gpu kernel conv64(R: buf[int64], F: buf[float32], G: buf[float32], I: buf[int64], n: uint32) group 64 {
+    let i = global_id()
+    if i >= n { return }
+    let v = conv_val(i, R[floormod(i, 61)])
+    F[i] = float32(v)
+    G[i] = float32(uint64(v))
+    let f = float32(v) * float32(0.4990234375)       # (|f| < 2^63)
+    let g = abs(f)
+    let a = int64(f)
+    let u = uint64(g * float32(1.5))
+    let q = int64(float32(int32(bit_and(v, 1048575)) - 524288) / float32(7.0))
+    I[6 * i] = bit_shr(a, 32)
+    I[6 * i + 1] = bit_and(a, 4294967295)
+    I[6 * i + 2] = int64(bit_shr(u, 32))
+    I[6 * i + 3] = int64(bit_and(u, 4294967295))
+    I[6 * i + 4] = q
+    I[6 * i + 5] = int64(float32(float16(bit_shr(v, 50)))) + int64(float16(int64(bit_shr(v, 52))))
+}
+let CN = 64 * 16
+let CR = zeros("int64", [61])
+for i in 0..61 { CR[i] = (i * 2654435761 + 12345) * 1000003 }
+let CF = zeros("float32", [CN])
+let CG = zeros("float32", [CN])
+let CI = zeros("int64", [6 * CN])
+launch(conv64, CN / 64, CR, CF, CG, CI, CN)
+for i in 0..CN / 64 {
+    print("conv", i, CF[i * 64..i * 64 + 64], CG[i * 64..i * 64 + 64])
+    for c in 0..6 { print("convi", i, c, CI[i * 384 + c * 64..i * 384 + c * 64 + 64]) }
+}
