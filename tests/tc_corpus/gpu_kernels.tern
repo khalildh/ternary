@@ -28,8 +28,9 @@ gpu kernel scale(x: buf[int64], y: buf[int64], n: uint32, k: int64, h: float32) 
     barrier()
     let f = float32(x[0]) * h + 0.5
     let m = max(int64(f), -7)
+    let u = uint64(f + 3.0) + uint64(float32(uint64(x[1])) + float32(float16(x[0])))
     if local_id() == uint32(0) {
-        y[group_id()] = total(tmp, uint32(64)) + m + int64(loc[0])
+        y[group_id()] = total(tmp, uint32(64)) + m + int64(loc[0]) + int64(u)
     }
 }
 gpu kernel count(c: buf[atomic_uint32], v: buf[int32]) group [32, 2] {

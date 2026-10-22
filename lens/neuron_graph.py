@@ -391,7 +391,7 @@ def ablate_hybrid(cfg, par, ids, zero):
         q = IH.q_quant(IH.rope(qkv[:, :D], c, tr.tableq), c, tr.qlevels)
         k = IH.kv_quant(IH.rope(qkv[:, D:2 * D], c, tr.table), c)
         v = IH.kv_quant(qkv[:, 2 * D:], c)
-        o8, ao = IH.quant(IH.attend(q, k, v, c))
+        o8, ao = IH.quant(IH.attend(q, k, v, tr.lcfg(l)))
         xm = IH.lin(o8, ao, tr.W8(f"{l}.o"), tr.e(f"{l}.o"), 16, IH.I32MAX, res=x)
         mq, ma, _ = RT.inorm(xm, tr.g(f"{l}.gm"), c.D0)
         p = IH.lin(mq, ma, tr.W8(f"{l}.xy"), tr.e(f"{l}.xy"), 16, IH.P_MAX)

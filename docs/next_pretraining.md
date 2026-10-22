@@ -9,7 +9,8 @@ run. Each entry: the idea, the evidence, the cost, and how to test it. Add to it
 The next pretraining keeps the exact integer softmax attention. The base-2 exponent, softmax-free attention and
 linear / delta-rule hybrids below are deferred: they change what attention computes (not drop-in like the other
 changes here), so testing them together with the tokenizer, head and growth changes would leave too many variables.
-Local / global attention keeps the softmax (a mask on the keys) and stays a candidate, to be measured on pile5 first.
+Local / global attention keeps the softmax (a mask on the keys). It was measured on pile5, and it is now implemented in the trainer and the
+decoders (`window=`, below).
 
 ## Base-2 integer softmax exponent (exact single-pass attention): deferred
 
@@ -62,6 +63,10 @@ remove the short-range cost. Both prerequisites are done: the trainer takes wind
 column sums run exactly in blocks of 1024) with recomputed attention (`attn=recompute`, no stored T² probabilities)
 and YaRN tables (`rope=yarn`); docs/integer_hybrid.md, docs/long_context.md.
 
+The plan for runs/next6's long-context phase is in [long_context_phase.md](long_context_phase.md). It covers the
+data at 2k / 4k / 8k, a 4k then 8k stage in the last 7.5 % of the decay, memory, wall time, the go / no-go criteria
+and the commands.
+
 ## Local / global attention
 
 Most layers attend only to the last W tokens (sliding window, e.g. W = 1024), every 3rd or 4th layer attends to the
@@ -109,8 +114,29 @@ Most heads look at the last few dozen tokens, so full attention in every layer i
   windows should shrink these. With the checkpoint's own tables (YaRN to 4096) at 8k, full attention breaks past 4096
   (4.62 overall) while windowed layers do not (-1.46 / -1.56 nats in the last 2k positions for the layer / per-head
   layouts): local layers never see a distance over the window, so they do not need extrapolation.
-- Sinks: a plain window drops position 0 (the attention sink) past the window; keep the first token(s) in every local
-  window (StreamingLLM) when it is implemented in the trainer and decoder.
+- Sinks: a plain window drops position 0 (the attention sink) once it falls outside the window, so every local window
+  keeps the first token(s) (StreamingLLM). A partial measurement (the spec's windows with S = 1, `localglobal.py ...
+  spec=1 sinks=1`, 4k, stopped after 2 of the 6 windows to free the shared machine) points the right way. Over those 2
+  windows the sink cut the cost from +0.0030 to +0.0026 for 8 local + 4 global layers and from +0.0025 to +0.0006 for
+  the per-head layout. Window 1 alone: +0.0066 → +0.0050 and +0.0043 → +0.0019.
+- **What exists** (docs/integer_hybrid.md "Local / global attention"): per-(layer, head) windows plus S sinks, in the
+  spec (`tern/intref_hybrid.py` `window_layout`, `Trainer(window=)`, `Decoder(window=)`), the trainer
+  (`hybrid_int_train window=1024 global=4,9,10,11`, `local=L.H,..`, `window_heads=FILE`, `sinks=S`, default 1; kept in
+  `RUN/window.npy`). It covers every path (CPU, GPU, stored, recomputed, YaRN, mixed=, qlevels, the teacher), and
+  causal local heads skip the key tiles outside their window. The decoders (CPU, `dec_attn`, `dn_attn`, `attn_split`,
+  the batched prefill, block diffusion) read `window.npy`, as do eval, modelbench, the chat's reference backend and
+  grow (new layers copy their source layer's windows, or `--new-window W`). Tested bit for bit against the spec.
+  `scripts/research/localglobal.py spec=1` runs the measurement through the spec's windows. With `sinks=0` it reproduces
+  the 4k table above exactly: base 3.8232, layers 4, 9, 10, 11 global +0.0023, per head +0.0013. It works with the
+  next phases' options together (the two-level head, trit E, qlevels=4, YaRN, mixed=2 with the doubled windows stored
+  or recomputed, lr_layers, attn=recompute; the crash reports), and the lens reads `window.npy` too. Measured speed
+  (alongside the next6 run, so noisy; docs/integer_hybrid.md "Speed"): a training step at 4 layers is 1.15× / 1.52×
+  faster at 4k / 8k with the per-head layout (20 of 32 heads local) and 1.41× / 1.68× with 3 of 4 layers local; a
+  decode step at position 8000 of the 12-layer pile5 model 1.21× (per head) / 1.23× (layers). The attention's grids are
+  sized to the windows, and under block diffusion's mask local heads skip their out-of-window keys too. On a quiet GPU
+  this changed the step by at most 2-3 %, because the windows' gain already matched the attention's cost model
+  (docs/integer_hybrid.md "Grids sized to the windows"). Left to do: a ring-buffer cache. The cache still keeps every
+  position, so decoding memory is unchanged: 82 MB at 8k, 37 MB with a ring buffer.
 
 ## A trit vocabulary table (embedding / tied head)
 
@@ -478,6 +504,68 @@ next-token mode is not measured (no next-token-only control).
   logic grids, mazes; Stream of Search, 2024), and public sets with real mistakes (PRM800K, Math-Shepherd; grammar
   correction: JFLEG, W&I+LOCNESS, C4_200M; bug-fix commits); ~3-5 % of the pile.
 - Later: RL on final-answer correctness (the planned GRPO port) rewards checks that actually catch errors.
+
+## What was built (2026-10-21): data/next-pile, the next pretraining corpus
+
+`phase0/next_pile.py` (stages text, tokenize, followers, build; each resumable) with the synthetic generators in tern,
+`examples/next_synth/main.tern` (`arith.tern`, `search.tern`, `recall.tern`; interpreted and compiled write the same
+bytes). 1,300,269,765 train tokens (1266M trained targets), 2.05M mixed valid tokens, uint32 ids of the 3^11 tokenizer;
+6.6 GB of token + mask files (plus 5.6 GB of per-source token / text caches in tok/ and text/). Rebuild: docs/web_data.md
+"The next pile". The build took ~25 min on 4 workers (tokenizing ~5.6 GB of text), the final mix 2 min at 4 GB peak.
+
+| group | sources | share | tokens |
+|---|---|---:|---:|
+| web | FineWeb-Edu 24.0 %, Cosmopedia 9.0, Wikipedia (en) 6.5, TinyStories 1.5 | 41.0 % | 533M |
+| code | Python 14.0 %, tern 0.18 | 14.2 % | 184M |
+| math | FineMath 4+ | 13.0 % | 169M |
+| books | Gutenberg, whole books (median 77k tokens) | 6.5 % | 85M |
+| multilingual | Wikipedia es / fr / de / pt / it 1.2 % each, Europarl 1.0 | 7.0 % | 91M |
+| chat | SmolTalk (data/mix), loss on the assistant turns | 5.0 % | 65M |
+| pile-v5 replay | its specialized sources (reasoning, chat, dictionaries, translation, tern pairs, textbooks) | 6.0 % | 78M |
+| reasoning | phase0/cot_data.py problems (half spelled) | 0.6 % | 7.8M |
+| self-correction | `arith.tern` traces | 3.0 % | 39M |
+| search | `search.tern` traces | 1.0 % | 13M |
+| recall | passkey 0.9 %, MQAR 0.8, book questions 1.0 | 2.7 % | 35M |
+
+- **Repeats** (train tokens / unique tokens): at most 2x; pile-v5's sources 1.94x (40M unique), tern 1.77x, FineWeb-Edu
+  1.22x, Gutenberg 1.09x, the multilingual ones 1.03-1.10x; Python (0.77x), FineMath (0.71x), TinyStories (0.60x) and
+  chat (0.95x) are not used up. pile leaves out pile-v5's image (no feature rows in a text corpus), books, pretrain and
+  python (spans of sources here whole) and tern_code (= the tern source).
+- **Long documents** are kept whole (no source is cut into windows): 27,676 train documents of >= 4096 tokens, 298M
+  tokens (long_docs.npy: [start, length], to draw a 4-8k phase's windows from): the books, long web / math pages, and
+  the recall documents.
+- **Masks** (train.mask.bin, valid.mask.bin; the trainer reads them): chat-template documents train their assistant
+  turns (chat_mask), text documents every token, and every token right before a `<|back|>` is 0. 97.4 % of the tokens
+  are trained targets.
+- **Self-correction traces** (`arith.tern`): add, subtract, multiply by one or two digits, two-step word problems.
+  Numbers are aligned with leading zeros and added by columns (`align in 5 columns : 06508 + 00011 . col 1 : 8 + 1 = 9
+  , write 9 . ...`); every result is checked by recomputing it another way: a sum by column subtraction, a difference
+  by column addition, a product by one digit by long division (`19 / 4 = 4 r 3`), a product by two digits by the
+  swapped product (b x each digit of a, the partials added). The check prints what it got and what it wants, digit for
+  digit (`get 06508 , want 06508 : ok`). 40.2 % of the traces have a slip in the forward pass (a wrong column result, a
+  dropped carry or borrow, b aligned to the left, a partial product not shifted); the check then computes a different
+  value and fails (`: wrong . redo`), and the step is redone and checked again (10 % of the slipped ones slip again on
+  the redo). Clean traces' checks pass because the results are right. 12 % carry an exact `<|back|>` correction
+  (`15 - 7 = 1<|back|>8`). tests/test_next_pile.py re-verifies every column fact, division step and check in Python.
+  Median 463 tokens per trace.
+- **Backspace in text**: 6 % of the documents of the text sources (79,506 documents, 4.3 % of all) get 1-3 errors
+  (more in longer documents): `prev WRONG <|back|> right`, WRONG drawn by count from the 8 most frequent followers of
+  prev (tok/followers.npz, 794k pairs counted on 3M tokens of each source; never the right token), masked out. With
+  the traces' corrections: 92,864 `<|back|>` in train. valid_backspace.bin: FineWeb-Edu's held-out documents with the
+  same errors. Not built: errors from the model's own confident mistakes (its argmax where it differs from the data):
+  that needs a forward pass of a trained model over the documents, a later step with the next model.
+- **Search traces** (`search.tern`): countdown (4 numbers, a reachable target; 35 % the 24 game), mazes (perfect
+  mazes of 3-6 x 3-6 cells), 4x4 sudoku (unique solution); depth-first, closest results / moves toward the exit
+  first, `back to ...` / `dead end` when a branch fails, then the solution and its check. 77 % of the traces back up at
+  least once (the rest kept at 1 in 4).
+- **Recall** (`recall.tern`), 1k-8k tokens (median ~4.5k, p10 ~1.8k, p90 ~7.1k): pass keys planted at random depths
+  in real filler text (FineWeb-Edu, Wikipedia, Cosmopedia), one key or 2-5 keys for named locks, asked at the end;
+  MQAR (8-120 key : value pairs, filler, then 4-16 of the keys asked in another order; 30 % with the list in two
+  halves); Gutenberg passages (whole paragraphs) followed by a question on a sentence from their first 30 %: how it
+  goes on, the sentence after it, or which of two sentences (one from another book) appeared.
+- Known: the tern source's one file that writes the literal string `<|reserved_0|>` tokenizes it as id 7 (2
+  occurrences in train). Of the public sets with real mistakes (PRM800K, Math-Shepherd, grammar correction), none is
+  in yet.
 
 ## Mixture of experts, as a later growth step (not in the next model's first run)
 
