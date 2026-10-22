@@ -1,0 +1,124 @@
+# Benchmark the integer trainer across devices and builds, in tern.
+#
+#   benchgpu DATA_DIR REPEATS NAME=EXE [NAME=EXE ...] -- trainer args...
+#
+# e.g.  benchgpu data 4 gpu=./hybrid_int_train cpu=./hybrid_int_train -- tokens=204800 seed=1 ckpt_every=1000
+#       (a NAME of gpu / cpu sets TERN_DEVICE; any other name just labels the executable)
+#
+# Why it interleaves: on this hardware repeats of one unchanged build span 4189-7407 tok/s, so a run of A
+# followed by a run of B says nothing about A against B -- GPU clock and thermal drift are larger than the
+# effects being measured. Each repeat runs every variant once, in order, so drift falls on all of them
+# alike, and the table reports the median and the per-repeat wins rather than one number.
+#
+# tok/s comes from the trainer's own `step N | ... | T tok/s` line, timed by its own clock, so the harness's
+# overhead and the program's startup are outside the measurement.
+#
+# Processes: tern has no process builtin, so this calls libc `system` through the FFI, as
+# examples/hybrid_int_train.tern reaches mkdir / rename / setenv. Output goes to a file and is read back.
+
+extern {
+    fn system(cmd: str) -> int32
+}
+
+let argv = args()
+if len(argv) < 3 { panic("benchgpu DATA_DIR REPEATS NAME=EXE [NAME=EXE ...] -- trainer args...") }
+
+let data = argv[0]
+let repeats = parse_int(argv[1])
+
+# variants before `--`, trainer arguments after
+let names = []
+let exes = []
+let extra = []
+let seen_sep = false
+for i in 2..len(argv) {
+    let a = argv[i]
+    if a == "--" {
+        seen_sep = true
+    } else if seen_sep {
+        push(extra, a)
+    } else {
+        let kv = split(a, "=")
+        if len(kv) != 2 { panic(format("{}: a variant is NAME=EXE", a)) }
+        push(names, kv[0])
+        push(exes, kv[1])
+    }
+}
+if len(names) == 0 { panic("give at least one NAME=EXE variant") }
+
+let tmp = "/tmp/benchgpu.out"
+
+# the trainer's last `step ... | N tok/s` line, or -1
+fn tok_s(path) {
+    let best = -1
+    for line in read_lines(path) {
+        if starts_with(line, "step ") & contains(line, "tok/s") {
+            for f in split(line, "|") {
+                let t = trim(f)
+                if ends_with(t, " tok/s") { best = parse_int(trim(substr(t, 0, len(t) - 6))) }
+            }
+        }
+    }
+    return best
+}
+
+fn run_one(name, exe, r) {
+    let run = format("/tmp/benchgpu_{}_{}", name, r)
+    let dev = ""
+    if name == "gpu" | name == "cpu" { dev = "TERN_DEVICE=" + name + " " }
+    let cmd = format("{}{} train {} data={} {} > {} 2>&1", dev, exe, run, data, join(extra, " "), tmp)
+    system("rm -rf " + run)
+    let code = system(cmd)
+    if code != 0 {
+        print(format("  {} repeat {}: exit {} -- see {}", name, r, code, tmp))
+        return -1
+    }
+    return tok_s(tmp)
+}
+
+# format() takes plain {} only, so columns are padded here
+fn pad(x, n) {
+    let t = format("{}", x)
+    while len(t) < n { t = " " + t }
+    return t
+}
+
+fn median(v) {
+    let s = sorted(v)
+    let n = len(s)
+    if n == 0 { return -1 }
+    if n % 2 != 0 { return s[(n - 1) / 2] }   # balanced %: != 0, not == 1
+    return (s[n / 2 - 1] + s[n / 2]) / 2
+}
+
+# repeat-major, so one repeat runs every variant before the next begins
+let got = []
+for v in 0..len(names) { push(got, []) }
+for r in 0..repeats {
+    for v in 0..len(names) {
+        let t = run_one(names[v], exes[v], r)
+        push(got[v], t)
+        print(format("repeat {} {}: {} tok/s", r, pad(names[v], 8), t))
+    }
+}
+
+print("")
+print(format("{} {} {} {}   runs", pad("variant", 10), pad("median", 9), pad("min", 9), pad("max", 9)))
+for v in 0..len(names) {
+    let s = sorted(got[v])
+    print(format("{} {} {} {}   {}", pad(names[v], 10), pad(median(got[v]), 9), pad(s[0], 9),
+                 pad(s[len(s) - 1], 9), got[v]))
+}
+
+# paired: how often each later variant beat the first, repeat by repeat. With drift this large that is the
+# only comparison worth reading -- a median can move more between mornings than a real 20 % change.
+if len(names) > 1 {
+    print("")
+    for v in 1..len(names) {
+        let wins = 0
+        for r in 0..repeats {
+            if got[v][r] > got[0][r] { wins = wins + 1 }
+        }
+        print(format("{} beat {} in {} of {} repeats", names[v], names[0], wins, repeats))
+    }
+}

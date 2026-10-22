@@ -348,7 +348,7 @@ static int64_t sat_count;  // saturations counted by queued kernels since the la
 void rt_isat_add(int64_t n) { sat_count += n; }  // at a GPU batch's sync (tern/rt_gpu_batch.m)
 
 int64_t rt_isat_count(void) {
-    rt_batch_sync();  // queued GPU work first (tern/rt_batch.h)
+    rt_batch_wait();  // ordering only: sat_count is a host global, so no buffer needs to come back
     int64_t n = sat_count;
     sat_count = 0;
     return n;

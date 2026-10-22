@@ -10,6 +10,8 @@
 
 int rt_batch_on(void);
 void rt_batch_sync(void);
+void rt_batch_wait(void);   // finish queued work, download nothing
+void rt_batch_invalidate(const void *lo, const void *hi);  // the host is writing these bytes
 int rt_batch_op(uint32_t b0, const char *m0, uint32_t b1, const char *m1, uint32_t b2, const char *m2, uint32_t b3,
                 const char *m3);
 void rt_batch_keep(const void *p);

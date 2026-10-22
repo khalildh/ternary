@@ -68,6 +68,7 @@ exactness rule, checked by the simulation), so every order gives the simulation'
 array is per-lane local memory, 2 floats per matrix.
 """
 
+import os
 import struct
 from dataclasses import dataclass, field, fields
 from pathlib import Path
@@ -79,10 +80,25 @@ from .gpuk import ATOMICS, FLOATS, INTS, SIMD_RED, Buf, Mat, const_value, litera
 from .gpuk_msl import ident
 from .runtime import TernError
 
-HEADER = """.version 7.8
-.target sm_90
+# The PTX target. sm_90 is the default (docs/cuda.md); TERN_PTX_ARCH names another, for a device whose
+# compute capability is lower -- the emitter's instructions are all sm_70 or older (vote.sync, shfl.sync,
+# bar.warp.sync, activemask, atom), so sm_70 and up accept the same modules. A driver rejects PTX whose
+# .target is above the device's capability, so a Turing card (sm_75) needs TERN_PTX_ARCH=sm_75.
+# Read per call, not once at import, so a caller that sets the variable after importing this module still
+# gets the target it asked for; tern/tc/ptx.tern's arch() has always read it that way, and an emitter whose
+# .target depended on import order could not stay byte-identical to it.
+
+
+def arch():
+    return os.environ.get("TERN_PTX_ARCH", "sm_90")
+
+
+def header():
+    return f""".version 7.8
+.target {arch()}
 .address_size 64
 """
+
 
 FULL = "0xffffffff"  # the membermask of sync code: every lane of the warp
 # builtins that need the lanes of a warp together (the rest are per-lane, even mat_load / mat_store)
@@ -200,8 +216,8 @@ class Ptx:
         return r
 
     # ------------------------------------------------------------------ module
-    def source(self, header=""):
-        out = [header + HEADER] if header else [HEADER]
+    def source(self, prelude=""):
+        out = [prelude + header()] if prelude else [header()]
         for name in self.prog.order:
             fn = self.prog.fns[name]
             if fn.kernel:
@@ -290,7 +306,22 @@ class Ptx:
             return r
         kind, ax = key if isinstance(key, tuple) else (key, 0)
         xyz = "xyz"[ax]
-        if kind in ("tid", "ctaid", "nctaid", "ntid"):
+        if kind == "nctaid":
+            r = self.gdim[ax]                      # the logical extent, not %nctaid (the launch is 1-D)
+        elif kind == "ctaid":
+            lin = sreg("%ctaid.x")                 # gx gy gz blocks on one axis; unpack
+            r = self.reg("b32")
+            if ax == 0:
+                pro.append(f"    rem.u32 {r}, {lin}, {self.gdim[0]};")
+            elif ax == 1:
+                q = self.reg("b32")
+                pro.append(f"    div.u32 {q}, {lin}, {self.gdim[0]};")
+                pro.append(f"    rem.u32 {r}, {q}, {self.gdim[1]};")
+            else:
+                xy = self.reg("b32")
+                pro.append(f"    mul.lo.u32 {xy}, {self.gdim[0]}, {self.gdim[1]};")
+                pro.append(f"    div.u32 {r}, {lin}, {xy};")
+        elif kind in ("tid", "ntid"):
             r = sreg(f"%{kind}.{xyz}")
         elif kind == "gid":
             c, nt, t = self.special(("ctaid", ax)), self.special(("ntid", ax)), self.special(("tid", ax))
@@ -343,6 +374,19 @@ class Ptx:
                 r = self.reg(rclass(t), p)
                 self.pro.append(f"    ld.param.{PARAM_T[t]} {r}, [{pn}];")
                 scope[p] = (r, t)
+        # The logical grid, as three more parameters. CUDA takes 2^31 - 1 blocks on axis 0 but only 65535 on
+        # axes 1 and 2, and a launch like the embedding's w2h ([cdiv(D, 256), V] = [1, 177147, 1] for the 3^11
+        # vocabulary) is far past that on y while leaving x at 1. So the launch is one dimensional -- gx gy gz
+        # blocks on x -- and group_id / grid_groups are derived from these (`special`), which costs a few
+        # integer instructions per thread and lifts the limit to 2^31 - 1 blocks in total.
+        self.gdim = []
+        for i, ax in enumerate("xyz"):
+            pn = f"{kname}_grid_{ax}"
+            params.append(f"    .param .u32 {pn}")
+            r = self.reg("b32", f"grid_{ax}")
+            self.pro.append(f"    ld.param.u32 {r}, [{pn}];")
+            self.gdim.append(r)
+
         self.scopes = [scope]
         mode = "sync" if self.sync_fn[fn.name] else "free"
         self.ctx = Ctx(mode, self.label("end"))
@@ -840,6 +884,32 @@ class Ptx:
             self.put(f"shl.b{w} {r}, {x}, {m};")
         else:
             self.put(f"shr.{ity(t)} {r}, {x}, {m};")
+            if w == 64 and ity(t) == "s64":
+                # A no-op mask, to keep ptxas off a miscompilation of its own. From -O1 up (so at every
+                # level the driver's JIT uses) ptxas rewrites add.s64(shr.s64(x, k), shl.b64(x, 64 - k))
+                # into a 64-bit rotate-left by 64 - k, which is only right for shr.u64: the sign bits the
+                # arithmetic shift replicated are dropped. In SASS the pair becomes SHF.L.W.U32.HI, and
+                # k1 (shr.s64) and k2 (shr.u64) assemble to byte-identical code -- the .s is simply
+                # ignored. It needs the amounts to constant-fold and to sum to 64, it is 64-bit only (the
+                # 32-bit form is a correct LEA.HI.SX32), and it is not Turing-specific: sm_75 through
+                # sm_90 all do it. Combining with add or sub triggers it; or and xor do not.
+                #
+                # NVIDIA fixed it in CUDA 13.3: ptxas 12.0, 12.9 and 13.2.86 all emit the rotate,
+                # 13.3.73 and 13.4.92 emit a correct sign-replicating SHF.R.S. That does not retire
+                # this, because nothing here runs ptxas -- rt_cuda.c hands the PTX to the driver's JIT
+                # through cuModuleLoadData, and the JIT is the driver's, not the toolkit's. A driver
+                # older than the 13.3 generation still miscompiles it (572.16, a 12.8-era JIT, does:
+                # measured on hardware). Drop this once the oldest driver worth supporting is past it.
+                #
+                # The mask perturbs the pass ordering so the rotate matcher misses, and ptxas folds it
+                # away afterwards -- the repro kernel is 64 SASS instructions with and without it. That
+                # makes this a heuristic, not a semantic fix: or.b64 r, 0 and xor.b64 r, 0 work too,
+                # add.s64 r, 0 and max.s64 r, r do not, and a later ptxas could see through all of them.
+                # The airtight alternative is cuModuleLoadDataEx with CU_JIT_OPTIMIZATION_LEVEL = 0 in
+                # tern/rt_cuda.c, which would turn off every JIT optimisation, not just this one.
+                r2 = self.reg(rclass(t))
+                self.put(f"and.b64 {r2}, {r}, -1;")
+                r = r2
         return r
 
     def selp(self, c, a, b, t):
@@ -1206,7 +1276,7 @@ def main(argv=None):
         except TernError as e:
             if "holds only gpu kernels" not in str(e):
                 raise
-            ptx = program_source(text, a.file, a.prefix) or HEADER
+            ptx = program_source(text, a.file, a.prefix) or header()
     except TernError as e:
         print(e, file=sys.stderr)
         sys.exit(1)

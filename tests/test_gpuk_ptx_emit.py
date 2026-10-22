@@ -131,12 +131,17 @@ def test_module_header():
 
 def test_entry_names_and_params():
     text = abi_ptx()
+    # ... then the three logical grid extents, which the kernel unpacks group_id / grid_groups from: the
+    # launch is one dimensional, because CUDA takes only 65535 blocks on axes 1 and 2 (tern/gpuk_ptx.py).
+    GRID = [".u32", ".u32", ".u32"]
     params, req = entry(text, "tk_k_one")
-    assert [p.split()[1] for p in params] == [".u64", ".u64", ".u32", ".s64", ".u64", ".s32", ".f32", ".u64"]
+    assert [p.split()[1] for p in params] == [".u64", ".u64", ".u32", ".s64", ".u64", ".s32", ".f32",
+                                              ".u64"] + GRID
+    assert [p.split()[2] for p in params[-3:]] == ["tk_k_one_grid_x", "tk_k_one_grid_y", "tk_k_one_grid_z"]
     assert all(p.startswith(".param ") for p in params)
     assert req == ".reqntid 32, 2, 1"
     params, req = entry(text, "tk_plain")
-    assert [p.split()[1] for p in params] == [".u64"] and req == ".reqntid 100, 1, 1"
+    assert [p.split()[1] for p in params] == [".u64"] + GRID and req == ".reqntid 100, 1, 1"
     assert "twice" not in re.findall(r"\.entry (\S+)\(", text)  # gpu fns are inlined
     assert re.findall(r"\.entry (\S+)\(", abi_ptx(prefix="")) == ["k_one", "plain"]
 

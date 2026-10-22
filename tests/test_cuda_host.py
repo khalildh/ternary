@@ -29,18 +29,23 @@ pytestmark = pytest.mark.skipif(not (target.LINUX and target.RUNS_COMPILED),
 
 FAKE = ROOT / "tests" / "fake_cuda" / "fake_cuda.c"
 PTX_TYPES = {"int64": "s64", "uint64": "u64", "int32": "s32", "uint32": "u32", "float32": "f32"}
+NL = chr(10)
 
 
 def stub_source(prog, prefix=""):
     """A PTX module text with every kernel's .entry and parameter list (docs/cuda.md: one parameter per tern
-    parameter, a buffer .u64) and an empty body: the stand-in runner computes the effect."""
+    parameter, a buffer .u64, then the three logical grid extents) and an empty body: the stand-in runner
+    computes the effect."""
     out = [".version 7.8", ".target sm_90", ".address_size 64", "// test stub (tests/test_cuda_host.py)", ""]
     for fn in prog.fns.values():
         if not fn.kernel:
             continue
         params = ",\n".join(f"    .param .{'u64' if isinstance(t, gpuk.Buf) else PTX_TYPES[t]} {prefix}{p}"
                             for p, t in fn.params)
-        out += [f".visible .entry {prefix}{gpuk_msl.ident(fn.name)}(", params, f") .reqntid {', '.join(map(str, fn.group))}",
+        name = f"{prefix}{gpuk_msl.ident(fn.name)}"
+        grid = "," + NL + "    .param .u32 "
+        params += "".join(grid + name + "_grid_" + ax for ax in "xyz")  # the linearised grid
+        out += [f".visible .entry {name}(", params, f") .reqntid {', '.join(map(str, fn.group))}",
                 "{", "    ret;", "}", ""]
     return "\n".join(out)
 
@@ -65,8 +70,12 @@ with open(os.environ["TEST_RUNLOG"], "a") as f:
     f.write(json.dumps(L) + "\n")
 assert ".visible .entry " + L["entry"] + "(" in ptx, L["entry"]
 P = L["params"]
-gx, gy, gz = L["grid"]
 bx, by, bz = L["block"]
+# CUDA takes only 65535 blocks on axes 1 and 2, so the host launches gx * gy * gz blocks on axis 0 and
+# passes the logical extents as three more u32 parameters (tern/gpuk_ptx.py, tern/rt_cuda.c).
+gx, gy, gz = (p["value"] for p in P[-3:])
+assert [p["kind"] for p in P[-3:]] == ["u32"] * 3, P
+assert L["grid"] == [gx * gy * gz, 1, 1], L
 
 
 def buf(k, dtype):
@@ -79,17 +88,17 @@ def put(k, a):
 
 
 if L["entry"] == "tk_affine":   # y[i] = a * x[i] + int64(b) + int64(c) + int64(m), i < n
-    assert [p["kind"] for p in P] == ["buf", "buf", "s64", "s32", "f32", "u32", "u64"], P
+    assert [p["kind"] for p in P] == ["buf", "buf", "s64", "s32", "f32", "u32", "u64", "u32", "u32", "u32"], P
     assert L["block"] == [64, 1, 1], L
     x, y = buf(0, "<i8"), buf(1, "<i8")
-    a, b, c, n, m = (p["value"] for p in P[2:])
+    a, b, c, n, m = (p["value"] for p in P[2:-3])   # (the last three are the logical grid)
     assert c == float(np.float32(c)), c  # a float32 already
     nt = min(n, gx * gy * gz * 64, len(y))  # (a 1-d kernel: global_id(0) < n)
     with np.errstate(over="ignore"):
         y[:nt] = x[:nt] * np.int64(a) + np.int64(b) + np.int64(int(c)) + np.uint64(m).astype(np.int64)
     put(1, y)
 elif L["entry"] == "tk_grid3":  # out[(z * h + y) * w + x] = x + 100 y + 10000 z
-    assert [p["kind"] for p in P] == ["buf", "u32", "u32"], P
+    assert [p["kind"] for p in P] == ["buf", "u32", "u32", "u32", "u32", "u32"], P
     assert L["block"] == [4, 2, 2] and gz == 1, L
     out = buf(0, "<i4")
     w, h = P[1]["value"], P[2]["value"]
@@ -183,16 +192,20 @@ print(x)
                    "<tensor int64 [5]: [1, -2, 3, 40, 5]>\n")
     first, second = launches
     assert first["entry"] == "tk_affine" and first["grid"] == [1, 1, 1] and first["block"] == [64, 1, 1]
-    assert first["params"][2:] == [{"kind": "s64", "value": 3}, {"kind": "s32", "value": -2},
-                                   {"kind": "f32", "value": 2.75}, {"kind": "u32", "value": 4},
-                                   {"kind": "u64", "value": 10}]
-    assert [p["value"] for p in second["params"][2:]] == [-1, 2147483647, -1.5, 5, 6078832729528464400]
+    assert first["params"][2:-3] == [{"kind": "s64", "value": 3}, {"kind": "s32", "value": -2},
+                                     {"kind": "f32", "value": 2.75}, {"kind": "u32", "value": 4},
+                                     {"kind": "u64", "value": 10}]
+    assert first["params"][-3:] == [{"kind": "u32", "value": 1}] * 3  # the logical grid, appended
+    assert [p["value"] for p in second["params"][2:-3]] == [-1, 2147483647, -1.5, 5, 6078832729528464400]
     assert log.count("cuModuleLoadData") == 1  # the module and the function are cached
     assert log.count("cuModuleGetFunction tk_affine") == 1
     assert log.count("cuInit 0") == 1
     assert sum(line.startswith("cuLaunchKernel tk_affine 1 1 1 64 1 1") for line in log) == 2
-    assert sum(line.startswith("cuMemAlloc_v2 40") for line in log) == 4  # each buffer, each launch
-    assert log.count("cuMemFree_v2") == 4
+    # the device pool (tern/rt_cuda.c): each buffer is allocated once and kept, so the second launch only
+    # uploads into the memory the first one got, and nothing is freed until the process exits
+    assert sum(line.startswith("cuMemAlloc_v2 40") for line in log) == 2  # each buffer, once
+    assert sum(line.startswith("cuMemcpyHtoD_v2 40") for line in log) == 4  # each buffer, each launch
+    assert log.count("cuMemFree_v2") == 0
 
 
 def test_float_rounded_to_float32(run):
@@ -214,8 +227,10 @@ launch(grid3, [2, 3, 1], out, 8, 6)
     out, err, launches, log = run(src)
     assert err is None, err
     assert out.splitlines()[1] == "0 1 100 507 10000 10507"
-    assert [(L["grid"], L["block"]) for L in launches] == [([2, 3, 1], [4, 2, 2])] * 2
-    assert "cuLaunchKernel tk_grid3 2 3 1 4 2 2" in log
+    # a 2 x 3 logical grid launches as 6 blocks on one axis, with [2, 3, 1] passed as parameters
+    assert [(L["grid"], L["block"]) for L in launches] == [([6, 1, 1], [4, 2, 2])] * 2
+    assert [[p["value"] for p in L["params"][-3:]] for L in launches] == [[2, 3, 1]] * 2
+    assert "cuLaunchKernel tk_grid3 6 1 1 4 2 2" in log
 
 
 def test_zero_groups_no_launch(run):

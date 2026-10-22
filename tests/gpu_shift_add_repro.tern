@@ -1,0 +1,18 @@
+# Each term of gpu_ptx_paths.tern conv's out[o+13], separately.
+gpu kernel terms(a: buf[int64], out: buf[int64]) group 4 {
+    let i = global_id()
+    let x = a[i]
+    out[i * 4] = bit_shr(x, -1)
+    out[i * 4 + 1] = bit_shl(x, int32(65))
+    out[i * 4 + 2] = select(bit_not(uint64(x)) == 0, 1, 0)
+    out[i * 4 + 3] = bit_shr(x, -1) + bit_shl(x, int32(65)) + select(bit_not(uint64(x)) == 0, 1, 0)
+}
+
+let a = zeros("int64", [4])
+a[0] = -15139149646        # the x of conv row 0
+a[1] = -1
+a[2] = 5
+a[3] = -2
+let out = zeros("int64", [16])
+launch(terms, 1, a, out)
+for i in 0..4 { print("x", a[i], "shr/shl/sel/total", out[i * 4..i * 4 + 4]) }

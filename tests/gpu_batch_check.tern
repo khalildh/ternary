@@ -1,0 +1,94 @@
+# GPU batches (docs/LANGUAGE.md §19) must not change what a program computes: the same launches run
+# inside gpu_batch_begin() / gpu_batch_end() give the same bits as outside one. On Metal that exercises
+# tern/rt_gpu_batch.m's queueing; on NVIDIA tern/rt_cuda.c's resident buffers, where a batch skips the
+# upload of a buffer already on the device, skips the wait, and defers the copy back to the batch's end.
+#
+# The cases that make those paths differ, all in one run:
+#   - a buffer read by several launches (`a`): uploaded once inside a batch, every time outside one;
+#   - a buffer written then read by the next launch (`t`): ordering, with no copy back between them;
+#   - a buffer read and written by the same kernel (`acc`): it must come back, and stay dirty;
+#   - a read-only buffer (`a`, never written: the `bc` mark of tern/compiler.py Codegen.launch) beside
+#     written ones, so a wrong read/write split shows up as a wrong answer rather than only as traffic;
+#   - two views of one tensor passed to one launch (`lo` / `hi`): they share host bytes, so they must
+#     share one device allocation.
+
+gpu kernel scale(a: buf[int64], out: buf[int64], k: int64, n: uint32) group 64 {
+    let i = global_id()
+    if i >= n { return }
+    out[i] = a[i] * 2 + k
+}
+
+gpu kernel accum(acc: buf[int64], x: buf[int64], n: uint32) group 64 {
+    let i = global_id()
+    if i >= n { return }
+    acc[i] = acc[i] + x[i] * 3
+}
+
+# halves of one tensor, written through two parameters that alias the same buffer
+gpu kernel halves(lo: buf[int64], hi: buf[int64], n: uint32) group 64 {
+    let i = global_id()
+    if i >= n { return }
+    lo[i] = lo[i] + 1
+    hi[i] = hi[i] + 2
+}
+
+let N = 256   # 4 threadgroups of 64
+let H = 128   # 2
+
+fn source() {
+    let a = zeros("int64", [N])
+    for i in 0..N { a[i] = i * 7919 - 1000 }
+    return a
+}
+
+fn run(batched) {
+    let a = source()
+    let t = zeros("int64", [N])
+    let acc = zeros("int64", [N])
+    let w = zeros("int64", [N])
+    for i in 0..N { w[i] = i }
+    if batched { gpu_batch_begin() }
+    for r in 0..4 {
+        launch(scale, 4, a, t, r * 11 - 3, N)           # a read-only, reused by every round
+        launch(accum, 4, acc, t, N)                               # t written above, read here; acc read + written
+        launch(halves, 2, w[0..H], w[H..N], H)         # two views of one buffer in one launch
+    }
+    if batched { gpu_batch_end() }
+    return [acc, w]
+}
+
+let plain = run(false)
+let batch = run(true)
+
+fn same(x, y) {
+    if len(x) != len(y) { return false }
+    for i in 0..len(x) {
+        if x[i] != y[i] { return false }
+    }
+    return true
+}
+
+let names = ["acc", "w"]
+let ok = true
+for j in 0..2 {
+    let p = plain[j]
+    let b = batch[j]
+    if same(p, b) {
+        print(names[j], "batched == unbatched")
+    } else {
+        ok = false
+        print(names[j], "DIFFER")
+        for i in 0..len(p) {
+            if p[i] != b[i] { print("  [", i, "] unbatched", p[i], "batched", b[i]) }
+        }
+    }
+}
+# a wrong answer that happened to be wrong the same way both times would pass the comparison above,
+# so check one value the arithmetic fixes: acc = 3 * sum over r of (2 a + 11 r - 3), r = 0..3
+let a0 = 0 * 7919 - 1000
+let want0 = 3 * (4 * (2 * a0 - 3) + 11 * (0 + 1 + 2 + 3))
+if plain[0][0] != want0 {
+    ok = false
+    print("acc[0] =", plain[0][0], "want", want0)
+}
+if ok { print("gpu_batch_check ok") }

@@ -232,6 +232,20 @@ void rt_batch_out(const void *p, int bits) {  // an ints result: its header {len
 }
 
 // whether queued work writes some byte of [lo, hi) (its results, and memory it updates in place)
+// The range form (tern/rt_tensor.c). Metal syncs the whole batch as it always has: its buffers are
+// the heap itself (rt_metal.m heap windows), so there is nothing per-range to save here.
+// Ordering only (tern/rt_cuda.c). Metal finishes the batch as it always has.
+void rt_batch_wait(void) { rt_batch_sync(); }
+
+// Nothing to invalidate: a Metal buffer IS the heap page (rt_metal.m heap windows), so a host write is
+// already visible to the GPU and there is no second copy to drop.
+void rt_batch_invalidate(const void *lo, const void *hi) { (void)lo, (void)hi; }
+
+void rt_batch_sync_range(const void *lo, const void *hi) {
+    (void)lo, (void)hi;
+    rt_batch_sync();
+}
+
 int rt_batch_writes(const void *lo, const void *hi) {
     if (!rt_batch_on()) return 0;
     for (size_t i = nouts; i-- > 0;) {

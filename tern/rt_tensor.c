@@ -212,9 +212,17 @@ static void t_ready(const tensor_t *t) {
     b->wide_dst = NULL;
 }
 int rt_batch_writes(const void *lo, const void *hi);  // tern/rt_gpu_batch.m
+void rt_batch_sync_range(const void *lo, const void *hi);  // the same, limited to [lo, hi); NULL: everything
 
 // may queued GPU work (an open batch) write elements of t? (a ptrit matrix: always, conservatively)
-static int queued(const tensor_t *t) {
+//
+// *lo / *hi: the host bytes the answer is about, so the caller can sync just those (rt_batch_sync_range).
+// NULL / NULL means "no range, sync everything": the ptrit case, whose packed layout and shared storage
+// (packed(w), docs/LANGUAGE.md "Packed trits") give no contiguous extent to name. On Metal the range is
+// ignored and the whole batch is synced as before; on Linux it is what keeps a read of a few kilobytes of
+// statistics from dragging a resident embedding back over PCIe (tern/rt_cuda.c, TERN_GPU_RESIDENT).
+static int queued(const tensor_t *t, const char **lo, const char **hi) {
+    *lo = *hi = NULL;
     if (!t) return 0;
     if (t->dtype == D_PTRIT) return 1;
     int64_t last = 0;
@@ -222,17 +230,31 @@ static int queued(const tensor_t *t) {
         if (t->shape[i] > 1) last += (t->shape[i] - 1) * (t->stride[i] < 0 ? -t->stride[i] : t->stride[i]);
     int64_t e = esize(t->dtype);
     for (int64_t i = 0; i < t->rank; i++)  // (a negative stride: the window starts below data)
-        if (t->stride[i] < 0 && t->shape[i] > 1) return rt_batch_writes(t->data - last * e, t->data + e);
-    return rt_batch_writes(t->data, t->data + (last + 1) * e);
+        if (t->stride[i] < 0 && t->shape[i] > 1) {
+            *lo = t->data - last * e, *hi = t->data + e;
+            return rt_batch_writes(*lo, *hi);
+        }
+    *lo = t->data, *hi = t->data + (last + 1) * e;
+    return rt_batch_writes(*lo, *hi);
 }
 // before an op reads a, b, c: an open GPU batch finished when it writes any of them, then pending results
 static void ready(const tensor_t *a, const tensor_t *b, const tensor_t *c) {
-    if (queued(a) || queued(b) || queued(c)) rt_batch_sync();
+    const char *lo, *hi;
+    if (queued(a, &lo, &hi) || queued(b, &lo, &hi) || queued(c, &lo, &hi)) rt_batch_sync_range(lo, hi);
     t_ready(a), t_ready(b), t_ready(c);
 }
 // before an op writes elements of t (a queued kernel may read it): the batch first
+void rt_batch_invalidate(const void *lo, const void *hi);  // tern/rt_cuda.c (no-op without residency)
+
+// before an op WRITES t (and may read b): finish what the GPU has pending over either, then drop t's
+// device copy -- the host is about to make it stale (tern/rt_cuda.c rt_batch_invalidate). A ptrit t
+// gives no range, so it invalidates everything, as conservatively as it syncs.
 static void ready_w(const tensor_t *t, const tensor_t *b) {
-    rt_batch_sync();
+    const char *lo, *hi, *blo, *bhi;
+    int qt = queued(t, &lo, &hi), qb = queued(b, &blo, &bhi);
+    if (qt) rt_batch_sync_range(lo, hi);
+    if (qb) rt_batch_sync_range(blo, bhi);
+    if (t) rt_batch_invalidate(lo, hi);
     t_ready(t), t_ready(b);
 }
 void rt_t_ready(const tensor_t *t) { t_ready(t); }
@@ -2028,7 +2050,8 @@ static int par_copy(int64_t *dst, const int64_t *src, int64_t n) {
 tensor_t *rt_t_tensor_of(const void *v, int64_t kind) {
     if (kind == 0) {  // ints a queued op writes (an open GPU batch): finished first
         const ints_t *x = v;
-        if (rt_batch_writes(x->v, x->v + (x->len ? x->len : 1))) rt_batch_sync();
+        if (rt_batch_writes(x->v, x->v + (x->len ? x->len : 1)))
+            rt_batch_sync_range(x->v, x->v + (x->len ? x->len : 1));
     } else {
         rt_batch_sync();
     }
