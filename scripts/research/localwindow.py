@@ -19,6 +19,9 @@ as int8 (the head reads only the target groups' rows), the FFN and the head by b
         valid documents of > T tokens of gutenberg / wikipedia / math / fineweb-edu / python, round robin; src=mix:
         random T + 1 windows of the mixed valid.bin, its loss mask), per-window results kept, so the paired
         standard error of every difference to base: runs/localglobal_next6_<tag>.json (rewritten after each window).
+    uv run python scripts/research/localwindow.py table FILE...
+        a loss run's configs against base and against their W = 1024 twins (paired mean +- standard error): with
+        tables shorter than T or untrained distances, base itself degrades, so the twin isolates the window size.
 
 CONFIGS, comma separated: base (every head global); layW (layers 4, 9, 10, 11 global, the rest local, window W);
 headW (per head: the HEAD_LOCAL = 60 of 96 heads with the least attention mass beyond W keys back, from the mass
@@ -324,8 +327,40 @@ def summarize(per, names, B):
     return res
 
 
+def twin(name):
+    """The W = 1024 config of the same kind and sinks (lay256s0 -> lay1024s0), or None."""
+    for pre in ("lay", "head"):
+        if name.startswith(pre):
+            W, sep, s = name[len(pre):].partition("s")
+            return None if W == "1024" else f"{pre}1024{sep}{s}"
+    return None
+
+
+def table(path):
+    """Every config of a loss run's json against base and against its W = 1024 twin: paired mean +- standard error
+    over the windows, per column."""
+    d = json.load(open(path))
+    per = {n: np.array(x) for n, x in d["per_window"].items()}
+    n = len(per["base"])
+    cols = d["columns"]
+    print(f"{path}: T {d['T']}, {n} windows ({d['src']}), yarn {d['yarn']}")
+    print("  base                " + "  ".join(f"{c} {x:.4f}" for c, x in zip(cols, per["base"].mean(0))))
+    for name, X in per.items():
+        for ref in ("base", twin(name)):
+            if name == "base" or ref not in per:
+                continue
+            Dd = X - per[ref]
+            se = Dd.std(0, ddof=1) / math.sqrt(n)
+            print(f"  {name:9s} - {ref:8s} " + "  ".join(f"{c} {m:+.4f}±{e:.4f}" for c, m, e in
+                                                         zip(cols, Dd.mean(0), se)))
+
+
 def main():
     from ternary.paths import RUNS
+    if sys.argv[1] == "table":
+        for f in sys.argv[2:]:
+            table(f)
+        return
     mode, CK, T, N = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
     opts = dict(a.split("=", 1) for a in sys.argv[5:] if "=" in a and not a.startswith("-"))
     yarn = int(opts["yarn"]) if "yarn" in opts else None
