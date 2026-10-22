@@ -10,7 +10,7 @@
 # scale (20: the logits are scale x cosine), eta (7864, Q16), gamma (197, Q16), seed (0), every (50: log),
 # eval_every (500), mrl (0: Matryoshka losses also on the first D/2, D/4, ... dims, this many halvings), exact (0: 1
 # multiplies the gradient in int64 instead of row-scaled int8), out (a .npy for the table), init (a table to start
-# from), eval_only (0).
+# from), eval_only (0), frac (0: the update's accumulator fraction bits, 0..5: trit_update.state_frac).
 
 import trit_update as U
 
@@ -212,7 +212,7 @@ if steps <= 0 { steps = N / B }
 rand_seed(seed + 1)
 let order = range(N)
 shuffle(order)
-let st = U.state(E, seed + 2)
+let st = U.state_frac(E, seed + 2, iopt("frac", 0))
 print(format("static_embed: V {} D {} B {} scale {} eta {} gamma {} mrl {} exact {}; {} pairs, {} steps", V, D, B,
              scale, eta, gamma, mrl, exact, N, steps))
 print(format("step 0: {}", report(E, tq, ta, D, mrl)))

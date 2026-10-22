@@ -93,6 +93,8 @@ ternary-weight LLMs, on Apple Silicon. Background and goals: `ternary_project_br
   `ecoc/` — ternary Golay codewords as error-correcting output codes on MNIST (`docs/golay_ecoc.md`).
   `wire_patch/` — a compiled, checked patch (an adder) inside the integer model (`docs/wire_patch.md`).
   `wire_stark/` — Rust STARK prover / verifier for wire-net evaluations (`docs/wire_stark.md`; `./bench.sh`).
+  `static_embed/` + `examples/static_embed*.tern` — a ternary static embedder (a trit token table, sum pooling)
+  trained contrastively on GooAQ with the trit update, vs BM25 and the float static model (`docs/static_embed.md`).
   `loops/` — looped layers with InfiLoop vs carry-last vs plain stacks, and an exact retrofit, small PyTorch proxies
   (`docs/infiloop.md`).
   `fuzz/findings/` — minimized reproducers saved by the differential fuzzer `python -m tern.fuzz` (`docs/fuzzing.md`).
