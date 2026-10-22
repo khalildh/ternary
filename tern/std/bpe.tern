@@ -424,6 +424,54 @@ fn _split_match(tok, b, i, hi) {
     return j
 }
 
+# A CJK run b[i..e) of stage 2 is then split by stage 3's pattern, as HF's Sequence applies every pre-tokenizer to
+# the pieces of the previous ones. Its characters (U+3040..30FF, U+4E00..9FA5: 3 bytes each) are mostly letters,
+# but U+30FB / U+30A0 are punctuation, U+309B..309C symbols, U+3099..309A marks and U+3040, U+3097..3098 unassigned,
+# so with their own classes (unicode_classes.GC): a run of letters / marks (after one character of another class
+# when one precedes them), a run of punctuation / symbols, or else up to the next such match.
+fn _cjk_piece(tok, b, i, e) {
+    let m = _cjk_match(tok, b, i, e)
+    if m >= 0 { return m }
+    let j = i + 3
+    while j < e {
+        if _cjk_match(tok, b, j, e) >= 0 { return j }
+        j = j + 3
+    }
+    return e
+}
+
+fn _cjk_cls(tok, b, j, e) { return tok.gc[utf8_at(b, j, e)] }
+
+# the end of stage 3's match at j in the CJK run b[..e), or -1
+fn _cjk_match(tok, b, j, e) {
+    let k = _cjk_cls(tok, b, j, e)
+    let s = -1
+    if k == 1 | k == 6 {
+        s = j
+    } else if k != 4 & k != 5 & j + 3 < e {
+        let k1 = _cjk_cls(tok, b, j + 3, e)
+        if k1 == 1 | k1 == 6 { s = j + 3 }
+    }
+    if s >= 0 {
+        while s < e {
+            let c = _cjk_cls(tok, b, s, e)
+            if c != 1 & c != 6 { break }
+            s = s + 3
+        }
+        return s
+    }
+    if k == 4 | k == 5 {
+        let q = j
+        while q < e {
+            let c = _cjk_cls(tok, b, q, e)
+            if c != 4 & c != 5 { break }
+            q = q + 3
+        }
+        return q
+    }
+    return -1
+}
+
 # split mode's pre-tokenizer: the end of the piece of b[i..hi) that starts at i
 fn _split_next(tok, b, i, hi) {
     let k = _gc_at(tok, b, i, hi)
@@ -438,7 +486,7 @@ fn _split_next(tok, b, i, hi) {
         }
         return j
     }
-    if k == 7 { return _run2(tok, b, i, hi, 7, 7) }
+    if k == 7 { return _cjk_piece(tok, b, i, _run2(tok, b, i, hi, 7, 7)) }
     let e = _split_match(tok, b, i, hi)
     if e >= 0 { return e }
     # no match at i: a piece up to the next match or the segment's end
