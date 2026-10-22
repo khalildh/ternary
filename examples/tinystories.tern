@@ -104,8 +104,8 @@ fn encode_story(tok, b, a, z, first, out) {
                         }
                     }
                     if same {
-                        bpe.encode_ordinary(tok, b, seg, i, out)
-                        push(out, id)
+                        bpe.encode_ids(tok, b, seg, i, out)
+                        bpe.ids_push(out, id)
                         hit = len(sp)
                     }
                 }
@@ -118,7 +118,7 @@ fn encode_story(tok, b, a, z, first, out) {
             i = i + 1
         }
     }
-    bpe.encode_ordinary(tok, b, seg, z, out)
+    bpe.encode_ids(tok, b, seg, z, out)
 }
 
 # the tokens of the stories in b[lo..hi), each followed by eot
@@ -141,9 +141,9 @@ fn encode_stories(tok, b, lo, hi, sep, eot, spaces, out) {
             if any {
                 encode_story(tok, b, a, z, first, out)
             } else {
-                bpe.encode_ordinary(tok, b, a, z, out)
+                bpe.encode_ids(tok, b, a, z, out)
             }
-            push(out, eot)
+            bpe.ids_push(out, eot)
         }
         s = next
     }
@@ -156,38 +156,29 @@ fn floor_div(a, b) {
     return q
 }
 
-# uint16 little-endian bytes of the ids
-fn u16_bytes(ids) {
-    let v = ints_zeros(2 * len(ids))
-    for i in 0..len(ids) {
+# little-endian bytes of the first n ids, `width` bytes each (0 <= id < 256^width; the
+# divisions by 256 are exact)
+fn le_bytes(ids, n, width) {
+    let v = ints_zeros(width * n)
+    for i in 0..n {
         let x = ids[i]
-        let hi = x / 256
-        if hi * 256 > x { hi = hi - 1 }
-        v[2 * i] = x - 256 * hi
-        v[2 * i + 1] = hi
-    }
-    return v
-}
-
-# uint32 little-endian bytes of the ids (0 <= id < 2^32)
-fn u32_bytes(ids) {
-    let v = ints_zeros(4 * len(ids))
-    for i in 0..len(ids) {
-        let x = ids[i]
-        for k in 0..4 {
-            let q = floor_div(x, 256)
-            v[4 * i + k] = x - 256 * q
-            x = q
+        for k in 0..width {
+            let lo = bit_and(x, 255)
+            v[width * i + k] = lo
+            x = (x - lo) / 256
         }
     }
     return v
 }
 
+# uint16 little-endian bytes of the ids
+fn u16_bytes(ids) { return le_bytes(ids, len(ids), 2) }
+
+# uint32 little-endian bytes of the ids (0 <= id < 2^32)
+fn u32_bytes(ids) { return le_bytes(ids, len(ids), 4) }
+
 # the token file bytes of the ids: uint16 (width 2) or uint32 (width 4)
-fn token_bytes(ids, width) {
-    if width == 4 { return u32_bytes(ids) }
-    return u16_bytes(ids)
-}
+fn token_bytes(ids, width) { return le_bytes(ids, len(ids), width) }
 
 # bytes per token of a vocabulary of nv ids: 2 up to 65536, 4 above (ternary/corpus.py dtype_for_vocab)
 fn width_for_vocab(nv) {
@@ -200,9 +191,10 @@ fn encode_chunk(tok, path, k, size, sep, eot, spaces, width) {
     let lo = boundary(path, k * CHUNK, size, sep)
     let hi = boundary(path, (k + 1) * CHUNK, size, sep)
     let b = read_bytes_at(path, lo, hi - lo)
-    let out = []
+    let out = bpe.ids_new()
     encode_stories(tok, b, 0, len(b), sep, eot, spaces, out)
-    return (token_bytes(out, width), len(out), hi - lo)
+    let n = bpe.ids_len(out)
+    return (le_bytes(bpe.ids_data(out), n, width), n, hi - lo)
 }
 
 # worker w of `workers`: encodes chunks w, w + workers, ... with one tokenizer copy (its piece
