@@ -117,6 +117,31 @@ def test_tern_tam_equals_python(tmp_path, NA, PA, NB, PB, m):
         assert c.stdout == r.stdout and _tam_out(tmp_path / "out.npy") == want
 
 
+@pytest.mark.parametrize("dele", [0, 150, 300])
+def test_tern_counter_tam_deletes_exactly(tmp_path, dele):
+    """The counter memory reads as the OR memory; deleting K associations leaves exactly the memory of the others
+    (all of them: an empty memory, every read empty)."""
+    import subprocess
+    import sys
+    from ternary.paths import ROOT
+    NA, PA, NB, PB, m = 2048, 24, 256, 8, 300
+    _tam_case(tmp_path, NA, PA, NB, PB, m, seed=7)
+    A, B, Q = (np.load(tmp_path / f"{n}.npy") for n in "ABQ")
+    ref = TAM(NA, PA, NB, PB)
+    for a, b in zip(A[dele:], B[dele:]):
+        ref.write(a, b)
+    want = [ref.read(x[x >= 0]).tolist() for x in Q]
+    prog = ROOT / "examples" / "tam_check.tern"
+    r = subprocess.run([sys.executable, "-m", "tern", str(prog), str(tmp_path), str(NA), str(PA), str(NB), str(PB),
+                        str(TAM(NA, PA, NB, PB).T), "counters=1", f"del={dele}"],
+                       capture_output=True, text=True, timeout=900, cwd=ROOT)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.strip() == f"T {ref.T} bits {ref.bits()}"
+    assert _tam_out(tmp_path / "out.npy") == want
+    if dele == m:
+        assert ref.bits() == 0 and not any(want)
+
+
 def _phrases(T, seed):
     """A token sequence with repeated phrases (an n-gram memory has something to recall) and Zipf noise."""
     rng = np.random.default_rng(seed)
@@ -225,8 +250,13 @@ def test_tern_facts_driver(tiny_hybrid, tmp_path):
     import json
     ck, data = tiny_hybrid
     out = _both("overmann_facts.tern", ["eval", str(ck), str(data), str(tmp_path / "out"), "n=2", "layer=1",
-                                        "book=2", "tam_T=0", "bag_T=0", "stop=20"], tmp_path)
+                                        "book=2", "tam_T=0", "bag_T=0", "stop=20", "undo=0"], tmp_path)
     rows = {r["method"]: r for r in map(json.loads, out) if "method" in r}
+    undo = {r["undo"]: r for r in map(json.loads, out) if "undo" in r}
+    c = undo["counter"]
+    assert c["kept_exact_before"] == c["kept_exact"] == 1.0                 # deleting a fact keeps the others
+    assert c["bits_after_all"] == 0 and c["book_answers_after_all"] == 0
+    assert c["book_max_abs_diff"] == 0.0                                    # all deleted: exactly the unedited model
     assert rows["none"]["nbr_kl"] == 0.0 and rows["none"]["book_dnll"] == 0.0
     tam_rows = [r for k, r in rows.items() if k.startswith("tam T=default")]
     assert len(tam_rows) == 1 and tam_rows[0]["exact"] == 1.0              # written facts read back exactly

@@ -21,7 +21,13 @@
 #   overmann_facts prep CK DATA OUT [n=10] [layer=3] [epochs=40]   -> OUT/train (the trainer's data dir),
 #                                                                     OUT/starts.npy, OUT/lr_layers.txt
 #   overmann_facts eval CK DATA OUT [n=10] [layer=3] [edited=CK2] [tam_T=0,12,16] [bag_T=0,16,20,24] [stop=200] [disjoint=1]
-#                         [book=16]
+#                         [book=16] [undo=T]
+#
+# undo=T (a shr+sdr threshold, 0: the default): also deletes facts again, from an OR memory (a delete clears the
+# fact's bits, also the ones other facts set) and from a counter memory (2-bit cells counting writes: a delete takes
+# exactly that fact's writes back): the odd-numbered facts first (the deleted ones must be gone, the kept ones still
+# recalled), then the rest (the counter memory must be empty and the model's book log-probs bit-identical to the
+# unedited model's).
 #
 # scripts/overmann_facts.sh runs prep, the trainer and eval. DATA: valid.npy (int64 tokens, the held-out books) and
 # tokenizer.json.
@@ -309,6 +315,14 @@ fn write_facts(sd: Side, m: OM.Model, facts: list[Fact]) {
     }
 }
 
+fn delete_facts(sd: Side, m: OM.Model, facts: list[Fact]) {
+    for f in facts {
+        let q = query(exact_prompt(f.rel, f.subj), f.tgt)
+        let K = tam.hash_rows(sd.fh, OM.ffn_in(m, q.seq, sd.layer))
+        for (r, y) in q.rows { tam.delete(sd.mem, key_at(sd, K, q.seq, r), to_ints(sd.codes[y])) }
+    }
+}
+
 # the token the memory answers for key k, or -1
 fn answer(sd: Side, k: list[int]) -> int {
     let Y = tam.read(sd.mem, k)
@@ -401,6 +415,46 @@ fn kl(a: tensor[float64, 2], b: tensor[float64, 2]) -> float {
     return tsum(tsum(texp(a) * (a - b))) / float(r)
 }
 
+fn undo(m: OM.Model, facts: list[Fact], fit: tensor[int64, 2], T, stop: set[int], codes, ws: list[list[int]],
+        bk0: tensor[float64, 2]) {
+    let gone = []
+    let kept = []
+    let qgone = []
+    let qkept = []
+    for i in 0..len(facts) {
+        let q = query(exact_prompt(facts[i].rel, facts[i].subj), facts[i].tgt)
+        if i % 2 != 0 {
+            push(gone, facts[i])
+            push(qgone, q)
+        } else {
+            push(kept, facts[i])
+            push(qkept, q)
+        }
+    }
+    for counters in [false, true] {
+        let kind = "or"
+        if counters { kind = "counter" }
+        let sd = new_bag_side(m, LAYER, fit, T, stop, codes)
+        if counters { sd = Side { mem: tam.new_counter_tam(2 * NT + NS, PA, NB, PB, T), ..sd } }
+        write_facts(sd, m, facts)
+        let e = Edit { model: m, side: [sd] }
+        let bits0 = tam.bits(sd.mem)
+        let (g0, _a) = score(e, qgone)
+        let (k0, _b) = score(e, qkept)
+        delete_facts(sd, m, gone)
+        let bits1 = tam.bits(sd.mem)
+        let (g1, _c) = score(e, qgone)
+        let (k1, _d) = score(e, qkept)
+        delete_facts(sd, m, kept)
+        let (bk, _nll, hits) = book(e, ws)
+        let (g2, _e) = score(e, qgone)
+        let (k2, _f) = score(e, qkept)
+        print(format("{{\"undo\": \"{}\", \"T\": {}, \"facts\": {}, \"bits_written\": {}, \"gone_exact_before\": {}, \"kept_exact_before\": {}, \"bits_after_half\": {}, \"gone_exact\": {}, \"kept_exact\": {}, \"bits_after_all\": {}, \"exact_after_all\": {}, \"book_answers_after_all\": {}, \"book_max_abs_diff\": {}}}",
+                     kind, sd.mem.T, len(facts), bits0, g0, k0, bits1, g1, k1,
+                     tam.bits(sd.mem), (g2 + k2) / 2.0, hits, tmax(tmax(abs(bk - bk0)))))
+    }
+}
+
 fn evaluate() {
     let m = OM.load(CK)
     let (facts, nbrs0) = make_facts(N)
@@ -453,6 +507,7 @@ fn evaluate() {
     let ns = new_bag_side(m, LAYER, fit, 0, set_new(), codes)
     write_facts(ns, m, facts)
     push(edits, ("shr+sdr nostop", Edit { model: m, side: [ns] }))
+    if opt("undo", "") != "" { undo(m, facts, fit, iopt("undo", 0), stop, codes, ws, bk0) }
     for (lab, e) in edits {
         let (ex, exlp) = score(e, exact)
         let (pa, _pl) = score(e, para)
