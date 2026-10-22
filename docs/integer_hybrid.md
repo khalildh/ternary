@@ -910,20 +910,33 @@ the diffusion steps of `mixed=` (the window on top of the bd3 mask), and the tea
 - The CPU's tensor code: `HM.amask_l`, layer l's (H, T, T) mask.
 - The kernels: `allow(i, j, mk, blk, L, w, s)` takes the head's window (w = WB[wo + h]: `HM.win_buf`, `win_off`) and S.
 
-A causal local head **skips the keys outside its window** instead of computing and masking them:
+A local head **skips the keys outside its window** instead of computing and masking them, under every mask, block
+diffusion's bd3 included. The window's gap and bd3's are one mechanism: each row and each tile of rows has up to two
+gaps of keys no allowed (i, j) falls in, in order. g1 is a local head's keys between its sinks and its window,
+[min(S, kwin), kwin) with kwin = pos + 1 − W (the lowest position of the tile's rows for a tile; under bd3 these are
+clean keys, below a noisy row's own block). g2 is bd3's (`kgap_*`, docs/diffusion.md "Speed of the doubled windows"),
+and g1 ends where g2 starts.
 
-- `attn_s` returns early on a 32 × 32 tile whose keys all lie below the window of its first row and past the sinks.
-- `softmax` / `dsoft` jump over a row's keys between its sinks and its window (`rgap_*`: the gap [min(S, kbeg(i)),
-  kbeg(i)), stepped over by the strided lanes as bd3's gaps are, `jfirst` / `jnext`).
-- `attn_v` and `attn_r` modes 0 / 1 jump over the 32-key slices between the sinks and the lowest row's window
-  (`tgap_*`, through `knext`).
-- `attn_r` modes 2 / 3 (dK̂, dV̂: sums over the queries) stop at the last query whose window holds the tile's keys.
+- `softmax` / `dsoft` step every lane over both of a row's gaps (`rg1hi`, `kgap_*`; `jfirst2` / `jnext2`).
+- `attn_v` and `attn_r` modes 0 / 1 jump over the 32-key slices in a tile's gaps (`tg1lo` / `tg1hi`, `kgap_*`;
+  `kfirst2` / `knext2`).
+- `attn_r` modes 2 / 3 (dK̂, dV̂: sums over the queries) stop at the last query whose window holds the key tile. Under
+  bd3 a clean key tile's clean queries stop there, and that gap joins the noisy rows' gap of bd3 (`qgap_*`).
+- **The grids are sized to the windows** (`HM.kgrid`, `kgrid_r`). `attn_s` enumerates a row tile's key tiles that
+  are not wholly in a gap (`tcount`, `tnth`). Its grid is as wide as the tiles a local head sees: its sinks' tiles and
+  ⌈(W − 1)/32⌉ + 1 window tiles. A threadgroup loops over the tiles g, g + width, ..., so a global head in the same
+  launch covers its row tile in a few passes. Under bd3, every head's grid also shrinks to the clean keys and the own
+  block's: about half the doubled window, with windows or without. `attn_r`'s dK̂ / dV̂ of a recomputed chunk launch
+  only the key tiles of the sinks and of the chunk's windows, because the parts below are zeros. A layer with no local
+  head keeps the full grid, apart from bd3's shrink. `attn_grid=0` (`HM.set_attn_grids(0)`) gives full grids, one
+  tile per threadgroup with the skipped ones exiting at once, as before; `attn_grid=2` gives grids one tile wide, so
+  every threadgroup loops (a test of the loops).
 
-The window's gaps and block diffusion's (`kgap_*`, docs/diffusion.md "Speed of the doubled windows") are one mechanism:
-`rgap_*` / `tgap_*` give a causal local head's gap and fall back to bd3's otherwise. Every sum stays exact, because
-skipped terms are zeros and the 1024-term folds are order-free. The other masks (`full`, block-causal, bd3) apply the
-window through `allow` without skipping (bd3 skips its own gaps). The grids stay the size of full attention, and a
-skipped threadgroup exits at once.
+Every sum stays exact, because skipped terms are zeros and the 1024-term folds are order-free. Which tiles a
+threadgroup computes changes nothing either: each tile writes its own outputs, and the saturation counts are sums.
+`attn_grid` 0, 1 and 2 give the same integers, with every layout and with none. Not skipped: under the full and
+block-causal masks, a local head's keys more than W positions above the query, and under bd3, the out-of-window
+noisy keys of a noisy row's own block (blocks wider than W); `allow` masks them.
 
 **Decoding**: the cache keeps every position (simplest, exact), and a local head's step reads only its window and its
 sinks:
@@ -966,7 +979,12 @@ The grown model computes the source's logits through the windows (`grow.core.Ste
 - the next phases' options together with windows (the two-level head, trit E, qlevels=4, YaRN, mixed=2, lr_layers;
   T 96 compiled, CPU and Metal, attn=stored / recompute, dattn= recompute / stored; T 32 in the interpreter);
 - the crash path (`fail_test=`): the report and dump, `eval` of the dump with the run's layout, the resumed run ==
-  a never-failed one.
+  a never-failed one;
+- the grids (`attn_grid=` 0 / 1 / 2: full, sized, one tile wide), against the spec. In the kernels' simulation: T 160,
+  stored and recomputed, and mixed=2. Compiled on Metal: T 300 / 1100 with a local and a global head, and
+  `test_compiled_grids`, AR steps at T 256 with mixed=2 at L 256 (bd3 windows of 512 rows, where the sized grids
+  bind for global heads too). These run with windows and without any (the all-global layout), stored and recomputed,
+  with the doubled windows recomputed or stored.
 
 **The lens** reads the layout too: `intref_hybrid_decode.load_params` keeps `window.npy` as `cfg.window`,
 `intref_hybrid.ckpt_kw` passes it to the Trainer, and `ckpt_lcfg(cfg, c, l)` gives layer l's windowed cfg to the tools
@@ -987,10 +1005,28 @@ per head (the pile5 per-head layout of its layers 1, 4, 6, 10: 20 of 32 heads lo
 | 4096 | 2500 / 2751 | 2173 / 2392 (1.15× / 1.15×) | 1771 / 2254 (1.41× / 1.22×) |
 | 8192 | 4401 / 4894 | 2887 / 3109 (1.52× / 1.57×) | 2623 / 2923 (1.68× / 1.67×) |
 
-The gain grows with the context, as the cost model predicts (attention is most of an 8k step). It is below the cost
-model's ~2× at 8k because the grids stay full-size (skipped threadgroups still launch) and a local head still pays for
-its sink, its window's partial slices and the non-attention work. Separate `hybrid_int_train train` runs of the same
-shapes (20 steps each, back to back) varied up to 3× from run to run with the shared GPU, so they gave no usable ratio.
+The gain grows with the context, as the cost model predicts (attention is most of an 8k step). Separate
+`hybrid_int_train train` runs of the same shapes (20 steps each, back to back) varied up to 3× from run to run with
+the shared GPU, so they gave no usable ratio.
+
+**Grids sized to the windows** (`attn_grid=1`, the default above) were measured on a quiet GPU (next6 paused; no other
+GPU job during the runs). `hybrid_int_window_bench grids=both` interleaves every layout with sized and full grids in one
+process. The shapes are as above; ms per step, min / median of 8 (4k) or 6 (8k) blocks of 2 steps:
+
+| seq | full | per head, full grid | per head, sized | layers, full grid | layers, sized |
+|---:|---:|---:|---:|---:|---:|
+| 4096 | 921 / 926 | 749 / 760 (1.23×) | 730 / 747 (1.26×) | 697 / 718 (1.32×) | 694 / 711 (1.33×) |
+| 8192 | 3037 / 3063 | 1962 / 2021 (1.55×) | 2000 / 2010 (1.52×) | 1735 / 1782 (1.75×) | 1742 / 1764 (1.74×) |
+
+Main's build before the change (separate runs, the same quiet GPU, 6 blocks) gave the same ratios: 4k 982 / 785 / 747
+(1.25× / 1.31×), 8k 3157 / 2099 / 1842 (1.50× / 1.71×). Sizing the grids changes the step by at most 2-3 %, within the
+noise: a threadgroup that exits at once costs next to nothing. The windows' gain is already what the attention's cost
+predicts. A per-kernel profile at 8k (`TERN_GPU_BATCH_PROF=3`, GPU ms per step) puts the attention kernels (`attn_s`,
+`softmax`, `attn_v`, `dsoft`, `attn_r`) at 2455 ms with full attention and 1080 ms with 3 of 4 layers local. The cost
+model gives 2455 × (1/4 + 3/4 × 1/4) = 1074 ms (a local query sees ~1024 keys, a causal one ~4096 on average). The
+rest of the step (`immh`, the GEMMs: ~580 ms, the same in both) is why the step gains 1.74× and not the attention's
+2.3×. The largest attention kernels left are `attn_v` (P·v̂) and `attn_r` mode 1 (dQ). They scale with the keys a
+head sees, so only a cheaper kernel would make them faster.
 
 Decoding: `hybrid_int_step_bench` (now with `window=FILE`) on `runs/pile5/step_14783` (12 layers, 8 heads) at position
 8000, the whole matrix-vector step (`attn_split` past 512 positions), the minimum over 2 runs of 8 blocks: full 2.44

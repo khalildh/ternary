@@ -128,9 +128,11 @@ Most heads look at the last few dozen tokens, so full attention in every layer i
   or recomputed, lr_layers, attn=recompute; the crash reports), and the lens reads `window.npy` too. Measured speed
   (alongside the next6 run, so noisy; docs/integer_hybrid.md "Speed"): a training step at 4 layers is 1.15× / 1.52×
   faster at 4k / 8k with the per-head layout (20 of 32 heads local) and 1.41× / 1.68× with 3 of 4 layers local; a
-  decode step at position 8000 of the 12-layer pile5 model 1.21× (per head) / 1.23× (layers). Left to do: a ring-buffer
-  cache (the cache still keeps every position: decoding memory is unchanged, 82 MB at 8k; 37 MB with one), and grids
-  sized to the windows (skipped threadgroups still launch).
+  decode step at position 8000 of the 12-layer pile5 model 1.21× (per head) / 1.23× (layers). The attention's grids are
+  sized to the windows, and under block diffusion's mask local heads skip their out-of-window keys too. On a quiet GPU
+  this changed the step by at most 2-3 %, because the windows' gain already matched the attention's cost model
+  (docs/integer_hybrid.md "Grids sized to the windows"). Left to do: a ring-buffer cache. The cache still keeps every
+  position, so decoding memory is unchanged: 82 MB at 8k, 37 MB with a ring buffer.
 
 ## A trit vocabulary table (embedding / tied head)
 

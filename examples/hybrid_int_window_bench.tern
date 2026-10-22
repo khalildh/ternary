@@ -4,9 +4,12 @@
 # median ms per step over the blocks. A fresh model (the trainer's initialization) on random tokens.
 #   hybrid_int_window_bench [vocab=32768] [dim=768] [layers=4] [heads=8] [ffn_dk=80] [seq=4096] [batch=1]
 #                           [window=1024] [blocks=6] [k=2] [attn=recompute] [qlevels=4] [update=1] [yarn=L]
+#                           [grids=both|sized|full] [layouts=full,perhead,layers]
 # The layouts: full (every head global); perhead (layers=4, heads=8: the per-head layout of runs/pile5's layers 1, 4,
 # 6, 10 — the heads with <= 10 % attention mass beyond 1024 keys local, 20 of 32, docs/next_pretraining.md); layers
-# (every layer local but the last: 3 of 4, the 8 local + 4 global layout's share).
+# (every layer local but the last: 3 of 4, the 8 local + 4 global layout's share). grids=both (the default): each
+# layout with the attention's grids sized to the windows (HM.set_attn_grids(1), the trainer's default) and full
+# (set_attn_grids(0): every key tile launched, the skipped ones exiting at once, as before), interleaved too.
 import hybrid_int_model as HM
 import hybrid_model as FM
 
@@ -52,9 +55,27 @@ fn layout(kind) -> tensor[int64, 1] {
     }
     return v
 }
-let kinds = ["full", "perhead", "layers"]
+let GR = opt("grids", "both")
+let gmodes = [1]
+if GR == "both" { gmodes = [0, 1] } else if GR == "full" { gmodes = [0] } else if GR != "sized" {
+    panic(format("grids={}: both, sized or full", GR))
+}
+let kinds = []
 let lays = []
-for k in kinds { push(lays, layout(k)) }
+let gm = []
+for k in split(opt("layouts", "full,perhead,layers"), ",") {
+    for g in gmodes {
+        if k != "full" | g == gmodes[0] {        # (full attention: no local head, the grids are full either way)
+            push(kinds, k + select_str(len(gmodes) > 1 & k != "full", select_str(g == 1, " sized", " full grid"), ""))
+            push(lays, layout(k))
+            push(gm, g)
+        }
+    }
+}
+fn select_str(c: logic, a: str, b: str) -> str {
+    if c { return a }
+    return b
+}
 HM.set_window(c, lays[0])
 
 let P = HM.from_float(c, FM.init_params(FM.cfg_of(HM.cfg_vec(c)), 1), 1)
@@ -83,10 +104,12 @@ fn q(l: list[int], f: float) -> int {
 }
 HM.set_window(c, lays[0])
 let w0 = steps(1)                                       # (warm-up: pipelines, the weights' half copies)
-let TS = [[], [], []]
+let TS = []
+for k in kinds { push(TS, []) }
 for b in 0..NB {
     for i in 0..len(kinds) {
         HM.set_window(c, lays[i])
+        HM.set_attn_grids(gm[i])
         push(TS[i], steps(NK) / NK)
     }
 }
