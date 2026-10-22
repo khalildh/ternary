@@ -74,6 +74,26 @@ inline long w_bfirst(long v) { return as_type<long>(w_bfirst(as_type<ulong>(v)))
 TERN_SG64(long)
 TERN_SG64(ulong)
 
+// 64-bit integer <-> float32 conversions in 32-bit operations: the same values as Metal's own (round to nearest even;
+// truncation toward zero), at a third (float -> int) to two thirds (int -> float) of their cost
+inline float w_u2f(ulong u) {
+    uint hi = uint(u >> 32), lo = uint(u), n = clz(hi);
+    uint top = (hi << (n & 31u)) | ((lo >> 1) >> (31u - (n & 31u))) | ((lo << (n & 31u)) != 0u ? 1u : 0u);
+    return hi == 0u ? float(lo) : float(top) * as_type<float>((159u - n) << 23);
+}
+inline float w_i2f(long v) {
+    float f = w_u2f(v < 0 ? 0UL - as_type<ulong>(v) : as_type<ulong>(v));
+    return v < 0 ? -f : f;
+}
+inline ulong w_f2u(float a) {
+    uint hi = uint(a * 2.3283064365386963e-10f);
+    return (ulong(hi) << 32) | ulong(uint(a - float(hi) * 4294967296.0f));
+}
+inline long w_f2i(float f) {
+    ulong u = w_f2u(fabs(f));
+    return as_type<long>(f < 0.0f ? 0UL - u : u);
+}
+
 // the lane's elements of an 8 x 8 simdgroup matrix: row, and the first of two columns
 inline uint w_mat_row(uint lane) { return ((lane / 4) & 4) + (lane / 2) % 4; }
 inline uint w_mat_col(uint lane) { return ((lane / 4) & 2) * 2 + (lane % 2) * 2; }
@@ -117,7 +137,7 @@ kernel void mma_to_half(device const long *b_src [[buffer(0)]],
             if (bool(int((v8_x < long(P0.lo))) | int((v8_x > long(127L))))) {
                 v3_bad = true;
             }
-            v7_v = half(float(min(max(v8_x, long(-128L)), long(127L))));
+            v7_v = half(w_i2f(min(max(v8_x, long(-128L)), long(127L))));
         }
         b_dst[w_add(w_mul(ulong(v2_r), ulong(P0.Lp)), ulong(v6_c))] = v7_v;
     }
@@ -889,7 +909,7 @@ inline long f_q8(long a_x, long a_mm, uint a_r, device atomic_uint *_ferr, threa
         return long(0L);
     }
     long v223_v = w_mul(w_abs(a_x), long(127L));
-    long v224_q0 = long((float(v223_v) / float(a_mm)));
+    long v224_q0 = w_f2i((w_i2f(v223_v) / w_i2f(a_mm)));
     long v225_rem = w_sub(v223_v, w_mul(v224_q0, a_mm));
     while (true) {
         if (!((v225_rem < long(0L)))) break;
@@ -1091,12 +1111,12 @@ kernel void qe_quant(device const long *b_E [[buffer(0)]],
             long v263_e = b_E[w_add(w_mul(ulong(v252_t), ulong(P0.n)), ulong(v259_i))];
             const uint t264 = f_lowbias32(w_add(v262_idx, P0.key_dx), I);
             const long t265 = f_q8(v263_e, v253_mm, t264, _ferr, I);
-            v260_qx = half(float(t265));
+            v260_qx = half(w_i2f(t265));
             if ((P0.dw != uint(0))) {
                 const long t266 = f_rshr_u(w_mul(v263_e, v254_a), v256_k, I);
                 const uint t267 = f_lowbias32(w_add(v262_idx, P0.key_dw), I);
                 const long t268 = f_q8(t266, v255_mw, t267, _ferr, I);
-                v261_qw = half(float(t268));
+                v261_qw = half(w_i2f(t268));
             }
         }
         ulong v269_o = w_add(w_mul(ulong(v252_t), ulong(P0.Lp)), ulong(v259_i));
