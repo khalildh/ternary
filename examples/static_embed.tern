@@ -1,0 +1,271 @@
+# A ternary static embedder: a text's embedding is the sum of its tokens' rows in a V x D trit table, compared by
+# cosine. Trained contrastively on (question, answer) pairs (in-batch negatives: InfoNCE, Sentence Transformers'
+# MultipleNegativesRankingLoss) with the integer trit update (examples/trit_update.tern), integers throughout:
+# the forward sums trits, the softmax is iexp's, the gradient is fixed point. docs/static_embed.md.
+#
+#   uv run python -m tern.compiler examples/static_embed.tern --run -- key=value ...
+#
+# Data (examples/static_embed_prep.tern): DIR/{train,test}.{q,a}.{ids,len}.npy.
+# Options: dir (data/static_embed), V (59049), D (512), B (2048: pairs per step), steps (0: one pass over the pairs),
+# scale (20: the logits are scale x cosine), eta (7864, Q16), gamma (197, Q16), seed (0), every (50: log),
+# eval_every (500), mrl (0: Matryoshka losses also on the first D/2, D/4, ... dims, this many halvings), exact (0: 1
+# multiplies the gradient in int64 instead of row-scaled int8), out (a .npy for the table), init (a table to start
+# from), eval_only (0), frac (0: the update's accumulator fraction bits, 0..5: trit_update.state_frac).
+
+import trit_update as U
+
+let argv = args()
+let OPTS = map_new()
+for a in argv {
+    let kv = split(a, "=")
+    if len(kv) != 2 { panic("static_embed: arguments are key=value, not " + a) }
+    map_set(OPTS, kv[0], kv[1])
+}
+fn sopt(k, d) { return map_get_or(OPTS, k, d) }
+fn iopt(k, d) { return parse_int(map_get_or(OPTS, k, str(d))) }
+
+fn arange(n) { return tensor(range(n), "int64") }
+fn col(v: tensor[int64, 1]) -> tensor[int64, 2] { return reshape(v, [len(v), 1]) }
+fn row(v: tensor[int64, 1]) -> tensor[int64, 2] { return reshape(v, [1, len(v)]) }
+
+type Side = { ids: tensor[int32, 2], len: tensor[int32, 1] }
+
+fn side(dir, name) -> Side {
+    return Side { ids: load_tensor(dir + "/" + name + ".ids.npy", "int32", 2),
+                  len: load_tensor(dir + "/" + name + ".len.npy", "int32", 1) }
+}
+
+# the rows idx of a side: token ids (int64) and 0/1 weights for the ids kept
+fn gather(s: Side, idx: tensor[int64, 1]) -> (tensor[int64, 2], tensor[int64, 2]) {
+    let ids = cast(take(s.ids, idx), "int64")
+    let T = shape(s.ids)[1]
+    let w = cast(lt(row(arange(T)), col(cast(take(s.len, idx), "int64"))), "int64")
+    return (ids, w)
+}
+
+# embeddings: the sums of the rows (|x| <= T <= 127: int8) and their norms (>= 1)
+fn embed(E: tensor[ptrit, 2], ids: tensor[int64, 2], w: tensor[int64, 2]) -> (tensor[int8, 2], tensor[int64, 1]) {
+    let X = take_wsum(E, ids, w)
+    return (cast(X, "int8"), max(isqrt(tsum(X * X)), 1))
+}
+
+# M @ X for an int64 M: each row of M stochastically rounded to 7 bits (rshr_sr by its own shift), the int8 kernel,
+# the shifts put back; exact: in int64
+fn mm(M: tensor[int64, 2], X: tensor[int8, 2], exact, seed, ctr) -> tensor[int64, 2] {
+    if exact != 0 { return M @ cast(X, "int64") }
+    let s = clamp(bitlen(tmax(abs(M))) - 7, 0, 62)
+    let p2 = col(shl(s * 0 + 1, s))
+    let M8 = cast(floordiv(M + floordiv(rand32([shape(M)[0], shape(M)[1]], seed, ctr) * p2, 4294967296), p2), "int8")
+    return shl(M8 @ X, col(s))
+}
+
+type Step = { loss: float, top1: int, dq: tensor[int64, 2], da: tensor[int64, 2] }
+
+# InfoNCE of queries Q against answers A (row i's positive is answer i), and its gradient with respect to the
+# embeddings (up to a positive factor per call, which the update's normalizer removes): with c the cosines, z =
+# scale c, p = softmax(z) by rows, g = p - I,
+#   dq_i = (1 / |q_i|) (sum_j g_ij a_j / |a_j| - (sum_j g_ij c_ij) q_i / |q_i|)
+#   da_j = (1 / |a_j|) (sum_i g_ij q_i / |q_i| - (sum_i g_ij c_ij) a_j / |a_j|)
+# in units of 2^32 (g and c Q16).
+fn infonce(Q: tensor[int8, 2], nq: tensor[int64, 1], A: tensor[int8, 2], na: tensor[int64, 1], scale, exact, seed,
+           ctr) -> Step {
+    let B = shape(Q)[0]
+    let S = Q @ transpose(A)
+    let c = floordiv(shl(S, 16), col(nq) * row(na))
+    let z = c * scale
+    let m = tmax(z)
+    let e = iexp(z - col(m))
+    let se = tsum(e)
+    let p = floordiv(shl(e, 16), col(se))
+    let diag = arange(B) * (B + 1)
+    let eii = to_ints(take(reshape(e, [-1]), diag))
+    let zii = to_ints(take(reshape(z, [-1]), diag))
+    let ses = to_ints(se)
+    let ms = to_ints(m)
+    let loss = 0.0
+    let top1 = 0
+    for i in 0..B {
+        loss = loss + log(float(ses[i])) - log(float(max(eii[i], 1)))
+        if zii[i] == ms[i] { top1 = top1 + 1 }
+    }
+    let g = p - shl(cast(eq(col(arange(B)), row(arange(B))), "int64"), 16)
+    let gc = g * c
+    let dq = floordiv(mm(floordiv(shl(g, 16), row(na)), A, exact, seed, 2 * ctr) -
+                      floordiv(col(tsum(gc)) * cast(Q, "int64"), col(nq)), col(nq))
+    let gt = contiguous(transpose(g))
+    let da = floordiv(mm(floordiv(shl(gt, 16), row(nq)), Q, exact, seed, 2 * ctr + 1) -
+                      floordiv(col(tsum(contiguous(transpose(gc)))) * cast(A, "int64"), col(na)), col(na))
+    return Step { loss: loss / float(B), top1: top1, dq: dq, da: da }
+}
+
+# the first k columns of an int8 matrix (a copy), and an int64 (B, k) matrix widened to D columns with zeros
+fn first_cols(X: tensor[int8, 2], k) -> tensor[int8, 2] { return contiguous(transpose(transpose(X)[0..k])) }
+fn widen(X: tensor[int64, 2], D) -> tensor[int64, 2] {
+    let W = zeros("int64", [shape(X)[0], D])
+    assign(transpose(W)[0..shape(X)[1]], transpose(X))
+    return W
+}
+
+# Retrieval over the test pairs: each question against every test answer; the answer's rank is the number of answers
+# with a strictly larger cosine (S_ij / |a_j| > S_ii / |a_i|, exact). Returns [MRR@10, R@1, R@10, NDCG@10] (x 10^4)
+# on the first k dims.
+fn evaluate(E: tensor[ptrit, 2], tq: Side, ta: Side, k) -> ints {
+    let n = len(tq.len)
+    let all = arange(n)
+    let (qi, qw) = gather(tq, all)
+    let (ai, aw) = gather(ta, all)
+    let qe = embed(E, qi, qw)
+    let ae = embed(E, ai, aw)
+    let Q = first_cols(qe.0, k)
+    let A = first_cols(ae.0, k)
+    let na = max(isqrt(tsum(cast(A, "int64") * cast(A, "int64"))), 1)
+    let mrr = 0.0
+    let r1 = 0
+    let r10 = 0
+    let ndcg = 0.0
+    let lo = 0
+    while lo < n {
+        let hi = min(lo + 500, n)
+        let S = Q[lo..hi] @ transpose(A)
+        let own = arange(hi - lo) * n + arange(hi - lo) + lo
+        let sii = take(reshape(S, [-1]), own)
+        let rk = to_ints(tsum(cast(gt(S * col(na[lo..hi]), col(sii) * row(na)), "int64")))
+        for r in rk {
+            if r == 0 { r1 = r1 + 1 }
+            if r < 10 {
+                r10 = r10 + 1
+                mrr = mrr + 1.0 / float(r + 1)
+                ndcg = ndcg + log(2.0) / log(float(r + 2))
+            }
+        }
+        lo = hi
+    }
+    let out = ints_zeros(4)
+    out[0] = int(10000.0 * mrr / float(n))
+    out[1] = 10000 * r1 / n
+    out[2] = 10000 * r10 / n
+    out[3] = int(10000.0 * ndcg / float(n))
+    return out
+}
+
+fn pct(x) { return str(float(x) / 100.0) }
+
+fn report(E, tq, ta, D, mrl) {
+    let k = D
+    let lvl = 0
+    let parts = []
+    while lvl <= max(mrl, 2) && k >= 32 {
+        let r = evaluate(E, tq, ta, k)
+        push(parts, format("D={}: MRR@10 {} R@1 {} R@10 {} NDCG@10 {}", k, pct(r[0]), pct(r[1]), pct(r[2]), pct(r[3])))
+        k = k / 2
+        lvl = lvl + 1
+    }
+    return join(parts, " | ")
+}
+
+let dir = sopt("dir", "data/static_embed")
+let V = iopt("V", 59049)
+let D = iopt("D", 512)
+let B = iopt("B", 2048)
+let scale = iopt("scale", 20)
+let eta = iopt("eta", 7864)
+let gamma = iopt("gamma", 197)
+let seed = iopt("seed", 0)
+let every = iopt("every", 50)
+let eval_every = iopt("eval_every", 500)
+let mrl = iopt("mrl", 0)
+let exact = iopt("exact", 0)
+let out = sopt("out", "")
+
+# check=PREFIX: the gradient of a random batch (B pairs of up to 40-token sums, D dims), exact and int8, saved as
+# PREFIX.{q,a,dq,da,dq8,da8}.npy for tests/test_static_embed.py
+if sopt("check", "") != "" {
+    let pre = sopt("check", "")
+    let Qc = cast(floordiv(rand32([B, D], seed, 1) * 81, 4294967296) - 40, "int8")
+    let Ac = cast(floordiv(rand32([B, D], seed, 2) * 81, 4294967296) - 40, "int8")
+    let nqc = max(isqrt(tsum(cast(Qc, "int64") * cast(Qc, "int64"))), 1)
+    let nac = max(isqrt(tsum(cast(Ac, "int64") * cast(Ac, "int64"))), 1)
+    let rx = infonce(Qc, nqc, Ac, nac, scale, 1, seed, 0)
+    let r8 = infonce(Qc, nqc, Ac, nac, scale, 0, seed, 0)
+    save_tensor(pre + ".q.npy", Qc)
+    save_tensor(pre + ".a.npy", Ac)
+    save_tensor(pre + ".dq.npy", rx.dq)
+    save_tensor(pre + ".da.npy", rx.da)
+    save_tensor(pre + ".dq8.npy", r8.dq)
+    save_tensor(pre + ".da8.npy", r8.da)
+    print(format("loss {}", rx.loss))
+    exit(0)
+}
+let tq = side(dir, "test.q")
+let ta = side(dir, "test.a")
+let E = cast(cast(floordiv(rand32([V, D], seed, 0) * 3, 4294967296) - 1, "trit"), "ptrit")
+if sopt("init", "") != "" { E = cast(load_tensor(sopt("init", ""), "trit", 2), "ptrit") }
+if iopt("eval_only", 0) != 0 {
+    print(report(E, tq, ta, D, mrl))
+    exit(0)
+}
+let trq = side(dir, "train.q")
+let tra = side(dir, "train.a")
+let N = len(trq.len)
+let steps = iopt("steps", 0)
+if steps <= 0 { steps = N / B }
+rand_seed(seed + 1)
+let order = range(N)
+shuffle(order)
+let st = U.state_frac(E, seed + 2, iopt("frac", 0))
+print(format("static_embed: V {} D {} B {} scale {} eta {} gamma {} mrl {} exact {}; {} pairs, {} steps", V, D, B,
+             scale, eta, gamma, mrl, exact, N, steps))
+print(format("step 0: {}", report(E, tq, ta, D, mrl)))
+let t0 = clock_ns()
+let lsum = 0.0
+let tsum1 = 0
+let fsum = 0
+let pos = 0
+let last = 0
+for t in 1..steps + 1 {
+    if pos + B > N {
+        shuffle(order)
+        pos = 0
+    }
+    let idx = tensor(order[pos..pos + B], "int64")
+    pos = pos + B
+    let (qi, qw) = gather(trq, idx)
+    let (ai, aw) = gather(tra, idx)
+    let qe = embed(E, qi, qw)
+    let ae = embed(E, ai, aw)
+    let Q = qe.0
+    let A = ae.0
+    let r = infonce(Q, qe.1, A, ae.1, scale, exact, seed + 3, 4 * t)
+    let dq = r.dq
+    let da = r.da
+    let k = D / 2
+    let lvl = 1
+    while lvl <= mrl && k >= 32 {
+        let Qk = first_cols(Q, k)
+        let Ak = first_cols(A, k)
+        let nqk = max(isqrt(tsum(cast(Qk, "int64") * cast(Qk, "int64"))), 1)
+        let nak = max(isqrt(tsum(cast(Ak, "int64") * cast(Ak, "int64"))), 1)
+        let rk = infonce(Qk, nqk, Ak, nak, scale, exact, seed + 3, 4 * t + lvl)
+        dq = dq + widen(rk.dq, D)
+        da = da + widen(rk.da, D)
+        k = k / 2
+        lvl = lvl + 1
+    }
+    let G = scatter_wadd(scatter_wadd(zeros("int64", [V, D]), qi, qw, dq), ai, aw, da)
+    let sh = max(U.bits(tmax(tmax(abs(G)))) - 30, 0)
+    let flips = U.update(E, st, rshr(G, sh), eta, gamma)
+    lsum = lsum + r.loss
+    tsum1 = tsum1 + r.top1
+    fsum = fsum + flips
+    if t - last == every || t == steps {
+        let n = t - last
+        last = t
+        print(format("step {}: loss {} in-batch top1 {}% flips/step {} ({} ms/step)", t, lsum / float(n),
+                     100.0 * float(tsum1) / float(n * B), fsum / n, (clock_ns() - t0) / 1000000 / t))
+        lsum = 0.0
+        tsum1 = 0
+        fsum = 0
+    }
+    if t - eval_every * (t / eval_every) == 0 || t == steps { print(format("step {}: {}", t, report(E, tq, ta, D, mrl))) }
+}
+if out != "" { save_tensor(out, cast(E, "trit")) }
