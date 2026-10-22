@@ -405,6 +405,21 @@ fn setup_groups(c: HM.Cfg, dir) {
 }
 # elazy=1: the lazy rule on E (a semantic change, docs/integer_hybrid.md "E's per-step cost"): a row of E the step
 # does not touch (an input token's, or in a kept row's target group) is not stepped; give it on every resume
+# router_lr= / router_shift= (NE > 1): the router own step, and the shift on its scores. Default 0 / 0,
+# which is the frozen router -- every earlier mixture run reproduces exactly.
+fn setup_router(c: HM.Cfg) {
+    if c.NE > 1 {
+        let rl = parse_int(opt("router_lr", "0"))
+        HM.set_router_lr(rl)
+        HM.set_router_shift(parse_int(opt("router_shift", "0")))
+        if rl > 0 {
+            print(format("router: trained, lr {} (int16 master units per step for the strongest weight)", rl))
+        } else {
+            print("router: frozen (router_lr=0); only the balancing bias moves it")
+        }
+    }
+}
+
 fn setup_elazy(c: HM.Cfg) {
     if opt("elazy", "0") == "1" {
         if c.NG == 0 | TEACHER != "" | TCACHE != "" | ETRIT {
@@ -1085,6 +1100,7 @@ if mode == "steps" {
     let X = HM.with_gain_wd(HM.ctx(c, GPU), parse_int(opt("gain_wd", "0")))
     let Bw = HM.bwd_bufs(X)
     setup_elazy(c)
+    setup_router(c)
     setup_teacher(c, seed)
     mixed_setup(X)
     let toks = load_tensor(dir + "/tok.npy", "int64", 2)
@@ -1511,6 +1527,7 @@ fn train(run) {
         append_file(run + "/log.txt", format("lr_mult {} {}\n", step0 + 1, shown))
     }
     setup_elazy(c)
+    setup_router(c)
     setup_teacher(c, seed)
     mixed_setup(X)
     if MIXED > 0 & (train_mask != "" | train_img != "") {

@@ -360,6 +360,11 @@ fn gathered(c: Cfg) -> logic { return c.NG > 0 & len(GATHER) > 0 }
 # (NE > 1) router_shift=: the right shift on a router score before the balancing bias. The dot of two int8
 # vectors over D reaches 127^2 D (about 10^6 at D = 64), while the gate splits 65536 over s0 - s1, so an
 # unshifted gap saturates the gate (and with it the router's gradient). 0: no shift.
+# (NE > 1) router_lr=: the router step in int16 master units for the batch strongest router weight
+# (256 of them is one int8 level). 0: the router is frozen, moved only by the balancing bias.
+let RLR = [0]
+fn set_router_lr(v) { RLR[0] = v }
+fn router_lr() { return RLR[0] }
 let RSH = [0]
 fn set_router_shift(v) { RSH[0] = v }
 fn router_shift() { return RSH[0] }
@@ -742,6 +747,9 @@ type GBufs = { S: tensor[int64, 1], DPS: tensor[int32, 1], DS: tensor[int64, 1],
                DXE: tensor[int32, 2],                         # (NE > 1) dY masked to one expert's rows
                EC: tensor[int32, 1],                          # (NE > 1) tokens routed to each (layer, expert)
                GT: tensor[int64, 1],                          # (NE > 1) the top-2 gates, Q16, summing to 65536
+               DT: tensor[int32, 1],                          # (NE > 1) per layer t0 - t1, for the gate gradient
+               DG: tensor[int64, 1],                          # (NE > 1) dL/du per token (one layer at a time)
+               GRT: tensor[int64, 1],                         # (NE > 1) the routers weight gradient
                RB: RuleBufs,
                IH: tensor[int16, 1] }                # (DI > 0) the image rows as halves (p64(N) x p64(DI))
 
@@ -819,6 +827,7 @@ fn gbufs(c: Cfg, N, KP, gpu: logic, TC, rcm, TW) -> GBufs {
                        KM: zeros("int64", [0]), PART: zeros("int32", [0]),
                        CT: zeros("int64", [0, 0]), CP: zeros("int64", [0]), UM: zeros("int64", [0]),
                        SAT: zeros("int32", [0]), FL: zeros("int32", [0]), WHO: zeros("int32", [0]), ES: zeros("int64", [0]), DXE: zeros("int32", [0, 0]), EC: zeros("int32", [0]), GT: zeros("int64", [0]),
+                       DT: zeros("int32", [0]), DG: zeros("int64", [0]), GRT: zeros("int64", [0]),
                        RB: rule_bufs(c, false), IH: zeros("int16", [0]) }
     }
     let BHTT = c.B * c.H * TC * TW                    # (TC = T but for the recomputed attention's chunks; TW = T but
@@ -835,6 +844,14 @@ fn gbufs(c: Cfg, N, KP, gpu: logic, TC, rcm, TW) -> GBufs {
         push(KN, zeros("int8", [2 * N * c.D]))
     }
     let part = 2 * N * c.D * max(c.NE, 1)             # two limb partials, or one per expert (experts)
+    let ndt = 0                                       # (NE > 1) the router gradient buffers
+    let ndg = 0
+    let ngrt = 0
+    if c.NE > 1 {
+        ndt = c.NL * N * c.D
+        ndg = N
+        ngrt = c.NL * c.NE * c.D
+    }
     let VH = c.V                                      # the head's rows (gathered: E's products have their own buffers)
     if gathered(c) { VH = max(c.NG, 1) }
     for mn in [[VH, c.D], [3 * c.D, c.D], [c.D, c.D], [2 * c.F, c.D], [c.D, 2 * KP], [c.D, max(c.DI, 1)], [max(c.NG, 1), c.D]] {
@@ -893,6 +910,7 @@ fn gbufs(c: Cfg, N, KP, gpu: logic, TC, rcm, TW) -> GBufs {
                    FL: zeros("int32", [2]), WHO: zeros("int32", [2 * nwho(c, N)]), ES: zeros("int64", [max(c.NE, 0) * c.NL * c.D]),
                    DXE: zeros("int32", [nwho(c, N), c.D]), EC: zeros("int32", [max(c.NE, 0) * c.NL]),
                    GT: zeros("int64", [2 * nwho(c, N)]),
+                   DT: zeros("int32", [ndt]), DG: zeros("int64", [ndg]), GRT: zeros("int64", [ngrt]),
                    RB: rule_bufs(c, true), IH: zeros("int16", [NP * p64(c.DI)]) }
 }
 
@@ -2686,7 +2704,7 @@ fn gcube_moe(X: Ctx, P: Params, N, l) {
              [N, D, X.KP, 0, 0, 0, 1, fdiv(X.KP, 8), 0, 0, 0, pair_cols(X), p64(D), e * N * D, D, 1, 0, 8])
     }
     launch(K.cube_epi_moe, cdiv(N * D, 256), X.G.PART, X.G.A2[l], X.G.ES, X.G.WHO, X.G.GT, X.XM[l],
-           X.X[l + 1], N, D, c.NE, l, X.G.SAT)
+           X.X[l + 1], X.G.DT, N, D, c.NE, l, X.G.SAT)
 }
 
 fn gcube(X: Ctx, l, MC: Mat) { gcube_rows(X, X.N, l, MC) }
@@ -2942,6 +2960,10 @@ fn gpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int64, 1], t, seed) {
             # Exactness is a property of the CONVERSION, not of training: once the experts differ there is
             # no dense run to match, so each expert's own error quantizer is fine here.
             if fr { gpair(X, l, N) }
+            if RLR[0] > 0 {                           # (router_lr=: the router gradient, above)
+                launch(K.route_gate_grad, cdiv(N * 32, 256), flat32(Bw.DX), G.DT, G.GT, G.DG, N, D, l)
+                launch(K.route_w_grad, cdiv(c.NE * D, 64), flat8(X.MQ[l]), G.DG, G.WHO, G.GRT, N, D, c.NE, l)
+            }
             for e in 0..c.NE {
                 let ME = P.mats[ci(c, l, e)]
                 launch(K.row_pick, cdiv(N * D, 256), flat32(Bw.DX), flat32(G.DXE), G.WHO, G.GT, e, N, D)
@@ -3167,6 +3189,13 @@ fn gpu_update_queue(X: Ctx, P: Params, lr0, clip) {
     }
     let cl = 0
     if clip == 1 { cl = 1 }
+    if RLR[0] > 0 & X.cfg.NE > 1 {                    # (router_lr=: one step per layer router)
+        let nrd = X.cfg.NE * X.cfg.D
+        for l in 0..X.cfg.NL {
+            let RT = P.mats[ri(X.cfg, l)]
+            launch(K.router_apply, 1, G.GRT, reshape(RT.P, [-1]), flat8(RT.W), l * nrd, nrd, RLR[0])
+        }
+    }
     launch(K.rclip, 1, RB.SQ, RB.TB, RB.GM, G.FL, nm + ng, X.N * 256, cl)
     launch(K.rnorm, cdiv(RB.R, 64), RB.SQ, RB.R2, RB.KS, RB.RI, RB.TB, RB.GM, RB.R)
     etrit_queue(X, P, lr_of(lr0, 0))                  # (trit E: etrit_row, or after the batch: etrit_gpu)

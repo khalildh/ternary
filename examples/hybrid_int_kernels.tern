@@ -432,8 +432,8 @@ gpu kernel route_top2(MQ: buf[int8], EC: buf[atomic_uint32], RT: buf[int8], BIAS
 # residual. That order is what keeps the conversion exact (scripts/research/moe_split.py: rounding each expert
 # separately differs by 2-5 units a layer). PART holds NE sets of two-limb partials, expert e at e * 2 * N * D.
 gpu kernel cube_epi_moe(PART: buf[int32], A2: buf[int64], E: buf[int64], WHO: buf[int32], GT: buf[int64],
-                        XM: buf[int32], X: buf[int32], N: uint32, D: uint32, NE: uint32, L: uint32,
-                        SAT: buf[atomic_uint32]) group 256 {
+                        XM: buf[int32], X: buf[int32], DT: buf[int32], N: uint32, D: uint32, NE: uint32,
+                        L: uint32, SAT: buf[atomic_uint32]) group 256 {
     let i = global_id()
     let ns: uint32 = 0
     if i < N * D {
@@ -445,12 +445,19 @@ gpu kernel cube_epi_moe(PART: buf[int32], A2: buf[int64], E: buf[int64], WHO: bu
         # Applying the gate before the shift would reach 2^68 and overflow. Identical experts give
         # t * (g0 + g1) >> 16 == t, so the conversion stays exact.
         let y: int64 = 0
+        let t0: int64 = 0
+        let t1: int64 = 0
         for j in uint32(0)..uint32(2) {
             let e = uint32(WHO[2 * n + j])
             let acc = int64(PART[e * N * D + i])
             let t = rshr(acc * rshr(A2[n] * E[(L * NE + e) * D + d], 34), 22)
             y = y + t * GT[2 * n + j]
+            if j == uint32(0) { t0 = t } else { t1 = t }
         }
+        # dy/dg0 = (t0 - t1) >> 16: the only forward value the router gradient needs, and it is not
+        # recoverable in the backward (PART is reused by every layer), so it is kept here. Identical
+        # experts give t0 == t1, so the saved gradient is exactly zero and the conversion stays exact.
+        DT[L * N * D + i] = int32(clamp(t0 - t1, -2147483647, 2147483647))
         y = rshr(y, 16)
         ns = clampn(y, 2147483647)
         y = int64(XM[i]) + clamp(y, -2147483647, 2147483647)
@@ -472,6 +479,85 @@ gpu kernel row_pick(SRC: buf[int32], DST: buf[int32], WHO: buf[int32], GT: buf[i
         if uint32(WHO[2 * n]) == e { g = g + GT[2 * n] }
         if uint32(WHO[2 * n + 1]) == e { g = g + GT[2 * n + 1] }
         DST[i] = int32(rshr(int64(SRC[i]) * g, 16))
+    }
+}
+
+# ---------------------------------------------------------------- the router gradient (NE > 1)
+#
+# The gate is w0 = 65536 - floor(2^31 / (65536 + u)) over u = s0 - s1 >= 0, so with A = 65536 - w0 = w1,
+#
+#   dL/dw0 = sum_d DX[n, d] (t0 - t1) >> 16        (cube_epi_moe DT)
+#   dw0/du = A^2 / 2^31                            (differentiating the gate)
+#   dL/dRT[e0, d] = +dL/du MQ[n, d],  dL/dRT[e1, d] = -dL/du MQ[n, d]
+#
+# Top-2 is what makes this exist at all: a hard argmax passes no gradient. The shifts only keep the int64
+# products in range -- router_apply normalizes by the batch own maximum, so the absolute scale is free.
+# With identical experts DT is exactly zero, so an upcycled model router starts with no gradient and the
+# conversion stays bit exact; the balancing bias is what breaks that symmetry (moe_balance).
+
+# dL/du per token, one simdgroup per token
+gpu kernel route_gate_grad(DX: buf[int32], DT: buf[int32], GT: buf[int64], DG: buf[int64],
+                           N: uint32, D: uint32, L: uint32) group 256 {
+    let n = floordiv(global_id(), 32)
+    if n >= N { return }
+    let lane = lane_id()
+    let s = int64(0)
+    let i = lane
+    while i < D {
+        s = s + rshr(int64(DX[n * D + i]) * int64(DT[L * N * D + n * D + i]), 24)
+        i = i + 32
+    }
+    s = simd_sum(s)
+    if lane == 0 {
+        let A = GT[2 * n + 1]
+        DG[n] = rshr(rshr(s * A, 15) * A, 24)
+    }
+}
+
+# the router weight gradient: one thread per (expert, d), summing over the tokens that chose it. No atomics
+# (NE D threads, each reading every token) and no gather: NE D is 192 at D = 64, NE = 3.
+gpu kernel route_w_grad(MQ: buf[int8], DG: buf[int64], WHO: buf[int32], GRT: buf[int64],
+                        N: uint32, D: uint32, NE: uint32, L: uint32) group 64 {
+    let kk = global_id()
+    if kk < NE * D {
+        let e = floordiv(kk, D)
+        let d = floormod(kk, D)
+        let acc = int64(0)
+        for n in uint32(0)..N {
+            let g = DG[n]
+            if g != 0 {
+                let x = int64(MQ[n * D + d])
+                if uint32(WHO[2 * n]) == e { acc = acc + g * x }
+                if uint32(WHO[2 * n + 1]) == e { acc = acc - g * x }
+            }
+        }
+        GRT[L * NE * D + kk] = GRT[L * NE * D + kk] + acc
+    }
+}
+
+# one layer router step: descent on the int16 master, normalized by the batch largest gradient so that lr is
+# "int16 master units for the strongest weight" (256 of them is one int8 level). The row scales are NOT
+# touched -- that slot is the balancing bias (moe_balance) -- and W is the int8 copy route_top2 reads.
+gpu kernel router_apply(GRT: buf[int64], P: buf[int16], W: buf[int8], off: uint32, n: uint32,
+                        lr: uint32) group 32 {
+    let lane = lane_id()
+    let mx = int64(0)
+    let i = lane
+    while i < n {
+        mx = max(mx, abs(GRT[off + i]))
+        i = i + 32
+    }
+    mx = simd_max(mx)
+    if mx == 0 { return }
+    i = lane
+    while i < n {
+        let g = GRT[off + i]
+        let step = 0 - sgn(g) * udiv(abs(g) * int64(lr), mx)
+        let v = clamp(int64(P[i]) + step, -32768, 32767)
+        P[i] = int16(v)
+        W[i] = int8(rshr(v, 8))
+        GRT[off + i] = 0
+        i = i + 32
     }
 }
 
