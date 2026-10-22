@@ -183,6 +183,11 @@ its standard error over the windows.
   cost grows with position: +0.011 at W 512 and +0.027 at W 256, twice that at 2-4k. Those layers hold heads that
   read far back. With only the near-sighted heads local, W 512 costs at most +0.002 and W 256 is within noise
   overall. Positions 0-1024 still pay +0.002 at W 256 (layers: +0.005).
+- At T = 8192 (step_47616, YaRN tables for 8192 positions, as in the earlier 8k measurement; 10 windows; base 3.8302,
+  and every windowed layout is 0.16-0.22 better): against the W = 1024 twin, layers cost +0.018 ± 0.002 at W 512
+  (+0.032 at 4-8k) and +0.040 ± 0.006 at W 256 (+0.064). Per head costs +0.0025 ± 0.0018 at W 512 (+0.005 at 4-8k)
+  and +0.002 ± 0.003 at W 256. The pattern matches 4k: the layer layout's cost of a smaller W keeps growing with
+  length, and the per-head layout's stays near zero.
 - Sinks (step_39680, T = 4096, 16 windows, W 512, vs S = 1): S = 0 gives -0.005 ± 0.001 for layers and -0.003 ±
   0.001 per head. S = 4 gives +0.015 ± 0.003 and +0.011 ± 0.003. At this length, sinks are keys at distances up to
   4096, which the model was never trained on. That makes this sink result untrustworthy, and it does not show that
