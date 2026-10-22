@@ -320,18 +320,35 @@ static NSMutableDictionary<NSString *, id<MTLComputePipelineState>> *gk_pipes;
 
 static id<MTLComputePipelineState> gk_pipeline_new(const char *msl, const char *mname, const char *name);
 
+// TERN_GPU_MSL_DUMP=path writes the program's MSL there; TERN_GPU_MSL_LOAD=path compiles that file instead: a
+// hand-edited copy of the dump (the same kernels and bindings), for timing generated against edited Metal. With
+// TERN_GPU_MSL_VARIANT=0 (read at every launch: a program may setenv it) launches use the program's own MSL again, so a
+// benchmark can alternate the two within one process (examples/hybrid_int_attn_bench.tern; docs/gpu_training.md
+// "What the generated Metal costs")
+static const char *gk_load_path(void) {
+    const char *load = getenv("TERN_GPU_MSL_LOAD");
+    return load && *load ? load : NULL;
+}
+static int gk_use_file(void) {
+    if (!gk_load_path()) return 0;
+    const char *v = getenv("TERN_GPU_MSL_VARIANT");
+    return !(v && v[0] == '0');
+}
+
 // the pipelines by the addresses of the (constant) source and name strings the compiled program passes,
-// before hashing the source: a launch then costs no pass over the whole program's MSL
-static struct { const char *msl, *mname; void *pipe; } gk_recent[64];
+// before hashing the source: a launch then costs no pass over the whole program's MSL (per variant)
+static struct { const char *msl, *mname; void *pipe; } gk_recent[2][64];
 
 static id<MTLComputePipelineState> gk_pipeline(const char *msl, const char *mname, const char *name) {
-    for (int i = 0; i < 64 && gk_recent[i].msl; i++)
-        if (gk_recent[i].msl == msl && gk_recent[i].mname == mname) return (__bridge id<MTLComputePipelineState>)gk_recent[i].pipe;
+    int f = gk_use_file();
+    for (int i = 0; i < 64 && gk_recent[f][i].msl; i++)
+        if (gk_recent[f][i].msl == msl && gk_recent[f][i].mname == mname)
+            return (__bridge id<MTLComputePipelineState>)gk_recent[f][i].pipe;
     id<MTLComputePipelineState> p = gk_pipeline_new(msl, mname, name);
     for (int i = 0; i < 64; i++)
-        if (!gk_recent[i].msl) {
-            gk_recent[i].msl = msl, gk_recent[i].mname = mname;
-            gk_recent[i].pipe = (__bridge void *)p;   // also held by gk_pipes
+        if (!gk_recent[f][i].msl) {
+            gk_recent[f][i].msl = msl, gk_recent[f][i].mname = mname;
+            gk_recent[f][i].pipe = (__bridge void *)p;   // also held by gk_pipes
             break;
         }
     return p;
@@ -339,19 +356,28 @@ static id<MTLComputePipelineState> gk_pipeline(const char *msl, const char *mnam
 
 static id<MTLComputePipelineState> gk_pipeline_new(const char *msl, const char *mname, const char *name) {
     if (!gk_pipes) gk_pipes = [NSMutableDictionary new];
-    NSString *key = [NSString stringWithFormat:@"%llx:%s", (unsigned long long)fnv1a(msl), mname];
+    int f = gk_use_file();
+    NSString *key = [NSString stringWithFormat:@"%llx:%d:%s", (unsigned long long)fnv1a(msl), f, mname];
     id<MTLComputePipelineState> p = gk_pipes[key];
     if (p) return p;
     NSError *err = nil;
-    // one library per program source (all its kernels), compiled once
-    static NSMutableDictionary<NSNumber *, id<MTLLibrary>> *gk_libs;
+    // one library per program source (all its kernels) and variant, compiled once
+    static NSMutableDictionary<NSString *, id<MTLLibrary>> *gk_libs;
     if (!gk_libs) gk_libs = [NSMutableDictionary new];
-    NSNumber *lkey = @(fnv1a(msl));
+    NSString *lkey = [NSString stringWithFormat:@"%llx:%d", (unsigned long long)fnv1a(msl), f];
     id<MTLLibrary> lib = gk_libs[lkey];
     if (!lib) {
         MTLCompileOptions *opts = [MTLCompileOptions new];
         opts.mathMode = MTLMathModeSafe;
-        lib = [device newLibraryWithSource:@(msl) options:opts error:&err];
+        const char *dump = getenv("TERN_GPU_MSL_DUMP");
+        NSString *src = @(msl);
+        if (dump && *dump) [src writeToFile:@(dump) atomically:YES encoding:NSUTF8StringEncoding error:nil];
+        if (f) {
+            NSString *s = [NSString stringWithContentsOfFile:@(gk_load_path()) encoding:NSUTF8StringEncoding error:nil];
+            if (!s) rt_error("TERN_GPU_MSL_LOAD: cannot read the file");
+            src = s;
+        }
+        lib = [device newLibraryWithSource:src options:opts error:&err];
         if (lib) gk_libs[lkey] = lib;
     }
     id<MTLFunction> fn = lib ? [lib newFunctionWithName:@(mname)] : nil;
@@ -398,6 +424,10 @@ static void gk_launch_batched(const char *msl, const char *mname, const char *na
         rt_batch_gk(sig);
         // TERN_GPU_BATCH_PROF=2: the profile per kernel and grid; 3: per kernel, grid and the tern functions
         // calling launch (the source lines of the three innermost tern call sites), e.g. immh[12x64x1]@1093<1247<1296
+        // (with TERN_GPU_MSL_LOAD the variant is part of the name: NAME#generated, NAME#edited)
+        char vn[200];
+        const char *pname = name;
+        if (gk_load_path()) snprintf(vn, sizeof vn, "%s#%s", name, gk_use_file() ? "edited" : "generated"), pname = vn;
         static int prof_grid = -1;
         if (prof_grid < 0) {
             const char *e = getenv("TERN_GPU_BATCH_PROF");
@@ -405,7 +435,7 @@ static void gk_launch_batched(const char *msl, const char *mname, const char *na
         }
         if (prof_grid == 2) {
             char pn[256];
-            int o = snprintf(pn, sizeof pn, "%s[%lldx%lldx%lld]", name, (long long)g[0], (long long)g[1],
+            int o = snprintf(pn, sizeof pn, "%s[%lldx%lldx%lld]", pname, (long long)g[0], (long long)g[1],
                              (long long)g[2]);
             void **fp = __builtin_frame_address(0);
             int got = 0;
@@ -420,10 +450,10 @@ static void gk_launch_batched(const char *msl, const char *mname, const char *na
             rt_batch_prof_name(pn);
         } else if (prof_grid) {
             char pn[160];
-            snprintf(pn, sizeof pn, "%s[%lldx%lldx%lld]", name, (long long)g[0], (long long)g[1], (long long)g[2]);
+            snprintf(pn, sizeof pn, "%s[%lldx%lldx%lld]", pname, (long long)g[0], (long long)g[1], (long long)g[2]);
             rt_batch_prof_name(pn);
         } else {
-            rt_batch_prof_name(name);
+            rt_batch_prof_name(pname);
         }
         id<MTLComputeCommandEncoder> enc = rt_batch_encoder();
         [enc setComputePipelineState:pipe];

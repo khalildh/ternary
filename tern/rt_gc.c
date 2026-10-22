@@ -708,9 +708,13 @@ static void __attribute__((noinline)) lock_heap(void) {
 // Is a second thread running (so a blocking call should become safe first)?
 int rt_gc_is_multi(void) { return multi; }
 
-// Compiled loops call this when rt_gc_stop is set.
+// Compiled loops call this when rt_gc_stop is set. A thread without a record is a worker of a `parallel for`
+// (tern/rt_par.c): its body never allocates and holds no heap pointer of its own (the arrays it reads and writes
+// are reachable from the calling thread's frame, and the collector does not move objects), so it goes on. Adopting
+// it here (me()) deadlocked: it blocked on gc_lock while the collector held it, waiting for the loop's calling
+// thread, which was waiting for its workers; and an adopted worker that went idle stayed "running" for good.
 void rt_gc_safepoint(void) {
-    if (!multi) return;
+    if (!multi || !self_rec) return;
     lock_heap();
     unlock_heap();
 }

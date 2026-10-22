@@ -33,7 +33,7 @@ import time
 
 import numpy as np
 
-from ternary.corpus import DATA_DIR, EOT
+from ternary.corpus import DATA_DIR, EOT, read_tokens
 from ternary.paths import BUILD, ROOT, RUNS
 from . import mix_data as M
 
@@ -63,7 +63,7 @@ def token_bytes_len(tok_path):
 def text(a):
     from tokenizers import Tokenizer
     G.mkdir(parents=True, exist_ok=True)
-    ids = np.fromfile(SMALL / "train.bin", dtype=np.uint32)
+    ids = np.asarray(read_tokens(SMALL / "train.bin"))
     n = int(M.count(a.tokens))
     ends = np.flatnonzero(ids == 0)
     cut = int(ends[np.searchsorted(ends, n)]) + 1           # whole documents

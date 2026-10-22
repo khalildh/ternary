@@ -40,7 +40,7 @@ from pathlib import Path
 import numpy as np
 from tokenizers import Tokenizer
 
-from ternary.corpus import DTYPES, dtype_for_vocab, file_dtype, set_dtype
+from ternary.corpus import dtype_for_vocab, format_capacity, read_tokens, set_dtype, token_format, write_tokens
 
 from ternary.paths import ROOT
 from ternary.corpus import DATA_DIR, EOT
@@ -110,18 +110,18 @@ def take_bytes(batches, n_bytes):
 
 
 def encode(tok, batches, out, n_tokens, label):
-    """Encode lists of documents (each followed by <|endoftext|>) to a token file (its directory's dtype: uint16, or
-    uint32 above 65536 tokens; ternary/corpus.py) until n_tokens; the count."""
-    eot, n, dt = tok.token_to_id(EOT), 0, file_dtype(out)
-    with open(out, "wb") as f:
-        for docs in batches:
-            ids = [i for enc in tok.encode_batch(docs) for i in (*enc.ids, eot)]
-            ids = ids[:n_tokens - n]
-            np.asarray(ids, dtype=dt).tofile(f)
-            n += len(ids)
-            print(f"\r{label}: {n / 1e6:.1f}M tokens", end="", flush=True)
-            if n >= n_tokens:
-                break
+    """Encode lists of documents (each followed by <|endoftext|>) to a token file (its directory's format: uint16,
+    trit11 or uint32; ternary/corpus.py) until n_tokens; the count."""
+    eot, n = tok.token_to_id(EOT), 0
+    open(out, "wb").close()
+    for docs in batches:
+        ids = [i for enc in tok.encode_batch(docs) for i in (*enc.ids, eot)]
+        ids = ids[:n_tokens - n]
+        write_tokens(out, ids, append=True)
+        n += len(ids)
+        print(f"\r{label}: {n / 1e6:.1f}M tokens", end="", flush=True)
+        if n >= n_tokens:
+            break
     print()
     return n
 
@@ -168,9 +168,9 @@ def encode_tern(tok_path, batches, out, n_tokens, label, workers=None):
     """encode() in tern: documents are written to a text file in pieces (each followed by <|endoftext|>), which the
     compiled examples/tokenize.tern encodes; the pieces' tokens are appended to out until n_tokens."""
     workers = workers or os.cpu_count() or 8
-    width = DTYPES[dtype_for_vocab(Tokenizer.from_file(str(tok_path)).get_vocab_size())]   # what tokenize.tern writes
     n, it, more = 0, iter(batches), True
-    with tempfile.TemporaryDirectory() as tmp, open(out, "wb") as f:
+    open(out, "wb").close()
+    with tempfile.TemporaryDirectory() as tmp:
         txt, piece = Path(tmp) / "piece.txt", Path(tmp) / "piece.bin"
         while more and n < n_tokens:
             want, nb = min(PIECE_BYTES, int((n_tokens - n) * BYTES_PER_TOKEN) + 1), 0
@@ -185,9 +185,9 @@ def encode_tern(tok_path, batches, out, n_tokens, label, workers=None):
                     more = False
             if nb == 0:
                 break
-            run_tern("tokenize", tok_path, txt, piece, workers)
-            ids = np.fromfile(piece, dtype=width)[:n_tokens - n]
-            ids.astype(file_dtype(out)).tofile(f)
+            run_tern("tokenize", tok_path, txt, piece, workers)   # (it records its format in tmp/meta.json)
+            ids = np.asarray(read_tokens(piece))[:n_tokens - n]
+            write_tokens(out, ids, append=True)
             n += len(ids)
             print(f"\r{label}: {n / 1e6:.1f}M tokens (tern)", end="", flush=True)
     print()
@@ -201,7 +201,8 @@ def build(out, train_batches, valid_batches, vocab_size=32768, tokens=300_000_00
     tokenizer: an existing tokenizer.json to use instead of training one. encoder: "python" (HF tokenizers) or "tern"
     (train_tokenizer_tern and encode_tern: the same tokenizer.json and tokens). Returns (train tokens, valid tokens)."""
     if not 256 < vocab_size <= 1 << 20:
-        raise SystemExit(f"--vocab-size {vocab_size}: 257..2^20 (token files are uint16 up to 65536 tokens, uint32 above)")
+        raise SystemExit(f"--vocab-size {vocab_size}: 257..2^20 (token files: uint16 up to 65536 tokens, trit11 up to "
+                         "3^11, uint32 above)")
     if vocab_size > 1 << 18 and encoder == "tern" and not tokenizer:
         raise SystemExit("--encoder tern: examples/bpe_train.tern trains at most 2^18 tokens; use --encoder python")
     out.mkdir(parents=True, exist_ok=True)
@@ -215,7 +216,7 @@ def build(out, train_batches, valid_batches, vocab_size=32768, tokens=300_000_00
         tok = train(take_bytes(train_batches(), tokenizer_bytes), vocab_size, out / "tokenizer.json")
         print(f"tokenizer ({encoder}): {tok.get_vocab_size()} tokens from {tokenizer_bytes / 1e6:.0f} MB "
               f"in {time.time() - t0:.0f}s")
-    if tok.token_to_id(EOT) != 0 or tok.get_vocab_size() > np.iinfo(file_dtype(out / "train.bin")).max + 1:
+    if tok.token_to_id(EOT) != 0 or tok.get_vocab_size() > format_capacity(token_format(out)):
         raise SystemExit(f"tokenizer: needs {EOT} = id 0 and at most {vocab_size} tokens")
     if encoder == "tern":
         enc = lambda batches, path, n, label: encode_tern(out / "tokenizer.json", batches, path, n, label)  # noqa: E731
@@ -247,7 +248,7 @@ def prepare(name, tokens, valid_tokens, vocab_size, tokenizer_bytes, tokenizer=N
     meta = dict(source=src["repo"], encoder=encoder, train_shards=sorted(set(used)), valid_shard=last,
                 train_tokens=n_train, valid_tokens=n_valid,
                 vocab_size=Tokenizer.from_file(str(out / "tokenizer.json")).get_vocab_size(),
-                dtype=np.dtype(file_dtype(out / "train.bin")).name)
+                dtype=token_format(out))
     (out / "meta.json").write_text(json.dumps(meta, indent=1))
     if n_train < tokens:
         print(f"warning: only {n_train} training tokens (asked {tokens})")

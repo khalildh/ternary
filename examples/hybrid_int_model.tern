@@ -298,10 +298,12 @@ let GATHER: list[int] = []
 fn use_gathered() { if len(GATHER) == 0 { push(GATHER, 1) } }
 fn gathered(c: Cfg) -> logic { return c.NG > 0 & len(GATHER) > 0 }
 
-# The per-step work on E of a gathered GPU context (but trit E or freeze=1: as before) touches only the batch's rows
-# where the integers allow (docs/integer_hybrid.md "E's per-step cost"): E's gradient written on the target groups'
-# rows and the input tokens' rows only (egrow), the rule not reading the other rows' gradient (0) and keeping E's
-# members-order copies itself (no eperm per step). set_elazy(true): the lazy rule, a semantic change: a row of E the
+# The per-step work on E of a gathered GPU context (but freeze=1: as before) touches only the batch's rows where the
+# integers allow (docs/integer_hybrid.md "E's per-step cost"): E's gradient written on the target groups' rows and the
+# input tokens' rows only (egrow), the rule not reading the other rows' gradient (0) and keeping E's members-order
+# copies itself (no eperm per step). Trit E: the same gradient (egrow) on the steps whose trit step is in the batch
+# (etrit_row with RF: every row stepped, the untouched ones on g = 0; etq), the full table on the others (etrit_step
+# on the CPU reads all of E.G). set_elazy(true): the lazy rule, a semantic change: a row of E the
 # step does not touch is not stepped at all (no momentum step, no weight decay; its normalizer still folds), on every
 # path (cpu_update; tern/intref_hybrid.py Trainer(elazy=1))
 let ELZ = [0]
@@ -413,6 +415,99 @@ fn set_qlevels(L) {
     ATT[4] = L
 }
 fn qlevels() { return ATT[4] }
+# Local / global attention (docs/integer_hybrid.md "Local / global attention"; tern/intref_hybrid.py window_layout):
+# WIN[0] the window vector [S, W(0, 0), .., W(0, H - 1), .., W(NL - 1, H - 1)] (1 + NL H entries; RUN/window.npy): a
+# head with W > 0 is local, its query i attends to the keys j of the mask with |pos(i) - pos(j)| < W plus the sinks
+# pos(j) < S; W = 0 global. Every attention reads it (the CPU's amask_l, the kernels' allow): forward and backward,
+# stored and recomputed, the decoders. set_window(c, w) before the contexts; unset (or a vector of another shape):
+# zeros, every head global.
+let WIN = [zeros("int64", [1])]
+# (and as ints, read without a wait on the GPU batch that holds WIN as a buffer: [S, the largest W of layer 0, ..])
+let WINI = [[0]]
+fn set_window(c: Cfg, w: tensor[int64, 1]) {
+    if len(w) != 1 + c.NL * c.H { panic(format("window: {} entries, the model needs 1 + NL H = {}", len(w), 1 + c.NL * c.H)) }
+    if tmin(w) < 0 { panic("window: the windows and the sinks are >= 0") }
+    WIN[0] = contiguous(w + 0)
+    win_ints(c)
+}
+fn win_ints(c: Cfg) {
+    let w = WIN[0]
+    let v = [w[0]]
+    for l in 0..c.NL { push(v, tmax(w[1 + l * c.H..1 + (l + 1) * c.H])) }
+    WINI[0] = v
+}
+# the window vector for c (zeros when unset)
+fn win_buf(c: Cfg) -> tensor[int64, 1] {
+    if len(WIN[0]) != 1 + c.NL * c.H {
+        WIN[0] = zeros("int64", [1 + c.NL * c.H])
+        win_ints(c)
+    }
+    return WIN[0]
+}
+fn win_of(c: Cfg, l, h) -> int { return win_buf(c)[1 + l * c.H + h] }
+fn sinks(c: Cfg) -> int {
+    let w = win_buf(c)
+    return WINI[0][0]
+}
+# whether layer l has a local head (l < 0: any layer)
+fn win_local(c: Cfg, l) -> logic {
+    let w = win_buf(c)
+    if l < 0 { return tmax(w[1..len(w)]) > 0 }
+    return tmax(w[1 + l * c.H..1 + (l + 1) * c.H]) > 0
+}
+# the windows' offset of layer l in the vector (the kernels' wo: W(l, h) = WIN[wo + h], S = WIN[0])
+fn win_off(c: Cfg, l) -> int { return 1 + l * c.H }
+# layer l's largest window (0: no local head)
+fn win_max(c: Cfg, l) -> int {
+    let w = win_buf(c)
+    return WINI[0][1 + l]
+}
+# Attention grids sized to the windows (set_attn_grids(1), the default): the launches over key tiles (attn_s; attn_r's
+# dK^ / dV^ of a recomputed chunk) of a layer with a local head get as many tiles as a local head sees (its sinks', its
+# window's; bd3's (mk 3) also the clean keys and the own block's of a noisy row for every head), and the kernels loop
+# a row tile's other tiles (a global head's) by the grid (attn_s tnth). 0: the full grids (one tile per threadgroup, the
+# skipped ones exiting at once); 2: grids one tile wide (every threadgroup loops all its row tile's tiles: the tests'
+# check of the loops). The same integers every way (hybrid_int_window_bench grids=both times 0 and 1)
+let AGRID = [1]
+fn set_attn_grids(m) {
+    if m < 0 | m > 2 { panic(format("attn_grid={}: 0 (full), 1 (sized to the windows) or 2 (one tile wide)", m)) }
+    AGRID[0] = m
+}
+# attn_s's grid width for layer l (kt: the full one)
+fn kgrid(X: Ctx, l, kt) {
+    if AGRID[0] == 0 { return kt }
+    if AGRID[0] == 2 { return 1 }
+    let c = X.cfg
+    let n = kt
+    if X.mk == 3 { n = cdiv(X.L, 32) + cdiv(2 * X.blk, 32) + 3 }
+    let W = win_max(c, l)
+    if W > 0 {
+        let sk = cdiv(sinks(c), 32)
+        if X.mk == 0 { n = sk + cdiv(W - 1, 32) + 1 }
+        if X.mk == 2 { n = sk + cdiv(W + X.blk, 32) + 3 }
+        if X.mk == 3 { n = min(n, sk + cdiv(W, 32) + cdiv(2 * X.blk, 32) + 5) }
+    }
+    return max(1, min(kt, n))
+}
+# attn_r's grid height for the dK^ / dV^ of a recomputed chunk of layer l (kt: the full one): the sinks' tiles and the
+# window's of the chunk's TC queries (causal, block-causal)
+fn kgrid_r(X: Ctx, l, kt) {
+    let W = win_max(X.cfg, l)
+    if AGRID[0] == 2 { return 1 }
+    if AGRID[0] == 0 | W == 0 | X.mk == 1 | X.mk == 3 { return kt }
+    let n = cdiv(sinks(X.cfg), 32) + cdiv(X.TC, 32) + cdiv(W - 1, 32)
+    if X.mk == 2 { n = n + cdiv(X.blk, 32) + 2 }
+    return max(1, min(kt, n))
+}
+# the keys layer l's heads keep for queries at positions qp (C) and keys at positions kp (L): (1, H, C, L) 0 / 1,
+# |qp - kp| < W or kp < S (every key for a global head; the decoders' masks on top of their causal / block bound)
+fn win_keep(c: Cfg, l, qp: tensor[int64, 1], kp: tensor[int64, 1]) -> tensor[int64, 4] {
+    let wb = win_buf(c)
+    let w = reshape(contiguous(wb[win_off(c, l)..win_off(c, l) + c.H]), [1, c.H, 1, 1])
+    let dist = reshape(abs(col(qp) - kp), [1, 1, len(qp), len(kp)])
+    return cast(gt(cast(eq(w, 0), "int64") + cast(lt(dist, w), "int64") + cast(lt(reshape(kp, [1, 1, 1, len(kp)]), wb[0]),
+                                                                              "int64"), 0), "int64")
+}
 fn set_yarn(t0, L) {
     if L > 0 & t0 <= 0 { panic("hybrid_int_model: set_yarn needs the trained length T0") }
     ATT[2] = L
@@ -929,6 +1024,22 @@ fn amask(X: Ctx) {
     return gt(ic * jc * cast(ge(i, j), "int64") + own + prev, 0)
 }
 
+# amask with layer l's windows (set_window), (H, T, T) (1 when the layer has no local head): a local head keeps the
+# keys j with |pos(i) - pos(j)| < W or pos(j) < S (pos: t, bd3's t mod L)
+fn amask_l(X: Ctx, l) {
+    let c = X.cfg
+    let T = c.T
+    let m = reshape(cast(amask(X), "int64"), [1, T, T])
+    if -win_local(c, l) { return gt(m, 0) }
+    let wb = win_buf(c)
+    let w = reshape(contiguous(wb[win_off(c, l)..win_off(c, l) + c.H]), [c.H, 1, 1])
+    let pos = range_t(T)
+    if X.mk == 3 { pos = pos - cast(ge(pos, X.L), "int64") * X.L }
+    let dist = abs(col(pos) - pos)
+    let keep = cast(eq(w, 0), "int64") + cast(lt(dist, w), "int64") + cast(lt(pos, wb[0]), "int64")
+    return gt(m * keep, 0)
+}
+
 # the dlogits rows (X.LOG, Q24) times their Q16 weights w (N): rshr(dl w, 16) (a diffusion step's T / k or b / k per row;
 # tern/intref_hybrid.py Trainer._step)
 fn scale_rows(X: Ctx, w: tensor[int64, 1]) {
@@ -1042,7 +1153,7 @@ fn probs(X: Ctx, l) -> tensor[int64, 4] {
     let qkv = X.QKV[l]
     let qh = heads(cols(qkv, 0, D), X)
     let kh = heads(cols(qkv, D, 2 * D), X)
-    let s = where(amask(X), rshr((qh @ tr(kh)) * X.isq, 23), MASKED)
+    let s = where(amask_l(X, l), rshr((qh @ tr(kh)) * X.isq, 23), MASKED)
     let mx = reshape(tmax(s), [c.B, c.H, c.T, 1])
     let S = reshape(tsum(iexp(s - mx)), [c.B, c.H, c.T, 1])
     return floordiv(shl(iexp(s - mx), 15) + floordiv(S, 2), S)
@@ -1956,7 +2067,7 @@ fn attn_bwd(X: Ctx, l, dO: tensor[int32, 2], DQKV: tensor[int32, 2]) {
     let dh = heads(dO, X)
     let p = cast(X.PR[l], "int64")
     assign(cols(DQKV, 2 * D, 3 * D), satc(unheads(rshr(tr(p) @ dh, 15), X)))
-    let dP = cast(satc(where(amask(X), rshr(dh @ tr(vh), 12), 0)), "int64")
+    let dP = cast(satc(where(amask_l(X, l), rshr(dh @ tr(vh), 12), 0)), "int64")
     let rd = reshape(rshr(tsum(p * dP), 15), [c.B, c.H, c.T, 1])
     let dS = rshr(rshr(p * (dP - rd), 15) * X.isq, 15)
     assign(cols(DQKV, 0, D), satc(unheads(rshr(dS @ kh, 12), X)))
@@ -2268,7 +2379,11 @@ fn set_etrit(P: Params, st: U.TState, eta, gamma, escale, lrpeak) {
 }
 fn etrit() -> logic { return ETR[0] == 1 }
 # (the fast path of E's per-step work: set_elazy above)
-fn efast(X: Ctx) -> logic { return X.gpu & gathered(X.cfg) & len(X.H2B) > 0 & -etrit() & FRZ[0] == 0 }
+fn efast(X: Ctx) -> logic { return X.gpu & gathered(X.cfg) & len(X.H2B) > 0 & FRZ[0] == 0 & (-etrit() | etq(X)) }
+# trit E: this step's trit step queued in the GPU batch (etrit_queue's condition, before it counts the step)
+fn etq(X: Ctx) -> logic {
+    return etrit() & trains(X.cfg, 0) & ETR[8] != 1 & len(ETS) > 0 && ETS[0].s[U.S_T] >= 1
+}
 # trit E on the gathered GPU path: E's members-order copies (H2Buf EP, EPT, eP) made once by eperm, then kept by
 # etrit_row (mode 1) as by the rule on the efast path; a step of E on the CPU (etrit_step) makes them stale again
 fn etkeep(X: Ctx) -> logic { return X.gpu & gathered(X.cfg) & len(X.H2B) > 0 & etrit() & FRZ[0] == 0 }
@@ -2328,6 +2443,12 @@ fn etrit_queue(X: Ctx, P: Params, lr) {
     let HP = X.G.FL
     let eh = X.G.RB.GM
     let mode = 0
+    let RF = X.G.FL                                   # (etkeep: egrow wrote E's gradient on the batch's rows, RF)
+    let rf = 0
+    if etkeep(X) {
+        RF = X.H2B[0].RF
+        rf = 1
+    }
     if etkeep(X) && X.H2B[0].cur[0] == 1 {
         let B = X.H2B[0]
         WH = B.EP
@@ -2342,7 +2463,7 @@ fn etrit_queue(X: Ctx, P: Params, lr) {
     }
     launch(K.etrit_row, rows, flat32(m.G), X.G.RB.GM, flat8(m.W), reshape(m.P, [-1]), reshape(st.acc[0], [-1]), m.e,
            WH, WT, ESB[0], X.G.FL, n, s[U.S_K], s[U.S_S], prng_key(s[U.S_SEED], s[U.S_T]), 65536 - gamma,
-           s[U.S_F], efrac(ETR[4], lr), ldh, ldt, HP, eh, mode)
+           s[U.S_F], efrac(ETR[4], lr), ldh, ldt, HP, eh, mode, RF, rf)
     ETR[6] = 1
     ETR[7] = 1
 }
@@ -2531,6 +2652,7 @@ fn gpu_run(X: Ctx, P: Params, tok: tensor[int64, 1], emb: logic, head: logic) {
     let none = zeros("int32", [1, 1])
     let cw = attn_cw(X)
     let ld = p64(D)
+    let WB = win_buf(c)                               # (local / global attention: set_window)
     gpu_sync(X, P)
     if emb & c.DI > 0 {
         # embed + the projected image rows: the embedding into O32 (free until the attention), the rows as halves, the
@@ -2542,6 +2664,7 @@ fn gpu_run(X: Ctx, P: Params, tok: tensor[int64, 1], emb: logic, head: logic) {
         launch(K.embed, cdiv(N * D, 256), E.W, E.e, tok, X.X[0], N, D, G.SAT)
     }
     for l in 0..c.NL {
+        let wo = win_off(c, l)                        # (local / global attention: the windows of layer l)
         launch(K.norm_fwd, cdiv(N * 32, 256), X.X[l], P.gains[gi(l, 0)].g, G.AH[3 * l], X.HA[l], D, c.D0, N, ld)
         glin(X, G.AH[3 * l], X.HA[l], mi(l, 0), P.mats[mi(l, 0)], X.RAW, none, [20, QKV_MAX, 0])
         launch(K.rope_tern_sg, cdiv(N * c.H * 32, 256), X.RAW, X.QKV[l], X.rope.tab, X.rope.tabq, G.SKV[l], G.KN[l], N,
@@ -2551,20 +2674,22 @@ fn gpu_run(X: Ctx, P: Params, tok: tensor[int64, 1], emb: logic, head: logic) {
             let r0 = 0
             while r0 < T {
                 let tc = min(X.TC, T - r0)
-                launch(K.attn_s, [ktiles(X, r0 + tc), cdiv(tc, 32), BH], X.QKV[l], G.KN[l], G.SKV[l], G.S, G.Z32, G.SAT, T,
-                       c.H, X.DH, 0, X.isq, r0, X.TC, X.mk, X.blk, X.L)
-                launch(K.softmax, cdiv(BH * X.TC * 32, 256), G.S, G.PCH, BH * X.TC, T, r0, X.TC, G.MS[l], 1, X.mk, X.blk, X.L)
+                let gs = [kgrid(X, l, ktiles(X, r0 + tc)), cdiv(tc, 32), BH]   # (sized to the windows)
+                launch(K.attn_s, gs, X.QKV[l], G.KN[l], G.SKV[l], G.S, G.Z32, G.SAT, T,
+                       c.H, X.DH, 0, X.isq, r0, X.TC, X.mk, X.blk, X.L, WB, wo)
+                launch(K.softmax, cdiv(BH * X.TC * 32, 256), G.S, G.PCH, BH * X.TC, T, r0, X.TC, G.MS[l], 1, X.mk, X.blk, X.L, c.H, WB, wo)
                 launch(K.attn_v, [cdiv(X.DH, cw), cdiv(tc, 32), BH], G.PCH, G.KN[l], G.SKV[l], G.O32, G.SAT, T, c.H, X.DH,
-                       cw, r0, X.TC, X.mk, X.blk, X.L)
+                       cw, r0, X.TC, X.mk, X.blk, X.L, WB, wo)
                 r0 = r0 + X.TC
             }
         } else {
             let PRf = reshape(X.PR[l], [-1])
-            launch(K.attn_s, [cdiv(T, 32), cdiv(T, 32), BH], X.QKV[l], G.KN[l], G.SKV[l], G.S, G.Z32, G.SAT, T, c.H, X.DH,
-                   0, X.isq, 0, T, X.mk, X.blk, X.L)
-            launch(K.softmax, cdiv(BH * T * 32, 256), G.S, PRf, BH * T, T, 0, T, G.Z64, 0, X.mk, X.blk, X.L)
+            let gs = [kgrid(X, l, cdiv(T, 32)), cdiv(T, 32), BH]       # (sized to the windows)
+            launch(K.attn_s, gs, X.QKV[l], G.KN[l], G.SKV[l], G.S, G.Z32, G.SAT, T, c.H, X.DH,
+                   0, X.isq, 0, T, X.mk, X.blk, X.L, WB, wo)
+            launch(K.softmax, cdiv(BH * T * 32, 256), G.S, PRf, BH * T, T, 0, T, G.Z64, 0, X.mk, X.blk, X.L, c.H, WB, wo)
             launch(K.attn_v, [cdiv(X.DH, cw), cdiv(T, 32), BH], PRf, G.KN[l], G.SKV[l], G.O32, G.SAT, T, c.H, X.DH, cw, 0,
-                   T, X.mk, X.blk, X.L)
+                   T, X.mk, X.blk, X.L, WB, wo)
         }
         launch(K.quant, cdiv(N * 32, 256), G.O32, G.AH[3 * l + 1], X.OA[l], D, N, ld)
         glin(X, G.AH[3 * l + 1], X.OA[l], mi(l, 1), P.mats[mi(l, 1)], X.XM[l], X.X[l], [16, HI32, 1])
@@ -2650,6 +2775,7 @@ fn gpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int64, 1], t, seed) {
     let T = c.T
     let BH = c.B * c.H
     let G = X.G
+    let WB = win_buf(c)                               # (local / global attention: set_window)
     let se = seed + 4294967296
     let jh = 4 * c.NL
     let E = P.mats[0]
@@ -2668,6 +2794,7 @@ fn gpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int64, 1], t, seed) {
     gnorm_bwd(X, X.X[c.NL], P.gains[2 * c.NL], Bw.DH, Bw.DX, Bw.DX2, 0)
     let l = c.NL - 1
     while l >= 0 {
+        let wo = win_off(c, l)                        # (local / global attention: the windows of layer l)
         let j = 4 * l
         let MC = P.mats[mi(l, 3)]
         gdx(X, Bw.DX, mi(l, 3), MC, Bw.DXY, prng_key(se, 256 * t + 2 * (j + 3)), X.sqd)
@@ -2691,35 +2818,37 @@ fn gpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int64, 1], t, seed) {
             let r0 = 0
             while r0 < T {
                 let tc = min(X.TC, T - r0)
-                launch(K.attn_s, [ktiles(X, r0 + tc), cdiv(tc, 32), BH], X.QKV[l], G.KN[l], G.SKV[l], G.S, G.Z32, G.SAT, T,
-                       c.H, X.DH, 0, X.isq, r0, X.TC, X.mk, X.blk, X.L)
-                launch(K.softmax, cdiv(BH * X.TC * 32, 256), G.S, G.PCH, BH * X.TC, T, r0, X.TC, G.MS[l], 2, X.mk, X.blk, X.L)
-                launch(K.attn_s, [ktiles(X, r0 + tc), cdiv(tc, 32), BH], Bw.DO, G.KN[l], G.SKV[l], G.Z64, G.DPS, G.SAT, T,
-                       c.H, X.DH, 1, 0, r0, X.TC, X.mk, X.blk, X.L)
-                launch(K.dsoft, cdiv(BH * X.TC * 32, 256), G.PCH, G.DPS, G.DS, BH * X.TC, T, X.isq, r0, X.TC, X.mk, X.blk, X.L)
+                let gs = [kgrid(X, l, ktiles(X, r0 + tc)), cdiv(tc, 32), BH]   # (sized to the windows)
+                launch(K.attn_s, gs, X.QKV[l], G.KN[l], G.SKV[l], G.S, G.Z32, G.SAT, T,
+                       c.H, X.DH, 0, X.isq, r0, X.TC, X.mk, X.blk, X.L, WB, wo)
+                launch(K.softmax, cdiv(BH * X.TC * 32, 256), G.S, G.PCH, BH * X.TC, T, r0, X.TC, G.MS[l], 2, X.mk, X.blk, X.L, c.H, WB, wo)
+                launch(K.attn_s, gs, Bw.DO, G.KN[l], G.SKV[l], G.Z64, G.DPS, G.SAT, T,
+                       c.H, X.DH, 1, 0, r0, X.TC, X.mk, X.blk, X.L, WB, wo)
+                launch(K.dsoft, cdiv(BH * X.TC * 32, 256), G.PCH, G.DPS, G.DS, BH * X.TC, T, X.isq, r0, X.TC, X.mk, X.blk, X.L, c.H, WB, wo)
                 let aq = [cdiv(X.DH, 64), cdiv(tc, 32), BH]
-                let ak = [cdiv(X.DH, 64), ktiles(X, r0 + tc), BH]
+                let ak = [cdiv(X.DH, 64), kgrid_r(X, l, ktiles(X, r0 + tc)), BH]
                 launch(K.attn_r, aq, G.Z32, G.DS, X.QKV[l], G.KN[l], G.SKV[l], Bw.DQKV, G.SAT, T, c.H, X.DH, 1, r0, X.TC,
-                       G.Z64, G.Z64, 0, X.mk, X.blk, X.L)
+                       G.Z64, G.Z64, 0, X.mk, X.blk, X.L, WB, wo)
                 launch(K.attn_r, ak, G.Z32, G.DS, X.QKV[l], G.KN[l], G.SKV[l], Bw.DQKV, G.SAT, T, c.H, X.DH, 2, r0, X.TC,
-                       G.KH, G.KL, 1, X.mk, X.blk, X.L)
+                       G.KH, G.KL, 1, X.mk, X.blk, X.L, WB, wo)
                 launch(K.attn_r, ak, G.PCH, G.Z64, Bw.DO, G.KN[l], G.SKV[l], Bw.DQKV, G.SAT, T, c.H, X.DH, 3, r0, X.TC,
-                       G.KH, G.KL, 1, X.mk, X.blk, X.L)
+                       G.KH, G.KL, 1, X.mk, X.blk, X.L, WB, wo)
                 r0 = r0 + X.TC
             }
             launch(K.attn_fin, cdiv(N * 2 * D, 256), G.KH, G.KL, Bw.DQKV, N, D, G.SAT)
         } else {
             let PRf = reshape(X.PR[l], [-1])
+            let gs = [kgrid(X, l, cdiv(T, 32)), cdiv(T, 32), BH]       # (sized to the windows)
             let ag = [cdiv(X.DH, 64), cdiv(T, 32), BH]
-            launch(K.attn_s, [cdiv(T, 32), cdiv(T, 32), BH], Bw.DO, G.KN[l], G.SKV[l], G.Z64, G.DPS, G.SAT, T, c.H, X.DH, 1,
-                   0, 0, T, X.mk, X.blk, X.L)
-            launch(K.dsoft, cdiv(BH * T * 32, 256), PRf, G.DPS, G.DS, BH * T, T, X.isq, 0, T, X.mk, X.blk, X.L)
+            launch(K.attn_s, [kgrid(X, l, cdiv(T, 32)), cdiv(T, 32), BH], Bw.DO, G.KN[l], G.SKV[l], G.Z64, G.DPS, G.SAT, T, c.H, X.DH, 1,
+                   0, 0, T, X.mk, X.blk, X.L, WB, wo)
+            launch(K.dsoft, cdiv(BH * T * 32, 256), PRf, G.DPS, G.DS, BH * T, T, X.isq, 0, T, X.mk, X.blk, X.L, c.H, WB, wo)
             launch(K.attn_r, ag, G.Z32, G.DS, X.QKV[l], G.KN[l], G.SKV[l], Bw.DQKV, G.SAT, T, c.H, X.DH, 1, 0, T, G.Z64,
-                   G.Z64, 0, X.mk, X.blk, X.L)
+                   G.Z64, 0, X.mk, X.blk, X.L, WB, wo)
             launch(K.attn_r, ag, G.Z32, G.DS, X.QKV[l], G.KN[l], G.SKV[l], Bw.DQKV, G.SAT, T, c.H, X.DH, 2, 0, T, G.Z64,
-                   G.Z64, 0, X.mk, X.blk, X.L)
+                   G.Z64, 0, X.mk, X.blk, X.L, WB, wo)
             launch(K.attn_r, ag, PRf, G.Z64, Bw.DO, G.KN[l], G.SKV[l], Bw.DQKV, G.SAT, T, c.H, X.DH, 3, 0, T, G.Z64, G.Z64,
-                   0, X.mk, X.blk, X.L)
+                   0, X.mk, X.blk, X.L, WB, wo)
         }
         launch(K.rope_bwd, cdiv(N * c.H, 64), Bw.DQKV, X.rope.tab, X.rope.tabq, N, T, c.H, X.DH, G.SAT)
         let MQKV = P.mats[mi(l, 0)]

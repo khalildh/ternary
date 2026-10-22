@@ -33,7 +33,7 @@ from pathlib import Path
 
 import numpy as np
 
-from ternary.corpus import DATA_DIR, DTYPES, EOT, dtype_for_vocab
+from ternary.corpus import DATA_DIR, EOT, read_tokens, write_tokens
 from .web_data import count, run_tern, tern_binary
 
 OUT = DATA_DIR / "mix"
@@ -288,32 +288,33 @@ PIECE_BYTES = 384 << 20     # tokenize.tern's peak memory grows with the file (~
 
 
 def tokenize(tok_path, txt, out, workers=None):
-    """examples/tokenize.tern on a text file, in pieces of whole documents of at most ~PIECE_BYTES; the ids
-    (memory-mapped: uint16, or uint32 for a vocabulary above 65536 tokens, as tokenize.tern writes them)."""
+    """examples/tokenize.tern on a text file, in pieces of whole documents of at most ~PIECE_BYTES; the ids (in the
+    format of out's directory, which tokenize.tern records in its meta.json: uint16 memory-mapped, trit11 decoded
+    into memory, uint32 memory-mapped)."""
     workers = workers or os.cpu_count() or 8
     if os.path.getsize(txt) <= PIECE_BYTES:
         run_tern("tokenize", tok_path, txt, out, workers)
     else:
         piece, part = Path(f"{out}.piece.txt"), Path(f"{out}.piece.bin")
-        with open(out, "wb") as f:
-            docs, more = text_docs(txt), True
-            while more:
-                more = False
-                with open(piece, "wb") as t:
-                    nb = 0
-                    for d in docs:
-                        b = d.encode()
-                        t.write(b + EOT_B)
-                        nb += len(b) + len(EOT_B)
-                        if nb >= PIECE_BYTES:
-                            more = True
-                            break
-                run_tern("tokenize", tok_path, piece, part, workers)
-                f.write(part.read_bytes())
+        open(out, "wb").close()
+        docs, more = text_docs(txt), True
+        while more:
+            more = False
+            with open(piece, "wb") as t:
+                nb = 0
+                for d in docs:
+                    b = d.encode()
+                    t.write(b + EOT_B)
+                    nb += len(b) + len(EOT_B)
+                    if nb >= PIECE_BYTES:
+                        more = True
+                        break
+            run_tern("tokenize", tok_path, piece, part, workers)
+            write_tokens(out, np.asarray(read_tokens(part)), append=True)   # (trit11: block-aligned)
         piece.unlink()
         part.unlink()
-    dt = DTYPES[dtype_for_vocab(vocab_size(tok_path))]
-    return np.memmap(out, dtype=dt, mode="r") if os.path.getsize(out) else np.zeros(0, dt)
+    ids = read_tokens(out)
+    return ids if isinstance(ids, np.ndarray) else np.asarray(ids)
 
 
 def sample_text(out, total_tokens, skip_bytes=None, plain=False):
@@ -448,16 +449,16 @@ def interleave(parts, rng):
 def write_mix(out, arrays, order, buf_tokens=16 << 20):
     srcs, st, en = order
     n, buf, nb = 0, [], 0
-    with open(out, "wb") as f:
-        for k, s, e in zip(srcs.tolist(), st.tolist(), en.tolist()):
-            buf.append(arrays[k][s:e])
-            nb += e - s
-            if nb >= buf_tokens:
-                np.concatenate(buf).tofile(f)
-                n, buf, nb = n + nb, [], 0
-        if buf:
-            np.concatenate(buf).tofile(f)
-            n += nb
+    open(out, "wb").close()
+    for k, s, e in zip(srcs.tolist(), st.tolist(), en.tolist()):
+        buf.append(arrays[k][s:e])
+        nb += e - s
+        if nb >= buf_tokens:
+            write_tokens(out, np.concatenate(buf), append=True)     # (out's directory's format)
+            n, buf, nb = n + nb, [], 0
+    if buf:
+        write_tokens(out, np.concatenate(buf), append=True)
+        n += nb
     return n
 
 
@@ -503,7 +504,7 @@ def build(a):
     vparts = [pick(*doc_bounds(va[n]), int(count(a.valid_tokens) * shares[n]), rng) for n in names]
     n_valid = write_mix(OUT / "valid.bin", [va[n] for n in names], interleave(vparts, rng))
     for n in names:
-        (OUT / f"valid_{n}.bin").write_bytes(np.asarray(va[n]).tobytes())
+        write_tokens(OUT / f"valid_{n}.bin", np.asarray(va[n]))
     # per-source statistics
     rep = json.loads((OUT / "vocab" / "report.json").read_text()) if (OUT / "vocab" / "report.json").exists() else {}
     bpt = rep.get(str(a.vocab), {}).get("bytes_per_token", {})

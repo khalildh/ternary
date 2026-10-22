@@ -1,0 +1,212 @@
+# The cost of single operations in compiled gpu kernels (tern/gpuk_msl.py's Metal) on this GPU: each kernel runs a
+# chain of `it` steps of one operation per thread (each step depends on the last: no closed forms) over 1024 x 256
+# threads; blocks of k launches (one GPU batch per block), the kernels interleaved within every block (a concurrent GPU
+# job slows them alike), the minimum over the blocks, in µs per launch and as ns per 2^20 thread steps over the plain
+# 64-bit add chain (the loop and its add; 2^20 32-bit ALU operations take ~250 ns on an M4 Pro). With TERN_GPU_MSL_LOAD
+# (a dump of another code generator's Metal for this program: TERN_GPU_MSL_DUMP) every block also runs the file's
+# kernels, alternating (docs/gpu_training.md "What the generated Metal costs").
+#   gpuk_ops_bench [blocks=20] [k=4] [it=4096]
+extern {
+    fn setenv(name: str, value: str, overwrite: int32) -> int32
+}
+if -has_env("TERN_DEVICE") { setenv("TERN_DEVICE", "gpu", 0) }
+let AB = has_env("TERN_GPU_MSL_LOAD")
+
+let argv = args()
+fn opt(key, d) {
+    for a in argv {
+        if starts_with(a, key + "=") { return substr(a, len(key) + 1, len(a)) }
+    }
+    return d
+}
+
+# acc + x (64-bit adds: the baseline every chain below has)
+gpu kernel add64(X: buf[int32], O: buf[int64], it: uint32, sh: uint32) group 256 {
+    let i = global_id()
+    let a = X[floormod(i, 1024)]
+    let acc = int64(0)
+    for s in uint32(0)..it {
+        acc = acc + int64(a)
+        a = bit_xor(a, int32(bit_and(acc, 3))) + 1
+    }
+    O[i] = acc
+}
+# acc + int64(a) int64(b): a 64-bit product of sign-extended 32-bit values
+gpu kernel mul_sext(X: buf[int32], O: buf[int64], it: uint32, sh: uint32) group 256 {
+    let i = global_id()
+    let a = X[floormod(i, 1024)]
+    let b = X[floormod(i + 7, 1024)]
+    let acc = int64(0)
+    for s in uint32(0)..it {
+        acc = acc + int64(a) * int64(b)
+        a = bit_xor(a, int32(bit_and(acc, 3))) + 1
+    }
+    O[i] = acc
+}
+# the same product from a 32-bit multiply and mulhi
+gpu kernel mul_wide(X: buf[int32], O: buf[int64], it: uint32, sh: uint32) group 256 {
+    let i = global_id()
+    let a = X[floormod(i, 1024)]
+    let b = X[floormod(i + 7, 1024)]
+    let acc = int64(0)
+    for s in uint32(0)..it {
+        let lo = uint32(a) * uint32(b)
+        acc = acc + bit_or(bit_shl(int64(mulhi(a, b)), 32), int64(lo))
+        a = bit_xor(a, int32(bit_and(acc, 3))) + 1
+    }
+    O[i] = acc
+}
+# a general 64 x 64 product (the low 64 bits)
+gpu kernel mul_64(X: buf[int32], O: buf[int64], it: uint32, sh: uint32) group 256 {
+    let i = global_id()
+    let a = int64(X[floormod(i, 1024)]) * 1000003
+    let b = int64(X[floormod(i + 7, 1024)]) * 999983
+    let acc = int64(0)
+    for s in uint32(0)..it {
+        acc = acc + a * b
+        a = bit_xor(a, int64(bit_and(acc, 3))) + 1
+    }
+    O[i] = acc
+}
+# uint32 floordiv by a run-time divisor (allow / kend's blocks)
+gpu kernel div_rt(X: buf[int32], O: buf[int64], it: uint32, sh: uint32) group 256 {
+    let i = global_id()
+    let a = uint32(X[floormod(i, 1024)])
+    let blk = bit_shl(uint32(1), sh)
+    let acc = int64(0)
+    for s in uint32(0)..it {
+        acc = acc + int64(floordiv(a, blk))
+        a = bit_xor(a, uint32(bit_and(acc, 3))) + 1
+    }
+    O[i] = acc
+}
+# the same by a shift
+gpu kernel div_sh(X: buf[int32], O: buf[int64], it: uint32, sh: uint32) group 256 {
+    let i = global_id()
+    let a = uint32(X[floormod(i, 1024)])
+    let acc = int64(0)
+    for s in uint32(0)..it {
+        acc = acc + int64(bit_shr(a, sh))
+        a = bit_xor(a, uint32(bit_and(acc, 3))) + 1
+    }
+    O[i] = acc
+}
+# int64 floordiv by a run-time divisor
+gpu kernel div64(X: buf[int32], O: buf[int64], it: uint32, sh: uint32) group 256 {
+    let i = global_id()
+    let a = int64(X[floormod(i, 1024)]) * 1000003
+    let d = int64(bit_shl(uint32(1), sh) + 3)
+    let acc = int64(0)
+    for s in uint32(0)..it {
+        acc = acc + floordiv(a, d)
+        a = bit_xor(a, int64(bit_and(acc, 3))) + 1
+    }
+    O[i] = acc
+}
+# float32 -> int64 / -> int32 conversions
+gpu kernel cvt64(X: buf[int32], O: buf[int64], it: uint32, sh: uint32) group 256 {
+    let i = global_id()
+    let f = float32(X[floormod(i, 1024)])
+    let acc = int64(0)
+    for s in uint32(0)..it {
+        acc = acc + int64(f * float32(0.75))
+        f = f + float32(int32(bit_and(acc, 3)))
+    }
+    O[i] = acc
+}
+gpu kernel cvt32(X: buf[int32], O: buf[int64], it: uint32, sh: uint32) group 256 {
+    let i = global_id()
+    let f = float32(X[floormod(i, 1024)])
+    let acc = int64(0)
+    for s in uint32(0)..it {
+        acc = acc + int64(int32(f * float32(0.75)))
+        f = f + float32(int32(bit_and(acc, 3)))
+    }
+    O[i] = acc
+}
+# int64 -> float32
+gpu kernel i64f(X: buf[int32], O: buf[int64], it: uint32, sh: uint32) group 256 {
+    let i = global_id()
+    let a = int64(X[floormod(i, 1024)]) * 1000003
+    let f = float32(0.0)
+    for s in uint32(0)..it {
+        f = f + float32(a)
+        a = bit_xor(a, 5) + 1
+    }
+    O[i] = int64(f)
+}
+# int64 -> float32 of values that fit int32
+gpu kernel i64f_small(X: buf[int32], O: buf[int64], it: uint32, sh: uint32) group 256 {
+    let i = global_id()
+    let a = int64(X[floormod(i, 1024)])
+    let f = float32(0.0)
+    for s in uint32(0)..it {
+        f = f + float32(a)
+        a = bit_xor(a, 5) + 1
+    }
+    O[i] = int64(f)
+}
+# rounding shifts by a variable amount (rshr(v, s): the trainer's most common helper)
+gpu kernel shr_var(X: buf[int32], O: buf[int64], it: uint32, sh: uint32) group 256 {
+    let i = global_id()
+    let a = int64(X[floormod(i, 1024)]) * 1000003
+    let k = int64(sh)
+    let acc = int64(0)
+    for s in uint32(0)..it {
+        acc = acc + bit_shr(a + bit_shl(int64(1), k - 1), k)
+        a = bit_xor(a, int64(bit_and(acc, 3))) + 1
+    }
+    O[i] = acc
+}
+
+let NB = parse_int(opt("blocks", "20"))
+let NK = parse_int(opt("k", "4"))
+let IT = parse_int(opt("it", "4096"))
+let names = ["add64", "mul_sext", "mul_wide", "mul_64", "div_rt", "div_sh", "div64", "cvt64", "cvt32", "i64f", "i64f_small",
+             "shr_var"]
+let X = cast(floordiv(rand32([1024], 5, 1), 65536) - 32768, "int32")
+let O = zeros("int64", [1024 * 256])
+let G = 1024
+fn run1(v) {
+    match v {
+        0 => launch(add64, G, X, O, IT, 4)
+        1 => launch(mul_sext, G, X, O, IT, 4)
+        2 => launch(mul_wide, G, X, O, IT, 4)
+        3 => launch(mul_64, G, X, O, IT, 4)
+        4 => launch(div_rt, G, X, O, IT, 4)
+        5 => launch(div_sh, G, X, O, IT, 4)
+        6 => launch(div64, G, X, O, IT, 4)
+        7 => launch(cvt64, G, X, O, IT, 4)
+        8 => launch(cvt32, G, X, O, IT, 4)
+        9 => launch(i64f, G, X, O, IT, 4)
+        10 => launch(i64f_small, G, X, O, IT, 4)
+        _ => launch(shr_var, G, X, O, IT, 4)
+    }
+}
+let NV = 1
+if AB { NV = 2 }
+let T: list[list[int]] = []
+for v in 0..2 * len(names) { push(T, []) }
+for b in 0..NB {
+    for v in 0..len(names) {
+        for w0 in 0..NV {
+            let w = (w0 + b) % NV
+            if AB { setenv("TERN_GPU_MSL_VARIANT", str(w), 1) }
+            let t0 = clock_ns()
+            gpu_batch_begin()
+            for i in 0..NK { run1(v) }
+            gpu_batch_end()
+            push(T[2 * v + w], (clock_ns() - t0) / NK)
+        }
+    }
+}
+for w in 0..NV {
+    if AB { print(["generated:", "TERN_GPU_MSL_LOAD's:"][w]) }
+    let base = sorted(T[w])[0]
+    for v in 0..len(names) {
+        let st = sorted(T[2 * v + w])
+        let ns = (st[0] - base) * 1048576 / (IT * G * 256)
+        print(format("{}: {} us (med {}), {} ns per 2^20 thread steps over add64", names[v], st[0] / 1000,
+                     st[len(st) / 2] / 1000, ns))
+    }
+}
