@@ -74,6 +74,15 @@ if ATTN == "recompute" {
 } else if ATTN != "stored" {
     panic(format("attn={}: stored or recompute", ATTN))
 }
+# rule=lion: the sign optimizer (update = lr sign(b1 m + (1 - b1) g), m = b2 m + (1 - b2) g, decoupled weight decay)
+# instead of the default srm; b1=, b2= its momentum coefficients. Give it on every session of a run (it is not kept
+# in the run dir); the momentum state carries over either way. examples/int_params.tern, tern/intref_params.py.
+# selbp=F: selective backprop, the backward over the F fraction of each batch's positions with the largest loss
+let SELBP = opt("selbp", "")
+if SELBP != "" { HM.set_selbp(int(floor(parse_float(SELBP) * 65536.0 + 0.5))) }
+let URULE = opt("rule", "srm")
+HM.set_rule(URULE, int(floor(parse_float(opt("b1", "0.9")) * 65536.0 + 0.5)), int(floor(parse_float(opt("b2", "0.99")) * 65536.0 + 0.5)))
+
 fn fdiv(a, b) {
     let q = a / b
     if q * b > a { q = q - 1 }
@@ -1173,6 +1182,7 @@ fn train(run) {
     let step0 = 0
     let rng = seed + 1                              # Park-Miller LCG for the windows without a starts file
     let train_ns = 0
+    let tok_done = 0                                # the tokens trained so far (B T per step; B or T may change on a resume)
     let recent: list[int] = []                      # the train loss sums (Q16) since the last train line
     let recent_n: list[int] = []                    # their target counts (N; with a mask the unmasked targets)
     let recent_d: list[int] = []                    # (mixed=) the diffusion steps' loss sums and masked counts
@@ -1190,6 +1200,8 @@ fn train(run) {
         step0 = st[0]
         rng = st[1]
         train_ns = st[2]
+        tok_done = step0 * N                        # (a state.npy written before tok_done was kept)
+        if shape(st)[0] > 3 { tok_done = st[3] }
         for v in to_ints(load_tensor(src + "/recent.npy", "int64", 1)) { push(recent, v) }
         if file_exists(src + "/recent_n.npy") {
             for v in to_ints(load_tensor(src + "/recent_n.npy", "int64", 1)) { push(recent_n, v) }
@@ -1203,6 +1215,7 @@ fn train(run) {
     } else if src != "" {
         step0 = path_num(src)                       # a step_NNNNN checkpoint: its data PRNG replayed
         if step0 < 0 { panic("branch=: RUN/step_NNNNN or RUN/resume_NNNNN") }
+        tok_done = step0 * N
         for _ in 0..step0 * c.B {
             rng = 48271 * rng
             rng = rng - 2147483647 * fdiv(rng, 2147483647)
@@ -1282,6 +1295,7 @@ fn train(run) {
 
     mixed_rows(c)
     let X = HM.with_gain_wd(HM.ctx(c, GPU), gwd)
+    HM.setup_selbp(X)
     let Bw = HM.bwd_bufs(X)
     let P = HM.params([], [])
     if src != "" {
@@ -1336,6 +1350,14 @@ fn train(run) {
     print(format("hybrid (integer): {} steps x {} tokens, warmup {}, lr {} (Q32), {}, gain decay {}, checkpoints every {} steps, {}",
                  steps, N, warm, lr, sname, if_str(gwd == 1, "on", "off"), every, env("TERN_DEVICE")))
     if X.rc == 1 { print(format("attention: recomputed in the backward, chunks of {} query rows", X.TC)) }
+    if SELBP != "" {
+        print(format("selective backprop: the backward over the {} positions of largest loss of {} ({})", HM.sel_k(),
+                     N, SELBP))
+    }
+    if URULE != "srm" {
+        print(format("rule: {} (b1 {}, b2 {} in Q16)", URULE, int(parse_float(opt("b1", "0.9")) * 65536.0 + 0.5),
+                     int(parse_float(opt("b2", "0.99")) * 65536.0 + 0.5)))
+    }
     if train_mask != "" | valid_mask != "" {
         print(format("loss masks: train {}, valid {}", if_str(train_mask != "", train_mask, "none"),
                      if_str(valid_mask != "", valid_mask, "none")))
@@ -1425,7 +1447,7 @@ fn train(run) {
             save_tensor(r + "/recent_d.npy", ints_tensor(recent_d))
             save_tensor(r + "/recent_dn.npy", ints_tensor(recent_dn))
         }
-        save_tensor(r + "/state.npy", tensor([s, rs, train_ns], "int64"))
+        save_tensor(r + "/state.npy", tensor([s, rs, train_ns, tok_done], "int64"))
         save_tensor(run + "/resume.tmp.npy", tensor([s], "int64"))
         rename(run + "/resume.tmp.npy", run + "/resume.npy")
         if last_resume >= 0 & last_resume != s { remove_state(c, run + "/resume_" + pad5(last_resume)) }
@@ -1505,6 +1527,7 @@ fn train(run) {
             push(recent_n, n_cur)
         }
         train_ns = train_ns + clock_ns() - t0
+        tok_done = tok_done + N
         if s % 10 == 0 | s == steps {
             let k = min(10, len(recent))
             let m = 0
@@ -1518,7 +1541,7 @@ fn train(run) {
             let sat = HM.sat_counts(X)
             print(format("step {} | train {} | {}s | {} tok/s | gmul {} | sat {} {} {}", s, lm, int(secs),
                          int(float((s - step0) * N) * 1000000000.0 / float(train_ns - ns0)), r[1], sat[0], sat[1], sat[2]))
-            append_file(run + "/log.txt", format("train {} {} {} {}\n", s, s * N, lm, secs))
+            append_file(run + "/log.txt", format("train {} {} {} {}\n", s, tok_done, lm, secs))
             if len(recent_d) > 0 {
                 let dm = 0
                 let dc = 0
@@ -1528,7 +1551,7 @@ fn train(run) {
                 }
                 let ld = float(dm) / 65536.0 / float(max(1, dc))    # (the masked tokens' mean, unweighted)
                 print(format("step {} | diffusion {} over {} masked tokens", s, ld, dc))
-                append_file(run + "/log.txt", format("dtrain {} {} {} {}\n", s, s * N, ld, secs))
+                append_file(run + "/log.txt", format("dtrain {} {} {} {}\n", s, tok_done, ld, secs))
             }
             if s % 10 == 0 {
                 recent = []
@@ -1541,12 +1564,12 @@ fn train(run) {
             phase[0] = "eval"
             let v = evaluate()
             let secs = float(train_ns) / 1000000000.0
-            print(format("val {} | tokens {} | {} | {}s", s, s * N, v, secs))
-            append_file(run + "/log.txt", format("val {} {} {} {}\n", s, s * N, v, secs))
+            print(format("val {} | tokens {} | {} | {}s", s, tok_done, v, secs))
+            append_file(run + "/log.txt", format("val {} {} {} {}\n", s, tok_done, v, secs))
             if MIXED > 0 {
                 let vd = eval_diff(XDS[0], P, valid_path, eval_tokens, seed)
-                print(format("vald {} | tokens {} | {} (the block-diffusion bound)", s, s * N, vd))
-                append_file(run + "/log.txt", format("vald {} {} {} {}\n", s, s * N, vd, secs))
+                print(format("vald {} | tokens {} | {} (the block-diffusion bound)", s, tok_done, vd))
+                append_file(run + "/log.txt", format("vald {} {} {} {}\n", s, tok_done, vd, secs))
             }
             phase[0] = "checkpoint"
             save_state(c, X, P, run + "/step_" + pad5(s))

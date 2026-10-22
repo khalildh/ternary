@@ -1649,6 +1649,55 @@ gpu kernel xent2g(L: buf[int32], GL: buf[int32], RG: buf[int32], RSL: buf[int32]
     }
 }
 
+# ---------------------------------------------------------------- selective backprop (selbp=)
+# The backward uses only the k positions of the batch with the largest loss; the loss and the evaluation still cover
+# every position. selthr (one threadgroup over the N rows) finds tau = the largest value with at least k rows at a
+# loss >= tau and writes KEEP (ties are kept, so the kept count is >= k: the smallest such set, no index tie-break);
+# selmask zeroes the dlogits of the other rows (their loss in LOSS is untouched). The tensor code's sel_rows /
+# xent2g computes the same tau by the same bisection.
+gpu kernel selthr(LOSS: buf[int64], KEEP: buf[int32], N: uint32, k: uint32) group 256 {
+    let red = shared("int64", 8)
+    let tid = local_index()
+    let ch = floordiv(N + 255, 256)
+    let c0 = min(tid * ch, N)
+    let c1 = min(c0 + ch, N)
+    let mx = int64(0)
+    for c in c0..c1 { mx = max(mx, LOSS[c]) }
+    mx = simd_max(mx)
+    if lane_id() == 0 { red[simd_id()] = mx }
+    barrier()
+    for z in uint32(0)..8 { mx = max(mx, red[z]) }
+    barrier()
+    let lo = int64(0)
+    let hi = mx
+    while lo < hi {
+        let mid = lo + bit_shr(hi - lo + 1, 1)
+        let n = int64(0)
+        for c in c0..c1 { n = n + select(LOSS[c] >= mid, int64(1), int64(0)) }
+        if tg_sum64(red, n) >= int64(k) { lo = mid } else { hi = mid - 1 }
+    }
+    for c in c0..c1 { KEEP[c] = select(LOSS[c] >= lo, int32(1), int32(0)) }
+}
+
+# the dlogits of a row the backward skips: 0 (as a masked target's)
+gpu kernel selmask(L: buf[int32], GL: buf[int32], KEEP: buf[int32], NG: uint32, S: uint32) group 256 {
+    let row = group_id()
+    if KEEP[row] != 0 { return }
+    let tid = local_index()
+    let o = uint64(row) * uint64(S)
+    let og = uint64(row) * uint64(NG)
+    let j = tid
+    while j < S {
+        L[o + uint64(j)] = 0
+        j = j + 256
+    }
+    j = tid
+    while j < NG {
+        GL[og + uint64(j)] = 0
+        j = j + 256
+    }
+}
+
 # dX's quantizer of the gathered dlogits (qrow on row n = ROWS[r] of w = L e, e = eP at its group's members), one
 # simdgroup per sorted row r: q as halves at Q[r ld + j] (a padding row: 0s), the GEMM's row factor and k into RC[n],
 # RK[n]; the draws at n V + MEM[g S + j]
@@ -2924,16 +2973,26 @@ gpu fn tg_maxn(red: shared[int64], v: int64, nsg: uint32) -> int64 {
     return r
 }
 
-# the step of one element: (G, M, P) -> (new momentum, v (Q16 LSBs of P)), h its hash
+# the step of one element: (G, M, P) -> (new momentum, v (Q16 LSBs of P)), h its hash. rl = 0: "srm"; rl = 1:
+# "lion" (examples/int_params.tern update_m), the same state and formats with a sign step
 gpu fn rule_elem(G0: int64, M0: int64, p: int64, h: int64, K: int64, S: int64, L: int64, gmul: int64, lrwd: int64,
-                 out: local[int64]) {
+                 rl: int64, b1: int64, b2: int64, out: local[int64]) {
     let g = G0
     if gmul != 65536 { g = rshr(g * gmul, 16) }
     let z = clamp(bit_shr(g * K, S), -2147483648, 2147483647)
     let zq = clamp(rshr(z, 5), -32767, 32767)
-    let mn = clamp(M0 + bit_shr(zq - M0 + bit_and(bit_shr(h, 16), 7), 3), -32767, 32767)
+    let d = int64(0)
+    let mn = int64(0)
+    if rl == 1 {
+        let cd = b1 * M0 + (65536 - b1) * zq
+        mn = clamp(bit_shr(b2 * M0 + (65536 - b2) * zq + bit_shr(h, 16), 16), -32767, 32767)
+        d = select(cd > 0, L, select(cd < 0, -L, int64(0)))
+    } else {
+        mn = clamp(M0 + bit_shr(zq - M0 + bit_and(bit_shr(h, 16), 7), 3), -32767, 32767)
+        d = bit_shr(mn * L, 11)
+    }
     out[0] = mn
-    out[1] = bit_shl(p, 16) - bit_shr(mn * L, 11) - bit_shr(p * lrwd, 16)
+    out[1] = bit_shl(p, 16) - d - bit_shr(p * lrwd, 16)
 }
 
 # thread 0 of row r's threadgroup: its normalizer K, S (from KS, or in a clipped step from the threadgroup's sum w),
@@ -2967,6 +3026,9 @@ gpu fn rule_row(G: buf[int32], P: buf[int16], W: buf[int8], M: buf[int16], e: bu
     let t = local_index()
     let nsg = bit_shr(nt, 5)
     let gmul = GM[0]
+    let rl = GM[1]
+    let b1 = GM[2]
+    let b2 = GM[3]
     let hg = mode == 0 | RF[select(mode == 0, uint32(0), r)] != 0    # (a row of no gradient: G not read, 0)
     if mode == 2 & -hg {                             # (lazy: an untouched row keeps its values; only its normalizer)
         if t == 0 & gmul != 65536 {
@@ -3001,7 +3063,7 @@ gpu fn rule_row(G: buf[int32], P: buf[int16], W: buf[int8], M: buf[int16], e: bu
         let i = r * n + j
         let g0 = int64(0)
         if hg { g0 = int64(G[i]) }
-        rule_elem(g0, int64(M[i]), int64(P[i]), int64(lowbias32(i + key)), Kr, Sr, Lr, gmul, lrwd, tmp)
+        rule_elem(g0, int64(M[i]), int64(P[i]), int64(lowbias32(i + key)), Kr, Sr, Lr, gmul, lrwd, rl, b1, b2, tmp)
         M[i] = int16(tmp[0])
         vl[q] = tmp[1]
         vmax = max(vmax, abs(tmp[1]))
@@ -3113,6 +3175,9 @@ gpu kernel rule32(G: buf[int64], P: buf[int64], M: buf[int16], R2: buf[int64], K
     let w = local("uint64", 2)
     let t = local_index()
     let gmul = GM[0]
+    let rl = GM[1]
+    let b1 = GM[2]
+    let b2 = GM[3]
     if gmul != 65536 {
         let j = t
         while j < n {
@@ -3129,7 +3194,7 @@ gpu kernel rule32(G: buf[int64], P: buf[int64], M: buf[int16], R2: buf[int64], K
     let j = t
     while j < n {
         let h = int64(lowbias32(j + key))
-        rule_elem(G[j], int64(M[j]), P[j], h, Kr, Sr, lr, gmul, lrwd, tmp)
+        rule_elem(G[j], int64(M[j]), P[j], h, Kr, Sr, lr, gmul, lrwd, rl, b1, b2, tmp)
         M[j] = int16(tmp[0])
         let p = bit_shr(tmp[1] + bit_and(h, 65535), 16)
         nclip = nclip + select(abs(p) > 2147483647, uint32(1), uint32(0))
