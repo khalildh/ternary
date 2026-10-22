@@ -214,3 +214,75 @@ def test_nested_start(tmp_path):
     got = np.fromfile(tmp_path / "e.bin", dtype="<u2").tolist()
     want = [i for e in hf.encode_batch([W.doc(t) for t in test]) for i in (*e.ids, 0)]
     assert got == want
+
+
+MERGE_SRC = """
+import bpe
+let argv = args()
+let tok = expect(bpe.load(argv[0]), "tok")
+let b = read_bytes(argv[1])
+let n = len(b)
+# every piece (and every whole line, as one long piece) merged both ways: the rescan and the priority queue
+let bad = 0
+let pieces = 0
+let i = 0
+while i < n {
+    let j = bpe.next_piece(tok, b, i, n)
+    if j - i > 1 {
+        let x = bpe.merge_bytes_with(tok, b, i, j, 0)
+        let y = bpe.merge_bytes_with(tok, b, i, j, 1)
+        pieces = pieces + 1
+        if len(x) != len(y) {
+            bad = bad + 1
+        } else {
+            for q in 0..len(x) {
+                if x[q] != y[q] {
+                    bad = bad + 1
+                    break
+                }
+            }
+        }
+    }
+    i = j
+}
+let lines = 0
+let a = 0
+for k in 0..n + 1 {
+    if k == n || b[k] == 10 {
+        if k - a > 1 {
+            let x = bpe.merge_bytes_with(tok, b, a, k, 0)
+            let y = bpe.merge_bytes_with(tok, b, a, k, 1)
+            lines = lines + 1
+            if len(x) != len(y) {
+                bad = bad + 1
+            } else {
+                for q in 0..len(x) {
+                    if x[q] != y[q] {
+                        bad = bad + 1
+                        break
+                    }
+                }
+            }
+        }
+        a = k + 1
+    }
+}
+print(pieces, lines, bad)
+"""
+
+
+@needs_native
+def test_merge_algorithms_agree(tmp_path):
+    """bpe.tern merges a piece by a rescan of its pairs (short pieces) or a priority queue (8+ bytes): the same
+    tokens on every piece of mixed text, and on whole lines merged as single long pieces (many merges, repeated
+    pairs: "aaaa", digits)."""
+    docs = mixed_docs(400, seed=7)
+    hf_train(docs, 900, 1).save(str(tmp_path / "tok.json"))
+    (tmp_path / "t.txt").write_text("\n".join(docs + ["a" * 300, "ab" * 150, "漢字" * 100]))
+    exe = tmp_path / "merge"
+    build(MERGE_SRC, str(exe), str(ROOT / "tests" / "merge.tern"))
+    r = subprocess.run([str(exe), str(tmp_path / "tok.json"), str(tmp_path / "t.txt")], capture_output=True,
+                       text=True, timeout=300)
+    assert r.returncode == 0, r.stderr
+    pieces, lines, bad = map(int, r.stdout.split())
+    assert pieces > 1000 and lines > 400 and bad == 0
