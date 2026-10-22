@@ -134,7 +134,21 @@ if C.NG > 0 { Dec.load_groups(C, cfg.model) }       # (a two-level head: its map
 # A two-level head (cfg NG > 0; docs/integer_hybrid.md "Two-level head"): every score row and decoder step is its
 # log-probabilities log p(g(v)) + log p(v | g(v)) (float64 from the integer group scores gl and token scores lg, Q16;
 # rounded to float32), which the suite's log-softmax keeps as they are: rows of lg (n x V) and gl (n x NG)
+# By blocks of TL_ROWS rows: the float64 temporaries are several n x V tensors (V = 3^11: ~1.4 GB each at n = 1024)
+let TL_ROWS = 64
 fn two_level(lg: tensor[int32, 2], gl: tensor[int32, 2]) -> tensor[float32, 2] {
+    let n = shape(lg)[0]
+    if n <= TL_ROWS { return two_level_rows(lg, gl) }
+    let out = zeros("float32", [n, C.V])
+    let r0 = 0
+    while r0 < n {
+        let r1 = min(r0 + TL_ROWS, n)
+        assign(out[r0..r1], two_level_rows(lg[r0..r1], gl[r0..r1]))
+        r0 = r1
+    }
+    return out
+}
+fn two_level_rows(lg: tensor[int32, 2], gl: tensor[int32, 2]) -> tensor[float32, 2] {
     let n = shape(lg)[0]
     let NG = C.NG
     let S = HM.fdiv(C.V, NG)
