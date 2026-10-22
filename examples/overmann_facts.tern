@@ -21,7 +21,7 @@
 #   overmann_facts prep CK DATA OUT [n=10] [layer=3] [epochs=40]   -> OUT/train (the trainer's data dir),
 #                                                                     OUT/starts.npy, OUT/lr_layers.txt
 #   overmann_facts eval CK DATA OUT [n=10] [layer=3] [edited=CK2] [tam_T=0,12,16] [bag_T=0,16,20,24] [stop=200] [disjoint=1]
-#                         [book=16] [undo=T]
+#                         [book=16] [undo=T [only=undo]]
 #
 # undo=T (a shr+sdr threshold, 0: the default): also deletes facts again, from an OR memory (a delete clears the
 # fact's bits, also the ones other facts set) and from a counter memory (2-bit cells counting writes: a delete takes
@@ -507,7 +507,10 @@ fn evaluate() {
     let ns = new_bag_side(m, LAYER, fit, 0, set_new(), codes)
     write_facts(ns, m, facts)
     push(edits, ("shr+sdr nostop", Edit { model: m, side: [ns] }))
-    if opt("undo", "") != "" { undo(m, facts, fit, iopt("undo", 0), stop, codes, ws, bk0) }
+    if opt("undo", "") != "" {
+        undo(m, facts, fit, iopt("undo", 0), stop, codes, ws, bk0)
+        if opt("only", "") == "undo" { return }
+    }
     for (lab, e) in edits {
         let (ex, exlp) = score(e, exact)
         let (pa, _pl) = score(e, para)
