@@ -25,6 +25,8 @@
 # "yarn" mode is YaRN over T0 for each target length, "plain" the plain table. Without rope.npy: the plain table.
 # A run trained with quantized queries (RUN/qlevels.npy or CKPT/qlevels.npy = [L], hybrid_int_train qlevels=L): every
 # forward and the decoder quantize q as it was trained (HM.set_qlevels, the decoder's qlevels); the name says so.
+# A run with local / global attention (RUN/window.npy or CKPT/window.npy, hybrid_int_train window=): every forward and
+# the decoder use its windows (HM.set_window); the name says so.
 #
 # --sparse THR.npy: sparse pairs, the cube's pair thresholds (NL, F^2) int64 (docs/integer_hybrid.md "Sparse pairs"),
 # in the score forward and the decoder alike; the model's name says so.
@@ -102,6 +104,12 @@ for f in [RUN + "/qlevels.npy", cfg.model + "/qlevels.npy"] {
     if file_exists(f) { QL[0] = load_tensor(f, "int64", 1)[0] }
 }
 HM.set_qlevels(QL[0])
+# local / global attention (hybrid_int_train window=): CKPT/window.npy or RUN/window.npy, for every forward and decoder
+let WF = [""]
+for f in [RUN + "/window.npy", cfg.model + "/window.npy"] {
+    if file_exists(f) { WF[0] = f }
+}
+if WF[0] != "" { HM.set_window(C, load_tensor(WF[0], "int64", 1)) }
 let SPARSE = B.opt(cfg, "sparse", "")
 if SPARSE != "" { Dec.load_sparse(C, SPARSE) }
 # the parameters as inference reads them: the int8 copies W = rshr(P, 8) and the row scales e of the matrices (no
@@ -126,7 +134,21 @@ if C.NG > 0 { Dec.load_groups(C, cfg.model) }       # (a two-level head: its map
 # A two-level head (cfg NG > 0; docs/integer_hybrid.md "Two-level head"): every score row and decoder step is its
 # log-probabilities log p(g(v)) + log p(v | g(v)) (float64 from the integer group scores gl and token scores lg, Q16;
 # rounded to float32), which the suite's log-softmax keeps as they are: rows of lg (n x V) and gl (n x NG)
+# By blocks of TL_ROWS rows: the float64 temporaries are several n x V tensors (V = 3^11: ~1.4 GB each at n = 1024)
+let TL_ROWS = 64
 fn two_level(lg: tensor[int32, 2], gl: tensor[int32, 2]) -> tensor[float32, 2] {
+    let n = shape(lg)[0]
+    if n <= TL_ROWS { return two_level_rows(lg, gl) }
+    let out = zeros("float32", [n, C.V])
+    let r0 = 0
+    while r0 < n {
+        let r1 = min(r0 + TL_ROWS, n)
+        assign(out[r0..r1], two_level_rows(lg[r0..r1], gl[r0..r1]))
+        r0 = r1
+    }
+    return out
+}
+fn two_level_rows(lg: tensor[int32, 2], gl: tensor[int32, 2]) -> tensor[float32, 2] {
     let n = shape(lg)[0]
     let NG = C.NG
     let S = HM.fdiv(C.V, NG)
@@ -264,6 +286,16 @@ let name = format("int-hybrid ({} K/V, triadic FFN) d{} L{} H{} F{}", kv, C.D, C
 if SPARSE != "" { name = format("{}, sparse pairs {}", name, SPARSE) }
 if RY[0] > 0 { name = format("{}, YaRN {} over {}", name, RY[1], RY[0]) }
 if QL[0] > 0 { name = format("{}, q levels -{}..{}", name, QL[0], QL[0]) }
+if WF[0] != "" & HM.win_local(C, -1) {
+    let wv = HM.win_buf(C)
+    let nloc = 0
+    let wmax = 0
+    for i in 1..len(wv) {
+        if wv[i] > 0 { nloc = nloc + 1 }
+        wmax = max(wmax, wv[i])
+    }
+    name = format("{}, local attention {} of {} heads (W {}, sinks {})", name, nloc, C.NL * C.H, wmax, wv[0])
+}
 B.set_score_many(score_many)
 B.run(Model { name: name, vocab: C.V, max_len: C.T, params: params + gains, weight_bits: 8 * params + 32 * (rows + gains),
               state_bits: state_bits, score: score, decoder: Some(Decoder { reset: reset, step: step }) }, cfg)

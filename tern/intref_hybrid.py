@@ -467,13 +467,23 @@ def ckpt_tables(cfg, T):
 
 def ckpt_kw(cfg):
     """Trainer's keywords for a loaded checkpoint's Cfg (intref_hybrid_decode.load_params): its YaRN tables, a
-    two-level head's groups, its quantized queries."""
+    two-level head's groups, its quantized queries, its windows (local / global attention)."""
     kw = dict(yarn_kw(cfg))
     if getattr(cfg, "NG", 0):
         kw["groups"] = cfg.groups
     if getattr(cfg, "qlevels", 0):
         kw["qlevels"] = cfg.qlevels
+    if getattr(cfg, "window", None) is not None:
+        kw["window"] = cfg.window
     return kw
+
+
+def ckpt_lcfg(cfg, c, l):
+    """c (a Cfg made for a loaded checkpoint's cfg, e.g. of another T) for layer l's attention: with the layer's
+    windows when the checkpoint has local heads (cfg.window: intref_hybrid_decode.load_params, its window.npy), as
+    Trainer.lcfg; c itself without."""
+    win = window_split(getattr(cfg, "window", None), c.NL, c.H)
+    return c if win is None else with_window(c, win[0][l], win[1])
 
 
 def yarn_kw(cfg):
@@ -602,11 +612,83 @@ def unheads(x, cfg):
     return x.transpose(0, 2, 1, 3).reshape(cfg.N, cfg.D)
 
 
+# ------------------------------------------------------------------ local / global attention (windows)
+#
+# A window per (layer, head): W = 0 global (every key of the mask), W > 0 local: query i attends to the keys j of the
+# mask with |pos(i) - pos(j)| < W (causal: i - j < W, the last W positions including its own) plus the sinks, the keys
+# at positions pos(j) < S (the first S tokens of the sequence; StreamingLLM's attention sinks; S = 0: none). pos is
+# the RoPE position (Cfg.pos: t, or bd3's t mod L). The integer softmax over the kept keys is unchanged (a mask on the
+# keys): with no local head every integer is what it was. A run keeps the layout in RUN/window.npy, an int64 vector
+# [S, W(0, 0), .., W(0, H - 1), W(1, 0), .., W(NL - 1, H - 1)] (1 + NL H entries; docs/integer_hybrid.md "Local /
+# global attention"). A Cfg carries the windows of the layer at hand as cfg.hw ((H,) int64, None: all global) and
+# cfg.sinks (S): Trainer.lcfg(l).
+SINKS = 1               # the default S of a layout with local heads (window_layout)
+
+
+def window_layout(NL, H, window=0, glob=(), heads=None, sinks=SINKS):
+    """The window vector (1 + NL H,) of the options: every head W = window (0: none local) but the layers in glob
+    (global); heads: an (NL, H) array of windows instead (window_heads=FILE). sinks: S."""
+    if heads is not None:
+        w = np.asarray(heads, I64).reshape(NL, H)
+    else:
+        w = np.full((NL, H), int(window), I64)
+        for l in glob:
+            assert 0 <= l < NL, f"global layer {l}: 0..{NL - 1}"
+            w[l] = 0
+    assert (w >= 0).all() and sinks >= 0
+    return np.concatenate([[int(sinks)], w.reshape(-1)]).astype(I64)
+
+
+def window_split(vec, NL, H):
+    """(W (NL, H), S) of a window vector, or None when no head is local (vec None or all W = 0)."""
+    if vec is None:
+        return None
+    v = np.asarray(vec, I64).reshape(-1)
+    assert len(v) == 1 + NL * H, f"window: {len(v)} entries, the model needs 1 + NL H = {1 + NL * H}"
+    assert (v >= 0).all()
+    W = v[1:].reshape(NL, H)
+    if not W.any():
+        return None
+    return W, int(v[0])
+
+
+def with_window(cfg, hw, sinks):
+    """cfg for one layer: its heads' windows hw ((H,), None or all 0: all global) and the sinks S."""
+    import copy
+    c = copy.copy(cfg)
+    c.hw = None if hw is None or not np.any(hw) else np.asarray(hw, I64).reshape(-1)
+    c.sinks = int(sinks)
+    return c
+
+
+def _pos(cfg, t):
+    return t % cfg.L if getattr(cfg, "mask", "causal") == "bd3" else t
+
+
+def window_keep(cfg, i0, i1, j0, j1):
+    """(H, i1 - i0, j1 - j0) bool: the keys each head's window keeps (cfg.hw, cfg.sinks), None when all heads are
+    global."""
+    hw = getattr(cfg, "hw", None)
+    if hw is None:
+        return None
+    pi = _pos(cfg, np.arange(i0, i1))[:, None]
+    pj = _pos(cfg, np.arange(j0, j1))[None, :]
+    w = hw[:, None, None]
+    return (w == 0) | (np.abs(pi - pj)[None] < w) | (pj < cfg.sinks)[None]
+
+
 def mask_block(cfg, i0, i1, j0, j1):
     """(i1 - i0, j1 - j0) bool: whether query i attends to key j, by cfg.mask (b = cfg.block, L = cfg.L):
     causal j <= i; full every j; block j // b <= i // b; bd3 (rows 0..L-1 the clean window, L..2L-1 its noisy copy):
     a clean i the clean j <= i (ordinary causal), a noisy i the noisy j of its own block ((j - L) // b == (i - L) // b)
-    and the clean j of the blocks before it (j // b < (i - L) // b). Every row has a key: its own position."""
+    and the clean j of the blocks before it (j // b < (i - L) // b). Every row has a key: its own position.
+    With local heads (cfg.hw: window_keep) the mask of every head, (H, i1 - i0, j1 - j0)."""
+    m = _mask_base(cfg, i0, i1, j0, j1)
+    keep = window_keep(cfg, i0, i1, j0, j1)
+    return m if keep is None else m[None] & keep
+
+
+def _mask_base(cfg, i0, i1, j0, j1):
     i = np.arange(i0, i1)[:, None]
     j = np.arange(j0, j1)[None, :]
     m, b = getattr(cfg, "mask", "causal"), cfg.block if hasattr(cfg, "block") else 1
@@ -1091,7 +1173,7 @@ class Trainer:
                  attn="stored", attn_chunk=256, yarn=0, yarn_t0=0, etrit=0, eeta=ETRIT_ETA, egamma=ETRIT_GAMMA,
                  efrac=ETRIT_FRAC, escale=0, teacher=None, teacher_topk=0, mixed=0, mask_id=MASK_ID, dcap=DIFF_CAP,
                  dmode="full", dblock=16, dlen=0, dbatch=0, qlevels=0, groups=None, teacher_flat=False,
-                 elazy=0, lr_mult=None):
+                 elazy=0, lr_mult=None, window=None):
         """gain_wd=1: weight decay on the RMSNorm gains as on the matrices (the rule before the gains were exempted;
         the trainer's gain_wd=1). attn="recompute": the forward keeps each attention row's m and Ss instead of its
         probabilities and the backward recomputes them by chunks of attn_chunk query rows (attn_bwd_recompute; the
@@ -1126,7 +1208,11 @@ class Trainer:
         rule on E, a semantic change: a row of E the step does not touch (neither an input token's nor in a target
         group of a kept row) is not stepped at all (intref_params.update lazy=: no momentum step, no weight decay; its
         normalizer still folds). lr_mult: per-tensor lr multipliers (Q16, lr_mults; None: all 2^16): tensor n's lr
-        of a step is lr m_n >> 16, its weight decay that // 10 (trit E: its eta, gamma, escale follow lr_E)."""
+        of a step is lr m_n >> 16, its weight decay that // 10 (trit E: its eta, gamma, escale follow lr_E). window:
+        local / global attention, the window vector [S, W(l, h)...] (window_layout; RUN/window.npy; None or all W = 0:
+        every head global, the default): every layer's attention, forward and backward, stored and recomputed, the AR
+        and the diffusion steps (the window on top of their mask) and the teacher's forward."""
+        self.win = window_split(window, cfg.NL, cfg.H)
         self.cfg, self.seed, self.steps, self.warmup, self.lr, self.clip = cfg, seed, steps, warmup, lr, clip
         self.rule, self.gain_wd = rule, gain_wd
         # freeze: the LM's parameters stay as they are (no gradients of its matrices, no update of any of its
@@ -1161,7 +1247,7 @@ class Trainer:
                 assert getattr(cfg, "NG", 0), "teacher_flat: a two-level student"
                 tc, tg = Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, cfg.B, cfg.T, cfg.CQ, cfg.DI, cfg.D0), None
             self.teacher = Trainer(tc, teacher, seed, attn=attn, attn_chunk=attn_chunk, yarn=yarn, yarn_t0=yarn_t0,
-                                   qlevels=qlevels, groups=tg)  # (its forward as the student's: the trainer's)
+                                   qlevels=qlevels, groups=tg, window=window)  # (its forward as the student's: the trainer's)
         assert 0 <= teacher_topk <= min(cfg.V, 256), "teacher_topk: K in 0..min(V, 256)"
         self.teacher_topk = teacher_topk
         assert mixed >= 0 and dmode in ("full", "bd3")
@@ -1192,6 +1278,13 @@ class Trainer:
         # clamp before it is RoPE's, whose backward (rope_bwd) is the plain one, as without qlevels.
         assert 0 <= qlevels <= 13, "qlevels: 0..13 (4: two trits, 1: ternary)"
         self.qlevels = qlevels
+
+    def lcfg(self, l):
+        """The cfg of layer l's attention: self.cfg with its heads' windows (with_window), self.cfg without any."""
+        win = getattr(self, "win", None)
+        if win is None:
+            return self.cfg
+        return with_window(self.cfg, win[0][l], win[1])
 
     def set_gain(self, name, value):
         """The trainer's set_gain=NAME:VALUE: every entry of gain `name` = round(value 2^16), fresh rule state."""
@@ -1242,10 +1335,11 @@ class Trainer:
             k = kv_quant(rope(qkv[:, D:2 * D], cfg, self.table), cfg)
             v = kv_quant(qkv[:, 2 * D:], cfg)
             L["q"], L["k"], L["v"] = q, k, v
+            lc = self.lcfg(l)
             if getattr(self, "attn", "stored") == "recompute":
-                O, L["mx"], L["Ss"] = attend_3pass(q, k, v, cfg, stats=True)
+                O, L["mx"], L["Ss"] = attend_3pass(q, k, v, lc, stats=True)
             else:
-                O = attend(q, k, v, cfg)
+                O = attend(q, k, v, lc)
             o8, ao = quant(O)
             L["o8"], L["ao"] = o8, ao
             xm = lin(o8, ao, self.W8(f"{l}.o"), self.e(f"{l}.o"), 16, I32MAX, res=x)
@@ -1326,9 +1420,10 @@ class Trainer:
             if tr:
                 G[f"{l}.o"] = lin_dw(dx, L["ao"], L["o8"], 24, se, ctr(j + 1, 1))
             if getattr(self, "attn", "stored") == "recompute":
-                dq, dk, dv = attn_bwd_recompute(L["q"], L["k"], L["v"], dO, L["mx"], L["Ss"], cfg, self.attn_chunk)
+                dq, dk, dv = attn_bwd_recompute(L["q"], L["k"], L["v"], dO, L["mx"], L["Ss"], self.lcfg(l),
+                                                self.attn_chunk)
             else:
-                dq, dk, dv = attn_bwd(L["q"], L["k"], L["v"], dO, cfg)
+                dq, dk, dv = attn_bwd(L["q"], L["k"], L["v"], dO, self.lcfg(l))
             dq, dk = rope_bwd(dq, cfg, getattr(self, "tableq", self.table)), rope_bwd(dk, cfg, self.table)
             dqkv = np.concatenate([dq, dk, dv], axis=-1)
             dha = lin_dx(dqkv, self.e(f"{l}.qkv"), self.W8(f"{l}.qkv"), se, ctr(j, 0))

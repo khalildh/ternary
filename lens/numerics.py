@@ -240,9 +240,12 @@ def forward_hybrid(cfg, par, ids):
         k, ks = kvq(rope(qkv[:, D:2 * D], "k.rope", l, tr.table))
         v, vs = kvq(qkv[:, 2 * D:])
         P.kv.append({"layer": l, "k": ks, "v": vs, **({"q": qs} if ql else {})})
-        p = IH.probs(q, k, c)[0]                                               # (H, T, T) Q15
-        z = ((p == 0) & mask).sum(axis=(0, 2))
-        P.softmax.append({"layer": l, "zero": z.astype(int).tolist(), "zero_frac": _r(z / (H * (np.arange(T) + 1)))})
+        lc = IH.ckpt_lcfg(cfg, c, l)                                           # (local heads: their windows)
+        p = IH.probs(q, k, lc)[0]                                              # (H, T, T) Q15
+        ml = mask if lc is c else np.broadcast_to(IH.attn_mask(lc), p.shape)    # the attended keys
+        z = ((p == 0) & ml).sum(axis=(0, 2))
+        P.softmax.append({"layer": l, "zero": z.astype(int).tolist(),
+                          "zero_frac": _r(z / np.broadcast_to(ml, p.shape).sum(axis=(0, 2)))})
         O = P.clampc(IH.unheads(R.rshr(IH.mm(p[None], IH.heads(v, c)), 11), c), IH.I32MAX, "attn.out", l,
                      "attention")
         o8, ao = IH.quant(O)

@@ -173,6 +173,30 @@ What the tern tools gained for it:
   they are.
 - Training on 1.65 GB with 6 workers takes ~30 s, 6.3 GB peak; tokenizing data/next-small's ~400 MB of text ~40 s.
 
+## The next pile (`data/next-pile`)
+
+The next pretraining corpus (docs/next_pretraining.md "What was built: data/next-pile": sources, shares, numbers),
+1.3B uint32 tokens of the 3^11 tokenizer with loss masks, from `phase0/next_pile.py` and the synthetic generators
+`examples/next_synth/main.tern` (self-correcting arithmetic, backtracking search, long-context recall; in tern):
+
+```sh
+uv run python -m phase0.next_vocab text             # data/next/text (wiki_es..it, europarl, tern), if missing
+uv run python -m phase0.next_pile text              # data/next-pile/text: pile, cot, the generated sources
+uv run python -m phase0.next_pile tokenize          # data/next-pile/tok: every source, uint32 (4 workers)
+uv run python -m phase0.next_pile followers         # tok/followers.npz: the plausible wrong tokens
+uv run python -m phase0.next_pile build --tokens 1.3B   # train / valid .bin + .mask.bin, valid_<source>, meta.json, READY
+./build/next_synth selfcorrect OUT.txt 100000 1     # one generator alone (search, passkey FILLER, mqar FILLER, bookqa BOOKS)
+```
+
+- Every stage skips what is there (`--force` redoes it); `build` writes READY (the train token count) last.
+- A source is taken whole-document at its share, repeated at most `--max-repeat` (2) times; documents are interleaved
+  as data/mix (any prefix holds the shares). Chat-template documents are masked to their assistant turns; the token
+  before every `<|back|>` (id 9) is masked; `--inject` (0.06) of the text sources' documents get plausible errors
+  followed by `<|back|>`.
+- Memory: tokenizing holds ~2.5 GB per 256 MB piece (`--piece-mb`, default 192); `build` peaks at 4 GB. Disk: 6.6 GB
+  of token and mask files, 5.6 GB of caches (tok/, text/).
+- `hybrid_int_train train RUN data=data/next-pile vocab=177147 ...` trains on it.
+
 ## Training on a corpus
 
 Every trainer takes `--corpus NAME` (default: `$TERN_CORPUS`, else `tinystories`), reads its token files and takes
