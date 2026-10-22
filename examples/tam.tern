@@ -9,11 +9,17 @@
 # one matmul with the pairs' incidence matrix), the PB largest columns (kWTA, cutoff T(T-1)/2), then the elements that
 # do not support the result are dropped until the rest agree; an unknown key or a tie reads empty.
 #
+# Counters (new_counter_tam): each cell counts the writes that set it (int8, saturating at 127) and a read sees a cell as
+# set when its count is > 0, so reads equal the binary memory's until something is deleted; delete then decrements
+# exactly the cells its write incremented, so the other facts keep every cell they set (triadic/README.md section 41:
+# 2-bit counters revise exactly, bit_clear loses the facts that share a cell). On the binary memory delete is
+# bit_clear: it clears the fact's cells, including cells other facts set too.
+#
 # FlyHash is his SDR encoder for real-valued rows, here on integer rows: centred (an integer mean, a Q16 inverse
 # spread), a fixed sparse binary projection (each of N units sums a random `frac` of the D inputs), the P largest.
 
 type TAM = { NA: int, PA: int, NB: int, PB: int, T: int, ix: map[int, int], tab: list[tensor[int8, 2]],
-             nrows: list[int] }
+             nrows: list[int], counters: logic }
 
 fn comb(n, k) -> float {
     let r = 1.0
@@ -39,8 +45,10 @@ fn new_tam(NA, PA, NB, PB, T) -> TAM {
     let t = T
     if t <= 0 { t = default_threshold(NA, PA, NB, PB) }
     return TAM { NA: NA, PA: PA, NB: NB, PB: PB, T: max(2, t), ix: map_new(), tab: [zeros("int8", [64, NB])],
-                 nrows: [1] }
+                 nrows: [1], counters: false }
 }
+
+fn new_counter_tam(NA, PA, NB, PB, T) -> TAM { return TAM { counters: true, ..new_tam(NA, PA, NB, PB, T) } }
 
 # the sorted distinct elements of a list or ints
 fn uniq(l) -> list[int] {
@@ -81,7 +89,26 @@ fn write(m: TAM, A, B) {
         for j in i + 1..len(X) {
             let r = row_of(m, X[i] * m.NA + X[j])
             let t = m.tab[0]
-            assign(t[r], max(t[r], oh))
+            if m.counters { assign(t[r], t[r] + oh) } else { assign(t[r], max(t[r], oh)) }       # int8 saturates
+        }
+    }
+}
+
+# remove a write A -> B: counters decrement its cells (exact while no cell saturated), the binary memory clears them
+fn delete(m: TAM, A, B) {
+    let X = uniq(A)
+    if len(X) < 2 | len(B) == 0 { return () }
+    let oh = zeros("int8", [m.NB])
+    for b in B { oh[b] = 1 }
+    for i in 0..len(X) {
+        for j in i + 1..len(X) {
+            match map_get(m.ix, X[i] * m.NA + X[j]) {
+                Some(r) => {
+                    let t = m.tab[0]
+                    if m.counters { assign(t[r], max(t[r] - oh, 0)) } else { assign(t[r], t[r] * (1 - oh)) }
+                }
+                None => { }
+            }
         }
     }
 }
@@ -120,7 +147,7 @@ fn read_t(m: TAM, A, Tq0) -> list[int] {
     while true {
         let P = len(X)
         if P < Tq { return [] }
-        let Ri = incidence(P) @ cast(take(m.tab[0], pair_rows(m, X)), "int64")       # (P, NB)
+        let Ri = incidence(P) @ cast(gt(take(m.tab[0], pair_rows(m, X)), 0), "int64")       # (P, NB): cells > 0
         let R = floordiv(tsum(transpose(Ri)), 2)
         let top = to_ints(topk(R, m.PB))
         let t = max(1, R[top[m.PB - 1]])
@@ -149,7 +176,8 @@ fn read_t(m: TAM, A, Tq0) -> list[int] {
 
 fn read(m: TAM, A) -> list[int] { return read_t(m, A, 0) }
 
-fn bits(m: TAM) -> int { return tsum(tsum(cast(m.tab[0], "int64"))) }
+# the cells that are set (count > 0)
+fn bits(m: TAM) -> int { return tsum(tsum(cast(gt(m.tab[0], 0), "int64"))) }
 
 # ---------------------------------------------------------------- FlyHash on integer rows
 

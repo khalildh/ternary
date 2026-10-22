@@ -24,9 +24,10 @@ model of docs/trimem.md and edit/) and `next6-slim` step 47616 (the next pretrai
 | question | answer |
 |---|---|
 | 1. unique-read gate | **only a small gain**: on d768 it keeps the fixed gate's perfect recall and cuts its book cost by ~18 % (+0.0060 vs +0.0073 nats); most of the memory's answers on text are unique too (83 % at order >= 3 on the proxy) |
-| 2. sparse fact keys | **yes, with the right key.** Keys from the hidden state alone collide (every neighbor bleeds, d768 too). Keys that join the recent **tokens' identities** (random SHRs, frequent tokens skipped) with the state recall every fact, transfer to paraphrases and leave unrelated text bit-for-bit unchanged. d768, 50 facts: exact 1.00, paraphrase 0.36, bleed 0.08 against syllable-sharing neighbors; `edit/`'s published writes at 50 facts: exact 0.18 (grad) or every neighbor changed (ROME) |
+| 2. sparse fact keys | **yes, with the right key.** Keys from the hidden state alone collide (every neighbor bleeds, d768 too). Keys that join the recent **tokens' identities** (random SHRs, frequent tokens skipped) with the state recall every fact, transfer to paraphrases and leave unrelated text bit-for-bit unchanged. d768, 200 facts against real-name neighbors (T 20): exact 1.00, paraphrase 0.54, no neighbor or book change; 50 facts against syllable-sharing neighbors: exact 1.00, paraphrase 0.36, bleed 0.08; `edit/`'s published writes at 50 facts: exact 0.18 (grad) or every neighbor changed (ROME) |
 | 3. embeddings as SDRs | **no, they are dense codes.** next6's trit E rows are ~68 % nonzero, their support overlaps at chance; the meaning is in the signs (trit dot products: excellent neighbors). Sparse codes of them keep the similarity only when large (rank correlation 0.3 at 24 of 2048 elements, 0.85 at 256) |
 | 4. triadic prediction | **as the whole prediction no, as candidate selection yes.** next6: the 128 tokens whose codes overlap the state's most contain the dense pick 96 % of the time; at the two-level head's own budget (729) 99.2 % vs its top group's 78.5 %. But fixed groups built from the trained E rows make the trained head 0.66 nats worse (the within-group choice gets harder): per-query candidates help, a fixed E-based partition does not |
+| 2b. deleting facts | **exact with counters.** A counter memory (counts per cell, read as > 0) deletes a fact without touching the others: d768, 50 facts, half deleted: kept 1.00 (OR memory: 0.88); all deleted: the model's log-probs bit-identical to the unedited model's |
 
 ## The memory (`examples/tam.tern`, `overmann/tam.py`)
 
@@ -157,7 +158,31 @@ grad exact 0.18 (paraphrase 0.01), ROME exact 1.00 with every neighbor changed a
 | 200 | syllable | cube | 0.31 | 0.01 | 0.21 | 0.79 | 0.128 |
 | 200 | syllable | shr+sdr T 8 | 0.99 | 0.55 | 0.00 | 1.00 | 0.041 |
 
-(The 200-fact runs of the stricter thresholds and of the real-name control were cut by container restarts.)
+(The 200-fact runs of the proxy's stricter thresholds and of its real-name control were cut by container restarts.)
+
+d768, layer 8, **200 facts**, neighbors with real names that share no tokens with the edited subjects except
+frequent ones (`disjoint=1`; 24 prompts; 16 book windows):
+
+| method | exact | paraphrase | neighbor unchanged | bleed | book KL | answers on book text |
+|---|---|---|---|---|---|---|
+| state key, T default (9) | 0.995 | 0.01 | 0.00 | 1.00 | 0 | 0 |
+| state key, T 16 | 0.995 | 0.00 | 0.71 | 0.29 | 0 | 0 |
+| shr+sdr, T default (8) | 1.00 | 0.76 | 0.00 | 1.00 | 0.038 | 1.7 % |
+| shr+sdr, T 16 | 1.00 | 0.70 | 0.88 | 0.13 | 0 | 0 |
+| **shr+sdr, T 20** | **1.00** | **0.54** | **1.00** | **0.00** | **0** | **0** |
+| shr+sdr, T 24 | 1.00 | 0.33 | 1.00 | 0.00 | 0 | 0 |
+| shr+sdr, no stop list | 1.00 | 0.63 | 0.00 | 1.00 | 0.116 | 5.0 % |
+
+At four times the facts of the 50-fact run the memory still recalls every fact, and at T 20 it changes no neighbor
+and no book position while half the paraphrases transfer. The state-only key still bleeds into every neighbor at the
+default threshold, and the frequent-token stop list is what keeps the bag key off ordinary text.
+
+The same at 50 facts (real-name neighbors): T 20 exact 1.00, paraphrase 0.53, no neighbor or book change; T 16
+paraphrase 0.71, bleed 0.04. Against the **syllable-sharing** neighbors (made-up names built from the same pieces as
+the edited ones) 200 facts are harder: shr+sdr T 20 bleeds into 38 % of them, T 24 into 13 % (paraphrase 0.33), the
+state-only key into 79-92 %. Shared subword pieces are shared token identities, so the key cannot tell such names
+apart; real names that differ in their tokens are separated cleanly.
+
 
 - **The state at "... is" does not encode the subject**, in the proxy and in d768: with state keys every neighbor bleeds
   at the default threshold, and a stricter threshold loses the paraphrases before it stops the bleed. This is
@@ -173,6 +198,25 @@ grad exact 0.18 (paraphrase 0.01), ROME exact 1.00 with every neighbor changed a
   book text. Without the frequent-token filter it fires on 4-6 % of book positions.
 - What the side memory cannot do: it only sets the next token where a key matches; later layers never see the fact
   (no reverse question, no use in reasoning). Reading it into the residual stream is the next step.
+
+### Exact undo: deleting facts again (`undo=T`)
+
+Overmann's memory is binary (OR writes), so a fact cannot be taken back: clearing its bits also clears the bits other
+facts set in the same rows. `tam.new_counter_tam` keeps a count per cell instead (int8, saturating; a read sees a
+cell as set when its count is > 0, so it reads exactly as the OR memory), and `tam.delete` takes one write back. On
+the memory alone (`tests/test_overmann.py`): writing m associations and deleting K leaves exactly the memory of the
+other m - K, read for read and bit for bit; deleting all of them leaves an empty memory.
+
+On d768 (layer 8, shr+sdr keys, T 24, 50 facts; every fact recalled exactly before), deleting the odd-numbered 25:
+
+| memory | deleted facts recalled | kept facts recalled | after deleting the rest |
+|---|---|---|---|
+| OR, delete = clear the fact's bits | 0.00 | 0.88 | empty |
+| counter, delete = decrement | 0.00 | **1.00** | empty; book log-probs bit-identical to the unedited model (max difference 0.0) |
+
+So the edit is exactly reversible: a fact is written, read, revised or removed without retraining, and the model with
+every edit removed is the model that was shipped, to the bit. This is what the integer-exact forward buys here: "no
+change" is a checkable equality, not a small KL.
 
 ## 3. Embeddings as codes (`overmann/emb_sdr.py`, `overmann/trit_e.py`)
 
@@ -271,6 +315,7 @@ uv run --with torch python -m overmann.emb_sdr runs/overmann/lm
 TERN_PATH=examples uv run python -m tern.compiler examples/overmann_gate.tern -o build/overmann_gate   # likewise the others
 ./build/overmann_gate CK DATA lengths=512,1024,2048 seeds=2 K=16 Q=8 fit=6 nll=4 T0=1024 stride=512
 ./build/overmann_facts eval CK DATA OUT n=10 layer=8          # scripts/overmann_facts.sh adds the trainer's cube write
+./build/overmann_facts eval CK DATA OUT n=50 layer=8 disjoint=1 undo=24 only=undo
 ./build/triadic_head CK DATA windows=8 T=256 N=4096 ks=512 M=128
 ./build/triadic_head2 CK DATA windows=8 T=256 Ms=8,32,128,729,2916 [dump=DIR]
 uv run python -m overmann.trit_e CK
