@@ -1,0 +1,91 @@
+# The integer hybrid as the Overmann experiments read it (examples/overmann_gate.tern, examples/overmann_facts.tern,
+# docs/overmann_experiments.md): a checkpoint loaded for inference, next-token log-probabilities of a sequence of any
+# length (a sliding window past the model's T), and the FFN's input at a layer (the mlp_norm output, int8: the key
+# the cube is read with). The forward is the training forward's integers (HM.logits); only the log-softmax of its Q16
+# logits is float.
+
+import hybrid_int_model as HM
+import hybrid_int_decode as Dec
+import int_params as IP
+from hybrid_int_model import Mat
+
+type Model = { C: HM.Cfg, P: HM.Params, X: HM.Ctx }
+
+fn parent(path: str) -> str {
+    let p = path
+    while ends_with(p, "/") { p = substr(p, 0, len(p) - 1) }
+    let parts = split(p, "/")
+    if len(parts) < 2 { return "." }
+    return join(slice(parts, 0, len(parts) - 1), "/")
+}
+
+# the parameters as inference reads them (examples/edit_eval_hybrid.tern load_infer): int8 W = rshr(P, 8), row
+# scales, gains
+fn load_infer(c: HM.Cfg, dir) -> HM.Params {
+    let mats = []
+    for i in 0..HM.n_mats(c) {
+        let p = dir + "/" + Dec.mat_name(c, i)
+        let W = cast(rshr(cast(load_tensor(p + ".npy", "int16", 2), "int64"), 8), "int8")
+        push(mats, Mat { P: zeros("int16", [0, 0]), e: load_tensor(p + ".e.npy", "int64", 1), W: W,
+                         G: zeros("int32", [0, 0]), st: IP.pstate(len(W), [0]), M: zeros("int16", [0, 0]) })
+    }
+    let gains = []
+    for i in 0..2 * c.NL + 1 {
+        push(gains, HM.gain_of(load_tensor(dir + "/" + Dec.gain_name(c, i) + ".npy", "int64", 1), 0))
+    }
+    return HM.params(mats, gains)
+}
+
+# CK = RUN/step_NNNNN (its config: RUN/cfg.npy); one row of the model's window T, on the CPU
+fn load(ck) -> Model {
+    let C = Dec.load_cfg(parent(ck))
+    let P = load_infer(C, ck)
+    let X = HM.ctx(Dec.with_bt(C, 1, C.T), false)
+    HM.inference_only(X)
+    return Model { C: C, P: P, X: X }
+}
+
+fn with_params(m: Model, P: HM.Params) -> Model { return Model { P: P, ..m } }
+
+# the logits of tokens (at most T, zero-padded) into m.X.LOG and the tape
+fn run_window(m: Model, toks) {
+    let T = m.C.T
+    let tok = zeros("int64", [T])
+    let n = len(toks)
+    assign(tok[0..n], tensor(toks, "int64"))
+    HM.logits(m.X, m.P, tok)
+}
+
+# rows lo..hi of the window's next-token log-probabilities (float64, natural log)
+fn window_lp(m: Model, lo, hi) -> tensor[float64, 2] {
+    let z = cast(m.X.LOG[lo..hi], "float64") / 65536.0
+    let mx = reshape(tmax(z), [hi - lo, 1])
+    let s = reshape(tlog(tsum(texp(z - mx))), [hi - lo, 1])
+    return z - mx - s
+}
+
+# log-probabilities (n, V) of the next token at every position of ids; past T each position sees at least
+# T - stride tokens (overmann/lm.py logprobs)
+fn logprobs(m: Model, ids, stride) -> tensor[float64, 2] {
+    let T = m.C.T
+    let n = len(ids)
+    let out = zeros("float64", [n, m.C.V])
+    let s = 0
+    while s < n {
+        let a = 0
+        if s > 0 { a = s - (T - stride) }
+        let b = min(n, a + T)
+        let w = []
+        for i in a..b { push(w, ids[i]) }
+        run_window(m, w)
+        assign(out[s..b], window_lp(m, s - a, b - a))
+        s = b
+    }
+    return out
+}
+
+# the FFN input (mlp_norm output, int8 as int64) at layer l of the positions of a window's tokens (at most T)
+fn ffn_in(m: Model, toks, l) -> tensor[int64, 2] {
+    run_window(m, toks)
+    return cast(m.X.MQ[l][0..len(toks)], "int64")
+}

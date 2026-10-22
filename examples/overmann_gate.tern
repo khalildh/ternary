@@ -1,0 +1,337 @@
+# Experiment 1 in tern: when to trust the in-context memory (docs/overmann_experiments.md; the Python version is
+# overmann/gate.py, the original measurement trimem/evalctx.py on the d768 model, docs/trimem.md).
+#
+# The memory (examples/ctxmem.tern) answers wherever an n-gram of the context recurred; its answer is mixed into the
+# model's next-token distribution, p = (1 - lam) p_model + lam p_mem, with lam from a gate:
+#   fixed0.5     lam 0.5 wherever the memory answers at order >= 3 (trimem's: "trust any non-empty read")
+#   unique0.5    lam 0.5 only where its read is unique (one candidate), order >= 3: Overmann's read, which returns
+#                nothing on a tie ("Creating Intelligence" p. 35); unique0.9 the same with lam 0.9
+#   bookfit      lam per bucket (order, one candidate, the model's max probability bin) fitted on book text by least
+#                NLL; mixfit: fitted on book text and recall documents
+# Tasks: a passkey at depths 0.1 / 0.5 / 0.9, and MQAR (K pairs " The code for apple is 7391.", Q asked at the end), in
+# book filler from the held-out books; exact match = every answer token is its position's argmax. The cost: the NLL
+# of held-out book windows with each gate.
+#
+#   overmann_gate CK DATA [lengths=256,1024,2048] [seeds=4] [K=12] [Q=6] [fit=12] [nll=12] [T0=1024] [stride=128]
+#                 [out=FILE.json]
+#
+# CK = RUN/step_NNNNN of an integer hybrid; DATA holds valid.npy (int64 tokens: the held-out books) and
+# tokenizer.json. The memory: n 300, p 6, orders 2-4.
+
+import overmann_model as OM
+import ctxmem as CM
+import bpe
+
+let argv = args()
+fn opt(key, d) {
+    for a in argv {
+        if starts_with(a, key + "=") { return substr(a, len(key) + 1, len(a)) }
+    }
+    return d
+}
+fn iopt(key, d) { return parse_int(opt(key, str(d))) }
+
+let CK = argv[0]
+let DATA = argv[1]
+let M = OM.load(CK)
+let TOK = expect(bpe.load(DATA + "/tokenizer.json"), "no tokenizer")
+let VA = to_ints(load_tensor(DATA + "/valid.npy", "int64", 1))
+let HALF = len(VA) / 2
+let STRIDE = iopt("stride", M.C.T / 2)
+let LAMS = [0.0, 0.02, 0.05, 0.1, 0.15, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 0.95]
+let WORDS = split("apple river stone house garden window mountain silver doctor letter castle forest island market candle bridge horse winter summer rabbit violin captain orange basket hammer dragon wizard pencil tiger ocean lemon rocket mirror shadow anchor feather planet thunder pirate jacket", " ")
+
+fn enc(s) -> list[int] { return bpe.encode(TOK, s) }
+fn cat(a: list[int], b: list[int]) -> list[int] {
+    let o = []
+    for v in a { push(o, v) }
+    for v in b { push(o, v) }
+    return o
+}
+
+type Doc = { ids: list[int], spans: list[(int, int)] }
+
+# filler: F tokens of the held-out books, from the first half (fit = true) or the second
+fn filler(F, fit: logic) -> list[int] {
+    let lo = HALF
+    let hi = len(VA)
+    if fit {
+        lo = 0
+        hi = HALF
+    }
+    let o = rand_int(lo, hi - F - 1)
+    let f = []
+    for i in o..o + F { push(f, VA[i]) }
+    return f
+}
+
+fn passkey(T, depth, fit: logic) -> Doc {
+    let key = str(rand_int(10000, 99999))
+    let needle = cat(cat(enc(" The passkey is"), enc(" " + key)), enc(". Remember it."))
+    let query = enc(" What is the passkey? The passkey is")
+    let ans = enc(" " + key)
+    let F = T - len(needle) - len(query) - len(ans)
+    let f = filler(F, fit)
+    let cut = int(depth * float(F))
+    let ids = cat(cat(cat(cat(slice(f, 0, cut), needle), slice(f, cut, F)), query), ans)
+    return Doc { ids: ids, spans: [(T - len(ans), T)] }
+}
+
+fn mqar(T, K, Q, fit: logic) -> Doc {
+    let ws = []
+    for w in WORDS { push(ws, w) }
+    shuffle(ws)
+    let pieces = []
+    let qa = []
+    for k in 0..K {
+        let a = enc(" The code for " + ws[k] + " is")
+        let b = enc(" " + str(rand_int(1000, 9999)))
+        push(pieces, cat(cat(a, b), enc(".")))
+        push(qa, (a, b))
+    }
+    let order = range(K)
+    shuffle(order)
+    let tail = []
+    let rel = []
+    for i in 0..Q {
+        let (a, b) = qa[order[i]]
+        tail = cat(tail, a)
+        push(rel, (len(tail), len(tail) + len(b)))
+        tail = cat(cat(tail, b), enc("."))
+    }
+    let used = len(tail)
+    for p in pieces { used = used + len(p) }
+    let F = T - used
+    if F <= 0 { panic(format("mqar: {} pairs need more than {} tokens", K, T)) }
+    let f = filler(F, fit)
+    let cuts = []
+    for k in 0..K { push(cuts, rand_int(0, F)) }
+    sort(cuts)
+    let ids = []
+    let prev = 0
+    for k in 0..K {
+        ids = cat(cat(ids, slice(f, prev, cuts[k])), pieces[k])
+        prev = cuts[k]
+    }
+    ids = cat(ids, slice(f, prev, F))
+    let base = len(ids)
+    ids = cat(ids, tail)
+    let spans = []
+    for (a, b) in rel { push(spans, (base + a, base + b)) }
+    return Doc { ids: ids, spans: spans }
+}
+
+fn docs(task, T, seeds, fit: logic) -> list[Doc] {
+    let out = []
+    for s in 0..seeds {
+        if task == "passkey" {
+            for d in [0.1, 0.5, 0.9] {
+                rand_seed(1000 * T + 17 * s + int(d * 100.0) + 7919 * int_of(fit))
+                push(out, passkey(T, d, fit))
+            }
+        } else {
+            rand_seed(1000 * T + 17 * s + 5 + 7919 * int_of(fit))
+            push(out, mqar(T, iopt("K", 12), iopt("Q", 6), fit))
+        }
+    }
+    return out
+}
+fn int_of(b: logic) -> int {
+    if b { return 1 }
+    return 0
+}
+
+# ---------------------------------------------------------------- gates
+
+let MP_BINS = [0.1, 0.3, 0.6]
+
+# the gate's bucket of a prediction: (order, one candidate (1) or several (0), the model's max-probability bin);
+# order 0: the memory is silent
+fn bucket(p: CM.Pred, maxp: float) -> (int, int, int) {
+    if p.order == 0 { return (0, 0, 0) }
+    let bin = 0
+    for b in MP_BINS {
+        if maxp >= b { bin = bin + 1 }
+    }
+    let one = 0
+    if len(p.ids) == 1 { one = 1 }
+    return (p.order, one, bin)
+}
+
+# kind 0: none, 1: fixed lam at orders >= 3, 2: unique (one candidate) at orders >= 3, 3: a fitted lam per bucket
+type Gate = { name: str, kind: int, lam: float, table: map[(int, int, int), float] }
+
+fn lam_of(g: Gate, b: (int, int, int)) -> float {
+    if b.0 == 0 | g.kind == 0 { return 0.0 }
+    if g.kind == 1 {
+        if b.0 >= 3 { return g.lam }
+        return 0.0
+    }
+    if g.kind == 2 {
+        if b.0 >= 3 & b.1 == 1 { return g.lam }
+        return 0.0
+    }
+    return map_get_or(g.table, b, 0.0)
+}
+
+fn mem_prob(p: CM.Pred, tgt) -> float {
+    let t = CM.total(p)
+    for i in 0..len(p.ids) {
+        if p.ids[i] == tgt { return float(p.counts[i]) / float(t) }
+    }
+    return 0.0
+}
+
+# a record per answered position: (bucket, p_model(target), p_mem(target))
+type Rec = { b: (int, int, int), pm: float, pk: float }
+
+fn fit_gate(name, recs: list[Rec]) -> Gate {
+    let by = map_new()
+    for r in recs {
+        match map_get(by, r.b) {
+            Some(l) => { push(l, r) }
+            None => { map_set(by, r.b, [r]) }
+        }
+    }
+    let table = map_new()
+    for (b, rs) in map_items(by) {
+        let best = 0.0
+        let bn = 0.0
+        for k in 0..len(LAMS) {
+            let l = LAMS[k]
+            let nll = 0.0
+            for r in rs { nll = nll - log((1.0 - l) * r.pm + l * r.pk) }
+            if k == 0 || nll < bn {
+                bn = nll
+                best = l
+            }
+        }
+        map_set(table, b, best)
+    }
+    return Gate { name: name, kind: 3, lam: 0.0, table: table }
+}
+
+fn new_mem() -> CM.Ctx { return CM.new_ctx(300, 6, [2, 3, 4], 16384) }
+
+fn records(windows: list[list[int]]) -> (list[Rec], float, int) {
+    let recs = []
+    let nll = 0.0
+    let n = 0
+    for w in windows {
+        let lp = OM.logprobs(M, w, STRIDE)
+        let preds = CM.run(new_mem(), w)
+        for t in 0..len(w) - 1 {
+            let pm = exp(lp[t][w[t + 1]])
+            nll = nll - log(pm)
+            n = n + 1
+            let b = bucket(preds[t], exp(tmax(lp[t])))
+            if b.0 > 0 { push(recs, Rec { b: b, pm: pm, pk: mem_prob(preds[t], w[t + 1]) }) }
+        }
+    }
+    return (recs, nll, n)
+}
+
+fn mixed_nll(recs: list[Rec], nll, n, g: Gate) -> float {
+    let d = 0.0
+    for r in recs {
+        let l = lam_of(g, r.b)
+        d = d - log((1.0 - l) * r.pm + l * r.pk) + log(r.pm)
+    }
+    return (nll + d) / float(n)
+}
+
+fn book_windows(k, T0, fit: logic, seed) -> list[list[int]] {
+    rand_seed(seed)
+    let out = []
+    for i in 0..k { push(out, filler(T0 + 1, fit)) }
+    return out
+}
+
+# ---------------------------------------------------------------- run
+
+let T0 = iopt("T0", 1024)
+let t0 = clock_ns()
+let (rec_b, _a, _b) = records(book_windows(iopt("fit", 12), T0, true, 1))
+let fit_docs = []
+for d in docs("passkey", T0, 1, true) { push(fit_docs, d.ids) }
+for d in docs("mqar", T0, 2, true) { push(fit_docs, d.ids) }
+let (rec_t, _c, _d) = records(fit_docs)
+let gates = [Gate { name: "model", kind: 0, lam: 0.0, table: map_new() },
+             fit_gate("bookfit", rec_b), fit_gate("mixfit", cat_recs(rec_b, rec_t)),
+             Gate { name: "fixed0.5", kind: 1, lam: 0.5, table: map_new() },
+             Gate { name: "unique0.5", kind: 2, lam: 0.5, table: map_new() },
+             Gate { name: "unique0.9", kind: 2, lam: 0.9, table: map_new() }]
+fn cat_recs(a: list[Rec], b: list[Rec]) -> list[Rec] {
+    let o = []
+    for r in a { push(o, r) }
+    for r in b { push(o, r) }
+    return o
+}
+let lines = []
+fn emit(s: str) {
+    print(s)
+    push(lines, s)
+}
+emit(format("{{\"model\": \"{}\", \"T\": {}, \"stride\": {}, \"fit_records\": {}, \"gates\": {{\"bookfit\": \"{}\", \"mixfit\": \"{}\"}}}}",
+            CK, M.C.T, STRIDE, len(rec_b), str(map_items(gates[1].table)), str(map_items(gates[2].table))))
+
+# the held-out book NLL with each gate, and what the memory says on books
+let (rec_h, nll_h, n_h) = records(book_windows(iopt("nll", 12), T0, false, 2))
+let parts = []
+for g in gates { push(parts, format("\"{}\": {}", g.name, mixed_nll(rec_h, nll_h, n_h, g))) }
+emit(format("{{\"book_nll\": {{{}}}, \"memory_positions\": {}}}", join(parts, ", "), float(len(rec_h)) / float(n_h)))
+
+# recall
+for T in map(split(opt("lengths", "256,1024,2048"), ","), parse_int) {
+    for task in ["passkey", "mqar"] {
+        let em = []
+        let lp_sum = []
+        for g in gates {
+            push(em, 0)
+            push(lp_sum, 0.0)
+        }
+        let mem_em = 0
+        let n = 0
+        for d in docs(task, T, iopt("seeds", 4), false) {
+            let lp = OM.logprobs(M, d.ids, STRIDE)
+            let preds = CM.run(new_mem(), d.ids)
+            for (a, b) in d.spans {
+                n = n + 1
+                let ok = []
+                for g in gates { push(ok, true) }
+                let mok = true
+                for t in a..b {
+                    let tgt = d.ids[t]
+                    let pr = preds[t - 1]
+                    let row = lp[t - 1]
+                    let bk = bucket(pr, exp(tmax(row)))
+                    for gi in 0..len(gates) {
+                        let l = lam_of(gates[gi], bk)
+                        let p = texp(row) * (1.0 - l)
+                        if l > 0.0 {
+                            let tot = float(CM.total(pr))
+                            for i in 0..len(pr.ids) { p[pr.ids[i]] = p[pr.ids[i]] + l * float(pr.counts[i]) / tot }
+                        }
+                        if targmax(p) != tgt { ok[gi] = false }
+                        lp_sum[gi] = lp_sum[gi] + log(p[tgt])
+                    }
+                    let (ti, _tc) = CM.top(pr)
+                    if ti != tgt { mok = false }
+                }
+                for gi in 0..len(gates) {
+                    if ok[gi] { em[gi] = em[gi] + 1 }
+                }
+                if mok { mem_em = mem_em + 1 }
+            }
+        }
+        let ps = []
+        for gi in 0..len(gates) {
+            push(ps, format("\"{}\": [{}, {}]", gates[gi].name, float(em[gi]) / float(n), lp_sum[gi] / float(n)))
+        }
+        emit(format("{{\"T\": {}, \"task\": \"{}\", \"n\": {}, \"memory_em\": {}, \"em_logprob\": {{{}}}}}", T, task, n,
+                    float(mem_em) / float(n), join(ps, ", ")))
+    }
+}
+let out = opt("out", "")
+if out != "" { write_file(out, join(lines, "\n") + "\n") }
+print(format("done in {} s", (clock_ns() - t0) / 1000000000))
