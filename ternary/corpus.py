@@ -76,6 +76,11 @@ def dtype_for_vocab(vocab):
     return "uint16" if vocab <= 1 << 16 else "trit11" if vocab <= TRIT11_V else "uint32"
 
 
+def format_capacity(name):
+    """The most ids a token file format holds: uint16 2^16, trit11 3^11, uint32 2^32."""
+    return {"uint16": 1 << 16, "trit11": TRIT11_V, "uint32": 1 << 32}[name]
+
+
 def token_format(d):
     """The token file format of directory d: its meta.json's "dtype" (uint16 without one)."""
     m = Path(d) / "meta.json"
