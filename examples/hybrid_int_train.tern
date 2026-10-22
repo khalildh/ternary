@@ -411,11 +411,13 @@ fn setup_router(c: HM.Cfg) {
     if c.NE > 1 {
         HM.set_bal_rate(parse_int(opt("bal_rate", "16")))
         let mk = parse_int(opt("moe_k", "2"))
-        if mk != 1 & mk != 2 { panic("moe_k=1 or moe_k=2") }
+        if mk < 1 | mk > 8 { panic("moe_k=1..8 (KMAX slots)") }
+        if mk > c.NE { panic("moe_k= cannot exceed the number of experts") }
+        if c.NE > 16 { panic("experts: at most 16 (EMAX, route_topk's score array)") }
         HM.set_moe_k(mk)
         let rl = parse_int(opt("router_lr", "0"))
-        if mk == 1 & rl > 0 {
-            panic("moe_k=1 with router_lr>0: the gate is constant, so the router has no gradient")
+        if mk != 2 & rl > 0 {
+            panic("router_lr>0 needs moe_k=2: the gate's gradient is only wired for the pair")
         }
         HM.set_router_lr(rl)
         HM.set_router_shift(parse_int(opt("router_shift", "0")))

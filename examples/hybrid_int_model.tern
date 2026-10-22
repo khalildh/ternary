@@ -925,9 +925,9 @@ fn gbufs(c: Cfg, N, KP, gpu: logic, TC, rcm, TW) -> GBufs {
                    XH: XH, WH: WH, WT: WT, sync: sync, KM: zeros("int64", [3 * ncols]),
                    PART: zeros("int32", [part]), CT: zeros("int64", [nct, c.D]), CP: zeros("int64", [cdiv(nct, 32) * c.D]),
                    UM: zeros("int64", [2 * cdiv(nct, 32) * ncols]), SAT: zeros("int32", [3]),
-                   FL: zeros("int32", [3]), WHO: zeros("int32", [2 * nwho(c, N)]), ES: zeros("int64", [max(c.NE, 0) * c.NL * c.D]),
+                   FL: zeros("int32", [3]), WHO: zeros("int32", [8 * nwho(c, N)]), ES: zeros("int64", [max(c.NE, 0) * c.NL * c.D]),
                    DXE: zeros("int32", [nwho(c, N), c.D]), EC: zeros("int32", [max(c.NE, 0) * c.NL]),
-                   GT: zeros("int64", [2 * nwho(c, N)]),
+                   GT: zeros("int64", [8 * nwho(c, N)]),
                    DT: zeros("int32", [ndt]), DG: zeros("int64", [ndg]), GRT: zeros("int64", [ngrt]),
                    RB: rule_bufs(c, true), IH: zeros("int16", [NP * p64(c.DI)]) }
 }
@@ -2711,8 +2711,8 @@ fn gcube_moe(X: Ctx, P: Params, N, l) {
     let z1 = X.G.Z64
     let RT = P.mats[ri(c, l)]
     launch(K.qnorm8, cdiv(N * 32, 256), X.XM[l], P.gains[gi(l, 1)].g, X.MQ[l], D, N)
-    launch(K.route_top2, cdiv(N, 64), flat8(X.MQ[l]), X.G.EC, flat8(RT.W), RT.e, X.G.WHO, X.G.GT,
-           N, D, c.NE, l, RSH[0], MK[0])
+    launch(K.route_topk, cdiv(N, 64), flat8(X.MQ[l]), X.G.EC, flat8(RT.W), RT.e, X.G.WHO, X.G.GT,
+           N, D, c.NE, l, RSH[0], MK[0], 8)
     # the same layout the dense one-pass cube uses (CQ <= 45: pair_cols(X) = p64(KP), K = KP), but with the
     # epilogue off (mode 0, beta 0) so each expert leaves a raw int32 accumulator at its own offset. Terms are
     # |xy16 C8| <= 2025 * 127 < 2^18 over F^2 <= 8192, so one int32 holds the sum.
@@ -2722,7 +2722,7 @@ fn gcube_moe(X: Ctx, P: Params, N, l) {
              [N, D, X.KP, 0, 0, 0, 1, fdiv(X.KP, 8), 0, 0, 0, pair_cols(X), p64(D), e * N * D, D, 1, 0, 8])
     }
     launch(K.cube_epi_moe, cdiv(N * D, 256), X.G.PART, X.G.A2[l], X.G.ES, X.G.WHO, X.G.GT, X.XM[l],
-           X.X[l + 1], X.G.DT, N, D, c.NE, l, X.G.SAT)
+           X.X[l + 1], X.G.DT, N, D, c.NE, l, MK[0], 8, X.G.SAT)
 }
 
 fn gcube(X: Ctx, l, MC: Mat) { gcube_rows(X, X.N, l, MC) }
@@ -2978,13 +2978,14 @@ fn gpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int64, 1], t, seed) {
             # Exactness is a property of the CONVERSION, not of training: once the experts differ there is
             # no dense run to match, so each expert's own error quantizer is fine here.
             if fr { gpair(X, l, N) }
-            if RLR[0] > 0 {                           # (router_lr=: the router gradient, above)
-                launch(K.route_gate_grad, cdiv(N * 32, 256), flat32(Bw.DX), G.DT, G.GT, G.DG, N, D, l)
-                launch(K.route_w_grad, cdiv(c.NE * D, 64), flat8(X.MQ[l]), G.DG, G.WHO, G.GRT, N, D, c.NE, l)
+            if RLR[0] > 0 & MK[0] == 2 {              # (router_lr=: the router's gradient, above; k = 2)
+                launch(K.route_gate_grad, cdiv(N * 32, 256), flat32(Bw.DX), G.DT, G.GT, G.DG, N, D, l, 8)
+                launch(K.route_w_grad, cdiv(c.NE * D, 64), flat8(X.MQ[l]), G.DG, G.WHO, G.GRT, N, D, c.NE, l, 8)
             }
             for e in 0..c.NE {
                 let ME = P.mats[ci(c, l, e)]
-                launch(K.row_pick, cdiv(N * D, 256), flat32(Bw.DX), flat32(G.DXE), G.WHO, G.GT, e, N, D)
+                launch(K.row_pick, cdiv(N * D, 256), flat32(Bw.DX), flat32(G.DXE), G.WHO, G.GT, e, N, D,
+                       MK[0], 8)
                 if e == 0 {
                     gdx(X, G.DXE, ci(c, l, e), ME, Bw.DXY, prng_key(se, 256 * t + 2 * (j + 3)), X.sqd)
                 } else {
