@@ -1,0 +1,196 @@
+# A slim, inference-only export of an integer hybrid checkpoint (examples/hybrid_int_train.tern's RUN/step_NNNNN),
+# and back (docs/slim_ckpt.md).
+#
+#   slim_ckpt pack   RUN STEP OUT     RUN/step_STEP -> OUT (a run directory: OUT/step_STEP holds the weights)
+#   slim_ckpt unpack SLIM STEP OUT    SLIM (pack's OUT) -> OUT, a checkpoint every inference path loads unchanged
+#   slim_ckpt verify RUN STEP OUT     every tensor the forward reads is the same in RUN/step_STEP and OUT/step_STEP
+#
+# The forward reads, per matrix, the int8 copy W8 = rshr(P, 8) of the int16 master P (tern/intref_hybrid.py w8) and
+# the int64 Q32 row scale NAME.e.npy, and the int64 Q16 gains. The training state (.m, .ct, .r2hi / .r2lo, E's
+# .tacc / .tst / .tr2*) is dropped. pack writes
+#   NAME.t5        W8 as packed trits (5 per byte, tern/storage.py) when every W8 is -1, 0 or +1 (trit E)
+#   NAME.w8.npy    W8 as int8 otherwise (|W8| <= 127 checked: never saturated)
+#   NAME.e.npy, the gains, and the run's cfg.npy / groups.npy / qlevels.npy / rope.npy / window.npy / tokenizer.json:
+#                  copied byte for byte
+# unpack writes P = W8 << 8 as int16 NAME.npy, for which rshr(P, 8) = (256 W8 + 128) >> 8 = W8 exactly, and copies the
+# rest. The output directories must exist (the driver scripts/slim_ckpt.py makes them).
+
+import hybrid_int_model as HM
+
+let RUN_FILES = ["cfg.npy", "groups.npy", "qlevels.npy", "rope.npy", "window.npy", "tokenizer.json"]
+
+fn copy_file(src, dst) {
+    if ends_with(src, ".json") | ends_with(src, ".txt") {
+        write_file(dst, read_file(src))
+    } else {
+        write_bytes(dst, read_bytes(src))
+    }
+}
+
+fn same_file(a, b) -> logic {
+    if ends_with(a, ".json") | ends_with(a, ".txt") { return read_file(a) == read_file(b) }
+    return tensor_of(read_bytes(a)) == tensor_of(read_bytes(b))
+}
+
+fn gain_name(c: HM.Cfg, i) {
+    if i == 2 * c.NL { return "gf" }
+    if i % 2 == 0 { return format("{}.ga", HM.fdiv(i, 2)) }
+    return format("{}.gm", HM.fdiv(i, 2))
+}
+
+# the forward's int8 copy of a master, kept in int16 (exact: |rshr(P, 8)| <= 128; the range is checked before
+# narrowing to int8)
+fn w8_of(dir, name) -> tensor[int16, 2] {
+    return rshr(load_tensor(dir + "/" + name + ".npy", "int16", 2), 8)
+}
+
+# W8 of a slim matrix: NAME.t5 (trits) or NAME.w8.npy (int8)
+fn slim_w8(dir, name) -> tensor[int16, 2] {
+    let t = dir + "/" + name + ".t5"
+    if file_exists(t) { return cast(load_tensor(t, "trit", 2), "int16") }
+    return cast(load_tensor(dir + "/" + name + ".w8.npy", "int8", 2), "int16")
+}
+
+# v (>= 0) as n little-endian bytes onto xs
+fn push_le(xs, v, n) {
+    let r = v
+    for _ in 0..n {
+        let q = HM.fdiv(r, 256)
+        push(xs, r - 256 * q)
+        r = q
+    }
+}
+
+# w (R, C) of -1 / 0 / +1 as a single-tensor .t5 (tern/storage.py: magic TRT5, version 1, one entry named "", no
+# scale; 5 trits per byte, byte = sum_i (t_i + 1) 3^i over the row-major trits t_5k .. t_5k+4, the tail padded with
+# 0-trits). The bytes in one fused pass over the (n / 5, 5) groups, a view of w (the interpreter's save_trits, for
+# both implementations: the compiled runtime reads .t5 but has no writer)
+fn save_t5(path, w: tensor[int8, 2]) {
+    let sh = shape(w)
+    let n = sh[0] * sh[1]
+    let m = HM.fdiv(n, 5)
+    let nb = HM.fdiv(n + 4, 5)
+    let hdr = [84, 82, 84, 53]           # "TRT5"
+    push_le(hdr, 1, 2)                   # version
+    push_le(hdr, 0, 2)
+    push_le(hdr, 1, 4)                   # one entry
+    push_le(hdr, 0, 2)                   # its name: ""
+    push(hdr, 2)                         # ndim
+    push(hdr, 0)                         # flags: no scale
+    push_le(hdr, sh[0], 8)
+    push_le(hdr, sh[1], 8)
+    push_le(hdr, nb, 8)
+    let flat = reshape(w, [-1])
+    let g = reshape(flat[0..5 * m], [m, 5])
+    let body = tsum((cast(g, "int64") + 1) * tensor([1, 3, 9, 27, 81], "int64"))
+    let out = tconcat(tensor(hdr, "int64"), body, 0)
+    if nb > m {
+        let tail = 0
+        let p3 = 1
+        for i in 0..5 {
+            let d = 1
+            if 5 * m + i < n { d = flat[5 * m + i] + 1 }
+            tail = tail + d * p3
+            p3 = p3 * 3
+        }
+        out = tconcat(out, tensor([tail], "int64"), 0)
+    }
+    write_bytes(path, to_ints(out))
+}
+
+fn copy_run_files(src, dst) {
+    for f in RUN_FILES {
+        if file_exists(src + "/" + f) { copy_file(src + "/" + f, dst + "/" + f) }
+    }
+}
+
+fn copy_scales_gains(c: HM.Cfg, si, so) {
+    for i in 0..HM.n_mats(c) {
+        let n = HM.mat_name(c, i) + ".e.npy"
+        copy_file(si + "/" + n, so + "/" + n)
+    }
+    for i in 0..2 * c.NL + 1 {
+        let n = gain_name(c, i) + ".npy"
+        copy_file(si + "/" + n, so + "/" + n)
+    }
+}
+
+fn pack(run, step, out) {
+    let c = HM.cfg_of(load_tensor(run + "/cfg.npy", "int64", 1))
+    let si = run + "/step_" + step
+    let so = out + "/step_" + step
+    copy_run_files(run, out)
+    for i in 0..HM.n_mats(c) {
+        let n = HM.mat_name(c, i)
+        let w = w8_of(si, n)
+        let flat = reshape(w, [-1])
+        let hi = tmax(flat)
+        let lo = tmin(flat)
+        if hi > 127 | lo < -127 { panic(format("{}: W8 in {}..{}, outside int8's -127..127", n, lo, hi)) }
+        if hi <= 1 & lo >= -1 {
+            save_t5(so + "/" + n + ".t5", cast(w, "int8"))
+            print(format("{} {}: trits, W8 in {}..{}", n, shape(w), lo, hi))
+        } else {
+            save_tensor(so + "/" + n + ".w8.npy", cast(w, "int8"))
+            print(format("{} {}: int8, W8 in {}..{}", n, shape(w), lo, hi))
+        }
+    }
+    copy_scales_gains(c, si, so)
+}
+
+fn unpack(slim, step, out) {
+    let c = HM.cfg_of(load_tensor(slim + "/cfg.npy", "int64", 1))
+    let si = slim + "/step_" + step
+    let so = out + "/step_" + step
+    copy_run_files(slim, out)
+    for i in 0..HM.n_mats(c) {
+        let n = HM.mat_name(c, i)
+        save_tensor(so + "/" + n + ".npy", cast(slim_w8(si, n) * 256, "int16"))
+    }
+    copy_scales_gains(c, si, so)
+    print(format("{}: {} matrices, {} gains", so, HM.n_mats(c), 2 * c.NL + 1))
+}
+
+# RUN/step_STEP vs OUT/step_STEP (an unpacked or an original checkpoint): W8 of every matrix, the scales, the gains
+# and the run files equal; panics on the first difference
+fn verify(run, step, out) {
+    let c = HM.cfg_of(load_tensor(run + "/cfg.npy", "int64", 1))
+    let a = run + "/step_" + step
+    let b = out + "/step_" + step
+    let n_ok = 0
+    for f in RUN_FILES {
+        if file_exists(run + "/" + f) {
+            if -file_exists(out + "/" + f) | -same_file(run + "/" + f, out + "/" + f) { panic(f + " differs") }
+            n_ok = n_ok + 1
+        }
+    }
+    for i in 0..HM.n_mats(c) {
+        let n = HM.mat_name(c, i)
+        if -(w8_of(a, n) == w8_of(b, n)) { panic(n + ": W8 differs") }
+        let e = n + ".e.npy"
+        if -(load_tensor(a + "/" + e, "int64", 1) == load_tensor(b + "/" + e, "int64", 1)) { panic(e + " differs") }
+        n_ok = n_ok + 2
+    }
+    for i in 0..2 * c.NL + 1 {
+        let g = gain_name(c, i) + ".npy"
+        if -(load_tensor(a + "/" + g, "int64", 1) == load_tensor(b + "/" + g, "int64", 1)) { panic(g + " differs") }
+        n_ok = n_ok + 1
+    }
+    print(format("verify: {} equal ({} matrices: W8 and e, {} gains, run files)", n_ok, HM.n_mats(c), 2 * c.NL + 1))
+}
+
+let A = args()
+if len(A) != 4 {
+    print("usage: slim_ckpt pack|unpack|verify SRC STEP OUT")
+    exit(2)
+}
+if A[0] == "pack" {
+    pack(A[1], A[2], A[3])
+} else if A[0] == "unpack" {
+    unpack(A[1], A[2], A[3])
+} else if A[0] == "verify" {
+    verify(A[1], A[2], A[3])
+} else {
+    print("slim_ckpt: unknown mode " + A[0])
+    exit(2)
+}
