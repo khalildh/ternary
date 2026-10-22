@@ -677,6 +677,16 @@ and 1378 → 1125 µs (-18%); the same integers. That is ~1% of a step from the 
 same way), and vector memory operations in gpu kernels (not in the language) would add ~0.4%: worth it once attn_s /
 attn_v are rewritten, not before.
 
+The rewrite is now in the kernel source (examples/hybrid_int_kernels.tern): attn_s's thread t stages the 8 consecutive
+d from 8 (t mod 4) of row t / 4 (its row test and index arithmetic once per run), attn_v's thread t the 16 consecutive
+d of key row t / 4 of `Bt`. hybrid_int_attn_bench against the previous source's Metal (TERN_GPU_MSL_LOAD of its dump),
+interleaved in one process, d768 / 8 heads / T 1024 / 2 sequences, with the 12-layer run sharing the GPU (absolute
+times ~2x the quiet ones above, medians up to 2x the minima, so only the ratios of the minima mean anything): attn_s
+-16% to -21% causal and -7% to -16% bd3 over 3 rounds; dP and attn_v within that GPU's noise (dP -10% to +3% in 4
+rounds, one at +18%; attn_v ±10%: its time is in the P pieces' passes, not the `Bt` staging), to be timed again on a
+quiet GPU. The same integers (the bench's check, causal and bd3; 4 steps of the run's config at 2 layers, stored and
+recomputed attention, give byte-identical checkpoints).
+
 ## Dispatch overhead and batching
 
 One GPU product costs ~0.15–0.25 ms of submission + wait on a quiet GPU (TERN_METAL_LOG: encode
