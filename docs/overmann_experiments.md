@@ -23,7 +23,7 @@ model of docs/trimem.md and edit/) and `next6-slim` step 47616 (the next pretrai
 
 | question | answer |
 |---|---|
-| 1. unique-read gate | **no** on the proxy: 83 % of the memory's order >= 3 answers on book text are already unique, so the rule filters little; it cost some MQAR recall. d768: below |
+| 1. unique-read gate | **only a small gain**: on d768 it keeps the fixed gate's perfect recall and cuts its book cost by ~18 % (+0.0060 vs +0.0073 nats); most of the memory's answers on text are unique too (83 % at order >= 3 on the proxy) |
 | 2. sparse fact keys | **yes, with the right key.** Keys from the hidden state alone collide (every neighbor bleeds, d768 too). Keys that join the recent **tokens' identities** (random SHRs, frequent tokens skipped) with the state recall every fact, transfer to paraphrases and leave unrelated text bit-for-bit unchanged. d768, 50 facts: exact 1.00, paraphrase 0.36, bleed 0.08 against syllable-sharing neighbors; `edit/`'s published writes at 50 facts: exact 0.18 (grad) or every neighbor changed (ROME) |
 | 3. embeddings as SDRs | **no, they are dense codes.** next6's trit E rows are ~68 % nonzero, their support overlaps at chance; the meaning is in the signs (trit dot products: excellent neighbors). Sparse codes of them keep the similarity only when large (rank correlation 0.3 at 24 of 2048 elements, 0.85 at 256) |
 | 4. triadic prediction | **as the whole prediction no, as candidate selection yes.** next6: the 128 tokens whose codes overlap the state's most contain the dense pick 96 % of the time; at the two-level head's own budget (729) 99.2 % vs its top group's 78.5 %. Groups built from the trained E rows score 71.5 % top-1 with an untrained scorer vs 23.6 % for the current map |
@@ -75,7 +75,28 @@ Held-out book NLL: model 4.2477, fixed0.5 4.2478, unique0.5 4.2472, bookfit 4.23
 - The proxy cannot measure the cost question: it never recalls from context on its own, and trusting the memory costs
   it nothing on books (+0.0001 nats; the d768 model: +0.017 in docs/trimem.md).
 
-d768: (pending)
+**d768** (base-v3; window 1024, sliding past it with stride 512; trimem's settings: gates fitted on 6 book windows,
+the NLL on 4 held-out ones; passkey n = 6, MQAR n = 16 per length):
+
+| T | task | model | memory | fixed0.5 | unique0.5 | unique0.9 | bookfit | mixfit |
+|---|---|---|---|---|---|---|---|---|
+| 512 | passkey | 0.00 | 1.00 | 1.00 | 1.00 | 1.00 | 0.00 | 1.00 |
+| 512 | MQAR | 0.00 | 1.00 | 1.00 | 1.00 | 1.00 | 0.00 | 0.88 |
+| 1024 | passkey | 0.00 | 1.00 | 1.00 | 1.00 | 1.00 | 0.00 | 1.00 |
+| 1024 | MQAR | 0.06 | 1.00 | 1.00 | 1.00 | 1.00 | 0.06 | 1.00 |
+| 2048 | passkey | 0.00 | 1.00 | 1.00 | 1.00 | 1.00 | 0.00 | 1.00 |
+| 2048 | MQAR | 0.00 | 1.00 | 1.00 | 1.00 | 1.00 | 0.00 | 0.94 |
+
+Held-out book NLL: model 3.8061; bookfit +0.0021, mixfit +0.0010, fixed0.5 +0.0073, **unique0.5 +0.0060**,
+unique0.9 +0.031 (the memory answers at 13 % of the positions).
+
+- The unique gate keeps fixed0.5's perfect recall (identical answer log-probs: passkeys and codes have one
+  continuation) and saves only ~18 % of its book cost (+0.0060 vs +0.0073 nats): most of the memory's answers on books
+  are unique too.
+- bookfit recalls nothing on the real model (trimem: 0-0.33) and is slightly worse than the model on these held-out
+  windows (fitted on 6).
+- Verdict: Overmann's tie rule is a small improvement, not the fix; telling a fact from a phrase needs content (trimem's
+  trained read-in).
 
 ## 2. Writing facts with sparse keys (`overmann/facts.py`, `examples/overmann_facts.tern`)
 
