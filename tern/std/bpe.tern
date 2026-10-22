@@ -225,14 +225,17 @@ fn from_json(root) {
     let ndig = 0
     if ptype == "Sequence" {
         let d = json.dump(pre)
+        mode = 1
         if d == json.dump(split_pre_tokenizer(1)) {
             ndig = 1
         } else if d == json.dump(split_pre_tokenizer(3)) {
             ndig = 3
+        } else if d == json.dump(split_pre_tokenizer_mode(1, 2)) {
+            ndig = 1
+            mode = 2
         } else {
-            return Err("bpe: a Sequence pre-tokenizer other than split_pre_tokenizer(1 or 3)")
+            return Err("bpe: a Sequence pre-tokenizer other than split_pre_tokenizer_mode(1 or 3, 1 or 2)")
         }
-        mode = 1
     } else {
         if ptype != "ByteLevel" { return Err("bpe: pre-tokenizer " + ptype + " is not ByteLevel") }
         if unwrap_or(json.as_bool(unwrap_or(json.get(pre, "add_prefix_space"), json.JBool(false))), false) == true {
@@ -311,13 +314,15 @@ fn from_json(root) {
 
 # the GC tables in split mode (empty otherwise)
 fn _split_tables(mode) {
-    if mode == 1 { return _range_tables(U.GC) }
+    if mode >= 1 { return _range_tables(U.GC) }
     return (ints_zeros(0), ints_zeros(0))
 }
 
 # ------------------------------------------------------------------ the split pre-tokenizer
 
 let SPLIT_CJK = "[一-龥぀-ゟ゠-ヿ]+"
+# superword mode's third pattern: the word alternative may take up to 3 more words joined by single spaces
+let SUPER_MAIN = "[!\"#$%&'()*+,\\-./:;<=>?@\\[\\\\\\]^_`{|}~][A-Za-z]+|[^\\r\\n\\p{L}\\p{P}\\p{S}]?[\\p{L}\\p{M}]+(?: [\\p{L}\\p{M}]+){0,3}| ?[\\p{P}\\p{S}]+[\\r\\n]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+"
 let SPLIT_MAIN = "[!\"#$%&'()*+,\\-./:;<=>?@\\[\\\\\\]^_`{|}~][A-Za-z]+|[^\\r\\n\\p{L}\\p{P}\\p{S}]?[\\p{L}\\p{M}]+| ?[\\p{P}\\p{S}]+[\\r\\n]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+"
 
 fn _split_json(pattern) {
@@ -328,13 +333,19 @@ fn _split_json(pattern) {
 }
 
 # The tokenizer.json "pre_tokenizer" of split mode with digit groups of at most ndig (1 or 3)
-fn split_pre_tokenizer(ndig) {
+fn split_pre_tokenizer(ndig) { return split_pre_tokenizer_mode(ndig, 1) }
+
+# the same for mode 1 (split) or 2 (superwords: a piece of up to 4 words joined by single spaces, SuperBPE's
+# second stage: trained from a split tokenizer with init=, its merges are the only ones that cross words)
+fn split_pre_tokenizer_mode(ndig, mode) {
+    let main = SPLIT_MAIN
+    if mode == 2 { main = SUPER_MAIN }
     let num = "\\p{N}"
     if ndig == 3 { num = "\\p{N}{1,3}" } else if ndig != 1 { panic("bpe: split digits must be 1 or 3") }
     return json.JObj([
         ("type", JStr("Sequence")),
         ("pretokenizers", JArr([
-            _split_json(num), _split_json(SPLIT_CJK), _split_json(SPLIT_MAIN),
+            _split_json(num), _split_json(SPLIT_CJK), _split_json(main),
             json.JObj([
                 ("type", JStr("ByteLevel")), ("add_prefix_space", json.JBool(false)), ("trim_offsets", json.JBool(true)),
                 ("use_regex", json.JBool(false))
@@ -381,12 +392,12 @@ fn _split_match(tok, b, i, hi) {
             return j
         }
     }
-    # [^\r\n\p{L}\p{P}\p{S}]?[\p{L}\p{M}]+
+    # [^\r\n\p{L}\p{P}\p{S}]?[\p{L}\p{M}]+ (superword mode: then (?: [\p{L}\p{M}]+){0,3})
     if i + n < hi & _crlf(c) == false & k != 1 & k != 4 & k != 5 & k != 2 & k != 7 {
         let k1 = _gc_at(tok, b, i + n, hi)
-        if k1 == 1 | k1 == 6 { return _run2(tok, b, i + n, hi, 1, 6) }
+        if k1 == 1 | k1 == 6 { return _more_words(tok, b, _run2(tok, b, i + n, hi, 1, 6), hi) }
     }
-    if k == 1 | k == 6 { return _run2(tok, b, i, hi, 1, 6) }
+    if k == 1 | k == 6 { return _more_words(tok, b, _run2(tok, b, i, hi, 1, 6), hi) }
     # ' '?[\p{P}\p{S}]+[\r\n]*
     let p = -1
     if c == 32 & i + 1 < hi {
@@ -473,6 +484,20 @@ fn _cjk_match(tok, b, j, e) {
         return q
     }
     return -1
+}
+
+# superword mode (mode 2): a word run at j extends over up to 3 more " word" (one ASCII space, then letters / marks)
+fn _more_words(tok, b, j, hi) {
+    if tok.mode != 2 { return j }
+    let e = j
+    for w in 0..3 {
+        if e + 1 >= hi { return e }
+        if b[e] != 32 { return e }
+        let k1 = _gc_at(tok, b, e + 1, hi)
+        if k1 != 1 & k1 != 6 { return e }
+        e = _run2(tok, b, e + 1, hi, 1, 6)
+    }
+    return e
 }
 
 # split mode's pre-tokenizer: the end of the piece of b[i..hi) that starts at i
@@ -902,7 +927,7 @@ fn encode_ids(tok, b, lo, hi, o) {
 # The pre-tokenizer (the GPT-2 regex above): the end of the piece of b[i..hi) that starts at i.
 # Only tok's character classes are used (a tokenizer from load(), or splitter()).
 fn next_piece(tok, b, i, hi) {
-    if tok.mode == 1 { return _split_next(tok, b, i, hi) }
+    if tok.mode >= 1 { return _split_next(tok, b, i, hi) }
     let j = i + _contraction(b, i, hi)
     if j == i {
         let c0 = b[i]

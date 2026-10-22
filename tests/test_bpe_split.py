@@ -23,13 +23,15 @@ native = pytest.mark.skipif(not target.RUNS_COMPILED, reason="needs the ARM64 co
 CJK = "[一-龥぀-ゟ゠-ヿ]+"
 MAIN = (r"""[!"#$%&'()*+,\-./:;<=>?@\[\\\]^_`{|}~][A-Za-z]+|[^\r\n\p{L}\p{P}\p{S}]?[\p{L}\p{M}]+|"""
         r""" ?[\p{P}\p{S}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+""")
+# superword mode (bpe.tern mode 2): the word alternative takes up to 3 more words joined by single spaces
+SUPER = MAIN.replace(r"[\p{L}\p{M}]+|", r"[\p{L}\p{M}]+(?: [\p{L}\p{M}]+){0,3}|", 1)
 
 
-def hf_pre(ndig):
+def hf_pre(ndig, mode=1):
     num = r"\p{N}" if ndig == 1 else r"\p{N}{1,3}"
     return pre_tokenizers.Sequence([
         pre_tokenizers.Split(Regex(num), "isolated"), pre_tokenizers.Split(Regex(CJK), "isolated"),
-        pre_tokenizers.Split(Regex(MAIN), "isolated"),
+        pre_tokenizers.Split(Regex(SUPER if mode == 2 else MAIN), "isolated"),
         pre_tokenizers.ByteLevel(add_prefix_space=False, use_regex=False)])
 
 
@@ -69,7 +71,7 @@ def random_strings(n, seed=0):
 PIECES_SRC = """
 import bpe
 let a = args()
-let sp = bpe.splitter_mode(1, parse_int(a[1]))
+let sp = bpe.splitter_mode(parse_int(a[2]), parse_int(a[1]))
 let b = read_bytes(a[0])
 let s = 0
 for i in 0..len(b) + 1 {
@@ -106,17 +108,23 @@ def pieces_exe(tmp_path_factory):
     return exe
 
 
+SUPER_TRICKY = ["the cat sat on the mat and then the dog", "a  b c d e f g", "x\ty z w", "of the. In the end, a b",
+                "café olé señor año más", "e\u0301 a\u0301 o\u0301 u", "self.x of the (the cat) the",
+                "words then 123 more words", "漢字 the cat 漢字 and so", " leading words here ", "a\nb c d\ne f g h i j",
+                "one two three four five six seven eight nine ten"]
+
+
 @native
-@pytest.mark.parametrize("ndig", [1, 3])
-def test_split_pieces_match_hf(tmp_path, pieces_exe, ndig):
-    texts = TRICKY + random_strings(3000, seed=ndig)
+@pytest.mark.parametrize("ndig,mode", [(1, 1), (3, 1), (1, 2)])
+def test_split_pieces_match_hf(tmp_path, pieces_exe, ndig, mode):
+    texts = TRICKY + random_strings(3000, seed=ndig + 10 * mode) + (SUPER_TRICKY if mode == 2 else [])
     texts = [t for t in texts if "\x1e" not in t]
     (tmp_path / "in.txt").write_bytes("\x1e".join(texts).encode())
-    r = subprocess.run([str(pieces_exe), str(tmp_path / "in.txt"), str(ndig)], capture_output=True, text=True,
-                       timeout=300)
+    r = subprocess.run([str(pieces_exe), str(tmp_path / "in.txt"), str(ndig), str(mode)], capture_output=True,
+                       text=True, timeout=300)
     assert r.returncode == 0, r.stderr
     got = r.stdout.split("\n")[:len(texts)]
-    pt = hf_pre(ndig)
+    pt = hf_pre(ndig, mode)
     bad = [(t, g, hf_ends(pt, t)) for t, g in zip(texts, got) if g != hf_ends(pt, t)]
     assert not bad, bad[:5]
 
