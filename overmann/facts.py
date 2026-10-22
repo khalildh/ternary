@@ -68,6 +68,25 @@ def make_facts(n, seed=0, n_neighbors=24, n_preserve=24):
     return facts, subj[n:n + n_neighbors], subj[n + n_neighbors:]
 
 
+REAL_PLACES = ("Spain France Italy Norway Sweden Poland Egypt Persia India China Russia Greece Holland Ireland "
+               "Scotland Portugal Denmark Turkey Austria Prussia Brazil Peru Mexico Canada").split()
+REAL_PEOPLE = ("John Smith|Mary Brown|Thomas Hill|Anne Wood|James Grey|Emma Clark|Henry Ward|Jane Hunt|William Lane|"
+               "Sarah Hall|George Price|Lucy Bell|Charles Fox|Helen Moore|Robert Lee|Alice Reed").split("|")
+
+
+def disjoint_neighbors(facts, tok, stop, k=24):
+    """Up to k neighbors (rel, subject) whose subjects share no token outside `stop` with any edited subject: real places
+    and people (the made-up neighbors of make_facts are built from the facts' syllables and mostly share subword
+    tokens with them: a control)."""
+    used = {t for _, s, _ in facts for t in tok.enc(" " + s) if t not in stop}
+    ok = lambda s: not {x for x in tok.enc(" " + s) if x not in stop} & used       # noqa: E731
+    places, people = [s for s in REAL_PLACES if ok(s)], [s for s in REAL_PEOPLE if ok(s)]
+    out = [("capital", s) for s in places[:k // 2]] + [("lives", s) for s in people[:k - k // 2]]
+    if len(out) < 12:
+        raise RuntimeError(f"only {len(out)} disjoint neighbors")
+    return out                  # at most k (fewer when the facts' subjects share tokens with some of the names)
+
+
 class Tok:
     def __init__(self):
         self.t = books.tokenizer()
@@ -312,6 +331,8 @@ def main(argv=None):
     ap.add_argument("--book-windows", type=int, default=16)
     ap.add_argument("--bag-T", default="default,16,20,24", help="thresholds of the shr+sdr keys")
     ap.add_argument("--stop", type=int, default=200, help="the bag skips the N most frequent token ids")
+    ap.add_argument("--disjoint", action="store_true",
+                    help="neighbors whose names share no token outside the stop list with an edited subject")
     ap.add_argument("--out", default="runs/overmann/facts.json")
     a = ap.parse_args(argv)
     torch.set_num_threads(4)
@@ -330,6 +351,8 @@ def main(argv=None):
         fit = fit_states(model, va[:half], layer)
         for n in (int(v) for v in a.n.split(",")):
             facts, nbrs, pres = make_facts(n)
+            if a.disjoint:
+                nbrs = disjoint_neighbors(facts, tok, set(stop.tolist()))
             bench = Bench(model, tok, facts, nbrs, book)
             rows = [("none", None)]
             if not a.no_cube and n <= a.cube_max:

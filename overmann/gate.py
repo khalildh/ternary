@@ -32,13 +32,15 @@ class Tok:
 
 
 class Forward:
-    """trimem's LongForward interface over the torch LM: log-probs of every position (sliding window past T)."""
+    """trimem's LongForward interface over the torch LM: every position's logits (sliding window past T) in the
+    integer model's Q16 units, which trimem's log_softmax divides out (log-probs times 2^16: their softmax is the
+    model's distribution)."""
 
     def __init__(self, model, window=None, stride=None):
         self.m, self.window, self.stride = model, window, stride
 
     def forward(self, ids, rows=None):
-        lp = lm.logprobs(self.m, ids, self.window, self.stride)
+        lp = lm.logprobs(self.m, ids, self.window, self.stride).astype(np.float64) * 65536.0
         return lp if rows is None else lp[rows]
 
 

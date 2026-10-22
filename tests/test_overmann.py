@@ -246,3 +246,19 @@ def test_sliding_window_logprobs():
         tail = torch.log_softmax(m(torch.as_tensor(ids[24:40])[None])[0], -1).numpy()
     assert np.allclose(lp[:16], full, atol=1e-5)                   # inside the window: the plain forward
     assert np.allclose(lp[32:40], tail[8:], atol=1e-5)             # past it: positions see the last 8-16 tokens
+
+
+def test_gate_forward_feeds_trimem_the_model_distribution():
+    """trimem's log_softmax divides Q16 logits by 2^16: the adapter's output must come back as the model's log-probs
+    (a plain log-prob array would be flattened to near uniform)."""
+    torch = pytest.importorskip("torch")
+    from overmann import lm
+    from overmann.gate import Forward
+    from trimem.longctx import log_softmax
+    torch.manual_seed(0)
+    m = lm.LM(V=50, D=32, L=2, H=2, dk=4, T=16).eval()
+    with torch.no_grad():
+        for p in m.parameters():
+            p.mul_(20)                                   # a peaked distribution, far from uniform
+    ids = np.random.default_rng(1).integers(0, 50, 30)
+    assert np.allclose(log_softmax(Forward(m, 16, 8).forward(ids)), lm.logprobs(m, ids, 16, 8), atol=1e-4)
