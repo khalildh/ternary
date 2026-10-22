@@ -20,7 +20,8 @@ uv run python -m tern.compiler examples/train_tokenizer.tern --run -- data/stati
 # ids: lowercased (ASCII), encoded, cut to T (questions 32, answers 96: 0.9 % of answers longer)
 uv run python -m tern.compiler examples/static_embed_prep.tern --run -- data/static_embed/tokenizer.json \
     data/static_embed/train.a.txt data/static_embed/train.a 96 4      # 28 s for 762 MB; also train.q 32, test.*
-uv run python -m tern.compiler examples/static_embed.tern --run -- D=512 eta=983 out=table.npy
+uv run python -m tern.compiler examples/static_embed.tern --run -- D=1024 idf=5 wmax=4 out=table.npy
+# a second pass: ... init=table.npy eta_end=246 seed=7 out=table2.npy
 uv run python -m tern.compiler examples/static_embed_bm25.tern --run       # BM25 on the same pairs
 uv run python -m static_embed.baseline                     # the float model (DIR/hf: its safetensors + tokenizer)
 ```
@@ -58,17 +59,37 @@ GooAQ test (10k questions against 10k answers), in %:
 | model | MRR@10 | R@1 | R@10 | NDCG@10 |
 |---|---|---|---|---|
 | random trit table, D=512 | 17.8 | 13.5 | 28.1 | 20.2 |
+| random trit table, D=512, token weights (`idf=5 wmax=4`) | 46.0 | 38.6 | 61.7 | 49.8 |
 | BM25 (k1 1.5, b 0.75; our tokens, no stemming) | 50.4 | 43.3 | 66.0 | 54.1 |
-| **ternary, D=512, one pass** (1466 steps of 2048 pairs) | **55.5** | **45.1** | **78.2** | **61.0** |
-| ternary, D=512, a second pass (from the first's table) | 57.2 | 46.4 | 79.7 | 62.6 |
-| ternary, D=512, one pass, `frac=5` (same eta) | 49.0 | 39.8 | 69.0 | 53.8 |
+| ternary, D=512, one pass (1466 steps of 2048 pairs) | 55.5 | 45.1 | 78.2 | 61.0 |
+| the same, a second pass | 57.2 | 46.4 | 79.7 | 62.6 |
+| the same two-pass table, weighted only at evaluation (`idf=5 wmax=4`) | 65.3 | 55.2 | 85.8 | 70.3 |
+| ternary, D=512, weights, one pass | 70.7 | 60.5 | 90.0 | 75.4 |
+| the same, a second pass with eta 983 → 246 | 72.1 | 62.1 | 91.1 | 76.7 |
+| ternary, D=1024, weights, one pass | 72.4 | 62.5 | 91.4 | 77.0 |
+| **ternary, D=1024, weights, a second pass with eta 983 → 246** | **73.3** | **63.2** | **92.2** | **77.9** |
 | float `static-retrieval-mrl-en-v1`, D=1024 | 78.6 | 69.2 | 95.3 | 82.7 |
 | the same, cut to D=512 | 78.3 | 68.7 | 95.0 | 82.4 |
 
-Step size (eta, Q16) at 200 steps, D=512 (MRR@10): 125829: 20.7, 31457: 26.0, 7864: 33.0, 3932: 37.4,
+**Token weights** (`idf`, `wmax`): each token's row enters the sum times w_v = clamp(floor(L_v / idf), 1, wmax), with
+L_v = bitlen(n / (count_v + 1)) from the first 500k training rows (about log2 of its inverse frequency): `idf=5
+wmax=4` gives "." and "the" weight 1, rare words 4. The same weights scale the token's gradient (scatter_wadd). The
+sums stay int8 but for a few entries (5 of 5.1M answer entries clip at 127; the evaluation reports them). A trained
+table learns some of this by itself (the 100 most frequent tokens keep 260 of 512 trits nonzero, the rest about 350),
+but a trit row can only shrink to about half the norm that way, against weights 1 to 4.
+
+Weights on the unweighted two-pass table (evaluation only): `idf=6 wmax=3` 63.9, `idf=5 wmax=4` 65.3, `idf=4 wmax=5`
+65.4 (89 entries clipped), `idf=3 wmax=8` 65.8 (1395), `idf=2 wmax=12` 65.9 (46260).
+
+Step size (eta, Q16) at 200 steps, D=512, no weights (MRR@10): 125829: 20.7, 31457: 26.0, 7864: 33.0, 3932: 37.4,
 1966: 42.0, **983: 44.5**, 492: 43.7, 246: 41.8. (The trainer's default for the LM is 7864.)
 
-Matryoshka (MRR@10 by dims kept):
+Other screens at 200 steps (D=512, no weights, eta 983: 44.5): `scale=10` 39.4, `scale=40` 46.1, `scale=80` 45.4;
+`gamma=49` 44.9, `gamma=788` 42.8; the same pairs as `B=4096` x 100 steps 42.9, `B=1024` x 400 46.6, `B=512` x 800
+(scale 40) 45.7; `scale=40 B=1024` 46.4; `sym=1` (the answers' loss too) 43.6; `frac=5` at eta 3932 / 7864 / 15728:
+28.8 / 30.9 / 25.3. With weights over a whole pass, scale 40 ended below 20 (68.3 against 70.7).
+
+Matryoshka (MRR@10 by dims kept, no weights):
 
 | | D=512 | D=256 | D=128 |
 |---|---|---|---|
@@ -76,25 +97,27 @@ Matryoshka (MRR@10 by dims kept):
 | ternary, `mrl=2` | 52.3 | 51.4 | 45.8 |
 | float model | 78.3 | 77.0 | 74.6 |
 
-Cost: 0.69 s per step on 4 x86 cores (1.07 s with `mrl=2`), 17 minutes per pass; 7.5 GB (the 1.5 GB of ids, a V x D
-int64 gradient and its copies). The table is 30M trits: 6 MB at 5 trits per byte, against the float model's 125 MB.
+The D=1024 weighted table cut to its first 512 / 256 dims (no Matryoshka loss): 71.5 / 67.5.
+
+Cost: 0.69 s per step on 4 x86 cores at D=512 (1.07 s with `mrl=2`), 1.28 s at D=1024; 17 / 31 minutes per pass;
+7.5 GB at D=512 (the 1.5 GB of ids, a V x D int64 gradient and its copies). The D=1024 table is 60M trits: 12 MB at 5
+trits per byte, against the float model's 125 MB.
 
 ## Reading
 
-- The ternary table beats BM25 on the same tokens after one pass, and was still improving (49.5 at step 500, 53.0 at
-  1000, 55.5 at 1466).
-- It is well behind the float model, which had 13 datasets (GooAQ among them), batches of 2048 at learning rate 0.2,
-  and 1024 float dims. Its own ranks also lose less to truncation: a float coordinate carries more than a trit.
-- A second pass adds 1.7 (55.5 to 57.2: the accumulators restart, and the step size stays the same).
-- The finer accumulators (`frac=5`) at the same eta flip a quarter as many trits per step and end lower (49.0);
-  they need their own step size.
+- Token weights are the largest gain: at evaluation alone they add 8 points to a table trained without them, and
+  trained with them one pass reaches 70.7 (15 points over the unweighted pass). A float table learns small norms for
+  frequent tokens; a trit row cannot, so the weights supply them.
+- The ternary table passes BM25 on the same tokens within a few hundred steps.
+- D=1024 and a second pass with a decaying step size each add about 1.5 to 2; together 73.3, 5.3 below the float
+  model, which had 13 datasets (GooAQ among them) and 1024 float dims.
+- The finer accumulators (`frac=5`) and the symmetric loss did not help here; neither did larger batches at equal
+  pairs (fewer steps).
 - Matryoshka moves accuracy from the full width to the prefixes: the summed gradients are normalized together, so
   the full-width loss gets a third of the step.
 
 ## Next
 
-- A decaying step size over several passes; `frac=5` with its own eta sweep (the finer accumulators helped the
-  integer MLPs in docs/neuroevolution.md).
-- D=1024; larger batches (more negatives); a symmetric loss (answers to questions too).
-- More data: the blog's other retrieval sets (all on Hugging Face).
+- More data: the blog's other retrieval sets (MS MARCO, SQuAD, PAQ, ..., all on Hugging Face).
+- Learned token weights (a small integer per token, trained with the table) instead of fixed counts.
 - Speed of the trained embedder: encoding is `take_wsum` over trits, adds only.
