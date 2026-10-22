@@ -158,7 +158,8 @@ static inline __attribute__((always_inline)) int page_of(uintptr_t w, size_t *pi
 static uint8_t size_to_class[SMALL_MAX / 16 + 1];
 static void *freelist[NCLASSES][2];  // [class][atomic]: slots ready to hand out (alloc bit clear)
 // [class][atomic]: pages with free slots (each with its own list in page_t.free), as left by the
-// last sweep; linked through page_t.next, ascending, `partial_head` is page index + 1 (0: none)
+// last sweep; linked through page_t.next in the order the sweep walked them (ascending within a
+// region, the page-locked arena's first), `partial_head` is page index + 1 (0: none)
 static uint32_t partial_head[NCLASSES][2], partial_tail[NCLASSES][2];
 static size_t live_bytes, scanned_bytes, since_gc, target = GC_MIN_HEAP;  // scanned: live and not atomic
 static int stress, stats;
@@ -438,8 +439,8 @@ static void drain(void) {
 // ---- thread-local caches
 
 static inline void set_alloc_bit(char *obj, int c, int on) {
-    size_t pi, in;
-    page_of((uintptr_t)obj, &pi, &in);  // (obj is one of our slots: always inside a page)
+    size_t pi = 0, in = 0;
+    page_of((uintptr_t)obj, &pi, &in);  // (obj is one of our slots: it is always inside a page)
     size_t slot = slot_of(in, c);
     uint64_t bit = 1ULL << (slot & 63), *w = &pages[pi].bits[slot >> 6];
     *w = on ? *w | bit : *w & ~bit;
