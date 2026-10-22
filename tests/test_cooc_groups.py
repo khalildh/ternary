@@ -214,7 +214,7 @@ def ref_loglik(g, ids):
     return s
 
 
-def ref_exchange(g, sc, ids, T, xmin, passes):
+def ref_exchange(g, sc, ids, T, xmin, passes, stop_gain=0.0):
     """The exchange passes on the bigrams of ids, candidates the T best groups of sc (examples/cooc_groups.tern
     exchange, the same float operations in the same order)."""
     g = g.copy()
@@ -254,7 +254,7 @@ def ref_exchange(g, sc, ids, T, xmin, passes):
                 if best >= 0:
                     des.append((min(g1, best), max(g1, best), int(g1 > best), -bd, w))
         des.sort()
-        swaps, q = 0, 0
+        swaps, q, gain = 0, 0, 0.0
         while q < len(des):
             lo, hi = des[q][0], des[q][1]
             e = q
@@ -271,10 +271,11 @@ def ref_exchange(g, sc, ids, T, xmin, passes):
                 if ga + gb > 0.0:
                     move(wb, hi, lo)
                     swaps += 1
+                    gain = gain + ga + gb
                 else:
                     move(wa, hi, lo)
             q = e
-        if swaps == 0:
+        if swaps == 0 or gain < stop_gain:
             break
     return g
 
@@ -400,7 +401,7 @@ def test_right_context_prior_exchange_equal_reference(tmp_path, exe):
         assert f"seed {s}: class-bigram log-likelihood {f3(ll)} nats" in stdout
         if best is None or ll > best:
             g, sc, best = gs, scs, ll
-    want = ref_exchange(g, sc, tr, T, 2, 3)
+    want = ref_exchange(g, sc, tr, T, 2, 3, abs(best) * 0.00001)
     got = np.load(out)
     assert (got == want).all()
     assert (np.bincount(got, minlength=NG) == GS).all() and (got[:NSPEC] == 0).all()

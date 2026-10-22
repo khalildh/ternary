@@ -30,7 +30,8 @@
 # Options (key=value): V (177147), K (256: sketch width), NZ (4: nonzeros per context), L (1: positions back),
 # start / count (the tokens used; count 0: to the end), decay (32768: Q16), iters (25), seed (0); R (0: positions
 # after), rweight (65536: Q16), parts (a parts mode .npy) and prior (20), seeds (k-means starts, the best by the
-# class-bigram log-likelihood; 4), xpasses (12: exchange passes), xtop (8), xmin (10); score: train (required),
+# class-bigram log-likelihood; 4), workers (4: seeds run at once), xpasses (12: exchange passes), xtol (1e-5: stop
+# when a pass gains less than this share of the log-likelihood), xtop (8), xmin (10); score: train (required),
 # test (0: all after train), maps (comma-separated .npy), dist (1,3), alpha (20). Token files: uint16 or uint32
 # (tern/std/tokfile.tern).
 
@@ -89,19 +90,6 @@ fn rpad(s, n) {
 }
 
 # ------------------------------------------------------------------ sketch
-
-# the token counts of [start, stop)
-fn counts(path, start, stop, V) {
-    let n = ints_zeros(V)
-    let i = start
-    while i < stop {
-        let k = min(CH, stop - i)
-        let w = tokfile.load(path, i, k)
-        for j in 0..k { n[w[j]] = n[w[j]] + 1 }
-        i = i + k
-    }
-    return n
-}
 
 # the sketches of [start, stop): V · B · K ints (B = L + R blocks), token t's block b at (t · B + b) · K. Left block
 # d − 1 (d = 1..L) sums w(p) R_{d−1}[p] over the tokens p d positions before t; right block L + d − 1 (d = 1..R) sums
@@ -397,43 +385,110 @@ fn top_groups(sc, n, T) {
     return out
 }
 
-# the bigrams of [start, stop) by their second token w: ptr (V + 1), the first tokens ctx (ascending per w), their
-# counts cnt, and per w its count as a second token nw
+# The tokens of [start, stop) in one pass: their counts n (V), and their bigrams by second token w: ptr (V + 1),
+# the first tokens ctx (ascending per w), their counts cnt, and per w its count as a second token nw. The pairs
+# are ordered by two stable counting sorts (first token, then second token), no comparisons; returns (n, bigrams,
+# the range's first token).
 fn bigrams(path, start, stop, V) {
-    let keys = []
+    let N = stop - start
+    let n = ints_zeros(V)
+    let cs = ints_zeros(max(N - 1, 0))
+    let ws = ints_zeros(max(N - 1, 0))
+    let first = -1
     let prev = -1
     let i = start
+    let e = 0
     while i < stop {
         let k = min(CH, stop - i)
         let w = tokfile.load(path, i, k)
         for j in 0..k {
-            if prev >= 0 { push(keys, w[j] * V + prev) }
-            prev = w[j]
+            let t = w[j]
+            n[t] = n[t] + 1
+            if prev >= 0 {
+                cs[e] = prev
+                ws[e] = t
+                e = e + 1
+            } else {
+                first = t
+            }
+            prev = t
         }
         i = i + k
     }
-    sort(keys)
+    # by first token (stable), then by second token (stable): grouped by w, ascending first token within
+    let pc = ints_zeros(V + 1)
+    for q in 0..e { pc[cs[q] + 1] = pc[cs[q] + 1] + 1 }
+    for v in 0..V { pc[v + 1] = pc[v + 1] + pc[v] }
+    let o1 = ints_zeros(e)
+    for q in 0..e {
+        o1[pc[cs[q]]] = q
+        pc[cs[q]] = pc[cs[q]] + 1
+    }
+    let nw = ints_zeros(V)
+    for q in 0..e { nw[ws[q]] = nw[ws[q]] + 1 }
+    let pw = ints_zeros(V + 1)
+    for v in 0..V { pw[v + 1] = pw[v] + nw[v] }
+    let cur = ints_zeros(V)
+    for v in 0..V { cur[v] = pw[v] }
+    let byw = ints_zeros(e)
+    for r in 0..e {
+        let q = o1[r]
+        byw[cur[ws[q]]] = cs[q]
+        cur[ws[q]] = cur[ws[q]] + 1
+    }
+    # runs of equal first tokens -> (ctx, cnt)
     let m = 0
-    for q in 0..len(keys) {
-        if q == 0 || keys[q] != keys[q - 1] { m = m + 1 }
+    for v in 0..V {
+        for r in pw[v]..pw[v + 1] {
+            if r == pw[v] || byw[r] != byw[r - 1] { m = m + 1 }
+        }
     }
     let ptr = ints_zeros(V + 1)
     let ctx = ints_zeros(m)
     let cnt = ints_zeros(m)
-    let nw = ints_zeros(V)
-    let e = -1
-    for q in 0..len(keys) {
-        let wv = fdiv(keys[q], V)
-        if q == 0 || keys[q] != keys[q - 1] {
-            e = e + 1
-            ctx[e] = keys[q] - wv * V
-            ptr[wv + 1] = ptr[wv + 1] + 1
+    let o = -1
+    for v in 0..V {
+        for r in pw[v]..pw[v + 1] {
+            if r == pw[v] || byw[r] != byw[r - 1] {
+                o = o + 1
+                ctx[o] = byw[r]
+            }
+            cnt[o] = cnt[o] + 1
         }
-        cnt[e] = cnt[e] + 1
-        nw[wv] = nw[wv] + 1
+        ptr[v + 1] = o + 1
     }
-    for v in 0..V { ptr[v + 1] = ptr[v + 1] + ptr[v] }
-    return (ptr, ctx, cnt, nw)
+    return (n, (ptr, ctx, cnt, nw), first)
+}
+
+# sketch() for L = 1, R = 0 from the bigrams: the same sums over distinct pairs, times their counts (the range's
+# first token has the context 0, as in sketch())
+fn sketch_bigrams(bg, first, n, V, shape) {
+    let (ptr, ctx, cnt, nw) = bg
+    let K = shape.0
+    let NZ = shape.1
+    let wt = to_ints(isqrt(floordiv(zeros("int64", [V]) + 16777216, tensor_of(n) + 1)))
+    let r = rand32([V * NZ], 12345, 1)
+    let idx = to_ints(r - floordiv(r, K) * K)
+    let sgn = to_ints(floordiv(r, 2147483648) * 2 - 1)
+    let x = ints_zeros(V * K)
+    for w in 0..V {
+        let o = w * K
+        for k in ptr[w]..ptr[w + 1] {
+            let c = ctx[k]
+            let a = wt[c] * cnt[k]
+            for s in 0..NZ {
+                let q = o + idx[c * NZ + s]
+                x[q] = x[q] + sgn[c * NZ + s] * a
+            }
+        }
+    }
+    if first >= 0 {
+        for s in 0..NZ {
+            let q = first * K + idx[s]
+            x[q] = x[q] + sgn[s] * wt[0]
+        }
+    }
+    return x
 }
 
 let XT = 65536
@@ -514,8 +569,9 @@ fn cmp_desire(x, y) {
 # Exchange passes (the exchange algorithm of class-based LMs, with swaps to keep the groups' sizes): every free token
 # seen at least xmin times as a second token names the candidate group (cand: T per token) whose move would raise
 # the likelihood most; for each pair of groups the tokens wanting g1 -> g2 and g2 -> g1 are paired in the order of
-# their gains, and a pair swaps when both moves, evaluated in turn on the current counts, gain together
-fn exchange(groups, cand, T, bg, xmin, passes) {
+# their gains, and a pair swaps when both moves, evaluated in turn on the current counts, gain together. Stops after
+# `passes` passes, or a pass without swaps or gaining less than stop_gain
+fn exchange(groups, cand, T, bg, xmin, passes, stop_gain) {
     let (ptr, ctx, cnt, nw) = bg
     let tab = xlogx_table()
     let V = len(groups)
@@ -574,7 +630,7 @@ fn exchange(groups, cand, T, bg, xmin, passes) {
         }
         print(format("  exchange pass {}: {} tokens want a move, {} swaps, log-likelihood +{} nats ({} ms)", pass,
                      len(des), swaps, f3(gain), ms_since(t0)))
-        if swaps == 0 { break }
+        if swaps == 0 || gain < stop_gain { break }
     }
 }
 
@@ -742,9 +798,16 @@ if mode == "score" {
     let stop = total
     if iopt("count", 0) > 0 { stop = min(total, start + iopt("count", 0)) }
     let t0 = clock_ns()
-    let n = counts(path, start, stop, V)
-    let x = sketch(path, start, stop, n, V, (K, NZ, L, R))
-    print(format("sketches of tokens [{}, {}) (K {}, NZ {}, L {}, R {}) in {} ms", start, stop, K, NZ, L, R, ms_since(t0)))
+    let (n, bg, first) = bigrams(path, start, stop, V)
+    print(format("counts and bigrams of tokens [{}, {}) in {} ms", start, stop, ms_since(t0)))
+    let t1 = clock_ns()
+    let x = ints_zeros(0)
+    if L == 1 && R == 0 {
+        x = sketch_bigrams(bg, first, n, V, (K, NZ))
+    } else {
+        x = sketch(path, start, stop, n, V, (K, NZ, L, R))
+    }
+    print(format("sketches (K {}, NZ {}, L {}, R {}) in {} ms", K, NZ, L, R, ms_since(t1)))
     if mode == "sketch" {
         let out = opt("out", "build/cooc")
         save_ints(out + ".x.npy", x)
@@ -762,18 +825,22 @@ if mode == "score" {
         let D = (L + R) * K
         let passes = iopt("xpasses", 12)
         let seeds = iopt("seeds", 4)
-        let bg = (ints_zeros(0), ints_zeros(0), ints_zeros(0), ints_zeros(0))
-        if passes > 0 | seeds > 1 {
-            let t1 = clock_ns()
-            bg = bigrams(path, start, stop, V)
-            print(format("bigrams in {} ms", ms_since(t1)))
+        # k-means from `seeds` starts (seed, seed + 1, ...; `workers` at a time, as tasks): the map of the highest
+        # class-bigram log-likelihood
+        let workers = max(1, iopt("workers", 4))
+        let runs = []
+        let s0 = 0
+        while s0 < seeds {
+            let tasks = []
+            for s in s0..min(seeds, s0 + workers) { push(tasks, spawn kmeans(q, V, D, iopt("iters", 25), seed + s)) }
+            for tk in tasks { push(runs, join(tk)) }
+            s0 = s0 + workers
         }
-        # k-means from `seeds` starts (seed, seed + 1, ...): the map of the highest class-bigram log-likelihood
         let groups = ints_zeros(V)
         let sc = ints_zeros(0)
         let best = 0.0
         for s in 0..seeds {
-            let (asg, scs) = kmeans(q, V, D, iopt("iters", 25), seed + s)
+            let (asg, scs) = runs[s]
             let gs = ints_zeros(V)
             for i in 0..V - NSPEC { gs[NSPEC + i] = asg[i] }
             let better = s == 0
@@ -792,7 +859,10 @@ if mode == "score" {
         }
         if passes > 0 {
             let T = iopt("xtop", 8)
-            exchange(groups, top_groups(sc, V - NSPEC, T), T, bg, iopt("xmin", 10), passes)
+            let ll = best
+            if seeds == 1 { ll = loglik(groups, bg) }
+            let stop_gain = abs(ll) * parse_float(opt("xtol", "0.00001"))
+            exchange(groups, top_groups(sc, V - NSPEC, T), T, bg, iopt("xmin", 10), passes, stop_gain)
         }
         check_map(groups, V, out)
         save_ints(out, groups)
