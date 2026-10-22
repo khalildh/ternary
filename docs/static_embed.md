@@ -60,6 +60,8 @@ GooAQ test (10k questions against 10k answers), in %:
 | random trit table, D=512 | 17.8 | 13.5 | 28.1 | 20.2 |
 | BM25 (k1 1.5, b 0.75; our tokens, no stemming) | 50.4 | 43.3 | 66.0 | 54.1 |
 | **ternary, D=512, one pass** (1466 steps of 2048 pairs) | **55.5** | **45.1** | **78.2** | **61.0** |
+| ternary, D=512, a second pass (from the first's table) | 57.2 | 46.4 | 79.7 | 62.6 |
+| ternary, D=512, one pass, `frac=5` (same eta) | 49.0 | 39.8 | 69.0 | 53.8 |
 | float `static-retrieval-mrl-en-v1`, D=1024 | 78.6 | 69.2 | 95.3 | 82.7 |
 | the same, cut to D=512 | 78.3 | 68.7 | 95.0 | 82.4 |
 
@@ -83,13 +85,16 @@ int64 gradient and its copies). The table is 30M trits: 6 MB at 5 trits per byte
   1000, 55.5 at 1466).
 - It is well behind the float model, which had 13 datasets (GooAQ among them), batches of 2048 at learning rate 0.2,
   and 1024 float dims. Its own ranks also lose less to truncation: a float coordinate carries more than a trit.
+- A second pass adds 1.7 (55.5 to 57.2: the accumulators restart, and the step size stays the same).
+- The finer accumulators (`frac=5`) at the same eta flip a quarter as many trits per step and end lower (49.0);
+  they need their own step size.
 - Matryoshka moves accuracy from the full width to the prefixes: the summed gradients are normalized together, so
   the full-width loss gets a third of the step.
 
 ## Next
 
-- More passes and a decaying step size; `frac` (the update's finer accumulators, which helped the integer MLPs in
-  docs/neuroevolution.md).
+- A decaying step size over several passes; `frac=5` with its own eta sweep (the finer accumulators helped the
+  integer MLPs in docs/neuroevolution.md).
 - D=1024; larger batches (more negatives); a symmetric loss (answers to questions too).
 - More data: the blog's other retrieval sets (all on Hugging Face).
 - Speed of the trained embedder: encoding is `take_wsum` over trits, adds only.
