@@ -167,28 +167,102 @@ fn tc_save(t, tok: tensor[int64, 1]) {
     save_tensor(p + ".ts.npy", T.S)                 # (last: its presence marks the step complete)
 }
 fn qround(x) { return int(floor(x + 0.5)) }
-fn etrit_files() -> list[str] { return [".tacc.npy", ".tst.npy", ".tr2hi.npy", ".tr2lo.npy"] }
+fn etrit_files() -> list[str] { return [".tacc.npy", ".tst.npy", ".tr2hi.npy", ".tr2lo.npy", ".tset.txt"] }
+
+# the trit update's settings (the options, their defaults) and this session's values (setup_etrit), kept with E's
+# update state in every checkpoint (STATE/E.tset.txt, `key=value` lines): a resume / branch= / from= with from_opt=1
+# takes the kept ones; an option given on the command line replaces its kept value (as lr= and lr_*= do), with a
+# warning (efrac= only if it equals the accumulators' fraction bits); a state written before the file existed resumes
+# with the options given, else the defaults (efrac: E.tst.npy's), with a note
+let ETRIT_KEYS = ["egamma", "etau", "efrac", "elr"]
+let ETRIT_DEFS = ["0.0005", "0.05", "5", "0"]
+let ESET: list[str] = []
+fn etrit_kept(dir) -> list[str] {
+    let vals = ["", "", "", ""]
+    if dir == "" { return vals }
+    if -file_exists(dir + "/E.tset.txt") { return vals }
+    for ln in split(read_file(dir + "/E.tset.txt"), "\n") {
+        for i in 0..len(ETRIT_KEYS) {
+            if starts_with(ln, ETRIT_KEYS[i] + "=") { vals[i] = substr(ln, len(ETRIT_KEYS[i]) + 1, len(ln)) }
+        }
+    }
+    return vals
+}
+# the settings of a session that resumes dir's update state (dir "": a fresh update; frac_kept: E.tst.npy's frac):
+# the command line's, else the kept, else the defaults
+fn etrit_settings(dir, frac_kept) -> list[str] {
+    let kept = etrit_kept(dir)
+    if dir != "" & kept[0] == "" {
+        let given: list[str] = []
+        for i in 0..len(ETRIT_KEYS) {
+            if i != 2 & opt(ETRIT_KEYS[i], "") != "" { push(given, ETRIT_KEYS[i] + "=" + opt(ETRIT_KEYS[i], "")) }
+        }
+        let how = "the defaults egamma=0.0005 etau=0.05 elr=0"
+        if len(given) > 0 { how = "the options given (" + join(given, " ") + "), else the defaults" }
+        print(format("note: etrit: {} predates E.tset.txt (its trit update's settings were not kept): {}", dir, how))
+    }
+    if dir != "" & kept[2] == "" { kept[2] = str(frac_kept) }        # (efrac: also in E.tst.npy)
+    let vals: list[str] = []
+    for i in 0..len(ETRIT_KEYS) {
+        let k = ETRIT_KEYS[i]
+        let v = opt(k, "")
+        if v == "" { v = kept[i] }
+        if v == "" { v = ETRIT_DEFS[i] }
+        if kept[i] != "" & opt(k, "") != "" {
+            let same = false
+            if i == 2 { same = parse_int(v) == parse_int(kept[i]) } else { same = parse_float(v) == parse_float(kept[i]) }
+            if -same {
+                print(format("WARNING: etrit: {}={} given, but {} trained with {}={}: {}={} wins (the command line replaces the kept value, as lr= does)",
+                             k, v, dir, k, kept[i], k, v))
+            }
+        }
+        push(vals, v)
+    }
+    return vals
+}
+# this session's settings as options ("egamma=0.0005 etau=0.05 efrac=5 elr=0"), "" without trit E
+fn etrit_spec() -> str {
+    let p: list[str] = []
+    for i in 0..len(ESET) { push(p, ETRIT_KEYS[i] + "=" + ESET[i]) }
+    return join(p, " ")
+}
 
 # turn trit E on for P (lr: the peak lr, Q32): E ternarized if it is not ternary; the update's state from dir's
-# E.tacc.npy ... when dir != "" has them (a resume), else fresh
+# E.tacc.npy ... when dir != "" has them (a resume), else fresh; its settings by etrit_settings
 fn setup_etrit(c: HM.Cfg, P: HM.Params, seed, lr, dir) {
-    if -ETRIT { return () }
+    if -ETRIT {
+        if dir != "" & file_exists(dir + "/E.tacc.npy") {
+            print(format("WARNING: etrit: {} has a trit update state for E, but etrit=1 is not given: E trains with srm from here (etrit=1 continues the trit update)", dir))
+        }
+        return ()
+    }
     let k = HM.rseed(seed, 0)
     if -HM.is_trit_mat(P.mats[0]) {
         P.mats[0] = HM.ternarize_mat(P.mats[0], k)
         print("etrit: E ternarized (|w| > 0.7 mean |w| per row, least-squares row scales)")
     }
-    let g = parse_float(opt("egamma", "0.0005"))
-    let tau = parse_float(opt("etau", "0.05"))
-    let frac = parse_int(opt("efrac", "5"))
+    let resumed = dir != "" & file_exists(dir + "/E.tacc.npy")
+    let p = dir + "/E"
+    let v: list[int] = []
+    let sdir = ""
+    let fk = 0
+    if resumed {
+        for x in to_ints(load_tensor(p + ".tst.npy", "int64", 1)) { push(v, x) }
+        sdir = dir
+        fk = v[6]
+    }
+    let sv = etrit_settings(sdir, fk)
+    while len(ESET) > 0 { let x = pop(ESET) }
+    for s in sv { push(ESET, s) }
+    let g = parse_float(sv[0])
+    let tau = parse_float(sv[1])
+    let frac = parse_int(sv[2])
     let eta = qround(g * 2.0 / tau * 65536.0)
     let gamma = qround(g * 65536.0)
-    let escale = qround(parse_float(opt("elr", "0")) * 16777216.0)
+    let escale = qround(parse_float(sv[3]) * 16777216.0)
     let st = U.state_frac(cast(P.mats[0].W, "ptrit"), k, frac)
-    if dir != "" & file_exists(dir + "/E.tacc.npy") {
-        let p = dir + "/E"
+    if resumed {
         assign(st.acc[0], load_tensor(p + ".tacc.npy", "int8", 2))
-        let v = to_ints(load_tensor(p + ".tst.npy", "int64", 1))
         if v[6] != frac { panic(format("etrit: {} has accumulators of {} fraction bits, efrac={}", dir, v[6], frac)) }
         let hi = cast(load_tensor(p + ".tr2hi.npy", "int64", 1), "int128")
         let lo = cast(load_tensor(p + ".tr2lo.npy", "int64", 1), "int128")
@@ -202,8 +276,9 @@ fn setup_etrit(c: HM.Cfg, P: HM.Params, seed, lr, dir) {
     HM.set_etrit(P, st, eta, gamma, escale, lr)
     HM.set_etrit_cpu(opt("etrit_gpu", "1") == "0")
     let nz = tsum(tsum(cast(ne(P.mats[0].W, 0), "int64")))
-    print(format("etrit: E ternary ({} of {} nonzero), trit update eta {} gamma {} (Q16) frac {}, row scales {}", nz,
-                 c.V * c.D, eta, gamma, frac, if_str(escale > 0, format("elr {} (Q24)", escale), "frozen")))
+    print(format("etrit: E ternary ({} of {} nonzero), trit update {}: eta {} gamma {} (Q16) frac {}, row scales {}",
+                 nz, c.V * c.D, etrit_spec(), eta, gamma, frac,
+                 if_str(escale > 0, format("elr {} (Q24)", escale), "frozen")))
     if GPU {
         print(if_str(opt("etrit_gpu", "1") == "0", "etrit: E's step on the CPU after each GPU batch (etrit_gpu=0)",
                      "etrit: E's step in the GPU batch (etrit_row; a fresh update's first step on the CPU)"))
@@ -223,6 +298,9 @@ fn save_etrit(dir) {
     let hi = floordiv(st.r2[0], 4611686018427387904)
     save_tensor(p + ".tr2hi.npy", cast(hi, "int64"))
     save_tensor(p + ".tr2lo.npy", cast(st.r2[0] - hi * 4611686018427387904, "int64"))
+    let lines = ""
+    for i in 0..len(ESET) { lines = lines + ETRIT_KEYS[i] + "=" + ESET[i] + "\n" }
+    write_file(p + ".tset.txt", lines)
 }
 
 # the teacher (teacher=STATE): its parameters and a forward-only context (TX, TP: empty without)
@@ -876,6 +954,81 @@ fn qlevels_of(kept) {
     if kept != "" { L = load_tensor(kept, "int64", 1)[0] }
     return parse_int(opt("qlevels", str(L)))
 }
+
+# Local / global attention (docs/integer_hybrid.md "Local / global attention"; HM.set_window): the window vector [S,
+# W(0, 0), .., W(NL - 1, H - 1)] of the options over the kept one (RUN/window.npy of a resume, a branch or from=):
+# window=W every head local with the last W keys (0: none local, every head global: drops the kept layout) but the
+# layers of global=L,L,.. (e.g. window=1024 global=4,9,10,11), or with local=L|L.H,.. only those layers / heads local;
+# window_heads=FILE a .npy int64 vector of NL H windows (layer-major) or a whole window vector (1 + NL H: S first);
+# sinks=S the first S positions every local head also attends to (default 1; 0: a plain sliding window). Zeros: all
+# global (the default, today's attention bit for bit).
+fn window_of(c: HM.Cfg, kept) -> tensor[int64, 1] {
+    let n = 1 + c.NL * c.H
+    let w = zeros("int64", [n])
+    if kept != "" { w = load_tensor(kept, "int64", 1) }
+    if len(w) != n { panic(format("{}: {} entries, the model needs 1 + NL H = {}", kept, len(w), n)) }
+    let s0 = w[0]
+    if tmax(w[1..n]) == 0 { s0 = 1 }                    # (the default sinks of a new layout)
+    let fh = opt("window_heads", "")
+    if fh != "" {
+        let f = load_tensor(fh, "int64", 1)
+        if len(f) == n {
+            w = contiguous(f + 0)
+            s0 = f[0]
+        } else if len(f) == n - 1 {
+            w = zeros("int64", [n])
+            assign(w[1..n], f)
+        } else {
+            panic(format("window_heads={}: {} entries, the model needs NL H = {} (or 1 + NL H)", fh, len(f), n - 1))
+        }
+    }
+    if opt("window", "") != "" {
+        let W = parse_int(opt("window", ""))
+        if W < 0 { panic(format("window={}: >= 0 (0: every head global)", W)) }
+        let loc = opt("local", "")
+        w = zeros("int64", [n])
+        if loc == "" { assign(w[1..n], W) }
+        for x in split(loc, ",") {
+            if x != "" {
+                let p = split(x, ".")
+                let l = parse_int(p[0])
+                if l < 0 | l >= c.NL { panic(format("local={}: layer {} of 0..{}", loc, l, c.NL - 1)) }
+                if len(p) == 1 {
+                    for h in 0..c.H { w[1 + l * c.H + h] = W }
+                } else {
+                    let h = parse_int(p[1])
+                    if h < 0 | h >= c.H { panic(format("local={}: head {} of 0..{}", loc, h, c.H - 1)) }
+                    w[1 + l * c.H + h] = W
+                }
+            }
+        }
+        for x in split(opt("global", ""), ",") {
+            if x != "" {
+                let l = parse_int(x)
+                if l < 0 | l >= c.NL { panic(format("global={}: layer {} of 0..{}", opt("global", ""), l, c.NL - 1)) }
+                for h in 0..c.H { w[1 + l * c.H + h] = 0 }
+            }
+        }
+    } else if opt("local", "") != "" | opt("global", "") != "" {
+        panic("local= / global=: give the window with window=W")
+    }
+    w[0] = parse_int(opt("sinks", str(s0)))
+    if tmin(w) < 0 { panic("window: the windows and sinks= are >= 0") }
+    if tmax(w[1..n]) == 0 { return zeros("int64", [n]) }
+    return w
+}
+# the layout of window_of in words (the log's line)
+fn window_desc(c: HM.Cfg, w: tensor[int64, 1]) -> str {
+    let nl = 0
+    let ws: list[int] = []
+    for i in 1..len(w) {
+        if w[i] > 0 {
+            nl = nl + 1
+            if -has(ws, w[i]) { push(ws, w[i]) }
+        }
+    }
+    return format("{} of {} heads local (windows {}), sinks {}", nl, c.NL * c.H, ws, w[0])
+}
 # [T0, L] of the options (rope=yarn: yarn= default the window, yarn_base= default kept's T0 or base_t), or of the
 # kept file (no rope= option), [] for the plain table
 fn yarn_of(c: HM.Cfg, kept, base_t) -> list[int] {
@@ -910,6 +1063,7 @@ if mode == "steps" {
     if len(ry) == 2 { HM.set_yarn(ry[0], ry[1]) }
     setup_groups(c, dir)                                # (a two-level head: DIR/groups.npy)
     HM.set_qlevels(qlevels_of(""))
+    HM.set_window(c, window_of(c, ""))
     let P = HM.from_float(c, load_tensor(dir + "/params.npy", "float32", 1), seed)
     set_freeze(c)
     set_gains(c, P, opt("set_gain", ""), seed)
@@ -992,7 +1146,8 @@ fn fill_window(path, mpath, st: list[int], B, T, tok: ints, tgt: ints) -> int {
 # lr= (Q32; default 2e-3 192 / dim), kvq= (K / V levels: 4 two trits, the default for new runs, also over init's
 # cfg; 1 ternary; a resumed run keeps its cfg.npy), codeq= (the codes' levels: 127 default; <= 45 runs the cube's
 # products in one pass on the GPU), qlevels= (quantized queries: 4 two trits, 1 ternary, 0 int32 q, the default;
-# trained straight through, kept in RUN/qlevels.npy: qlevels_of below), seed=, eval_tokens=, ckpt_every=, stop=, data=, vocab= dim= layers= heads= ffn_dk= batch= seq=
+# trained straight through, kept in RUN/qlevels.npy: qlevels_of below), window= global= local= window_heads= sinks=
+# (local / global attention, kept in RUN/window.npy: window_of below), seed=, eval_tokens=, ckpt_every=, stop=, data=, vocab= dim= layers= heads= ffn_dk= batch= seq=
 # from=STATE (fine-tune: start from a checkpoint's parameters, e.g. RUN/step_04883, with its cfg (the model's shape
 # options and kvq= / codeq= are ignored; batch= and seq= set the batch's shape) and a fresh optimizer: momentum 0, new
 # rule states; from_opt=1 keeps the checkpoint's momentum and rule states; the lr schedule (cos or wsd) restarts over
@@ -1264,6 +1419,18 @@ fn train(run) {
     } else if file_exists(run + "/qlevels.npy") {
         remove(run + "/qlevels.npy")
     }
+    let wk = ""
+    if have { wk = run_file(run, "window.npy") } else if branch != "" { wk = run_file(branch, "window.npy") } else if opt("from", "") != "" {
+        wk = run_file(opt("from", ""), "window.npy")
+    }
+    let wv = window_of(c, wk)
+    HM.set_window(c, wv)
+    if HM.win_local(c, -1) {
+        save_tensor(run + "/window.npy", wv)
+        print(format("attention: {}", window_desc(c, wv)))
+    } else if file_exists(run + "/window.npy") {
+        remove(run + "/window.npy")
+    }
     let starts_file = opt("starts", "")
     let starts = zeros("int64", [0])
     if starts_file != "" { starts = load_tensor(starts_file, "int64", 1) }
@@ -1294,6 +1461,7 @@ fn train(run) {
     let edir = src
     if src == "" & opt("from", "") != "" & opt("from_opt", "0") == "1" { edir = opt("from", "") }
     setup_etrit(c, P, seed, lr, edir)
+    if ETRIT { append_file(run + "/log.txt", format("etrit {} {}\n", step0 + 1, etrit_spec())) }   # (every session)
     # the lr multipliers: the run's kept ones (a branch: its parent run's), the options given over them
     let lr_from = ""
     if have { lr_from = run } else if branch != "" { lr_from = parent_dir(branch) }
@@ -1570,6 +1738,7 @@ if mode == "eval" {
     let ry = yarn_of(c, rope_file(dir), t_cfg)             # (a YaRN run's tables: its rope.npy)
     if len(ry) == 2 { HM.set_yarn(ry[0], ry[1]) }
     HM.set_qlevels(qlevels_of(run_file(dir, "qlevels.npy")))  # (a run with quantized queries: its qlevels.npy)
+    HM.set_window(c, window_of(c, run_file(dir, "window.npy")))   # (local / global attention: its window.npy)
     mixed_rows(c)
     let X = HM.ctx(c, GPU)
     # valid=FILE[,FILE...]: each file (token files, with their .mask.bin) evaluated in turn by the one loaded state, an
@@ -1750,6 +1919,7 @@ if mode == "acts" {
     let c0 = HM.cfg_of(load_tensor(cfg_path(dir), "int64", 1))
     let L = parse_int(opt("layer", "-1"))
     if L < 0 | L >= c0.NL { panic(format("acts: layer= 0..{}", c0.NL - 1)) }
+    HM.set_window(c0, window_of(c0, run_file(dir, "window.npy")))   # (local / global attention: its window.npy)
     let site = opt("site", "resid")
     let sc = 0
     if site == "mid" {
