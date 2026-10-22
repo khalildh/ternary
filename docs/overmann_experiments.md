@@ -177,6 +177,12 @@ At four times the facts of the 50-fact run the memory still recalls every fact, 
 and no book position while half the paraphrases transfer. The state-only key still bleeds into every neighbor at the
 default threshold, and the frequent-token stop list is what keeps the bag key off ordinary text.
 
+The same at 50 facts (real-name neighbors): T 20 exact 1.00, paraphrase 0.53, no neighbor or book change; T 16
+paraphrase 0.71, bleed 0.04. Against the **syllable-sharing** neighbors (made-up names built from the same pieces as
+the edited ones) 200 facts are harder: shr+sdr T 20 bleeds into 38 % of them, T 24 into 13 % (paraphrase 0.33), the
+state-only key into 79-92 %. Shared subword pieces are shared token identities, so the key cannot tell such names
+apart; real names that differ in their tokens are separated cleanly.
+
 
 - **The state at "... is" does not encode the subject**, in the proxy and in d768: with state keys every neighbor bleeds
   at the default threshold, and a stricter threshold loses the paraphrases before it stops the bleed. This is
