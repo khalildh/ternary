@@ -225,6 +225,57 @@ def test_train_resume_etrit(tmp_path, exe):
     assert st[0] == 12 and st[1] > 0
 
 
+
+@needs_metal
+def test_train_resume_etrit_settings(tmp_path, exe):
+    """The trit update's settings (egamma= etau= efrac= elr=) are kept with its state (STATE/E.tset.txt): a run with
+    non-default ones resumed without the options ends byte for byte as one that was not stopped; a state without the
+    file (an older checkpoint) resumes with the options given, with a note; a given value that changes a kept one wins,
+    with a warning; log.txt records each session's settings."""
+    rng = np.random.default_rng(1)
+    data = tmp_path / "data"
+    data.mkdir()
+    rng.integers(0, 70, 6000).astype(np.uint16).tofile(data / "train.bin")
+    rng.integers(0, 70, 2000).astype(np.uint16).tofile(data / "valid.bin")
+    opts = ["vocab=70", "dim=32", "layers=2", "heads=2", "ffn_dk=6", "batch=2", "seq=20", "eval_tokens=80",
+            f"data={data}", "tokens=480", "ckpt_every=6"]
+    eargs = ARGS + ["efrac=4"]
+    cpu = {"TERN_DEVICE": "cpu"}
+    a, b, c = tmp_path / "a", tmp_path / "b", tmp_path / "c"
+    out = run(CAP + [str(exe), "train", str(a), *opts, *eargs], cpu)
+    spec = "egamma=0.030517578125 etau=0.2 efrac=4 elr=0.0009765625"
+    assert f"trit update {spec}: eta 20000 gamma 2000 (Q16) frac 4, row scales elr 16384 (Q24)" in out
+    assert (a / "step_00012" / "E.tset.txt").read_text() == spec.replace(" ", "\n") + "\n"
+    # stopped, then resumed with etrit=1 alone: the kept settings
+    run(CAP + [str(exe), "train", str(b), *opts, *eargs, "stop=6"], cpu)
+    out = run(CAP + [str(exe), "train", str(b), *opts, "etrit=1"], cpu)
+    assert "resumed" in out and spec in out and "WARNING" not in out and "note: etrit" not in out
+    for f in sorted((a / "step_00012").iterdir()):
+        assert f.read_bytes() == (b / "step_00012" / f.name).read_bytes(), f.name
+    assert [ln for ln in (b / "log.txt").read_text().splitlines() if ln.startswith("etrit ")] == \
+        ["etrit 1 " + spec, "etrit 7 " + spec]
+    # an older state (no E.tset.txt): the options given, with a note; efrac from E.tst.npy
+    run(CAP + [str(exe), "train", str(c), *opts, *eargs, "stop=6"], cpu)
+    (c / "resume_00006" / "E.tset.txt").unlink()
+    out = run(CAP + [str(exe), "train", str(c), *opts, *ARGS], cpu)
+    assert "predates E.tset.txt" in out and spec in out
+    for f in sorted((a / "step_00012").iterdir()):
+        assert f.read_bytes() == (c / "step_00012" / f.name).read_bytes(), f.name
+    # a given value that changes a kept one: it wins, loudly
+    d = tmp_path / "d"
+    run(CAP + [str(exe), "train", str(d), *opts, *eargs, "stop=6"], cpu)
+    out = run(CAP + [str(exe), "train", str(d), *opts, "etrit=1", "etau=0.1", "stop=7"], cpu)
+    assert "WARNING: etrit: etau=0.1 given" in out and "etau=0.1 wins" in out
+    assert "eta 40000 gamma 2000" in out
+    assert "etau=0.1\n" in (d / "resume_00007" / "E.tset.txt").read_text()
+    # efrac= is the accumulators' format: a different one is refused
+    r = subprocess.run(CAP + [str(exe), "train", str(d), *opts, "etrit=1", "efrac=5"], capture_output=True, text=True,
+                       timeout=600, cwd=ROOT, env=dict(os.environ, **cpu))
+    assert r.returncode != 0 and "fraction bits" in r.stdout + r.stderr
+    # etrit=1 left out on a resume of a trit E run: said loudly
+    out = run(CAP + [str(exe), "train", str(d), *opts, "stop=8"], cpu)
+    assert "WARNING: etrit:" in out and "etrit=1 is not given" in out
+
 def test_trit_e_tool(tmp_path):
     """scripts/trit_e_ckpt.py: ternarize (the reference's rule) or import trits / scales; the other files symlinked."""
     d = make_dir(tmp_path / "m", seed=7)

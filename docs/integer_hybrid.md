@@ -383,6 +383,12 @@ the rest of the model trains with `srm`:
 - E's srm state (momentum, normalizer) is not used; the update's state is saved with every checkpoint
   (`E.tacc.npy` the int8 accumulators, `E.tst.npy` = [t, flips, rms, K, S, c, frac], `E.tr2hi/lo.npy`) and resumed
   (a resume, `branch=`, and `from=` with `from_opt=1`: e.g. a grown checkpoint, docs/grow.md; plain `from=`: fresh).
+  Its settings are kept with it (`E.tset.txt`: `egamma=` `etau=` `efrac=` `elr=` lines, the values the session
+  trained with): a resume without the options continues with them; an option given on the resume replaces the kept
+  value (as `lr=` and `lr_*=` do) with a `WARNING` line naming both values (`efrac=` must equal the accumulators'
+  fraction bits); a state written before the file existed resumes with the options given or the defaults (efrac:
+  `E.tst.npy`'s), with a note. Each session prints its settings in the `etrit:` line and logs them in RUN/log.txt
+  as `etrit STEP egamma=... etau=... efrac=... elr=...`.
 - A non-ternary E (e.g. `from=` an ordinary checkpoint) is ternarized at the start: per row of the int8 copy keep
   sign(w) where |w| > 0.7·mean|w| (the absmean rule), least-squares row scale e' = e·Σ_kept|w| / count
   (`intref_hybrid.ternarize_rows`, `HM.ternarize_mat`).

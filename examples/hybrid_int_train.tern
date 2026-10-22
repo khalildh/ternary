@@ -170,28 +170,102 @@ fn tc_save(t, tok: tensor[int64, 1]) {
     save_tensor(p + ".ts.npy", T.S)                 # (last: its presence marks the step complete)
 }
 fn qround(x) { return int(floor(x + 0.5)) }
-fn etrit_files() -> list[str] { return [".tacc.npy", ".tst.npy", ".tr2hi.npy", ".tr2lo.npy"] }
+fn etrit_files() -> list[str] { return [".tacc.npy", ".tst.npy", ".tr2hi.npy", ".tr2lo.npy", ".tset.txt"] }
+
+# the trit update's settings (the options, their defaults) and this session's values (setup_etrit), kept with E's
+# update state in every checkpoint (STATE/E.tset.txt, `key=value` lines): a resume / branch= / from= with from_opt=1
+# takes the kept ones; an option given on the command line replaces its kept value (as lr= and lr_*= do), with a
+# warning (efrac= only if it equals the accumulators' fraction bits); a state written before the file existed resumes
+# with the options given, else the defaults (efrac: E.tst.npy's), with a note
+let ETRIT_KEYS = ["egamma", "etau", "efrac", "elr"]
+let ETRIT_DEFS = ["0.0005", "0.05", "5", "0"]
+let ESET: list[str] = []
+fn etrit_kept(dir) -> list[str] {
+    let vals = ["", "", "", ""]
+    if dir == "" { return vals }
+    if -file_exists(dir + "/E.tset.txt") { return vals }
+    for ln in split(read_file(dir + "/E.tset.txt"), "\n") {
+        for i in 0..len(ETRIT_KEYS) {
+            if starts_with(ln, ETRIT_KEYS[i] + "=") { vals[i] = substr(ln, len(ETRIT_KEYS[i]) + 1, len(ln)) }
+        }
+    }
+    return vals
+}
+# the settings of a session that resumes dir's update state (dir "": a fresh update; frac_kept: E.tst.npy's frac):
+# the command line's, else the kept, else the defaults
+fn etrit_settings(dir, frac_kept) -> list[str] {
+    let kept = etrit_kept(dir)
+    if dir != "" & kept[0] == "" {
+        let given: list[str] = []
+        for i in 0..len(ETRIT_KEYS) {
+            if i != 2 & opt(ETRIT_KEYS[i], "") != "" { push(given, ETRIT_KEYS[i] + "=" + opt(ETRIT_KEYS[i], "")) }
+        }
+        let how = "the defaults egamma=0.0005 etau=0.05 elr=0"
+        if len(given) > 0 { how = "the options given (" + join(given, " ") + "), else the defaults" }
+        print(format("note: etrit: {} predates E.tset.txt (its trit update's settings were not kept): {}", dir, how))
+    }
+    if dir != "" & kept[2] == "" { kept[2] = str(frac_kept) }        # (efrac: also in E.tst.npy)
+    let vals: list[str] = []
+    for i in 0..len(ETRIT_KEYS) {
+        let k = ETRIT_KEYS[i]
+        let v = opt(k, "")
+        if v == "" { v = kept[i] }
+        if v == "" { v = ETRIT_DEFS[i] }
+        if kept[i] != "" & opt(k, "") != "" {
+            let same = false
+            if i == 2 { same = parse_int(v) == parse_int(kept[i]) } else { same = parse_float(v) == parse_float(kept[i]) }
+            if -same {
+                print(format("WARNING: etrit: {}={} given, but {} trained with {}={}: {}={} wins (the command line replaces the kept value, as lr= does)",
+                             k, v, dir, k, kept[i], k, v))
+            }
+        }
+        push(vals, v)
+    }
+    return vals
+}
+# this session's settings as options ("egamma=0.0005 etau=0.05 efrac=5 elr=0"), "" without trit E
+fn etrit_spec() -> str {
+    let p: list[str] = []
+    for i in 0..len(ESET) { push(p, ETRIT_KEYS[i] + "=" + ESET[i]) }
+    return join(p, " ")
+}
 
 # turn trit E on for P (lr: the peak lr, Q32): E ternarized if it is not ternary; the update's state from dir's
-# E.tacc.npy ... when dir != "" has them (a resume), else fresh
+# E.tacc.npy ... when dir != "" has them (a resume), else fresh; its settings by etrit_settings
 fn setup_etrit(c: HM.Cfg, P: HM.Params, seed, lr, dir) {
-    if -ETRIT { return () }
+    if -ETRIT {
+        if dir != "" & file_exists(dir + "/E.tacc.npy") {
+            print(format("WARNING: etrit: {} has a trit update state for E, but etrit=1 is not given: E trains with srm from here (etrit=1 continues the trit update)", dir))
+        }
+        return ()
+    }
     let k = HM.rseed(seed, 0)
     if -HM.is_trit_mat(P.mats[0]) {
         P.mats[0] = HM.ternarize_mat(P.mats[0], k)
         print("etrit: E ternarized (|w| > 0.7 mean |w| per row, least-squares row scales)")
     }
-    let g = parse_float(opt("egamma", "0.0005"))
-    let tau = parse_float(opt("etau", "0.05"))
-    let frac = parse_int(opt("efrac", "5"))
+    let resumed = dir != "" & file_exists(dir + "/E.tacc.npy")
+    let p = dir + "/E"
+    let v: list[int] = []
+    let sdir = ""
+    let fk = 0
+    if resumed {
+        for x in to_ints(load_tensor(p + ".tst.npy", "int64", 1)) { push(v, x) }
+        sdir = dir
+        fk = v[6]
+    }
+    let sv = etrit_settings(sdir, fk)
+    while len(ESET) > 0 { let x = pop(ESET) }
+    for s in sv { push(ESET, s) }
+    let g = parse_float(sv[0])
+    let tau = parse_float(sv[1])
+    let frac = parse_int(sv[2])
     let eta = qround(g * 2.0 / tau * 65536.0)
     let gamma = qround(g * 65536.0)
-    let escale = qround(parse_float(opt("elr", "0")) * 16777216.0)
+    let escale = qround(parse_float(sv[3]) * 16777216.0)
     let st = U.state_frac(cast(P.mats[0].W, "ptrit"), k, frac)
-    if dir != "" & file_exists(dir + "/E.tacc.npy") {
-        let p = dir + "/E"
+    if resumed {
         assign(st.acc[0], load_tensor(p + ".tacc.npy", "int8", 2))
-        let v = to_ints(load_tensor(p + ".tst.npy", "int64", 1))
         if v[6] != frac { panic(format("etrit: {} has accumulators of {} fraction bits, efrac={}", dir, v[6], frac)) }
         let hi = cast(load_tensor(p + ".tr2hi.npy", "int64", 1), "int128")
         let lo = cast(load_tensor(p + ".tr2lo.npy", "int64", 1), "int128")
@@ -205,8 +279,9 @@ fn setup_etrit(c: HM.Cfg, P: HM.Params, seed, lr, dir) {
     HM.set_etrit(P, st, eta, gamma, escale, lr)
     HM.set_etrit_cpu(opt("etrit_gpu", "1") == "0")
     let nz = tsum(tsum(cast(ne(P.mats[0].W, 0), "int64")))
-    print(format("etrit: E ternary ({} of {} nonzero), trit update eta {} gamma {} (Q16) frac {}, row scales {}", nz,
-                 c.V * c.D, eta, gamma, frac, if_str(escale > 0, format("elr {} (Q24)", escale), "frozen")))
+    print(format("etrit: E ternary ({} of {} nonzero), trit update {}: eta {} gamma {} (Q16) frac {}, row scales {}",
+                 nz, c.V * c.D, etrit_spec(), eta, gamma, frac,
+                 if_str(escale > 0, format("elr {} (Q24)", escale), "frozen")))
     if GPU {
         print(if_str(opt("etrit_gpu", "1") == "0", "etrit: E's step on the CPU after each GPU batch (etrit_gpu=0)",
                      "etrit: E's step in the GPU batch (etrit_row; a fresh update's first step on the CPU)"))
@@ -226,6 +301,9 @@ fn save_etrit(dir) {
     let hi = floordiv(st.r2[0], 4611686018427387904)
     save_tensor(p + ".tr2hi.npy", cast(hi, "int64"))
     save_tensor(p + ".tr2lo.npy", cast(st.r2[0] - hi * 4611686018427387904, "int64"))
+    let lines = ""
+    for i in 0..len(ESET) { lines = lines + ETRIT_KEYS[i] + "=" + ESET[i] + "\n" }
+    write_file(p + ".tset.txt", lines)
 }
 
 # the teacher (teacher=STATE): its parameters and a forward-only context (TX, TP: empty without)
@@ -1386,6 +1464,7 @@ fn train(run) {
     let edir = src
     if src == "" & opt("from", "") != "" & opt("from_opt", "0") == "1" { edir = opt("from", "") }
     setup_etrit(c, P, seed, lr, edir)
+    if ETRIT { append_file(run + "/log.txt", format("etrit {} {}\n", step0 + 1, etrit_spec())) }   # (every session)
     # the lr multipliers: the run's kept ones (a branch: its parent run's), the options given over them
     let lr_from = ""
     if have { lr_from = run } else if branch != "" { lr_from = parent_dir(branch) }
