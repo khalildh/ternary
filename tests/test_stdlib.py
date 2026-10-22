@@ -442,6 +442,33 @@ def test_math_misc(tmp_path):
     assert out.splitlines()[0].startswith("3.141592653589793 2.718281828459045 1.2246467991473532e-16 -1.0")
 
 
+def test_fixed_point_conversions(tmp_path):
+    """The trainers' decimal-option -> fixed-point conversions (examples/hybrid_int_train.tern qround, lr_q,
+    set_gain=, lr_min=, elr=) are the same integers interpreted and compiled, and are round(F 2^k): `int()`
+    already rounds (ties to even), so the +0.5 of round-half-up needs the floor around it."""
+    vals = ["0.1", "0.3", "0.0005", "1e-4", "0.15", "0.05", "0.9", "0.95", "0.01", "0.002", "2.675", "4.35",
+            "0.00000762939453125", "0.00002288818359375", "0.00003814697265625",  # exact ties at Q16
+            "0.000000029802322387695312500",                                      # an exact tie at Q24
+            "0.30000000000000004", "-0.3", "-0.0"]
+    src = """
+    fn qround(x) { return int(floor(x + 0.5)) }
+    let vals = [%s]
+    for v in vals {
+        let f = parse_float(v)
+        print(qround(f * 65536.0), qround(f * 16777216.0), int(f * 65536.0), f)
+    }
+    """ % ", ".join(f'"{v}"' for v in vals)
+    out, code = same(src, tmp_path)
+    assert code == 0
+    for v, line in zip(vals, out.splitlines()):
+        f = float(v)
+        q16, q24, rne, shown = line.split()
+        assert int(q16) == math.floor(f * 65536.0 + 0.5), v
+        assert int(q24) == math.floor(f * 16777216.0 + 0.5), v
+        assert int(rne) == round(f * 65536.0), v
+        assert shown == repr(f), v
+
+
 def test_libm_is_python_math():
     """Python's math calls the same libm as the C runtime: spot-check through ctypes."""
     from tern.stdlib import _libm
