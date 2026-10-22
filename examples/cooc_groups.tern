@@ -30,7 +30,8 @@
 # Options (key=value): V (177147), K (256: sketch width), NZ (4: nonzeros per context), L (1: positions back),
 # start / count (the tokens used; count 0: to the end), decay (32768: Q16), iters (25), seed (0); R (0: positions
 # after), rweight (65536: Q16), parts (a parts mode .npy) and prior (20), seeds (k-means starts, the best by the
-# class-bigram log-likelihood; 4), workers (4: tasks for the bigrams, the seeds, the exchange), minpart (1048576:
+# class-bigram log-likelihood; 4), workers (4: tasks for the bigrams, the seeds, the exchange), xval (0: the share of
+# the counted tokens held out to validate the swaps; e.g. 0.1), minpart (1048576:
 # tokens per bigram task at least), xpasses (12: exchange passes), xtol (1e-5: stop
 # when a pass gains less than this share of the log-likelihood), xtop (8), xmin (10); score: train (required),
 # test (0: all after train), maps (comma-separated .npy), dist (1,3), alpha (20). Token files: uint16, trit11 or uint32
@@ -608,6 +609,7 @@ fn xlogx_table() {
 fn class_counts(groups, bg) {
     let (ptr, ctx, cnt, nw) = bg
     let V = len(groups)
+    if len(ctx) == 0 { return (ints_zeros(0), ints_zeros(NG)) }     # (no bigrams: nothing indexes N(c, g))
     let ncg = ints_zeros(V * NG)
     let ng = ints_zeros(NG)
     for w in 0..V {
@@ -642,9 +644,12 @@ fn cmp_desire(x, y) {
 # their gains, and a pair swaps when both moves, evaluated in turn on the current counts, gain together. Stops after
 # `passes` passes, or a pass without swaps or gaining less than stop_gain
 # the desires of the free tokens w = r, r + W, ... seen at least xmin times: (lo, hi, dir, gain, w), each token's best
-# candidate move by its gain (st = (groups, N(c, g), N(g)))
-fn desires(r, W, st, cand, T, bg, tab, xmin) {
-    let (groups, ncg, ng) = st
+# candidate move by its gain (st = (groups, N(c, g), N(g), and the validation bigrams' N(c, g), N(g)); bgs = (the
+# training bigrams, the validation bigrams, whether to validate): with validation only moves that also raise the
+# validation bigrams' log-likelihood count
+fn desires(r, W, st, cand, T, bgs, tab, xmin) {
+    let (groups, ncg, ng, ncgv, ngv) = st
+    let (bg, bgv, val) = bgs
     let nw = bg.3
     let des = []
     let w = NSPEC + r
@@ -657,7 +662,7 @@ fn desires(r, W, st, cand, T, bg, tab, xmin) {
                 let g = cand[(w - NSPEC) * T + j]
                 if g != g1 {
                     let d = dmove(w, g1, g, bg, ncg, ng, tab)
-                    if d > bd {
+                    if d > bd && (val == false || dmove(w, g1, g, bgv, ncgv, ngv, tab) > 0.0) {
                         best = g
                         bd = d
                     }
@@ -676,23 +681,32 @@ fn desires(r, W, st, cand, T, bg, tab, xmin) {
 
 # an exchange worker: its own copy of the counts; each pass it sends the desires of its tokens, then applies the
 # pass's accepted moves (triples w, from, to) it receives, until it receives [-1]
-fn xworker(r, W, groups, cand, T, bg, xmin, io) {
+fn xworker(r, W, groups, cand, T, bgs, xmin, io) {
     let (dch, mch) = io
+    let (bg, bgv, val) = bgs
     let tab = xlogx_table()
     let (ncg, ng) = class_counts(groups, bg)
+    let (ncgv, ngv) = class_counts(groups, bgv)
     while true {
-        send(dch, desires(r, W, (groups, ncg, ng), cand, T, bg, tab, xmin))
+        send(dch, desires(r, W, (groups, ncg, ng, ncgv, ngv), cand, T, bgs, tab, xmin))
         let mv = recv(mch)
         if len(mv) == 1 { return 0 }
-        for k in 0..fdiv(len(mv), 3) { apply_move(mv[3 * k], mv[3 * k + 1], mv[3 * k + 2], bg, ncg, ng, groups) }
+        for k in 0..fdiv(len(mv), 3) {
+            apply_move(mv[3 * k], mv[3 * k + 1], mv[3 * k + 2], bg, ncg, ng, groups)
+            apply_move(mv[3 * k], mv[3 * k + 1], mv[3 * k + 2], bgv, ncgv, ngv, groups)
+        }
     }
     return 0
 }
 
-fn exchange(groups, cand, T, bg, xp) {
+# bgs = (training bigrams, validation bigrams, validate?): with validation a swap must also raise the validation
+# bigrams' log-likelihood (the counts of both kept current)
+fn exchange(groups, cand, T, bgs, xp) {
     let (xmin, passes, stop_gain, workers) = xp
+    let (bg, bgv, val) = bgs
     let tab = xlogx_table()
     let (ncg, ng) = class_counts(groups, bg)
+    let (ncgv, ngv) = class_counts(groups, bgv)
     let W = max(1, workers)
     let dchs = []
     let mchs = []
@@ -702,7 +716,7 @@ fn exchange(groups, cand, T, bg, xp) {
         let mch = chan()
         push(dchs, dch)
         push(mchs, mch)
-        push(tasks, spawn xworker(r, W, groups, cand, T, bg, xmin, (dch, mch)))
+        push(tasks, spawn xworker(r, W, groups, cand, T, bgs, xmin, (dch, mch)))
     }
     for pass in 0..passes {
         let t0 = clock_ns()
@@ -726,15 +740,20 @@ fn exchange(groups, cand, T, bg, xp) {
                 let wa = des[q + k].4
                 let wb = des[m + k].4
                 let ga = dmove(wa, lo, hi, bg, ncg, ng, tab)
+                let va = dmove(wa, lo, hi, bgv, ncgv, ngv, tab)
                 apply_move(wa, lo, hi, bg, ncg, ng, groups)
+                apply_move(wa, lo, hi, bgv, ncgv, ngv, groups)
                 let gb = dmove(wb, hi, lo, bg, ncg, ng, tab)
-                if ga + gb > 0.0 {
+                let vb = dmove(wb, hi, lo, bgv, ncgv, ngv, tab)
+                if ga + gb > 0.0 && (val == false || va + vb > 0.0) {
                     apply_move(wb, hi, lo, bg, ncg, ng, groups)
+                    apply_move(wb, hi, lo, bgv, ncgv, ngv, groups)
                     swaps = swaps + 1
                     gain = gain + ga + gb
                     for x in [wa, lo, hi, wb, hi, lo] { push(mv, x) }
                 } else {
                     apply_move(wa, hi, lo, bg, ncg, ng, groups)
+                    apply_move(wa, hi, lo, bgv, ncgv, ngv, groups)
                 }
             }
             q = e
@@ -986,7 +1005,17 @@ if mode == "score" {
             let ll = best
             if seeds == 1 { ll = loglik(groups, bg) }
             let stop_gain = abs(ll) * parse_float(opt("xtol", "0.00001"))
-            exchange(groups, top_groups(sc, V - NSPEC, T), T, bg, (iopt("xmin", 10), passes, stop_gain, workers))
+            # xval > 0: the swaps count the first tokens, and must also gain on the last xval share (validation)
+            let xval = parse_float(opt("xval", "0"))
+            let bgs = (bg, (ints_zeros(V + 1), ints_zeros(0), ints_zeros(0), ints_zeros(V)), false)
+            if xval > 0.0 {
+                let vstart = stop - int(xval * float(stop - start))
+                let (nt, bgt, ft) = bigrams(path, start, vstart, V, (workers, iopt("minpart", 1048576)))
+                let (nv, bgv, fv) = bigrams(path, vstart, stop, V, (workers, iopt("minpart", 1048576)))
+                bgs = (bgt, bgv, true)
+                print(format("exchange: training bigrams [{}, {}), validation [{}, {})", start, vstart, vstart, stop))
+            }
+            exchange(groups, top_groups(sc, V - NSPEC, T), T, bgs, (iopt("xmin", 10), passes, stop_gain, workers))
         }
         check_map(groups, V, out)
         save_ints(out, groups)

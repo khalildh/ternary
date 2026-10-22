@@ -214,32 +214,47 @@ def ref_loglik(g, ids):
     return s
 
 
-def ref_exchange(g, sc, ids, T, xmin, passes, stop_gain=0.0):
+def ref_exchange(g, sc, ids, T, xmin, passes, stop_gain=0.0, val_ids=None):
     """The exchange passes on the bigrams of ids, candidates the T best groups of sc (examples/cooc_groups.tern
     exchange, the same float operations in the same order)."""
     g = g.copy()
     cand = np.stack([np.argsort(-row, kind="stable")[:T] for row in sc])
     w_of, ctx, cnt, ptr, nw = ref_bigrams(ids)
+    val = val_ids is not None
+    if val:
+        vw, vctx, vcnt, vptr, vnw = ref_bigrams(val_ids)
+        vncg = np.zeros(V * NG, np.int64)
+        np.add.at(vncg, vctx * NG + g[vw], vcnt)
+        vng = np.bincount(g, weights=vnw, minlength=NG).astype(np.int64)
     ncg = np.zeros(V * NG, np.int64)
     np.add.at(ncg, ctx * NG + g[w_of], cnt)
     ng = np.bincount(g, weights=nw, minlength=NG).astype(np.int64)
 
-    def dmove(w, g1, g2):
+    def dmove(w, g1, g2, tb=None):
+        P, X, K, N, NC, NGc = tb or (ptr, ctx, cnt, nw, ncg, ng)
         s = 0.0
-        for k in range(ptr[w], ptr[w + 1]):
-            o, m = int(ctx[k]) * NG, int(cnt[k])
-            a, b = int(ncg[o + g1]), int(ncg[o + g2])
+        for k in range(P[w], P[w + 1]):
+            o, m = int(X[k]) * NG, int(K[k])
+            a, b = int(NC[o + g1]), int(NC[o + g2])
             s = s + (xl(a - m) - xl(a)) + (xl(b + m) - xl(b))
-        a, b = int(ng[g1]), int(ng[g2])
-        return s - ((xl(a - int(nw[w])) - xl(a)) + (xl(b + int(nw[w])) - xl(b)))
+        a, b = int(NGc[g1]), int(NGc[g2])
+        return s - ((xl(a - int(N[w])) - xl(a)) + (xl(b + int(N[w])) - xl(b)))
+
+    def move1(w, g1, g2, tb):
+        P, X, K, N, NC, NGc = tb
+        for k in range(P[w], P[w + 1]):
+            o = int(X[k]) * NG
+            NC[o + g1] -= K[k]
+            NC[o + g2] += K[k]
+        NGc[g1] -= N[w]
+        NGc[g2] += N[w]
+
+    vt = (vptr, vctx, vcnt, vnw, vncg, vng) if val else None
 
     def move(w, g1, g2):
-        for k in range(ptr[w], ptr[w + 1]):
-            o = int(ctx[k]) * NG
-            ncg[o + g1] -= cnt[k]
-            ncg[o + g2] += cnt[k]
-        ng[g1] -= nw[w]
-        ng[g2] += nw[w]
+        move1(w, g1, g2, (ptr, ctx, cnt, nw, ncg, ng))
+        if val:
+            move1(w, g1, g2, vt)
         g[w] = g2
     for _ in range(passes):
         des = []
@@ -249,7 +264,7 @@ def ref_exchange(g, sc, ids, T, xmin, passes, stop_gain=0.0):
                 for c in cand[w - NSPEC]:
                     if c != g1:
                         d = dmove(w, g1, int(c))
-                        if d > bd:
+                        if d > bd and (not val or dmove(w, g1, int(c), vt) > 0.0):
                             best, bd = int(c), d
                 if best >= 0:
                     des.append((min(g1, best), max(g1, best), int(g1 > best), -bd, w))
@@ -266,9 +281,11 @@ def ref_exchange(g, sc, ids, T, xmin, passes, stop_gain=0.0):
             for k in range(min(m - q, e - m)):
                 wa, wb = des[q + k][4], des[m + k][4]
                 ga = dmove(wa, lo, hi)
+                va = dmove(wa, lo, hi, vt) if val else 0.0
                 move(wa, lo, hi)
                 gb = dmove(wb, hi, lo)
-                if ga + gb > 0.0:
+                vb = dmove(wb, hi, lo, vt) if val else 0.0
+                if ga + gb > 0.0 and (not val or va + vb > 0.0):
                     move(wb, hi, lo)
                     swaps += 1
                     gain = gain + ga + gb
@@ -422,3 +439,21 @@ def test_parts_of_a_tokenizer(tmp_path, exe):
         a, b = m if isinstance(m, list) else m.split(" ")
         want[vocab[a + b]] = (vocab[a], vocab[b])
     assert (parts == want).all() and (parts[:, 0] >= 0).sum() == len(j["model"]["merges"])
+
+
+@native
+def test_validated_exchange_equals_reference(tmp_path, exe):
+    path, ids = corpus(tmp_path, n_pairs=8000, seed=4, fmt="trit11")
+    k, iters, T = 32, 5, 4
+    n_train = len(ids) * 9 // 10
+    tr = ids[:n_train]
+    vstart = n_train - round(0.2 * float(n_train))      # (tern's int() rounds, ties to even)
+    out = tmp_path / "g.npy"
+    stdout = run(exe, "groups", path, f"out={out}", f"K={k}", "NZ=4", f"count={n_train}", f"iters={iters}",
+                 "xpasses=3", f"xtop={T}", "xmin=2", "seeds=1", "xval=0.2", "workers=2", "minpart=3000")
+    assert "validation" in stdout and "exchange pass 0" in stdout
+    x, n = ref_sketch(tr, k, 4, 1)
+    g, sc = ref_kmeans(ref_vectors(x, n, k, 1), k, iters)
+    ll = ref_loglik(g, tr)
+    want = ref_exchange(g, sc, tr[:vstart], T, 2, 3, abs(ll) * 0.00001, val_ids=tr[vstart:])
+    assert (np.load(out) == want).all()
