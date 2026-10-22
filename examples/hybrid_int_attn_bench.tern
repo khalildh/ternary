@@ -74,21 +74,22 @@ let DPS = zeros("int32", [BH * T * T])
 let DS = zeros("int64", [BH * T * T])
 let DQKV = zeros("int32", [N * 3 * D])
 let ag = [cdiv(DH, 64), cdiv(T, 32), BH]
+let WB = zeros("int64", [1 + H])                  # (local / global attention's windows: none, every head global)
 
 let names = ["rope_tern_sg", "attn_s", "softmax", "attn_v", "attn_s dP", "dsoft", "attn_r dQ", "attn_r dK", "attn_r dV"]
 fn run1(v) {
     match v {
         0 => launch(K.rope_tern_sg, cdiv(N * H * 32, 256), RAW, QKV, tab, tab, SKV, KN, N, T, H, DH, 4, 4, SAT)
         1 => launch(K.attn_s, [cdiv(T, 32), cdiv(T, 32), BH], QKV, KN, SKV, S, z32, SAT, T, H, DH, 0, isq, 0, T, MK, BLK,
-                    L)
-        2 => launch(K.softmax, cdiv(BH * T * 32, 256), S, PR, BH * T, T, 0, T, z64, 0, MK, BLK, L)
-        3 => launch(K.attn_v, [cdiv(DH, cw), cdiv(T, 32), BH], PR, KN, SKV, O, SAT, T, H, DH, cw, 0, T, MK, BLK, L)
+                    L, WB, 1)
+        2 => launch(K.softmax, cdiv(BH * T * 32, 256), S, PR, BH * T, T, 0, T, z64, 0, MK, BLK, L, H, WB, 1)
+        3 => launch(K.attn_v, [cdiv(DH, cw), cdiv(T, 32), BH], PR, KN, SKV, O, SAT, T, H, DH, cw, 0, T, MK, BLK, L, WB, 1)
         4 => launch(K.attn_s, [cdiv(T, 32), cdiv(T, 32), BH], DO, KN, SKV, z64, DPS, SAT, T, H, DH, 1, 0, 0, T, MK, BLK,
-                    L)
-        5 => launch(K.dsoft, cdiv(BH * T * 32, 256), PR, DPS, DS, BH * T, T, isq, 0, T, MK, BLK, L)
-        6 => launch(K.attn_r, ag, z32, DS, QKV, KN, SKV, DQKV, SAT, T, H, DH, 1, 0, T, z64, z64, 0, MK, BLK, L)
-        7 => launch(K.attn_r, ag, z32, DS, QKV, KN, SKV, DQKV, SAT, T, H, DH, 2, 0, T, z64, z64, 0, MK, BLK, L)
-        _ => launch(K.attn_r, ag, PR, z64, DO, KN, SKV, DQKV, SAT, T, H, DH, 3, 0, T, z64, z64, 0, MK, BLK, L)
+                    L, WB, 1)
+        5 => launch(K.dsoft, cdiv(BH * T * 32, 256), PR, DPS, DS, BH * T, T, isq, 0, T, MK, BLK, L, H, WB, 1)
+        6 => launch(K.attn_r, ag, z32, DS, QKV, KN, SKV, DQKV, SAT, T, H, DH, 1, 0, T, z64, z64, 0, MK, BLK, L, WB, 1)
+        7 => launch(K.attn_r, ag, z32, DS, QKV, KN, SKV, DQKV, SAT, T, H, DH, 2, 0, T, z64, z64, 0, MK, BLK, L, WB, 1)
+        _ => launch(K.attn_r, ag, PR, z64, DO, KN, SKV, DQKV, SAT, T, H, DH, 3, 0, T, z64, z64, 0, MK, BLK, L, WB, 1)
     }
 }
 let sel: list[int] = []

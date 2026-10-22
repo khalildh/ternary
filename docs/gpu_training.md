@@ -651,8 +651,9 @@ round to nearest even and scaled by a power of 2; `w_f2i` / `w_f2u`: the high wo
 the exact remainder): the same values (tests/gpu_kernels.tern's conversions section: every bit position with the ties
 both ways, random values, both signs; a dropped sticky bit fails it). Their users: `divr` (softmax, twice per element),
 `udiv` (rope_tern_sg's levels, qrow), `isqrt64`. Kernel effects (hybrid_int_attn_bench against the previous generator's
-Metal, quiet GPU): softmax 887 → 835 µs (causal) and 709 → 679 µs (bd3), rope_tern_sg -2-4%, the others unchanged. At 12
-layers softmax is ~4.5% of the step's GPU time, so ~0.3% of a step. Same integers: 4 steps of the run's config at 2
+Metal, quiet GPU): softmax 887 → 835 µs (causal; with local / global attention's window parameters 961 → 890) and
+709 → 679 µs (bd3), rope_tern_sg -2-4%, the others unchanged. At 12 layers softmax is ~4.5% of the step's GPU time, so
+~0.3% of a step. Same integers: 4 steps of the run's config at 2
 layers give byte-identical checkpoints with the old and the new Metal (only `state.npy`'s training time differs), so the
 running training picks it up by resuming with a rebuilt trainer.
 
