@@ -15,6 +15,7 @@ import pytest
 from tern import target
 from tern.compiler import build
 from tern.intref_bwd import prng_key, rnd32
+from ternary import corpus as C
 from ternary.paths import ROOT
 
 SRC = ROOT / "examples" / "cooc_groups.tern"
@@ -30,7 +31,7 @@ def families():
     return [np.sort(ids[j * GS:(j + 1) * GS]) for j in range(len(MARKS))]
 
 
-def corpus(tmp_path, n_pairs=6000, seed=0):
+def corpus(tmp_path, n_pairs=6000, seed=0, fmt="uint32"):
     r = np.random.default_rng(seed)
     fam = families()
     out = []
@@ -42,9 +43,8 @@ def corpus(tmp_path, n_pairs=6000, seed=0):
         if r.random() < 0.05:
             out.append(0)
     d = tmp_path / "tok"
-    d.mkdir()
-    np.asarray(out, np.uint32).tofile(d / "train.bin")
-    (d / "meta.json").write_text(json.dumps({"dtype": "uint32"}))
+    C.set_dtype(d, fmt)
+    C.write_tokens(d / "train.bin", out)
     return d / "train.bin", np.asarray(out, np.int64)
 
 
@@ -346,9 +346,9 @@ def test_sketches_equal_reference_and_interpreter(tmp_path, exe):
 
 
 @native
-@pytest.mark.parametrize("L", [1, 2])
-def test_groups_and_score_equal_reference(tmp_path, exe, L):
-    path, ids = corpus(tmp_path, n_pairs=12000)
+@pytest.mark.parametrize("L,fmt", [(1, "trit11"), (2, "uint32")])
+def test_groups_and_score_equal_reference(tmp_path, exe, L, fmt):
+    path, ids = corpus(tmp_path, n_pairs=12000, fmt=fmt)
     k, nz, iters = 32, 4, 6
     n_train = len(ids) * 9 // 10
     out = tmp_path / "g.npy"
