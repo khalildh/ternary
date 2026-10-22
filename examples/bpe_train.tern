@@ -141,7 +141,8 @@ fn pre_mode(pre) {
     if pre == "bytelevel" { return (0, 0) }
     if pre == "split1" { return (1, 1) }
     if pre == "split3" { return (1, 3) }
-    panic("bpe_train: the pre-tokenizer is bytelevel, split1 or split3, not " + pre)
+    if pre == "super1" { return (2, 1) }
+    panic("bpe_train: the pre-tokenizer is bytelevel, split1, split3 or super1, not " + pre)
     return (0, 0)
 }
 
@@ -404,7 +405,7 @@ fn tokenizer_json_pre(tokens, merges, n_specials, pre) {
     for i in 0..len(tokens) { push(vocab, (tokens[i], JInt(i))) }
     let byte_level = fn_byte_level(false)
     let (mode, ndig) = pre_mode(pre)
-    if mode == 1 { byte_level = bpe.split_pre_tokenizer(ndig) }
+    if mode >= 1 { byte_level = bpe.split_pre_tokenizer_mode(ndig, mode) }
     let added = []
     for i in 0..n_specials {
         push(added, JObj([
