@@ -357,6 +357,98 @@ gpu kernel i8h(Q: buf[int8], H: buf[float16], cols: uint32, ld: uint32) group 25
 
 # the cube's epilogue: acc = 128 hi + lo of the two K-split partials (PART: [hi (N x D) | lo (N x D)], int32 each),
 # x' = clamp(xm + clamp(rshr(acc rshr(A2[n] e[d], 34), 22))), counted in SAT[1]
+# Mixture of experts (moe/, docs/next_pretraining.md "Mixture of experts").
+#
+# Top-2 routing: the two best experts run and their gates sum to exactly 65536 (Q16). With identical experts
+# g0 acc + g1 acc >> 16 == acc, so upcycling stays exact, while the gates give the router a gradient once the
+# experts differ -- which a hard argmax can never do. Ties go to the lower index, so a rerun routes the same.
+gpu kernel route_top2(MQ: buf[int8], EC: buf[atomic_uint32], RT: buf[int8], BIAS: buf[int64], WHO: buf[int32],
+                      GT: buf[int64], N: uint32, D: uint32, NE: uint32, L: uint32) group 64 {
+    let n = group_id(0)
+    if n < N {
+        let s0: int64 = 0
+        let s1: int64 = 0
+        let e0: uint32 = 0
+        let e1: uint32 = 1
+        for e in uint32(0)..NE {
+            let acc: int64 = 0
+            for d in uint32(0)..D { acc = acc + int64(MQ[n * D + d]) * int64(RT[e * D + d]) }
+            acc = acc + BIAS[e]
+            if e == uint32(0) {
+                s0 = acc
+                e0 = e
+            } else {
+                if acc > s0 {
+                    s1 = s0
+                    e1 = e0
+                    s0 = acc
+                    e0 = e
+                } else {
+                    if e == uint32(1) | acc > s1 {
+                        s1 = acc
+                        e1 = e
+                    }
+                }
+            }
+        }
+        # the score gap splits 65536: equal scores give 32768 each, a wide gap gives the winner nearly all
+        let w0 = 65536 - floordiv(32768 * 65536, 65536 + s0 - s1)
+        WHO[2 * n] = int32(e0)
+        WHO[2 * n + 1] = int32(e1)
+        GT[2 * n] = w0
+        GT[2 * n + 1] = 65536 - w0
+        atomic_add(EC, L * NE + e0, 1)
+        atomic_add(EC, L * NE + e1, 1)
+    }
+}
+
+# The mixture epilogue: a token sums its two gated expert accumulators, THEN one scale, one rounding and one
+# residual. That order is what keeps the conversion exact (scripts/research/moe_split.py: rounding each expert
+# separately differs by 2-5 units a layer). PART holds NE sets of two-limb partials, expert e at e * 2 * N * D.
+gpu kernel cube_epi_moe(PART: buf[int32], A2: buf[int64], E: buf[int64], WHO: buf[int32], GT: buf[int64],
+                        XM: buf[int32], X: buf[int32], N: uint32, D: uint32, NE: uint32, L: uint32,
+                        SAT: buf[atomic_uint32]) group 256 {
+    let i = global_id()
+    let ns: uint32 = 0
+    if i < N * D {
+        let n = floordiv(i, D)
+        let d = floormod(i, D)
+        # Each expert carries its OWN row scale, so the scale must be applied inside the loop: using one
+        # experts scale for both is exact only while they are identical and drifts as they diverge.
+        # Shift by 22 first (acc * mult < 2^52, so t < 2^30), then the gate (< 2^16) and one shift by 16.
+        # Applying the gate before the shift would reach 2^68 and overflow. Identical experts give
+        # t * (g0 + g1) >> 16 == t, so the conversion stays exact.
+        let y: int64 = 0
+        for j in uint32(0)..uint32(2) {
+            let e = uint32(WHO[2 * n + j])
+            let acc = int64(PART[e * N * D + i])
+            let t = rshr(acc * rshr(A2[n] * E[(L * NE + e) * D + d], 34), 22)
+            y = y + t * GT[2 * n + j]
+        }
+        y = rshr(y, 16)
+        ns = clampn(y, 2147483647)
+        y = int64(XM[i]) + clamp(y, -2147483647, 2147483647)
+        ns = ns + clampn(y, 2147483647)
+        X[i] = int32(clamp(y, -2147483647, 2147483647))
+    }
+    add_cnt(SAT, 1, ns)
+}
+
+# dY for one expert: the rows that chose it in either slot, scaled by that slot gate; everything else zero.
+# Summed over the experts this is each token own gradient, split between its two experts exactly as the
+# forward split its output, so the backward accumulates one masked pass per expert (gdx_add).
+gpu kernel row_pick(SRC: buf[int32], DST: buf[int32], WHO: buf[int32], GT: buf[int64], e: uint32,
+                    N: uint32, D: uint32) group 256 {
+    let i = global_id()
+    if i < N * D {
+        let n = floordiv(i, D)
+        let g: int64 = 0
+        if uint32(WHO[2 * n]) == e { g = g + GT[2 * n] }
+        if uint32(WHO[2 * n + 1]) == e { g = g + GT[2 * n + 1] }
+        DST[i] = int32(rshr(int64(SRC[i]) * g, 16))
+    }
+}
+
 gpu kernel cube_epi(PART: buf[int32], A2: buf[int64], e: buf[int64], XM: buf[int32], X: buf[int32], N: uint32,
                     D: uint32, SAT: buf[atomic_uint32]) group 256 {
     let i = global_id()
