@@ -11,6 +11,7 @@
 #   rescore@M      the two-level log p of the triadic top-M only (logprob2), its argmax is the dense pick
 #
 #   triadic_head2 CK DATA [windows=4] [T=256] [N=2048] [k=512] [Ms=32,128,729,2916] [Gs=1,2,4] [chunk=16384]
+#                 [dump=DIR]
 #
 # DATA/valid.npy: int64 tokens in the model's tokenizer.
 
@@ -53,6 +54,36 @@ fn codes_of(H: tensor[int64, 2], R: tensor[int64, 2], k) -> tensor[int8, 2] {
     let el = reshape(reshape(top, [n * k]) * 2 + neg, [n, k])
     let idx = reshape(el + reshape(tensor(range(n), "int64") * (2 * NU), [n, 1]), [n * k])
     return reshape(scatter_add(zeros("int8", [n * 2 * NU, 1]), idx, zeros("int8", [n * k, 1]) + 1), [n, 2 * NU])
+}
+
+# dump=DIR: only the forward on the same windows, saved for a group-map comparison (overmann/group_maps.py):
+# DIR/h.npy (n, D) the final states, DIR/gl.npy (n, NG) the trained group scores, DIR/pick.npy the dense picks,
+# DIR/target.npy the next tokens
+let DUMP = opt("dump", "")
+if DUMP != "" {
+    let n0 = NW * TW
+    let Hd = zeros("int64", [n0, D])
+    let GLd = zeros("int64", [n0, M.C.NG])
+    let pk = []
+    let tg = []
+    rand_seed(21)
+    for w in 0..NW {
+        let o = rand_int(len(VA) / 2, len(VA) - TW - 2)
+        let X = OM.run_window(M, slice(VA, o, o + TW))
+        assign(Hd[w * TW..(w + 1) * TW], cast(X.FQ[0..TW], "int64"))
+        assign(GLd[w * TW..(w + 1) * TW], cast(X.GL[0..TW], "int64"))
+        for t in 0..TW {
+            let (dp, _p, _ng) = Dec.greedy2(X.LOG[t], X.GL[t])
+            push(pk, dp)
+            push(tg, VA[o + t + 1])
+        }
+    }
+    save_tensor(DUMP + "/h.npy", Hd)
+    save_tensor(DUMP + "/gl.npy", GLd)
+    save_tensor(DUMP + "/pick.npy", tensor(pk, "int64"))
+    save_tensor(DUMP + "/target.npy", tensor(tg, "int64"))
+    print(format("dumped {} positions to {}", n0, DUMP))
+    exit(0)
 }
 
 let R = cast(lt(rand32([NU, D], 7, 1), 2147483648), "int64") * 2 - 1
