@@ -259,7 +259,7 @@ static void pool_put(CUdeviceptr dev, size_t n) {
     pool_bytes += n;
 }
 
-typedef struct { char *lo, *hi; CUdeviceptr dev; size_t n; int dirty; unsigned used; } resident_t;
+typedef struct { char *lo, *hi; CUdeviceptr dev; size_t n; int dirty; unsigned used; const void *t; } resident_t;
 
 void rt_gc_extra_roots(const void *lo, const void *hi);  // tern/rt_gc.c (rt_gpu_batch.m's on Metal)
 
@@ -358,6 +358,14 @@ static CUresult res_flush_mode(int keep) {
         // only if something was actually queued: with TERN_DEVICE=cpu the driver is never loaded and
         // cu.CtxSynchronize is a null pointer, so calling it unconditionally segfaulted the CPU path
         if (!r && ev) r = cu.CtxSynchronize();   // the evictions' downloads
+        // Rebuild the GC roots from the entries that survived. Without this nkeep only grew: a step's
+        // tensors are fresh allocations, so every batch added new pointers that keep_add then had to
+        // scan past, making it quadratic in steps and pinning every tensor the run ever touched. It
+        // cost ~4.8 GB RSS and 71k -> 15k tok/s over 11k steps, which no short test could show.
+        nkeep = 0;
+        for (int i = 0; i < nres; i++)
+            if (res[i].t) keep_add(res[i].t);
+        if (!nkeep) rt_gc_extra_roots(NULL, NULL);
         batch_seq++;
         return r;
     }
@@ -484,7 +492,7 @@ static void res_add(char *lo, char *hi, CUdeviceptr dev) {
         capres = capres ? 2 * capres : 32;
         res = realloc(res, (size_t)capres * sizeof *res);
     }
-    res[nres++] = (resident_t){lo, hi, dev, (size_t)(hi - lo), 0, batch_seq};
+    res[nres++] = (resident_t){lo, hi, dev, (size_t)(hi - lo), 0, batch_seq, NULL};
     res_bytes += (size_t)(hi - lo);
 }
 
@@ -677,6 +685,7 @@ void rt_gpuk_launch(const char *src, const char *mname, const char *sig, const i
                     dev[k] = res[hit].dev;
                     base[k] = res[hit].lo;
                     res[hit].used = batch_seq;   // still in use: it survives this batch's eviction
+                    res[hit].t = (const void *)(const gk_tensor_t *)argv[k];
                     res[hit].dirty |= grp_rw[k];   // sticky: an earlier writer in this batch keeps it dirty
                     kept[k] = 1;
                     keep_add((const void *)(const gk_tensor_t *)argv[k]);             // this tensor must outlive the batch that caches its bytes
@@ -693,6 +702,7 @@ void rt_gpuk_launch(const char *src, const char *mname, const char *sig, const i
                     if (!r && batched && n) {
                         res_add(lo[k], hi[k], dev[k]);
                         res[nres - 1].dirty = grp_rw[k];
+                        res[nres - 1].t = (const void *)(const gk_tensor_t *)argv[k];
                         kept[k] = 1;
                         keep_add((const void *)(const gk_tensor_t *)argv[k]);
                     }
