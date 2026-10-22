@@ -42,6 +42,7 @@ TRICKY = [
     "tabs\tand\t\ttabs\n\n\nnewlines \n x  nbsp\u00a0ideographic\u3000em\u2003 sep",
     "numbers 3.14159 and 1,000,000 or ٣٤٥ and ½ ² Ⅻ 12345678 x2 2x",
     "emoji 😀👍🏽 CJK 漢字かなカナ ﾊﾝｶｸ 한국어 combining é é ñ",
+    "大文字・小文字を無視 カタカナ゠ひらがな か゛き゜く\u3099け\u309a \u3040あ\u3097い コンピューター・タブレット",
     "punct!!! ??? ... --- *** ((x)) [y] {z} <a> @#$%^& .com self.x _private __init__ (the",
     "    leading spaces and trailing    ",
     "def f(x):\n    return x**2  # comment\n\n\nclass A:\n\tpass\r\n",
@@ -58,6 +59,7 @@ TRICKY = [
 ]
 
 POOL = list("aZé ñ\t\n\r  1٣½.,'!?$€-_()[]{}#@漢かカ한😀\u0301\u0300\u200d\u00a0\u3000\u0085\u000b\u0000\ue000ﾊ") + \
+    list("・゠゛゜ーゝヿ\u3099\u309a\u3040\u3097") + \
     ["  ", "\r\n", " the", "x2", "'s", "..."]
 
 
@@ -147,7 +149,7 @@ def write_docs(path, docs):
 def mixed_docs(n, seed=0):
     r = random.Random(seed)
     words = ["aaaa", "banana", "Ünïcödé", "🙂🙂", "   ", "\n\n", "x1", "2024", "it's", "—", "self.x", "(the",
-             "漢字かな", "12345", "3.14", "  \r\n", "हिन्दी", "café", "$100", "...", "__init__"]
+             "漢字かな", "大文字・小文字", "12345", "3.14", "  \r\n", "हिन्दी", "café", "$100", "...", "__init__"]
     return [" ".join(r.choice(words) for _ in range(r.randint(1, 30))).strip() for _ in range(n)] + TRICKY[:5]
 
 
