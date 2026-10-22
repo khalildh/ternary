@@ -12,7 +12,8 @@
 # multiplies the gradient in int64 instead of row-scaled int8), out (a .npy for the table), init (a table to start
 # from), eval_only (0), frac (0: the update's accumulator fraction bits, 0..5: trit_update.state_frac), eta_end (eta:
 # the step size moves linearly from eta to eta_end over the steps), sym (0: 1 adds the loss of the answers against the
-# questions, the columns' softmax), idf (0: token weights, token_weights: e.g. 6), wmax (3).
+# questions, the columns' softmax), idf (0: token weights, token_weights: e.g. 6), wmax (3), save_weights (a .npy for
+# the token weights, for examples/static_embed_beir.tern).
 
 import trit_update as U
 
@@ -227,6 +228,7 @@ if sopt("init", "") != "" { E = cast(load_tensor(sopt("init", ""), "trit", 2), "
 let trq = side(dir, "train.q")
 let tra = side(dir, "train.a")
 let WT = token_weights(trq, tra, V, iopt("idf", 0), iopt("wmax", 3))
+if sopt("save_weights", "") != "" { save_tensor(sopt("save_weights", ""), WT) }
 if iopt("eval_only", 0) != 0 {
     print(report(E, tq, ta, WT, D, mrl))
     exit(0)
