@@ -108,14 +108,20 @@ def test_context_is_causal():
         assert p.order == q.order and np.array_equal(p.ids, q.ids) and np.array_equal(p.counts, q.counts)
 
 
-class _Chars:
+class _Words:
+    """A stand-in tokenizer when data/mix's is absent: one stable id per word or punctuation mark (a per-character
+    stand-in leaves every MQAR answer after the same 4-character context " is ", which no 2-4-gram memory can tell
+    apart)."""
+
     def encode(self, s):
-        return [1000 + ord(ch) for ch in s]
+        import re
+        import zlib
+        return [1000 + zlib.crc32(w.encode()) % 20000 for w in re.findall(r"\w+|[^\w\s]", s)]
 
 
 def test_passkey_at_any_distance():
     """The memory's top-1 gives every answer token, with the needle 7000 tokens back (dense uint16, 3 orders)."""
-    tok = _Chars() if not TOKENIZER.exists() else __import__("chat.prompts", fromlist=["Tokenizer"]).Tokenizer(
+    tok = _Words() if not TOKENIZER.exists() else __import__("chat.prompts", fromlist=["Tokenizer"]).Tokenizer(
         TOKENIZER)
     filler = np.random.default_rng(0).integers(0, 900, 20000)     # random filler tokens (no text)
     ids, spans = passkey(tok, filler, 8000, 0.05, np.random.default_rng(3))
