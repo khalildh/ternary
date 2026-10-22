@@ -63,6 +63,10 @@ remove the short-range cost. Both prerequisites are done: the trainer takes wind
 column sums run exactly in blocks of 1024) with recomputed attention (`attn=recompute`, no stored T² probabilities)
 and YaRN tables (`rope=yarn`); docs/integer_hybrid.md, docs/long_context.md.
 
+The plan for runs/next6's long-context phase is in [long_context_phase.md](long_context_phase.md). It covers the
+data at 2k / 4k / 8k, a 4k then 8k stage in the last 7.5 % of the decay, memory, wall time, the go / no-go criteria
+and the commands.
+
 ## Local / global attention
 
 Most layers attend only to the last W tokens (sliding window, e.g. W = 1024), every 3rd or 4th layer attends to the
