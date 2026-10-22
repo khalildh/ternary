@@ -51,6 +51,7 @@ def test_flyhash():
 
 
 def test_unique_gate():
+    pytest.importorskip("torch")
     from trimem.context import Prediction
     from overmann.gate import Unique
     g = Unique(0.5, 3)
@@ -59,6 +60,99 @@ def test_unique_gate():
     assert g(Prediction(3, [1, 2], [2, 1]), lp) == 0.0            # ambiguous: no answer
     assert g(Prediction(2, [1], [1]), lp) == 0.0                  # below min_order
     assert g(Prediction(), lp) == 0.0
+
+
+def _tam_case(tmp_path, NA, PA, NB, PB, m, seed):
+    """Random associations and queries (clean, 1-2 elements replaced, unknown, and a union of two keys: a tie)."""
+    rng = np.random.default_rng(seed)
+    A, B = random_sets(m, NA, PA, rng), random_sets(m, NB, PB, rng)
+    qs = []
+    for q in range(80):
+        x = A[q % m].copy()
+        k = q % 5
+        if k in (1, 2):
+            x[:k] = rng.choice(np.setdiff1d(np.arange(NA), x), k, replace=False)
+        elif k == 3:
+            x = random_sets(1, NA, PA, rng)[0]
+        elif k == 4:
+            x = np.union1d(A[q % m], A[(q + 1) % m])
+        qs.append(np.sort(x))
+    Q = np.full((len(qs), max(map(len, qs))), -1, np.int64)
+    for i, x in enumerate(qs):
+        Q[i, :len(x)] = x
+    for name, arr in (("A", A), ("B", B), ("Q", Q)):
+        np.save(tmp_path / f"{name}.npy", arr.astype(np.int64))
+    ref = TAM(NA, PA, NB, PB)
+    for a, b in zip(A, B):
+        ref.write(a, b)
+    return [ref.read(x[x >= 0]).tolist() for x in Q], ref
+
+
+def _tam_out(path):
+    return [[int(v) for v in row if v >= 0] for row in np.load(path)]
+
+
+@pytest.mark.parametrize("NA,PA,NB,PB,m", [(200, 10, 120, 6, 3000), (2048, 24, 256, 8, 300)])
+def test_tern_tam_equals_python(tmp_path, NA, PA, NB, PB, m):
+    import subprocess
+    import sys
+    from tern import target
+    from tern.compiler import build
+    from ternary.paths import ROOT
+    want, ref = _tam_case(tmp_path, NA, PA, NB, PB, m, seed=NA)
+    prog = ROOT / "examples" / "tam_check.tern"
+    argv = [str(tmp_path), str(NA), str(PA), str(NB), str(PB)]
+    r = subprocess.run([sys.executable, "-m", "tern", str(prog), *argv], capture_output=True, text=True,
+                       timeout=900, cwd=ROOT)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.strip() == f"T {ref.T} bits {ref.bits()}"
+    assert _tam_out(tmp_path / "out.npy") == want
+    assert sum(map(bool, want)) >= len(want) // 2                  # the known queries recall
+    if target.RUNS_COMPILED:
+        exe = tmp_path / "tam_check"
+        build(prog.read_text(), exe, prog)
+        (tmp_path / "out.npy").unlink()
+        c = subprocess.run([str(exe), *argv], capture_output=True, text=True, timeout=300)
+        assert c.returncode == 0, c.stderr
+        assert c.stdout == r.stdout and _tam_out(tmp_path / "out.npy") == want
+
+
+def _phrases(T, seed):
+    """A token sequence with repeated phrases (an n-gram memory has something to recall) and Zipf noise."""
+    rng = np.random.default_rng(seed)
+    phrases = [rng.integers(0, 500, rng.integers(3, 8)) for _ in range(30)]
+    out = []
+    while len(out) < T:
+        out.extend(phrases[rng.integers(0, 30)] if rng.random() < 0.6 else [min(int(rng.zipf(1.5)), 499)])
+    return np.array(out[:T], np.int64)
+
+
+def test_tern_ctxmem_agrees_with_exact_dict(tmp_path):
+    import subprocess
+    import sys
+    from tern import target
+    from tern.compiler import build
+    from ternary.paths import ROOT
+    from trimem.context import ExactContext
+    ids = _phrases(500, 0)
+    np.save(tmp_path / "ids.npy", ids)
+    ex = ExactContext((2, 3, 4)).run(ids)
+    prog = ROOT / "examples" / "ctxmem_check.tern"
+    argv = [str(tmp_path / "ids.npy"), str(tmp_path / "out.npy"), "chunk=200"]   # 3 chunks: their counts add
+    r = subprocess.run([sys.executable, "-m", "tern", str(prog), *argv], capture_output=True, text=True,
+                       timeout=1200, cwd=ROOT)
+    assert r.returncode == 0, r.stderr
+    out = np.load(tmp_path / "out.npy")
+    same = np.mean([o == p.order and (i, c) == p.top() for (o, i, c), p in zip(out.tolist(), ex)])
+    answered = np.mean([p.order > 0 for p in ex])
+    assert answered > 0.4 and same >= 0.99, (answered, same)
+    if target.RUNS_COMPILED:
+        exe = tmp_path / "ctxmem_check"
+        build(prog.read_text(), exe, prog)
+        c = subprocess.run([str(exe), argv[0], str(tmp_path / "out2.npy"), argv[2]], capture_output=True,
+                           text=True, timeout=600)
+        assert c.returncode == 0, c.stderr
+        assert c.stdout == r.stdout and np.array_equal(np.load(tmp_path / "out2.npy"), out)
 
 
 def test_sliding_window_logprobs():

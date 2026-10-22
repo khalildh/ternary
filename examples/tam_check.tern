@@ -1,0 +1,34 @@
+# Reads of examples/tam.tern on given associations, for tests/test_overmann.py (compared with overmann/tam.py, which
+# equals Overmann's own backend).
+#
+#   tam_check DIR NA PA NB PB [T]
+#
+# DIR/A.npy (m, PA) and DIR/B.npy (m, PB): the associations written; DIR/Q.npy (q, k): the queries, -1 padded. Writes
+# DIR/out.npy (q, NB) int64: each read's elements, -1 padded, and prints the threshold and the bits set.
+
+import tam
+
+let a = args()
+let dir = a[0]
+let NA = parse_int(a[1])
+let PA = parse_int(a[2])
+let NB = parse_int(a[3])
+let PB = parse_int(a[4])
+let T = 0
+if len(a) > 5 { T = parse_int(a[5]) }
+let m = tam.new_tam(NA, PA, NB, PB, T)
+let A = load_tensor(dir + "/A.npy", "int64", 2)
+let B = load_tensor(dir + "/B.npy", "int64", 2)
+for i in 0..shape(A)[0] { tam.write(m, to_ints(A[i]), to_ints(B[i])) }
+let Q = load_tensor(dir + "/Q.npy", "int64", 2)
+let out = zeros("int64", [shape(Q)[0], NB]) - 1
+for i in 0..shape(Q)[0] {
+    let q = []
+    for v in to_ints(Q[i]) {
+        if v >= 0 { push(q, v) }
+    }
+    let y = tam.read(m, q)
+    if len(y) > 0 { assign(out[i][0..len(y)], tensor(y, "int64")) }
+}
+save_tensor(dir + "/out.npy", out)
+print(format("T {} bits {}", m.T, tam.bits(m)))
