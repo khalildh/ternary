@@ -37,6 +37,7 @@ type Tokenizer = {
     vocab: map[str, int],
     byte_id: ints,
     merges: map[int, int],
+    mt: list[ints],
     nv: int,
     specials: list[(ints, int)],
     special_ids: set[int],
@@ -302,7 +303,7 @@ fn from_json(root) {
     let (cls, cls_hi) = _class_tables()
     let (gc, gc_hi) = _split_tables(mode)
     return Ok(Tokenizer {
-        pieces: pieces, vocab: vocab, byte_id: byte_id, merges: merges, nv: nv, specials: specials,
+        pieces: pieces, vocab: vocab, byte_id: byte_id, merges: merges, mt: _merge_table(merges), nv: nv, specials: specials,
         special_ids: special_ids, cls: cls, cls_hi: cls_hi, mode: mode, ndig: ndig, gc: gc, gc_hi: gc_hi,
         cache: _cache_new(), c_n: ints_zeros(3)
     })
@@ -493,6 +494,38 @@ fn token_id(tok, s) { return map_get(tok.vocab, s) }
 
 # ------------------------------------------------------------------ BPE
 
+# The merges as an open-addressing table for _mrank: [keys, values], 2^k slots (at most half full), key a · nv + b
+# (-1: empty), value rank · nv + the merged token (tok.merges' entries; the map stays for the other uses)
+fn _merge_table(merges) {
+    let cap = 16
+    let items = map_items(merges)
+    while cap < 2 * len(items) + 2 { cap = 2 * cap }
+    let ks = ints_zeros(cap)
+    let vs = ints_zeros(cap)
+    for s in 0..cap { ks[s] = -1 }
+    for (k, v) in items {
+        let s = _mslot(k, cap - 1)
+        while ks[s] >= 0 { s = bit_and(s + 1, cap - 1) }
+        ks[s] = k
+        vs[s] = v
+    }
+    return [ks, vs]
+}
+
+fn _mslot(k, mask) { return bit_and(bit_xor(k, bit_shr(k, 17)) * 40503, mask) }
+
+# tok.merges' value for the pair key k (a · nv + b < 2^36), INT_MAX if the pair does not merge
+fn _mrank(mt, k) {
+    let ks = mt[0]
+    let mask = len(ks) - 1
+    let s = _mslot(k, mask)
+    while ks[s] >= 0 {
+        if ks[s] == k { return mt[1][s] }
+        s = bit_and(s + 1, mask)
+    }
+    return INT_MAX
+}
+
 # Pieces of at least this many bytes are merged by _bpe_heap (a priority queue: ~n log n), shorter ones by
 # _bpe_scan (a rescan of the pairs per merge: ~n^2, cheaper for short pieces). Both give the same tokens.
 let BPE_HEAP_MIN = 8
@@ -523,7 +556,7 @@ fn _bpe_heap(tok, b, a, e) {
     let hp = ints_zeros(3 * n + 1)
     let hn = 0
     for k in 0..n - 1 {
-        let v = map_get_or(tok.merges, sym[k] * nv + sym[k + 1], INT_MAX)
+        let v = _mrank(tok.mt, sym[k] * nv + sym[k + 1])
         if v != INT_MAX {
             hn = _hpush(hp, hn, _fdiv(v, nv) * 1048576 + k)
         }
@@ -535,7 +568,7 @@ fn _bpe_heap(tok, b, a, e) {
         let rank = bit_shr(key, 20)
         let q = nxt[pos]
         if dead[pos] == 0 && q >= 0 {
-            let v = map_get_or(tok.merges, sym[pos] * nv + sym[q], INT_MAX)
+            let v = _mrank(tok.mt, sym[pos] * nv + sym[q])
             if v != INT_MAX && _fdiv(v, nv) == rank {
                 sym[pos] = v - rank * nv
                 dead[q] = 1
@@ -543,12 +576,12 @@ fn _bpe_heap(tok, b, a, e) {
                 if nxt[q] >= 0 { prv[nxt[q]] = pos }
                 let l = prv[pos]
                 if l >= 0 {
-                    let w = map_get_or(tok.merges, sym[l] * nv + sym[pos], INT_MAX)
+                    let w = _mrank(tok.mt, sym[l] * nv + sym[pos])
                     if w != INT_MAX { hn = _hpush(hp, hn, _fdiv(w, nv) * 1048576 + l) }
                 }
                 let r = nxt[pos]
                 if r >= 0 {
-                    let w = map_get_or(tok.merges, sym[pos] * nv + sym[r], INT_MAX)
+                    let w = _mrank(tok.mt, sym[pos] * nv + sym[r])
                     if w != INT_MAX { hn = _hpush(hp, hn, _fdiv(w, nv) * 1048576 + pos) }
                 }
             }
@@ -615,7 +648,7 @@ fn _bpe_scan(tok, b, a, e) {
         let best = INT_MAX
         let kb = 0
         for k in 0..n - 1 {
-            let r = map_get_or(tok.merges, sym[k] * nv + sym[k + 1], INT_MAX)
+            let r = _mrank(tok.mt, sym[k] * nv + sym[k + 1])
             if r < best {
                 best = r
                 kb = k
@@ -886,7 +919,8 @@ fn splitter_mode(mode, ndig) {
     let (cls, cls_hi) = _class_tables()
     let (gc, gc_hi) = _split_tables(mode)
     return Tokenizer {
-        pieces: [], vocab: map_new(), byte_id: ints_zeros(256), merges: map_new(), nv: 0, specials: [],
+        pieces: [], vocab: map_new(), byte_id: ints_zeros(256), merges: map_new(), mt: _merge_table(map_new()), nv: 0,
+        specials: [],
         special_ids: set_new(), cls: cls, cls_hi: cls_hi, mode: mode, ndig: ndig, gc: gc, gc_hi: gc_hi,
         cache: _cache_new(), c_n: ints_zeros(3)
     }
