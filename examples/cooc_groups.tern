@@ -20,15 +20,17 @@
 #           in-group parts and by the target's training count; baselines: random balanced groups, consecutive ids.
 #
 #   B=examples/cooc_groups.tern
-#   uv run python -m tern.compiler $B --run -- groups data/next-small/train.bin out=build/cooc_groups.npy count=72000000
+#   uv run python -m tern.compiler $B --run -- parts data/next/tokenizer.json out=build/parts.npy
+#   uv run python -m tern.compiler $B --run -- groups data/next-small/train.bin out=build/cooc_groups.npy count=72000000 \
+#       parts=build/parts.npy
 #   uv run python -m tern.compiler $B --run -- score data/next-small/train.bin train=72000000 \
 #       maps=build/cooc_groups.npy,data/next/groups.npy dist=1,2,3
 #   uv run python -m tern.compiler $B --run -- sketch TOKENS.bin out=PREFIX       # PREFIX.x.npy, PREFIX.n.npy
 #
 # Options (key=value): V (177147), K (256: sketch width), NZ (4: nonzeros per context), L (1: positions back),
 # start / count (the tokens used; count 0: to the end), decay (32768: Q16), iters (25), seed (0); R (0: positions
-# after), rweight (65536: Q16), parts (a parts mode .npy) and prior (20), seeds (1: k-means starts, the best by the
-# class-bigram log-likelihood), xpasses (0: exchange passes), xtop (8), xmin (10); score: train (required),
+# after), rweight (65536: Q16), parts (a parts mode .npy) and prior (20), seeds (k-means starts, the best by the
+# class-bigram log-likelihood; 4), xpasses (12: exchange passes), xtop (8), xmin (10); score: train (required),
 # test (0: all after train), maps (comma-separated .npy), dist (1,3), alpha (20). Token files: uint16 or uint32
 # (tern/std/tokfile.tern).
 
@@ -758,8 +760,8 @@ if mode == "score" {
         let seed = iopt("seed", 0)
         let q = vectors(x, n, V, (K, L, R), (iopt("decay", 32768), iopt("rweight", 65536)), parts, iopt("prior", 20), seed)
         let D = (L + R) * K
-        let passes = iopt("xpasses", 0)
-        let seeds = iopt("seeds", 1)
+        let passes = iopt("xpasses", 12)
+        let seeds = iopt("seeds", 4)
         let bg = (ints_zeros(0), ints_zeros(0), ints_zeros(0), ints_zeros(0))
         if passes > 0 | seeds > 1 {
             let t1 = clock_ns()

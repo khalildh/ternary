@@ -351,7 +351,8 @@ def test_groups_and_score_equal_reference(tmp_path, exe, L):
     k, nz, iters = 32, 4, 6
     n_train = len(ids) * 9 // 10
     out = tmp_path / "g.npy"
-    run(exe, "groups", path, f"out={out}", f"K={k}", f"NZ={nz}", f"L={L}", f"count={n_train}", f"iters={iters}")
+    run(exe, "groups", path, f"out={out}", f"K={k}", f"NZ={nz}", f"L={L}", f"count={n_train}", f"iters={iters}",
+        "xpasses=0", "seeds=1")
     g = np.load(out)
     tr, te = ids[:n_train], ids[n_train:]
     x, n = ref_sketch(tr, k, nz, L)
