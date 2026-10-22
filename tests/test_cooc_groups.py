@@ -65,35 +65,65 @@ def isqrt_rows(sq):
     return np.array([max(math.isqrt(int(v)), 1) for v in sq], np.int64)
 
 
-def ref_sketch(ids, K, NZ, L):
+def ref_sketch(ids, K, NZ, L, R=0):
+    B, P = L + R, max(L, R)
     n = np.bincount(ids, minlength=V)
     wt = np.array([math.isqrt((1 << 24) // (int(c) + 1)) for c in n], np.int64)
-    r = rand32([L * V * NZ], 12345, 1)
+    r = rand32([B * V * NZ], 12345, 1)
     idx, sgn = r % K, (r // (1 << 31)) * 2 - 1
-    x = np.zeros(V * L * K, np.int64)
-    prev = [0] * L
+    x = np.zeros(V * B * K, np.int64)
+    prev = [0] * P
     for t in ids:
         for d in range(L):
             p = prev[d]
             q = (d * V + p) * NZ
-            np.add.at(x, t * L * K + d * K + idx[q:q + NZ], sgn[q:q + NZ] * wt[p])
-        prev = [0] * L if t == 0 else [int(t)] + prev[:-1]
+            np.add.at(x, t * B * K + d * K + idx[q:q + NZ], sgn[q:q + NZ] * wt[p])
+        for d in range(R):
+            u = prev[d]
+            if u != 0:
+                q = ((L + d) * V + t) * NZ
+                np.add.at(x, u * B * K + (L + d) * K + idx[q:q + NZ], sgn[q:q + NZ] * wt[t])
+        prev = [0] * P if t == 0 else ([int(t)] + prev[:-1])
     return x, n
 
 
-def ref_vectors(x, n, K, L, decay=32768, seed=0):
-    D = L * K
-    b = x.reshape(V * L, K)
+def rdiv(a, b):
+    return (2 * a + b) // (2 * b)
+
+
+def unit(v):
+    nr = math.isqrt(int((v.astype(object) ** 2).sum()))
+    return v if nr == 0 else rdiv(v * 2 ** 20, nr)
+
+
+def ref_vectors(x, n, K, L, R=0, parts=None, prior=20, decay=32768, rweight=65536, seed=0):
+    B = L + R
+    D = B * K
+    b = x.reshape(V * B, K)
     nb = isqrt_rows((b.astype(object) ** 2).sum(1))[:, None]
     y0 = (b * 2 ** 21 + nb) // (2 * nb)
-    wq = np.zeros(V * L, np.int64)
+    wq = np.zeros(V * B, np.int64)
     wd = 65536
-    for d in range(L):
-        wq[d::L] = wd
+    for d in range(max(L, R)):
+        if d < L:
+            wq[d::B] = wd
+        if d < R:
+            wq[L + d::B] = (wd * rweight) // 65536
         wd = (wd * decay) // 65536
     y = ((y0 * wq[:, None] + 2 ** 15) >> 16).reshape(V, D)
+    ny = isqrt_rows((y * y).sum(1))[:, None]
+    u = (y * 2 ** 21 + ny) // (2 * ny)
+    if parts is not None and prior > 0:
+        for t in range(V):
+            a, c = parts[2 * t], parts[2 * t + 1]
+            if a >= 0 and c >= 0:
+                h = u[a] + u[c]
+                nr = math.isqrt(int((h * h).sum()))
+                if nr > 0:
+                    hj = rdiv(h * 2 ** 20, nr)
+                    u[t] = unit(rdiv(int(n[t]) * u[t] + prior * hj, int(n[t]) + prior))
     rr = rand32([V, D], seed, 2)
-    z = np.where((n == 0)[:, None], rr % 2001 - 1000, y)
+    z = np.where((u == 0).all(1)[:, None], rr % 2001 - 1000, u)
     nz = isqrt_rows((z * z).sum(1))[:, None]
     return (z * 254 + nz) // (2 * nz)
 
@@ -129,7 +159,7 @@ def ref_balanced(sc, cap):
     return asg
 
 
-def ref_groups(q, D, iters, seed=0):
+def ref_kmeans(q, D, iters, seed=0):
     nf = V - NSPEC
     X = q[NSPEC:].astype(np.int64)
     cap = np.full(NG, GS)
@@ -149,6 +179,82 @@ def ref_groups(q, D, iters, seed=0):
         prev = tot
     g = np.zeros(V, np.int64)
     g[NSPEC:] = asg
+    return g, sc
+
+
+def ref_groups(q, D, iters, seed=0):
+    return ref_kmeans(q, D, iters, seed)[0]
+
+
+def ref_exchange(g, sc, ids, T, xmin, passes):
+    """The exchange passes on the bigrams of ids, candidates the T best groups of sc (examples/cooc_groups.tern
+    exchange, the same float operations in the same order)."""
+    g = g.copy()
+    cand = np.stack([np.argsort(-row, kind="stable")[:T] for row in sc])
+    keys, cnt = np.unique(ids[1:] * V + ids[:-1], return_counts=True)
+    w_of, ctx = keys // V, keys % V
+    ptr = np.concatenate([[0], np.cumsum(np.bincount(w_of, minlength=V))])
+    nw = np.bincount(w_of, weights=cnt, minlength=V).astype(np.int64)
+    tab = [0.0] + [float(v) * math.log(float(v)) for v in range(1, 65536)]
+
+    def xl(x):
+        return tab[x] if x < 65536 else float(x) * math.log(float(x))
+    ncg = np.zeros(V * NG, np.int64)
+    np.add.at(ncg, ctx * NG + g[w_of], cnt)
+    ng = np.bincount(g, weights=nw, minlength=NG).astype(np.int64)
+
+    def dmove(w, g1, g2):
+        s = 0.0
+        for k in range(ptr[w], ptr[w + 1]):
+            o, m = int(ctx[k]) * NG, int(cnt[k])
+            a, b = int(ncg[o + g1]), int(ncg[o + g2])
+            s = s + (xl(a - m) - xl(a)) + (xl(b + m) - xl(b))
+        a, b = int(ng[g1]), int(ng[g2])
+        return s - ((xl(a - int(nw[w])) - xl(a)) + (xl(b + int(nw[w])) - xl(b)))
+
+    def move(w, g1, g2):
+        for k in range(ptr[w], ptr[w + 1]):
+            o = int(ctx[k]) * NG
+            ncg[o + g1] -= cnt[k]
+            ncg[o + g2] += cnt[k]
+        ng[g1] -= nw[w]
+        ng[g2] += nw[w]
+        g[w] = g2
+    for _ in range(passes):
+        des = []
+        for w in range(NSPEC, V):
+            if nw[w] >= xmin:
+                g1, best, bd = int(g[w]), -1, 0.0
+                for c in cand[w - NSPEC]:
+                    if c != g1:
+                        d = dmove(w, g1, int(c))
+                        if d > bd:
+                            best, bd = int(c), d
+                if best >= 0:
+                    des.append((min(g1, best), max(g1, best), int(g1 > best), -bd, w))
+        des.sort()
+        swaps, q = 0, 0
+        while q < len(des):
+            lo, hi = des[q][0], des[q][1]
+            e = q
+            while e < len(des) and des[e][:2] == (lo, hi):
+                e += 1
+            m = q
+            while m < e and des[m][2] == 0:
+                m += 1
+            for k in range(min(m - q, e - m)):
+                wa, wb = des[q + k][4], des[m + k][4]
+                ga = dmove(wa, lo, hi)
+                move(wa, lo, hi)
+                gb = dmove(wb, hi, lo)
+                if ga + gb > 0.0:
+                    move(wb, hi, lo)
+                    swaps += 1
+                else:
+                    move(wa, hi, lo)
+            q = e
+        if swaps == 0:
+            break
     return g
 
 
@@ -244,3 +350,44 @@ def test_groups_and_score_equal_reference(tmp_path, exe, L):
     assert rows == ref_score_rows(tr, te, maps, 1) + ref_score_rows(tr, te, maps, 2), stdout
     total = {r.split()[0]: float(r.split()[1]) for r in rows[:3]}
     assert total["g.npy"] < total["random"] - 1.0 and total["g.npy"] < total["id-order"]
+
+
+@native
+def test_right_context_prior_exchange_equal_reference(tmp_path, exe):
+    path, ids = corpus(tmp_path, n_pairs=8000, seed=3)
+    k, nz, iters, T = 32, 4, 5, 4
+    n_train = len(ids) * 9 // 10
+    tr = ids[:n_train]
+    # BPE halves for some tokens: the families' tokens split into two filler tokens, some unseen tokens too
+    parts = np.full(2 * V, -1, np.int64)
+    r = np.random.default_rng(5)
+    for t in [*families()[0][:300], *range(170000, 170100)]:
+        parts[2 * t:2 * t + 2] = r.integers(30, 900, 2)
+    np.save(tmp_path / "parts.npy", parts)
+    out = tmp_path / "g.npy"
+    stdout = run(exe, "groups", path, f"out={out}", f"K={k}", f"NZ={nz}", "L=1", "R=1", f"count={n_train}",
+                 f"iters={iters}", f"parts={tmp_path / 'parts.npy'}", "prior=8", "xpasses=3", f"xtop={T}", "xmin=2")
+    assert "exchange pass 0" in stdout
+    x, n = ref_sketch(tr, k, nz, 1, 1)
+    g, sc = ref_kmeans(ref_vectors(x, n, k, 1, 1, parts=parts, prior=8), 2 * k, iters)
+    want = ref_exchange(g, sc, tr, T, 2, 3)
+    got = np.load(out)
+    assert (got == want).all()
+    assert (np.bincount(got, minlength=NG) == GS).all() and (got[:NSPEC] == 0).all()
+    assert (want != g).any()                                          # the exchange moved something
+
+
+def test_parts_of_a_tokenizer(tmp_path, exe):
+    from phase0.data import bpe_tokenizer
+    texts = ["the cat sat on the mat", "a dog and a cat", "tern is a ternary language"] * 50
+    tok = tmp_path / "tok.json"
+    bpe_tokenizer(texts, 300, tok)
+    run(exe, "parts", tok, f"out={tmp_path / 'p.npy'}")
+    parts = np.load(tmp_path / "p.npy").reshape(-1, 2)
+    j = json.loads(tok.read_text())
+    vocab = j["model"]["vocab"]
+    want = np.full_like(parts, -1)
+    for m in j["model"]["merges"]:
+        a, b = m if isinstance(m, list) else m.split(" ")
+        want[vocab[a + b]] = (vocab[a], vocab[b])
+    assert (parts == want).all() and (parts[:, 0] >= 0).sum() == len(j["model"]["merges"])
