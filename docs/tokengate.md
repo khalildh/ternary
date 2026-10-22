@@ -12,7 +12,7 @@ Their code (PyTorch / CUDA, Qwen-specific, FlashAttention / FlexAttention kernel
 question here is the one to settle before porting it: how much does the integer hybrid lose when the layers above an
 early layer see only K of the document's tokens, and which tokens should they be?
 
-**Status: measured, small (24 windows of one corpus, one checkpoint, T = 2048, no training).**
+**Status: measured, small (24 windows of one corpus, one checkpoint, T = 2048, G = 1 and 3, no training).**
 
 ## Setup
 
@@ -59,7 +59,19 @@ windows.
 
 G = 3 (same windows):
 
-(running; to be filled in)
+Full context 3.546; dropping the document above layer 3 gives 3.814 (+0.267). Gate fit as at G = 1, on layer 3's
+states.
+
+| selection | K = 64: Δ | kept | overlap | K = 256: Δ | kept | overlap | K = 512: Δ | kept | overlap |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| recent | **+0.114** | **57 %** | 39 % | +0.064 | 76 % | 56 % | +0.036 | 87 % | 59 % |
+| random | +0.165 | 38 % | 4 % | +0.126 | 53 % | 16 % | +0.095 | 65 % | 34 % |
+| attn (layer 3) | +0.121 | 55 % | 40 % | +0.084 | 69 % | 53 % | +0.058 | 78 % | 61 % |
+| oracle (layers 4–11) | +0.132 | 51 % | 100 % | **+0.060** | **77 %** | 100 % | **+0.030** | **89 %** | 100 % |
+| gate | +0.118 | 56 % | 58 % | +0.078 | 71 % | 74 % | +0.050 | 81 % | 78 % |
+| gatec (content only) | +0.150 | 44 % | 45 % | +0.102 | 62 % | 59 % | +0.067 | 75 % | 68 % |
+
+At G = 3 the row-linear share is 52 / 58 / 67 % for K = 64 / 256 / 512.
 
 How many rows the layers above G process, as a share of a full prefill's row-linear work (projections, FFN):
 (G + 1 + (11 − G) (K + 512) / 2048) / 12. At G = 1 that is 40 / 48 / 58 % for K = 64 / 256 / 512. Attention's cost
@@ -70,10 +82,15 @@ grows with the square of the rows, so it shrinks more.
 - **The model tolerates skimming.** Keeping 17 % of the document above layer 1 (K = 256) costs 0.057 nats on the
   suffix and keeps 72 % of what the document was worth. That halves the row-linear work of a prefill.
 - **Recency is the selection to beat, and attention does not beat it.** On book text the useful context is mostly
-  nearby. Selecting by attention mass is worse than recency at every K, even the oracle mass of the upper layers that
-  actually read the document. Mass is not the same as importance to the loss. A gate distilled from attention matches
-  the oracle well (r = 0.84) and inherits that limit: it lands between attn and random. Without the distance features
-  it is near random.
+  nearby. At G = 1 selecting by attention mass is worse than recency at every K, even the oracle mass of the upper
+  layers that actually read the document; at G = 3 the oracle only ties recency (+0.060 vs +0.064 at K = 256, +0.030
+  vs +0.036 at 512, within the errors) and is worse at K = 64. Mass is not the same as importance to the loss. A gate
+  distilled from attention matches the oracle well (r = 0.84) and inherits that limit: it lands between attn and
+  recency, behind recency at every K and G. Content alone (gatec) is near random at G = 1 and better at G = 3, where
+  the token's state carries more context, but still behind recency.
+- **A later gate layer costs compute and buys little**: G = 3 loses less with no document at all (the first four
+  layers read it), but the pruned arms' losses are about the same as at G = 1, and the upper layers' work is 58 %
+  instead of 48 % at K = 256.
 - **So a TokenGate port would need TokenGate's end-to-end training**: the gate trained on the next-token loss through
   the attention bias, not imitating attention. On language-model loss alone it would also have to beat a sliding
   window plus a sink, which is far cheaper to build (the local / global attention of
