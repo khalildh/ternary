@@ -478,6 +478,8 @@ def grow(src, out, layers=None, where="interleave", plan=None, init="copy", ffn=
     if et:                          # a trit E's update state, widened as E (opt reset / none: the trainer's fresh one)
         acc, tst, r2 = read_etrit(src)
         write_etrit(out, widen_etrit(acc, D2), tst, r2)
+        if os.path.exists(os.path.join(src, "E.tset.txt")):     # (its settings: egamma= ..., the trainer's)
+            shutil.copyfile(os.path.join(src, "E.tset.txt"), os.path.join(out, "E.tset.txt"))
     # (hook: input-side group rows (gin=1, not in the model yet) are read by token like E's rows and write the
     # residual: they grow as E and grp do, new columns zero; docs/grow.md "Hooks")
     put("gf", widen_gain(read(src, "gf", True, o), D2))
