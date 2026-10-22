@@ -816,30 +816,36 @@ gpu kernel attn_s(X: buf[int32], KN: buf[int8], SKV: buf[int64], S: buf[int64], 
     let ab = rowb * ars + h * DH
     let bb = rowb * 2 * D + select(mode == 0, uint32(0), D) + h * DH
     let np = select(mode == 0, uint32(2), uint32(3))
-    let kk = floormod(t, 32)
-    let rq = floordiv(t, 32)
+    # the tiles are staged row-contiguously: thread t the 8 consecutive d from sc of row sr (one row test per run of 8
+    # and its index arithmetic once; one element per lane over 8 rows costs attn_s ~18%, dP ~11%: docs/gpu_training.md)
+    let sr = floordiv(t, 4)
+    let sc = floormod(t, 4) * 8
+    let so = sr * 36 + sc
+    let rx = i0 + sr < T
+    let xi = ab + (i0 + sr) * ars + sc
     let ns: uint32 = 0
     let g = group_id(0)
     while g < cnt {
         let j0 = tnth(g, a1, b1, a2, b2) * 32
+        let rk = j0 + sr < T
+        let ki = bb + (j0 + sr) * 2 * D + sc
         for e in uint32(0)..8 { acc[e] = 0 }
         let d0: uint32 = 0
         while d0 < DH {
-            let ok = d0 + kk < DH
-            for q in uint32(0)..8 {
-                let r = rq + 4 * q
+            for e in uint32(0)..8 {
+                let ok = d0 + sc + e < DH
                 let v = int32(0)
-                if ok & i0 + r < T { v = X[ab + (i0 + r) * ars + d0 + kk] }
-                Ap[r * 36 + kk] = float16(bit_and(v, 2047))
+                if ok & rx { v = X[xi + d0 + e] }
+                Ap[so + e] = float16(bit_and(v, 2047))
                 if mode == 0 {
-                    Ap[1152 + r * 36 + kk] = float16(bit_shr(v, 11))
+                    Ap[1152 + so + e] = float16(bit_shr(v, 11))
                 } else {
-                    Ap[1152 + r * 36 + kk] = float16(bit_and(bit_shr(v, 11), 2047))
-                    Ap[2304 + r * 36 + kk] = float16(bit_shr(v, 22))
+                    Ap[1152 + so + e] = float16(bit_and(bit_shr(v, 11), 2047))
+                    Ap[2304 + so + e] = float16(bit_shr(v, 22))
                 }
                 let kv = int32(0)
-                if ok & j0 + r < T { kv = int32(KN[bb + (j0 + r) * 2 * D + d0 + kk]) }
-                Bt[r * 36 + kk] = float16(kv)
+                if ok & rk { kv = int32(KN[ki + d0 + e]) }
+                Bt[so + e] = float16(kv)
             }
             barrier()
             for k8 in uint32(0)..4 {
@@ -936,14 +942,17 @@ gpu kernel attn_v(P: buf[int32], KN: buf[int8], SKV: buf[int64], O: buf[int32], 
     let l2 = kgap_lo(i0, min(i0 + 31, T - 1), mk, blk, L)
     let h2 = kgap_hi(i0, mk, blk, L)
     let k0 = kfirst2(0, l1, h1, l2, h2)
+    let sk = floordiv(t, 4)                            # (staged row-contiguously, as attn_s: thread t the 16
+    let sc = floormod(t, 4) * 16                       # consecutive d from sc of row sk)
     while k0 < khi {
         # t of the slice (j x d), shared
-        for q in uint32(0)..16 {
-            let k = floordiv(t, 64) + 2 * q
-            let c = floormod(t, 64)
+        let rk = k0 + sk < khi
+        let ki = bb + (k0 + sk) * 2 * D + sc
+        for e in uint32(0)..16 {
+            let c = sc + e
             let v = int32(0)
-            if k0 + k < khi & c < cw & d0 + c < DH { v = int32(KN[bb + (k0 + k) * 2 * D + c]) }
-            Bt[k * 72 + c] = float16(v)
+            if rk & c < cw & d0 + c < DH { v = int32(KN[ki + e]) }
+            Bt[sk * 72 + c] = float16(v)
         }
         # this simdgroup's rows of P s or dS' s (lane = j)
         let j = k0 + lane
