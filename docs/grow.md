@@ -30,6 +30,12 @@ row of the copied matrices permuted: the same row maxima, so the same row scales
 `--ffn F2`. `--dmodel D2` (`--heads H2`: optional, D2 / head size). `--opt keep|reset` (the optimizer state, [below](#optimizer-state)). `--seed`. `--check K`: K random windows
 of `--check-len` tokens through the reference forward of both checkpoints, compared bit for bit.
 
+Local / global attention (the source run's `window.npy`, [integer_hybrid.md](integer_hybrid.md) "Local / global
+attention"): source layers keep their windows, a new layer copies its source layer's (`--new-window W`: W for every
+head of the new layers, 0 global), and new heads at a larger `--dmodel` take their layer's largest window. The grown
+layout is written to `NEWRUN/window.npy` and `--check` applies it. Every choice is exact, because the new parts'
+outputs are zero.
+
 The output is a step dir inside a new run dir: `NEWRUN/cfg.npy` gets the grown shape (the chat, the decoders, `eval`
 and the trainer read it there), `tokenizer.json` and `sched.npy` are copied from the source run, `state.npy` /
 `recent*.npy` from a `resume_NNNNN` source. Every file has the trainer's `save_state` layout and dtypes. One layer is
@@ -250,16 +256,11 @@ before, only `branch=` and a resume did, and from_opt=1 restarted the accumulato
 update. `load_trainer` reads the features from the files (qlevels, rope, a trit E's state; with `opt=False` a fresh
 update) and `save_trainer` writes them, as the trainer does.
 
-### Hooks: attention windows and input-side group rows
+### Hooks: input-side group rows
 
-Two model changes in progress are not handled yet; where they go:
+Attention windows are handled (window.npy, remapped through the layer plan: the local / global paragraph at the top).
+One model change in progress is not handled yet; where it goes:
 
-- **local / global attention windows**: a kept layer must keep its window (it is the function); a new layer may take
-  any (its outputs are zero) and should take its source layer's. `layer_sources(plan)` gives each grown layer's source
-  layer: a layout given as a set of global layer indices maps through it; one given as a pattern of the layer index
-  (every k-th layer global) does not survive inserted layers, so store the layout per layer (or per head). cfg.npy
-  entries past the twelve grow knows (V D NL H F KVQ B T CQ DI D0 NG) are carried unchanged (`grown_cfg_vec`); a
-  per-layer entry has to be remapped instead. A window stored in a run file needs adding to `RUN_FILES` (or a remap).
 - **input-side group rows** (`gin=1`): a matrix read by token / group like E's rows and added to the residual grows as E
   and `grp` do (new columns zero: x0's new dims stay 0); add it next to `grp` in `grow()` and to `save_trainer` /
   `load_trainer` through `mat_names`.

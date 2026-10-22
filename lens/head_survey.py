@@ -109,7 +109,7 @@ class HybridModel:
             k = IH.kv_quant(IH.rope(qkv[:, D:2 * D], c, table), c)
             last = l == cfg.NL - 1
             v = None if last else IH.kv_quant(qkv[:, 2 * D:], c)
-            P, O = self._heads(q, k, v, c)
+            P, O = self._heads(q, k, v, IH.ckpt_lcfg(cfg, c, l))
             out.append(P)
             if last:
                 break
@@ -127,6 +127,8 @@ class HybridModel:
         """IH.probs and IH.attend one head at a time (the same integers; small temporaries): the probabilities
         (H, T, T) as floats and the attention output O (T, D) Q16 (None without v)."""
         IH, T, DH = self.IH, c.T, c.DH
+        if getattr(c, "hw", None) is not None:                     # local heads (windows): the spec's own
+            return IH.probs(q, k, c)[0].astype(np.float32) / 2.0 ** 15, None if v is None else IH.attend(q, k, v, c)
         if T not in self.tri:
             self.tri[T] = np.tril_indices(T)
         ti, tj = self.tri[T]                                       # the causal entries (row-major)

@@ -960,7 +960,7 @@ def _hybrid_forward(cfg, par, ids, layer, hook):
         q = IH.q_quant(IH.rope(qkv[:, :D], c, tableq), c, getattr(cfg, "qlevels", 0))
         k = IH.kv_quant(IH.rope(qkv[:, D:2 * D], c, table), c)
         v = IH.kv_quant(qkv[:, 2 * D:], c)
-        o8, ao = IH.quant(IH.attend(q, k, v, c))
+        o8, ao = IH.quant(IH.attend(q, k, v, IH.ckpt_lcfg(cfg, c, l)))
         xm = IH.lin(o8, ao, W8(f"{l}.o"), par[f"{l}.o.e"], 16, IH.I32MAX, res=x)
         if l == layer:
             xm = IH.clampc(hook("mid", xm), IH.I32MAX)
