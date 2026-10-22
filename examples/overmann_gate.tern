@@ -13,10 +13,10 @@
 # of held-out book windows with each gate.
 #
 #   overmann_gate CK DATA [lengths=256,1024,2048] [seeds=4] [K=12] [Q=6] [fit=12] [nll=12] [T0=1024] [stride=128]
-#                 [out=FILE.json]
+#                 [n=300] [p=6] [out=FILE.json]
 #
 # CK = RUN/step_NNNNN of an integer hybrid; DATA holds valid.npy (int64 tokens: the held-out books) and
-# tokenizer.json. The memory: n 300, p 6, orders 2-4.
+# tokenizer.json. The memory: n 300, p 6 (n=, p=), orders 2-4.
 
 import overmann_model as OM
 import ctxmem as CM
@@ -71,6 +71,7 @@ fn passkey(T, depth, fit: logic) -> Doc {
     let query = enc(" What is the passkey? The passkey is")
     let ans = enc(" " + key)
     let F = T - len(needle) - len(query) - len(ans)
+    if F <= 0 { panic(format("passkey: the needle and the question need more than {} tokens", T)) }
     let f = filler(F, fit)
     let cut = int(depth * float(F))
     let ids = cat(cat(cat(cat(slice(f, 0, cut), needle), slice(f, cut, F)), query), ans)
@@ -211,7 +212,7 @@ fn fit_gate(name, recs: list[Rec]) -> Gate {
     return Gate { name: name, kind: 3, lam: 0.0, table: table }
 }
 
-fn new_mem() -> CM.Ctx { return CM.new_ctx(300, 6, [2, 3, 4], 16384) }
+fn new_mem() -> CM.Ctx { return CM.new_ctx(iopt("n", 300), iopt("p", 6), [2, 3, 4], 16384) }
 
 fn records(windows: list[list[int]]) -> (list[Rec], float, int) {
     let recs = []
@@ -247,6 +248,13 @@ fn book_windows(k, T0, fit: logic, seed) -> list[list[int]] {
     return out
 }
 
+fn cat_recs(a: list[Rec], b: list[Rec]) -> list[Rec] {
+    let o = []
+    for r in a { push(o, r) }
+    for r in b { push(o, r) }
+    return o
+}
+
 # ---------------------------------------------------------------- run
 
 let T0 = iopt("T0", 1024)
@@ -261,12 +269,6 @@ let gates = [Gate { name: "model", kind: 0, lam: 0.0, table: map_new() },
              Gate { name: "fixed0.5", kind: 1, lam: 0.5, table: map_new() },
              Gate { name: "unique0.5", kind: 2, lam: 0.5, table: map_new() },
              Gate { name: "unique0.9", kind: 2, lam: 0.9, table: map_new() }]
-fn cat_recs(a: list[Rec], b: list[Rec]) -> list[Rec] {
-    let o = []
-    for r in a { push(o, r) }
-    for r in b { push(o, r) }
-    return o
-}
 let lines = []
 fn emit(s: str) {
     print(s)

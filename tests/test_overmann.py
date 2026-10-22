@@ -155,6 +155,83 @@ def test_tern_ctxmem_agrees_with_exact_dict(tmp_path):
         assert c.stdout == r.stdout and np.array_equal(np.load(tmp_path / "out2.npy"), out)
 
 
+@pytest.fixture(scope="module")
+def tiny_hybrid(tmp_path_factory):
+    """A random tiny integer hybrid (V 300, d32, 2 layers, window 64) and a data dir: a BPE of 300 tokens, valid.npy."""
+    from tokenizers import Tokenizer, decoders, models, pre_tokenizers, trainers
+    from test_modelbench_hybrid import make_ckpt
+    root = tmp_path_factory.mktemp("overmann")
+    ck = make_ckpt(root / "run", V=300, cfg_rest=(32, 2, 2, 6, 4, 1, 64, 45))
+    tok = Tokenizer(models.BPE())
+    tok.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+    tok.decoder = decoders.ByteLevel()
+    rng = np.random.default_rng(0)
+    words = "the a ship sailed over sea to island where old captain kept gold and map of house river".split()
+    text = [" ".join(rng.choice(words, 12)) + "." for _ in range(400)]
+    tok.train_from_iterator(text + ["The capital of Zorbania is Quellport. The passkey is 12345. The code for apple is"],
+                            trainers.BpeTrainer(vocab_size=300, initial_alphabet=pre_tokenizers.ByteLevel.alphabet()))
+    data = root / "data"
+    data.mkdir()
+    tok.save(str(data / "tokenizer.json"))
+    np.save(data / "valid.npy", np.array(tok.encode(" ".join(text)).ids, np.int64))
+    return ck, data
+
+
+def _both(prog, argv, tmp_path):
+    """stdout of prog interpreted and compiled (the last line of the gate's, a timing, dropped)."""
+    import subprocess
+    import sys
+    from tern import target
+    from tern.compiler import build
+    from ternary.paths import ROOT
+    env = {**__import__("os").environ, "TERN_PATH": str(ROOT / "examples"), "TERN_DEVICE": "cpu"}
+    src = ROOT / "examples" / prog
+    r = subprocess.run([sys.executable, "-m", "tern", str(src), *argv], capture_output=True, text=True, timeout=1800,
+                       cwd=ROOT, env=env)
+    assert r.returncode == 0, r.stderr[-3000:]
+    out = [l for l in r.stdout.splitlines() if not l.startswith("done in")]
+    if target.RUNS_COMPILED:
+        exe = tmp_path / prog.replace(".tern", "")
+        old = __import__("os").environ.get("TERN_PATH")
+        __import__("os").environ["TERN_PATH"] = env["TERN_PATH"]
+        try:
+            build(src.read_text(), exe, src)
+        finally:
+            if old is None:
+                del __import__("os").environ["TERN_PATH"]
+            else:
+                __import__("os").environ["TERN_PATH"] = old
+        c = subprocess.run([str(exe), *argv], capture_output=True, text=True, timeout=900, cwd=ROOT, env=env)
+        assert c.returncode == 0, c.stderr[-3000:]
+        assert [l for l in c.stdout.splitlines() if not l.startswith("done in")] == out
+    return out
+
+
+def test_tern_gate_driver(tiny_hybrid, tmp_path):
+    import json
+    ck, data = tiny_hybrid
+    out = _both("overmann_gate.tern", [str(ck), str(data), "lengths=128,256", "seeds=1", "fit=1", "nll=1", "T0=128",
+                                       "K=2", "Q=1", "n=40", "p=3", "stride=32"], tmp_path)
+    rows = [json.loads(l) for l in out]
+    assert rows[0]["T"] == 64 and "bookfit" in rows[0]["gates"]
+    nll = rows[1]["book_nll"]
+    assert nll["fixed0.5"] >= nll["model"] - 1.0                        # a probability mixture, not a free lunch
+    recall = rows[2:]
+    assert len(recall) == 4 and all(r["memory_em"] == 1.0 for r in recall)   # the exact memory holds every answer
+    assert all(r["em_logprob"]["unique0.9"][0] >= r["em_logprob"]["model"][0] for r in recall)
+
+
+def test_tern_facts_driver(tiny_hybrid, tmp_path):
+    import json
+    ck, data = tiny_hybrid
+    out = _both("overmann_facts.tern", ["eval", str(ck), str(data), str(tmp_path / "out"), "n=2", "layer=1",
+                                        "book=2", "tam_T=0"], tmp_path)
+    rows = {r["method"]: r for r in map(json.loads, out)}
+    assert rows["none"]["nbr_kl"] == 0.0 and rows["none"]["book_dnll"] == 0.0
+    tam_rows = [r for k, r in rows.items() if k.startswith("tam T=default")]
+    assert len(tam_rows) == 1 and tam_rows[0]["exact"] == 1.0              # written facts read back exactly
+
+
 def test_sliding_window_logprobs():
     torch = pytest.importorskip("torch")
     from overmann import lm

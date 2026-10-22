@@ -335,9 +335,10 @@ fn evaluate() {
     for (r, s) in nbrs { push(nb, enc(exact_prompt(r, s))) }
     rand_seed(13)
     let ws = []
+    let bw = min(128, m.C.T) + 1                     # book windows: 128 tokens of context (at most the window)
     for i in 0..iopt("book", 16) {
-        let o = rand_int(HALF, len(VA) - 130)
-        push(ws, slice(VA, o, o + 129))
+        let o = rand_int(HALF, len(VA) - bw - 1)
+        push(ws, slice(VA, o, o + bw))
     }
     let base = Edit { model: m, side: [] }
     let nb0 = next_lp(base, nb)
