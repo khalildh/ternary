@@ -20,6 +20,8 @@ DATA = os.path.join(ROOT, "data", "lora-exp")
 ARMS = [
     ("full lr 3e-3", []),
     ("full lr 1e-3", ["lr=4294967"]),
+    ("full lr 3e-4", ["lr=1288490"]),
+    ("full lr 1e-4", ["lr=429497"]),
     ("lora r4", ["lora=4"]),
     ("lora r16", ["lora=16"]),
     ("lora r16 lr x3", ["lora=16", "lr_lora=3"]),

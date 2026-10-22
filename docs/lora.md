@@ -104,4 +104,52 @@ The base: d128, 4 layers, 4 heads, F 24, KVQ 4, batch 8 × 128, 3M tokens on the
 compiled CPU, x86-64, shared cores). Each arm then fine-tunes it on the new domain for 150k tokens (2 epochs, 147
 steps, the trainer's default lr 3e-3 with a cos schedule, seed 2) and is evaluated on both valid sets.
 
-RESULTS
+| arm | trained parameters | new-domain val (gain) | base-domain val (forgetting) | gain / forgetting | baked: new / base | time (s) |
+|---|---|---|---|---|---|---|
+| base (no fine-tuning) | — | 3.902 | 3.980 | — | — | — |
+| full, lr 3e-3 (the default) | all 0.85M | 3.179 (−0.724) | 4.839 (+0.858) | 0.84 | — | 171 |
+| full, lr 1e-3 | all | 3.211 (−0.691) | 4.407 (+0.427) | 1.62 | — | 166 |
+| full, lr 3e-4 | all | 3.385 (−0.517) | 4.137 (+0.157) | 3.30 | — | 162 |
+| full, lr 1e-4 | all | 3.578 (−0.324) | 4.027 (+0.047) | 6.91 | — | 161 |
+| lora r4 | 26k | 3.653 (−0.249) | 4.054 (+0.074) | 3.38 | 3.652 / 4.053 | 191 |
+| lora r16 | 105k | 3.505 (−0.397) | 4.124 (+0.144) | 2.77 | 3.506 / 4.124 | 199 |
+| lora r16, `lr_lora=3` | 105k | 3.404 (−0.498) | 4.261 (+0.281) | 1.78 | 3.403 / 4.263 | 201 |
+| lora r64, `lr_lora=3` | 422k | 3.317 (−0.585) | 4.400 (+0.419) | 1.40 | 3.319 / 4.400 | 222 |
+| lora r16 attention only (qkv, o), `lr_lora=3` | 49k | 3.561 (−0.341) | 4.160 (+0.180) | 1.90 | 3.560 / 4.160 | 159 |
+| lora r16 FFN only (xy, C), `lr_lora=3` | 56k | 3.482 (−0.421) | 4.176 (+0.196) | 2.15 | 3.483 / 4.177 | 159 |
+
+Val in nats per token (every window of each valid set). Time: the fine-tune with its checkpoints and evals, on a
+shared 4-core x86-64 container.
+
+What it shows, on this model and data:
+
+- **At equal forgetting, full fine-tuning with a lower lr gains more than every adapter.** Full fine-tuning's points
+  (lr 1e-4 → 3e-3) trace a front: forgetting 0.047 / 0.157 / 0.427 / 0.858 for gains 0.324 / 0.517 / 0.691 / 0.724.
+  Every adapter lies below it. r16 forgets 0.144 for a gain of 0.397, where full fine-tuning at 3e-4 forgets about
+  as much (0.157) and gains 0.517. r64 ×3 forgets 0.419 and gains 0.585, against full at 1e-3 with 0.427 and 0.691.
+  The adapters' "forgets less" is real against the default lr (3e-3, which is tuned for pretraining), but it comes
+  from learning less: a lower full lr buys the same trade at a better rate.
+- **Rank and lr move the adapters along their own, lower front.** Rank 4 → 16 → 64 and lr ×3 each add gain and
+  forgetting together. The FFN sites (xy, C) give more per parameter than the attention sites (0.421 vs 0.341 gain at
+  similar forgetting and size); all four sites at r16 ×3 do better than either half.
+- **Bake loses nothing measurable.** The merged checkpoints are within 0.002 nats of the adapted models on both
+  domains (some slightly better, some slightly worse). The master's low byte dithers the merged deltas as hoped, and
+  the adapter path's own quantization of z is not needed. So an adapter can be shipped as an ordinary checkpoint: the
+  decoders and the chat harness need no change.
+- **No speedup on the CPU path.** The adapters skip the base's weight gradients but still need its input gradients,
+  and they add their own small products and allocations: the all-site arms are 15-30% slower than full fine-tuning
+  here, the half-site arms 1-2% faster. Memory is not an issue at this size either.
+
+Caveats: one seed, one small model (0.85M parameters, val 3.98 nats), one domain shift of 75k tokens over 2 epochs.
+The full-fine-tuning arms train every gain and E. An adapter's advantages that this setting cannot show: many
+adapters on one shared base (one base in memory, one small file per skill: r16 is 105k parameters against 850k), and
+none of the base's integers change, so an adapter can be switched off exactly.
+
+## What next
+
+- The GPU path (the trainer's `lin` / `gdx` / `gdw` kernels on the adapters' matrices, the rule's GPU buffers), so
+  that adapters can run at d768. Until then `lora=` runs on the CPU only.
+- The d768 experiment the motivation asked for: chat SFT from the mix base, adapters vs full at matched forgetting
+  (masked chat val vs the mix val), with full fine-tuning at a lower lr as the baseline that matters (above).
+- Adapter files without the base: today every checkpoint of an adapter run holds the base's tensors too (unchanged).
+- Seeds (and a bigger domain) before any of the above is a claim.
