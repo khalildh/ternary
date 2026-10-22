@@ -181,7 +181,7 @@ fn utf8(cp) {
 
 # a binary heap of (count, pair) entries, the largest count first, ties the smaller pair, with a
 # payload (the words of the entry) each
-type Heap = { cnt: list[int], pair: list[int], pos: list[ints] }
+type PairHeap = { cnt: list[int], pair: list[int], pos: list[ints] }
 
 fn heap_swap(H, i, j) {
     let k = H.cnt[i]
@@ -346,7 +346,7 @@ fn train_words_init(W, vocab_size, specials, init, use_init) {
         push(syms, s)
         for k in 0..len(s) - 1 { change(pc, upd, s[k], s[k + 1], 1, iw, W.count[iw]) }
     }
-    let H = Heap { cnt: [], pair: [], pos: [] }
+    let H = PairHeap { cnt: [], pair: [], pos: [] }
     for (p, l) in map_items(upd) {
         let c = map_get_or(pc, p, 0)
         if c > 0 { hpush(H, c, p, ints_of_list(l)) }
