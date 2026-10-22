@@ -74,6 +74,9 @@ if ATTN == "recompute" {
 } else if ATTN != "stored" {
     panic(format("attn={}: stored or recompute", ATTN))
 }
+# attn_grid= the attention's grids over key tiles: 1 (default) sized to the windows, 0 full, 2 one tile wide (a test of the
+# kernels' loops); the same integers (hybrid_int_model.tern set_attn_grids)
+HM.set_attn_grids(parse_int(opt("attn_grid", "1")))
 fn fdiv(a, b) {
     let q = a / b
     if q * b > a { q = q - 1 }
