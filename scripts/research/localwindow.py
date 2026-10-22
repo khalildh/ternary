@@ -94,6 +94,20 @@ class Model:
         global); stats: a dict to accumulate the mass beyond MASS_W into."""
         T = len(tok)
         c = self.c(T)
+        x = self.final(tok, win, stats)
+        out = []
+        for r0 in range(0, T, 1024):
+            fq, fa, _ = RT.inorm(x[r0:r0 + 1024], self.g["gf"], c.D0)
+            t = np.asarray(tgt[r0:r0 + 1024], I64)
+            gl = H2.group_logits(fq, fa, self.W8["grp"], self.e["grp"])
+            lg, _ = self.gathered(fq, fa, t)
+            out.append(H2.loss2g(lg, gl, t, self.groups)[0])
+        return np.concatenate(out)
+
+    def final(self, tok, win=None, stats=None):
+        """The residual stream after the last block (T, D) of tok (T,) (the head reads RT.inorm of it with gf)."""
+        T = len(tok)
+        c = self.c(T)
         D = c.D
         tk, tq = self.table(T)
         E8 = self.W8["E"]
@@ -122,14 +136,7 @@ class Model:
                 xy, axy = IH.pair(c8, ac, c)
                 xs.append(IH.cube(xy, axy, self.W8[f"{l}.C"], self.e[f"{l}.C"], xr, c))
             x = np.concatenate(xs)
-        out = []
-        for r0 in range(0, T, 1024):
-            fq, fa, _ = RT.inorm(x[r0:r0 + 1024], self.g["gf"], c.D0)
-            t = np.asarray(tgt[r0:r0 + 1024], I64)
-            gl = H2.group_logits(fq, fa, self.W8["grp"], self.e["grp"])
-            lg, _ = self.gathered(fq, fa, t)
-            out.append(H2.loss2g(lg, gl, t, self.groups)[0])
-        return np.concatenate(out)
+        return x
 
     def gathered(self, fq, fa, tgt):
         """H2.gathered_logits with E int8 (the members' rows cast per group)."""
