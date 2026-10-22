@@ -12,6 +12,7 @@
 # are encoded as their ids, never split, as HF's encode does (phase0/mix_data.py's chat source).
 
 import bpe
+import tokfile
 
 let EOT = "<|endoftext|>"
 let CHUNK = 8388608
@@ -104,8 +105,8 @@ fn encode_story(tok, b, a, z, first, out) {
                         }
                     }
                     if same {
-                        bpe.encode_ordinary(tok, b, seg, i, out)
-                        push(out, id)
+                        bpe.encode_ids(tok, b, seg, i, out)
+                        bpe.ids_push(out, id)
                         hit = len(sp)
                     }
                 }
@@ -118,7 +119,7 @@ fn encode_story(tok, b, a, z, first, out) {
             i = i + 1
         }
     }
-    bpe.encode_ordinary(tok, b, seg, z, out)
+    bpe.encode_ids(tok, b, seg, z, out)
 }
 
 # the tokens of the stories in b[lo..hi), each followed by eot
@@ -141,9 +142,9 @@ fn encode_stories(tok, b, lo, hi, sep, eot, spaces, out) {
             if any {
                 encode_story(tok, b, a, z, first, out)
             } else {
-                bpe.encode_ordinary(tok, b, a, z, out)
+                bpe.encode_ids(tok, b, a, z, out)
             }
-            push(out, eot)
+            bpe.ids_push(out, eot)
         }
         s = next
     }
@@ -156,43 +157,61 @@ fn floor_div(a, b) {
     return q
 }
 
-# uint16 little-endian bytes of the ids
-fn u16_bytes(ids) {
-    let v = ints_zeros(2 * len(ids))
-    for i in 0..len(ids) {
+# little-endian bytes of the first n ids, `width` bytes each (0 <= id < 256^width; the
+# divisions by 256 are exact)
+fn le_bytes(ids, n, width) {
+    let v = ints_zeros(width * n)
+    for i in 0..n {
         let x = ids[i]
-        let hi = x / 256
-        if hi * 256 > x { hi = hi - 1 }
-        v[2 * i] = x - 256 * hi
-        v[2 * i + 1] = hi
-    }
-    return v
-}
-
-# uint32 little-endian bytes of the ids (0 <= id < 2^32)
-fn u32_bytes(ids) {
-    let v = ints_zeros(4 * len(ids))
-    for i in 0..len(ids) {
-        let x = ids[i]
-        for k in 0..4 {
-            let q = floor_div(x, 256)
-            v[4 * i + k] = x - 256 * q
-            x = q
+        for k in 0..width {
+            let lo = bit_and(x, 255)
+            v[width * i + k] = lo
+            x = (x - lo) / 256
         }
     }
     return v
 }
 
+# uint16 little-endian bytes of the ids
+fn u16_bytes(ids) { return le_bytes(ids, len(ids), 2) }
+
+# uint32 little-endian bytes of the ids (0 <= id < 2^32)
+fn u32_bytes(ids) { return le_bytes(ids, len(ids), 4) }
+
 # the token file bytes of the ids: uint16 (width 2) or uint32 (width 4)
-fn token_bytes(ids, width) {
-    if width == 4 { return u32_bytes(ids) }
-    return u16_bytes(ids)
+fn token_bytes(ids, width) { return le_bytes(ids, len(ids), width) }
+
+# the token file format of a vocabulary of nv ids (tokfile.width's codes; ternary/corpus.py dtype_for_vocab): 2 (uint16)
+# up to 65536, 11 (trit11: 5 ids in 11 bytes) up to 3^11, 4 (uint32) above
+fn width_for_vocab(nv) {
+    if nv > 177147 { return 4 }
+    if nv > 65536 { return 11 }
+    return 2
 }
 
-# bytes per token of a vocabulary of nv ids: 2 up to 65536, 4 above (ternary/corpus.py dtype_for_vocab)
-fn width_for_vocab(nv) {
-    if nv > 65536 { return 4 }
-    return 2
+# The format to write out_bin in for a vocabulary of nv ids: its directory's meta.json "dtype" when there is one (an
+# error if that format cannot hold the ids: uint16 up to 65536, trit11 up to 3^11), else width_for_vocab(nv), and
+# then a meta.json naming it is written (unless uint16, the default). So existing data dirs keep their format.
+fn out_format(out_bin, nv) {
+    let dir = tokfile.dir_of(out_bin)
+    if file_exists(dir + "/meta.json") {
+        let w = tokfile.width(out_bin)
+        if (w == 2 && nv > 65536) || (w == 11 && nv > 177147) {
+            panic(format("{}/meta.json: \"dtype\" \"{}\" cannot hold a {}-token vocabulary (ternary/corpus.py set_dtype)",
+                         dir, dtype_name(w), nv))
+        }
+        return w
+    }
+    let w = width_for_vocab(nv)
+    if w != 2 { write_file(dir + "/meta.json", format("{{\n \"dtype\": \"{}\"\n}}\n", dtype_name(w))) }
+    return w
+}
+
+# the meta.json "dtype" of a format code
+fn dtype_name(width) {
+    if width == 11 { return "trit11" }
+    if width == 4 { return "uint32" }
+    return "uint16"
 }
 
 # chunk k of the text, encoded: (token file bytes, number of tokens, number of text bytes)
@@ -200,25 +219,82 @@ fn encode_chunk(tok, path, k, size, sep, eot, spaces, width) {
     let lo = boundary(path, k * CHUNK, size, sep)
     let hi = boundary(path, (k + 1) * CHUNK, size, sep)
     let b = read_bytes_at(path, lo, hi - lo)
-    let out = []
+    let out = bpe.ids_new()
     encode_stories(tok, b, 0, len(b), sep, eot, spaces, out)
-    return (token_bytes(out, width), len(out), hi - lo)
+    let n = bpe.ids_len(out)
+    return (bpe.ids_data(out), n, hi - lo)
+}
+
+# append the next result on channel c to out_bin: its text bytes
+fn _append(out_bin, c) {
+    let (v, rest, n, nb) = recv(c)
+    append_bytes(out_bin, v)
+    return nb
+}
+
+# the number of tokens in the written file
+fn tokens_of(out_bin, width) { return tokfile.count_with(out_bin, width) }
+
+# trit11: carry (the previous chunks' ids after their last whole block of 5) and ids[0..n): the bytes of their whole
+# blocks and the ids left over
+fn pack_carry(carry, ids, n) {
+    let c = len(carry)
+    let full = 5 * floor_div(c + n, 5)
+    let rest = ints_zeros(c + n - full)
+    for i in full..c + n {
+        if i < c {
+            rest[i - full] = carry[i]
+        } else {
+            rest[i - full] = ids[i - c]
+        }
+    }
+    return (tokfile.pack2(carry, ids, full), rest)
 }
 
 # worker w of `workers`: encodes chunks w, w + workers, ... with one tokenizer copy (its piece
-# cache is kept across chunks) and sends each result on its own channel, in order
-fn worker(tok, path, w, workers, n_chunks, ctx, results) {
+# cache is kept across chunks) and sends each result (token file bytes, carry, tokens, text bytes) on
+# its own channel, in order. trit11: after encoding a chunk it receives the carry (the ids before it
+# after the last whole block) on `carries` and packs; the other formats have no carry.
+fn worker(tok, path, w, workers, n_chunks, ctx, chans) {
     let (size, sep, eot, spaces, width) = ctx
+    let (results, carries, counts) = chans
     let k = w
     while k < n_chunks {
-        send(results, encode_chunk(tok, path, k, size, sep, eot, spaces, width))
+        let (ids, n, nb) = encode_chunk(tok, path, k, size, sep, eot, spaces, width)
+        if width == 11 {
+            # the count and the last ids go first: the next chunk's carry follows from them, not from the packing
+            let tail = ints_zeros(min(n, 4))
+            for i in 0..len(tail) { tail[i] = ids[n - len(tail) + i] }
+            send(counts, (n, tail))
+            let (b, rest) = pack_carry(recv(carries), ids, n)
+            send(results, (b, rest, n, nb))
+        } else {
+            send(results, (le_bytes(ids, n, width), ints_zeros(0), n, nb))
+        }
         k = k + workers
     }
 }
 
+# the carry after a chunk of n ids whose last ones are tail, given the carry before it
+fn next_carry(carry, n, tail) {
+    let c = len(carry)
+    let r = c + n - 5 * floor_div(c + n, 5)
+    let out = ints_zeros(r)
+    for i in 0..r {
+        let j = c + n - r + i                  # position in carry ++ chunk
+        if j < c {
+            out[i] = carry[j]
+        } else {
+            out[i] = tail[len(tail) - (n - (j - c))]
+        }
+    }
+    return out
+}
+
 # Encode the text file txt (its first max_bytes bytes, rounded up to whole chunks, if
 # max_bytes > 0) to out_bin with `workers` parallel tasks; returns (tokens, text bytes). The ids
-# are uint16, or uint32 for a vocabulary above 65536 tokens (width_for_vocab).
+# are in the format out_format() gives: the directory's meta.json "dtype", else uint16, trit11 for a
+# vocabulary above 65536 up to 3^11, uint32 above (and a meta.json saying so is written).
 fn encode_file(tok, txt, out_bin, workers, max_bytes) {
     let size = file_size(txt)
     let limit = size
@@ -229,23 +305,38 @@ fn encode_file(tok, txt, out_bin, workers, max_bytes) {
     let sep = str_bytes(EOT)
     let eot = unwrap(bpe.token_id(tok, EOT))
     let spaces = bpe.py_spaces()
-    let width = width_for_vocab(bpe.vocab_size(tok))
+    let width = out_format(out_bin, bpe.vocab_size(tok))
     let chans = []
+    let carries = []
+    let counts = []
     let tasks = []
     for w in 0..nw {
         let c = chan()
+        let cc = chan()
+        let cn = chan()
         push(chans, c)
-        push(tasks, spawn worker(tok, txt, w, nw, n_chunks, (size, sep, eot, spaces, width), c))
+        push(carries, cc)
+        push(counts, cn)
+        push(tasks, spawn worker(tok, txt, w, nw, n_chunks, (size, sep, eot, spaces, width), (c, cc, cn)))
     }
     write_bytes(out_bin, ints_zeros(0))
     let tokens = 0
     let done = 0
+    let carry = ints_zeros(0)                  # trit11: the ids after the last whole block of 5
     for k in 0..n_chunks {
-        let (v, n, nb) = recv(chans[k - nw * floor_div(k, nw)])
-        append_bytes(out_bin, v)
-        tokens = tokens + n
-        done = done + nb
+        let w = k - nw * floor_div(k, nw)
+        if width == 11 {
+            # chunk k's carry, then (from its count and last ids) chunk k + 1's; its bytes one chunk later
+            send(carries[w], carry)
+            let (n, tail) = recv(counts[w])
+            carry = next_carry(carry, n, tail)
+            if k > 0 { done = done + _append(out_bin, chans[k - 1 - nw * floor_div(k - 1, nw)]) }
+        } else {
+            done = done + _append(out_bin, chans[w])
+        }
     }
+    if width == 11 && n_chunks > 0 { done = done + _append(out_bin, chans[n_chunks - 1 - nw * floor_div(n_chunks - 1, nw)]) }
+    if len(carry) > 0 { append_bytes(out_bin, tokfile.pack(carry, len(carry))) }
     for t in tasks { join(t) }
-    return (tokens, done)
+    return (tokens_of(out_bin, width), done)
 }

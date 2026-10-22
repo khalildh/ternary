@@ -187,6 +187,13 @@ diffusion steps' attention in all ~36% less. Wall time of mixed=2 steps 10 → 4
 25.0 s before, 22.6 / 15.3 / 19.3 s after (with the trainer's other changes, docs/integer_hybrid.md "Trit E on the
 gathered head").
 
+With local / global attention (docs/integer_hybrid.md "Local / global attention") the bd3 gaps are the second of two
+per row and tile. The first holds a local head's clean keys below its window, so a noisy row of a local head skips
+them too. The grids over key tiles are sized for every head to the clean keys and the own block's (about half the
+doubled window, `HM.kgrid`), with each threadgroup looping over the tiles its row tile has beyond that. These are the
+same integers (`tests/test_hybrid_window.py` `test_compiled_grids`, with windows and without); the diffusion step's
+speed with them is not measured.
+
 **dattn=stored** (an option; the default `dattn=recompute` keeps the chunks above): the stored-attention buffers sized
 for the doubled windows (`HM.set_attn_rows(2 dlen)`: S, DPS, DS and every layer's probabilities hold N H 2 dlen
 entries, read flat by the GPU path), so the diffusion steps keep their attention stored (the same integers; tests:

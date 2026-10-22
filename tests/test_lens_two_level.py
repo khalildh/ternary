@@ -1,6 +1,8 @@
 """The lens on a two-level-head model with quantized queries and YaRN tables (the next6 shape, tiny): every tool's
 forward is tern/intref_hybrid.py Trainer.forward's (q_quant after RoPE with q's YaRN table), and what it reads as
-logits is the exact two-level log-probability (tern/intref_head2.py: logprobs = logprob of every token)."""
+logits is the exact two-level log-probability (tern/intref_head2.py: logprobs = logprob of every token). Each test runs
+twice: without and with local / global attention (window.npy: local heads of windows 3 and 5 plus a sink; every tool's
+attention is the layer's windowed one, IH.ckpt_lcfg)."""
 
 import numpy as np
 import pytest
@@ -24,10 +26,16 @@ IDS = [0, 5, 9, 3, 7, 7, 1, 30, 12, 4, 50, 8]
 V, NGR, D, NL, F, QL = 96, 8, 32, 2, 6, 4
 
 
-@pytest.fixture(scope="module")
-def ckpt(tmp_path_factory):
-    """RUN/cfg.npy with NG, groups.npy, qlevels.npy (two trits) and rope.npy (YaRN over T0 = 8 to 32), RUN/step_00001."""
+WINDOW = IH.window_layout(NL, 2, heads=[[3, 0], [5, 2]], sinks=1)
+
+
+@pytest.fixture(scope="module", params=["global", "window"])
+def ckpt(tmp_path_factory, request):
+    """RUN/cfg.npy with NG, groups.npy, qlevels.npy (two trits) and rope.npy (YaRN over T0 = 8 to 32), RUN/step_00001;
+    "window": RUN/window.npy too."""
     run = tmp_path_factory.mktemp("lens2")
+    if request.param == "window":
+        np.save(run / "window.npy", WINDOW)
     cfgv = [V, D, NL, 2, F, 4, 1, 16, 127, 0, D, NGR]
     rng = np.random.default_rng(7)
     parts = [rng.normal(0, 0.3, V * D)]
@@ -59,12 +67,13 @@ def backend(ckpt):
     return HybridRefBackend(ckpt)
 
 
-def spec(cfg, par, ids, qlevels=None):
-    """Trainer.forward with the checkpoint's yarn / groups / qlevels: (flat logits, group scores, log p) Q16."""
+def spec(cfg, par, ids, qlevels=None, window="ckpt"):
+    """Trainer.forward with the checkpoint's yarn / groups / qlevels / windows: (flat logits, group scores, log p) Q16."""
     T = len(ids)
     c = IH.Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, 1, T, cfg.CQ, D0=cfg.D0, NG=cfg.NG)
     L, t0 = cfg.yarn
-    tr = IH.Trainer(c, par, yarn=L, yarn_t0=t0, groups=cfg.groups, qlevels=cfg.qlevels if qlevels is None else qlevels)
+    tr = IH.Trainer(c, par, yarn=L, yarn_t0=t0, groups=cfg.groups, qlevels=cfg.qlevels if qlevels is None else qlevels,
+                    window=cfg.window if window == "ckpt" else window)
     f = tr.forward(np.asarray(ids, np.int64), np.zeros(T, np.int64))
     return f["logits"], f["gl"], f, H2.logprobs(f["gl"], f["logits"], cfg.groups)
 
@@ -79,6 +88,8 @@ def test_logprobs_are_logprob(backend):
     assert np.abs(np.exp(lp / 65536.0) - p).max() < 1e-3
     # the queries' quantization and the YaRN tables change the model: the test sees both
     assert not np.array_equal(spec(cfg, par, IDS, qlevels=0)[3], lp)
+    if cfg.window is not None:             # (and the windows)
+        assert np.array_equal(cfg.window, WINDOW) and not np.array_equal(spec(cfg, par, IDS, window=None)[3], lp)
 
 
 def test_trace(backend):
@@ -90,8 +101,8 @@ def test_trace(backend):
     assert np.array_equal(np.rint(tr.lens[-1] * 65536).astype(np.int64), lp)
     assert np.array_equal(np.rint(tr.scores * 65536).astype(np.int64), lg + gl[:, cfg.groups])
     for l, Ly in enumerate(f["layers"]):
-        assert np.array_equal(tr.attn[l], IH.probs(Ly["q"], Ly["k"], IH.Cfg(V, D, NL, 2, F, 4, 1, len(IDS), D0=D))[0]
-                              / 2.0 ** 15)
+        c = IH.ckpt_lcfg(cfg, IH.Cfg(V, D, NL, 2, F, 4, 1, len(IDS), D0=D), l)
+        assert np.array_equal(tr.attn[l], IH.probs(Ly["q"], Ly["k"], c)[0] / 2.0 ** 15)
     s = tr.summary(lambda ids: [str(i) for i in ids])
     assert s["head"] == "two-level" and abs(sum(p for _, p in s["positions"][0]["top"])) <= 1 + 1e-3
 

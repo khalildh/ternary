@@ -3256,6 +3256,8 @@ class CodeGen(DataGen, TTY.TensorGen):
             self.load(ctr_w, "x1")
             if get == "bl _rt_list_get":  # inline (the list may have shrunk: still checked)
                 self.list_access(["ldr x0, [x9, x1, lsl #3]"], "_rt_list_get")
+            elif get == "bl _rt_ints_get":
+                self.list_access(["ldr x0, [x9, x1, lsl #3]"], "_rt_ints_get", 8)
             else:
                 self.emit(get)
             self.let(s, s.var)
@@ -3496,7 +3498,9 @@ class CodeGen(DataGen, TTY.TensorGen):
                 a, b, rc = self.operands(obj, index)
                 self.normalize(a, b, rc)
                 fn = {INTS: "bl _rt_ints_get", TVEC: "bl _rt_tvec_get", FVEC: "bl _rt_fvec_get", STR: "bl _rt_str_get"}.get(self.type(obj))
-                if fn is None:
+                if self.type(obj) == INTS:  # ints_t {len, v}: as a list's, the data pointer at 8
+                    self.list_access(["ldr x0, [x9, x1, lsl #3]"], "_rt_ints_get", 8)
+                elif fn is None:
                     self.list_access(["ldr x0, [x9, x1, lsl #3]"], "_rt_list_get")
                 else:
                     self.emit(fn)
@@ -4214,17 +4218,19 @@ class CodeGen(DataGen, TTY.TensorGen):
             self.emit("mov x2, x0", "ldr x1, [sp], #16", "ldr x0, [sp], #16")
         if fn == "_rt_list_set":
             self.list_access(["str x2, [x9, x1, lsl #3]"], fn)
+        elif fn == "_rt_ints_set":
+            self.list_access(["str x2, [x9, x1, lsl #3]"], fn, 8)
         else:
             self.emit(f"bl {fn}")
         if self.type(obj) == TVEC:
             self.store(self.resolve(obj.name))
 
-    def list_access(self, fast, slow):
+    def list_access(self, fast, slow, items=16):
         """l[i] with the list in x0 and i in x1 (and a value in x2): the bounds check and fast path
-        inline (list_t {len, cap, items}, tern/rt.c); out of range, the runtime's slow (which reports
-        the error) is called out of line."""
+        inline (list_t {len, cap, items}, tern/rt.c; ints_t {len, v}: items at 8); out of range, the
+        runtime's slow (which reports the error) is called out of line."""
         cold, back = self.new_label("lcold"), self.new_label("lback")
-        self.emit("ldr x9, [x0]", "cmp x1, x9", f"b.hs {cold}", "ldr x9, [x0, #16]", *fast)
+        self.emit("ldr x9, [x0]", "cmp x1, x9", f"b.hs {cold}", f"ldr x9, [x0, #{items}]", *fast)
         self.label(back)
         lines, self.lines = self.lines, []
         self.label(cold)

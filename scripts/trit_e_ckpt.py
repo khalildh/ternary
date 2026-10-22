@@ -23,7 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tern import intref_hybrid as IH  # noqa: E402
 
 E_FILES = ("E.npy", "E.e.npy")
-TRIT_STATE = ("E.tacc.npy", "E.tst.npy", "E.tr2hi.npy", "E.tr2lo.npy")   # (an etrit run's: not carried over)
+TRIT_STATE = ("E.tacc.npy", "E.tst.npy", "E.tr2hi.npy", "E.tr2lo.npy", "E.tset.txt")   # (an etrit run's: not carried over)
 
 
 def clamp_scales(e2):

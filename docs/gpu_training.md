@@ -560,11 +560,132 @@ Speed (same command, `stop=40`, back to back, idle GPU): full fine-tuning 4084 �
   flash-style fused kernel (dP, dS and the three products per tile, no T × T arrays) perhaps 2x on the 37% the
   attention takes: ~15-20% of the step.
 - The GEMMs are near the hardware (~75% of peak): a better tiling (128 × 64 tiles, double-buffered loads) ~10% of
-  their 45%: ~4%.
+  their 45%: ~4%. (Tried in 2026-10, below: neither gained.)
 - The rule: `rule16` one threadgroup per row, 34 ms: fusing `rowsq` / the dW rescale into it, ~2%.
 - `softmax` / `dsoft` (iexp and an exact division per element): ~3% together; fusing them into `attn_s` saves the
   T × T writes and reads.
 - Between steps the GPU now idles < 1%; queuing step s + 1 before step s's wait would save that.
+
+### The GEMMs at the next pretraining's shapes (2026-10): measured, no change
+
+The config of `runs/next6` (d768, 8 heads, F 80, codeq 45, V 177147 with the two-level head, etrit=1, qlevels=4,
+mixed=2, 4 × 1024 tokens), at 4 layers (memory, alongside the run) from scratch, 6 steps, `TERN_GPU_BATCH_PROF=3`,
+the GPU shared with the 12-layer run. Shares of the profiled GPU time: `immh` 25.0%, `attn_r` 15.2, `dw_convg` 6.9,
+`attn_v` 6.4, `attn_s` 6.1, `softmax` 4.5, `dw_conv` 3.6, `uquant` 3.0, `etrit_row` 2.3, `rope_tern_sg` 2.0, `immg`
+2.0 (at 2 layers: `immh` 20.2, `dw_convg` 14.7, `attn_r` 10.2, `etrit_row` 7.9). On a shared GPU the profile inflates
+small kernels most (each op in its own command buffer): `uquant` of the qkv dW profiles at 3.1 ms, alone 0.5 ms. So
+the GEMMs' own times come from `examples/hybrid_int_gemm_bench.tern` (each GEMM of one layer alone, blocks of launches
+interleaved, the minimum of 12 blocks; same GPU sharing; two runs, ranges):
+
+| GEMM (M × N × K) | immh µs | G MAC/s | ceiling µs |
+|---|---:|---:|---:|
+| qkv fwd 4096 × 2304 × 768 | 2296-2483 | 2900-3160 | 1890-1930 |
+| o fwd 4096 × 768 × 768 | 801-810 | 2980-3010 | 662-666 |
+| xy fwd 4096 × 160 × 768 | 239-248 | 2030-2100 | 185-198 |
+| cube fwd 4096 × 768 × 6400 (flush every 64 terms) | 6652-6687 | 3010-3030 | 5213-5248 |
+| qkv dX 4096 × 768 × 2304 | 2365-2378 | 3050-3060 | 1918-1928 |
+| o dX / xy dX 4096 × 768 × 768 / 160 | 812-819 / 214-222 | 2950-2980 / 2270-2350 | 660 / 184 |
+| cube dX 4096 × 6400 × 768 | 6287-6782 | 2970-3200 | 5133-5299 |
+| qkv dW 2304 × 768 × 4096 | 2407-2445 | 2960-3010 | 1911-1990 |
+| o dW / xy dW (5 splits) 768 / 160 × 768 × 4096 | 953-997 / 243-254 | 2420-2530 / 1980-2070 | 712-788 / 185-194 |
+| cube dW 768 × 6400 × 4096 (flush every 64 terms) | 6568-7069 | 2850-3070 | 5171-5622 |
+| one layer's forward + backward | 29860-31160 | | 23893-24435 |
+
+The ceiling is `mma_ceiling` (immh's grid, tiles and products with the operand loads hoisted out of the loop): the
+matrix units' rate in the same conditions, 3.6-3.9 T multiply-adds/s. MLX's float16 matmul on the same shapes and
+conditions: 5.4-6.0 ms (cube fwd), 2.0-2.6 (qkv fwd), 2.1-2.4 (qkv dX), 0.69-0.71 (o), and a hand-written MSL kernel
+of immh's design without the int32 accumulators 6.0 / 2.15 / 2.2 / 0.80 ms. So immh runs at ~80% of the ceiling and
+within ~5-10% of MLX's GEMM; every GEMM reads each operand as one half piece already (int8 values, and codeq ≤ 45:
+the one-pass pair code), so there are no passes to remove. At 12 layers the GEMMs are ~12 × 30 ms ≈ 360 ms of the
+run's ~970 ms step (~37%), the largest family; the loads' 20% is the only real headroom.
+
+Tried, timed against immh in the same blocks (min of interleaved blocks; differences under ~5% are noise here):
+
+| variant | result |
+|---|---|
+| k unrolled by 2 (16 loads, then 32 products) | 0-3% faster: noise |
+| the next k step's loads before this step's products (registers double-buffered) | 0-7% slower |
+| k unrolled by 4 (32 blocks loaded at once) | 2× slower (registers spill) |
+| 64 × 32 or 32 × 64 per simdgroup (32 accumulators) | ~20× slower (spills): 16 accumulators is the limit |
+| 128 × 64 threadgroups (8 simdgroups) | ±3% |
+| threadgroup memory staging (k slices of 32, element copies) | 10-20% slower (in MSL with half4 copies, k slices of 16 / 32 / 64, padded: ±5% of the direct loads) |
+| A read transposed (a k-major copy: whole cache lines per k step, `mat_load_t`) | 25-30% slower |
+| threadgroups swizzled in bands of 2-16 row tiles (L2 reuse) | noise |
+| no int32 accumulators when a split's K is one float accumulation (K ≤ 1024 for int8 × int8) | 1-3% (cube dX 6.27 → 6.11 ms) |
+| the cube's flush every 1024 terms instead of 64 (timing only, inexact) | 2-4% on the cube fwd / dW: the bound 64 · 2025 · 127 < 2^24 is tight (72 terms exceed it), so fewer flushes are not exact |
+| more K splits for o dW (144 tiles) | noise |
+| `uquant`'s transposed stores through 64 × 64 threadgroup tiles (coalesced) | 517 → 454 µs (qkv), 178 → 116 µs (cube): ~0.2 ms per layer, < 0.3% of a step |
+
+None pays above the noise of a shared GPU (together perhaps 2% of a step), so the kernels stay as they are. The larger
+costs left are the attention backward on the ALUs (`attn_r`, above) and the trit-E head's path (`dw_convg`, `etrit_row`).
+
+### What the generated Metal costs (2026-10)
+
+Whether tern/gpuk_msl.py's Metal (and the tc port's, byte for byte the same) leaves speed that hand-written Metal would
+get. Tools: `TERN_GPU_MSL_DUMP=f` writes a program's generated Metal, `TERN_GPU_MSL_LOAD=f` compiles a hand-edited copy
+instead (same kernels and bindings), and `TERN_GPU_MSL_VARIANT=0` (read at every launch) switches back, so one process
+can alternate the two (with `TERN_GPU_BATCH_PROF` the kernels are profiled as `NAME#generated` / `NAME#edited`).
+`examples/gpuk_ops_bench.tern` times single operations; `examples/hybrid_int_attn_bench.tern` times the attention
+kernels (rope_tern_sg, attn_s, softmax, attn_v, dP, dsoft, attn_r's dQ / dK / dV) on one layer's shapes (d768, 8 heads,
+T 1024, 2 sequences, causal or bd3 mask; inputs made by the chain itself) and, with a loaded copy, checks that both give
+the same integers. Interleaved in one process, the minimum over blocks: the 12-layer run shared the GPU for most of
+this (2-4x slower medians), so differences under ~3% are noise.
+
+Single operations (gpuk_ops_bench, quiet GPU; ns per 2^20 thread steps over a chain of 64-bit adds; 2^20 32-bit ALU
+operations take ~250 ns here):
+
+| operation | generated Metal |
+|---|---:|
+| `int64(a) * int64(b)`, a, b int32 | 160 (the compiler emits a widening multiply; the same product built from `*` and `mulhi`: 1200) |
+| int64 × int64 (low 64 bits) | 2450 |
+| uint32 `floordiv` by a loop-invariant run-time divisor (`allow`, `kend`) | 390 (as cheap as a shift: Metal hoists a reciprocal) |
+| int64 `floordiv` by a run-time divisor | 276000 (none in the trainer's hot kernels: `udiv` / `divr` use float estimates) |
+| `bit_shr(v + bit_shl(1, k - 1), k)` (rshr), variable k | 2780 |
+| float32 → int32 | 660 |
+| float32 → int64 | Metal's 7775, now 3207 |
+| int64 → float32 | Metal's 9182, now 6130 (the same for values that fit in 32 bits) |
+
+The one clear inefficiency was the 64-bit conversions, which Metal does in ~30-36 operations. The prelude now has them in
+32-bit operations (`w_i2f` / `w_u2f`: the top 32 bits after a `clz` normalization with a sticky bit, converted with
+round to nearest even and scaled by a power of 2; `w_f2i` / `w_f2u`: the high word from `a 2^-32`, the low word from
+the exact remainder): the same values (tests/gpu_kernels.tern's conversions section: every bit position with the ties
+both ways, random values, both signs; a dropped sticky bit fails it). Their users: `divr` (softmax, twice per element),
+`udiv` (rope_tern_sg's levels, qrow), `isqrt64`. Kernel effects (hybrid_int_attn_bench against the previous generator's
+Metal, quiet GPU): softmax 887 → 835 µs (causal; with local / global attention's window parameters 961 → 890) and
+709 → 679 µs (bd3), rope_tern_sg -2-4%, the others unchanged. At 12 layers softmax is ~4.5% of the step's GPU time, so
+~0.3% of a step. Same integers: 4 steps of the run's config at 2
+layers give byte-identical checkpoints with the old and the new Metal (only `state.npy`'s training time differs), so the
+running training picks it up by resuming with a rebuilt trainer.
+
+Tried by hand-editing the generated Metal, timed in the same process, no gain (so the generator stays as it is):
+
+| pattern | result |
+|---|---|
+| `half(x)` instead of `half(float(x))` for the int → half staging stores (attn_s, attn_v) | ±1% |
+| attn_r's int32 slice loop: the 4 B values of a row as two `int2` threadgroup loads | ±1.5% |
+| attn_r's slice loop with plain `int` multiply-adds instead of the `as_type` wrapping helpers | ±2% |
+| the iexp products as explicit `mulhi` widening products | slower (as above: the compiler already widens) |
+
+Elsewhere the generated code is what one would write by hand: no bounds checks, read-only buffers `device const`,
+loops of a constant trip count up to 64 unrolled (local arrays stay in registers), scalar parameters in `constant`
+structs. What does cost is a kernel's own structure, not the code generator: attn_s stages its 32 × 32 tiles of q / dO
+and of the levels m one element per lane (8 rows per thread, each with its index arithmetic, two bounds tests and up to 4
+half stores); without its device loads (timing only) it is 27% faster. Rewritten by hand so that thread t stages 8
+consecutive d of row t / 4 (one bounds test per run of 8): scalar loads and stores, as tern can write it today, attn_s
+1209 → 985 µs (-18%) and dP 1388 → 1238 µs (-11%); with `int4` / `char4` loads and `half4` stores 1174 → 888 µs (-24%)
+and 1378 → 1125 µs (-18%); the same integers. That is ~1% of a step from the rewrite (attn_v stages its `Bt` tile the
+same way), and vector memory operations in gpu kernels (not in the language) would add ~0.4%: worth it once attn_s /
+attn_v are rewritten, not before.
+
+The rewrite is now in the kernel source (examples/hybrid_int_kernels.tern): attn_s's thread t stages the 8 consecutive
+d from 8 (t mod 4) of row t / 4 (its row test and index arithmetic once per run), attn_v's thread t the 16 consecutive
+d of key row t / 4 of `Bt`. hybrid_int_attn_bench against the previous source's Metal (TERN_GPU_MSL_LOAD of its dump),
+interleaved in one process, d768 / 8 heads / T 1024 / 2 sequences, with the 12-layer run sharing the GPU (absolute
+times ~2x the quiet ones above, medians up to 2x the minima, so only the ratios of the minima mean anything): attn_s
+-16% to -21% causal and -7% to -16% bd3 over 3 rounds; dP and attn_v within that GPU's noise (dP -10% to +3% in 4
+rounds, one at +18%; attn_v ±10%: its time is in the P pieces' passes, not the `Bt` staging), to be timed again on a
+quiet GPU. The same integers (the bench's check, causal and bd3; 4 steps of the run's config at 2 layers, stored and
+recomputed attention, give byte-identical checkpoints).
 
 ## Dispatch overhead and batching
 

@@ -74,6 +74,26 @@ inline long w_bfirst(long v) { return as_type<long>(w_bfirst(as_type<ulong>(v)))
 TERN_SG64(long)
 TERN_SG64(ulong)
 
+// 64-bit integer <-> float32 conversions in 32-bit operations: the same values as Metal's own (round to nearest even;
+// truncation toward zero), at a third (float -> int) to two thirds (int -> float) of their cost
+inline float w_u2f(ulong u) {
+    uint hi = uint(u >> 32), lo = uint(u), n = clz(hi);
+    uint top = (hi << (n & 31u)) | ((lo >> 1) >> (31u - (n & 31u))) | ((lo << (n & 31u)) != 0u ? 1u : 0u);
+    return hi == 0u ? float(lo) : float(top) * as_type<float>((159u - n) << 23);
+}
+inline float w_i2f(long v) {
+    float f = w_u2f(v < 0 ? 0UL - as_type<ulong>(v) : as_type<ulong>(v));
+    return v < 0 ? -f : f;
+}
+inline ulong w_f2u(float a) {
+    uint hi = uint(a * 2.3283064365386963e-10f);
+    return (ulong(hi) << 32) | ulong(uint(a - float(hi) * 4294967296.0f));
+}
+inline long w_f2i(float f) {
+    ulong u = w_f2u(fabs(f));
+    return as_type<long>(f < 0.0f ? 0UL - u : u);
+}
+
 // the lane's elements of an 8 x 8 simdgroup matrix: row, and the first of two columns
 inline uint w_mat_row(uint lane) { return ((lane / 4) & 4) + (lane / 2) % 4; }
 inline uint w_mat_col(uint lane) { return ((lane / 4) & 2) * 2 + (lane % 2) * 2; }
@@ -346,10 +366,10 @@ inline long f_divp(long a_num, long a_S, float a_rcp, device atomic_uint *_ferr,
         atomic_fetch_max_explicit(&_ferr[3], uint(23), memory_order_relaxed);
         return long(0L);
     }
-    long v84_q = long(fmin((float(a_num) * a_rcp), as_type<float>(1325400064u)));
+    long v84_q = w_f2i(fmin((w_i2f(a_num) * a_rcp), as_type<float>(1325400064u)));
     const long t86 = f_mul_q(a_S, uint(v84_q), I);
     long v85_r = w_sub(a_num, t86);
-    v84_q = max(w_add(v84_q, long((float(v85_r) * a_rcp))), long(0L));
+    v84_q = max(w_add(v84_q, w_f2i((w_i2f(v85_r) * a_rcp))), long(0L));
     const long t87 = f_mul_q(a_S, uint(v84_q), I);
     v85_r = w_sub(a_num, t87);
     while (true) {
@@ -434,7 +454,7 @@ kernel void head_loss(device const int *b_L [[buffer(0)]],
     v98_S = v89_red_s[uint(0)];
     long v101_h = w_shr(v98_S, ulong(long(1L)));
     long v102_t = b_tgt[v90_row];
-    float v103_rcp = (as_type<float>(1065353216u) / float(v98_S));
+    float v103_rcp = (as_type<float>(1065353216u) / w_i2f(v98_S));
     v94_i = v91_tid;
     while (true) {
         if (!((v94_i < P0.V))) break;
@@ -479,9 +499,9 @@ inline uint f_bwd_load_a(device const long *a_A, device const long *a_S, threadg
                 v116_u = long(0L);
             }
         }
-        a_Ap[w_add(w_mul(v113_mm, uint(16)), v112_kk)] = float((v116_u & long(8191L)));
-        a_Ap[w_add(w_add(uint(512), w_mul(v113_mm, uint(16))), v112_kk)] = float((w_shr(v116_u, ulong(long(13L))) & long(8191L)));
-        a_Ap[w_add(w_add(uint(1024), w_mul(v113_mm, uint(16))), v112_kk)] = float(w_shr(v116_u, ulong(long(26L))));
+        a_Ap[w_add(w_mul(v113_mm, uint(16)), v112_kk)] = w_i2f((v116_u & long(8191L)));
+        a_Ap[w_add(w_add(uint(512), w_mul(v113_mm, uint(16))), v112_kk)] = w_i2f((w_shr(v116_u, ulong(long(13L))) & long(8191L)));
+        a_Ap[w_add(w_add(uint(1024), w_mul(v113_mm, uint(16))), v112_kk)] = w_i2f(w_shr(v116_u, ulong(long(26L))));
         v111_e = w_add(v111_e, uint(256));
     }
     return v110_bad;
@@ -691,7 +711,7 @@ kernel void head_bwd_b64(device const long *b_A [[buffer(0)]],
             uint v187_k = w_add(v181_k0, v184_kk);
             float v188_b = float(as_type<float>(0u));
             if (bool(int((v186_n < P0.N)) & int((v187_k < v178_ke)))) {
-                v188_b = float(b_B[w_add(w_mul(ulong(v187_k), P0.sbk), w_mul(ulong(v186_n), P0.sbn))]);
+                v188_b = w_i2f(b_B[w_add(w_mul(ulong(v187_k), P0.sbk), w_mul(ulong(v186_n), P0.sbn))]);
             }
             v173_Bs[w_add(w_mul(v184_kk, uint(128)), v185_nn)] = v188_b;
             v183_e = w_add(v183_e, uint(256));

@@ -74,6 +74,26 @@ inline long w_bfirst(long v) { return as_type<long>(w_bfirst(as_type<ulong>(v)))
 TERN_SG64(long)
 TERN_SG64(ulong)
 
+// 64-bit integer <-> float32 conversions in 32-bit operations: the same values as Metal's own (round to nearest even;
+// truncation toward zero), at a third (float -> int) to two thirds (int -> float) of their cost
+inline float w_u2f(ulong u) {
+    uint hi = uint(u >> 32), lo = uint(u), n = clz(hi);
+    uint top = (hi << (n & 31u)) | ((lo >> 1) >> (31u - (n & 31u))) | ((lo << (n & 31u)) != 0u ? 1u : 0u);
+    return hi == 0u ? float(lo) : float(top) * as_type<float>((159u - n) << 23);
+}
+inline float w_i2f(long v) {
+    float f = w_u2f(v < 0 ? 0UL - as_type<ulong>(v) : as_type<ulong>(v));
+    return v < 0 ? -f : f;
+}
+inline ulong w_f2u(float a) {
+    uint hi = uint(a * 2.3283064365386963e-10f);
+    return (ulong(hi) << 32) | ulong(uint(a - float(hi) * 4294967296.0f));
+}
+inline long w_f2i(float f) {
+    ulong u = w_f2u(fabs(f));
+    return as_type<long>(f < 0.0f ? 0UL - u : u);
+}
+
 // the lane's elements of an 8 x 8 simdgroup matrix: row, and the first of two columns
 inline uint w_mat_row(uint lane) { return ((lane / 4) & 4) + (lane / 2) % 4; }
 inline uint w_mat_col(uint lane) { return ((lane / 4) & 2) * 2 + (lane % 2) * 2; }
@@ -83,9 +103,9 @@ struct tern_ids { uint3 gid, lid, tgid, ngroups; uint lindex, lane, sg; };
 inline float f_piece(long a_v, uint a_i, uint a_np, uint a_w, thread const tern_ids &I) {
     long v1_s = w_shr(a_v, ulong(w_mul(a_w, a_i)));
     if ((w_add(a_i, uint(1)) < a_np)) {
-        return float((v1_s & w_sub(w_shl(long(long(1L)), ulong(a_w)), long(1L))));
+        return w_i2f((v1_s & w_sub(w_shl(long(long(1L)), ulong(a_w)), long(1L))));
     }
-    return float(v1_s);
+    return w_i2f(v1_s);
     return as_type<float>(0u);
 }
 

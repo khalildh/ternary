@@ -37,6 +37,7 @@ type Tokenizer = {
     vocab: map[str, int],
     byte_id: ints,
     merges: map[int, int],
+    mt: list[ints],
     nv: int,
     specials: list[(ints, int)],
     special_ids: set[int],
@@ -46,15 +47,17 @@ type Tokenizer = {
     ndig: int,
     gc: ints,
     gc_hi: ints,
-    cache: map[int, int],
-    c_next: list[int],
-    c_word: list[int],
-    c_wpos: list[int],
-    c_tok: list[int],
-    c_tpos: list[int]
+    cache: list[ints],
+    c_n: ints
 }
 
-let _HASH_P = 9007199254740881
+# The piece cache: open addressing over cache[0] (2^k slots: entry index + 1, 0 = empty), the
+# entries in cache[1] (_CE ints each: hash, word start, word length, tokens start, token count),
+# the words' bytes in cache[2] and their tokens in cache[3]. c_n: entries, bytes, tokens used.
+let _CE = 5
+let _H40 = 1099511627775
+
+fn _cache_new() { return [ints_zeros(1024), ints_zeros(_CE * 512), ints_zeros(4096), ints_zeros(2048)] }
 
 # floor division / non-negative remainder for a >= 0, b > 0 (tern's `/` rounds to nearest)
 fn _fdiv(a, b) {
@@ -300,9 +303,9 @@ fn from_json(root) {
     let (cls, cls_hi) = _class_tables()
     let (gc, gc_hi) = _split_tables(mode)
     return Ok(Tokenizer {
-        pieces: pieces, vocab: vocab, byte_id: byte_id, merges: merges, nv: nv, specials: specials,
+        pieces: pieces, vocab: vocab, byte_id: byte_id, merges: merges, mt: _merge_table(merges), nv: nv, specials: specials,
         special_ids: special_ids, cls: cls, cls_hi: cls_hi, mode: mode, ndig: ndig, gc: gc, gc_hi: gc_hi,
-        cache: map_new(), c_next: [], c_word: [], c_wpos: [0], c_tok: [], c_tpos: [0]
+        cache: _cache_new(), c_n: ints_zeros(3)
     })
 }
 
@@ -457,6 +460,12 @@ fn vocab_size(tok) { return tok.nv }
 # the BPE of the bytes b[a..e) as one piece (no pre-tokenization, no cache): token ids
 fn merge_bytes(tok, b, a, e) { return _bpe(tok, b, a, e) }
 
+# the same with a given algorithm: 0 the pair rescan, 1 the priority queue (the same tokens; for tests, timing)
+fn merge_bytes_with(tok, b, a, e, how) {
+    if how == 1 { return _bpe_heap(tok, b, a, e) }
+    return _bpe_scan(tok, b, a, e)
+}
+
 fn _cmp_first(x, y) { return x.0 <=> y.0 }
 
 # the merges in rank order, as (a, b) pairs of ids
@@ -485,31 +494,172 @@ fn token_id(tok, s) { return map_get(tok.vocab, s) }
 
 # ------------------------------------------------------------------ BPE
 
+# The merges as an open-addressing table for _mrank: [keys, values], 2^k slots (at most half full), key a · nv + b
+# (-1: empty), value rank · nv + the merged token (tok.merges' entries; the map stays for the other uses)
+fn _merge_table(merges) {
+    let cap = 16
+    let items = map_items(merges)
+    while cap < 2 * len(items) + 2 { cap = 2 * cap }
+    let ks = ints_zeros(cap)
+    let vs = ints_zeros(cap)
+    for s in 0..cap { ks[s] = -1 }
+    for (k, v) in items {
+        let s = _mslot(k, cap - 1)
+        while ks[s] >= 0 { s = bit_and(s + 1, cap - 1) }
+        ks[s] = k
+        vs[s] = v
+    }
+    return [ks, vs]
+}
+
+fn _mslot(k, mask) { return bit_and(bit_xor(k, bit_shr(k, 17)) * 40503, mask) }
+
+# tok.merges' value for the pair key k (a · nv + b < 2^36), INT_MAX if the pair does not merge
+fn _mrank(mt, k) {
+    let ks = mt[0]
+    let mask = len(ks) - 1
+    let s = _mslot(k, mask)
+    while ks[s] >= 0 {
+        if ks[s] == k { return mt[1][s] }
+        s = bit_and(s + 1, mask)
+    }
+    return INT_MAX
+}
+
+# Pieces of at least this many bytes are merged by _bpe_heap (a priority queue: ~n log n), shorter ones by
+# _bpe_scan (a rescan of the pairs per merge: ~n^2, cheaper for short pieces). Both give the same tokens.
+let BPE_HEAP_MIN = 8
+
 # merge the bytes b[a..e) into token ids
 fn _bpe(tok, b, a, e) {
+    if e - a >= BPE_HEAP_MIN && e - a < 1048576 { return _bpe_heap(tok, b, a, e) }
+    return _bpe_scan(tok, b, a, e)
+}
+
+# BPE with a min-heap of candidate pairs keyed rank · 2^20 + position over a linked list of symbols. The queue
+# pops the lowest rank, and equal ranks (the same pair: ranks are unique) left to right, as _bpe_scan merges; a pair
+# that involves a merged token always ranks after the merge that made it, so the order of merges is the same. Keys
+# made stale by a merge (a removed position, or a pair that changed) are skipped when popped.
+fn _bpe_heap(tok, b, a, e) {
+    let nv = tok.nv
+    let n = e - a
+    let sym = ints_zeros(n)
+    let nxt = ints_zeros(n)
+    let prv = ints_zeros(n)
+    let dead = ints_zeros(n)
+    for k in 0..n {
+        sym[k] = tok.byte_id[b[a + k]]
+        nxt[k] = k + 1
+        prv[k] = k - 1
+    }
+    nxt[n - 1] = -1
+    let hp = ints_zeros(3 * n + 1)
+    let hn = 0
+    for k in 0..n - 1 {
+        let v = _mrank(tok.mt, sym[k] * nv + sym[k + 1])
+        if v != INT_MAX {
+            hn = _hpush(hp, hn, _fdiv(v, nv) * 1048576 + k)
+        }
+    }
+    while hn > 0 {
+        let key = hp[0]
+        hn = _hpop(hp, hn)
+        let pos = bit_and(key, 1048575)
+        let rank = bit_shr(key, 20)
+        let q = nxt[pos]
+        if dead[pos] == 0 && q >= 0 {
+            let v = _mrank(tok.mt, sym[pos] * nv + sym[q])
+            if v != INT_MAX && _fdiv(v, nv) == rank {
+                sym[pos] = v - rank * nv
+                dead[q] = 1
+                nxt[pos] = nxt[q]
+                if nxt[q] >= 0 { prv[nxt[q]] = pos }
+                let l = prv[pos]
+                if l >= 0 {
+                    let w = _mrank(tok.mt, sym[l] * nv + sym[pos])
+                    if w != INT_MAX { hn = _hpush(hp, hn, _fdiv(w, nv) * 1048576 + l) }
+                }
+                let r = nxt[pos]
+                if r >= 0 {
+                    let w = _mrank(tok.mt, sym[pos] * nv + sym[r])
+                    if w != INT_MAX { hn = _hpush(hp, hn, _fdiv(w, nv) * 1048576 + pos) }
+                }
+            }
+        }
+    }
+    let m = 0
+    let k = 0
+    while k >= 0 {
+        m = m + 1
+        k = nxt[k]
+    }
+    let out = ints_zeros(m)
+    m = 0
+    k = 0
+    while k >= 0 {
+        out[m] = sym[k]
+        m = m + 1
+        k = nxt[k]
+    }
+    return out
+}
+
+# push v onto the min-heap hp[0..hn): the new size
+fn _hpush(hp, hn, v) {
+    let i = hn
+    hp[i] = v
+    while i > 0 {
+        let p = _fdiv(i - 1, 2)
+        if hp[p] <= hp[i] { break }
+        let t = hp[p]
+        hp[p] = hp[i]
+        hp[i] = t
+        i = p
+    }
+    return hn + 1
+}
+
+# remove the minimum hp[0] of the min-heap hp[0..hn): the new size
+fn _hpop(hp, hn) {
+    let m = hn - 1
+    hp[0] = hp[m]
+    let i = 0
+    while true {
+        let l = 2 * i + 1
+        if l >= m { break }
+        let c = l
+        if l + 1 < m && hp[l + 1] < hp[l] { c = l + 1 }
+        if hp[i] <= hp[c] { break }
+        let t = hp[c]
+        hp[c] = hp[i]
+        hp[i] = t
+        i = c
+    }
+    return m
+}
+
+# merge the bytes b[a..e) into token ids: repeatedly the lowest-rank pair, every occurrence left to right
+fn _bpe_scan(tok, b, a, e) {
     let nv = tok.nv
     let sym = ints_zeros(e - a)
     for k in a..e { sym[k - a] = tok.byte_id[b[k]] }
     let n = e - a
     while n > 1 {
         let best = INT_MAX
+        let kb = 0
         for k in 0..n - 1 {
-            let r = map_get_or(tok.merges, sym[k] * nv + sym[k + 1], INT_MAX)
-            if r < best { best = r }
+            let r = _mrank(tok.mt, sym[k] * nv + sym[k + 1])
+            if r < best {
+                best = r
+                kb = k
+            }
         }
         if best == INT_MAX { break }
         let rank = _fdiv(best, nv)
         let m = best - rank * nv
-        let p = 0
-        let q = 0
         # (the pair of the best rank)
-        for k in 0..n - 1 {
-            if map_get_or(tok.merges, sym[k] * nv + sym[k + 1], INT_MAX) == best {
-                p = sym[k]
-                q = sym[k + 1]
-                break
-            }
-        }
+        let p = sym[kb]
+        let q = sym[kb + 1]
         # merge every occurrence, left to right
         let w = 0
         let k = 0
@@ -533,43 +683,84 @@ fn _bpe(tok, b, a, e) {
     return out
 }
 
-# append the tokens of the piece b[a..e) to out (cached)
-fn _piece(tok, b, a, e, out) {
-    if e - a == 1 {
-        push(out, tok.byte_id[b[a]])
-        return
-    }
+# the piece b[a..e), cached: its cache entry (its tokens are cache[3][x + 3 .. x + 3 + x + 4)
+# for x = _CE · entry), or -1 - id for a single byte
+fn _piece(tok, b, a, e) {
+    if e - a == 1 { return -1 - tok.byte_id[b[a]] }
     let h = e - a
-    for k in a..e { h = (h * 257 + b[k]) % _HASH_P }
-    let ent = map_get_or(tok.cache, h, -1)
-    while ent >= 0 {
-        let w0 = tok.c_wpos[ent]
-        let w1 = tok.c_wpos[ent + 1]
-        let same = w1 - w0 == e - a
-        if same {
-            for k in 0..e - a {
-                if tok.c_word[w0 + k] != b[a + k] {
+    for k in a..e { h = bit_and(h * 1000003 + b[k], _H40) }
+    let slots = tok.cache[0]
+    let ce = tok.cache[1]
+    let mask = len(slots) - 1
+    let s = bit_and(h, mask)
+    while slots[s] != 0 {
+        let x = _CE * (slots[s] - 1)
+        if ce[x] == h & ce[x + 2] == e - a {
+            let cw = tok.cache[2]
+            let w0 = ce[x + 1] - a
+            let same = true
+            for k in a..e {
+                if cw[w0 + k] != b[k] {
                     same = false
                     break
                 }
             }
+            if same { return slots[s] - 1 }
         }
-        if same {
-            for k in tok.c_tpos[ent]..tok.c_tpos[ent + 1] { push(out, tok.c_tok[k]) }
-            return
-        }
-        ent = tok.c_next[ent]
+        s = bit_and(s + 1, mask)
     }
-    let ids = _bpe(tok, b, a, e)
-    for x in ids { push(out, x) }
-    # new cache entry: chained before the bucket's previous head
-    let idx = len(tok.c_next)
-    push(tok.c_next, map_get_or(tok.cache, h, -1))
-    map_set(tok.cache, h, idx)
-    for k in a..e { push(tok.c_word, b[k]) }
-    push(tok.c_wpos, len(tok.c_word))
-    for x in ids { push(tok.c_tok, x) }
-    push(tok.c_tpos, len(tok.c_tok))
+    return _cache_add(tok, b, a, e, h, _bpe(tok, b, a, e))
+}
+
+# ints of length >= n holding v's first `used` values
+fn _grown(v, used, n) {
+    if n <= len(v) { return v }
+    let m = 2 * len(v)
+    while m < n { m = 2 * m }
+    let w = ints_zeros(m)
+    for k in 0..used { w[k] = v[k] }
+    return w
+}
+
+# a new cache entry for the piece b[a..e) with hash h and tokens ids (the table at most half
+# full): its index
+fn _cache_add(tok, b, a, e, h, ids) {
+    let c = tok.cache
+    let n = tok.c_n
+    let idx = n[0]
+    if 2 * (idx + 1) > len(c[0]) {
+        let slots = ints_zeros(2 * len(c[0]))
+        let mask = len(slots) - 1
+        for q in 0..idx {
+            let s = bit_and(c[1][_CE * q], mask)
+            while slots[s] != 0 { s = bit_and(s + 1, mask) }
+            slots[s] = q + 1
+        }
+        c[0] = slots
+    }
+    c[1] = _grown(c[1], _CE * idx, _CE * (idx + 1))
+    c[2] = _grown(c[2], n[1], n[1] + e - a)
+    c[3] = _grown(c[3], n[2], n[2] + len(ids))
+    let ce = c[1]
+    let x = _CE * idx
+    ce[x] = h
+    ce[x + 1] = n[1]
+    ce[x + 2] = e - a
+    ce[x + 3] = n[2]
+    ce[x + 4] = len(ids)
+    let cw = c[2]
+    for k in a..e { cw[n[1] + k - a] = b[k] }
+    let ct = c[3]
+    for k in 0..len(ids) { ct[n[2] + k] = ids[k] }
+    n[0] = idx + 1
+    n[1] = n[1] + e - a
+    n[2] = n[2] + len(ids)
+    let slots = c[0]
+    let mask = len(slots) - 1
+    let s = bit_and(h, mask)
+    while slots[s] != 0 { s = bit_and(s + 1, mask) }
+    slots[s] = idx + 1
+    return idx
 }
 
 # length of a contraction ('s 't 're 've 'm 'll 'd) at b[i], or 0
@@ -589,9 +780,75 @@ fn encode_ordinary(tok, b, lo, hi, out) {
     let i = lo
     while i < hi {
         let j = next_piece(tok, b, i, hi)
-        _piece(tok, b, i, j, out)
+        let r = _piece(tok, b, i, j)
+        if r < 0 {
+            push(out, -1 - r)
+        } else {
+            let ce = tok.cache[1]
+            let ct = tok.cache[3]
+            let x = _CE * r
+            for k in ce[x + 3]..ce[x + 3] + ce[x + 4] { push(out, ct[k]) }
+        }
         i = j
     }
+}
+
+# A growable buffer of token ids, for encoding large texts (encode_ids): faster than pushing
+# onto a list. Its ids are the first ids_len(o) values of ids_data(o).
+type Ids = { v: list[ints], n: ints }
+
+fn ids_new() { return Ids { v: [ints_zeros(1024)], n: ints_zeros(1) } }
+fn ids_len(o) { return o.n[0] }
+fn ids_data(o) { return o.v[0] }
+fn ids_clear(o) { o.n[0] = 0 }
+
+fn ids_push(o, x) {
+    let n = o.n[0]
+    if n == len(o.v[0]) { o.v[0] = _grown(o.v[0], n, n + 1) }
+    let d = o.v[0]
+    d[n] = x
+    o.n[0] = n + 1
+}
+
+# the ids as a list
+fn ids_list(o) {
+    let d = o.v[0]
+    let out = []
+    for k in 0..o.n[0] { push(out, d[k]) }
+    return out
+}
+
+# encode_ordinary into an Ids buffer
+fn encode_ids(tok, b, lo, hi, o) {
+    let i = lo
+    let n = o.n[0]
+    let d = o.v[0]
+    while i < hi {
+        let j = next_piece(tok, b, i, hi)
+        let r = _piece(tok, b, i, j)
+        if r < 0 {
+            if n == len(d) {
+                d = _grown(d, n, n + 1)
+                o.v[0] = d
+            }
+            d[n] = -1 - r
+            n = n + 1
+        } else {
+            let ce = tok.cache[1]
+            let ct = tok.cache[3]
+            let x = _CE * r
+            let t0 = ce[x + 3]
+            let m = ce[x + 4]
+            if n + m > len(d) {
+                d = _grown(d, n, n + m)
+                o.v[0] = d
+            }
+            for k in 0..m { d[n + k] = ct[t0 + k] }
+            n = n + m
+        }
+        i = j
+    }
+    o.n[0] = n
 }
 
 # The pre-tokenizer (the GPT-2 regex above): the end of the piece of b[i..hi) that starts at i.
@@ -662,9 +919,10 @@ fn splitter_mode(mode, ndig) {
     let (cls, cls_hi) = _class_tables()
     let (gc, gc_hi) = _split_tables(mode)
     return Tokenizer {
-        pieces: [], vocab: map_new(), byte_id: ints_zeros(256), merges: map_new(), nv: 0, specials: [],
+        pieces: [], vocab: map_new(), byte_id: ints_zeros(256), merges: map_new(), mt: _merge_table(map_new()), nv: 0,
+        specials: [],
         special_ids: set_new(), cls: cls, cls_hi: cls_hi, mode: mode, ndig: ndig, gc: gc, gc_hi: gc_hi,
-        cache: map_new(), c_next: [], c_word: [], c_wpos: [0], c_tok: [], c_tpos: [0]
+        cache: _cache_new(), c_n: ints_zeros(3)
     }
 }
 
