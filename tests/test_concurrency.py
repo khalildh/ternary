@@ -421,6 +421,50 @@ def test_gc_thread_caches_many_tasks(tmp_path):
     assert (out, rc) == (expected, 0)
 
 
+PAR_IN_TASKS = """
+fn work(seed, m) {
+    let n = 20000
+    let a = ints_zeros(n)
+    let total = 0
+    for round in 0..N_ROUNDS {
+        let junk = []
+        for i in 0..20000 { push(junk, i + round) }
+        parallel for i in 0..n {
+            let s = 0
+            for k in 0..m { s = s + (i * k + seed) % 7 }
+            a[i] = s
+        }
+        total = total + a[n - 1] + len(junk)
+    }
+    return total
+}
+let m = len(args()) + M_INNER
+let ts = []
+for s in 0..4 { push(ts, spawn work(s, m)) }
+let t = 0
+for tk in ts { t = t + join(tk) }
+print(t)
+"""
+
+
+def par_in_tasks(rounds, m):
+    src = PAR_IN_TASKS.replace("N_ROUNDS", str(rounds)).replace("M_INNER", str(m))
+    last = [sum((19999 * k + s + 3) % 7 - 3 for k in range(m)) for s in range(4)]  # (tern's % is balanced)
+    return src, f"{sum(rounds * (x + 20000) for x in last)}\n"
+
+
+@needs_arm64
+@pytest.mark.parametrize("stress", [False, True])
+def test_parallel_for_in_allocating_tasks(tmp_path, stress):
+    """Tasks that allocate while each runs `parallel for` loops whose bodies poll the collector (an inner loop of a
+    length the compiler cannot bound). The loops' worker threads used to register with the collector at those polls
+    (rt_gc_safepoint -> me()) and block on gc_lock while a collection held it and waited for the loops' callers:
+    a deadlock, nearly every run."""
+    src, expected = par_in_tasks(200 if not stress else 20, 200)
+    out, rc = native(src, tmp_path, stress=stress, seconds=120)
+    assert (out, rc) == (expected, 0)
+
+
 @needs_arm64
 def test_gc_thread_caches_stress(tmp_path):
     """The same under TERN_GC_STRESS=1: every allocation collects and finds caches to empty."""
