@@ -159,6 +159,12 @@ What the tern tools gained for it:
   packed key; tested at 70000 against HF); and a nested start: `init=TOKENIZER.json` keeps that tokenizer's ids,
   strings and merges as the first ones (its special tokens' ids, the names from the new list) and continues from the
   words as it encodes them.
+- **SuperBPE** (`pre=super1`, bpe.tern mode 2): a second stage whose pre-tokenizer is split1's except that a run of
+  letters takes up to 3 more ` word`s joined by single spaces (`[\p{L}\p{M}]+(?: [\p{L}\p{M}]+){0,3}`), so merges can
+  cross word boundaries. Train stage 1 with `split1` to part of the vocabulary, then stage 2 with `super1` and
+  `init=` stage 1's tokenizer.json. On 32 MB held out (stage 1 at 120k or 90k of 3^11, the same): 8.1 % fewer
+  tokens overall (English 13.3 %, fr/es/pt 10.8 %, Python 6.6 %, Russian 4.0 %, CJK 0.1 %), encoding ~2x slower.
+  HF's `tokenizers` loads the tokenizer.json and gives the same ids (`tests/test_bpe_split.py`).
 - **Wide token files**: `examples/tokenize.tern` writes trit11 for a vocabulary above 65536 tokens up to 3^11 and
   uint32 above (`tinystories.out_format`: the directory's meta.json "dtype" if it has one, else the vocabulary's
   default, recorded in a new meta.json), which `phase0/web_data.py` (`--encoder tern`) and `phase0/mix_data.py`

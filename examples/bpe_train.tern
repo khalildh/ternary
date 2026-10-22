@@ -18,7 +18,8 @@
 #    position, as HF's serialization does.
 #
 # Options (train_file_opts): the pre-tokenizer ("bytelevel": GPT-2's regex, the default; "split1" /
-# "split3": bpe.tern's split mode, DeepSeek-style, single digits / groups of <= 3), vocabularies up
+# "split3": bpe.tern's split mode, DeepSeek-style, single digits / groups of <= 3; "super1": split1 with
+# runs of up to 4 words, SuperBPE's second stage, trained with init= from a split1 tokenizer), vocabularies up
 # to 2^18 ids (token files above 65536 are uint32: examples/tokenize.tern), and a nested start
 # (init=): an existing tokenizer.json's vocabulary and merges are kept as they are (the same ids,
 # its special tokens' ids, possibly renamed) and training continues from the words as that
