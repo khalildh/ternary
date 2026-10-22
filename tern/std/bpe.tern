@@ -459,6 +459,12 @@ fn vocab_size(tok) { return tok.nv }
 # the BPE of the bytes b[a..e) as one piece (no pre-tokenization, no cache): token ids
 fn merge_bytes(tok, b, a, e) { return _bpe(tok, b, a, e) }
 
+# the same with a given algorithm: 0 the pair rescan, 1 the priority queue (the same tokens; for tests, timing)
+fn merge_bytes_with(tok, b, a, e, how) {
+    if how == 1 { return _bpe_heap(tok, b, a, e) }
+    return _bpe_scan(tok, b, a, e)
+}
+
 fn _cmp_first(x, y) { return x.0 <=> y.0 }
 
 # the merges in rank order, as (a, b) pairs of ids
@@ -487,8 +493,120 @@ fn token_id(tok, s) { return map_get(tok.vocab, s) }
 
 # ------------------------------------------------------------------ BPE
 
+# Pieces of at least this many bytes are merged by _bpe_heap (a priority queue: ~n log n), shorter ones by
+# _bpe_scan (a rescan of the pairs per merge: ~n^2, cheaper for short pieces). Both give the same tokens.
+let BPE_HEAP_MIN = 8
+
 # merge the bytes b[a..e) into token ids
 fn _bpe(tok, b, a, e) {
+    if e - a >= BPE_HEAP_MIN && e - a < 1048576 { return _bpe_heap(tok, b, a, e) }
+    return _bpe_scan(tok, b, a, e)
+}
+
+# BPE with a min-heap of candidate pairs keyed rank · 2^20 + position over a linked list of symbols. The queue
+# pops the lowest rank, and equal ranks (the same pair: ranks are unique) left to right, as _bpe_scan merges; a pair
+# that involves a merged token always ranks after the merge that made it, so the order of merges is the same. Keys
+# made stale by a merge (a removed position, or a pair that changed) are skipped when popped.
+fn _bpe_heap(tok, b, a, e) {
+    let nv = tok.nv
+    let n = e - a
+    let sym = ints_zeros(n)
+    let nxt = ints_zeros(n)
+    let prv = ints_zeros(n)
+    let dead = ints_zeros(n)
+    for k in 0..n {
+        sym[k] = tok.byte_id[b[a + k]]
+        nxt[k] = k + 1
+        prv[k] = k - 1
+    }
+    nxt[n - 1] = -1
+    let hp = ints_zeros(3 * n + 1)
+    let hn = 0
+    for k in 0..n - 1 {
+        let v = map_get_or(tok.merges, sym[k] * nv + sym[k + 1], INT_MAX)
+        if v != INT_MAX {
+            hn = _hpush(hp, hn, _fdiv(v, nv) * 1048576 + k)
+        }
+    }
+    while hn > 0 {
+        let key = hp[0]
+        hn = _hpop(hp, hn)
+        let pos = bit_and(key, 1048575)
+        let rank = bit_shr(key, 20)
+        let q = nxt[pos]
+        if dead[pos] == 0 && q >= 0 {
+            let v = map_get_or(tok.merges, sym[pos] * nv + sym[q], INT_MAX)
+            if v != INT_MAX && _fdiv(v, nv) == rank {
+                sym[pos] = v - rank * nv
+                dead[q] = 1
+                nxt[pos] = nxt[q]
+                if nxt[q] >= 0 { prv[nxt[q]] = pos }
+                let l = prv[pos]
+                if l >= 0 {
+                    let w = map_get_or(tok.merges, sym[l] * nv + sym[pos], INT_MAX)
+                    if w != INT_MAX { hn = _hpush(hp, hn, _fdiv(w, nv) * 1048576 + l) }
+                }
+                let r = nxt[pos]
+                if r >= 0 {
+                    let w = map_get_or(tok.merges, sym[pos] * nv + sym[r], INT_MAX)
+                    if w != INT_MAX { hn = _hpush(hp, hn, _fdiv(w, nv) * 1048576 + pos) }
+                }
+            }
+        }
+    }
+    let m = 0
+    let k = 0
+    while k >= 0 {
+        m = m + 1
+        k = nxt[k]
+    }
+    let out = ints_zeros(m)
+    m = 0
+    k = 0
+    while k >= 0 {
+        out[m] = sym[k]
+        m = m + 1
+        k = nxt[k]
+    }
+    return out
+}
+
+# push v onto the min-heap hp[0..hn): the new size
+fn _hpush(hp, hn, v) {
+    let i = hn
+    hp[i] = v
+    while i > 0 {
+        let p = _fdiv(i - 1, 2)
+        if hp[p] <= hp[i] { break }
+        let t = hp[p]
+        hp[p] = hp[i]
+        hp[i] = t
+        i = p
+    }
+    return hn + 1
+}
+
+# remove the minimum hp[0] of the min-heap hp[0..hn): the new size
+fn _hpop(hp, hn) {
+    let m = hn - 1
+    hp[0] = hp[m]
+    let i = 0
+    while true {
+        let l = 2 * i + 1
+        if l >= m { break }
+        let c = l
+        if l + 1 < m && hp[l + 1] < hp[l] { c = l + 1 }
+        if hp[i] <= hp[c] { break }
+        let t = hp[c]
+        hp[c] = hp[i]
+        hp[i] = t
+        i = c
+    }
+    return m
+}
+
+# merge the bytes b[a..e) into token ids: repeatedly the lowest-rank pair, every occurrence left to right
+fn _bpe_scan(tok, b, a, e) {
     let nv = tok.nv
     let sym = ints_zeros(e - a)
     for k in a..e { sym[k - a] = tok.byte_id[b[k]] }
