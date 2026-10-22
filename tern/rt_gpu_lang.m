@@ -320,18 +320,35 @@ static NSMutableDictionary<NSString *, id<MTLComputePipelineState>> *gk_pipes;
 
 static id<MTLComputePipelineState> gk_pipeline_new(const char *msl, const char *mname, const char *name);
 
+// TERN_GPU_MSL_DUMP=path writes the program's MSL there; TERN_GPU_MSL_LOAD=path compiles that file instead: a
+// hand-edited copy of the dump (the same kernels and bindings), for timing generated against edited Metal. With
+// TERN_GPU_MSL_VARIANT=0 (read at every launch: a program may setenv it) launches use the program's own MSL again, so a
+// benchmark can alternate the two within one process (examples/hybrid_int_attn_bench.tern; docs/gpu_training.md
+// "What the generated Metal costs")
+static const char *gk_load_path(void) {
+    const char *load = getenv("TERN_GPU_MSL_LOAD");
+    return load && *load ? load : NULL;
+}
+static int gk_use_file(void) {
+    if (!gk_load_path()) return 0;
+    const char *v = getenv("TERN_GPU_MSL_VARIANT");
+    return !(v && v[0] == '0');
+}
+
 // the pipelines by the addresses of the (constant) source and name strings the compiled program passes,
-// before hashing the source: a launch then costs no pass over the whole program's MSL
-static struct { const char *msl, *mname; void *pipe; } gk_recent[64];
+// before hashing the source: a launch then costs no pass over the whole program's MSL (per variant)
+static struct { const char *msl, *mname; void *pipe; } gk_recent[2][64];
 
 static id<MTLComputePipelineState> gk_pipeline(const char *msl, const char *mname, const char *name) {
-    for (int i = 0; i < 64 && gk_recent[i].msl; i++)
-        if (gk_recent[i].msl == msl && gk_recent[i].mname == mname) return (__bridge id<MTLComputePipelineState>)gk_recent[i].pipe;
+    int f = gk_use_file();
+    for (int i = 0; i < 64 && gk_recent[f][i].msl; i++)
+        if (gk_recent[f][i].msl == msl && gk_recent[f][i].mname == mname)
+            return (__bridge id<MTLComputePipelineState>)gk_recent[f][i].pipe;
     id<MTLComputePipelineState> p = gk_pipeline_new(msl, mname, name);
     for (int i = 0; i < 64; i++)
-        if (!gk_recent[i].msl) {
-            gk_recent[i].msl = msl, gk_recent[i].mname = mname;
-            gk_recent[i].pipe = (__bridge void *)p;   // also held by gk_pipes
+        if (!gk_recent[f][i].msl) {
+            gk_recent[f][i].msl = msl, gk_recent[f][i].mname = mname;
+            gk_recent[f][i].pipe = (__bridge void *)p;   // also held by gk_pipes
             break;
         }
     return p;
@@ -339,19 +356,28 @@ static id<MTLComputePipelineState> gk_pipeline(const char *msl, const char *mnam
 
 static id<MTLComputePipelineState> gk_pipeline_new(const char *msl, const char *mname, const char *name) {
     if (!gk_pipes) gk_pipes = [NSMutableDictionary new];
-    NSString *key = [NSString stringWithFormat:@"%llx:%s", (unsigned long long)fnv1a(msl), mname];
+    int f = gk_use_file();
+    NSString *key = [NSString stringWithFormat:@"%llx:%d:%s", (unsigned long long)fnv1a(msl), f, mname];
     id<MTLComputePipelineState> p = gk_pipes[key];
     if (p) return p;
     NSError *err = nil;
-    // one library per program source (all its kernels), compiled once
-    static NSMutableDictionary<NSNumber *, id<MTLLibrary>> *gk_libs;
+    // one library per program source (all its kernels) and variant, compiled once
+    static NSMutableDictionary<NSString *, id<MTLLibrary>> *gk_libs;
     if (!gk_libs) gk_libs = [NSMutableDictionary new];
-    NSNumber *lkey = @(fnv1a(msl));
+    NSString *lkey = [NSString stringWithFormat:@"%llx:%d", (unsigned long long)fnv1a(msl), f];
     id<MTLLibrary> lib = gk_libs[lkey];
     if (!lib) {
         MTLCompileOptions *opts = [MTLCompileOptions new];
         opts.mathMode = MTLMathModeSafe;
-        lib = [device newLibraryWithSource:@(msl) options:opts error:&err];
+        const char *dump = getenv("TERN_GPU_MSL_DUMP");
+        NSString *src = @(msl);
+        if (dump && *dump) [src writeToFile:@(dump) atomically:YES encoding:NSUTF8StringEncoding error:nil];
+        if (f) {
+            NSString *s = [NSString stringWithContentsOfFile:@(gk_load_path()) encoding:NSUTF8StringEncoding error:nil];
+            if (!s) rt_error("TERN_GPU_MSL_LOAD: cannot read the file");
+            src = s;
+        }
+        lib = [device newLibraryWithSource:src options:opts error:&err];
         if (lib) gk_libs[lkey] = lib;
     }
     id<MTLFunction> fn = lib ? [lib newFunctionWithName:@(mname)] : nil;
@@ -371,13 +397,22 @@ typedef struct { char kind, code; const char *name; int nlen; } gk_param_t;
 
 #include "rt_gpu_batch.h"
 int rt_pos_line(const void *pc);  // tern/rt.c
+void rt_batch_gk(const char *sig);  // tern/rt_gpu_batch.m
+
+// gpu_fail (docs/LANGUAGE.md §32): every launch binds status words at buffer index 30 (tern/gpuk.py FAIL_INDEX; a
+// kernel that cannot call gpu_fail does not read it): in a GPU batch the op's status slot (the batch reports it at
+// its sync), else gk_fail_words, read after the wait. Bit 31 of word 0: some thread called gpu_fail; word 3: the
+// largest code. The error is tern/gpuk_sim.py fail_message's.
+#define GK_FAIL_INDEX 30
+static id<MTLBuffer> gk_fail_words;
 
 // A launch inside a GPU batch (gpu_batch_begin .. gpu_batch_end, tern/rt_gpu_batch.m): encoded into the batch's
 // command buffer after a buffer barrier (so it sees every earlier queued kernel's writes), not waited for. Every
 // buffer is bound in place (a heap window or a no-copy view, kept alive until the sync) and recorded as possibly
 // written, so a CPU op that touches it before the batch ends waits for the GPU first.
-static void gk_launch_batched(const char *msl, const char *mname, const char *name, const int64_t *argv,
-                              const gk_param_t *ps, int np, const int64_t *g, unsigned tx, unsigned ty, unsigned tz) {
+static void gk_launch_batched(const char *msl, const char *mname, const char *name, const char *sig,
+                              const int64_t *argv, const gk_param_t *ps, int np, const int64_t *g, unsigned tx,
+                              unsigned ty, unsigned tz) {
     char msg[512];
     if (!gpu_init()) {
         snprintf(msg, sizeof msg, "launch %s: no Metal device (gpu kernels need the GPU)", name);
@@ -386,8 +421,13 @@ static void gk_launch_batched(const char *msl, const char *mname, const char *na
     @autoreleasepool {
         id<MTLComputePipelineState> pipe = gk_pipeline(msl, mname, name);
         rt_batch_op(0, NULL, 0, NULL, 0, NULL, 0, NULL);
+        rt_batch_gk(sig);
         // TERN_GPU_BATCH_PROF=2: the profile per kernel and grid; 3: per kernel, grid and the tern functions
         // calling launch (the source lines of the three innermost tern call sites), e.g. immh[12x64x1]@1093<1247<1296
+        // (with TERN_GPU_MSL_LOAD the variant is part of the name: NAME#generated, NAME#edited)
+        char vn[200];
+        const char *pname = name;
+        if (gk_load_path()) snprintf(vn, sizeof vn, "%s#%s", name, gk_use_file() ? "edited" : "generated"), pname = vn;
         static int prof_grid = -1;
         if (prof_grid < 0) {
             const char *e = getenv("TERN_GPU_BATCH_PROF");
@@ -395,7 +435,7 @@ static void gk_launch_batched(const char *msl, const char *mname, const char *na
         }
         if (prof_grid == 2) {
             char pn[256];
-            int o = snprintf(pn, sizeof pn, "%s[%lldx%lldx%lld]", name, (long long)g[0], (long long)g[1],
+            int o = snprintf(pn, sizeof pn, "%s[%lldx%lldx%lld]", pname, (long long)g[0], (long long)g[1],
                              (long long)g[2]);
             void **fp = __builtin_frame_address(0);
             int got = 0;
@@ -410,13 +450,16 @@ static void gk_launch_batched(const char *msl, const char *mname, const char *na
             rt_batch_prof_name(pn);
         } else if (prof_grid) {
             char pn[160];
-            snprintf(pn, sizeof pn, "%s[%lldx%lldx%lld]", name, (long long)g[0], (long long)g[1], (long long)g[2]);
+            snprintf(pn, sizeof pn, "%s[%lldx%lldx%lld]", pname, (long long)g[0], (long long)g[1], (long long)g[2]);
             rt_batch_prof_name(pn);
         } else {
-            rt_batch_prof_name(name);
+            rt_batch_prof_name(pname);
         }
         id<MTLComputeCommandEncoder> enc = rt_batch_encoder();
         [enc setComputePipelineState:pipe];
+        NSUInteger so = 0;
+        id<MTLBuffer> sb = rt_batch_slot(&so);
+        [enc setBuffer:sb offset:so atIndex:GK_FAIL_INDEX];
         int index = 0;
         unsigned char blob[512];
         for (int k = 0; k < np;) {
@@ -466,6 +509,7 @@ static void gk_launch_batched(const char *msl, const char *mname, const char *na
 void rt_gpuk_launch(const char *msl, const char *mname, const char *sig, const int64_t *argv, int64_t groups,
                     int64_t groups_list) {
     char msg[512], name[128];
+    const char *sig0 = sig;
     snprintf(name, sizeof name, "%.*s", (int)(strchr(sig, ';') - sig), sig);
     sig = strchr(sig, ';') + 1;
     int64_t g[3] = {1, 1, 1};
@@ -525,7 +569,7 @@ void rt_gpuk_launch(const char *msl, const char *mname, const char *sig, const i
     }
     if (g[0] == 0 || g[1] == 0 || g[2] == 0) return;
     if (rt_batch_on()) {  // inside gpu_batch_begin .. gpu_batch_end: queued, not waited for
-        gk_launch_batched(msl, mname, name, argv, ps, np, g, tx, ty, tz);
+        gk_launch_batched(msl, mname, name, sig0, argv, ps, np, g, tx, ty, tz);
         return;
     }
     rt_batch_sync();
@@ -538,6 +582,9 @@ void rt_gpuk_launch(const char *msl, const char *mname, const char *sig, const i
         id<MTLCommandBuffer> cb = [queue commandBuffer];
         id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
         [enc setComputePipelineState:pipe];
+        if (!gk_fail_words) gk_fail_words = [device newBufferWithLength:16 options:MTLResourceStorageModeShared];
+        memset(gk_fail_words.contents, 0, 16);
+        [enc setBuffer:gk_fail_words offset:0 atIndex:GK_FAIL_INDEX];
         wrapped bufs[64];
         int written[64], nb = 0, index = 0;
         unsigned char blob[512];
@@ -588,6 +635,11 @@ void rt_gpuk_launch(const char *msl, const char *mname, const char *sig, const i
             if (bufs[b].copied && written[b]) memcpy(bufs[b].host, bufs[b].buf.contents, bufs[b].bytes);
         for (int k = 0; k < np; k++)
             if (ps[k].kind == 'b' && ((const gk_tensor_t *)argv[k])->buf) ((const gk_tensor_t *)argv[k])->buf[0]++;
+        const uint32_t *fw = gk_fail_words.contents;
+        if (fw[0] & 0x80000000u) {
+            snprintf(msg, sizeof msg, "gpu kernel %s: gpu_fail(%u) (a broken precondition: no exact result)", name, fw[3]);
+            rt_error(msg);
+        }
         if (gpu_log)
             fprintf(stderr, "gpu: kernel %s, %lld x %lld x %lld groups of %u x %u x %u, GPU %.1f us\n", name,
                     (long long)g[0], (long long)g[1], (long long)g[2], tx, ty, tz, (cb.GPUEndTime - cb.GPUStartTime) * 1e6);

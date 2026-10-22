@@ -15,7 +15,9 @@ The replacement model, linearized around one prompt (local replacement):
   hybrid's K / V quantization (ternary or levels) a fixed per-position diagonal on v (v^ / v, from the actual values:
   exact at the trace, an approximation of the quantizer's effect around it);
 - the target is the chosen token's logit minus the mean logit at the position, read through the frozen final norm
-  and the tied embedding (head) rows: a linear function of the final residual x[L].
+  and the tied embedding (head) rows: a linear function of the final residual x[L]. A two-level head
+  (tern/intref_head2.py): its linear score s_v = gl_g(v) + l_v (rows G_g(v) + E_v, head_rows) minus the mean score;
+  log p(v) is s_v minus the two softmax normalizers, which are not linear (target.logit / prob: the exact log p, p).
 
 Nodes: embeddings (one per position), active transcoder features (layer, position, feature), error nodes (layer,
 position), the logit. Edges are direct effects (through the residual stream and frozen attention only), computed by
@@ -167,7 +169,7 @@ def linearize_hybrid(cfg, par, ids):
     ids = [int(t) for t in ids]
     tr = I.trace_hybrid(cfg, par, ids)
     T, D = len(ids), cfg.D
-    c = IH.Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, 1, T, cfg.CQ, D0=cfg.D0)
+    c = IH.Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, 1, T, cfg.CQ, D0=cfg.D0, NG=getattr(cfg, "NG", 0))
     real = lambda n: IH.w8(par[n]).astype(np.float64) * (par[n + ".e"].astype(np.float64) / 2.0 ** 32)[:, None]
     layers = []
     for l in range(cfg.NL):
@@ -181,7 +183,21 @@ def linearize_hybrid(cfg, par, ids):
         Wqkv = real(f"{l}.qkv")
         layers.append(AttnLin(s1, Wqkv[2 * D:], np.asarray(tr.attn[l], np.float64), real(f"{l}.o"), mv=mv))
     sf = par["gf"] / Q16 / _rms(tr.x[-1])
-    return Linearization("hybrid", ids, tr, layers, sf, real("E"))
+    return Linearization("hybrid", ids, tr, layers, sf, head_rows(cfg, par))
+
+
+def head_rows(cfg, par):
+    """The hybrid's real head rows (V, D) of its linear scores: E's (the flat logits); a two-level head's s_v = gl_g(v)
+    + l_v: E_v + G_g(v) (lens/inspector.py hybrid_head's scores). Built in place, group by group (V D float64 once)."""
+    from tern import intref_hybrid as IH
+    W = IH.w8(par["E"]).astype(np.float64)
+    W *= (par["E.e"].astype(np.float64) / 2.0 ** 32)[:, None]
+    if getattr(cfg, "NG", 0):
+        G = IH.w8(par["grp"]).astype(np.float64) * (par["grp.e"].astype(np.float64) / 2.0 ** 32)[:, None]
+        groups = np.asarray(cfg.groups)
+        for g in range(cfg.NG):
+            W[groups == g] += G[g]
+    return W
 
 
 # ------------------------------------------------------------------ transcoders
@@ -468,7 +484,8 @@ def graph(backend, ids, transcoders, pos=-1, target=None, node_threshold=0.8, ed
 def graph_of(lin, transcoders, target=None, node_threshold=0.8, edge_threshold=0.98, max_nodes=200, pieces=None,
              max_feature_nodes=None, tokens=None, on_unsupported="raise"):
     pos = len(lin.ids) - 1
-    true = np.asarray(lin.trace.logits[pos], np.float64)
+    true = np.asarray(lin.trace.logits[pos], np.float64)      # (a two-level head: log p(v))
+    sc = np.asarray(getattr(lin.trace, "scores", lin.trace.logits)[pos], np.float64)   # the linear scores
     target = int(np.argmax(true)) if target is None else int(target)
     if not 0 <= target < len(true):
         raise IndexError(f"target {target} outside the vocabulary ({len(true)})")
@@ -513,7 +530,7 @@ def graph_of(lin, transcoders, target=None, node_threshold=0.8, edge_threshold=0
             edges.append({"source": nid[s], "target": nid[d], "weight": float(at.rows[r, c])})
     edges.sort(key=lambda e: -abs(e["weight"]))
     lin_val = float(at.values[0])
-    true_val = float(true[target] - true.mean())
+    true_val = float(sc[target] - sc.mean())
     stats = {"features": int(at.nF), "feature_rows": len(at.feat_rows),
              "linear_value": lin_val, "true_value": true_val, "head_gap": lin_val - true_val,
              "attn_gap": [float(np.linalg.norm(at.err_attn[l]) / max(np.linalg.norm(lin.mid[l] - lin.x[l]), 1e-300))
@@ -521,7 +538,7 @@ def graph_of(lin, transcoders, target=None, node_threshold=0.8, edge_threshold=0
              "ffn_error": [float(np.linalg.norm(at.err_ffn[l]) / max(np.linalg.norm(lin.x[l + 1] - lin.mid[l]), 1e-300))
                            for l in range(L)]}
     return {"pos": pos, "target": {"id": target, "logit": float(true[target]), "prob": float(p[target]),
-                                   "value": true_val},
+                                   "value": true_val, "head": getattr(lin.trace, "head", "flat")},
             "tokens": list(tokens if tokens is not None else lin.ids), "n_layers": L, "kind": lin.kind,
             "nodes": nodes, "edges": edges, "replacement_score": repl, "completeness": compl, "stats": stats,
             "notes": list(at.notes)}

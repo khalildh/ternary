@@ -9,7 +9,8 @@ run. Each entry: the idea, the evidence, the cost, and how to test it. Add to it
 The next pretraining keeps the exact integer softmax attention. The base-2 exponent, softmax-free attention and
 linear / delta-rule hybrids below are deferred: they change what attention computes (not drop-in like the other
 changes here), so testing them together with the tokenizer, head and growth changes would leave too many variables.
-Local / global attention keeps the softmax (a mask on the keys) and stays a candidate, to be measured on pile5 first.
+Local / global attention keeps the softmax (a mask on the keys). It was measured on pile5, and it is now implemented in the trainer and the
+decoders (`window=`, below).
 
 ## Base-2 integer softmax exponent (exact single-pass attention): deferred
 
@@ -62,6 +63,10 @@ remove the short-range cost. Both prerequisites are done: the trainer takes wind
 column sums run exactly in blocks of 1024) with recomputed attention (`attn=recompute`, no stored T² probabilities)
 and YaRN tables (`rope=yarn`); docs/integer_hybrid.md, docs/long_context.md.
 
+The plan for runs/next6's long-context phase is in [long_context_phase.md](long_context_phase.md). It covers the
+data at 2k / 4k / 8k, a 4k then 8k stage in the last 7.5 % of the decay, memory, wall time, the go / no-go criteria
+and the commands.
+
 ## Local / global attention
 
 Most layers attend only to the last W tokens (sliding window, e.g. W = 1024), every 3rd or 4th layer attends to the
@@ -109,8 +114,29 @@ Most heads look at the last few dozen tokens, so full attention in every layer i
   windows should shrink these. With the checkpoint's own tables (YaRN to 4096) at 8k, full attention breaks past 4096
   (4.62 overall) while windowed layers do not (-1.46 / -1.56 nats in the last 2k positions for the layer / per-head
   layouts): local layers never see a distance over the window, so they do not need extrapolation.
-- Sinks: a plain window drops position 0 (the attention sink) past the window; keep the first token(s) in every local
-  window (StreamingLLM) when it is implemented in the trainer and decoder.
+- Sinks: a plain window drops position 0 (the attention sink) once it falls outside the window, so every local window
+  keeps the first token(s) (StreamingLLM). A partial measurement (the spec's windows with S = 1, `localglobal.py ...
+  spec=1 sinks=1`, 4k, stopped after 2 of the 6 windows to free the shared machine) points the right way. Over those 2
+  windows the sink cut the cost from +0.0030 to +0.0026 for 8 local + 4 global layers and from +0.0025 to +0.0006 for
+  the per-head layout. Window 1 alone: +0.0066 → +0.0050 and +0.0043 → +0.0019.
+- **What exists** (docs/integer_hybrid.md "Local / global attention"): per-(layer, head) windows plus S sinks, in the
+  spec (`tern/intref_hybrid.py` `window_layout`, `Trainer(window=)`, `Decoder(window=)`), the trainer
+  (`hybrid_int_train window=1024 global=4,9,10,11`, `local=L.H,..`, `window_heads=FILE`, `sinks=S`, default 1; kept in
+  `RUN/window.npy`). It covers every path (CPU, GPU, stored, recomputed, YaRN, mixed=, qlevels, the teacher), and
+  causal local heads skip the key tiles outside their window. The decoders (CPU, `dec_attn`, `dn_attn`, `attn_split`,
+  the batched prefill, block diffusion) read `window.npy`, as do eval, modelbench, the chat's reference backend and
+  grow (new layers copy their source layer's windows, or `--new-window W`). Tested bit for bit against the spec.
+  `scripts/research/localglobal.py spec=1` runs the measurement through the spec's windows. With `sinks=0` it reproduces
+  the 4k table above exactly: base 3.8232, layers 4, 9, 10, 11 global +0.0023, per head +0.0013. It works with the
+  next phases' options together (the two-level head, trit E, qlevels=4, YaRN, mixed=2 with the doubled windows stored
+  or recomputed, lr_layers, attn=recompute; the crash reports), and the lens reads `window.npy` too. Measured speed
+  (alongside the next6 run, so noisy; docs/integer_hybrid.md "Speed"): a training step at 4 layers is 1.15× / 1.52×
+  faster at 4k / 8k with the per-head layout (20 of 32 heads local) and 1.41× / 1.68× with 3 of 4 layers local; a
+  decode step at position 8000 of the 12-layer pile5 model 1.21× (per head) / 1.23× (layers). The attention's grids are
+  sized to the windows, and under block diffusion's mask local heads skip their out-of-window keys too. On a quiet GPU
+  this changed the step by at most 2-3 %, because the windows' gain already matched the attention's cost model
+  (docs/integer_hybrid.md "Grids sized to the windows"). Left to do: a ring-buffer cache. The cache still keeps every
+  position, so decoding memory is unchanged: 82 MB at 8k, 37 MB with a ring buffer.
 
 ## A trit vocabulary table (embedding / tied head)
 

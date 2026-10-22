@@ -51,21 +51,56 @@ def log_softmax(z):
 
 
 class Readout:
-    """The model's final RMSNorm (gain g, epsilon eps) and tied head W (V, D), in real units, float64."""
+    """The model's final RMSNorm (gain g, epsilon eps) and tied head W (V, D), in real units, float64. A two-level head
+    (tern/intref_head2.py; G (NG, D) the group scorer's rows, groups (V,) the map): logits(h) are the two-level
+    log-probabilities log softmax(G u)[g(v)] + log softmax over v's group of (W u)_v, so softmax(logits) is the
+    two-level distribution."""
 
-    def __init__(self, gain, W, eps=R.EPS):
+    def __init__(self, gain, W, eps=R.EPS, G=None, groups=None):
         self.g = np.asarray(gain, dtype=np.float64).reshape(-1)
         self.W = np.asarray(W, dtype=np.float64)
         self.eps = float(eps)
         self.V, self.D = self.W.shape
+        self.G = None if G is None else np.asarray(G, dtype=np.float64)
+        if self.G is not None:
+            self.groups = np.asarray(groups, np.int64)
+            self.members = [np.flatnonzero(self.groups == k) for k in range(len(self.G))]
+
+    def head(self, u):
+        """log q (N, V) of the normed rows u (u * g read by the head)."""
+        z = (u * self.g) @ self.W.T
+        if self.G is None:
+            return log_softmax(z)
+        lg = log_softmax((u * self.g) @ self.G.T)
+        for k, m in enumerate(self.members):
+            z[:, m] = log_softmax(z[:, m]) + lg[:, k:k + 1]
+        return z
+
+    def dhead(self, lq, p):
+        """d KL(p || q) / d u (N, D) times N, from log q and p (N, V): flat dz = q - p; two-level dz_v = q(v | g) P_g -
+        p_v on W's rows and q_g - P_g on G's, P_g = sum of p over the group g."""
+        q = np.exp(lq)
+        if self.G is None:
+            return ((q - p) @ self.W) * self.g
+        dz = np.empty_like(q)
+        Pg = np.empty((len(q), len(self.G)))
+        for k, m in enumerate(self.members):
+            Pg[:, k] = p[:, m].sum(-1)
+            qg = q[:, m].sum(-1, keepdims=True)
+            dz[:, m] = q[:, m] / np.maximum(qg, 1e-300) * Pg[:, k:k + 1] - p[:, m]
+        Qg = np.stack([q[:, m].sum(-1) for m in self.members], -1)
+        return (dz @ self.W + (Qg - Pg) @ self.G) * self.g
 
     def logits(self, h):
         h = np.asarray(h, dtype=np.float64)
         r = np.sqrt((h * h).mean(-1, keepdims=True) + self.eps)
+        if self.G is not None:
+            return self.head(h / r)
         return (h / r * self.g) @ self.W.T
 
     def fingerprint(self):
-        return float(np.abs(self.W).sum() + np.abs(self.g).sum())
+        f = float(np.abs(self.W).sum() + np.abs(self.g).sum())
+        return f if self.G is None else f + float(np.abs(self.G).sum())
 
 
 def readout(backend):
@@ -79,6 +114,10 @@ def readout(backend):
     elif k == "hybrid":
         g = np.asarray(T["gf"], np.float64).reshape(-1) / 2.0 ** 16
         W = np.asarray(T["E"], np.float64) * (np.asarray(T["E.e"], np.float64).reshape(-1) / 2.0 ** 32)[:, None]
+        if "grp" in T:                            # a two-level head: its group scorer and map
+            cfg = backend.cfg if hasattr(backend, "par") else I._hybrid_params(backend.model_path)[0]
+            G = np.asarray(T["grp"], np.float64) * (np.asarray(T["grp.e"], np.float64) / 2.0 ** 32)[:, None]
+            return Readout(g, W, G=G, groups=cfg.groups)
     else:
         raise ValueError(f"no tuned lens for {backend.info.get('model')}: it has no numpy trace")
     return Readout(g, W)
@@ -94,11 +133,10 @@ def loss_grad(ro, h2, logp):
     N, D = h2.shape
     r = np.sqrt((h2 * h2).mean(-1, keepdims=True) + ro.eps)
     u = h2 / r
-    lq = log_softmax((u * ro.g) @ ro.W.T)
+    lq = ro.head(u)
     p = np.exp(logp)
     loss = float((p * (logp - lq)).sum() / N)
-    dz = (np.exp(lq) - p) / N
-    du = (dz @ ro.W) * ro.g
+    du = ro.dhead(lq, p) / N
     dh = du / r - h2 * (du * h2).sum(-1, keepdims=True) / (D * r ** 3)
     return loss, dh
 

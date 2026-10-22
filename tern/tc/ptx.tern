@@ -1219,6 +1219,11 @@ fn call(e, name, args, t) {
         put(format("bar.warp.sync {};", FULL))
         return ""
     }
+    if name == "gpu_fail" {  # (a broken precondition: the kernel traps, so the launch fails)
+        expr(args[0])
+        ins("trap", true)
+        return ""
+    }
     if has(["atomic_add", "atomic_or", "atomic_and", "atomic_min", "atomic_max", "atomic_store", "atomic_load"], name) {
         return atomic(name, args)
     }

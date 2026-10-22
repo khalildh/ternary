@@ -55,7 +55,9 @@ SIM = [([70, 32, 2, 2, 6, 4, 2, 16], [], {}),
        ([70, 32, 1, 2, 6, 4, 1, 64], ["attn=recompute", "attn_chunk=32"], dict(attn="recompute")),
        ([70, 32, 2, 2, 6, 1, 2, 64], ["attn=recompute", "attn_chunk=64"], dict(attn="recompute")),
        ([70, 32, 1, 2, 6, 4, 1, 96], [], {}),
-       ([70, 32, 1, 2, 6, 4, 1, 96], ["attn=recompute", "attn_chunk=32"], dict(attn="recompute"))]
+       ([70, 32, 1, 2, 6, 4, 1, 96], ["attn=recompute", "attn_chunk=32"], dict(attn="recompute")),
+       ([70, 32, 1, 2, 6, 4, 1, 128], [], {}),
+       ([70, 32, 1, 2, 6, 4, 1, 128], ["attn=recompute", "attn_chunk=32"], dict(attn="recompute"))]
 
 
 @pytest.mark.parametrize("cfg,extra,kw", SIM)
@@ -63,7 +65,8 @@ def test_interpreter_gpu_kernels_match_reference(tmp_path, cfg, extra, kw):
     """The gpu kernels in the interpreter's simulation (the bd3 mask in attn_s / softmax / attn_v / dsoft / attn_r, the
     recomputed attention's chunks over every key, row_scale): AR and diffusion steps == the reference. At T 64, dlen
     32, blocks of 8: two 32-row tiles per doubled window (the clean copy's and the noisy copy's); at T 96, dlen 48,
-    blocks of 24: blocks across tiles (a noisy key's queries start in the tile before it)."""
+    blocks of 24: blocks across tiles (a noisy key's queries start in the tile before it); at T 128, dlen 64, blocks of
+    16 (the next pretraining's): whole tiles and slices the bd3 mask skips (kgap_* / qgap_* in the kernels)."""
     m = sim_mix(cfg)
     d = make_dir(tmp_path / "m", cfg=cfg, batches=2, seed=3)
     lines, state = reference(d, 4, 8, 2, m=m, **kw)
@@ -112,7 +115,8 @@ def test_train_resume_and_eval(tmp_path):
 
 
 def sim_mix(cfg):
-    return {16: MIX, 64: dict(mixed=2, dlen=32, dblock=8), 96: dict(mixed=2, dlen=48, dblock=24)}[cfg[7]]
+    return {16: MIX, 64: dict(mixed=2, dlen=32, dblock=8), 96: dict(mixed=2, dlen=48, dblock=24),
+            128: dict(mixed=2, dlen=64, dblock=16)}[cfg[7]]
 
 
 @pytest.mark.parametrize("device", ["cpu", "gpu"])

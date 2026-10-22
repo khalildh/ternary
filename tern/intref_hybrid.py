@@ -297,6 +297,48 @@ def gain_names(cfg):
     return [f"{l}.{g}" for l in range(cfg.NL) for g in ("ga", "gm")] + ["gf"]
 
 
+LR_KEYS = ("layers", "E", "grp", "proj", "gains")
+
+
+def lr_q(v):
+    """A multiplier F as Q16: round(F 2^16) (the trainer's qround(parse_float(v) 65536.0))."""
+    f = float(v)
+    assert f >= 0.0, f"lr multiplier {v}: >= 0"
+    return math.floor(f * 65536.0 + 0.5)
+
+
+def lr_cleared(v):
+    return v in (None, "", "none", "1", "1.0")
+
+
+def lr_mults(cfg, layers="", E="", grp="", proj="", gains=""):
+    """Per-tensor lr multipliers (Q16) of the trainer's lr_layers= / lr_E= / lr_grp= / lr_proj= / lr_gains= options
+    (strings as given; docs/integer_hybrid.md "Per-layer learning rates"): a dict name -> m for every matrix and gain.
+    lr_layers=KEY:F,... with KEY a layer L (every tensor named L.*) or a tensor's name; each factor q = lr_q(F) naming
+    a tensor folds into its m (from 2^16) as m = m q >> 16, in the order lr_layers (items in order), E, grp, proj, gains
+    (every gain, gf too). The update steps tensor n with lr_n = lr m_n >> 16 and weight decay lr_n // 10 (trit E: eta,
+    gamma, escale x lr_E / the peak lr)."""
+    names = [n for n, _, _ in mat_names(cfg)] + gain_names(cfg)
+    m = {n: 1 << 16 for n in names}
+    if not lr_cleared(layers):
+        for item in layers.split(","):
+            key, v = item.split(":")
+            q = lr_q(v)
+            hit = [n for n in names if n == key or n.startswith(key + ".")]
+            assert hit, f"lr_layers: no layer or tensor {key}"
+            for n in hit:
+                m[n] = (m[n] * q) >> 16
+    for name, v in (("E", E), ("grp", grp), ("proj", proj)):
+        if not lr_cleared(v):
+            assert name in m, f"lr_{name}: the model has no {name}"
+            m[name] = (m[name] * lr_q(v)) >> 16
+    if not lr_cleared(gains):
+        q = lr_q(gains)
+        for n in gain_names(cfg):
+            m[n] = (m[n] * q) >> 16
+    return m
+
+
 def rule_index(cfg, name):
     """k of the rule's PRNG seed seed + (1000 + k) 2^32."""
     if name == "E":
@@ -421,6 +463,27 @@ def ckpt_tables(cfg, T):
     cfg.yarn = (L, T0) (intref_hybrid_decode.load_params of a YaRN fine-tune: its rope.npy), else rope_table twice."""
     L, t0 = getattr(cfg, "yarn", (0, 0))
     return rope_tables(T, cfg.DH, t0, L)
+
+
+def ckpt_kw(cfg):
+    """Trainer's keywords for a loaded checkpoint's Cfg (intref_hybrid_decode.load_params): its YaRN tables, a
+    two-level head's groups, its quantized queries, its windows (local / global attention)."""
+    kw = dict(yarn_kw(cfg))
+    if getattr(cfg, "NG", 0):
+        kw["groups"] = cfg.groups
+    if getattr(cfg, "qlevels", 0):
+        kw["qlevels"] = cfg.qlevels
+    if getattr(cfg, "window", None) is not None:
+        kw["window"] = cfg.window
+    return kw
+
+
+def ckpt_lcfg(cfg, c, l):
+    """c (a Cfg made for a loaded checkpoint's cfg, e.g. of another T) for layer l's attention: with the layer's
+    windows when the checkpoint has local heads (cfg.window: intref_hybrid_decode.load_params, its window.npy), as
+    Trainer.lcfg; c itself without."""
+    win = window_split(getattr(cfg, "window", None), c.NL, c.H)
+    return c if win is None else with_window(c, win[0][l], win[1])
 
 
 def yarn_kw(cfg):
@@ -549,11 +612,83 @@ def unheads(x, cfg):
     return x.transpose(0, 2, 1, 3).reshape(cfg.N, cfg.D)
 
 
+# ------------------------------------------------------------------ local / global attention (windows)
+#
+# A window per (layer, head): W = 0 global (every key of the mask), W > 0 local: query i attends to the keys j of the
+# mask with |pos(i) - pos(j)| < W (causal: i - j < W, the last W positions including its own) plus the sinks, the keys
+# at positions pos(j) < S (the first S tokens of the sequence; StreamingLLM's attention sinks; S = 0: none). pos is
+# the RoPE position (Cfg.pos: t, or bd3's t mod L). The integer softmax over the kept keys is unchanged (a mask on the
+# keys): with no local head every integer is what it was. A run keeps the layout in RUN/window.npy, an int64 vector
+# [S, W(0, 0), .., W(0, H - 1), W(1, 0), .., W(NL - 1, H - 1)] (1 + NL H entries; docs/integer_hybrid.md "Local /
+# global attention"). A Cfg carries the windows of the layer at hand as cfg.hw ((H,) int64, None: all global) and
+# cfg.sinks (S): Trainer.lcfg(l).
+SINKS = 1               # the default S of a layout with local heads (window_layout)
+
+
+def window_layout(NL, H, window=0, glob=(), heads=None, sinks=SINKS):
+    """The window vector (1 + NL H,) of the options: every head W = window (0: none local) but the layers in glob
+    (global); heads: an (NL, H) array of windows instead (window_heads=FILE). sinks: S."""
+    if heads is not None:
+        w = np.asarray(heads, I64).reshape(NL, H)
+    else:
+        w = np.full((NL, H), int(window), I64)
+        for l in glob:
+            assert 0 <= l < NL, f"global layer {l}: 0..{NL - 1}"
+            w[l] = 0
+    assert (w >= 0).all() and sinks >= 0
+    return np.concatenate([[int(sinks)], w.reshape(-1)]).astype(I64)
+
+
+def window_split(vec, NL, H):
+    """(W (NL, H), S) of a window vector, or None when no head is local (vec None or all W = 0)."""
+    if vec is None:
+        return None
+    v = np.asarray(vec, I64).reshape(-1)
+    assert len(v) == 1 + NL * H, f"window: {len(v)} entries, the model needs 1 + NL H = {1 + NL * H}"
+    assert (v >= 0).all()
+    W = v[1:].reshape(NL, H)
+    if not W.any():
+        return None
+    return W, int(v[0])
+
+
+def with_window(cfg, hw, sinks):
+    """cfg for one layer: its heads' windows hw ((H,), None or all 0: all global) and the sinks S."""
+    import copy
+    c = copy.copy(cfg)
+    c.hw = None if hw is None or not np.any(hw) else np.asarray(hw, I64).reshape(-1)
+    c.sinks = int(sinks)
+    return c
+
+
+def _pos(cfg, t):
+    return t % cfg.L if getattr(cfg, "mask", "causal") == "bd3" else t
+
+
+def window_keep(cfg, i0, i1, j0, j1):
+    """(H, i1 - i0, j1 - j0) bool: the keys each head's window keeps (cfg.hw, cfg.sinks), None when all heads are
+    global."""
+    hw = getattr(cfg, "hw", None)
+    if hw is None:
+        return None
+    pi = _pos(cfg, np.arange(i0, i1))[:, None]
+    pj = _pos(cfg, np.arange(j0, j1))[None, :]
+    w = hw[:, None, None]
+    return (w == 0) | (np.abs(pi - pj)[None] < w) | (pj < cfg.sinks)[None]
+
+
 def mask_block(cfg, i0, i1, j0, j1):
     """(i1 - i0, j1 - j0) bool: whether query i attends to key j, by cfg.mask (b = cfg.block, L = cfg.L):
     causal j <= i; full every j; block j // b <= i // b; bd3 (rows 0..L-1 the clean window, L..2L-1 its noisy copy):
     a clean i the clean j <= i (ordinary causal), a noisy i the noisy j of its own block ((j - L) // b == (i - L) // b)
-    and the clean j of the blocks before it (j // b < (i - L) // b). Every row has a key: its own position."""
+    and the clean j of the blocks before it (j // b < (i - L) // b). Every row has a key: its own position.
+    With local heads (cfg.hw: window_keep) the mask of every head, (H, i1 - i0, j1 - j0)."""
+    m = _mask_base(cfg, i0, i1, j0, j1)
+    keep = window_keep(cfg, i0, i1, j0, j1)
+    return m if keep is None else m[None] & keep
+
+
+def _mask_base(cfg, i0, i1, j0, j1):
     i = np.arange(i0, i1)[:, None]
     j = np.arange(j0, j1)[None, :]
     m, b = getattr(cfg, "mask", "causal"), cfg.block if hasattr(cfg, "block") else 1
@@ -1038,7 +1173,7 @@ class Trainer:
                  attn="stored", attn_chunk=256, yarn=0, yarn_t0=0, etrit=0, eeta=ETRIT_ETA, egamma=ETRIT_GAMMA,
                  efrac=ETRIT_FRAC, escale=0, teacher=None, teacher_topk=0, mixed=0, mask_id=MASK_ID, dcap=DIFF_CAP,
                  dmode="full", dblock=16, dlen=0, dbatch=0, qlevels=0, groups=None, teacher_flat=False,
-                 elazy=0):
+                 elazy=0, lr_mult=None, window=None):
         """gain_wd=1: weight decay on the RMSNorm gains as on the matrices (the rule before the gains were exempted;
         the trainer's gain_wd=1). attn="recompute": the forward keeps each attention row's m and Ss instead of its
         probabilities and the backward recomputes them by chunks of attn_chunk query rows (attn_bwd_recompute; the
@@ -1072,7 +1207,12 @@ class Trainer:
         with the same map. elazy=1 (a two-level head training on the gathered logits; the trainer's elazy=1): the lazy
         rule on E, a semantic change: a row of E the step does not touch (neither an input token's nor in a target
         group of a kept row) is not stepped at all (intref_params.update lazy=: no momentum step, no weight decay; its
-        normalizer still folds)."""
+        normalizer still folds). lr_mult: per-tensor lr multipliers (Q16, lr_mults; None: all 2^16): tensor n's lr
+        of a step is lr m_n >> 16, its weight decay that // 10 (trit E: its eta, gamma, escale follow lr_E). window:
+        local / global attention, the window vector [S, W(l, h)...] (window_layout; RUN/window.npy; None or all W = 0:
+        every head global, the default): every layer's attention, forward and backward, stored and recomputed, the AR
+        and the diffusion steps (the window on top of their mask) and the teacher's forward."""
+        self.win = window_split(window, cfg.NL, cfg.H)
         self.cfg, self.seed, self.steps, self.warmup, self.lr, self.clip = cfg, seed, steps, warmup, lr, clip
         self.rule, self.gain_wd = rule, gain_wd
         # freeze: the LM's parameters stay as they are (no gradients of its matrices, no update of any of its
@@ -1107,7 +1247,7 @@ class Trainer:
                 assert getattr(cfg, "NG", 0), "teacher_flat: a two-level student"
                 tc, tg = Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, cfg.B, cfg.T, cfg.CQ, cfg.DI, cfg.D0), None
             self.teacher = Trainer(tc, teacher, seed, attn=attn, attn_chunk=attn_chunk, yarn=yarn, yarn_t0=yarn_t0,
-                                   qlevels=qlevels, groups=tg)  # (its forward as the student's: the trainer's)
+                                   qlevels=qlevels, groups=tg, window=window)  # (its forward as the student's: the trainer's)
         assert 0 <= teacher_topk <= min(cfg.V, 256), "teacher_topk: K in 0..min(V, 256)"
         self.teacher_topk = teacher_topk
         assert mixed >= 0 and dmode in ("full", "bd3")
@@ -1127,6 +1267,7 @@ class Trainer:
         assert not elazy or (self.groups is not None and not self.dense_head and not etrit), \
             "elazy: a two-level head without distillation, E not ternary"
         self.elazy = elazy
+        self.lr_mult = dict(lr_mult or {})
         self.t = 0
         self.last = {}
         self.thr = None         # (NL, F^2) pair thresholds of the forward's cube (sparse_pairs; inference), or None
@@ -1137,6 +1278,13 @@ class Trainer:
         # clamp before it is RoPE's, whose backward (rope_bwd) is the plain one, as without qlevels.
         assert 0 <= qlevels <= 13, "qlevels: 0..13 (4: two trits, 1: ternary)"
         self.qlevels = qlevels
+
+    def lcfg(self, l):
+        """The cfg of layer l's attention: self.cfg with its heads' windows (with_window), self.cfg without any."""
+        win = getattr(self, "win", None)
+        if win is None:
+            return self.cfg
+        return with_window(self.cfg, win[0][l], win[1])
 
     def set_gain(self, name, value):
         """The trainer's set_gain=NAME:VALUE: every entry of gain `name` = round(value 2^16), fresh rule state."""
@@ -1187,10 +1335,11 @@ class Trainer:
             k = kv_quant(rope(qkv[:, D:2 * D], cfg, self.table), cfg)
             v = kv_quant(qkv[:, 2 * D:], cfg)
             L["q"], L["k"], L["v"] = q, k, v
+            lc = self.lcfg(l)
             if getattr(self, "attn", "stored") == "recompute":
-                O, L["mx"], L["Ss"] = attend_3pass(q, k, v, cfg, stats=True)
+                O, L["mx"], L["Ss"] = attend_3pass(q, k, v, lc, stats=True)
             else:
-                O = attend(q, k, v, cfg)
+                O = attend(q, k, v, lc)
             o8, ao = quant(O)
             L["o8"], L["ao"] = o8, ao
             xm = lin(o8, ao, self.W8(f"{l}.o"), self.e(f"{l}.o"), 16, I32MAX, res=x)
@@ -1271,9 +1420,10 @@ class Trainer:
             if tr:
                 G[f"{l}.o"] = lin_dw(dx, L["ao"], L["o8"], 24, se, ctr(j + 1, 1))
             if getattr(self, "attn", "stored") == "recompute":
-                dq, dk, dv = attn_bwd_recompute(L["q"], L["k"], L["v"], dO, L["mx"], L["Ss"], cfg, self.attn_chunk)
+                dq, dk, dv = attn_bwd_recompute(L["q"], L["k"], L["v"], dO, L["mx"], L["Ss"], self.lcfg(l),
+                                                self.attn_chunk)
             else:
-                dq, dk, dv = attn_bwd(L["q"], L["k"], L["v"], dO, cfg)
+                dq, dk, dv = attn_bwd(L["q"], L["k"], L["v"], dO, self.lcfg(l))
             dq, dk = rope_bwd(dq, cfg, getattr(self, "tableq", self.table)), rope_bwd(dk, cfg, self.table)
             dqkv = np.concatenate([dq, dk, dv], axis=-1)
             dha = lin_dx(dqkv, self.e(f"{l}.qkv"), self.W8(f"{l}.qkv"), se, ctr(j, 0))
@@ -1320,21 +1470,26 @@ class Trainer:
         lrwd = lr // WD_DIV
         gmul, S2 = self.clip_gmul(G) if self.clip else (1 << 16, 0)
         clips = 0
+        def lr_n(n):        # (the tensor's lr and weight decay: lr_mult)
+            ln = (lr * self.lr_mult.get(n, 1 << 16)) >> 16
+            return ln, ln // WD_DIV
         for n, _, _ in mat_names(self.cfg):
             if not self.trains(n):
                 continue
             st = self.st[n]
+            ln, wd = lr_n(n)
             if n == "E" and self.etrit:
-                self.etrit_step(G[n], lr, gmul)
+                self.etrit_step(G[n], ln, gmul)
                 continue
-            clips += PR.update(st, G[n], lr, lrwd, lag=False, gmul=gmul, lazy=erows if n == "E" else None)
+            clips += PR.update(st, G[n], ln, wd, lag=False, gmul=gmul, lazy=erows if n == "E" else None)
             if (st.e >= E_MAX).any():
                 raise ValueError(f"{n}: row scale beyond 2^29 (a row of |w| >= 16)")
         for n in gain_names(self.cfg):
             if not self.trains(n):
                 continue
             st = self.st[n]
-            clips += PR.update(st, G[n].reshape(1, -1), lr, lrwd if self.gain_wd else 0, lag=False, gmul=gmul)
+            ln, wd = lr_n(n)
+            clips += PR.update(st, G[n].reshape(1, -1), ln, wd if self.gain_wd else 0, lag=False, gmul=gmul)
         return dict(lr=lr, gmul=gmul, S2=S2, clips=clips)
 
     def etrit_step(self, G, lr, gmul):

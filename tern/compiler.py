@@ -228,6 +228,7 @@ STD_BUILTINS = {
     "rand_seed": ([INT], UNIT), "rand_int": ([INT, INT], INT), "rand_float": ([], FLOAT),
     "secure_int": ([INT, INT], INT), "secure_bytes": ([INT], INTS),
     "now_unix": ([], INT), "sleep_ms": ([INT], UNIT),
+    "on_error": ([FnT([STR], UNIT)], UNIT),
 }
 # the prelude's Option / Result (tern/datatypes.py): Some / Ok are tag 0, None / Err tag 1
 def OptionT(t):

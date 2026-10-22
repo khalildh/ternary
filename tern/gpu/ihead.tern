@@ -123,6 +123,7 @@ gpu fn wmul(a: int32, b: int32) -> int64 {
 # iexp(l - m) for int32 l <= m, in 32-bit operations (tern/rt_ifast.h iexp4): nd = m - l clamped to
 # 41 LN2_S, z = nd // 45426 = (nd 1512779) >> 36, r = z LN2_S - nd in (-LN2_S, 0], every y in [0, 2^30]
 gpu fn iexp32(l: int32, m: int32) -> int32 {
+    if l > m { gpu_fail(21) }  # (docs/LANGUAGE.md §32: a broken precondition is an error, not a fallback)
     let nd = min(uint32(m) - uint32(l), 1862466)
     let z = bit_shr(mulhi(nd, 1512779), 4)
     let r = int32(z * 45426) - int32(nd)
@@ -135,8 +136,9 @@ gpu fn iexp32(l: int32, m: int32) -> int32 {
     return bit_shr(y + bit_shl(int32(1), z - 1), z)
 }
 
-# ln(S / 2^30) in Q16 for 0 < S < 2^62 (intref_train.iln)
+# ln(S / 2^30) in Q16 for 0 < S < 2^62 (intref_train.iln; S outside: gpu_fail(22))
 gpu fn iln(S: int64) -> int64 {
+    if S <= 0 | S >= 4611686018427387904 { gpu_fail(22) }
     let c = local("int64", 7)
     c[0] = -18698223
     c[1] = 88789040
@@ -161,8 +163,13 @@ gpu fn mul_q(S: int64, q: uint32) -> int64 {
 }
 
 # floor(num / S) for 0 <= num < 2^63, 0 < S, given rcp = 1 / float(S): a float estimate (clamped to [0, 2^31)),
-# refined once from the exact remainder, then corrected to the exact quotient
+# refined once from the exact remainder, then corrected to the exact quotient (S <= 0, where the correction would never
+# end: gpu_fail(23))
 gpu fn divp(num: int64, S: int64, rcp: float32) -> int64 {
+    if S <= 0 {
+        gpu_fail(23)
+        return 0
+    }
     let q = int64(min(float32(num) * rcp, 2147483647.0))
     let r = num - mul_q(S, uint32(q))
     q = max(q + int64(float32(r) * rcp), 0)

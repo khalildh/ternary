@@ -614,6 +614,16 @@ def do_exit(code):
     raise TernExit(_need("exit", code, int))
 
 
+# on_error(f): the function called with the message of the program's first runtime error, after it is reported and
+# before the program exits (tern/__main__.py runs it; compiled: tern/rt.c report)
+ON_ERROR = []
+
+
+def on_error(f):
+    ON_ERROR[:] = [f]
+    return ()
+
+
 def sleep_ms(n):
     _need("sleep_ms", n, int)
     if n > 0:
@@ -668,6 +678,7 @@ def builtins(argv=(), std=None):
         "args": lambda: list(argv),
         "env": env_get,  # "" if unset; get_env (the prelude) gives an Option[str]
         "has_env": has_env,
+        "on_error": on_error,
         "exit": do_exit,
         "pop": list_pop,
         # strings

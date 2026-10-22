@@ -943,6 +943,18 @@ shadowed. Model / training builtins are in §19.
 | `args()` | list of str: the arguments after the program (`python -m tern prog.tern a b`, `./prog a b`, `--run -- a b`) |
 | `env(name)`, `get_env(name)` | the variable's value, `""` if unset; `get_env` gives an `Option[str]` (`None` if unset); `has_env(name)` is logic |
 | `exit(code)` | flush stdout, end the program with status `code` (mod 256) |
+| `on_error(f)` | `f: fn(str) -> unit` is called with the message (no position) of the program's first runtime error, after the error is reported and before the program exits with status 1 (runtime errors still can't be caught): to save a report or state for a post-mortem. The last call wins; an error inside `f` is reported too, then the program exits. Run by `python -m tern` and compiled programs |
+
+```tern error
+let done = [0]
+fn post_mortem(msg: str) { print(format("stopped after {} items: {}", done[0], msg)) }
+on_error(post_mortem)
+for x in [3, 2, 0, 1] {
+    print(12 / x)
+    done[0] = done[0] + 1
+}
+# error: division by zero
+```
 
 **Files** (paths are str; text is checked to be UTF-8 without NUL; errors name the path)
 
@@ -2018,6 +2030,7 @@ print([f])
 | `TERN_GPU_SPIN_US` | µs a thread polls a GPU command before blocking (20000; 0 blocks at once) |
 | `TERN_GPU_COPY`, `TERN_GPU_LOG`, `TERN_METAL_LOG` | GPU loops: force copy-in/out; logging |
 | `TERN_GPU_KERNELS` | `metal`: the runtime's hand-written Metal kernels instead of the ones written in tern (§32; same bits); `tern`: the tern ones everywhere (by default the head's stay hand-written) |
+| `TERN_GPU_MSL_DUMP`, `TERN_GPU_MSL_LOAD`, `TERN_GPU_MSL_VARIANT` | compiled `gpu kernel`s (§32): write the program's generated Metal to a file; compile a (hand-edited) file instead, same kernels and bindings; `0`: back to the generated Metal (read at every launch, so a benchmark can alternate the two; docs/gpu_training.md "What the generated Metal costs") |
 | `TERN_GC_STRESS`, `TERN_GC_STATS` | compiled GC: collect on every allocation; print statistics |
 | `TERN_GC_GROWTH`, `TERN_GC_HUGEPAGES` | compiled GC: heap headroom per scanned live byte (default 4; 2 = collect at 2 × live); Linux: transparent huge pages for the heap |
 | `TERN_BACKEND` | `seq` / `cpu` / `gpu`: the backend of every `auto` loop and reduction (§18) |
@@ -2864,6 +2877,35 @@ type), `break`, `continue`, `return` (in a kernel it ends the thread). Integer `
 | `simd_sum simd_max simd_min simd_or simd_and simd_xor` | over the active lanes of the simdgroup (integers; `simd_or` / `simd_and` also logic), every lane gets the result; 64-bit ones need the whole simdgroup active |
 | `simd_shuffle_xor(v, m)` `simd_shuffle(v, lane)` `simd_broadcast_first(v)` `simd_is_first()` `simd_any(c)` `simd_all(c)` | lane exchange (reading an inactive lane is an error) |
 | `atomic_add atomic_or atomic_and atomic_min atomic_max(a, i, v)` `atomic_store(a, i, v)` `atomic_load(a, i)` | on atomic arrays (`buf[atomic_uint32]`, `shared("atomic_int32", n)`, ...). The read-modify-writes are order-free, so deterministic; concurrent `atomic_store`s must store one value, and `atomic_load` must not race with an atomic update (threadgroup atomics start undefined: `atomic_store`, then `barrier()`) |
+| `gpu_fail(code)` | a broken precondition (`code` a uint32): the launch is an error (below); the thread goes on |
+
+**Broken preconditions: `gpu_fail`.** A gpu fn that computes an exact result only under a precondition (a
+float estimate corrected by a bounded loop, a quotient that must fit 32 bits, `d <= 0` for an exponential)
+must not return some other number when an input breaks it: it calls `gpu_fail(code)`. The launch is then an
+error, `gpu kernel NAME: gpu_fail(CODE) (a broken precondition: no exact result)`, with CODE the largest code
+any thread passed. The interpreter raises it when the launch ends; compiled, the threads set status words
+(bit 31 of word 0, the code in word 3, at buffer index 30 of every kernel that can reach a `gpu_fail`, which so
+takes at most 30 buffers and scalar runs), and the host raises it when it next waits for the GPU: after the
+launch, or in a GPU batch (§19) at the batch's end (or its first earlier wait), at the failing launch's position,
+before the program goes on. On CUDA (docs/cuda.md) the kernel traps, so the launch fails. Nothing else changes:
+a kernel's results on valid inputs are the same bits, and a never-taken `gpu_fail` costs a compare. The integer
+model's kernels (examples/hybrid_int_kernels.tern, tern/gpu/*.tern) report every helper's broken precondition
+this way: no silent fallbacks in exact arithmetic (docs/integer_hybrid.md).
+
+```tern error
+gpu fn half_of(a: int64) -> int64 {              # a >> 1 is a / 2 only for a >= 0
+    if a < 0 { gpu_fail(7) }
+    return bit_shr(a, 1)
+}
+gpu kernel halve(x: buf[int64], n: uint32) group 64 {
+    let i = global_id()
+    if i < n { x[i] = half_of(x[i]) }
+}
+let x = tensor([4, -6, 8], "int64")
+launch(halve, 1, x, 3)
+print("not reached")
+# error: gpu kernel halve: gpu_fail(7) (a broken precondition: no exact result)
+```
 
 **Simdgroup matrices and the exactness rule.** `mat_load(a, off, stride)` loads the 8 × 8 matrix
 with element (i, j) = `a[off + i stride + j]` from a `buf` / `shared` array of float16 or float32

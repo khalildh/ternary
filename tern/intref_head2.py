@@ -448,3 +448,27 @@ def logprob(gl, logits, y, groups):
     """log p(y) in Q16 (<= 0) of each row: -(the two-level loss of target y)."""
     lv, _, _ = loss2(np.atleast_2d(logits), np.atleast_2d(gl), np.atleast_1d(np.asarray(y, I64)), groups)
     return -lv
+
+
+def logprobs(gl, logits, groups):
+    """log p(v) Q16 (<= 0) of every token v (N, V): logprob of each v at once, the two-level loss's integers
+    (-loss2 of target v: (gl_g - mg - iln(Sg)) + (l_v - mt_g - iln(St_g)), g = groups[v]). The lens's "logits" of a
+    two-level model: softmax of them is p (up to the integer exp / ln's rounding), their differences are log-ratios."""
+    gl, lg = np.atleast_2d(np.asarray(gl, I64)), np.atleast_2d(np.asarray(logits, I64))
+    NG, S, members = check_groups(groups, lg.shape[-1])
+    mg = gl.max(axis=-1, keepdims=True)
+    lpg = gl - mg - RT.iln(R.iexp(gl - mg).sum(axis=-1, keepdims=True))     # (N, NG)
+    out = np.empty(lg.shape, I64)
+    for g in range(NG):
+        s = lg[:, members[g]]
+        mt = s.max(axis=-1, keepdims=True)
+        out[:, members[g]] = lpg[:, g:g + 1] + s - mt - RT.iln(R.iexp(s - mt).sum(axis=-1, keepdims=True))
+    return out
+
+
+def scores(gl, logits, groups):
+    """The two-level head's unnormalized log-scores s_v = gl_{g(v)} + l_v (N, V) Q16: log p(v) = s_v minus the two
+    normalizers (the group softmax's and v's group's). Linear in the final norm's output (rows G_g + E_v), so the lens's
+    linear attributions (direct logit attribution, attribution graphs) attribute s_v."""
+    gl, lg = np.atleast_2d(np.asarray(gl, I64)), np.atleast_2d(np.asarray(logits, I64))
+    return lg + gl[:, np.asarray(groups, I64)]

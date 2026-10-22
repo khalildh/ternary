@@ -74,6 +74,26 @@ inline long w_bfirst(long v) { return as_type<long>(w_bfirst(as_type<ulong>(v)))
 TERN_SG64(long)
 TERN_SG64(ulong)
 
+// 64-bit integer <-> float32 conversions in 32-bit operations: the same values as Metal's own (round to nearest even;
+// truncation toward zero), at a third (float -> int) to two thirds (int -> float) of their cost
+inline float w_u2f(ulong u) {
+    uint hi = uint(u >> 32), lo = uint(u), n = clz(hi);
+    uint top = (hi << (n & 31u)) | ((lo >> 1) >> (31u - (n & 31u))) | ((lo << (n & 31u)) != 0u ? 1u : 0u);
+    return hi == 0u ? float(lo) : float(top) * as_type<float>((159u - n) << 23);
+}
+inline float w_i2f(long v) {
+    float f = w_u2f(v < 0 ? 0UL - as_type<ulong>(v) : as_type<ulong>(v));
+    return v < 0 ? -f : f;
+}
+inline ulong w_f2u(float a) {
+    uint hi = uint(a * 2.3283064365386963e-10f);
+    return (ulong(hi) << 32) | ulong(uint(a - float(hi) * 4294967296.0f));
+}
+inline long w_f2i(float f) {
+    ulong u = w_f2u(fabs(f));
+    return as_type<long>(f < 0.0f ? 0UL - u : u);
+}
+
 // the lane's elements of an 8 x 8 simdgroup matrix: row, and the first of two columns
 inline uint w_mat_row(uint lane) { return ((lane / 4) & 4) + (lane / 2) % 4; }
 inline uint w_mat_col(uint lane) { return ((lane / 4) & 2) * 2 + (lane % 2) * 2; }
@@ -280,7 +300,11 @@ inline long f_wmul(int a_a, int a_b, thread const tern_ids &I) {
     return long(0L);
 }
 
-inline int f_iexp32(int a_l, int a_m, thread const tern_ids &I) {
+inline int f_iexp32(int a_l, int a_m, device atomic_uint *_ferr, thread const tern_ids &I) {
+    if ((a_l > a_m)) {
+        atomic_fetch_or_explicit(&_ferr[0], 2147483648u, memory_order_relaxed);
+        atomic_fetch_max_explicit(&_ferr[3], uint(21), memory_order_relaxed);
+    }
     uint v66_nd = min(w_sub(uint(a_m), uint(a_l)), uint(1862466));
     uint v67_z = w_shr(mulhi(v66_nd, uint(1512779)), ulong(uint(4)));
     int v68_r = w_sub(int(w_mul(v67_z, uint(45426))), int(v66_nd));
@@ -301,7 +325,11 @@ inline int f_iexp32(int a_l, int a_m, thread const tern_ids &I) {
     return int(0);
 }
 
-inline long f_iln(long a_S, thread const tern_ids &I) {
+inline long f_iln(long a_S, device atomic_uint *_ferr, thread const tern_ids &I) {
+    if (bool(int((a_S <= long(0L))) | int((a_S >= long(4611686018427387904L))))) {
+        atomic_fetch_or_explicit(&_ferr[0], 2147483648u, memory_order_relaxed);
+        atomic_fetch_max_explicit(&_ferr[3], uint(22), memory_order_relaxed);
+    }
     long v73_c[7] = {};
     v73_c[uint(0)] = long(-18698223L);
     v73_c[uint(1)] = long(88789040L);
@@ -332,11 +360,16 @@ inline long f_mul_q(long a_S, uint a_q, thread const tern_ids &I) {
     return long(0L);
 }
 
-inline long f_divp(long a_num, long a_S, float a_rcp, thread const tern_ids &I) {
-    long v84_q = long(fmin((float(a_num) * a_rcp), as_type<float>(1325400064u)));
+inline long f_divp(long a_num, long a_S, float a_rcp, device atomic_uint *_ferr, thread const tern_ids &I) {
+    if ((a_S <= long(0L))) {
+        atomic_fetch_or_explicit(&_ferr[0], 2147483648u, memory_order_relaxed);
+        atomic_fetch_max_explicit(&_ferr[3], uint(23), memory_order_relaxed);
+        return long(0L);
+    }
+    long v84_q = w_f2i(fmin((w_i2f(a_num) * a_rcp), as_type<float>(1325400064u)));
     const long t86 = f_mul_q(a_S, uint(v84_q), I);
     long v85_r = w_sub(a_num, t86);
-    v84_q = max(w_add(v84_q, long((float(v85_r) * a_rcp))), long(0L));
+    v84_q = max(w_add(v84_q, w_f2i((w_i2f(v85_r) * a_rcp))), long(0L));
     const long t87 = f_mul_q(a_S, uint(v84_q), I);
     v85_r = w_sub(a_num, t87);
     while (true) {
@@ -367,6 +400,7 @@ kernel void head_loss(device const int *b_L [[buffer(0)]],
         device long *b_lsum [[buffer(4)]],
         device long *b_dl [[buffer(5)]],
         constant head_loss_p0 &P0 [[buffer(6)]],
+        device atomic_uint *_ferr [[buffer(30)]],
         uint3 _gid [[thread_position_in_grid]],
         uint3 _lid [[thread_position_in_threadgroup]],
         uint3 _tgid [[threadgroup_position_in_grid]],
@@ -402,7 +436,7 @@ kernel void head_loss(device const int *b_L [[buffer(0)]],
     v94_i = v91_tid;
     while (true) {
         if (!((v94_i < P0.V))) break;
-        const int t99 = f_iexp32(b_L[w_add(v92_o, ulong(v94_i))], v93_m, I);
+        const int t99 = f_iexp32(b_L[w_add(v92_o, ulong(v94_i))], v93_m, _ferr, I);
         v98_S = w_add(v98_S, long(t99));
         v94_i = w_add(v94_i, uint(256));
     }
@@ -420,12 +454,12 @@ kernel void head_loss(device const int *b_L [[buffer(0)]],
     v98_S = v89_red_s[uint(0)];
     long v101_h = w_shr(v98_S, ulong(long(1L)));
     long v102_t = b_tgt[v90_row];
-    float v103_rcp = (as_type<float>(1065353216u) / float(v98_S));
+    float v103_rcp = (as_type<float>(1065353216u) / w_i2f(v98_S));
     v94_i = v91_tid;
     while (true) {
         if (!((v94_i < P0.V))) break;
-        const int t105 = f_iexp32(b_L[w_add(v92_o, ulong(v94_i))], v93_m, I);
-        const long t106 = f_divp(w_add(w_shl(long(t105), ulong(long(24L))), v101_h), v98_S, v103_rcp, I);
+        const int t105 = f_iexp32(b_L[w_add(v92_o, ulong(v94_i))], v93_m, _ferr, I);
+        const long t106 = f_divp(w_add(w_shl(long(t105), ulong(long(24L))), v101_h), v98_S, v103_rcp, _ferr, I);
         long v104_v = t106;
         b_dl[w_add(v92_o, ulong(v94_i))] = ((long(v94_i) == v102_t) ? w_sub(v104_v, long(16777216L)) : v104_v);
         v94_i = w_add(v94_i, uint(256));
@@ -433,7 +467,7 @@ kernel void head_loss(device const int *b_L [[buffer(0)]],
     if ((v91_tid == uint(0))) {
         b_lmx[v90_row] = long(v93_m);
         b_lsum[v90_row] = v98_S;
-        const long t107 = f_iln(v98_S, I);
+        const long t107 = f_iln(v98_S, _ferr, I);
         b_loss[v90_row] = w_sub(t107, w_sub(long(b_L[w_add(v92_o, ulong(v102_t))]), long(v93_m)));
     }
 }
@@ -465,9 +499,9 @@ inline uint f_bwd_load_a(device const long *a_A, device const long *a_S, threadg
                 v116_u = long(0L);
             }
         }
-        a_Ap[w_add(w_mul(v113_mm, uint(16)), v112_kk)] = float((v116_u & long(8191L)));
-        a_Ap[w_add(w_add(uint(512), w_mul(v113_mm, uint(16))), v112_kk)] = float((w_shr(v116_u, ulong(long(13L))) & long(8191L)));
-        a_Ap[w_add(w_add(uint(1024), w_mul(v113_mm, uint(16))), v112_kk)] = float(w_shr(v116_u, ulong(long(26L))));
+        a_Ap[w_add(w_mul(v113_mm, uint(16)), v112_kk)] = w_i2f((v116_u & long(8191L)));
+        a_Ap[w_add(w_add(uint(512), w_mul(v113_mm, uint(16))), v112_kk)] = w_i2f((w_shr(v116_u, ulong(long(13L))) & long(8191L)));
+        a_Ap[w_add(w_add(uint(1024), w_mul(v113_mm, uint(16))), v112_kk)] = w_i2f(w_shr(v116_u, ulong(long(26L))));
         v111_e = w_add(v111_e, uint(256));
     }
     return v110_bad;
@@ -677,7 +711,7 @@ kernel void head_bwd_b64(device const long *b_A [[buffer(0)]],
             uint v187_k = w_add(v181_k0, v184_kk);
             float v188_b = float(as_type<float>(0u));
             if (bool(int((v186_n < P0.N)) & int((v187_k < v178_ke)))) {
-                v188_b = float(b_B[w_add(w_mul(ulong(v187_k), P0.sbk), w_mul(ulong(v186_n), P0.sbn))]);
+                v188_b = w_i2f(b_B[w_add(w_mul(ulong(v187_k), P0.sbk), w_mul(ulong(v186_n), P0.sbn))]);
             }
             v173_Bs[w_add(w_mul(v184_kk, uint(128)), v185_nn)] = v188_b;
             v183_e = w_add(v183_e, uint(256));

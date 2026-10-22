@@ -123,6 +123,8 @@ static int64_t now_ns(void) {
 // blocking. A blocked thread is woken by the OS when the GPU finishes, which on a machine whose cores
 // are all busy can take a scheduling quantum or more, often longer than the GPU work itself; polling
 // keeps the (otherwise idle) thread on its core. TERN_GPU_SPIN_US=0 blocks at once.
+void rt_gpu_fail_check(void);
+
 void rt_metal_wait(id<MTLCommandBuffer> cb) {
     static int64_t spin_ns = -1;
     if (spin_ns < 0) {
@@ -135,6 +137,29 @@ void rt_metal_wait(id<MTLCommandBuffer> cb) {
             if (now_ns() - t0 > spin_ns) break;
     }
     [cb waitUntilCompleted];
+    rt_gpu_fail_check();
+}
+
+// gpu_fail in the runtime's kernels written in tern (tern/gpu/*.tern; docs/LANGUAGE.md §32): their status words
+// (bit 31 of word 0: some thread called gpu_fail, word 3: the largest code), bound at buffer index 30 of every
+// dispatch of those kernels and read after every wait. A broken precondition there is an error, never a fallback.
+static id<MTLBuffer> fail_words;
+static id<MTLDevice> device;
+
+void rt_gpu_fail_bind(id<MTLComputeCommandEncoder> enc) {
+    if (!fail_words) fail_words = [device newBufferWithLength:16 options:MTLResourceStorageModeShared];
+    [enc setBuffer:fail_words offset:0 atIndex:30];
+}
+
+void rt_gpu_fail_check(void) {
+    if (!fail_words) return;
+    uint32_t *w = fail_words.contents;
+    if (!(w[0] & 0x80000000u)) return;
+    char msg[192];
+    snprintf(msg, sizeof msg, "gpu kernel of the runtime (tern/gpu/*.tern): gpu_fail(%u) (a broken precondition: no exact "
+             "result)", w[3]);
+    w[0] = w[3] = 0;
+    rt_error(msg);
 }
 
 // ---- lazy Metal setup
@@ -151,7 +176,6 @@ static const mm_config CONFIGS[] = {
 
 static int metal_state;  // 0 not tried, 1 ready, -1 unavailable
 static int metal_log;
-static id<MTLDevice> device;
 static id<MTLCommandQueue> queue;
 static id<MTLComputePipelineState> mm_pso[NCONFIGS], transpose_pso, gemm_pso[6], attn_pso[2][3],
     head_pso[6], mma_pso[13], tmm_pso[5], tw_pso[8];  // tw: take_wsum, scatter_wadd for 1 / 2 / 4 / 8-byte tables  // tmm: [a int8 / int64][b int8 / int64], then the split sum; mma: to_half, trits, i64, rs, i64_km, part_km, sum, rs_res, rs_glu, er, qe_rows, qe_global, qe_quant; head: logits int32, logits int64, loss, backward (int8 B, int64 B), split sums  // attention: [hd <= 64, hd <= 128][fwd, rows, cols]
@@ -542,6 +566,7 @@ static void encode_mm(id<MTLCommandBuffer> cb, id<MTLBuffer> idx_buf, NSUInteger
         (uint32_t)rows, (uint32_t)cols, (uint32_t)blocks, (uint32_t)groups, (uint32_t)T};
     id<MTLComputeCommandEncoder> enc = enc_new(cb);
     [enc setComputePipelineState:mm_pso[ci]];
+    rt_gpu_fail_bind(enc);
     [enc setBuffer:idx_buf offset:idx_off atIndex:0];
     [enc setBuffer:xb offset:x_off atIndex:1];
     [enc setBuffer:yb offset:y_off atIndex:2];
@@ -591,6 +616,7 @@ int rt_take_wsum_gpu(const void *tab, int64_t es, int64_t R, const int64_t *idx,
         id<MTLCommandBuffer> cb = cb_plain();
         id<MTLComputeCommandEncoder> enc = enc_new(cb);
         [enc setComputePipelineState:tw_pso[tw_slot(es)]];
+        rt_gpu_fail_bind(enc);
         [enc setBuffer:tb offset:o0 atIndex:0];
         [enc setBuffer:ib offset:o1 atIndex:1];
         [enc setBuffer:wb offset:o2 atIndex:2];
@@ -621,6 +647,7 @@ int rt_scatter_wadd_gpu(void *o, int64_t es, int64_t R, const int64_t *rows, con
         id<MTLCommandBuffer> cb = cb_plain();
         id<MTLComputeCommandEncoder> enc = enc_new(cb);
         [enc setComputePipelineState:tw_pso[4 + tw_slot(es)]];
+        rt_gpu_fail_bind(enc);
         [enc setBuffer:ob offset:o0 atIndex:0];
         [enc setBuffer:rb offset:o1 atIndex:1];
         [enc setBuffer:sb offset:o2 atIndex:2];
@@ -691,6 +718,7 @@ ints_t *rt_matmul_t_gpu(const trits_t *w, const ints_t *e) {
         struct { uint32_t rows, cols, groups, blocks_t, groups_t; } p = {
             (uint32_t)w->rows, (uint32_t)w->cols, (uint32_t)w->groups, (uint32_t)blocks_t, (uint32_t)groups_t};
         [enc setComputePipelineState:transpose_pso];
+        rt_gpu_fail_bind(enc);
         [enc setBuffer:wb offset:off atIndex:0];
         [enc setBuffer:idx_t_scratch offset:0 atIndex:1];
         [enc setBytes:&p length:sizeof p atIndex:2];
@@ -736,6 +764,7 @@ static void encode_gemm_pso(id<MTLCommandBuffer> cb, const rt_gemm_job *j, id<MT
         (uint64_t)j->sam, (uint64_t)j->sak, (uint64_t)j->sbk, (uint64_t)j->sbn, (uint64_t)j->ldc};
     id<MTLComputeCommandEncoder> enc = enc_new(cb);
     [enc setComputePipelineState:pso];
+    rt_gpu_fail_bind(enc);
     if (flag) [enc setBuffer:flag offset:0 atIndex:5];
     else if (batched(cb)) bind_flag(enc, nil, 5, 0);  // the guard of the batched kernels
     else [enc setBuffer:ab offset:ao atIndex:5];      // unused
@@ -853,6 +882,7 @@ int rt_iattn_gpu(const int64_t *Q, const int64_t *K, const int64_t *V, const int
             id<MTLBuffer> mb = view(mx, sizeof(int64_t) * (size_t)(N * H), &o2);
             id<MTLBuffer> sb = view(sum, sizeof(int64_t) * (size_t)(N * H), &o3);
             [enc setComputePipelineState:attn_pso[hd > 64][0]];
+            rt_gpu_fail_bind(enc);
             [enc setBuffer:ob offset:oo atIndex:3];
             [enc setBuffer:mb offset:o2 atIndex:4];
             [enc setBuffer:sb offset:o3 atIndex:5];
@@ -864,6 +894,7 @@ int rt_iattn_gpu(const int64_t *Q, const int64_t *K, const int64_t *V, const int
             id<MTLBuffer> gb = view(dO, bytes, &go);
             id<MTLBuffer> kgb = view(dK, bytes, &o2), vgb = view(dV, bytes, &o3);
             [enc setComputePipelineState:attn_pso[hd > 64][1]];
+            rt_gpu_fail_bind(enc);
             [enc setBuffer:gb offset:go atIndex:3];
             [enc setBuffer:ob offset:oo atIndex:4];
             [enc setBuffer:attn_stats offset:0 atIndex:5];
@@ -873,6 +904,7 @@ int rt_iattn_gpu(const int64_t *Q, const int64_t *K, const int64_t *V, const int
             enc_done(enc);
             enc = enc_new(cb);  // runs after the row statistics are written
             [enc setComputePipelineState:attn_pso[hd > 64][2]];
+            rt_gpu_fail_bind(enc);
             [enc setBuffer:qb offset:qo atIndex:0];
             [enc setBuffer:kb offset:ko atIndex:1];
             [enc setBuffer:vb offset:vo atIndex:2];
@@ -946,6 +978,7 @@ int rt_ihead_gpu(const int64_t *Q, const int8_t *E, const int64_t *Es, const int
         id<MTLCommandBuffer> cb = cb_new();
         id<MTLComputeCommandEncoder> enc = enc_new(cb);
         [enc setComputePipelineState:head_pso[logits ? 1 : 0]];
+        rt_gpu_fail_bind(enc);
         [enc setBuffer:qb offset:qo atIndex:0];
         [enc setBuffer:eb offset:eo atIndex:1];
         [enc setBuffer:sb offset:so atIndex:2];
@@ -962,6 +995,7 @@ int rt_ihead_gpu(const int64_t *Q, const int8_t *E, const int64_t *Es, const int
                           b3 = view(lsum, nb, &o3), b4 = view(dl, nb * (size_t)V, &o4);
             enc = enc_new(cb);  // after the logits are written
             [enc setComputePipelineState:head_pso[2]];
+            rt_gpu_fail_bind(enc);
             [enc setBuffer:lb offset:0 atIndex:0];
             [enc setBuffer:tb offset:to atIndex:1];
             [enc setBuffer:b1 offset:o1 atIndex:2];
@@ -1022,6 +1056,7 @@ int rt_head_bwd_gpu(const rt_gemm_job *jobs, int n) {
                 z > 1 ? (uint64_t)(j->M * j->N) : 0};
             id<MTLComputeCommandEncoder> enc = enc_new(cb);
             [enc setComputePipelineState:head_pso[j->kind == 2 ? 3 : 4]];
+            rt_gpu_fail_bind(enc);
             [enc setBuffer:ab offset:ao atIndex:0];
             [enc setBuffer:bb offset:bo atIndex:1];
             if (z > 1) [enc setBuffer:head_parts offset:sizeof(int64_t) * (size_t)part_off[i] atIndex:2];
@@ -1036,6 +1071,7 @@ int rt_head_bwd_gpu(const rt_gemm_job *jobs, int n) {
                 uint32_t q[2] = {(uint32_t)(j->M * j->N), (uint32_t)z};
                 enc = enc_new(cb);
                 [enc setComputePipelineState:head_pso[5]];
+                rt_gpu_fail_bind(enc);
                 [enc setBuffer:head_parts offset:sizeof(int64_t) * (size_t)part_off[i] atIndex:0];
                 [enc setBuffer:cbuf offset:co atIndex:1];
                 [enc setBytes:q length:sizeof q atIndex:2];
@@ -1093,6 +1129,7 @@ int rt_tensor_mm_gpu(const rt_tensor_mm_job *j) {
         id<MTLCommandBuffer> cb = cb_plain();
         id<MTLComputeCommandEncoder> enc = enc_new(cb);
         [enc setComputePipelineState:tmm_pso[(j->a8 ? 0 : 2) + (j->b8 ? 0 : 1)]];
+        rt_gpu_fail_bind(enc);
         [enc setBuffer:ab offset:ao atIndex:0];
         [enc setBuffer:bb offset:bo atIndex:1];
         if (z > 1) [enc setBuffer:tmm_parts offset:0 atIndex:2];
@@ -1106,6 +1143,7 @@ int rt_tensor_mm_gpu(const rt_tensor_mm_job *j) {
             uint32_t q[3] = {(uint32_t)(j->M * j->N), (uint32_t)z, (uint32_t)batches};
             enc = enc_new(cb);
             [enc setComputePipelineState:tmm_pso[4]];
+            rt_gpu_fail_bind(enc);
             [enc setBuffer:tmm_parts offset:0 atIndex:0];
             [enc setBuffer:cbuf offset:co atIndex:1];
             [enc setBytes:q length:sizeof q atIndex:2];
@@ -1158,6 +1196,7 @@ static void enc_to_half(id<MTLCommandBuffer> cb, const int64_t *src, int64_t R, 
     struct { uint32_t R, L, Rp, Lp; int32_t lo, pad; } p = {(uint32_t)R, (uint32_t)L, (uint32_t)Rp, (uint32_t)Lp, lo, 0};
     id<MTLComputeCommandEncoder> enc = enc_new(cb);
     [enc setComputePipelineState:mma_pso[MMA_TO_HALF]];
+    rt_gpu_fail_bind(enc);
     [enc setBuffer:sb offset:so atIndex:0];
     [enc setBuffer:dst offset:0 atIndex:1];
     bind_flag(enc, mma_flag, 2, 0);
@@ -1174,6 +1213,7 @@ static void enc_trits(id<MTLCommandBuffer> cb, const trits_t *w, int trans_out, 
         (uint32_t)w->rows, (uint32_t)w->cols, (uint32_t)w->groups, (uint32_t)trans_out, (uint32_t)Kp, (uint32_t)Np, 0, 0};
     id<MTLComputeCommandEncoder> enc = enc_new(cb);
     [enc setComputePipelineState:mma_pso[MMA_TRITS]];
+    rt_gpu_fail_bind(enc);
     [enc setBuffer:wb offset:wo atIndex:0];
     [enc setBuffer:dst offset:0 atIndex:1];
     [enc setBytes:&p length:sizeof p atIndex:2];
@@ -1196,6 +1236,7 @@ static void enc_mma_x(id<MTLCommandBuffer> cb, int kind, const mma_params *p, in
                       id<MTLBuffer> B, bref C, bref U, bref X, bref TAB, bref C2) {
     id<MTLComputeCommandEncoder> enc = enc_new(cb);
     [enc setComputePipelineState:mma_pso[kind]];
+    rt_gpu_fail_bind(enc);
     [enc setBuffer:A offset:0 atIndex:0];
     [enc setBuffer:B offset:0 atIndex:1];
     [enc setBuffer:C.b offset:C.o atIndex:2];
@@ -1304,6 +1345,7 @@ static void enc_dw(id<MTLCommandBuffer> cb, id<MTLBuffer> A, id<MTLBuffer> B, in
     uint32_t q[2] = {(uint32_t)(out * in), (uint32_t)z};
     id<MTLComputeCommandEncoder> enc = enc_new(cb);
     [enc setComputePipelineState:mma_pso[MMA_SUM]];
+    rt_gpu_fail_bind(enc);
     [enc setBuffer:mma_parts offset:0 atIndex:0];
     [enc setBuffer:cbuf offset:co atIndex:1];
     [enc setBytes:q length:sizeof q atIndex:2];
@@ -1427,6 +1469,7 @@ int rt_bl_bwd_gpu(const trits_t *w, const int64_t *dy, const int64_t *ha, const 
         bref ab = dw ? vref(ha, sizeof(int64_t) * (size_t)T) : (bref){mma_flag, 0};
         id<MTLComputeCommandEncoder> enc = enc_new(cb);  // per-token scales (and dW's maxima)
         [enc setComputePipelineState:mma_pso[QE_ROWS]];
+        rt_gpu_fail_bind(enc);
         [enc setBuffer:eb.b offset:eb.o atIndex:0];
         [enc setBuffer:ab.b offset:ab.o atIndex:1];
         [enc setBuffer:qe_st offset:0 atIndex:2];
@@ -1437,6 +1480,7 @@ int rt_bl_bwd_gpu(const trits_t *w, const int64_t *dy, const int64_t *ha, const 
         if (dw) {  // iqerr8w's global shift and scale
             enc = enc_new(cb);
             [enc setComputePipelineState:mma_pso[QE_GLOBAL]];
+            rt_gpu_fail_bind(enc);
             [enc setBuffer:qe_st offset:0 atIndex:0];
             [enc setBuffer:qe_g offset:0 atIndex:1];
             [enc setBytes:&q length:sizeof q atIndex:2];
@@ -1445,6 +1489,7 @@ int rt_bl_bwd_gpu(const trits_t *w, const int64_t *dy, const int64_t *ha, const 
         }
         enc = enc_new(cb);  // the quantized errors, as the products' A operands
         [enc setComputePipelineState:mma_pso[QE_QUANT]];
+        rt_gpu_fail_bind(enc);
         [enc setBuffer:eb.b offset:eb.o atIndex:0];
         [enc setBuffer:ab.b offset:ab.o atIndex:1];
         [enc setBuffer:qe_st offset:0 atIndex:2];

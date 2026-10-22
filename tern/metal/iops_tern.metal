@@ -74,6 +74,26 @@ inline long w_bfirst(long v) { return as_type<long>(w_bfirst(as_type<ulong>(v)))
 TERN_SG64(long)
 TERN_SG64(ulong)
 
+// 64-bit integer <-> float32 conversions in 32-bit operations: the same values as Metal's own (round to nearest even;
+// truncation toward zero), at a third (float -> int) to two thirds (int -> float) of their cost
+inline float w_u2f(ulong u) {
+    uint hi = uint(u >> 32), lo = uint(u), n = clz(hi);
+    uint top = (hi << (n & 31u)) | ((lo >> 1) >> (31u - (n & 31u))) | ((lo << (n & 31u)) != 0u ? 1u : 0u);
+    return hi == 0u ? float(lo) : float(top) * as_type<float>((159u - n) << 23);
+}
+inline float w_i2f(long v) {
+    float f = w_u2f(v < 0 ? 0UL - as_type<ulong>(v) : as_type<ulong>(v));
+    return v < 0 ? -f : f;
+}
+inline ulong w_f2u(float a) {
+    uint hi = uint(a * 2.3283064365386963e-10f);
+    return (ulong(hi) << 32) | ulong(uint(a - float(hi) * 4294967296.0f));
+}
+inline long w_f2i(float f) {
+    ulong u = w_f2u(fabs(f));
+    return as_type<long>(f < 0.0f ? 0UL - u : u);
+}
+
 // the lane's elements of an 8 x 8 simdgroup matrix: row, and the first of two columns
 inline uint w_mat_row(uint lane) { return ((lane / 4) & 4) + (lane / 2) % 4; }
 inline uint w_mat_col(uint lane) { return ((lane / 4) & 2) * 2 + (lane % 2) * 2; }
@@ -121,13 +141,17 @@ inline long f_sgn(long a_v, thread const tern_ids &I) {
     return long(0L);
 }
 
-inline long f_isqrt64(long a_a, thread const tern_ids &I) {
+inline long f_isqrt64(long a_a, device atomic_uint *_ferr, thread const tern_ids &I) {
     if ((a_a <= long(0L))) {
+        if ((a_a < long(0L))) {
+            atomic_fetch_or_explicit(&_ferr[0], 2147483648u, memory_order_relaxed);
+            atomic_fetch_max_explicit(&_ferr[3], uint(31), memory_order_relaxed);
+        }
         return long(0L);
     }
-    const float t2 = precise::sqrt(float(a_a));
+    const float t2 = precise::sqrt(w_i2f(a_a));
     float v1_f = t2;
-    long v3_x = w_add(long((v1_f + (v1_f * as_type<float>(981467136u)))), long(2L));
+    long v3_x = w_add(w_f2i((v1_f + (v1_f * as_type<float>(981467136u)))), long(2L));
     while (true) {
         if (!(true)) break;
         long v4_y = w_shr(w_add(v3_x, w_quot(a_a, v3_x)), ulong(long(1L)));
@@ -376,6 +400,7 @@ kernel void norm_fwd(device const long *b_X [[buffer(0)]],
         device long *b_A [[buffer(3)]],
         device long *b_RMS [[buffer(4)]],
         constant norm_fwd_p0 &P0 [[buffer(5)]],
+        device atomic_uint *_ferr [[buffer(30)]],
         uint3 _gid [[thread_position_in_grid]],
         uint3 _lid [[thread_position_in_threadgroup]],
         uint3 _tgid [[threadgroup_position_in_grid]],
@@ -422,7 +447,7 @@ kernel void norm_fwd(device const long *b_X [[buffer(0)]],
     v77_ss = t80;
     const long t82 = f_eps2(v75_s, I);
     long v81_ms = w_add(w_quot(v77_ss, long(P0.n)), t82);
-    const long t84 = f_isqrt64(w_shl(v81_ms, ulong(long(14L))), I);
+    const long t84 = f_isqrt64(w_shl(v81_ms, ulong(long(14L))), _ferr, I);
     long v83_rms = w_shl(t84, ulong(v75_s));
     if ((v65_lane == uint(0))) {
         b_RMS[v63_row] = v83_rms;
@@ -459,6 +484,7 @@ kernel void norm_bwd(device const long *b_X [[buffer(0)]],
         device long *b_C [[buffer(4)]],
         constant norm_bwd_p0 &P0 [[buffer(5)]],
         device atomic_uint *b_st [[buffer(6)]],
+        device atomic_uint *_ferr [[buffer(30)]],
         uint3 _gid [[thread_position_in_grid]],
         uint3 _lid [[thread_position_in_threadgroup]],
         uint3 _tgid [[threadgroup_position_in_grid]],
@@ -497,7 +523,7 @@ kernel void norm_bwd(device const long *b_X [[buffer(0)]],
     v95_ss = t102;
     const long t104 = f_eps2(v98_s, I);
     long v103_ms = w_add(w_quot(v95_ss, long(P0.n)), t104);
-    const long t106 = f_isqrt64(w_shl(v103_ms, ulong(long(14L))), I);
+    const long t106 = f_isqrt64(w_shl(v103_ms, ulong(long(14L))), _ferr, I);
     long v105_r = t106;
     long v107_R = w_quot(w_shl(long(long(1L)), ulong(long(62L))), v105_r);
     const long t109 = f_bitlen(ulong(v107_R), I);
