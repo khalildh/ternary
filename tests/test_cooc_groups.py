@@ -390,7 +390,7 @@ def test_right_context_prior_exchange_equal_reference(tmp_path, exe):
     out = tmp_path / "g.npy"
     stdout = run(exe, "groups", path, f"out={out}", f"K={k}", f"NZ={nz}", "L=1", "R=1", f"count={n_train}",
                  f"iters={iters}", f"parts={tmp_path / 'parts.npy'}", "prior=8", "xpasses=3", f"xtop={T}", "xmin=2",
-                 "seeds=3")
+                 "seeds=3", "workers=3", "minpart=5000")
     assert "exchange pass 0" in stdout and "seed 2:" in stdout
     x, n = ref_sketch(tr, k, nz, 1, 1)
     q = ref_vectors(x, n, k, 1, 1, parts=parts, prior=8)

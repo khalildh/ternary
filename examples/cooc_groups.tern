@@ -30,7 +30,8 @@
 # Options (key=value): V (177147), K (256: sketch width), NZ (4: nonzeros per context), L (1: positions back),
 # start / count (the tokens used; count 0: to the end), decay (32768: Q16), iters (25), seed (0); R (0: positions
 # after), rweight (65536: Q16), parts (a parts mode .npy) and prior (20), seeds (k-means starts, the best by the
-# class-bigram log-likelihood; 4), workers (4: seeds run at once), xpasses (12: exchange passes), xtol (1e-5: stop
+# class-bigram log-likelihood; 4), workers (4: tasks for the bigrams, the seeds, the exchange), minpart (1048576:
+# tokens per bigram task at least), xpasses (12: exchange passes), xtol (1e-5: stop
 # when a pass gains less than this share of the log-likelihood), xtop (8), xmin (10); score: train (required),
 # test (0: all after train), maps (comma-separated .npy), dist (1,3), alpha (20). Token files: uint16 or uint32
 # (tern/std/tokfile.tern).
@@ -287,11 +288,14 @@ fn balanced(sc, n, cap) {
     let OFF = 16777216                        # 2^24: |score| < 2^23
     let pend = range(n)
     while len(pend) > 0 {
-        let keys = []
-        for i in pend {
+        # each unplaced row's best group with room (and its score), on all cores
+        let np = len(pend)
+        let bi = ints_zeros(np)
+        let bv = ints_zeros(np)
+        parallel for k in 0..np {
             let best = -1
             let bs = 0
-            let o = i * NG
+            let o = pend[k] * NG
             for g in 0..NG {
                 if room[g] > 0 {
                     let s = sc[o + g]
@@ -301,8 +305,11 @@ fn balanced(sc, n, cap) {
                     }
                 }
             }
-            push(keys, (best * OFF + (OFF / 2 - bs)) * SH + i)
+            bi[k] = best
+            bv[k] = bs
         }
+        let keys = []
+        for k in 0..np { push(keys, (bi[k] * OFF + (OFF / 2 - bv[k])) * SH + pend[k]) }
         sort(keys)
         let take = ints_zeros(NG)
         let next = []
@@ -386,19 +393,31 @@ fn top_groups(sc, n, T) {
 # The tokens of [start, stop) in one pass: their counts n (V), and their bigrams by second token w: ptr (V + 1),
 # the first tokens ctx (ascending per w), their counts cnt, and per w its count as a second token nw. The pairs
 # are ordered by two stable counting sorts (first token, then second token), no comparisons; returns (n, bigrams,
-# the range's first token).
-fn bigrams(path, start, stop, V) {
+# the range's first token). With lead, the token before start is the first pair's first token (a part of a
+# larger range: no pair is lost at the cut).
+# k token ids from token `start` of a token file of `width` bytes per token (tokfile.load without its cache, for
+# tasks)
+fn load_ids(path, start, k, width) {
+    if width == 2 { return load_u16(path, start, k) }
+    let w = load_u16(path, 2 * start, 2 * k)
+    let r = ints_zeros(k)
+    for i in 0..k { r[i] = w[2 * i] + 65536 * w[2 * i + 1] }
+    return r
+}
+
+fn bigrams_part(path, start, stop, V, lead, width) {
     let N = stop - start
     let n = ints_zeros(V)
-    let cs = ints_zeros(max(N - 1, 0))
-    let ws = ints_zeros(max(N - 1, 0))
+    let cs = ints_zeros(max(N, 0))
+    let ws = ints_zeros(max(N, 0))
     let first = -1
     let prev = -1
+    if lead { prev = load_ids(path, start - 1, 1, width)[0] }
     let i = start
     let e = 0
     while i < stop {
         let k = min(CH, stop - i)
-        let w = tokfile.load(path, i, k)
+        let w = load_ids(path, i, k, width)
         for j in 0..k {
             let t = w[j]
             n[t] = n[t] + 1
@@ -456,6 +475,69 @@ fn bigrams(path, start, stop, V) {
         ptr[v + 1] = o + 1
     }
     return (n, (ptr, ctx, cnt, nw), first)
+}
+
+# bigrams_part() of [start, stop) by up to `workers` tasks over consecutive parts of at least minpart tokens, merged
+# (the same result)
+fn bigrams(path, start, stop, V, par) {
+    let (workers, minpart) = par
+    let W = max(1, min(workers, fdiv(stop - start, max(minpart, 2)) + 1))
+    let tasks = []
+    for r in 0..W {
+        let a = start + fdiv((stop - start) * r, W)
+        let b = start + fdiv((stop - start) * (r + 1), W)
+        push(tasks, spawn bigrams_part(path, a, b, V, r > 0, tokfile.width(path)))
+    }
+    let parts = []
+    for tk in tasks { push(parts, join(tk)) }
+    if W == 1 { return parts[0] }
+    let n = ints_zeros(V)
+    let nw = ints_zeros(V)
+    let m = 0
+    let pp = []
+    let pc = []
+    let pk = []
+    for r in 0..W {
+        let (nr, br, fr) = parts[r]
+        let (pr, cr, kr, wr) = br
+        for v in 0..V {
+            n[v] = n[v] + nr[v]
+            nw[v] = nw[v] + wr[v]
+        }
+        m = m + len(cr)
+        push(pp, pr)
+        push(pc, cr)
+        push(pk, kr)
+    }
+    # per second token, merge the parts' ascending first-token lists, adding equal ones
+    let ptr = ints_zeros(V + 1)
+    let ctx = ints_zeros(m)
+    let cnt = ints_zeros(m)
+    let at = ints_zeros(W)
+    let o = 0
+    for v in 0..V {
+        for r in 0..W { at[r] = pp[r][v] }
+        while true {
+            let c = -1
+            for r in 0..W {
+                if at[r] < pp[r][v + 1] {
+                    let x = pc[r][at[r]]
+                    if c < 0 || x < c { c = x }
+                }
+            }
+            if c < 0 { break }
+            ctx[o] = c
+            for r in 0..W {
+                if at[r] < pp[r][v + 1] && pc[r][at[r]] == c {
+                    cnt[o] = cnt[o] + pk[r][at[r]]
+                    at[r] = at[r] + 1
+                }
+            }
+            o = o + 1
+        }
+        ptr[v + 1] = o
+    }
+    return (n, (ptr, ctx[0..o], cnt[0..o], nw), parts[0].2)
 }
 
 # sketch() for L = 1, R = 0 from the bigrams: the same sums over distinct pairs, times their counts (the range's
@@ -569,39 +651,79 @@ fn cmp_desire(x, y) {
 # the likelihood most; for each pair of groups the tokens wanting g1 -> g2 and g2 -> g1 are paired in the order of
 # their gains, and a pair swaps when both moves, evaluated in turn on the current counts, gain together. Stops after
 # `passes` passes, or a pass without swaps or gaining less than stop_gain
-fn exchange(groups, cand, T, bg, xmin, passes, stop_gain) {
-    let (ptr, ctx, cnt, nw) = bg
+# the desires of the free tokens w = r, r + W, ... seen at least xmin times: (lo, hi, dir, gain, w), each token's best
+# candidate move by its gain (st = (groups, N(c, g), N(g)))
+fn desires(r, W, st, cand, T, bg, tab, xmin) {
+    let (groups, ncg, ng) = st
+    let nw = bg.3
+    let des = []
+    let w = NSPEC + r
+    while w < len(groups) {
+        if nw[w] >= xmin {
+            let g1 = groups[w]
+            let best = -1
+            let bd = 0.0
+            for j in 0..T {
+                let g = cand[(w - NSPEC) * T + j]
+                if g != g1 {
+                    let d = dmove(w, g1, g, bg, ncg, ng, tab)
+                    if d > bd {
+                        best = g
+                        bd = d
+                    }
+                }
+            }
+            if best >= 0 {
+                let dir = 0
+                if g1 > best { dir = 1 }
+                push(des, (min(g1, best), max(g1, best), dir, bd, w))
+            }
+        }
+        w = w + W
+    }
+    return des
+}
+
+# an exchange worker: its own copy of the counts; each pass it sends the desires of its tokens, then applies the
+# pass's accepted moves (triples w, from, to) it receives, until it receives [-1]
+fn xworker(r, W, groups, cand, T, bg, xmin, io) {
+    let (dch, mch) = io
     let tab = xlogx_table()
-    let V = len(groups)
     let (ncg, ng) = class_counts(groups, bg)
+    while true {
+        send(dch, desires(r, W, (groups, ncg, ng), cand, T, bg, tab, xmin))
+        let mv = recv(mch)
+        if len(mv) == 1 { return 0 }
+        for k in 0..fdiv(len(mv), 3) { apply_move(mv[3 * k], mv[3 * k + 1], mv[3 * k + 2], bg, ncg, ng, groups) }
+    }
+    return 0
+}
+
+fn exchange(groups, cand, T, bg, xp) {
+    let (xmin, passes, stop_gain, workers) = xp
+    let tab = xlogx_table()
+    let (ncg, ng) = class_counts(groups, bg)
+    let W = max(1, workers)
+    let dchs = []
+    let mchs = []
+    let tasks = []
+    for r in 0..W {
+        let dch = chan()
+        let mch = chan()
+        push(dchs, dch)
+        push(mchs, mch)
+        push(tasks, spawn xworker(r, W, groups, cand, T, bg, xmin, (dch, mch)))
+    }
     for pass in 0..passes {
         let t0 = clock_ns()
         let des = []
-        for w in NSPEC..V {
-            if nw[w] >= xmin {
-                let g1 = groups[w]
-                let best = -1
-                let bd = 0.0
-                for j in 0..T {
-                    let g = cand[(w - NSPEC) * T + j]
-                    if g != g1 {
-                        let d = dmove(w, g1, g, bg, ncg, ng, tab)
-                        if d > bd {
-                            best = g
-                            bd = d
-                        }
-                    }
-                }
-                if best >= 0 {
-                    let dir = 0
-                    if g1 > best { dir = 1 }
-                    push(des, (min(g1, best), max(g1, best), dir, bd, w))
-                }
-            }
+        for r in 0..W {
+            for d in recv(dchs[r]) { push(des, d) }
         }
         sort_by(des, cmp_desire)
         let swaps = 0
         let gain = 0.0
+        let mv = []
         let q = 0
         while q < len(des) {
             let (lo, hi, dq, gq, wq) = des[q]
@@ -620,6 +742,7 @@ fn exchange(groups, cand, T, bg, xmin, passes, stop_gain) {
                     apply_move(wb, hi, lo, bg, ncg, ng, groups)
                     swaps = swaps + 1
                     gain = gain + ga + gb
+                    for x in [wa, lo, hi, wb, hi, lo] { push(mv, x) }
                 } else {
                     apply_move(wa, hi, lo, bg, ncg, ng, groups)
                 }
@@ -628,8 +751,17 @@ fn exchange(groups, cand, T, bg, xmin, passes, stop_gain) {
         }
         print(format("  exchange pass {}: {} tokens want a move, {} swaps, log-likelihood +{} nats ({} ms)", pass,
                      len(des), swaps, f3(gain), ms_since(t0)))
-        if swaps == 0 || gain < stop_gain { break }
+        let last = swaps == 0 || gain < stop_gain || pass == passes - 1
+        for r in 0..W {
+            if last {
+                send(mchs[r], [-1])
+            } else {
+                send(mchs[r], mv)
+            }
+        }
+        if last { break }
     }
+    for tk in tasks { join(tk) }
 }
 
 # ------------------------------------------------------------------ score
@@ -796,7 +928,8 @@ if mode == "score" {
     let stop = total
     if iopt("count", 0) > 0 { stop = min(total, start + iopt("count", 0)) }
     let t0 = clock_ns()
-    let (n, bg, first) = bigrams(path, start, stop, V)
+    let workers = max(1, iopt("workers", 4))
+    let (n, bg, first) = bigrams(path, start, stop, V, (workers, iopt("minpart", 1048576)))
     print(format("counts and bigrams of tokens [{}, {}) in {} ms", start, stop, ms_since(t0)))
     let t1 = clock_ns()
     let x = ints_zeros(0)
@@ -829,7 +962,6 @@ if mode == "score" {
         let seeds = iopt("seeds", 4)
         # k-means from `seeds` starts (seed, seed + 1, ...; `workers` at a time, as tasks): the map of the highest
         # class-bigram log-likelihood
-        let workers = max(1, iopt("workers", 4))
         let runs = []
         let s0 = 0
         while s0 < seeds {
@@ -864,7 +996,7 @@ if mode == "score" {
             let ll = best
             if seeds == 1 { ll = loglik(groups, bg) }
             let stop_gain = abs(ll) * parse_float(opt("xtol", "0.00001"))
-            exchange(groups, top_groups(sc, V - NSPEC, T), T, bg, iopt("xmin", 10), passes, stop_gain)
+            exchange(groups, top_groups(sc, V - NSPEC, T), T, bg, (iopt("xmin", 10), passes, stop_gain, workers))
         }
         check_map(groups, V, out)
         save_ints(out, groups)
