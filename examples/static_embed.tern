@@ -7,10 +7,12 @@
 #
 # Data (examples/static_embed_prep.tern): DIR/{train,test}.{q,a}.{ids,len}.npy.
 # Options: dir (data/static_embed), V (59049), D (512), B (2048: pairs per step), steps (0: one pass over the pairs),
-# scale (20: the logits are scale x cosine), eta (7864, Q16), gamma (197, Q16), seed (0), every (50: log),
+# scale (20: the logits are scale x cosine), eta (983, Q16), gamma (197, Q16), seed (0), every (50: log),
 # eval_every (500), mrl (0: Matryoshka losses also on the first D/2, D/4, ... dims, this many halvings), exact (0: 1
 # multiplies the gradient in int64 instead of row-scaled int8), out (a .npy for the table), init (a table to start
-# from), eval_only (0), frac (0: the update's accumulator fraction bits, 0..5: trit_update.state_frac).
+# from), eval_only (0), frac (0: the update's accumulator fraction bits, 0..5: trit_update.state_frac), eta_end (eta:
+# the step size moves linearly from eta to eta_end over the steps), sym (0: 1 adds the loss of the answers against the
+# questions, the columns' softmax).
 
 import trit_update as U
 
@@ -168,7 +170,9 @@ let V = iopt("V", 59049)
 let D = iopt("D", 512)
 let B = iopt("B", 2048)
 let scale = iopt("scale", 20)
-let eta = iopt("eta", 7864)
+let eta = iopt("eta", 983)
+let eta_end = iopt("eta_end", eta)
+let sym = iopt("sym", 0)
 let gamma = iopt("gamma", 197)
 let seed = iopt("seed", 0)
 let every = iopt("every", 50)
@@ -213,8 +217,8 @@ rand_seed(seed + 1)
 let order = range(N)
 shuffle(order)
 let st = U.state_frac(E, seed + 2, iopt("frac", 0))
-print(format("static_embed: V {} D {} B {} scale {} eta {} gamma {} mrl {} exact {}; {} pairs, {} steps", V, D, B,
-             scale, eta, gamma, mrl, exact, N, steps))
+print(format("static_embed: V {} D {} B {} scale {} eta {}..{} gamma {} mrl {} sym {} frac {} exact {}; {} pairs, {} steps",
+             V, D, B, scale, eta, eta_end, gamma, mrl, sym, iopt("frac", 0), exact, N, steps))
 print(format("step 0: {}", report(E, tq, ta, D, mrl)))
 let t0 = clock_ns()
 let lsum = 0.0
@@ -235,9 +239,14 @@ for t in 1..steps + 1 {
     let ae = embed(E, ai, aw)
     let Q = qe.0
     let A = ae.0
-    let r = infonce(Q, qe.1, A, ae.1, scale, exact, seed + 3, 4 * t)
+    let r = infonce(Q, qe.1, A, ae.1, scale, exact, seed + 3, 8 * t)
     let dq = r.dq
     let da = r.da
+    if sym != 0 {
+        let rs = infonce(A, ae.1, Q, qe.1, scale, exact, seed + 3, 8 * t + 4)
+        dq = dq + rs.da
+        da = da + rs.dq
+    }
     let k = D / 2
     let lvl = 1
     while lvl <= mrl && k >= 32 {
@@ -245,7 +254,7 @@ for t in 1..steps + 1 {
         let Ak = first_cols(A, k)
         let nqk = max(isqrt(tsum(cast(Qk, "int64") * cast(Qk, "int64"))), 1)
         let nak = max(isqrt(tsum(cast(Ak, "int64") * cast(Ak, "int64"))), 1)
-        let rk = infonce(Qk, nqk, Ak, nak, scale, exact, seed + 3, 4 * t + lvl)
+        let rk = infonce(Qk, nqk, Ak, nak, scale, exact, seed + 3, 8 * t + lvl)
         dq = dq + widen(rk.dq, D)
         da = da + widen(rk.da, D)
         k = k / 2
@@ -253,7 +262,8 @@ for t in 1..steps + 1 {
     }
     let G = scatter_wadd(scatter_wadd(zeros("int64", [V, D]), qi, qw, dq), ai, aw, da)
     let sh = max(U.bits(tmax(tmax(abs(G)))) - 30, 0)
-    let flips = U.update(E, st, rshr(G, sh), eta, gamma)
+    let eta_t = eta + (eta_end - eta) * (t - 1) / max(steps - 1, 1)
+    let flips = U.update(E, st, rshr(G, sh), eta_t, gamma)
     lsum = lsum + r.loss
     tsum1 = tsum1 + r.top1
     fsum = fsum + flips
