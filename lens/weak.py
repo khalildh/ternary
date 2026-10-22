@@ -135,7 +135,7 @@ class HybridRefH(P.HybridRef):
             q = self.q(qkv, c)
             k = IH.kv_quant(IH.rope(qkv[:, D:2 * D], c, table), c)
             v = IH.kv_quant(qkv[:, 2 * D:], c)
-            O = hook(f"{l}.heads", IH.attend(q, k, v, c))
+            O = hook(f"{l}.heads", IH.attend(q, k, v, IH.ckpt_lcfg(c0, c, l)))
             o8, ao = IH.quant(O)
             y = hook(f"{l}.attn", IH.lin(o8, ao, W[f"{l}.o"], e[f"{l}.o"], 16, IH.I32MAX))
             xm = hook(f"{l}.mid", IH.clampc(x + y, IH.I32MAX))

@@ -84,7 +84,7 @@ def _heads_hybrid(cfg, par, trace, l, t):
     q = IH.q_quant(IH.rope(qkv[:, :D], c, tableq), c, getattr(cfg, "qlevels", 0))
     k = IH.kv_quant(IH.rope(qkv[:, D:2 * D], c, table), c)
     v = IH.kv_quant(qkv[:, 2 * D:], c)
-    O = IH.attend(q, k, v, c)
+    O = IH.attend(q, k, v, IH.ckpt_lcfg(cfg, c, l))
     o8, ao = IH.quant(O[t:t + 1])
     mult = IH.rshr(ao[:, None] * np.asarray(par[f"{l}.o.e"], np.int64)[None, :], 24)[0].astype(np.float64)
     Wo = np.asarray(W8(f"{l}.o"), np.int64)
