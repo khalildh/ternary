@@ -1,98 +1,435 @@
-# Left-context sketches of a token file, for grouping tokens without a model (phase0/cooc_groups.py clusters them
-# into the two-level head's groups; docs/next_pretraining.md "Getting the groups", co-occurrence option).
+# The two-level head's groups from co-occurrence alone, no model (docs/next_pretraining.md "Getting the groups", the
+# co-occurrence option), and a model-free score to compare group maps. Integers throughout but the score's logs.
 #
-# For every token t and each of the L positions before it (d = 1..L), the preceding token p adds w(p) · R_d[p] to
-# t's block d, where R_d[p] is a sparse random sign vector (S of K coordinates) and w(p) = round(2^12 / sqrt(n(p)))
-# damps frequent contexts. So block d of t is a sketch of the distribution of the token d positions before t,
-# reweighted towards informative contexts: tokens used after the same tokens get similar sketches. A context stops at
-# a document's start (<|endoftext|>, id 0): further back counts as id 0 again.
+#   sketch  per token t and each of the L positions before it (d = 1..L), the preceding token p adds w(p) · R_d[p]
+#           to t's block d: R_d[p] a sparse random sign vector (NZ of K coordinates), w(p) = round(2^12 / sqrt(n(p)
+#           + 1)) damping frequent contexts. Block d of t is a sketch of the distribution of the token d positions
+#           before t: tokens used after the same tokens get similar sketches. A context stops at a document's start
+#           (<|endoftext|>, id 0; further back counts as id 0 again).
+#   groups  the sketches as int8 unit vectors (each block normalized, weighted decay^(d-1), the whole scaled to norm
+#           127; tokens never seen: random), then balanced spherical k-means into exactly 243 x 729 in integers:
+#           scores X @ C^T (exact int64), each round every unplaced token proposes to its best group with room and a
+#           group keeps its best-scoring proposers; the 17 special tokens fixed in group 0. Writes the trainer's
+#           groups file (`head=two groups=FILE`: a .npy of V int64, each token's group).
+#   score   group maps on held-out tokens with a class-based bigram model: p(w_t | c) = p(g(w_t) | c) p(w_t |
+#           g(w_t)), c the token d positions back, both counted on the training tokens (p(g | c) interpolated with
+#           p(g): weight alpha; p(w | g) add-1/2). The in-group factor ignores the context, so a map scores well
+#           when its groups' tokens are used in the same contexts. Bits per held-out token, split into the group and
+#           in-group parts and by the target's training count; baselines: random balanced groups, consecutive ids.
 #
-#   uv run python -m tern.compiler examples/cooc_groups.tern --run -- TOKENS.bin V OUT_PREFIX [K S L start count]
+#   B=examples/cooc_groups.tern
+#   uv run python -m tern.compiler $B --run -- groups data/next-small/train.bin out=build/cooc_groups.npy count=72000000
+#   uv run python -m tern.compiler $B --run -- score data/next-small/train.bin train=72000000 \
+#       maps=build/cooc_groups.npy,data/next/groups.npy dist=1,2,3
+#   uv run python -m tern.compiler $B --run -- sketch TOKENS.bin out=PREFIX       # PREFIX.x.npy, PREFIX.n.npy
 #
-# writes OUT_PREFIX.x.npy (V · L · K int64: token t's block d at (t · L + d − 1) · K) and OUT_PREFIX.n.npy (V counts),
-# over tokens [start, start + count) of the token file (count 0: to the end; uint16 or uint32, tern/std/tokfile.tern).
+# Options (key=value): V (177147), K (256: sketch width), NZ (4: nonzeros per context), L (1: positions back),
+# start / count (the tokens used; count 0: to the end), decay (0.5), iters (25), seed (0); score: train (required),
+# test (0: all after train), maps (comma-separated .npy), dist (1,3), alpha (20). Token files: uint16 or uint32
+# (tern/std/tokfile.tern).
 
 import tokfile
 
 let argv = args()
-fn arg(i, default) {
-    if i < len(argv) { return argv[i] }
-    return default
+fn opt(key, d) {
+    for a in argv {
+        if starts_with(a, key + "=") { return substr(a, len(key) + 1, len(a)) }
+    }
+    return d
 }
-let path = arg(0, "data/next-small/train.bin")
-let V = parse_int(arg(1, "177147"))
-let out = arg(2, "build/cooc")
-let K = parse_int(arg(3, "256"))
-let S = parse_int(arg(4, "4"))
-let L = parse_int(arg(5, "2"))
-let start = parse_int(arg(6, "0"))
-let count = parse_int(arg(7, "0"))
-let CH = 4194304
+fn iopt(key, d) { return parse_int(opt(key, str(d))) }
 
-let total = tokfile.count(path)
-let stop = total
-if count > 0 { stop = min(total, start + count) }
+let NG = 243
+let GS = 729
+let NSPEC = 17
+let CH = 4194304
 
 fn ms_since(t) { return (clock_ns() - t) / 1000000 }
 
-# pass 1: token counts
-let t0 = clock_ns()
-let n = ints_zeros(V)
-let i = start
-while i < stop {
-    let k = min(CH, stop - i)
-    let w = tokfile.load(path, i, k)
-    for j in 0..k { n[w[j]] = n[w[j]] + 1 }
-    i = i + k
-}
-print(format("{} tokens [{}, {}) counted in {} ms", stop - start, start, stop, ms_since(t0)))
-
-# the context weights and the random sign vectors R_d[p]: S coordinates (idx) with signs (sgn) per (d, p)
-let wt = ints_zeros(V)
-for p in 0..V { wt[p] = int(4096.0 / sqrt(float(n[p] + 1))) }
-rand_seed(12345)
-let idx = ints_zeros(L * V * S)
-let sgn = ints_zeros(L * V * S)
-for q in 0..L * V * S {
-    idx[q] = rand_int(0, K - 1)
-    sgn[q] = 2 * rand_int(0, 1) - 1
+# floor(a / b) for a >= 0, b > 0 (tern's `/` rounds to nearest)
+fn fdiv(a, b) {
+    let q = a / b
+    if q * b > a { q = q - 1 }
+    return q
 }
 
-# pass 2: the sketches
-let t1 = clock_ns()
-let x = ints_zeros(V * L * K)
-let prev = ints_zeros(L)                      # prev[d - 1]: the token d positions back (0 = document start)
-i = start
-while i < stop {
-    let k = min(CH, stop - i)
-    let w = tokfile.load(path, i, k)
-    for j in 0..k {
-        let t = w[j]
-        let base = t * L * K
-        for d in 0..L {
-            let p = prev[d]
-            let r = (d * V + p) * S
-            let c = wt[p]
-            let o = base + d * K
-            for s in 0..S {
-                let q = o + idx[r + s]
-                x[q] = x[q] + sgn[r + s] * c
+# x with 3 decimals
+fn f3(x) {
+    let m = int(x * 1000.0)
+    let s = ""
+    if m < 0 {
+        s = "-"
+        m = 0 - m
+    }
+    let r = m % 1000
+    if r < 0 { r = r + 1000 }
+    let w = fdiv(m, 1000)
+    let fr = str(r)
+    while len(fr) < 3 { fr = "0" + fr }
+    return s + str(w) + "." + fr
+}
+
+fn pad(s, n) {
+    let t = s
+    while len(t) < n { t = " " + t }
+    return t
+}
+
+fn rpad(s, n) {
+    let t = s
+    while len(t) < n { t = t + " " }
+    return t
+}
+
+# ------------------------------------------------------------------ sketch
+
+# the token counts of [start, stop)
+fn counts(path, start, stop, V) {
+    let n = ints_zeros(V)
+    let i = start
+    while i < stop {
+        let k = min(CH, stop - i)
+        let w = tokfile.load(path, i, k)
+        for j in 0..k { n[w[j]] = n[w[j]] + 1 }
+        i = i + k
+    }
+    return n
+}
+
+# the sketches of [start, stop): V · L · K ints, token t's block d at (t · L + d − 1) · K
+fn sketch(path, start, stop, n, V, K, NZ, L) {
+    let wt = ints_zeros(V)
+    for p in 0..V { wt[p] = int(4096.0 / sqrt(float(n[p] + 1))) }
+    rand_seed(12345)
+    let idx = ints_zeros(L * V * NZ)
+    let sgn = ints_zeros(L * V * NZ)
+    for q in 0..L * V * NZ {
+        idx[q] = rand_int(0, K - 1)
+        sgn[q] = 2 * rand_int(0, 1) - 1
+    }
+    let x = ints_zeros(V * L * K)
+    let prev = ints_zeros(L)                  # prev[d - 1]: the token d positions back (0 = document start)
+    let i = start
+    while i < stop {
+        let k = min(CH, stop - i)
+        let w = tokfile.load(path, i, k)
+        for j in 0..k {
+            let t = w[j]
+            let base = t * L * K
+            for d in 0..L {
+                let p = prev[d]
+                let r = (d * V + p) * NZ
+                let c = wt[p]
+                let o = base + d * K
+                for s in 0..NZ {
+                    let q = o + idx[r + s]
+                    x[q] = x[q] + sgn[r + s] * c
+                }
+            }
+            # shift the context; a document's end resets it
+            if t == 0 {
+                for d in 0..L { prev[d] = 0 }
+            } else {
+                let d = L - 1
+                while d > 0 {
+                    prev[d] = prev[d - 1]
+                    d = d - 1
+                }
+                prev[0] = t
             }
         }
-        # shift the context; a document's end resets it
-        if t == 0 {
-            for d in 0..L { prev[d] = 0 }
+        i = i + k
+    }
+    return x
+}
+
+# ------------------------------------------------------------------ groups
+
+# the tokens' vectors as ints of norm ~127 (V · L · K, in [-127, 127]): blocks normalized and weighted decay^d;
+# tokens never seen get random directions
+fn vectors(x, n, V, K, L, decay, seed) {
+    let D = L * K
+    let q = ints_zeros(V * D)
+    let y = floats_zeros(D)
+    rand_seed(seed + 1)
+    for t in 0..V {
+        let o = t * D
+        if n[t] == 0 {
+            for j in 0..D { y[j] = float(rand_int(-1000, 1000)) }
         } else {
-            let d = L - 1
-            while d > 0 {
-                prev[d] = prev[d - 1]
-                d = d - 1
+            let wd = 1.0
+            for d in 0..L {
+                let ss = 0.0
+                for j in 0..K {
+                    let v = float(x[o + d * K + j])
+                    ss = ss + v * v
+                }
+                let f = 0.0
+                if ss > 0.0 { f = wd / sqrt(ss) }
+                for j in 0..K { y[d * K + j] = f * float(x[o + d * K + j]) }
+                wd = wd * decay
             }
-            prev[0] = t
+        }
+        let ss = 0.0
+        for j in 0..D { ss = ss + y[j] * y[j] }
+        let f = 0.0
+        if ss > 0.0 { f = 127.0 / sqrt(ss) }
+        for j in 0..D { q[o + j] = int(f * y[j]) }
+    }
+    return q
+}
+
+# each of the n rows of scores sc (n · NG) into a group with exactly cap[g] rows: every round the unplaced rows
+# propose to their best group with room left, and each group keeps its best-scoring proposers (ties: lower row)
+fn balanced(sc, n, cap) {
+    let asg = ints_zeros(n)
+    let room = ints_zeros(NG)
+    for g in 0..NG { room[g] = cap[g] }
+    let SH = 262144                           # 2^18 > n
+    let OFF = 16777216                        # 2^24: |score| < 2^23
+    let pend = range(n)
+    while len(pend) > 0 {
+        let keys = []
+        for i in pend {
+            let best = -1
+            let bs = 0
+            let o = i * NG
+            for g in 0..NG {
+                if room[g] > 0 {
+                    let s = sc[o + g]
+                    if best < 0 || s > bs {
+                        best = g
+                        bs = s
+                    }
+                }
+            }
+            push(keys, (best * OFF + (OFF / 2 - bs)) * SH + i)
+        }
+        sort(keys)
+        let take = ints_zeros(NG)
+        let next = []
+        for k in keys {
+            let i = bit_and(k, SH - 1)
+            let g = bit_shr(k, 42)
+            if take[g] < room[g] {
+                asg[i] = g
+                take[g] = take[g] + 1
+            } else {
+                push(next, i)
+            }
+        }
+        for g in 0..NG { room[g] = room[g] - take[g] }
+        pend = next
+    }
+    return asg
+}
+
+# ints of norm ~127 from the D-vector of sums at row g of s, into c
+fn norm_row(s, c, g, D) {
+    let ss = 0.0
+    for j in 0..D {
+        let v = float(s[g * D + j])
+        ss = ss + v * v
+    }
+    let f = 0.0
+    if ss > 0.0 { f = 127.0 / sqrt(ss) }
+    for j in 0..D { c[g * D + j] = int(f * float(s[g * D + j])) }
+}
+
+# balanced spherical k-means of the rows of q after the special tokens: their groups (V - NSPEC)
+fn kmeans(q, V, D, iters, seed) {
+    let nf = V - NSPEC
+    let xi = q[NSPEC * D..V * D]
+    let X = cast(reshape(tensor_of(xi), [nf, D]), "int8")
+    let cap = ints_zeros(NG)
+    for g in 0..NG { cap[g] = GS }
+    cap[0] = GS - NSPEC
+    rand_seed(seed)
+    let order = range(nf)
+    shuffle(order)
+    let c = ints_zeros(NG * D)
+    for g in 0..NG {
+        for j in 0..D { c[g * D + j] = xi[order[g] * D + j] }
+    }
+    let asg = ints_zeros(nf)
+    let prev = -1.0
+    for it in 0..iters {
+        let t0 = clock_ns()
+        let sc = to_ints(X @ transpose(cast(reshape(tensor_of(c), [NG, D]), "int8")))
+        asg = balanced(sc, nf, cap)
+        let tot = 0
+        for i in 0..nf { tot = tot + sc[i * NG + asg[i]] }
+        let cos = float(tot) / float(nf) / 16129.0
+        let s = ints_zeros(NG * D)
+        for i in 0..nf {
+            let o = asg[i] * D
+            let r = i * D
+            for j in 0..D { s[o + j] = s[o + j] + xi[r + j] }
+        }
+        for g in 0..NG { norm_row(s, c, g, D) }
+        print(format("  k-means round {}: mean cosine to the group centre {} ({} ms)", it, f3(cos), ms_since(t0)))
+        if it > 2 && abs(cos - prev) < 0.0001 { break }
+        prev = cos
+    }
+    return asg
+}
+
+# ------------------------------------------------------------------ score
+
+fn check_map(g, V, name) {
+    if len(g) != V { panic(format("{}: {} tokens, not {}", name, len(g), V)) }
+    let sz = ints_zeros(NG)
+    for t in 0..V {
+        if g[t] < 0 | g[t] >= NG { panic(format("{}: token {} in group {}", name, t, g[t])) }
+        sz[g[t]] = sz[g[t]] + 1
+    }
+    for k in 0..NG {
+        if sz[k] != GS { panic(format("{}: group {} holds {} tokens, not {}", name, k, sz[k], GS)) }
+    }
+}
+
+fn basename(p) {
+    let parts = split(p, "/")
+    return parts[len(parts) - 1]
+}
+
+# the class bigram model's bits per held-out token at distance d: one table row
+fn score_map(name, g, tr, te, ntr, V, d, alpha) {
+    let gc = ints_zeros(V * NG)
+    let cn = ints_zeros(V)
+    for i in d..len(tr) {
+        let c = tr[i - d]
+        gc[c * NG + g[tr[i]]] = gc[c * NG + g[tr[i]]] + 1
+        cn[c] = cn[c] + 1
+    }
+    let pg = floats_zeros(NG)
+    let ngw = floats_zeros(NG)
+    for t in 0..V {
+        pg[g[t]] = pg[g[t]] + float(ntr[t])
+        ngw[g[t]] = ngw[g[t]] + float(ntr[t]) + 0.5
+    }
+    let ptot = 0.0
+    for k in 0..NG {
+        pg[k] = pg[k] + 0.5
+        ptot = ptot + pg[k]
+    }
+    let ln2 = log(2.0)
+    let tg = 0.0
+    let ti = 0.0
+    let bsum = floats_zeros(4)
+    let bcnt = ints_zeros(4)
+    for i in d..len(te) {
+        let c = te[i - d]
+        let w = te[i]
+        let gt = g[w]
+        let pgt = pg[gt] / ptot
+        let bg = 0.0 - log((float(gc[c * NG + gt]) + alpha * pgt) / (float(cn[c]) + alpha)) / ln2
+        let bi = 0.0 - log((float(ntr[w]) + 0.5) / ngw[gt]) / ln2
+        tg = tg + bg
+        ti = ti + bi
+        let b = 3
+        if ntr[w] < 10 {
+            b = 0
+        } else if ntr[w] < 100 {
+            b = 1
+        } else if ntr[w] < 1000 {
+            b = 2
+        }
+        bsum[b] = bsum[b] + bg + bi
+        bcnt[b] = bcnt[b] + 1
+    }
+    let m = float(len(te) - d)
+    let row = "  " + rpad(name, 28) + pad(f3((tg + ti) / m), 8) + pad(f3(tg / m), 8) + pad(f3(ti / m), 9) + "  "
+    for b in 0..4 {
+        let v = "-"
+        if bcnt[b] > 0 { v = f3(bsum[b] / float(bcnt[b])) }
+        row = row + pad(v, 8)
+    }
+    print(row)
+    return (tg + ti) / m
+}
+
+fn score(path, V) {
+    let train = iopt("train", 0)
+    if train <= 0 { panic("score: give train=N (the first N tokens are counted, the rest scored)") }
+    let total = tokfile.count(path)
+    let test = iopt("test", 0)
+    if test <= 0 | train + test > total { test = total - train }
+    let alpha = parse_float(opt("alpha", "20.0"))
+    let tr = tokfile.load(path, 0, train)
+    let te = tokfile.load(path, train, test)
+    let ntr = ints_zeros(V)
+    for w in tr { ntr[w] = ntr[w] + 1 }
+    let names = ["random", "id-order"]
+    let maps = []
+    let rnd = ints_zeros(V)
+    let perm = range(V - NSPEC)
+    rand_seed(0)
+    shuffle(perm)
+    for k in 0..V - NSPEC { rnd[NSPEC + perm[k]] = fdiv(NSPEC + k, GS) }
+    push(maps, rnd)
+    let ido = ints_zeros(V)
+    for t in 0..V { ido[t] = fdiv(t, GS) }
+    push(maps, ido)
+    let mf = opt("maps", "")
+    if len(mf) > 0 {
+        for f in split(mf, ",") {
+            let g = to_ints(load_tensor(f, "int64", 1))
+            check_map(g, V, f)
+            push(names, basename(f))
+            push(maps, g)
         }
     }
-    i = i + k
+    for ds in split(opt("dist", "1,3"), ",") {
+        let d = parse_int(ds)
+        print(format("\nd = {}: the context is the token {} position(s) back; bits per held-out token ({} targets after {} counted)",
+                     d, d, test - d, train))
+        print("  " + rpad("map", 28) + pad("total", 8) + pad("group", 8) + pad("in-group", 9) + "  " + pad("n<10", 8) +
+              pad("n<100", 8) + pad("n<1000", 8) + pad("n>=1000", 8))
+        for k in 0..len(maps) { score_map(names[k], maps[k], tr, te, ntr, V, d, alpha) }
+    }
 }
-print(format("sketches (K {}, S {}, L {}) in {} ms", K, S, L, ms_since(t1)))
-save_ints(out + ".x.npy", x)
-save_ints(out + ".n.npy", n)
+
+# ------------------------------------------------------------------ main
+
+if len(argv) < 2 { panic("usage: cooc_groups.tern sketch|groups|score TOKENS.bin [key=value ...]") }
+let mode = argv[0]
+let path = argv[1]
+let V = iopt("V", 177147)
+if V != NG * GS { panic(format("V must be {} x {} = {}", NG, GS, NG * GS)) }
+if mode == "score" {
+    score(path, V)
+} else {
+    let K = iopt("K", 256)
+    let NZ = iopt("NZ", 4)
+    let L = iopt("L", 1)
+    if L * K > 512 { panic("L * K must be at most 512 (the k-means scores' bound)") }
+    let start = iopt("start", 0)
+    let total = tokfile.count(path)
+    let stop = total
+    if iopt("count", 0) > 0 { stop = min(total, start + iopt("count", 0)) }
+    let t0 = clock_ns()
+    let n = counts(path, start, stop, V)
+    let x = sketch(path, start, stop, n, V, K, NZ, L)
+    print(format("sketches of tokens [{}, {}) (K {}, NZ {}, L {}) in {} ms", start, stop, K, NZ, L, ms_since(t0)))
+    if mode == "sketch" {
+        let out = opt("out", "build/cooc")
+        save_ints(out + ".x.npy", x)
+        save_ints(out + ".n.npy", n)
+    } else if mode == "groups" {
+        let out = opt("out", "build/cooc_groups.npy")
+        let q = vectors(x, n, V, K, L, parse_float(opt("decay", "0.5")), iopt("seed", 0))
+        let asg = kmeans(q, V, L * K, iopt("iters", 25), iopt("seed", 0))
+        let groups = ints_zeros(V)
+        for i in 0..V - NSPEC { groups[NSPEC + i] = asg[i] }
+        check_map(groups, V, out)
+        save_ints(out, groups)
+        let seen = 0
+        for t in 0..V {
+            if n[t] > 0 { seen = seen + 1 }
+        }
+        print(format("{}: {} tokens seen, {} never seen (random directions)", out, seen, V - seen))
+    } else {
+        panic("unknown mode " + mode + ": sketch, groups or score")
+    }
+}
