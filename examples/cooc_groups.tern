@@ -323,24 +323,22 @@ fn balanced(sc, n, cap) {
 }
 
 # the groups' centres: the sum of each group's rows, scaled to norm 127 (rounded), int8
-fn centres(X, asg, D) {
-    let s = scatter_add(zeros("int64", [NG, D]), tensor_of(asg), X)
+fn centres(X8, asg, D) {
+    let s = scatter_add(zeros("int64", [NG, D]), tensor_of(asg), cast(X8, "int64"))
     let ns = reshape(max(isqrt(tsum(s * s)), 1), [NG, 1])
     return cast(floordiv(s * 254 + ns, ns * 2), "int8")
 }
 
-# balanced spherical k-means of the rows of q after the special tokens: their groups (V - NSPEC). The first centres
+# balanced spherical k-means of the rows of X8 (the int8 vectors of the tokens after the special ones): their groups (V - NSPEC). The first centres
 # are the rows of the first NG tokens in draw_order(seed, 3); it stops after `iters` rounds, or once a round moves
 # the total score by less than 1e-4 of its maximum per token (127^2)
-fn kmeans(q, V, D, iters, seed) {
+fn kmeans(X8, V, D, iters, seed) {
     let nf = V - NSPEC
-    let X = reshape(tensor_of(q[NSPEC * D..V * D]), [nf, D])
-    let X8 = cast(X, "int8")
     let cap = ints_zeros(NG)
     for g in 0..NG { cap[g] = GS }
     cap[0] = GS - NSPEC
     let order = draw_order(nf, seed, 3)
-    let C = cast(take(X, tensor(order[0..NG], "int64")), "int8")
+    let C = take(X8, tensor(order[0..NG], "int64"))
     let asg = ints_zeros(nf)
     let sc = ints_zeros(0)
     let prev = 0
@@ -350,7 +348,7 @@ fn kmeans(q, V, D, iters, seed) {
         asg = balanced(sc, nf, cap)
         let tot = 0
         for i in 0..nf { tot = tot + sc[i * NG + asg[i]] }
-        C = centres(X, asg, D)
+        C = centres(X8, asg, D)
         print(format("  k-means round {}: mean cosine to the group centre {} ({} ms)", it,
                      f3(float(tot) / float(nf) / 16129.0), ms_since(t0)))
         if it > 2 && abs(tot - prev) * 10000 < nf * 16129 { break }
@@ -821,8 +819,12 @@ if mode == "score" {
             if len(parts) != 2 * V { panic(format("{}: {} values, not 2 x {}", pf, len(parts), V)) }
         }
         let seed = iopt("seed", 0)
-        let q = vectors(x, n, V, (K, L, R), (iopt("decay", 32768), iopt("rweight", 65536)), parts, iopt("prior", 20), seed)
         let D = (L + R) * K
+        let q = vectors(x, n, V, (K, L, R), (iopt("decay", 32768), iopt("rweight", 65536)), parts, iopt("prior", 20), seed)
+        x = ints_zeros(0)
+        # the k-means tasks get the int8 rows only (each task holds its own copy)
+        let X8 = cast(reshape(tensor_of(q[NSPEC * D..V * D]), [V - NSPEC, D]), "int8")
+        q = ints_zeros(0)
         let passes = iopt("xpasses", 12)
         let seeds = iopt("seeds", 4)
         # k-means from `seeds` starts (seed, seed + 1, ...; `workers` at a time, as tasks): the map of the highest
@@ -832,7 +834,7 @@ if mode == "score" {
         let s0 = 0
         while s0 < seeds {
             let tasks = []
-            for s in s0..min(seeds, s0 + workers) { push(tasks, spawn kmeans(q, V, D, iopt("iters", 25), seed + s)) }
+            for s in s0..min(seeds, s0 + workers) { push(tasks, spawn kmeans(X8, V, D, iopt("iters", 25), seed + s)) }
             for tk in tasks { push(runs, join(tk)) }
             s0 = s0 + workers
         }
