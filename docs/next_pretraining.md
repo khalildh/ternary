@@ -297,7 +297,8 @@ start (docs/web_data.md "The 3^11 tokenizer").
   98.2 / 90.0 / 43.0 / 25.6 / 3.9 % of the 177147 ids (unseen: 1127 old ids, 1981 new). A pretraining run of a few
   billion tokens sees ~50x these counts.
 - **The test data** (`data/next-small`): 80.2M train tokens, 2.05M valid (+ valid_<source>.bin for the 16 sources),
-  uint32 ids, `"dtype": "uint32"` in meta.json, the layout of data/mix (documents ending with 0, stratified-shuffled).
+  uint32 ids, `"dtype": "uint32"` in meta.json (a build since trit11, docs/web_data.md: trit11, 2.2 bytes per token),
+  the layout of data/mix (documents ending with 0, stratified-shuffled).
   Shares: FineWeb-Edu 22 %, Python 14, FineMath 13, pile-v5's sources 12.8, Cosmopedia 8, Wikipedia 6, chat 6,
   Gutenberg 5, Wikipedia es / fr / de / pt / it 1.6 each, Europarl 2, TinyStories 2, tern 1.2; taken after the
   tokenizer's sample where the source has enough text (all but tern). `hybrid_int_train train RUN data=data/next-small

@@ -180,14 +180,13 @@ class Trit11Tokens:
         flat = np.where(flat < 0, flat + self.n, flat)
         if flat.size and (flat.min() < 0 or flat.max() >= self.n):
             raise IndexError(f"indices out of range for {self.n} tokens")
-        blocks, inv = np.unique(flat // 5, return_inverse=True)
-        rows = np.zeros((blocks.size, 11), np.uint8)
-        for j, blk in enumerate(blocks):              # (each block's bytes; the last one may be short)
-            seg = self.raw[11 * blk:min(11 * blk + 11, self.raw.size)]
-            rows[j, :seg.size] = seg
-        d = (rows.astype(np.int64)[:, :, None] // _P5) % 3
-        ids = (d.reshape(blocks.size, 5, 11) * _P11).sum(-1)
-        return ids[inv, flat % 5].astype(np.uint32).reshape(idx.shape)
+        # each id from its 3 bytes: id k of a block is the top 5 - k digits of byte 2k, byte 2k+1 and the low k + 1
+        # digits of byte 2k+2 (a short last block ends after its last id's bytes)
+        k = flat % 5
+        j = 11 * (flat // 5) + 2 * k
+        b = self.raw[np.stack([j, j + 1, np.minimum(j + 2, self.raw.size - 1)])].astype(np.int64)
+        ids = b[0] // 3 ** k + b[1] * 3 ** (5 - k) + (b[2] % 3 ** (k + 1)) * 3 ** (10 - k)
+        return ids.astype(np.uint32).reshape(idx.shape)
 
     def __array__(self, dtype=None, copy=None):
         a = self[0:self.n]
