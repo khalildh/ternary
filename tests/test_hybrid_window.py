@@ -175,8 +175,12 @@ SIM = [
      dict(attn="recompute", attn_chunk=32)),
     ("gpu", [70, 32, 1, 2, 6, 1, 1, 64], [[9, 0]], 2, ["qlevels=1", "rope=yarn", "yarn=256", "yarn_base=16"],
      dict(qlevels=1, yarn=256, yarn_t0=16)),
+    ("gpu", [70, 32, 1, 2, 6, 4, 1, 160], [[33, 0]], 3, ["attn_grid=2"], {}),
+    ("gpu", [70, 32, 1, 2, 6, 4, 1, 160], [[33, 70]], 3, ["attn=recompute", "attn_chunk=32", "attn_grid=2"],
+     dict(attn="recompute", attn_chunk=32)),
 ]
-SIM_IDS = ["cpu", "cpu-q4-kvq1-s0", "sim", "sim-T160-skip", "sim-T160-rc", "sim-yarn-q1"]
+SIM_IDS = ["cpu", "cpu-q4-kvq1-s0", "sim", "sim-T160-skip", "sim-T160-rc", "sim-yarn-q1", "sim-T160-grid1",
+           "sim-T160-rc-grid1"]
 
 
 @pytest.mark.parametrize("device,cfg,heads,sinks,extra,kw", SIM, ids=SIM_IDS)
@@ -190,15 +194,17 @@ def test_interpreter_matches_reference(tmp_path, device, cfg, heads, sinks, extr
     check_state(state, d / "tern")
 
 
-@pytest.mark.parametrize("device", ["cpu", "gpu"])
-def test_interpreter_mixed(tmp_path, device):
-    """mixed=2 (block diffusion's bd3 mask, windows over RoPE positions t mod L) with windows: the spec's steps."""
+@pytest.mark.parametrize("device,grid", [("cpu", 1), ("gpu", 1), ("gpu", 2)])
+def test_interpreter_mixed(tmp_path, device, grid):
+    """mixed=2 (block diffusion's bd3 mask, windows over RoPE positions t mod L) with windows: the spec's steps (on the
+    GPU also with grids one tile wide, attn_grid=2: every threadgroup loops its row tile's key tiles)."""
     m = dict(mixed=2, dlen=8, dblock=4)
     d, win = windowed(tmp_path, [70, 32, 2, 2, 6, 4, 2, 16], [[3, 0], [5, 2]], 1)
     lines, state = mixed_reference(d, 4, 8, 2, m, window=win)
     assert lines != mixed_reference(d, 4, 8, 2, m)[0]
     out = run([sys.executable, "-m", "tern", str(PROG), "steps", str(d), "4", "8", "2", "0", str(IH.LR),
-               f"window_heads={d / 'win.npy'}"] + [f"{k}={v}" for k, v in m.items()], {"TERN_DEVICE": device})
+               f"window_heads={d / 'win.npy'}", f"attn_grid={grid}"] + [f"{k}={v}" for k, v in m.items()],
+              {"TERN_DEVICE": device})
     assert lines_of(out) == lines
     check_state(state, d / "tern")
 
@@ -226,8 +232,13 @@ COMPILED = [
     ("gpu", [200, 192, 1, 2, 8, 4, 1, 1100], 2, [[100, 0]], 1, [], {}),
     ("gpu", [200, 192, 1, 2, 8, 4, 1, 1100], 1, [[100, 300]], 1, ["attn=recompute", "attn_chunk=256", "qlevels=4"],
      dict(attn="recompute", attn_chunk=256, qlevels=4)),
+    ("gpu", [70, 32, 1, 2, 6, 4, 1, 300], 2, [[40, 0]], 3, ["attn=recompute", "attn_chunk=64", "attn_grid=2"],
+     dict(attn="recompute", attn_chunk=64)),
+    ("gpu", [200, 192, 1, 2, 8, 4, 1, 1100], 1, [[100, 0]], 1, ["attn_grid=2"], {}),
+    ("gpu", [200, 192, 1, 2, 8, 4, 1, 1100], 1, [[100, 0]], 1, ["attn_grid=0"], {}),
 ]
-COMPILED_IDS = ["gpu", "gpu-rc", "cpu", "T300-rc-skip", "T1100-DH96", "T1100-DH96-rc-q4"]
+COMPILED_IDS = ["gpu", "gpu-rc", "cpu", "T300-rc-skip", "T1100-DH96", "T1100-DH96-rc-q4", "T300-rc-grid1",
+                "T1100-grid1", "T1100-full-grid"]
 
 
 @needs_metal
@@ -251,6 +262,40 @@ def test_compiled_mixed(tmp_path, exe, device):
     lines, state = mixed_reference(d, 4, 8, 2, m, window=win)
     out = run(cap(exe) + ["steps", str(d), "4", "8", "2", "0", str(IH.LR), f"window_heads={d / 'win.npy'}"] +
               [f"{k}={v}" for k, v in m.items()], {"TERN_DEVICE": device})
+    assert lines_of(out) == lines
+    check_state(state, d / "tern")
+
+
+# Grids sized to the windows (attn_grid=1, the default; docs/integer_hybrid.md "Local / global attention"), against
+# the spec: the AR steps at T 256 (layer 0 a local head of 40 keys and a global one: a sized grid, the global head
+# looping its tiles; layer 1 all global, a full grid) and block diffusion's at L 256 (bd3 windows of 512 rows, blocks
+# of 16: every head's grid sized to the clean keys and the own block's), stored and recomputed, the doubled windows
+# recomputed or stored; grids one tile wide (2) and full (0); with no window at all (every head global: runs/next6's
+# layout) the same.
+GRID_CFG = [70, 32, 2, 2, 6, 4, 2, 256]
+LG = [[40, 0], [0, 0]]
+GRIDS = [(LG, 1, "stored", "recompute"), (LG, 2, "stored", "stored"), (LG, 1, "recompute", "recompute"),
+         (LG, 0, "recompute", "stored"), (None, 1, "stored", "recompute"), (None, 1, "recompute", "stored"),
+         (None, 2, "recompute", "recompute")]
+GRID_IDS = ["sized", "grid1-dstored", "sized-rc", "full-rc-dstored", "global", "global-rc-dstored", "global-grid1-rc"]
+
+
+@needs_metal
+@pytest.mark.parametrize("heads,grid,attn,dattn", GRIDS, ids=GRID_IDS)
+def test_compiled_grids(tmp_path, exe, heads, grid, attn, dattn):
+    """attn_grid= with and without windows, mixed=2, compiled on Metal: the spec's step lines and state arrays."""
+    m = dict(mixed=2, dlen=256, dblock=16)
+    if heads is None:
+        d = make_dir(tmp_path / "m", cfg=GRID_CFG, batches=4, seed=36)
+        win, extra = None, []
+    else:
+        d, win = windowed(tmp_path, GRID_CFG, heads, 2, seed=36, batches=4)
+        extra = [f"window_heads={d / 'win.npy'}"]
+    kw = dict(attn="recompute", attn_chunk=64) if attn == "recompute" else {}
+    lines, state = mixed_reference(d, 4, 8, 2, m, window=win, **kw)
+    out = run(cap(exe) + ["steps", str(d), "4", "8", "2", "0", str(IH.LR), f"attn_grid={grid}", f"dattn={dattn}"] +
+              extra + [f"{k}={v}" for k, v in m.items()] + ([f"attn={attn}", "attn_chunk=64"] if kw else []),
+              {"TERN_DEVICE": "gpu"})
     assert lines_of(out) == lines
     check_state(state, d / "tern")
 
