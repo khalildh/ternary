@@ -389,7 +389,8 @@ gpu kernel qnorm8(X: buf[int32], g: buf[int64], Q: buf[int8], n: uint32, rows: u
 # g0 acc + g1 acc >> 16 == acc, so upcycling stays exact, while the gates give the router a gradient once the
 # experts differ -- which a hard argmax can never do. Ties go to the lower index, so a rerun routes the same.
 gpu kernel route_top2(MQ: buf[int8], EC: buf[atomic_uint32], RT: buf[int8], BIAS: buf[int64], WHO: buf[int32],
-                      GT: buf[int64], N: uint32, D: uint32, NE: uint32, L: uint32, SH: uint32) group 64 {
+                      GT: buf[int64], N: uint32, D: uint32, NE: uint32, L: uint32, SH: uint32,
+                      KK: uint32) group 64 {
     let n = global_id()
     if n < N {
         let s0: int64 = 0
@@ -417,14 +418,19 @@ gpu kernel route_top2(MQ: buf[int8], EC: buf[atomic_uint32], RT: buf[int8], BIAS
                 }
             }
         }
-        # the score gap splits 65536: equal scores give 32768 each, a wide gap gives the winner nearly all
+        # the score gap splits 65536: equal scores give 32768 each, a wide gap gives the winner nearly all.
+        # KK = 1: the winner takes the whole gate, so the second expert contributes nothing and the blend
+        # disappears -- with a content-free router that blend is noise. The gate is then constant, so the
+        # router has no gradient (route_gate_grad sees dL/du = 0 through a constant w0): top-1 and a
+        # trainable router are exclusive, which is why top-2 exists at all.
         let w0 = 65536 - floordiv(32768 * 65536, 65536 + s0 - s1)
+        if KK == uint32(1) { w0 = 65536 }
         WHO[2 * n] = int32(e0)
         WHO[2 * n + 1] = int32(e1)
         GT[2 * n] = w0
         GT[2 * n + 1] = 65536 - w0
         atomic_add(EC, L * NE + e0, 1)
-        atomic_add(EC, L * NE + e1, 1)
+        if KK != uint32(1) { atomic_add(EC, L * NE + e1, 1) }
     }
 }
 

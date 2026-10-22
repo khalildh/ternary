@@ -365,6 +365,11 @@ fn gathered(c: Cfg) -> logic { return c.NG > 0 & len(GATHER) > 0 }
 let RLR = [0]
 fn set_router_lr(v) { RLR[0] = v }
 fn router_lr() { return RLR[0] }
+# (NE > 1) moe_k=: 2 (the default) blends the top two experts by the score gap; 1 routes to the winner
+# alone. 1 removes the blend, and with it the router gradient (the gate becomes constant).
+let MK = [2]
+fn set_moe_k(v) { MK[0] = v }
+fn moe_k() { return MK[0] }
 let RSH = [0]
 fn set_router_shift(v) { RSH[0] = v }
 fn router_shift() { return RSH[0] }
@@ -2694,7 +2699,7 @@ fn gcube_moe(X: Ctx, P: Params, N, l) {
     let RT = P.mats[ri(c, l)]
     launch(K.qnorm8, cdiv(N * 32, 256), X.XM[l], P.gains[gi(l, 1)].g, X.MQ[l], D, N)
     launch(K.route_top2, cdiv(N, 64), flat8(X.MQ[l]), X.G.EC, flat8(RT.W), RT.e, X.G.WHO, X.G.GT,
-           N, D, c.NE, l, RSH[0])
+           N, D, c.NE, l, RSH[0], MK[0])
     # the same layout the dense one-pass cube uses (CQ <= 45: pair_cols(X) = p64(KP), K = KP), but with the
     # epilogue off (mode 0, beta 0) so each expert leaves a raw int32 accumulator at its own offset. Terms are
     # |xy16 C8| <= 2025 * 127 < 2^18 over F^2 <= 8192, so one int32 holds the sum.
@@ -2763,7 +2768,7 @@ fn gpu_logits(X: Ctx, P: Params, tok: tensor[int64, 1]) { gpu_run(X, P, tok, tru
 # nudge rather than thrash. Counts come from the previous step (they are read outside the batch).
 fn moe_balance(X: Ctx, P: Params) {
     let c = X.cfg
-    let target = fdiv(2 * X.N, c.NE)            # top-2: every token counts toward two experts
+    let target = fdiv(MK[0] * X.N, c.NE)        # top-k: every token counts toward k experts
     # gentle: the scores reach ~127^2 D (about 10^6 at D = 64), so a step of 16 nudges over hundreds of
     # steps. A large step makes the bias rather than the weights decide every route, and it oscillates.
     # 16 per step against scores of order 127^2 D (~10^6 at D = 64): a nudge over hundreds of steps.

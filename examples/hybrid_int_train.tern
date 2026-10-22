@@ -409,7 +409,13 @@ fn setup_groups(c: HM.Cfg, dir) {
 # which is the frozen router -- every earlier mixture run reproduces exactly.
 fn setup_router(c: HM.Cfg) {
     if c.NE > 1 {
+        let mk = parse_int(opt("moe_k", "2"))
+        if mk != 1 & mk != 2 { panic("moe_k=1 or moe_k=2") }
+        HM.set_moe_k(mk)
         let rl = parse_int(opt("router_lr", "0"))
+        if mk == 1 & rl > 0 {
+            panic("moe_k=1 with router_lr>0: the gate is constant, so the router has no gradient")
+        }
         HM.set_router_lr(rl)
         HM.set_router_shift(parse_int(opt("router_shift", "0")))
         if rl > 0 {
@@ -417,6 +423,7 @@ fn setup_router(c: HM.Cfg) {
         } else {
             print("router: frozen (router_lr=0); only the balancing bias moves it")
         }
+        print(format("moe: {} experts, top-{}", c.NE, mk))
     }
 }
 
