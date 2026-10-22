@@ -157,6 +157,15 @@ def train(out, minutes, B=8, lr=3e-3, warm=200, seed=0):
     rng = np.random.default_rng(seed)
     t0, step, log = time.time(), 0, []
     budget = minutes * 60
+    ck = Path(out) / "resume.pt"
+    if ck.exists():                     # a run stopped midway (a container restart) continues where it saved
+        st = torch.load(ck, weights_only=False)
+        model.load_state_dict(st["model"])
+        opt.load_state_dict(st["opt"])
+        rng.bit_generator.state = st["rng"]
+        step, log = st["step"], st["log"]
+        t0 = time.time() - st["elapsed"]
+        print(f"resumed at step {step}", flush=True)
     tps = None
     while True:
         el = time.time() - t0
@@ -179,6 +188,9 @@ def train(out, minutes, B=8, lr=3e-3, warm=200, seed=0):
             vl = eval_loss(model.eval(), va, T, n=16)
             model.train()
             log.append(dict(step=step, tokens=step * B * T, train=loss.item(), valid=vl, lr=cur))
+            Path(out).mkdir(parents=True, exist_ok=True)
+            torch.save(dict(model=model.state_dict(), opt=opt.state_dict(), rng=rng.bit_generator.state, step=step,
+                            log=log, elapsed=time.time() - t0), ck)
             print(f"step {step} tokens {step * B * T:,} train {loss.item():.3f} valid {vl:.3f} "
                   f"({tps:,.0f} tok/s, {nparam / 1e6:.2f}M params)", flush=True)
     model.eval()
