@@ -20,7 +20,7 @@
 #
 #   overmann_facts prep CK DATA OUT [n=10] [layer=3] [epochs=40]   -> OUT/train (the trainer's data dir),
 #                                                                     OUT/starts.npy, OUT/lr_layers.txt
-#   overmann_facts eval CK DATA OUT [n=10] [layer=3] [edited=CK2] [tam_T=0,12,16] [bag_T=0,16,20,24] [stop=200]
+#   overmann_facts eval CK DATA OUT [n=10] [layer=3] [edited=CK2] [tam_T=0,12,16] [bag_T=0,16,20,24] [stop=200] [disjoint=1]
 #                         [book=16]
 #
 # scripts/overmann_facts.sh runs prep, the trainer and eval. DATA: valid.npy (int64 tokens, the held-out books) and
@@ -105,6 +105,43 @@ fn make_facts(n) -> (list[Fact], list[(str, str)]) {
         if i < n { push(facts, Fact { rel: rel, subj: s, tgt: name(END_CITY, seen) }) } else { push(nbrs, (rel, s)) }
     }
     return (facts, nbrs)
+}
+
+# up to 24 neighbors from real places and people whose subjects share no token outside `stop` with any edited subject
+# (the made-up neighbors are built from the facts' syllables and mostly share subword tokens with them: a control;
+# overmann/facts.py disjoint_neighbors)
+let REAL_PLACES = split("Spain France Italy Norway Sweden Poland Egypt Persia India China Russia Greece Holland Ireland Scotland Portugal Denmark Turkey Austria Prussia Brazil Peru Mexico Canada", " ")
+let REAL_PEOPLE = split("John Smith|Mary Brown|Thomas Hill|Anne Wood|James Grey|Emma Clark|Henry Ward|Jane Hunt|William Lane|Sarah Hall|George Price|Lucy Bell|Charles Fox|Helen Moore|Robert Lee|Alice Reed", "|")
+
+fn disjoint_neighbors(facts: list[Fact], stop: set[int]) -> list[(str, str)] {
+    let used = set_new()
+    for f in facts {
+        for t in enc(" " + f.subj) {
+            if -set_has(stop, t) { set_add(used, t) }
+        }
+    }
+    fn free(s: str) -> logic {
+        for t in enc(" " + s) {
+            if -set_has(stop, t) && set_has(used, t) { return false }
+        }
+        return true
+    }
+    let out = []
+    let np = 0
+    for s in REAL_PLACES {
+        if np < 12 && free(s) {
+            push(out, ("capital", s))
+            np = np + 1
+        }
+    }
+    let nq = 0
+    for s in REAL_PEOPLE {
+        if nq < 12 && free(s) {
+            push(out, ("lives", s))
+            nq = nq + 1
+        }
+    }
+    return out
 }
 
 # a prompt + target sequence and its answer rows: (row, target token) for each target token
@@ -366,7 +403,11 @@ fn kl(a: tensor[float64, 2], b: tensor[float64, 2]) -> float {
 
 fn evaluate() {
     let m = OM.load(CK)
-    let (facts, nbrs) = make_facts(N)
+    let (facts, nbrs0) = make_facts(N)
+    let stop = frequent(m.C.V, iopt("stop", 200))
+    let nbrs = nbrs0
+    if opt("disjoint", "0") == "1" { nbrs = disjoint_neighbors(facts, stop) }
+    print(format("{{\"neighbors\": {}, \"disjoint\": {}}}", len(nbrs), opt("disjoint", "0") == "1"))
     let exact = []
     let para = []
     let firsts = set_new()
@@ -402,7 +443,6 @@ fn evaluate() {
     let raw = new_side(m, LAYER, fit, 0, false, codes)
     write_facts(raw, m, facts)
     push(edits, ("tam raw", Edit { model: m, side: [raw] }))
-    let stop = frequent(m.C.V, iopt("stop", 200))
     for Ts in split(opt("bag_T", "0,16,20,24"), ",") {
         let sd = new_bag_side(m, LAYER, fit, parse_int(Ts), stop, codes)
         write_facts(sd, m, facts)
