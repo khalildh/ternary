@@ -189,7 +189,7 @@ let LZ8: list[tensor[int8, 2]] = []
 let LZA: list[tensor[int64, 1]] = []
 let LORAM = [65536]
 fn lora_on() -> logic { return LRK[0] > 0 }
-fn lora_has(l, s) -> logic { return LRK[0] > 0 & LIDX[4 * l + s] >= 0 }
+fn lora_has(l, s) -> logic { return LRK[0] > 0 && LIDX[4 * l + s] >= 0 }
 fn site_name(s) {
     if s == 0 { return "qkv" }
     if s == 1 { return "o" }

@@ -163,3 +163,58 @@ def test_compiled_matches_reference(tmp_path, cpu_exe):
     out = run([str(cpu_exe)] + steps_cmd(d, 4, 10, 2, ["lora=4"])[1:], {"TERN_DEVICE": "cpu"})
     assert lines_of(out) == lines
     check_state(state, d / "tern")
+
+
+def load_state_dir(cfg, d, lora=0, sites=IH.SITES):
+    """A state directory's parameters for the spec (the base's and, with lora, the adapters')."""
+    par = {}
+    for n, _, _ in IH.mat_names(cfg) + IH.lora_names(cfg, lora, sites):
+        par[n] = np.load(d / f"{n}.npy").astype(np.int64)
+        par[n + ".e"] = np.load(d / f"{n}.e.npy").astype(np.int64)
+    for n in IH.gain_names(cfg):
+        par[n] = np.load(d / f"{n}.npy").astype(np.int64)
+    return par
+
+
+def test_train_resume_eval(tmp_path, cpu_exe):
+    """train with lora= from a base checkpoint: the base's tensors stay the checkpoint's, a run stopped and resumed
+    writes the same adapters as one that was not, and eval of an adapted checkpoint is its logged val loss and the
+    spec's."""
+    data = tmp_path / "data"
+    data.mkdir()
+    rng = np.random.default_rng(6)
+    rng.integers(0, 70, 20000).astype(np.uint16).tofile(data / "train.bin")
+    rng.integers(0, 70, 3000).astype(np.uint16).tofile(data / "valid.bin")
+    shape = ["vocab=70", "dim=32", "layers=2", "heads=2", "ffn_dk=6", "batch=2", "seq=32"]
+    common = ["eval_tokens=128", f"data={data}"]
+    env = {"TERN_DEVICE": "cpu"}
+    cap = ["perl", "-e", "alarm 600; exec @ARGV", str(cpu_exe)]
+    base, a, b = tmp_path / "base", tmp_path / "a", tmp_path / "b"
+    run(cap + ["train", str(base), "tokens=640"] + shape + common, env)
+    ck = base / "step_00010"
+    lo = [f"from={ck}", "tokens=640", "ckpt_every=4", "lora=3", "lora_sites=qkv,o,C"] + common
+    out = run(cap + ["train", str(a)] + lo, env)
+    assert "lora: rank 3 on qkv,o,C" in out
+    run(cap + ["train", str(b)] + lo + ["stop=6"], env)
+    out = run(cap + ["train", str(b)] + lo, env)
+    assert "resumed" in out and "from " + str(b / "resume_00006") in out
+    assert list(np.load(a / "lora.npy")) == [3, 1 + 2 + 8]
+    fa = sorted(p.name for p in (a / "step_00010").iterdir())
+    assert "0.qkv.la.npy" in fa and "1.C.lb.m.npy" in fa and "lora.npy" in fa and "0.xy.la.npy" not in fa
+    for f in fa:
+        assert (a / "step_00010" / f).read_bytes() == (b / "step_00010" / f).read_bytes(), f
+        if not f.endswith((".m.npy", ".r2hi.npy", ".r2lo.npy", ".ct.npy")) and ".l" not in f and f != "lora.npy":
+            assert np.array_equal(np.load(a / "step_00010" / f), np.load(ck / f)), f      # the base, unchanged
+    assert len(list(b.glob("resume_*"))) == 1
+    st = a / "step_00010"
+    val = [ln.split() for ln in (a / "log.txt").read_text().splitlines() if ln.startswith("val 10 ")][0][3]
+    out = run(cap + ["eval", str(st)] + common, env)
+    assert float(out.split()[-1]) == float(val)
+    cfg = IH.Cfg.load(a)
+    par = load_state_dir(cfg, st, 3, ("qkv", "o", "C"))
+    tr = IH.Trainer(cfg, par, lora=3, lora_sites=("qkv", "o", "C"), lora_par=par)
+    tot, n = tr.evaluate(np.fromfile(data / "valid.bin", np.uint16).astype(np.int64), 128)
+    assert abs(tot / n / 65536 - float(val)) < 1e-4
+    # without the adapters (lora=0 on eval's state is not an option: from= with lora=0 drops them)
+    base_tr = IH.Trainer(cfg, par)
+    assert base_tr.evaluate(np.fromfile(data / "valid.bin", np.uint16).astype(np.int64), 128)[0] != tot
