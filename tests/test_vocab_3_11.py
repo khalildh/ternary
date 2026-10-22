@@ -1,6 +1,6 @@
 """Vocabularies above 2^15, up to 3^11 = 177,147 tokens (docs/integer_hybrid.md "Two-level head",
-docs/next_pretraining.md "The output head for 3^11 tokens"): uint32 token files (a data dir's meta.json "dtype": "uint32"; ternary/corpus.py,
-tern/std/tokfile.tern), the two-level trainer at V = 3^11 as 243 groups of 729 (tiny D) bit for bit its spec, and a
+docs/next_pretraining.md "The output head for 3^11 tokens"): trit11 and uint32 token files (a data dir's meta.json
+"dtype"; ternary/corpus.py, tern/std/tokfile.tern), the two-level trainer at V = 3^11 as 243 groups of 729 (tiny D) bit for bit its spec, and a
 synthetic 3^11 corpus whose ids pass 65535 end to end: train (CPU and GPU the same numbers), eval, the decoder
 (hybrid_int_gen: the full distribution, greedy and sampled tokens against the spec), modelbench (the two-level
 log-probabilities against the spec's loss)."""
@@ -35,10 +35,12 @@ for p in args() { print(tokfile.width(p), tokfile.count(p), tokfile.load(p, 1, 3
 
 
 def test_token_files(tmp_path):
-    """uint16 by default, uint32 with the dtype marker: written and read back by the Python side and by tern."""
-    a, b = tmp_path / "a", tmp_path / "b"
+    """uint16 by default, trit11 / uint32 with the dtype marker: written and read back by the Python side and by
+    tern."""
+    a, b, c = tmp_path / "a", tmp_path / "b", tmp_path / "c"
     C.set_dtype(a, "uint16")
     C.set_dtype(b, "uint32")
+    C.set_dtype(c, "trit11")
     assert not (a / "meta.json").exists() and json.loads((b / "meta.json").read_text()) == {"dtype": "uint32"}
     C.write_tokens(a / "train.bin", [0, 65535, 7, 9])
     C.write_tokens(b / "train.bin", [0, V - 1, 65536, 9])
@@ -47,17 +49,25 @@ def test_token_files(tmp_path):
         C.write_tokens(a / "valid.bin", [65536])
     assert C.read_tokens(a / "train.bin").dtype == np.uint16 and os.path.getsize(b / "train.bin") == 20
     assert C.read_tokens(b / "train.bin").tolist() == [0, V - 1, 65536, 9, 123456]
-    assert C.dtype_for_vocab(65536) == "uint16" and C.dtype_for_vocab(V) == "uint32"
+    assert C.dtype_for_vocab(65536) == "uint16" and C.dtype_for_vocab(V) == "trit11"
+    assert C.dtype_for_vocab(V + 1) == "uint32"
+    C.write_tokens(c / "train.bin", [0, V - 1, 65536])          # a partial block, then an append completing it
+    C.write_tokens(c / "train.bin", [9, 123456, 42], append=True)
+    with pytest.raises(ValueError):
+        C.write_tokens(c / "valid.bin", [V])
+    assert os.path.getsize(c / "train.bin") == 11 + 3 and C.read_tokens(c / "train.bin").tolist() == \
+        [0, V - 1, 65536, 9, 123456, 42]
     (b / "meta.json").write_text(json.dumps({"source": "x", "dtype": "uint32"}))
     C.set_dtype(b, "uint32")
     assert json.loads((b / "meta.json").read_text()) == {"source": "x", "dtype": "uint32"}
     src = tmp_path / "tf.tern"
     src.write_text(TOKFILE)
-    args = [str(a / "train.bin"), str(b / "train.bin")]
-    want = "2 4 <ints [65535, 7, 9] len 3>\n4 5 <ints [177146, 65536, 9] len 3>\n"
+    args = [str(a / "train.bin"), str(b / "train.bin"), str(c / "train.bin")]
+    want = ("2 4 <ints [65535, 7, 9] len 3>\n4 5 <ints [177146, 65536, 9] len 3>\n"
+            "11 6 <ints [177146, 65536, 9] len 3>\n")
     r = subprocess.run([sys.executable, "-m", "tern", str(src), *args], capture_output=True, text=True, cwd=ROOT)
     assert r.stdout == want, r.stderr
-    if target.METAL:
+    if target.RUNS_COMPILED:
         build(TOKFILE, str(tmp_path / "tf"), str(src))
         assert subprocess.run([str(tmp_path / "tf"), *args], capture_output=True, text=True).stdout == want
 
@@ -108,13 +118,14 @@ def gen_exe(tmp_path_factory):
 
 
 @needs_metal
-def test_corpus_train_eval_decode_bench(tmp_path, exe, gen_exe):
+@pytest.mark.parametrize("fmt", ["trit11", "uint32"])
+def test_corpus_train_eval_decode_bench(tmp_path, exe, gen_exe, fmt):
     data = tmp_path / "data"
     rng = np.random.default_rng(11)
-    C.set_dtype(data, "uint32")
+    C.set_dtype(data, fmt)
     C.write_tokens(data / "train.bin", (rng.zipf(1.3, 30000) * 7919) % V)
     C.write_tokens(data / "valid.bin", (rng.zipf(1.3, 3000) * 7919) % V)
-    assert C.read_tokens(data / "train.bin").max() > 65535
+    assert np.asarray(C.read_tokens(data / "train.bin")).max() > 65535
     gf = tmp_path / "groups.npy"
     np.save(gf, H2.balanced_groups(V, 243, rng.permutation(V)))
     opts = [f"vocab={V}", "dim=16", "layers=1", "heads=2", "ffn_dk=4", "batch=2", "seq=32", "tokens=640",

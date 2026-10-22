@@ -204,20 +204,15 @@ __attribute__((constructor)) static void install_hook(void) { rt_matvec_hook = m
 // ---- tern/rt_gpu_batch.m: a batch never opens, so every batch-aware builtin runs as outside one
 
 int rt_batch_on(void) { return 0; }
-int64_t rt_gpu_batch_begin(void) {
-    device_mode();
-    return 0;
-}
-int64_t rt_gpu_batch_end(void) { return 0; }
+// rt_gpu_batch_begin / rt_gpu_batch_end: tern/rt_cuda.c (a batch keeps `gpu kernel` buffers on the device
+// between launches there; with no CUDA device it still only validates TERN_DEVICE and never opens one)
 int rt_batch_armed(void) { return 0; }
 void rt_batch_keep(const void *p) { (void)p; }
 void rt_batch_out_n(const void *p, int bits, int64_t bytes) { (void)p, (void)bits, (void)bytes; }
 void rt_batch_out_once(const void *p, int64_t bytes) { (void)p, (void)bytes; }
 void rt_batch_out(const void *p, int bits) { (void)p, (void)bits; }
-int rt_batch_writes(const void *lo, const void *hi) {
-    (void)lo, (void)hi;
-    return 0;
-}
+// rt_batch_writes / rt_batch_sync: tern/rt_cuda.c (the read barrier over its resident buffers;
+// with TERN_GPU_RESIDENT off they answer 0 / do nothing, as these stubs did)
 int rt_batch_bound(const void *p) {
     (void)p;
     return -1;
@@ -232,7 +227,6 @@ int rt_batch_op(uint32_t b0, const char *m0, uint32_t b1, const char *m1, uint32
     return 0;
 }
 void rt_batch_prof_name(const char *name) { (void)name; }
-void rt_batch_sync(void) {}
 static void no_batch(void) { rt_error("gpu batch: no Metal GPU available"); }
 void rt_bq_check(void) { no_batch(); }
 void rt_bq_ew(void) { no_batch(); }

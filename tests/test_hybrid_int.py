@@ -22,6 +22,18 @@ from ternary.paths import ROOT
 PROG = ROOT / "examples" / "hybrid_int_train.tern"
 on_metal = target.METAL
 needs_metal = pytest.mark.skipif(not on_metal, reason="needs clang and Metal on Apple Silicon")
+on_cuda = bool(target.LINUX and target.RUNS_COMPILED and not target.NO_GPU
+               and os.environ.get("TERN_REAL_CUDA") == "1" and shutil.which("nvidia-smi"))
+needs_cuda = pytest.mark.skipif(not on_cuda, reason="needs an NVIDIA GPU on Linux (TERN_REAL_CUDA=1)")
+
+
+def device_arch():
+    """sm_<major><minor> of GPU 0, which the PTX .target must not exceed (tern/gpuk_ptx.py ARCH)."""
+    cc = subprocess.run(["nvidia-smi", "--query-gpu=compute_cap", "--format=csv,noheader"],
+                        capture_output=True, text=True, timeout=60).stdout.splitlines()[0].strip()
+    return "sm_" + cc.replace(".", "")
+
+
 SMALL = [70, 32, 2, 2, 6, 1, 2, 20]   # V D NL H F KVQ B T
 
 
@@ -78,8 +90,10 @@ def lines_of(out):
 
 @pytest.fixture(scope="module")
 def exe(tmp_path_factory):
-    if not on_metal:
-        pytest.skip("needs clang and Metal on Apple Silicon")
+    if not (on_metal or on_cuda):
+        pytest.skip("needs a GPU: Metal on Apple Silicon, or CUDA on Linux (TERN_REAL_CUDA=1)")
+    if on_cuda:  # the PTX .target is fixed when the program is built, not when it runs
+        os.environ.setdefault("TERN_PTX_ARCH", device_arch())
     p = tmp_path_factory.mktemp("bin") / "hybrid_int_train"
     build(PROG.read_text(), p, PROG)
     return p
@@ -154,6 +168,35 @@ def test_compiled_long_window_and_wide(tmp_path, exe, device, cfg, steps):
               {"TERN_DEVICE": device})
     assert lines_of(out) == lines
     check_state(state, d / "tern")
+
+
+@needs_cuda
+@pytest.mark.parametrize("cfg,steps", [(SMALL, 3), (WIDE[:6] + [2, 64], 2)], ids=["small", "d768-F80"])
+def test_compiled_cuda_bit_identical(tmp_path, exe, cfg, steps):
+    """Compiled on an NVIDIA GPU: the same step lines AND the same parameters and rule states as the reference.
+
+    The Metal arms above are skipped off a Mac, so until now the CUDA port was only ever checked on the loss
+    it printed. That is the one thing a residency bug cannot disturb: a model array that stops being copied
+    back leaves the loss bit-identical, because the loss is computed from values that did make the trip, and
+    only the saved parameters go wrong. check_state is what sees it, so the GPU needs its own arm here.
+
+    TERN_GPU_LOG=1 proves the kernels launched. Without that the comparison would pass vacuously whenever the
+    GPU path is not taken -- which is the normal state of affairs for the tensor-op trainer on Linux, where
+    rt_gpu_route (tern/rt_nogpu.c) always says CPU and only `gpu kernel` launches reach the driver.
+
+    The emitter's default target is sm_90 (tern/gpuk_ptx.py) and the driver rejects PTX above the device, so
+    the exe fixture builds for the card the test is actually running on; the .target is fixed at build time,
+    so setting TERN_PTX_ARCH for the run would come too late to matter.
+    """
+    lines, state = reference(make_dir(tmp_path / "ref", cfg=cfg, batches=steps, seed=11), steps, 10, 2)
+    for device in ("cpu", "gpu"):
+        d = make_dir(tmp_path / device, cfg=cfg, batches=steps, seed=11)
+        r = subprocess.run([str(exe), "steps", str(d), str(steps), "10", "2"], capture_output=True, text=True,
+                           timeout=900, cwd=ROOT, env=dict(os.environ, TERN_DEVICE=device, TERN_GPU_LOG="1"))
+        assert r.returncode == 0, (device, r.stderr[-3000:])
+        assert lines_of(r.stdout) == lines, device
+        check_state(state, d / "tern")
+        assert ("gpu: kernel " in r.stderr) == (device == "gpu"), (device, r.stderr[-2000:])
 
 
 def test_shape_bounds():

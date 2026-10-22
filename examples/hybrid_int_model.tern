@@ -360,6 +360,49 @@ let ATT = ints_zeros(5)
 # entries instead of N H T, so mask_ctx's contexts of windows up to TW rows (block diffusion's doubled windows) keep
 # their attention stored instead of recomputing it (the same integers either way); 0: N H T
 let ATTW = [0]
+# the parameter rule of the non-ternary tensors: "srm" (the default) or "lion" (examples/int_params.tern,
+# tern/intref_params.py); b1, b2 in Q16. Give it before ctx() (the GPU path pushes it with the rule states).
+fn set_rule(name, b1, b2) {
+    if name == "srm" {
+        IP.set_rule(0, b1, b2)
+    } else if name == "lion" {
+        IP.set_rule(1, b1, b2)
+    } else {
+        panic(format("rule={}: srm or lion", name))
+    }
+}
+fn rule_name() -> str {
+    if IP.rule_cfg()[0] == 1 { return "lion" }
+    return "srm"
+}
+
+# Selective backprop (selbp=F, 0 < F < 1): the backward uses only the F fraction of a batch's positions with the
+# largest loss (the loss the run reports and every evaluation still cover all of them). SELF: F in Q16; SEL: the
+# resulting k rows per step (0: off); SELB: the GPU's per-row keep flags. setup_selbp after ctx().
+let SELF = ints_zeros(1)
+let SEL = ints_zeros(1)
+let SELB: list[tensor[int32, 1]] = []
+fn set_selbp(fq16) { SELF[0] = fq16 }
+fn selbp_on() -> logic { return SEL[0] > 0 }
+fn sel_k() -> int { return SEL[0] }
+fn setup_selbp(X: Ctx) {
+    if SELF[0] <= 0 | SELF[0] >= 65536 { return () }
+    if X.cfg.NG == 0 { panic("selbp=: the gathered two-level head (head=two groups=FILE)") }
+    SEL[0] = max(1, fdiv(SELF[0] * X.N, 65536))
+    if X.gpu { push(SELB, zeros("int32", [X.N])) }
+}
+
+# the keep mask: the largest tau with at least SEL[0] positions at a loss >= tau (ties kept, as the gpu kernel selthr)
+fn sel_rows(LOSS: tensor[int64, 1]) -> tensor[int64, 1] {
+    let lo = 0
+    let hi = tmax(LOSS)
+    while lo < hi {
+        let mid = lo + fdiv(hi - lo + 1, 2)
+        if tsum(cast(gt(LOSS, mid - 1), "int64")) >= SEL[0] { lo = mid } else { hi = mid - 1 }
+    }
+    return cast(gt(LOSS, lo - 1), "int64")
+}
+
 fn set_attn_rows(TW) { ATTW[0] = TW }
 fn set_attn(mode, chunk) {
     if mode != 0 & mode != 1 { panic("hybrid_int_model: set_attn mode 0 (stored) or 1 (recompute)") }
@@ -1763,8 +1806,10 @@ fn xent2g(X: Ctx, st: H2Step) {
     let lg = soft_xent(X.GL, st.g, one)
     let lt_ = soft_xent(X.LOG, st.slot, one)
     assign(X.LOSS, where(st.keep, lg + lt_, 0))
-    assign(X.GL, where(col(st.keep), X.GL, 0))
-    assign(X.LOG, where(col(st.keep), X.LOG, 0))
+    let kp = st.keep
+    if selbp_on() { kp = st.keep * sel_rows(X.LOSS) }      # (selective backprop: the other rows' dlogits are 0)
+    assign(X.GL, where(col(kp), X.GL, 0))
+    assign(X.LOG, where(col(kp), X.LOG, 0))
 }
 
 # head_dx (tensor code): lin_dx of E on the dense dlogits that X.LOG gathers: per row w = dl e, k, m', the SR draws at
@@ -1858,6 +1903,10 @@ fn gpu_head2(X: Ctx, P: Params, st: H2Step) {
                HI32, ld, B.ld[2], S, 128)
     }
     launch(K.xent2g, X.N, X.LOG, X.GL, T[4], T[5], X.LOSS, c.NG, S)
+    if selbp_on() {
+        launch(K.selthr, 1, X.LOSS, SELB[0], X.N, SEL[0])
+        launch(K.selmask, X.N, X.LOG, X.GL, SELB[0], c.NG, S)
+    }
 }
 
 # the gathered head's backward on the GPU: dh (rows of no target group 0; qrow2, immg mode 2) into DH, and (fr) E's head
@@ -2849,7 +2898,7 @@ fn rule_bufs(c: Cfg, gpu: logic) -> RuleBufs {
     let RO = []
     if -gpu {
         return RuleBufs { SQ: zeros("int64", [0]), R2: zeros("int64", [0]), KS: zeros("int64", [0]), RI: zeros("int32", [0]),
-                          TB: zeros("int64", [0]), GM: zeros("int64", [1]), RO: RO, R: 0 }
+                          TB: zeros("int64", [0]), GM: zeros("int64", [4]), RO: RO, R: 0 }
     }
     let TB = zeros("int64", [6 * nt])
     let R = 0
@@ -2875,7 +2924,7 @@ fn rule_bufs(c: Cfg, gpu: logic) -> RuleBufs {
         for r in RO[i]..RO[i] + TB[6 * i + 1] { RI[r] = i }
     }
     return RuleBufs { SQ: zeros("int64", [2 * R]), R2: zeros("int64", [2 * R]), KS: zeros("int64", [2 * R]), RI: RI,
-                      TB: TB, GM: zeros("int64", [1]), RO: RO, R: R }
+                      TB: TB, GM: zeros("int64", [4]), RO: RO, R: R }
 }
 
 # the rows' sums of squares into RB.SQ (in the backward's batch)
@@ -2907,6 +2956,10 @@ fn rule_push(X: Ctx, P: Params) {
         assign(v[1], cast(hi, "int64"))
         X.G.RB.TB[6 * i + 4] = st.c                   # (rclip folds it every step, as the host its copy)
     }
+    let rc = IP.rule_cfg()                            # [rule, b1, b2] for rule16 / rule32 (rclip writes GM[0])
+    X.G.RB.GM[1] = rc[0]
+    X.G.RB.GM[2] = rc[1]
+    X.G.RB.GM[3] = rc[2]
 }
 
 # the GPU's r2 back into the states of P (for a checkpoint; after the batch)

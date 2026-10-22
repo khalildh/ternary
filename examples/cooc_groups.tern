@@ -1,0 +1,1030 @@
+# The two-level head's groups from co-occurrence alone, no model (docs/next_pretraining.md "Getting the groups", the
+# co-occurrence option), and a model-free score to compare group maps. Integers throughout but the score's logs;
+# every random draw is rand32 (the counter-based PRNG, LANGUAGE.md §31), so tests/test_cooc_groups.py's numpy
+# reference reproduces the groups and the scores exactly.
+#
+#   sketch  per token t and each of the L positions before it (d = 1..L), the preceding token p adds w(p) · R_d[p]
+#           to t's block d: R_d[p] a sparse random sign vector (NZ of K coordinates), w(p) = isqrt(2^24 // (n(p) +
+#           1)) ~ 2^12 / sqrt(n(p) + 1), damping frequent contexts. Block d of t is a sketch of the distribution of the token d positions
+#           before t: tokens used after the same tokens get similar sketches. A context stops at a document's start
+#           (<|endoftext|>, id 0; further back counts as id 0 again).
+#   groups  the sketches as int8 unit vectors (each block scaled to norm 2^20 and weighted decay^(d-1) (Q16), the
+#           whole to norm 127, rounded; tokens never seen: random), then balanced spherical k-means into exactly 243 x 729 in integers:
+#           scores X @ C^T (exact int64), each round every unplaced token proposes to its best group with room and a
+#           group keeps its best-scoring proposers; the 17 special tokens fixed in group 0. Writes the trainer's
+#           groups file (`head=two groups=FILE`: a .npy of V int64, each token's group).
+#   score   group maps on held-out tokens with a class-based bigram model: p(w_t | c) = p(g(w_t) | c) p(w_t |
+#           g(w_t)), c the token d positions back, both counted on the training tokens (p(g | c) interpolated with
+#           p(g): weight alpha; p(w | g) add-1/2). The in-group factor ignores the context, so a map scores well
+#           when its groups' tokens are used in the same contexts. Bits per held-out token, split into the group and
+#           in-group parts and by the target's training count; baselines: random balanced groups, consecutive ids.
+#
+#   B=examples/cooc_groups.tern
+#   uv run python -m tern.compiler $B --run -- parts data/next/tokenizer.json out=build/parts.npy
+#   uv run python -m tern.compiler $B --run -- groups data/next-small/train.bin out=build/cooc_groups.npy count=72000000 \
+#       parts=build/parts.npy
+#   uv run python -m tern.compiler $B --run -- score data/next-small/train.bin train=72000000 \
+#       maps=build/cooc_groups.npy,data/next/groups.npy dist=1,2,3
+#   uv run python -m tern.compiler $B --run -- sketch TOKENS.bin out=PREFIX       # PREFIX.x.npy, PREFIX.n.npy
+#
+# Options (key=value): V (177147), K (256: sketch width), NZ (4: nonzeros per context), L (1: positions back),
+# start / count (the tokens used; count 0: to the end), decay (32768: Q16), iters (25), seed (0); R (0: positions
+# after), rweight (65536: Q16), parts (a parts mode .npy) and prior (20), seeds (k-means starts, the best by the
+# class-bigram log-likelihood; 4), workers (4: tasks for the bigrams, the seeds, the exchange), xval (0: the share of
+# the counted tokens held out to validate the swaps; e.g. 0.1), minpart (1048576:
+# tokens per bigram task at least), xpasses (12: exchange passes), xtol (1e-5: stop
+# when a pass gains less than this share of the log-likelihood), xtop (32: candidate groups per token), xmin (10); score: train (required),
+# test (0: all after train), maps (comma-separated .npy), dist (1,3), alpha (20). Token files: uint16, trit11 or uint32
+# (tern/std/tokfile.tern).
+
+import tokfile
+import bpe
+
+let argv = args()
+fn opt(key, d) {
+    for a in argv {
+        if starts_with(a, key + "=") { return substr(a, len(key) + 1, len(a)) }
+    }
+    return d
+}
+fn iopt(key, d) { return parse_int(opt(key, str(d))) }
+
+let NG = 243
+let GS = 729
+let NSPEC = 17
+let CH = 4194304
+
+fn ms_since(t) { return (clock_ns() - t) / 1000000 }
+
+# floor(a / b) for a >= 0, b > 0 (tern's `/` rounds to nearest)
+fn fdiv(a, b) {
+    let q = a / b
+    if q * b > a { q = q - 1 }
+    return q
+}
+
+# x with 3 decimals
+fn f3(x) {
+    let m = int(x * 1000.0)
+    let s = ""
+    if m < 0 {
+        s = "-"
+        m = 0 - m
+    }
+    let r = m % 1000
+    if r < 0 { r = r + 1000 }
+    let w = fdiv(m, 1000)
+    let fr = str(r)
+    while len(fr) < 3 { fr = "0" + fr }
+    return s + str(w) + "." + fr
+}
+
+fn pad(s, n) {
+    let t = s
+    while len(t) < n { t = " " + t }
+    return t
+}
+
+fn rpad(s, n) {
+    let t = s
+    while len(t) < n { t = t + " " }
+    return t
+}
+
+# ------------------------------------------------------------------ sketch
+
+# the sketches of [start, stop): V · B · K ints (B = L + R blocks), token t's block b at (t · B + b) · K. Left block
+# d − 1 (d = 1..L) sums w(p) R_{d−1}[p] over the tokens p d positions before t; right block L + d − 1 (d = 1..R) sums
+# w(u) R_{L+d−1}[u] over the tokens u d positions after t (none across a document's end; <|endoftext|> gets none)
+fn sketch(path, start, stop, n, V, shape) {
+    let K = shape.0
+    let NZ = shape.1
+    let L = shape.2
+    let R = shape.3
+    let B = L + R
+    let P = max(L, R)
+    let wt = to_ints(isqrt(floordiv(zeros("int64", [V]) + 16777216, tensor_of(n) + 1)))
+    # R_b[p]'s coordinates and signs: draw q = (b V + p) NZ + s, its low bits (K is a power of 2) and bit 31
+    let r = rand32([B * V * NZ], 12345, 1)
+    let idx = to_ints(r - floordiv(r, K) * K)
+    let sgn = to_ints(floordiv(r, 2147483648) * 2 - 1)
+    let x = ints_zeros(V * B * K)
+    let prev = ints_zeros(P)                  # prev[d - 1]: the token d positions back (0 = document start)
+    let i = start
+    while i < stop {
+        let k = min(CH, stop - i)
+        let w = tokfile.load(path, i, k)
+        for j in 0..k {
+            let t = w[j]
+            let base = t * B * K
+            for d in 0..L {
+                let p = prev[d]
+                let r = (d * V + p) * NZ
+                let c = wt[p]
+                let o = base + d * K
+                for s in 0..NZ {
+                    let q = o + idx[r + s]
+                    x[q] = x[q] + sgn[r + s] * c
+                }
+            }
+            for d in 0..R {
+                let u = prev[d]
+                if u != 0 {
+                    let r = ((L + d) * V + t) * NZ
+                    let c = wt[t]
+                    let o = u * B * K + (L + d) * K
+                    for s in 0..NZ {
+                        let q = o + idx[r + s]
+                        x[q] = x[q] + sgn[r + s] * c
+                    }
+                }
+            }
+            # shift the context; a document's end resets it
+            if t == 0 {
+                for d in 0..P { prev[d] = 0 }
+            } else {
+                let d = P - 1
+                while d > 0 {
+                    prev[d] = prev[d - 1]
+                    d = d - 1
+                }
+                prev[0] = t
+            }
+        }
+        i = i + k
+    }
+    return x
+}
+
+# ------------------------------------------------------------------ groups
+
+# floor(sqrt(v)) for v >= 0 (Newton's method on ints)
+fn isqrt_int(v) {
+    if v < 2 { return v }
+    let x = v
+    let y = fdiv(x + 1, 2)
+    while y < x {
+        x = y
+        y = fdiv(x + fdiv(v, x), 2)
+    }
+    return x
+}
+
+# round(a / b) for b > 0, halves up
+fn rdiv(a, b) { return fdiv(2 * a + b, 2 * b) }
+
+# row t of u (D ints) scaled to norm 2^20 (rounded); a zero row stays zero
+fn unit_row(u, t, D) {
+    let ss = 0
+    for j in 0..D { ss = ss + u[t * D + j] * u[t * D + j] }
+    let nr = isqrt_int(ss)
+    if nr == 0 { return () }
+    for j in 0..D { u[t * D + j] = rdiv(u[t * D + j] * 1048576, nr) }
+}
+
+# the tokens' vectors (V · D ints in [-127, 127], norm ~127, D = (L + R) K): each block of x scaled to norm 2^20
+# (rounded) and weighted (left block d: decay^d, right block d: rweight · decay^d; Q16, rshr), each row then to norm
+# 2^20. With parts (V · 2: a token's two BPE halves, −1: none) and prior k > 0, in increasing id order, a token's row
+# becomes round((n u + k h) / (n + k)), h = its halves' rows' sum at norm 2^20, again at norm 2^20 (an unseen token:
+# h). Rows still zero (never seen, no halves): rand32 rows in [-1000, 1000]. Last, every row to norm 127 (rounded).
+fn vectors(x, n, V, shape, weights, parts, prior, seed) {
+    let K = shape.0
+    let L = shape.1
+    let R = shape.2
+    let (decay, rweight) = weights
+    let B = L + R
+    let D = B * K
+    let wq = ints_zeros(B)
+    let wd = 65536
+    for d in 0..max(L, R) {
+        if d < L { wq[d] = wd }
+        if d < R { wq[L + d] = fdiv(wd * rweight, 65536) }
+        wd = fdiv(wd * decay, 65536)
+    }
+    let wt = reshape(tensor_of(wq), [1, B, 1])
+    # blocks to norm 2^20, weighted, rows to norm 2^20: in chunks of rows (the temporaries are V · D wide)
+    let u = ints_zeros(V * D)
+    let r0 = 0
+    while r0 < V {
+        let m = min(4096, V - r0)
+        let b = cast(reshape(tensor_of(x[r0 * D..(r0 + m) * D]), [m, B, K]), "int128")
+        let nb = reshape(max(isqrt(tsum(b * b)), 1), [m, B, 1])
+        let y0 = cast(floordiv(b * 2097152 + nb, nb * 2), "int64")
+        let y = reshape(rshr(y0 * wt, 16), [m, D])
+        let ny = reshape(max(isqrt(tsum(y * y)), 1), [m, 1])
+        let uc = to_ints(floordiv(y * 2097152 + ny, ny * 2))
+        for k in 0..m * D { u[r0 * D + k] = uc[k] }
+        r0 = r0 + m
+    }
+    if prior > 0 & len(parts) == 2 * V {
+        let h = ints_zeros(D)
+        for t in 0..V {
+            let a = parts[2 * t]
+            let c = parts[2 * t + 1]
+            if a >= 0 & c >= 0 {
+                let ss = 0
+                for j in 0..D {
+                    h[j] = u[a * D + j] + u[c * D + j]
+                    ss = ss + h[j] * h[j]
+                }
+                let nr = isqrt_int(ss)
+                if nr > 0 {
+                    for j in 0..D {
+                        let hj = rdiv(h[j] * 1048576, nr)
+                        u[t * D + j] = rdiv(n[t] * u[t * D + j] + prior * hj, n[t] + prior)
+                    }
+                    unit_row(u, t, D)
+                }
+            }
+        }
+    }
+    # rows still zero: rand32 rows in [-1000, 1000] (row t: the draws t · D .. t · D + D − 1 of rand32([V, D]))
+    let col = ints_zeros(D)
+    for t in 0..V {
+        let nzr = false
+        for j in 0..D {
+            if u[t * D + j] != 0 {
+                nzr = true
+                break
+            }
+        }
+        if nzr == false {
+            for j in 0..D { col[j] = t * D + j }
+            let rr = to_ints(rand32_at(tensor_of(col), seed, 2))
+            for j in 0..D { u[t * D + j] = rr[j] - fdiv(rr[j], 2001) * 2001 - 1000 }
+        }
+    }
+    # every row to norm 127
+    let q = ints_zeros(V * D)
+    r0 = 0
+    while r0 < V {
+        let m = min(4096, V - r0)
+        let z = reshape(tensor_of(u[r0 * D..(r0 + m) * D]), [m, D])
+        let nz = reshape(max(isqrt(tsum(z * z)), 1), [m, 1])
+        let qc = to_ints(floordiv(z * 254 + nz, nz * 2))
+        for k in 0..m * D { q[r0 * D + k] = qc[k] }
+        r0 = r0 + m
+    }
+    return q
+}
+
+# 0..n-1 in the order of their draws rand32([n], seed, ctr) (ties: lower index first)
+fn draw_order(n, seed, ctr) {
+    let r = to_ints(rand32([n], seed, ctr))
+    let keys = []
+    for i in 0..n { push(keys, r[i] * 262144 + i) }
+    sort(keys)
+    let out = []
+    for k in keys { push(out, bit_and(k, 262143)) }
+    return out
+}
+
+# each of the n rows of scores sc (n · NG) into a group with exactly cap[g] rows: every round the unplaced rows
+# propose to their best group with room left, and each group keeps its best-scoring proposers (ties: lower row)
+fn balanced(sc, n, cap) {
+    let asg = ints_zeros(n)
+    let room = ints_zeros(NG)
+    for g in 0..NG { room[g] = cap[g] }
+    let SH = 262144                           # 2^18 > n
+    let OFF = 16777216                        # 2^24: |score| < 2^23
+    let pend = range(n)
+    while len(pend) > 0 {
+        # each unplaced row's best group with room (and its score), on all cores
+        let np = len(pend)
+        let bi = ints_zeros(np)
+        let bv = ints_zeros(np)
+        parallel for k in 0..np {
+            let best = -1
+            let bs = 0
+            let o = pend[k] * NG
+            for g in 0..NG {
+                if room[g] > 0 {
+                    let s = sc[o + g]
+                    if best < 0 || s > bs {
+                        best = g
+                        bs = s
+                    }
+                }
+            }
+            bi[k] = best
+            bv[k] = bs
+        }
+        let keys = []
+        for k in 0..np { push(keys, (bi[k] * OFF + (OFF / 2 - bv[k])) * SH + pend[k]) }
+        sort(keys)
+        let take = ints_zeros(NG)
+        let next = []
+        for k in keys {
+            let i = bit_and(k, SH - 1)
+            let g = bit_shr(k, 42)
+            if take[g] < room[g] {
+                asg[i] = g
+                take[g] = take[g] + 1
+            } else {
+                push(next, i)
+            }
+        }
+        for g in 0..NG { room[g] = room[g] - take[g] }
+        pend = next
+    }
+    return asg
+}
+
+# the groups' centres: the sum of each group's rows, scaled to norm 127 (rounded), int8
+fn centres(X8, asg, D) {
+    let s = scatter_add(zeros("int64", [NG, D]), tensor_of(asg), cast(X8, "int64"))
+    let ns = reshape(max(isqrt(tsum(s * s)), 1), [NG, 1])
+    return cast(floordiv(s * 254 + ns, ns * 2), "int8")
+}
+
+# balanced spherical k-means of the rows of X8 (the int8 vectors of the tokens after the special ones): their groups (V - NSPEC). The first centres
+# are the rows of the first NG tokens in draw_order(seed, 3); it stops after `iters` rounds, or once a round moves
+# the total score by less than 1e-4 of its maximum per token (127^2)
+fn kmeans(X8, V, D, iters, seed) {
+    let nf = V - NSPEC
+    let cap = ints_zeros(NG)
+    for g in 0..NG { cap[g] = GS }
+    cap[0] = GS - NSPEC
+    let order = draw_order(nf, seed, 3)
+    let C = take(X8, tensor(order[0..NG], "int64"))
+    let asg = ints_zeros(nf)
+    let sc = ints_zeros(0)
+    let prev = 0
+    for it in 0..iters {
+        let t0 = clock_ns()
+        sc = to_ints(X8 @ transpose(C))
+        asg = balanced(sc, nf, cap)
+        let tot = 0
+        for i in 0..nf { tot = tot + sc[i * NG + asg[i]] }
+        C = centres(X8, asg, D)
+        print(format("  k-means round {}: mean cosine to the group centre {} ({} ms)", it,
+                     f3(float(tot) / float(nf) / 16129.0), ms_since(t0)))
+        if it > 2 && abs(tot - prev) * 10000 < nf * 16129 { break }
+        prev = tot
+    }
+    return (asg, sc)
+}
+
+# ------------------------------------------------------------------ exchange
+
+# per row of sc (n · NG scores), the T best groups (score descending, ties: lower group): n · T
+fn top_groups(sc, n, T) {
+    let out = ints_zeros(n * T)
+    let bs = ints_zeros(T)
+    for i in 0..n {
+        let m = 0
+        for g in 0..NG {
+            let s = sc[i * NG + g]
+            if m < T || s > bs[m - 1] {
+                let j = min(m, T - 1)
+                if m < T { m = m + 1 }
+                while j > 0 && bs[j - 1] < s {
+                    bs[j] = bs[j - 1]
+                    out[i * T + j] = out[i * T + j - 1]
+                    j = j - 1
+                }
+                bs[j] = s
+                out[i * T + j] = g
+            }
+        }
+    }
+    return out
+}
+
+# The tokens of [start, stop) in one pass: their counts n (V), and their bigrams by second token w: ptr (V + 1),
+# the first tokens ctx (ascending per w), their counts cnt, and per w its count as a second token nw. The pairs
+# are ordered by two stable counting sorts (first token, then second token), no comparisons; returns (n, bigrams,
+# the range's first token). With lead, the token before start is the first pair's first token (a part of a
+# larger range: no pair is lost at the cut).
+fn bigrams_part(path, start, stop, V, lead, width) {
+    let N = stop - start
+    let n = ints_zeros(V)
+    let cs = ints_zeros(max(N, 0))
+    let ws = ints_zeros(max(N, 0))
+    let first = -1
+    let prev = -1
+    if lead { prev = tokfile.load_with(path, start - 1, 1, width)[0] }
+    let i = start
+    let e = 0
+    while i < stop {
+        let k = min(CH, stop - i)
+        let w = tokfile.load_with(path, i, k, width)
+        for j in 0..k {
+            let t = w[j]
+            n[t] = n[t] + 1
+            if prev >= 0 {
+                cs[e] = prev
+                ws[e] = t
+                e = e + 1
+            } else {
+                first = t
+            }
+            prev = t
+        }
+        i = i + k
+    }
+    # by first token (stable), then by second token (stable): grouped by w, ascending first token within
+    let pc = ints_zeros(V + 1)
+    for q in 0..e { pc[cs[q] + 1] = pc[cs[q] + 1] + 1 }
+    for v in 0..V { pc[v + 1] = pc[v + 1] + pc[v] }
+    let o1 = ints_zeros(e)
+    for q in 0..e {
+        o1[pc[cs[q]]] = q
+        pc[cs[q]] = pc[cs[q]] + 1
+    }
+    let nw = ints_zeros(V)
+    for q in 0..e { nw[ws[q]] = nw[ws[q]] + 1 }
+    let pw = ints_zeros(V + 1)
+    for v in 0..V { pw[v + 1] = pw[v] + nw[v] }
+    let cur = ints_zeros(V)
+    for v in 0..V { cur[v] = pw[v] }
+    let byw = ints_zeros(e)
+    for r in 0..e {
+        let q = o1[r]
+        byw[cur[ws[q]]] = cs[q]
+        cur[ws[q]] = cur[ws[q]] + 1
+    }
+    # runs of equal first tokens -> (ctx, cnt)
+    let m = 0
+    for v in 0..V {
+        for r in pw[v]..pw[v + 1] {
+            if r == pw[v] || byw[r] != byw[r - 1] { m = m + 1 }
+        }
+    }
+    let ptr = ints_zeros(V + 1)
+    let ctx = ints_zeros(m)
+    let cnt = ints_zeros(m)
+    let o = -1
+    for v in 0..V {
+        for r in pw[v]..pw[v + 1] {
+            if r == pw[v] || byw[r] != byw[r - 1] {
+                o = o + 1
+                ctx[o] = byw[r]
+            }
+            cnt[o] = cnt[o] + 1
+        }
+        ptr[v + 1] = o + 1
+    }
+    return (n, (ptr, ctx, cnt, nw), first)
+}
+
+# bigrams_part() of [start, stop) by up to `workers` tasks over consecutive parts of at least minpart tokens, merged
+# (the same result)
+fn bigrams(path, start, stop, V, par) {
+    let (workers, minpart) = par
+    let W = max(1, min(workers, fdiv(stop - start, max(minpart, 2)) + 1))
+    let tasks = []
+    for r in 0..W {
+        let a = start + fdiv((stop - start) * r, W)
+        let b = start + fdiv((stop - start) * (r + 1), W)
+        push(tasks, spawn bigrams_part(path, a, b, V, r > 0, tokfile.width(path)))
+    }
+    let parts = []
+    for tk in tasks { push(parts, join(tk)) }
+    if W == 1 { return parts[0] }
+    let n = ints_zeros(V)
+    let nw = ints_zeros(V)
+    let m = 0
+    let pp = []
+    let pc = []
+    let pk = []
+    for r in 0..W {
+        let (nr, br, fr) = parts[r]
+        let (pr, cr, kr, wr) = br
+        for v in 0..V {
+            n[v] = n[v] + nr[v]
+            nw[v] = nw[v] + wr[v]
+        }
+        m = m + len(cr)
+        push(pp, pr)
+        push(pc, cr)
+        push(pk, kr)
+    }
+    # per second token, merge the parts' ascending first-token lists, adding equal ones
+    let ptr = ints_zeros(V + 1)
+    let ctx = ints_zeros(m)
+    let cnt = ints_zeros(m)
+    let at = ints_zeros(W)
+    let o = 0
+    for v in 0..V {
+        for r in 0..W { at[r] = pp[r][v] }
+        while true {
+            let c = -1
+            for r in 0..W {
+                if at[r] < pp[r][v + 1] {
+                    let x = pc[r][at[r]]
+                    if c < 0 || x < c { c = x }
+                }
+            }
+            if c < 0 { break }
+            ctx[o] = c
+            for r in 0..W {
+                if at[r] < pp[r][v + 1] && pc[r][at[r]] == c {
+                    cnt[o] = cnt[o] + pk[r][at[r]]
+                    at[r] = at[r] + 1
+                }
+            }
+            o = o + 1
+        }
+        ptr[v + 1] = o
+    }
+    return (n, (ptr, ctx[0..o], cnt[0..o], nw), parts[0].2)
+}
+
+# sketch() for L = 1, R = 0 from the bigrams: the same sums over distinct pairs, times their counts (the range's
+# first token has the context 0, as in sketch())
+fn sketch_bigrams(bg, first, n, V, shape) {
+    let (ptr, ctx, cnt, nw) = bg
+    let K = shape.0
+    let NZ = shape.1
+    let wt = to_ints(isqrt(floordiv(zeros("int64", [V]) + 16777216, tensor_of(n) + 1)))
+    let r = rand32([V * NZ], 12345, 1)
+    let idx = to_ints(r - floordiv(r, K) * K)
+    let sgn = to_ints(floordiv(r, 2147483648) * 2 - 1)
+    let x = ints_zeros(V * K)
+    for w in 0..V {
+        let o = w * K
+        for k in ptr[w]..ptr[w + 1] {
+            let c = ctx[k]
+            let a = wt[c] * cnt[k]
+            for s in 0..NZ {
+                let q = o + idx[c * NZ + s]
+                x[q] = x[q] + sgn[c * NZ + s] * a
+            }
+        }
+    }
+    if first >= 0 {
+        for s in 0..NZ {
+            let q = first * K + idx[s]
+            x[q] = x[q] + sgn[s] * wt[0]
+        }
+    }
+    return x
+}
+
+let XT = 65536
+
+# x log x (0 for 0): the table below XT
+fn xlogx(tab, x) {
+    if x < XT { return tab[x] }
+    return float(x) * log(float(x))
+}
+
+# the change in the class-bigram log-likelihood sum_{c,g} N(c,g) log N(c,g) - sum_g N(g) log N(g) (nats; the terms
+# a move leaves alone dropped) when token w moves from group g1 to g2
+fn dmove(w, g1, g2, bg, ncg, ng, tab) {
+    let (ptr, ctx, cnt, nw) = bg
+    let s = 0.0
+    for k in ptr[w]..ptr[w + 1] {
+        let o = ctx[k] * NG
+        let m = cnt[k]
+        let a = ncg[o + g1]
+        let b = ncg[o + g2]
+        s = s + (xlogx(tab, a - m) - xlogx(tab, a)) + (xlogx(tab, b + m) - xlogx(tab, b))
+    }
+    let a = ng[g1]
+    let b = ng[g2]
+    return s - ((xlogx(tab, a - nw[w]) - xlogx(tab, a)) + (xlogx(tab, b + nw[w]) - xlogx(tab, b)))
+}
+
+fn apply_move(w, g1, g2, bg, ncg, ng, groups) {
+    let (ptr, ctx, cnt, nw) = bg
+    for k in ptr[w]..ptr[w + 1] {
+        let o = ctx[k] * NG
+        ncg[o + g1] = ncg[o + g1] - cnt[k]
+        ncg[o + g2] = ncg[o + g2] + cnt[k]
+    }
+    ng[g1] = ng[g1] - nw[w]
+    ng[g2] = ng[g2] + nw[w]
+    groups[w] = g2
+}
+
+fn xlogx_table() {
+    let tab = floats_zeros(XT)
+    for v in 1..XT { tab[v] = float(v) * log(float(v)) }
+    return tab
+}
+
+# N(c, g) (V · NG: the bigrams with first token c and second token in group g) and N(g)
+fn class_counts(groups, bg) {
+    let (ptr, ctx, cnt, nw) = bg
+    let V = len(groups)
+    if len(ctx) == 0 { return (ints_zeros(0), ints_zeros(NG)) }     # (no bigrams: nothing indexes N(c, g))
+    let ncg = ints_zeros(V * NG)
+    let ng = ints_zeros(NG)
+    for w in 0..V {
+        for k in ptr[w]..ptr[w + 1] { ncg[ctx[k] * NG + groups[w]] = ncg[ctx[k] * NG + groups[w]] + cnt[k] }
+        ng[groups[w]] = ng[groups[w]] + nw[w]
+    }
+    return (ncg, ng)
+}
+
+# the class-bigram log-likelihood of the bigrams up to the terms no map changes: sum_{c,g} N(c,g) log N(c,g) -
+# sum_g N(g) log N(g) (nats; summed in index order)
+fn loglik(groups, bg) {
+    let tab = xlogx_table()
+    let (ncg, ng) = class_counts(groups, bg)
+    let s = 0.0
+    for k in 0..len(ncg) {
+        if ncg[k] > 0 { s = s + xlogx(tab, ncg[k]) }
+    }
+    for g in 0..NG { s = s - xlogx(tab, ng[g]) }
+    return s
+}
+
+fn cmp_desire(x, y) {
+    let (lx, hx, dx, gx, wx) = x
+    let (ly, hy, dy, gy, wy) = y
+    return cmp_then(cmp_then(lx <=> ly, hx <=> hy), cmp_then(cmp_then(dx <=> dy, gy <=> gx), wx <=> wy))
+}
+
+# Exchange passes (the exchange algorithm of class-based LMs, with swaps to keep the groups' sizes): every free token
+# seen at least xmin times as a second token names the candidate group (cand: T per token) whose move would raise
+# the likelihood most; for each pair of groups the tokens wanting g1 -> g2 and g2 -> g1 are paired in the order of
+# their gains, and a pair swaps when both moves, evaluated in turn on the current counts, gain together. Stops after
+# `passes` passes, or a pass without swaps or gaining less than stop_gain
+# the desires of the free tokens w = r, r + W, ... seen at least xmin times: (lo, hi, dir, gain, w), each token's best
+# candidate move by its gain (st = (groups, N(c, g), N(g), and the validation bigrams' N(c, g), N(g)); bgs = (the
+# training bigrams, the validation bigrams, whether to validate): with validation only moves that also raise the
+# validation bigrams' log-likelihood count
+fn desires(r, W, st, cand, T, bgs, tab, xmin) {
+    let (groups, ncg, ng, ncgv, ngv) = st
+    let (bg, bgv, val) = bgs
+    let nw = bg.3
+    let des = []
+    let w = NSPEC + r
+    while w < len(groups) {
+        if nw[w] >= xmin {
+            let g1 = groups[w]
+            let best = -1
+            let bd = 0.0
+            for j in 0..T {
+                let g = cand[(w - NSPEC) * T + j]
+                if g != g1 {
+                    let d = dmove(w, g1, g, bg, ncg, ng, tab)
+                    if d > bd && (val == false || dmove(w, g1, g, bgv, ncgv, ngv, tab) > 0.0) {
+                        best = g
+                        bd = d
+                    }
+                }
+            }
+            if best >= 0 {
+                let dir = 0
+                if g1 > best { dir = 1 }
+                push(des, (min(g1, best), max(g1, best), dir, bd, w))
+            }
+        }
+        w = w + W
+    }
+    return des
+}
+
+# an exchange worker: its own copy of the counts; each pass it sends the desires of its tokens, then applies the
+# pass's accepted moves (triples w, from, to) it receives, until it receives [-1]
+fn xworker(r, W, groups, cand, T, bgs, xmin, io) {
+    let (dch, mch) = io
+    let (bg, bgv, val) = bgs
+    let tab = xlogx_table()
+    let (ncg, ng) = class_counts(groups, bg)
+    let (ncgv, ngv) = class_counts(groups, bgv)
+    while true {
+        send(dch, desires(r, W, (groups, ncg, ng, ncgv, ngv), cand, T, bgs, tab, xmin))
+        let mv = recv(mch)
+        if len(mv) == 1 { return 0 }
+        for k in 0..fdiv(len(mv), 3) {
+            apply_move(mv[3 * k], mv[3 * k + 1], mv[3 * k + 2], bg, ncg, ng, groups)
+            apply_move(mv[3 * k], mv[3 * k + 1], mv[3 * k + 2], bgv, ncgv, ngv, groups)
+        }
+    }
+    return 0
+}
+
+# bgs = (training bigrams, validation bigrams, validate?): with validation a swap must also raise the validation
+# bigrams' log-likelihood (the counts of both kept current)
+fn exchange(groups, cand, T, bgs, xp) {
+    let (xmin, passes, stop_gain, workers) = xp
+    let (bg, bgv, val) = bgs
+    let tab = xlogx_table()
+    let (ncg, ng) = class_counts(groups, bg)
+    let (ncgv, ngv) = class_counts(groups, bgv)
+    let W = max(1, workers)
+    let dchs = []
+    let mchs = []
+    let tasks = []
+    for r in 0..W {
+        let dch = chan()
+        let mch = chan()
+        push(dchs, dch)
+        push(mchs, mch)
+        push(tasks, spawn xworker(r, W, groups, cand, T, bgs, xmin, (dch, mch)))
+    }
+    for pass in 0..passes {
+        let t0 = clock_ns()
+        let des = []
+        for r in 0..W {
+            for d in recv(dchs[r]) { push(des, d) }
+        }
+        sort_by(des, cmp_desire)
+        let swaps = 0
+        let gain = 0.0
+        let mv = []
+        let q = 0
+        while q < len(des) {
+            let (lo, hi, dq, gq, wq) = des[q]
+            let e = q
+            while e < len(des) && des[e].0 == lo && des[e].1 == hi { e = e + 1 }
+            let m = q
+            while m < e && des[m].2 == 0 { m = m + 1 }
+            # des[q..m): lo -> hi, des[m..e): hi -> lo, each by gain descending
+            for k in 0..min(m - q, e - m) {
+                let wa = des[q + k].4
+                let wb = des[m + k].4
+                let ga = dmove(wa, lo, hi, bg, ncg, ng, tab)
+                let va = dmove(wa, lo, hi, bgv, ncgv, ngv, tab)
+                apply_move(wa, lo, hi, bg, ncg, ng, groups)
+                apply_move(wa, lo, hi, bgv, ncgv, ngv, groups)
+                let gb = dmove(wb, hi, lo, bg, ncg, ng, tab)
+                let vb = dmove(wb, hi, lo, bgv, ncgv, ngv, tab)
+                if ga + gb > 0.0 && (val == false || va + vb > 0.0) {
+                    apply_move(wb, hi, lo, bg, ncg, ng, groups)
+                    apply_move(wb, hi, lo, bgv, ncgv, ngv, groups)
+                    swaps = swaps + 1
+                    gain = gain + ga + gb
+                    for x in [wa, lo, hi, wb, hi, lo] { push(mv, x) }
+                } else {
+                    apply_move(wa, hi, lo, bg, ncg, ng, groups)
+                    apply_move(wa, hi, lo, bgv, ncgv, ngv, groups)
+                }
+            }
+            q = e
+        }
+        print(format("  exchange pass {}: {} tokens want a move, {} swaps, log-likelihood +{} nats ({} ms)", pass,
+                     len(des), swaps, f3(gain), ms_since(t0)))
+        let last = swaps == 0 || gain < stop_gain || pass == passes - 1
+        for r in 0..W {
+            if last {
+                send(mchs[r], [-1])
+            } else {
+                send(mchs[r], mv)
+            }
+        }
+        if last { break }
+    }
+    for tk in tasks { join(tk) }
+}
+
+# ------------------------------------------------------------------ score
+
+fn check_map(g, V, name) {
+    if len(g) != V { panic(format("{}: {} tokens, not {}", name, len(g), V)) }
+    let sz = ints_zeros(NG)
+    for t in 0..V {
+        if g[t] < 0 | g[t] >= NG { panic(format("{}: token {} in group {}", name, t, g[t])) }
+        sz[g[t]] = sz[g[t]] + 1
+    }
+    for k in 0..NG {
+        if sz[k] != GS { panic(format("{}: group {} holds {} tokens, not {}", name, k, sz[k], GS)) }
+    }
+}
+
+fn basename(p) {
+    let parts = split(p, "/")
+    return parts[len(parts) - 1]
+}
+
+# the class bigram model's bits per held-out token at distance d: one table row
+fn score_map(name, g, tr, te, ntr, V, d, alpha) {
+    let gc = ints_zeros(V * NG)
+    let cn = ints_zeros(V)
+    for i in d..len(tr) {
+        let c = tr[i - d]
+        gc[c * NG + g[tr[i]]] = gc[c * NG + g[tr[i]]] + 1
+        cn[c] = cn[c] + 1
+    }
+    let pg = floats_zeros(NG)
+    let ngw = floats_zeros(NG)
+    for t in 0..V {
+        pg[g[t]] = pg[g[t]] + float(ntr[t])
+        ngw[g[t]] = ngw[g[t]] + float(ntr[t]) + 0.5
+    }
+    let ptot = 0.0
+    for k in 0..NG {
+        pg[k] = pg[k] + 0.5
+        ptot = ptot + pg[k]
+    }
+    let ln2 = log(2.0)
+    let tg = 0.0
+    let ti = 0.0
+    let bsum = floats_zeros(4)
+    let bcnt = ints_zeros(4)
+    for i in d..len(te) {
+        let c = te[i - d]
+        let w = te[i]
+        let gt = g[w]
+        let pgt = pg[gt] / ptot
+        let bg = 0.0 - log((float(gc[c * NG + gt]) + alpha * pgt) / (float(cn[c]) + alpha)) / ln2
+        let bi = 0.0 - log((float(ntr[w]) + 0.5) / ngw[gt]) / ln2
+        tg = tg + bg
+        ti = ti + bi
+        let b = 3
+        if ntr[w] < 10 {
+            b = 0
+        } else if ntr[w] < 100 {
+            b = 1
+        } else if ntr[w] < 1000 {
+            b = 2
+        }
+        bsum[b] = bsum[b] + bg + bi
+        bcnt[b] = bcnt[b] + 1
+    }
+    let m = float(len(te) - d)
+    let row = "  " + rpad(name, 28) + pad(f3((tg + ti) / m), 8) + pad(f3(tg / m), 8) + pad(f3(ti / m), 9) + "  "
+    for b in 0..4 {
+        let v = "-"
+        if bcnt[b] > 0 { v = f3(bsum[b] / float(bcnt[b])) }
+        row = row + pad(v, 8)
+    }
+    print(row)
+    return (tg + ti) / m
+}
+
+fn score(path, V) {
+    let train = iopt("train", 0)
+    if train <= 0 { panic("score: give train=N (the first N tokens are counted, the rest scored)") }
+    let total = tokfile.count(path)
+    let test = iopt("test", 0)
+    if test <= 0 | train + test > total { test = total - train }
+    let alpha = parse_float(opt("alpha", "20.0"))
+    let tr = tokfile.load(path, 0, train)
+    let te = tokfile.load(path, train, test)
+    let ntr = ints_zeros(V)
+    for w in tr { ntr[w] = ntr[w] + 1 }
+    let names = ["random", "id-order"]
+    let maps = []
+    let rnd = ints_zeros(V)
+    let perm = draw_order(V - NSPEC, 0, 4)
+    for k in 0..V - NSPEC { rnd[NSPEC + perm[k]] = fdiv(NSPEC + k, GS) }
+    push(maps, rnd)
+    let ido = ints_zeros(V)
+    for t in 0..V { ido[t] = fdiv(t, GS) }
+    push(maps, ido)
+    let mf = opt("maps", "")
+    if len(mf) > 0 {
+        for f in split(mf, ",") {
+            let g = to_ints(load_tensor(f, "int64", 1))
+            check_map(g, V, f)
+            push(names, basename(f))
+            push(maps, g)
+        }
+    }
+    for ds in split(opt("dist", "1,3"), ",") {
+        let d = parse_int(ds)
+        print(format("\nd = {}: the context is the token {} position(s) back; bits per held-out token ({} targets after {} counted)",
+                     d, d, test - d, train))
+        print("  " + rpad("map", 28) + pad("total", 8) + pad("group", 8) + pad("in-group", 9) + "  " + pad("n<10", 8) +
+              pad("n<100", 8) + pad("n<1000", 8) + pad("n>=1000", 8))
+        for k in 0..len(maps) { score_map(names[k], maps[k], tr, te, ntr, V, d, alpha) }
+    }
+}
+
+# ------------------------------------------------------------------ parts
+
+# per token of a tokenizer.json its two BPE halves (the merge that made it), −1 −1 for none: 2 · nv ints
+fn token_parts(tok_path) {
+    let tok = expect(bpe.load(tok_path), "cannot load the tokenizer " + tok_path)
+    let nv = bpe.vocab_size(tok)
+    let parts = ints_zeros(2 * nv)
+    for q in 0..2 * nv { parts[q] = -1 }
+    # tok.merges: a · nv + b -> rank · nv + the merged token
+    for (k, v) in map_items(tok.merges) {
+        let a = fdiv(k, nv)
+        let m = v - fdiv(v, nv) * nv
+        parts[2 * m] = a
+        parts[2 * m + 1] = k - a * nv
+    }
+    return parts
+}
+
+# ------------------------------------------------------------------ main
+
+if len(argv) < 2 { panic("usage: cooc_groups.tern sketch|groups|score|parts FILE [key=value ...]") }
+let mode = argv[0]
+let path = argv[1]
+let V = iopt("V", 177147)
+if mode == "parts" {
+    let parts = token_parts(path)
+    save_ints(opt("out", "build/parts.npy"), parts)
+    let m = 0
+    for q in 0..len(parts) / 2 {
+        if parts[2 * q] >= 0 { m = m + 1 }
+    }
+    print(format("{} tokens, {} with BPE halves", len(parts) / 2, m))
+    exit(0)
+}
+if V != NG * GS { panic(format("V must be {} x {} = {}", NG, GS, NG * GS)) }
+if mode == "score" {
+    score(path, V)
+} else {
+    let K = iopt("K", 256)
+    let NZ = iopt("NZ", 4)
+    let L = iopt("L", 1)
+    let R = iopt("R", 0)
+    if L < 1 | R < 0 { panic("L >= 1 and R >= 0") }
+    if (L + R) * K > 512 { panic("(L + R) * K must be at most 512 (the k-means scores' bound)") }
+    if bit_and(K, K - 1) != 0 { panic("K must be a power of 2") }
+    let start = iopt("start", 0)
+    let total = tokfile.count(path)
+    let stop = total
+    if iopt("count", 0) > 0 { stop = min(total, start + iopt("count", 0)) }
+    let t0 = clock_ns()
+    let workers = max(1, iopt("workers", 4))
+    let (n, bg, first) = bigrams(path, start, stop, V, (workers, iopt("minpart", 1048576)))
+    print(format("counts and bigrams of tokens [{}, {}) in {} ms", start, stop, ms_since(t0)))
+    let t1 = clock_ns()
+    let x = ints_zeros(0)
+    if L == 1 && R == 0 {
+        x = sketch_bigrams(bg, first, n, V, (K, NZ))
+    } else {
+        x = sketch(path, start, stop, n, V, (K, NZ, L, R))
+    }
+    print(format("sketches (K {}, NZ {}, L {}, R {}) in {} ms", K, NZ, L, R, ms_since(t1)))
+    if mode == "sketch" {
+        let out = opt("out", "build/cooc")
+        save_ints(out + ".x.npy", x)
+        save_ints(out + ".n.npy", n)
+    } else if mode == "groups" {
+        let out = opt("out", "build/cooc_groups.npy")
+        let pf = opt("parts", "")
+        let parts = ints_zeros(0)
+        if len(pf) > 0 {
+            parts = to_ints(load_tensor(pf, "int64", 1))
+            if len(parts) != 2 * V { panic(format("{}: {} values, not 2 x {}", pf, len(parts), V)) }
+        }
+        let seed = iopt("seed", 0)
+        let D = (L + R) * K
+        let q = vectors(x, n, V, (K, L, R), (iopt("decay", 32768), iopt("rweight", 65536)), parts, iopt("prior", 20), seed)
+        x = ints_zeros(0)
+        # the k-means tasks get the int8 rows only (each task holds its own copy)
+        let X8 = cast(reshape(tensor_of(q[NSPEC * D..V * D]), [V - NSPEC, D]), "int8")
+        q = ints_zeros(0)
+        let passes = iopt("xpasses", 12)
+        let seeds = iopt("seeds", 4)
+        # k-means from `seeds` starts (seed, seed + 1, ...; `workers` at a time, as tasks): the map of the highest
+        # class-bigram log-likelihood
+        let runs = []
+        let s0 = 0
+        while s0 < seeds {
+            let tasks = []
+            for s in s0..min(seeds, s0 + workers) { push(tasks, spawn kmeans(X8, V, D, iopt("iters", 25), seed + s)) }
+            for tk in tasks { push(runs, join(tk)) }
+            s0 = s0 + workers
+        }
+        let groups = ints_zeros(V)
+        let sc = ints_zeros(0)
+        let best = 0.0
+        for s in 0..seeds {
+            let (asg, scs) = runs[s]
+            let gs = ints_zeros(V)
+            for i in 0..V - NSPEC { gs[NSPEC + i] = asg[i] }
+            let better = s == 0
+            if seeds > 1 {
+                let ll = loglik(gs, bg)
+                print(format("seed {}: class-bigram log-likelihood {} nats", seed + s, f3(ll)))
+                if s == 0 || ll > best {
+                    best = ll
+                    better = true
+                }
+            }
+            if better {
+                groups = gs
+                sc = scs
+            }
+        }
+        if passes > 0 {
+            let T = iopt("xtop", 32)
+            let ll = best
+            if seeds == 1 { ll = loglik(groups, bg) }
+            let stop_gain = abs(ll) * parse_float(opt("xtol", "0.00001"))
+            # xval > 0: the swaps count the first tokens, and must also gain on the last xval share (validation)
+            let xval = parse_float(opt("xval", "0"))
+            let bgs = (bg, (ints_zeros(V + 1), ints_zeros(0), ints_zeros(0), ints_zeros(V)), false)
+            if xval > 0.0 {
+                let vstart = stop - int(xval * float(stop - start))
+                let (nt, bgt, ft) = bigrams(path, start, vstart, V, (workers, iopt("minpart", 1048576)))
+                let (nv, bgv, fv) = bigrams(path, vstart, stop, V, (workers, iopt("minpart", 1048576)))
+                bgs = (bgt, bgv, true)
+                print(format("exchange: training bigrams [{}, {}), validation [{}, {})", start, vstart, vstart, stop))
+            }
+            exchange(groups, top_groups(sc, V - NSPEC, T), T, bgs, (iopt("xmin", 10), passes, stop_gain, workers))
+        }
+        check_map(groups, V, out)
+        save_ints(out, groups)
+        let seen = 0
+        for t in 0..V {
+            if n[t] > 0 { seen = seen + 1 }
+        }
+        print(format("{}: {} tokens seen, {} never seen", out, seen, V - seen))
+    } else {
+        panic("unknown mode " + mode + ": sketch, groups, score or parts")
+    }
+}

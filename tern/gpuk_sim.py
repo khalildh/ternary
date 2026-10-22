@@ -877,8 +877,12 @@ class Compiled:
             self.ptx = gpuk_ptx.source(self.prog, prefix="tk_")
         params = [v.data if isinstance(v, Arr) else float(v) if isinstance(v, np.floating) else int(v) for v in vals]
         block = tuple(fn.group) + (1,) * (3 - len(fn.group))
+        # as tern/rt_cuda.c launches it: one dimensional, with the logical extents after the parameters
+        g = tuple(groups) + (1,) * (3 - len(groups))
+        params = params + [int(g[0]), int(g[1]), int(g[2])]
         try:
-            ptxsim.run(self.ptx, "tk_" + gpuk_msl.ident(name), grid=groups, block=block, params=params)
+            ptxsim.run(self.ptx, "tk_" + gpuk_msl.ident(name), grid=(g[0] * g[1] * g[2], 1, 1), block=block,
+                       params=params)
         except ptxsim.PtxError as e:
             raise TernError(f"gpu kernel {name} (PTX): {e}") from None
 

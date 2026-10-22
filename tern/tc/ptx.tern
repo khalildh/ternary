@@ -14,7 +14,15 @@ from ast import K_ASSIGN, K_RETURN, K_IF, K_WHILE, K_FOR, K_BREAK, K_CONTINUE, K
 from gpuk import has, index_of, is_buf, is_mat, buf_space, elem_of, Buf, INTS, INT_W, FLOATS, SIMD_RED, ident
 from gpuk import literalish, const_value, cv_float, f32_bits, ty_of, pow2, fdiv
 
-let HEADER = ".version 7.8\n.target sm_90\n.address_size 64\n"
+# The PTX target, as tern/gpuk_ptx.py's ARCH: sm_90 unless TERN_PTX_ARCH names another. Every
+# instruction the emitter writes is sm_70 or older, so sm_70 and up take the same modules, and a
+# driver rejects PTX whose .target is above the device (a Turing card needs TERN_PTX_ARCH=sm_75).
+fn _arch() {
+    if has_env("TERN_PTX_ARCH") { return env("TERN_PTX_ARCH") }
+    return "sm_90"
+}
+
+let HEADER = ".version 7.8\n.target " + _arch() + "\n.address_size 64\n"
 let FULL = "0xffffffff"  # the membermask of sync code: every lane of the warp
 let SYNC_OPS = ["simd_sum", "simd_max", "simd_min", "simd_or", "simd_and", "simd_xor", "simd_shuffle_xor",
     "simd_shuffle", "simd_broadcast_first", "simd_is_first", "simd_any", "simd_all", "simdgroup_barrier", "mat_mma"]
@@ -225,6 +233,7 @@ let pro: list[str] = []
 let decls: list[str] = []
 let consts = map_new()
 let specials = map_new()
+let gdim = ["", "", ""]   # the kernel's three logical grid extents (the launch is 1-D; see kernel())
 let scopes: list[map[str, PB]] = []
 let none_loops: list[Loop] = []
 let cx = [Ctx { mode: "free", end: "", ret: "", rv: "", act: "", dn: "", loops: none_loops, skip: "" }]
@@ -395,7 +404,23 @@ fn special(key) {
     }
     let xyz = "xyz"[ax..ax + 1]
     let r = ""
-    if kind == "tid" || kind == "ctaid" || kind == "nctaid" || kind == "ntid" {
+    if kind == "nctaid" {
+        r = gdim[ax]                       # the logical extent, not %nctaid (the launch is 1-D)
+    } else if kind == "ctaid" {
+        let lin = sreg("%ctaid.x")         # gx gy gz blocks on one axis; unpack
+        r = rg("b32")
+        if ax == 0 {
+            push(pro, format("    rem.u32 {}, {}, {};", r, lin, gdim[0]))
+        } else if ax == 1 {
+            let q = rg("b32")
+            push(pro, format("    div.u32 {}, {}, {};", q, lin, gdim[0]))
+            push(pro, format("    rem.u32 {}, {}, {};", r, q, gdim[1]))
+        } else {
+            let xy = rg("b32")
+            push(pro, format("    mul.lo.u32 {}, {}, {};", xy, gdim[0], gdim[1]))
+            push(pro, format("    div.u32 {}, {}, {};", r, lin, xy))
+        }
+    } else if kind == "tid" || kind == "ntid" {
         r = sreg(format("%{}.{}", kind, xyz))
     } else if kind == "gid" {
         let c = special(format("ctaid{}", ax))
@@ -477,6 +502,17 @@ fn kernel(name, prefix) {
             map_set(scope, p, PB { v: r, t: t })
         }
     }
+    # The logical grid, as three more parameters, exactly as tern/gpuk_ptx.py emits them: CUDA takes
+    # 2^31 - 1 blocks on axis 0 but only 65535 on axes 1 and 2, so the launch is one dimensional and
+    # group_id / grid_groups are derived from these (`special`).
+    for ax in 0..3 {
+        let gname = format("{}_grid_{}", kname, "xyz"[ax..ax + 1])
+        push(params, format("    .param .u32 {}", gname))
+        let gr = vreg("b32", format("grid_{}", "xyz"[ax..ax + 1]))
+        push(pro, format("    ld.param.u32 {}, [{}];", gr, gname))
+        gdim[ax] = gr
+    }
+
     scopes = [scope]
     let mode = "free"
     if unwrap(map_get(sync_fn, name)) { mode = "sync" }
@@ -1161,6 +1197,14 @@ fn shift_v(x, k, t, kt, left) {
         put(format("shl.b{} {}, {}, {};", width(t), r, x, m))
     } else {
         put(format("shr.{} {}, {}, {};", ity(t), r, x, m))
+        if width(t) == 64 && ity(t) == "s64" {
+            # the no-op mask of tern/gpuk_ptx.py's shift: from -O1 up, ptxas before CUDA 13.3
+            # rewrites add.s64(shr.s64(x, k), shl.b64(x, 64 - k)) into a rotate, which is only
+            # right for shr.u64 (fixed in 13.3; the driver JIT is the one that matters)
+            let r2 = rg(rclass(t))
+            put(format("and.b64 {}, {}, -1;", r2, r))
+            r = r2
+        }
     }
     return r
 }

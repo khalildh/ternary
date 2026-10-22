@@ -138,6 +138,90 @@ Most heads look at the last few dozen tokens, so full attention in every layer i
   (docs/integer_hybrid.md "Grids sized to the windows"). Left to do: a ring-buffer cache. The cache still keeps every
   position, so decoding memory is unchanged: 82 MB at 8k, 37 MB with a ring buffer.
 
+### Window size on next6: W = 256 / 512 / 1024 (2026-10-22)
+
+The question: should the next pretraining's long-context phase use a local window of 256 or 512 instead of 1024?
+Measured on runs/next6 step_39680 and step_47616 (d768 L12 H8, two-level head, trit E, qlevels=4, YaRN 4096 tables
+on base 1024, trained at T = 1024). No training was done. `scripts/research/localwindow.py` runs the checkpoint's own
+forward: the two-level loss the trainer reports, the two-trit queries, the YaRN tables, and the spec's windows with
+sinks (S = 1, the trainer's default). Integer for integer, it equals `Trainer.forward(window=)` (checked at T = 256,
+base and local). It runs on the CPU, nice'd, in one process at ~2-3 GB. Every difference below is the paired mean ±
+its standard error over the windows.
+
+- Layouts. "Layers" means layers 4, 9, 10, 11 global and the other 8 local. "Per head" means 60 of the 96 heads local
+  and 36 global. The local heads are the 60 with the least attention mass beyond W keys back, measured on 24 train
+  long documents at T = 1024 (`localwindow.py mass`; runs/localglobal_next6_mass_*). This is next6's own layout.
+  pile5's layout does not carry over. next6's attention reaches much further than pile5's: 70 of 96 heads have
+  > 10 % of their mass beyond 256 keys back, and 48 beyond 512. Layer 0 spreads its mass evenly over the prefix, as
+  pile5's did, so its 8 heads are always global. The rest of the global heads sit mostly in layers 4, 6, 9 and 10
+  (step_47616 at W 512, global heads per layer: 8 0 1 1 4 2 4 1 0 8 5 2).
+- At T = 1024 (the training length; 48 random windows of the mixed valid.bin, its loss mask). This is what W would
+  cost now if the pretraining switched to local layers before the long phase:
+
+  | local, S = 1 | step_39680 | step_47616 | 512-1024 (47616) |
+  |---|---:|---:|---:|
+  | layers, W 512 | -0.0000 ± 0.0008 | +0.0006 ± 0.0008 | +0.0010 ± 0.0015 |
+  | layers, W 256 | +0.0034 ± 0.0011 | +0.0042 ± 0.0011 | +0.0064 ± 0.0019 |
+  | per head, W 512 | -0.0009 ± 0.0007 | -0.0004 ± 0.0006 | -0.0008 ± 0.0012 |
+  | per head, W 256 | +0.0024 ± 0.0012 | +0.0027 ± 0.0012 | +0.0050 ± 0.0020 |
+
+  (base 3.6615 / 3.6196). W = 512 costs nothing measurable. W = 256 costs +0.003-0.004 overall and +0.005-0.006 on
+  positions 512-1024, about 3 standard errors, and the cost grows from step 39680 to 47616.
+- At T = 4096: the first 4097 tokens of held-out documents longer than 4096 tokens (valid_gutenberg / wikipedia / math
+  / fineweb-edu / python, round robin), 30 windows at step_39680 and 16 at step_47616. Full attention is untrained
+  beyond 1024 positions, and past ~2048 it degrades. Every windowed layout is 0.11-0.15 nats *better* than base
+  overall, and 0.22-0.30 better at 2048-4096, because local heads never see a distance the model was not trained on.
+  So the difference to base does not show what the window costs. The clean comparison is W against its W = 1024
+  twin. The twin has the same global heads (broken the same way), and every distance in its local heads is a
+  trained one:
+
+  | local, S = 1, vs the same layout at W 1024 | all (39680) | all (47616) | 1024-2048 (47616) | 2048-4096 (47616) |
+  |---|---:|---:|---:|---:|
+  | layers, W 512 | +0.0109 ± 0.0012 | +0.0110 ± 0.0018 | +0.0055 ± 0.0024 | +0.0189 ± 0.0034 |
+  | layers, W 256 | +0.0262 ± 0.0020 | +0.0282 ± 0.0024 | +0.0130 ± 0.0030 | +0.0470 ± 0.0047 |
+  | per head, W 512 | -0.0001 ± 0.0007 | +0.0020 ± 0.0012 | +0.0004 ± 0.0019 | +0.0038 ± 0.0021 |
+  | per head, W 256 | +0.0020 ± 0.0015 | +0.0001 ± 0.0011 | +0.0048 ± 0.0029 | -0.0034 ± 0.0018 |
+
+  (The per-head W 256 layout picks its 60 heads by the mass beyond 256, so it is a different head set from W 512 /
+  1024, which both use the mass beyond 512.) With 8 whole layers local, shrinking the window costs real loss, and the
+  cost grows with position: +0.011 at W 512 and +0.027 at W 256, twice that at 2-4k. Those layers hold heads that
+  read far back. With only the near-sighted heads local, W 512 costs at most +0.002 and W 256 is within noise
+  overall. Positions 0-1024 still pay +0.002 at W 256 (layers: +0.005).
+- At T = 8192 (step_47616, YaRN tables for 8192 positions, as in the earlier 8k measurement; 10 windows; base 3.8302,
+  and every windowed layout is 0.16-0.22 better): against the W = 1024 twin, layers cost +0.018 ± 0.002 at W 512
+  (+0.032 at 4-8k) and +0.040 ± 0.006 at W 256 (+0.064). Per head costs +0.0025 ± 0.0018 at W 512 (+0.005 at 4-8k)
+  and +0.002 ± 0.003 at W 256. The pattern matches 4k: the layer layout's cost of a smaller W keeps growing with
+  length, and the per-head layout's stays near zero.
+- Sinks (step_39680, T = 4096, 16 windows, W 512, vs S = 1): S = 0 gives -0.005 ± 0.001 for layers and -0.003 ±
+  0.001 per head. S = 4 gives +0.015 ± 0.003 and +0.011 ± 0.003. At this length, sinks are keys at distances up to
+  4096, which the model was never trained on. That makes this sink result untrustworthy, and it does not show that
+  sinks hurt after a long phase. At 0-1024 (trained distances), S = 4 is slightly better: -0.002 ± 0.001. Keep the
+  default S = 1, which the trainer trains with.
+- Cost side. Long-context decoding is dominated by the global heads, not by W. Per head: the K/V cache and the
+  attention per token, relative to full attention at context C, are (36 C + 60 min(W, C)) / (96 C). At 8k that is
+  45 / 41 / 40 % for W = 1024 / 512 / 256; at 32k it is 39 / 38.5 / 38 %. For the layer layout: (4 C + 8 W) / 12 C,
+  42 / 38 / 35 % at 8k. Going from 1024 to 512 saves ~4 % of the cache at 8k and <1 % at 32k. Going to 256 saves
+  another ~1-2 %.
+- **Recommendation: W = 512 with the per-head layout** (next6's 36 far-reaching heads global, `window_heads=FILE`
+  from `localwindow.py mass` at the end of the short phase), S = 1. It is free at 1k and costs ≤ 0.002 at 4k
+  untrained, and training the long phase with it should close that. Do not go to 256: it costs +0.003 at the training
+  length now, and +0.03 with whole layers local, for 1-2 % of cache. With the layer layout (layers 4, 9, 10, 11 global),
+  keep W = 1024: 512 already costs +0.011 at 4k (+0.019 at 2-4k). Caveat: these are untrained measurements, and
+  attention past 1024 is untrained in every layout. The long phase itself (or a short fine-tune at 4k with each W)
+  is the real test.
+
+Reproduce (each run capped, nice'd, sequential):
+
+```sh
+L=scripts/research/localwindow.py; R=runs/next6/step_47616; M=runs/localglobal_next6_mass_step_47616_T1024.json
+uv run python $L mass $R 1024 24
+uv run python $L loss $R 1024 48 base,lay256,lay512,head256,head512 src=mix mass=$M --check
+uv run python $L loss $R 4096 16 base,lay256,lay512,lay1024,head256,head512,head1024 src=long mass=$M
+uv run python $L loss runs/next6/step_39680 4096 16 base,lay512,lay512s0,lay512s4,head512,head512s0,head512s4 \
+    mass=runs/localglobal_next6_mass_step_39680_T1024.json tag=step_39680_T4096_long_sinks
+uv run python $L table runs/localglobal_next6_*_T4096_long.json
+```
+
 ## A trit vocabulary table (embedding / tied head)
 
 A trit E (32768 x 768, the tied input embedding and output head; int8 rows today) would cut the export by ~20 MB and
@@ -323,7 +407,8 @@ start (docs/web_data.md "The 3^11 tokenizer").
   98.2 / 90.0 / 43.0 / 25.6 / 3.9 % of the 177147 ids (unseen: 1127 old ids, 1981 new). A pretraining run of a few
   billion tokens sees ~50x these counts.
 - **The test data** (`data/next-small`): 80.2M train tokens, 2.05M valid (+ valid_<source>.bin for the 16 sources),
-  uint32 ids, `"dtype": "uint32"` in meta.json, the layout of data/mix (documents ending with 0, stratified-shuffled).
+  uint32 ids, `"dtype": "uint32"` in meta.json (a build since trit11, docs/web_data.md: trit11, 2.2 bytes per token),
+  the layout of data/mix (documents ending with 0, stratified-shuffled).
   Shares: FineWeb-Edu 22 %, Python 14, FineMath 13, pile-v5's sources 12.8, Cosmopedia 8, Wikipedia 6, chat 6,
   Gutenberg 5, Wikipedia es / fr / de / pt / it 1.6 each, Europarl 2, TinyStories 2, tern 1.2; taken after the
   tokenizer's sample where the source has enough text (all but tern). `hybrid_int_train train RUN data=data/next-small

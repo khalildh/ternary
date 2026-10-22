@@ -2184,7 +2184,18 @@ def writes_x0_only(i):
 
 
 def asm_string(s):
-    return '"' + "".join(c if c.isprintable() and c not in '"\\' else f"\\{ord(c):03o}" for c in s) + '"'
+    """The assembler's quoted form of s, as tc/gen.tern's asm_string writes it: only control bytes,
+    DEL, " and \\ are escaped in octal, and every other character goes through as itself (the file is
+    written as UTF-8, so a non-ASCII character's bytes land unchanged -- none of them is in the escape
+    set, so iterating characters here and bytes there give the same text).
+
+    Not `c.isprintable()`: that is false for an unassigned code point such as U+3040, and the escape
+    was then the octal of the CODE POINT rather than of its UTF-8 bytes -- "\\30100" for U+3040, which
+    an assembler reads as \\301 (three octal digits at most) followed by a literal "00". The string came
+    out as the wrong bytes. tern/std/bpe.tern's split pre-tokenizer has U+3040 in its CJK class, so
+    `train_tokenizer ... split1` died in bytes_str() on Linux, where compiler.py is always the
+    compiler; ternc escapes by byte and was right, which is why a Mac (ternc by default) never saw it."""
+    return '"' + "".join(f"\\{ord(c):03o}" if ord(c) < 32 or c in '\x7f"\\' else c for c in s) + '"'
 
 
 CALLEE_SAVED = [f"x{i}" for i in range(19, 28)]  # locals; x28 holds INT_MAX for range checks
@@ -3255,6 +3266,8 @@ class CodeGen(DataGen, TTY.TensorGen):
             self.load(ctr_w, "x1")
             if get == "bl _rt_list_get":  # inline (the list may have shrunk: still checked)
                 self.list_access(["ldr x0, [x9, x1, lsl #3]"], "_rt_list_get")
+            elif get == "bl _rt_ints_get":
+                self.list_access(["ldr x0, [x9, x1, lsl #3]"], "_rt_ints_get", 8)
             else:
                 self.emit(get)
             self.let(s, s.var)
@@ -3495,7 +3508,9 @@ class CodeGen(DataGen, TTY.TensorGen):
                 a, b, rc = self.operands(obj, index)
                 self.normalize(a, b, rc)
                 fn = {INTS: "bl _rt_ints_get", TVEC: "bl _rt_tvec_get", FVEC: "bl _rt_fvec_get", STR: "bl _rt_str_get"}.get(self.type(obj))
-                if fn is None:
+                if self.type(obj) == INTS:  # ints_t {len, v}: as a list's, the data pointer at 8
+                    self.list_access(["ldr x0, [x9, x1, lsl #3]"], "_rt_ints_get", 8)
+                elif fn is None:
                     self.list_access(["ldr x0, [x9, x1, lsl #3]"], "_rt_list_get")
                 else:
                     self.emit(fn)
@@ -4213,17 +4228,19 @@ class CodeGen(DataGen, TTY.TensorGen):
             self.emit("mov x2, x0", "ldr x1, [sp], #16", "ldr x0, [sp], #16")
         if fn == "_rt_list_set":
             self.list_access(["str x2, [x9, x1, lsl #3]"], fn)
+        elif fn == "_rt_ints_set":
+            self.list_access(["str x2, [x9, x1, lsl #3]"], fn, 8)
         else:
             self.emit(f"bl {fn}")
         if self.type(obj) == TVEC:
             self.store(self.resolve(obj.name))
 
-    def list_access(self, fast, slow):
+    def list_access(self, fast, slow, items=16):
         """l[i] with the list in x0 and i in x1 (and a value in x2): the bounds check and fast path
-        inline (list_t {len, cap, items}, tern/rt.c); out of range, the runtime's slow (which reports
-        the error) is called out of line."""
+        inline (list_t {len, cap, items}, tern/rt.c; ints_t {len, v}: items at 8); out of range, the
+        runtime's slow (which reports the error) is called out of line."""
         cold, back = self.new_label("lcold"), self.new_label("lback")
-        self.emit("ldr x9, [x0]", "cmp x1, x9", f"b.hs {cold}", "ldr x9, [x0, #16]", *fast)
+        self.emit("ldr x9, [x0]", "cmp x1, x9", f"b.hs {cold}", f"ldr x9, [x0, #{items}]", *fast)
         self.label(back)
         lines, self.lines = self.lines, []
         self.label(cold)
@@ -4255,8 +4272,12 @@ class CodeGen(DataGen, TTY.TensorGen):
             else:
                 self.gpu_src = gpuk_msl.source(self.ck.gpu_prog, prefix="tk_")
         codes = {"int64": "l", "uint64": "L", "int32": "i", "uint32": "I", "float32": "f"}
+        # A buffer the kernel never writes is marked `bc` ("const"): the host runtime can then skip copying it
+        # back (tern/rt_cuda.c; gpuk's `written` is transitive through gpu fn calls). rt_gpu_lang.m reads the
+        # kind, 'b', and ignores the character after it for buffers, so Metal is unaffected.
         sig = fn.name + ";" + ",".join(str(g) for g in fn.group) + "".join(
-            f";b:{p}" if isinstance(t, gpuk.Buf) else f";s{codes[t]}:{p}" for p, t in fn.params)
+            (f";b:{p}" if p in fn.written else f";bc:{p}") if isinstance(t, gpuk.Buf) else f";s{codes[t]}:{p}"
+            for p, t in fn.params)
         rest = args[2:]
         for a in rest:
             self.expr(a)
@@ -4576,12 +4597,13 @@ RUNTIME_GPU_M = Path(__file__).with_name("rt_gpu_lang.m")  # gpu parallel for (M
 RUNTIME_BATCH_M = Path(__file__).with_name("rt_gpu_batch.m")  # GPU batches of the trainer ops (tern/metal/iops.metal)
 RUNTIME_NOGPU_C = Path(__file__).with_name("rt_nogpu.c")  # Linux: no Metal; the GPU entry points report it
 RUNTIME_CUDA_C = Path(__file__).with_name("rt_cuda.c")  # Linux: gpu kernel launches through the CUDA driver API
+RUNTIME_PINHEAP_C = Path(__file__).with_name("rt_pinheap.c")  # Linux: page-locked heap pages (rt_gc.c)
 RUNTIMES = [RUNTIME_C, RUNTIME_TVEC_C, RUNTIME_NUMBERS_C, RUNTIME_GC_C, RUNTIME_TRAIN_C, RUNTIME_INT_C,
             RUNTIME_METAL_M, RUNTIME_BATCH_M, RUNTIME_PAR_C, RUNTIME_GPU_M, RUNTIME_FFI_C,
             RUNTIME_CONC_C, RUNTIME_STD_C, RUNTIME_DP_C,
             RUNTIME_INT_PARAMS_C, RUNTIME_INT_STEP_C, RUNTIME_TENSOR_C, RUNTIME_TENSOR_GPU_C]
 if target.LINUX:  # (tern/target.py)
-    RUNTIMES = [r for r in RUNTIMES if r.suffix != ".m"] + [RUNTIME_NOGPU_C, RUNTIME_CUDA_C]
+    RUNTIMES = [r for r in RUNTIMES if r.suffix != ".m"] + [RUNTIME_NOGPU_C, RUNTIME_CUDA_C, RUNTIME_PINHEAP_C]
     if target.X86:  # register slots, rt_call_closure and the matvec kernel for translated code (tern/x86.py)
         RUNTIMES.append(Path(__file__).with_name("rt_x86.c"))
 CFLAGS = ["-O2"]

@@ -527,10 +527,11 @@ are the tied E's rows (the flat head's logits, int8 or trit E as before); the gr
 - **Vocabularies above 2^15** (tern/intref_hybrid.py Cfg's proofs, `ctx`'s bounds): the flat head's dX GEMM sums
   127² V terms in int32, so V <= 2^17; the two-level head's training products sum over one group (S <= 1024) and its
   losses over S and NG <= 1024 keys, so V = NG·S <= 2^20 (3^11 = 243 × 729 fits). The draws index the (N, V) stream mod
-  2^32 (distinct while N·V <= 2^32: 3^11 × 16384 = 2^31.4). Token files above 65536 tokens are uint32: a data dir whose
-  `meta.json` says `"dtype": "uint32"` (`ternary/corpus.py` `token_dtype`, `read_tokens`, `write_tokens`; the tern side
-  `tern/std/tokfile.tern`, read by the trainer, `acts`, `splice` and modelbench; `phase0/web_data.py` writes it above
-  65536 tokens; masks and image rows stay per token). `tests/test_vocab_3_11.py`: the trainer at 3^11 bit for bit the
+  2^32 (distinct while N·V <= 2^32: 3^11 × 16384 = 2^31.4). Token files above 65536 tokens are trit11 up to 3^11 (5 ids in 11
+  bytes) or uint32: a data dir whose `meta.json` says `"dtype": "trit11"` / `"uint32"` (`ternary/corpus.py`
+  `token_format`, `read_tokens`, `write_tokens`; the tern side `tern/std/tokfile.tern`, read by the trainer, `acts`,
+  `splice` and modelbench; `phase0/web_data.py` and `examples/tokenize.tern` write trit11 for a new 3^11 data dir;
+  docs/web_data.md "trit11"; masks and image rows stay per token). `tests/test_vocab_3_11.py`: the trainer at 3^11 bit for bit the
   spec, and a synthetic 3^11 corpus with ids above 65535 through training (CPU = GPU), eval, the decoder and modelbench.
 - **Block diffusion** (`mixed=`, docs/diffusion.md): a diffusion step's masked positions take the two-level loss
   (−log p(group) − log p(token | group)), both levels' dlogits weighted by the row's weight; the sampler
