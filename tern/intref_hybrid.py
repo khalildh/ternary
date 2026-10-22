@@ -462,7 +462,7 @@ def lora_init(cfg, r, sites, seed):
     """The adapters' initial integers: A an int16 master uniform on +-16256 (half the range: an outward step does not
     halve the row's resolution at once; W8 on +-64) with one row scale e for every row, the real bound a = 16256 e /
     2^40 = 1 / sqrt(in) (PEFT's kaiming_uniform(a = sqrt 5) bound) for the sites that read a norm or attention output,
-    1 for the cube's (its input, the pair code, has l2 norm 1): e = isqrt(2^80 // (16256^2 in)) and 2^40 // 16256;
+    1 for the cube's (its input, the pair code, has l2 norm 1): e = isqrt((2^80 // 16256^2) // in) and 2^40 // 16256;
     draws P = ((r >> 16) 32513 >> 16) - 16256 of r = rnd32(i, prng_key(seed + 5 2^32, 4 l + site)). B is 0 with row
     scales LORA_EB (so the adapted model starts as the base, exactly)."""
     par = {}
@@ -471,7 +471,7 @@ def lora_init(cfg, r, sites, seed):
         if w == "lb":
             par[n], par[n + ".e"] = np.zeros((rows, cols), I64), np.full(rows, LORA_EB, I64)
             continue
-        e = (1 << 40) // 16256 if s == "C" else math.isqrt((1 << 80) // (16256 * 16256 * cols))
+        e = (1 << 40) // 16256 if s == "C" else math.isqrt(((1 << 80) // (16256 * 16256)) // cols)
         key = B.prng_key(seed + (LORA_INIT << 32), 4 * int(l) + SITES.index(s))
         rr = B.rnd32(np.arange(rows * cols), key)
         par[n] = ((((rr >> 16) * 32513) >> 16) - QMAX16 // 2).reshape(rows, cols)

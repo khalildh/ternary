@@ -96,3 +96,70 @@ def test_gradients_are_the_base_gradient_projected(tmp_path):
             W = f"{l}.{s}"
             assert cos(Gl[W + ".lb"], Gf[W] @ real(W + ".la").T) > 0.95, W
             assert cos(Gl[W + ".la"], real(W + ".lb").T @ Gf[W]) > 0.95, W
+
+
+# ---------------------------------------------------------------- the tern trainer (examples/hybrid_int_train.tern)
+
+import subprocess  # noqa: E402
+import sys  # noqa: E402
+
+import pytest  # noqa: E402
+
+from tern import target  # noqa: E402
+from tern.compiler import build  # noqa: E402
+from test_hybrid_int import PROG, check_state, lines_of, run  # noqa: E402
+
+SITE_BITS = {"qkv": 1, "o": 2, "xy": 4, "C": 8}
+
+
+def reference(d, steps, total, warmup, r, sites=IH.SITES, lr_lora=None):
+    cfg = IH.Cfg.load(d)
+    tr = IH.Trainer(cfg, IH.from_float(cfg, np.load(d / "params.npy")), seed=0, steps=total, warmup=warmup, lora=r,
+                    lora_sites=sites, lr_mult=None if lr_lora is None else {"lora": IH.lr_q(lr_lora)})
+    toks, tgts = np.load(d / "tok.npy"), np.load(d / "tgt.npy")
+    lines = []
+    for s in range(steps):
+        i = tr.step(toks[s % len(toks)], tgts[s % len(tgts)])
+        lines.append(f"step {s + 1} loss {i['loss']} sat {i['sat']} {i['sat_fwd']} {i['sat_g']} gmul {i['gmul']} "
+                     f"clips {i['clips']}")
+    return lines, tr.state()
+
+
+def steps_cmd(d, steps, total, warmup, opts):
+    return [str(PROG), "steps", str(d), str(steps), str(total), str(warmup), "0", str(IH.LR)] + opts
+
+
+@pytest.mark.parametrize("r,sites,lr", [(4, IH.SITES, None), (3, ("o", "C"), "0.5")])
+def test_interpreter_matches_reference(tmp_path, r, sites, lr):
+    """The tensor code in the interpreter == the spec: step lines, every parameter and rule state (the base's
+    unchanged, the adapters')."""
+    d = make_dir(tmp_path / "m", seed=3)
+    lines, state = reference(d, 3, 10, 2, r, sites, lr)
+    opts = [f"lora={r}", "lora_sites=" + ",".join(sites)] + ([f"lr_lora={lr}"] if lr else [])
+    out = run([sys.executable, "-m", "tern"] + steps_cmd(d, 3, 10, 2, opts), {"TERN_DEVICE": "cpu"})
+    assert lines_of(out) == lines
+    check_state(state, d / "tern")
+
+
+def test_gpu_path_refuses(tmp_path):
+    d = make_dir(tmp_path / "m")
+    r = subprocess.run([sys.executable, "-m", "tern"] + steps_cmd(d, 1, 10, 2, ["lora=2"]), capture_output=True,
+                       text=True, timeout=600, env=dict(__import__("os").environ, TERN_DEVICE="gpu"))
+    assert r.returncode != 0 and "CPU path only" in r.stderr + r.stdout
+
+
+@pytest.fixture(scope="module")
+def cpu_exe(tmp_path_factory):
+    if not target.RUNS_COMPILED:
+        pytest.skip("compiled programs don't run here")
+    p = tmp_path_factory.mktemp("bin") / "hybrid_int_train"
+    build(PROG.read_text(), p, PROG)
+    return p
+
+
+def test_compiled_matches_reference(tmp_path, cpu_exe):
+    d = make_dir(tmp_path / "m", seed=4)
+    lines, state = reference(d, 4, 10, 2, 4)
+    out = run([str(cpu_exe)] + steps_cmd(d, 4, 10, 2, ["lora=4"])[1:], {"TERN_DEVICE": "cpu"})
+    assert lines_of(out) == lines
+    check_state(state, d / "tern")

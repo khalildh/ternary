@@ -174,8 +174,140 @@ fn mat_name(c: Cfg, i) {
 # tensor of the language model is updated; the clipping norm is the projector's). set_freeze before the first step.
 let FRZ = ints_zeros(1)
 fn set_freeze(f) { FRZ[0] = f }
-fn trains(c: Cfg, i) { return FRZ[0] == 0 | (c.DI > 0 & i == pi(c)) }     # matrix i
-fn trains_gains() { return FRZ[0] == 0 }
+fn trains(c: Cfg, i) { return -lora_on() & (FRZ[0] == 0 | (c.DI > 0 & i == pi(c))) }     # matrix i
+fn trains_gains() { return FRZ[0] == 0 & -lora_on() }
+
+# Low-rank adapters (docs/lora.md; tern/intref_hybrid.py Trainer(lora=)): LRK = [rank r, site mask (bit s: site s of
+# every layer)], LORA the adapters in the rule's order (per layer, per site: A (r x in), then B (out x r)), LIDX[4 l + s]
+# the pair's index k (A = LORA[2 k], B = LORA[2 k + 1]) or -1; LZ8 / LZA the forward's rank-r activations quant(A x) per
+# pair (the backward reads them); LORAM = [the adapters' lr multiplier, Q16]. With adapters only they train: the base's
+# matrices and gains get no update (trains, trains_gains) and the clipping norm is theirs. The CPU path only.
+let LRK = ints_zeros(2)
+let LORA: list[Mat] = []
+let LIDX: list[int] = []
+let LZ8: list[tensor[int8, 2]] = []
+let LZA: list[tensor[int64, 1]] = []
+let LORAM = [65536]
+fn lora_on() -> logic { return LRK[0] > 0 }
+fn lora_has(l, s) -> logic { return LRK[0] > 0 & LIDX[4 * l + s] >= 0 }
+fn site_name(s) {
+    if s == 0 { return "qkv" }
+    if s == 1 { return "o" }
+    if s == 2 { return "xy" }
+    return "C"
+}
+fn site_io(c: Cfg, s) -> list[int] {                # [out, in] of site s
+    if s == 0 { return [3 * c.D, c.D] }
+    if s == 1 { return [c.D, c.D] }
+    if s == 2 { return [2 * c.F, c.D] }
+    return [c.D, c.F * c.F]
+}
+# the checkpoint file names of the adapters, LORA's order
+fn lora_names(c: Cfg) -> list[str] {
+    let out: list[str] = []
+    for l in 0..c.NL {
+        for s in 0..4 {
+            if lora_has(l, s) {
+                push(out, format("{}.{}.la", l, site_name(s)))
+                push(out, format("{}.{}.lb", l, site_name(s)))
+            }
+        }
+    }
+    return out
+}
+fn lora_rule_k(c: Cfg, l, s, w) { return 4 + 6 * c.NL + 8 * l + 2 * s + w }
+# the sites of a site mask's bits
+fn lora_sites(mask) -> list[int] {
+    let out: list[int] = []
+    for s in 0..4 {
+        if bit_and(bit_shr(mask, s), 1) == 1 { push(out, s) }
+    }
+    return out
+}
+# turn adapters of rank r on the sites of mask on, with their matrices (lora_init's, or a checkpoint's) in LORA's order
+fn set_lora(c: Cfg, r, mask, mats: list[Mat]) {
+    if r < 1 | r > 256 | mask < 1 | mask > 15 { panic(format("lora: rank {} (1..256), sites mask {} (1..15)", r, mask)) }
+    LRK[0] = r
+    LRK[1] = mask
+    while len(LIDX) > 0 { let a = pop(LIDX) }
+    while len(LORA) > 0 { let b = pop(LORA) }
+    let k = 0
+    for l in 0..c.NL {
+        for s in 0..4 {
+            if bit_and(bit_shr(mask, s), 1) == 1 {
+                push(LIDX, k)
+                k = k + 1
+            } else {
+                push(LIDX, -1)
+            }
+        }
+    }
+    if len(mats) != 2 * k { panic(format("lora: {} matrices for {} adapters", len(mats), k)) }
+    for m in mats { push(LORA, m) }
+    while len(LZ8) < k { push(LZ8, zeros("int8", [0, 0])) }
+    while len(LZA) < k { push(LZA, zeros("int64", [0])) }
+}
+fn set_lora_lr(m) { LORAM[0] = m }
+# the adapters' initial matrices (tern/intref_hybrid.py lora_init): A uniform on +-16256 with one row scale, real bound
+# 1 / sqrt(in) (the cube's: 1), from rand32(seed + 5 2^32, 4 l + site); B 0 with row scales 2^23
+fn lora_init(c: Cfg, r, mask, seed) -> list[Mat] {
+    let out: list[Mat] = []
+    for l in 0..c.NL {
+        for s in lora_sites(mask) {
+            let io = site_io(c, s)
+            let e = 67637280                         # 2^40 // 16256 (the cube's input has l2 norm 1)
+            if s < 3 { e = isqrt_int(fdiv(4574801679883328, io[1])) }    # isqrt((2^80 // 16256^2) // in)
+            let rr = floordiv(rand32([r, io[1]], seed + 5 * 4294967296, 4 * l + s), 65536)
+            let PA = cast(floordiv(rr * 32513, 65536) - 16256, "int16")
+            push(out, mat_of(PA, zeros("int64", [r]) + e, rseed(seed, lora_rule_k(c, l, s, 0))))
+            push(out, mat_of(zeros("int16", [io[0], r]), zeros("int64", [io[0]]) + 8388608,
+                             rseed(seed, lora_rule_k(c, l, s, 1))))
+        }
+    }
+    return out
+}
+# the forward's rank-r activations of site s of layer l: z = A x (Q16; the cube's on the pair code xy16 with its Q40
+# units, without sqrt(D): rshr(acc rshr(a_xy e, 34), 22)), quantized per row (quant) into LZ8 / LZA
+fn lora_z(l, s, x8, a: tensor[int64, 1]) {
+    let k = LIDX[4 * l + s]
+    let A = LORA[2 * k]
+    let z = zeros("int64", [0, 0])
+    if s == 3 {
+        z = clampc(rshr((x8 @ transpose(A.W)) * rshr(col(a) * A.e, 34), 22), HI32, 1)
+    } else {
+        z = clampc(rshr((x8 @ transpose(A.W)) * rshr(col(a) * A.e, 24), 16), HI32, 1)
+    }
+    let n = shape(z)[0]
+    LZ8[k] = zeros("int8", [n, LRK[0]])
+    LZA[k] = zeros("int64", [n])
+    quant(z, LZ8[k], LZA[k])
+}
+# the adapter's output B z of site s of layer l (Q of s2: 20 for qkv, 16 otherwise), clamped to +-(2^31 - 1)
+fn lora_y(l, s, s2) -> tensor[int64, 2] {
+    let k = LIDX[4 * l + s]
+    let Bm = LORA[2 * k + 1]
+    return clampc(rshr((LZ8[k] @ transpose(Bm.W)) * rshr(col(LZA[k]) * Bm.e, 24), s2), HI32, 1)
+}
+# the adapter's gradients from its output's dY (Q24): dB = dW(dY, z8), dz = dX(dY, B) (straight through the
+# quantizer), dA = dW(dz, x8) (A_: x8's unit format, 24 or 40 for the pair code); returns the input's part dX(dz, A).
+# PRNG: seed + 4 2^32, ctr 16 (NL t + l) + 4 s + 0..3
+fn lora_bwd(l, s, dY: tensor[int32, 2], x8, a: tensor[int64, 1], A_, seed, t) -> tensor[int32, 2] {
+    let k = LIDX[4 * l + s]
+    let A = LORA[2 * k]
+    let Bm = LORA[2 * k + 1]
+    let sl = seed + 4 * 4294967296
+    let ctr = 16 * (fdiv(len(LIDX), 4) * t + l) + 4 * s      # (NL layers: 4 NL entries in LIDX)
+    let n = shape(dY)[0]
+    lin_dw(dY, LZA[k], LZ8[k], 24, Bm, sl, ctr, 0)
+    let dz = zeros("int32", [n, LRK[0]])
+    lin_dx(dY, Bm, dz, sl, ctr + 1, 0)
+    lin_dw(dz, a, x8, A_, A, sl, ctr + 2, 0)
+    let dX = zeros("int32", [n, shape(A.W)[1]])
+    lin_dx(dz, A, dX, sl, ctr + 3, 0)
+    return dX
+}
+# dst = satc(dst + v)
+fn add_into(dst: tensor[int32, 2], v: tensor[int32, 2]) { assign(dst, satc(cast(dst, "int64") + cast(v, "int64"))) }
 
 # Per-tensor lr multipliers (the trainer's lr_layers= / lr_E= / lr_grp= / lr_proj= / lr_gains=; tern/intref_hybrid.py
 # lr_mults): LRM[k] (Q16) scales tensor k's lr in the update, k = i for matrix i, len(P.mats) + j for gain j; empty:
@@ -1598,6 +1730,7 @@ fn forward(X: Ctx, P: Params, tok: tensor[int64, 1], tgt: tensor[int64, 1]) {
         head2_of(X, P, st)
         return ()
     }
+    if X.gpu & lora_on() { panic("lora: the adapters run on the CPU path only (TERN_DEVICE=cpu)") }
     if X.gpu { gpu_forward(X, P, tok, tgt) } else { cpu_forward(X, P, tok, tgt) }
 }
 
@@ -1963,14 +2096,35 @@ fn cpu_run(X: Ctx, P: Params, tok: tensor[int64, 1], emb: logic, head: logic) {
     }
     for l in 0..c.NL {
         inorm(X.X[l], P.gains[gi(l, 0)].g[0], X.HQ[l], X.HA[l], c.D0)
-        lin(X.HQ[l], X.HA[l], P.mats[mi(l, 0)], X.RAW, 20, QKV_MAX, none, false)
+        if lora_has(l, 0) {                           # (adapters: the base's output and B quant(A x), then the clamp)
+            lin(X.HQ[l], X.HA[l], P.mats[mi(l, 0)], X.RAW, 20, HI32, none, false)
+            lora_z(l, 0, X.HQ[l], X.HA[l])
+            assign(X.RAW, cast(clampc(cast(X.RAW, "int64") + lora_y(l, 0, 20), QKV_MAX, 1), "int32"))
+        } else {
+            lin(X.HQ[l], X.HA[l], P.mats[mi(l, 0)], X.RAW, 20, QKV_MAX, none, false)
+        }
         rope_tern(X, l)
         attend(X, l)
         lin(X.O8[l], X.OA[l], P.mats[mi(l, 1)], X.XM[l], 16, HI32, X.X[l], true)
+        if lora_has(l, 1) {
+            lora_z(l, 1, X.O8[l], X.OA[l])
+            assign(X.XM[l], cast(clampc(cast(X.XM[l], "int64") + lora_y(l, 1, 16), HI32, 1), "int32"))
+        }
         inorm(X.XM[l], P.gains[gi(l, 1)].g[0], X.MQ[l], X.MA[l], c.D0)
-        lin(X.MQ[l], X.MA[l], P.mats[mi(l, 2)], X.PC[l], 16, P_MAX, none, false)
+        if lora_has(l, 2) {
+            lin(X.MQ[l], X.MA[l], P.mats[mi(l, 2)], X.PC[l], 16, HI32, none, false)
+            lora_z(l, 2, X.MQ[l], X.MA[l])
+            assign(X.PC[l], cast(clampc(cast(X.PC[l], "int64") + lora_y(l, 2, 16), P_MAX, 1), "int32"))
+        } else {
+            lin(X.MQ[l], X.MA[l], P.mats[mi(l, 2)], X.PC[l], 16, P_MAX, none, false)
+        }
         codes(X, l)
         cube(X, l, P.mats[mi(l, 3)])
+        if lora_has(l, 3) {
+            if sparse() { panic("lora: adapters with sparse pairs are not implemented") }
+            lora_z(l, 3, X.XY[l], X.AXY[l])
+            assign(X.X[l + 1], cast(clampc(cast(X.X[l + 1], "int64") + lora_y(l, 3, 16), HI32, 1), "int32"))
+        }
     }
     if head { cpu_head(X, P) }
 }
@@ -2175,7 +2329,7 @@ fn cpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int64, 1], t, seed) {
     let jh = 4 * c.NL
     let E = P.mats[0]
     let none = zeros("int32", [0, 0])
-    let fr = FRZ[0] == 0                              # (frozen: only the projector's gradient)
+    let fr = FRZ[0] == 0 & -lora_on()                 # (frozen, or adapters: no gradient of the base's matrices)
     if gathered(c) {                                  # the gathered head (X.LOG: the target groups' dlogits)
         head_dx(X, E, X.H2S[0], Bw.DH, se, 256 * t + 2 * jh)
         if fr { head_dw(X, E, X.H2S[0], se, 256 * t + 2 * jh + 1) }
@@ -2196,20 +2350,24 @@ fn cpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int64, 1], t, seed) {
         # FFN
         let MC = P.mats[mi(l, 3)]
         lin_dx(Bw.DX, MC, Bw.DXY, se, 256 * t + 2 * (j + 3), X.sqd)
+        if lora_has(l, 3) { add_into(Bw.DXY, lora_bwd(l, 3, Bw.DX, X.XY[l], X.AXY[l], 40, seed, t)) }
         if fr { lin_dw(Bw.DX, X.AXY[l], X.XY[l], 40, MC, se, 256 * t + 2 * (j + 3) + 1, X.sqd) }
         codes_bwd(X, l, Bw.DXY, Bw.DP)
         let MXY = P.mats[mi(l, 2)]
         lin_dx(Bw.DP, MXY, Bw.DH, se, 256 * t + 2 * (j + 2), 0)
+        if lora_has(l, 2) { add_into(Bw.DH, lora_bwd(l, 2, Bw.DP, X.MQ[l], X.MA[l], 24, seed, t)) }
         if fr { lin_dw(Bw.DP, X.MA[l], X.MQ[l], 24, MXY, se, 256 * t + 2 * (j + 2) + 1, 0) }
         norm_bwd(X.XM[l], P.gains[gi(l, 1)].g[0], Bw.DH, Bw.DX2, Bw.DX, true, P.gains[gi(l, 1)].G[0], c.D0)
         # attention
         let MO = P.mats[mi(l, 1)]
         lin_dx(Bw.DX2, MO, Bw.DO, se, 256 * t + 2 * (j + 1), 0)
+        if lora_has(l, 1) { add_into(Bw.DO, lora_bwd(l, 1, Bw.DX2, X.O8[l], X.OA[l], 24, seed, t)) }
         if fr { lin_dw(Bw.DX2, X.OA[l], X.O8[l], 24, MO, se, 256 * t + 2 * (j + 1) + 1, 0) }
         attn_bwd(X, l, Bw.DO, Bw.DQKV)
         rope_bwd(X, Bw.DQKV)
         let MQKV = P.mats[mi(l, 0)]
         lin_dx(Bw.DQKV, MQKV, Bw.DH, se, 256 * t + 2 * j, 0)
+        if lora_has(l, 0) { add_into(Bw.DH, lora_bwd(l, 0, Bw.DQKV, X.HQ[l], X.HA[l], 24, seed, t)) }
         if fr { lin_dw(Bw.DQKV, X.HA[l], X.HQ[l], 24, MQKV, se, 256 * t + 2 * j + 1, 0) }
         norm_bwd(X.X[l], P.gains[gi(l, 0)].g[0], Bw.DH, Bw.DX, Bw.DX2, true, P.gains[gi(l, 0)].G[0], c.D0)
         l = l - 1
@@ -2240,6 +2398,7 @@ fn clip_gmul(X: Ctx, P: Params) -> int {
     if trains_gains() {
         for g in P.gains { S2 = S2 + floordiv(sumsq(g.G), 4294967296) }
     }
+    for m in LORA { S2 = S2 + floordiv(sumsq(m.G), 16777216) }
     let nt = X.N * 256
     if tmax(cast(gt(S2, nt * nt), "int64")) == 0 { return 65536 }
     return cast(floordiv(zeros("int128", [1]) + nt * 65536, isqrt(S2)), "int64")[0]
@@ -2305,6 +2464,17 @@ fn cpu_update(X: Ctx, P: Params, lr0, clip) -> list[int] {
         assign(m.e, e2)
         assign(m.W, cast(rshr(cast(p2, "int64"), 8), "int8"))
         P.mats[i] = Mat { st: st, ..m }
+        clips = clips + cl
+    }
+    for i in 0..len(LORA) {                           # the adapters (the srm rule, as every matrix)
+        let lr = fdiv(lr0 * LORAM[0], 65536)
+        let m = LORA[i]
+        let (st, p2, e2, cl) = IP.embed16m(m.st, m.P, m.e, m.G, [lr, fdiv(lr, 10), 1, gmul], m.M)
+        if tmax(e2) >= E_MAX { panic(format("adapter {}: a row scale reached 2^29 (|w| >= 16)", i)) }
+        assign(m.P, p2)
+        assign(m.e, e2)
+        assign(m.W, cast(rshr(cast(p2, "int64"), 8), "int8"))
+        LORA[i] = Mat { st: st, ..m }
         clips = clips + cl
     }
     for i in 0..len(P.gains) {

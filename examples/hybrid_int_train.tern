@@ -451,6 +451,7 @@ fn save_state(c: HM.Cfg, X: HM.Ctx, P: HM.Params, dir) {
         save_rule(p, m.st)
     }
     save_etrit(dir)
+    if HM.lora_on() { save_lora(c, dir) }
     for i in 0..len(P.gains) {
         let g = P.gains[i]
         let p = dir + "/" + gain_name(c, i)
@@ -461,6 +462,83 @@ fn save_state(c: HM.Cfg, X: HM.Ctx, P: HM.Params, dir) {
     if c.NG > 0 { save_tensor(dir + "/groups.npy", HM.groups()) }
 }
 fn load_state(c: HM.Cfg, dir, seed) -> HM.Params { return load_params(c, dir, seed, true) }
+
+# Low-rank adapters (docs/lora.md; HM.set_lora): lora=R (rank; 0: none, the default), lora_sites= the sites of every
+# layer (a comma list of qkv, o, xy, C; default all four), lr_lora=F (the adapters' lr multiplier, default 1). Only the
+# adapters train, on the CPU path (TERN_DEVICE=cpu). They are saved with the state as L.SITE.la / .lb (+ .e, .m, the
+# rule's files); a run keeps [R, site mask] in RUN/lora.npy.
+fn lora_mask(spec) -> int {
+    let m = 0
+    for p in split(spec, ",") {
+        let s = -1
+        for k in 0..4 {
+            if p == HM.site_name(k) { s = k }
+        }
+        if s < 0 { panic(format("lora_sites: {} is not one of qkv, o, xy, C", p)) }
+        m = bit_or(m, bit_shl(1, s))
+    }
+    return m
+}
+# [rank, mask] of the options (or of a run's lora.npy, kept); [0, 0]: none
+fn lora_of(kept: list[int]) -> list[int] {
+    let r = parse_int(opt("lora", "-1"))
+    if r < 0 {
+        if len(kept) == 2 { return kept }
+        return [0, 0]
+    }
+    if r == 0 { return [0, 0] }
+    return [r, lora_mask(opt("lora_sites", "qkv,o,xy,C"))]
+}
+# the adapters on: from state dir `dir` (its L.SITE.la / .lb), or new
+# (lora_init) when dir is "" or has none; with_opt: their momentum and rule states too
+fn setup_lora(c: HM.Cfg, rm: list[int], seed, dir, with_opt: logic) {
+    if rm[0] == 0 { return () }
+    if GPU { panic("lora=: the adapters run on the CPU path only (set TERN_DEVICE=cpu)") }
+    if opt("freeze", "0") == "1" { panic("lora=: with freeze=1 (the base is frozen already)") }
+    let lr = opt("lr_lora", "")
+    if lr != "" { HM.set_lora_lr(qround(parse_float(lr) * 65536.0)) }
+    let init = HM.lora_init(c, rm[0], rm[1], seed)
+    HM.set_lora(c, rm[0], rm[1], init)
+    let names = HM.lora_names(c)
+    if dir == "" | -file_exists(dir + "/" + names[0] + ".npy") {
+        print(format("lora: rank {} on {} ({} adapters, {} parameters), new", rm[0], join(map_sites(rm[1]), ","),
+                     fdiv(len(names), 2), lora_params()))
+        return ()
+    }
+    let mats: list[HM.Mat] = []
+    for i in 0..len(names) {
+        let p = dir + "/" + names[i]
+        let m = HM.mat_of(load_tensor(p + ".npy", "int16", 2), load_tensor(p + ".e.npy", "int64", 1), init[i].st.seeds[0])
+        if with_opt {
+            assign(m.M, load_tensor(p + ".m.npy", "int16", 2))
+            m = HM.mat_with(m, load_rule(p, init[i].st.seeds[0]))
+        }
+        push(mats, m)
+    }
+    HM.set_lora(c, rm[0], rm[1], mats)
+    print(format("lora: rank {} on {} from {}", rm[0], join(map_sites(rm[1]), ","), dir))
+}
+fn map_sites(mask) -> list[str] {
+    let out: list[str] = []
+    for s in HM.lora_sites(mask) { push(out, HM.site_name(s)) }
+    return out
+}
+fn lora_params() -> int {
+    let n = 0
+    for m in HM.LORA { n = n + len(reshape(m.P, [-1])) }
+    return n
+}
+fn save_lora(c: HM.Cfg, dir) {
+    let names = HM.lora_names(c)
+    for i in 0..len(HM.LORA) {
+        let m = HM.LORA[i]
+        let p = dir + "/" + names[i]
+        save_tensor(p + ".npy", m.P)
+        save_tensor(p + ".e.npy", m.e)
+        save_tensor(p + ".m.npy", m.M)
+        save_rule(p, m.st)
+    }
+}
 
 # the parameters of a state directory; with opt = false only the parameters (int16 masters, row scales, gains),
 # with a fresh optimizer: momentum 0 and new rule states (normalizers, step counts), as a new run's
@@ -1078,6 +1156,7 @@ if mode == "steps" {
     HM.set_window(c, window_of(c, ""))
     let P = HM.from_float(c, load_tensor(dir + "/params.npy", "float32", 1), seed)
     set_freeze(c)
+    setup_lora(c, lora_of([]), seed, "", false)
     set_gains(c, P, opt("set_gain", ""), seed)
     setup_etrit(c, P, seed, lr, "")
     let lrv = setup_lr_mults(c, ["", "", "", "", ""])
