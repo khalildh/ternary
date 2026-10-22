@@ -44,9 +44,24 @@ FAST_ETRIT = dict(eeta=20000, egamma=2000, escale=1 << 14)
 
 # ---------------------------------------------------------------- the quantizer (the wire format)
 
+def absmean_trits(a):
+    """The repo's own ternary rule (ternarize_rows_unchecked) applied to a gradient row: keep the sign where
+    |g| > 0.7 mean |g|, and scale by the mean of the kept magnitudes.  Max-scaled trits (levels = 1) zero
+    everything below half the row's largest entry, which throws away nearly all of a heavy-tailed gradient;
+    this is the ternary quantizer the repo would actually use."""
+    n = a.shape[1]
+    S = np.abs(a).sum(axis=1, keepdims=True)
+    keep = 10 * n * np.abs(a) > 7 * S
+    cnt = keep.sum(axis=1, keepdims=True)
+    A = (np.abs(a) * keep).sum(axis=1, keepdims=True)
+    s = np.where(cnt > 0, (A + cnt // 2) // np.maximum(cnt, 1), 0)
+    return np.sign(a) * keep * s
+
+
 def quantize(G, levels, keys=None):
     """Per-row symmetric rounding to `levels` steps either side of zero: scale = max|row| // levels,
-    value = round(g / scale) * scale.  levels = 0: exact (identity).  keys: only these tensors."""
+    value = round(g / scale) * scale.  levels = 0: exact (identity); levels = -1: absmean trits.
+    keys: only these tensors."""
     if not levels:
         return G
     out = {}
@@ -55,6 +70,9 @@ def quantize(G, levels, keys=None):
         if a.ndim != 2 or (keys is not None and k not in keys):
             out[k] = g
             continue
+        if levels < 0:
+            out[k] = absmean_trits(a)
+            continue
         m = np.abs(a).max(axis=1, keepdims=True)
         s = np.maximum(m // levels, 1)
         out[k] = (np.round(a / s).astype(I64)) * s
@@ -62,6 +80,8 @@ def quantize(G, levels, keys=None):
 
 
 ALL_ARMS = [(0, "exact int64", "1x"), (127, "int8", "8x"), (7, "int4", "16x"), (1, "trit", "32x")]
+# opt-in only (--arms), so the default sweep is unchanged
+EXTRA_ARMS = [(-1, "trit-am", "32x")]
 ARMS = list(ALL_ARMS)
 
 
@@ -226,7 +246,7 @@ def mode_flipset(a):
             for nw in a.workers:
                 ex = {k: sum(g[k] for g in shards[nw]) for k in shards[nw][0]}
                 me, mbe = counterfactual(tr, ex, tr.t, cfg)
-                for lv, name, _ in ARMS[1:]:
+                for lv, name, _ in [x for x in ARMS if x[0] != 0]:
                     q = {k: sum(quantize(g, lv, a.keys)[k] for g in shards[nw]) for k in shards[nw][0]}
                     mq, mbq = counterfactual(tr, q, tr.t, cfg)
                     v = acc.setdefault((nw, name), [0] * 8)
@@ -366,7 +386,7 @@ def main():
     cfg = make_cfg(a)
     global ARMS
     if a.arms:
-        ARMS = [x for x in ALL_ARMS if x[1].split()[0] in a.arms]
+        ARMS = [x for x in ALL_ARMS + EXTRA_ARMS if x[1].split()[0] in a.arms]
     a.keys = None
     if a.only == "E":
         a.keys = {"E"}
