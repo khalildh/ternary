@@ -2,6 +2,7 @@
 
     uv run python scripts/slim_ckpt.py pack RUN/step_NNNNN OUT [--archive zst|xz|both|none]
     uv run python scripts/slim_ckpt.py unpack SLIM|SLIM.tar.zst|SLIM.tar.xz OUT
+    uv run python scripts/slim_ckpt.py readme SLIM [--note FILE] [--archive xz]
     uv run python scripts/slim_ckpt.py logits RUN/step_NNNNN OUT.npy [--tokens N] [--offset K]
     uv run python scripts/slim_ckpt.py upload ARCHIVE [FILE ...] --repo ORG/NAME --path-in-repo DIR
 
@@ -94,7 +95,7 @@ def archive(out, kind):
     return sizes
 
 
-def readme(out, step):
+def readme(out, step, note=""):
     cfg = [int(x) for x in np.load(os.path.join(out, "cfg.npy"))]
     q = os.path.join(out, "qlevels.npy")
     r = os.path.join(out, "rope.npy")
@@ -102,9 +103,9 @@ def readme(out, step):
     rope = [int(x) for x in np.load(r)] if os.path.exists(r) else None
     s = os.path.join(out, "step_" + step)
     files = sorted(os.listdir(s))
-    t5 = [f for f in files if f.endswith(".t5")]
     w8 = [f for f in files if f.endswith(".w8.npy")]
     name = os.path.basename(os.path.abspath(out))
+    a_note = f"\n{note.strip()}\n" if note else ""
     keys = ["V (vocabulary)", "D (width)", "NL (layers)", "H (heads)", "F (code width)", "KVQ (K/V levels)",
             "B (train batch)", "T (train window)", "CQ (code levels)", "DI (image features)", "D0 (base width)",
             "NG (head groups)"]
@@ -124,7 +125,7 @@ training.
 
 - `cfg.npy`, `groups.npy`, `qlevels.npy`, `rope.npy`, `tokenizer.json`: the run's files, byte for byte
 - `step_{step}/E.t5`: the tied embedding / head E's W8, all in {{-1, 0, +1}} (trit E), as packed trits: 5 trits per
-  byte (`.t5`, tern/storage.py: byte = sum_i (t_i + 1) 3^i, little-endian digits, row-major). {', '.join(t5)}
+  byte (`.t5`, tern/storage.py: byte = sum_i (t_i + 1) 3^i, little-endian digits, row-major)
 - `step_{step}/NAME.w8.npy`: W8 of the other {len(w8)} matrices, int8 (qkv, o, xy, C per layer; grp, proj)
 - `step_{step}/NAME.e.npy`: the row scales (int64 Q32); `step_{step}/{{L.ga, L.gm, gf}}.npy`: the gains (int64 Q16)
 
@@ -140,8 +141,9 @@ Tokenizer: `tokenizer.json` (sha256 {sha}), ids 0 .. V - 1 (V = 3^11 = 177147).
 ## Unpack
 
 ```sh
-tar --zstd -xf {name}.tar.zst          # or: zstd -dc {name}.tar.zst | tar -x ; xz: tar -xJf {name}.tar.xz
+tar -xJf {name}.tar.xz                 # (a .tar.zst: zstd -dc {name}.tar.zst | tar -x)
 uv run python scripts/slim_ckpt.py unpack {name} runs/{name}-full      # in the ternary repository
+# or straight from the archive: uv run python scripts/slim_ckpt.py unpack {name}.tar.xz runs/{name}-full
 ```
 
 unpack (examples/slim_ckpt.tern) writes `runs/{name}-full/step_{step}` with int16 `NAME.npy` = W8 << 8 (so
@@ -158,7 +160,7 @@ uv run python -m tern.intref_hybrid_decode runs/{name}-full/step_{step} --ids 0 
 
 Verified: the unpacked checkpoint's W8, scales and gains equal the original's (examples/slim_ckpt.tern verify), and
 the spec decoder's integer logits equal the original's on held-out text (scripts/slim_ckpt.py logits).
-"""
+{a_note}"""
     with open(os.path.join(out, "README.md"), "w") as f:
         f.write(text)
 
@@ -172,6 +174,16 @@ def cmd_pack(a):
     run_tern("pack", run, step, out, a.interp)
     readme(out, step)
     print(f"slim: {out}: {du(out)} bytes")
+    if a.archive != "none":
+        for k, v in archive(out, a.archive).items():
+            print(f"{k}: {v} bytes")
+
+
+def cmd_readme(a):
+    """Rewrite SLIM/README.md (with --note: a paragraph appended, e.g. the measured verification) and, with
+    --archive, the archives."""
+    out = os.path.abspath(a.slim)
+    readme(out, find_step(out), open(a.note).read() if a.note else "")
     if a.archive != "none":
         for k, v in archive(out, a.archive).items():
             print(f"{k}: {v} bytes")
@@ -269,6 +281,10 @@ def main():
     p.add_argument("ckpt")
     p.add_argument("out")
     p.add_argument("--archive", default="both", choices=["zst", "xz", "both", "none"])
+    p = sub.add_parser("readme")
+    p.add_argument("slim")
+    p.add_argument("--note", help="a file whose text is appended to the README")
+    p.add_argument("--archive", default="none", choices=["zst", "xz", "both", "none"])
     p = sub.add_parser("unpack")
     p.add_argument("slim")
     p.add_argument("out")
@@ -288,7 +304,7 @@ def main():
     for s in sub.choices.values():
         s.add_argument("--interp", action="store_true", help="the tern interpreter instead of the compiled program")
     a = ap.parse_args()
-    {"pack": cmd_pack, "unpack": cmd_unpack, "verify": cmd_verify, "logits": cmd_logits, "upload": cmd_upload}[a.cmd](a)
+    {"pack": cmd_pack, "readme": cmd_readme, "unpack": cmd_unpack, "verify": cmd_verify, "logits": cmd_logits, "upload": cmd_upload}[a.cmd](a)
 
 
 if __name__ == "__main__":
