@@ -84,11 +84,21 @@ from .runtime import TernError
 # compute capability is lower -- the emitter's instructions are all sm_70 or older (vote.sync, shfl.sync,
 # bar.warp.sync, activemask, atom), so sm_70 and up accept the same modules. A driver rejects PTX whose
 # .target is above the device's capability, so a Turing card (sm_75) needs TERN_PTX_ARCH=sm_75.
-ARCH = os.environ.get("TERN_PTX_ARCH", "sm_90")
-HEADER = f""".version 7.8
-.target {ARCH}
+# Read per call, not once at import, so a caller that sets the variable after importing this module still
+# gets the target it asked for; tern/tc/ptx.tern's arch() has always read it that way, and an emitter whose
+# .target depended on import order could not stay byte-identical to it.
+
+
+def arch():
+    return os.environ.get("TERN_PTX_ARCH", "sm_90")
+
+
+def header():
+    return f""".version 7.8
+.target {arch()}
 .address_size 64
 """
+
 
 FULL = "0xffffffff"  # the membermask of sync code: every lane of the warp
 # builtins that need the lanes of a warp together (the rest are per-lane, even mat_load / mat_store)
@@ -206,8 +216,8 @@ class Ptx:
         return r
 
     # ------------------------------------------------------------------ module
-    def source(self, header=""):
-        out = [header + HEADER] if header else [HEADER]
+    def source(self, prelude=""):
+        out = [prelude + header()] if prelude else [header()]
         for name in self.prog.order:
             fn = self.prog.fns[name]
             if fn.kernel:
@@ -1266,7 +1276,7 @@ def main(argv=None):
         except TernError as e:
             if "holds only gpu kernels" not in str(e):
                 raise
-            ptx = program_source(text, a.file, a.prefix) or HEADER
+            ptx = program_source(text, a.file, a.prefix) or header()
     except TernError as e:
         print(e, file=sys.stderr)
         sys.exit(1)
