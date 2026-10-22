@@ -22,6 +22,53 @@ from overmann.emb_sdr import PAIRS, WORDS, rank, spearman
 from overmann.tam import FlyHash
 
 
+def signed_topk(H, R, k):
+    """Signed sparse codes: the k largest |H R^T| units with their signs, as sets over 2 N elements (unit u positive:
+    2u, negative: 2u + 1), so Overmann's binary memory stores them unchanged and set overlap counts sign agreements."""
+    a = H @ R.T
+    top = np.argpartition(-np.abs(a), k - 1, axis=1)[:, :k]
+    neg = np.take_along_axis(a, top, 1) < 0
+    return np.sort(2 * top + neg, axis=1)
+
+
+def compare_codes(W, Ef, rows, common, ids, td, i, j, rng, N=2048, k=24):
+    """How well 24-of-2048 codes of the rows keep the trit-dot similarity: flyhash (binary), signed top-k of a dense
+    and of a sparse random +-1 projection, and the dense one with 64 .. 512 elements. Rank correlation with the trit dot over the random pairs, top-10 neighbour
+    agreement with the trit dot (200 probe tokens), and the related / unrelated probe pairs' mean overlap."""
+    D = W.shape[1]
+    Wr = W[rows].astype(np.float32)
+    at = np.full(W.shape[0], -1)
+    at[rows] = np.arange(len(rows))
+    dense = rng.choice([-1.0, 1.0], (N, D)).astype(np.float32)
+    sparse = dense * (rng.random((N, D)) < 0.1)
+    codes = {"flyhash": FlyHash(D, N, k, seed=0).fit(Ef[common])(Ef[rows]),
+             "signed dense": signed_topk(Wr, dense, k), "signed sparse": signed_topk(Wr, sparse, k)}
+    for kk in (64, 128, 256, 512):          # larger codes keep more of the similarity (and separate it less sharply)
+        codes[f"signed dense k={kk}"] = signed_topk(Wr, dense, kk)
+    m = min(len(i), 5000)
+    probes = rng.choice(common, 200, replace=False)
+    out = {}
+    for name, K in codes.items():
+        M = np.zeros((len(rows), 2 * N), np.float32)
+        M[np.arange(len(rows))[:, None], K] = 1
+        ov = (M[at[i[:m]]] * M[at[j[:m]]]).sum(1)
+        agree = []
+        Mc = M[at[common]]
+        Wc = W[common].astype(np.float32)
+        for v in probes:
+            o = Mc @ M[at[v]]
+            d = Wc @ W[v].astype(np.float32)
+            o[common == v] = -1
+            d[common == v] = -1e9
+            agree.append(len(set(np.argsort(-o, kind="stable")[:10]) & set(np.argsort(-d)[:10])) / 10)
+        rel = [(M[at[ids[x]]] * M[at[ids[y]]]).sum() for x, y in PAIRS[:15] if x in ids and y in ids]
+        unrel = [(M[at[ids[x]]] * M[at[ids[y]]]).sum() for x, y in PAIRS[15:] if x in ids and y in ids]
+        out[name] = {"spearman_with_tritdot": spearman(ov, td[:m]), "top10_agreement": float(np.mean(agree)),
+                     "related_mean": float(np.mean(rel)), "unrelated_mean": float(np.mean(unrel)),
+                     "random_mean": float(ov.mean())}
+    return out
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("ckpt")
@@ -86,6 +133,7 @@ def main(argv=None):
             d = tdot(np.full(len(common), ids[w]), common)
             d[common == ids[w]] = -1e9
             res["neighbours"][w] = [tok.decode([int(t)]).strip() for t in common[np.argsort(-d)[:10]]]
+    res["codes"] = compare_codes(W, Ef, rows, common, ids, td, i, j, rng)
     Path(a.out).parent.mkdir(parents=True, exist_ok=True)
     json.dump(res, open(a.out, "w"), indent=1)
     print(json.dumps(res, indent=1))
