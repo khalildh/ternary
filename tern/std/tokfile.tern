@@ -1,16 +1,25 @@
-# Token files: a corpus's token ids, little-endian uint16 (the default) or uint32 (a vocabulary above 65536, such as
-# the 3^11 = 177,147 tokens of docs/next_pretraining.md). A token file DIR/X.bin is uint32 when DIR/meta.json has
-# "dtype": "uint32" (ternary/corpus.py token_dtype / write_tokens, the Python side), uint16 otherwise. Its masks
-# (X.mask.bin, a byte per token) and image rows (X.img.bin, int32 per token) count tokens either way.
+# Token files: a corpus's token ids, little-endian uint16 (the default), trit11 (a vocabulary above 65536 up to
+# 3^11 = 177,147, docs/next_pretraining.md) or uint32 (above), as DIR/meta.json's "dtype" says (ternary/corpus.py
+# token_format / write_tokens, the Python side). Its masks (X.mask.bin, a byte per token) and image rows (X.img.bin,
+# int32 per token) count tokens either way.
+#
+# trit11: an id < 3^11 is 11 base-3 digits; 5 ids (55 digits) fill 11 bytes of 5 digits each (2.2 bytes per token).
+# In a block, id k's digit i (least significant first) is digit 11 k + i, and byte j holds digits 5 j .. 5 j + 4 as
+# sum d · 3^m (0..242). A last block of r = 1..4 ids has only its first 3, 5, 7 or 9 bytes (ceil(11 r / 5)).
 #
 #   import tokfile
 #   let n = tokfile.count(path)               # tokens in the file
 #   let w = tokfile.load(path, start, k)      # ints: the k ids from token `start`
-#   let b = tokfile.width(path)               # 2 or 4 bytes per token
+#   let b = tokfile.width(path)               # 2, 4 (bytes per token), or 11 (trit11: 11 bytes per 5 tokens)
+#   let v = tokfile.load_with(path, start, k, b)   # load() without the per-directory cache (for tasks)
+#   let p = tokfile.pack(ids, n)              # trit11 bytes of ids[0..n) (ints of 0..242)
 
 import json
 
 let _W = map_new()                            # directory -> bytes per token (read once)
+
+# the directory of path ("." for a bare name)
+fn dir_of(path) { return _dir(path) }
 
 fn _dir(path) {
     let i = len(path) - 1
@@ -35,14 +44,15 @@ fn _dtype_width(m, v) {
             let s = json.as_str(x)
             if opt_eq(s, Some("uint32")) { return 4 }
             if opt_eq(s, Some("uint16")) { return 2 }
-            panic(format("{}: \"dtype\" must be \"uint16\" or \"uint32\"", m))
+            if opt_eq(s, Some("trit11")) { return 11 }
+            panic(format("{}: \"dtype\" must be \"uint16\", \"trit11\" or \"uint32\"", m))
         }
         None => { return 2 }
     }
     return 2
 }
 
-# bytes per token of the token file path: 4 when its directory's meta.json says "dtype": "uint32", else 2
+# the token file path's format: 2 or 4 bytes per token (uint16, uint32), or 11 (trit11), by its directory's meta.json
 fn width(path) {
     let d = _dir(path)
     let w = map_get_or(_W, d, 0)
@@ -54,18 +64,109 @@ fn width(path) {
 }
 
 # the number of tokens in the file
-fn count(path) {
+fn count(path) { return count_with(path, width(path)) }
+
+# k token ids from token `start` (ints)
+fn load(path, start, k) { return load_with(path, start, k, width(path)) }
+
+# floor(a / b) for a >= 0, b > 0
+fn _fdiv(a, b) {
+    let q = a / b
+    if q * b > a { q = q - 1 }
+    return q
+}
+
+# count() of a file of format w (width())
+fn count_with(path, w) {
+    if w == 11 {
+        let s = file_size(path)
+        let b = _fdiv(s, 11)
+        # a last partial block of 3, 5, 7 or 9 bytes holds 1..4 ids
+        let e = s - 11 * b
+        if e != 0 && (e < 3 || e % 2 == 0) { panic(format("{}: {} bytes, not a trit11 token file", path, s)) }
+        if e == 0 { return 5 * b }
+        return 5 * b + _fdiv(e - 1, 2)
+    }
     let n = u16_len(path)
-    if width(path) == 2 { return n }
+    if w == 2 { return n }
     if n % 2 != 0 { panic(format("{}: {} bytes, not whole uint32 tokens", path, 2 * n)) }
     return n / 2
 }
 
-# k token ids from token `start` (ints)
-fn load(path, start, k) {
-    if width(path) == 2 { return load_u16(path, start, k) }
-    let w = load_u16(path, 2 * start, 2 * k)
+# load() of a file of format w (width()); no cache, so tasks can call it
+fn load_with(path, start, k, w) {
+    if w == 2 { return load_u16(path, start, k) }
+    if w == 11 { return _load_trit11(path, start, k) }
+    let v = load_u16(path, 2 * start, 2 * k)
     let r = ints_zeros(k)
-    for i in 0..k { r[i] = w[2 * i] + 65536 * w[2 * i + 1] }
+    for i in 0..k { r[i] = v[2 * i] + 65536 * v[2 * i + 1] }
     return r
+}
+
+# Id k (0..4) of a block is digits 11 k .. 11 k + 10 = 5 (2 k) + k ..: the top 5 - k digits of byte 2 k (from its
+# digit k), all of byte 2 k + 1, and the low k + 1 digits of byte 2 k + 2. So with x0 = x mod 3^(5-k),
+# x1 = floor(x / 3^(5-k)): byte 2k += x0 · 3^k, byte 2k+1 = x1 mod 243, byte 2k+2 += floor(x1 / 243).
+
+fn _pow3() {
+    let pw = ints_zeros(12)
+    pw[0] = 1
+    for e in 1..12 { pw[e] = 3 * pw[e - 1] }
+    return pw
+}
+
+fn _load_trit11(path, start, k) {
+    if k <= 0 { return ints_zeros(0) }
+    let n = count_with(path, 11)
+    if start < 0 || start + k > n { panic(format("tokfile.load: tokens {}..{} outside {} ({} tokens)", start, start + k, path, n)) }
+    let b0 = _fdiv(start, 5)
+    let b1 = _fdiv(start + k + 4, 5)
+    let off = 11 * b0
+    let raw = read_bytes_at(path, off, min(11 * (b1 - b0), file_size(path) - off))
+    let pw = _pow3()
+    let out = ints_zeros(k)
+    let nr = len(raw)
+    for q in 0..k {
+        let i = start + q
+        let blk = _fdiv(i, 5)
+        let kk = i - 5 * blk
+        let j = 11 * (blk - b0) + 2 * kk
+        # (a partial last block ends after the id's last byte: 3, 5, 7, 9 bytes for ids 0..3)
+        let c = 0
+        if j + 2 < nr { c = raw[j + 2] }
+        let lo = _fdiv(raw[j], pw[kk])
+        let hi = c - _fdiv(c, pw[kk + 1]) * pw[kk + 1]
+        out[q] = lo + raw[j + 1] * pw[5 - kk] + hi * pw[10 - kk]
+    }
+    return out
+}
+
+# the trit11 bytes of ids[0..n) (ints of 0..242): whole blocks, and a last partial one if n % 5 != 0
+fn pack(ids, n) { return pack2(ints_zeros(0), ids, n) }
+
+# pack() of the first `upto` ids of a followed by b (without making the concatenation)
+fn pack2(a, b, upto) {
+    let pw = _pow3()
+    let na = len(a)
+    let nb = _fdiv(upto + 4, 5)
+    let out = ints_zeros(11 * nb)
+    for i in 0..upto {
+        let x = 0
+        if i < na {
+            x = a[i]
+        } else {
+            x = b[i - na]
+        }
+        if x < 0 || x >= 177147 { panic(format("tokfile.pack: id {} does not fit trit11", x)) }
+        let blk = _fdiv(i, 5)
+        let kk = i - 5 * blk
+        let j = 11 * blk + 2 * kk
+        let x1 = _fdiv(x, pw[5 - kk])
+        let x2 = _fdiv(x1, 243)
+        out[j] = out[j] + (x - x1 * pw[5 - kk]) * pw[kk]
+        out[j + 1] = x1 - x2 * 243
+        out[j + 2] = out[j + 2] + x2
+    }
+    let r = upto - 5 * (nb - 1)
+    if upto == 0 || r == 5 { return out }
+    return out[0..11 * (nb - 1) + _fdiv(11 * r + 4, 5)]
 }
