@@ -3,7 +3,9 @@
 
 - Signed integer + - * and unary - go through the unsigned type (as_type), so they wrap and the Metal
   compiler cannot assume they don't; shift amounts are masked to the width; floordiv / floormod give 0
-  for a zero divisor and wrap MIN / -1; float -> int truncates; int -> float rounds to nearest even.
+  for a zero divisor and wrap MIN / -1; float -> int truncates; int -> float rounds to nearest even (the 64-bit
+  conversions by the prelude's w_i2f / w_u2f / w_f2i / w_f2u: Metal's own cost ~2x more, docs/gpu_training.md "What
+  the generated Metal costs").
 - Every call (gpu fns, simdgroup operations, matrices) is hoisted into a temporary in left-to-right
   order, so every operand is evaluated (as in the simulation: `select` and `&` evaluate both sides).
 - The kernel is compiled with safe math and no contraction (tern/rt_gpu_lang.m), so float32 + - * /
@@ -95,6 +97,26 @@ inline long w_bfirst(long v) { return as_type<long>(w_bfirst(as_type<ulong>(v)))
     inline T w_sg_xor(T v) { for (ushort m = 16; m > 0; m >>= 1) v = v ^ w_shfl_xor(v, m); return v; }
 TERN_SG64(long)
 TERN_SG64(ulong)
+
+// 64-bit integer <-> float32 conversions in 32-bit operations: the same values as Metal's own (round to nearest even;
+// truncation toward zero), at a third (float -> int) to two thirds (int -> float) of their cost
+inline float w_u2f(ulong u) {
+    uint hi = uint(u >> 32), lo = uint(u), n = clz(hi);
+    uint top = (hi << (n & 31u)) | ((lo >> 1) >> (31u - (n & 31u))) | ((lo << (n & 31u)) != 0u ? 1u : 0u);
+    return hi == 0u ? float(lo) : float(top) * as_type<float>((159u - n) << 23);
+}
+inline float w_i2f(long v) {
+    float f = w_u2f(v < 0 ? 0UL - as_type<ulong>(v) : as_type<ulong>(v));
+    return v < 0 ? -f : f;
+}
+inline ulong w_f2u(float a) {
+    uint hi = uint(a * 2.3283064365386963e-10f);
+    return (ulong(hi) << 32) | ulong(uint(a - float(hi) * 4294967296.0f));
+}
+inline long w_f2i(float f) {
+    ulong u = w_f2u(fabs(f));
+    return as_type<long>(f < 0.0f ? 0UL - u : u);
+}
 
 // the lane's elements of an 8 x 8 simdgroup matrix: row, and the first of two columns
 inline uint w_mat_row(uint lane) { return ((lane / 4) & 4) + (lane / 2) % 4; }
@@ -425,8 +447,14 @@ class Msl:
         xs = [self.expr(a) for a in args]
         if name in INTS or name in FLOATS:
             src = ty[id(args[0])]
+            wide = src in ("int64", "uint64")
+            if name in FLOATS and wide:  # (64-bit conversions: the prelude's, in 32-bit operations)
+                f = f"w_{'u' if src == 'uint64' else 'i'}2f({xs[0]})"
+                return f"half({f})" if name == "float16" else f
+            if name in ("int64", "uint64") and src in FLOATS:
+                return f"w_f2{'u' if name == 'uint64' else 'i'}({xs[0]})"
             if name == "float16" and src in INTS:  # (through float: exact for |x| <= 2^24, else the float rounds)
-                return f"half(float({xs[0]}))" if INTS[src][0] <= 32 else f"half(float({xs[0]}))"
+                return f"half(float({xs[0]}))"
             return f"{MSL_T[name]}({xs[0]})"
         it = t in INTS
         if name == "abs":

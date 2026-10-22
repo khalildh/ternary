@@ -1,0 +1,151 @@
+# The integer hybrid trainer's attention kernels (examples/hybrid_int_kernels.tern: rope_tern_sg, attn_s, softmax,
+# attn_v; attn_s's dP, dsoft, attn_r's dQ / dK / dV) on one layer's shapes, timed alone: blocks of k launches (one GPU
+# batch per block), the kernels interleaved within every block, the minimum and median µs per launch over the blocks.
+# The inputs are made by the chain itself from random RAW / dO rows (the stored attention, the causal mask or bd3's),
+# so every kernel sees values of the trainer's ranges. With TERN_GPU_MSL_DUMP / TERN_GPU_MSL_LOAD (docs/gpu_training.md
+# "What the generated Metal costs") the same runs time a hand-edited copy of the generated Metal.
+#   hybrid_int_attn_bench [dim=768] [heads=8] [seq=1024] [batch=2] [mask=0|3] [blk=16] [blocks=10] [k=4] [kernels=...]
+import hybrid_int_kernels as K
+
+extern {
+    fn setenv(name: str, value: str, overwrite: int32) -> int32
+}
+# with TERN_GPU_MSL_LOAD: every block runs each kernel with the generated Metal and with the file's (edited) copy
+let AB = has_env("TERN_GPU_MSL_LOAD")
+fn variant(v) {
+    if AB { setenv("TERN_GPU_MSL_VARIANT", str(v), 1) }
+}
+if -has_env("TERN_DEVICE") { setenv("TERN_DEVICE", "gpu", 0) }
+
+let argv = args()
+fn opt(key, d) {
+    for a in argv {
+        if starts_with(a, key + "=") { return substr(a, len(key) + 1, len(a)) }
+    }
+    return d
+}
+fn cdiv(a, b) {
+    let q = (a + b - 1) / b
+    if q * b > a + b - 1 { q = q - 1 }
+    return q
+}
+fn tmod(x: tensor[int64, 1], m) -> tensor[int64, 1] { return x - floordiv(x, m) * m }
+# n values in -h..h
+fn rnd(n, h, seed) -> tensor[int64, 1] { return tmod(rand32([n], seed, 1), 2 * h + 1) - h }
+
+let D = parse_int(opt("dim", "768"))
+let H = parse_int(opt("heads", "8"))
+let T = parse_int(opt("seq", "1024"))
+let B = parse_int(opt("batch", "2"))
+let MK = parse_int(opt("mask", "0"))
+let BLK = parse_int(opt("blk", "16"))
+let NB = parse_int(opt("blocks", "10"))
+let NK = parse_int(opt("k", "4"))
+let DH = D / H
+let N = B * T
+let BH = B * H
+let L = 0
+if MK == 3 { L = T / 2 }                         # bd3: the clean half, then the noisy half
+let isq = int(sqrt(1073741824.0 / float(DH)))
+let cw = 64
+if DH % 48 == 0 & DH % 64 != 0 { cw = 48 }
+
+# RoPE tables (Q14): position-dependent rotations, the same for q and k
+let tab = zeros("int64", [T * DH])
+for p in 0..T {
+    for j in 0..DH / 2 {
+        let a = float(p) / pow(10000.0, float(2 * j) / float(DH))
+        tab[p * DH + 2 * j] = int(16384.0 * cos(a))
+        tab[p * DH + 2 * j + 1] = int(16384.0 * sin(a))
+    }
+}
+let RAW = cast(rnd(N * 3 * D, 16384, 3), "int32")             # Q12 activations, |x| <= 4
+let QKV = zeros("int32", [N * 3 * D])
+let KN = zeros("int8", [N * 2 * D])
+let SKV = zeros("int64", [N * H * 2])
+let SAT = zeros("int32", [3])
+let z32 = zeros("int32", [1])
+let z64 = zeros("int64", [1])
+let S = zeros("int64", [BH * T * T])
+let PR = zeros("int32", [BH * T * T])
+let O = zeros("int32", [N * D])
+let DO = cast(rnd(N * D, 4096, 5), "int32")
+let DPS = zeros("int32", [BH * T * T])
+let DS = zeros("int64", [BH * T * T])
+let DQKV = zeros("int32", [N * 3 * D])
+let ag = [cdiv(DH, 64), cdiv(T, 32), BH]
+
+let names = ["rope_tern_sg", "attn_s", "softmax", "attn_v", "attn_s dP", "dsoft", "attn_r dQ", "attn_r dK", "attn_r dV"]
+fn run1(v) {
+    match v {
+        0 => launch(K.rope_tern_sg, cdiv(N * H * 32, 256), RAW, QKV, tab, tab, SKV, KN, N, T, H, DH, 4, 4, SAT)
+        1 => launch(K.attn_s, [cdiv(T, 32), cdiv(T, 32), BH], QKV, KN, SKV, S, z32, SAT, T, H, DH, 0, isq, 0, T, MK, BLK,
+                    L)
+        2 => launch(K.softmax, cdiv(BH * T * 32, 256), S, PR, BH * T, T, 0, T, z64, 0, MK, BLK, L)
+        3 => launch(K.attn_v, [cdiv(DH, cw), cdiv(T, 32), BH], PR, KN, SKV, O, SAT, T, H, DH, cw, 0, T, MK, BLK, L)
+        4 => launch(K.attn_s, [cdiv(T, 32), cdiv(T, 32), BH], DO, KN, SKV, z64, DPS, SAT, T, H, DH, 1, 0, 0, T, MK, BLK,
+                    L)
+        5 => launch(K.dsoft, cdiv(BH * T * 32, 256), PR, DPS, DS, BH * T, T, isq, 0, T, MK, BLK, L)
+        6 => launch(K.attn_r, ag, z32, DS, QKV, KN, SKV, DQKV, SAT, T, H, DH, 1, 0, T, z64, z64, 0, MK, BLK, L)
+        7 => launch(K.attn_r, ag, z32, DS, QKV, KN, SKV, DQKV, SAT, T, H, DH, 2, 0, T, z64, z64, 0, MK, BLK, L)
+        _ => launch(K.attn_r, ag, PR, z64, DO, KN, SKV, DQKV, SAT, T, H, DH, 3, 0, T, z64, z64, 0, MK, BLK, L)
+    }
+}
+let sel: list[int] = []
+for s in split(opt("kernels", "0,1,2,3,4,5,6,7,8"), ",") { push(sel, parse_int(s)) }
+fn if_s(c, a, b) {
+    if c { return a }
+    return b
+}
+# the chain once, in order (every input made), and a checksum of its results; with TERN_GPU_MSL_LOAD once per variant,
+# and the edited Metal's results must equal the generated one's
+fn chain(w) {
+    variant(w)
+    for v in 0..len(names) { run1(v) }
+    print(format("check{}: S {} P {} O {} DPS {} DS {} DQKV {}", if_s(AB, format(" ({})", ["generated", "edited"][w]), ""),
+                 tsum(S), tsum(cast(PR, "int64")), tsum(cast(O, "int64")), tsum(cast(DPS, "int64")), tsum(DS),
+                 tsum(cast(DQKV, "int64"))))
+}
+fn outs() -> list[tensor[int64, 1]] {
+    return [cast(QKV, "int64"), cast(KN, "int64"), SKV + 0, S + 0, cast(PR, "int64"), cast(O, "int64"),
+            cast(DPS, "int64"), DS + 0, cast(DQKV, "int64")]
+}
+let NV = 1
+if AB { NV = 2 }
+chain(0)
+if AB {
+    let r = outs()
+    chain(1)
+    let r1 = outs()
+    let same = true
+    for i in 0..len(r) { same = same & r[i] == r1[i] }
+    print(format("edited Metal: the same integers: {}", same))
+}
+let TT: list[list[int]] = []
+for v in 0..2 * len(names) { push(TT, []) }
+for b in 0..NB {
+    for v in sel {
+        for w0 in 0..NV {
+            let w = (w0 + b) % NV                       # (the variants' order alternates)
+            variant(w)
+            let t0 = clock_ns()
+            gpu_batch_begin()
+            for i in 0..NK { run1(v) }
+            gpu_batch_end()
+            push(TT[2 * v + w], (clock_ns() - t0) / NK)
+        }
+    }
+}
+let tot = [0, 0]
+for v in sel {
+    let line = names[v] + ":"
+    for w in 0..NV {
+        let st = sorted(TT[2 * v + w])
+        tot[w] = tot[w] + st[0]
+        line = line + format("{} {} us (med {})", if_s(AB, ["  generated", "  edited"][w], ""), st[0] / 1000,
+                             st[len(st) / 2] / 1000)
+    }
+    if AB { line = line + format("  ratio {}", float(sorted(TT[2 * v + 1])[0]) / float(sorted(TT[2 * v])[0])) }
+    print(line)
+}
+print(format("sum of the minima: {} us{}", tot[0] / 1000, if_s(AB, format(", edited {} us", tot[1] / 1000), "")))

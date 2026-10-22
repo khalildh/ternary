@@ -2030,6 +2030,7 @@ print([f])
 | `TERN_GPU_SPIN_US` | µs a thread polls a GPU command before blocking (20000; 0 blocks at once) |
 | `TERN_GPU_COPY`, `TERN_GPU_LOG`, `TERN_METAL_LOG` | GPU loops: force copy-in/out; logging |
 | `TERN_GPU_KERNELS` | `metal`: the runtime's hand-written Metal kernels instead of the ones written in tern (§32; same bits); `tern`: the tern ones everywhere (by default the head's stay hand-written) |
+| `TERN_GPU_MSL_DUMP`, `TERN_GPU_MSL_LOAD`, `TERN_GPU_MSL_VARIANT` | compiled `gpu kernel`s (§32): write the program's generated Metal to a file; compile a (hand-edited) file instead, same kernels and bindings; `0`: back to the generated Metal (read at every launch, so a benchmark can alternate the two; docs/gpu_training.md "What the generated Metal costs") |
 | `TERN_GC_STRESS`, `TERN_GC_STATS` | compiled GC: collect on every allocation; print statistics |
 | `TERN_GC_GROWTH`, `TERN_GC_HUGEPAGES` | compiled GC: heap headroom per scanned live byte (default 4; 2 = collect at 2 × live); Linux: transparent huge pages for the heap |
 | `TERN_BACKEND` | `seq` / `cpu` / `gpu`: the backend of every `auto` loop and reduction (§18) |

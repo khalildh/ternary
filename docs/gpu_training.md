@@ -619,6 +619,63 @@ Tried, timed against immh in the same blocks (min of interleaved blocks; differe
 None pays above the noise of a shared GPU (together perhaps 2% of a step), so the kernels stay as they are. The larger
 costs left are the attention backward on the ALUs (`attn_r`, above) and the trit-E head's path (`dw_convg`, `etrit_row`).
 
+### What the generated Metal costs (2026-10)
+
+Whether tern/gpuk_msl.py's Metal (and the tc port's, byte for byte the same) leaves speed that hand-written Metal would
+get. Tools: `TERN_GPU_MSL_DUMP=f` writes a program's generated Metal, `TERN_GPU_MSL_LOAD=f` compiles a hand-edited copy
+instead (same kernels and bindings), and `TERN_GPU_MSL_VARIANT=0` (read at every launch) switches back, so one process
+can alternate the two (with `TERN_GPU_BATCH_PROF` the kernels are profiled as `NAME#generated` / `NAME#edited`).
+`examples/gpuk_ops_bench.tern` times single operations; `examples/hybrid_int_attn_bench.tern` times the attention
+kernels (rope_tern_sg, attn_s, softmax, attn_v, dP, dsoft, attn_r's dQ / dK / dV) on one layer's shapes (d768, 8 heads,
+T 1024, 2 sequences, causal or bd3 mask; inputs made by the chain itself) and, with a loaded copy, checks that both give
+the same integers. Interleaved in one process, the minimum over blocks: the 12-layer run shared the GPU for most of
+this (2-4x slower medians), so differences under ~3% are noise.
+
+Single operations (gpuk_ops_bench, quiet GPU; ns per 2^20 thread steps over a chain of 64-bit adds; 2^20 32-bit ALU
+operations take ~250 ns here):
+
+| operation | generated Metal |
+|---|---:|
+| `int64(a) * int64(b)`, a, b int32 | 160 (the compiler emits a widening multiply; the same product built from `*` and `mulhi`: 1200) |
+| int64 × int64 (low 64 bits) | 2450 |
+| uint32 `floordiv` by a loop-invariant run-time divisor (`allow`, `kend`) | 390 (as cheap as a shift: Metal hoists a reciprocal) |
+| int64 `floordiv` by a run-time divisor | 276000 (none in the trainer's hot kernels: `udiv` / `divr` use float estimates) |
+| `bit_shr(v + bit_shl(1, k - 1), k)` (rshr), variable k | 2780 |
+| float32 → int32 | 660 |
+| float32 → int64 | Metal's 7775, now 3207 |
+| int64 → float32 | Metal's 9182, now 6130 (the same for values that fit in 32 bits) |
+
+The one clear inefficiency was the 64-bit conversions, which Metal does in ~30-36 operations. The prelude now has them in
+32-bit operations (`w_i2f` / `w_u2f`: the top 32 bits after a `clz` normalization with a sticky bit, converted with
+round to nearest even and scaled by a power of 2; `w_f2i` / `w_f2u`: the high word from `a 2^-32`, the low word from
+the exact remainder): the same values (tests/gpu_kernels.tern's conversions section: every bit position with the ties
+both ways, random values, both signs; a dropped sticky bit fails it). Their users: `divr` (softmax, twice per element),
+`udiv` (rope_tern_sg's levels, qrow), `isqrt64`. Kernel effects (hybrid_int_attn_bench against the previous generator's
+Metal, quiet GPU): softmax 887 → 835 µs (causal) and 709 → 679 µs (bd3), rope_tern_sg -2-4%, the others unchanged. At 12
+layers softmax is ~4.5% of the step's GPU time, so ~0.3% of a step. Same integers: 4 steps of the run's config at 2
+layers give byte-identical checkpoints with the old and the new Metal (only `state.npy`'s training time differs), so the
+running training picks it up by resuming with a rebuilt trainer.
+
+Tried by hand-editing the generated Metal, timed in the same process, no gain (so the generator stays as it is):
+
+| pattern | result |
+|---|---|
+| `half(x)` instead of `half(float(x))` for the int → half staging stores (attn_s, attn_v) | ±1% |
+| attn_r's int32 slice loop: the 4 B values of a row as two `int2` threadgroup loads | ±1.5% |
+| attn_r's slice loop with plain `int` multiply-adds instead of the `as_type` wrapping helpers | ±2% |
+| the iexp products as explicit `mulhi` widening products | slower (as above: the compiler already widens) |
+
+Elsewhere the generated code is what one would write by hand: no bounds checks, read-only buffers `device const`,
+loops of a constant trip count up to 64 unrolled (local arrays stay in registers), scalar parameters in `constant`
+structs. What does cost is a kernel's own structure, not the code generator: attn_s stages its 32 × 32 tiles of q / dO
+and of the levels m one element per lane (8 rows per thread, each with its index arithmetic, two bounds tests and up to 4
+half stores); without its device loads (timing only) it is 27% faster. Rewritten by hand so that thread t stages 8
+consecutive d of row t / 4 (one bounds test per run of 8): scalar loads and stores, as tern can write it today, attn_s
+1209 → 985 µs (-18%) and dP 1388 → 1238 µs (-11%); with `int4` / `char4` loads and `half4` stores 1174 → 888 µs (-24%)
+and 1378 → 1125 µs (-18%); the same integers. That is ~1% of a step from the rewrite (attn_v stages its `Bt` tile the
+same way), and vector memory operations in gpu kernels (not in the language) would add ~0.4%: worth it once attn_s /
+attn_v are rewritten, not before.
+
 ## Dispatch overhead and batching
 
 One GPU product costs ~0.15–0.25 ms of submission + wait on a quiet GPU (TERN_METAL_LOG: encode
