@@ -465,8 +465,8 @@ fn load_state(c: HM.Cfg, dir, seed) -> HM.Params { return load_params(c, dir, se
 
 # Low-rank adapters (docs/lora.md; HM.set_lora): lora=R (rank; 0: none, the default), lora_sites= the sites of every
 # layer (a comma list of qkv, o, xy, C; default all four), lr_lora=F (the adapters' lr multiplier, default 1). Only the
-# adapters train, on the CPU path (TERN_DEVICE=cpu). They are saved with the state as L.SITE.la / .lb (+ .e, .m, the
-# rule's files); a run keeps [R, site mask] in RUN/lora.npy.
+# adapters train (both paths; the GPU path steps them on the CPU after the step's batch). They are saved with the state
+# as L.SITE.la / .lb (+ .e, .m, the rule's files); a run keeps [R, site mask] in RUN/lora.npy.
 fn lora_mask(spec) -> int {
     let m = 0
     for p in split(spec, ",") {
@@ -493,7 +493,8 @@ fn lora_of(kept: list[int]) -> list[int] {
 # (lora_init) when dir is "" or has none; with_opt: their momentum and rule states too
 fn setup_lora(c: HM.Cfg, rm: list[int], seed, dir, with_opt: logic) {
     if rm[0] == 0 { return () }
-    if GPU { panic("lora=: the adapters run on the CPU path only (set TERN_DEVICE=cpu)") }
+    if opt("teacher", "") != "" { panic("lora=: with teacher= (the teacher's forward would read the adapters)") }
+    if opt("etrit", "0") == "1" { panic("lora=: with etrit=1 (E is frozen with adapters)") }
     if opt("freeze", "0") == "1" { panic("lora=: with freeze=1 (the base is frozen already)") }
     let lr = opt("lr_lora", "")
     if lr != "" { HM.set_lora_lr(qround(parse_float(lr) * 65536.0)) }

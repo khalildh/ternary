@@ -1308,8 +1308,9 @@ class Trainer:
         and the diffusion steps (the window on top of their mask) and the teacher's forward.
         lora = r > 0: low-rank adapters of rank r on lora_sites of every layer (docs/lora.md; lora_names, lora_init or
         lora_par: the adapters' integers, e.g. a checkpoint's): a site's output gets B quant(A x) (x its input: the
-        norm output for qkv and xy, the attention output for o, the pair code for C, lin_pair), A (r, in) and B (out,
-        r) int16 masters with row scales as every matrix; only the adapters train (the base's matrices and gains stay
+        norm output for qkv and xy, the attention output for o, the pair code for C, lin_pair; added as lin's
+        residual: satc(out + clamp(B z)), for qkv and xy to W's output clamped only to 2^31 - 1, then clamped to the
+        site's bound), A (r, in) and B (out, r) int16 masters with row scales as every matrix; only the adapters train (the base's matrices and gains stay
         as they are, as freeze; the clipping norm is the adapters'); lr_mult["lora"] scales every adapter's lr (an
         adapter's own name wins)."""
         self.win = window_split(window, cfg.NL, cfg.H)
@@ -1470,8 +1471,8 @@ class Trainer:
             L["hq"], L["ha"] = hq, ha
             if self.has_lora(l, "qkv"):
                 self.lora_z(L, l, "qkv", hq, ha)
-                qkv = clampc(lin(hq, ha, self.W8(f"{l}.qkv"), self.e(f"{l}.qkv"), 20, I32MAX)
-                             + self.lora_y(L, l, "qkv", 20), QKV_MAX)
+                qkv = clampc(self.lora_y(L, l, "qkv", 20, res=lin(hq, ha, self.W8(f"{l}.qkv"), self.e(f"{l}.qkv"),
+                                                                    20, I32MAX)), QKV_MAX)
             else:
                 qkv = lin(hq, ha, self.W8(f"{l}.qkv"), self.e(f"{l}.qkv"), 20, QKV_MAX)
             q = q_quant(rope(qkv[:, :D], cfg, getattr(self, "tableq", self.table)), cfg, getattr(self, "qlevels", 0))
@@ -1494,8 +1495,8 @@ class Trainer:
             L["mq"], L["ma"] = mq, ma
             if self.has_lora(l, "xy"):
                 self.lora_z(L, l, "xy", mq, ma)
-                p = clampc(lin(mq, ma, self.W8(f"{l}.xy"), self.e(f"{l}.xy"), 16, I32MAX)
-                           + self.lora_y(L, l, "xy", 16), P_MAX)
+                p = clampc(self.lora_y(L, l, "xy", 16, res=lin(mq, ma, self.W8(f"{l}.xy"), self.e(f"{l}.xy"), 16,
+                                                                I32MAX)), P_MAX)
             else:
                 p = lin(mq, ma, self.W8(f"{l}.xy"), self.e(f"{l}.xy"), 16, P_MAX)
             c8, ac, nn = codes(p, cfg)

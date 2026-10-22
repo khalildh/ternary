@@ -1,8 +1,9 @@
 # Low-rank adapters (LoRA) on the integer hybrid
 
-**Status: provisional.** Implemented and checked bit for bit (spec = interpreter = compiled CPU). The experiment below
-is small: a d128, 4-layer model on the repo's own markdown, one seed, on a CPU. It has not been run on the d768 models
-or on the GPU path, which does not support adapters yet.
+**Status: provisional.** Implemented on both paths and checked bit for bit (spec = interpreter's tensor code = the
+interpreter's simulation of the GPU kernels = compiled CPU; compiled Metal has a test, not yet run). The experiment
+below is small: a d128, 4-layer model on the repo's own markdown, one seed, on a CPU. It has not been run on the d768
+models.
 
 The integer hybrid ([integer_hybrid.md](integer_hybrid.md)) keeps every matrix as an int16 master with per-row scales
 and computes with its int8 copy. An adapter of rank r on a matrix W (out × in) adds a second path to W's output:
@@ -16,16 +17,17 @@ gains stay bit for bit as they were. B starts at 0, so step 0's model is the bas
 | part | file |
 |---|---|
 | the spec: `lora_names`, `lora_init`, `lin_pair`, `bake_lora`, `Trainer(lora=, lora_sites=, lora_par=)` | `tern/intref_hybrid.py` |
-| tern: the adapters in the forward / backward / rule (tensor code: the CPU path), `bake_lora` | `examples/hybrid_int_model.tern` |
+| tern: the adapters in the forward / backward / rule (tensor code; the GPU path: `lora_gz`, `lora_gy`, `lora_gbwd`), `bake_lora` | `examples/hybrid_int_model.tern` |
+| tern: `clampk` (the qkv / xy sites' bound after the adapter, counted) | `examples/hybrid_int_kernels.tern` |
 | tern: `lora=`, `lora_sites=`, `lr_lora=`, saving / resuming / evaluating adapters, `bake` | `examples/hybrid_int_train.tern` |
 | tests | `tests/test_lora.py` |
 | the experiment | `scripts/research_lora/` (`corpus.py`, `run.py`) |
 
 ```sh
-B=./build/hybrid_int_train                     # TERN_DEVICE=cpu: the adapters run on the CPU path only
-TERN_DEVICE=cpu $B train runs/my-lora from=runs/base/step_02930 data=data/my-domain tokens=150000 lora=16 lr_lora=3
-TERN_DEVICE=cpu $B eval runs/my-lora/step_00147 data=data/my-domain     # the adapted model
-TERN_DEVICE=cpu $B bake runs/my-lora/step_00147 runs/my-lora/baked      # merged into the base: an ordinary checkpoint
+B=./build/hybrid_int_train
+$B train runs/my-lora from=runs/base/step_02930 data=data/my-domain tokens=150000 lora=16 lr_lora=3
+$B eval runs/my-lora/step_00147 data=data/my-domain     # the adapted model
+$B bake runs/my-lora/step_00147 runs/my-lora/baked      # merged into the base: an ordinary checkpoint
 ```
 
 ## The sites
@@ -49,8 +51,10 @@ Forward, site s of layer l (x8 the site's input with its per-row unit a):
     z      = lin(x8, a, A8, eA, 16, 2^31 - 1)        (the cube's: lin_pair(xy16, a_xy, A8, eA))   [Q16]
     z8, az = quant(z)                                 absmax int8 per row, unit Q24
     d      = lin(z8, az, B8, eB, s2, 2^31 - 1)        s2: 20 for qkv (Q12), 16 otherwise
-    qkv / p: clamp(W's output (clamped only to 2^31 - 1) + d, the site's bound)
+    qkv / p: clamp(satc(W's output (clamped only to 2^31 - 1) + d), the site's bound)
     o / C:   satc(residual + d)
+
+(d enters as lin's residual: the GEMM epilogue's order, so the GPU path computes the same integers.)
 
 Backward from the site output's gradient dY (Q24), with the trainer's error quantizers (`lin_dx`, `lin_dw`):
 
@@ -145,10 +149,22 @@ The full-fine-tuning arms train every gain and E. An adapter's advantages that t
 adapters on one shared base (one base in memory, one small file per skill: r16 is 105k parameters against 850k), and
 none of the base's integers change, so an adapter can be switched off exactly.
 
+## The GPU path
+
+The adapters' products run on the trainer's GEMM kernel (`immh`) as the base's do, with their own half copies of A and
+B (`w2h`, remade after every update): z = A x with the glin epilogue (the cube site's on the pair code: one pass for
+CQ ≤ 45, else the limbs' K split and `cube_epi` with a zero residual), `quant` into halves, B z with the residual
+epilogue (in place), then `clampk` for the qkv / xy bound. The backward is `gdw` / `qrow` + GEMM as the base's (dB,
+dz, dA, the input's part added in place). The base's weight gradients and the GPU rule are skipped; after the step's
+batch the adapters step on the CPU (`cpu_update`'s integers, the clipping norm theirs). That keeps one GPU batch per
+step plus a small CPU update (r16 on every site of the d768 model: 2.4M parameters).
+
+Checked: the interpreter's simulation of the kernels equals the spec over two steps (the second step depends on the
+first's adapters), on the limbs and in one pass (`test_interpreter_gpu_kernels_match_reference`). Compiled on Metal:
+`test_compiled_metal_matches_reference` (not run here: no Apple Silicon in the container).
+
 ## What next
 
-- The GPU path (the trainer's `lin` / `gdx` / `gdw` kernels on the adapters' matrices, the rule's GPU buffers), so
-  that adapters can run at d768. Until then `lora=` runs on the CPU only.
 - The d768 experiment the motivation asked for: chat SFT from the mix base, adapters vs full at matched forgetting
   (masked chat val vs the mix val), with full fine-tuning at a lower lr as the baseline that matters (above).
 - Adapter files without the base: today every checkpoint of an adapter run holds the base's tensors too (unchanged).

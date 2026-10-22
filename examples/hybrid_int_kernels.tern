@@ -346,6 +346,19 @@ gpu kernel w2h(W: buf[int8], WH: buf[float16], WT: buf[float16], rows: uint32, c
     WT[c * ldt + r] = v
 }
 
+# X clamped to +-lim in place (n elements), the clipped ones counted in SAT[1] (a low-rank adapter's sum on the qkv and
+# xy sites: the site's bound after the adapter's residual, examples/hybrid_int_model.tern lora_gfwd)
+gpu kernel clampk(X: buf[int32], n: uint32, lim: int64, SAT: buf[atomic_uint32]) group 256 {
+    let i = global_id()
+    let ns: uint32 = 0
+    if i < n {
+        let v = int64(X[i])
+        ns = clampn(v, lim)
+        X[i] = int32(clamp(v, 0 - lim, lim))
+    }
+    add_cnt(SAT, 1, ns)
+}
+
 # int8 rows (rows x cols) as halves in rows of ld (the image rows of a model with images: the projector's GEMM operand);
 # grid [cdiv(cols, 256), rows]
 gpu kernel i8h(Q: buf[int8], H: buf[float16], cols: uint32, ld: uint32) group 256 {

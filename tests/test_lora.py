@@ -141,11 +141,19 @@ def test_interpreter_matches_reference(tmp_path, r, sites, lr):
     check_state(state, d / "tern")
 
 
-def test_gpu_path_refuses(tmp_path):
-    d = make_dir(tmp_path / "m")
-    r = subprocess.run([sys.executable, "-m", "tern"] + steps_cmd(d, 1, 10, 2, ["lora=2"]), capture_output=True,
-                       text=True, timeout=600, env=dict(__import__("os").environ, TERN_DEVICE="gpu"))
-    assert r.returncode != 0 and "CPU path only" in r.stderr + r.stdout
+@pytest.mark.parametrize("cq,sites", [(127, IH.SITES), (45, ("qkv", "C"))])
+def test_interpreter_gpu_kernels_match_reference(tmp_path, cq, sites):
+    """The GPU path in the interpreter's simulation of the kernels (races, divergent barriers, the matrix units'
+    exactness checked) == the spec: the adapters' products on the GEMM kernel, the cube site's on the pair code's limbs
+    (CQ 127) and in one pass (CQ 45), their rule on the CPU after each step's batch."""
+    d = make_dir(tmp_path / "m", seed=7)
+    if cq != 127:
+        np.save(d / "cfg.npy", np.append(np.load(d / "cfg.npy"), cq))
+    lines, state = reference(d, 2, 10, 2, 3, sites)
+    out = run([sys.executable, "-m", "tern"] + steps_cmd(d, 2, 10, 2, ["lora=3", "lora_sites=" + ",".join(sites)]),
+              {"TERN_DEVICE": "gpu"}, t=1800)
+    assert lines_of(out) == lines
+    check_state(state, d / "tern")
 
 
 @pytest.fixture(scope="module")
@@ -250,3 +258,23 @@ def test_bake_interpreter_matches_spec(tmp_path):
         assert np.array_equal(got[n], want[n]), n
     assert not (d / "baked" / "0.o.la.npy").exists() and not (d / "baked" / "lora.npy").exists()
     assert not np.array_equal(got["1.C"], st["1.C"])
+
+
+@pytest.fixture(scope="module")
+def metal_exe(tmp_path_factory):
+    if not target.METAL:
+        pytest.skip("needs clang and Metal on Apple Silicon")
+    p = tmp_path_factory.mktemp("bin") / "hybrid_int_train"
+    build(PROG.read_text(), p, PROG)
+    return p
+
+
+@pytest.mark.parametrize("device", ["gpu", "auto"])
+def test_compiled_metal_matches_reference(tmp_path, metal_exe, device):
+    """Compiled, the GPU path on Metal (one batch per step, the adapters stepped on the CPU after it) == the spec."""
+    d = make_dir(tmp_path / "m", seed=8)
+    lines, state = reference(d, 4, 10, 2, 4)
+    out = run(["perl", "-e", "alarm 300; exec @ARGV", str(metal_exe)] + steps_cmd(d, 4, 10, 2, ["lora=4"])[1:],
+              {"TERN_DEVICE": device})
+    assert lines_of(out) == lines
+    check_state(state, d / "tern")

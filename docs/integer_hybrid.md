@@ -132,8 +132,8 @@ $B train runs/next6 lr_layers=10:0.5,11:0.5 ...the run's other options...
 
 ### Low-rank adapters (`lora=R`)
 
-`lora=R [lora_sites=qkv,o,xy,C] [lr_lora=F]` trains rank-R adapters on a frozen base (with `from=`; the CPU path
-only for now), and `bake STATE OUT` merges them into the base's int16 masters: [lora.md](lora.md).
+`lora=R [lora_sites=qkv,o,xy,C] [lr_lora=F]` trains rank-R adapters on a frozen base (with `from=`; both paths),
+and `bake STATE OUT` merges them into the base's int16 masters: [lora.md](lora.md).
 
 ### Checkpoint inspection (`scripts/inspect_ckpt.py`)
 
