@@ -357,14 +357,40 @@ gpu kernel i8h(Q: buf[int8], H: buf[float16], cols: uint32, ld: uint32) group 25
 
 # the cube's epilogue: acc = 128 hi + lo of the two K-split partials (PART: [hi (N x D) | lo (N x D)], int32 each),
 # x' = clamp(xm + clamp(rshr(acc rshr(A2[n] e[d], 34), 22))), counted in SAT[1]
+# (NE > 1) the router's int8 view of a normalized row: norm_fwd's q, as int8 rather than as the GEMM's halves.
+# The int8 value depends only on the row max m, not on the rms, so this skips the mean square and the unit a.
+# Without it the GPU path has no integer copy of mlp_norm's output at all (the CPU path's inorm writes MQ; the
+# GPU path writes only halves), and the router would score every token on an all-zero vector.
+gpu kernel qnorm8(X: buf[int32], g: buf[int64], Q: buf[int8], n: uint32, rows: uint32) group 256 {
+    let row = floordiv(global_id(), 32)
+    if row >= rows { return }
+    let o = uint64(row) * uint64(n)
+    let lane = lane_id()
+    let m = int64(0)
+    let i = lane
+    while i < n {
+        m = max(m, abs(clamp(rshr(int64(X[o + uint64(i)]) * g[i], 16), -2147483648, 2147483647)))
+        i = i + 32
+    }
+    m = simd_max(m)
+    let R = select(m != 0, udiv(bit_shl(int64(127), 32), m), 0)
+    i = lane
+    while i < n {
+        let v = clamp(rshr(int64(X[o + uint64(i)]) * g[i], 16), -2147483648, 2147483647)
+        let a = int32(bit_shr(abs(v) * R + bit_shl(int64(1), 31), 32))
+        Q[o + uint64(i)] = int8(select(v < 0, 0 - a, a))
+        i = i + 32
+    }
+}
+
 # Mixture of experts (moe/, docs/next_pretraining.md "Mixture of experts").
 #
 # Top-2 routing: the two best experts run and their gates sum to exactly 65536 (Q16). With identical experts
 # g0 acc + g1 acc >> 16 == acc, so upcycling stays exact, while the gates give the router a gradient once the
 # experts differ -- which a hard argmax can never do. Ties go to the lower index, so a rerun routes the same.
 gpu kernel route_top2(MQ: buf[int8], EC: buf[atomic_uint32], RT: buf[int8], BIAS: buf[int64], WHO: buf[int32],
-                      GT: buf[int64], N: uint32, D: uint32, NE: uint32, L: uint32) group 64 {
-    let n = group_id(0)
+                      GT: buf[int64], N: uint32, D: uint32, NE: uint32, L: uint32, SH: uint32) group 64 {
+    let n = global_id()
     if n < N {
         let s0: int64 = 0
         let s1: int64 = 0
@@ -373,7 +399,7 @@ gpu kernel route_top2(MQ: buf[int8], EC: buf[atomic_uint32], RT: buf[int8], BIAS
         for e in uint32(0)..NE {
             let acc: int64 = 0
             for d in uint32(0)..D { acc = acc + int64(MQ[n * D + d]) * int64(RT[e * D + d]) }
-            acc = acc + BIAS[e]
+            acc = rshr(acc, int64(SH)) + BIAS[e]      # SH brings the gap into the gate's Q16 range
             if e == uint32(0) {
                 s0 = acc
                 e0 = e

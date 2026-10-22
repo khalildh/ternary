@@ -357,6 +357,12 @@ fn gathered(c: Cfg) -> logic { return c.NG > 0 & len(GATHER) > 0 }
 # on the CPU reads all of E.G). set_elazy(true): the lazy rule, a semantic change: a row of E the
 # step does not touch is not stepped at all (no momentum step, no weight decay; its normalizer still folds), on every
 # path (cpu_update; tern/intref_hybrid.py Trainer(elazy=1))
+# (NE > 1) router_shift=: the right shift on a router score before the balancing bias. The dot of two int8
+# vectors over D reaches 127^2 D (about 10^6 at D = 64), while the gate splits 65536 over s0 - s1, so an
+# unshifted gap saturates the gate (and with it the router's gradient). 0: no shift.
+let RSH = [0]
+fn set_router_shift(v) { RSH[0] = v }
+fn router_shift() { return RSH[0] }
 let ELZ = [0]
 fn set_elazy(on: logic) { if on { ELZ[0] = 1 } else { ELZ[0] = 0 } }
 fn elazy() -> logic { return ELZ[0] == 1 }
@@ -2668,7 +2674,9 @@ fn gcube_moe(X: Ctx, P: Params, N, l) {
     let D = c.D
     let z1 = X.G.Z64
     let RT = P.mats[ri(c, l)]
-    launch(K.route_top2, N, flat8(X.MQ[l]), X.G.EC, flat8(RT.W), RT.e, X.G.WHO, X.G.GT, N, D, c.NE, l)
+    launch(K.qnorm8, cdiv(N * 32, 256), X.XM[l], P.gains[gi(l, 1)].g, X.MQ[l], D, N)
+    launch(K.route_top2, cdiv(N, 64), flat8(X.MQ[l]), X.G.EC, flat8(RT.W), RT.e, X.G.WHO, X.G.GT,
+           N, D, c.NE, l, RSH[0])
     # the same layout the dense one-pass cube uses (CQ <= 45: pair_cols(X) = p64(KP), K = KP), but with the
     # epilogue off (mode 0, beta 0) so each expert leaves a raw int32 accumulator at its own offset. Terms are
     # |xy16 C8| <= 2025 * 127 < 2^18 over F^2 <= 8192, so one int32 holds the sum.
