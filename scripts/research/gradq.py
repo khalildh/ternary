@@ -7,12 +7,16 @@ apply_update, docs/integer_update.md) integrates sub-threshold gradients in an i
 crosses level 2 and flips a trit.  Quantization noise can be harmless while it is averaged into an
 accumulator and harmful once it decides flips, so every arm reports flips as well as loss.
 
-Arms (per-row symmetric rounding, what a worker would put on the wire):
+Arms (per-row rounding, what a worker would put on the wire).  The compression column is against the
+int32 a worker actually sends: the spec requires the gradient to fit int32 (apply_update raises
+"gradient must fit int32"; docs/data_parallel.md's per-worker buffers are int32), so the 8x / 16x / 32x
+one gets by comparing with the reduced int64 G overstates the saving by two.
 
     exact   int64                      1x
-    int8    127 levels per row         8x
-    int4      7 levels per row        16x
-    trit      1 level  per row        32x
+    int8    127 levels per row         4x
+    int4      7 levels per row         8x
+    trit      1 level  per row        16x   (scale = max |row|)
+    trit-am   absmean trits           16x   (--arms; the repo's own ternary rule on the gradient row)
 
 Modes:
 
@@ -20,9 +24,61 @@ Modes:
     comp    the compression sweep at W = 1 (the aggregated gradient quantized once)
     dp      W = 1, 2, 4, 8 workers: each shard's gradient quantized on its own, then summed
     tensor  per-tensor: quantize only E, or only the body, or only the gains
+    flipset counterfactual: along one exact trajectory, which trits each arm would have flipped
 
 Usage:  python -m scripts.research.gradq MODE [steps] [--seeds N] [--d 128] ...
 Pure numpy, CPU only.
+
+## Results (October 2026)
+
+**Flips need etrit=1, and then they are plentiful at the default hyper-parameters.** The trit update runs
+only on E and only under `Trainer(etrit=1)`; with the default `etrit=0` E is trained by the srm rule like
+every other tensor, so no accumulator and no flip exists in the run, and `Trainer.update`'s info dict has
+no "flips" key to read either. With etrit=1 and the stock eeta=1311 / egamma=33: d128 L4 V8192 B8 T64
+flips first at step 2 and 6972 times over 120 steps (peak ~120/step near step 10, settling to 5-10);
+d128 L4 V4096 B8 T48 flips first at step 4 and ~1175 times over 40 steps. etrit=0 at the same config:
+0 at every step. No raised eta is needed (`--fast` has it flipping thousands per step, for stress only).
+
+**Loss and flips, 40 steps, 2 seeds, d128 L4 V4096 B8 T48, each worker quantizing its own shard**
+(loss delta against the exact reduction at the same W; E flips over the run, exact ~1170-1180):
+
+    arm        W=1 loss    flips | W=2 loss   flips | W=4 loss   flips | W=8 loss   flips
+    int8        +0.0051     1158 | +0.0069    1171  | -0.0032    1174  | +0.0008    1184
+    int4        -0.0004     1170 | +0.0004    1176  | -0.0140    1184  | -0.0002    1178
+    trit        +0.2661      677 | +0.2472     668  | +0.2361     686  | +0.2549     678
+    trit-am     +0.0840     1124 | +0.0783    1178  | +0.0742    1208  | +0.0732    1219
+
+**Averaging over workers does not rescue trits.** The hypothesis that W independent quantizers cancel
+enough error to make ternary exchange safe is not supported: the trit penalty is 0.25 +- 0.02 nats at
+every worker count from 1 to 8, and max-scaled trits lose 42% of the run's flips at W = 8 just as at
+W = 1. The improvement with W is real but tiny (see the flip agreement below, +5 points from W=1 to W=8).
+
+**Which trits flip** (counterfactual along one exact trajectory, so the update's PRNG draw is identical
+in every arm and only G differs; 40 steps, 2 seeds, ~2345 exact flips):
+
+    arm        W=1 agree   W=2     W=8 | body int8 moves, W=8
+    int8          99.7%   99.7%   99.7% |  99.8%
+    int4          94.9%   96.0%   96.6% |  97.4%
+    trit          57.6%   59.2%   62.6% |  82.4%
+    trit-am       77.2%   78.3%   80.4% |  91.3%
+
+**E is the tensor that cannot take it** (W = 1, 40 steps, 2 seeds). Quantizing only the body is nearly
+free even at trits; quantizing only E costs the whole penalty:
+
+    int4: all -0.0004   E only +0.0017   body only -0.0038
+    trit: all +0.2661   E only +0.2777   body only +0.0166
+
+and quantizing E alone reproduces the whole flip disagreement (trit E-only: 57.8% at W=1, 62.7% at W=8,
+against 57.6% / 62.6% when everything is quantized) while leaving the body's int8 moves 98-100% intact.
+So the damage is E's own gradient deciding different flips, not an indirect effect through the clip
+factor. This is the awkward way round: E is also the majority of the traffic.
+
+**Recommendation: int8 per row, and no further for E.** int8 is free on both measures (loss within
++-0.007, 99.7% of flips identical, 99.8% of the body's int8 moves identical) at every worker count.
+int4 is defensible for the body and marginal for E: the loss is indistinguishable but 3-5% of flips
+already differ, which at longer horizons is untested here. Ternary exchange of E's gradient is not
+usable as it stands at any worker count: max-scaled trits cost 0.25 nats, and even the absmean rule --
+which fixes the flip *count* -- still puts a fifth of the flips on the wrong weights for 0.07-0.08 nats.
 """
 import argparse
 import copy
