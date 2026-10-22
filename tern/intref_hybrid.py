@@ -479,6 +479,39 @@ def lora_init(cfg, r, sites, seed):
     return par
 
 
+def bake_lora(cfg, par, lora_par, r, sites):
+    """The base parameters with the adapters merged into the int16 masters (integers only): per adapted matrix, row
+    values S in units of 2^-64 (the cube's times sqrt(D0), as its forward: the adapter adds B A xy, the cube sqrt(D) C
+    xy) S = P e 2^24 sqd' + (B8 eB) (A8 eA) 2^14 sqd'' (sqd' = SQD, sqd'' = 2^14 for the cube; 1 and 1 otherwise:
+    S = P e 2^24 + B8 eB A8 eA), then P' = round(S / (e' 2^24 sqd')) with e' = e, doubled until |P'| <= 32512 (the
+    rule's row renormalization). Without adapters (B = 0) every master is kept. The forward reads rshr(P', 8): a delta
+    below half an int8 level moves W8 only where it crosses a level (P's low byte dithers it)."""
+    out = {k: np.array(v) for k, v in par.items()}
+    S_ = sqd(cfg.D0)
+    for n, _, _ in lora_names(cfg, r, sites):
+        if not n.endswith(".la"):
+            continue
+        W = n[:-3]
+        A8, eA = w8(lora_par[n]), lora_par[n + ".e"]
+        B8, eB = w8(lora_par[W + ".lb"]), lora_par[W + ".lb.e"]
+        BA = (B8 * eB[:, None]).astype(object) @ (A8 * eA[:, None]).astype(object)    # exact: Python ints
+        P, e = par[W].astype(object), par[W + ".e"].astype(object)
+        cube_site = W.endswith(".C")
+        k1, k2 = (S_, 1 << 14) if cube_site else (1, 1)
+        S = P * (e[:, None] << 24) * k1 + BA * k2
+        e2 = np.array([int(v) for v in e], dtype=object)
+        while True:
+            den = (e2[:, None] << 24) * k1
+            P2 = np.vectorize(lambda s, d: (2 * s + d) // (2 * d), otypes=[object])(S, den)    # round half up
+            big = np.array([max(abs(int(v)) for v in row) > QMAX16 for row in P2])
+            if not big.any():
+                break
+            e2 = np.where(big, e2 * 2, e2)
+        out[W], out[W + ".e"] = P2.astype(I64), e2.astype(I64)
+        assert (out[W + ".e"] < E_MAX).all(), f"{W}: a row scale beyond 2^29"
+    return out
+
+
 def lin_pair(xy, axy, W8, e):
     """A matrix on the pair codes (the cube's input without its sqrt(D)): rshr(acc rshr(a_xy e, 34), 22) [Q16],
     acc = xy16 W8^T (|acc| < CQ^2 127 F^2 < 2^34; a_xy e / 2^34 < 2^25: the product < 2^59)."""

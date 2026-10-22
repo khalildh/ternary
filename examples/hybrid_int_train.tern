@@ -1877,6 +1877,33 @@ if mode == "train" { train(arg(1, "runs/hybrid-int")) }
 # as train's checkpoints measure it (the first eval_tokens as batches of B consecutive windows); with DIR/valid.img.bin
 # the image rows too (noimg=1, or a model without a projector: without them). seq= / batch= evaluate other windows
 # (e.g. a 1024-token model at 4096 with rope=yarn: YaRN over its window); a YaRN run's rope.npy gives its tables
+# bake STATE OUT: STATE's adapters merged into its base matrices (HM.bake_lora; tern/intref_hybrid.py bake_lora), written
+# as an ordinary state without adapters to OUT (with the cfg and the run's tokenizer / rope / qlevels / window files), for
+# the decoders and the chat harness; the base's optimizer state is kept
+if mode == "bake" {
+    let dir = arg(1, "")
+    let out = arg(2, "")
+    if dir == "" | out == "" { panic("bake STATE OUT") }
+    let c = HM.cfg_of(load_tensor(cfg_path(dir), "int64", 1))
+    setup_groups(c, dir)
+    let P = load_state(c, dir, 0)
+    let rm = lora_of(lora_kept(run_file(dir, "lora.npy")))
+    if rm[0] == 0 { panic(format("bake: {} has no adapters (lora.npy)", dir)) }
+    setup_lora(c, rm, 0, dir, false)
+    let na = fdiv(len(HM.lora_names(c)), 2)
+    HM.bake_lora(c, P, isqrt(tensor([c.D0 * 268435456], "int64"))[0])
+    HM.lora_off()
+    save_state(c, HM.ctx(c, false), P, out)
+    save_tensor(out + "/cfg.npy", HM.cfg_vec(c))
+    let tk = run_file(dir, "tokenizer.json")
+    if tk != "" { write_file(out + "/tokenizer.json", read_file(tk)) }
+    for f in ["rope.npy", "qlevels.npy", "window.npy"] {
+        let src = run_file(dir, f)
+        if src != "" { save_tensor(out + "/" + f, load_tensor(src, "int64", 1)) }
+    }
+    print(format("bake: {} -> {} ({} adapters merged)", dir, out, na))
+}
+
 if mode == "eval" {
     let dir = arg(1, "")
     let c = HM.cfg_of(load_tensor(cfg_path(dir), "int64", 1))

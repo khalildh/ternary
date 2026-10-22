@@ -218,3 +218,35 @@ def test_train_resume_eval(tmp_path, cpu_exe):
     # without the adapters (lora=0 on eval's state is not an option: from= with lora=0 drops them)
     base_tr = IH.Trainer(cfg, par)
     assert base_tr.evaluate(np.fromfile(data / "valid.bin", np.uint16).astype(np.int64), 128)[0] != tot
+
+
+def test_bake_spec_identity_and_effect(tmp_path):
+    """B = 0 bakes to the base, bit for bit; trained adapters bake into masters whose forward is close to the adapted
+    model's (closer than the base's)."""
+    cfg, par, toks, tgts = small(tmp_path)
+    lp = IH.lora_init(cfg, 4, IH.SITES, 0)
+    same = IH.bake_lora(cfg, par, lp, 4, IH.SITES)
+    assert all(np.array_equal(same[k], par[k]) for k in par)
+    tr = IH.Trainer(cfg, par, steps=30, warmup=2, lora=4)
+    for _ in range(30):
+        tr.step(toks[0], tgts[0])
+    out = tr.params()
+    baked = IH.bake_lora(cfg, par, out, 4, IH.SITES)
+    la = tr.forward(toks[0], tgts[0])["loss"].sum()
+    lb = IH.Trainer(cfg, baked).forward(toks[0], tgts[0])["loss"].sum()
+    l0 = IH.Trainer(cfg, par).forward(toks[0], tgts[0])["loss"].sum()
+    assert abs(lb - la) < 0.25 * abs(l0 - la), (l0, la, lb)
+
+
+def test_bake_interpreter_matches_spec(tmp_path):
+    d = make_dir(tmp_path / "m", seed=5)
+    run([sys.executable, "-m", "tern"] + steps_cmd(d, 3, 10, 2, ["lora=2", "lora_sites=o,C"]), {"TERN_DEVICE": "cpu"})
+    run([sys.executable, "-m", "tern", str(PROG), "bake", str(d / "tern"), str(d / "baked")], {"TERN_DEVICE": "cpu"})
+    cfg = IH.Cfg.load(d)
+    st = load_state_dir(cfg, d / "tern", 2, ("o", "C"))
+    want = IH.bake_lora(cfg, st, st, 2, ("o", "C"))
+    got = load_state_dir(cfg, d / "baked")
+    for n in got:
+        assert np.array_equal(got[n], want[n]), n
+    assert not (d / "baked" / "0.o.la.npy").exists() and not (d / "baked" / "lora.npy").exists()
+    assert not np.array_equal(got["1.C"], st["1.C"])

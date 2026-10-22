@@ -306,6 +306,46 @@ fn lora_bwd(l, s, dY: tensor[int32, 2], x8, a: tensor[int64, 1], A_, seed, t) ->
     lin_dx(dz, A, dX, sl, ctr + 3, 0)
     return dX
 }
+# the adapters off (LRK[0] = 0: lora_on false; their matrices stay in LORA)
+fn lora_off() { LRK[0] = 0 }
+# Merge the adapters into the base's int16 masters (tern/intref_hybrid.py bake_lora, integers only): per adapted
+# matrix W (site s of layer l), row values S = P e 2^24 k1 + eB (B8 (A8 eA)) k2 (units 2^-64; the cube's k1 = sqd, k2 =
+# 2^14: the adapter adds B A xy, the cube sqrt(D) C xy; others 1, 1), P' = round(S / (e' 2^24 k1)) with e' = e doubled
+# until |P'| <= 32512; W's master, scales and int8 copy rewritten in place (its rule state kept)
+fn bake_lora(c: Cfg, P: Params, sqd) {
+    for l in 0..c.NL {
+        for s in 0..4 {
+            if lora_has(l, s) {
+                let k = LIDX[4 * l + s]
+                let A = LORA[2 * k]
+                let Bm = LORA[2 * k + 1]
+                let M = P.mats[mi(l, s)]
+                let k1 = 1
+                let k2 = 1
+                if s == 3 {
+                    k1 = sqd
+                    k2 = 16384
+                }
+                let BA = cast(cast(Bm.W, "int64") @ (cast(A.W, "int64") * col(A.e)), "int128") * col(cast(Bm.e, "int128"))
+                let S = cast(M.P, "int128") * col(cast(M.e, "int128") * (16777216 * k1)) + BA * k2
+                let e2 = M.e + 0
+                let P2 = zeros("int128", [0, 0])
+                let more = true
+                while more {
+                    let den = col(cast(e2, "int128") * (16777216 * k1))
+                    P2 = floordiv(S * 2 + den, den * 2)
+                    let big = gt(tsum(cast(gt(P2, QMAX16), "int64") + cast(lt(P2, -QMAX16), "int64")), 0)
+                    more = tsum(cast(big, "int64")) > 0
+                    e2 = where(big, e2 * 2, e2)
+                }
+                if tmax(e2) >= E_MAX { panic(format("bake: matrix {}: a row scale reached 2^29", mi(l, s))) }
+                assign(M.P, cast(cast(P2, "int64"), "int16"))
+                assign(M.e, e2)
+                assign(M.W, cast(rshr(cast(M.P, "int64"), 8), "int8"))
+            }
+        }
+    }
+}
 # dst = satc(dst + v)
 fn add_into(dst: tensor[int32, 2], v: tensor[int32, 2]) { assign(dst, satc(cast(dst, "int64") + cast(v, "int64"))) }
 
