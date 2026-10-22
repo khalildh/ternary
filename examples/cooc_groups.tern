@@ -26,7 +26,9 @@
 #   uv run python -m tern.compiler $B --run -- sketch TOKENS.bin out=PREFIX       # PREFIX.x.npy, PREFIX.n.npy
 #
 # Options (key=value): V (177147), K (256: sketch width), NZ (4: nonzeros per context), L (1: positions back),
-# start / count (the tokens used; count 0: to the end), decay (32768: Q16), iters (25), seed (0); score: train (required),
+# start / count (the tokens used; count 0: to the end), decay (32768: Q16), iters (25), seed (0); R (0: positions
+# after), rweight (65536: Q16), parts (a parts mode .npy) and prior (20), seeds (1: k-means starts, the best by the
+# class-bigram log-likelihood), xpasses (0: exchange passes), xtop (8), xmin (10); score: train (required),
 # test (0: all after train), maps (comma-separated .npy), dist (1,3), alpha (20). Token files: uint16 or uint32
 # (tern/std/tokfile.tern).
 
@@ -469,6 +471,38 @@ fn apply_move(w, g1, g2, bg, ncg, ng, groups) {
     groups[w] = g2
 }
 
+fn xlogx_table() {
+    let tab = floats_zeros(XT)
+    for v in 1..XT { tab[v] = float(v) * log(float(v)) }
+    return tab
+}
+
+# N(c, g) (V · NG: the bigrams with first token c and second token in group g) and N(g)
+fn class_counts(groups, bg) {
+    let (ptr, ctx, cnt, nw) = bg
+    let V = len(groups)
+    let ncg = ints_zeros(V * NG)
+    let ng = ints_zeros(NG)
+    for w in 0..V {
+        for k in ptr[w]..ptr[w + 1] { ncg[ctx[k] * NG + groups[w]] = ncg[ctx[k] * NG + groups[w]] + cnt[k] }
+        ng[groups[w]] = ng[groups[w]] + nw[w]
+    }
+    return (ncg, ng)
+}
+
+# the class-bigram log-likelihood of the bigrams up to the terms no map changes: sum_{c,g} N(c,g) log N(c,g) -
+# sum_g N(g) log N(g) (nats; summed in index order)
+fn loglik(groups, bg) {
+    let tab = xlogx_table()
+    let (ncg, ng) = class_counts(groups, bg)
+    let s = 0.0
+    for k in 0..len(ncg) {
+        if ncg[k] > 0 { s = s + xlogx(tab, ncg[k]) }
+    }
+    for g in 0..NG { s = s - xlogx(tab, ng[g]) }
+    return s
+}
+
 fn cmp_desire(x, y) {
     let (lx, hx, dx, gx, wx) = x
     let (ly, hy, dy, gy, wy) = y
@@ -481,15 +515,9 @@ fn cmp_desire(x, y) {
 # their gains, and a pair swaps when both moves, evaluated in turn on the current counts, gain together
 fn exchange(groups, cand, T, bg, xmin, passes) {
     let (ptr, ctx, cnt, nw) = bg
-    let tab = floats_zeros(XT)
-    for v in 1..XT { tab[v] = float(v) * log(float(v)) }
+    let tab = xlogx_table()
     let V = len(groups)
-    let ncg = ints_zeros(V * NG)
-    let ng = ints_zeros(NG)
-    for w in 0..V {
-        for k in ptr[w]..ptr[w + 1] { ncg[ctx[k] * NG + groups[w]] = ncg[ctx[k] * NG + groups[w]] + cnt[k] }
-        ng[groups[w]] = ng[groups[w]] + nw[w]
-    }
+    let (ncg, ng) = class_counts(groups, bg)
     for pass in 0..passes {
         let t0 = clock_ns()
         let des = []
@@ -730,15 +758,38 @@ if mode == "score" {
         let seed = iopt("seed", 0)
         let q = vectors(x, n, V, (K, L, R), (iopt("decay", 32768), iopt("rweight", 65536)), parts, iopt("prior", 20), seed)
         let D = (L + R) * K
-        let (asg, sc) = kmeans(q, V, D, iopt("iters", 25), seed)
-        let groups = ints_zeros(V)
-        for i in 0..V - NSPEC { groups[NSPEC + i] = asg[i] }
         let passes = iopt("xpasses", 0)
+        let seeds = iopt("seeds", 1)
+        let bg = (ints_zeros(0), ints_zeros(0), ints_zeros(0), ints_zeros(0))
+        if passes > 0 | seeds > 1 {
+            let t1 = clock_ns()
+            bg = bigrams(path, start, stop, V)
+            print(format("bigrams in {} ms", ms_since(t1)))
+        }
+        # k-means from `seeds` starts (seed, seed + 1, ...): the map of the highest class-bigram log-likelihood
+        let groups = ints_zeros(V)
+        let sc = ints_zeros(0)
+        let best = 0.0
+        for s in 0..seeds {
+            let (asg, scs) = kmeans(q, V, D, iopt("iters", 25), seed + s)
+            let gs = ints_zeros(V)
+            for i in 0..V - NSPEC { gs[NSPEC + i] = asg[i] }
+            let better = s == 0
+            if seeds > 1 {
+                let ll = loglik(gs, bg)
+                print(format("seed {}: class-bigram log-likelihood {} nats", seed + s, f3(ll)))
+                if s == 0 || ll > best {
+                    best = ll
+                    better = true
+                }
+            }
+            if better {
+                groups = gs
+                sc = scs
+            }
+        }
         if passes > 0 {
             let T = iopt("xtop", 8)
-            let t1 = clock_ns()
-            let bg = bigrams(path, start, stop, V)
-            print(format("bigrams in {} ms", ms_since(t1)))
             exchange(groups, top_groups(sc, V - NSPEC, T), T, bg, iopt("xmin", 10), passes)
         }
         check_map(groups, V, out)

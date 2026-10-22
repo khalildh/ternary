@@ -186,19 +186,40 @@ def ref_groups(q, D, iters, seed=0):
     return ref_kmeans(q, D, iters, seed)[0]
 
 
+TAB = [0.0] + [float(v) * math.log(float(v)) for v in range(1, 65536)]
+
+
+def xl(x):
+    return TAB[x] if x < 65536 else float(x) * math.log(float(x))
+
+
+def ref_bigrams(ids):
+    keys, cnt = np.unique(ids[1:] * V + ids[:-1], return_counts=True)
+    w_of, ctx = keys // V, keys % V
+    ptr = np.concatenate([[0], np.cumsum(np.bincount(w_of, minlength=V))])
+    nw = np.bincount(w_of, weights=cnt, minlength=V).astype(np.int64)
+    return w_of, ctx, cnt, ptr, nw
+
+
+def ref_loglik(g, ids):
+    w_of, ctx, cnt, _, nw = ref_bigrams(ids)
+    ncg = np.zeros(V * NG, np.int64)
+    np.add.at(ncg, ctx * NG + g[w_of], cnt)
+    ng = np.bincount(g, weights=nw, minlength=NG).astype(np.int64)
+    s = 0.0
+    for k in np.flatnonzero(ncg):
+        s = s + xl(int(ncg[k]))
+    for k in range(NG):
+        s = s - xl(int(ng[k]))
+    return s
+
+
 def ref_exchange(g, sc, ids, T, xmin, passes):
     """The exchange passes on the bigrams of ids, candidates the T best groups of sc (examples/cooc_groups.tern
     exchange, the same float operations in the same order)."""
     g = g.copy()
     cand = np.stack([np.argsort(-row, kind="stable")[:T] for row in sc])
-    keys, cnt = np.unique(ids[1:] * V + ids[:-1], return_counts=True)
-    w_of, ctx = keys // V, keys % V
-    ptr = np.concatenate([[0], np.cumsum(np.bincount(w_of, minlength=V))])
-    nw = np.bincount(w_of, weights=cnt, minlength=V).astype(np.int64)
-    tab = [0.0] + [float(v) * math.log(float(v)) for v in range(1, 65536)]
-
-    def xl(x):
-        return tab[x] if x < 65536 else float(x) * math.log(float(x))
+    w_of, ctx, cnt, ptr, nw = ref_bigrams(ids)
     ncg = np.zeros(V * NG, np.int64)
     np.add.at(ncg, ctx * NG + g[w_of], cnt)
     ng = np.bincount(g, weights=nw, minlength=NG).astype(np.int64)
@@ -366,10 +387,18 @@ def test_right_context_prior_exchange_equal_reference(tmp_path, exe):
     np.save(tmp_path / "parts.npy", parts)
     out = tmp_path / "g.npy"
     stdout = run(exe, "groups", path, f"out={out}", f"K={k}", f"NZ={nz}", "L=1", "R=1", f"count={n_train}",
-                 f"iters={iters}", f"parts={tmp_path / 'parts.npy'}", "prior=8", "xpasses=3", f"xtop={T}", "xmin=2")
-    assert "exchange pass 0" in stdout
+                 f"iters={iters}", f"parts={tmp_path / 'parts.npy'}", "prior=8", "xpasses=3", f"xtop={T}", "xmin=2",
+                 "seeds=3")
+    assert "exchange pass 0" in stdout and "seed 2:" in stdout
     x, n = ref_sketch(tr, k, nz, 1, 1)
-    g, sc = ref_kmeans(ref_vectors(x, n, k, 1, 1, parts=parts, prior=8), 2 * k, iters)
+    q = ref_vectors(x, n, k, 1, 1, parts=parts, prior=8)
+    g = sc = best = None
+    for s in range(3):
+        gs, scs = ref_kmeans(q, 2 * k, iters, seed=s)
+        ll = ref_loglik(gs, tr)
+        assert f"seed {s}: class-bigram log-likelihood {f3(ll)} nats" in stdout
+        if best is None or ll > best:
+            g, sc, best = gs, scs, ll
     want = ref_exchange(g, sc, tr, T, 2, 3)
     got = np.load(out)
     assert (got == want).all()
