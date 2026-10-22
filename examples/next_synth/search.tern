@@ -1,0 +1,512 @@
+# Search traces with backtracking (Stream of Search, Gandhi et al. 2024): small exactly checkable puzzles whose
+# traces try a move, hit a dead end, back up and go on until they succeed, then check the solution.
+#
+#   countdown  reach a target from 4 numbers with + - * / (the 24 game: target 24 from 1..13), depth-first with the
+#              closest results first; a pair of numbers is tried in one line ("29 7 : 29 + 7 = 36 , ... : no")
+#   maze       a grid maze, walked depth first (moves toward the exit first) from S to E, dead ends backed out of
+#   sudoku     a 4x4 sudoku filled cell by cell, digits 1-4 in order, backing up when no digit fits
+
+import util
+from util import fdiv, fmod, pick, chance
+
+# ---------------------------------------------------------------- countdown
+
+type Num = { v: int, e: str }
+type Child = { score: int, x: Num, y: Num, op: str, r: Num, rest: list[Num] }
+
+fn values(ns: list[Num]) -> str {
+    let s = []
+    for n in ns { push(s, str(n.v)) }
+    return join(s, " ")
+}
+
+fn by_score(a: Child, b: Child) -> trit { return a.score <=> b.score }
+
+# the results of x op y (x.v >= y.v): (value, op), only positive whole results, no * 1 / / 1
+fn results(x: Num, y: Num) -> list[(int, str)] {
+    let out = [(x.v + y.v, "+")]
+    if x.v - y.v > 0 { push(out, (x.v - y.v, "-")) }
+    if y.v > 1 { push(out, (x.v * y.v, "*")) }
+    if y.v > 1 && fmod(x.v, y.v) == 0 { push(out, (fdiv(x.v, y.v), "/")) }
+    return out
+}
+
+fn combine(x: Num, y: Num, v: int, op: str) -> Num {
+    return Num { v: v, e: "(" + x.e + " " + op + " " + y.e + ")" }
+}
+
+fn strip(e: str) -> str {
+    if starts_with(e, "(") && ends_with(e, ")") { return substr(e, 1, len(e) - 1) }
+    return e
+}
+
+# depth-first search; path: the steps on the way down; lines: the budget left (lines[0]); the found number or None
+fn cd_dfs(ns: list[Num], target: int, out: list[str], path: list[str], budget: list[int]) -> Option[Num] {
+    if len(ns) == 2 {
+        let x = ns[0]
+        let y = ns[1]
+        if y.v > x.v {
+            x = ns[1]
+            y = ns[0]
+        }
+        let parts = []
+        for ro in results(x, y) {
+            push(parts, format("{} {} {} = {}", x.v, ro.1, y.v, ro.0))
+            if ro.0 == target {
+                push(out, format("{} {} : {} : found", x.v, y.v, join(parts, " , ")))
+                push(path, format("{} {} {} = {}", x.v, ro.1, y.v, ro.0))
+                return Some(combine(x, y, ro.0, ro.1))
+            }
+        }
+        push(out, format("{} {} : {} : no", x.v, y.v, join(parts, " , ")))
+        budget[0] = budget[0] - 1
+        return None
+    }
+    let kids = []
+    for i in 0..len(ns) {
+        for j in (i + 1)..len(ns) {
+            let x = ns[i]
+            let y = ns[j]
+            if y.v > x.v {
+                x = ns[j]
+                y = ns[i]
+            }
+            let rest = []
+            for k in 0..len(ns) {
+                if k != i && k != j { push(rest, ns[k]) }
+            }
+            for ro in results(x, y) {
+                let r = combine(x, y, ro.0, ro.1)
+                push(kids, Child { score: abs(ro.0 - target), x: x, y: y, op: ro.1, r: r, rest: rest })
+            }
+        }
+    }
+    sort_by(kids, by_score)
+    let limit = len(kids)
+    if len(ns) == 3 { limit = min(limit, 5) }
+    for k in 0..limit {
+        if budget[0] <= 0 { return None }
+        let c = kids[k]
+        let next = [c.r]
+        for n in c.rest { push(next, n) }
+        push(out, format("try {} {} {} = {} , left {}", c.x.v, c.op, c.y.v, c.r.v, values(next)))
+        push(path, format("{} {} {} = {}", c.x.v, c.op, c.y.v, c.r.v))
+        budget[0] = budget[0] - 1
+        match cd_dfs(next, target, out, path, budget) {
+            Some(f) => { return Some(f) }
+            None => {}
+        }
+        pop(path)
+        if k + 1 < limit && budget[0] > 0 { push(out, format("back to {}", values(ns))) }
+    }
+    if len(ns) == 3 { push(out, format("{} : dead end", values(ns))) }
+    return None
+}
+
+# a reachable countdown target from nums: combine them in a random order with random valid operations
+fn reachable(nums: list[int]) -> int {
+    let vs = []
+    for n in nums { push(vs, n) }
+    shuffle(vs)
+    let acc = vs[0]
+    for i in 1..len(vs) {
+        let y = vs[i]
+        let u = rand_int(0, 3)
+        if u == 0 { acc = acc + y } else if u == 1 && acc > y {
+            acc = acc - y
+        } else if u == 2 || (u == 3 && fmod(acc, y) != 0) {
+            acc = acc * y
+        } else if u == 3 {
+            acc = fdiv(acc, y)
+        } else {
+            acc = acc + y
+        }
+    }
+    return acc
+}
+
+# (doc, backtracked) or None when the trace search did not find the target within its budget
+fn countdown_doc(stats: list[int]) -> Option[(str, logic)] {
+    let nums = []
+    let target = 24
+    let game24 = chance(0.35)
+    if game24 {
+        for i in 0..4 { push(nums, rand_int(1, 13)) }
+    } else {
+        let large = rand_int(0, 2)
+        let bigs = [25, 50, 75, 100]
+        shuffle(bigs)
+        for i in 0..large { push(nums, bigs[i]) }
+        while len(nums) < 4 { push(nums, rand_int(1, 10)) }
+        target = reachable(nums)
+        if target < 10 | target > 999 { return None }
+    }
+    let ns = []
+    for n in nums { push(ns, Num { v: n, e: str(n) }) }
+    let out = []
+    let path = []
+    let budget = [45]
+    push(out, format("start {}", values(ns)))
+    let found = cd_dfs(ns, target, out, path, budget)
+    if is_none(found) { return None }
+    let f = unwrap(found)
+    let trace = join(out, " . ")
+    let back = contains(trace, "back to") | contains(trace, "dead end")
+    let expr = strip(f.e)
+    push(out, format("solution : {} = {}", expr, target))
+    push(out, format("check : {} : ok", join(path, " , ")))
+    let numtxt = []
+    for n in nums { push(numtxt, str(n)) }
+    let q = format("Use the numbers {} once each with + - * / to make {}.", join(numtxt, " "), target)
+    if game24 { q = format("Make 24 from {} using + - * / (each number once).", join(numtxt, " ")) }
+    let reply = util.THINK + " " + join(out, " . ") + " " + util.UNTHINK + " " + format("{} = {}", expr, target)
+    stats[0] = stats[0] + 1
+    return Some((util.chat_doc(q, reply), back))
+}
+
+# ---------------------------------------------------------------- mazes
+
+fn cell_text(r: int, c: int) -> str { return format("({},{})", r + 1, c + 1) }
+
+let DR = [-1, 0, 1, 0]
+let DC = [0, 1, 0, -1]
+let DNAME = ["up", "right", "down", "left"]
+
+fn maze_doc(stats: list[int]) -> (str, logic) {
+    let R = rand_int(3, 6)
+    let C = rand_int(3, 6)
+    let H = 2 * R + 1
+    let W = 2 * C + 1
+    let g = []
+    for i in 0..H * W { push(g, 0) }
+    # carve a perfect maze: randomized depth-first over the cells
+    let seen = []
+    for i in 0..R * C { push(seen, false) }
+    let stack = [0]
+    seen[0] = true
+    g[1 * W + 1] = 1
+    while len(stack) > 0 {
+        let cur = stack[len(stack) - 1]
+        let cr = fdiv(cur, C)
+        let cc = cur - cr * C
+        let opts = []
+        for d in 0..4 {
+            let nr = cr + DR[d]
+            let nc = cc + DC[d]
+            if nr >= 0 && nr < R && nc >= 0 && nc < C && seen[nr * C + nc] == false { push(opts, d) }
+        }
+        if len(opts) == 0 {
+            pop(stack)
+        } else {
+            let d = opts[rand_int(0, len(opts) - 1)]
+            let nr = cr + DR[d]
+            let nc = cc + DC[d]
+            seen[nr * C + nc] = true
+            g[(2 * cr + 1 + DR[d]) * W + 2 * cc + 1 + DC[d]] = 1
+            g[(2 * nr + 1) * W + 2 * nc + 1] = 1
+            push(stack, nr * C + nc)
+        }
+    }
+    let s = rand_int(0, R * C - 1)
+    let e = rand_int(0, R * C - 1)
+    while e == s { e = rand_int(0, R * C - 1) }
+    let sr = 2 * fdiv(s, C) + 1
+    let sc = 2 * (s - fdiv(s, C) * C) + 1
+    let er = 2 * fdiv(e, C) + 1
+    let ec = 2 * (e - fdiv(e, C) * C) + 1
+    let rows = []
+    for r in 0..H {
+        let line = ""
+        for c in 0..W {
+            if r == sr && c == sc { line = line + "S" } else if r == er && c == ec {
+                line = line + "E"
+            } else if g[r * W + c] == 1 {
+                line = line + "."
+            } else {
+                line = line + "#"
+            }
+        }
+        push(rows, line)
+    }
+    # depth-first walk from S, moves toward E first
+    let out = [format("start at S {}", cell_text(sr, sc))]
+    let visited = []
+    for i in 0..H * W { push(visited, false) }
+    let pr = [sr]
+    let pc = [sc]
+    let moves = []
+    visited[sr * W + sc] = true
+    let back = false
+    let steps = 0
+    while true {
+        let r = pr[len(pr) - 1]
+        let c = pc[len(pc) - 1]
+        if r == er && c == ec { break }
+        let best = -1
+        let bestd = 1000
+        for d in 0..4 {
+            let nr = r + DR[d]
+            let nc = c + DC[d]
+            if g[nr * W + nc] == 1 && visited[nr * W + nc] == false {
+                let dist = abs(er - nr) + abs(ec - nc)
+                if dist < bestd {
+                    best = d
+                    bestd = dist
+                }
+            }
+        }
+        if best < 0 {
+            # back up to the last square with an untried open neighbour
+            let dead = cell_text(r, c)
+            while true {
+                pop(pr)
+                pop(pc)
+                pop(moves)
+                let br = pr[len(pr) - 1]
+                let bc = pc[len(pc) - 1]
+                let open = false
+                for d in 0..4 {
+                    if g[(br + DR[d]) * W + bc + DC[d]] == 1 && visited[(br + DR[d]) * W + bc + DC[d]] == false { open = true }
+                }
+                if open { break }
+            }
+            push(out, format("dead end at {} , back to {}", dead, cell_text(pr[len(pr) - 1], pc[len(pc) - 1])))
+            back = true
+        } else {
+            let nr = r + DR[best]
+            let nc = c + DC[best]
+            visited[nr * W + nc] = true
+            push(pr, nr)
+            push(pc, nc)
+            push(moves, best)
+            push(out, format("{} to {}", DNAME[best], cell_text(nr, nc)))
+        }
+        steps = steps + 1
+    }
+    # the path as runs of one direction, and its check: replay the runs from S
+    let runs = []
+    let replay = []
+    let i = 0
+    let r = sr
+    let c = sc
+    while i < len(moves) {
+        let d = moves[i]
+        let k = 0
+        while i < len(moves) && moves[i] == d {
+            k = k + 1
+            i = i + 1
+        }
+        r = r + k * DR[d]
+        c = c + k * DC[d]
+        push(runs, format("{} {}", DNAME[d], k))
+        push(replay, format("{} {} to {}", DNAME[d], k, cell_text(r, c)))
+    }
+    push(out, format("path : {} ({} moves)", join(runs, " , "), len(moves)))
+    let ok = "ok"
+    if r != er | c != ec { ok = "wrong" }
+    push(out, format("check from S {} : {} , at E {} : {}", cell_text(sr, sc), join(replay, " , "), cell_text(er, ec), ok))
+    let q = format("Find a path from S to E in this maze (# is a wall, . is open; rows and columns count from 1 at the top left):\n{}", join(rows, "\n"))
+    let reply = util.THINK + " " + join(out, " . ") + " " + util.UNTHINK + " " + join(runs, " , ")
+    stats[1] = stats[1] + 1
+    return (util.chat_doc(q, reply), back)
+}
+
+# ---------------------------------------------------------------- 4x4 sudoku
+
+fn sd_conflict(g: list[int], cell: int, v: int) -> str {
+    let r = fdiv(cell, 4)
+    let c = cell - 4 * r
+    for k in 0..4 {
+        if k != c && g[4 * r + k] == v { return "row" }
+    }
+    for k in 0..4 {
+        if k != r && g[4 * k + c] == v { return "column" }
+    }
+    let br = 2 * fdiv(r, 2)
+    let bc = 2 * fdiv(c, 2)
+    for i in br..br + 2 {
+        for j in bc..bc + 2 {
+            if (i != r || j != c) && g[4 * i + j] == v { return "box" }
+        }
+    }
+    return ""
+}
+
+# the number of solutions of g (0 = blank), up to 2
+fn sd_count(g: list[int], from: int) -> int {
+    let cell = from
+    while cell < 16 && g[cell] != 0 { cell = cell + 1 }
+    if cell == 16 { return 1 }
+    let n = 0
+    for v in 1..5 {
+        if sd_conflict(g, cell, v) == "" {
+            g[cell] = v
+            n = n + sd_count(g, cell + 1)
+            g[cell] = 0
+            if n >= 2 { return n }
+        }
+    }
+    return n
+}
+
+fn sd_name(cell: int) -> str { return format("r{}c{}", fdiv(cell, 4) + 1, cell - 4 * fdiv(cell, 4) + 1) }
+
+fn sd_rows(g: list[int], sep: str) -> list[str] {
+    let rows = []
+    for r in 0..4 {
+        let s = ""
+        for c in 0..4 {
+            if g[4 * r + c] == 0 { s = s + "." } else { s = s + str(g[4 * r + c]) }
+        }
+        push(rows, s)
+    }
+    return rows
+}
+
+fn sudoku_doc(stats: list[int]) -> (str, logic) {
+    # a random solution: the base grid with digits relabelled, rows / columns swapped within bands, bands swapped
+    let base = [1, 2, 3, 4, 3, 4, 1, 2, 2, 1, 4, 3, 4, 3, 2, 1]
+    let lab = [1, 2, 3, 4]
+    shuffle(lab)
+    let rp = [0, 1, 2, 3]
+    if chance(0.5) { rp = [1, 0, 2, 3] }
+    if chance(0.5) { rp = [rp[0], rp[1], rp[3], rp[2]] }
+    if chance(0.5) { rp = [rp[2], rp[3], rp[0], rp[1]] }
+    let cp = [0, 1, 2, 3]
+    if chance(0.5) { cp = [1, 0, 2, 3] }
+    if chance(0.5) { cp = [cp[0], cp[1], cp[3], cp[2]] }
+    if chance(0.5) { cp = [cp[2], cp[3], cp[0], cp[1]] }
+    let tr = chance(0.5)
+    let sol = []
+    for r in 0..4 {
+        for c in 0..4 {
+            let i = rp[r]
+            let j = cp[c]
+            if tr {
+                let t = i
+                i = j
+                j = t
+            }
+            push(sol, lab[base[4 * i + j] - 1])
+        }
+    }
+    # blanks: remove cells in a random order while the solution stays unique
+    let g = []
+    for v in sol { push(g, v) }
+    let order = []
+    for i in 0..16 { push(order, i) }
+    shuffle(order)
+    let want = rand_int(7, 11)
+    let blanks = 0
+    for cell in order {
+        if blanks >= want { break }
+        let v = g[cell]
+        g[cell] = 0
+        if sd_count(g, 0) == 1 { blanks = blanks + 1 } else { g[cell] = v }
+    }
+    let puzzle = sd_rows(g, "")
+    let cells = []
+    for i in 0..16 {
+        if g[i] == 0 { push(cells, i) }
+    }
+    # depth-first fill in reading order, digits in order
+    let out = []
+    let k = 0
+    let start = [1]
+    for i in 1..len(cells) { push(start, 1) }
+    let back = false
+    let again = false
+    while k < len(cells) {
+        let cell = cells[k]
+        let tries = []
+        let placed = false
+        let v = start[k]
+        while v <= 4 {
+            let why = sd_conflict(g, cell, v)
+            if why == "" {
+                push(tries, format("{} ok", v))
+                g[cell] = v
+                placed = true
+                break
+            }
+            push(tries, format("{} no ({})", v, why))
+            v = v + 1
+        }
+        let name = sd_name(cell)
+        if again { name = name + " again" }
+        again = false
+        if placed {
+            push(out, format("{} : {}", name, join(tries, " , ")))
+            start[k] = v + 1
+            k = k + 1
+        } else {
+            start[k] = 1
+            g[cell] = 0
+            k = k - 1
+            let msg = "none fits"
+            if len(tries) == 0 { msg = "no digit left" }
+            if len(tries) > 0 { msg = join(tries, " , ") + " : none fits" }
+            push(out, format("{} : {} , back to {}", name, msg, sd_name(cells[k])))
+            g[cells[k]] = 0
+            back = true
+            again = true
+        }
+    }
+    let rows = sd_rows(g, "")
+    let cols = []
+    for c in 0..4 {
+        let s = ""
+        for r in 0..4 { s = s + str(g[4 * r + c]) }
+        push(cols, s)
+    }
+    let boxes = []
+    for b in 0..4 {
+        let br = 2 * fdiv(b, 2)
+        let bc = 2 * (b - 2 * fdiv(b, 2))
+        let s = ""
+        for i in br..br + 2 {
+            for j in bc..bc + 2 { s = s + str(g[4 * i + j]) }
+        }
+        push(boxes, s)
+    }
+    push(out, format("grid {}", join(rows, " / ")))
+    push(out, format("check rows {} , columns {} , boxes {} : each holds 1 2 3 4 : ok", join(rows, " "), join(cols, " "),
+                     join(boxes, " ")))
+    let q = format("Fill in this 4x4 sudoku (each row, column and 2x2 box holds 1 2 3 4; . is blank):\n{}", join(puzzle, "\n"))
+    let reply = util.THINK + " " + join(out, " . ") + " " + util.UNTHINK + " " + join(rows, "\n")
+    stats[2] = stats[2] + 1
+    return (util.chat_doc(q, reply), back)
+}
+
+# one search document; stats: [countdown, maze, sudoku, with a backtrack]. Traces without a backtrack are kept with
+# probability 1/4 (most traces should show a dead end and the way back).
+fn search_doc(stats: list[int]) -> str {
+    while true {
+        let u = rand_float()
+        let doc = ""
+        let back = false
+        if u < 0.45 {
+            match countdown_doc(stats) {
+                Some(d) => {
+                    doc = d.0
+                    back = d.1
+                }
+                None => { continue }
+            }
+        } else if u < 0.75 {
+            let d = maze_doc(stats)
+            doc = d.0
+            back = d.1
+        } else {
+            let d = sudoku_doc(stats)
+            doc = d.0
+            back = d.1
+        }
+        if back || chance(0.25) {
+            if back { stats[3] = stats[3] + 1 }
+            return doc
+        }
+        if u < 0.45 { stats[0] = stats[0] - 1 } else if u < 0.75 { stats[1] = stats[1] - 1 } else { stats[2] = stats[2] - 1 }
+    }
+    return ""
+}
