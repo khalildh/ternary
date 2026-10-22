@@ -103,6 +103,45 @@ Cost: 0.69 s per step on 4 x86 cores at D=512 (1.07 s with `mrl=2`), 1.28 s at D
 7.5 GB at D=512 (the 1.5 GB of ids, a V x D int64 gradient and its copies). The D=1024 table is 60M trits: 12 MB at 5
 trits per byte, against the float model's 125 MB.
 
+## Out of domain: NanoBEIR
+
+The blog's own benchmark: 13 small BEIR sets (zeta-alpha-ai/Nano*: about 50 queries against 2k to 6k documents
+each), NDCG@10 with binary relevance, the mean over the sets. None of it is GooAQ, and the ternary tables (and their
+tokenizer) saw only GooAQ.
+
+```sh
+uv run --with pyarrow python -m static_embed.nanobeir fetch          # DIR/nanobeir/<set>/{corpus,queries}.txt, qrels.tsv
+# ids: static_embed_prep.tern with T = 1024 for documents (8192 for NanoTouche2020: 904 of its 5745 are longer), 128 for queries
+uv run python -m static_embed.nanobeir baseline                      # the float model
+uv run python -m tern.compiler examples/static_embed.tern --run -- eval_only=1 init=table.npy D=1024 idf=5 wmax=4 \
+    save_weights=data/static_embed/weights_idf5_w4.npy             # the token weights the table was trained with
+uv run python -m tern.compiler examples/static_embed_beir.tern --run -- table=table.npy \
+    weights=data/static_embed/weights_idf5_w4.npy
+```
+
+`static_embed_beir.tern` sums in int64 (long documents would clip in int8) and ranks by S_qd / |d| with |d| to 10
+fractional bits (with integer norms near-ties reordered: 41.12 against numpy's 40.54 on NanoMSMARCO; now equal).
+
+| model | NanoBEIR NDCG@10 (mean of 13) |
+|---|---|
+| float `static-retrieval-mrl-en-v1`, D=1024 (here; the blog: 50.32) | 50.35 |
+| BM25 (the blog's: bm25s with stemming) | 45.18 |
+| float potion-base-8M (the blog's) | 44.21 |
+| **ternary, D=1024, weights, two passes** | **42.06** |
+| the same cut to D=512 | 40.12 |
+| ternary, D=512, weights, two passes | 39.97 |
+| ternary, D=512, no weights, two passes; weighted at evaluation | 33.63; 39.31 |
+| float GloVe 6B 300d (the blog's) | 32.93 |
+
+Per set (ternary D=1024 / float): ArguAna 33.0 / 41.2, ClimateFEVER 26.0 / 33.1, DBPedia 42.3 / 56.8,
+FEVER 47.4 / 69.2, FiQA 30.4 / 36.5, HotpotQA 55.7 / 65.5, MSMARCO 40.5 / 40.4, NFCorpus 20.5 / 32.4, NQ 31.6 / 45.3,
+Quora 84.6 / 89.5, SCIDOCS 26.2 / 26.4, SciFact 52.0 / 61.1, Touche 56.2 / 57.0.
+
+Out of domain the gap is 8.3 points (in domain, on GooAQ, 5.3 MRR@10). The float model trained on 13 datasets, MS
+MARCO among them, and the ternary one on GooAQ alone. Still the two are level on NanoMSMARCO, SCIDOCS and Touche; the
+large gaps are FEVER, DBPedia, NQ and NFCorpus (claim verification, entities, Wikipedia passages, medical
+abstracts), kinds of retrieval GooAQ's short web answers do not teach.
+
 ## Reading
 
 - Token weights are the largest gain: at evaluation alone they add 8 points to a table trained without them, and
@@ -118,6 +157,7 @@ trits per byte, against the float model's 125 MB.
 
 ## Next
 
-- More data: the blog's other retrieval sets (MS MARCO, SQuAD, PAQ, ..., all on Hugging Face).
+- More data: the blog's other retrieval sets (MS MARCO, SQuAD, PAQ, ..., all on Hugging Face): the NanoBEIR gaps are
+  where GooAQ has nothing like the task.
 - Learned token weights (a small integer per token, trained with the table) instead of fixed counts.
 - Speed of the trained embedder: encoding is `take_wsum` over trits, adds only.

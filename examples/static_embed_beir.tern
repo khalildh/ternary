@@ -1,0 +1,80 @@
+# NanoBEIR for the ternary static embedder (docs/static_embed.md): each set's queries against its documents,
+# NDCG@10 with binary relevance, as static_embed/nanobeir.py scores the float model. Embeddings are the weighted sums
+# of the table's rows, exact in int64 (long documents: no int8 clipping); documents are ranked by S_qd / |d|
+# (cosine up to the query's norm; |d| to 10 fractional bits), as integers, ties in document order.
+#   uv run python -m tern.compiler examples/static_embed_beir.tern --run -- table=T.npy [weights=W.npy] [dir=...] [k=D]
+# dir (data/static_embed/nanobeir): <set>/{corpus,queries}.{ids,len}.npy (examples/static_embed_prep.tern) and
+# <set>/qrels.tsv; weights: the trainer's save_weights (none: all 1); k: score on the first k dims only; sets
+# (comma-separated; default the 13).
+
+let argv = args()
+let OPTS = map_new()
+for a in argv {
+    let kv = split(a, "=")
+    if len(kv) != 2 { panic("static_embed_beir: arguments are key=value, not " + a) }
+    map_set(OPTS, kv[0], kv[1])
+}
+fn sopt(k, d) { return map_get_or(OPTS, k, d) }
+
+let SETS = ["NanoArguAna", "NanoClimateFEVER", "NanoDBPedia", "NanoFEVER", "NanoFiQA2018", "NanoHotpotQA", "NanoMSMARCO",
+            "NanoNFCorpus", "NanoNQ", "NanoQuoraRetrieval", "NanoSCIDOCS", "NanoSciFact", "NanoTouche2020"]
+
+fn arange(n) { return tensor(range(n), "int64") }
+fn col(v: tensor[int64, 1]) -> tensor[int64, 2] { return reshape(v, [len(v), 1]) }
+fn row(v: tensor[int64, 1]) -> tensor[int64, 2] { return reshape(v, [1, len(v)]) }
+
+# the weighted sums of a side's rows (int64, n x k)
+fn embed(E: tensor[trit, 2], WT: tensor[int64, 1], path, k) -> tensor[int64, 2] {
+    let ids = cast(load_tensor(path + ".ids.npy", "int32", 2), "int64")
+    let lens = cast(load_tensor(path + ".len.npy", "int32", 1), "int64")
+    let w = cast(lt(row(arange(shape(ids)[1])), col(lens)), "int64") * take(WT, ids)
+    return contiguous(transpose(transpose(take_wsum(E, ids, w))[0..k]))
+}
+
+fn ndcg10(d, E: tensor[trit, 2], WT: tensor[int64, 1], k) -> float {
+    let Q = embed(E, WT, d + "/queries", k)
+    let C = embed(E, WT, d + "/corpus", k)
+    let nc = max(isqrt(shl(tsum(C * C), 20)), 1)        # |d| 2^10
+    let n = shape(C)[0]
+    let top = to_ints(topk(floordiv(shl(Q @ transpose(C), 30), row(nc)), 10))
+    let rel = map_new()
+    let nrel = ints_zeros(shape(Q)[0])
+    for ln in split(read_file(d + "/qrels.tsv"), "\n") {
+        let f = split(ln, "\t")
+        if len(f) == 2 {
+            let q = parse_int(f[0])
+            map_set(rel, q * n + parse_int(f[1]), 1)
+            nrel[q] = nrel[q] + 1
+        }
+    }
+    let total = 0.0
+    let m = 0
+    for q in 0..shape(Q)[0] {
+        if nrel[q] > 0 {
+            let dcg = 0.0
+            let idcg = 0.0
+            for i in 0..10 {
+                if map_get_or(rel, q * n + top[10 * q + i], 0) == 1 { dcg = dcg + log(2.0) / log(float(i + 2)) }
+                if i < nrel[q] { idcg = idcg + log(2.0) / log(float(i + 2)) }
+            }
+            total = total + dcg / idcg
+            m = m + 1
+        }
+    }
+    return total / float(m)
+}
+
+let E = load_tensor(sopt("table", ""), "trit", 2)
+let k = parse_int(sopt("k", str(shape(E)[1])))
+let WT = zeros("int64", [shape(E)[0]]) + 1
+if sopt("weights", "") != "" { WT = load_tensor(sopt("weights", ""), "int64", 1) }
+let dir = sopt("dir", "data/static_embed/nanobeir")
+let sets = SETS
+if sopt("sets", "") != "" { sets = split(sopt("sets", ""), ",") }
+let sum = 0.0
+for s in sets {
+    let x = ndcg10(dir + "/" + s, E, WT, k)
+    sum = sum + x
+    print(format("{}: NDCG@10 {}", s, float(int(10000.0 * x)) / 100.0))
+}
+print(format("mean: NDCG@10 {}", float(int(10000.0 * sum / float(len(sets)))) / 100.0))
