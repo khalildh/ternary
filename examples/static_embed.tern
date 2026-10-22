@@ -12,7 +12,7 @@
 # multiplies the gradient in int64 instead of row-scaled int8), out (a .npy for the table), init (a table to start
 # from), eval_only (0), frac (0: the update's accumulator fraction bits, 0..5: trit_update.state_frac), eta_end (eta:
 # the step size moves linearly from eta to eta_end over the steps), sym (0: 1 adds the loss of the answers against the
-# questions, the columns' softmax).
+# questions, the columns' softmax), idf (0: token weights, token_weights: e.g. 6), wmax (3).
 
 import trit_update as U
 
@@ -38,11 +38,29 @@ fn side(dir, name) -> Side {
 }
 
 # the rows idx of a side: token ids (int64) and 0/1 weights for the ids kept
-fn gather(s: Side, idx: tensor[int64, 1]) -> (tensor[int64, 2], tensor[int64, 2]) {
+fn gather(s: Side, idx: tensor[int64, 1], WT: tensor[int64, 1]) -> (tensor[int64, 2], tensor[int64, 2]) {
     let ids = cast(take(s.ids, idx), "int64")
     let T = shape(s.ids)[1]
-    let w = cast(lt(row(arange(T)), col(cast(take(s.len, idx), "int64"))), "int64")
+    let w = cast(lt(row(arange(T)), col(cast(take(s.len, idx), "int64"))), "int64") * take(WT, ids)
     return (ids, w)
+}
+
+# Token weights (idf > 0): w_v = clamp(floor(L_v / idf), 1, wmax), L_v = bitlen(n / (count_v + 1)) from the first
+# 500k training rows of both sides (about log2 of the inverse frequency); idf = 0: all 1
+fn token_weights(a: Side, b: Side, V, idf, wmax) -> tensor[int64, 1] {
+    if idf <= 0 { return zeros("int64", [V]) + 1 }
+    let cnt = zeros("int64", [V, 1])
+    let n = 0
+    for s in [a, b] {
+        let m = min(500000, len(s.len))
+        let all = arange(m)
+        let T = shape(s.ids)[1]
+        let w = cast(lt(row(arange(T)), col(cast(take(s.len, all), "int64"))), "int64")
+        cnt = scatter_add(cnt, reshape(cast(s.ids[0..m], "int64"), [-1]), reshape(w, [-1, 1]))
+        n = n + tsum(tsum(w))
+    }
+    let L = bitlen(floordiv(zeros("int64", [V]) + n, reshape(cnt, [-1]) + 1))
+    return clamp(floordiv(L, idf), 1, wmax)
 }
 
 # embeddings: the sums of the rows (|x| <= T <= 127: int8) and their norms (>= 1)
@@ -111,11 +129,11 @@ fn widen(X: tensor[int64, 2], D) -> tensor[int64, 2] {
 # Retrieval over the test pairs: each question against every test answer; the answer's rank is the number of answers
 # with a strictly larger cosine (S_ij / |a_j| > S_ii / |a_i|, exact). Returns [MRR@10, R@1, R@10, NDCG@10] (x 10^4)
 # on the first k dims.
-fn evaluate(E: tensor[ptrit, 2], tq: Side, ta: Side, k) -> ints {
+fn evaluate(E: tensor[ptrit, 2], tq: Side, ta: Side, WT: tensor[int64, 1], k) -> ints {
     let n = len(tq.len)
     let all = arange(n)
-    let (qi, qw) = gather(tq, all)
-    let (ai, aw) = gather(ta, all)
+    let (qi, qw) = gather(tq, all, WT)
+    let (ai, aw) = gather(ta, all, WT)
     let qe = embed(E, qi, qw)
     let ae = embed(E, ai, aw)
     let Q = first_cols(qe.0, k)
@@ -142,7 +160,8 @@ fn evaluate(E: tensor[ptrit, 2], tq: Side, ta: Side, k) -> ints {
         }
         lo = hi
     }
-    let out = ints_zeros(4)
+    let out = ints_zeros(5)
+    out[4] = tsum(tsum(cast(gt(abs(take_wsum(E, ai, aw)), 127), "int64")))    # answers' entries clipped to int8
     out[0] = int(10000.0 * mrr / float(n))
     out[1] = 10000 * r1 / n
     out[2] = 10000 * r10 / n
@@ -152,13 +171,14 @@ fn evaluate(E: tensor[ptrit, 2], tq: Side, ta: Side, k) -> ints {
 
 fn pct(x) { return str(float(x) / 100.0) }
 
-fn report(E, tq, ta, D, mrl) {
+fn report(E, tq, ta, WT, D, mrl) {
     let k = D
     let lvl = 0
     let parts = []
     while lvl <= max(mrl, 2) && k >= 32 {
-        let r = evaluate(E, tq, ta, k)
+        let r = evaluate(E, tq, ta, WT, k)
         push(parts, format("D={}: MRR@10 {} R@1 {} R@10 {} NDCG@10 {}", k, pct(r[0]), pct(r[1]), pct(r[2]), pct(r[3])))
+        if k == D && r[4] > 0 { push(parts, format("{} answer entries clipped", r[4])) }
         k = k / 2
         lvl = lvl + 1
     }
@@ -204,12 +224,13 @@ let tq = side(dir, "test.q")
 let ta = side(dir, "test.a")
 let E = cast(cast(floordiv(rand32([V, D], seed, 0) * 3, 4294967296) - 1, "trit"), "ptrit")
 if sopt("init", "") != "" { E = cast(load_tensor(sopt("init", ""), "trit", 2), "ptrit") }
-if iopt("eval_only", 0) != 0 {
-    print(report(E, tq, ta, D, mrl))
-    exit(0)
-}
 let trq = side(dir, "train.q")
 let tra = side(dir, "train.a")
+let WT = token_weights(trq, tra, V, iopt("idf", 0), iopt("wmax", 3))
+if iopt("eval_only", 0) != 0 {
+    print(report(E, tq, ta, WT, D, mrl))
+    exit(0)
+}
 let N = len(trq.len)
 let steps = iopt("steps", 0)
 if steps <= 0 { steps = N / B }
@@ -219,7 +240,7 @@ shuffle(order)
 let st = U.state_frac(E, seed + 2, iopt("frac", 0))
 print(format("static_embed: V {} D {} B {} scale {} eta {}..{} gamma {} mrl {} sym {} frac {} exact {}; {} pairs, {} steps",
              V, D, B, scale, eta, eta_end, gamma, mrl, sym, iopt("frac", 0), exact, N, steps))
-print(format("step 0: {}", report(E, tq, ta, D, mrl)))
+print(format("step 0: {}", report(E, tq, ta, WT, D, mrl)))
 let t0 = clock_ns()
 let lsum = 0.0
 let tsum1 = 0
@@ -233,8 +254,8 @@ for t in 1..steps + 1 {
     }
     let idx = tensor(order[pos..pos + B], "int64")
     pos = pos + B
-    let (qi, qw) = gather(trq, idx)
-    let (ai, aw) = gather(tra, idx)
+    let (qi, qw) = gather(trq, idx, WT)
+    let (ai, aw) = gather(tra, idx, WT)
     let qe = embed(E, qi, qw)
     let ae = embed(E, ai, aw)
     let Q = qe.0
@@ -276,6 +297,6 @@ for t in 1..steps + 1 {
         tsum1 = 0
         fsum = 0
     }
-    if t - eval_every * (t / eval_every) == 0 || t == steps { print(format("step {}: {}", t, report(E, tq, ta, D, mrl))) }
+    if t - eval_every * (t / eval_every) == 0 || t == steps { print(format("step {}: {}", t, report(E, tq, ta, WT, D, mrl))) }
 }
 if out != "" { save_tensor(out, cast(E, "trit")) }
