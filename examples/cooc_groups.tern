@@ -1,0 +1,98 @@
+# Left-context sketches of a token file, for grouping tokens without a model (phase0/cooc_groups.py clusters them
+# into the two-level head's groups; docs/next_pretraining.md "Getting the groups", co-occurrence option).
+#
+# For every token t and each of the L positions before it (d = 1..L), the preceding token p adds w(p) · R_d[p] to
+# t's block d, where R_d[p] is a sparse random sign vector (S of K coordinates) and w(p) = round(2^12 / sqrt(n(p)))
+# damps frequent contexts. So block d of t is a sketch of the distribution of the token d positions before t,
+# reweighted towards informative contexts: tokens used after the same tokens get similar sketches. A context stops at
+# a document's start (<|endoftext|>, id 0): further back counts as id 0 again.
+#
+#   uv run python -m tern.compiler examples/cooc_groups.tern --run -- TOKENS.bin V OUT_PREFIX [K S L start count]
+#
+# writes OUT_PREFIX.x.npy (V · L · K int64: token t's block d at (t · L + d − 1) · K) and OUT_PREFIX.n.npy (V counts),
+# over tokens [start, start + count) of the token file (count 0: to the end; uint16 or uint32, tern/std/tokfile.tern).
+
+import tokfile
+
+let argv = args()
+fn arg(i, default) {
+    if i < len(argv) { return argv[i] }
+    return default
+}
+let path = arg(0, "data/next-small/train.bin")
+let V = parse_int(arg(1, "177147"))
+let out = arg(2, "build/cooc")
+let K = parse_int(arg(3, "256"))
+let S = parse_int(arg(4, "4"))
+let L = parse_int(arg(5, "2"))
+let start = parse_int(arg(6, "0"))
+let count = parse_int(arg(7, "0"))
+let CH = 4194304
+
+let total = tokfile.count(path)
+let stop = total
+if count > 0 { stop = min(total, start + count) }
+
+fn ms_since(t) { return (clock_ns() - t) / 1000000 }
+
+# pass 1: token counts
+let t0 = clock_ns()
+let n = ints_zeros(V)
+let i = start
+while i < stop {
+    let k = min(CH, stop - i)
+    let w = tokfile.load(path, i, k)
+    for j in 0..k { n[w[j]] = n[w[j]] + 1 }
+    i = i + k
+}
+print(format("{} tokens [{}, {}) counted in {} ms", stop - start, start, stop, ms_since(t0)))
+
+# the context weights and the random sign vectors R_d[p]: S coordinates (idx) with signs (sgn) per (d, p)
+let wt = ints_zeros(V)
+for p in 0..V { wt[p] = int(4096.0 / sqrt(float(n[p] + 1))) }
+rand_seed(12345)
+let idx = ints_zeros(L * V * S)
+let sgn = ints_zeros(L * V * S)
+for q in 0..L * V * S {
+    idx[q] = rand_int(0, K - 1)
+    sgn[q] = 2 * rand_int(0, 1) - 1
+}
+
+# pass 2: the sketches
+let t1 = clock_ns()
+let x = ints_zeros(V * L * K)
+let prev = ints_zeros(L)                      # prev[d - 1]: the token d positions back (0 = document start)
+i = start
+while i < stop {
+    let k = min(CH, stop - i)
+    let w = tokfile.load(path, i, k)
+    for j in 0..k {
+        let t = w[j]
+        let base = t * L * K
+        for d in 0..L {
+            let p = prev[d]
+            let r = (d * V + p) * S
+            let c = wt[p]
+            let o = base + d * K
+            for s in 0..S {
+                let q = o + idx[r + s]
+                x[q] = x[q] + sgn[r + s] * c
+            }
+        }
+        # shift the context; a document's end resets it
+        if t == 0 {
+            for d in 0..L { prev[d] = 0 }
+        } else {
+            let d = L - 1
+            while d > 0 {
+                prev[d] = prev[d - 1]
+                d = d - 1
+            }
+            prev[0] = t
+        }
+    }
+    i = i + k
+}
+print(format("sketches (K {}, S {}, L {}) in {} ms", K, S, L, ms_since(t1)))
+save_ints(out + ".x.npy", x)
+save_ints(out + ".n.npy", n)
