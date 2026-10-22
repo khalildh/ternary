@@ -39,9 +39,32 @@ fn load_infer(c: HM.Cfg, dir) -> HM.Params {
     return HM.params(mats, gains)
 }
 
+# the run files a checkpoint was trained with (CK/X.npy, else its run's: as examples/hybrid_int_gen.tern reads them):
+# qlevels.npy = [L] (quantized queries), rope.npy = [T0, L] (YaRN tables for L positions), window.npy (local / global
+# attention), groups.npy (the two-level head's map, cfg NG > 0); before any context is made
+fn run_file(ck, name) -> str {
+    for f in [ck + "/" + name, parent(ck) + "/" + name] {
+        if file_exists(f) { return f }
+    }
+    return ""
+}
+fn apply_run_files(C: HM.Cfg, ck) {
+    let q = run_file(ck, "qlevels.npy")
+    if q != "" { HM.set_qlevels(load_tensor(q, "int64", 1)[0]) }
+    let r = run_file(ck, "rope.npy")
+    if r != "" {
+        let t = load_tensor(r, "int64", 1)
+        HM.set_yarn(t[0], t[1])
+    }
+    let w = run_file(ck, "window.npy")
+    if w != "" { Dec.set_window(C, load_tensor(w, "int64", 1)) }
+    if C.NG > 0 { Dec.load_groups(C, ck) }
+}
+
 # CK = RUN/step_NNNNN (its config: RUN/cfg.npy); one row of the model's window T, on the CPU
 fn load(ck) -> Model {
     let C = Dec.load_cfg(parent(ck))
+    apply_run_files(C, ck)
     let P = load_infer(C, ck)
     let X = HM.ctx(Dec.with_bt(C, 1, C.T), false)
     HM.inference_only(X)

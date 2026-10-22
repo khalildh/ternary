@@ -1,0 +1,128 @@
+# The prediction step as a triadic read on a two-level head (docs/overmann_experiments.md; the flat-head version is
+# examples/triadic_head.tern): next6-style checkpoints, cfg NG > 0, p(token) = p(group | h) p(token | group, h).
+#
+# The tied head E's rows (trits in a trit-E model) and the final states h get signed sparse codes (a fixed random +-1
+# projection to N units, the k largest with their signs, as sets over 2N elements: Overmann's binary memory stores
+# them as they are). Per position:
+#   dense          the certified argmax of the two-level head (hybrid_int_decode greedy2)
+#   recall@M       the dense pick is among the M tokens whose codes overlap h's most (the triadic candidates)
+#   group@G        the dense pick is in one of the G groups with the highest group scores (G x V/NG tokens): the
+#                  two-level head's own candidates, for the same budgets
+#   rescore@M      the two-level log p of the triadic top-M only (logprob2), its argmax is the dense pick
+#
+#   triadic_head2 CK DATA [windows=4] [T=256] [N=2048] [k=512] [Ms=32,128,729,2916] [Gs=1,2,4] [chunk=16384]
+#
+# DATA/valid.npy: int64 tokens in the model's tokenizer.
+
+import overmann_model as OM
+import hybrid_int_decode as Dec
+import hybrid_int_model as HM
+
+let argv = args()
+fn opt(key, d) {
+    for a in argv {
+        if starts_with(a, key + "=") { return substr(a, len(key) + 1, len(a)) }
+    }
+    return d
+}
+fn iopt(key, d) { return parse_int(opt(key, str(d))) }
+fn ilist(key, d) -> list[int] { return map(split(opt(key, d), ","), parse_int) }
+
+let M = OM.load(argv[0])
+if M.C.NG == 0 { panic("triadic_head2: a two-level head (cfg NG > 0); flat heads: examples/triadic_head.tern") }
+let VA = to_ints(load_tensor(argv[1] + "/valid.npy", "int64", 1))
+let NW = iopt("windows", 4)
+let TW = iopt("T", 256)
+let NU = iopt("N", 2048)
+let K = iopt("k", 512)
+let MS = ilist("Ms", "32,128,729,2916")
+let GS = ilist("Gs", "1,2,4")
+let CH = iopt("chunk", 16384)
+let V = M.C.V
+let D = M.C.D
+let MMAX = 0
+for m in MS { MMAX = max(MMAX, m) }
+
+# signed top-k codes of the rows of H (n, D) as 0/1 int8 rows over 2 NU elements (examples/triadic_head.tern)
+fn codes_of(H: tensor[int64, 2], R: tensor[int64, 2], k) -> tensor[int8, 2] {
+    let n = shape(H)[0]
+    let a = H @ transpose(R)
+    let top = topk(abs(a), k)
+    let rows = reshape(tensor(range(n), "int64") * NU, [n, 1])
+    let neg = cast(lt(take(reshape(a, [n * NU]), reshape(top + rows, [n * k])), 0), "int64")
+    let el = reshape(reshape(top, [n * k]) * 2 + neg, [n, k])
+    let idx = reshape(el + reshape(tensor(range(n), "int64") * (2 * NU), [n, 1]), [n * k])
+    return reshape(scatter_add(zeros("int8", [n * 2 * NU, 1]), idx, zeros("int8", [n * k, 1]) + 1), [n, 2 * NU])
+}
+
+let R = cast(lt(rand32([NU, D], 7, 1), 2147483648), "int64") * 2 - 1
+let W = M.P.mats[0].W
+let CE = zeros("int8", [V, 2 * NU])
+let lo = 0
+while lo < V {
+    let hi = min(V, lo + CH)
+    assign(CE[lo..hi], codes_of(cast(W[lo..hi], "int64"), R, K))
+    lo = hi
+}
+
+let n = 0
+let dacc = 0
+let rec = zeros("int64", [len(MS)])
+let resc = zeros("int64", [len(MS)])
+let grp = zeros("int64", [len(GS)])
+let groups = HM.groups()
+rand_seed(21)
+for w in 0..NW {
+    let o = rand_int(len(VA) / 2, len(VA) - TW - 2)
+    let toks = slice(VA, o, o + TW)
+    let X = OM.run_window(M, toks)
+    let S = transpose(CE @ transpose(cast(codes_of(cast(X.FQ[0..TW], "int64"), R, K), "int8")))   # (TW, V)
+    let best = to_ints(topk(S, MMAX))
+    for t in 0..TW {
+        let lg = X.LOG[t]
+        let gl = X.GL[t]
+        let (dp, _p, _ng) = Dec.greedy2(lg, gl)
+        n = n + 1
+        if dp == VA[o + t + 1] { dacc = dacc + 1 }
+        for mi in 0..len(MS) {
+            let m = MS[mi]
+            let found = false
+            let bt = -1
+            let bl = 0.0
+            for j in 0..m {
+                let c = best[t * MMAX + j]
+                if c == dp { found = true }
+            }
+            if found { rec[mi] = rec[mi] + 1 }
+            if m <= 128 {                                  # rescoring: logprob2 per candidate (a group softmax each)
+                for j in 0..m {
+                    let c = best[t * MMAX + j]
+                    let (l, _ly, _mx) = Dec.logprob2(lg, gl, c)
+                    if bt < 0 || l > bl {
+                        bt = c
+                        bl = l
+                    }
+                }
+                if bt == dp { resc[mi] = resc[mi] + 1 }
+            }
+        }
+        let gtop = to_ints(topk(cast(gl, "int64"), GS[len(GS) - 1]))
+        for gi in 0..len(GS) {
+            let hit = false
+            for j in 0..GS[gi] {
+                if gtop[j] == groups[dp] { hit = true }
+            }
+            if hit { grp[gi] = grp[gi] + 1 }
+        }
+    }
+}
+let per = V / M.C.NG
+print(format("{{\"positions\": {}, \"V\": {}, \"k\": {}, \"N\": {}, \"dense_acc\": {}}}", n, V, K, NU, float(dacc) / float(n)))
+for mi in 0..len(MS) {
+    let r = "null"
+    if MS[mi] <= 128 { r = str(float(resc[mi]) / float(n)) }
+    print(format("{{\"triadic_top\": {}, \"recall\": {}, \"rescore_agree\": {}}}", MS[mi], float(rec[mi]) / float(n), r))
+}
+for gi in 0..len(GS) {
+    print(format("{{\"groups\": {}, \"tokens\": {}, \"recall\": {}}}", GS[gi], GS[gi] * per, float(grp[gi]) / float(n)))
+}
