@@ -174,6 +174,25 @@ grad exact 0.18 (paraphrase 0.01), ROME exact 1.00 with every neighbor changed a
 - What the side memory cannot do: it only sets the next token where a key matches; later layers never see the fact
   (no reverse question, no use in reasoning). Reading it into the residual stream is the next step.
 
+### Exact undo: deleting facts again (`undo=T`)
+
+Overmann's memory is binary (OR writes), so a fact cannot be taken back: clearing its bits also clears the bits other
+facts set in the same rows. `tam.new_counter_tam` keeps a count per cell instead (int8, saturating; a read sees a
+cell as set when its count is > 0, so it reads exactly as the OR memory), and `tam.delete` takes one write back. On
+the memory alone (`tests/test_overmann.py`): writing m associations and deleting K leaves exactly the memory of the
+other m - K, read for read and bit for bit; deleting all of them leaves an empty memory.
+
+On d768 (layer 8, shr+sdr keys, T 24, 50 facts; every fact recalled exactly before), deleting the odd-numbered 25:
+
+| memory | deleted facts recalled | kept facts recalled | after deleting the rest |
+|---|---|---|---|
+| OR, delete = clear the fact's bits | 0.00 | 0.88 | empty |
+| counter, delete = decrement | 0.00 | **1.00** | empty; book log-probs bit-identical to the unedited model (max difference 0.0) |
+
+So the edit is exactly reversible: a fact is written, read, revised or removed without retraining, and the model with
+every edit removed is the model that was shipped, to the bit. This is what the integer-exact forward buys here: "no
+change" is a checkable equality, not a small KL.
+
 ## 3. Embeddings as codes (`overmann/emb_sdr.py`, `overmann/trit_e.py`)
 
 **Proxy**: FlyHash SDRs (24 of 2048) of the embedding rows: related words share ~8x the bits of random pairs (2.9 vs
@@ -271,6 +290,7 @@ uv run --with torch python -m overmann.emb_sdr runs/overmann/lm
 TERN_PATH=examples uv run python -m tern.compiler examples/overmann_gate.tern -o build/overmann_gate   # likewise the others
 ./build/overmann_gate CK DATA lengths=512,1024,2048 seeds=2 K=16 Q=8 fit=6 nll=4 T0=1024 stride=512
 ./build/overmann_facts eval CK DATA OUT n=10 layer=8          # scripts/overmann_facts.sh adds the trainer's cube write
+./build/overmann_facts eval CK DATA OUT n=50 layer=8 disjoint=1 undo=24 only=undo
 ./build/triadic_head CK DATA windows=8 T=256 N=4096 ks=512 M=128
 ./build/triadic_head2 CK DATA windows=8 T=256 Ms=8,32,128,729,2916 [dump=DIR]
 uv run python -m overmann.trit_e CK
