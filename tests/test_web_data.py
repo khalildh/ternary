@@ -2,6 +2,7 @@
 document batches, without the network (the download and parquet reading are the only untested parts)."""
 
 import json
+import os
 
 import numpy as np
 import pytest
@@ -66,27 +67,32 @@ def test_vocab_limit(data_dir):
 
 
 @pytest.mark.skipif(not W.native_ok(), reason="the tern compiler targets ARM64 macOS")
-def test_uint32_corpus_tern_encoder(data_dir):
-    """encoder="tern" into a uint32 corpus (vocab_size above 65536) writes the ids HF's encoder does."""
+def test_trit11_corpus_tern_encoder(data_dir):
+    """encoder="tern" into a trit11 corpus (vocab_size above 65536 up to 3^11) writes the ids HF's encoder does, packed
+    the same way (5 ids in 11 bytes)."""
     W.build(data_dir / "a", batches(DOCS), batches(DOCS[:10]), vocab_size=300, tokens=500, tokenizer_bytes=4000)
     for enc in ("python", "tern"):
         W.build(data_dir / enc, batches(DOCS), batches(DOCS[:10]), vocab_size=177147, tokens=500,
                 tokenizer=data_dir / "a" / "tokenizer.json", encoder=enc)
     for f in ("train.bin", "valid.bin"):
         assert (data_dir / "python" / f).read_bytes() == (data_dir / "tern" / f).read_bytes()
-    assert len((data_dir / "tern" / "train.bin").read_bytes()) == 4 * 500
+    assert len((data_dir / "tern" / "train.bin").read_bytes()) == 11 * 500 // 5
 
 
-def test_uint32_corpus(data_dir):
-    """A vocabulary above 65536 gets uint32 token files (meta.json "dtype"), read back as the same ids."""
+def test_wide_corpora(data_dir):
+    """A vocabulary above 65536 gets trit11 token files up to 3^11 and uint32 above (meta.json "dtype"), read back
+    as the same ids."""
     W.build(data_dir / "a", batches(DOCS), batches(DOCS[:10]), vocab_size=300, tokens=500, tokenizer_bytes=4000)
-    W.build(data_dir / "w", batches(DOCS), batches(DOCS[:10]), vocab_size=177147, tokens=500,
-            tokenizer=data_dir / "a" / "tokenizer.json")
-    assert json.loads((data_dir / "w" / "meta.json").read_text())["dtype"] == "uint32"
-    assert C.token_dtype(data_dir / "w") == np.uint32 and C.token_dtype(data_dir / "a") == np.uint16
     a = np.fromfile(data_dir / "a" / "valid.bin", np.uint16)
-    w = np.fromfile(data_dir / "w" / "valid.bin", np.uint32)
-    assert a.tolist() == w.tolist() and C.TokenStream("valid", "w").tokens.tolist() == a.tolist()
+    for name, vocab, fmt in (("w", 177147, "trit11"), ("u", 177148, "uint32")):
+        W.build(data_dir / name, batches(DOCS), batches(DOCS[:10]), vocab_size=vocab, tokens=500,
+                tokenizer=data_dir / "a" / "tokenizer.json")
+        assert json.loads((data_dir / name / "meta.json").read_text())["dtype"] == fmt
+        assert C.token_format(data_dir / name) == fmt and C.token_dtype(data_dir / name) == np.uint32
+        assert C.read_tokens(data_dir / name / "valid.bin").tolist() == a.tolist()
+        assert C.TokenStream("valid", name).tokens.tolist() == a.tolist()
+    assert C.token_dtype(data_dir / "a") == np.uint16
+    assert os.path.getsize(data_dir / "u" / "valid.bin") == 4 * len(a)
 
 
 def test_missing_corpus(data_dir):

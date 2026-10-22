@@ -16,8 +16,9 @@ Small open chat models pretrain on filtered web text instead and then fine-tune 
 ## Corpora
 
 A corpus is a directory holding `tokenizer.json` (byte-level BPE, `<|endoftext|>` = id 0: the separator between
-documents and the chat harness's BOS), `train.bin` and `valid.bin` (uint16 token ids; above 65536 tokens uint32,
-which the directory's `meta.json` records as `"dtype": "uint32"`: `ternary/corpus.py` `token_dtype` / `read_tokens` /
+documents and the chat harness's BOS), `train.bin` and `valid.bin` (uint16 token ids; above 65536 tokens up to 3^11
+trit11, 5 ids packed in 11 bytes, and uint32 above, which the directory's `meta.json` records as its `"dtype"`
+(an existing directory keeps the format it names): `ternary/corpus.py` `token_format` / `read_tokens` /
 `write_tokens`, `tern/std/tokfile.tern`; `--vocab-size` up to 2^20 with `--encoder python`, the tern encoder writes
 uint16 only).
 TinyStories is `data/` itself; the others are `data/<name>/`.
@@ -140,7 +141,7 @@ The next pretraining's tokenizer (docs/next_pretraining.md "What was built": the
 uv run --with pyarrow python -m phase0.next_vocab text   # data/next/text: wiki_es..it, europarl, pile, tern
 uv run python -m phase0.next_vocab sample                # data/next/tmp/tok_sample.txt (1.65 GB, balanced)
 uv run python -m phase0.next_vocab train                 # data/next/tokenizer.json (177147 tokens, ~30 s)
-uv run python -m phase0.next_vocab build                 # data/next-small (80M uint32 tokens)
+uv run python -m phase0.next_vocab build                 # data/next-small (80M tokens; a new build: trit11)
 uv run python -m phase0.next_vocab report                # data/next/report.json
 ```
 
@@ -158,10 +159,18 @@ What the tern tools gained for it:
   packed key; tested at 70000 against HF); and a nested start: `init=TOKENIZER.json` keeps that tokenizer's ids,
   strings and merges as the first ones (its special tokens' ids, the names from the new list) and continues from the
   words as it encodes them.
-- **uint32 token files**: `examples/tokenize.tern` writes uint32 ids for a vocabulary above 65536 tokens
-  (`tinystories.width_for_vocab`), which `phase0/web_data.py` (`--encoder tern`) and `phase0/mix_data.py`
-  (`tokenize`) read back; a data dir says so with `"dtype": "uint32"` in meta.json (`ternary/corpus.py`,
-  `tern/std/tokfile.tern`).
+- **Wide token files**: `examples/tokenize.tern` writes trit11 for a vocabulary above 65536 tokens up to 3^11 and
+  uint32 above (`tinystories.out_format`: the directory's meta.json "dtype" if it has one, else the vocabulary's
+  default, recorded in a new meta.json), which `phase0/web_data.py` (`--encoder tern`) and `phase0/mix_data.py`
+  (`tokenize`) read back (`ternary/corpus.py`, `tern/std/tokfile.tern`).
+- **trit11**: an id < 3^11 is 11 base-3 digits, and 5 ids fill 11 bytes of 5 digits (0..242): 2.2 bytes per token
+  instead of 4 (45 % smaller files and reads). Id k of a block is the top 5 - k digits of byte 2k, byte 2k+1 and
+  the low k + 1 digits of byte 2k+2 (two divisions to pack or unpack); a last block of 1..4 ids has 3, 5, 7 or 9
+  bytes, so the count follows from the size. On the 60 MB MDN + books sample with a 3^11 tokenizer: 52.3 MB
+  (uint32) -> 28.8 MB; tokenizing with 4 workers slightly faster than uint32 (less to convert and write), 1 worker
+  ~10 % slower; reading a 1025-token window ~50 us in tern (~12 us uint32), a Python batch of 8 windows ~0.3 ms
+  (`read_tokens` decodes only the bytes it needs). Existing uint32 data dirs (data/next-small) stay readable as
+  they are.
 - Training on 1.65 GB with 6 workers takes ~30 s, 6.3 GB peak; tokenizing data/next-small's ~400 MB of text ~40 s.
 
 ## The next pile (`data/next-pile`)

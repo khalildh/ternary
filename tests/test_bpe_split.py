@@ -170,7 +170,8 @@ def random_words(n, seed=0):
 @needs_native
 def test_vocab_above_65536_matches_hf(tmp_path):
     """70000 tokens (ids above 65535, the pair keys and heap past 2^16): the same tokenizer.json as HF's trainer,
-    and examples/tokenize.tern writes uint32 ids equal to HF's encoding."""
+    and examples/tokenize.tern writes ids equal to HF's encoding (trit11: the format of a 70000-token vocabulary, which
+    it records in the directory's meta.json)."""
     from phase0 import web_data as W
     ws = random_words(30000, seed=3)
     r = random.Random(4)
@@ -186,7 +187,9 @@ def test_vocab_above_65536_matches_hf(tmp_path):
     test = docs[::50] + [t for t in TRICKY if t.strip()]
     write_docs(tmp_path / "e.txt", test)
     W.run_tern("tokenize", tmp_path / "tern.json", tmp_path / "e.txt", tmp_path / "e.bin", 2)
-    got = np.fromfile(tmp_path / "e.bin", dtype="<u4").tolist()
+    from ternary import corpus as C
+    assert C.token_format(tmp_path) == "trit11"
+    got = C.read_tokens(tmp_path / "e.bin").tolist()
     want = [i for e in hf.encode_batch([W.doc(t) for t in test]) for i in (*e.ids, 0)]
     assert got == want and max(got) >= 65536
 

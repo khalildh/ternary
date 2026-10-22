@@ -42,7 +42,7 @@ from pathlib import Path
 
 import numpy as np
 
-from ternary.corpus import DATA_DIR, EOT
+from ternary.corpus import DATA_DIR, EOT, dtype_for_vocab, read_tokens, write_tokens
 from ternary.paths import ROOT
 from . import mix_data as M
 from .web_data import count, tern_binary
@@ -246,7 +246,8 @@ def build(a):
     tmp = SMALL / "tmp"
     tmp.mkdir(exist_ok=True)
     taken = json.loads((OUT / "tmp" / "tok_sample.json").read_text())
-    (SMALL / "meta.json").write_text(json.dumps(dict(dtype="uint32")))      # (the token files' width, first)
+    fmt = dtype_for_vocab(M.vocab_size(tok))                               # trit11 for the 3^11 vocabulary
+    (SMALL / "meta.json").write_text(json.dumps(dict(dtype=fmt)))          # (the token files' format, first)
     tr, va, src = {}, {}, {}
     bpt_guess = 5.0
     for name, share in SHARES.items():
@@ -275,18 +276,18 @@ def build(a):
     vparts = [M.pick(*M.doc_bounds(va[n]), int(count(a.valid_tokens) * SHARES[n]), rng) for n in names]
     n_valid = M.write_mix(SMALL / "valid.bin", [va[n] for n in names], M.interleave(vparts, rng))
     for k, n in enumerate(names):
-        (SMALL / f"valid_{n}.bin").write_bytes(np.asarray(va[n]).tobytes())
+        write_tokens(SMALL / f"valid_{n}.bin", np.asarray(va[n]))
         ntr = int((parts[k][1] - parts[k][0]).sum())
         src[n].update(train_tokens=ntr, train_docs=len(parts[k][0]), share=round(ntr / n_train, 4),
                       target_share=SHARES[n], valid_tokens=len(va[n]))
     (SMALL / "tokenizer.json").write_bytes(tok.read_bytes())
-    meta = dict(source="next-small", encoder="tern", dtype="uint32", vocab_size=M.vocab_size(tok),
+    meta = dict(source="next-small", encoder="tern", dtype=fmt, vocab_size=M.vocab_size(tok),
                 special_tokens={t["content"]: t["id"] for t in json.loads(tok.read_text())["added_tokens"]},
                 train_tokens=n_train, valid_tokens=n_valid, seed=a.seed, sources=src,
                 valid_files={n: f"valid_{n}.bin" for n in names},
                 layout="train.bin / valid.bin: documents (each ending with <|endoftext|> = 0) of all sources, "
                        "stratified-shuffled as data/mix (phase0/mix_data.py); valid_<source>.bin: all of a source's "
-                       "held-out documents; uint32 little-endian ids (the 3^11 tokenizer of data/next)")
+                       f"held-out documents; {fmt} ids (the 3^11 tokenizer of data/next; ternary/corpus.py)")
     (SMALL / "meta.json").write_text(json.dumps(meta, indent=1))
     for f in tmp.iterdir():
         f.unlink()
@@ -328,7 +329,7 @@ def report(a):
     rep["tokens_with_digits"] = dict(total=len(digit_tokens), from_32k=sum(vocab[s] < 32768 for s in digit_tokens),
                                      new=[s for s in digit_tokens if vocab[s] >= 32768][:50])
     if (SMALL / "train.bin").exists():
-        ids = np.fromfile(SMALL / "train.bin", dtype=np.uint32)
+        ids = np.asarray(read_tokens(SMALL / "train.bin"))
         c = np.bincount(ids, minlength=VOCAB)
         rep["usage"] = dict(sample="data/next-small/train.bin", tokens=len(ids),
                             share_seen_at_least={str(n): round(float(np.mean(c >= n)), 4)
