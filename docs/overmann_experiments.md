@@ -26,7 +26,7 @@ model of docs/trimem.md and edit/) and `next6-slim` step 47616 (the next pretrai
 | 1. unique-read gate | **only a small gain**: on d768 it keeps the fixed gate's perfect recall and cuts its book cost by ~18 % (+0.0060 vs +0.0073 nats); most of the memory's answers on text are unique too (83 % at order >= 3 on the proxy) |
 | 2. sparse fact keys | **yes, with the right key.** Keys from the hidden state alone collide (every neighbor bleeds, d768 too). Keys that join the recent **tokens' identities** (random SHRs, frequent tokens skipped) with the state recall every fact, transfer to paraphrases and leave unrelated text bit-for-bit unchanged. d768, 50 facts: exact 1.00, paraphrase 0.36, bleed 0.08 against syllable-sharing neighbors; `edit/`'s published writes at 50 facts: exact 0.18 (grad) or every neighbor changed (ROME) |
 | 3. embeddings as SDRs | **no, they are dense codes.** next6's trit E rows are ~68 % nonzero, their support overlaps at chance; the meaning is in the signs (trit dot products: excellent neighbors). Sparse codes of them keep the similarity only when large (rank correlation 0.3 at 24 of 2048 elements, 0.85 at 256) |
-| 4. triadic prediction | **as the whole prediction no, as candidate selection yes.** next6: the 128 tokens whose codes overlap the state's most contain the dense pick 96 % of the time; at the two-level head's own budget (729) 99.2 % vs its top group's 78.5 %. Groups built from the trained E rows score 71.5 % top-1 with an untrained scorer vs 23.6 % for the current map |
+| 4. triadic prediction | **as the whole prediction no, as candidate selection yes.** next6: the 128 tokens whose codes overlap the state's most contain the dense pick 96 % of the time; at the two-level head's own budget (729) 99.2 % vs its top group's 78.5 %. But fixed groups built from the trained E rows make the trained head 0.66 nats worse (the within-group choice gets harder): per-query candidates help, a fixed E-based partition does not |
 
 ## The memory (`examples/tam.tern`, `overmann/tam.py`)
 
@@ -228,7 +228,7 @@ Rescoring the candidates with the two-level log-probability recovers the dense p
   ~1000 dot products; Overmann's pair memory is cheap only at k ~ 24, where the codes lose too much. The geometry
   supports excellent candidates; a cheap retrieval structure is the open part.
 
-**Groups from the trained E rows** (`overmann/group_maps.py`): the same balanced k-means as the current map
+**Groups from the trained E rows** (`overmann/group_maps.py`; superseded by the trained comparison below): the same balanced k-means as the current map
 (`phase0/next_groups.py`, which clustered the old model's context vectors before training) on next6's scaled E rows;
 both maps scored the same way with nothing trained (h . the mean of a group's E rows). The dense pick in the top G
 groups:
@@ -239,8 +239,15 @@ groups:
 | current | mean of members' E rows | 0.236 | 0.331 | 0.382 | 0.417 |
 | from E | mean of members' E rows | **0.715** | 0.840 | 0.904 | 0.932 |
 
-The two maps share little (7 % of the token pairs in one current group share an E-map group; chance 0.4 %). Whether
-the E map beats the current one once its scorer is trained (`lr_grp` only, on next-pile text) is the deciding test.
+The two maps share little (7 % of the token pairs in one current group share an E-map group; chance 0.4 %).
+
+**Decided: the E map loses** (docs/next_pretraining.md, "The map: the current one vs one from next6's E rows";
+`scripts/research/groupmap.py`). This table counts only the group term. With the scorer trained the same way for every
+map and the within-group term measured exactly, the E map's head is **+0.66 ± 0.01 nats / token worse** than the
+current map's: the within-group choice costs +0.50 (similar tokens now share a group, and next6's E rows were only ever
+contrasted with their current group's 728 members) and, once trained, the group term is worse too (+0.16). A map only
+moves loss between the two terms: with p(group) the sum of the flat probabilities every map gives the flat loss. What
+stays open is a model trained on an E-based map from the start.
 
 ## Caveats
 
