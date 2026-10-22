@@ -4595,12 +4595,13 @@ RUNTIME_GPU_M = Path(__file__).with_name("rt_gpu_lang.m")  # gpu parallel for (M
 RUNTIME_BATCH_M = Path(__file__).with_name("rt_gpu_batch.m")  # GPU batches of the trainer ops (tern/metal/iops.metal)
 RUNTIME_NOGPU_C = Path(__file__).with_name("rt_nogpu.c")  # Linux: no Metal; the GPU entry points report it
 RUNTIME_CUDA_C = Path(__file__).with_name("rt_cuda.c")  # Linux: gpu kernel launches through the CUDA driver API
+RUNTIME_PINHEAP_C = Path(__file__).with_name("rt_pinheap.c")  # Linux: page-locked heap pages (rt_gc.c)
 RUNTIMES = [RUNTIME_C, RUNTIME_TVEC_C, RUNTIME_NUMBERS_C, RUNTIME_GC_C, RUNTIME_TRAIN_C, RUNTIME_INT_C,
             RUNTIME_METAL_M, RUNTIME_BATCH_M, RUNTIME_PAR_C, RUNTIME_GPU_M, RUNTIME_FFI_C,
             RUNTIME_CONC_C, RUNTIME_STD_C, RUNTIME_DP_C,
             RUNTIME_INT_PARAMS_C, RUNTIME_INT_STEP_C, RUNTIME_TENSOR_C, RUNTIME_TENSOR_GPU_C]
 if target.LINUX:  # (tern/target.py)
-    RUNTIMES = [r for r in RUNTIMES if r.suffix != ".m"] + [RUNTIME_NOGPU_C, RUNTIME_CUDA_C]
+    RUNTIMES = [r for r in RUNTIMES if r.suffix != ".m"] + [RUNTIME_NOGPU_C, RUNTIME_CUDA_C, RUNTIME_PINHEAP_C]
     if target.X86:  # register slots, rt_call_closure and the matvec kernel for translated code (tern/x86.py)
         RUNTIMES.append(Path(__file__).with_name("rt_x86.c"))
 CFLAGS = ["-O2"]
