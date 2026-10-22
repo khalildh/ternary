@@ -96,14 +96,16 @@ def synthetic(d, n, V, seed):
 
 
 @native
-def test_interpreter_and_compiled_train_alike(tmp_path, exe):
+@pytest.mark.parametrize("extra", [["eta=7864"], ["idf=2", "wmax=3", "eta_end=400"]], ids=["plain", "weights"])
+def test_interpreter_and_compiled_train_alike(tmp_path, exe, extra):
     synthetic(tmp_path, 96, 40, 0)
-    opts = [f"dir={tmp_path}", "V=40", "D=64", "B=16", "steps=12", "every=4", "eval_every=12", "mrl=1"]
+    opts = [f"dir={tmp_path}", "V=40", "D=64", "B=16", "steps=12", "every=4", "eval_every=12", "mrl=1", *extra]
     c = subprocess.run([str(exe), *opts, f"out={tmp_path / 'c.npy'}"], check=True, capture_output=True,
                        text=True).stdout
     i = interp(SRC, *opts, f"out={tmp_path / 'i.npy'}")
     strip = lambda s: re.sub(r"\(\d+ ms/step\)", "", s)
     assert strip(c) == strip(i)
     assert (np.load(tmp_path / "c.npy") == np.load(tmp_path / "i.npy")).all()
-    first, last = (float(re.search(r"D=64: MRR@10 ([\d.]+)", s).group(1)) for s in c.split("\n") if "D=64:" in s)
-    assert last > first
+    if extra == ["eta=7864"]:
+        first, last = (float(re.search(r"D=64: MRR@10 ([\d.]+)", s).group(1)) for s in c.split("\n") if "D=64:" in s)
+        assert last > first
