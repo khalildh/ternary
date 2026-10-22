@@ -263,14 +263,18 @@ The backend is transfer-bound, so the host side of a copy matters. Measured here
 probe (an RTX 2080 SUPER on WSL2; one 256 MB buffer, best of five, `cuMemcpyHtoD_v2` /
 `cuMemcpyDtoH_v2` with a synchronise around each):
 
-| host memory | HtoD | DtoH |
-|---|---:|---:|
-| the GC heap, as it was | 6.98 GB/s | 7.47 GB/s |
-| `malloc` | 8.24 GB/s | 7.80 GB/s |
-| `cuMemAllocHost` / `cuMemHostAlloc` | 12.51 GB/s | 10.99 GB/s |
+| host memory | bulk HtoD | bulk DtoH | in 1.4 MB pieces, HtoD | DtoH |
+|---|---:|---:|---:|---:|
+| the GC heap, before | 7.31 GB/s | 6.68 GB/s | 4.95 GB/s | 4.60 GB/s |
+| `malloc` | 7.57 GB/s | 7.21 GB/s | | |
+| `cuMemHostAlloc` | 12.43 GB/s | 10.20 GB/s | 7.86 GB/s | 6.80 GB/s |
+| **the GC heap, after** | **12.61 GB/s** | **10.33 GB/s** | **8.01 GB/s** | **7.22 GB/s** |
 
-Page-locked memory is worth about 1.7x because the driver DMAs straight out of it. Every tensor a
-kernel reads is in the GC heap, so what is needed is for the heap's pages to *be* page-locked.
+So 1.7x on a bulk copy and 1.45x in the ~1.4 MB pieces a training step actually moves: the heap
+now copies at the speed of driver-allocated page-locked memory, which is the ceiling. (Those runs
+shared the machine with a training job, so the absolute figures are a little low; the four host
+memories are measured interleaved in one process, so comparing them is sound.) Every tensor a
+kernel reads is in the GC heap, so what was needed is for the heap's pages to *be* page-locked.
 
 **Locking the existing heap does not work, and is not an omission.** The heap is one 64 GB
 reserved mapping that is mostly never committed. `cuMemHostRegister` over the whole of it fails
