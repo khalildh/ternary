@@ -1,13 +1,15 @@
 # The two-level head's groups from co-occurrence alone, no model (docs/next_pretraining.md "Getting the groups", the
-# co-occurrence option), and a model-free score to compare group maps. Integers throughout but the score's logs.
+# co-occurrence option), and a model-free score to compare group maps. Integers throughout but the score's logs;
+# every random draw is rand32 (the counter-based PRNG, LANGUAGE.md §31), so tests/test_cooc_groups.py's numpy
+# reference reproduces the groups and the scores exactly.
 #
 #   sketch  per token t and each of the L positions before it (d = 1..L), the preceding token p adds w(p) · R_d[p]
-#           to t's block d: R_d[p] a sparse random sign vector (NZ of K coordinates), w(p) = round(2^12 / sqrt(n(p)
-#           + 1)) damping frequent contexts. Block d of t is a sketch of the distribution of the token d positions
+#           to t's block d: R_d[p] a sparse random sign vector (NZ of K coordinates), w(p) = isqrt(2^24 // (n(p) +
+#           1)) ~ 2^12 / sqrt(n(p) + 1), damping frequent contexts. Block d of t is a sketch of the distribution of the token d positions
 #           before t: tokens used after the same tokens get similar sketches. A context stops at a document's start
 #           (<|endoftext|>, id 0; further back counts as id 0 again).
-#   groups  the sketches as int8 unit vectors (each block normalized, weighted decay^(d-1), the whole scaled to norm
-#           127; tokens never seen: random), then balanced spherical k-means into exactly 243 x 729 in integers:
+#   groups  the sketches as int8 unit vectors (each block scaled to norm 2^20 and weighted decay^(d-1) (Q16), the
+#           whole to norm 127, rounded; tokens never seen: random), then balanced spherical k-means into exactly 243 x 729 in integers:
 #           scores X @ C^T (exact int64), each round every unplaced token proposes to its best group with room and a
 #           group keeps its best-scoring proposers; the 17 special tokens fixed in group 0. Writes the trainer's
 #           groups file (`head=two groups=FILE`: a .npy of V int64, each token's group).
@@ -24,7 +26,7 @@
 #   uv run python -m tern.compiler $B --run -- sketch TOKENS.bin out=PREFIX       # PREFIX.x.npy, PREFIX.n.npy
 #
 # Options (key=value): V (177147), K (256: sketch width), NZ (4: nonzeros per context), L (1: positions back),
-# start / count (the tokens used; count 0: to the end), decay (0.5), iters (25), seed (0); score: train (required),
+# start / count (the tokens used; count 0: to the end), decay (32768: Q16), iters (25), seed (0); score: train (required),
 # test (0: all after train), maps (comma-separated .npy), dist (1,3), alpha (20). Token files: uint16 or uint32
 # (tern/std/tokfile.tern).
 
@@ -98,15 +100,11 @@ fn counts(path, start, stop, V) {
 
 # the sketches of [start, stop): V · L · K ints, token t's block d at (t · L + d − 1) · K
 fn sketch(path, start, stop, n, V, K, NZ, L) {
-    let wt = ints_zeros(V)
-    for p in 0..V { wt[p] = int(4096.0 / sqrt(float(n[p] + 1))) }
-    rand_seed(12345)
-    let idx = ints_zeros(L * V * NZ)
-    let sgn = ints_zeros(L * V * NZ)
-    for q in 0..L * V * NZ {
-        idx[q] = rand_int(0, K - 1)
-        sgn[q] = 2 * rand_int(0, 1) - 1
-    }
+    let wt = to_ints(isqrt(floordiv(zeros("int64", [V]) + 16777216, tensor_of(n) + 1)))
+    # R_d[p]'s coordinates and signs: draw q = (d V + p) NZ + s, its low bits (K is a power of 2) and bit 31
+    let r = rand32([L * V * NZ], 12345, 1)
+    let idx = to_ints(r - floordiv(r, K) * K)
+    let sgn = to_ints(floordiv(r, 2147483648) * 2 - 1)
     let x = ints_zeros(V * L * K)
     let prev = ints_zeros(L)                  # prev[d - 1]: the token d positions back (0 = document start)
     let i = start
@@ -145,38 +143,37 @@ fn sketch(path, start, stop, n, V, K, NZ, L) {
 
 # ------------------------------------------------------------------ groups
 
-# the tokens' vectors as ints of norm ~127 (V · L · K, in [-127, 127]): blocks normalized and weighted decay^d;
-# tokens never seen get random directions
+# the tokens' vectors (V · L · K ints in [-127, 127], norm ~127): each block of x scaled to norm 2^20 (rounded) and
+# weighted decay^d (Q16, rshr), then the whole row to norm 127 (rounded); tokens never seen: rand32 rows in
+# [-1000, 1000] instead, scaled the same way
 fn vectors(x, n, V, K, L, decay, seed) {
     let D = L * K
-    let q = ints_zeros(V * D)
-    let y = floats_zeros(D)
-    rand_seed(seed + 1)
-    for t in 0..V {
-        let o = t * D
-        if n[t] == 0 {
-            for j in 0..D { y[j] = float(rand_int(-1000, 1000)) }
-        } else {
-            let wd = 1.0
-            for d in 0..L {
-                let ss = 0.0
-                for j in 0..K {
-                    let v = float(x[o + d * K + j])
-                    ss = ss + v * v
-                }
-                let f = 0.0
-                if ss > 0.0 { f = wd / sqrt(ss) }
-                for j in 0..K { y[d * K + j] = f * float(x[o + d * K + j]) }
-                wd = wd * decay
-            }
-        }
-        let ss = 0.0
-        for j in 0..D { ss = ss + y[j] * y[j] }
-        let f = 0.0
-        if ss > 0.0 { f = 127.0 / sqrt(ss) }
-        for j in 0..D { q[o + j] = int(f * y[j]) }
+    let b = cast(reshape(tensor_of(x), [V * L, K]), "int128")
+    let nb = reshape(max(isqrt(tsum(b * b)), 1), [V * L, 1])
+    let y0 = cast(floordiv(b * 2097152 + nb, nb * 2), "int64")
+    let wq = ints_zeros(V * L)
+    let wd = 65536
+    for d in 0..L {
+        for t in 0..V { wq[t * L + d] = wd }
+        wd = fdiv(wd * decay, 65536)
     }
-    return q
+    let y = reshape(rshr(y0 * reshape(tensor_of(wq), [V * L, 1]), 16), [V, D])
+    let unseen = reshape(eq(tensor_of(n), 0), [V, 1])
+    let rr = rand32([V, D], seed, 2)
+    let z = where(unseen, rr - floordiv(rr, 2001) * 2001 - 1000, y)
+    let nz = reshape(max(isqrt(tsum(z * z)), 1), [V, 1])
+    return to_ints(floordiv(z * 254 + nz, nz * 2))
+}
+
+# 0..n-1 in the order of their draws rand32([n], seed, ctr) (ties: lower index first)
+fn draw_order(n, seed, ctr) {
+    let r = to_ints(rand32([n], seed, ctr))
+    let keys = []
+    for i in 0..n { push(keys, r[i] * 262144 + i) }
+    sort(keys)
+    let out = []
+    for k in keys { push(out, bit_and(k, 262143)) }
+    return out
 }
 
 # each of the n rows of scores sc (n · NG) into a group with exactly cap[g] rows: every round the unplaced rows
@@ -224,52 +221,38 @@ fn balanced(sc, n, cap) {
     return asg
 }
 
-# ints of norm ~127 from the D-vector of sums at row g of s, into c
-fn norm_row(s, c, g, D) {
-    let ss = 0.0
-    for j in 0..D {
-        let v = float(s[g * D + j])
-        ss = ss + v * v
-    }
-    let f = 0.0
-    if ss > 0.0 { f = 127.0 / sqrt(ss) }
-    for j in 0..D { c[g * D + j] = int(f * float(s[g * D + j])) }
+# the groups' centres: the sum of each group's rows, scaled to norm 127 (rounded), int8
+fn centres(X, asg, D) {
+    let s = scatter_add(zeros("int64", [NG, D]), tensor_of(asg), X)
+    let ns = reshape(max(isqrt(tsum(s * s)), 1), [NG, 1])
+    return cast(floordiv(s * 254 + ns, ns * 2), "int8")
 }
 
-# balanced spherical k-means of the rows of q after the special tokens: their groups (V - NSPEC)
+# balanced spherical k-means of the rows of q after the special tokens: their groups (V - NSPEC). The first centres
+# are the rows of the first NG tokens in draw_order(seed, 3); it stops after `iters` rounds, or once a round moves
+# the total score by less than 1e-4 of its maximum per token (127^2)
 fn kmeans(q, V, D, iters, seed) {
     let nf = V - NSPEC
-    let xi = q[NSPEC * D..V * D]
-    let X = cast(reshape(tensor_of(xi), [nf, D]), "int8")
+    let X = reshape(tensor_of(q[NSPEC * D..V * D]), [nf, D])
+    let X8 = cast(X, "int8")
     let cap = ints_zeros(NG)
     for g in 0..NG { cap[g] = GS }
     cap[0] = GS - NSPEC
-    rand_seed(seed)
-    let order = range(nf)
-    shuffle(order)
-    let c = ints_zeros(NG * D)
-    for g in 0..NG {
-        for j in 0..D { c[g * D + j] = xi[order[g] * D + j] }
-    }
+    let order = draw_order(nf, seed, 3)
+    let C = cast(take(X, tensor(order[0..NG], "int64")), "int8")
     let asg = ints_zeros(nf)
-    let prev = -1.0
+    let prev = 0
     for it in 0..iters {
         let t0 = clock_ns()
-        let sc = to_ints(X @ transpose(cast(reshape(tensor_of(c), [NG, D]), "int8")))
+        let sc = to_ints(X8 @ transpose(C))
         asg = balanced(sc, nf, cap)
         let tot = 0
         for i in 0..nf { tot = tot + sc[i * NG + asg[i]] }
-        let cos = float(tot) / float(nf) / 16129.0
-        let s = ints_zeros(NG * D)
-        for i in 0..nf {
-            let o = asg[i] * D
-            let r = i * D
-            for j in 0..D { s[o + j] = s[o + j] + xi[r + j] }
-        }
-        for g in 0..NG { norm_row(s, c, g, D) }
-        print(format("  k-means round {}: mean cosine to the group centre {} ({} ms)", it, f3(cos), ms_since(t0)))
-        if it > 2 && abs(cos - prev) < 0.0001 { break }
-        prev = cos
+        C = centres(X, asg, D)
+        print(format("  k-means round {}: mean cosine to the group centre {} ({} ms)", it,
+                     f3(float(tot) / float(nf) / 16129.0), ms_since(t0)))
+        if it > 2 && abs(tot - prev) * 10000 < nf * 16129 { break }
+        prev = tot
     }
     return asg
 }
@@ -363,9 +346,7 @@ fn score(path, V) {
     let names = ["random", "id-order"]
     let maps = []
     let rnd = ints_zeros(V)
-    let perm = range(V - NSPEC)
-    rand_seed(0)
-    shuffle(perm)
+    let perm = draw_order(V - NSPEC, 0, 4)
     for k in 0..V - NSPEC { rnd[NSPEC + perm[k]] = fdiv(NSPEC + k, GS) }
     push(maps, rnd)
     let ido = ints_zeros(V)
@@ -404,6 +385,7 @@ if mode == "score" {
     let NZ = iopt("NZ", 4)
     let L = iopt("L", 1)
     if L * K > 512 { panic("L * K must be at most 512 (the k-means scores' bound)") }
+    if bit_and(K, K - 1) != 0 { panic("K must be a power of 2") }
     let start = iopt("start", 0)
     let total = tokfile.count(path)
     let stop = total
@@ -418,7 +400,7 @@ if mode == "score" {
         save_ints(out + ".n.npy", n)
     } else if mode == "groups" {
         let out = opt("out", "build/cooc_groups.npy")
-        let q = vectors(x, n, V, K, L, parse_float(opt("decay", "0.5")), iopt("seed", 0))
+        let q = vectors(x, n, V, K, L, iopt("decay", 32768), iopt("seed", 0))
         let asg = kmeans(q, V, L * K, iopt("iters", 25), iopt("seed", 0))
         let groups = ints_zeros(V)
         for i in 0..V - NSPEC { groups[NSPEC + i] = asg[i] }
