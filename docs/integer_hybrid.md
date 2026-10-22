@@ -936,8 +936,7 @@ sinks:
   block's windows in `pf_scm`, `pf_rcs`, `pf_rcv`, `pf_sc` / `pf_sct` and `pf_pv`;
 - block diffusion, where a block's rows see |p − j| < W, the block's later keys too.
 
-The packed cache stays. The cache's memory is unchanged. A ring buffer of W + S positions per local head would cut it
-(at 128k with 60 of 96 heads local at W 1024 the cache shrinks to ~0.4×) but is left for later.
+The packed cache stays, and its memory is unchanged (a ring buffer per local head: "Speed" below).
 
 **Grow** (`python -m grow ... [--new-window copy|W]`, `grow/core.py` `grown_window`):
 
@@ -975,11 +974,34 @@ that compute attention themselves (the inspector's probabilities, numerics, the 
 patching, the weak-unit ablations, neuron graphs). `tests/test_lens_two_level.py` runs every tool with and without a
 `window.npy`.
 
-**Speed: not yet measured.** The GPU ran the main pretraining run while this was written, so the training and decoding
-timings still need a quiet machine. To measure training, run a `from=` fine-tune at `seq=4096` / `8192`
-`attn=recompute rope=yarn` with and without `window=1024 global=4,9,10,11` (or the per-head layout as `local=` heads)
-and compare the log's tokens/s. To measure decoding, use `hybrid_int_step_bench` / `hybrid_int_gen` at 8k and longer
-with a window.npy. The cost model of next_pretraining.md predicts ~2× at 8k for 8 local + 4 global layers.
+**Speed** (M4 Pro, measured alongside the 12-layer `runs/next6` pretraining on the same GPU, so absolute times are
+inflated and noisy; the layouts run interleaved in one process, so the ratios hold up better than separate runs did).
+
+Training: `examples/hybrid_int_window_bench.tern`, the trainer's step (forward, backward, update) of a fresh d768
+model, 4 layers, 8 heads of 96, F 80, V 32768, qlevels=4, attn=recompute, batch 1, W 1024, S 1. The layouts: full;
+per head (the pile5 per-head layout of its layers 1, 4, 6, 10: 20 of 32 heads local, the 12-layer layout's 62 %); layers
+(3 of 4 layers local, the 8 + 4 layout's share). ms per step, the minimum / median of 12 (4k) or 10 (8k) blocks:
+
+| seq | full | per head | layers |
+|---:|---:|---:|---:|
+| 4096 | 2500 / 2751 | 2173 / 2392 (1.15× / 1.15×) | 1771 / 2254 (1.41× / 1.22×) |
+| 8192 | 4401 / 4894 | 2887 / 3109 (1.52× / 1.57×) | 2623 / 2923 (1.68× / 1.67×) |
+
+The gain grows with the context, as the cost model predicts (attention is most of an 8k step). It is below the cost
+model's ~2× at 8k because the grids stay full-size (skipped threadgroups still launch) and a local head still pays for
+its sink, its window's partial slices and the non-attention work. Separate `hybrid_int_train train` runs of the same
+shapes (20 steps each, back to back) varied up to 3× from run to run with the shared GPU, so they gave no usable ratio.
+
+Decoding: `hybrid_int_step_bench` (now with `window=FILE`) on `runs/pile5/step_14783` (12 layers, 8 heads) at position
+8000, the whole matrix-vector step (`attn_split` past 512 positions), the minimum over 2 runs of 8 blocks: full 2.44
+ms, the per-head layout (60 of 96 heads local) 2.01 ms (1.21×), 8 local + 4 global layers 1.98 ms (1.23×). Layer 0's
+attention alone (all 8 heads local in the layer layout) takes 49 µs instead of 81 µs (`dn_asc` 20 vs 33, `dn_apv` 21 vs
+39). At 8k the step is mostly the weights' reads, so the attention saving is a fifth of it; it grows with the context.
+`hybrid_int_gen` at 8k (an 8064-token prompt, 128 new tokens) gives the same tokens with every layout, but its
+tokens/s varied 14-511 from run to run on the shared GPU, so it is no measurement here. Memory: the cache is unchanged
+(9984 bytes per position, 82 MB at 8k; peak RSS ~0.6 GB with or without windows). A ring buffer of W + S positions
+per local head would keep 37 MB of it at 8k with the per-head layout (and ~0.4× at 128k). It is left for later,
+because at 8k the cache is a small part of the decoder's memory.
 
 ## Implementations
 

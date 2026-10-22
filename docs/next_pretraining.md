@@ -123,9 +123,14 @@ Most heads look at the last few dozen tokens, so full attention in every layer i
   the batched prefill, block diffusion) read `window.npy`, as do eval, modelbench, the chat's reference backend and
   grow (new layers copy their source layer's windows, or `--new-window W`). Tested bit for bit against the spec.
   `scripts/research/localglobal.py spec=1` runs the measurement through the spec's windows. With `sinks=0` it reproduces
-  the 4k table above exactly: base 3.8232, layers 4, 9, 10, 11 global +0.0023, per head +0.0013. Left to do: training
-  and decoding speed at 4k / 8k on a quiet GPU, and a ring-buffer cache (the cache still keeps every position: decoding
-  memory is unchanged).
+  the 4k table above exactly: base 3.8232, layers 4, 9, 10, 11 global +0.0023, per head +0.0013. It works with the
+  next phases' options together (the two-level head, trit E, qlevels=4, YaRN, mixed=2 with the doubled windows stored
+  or recomputed, lr_layers, attn=recompute; the crash reports), and the lens reads `window.npy` too. Measured speed
+  (alongside the next6 run, so noisy; docs/integer_hybrid.md "Speed"): a training step at 4 layers is 1.15× / 1.52×
+  faster at 4k / 8k with the per-head layout (20 of 32 heads local) and 1.41× / 1.68× with 3 of 4 layers local; a
+  decode step at position 8000 of the 12-layer pile5 model 1.21× (per head) / 1.23× (layers). Left to do: a ring-buffer
+  cache (the cache still keeps every position: decoding memory is unchanged, 82 MB at 8k; 37 MB with one), and grids
+  sized to the windows (skipped threadgroups still launch).
 
 ## A trit vocabulary table (embedding / tied head)
 
