@@ -377,6 +377,9 @@ fn wcap_hits(X: Ctx) {
     if -X.gpu { return 0 }
     return X.G.FL[2]
 }
+# bal_rate=: moe_balance's per-step bias step (16: the original constant).
+let BRATE = [16]
+fn set_bal_rate(v) { BRATE[0] = v }
 let MK = [2]
 fn set_moe_k(v) { MK[0] = v }
 fn moe_k() { return MK[0] }
@@ -2779,13 +2782,13 @@ fn gpu_logits(X: Ctx, P: Params, tok: tensor[int64, 1]) { gpu_run(X, P, tok, tru
 fn moe_balance(X: Ctx, P: Params) {
     let c = X.cfg
     let target = fdiv(MK[0] * X.N, c.NE)        # top-k: every token counts toward k experts
-    # gentle: the scores reach ~127^2 D (about 10^6 at D = 64), so a step of 16 nudges over hundreds of
-    # steps. A large step makes the bias rather than the weights decide every route, and it oscillates.
-    # 16 per step against scores of order 127^2 D (~10^6 at D = 64): a nudge over hundreds of steps.
+    # bal_rate=: the step the bias takes against a (layer, expert) that is over or under its share.
     # It has to be on for a long run: at conversion the experts are identical copies, so the router's
     # gradient is exactly zero and whichever expert drifts ahead attracts more tokens, trains faster and
-    # attracts more still. This bias is the only force opposing that collapse.
-    let rate = 16
+    # attracts more still. This bias is the only force opposing that collapse. But it must stay small
+    # against the scores: measured end-state biases of +-19k at rate 16 were the same order as the scores,
+    # so the balancer, not the router, was choosing. DeepSeek-V3 uses 0.001 on normalised affinities.
+    let rate = BRATE[0]
     for l in 0..c.NL {
         let RT = P.mats[ri(c, l)]
         for e in 0..c.NE {

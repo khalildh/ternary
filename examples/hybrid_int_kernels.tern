@@ -395,24 +395,31 @@ gpu kernel route_top2(MQ: buf[int8], EC: buf[atomic_uint32], RT: buf[int8], BIAS
     if n < N {
         let s0: int64 = 0
         let s1: int64 = 0
+        let r0: int64 = 0                             # the same two, unbiased: the gate reads these
+        let r1: int64 = 0
         let e0: uint32 = 0
         let e1: uint32 = 1
         for e in uint32(0)..NE {
-            let acc: int64 = 0
-            for d in uint32(0)..D { acc = acc + int64(MQ[n * D + d]) * int64(RT[e * D + d]) }
-            acc = rshr(acc, int64(SH)) + BIAS[e]      # SH brings the gap into the gate's Q16 range
+            let raw: int64 = 0
+            for d in uint32(0)..D { raw = raw + int64(MQ[n * D + d]) * int64(RT[e * D + d]) }
+            raw = rshr(raw, int64(SH))                # SH brings the gap into the gate's Q16 range
+            let acc = raw + BIAS[e]                   # the bias steers the CHOICE only (see above)
             if e == uint32(0) {
                 s0 = acc
+                r0 = raw
                 e0 = e
             } else {
                 if acc > s0 {
                     s1 = s0
+                    r1 = r0
                     e1 = e0
                     s0 = acc
+                    r0 = raw
                     e0 = e
                 } else {
                     if e == uint32(1) | acc > s1 {
                         s1 = acc
+                        r1 = raw
                         e1 = e
                     }
                 }
@@ -423,7 +430,10 @@ gpu kernel route_top2(MQ: buf[int8], EC: buf[atomic_uint32], RT: buf[int8], BIAS
         # disappears -- with a content-free router that blend is noise. The gate is then constant, so the
         # router has no gradient (route_gate_grad sees dL/du = 0 through a constant w0): top-1 and a
         # trainable router are exclusive, which is why top-2 exists at all.
-        let w0 = 65536 - floordiv(32768 * 65536, 65536 + s0 - s1)
+        # the raw gap, not the biased one. A bias large enough to invert the raw order gives gap 0, which
+        # is an even split -- the bias moved the choice, so it should not also claim the weight.
+        let gap = max(r0 - r1, int64(0))
+        let w0 = 65536 - floordiv(32768 * 65536, 65536 + gap)
         if KK == uint32(1) { w0 = 65536 }
         WHO[2 * n] = int32(e0)
         WHO[2 * n + 1] = int32(e1)
