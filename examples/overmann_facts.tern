@@ -1,0 +1,378 @@
+# Experiment 2 in tern: writing facts with sparse keys (docs/overmann_experiments.md; the Python version is
+# overmann/facts.py, the original edit/ on the d768 model, docs/fact_editing.md).
+#
+# Made-up facts ("The capital of Zorbania is Quellport", "Marta Velik lives in Oranbury") written two ways into an
+# integer hybrid checkpoint:
+#   cube   the integer trainer itself (examples/hybrid_int_train.tern: SR with momentum) fine-tunes layer L's cube C
+#          only (lr_layers= every other tensor 0, lr_E=0, lr_gains=0) on windows that hold a fact's prompt and target
+#          (the loss on the target tokens only, train.mask.bin), mixed 1:1 with book windows (the loss on every token:
+#          replay, the integer stand-in for edit/'s KL to the original model)
+#   tam    a side memory: at the answer positions (the prompt's last token and the target tokens but the last) the FFN
+#          input at layer L (the mlp_norm output, int8) is hashed by FlyHash (centred on book states, 2048 units, the
+#          24 largest) and written as key -> the next token's random code (8 of 1024) into Overmann's TAM
+#          (examples/tam.tern). Read at every position: a non-empty read whose elements hold a token's whole code puts
+#          lam 0.9 on that token; an empty read leaves the model's distribution exactly as it was.
+# Measured as edit/ measures, teacher-forced (success: every target token is the argmax): exact prompts, 3 paraphrases
+# each, unedited neighbors (same templates: greedy next token unchanged, bleed into an edited target, KL), book
+# windows (KL, NLL), and how often the tam answers on book text.
+#
+#   overmann_facts prep CK DATA OUT [n=10] [layer=3] [epochs=40]   -> OUT/train (the trainer's data dir),
+#                                                                     OUT/starts.npy, OUT/lr_layers.txt
+#   overmann_facts eval CK DATA OUT [n=10] [layer=3] [edited=CK2] [tam_T=0,12,16] [book=16]
+#
+# scripts/overmann_facts.sh runs prep, the trainer and eval. DATA: valid.npy (int64 tokens, the held-out books) and
+# tokenizer.json.
+
+import overmann_model as OM
+import tam
+import ctxmem
+import bpe
+
+extern {
+    fn mkdir(path: str, mode: int32) -> int32       # libc (an existing directory: -1, ignored)
+}
+
+let argv = args()
+fn opt(key, d) {
+    for a in argv {
+        if starts_with(a, key + "=") { return substr(a, len(key) + 1, len(a)) }
+    }
+    return d
+}
+fn iopt(key, d) { return parse_int(opt(key, str(d))) }
+
+let MODE = argv[0]
+let CK = argv[1]
+let DATA = argv[2]
+let OUT = argv[3]
+let N = iopt("n", 10)
+let LAYER = iopt("layer", 3)
+let TOK = expect(bpe.load(DATA + "/tokenizer.json"), "no tokenizer")
+let VA = to_ints(load_tensor(DATA + "/valid.npy", "int64", 1))
+let HALF = len(VA) / 2
+
+fn enc(s) -> list[int] { return bpe.encode(TOK, s) }
+
+# ---------------------------------------------------------------- facts
+
+let SYL = split("ka lo mi ra ze to vu ni sha ber gan dor pel quin tas mor fel yar lun bo dri sek ova tel ar en is ur wen hal cor bri ston mar", " ")
+let END_PLACE = split("ia ania or esh and eth ova um", " ")
+let END_CITY = split("port ville burg ton grad holm ford mouth", " ")
+let END_PERSON = split("ek ov an is", " ")
+
+fn cap(s: str) -> str { return chr(s[0] - 32) + substr(s, 1, len(s)) }      # (lowercase ASCII names)
+
+fn name(ends: list[str], seen: set[str]) -> str {
+    while true {
+        let s = ""
+        for i in 0..rand_int(2, 3) { s = s + SYL[rand_int(0, len(SYL) - 1)] }
+        let n = cap(s + ends[rand_int(0, len(ends) - 1)])
+        if -set_has(seen, n) {
+            set_add(seen, n)
+            return n
+        }
+    }
+    return ""
+}
+
+type Fact = { rel: str, subj: str, tgt: str }
+
+fn exact_prompt(rel, s) -> str {
+    if rel == "capital" { return "The capital of " + s + " is" }
+    return s + " lives in"
+}
+fn para_prompts(rel, s) -> list[str] {
+    if rel == "capital" { return [s + "'s capital city is", "The capital city of " + s + " is called", "In " + s + ", the seat of government is"] }
+    return [s + " has a house in", "The home of " + s + " is in", s + " makes a living in the town of"]
+}
+
+# n facts, 24 unedited neighbors (rel, subject); even indices capitals, odd ones people
+fn make_facts(n) -> (list[Fact], list[(str, str)]) {
+    rand_seed(12345)
+    let seen = set_new()
+    let facts = []
+    let nbrs = []
+    for i in 0..n + 24 {
+        let rel = "capital"
+        let s = ""
+        if i % 2 == 0 { s = name(END_PLACE, seen) } else {
+            rel = "lives"
+            s = name([""], seen) + " " + name(END_PERSON, seen)
+        }
+        if i < n { push(facts, Fact { rel: rel, subj: s, tgt: name(END_CITY, seen) }) } else { push(nbrs, (rel, s)) }
+    }
+    return (facts, nbrs)
+}
+
+# a prompt + target sequence and its answer rows: (row, target token) for each target token
+type Query = { seq: list[int], rows: list[(int, int)] }
+
+fn query(prompt, target) -> Query {
+    let a = enc(prompt)
+    let b = enc(" " + target)
+    let s = []
+    for v in a { push(s, v) }
+    for v in b { push(s, v) }
+    let rows = []
+    for i in 0..len(b) { push(rows, (len(a) - 1 + i, b[i])) }
+    return Query { seq: s, rows: rows }
+}
+
+# ---------------------------------------------------------------- prep: the cube write's training data
+
+fn u16_bytes(xs: list[int]) -> ints {
+    let t = tensor(xs, "int64")
+    let hi = floordiv(t, 256)
+    let out = zeros("int64", [len(xs), 2])
+    assign(transpose(out)[0], t - hi * 256)
+    assign(transpose(out)[1], hi)
+    return to_ints(reshape(out, [2 * len(xs)]))
+}
+
+fn prep(m: OM.Model) {
+    let T = m.C.T
+    let (facts, nbrs) = make_facts(N)
+    let _a = mkdir(OUT, 493)
+    let _b = mkdir(OUT + "/train", 493)
+    let toks = []
+    let mask = []
+    let k = 0
+    rand_seed(7)
+    for f in facts {          # a fact window: prompt, target, then book text up to T + 1 tokens
+        let q = query(exact_prompt(f.rel, f.subj), f.tgt)
+        let o = rand_int(0, HALF - T - 2)
+        for i in 0..T + 1 {
+            if i < len(q.seq) { push(toks, q.seq[i]) } else { push(toks, VA[o + i]) }
+            let tm = 0
+            for (r, _y) in q.rows {
+                if r + 1 == i { tm = 1 }
+            }
+            push(mask, tm)
+        }
+    }
+    for f in facts {          # as many book windows (replay: every target counts)
+        let o = rand_int(0, HALF - T - 2)
+        for i in 0..T + 1 {
+            push(toks, VA[o + i])
+            push(mask, 1)
+        }
+    }
+    for split_name in ["train", "valid"] {
+        write_bytes(OUT + "/train/" + split_name + ".bin", u16_bytes(toks))
+        write_bytes(OUT + "/train/" + split_name + ".mask.bin", tensor_bytes(mask))
+    }
+    write_file(OUT + "/train/tokenizer.json", read_file(DATA + "/tokenizer.json"))
+    let starts = []
+    for e in 0..iopt("epochs", 40) {
+        let order = range(2 * len(facts))
+        shuffle(order)
+        for w in order { push(starts, w * (T + 1)) }
+    }
+    save_tensor(OUT + "/starts.npy", tensor(starts, "int64"))
+    let lr = []
+    for l in 0..m.C.NL {
+        if l == LAYER {
+            for site in ["qkv", "o", "xy", "ga", "gm"] { push(lr, format("{}.{}:0", l, site)) }
+        } else {
+            push(lr, format("{}:0", l))
+        }
+    }
+    write_file(OUT + "/lr_layers.txt", join(lr, ","))
+    write_file(OUT + "/tokens.txt", str(len(starts) * T))
+    write_file(OUT + "/eval_tokens.txt", str(len(facts) * T))          # the validation pass: inside the small file
+    print(format("prep: {} facts, {} windows of {} tokens, {} starts", len(facts), 2 * len(facts), T + 1, len(starts)))
+}
+fn tensor_bytes(xs: list[int]) -> ints { return to_ints(tensor(xs, "int64")) }
+
+# ---------------------------------------------------------------- the tam side memory
+
+type Side = { mem: tam.TAM, fh: tam.FlyHash, codes: tensor[int64, 2], lam: float, layer: int }
+
+let NA = 2048
+let PA = 24
+let NB = 1024
+let PB = 8
+
+fn token_codes(V) -> tensor[int64, 2] {
+    let t = zeros("int64", [V, PB])
+    for v in 0..V { assign(t[v], ctxmem.code_of(NB, PB, 3, v)) }
+    return t
+}
+
+fn fit_states(m: OM.Model, layer) -> tensor[int64, 2] {
+    rand_seed(11)
+    let T = m.C.T
+    let k = 24
+    let H = zeros("int64", [k * T, m.C.D])
+    for i in 0..k {
+        let o = rand_int(0, HALF - T - 1)
+        let w = []
+        for j in o..o + T { push(w, VA[j]) }
+        assign(H[i * T..(i + 1) * T], OM.ffn_in(m, w, layer))
+    }
+    return H
+}
+
+fn new_side(m: OM.Model, layer, fit: tensor[int64, 2], T, centre: logic, codes) -> Side {
+    let fh = tam.new_flyhash(m.C.D, NA, PA, 6554, 5)
+    if centre { fh = tam.fit_flyhash(fh, fit) }
+    return Side { mem: tam.new_tam(NA, PA, NB, PB, T), fh: fh, codes: codes, lam: 0.9, layer: layer }
+}
+
+fn write_facts(sd: Side, m: OM.Model, facts: list[Fact]) {
+    for f in facts {
+        let q = query(exact_prompt(f.rel, f.subj), f.tgt)
+        let H = OM.ffn_in(m, q.seq, sd.layer)
+        let K = tam.hash_rows(sd.fh, H)
+        for (r, y) in q.rows { tam.write(sd.mem, tam.key_list(K, r), to_ints(sd.codes[y])) }
+    }
+}
+
+# the token the memory answers for key k, or -1
+fn answer(sd: Side, k: list[int]) -> int {
+    let Y = tam.read(sd.mem, k)
+    if len(Y) == 0 { return -1 }
+    let mk = zeros("int64", [NB])
+    for y in Y { mk[y] = 1 }
+    let ov = tsum(take(mk, sd.codes))
+    let t = targmax(ov)
+    if ov[t] == PB { return t }
+    return -1
+}
+
+# ---------------------------------------------------------------- evaluation
+
+type Edit = { model: OM.Model, side: list[Side] }      # side: [] or one tam
+
+# log-probs of rows of a sequence under an edit, and how many rows the tam answered
+fn rows_lp(e: Edit, seq: list[int], rows: list[int]) -> (tensor[float64, 2], int) {
+    OM.run_window(e.model, seq)
+    let lp = zeros("float64", [len(rows), e.model.C.V])
+    for i in 0..len(rows) { assign(lp[i], OM.window_lp(e.model, rows[i], rows[i] + 1)[0]) }
+    let hits = 0
+    if len(e.side) > 0 {
+        let sd = e.side[0]
+        let H = cast(e.model.X.MQ[sd.layer][0..len(seq)], "int64")
+        let K = tam.hash_rows(sd.fh, H)
+        for i in 0..len(rows) {
+            let a = answer(sd, tam.key_list(K, rows[i]))
+            if a >= 0 {
+                let p = texp(lp[i]) * (1.0 - sd.lam)
+                p[a] = p[a] + sd.lam
+                assign(lp[i], tlog(p))
+                hits = hits + 1
+            }
+        }
+    }
+    return (lp, hits)
+}
+
+# fraction of queries whose every target token is the argmax, and the mean target log-prob
+fn score(e: Edit, qs: list[Query]) -> (float, float) {
+    let ok = 0
+    let lps = 0.0
+    for q in qs {
+        let rs = []
+        for (r, _y) in q.rows { push(rs, r) }
+        let (lp, _h) = rows_lp(e, q.seq, rs)
+        let good = true
+        for i in 0..len(q.rows) {
+            let (_r, y) = q.rows[i]
+            if targmax(lp[i]) != y { good = false }
+            lps = lps + lp[i][y]
+        }
+        if good { ok = ok + 1 }
+    }
+    return (float(ok) / float(len(qs)), lps / float(len(qs)))
+}
+
+# next-token log-probs after each prompt (one row each)
+fn next_lp(e: Edit, prompts: list[list[int]]) -> tensor[float64, 2] {
+    let out = zeros("float64", [len(prompts), e.model.C.V])
+    for i in 0..len(prompts) {
+        let (lp, _h) = rows_lp(e, prompts[i], [len(prompts[i]) - 1])
+        assign(out[i], lp[0])
+    }
+    return out
+}
+
+# the book windows' log-probs (rows of all windows), NLL per token and the tam's answer rate
+fn book(e: Edit, ws: list[list[int]]) -> (tensor[float64, 2], float, float) {
+    let n = 0
+    for w in ws { n = n + len(w) - 1 }
+    let out = zeros("float64", [n, e.model.C.V])
+    let nll = 0.0
+    let hits = 0
+    let k = 0
+    for w in ws {
+        let inp = slice(w, 0, len(w) - 1)
+        let (lp, h) = rows_lp(e, inp, range(len(inp)))
+        hits = hits + h
+        for i in 0..len(inp) { nll = nll - lp[i][w[i + 1]] }
+        assign(out[k..k + len(inp)], lp)
+        k = k + len(inp)
+    }
+    return (out, nll / float(n), float(hits) / float(n))
+}
+
+fn kl(a: tensor[float64, 2], b: tensor[float64, 2]) -> float {
+    let r = shape(a)[0]
+    return tsum(tsum(texp(a) * (a - b))) / float(r)
+}
+
+fn evaluate() {
+    let m = OM.load(CK)
+    let (facts, nbrs) = make_facts(N)
+    let exact = []
+    let para = []
+    let firsts = set_new()
+    for f in facts {
+        push(exact, query(exact_prompt(f.rel, f.subj), f.tgt))
+        for p in para_prompts(f.rel, f.subj) { push(para, query(p, f.tgt)) }
+        set_add(firsts, enc(" " + f.tgt)[0])
+    }
+    let nb = []
+    for (r, s) in nbrs { push(nb, enc(exact_prompt(r, s))) }
+    rand_seed(13)
+    let ws = []
+    for i in 0..iopt("book", 16) {
+        let o = rand_int(HALF, len(VA) - 130)
+        push(ws, slice(VA, o, o + 129))
+    }
+    let base = Edit { model: m, side: [] }
+    let nb0 = next_lp(base, nb)
+    let (bk0, nll0, _h0) = book(base, ws)
+    let edits = [("none", base)]
+    let ed = opt("edited", "")
+    if ed != "" { push(edits, ("cube", Edit { model: OM.load(ed), side: [] })) }
+    let fit = fit_states(m, LAYER)
+    let codes = token_codes(m.C.V)
+    for Ts in split(opt("tam_T", "0,12,16"), ",") {
+        let sd = new_side(m, LAYER, fit, parse_int(Ts), true, codes)
+        write_facts(sd, m, facts)
+        let lab = "tam T=" + Ts
+        if Ts == "0" { lab = format("tam T=default({})", sd.mem.T) }
+        push(edits, (lab, Edit { model: m, side: [sd] }))
+    }
+    let raw = new_side(m, LAYER, fit, 0, false, codes)
+    write_facts(raw, m, facts)
+    push(edits, ("tam raw", Edit { model: m, side: [raw] }))
+    for (lab, e) in edits {
+        let (ex, exlp) = score(e, exact)
+        let (pa, _pl) = score(e, para)
+        let nbl = next_lp(e, nb)
+        let same = 0
+        let bleed = 0
+        for i in 0..len(nb) {
+            let a = targmax(nbl[i])
+            if a == targmax(nb0[i]) { same = same + 1 }
+            if set_has(firsts, a) & a != targmax(nb0[i]) { bleed = bleed + 1 }
+        }
+        let (bk, nll, hits) = book(e, ws)
+        print(format("{{\"layer\": {}, \"facts\": {}, \"method\": \"{}\", \"exact\": {}, \"exact_lp\": {}, \"para\": {}, \"nbr_same\": {}, \"bleed\": {}, \"nbr_kl\": {}, \"book_kl\": {}, \"book_nll\": {}, \"book_dnll\": {}, \"tam_book_answers\": {}}}",
+                     LAYER, N, lab, ex, exlp, pa, float(same) / float(len(nb)), float(bleed) / float(len(nb)),
+                     kl(nb0, nbl), kl(bk0, bk), nll, nll - nll0, hits))
+    }
+}
+
+if MODE == "prep" { prep(OM.load(CK)) } else if MODE == "eval" { evaluate() } else { panic("mode: prep or eval") }
