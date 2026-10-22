@@ -427,6 +427,16 @@ fn setup_router(c: HM.Cfg) {
     }
 }
 
+# wcap=: bound each row's scale so one runaway row cannot trip the 2^29 guard and kill the run. The default
+# 0 keeps the old behaviour (and every earlier run reproduces); 268435456 is 2^28, half the fatal limit.
+fn setup_wcap() {
+    let wc = parse_int(opt("wcap", "0"))
+    if wc < 0 { panic("wcap= must be >= 0") }
+    if wc >= 536870912 { panic("wcap= must be below 2^29, the scale the rule guard refuses") }
+    HM.set_wcap(wc)
+    if wc > 0 { print(format("wcap: row scales capped at {} (|w| < {})", wc, 16 * wc / 536870912)) }
+}
+
 fn setup_elazy(c: HM.Cfg) {
     if opt("elazy", "0") == "1" {
         if c.NG == 0 | TEACHER != "" | TCACHE != "" | ETRIT {
@@ -1108,6 +1118,7 @@ if mode == "steps" {
     let Bw = HM.bwd_bufs(X)
     setup_elazy(c)
     setup_router(c)
+    setup_wcap()
     setup_teacher(c, seed)
     mixed_setup(X)
     let toks = load_tensor(dir + "/tok.npy", "int64", 2)
@@ -1535,6 +1546,7 @@ fn train(run) {
     }
     setup_elazy(c)
     setup_router(c)
+    setup_wcap()
     setup_teacher(c, seed)
     mixed_setup(X)
     if MIXED > 0 & (train_mask != "" | train_img != "") {
@@ -1734,8 +1746,11 @@ fn train(run) {
             let lm = float(m) / 65536.0 / float(max(1, cnt))     # (the mean over the trained targets)
             let secs = float(train_ns) / 1000000000.0
             let sat = HM.sat_counts(X)
-            print(format("step {} | train {} | {}s | {} tok/s | gmul {} | sat {} {} {}", s, lm, int(secs),
-                         int(float((s - step0) * N) * 1000000000.0 / float(train_ns - ns0)), r[1], sat[0], sat[1], sat[2]))
+            let wch = ""                                  # (wcap=: rows held at the cap so far, cumulative)
+            if HM.wcap() > 0 { wch = format(" | wcap {}", HM.wcap_hits(X)) }
+            print(format("step {} | train {} | {}s | {} tok/s | gmul {} | sat {} {} {}{}", s, lm, int(secs),
+                         int(float((s - step0) * N) * 1000000000.0 / float(train_ns - ns0)), r[1], sat[0], sat[1],
+                         sat[2], wch))
             append_file(run + "/log.txt", format("train {} {} {} {}\n", s, tok_done, lm, secs))
             if len(recent_d) > 0 {
                 let dm = 0

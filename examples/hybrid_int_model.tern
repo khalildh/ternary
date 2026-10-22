@@ -367,6 +367,16 @@ fn set_router_lr(v) { RLR[0] = v }
 fn router_lr() { return RLR[0] }
 # (NE > 1) moe_k=: 2 (the default) blends the top two experts by the score gap; 1 routes to the winner
 # alone. 1 removes the blend, and with it the router gradient (the gate becomes constant).
+# wcap=: the largest row scale the rule may ratchet to (0: no cap). A row that would pass it keeps its
+# scale and its values clamp instead, so one runaway row cannot reach the fatal 2^29 guard. Hits are counted
+# in FL[2] and reported by wcap_hits.
+let WCAP = [0]
+fn set_wcap(v) { WCAP[0] = v }
+fn wcap() { return WCAP[0] }
+fn wcap_hits(X: Ctx) {
+    if -X.gpu { return 0 }
+    return X.G.FL[2]
+}
 let MK = [2]
 fn set_moe_k(v) { MK[0] = v }
 fn moe_k() { return MK[0] }
@@ -912,7 +922,7 @@ fn gbufs(c: Cfg, N, KP, gpu: logic, TC, rcm, TW) -> GBufs {
                    XH: XH, WH: WH, WT: WT, sync: sync, KM: zeros("int64", [3 * ncols]),
                    PART: zeros("int32", [part]), CT: zeros("int64", [nct, c.D]), CP: zeros("int64", [cdiv(nct, 32) * c.D]),
                    UM: zeros("int64", [2 * cdiv(nct, 32) * ncols]), SAT: zeros("int32", [3]),
-                   FL: zeros("int32", [2]), WHO: zeros("int32", [2 * nwho(c, N)]), ES: zeros("int64", [max(c.NE, 0) * c.NL * c.D]),
+                   FL: zeros("int32", [3]), WHO: zeros("int32", [2 * nwho(c, N)]), ES: zeros("int64", [max(c.NE, 0) * c.NL * c.D]),
                    DXE: zeros("int32", [nwho(c, N), c.D]), EC: zeros("int32", [max(c.NE, 0) * c.NL]),
                    GT: zeros("int64", [2 * nwho(c, N)]),
                    DT: zeros("int32", [ndt]), DG: zeros("int64", [ndg]), GRT: zeros("int64", [ngrt]),
@@ -2551,7 +2561,7 @@ fn etrit_queue(X: Ctx, P: Params, lr) {
     }
     launch(K.etrit_row, rows, flat32(m.G), X.G.RB.GM, flat8(m.W), reshape(m.P, [-1]), reshape(st.acc[0], [-1]), m.e,
            WH, WT, ESB[0], X.G.FL, n, s[U.S_K], s[U.S_S], prng_key(s[U.S_SEED], s[U.S_T]), 65536 - gamma,
-           s[U.S_F], efrac(ETR[4], lr), ldh, ldt, HP, eh, mode, RF, rf)
+           s[U.S_F], efrac(ETR[4], lr), ldh, ldt, HP, eh, mode, RF, rf, WCAP[0])
     ETR[6] = 1
     ETR[7] = 1
 }
@@ -3235,13 +3245,16 @@ fn gpu_update_queue(X: Ctx, P: Params, lr0, clip) {
         }
         if n <= 512 {
             launch(K.rule16s, rows, flat32(m.G), reshape(m.P, [-1]), flat8(m.W), reshape(m.M, [-1]), m.e, RB.R2, RB.KS,
-                   RB.GM, G.FL, n, key, RB.RO[i], m.st.c, lr, lrwd, WH, WT, ldh, ldt, RF, HP, eh, mode)
+                   RB.GM, G.FL, n, key, RB.RO[i], m.st.c, lr, lrwd, WH, WT, ldh, ldt, RF, HP, eh, mode,
+                   WCAP[0])
         } else if n <= 1024 {
             launch(K.rule16m, rows, flat32(m.G), reshape(m.P, [-1]), flat8(m.W), reshape(m.M, [-1]), m.e, RB.R2, RB.KS,
-                   RB.GM, G.FL, n, key, RB.RO[i], m.st.c, lr, lrwd, WH, WT, ldh, ldt, RF, HP, eh, mode)
+                   RB.GM, G.FL, n, key, RB.RO[i], m.st.c, lr, lrwd, WH, WT, ldh, ldt, RF, HP, eh, mode,
+                   WCAP[0])
         } else {
             launch(K.rule16, rows, flat32(m.G), reshape(m.P, [-1]), flat8(m.W), reshape(m.M, [-1]), m.e, RB.R2, RB.KS,
-                   RB.GM, G.FL, n, key, RB.RO[i], m.st.c, lr, lrwd, WH, WT, ldh, ldt, RF, HP, eh, mode)
+                   RB.GM, G.FL, n, key, RB.RO[i], m.st.c, lr, lrwd, WH, WT, ldh, ldt, RF, HP, eh, mode,
+                   WCAP[0])
         }
     }
     for i in 0..ng {
