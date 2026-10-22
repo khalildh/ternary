@@ -225,11 +225,13 @@ def test_tern_facts_driver(tiny_hybrid, tmp_path):
     import json
     ck, data = tiny_hybrid
     out = _both("overmann_facts.tern", ["eval", str(ck), str(data), str(tmp_path / "out"), "n=2", "layer=1",
-                                        "book=2", "tam_T=0"], tmp_path)
+                                        "book=2", "tam_T=0", "bag_T=0", "stop=20"], tmp_path)
     rows = {r["method"]: r for r in map(json.loads, out)}
     assert rows["none"]["nbr_kl"] == 0.0 and rows["none"]["book_dnll"] == 0.0
     tam_rows = [r for k, r in rows.items() if k.startswith("tam T=default")]
     assert len(tam_rows) == 1 and tam_rows[0]["exact"] == 1.0              # written facts read back exactly
+    bag_rows = [r for k, r in rows.items() if k.startswith("shr+sdr")]
+    assert len(bag_rows) == 2 and all(r["exact"] == 1.0 for r in bag_rows)
 
 
 def test_sliding_window_logprobs():

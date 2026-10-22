@@ -100,25 +100,48 @@ class Queries:
 
 
 class TAMEdit:
-    """The tam write and read at one layer."""
+    """The tam write and read at one layer.
+
+    mode "sdr": the key is FlyHash of the FFN input (PA of NA elements). mode "shr+sdr": three blocks joined as one
+    set (Overmann's block coding): a bag of the token SHRs (random pt of NT elements per token id) of the `bag` tokens
+    before the position, skipping the token ids in `stop` (e.g. the most frequent ones); the current token's SHR
+    (always, offset NT: so the key at one answer token is not a subset of the next one's, whose bag holds it; without
+    it a read pulls in the next position's value, the paper's subset absorption, p. 67); FlyHash of the state with ps
+    of NS elements (offset 2 NT). Identity (the tokens) matches exactly across paraphrases that share them; the
+    state's SDR matches where the context looks alike."""
 
     def __init__(self, model, layer, fit_states, NA=2048, PA=24, NB=1024, PB=8, T=None, lam=0.9, centre=True,
-                 seed=0):
-        self.layer, self.lam, self.centre = layer, lam, centre
-        self.fh = FlyHash(model.cfg["D"], NA, PA, seed=seed).fit(fit_states)
-        self.mem = TAM(NA, PA, NB, PB, T)
-        rng = np.random.default_rng(seed + 1)
+                 seed=0, mode="sdr", NT=2048, pt=4, bag=8, stop=(), NS=1024, ps=8):
+        self.layer, self.lam, self.centre, self.mode = layer, lam, centre, mode
         V = model.cfg["V"]
+        if mode == "sdr":
+            self.fh = FlyHash(model.cfg["D"], NA, PA, seed=seed).fit(fit_states)
+            self.mem = TAM(NA, PA, NB, PB, T)
+        else:
+            self.fh = FlyHash(model.cfg["D"], NS, ps, seed=seed).fit(fit_states)
+            self.mem = TAM(2 * NT + NS, PA, NB, PB, T)    # PA: the key size his default threshold assumes
+            r0 = np.random.default_rng(seed + 2)
+            self.shr = np.sort(np.argsort(r0.random((V, NT)), axis=1)[:, :pt], axis=1)
+            self.NT, self.bag, self.stop = NT, bag, set(int(t) for t in stop)
+        rng = np.random.default_rng(seed + 1)
         self.codes = np.sort(np.argsort(rng.random((V, NB)), axis=1)[:, :PB], axis=1)   # token -> PB of NB
         self.code_mat = np.zeros((V, NB), np.int8)
         self.code_mat[np.arange(V)[:, None], self.codes] = 1
         self.PB = PB
 
-    def keys(self, states):
-        return self.fh(states, centre=self.centre)
+    def keys(self, states, ctx):
+        """The keys of rows of states; ctx: each row's (token sequence, position)."""
+        sdr = self.fh(states, centre=self.centre)
+        if self.mode == "sdr":
+            return list(sdr)
+        out = []
+        for k, (seq, pos) in zip(sdr, ctx):
+            bag = [self.shr[int(t)] for t in seq[max(0, pos - self.bag):pos] if int(t) not in self.stop]
+            out.append(np.unique(np.concatenate(bag + [self.shr[int(seq[pos])] + self.NT, k + 2 * self.NT])))
+        return out
 
-    def write(self, states, nxt):
-        for k, t in zip(self.keys(states), nxt):
+    def write(self, states, nxt, ctx):
+        for k, t in zip(self.keys(states, ctx), nxt):
             self.mem.write(k, self.codes[int(t)])
 
     def answer(self, key):
@@ -130,10 +153,10 @@ class TAMEdit:
         t = int(np.argmax(ov))
         return t if ov[t] == self.PB else -1
 
-    def mix(self, logits, states):
+    def mix(self, logits, states, ctx):
         """Next-token log-probs (T, V) with the memory's answers mixed in, and how many positions it answered."""
         lp = F.log_softmax(logits, -1)
-        ans = [self.answer(k) for k in self.keys(states)]
+        ans = [self.answer(k) for k in self.keys(states, ctx)]
         hit = [i for i, a in enumerate(ans) if a >= 0]
         if hit:
             p = lp[hit].exp() * (1 - self.lam)
@@ -153,7 +176,7 @@ def scored(model, q, edit=None):
     for i, pos in enumerate(q.pos):
         if isinstance(edit, TAMEdit):
             idx = [t for t, _ in pos]
-            lp, _ = edit.mix(logits[i, idx], st[i, idx].numpy())
+            lp, _ = edit.mix(logits[i, idx], st[i, idx].numpy(), [(q.seqs[i], t) for t in idx])
         else:
             lp = F.log_softmax(logits[i, [t for t, _ in pos]], -1)
         tg = torch.as_tensor([y for _, y in pos])
@@ -170,7 +193,7 @@ def next_dist(model, seqs, edit=None):
     last = [len(s) - 1 for s in seqs]
     lg = logits[torch.arange(len(seqs)), last]
     if isinstance(edit, TAMEdit):
-        return edit.mix(lg, st[torch.arange(len(seqs)), last].numpy())[0]
+        return edit.mix(lg, st[torch.arange(len(seqs)), last].numpy(), list(zip(seqs, last)))[0]
     return F.log_softmax(lg, -1)
 
 
@@ -183,7 +206,7 @@ def book_eval(model, windows, edit=None):
     lps, nll, hits = [], 0.0, 0
     for i, w in enumerate(windows):
         if isinstance(edit, TAMEdit):
-            lp, h = edit.mix(logits[i], st[i].numpy())
+            lp, h = edit.mix(logits[i], st[i].numpy(), [(w, t) for t in range(len(w) - 1)])
             hits += h
         else:
             lp = F.log_softmax(logits[i], -1)
@@ -273,7 +296,8 @@ def tam_edit(model, tok, facts, layer, fit, **kw):
     with torch.no_grad():
         _, st = batch_logits(model, q.seqs, None, layer)
     for i, pos in enumerate(q.pos):
-        e.write(st[i, [t for t, _ in pos]].numpy(), [y for _, y in pos])
+        idx = [t for t, _ in pos]
+        e.write(st[i, idx].numpy(), [y for _, y in pos], [(q.seqs[i], t) for t in idx])
     return e
 
 
@@ -286,6 +310,8 @@ def main(argv=None):
     ap.add_argument("--no-cube", action="store_true")
     ap.add_argument("--cube-max", type=int, default=200, help="largest fact count for the (slow) cube write")
     ap.add_argument("--book-windows", type=int, default=16)
+    ap.add_argument("--bag-T", default="default,16,20,24", help="thresholds of the shr+sdr keys")
+    ap.add_argument("--stop", type=int, default=200, help="the bag skips the N most frequent token ids")
     ap.add_argument("--out", default="runs/overmann/facts.json")
     a = ap.parse_args(argv)
     torch.set_num_threads(4)
@@ -298,6 +324,7 @@ def main(argv=None):
     rng = np.random.default_rng(1)
     book = [va[s:s + 129] for s in rng.integers(half, len(va) - 129, a.book_windows)]
     res = {"model": a.model, "args": vars(a), "runs": []}
+    stop = np.argsort(-np.bincount(books.load("train"), minlength=model.cfg["V"]))[:a.stop]
     t0 = time.time()
     for layer in (int(v) for v in a.layers.split(",")):
         fit = fit_states(model, va[:half], layer)
@@ -312,6 +339,11 @@ def main(argv=None):
                 Tv = None if T == "default" else int(T)
                 rows.append((f"tam T={T}", tam_edit(model, tok, facts, layer, fit, T=Tv)))
             rows.append(("tam T=default raw", tam_edit(model, tok, facts, layer, fit, centre=False)))
+            for T in a.bag_T.split(","):
+                Tv = None if T == "default" else int(T)
+                rows.append((f"shr+sdr T={T}", tam_edit(model, tok, facts, layer, fit, T=Tv, mode="shr+sdr",
+                                                        stop=stop)))
+            rows.append(("shr+sdr T=default nostop", tam_edit(model, tok, facts, layer, fit, mode="shr+sdr")))
             for name, e in rows:
                 r = {"layer": layer, "facts": n, "method": name, **bench(e)}
                 if isinstance(e, TAMEdit):
