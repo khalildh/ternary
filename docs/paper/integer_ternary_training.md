@@ -34,7 +34,7 @@ FFN and partitioned or upcycled experts. A companion Lean 4 development machine-
 The empirical record is modest. At d192 and d384 on TinyStories (10M tokens) the integer trainer matches its float
 twin (2.297 vs 2.293; 2.200 vs 2.226 nats; one seed each). The flagship run (d768, 12 layers, 225M parameters of
 which 136M are the ternary embedding) is at 3.583 nats per 3^11-token on its mixed validation set at 39 % of its
-schedule, with no forward clipping. The novelty is in the combination and the exactness, not in any single
+schedule, with no clipped forward value at the monitored sites. The novelty is in the combination and the exactness, not in any single
 technique (Section 11).
 
 ## Contents
@@ -103,7 +103,7 @@ element of $[-2^{w-1}, 2^{w-1})$. A value in format $Q_f$ is an integer $v$ stan
 $$\mathrm{rshr}(v,s)=\left\lfloor \frac{v+2^{s-1}}{2^s}\right\rfloor ,\qquad \mathrm{rshr}(v,0)=v .$$
 Arithmetic right shift is $v \gg s = \lfloor v/2^s\rfloor$, so $\mathrm{rshr}(v,s) = (v + 2^{s-1}) \gg s$.
 
-**Lemma 2.2 (rounding).** $\mathrm{rshr}(v,s)=\lfloor v/2^s+\tfrac12\rfloor$. Hence
+**Lemma 2.2 (rounding).** *[Lean-verified (TernaryProofs: `rshr_eq_round`, `rshr_abs_err_real`, `rshr_err`, `rshr_mono`)]*  $\mathrm{rshr}(v,s)=\lfloor v/2^s+\tfrac12\rfloor$. Hence
 $|\mathrm{rshr}(v,s)-v/2^s|\le \tfrac12$, ties round up, and $\mathrm{rshr}(\cdot,s)$ is monotone non-decreasing.
 
 *Proof.* $\lfloor (v+2^{s-1})/2^s\rfloor=\lfloor v/2^s+1/2\rfloor$. For any real $x$, $x-\tfrac12<\lfloor
@@ -117,7 +117,7 @@ not an error.
 **Definition 2.4 (rounded division).** For $S>0$, $f\ge0$ and $0\le e$:
 $$\mathrm{rdiv}_f(e,S)=\left\lfloor\frac{2^f e+\lfloor S/2\rfloor}{S}\right\rfloor .$$
 
-**Lemma 2.5 (rounded division).** If $0\le e\le S$ then $0\le \mathrm{rdiv}_f(e,S)\le 2^f$ and
+**Lemma 2.5 (rounded division).** *[Lean-verified (TernaryProofs: `rdivp_nonneg`, `rdivp_le`, `rdivp_err`; Lean's lower bound is $Sp-2^fe\ge-\lfloor S/2\rfloor-1$, one unit weaker than stated here)]*  If $0\le e\le S$ then $0\le \mathrm{rdiv}_f(e,S)\le 2^f$ and
 $|S\cdot \mathrm{rdiv}_f(e,S)-2^f e|\le S/2$, i.e. $|\mathrm{rdiv}_f(e,S)-2^fe/S|\le\tfrac12$.
 
 *Proof.* Let $p=\mathrm{rdiv}_f(e,S)$. By the definition of the floor, $pS\le 2^fe+\lfloor S/2\rfloor<(p+1)S$. So
@@ -125,7 +125,7 @@ $pS-2^fe\le \lfloor S/2\rfloor\le S/2$, and $2^fe - pS < S-\lfloor S/2\rfloor$. 
 - \lfloor S/2\rfloor \le S/2$ for integers. With $e\le S$, $2^fe+\lfloor S/2\rfloor<(2^f+1)S$, so $p\le 2^f$; and
 $p\ge0$ since the numerator is non-negative. ∎
 
-**Corollary 2.6 (mass of an integer softmax).** Let $e_1,\dots,e_n\ge0$ with $S=\sum_j e_j>0$ and
+**Corollary 2.6 (mass of an integer softmax).** *[Lean-verified (TernaryProofs: `softmax_mass`, with no sign condition on the $e_j$)]*  Let $e_1,\dots,e_n\ge0$ with $S=\sum_j e_j>0$ and
 $p_j=\mathrm{rdiv}_f(e_j,S)$. Then $\left|\sum_j p_j-2^f\right|\le n/2$.
 
 *Proof.* $\sum_j 2^fe_j/S=2^f$ and each term errs by at most $\tfrac12$ (Lemma 2.5). ∎
@@ -134,7 +134,7 @@ At $f=15$ and a window of $T=1024$ keys, a row's probability mass is $2^{15}\pm5
 error is that large only when all $T$ roundings go the same way. The format was kept because the decoder computes the
 same integers at any length (Section 10.5).
 
-**Lemma 2.7 (split shift).** For integers $P_1,\dots,P_m$ and $s\ge1$,
+**Lemma 2.7 (split shift).** *[Lean-verified (TernaryProofs: `rshr_sum`)]*  For integers $P_1,\dots,P_m$ and $s\ge1$,
 $$\mathrm{rshr}\Big(\sum_b P_b,\ s\Big)=\sum_b (P_b\gg s)+\Big(\big(\textstyle\sum_b (P_b \bmod 2^s)\big)+2^{s-1}\Big)\gg s .$$
 
 *Proof.* Write $P_b=2^s(P_b\gg s)+(P_b\bmod 2^s)$ with $0\le P_b\bmod 2^s<2^s$. Then $\sum_bP_b+2^{s-1}=2^sA+B$ with
@@ -151,7 +151,7 @@ low part fit, and only the final combination is wide. The attention backward's $
 $\mathrm{isqrt}(a)$ is computed by Newton's iteration from above: $x_0=2^{\lceil \mathrm{bitlen}(a)/2\rceil}$,
 $x_{k+1}=\lfloor(x_k+\lfloor a/x_k\rfloor)/2\rfloor$, stopping at the first $k$ with $x_{k+1}\ge x_k$.
 
-**Lemma 2.9 (isqrt).** For $0\le a<2^{62}$ the iteration returns $r$ with $r^2\le a<(r+1)^2$.
+**Lemma 2.9 (isqrt).** *[Lean-verified (TernaryProofs: `isqrtSpec_eq`, `isqrtSpec_spec`, `nloop_eq_sqrt`)]*  For $0\le a<2^{62}$ the iteration returns $r$ with $r^2\le a<(r+1)^2$.
 
 *Proof sketch.* The start satisfies $x_0^2\ge a$. For $x>\sqrt a$, AM-GM gives $(x+a/x)/2\ge\sqrt a$, so with the
 floors $x_{k+1}\ge\lfloor\sqrt a\rfloor$, and $x_{k+1}<x_k$ while $x_k>\lfloor\sqrt a\rfloor$. The sequence strictly
@@ -166,7 +166,7 @@ $z=\lfloor -d/L\rfloor$ and $r=d+zL\in(-L,0]$. Evaluate the cubic $y=\mathrm{pol
 coefficients $(127494503, 515997870, 1070942615, 1073682383)$, each step $y\leftarrow\mathrm{rshr}(y\,r,16)+c$. Then
 $\mathrm{iexp}(d)=\mathrm{rshr}(y,z)$ for $z\le40$ and 0 otherwise. The result is $\approx 2^{30}e^{d/2^{16}}$.
 
-**Proposition 2.11 (iexp, by exhaustion).** Over every Q16 argument $d\in[-12L,0]$:
+**Proposition 2.11 (iexp, by exhaustion).** *[the accuracy: computed by exhaustion, not machine-checked; $\mathrm{iexp}(0)$, the range $0\le\mathrm{iexp}\le\mathrm{iexp}(0)$, $\mathrm{iexp}(d)=0$ for $d\le-1408206$ and the GPU's 32-bit iexp = the spec: Lean-verified (TernaryProofs: `iexp_zero`, `iexp_range`, `iexp_eq_zero`, `iexpGpu_eq`)]*  Over every Q16 argument $d\in[-12L,0]$:
 
 - $|\mathrm{iexp}(d)/2^{30}-e^{d/2^{16}}|\le5.6\cdot10^{-5}$, with relative error $\le1.2\cdot10^{-4}$;
 - $\mathrm{iexp}(0)=1073682383=2^{30}-59441$, so every softmax sum is at least $2^{30}-59441>0$;
@@ -206,7 +206,7 @@ The unbiasedness statements below are about the idealized case $h_i\sim U\{0,\do
 **Definition 2.13 (stochastic rounding).** $\mathrm{SR}_k(v;u)=\lfloor (v+u)/2^k\rfloor$ for $u\in\{0,\dots,2^k-1\}$
 (the low $k$ bits of a draw).
 
-**Lemma 2.14 (SR is unbiased).** If $u\sim U\{0,\dots,2^k-1\}$ then $\mathbb E[\mathrm{SR}_k(v;u)]=v/2^k$ exactly.
+**Lemma 2.14 (SR is unbiased).** *[Lean-verified (TernaryProofs: `sr_unbiased`, `sr_expectation`)]*  If $u\sim U\{0,\dots,2^k-1\}$ then $\mathbb E[\mathrm{SR}_k(v;u)]=v/2^k$ exactly.
 
 *Proof.* Write $v=2^kq+\rho$ with $0\le\rho<2^k$. Then $\mathrm{SR}_k=q+[u\ge 2^k-\rho]$, which equals $q+1$ for
 exactly $\rho$ of the $2^k$ values of $u$. So the expectation is $q+\rho/2^k=v/2^k$. ∎
@@ -215,7 +215,7 @@ exactly $\rho$ of the $2^k$ values of $u$. So the expectation is $q+\rho/2^k=v/2
 $q_j=\mathrm{sign}(w_j)\big(\lfloor127|w_j|/m\rfloor+[\,r_jm<\rho_j2^{32}\,]\big)$ with $\rho_j=127|w_j|-m\lfloor
 127|w_j|/m\rfloor$. Its value is $q_jm/127$.
 
-**Lemma 2.16 (near-unbiased quantizer).** With $r_j\sim U[0,2^{32})$,
+**Lemma 2.16 (near-unbiased quantizer).** *[Lean-verified (TernaryProofs: `quantizer_count`, `quantizer_bias`)]*  With $r_j\sim U[0,2^{32})$,
 $\mathbb E[|q_j|]=127|w_j|/m+\delta_j$ with $0\le\delta_j<2^{-32}$.
 
 *Proof.* The number of $r\in[0,2^{32})$ with $rm<\rho 2^{32}$ is $\lceil\rho2^{32}/m\rceil$, which lies in
@@ -301,7 +301,7 @@ $$\mathrm{FFN}(h)=\sqrt{D_0}\;C\,\big(\hat x\otimes\hat y\big),\qquad \hat x=\fr
 y=\frac{W_yh}{\|W_yh\|},$$
 with $C\in\mathbb R^{D\times F^2}$. There is no activation function. It comes from Overmann's triadic memory.
 
-**Proposition 3.4 (the real triadic FFN).**
+**Proposition 3.4 (the real triadic FFN).** *[proof in this paper, not machine-checked]* 
 
 1. *Bilinear form.* For any direction $u$, $u^\top\mathrm{FFN}(h)=\sqrt{D_0}\,\hat x^\top M_u\hat y$ with
    $M_u=\mathrm{reshape}_{F\times F}(u^\top C)$, a matrix that does not depend on the input.
@@ -380,7 +380,7 @@ Decoupled weight decay ($\lambda_{wd}=\mathrm{lr}/10$) applies to matrices, not 
 master + int8 copy + int16 momentum = 5 bytes (AdamW in fp32: 12), plus 16 bytes of normalizer and 8 of scale per
 row.
 
-**Proposition 4.1 (properties of `srm`).** In the idealized model where the hash draws are uniform:
+**Proposition 4.1 (properties of `srm`).** *[(1), (2): instances of Lemma 2.14 (Lean-verified); (3): proof in this paper, not machine-checked]*  In the idealized model where the hash draws are uniform:
 
 1. *(Momentum.)* Before its clamps, $\mathbb E[M'\mid M,z]=\tfrac78M+\tfrac18\mathrm{rshr}(z,5)$ exactly: an
    unbiased stochastically rounded EMA with coefficient 7/8. $|M'|\le32767$ always.
@@ -408,7 +408,7 @@ d=[u>2^{17}]-[u<-2^{17}],$$
 $$t'=\mathrm{clamp}_1(t-d),\quad u\leftarrow0\text{ where }t'\neq t,\quad
 A'=\mathrm{clamp}\big(\lfloor(u+(h\gg(16+F_a)))/2^{16-F_a}\rfloor,\,-4\cdot2^{F_a},\,\min(4\cdot2^{F_a},127)\big).$$
 
-**Proposition 4.2 (trit-update invariants).** For every input: $t'\in\{-1,0,1\}$; $|t'-t|\le1$ (one notch per step);
+**Proposition 4.2 (trit-update invariants).** *[Lean-verified (TernaryProofs: `trit_acc_int8`, `trit_flip_iff`, `trit_flip_resets`, `trit_noclip`, `trit_nosat_eq`)]*  For every input: $t'\in\{-1,0,1\}$; $|t'-t|\le1$ (one notch per step);
 a trit moves only when the decayed pressure exceeds two levels; a moved trit's accumulator restarts at exactly 0 (with $u=0$ the draw $h\gg(16+F_a)<2^{16-F_a}$ rounds
 down to 0); $A'\in[-128,127]$ fits int8. *Proof:* read off the definition (clamps and indicator values). ∎
 
@@ -437,16 +437,17 @@ as a composition of the operations of Section 2 on integers.
 proven by the bounds below and asserted in `Cfg` (the spec refuses other shapes), or (b) saturated by an explicit
 `satc` / `clamp` of the specification (counted).
 
-**Theorem 5.2 (determinism and schedule independence).** Under Assumption 5.1, any implementation that evaluates
+**Theorem 5.2 (determinism and schedule independence).** *[steps (i)-(ii) Lean-verified (TernaryProofs: `wsum_perm`, `wrapping_sum`, `wrapping_sum_exact`); the induction over the operation graph: proof in this paper, not machine-checked]*  Under Assumption 5.1, any implementation that evaluates
 each operation of $\Phi$ (each integer sum by any order and bracketing of its terms, each draw by its
 (seed, counter, index) formula) produces the same $\Theta_{t+1}$ bit for bit. In particular the result does not
 depend on thread count, GPU tile schedule, reduction trees, the number of devices a sum is split over, or the device.
 
 *Proof.* (i) $(\mathbb Z,+)$ is a commutative monoid. A finite sum's value does not depend on the order or the
 bracketing of its terms (induction on the number of terms). (ii) Two's-complement int64 addition is addition in
-$\mathbb Z/2^{64}$. If every partial sum of *some* evaluation order lies in $[-2^{63},2^{63})$, the int64 result
-equals the integer sum. The bounds of Section 5.3 bound *every* partial sum, by bounding the sum of absolute
-values, so this holds for every order. (iii) Every other operation (rshr, floor division, isqrt, iexp, max) is a
+$\mathbb Z/2^{64}$, so a wrapping sum equals the true sum reduced into $[-2^{63},2^{63})$, in any order. If the
+true sum lies in that range, the int64 result equals it, even if partial sums wrapped (this is the formalized
+statement `wrapping_sum_exact`). The bounds of Section 5.3 bound the sum of absolute values, which covers every
+order and every partial sum. (iii) Every other operation (rshr, floor division, isqrt, iexp, max) is a
 function of its integer arguments. (iv) Every random draw depends only on (seed, counter, index) (Definition 2.12).
 By induction over the operation graph of $\Phi$, every value is determined. ∎
 
@@ -463,7 +464,7 @@ from its predecessor by anyone with the spec.
 
 ### 5.2 Recomputed attention
 
-**Theorem 5.4 (stored = recomputed).** The attention computed in three passes over key blocks (the maximum, then the
+**Theorem 5.4 (stored = recomputed).** *[the blockwise sum / max lemmas Lean-verified (TernaryProofs: `blocks_sum`, `blocks_max`, `rshr_sum`); the assembly: proof in this paper, not machine-checked]*  The attention computed in three passes over key blocks (the maximum, then the
 sum of $\mathrm{iexp}(S-m)$, then $p$ and $\sum p\hat v$), with nothing stored but each row's $(m_i,\Sigma_i)$, gives
 the same $p$, $O$, $dQ$, $d\hat K$, $d\hat V$ as the stored attention. The same holds for any chunking of query rows in
 the backward.
@@ -504,7 +505,11 @@ two-level head.
 Some GPU helpers are exact only under a precondition: a float estimate of a quotient corrected by a bounded loop, or
 a quotient that must fit 32 bits. Such a helper raises `gpu_fail(code)` when its input breaks the precondition,
 rather than return a value. This guarantees *no silent inexactness*: a step either computes the specification's
-integers or stops before any checkpoint is written. One real bug was found this way: a buffer overrun in the
+integers or stops before any checkpoint is written. The Lean development proves the converse for several helpers:
+inside their preconditions they return the exact floor quotient or root, and the `gpu_fail` path is unreachable.
+`div127` equals $\lfloor a/127\rfloor$ for $0\le a<2^{63}$. `udiv` terminates within 5 rounds when the float estimate
+is within a relative $2^{-21}$, $|a|<2^{62}$ and $b\ge1$. The reciprocal division and the K / V level estimate are
+exact after one correction. One Newton step of `isqrt64` from a good estimate gives the root (Section 12). One real bug was found this way: a buffer overrun in the
 diffusion context at d768, where a GPU hang had been the only symptom (`docs/diffusion.md`).
 
 ---
@@ -521,7 +526,7 @@ $\mathcal L=[\mathrm{iln}(\Sigma_\gamma)-(\gamma_g-m_\gamma)]+[\mathrm{iln}(\Sig
 the flat loss over its own set. Gradients: $d\gamma=p_\gamma-\mathbb 1_g$ over all groups, and $d\ell_v=p_{v\mid
 g}-\mathbb1_y$ for the $S$ tokens of $g$, 0 elsewhere.
 
-**Theorem 6.1 (gathered head = dense head).** Computing only the $N_G$ group scores and the target group's $S$ token
+**Theorem 6.1 (gathered head = dense head).** *[proof in this paper, not machine-checked]*  Computing only the $N_G$ group scores and the target group's $S$ token
 scores per position (cost $NSD$ instead of $NVD$), together with only their backward, gives the same integers as the
 dense computation of all $V$ logits followed by the same loss and backward.
 
@@ -532,7 +537,7 @@ $nV+v$ in both computations, so the nonzero entries get the same draws. (c) In d
 its own nonzero rows. Zero products add nothing to the exact sums. The one documented difference is diagnostic: the
 dense path also *counted* clamps of logits the loss never reads. ∎
 
-**Proposition 6.2 (normalization of the integer two-level distribution).** At inference both levels are Q30:
+**Proposition 6.2 (normalization of the integer two-level distribution).** *[$p(v)\le p_\gamma$: Lean-verified (TernaryProofs: `head2_prod_le_group`, `head2_prod_fits`); the real-valued normalization and log decomposition: Lean-verified (`head2_normalized`, `head2_log`, `head2_flat`); the integer sum bound: proof in this paper, not machine-checked]*  At inference both levels are Q30:
 $p_\gamma(g)=\mathrm{rdiv}_{30}(\cdot)$, $p_t(v)=\mathrm{rdiv}_{30}(\cdot)$, and $p(v)=\mathrm{rshr}(p_\gamma(g)p_t(v),30)$.
 Then $0\le p(v)\le p_\gamma(\mathrm{grp}(v))$ and
 $$\Big|\sum_vp(v)-2^{30}\Big|\le\frac{N_G}{2}+\frac{S}{2}\cdot\frac{\sum_gp_\gamma(g)}{2^{30}}+\frac V2\
@@ -545,7 +550,7 @@ $p(v)\le p_\gamma$. For the sum: $\sum_{v\in g}p_\gamma p_t/2^{30}=p_\gamma\sum_
 from $p_\gamma$ by at most $p_\gamma(S/2)/2^{30}$ (Corollary 2.6). Summing over groups and using
 $|\sum_gp_\gamma-2^{30}|\le N_G/2$, plus at most $\tfrac12$ per token for the final rshr, gives the bound. ∎
 
-**Theorem 6.3 (certified greedy decoding).** Scan the groups in decreasing $p_\gamma$ (ties: lower id). Score each
+**Theorem 6.3 (certified greedy decoding).** *[Lean-verified (TernaryProofs: `greedy_certified`, with `head2_prod_le_group`)]*  Scan the groups in decreasing $p_\gamma$ (ties: lower id). Score each
 scanned group in full, and keep the best $(p(v),-v)$. Stop before the first group with $p_\gamma(g)<p^\ast$, the best
 probability found so far. The result is $\arg\max_vp(v)$ over all $V$ tokens of the integer distribution of
 Proposition 6.2, with ties broken toward the lower id.
@@ -580,7 +585,7 @@ position.
 its own block ($\lfloor(j-L)/b\rfloor=\lfloor(i-L)/b\rfloor$) and to the clean $j$ of the earlier blocks
 ($\lfloor j/b\rfloor<\lfloor(i-L)/b\rfloor$).
 
-**Theorem 7.2 (the clean half is the AR model).** In the doubled window, the activations of the clean rows (every
+**Theorem 7.2 (the clean half is the AR model).** *[proof in this paper, not machine-checked]*  In the doubled window, the activations of the clean rows (every
 layer, hence their logits) equal those of a causal forward of the clean window alone, integer for integer. A noisy
 block's rows depend only on the clean tokens of earlier blocks and on the noisy block itself.
 
@@ -593,7 +598,7 @@ set. ∎
 So at inference a block's context is exactly the AR decoder's KV cache of the prefix. One model serves both decoders.
 Theorem 7.2 is also tested as an integer equality (`tests/test_hybrid_bd3.py`).
 
-**Proposition 7.3 (the reported diffusion number is an upper bound).** For a block $x$ of $n$ positions with clean
+**Proposition 7.3 (the reported diffusion number is an upper bound).** *[proof in this paper, not machine-checked]*  For a block $x$ of $n$ positions with clean
 context $c$, let $q_\theta(x_i\mid x_U,c)$ be the model's prediction of position $i$ from the unmasked set $U$.
 Then
 $$\mathbb E_{k\sim U\{1..n\}}\,\mathbb E_{|M|=k}\Big[\frac nk\sum_{i\in M}-\log q_\theta(x_i\mid x_{\bar M},c)\Big]
@@ -620,7 +625,7 @@ Each (layer, head) has a window $W$ ($W=0$: global). A local query $i$ attends t
 $|\mathrm{pos}(i)-\mathrm{pos}(j)|<W$, plus the sinks $\mathrm{pos}(j)<S_{\rm k}$ (StreamingLLM). The window is only a
 further mask on the keys.
 
-**Lemma 8.1 (masked keys are absent).** Let $\mathcal A_i\subseteq\mathcal K$ and set $e_{ij}=0$ for
+**Lemma 8.1 (masked keys are absent).** *[Lean-verified (TernaryProofs: `masked_sum`, `zero_terms_sum`, `dead_key_prob`, `attn_bwd_zero`)]*  Let $\mathcal A_i\subseteq\mathcal K$ and set $e_{ij}=0$ for
 $j\notin\mathcal A_i$, with $m_i$ taken over $\mathcal A_i$ only. Then $\Sigma_i$, $p_{i\cdot}$, $O_i$ and the row's
 backward terms ($dP_{ij}$ masked to 0, $\rho_i$, $dS$, $dQ_i$, and its contributions to the $d\hat K,d\hat V$ column
 sums) are those of the attention restricted to $\mathcal A_i$.
@@ -628,7 +633,7 @@ sums) are those of the attention restricted to $\mathcal A_i$.
 *Proof.* Every one of them is a sum over $j$ of terms with a factor $e_{ij}$, $p_{ij}$ or $dS_{ij}$, all 0 for
 $j\notin\mathcal A_i$. A zero term does not change an integer sum, and the max excludes them by definition. ∎
 
-**Theorem 8.2 (exact tile skipping).** Partition the $(i,j)$ plane into tiles (32 × 32 in the kernels). Every kernel
+**Theorem 8.2 (exact tile skipping).** *[Lean-verified (TernaryProofs: `tile_skip`, with `wsum_perm` for the re-tiling)]*  Partition the $(i,j)$ plane into tiles (32 × 32 in the kernels). Every kernel
 may skip any tile, or any 32-key slice, that contains no allowed pair, and may size its grid to the tiles that remain.
 The result is identical to the full computation, under the causal, block-causal and bd3 masks and any per-head
 windows with sinks.
@@ -651,7 +656,7 @@ All statements in this section are integer equalities of the forward (the logits
 
 ### 9.1 Depth
 
-**Theorem 9.1 (zero-output layers).** Insert a layer whose $W_o$ and $C$ masters are 0, with any other parameters.
+**Theorem 9.1 (zero-output layers).** *[Lean-verified (TernaryProofs: `zero_layer_identity`)]*  Insert a layer whose $W_o$ and $C$ masters are 0, with any other parameters.
 For every input the layer is the identity on the residual stream. So any insertion of such layers preserves every
 logit.
 
@@ -665,14 +670,14 @@ LLaMA Pro (Wu et al. 2024) and ReZero-style initializations. The integer setting
 
 ### 9.2 FFN width
 
-**Theorem 9.2 (zero code rows).** Widen $F\to F_2$ by appending rows of $W_{xy}$ that are **zero** (and arbitrary
+**Theorem 9.2 (zero code rows).** *[the per-layer step Lean-verified (TernaryProofs: `codes_pad`, `absmax_append_le`); the composition through the cube: proof in this paper, not machine-checked]*  Widen $F\to F_2$ by appending rows of $W_{xy}$ that are **zero** (and arbitrary
 new columns of $C$). Then every logit is preserved.
 
 *Proof.* A zero row gives $p_{\rm new}=0$. So per half $\max|p|$ and $\sum p^2$ are the same integers, $c_8$, $n$,
 $a_c$ and $a_\pi$ of the old units are unchanged, and the new codes are 0. Every pair reading a new code is 0, and
 $\pi C_8^\top$ adds only zero terms. ∎
 
-**Proposition 9.3 (the other wiring is not exact).** Nonzero new $W_{xy}$ rows with zero new $C$ columns change the
+**Proposition 9.3 (the other wiring is not exact).** *[a measured counterexample, not machine-checked]*  Nonzero new $W_{xy}$ rows with zero new $C$ columns change the
 function in general, because the code of every unit of a half depends on the whole half through $n=\mathrm{isqrt}(\sum
 p^2+\epsilon)$ and the shared absmax. On a small model (d32, $F$ 6 → 8), $n$ changed in 80 of 80 halves and every
 logit changed.
@@ -681,7 +686,7 @@ logit changed.
 
 ### 9.3 Residual width and the base width $D_0$
 
-**Theorem 9.4 (zero-padded residual).** Widen $D\to D_2$ (more heads at fixed $D_H$). Make zero: $E$'s new columns,
+**Theorem 9.4 (zero-padded residual).** *[the norm step Lean-verified (TernaryProofs: `inorm_pad`); the induction over layers: proof in this paper, not machine-checked]*  Widen $D\to D_2$ (more heads at fixed $D_H$). Make zero: $E$'s new columns,
 every row writing a new residual dimension ($W_o$, $C$, the projector), and the new heads' $W_v$ rows. Keep the
 divisor $D_0$ (the source's $D$) in every RMSNorm mean and in the cube's $\sqrt{D_0}$. Then every logit is preserved,
 and the new dimensions stay exactly 0 through every layer.
@@ -707,7 +712,7 @@ growth (Section 11); our default keeps it, and which is better here is untested.
 
 The cube's output is a sum over pairs: $\pi C_8^\top=\sum_{(i,j)}\pi_{ij}C_{8,(ij)}$.
 
-**Theorem 9.6 (partition into experts).** For any partition $\{P_1,\dots,P_E\}$ of the $F^2$ pairs, let expert $e$
+**Theorem 9.6 (partition into experts).** *[Lean-verified (TernaryProofs: `partition_sum`, `experts_exact`; per-expert rounding is not exact: `experts_round_each_ne`)]*  For any partition $\{P_1,\dots,P_E\}$ of the $F^2$ pairs, let expert $e$
 return its partial int64 sum $A_e=\sum_{(ij)\in P_e}\pi_{ij}C_{8,(ij)}$, and apply the scale, rounding and residual
 once to $\sum_eA_e$. The result equals the dense FFN bit for bit. Rounding each expert's output separately is not
 exact.
@@ -715,18 +720,18 @@ exact.
 *Proof.* $\sum_eA_e=\pi C_8^\top$ as integer sums (Theorem 5.2). The epilogue is the same function of the same
 integer. Measured: per-expert rounding differs by 2-5 units per layer (pile5, 12 layers). ∎
 
-**Corollary 9.7 (exact conditional computation).** An expert whose pairs all have a zero code factor for a token
+**Corollary 9.7 (exact conditional computation).** *[follows from `zero_terms_sum` (Lean-verified); the measurement is not]*  An expert whose pairs all have a zero code factor for a token
 contributes $A_e=0$ and may be skipped exactly. "Which experts have a nonzero code" is an exact integer router. On
 the trained pile5 model 2.3-2.5 % of codes are exactly 0 (the rounding floor at $C_Q=45$), and about 0 % of
 (token, group) pairs are entirely zero for 4-40 groups. So this exact skipping saves nothing on current models.
 
-**Theorem 9.8 (upcycling with gates summing to one).** Let every expert be an exact copy of the FFN (so $y_e=y$), and
+**Theorem 9.8 (upcycling with gates summing to one).** *[Lean-verified (TernaryProofs: `upcycle_exact`)]*  Let every expert be an exact copy of the FFN (so $y_e=y$), and
 combine $\mathrm{rshr}(\sum_eg_ey_e,f)$ with non-negative integer gates satisfying $\sum_eg_e=2^f$ exactly (top-1
 0/1 gating: $f=0$). The output is $y$ for every routing.
 
 *Proof.* $\sum_eg_ey=2^fy$ and $\mathrm{rshr}(2^fy,f)=y$. ∎
 
-**Lemma 9.9 (exact 0/1 gating by ReLUs).** For $g\in\{0,1\}$ and $|y|\le B$:
+**Lemma 9.9 (exact 0/1 gating by ReLUs).** *[Lean-verified (TernaryProofs: `relu_gate`)]*  For $g\in\{0,1\}$ and $|y|\le B$:
 $gy=\mathrm{relu}(y+B(g-1))-\mathrm{relu}(-y+B(g-1))$.
 
 *Proof.* $g=1$: $\mathrm{relu}(y)-\mathrm{relu}(-y)=y$. $g=0$: both arguments are $\le0$ since $|y|\le B$. ∎
@@ -1065,7 +1070,55 @@ is claimed.
 
 ## 12. Verification status of the theorems
 
-LEAN_STATUS_PLACEHOLDER
+A companion Lean 4 development (the `lean/` directory on branch `lean-proofs`, library `TernaryProofs`, namespace
+`Ternary`, written by a separate agent) formalizes the integer lemmas. Its author reports 170 theorems with no
+`sorry`, using only the standard axioms (`propext`, `Classical.choice`, `Quot.sound`; `lean/Axioms.lean` prints
+them). For this paper the theorem names below were checked to exist in the sources, and the sources contain no
+`sorry` or `admit`. The build itself was not re-run here: a production training run was using the machine. The Lean
+definitions mirror the specification: `rshr v s` is $v$ for $s=0$ and $(v+2^{s-1})/2^s$ (floor) otherwise,
+`rdivp e S f` is $(e2^f+\lfloor S/2\rfloor)/S$, and `iexp` / `isqrtSpec` transcribe `tern/intref.py`.
+
+| result | status | Lean names (files) |
+|---|---|---|
+| Lemma 2.2 rounding of rshr | **Lean-verified** | `rshr_eq_round`, `rshr_abs_err_real`, `rshr_err`, `rshr_mono` (Rshr) |
+| Lemma 2.5 rounded division | **Lean-verified**, lower error bound one unit weaker | `rdivp_nonneg`, `rdivp_le`, `rdivp_err`, `rdivp_eq_zero_iff` (Softmax) |
+| Corollary 2.6 softmax mass | **Lean-verified** | `softmax_mass`, `row_sum_bounds` (Softmax) |
+| Lemma 2.7 split shift | **Lean-verified** | `rshr_sum`, `rshr_sum_parts_bound` (Rshr) |
+| Lemma 2.9 isqrt | **Lean-verified** | `isqrtSpec_eq`, `isqrtSpec_spec`, `nloop_eq_sqrt` (Isqrt) |
+| Proposition 2.11 iexp | range, zero cutoff and GPU = spec **Lean-verified**; the accuracy numbers by exhaustive computation | `iexp_zero`, `iexp_range`, `iexp_eq_zero`, `iexp_pos`, `iexpGpu_eq` (Exp) |
+| Lemmas 2.14, 2.16 SR, quantizer | **Lean-verified** | `sr_unbiased`, `sr_expectation`, `quantizer_count`, `quantizer_bias` (Stochastic) |
+| Proposition 3.4 real triadic FFN | proof in this paper, not machine-checked | — |
+| Proposition 4.1 `srm` | (1)-(2) via Lemma 2.14 **Lean-verified**; (3) not machine-checked | — |
+| Proposition 4.2 trit update | **Lean-verified** | `trit_acc_int8`, `trit_flip_iff`, `trit_flip_resets`, `trit_noclip`, `trit_nosat_eq` (TritUpdate) |
+| Theorem 5.2 determinism | core steps **Lean-verified**; the induction over the step: not machine-checked | `wsum_perm`, `wrapping_sum`, `wrapping_sum_exact` (Accum) |
+| Theorem 5.4 stored = recomputed | blockwise lemmas **Lean-verified**; assembly not machine-checked | `blocks_sum`, `blocks_max` (Softmax) |
+| Section 5.3 bounds | one bound **Lean-verified** ($\lvert dS'\rvert\le2040774656<2^{31}$ for $T\le8192$, $D_H\ge5$); the rest asserted in the spec, not machine-checked | `dS_prime_int32` (AttnBwd) |
+| Section 5.4 fail-stop helpers | **Lean-verified**: under the preconditions the exact helpers return the floor quotient / root and the `gpu_fail` paths are unreachable | `div127_eq`, `udiv_rounds`, `udiv_eq`, `divr_exact`, `levq_exact`, `isqrt64_straight` (Div127, Udiv, Isqrt) |
+| Theorem 6.1 gathered = dense head | proof in this paper, not machine-checked (tested) | — |
+| Proposition 6.2 two-level normalization | $p(v)\le p_\gamma$ and the real-valued normalization **Lean-verified**; the integer sum bound not machine-checked | `head2_prod_le_group`, `head2_prod_fits` (Softmax); `head2_normalized`, `head2_log`, `head2_flat` (Head2, over ℝ) |
+| Theorem 6.3 certified greedy | **Lean-verified** | `greedy_certified` (Head2) |
+| Theorem 7.2 bd3 clean half | proof in this paper, **not machine-checked** (tested as an integer equality) | — |
+| Proposition 7.3 any-order bound | proof in this paper, not machine-checked | — |
+| Lemma 8.1, Theorem 8.2 tile skipping | **Lean-verified** | `masked_sum`, `zero_terms_sum`, `tile_skip`, `dead_key_prob`, `attn_bwd_zero` (Softmax) |
+| Theorem 9.1 zero-output layers | **Lean-verified** | `zero_layer_identity` (Grow) |
+| Theorem 9.2 FFN width | per-half step **Lean-verified**; composition not machine-checked | `codes_pad`, `absmax_perm`, `absmax_append_le` (Grow) |
+| Proposition 9.3 | a measured counterexample | — |
+| Theorem 9.4 residual width with $D_0$ | norm step **Lean-verified**; induction over layers not machine-checked | `inorm_pad` (Grow) |
+| Theorem 9.6 partition into experts | **Lean-verified**, including the counterexample for per-expert rounding | `partition_sum`, `experts_exact`, `experts_round_each_ne` (Experts) |
+| Theorem 9.8 upcycling | **Lean-verified** | `upcycle_exact` (Experts) |
+| Lemma 9.9 ReLU gate | **Lean-verified** | `relu_gate` (Stochastic) |
+
+Two results came out of the formalization rather than going into it:
+
+1. The rounded division's lower error bound as formalized is $-\lfloor S/2\rfloor-1$. The paper's Lemma 2.5 gives the
+   tighter $-(\lceil S/2\rceil-1)$; both give Corollary 2.6.
+2. Theorem 5.2's int64 step holds under a weaker hypothesis than the paper states. `wrapping_sum_exact` needs only the
+   *final* sum to fit the word. Partial sums may wrap, because addition modulo $2^{64}$ is a ring homomorphism.
+
+What the Lean development does **not** cover: the model as a whole (no end-to-end statement that $\Phi$ is computed
+correctly), any claim about the tern interpreter, the compiled code or the Metal kernels, and the probabilistic and
+real-valued statements beyond those listed. The implementations' agreement with the specification remains a tested
+property (Section 10.2).
 
 ---
 
