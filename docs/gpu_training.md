@@ -687,6 +687,35 @@ rounds, one at +18%; attn_v ±10%: its time is in the P pieces' passes, not the 
 quiet GPU. The same integers (the bench's check, causal and bd3; 4 steps of the run's config at 2 layers, stored and
 recomputed attention, give byte-identical checkpoints).
 
+### The Lean-proved speedups, measured (2026-10)
+
+lean/README.md's speed report lists 14 kernel changes that its theorems prove give the same integers. Each was built and
+timed against the previous source's Metal (TERN_GPU_MSL_LOAD of its dump), interleaved in one process:
+`examples/hybrid_int_attn_bench.tern` (d768, 8 heads, T 1024, 2 sequences, causal and bd3) and
+`examples/hybrid_int_dw_bench.tern` (dw_conv of the qkv and the one-pass cube dW, dw_convg / egrow at V = 3^11, etrit_row
+on 32768 rows of E, norm_fwd / norm_bwd / codes on 4096 rows). runs/next6 shared the GPU throughout (medians 2-4x the
+minima), so the figures are ratios of the minima, new / old, over 2-6 rounds; under ~5% is noise. Kept only what was
+faster:
+
+| change | theorem | new / old (minima) | |
+|---|---|---|---|
+| softmax: `divp`, divr without the udiv fallback | `divr_exact`, `softmax_quot_small` | softmax 0.89-0.90 causal, 0.93 bd3 | kept |
+| P (the probabilities) as uint16, the GPU's `PH` / `PCH` | `rdivp_nonneg`, `rdivp_le` | softmax 1.11-1.25 (its exps taken twice), attn_v 0.90-0.98, dsoft 0.78-0.89, attn_r dV 0.86-0.92; the four 0.92-0.95 causal, 0.96 bd3 | kept |
+| levq: no "not reached" check / udiv fallback | `levq_exact` | rope_tern_sg 0.92-0.94 | kept |
+| etrit_row: no ±2^30 clamp, 32-bit / widening products (where gmul, K, decay, F are in range) | `trit_clamp30_eq`, `trit_nosat_eq`, `trit_GK_fits`, `trit_A_decay_int32`, `gmul_rescale_int32` | 0.91 (gmul 2^16 and a clipped 40000); the clamp alone 0.96 | kept |
+| dS' (DS) as int32 | `dS_prime_int32` | dsoft 0.73-0.84, but attn_r dQ / dK 1.03-1.12 (10 rounds, causal and bd3; also with attn_r's int64 A tile written only in mode 0) | dropped: slower overall |
+| dw_conv / dw_convg / egrow: widening G M', `div127c` | `dw_G_int32`, `cube_mc_bound`, `div127c_clamp` | dw_conv 0.97-1.03; dw_convg, egrow equal in the quiet rounds (memory-bound: 0.3 ms of a 64-bit product in a ~45 ms pass) | dropped |
+| iexp's cutoff 1862466 → 1408206 | `iexp_eq_zero` | softmax 1.01-1.17, 1.05 with 8x / 32x wider scores | dropped |
+| isqrt64 straight-line | `isqrt64_straight` | norm_fwd 0.98-1.09, norm_bwd 0.99-1.01, codes 0.87-1.02 | dropped |
+| udiv capped at 5 rounds, no post-check | `udiv_rounds`, `udiv_eq` | rope_tern_sg 1.00 | dropped |
+
+All the attention kernels against main's (the chain of hybrid_int_attn_bench, 3 rounds each): the sum of the minima
+0.95-0.98 causal, 0.97-0.99 bd3; at next6's profile shares (attention ~36% of the GPU time, etrit_row 2.3% at 4 layers)
+about 1% of a step (0.5-1.5%). The uint16 P also halves the stored attention's probabilities: a 2-layer d768 run of
+next6's options peaks at 12.7 GB of memory footprint against main's 14.9 GB. Same integers: the trainer's suites, and 12
+steps of a 2-layer model with next6's options (head=two, etrit=1, qlevels=4, rope=yarn, mixed=2) give byte-identical
+checkpoints to main's (stored and recomputed attention at d192, stored at d768).
+
 ## Dispatch overhead and batching
 
 One GPU product costs ~0.15–0.25 ms of submission + wait on a quiet GPU (TERN_METAL_LOG: encode
