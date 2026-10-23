@@ -207,7 +207,7 @@ qlevels 4, V = 3^11 with the two-level head 243 × 729, etrit=1, mixed=2 (dlen 1
 for both the AR and the diffusion steps), and T = 1024 (2048 keys in the doubled diffusion window). PR #113 measured
 64-bit integer ops on Metal at about 30 32-bit ALU ops (the 64 × 64 multiply 2450 ns versus 160 ns for a widening
 32 × 32 → 64 multiply, per 2^20) and 64-bit division at about 1000. The line numbers are those of the current kernels
-(PR #PRNUM); the [status](#status-implemented-and-measured) says which changes are in the trainer.
+(PR #143); the [status](#status-implemented-and-measured) says which changes are in the trainer.
 
 | # | location | now → proposed | theorem | assumptions (hold for next6?) | where it matters |
 |---|---|---|---|---|---|
@@ -240,7 +240,7 @@ of next6's profiled GPU time, use 32-bit products and fewer 64-bit ops.
 
 ### Status: implemented and measured
 
-PR #PRNUM built and timed candidates 1-6 and 8-12 (docs/gpu_training.md "The Lean-proved speedups, measured": each
+PR #143 built and timed candidates 1-6 and 8-12 (docs/gpu_training.md "The Lean-proved speedups, measured": each
 against the previous source's Metal, interleaved in one process, with runs/next6 sharing the GPU; new / old ratios of
 the minima) and kept those that were faster. Every kept change gives the same integers (the trainer's test suites;
 12 steps of a 2-layer model with next6's options, stored and recomputed attention, byte-identical checkpoints to
@@ -261,7 +261,7 @@ main's).
 
 All of it together: the attention kernels 0.95-0.98 (causal) and 0.97-0.99 (bd3) of main's, about 1% of a next6 step.
 
-### Follow-up: implement and test (the plan PR #PRNUM followed)
+### Follow-up: implement and test (the plan PR #143 followed)
 
 A separate change, not part of this PR. Each step must be bit-exact: every candidate should give the same integers
 (tests/test_hybrid_int.py, tests/test_gpu_iops.py, and byte-identical checkpoints after a few steps of the run's
