@@ -125,7 +125,7 @@ gpu kernel int_helpers2(A: buf[int64], B: buf[int64], C: buf[int64], O: buf[int6
     O[2 * uint64(i) + 1] = levq(A[i], B[i], C[i], max(2 * B[i], int64(1)))
 }
 # (tests/test_hybrid_int.py) which = 0: O[2 i] = div127(A[i]); 1: iexp(A[i]); 2: kdiv(A[i], B[i]); 3: O[2 i ..] =
-# div_small(A[i], A[i] 2654435761, B[i]) (high limb, low)
+# div_small(A[i], A[i] 2654435761, B[i]) (high limb, low); 4: divp(A[i], B[i], 1 / B[i]) (softmax's quotients)
 gpu kernel int_helpers3(A: buf[int64], B: buf[int64], O: buf[int64], n: uint32, which: uint32) group 64 {
     let w = local("uint64", 2)
     let i = global_id()
@@ -138,6 +138,8 @@ gpu kernel int_helpers3(A: buf[int64], B: buf[int64], O: buf[int64], n: uint32, 
         O[o] = iexp(a)
     } else if which == 2 {
         O[o] = kdiv(a, uint64(B[i]))
+    } else if which == 4 {
+        O[o] = divp(a, B[i], float32(1.0) / float32(max(B[i], int64(1))))
     } else {
         div_small(uint64(a), uint64(a) * 2654435761, uint64(B[i]), w)
         O[o] = int64(w[0])
