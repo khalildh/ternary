@@ -24,6 +24,13 @@ Read with [research_status.md](research_status.md): several results below are si
 | 9. Other components | Tracr / RASP / Learning Transformer Programs; Domingos' tensor logic; equilibrium propagation; EGGROLL; TIES; LLaVA; zkLLM | mostly re-implementations in the integer / ternary setting | **low** (wire and the measurements are the notable parts) |
 | 10. Benchmarks | GPT-3 Small (300B tokens), GPT-2 small (~10B), Pythia-160M (~300B), SmolLM-135M (600B) | 114M params, 1.1B tokens: ARC-E level with GPT-3 Small, below it on everything else | n/a (context, not a claim) |
 
+**Update 2026-10-22** ([section 13](#13-addendum-2026-10-22-gaps-filled-for-the-paper)). Row 1 now has two closer
+competitors: integer-only training of ViTs and CNNs (Shalby et al., Oct 2026), and float, bitwise-reproducible 1B LM
+training (OPEN-1B, Sep 2026). Row 4 has the closest exact precedent, Gesmundo & Maile 2023, whose norm rescale
+corresponds to D0. Joint AR + diffusion training (Dual-objective LMs, TiDAR), the two-level head (Goodman; Vennam et
+al. 2024), dense ↔ experts (MoEfication, upcycling) and the latent-free trit update (GXNOR-Net, Bop-and-Beyond, TTF)
+all have direct precedents. No novelty rating went up.
+
 ## 1. Integer-only training of transformer LMs
 
 **What the repo does** ([integer_hybrid.md](integer_hybrid.md), [integer_params.md](integer_params.md),
@@ -387,6 +394,79 @@ The provisional equal-memory hypothesis (latent-free ternary beats float at fixe
 [equal_memory.md](equal_memory.md)) lost its only run so far and should not be positioned until the pre-registered
 runs are done.
 
+## 13. Addendum (2026-10-22): gaps filled for the paper
+
+A second search for [paper/integer_ternary_training.md](paper/integer_ternary_training.md), covering the gaps the
+first survey named: QAT foundations, recent integer-only training, ternary LLMs and latent-free successors,
+deterministic training, integer softmax, diffusion LMs and hybrid objectives, growth (with quantization), experts,
+and class-based heads. Tags as above. New entries are in "Sources" below, marked (2026-10-22).
+
+**Corrected or sharpened readings.**
+
+- **Section 1 (integer-only LM training).** The verdict stands, but the nearest competitors are closer than the
+  first survey showed:
+  - Shalby, Pittorino, Roveri, "Memory-Efficient Integer-Only Training of Deep Neural Networks" (arXiv 2610.16298,
+    12 Oct 2026) **[V]**. Every tensor is INT8 with power-of-two exponents, and every operation, update included, is
+    integer, with integer softmax and LayerNorm. ViT-Ti/B and ResNets on ImageNet. No language models, and no
+    bit-exactness claim in the abstract. It removes "integer-only training of a *transformer*" as a distinguishing
+    point; what remains is a *language model*, *pretraining*, ~10^8 parameters / 10^9 tokens, and bit-exactness
+    across implementations.
+  - OPEN-1B (Donaghy et al., Gensyn; arXiv 2609.17380, 15 Sep 2026) **[V]**. A 1B LM trained bitwise-reproducibly on
+    heterogeneous hardware, in **floating point** with fixed reduction / batch / collective order. That is the
+    larger reproducibility result. Ours differs in mechanism (integer, order-free), not in being first. Related float
+    tools: RepOps / Verde (2025) **[V]**, RepDL (2025) **[V]**, DASH (ICLR 2026) **[V]**, Srivastava et al. (NeurIPS
+    2024) **[V]**, Hawkeye (2026) **[V]**.
+  - Novelty for item 1 stays **medium-high for the combination**, with these two papers named as the closest.
+- **Latent-free trit update.** Earlier prior art beyond Bop: GXNOR-Net (Deng et al., Neural Networks 2018) **[V]**,
+  ternary weights by discrete state transitions with no full-precision copy; Bop and Beyond (2021) **[V]**, with
+  second-moment normalization before the threshold. Two concurrent items: TTF, "two-timescale threshold flips"
+  (Eldeliği, a repository, Oct 2026, preprint promised) **[V]**, which flips ternary weights one level when an
+  accumulator of Adam-normalized gradients crosses a threshold, ~1 byte per weight, claimed up to 23B, in float;
+  and Σ∆-Sampler (Chen et al., arXiv 2610.22621) **[V]**, discrete binary / ternary updates through a noise-shaping
+  loop, up to 2.7B. The trit update is an integer instance of this idea. Novelty **low**.
+- **Section 4 (growth): still not novel, now with the closest exact precedent named.** Gesmundo & Maile,
+  "Composable Function-preserving Expansions for Transformer Architectures" (2023) **[V]**: six exact
+  transformations (MLP width, heads, head size, key size, hidden size, layers) under zero-initialization
+  constraints. For hidden size they rescale the norm's parameters by √h / √ĥ. That is the real-arithmetic version of
+  our base width D0, which keeps the norm's divisor instead (a rescaled gain would not reproduce the integer
+  roundings). Also Network Morphism (Wei et al. 2016) **[V]**, exact morphs, and HyperCloning (Samragh et al. 2024)
+  **[V]**, exact logits by duplicating the hidden state. The other session's framing, "a systems result, not a new
+  technique", is right. **We found no function-preserving growth of quantized, binary, ternary or integer
+  networks.** Queries: "function-preserving growth quantized binary ternary", "network morphism binary neural
+  networks", "progressive growing BitNet ternary depth expansion", "growth low-bit quantized init larger from smaller
+  exact". That absence is weak evidence; the integer case is a straightforward specialization.
+- **The 2026 depth-growth paper** (arXiv 2608.13156): Ren et al., "Rethinking Normalization Placement for LLMs:
+  Post-Norm under Curriculum Depth Growing", 13 Aug 2026 **[V]**. It appends randomly initialized blocks (not
+  function-preserving, by design), resets the optimizer state and restarts warmup at every phase ("Resetting Adam
+  momentum prevents statistics accumulated in the shallower phase from biasing the deeper network"), and finds
+  post-norm better than pre-norm under growth (−0.033 CE). Our grow keeps the optimizer state by default (`--opt
+  keep`); which is better here is untested. Unlu (arXiv 2604.04281, 2026) **[V]** argues growth should be judged as
+  an operation on the whole training state.
+- **Experts.** MoEfication (Zhang et al., Findings of ACL 2022) **[V]** states the identity "all experts selected
+  ⇒ dense" (its Eq. 7); sparse upcycling (Komatsuzaki et al.) **[V]** is exact for copies under normalized routing.
+  Our dense ↔ experts table (next_pretraining.md) restates these. The only integer-specific point is that rounding
+  must come after the sum of the experts' partial sums. Novelty **low**. MoTE (2025) **[V]** is the only ternary
+  upcycling paper found (new ternary experts, not function-preserving).
+- **Block diffusion alongside next-token prediction.** Not new as an objective: Dual-objective Language Models
+  (Samuel & Charpentier, ICLR 2026) **[V]** train one transformer on AR and masked-diffusion losses with only the
+  input and mask changing, and TiDAR (Liu et al. 2025) **[V]** trains AR and diffusion losses jointly in one forward
+  pass. BD3-LM (ICLR 2025) **[V]** is the layout used. Novelty of the integer version: **low** (exactness only).
+- **Two-level head.** Goodman 2001 **[V]** is the method; a √V × √V two-level head for small LLMs is in Vennam et al.
+  (NeurIPS 2024 workshop) **[V]**; adaptive softmax **[V]**, HLBL (Mnih & Hinton, NIPS 2008, not 2009) **[V]**,
+  Mikolov et al. 2011 **[V]**. Binary code prediction (Oda et al., ACL 2017) **[V]** is the nearest coded-vocabulary
+  precedent; we found nothing base-3. Novelty **low**.
+- **Integer softmax.** Add Softermax (base-2 with online normalization, DAC 2021) **[V]**, I-ViT's Shiftmax (ICCV
+  2023) **[V]**, FQ-ViT (2022) **[V]**, Lin et al. 2020 (fully 8-bit transformer inference) **[V]**, ConSmax (2024)
+  **[V]**, IntAttention (2025) **[V]**. All inference. The base-2 exponent of next_pretraining.md is Softermax /
+  Shiftmax's idea.
+- **Exact block skipping.** FlexAttention (2024) **[V]** skips fully masked tiles through block masks;
+  FlashAttention-2 **[V]** skips above the causal diagonal. Not new; in integers any re-tiling is also exact.
+
+**Correction to a doc.** `tern/intref.py`'s `isoftmax` comment says the softmax sum is ≥ 2^30; it is ≥ iexp(0) =
+1073682383 = 2^30 − 59441 (pointed out by the lean-proofs agent; the code is unaffected). Also found while writing
+the paper: `iexp` is not monotone. It steps down by a relative 3.1e-5 at each octave boundary (16 places on
+[−40 ln 2, 0]). No property of the softmax depends on monotonicity.
+
 ## Sources
 
 [V] = page opened and details checked; [S] = search results / secondhand only.
@@ -476,3 +556,169 @@ runs are done.
 - [S] Mnih & Hinton 2007 (the bilinear layer), as cited by Shazeer 2020.
 - [S] Ragan-Kelley et al. 2013, Halide (PLDI).
 - [S] SBTCVM (balanced-ternary VM).
+
+### Added 2026-10-22 (section 13 and the paper)
+
+Venues marked "(from memory)" were not shown on the page opened; the title, authors and date were checked.
+
+Integer, low-precision and stochastic-rounding training:
+
+- [V] Jacob et al. 2018, Quantization and Training of NNs for Efficient Integer-Arithmetic-Only Inference (CVPR, from memory). <https://arxiv.org/abs/1712.05877>
+- [V] Courbariaux, Bengio, David 2015, BinaryConnect. <https://arxiv.org/abs/1511.00363>
+- [V] Courbariaux et al. 2016, Binarized Neural Networks. <https://arxiv.org/abs/1602.02830>
+- [V] Rastegari et al. 2016, XNOR-Net. <https://arxiv.org/abs/1603.05279>
+- [V] Zhou et al. 2016, DoReFa-Net. <https://arxiv.org/abs/1606.06160>
+- [V] Wu, Li, Chen, Shi 2018, WAGE: Training and Inference with Integers in DNNs (ICLR). <https://arxiv.org/abs/1802.04680>
+- [V] Li et al. 2016, Ternary Weight Networks. <https://arxiv.org/abs/1605.04711>
+- [V] Zhu, Han, Mao, Dally 2017, Trained Ternary Quantization (ICLR). <https://arxiv.org/abs/1612.01064>
+- [V] Deng et al. 2018, GXNOR-Net (Neural Networks 100). <https://arxiv.org/abs/1705.09283>
+- [V] Bengio, Léonard, Courville 2013, the straight-through estimator. <https://arxiv.org/abs/1308.3432>
+- [V] Esser et al. 2020, LSQ (ICLR). <https://arxiv.org/abs/1902.08153>
+- [V] Choi et al. 2018, PACT. <https://arxiv.org/abs/1805.06085>
+- [V] Banner et al. 2018, Scalable Methods for 8-bit Training. <https://arxiv.org/abs/1805.11046>
+- [V] Wang N. et al. 2018, Training DNNs with 8-bit Floating Point Numbers (NeurIPS). <https://arxiv.org/abs/1812.08011>
+- [V] Sun X. et al. 2019, HFP8 (NeurIPS). <https://mlanthology.org/neurips/2019/sun2019neurips-hybrid>
+- [V] Sun X. et al. 2020, Ultra-Low Precision 4-bit Training (NeurIPS). <https://proceedings.neurips.cc/paper/2020/hash/13b919438259814cd5be8cb45877d577-Abstract.html>
+- [V] Zhu F. et al. 2019, Towards Unified INT8 Training for CNNs. <https://arxiv.org/abs/1912.12607>
+- [V] Zhao K. et al. 2021, Distribution Adaptive INT8 Quantization (AAAI). <https://arxiv.org/abs/2102.04782>
+- [V] Kalamkar et al. 2019, A Study of BFLOAT16. <https://arxiv.org/abs/1905.12322>
+- [V] Guo et al. 2024, Towards Accurate and Efficient Sub-8-Bit Integer Training. <https://arxiv.org/abs/2411.10948>
+- [V] Song, Lin 2022, PocketNN. <https://arxiv.org/abs/2201.02863>
+- [V] Anada et al. 2025, PRIOT. <https://arxiv.org/abs/2503.16860>
+- [S] Hu et al. 2025, Tin-Tin (integer on-MCU training). arXiv 2504.09405.
+- [V] Li Z. et al. 2023, QFT: Quantized Full-parameter Tuning of LLMs. <https://arxiv.org/abs/2310.07147>
+- [V] Ozkara, Yu, Park 2025, Stochastic Rounding for LLM Training (AISTATS). <https://arxiv.org/abs/2502.20566>
+- [V] Liu et al. 2025, Training with Fewer Bits: Edge LLM Training with Stochastic Rounding. <https://arxiv.org/abs/2511.00874>
+- [V] Shalby, Pittorino, Roveri 2026, Memory-Efficient Integer-Only Training of Deep Neural Networks. <https://arxiv.org/abs/2610.16298>
+
+Integer softmax and attention (inference):
+
+- [V] Lin Y. et al. 2020, Towards Fully 8-bit Integer Inference for the Transformer (IJCAI). <https://arxiv.org/abs/2009.08034>
+- [V] Lin Y. et al. 2022, FQ-ViT (IJCAI). <https://arxiv.org/abs/2111.13824>
+- [V] Li, Gu 2023, I-ViT (ICCV). <https://arxiv.org/abs/2207.01405>
+- [V] Marchisio et al. 2023, SwiftTron (IJCNN). <https://arxiv.org/abs/2304.03986>
+- [V] Stevens et al. 2021, Softermax (DAC). <https://arxiv.org/abs/2103.09301>
+- [V] Liu S. et al. 2024, ConSmax (ICCAD). <https://arxiv.org/abs/2402.10930>
+- [V] Zhong et al. 2025, IntAttention. <https://arxiv.org/abs/2511.21513>
+- [V] Danopoulos et al. 2026, Taming the Exponential (HCCS). <https://arxiv.org/abs/2604.02292>
+
+Ternary and 1-bit LLMs, optimizer states, latent-free training:
+
+- [V] Wang H. et al. 2023, BitNet. <https://arxiv.org/abs/2310.11453>
+- [V] Wang H. et al. 2024, BitNet a4.8. <https://arxiv.org/abs/2411.04965>
+- [V] Wang H. et al. 2025, BitNet v2. <https://arxiv.org/abs/2504.18415>
+- [V] Wang J. et al. 2024, 1-bit AI Infra / bitnet.cpp. <https://arxiv.org/abs/2410.16144>
+- [V] Chen T. et al. 2024, TernaryLLM. <https://arxiv.org/abs/2406.07177>
+- [V] Zhang W. et al. 2020, TernaryBERT (EMNLP). <https://arxiv.org/abs/2009.12812>
+- [V] Bai et al. 2020, BinaryBERT. <https://arxiv.org/abs/2012.15701>
+- [V] Zhu R.-J. et al. 2024, Scalable MatMul-free Language Modeling. <https://arxiv.org/abs/2406.02528>
+- [V] Vaidhya et al. 2025, Spectra 1.1. <https://arxiv.org/abs/2506.23025>
+- [V] Liu Z. et al. 2025, ParetoQ (NeurIPS). <https://arxiv.org/abs/2502.02631>
+- [V] Nielsen et al. 2025, Continual QAT from 16-bit to 1.58-bit. <https://arxiv.org/abs/2502.11895>
+- [V] Nielsen, Galke, Schneider-Kamp 2024, When are 1.58 bits enough? <https://arxiv.org/abs/2411.05882>
+- [V] Nielsen, Schneider-Kamp 2024, BitNet b1.58 Reloaded. <https://arxiv.org/abs/2407.09527>
+- [V] Panferov et al. 2025, QuEST. <https://arxiv.org/abs/2502.05003>
+- [V] Huang et al. 2025, Tequila. <https://arxiv.org/abs/2509.23809>
+- [V] Huang et al. 2026, Sherry. <https://arxiv.org/abs/2601.07892>
+- [V] Xiao et al. 2025, PTQTP. <https://arxiv.org/abs/2509.16989>
+- [V] Dettmers et al. 2022, 8-bit Optimizers (ICLR). <https://arxiv.org/abs/2110.02861>
+- [V] Li B., Chen, Zhu 2023, Memory Efficient Optimizers with 4-bit States (NeurIPS). <https://arxiv.org/abs/2309.01507>
+- [V] Suarez-Ramirez et al. 2021, A Bop and Beyond. <https://arxiv.org/abs/2104.05124>
+- [V] Quist, Li, van Gemert 2023, weight-magnitude hyperparameters in binary networks (ICLR). <https://arxiv.org/abs/2303.02452>
+- [V] Nguyen et al. 2024, B⊕LD: Boolean Logic Deep Learning (NeurIPS). <https://arxiv.org/abs/2405.16339>
+- [V] Chen Z. et al. 2026, Noise-shaped Sampling and Annealing (Σ∆-Sampler). <https://arxiv.org/abs/2610.22621>
+- [V] Eldeliği 2026, TTF: two-timescale threshold flips (repository; no paper yet). <https://github.com/oguzeldereli/ttf-ternary>
+
+Determinism and verifiable training:
+
+- [V] Zhuang et al. 2021, Randomness in Neural Network Training. <https://arxiv.org/abs/2106.11872>
+- [V] Nagarajan, Warnell, Stone 2018, Deterministic Implementations for Reproducibility in Deep RL. <https://arxiv.org/abs/1809.05676>
+- [V] Pham et al. 2020, Problems and Opportunities in Training DL Software Systems (ASE). <https://conf.researchr.org/details/ase-2020/ase-2020-papers/13/Problems-and-Opportunities-in-Training-Deep-Learning-Software-Systems-An-Analysis-of>
+- [S] Demmel, Nguyen 2013, Fast Reproducible Floating-Point Summation (ARITH 21).
+- [V] Demmel, Ahrens, Nguyen 2016, Efficient Reproducible Floating Point Summation and BLAS (UCB/EECS-2016-121). <https://www2.eecs.berkeley.edu/Pubs/TechRpts/2016/EECS-2016-121.html>
+- [V] Jia et al. 2021, Proof-of-Learning (IEEE S&P). <https://arxiv.org/abs/2103.05633>
+- [V] Srivastava, Arora, Boneh 2024, Optimistic Verifiable Training by Controlling Hardware Nondeterminism (NeurIPS). <https://arxiv.org/abs/2403.09603>
+- [V] Arun et al. 2025, Verde / RepOps. <https://arxiv.org/abs/2502.19405>
+- [V] Xie, Zhang, Chen 2025, RepDL. <https://arxiv.org/abs/2510.09180>
+- [V] Qiang et al. 2026, DASH: Deterministic Attention Scheduling (ICLR). <https://arxiv.org/abs/2601.21824>
+- [V] Zhang Z. et al. 2025, Deterministic Inference across Tensor Parallel Sizes. <https://arxiv.org/abs/2511.17826>
+- [V] Yuan et al. 2025, Numerical Sources of Nondeterminism in LLM Inference. <https://arxiv.org/abs/2506.09501>
+- [V] Cooper et al. 2026, Mitigation of LLM Inference Nondeterminism Across GPU Architectures. <https://arxiv.org/abs/2609.25624>
+- [V] Badash et al. 2026, Hawkeye: Reproducing GPU-Level Non-Determinism. <https://arxiv.org/abs/2603.20421>
+- [V] Donaghy et al. 2026, OPEN-1B: A Fully Auditable Training Run. <https://arxiv.org/abs/2609.17380>
+
+Diffusion LMs and hybrid objectives:
+
+- [V] Austin et al. 2021, D3PM. <https://arxiv.org/abs/2107.03006>
+- [V] Lou, Meng, Ermon 2023, SEDD (ICML 2024). <https://arxiv.org/abs/2310.16834>
+- [V] Sahoo et al. 2024, MDLM (NeurIPS). <https://arxiv.org/abs/2406.07524>
+- [V] Shi et al. 2024, MD4 (NeurIPS). <https://arxiv.org/abs/2406.04329>
+- [V] Ou et al. 2024, RADD. <https://arxiv.org/abs/2406.03736>
+- [V] Arriola et al. 2025, Block Diffusion (BD3-LM; ICLR). <https://arxiv.org/abs/2503.09573>
+- [V] Nie et al. 2025, LLaDA. <https://arxiv.org/abs/2502.09992>
+- [V] Ye et al. 2025, Dream 7B. <https://arxiv.org/abs/2508.15487>
+- [V] Cheng et al. 2025, SDAR. <https://arxiv.org/abs/2510.06303>
+- [V] Wu C. et al. 2025, Fast-dLLM. <https://arxiv.org/abs/2505.22618>
+- [V] Sahoo et al. 2025, Esoteric Language Models (ICML 2026). <https://arxiv.org/abs/2506.01928>
+- [V] Huang, Tang 2025, CtrlDiff. <https://arxiv.org/abs/2505.14455>
+- [V] Liu J. et al. 2025, TiDAR. <https://arxiv.org/abs/2511.08923>
+- [V] Samuel, Charpentier 2025, Dual-objective Language Models (ICLR 2026). <https://arxiv.org/abs/2512.14549>
+- [V] Karami, Ghodsi 2026, Auto-Regressive Masked Diffusion Models (AISTATS). <https://arxiv.org/abs/2601.16971>
+- [V] Gong S. et al. 2024, Scaling Diffusion LMs via Adaptation from AR Models (ICLR 2025). <https://arxiv.org/abs/2410.17891>
+- [V] Chen B. et al. 2024, Diffusion Forcing. <https://arxiv.org/abs/2407.01392>
+- [V] Chang et al. 2022, MaskGIT. <https://arxiv.org/abs/2202.04200>
+- [S] Uria et al. 2014, A Deep and Tractable Density Estimator (orderless NADE; ICML).
+- [V] Tay et al. 2022, UL2. <https://arxiv.org/abs/2205.05131>
+- [V] Du Z. et al. 2021, GLM (ACL 2022). <https://arxiv.org/abs/2103.10360>
+- [V] Yang Z. et al. 2019, XLNet. <https://arxiv.org/abs/1906.08237>
+- [V] Raffel et al. 2019, T5. <https://arxiv.org/abs/1910.10683>
+- [V] Bavarian et al. 2022, Fill in the Middle. <https://arxiv.org/abs/2207.14255>
+- [V] Aghajanyan et al. 2022, CM3. <https://arxiv.org/abs/2201.07520>
+- [V] Song K. et al. 2019, MASS (ICML). <https://arxiv.org/abs/1905.02450>
+
+Growth and experts:
+
+- [V] Ren et al. 2026, Rethinking Normalization Placement for LLMs: Post-Norm under Curriculum Depth Growing. <https://arxiv.org/abs/2608.13156>
+- [V] Gong L. et al. 2019, Efficient Training of BERT by Progressively Stacking (ICML). <https://proceedings.mlr.press/v97/gong19a.html>
+- [V] Wei T. et al. 2016, Network Morphism. <https://arxiv.org/abs/1603.01670>
+- [V] Gesmundo, Maile 2023, Composable Function-preserving Expansions for Transformer Architectures (HTML read for the norm rescale). <https://arxiv.org/abs/2308.06103>
+- [V] Samragh et al. 2024, Scaling Smart (HyperCloning). <https://arxiv.org/abs/2409.12903>
+- [V] Pan Y. et al. 2024, Apollo. <https://arxiv.org/abs/2401.09192>
+- [V] Reddi et al. 2023, Efficient Training of LMs using Few-Shot Learning (ICML). <https://proceedings.mlr.press/v202/j-reddi23a.html>
+- [V] Unlu 2026, Preservation Is Not Enough for Width Growth. <https://arxiv.org/abs/2604.04281>
+- [V] Komatsuzaki et al. 2022, Sparse Upcycling. <https://arxiv.org/abs/2212.05055>
+- [V] Zhang Z. et al. 2022, MoEfication (Findings of ACL). <https://arxiv.org/abs/2110.01786>
+- [V] Zhu T. et al. 2024, LLaMA-MoE. <https://arxiv.org/abs/2406.16554>
+- [V] Pei et al. 2026, Analytical FFN-to-MoE Restructuring (ACL). <https://arxiv.org/abs/2502.04416>
+- [V] Broveak et al. 2026, Spectral-MoE. <https://arxiv.org/abs/2610.19232>
+- [V] Nakamura et al. 2025, Drop-Upcycling (ICLR). <https://arxiv.org/abs/2502.19261>
+- [V] Sukhbaatar et al. 2024, Branch-Train-MiX. <https://arxiv.org/abs/2403.07816>
+- [V] Jiang A. et al. 2024, Mixtral of Experts. <https://arxiv.org/abs/2401.04088>
+- [V] Wang H. et al. 2025, MoTE: Mixture of Ternary Experts. <https://arxiv.org/abs/2506.14435>
+- [V] Shravan 2026, Reversible Foundations (state-preserving scaling to a 120B MoE). <https://arxiv.org/abs/2606.07404>
+
+Output layers:
+
+- [V] Goodman 2001, Classes for Fast Maximum Entropy Training (ICASSP). <https://arxiv.org/abs/cs/0108006>
+- [V] Morin, Bengio 2005, Hierarchical Probabilistic NNLM (AISTATS). <https://proceedings.mlr.press/r5/morin05a.html>
+- [V] Mnih, Hinton 2008, A Scalable Hierarchical Distributed Language Model (NIPS 21). <https://papers.nips.cc/paper/3583-a-scalable-hierarchical-distributed-language-model>
+- [V] Mikolov et al. 2011, Extensions of Recurrent Neural Network Language Model (ICASSP). <https://www.fit.vut.cz/research/publication/9658>
+- [V] Grave et al. 2017, Efficient softmax approximation for GPUs (ICML). <https://arxiv.org/abs/1609.04309>
+- [V] Chen W., Grangier, Auli 2015, Strategies for Training Large Vocabulary NLMs. <https://arxiv.org/abs/1512.04906>
+- [V] Yang Z. et al. 2018, Breaking the Softmax Bottleneck (ICLR). <https://arxiv.org/abs/1711.03953>
+- [V] Oda et al. 2017, NMT via Binary Code Prediction (ACL). <https://aclanthology.org/P17-1079/>
+- [V] Vennam, Joishy, Kumaraguru 2024, LLM Vocabulary Compression for Low-Compute Environments. <https://arxiv.org/abs/2411.06371>
+- [V] Wu Z. et al. 2026, Tree-Structured Diffusion Language Model. <https://arxiv.org/abs/2604.03537>
+- [V] Reif, Kaplan, Schwartz 2026, CoBPE. <https://arxiv.org/abs/2610.05597>
+
+Local / global attention and tile skipping:
+
+- [V] Child et al. 2019, Sparse Transformers. <https://arxiv.org/abs/1904.10509>
+- [V] Beltagy, Peters, Cohan 2020, Longformer. <https://arxiv.org/abs/2004.05150>
+- [V] Zaheer et al. 2020, Big Bird (NeurIPS). <https://arxiv.org/abs/2007.14062>
+- [V] Jiang A. et al. 2023, Mistral 7B. <https://arxiv.org/abs/2310.06825>
+- [V] Gemma Team 2024, Gemma 2. <https://arxiv.org/abs/2408.00118>
+- [V] Gemma Team 2025, Gemma 3. <https://arxiv.org/abs/2503.19786>
+- [V] Dao et al. 2022, FlashAttention. <https://arxiv.org/abs/2205.14135>
+- [V] Dao 2023, FlashAttention-2. <https://arxiv.org/abs/2307.08691>
+- [V] Dong et al. 2024, Flex Attention. <https://arxiv.org/abs/2412.05496>
