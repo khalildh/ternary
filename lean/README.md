@@ -15,7 +15,8 @@ The proofs serve two purposes:
 ```sh
 cd lean
 lake exe cache get                     # Mathlib's prebuilt .olean files (do not build Mathlib from source)
-LEAN_NUM_THREADS=2 nice lake build     # about 5 min on the M4 Pro alongside a training run, < 3 GB RAM
+LEAN_NUM_THREADS=2 nice lake build     # clean build of the 15 files: ~16 min CPU, peak RSS 5.2 GB (35 min wall
+                                       # beside the training run and a check.py)
 lake env lean Axioms.lean              # every theorem's axioms: no sorryAx
 ```
 
