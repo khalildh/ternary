@@ -64,10 +64,14 @@ let QKV = zeros("int32", [N * 3 * D])
 let KN = zeros("int8", [N * 2 * D])
 let SKV = zeros("int64", [N * H * 2])
 let SAT = zeros("int32", [3])
+let z16 = zeros("int16", [1])
 let z32 = zeros("int32", [1])
 let z64 = zeros("int64", [1])
 let S = zeros("int64", [BH * T * T])
-let PR = zeros("int32", [BH * T * T])
+# the probabilities: uint16 (in an int16 tensor), twice as many as needed so that a loaded copy of an older source's
+# Metal (P as int32) fits too
+let PR = zeros("int16", [2 * BH * T * T])
+fn psum() { return tsum(cast(PR[0..BH * T * T], "int64")) + 65536 * tsum(cast(lt(PR[0..BH * T * T], 0), "int64")) }
 let O = zeros("int32", [N * D])
 let DO = cast(rnd(N * D, 4096, 5), "int32")
 let DPS = zeros("int32", [BH * T * T])
@@ -87,8 +91,8 @@ fn run1(v) {
         4 => launch(K.attn_s, [cdiv(T, 32), cdiv(T, 32), BH], DO, KN, SKV, z64, DPS, SAT, T, H, DH, 1, 0, 0, T, MK, BLK,
                     L, WB, 1)
         5 => launch(K.dsoft, cdiv(BH * T * 32, 256), PR, DPS, DS, BH * T, T, isq, 0, T, MK, BLK, L, H, WB, 1)
-        6 => launch(K.attn_r, ag, z32, DS, QKV, KN, SKV, DQKV, SAT, T, H, DH, 1, 0, T, z64, z64, 0, MK, BLK, L, WB, 1)
-        7 => launch(K.attn_r, ag, z32, DS, QKV, KN, SKV, DQKV, SAT, T, H, DH, 2, 0, T, z64, z64, 0, MK, BLK, L, WB, 1)
+        6 => launch(K.attn_r, ag, z16, DS, QKV, KN, SKV, DQKV, SAT, T, H, DH, 1, 0, T, z64, z64, 0, MK, BLK, L, WB, 1)
+        7 => launch(K.attn_r, ag, z16, DS, QKV, KN, SKV, DQKV, SAT, T, H, DH, 2, 0, T, z64, z64, 0, MK, BLK, L, WB, 1)
         _ => launch(K.attn_r, ag, PR, z64, DO, KN, SKV, DQKV, SAT, T, H, DH, 3, 0, T, z64, z64, 0, MK, BLK, L, WB, 1)
     }
 }
@@ -104,11 +108,12 @@ fn chain(w) {
     variant(w)
     for v in 0..len(names) { run1(v) }
     print(format("check{}: S {} P {} O {} DPS {} DS {} DQKV {}", if_s(AB, format(" ({})", ["generated", "edited"][w]), ""),
-                 tsum(S), tsum(cast(PR, "int64")), tsum(cast(O, "int64")), tsum(cast(DPS, "int64")), tsum(DS),
+                 tsum(S), psum(), tsum(cast(O, "int64")), tsum(cast(DPS, "int64")), tsum(DS),
                  tsum(cast(DQKV, "int64"))))
 }
 fn outs() -> list[tensor[int64, 1]] {
-    return [cast(QKV, "int64"), cast(KN, "int64"), SKV + 0, S + 0, cast(PR, "int64"), cast(O, "int64"),
+    # (not P: an older source's Metal keeps it as int32; O, dS' and dV read it)
+    return [cast(QKV, "int64"), cast(KN, "int64"), SKV + 0, S + 0, cast(O, "int64"),
             cast(DPS, "int64"), DS + 0, cast(DQKV, "int64")]
 }
 let NV = 1
