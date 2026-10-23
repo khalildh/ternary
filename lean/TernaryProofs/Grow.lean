@@ -140,7 +140,7 @@ theorem inorm_pad (x g g' : List ℤ) (k : ℕ) (n : ℤ) (hl : x.length = g.len
 
 /-! ### The codes of a half -/
 
-/-- One half's codes (tern/intref_hybrid.py:793-805): `(c8, ac, n)` with `CQ` levels and `EPS_CODE = 4295`. -/
+/-- One half's codes (tern/intref_hybrid.py:789-803): `(c8, ac, n)` with `CQ` levels and `EPS_CODE = 4295`. -/
 def codesL (P : List ℤ) (CQ : ℤ) : List ℤ × ℤ × ℤ :=
   let m := absmax P
   let Rq := if m > 0 then CQ * 2 ^ 32 / m else 0

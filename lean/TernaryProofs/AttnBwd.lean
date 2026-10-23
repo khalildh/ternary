@@ -1,8 +1,8 @@
 /-
 T3 / T4. The softmax backward's per-key value `dS'` fits int32, so the T × T buffer `DS` that `dsoft` writes and
-`attn_r` reads (examples/hybrid_int_kernels.tern:2541-2573 and 1033-1066, `DS: buf[int64]`) can be int32.
+`attn_r` reads (examples/hybrid_int_kernels.tern:2541-2571 and 1033-1071, `DS: buf[int64]`) can be int32.
 
-Spec (tern/intref_hybrid.py:741-745, attn_bwd; the recomputed path 776-778 is the same integers):
+Spec (tern/intref_hybrid.py:887-898, attn_bwd; the recomputed path 901-933 computes the same integers):
 
     dP_j = satc(rshr(dO . v^_j, 12))                  |dP_j| ≤ 2^31 - 1
     rd   = rshr(Σ_j p_j dP_j, 15)

@@ -4,9 +4,9 @@ T2 (part 3). Floor division by a float estimate plus integer corrections.
 * `udiv(a, b)` (examples/hybrid_int_kernels.tern:51-69): `q = 0, r = a`; while `r ∉ [0, b)` (at most 16 rounds):
   `d = trunc(clamp(float32(r) / float32(b)))`, `d = ±1` if it is 0 (the sign of r), `q += d, r -= d b`; a remainder
   still out of range is gpu_fail(1).
-* `divr(num, den, rinv)` (examples/hybrid_int_kernels.tern:152-165): one float estimate `trunc(num · rinv)`, one
+* `divr(num, den, rinv)` (examples/hybrid_int_kernels.tern:152-164): one float estimate `trunc(num · rinv)`, one
   correction each way, else the `udiv` fallback.
-* `levq(a, M, L, den)` (examples/hybrid_int_kernels.tern:453-465): the K / V level quotient, one correction each way.
+* `levq(a, M, L, den)` (examples/hybrid_int_kernels.tern:456-465): the K / V level quotient, one correction each way.
 
 The float error is a hypothesis on the estimate: the value the code truncates, `x̂`, is within a relative `δ` of the
 true quotient (`GoodEst`). float32 conversions round to nearest (relative `2^-24` each); Metal's fast-math division
@@ -285,7 +285,7 @@ end rounds
 
 /-! ### divr: one estimate, one correction -/
 
-/-- examples/hybrid_int_kernels.tern:152-165: `none` is the `udiv` fallback. -/
+/-- examples/hybrid_int_kernels.tern:152-164: `none` is the `udiv` fallback. -/
 def divrFix (num den q0 : ℤ) : ℤ × ℤ :=
   if num - q0 * den < 0 then (q0 - 1, num - q0 * den + den)
   else if num - q0 * den ≥ den then (q0 + 1, num - q0 * den - den) else (q0, num - q0 * den)

@@ -1,9 +1,9 @@
 /-
 T3. Accumulator and headroom bounds of the integer matrix products and reductions, at the shapes of runs/next6
 (d768 L12 H8 (DH 96) F80, codeq CQ = 45, KVQ 4, qlevels 4, V = 3^11 = 177147 with the two-level head 243 x 729,
-batch 4 x 1024 tokens: N = 4096). Sources: tern/intref_hybrid.py:167-209 (Cfg's proofs), the GEMM `immh`
-(examples/hybrid_int_kernels.tern:252-337), the dW rescale `dw_conv` / `dw_convg` (examples/hybrid_int_kernels.tern:
-1953-1980, 2380-2408), the error quantizer `lin_dw` (tern/intref_hybrid.py:691-715).
+batch 4 x 1024 tokens: N = 4096). Sources: tern/intref_hybrid.py:162-280 (Cfg and its proofs), the GEMM `immh`
+(examples/hybrid_int_kernels.tern:266-336), the dW rescale `dw_conv` / `dw_convg` (examples/hybrid_int_kernels.tern:
+1953-1980, 2380-2408), the error quantizer `lin_dw` (tern/intref_hybrid.py:863-884).
 
 Two's-complement sums: `wrapping_sum` shows that a sum accumulated with wrap-around in any width equals the wrap of the
 exact sum, so only the *final* value has to fit (intermediate overflow is harmless): every int32 / int64 accumulator
@@ -96,7 +96,7 @@ theorem cube_bounds : 2025 * 127 * 65 < 2 ^ 24 ∧ 2 ^ 24 < 2025 * 127 * 66 ∧
 
 /-! ### The dW rescale (dw_conv, dw_convg): int32 operands -/
 
-/-- `lin_dw`'s per-channel shift (tern/intref_hybrid.py:697-698): with `k` such that `|u| < 2^(22 + k)`
+/-- `lin_dw`'s per-channel shift (tern/intref_hybrid.py:868-869): with `k` such that `|u| < 2^(22 + k)`
 (`k = max(0, bitlen(max |u|) - 22)`), `|rshr(u, k)| ≤ 2^22`; so the channel maximum `M ≤ 2^22` fits int32. -/
 theorem lin_dw_shift_bound {u : ℤ} (k : ℕ) (h : |u| < 2 ^ (22 + k)) : |rshr u k| ≤ 2 ^ 22 := by
   have h' : |u| ≤ 2 ^ (22 + k) - 1 := by linarith [show |u| + 1 ≤ 2 ^ (22 + k) from h]
@@ -127,11 +127,12 @@ theorem dw_operands_int32 :
     127 * 127 * 4096 < 2 ^ 31 ∧ 127 * 2025 * 4096 < 2 ^ 31 ∧ (2 : ℤ) ^ 31 * 2 ^ 27 = 2 ^ 58 := by norm_num
 
 /-- The dW GEMM bound as a statement on the sums: `|Σ_t q_t x_t| < 2^31` for `|q_t| ≤ 127`, `|x_t| ≤ 2025` over at
-most 4096 rows (then an int32 accumulation, and the sum of the K splits, are exact by `wrapping_sum_exact`). -/
-theorem dw_G_int32 {ι : Type*} (s : Finset ι) (hs : s.card ≤ 4096) (q x : ι → ℤ) (hq : ∀ t ∈ s, |q t| ≤ 127)
+most 8192 rows (next6: N = 4096, AR and diffusion steps alike); then an int32 accumulation, and the sum of the K
+splits, are exact by `wrapping_sum_exact`. -/
+theorem dw_G_int32 {ι : Type*} (s : Finset ι) (hs : s.card ≤ 8192) (q x : ι → ℤ) (hq : ∀ t ∈ s, |q t| ≤ 127)
     (hx : ∀ t ∈ s, |x t| ≤ 2025) : InI32 (∑ t ∈ s, q t * x t) := by
   have := dot_bound s q x 127 2025 hq hx
-  have hc : (s.card : ℤ) ≤ 4096 := by exact_mod_cast hs
-  apply inW_of_abs_le (127 * 2025 * 4096) (by nlinarith) (by norm_num)
+  have hc : (s.card : ℤ) ≤ 8192 := by exact_mod_cast hs
+  apply inW_of_abs_le (127 * 2025 * 8192) (by nlinarith) (by norm_num)
 
 end Ternary

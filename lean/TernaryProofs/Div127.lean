@@ -1,7 +1,7 @@
 /-
-T2 (part 1). `div127`: floor division by 127 without a division (examples/hybrid_int_kernels.tern:71-83), used by
-the dW rescale `rdivs(z, 127)` of `dw_conv` / `dw_convg` (examples/hybrid_int_kernels.tern:1953-1980, 2380-2408;
-the spec: tern/intref_hybrid.py:713 `B.rdivs(z, 127)`, tern/intref_bwd.py:54-59).
+T2 (part 1). `div127`: floor division by 127 without a division (examples/hybrid_int_kernels.tern:73-82), used by
+the dW rescale `rdivs(z, 127)` of `dw_conv` / `dw_convg` (examples/hybrid_int_kernels.tern:1953-1978, 2380-2408;
+the spec: tern/intref_hybrid.py:882 `B.rdivs(z, 127)`, tern/intref_bwd.py:54-58).
 
     q = sum_{k=1..9} floor(a / 2^(7k));  r = a - 127 q;  div127 a = q + ((4129 r) >> 19)
 
@@ -18,7 +18,7 @@ open Finset BigOperators
 /-- The sum of the first `n` floor shifts by multiples of 7: `Σ_{k=1}^{n} a / 2^(7k)`. -/
 def q127 (a : ℤ) (n : ℕ) : ℤ := ∑ k ∈ range n, a / 2 ^ (7 * (k + 1))
 
-/-- examples/hybrid_int_kernels.tern:73-83 (`s` from 7 while `s < 64`: k = 1..9). -/
+/-- examples/hybrid_int_kernels.tern:73-82 (`s` from 7 while `s < 64`: k = 1..9). -/
 def div127 (a : ℤ) : ℤ := q127 a 9 + (a - 127 * q127 a 9) * 4129 / 2 ^ 19
 
 /-- Telescoping: `a = 127 Σ_{k=1}^{n} ⌊a/128^k⌋ + Σ_{k<n} (⌊a/128^k⌋ mod 128) + ⌊a/128^n⌋`. -/
@@ -97,7 +97,7 @@ theorem div127c_clamp {a : ℤ} (h0 : 0 ≤ a) :
     conv_rhs => rw [this, Int.add_mul_ediv_right _ _ (by norm_num)]
     ring_nf
 
-/-- The spec's `rdivs(z, 127) = sign(z) ((|z| + 63) // 127)` (tern/intref_bwd.py:54-59) as the kernels compute it:
+/-- The spec's `rdivs(z, 127) = sign(z) ((|z| + 63) // 127)` (tern/intref_bwd.py:54-58) as the kernels compute it:
 `sgn(z) div127(|z| + 63)`, exact for `|z| < 2^63 - 63`. -/
 theorem rdivs127_eq {z : ℤ} (h : |z| < 2 ^ 63 - 63) :
     SignType.sign z * div127 (|z| + 63) = SignType.sign z * ((|z| + 63) / 127) := by

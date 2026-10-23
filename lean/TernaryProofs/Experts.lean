@@ -1,5 +1,5 @@
 /-
-T5. The triadic FFN's cube as a sum of experts (scripts/research/moe_split.py; tern/intref_hybrid.py:476-484 `cube`).
+T5. The triadic FFN's cube as a sum of experts (scripts/research/moe_split.py; tern/intref_hybrid.py:828-835 `cube`).
 
     acc_d = Σ_{k < F²} xy_k C8_{d,k};   y_d = clampc(rshr(acc_d mult_d, 22), 2^31 - 1);   x'_d = satc(xm_d + y_d)
 
@@ -13,7 +13,7 @@ namespace Ternary
 
 open Finset BigOperators
 
-/-- The cube's epilogue on an accumulator (tern/intref_hybrid.py:480-484). -/
+/-- The cube's epilogue on an accumulator (tern/intref_hybrid.py:831-835). -/
 def cubeOut (acc mult xm : ℤ) : ℤ := satc (xm + clampc (rshr (acc * mult) 22) (2 ^ 31 - 1))
 
 /-- **partition_sum** (paper Theorem 9.6): over a partition of the pairs into disjoint groups, the sum of the

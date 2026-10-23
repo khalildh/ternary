@@ -4,7 +4,7 @@ Stochastic rounding and the int8 error quantizer (paper Lemmas 2.14 / 2.16), and
 * Stochastic rounding `floor((v + U) / m)` with `U` uniform on `0..m-1` is unbiased: `Σ_{u<m} (v + u) / m = v`
   (Hermite's identity), so `E = v / m` exactly (the trit update's `(u + rnd) >> (16 - F)`, tern/intref_update.py:125;
   the rule's SR, tern/intref_params.py).
-* The int8 quantizer (tern/intref_bwd.py:251-264, tern/intref_hybrid.py:702-705): `q = q0 + [r m < rem 2^32]`
+* The int8 quantizer (tern/intref_bwd.py:251-264, tern/intref_hybrid.py:870-876): `q = q0 + [r m < rem 2^32]`
   with `r` uniform on `0..2^32-1`; the number of draws that round up is `⌈rem 2^32 / m⌉`, so the expected round-up is
   `rem / m` plus a bias in `[0, 2^-32)`.
 -/

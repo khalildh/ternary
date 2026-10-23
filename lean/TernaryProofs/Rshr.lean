@@ -2,7 +2,7 @@
 T1. The rounding shift `rshr` (round half up): bounds, monotonicity, its value as a rounding, composition, the
 exact split shift of a sum (`rshr_sum`), the int8 copy of an int16 master, and its int64 transcription.
 
-Sources: tern/intref.py:88-93 (`rshr`), tern/intref_hybrid.py:671-680 (`rshr_sum`), tern/intref_hybrid.py:434-436
+Sources: tern/intref.py:88-93 (`rshr`), tern/intref_hybrid.py:771-779 (`rshr_sum`), tern/intref_hybrid.py:443-445
 (`w8`), examples/hybrid_int_kernels.tern:21-24 (the GPU `rshr`).
 -/
 import TernaryProofs.Basic
@@ -181,7 +181,7 @@ theorem sum_split (s : ℕ) (P : List ℤ) :
     have := Int.emod_add_mul_ediv p (2 ^ s)
     rw [ih]; linarith
 
-/-- **rshr_sum** (tern/intref_hybrid.py:671-680, paper item 2): the rounding shift of a sum of parts, computed from
+/-- **rshr_sum** (tern/intref_hybrid.py:771-779, paper Lemma 2.7): the rounding shift of a sum of parts, computed from
 the parts' floor shifts and their low bits:
 `rshr (Σ P_b) s = Σ (P_b >> s) + (Σ (P_b mod 2^s) + 2^(s-1)) >> s`. Exact for any parts (no bound on the sum).
 (Python's `p & (2^s - 1)` on two's complement is the non-negative remainder `p mod 2^s`.) -/
@@ -209,7 +209,7 @@ theorem rshr_sum_parts_bound {s : ℕ} (hs : 1 ≤ s) (hs2 : s ≤ 62) (p : ℤ)
 /-! ### The int8 copy of an int16 master -/
 
 /-- `w8 = rshr(P, 8)` of a master with `|P| ≤ 32512` (QMAX16 = 127 · 256) is in `[-127, 127]`
-(tern/intref_hybrid.py:434-436, 112). -/
+(tern/intref_hybrid.py:443-445, 112). -/
 theorem w8_bound {P : ℤ} (h : |P| ≤ 32512) : |rshr P 8| ≤ 127 := by
   rw [rshr_pos (by norm_num)]; norm_num; rw [abs_le] at h ⊢; omega
 

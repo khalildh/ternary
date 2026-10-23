@@ -1,6 +1,6 @@
 /-
 T4 (part 2). The integer softmax's normalization `p = ((e << f) + (S >> 1)) // S` (tern/intref.py:211,
-tern/intref_hybrid.py:576 (`probs`, f = 15), tern/intref_train.py:215 (`loss`, f = 24), tern/intref_head2.py:35
+tern/intref_hybrid.py:725 (`probs`, f = 15), tern/intref_train.py:215 (`loss`, f = 24), tern/intref_head2.py:35
 (inference, f = 30)): ranges, the row's mass, exact zeros; masked / dead keys and skipped tiles contribute exactly 0;
 the attention backward is zero wherever p is; and the two-level inference product.
 -/
@@ -86,7 +86,7 @@ theorem softmax_mass {ι : Type*} (s : Finset ι) (e : ι → ℤ) (f : ℕ)
 
 /-! ### Masked keys, dead keys, skipped tiles -/
 
-/-- **masked_sum**: the masked exps (`e_j = 0` off the mask, tern/intref_hybrid.py:575) sum to the sum over the
+/-- **masked_sum**: the masked exps (`e_j = 0` off the mask, tern/intref_hybrid.py:721-724) sum to the sum over the
 allowed keys only (paper Lemma 8.1). -/
 theorem masked_sum {ι : Type*} [DecidableEq ι] (s : Finset ι) (allow : ι → Prop) [DecidablePred allow]
     (g : ι → ℤ) : ∑ j ∈ s, (if allow j then g j else 0) = ∑ j ∈ s.filter allow, g j :=
@@ -111,7 +111,7 @@ theorem tile_skip {ι κ : Type*} [DecidableEq ι] [DecidableEq κ] (tiles : Fin
   intro b _ hb; by_contra hc; push_neg at hc
   exact hb (sum_eq_zero hc)
 
-/-- Blockwise passes (attend_3pass, the recomputed attention, tern/intref_hybrid.py:615-646): the row sum over
+/-- Blockwise passes (attend_3pass, the recomputed attention, tern/intref_hybrid.py:741-768): the row sum over
 disjoint key blocks is the sum of the blocks' sums, in any order. -/
 theorem blocks_sum {ι κ : Type*} [DecidableEq ι] (tiles : Finset κ) (t : κ → Finset ι)
     (hd : (tiles : Set κ).PairwiseDisjoint t) (F : ι → ℤ) :
@@ -134,7 +134,7 @@ theorem dead_key_prob {s m S : ℤ} (f : ℕ) (hS : 0 < S) (h : s - m ≤ -14082
   rw [iexp_eq_zero h]; exact rdivp_zero f hS
 
 /-- **attn_bwd_zero**: the attention backward is zero wherever the probability is: `dS = rshr(p (dP - rd), 15)`
-and `dS' = rshr(dS isq, 15)` vanish for `p = 0` (tern/intref_hybrid.py:744-745), so dQ, dK^ (sums of dS' terms)
+and `dS' = rshr(dS isq, 15)` vanish for `p = 0` (tern/intref_hybrid.py:893-894), so dQ, dK^ (sums of dS' terms)
 and dV^ (sums of p dO terms) may skip every key (tile) with `p = 0`. -/
 theorem attn_bwd_zero (dP rd isq : ℤ) : rshr (rshr (0 * (dP - rd)) 15 * isq) 15 = 0 := by
   simp [rshr_zero]

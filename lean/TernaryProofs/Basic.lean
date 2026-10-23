@@ -32,7 +32,7 @@ def sat (v : ℤ) (bits : ℕ) : ℤ := clamp v (-2 ^ (bits - 1)) (2 ^ (bits - 1
 -2147483647, 2147483647)`. -/
 def satc (v : ℤ) : ℤ := clamp v (-(2 ^ 31 - 1)) (2 ^ 31 - 1)
 
-/-- The forward's counted clamp `clampc(v, lim)` = clip to `±lim`. Source: tern/intref_hybrid.py:126-130. -/
+/-- The forward's counted clamp `clampc(v, lim)` = clip to `±lim`. Source: tern/intref_hybrid.py:122-126. -/
 def clampc (v lim : ℤ) : ℤ := clamp v (-lim) lim
 
 /-! ### Fixed-width integers -/

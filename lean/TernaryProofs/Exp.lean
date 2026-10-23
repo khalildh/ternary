@@ -1,6 +1,6 @@
 /-
 T4 (part 1). The integer exponential `iexp` (tern/intref.py:190-198) and its GPU transcription in 32-bit arithmetic
-(examples/hybrid_int_kernels.tern:168-179): output range, the exact zero threshold, and bit-equality of the GPU
+(examples/hybrid_int_kernels.tern:168-178): output range, the exact zero threshold, and bit-equality of the GPU
 version with the spec for every input.
 -/
 import TernaryProofs.Rshr
@@ -76,7 +76,7 @@ theorem rshr_le_self {y : ℤ} (hy : 0 ≤ y) (z : ℕ) : rshr y z ≤ y := by
 theorem iexp_zero : iexp 0 = 1073682383 := by decide
 
 /-- **iexp_range**: for `d ≤ 0`, `0 ≤ iexp d ≤ 1073682383 < 2^30`. So an exp fits int32 (the softmax kernel keeps
-them in its int32 `P`, examples/hybrid_int_kernels.tern:741-745) and `e << 15 < 2^45`. -/
+them in its int32 `P`, examples/hybrid_int_kernels.tern:738-745) and `e << 15 < 2^45`. -/
 theorem iexp_range {d : ℤ} (hd : d ≤ 0) : 0 ≤ iexp d ∧ iexp d ≤ C3 := by
   obtain ⟨hr1, hr2⟩ := iexp_r_range hd
   obtain ⟨hp1, hp2⟩ := ipoly_range (r := d + (-d) / LN2_S * LN2_S) (by unfold LN2_S at *; omega) hr2
@@ -134,7 +134,7 @@ theorem iexp_pos {d : ℤ} (hd : d ≤ 0) (h : -d < 1362780) : 0 < iexp d := by
 
 /-! ### The GPU's 32-bit iexp -/
 
-/-- examples/hybrid_int_kernels.tern:168-179, transcribed with its widths: `nd`, `z`, `r` and the `y`'s int32
+/-- examples/hybrid_int_kernels.tern:168-178, transcribed with its widths: `nd`, `z`, `r` and the `y`'s int32
 (`int32(.)` casts and int32 adds wrap: `wrap 32`), the products `C r`, `y r` int64 (`wrap 64`), the shifts the
 int64 `rshr` (`rshr64`). The early exit `-d >= 1862466` and `d > 0` (gpu_fail) as in the code. -/
 def iexpGpu (d : ℤ) : ℤ :=
