@@ -1070,9 +1070,9 @@ is claimed.
 
 ## 12. Verification status of the theorems
 
-A companion Lean 4 development (the `lean/` directory on branch `lean-proofs`, library `TernaryProofs`, namespace
-`Ternary`, written by a separate agent) formalizes the integer lemmas. Its author reports 170 theorems with no
-`sorry`, using only the standard axioms (`propext`, `Classical.choice`, `Quot.sound`; `lean/Axioms.lean` prints
+A companion Lean 4 development (the `lean/` directory on branch `lean-proofs`, PR #142, library `TernaryProofs`, namespace
+`Ternary`, written by a separate agent) formalizes the integer lemmas. Its author reports 173 theorems with no
+`sorry` and a clean rebuild, using only the standard axioms (`propext`, `Classical.choice`, `Quot.sound`; `lean/Axioms.lean` prints
 them). For this paper the theorem names below were checked to exist in the sources, and the sources contain no
 `sorry` or `admit`. The build itself was not re-run here: a production training run was using the machine. The Lean
 definitions mirror the specification: `rshr v s` is $v$ for $s=0$ and $(v+2^{s-1})/2^s$ (floor) otherwise,
@@ -1089,10 +1089,10 @@ definitions mirror the specification: `rshr v s` is $v$ for $s=0$ and $(v+2^{s-1
 | Lemmas 2.14, 2.16 SR, quantizer | **Lean-verified** | `sr_unbiased`, `sr_expectation`, `quantizer_count`, `quantizer_bias` (Stochastic) |
 | Proposition 3.4 real triadic FFN | proof in this paper, not machine-checked | — |
 | Proposition 4.1 `srm` | (1)-(2) via Lemma 2.14 **Lean-verified**; (3) not machine-checked | — |
-| Proposition 4.2 trit update | **Lean-verified** | `trit_acc_int8`, `trit_flip_iff`, `trit_flip_resets`, `trit_noclip`, `trit_nosat_eq` (TritUpdate) |
+| Proposition 4.2 trit update | **Lean-verified** | `trit_acc_int8`, `trit_flip_iff`, `trit_flip_resets`, `trit_noclip`, `trit_nosat_eq`; the GPU kernel's single ±2^30 clamp equals the spec's two: `trit_clamp30_eq`, `trit_A_decay_int32` (TritUpdate) |
 | Theorem 5.2 determinism | core steps **Lean-verified**; the induction over the step: not machine-checked | `wsum_perm`, `wrapping_sum`, `wrapping_sum_exact` (Accum) |
 | Theorem 5.4 stored = recomputed | blockwise lemmas **Lean-verified**; assembly not machine-checked | `blocks_sum`, `blocks_max` (Softmax) |
-| Section 5.3 bounds | one bound **Lean-verified** ($\lvert dS'\rvert\le2040774656<2^{31}$ for $T\le8192$, $D_H\ge5$); the rest asserted in the spec, not machine-checked | `dS_prime_int32` (AttnBwd) |
+| Section 5.3 bounds | three bounds **Lean-verified**: $\lvert dS'\rvert\le2040774656<2^{31}$ for $T\le8192$, $D_H\ge5$; the one-pass pair-code dW sums $127\cdot2025\cdot8192<2^{31}$; the clipping rescale $\lvert\mathrm{rshr}(Gg_{\rm mul},16)\rvert\le2^{31}-1$. The rest asserted in the spec, not machine-checked | `dS_prime_int32` (AttnBwd), `dw_G_int32` (Accum), `gmul_rescale_int32` (TritUpdate) |
 | Section 5.4 fail-stop helpers | **Lean-verified**: under the preconditions the exact helpers return the floor quotient / root and the `gpu_fail` paths are unreachable | `div127_eq`, `udiv_rounds`, `udiv_eq`, `divr_exact`, `levq_exact`, `isqrt64_straight` (Div127, Udiv, Isqrt) |
 | Theorem 6.1 gathered = dense head | proof in this paper, not machine-checked (tested) | — |
 | Proposition 6.2 two-level normalization | $p(v)\le p_\gamma$ and the real-valued normalization **Lean-verified**; the integer sum bound not machine-checked | `head2_prod_le_group`, `head2_prod_fits` (Softmax); `head2_normalized`, `head2_log`, `head2_flat` (Head2, over ℝ) |
