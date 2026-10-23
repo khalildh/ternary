@@ -1,0 +1,137 @@
+# The prediction step as a triadic read (docs/overmann_experiments.md): the head's argmax over E h replaced by
+# Overmann's exact nearest-neighbour search on sparse codes ("Creating Intelligence" p. 68).
+#
+# Every row of the tied head E and every final state h (the final norm's int8 output X.FQ) gets a signed sparse code:
+# a fixed random +-1 projection to N units, the k largest by magnitude with their signs, as a set over 2N elements
+# (unit u positive: 2u, negative: 2u + 1; Overmann's binary memory stores such sets as they are, and their overlap
+# counts sign agreements). The triadic prediction is the token whose code overlaps h's most (ties: the lower id); the
+# memory's read would return it, or nothing below its threshold. Measured on held-out windows against the dense head
+# (argmax of the model's logits):
+#   agree          the triadic top-1 is the dense top-1
+#   acc            next-token accuracy (dense, triadic)
+#   rescore@M      the triadic read proposes its M best tokens, the dense logits pick among them (cost M dot products)
+#   margin halves  positions split at the median gap between the best and second-best overlap: agreement and the dense
+#                  head's accuracy in each half (is a clear triadic read a confident prediction?)
+# The codes ignore E's row scales, which the dense logits include.
+#
+#   triadic_head CK DATA [windows=8] [T=256] [N=2048] [ks=64,128,256,512] [M=32]
+#
+# DATA/valid.npy: int64 tokens (held-out text in the model's tokenizer).
+
+import overmann_model as OM
+
+let argv = args()
+fn opt(key, d) {
+    for a in argv {
+        if starts_with(a, key + "=") { return substr(a, len(key) + 1, len(a)) }
+    }
+    return d
+}
+fn iopt(key, d) { return parse_int(opt(key, str(d))) }
+
+let M = OM.load(argv[0])
+let VA = to_ints(load_tensor(argv[1] + "/valid.npy", "int64", 1))
+let NW = iopt("windows", 8)
+let TW = iopt("T", 256)
+let NU = iopt("N", 2048)
+let MC = iopt("M", 32)
+let V = M.C.V
+let D = M.C.D
+
+fn int_of(b: logic) -> int {
+    if b { return 1 }
+    return 0
+}
+
+# signed top-k codes of the rows of H (n, D) as 0/1 int8 rows over 2 NU elements
+fn codes_of(H: tensor[int64, 2], R: tensor[int64, 2], k) -> tensor[int8, 2] {
+    let n = shape(H)[0]
+    let a = H @ transpose(R)                                             # (n, NU) int64
+    let top = topk(abs(a), k)                                            # (n, k)
+    let rows = reshape(tensor(range(n), "int64") * NU, [n, 1])
+    let flat = reshape(top + rows, [n * k])
+    let neg = cast(lt(take(reshape(a, [n * NU]), flat), 0), "int64")
+    let el = reshape(reshape(top, [n * k]) * 2 + neg, [n * k])
+    let idx = reshape(reshape(el, [n, k]) + reshape(tensor(range(n), "int64") * (2 * NU), [n, 1]), [n * k, 1])
+    let C = scatter_add(zeros("int8", [n * 2 * NU, 1]), reshape(idx, [n * k]), zeros("int8", [n * k, 1]) + 1)
+    return reshape(C, [n, 2 * NU])
+}
+
+# the model on NW held-out windows: final states, dense logits' argmax and the logits' rows, targets
+rand_seed(21)
+let n = NW * TW
+let H = zeros("int64", [n, D])
+let dense = []
+let tgt = []
+let LG = zeros("int32", [n, V])
+for w in 0..NW {
+    let o = rand_int(len(VA) / 2, len(VA) - TW - 2)
+    let toks = slice(VA, o, o + TW)
+    let X = OM.run_window(M, toks)
+    assign(H[w * TW..(w + 1) * TW], cast(X.FQ[0..TW], "int64"))
+    assign(LG[w * TW..(w + 1) * TW], X.LOG[0..TW])
+    for t in 0..TW {
+        push(tgt, VA[o + t + 1])
+    }
+}
+for v in to_ints(targmax(LG)) { push(dense, v) }
+let R = cast(lt(rand32([NU, D], 7, 1), 2147483648), "int64") * 2 - 1      # +-1
+let E = cast(M.P.mats[0].W, "int64")
+
+let dacc = 0
+for i in 0..n {
+    if dense[i] == tgt[i] { dacc = dacc + 1 }
+}
+print(format("{{\"positions\": {}, \"dense_acc\": {}}}", n, float(dacc) / float(n)))
+
+for k in map(split(opt("ks", "64,128,256,512"), ","), parse_int) {
+    let CE = codes_of(E, R, k)                                          # (V, 2 NU)
+    let CH = codes_of(H, R, k)                                          # (n, 2 NU)
+    let S = transpose(CE @ transpose(CH))                               # (n, V) overlaps
+    let best = topk(S, MC)                                              # (n, MC), largest first, ties: lower id
+    let agree = 0
+    let tacc = 0
+    let resc = 0
+    let gaps = []
+    let bl = to_ints(best)
+    for i in 0..n {
+        let b0 = bl[i * MC]
+        if b0 == dense[i] { agree = agree + 1 }
+        if b0 == tgt[i] { tacc = tacc + 1 }
+        let pick = b0
+        let pv = LG[i][b0]
+        for m in 1..MC {
+            let c = bl[i * MC + m]
+            if LG[i][c] > pv {
+                pick = c
+                pv = LG[i][c]
+            }
+        }
+        if pick == dense[i] { resc = resc + 1 }
+        push(gaps, S[i][b0] - S[i][bl[i * MC + 1]])
+    }
+    let sg = sorted(gaps)
+    let med = sg[n / 2]
+    let hi_n = 0
+    let hi_agree = 0
+    let hi_dacc = 0
+    let lo_agree = 0
+    let lo_dacc = 0
+    for i in 0..n {
+        let a = int_of(bl[i * MC] == dense[i])
+        let d = int_of(dense[i] == tgt[i])
+        if gaps[i] > med {
+            hi_n = hi_n + 1
+            hi_agree = hi_agree + a
+            hi_dacc = hi_dacc + d
+        } else {
+            lo_agree = lo_agree + a
+            lo_dacc = lo_dacc + d
+        }
+    }
+    let lo_n = n - hi_n
+    print(format("{{\"k\": {}, \"agree\": {}, \"triadic_acc\": {}, \"rescore_agree\": {}, \"M\": {}, \"margin_hi\": {{\"n\": {}, \"agree\": {}, \"dense_acc\": {}}}, \"margin_lo\": {{\"n\": {}, \"agree\": {}, \"dense_acc\": {}}}}}",
+                 k, float(agree) / float(n), float(tacc) / float(n), float(resc) / float(n), MC,
+                 hi_n, float(hi_agree) / float(max(hi_n, 1)), float(hi_dacc) / float(max(hi_n, 1)),
+                 lo_n, float(lo_agree) / float(max(lo_n, 1)), float(lo_dacc) / float(max(lo_n, 1))))
+}

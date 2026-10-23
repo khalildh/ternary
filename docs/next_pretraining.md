@@ -552,6 +552,81 @@ trits name a path; p(token) = the product of the choices on it), per token at d7
   and the integer trainer's three exact passes) is implemented and checked: 12 MB instead of 1.45 GB per 1024
   positions at 177k. Caveat: small models and short training; the 3^10 vs 3^11 run below is the real test.
 
+- **The map: the current one vs one from next6's E rows (2026-10-22; no training of the model).** The question was
+  whether next6 would do better with a map built from its own trained E rows than with data/next/groups.npy (balanced
+  spherical k-means of pile5's context vectors, before training). An earlier measurement (overmann/group_maps.py on
+  branch overmann-experiments) found the E-based map's groups much easier to pick with an untrained scorer: the dense
+  pick in the top group 71.5 % of the time vs 23.6 %. That counted only the group term. The loss is
+  -log p(g(y) | h) - log p(y | g(y), h), and grouping tokens with similar E rows also makes the choice inside the
+  group harder. `scripts/research/groupmap.py` measures both terms on the targets, under the same scorer training for
+  every map. Everything except the group scorer is frozen, so one dump of the features serves every map. The dump is
+  runs/next6/step_47616's exact integer forward (localwindow.py's lean forward, checked against Trainer.forward), on
+  230 non-overlapping 1024-token windows of the mixed next-pile valid.bin with its loss mask: 200 windows train the
+  scorers (167k positions train, 30k validate) and 30 windows (30,248 positions) evaluate. The within-group term is
+  exact: the model's integer token scores (E's trit rows · the quantized h, with the scales), restricted to each
+  map's group of the target. The current map's trained-grp group term plus its within-group term equals the model's
+  own two-level loss, integer for integer, at all 30,248 eval positions. The group term is a float proxy for the
+  trainer's integer update of grp: softmax regression on the real h, initialised from the members' mean real E rows
+  (init_grp's init), full-batch Adam lr 1e-4, L2 0.01, 1200 steps, the best validation step. The lr and L2 were picked
+  on the current map's validation positions. On the current map the proxy lands 0.082 ± 0.003 nats above the real
+  trained grp, in the group term. The maps: "emap" is next_groups.balanced_kmeans on next6's unit E rows, with the 17
+  special tokens in group 0, as overmann/group_maps.py did. "ctx" is next_groups.py's procedure on next6's own states
+  of the training windows. Only 354 tokens have ≥ 50 contexts there (54 % of positions), so the other tokens take
+  their E row and ctx is mostly emap (68 % of token pairs grouped together in one are together in the other; current
+  vs either: 7.5 %, chance 0.4 %). Held out, in nats, ± the standard error paired over positions:
+
+  | map | group scorer | total | group | within | target group top 1 / 2 / 4 / 8 |
+  |---|---|---:|---:|---:|---|
+  | none: flat softmax over all 177,147 | — | 4.047 ± 0.021 | — | — | (token top 1: 38.2 %) |
+  | current | **trained grp (real, 47.6k steps)** | **3.377 ± 0.020** | 1.473 | 1.904 | 63.5 / 75.4 / 83.7 / 89.3 % |
+  | current | proxy-trained | 3.459 ± 0.020 | 1.555 | 1.904 | 62.4 / 74.4 / 83.1 / 88.5 % |
+  | emap | proxy-trained | 4.117 ± 0.020 | 1.718 | 2.399 | 60.8 / 72.2 / 80.9 / 86.1 % |
+  | ctx | proxy-trained | 4.078 ± 0.020 | 1.602 | 2.475 | 62.7 / 75.9 / 83.1 / 87.8 % |
+  | current | untrained (mean E rows) | 6.465 | 4.561 | 1.904 | 24.8 / 32.3 / 41.4 / 49.4 % |
+  | emap | untrained (mean E rows) | 5.572 | 3.173 | 2.399 | 52.3 / 65.3 / 75.3 / 81.9 % |
+  | ctx | untrained (mean E rows) | 5.626 | 3.151 | 2.475 | 51.5 / 68.4 / 78.7 / 84.8 % |
+  | any | the flat marginal, log Σ_{v∈g} e^{l_v} | 4.047 (= flat) | 2.144 / 1.648 / 1.572 | 1.904 / 2.399 / 2.475 | cur 50.5 / 65.2 / 78.8 / 87.1 %; emap 65.1 / 76.3 / 84.2 / 89.0 % |
+
+  Paired over the same positions, emap minus current with both proxy-trained: total **+0.657 ± 0.008** (± 0.033 over
+  the 30 windows). The within-group term alone is +0.495 ± 0.009, and the group term is worse too (+0.16). Ctx minus
+  current: +0.618 ± 0.008, within +0.571. The untrained rows reproduce the earlier finding (emap's groups are much
+  easier to pick from mean rows: −0.89 total). Training the scorer removes that advantage, and the within-group cost
+  remains. The flat-marginal rows show the trade directly: with p(g) the sum of the flat probabilities, the total is
+  the flat loss for every map, so a map moves loss between the terms and no more. Two-level training is what puts the
+  model 0.67 below the flat softmax of the same E.
+- **The confound, and the answer.** E was trained by the current map's within-group softmax for 47.6k steps, so its
+  rows separate a token from its own group's 728 members and from no one else. A new map puts together tokens whose
+  rows were never contrasted. That is the +0.5 within-group cost, so this test cannot say what a map from E rows would
+  give a model trained on it from the start. What it does say: **don't switch next6 (or any trained model) to a new
+  map**, because the cost is ~0.6 nats (bytelevel/'s mid-training regroup on token rows above: +0.04-0.06 after
+  recovery). The 71.5 % recall was a group-term-only artifact. The next pretraining's map would be chosen before
+  training, where E has no map yet. Next6's E rows (or states) are a candidate basis there, but this measurement gives
+  no evidence that they beat context vectors. The bytelevel proxy found context vectors best at every V. So keep the
+  current procedure. Building from next6's states with enough positions (the old map used 12M) is the like-for-like
+  variant if the map is redone. A clean test of an E-based map needs a model trained on it, for example a short
+  next-pile run on each map at equal steps. Fine-tuning only grp on next6 is not a fair test, because E still carries
+  the current map.
+- **If a grp-only fine-tune is wanted anyway** (it is GPU work, not run here): `hybrid_int_train train RUN
+  from=runs/next6/step_47616 groups=NEWMAP lr_layers=0:0,1:0,...,11:0 lr_E=0 lr_proj=0 lr_gains=0` (lr_grp left at 1)
+  freezes everything but grp bit for bit. The spec shows it: in tern/intref_hybrid.py with tensor lr 0, srm's step
+  L and the decay are 0, so the master P is unchanged. Trit E's eta, gamma and escale become 0, so with gamma 0 an
+  accumulator ≤ 2 levels never crosses the flip threshold and is rewritten to itself. A two-level trit-E model, 6
+  normal steps then 6 frozen ones, changed only grp and grp.e, and no trit accumulator moved. Two things still
+  differ from a pure grp step. The optimizer state (srm momentum, normalizers) of the frozen tensors still moves,
+  which is harmless. The global gradient clip still sums every tensor's gradient, so grp's steps are clipped by the
+  whole model's gradient norm. One edge case: a zero-lr srm step would still rescale a row whose 0 < max |P| < 8129
+  (P doubled, e halved, which changes the int8 copy). step_47616 has no such row in any matrix (checked), so the
+  freeze holds there. The trainer equals the spec bit for bit for lr multipliers (tests/test_hybrid_lr_mult.py), but
+  no test covers multiplier 0. It has to be a new run: `from=` with `groups=` takes the new map, while a resume keeps
+  the run's map. Its grp should start from the new map's mean rows (intref_head2.init_grp), not from the state's
+  rows, which belong to the old map. Check what `from=` does with grp first.
+
+    uv run python scripts/research/groupmap.py dump runs/next6/step_47616 200 30   # 6 min, 3.9 GB
+    uv run python scripts/research/groupmap.py maps runs/next6/step_47616          # k-means, 1.7 GB
+    uv run python scripts/research/groupmap.py scores runs/next6/step_47616        # 3 min, 3.1 GB
+    uv run python scripts/research/groupmap.py train runs/next6/step_47616 steps=1200 lr=0.0001 l2=0.01
+    # -> runs/groupmap_next6/result.json
+
 - Test first: small models with 3^10 vs 3^11 on the same compute (nats per byte, speed) before a large run.
 - A trit-alphabet BPE (bytes as 6 trits, merges over 3 symbols) was considered and set aside: it rebuilds bytes in
   its first merges and ends up equivalent to byte BPE.

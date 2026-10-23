@@ -1,0 +1,160 @@
+# trimem's in-context n-gram memory on integer tensors (docs/trimem.md, trimem/context.py; used by
+# examples/overmann_gate.tern, docs/overmann_experiments.md).
+#
+# While a sequence is read, position s writes, for each order o, the triple key_o(s) -> code(tok[s+1]) into order o's
+# triadic memory (Overmann's: fixed sparse binary codes, integer counts), key_o(s) = the tokens s-o+1 .. s hashed into
+# two independent codes x, y (trimem's "hashed" keys). Reading at t with t's own key sums the p^2 rows C[x_i, y_j, :]
+# into r; a candidate z's count is min over z's bits of r // p^2 (count-min: never below the true count). Candidates
+# are the tokens written so far; the highest order with a non-zero count answers (backoff). A new set of cubes every
+# `chunk` positions (a read adds the chunks' counts), so crosstalk stays at one chunk's load.
+#
+# The codes come from tern's counter-based PRNG (rand32: p smallest of n draws), not trimem's splitmix64 hashes, so the
+# cubes differ from the Python ones bit for bit; the behaviour (tests/test_overmann.py: agreement with an exact dict) is
+# the same.
+
+type Pred = { order: int, ids: list[int], counts: list[int] }
+
+type Ctx = { n: int, p: int, orders: list[int], chunk: int, cubes: list[list[tensor[int32, 2]]],
+             seen: map[int, int], ids: list[int], tab: list[tensor[int64, 2]], written: list[int],
+             codes: map[int, tensor[int64, 1]] }
+
+let TOKEN_SEED = 1
+let KEY_SEED = 100
+
+fn none() -> Pred { return Pred { order: 0, ids: [], counts: [] } }
+
+fn total(p: Pred) -> int {
+    let t = 0
+    for c in p.counts { t = t + c }
+    return t
+}
+
+# the most frequent candidate (ties: the lowest id), or (-1, 0)
+fn top(p: Pred) -> (int, int) {
+    let bi = -1
+    let bc = 0
+    for i in 0..len(p.ids) {
+        if p.counts[i] > bc || (p.counts[i] == bc && bc > 0 && p.ids[i] < bi) {
+            bi = p.ids[i]
+            bc = p.counts[i]
+        }
+    }
+    return (bi, bc)
+}
+
+# a fixed code: the p smallest of n PRNG draws of (seed, id), sorted
+fn code_of(n, p, seed, id) -> tensor[int64, 1] {
+    return tensor(sorted(to_ints(topk(0 - rand32([n], seed, id), p))), "int64")
+}
+
+fn new_ctx(n, p, orders: list[int], chunk) -> Ctx {
+    let cubes = []
+    for o in orders { push(cubes, [zeros("int32", [n * n, n])]) }
+    return Ctx { n: n, p: p, orders: orders, chunk: chunk, cubes: cubes, seen: map_new(), ids: [],
+                 tab: [zeros("int64", [0, p])], written: [0], codes: map_new() }
+}
+
+fn tok_code(m: Ctx, t) -> tensor[int64, 1] {
+    match map_get(m.codes, t) {
+        Some(c) => { return c }
+        None => {
+            let c = code_of(m.n, m.p, TOKEN_SEED, t)
+            map_set(m.codes, t, c)
+            return c
+        }
+    }
+}
+
+# a 62-bit hash of the o tokens ending at s (two rand32 draws per token, chained), or -1 when s < o - 1
+fn key_hash(ids, s, o) -> int {
+    if s < o - 1 { return -1 }
+    let h = o
+    for i in s - o + 1..s + 1 {
+        let r = to_ints(rand32_at(tensor([0, 1], "int64"), ids[i] + 7, h))
+        h = r[0] * 1073741824 + r[1] / 4
+    }
+    return h
+}
+
+# the (x, y) codes of a key hash for order o
+fn key_codes(m: Ctx, o, h) -> (tensor[int64, 1], tensor[int64, 1]) {
+    return (code_of(m.n, m.p, KEY_SEED + o, h), code_of(m.n, m.p, 2 * KEY_SEED + o, h))
+}
+
+fn rows_of(m: Ctx, x: tensor[int64, 1], y: tensor[int64, 1]) -> tensor[int64, 1] {
+    return reshape(reshape(x, [m.p, 1]) * m.n + reshape(y, [1, m.p]), [m.p * m.p])
+}
+
+# write position s's triples (needs ids[s + 1])
+fn write(m: Ctx, ids, s) {
+    let nxt = ids[s + 1]
+    if -map_has(m.seen, nxt) {
+        map_set(m.seen, nxt, len(m.ids))
+        push(m.ids, nxt)
+        let t = zeros("int64", [len(m.ids), m.p])
+        if len(m.ids) > 1 { assign(t[0..len(m.ids) - 1], m.tab[0]) }
+        assign(t[len(m.ids) - 1], tok_code(m, nxt))
+        m.tab[0] = t
+    }
+    if m.chunk > 0 & m.written[0] > 0 & m.written[0] % m.chunk == 0 {
+        for k in 0..len(m.orders) { push(m.cubes[k], zeros("int32", [m.n * m.n, m.n])) }
+    }
+    m.written[0] = m.written[0] + 1
+    let oh = zeros("int32", [m.n])
+    for b in to_ints(tok_code(m, nxt)) { oh[b] = 1 }
+    for k in 0..len(m.orders) {
+        let h = key_hash(ids, s, m.orders[k])
+        if h >= 0 {
+            let (x, y) = key_codes(m, m.orders[k], h)
+            let C = m.cubes[k][len(m.cubes[k]) - 1]
+            for r in to_ints(rows_of(m, x, y)) { assign(C[r], C[r] + oh) }
+        }
+    }
+}
+
+# the prediction for ids[t + 1] from the triples written so far
+fn read(m: Ctx, ids, t) -> Pred {
+    if len(m.ids) == 0 { return none() }
+    let pp = m.p * m.p
+    let k = len(m.orders) - 1
+    while k >= 0 {
+        let h = key_hash(ids, t, m.orders[k])
+        if h >= 0 {
+            let (x, y) = key_codes(m, m.orders[k], h)
+            let rows = rows_of(m, x, y)
+            let cnt = zeros("int64", [len(m.ids)])
+            let any = false
+            for C in m.cubes[k] {
+                let r = tsum(transpose(cast(take(C, rows), "int64")))
+                if tmax(r) >= pp {
+                    cnt = cnt + floordiv(tmin(take(r, m.tab[0])), pp)
+                    any = true
+                }
+            }
+            if any {
+                let ids_out = []
+                let cs = []
+                let cl = to_ints(cnt)
+                for i in 0..len(cl) {
+                    if cl[i] > 0 {
+                        push(ids_out, m.ids[i])
+                        push(cs, cl[i])
+                    }
+                }
+                if len(ids_out) > 0 { return Pred { order: m.orders[k], ids: ids_out, counts: cs } }
+            }
+        }
+        k = k - 1
+    }
+    return none()
+}
+
+# predictions at every position t (for ids[t + 1]), causally
+fn run(m: Ctx, ids) -> list[Pred] {
+    let out = []
+    for t in 0..len(ids) {
+        if t >= 1 { write(m, ids, t - 1) }
+        push(out, read(m, ids, t))
+    }
+    return out
+}

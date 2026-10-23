@@ -35,6 +35,27 @@ def test_custom_probes_are_fixed():
     assert len(caps) == len(T.CAPITALS) and all(len(set(c["choices"])) == 4 for c in caps)
 
 
+def test_facts_big_is_fixed_and_balanced():
+    """facts_big: same items every build, 4 distinct options with leading spaces, gold balanced per category, no
+    context shared with facts / capitals, in NEVER_TRAIN; a changed set is a new benchmark (update the hash)."""
+    import hashlib
+    from collections import Counter
+    items = T.facts_big_items()
+    assert items == T.facts_big_items() and 800 <= len(items) <= 1000
+    for it in items:
+        assert len(set(it["choices"])) == 4 and all(c.startswith(" ") for c in it["choices"])
+        assert 0 <= it["gold"] < 4 and it["category"]
+    for cat in {it["category"] for it in items}:
+        n = Counter(it["gold"] for it in items if it["category"] == cat)
+        assert max(n.values()) - min(n.get(g, 0) for g in range(4)) <= 1, cat
+    ctxs = [it["context"] for it in items]
+    assert len(set(ctxs)) == len(ctxs)
+    assert not set(ctxs) & {it["context"] for it in T.facts_items() + T.capitals_items()}
+    assert "facts_big" in T.NEVER_TRAIN and "facts_big" in T.EVAL_TASKS
+    text = "".join(json.dumps(it, ensure_ascii=False) + "\n" for it in items)
+    assert hashlib.sha256(text.encode()).hexdigest()[:12] == "ae9b3b5e73cd"
+
+
 def test_decontamination():
     ev = [{"context": "one two three four five six seven eight nine ten eleven twelve thirteen", "choices": [" x"],
            "gold": 0}, {"context": "Question: why is the sky blue?\nAnswer:", "choices": [" a"], "gold": 0}]
