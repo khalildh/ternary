@@ -616,7 +616,8 @@ type Ctx = {
     XM: list[tensor[int32, 2]],                      # after layer l's attention
     HQ: list[tensor[int8, 2]], HA: list[tensor[int64, 1]],     # attn_norm output (int8, Q24 units)
     QKV: list[tensor[int32, 2]],                     # q | k^ | v^ (Q12, after RoPE and ternarization)
-    PR: list[tensor[int32, 4]],                      # attention probabilities (B, H, T, T) Q15
+    PR: list[tensor[int32, 4]],                      # attention probabilities (B, H, T, T) Q15 (the CPU path)
+    PH: list[tensor[int16, 1]],                      # (GPU) the same flat, as uint16 (0..2^15)
     O8: list[tensor[int8, 2]], OA: list[tensor[int64, 1]],     # attention output, int8
     MQ: list[tensor[int8, 2]], MA: list[tensor[int64, 1]],     # mlp_norm output
     PC: list[tensor[int32, 2]],                      # code projections (N, 2F) Q16
@@ -660,7 +661,8 @@ type RuleBufs = { SQ: tensor[int64, 1], R2: tensor[int64, 1], KS: tensor[int64, 
                   TB: tensor[int64, 1], GM: tensor[int64, 1], RO: list[int], R: int }
 
 # scratch of the GPU path: scores S (B H T T, int64), dP (int32), dS' (int64) (the recomputed attention: B H TC T, with
-# the chunk's probabilities PCH, every layer's rows' m and Ss MS (B H T x 2) and the dK^ / dV^ parts KH, KL (N x 2D)),
+# the chunk's probabilities PCH (uint16), every layer's rows' m and Ss MS (B H T x 2) and the dK^ / dV^ parts KH, KL
+# (N x 2D)),
 # the attention output before its
 # quantization (N x D), the cube's row factors A2 per layer, the quantizers' row factors / shifts, quantized
 # errors (N x max out), the dW quantizer's per-channel max / min (UM) and [k, M, M'] (KM), the dW GEMM's partial
@@ -673,8 +675,8 @@ type RuleBufs = { SQ: tensor[int64, 1], R2: tensor[int64, 1], KS: tensor[int64, 
 # p64(in)) and WT[i] (transposed: p64(in) x p64(out), the cube's KP x p64(D)), made from the int8 copies once (sync)
 # and kept by the rule
 type GBufs = { S: tensor[int64, 1], DPS: tensor[int32, 1], DS: tensor[int64, 1], O32: tensor[int32, 2],
-               PCH: tensor[int32, 1], MS: list[tensor[int64, 1]], KH: tensor[int64, 1], KL: tensor[int64, 1],
-               A2: list[tensor[int64, 1]], SKV: list[tensor[int64, 1]], KN: list[tensor[int8, 1]], Z32: tensor[int32, 1], Z64: tensor[int64, 1],
+               PCH: tensor[int16, 1], MS: list[tensor[int64, 1]], KH: tensor[int64, 1], KL: tensor[int64, 1],
+               A2: list[tensor[int64, 1]], SKV: list[tensor[int64, 1]], KN: list[tensor[int8, 1]], Z16: tensor[int16, 1], Z32: tensor[int32, 1], Z64: tensor[int64, 1],
                RC: tensor[int64, 1], RK: tensor[int64, 1], QH: tensor[int16, 1], QT: tensor[int16, 1],
                AH: list[tensor[int16, 1]], FH: tensor[int16, 1], XH: list[tensor[int16, 1]],
                WH: list[tensor[int16, 1]], WT: list[tensor[int16, 1]], sync: list[int],
@@ -751,8 +753,8 @@ fn sparse_ct(l, M: Mat) -> tensor[int8, 2] {
 fn gbufs(c: Cfg, N, KP, gpu: logic, TC, rcm, TW) -> GBufs {
     if -gpu {
         return GBufs { S: zeros("int64", [0]), DPS: zeros("int32", [0]), DS: zeros("int64", [0]), O32: zeros("int32", [0, 0]),
-                       PCH: zeros("int32", [0]), MS: [], KH: zeros("int64", [0]), KL: zeros("int64", [0]),
-                       A2: [], SKV: [], KN: [], Z32: zeros("int32", [1]), Z64: zeros("int64", [1]), RC: zeros("int64", [0]),
+                       PCH: zeros("int16", [0]), MS: [], KH: zeros("int64", [0]), KL: zeros("int64", [0]),
+                       A2: [], SKV: [], KN: [], Z16: zeros("int16", [1]), Z32: zeros("int32", [1]), Z64: zeros("int64", [1]), RC: zeros("int64", [0]),
                        RK: zeros("int64", [0]), QH: zeros("int16", [0]), QT: zeros("int16", [0]), AH: [],
                        FH: zeros("int16", [0]), XH: [], WH: [], WT: [], sync: [0],
                        KM: zeros("int64", [0]), PART: zeros("int32", [0]),
@@ -822,8 +824,8 @@ fn gbufs(c: Cfg, N, KP, gpu: logic, TC, rcm, TW) -> GBufs {
         npch = BHTT
     }
     return GBufs { S: zeros("int64", [BHTT]), DPS: zeros("int32", [bt]), DS: zeros("int64", [bt]),
-                   PCH: zeros("int32", [npch]), MS: MS, KH: zeros("int64", [nk]), KL: zeros("int64", [nk]),
-                   O32: zeros("int32", [N, c.D]), A2: A2, SKV: SKV, KN: KN, Z32: zeros("int32", [1]), Z64: zeros("int64", [1]), RC: zeros("int64", [N]), RK: zeros("int64", [N]),
+                   PCH: zeros("int16", [npch]), MS: MS, KH: zeros("int64", [nk]), KL: zeros("int64", [nk]),
+                   O32: zeros("int32", [N, c.D]), A2: A2, SKV: SKV, KN: KN, Z16: zeros("int16", [1]), Z32: zeros("int32", [1]), Z64: zeros("int64", [1]), RC: zeros("int64", [N]), RK: zeros("int64", [N]),
                    QH: zeros("int16", [nq]), QT: zeros("int16", [nq]), AH: AH, FH: zeros("int16", [NP * p64(c.D)]),
                    XH: XH, WH: WH, WT: WT, sync: sync, KM: zeros("int64", [3 * ncols]),
                    PART: zeros("int32", [part]), CT: zeros("int64", [nct, c.D]), CP: zeros("int64", [cdiv(nct, 32) * c.D]),
@@ -870,6 +872,7 @@ fn ctx(c: Cfg, gpu: logic) -> Ctx {
     let HA = []
     let QKV = []
     let PR = []
+    let PH = []
     let O8 = []
     let OA = []
     let MQ = []
@@ -889,14 +892,19 @@ fn ctx(c: Cfg, gpu: logic) -> Ctx {
         push(HQ, zeros("int8", [N, D]))
         push(HA, zeros("int64", [N]))
         push(QKV, zeros("int32", [N, 3 * D]))
+        # (the GPU's probabilities: PH, flat uint16; the CPU's: PR)
         if (len(INFER) > 0 | rc == 1) & l > 0 {
             push(PR, PR[0])
-        } else if rc == 1 {
-            push(PR, zeros("int32", [1, 1, 1, 1]))   # (recomputed: the chunk's PCH instead)
-        } else if TW > c.T {
-            push(PR, zeros("int32", [1, 1, 1, N * c.H * TW]))   # (the GPU path reads it flat)
-        } else {
+            push(PH, PH[0])
+        } else if -gpu {
             push(PR, zeros("int32", [c.B, c.H, c.T, c.T]))
+            push(PH, zeros("int16", [0]))
+        } else if rc == 1 {
+            push(PR, zeros("int32", [1, 1, 1, 1]))
+            push(PH, zeros("int16", [1]))            # (recomputed: the chunk's PCH instead)
+        } else {
+            push(PR, zeros("int32", [1, 1, 1, 1]))
+            push(PH, zeros("int16", [N * c.H * TW]))
         }
         push(O8, zeros("int8", [N, D]))
         push(OA, zeros("int64", [N]))
@@ -913,7 +921,7 @@ fn ctx(c: Cfg, gpu: logic) -> Ctx {
     return Ctx {
         cfg: c, N: N, DH: D / c.H, gpu: gpu, isq: isqrt_int(fdiv(1073741824, D / c.H)), sqd: isqrt_int(c.D0 * 268435456),
         rope: rope_for(c), KP: KP, gwd: 0, rc: rc, TC: TC, mk: 0, blk: 1, L: 0,
-        X: X, XM: XM, HQ: HQ, HA: HA, QKV: QKV, PR: PR, O8: O8, OA: OA, MQ: MQ, MA: MA, PC: PC, C8: C8, AC: AC,
+        X: X, XM: XM, HQ: HQ, HA: HA, QKV: QKV, PR: PR, PH: PH, O8: O8, OA: OA, MQ: MQ, MA: MA, PC: PC, C8: C8, AC: AC,
         NC: NC, XY: XY, AXY: AXY, XYL: XYL,
         FQ: zeros("int8", [N, D]), FA: zeros("int64", [N]), LOG: zeros("int32", [N, nlog]), LOSS: zeros("int64", [N]),
         GL: zeros("int32", [N * min(c.NG, 1), c.NG]),
@@ -962,9 +970,9 @@ fn mask_ctx(X: Ctx, mk, blk, B, T) -> Ctx {
     let rc = X.rc
     let G = X.G
     if X.rc == 1 { TC = min(X.TC, cdiv(T, 32) * 32) }
-    let fits = len(reshape(PR[0], [-1])) >= B * c.H * T * T & len(G.S) >= B * c.H * T * T & len(G.DPS) >= B * c.H * T * T
+    let fits = len(X.PH[0]) >= B * c.H * T * T & len(G.S) >= B * c.H * T * T & len(G.DPS) >= B * c.H * T * T
     if X.gpu & X.rc == 0 & T > c.T & -fits {
-        # X's stored attention (S, DPS, DS and the probabilities PR: B H T T = N H T of X's window, or N H TW of
+        # X's stored attention (S, DPS, DS and the probabilities PH: B H T T = N H T of X's window, or N H TW of
         # set_attn_rows) is too small for windows of T > X's (a bd3 window 2 dlen past the AR window: the GPU wrote past
         # them and hung): this context
         # recomputes its attention (the same integers) by chunks of TC query rows, N H TC <= X's N H T of scratch (a
@@ -975,13 +983,13 @@ fn mask_ctx(X: Ctx, mk, blk, B, T) -> Ctx {
         let need = B * c.H * TC * T
         let MS = []
         for l in 0..c.NL { push(MS, zeros("int64", [2 * B * c.H * T])) }
-        G = GBufs { S: big64(G.S, need), DPS: big32(G.DPS, need), DS: big64(G.DS, need), PCH: zeros("int32", [need]),
+        G = GBufs { S: big64(G.S, need), DPS: big32(G.DPS, need), DS: big64(G.DS, need), PCH: zeros("int16", [need]),
                     MS: MS, KH: zeros("int64", [X.N * 2 * c.D]), KL: zeros("int64", [X.N * 2 * c.D]), ..G }
     }
     if X.gpu {
         let need = B * c.H * TC * T
         let pr = need
-        if rc == 0 { pr = len(reshape(PR[0], [-1])) }
+        if rc == 0 { pr = len(X.PH[0]) }
         if len(G.S) < need | pr < need | (rc == 1 & len(G.PCH) < need) {
             panic(format("mask_ctx: the attention scratch ({} elements) is smaller than B H TC T = {}", len(G.S), need))
         }
@@ -2683,7 +2691,7 @@ fn gpu_run(X: Ctx, P: Params, tok: tensor[int64, 1], emb: logic, head: logic) {
                 r0 = r0 + X.TC
             }
         } else {
-            let PRf = reshape(X.PR[l], [-1])
+            let PRf = X.PH[l]
             let gs = [kgrid(X, l, cdiv(T, 32)), cdiv(T, 32), BH]       # (sized to the windows)
             launch(K.attn_s, gs, X.QKV[l], G.KN[l], G.SKV[l], G.S, G.Z32, G.SAT, T, c.H, X.DH,
                    0, X.isq, 0, T, X.mk, X.blk, X.L, WB, wo)
@@ -2827,9 +2835,9 @@ fn gpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int64, 1], t, seed) {
                 launch(K.dsoft, cdiv(BH * X.TC * 32, 256), G.PCH, G.DPS, G.DS, BH * X.TC, T, X.isq, r0, X.TC, X.mk, X.blk, X.L, c.H, WB, wo)
                 let aq = [cdiv(X.DH, 64), cdiv(tc, 32), BH]
                 let ak = [cdiv(X.DH, 64), kgrid_r(X, l, ktiles(X, r0 + tc)), BH]
-                launch(K.attn_r, aq, G.Z32, G.DS, X.QKV[l], G.KN[l], G.SKV[l], Bw.DQKV, G.SAT, T, c.H, X.DH, 1, r0, X.TC,
+                launch(K.attn_r, aq, G.Z16, G.DS, X.QKV[l], G.KN[l], G.SKV[l], Bw.DQKV, G.SAT, T, c.H, X.DH, 1, r0, X.TC,
                        G.Z64, G.Z64, 0, X.mk, X.blk, X.L, WB, wo)
-                launch(K.attn_r, ak, G.Z32, G.DS, X.QKV[l], G.KN[l], G.SKV[l], Bw.DQKV, G.SAT, T, c.H, X.DH, 2, r0, X.TC,
+                launch(K.attn_r, ak, G.Z16, G.DS, X.QKV[l], G.KN[l], G.SKV[l], Bw.DQKV, G.SAT, T, c.H, X.DH, 2, r0, X.TC,
                        G.KH, G.KL, 1, X.mk, X.blk, X.L, WB, wo)
                 launch(K.attn_r, ak, G.PCH, G.Z64, Bw.DO, G.KN[l], G.SKV[l], Bw.DQKV, G.SAT, T, c.H, X.DH, 3, r0, X.TC,
                        G.KH, G.KL, 1, X.mk, X.blk, X.L, WB, wo)
@@ -2837,15 +2845,15 @@ fn gpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int64, 1], t, seed) {
             }
             launch(K.attn_fin, cdiv(N * 2 * D, 256), G.KH, G.KL, Bw.DQKV, N, D, G.SAT)
         } else {
-            let PRf = reshape(X.PR[l], [-1])
+            let PRf = X.PH[l]
             let gs = [kgrid(X, l, cdiv(T, 32)), cdiv(T, 32), BH]       # (sized to the windows)
             let ag = [cdiv(X.DH, 64), cdiv(T, 32), BH]
             launch(K.attn_s, [kgrid(X, l, cdiv(T, 32)), cdiv(T, 32), BH], Bw.DO, G.KN[l], G.SKV[l], G.Z64, G.DPS, G.SAT, T, c.H, X.DH, 1,
                    0, 0, T, X.mk, X.blk, X.L, WB, wo)
             launch(K.dsoft, cdiv(BH * T * 32, 256), PRf, G.DPS, G.DS, BH * T, T, X.isq, 0, T, X.mk, X.blk, X.L, c.H, WB, wo)
-            launch(K.attn_r, ag, G.Z32, G.DS, X.QKV[l], G.KN[l], G.SKV[l], Bw.DQKV, G.SAT, T, c.H, X.DH, 1, 0, T, G.Z64,
+            launch(K.attn_r, ag, G.Z16, G.DS, X.QKV[l], G.KN[l], G.SKV[l], Bw.DQKV, G.SAT, T, c.H, X.DH, 1, 0, T, G.Z64,
                    G.Z64, 0, X.mk, X.blk, X.L, WB, wo)
-            launch(K.attn_r, ag, G.Z32, G.DS, X.QKV[l], G.KN[l], G.SKV[l], Bw.DQKV, G.SAT, T, c.H, X.DH, 2, 0, T, G.Z64,
+            launch(K.attn_r, ag, G.Z16, G.DS, X.QKV[l], G.KN[l], G.SKV[l], Bw.DQKV, G.SAT, T, c.H, X.DH, 2, 0, T, G.Z64,
                    G.Z64, 0, X.mk, X.blk, X.L, WB, wo)
             launch(K.attn_r, ag, PRf, G.Z64, Bw.DO, G.KN[l], G.SKV[l], Bw.DQKV, G.SAT, T, c.H, X.DH, 3, 0, T, G.Z64, G.Z64,
                    0, X.mk, X.blk, X.L, WB, wo)
