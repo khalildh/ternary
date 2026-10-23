@@ -1,7 +1,8 @@
 """Task files for the model benchmarks (tern/std/modelbench.tern `tasks`, docs/modelbench.md): downloads the standard
 zero-shot benchmarks and writes them as JSONL in the suite's formats, prompts as lm-evaluation-harness builds them, plus
-small custom probes (capitals, facts, arithmetic). Evaluation splits go to data/tasks/, training splits (for later task
-fine-tuning, never for evaluation) to data/tasks/train/, decontaminated against every evaluation file.
+small custom probes (capitals, facts, arithmetic) and a larger factual-recall set (facts_big: bench/facts_big.py, ~870
+items in 15 categories). Evaluation splits go to data/tasks/, training splits (for later task fine-tuning, never for
+evaluation) to data/tasks/train/, decontaminated against every evaluation file.
 
     uv run --with pyarrow python -m bench.tasks            # all (downloads ~40 MB once into data/tasks/raw/)
     uv run python -m bench.tasks --custom                  # only the custom probes (no download, no pyarrow)
@@ -24,6 +25,8 @@ import urllib.request
 from pathlib import Path
 
 from ternary.paths import ROOT
+
+from .facts_big import facts_big_items
 
 OUT = ROOT / "data" / "tasks"
 HF = "https://huggingface.co/datasets"
@@ -62,7 +65,7 @@ SOURCES = {
 }
 
 # tasks never to fine-tune on, not even on their training splits: the generalization check (docs/modelbench.md)
-NEVER_TRAIN = ["lambada_openai", "blimp", "capitals", "facts", "arith_add", "arith_mul"]
+NEVER_TRAIN = ["lambada_openai", "blimp", "capitals", "facts", "facts_big", "arith_add", "arith_mul"]
 
 # BLiMP's 67 paradigms (1000 pairs each); BLIMP_PER of each, a fixed random sample
 BLIMP = """adjunct_island anaphor_gender_agreement anaphor_number_agreement animate_subject_passive animate_subject_trans
@@ -329,9 +332,10 @@ def build(out=OUT, custom_only=False, blimp_per=BLIMP_PER):
     custom = dict(repo="bench/tasks.py (written for this repo)", license="same as the repository")
     evals["capitals"] = capitals_items()
     evals["facts"] = facts_items()
+    evals["facts_big"] = facts_big_items()
     evals["arith_add"] = arith_items("+")
     evals["arith_mul"] = arith_items("*")
-    for k in ("capitals", "facts", "arith_add", "arith_mul"):
+    for k in ("capitals", "facts", "facts_big", "arith_add", "arith_mul"):
         put(k, evals[k], "eval", custom, "custom")
     if not custom_only:
         S = SOURCES
@@ -379,7 +383,7 @@ def build(out=OUT, custom_only=False, blimp_per=BLIMP_PER):
 
 # the evaluation files of the standard configuration, in table order (bench/run.py)
 EVAL_TASKS = ["hellaswag", "arc_easy", "arc_challenge", "piqa", "winogrande", "lambada_openai", "blimp", "capitals",
-              "facts", "arith_add", "arith_mul"]
+              "facts", "arith_add", "arith_mul", "facts_big"]
 
 
 def main(argv=None):

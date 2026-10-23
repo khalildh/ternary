@@ -289,6 +289,7 @@ item counts and sha256 in `data/tasks/MANIFEST.json`. `data/` is git-ignored: th
 | facts | `facts.jsonl` | 44 | custom | basic facts, 4 options | `acc` | 25 % | this repo |
 | a + b | `arith_add.jsonl` | 100 | custom | "a + b =" (0..20) + 4 near answers | `acc` | 25 % | this repo |
 | a * b | `arith_mul.jsonl` | 100 | custom | "a * b =" (1..12) + 4 near answers | `acc` | 25 % | this repo |
+| facts_big | `facts_big.jsonl` | 881 | custom | world knowledge in 15 categories (`category` field), 4 options | `acc` | 25 % | this repo |
 
 Training splits, for later task fine-tuning only, in `data/tasks/train/` (same formats): HellaSwag 39807, ARC-Easy
 2233, ARC-Challenge 1107, PIQA 15847, WinoGrande (xl) 40398 items, after removing every training item that shares a
@@ -300,9 +301,9 @@ Training splits, for later task fine-tuning only, in `data/tasks/train/` (same f
 1. Never train on a file of `data/tasks/*.jsonl` (the evaluation files), nor on the chat-check questions. Fine-tune
    only on `data/tasks/train/`, which is decontaminated against all evaluation files; rebuild it with `bench.tasks`
    after adding an evaluation task.
-2. Keep `lambada_openai`, `blimp`, `capitals`, `facts`, `arith_add`, `arith_mul` (`NEVER_TRAIN` in `bench/tasks.py`)
-   out of every fine-tuning run, training splits included: they are the check that a gain on the trained tasks
-   generalizes rather than fits their format. Report them next to the trained tasks.
+2. Keep `lambada_openai`, `blimp`, `capitals`, `facts`, `facts_big`, `arith_add`, `arith_mul` (`NEVER_TRAIN` in
+   `bench/tasks.py`) out of every fine-tuning run, training splits included: they are the check that a gain on the
+   trained tasks generalizes rather than fits their format. Report them next to the trained tasks.
 3. Compare only records with the same task file hashes (`tasks.X.hash`; the compare tool refuses to pair others) and
    the same `data.hash`. A task fine-tune changes what a task measures: report the base checkpoint beside it.
 4. Known overlap not removed: the pretraining corpus (FineWeb-Edu, Wikipedia, Gutenberg, ...) was not decontaminated
