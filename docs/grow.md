@@ -125,7 +125,7 @@ leaves acc·rshr(a'e, 34) < 2^61. The interpreter's simulation checks the kernel
 
 Whether any of this pays for itself is measured in [growth_experiments.md](growth_experiments.md):
 depth growth beats continuing the smaller model at every rung tried, and reaches a given loss for about
-2.25x less compute than training the final size from scratch -- but not for fewer tokens.
+about 2x less compute than training the final size from scratch -- but not for fewer tokens.
 
 ## Optimizer state
 

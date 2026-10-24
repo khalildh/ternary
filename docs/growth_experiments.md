@@ -55,7 +55,8 @@ The ladder's path to d32 L16: 12M at L1, 12M at L2, 12M at L4, 12M at L8, then a
 
 **Growth buys compute, not data.** Given the same tokens, starting big is slightly better (0.017) at 2.6x the
 wall-clock. Interpolating the two from-scratch points, reaching the grown model's loss from scratch costs about
-1090 s against 485 s: a **~2.25x saving**, close to G_stack's reported 54.6% speedup at 7B.
+1090 s against 485 s: a **~2.25x saving**, close to G_stack's reported 54.6% speedup at 7B. Section 3 measures
+the same thing on a different path and gets 2.14x, so ~2x is the figure that replicates.
 
 ## 3. Width first, then depth
 
@@ -72,10 +73,22 @@ Width saturates in one doubling where depth decays slowly. Ordering the two:
 | --- | --- | --- | --- |
 | depth only, d32 L1 -> L16 | 54M | 484.7 s | 5.5794 |
 | width first, d32 L1 -> d64 -> L2 -> L4 | 42M | 246.5 s | **5.3816** |
+| d64 L4 from scratch, equal tokens | 42M | 485.2 s | 5.3911 |
+| d64 L4 from scratch, equal wall | 23M | 259.5 s | 5.4627 |
 
-Width first is 0.198 better on half the wall-clock and 22% fewer tokens, with one fewer growth step. The two
-endpoints have equal body parameters (16,384 d-units each) but the width path carries 2x the embedding, so this
-is a fair compute comparison and not a parameter-matched one.
+Width first is 0.198 better than depth only, on half the wall-clock and 22% fewer tokens. **Almost all of that
+is the architecture, not the curriculum**: of the 0.198, training d64 L4 from scratch recovers 0.188 and growing
+into it rather than starting at it is worth the remaining 0.0095. The lesson is that no amount of depth
+compensates for starting too narrow -- d32 L16 and d64 L4 have equal body parameters (16,384 d-units) and the
+wider, shallower one is far better.
+
+What the curriculum is worth is compute, again about 2x. Growth reached 5.3816 in 246.5 s; from scratch 485.2 s
+reaches only 5.3911, and interpolating the two from-scratch points, ~527 s would be needed to match it: a
+**2.14x saving**, beside the 2.25x of section 2 measured a different way. At equal tokens the two comparisons
+straddle zero (-0.017 in section 2, +0.0095 here).
+
+The width path carries 2x the embedding of the depth path, so the depth-vs-width row is a fair compute
+comparison and not a parameter-matched one. The from-scratch rows are matched in architecture exactly.
 
 Why width is so cheap here: E is 99.5% of the parameters and widening d multiplies it, but an embedding is a
 lookup. Measured, d64 L1 ran at 210k tok/s where a d^2 cost model predicts 132k.
