@@ -712,7 +712,8 @@ fn step(X: HM.Ctx, P: HM.Params, Bw: HM.Bwd, tok, tgt, t, seed, lr) -> list[int]
 let MIXED = parse_int(opt("mixed", "0"))
 let DLEN = parse_int(opt("dlen", "1024"))
 let DBLOCK = parse_int(opt("dblock", "16"))
-let MASK_ID = parse_int(opt("mask_id", "7"))
+# (a cell: a run's kept RUN/diffusion.npy gives the default, diffusion_kept)
+let MASK_ID = [parse_int(opt("mask_id", "7"))]
 let DCAP = parse_int(opt("dcap", "8"))
 # dattn= (the GPU's stored attention, attn=stored): the attention of the diffusion steps' doubled windows when they are
 # longer than the AR window (2 dlen > seq, docs/diffusion.md): recompute (the default: by chunks in the AR window's
@@ -744,11 +745,11 @@ fn mixed_setup(X: HM.Ctx) {
         panic(format("mixed=: dlen={} must divide the window {}, dblock={} divide dlen, 2 dlen divide B T = {}", DLEN,
                      c.T, DBLOCK, X.N))
     }
-    if MASK_ID < 0 | MASK_ID >= c.V | DCAP < 1 { panic(format("mixed=: mask_id={} (< vocab {}), dcap={} >= 1", MASK_ID, c.V, DCAP)) }
+    if MASK_ID[0] < 0 | MASK_ID[0] >= c.V | DCAP < 1 { panic(format("mixed=: mask_id={} (< vocab {}), dcap={} >= 1", MASK_ID[0], c.V, DCAP)) }
     if opt("freeze", "0") == "1" { panic("mixed=: with freeze=1 (only the image projector trains)") }
     push(XDS, HM.mask_ctx(X, 3, DBLOCK, fdiv(X.N, 2 * DLEN), 2 * DLEN))
     print(format("mixed: every step t with t % {} == 0 is block diffusion: {} windows of {} tokens doubled, blocks of {}, mask id {}, weight cap {}",
-                 MIXED, fdiv(X.N, 2 * DLEN), DLEN, DBLOCK, MASK_ID, DCAP))
+                 MIXED, fdiv(X.N, 2 * DLEN), DLEN, DBLOCK, MASK_ID[0], DCAP))
     if XDS[0].rc != X.rc {
         print(format("mixed: the doubled windows ({} rows) are longer than seq={}: their attention is recomputed (chunks of {} rows)",
                      2 * DLEN, c.T, XDS[0].TC))
@@ -789,7 +790,7 @@ fn bd3_batch(tok: tensor[int64, 1], el: tensor[int64, 1], B, L, b, seed, ctr) ->
     let k2 = zeros("int64", [B, n]) + 1
     let n2 = zeros("int64", [B, n])
     assign(HM.cols(t2, 0, L), cl)
-    assign(HM.cols(t2, L, n), where(m, MASK_ID, cl))
+    assign(HM.cols(t2, L, n), where(m, MASK_ID[0], cl))
     assign(HM.cols(g2, L, n), where(m, cl, -1))
     assign(HM.cols(w2, L, n), min(floordiv(nr * 65536 + floordiv(kr, 2), kr), DCAP * 65536))
     assign(HM.cols(k2, L, n), kr)
@@ -937,6 +938,25 @@ fn fill_img(ipath, dir, st: list[int], B, T, DI) -> (tensor[int8, 2], tensor[int
 
 # the feature width of a data dir with images (DIR/feats.npy = [rows, DI])
 fn feat_dim(dir) { return load_tensor(dir + "/feats.npy", "int64", 1)[1] }
+
+# The diffusion settings a mixed= run keeps (docs/diffusion.md "The sampler"): RUN/diffusion.npy = [mask_id, dblock,
+# dlen, mixed], written by every train session with mixed= (and kept by one without), read by the decoder
+# (hybrid_int_gen diffusion=1: its mask_id) and by eval. kept: the file of the run / branch / from= ("" without; an
+# older run without it uses the options). Its mask_id is the default of mask_id=; another mask_id= stops: the MASK
+# row was trained under the kept id, and training or evaluating another one would go on silently with a wrong mask.
+fn diffusion_kept(kept) {
+    if kept == "" { return () }
+    let t = load_tensor(kept, "int64", 1)
+    if opt("mask_id", "") == "" {
+        MASK_ID[0] = t[0]
+    } else if parse_int(opt("mask_id", "")) != t[0] {
+        panic(format("mask_id={}: the run was trained with mask id {} ({}); pass mask_id={} or none", opt("mask_id", ""),
+                     t[0], kept, t[0]))
+    }
+}
+fn diffusion_save(run) {
+    if MIXED > 0 { save_tensor(run + "/diffusion.npy", tensor([MASK_ID[0], DBLOCK, DLEN, MIXED], "int64")) }
+}
 
 # c with the image feature width di (cfg's 10th entry)
 fn with_di(c: HM.Cfg, di) -> HM.Cfg {
@@ -1512,6 +1532,12 @@ fn train(run) {
     }
     setup_elazy(c)
     setup_teacher(c, seed)
+    let dk = ""
+    if have { dk = run_file(run, "diffusion.npy") } else if branch != "" { dk = run_file(branch, "diffusion.npy") } else if opt("from", "") != "" {
+        dk = run_file(opt("from", ""), "diffusion.npy")
+    }
+    diffusion_kept(dk)
+    diffusion_save(run)
     mixed_setup(X)
     if MIXED > 0 & (train_mask != "" | train_img != "") {
         print("mixed: diffusion steps mask only the trained targets (loss mask 1), never an image placeholder")
@@ -1818,6 +1844,7 @@ if mode == "eval" {
             tot = tot + loss_sum(X)
         }
         if MIXED > 0 {          # mixed= dlen= dblock=: also the block-diffusion bound (seed= as the run's)
+            diffusion_kept(run_file(dir, "diffusion.npy"))
             mixed_setup(X)
             print(format("eval-diffusion {} {} {}", dir, opt("data", "data"),
                          eval_diff(XDS[0], P, path, parse_int(opt("eval_tokens", "65536")), parse_int(opt("seed", "0")))))
