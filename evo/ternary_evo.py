@@ -14,6 +14,8 @@ unnecessary) is trained by:
                in any evaluated network)
   es-block     block (neuron-wise) trit-ES: each generation probes the trits of a few hidden units; the
                members' changes form small dense matrices, so a generation is about twice as cheap
+  es-shard     es-block on N experts of H / N units with independent losses (SOMA, arXiv:2609.37899):
+               one forward pass per member probes every expert; --loss sum / ens are the shared-loss controls
   hybrid       latent-free backprop with block-ES votes added to the gradient (--lam, --es_every)
   ga           deep-GA: truncation selection + elitism, mutation = random trit steps
                (individuals are representable as seed lists: no per-parameter state at all);
@@ -489,6 +491,126 @@ class ESBlock(Run):
             self.flips += int(moved.sum())
 
 
+class ESShard(Run):
+    """Sharded block trit-ES with independent losses (SOMA, Chaubard et al. 2026, arXiv:2609.37899).
+    The H hidden units form N experts of H / N units; expert e is the monolith model with H / N hidden units
+    (its own standardizations and its own 10 outputs), and the net predicts the mean of the experts'
+    probabilities. Each generation probes `units` units in every expert at once (block ES's q-steps,
+    antithetic), so one forward pass of a member evaluates N perturbed experts. --loss picks what ranks them:
+
+      indep  each expert's own cross-entropy ranks its own steps (N fitnesses per member: N estimates of a
+             block of d_e trits from the same forward passes)
+      sum    the sum of the experts' cross-entropies ranks all steps together (same separable objective and
+             gradient, but each expert's estimate carries the other N - 1 experts' perturbation noise)
+      ens    the cross-entropy of the ensemble prediction (the joint objective; not separable)
+
+    N = 1 with any loss is es-block on a model of H units."""
+
+    def __init__(self, args, data):
+        super().__init__(args, data)
+        assert self.H % args.experts == 0
+        self.N, self.He = args.experts, self.H // args.experts
+        self.T = [init_trits(self.rng, (784, self.H)), init_trits(self.rng, (self.H, 10))]
+        self.acc = [np.zeros((784, self.H), np.float32), np.zeros((self.H, 10), np.float32)]
+        self.order = [self.rng.permutation(self.He) for _ in range(self.N)]
+        self.pos = 0
+
+    def trits(self):
+        return self.T
+
+    def units(self, u):
+        """u units of every expert, expert-major: column j belongs to expert j // u."""
+        if self.pos + u > self.He:
+            self.order, self.pos = [self.rng.permutation(self.He) for _ in range(self.N)], 0
+        s = np.concatenate([e * self.He + o[self.pos:self.pos + u] for e, o in enumerate(self.order)])
+        self.pos += u
+        return s
+
+    def expert_logits(self, p1, W2):
+        """p1 (..., B, H), W2 (..., H, 10) -> per-expert logits (..., B, N, 10)."""
+        N, He = self.N, self.He
+        h = act(standardize(p1.reshape(p1.shape[:-1] + (N, He)))[0])
+        z = np.matmul(np.swapaxes(h, -3, -2), W2.reshape(W2.shape[:-2] + (N, He, 10)))   # (..., N, B, 10)
+        return TEMP * standardize(np.swapaxes(z, -3, -2))[0]
+
+    def predict(self, x, W1, W2):
+        """Ensemble log-probabilities (B, 10): log of the mean of the experts' probabilities."""
+        z = self.expert_logits(x @ W1, W2)
+        lp = z - z.max(-1, keepdims=True)
+        lp = lp - np.log(np.exp(lp).sum(-1, keepdims=True))
+        m = lp.max(-2, keepdims=True)
+        return (m + np.log(np.exp(lp - m).mean(-2, keepdims=True)))[..., 0, :]
+
+    def fitnesses(self, z, y):
+        """z (P, B, N, 10) -> fitness (P, N): one column per expert, the same column repeated unless indep."""
+        P, B, N, _ = z.shape
+        lse = z.max(-1) + np.log(np.exp(z - z.max(-1, keepdims=True)).sum(-1))           # (P, B, N)
+        lp_y = np.take_along_axis(z, np.broadcast_to(y[None, :, None, None], (P, B, N, 1)), -1)[..., 0] - lse
+        loss = self.args.loss
+        if loss == "indep":
+            return lp_y.mean(1)
+        if loss == "sum":
+            f = lp_y.mean(1).sum(1)
+        else:
+            m = lp_y.max(-1, keepdims=True)
+            f = (m[..., 0] + np.log(np.exp(lp_y - m).mean(-1))).mean(1)
+        return np.repeat(f[:, None], N, 1)
+
+    def votes(self, x, y, cols):
+        a = self.args
+        P, half, C, q = a.pop, a.pop // 2, len(cols), a.q
+        T1, T2 = self.T
+        B1, B2 = T1[:, cols].astype(np.int8), T2[cols, :].astype(np.int8)
+        rnd = lambda shape: (self.rng.random(shape) < q) * self.rng.choice(np.array([-1, 1], np.int8), shape)
+        s1 = rnd((half, 784, C)).astype(np.int8)
+        s2 = rnd((half, C, 10)).astype(np.int8)
+        s1, s2 = np.concatenate([s1, -s1]), np.concatenate([s2, -s2])
+        d1 = (np.clip(B1[None] + s1, -1, 1) - B1[None]).astype(np.float32)
+        d2 = (np.clip(B2[None] + s2, -1, 1) - B2[None]).astype(np.float32)
+        base = x @ T1.astype(np.float32)
+        p1 = np.repeat(base[None], P, 0)
+        p1[:, :, cols] += (x @ d1.transpose(1, 0, 2).reshape(784, P * C)).reshape(-1, P, C).transpose(1, 0, 2)
+        W2p = np.repeat(T2.astype(np.float32)[None], P, 0)
+        W2p[:, cols, :] += d2
+        f = self.fitnesses(self.expert_logits(p1, W2p), y)                               # (P, N)
+        self.fwd += P * len(y)
+        w = np.stack([centered_ranks(f[:, e]) for e in range(self.N)], 1).astype(np.float32)
+        wc = np.repeat(w, C // self.N, 1)                                                 # (P, C): expert of col
+        return np.einsum("pc,pic->ic", wc, d1), np.einsum("pc,pco->co", wc, d2)
+
+    def step(self, frac):
+        a = self.args
+        x, y = self.batch(a.batch)
+        cols = self.units(a.units)
+        v1, v2 = self.votes(x, y, cols)
+        gam = cosine(a.gamma, frac)
+        u = a.units
+        for j, (v, sl) in enumerate(((v1, (slice(None), cols)), (v2, (cols, slice(None))))):
+            # RMS-normalize each expert's block on its own (for N = 1: es-block's normalization)
+            vb = v.reshape(784, self.N, u) if j == 0 else v.reshape(self.N, u, 10)
+            ax = (0, 2) if j == 0 else (1, 2)
+            vn = (vb / (np.sqrt(np.mean(vb * vb, axis=ax, keepdims=True)) + 1e-12)).reshape(v.shape)
+            acc = (1 - gam) * self.acc[j][sl] + gam * vn
+            old = self.T[j][sl]
+            new = np.clip(old + (acc > a.tau) - (acc < -a.tau), -1, 1).astype(np.int8)
+            moved = new != old
+            self.acc[j][sl] = np.where(moved, 0, acc)
+            self.T[j][sl] = new
+            self.flips += int(moved.sum())
+
+    def log(self, t0):
+        W1, W2 = (t.astype(np.float32) for t in self.T)
+        xv, yv = self.val
+        acc = float((self.predict(xv, W1, W2).argmax(-1) == yv).mean())
+        self.curve.append(dict(t=round(time.time() - t0, 2), val=acc, fwd=self.fwd, bwd=self.bwd, flips=self.flips))
+        print(f"  t={self.curve[-1]['t']:7.1f}s  val={acc:.4f}  fwd={self.fwd:.3g}  flips={self.flips}", flush=True)
+
+    def accuracy(self, x, y):
+        W1, W2 = (t.astype(np.float32) for t in self.T)
+        return float(np.mean(np.concatenate([self.predict(x[i:i + 5000], W1, W2).argmax(-1) == y[i:i + 5000]
+                                             for i in range(0, len(x), 5000)])))
+
+
 class Hybrid(Grad):
     """Latent-free backprop with ES votes added to the same accumulator. Every `es_every` steps a block-ES
     generation (es-block's votes, on its own batch of es_batch images) adds lam * rms(g) * (-v / rms(v)) to
@@ -597,14 +719,14 @@ class GA(Run):
         self.flips += 0
 
 
-METHODS = {"float-adam": Grad, "ste-adam": Grad, "lf": Grad, "es-lowrank": ESLowRank, "es-trit": ESTrit, "es-block": ESBlock, "hybrid": Hybrid, "ga": GA}
+METHODS = {"float-adam": Grad, "ste-adam": Grad, "lf": Grad, "es-lowrank": ESLowRank, "es-trit": ESTrit, "es-block": ESBlock, "es-shard": ESShard, "hybrid": Hybrid, "ga": GA}
 
 # bytes of per-weight training state beyond the weights themselves (packed trits = 0.2 B/weight,
 # 5 trits per byte, are the model, not state). The accumulators can be held in 2 trits
 # (docs/rounding.md, the repo's trit2 accumulator), i.e. 0.4 B; float32 here for simplicity.
 STATE_BYTES = {"float-adam": "8 (m, v; weights are fp32 too)", "ste-adam": "12 (fp32 latent + m + v)",
                "lf": "4 here; 0.4 with the trit2 accumulator", "es-lowrank": "4 here; 0.4 with trit2",
-               "es-trit": "4 here; 0.4 with trit2", "es-block": "4 here; 0.4 with trit2", "hybrid": "4 here; 0.4 with trit2", "ga": "0 (population as seed lists)"}
+               "es-trit": "4 here; 0.4 with trit2", "es-block": "4 here; 0.4 with trit2", "es-shard": "4 here; 0.4 with trit2", "hybrid": "4 here; 0.4 with trit2", "ga": "0 (population as seed lists)"}
 
 DEFAULTS = {
     "float-adam": dict(lr=3e-3, batch=128),
@@ -614,6 +736,8 @@ DEFAULTS = {
     "es-lowrank": dict(gamma=0.01, tau=0.05, pop=64, rank=1, sigma=0.3, batch=256),
     "es-trit": dict(gamma=0.01, tau=0.05, pop=64, k1=200, k2=6, batch=256, local=0),
     "es-block": dict(gamma=0.3, tau=0.25, pop=64, units=8, q=0.03, batch=256, shape="rank"),
+    # es-block's settings; units are per expert (experts x units units probed per generation)
+    "es-shard": dict(gamma=0.3, tau=0.25, pop=64, units=1, q=0.03, batch=256, experts=8, loss="indep"),
     "hybrid": dict(gamma=1e-2, tau=0.05, batch=128, lam=0.5, es_every=10, es_batch=256, pop=64, units=8, q=0.03,
                    shape="rank"),
     "ga": dict(pop=64, parents=8, k1=50, k2=2, batch=256, units=0, cross=0.0),
@@ -639,9 +763,10 @@ def main():
     ap.add_argument("--fitness", choices=["ce", "acc", "wins"], default="ce", help="es-block objective")
     ap.add_argument("--report", default="best")
     ap.add_argument("--shape", choices=["rank", "diff"])
+    ap.add_argument("--loss", choices=["indep", "sum", "ens"], help="es-shard: what ranks each expert's steps")
     for k in ("lr", "gamma", "tau", "sigma", "q", "cross", "lam"):
         ap.add_argument("--" + k, type=float)
-    for k in ("batch", "pop", "rank", "k1", "k2", "parents", "units", "local", "es_every", "es_batch"):
+    for k in ("batch", "pop", "rank", "k1", "k2", "parents", "units", "local", "es_every", "es_batch", "experts"):
         ap.add_argument("--" + k, type=int)
     args = ap.parse_args()
     global ACT
@@ -695,7 +820,8 @@ def main():
             for o, k in zip(run.opt, ("1", "2")):
                 extra.update({"a" + k: o.a, "g2_" + k: o.g2, "t_" + k: o.t})
         np.savez(args.save, w1=np.asarray(W1, np.int8), w2=np.asarray(W2, np.int8), **extra)
-    final = accuracy(*data[1], np.asarray(W1, np.float32), np.asarray(W2, np.float32))
+    final = (run.accuracy(*data[1]) if hasattr(run, "accuracy") else
+             accuracy(*data[1], np.asarray(W1, np.float32), np.asarray(W2, np.float32)))
     res = dict(method=args.method, seed=args.seed, seconds=args.seconds, split=args.split, steps=steps,
                final=final, fwd=run.fwd, bwd=run.bwd, flips=run.flips, curve=run.curve,
                settings={k: getattr(args, k) for k in DEFAULTS[args.method]}, hidden=args.hidden,

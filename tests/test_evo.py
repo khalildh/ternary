@@ -46,6 +46,30 @@ def test_sparse_update_equals_dense():
     assert set(np.unique(T.reshape(-1)[idx] + ch)) <= {-1, 0, 1}   # children stay ternary
 
 
+def test_shard_experts_are_small_monoliths_and_losses_are_separate():
+    """es-shard: expert e is the monolith head on its H / N units; with --loss indep an expert's ranks (and so
+    its votes) do not depend on the other experts' perturbations, with --loss sum they do."""
+    import argparse
+    rng = np.random.default_rng(2)
+    x = rng.random((6, 784)).astype(np.float32)
+    y = rng.integers(0, 10, 6)
+    W1, W2 = te.init_trits(rng, (784, 32)).astype(np.float32), te.init_trits(rng, (32, 10)).astype(np.float32)
+    args = lambda loss: argparse.Namespace(seed=0, hidden=32, experts=4, units=1, pop=8, q=0.3, loss=loss)
+    run = te.ESShard(args("indep"), ((x, y), (x, y), (x, y)))
+    z = run.expert_logits(x @ W1, W2)
+    for e in range(4):
+        assert np.abs(z[:, e] - te.head(x @ W1[:, 8 * e:8 * e + 8], W2[8 * e:8 * e + 8])).max() < 1e-4
+    lp = z - np.log(np.exp(z).sum(-1, keepdims=True))
+    assert np.abs(np.exp(run.predict(x, W1, W2)) - np.exp(lp).mean(1)).max() < 1e-5
+    zp = np.repeat(z[None], 3, 0)
+    zp[1, :, 1] += rng.normal(0, 1, (6, 10))             # member 1 differs from member 0 only in expert 1
+    f = run.fitnesses(zp, y)
+    assert f[1, 0] == f[0, 0] and f[1, 1] != f[0, 1]     # indep: expert 0's fitness ignores expert 1
+    run.args.loss = "sum"
+    f = run.fitnesses(zp, y)
+    assert f[1, 0] != f[0, 0] and np.all(f[:, 0] == f[:, 3])
+
+
 @pytest.fixture(scope="module")
 def data(tmp_path_factory):
     rng = np.random.default_rng(7)
@@ -59,16 +83,19 @@ def data(tmp_path_factory):
     return out
 
 
-@pytest.fixture(scope="module", params=[0, 4], ids=["dense", "block"])
+@pytest.fixture(scope="module", params=[(0, 1, 0), (4, 1, 0), (2, 4, 0), (2, 4, 1), (2, 4, 2)],
+                ids=["dense", "block", "shard-indep", "shard-sum", "shard-ens"])
 def units(request):
-    """0: every trit probed each generation; 4: block mode, 4 hidden units per generation (16 / 4 = 4 blocks)."""
+    """(units, experts, loss). 0: every trit probed each generation; 4: block mode, 4 hidden units per generation
+    (16 / 4 = 4 blocks); shard: 4 experts of 4 units, 2 units of each probed per generation, ranked by each
+    expert's own fitness (0), the sum of the experts' (1) or the summed logits' (2)."""
     return request.param
 
 
 def argv(out, prefix, units):
     s = SETTINGS
     return [str(s[k]) for k in ("gens", "hidden", "pop", "batch", "a", "tau", "decay", "seed")] + \
-        [str(prefix), str(out), str(units)]
+        [str(prefix), str(out)] + [str(v) for v in units]
 
 
 @pytest.fixture(scope="module")
@@ -76,7 +103,7 @@ def reference(data, units):
     s = SETTINGS
     x, y = np.load(data / "xtr.npy"), np.load(data / "ytr.npy")
     es = int_es.IntES(x, y, H=s["hidden"], P=s["pop"], B=s["batch"], A=s["a"], TAU=s["tau"], D=s["decay"],
-                      seed=s["seed"], U=units)
+                      seed=s["seed"], U=units[0], E=units[1], LOSS=units[2])
     lines, total = [], 0
     for g in range(s["gens"]):
         best, flips = es.step()
