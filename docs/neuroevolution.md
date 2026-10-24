@@ -80,7 +80,9 @@ backprop's 97.5%. Beyond MNIST that lead has not held up so far: see "What this 
 8 experts that predict an averaged ensemble, perturb all of them in each forward pass, and rank each
 expert's steps by its own loss: 92.01 ± 0.28% against block ES's 90.39 ± 0.20% (3 seeds, better on every
 seed). The same net ranked by the summed loss gets 87.22%. Each expert's vote is 3-5 times better aligned with
-its gradient than under the summed loss (N = 8-16).
+its gradient than under the summed loss (N = 8-16). Integer-only, in tern (`examples/evo_trit_es.tern`,
+bit-exact with `evo/int_es.py`), 16 experts reach 90.03 ± 0.48% against integer block ES's 79.65 ± 1.23%, and
+84.30% with the summed loss.
 
 ## Setup
 
@@ -1041,13 +1043,43 @@ The cos² ratio is about the signal-to-noise ratio of a single generation's esti
 (SOMA's eq. 4 predicts about N; the rank shaping makes it larger here). Averaged over many draws, `indep`
 converges to the gradient direction, so the gap is noise, not bias. One batch and one seed per N.
 
+**Integer-only, in tern: +10.4 points.** `examples/evo_trit_es.tern` and its spec `evo/int_es.py` take
+`experts` and `loss` after `units` (`--experts`, `--loss`). The H units form E experts of H / E units, and each
+is the integer monolith on its own units: its own centered ReLU `max(He·p_e − Σp_e, 0)` and its rows of W2.
+The net's logits are the sum of the experts' logits, which keeps them integer; the float version averages
+probabilities. Each generation probes U units of every expert from one `rand32` draw over the
+(784, E·U) block, and each expert's integer centered ranks weight its own columns' votes. E = 1 is block
+mode, bit for bit, so the existing exactness tests still cover it. The interpreter matches the reference in
+every loss: `tests/test_evo.py` on synthetic data, and 20 generations at H = 256, P = 64, batch 256 with 16
+experts on the exported MNIST subset (0 of 203,264 trits differ; 1.5 s per generation interpreted).
+
+All of MNIST, `int_es.py full` (the numpy reference, which is bit-exact with tern), 180 s, test, 3 seeds, round
+2's integer setting (A = 2^27, τ = 128, D = 4), three arms side by side on a 4-core x86-64 VM:
+
+| method | test accuracy | per seed | generations |
+|---|---|---|---|
+| integer block ES (8 units) | 79.65 ± 1.23 | 79.72 / 78.39 / 80.85 | ~3,050 |
+| **integer shard, 16 experts × 1 unit, `indep`** | **90.03 ± 0.48** | 90.58 / 89.85 / 89.67 | ~1,700 |
+| integer shard, 16 experts × 1 unit, `sum` | 84.30 ± 0.23 | 84.08 / 84.29 / 84.54 | ~1,700 |
+
+The integer version gains more than the float one (10.4 points against 1.6), and it now matches float block
+ES (90.39). Integer block ES stalls near 80% after about 80 s (seed 0: 80.0% at 80 s, 79.4% at 180 s), while
+the shard run is still climbing (89.5 → 90.4). The integer accumulator has no rate schedule, so per-generation
+noise sets its plateau; cutting that noise per expert raises the plateau. Sweep (60 s, seed 0; as in round 2,
+scored on test, since `int_es.py full` has no validation split):
+
+| experts × units | 1 × 8 (block) | 2 × 4 | 4 × 2 | 8 × 1 | 8 × 2 | 16 × 1 | 16 × 2 | 32 × 1 | 64 × 1 |
+|---|---|---|---|---|---|---|---|---|---|
+| test accuracy | 78.82 | 84.08 | 86.32 | 87.59 | 88.64 | **88.85** | 88.59 | 87.64 | 85.41 |
+
+The controls at 60 s: 8 × 2 `sum` 81.42, `ens` 76.17; 16 × 1 `sum` 80.15.
+
 **What it means.** It is the largest gain to a gradient-free method on this model since block ES, and it
-costs nothing: the same forward passes, only scored per expert. It does not change the verdict. Backprop
-(latent-free) is still 5.8 points ahead (97.84%), and sharding gives up joint learning: the experts never
-share hidden units. MNIST is small enough that this costs little. On an LM it is exactly SOMA's open
-question. Next steps: port it to the integer ES in tern (`examples/evo_trit_es.tern` has the block mode
-already; the change is a per-expert fitness and rank), and try independent losses per head or per block
-where ES is the method of choice, the RL tasks of rounds 5-6.
+costs nothing: the same forward passes, only scored per expert. In integer ES it is worth more than block mode
+was (+10.4 against +8.8). It does not change the verdict. Backprop (latent-free) is still ahead (97.84%), and
+sharding gives up joint learning: the experts never share hidden units. MNIST is small enough that this costs
+little. On an LM it is exactly SOMA's open question. Next: independent losses per head or per block where ES is
+the method of choice, the RL tasks of rounds 5-6, and a validation split for `int_es.py full`.
 
 ## What this means for the project
 
@@ -1153,6 +1185,8 @@ uv run python evo/boost_deep.py run --steps 50 --layers 3 --hidden 256 --batch 1
 OMP_NUM_THREADS=1 uv run python evo/ternary_evo.py --method es-shard --experts 8 --units 2 --seconds 180 --split test --seed 0 --tag _N8
 OMP_NUM_THREADS=1 uv run python evo/ternary_evo.py --method es-shard --experts 8 --units 2 --seconds 15 --tag _mid --save runs/evo/shard_mid.npz
 OMP_NUM_THREADS=1 uv run python evo/shard_variance.py --init runs/evo/shard_mid.npz --experts 8 --units 2
+OMP_NUM_THREADS=1 uv run python evo/int_es.py full --seconds 180 --hidden 256 --pop 64 --batch 256 --a 134217728 --tau 128 --decay 4 --experts 16 --units 1 --seed 0   # --loss sum
+uv run python -m tern examples/evo_trit_es.tern 20 256 64 256 134217728 128 4 0 runs/evo/int_tern_sh data/evo 1 16 0   # = evo/int_es.py run ... --units 1 --experts 16
 # round 8 (stagewise readout credit at depth; --method lf / es-block for the baselines)
 OMP_NUM_THREADS=1 uv run python evo/deep.py --method boost --layers 5 --act trit --seconds 180 --split test --seed 0
 OMP_NUM_THREADS=1 uv run python evo/deep.py --method boost --layers 3 --act trit --max-steps 1500 --seconds 1100 --reach -1   # end-to-end

@@ -83,16 +83,19 @@ def data(tmp_path_factory):
     return out
 
 
-@pytest.fixture(scope="module", params=[0, 4], ids=["dense", "block"])
+@pytest.fixture(scope="module", params=[(0, 1, 0), (4, 1, 0), (2, 4, 0), (2, 4, 1), (2, 4, 2)],
+                ids=["dense", "block", "shard-indep", "shard-sum", "shard-ens"])
 def units(request):
-    """0: every trit probed each generation; 4: block mode, 4 hidden units per generation (16 / 4 = 4 blocks)."""
+    """(units, experts, loss). 0: every trit probed each generation; 4: block mode, 4 hidden units per generation
+    (16 / 4 = 4 blocks); shard: 4 experts of 4 units, 2 units of each probed per generation, ranked by each
+    expert's own fitness (0), the sum of the experts' (1) or the summed logits' (2)."""
     return request.param
 
 
 def argv(out, prefix, units):
     s = SETTINGS
     return [str(s[k]) for k in ("gens", "hidden", "pop", "batch", "a", "tau", "decay", "seed")] + \
-        [str(prefix), str(out), str(units)]
+        [str(prefix), str(out)] + [str(v) for v in units]
 
 
 @pytest.fixture(scope="module")
@@ -100,7 +103,7 @@ def reference(data, units):
     s = SETTINGS
     x, y = np.load(data / "xtr.npy"), np.load(data / "ytr.npy")
     es = int_es.IntES(x, y, H=s["hidden"], P=s["pop"], B=s["batch"], A=s["a"], TAU=s["tau"], D=s["decay"],
-                      seed=s["seed"], U=units)
+                      seed=s["seed"], U=units[0], E=units[1], LOSS=units[2])
     lines, total = [], 0
     for g in range(s["gens"]):
         best, flips = es.step()
