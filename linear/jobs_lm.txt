@@ -1,0 +1,6 @@
+# TinyStories LM (data/ts_small: 4096-token BPE), 4 layers, dim 128, 4 heads, seq 256, batch 16, 1500 steps (6.1M tokens)
+lm_attn --mixers attn,attn,attn,attn --steps 1500
+lm_delta --mixers delta,delta,delta,delta --steps 1500
+lm_gdn --mixers gdn,gdn,gdn,gdn --steps 1500
+lm_tgdn_tern --mixers tgdn,tgdn,tgdn,tgdn --dt 16 --tern --vbits 2 --int-eval --steps 1500
+lm_gdn_tern --mixers gdn,gdn,gdn,gdn --tern --vbits 2 --int-eval --steps 1500

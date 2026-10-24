@@ -1,0 +1,2 @@
+mixers=tgdn,tgdn,tgdn,tgdn dim=128 heads=4 dk=32 dt=16 off=- tern=1 vbits=2 beta2=0 qksilu=0 gate=mamba seq=256 seed=0 | params 1.36M | 1500 x 16 x 256
+step   250 | tokens 1.02M | train 3.7940 | val 3.9596 | 702s

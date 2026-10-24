@@ -1,0 +1,3 @@
+# The fully ternary recipe (ternary q, k, v; slow gate) with recall read through the integer state update
+f256_tgdn16_tern_v2_slow --mixers tgdn --dt 16 --tern --vbits 2 --gate-init slow --int-eval --pairs 256 --keys 512 --fused --curriculum --steps 6000
+#--mixers gdn,gdn,gdn,gdn --tern --vbits 2 --int-eval --steps 1500

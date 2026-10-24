@@ -1,0 +1,6 @@
+mixers=attn pairs=32 fused=1 T=48 dim=64 dk=32 dt=8 tern=0 vbits=0 beta2=0 seed=0 | params 67k | state per head {'attn': 3072} | 2000 x 32
+step   500 | loss 2.6117 | recall 32:1.000 | 11s
+step  1000 | loss 0.0154 | recall 32:1.000 | 18s
+step  1500 | loss 0.0092 | recall 32:1.000 | 25s
+step  2000 | loss 0.0083 | recall 32:1.000 | 32s
+RESULT mixers=attn pairs=32 fused=1 T=48 dim=64 dk=32 dt=8 tern=0 vbits=0 beta2=0 seed=0 params=66944 recall=1.000 best=1.000 r32=1.000 time=32s

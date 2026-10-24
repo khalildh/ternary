@@ -1,0 +1,1 @@
+mixers=gdn,gdn,gdn,gdn dim=128 heads=4 dk=32 dt=8 off=- tern=1 vbits=2 beta2=0 qksilu=0 gate=mamba seq=256 seed=0 | params 1.36M | 1500 x 16 x 256

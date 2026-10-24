@@ -1,0 +1,9 @@
+# Fused MQAR, curriculum 8..256 pairs, 1 layer, dim 64, 2 heads, 6k steps (triadic/README.md section 32's setup)
+f256_attn --mixers attn --pairs 256 --keys 512 --fused --curriculum --steps 6000
+f256_fwp --mixers fwp --pairs 256 --keys 512 --fused --curriculum --steps 6000
+f256_delta --mixers delta --pairs 256 --keys 512 --fused --curriculum --steps 6000
+f256_gdn --mixers gdn --pairs 256 --keys 512 --fused --curriculum --steps 6000
+f256_tgdn16 --mixers tgdn --dt 16 --pairs 256 --keys 512 --fused --curriculum --steps 6000
+f256_gdn256 --mixers gdn --dk 256 --pairs 256 --keys 512 --fused --curriculum --steps 6000
+f256_gdn_tern --mixers gdn --tern --pairs 256 --keys 512 --fused --curriculum --steps 6000
+f256_tgdn16_tern --mixers tgdn --dt 16 --tern --pairs 256 --keys 512 --fused --curriculum --steps 6000
