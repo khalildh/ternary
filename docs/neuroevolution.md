@@ -1074,6 +1074,51 @@ scored on test, since `int_es.py full` has no validation split):
 
 The controls at 60 s: 8 × 2 `sum` 81.42, `ens` 76.17; 16 × 1 `sum` 80.15.
 
+**Width: with experts held at 32 units, the per-step dimension penalty goes away.** The claim to test (SOMA's,
+and the argument for sharded zero-order pretraining at scale): ES degrades with model size because each estimate
+spans more dimensions, and sharding into fixed-size experts removes that, however wide the model. Experts of 32
+units (N = H / 32), 2 units each probed per generation; es-block probes 8 units; seed 0, test.
+
+At a fixed 400 generations (`--max-steps 400`), the estimator's quality per step:
+
+| hidden units (experts) | es-block | **es-shard `indep`** | es-shard `sum` | es-shard wall clock |
+|---|---|---|---|---|
+| 64 (2) | 82.02 | **84.87** | 79.87 | 7 s |
+| 256 (8) | 81.56 | **89.36** | 80.16 | 29 s |
+| 1,024 (32) | 81.10 | **90.28** | 75.01 | 160 s |
+| 4,096 (128) | 65.89 | **90.72** | 70.30 | 746 s |
+
+With independent losses, accuracy per generation rises with width: more experts, each estimated as well as
+before. With the summed loss, the same architecture and perturbations fall from 80 to 70, which is the dimension
+penalty itself. es-block holds until 1,024 and drops at 4,096. In 400 generations of 8 units, it visits only 3,200
+of the 4,096 units: coverage, not estimate noise.
+
+At a fixed 180 s on one thread, the compute cost reappears (generations in parentheses):
+
+| hidden units | latent-free (backprop) | es-block | es-shard `indep` | es-shard `sum` |
+|---|---|---|---|---|
+| 64 | 97.02 (201,272 steps) | 88.93 (14,967) | **92.03** (11,176) | 91.07 |
+| 256 | 97.77 (59,440) | 90.47 (7,331) | **92.11** (2,659) | 87.08 |
+| 1,024 | 97.93 (14,566) | 87.00 (1,387) | **90.67** (484) | 78.77 |
+| 4,096 | 97.66 (2,280) | 53.74 (304) | **85.48** (94) | 46.31 |
+
+A generation is P = 64 forward passes of the whole model, so its cost grows with width like a backprop step does,
+but about 20 times larger (a backprop step is about 3 forward passes). Sharding fixes the estimate's quality per
+step, not its price. es-shard falls 6.6 points from 64 to 4,096 units in equal time, against 35 for es-block and 45
+for the summed loss. Backprop gains nothing from width here, but it stays 6-12 points ahead at every width.
+
+So, at this scale, of the argument for sharded zero-order pretraining:
+- *Supported.* With fixed-size experts and independent losses, the per-step dimension penalty disappears (it
+  even reverses), and the shared-loss control shows the penalty is real.
+- *Not supported.* That this makes zero-order competitive with backprop. On a CPU, at equal wall clock, the gap
+  is the P forward passes per step, and it grows with width. Closing it needs what the argument also names:
+  hardware where forward passes are much cheaper than backward passes and their memory, fewer members per step,
+  or members that share most of their computation (low-rank or block perturbations whose base product is
+  computed once, as es-trit and es-lowrank do).
+
+One seed per cell; the differences between arms are 5-40 points, against seed spreads of 0.2-0.5 in the 3-seed
+tables above.
+
 **What it means.** It is the largest gain to a gradient-free method on this model since block ES, and it
 costs nothing: the same forward passes, only scored per expert. In integer ES it is worth more than block mode
 was (+10.4 against +8.8). It does not change the verdict. Backprop (latent-free) is still ahead (97.84%), and
@@ -1185,6 +1230,7 @@ uv run python evo/boost_deep.py run --steps 50 --layers 3 --hidden 256 --batch 1
 OMP_NUM_THREADS=1 uv run python evo/ternary_evo.py --method es-shard --experts 8 --units 2 --seconds 180 --split test --seed 0 --tag _N8
 OMP_NUM_THREADS=1 uv run python evo/ternary_evo.py --method es-shard --experts 8 --units 2 --seconds 15 --tag _mid --save runs/evo/shard_mid.npz
 OMP_NUM_THREADS=1 uv run python evo/shard_variance.py --init runs/evo/shard_mid.npz --experts 8 --units 2
+OMP_NUM_THREADS=1 uv run python evo/ternary_evo.py --method es-shard --hidden 4096 --experts 128 --units 2 --max-steps 400 --seconds 100000 --split test   # width; --loss sum, --method es-block
 OMP_NUM_THREADS=1 uv run python evo/int_es.py full --seconds 180 --hidden 256 --pop 64 --batch 256 --a 134217728 --tau 128 --decay 4 --experts 16 --units 1 --seed 0   # --loss sum
 uv run python -m tern examples/evo_trit_es.tern 20 256 64 256 134217728 128 4 0 runs/evo/int_tern_sh data/evo 1 16 0   # = evo/int_es.py run ... --units 1 --experts 16
 # round 8 (stagewise readout credit at depth; --method lf / es-block for the baselines)
