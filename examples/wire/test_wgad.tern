@@ -1,0 +1,122 @@
+# wgad's gadgets against plain-tern transcriptions of tern/intref.py, on every input of small ranges and on
+# the edges of large ones; every run checks every claimed interval (wbig.bc_eval) and the layered net
+# (wbig.bc_run) gives the same wires. tests/test_wire_model.py checks them against the Python spec too.
+from wbig import BC, Aff, bc_new, bc_input, af_w, af_k, af_add, af_sub, bc_eval, bc_layers, bc_run, af_eval, fdiv, pow2
+import wgad
+
+fn rshr_ref(v: int, s: int) -> int {
+    if s == 0 { return v }
+    return bit_shr(v + pow2(s - 1), s)
+}
+
+fn isqrt_ref(a: int) -> int {
+    if a == 0 { return 0 }
+    let x = pow2(bit_shr(wbits(a) + 1, 1))
+    while true {
+        let y = bit_shr(x + fdiv(a, x), 1)
+        if y >= x { return x }
+        x = y
+    }
+    return x
+}
+
+fn wbits(a: int) -> int {
+    let n = 0
+    while bit_shr(a, n) > 0 { n = n + 1 }
+    return n
+}
+
+fn iexp_ref(d: int) -> int {
+    let z = fdiv(-d, 45426)
+    let r = d + z * 45426
+    let cs = [127494503, 515997870, 1070942615, 1073682383]
+    let y = cs[0]
+    for i in 1..4 { y = rshr_ref(y * r, 16) + cs[i] }
+    if z > 40 { return 0 }
+    return rshr_ref(y, min(z, 40))
+}
+
+# every input, both evaluators
+fn run1(c: BC, ly, x: int, out: Aff) -> int {
+    let v = bc_eval(c, [x])
+    let v2 = bc_run(c, ly, [x])
+    for i in 0..len(v) { assert_eq(v[i], v2[i]) }
+    return af_eval(out, v)
+}
+
+fn test_rshr_every_input() {
+    for s in [1, 2, 3, 5, 8] {
+        let c = bc_new()
+        let x = af_w(c, bc_input(c, -300, 700))
+        let y = wgad.g_rshr(c, x, s)
+        let ly = bc_layers(c)
+        for v in -300..701 { assert_eq(run1(c, ly, v, y), rshr_ref(v, s)) }
+    }
+}
+
+fn test_rshr_clamp() {
+    let c = bc_new()
+    let x = af_w(c, bc_input(c, -100000, 100000))
+    let y = wgad.g_rshr_clamp(c, x, 6, 200)
+    let ly = bc_layers(c)
+    for v in [-100000, -12865, -12864, -12833, -12832, -12831, -64, -33, -32, -31, 0, 31, 32, 12767, 12768, 12800, 99999, 100000] {
+        assert_eq(run1(c, ly, v, y), max(-200, min(200, rshr_ref(v, 6))))
+    }
+}
+
+fn test_divk_radix() {
+    for rb in [1, 2, 3] {
+        let c = bc_new()
+        c.opt[0] = rb
+        let x = af_w(c, bc_input(c, -1000, 5000))
+        let (q, r) = wgad.g_divk(c, x, 37, true)
+        let ly = bc_layers(c)
+        for v in -1000..5001 {
+            let vals = bc_eval(c, [v])
+            assert_eq(af_eval(q, vals), fdiv(v, 37))
+            assert_eq(af_eval(r, vals), v - 37 * fdiv(v, 37))
+        }
+    }
+}
+
+fn test_divrt_and_rdiv() {
+    let c = bc_new()
+    let n = af_w(c, bc_input(c, 0, 4000))
+    let d = af_w(c, bc_input(c, 1, 60))
+    let dc = wgad.div_cache(c, d)
+    let (q, r) = wgad.g_divrt(c, n, dc, 4000, true)
+    let p = wgad.g_rdiv(c, n, dc, 4000)
+    let ly = bc_layers(c)
+    for a in [0, 1, 2, 3, 59, 60, 61, 1000, 3999, 4000] {
+        for b in 1..61 {
+            let v = bc_eval(c, [a, b])
+            let v2 = bc_run(c, ly, [a, b])
+            assert_eq(v[len(v) - 1], v2[len(v) - 1])
+            assert_eq(af_eval(q, v), fdiv(a, b))
+            assert_eq(af_eval(r, v), a - b * fdiv(a, b))
+            assert_eq(af_eval(p, v), fdiv(a + bit_shr(b, 1), b))
+        }
+    }
+}
+
+fn test_isqrt() {
+    let c = bc_new()
+    let a = af_w(c, bc_input(c, 0, pow2(40)))
+    let r = wgad.g_isqrt(c, a)
+    let ly = bc_layers(c)
+    let xs = [0, 1, 2, 3, 4, 8, 9, 15, 16, 17, 99, 100, 101, pow2(40), (pow2(40)) - 1, 1048575 * 1048575, 1048576 * 1048576 - 1]
+    for i in 0..300 { push(xs, i) }
+    for x in xs { assert_eq(run1(c, ly, x, r), isqrt_ref(x)) }
+}
+
+fn test_iexp() {
+    for lean in [true, false] {
+        let c = bc_new()
+        let d = af_w(c, bc_input(c, -(pow2(40)), 0))
+        let e = wgad.g_iexp(c, d, lean)
+        let ly = bc_layers(c)
+        let xs = [0, -1, -2, -45425, -45426, -45427, -1408205, -1408206, -1408207, -1862466, -1862465, -(pow2(40))]
+        for i in 0..200 { push(xs, -i * 7919) }
+        for x in xs { assert_eq(run1(c, ly, x, e), iexp_ref(x)) }
+    }
+}
