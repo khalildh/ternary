@@ -11,6 +11,7 @@
 from wbig import BC, Aff, bc_new, bc_input, af_w, af_k, af_eval, bc_eval, bc_layers, bc_run, bc_stats, bc_stats_str, pow2
 import wgad
 import wnet
+from wnet import LayerW, ACfg
 
 fn ints_of(line: str) -> list[int] {
     let out: list[int] = []
@@ -127,6 +128,29 @@ fn load_mat(path: str) -> ints {
 
 fn load_vec(path: str) -> ints { return to_ints(load_tensor(path, "int64", 1)) }
 
+# A layer's weights from a checkpoint directory (examples/hybrid_int_train.tern save_state's files)
+fn load_layer(run: str, l: str) -> LayerW {
+    let qkv = load_mat(run + "/" + l + ".qkv.npy")
+    let eqkv = load_vec(run + "/" + l + ".qkv.e.npy")
+    let D = len(eqkv) / 3
+    return LayerW {
+        ga: load_vec(run + "/" + l + ".ga.npy"),
+        Wq: qkv[0..D * D], eq: eqkv[0..D], Wk: qkv[D * D..2 * D * D], ek: eqkv[D..2 * D],
+        Wv: qkv[2 * D * D..3 * D * D], ev: eqkv[2 * D..3 * D],
+        Wo: load_mat(run + "/" + l + ".o.npy"), eo: load_vec(run + "/" + l + ".o.e.npy"),
+        gm: load_vec(run + "/" + l + ".gm.npy"),
+        Wxy: load_mat(run + "/" + l + ".xy.npy"), exy: load_vec(run + "/" + l + ".xy.e.npy"),
+        C8: load_mat(run + "/" + l + ".C.npy"), eC: load_vec(run + "/" + l + ".C.e.npy"),
+    }
+}
+
+# The RoPE tables (k's, q's) of a file of shape (2, T DH / 2 2) (written by the tests from the spec's tables)
+fn load_tables(path: str) -> (ints, ints) {
+    let t = to_ints(load_tensor(path, "int64", 2))
+    let n = len(t) / 2
+    return (t[0..n], t[n..2 * n])
+}
+
 fn main() {
     let a = args()
     let mode = a[0]
@@ -147,7 +171,7 @@ fn main() {
         let au = inputs(c, 1, 0, parse_int(a[7]))[0]
         let res: list[Aff] = []
         if a[5] == "1" { res = inputs(c, len(e), -wnet.I32MAX, wnet.I32MAX) }
-        let y = wnet.w_lin(c, q, au, W, e, arg(a, 3), arg(a, 4), res)
+        let y = wnet.w_lin(c, q, wgad.g_digits(c, au), W, e, arg(a, 3), arg(a, 4), res)
         print(format("lin {} ({} x {}): {} (built in {} ms)", name, len(e), cols, bc_stats_str(bc_stats(c)),
                      (clock_ns() - t0) / 1000000))
         run_all(c, y, a[6], a[8])
@@ -168,6 +192,67 @@ fn main() {
         print(format("ffn layer {} (D {}, F {}): {} (built in {} ms)", l, D, F, bc_stats_str(bc_stats(c)),
                      (clock_ns() - t0) / 1000000))
         run_all(c, y, a[3], a[4])
+    }
+    if mode == "block" {
+        # block RUN LAYER TABLES IN OUT D0 CQ QL NOUT - H KVQ T: the rows of T positions in, the last NOUT out
+        let W = load_layer(a[1], a[2])
+        let (tk, tq) = load_tables(a[3])
+        let D = len(W.ga)
+        let H = arg(a, 11)
+        let A = ACfg { d0: arg(a, 6), f: len(W.exy) / 2, cq: arg(a, 7), h: H, kvq: arg(a, 12), ql: arg(a, 8),
+                            lean: true, tk: tk, tq: tq }
+        let T = parse_int(a[13])
+        let c = bc_new()
+        let xs: list[list[Aff]] = []
+        for p in 0..T { push(xs, inputs(c, D, -wnet.I32MAX, wnet.I32MAX)) }
+        let ys = wnet.w_block(c, xs, W, A, arg(a, 9))
+        let outs: list[Aff] = []
+        for y in ys {
+            for v in y { push(outs, v) }
+        }
+        print(format("block layer {} (T {}, D {}, H {}, {} output positions): {} (built in {} ms)", a[2], T, D, H,
+                     arg(a, 9), bc_stats_str(bc_stats(c)), (clock_ns() - t0) / 1000000))
+        run_all(c, outs, a[4], a[5])
+    }
+    if mode == "model" {
+        # model DIR TABLES IN OUT: token ids of a window in, every position's logits (V) and group logits (NG) out
+        let dir = a[1]
+        let cfg = load_vec(dir + "/../cfg.npy")
+        let V = cfg[0]
+        let NL = cfg[2]
+        let H = cfg[3]
+        let T = cfg[7]
+        let ql = load_vec(dir + "/../qlevels.npy")[0]
+        let (tk, tq) = load_tables(a[2])
+        let E8 = rshr(cast(load_tensor(dir + "/E.npy", "int16", 2), "int64"), 8)
+        let eE = load_tensor(dir + "/E.e.npy", "int64", 1)
+        let D = shape(E8)[1]
+        let X0 = to_ints(clamp(rshr(E8 * reshape(eE, [V, 1]), 16), -wnet.I32MAX, wnet.I32MAX))
+        let c = bc_new()
+        let toks = inputs(c, T, 0, V - 1)
+        let xs: list[list[Aff]] = []
+        for p in 0..T { push(xs, wnet.w_embed(c, toks[p], X0, V)) }
+        let F = 0
+        for l in 0..NL {
+            let W = load_layer(dir, str(l))
+            F = len(W.exy) / 2
+            let A = ACfg { d0: cfg[10], f: F, cq: cfg[8], h: H, kvq: cfg[5], ql: ql, lean: true, tk: tk, tq: tq }
+            xs = wnet.w_block(c, xs, W, A, T)
+        }
+        let gf = load_vec(dir + "/gf.npy")
+        let EW = to_ints(E8)
+        let G = load_mat(dir + "/grp.npy")
+        let eG = load_vec(dir + "/grp.e.npy")
+        let outs: list[Aff] = []
+        for p in 0..T {
+            let (fq, fa) = wnet.w_inorm(c, xs[p], gf, cfg[10], wnet.inorm_amax(gf, cfg[10]))
+            let dg = wgad.g_digits(c, fa)
+            for y in wnet.w_lin(c, fq, dg, EW, to_ints(eE), 16, wnet.I32MAX, []) { push(outs, y) }
+            for y in wnet.w_lin(c, fq, dg, G, eG, 16, wnet.I32MAX, []) { push(outs, y) }
+        }
+        print(format("model (V {}, D {}, {} layers, H {}, F {}, T {}): {} (built in {} ms)", V, D, NL, H, F, T,
+                     bc_stats_str(bc_stats(c)), (clock_ns() - t0) / 1000000))
+        run_all(c, outs, a[3], a[4])
     }
 }
 

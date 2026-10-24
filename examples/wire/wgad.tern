@@ -297,7 +297,7 @@ fn _new_mult(c: BC, dc: DivCache, k: int) -> Aff {
 fn g_divrt(c: BC, n: Aff, dc: DivCache, qmax: int, want_r: logic) -> (Aff, Aff) {
     let dv = dc.dv
     assert(n.lo >= 0, format("g_divrt: dividend >= 0 (interval [{}, {}])", n.lo, n.hi))
-    if dc.cap[0] == 0 { dc.cap[0] = n.hi + 1 }
+    if len(dc.m) == 0 { dc.cap[0] = max(dc.cap[0], n.hi + 1) }
     assert(n.hi < dc.cap[0], "g_divrt: a dividend past the divisor cache's cap")
     if af_is_k(dv) { return g_divk(c, n, dv.c, want_r) }
     let qm = min(qmax, fdiv(n.hi, dv.lo))

@@ -210,7 +210,7 @@ def layer0_trace(T=8, start=4096):
         par[n] = np.load(CKPT / f"{n}.npy").astype(I64)
     yarn, t0 = HD.rope_of(str(CKPT))
     dec = HD.Decoder(small, par, rows=1, tmax=T, qlevels=HD.qlevels_of(str(CKPT)), yarn=yarn, yarn_t0=t0)
-    rec = {"lin": [], "cube": []}
+    rec = {"lin": [], "cube": [], "x0": H.embed(H.w8(par["E"]), par["E.e"], inv)}
     lin0, cube0 = H.lin, H.cube
 
     def lin(q8, a, W8, e, s2, lim, res=None):
@@ -269,3 +269,26 @@ def test_ffn_next6(runner, tmp_path, trace):
     print(log)
     got = [[int(t) for t in line.split()] for line in out.read_text().splitlines()]
     assert got == [list(map(int, y[0])) for _, y in calls]
+
+
+@native
+@need_next6
+def test_block_next6(runner, tmp_path, trace):
+    """Layer 0 of next6 as one net for the last of 8 positions: the norm, q / k / v of every position (YaRN RoPE, K / V
+    and the query on 4 levels), the attention of the last query over the 8 keys (8 heads: scores, iexp, the integer
+    softmax, the weighted values), quant, o with the residual, and the FFN: the residual stream after the block, bit
+    for bit."""
+    from tern import intref_hybrid_decode as HD
+    T = 8
+    cfg = H.Cfg.load(str(NEXT6))
+    yarn, t0 = HD.rope_of(str(CKPT))
+    tk, tq = H.rope_tables(T, cfg.DH, t0, yarn)
+    tables = tmp_path / "rope.npy"
+    np.save(tables, np.stack([tk.reshape(-1), tq.reshape(-1)]).astype(I64))
+    inp, out = tmp_path / "in.txt", tmp_path / "out.txt"
+    inp.write_text(" ".join(map(str, trace["x0"].reshape(-1))) + "\n")
+    log = run(runner, "block", CKPT, 0, tables, inp, out, cfg.D0, cfg.CQ, HD.qlevels_of(str(CKPT)), 1, "-", cfg.H,
+              cfg.KVQ, T)
+    print(log)
+    got = [int(t) for t in out.read_text().split()]
+    assert got == list(map(int, trace["cube"][T - 1][1][0]))

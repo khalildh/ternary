@@ -12,7 +12,7 @@ from wbig import BC, Aff, LIM, af_k, af_w, af_is_k, af_lin, af_add, af_sub, af_n
 from wbig import bc_op, bc_opf, materialize, wire_of, fdiv, pow2, smul, bits, isqrt_int
 import wgad
 from wgad import g_relu, g_step, g_clamp, g_abs, g_maxlist, g_mulk, g_mul, g_mulc, g_signmul, g_div, g_rshr
-from wgad import g_rshr_clamp, g_divrt, div_cache
+from wgad import g_rshr_clamp, g_divrt, div_cache, Digits, g_digits
 
 let I32MAX = 2147483647
 let QKV_MAX = 1048575              # 2^20 - 1
@@ -80,14 +80,14 @@ fn _buckets(n: int) -> list[list[int]] {
 }
 
 # lin (tern/intref_hybrid.py): y_i = clamp(rshr(acc_i rshr(a e_i, 24), s2), +-lim) with acc = W8 q8;
-# with res (non-empty): clamp(res_i + y_i, +-(2^31 - 1)). W is rows x cols row-major, |W| <= 127.
-fn w_lin(c: BC, q: list[Aff], a: Aff, W: ints, e: ints, s2: int, lim: int, res: list[Aff]) -> list[Aff] {
+# with res (non-empty): clamp(res_i + y_i, +-(2^31 - 1)). W is rows x cols row-major, |W| <= 127. The unit a
+# comes as its digits (wgad.g_digits, shared by the linear maps of one input).
+fn w_lin(c: BC, q: list[Aff], dg: Digits, W: ints, e: ints, s2: int, lim: int, res: list[Aff]) -> list[Aff] {
     let cols = len(q)
     let rows = len(e)
     let qw = wires_of(c, q)
     let bk = _buckets(129)
     let out: list[Aff] = []
-    let dg = wgad.g_digits(c, a)
     for i in 0..rows {
         let acc = w_rowsum(c, qw, W, i, cols, bk)
         let mult = wgad.g_scale_rshr(c, dg, e[i], 24)
@@ -261,8 +261,217 @@ fn w_ffn(c: BC, xm: list[Aff], gm: ints, Wxy: ints, exy: ints, C8: ints, eC: int
     let F = cfg[1]
     let CQ = cfg[2]
     let (hq, ha) = w_inorm(c, xm, gm, D0, inorm_amax(gm, D0))
-    let p = w_lin(c, hq, ha, Wxy, exy, 16, P_MAX, [])
+    let p = w_lin(c, hq, g_digits(c, ha), Wxy, exy, 16, P_MAX, [])
     let (c8, ac) = w_codes(c, p, F, CQ)
     let (xy, axy) = w_pair(c, c8, ac, F)
     return w_cube(c, xy, axy, C8, eC, xm, D0)
+}
+
+# ---- attention and the block -----------------------------------------------------------------
+
+type LayerW = {
+    ga: ints, Wq: ints, eq: ints, Wk: ints, ek: ints, Wv: ints, ev: ints, Wo: ints, eo: ints,
+    gm: ints, Wxy: ints, exy: ints, C8: ints, eC: ints,
+}
+
+# d0: the norms' divisor, f / cq: the codes, h: heads, kvq: K / V levels, ql: query levels (0: none),
+# lean: the Lean bounds in the softmax, tk / tq: the RoPE tables of k / q (positions x DH/2 x (cos, sin), Q14)
+type ACfg = { d0: int, f: int, cq: int, h: int, kvq: int, ql: int, lean: logic, tk: ints, tq: ints }
+
+let IEXP0 = 1073682383               # iexp(0) (Lean iexp_zero)
+
+# RoPE (tern/intref_hybrid_decode.py rope_rows) of one position p: per head, rshr(x1 c - x2 s, 14) and
+# rshr(x1 s + x2 c, 14), clamped to +-(2^20 - 1)
+fn w_rope(c: BC, x: list[Aff], tab: ints, p: int, H: int) -> list[Aff] {
+    let DH = len(x) / H
+    let hd = DH / 2
+    let out: list[Aff] = []
+    for h in 0..H {
+        let o1: list[Aff] = []
+        let o2: list[Aff] = []
+        for j in 0..hd {
+            let x1 = x[h * DH + j]
+            let x2 = x[h * DH + hd + j]
+            let cc = tab[(p * hd + j) * 2]
+            let ss = tab[(p * hd + j) * 2 + 1]
+            let a = af_add(g_mulk(c, x1, cc), g_mulk(c, x2, -ss))
+            let b = af_add(g_mulk(c, x1, ss), g_mulk(c, x2, cc))
+            push(o1, materialize(c, g_rshr_clamp(c, a, 14, QKV_MAX)))
+            push(o2, materialize(c, g_rshr_clamp(c, b, 14, QKV_MAX)))
+        }
+        for y in o1 { push(out, y) }
+        for y in o2 { push(out, y) }
+    }
+    return out
+}
+
+# levels (tern/intref_hybrid.py) of one head vector z, L levels: M = max |z|,
+# n = sign(z) ((2 L |z| + M) // max(2 M, 1)) in -L..L and the scale s = (2 M + L) // (2 L): (n, s), z^ = n s
+fn w_levels(c: BC, z: list[Aff], L: int) -> (list[Aff], Aff) {
+    let ab: list[Aff] = []
+    for x in z { push(ab, g_abs(c, x)) }
+    let M = g_maxlist(c, ab)
+    let M1 = g_clamp(c, M, 1, max(1, M.hi))
+    let dc = div_cache(c, g_mulk(c, M1, 2))
+    dc.cap[0] = (2 * L + 1) * M.hi + 1
+    let ns: list[Aff] = []
+    for d in 0..len(z) {
+        let num = af_claim(af_add(g_mulk(c, ab[d], 2 * L), M), 0, (2 * L + 1) * M.hi)
+        let mag = g_divrt(c, num, dc, L, false).0
+        push(ns, materialize(c, g_signmul(c, z[d], mag)))
+    }
+    let s = g_div(c, af_addk(g_mulk(c, M, 2), L), 2 * L)
+    return (ns, materialize(c, s))
+}
+
+# The softmax of one query's scores S (the causal keys): p_j = ((iexp(S_j - max S) << 15) + (Ss >> 1)) // Ss.
+# lean: Ss >= iexp(0) (Lean row_sum_bounds: the maximum's own term) and p_j <= 2^15 (rdivp_le); without, the
+# divisor is max(Ss, 1) and the quotient's interval is interval arithmetic's.
+fn w_softmax(c: BC, S: list[Aff], lean: logic) -> list[Aff] {
+    let n = len(S)
+    let mx = g_maxlist(c, S)
+    let es: list[Aff] = []
+    for s in S {
+        let d = af_claim(af_sub(s, mx), s.lo - mx.hi, 0)
+        push(es, materialize(c, wgad.g_iexp(c, d, lean)))
+    }
+    let ss = af_sum(es)
+    let qmax = 0
+    if lean {
+        ss = af_claim(ss, IEXP0, n * IEXP0)
+        qmax = pow2(15)
+    } else {
+        ss = g_clamp(c, ss, 1, max(1, ss.hi))
+        qmax = smul(pow2(15), es[0].hi) + 1
+    }
+    let dc = div_cache(c, ss)
+    let ps: list[Aff] = []
+    for e in es { push(ps, materialize(c, wgad.g_rdiv(c, g_mulk(c, e, pow2(15)), dc, qmax))) }
+    return ps
+}
+
+# One query head over the causal keys: scores S_j = rshr((nq . nk_j) sq sk_j isq, 23), the softmax, and
+# O_d = clamp(rshr(sum_j p_j sv_j nv_jd, 11), +-I32MAX). nq . nk_j = sum_d nq_d (nk_jd + L) - L sum_d nq_d.
+fn w_attn_head(c: BC, qn: list[Aff], qs: Aff, ks: list[(list[Aff], Aff)], vs: list[(list[Aff], Aff)], A: ACfg) -> list[Aff] {
+    let DH = len(qn)
+    let L = A.kvq
+    let isq = isqrt_int(fdiv(pow2(30), DH))
+    let corr = g_mulk(c, af_sum(qn), -L)
+    let S: list[Aff] = []
+    for kv in ks {
+        let (kn, kss) = kv
+        let parts: list[Aff] = [corr]
+        for d in 0..DH { push(parts, bc_opf(c, qn[d], af_addk(kn[d], L), 1, 0)) }
+        let qb = 0
+        for x in qn { qb = qb + _bound(x) }
+        let dq = af_claim(af_sum(parts), -L * qb, L * qb)
+        let t2 = g_mul(c, g_mul(c, dq, kss), qs)
+        push(S, materialize(c, g_rshr(c, g_mulk(c, t2, isq), 23)))
+    }
+    let p = w_softmax(c, S, A.lean)
+    let pw: list[Aff] = []
+    let smax = 0
+    for j in 0..len(vs) {
+        push(pw, materialize(c, g_mul(c, p[j], vs[j].1)))
+        smax = max(smax, vs[j].1.hi)
+    }
+    let out: list[Aff] = []
+    let n = len(vs)
+    for d in 0..DH {
+        let parts: list[Aff] = []
+        for j in 0..n { push(parts, bc_opf(c, vs[j].0[d], pw[j], 1, 0)) }
+        let o = af_sum(parts)
+        if A.lean {
+            # Lean softmax_mass: sum_j p_j <= 2^15 + n / 2
+            let b = smul(pow2(15) + n, smul(L, smax))
+            o = af_claim(o, -b, b)
+        }
+        push(out, materialize(c, g_rshr_clamp(c, o, 11, I32MAX)))
+    }
+    return out
+}
+
+fn _heads(x: list[Aff], H: int) -> list[list[Aff]] {
+    let DH = len(x) / H
+    let out: list[list[Aff]] = []
+    for h in 0..H { push(out, x[h * DH..(h + 1) * DH]) }
+    return out
+}
+
+# One block (tern/intref_hybrid_decode.py forward_rows, one layer) over the rows xs of positions 0..T-1:
+# the residual stream after the block at the last nout positions (the earlier ones give only their K, V).
+fn w_block(c: BC, xs: list[list[Aff]], W: LayerW, A: ACfg, nout: int) -> list[list[Aff]] {
+    let T = len(xs)
+    let H = A.h
+    let amax = inorm_amax(W.ga, A.d0)
+    let ks: list[list[(list[Aff], Aff)]] = []    # per head, per position
+    let vs: list[list[(list[Aff], Aff)]] = []
+    for h in 0..H {
+        push(ks, [])
+        push(vs, [])
+    }
+    let qs: list[list[(list[Aff], Aff)]] = []    # per output position, per head
+    for p in 0..T {
+        let (hq, ha) = w_inorm(c, xs[p], W.ga, A.d0, amax)
+        let dg = g_digits(c, ha)
+        let k = w_rope(c, w_lin(c, hq, dg, W.Wk, W.ek, 20, QKV_MAX, []), A.tk, p, H)
+        let v = w_lin(c, hq, dg, W.Wv, W.ev, 20, QKV_MAX, [])
+        let kh = _heads(k, H)
+        let vh = _heads(v, H)
+        for h in 0..H {
+            push(ks[h], w_levels(c, kh[h], A.kvq))
+            push(vs[h], w_levels(c, vh[h], A.kvq))
+        }
+        if p >= T - nout {
+            let q = w_rope(c, w_lin(c, hq, dg, W.Wq, W.eq, 20, QKV_MAX, []), A.tq, p, H)
+            let row: list[(list[Aff], Aff)] = []
+            for qq in _heads(q, H) {
+                if A.ql > 0 { push(row, w_levels(c, qq, A.ql)) } else { push(row, (qq, af_k(1))) }
+            }
+            push(qs, row)
+        }
+    }
+    let outs: list[list[Aff]] = []
+    for i in 0..nout {
+        let p = T - nout + i
+        let O: list[Aff] = []
+        for h in 0..H {
+            let (qn, qsc) = qs[i][h]
+            for y in w_attn_head(c, qn, qsc, ks[h][0..p + 1], vs[h][0..p + 1], A) { push(O, y) }
+        }
+        let (o8, ao) = w_quant(c, O)
+        let xm = w_lin(c, o8, g_digits(c, ao), W.Wo, W.eo, 16, I32MAX, xs[p])
+        push(outs, w_ffn(c, xm, W.gm, W.Wxy, W.exy, W.C8, W.eC, [A.d0, A.f, A.cq]))
+    }
+    return outs
+}
+
+# The embedding of a token id tok (one input wire, 0..V-1): row tok of X0 = clamp(rshr(E8 e, 16), +-I32MAX),
+# a constant table: one-hot bits [tok = v] = relu(tok - v + 1) - 2 relu(tok - v) + relu(tok - v - 1), then
+# x_d = sum_v X0[v][d] [tok = v] (one operation per nonzero entry).
+fn w_embed(c: BC, tok: Aff, X0: ints, V: int) -> list[Aff] {
+    let D = len(X0) / V
+    let oh: list[Aff] = []
+    for v in 0..V {
+        let a = g_relu(c, af_addk(tok, 1 - v))
+        let b = g_relu(c, af_addk(tok, -v))
+        let b2 = g_relu(c, af_addk(tok, -v - 1))
+        push(oh, materialize(c, af_claim(af_lin([(a, 1), (b, -2), (b2, 1)], 0), 0, 1)))
+    }
+    let out: list[Aff] = []
+    for d in 0..D {
+        let parts: list[Aff] = []
+        for v in 0..V {
+            let x = X0[v * D + d]
+            if x != 0 { push(parts, bc_opf(c, af_k(x), oh[v], 1, 0)) }
+        }
+        let lo = 0
+        let hi = 0
+        for v in 0..V {
+            lo = min(lo, X0[v * D + d])
+            hi = max(hi, X0[v * D + d])
+        }
+        push(out, materialize(c, af_claim(af_sum(parts), lo, hi)))
+    }
+    return out
 }
