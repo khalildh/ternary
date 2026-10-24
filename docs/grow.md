@@ -123,6 +123,10 @@ with a larger per-thread array or two passes over the row (and the matching `rul
 one-pass cube GEMM at 8192 terms (as its dW already does), and re-proving the cube's product: acc < 2^35 at F 128 still
 leaves acc·rshr(a'e, 34) < 2^61. The interpreter's simulation checks the kernels' exactness, so the tests would show it.
 
+Whether any of this pays for itself is measured in [growth_experiments.md](growth_experiments.md):
+depth growth beats continuing the smaller model at every rung tried, and reaches a given loss for about
+2.25x less compute than training the final size from scratch -- but not for fewer tokens.
+
 ## Optimizer state
 
 `--opt keep` (default): each source tensor keeps its momentum and rule state (r2, c, t) under its new name; the new
