@@ -1119,6 +1119,53 @@ So, at this scale, of the argument for sharded zero-order pretraining:
 One seed per cell; the differences between arms are 5-40 points, against seed spreads of 0.2-0.5 in the 3-seed
 tables above.
 
+**In tern, at equal wall clock, against backprop on the same network** (`examples/evo_shard.tern`). One compiled
+tern program trains the all-trit, integer-only network of round 9 (trit weights, trit activations, the integer
+hinge, the integer trit update) by either method:
+
+- *The network.* The H units form E experts of 32 units. Each expert standardizes over its own units (round 9's
+  layer with H = 32) and owns its rows of W2, so its logits depend on its trits alone. The net's logits are
+  their sum.
+- *bp.* Round 9's straight-through backprop of the summed logits' hinge (the joint loss), through each expert's
+  centering. With one expert it is `evo_boost_deep.tern`'s backprop at L = 1, trace and trits (tested).
+  Splitting into experts does not hurt it (validation, 60 s, 256 units: 94.02 with one expert, 94.30 with 8).
+- *es.* Sharded trit-ES with each expert's own hinge (or the summed hinges, `loss 1`). Minus the votes is the
+  gradient given to the same trit update.
+
+What made a generation cheap (compiled, one thread, 256 units, 8 experts, 64 members, batch 256): x @ W1 once per
+generation (6 ms), then per member only its 16 probed columns, as `x @ transpose(block)` (int8, the summed axis
+contiguous in both operands: 0.35 ms, against 0.56 ms the other way round); the experts' standardization on
+(B, E, 32) views with the sign as a saturating cast (0.42 ms); and every expert's logits in one batched
+`(E, B, 32) @ (E, 32, 10)` int8 product laid out for SDOT (0.17 ms, against 0.9 ms for the same product in
+int64, or 1.3 ms as ten per-class reductions). A generation went from 0.18 s to 0.105 s. Per example, that is
+3.1 times a backprop step (17 ms for 128 examples), close to the operation count. A naive mode evaluates every
+member from scratch and gives the same trace (tested).
+
+Tuning (60 s, validation, 256 units): η 5,000-80,000, step probability 2^-5 to 2^-3, 16-64 members, batch 128 /
+256, 1-4 units per expert, 8 or 16 experts, margin nnz/4 or nnz/8. All land at 86-89.6%. The best is 8 experts × 2
+units, 64 members, batch 256, η 20,000, nnz/4, step probability 2^-4 (89.60). Fewer members do not help at equal
+time (P = 32: 88.48, P = 16: 86.86). Backprop keeps round 9's tuned setting (η 10,000, nnz/8, batch 128). Both use
+wd 30 and `acc 5`.
+
+Compiled tern, one thread, 180 s, test, 3 seeds, experts of 32 units, 4 runs at a time on the 4-core VM:
+
+| hidden units (experts) | backprop (joint loss) | steps | **sharded ES, own losses** | generations | sharded ES, summed loss |
+|---|---|---|---|---|---|
+| 256 (8) | **92.97 ± 0.21** | 10,590 | 87.45 ± 0.25 | 1,677 | 83.09 ± 0.21 |
+| 1,024 (32) | **93.24 ± 0.17** | 2,681 | 87.25 ± 0.18 | 403 | 78.15 ± 0.51 |
+| 4,096 (128) | **93.44 ± 0.12** | 631 | 84.13 ± 0.20 | 93 | 63.84 ± 2.03 |
+
+- *Backprop wins at every width, by 5.5 to 9.3 points,* and it gains slightly from width; sharded ES loses 3.3
+  points from 256 to 4,096 units, in equal time.
+- *Independent losses matter more the wider the model:* own losses lead the summed loss by 4.4, 9.1 and 20.3
+  points. At equal generations (numpy, above) the per-step dimension penalty is gone; what is left is the cost of
+  a generation, which grows with width × members, like a backprop step but about 3 times larger per example.
+- *Sharded ES plateaus early:* 89.5% on validation at 60 s, 89.9% at 180 s (seed 0, 256 units). Validation reads
+  higher than test for both methods here (backprop 94.3 against 93.0).
+
+Integer sharded ES with the ReLU network of `evo_trit_es.tern` reached 90.03% (above); on round 9's all-trit
+network it reaches 87.5%, against 93.0% for integer straight-through backprop and 95.76% for readout credit.
+
 **What it means.** It is the largest gain to a gradient-free method on this model since block ES, and it
 costs nothing: the same forward passes, only scored per expert. In integer ES it is worth more than block mode
 was (+10.4 against +8.8). It does not change the verdict. Backprop (latent-free) is still ahead (97.84%), and
@@ -1230,6 +1277,10 @@ uv run python evo/boost_deep.py run --steps 50 --layers 3 --hidden 256 --batch 1
 OMP_NUM_THREADS=1 uv run python evo/ternary_evo.py --method es-shard --experts 8 --units 2 --seconds 180 --split test --seed 0 --tag _N8
 OMP_NUM_THREADS=1 uv run python evo/ternary_evo.py --method es-shard --experts 8 --units 2 --seconds 15 --tag _mid --save runs/evo/shard_mid.npz
 OMP_NUM_THREADS=1 uv run python evo/shard_variance.py --init runs/evo/shard_mid.npz --experts 8 --units 2
+uv run python evo/int_es.py export --n 55000 --nt 10000 --data data/evo_full   # --split val --nt 5000 --data data/evo_val
+uv run python -m tern.compiler examples/evo_shard.tern -o build/evo_shard
+TERN_THREADS=1 build/evo_shard es 1000000 256 8 2 64 256 20000 10 2 0 data/evo_full 180 0 0 268435456 0 runs/evo/sh 30 5   # loss 1: summed
+TERN_THREADS=1 build/evo_shard bp 1000000 256 8 2 2 128 10000 10 3 0 data/evo_full 180 0 0 268435456 0 runs/evo/sh 30 5   # backprop
 OMP_NUM_THREADS=1 uv run python evo/ternary_evo.py --method es-shard --hidden 4096 --experts 128 --units 2 --max-steps 400 --seconds 100000 --split test   # width; --loss sum, --method es-block
 OMP_NUM_THREADS=1 uv run python evo/int_es.py full --seconds 180 --hidden 256 --pop 64 --batch 256 --a 134217728 --tau 128 --decay 4 --experts 16 --units 1 --seed 0   # --loss sum
 uv run python -m tern examples/evo_trit_es.tern 20 256 64 256 134217728 128 4 0 runs/evo/int_tern_sh data/evo 1 16 0   # = evo/int_es.py run ... --units 1 --experts 16
