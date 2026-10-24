@@ -10,8 +10,15 @@
 # (u0 = g UNITS mod H, cycling): the members step only those units' incoming and outgoing trits, a child's
 # layer-1 pre-activations are the shared x @ W1 with those columns recomputed, and only those accumulators move.
 #
+# Shard mode (EXPERTS > 1, with UNITS > 0; SOMA, arXiv:2609.37899): the H units form EXPERTS experts of
+# he = H / EXPERTS units, each the monolith on its own units (its own centered ReLU, its rows of W2); the net's
+# logits are the sum of the experts'. Every generation probes UNITS units of every expert from one noise draw,
+# and LOSS picks what ranks expert e's steps: 0 its own fitness (independent losses), 1 the sum of all experts'
+# fitnesses, 2 the fitness of the summed logits. EXPERTS = 1 is block mode.
+#
 #     uv run python evo/int_es.py export                       # data/evo/*.npy (int8 pixels 0..127)
-#     uv run python -m tern examples/evo_trit_es.tern [gens hidden pop batch a tau decay seed out_prefix data_dir units]
+#     uv run python -m tern examples/evo_trit_es.tern [gens hidden pop batch a tau decay seed out_prefix data_dir
+#                                                      units experts loss]
 
 let a = args()
 fn arg(i, d) {
@@ -31,6 +38,9 @@ if len(a) > 8 { OUT = a[8] }
 let DATA = "data/evo"
 if len(a) > 9 { DATA = a[9] }
 let UNITS = arg(10, 0)
+let EXPERTS = arg(11, 1)
+let LOSS = arg(12, 0)
+let HE = H / EXPERTS             # units per expert (H divisible by EXPERTS)
 let A0 = 2863311531              # 2/3 * 2^32: density of nonzero trits at init
 
 let X = load_tensor(DATA + "/xtr.npy", "int8", 2)
@@ -49,8 +59,17 @@ fn head(p, W2, h) {
     return hid @ W2
 }
 
-fn logits(x, W1, W2, h) {
-    return head(x @ W1, W2, h)
+# expert e of p (B, H) and W2 (H, 10): units e he .. e he + he - 1
+fn expert_logits(p, W2, e, he) {
+    return head(transpose(transpose(p)[e * he..e * he + he]), W2[e * he..e * he + he], he)
+}
+
+# the net's logits: the sum of the experts' (one expert: the monolith)
+fn logits(x, W1, W2, ne, he) {
+    let p = x @ W1
+    let z = expert_logits(p, W2, 0, he)
+    for e in 1..ne { z = z + expert_logits(p, W2, e, he) }
+    return z
 }
 
 # integer centered rank weights: 2 rank - (n - 1); rank = members with lower fitness, or equal and a lower index
@@ -97,49 +116,92 @@ for g in 0..GENS {
     let best = 0
     let flips = 0
     if UNITS > 0 {
-        let u0 = (g * UNITS) % H
-        if u0 < 0 { u0 = u0 + H }
-        let blk1 = transpose(transpose(W1)[u0..u0 + UNITS])      # (784, UNITS): a view of W1's columns
-        let blk2 = W2[u0..u0 + UNITS]                            # (UNITS, 10): a view of W2's rows
-        let acc1 = transpose(transpose(a1)[u0..u0 + UNITS])
-        let acc2 = a2[u0..u0 + UNITS]
-        let b1 = cast(blk1, "int64")
-        let b2 = cast(blk2, "int64")
+        let u0 = (g * UNITS) % HE
+        if u0 < 0 { u0 = u0 + HE }
+        let EU = EXPERTS * UNITS
+        # the probed block, expert-major: columns e UNITS .. e UNITS + UNITS - 1 are units e HE + u0 .. of expert e
+        let b1t = zeros("int64", [EU, 784])
+        let b2 = zeros("int64", [EU, 10])
+        for e in 0..EXPERTS {
+            let c = e * HE + u0
+            assign(b1t[e * UNITS..e * UNITS + UNITS], cast(transpose(W1)[c..c + UNITS], "int64"))
+            assign(b2[e * UNITS..e * UNITS + UNITS], cast(W2[c..c + UNITS], "int64"))
+        }
+        let b1 = transpose(b1t)
         let base = x @ W1
         let C1 = []
         let C2 = []
         for j in 0..half {
-            push(C1, cast(b1 + steps(rand32([784, UNITS], SEED, 2 + g * half + j), A), "trit"))
-            push(C2, cast(b2 + steps(rand32([UNITS, 10], SEED + 1, 2 + g * half + j), A), "trit"))
+            push(C1, cast(b1 + steps(rand32([784, EU], SEED, 2 + g * half + j), A), "trit"))
+            push(C2, cast(b2 + steps(rand32([EU, 10], SEED + 1, 2 + g * half + j), A), "trit"))
         }
         for j in 0..half {
-            push(C1, cast(b1 - steps(rand32([784, UNITS], SEED, 2 + g * half + j), A), "trit"))
-            push(C2, cast(b2 - steps(rand32([UNITS, 10], SEED + 1, 2 + g * half + j), A), "trit"))
+            push(C1, cast(b1 - steps(rand32([784, EU], SEED, 2 + g * half + j), A), "trit"))
+            push(C2, cast(b2 - steps(rand32([EU, 10], SEED + 1, 2 + g * half + j), A), "trit"))
         }
-        let fit = []
+        let fit = []                                                 # fit[j][e]: what ranks expert e's steps
+        let score = []                                               # the trace's best
         for j in 0..P {
             let pc = base + 0                                        # a copy; the block's columns replaced
-            assign(transpose(pc)[u0..u0 + UNITS], transpose(x @ C1[j]))
+            let xc = transpose(x @ C1[j])
             let w2c = cast(cast(W2, "int64"), "trit")
-            assign(w2c[u0..u0 + UNITS], C2[j])
-            push(fit, fitness(head(pc, w2c, H), y))
+            for e in 0..EXPERTS {
+                let c = e * HE + u0
+                assign(transpose(pc)[c..c + UNITS], xc[e * UNITS..e * UNITS + UNITS])
+                assign(w2c[c..c + UNITS], C2[j][e * UNITS..e * UNITS + UNITS])
+            }
+            let fe = []
+            let total = 0
+            let z = expert_logits(pc, w2c, 0, HE)
+            for e in 0..EXPERTS {
+                let ze = expert_logits(pc, w2c, e, HE)
+                if e > 0 { z = z + ze }
+                let f = fitness(ze, y)
+                push(fe, f)
+                total = total + f
+            }
+            if LOSS == 2 { total = fitness(z, y) }
+            let fj = []
+            for e in 0..EXPERTS {
+                if LOSS == 0 { push(fj, fe[e]) } else { push(fj, total) }
+            }
+            push(fit, fj)
+            push(score, total)
         }
-        let wgt = rank_weights(fit)
-        let v1 = zeros("int64", [784, UNITS])
-        let v2 = zeros("int64", [UNITS, 10])
-        best = fit[0]
+        let wgt = []                                                 # wgt[e][j]: expert e's own centered ranks
+        for e in 0..EXPERTS {
+            let col = []
+            for j in 0..P { push(col, fit[j][e]) }
+            push(wgt, rank_weights(col))
+        }
+        let v1 = zeros("int64", [784, EU])
+        let v2 = zeros("int64", [EU, 10])
+        best = score[0]
         for i in 0..P {
-            v1 = v1 + (cast(C1[i], "int64") - b1) * wgt[i]
-            v2 = v2 + (cast(C2[i], "int64") - b2) * wgt[i]
-            best = max(best, fit[i])
+            let wc = []                                              # the weight of each probed column
+            for e in 0..EXPERTS {
+                for k in 0..UNITS { push(wc, wgt[e][i]) }
+            }
+            let wt = tensor(wc, "int64")
+            v1 = v1 + (cast(C1[i], "int64") - b1) * wt
+            v2 = v2 + (cast(C2[i], "int64") - b2) * reshape(wt, [EU, 1])
+            best = max(best, score[i])
         }
-        let (n1, na1, f1) = update(blk1, acc1, v1, TAU, D)
-        let (n2, na2, f2) = update(blk2, acc2, v2, TAU, D)
-        assign(blk1, n1)
-        assign(acc1, na1)
-        assign(blk2, n2)
-        assign(acc2, na2)
-        flips = f1 + f2
+        for e in 0..EXPERTS {
+            let c = e * HE + u0
+            let k = e * UNITS
+            let blk1 = transpose(transpose(W1)[c..c + UNITS])      # (784, UNITS): a view of W1's columns
+            let blk2 = W2[c..c + UNITS]                            # (UNITS, 10): a view of W2's rows
+            let acc1 = transpose(transpose(a1)[c..c + UNITS])
+            let acc2 = a2[c..c + UNITS]
+            let (n1, na1, f1) = update(blk1, acc1, transpose(transpose(v1)[k..k + UNITS]), TAU, D)
+            let (n2, na2, f2) = update(blk2, acc2, v2[k..k + UNITS], TAU, D)
+            assign(blk1, n1)
+            assign(acc1, na1)
+            assign(blk2, n2)
+            assign(acc2, na2)
+            flips = flips + f1 + f2
+        }
     } else {
         let C1 = []
         let C2 = []
@@ -158,7 +220,7 @@ for g in 0..GENS {
             push(C2, cast(w2 - d2, "trit"))
         }
         let fit = []
-        for j in 0..P { push(fit, fitness(logits(x, C1[j], C2[j], H), y)) }
+        for j in 0..P { push(fit, fitness(logits(x, C1[j], C2[j], 1, H), y)) }
         let wgt = rank_weights(fit)
         let v1 = zeros("int64", [784, H])
         let v2 = zeros("int64", [H, 10])
@@ -179,7 +241,7 @@ for g in 0..GENS {
     print(format("gen {} best {} flips {}", g, best, flips))
 }
 
-let correct = tsum(cast(eq(targmax(logits(XT, W1, W2, H)), YT), "int64"))
+let correct = tsum(cast(eq(targmax(logits(XT, W1, W2, EXPERTS, HE)), YT), "int64"))
 print(format("test {} / {}", correct, len(YT)))
 save_tensor(OUT + "_w1.npy", W1)          # OUT: a path prefix in an existing directory
 save_tensor(OUT + "_w2.npy", W2)

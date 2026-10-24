@@ -18,6 +18,13 @@ Block mode (--units U > 0): only hidden units u0 .. u0 + U - 1 (u0 = g U mod H) 
 over their (784, U) and (U, 10) trits only, children recompute those U columns of the shared x @ W1, and only
 their accumulators move. About 6 times more generations per second, +8.8 points in 3 minutes.
 
+Shard mode (--experts E > 1 with --units U; SOMA, arXiv:2609.37899): the H units form E experts of He = H / E
+units. Expert e is the monolith on its units: h_e = max(He p_e - rowsum(p_e), 0), z_e = h_e @ W2_e; the net's
+logits are z = sum_e z_e. Each generation probes units u0 .. u0 + U - 1 of every expert (u0 = g U mod He), from one
+noise draw over the (784, E U) and (E U, 10) block (expert-major columns). --loss picks the fitness that ranks
+expert e's steps: indep (0) its own pairwise wins, sum (1) the sum of all experts' wins, ens (2) the wins of z.
+E = 1 is block mode, bit for bit.
+
     uv run python evo/int_es.py export --n 10000 --nt 2000          # data/evo/*.npy for tern (--data DIR)
     uv run python evo/int_es.py run --gens 30 --out runs/evo/int_ref # reference trits + trace
     uv run python evo/int_es.py full --seconds 180 --seed 0          # the same algorithm on all of MNIST
@@ -54,11 +61,13 @@ def rshr(v, s):
 
 
 class IntES:
-    def __init__(self, x, y, H=64, P=16, B=64, A=1 << 26, TAU=64, D=3, seed=1, U=0):
+    def __init__(self, x, y, H=64, P=16, B=64, A=1 << 26, TAU=64, D=3, seed=1, U=0, E=1, LOSS=0):
         self.x, self.y = x.astype(np.int64), y.astype(np.int64)
         self.H, self.P, self.B, self.A, self.TAU, self.D, self.seed = H, P, B, A, TAU, D, seed
         self.U = U   # block mode: > 0 probes only hidden units u0 .. u0 + U - 1, u0 = g U mod H
         assert U == 0 or H % U == 0
+        self.E, self.He, self.LOSS = E, H // E, LOSS   # shard mode: E experts of He units (E = 1: the monolith)
+        assert H % E == 0 and (E == 1 or (U > 0 and self.He % U == 0))
         self.W1 = steps(rand32((784, H), seed, 0), A0)
         self.W2 = steps(rand32((H, 10), seed + 1, 0), A0)
         self.a1 = np.zeros((784, H), np.int64)
@@ -69,8 +78,23 @@ class IntES:
         return self.head(x @ W1, W2)
 
     def head(self, p, W2):
-        h = np.maximum(self.H * p - p.sum(-1, keepdims=True), 0)
-        return h @ W2
+        return self.expert_logits(p, W2).sum(1)
+
+    def expert_logits(self, p, W2):
+        """p (B, H) -> (B, E, 10): each expert's centered ReLU over its own He units, then its rows of W2."""
+        E, He = self.E, self.He
+        pe = p.reshape(len(p), E, He)
+        h = np.maximum(He * pe - pe.sum(-1, keepdims=True), 0)
+        return np.einsum("beh,eho->beo", h, W2.reshape(E, He, 10))
+
+    def fitnesses(self, p, W2, y):
+        """Per-expert fitness (E,) that ranks each expert's steps, and the member's score (the trace's best)."""
+        z = self.expert_logits(p, W2)
+        if self.LOSS == 2:
+            f = self.fitness(z.sum(1), y)
+            return np.full(self.E, f), f
+        fe = np.array([self.fitness(z[:, e], y) for e in range(self.E)], np.int64)
+        return (fe if self.LOSS == 0 else np.full(self.E, fe.sum())), int(fe.sum())
 
     def fitness(self, z, y):
         zy = np.take_along_axis(z, y[:, None], 1)
@@ -115,30 +139,36 @@ class IntES:
         return max(fit), flips
 
     def block_step(self, x, y):
-        """Block (neuron-wise) generation: only units u0 .. u0 + U - 1 are probed, every member steps each of
-        their trits with probability A / 2^32, and only their accumulators move (no decay elsewhere)."""
-        P, half, g, U = self.P, self.P // 2, self.g, self.U
-        u0 = (g * U) % self.H
-        cols = slice(u0, u0 + U)
+        """Block (neuron-wise) generation: only units u0 .. u0 + U - 1 (of every expert) are probed, every member
+        steps each of their trits with probability A / 2^32, and only their accumulators move (no decay elsewhere)."""
+        P, half, g, U, E, He = self.P, self.P // 2, self.g, self.U, self.E, self.He
+        u0 = (g * U) % He
+        cols = np.concatenate([e * He + u0 + np.arange(U) for e in range(E)])
         B1, B2 = self.W1[:, cols], self.W2[cols, :]
-        d1 = [steps(rand32((784, U), self.seed, 2 + g * half + j), self.A) for j in range(half)]
-        d2 = [steps(rand32((U, 10), self.seed + 1, 2 + g * half + j), self.A) for j in range(half)]
+        d1 = [steps(rand32((784, E * U), self.seed, 2 + g * half + j), self.A) for j in range(half)]
+        d2 = [steps(rand32((E * U, 10), self.seed + 1, 2 + g * half + j), self.A) for j in range(half)]
         C1 = [np.clip(B1 + d, -1, 1) for d in d1] + [np.clip(B1 - d, -1, 1) for d in d1]
         C2 = [np.clip(B2 + d, -1, 1) for d in d2] + [np.clip(B2 - d, -1, 1) for d in d2]
         xf = x.astype(np.float64)
         base = np.rint(xf @ self.W1.astype(np.float64)).astype(np.int64)    # exact: |p| < 2^53
-        fit = []
+        fit, score = [], []
         for c1, c2 in zip(C1, C2):
             p = base.copy()
             p[:, cols] = np.rint(xf @ c1.astype(np.float64)).astype(np.int64)
             w2 = self.W2.copy()
             w2[cols, :] = c2
-            fit.append(self.fitness(self.head(p, w2), y))
-        rank = np.empty(P, np.int64)
-        rank[np.argsort(fit, kind="stable")] = np.arange(P)
-        w = 2 * rank - (P - 1)
-        v1 = sum(int(w[j]) * (C1[j] - B1) for j in range(P))
-        v2 = sum(int(w[j]) * (C2[j] - B2) for j in range(P))
+            f, s = self.fitnesses(p, w2, y)
+            fit.append(f)
+            score.append(s)
+        fit = np.array(fit)                                       # (P, E)
+        w = np.empty((P, E), np.int64)
+        for e in range(E):                                        # each expert's own centered ranks
+            rank = np.empty(P, np.int64)
+            rank[np.argsort(fit[:, e], kind="stable")] = np.arange(P)
+            w[:, e] = 2 * rank - (P - 1)
+        wc = np.repeat(w, U, 1)                                   # (P, E U): the weight of each probed column
+        v1 = sum(wc[j][None, :] * (C1[j] - B1) for j in range(P))
+        v2 = sum(wc[j][:, None] * (C2[j] - B2) for j in range(P))
         flips = 0
         for W, a, v, sl in ((self.W1, self.a1, v1, (slice(None), cols)), (self.W2, self.a2, v2, (cols, slice(None)))):
             ab = np.clip(a[sl] - rshr(a[sl], self.D) + v, -2 * self.TAU, 2 * self.TAU)
@@ -150,7 +180,7 @@ class IntES:
             a[sl] = ab
             W[sl] = new
         self.g += 1
-        return max(fit), flips
+        return max(score), flips
 
     def correct(self, x, y):
         p = np.rint(x.astype(np.float64) @ self.W1.astype(np.float64)).astype(np.int64)  # exact: |p| < 2^53
@@ -175,7 +205,9 @@ def main():
     ap.add_argument("--a", type=int, default=1 << 26)
     ap.add_argument("--tau", type=int, default=64)
     ap.add_argument("--decay", type=int, default=3)
-    ap.add_argument("--units", type=int, default=0, help="block mode: hidden units probed per generation")
+    ap.add_argument("--units", type=int, default=0, help="block mode: hidden units probed per generation (per expert)")
+    ap.add_argument("--experts", type=int, default=1, help="shard mode: experts (needs --units)")
+    ap.add_argument("--loss", choices=["indep", "sum", "ens"], default="indep", help="shard mode: what ranks an expert")
     ap.add_argument("--data", default=DATA)
     ap.add_argument("--tag", default="")
     ap.add_argument("--out", default=os.path.join(RUNS, "evo", "int_ref"))
@@ -189,7 +221,8 @@ def main():
         np.save(os.path.join(args.data, "yte.npy"), yte[:args.nt].astype(np.int64))
         print(f"exported {args.n} train / {args.nt} test to {args.data}")
         return
-    kw = dict(H=args.hidden, P=args.pop, B=args.batch, A=args.a, TAU=args.tau, D=args.decay, seed=args.seed, U=args.units)
+    kw = dict(H=args.hidden, P=args.pop, B=args.batch, A=args.a, TAU=args.tau, D=args.decay, seed=args.seed, U=args.units,
+              E=args.experts, LOSS=["indep", "sum", "ens"].index(args.loss))
     if args.cmd == "run":  # the tern program's exact setting: exported subset, fixed generations
         x, y = np.load(os.path.join(args.data, "xtr.npy")), np.load(os.path.join(args.data, "ytr.npy"))
         xt, yt = np.load(os.path.join(args.data, "xte.npy")), np.load(os.path.join(args.data, "yte.npy"))
