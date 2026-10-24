@@ -262,43 +262,39 @@ fn g_rshr_clamp(c: BC, x: Aff, s: int, lim: int) -> Aff {
 # (floor(n / dv), n mod dv) for n >= 0 and a runtime divisor dv >= 1, the quotient proved <= qmax.
 # The divisor's multiples t b^l dv are one operation each (shared by every division by the same dv:
 # pass the same cache); a check after the top digit asserts the quotient bound on every run.
-# The multiples t b^l dv are capped: one past the largest dividend the cache's divisions see (cap, set by
-# the first), a multiple is k min(dv, ceil(cap / k)): exact wherever it can be <= the remainder, and >= cap
-# (so its comparison is false) elsewhere, so no multiple leaves +-LIM.
-type DivCache = { dv: Aff, m: map[int, Aff], cap: list[int] }
+# A multiple k dv that could leave +-LIM is capped for the dividends below cap: k min(dv, ceil(cap / k)) is
+# exact wherever it can be <= the remainder, and >= cap (its comparison false) elsewhere. The cache keeps each
+# multiple with the cap it is good for (LIM: not capped).
+type DivCache = { dv: Aff, m: map[int, (Aff, int)] }
 
 fn div_cache(c: BC, dv: Aff) -> DivCache {
     assert(dv.lo >= 1, "g_divrt: divisor >= 1")
     let d = dv
     if len(dv.w) > 1 { d = materialize(c, dv) }
-    return DivCache { dv: d, m: map_new(), cap: [0] }
+    return DivCache { dv: d, m: map_new() }
 }
 
-fn _mult(c: BC, dc: DivCache, k: int) -> Aff {
+fn _mult(c: BC, dc: DivCache, k: int, need: int) -> Aff {
     if k == 1 { return dc.dv }
-    return match map_get(dc.m, k) {
-        Some(a) => a
-        None => _new_mult(c, dc, k)
+    let hit = map_get(dc.m, k)
+    if is_some(hit) {
+        let (a, cap) = unwrap(hit)
+        if cap >= need { return a }
     }
-}
-
-fn _new_mult(c: BC, dc: DivCache, k: int) -> Aff {
-    let cap = dc.cap[0]
     let d = dc.dv
-    if smul(k, d.hi) > cap {
-        let ck = fdiv(cap + k - 1, k)
-        d = g_clamp(c, d, d.lo, max(d.lo, ck))
+    let cap = LIM
+    if smul(k, d.hi) > need {
+        cap = need
+        d = g_clamp(c, d, d.lo, max(d.lo, fdiv(need + k - 1, k)))
     }
     let a = bc_opf(c, af_k(k), d, 1, 0)
-    map_set(dc.m, k, a)
+    map_set(dc.m, k, (a, cap))
     return a
 }
 
 fn g_divrt(c: BC, n: Aff, dc: DivCache, qmax: int, want_r: logic) -> (Aff, Aff) {
     let dv = dc.dv
     assert(n.lo >= 0, format("g_divrt: dividend >= 0 (interval [{}, {}])", n.lo, n.hi))
-    if len(dc.m) == 0 { dc.cap[0] = max(dc.cap[0], n.hi + 1) }
-    assert(n.hi < dc.cap[0], "g_divrt: a dividend past the divisor cache's cap")
     if af_is_k(dv) { return g_divk(c, n, dv.c, want_r) }
     let qm = min(qmax, fdiv(n.hi, dv.lo))
     if qm <= 0 {
@@ -319,14 +315,14 @@ fn g_divrt(c: BC, n: Aff, dc: DivCache, qmax: int, want_r: logic) -> (Aff, Aff) 
     for li in 0..L {
         let dig: list[Aff] = []
         for t in 1..b {
-            let m = _mult(c, dc, t * bl)
+            let m = _mult(c, dc, t * bl, n.hi + 1)
             if m.lo > r.hi { break }
             push(dig, g_step(c, af_sub(r, m), 0))
         }
         let nd = len(dig)
         if nd > 0 {
             let digit = af_claim(af_sum(dig), 0, nd)
-            let m1 = _mult(c, dc, bl)
+            let m1 = _mult(c, dc, bl, n.hi + 1)
             if li < L - 1 | want_r | li == 0 {
                 let big_r = bc_opf(c, m1, digit, 0, min(smul(nd, m1.hi), r.hi))
                 r = af_claim(af_sub(r, big_r), 0, min(r.hi, m1.hi - 1))
@@ -335,7 +331,7 @@ fn g_divrt(c: BC, n: Aff, dc: DivCache, qmax: int, want_r: logic) -> (Aff, Aff) 
             }
             if bl == 1 { push(parts, digit) } else { push(parts, bc_opf(c, af_k(bl), digit, 0, nd * bl)) }
         } else {
-            if li == 0 { bc_check0(c, af_addk(af_sub(r, _mult(c, dc, bl)), 1)) }
+            if li == 0 { bc_check0(c, af_addk(af_sub(r, _mult(c, dc, bl, n.hi + 1)), 1)) }
         }
         bl = bit_shr(bl, rb)
     }
@@ -428,15 +424,32 @@ fn g_iexp(c: BC, d: Aff, lean: logic) -> Aff {
     if lean { cut = IEXP_CUT }
     let nd = g_clamp(c, af_neg(d), 0, cut)
     let zmax = fdiv(nd.hi, LN2_S)
-    # the thermometer of z = nd // LN2_S and r = z LN2_S - nd in (-LN2_S, 0]
-    let us: list[Aff] = []
-    let rr = nd
-    for t in 1..zmax + 1 {
-        let u = g_step(c, nd, t * LN2_S)
-        push(us, u)
-        rr = af_sub(rr, g_mulk(c, u, LN2_S))
+    # z = nd // LN2_S digit by digit (radix 4) and rr = nd - z LN2_S; each digit's threshold bits beta_t
+    # give its factor of 2^z: 2^(4^l digit) = 1 + sum_t (2^(4^l t) - 2^(4^l (t - 1))) beta_t
+    let r0 = nd
+    let factors: list[Aff] = []
+    let pl = 1
+    while pl * 4 <= zmax { pl = pl * 4 }
+    while pl >= 1 {
+        let wl = pl * LN2_S
+        let fp: list[Aff] = [af_k(1)]
+        let dig: list[Aff] = []
+        for t in 1..4 {
+            if t * wl <= r0.hi {
+                let bt = g_step(c, r0, t * wl)
+                push(dig, bt)
+                push(fp, g_mulk(c, bt, pow2(pl * t) - pow2(pl * (t - 1))))
+            }
+        }
+        if len(dig) > 0 {
+            let digit = af_claim(af_sum(dig), 0, len(dig))
+            r0 = af_claim(af_sub(r0, bc_opf(c, af_k(wl), digit, 0, min(len(dig) * wl, r0.hi))), 0, min(r0.hi, wl - 1))
+            if len(r0.w) > c.opt[1] { r0 = materialize(c, r0) }
+            push(factors, af_claim(af_sum(fp), 1, pow2(pl * len(dig))))
+        }
+        pl = pl / 4
     }
-    rr = af_claim(rr, 0, LN2_S - 1)
+    let rr = r0
     if len(rr.w) > 1 { rr = materialize(c, rr) }
     let r = af_neg(rr)
     let y = af_k(EXP_C[0])
@@ -447,15 +460,16 @@ fn g_iexp(c: BC, d: Aff, lean: logic) -> Aff {
         if len(y.w) > 1 { y = materialize(c, y) }
     }
     if zmax == 0 { return y }
-    # rshr(y, z) = floor((y + h) / 2^z), h = 2^(z-1) for z >= 1: h = u_1 + sum_{t >= 2} 2^(t-2) u_t and
-    # 2^z = 2 h + 1 - u_1. Past zs, the smallest z with 2^(z-1) > y.hi, the result is 0 whatever z is, so
-    # 2^z and h stop growing there (interval arithmetic: y < 2^30 gives zs = 31).
+    # rshr(y, z) = floor((y + 2^(z-1) [z >= 1]) / 2^z) = floor((2 y + 2^z - 1 + u_1) / 2^(z+1)), u_1 = [z >= 1].
+    # Past zs, the smallest z with 2^(z-1) > y.hi, the result is 0 whatever z is, so 2^z is clamped there
+    # (interval arithmetic: y < 2^30 gives zs = 31).
     let zs = 1
     while pow2(zs - 1) <= y.hi { zs = zs + 1 }
-    let zt = min(zmax, zs)
-    let hparts: list[Aff] = [us[0]]
-    for t in 2..zt + 1 { push(hparts, g_mulk(c, us[t - 1], pow2(t - 2))) }
-    let h = materialize(c, af_claim(af_sum(hparts), 0, pow2(zt - 1)))
-    let dv = af_claim(af_lin([(h, 2), (us[0], -1)], 1), 1, pow2(zt))
-    return g_divrt(c, af_add(y, h), div_cache(c, dv), y.hi, false).0
+    let d2 = factors[0]
+    for i in 1..len(factors) { d2 = materialize(c, g_mul(c, d2, factors[i])) }
+    d2 = g_clamp(c, d2, 1, pow2(zs))
+    let u1 = g_step(c, nd, LN2_S)
+    let dv = af_claim(g_mulk(c, d2, 2), 2, pow2(zs + 1))
+    let num = af_claim(af_lin([(g_mulk(c, y, 2), 1), (d2, 1), (u1, 1)], -1), 0, 2 * y.hi + pow2(zs))
+    return g_divrt(c, num, div_cache(c, dv), y.hi, false).0
 }

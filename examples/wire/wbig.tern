@@ -46,10 +46,10 @@ type Aff = { w: list[int], k: list[int], c: int, lo: int, hi: int }
 fn bc_new() -> BC {
     let c = BC {
         kind: [], val: [], depth: [], lo: [], hi: [], off: [], gof: [], sl: [], t: [], inputs: [],
-        consts: map_new(), scaled: map_new(), relus: map_new(), opt: [2, 24],
+        consts: map_new(), scaled: map_new(), relus: map_new(), opt: [2, 4],
     }
     bc_const(c, 1)                   # wire 0: the constant 1
-    let o = env("WBIG_OPT")          # "radix bits,materialize past" (measurements; default 2,24)
+    let o = env("WBIG_OPT")          # "radix bits,materialize past" (measurements; default 2,4)
     if len(o) > 0 {
         let p = split(o, ",")
         c.opt[0] = parse_int(p[0])

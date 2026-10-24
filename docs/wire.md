@@ -75,6 +75,9 @@ A plain trit layer y = W x compiled to shared additions with no weight arrays: [
 Theorems for the gadgets and `learn` blocks over trit-weight layers (the `adapt` module): [wire_proofs.md](wire_proofs.md)
 (`examples/wire/proofs.tern`, `learn_wire.tern`).
 A proved patch inside the integer model (a compiled adder, silent elsewhere bit for bit): [wire_patch.md](wire_patch.md).
+The trained integer hybrid itself as wire nets (runs/next6's linear maps, triadic FFN, a whole block with attention
+and a small whole model, bit for bit against the spec, with measured sizes and the whole forward extrapolated):
+[wire_model.md](wire_model.md) (`examples/wire/wbig.tern`, `wgad.tern`, `wnet.tern`, `wmodel_run.tern`).
 
 ## Limits and next steps
 

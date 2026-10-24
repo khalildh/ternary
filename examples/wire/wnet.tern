@@ -313,7 +313,6 @@ fn w_levels(c: BC, z: list[Aff], L: int) -> (list[Aff], Aff) {
     let M = g_maxlist(c, ab)
     let M1 = g_clamp(c, M, 1, max(1, M.hi))
     let dc = div_cache(c, g_mulk(c, M1, 2))
-    dc.cap[0] = (2 * L + 1) * M.hi + 1
     let ns: list[Aff] = []
     for d in 0..len(z) {
         let num = af_claim(af_add(g_mulk(c, ab[d], 2 * L), M), 0, (2 * L + 1) * M.hi)
@@ -472,6 +471,51 @@ fn w_embed(c: BC, tok: Aff, X0: ints, V: int) -> list[Aff] {
             hi = max(hi, X0[v * D + d])
         }
         push(out, materialize(c, af_claim(af_sum(parts), lo, hi)))
+    }
+    return out
+}
+
+# The embedding of a trit E (W8 in -1..1, next6's etrit=1) over its rows v0..v1-1: row v of the table is
+# rshr(E8[v] e_v, 16), whose entries are rshr(e_v, 16), 0 or rshr(-e_v, 16), so with P_v = rshr(e_v, 16) [tok = v]
+# and Q_v = rshr(-e_v, 16) [tok = v] (one operation each) x_d is one sum of +1 trits over E's column d.
+fn w_embed_trit(c: BC, tok: Aff, E8: ints, e: ints, v0: int, v1: int) -> list[Aff] {
+    let D = len(E8) / (v1 - v0)
+    let pw: list[int] = []
+    let qw: list[int] = []
+    let pv: list[int] = []
+    let qv: list[int] = []
+    for v in v0..v1 {
+        let a = g_relu(c, af_addk(tok, 1 - v))
+        let b = g_relu(c, af_addk(tok, -v))
+        let b2 = g_relu(c, af_addk(tok, -v - 1))
+        let oh = materialize(c, af_claim(af_lin([(a, 1), (b, -2), (b2, 1)], 0), 0, 1))
+        let p = bit_shr(e[v - v0] + 32768, 16)
+        let q = bit_shr(-e[v - v0] + 32768, 16)
+        push(pv, p)
+        push(qv, q)
+        push(pw, wire_of(c, bc_opf(c, af_k(p), oh, 0, p)))
+        push(qw, wire_of(c, bc_opf(c, af_k(q), oh, q, 0)))
+    }
+    let out: list[Aff] = []
+    for d in 0..D {
+        let tw: list[int] = []
+        let tk: list[int] = []
+        let lo = 0
+        let hi = 0
+        for v in v0..v1 {
+            let t = E8[(v - v0) * D + d]
+            if t == 1 {
+                push(tw, pw[v - v0])
+                push(tk, 1)
+                hi = max(hi, pv[v - v0])
+            }
+            if t == -1 {
+                push(tw, qw[v - v0])
+                push(tk, 1)
+                lo = min(lo, qv[v - v0])
+            }
+        }
+        push(out, materialize(c, Aff { w: tw, k: tk, c: 0, lo: lo, hi: hi }))
     }
     return out
 }

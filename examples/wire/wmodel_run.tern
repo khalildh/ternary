@@ -118,6 +118,37 @@ fn gadget(spec: list[str]) -> (BC, list[Aff]) {
         for x in c8 { push(outs, x) }
         for x in ac { push(outs, x) }
     }
+    if name == "softmax" {
+        # softmax LEAN N SMAX: N scores in +-SMAX -> N probabilities (Q15)
+        let S = inputs(c, arg(spec, 2), -arg(spec, 3), arg(spec, 3))
+        for p in wnet.w_softmax(c, S, arg(spec, 1) == 1) { push(outs, p) }
+    }
+    if name == "attn" {
+        # attn LEAN N: one head (DH 96, 4 levels) of one query over N keys (the measure's inputs)
+        let n = arg(spec, 2)
+        let A = ACfg { d0: 768, f: 0, cq: 45, h: 8, kvq: 4, ql: 4, lean: arg(spec, 1) == 1, tk: to_ints(tensor([0], "int64")),
+                       tq: to_ints(tensor([0], "int64")) }
+        let qn = inputs(c, 96, -4, 4)
+        let qs = inputs(c, 1, 0, 262144)[0]
+        let ks: list[(list[Aff], Aff)] = []
+        let vs: list[(list[Aff], Aff)] = []
+        for j in 0..n {
+            push(ks, (inputs(c, 96, -4, 4), inputs(c, 1, 0, 262144)[0]))
+            push(vs, (inputs(c, 96, -4, 4), inputs(c, 1, 0, 262144)[0]))
+        }
+        for y in wnet.w_attn_head(c, qn, qs, ks, vs, A) { push(outs, y) }
+    }
+    if name == "inorm" {
+        # inorm N D0 g_1 .. g_N: (q (N), a) of x in +-(2^31 - 1)
+        let n = arg(spec, 1)
+        let gl: list[int] = []
+        for i in 0..n { push(gl, arg(spec, 3 + i)) }
+        let g = to_ints(tensor(gl, "int64"))
+        let x = inputs(c, n, -wnet.I32MAX, wnet.I32MAX)
+        let (q, a) = wnet.w_inorm(c, x, g, arg(spec, 2), wnet.inorm_amax(g, arg(spec, 2)))
+        for y in q { push(outs, y) }
+        push(outs, a)
+    }
     assert(len(outs) > 0, "wmodel_run: unknown gadget " + name)
     return (c, outs)
 }
@@ -127,6 +158,207 @@ fn load_mat(path: str) -> ints {
 }
 
 fn load_vec(path: str) -> ints { return to_ints(load_tensor(path, "int64", 1)) }
+
+fn piece(name: str, c: BC) -> list[int] {
+    let st = bc_stats(c)
+    print(format("piece {}: {}", name, bc_stats_str(st)))
+    return st
+}
+
+# Sizes of next6's pieces (docs/wire_model.md): every layer's per-token parts with its own weights, one attention
+# head over n keys, the final norm, the head and the embedding in chunks of rows; then the whole forward.
+fn measure(run: str, tables: str, T: int, chunk: int) {
+    let (tk, tq) = load_tables(tables)
+    let cfg = load_vec(run + "/../cfg.npy")
+    let V = cfg[0]
+    let D = cfg[1]
+    let NL = cfg[2]
+    let H = cfg[3]
+    let KVQ = cfg[5]
+    let CQ = cfg[8]
+    let D0 = cfg[10]
+    let NG = cfg[11]
+    let ql = load_vec(run + "/../qlevels.npy")[0]
+    let DH = D / H
+    let pos = len(tk) / DH - 1                          # the RoPE tables' last position
+    let tok_layer: list[int] = [0, 0, 0, 0, 0, 0, 0]    # sums over the layers of the per-token parts
+    let depth_layer = 0
+    for l in 0..NL {
+        let W = load_layer(run, str(l))
+        let A = ACfg { d0: D0, f: len(W.exy) / 2, cq: CQ, h: H, kvq: KVQ, ql: ql, lean: true, tk: tk, tq: tq }
+        # norm, q k v, RoPE, levels of q, k, v
+        let c = bc_new()
+        let x = inputs(c, D, -wnet.I32MAX, wnet.I32MAX)
+        let (hq, ha) = wnet.w_inorm(c, x, W.ga, D0, wnet.inorm_amax(W.ga, D0))
+        let dg = wgad.g_digits(c, ha)
+        let k = wnet.w_rope(c, wnet.w_lin(c, hq, dg, W.Wk, W.ek, 20, wnet.QKV_MAX, []), tk, pos, H)
+        let v = wnet.w_lin(c, hq, dg, W.Wv, W.ev, 20, wnet.QKV_MAX, [])
+        let q = wnet.w_rope(c, wnet.w_lin(c, hq, dg, W.Wq, W.eq, 20, wnet.QKV_MAX, []), tq, pos, H)
+        for h in 0..H {
+            wnet.w_levels(c, k[h * DH..(h + 1) * DH], KVQ)
+            wnet.w_levels(c, v[h * DH..(h + 1) * DH], KVQ)
+            wnet.w_levels(c, q[h * DH..(h + 1) * DH], ql)
+        }
+        let s1 = piece(format("layer {} attention input (norm, q k v, RoPE, levels)", l), c)
+        let c2 = bc_new()
+        let O = inputs(c2, D, -wnet.I32MAX, wnet.I32MAX)
+        let res = inputs(c2, D, -wnet.I32MAX, wnet.I32MAX)
+        let (o8, ao) = wnet.w_quant(c2, O)
+        wnet.w_lin(c2, o8, wgad.g_digits(c2, ao), W.Wo, W.eo, 16, wnet.I32MAX, res)
+        let s2 = piece(format("layer {} attention output (quant, o, residual)", l), c2)
+        let c3 = bc_new()
+        let xm = inputs(c3, D, -wnet.I32MAX, wnet.I32MAX)
+        wnet.w_ffn(c3, xm, W.gm, W.Wxy, W.exy, W.C8, W.eC, [D0, A.f, CQ])
+        let s3 = piece(format("layer {} FFN", l), c3)
+        for i in 0..6 { tok_layer[i] = tok_layer[i] + s1[i] + s2[i] + s3[i] }
+        depth_layer = depth_layer + s1[4] + s2[4] + s3[4]
+    }
+    # one head of one query over n keys
+    let ns = [1, 2, 4, 8, 16, 32, 64, 128]
+    let att: list[list[int]] = []
+    for n in ns {
+        let c = bc_new()
+        let A = ACfg { d0: D0, f: 0, cq: CQ, h: H, kvq: KVQ, ql: ql, lean: true, tk: tk, tq: tq }
+        let smax = 262144                                # s = (2 M + L) // (2 L) <= 2^18 (M <= 2^20 - 1)
+        let qn = inputs(c, DH, -ql, ql)
+        let qs = inputs(c, 1, 0, smax)[0]
+        let ks: list[(list[Aff], Aff)] = []
+        let vs: list[(list[Aff], Aff)] = []
+        for j in 0..n {
+            push(ks, (inputs(c, DH, -KVQ, KVQ), inputs(c, 1, 0, smax)[0]))
+            push(vs, (inputs(c, DH, -KVQ, KVQ), inputs(c, 1, 0, smax)[0]))
+        }
+        wnet.w_attn_head(c, qn, qs, ks, vs, A)
+        push(att, piece(format("attention head, {} keys", n), c))
+    }
+    # the final norm and the head (E: V rows, grp: NG rows), in chunks; the embedding of a token (trit E) in chunks
+    let gf = load_vec(run + "/gf.npy")
+    let cn = bc_new()
+    let xf = inputs(cn, D, -wnet.I32MAX, wnet.I32MAX)
+    let (fq0, fa0) = wnet.w_inorm(cn, xf, gf, D0, wnet.inorm_amax(gf, D0))
+    wgad.g_digits(cn, fa0)
+    let sn = piece("final norm (and the unit's digits)", cn)
+    let E16 = load_tensor(run + "/E.npy", "int16", 2)
+    let eE = load_vec(run + "/E.e.npy")
+    let head: list[int] = [0, 0, 0, 0, 0, 0, 0]
+    let emb: list[int] = [0, 0, 0, 0, 0, 0, 0]
+    let v0 = 0
+    let nchunks = 0
+    while v0 < V {
+        let v1 = min(V, v0 + chunk)
+        let Eb = to_ints(rshr(cast(E16[v0..v1], "int64"), 8))
+        let eb = eE[v0..v1]
+        let c = bc_new()
+        let x2 = inputs(c, D, -wnet.I32MAX, wnet.I32MAX)
+        let (fq, fa) = wnet.w_inorm(c, x2, gf, D0, wnet.inorm_amax(gf, D0))
+        wnet.w_lin(c, fq, wgad.g_digits(c, fa), Eb, eb, 16, wnet.I32MAX, [])
+        let st = bc_stats(c)
+        for i in [0, 1, 2, 3, 5] { head[i] = head[i] + st[i] - sn[i] }
+        head[4] = max(head[4], st[4])
+        let ce = bc_new()
+        let tok = inputs(ce, 1, 0, V - 1)[0]
+        wnet.w_embed_trit(ce, tok, Eb, eb, v0, v1)
+        let se = bc_stats(ce)
+        for i in [0, 1, 2, 3, 5] { emb[i] = emb[i] + se[i] }
+        emb[4] = max(emb[4], se[4])
+        v0 = v1
+        nchunks = nchunks + 1
+    }
+    for i in 0..4 { head[i] = head[i] + sn[i] }
+    head[5] = head[5] + sn[5]
+    print(format("piece head, all {} rows (final norm once, {} chunks): {}", V, nchunks, bc_stats_str(head)))
+    print(format("piece embedding of one token, all {} rows: {}", V, bc_stats_str(emb)))
+    let G = load_mat(run + "/grp.npy")
+    let eG = load_vec(run + "/grp.e.npy")
+    let cg = bc_new()
+    let xg = inputs(cg, D, -wnet.I32MAX, wnet.I32MAX)
+    let (gq, ga2) = wnet.w_inorm(cg, xg, gf, D0, wnet.inorm_amax(gf, D0))
+    wnet.w_lin(cg, gq, wgad.g_digits(cg, ga2), G, eG, 16, wnet.I32MAX, [])
+    let sg = piece(format("final norm and the group scorer ({} rows)", NG), cg)
+    # the whole forward of T tokens: per token the embedding, every layer's parts, the head and the group scorer
+    # (one final norm); per layer and head the attention of query i over its i + 1 keys, linear in the keys past
+    # the measured 128 (the slope of the last two sizes)
+    let n = len(ns)
+    let tot: list[int] = [0, 0, 0, 0, 0, 0]
+    for i in 0..6 {
+        if i != 4 {
+            let pt = emb[i] + tok_layer[i] + head[i] + sg[i] - sn[i]
+            tot[i] = T * pt
+        }
+    }
+    for i in 0..6 {
+        if i != 4 {
+            let a = att[n - 1][i]
+            let b = att[n - 2][i]
+            let slope = (a - b) / (ns[n - 1] - ns[n - 2])
+            let s = 0
+            for qi in 0..T {
+                let keys = qi + 1
+                let k = 0
+                while k < n - 1 & ns[k] < keys { k = k + 1 }
+                if ns[k] == keys { s = s + att[k][i] } else { s = s + a + slope * (keys - ns[n - 1]) }
+            }
+            tot[i] = tot[i] + NL * H * s
+            if i == 3 | i == 5 {
+                print(format("  {}: embedding {}, layers (per token) {}, head and group scorer {}, attention {}", ["", "", "", "operations", "", "nonzero trits"][i], T * emb[i], T * tok_layer[i], T * (head[i] + sg[i] - sn[i]), NL * H * s))
+            }
+        }
+    }
+    # depth: the embedding, every layer's chain (its attention at T keys: the 128-key head plus 2 layers per
+    # doubling of the max and sum trees past 128), the final norm and the head
+    let extra = 0
+    let kk = 128
+    while kk < T {
+        kk = kk * 2
+        extra = extra + 2
+    }
+    tot[4] = emb[4] + depth_layer + NL * (att[n - 1][4] + extra) + head[4]
+    # the pieces' inputs are earlier pieces' outputs: the net's inputs are the T token ids; its wires are those,
+    # the constants (summed over the pieces: an upper bound, a whole net shares them) and the operations
+    tot[1] = T
+    tot[0] = T + tot[2] + tot[3]
+    print(format("whole forward, T = {} (extrapolated): {} wires ({} inputs, {} constants, {} operations), {} layers, {} nonzero trits",
+                 T, tot[0], tot[1], tot[2], tot[3], tot[4], tot[5]))
+}
+
+# The gadgets' sizes at the model's shapes, with and without the Lean bounds where they apply (docs/wire_model.md)
+fn sizes(run: str) {
+    let C3 = 1073682383
+    let p46 = pow2(46)
+    let p55 = pow2(55)
+    let specs = [
+        ("rshr(x g, 16), |x g| < 2^46 (a norm's product)", format("rshr 16 {} {}", -p46, p46)),
+        ("clamp(rshr(x, 20), +-(2^20 - 1)), |x| < 2^55 (q k v)", format("rshr_clamp 20 1048575 {} {}", -p55, p55)),
+        ("clamp(x, +-(2^31 - 1)), |x| < 2^40", format("clamp -2147483647 2147483647 {} {}", -pow2(40), pow2(40))),
+        ("lin's row rescale clamp(rshr(acc rshr(a e, 24), 16)) (o's ranges)", "scale 104029440 16 2147483647 4328785350 12387072"),
+        ("rdiv: softmax's p over 1024 keys, Lean (S >= iexp(0), p <= 2^15)",
+         format("rdiv {} {} {} {}", 1024 * C3 * pow2(15), C3, 1024 * C3, pow2(15))),
+        ("rdiv: the same, interval bounds only (S >= 1)",
+         format("rdiv {} {} {} {}", 1024 * C3 * pow2(15), 1, 1024 * C3, C3 * pow2(15))),
+        ("rdivs(x, 127), |x| < 2^50", format("rdivs 127 {} {}", -pow2(50), pow2(50))),
+        ("isqrt, a < 2^62 (the norm's ms << 14)", format("isqrt {}", pow2(62) - 1)),
+        ("isqrt, a < 2^55 (the codes' sum of squares)", format("isqrt {}", pow2(55))),
+        ("iexp, Lean (cutoff 1408206, Horner ranges)", format("iexp 1 {}", pow2(40))),
+        ("iexp, the code's cutoff (z > 40), interval ranges", format("iexp 0 {}", pow2(40))),
+        ("softmax of 8 scores, Lean", format("softmax 1 8 {}", pow2(36))),
+        ("softmax of 8 scores, interval bounds only", format("softmax 0 8 {}", pow2(36))),
+        ("softmax of 64 scores, Lean", format("softmax 1 64 {}", pow2(36))),
+        ("softmax of 64 scores, interval bounds only", format("softmax 0 64 {}", pow2(36))),
+        ("one attention head over 64 keys, Lean", "attn 1 64"),
+        ("quant of 768 (o's input)", "quant 768"),
+        ("codes of 2 x 80 projections, CQ 45", "codes 80 45"),
+    ]
+    for sp in specs {
+        let (title, spec) = sp
+        let (c, outs) = gadget(split(spec, " "))
+        print(format("size {}: {}", title, bc_stats_str(bc_stats(c))))
+    }
+    let g = load_vec(run + "/0.ga.npy")
+    let c = bc_new()
+    let x = inputs(c, len(g), -wnet.I32MAX, wnet.I32MAX)
+    wnet.w_inorm(c, x, g, len(g), wnet.inorm_amax(g, len(g)))
+    print(format("size inorm of 768 (layer 0's attention norm): {}", bc_stats_str(bc_stats(c))))
+}
 
 # A layer's weights from a checkpoint directory (examples/hybrid_int_train.tern save_state's files)
 fn load_layer(run: str, l: str) -> LayerW {
@@ -193,6 +425,12 @@ fn main() {
                      (clock_ns() - t0) / 1000000))
         run_all(c, y, a[3], a[4])
     }
+    if mode == "sizes" {
+        sizes(a[1])
+    }
+    if mode == "measure" {
+        measure(a[1], a[2], arg(a, 3), arg(a, 4))
+    }
     if mode == "block" {
         # block RUN LAYER TABLES IN OUT D0 CQ QL NOUT - H KVQ T: the rows of T positions in, the last NOUT out
         let W = load_layer(a[1], a[2])
@@ -227,11 +465,12 @@ fn main() {
         let E8 = rshr(cast(load_tensor(dir + "/E.npy", "int16", 2), "int64"), 8)
         let eE = load_tensor(dir + "/E.e.npy", "int64", 1)
         let D = shape(E8)[1]
-        let X0 = to_ints(clamp(rshr(E8 * reshape(eE, [V, 1]), 16), -wnet.I32MAX, wnet.I32MAX))
         let c = bc_new()
         let toks = inputs(c, T, 0, V - 1)
         let xs: list[list[Aff]] = []
-        for p in 0..T { push(xs, wnet.w_embed(c, toks[p], X0, V)) }
+        let EI = to_ints(E8)
+        let eI = to_ints(eE)
+        for p in 0..T { push(xs, wnet.w_embed_trit(c, toks[p], EI, eI, 0, V)) }
         let F = 0
         for l in 0..NL {
             let W = load_layer(dir, str(l))

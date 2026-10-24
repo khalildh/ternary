@@ -6,6 +6,7 @@ next6 tests take real layer-0 activations of runs/next6 (read only) on a next-pi
 
 import math
 import subprocess
+import sys
 
 import numpy as np
 import pytest
@@ -164,6 +165,41 @@ def test_quant(runner, tmp_path):
     rows += [list(rng.integers(-200, 200, n)) for _ in range(40)]
     got, _ = run_gadget(runner, tmp_path, f"quant {n}", rows)
     q, a = H.quant(np.array(rows, dtype=I64))
+    assert got == [list(map(int, qq)) + [int(aa)] for qq, aa in zip(q, a)]
+
+
+@native
+@pytest.mark.parametrize("lean", [1, 0])
+def test_softmax(runner, tmp_path, lean):
+    """One query's integer softmax over 8 keys (scores in +-2^36, as rshr(q.k isq, 23) can be): iexp(S - max S), the
+    sum, and p = ((e << 15) + (Ss >> 1)) // Ss, with the Lean bounds (Ss >= iexp(0), p <= 2^15) and without."""
+    n, smax = 8, 1 << 36
+    rng = np.random.default_rng(6)
+    rows = [[0] * n, [smax] * n, [-smax] * n, [smax] + [-smax] * (n - 1), [k * R.LN2_S for k in range(n)],
+            [-k * 200000 for k in range(n)], [1408206 - k for k in range(n)]]
+    rows += [list(rng.integers(-smax, smax + 1, n)) for _ in range(20)]
+    rows += [list(rng.integers(-3000000, 3000000, n)) for _ in range(40)]
+    got, log = run_gadget(runner, tmp_path, f"softmax {lean} {n} {smax}", rows)
+    S = np.array(rows, dtype=I64)
+    e = R.iexp(S - S.max(axis=1, keepdims=True))
+    Ss = e.sum(axis=1, keepdims=True)
+    assert got == (((e << 15) + (Ss >> 1)) // Ss).tolist()
+
+
+@native
+def test_inorm(runner, tmp_path):
+    """The fused RMSNorm + int8 quantizer (tern/intref_train.py inorm) with gains of next6's range, including rows that
+    need every shift s = 0..7 and the all-zero row."""
+    from tern import intref_train as RT
+    n = 24
+    rng = np.random.default_rng(7)
+    g = rng.integers(-1375, 29725, n)
+    rows = [[0] * n, [1] + [0] * (n - 1), [I32MAX] + [0] * (n - 1), [-I32MAX] * n]
+    rows += [[min((1 << (23 + s)) + 5, I32MAX)] + list(rng.integers(-1000, 1000, n - 1)) for s in range(9)]
+    rows += [list(rng.integers(-I32MAX, I32MAX + 1, n)) for _ in range(15)]
+    rows += [list(rng.integers(-(1 << 20), 1 << 20, n)) for _ in range(15)]
+    got, log = run_gadget(runner, tmp_path, f"inorm {n} {n} " + " ".join(map(str, g)), rows)
+    q, a, _ = RT.inorm(np.array(rows, dtype=I64), g, n)
     assert got == [list(map(int, qq)) + [int(aa)] for qq, aa in zip(q, a)]
 
 
@@ -346,3 +382,21 @@ def test_tiny_model(runner, tmp_path, tiny):
     print(log)
     got = [[int(t) for t in line.split()] for line in out.read_text().splitlines()]
     assert got == want
+
+
+def tern_test(*flags):
+    r = subprocess.run(["nice", sys.executable, "-m", "tern.test", *flags, str(WIRE / "test_wgad.tern")],
+                       capture_output=True, text=True, timeout=900, cwd=ROOT)
+    assert r.returncode == 0, r.stdout + r.stderr
+    return r.stdout
+
+
+@native
+def test_wgad_tern_compiled():
+    """The gadgets against plain-tern transcriptions of the spec, every input of small ranges (compiled)."""
+    assert "6 passed, 0 failed" in tern_test("--compiled")
+
+
+def test_wgad_tern_interpreted():
+    """The same in the interpreter (the clamp test only: the whole file takes 4 minutes interpreted)."""
+    assert "1 passed, 0 failed" in tern_test("-k", "test_rshr_clamp")
