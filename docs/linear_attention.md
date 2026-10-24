@@ -31,18 +31,25 @@ first 30% of training, as in triadic/reason.py). `--vbits 2`: ternary values (ab
 parallel form (README section 3's kernel form with the gate: S starts empty, so the writes solve one triangular
 system); `recurrent` is the decode loop and equals it to 1e-14.
 
-**The recipe** (`tgdn --dt 16 --tern --gate-init slow`, optionally `--vbits 2`):
+**The recipe.** One layer, two settings of its key:
 
-1. **Triadic keys from two sparse ternary codes.** Each of kx, ky is a 16-wide ternary code; their outer product is a
-   256-wide key with a few nonzeros. The key width, which sets the capacity, grows as dt² while the projections grow
-   as 2 dt, and a write touches only the rows where both codes are nonzero.
-2. **The delta rule** (write only the error of the current read).
-3. **A decay gate α**, initialized close to 1 (`slow`: α in [0.99, 0.9999]).
-4. **A causal convolution** on q, k, v, with SiLU on v only.
-5. **RMSNorm and a SiLU output gate**, with W_g initialized at std 1/sqrt(D).
+1. **The delta rule** (write only the error of the current read).
+2. **A decay gate α**: `--gate-init slow` (α in [0.99, 0.9999]) for recall, Mamba-2's init for language.
+3. **A causal convolution** (width 4) on q, k, v, with SiLU on v only (not on q, k: below).
+4. **RMSNorm and a SiLU output gate**, with W_g initialized at std 1/sqrt(D) (not 0.02: below).
+5. **Ternary q, k codes** (`--tern`). Their cost on language is small (0.09 nats), and they make the update
+   additions of rows.
+6. The key, by the job:
+   - **language** (`gdn`): a plain 32-wide ternary key. Best LM here: 2.652 with ternary keys, 2.56 float, against
+     2.71 for softmax attention.
+   - **in-context recall** (`tgdn --dt 16`): **triadic keys from two sparse ternary codes**, k = kx ⊗ ky. Two 16-wide
+     codes give a 256-wide key with a few nonzeros: capacity (the key width) grows as dt² while the projections grow
+     as 2 dt. Best recall here: 0.95 at 256 pairs, against 0.42 for any 32-wide linear state and 0.12 for the repo's
+     earlier triadic cube.
 
-With ternary q, k and v the state update is additions plus three per-token scalars (α, β, 1/sqrt(n)); the tern
-layer below is that, in integers.
+Ternary values (`--vbits 2`) make the whole state update integer, but cost 0.08 recall and 0.4 nats on language.
+With ternary q, k the state update is already additions plus per-token scalars (α, β, 1/sqrt(n)); the tern layer
+below is that, in integers.
 
 ## Associative recall (MQAR)
 
@@ -61,8 +68,9 @@ section 32. Recall at 256 pairs, and the numbers each head stores:
 | gdn, dense dk 256, ternary codes | 8,192 | 0.885 / 0.571 / 0.282 |
 | tgdn, dt 16, float codes | 8,192 | did not learn (chance after 2.5k steps; stopped) |
 | **tgdn, dt 16, ternary codes, slow gate** (seeds 0, 1) | 8,192 | 1.000 / 0.998 / **0.953**; 1.000 / 0.999 / **0.955** |
-| tgdn, dt 16, ternary codes, Mamba gate init (seed 1; seed 0 sat at chance to step 1.5k, stopped) | 8,192 | 1.000 / 0.997 / 0.953 (step 5.5k) |
-| tgdn, dt 16, ternary codes, no gate | 8,192 | 1.000 / 0.997 / 0.950 |
+| tgdn, dt 16, ternary codes, Mamba gate init (seed 1; seed 0 sat at chance to step 1.5k, stopped) | 8,192 | 1.000 / 0.998 / 0.958 |
+| tgdn, dt 16, ternary codes, no gate (seeds 0, 1) | 8,192 | 1.000 / 0.997 / 0.950; 0.717 / 0.550 / 0.380 |
+| tgdn, dt 16, ternary q, k **and v**, slow gate | 8,192 | 1.000 / 0.983 / 0.870 (**the same through the integer state update**) |
 | tgdn, dt 16, ternary codes, SiLU on q, k | 8,192 | 0.999 / 0.979 / 0.833 |
 | triadic/README.md section 32: tripos, one cube | 8,192 | 0.553 / 0.265 / 0.122 |
 
@@ -72,8 +80,11 @@ section 32. Recall at 256 pairs, and the numbers each head stores:
   attention's numbers at T = 272. Attention's cache grows with T; this state does not.
 - **Ternary codes make the triadic key trainable.** With float codes the same layer never left chance. Ternary codes
   do not help the dense keys much (0.20 → 0.28).
-- **The gate costs recall at small key width** (gdn 0.22 vs delta 0.42 at dk 32), and is neutral with triadic keys
-  (0.95 with or without). It is kept for language modelling, where it helps (below).
+- **The gate costs recall at small key width** (gdn 0.22 vs delta 0.42 at dk 32). With triadic keys the slow-init
+  gate is the reliable choice: 0.953 / 0.955 on two seeds, where the ungated layer gave 0.950 / 0.380. It also helps
+  language modelling (below).
+- **Ternary values cost 0.08** (0.953 → 0.870), and with them the whole state update is integer: recall read
+  through linear/intref.py's integer core equals the float recall at every size (`--int-eval`).
 - **Runs stall, then break through.** Gated runs sometimes sit at chance for 1-2k steps (the slow-gate seed 0 run
   did, then reached 0.953). One run per cell can mislead: two seeds above, more are needed.
 
@@ -100,12 +111,31 @@ validation tokens) against tokens seen:
 
 | mixer | 1.0M | 2.0M | 3.1M | 4.1M | 5.1M | 6.1M | s / step |
 |---|---|---|---|---|---|---|---|
-| softmax attention | 3.823 | 3.327 | 3.035 | 2.876 | 2.765 | **2.708** | 0.9 |
+| softmax attention (seed 0) | 3.823 | 3.327 | 3.035 | 2.876 | 2.765 | **2.708** | 0.9 |
+| softmax attention (seed 1) | 3.822 | 3.348 | 3.048 | 2.872 | 2.759 | **2.704** | 0.9 |
 | delta, dk 32 | 3.576 | 3.182 | 2.966 | 2.822 | 2.733 | **2.685** | 1.3 |
-| gdn, dk 32 | 3.449 | 3.057 | 2.833 | 2.708 | 2.613 | GDN_FINAL | 1.9 |
-| tgdn, dt 16, ternary q, k, v (gate: Mamba init) | 3.960 | TGDN_ROW |
+| **gdn, dk 32** (seed 0) | 3.449 | 3.057 | 2.833 | 2.708 | 2.613 | **2.564** | 1.9 |
+| **gdn, dk 32** (seed 1) | 3.440 | 3.045 | 2.836 | 2.705 | 2.608 | **2.554** | 1.9 |
+| gdn, dk 32, ternary q, k (float v) | 3.489 | 3.136 | 2.929 | 2.790 | 2.702 | **2.652** | 1.9 |
+| gdn, dk 32, ternary q, k, v | 3.714 | 3.451 | 3.295 | 3.190 | 3.100 | 3.052 (integer state: 3.052) | 1.9 |
+| tgdn, dt 16, ternary q, k (float v) | 3.661 | 3.238 | 3.041 | 2.884 | 2.769 | 2.713 | 2.8 |
+| tgdn, dt 16, ternary q, k, v | 3.960 | 3.552 | 3.422 | 3.294 | 3.210 | 3.164 (integer state: 3.164) | 2.8 |
 
-RESULTS_LM_NOTES
+- **Every fully linear mixer beats softmax attention per token here**, and the gated delta rule by the most:
+  2.564 / 2.554 against 2.708 / 2.704 (two seeds each, 0.15 nats; the seed spread is 0.01). Delta alone: 2.685.
+  At this size and context (256 tokens, 4 layers) the linear layers' recency bias (the decay, the convolution) is
+  worth more than attention's exact recall; it says nothing yet about long contexts or larger models.
+- **Ternary keys are nearly free, ternary values are not.** Ternary q, k cost 0.09 (2.652, still ahead of
+  attention); ternary values on top cost another 0.4 (3.052). With ternary keys the state update is already
+  additions of rows plus one scalar times a dv-vector per token and head; ternary values only make that vector
+  ternary.
+- **Triadic keys do not help the LM** at this size: 2.713 with ternary q, k against 2.652 for the 32-wide ternary
+  keys (and 3.164 vs 3.052 fully ternary). Their capacity is what recall needs; short-context language prefers the
+  plain gated layer.
+- **The integer state update loses nothing**: the fully ternary models give the same val loss through
+  linear/intref.py's integer core (3.0517 vs 3.0517, 3.1639 vs 3.1641).
+- Per step on the CPU the linear mixers are slower (1.3-2.8 s vs 0.9 s): the parallel training form does O(T²)
+  work like attention plus a triangular solve; a chunkwise form would fix it. Decode is where linear wins (below).
 
 ## The integer layer in tern
 
@@ -113,8 +143,9 @@ RESULTS_LM_NOTES
 is int64 in Q24, α and β in Q16, the 1/sqrt(n) of a key with n nonzeros `isqrt(floor(2^32 / n))` in Q16; reads and
 writes are the triadic memory's weighted gather / scatter (`take_wsum`, `scatter_wadd`) with the trits as weights.
 `tests/test_linear_attn.py` checks it against the spec bit for bit, interpreted and compiled (here: x86-64, via
-tern/x86.py), and checks that the spec is the float delta rule up to rounding: swapped into a trained model
-(`int_mixer`) the outputs agree with the float recurrence to ~1e-5 relative. Getting there took three fixes, each
+tern/x86.py), and checks that the spec is the float delta rule up to rounding: as a model's mixer (`int_mixer`) its outputs
+agree with the float recurrence to ~1e-5 relative, and the trained fully ternary models above score the same through
+it (MQAR recall 0.870 both ways, LM val loss to 1e-4). Getting there took three fixes, each
 now in the spec: β in Q16, not Q8 (0.2% error per write, which the per-head RMSNorm magnified on heads with a
 small output); a threshold on the straight-through codes before taking signs (`soft + (hard − soft)` leaves 1e-9
 where the trit is 0); and the read divided by sqrt(m) before the RMSNorm (its eps does not scale).
@@ -123,12 +154,12 @@ Decode cost per token, compiled (x86-64, one shared core, 4 heads, dk = dv = 32)
 76 µs at 16384 (`linear_attn_int bench 16384`). It is flat in T; softmax attention's per-token cost and cache grow
 with T.
 
-INT_EVAL_RESULTS
-
 ## Caveats and next steps
 
-- Tiny models, synthetic recall, a 6M-token LM, one or two seeds; CPU only. The LM differences (0.02-0.1 nats) are
-  within what seeds move at this size (docs/research_status.md); the recall differences (0.2 vs 0.95) are not.
+- Tiny models, synthetic recall, a 6M-token LM, one or two seeds; CPU only. The gated delta rule's 0.15-nat lead
+  over attention held on two seeds whose spread was 0.01; the smaller LM gaps (delta vs attention 0.02, the costs of
+  ternary and triadic keys) are one seed each. The recall gaps (0.2-0.4 vs 0.95) are far larger than the seed
+  spread of the recipe (0.953 / 0.955 / 0.958), but the ungated variant's seeds disagreed (0.950 / 0.380).
 - MQAR measures in-context recall only. Long-context retrieval at real scale is where linear layers usually lose
   to attention: the hybrids in production keep some softmax layers (docs/next_pretraining.md).
 - The parallel form is O(T²) in training. A chunkwise form (triadic/train_memory.py's `chunked_delta`, with the
