@@ -6,6 +6,8 @@
 - examples/evo_trit_es.tern (integer-only trit-ES) gives the same trace and the same trits as its numpy
   reference evo/int_es.py on synthetic data, interpreted and compiled; examples/evo_rl_hybrid.tern (integer RL,
   ES and the ES + policy-gradient hybrid) the same trace and trits as evo/int_rl.py.
+- examples/evo_shard.tern (sharded ES vs backprop, tern only): the fast member evaluation equals the naive one,
+  its backprop with one expert is evo_boost_deep.tern's at L = 1, and compiled output equals interpreted.
 """
 
 import subprocess
@@ -564,3 +566,63 @@ def test_boost_lm_windows_and_credit_with_many_classes():
     for method in ("boost", "bp"):
         b2 = boost_deep.BoostDeep(x, y, L=2, H=12, B=16, ETA=40000, GAMMA=100, seed=4, method=method, ACC=5, C=V)
         assert sum(b2.step()[1] for _ in range(4)) > 0
+
+
+# ---------------------------------------------------------------- sharded ES vs backprop in tern (examples/evo_shard.tern)
+
+SHARD = ROOT / "examples" / "evo_shard.tern"
+# method steps hidden experts units pop batch eta gamma mshift seed data seconds eval loss a naive out wd acc
+SHARD_SETTINGS = dict(steps=6, hidden=16, experts=4, units=2, pop=8, batch=24, eta=20000, gamma=10, mshift=2, seed=3)
+
+
+def shard_argv(data, prefix, method, loss=0, naive=0, experts=None, a=1 << 30, wd=0, acc=0, eta=None, mshift=None):
+    s = dict(SHARD_SETTINGS, experts=experts or SHARD_SETTINGS["experts"], eta=eta or SHARD_SETTINGS["eta"],
+             mshift=SHARD_SETTINGS["mshift"] if mshift is None else mshift)
+    return [method] + [str(s[k]) for k in ("steps", "hidden", "experts", "units", "pop", "batch", "eta", "gamma",
+                                           "mshift", "seed")] + \
+        [str(data), "0", "0", str(loss), str(a), str(naive), str(prefix), str(wd), str(acc)]
+
+
+def run_tern(prog, argv):
+    r = subprocess.run([sys.executable, "-m", "tern", str(prog), *argv], capture_output=True, text=True, timeout=600,
+                       cwd=ROOT)
+    assert r.returncode == 0, r.stderr
+    return r.stdout
+
+
+@pytest.mark.parametrize("loss", [0, 1, 2], ids=["indep", "sum", "ens"])
+def test_shard_fast_path_is_the_naive_evaluation(data, loss, tmp_path):
+    """Each member's x @ W1 with only its probed columns recomputed gives the same trace and trits as evaluating
+    the member's whole W1 from scratch."""
+    fast = run_tern(SHARD, shard_argv(data, tmp_path / "f", "es", loss))
+    naive = run_tern(SHARD, shard_argv(data, tmp_path / "n", "es", loss, naive=1))
+    assert fast == naive
+    assert "flips 0" not in fast.splitlines()[-2], "the settings should move some trits"
+    for k in ("w1", "w2"):
+        assert np.array_equal(np.load(f"{tmp_path}/f_{k}.npy"), np.load(f"{tmp_path}/n_{k}.npy"))
+
+
+@pytest.mark.parametrize("opts", [(0, 0), (30, 5)], ids=["plain", "wd-acc5"])
+def test_shard_bp_with_one_expert_is_round_9s_bp(data, opts, tmp_path):
+    """experts = 1: method bp is evo_boost_deep.tern's straight-through backprop at L = 1, trace and trits."""
+    wd, acc = opts
+    s = SHARD_SETTINGS
+    mine = run_tern(SHARD, shard_argv(data, tmp_path / "s", "bp", experts=1, wd=wd, acc=acc, eta=10000, mshift=3))
+    argv = [str(v) for v in (s["steps"], 1, s["hidden"], s["batch"], 10000, s["gamma"], 3, s["seed"])] + \
+        [str(tmp_path / "d"), str(data), "bp", "0", "0", str(wd), "0", str(acc)]
+    theirs = run_tern(BOOST_DEEP, argv)
+    assert mine == theirs
+    assert np.array_equal(np.load(f"{tmp_path}/s_w1.npy"), np.load(f"{tmp_path}/d_m0.npy"))
+    assert np.array_equal(np.load(f"{tmp_path}/s_w2.npy"), np.load(f"{tmp_path}/d_m1.npy"))
+
+
+@needs_arm64
+@pytest.mark.parametrize("method", ["es", "bp"])
+def test_shard_compiled_matches_interpreted(data, method, tmp_path):
+    exe = tmp_path / "evo_shard"
+    build(SHARD.read_text(), exe, SHARD)
+    argv = shard_argv(data, tmp_path / "c", method)
+    r = subprocess.run(["perl", "-e", "alarm 120; exec @ARGV", str(exe), *argv], capture_output=True, text=True,
+                       timeout=180, cwd=ROOT)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout == run_tern(SHARD, shard_argv(data, tmp_path / "i", method))
