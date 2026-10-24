@@ -808,3 +808,27 @@ but does not prevent it.
 
 Not a model change but the comparison a paper needs (docs/prior_art.md): the d768 architecture, data and token count
 trained in float, to put a number on the integer training's cost at this scale (d192 / d384 matched runs exist).
+
+## Biological sequence data (protein / DNA): decided against for this run (2026-10-24)
+
+A literature check on protein and genomic language models ([bio_models_prior_art.md](bio_models_prior_art.md))
+says **keep raw protein and DNA sequence out of the next pretraining corpus**, for two measured reasons:
+
+- **Capacity.** The only direct ablation found (NatureLM, arXiv 2502.07527) shows a **1B** model does *better
+  without* general text instruction data on 5 of 8 scientific tasks, while its 8B model is unaffected — mixing text
+  and sequence is capacity-dependent, and next6 is 90M non-embedding. Galactica subsampled Swiss-Prot 450× (0.5M of
+  227M sequences) "to ensure the model is not overly biased towards learning natural sequences over natural
+  language", and found no biologically interpretable attention in the sequences it did keep.
+- **Tokenization.** Every variant-effect and per-residue method uses **one token per residue / base**; a 3^11 text
+  BPE would merge residues arbitrarily, which destroys stable point-mutation scoring and the exact per-residue
+  attribution this repo's lens tooling needs (ProtGPT2, the one large-vocabulary BPE protein model on the ProteinGym
+  leaderboard, is 95th of 97).
+
+What to do instead: **reserve four of the free token ids** (9-16 are free; 8 is the diffusion mask, 9 is
+`<|back|>`) for `<|prot|>` / `<|/prot|>` / `<|dna|>` / `<|/dna|>`, unused in this run, so interleaving stays
+possible later at zero cost. Optionally add a ≤0.3-0.5 % "biology as text" slice (Swiss-Prot annotation records
+rendered as text — names, organism, function, keywords, EC, GO, **no sequences**; UniProt is CC BY 4.0), which
+costs nothing and needs no vocabulary change. Raw sequences belong in a separate small domain model with its own
+per-residue vocabulary; the proposed first experiment (d256, Swiss-Prot, per-residue tokens, `mixed=2`, scored
+zero-shot on ProteinGym substitutions against the site-independent 0.359 and ESM-2 35M 0.321 baselines) is sized in
+that document. Revisit the mixing decision at ≥1B non-embedding parameters.
