@@ -9,7 +9,7 @@
 # term, flat lists), so circuits of millions of wires can be built and run, and it gives every wire
 # and every left / gate sum a claimed interval [lo, hi]. The builders use the intervals to size
 # their gadgets (the number of digits of a quotient, the reach of a comparison) and to keep every
-# value inside +-2^62, so the tern ints (40 trits, +-6.08e18) never wrap. bc_eval checks every claim
+# value inside +-LIM, so the tern ints (40 trits, +-6.08e18) never wrap. bc_eval checks every claim
 # on every run: an input outside its interval, or a bound that does not hold, stops the run with the
 # wire's number. A claim is a theorem the gadget relies on; the run is its test.
 #
@@ -22,7 +22,7 @@
 # must evaluate to 0, run by bc_eval and not part of the net), its terms t[off[w] .. gof[w]] (left)
 # and t[gof[w] .. off[w + 1]] (gate), a term being the wire for +1 and -1 - wire for -1.
 
-let LIM = 4611686018427387904        # 2^62: no wire, sum or claim leaves +-LIM
+let LIM = 6000000000000000000        # 6e18 (2^62.38) < INT_MAX = 6.08e18: no wire, sum or claim leaves +-LIM
 
 type BC = {
     kind: list[int],
@@ -37,6 +37,7 @@ type BC = {
     inputs: list[int],
     consts: map[int, int],
     scaled: map[(int, int), int],
+    relus: map[(int, int, int), int], # relu(k w + c) of one wire, cached (wgad.g_relu)
     opt: list[int],                  # [radix bits of the digit gadgets, materialize a remainder past this many terms]
 }
 
@@ -45,9 +46,15 @@ type Aff = { w: list[int], k: list[int], c: int, lo: int, hi: int }
 fn bc_new() -> BC {
     let c = BC {
         kind: [], val: [], depth: [], lo: [], hi: [], off: [], gof: [], sl: [], t: [], inputs: [],
-        consts: map_new(), scaled: map_new(), opt: [2, 24],
+        consts: map_new(), scaled: map_new(), relus: map_new(), opt: [2, 24],
     }
     bc_const(c, 1)                   # wire 0: the constant 1
+    let o = env("WBIG_OPT")          # "radix bits,materialize past" (measurements; default 2,24)
+    if len(o) > 0 {
+        let p = split(o, ",")
+        c.opt[0] = parse_int(p[0])
+        c.opt[1] = parse_int(p[1])
+    }
     return c
 }
 
@@ -266,7 +273,7 @@ fn _emit_list(c: BC, a: Aff) -> list[int] {
 }
 
 fn _op(c: BC, kind: int, l: Aff, g: Aff, lo: int, hi: int) -> int {
-    assert(l.lo >= -LIM & l.hi <= LIM & g.lo >= -LIM & g.hi <= LIM, "wbig: a sum leaves +-2^62")
+    assert(l.lo >= -LIM & l.hi <= LIM & g.lo >= -LIM & g.hi <= LIM, "wbig: a sum leaves +-LIM")
     # the terms go after every wire the emission creates (scaled wires, constants)
     let save = len(c.t)
     let tmp_l = _emit_list(c, l)
@@ -280,7 +287,7 @@ fn _op(c: BC, kind: int, l: Aff, g: Aff, lo: int, hi: int) -> int {
     let vlo = max(min(min(p1, p2), min(p3, p4)), lo)
     let vhi = min(max(max(p1, p2), max(p3, p4)), hi)
     assert(vlo <= vhi, format("wbig: empty claim [{}, {}] for an operation", lo, hi))
-    assert(vlo >= -LIM & vhi <= LIM, format("wbig: an operation's value leaves +-2^62: [{}, {}]", vlo, vhi))
+    assert(vlo >= -LIM & vhi <= LIM, format("wbig: wire {}: an operation's value leaves +-LIM: [{}, {}] (left [{}, {}], gate [{}, {}])", len(c.kind), vlo, vhi, l.lo, l.hi, g.lo, g.hi))
     let w = _wire(c, kind, 0, 0, vlo, vhi)
     let d = 0
     for x in tmp_l {

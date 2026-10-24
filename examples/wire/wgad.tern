@@ -17,6 +17,17 @@ from wbig import af_claim, bc_op, bc_opf, bc_check0, materialize, fdiv, pow2, sm
 fn g_relu(c: BC, x: Aff) -> Aff {
     if x.lo >= 0 { return x }
     if x.hi <= 0 { return af_k(0) }
+    if len(x.w) == 1 {
+        let key = (x.w[0], x.k[0], x.c)
+        let hit = map_get(c.relus, key)
+        if is_some(hit) {
+            let w = unwrap(hit)
+            if c.hi[w] <= x.hi { return af_w(c, w) }
+        }
+        let a = bc_opf(c, af_k(1), x, 0, x.hi)
+        map_set(c.relus, key, a.w[0])
+        return a
+    }
     return bc_opf(c, af_k(1), x, 0, x.hi)
 }
 
@@ -84,7 +95,7 @@ fn g_mulk(c: BC, x: Aff, k: int) -> Aff {
     return af_addk(bc_opf(c, af_k(k), af_addk(x, -x.lo), 1, 0), smul(k, x.lo))
 }
 
-fn _corners(a: Aff, b: Aff) -> (int, int) {
+fn corners(a: Aff, b: Aff) -> (int, int) {
     let p1 = smul(a.lo, b.lo)
     let p2 = smul(a.lo, b.hi)
     let p3 = smul(a.hi, b.lo)
@@ -96,7 +107,7 @@ fn _corners(a: Aff, b: Aff) -> (int, int) {
 fn g_mulc(c: BC, a: Aff, b: Aff, lo: int, hi: int) -> Aff {
     if af_is_k(a) { return g_mulk(c, b, a.c) }
     if af_is_k(b) { return g_mulk(c, a, b.c) }
-    let (clo, chi) = _corners(a, b)
+    let (clo, chi) = corners(a, b)
     let l = clo
     let h = chi
     if lo <= hi {
@@ -154,7 +165,7 @@ fn g_divk(c: BC, x: Aff, d: int, want_r: logic) -> (Aff, Aff) {
             let digit = af_claim(af_sum(dig), 0, nd)
             if li < L - 1 | want_r {
                 let big_r = digit
-                if wl > 1 { big_r = bc_opf(c, af_k(wl), digit, 0, nd * wl) }
+                if wl > 1 { big_r = bc_opf(c, af_k(wl), digit, 0, min(nd * wl, r.hi)) }
                 r = af_claim(af_sub(r, big_r), 0, min(r.hi, wl - 1))
                 if len(r.w) > c.opt[1] { r = materialize(c, r) }
             }
@@ -166,6 +177,68 @@ fn g_divk(c: BC, x: Aff, d: int, want_r: logic) -> (Aff, Aff) {
 }
 
 fn g_div(c: BC, x: Aff, d: int) -> Aff { return g_divk(c, x, d, false).0 }
+
+# The digits of x >= 0 in radix 2^opt[0], each one wire: x = sum_l p[l] d[l]. The last digit is the
+# remainder itself (no comparisons).
+type Digits = { d: list[Aff], p: list[int] }
+
+fn g_digits(c: BC, x: Aff) -> Digits {
+    assert(x.lo >= 0, "g_digits: x >= 0")
+    let rb = c.opt[0]
+    let b = pow2(rb)
+    let L = 1
+    let pl = 1
+    while pl * b <= x.hi {
+        pl = pl * b
+        L = L + 1
+    }
+    let r = x
+    let ds: list[Aff] = []
+    let ps: list[int] = []
+    let bl = pl
+    for li in 0..L {
+        if bl == 1 {
+            push(ds, materialize(c, af_claim(r, 0, b - 1)))
+            push(ps, 1)
+        } else {
+            let dig: list[Aff] = []
+            for t in 1..b {
+                if t * bl > r.hi { break }
+                push(dig, g_step(c, r, t * bl))
+            }
+            if len(dig) > 0 {
+                let digit = af_claim(af_sum(dig), 0, len(dig))
+                r = af_claim(af_sub(r, bc_opf(c, af_k(bl), digit, 0, len(dig) * bl)), 0, min(r.hi, bl - 1))
+                if len(r.w) > c.opt[1] { r = materialize(c, r) }
+                push(ds, materialize(c, digit))      # off the chain: the next digit needs only r
+                push(ps, bl)
+            }
+        }
+        bl = bit_shr(bl, rb)
+    }
+    return Digits { d: ds, p: ps }
+}
+
+# rshr(x e, s) for a constant e >= 1 from the digits of x: with p_l e = H_l 2^s + L_l (0 <= L_l < 2^s),
+# it is sum_l H_l d_l + floor((sum_l L_l d_l + 2^(s-1)) / 2^s), and that quotient is small (< the number of
+# digits times the radix), so a shared digit split of x makes every row's scale a few digits deep.
+fn g_scale_rshr(c: BC, dg: Digits, e: int, s: int) -> Aff {
+    let hp: list[(Aff, int)] = []
+    let lp: list[(Aff, int)] = []
+    let two = pow2(s)
+    for l in 0..len(dg.d) {
+        let pe = smul(dg.p[l], e)
+        assert(pe < LIM, "g_scale_rshr: p e leaves +-LIM")
+        let hl = bit_shr(pe, s)
+        let ll = pe - hl * two
+        if hl != 0 { push(hp, (dg.d[l], hl)) }
+        if ll != 0 { push(lp, (dg.d[l], ll)) }
+    }
+    let lo_sum = af_lin(lp, pow2(s - 1))
+    if len(lo_sum.w) > 1 { lo_sum = materialize(c, lo_sum) }
+    let q = g_div(c, lo_sum, two)
+    return af_add(af_lin(hp, 0), q)
+}
 
 # floor(clamp(x, qlo d, qhi d + d - 1) / d) = clamp(floor(x / d), qlo, qhi): the clamp first shrinks the digits
 fn g_div_clamp(c: BC, x: Aff, d: int, qlo: int, qhi: int) -> Aff {
@@ -189,13 +262,16 @@ fn g_rshr_clamp(c: BC, x: Aff, s: int, lim: int) -> Aff {
 # (floor(n / dv), n mod dv) for n >= 0 and a runtime divisor dv >= 1, the quotient proved <= qmax.
 # The divisor's multiples t b^l dv are one operation each (shared by every division by the same dv:
 # pass the same cache); a check after the top digit asserts the quotient bound on every run.
-type DivCache = { dv: Aff, m: map[int, Aff] }
+# The multiples t b^l dv are capped: one past the largest dividend the cache's divisions see (cap, set by
+# the first), a multiple is k min(dv, ceil(cap / k)): exact wherever it can be <= the remainder, and >= cap
+# (so its comparison is false) elsewhere, so no multiple leaves +-LIM.
+type DivCache = { dv: Aff, m: map[int, Aff], cap: list[int] }
 
 fn div_cache(c: BC, dv: Aff) -> DivCache {
     assert(dv.lo >= 1, "g_divrt: divisor >= 1")
     let d = dv
     if len(dv.w) > 1 { d = materialize(c, dv) }
-    return DivCache { dv: d, m: map_new() }
+    return DivCache { dv: d, m: map_new(), cap: [0] }
 }
 
 fn _mult(c: BC, dc: DivCache, k: int) -> Aff {
@@ -207,7 +283,13 @@ fn _mult(c: BC, dc: DivCache, k: int) -> Aff {
 }
 
 fn _new_mult(c: BC, dc: DivCache, k: int) -> Aff {
-    let a = bc_opf(c, af_k(k), dc.dv, 1, 0)
+    let cap = dc.cap[0]
+    let d = dc.dv
+    if smul(k, d.hi) > cap {
+        let ck = fdiv(cap + k - 1, k)
+        d = g_clamp(c, d, d.lo, max(d.lo, ck))
+    }
+    let a = bc_opf(c, af_k(k), d, 1, 0)
     map_set(dc.m, k, a)
     return a
 }
@@ -215,6 +297,8 @@ fn _new_mult(c: BC, dc: DivCache, k: int) -> Aff {
 fn g_divrt(c: BC, n: Aff, dc: DivCache, qmax: int, want_r: logic) -> (Aff, Aff) {
     let dv = dc.dv
     assert(n.lo >= 0, format("g_divrt: dividend >= 0 (interval [{}, {}])", n.lo, n.hi))
+    if dc.cap[0] == 0 { dc.cap[0] = n.hi + 1 }
+    assert(n.hi < dc.cap[0], "g_divrt: a dividend past the divisor cache's cap")
     if af_is_k(dv) { return g_divk(c, n, dv.c, want_r) }
     let qm = min(qmax, fdiv(n.hi, dv.lo))
     if qm <= 0 {
@@ -244,7 +328,7 @@ fn g_divrt(c: BC, n: Aff, dc: DivCache, qmax: int, want_r: logic) -> (Aff, Aff) 
             let digit = af_claim(af_sum(dig), 0, nd)
             let m1 = _mult(c, dc, bl)
             if li < L - 1 | want_r | li == 0 {
-                let big_r = bc_opf(c, m1, digit, 0, smul(nd, m1.hi))
+                let big_r = bc_opf(c, m1, digit, 0, min(smul(nd, m1.hi), r.hi))
                 r = af_claim(af_sub(r, big_r), 0, min(r.hi, m1.hi - 1))
                 if len(r.w) > c.opt[1] { r = materialize(c, r) }
                 if li == 0 { bc_check0(c, af_addk(af_sub(r, m1), 1)) }     # r < b^(L-1) dv: the bound holds

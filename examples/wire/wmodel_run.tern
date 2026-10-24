@@ -1,0 +1,174 @@
+# Build the integer hybrid's ops as exact wire nets, run them on given inputs, print their sizes
+# (docs/wire_model.md; driven by tests/test_wire_model.py, which checks the outputs against the Python spec).
+#
+#   wmodel_run gadget SPEC IN OUT          one gadget (SPEC: its name and parameters), on each line of IN
+#   wmodel_run lin RUN NAME S2 LIM RES IN AMAX OUT   a checkpoint's linear map (W8 = rshr(P, 8), e); RES 1: plus
+#                                          the residual; AMAX: the bound of the input's unit a
+#   wmodel_run ffn RUN LAYER IN OUT D0 CQ  the triadic FFN of one layer for one token
+#
+# IN: one input vector per line (space-separated ints); OUT gets one output vector per line. Every run
+# goes through bc_eval (every claimed interval checked) and the layered net (bc_run), which must agree.
+from wbig import BC, Aff, bc_new, bc_input, af_w, af_k, af_eval, bc_eval, bc_layers, bc_run, bc_stats, bc_stats_str, pow2
+import wgad
+import wnet
+
+fn ints_of(line: str) -> list[int] {
+    let out: list[int] = []
+    for t in split(line, " ") {
+        if len(t) > 0 { push(out, parse_int(t)) }
+    }
+    return out
+}
+
+fn line_of(xs: list[int]) -> str {
+    let s: list[str] = []
+    for x in xs { push(s, str(x)) }
+    return join(s, " ")
+}
+
+fn inputs(c: BC, n: int, lo: int, hi: int) -> list[Aff] {
+    let out: list[Aff] = []
+    for i in 0..n { push(out, af_w(c, bc_input(c, lo, hi))) }
+    return out
+}
+
+# Evaluate the circuit on every input line, both ways, and write the outputs.
+fn run_all(c: BC, outs: list[Aff], inp: str, outp: str) {
+    let t0 = clock_ns()
+    let ly = bc_layers(c)
+    let lines: list[str] = []
+    let n = 0
+    for line in read_lines(inp) {
+        let xs = ints_of(line)
+        let v = bc_eval(c, xs)
+        let v2 = bc_run(c, ly, xs)
+        for w in 0..len(v) {
+            if v[w] != v2[w] { panic(format("wire {}: bc_eval {} but the layered net {}", w, v[w], v2[w])) }
+        }
+        let ys: list[int] = []
+        for o in outs { push(ys, af_eval(o, v)) }
+        push(lines, line_of(ys))
+        n = n + 1
+    }
+    write_file(outp, join(lines, "\n") + "\n")
+    print(format("ran {} inputs (bc_eval and the layered net agree on every wire) in {} ms", n, (clock_ns() - t0) / 1000000))
+}
+
+fn arg(a: list[str], i: int) -> int { return parse_int(a[i]) }
+
+fn gadget(spec: list[str]) -> (BC, list[Aff]) {
+    let c = bc_new()
+    let name = spec[0]
+    let outs: list[Aff] = []
+    if name == "rshr" {
+        let x = inputs(c, 1, arg(spec, 2), arg(spec, 3))[0]
+        push(outs, wgad.g_rshr(c, x, arg(spec, 1)))
+    }
+    if name == "rshr_clamp" {
+        let x = inputs(c, 1, arg(spec, 3), arg(spec, 4))[0]
+        push(outs, wgad.g_rshr_clamp(c, x, arg(spec, 1), arg(spec, 2)))
+    }
+    if name == "clamp" {
+        let x = inputs(c, 1, arg(spec, 3), arg(spec, 4))[0]
+        push(outs, wgad.g_clamp(c, x, arg(spec, 1), arg(spec, 2)))
+    }
+    if name == "divk" {
+        let x = inputs(c, 1, arg(spec, 2), arg(spec, 3))[0]
+        let (q, r) = wgad.g_divk(c, x, arg(spec, 1), true)
+        push(outs, q)
+        push(outs, r)
+    }
+    if name == "rdiv" {
+        # floor((n + dv // 2) / dv), n in [0, NMAX], dv in [DMIN, DMAX], quotient <= QMAX
+        let n = inputs(c, 1, 0, arg(spec, 1))[0]
+        let d = inputs(c, 1, arg(spec, 2), arg(spec, 3))[0]
+        push(outs, wgad.g_rdiv(c, n, wgad.div_cache(c, d), arg(spec, 4)))
+    }
+    if name == "rdivs" {
+        let x = inputs(c, 1, arg(spec, 2), arg(spec, 3))[0]
+        push(outs, wgad.g_rdivs_k(c, x, arg(spec, 1)))
+    }
+    if name == "isqrt" {
+        let x = inputs(c, 1, 0, arg(spec, 1))[0]
+        push(outs, wgad.g_isqrt(c, x))
+    }
+    if name == "iexp" {
+        let x = inputs(c, 1, -arg(spec, 2), 0)[0]
+        push(outs, wgad.g_iexp(c, x, arg(spec, 1) == 1))
+    }
+    if name == "scale" {
+        # lin's per-row rescale: clamp(rshr(acc rshr(a e, 24), S2), +-LIM), acc in +-ACC, a in [0, AMAX]
+        let acc = inputs(c, 1, -arg(spec, 5), arg(spec, 5))[0]
+        let a = inputs(c, 1, 0, arg(spec, 4))[0]
+        let mult = wgad.g_scale_rshr(c, wgad.g_digits(c, a), arg(spec, 1), 24)
+        push(outs, wgad.g_rshr_clamp(c, wgad.g_mul(c, acc, mult), arg(spec, 2), arg(spec, 3)))
+    }
+    if name == "quant" {
+        let v = inputs(c, arg(spec, 1), -wnet.I32MAX, wnet.I32MAX)
+        let (q, a) = wnet.w_quant(c, v)
+        for x in q { push(outs, x) }
+        push(outs, a)
+    }
+    if name == "codes" {
+        # codes of 2F projections in +-(2^24 - 1), CQ levels: c8 (2F) and ac (2)
+        let F = arg(spec, 1)
+        let p = inputs(c, 2 * F, -wnet.P_MAX, wnet.P_MAX)
+        let (c8, ac) = wnet.w_codes(c, p, F, arg(spec, 2))
+        for x in c8 { push(outs, x) }
+        for x in ac { push(outs, x) }
+    }
+    assert(len(outs) > 0, "wmodel_run: unknown gadget " + name)
+    return (c, outs)
+}
+
+fn load_mat(path: str) -> ints {
+    return to_ints(rshr(cast(load_tensor(path, "int16", 2), "int64"), 8))
+}
+
+fn load_vec(path: str) -> ints { return to_ints(load_tensor(path, "int64", 1)) }
+
+fn main() {
+    let a = args()
+    let mode = a[0]
+    let t0 = clock_ns()
+    if mode == "gadget" {
+        let (c, outs) = gadget(split(a[1], " "))
+        print(format("gadget {}: {}", a[1], bc_stats_str(bc_stats(c))))
+        run_all(c, outs, a[2], a[3])
+    }
+    if mode == "lin" {
+        let run = a[1]
+        let name = a[2]
+        let W = load_mat(run + "/" + name + ".npy")
+        let e = load_vec(run + "/" + name + ".e.npy")
+        let cols = len(W) / len(e)
+        let c = bc_new()
+        let q = inputs(c, cols, -127, 127)
+        let au = inputs(c, 1, 0, parse_int(a[7]))[0]
+        let res: list[Aff] = []
+        if a[5] == "1" { res = inputs(c, len(e), -wnet.I32MAX, wnet.I32MAX) }
+        let y = wnet.w_lin(c, q, au, W, e, arg(a, 3), arg(a, 4), res)
+        print(format("lin {} ({} x {}): {} (built in {} ms)", name, len(e), cols, bc_stats_str(bc_stats(c)),
+                     (clock_ns() - t0) / 1000000))
+        run_all(c, y, a[6], a[8])
+    }
+    if mode == "ffn" {
+        let run = a[1]
+        let l = a[2]
+        let gm = load_vec(run + "/" + l + ".gm.npy")
+        let Wxy = load_mat(run + "/" + l + ".xy.npy")
+        let exy = load_vec(run + "/" + l + ".xy.e.npy")
+        let C8 = load_mat(run + "/" + l + ".C.npy")
+        let eC = load_vec(run + "/" + l + ".C.e.npy")
+        let D = len(gm)
+        let F = len(exy) / 2
+        let c = bc_new()
+        let xm = inputs(c, D, -wnet.I32MAX, wnet.I32MAX)
+        let y = wnet.w_ffn(c, xm, gm, Wxy, exy, C8, eC, [arg(a, 5), F, arg(a, 6)])
+        print(format("ffn layer {} (D {}, F {}): {} (built in {} ms)", l, D, F, bc_stats_str(bc_stats(c)),
+                     (clock_ns() - t0) / 1000000))
+        run_all(c, y, a[3], a[4])
+    }
+}
+
+main()
