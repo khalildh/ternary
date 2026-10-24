@@ -57,9 +57,26 @@
 #   diffusion=1               block diffusion (a model trained with mixed=; docs/diffusion.md "The sampler"): blocks of
 #                             dblock=16 positions (aligned to multiples of it from position 0) over the cache, each
 #                             filled in dsteps= steps (default dblock: one token per step; 1: all at once) that unmask
-#                             the most confident positions; mask_id=7 the MASK input token (never drawn); the sampler's
-#                             temp / topk / seed as above (examples/hybrid_int_decode.tern diffuse; stream=1: a block's
-#                             tokens as it finishes). Positions below tmax only (an AR run draws one more)
+#                             the most confident positions; mask_id= the MASK input token (never drawn: default the
+#                             run's RUN/diffusion.npy, written by hybrid_int_train mixed=, and another mask_id= is an
+#                             error; a run older than the file takes mask_id=, default 7: runs/next6 needs mask_id=8);
+#                             the sampler's temp / topk / seed as above (examples/hybrid_int_decode.tern diffuse;
+#                             stream=1: a block's tokens as it finishes). Positions below tmax only (an AR run draws one
+#                             more)
+#   spec=1                    self-speculative decoding (docs/diffusion.md "Generation on next6"; one row): rounds of
+#                             the AR token, dblock - 1 drafts after it by the diffusion mode in dsteps block steps, one
+#                             causal pass of the dblock rows; drafts kept while each is the AR sampler's token: the AR
+#                             decoder's output exactly (greedy or sampled, the same seed), in fewer forward passes
+#                             (examples/hybrid_int_decode.tern speculate). The summary line has the rounds and acc=:
+#                             the rounds by drafts accepted (0 .. dblock - 1)
+#   remask=R                  (approximate) the block as spec=1 drafts it, then up to R rounds: the drafts whose AR
+#                             log-probability (the causal pass) is below -rthr= (nats, default 4.0) re-masked and
+#                             filled again in rsteps= block steps (default dsteps); the block kept (Dec.remask)
+#   judge=1                   (with any generation) the AR mode's mean NLL of row 0's new tokens given the prompt
+#                             (score= on prompt + tokens, the decoder reset) on the `metrics` line, which every mode
+#                             prints last: tokens, forward passes after the prompt's, wall ms, rep4= (the fraction of
+#                             the tokens' 4-grams seen earlier in them)
+#   oracle=ids                (tests) spec=1's drafts replaced by these tokens (by absolute position)
 #
 # The device: TERN_DEVICE=gpu or auto (the default) runs gpu kernels, TERN_DEVICE=cpu the tensor code; both compute
 # the same integers.

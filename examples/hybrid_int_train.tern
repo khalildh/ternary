@@ -701,8 +701,8 @@ fn step(X: HM.Ctx, P: HM.Params, Bw: HM.Bwd, tok, tgt, t, seed, lr) -> list[int]
 # mixed=M (docs/diffusion.md): every M-th step (t % M == 0) is a block-diffusion step of the same weights on BD3-LM's
 # doubled window: dlen= clean tokens (default 1024; ordinary causal attention), then their noisy copy, whose blocks of
 # dblock= (default 16) attend to themselves and to the clean copies of the blocks before them (HM.mask_ctx mask 3),
-# mask_id= (default 7, <|reserved_0|> of the data/mix tokenizer) at k ~ U{1..dblock} positions per block, the loss on
-# those with weights min(dblock / k, dcap=) (default 8). The other steps are the AR steps as without mixed=. A diffusion
+# mask_id= (default 7, <|reserved_0|> of the data/mix tokenizer; a run keeps it in RUN/diffusion.npy: diffusion_kept)
+# at k ~ U{1..dblock} positions per block, the loss on those with weights min(dblock / k, dcap=) (default 8). The other steps are the AR steps as without mixed=. A diffusion
 # step reads the first B T / 2 tokens of its step's batch as B T / (2 dlen) windows of dlen (dlen divides T: at T 4096
 # and dlen 1024 two windows, 2 x 2048 rows = the AR step's 4096), skips the teacher and its cache (distillation applies
 # to the AR steps), and runs without image rows (a model with a projector: zero rows, as text). A data dir with loss

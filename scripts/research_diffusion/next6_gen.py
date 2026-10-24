@@ -86,9 +86,9 @@ def thermal():
     return "No thermal warning" not in s or "No performance warning" not in s
 
 
-def run_one(binary, ckpt, ids, opts, n, seed, mask_id):
+def run_one(binary, ckpt, ids, opts, n, seed, mask_id, judge=True):
     cmd = ["nice", str(binary), ckpt, "ids=" + ",".join(map(str, ids)), f"n={n}", "out=ids", "stop=-1", f"seed={seed}",
-           f"mask_id={mask_id}", "judge=1", *opts]
+           f"mask_id={mask_id}", f"judge={int(judge)}", *opts]
     r = subprocess.run(["perl", "-e", "alarm 600; exec @ARGV", *cmd], capture_output=True, text=True,
                        env=dict(os.environ, TERN_THREADS="2"))
     if r.returncode != 0:
@@ -99,6 +99,21 @@ def run_one(binary, ckpt, ids, opts, n, seed, mask_id):
     return [int(x) for x in row[4:].split(",") if x], m
 
 
+def bench_table(path):
+    """--bench's records: per method the min and median ms per token over the rounds and prompts"""
+    rows = [json.loads(ln) for ln in Path(path).read_text().splitlines() if ln.strip()]
+    by = {}
+    for r in rows:
+        by.setdefault(r["method"], []).append(float(r["ms"]) / int(r["tokens"]))
+    ar = sorted(by["ar"])
+    print("| method | runs | ms / token: min | median | AR's min / this min | AR's median / this median |")
+    print("|---|---|---|---|---|---|")
+    for name, v in by.items():
+        v = sorted(v)
+        print(f"| {name} | {len(v)} | {v[0]:.2f} | {v[len(v) // 2]:.2f} | {ar[0] / v[0]:.2f}x | "
+              f"{ar[len(ar) // 2] / v[len(v) // 2]:.2f}x |")
+
+
 def table(path):
     rows = [json.loads(ln) for ln in Path(path).read_text().splitlines() if ln.strip()]
     by = {}
@@ -106,8 +121,13 @@ def table(path):
         by.setdefault(r["method"], []).append(r)
     ar = {r["prompt"]: r for r in by.get("ar", [])}
     ar7 = {r["prompt"]: r for r in by.get("ar_t07", [])}
-    ar_ms = sum(float(r["ms"]) for r in ar.values()) / max(1, sum(int(r["tokens"]) for r in ar.values()))
-    print("| method | judge NLL | 4-gram rep | passes / token | ms / token | AR's ms / this | tokens = AR's (same temp) |")
+    def med(xs):
+        xs = sorted(xs)
+        return (xs[(len(xs) - 1) // 2] + xs[len(xs) // 2]) / 2
+
+    ar_ms = med([float(r["ms"]) / int(r["tokens"]) for r in ar.values()])
+    print("| method | judge NLL | 4-gram rep | passes / token | ms / token (median, min) | AR's / this (median) "
+          "| tokens = AR's (same temp) |")
     print("|---|---|---|---|---|---|---|")
     for name in METHODS:
         rs = by.get(name)
@@ -117,10 +137,12 @@ def table(path):
         nll = sum(float(r["nll"]) for r in rs) / len(rs)
         rep = sum(float(r["rep4"]) for r in rs) / len(rs)
         ps = sum(int(r["passes"]) for r in rs) / toks
-        ms = sum(float(r["ms"]) for r in rs) / toks
+        per = [float(r["ms"]) / int(r["tokens"]) for r in rs]
+        ms = med(per)
         ref = ar7 if name.endswith("_t07") else ar
         same = sum(r["ids"] == ref[r["prompt"]]["ids"] for r in rs if r["prompt"] in ref)
-        print(f"| {name} | {nll:.3f} | {rep:.3f} | {ps:.3f} | {ms:.1f} | {ar_ms / ms:.2f}x | {same}/{len(rs)} |")
+        print(f"| {name} | {nll:.3f} | {rep:.3f} | {ps:.3f} | {ms:.1f}, {min(per):.1f} | {ar_ms / ms:.2f}x | "
+              f"{same}/{len(rs)} |")
     print()
     print("| method | rounds | tokens / round | accepted drafts per round: mean | distribution (0..k-1 accepted) |")
     print("|---|---|---|---|---|")
@@ -150,9 +172,14 @@ def main():
     ap.add_argument("--pause", type=float, default=20.0)
     ap.add_argument("--prompts", default="")                   # e.g. 0,4,7: a subset
     ap.add_argument("--table")
+    ap.add_argument("--bench", type=int, default=0)            # R rounds of the methods interleaved, no judge
+    ap.add_argument("--bench-table")
     a = ap.parse_args()
     if a.table:
         table(a.table)
+        return
+    if a.bench_table:
+        bench_table(a.bench_table)
         return
     run_dir = Path(a.ckpt).parent
     tok, ps = prompts(run_dir / "tokenizer.json")
@@ -161,6 +188,19 @@ def main():
     out = Path(a.out)
     if out.exists():
         done = {(r["method"], r["prompt"]) for r in map(json.loads, out.read_text().splitlines()) if r}
+    if a.bench:
+        for b in range(a.bench):
+            for name in a.methods.split(","):
+                for i in sel:
+                    if swap_gb() > 14 or thermal():
+                        print(f"stopping: swap {swap_gb():.1f} GB, thermal warning {thermal()}")
+                        return
+                    gen, m = run_one(a.bin, a.ckpt, ps[i][2], METHODS[name], a.n, a.seed, a.mask_id, judge=False)
+                    with out.open("a") as f:
+                        f.write(json.dumps(dict(method=name, prompt=i, round=b, ids=gen, **m)) + "\n")
+                    print(f"bench {b} {name} {i}: ms {m['ms']} gpu_ms {m['gpu_ms']}", flush=True)
+            time.sleep(a.pause)
+        return
     for name in a.methods.split(","):
         for i in sel:
             if (name, i) in done:
