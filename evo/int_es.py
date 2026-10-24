@@ -209,11 +209,14 @@ def main():
     ap.add_argument("--experts", type=int, default=1, help="shard mode: experts (needs --units)")
     ap.add_argument("--loss", choices=["indep", "sum", "ens"], default="indep", help="shard mode: what ranks an expert")
     ap.add_argument("--data", default=DATA)
+    ap.add_argument("--split", choices=["test", "val"], default="test", help="export: the scored set (xte / yte)")
     ap.add_argument("--tag", default="")
     ap.add_argument("--out", default=os.path.join(RUNS, "evo", "int_ref"))
     args = ap.parse_args()
     if args.cmd == "export":
-        (xtr, ytr), _, (xte, yte) = load_mnist()
+        (xtr, ytr), (xva, yva), (xte, yte) = load_mnist()
+        if args.split == "val":   # the validation images (training images 55,000-59,999) as the scored set
+            xte, yte = xva, yva
         os.makedirs(args.data, exist_ok=True)
         np.save(os.path.join(args.data, "xtr.npy"), quantize(xtr[:args.n]))
         np.save(os.path.join(args.data, "ytr.npy"), ytr[:args.n].astype(np.int64))
