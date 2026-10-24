@@ -292,3 +292,57 @@ def test_block_next6(runner, tmp_path, trace):
     print(log)
     got = [int(t) for t in out.read_text().split()]
     assert got == list(map(int, trace["cube"][T - 1][1][0]))
+
+
+TINY = (81, 32, 2, 2, 6, 4, 2, 8, 45, 0, 0, 9)   # V D NL H F KVQ B T CQ DI D0 NG: next6's options at d32, 2 layers
+
+
+@pytest.fixture(scope="module")
+def tiny(tmp_path_factory):
+    """A d32 2-layer hybrid with next6's features (trit E, two-level head 9 x 9, queries and K / V on 4 levels, CQ 45,
+    YaRN tables) after 3 steps of the spec's trainer on random tokens, saved as a checkpoint."""
+    from grow import core as G
+    from tern import intref_head2 as H2
+    from test_grow import float_params
+    rng = np.random.default_rng(0)
+    cfg = H.Cfg(*TINY)
+    groups = H2.balanced_groups(cfg.V, cfg.NG)
+    par = H.from_float(cfg, float_params(TINY, rng), groups=groups)
+    par["E"], par["E.e"] = H.ternarize_rows(par["E"], par["E.e"])
+    tr = H.Trainer(cfg, par, seed=0, steps=20, warmup=2, groups=groups, etrit=1, qlevels=4, yarn=16, yarn_t0=8)
+    for _ in range(3):
+        w = rng.integers(0, cfg.V, (cfg.N + 1,))
+        tr.step(w[:-1], w[1:])
+    step = tmp_path_factory.mktemp("tiny") / "run" / "step_00003"
+    G.save_trainer(tr, step)
+    return step
+
+
+@native
+def test_tiny_model(runner, tmp_path, tiny):
+    """A whole model as one net: token ids in, every position's 81 logits and 9 group logits out (embedding lookup, 2
+    blocks with causal attention over 8 positions, final norm, trit head, group scorer), equal to the spec decoder's."""
+    from tern import intref_hybrid_decode as HD
+    cfg, par = HD.load_params(str(tiny))
+    T = cfg.T
+    yarn, t0 = cfg.yarn
+    assert (yarn, t0) == (16, 8) and cfg.qlevels == 4
+    tk, tq = H.rope_tables(T, cfg.DH, t0, yarn)
+    tables = tmp_path / "rope.npy"
+    np.save(tables, np.stack([tk.reshape(-1), tq.reshape(-1)]).astype(I64))
+    rng = np.random.default_rng(5)
+    wins = [rng.integers(0, cfg.V, T) for _ in range(3)] + [np.zeros(T, I64), np.full(T, cfg.V - 1)]
+    want = []
+    for w in wins:
+        dec = HD.Decoder(cfg, par, rows=1, tmax=T, qlevels=cfg.qlevels, yarn=yarn, yarn_t0=t0)
+        row = []
+        for t in w:
+            lg = dec.step([int(t)])
+            row += list(map(int, lg[0])) + list(map(int, dec.gl[0]))
+        want.append(row)
+    inp, out = tmp_path / "in.txt", tmp_path / "out.txt"
+    inp.write_text("".join(" ".join(map(str, w)) + "\n" for w in wins))
+    log = run(runner, "model", tiny, tables, inp, out)
+    print(log)
+    got = [[int(t) for t in line.split()] for line in out.read_text().splitlines()]
+    assert got == want
