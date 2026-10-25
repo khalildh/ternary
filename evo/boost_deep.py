@@ -39,6 +39,7 @@ hinge (its subgradient at W_out's outputs, then through each layer's centering a
 """
 
 import argparse
+import math
 import json
 import os
 import sys
@@ -89,12 +90,14 @@ class Layer:
 
 
 class BoostDeep:
-    def __init__(self, x, y, L=2, H=64, B=64, ETA=5000, GAMMA=10, MSHIFT=2, seed=1, method="boost", WD=0, SQ=0, ACC=0, C=10):
+    def __init__(self, x, y, L=2, H=64, B=64, ETA=5000, GAMMA=10, MSHIFT=2, seed=1, method="boost", WD=0, SQ=0, ACC=0, C=10,
+                 BPV=0):
         # x: an int array (N, D), or any object with .shape and x[rows] -> int64 rows (evo/boost_lm.py's one-hot windows)
         self.x = x.astype(np.int64) if isinstance(x, np.ndarray) else x
         self.y = y.astype(np.int64)
         self.L, self.H, self.B, self.ETA, self.GAMMA, self.MSHIFT, self.seed = L, H, B, ETA, GAMMA, MSHIFT, seed
         self.method, self.WD, self.SQ, self.ACC = method, WD, SQ, ACC
+        self.BPV = BPV   # bp only, bits: 1 the standardization's scale term, 2 the per-example 1 / sd
         self.C = C = int(C)                                    # classes (10 for MNIST; the vocabulary for evo/boost_lm.py)
         dims = [self.x.shape[1]] + [H] * L + [C]
         # matrices: W_0 .. W_{L-1}, W_out, then heads R_0 .. R_{L-2}; matrix k is drawn with seed + 10 k
@@ -181,6 +184,12 @@ class BoostDeep:
                 c, S = cs[l]
                 gc = dt * (4 * H * c * c <= 9 * S)             # the straight-through window |y| <= 3/2
                 gp = H * gc - gc.sum(-1, keepdims=True)
+                if self.BPV & 1:   # minus the component along c: floor(H c rowsum(g c) / S), exact (Python ints)
+                    gcc = (gc * c).sum(-1, keepdims=True).astype(object)
+                    gp = gp - (c.astype(object) * gcc * H // np.maximum(S, 1).astype(object)).astype(np.int64)
+                if self.BPV & 2:   # the per-example 1 / sd: 2^30 / (isqrt(S / H) + 1)
+                    sd = np.array([[math.isqrt(int(v) // H) + 1] for v in S[:, 0]], dtype=object)
+                    gp = (gp.astype(object) * (1 << 30) // sd).astype(np.int64)
                 G[l] = fit30(mm(hs[l].T, gp))
                 if l:
                     dt = fit30(mm(gp, self.M[l].astype(np.int64).T), 20)
@@ -213,6 +222,7 @@ def main():
     ap.add_argument("--method", choices=["boost", "bp"], default="boost")
     ap.add_argument("--wd", type=int, default=0, help="rate warmdown: linear decay over the last wd percent")
     ap.add_argument("--sq", type=int, default=0, help="1: the squared hinge")
+    ap.add_argument("--bpv", type=int, default=0, help="bp: 1 the scale term, 2 the per-example 1 / sd (bits)")
     ap.add_argument("--acc", type=int, choices=[0, 5], default=0,
                     help="5: the trit update's accumulator at 5 fractional bits (int8) instead of whole levels")
     ap.add_argument("--dataset", choices=["mnist", "fashion"], default="mnist")
@@ -222,7 +232,8 @@ def main():
     ap.add_argument("--out", default=os.path.join(RUNS, "evo", "boost_deep_ref"))
     args = ap.parse_args()
     kw = dict(L=args.layers, H=args.hidden, B=args.batch, ETA=args.eta, GAMMA=args.gamma, MSHIFT=args.mshift,
-              seed=args.seed, method=args.method, WD=args.wd, SQ=args.sq, ACC=args.acc)
+              seed=args.seed, method=args.method, WD=args.wd, SQ=args.sq, ACC=args.acc,
+              BPV=args.bpv)
     if args.cmd == "run":
         x, y = np.load(os.path.join(args.data, "xtr.npy")), np.load(os.path.join(args.data, "ytr.npy"))
         xt, yt = np.load(os.path.join(args.data, "xte.npy")), np.load(os.path.join(args.data, "yte.npy"))
