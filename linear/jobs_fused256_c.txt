@@ -1,0 +1,5 @@
+# The ternary triadic gated delta mixer and its ablations (fused MQAR, curriculum to 256 pairs)
+f256_tgdn16_tern --mixers tgdn --dt 16 --tern --pairs 256 --keys 512 --fused --curriculum --steps 6000
+f256_tgdn16_tern_nogate --mixers tgdn --dt 16 --tern --off gate --pairs 256 --keys 512 --fused --curriculum --steps 6000
+f256_tgdn16_tern_v2 --mixers tgdn --dt 16 --tern --vbits 2 --pairs 256 --keys 512 --fused --curriculum --steps 6000
+f256_tgdn8_tern --mixers tgdn --dt 8 --tern --pairs 256 --keys 512 --fused --curriculum --steps 6000
