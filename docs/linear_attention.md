@@ -34,7 +34,7 @@ system); `recurrent` is the decode loop and equals it to 1e-14.
 **The recipe.** One layer, two settings of its key:
 
 1. **The delta rule** (write only the error of the current read).
-2. **A decay gate α**: `--gate-init slow` (α in [0.99, 0.9999]) for recall, Mamba-2's init for language.
+2. **A decay gate α**: `--gate-init slow` (α in [0.99, 0.9999]) for recall (the LM runs used Mamba-2's init).
 3. **A causal convolution** (width 4) on q, k, v, with SiLU on v only (not on q, k: below).
 4. **RMSNorm and a SiLU output gate**, with W_g initialized at std 1/sqrt(D) (not 0.02: below).
 5. **Ternary q, k codes** (`--tern`). Their cost on language is small (0.09 nats), and they make the update
@@ -81,8 +81,8 @@ section 32. Recall at 256 pairs, and the numbers each head stores:
 - **Ternary codes make the triadic key trainable.** With float codes the same layer never left chance. Ternary codes
   do not help the dense keys much (0.20 → 0.28).
 - **The gate costs recall at small key width** (gdn 0.22 vs delta 0.42 at dk 32). With triadic keys the slow-init
-  gate is the reliable choice: 0.953 / 0.955 on two seeds, where the ungated layer gave 0.950 / 0.380. It also helps
-  language modelling (below).
+  gate is the reliable choice: 0.953 / 0.955 on two seeds, where the ungated layer gave 0.950 / 0.380. The full gated
+  layer (gate, convolution, output gate) also wins on language (below).
 - **Ternary values cost 0.08** (0.953 → 0.870), and with them the whole state update is integer: recall read
   through linear/intref.py's integer core equals the float recall at every size (`--int-eval`).
 - **Runs stall, then break through.** Gated runs sometimes sit at chance for 1-2k steps (the slow-gate seed 0 run
@@ -106,7 +106,7 @@ output gate 0.993, gate only 0.987; all with the old W_g init and SiLU on q, k) 
 4 layers, dim 128, 4 heads, SwiGLU MLPs, tied embedding, seq 256, batch 16, 1500 steps (6.1M tokens), AdamW
 lr 3e-3 with a cosine schedule. Data: the first 60 MB of TinyStoriesV2 with a 4096-token BPE (data/ts_small, made by
 `python -m linear.prep_data`; 14.9M training tokens, so no token is seen twice). Learned positions for
-attention only; the linear mixers get order from their convolution and decay. One seed. Val loss (64 x 256 fixed
+attention only; the linear mixers get order from their convolution and decay. One seed unless noted. Val loss (64 x 256 fixed
 validation tokens) against tokens seen:
 
 | mixer | 1.0M | 2.0M | 3.1M | 4.1M | 5.1M | 6.1M | s / step |
