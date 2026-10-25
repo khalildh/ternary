@@ -207,23 +207,30 @@ def init(a, vocab, T, key):
     for m in a.mixer_list:
         if m == "attn":
             p = {"wq": nrm((D, D)), "wk": nrm((D, D)), "wv": nrm((D, D)), "wo": nrm((D, D), out_std)}
+        elif m == "dual":   # gdn's parameters; softmax mode reads the same wq, wk, wv, wo (needs dk = D / H)
+            assert a.dk == D // H, "dual layers share q, k between the modes: --dk must be dim / heads"
+            p = init_mixer(next(ks), "gdn", D, H, a.dk, a.dt, out_std, a.off, getattr(a, "gate_init", "mamba"))
         else:
             p = init_mixer(next(ks), m, D, H, a.dk, a.dt, out_std, a.off, getattr(a, "gate_init", "mamba"))
         p.update(n1=jnp.ones(D), n2=jnp.ones(D), w1=nrm((D, F)), w3=nrm((D, F)), w2=nrm((F, D), out_std))
         layers.append(p)
     params = {"emb": nrm((vocab, D)), "norm": jnp.ones(D), "layers": layers}
-    if "attn" in a.mixer_list:
+    if "attn" in a.mixer_list or "dual" in a.mixer_list:
         params["pos"] = nrm((T, D))
     return params
 
 
-def forward(params, tok, a, mix=1.0, mixer_fn=linear_mixer):
+def forward(params, tok, a, mix=1.0, mixer_fn=linear_mixer, modes=None):
+    """modes: for `dual` layers, one letter per layer, "s" (softmax attention on the shared q, k, v, wo) or "l" (the
+    gated delta rule on them); default all "l"."""
     W = params["emb"]
     x = W[tok[..., 0]] + W[tok[..., 1]] if tok.ndim == 3 else W[tok]
     if "pos" in params:
         x = x + params["pos"][:tok.shape[1]]
-    for p, m in zip(params["layers"], a.mixer_list):
+    for i, (p, m) in enumerate(zip(params["layers"], a.mixer_list)):
         h = rmsnorm(x, p["n1"])
+        if m == "dual":
+            m = "attn" if modes and modes[i] == "s" else "gdn"
         x = x + (softmax_attn(p, h, a) if m == "attn" else mixer_fn(p, h, a, m, mix))
         x = x + mlp(p, rmsnorm(x, p["n2"]))
     return rmsnorm(x, params["norm"]) @ W.T

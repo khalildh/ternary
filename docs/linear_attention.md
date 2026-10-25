@@ -137,6 +137,42 @@ validation tokens) against tokens seen:
 - Per step on the CPU the linear mixers are slower (1.3-2.8 s vs 0.9 s): the parallel training form does O(T²)
   work like attention plus a triangular solve; a chunkwise form would fix it. Decode is where linear wins (below).
 
+## One set of weights, two attention modes (`dual` layers)
+
+Like the hybrid's AR + diffusion modes (docs/diffusion.md: same weights, different mask), a `dual` layer runs either
+softmax attention or the gated delta rule on the **same** q, k, v projections and output matrix; the linear mode adds
+only its small extras (β, the decay gate, the convolution, the output gate: 6% more parameters). Learned positions
+feed both. The mode is chosen per layer at each forward (`forward(..., modes="slls")`), so one checkpoint can run all
+softmax, all linear, or any mixture. Training schemes (`linear/lm.py --mixers dual,dual,dual,dual --scheme X`):
+
+- `alt`: one whole mode per step, alternating; `rand`: one whole mode per step, at random;
+- `sum`: both whole modes every step, losses averaged (two forward passes per step);
+- `layer`: a random softmax / linear choice per layer and its complement every step (two forward passes), so every
+  layer trains in both modes and the model sees mixtures.
+
+Same LM as above (4 layers, d128, 1500 steps, 6.1M tokens). Val loss by inference mode (s = softmax, l = linear, per
+layer from the bottom), against the separately trained models (attention 2.708 / 2.704, gdn 2.564 / 2.554):
+
+| scheme | llll | ssss | slll | llls | slsl |
+|---|---|---|---|---|---|
+| alt (seeds 0, 1) | 2.739 / 2.734 | 2.889 / 2.898 | 3.044 / 2.869 | 3.074 / 3.147 | 3.313 / 3.112 |
+| rand (seeds 0, 1) | 2.798 / 2.896 | 2.988 / 3.113 | 3.034 / 3.110 | 3.072 / 3.143 | 3.210 / 3.305 |
+| **sum** | **2.594** | **2.736** | 2.761 | 2.959 | 3.091 |
+| **layer** | 2.629 | 3.201 | **2.658** | **2.649** | **2.697** |
+
+- **Sharing costs little when both modes train every step**: `sum` is 0.03 behind each separate model (2.594 vs
+  2.56; 2.736 vs 2.71) with one set of weights. It also does twice the forward passes of `alt` / `rand` (each mode
+  gets 1500 updates there, 750 in `alt`), so part of its lead is compute.
+- **Alternating beats random** on both seeds, by 0.06-0.16, and varies less between seeds (all-linear 2.739 / 2.734
+  vs 2.798 / 2.896): random draws give runs of one mode, which the other mode then has to recover from.
+- **Only `layer` makes mixtures work**: one softmax layer among linear ones scores 2.65-2.66, two 2.70; under the other
+  schemes mixtures are 0.2-0.5 worse than either pure mode. Its all-softmax mode is poor (3.20): with per-layer coin
+  flips the all-softmax combination is rarely trained. Adding the two pure losses to `layer` would cover them (three
+  or four passes per step): not run.
+- No mixture beats pure linear on this short-context LM: the linear mode is already the better one at 256 tokens.
+  Where a softmax layer should pay is exact recall and long contexts (MQAR above); the dual model on MQAR is untested.
+- One seed for `sum` and `layer`.
+
 ## The integer layer in tern
 
 `examples/linear_attn_int.tern` runs the ternary gated delta rule in integers (spec: `linear/intref.py`). The state
