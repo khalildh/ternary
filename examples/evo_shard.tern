@@ -1,0 +1,326 @@
+# Sharded ES against straight-through backprop on the same all-trit, integer-only network (docs/neuroevolution.md,
+# round 10): trit weights, trit activations, an integer hinge loss and the integer trit update for both methods.
+#
+# The H hidden units form E experts of HE = H / E units. Expert e standardizes over its own units (c = HE p -
+# rowsum_e(p), S = rowsum_e(c^2), t = sign(c) [4 HE c^2 > S], as round 9's layer with H = HE) and owns its rows of
+# the output matrix W2, so its logits z_e = t_e @ W2_e depend on its own trits only; the net's logits are their sum,
+# z = t @ W2. E = 1 is round 9's one-layer network (examples/evo_boost_deep.tern, L = 1), and method bp then
+# reproduces that program's bp trace and trits.
+#
+#   es  sharded trit-ES (SOMA, arXiv:2609.37899). Each generation probes U units of every expert (u0 = g U mod HE):
+#       P / 2 members draw +-1 steps on the block's trits (probability A / 2^32 each), P / 2 take the opposite steps.
+#       x @ W1 is computed once; a member recomputes only its probed columns, then every expert's trits and logits.
+#       LOSS ranks expert e's steps by: 0 its own hinge (independent losses), 1 the sum of the experts' hinges,
+#       2 the hinge of the summed logits. Each expert's integer centered ranks weight its own columns' votes, and
+#       minus the votes is the gradient given to the trit update (zero outside the probed block).
+#   bp  straight-through backprop of the hinge of the summed logits (the joint loss), as round 9's baseline,
+#       through each expert's own centering and window.
+#
+#     uv run python evo/int_es.py export --n 55000 --nt 10000 --data data/evo_full   # all of MNIST
+#     uv run python -m tern examples/evo_shard.tern [method steps hidden experts units pop batch eta gamma mshift seed
+#                                                    data seconds eval loss a naive out wd acc]
+#
+# naive = 1 evaluates every member from scratch (x @ its whole W1); the trace must be the same as the fast path's.
+import trit_update as U
+
+let a = args()
+fn arg(i, d) {
+    if len(a) > i { return parse_int(a[i]) }
+    return d
+}
+let METHOD = "es"
+if len(a) > 0 { METHOD = a[0] }
+if METHOD != "es" && METHOD != "bp" { panic("evo_shard: method is es or bp") }
+let STEPS = arg(1, 20)
+let H = arg(2, 64)
+let E = arg(3, 4)
+let UN = arg(4, 1)
+let P = arg(5, 16)
+let B = arg(6, 64)
+let ETA = arg(7, 5000)            # the trit update's gain (Q16)
+let GAMMA = arg(8, 10)            # and its accumulator decay (Q16)
+let MSHIFT = arg(9, 2)            # hinge margin: (nonzero trits) / 2^MSHIFT
+let SEED = arg(10, 1)
+let DATA = "data/evo"
+if len(a) > 11 { DATA = a[11] }
+let SECONDS = arg(12, 0)          # > 0: train for this many seconds (at most STEPS steps), then score
+let EVAL = arg(13, 0)             # with SECONDS: score the test set every EVAL steps (not timed)
+let LOSS = arg(14, 0)
+let A = arg(15, 134217728)       # 2^27: each probed trit proposes a step with probability 1/32
+let NAIVE = arg(16, 0)
+let OUT = "runs/evo/shard_tern"
+if len(a) > 17 { OUT = a[17] }
+let WD = arg(18, 0)               # rate warmdown: linear decay over the last WD percent of training, to ETA / 10
+let ACC = arg(19, 0)              # 5: the trit update's accumulator at 5 fractional bits (int8), else whole levels
+if ACC != 0 && ACC != 5 { panic("evo_shard: acc is 0 or 5") }
+if H % E != 0 { panic("evo_shard: hidden must be a multiple of experts") }
+let HE = H / E
+if METHOD == "es" && (UN < 1 || HE % UN != 0 || P % 2 != 0) {
+    panic("evo_shard: es needs units >= 1 dividing hidden / experts, and an even pop")
+}
+let A0 = 2863311531              # 2/3 * 2^32: density of nonzero trits at init
+
+let X = load_tensor(DATA + "/xtr.npy", "int8", 2)
+let Y = load_tensor(DATA + "/ytr.npy", "int64", 1)
+let XT = load_tensor(DATA + "/xte.npy", "int8", 2)
+let YT = load_tensor(DATA + "/yte.npy", "int64", 1)
+let N = len(X)
+let CLS = trange(10)
+
+fn steps(r, p) {                 # +1 / -1 with probability p / 2^33 each, else 0
+    return cast(lt(r, p / 2), "int64") * 2 - cast(lt(r, p), "int64")
+}
+
+fn bits(x) {                     # bit length of an int >= 0
+    let n = 0
+    let v = x
+    while v > 0 {
+        v = bit_shr(v, 1)
+        n = n + 1
+    }
+    return n
+}
+
+fn mask(m) { return cast(m, "int64") }
+
+fn col(z, onehot) { return reshape(tsum(z * onehot), [len(z), 1]) }
+
+fn pos(v) { return max(v, 0) }
+
+fn hinge(z, zy, m) {             # per row: sum over c != y of pos(z_c - z_y + m)
+    return tsum(pos(z - zy + m)) - reshape(pos(m), [len(m)])
+}
+
+fn fdiv(p, q) {                  # floor(p / q) for p >= 0, q > 0 (int / rounds to nearest)
+    let r = p / q
+    if r * q > p { r = r - 1 }
+    return r
+}
+
+fn eta_at(fq) {                  # the rate at training fraction fq (Q16), as evo_boost_deep.tern
+    let left = (65536 - fq) * 100
+    if WD == 0 || left >= WD * 65536 { return ETA }
+    return max(fdiv(ETA, 10), fdiv(ETA * left, WD * 65536))
+}
+
+fn fit30(G) {                    # G rounded down by the smallest shift that leaves max |G| < 2^30
+    let s = max(0, bits(tmax(tmax(abs(G)))) - 30)
+    if s == 0 { return G }
+    return rshr(G, s)
+}
+
+fn margin(t, ms) {
+    let n = tsum(abs(t))
+    if ms > 0 { n = rshr(n, ms) }
+    return reshape(n, [len(t), 1])
+}
+
+# (B, H) -> (B, E): each expert's row sums
+fn ex_sums(v) { return tsum(reshape(v, [len(v), E, HE])) }
+
+# (B, H) -> (B, H): each unit's expert's row sum
+fn ex_sum(v) {
+    let r = len(v)
+    return reshape(reshape(ex_sums(v), [r, E, 1]) + zeros("int64", [r, E, HE]), [r, H])
+}
+
+# the experts' layer on pre-activations p (B, H): (c, S, t), each standardized over its own expert's units
+fn layer(p) {
+    let c = p * HE - ex_sum(p)
+    if tmax(tmax(abs(c))) >= 67108864 { panic("evo_shard: centered pre-activation too large (2^26)") }
+    let S = ex_sum(c * c)
+    let t = (mask(gt(c, 0)) - mask(lt(c, 0))) * mask(gt(c * c * (4 * HE), S))
+    return (c, S, t)
+}
+
+# integer centered rank weights: 2 rank - (n - 1); higher fitness, larger weight (ties: lower index first)
+fn rank_weights(fit) {
+    let n = len(fit)
+    let w = []
+    for i in 0..n {
+        let rank = 0
+        for j in 0..n {
+            if fit[j] < fit[i] || (fit[j] == fit[i] && j < i) { rank = rank + 1 }
+        }
+        push(w, 2 * rank - (n - 1))
+    }
+    return w
+}
+
+# the same matrices and seeds as evo_boost_deep.tern at L = 1: W1 = M[0] (seed SEED), W2 = M[1] (seed SEED + 10)
+let W1 = cast(steps(rand32([784, H], SEED, 0), A0), "ptrit")
+let W2 = cast(steps(rand32([H, 10], SEED + 10, 0), A0), "ptrit")
+let ST1 = U.state_frac(W1, SEED + 3, ACC)
+let ST2 = U.state_frac(W2, SEED + 13, ACC)
+
+# straight-through backprop of the summed logits' hinge: (loss, flips)
+fn bp_step(x, oy, eta) {
+    let h = cast(x, "int64")
+    let (c, sq, t) = layer(h @ W1)
+    let W = cast(W2, "int64")
+    let z = t @ W
+    let m = margin(t, MSHIFT)
+    let zy = col(z, oy)
+    let v = max(z - zy + m, 0)
+    let act = mask(gt(v, 0)) * (1 - oy)                 # the subgradient of each term
+    let gz = act - oy * reshape(tsum(act), [B, 1])
+    let G2 = fit30(transpose(t) @ gz)
+    let dt = gz @ transpose(W)
+    let gc = dt * mask(le(c * c * (4 * HE), sq * 9))     # the straight-through window |y| <= 3/2
+    let gp = gc * HE - ex_sum(gc)                       # each expert's centering
+    let G1 = fit30(transpose(h) @ gp)
+    let f = U.update(W1, ST1, G1, eta, GAMMA) + U.update(W2, ST2, G2, eta, GAMMA)
+    return (tsum(hinge(z, zy, m)), f)
+}
+
+# one member's per-expert hinges (E) and its score (the summed hinges, or the summed logits' hinge for LOSS 2)
+# w2t8: the member's W2 as (E, 10, HE) int8, each expert's rows contiguous along its units (the SDOT layout)
+fn member_losses(p, w2, w2t8, oy) {
+    # layer(p) on (B, E, HE) views, the experts' sums broadcast instead of stored; the sign by a saturating cast
+    let p3 = reshape(p, [B, E, HE])
+    let c3 = p3 * HE - reshape(tsum(p3), [B, E, 1])
+    if tmax(tmax(tmax(abs(c3)))) >= 67108864 { panic("evo_shard: centered pre-activation too large (2^26)") }
+    let sq3 = reshape(tsum(c3 * c3), [B, E, 1])
+    let t3 = cast(where(gt(c3 * c3 * (4 * HE), sq3), cast(c3, "trit"), cast(c3 * 0, "trit")), "int8")
+    let me = tsum(abs(cast(t3, "int64")))                # (B, E): each expert's margin
+    if MSHIFT > 0 { me = rshr(me, MSHIFT) }
+    # every expert's logits in one batched product: (E, B, HE) @ (E, HE, 10) -> (E, B, 10)
+    let z3 = transpose(t3, [1, 0, 2]) @ transpose(w2t8, [0, 2, 1])
+    let zy = reshape(tsum(z3 * oy), [E, B, 1])
+    let m = transpose(me)                                # (E, B)
+    let lh = tsum(pos(z3 - zy + reshape(m, [E, B, 1]))) - pos(m)
+    let fe = to_ints(tsum(lh))                           # (E): each expert's hinge over the batch
+    let score = 0
+    for e in 0..E { score = score + fe[e] }
+    if LOSS == 2 {
+        let t = cast(reshape(t3, [B, H]), "int64")
+        let z = t @ w2
+        score = tsum(hinge(z, col(z, oy), margin(t, MSHIFT)))
+    }
+    return (fe, score)
+}
+
+# one sharded-ES generation: (the best member's score, flips)
+fn es_step(g, x, oy, eta) {
+    let half = P / 2
+    let u0 = (g * UN) % HE
+    if u0 < 0 { u0 = u0 + HE }
+    let EU = E * UN
+    # the probed block, expert-major: columns e UN .. e UN + UN - 1 are units e HE + u0 .. of expert e
+    let b1t = zeros("int64", [EU, 784])
+    let b2 = zeros("int64", [EU, 10])
+    for e in 0..E {
+        let c = e * HE + u0
+        assign(b1t[e * UN..e * UN + UN], cast(transpose(W1)[c..c + UN], "int64"))
+        assign(b2[e * UN..e * UN + UN], cast(W2[c..c + UN], "int64"))
+    }
+    let C1 = []                                          # the members' blocks of W1, transposed: (EU, 784)
+    let C2 = []
+    for s in [1, -1] {
+        for j in 0..half {
+            push(C1, cast(b1t + steps(rand32([EU, 784], SEED + 5, 2 + g * half + j), A) * s, "trit"))
+            push(C2, cast(b2 + steps(rand32([EU, 10], SEED + 6, 2 + g * half + j), A) * s, "trit"))
+        }
+    }
+    let base = x @ W1
+    let W1i = cast(W1, "int64")
+    let W2i = cast(W2, "int64")
+    let fit = []                                         # fit[j][e]: higher is better
+    let best = 0
+    for j in 0..P {
+        let pc = base + 0
+        let w2c = W2i + 0
+        if NAIVE > 0 {                                   # the member's whole W1, evaluated from scratch
+            let w1c = W1i + 0
+            for e in 0..E {
+                let c = e * HE + u0
+                assign(transpose(w1c)[c..c + UN], cast(C1[j], "int64")[e * UN..e * UN + UN])
+            }
+            pc = cast(x, "int64") @ w1c
+        } else {                                         # x @ W1 with the probed columns recomputed
+            let xc = transpose(x @ transpose(C1[j]))
+            for e in 0..E {
+                let c = e * HE + u0
+                assign(transpose(pc)[c..c + UN], xc[e * UN..e * UN + UN])
+            }
+        }
+        for e in 0..E {
+            let c = e * HE + u0
+            assign(w2c[c..c + UN], cast(C2[j], "int64")[e * UN..e * UN + UN])
+        }
+        let w2t8 = cast(transpose(reshape(w2c, [E, HE, 10]), [0, 2, 1]), "int8")
+        let (fe, score) = member_losses(pc, w2c, w2t8, oy)
+        let fj = []
+        for e in 0..E {
+            if LOSS == 0 { push(fj, -fe[e]) } else { push(fj, -score) }
+        }
+        push(fit, fj)
+        if j == 0 || score < best { best = score }
+    }
+    let wgt = []                                         # wgt[e][j]: expert e's own centered ranks
+    for e in 0..E {
+        let colf = []
+        for j in 0..P { push(colf, fit[j][e]) }
+        push(wgt, rank_weights(colf))
+    }
+    let v1t = zeros("int64", [EU, 784])
+    let v2 = zeros("int64", [EU, 10])
+    for i in 0..P {
+        let wc = []
+        for e in 0..E {
+            for k in 0..UN { push(wc, wgt[e][i]) }
+        }
+        let wt = tensor(wc, "int64")
+        v1t = v1t + (cast(C1[i], "int64") - b1t) * reshape(wt, [EU, 1])
+        v2 = v2 + (cast(C2[i], "int64") - b2) * reshape(wt, [EU, 1])
+    }
+    # minus the votes is the gradient, zero outside the block
+    let G1 = zeros("int64", [784, H])
+    let G2 = zeros("int64", [H, 10])
+    for e in 0..E {
+        let c = e * HE + u0
+        assign(transpose(G1)[c..c + UN], v1t[e * UN..e * UN + UN] * -1)
+        assign(G2[c..c + UN], v2[e * UN..e * UN + UN] * -1)
+    }
+    let f = U.update(W1, ST1, fit30(G1), eta, GAMMA) + U.update(W2, ST2, fit30(G2), eta, GAMMA)
+    return (best, f)
+}
+
+fn train_step(t, fq) {
+    let r = rand32([B], SEED + 2, t)
+    let b = r - floordiv(r, N) * N
+    let x = take(X, b)
+    let oy = cast(eq(reshape(take(Y, b), [B, 1]), CLS), "int64")
+    if METHOD == "bp" { return bp_step(x, oy, eta_at(fq)) }
+    return es_step(t, x, oy, eta_at(fq))
+}
+
+fn correct_on(XS, YS) {
+    let (_c, _sq, t) = layer(XS @ W1)
+    return tsum(cast(eq(targmax(t @ cast(W2, "int64")), YS), "int64"))
+}
+
+if SECONDS == 0 {                # a fixed number of steps, with the trace (tests/test_evo.py)
+    for t in 0..STEPS {
+        let (loss, flips) = train_step(t, fdiv(t * 65536, STEPS))
+        print(format("step {} loss {} flips {}", t, loss, flips))
+    }
+    print(format("test {} / {}", correct_on(XT, YT), len(YT)))
+} else {                         # a time budget (training time only; the evaluations are not counted)
+    let t = 0
+    let spent = 0
+    while t < STEPS && spent < SECONDS * 1000000000 {
+        if EVAL > 0 && t % EVAL == 0 {
+            print(format("t={}s step {} test {}", spent / 1000000000, t, correct_on(XT, YT)))
+        }
+        let t0 = clock_ns()
+        let (_loss, _flips) = train_step(t, min(65536, fdiv(spent * 65536, SECONDS * 1000000000)))
+        spent = spent + clock_ns() - t0
+        t = t + 1
+    }
+    let acc = correct_on(XT, YT)
+    print(format("FINAL {} H={} E={} test={} / {} steps={} seconds={}", METHOD, H, E, acc, len(YT), t,
+                 spent / 1000000000))
+}
+save_tensor(OUT + "_w1.npy", cast(W1, "trit"))
+save_tensor(OUT + "_w2.npy", cast(W2, "trit"))
