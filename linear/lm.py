@@ -8,6 +8,7 @@ usage: python -m linear.lm --mixers gdn,gdn,gdn,gdn [--tern] [--steps 2000]
 
 import argparse
 import time
+from functools import partial
 from pathlib import Path
 
 import jax
@@ -40,6 +41,10 @@ def main():
     ap.add_argument("--lr", type=float, default=3e-3)
     ap.add_argument("--eval-every", type=int, default=250)
     ap.add_argument("--int-eval", action="store_true", help="at the end, val loss with the integer state update")
+    ap.add_argument("--scheme", default="sum", choices=["alt", "rand", "sum", "layer"],
+                    help="dual layers: which modes each step trains: alt / rand = all-softmax or all-linear, "
+                    "alternating / at random; sum = both, losses averaged; layer = a random softmax / linear choice "
+                    "per layer and its complement, averaged")
     ap.add_argument("--seed", type=int, default=0)
     a = ap.parse_args()
     a.mixer_list = a.mixers.split(",")
@@ -62,33 +67,58 @@ def main():
         logits = forward(params, xy[:, :-1], a, mix, **kw)
         return optax.softmax_cross_entropy_with_integer_labels(logits, xy[:, 1:]).mean()
 
-    @jax.jit
-    def step(params, ost, xy, mix):
-        l, g = jax.value_and_grad(loss_fn)(params, xy, mix)
+    def mean_loss(params, xy, mix, modes_list):
+        return sum(loss_fn(params, xy, mix, modes=m) for m in modes_list) / len(modes_list)
+
+    @partial(jax.jit, static_argnames="modes_list")
+    def step(params, ost, xy, mix, modes_list):
+        l, g = jax.value_and_grad(mean_loss)(params, xy, mix, modes_list)
         u, ost = opt.update(g, ost, params)
         return optax.apply_updates(params, u), ost, l
 
-    val = jax.jit(lambda params, xy: loss_fn(params, xy, 1.0))
-    vloss = lambda params: float(np.mean([val(params, jnp.asarray(vb[i:i + 16])) for i in range(0, len(vb), 16)]))
+    L = len(a.mixer_list)
+    dual = "dual" in a.mixer_list
+
+    def step_modes(s):
+        if not dual:
+            return (None,)
+        alls, alll = "s" * L, "l" * L
+        if a.scheme == "alt":
+            return (alls if s % 2 else alll,)
+        if a.scheme == "rand":
+            return (alls if rng.random() < 0.5 else alll,)
+        if a.scheme == "sum":
+            return (alls, alll)
+        m = "".join("s" if rng.random() < 0.5 else "l" for _ in range(L))
+        return (m, m.translate(str.maketrans("sl", "ls")))
+
+    val = jax.jit(lambda params, xy, modes: loss_fn(params, xy, 1.0, modes=modes), static_argnames="modes")
+    vloss = lambda params, modes=None: float(np.mean([val(params, jnp.asarray(vb[i:i + 16]), modes)
+                                                      for i in range(0, len(vb), 16)]))
+    eval_modes = (["l" * L, "s" * L, "s" + "l" * (L - 1), "l" * (L - 1) + "s", ("sl" * L)[:L]] if dual else [None])
     tag = (f"mixers={a.mixers} dim={a.dim} heads={a.heads} dk={a.dk} dt={a.dt} off={'+'.join(a.off) or '-'} "
-           f"tern={int(a.tern)} vbits={a.vbits} beta2={int(a.beta2)} qksilu={int(a.qk_silu)} gate={a.gate_init} seq={a.seq} seed={a.seed}")
+           f"tern={int(a.tern)} vbits={a.vbits} beta2={int(a.beta2)} qksilu={int(a.qk_silu)} gate={a.gate_init} seq={a.seq} seed={a.seed}" + (f" scheme={a.scheme}" if "dual" in a.mixer_list else ""))
     print(f"{tag} | params {n_params / 1e6:.2f}M | {a.steps} x {a.batch} x {a.seq}", flush=True)
     t0, recent = time.time(), []
     for s in range(1, a.steps + 1):
         starts = rng.integers(0, len(train) - a.seq - 1, a.batch)
         xy = jnp.asarray(np.stack([train[i:i + a.seq + 1] for i in starts]).astype(np.int32))
         mix = min(1.0, s / max(1.0, a.anneal * a.steps)) if a.tern else 1.0
-        params, ost, l = step(params, ost, xy, mix)
+        params, ost, l = step(params, ost, xy, mix, step_modes(s))
         recent.append(float(l))
         if s % a.eval_every == 0 or s == a.steps:
-            v = vloss(params)
+            vs = {m: vloss(params, m) for m in eval_modes}
+            v = vs[eval_modes[0]]
+            per = " ".join(f"val_{m} {x:.4f}" for m, x in vs.items()) if dual else f"val {v:.4f}"
             print(f"step {s:5d} | tokens {s * a.batch * a.seq / 1e6:.2f}M | train {np.mean(recent[-50:]):.4f} | "
-                  f"val {v:.4f} | {time.time() - t0:.0f}s", flush=True)
+                  f"{per} | {time.time() - t0:.0f}s", flush=True)
     extra = ""
     if a.int_eval:
         vi = float(np.mean([loss_fn(params, jnp.asarray(vb[i:i + 16]), 1.0, mixer_fn=int_mixer)
                             for i in range(0, len(vb), 16)]))
         extra = f" val_int={vi:.4f}"
+    if dual:
+        extra += " " + " ".join(f"val_{m}={x:.4f}" for m, x in vs.items())
     print(f"RESULT {tag} params={n_params} val={v:.4f}{extra} time={time.time() - t0:.0f}s", flush=True)
 
 
