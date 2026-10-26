@@ -267,3 +267,69 @@ def test_yarn_checkpoint_longctx(yarn_ckpt, tmp_path):
         lg = np.stack([dec.step([t])[0] for t in w[:-1]])
         assert math.isclose(m[f"longctx.{mode}.48.nll"], -ref_logprobs(lg, w)[0].mean(), rel_tol=1e-12), mode
     assert m["longctx.plain.48.nll"] != m["longctx.yarn.48.nll"]
+
+
+def make_two_level_ckpt(run, V=300, NG=10, seed=11):
+    """A two-level checkpoint (cfg NG > 0, groups.npy, grp: as tests/test_head2_decode.py) of a random model, T = 32;
+    the group scorer random, so that some targets are their group's top token and the greedy credit has to look at
+    other groups."""
+    from tern import intref_head2 as H2
+    cfgv = [V, 32, 2, 2, 6, 1, 1, 32, 127, 0, 32, NG]
+    D, NL, F = 32, 2, 6
+    rng = np.random.default_rng(seed)
+    parts = [rng.normal(0, 0.6, V * D)]
+    for _ in range(NL):
+        parts += [1 + rng.normal(0, 0.1, D), rng.normal(0, 0.15, 3 * D * D), rng.normal(0, 0.05, D * D),
+                  1 + rng.normal(0, 0.1, D), rng.uniform(-D ** -0.5, D ** -0.5, 2 * F * D), rng.normal(0, 0.05, F * F * D)]
+    parts.append(1 + rng.normal(0, 0.1, D))
+    cfg = IH.Cfg(*cfgv)
+    groups = H2.balanced_groups(V, NG, rng.permutation(V))
+    par = IH.from_float(cfg, np.concatenate(parts).astype(np.float32), groups=groups)
+    par["grp"] = rng.integers(-32512, 32513, (NG, D))
+    par["grp.e"] = par["E.e"][:NG] * 2
+    run.mkdir(parents=True, exist_ok=True)
+    np.save(run / "cfg.npy", np.array(cfgv, dtype=np.int64))
+    d = run / "step_00001"
+    d.mkdir()
+    for n, _, _ in IH.mat_names(cfg):
+        np.save(d / f"{n}.npy", np.ascontiguousarray(par[n], dtype=np.int16))
+        np.save(d / f"{n}.e.npy", par[n + ".e"].astype(np.int64))
+    for n in IH.gain_names(cfg):
+        np.save(d / f"{n}.npy", par[n].astype(np.int64))
+    np.save(d / "groups.npy", groups)
+    return d
+
+
+def test_two_level_target_scoring_equals_full_rows(tmp_path):
+    """A two-level head: the target-only scorer (B.set_score_targets: log p(g(v)) + log p(v | g(v)) from the target
+    group's members only, and the exact greedy credit) gives the full two_level rows' entries bit for bit (consistency),
+    and tasks / induction / recall / needle give what the full rows give (--full-dist 1: the suite's token_stats on
+    every V-entry row): the same accuracies and greedy credits, the log-likelihoods up to the full rows' logsumexp
+    (ulp-level: the rows are normalized)."""
+    tok, eot, train, gen, part, tgt, files = task_files(tmp_path)
+    ck = make_two_level_ckpt(tmp_path / "run")
+    tasks = [files["gen"], files["part"], files["tgt"], tmp_path / "blimp.jsonl", tmp_path / "hella.jsonl"]
+    common = [ck, "--tokenizer", tmp_path / "tok.json", "--data", tmp_path / "valid.bin", "--seqs", 1, "--len", 32,
+              "--only", "tasks,induction,recall,needle,consistency", "--induction-seqs", 2, "--recall-seqs", 2,
+              "--needle-seqs", 2, "--tasks", ",".join(map(str, tasks))]
+    a, b = tmp_path / "a.jsonl", tmp_path / "b.jsonl"
+    checks = [ln for ln in tern(*common, "--check-targets", 1, "--out", a).splitlines() if "check-targets" in ln]
+    assert checks and all(ln.endswith("full row| 0.0, max |greedy - full row| 0.0") for ln in checks), checks[:3]
+    tern(*common, "--full-dist", 1, "--out", b)
+    (ra,), (rb,) = records(a), records(b)
+    m, f = ra["metrics"], rb["metrics"]
+    assert m["consistency.targets_raw_max_abs_diff"] == 0.0
+    assert m["consistency.targets_greedy_max_abs_diff"] == 0.0
+    assert m["consistency.targets_lp_max_abs_diff"] < 1e-5
+    assert set(m) - set(f) == {k for k in m if k.startswith("consistency.targets_")}
+    exact = ("acc", "items", "skipped", "hash", "chance", "effective_len", "fingerprint", "repeat", "decoder", "top1")
+    for k, v in f.items():
+        if any(s in k for s in exact):
+            assert m[k] == v, k
+        else:
+            assert math.isclose(m[k], v, rel_tol=1e-6, abs_tol=1e-6), k
+    for k, xs in rb["series"].items():
+        if k.endswith(".err"):
+            assert ra["series"][k] == xs, k
+        assert np.allclose(ra["series"][k], xs, rtol=1e-6, atol=1e-6), k
+    assert m["tasks.tgt.items"] == 3 and m["tasks.hella.items"] == 6
