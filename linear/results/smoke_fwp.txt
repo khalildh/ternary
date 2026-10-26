@@ -1,0 +1,6 @@
+mixers=fwp pairs=32 fused=1 T=48 dim=64 dk=32 dt=8 tern=0 vbits=0 beta2=0 seed=0 | params 64k | state per head {'fwp': 1024} | 2000 x 32
+step   500 | loss 0.8623 | recall 32:0.938 | 11s
+step  1000 | loss 0.1293 | recall 32:0.982 | 19s
+step  1500 | loss 0.0588 | recall 32:0.993 | 26s
+step  2000 | loss 0.0421 | recall 32:0.995 | 34s
+RESULT mixers=fwp pairs=32 fused=1 T=48 dim=64 dk=32 dt=8 tern=0 vbits=0 beta2=0 seed=0 params=63904 recall=0.995 best=0.995 r32=0.995 time=34s

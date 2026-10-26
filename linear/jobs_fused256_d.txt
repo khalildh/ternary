@@ -1,0 +1,5 @@
+# Decay gate init and seeds: the ternary triadic gated delta mixer stalled at chance or broke through (fused MQAR to 256 pairs)
+f256_tgdn16_tern_slow --mixers tgdn --dt 16 --tern --gate-init slow --pairs 256 --keys 512 --fused --curriculum --steps 6000
+f256_tgdn16_tern_slow_s1 --mixers tgdn --dt 16 --tern --gate-init slow --pairs 256 --keys 512 --fused --curriculum --steps 6000 --seed 1
+f256_tgdn16_tern_s1 --mixers tgdn --dt 16 --tern --pairs 256 --keys 512 --fused --curriculum --steps 6000 --seed 1
+f256_tgdn16_tern_nogate_s1 --mixers tgdn --dt 16 --tern --off gate --pairs 256 --keys 512 --fused --curriculum --steps 6000 --seed 1

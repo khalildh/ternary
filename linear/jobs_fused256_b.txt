@@ -1,0 +1,4 @@
+# Gated variants again after making q, k without SiLU the default (with it they stayed at chance: abl_gdn_*qksilu)
+f256_gdn --mixers gdn --pairs 256 --keys 512 --fused --curriculum --steps 6000
+f256_gdn256 --mixers gdn --dk 256 --pairs 256 --keys 512 --fused --curriculum --steps 6000
+f256_gdn256_tern --mixers gdn --dk 256 --tern --pairs 256 --keys 512 --fused --curriculum --steps 6000

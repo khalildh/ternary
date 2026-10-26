@@ -981,6 +981,29 @@ Compiled tern, one thread, 180 s, test set, 3 seeds, wd = 30, `acc 5`, the chose
 - **Backprop gains less from the finer accumulator:** at 1 layer it is unchanged (92.8). Its
   straight-through gradient is the limit there.
 
+**A fair baseline: the lead was the baseline's missing scale term.** Integer straight-through backprop lost
+3.7 points going from float to integer at one layer (96.44 → 92.78), readout credit 0.9 (96.70 → 95.76). The
+integer backward stepped through each layer's centering only: H g − rowsum(g). Float `std_backward` also
+removes the component along the standardized activation, y · mean(dy · y). In integers that is
+⌊H c · rowsum(g c) / S⌋, exact in int128 (`bpv 1` in `examples/evo_boost_deep.tern` and `evo/boost_deep.py`,
+bit-exact, tested). The per-example 1 / sd (`bpv 2`) adds nothing reliable. Validation, 60 s: 93.84 → 96.40 at
+one layer, 96.06 → 96.74 at three, for 4% fewer steps.
+
+Compiled tern, one thread, 180 s, test set, 3 seeds, round 9's final setting for every arm:
+
+| trit layers | readout credit | straight-through backprop (round 9) | **backprop + scale term** | float backprop (round 8) |
+|---|---|---|---|---|
+| 1 | 95.70 ± 0.09 | 92.83 ± 0.05 | **96.16 ± 0.05** | 96.44 |
+| 3 | 96.32 ± 0.03 | 95.28 ± 0.36 | **97.01 ± 0.12** | 97.49 |
+| 5 | 95.96 ± 0.26 | 95.17 ± 0.09 | **96.51 ± 0.07** | 97.23 |
+
+- **Integer backprop now beats readout credit at every depth, on every seed:** by 0.5, 0.7 and 0.6 points.
+  Readout credit's lead in the table above came from the baseline's missing term, not from exact credit.
+- **Integer backprop is now within 0.3-0.7 points of float backprop** and gains from depth (96.2 → 97.0),
+  where readout credit stays flat.
+- The other two columns reproduce the table above within noise. The LLM trainer is not affected: its RMSNorm
+  backward (`tern/intref_bwd.py`, `inorm_bwd`) already has the x̂ · mean(x̂ · g dy) term and the 1 / rms.
+
 
 ## Round 10: sharded ES with independent losses (SOMA)
 
@@ -1180,15 +1203,12 @@ the method of choice, the RL tasks of rounds 5-6, and a validation split for `in
   right primary method; it also beat STE + Adam here (97.84% vs 97.53%) with a fraction of the state.
 - **Readout credit (rounds 7-9) is the one forward-only method that is competitive, but it does not
   replace backprop yet.** What the rounds show, and what they do not:
-  - *Against integer straight-through backprop, in the all-trit, all-integer MLP, it wins at every depth*
-    (round 9 with `acc 5`, MNIST, compiled tern, 180 s, 3 seeds: 95.76 / 96.13 / 95.72 against
-    92.78 / 95.17 / 95.10 at 1 / 3 / 5 trit layers), and a step costs less than a backprop step at depth.
+  - *Its win over integer straight-through backprop was the baseline's.* Round 9 had it ahead at every depth
+    (95.76 / 96.13 / 95.72 against 92.78 / 95.17 / 95.10). With the standardization's scale term added to
+    the integer backward (round 9, "A fair baseline"), backprop is ahead at every depth: 96.16 / 97.01 /
+    96.51 against 95.70 / 96.32 / 95.96, within 0.3-0.7 points of float backprop.
   - *It does not beat the best backprop.* Float latent-free backprop on the same all-trit network
-    (round 8) reaches 97.49% at 3 layers, 1.4 points above the best integer readout-credit run, and in
-    float, backprop wins at 3 and 5 layers. The integer backprop baseline itself sits 2.3-3.7 points
-    below its float version (92.78 against 96.44 at one layer), so part of readout credit's integer lead
-    is a weak integer straight-through gradient (a 0/1 hinge subgradient, no scale Jacobian, shifted
-    errors), not only exact credit being better.
+    (round 8) reaches 97.49% at 3 layers, and in float, backprop wins at 3 and 5 layers.
   - *It does not use depth* (greedy stages; round 8), and its per-layer cost grows with the number of
     classes: every layer has its own head, and scoring the moves costs about B·H·C per layer.
   - *Its lead did not survive the first tests beyond MNIST* (`docs/research_q2_readout_credit.md`). On

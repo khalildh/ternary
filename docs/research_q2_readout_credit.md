@@ -18,6 +18,12 @@ lead did not carry over to the two new tests here:
   dropping to whole levels (`acc 0`) costs 7.0-7.4 points of accuracy and 0.5 bpc for both, while
   readout credit and backprop are within 0.4 points of each other.
 
+**Update: on MNIST too, the lead was the baseline's.** The integer backprop baseline left out the
+standardization's scale term (float `std_backward`'s y · mean(dy · y)). With it (`bpv 1`,
+docs/neuroevolution.md round 9, "A fair baseline"), integer backprop beats readout credit at 1 / 3 / 5 layers:
+96.16 / 97.01 / 96.51 against 95.70 / 96.32 / 95.96 (compiled tern, 180 s, 3 seeds). The Fashion-MNIST and LM
+comparisons below used the old baseline.
+
 So readout credit stays what docs/neuroevolution.md now says it is: the one competitive forward-only
 method, the better trainer for the MNIST MLPs it was developed on, and not a demonstrated replacement for
 straight-through backprop. Everything here is small (see "Scale caveats"), and the LM runs are far from

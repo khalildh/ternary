@@ -74,6 +74,9 @@ ternary-weight LLMs, on Apple Silicon. Background and goals: `ternary_project_br
   `auto [gpu] parallel for` / `let s = auto gpu parallel sum ...` (`tern/autofor.py`, `tern/std/backend.tern`);
   `docs/adapt.md`, LANGUAGE.md §34, `examples/learn_demo.tern`, `examples/adapt_demo.tern`.
   `sae/` — TopK vs ternary-code sparse autoencoders on the integer hybrid's activations (`docs/sae.md`).
+  `linear/` — fully linear attention (no softmax) from the repo's primitives: 1991 fast weights → delta rule → gated
+  delta → triadic ternary keys, MQAR and TinyStories on JAX/CPU, the integer layer in tern `examples/linear_attn_int.tern`
+  (spec `linear/intref.py`; `docs/linear_attention.md`).
   `bilinear/` — the triadic FFN as a bilinear form: input-free M_u = reshape(u^T C) SVDs, exact integer pair
   attribution, C's spectra, ablation validation, token atlas + `word` query, SAE/transcoder concept map
   (`python -m bilinear`, numpy CPU; `docs/bilinear.md`).
