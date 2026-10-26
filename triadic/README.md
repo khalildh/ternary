@@ -2758,6 +2758,26 @@ uv run python -m triadic.text_passes --passes 3                           # 3 pa
 uv run --with tokenizers python -m triadic.text_dual_borrow --general borrowed --window 4 --fast-doc 3000
 ```
 
+## 64. Softmax Collapse does not occur here (`reason.py --ce fixed`)
+
+Barron, Gnanapragasam and Tschannen (2026, arXiv:2610.31642): standard cross-entropy rounds the target logit's
+gradient to 0 once its margin m (target logit minus the log-sum-exp of the others) passes the precision cliff
+(~16.6 nats in fp32), while the other gradients stay positive; under Adam this causes the Slingshot spikes of
+grokking runs, and AdamW's margins settle near log(1/eps) = 18.4, just past the cliff. `--ce fixed` computes the
+loss as softplus(-m), exact past the cliff; the log line now also reports the median answer margin and the
+fraction of the batch past it. A/B, 20k steps, seed 0, one thread each (`results/reason_ce_*.txt`):
+
+| setup | loss std / fixed | test_id std / fixed | margin median at 20k | past cliff |
+|---|---|---|---|---|
+| section 37, 1 loop (`--arch attn --ffns tri,tri --kv-bits 2 --entities 100 --relations 20 --train-frac 0.9`) | 0.085 / 0.085 | 0.955 / 0.952 | 4.9 / 5.0 | 0.000 |
+| default data, `--arch attn-tri --loops 1` (memorizes: train_id 1.00) | 0.017 / 0.013 | 0.115 / 0.111 | 6.4 / 6.5 | 0.000 |
+
+- **No example reaches the cliff**: with weight decay 0.1 the answer margins stay at 5-7 nats even after the
+  training set is memorized, so the two losses compute the same gradients up to rounding and the runs agree within
+  seed noise. The fix is free (`--ce fixed` keeps the same speed) but changes nothing in these setups.
+- It would matter in runs whose margins grow past ~16 nats: no weight decay, much longer memorization, or bf16
+  logits (cliff ~5.5).
+
 ## Open
 
   writes into the deeper cubes (needs the backward pass through the layers above); a vectorized float exp.
