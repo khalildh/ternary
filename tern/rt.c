@@ -194,9 +194,10 @@ void rt_thread_overflow_guard(void) {
     pthread_setspecific(alt_key, alt);
 }
 
+static void stdout_init(void);
+
 __attribute__((constructor)) static void install_overflow_handler(void) {
-    // TERN_LINE_BUFFERED=1: stdout flushed at every newline even into a file or pipe (progress of long runs)
-    if (getenv("TERN_LINE_BUFFERED")) setvbuf(stdout, NULL, _IOLBF, 0);
+    stdout_init();  // (below, with print)
     pthread_key_create(&alt_key, free_alt_stack);
     static char alt[ALT_STACK_SIZE];
     stack_t ss = {.ss_sp = alt, .ss_size = sizeof alt, .ss_flags = 0};
@@ -308,7 +309,76 @@ void rt_print_trit(int64_t t) { printf("'%c'", t > 0 ? '+' : t < 0 ? '-' : '0');
 void rt_print_logic(int64_t t) { fputs(t > 0 ? "true" : t < 0 ? "false" : "unknown", stdout); }
 void rt_print_str(const char *s) { fputs(s, stdout); }
 void rt_print_space(void) { putchar(' '); }
-void rt_print_newline(void) { putchar('\n'); }
+
+// stdout into a file or a pipe (docs/LANGUAGE.md §14, print): stdio buffers it in blocks, and a long run's progress
+// lines would sit in the buffer for minutes, or until exit. A print flushes it when the last flush is STDOUT_FLUSH_NS
+// old, so a lone line (a progress line after a long computation) goes out at once; a burst of lines within that time
+// stays buffered (one write per block, as before: 1M short lines cost the same), and the flusher thread, started at
+// the first such burst, writes the burst's tail once a tick passes without a new line. Output is unchanged, only
+// when it reaches the file. A terminal keeps libc's line buffering; TERN_LINE_BUFFERED=1 flushes at every newline
+// (setvbuf _IOLBF: one write per line), TERN_STDOUT_BUFFERED=1 keeps plain block buffering (output at exit or a full
+// buffer). Set up in stdout_init below; tasks flush at every print anyway (rt_print_unlock, tern/rt_conc.c).
+#define STDOUT_FLUSH_NS 50000000LL  // 50 ms
+static int stdout_timed;            // the scheme above is on
+static FILE *stdout_file;           // the process's stdout (rt_show_via points stdout at a memory stream for a while)
+static _Atomic int64_t stdout_flushed;  // rt_now_ns() of the last flush
+static _Atomic int64_t stdout_lines;    // prints so far
+static _Atomic int stdout_pending;      // a print since the last flush
+static pthread_once_t stdout_flusher_once = PTHREAD_ONCE_INIT;
+
+static void *stdout_flusher(void *arg) {
+    (void)arg;
+    int64_t seen = -1;
+    for (;;) {
+        struct timespec ts = {0, STDOUT_FLUSH_NS};
+        nanosleep(&ts, NULL);
+        int64_t n = atomic_load_explicit(&stdout_lines, memory_order_relaxed);
+        if (n == seen && atomic_exchange(&stdout_pending, 0)) {  // quiet for a tick, with output waiting
+            fflush(stdout_file);
+            atomic_store_explicit(&stdout_flushed, rt_now_ns(), memory_order_relaxed);
+        }
+        seen = n;
+    }
+    return NULL;
+}
+
+static void stdout_start_flusher(void) {
+    pthread_t t;
+    pthread_attr_t a;
+    pthread_attr_init(&a);
+    pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
+    pthread_attr_setstacksize(&a, 64 << 10);
+    pthread_create(&t, &a, stdout_flusher, NULL);
+    pthread_attr_destroy(&a);
+}
+
+static void stdout_line(void) {
+    atomic_fetch_add_explicit(&stdout_lines, 1, memory_order_relaxed);
+    int64_t now = rt_now_ns();
+    if (now - atomic_load_explicit(&stdout_flushed, memory_order_relaxed) >= STDOUT_FLUSH_NS) {
+        atomic_store_explicit(&stdout_flushed, now, memory_order_relaxed);
+        atomic_store_explicit(&stdout_pending, 0, memory_order_relaxed);
+        fflush(stdout);
+    } else if (!atomic_load_explicit(&stdout_pending, memory_order_relaxed)) {
+        atomic_store_explicit(&stdout_pending, 1, memory_order_relaxed);
+        pthread_once(&stdout_flusher_once, stdout_start_flusher);
+    }
+}
+
+static void stdout_init(void) {
+    const char *b = getenv("TERN_STDOUT_BUFFERED"), *l = getenv("TERN_LINE_BUFFERED");
+    if (l && *l && strcmp(l, "0")) setvbuf(stdout, NULL, _IOLBF, 0);
+    else if (!(b && *b && strcmp(b, "0")) && !isatty(STDOUT_FILENO)) {
+        stdout_file = stdout;
+        atomic_store(&stdout_flushed, rt_now_ns() - STDOUT_FLUSH_NS);
+        stdout_timed = 1;
+    }
+}
+
+void rt_print_newline(void) {
+    putchar('\n');
+    if (stdout_timed) stdout_line();
+}
 
 // ---- packed trit matrices and int vectors (matvec kernel is emitted by the compiler)
 
