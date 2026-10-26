@@ -16,7 +16,8 @@
 #   induction    a random token sequence repeated: loss on the second copy (in-context copying)
 #   recall       key-value pairs, then queries: in-context associative recall (MQAR-like)
 #   needle       a key-value pair hidden in natural text at several depths and lengths, asked for at the end
-#                (needle-in-a-haystack / RULER retrieval); the longest context that still passes
+#                (needle-in-a-haystack / RULER retrieval); the longest context that still passes (--needle-lens,
+#                default 64,256,1024,4096)
 #   tasks        multiple-choice tasks scored by log-likelihood (lm-evaluation-harness style): HellaSwag, BLiMP
 #                minimal pairs or generic JSONL files given with --tasks; acc and length-normalized acc
 #   kl           KL divergence from a reference model's distribution (llama.cpp --kl-divergence): save a
@@ -492,6 +493,37 @@ fn bench_recall(M: Model, c: Config) -> BenchResult {
     return r
 }
 
+# ------------------------------------------------------------------ long sequences: the last rows only
+
+# A model whose score of a long sequence would hold too many logits (n x V; a 3^11 vocabulary at 8k: 5.8 GB) may
+# register set_score_tail(f, from): f(tokens, k) -> the logits (k x V) of the last k positions of tokens only (row i:
+# after token n - k + i), the same numbers as those rows of score. needle and tasks then score every sequence longer
+# than `from` tokens through it (e.g. a decoder: a prefill, then k steps).
+let _TAIL: list[fn(tensor[int64, 1], int) -> tensor[float32, 2]] = []
+let _TAIL_FROM = [0]
+fn set_score_tail(f: fn(tensor[int64, 1], int) -> tensor[float32, 2], from: int) {
+    push(_TAIL, f)
+    _TAIL_FROM[0] = from
+}
+fn _tail(n) -> logic { return len(_TAIL) > 0 & n > _TAIL_FROM[0] }
+
+# the logits of the last k positions of tok (k x V): the tail scorer for a long sequence, else score's last rows
+fn _last_rows(M: Model, tok: tensor[int64, 1], k) -> tensor[float32, 2] {
+    let n = len(tok)
+    if _tail(n) {
+        let lg = _TAIL[0](tok, k)
+        let s = shape(lg)
+        if s[0] != k | s[1] != M.vocab {
+            panic(format("modelbench: {} score_tail gave logits of shape {}, expected [{}, {}]", M.name, s, k, M.vocab))
+        }
+        return lg
+    }
+    let lg = M.score(tok)
+    _check_logits(M, lg, n)
+    return lg[n - k..n]
+}
+fn _last_row(M: Model, tok: tensor[int64, 1]) -> tensor[float32, 1] { return _last_rows(M, tok, 1)[0] }
+
 # ------------------------------------------------------------------ needle: retrieval from natural text (RULER-style)
 
 # all evaluation tokens in order (the windows are consecutive, so this is the text as it is in the file)
@@ -506,7 +538,9 @@ fn bench_needle(M: Model, c: Config, D: Data) -> BenchResult {
     let threshold = parse_float(opt(c, "needle-threshold", "0.5"))
     let effective = 0
     let failed = false
-    for L in [64, 256, 1024, 4096] {
+    let lens = []
+    for s in split(opt(c, "needle-lens", "64,256,1024,4096"), ",") { push(lens, parse_int(trim(s))) }
+    for L in lens {
         if L <= _cap(M, L) & L <= len(flat) & M.vocab - c.tok_lo >= 2 {
             rand_seed(c.seed * 1000 + 13 * L)
             let nlls = []
@@ -532,9 +566,7 @@ fn bench_needle(M: Model, c: Config, D: Data) -> BenchResult {
                     push(seq, v)
                     for j in at..L - 3 { push(seq, hay[j]) }
                     push(seq, k)
-                    let lg = M.score(tensor(seq, "int64"))
-                    _check_logits(M, lg, L)
-                    let st = token_stats(lg[L - 1], v)
+                    let st = token_stats(_last_row(M, tensor(seq, "int64")), v)
                     push(nlls, st.nll)
                     acc = acc + topk(st.above, st.equal, 1)
                 }
@@ -660,6 +692,7 @@ fn _score_all(M: Model, seqs: list[tensor[int64, 1]]) -> list[tensor[float32, 2]
 fn _logliks(M: Model, ctxs: list[list[int]], conts: list[list[int]]) -> list[(float, float)] {
     let seqs = []
     let los = []
+    let short = []                                  # the sequences scored together (the others: the tail scorer)
     for i in 0..len(ctxs) {
         let seq = concat(ctxs[i], conts[i])
         let n = len(seq)
@@ -667,20 +700,31 @@ fn _logliks(M: Model, ctxs: list[list[int]], conts: list[list[int]]) -> list[(fl
         if M.max_len > 0 & n - 1 > M.max_len { lo = n - 1 - M.max_len }
         push(seqs, tensor(slice(seq, lo, n - 1), "int64"))
         push(los, lo)
+        if -_tail(n - 1 - lo) { push(short, seqs[i]) }
     }
-    let lgs = _score_all(M, seqs)
+    let lgs: list[tensor[float32, 2]] = []
+    if len(short) > 0 { lgs = _score_all(M, short) }
     let out = []
+    let si = 0
     for i in 0..len(ctxs) {
         let seq = concat(ctxs[i], conts[i])
         let n = len(seq)
         let lo = los[i]
-        let lg = lgs[i]
-        _check_logits(M, lg, n - 1 - lo)
+        let first = 0                               # the row of lg that is row 0 of the sequence's logits
+        let lg = zeros("float32", [0, 0])
+        if _tail(n - 1 - lo) {
+            first = max(len(ctxs[i]) - 1 - lo, 0)
+            lg = _last_rows(M, seqs[i], n - 1 - lo - first)
+        } else {
+            lg = lgs[si]
+            si = si + 1
+            _check_logits(M, lg, n - 1 - lo)
+        }
         let ll = 0.0
         let greedy = 1.0
         for j in len(ctxs[i])..n {
             if j - 1 - lo >= 0 {
-                let st = token_stats(lg[j - 1 - lo], seq[j])
+                let st = token_stats(lg[j - 1 - lo - first], seq[j])
                 ll = ll - st.nll
                 greedy = greedy * topk(st.above, st.equal, 1)
             }
@@ -973,7 +1017,8 @@ fn _long_lp(M: Model, tok: tensor[int64, 1], mode: str, T) -> tensor[float64, 1]
 # --longctx-seqs K windows of T + 1 tokens of --longctx-data (a .bin token file; default the --data file) at random offsets
 # (seeded; the same offsets for every T and mode: window T is the first T + 1 tokens of the longest), for T in
 # --longctx-lens and each mode of --longctx-modes: the mean NLL per bucket, overall, and the last bucket's minus
-# the first 1024 positions' (delta: > 0 when the loss rises past the start)
+# the first 1024 positions' (delta: > 0 when the loss rises past the start). --longctx-docs 1: every window inside one
+# document of the file (documents end with token 0), so that position p is p tokens into a text
 fn bench_longctx(M: Model, c: Config) -> BenchResult {
     let r = _new()
     let path = opt(c, "longctx-data", c.data)
@@ -989,11 +1034,30 @@ fn bench_longctx(M: Model, c: Config) -> BenchResult {
     rand_seed(c.seed * 1000 + 29)
     let offs = []
     let h = 0
-    for _ in 0..K {
-        let off = rand_int(0, n - Tmax - 2)
-        push(offs, off)
-        h = hash_ints(tokfile.load(path, off, Tmax + 1), h)
+    if opt(c, "longctx-docs", "0") == "1" {
+        # windows inside single documents (between <|endoftext|> = 0 tokens) of at least Tmax + 1 tokens: the
+        # documents in a seeded random order (each used once while there are more than K), the offset uniform
+        # within the document, so every position bucket is that far into one text
+        let all = tokfile.load(path, 0, n)
+        let docs = []
+        let s = 0
+        for i in 0..n + 1 {
+            if i == n || all[i] == 0 {
+                if i - s >= Tmax + 1 { push(docs, (s, i - s)) }
+                s = i + 1
+            }
+        }
+        if len(docs) == 0 { panic(format("modelbench: longctx-docs: {} has no document of {} tokens", path, Tmax + 1)) }
+        shuffle(docs)
+        for k in 0..K {
+            let d = docs[_fmod(k, len(docs))]
+            push(offs, d.0 + rand_int(0, d.1 - Tmax - 1))
+        }
+        _put(r, "longctx.docs", float(len(docs)))
+    } else {
+        for _ in 0..K { push(offs, rand_int(0, n - Tmax - 2)) }
     }
+    for off in offs { h = hash_ints(tokfile.load(path, off, Tmax + 1), h) }
     for mode in modes {
         for T in lens {
             if len(_LONG) == 0 & M.max_len > 0 & T > M.max_len { continue }
