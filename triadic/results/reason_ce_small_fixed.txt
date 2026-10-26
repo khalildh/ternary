@@ -1,0 +1,22 @@
+arch=attn-tri mixers=attn,attn ffns=tri,tri layers=2 loops=1 phi=none alpha=1 tern=0 kv_bits=0 bridge_loss=0 aligned=0 cot=0 ce=fixed seed=0 | params 464k | vocab 412, train 14000 (atoms 4000, two-hop 10000), 20000 steps x 256
+step   1000 | loss 2.7048 | acc per loop readout: atom 0.648 train_id 0.554 test_id 0.032 test_ood 0.003 | margin median -2.5, past cliff 0.000 | 81s
+step   2000 | loss 0.2358 | acc per loop readout: atom 0.972 train_id 0.956 test_id 0.053 test_ood 0.004 | margin median 2.5, past cliff 0.000 | 155s
+step   3000 | loss 0.0899 | acc per loop readout: atom 0.990 train_id 0.981 test_id 0.057 test_ood 0.003 | margin median 4.1, past cliff 0.000 | 230s
+step   4000 | loss 0.0583 | acc per loop readout: atom 0.987 train_id 0.986 test_id 0.057 test_ood 0.004 | margin median 4.9, past cliff 0.000 | 305s
+step   5000 | loss 0.0479 | acc per loop readout: atom 0.994 train_id 0.991 test_id 0.070 test_ood 0.002 | margin median 5.3, past cliff 0.000 | 380s
+step   6000 | loss 0.0380 | acc per loop readout: atom 0.997 train_id 0.993 test_id 0.070 test_ood 0.003 | margin median 5.6, past cliff 0.000 | 455s
+step   7000 | loss 0.0347 | acc per loop readout: atom 0.997 train_id 0.991 test_id 0.071 test_ood 0.002 | margin median 5.8, past cliff 0.000 | 530s
+step   8000 | loss 0.0300 | acc per loop readout: atom 0.994 train_id 0.992 test_id 0.068 test_ood 0.002 | margin median 5.9, past cliff 0.000 | 605s
+step   9000 | loss 0.0234 | acc per loop readout: atom 0.995 train_id 0.995 test_id 0.071 test_ood 0.001 | margin median 6.1, past cliff 0.000 | 681s
+step  10000 | loss 0.0289 | acc per loop readout: atom 0.994 train_id 0.996 test_id 0.086 test_ood 0.001 | margin median 6.0, past cliff 0.000 | 757s
+step  11000 | loss 0.0301 | acc per loop readout: atom 0.997 train_id 0.993 test_id 0.075 test_ood 0.002 | margin median 6.0, past cliff 0.000 | 835s
+step  12000 | loss 0.0167 | acc per loop readout: atom 0.998 train_id 0.999 test_id 0.092 test_ood 0.002 | margin median 6.3, past cliff 0.000 | 911s
+step  13000 | loss 0.0270 | acc per loop readout: atom 0.996 train_id 0.995 test_id 0.097 test_ood 0.000 | margin median 6.1, past cliff 0.000 | 986s
+step  14000 | loss 0.0254 | acc per loop readout: atom 0.997 train_id 0.995 test_id 0.089 test_ood 0.002 | margin median 6.1, past cliff 0.000 | 1062s
+step  15000 | loss 0.0240 | acc per loop readout: atom 0.999 train_id 0.996 test_id 0.095 test_ood 0.001 | margin median 6.1, past cliff 0.000 | 1136s
+step  16000 | loss 0.0285 | acc per loop readout: atom 0.999 train_id 0.996 test_id 0.104 test_ood 0.001 | margin median 6.0, past cliff 0.000 | 1209s
+step  17000 | loss 0.0189 | acc per loop readout: atom 0.997 train_id 0.994 test_id 0.097 test_ood 0.001 | margin median 6.3, past cliff 0.000 | 1281s
+step  18000 | loss 0.0263 | acc per loop readout: atom 0.995 train_id 0.994 test_id 0.102 test_ood 0.001 | margin median 6.1, past cliff 0.000 | 1354s
+step  19000 | loss 0.0217 | acc per loop readout: atom 0.997 train_id 0.991 test_id 0.106 test_ood 0.001 | margin median 6.2, past cliff 0.000 | 1426s
+step  20000 | loss 0.0130 | acc per loop readout: atom 0.998 train_id 1.000 test_id 0.111 test_ood 0.002 | margin median 6.5, past cliff 0.000 | 1501s
+RESULT arch=attn-tri mixers=attn,attn ffns=tri,tri layers=2 loops=1 phi=none alpha=1 tern=0 kv_bits=0 bridge_loss=0 aligned=0 cot=0 ce=fixed seed=0 params=463745 atom=0.998 train_id=1.000 test_id=0.111 test_ood=0.002 time=1501s
