@@ -212,9 +212,14 @@ Metal == the CPU builtins / tensor ops, and the generated .metal files up to dat
 tests/test_gpu_training.py and tests/test_tensor_gpu.py (through the runtime: tern == hand-written == CPU).
 Speed and what stays hand-written: docs/gpu_training.md "Kernels written in tern".
 
-Output: stdout is buffered when it goes to a file or a pipe (the C default); `TERN_LINE_BUFFERED=1` flushes it at
-every newline instead, in compiled programs (tern/rt.c) and the interpreter, for the progress of long runs
-(bench/run.py sets it for the benchmark).
+Output: stdout into a file or a pipe is block-buffered (the C default), but a long run's progress still reaches
+it as it is printed (tern/rt.c, stdout_line): a print flushes when the last flush is 50 ms old, so a lone line
+goes out at once and a burst of lines costs one write per block, as before; a flusher thread, started at the
+first burst, writes a burst's tail once 50 ms pass without a print. (setvbuf _IOLBF would cost a write per
+line, ~10x on 1M short lines: macOS stdio writes each line of one big string separately too.) A terminal keeps
+libc's line buffering. `TERN_LINE_BUFFERED=1` flushes at every newline, `TERN_STDOUT_BUFFERED=1` keeps plain
+block buffering; `python -m tern` does the same (tern/__main__.py, stdout_print). Test:
+tests/test_stdlib.py::test_stdout_progress_reaches_a_pipe_before_exit.
 
 ## Modules and imports
 

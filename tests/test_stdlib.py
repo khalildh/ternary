@@ -694,6 +694,56 @@ def same_lines(src, tmp_path, n):
     return got
 
 
+# ---------------------------------------------------------------- stdout timing
+
+PROGRESS = """
+print("first")
+sleep_ms(1500)
+print("a")
+print("b")
+print("c")
+sleep_ms(1500)
+print("end")
+"""
+
+
+def read_progress(cmd, env=None):
+    """Run cmd with stdout into a pipe: [(line, seconds before the end of its output)] (it sleeps 1.5 s after
+    "first" and after the burst "a b c")."""
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True, env=env)
+    got = []
+    try:
+        for line in p.stdout:
+            got.append((line.rstrip("\n"), time.monotonic()))
+        end = time.monotonic()
+    finally:
+        p.wait(timeout=30)
+    assert p.returncode == 0
+    return [(line, end - t) for line, t in got]
+
+
+@pytest.mark.parametrize("runner", ["compiled", "interpreted"])
+def test_stdout_progress_reaches_a_pipe_before_exit(runner, tmp_path):
+    """Into a pipe or a file, a print reaches it while the program runs (tern/rt.c stdout_line; the interpreter:
+    tern/__main__.py stdout_print): a lone line at once, a burst's last line within a flusher tick; output unchanged."""
+    if runner == "compiled":
+        exe = tmp_path / "prog"
+        build(PROGRESS, exe)
+        cmd = ["perl", "-e", "alarm 20; exec @ARGV", str(exe)]
+    else:
+        src = tmp_path / "prog.tern"
+        src.write_text(PROGRESS)
+        cmd = [sys.executable, "-m", "tern", str(src)]
+    env = {k: v for k, v in os.environ.items() if k not in ("TERN_LINE_BUFFERED", "TERN_STDOUT_BUFFERED")}
+    got = read_progress(cmd, env)
+    assert [line for line, _ in got] == ["first", "a", "b", "c", "end"]
+    left = dict(got)
+    assert left["first"] > 2.0 and left["c"] > 1.0, got  # each well before the program's end
+    # TERN_STDOUT_BUFFERED=1: block buffered, everything at exit
+    got = read_progress(cmd, {**env, "TERN_STDOUT_BUFFERED": "1"})
+    assert [line for line, _ in got] == ["first", "a", "b", "c", "end"] and got[0][1] < 0.5, got
+
+
 # ------------------------------------------------------------------- examples
 
 
