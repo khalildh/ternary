@@ -97,6 +97,35 @@ So: not faster on Perseus's benchmark, which fixes GPT-2. A hybrid trained with 
 encrypted in roughly half GPT-2's bootstraps, with decode about even. Whether that is worth it depends on that model's
 quality (not measured) and on a real backend.
 
+## Test: switching the K / V quantization off (d192, 1M tokens)
+
+The question for the next pretraining: can one model keep the two-trit K / V cache in plaintext and skip the
+quantization under encryption? `hybrid_int_train` `kvdrop=P` (CPU path, `TERN_DEVICE=cpu`) uses raw K / V on P% of
+the steps, and its evaluations also report the loss with raw K / V (`valraw`; `valraw=1` adds it at `kvdrop=0`). Three
+runs on TinyStories (the default shape: d192, 4 layers, 4 heads, F 40, KVQ 4, batch 8 × 256, seed 1, 1M tokens, on a
+4-core x86 container):
+
+```sh
+TERN_DEVICE=cpu ./build/hybrid_int_train train runs/kv-base tokens=1000000 seed=1 valraw=1
+TERN_DEVICE=cpu ./build/hybrid_int_train train runs/kv-drop25 tokens=1000000 seed=1 kvdrop=25
+TERN_DEVICE=cpu ./build/hybrid_int_train train runs/kv-drop100 tokens=1000000 seed=1 kvdrop=100
+```
+
+| run | val, quantized K / V | val, raw K / V |
+|---|---|---|
+| baseline (quantized every step) | 3.1091 | 3.1049 |
+| kvdrop=25 | 3.1120 | 3.1065 |
+| kvdrop=100 (raw every step) | 3.0960 | 3.0892 |
+
+- A model trained only with quantized K / V evaluates **0.004 nats better** with raw K / V. The quantization is a
+  noisy stand-in for the values the straight-through gradient trains, so removing it costs nothing here.
+- Dropout buys nothing: 25% is within 0.003 of the baseline in both modes. Raw throughout is 0.013 ahead (one seed:
+  within noise).
+- So at this scale, no training change is needed: train as now, drop the quantization when running encrypted.
+- Not shown at scale. A larger model trained longer might come to rely on the quantization (ternary K zeroes small
+  entries). The test is an evaluation of an existing d768 checkpoint with and without it. That needs an eval-only
+  switch (`valraw` is in the training loop only) and the GPU kernels' support (the CPU path only for now).
+
 ## Not modeled / next
 
 - An optimal bootstrap placer (a DP over the block DAG) in place of the greedy one. Rotation and key-switch counts.
