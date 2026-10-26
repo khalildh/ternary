@@ -100,6 +100,8 @@ ternary-weight LLMs, on Apple Silicon. Background and goals: `ternary_project_br
   trained contrastively on GooAQ with the trit update, vs BM25 and the float static model (`docs/static_embed.md`).
   `loops/` — looped layers with InfiLoop vs carry-last vs plain stacks, and an exact retrofit, small PyTorch proxies
   (`docs/infiloop.md`).
+  `examples/fhe_cost.tern` — encrypted-inference cost model (CKKS bootstraps / TFHE ops), GPT-2 vs the integer hybrid
+  (`docs/fhe_cost.md`).
   `fuzz/findings/` — minimized reproducers saved by the differential fuzzer `python -m tern.fuzz` (`docs/fuzzing.md`).
 - `ternary/` — shared Python code for the experiments and tools (paths, tokenizer, corpora), not the language (that's
   `tern/`, which imports nothing from it): `paths.py` (`ROOT`; `DATA` / `RUNS` / `BUILD`, the main checkout's when a
