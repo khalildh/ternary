@@ -415,6 +415,11 @@ fn set_qlevels(L) {
     ATT[4] = L
 }
 fn qlevels() { return ATT[4] }
+# K / V quantization dropout (the trainer's kvdrop=P; docs/fhe_cost.md): set_kvraw(1) skips kv_quant in the forwards
+# that follow, K and V stay the raw Q12 values (RoPE'd k, clamped; v as projected), the backward unchanged (it was
+# straight through already); set_kvraw(0) quantizes again. The CPU path only (the GPU kernels read the levels).
+let KVRAW = [0]
+fn set_kvraw(on) { KVRAW[0] = on }
 # Local / global attention (docs/integer_hybrid.md "Local / global attention"; tern/intref_hybrid.py window_layout):
 # WIN[0] the window vector [S, W(0, 0), .., W(0, H - 1), .., W(NL - 1, H - 1)] (1 + NL H entries; RUN/window.npy): a
 # head with W > 0 is local, its query i attends to the keys j of the mask with |pos(i) - pos(j)| < W plus the sinks
@@ -1131,6 +1136,7 @@ fn levels_of(z, L, X: Ctx) {
     return reshape(sign(v) * n * floordiv(M * 2 + L, 2 * L), [X.N, c.D])
 }
 fn kv_quant(z, X: Ctx) {
+    if KVRAW[0] == 1 { return z }
     if X.cfg.KVQ == 1 { return ternary(z, X) }
     return levels(z, X)
 }
