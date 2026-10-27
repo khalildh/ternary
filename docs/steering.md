@@ -113,13 +113,51 @@ session per model, renewed by Clear conversation). Pick a vector and a strength 
 show as bars, which decay after each reply and have a Drop button. A steered reply's meta line names the strengths it
 used.
 
+## Measured
+
+These runs use `tern-int-hybrid-114m-mix` (d768, 12 layers, Hugging Face `loveofdoing/tern-int-hybrid-114m-mix`):
+`base-v3/step_268556` and `chat-v3/step_19532`, on the numpy reference.
+
+The joy vector was extracted from the starter texts at each layer. For six neutral prompts ("After the game, the boy
+was", ...), the table gives the next-token log-odds of eight happy words over eight sad words, with steering at the
+last position (base-v3):
+
+| layer | −15 | −8 | −4 | 0 | +4 | +8 | +15 |
+|------:|----:|---:|---:|--:|---:|---:|----:|
+| 2 | 0.30 | 0.34 | 0.35 | 0.37 | 0.41 | 0.42 | 0.48 |
+| 4 | 0.21 | 0.30 | 0.33 | 0.37 | 0.45 | 0.49 | 0.59 |
+| 6 | −0.43 | −0.07 | 0.15 | 0.37 | 0.61 | 0.83 | 1.22 |
+| 8 | −0.80 | −0.26 | 0.06 | 0.37 | 0.72 | 1.06 | 1.67 |
+| 10 | −0.85 | −0.31 | 0.03 | 0.37 | 0.74 | 1.09 | 1.71 |
+
+The effect rises monotonically with strength from layer 6 up. At layers 8 and 10 it is 1.5× the middle layer's
+effect, so the default layer is two thirds of the way up. Below layer 6 there is almost no effect.
+
+Sampled text (layer 8, temperature 0.8, top-k 40, 3 seeds, 48 tokens), prompt "The old man looked at the sea and felt":
+
+- −15: "a sudden sense of panic…", "…he was afraid". Happy / sad words: 0 / 3.
+- 0: "a surge of pride…", "the wind rush in". 0 / 0.
+- +15: "a spark of joy… he smiled. He was so happy…". 6 / 0.
+
+None of the nine samples was degenerate, so the starters' range is ±15. Strength 8 shifts the first token by about
+half a nat, which is often too little to change a sampled story.
+
+End to end through the chat server's path (`Chat.events` with `steer`), chat-v3 was asked "How was your day at the
+beach?", seed 5, joy at ±10. The decay ran 10 → 8.5 → 7.225 over two turns. At −10 the reply turned wistful ("I
+couldn't shake the feeling that I was leaving behind. The sun was setting"). At +10 it turned warm ("a warm and
+welcoming place for our kids… a beautiful beach"). The unsteered reply was "always filled with fun and relaxing
+activities". The model does not write steering tool calls by itself.
+
+Speed: the numpy reference decodes the 114M hybrid at a few seconds per token on a cloud CPU. Extracting one
+vector from 16 texts takes about a minute.
+
 ## Limits
 
 - Only the numpy references steer. The tern decoders (`examples/hybrid_int_gen.tern`, `examples/chat_int.tern`,
   CPU and Metal paths) don't take a vector yet. Adding one would be a residual add after the layer in each of their
   step paths, checked against these references.
-- The starter vectors are small, hand-written contrast sets. Check one with `try` (or the same seed with and
-  without it) before trusting its label. Modulo's advice holds: stronger is not better. Coherence on these models
-  has not been measured across strengths yet.
-- Modulo's per-vector safe ranges came from strength sweeps on Qwen2.5-7B. Here every vector gets ±10 unless it is
-  extracted with `--min` / `--max`.
+- The starter vectors are small, hand-written contrast sets, and only joy has been measured (above). Check the others
+  with `try` (or the same seed with and without it) before trusting their labels. Modulo's advice holds: stronger is
+  not better.
+- Modulo's per-vector safe ranges came from strength sweeps on Qwen2.5-7B. Here the starters get ±15 and other
+  vectors ±10, unless they are extracted with `--min` / `--max`.
