@@ -333,3 +333,55 @@ def test_two_level_target_scoring_equals_full_rows(tmp_path):
             assert ra["series"][k] == xs, k
         assert np.allclose(ra["series"][k], xs, rtol=1e-6, atol=1e-6), k
     assert m["tasks.tgt.items"] == 3 and m["tasks.hella.items"] == 6
+
+
+def test_yarn_checkpoint_longctx_own_tables(yarn_ckpt, tmp_path):
+    """longctx mode "own": the checkpoint's own tables (rope.npy's YaRN 32 over 16) at a longer T = 48, what the
+    trainer's eval uses there (docs/long_context_phase.md)."""
+    from test_hybrid_decode import ref_logprobs
+    toks = np.random.default_rng(6).integers(0, 70, 400).astype(np.uint16)
+    toks.tofile(tmp_path / "long.bin")
+    out = tmp_path / "r.jsonl"
+    tern(yarn_ckpt, "--tokenizer", "none", "--data", tmp_path / "long.bin", "--longctx-data", tmp_path / "long.bin",
+         "--seqs", 1, "--len", 16, "--only", "longctx", "--longctx-lens", "48", "--longctx-seqs", 1,
+         "--longctx-modes", "own", "--out", out)
+    (rec,) = records(out)
+    m = rec["metrics"]
+    o = int(m["longctx.offset.0"])
+    w = [int(x) for x in toks[o:o + 49]]
+    cfg, par = HD.load_params(str(yarn_ckpt))
+    dec = HD.Decoder(cfg, par, tmax=48, yarn=32, yarn_t0=16)
+    lg = np.stack([dec.step([t])[0] for t in w[:-1]])
+    assert math.isclose(m["longctx.own.48.nll"], -ref_logprobs(lg, w)[0].mean(), rel_tol=1e-12)
+
+
+def test_long_sequences_through_the_decoder(tmp_path):
+    """--max-len / --tail-from (docs/long_context_phase.md): sequences longer than --tail-from tokens are scored by the
+    decoder at their target positions only (the long-context phase's 4k / 8k scoring of a 1k checkpoint); below the
+    window the decoder's rows are the training forward's, so every metric equals the batched forward's (accuracies
+    and greedy credits exactly, log-likelihoods to the target-only scorer's ulps). --needle-lens picks the needle's
+    lengths, and --max-len 64 on a 32-token model scores the 64-token needle (cut to the window without it)."""
+    tok, eot, train, gen, part, tgt, files = task_files(tmp_path)
+    ck = make_two_level_ckpt(tmp_path / "run")
+    tasks = [files["gen"], files["part"], files["tgt"], tmp_path / "hella.jsonl"]
+    common = [ck, "--tokenizer", tmp_path / "tok.json", "--data", tmp_path / "valid.bin", "--seqs", 1, "--len", 32,
+              "--only", "tasks,needle", "--needle-seqs", 2, "--needle-lens", "16,32",
+              "--tasks", ",".join(map(str, tasks))]
+    a, b = tmp_path / "a.jsonl", tmp_path / "b.jsonl"
+    tern(*common, "--out", a)
+    tern(*common, "--tail-from", 8, "--out", b)
+    (ra,), (rb,) = records(a), records(b)
+    m, f = ra["metrics"], rb["metrics"]
+    assert "needle.16.acc" in m and "needle.32.acc" in m and "needle.64.acc" not in m
+    assert set(m) == set(f)
+    for k, v in m.items():
+        if any(s in k for s in ("acc", "items", "skipped", "hash", "effective_len")):
+            assert f[k] == v, k
+        else:
+            assert math.isclose(f[k], v, rel_tol=1e-6, abs_tol=1e-6), k
+    c = tmp_path / "c.jsonl"
+    tern(ck, "--tokenizer", tmp_path / "tok.json", "--data", tmp_path / "valid.bin", "--seqs", 4, "--len", 32,
+         "--only", "needle", "--needle-seqs", 2, "--needle-lens", "32,64", "--max-len", 64, "--out", c)
+    (rc,) = records(c)
+    assert "needle.64.acc" in rc["metrics"] and math.isfinite(rc["metrics"]["needle.64.nll"])
+    assert rc["model_info"]["max_len"] == 64

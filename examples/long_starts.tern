@@ -1,0 +1,330 @@
+# The long-context phase's training windows (docs/long_context_phase.md §1 item 1): the trainer's starts=FILE, one
+# int64 window start per (step, row), read as starts[(s - 1) B + b] from step 1 of the run (hybrid_int_train
+# fill_train; each window is the T + 1 tokens from its start).
+#
+#   long_starts DATA T B STEPS SEED [long=0.55] [recall=0.10] [cap=gutenberg:0.25] [recall_min=0] [out=FILE]
+#               [summary=FILE]
+#
+# DATA: a data dir with train.bin (documents ending with <|endoftext|>, 0) and the per-source token files
+# tok/train.<source>.bin (phase0/next_pile.py: data/next-pile). STEPS B windows, each of one of three kinds, the counts
+# exact (round(share STEPS B)) and the kinds shuffled over the steps:
+#   long    (long=): a window inside a document of >= T + 1 tokens, the document drawn with weight (length - T) (its
+#           number of windows) and the offset uniform. cap=gutenberg:F: at most F of the long windows from Gutenberg
+#           books (they are 27 % of the >= 4k tokens, 43 % of the >= 8k): when the books' natural share is larger,
+#           exactly round(F n_long) long windows are books, the rest drawn from the other documents.
+#   recall  (recall=): the start of a passkey / mqar / bookqa document (examples/next_synth/recall.tern) of
+#           recall_min..T tokens, so its question and answer fall inside the window; the window's tail continues into
+#           the next documents. The documents are taken in a shuffled order without repeats until all are used.
+#   mix     (the rest): a uniform start over train.bin, as the trainer's own windows (short documents packed).
+# A document's source is found by matching (length, a hash of its tokens) against tok/train.<source>.bin for the
+# recall sources and gutenberg (exact for data/next-pile: the counts of docs/long_context_phase.md §1).
+# Deterministic: the same arguments give the same file. out= (default DATA/long_starts_T<T>_s<SEED>.npy), and a JSON
+# summary (default out with .json): windows per kind and source, distinct documents, the most repeated one.
+#
+#   uv run python -m tern.compiler examples/long_starts.tern -o build/long_starts
+#   ./build/long_starts data/next-pile 4096 1 15872 61 long=0.55 recall=0.10 cap=gutenberg:0.25 \
+#       out=data/next-pile/longctx_l4_starts.npy
+
+import tokfile
+
+let argv = args()
+fn arg(i, d) {
+    if i < len(argv) { return argv[i] }
+    return d
+}
+fn opt(key, d) {
+    for a in argv {
+        if starts_with(a, key + "=") { return substr(a, len(key) + 1, len(a)) }
+    }
+    return d
+}
+
+# floor(a / b), b > 0 (int / rounds to nearest)
+fn fdiv(a, b) {
+    let q = a / b
+    if q * b > a { q = q - 1 }
+    return q
+}
+
+# Park-Miller (the trainer's LCG), two draws per number
+let RNG = [1]
+fn lcg() {
+    let r = 48271 * RNG[0]
+    r = r - 2147483647 * fdiv(r, 2147483647)
+    RNG[0] = r
+    return r
+}
+# uniform in 0..n-1 (n < 4.6e18; the bias is n / 4.6e18)
+fn below(n) {
+    let v = (lcg() - 1) * 2147483646 + lcg() - 1
+    return v - n * fdiv(v, n)
+}
+
+let HP = 999999999989                         # the documents' hash: polynomial, mod a prime
+let HM = 1000003
+
+# [start, length, hash] of the documents of a token file (each ends with 0; a last one without), into st, ln, hs
+fn docs_of(path, st: list[int], ln: list[int], hs: list[int]) {
+    let n = tokfile.count(path)
+    let CH = 4194304
+    let p = 0
+    let s0 = 0
+    let h = 0
+    while p < n {
+        let k = min(CH, n - p)
+        let w = tokfile.load(path, p, k)
+        for i in 0..k {
+            let t = w[i]
+            h = (h * HM + t + 1) % HP
+            if t == 0 {
+                push(st, s0)
+                push(ln, p + i + 1 - s0)
+                push(hs, h)
+                s0 = p + i + 1
+                h = 0
+            }
+        }
+        p = p + k
+    }
+    if s0 < n {
+        push(st, s0)
+        push(ln, n - s0)
+        push(hs, h)
+    }
+    return n
+}
+
+# the first index i with cw[i] > u (cw increasing)
+fn search(cw: list[int], u) {
+    let lo = 0
+    let hi = len(cw) - 1
+    while lo < hi {
+        let m = fdiv(lo + hi, 2)
+        if cw[m] > u { hi = m } else { lo = m + 1 }
+    }
+    return lo
+}
+
+fn shuffle_ints(v: list[int]) {
+    let i = len(v) - 1
+    while i > 0 {
+        let j = below(i + 1)
+        let x = v[i]
+        v[i] = v[j]
+        v[j] = x
+        i = i - 1
+    }
+}
+
+fn json_counts(names: list[str], cnt: list[int]) -> str {
+    let parts: list[str] = []
+    for i in 0..len(names) { push(parts, format("\"{}\": {}", names[i], cnt[i])) }
+    return "{" + join(parts, ", ") + "}"
+}
+
+# distinct documents and the largest repeat count of a list of document indices
+fn distinct(used: list[int]) -> (int, int) {
+    let m = map_new()
+    let top = 0
+    for d in used {
+        let c = map_get_or(m, d, 0) + 1
+        map_set(m, d, c)
+        top = max(top, c)
+    }
+    return (len(m), top)
+}
+
+fn main() {
+    let data = arg(0, "")
+    if data == "" | len(argv) < 5 {
+        panic("long_starts DATA T B STEPS SEED [long=0.55] [recall=0.10] [cap=gutenberg:0.25] [recall_min=0] [out=FILE] [summary=FILE]")
+    }
+    let T = parse_int(arg(1, "4096"))
+    let B = parse_int(arg(2, "1"))
+    let steps = parse_int(arg(3, "1"))
+    let seed = parse_int(arg(4, "0"))
+    let f_long = parse_float(opt("long", "0.55"))
+    let f_recall = parse_float(opt("recall", "0.10"))
+    let cap = 1.0
+    let cs = opt("cap", "")
+    if cs != "" {
+        let p = split(cs, ":")
+        if len(p) != 2 | p[0] != "gutenberg" { panic(format("cap={}: cap=gutenberg:F (the one capped source)", cs)) }
+        cap = parse_float(p[1])
+    }
+    let rmin = parse_int(opt("recall_min", "0"))
+    let out = opt("out", format("{}/long_starts_T{}_s{}.npy", data, T, seed))
+    let summ = opt("summary", substr(out, 0, len(out) - 4) + ".json")
+    if f_long < 0.0 | f_recall < 0.0 | f_long + f_recall > 1.0 | cap < 0.0 | cap > 1.0 {
+        panic(format("long={} recall={} cap={}: shares in 0..1, long + recall <= 1", f_long, f_recall, cap))
+    }
+    RNG[0] = 1 + seed - 2147483646 * fdiv(seed, 2147483646)
+    for _ in 0..8 { let x = lcg() }
+    let t0 = clock_ns()
+
+    # the sources' documents: (length, hash) -> source
+    let SRC = ["passkey", "mqar", "bookqa", "gutenberg"]
+    let key = map_new()
+    for si in 0..len(SRC) {
+        let p = data + "/tok/train." + SRC[si] + ".bin"
+        if file_exists(p) {
+            let st: list[int] = []
+            let ln: list[int] = []
+            let hs: list[int] = []
+            let n = docs_of(p, st, ln, hs)
+            for j in 0..len(st) { map_set(key, (ln[j], hs[j]), si) }
+            print(format("{}: {} documents, {} tokens", p, len(st), n))
+        } else {
+            print(format("{}: missing (no {} documents)", p, SRC[si]))
+        }
+    }
+
+    # train.bin's documents and their sources
+    let train = data + "/train.bin"
+    let st: list[int] = []
+    let ln: list[int] = []
+    let hs: list[int] = []
+    let n = docs_of(train, st, ln, hs)
+    print(format("{}: {} documents, {} tokens ({}s)", train, len(st), n, fdiv(clock_ns() - t0, 1000000000)))
+    if n < T + 2 { panic(format("{}: {} tokens, fewer than a window of {}", train, n, T + 1)) }
+    let lg: list[int] = []                        # long documents (>= T + 1 tokens): index, weight
+    let lw: list[int] = []
+    let gb: list[int] = []                        # ... the Gutenberg ones
+    let gw: list[int] = []
+    let rc: list[int] = []                        # recall documents of recall_min..T tokens starting a window
+    let rsrc: list[int] = []
+    let long_tok = 0
+    let gut_tok = 0
+    for i in 0..len(st) {
+        let si = map_get_or(key, (ln[i], hs[i]), -1)
+        if ln[i] >= T + 1 {
+            if si == 3 {
+                push(gb, i)
+                push(gw, ln[i] - T)
+                gut_tok = gut_tok + ln[i] - T
+            } else {
+                push(lg, i)
+                push(lw, ln[i] - T)
+            }
+            long_tok = long_tok + ln[i] - T
+        } else if si >= 0 & si < 3 & ln[i] >= rmin & st[i] + T + 1 <= n {
+            push(rc, i)
+            push(rsrc, si)
+        }
+    }
+    let nat = 0.0
+    if long_tok > 0 { nat = float(gut_tok) / float(long_tok) }
+    print(format("long documents (>= {} tokens): {} other + {} gutenberg, {} windows ({} gutenberg: {}); recall documents of {}..{} tokens: {}",
+                 T + 1, len(lg), len(gb), long_tok, gut_tok, nat, rmin, T, len(rc)))
+
+    # the kinds: exact counts, shuffled (0 long, 1 recall, 2 mix)
+    let W = steps * B
+    let n_long = int(f_long * float(W))
+    let n_rec = int(f_recall * float(W))
+    if n_long > 0 & len(lg) + len(gb) == 0 { panic(format("long={}: no document of >= {} tokens", f_long, T + 1)) }
+    if n_rec > 0 & len(rc) == 0 { panic(format("recall={}: no recall document of {}..{} tokens", f_recall, rmin, T)) }
+    let kind: list[int] = []
+    for w in 0..W {
+        if w < n_long { push(kind, 0) } else if w < n_long + n_rec { push(kind, 1) } else { push(kind, 2) }
+    }
+    shuffle_ints(kind)
+    # the long windows' books: all the long documents together when their share is within the cap, else exactly
+    # round(cap n_long) of them (shuffled among the long windows)
+    let capped = nat > cap & len(lg) > 0
+    let n_gut = int(cap * float(n_long))
+    let isg: list[int] = []
+    for w in 0..n_long {
+        if w < n_gut { push(isg, 1) } else { push(isg, 0) }
+    }
+    shuffle_ints(isg)
+    let acw: list[int] = []                       # cumulative weights: all long documents (lg then gb), the others
+    let ocw: list[int] = []
+    let gcw: list[int] = []
+    let acc = 0
+    for x in lw {
+        acc = acc + x
+        push(acw, acc)
+        push(ocw, acc)
+    }
+    let acc2 = 0
+    for x in gw {
+        acc = acc + x
+        acc2 = acc2 + x
+        push(acw, acc)
+        push(gcw, acc2)
+    }
+    let order: list[int] = []                     # the recall documents in a shuffled order, reshuffled when used up
+    for i in 0..len(rc) { push(order, i) }
+    shuffle_ints(order)
+    let ri = 0
+
+    let starts = ints_zeros(W)
+    let used_long: list[int] = []
+    let used_rec: list[int] = []
+    let kc = [0, 0, 0]
+    let lsrc = [0, 0]                             # long windows: other, gutenberg
+    let rcnt = [0, 0, 0]
+    let li = 0
+    for w in 0..W {
+        let k = kind[w]
+        kc[k] = kc[k] + 1
+        if k == 0 {
+            let d = 0
+            let g = 0
+            if capped {
+                if isg[li] == 1 & len(gb) > 0 {
+                    d = gb[search(gcw, below(gcw[len(gcw) - 1]))]
+                    g = 1
+                } else {
+                    d = lg[search(ocw, below(ocw[len(ocw) - 1]))]
+                }
+            } else {
+                let j = search(acw, below(acw[len(acw) - 1]))
+                if j < len(lg) {
+                    d = lg[j]
+                } else {
+                    d = gb[j - len(lg)]
+                    g = 1
+                }
+            }
+            li = li + 1
+            starts[w] = st[d] + below(ln[d] - T)
+            push(used_long, d)
+            lsrc[g] = lsrc[g] + 1
+        } else if k == 1 {
+            if ri == len(order) {
+                shuffle_ints(order)
+                ri = 0
+            }
+            let j = order[ri]
+            ri = ri + 1
+            starts[w] = st[rc[j]]
+            push(used_rec, rc[j])
+            rcnt[rsrc[j]] = rcnt[rsrc[j]] + 1
+        } else {
+            starts[w] = below(n - T - 1)
+        }
+    }
+    save_tensor(out, tensor_of(starts))
+    let (dl, tl) = distinct(used_long)
+    let (dr, tr) = distinct(used_rec)
+    let js = "{\"data\": \"" + data + "\", \"T\": " + str(T) + ", \"B\": " + str(B) + ", \"steps\": " + str(steps) +
+             ", \"seed\": " + str(seed) + ", \"windows\": " + str(W) +
+             ", \"shares\": {\"long\": " + str(f_long) + ", \"recall\": " + str(f_recall) + ", \"gutenberg_cap\": " +
+             str(cap) + ", \"recall_min\": " + str(rmin) + "}" +
+             ",\n \"kinds\": " + json_counts(["long", "recall", "mix"], kc) +
+             ",\n \"long_sources\": " + json_counts(["other", "gutenberg"], lsrc) +
+             ", \"gutenberg_natural_share\": " + str(nat) + ", \"gutenberg_capped\": " + str(capped) +
+             ",\n \"recall_sources\": " + json_counts(["passkey", "mqar", "bookqa"], rcnt) +
+             ",\n \"pool\": {\"long_docs\": " + str(len(lg) + len(gb)) + ", \"gutenberg_docs\": " + str(len(gb)) +
+             ", \"long_windows\": " + str(long_tok) + ", \"recall_docs\": " + str(len(rc)) + "}" +
+             ",\n \"distinct_docs\": {\"long\": " + str(dl) + ", \"recall\": " + str(dr) + "}" +
+             ", \"max_repeat\": {\"long\": " + str(tl) + ", \"recall\": " + str(tr) + "}" +
+             ",\n \"train_tokens\": " + str(n) + ", \"train_docs\": " + str(len(st)) + ", \"out\": \"" + out + "\"}\n"
+    write_file(summ, js)
+    print(format("{}: {} windows (long {}: {} gutenberg; recall {}: passkey {} mqar {} bookqa {}; mix {}), distinct long {} recall {} documents, most repeated {} / {}; {} ({}s)",
+                 out, W, kc[0], lsrc[1], kc[1], rcnt[0], rcnt[1], rcnt[2], kc[2], dl, dr, tl, tr, summ,
+                 fdiv(clock_ns() - t0, 1000000000)))
+}
+
+main()

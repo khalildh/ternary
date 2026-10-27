@@ -66,6 +66,9 @@ SOURCES = {
 
 # tasks never to fine-tune on, not even on their training splits: the generalization check (docs/modelbench.md)
 NEVER_TRAIN = ["lambada_openai", "blimp", "capitals", "facts", "facts_big", "arith_add", "arith_mul"]
+# the fixed-length recall evaluations of examples/next_synth/recall_tasks.tern (data/tasks/next_recall_<kind>_<L>.jsonl;
+# docs/long_context_phase.md): built from held-out filler and books, never in a training mix or a fine-tuning run
+NEVER_TRAIN += [f"next_recall_{k}_{n}" for k in ("passkey", "locks", "mqar", "bookqa") for n in (1024, 2048, 4096, 8192)]
 
 # BLiMP's 67 paradigms (1000 pairs each); BLIMP_PER of each, a fixed random sample
 BLIMP = """adjunct_island anaphor_gender_agreement anaphor_number_agreement animate_subject_passive animate_subject_trans

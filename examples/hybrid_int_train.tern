@@ -1191,7 +1191,7 @@ fn fill_window(path, mpath, st: list[int], B, T, tok: ints, tgt: ints) -> int {
 #
 # Schedules (the lr factor of step s): sched=cos (the default) a linear warmup over the first 10% of the steps, then
 # a cosine to 0.1 lr at tokens= (HM.sched). sched=wsd (warmup-stable-decay, for a base model trained over many
-# sessions): the same warmup (10% of the first session's tokens=, or warmup_tokens=), then lr constant; decay_tokens=N
+# sessions): the same warmup (10% of the first session's tokens=, or warmup_tokens=; 0: none), then lr constant; decay_tokens=N
 # (or decay=F, a fraction of tokens=) decays it to lr_min (a fraction of lr, default 0.1) over the last N tokens
 # (decay_shape=linear, the default, or cos); without a decay the run stays stable to its end. A wsd run keeps its
 # schedule in RUN/sched.npy ([1, warmup, lr, seed, decay steps, lr_min Q16, shape, steps, gain_wd]; options given on a resume
@@ -1199,6 +1199,9 @@ fn fill_window(path, mpath, st: list[int], B, T, tok: ints, tgt: ints) -> int {
 # that tokens=, bit for bit. branch=STATE (RUN/step_NNNNN or RUN/resume_NNNNN of a wsd run) starts a new run that
 # continues STATE with a decay of decay_tokens= (the parent's schedule, data order and step count): it ends where the
 # parent would with tokens = its step's tokens + decay_tokens and that decay, bit for bit, and leaves the parent alone.
+# A decay longer than the run (decay_tokens > tokens) began before step 1: with warmup_tokens=0 a from= run (another
+# batch shape, e.g. a long-context stage) continues a parent's decay where it is, lr for lr (the lr mode below prints
+# the steps' lr; docs/long_context_phase.md).
 #
 # Weight decay (lr / 10, decoupled) applies to the matrices only; gain_wd=1 decays the RMSNorm gains too (the rule
 # before the gains were exempted: the scale-free mlp gains have no gradient to hold them against the decay, so they
@@ -1341,7 +1344,12 @@ fn train(run) {
     } else if branch != "" {
         panic("branch=: the parent run has no sched.npy (a sched=wsd run)")
     } else if opt("sched", "cos") == "wsd" {
-        if opt("warmup_tokens", "") != "" { warm = max(1, fdiv(parse_int(opt("warmup_tokens", "")) + N - 1, N)) }
+        # (warmup_tokens=0: no warmup, step 1 at the schedule's own factor: a from= run that continues another run's
+        # decay, docs/long_context_phase.md)
+        if opt("warmup_tokens", "") != "" {
+            warm = fdiv(parse_int(opt("warmup_tokens", "")) + N - 1, N)
+            if parse_int(opt("warmup_tokens", "")) > 0 { warm = max(1, warm) }
+        }
         sc = [1, warm, lr, seed, 0, 6554, 0, steps, 0]
     } else if opt("sched", "cos") != "cos" {
         panic("sched=cos or sched=wsd")
@@ -1779,6 +1787,24 @@ fn train(run) {
 }
 
 if mode == "train" { train(arg(1, "runs/hybrid-int")) }
+
+# hybrid_int_train lr SCHED FROM TO [EVERY]: the lr (Q32) of steps FROM..TO (every EVERY-th, and TO) of a wsd schedule
+# (SCHED: a RUN/sched.npy, or RUN), as train applies it: `step S factor F lr L` (F = wsd_factor, Q16)
+if mode == "lr" {
+    let sp = arg(1, "")
+    if -ends_with(sp, ".npy") { sp = sp + "/sched.npy" }
+    let sc: list[int] = []
+    for v in to_ints(load_tensor(sp, "int64", 1)) { push(sc, v) }
+    let a = parse_int(arg(2, "1"))
+    let b = parse_int(arg(3, str(sc[7])))
+    let ev = parse_int(arg(4, "1"))
+    let s = a
+    while s <= b {
+        let f = wsd_factor(sc, s - 1)
+        print(format("step {} factor {} lr {}", s, f, fdiv(sc[2] * f, 65536)))
+        if s < b & s + ev > b { s = b } else { s = s + ev }
+    }
+}
 
 # ---------------------------------------------------------------- evaluation and merging of checkpoints
 

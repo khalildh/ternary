@@ -28,6 +28,15 @@
 # A run with local / global attention (RUN/window.npy or CKPT/window.npy, hybrid_int_train window=): every forward and
 # the decoder use its windows (HM.set_window); the name says so.
 #
+# --max-len N (N > the trained window T, e.g. 4096 / 8192 on a 1024-token checkpoint; docs/long_context_phase.md):
+# needle, tasks and lm score sequences of up to N tokens instead of cutting them to T. A sequence longer than T goes
+# through a decoder of N positions with the run's tables (rope.npy's YaRN, qlevels, window.npy): the tokens before its
+# first scored position fed (on the GPU the batched prefill), then one step per position, scored at the target
+# positions only (a 3^11 head's n x V logits at 8k would be 5.8 GB). The decoder's logits are the training forward's
+# rows bit for bit, so below T both paths give the same numbers (--tail-from K sends every sequence of more than K
+# tokens through the decoder: the tests). longctx mode "own": the checkpoint's own tables at every T (rope.npy's YaRN
+# for L over T0, e.g. next6's 4096 tables at 8192), what the trainer's eval uses.
+#
 # --sparse THR.npy: sparse pairs, the cube's pair thresholds (NL, F^2) int64 (docs/integer_hybrid.md "Sparse pairs"),
 # in the score forward and the decoder alike; the model's name says so.
 #
@@ -221,6 +230,69 @@ fn forward_rows(seqs: list[tensor[int64, 1]], T) -> list[tensor[float32, 2]] {
     return out
 }
 
+# ---- long sequences (--max-len): the decoder of MAXLEN positions, made when first needed
+let MAXLEN = max(C.T, parse_int(B.opt(cfg, "max-len", "0")))
+let TAIL_FROM = parse_int(B.opt(cfg, "tail-from", str(C.T)))
+let tail_dec = [Dec.new_opts(CY, P, 1, 1, false, [0, 0, 0])]     # (a placeholder until the first long sequence)
+let tail_on = [0]
+fn tail_decoder() {
+    if tail_on[0] == 0 {
+        let pf = 0
+        if GPU { pf = Dec.PREFILL }
+        let d = Dec.new_opts(CY, P, 1, MAXLEN, GPU, [RY[1], QL[0], pf])
+        HM.inference_only(d.X)
+        tail_dec[0] = d
+        tail_on[0] = 1
+    }
+    return tail_dec[0]
+}
+# the full row (Q16 floats, V) of the decoder's logits lg
+fn dec_row(d, lg: tensor[int32, 2]) -> tensor[float32, 1] {
+    if C.NG > 0 { return two_level(lg, d.X.GL)[0] }
+    return cast(lg[0], "float32") * Q16
+}
+# the decoder's rows of tok at positions a..n-1 (row i: after token i), each passed to f(i, row): tokens 0..a-1 fed,
+# then a step per position
+fn tail_rows(tok: tensor[int64, 1], a: int, f: fn(int, tensor[float32, 1]) -> ()) {
+    let n = len(tok)
+    if n > MAXLEN { panic(format("modelbench_hybrid: a sequence of {} tokens, --max-len is {}", n, MAXLEN)) }
+    if a < 0 | a >= n { panic(format("modelbench_hybrid: tail rows from {} of {}", a, n)) }
+    let d = tail_decoder()
+    Dec.reset(d)
+    if a > 0 {
+        let toks = []
+        for t in 0..a { push(toks, contiguous(tok[t..t + 1])) }
+        let lg0 = Dec.feed(d, toks)
+    }
+    for i in a..n { f(i, dec_row(d, Dec.step(d, contiguous(tok[i..i + 1])))) }
+}
+fn score_tail(tok: tensor[int64, 1], k: int) -> tensor[float32, 2] {
+    let n = len(tok)
+    let out = zeros("float32", [k, C.V])
+    fn put(i: int, row: tensor[float32, 1]) { assign(out[i - (n - k)], row) }
+    tail_rows(tok, n - k, put)
+    return out
+}
+# score_targets's rows (log p, greedy credit) of one long sequence through the decoder
+fn tail_targets(tok: tensor[int64, 1], pos: tensor[int64, 1], tgt: tensor[int64, 1], greedy: logic) -> tensor[float64, 2] {
+    let K = len(pos)
+    let out = zeros("float64", [K, 2])
+    if K == 0 { return out }
+    let a = tmin(pos)
+    fn put(i: int, row: tensor[float32, 1]) {
+        for k in 0..K {
+            if pos[k] == i {
+                let st = B.token_stats(row, tgt[k])
+                out[k][0] = -st.nll
+                if greedy { out[k][1] = B.topk(st.above, st.equal, 1) }
+            }
+        }
+    }
+    tail_rows(tok, a, put)
+    return out
+}
+fn is_long(n) -> logic { return n > TAIL_FROM | n > C.T }
+
 fn longest(seqs: list[tensor[int64, 1]]) -> int {
     let n = 0
     for s in seqs { n = max(n, len(s)) }
@@ -228,10 +300,19 @@ fn longest(seqs: list[tensor[int64, 1]]) -> int {
     return n
 }
 
-fn score(tok: tensor[int64, 1]) -> tensor[float32, 2] { return forward_rows([tok], bucket(longest([tok])))[0] }
+fn score(tok: tensor[int64, 1]) -> tensor[float32, 2] {
+    if is_long(len(tok)) { return score_tail(tok, len(tok)) }
+    return forward_rows([tok], bucket(longest([tok])))[0]
+}
 
 fn score_many(seqs: list[tensor[int64, 1]]) -> list[tensor[float32, 2]] {
     let out = []
+    let n = 0
+    for s in seqs { n = max(n, len(s)) }
+    if is_long(n) {
+        for s in seqs { push(out, score(s)) }
+        return out
+    }
     let T = bucket(longest(seqs))
     let i = 0
     while i < len(seqs) {
@@ -329,6 +410,18 @@ fn target_rows(X: HM.Ctx, base, pos: tensor[int64, 1], tgt: tensor[int64, 1], gr
 fn score_targets(seqs: list[tensor[int64, 1]], pos: list[tensor[int64, 1]], tgt: list[tensor[int64, 1]],
                  greedy: logic) -> list[tensor[float64, 2]] {
     let out = []
+    let nmax = 0
+    for s in seqs { nmax = max(nmax, len(s)) }
+    if is_long(nmax) {                              # (--max-len: the long ones through the decoder, one at a time)
+        for r in 0..len(seqs) {
+            if is_long(len(seqs[r])) {
+                push(out, tail_targets(seqs[r], pos[r], tgt[r], greedy))
+            } else {
+                push(out, score_targets([seqs[r]], [pos[r]], [tgt[r]], greedy)[0])
+            }
+        }
+        return out
+    }
     let T = bucket(longest(seqs))
     let i = 0
     CHK[0] = 0
@@ -387,8 +480,10 @@ fn long_score(tok: tensor[int64, 1], mode: str, T: int) -> tensor[float64, 1] {
         let yarn = 0
         if mode == "yarn" {
             yarn = T
+        } else if mode == "own" {
+            yarn = RY[1]
         } else if mode != "plain" {
-            panic(format("modelbench_hybrid: longctx mode '{}' (plain or yarn)", mode))
+            panic(format("modelbench_hybrid: longctx mode '{}' (plain, yarn or own)", mode))
         }
         long_dec[0] = S                            # the previous decoder unreferenced before the next is made
         let cd = C
@@ -433,5 +528,5 @@ if WF[0] != "" & HM.win_local(C, -1) {
 }
 B.set_score_many(score_many)
 if C.NG > 0 & B.opt(cfg, "full-dist", "0") != "1" { B.set_score_targets(score_targets) }
-B.run(Model { name: name, vocab: C.V, max_len: C.T, params: params + gains, weight_bits: 8 * params + 32 * (rows + gains),
+B.run(Model { name: name, vocab: C.V, max_len: MAXLEN, params: params + gains, weight_bits: 8 * params + 32 * (rows + gains),
               state_bits: state_bits, score: score, decoder: Some(Decoder { reset: reset, step: step }) }, cfg)
