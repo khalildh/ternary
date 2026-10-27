@@ -193,7 +193,7 @@ def load_all(model_path):
 def residuals(ref, ids, layer):
     """The residual after layer (T, D) int64 of one context."""
     ids = list(ids)[:ref.max_len]
-    _, rec = ref.forward(np.asarray(ids)[None], keep=(f"{layer}.resid",))
+    _, rec = ref.forward(np.asarray(ids)[None], keep=(f"{layer}.resid",), want=[len(ids) - 1])   # (the head: once)
     return rec[f"{layer}.resid"][0]
 
 
