@@ -39,7 +39,7 @@ def cheb_depth(deg):
 class HE:
     """The CKKS context: N = 2^16, two-iteration bootstrapping (precision ~2^-17) leaving `after` levels."""
 
-    def __init__(self, after=10, scale=50, first=59, dnum=3, budget=(4, 4), secure=False, ring=1 << 16):
+    def __init__(self, after=10, scale=50, first=59, dnum=3, budget=(4, 4), secure=False, ring=1 << 16, tech="FLEXIBLEAUTO", dtype="REAL"):
         p = o.CCParamsCKKSRNS()
         p.SetSecretKeyDist(o.SecretKeyDist.UNIFORM_TERNARY)
         if secure:
@@ -49,11 +49,12 @@ class HE:
             p.SetRingDim(ring)
         p.SetScalingModSize(scale)
         p.SetFirstModSize(first)
-        p.SetScalingTechnique(o.ScalingTechnique.FLEXIBLEAUTO)
+        p.SetScalingTechnique(getattr(o.ScalingTechnique, tech))
         p.SetNumLargeDigits(dnum)
         self.depth = after + o.FHECKKSRNS.GetBootstrapDepth(list(budget), o.SecretKeyDist.UNIFORM_TERNARY)
         p.SetMultiplicativeDepth(self.depth)
         p.SetBatchSize(S)
+        p.SetCKKSDataType(getattr(o.CKKSDataType, dtype))
         cc = o.GenCryptoContext(p)
         for f in (o.PKESchemeFeature.PKE, o.PKESchemeFeature.KEYSWITCH, o.PKESchemeFeature.LEVELEDSHE,
                   o.PKESchemeFeature.ADVANCEDSHE, o.PKESchemeFeature.FHE):
@@ -66,6 +67,14 @@ class HE:
         self.steps = [1, 2, 4, 8, 16, 32, -1, -2, -4, -8, -16, -32, 64, 128, 256, 512, 1024]
         cc.EvalRotateKeyGen(self.k.secretKey, self.steps)
         self.cc, self.N = cc, cc.GetRingDimension()
+        # The trace onto the sparse subring: a sparse bootstrap's output carries noise outside it (S of N/2 slots: the
+        # message repeats N / 2S times), invisible to decryption but folded into the slots by a ciphertext product
+        # (b * b: 4e-4 against 6e-6). Averaging the N / 2S automorphic copies (X -> X^(5^(S 2^i))) removes it.
+        self.trace_idx = [pow(5, S << i, 2 * self.N) for i in range(int(math.log2(self.N // 2 // S)))]
+        if self.trace_idx:
+            cc.InsertEvalAutomorphismKey(cc.EvalAutomorphismKeyGen(self.k.secretKey, self.trace_idx),
+                                         self.k.secretKey.GetKeyTag())
+        self.amap = cc.GetEvalAutomorphismKeyMap(self.k.secretKey.GetKeyTag())
         self.keygen_s = time.time() - t
         self.paths = self._paths()
         self.stats = defaultdict(float)
@@ -134,19 +143,24 @@ class HE:
 
     def ensure(self, c, need, scale=None):
         """Bootstrap c if fewer than `need` + 2 levels are left (two iterations: |error| ~ 6e-6, the same for values up to
-        64 at least, so no rescaling around it; `scale`: the values' expected bound, documentation only)."""
+        64 at least, so no rescaling around it; `scale`: the values' expected bound, documentation only), then trace it
+        onto the sparse subring (one level)."""
         if self.left(c) >= need + 2:     # (two kept: a bootstrap needs 2 levels left)
             return c
         t = time.time()
         before = self.dec(c) if self.check else None
         lv = self.left(c)
         c = self.cc.EvalBootstrap(c, 2, 12)
+        if self.trace_idx:
+            for i in self.trace_idx:
+                c = self.cc.EvalAdd(c, self.cc.EvalAutomorphism(c, i, self.amap))
+            c = self.cc.EvalMult(c, 1.0 / (1 << len(self.trace_idx)))
         if self.check:
             print(f"    bootstrap: {lv} levels left before, error {np.abs(self.dec(c) - before).max():.3g}"
                   f" (max |.| {np.abs(before).max():.3g})", flush=True)
         self.boots += 1
         self.stats["boot_s"] += time.time() - t
-        assert self.left(c) >= need + 2, (self.left(c), need)
+        assert self.left(c) >= need + 1, (self.left(c), need)
         return c
 
     def rotsum(self, c, steps):
