@@ -148,6 +148,26 @@ couldn't shake the feeling that I was leaving behind. The sun was setting"). At 
 welcoming place for our kids… a beautiful beach"). The unsteered reply was "always filled with fun and relaxing
 activities". The model does not write steering tool calls by itself.
 
+**next6-l8** is the same repository's `next6-l8-final-slim` (step 3973). It is an 8k-context model with a 3^11
+vocabulary, a two-level head (243 groups), trit queries, local heads and YaRN tables, unpacked with
+`scripts/slim_ckpt.py`. On it the reference chat backend draws the same tokens as the compiled CPU decoder (seed 11,
+temperature 0.8). That needed the backend to sample the two-level head (group, then token); it had been drawing
+from the flat logits. The same joy sweep:
+
+| layer | −15 | −8 | −4 | 0 | +4 | +8 | +15 |
+|------:|----:|---:|---:|--:|---:|---:|----:|
+| 6 | −1.11 | −0.69 | −0.45 | −0.22 | 0.06 | 0.29 | 0.69 |
+| 8 | −1.51 | −0.92 | −0.57 | −0.22 | 0.18 | 0.54 | 1.17 |
+| 10 | −1.46 | −0.90 | −0.56 | −0.22 | 0.18 | 0.55 | 1.21 |
+
+The effect again peaks at layers 8–10, with a range of 2.7 nats against base-v3's 2.5. Sampled text at layer 8
+(2 seeds, 32 tokens):
+
+- −15: "felt the strain of tears. His head was shrouded in sadness… He was scared", "a sense of great woe… his
+  lonely face… frightened, angry". Happy / sad words: 1 / 5.
+- 0: "a strong sense of comfort… he was afraid of being caught in the water". 1 / 1.
+- +15: "a sense of connection… the beautiful music of the fish", "the water shining brightly green". 2 / 0.
+
 Speed: the numpy reference decodes the 114M hybrid at a few seconds per token on a cloud CPU. Extracting one
 vector from 16 texts takes about a minute.
 
