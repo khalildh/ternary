@@ -1,6 +1,10 @@
 # Recursive generalization in the integer hybrid: a pilot
 
-**Status: pilot done (2026-10-27).** Short answer: the raw code coordinates are mostly *not* clean (29 of 45
+**Status: pilot and follow-up done (2026-10-27).** Follow-up, under a protocol comparable to Goodfire's (blind
+simulation on held-out documents, strict thresholds; [results](#follow-up-results-2026-10-27)): sparse-dictionary
+features of the codes are 87% one main job / 3% related / 3% unrelated / 8% unexplained, close to Goodfire's neurons;
+the FFN's own units are not (raw codes 10 / 0 / 25 / 65, top bilinear units 15 / 10 / 10 / 65, bilinear units across
+the spectrum 5 / 8 / 18 / 70); heads 40 / 20 / 5 / 35. Pilot short answer: the raw code coordinates are mostly *not* clean (29 of 45
 unexplained) and no cleaner than random rotations of the code space, so the code basis is not privileged; the bilinear SVD
 units are cleaner (23 of 45 with one job or related jobs, vs 13 of 45), and the attention heads are the cleanest
 (17 of 24), the reverse of the predicted order for (b) vs (c). Related multi-job units outnumber unrelated ones in
@@ -322,3 +326,125 @@ server path computes the full 177,147-wide head at every position, beyond the me
 
 **The Goodfire-comparable table** maps one job -> "one main job", related -> "two related jobs", and reports unrelated and
 unexplained separately (Goodfire's unexplained 2-4% would include both), with 95% Wilson intervals.
+
+## Follow-up results (2026-10-27)
+
+**What ran** (CPU, 2 threads, `nice`; peak RSS 1.6 GB): `v2_units.py` (the document split: 2748 A / 1171 B windows, 177
+dropped for straddling both; the TopK SAEs: 3000 Adam steps per layer on ~173k A rows, fraction of variance unexplained
+0.29 / 0.36 / 0.39 at layers 2 / 6 / 10, all 640 latents alive at >= 0.1%; the units; the judge and simulation files),
+the judge's labelled explanations (`explanations_v2.py`, committed before any simulation), the blind predictions
+(`v2_pred/pred_<kind>.txt`, committed before the key was read), `v2_score.py`, and the audit (`v2_audit.py` on the texts
+of `v2_audit_tests.py`, committed before running). About 2 h, most of it reading and predicting.
+
+### The table comparable to Goodfire's
+
+95% Wilson intervals. Boundary units (>= 50% of the top contexts on <BOS> / <|end|>) are left out and counted apart.
+"Fails simulation": units moved to unexplained because the blind detection AUROC was below 0.75.
+
+| kind | n | one main job | two+ related jobs | unrelated jobs | unexplained | sim. corr (mean) | sim. AUROC (mean) | fails simulation |
+|---|---|---|---|---|---|---|---|---|
+| (a) raw code coordinates | 20 | 2 (10%) [3-30] | 0 (0%) [0-16] | 5 (25%) [11-47] | 13 (65%) [43-82] | 0.44 | 0.80 | 5 |
+| (b) top bilinear units (ranks 0-14) | 20 | 3 (15%) [5-36] | 2 (10%) [3-30] | 2 (10%) [3-30] | 13 (65%) [43-82] | 0.47 | 0.78 | 8 |
+| (c) attention heads | 20 | 8 (40%) [22-61] | 4 (20%) [8-42] | 1 (5%) [1-24] | 7 (35%) [18-57] | 0.38 | 0.81 | 7 |
+| (d) TopK SAE features (codes, 640 latents, k 8) | 39 | 34 (87%) [73-94] | 1 (3%) [0-13] | 1 (3%) [0-13] | 3 (8%) [3-20] | 0.76 | 0.90 | 3 |
+| (e) bilinear units, ranks 15-767 | 40 | 2 (5%) [1-17] | 3 (8%) [3-20] | 7 (18%) [9-32] | 28 (70%) [55-82] | 0.33 | 0.72 | 17 |
+| Goodfire, Qwen3-32B neurons | | ~90% | ~7% | (in unexplained) | 2-4% | | | |
+
+Boundary units: one of the 40 SAE features (d.L10.f350: <BOS> inside a window); none of the v2 (a) / (c) / (e) units
+(the pilot's 5 boundary units were excluded from (b)'s sampling). Two SAE features fire on the first token after a
+window's BOS whatever it is (d.L10.f181 ' a', d.L10.f570 ' '): position artifacts of the windowing, counted as one job
+above (without them, 32 of 37).
+
+Classes from the labels alone, before the simulation gate: (a) 2 / 0 / 5 / 13, (b) 4 / 4 / 3 / 9, (c) 12 / 7 / 1 / 0,
+(d) 36 / 1 / 1 / 1, (e) 2 / 3 / 9 / 26.
+
+**Clean rate (one + related) vs bilinear rank** ((b) and (e) together; the output direction's rank among C's 768):
+
+| ranks | n | one + related | mean sim. corr |
+|---|---|---|---|
+| 0-14 | 20 | 5 (25%) [11-47] | 0.47 |
+| 15-99 | 4 | 0 [0-49] | 0.17 |
+| 100-299 | 12 | 2 (17%) [5-45] | 0.33 |
+| 300-767 | 24 | 3 (13%) [4-31] | 0.35 |
+
+The clean rate falls from the top ranks but not to zero far down the spectrum (u227 at rank 227: ' is' after a subject;
+u541 at rank 541: ' and' / ',' after a predicate adjective). The (e) units that are not unexplained are more often
+*unrelated* (9 of 14 by labels) than in any other kind.
+
+**Audit** (lens/explain.py's `report`, test texts written from the explanation). Wins: d.L2.f547 (' just'), d.L6.f314
+(create / build / design), e.L2.u227 (' is'), e.L2.u428 (' of' / ' ='), c.L10.h5 (inside a quotation). Loses: a.L2.x56,
+a.L6.x30, b.L2.u3, b.L6.u9, c.L2.h5. In every loss the positives beat their near misses (separation 0.69-1.00; e.g.
+b.L2.u3 positives 0.43-0.79 of the unit's maximum, near misses 0.30-0.46; c.L2.h5 0.64-0.88 vs 0.35-0.37); they lose on
+"positives no more often strong than the near misses", because ordinary text already reaches STRONG = 30% of the
+maximum for these dense units (a raw code is a coordinate of a unit vector; a head's output norm never falls near zero).
+The sparse SAE features and the two (e) units, near zero off their job, win.
+
+### Examples
+
+- **SAE, one job, simulated almost perfectly:** d.L2.f547, ' just' (20 of 20 top contexts: "the speed v of the
+  ball[[ just]] before it strikes", "I'll[[ just]] go with the"); simulation correlation 1.00, AUROC 1.00; audit wins
+  (positives 0.78-0.84 of max; "only / merely / simply" near misses 0.00-0.61). Most SAE features are like it: 'more',
+  'place', 'word(s)', '^', 'New' (New York / Orleans), the pointer names `current` / `.next`, exception names after
+  `raise`, money amounts.
+- **SAE, related jobs:** d.L6.f146, a hyphen joining a compound ("non[[-]]secure", "high[[-]]availability",
+  "window[[-f]]raming"), and on 3 of 20 a capital F starting a word at a line start ("⏎[[F]]oothills", "⏎[[F]]ulfilled"),
+  linked by the '-f' / '-F' pieces (axis: surface).
+- **SAE, the one unrelated pair:** d.L2.f162, ' until' ("remained in office[[ until]] 1781") and the token after '(' or
+  '@' in Python ("@[[classmethod]]", "class Cat[[(Animal]]").
+- **Raw coordinate, unrelated:** a.L6.x1-, single capital letters / name initials ("William[[ G]]. Quirk", "[[Z]]aanstad"),
+  12 of 20, and general content words after 'various' / 'consider', 6 of 20.
+- **Head, one job:** c.L2.h5, the word after 'in' in fixed phrases (in fact / order / addition / terms / turn), attending
+  'in' at p ~0.99; simulation correlation 0.93.
+
+### Old protocol vs new
+
+| | pilot (v1) | follow-up (v2) |
+|---|---|---|
+| split | by window | by document (hash of the document index) |
+| what the judge reads | 16 top + 8 tail contexts | 20 top contexts, each labelled with its job |
+| explanation | keyword / regex predicates | natural-language jobs |
+| score | predicate recall / fpr: 50 B tops vs 1000 random (BA) | blind token-level simulation of 8 B snippets: correlation, detection AUROC |
+| thresholds | ~80% pre-registered, applied at 2/3 (a deviation) | 16 / 20 and 3 / 20, applied as written |
+| (a) one + related | 13 / 45 (29%) | 2 / 20 (10%) |
+| (b) one + related | 23 / 45 (51%) | 5 / 20 (25%) |
+| (c) one + related | 17 / 24 (71%) | 12 / 20 (60%) |
+| (d), (e) one + related | - | 35 / 39 (90%); 5 / 40 (13%) |
+
+The strict thresholds lower every kind, the FFN units most, but keep the order: heads above top bilinear units above raw
+coordinates; the SAE features are far above all three.
+
+### Comparison with Goodfire
+
+Under a protocol close to theirs (explain from top activations, simulate blind on held-out documents), **the units of
+this model that look like Goodfire's neurons are sparse-dictionary features, not any basis of the FFN itself**: 87% one
+main job, 3% related, 3% unrelated, 8% unexplained, against Goodfire's ~90 / 7 / 2-4 for Qwen3-32B neurons. The FFN's own
+units are the opposite: 10% one job and 65% unexplained for the raw codes, no better (15% / 65%) for the weight-chosen
+top bilinear units, and worse (5% / 70%) deeper in the spectrum. "How clean are this model's neurons" has no single
+answer, because the triadic FFN has no privileged basis to ask it of (the pilot's proxy: raw coordinates are exactly as
+selective as random rotations), while a learned sparse basis of the same 160-dimensional code space is about as clean as
+Goodfire's neurons. Two limits: a TopK SAE with k = 8 is *trained* to be sparse, so its one-job rate is partly by
+construction (it leaves 29-39% of the code variance unexplained, which may be the mixed part), unlike a SwiGLU neuron;
+and monosemantic dictionary features are the standard finding of dictionary learning, whose necessity is what Goodfire
+dispute.
+
+On recursive generalization itself: among multi-job units, related ones are not more common than unrelated ones here
+(v2 classes over all kinds: 10 related, 16 unrelated; by labels 15 vs 19), whereas Goodfire find related second jobs
+(~7%) more common than everything unexplained (2-4%). The spectrum bilinear units carry most of the unrelated pairs. The
+pilot's development traces gave no evidence for or against root-before-branch (13 of 16 related units had every job at
+10% of training). In this model, the native FFN units look like superposition plus noise; whether a basis is privileged
+(or learned to be sparse) decides how clean the units look, more than generalization does.
+
+### Caveats (follow-up)
+
+- **One LLM is judge, explainer and simulator.** The simulator predicted from the explanation alone and without the key,
+  but it had read the A contexts the explanation came from, unlike a separate simulator model. The predictions are
+  committed (`scripts/research_recgen/v2_pred/`) and can be checked against runs/recgen/v2/key.json.
+- **Small samples**: 20 / 20 / 20 / 39 / 40 units, 8 snippets each (4 top, 4 random): a unit's AUROC moves in steps of
+  1/16 and its correlation rests on 112 tokens. The intervals above are wide.
+- **The SAE is small and quick** (3000 steps, k = 8, 4x, FVU 0.29-0.39), trained on the codes rather than the residual
+  stream, on the same valid.bin sample (its A documents) that the units are judged on; a dictionary trained on train.bin
+  would be the cleaner test. MLX (sae/) was off-limits beside the training run.
+- **Thresholds applied as written**, also where they bite: b.L10.u3+ (20 of 20 contexts in one job) fails on simulation
+  AUROC 0.59; c.L2.h2 (the chat-transcript head) fails because none of its B snippets showed a transcript; the
+  long-range lookup heads (c.L10.h0 / h1 / h4) cannot be simulated from 14-token snippets.
+- Heads are simulated on |O_h|, which is never near zero, so their correlations are low even when the job is right.
