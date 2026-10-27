@@ -29,7 +29,7 @@ import openfhe as o
 from fhe import ref as F
 
 S = 2048
-CHEB_DEPTH = [(5, 3), (13, 4), (27, 5), (59, 6), (119, 7), (247, 8)]
+CHEB_DEPTH = [(5, 4), (13, 5), (27, 6), (59, 7), (119, 8), (247, 9)]     # (OpenFHE's, measured)
 
 
 def cheb_depth(deg):
@@ -39,14 +39,14 @@ def cheb_depth(deg):
 class HE:
     """The CKKS context: N = 2^16, two-iteration bootstrapping (precision ~2^-17) leaving `after` levels."""
 
-    def __init__(self, after=8, scale=50, first=59, dnum=3, budget=(4, 4), secure=False):
+    def __init__(self, after=10, scale=50, first=59, dnum=3, budget=(4, 4), secure=False, ring=1 << 16):
         p = o.CCParamsCKKSRNS()
         p.SetSecretKeyDist(o.SecretKeyDist.UNIFORM_TERNARY)
         if secure:
             p.SetSecurityLevel(o.SecurityLevel.HEStd_128_classic)
         else:
             p.SetSecurityLevel(o.SecurityLevel.HEStd_NotSet)
-            p.SetRingDim(1 << 16)
+            p.SetRingDim(ring)
         p.SetScalingModSize(scale)
         p.SetFirstModSize(first)
         p.SetScalingTechnique(o.ScalingTechnique.FLEXIBLEAUTO)
@@ -132,15 +132,15 @@ class HE:
         return self.cc.EvalAdd(a, b)
 
     def ensure(self, c, need, scale=None):
-        """Bootstrap c if fewer than `need` levels are left (two iterations: |error| ~ 6e-6, the same for values up to
+        """Bootstrap c if fewer than `need` + 2 levels are left (two iterations: |error| ~ 6e-6, the same for values up to
         64 at least, so no rescaling around it; `scale`: the values' expected bound, documentation only)."""
-        if self.left(c) >= need:
+        if self.left(c) >= need + 2:     # (two kept: a bootstrap needs 2 levels left)
             return c
         t = time.time()
         c = self.cc.EvalBootstrap(c, 2, 12)
         self.boots += 1
         self.stats["boot_s"] += time.time() - t
-        assert self.left(c) >= need, (self.left(c), need)
+        assert self.left(c) >= need + 2, (self.left(c), need)
         return c
 
     def rotsum(self, c, steps):
@@ -260,10 +260,12 @@ def step(he, cfg, W, x, Kc, Vc, t, trace=None):
     z = he.mulp(he.cheb(sc, math.exp, -2.0, 2.5, deg), base)
     tr("exp(s / 8)", z, T * D)
     tot = he.addp(head_sum(z), 50.0 * (1 - base))       # (off the base slots: inside the interval)
-    tot = he.ensure(tot, cheb_depth(119), 128.0)
-    inv = he.cheb(tot, lambda v: 1.0 / v, 0.8, 120.0, 119)
+    tot = he.ensure(tot, dp, 128.0)
+    inv = he.cheb(tot, lambda v: 1.0 / v, 0.8, 120.0, deg)
     z, inv = he.ensure(z, 1, 8.0), he.ensure(inv, 1, 2.0)
     p = he.mul(z, inv)
+    tr("sum exp", tot, T * D)
+    tr("1 / sum exp", inv, T * D)
     tr("p (normalized once)", p, T * D)
     for i in range(3):
         p = he.ensure(p, 2, 2.0)
@@ -307,8 +309,8 @@ def step(he, cfg, W, x, Kc, Vc, t, trace=None):
     nn = he.mulp(he.mul(he.addp(nx, np.full(S, 1e-6)), he.addp(ny, np.full(S, 1e-6))), np.eye(1, S, 0)[0])
     nn = he.rotsum(nn, [-1, -2, -4, -8, -16, -32, -64, -128, -256, -512, -1024])
     tr("|px|^2 |py|^2", nn, 1)
-    nn = he.ensure(nn, cheb_depth(119), 0.1)
-    rn = he.cheb(nn, lambda v: 1.0 / math.sqrt(v), 0.0005, 0.06, 119)
+    nn = he.ensure(nn, dp, 0.1)
+    rn = he.cheb(nn, lambda v: 1.0 / math.sqrt(v), 0.0005, 0.06, deg)
     tr("1 / (|px| |py|)", rn, 1)
     cube, rn = he.ensure(cube, 1, 64.0), he.ensure(rn, 1, 512.0)
     y = he.mul(cube, rn)
@@ -356,6 +358,7 @@ def main():
     ap.add_argument("--offset", type=int, default=0)
     ap.add_argument("--t", type=int, default=7, help="the decoded position (the context is t + 1 tokens)")
     ap.add_argument("--trace", action="store_true", help="decrypt every stage against the float reference")
+    ap.add_argument("--ring", type=int, default=1 << 16, help="ring dimension (below 2^16: insecure, for debugging)")
     a = ap.parse_args()
 
     cfg, par = F.load(a.step_dir)
@@ -367,7 +370,7 @@ def main():
     D = cfg.D
 
     t0 = time.time()
-    he = HE()
+    he = HE(ring=a.ring)
     print(f"CKKS: N = {he.N}, depth {he.depth}, slots {S}; keys {he.keygen_s:.1f} s", flush=True)
 
     def trace(name, c, n):
