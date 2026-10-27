@@ -499,7 +499,7 @@ transcoder reads) from the residual stream entering layer M > L with a ridge pro
 scored on the other half. No training of the model.
 
 On `base-v3` (d768 L12, 24576 tokens), layer 0's codes read off the **final** stream twelve layers later:
-**R^2 0.720**, and **54.5 %** of its top-8 units out of 160 named correctly, against 12.3 % for naming the same
+**R^2 0.720**, and **54.5 %** of its top-8 units out of 160 recovered, against 12.3 % for naming the same
 eight every token and 6.4 % for the shuffled control. Over every (L, M) pair the decay flattens rather than
 vanishing -- mean R^2 0.931 / 0.850 / 0.789 / 0.747 / 0.717 / 0.692 at gaps 1 / 3 / 5 / 7 / 9 / 11. The stream
 dilutes earlier layers' work; it does not erase it. Decay is also *slower* at d768 than at d128 (0.819 against
@@ -511,6 +511,18 @@ only +35 pp over static. At d768, F=80 means top-8 of 160 and the same measureme
 understate this effect for a structural reason, so do not tune on them. The shuffled control (layer M's state
 against a different token's codes) sits at chance, 6-9 %, with R^2 strongly negative, so the probe has learned
 token-specific structure rather than marginal statistics.
+
+**Which basis, though.** PR #162's audit of `runs/next6` finds the raw code coordinates are *not* a privileged
+basis: on a judge-free proxy they are exactly as token-selective as random directions in the same code half (0.20 /
+0.16 / 0.15 against 0.20 / 0.17 / 0.14 at layers 2 / 6 / 10), and under blind simulation they score 10 % one-job and
+65 % unexplained. That is visible in the arithmetic too -- `codes()` divides by the L-infinity max but `ac` carries
+the reciprocal, so what reaches the cube is the L2-normalised projection, and `(Ru) x (Sv) = (R x S)(u x v)` is
+absorbed by `C`: rotating the code basis and compensating in `W_xy` and `C` leaves the function identical, up to int8
+rounding. So **R^2 above is basis-independent and stands** (an orthogonal map preserves SSE and SST alike, and a
+linear probe can realise any rotation), but **top-k identity is basis-dependent**: it measures recovery of a
+particular coordinate pattern, not of "which features fired". For a report vocabulary use the units that same audit
+found clean -- TopK SAE features on the codes (87 % one job) or attention heads (40 % one job, 20 % related) -- not
+raw coordinates.
 
 What this does and does not establish: the information a self-report would need is present where the report would
 be generated, and a linear read suffices, which is a lower bound on what the model itself could do. It is not the
