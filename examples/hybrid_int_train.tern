@@ -386,7 +386,7 @@ fn groups_file(dir) {
 }
 # c with NG groups (cfg's 12th entry)
 fn with_ng(c: HM.Cfg, ng) -> HM.Cfg {
-    return HM.cfg_of(tensor([c.V, c.D, c.NL, c.H, c.F, c.KVQ, c.B, c.T, c.CQ, c.DI, c.D0, ng], "int64"))
+    return HM.cfg_of(tensor([c.V, c.D, c.NL, c.H, c.F, c.KVQ, c.B, c.T, c.CQ, c.DI, c.D0, ng, c.NE], "int64"))
 }
 # the map of a two-level model from file gf (HM.set_groups), checked against c (NG 0: c gets the map's group count)
 fn use_groups(c: HM.Cfg, gf) -> HM.Cfg {
@@ -405,6 +405,41 @@ fn setup_groups(c: HM.Cfg, dir) {
 }
 # elazy=1: the lazy rule on E (a semantic change, docs/integer_hybrid.md "E's per-step cost"): a row of E the step
 # does not touch (an input token's, or in a kept row's target group) is not stepped; give it on every resume
+# router_lr= / router_shift= (NE > 1): the router own step, and the shift on its scores. Default 0 / 0,
+# which is the frozen router -- every earlier mixture run reproduces exactly.
+fn setup_router(c: HM.Cfg) {
+    if c.NE > 1 {
+        HM.set_bal_rate(parse_int(opt("bal_rate", "16")))
+        let mk = parse_int(opt("moe_k", "2"))
+        if mk < 1 | mk > 8 { panic("moe_k=1..8 (KMAX slots)") }
+        if mk > c.NE { panic("moe_k= cannot exceed the number of experts") }
+        if c.NE > 16 { panic("experts: at most 16 (EMAX, route_topk's score array)") }
+        HM.set_moe_k(mk)
+        let rl = parse_int(opt("router_lr", "0"))
+        if mk != 2 & rl > 0 {
+            panic("router_lr>0 needs moe_k=2: the gate's gradient is only wired for the pair")
+        }
+        HM.set_router_lr(rl)
+        HM.set_router_shift(parse_int(opt("router_shift", "0")))
+        if rl > 0 {
+            print(format("router: trained, lr {} (int16 master units per step for the strongest weight)", rl))
+        } else {
+            print("router: frozen (router_lr=0); only the balancing bias moves it")
+        }
+        print(format("moe: {} experts, top-{}, bal_rate {}", c.NE, mk, parse_int(opt("bal_rate", "16"))))
+    }
+}
+
+# wcap=: bound each row's scale so one runaway row cannot trip the 2^29 guard and kill the run. The default
+# 0 keeps the old behaviour (and every earlier run reproduces); 268435456 is 2^28, half the fatal limit.
+fn setup_wcap() {
+    let wc = parse_int(opt("wcap", "0"))
+    if wc < 0 { panic("wcap= must be >= 0") }
+    if wc >= 536870912 { panic("wcap= must be below 2^29, the scale the rule guard refuses") }
+    HM.set_wcap(wc)
+    if wc > 0 { print(format("wcap: row scales capped at {} (|w| < {})", wc, 16 * wc / 536870912)) }
+}
+
 fn setup_elazy(c: HM.Cfg) {
     if opt("elazy", "0") == "1" {
         if c.NG == 0 | TEACHER != "" | TCACHE != "" | ETRIT {
@@ -1058,7 +1093,7 @@ fn diffusion_save(run) {
 
 # c with the image feature width di (cfg's 10th entry)
 fn with_di(c: HM.Cfg, di) -> HM.Cfg {
-    return HM.cfg_of(tensor([c.V, c.D, c.NL, c.H, c.F, c.KVQ, c.B, c.T, c.CQ, di, c.D0, c.NG], "int64"))
+    return HM.cfg_of(tensor([c.V, c.D, c.NL, c.H, c.F, c.KVQ, c.B, c.T, c.CQ, di, c.D0, c.NG, c.NE], "int64"))
 }
 
 # YaRN's RoPE (rope=yarn yarn=L yarn_base=T0: the decoder's tables for the target length L of a model trained on T0
@@ -1204,6 +1239,8 @@ if mode == "steps" {
     let X = HM.with_gain_wd(HM.ctx(c, GPU), parse_int(opt("gain_wd", "0")))
     let Bw = HM.bwd_bufs(X)
     setup_elazy(c)
+    setup_router(c)
+    setup_wcap()
     setup_teacher(c, seed)
     mixed_setup(X)
     let toks = load_tensor(dir + "/tok.npy", "int64", 2)
@@ -1670,6 +1707,8 @@ fn train(run) {
         append_file(run + "/log.txt", format("lr_mult {} {}\n", step0 + 1, shown))
     }
     setup_elazy(c)
+    setup_router(c)
+    setup_wcap()
     setup_teacher(c, seed)
     let dk = ""
     if have { dk = run_file(run, "diffusion.npy") } else if branch != "" { dk = run_file(branch, "diffusion.npy") } else if opt("from", "") != "" {
@@ -1877,8 +1916,11 @@ fn train(run) {
             let lm = float(m) / 65536.0 / float(max(1, cnt))     # (the mean over the trained targets)
             let secs = float(train_ns) / 1000000000.0
             let sat = HM.sat_counts(X)
-            print(format("step {} | train {} | {}s | {} tok/s | gmul {} | sat {} {} {}", s, lm, int(secs),
-                         int(float((s - step0) * N) * 1000000000.0 / float(train_ns - ns0)), r[1], sat[0], sat[1], sat[2]))
+            let wch = ""                                  # (wcap=: rows held at the cap so far, cumulative)
+            if HM.wcap() > 0 { wch = format(" | wcap {}", HM.wcap_hits(X)) }
+            print(format("step {} | train {} | {}s | {} tok/s | gmul {} | sat {} {} {}{}", s, lm, int(secs),
+                         int(float((s - step0) * N) * 1000000000.0 / float(train_ns - ns0)), r[1], sat[0], sat[1],
+                         sat[2], wch))
             append_file(run + "/log.txt", format("train {} {} {} {}\n", s, tok_done, lm, secs))
             if len(recent_d) > 0 {
                 let dm = 0
@@ -2122,7 +2164,7 @@ if mode == "merge" {
 # layers l0..l1-1 of a checkpoint as a model of its own (cfg NL = l1 - l0, batch B): E, those layers' matrices and
 # gains, the final norm (parameters only)
 fn sub_cfg(c: HM.Cfg, nl, B) -> HM.Cfg {
-    return HM.cfg_of(tensor([c.V, c.D, nl, c.H, c.F, c.KVQ, B, c.T, c.CQ, 0, c.D0, c.NG], "int64"))
+    return HM.cfg_of(tensor([c.V, c.D, nl, c.H, c.F, c.KVQ, B, c.T, c.CQ, 0, c.D0, c.NG, c.NE], "int64"))
 }
 fn load_mat(p) -> HM.Mat { return HM.mat_of(load_tensor(p + ".npy", "int16", 2), load_tensor(p + ".e.npy", "int64", 1), 0) }
 fn load_sub(dir, l0, l1) -> HM.Params {

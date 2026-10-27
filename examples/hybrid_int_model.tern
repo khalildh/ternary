@@ -81,7 +81,8 @@ fn satc(v) { return cast(clampc(v, HI32, 0), "int32") }
 # (docs/grow.md; tern/intref_hybrid.py Cfg), then optionally NG (absent or 0: the flat head), the two-level head's group
 # count: the group scorer "grp" (NG x D), the last matrix, and the token -> group map (set_groups; tern/intref_head2.py,
 # docs/integer_hybrid.md "Two-level head")
-type Cfg = { V: int, D: int, NL: int, H: int, F: int, KVQ: int, B: int, T: int, CQ: int, DI: int, D0: int, NG: int }
+type Cfg = { V: int, D: int, NL: int, H: int, F: int, KVQ: int, B: int, T: int, CQ: int, DI: int, D0: int, NG: int,
+             NE: int }
 
 fn cfg_of(c: tensor[int64, 1]) -> Cfg {
     let cq = 127
@@ -100,9 +101,18 @@ fn cfg_of(c: tensor[int64, 1]) -> Cfg {
             panic(format("two-level head: {} groups for a vocabulary of {} (2..1024 groups of equal size <= 1024)", ng, c[0]))
         }
     }
-    return Cfg { V: c[0], D: c[1], NL: c[2], H: c[3], F: c[4], KVQ: c[5], B: c[6], T: c[7], CQ: cq, DI: di, D0: d0, NG: ng }
+    # experts per layer (cfg.npy's 13th entry; 0 or absent: the dense FFN, every checkpoint before moe/)
+    let ne = 0
+    if len(c) > 12 { ne = c[12] }
+    if ne != 0 {
+        if ne < 2 | ne > 64 { panic(format("experts: {} per layer (2..64, or 0 for a dense FFN)", ne)) }
+    }
+    return Cfg { V: c[0], D: c[1], NL: c[2], H: c[3], F: c[4], KVQ: c[5], B: c[6], T: c[7], CQ: cq, DI: di, D0: d0, NG: ng,
+                 NE: ne }
 }
 fn cfg_vec(c: Cfg) -> tensor[int64, 1] {
+    # experts need the two-level head's slot filled too, so NE is only ever written as the 13th entry
+    if c.NE > 1 { return tensor([c.V, c.D, c.NL, c.H, c.F, c.KVQ, c.B, c.T, c.CQ, c.DI, c.D0, c.NG, c.NE], "int64") }
     if c.NG > 0 { return tensor([c.V, c.D, c.NL, c.H, c.F, c.KVQ, c.B, c.T, c.CQ, c.DI, c.D0, c.NG], "int64") }
     if c.D0 != c.D { return tensor([c.V, c.D, c.NL, c.H, c.F, c.KVQ, c.B, c.T, c.CQ, c.DI, c.D0], "int64") }
     if c.DI > 0 { return tensor([c.V, c.D, c.NL, c.H, c.F, c.KVQ, c.B, c.T, c.CQ, c.DI], "int64") }
@@ -120,7 +130,34 @@ type Gain = { g: tensor[int64, 2], G: tensor[int64, 2], st: IP.PState, M: tensor
 # matrices in the rule's order: E, then per layer qkv, o, xy, C^T, then (DI > 0) the image projector; gains: per layer
 # attn_norm, mlp_norm, then final
 fn mi(l, site) { return 1 + 4 * l + site }          # site: 0 qkv, 1 o, 2 xy, 3 C
-fn pi(c: Cfg) { return 1 + 4 * c.NL }               # the projector (DI > 0)
+# Mixture of experts (docs/next_pretraining.md, moe/): layer l's cube is expert 0 at mi(l, 3); experts 1..NE-1
+# are appended after the layer block, then one router per layer. With NE = 0 none of this exists and every index
+# below is what it always was, so dense checkpoints load unchanged.
+fn nx(c: Cfg) {                                     # extra expert cubes
+    if c.NE > 1 { return (c.NE - 1) * c.NL }
+    return 0
+}
+fn nrt(c: Cfg) {                                    # routers, one per layer
+    if c.NE > 1 { return c.NL }
+    return 0
+}
+fn xbase(c: Cfg) { return 1 + 4 * c.NL }
+fn xi(c: Cfg, l, i) { return xbase(c) + (c.NE - 1) * l + (i - 1) }     # expert i (1..NE-1) of layer l
+fn ri(c: Cfg, l) { return xbase(c) + nx(c) + l }                       # layer l's router (NE x D)
+# The routers are matrices so that gpu_sync derives their int8 and half copies, but they are NOT the rule
+# parameters: the backward never writes their gradient, so stepping them would be a random walk on a zero
+# gradient, and the rule owns row scales -- which is where the balancing bias lives. Both rule loops skip
+# them; moe_balance is the only thing that moves a router.
+fn is_router(c: Cfg, i) -> logic {
+    if c.NE < 2 { return false }
+    return i >= xbase(c) + nx(c) & i < xbase(c) + nx(c) + nrt(c)
+}
+
+fn ci(c: Cfg, l, i) {                               # any expert of layer l, 0 included
+    if i == 0 { return mi(l, 3) }
+    return xi(c, l, i)
+}
+fn pi(c: Cfg) { return xbase(c) + nx(c) + nrt(c) }  # the projector (DI > 0)
 fn hi(c: Cfg) { return n_mats(c) - 1 }              # the group scorer (NG > 0): the last matrix
 fn gi(l, which) { return 2 * l + which }            # which: 0 attn_norm, 1 mlp_norm
 fn rule_k(c: Cfg, kind, l) {                        # the rule's seed index (tern/intref_hybrid.py rule_index)
@@ -128,6 +165,8 @@ fn rule_k(c: Cfg, kind, l) {                        # the rule's seed index (ter
     if kind == "gf" { return 1 + 6 * c.NL }
     if kind == "proj" { return 2 + 6 * c.NL }
     if kind == "grp" { return 3 + 6 * c.NL }
+    if kind == "Cx" { return 4 + 6 * c.NL + l }          # an expert cube (l: its index in the expert block)
+    if kind == "rt" { return 4 + 6 * c.NL + nx(c) + l }  # a router
     let off = 0
     if kind == "qkv" { off = 1 }
     if kind == "o" { off = 2 }
@@ -138,6 +177,8 @@ fn rule_k(c: Cfg, kind, l) {                        # the rule's seed index (ter
 }
 fn mat_shape(c: Cfg, i) -> list[int] {
     if i == 0 { return [c.V, c.D] }
+    if c.NE > 1 & i >= xbase(c) & i < xbase(c) + nx(c) { return [c.D, c.F * c.F] }
+    if c.NE > 1 & i >= xbase(c) + nx(c) & i < xbase(c) + nx(c) + nrt(c) { return [c.NE, c.D] }
     if c.NG > 0 & i == hi(c) { return [c.NG, c.D] }
     if c.DI > 0 & i == pi(c) { return [c.D, c.DI] }
     let site = (i - 1) % 4
@@ -157,7 +198,7 @@ fn mat_kind(i) {
     return "C"
 }
 fn n_mats(c: Cfg) {
-    let n = 1 + 4 * c.NL
+    let n = 1 + 4 * c.NL + nx(c) + nrt(c)
     if c.DI > 0 { n = n + 1 }
     if c.NG > 0 { n = n + 1 }
     return n
@@ -165,6 +206,13 @@ fn n_mats(c: Cfg) {
 # the checkpoint file name of matrix i (examples/hybrid_int_train.tern save_state)
 fn mat_name(c: Cfg, i) {
     if i == 0 { return "E" }
+    if c.NE > 1 & i >= xbase(c) & i < xbase(c) + nx(c) {
+        let j = i - xbase(c)
+        return format("{}.C.{}", fdiv(j, c.NE - 1), j - (c.NE - 1) * fdiv(j, c.NE - 1) + 1)
+    }
+    if c.NE > 1 & i >= xbase(c) + nx(c) & i < xbase(c) + nx(c) + nrt(c) {
+        return format("{}.rt", i - xbase(c) - nx(c))
+    }
     if c.NG > 0 & i == hi(c) { return "grp" }
     if c.DI > 0 & i == pi(c) { return "proj" }
     return format("{}.{}", fdiv(i - 1, 4), mat_kind(i))
@@ -174,7 +222,10 @@ fn mat_name(c: Cfg, i) {
 # tensor of the language model is updated; the clipping norm is the projector's). set_freeze before the first step.
 let FRZ = ints_zeros(1)
 fn set_freeze(f) { FRZ[0] = f }
-fn trains(c: Cfg, i) { return -lora_on() & (FRZ[0] == 0 | (c.DI > 0 & i == pi(c))) }     # matrix i
+fn trains(c: Cfg, i) -> logic {                                          # matrix i
+    if is_router(c, i) { return false }   # the rule never steps a router (is_router, above)
+    return -lora_on() & (FRZ[0] == 0 | (c.DI > 0 & i == pi(c)))
+}
 fn trains_gains() { return FRZ[0] == 0 & -lora_on() }
 
 # Low-rank adapters (docs/lora.md; tern/intref_hybrid.py Trainer(lora=)): LRK = [rank r, site mask (bit s: site s of
@@ -584,6 +635,35 @@ fn gathered(c: Cfg) -> logic { return c.NG > 0 & len(GATHER) > 0 }
 # on the CPU reads all of E.G). set_elazy(true): the lazy rule, a semantic change: a row of E the
 # step does not touch is not stepped at all (no momentum step, no weight decay; its normalizer still folds), on every
 # path (cpu_update; tern/intref_hybrid.py Trainer(elazy=1))
+# (NE > 1) router_shift=: the right shift on a router score before the balancing bias. The dot of two int8
+# vectors over D reaches 127^2 D (about 10^6 at D = 64), while the gate splits 65536 over s0 - s1, so an
+# unshifted gap saturates the gate (and with it the router's gradient). 0: no shift.
+# (NE > 1) router_lr=: the router step in int16 master units for the batch strongest router weight
+# (256 of them is one int8 level). 0: the router is frozen, moved only by the balancing bias.
+let RLR = [0]
+fn set_router_lr(v) { RLR[0] = v }
+fn router_lr() { return RLR[0] }
+# (NE > 1) moe_k=: 2 (the default) blends the top two experts by the score gap; 1 routes to the winner
+# alone. 1 removes the blend, and with it the router gradient (the gate becomes constant).
+# wcap=: the largest row scale the rule may ratchet to (0: no cap). A row that would pass it keeps its
+# scale and its values clamp instead, so one runaway row cannot reach the fatal 2^29 guard. Hits are counted
+# in FL[2] and reported by wcap_hits.
+let WCAP = [0]
+fn set_wcap(v) { WCAP[0] = v }
+fn wcap() { return WCAP[0] }
+fn wcap_hits(X: Ctx) {
+    if -X.gpu { return 0 }
+    return X.G.FL[2]
+}
+# bal_rate=: moe_balance's per-step bias step (16: the original constant).
+let BRATE = [16]
+fn set_bal_rate(v) { BRATE[0] = v }
+let MK = [2]
+fn set_moe_k(v) { MK[0] = v }
+fn moe_k() { return MK[0] }
+let RSH = [0]
+fn set_router_shift(v) { RSH[0] = v }
+fn router_shift() { return RSH[0] }
 let ELZ = [0]
 fn set_elazy(on: logic) { if on { ELZ[0] = 1 } else { ELZ[0] = 0 } }
 fn elazy() -> logic { return ELZ[0] == 1 }
@@ -966,6 +1046,13 @@ type GBufs = { S: tensor[int64, 1], DPS: tensor[int32, 1], DS: tensor[int64, 1],
                KM: tensor[int64, 1], PART: tensor[int32, 1], CT: tensor[int64, 2],
                CP: tensor[int64, 1], UM: tensor[int64, 1], SAT: tensor[int32, 1],
                FL: tensor[int32, 1],
+               WHO: tensor[int32, 1], ES: tensor[int64, 1],   # (NE > 1) each token's expert; the experts' row scales
+               DXE: tensor[int32, 2],                         # (NE > 1) dY masked to one expert's rows
+               EC: tensor[int32, 1],                          # (NE > 1) tokens routed to each (layer, expert)
+               GT: tensor[int64, 1],                          # (NE > 1) the top-2 gates, Q16, summing to 65536
+               DT: tensor[int32, 1],                          # (NE > 1) per layer t0 - t1, for the gate gradient
+               DG: tensor[int64, 1],                          # (NE > 1) dL/du per token (one layer at a time)
+               GRT: tensor[int64, 1],                         # (NE > 1) the routers weight gradient
                RB: RuleBufs,
                IH: tensor[int16, 1] }                # (DI > 0) the image rows as halves (p64(N) x p64(DI))
 
@@ -1042,7 +1129,9 @@ fn gbufs(c: Cfg, N, KP, gpu: logic, TC, rcm, TW) -> GBufs {
                        FH: zeros("int16", [0]), XH: [], WH: [], WT: [], sync: [0],
                        KM: zeros("int64", [0]), PART: zeros("int32", [0]),
                        CT: zeros("int64", [0, 0]), CP: zeros("int64", [0]), UM: zeros("int64", [0]),
-                       SAT: zeros("int32", [0]), FL: zeros("int32", [0]), RB: rule_bufs(c, false), IH: zeros("int16", [0]) }
+                       SAT: zeros("int32", [0]), FL: zeros("int32", [0]), WHO: zeros("int32", [0]), ES: zeros("int64", [0]), DXE: zeros("int32", [0, 0]), EC: zeros("int32", [0]), GT: zeros("int64", [0]),
+                       DT: zeros("int32", [0]), DG: zeros("int64", [0]), GRT: zeros("int64", [0]),
+                       RB: rule_bufs(c, false), IH: zeros("int16", [0]) }
     }
     let BHTT = c.B * c.H * TC * TW                    # (TC = T but for the recomputed attention's chunks; TW = T but
                                                       # for set_attn_rows)
@@ -1057,7 +1146,15 @@ fn gbufs(c: Cfg, N, KP, gpu: logic, TC, rcm, TW) -> GBufs {
         push(SKV, zeros("int64", [2 * N * c.H]))
         push(KN, zeros("int8", [2 * N * c.D]))
     }
-    let part = 2 * N * c.D                            # the cube's two limb partials
+    let part = 2 * N * c.D * max(c.NE, 1)             # two limb partials, or one per expert (experts)
+    let ndt = 0                                       # (NE > 1) the router gradient buffers
+    let ndg = 0
+    let ngrt = 0
+    if c.NE > 1 {
+        ndt = c.NL * N * c.D
+        ndg = N
+        ngrt = c.NL * c.NE * c.D
+    }
     let VH = c.V                                      # the head's rows (gathered: E's products have their own buffers)
     if gathered(c) { VH = max(c.NG, 1) }
     for mn in [[VH, c.D], [3 * c.D, c.D], [c.D, c.D], [2 * c.F, c.D], [c.D, 2 * KP], [c.D, max(c.DI, 1)], [max(c.NG, 1), c.D]] {
@@ -1113,7 +1210,11 @@ fn gbufs(c: Cfg, N, KP, gpu: logic, TC, rcm, TW) -> GBufs {
                    XH: XH, WH: WH, WT: WT, sync: sync, KM: zeros("int64", [3 * ncols]),
                    PART: zeros("int32", [part]), CT: zeros("int64", [nct, c.D]), CP: zeros("int64", [cdiv(nct, 32) * c.D]),
                    UM: zeros("int64", [2 * cdiv(nct, 32) * ncols]), SAT: zeros("int32", [3]),
-                   FL: zeros("int32", [2]), RB: rule_bufs(c, true), IH: zeros("int16", [NP * p64(c.DI)]) }
+                   FL: zeros("int32", [3]), WHO: zeros("int32", [8 * nwho(c, N)]), ES: zeros("int64", [max(c.NE, 0) * c.NL * c.D]),
+                   DXE: zeros("int32", [nwho(c, N), c.D]), EC: zeros("int32", [max(c.NE, 0) * c.NL]),
+                   GT: zeros("int64", [8 * nwho(c, N)]),
+                   DT: zeros("int32", [ndt]), DG: zeros("int64", [ndg]), GRT: zeros("int64", [ngrt]),
+                   RB: rule_bufs(c, true), IH: zeros("int16", [NP * p64(c.DI)]) }
 }
 
 fn ctx(c: Cfg, gpu: logic) -> Ctx {
@@ -2801,7 +2902,7 @@ fn etrit_queue(X: Ctx, P: Params, lr) {
     }
     launch(K.etrit_row, rows, flat32(m.G), X.G.RB.GM, flat8(m.W), reshape(m.P, [-1]), reshape(st.acc[0], [-1]), m.e,
            WH, WT, ESB[0], X.G.FL, n, s[U.S_K], s[U.S_S], prng_key(s[U.S_SEED], s[U.S_T]), 65536 - gamma,
-           s[U.S_F], efrac(ETR[4], lr), ldh, ldt, HP, eh, mode, RF, rf)
+           s[U.S_F], efrac(ETR[4], lr), ldh, ldt, HP, eh, mode, RF, rf, WCAP[0])
     ETR[6] = 1
     ETR[7] = 1
 }
@@ -2933,6 +3034,35 @@ fn glin_rows(X: Ctx, N, ah: tensor[int16, 1], a: tensor[int64, 1], i, M: Mat, oy
 # the cube: x' = clamp(xm + rshr(acc rshr(a' e, 34), 22)), acc = xy16 C8^T: one pass, the GEMM's forward epilogue
 # (mode 1, a' = A2 as the row unit); or acc = 128 (hi C8^T) + lo C8^T over the pair code's limbs: a 2-way K split (hi |
 # lo columns of XH, int32 partials each) and the epilogue cube_epi
+fn nwho(c: Cfg, N) {
+    if c.NE > 1 { return N }
+    return 0
+}
+
+# The mixture cube (NE > 1). Every expert's GEMM runs over every token and the epilogue picks each token's own,
+# where gathering tokens per expert would run each once. Deliberate for now: the cube is a minority of this
+# model's step (E is 99.5% of its parameters) and a gather / scatter is the larger, more error-prone build.
+# The arithmetic is identical either way -- one scale, one rounding, one residual after the selection.
+fn gcube_moe(X: Ctx, P: Params, N, l) {
+    let c = X.cfg
+    let D = c.D
+    let z1 = X.G.Z64
+    let RT = P.mats[ri(c, l)]
+    launch(K.qnorm8, cdiv(N * 32, 256), X.XM[l], P.gains[gi(l, 1)].g, X.MQ[l], D, N)
+    launch(K.route_topk, cdiv(N, 64), flat8(X.MQ[l]), X.G.EC, flat8(RT.W), RT.e, X.G.WHO, X.G.GT,
+           N, D, c.NE, l, RSH[0], MK[0], 8)
+    # the same layout the dense one-pass cube uses (CQ <= 45: pair_cols(X) = p64(KP), K = KP), but with the
+    # epilogue off (mode 0, beta 0) so each expert leaves a raw int32 accumulator at its own offset. Terms are
+    # |xy16 C8| <= 2025 * 127 < 2^18 over F^2 <= 8192, so one int32 holds the sum.
+    if -one_pass(X) { panic("experts need the one-pass cube (codeq <= 45)") }
+    for e in 0..c.NE {
+        gemm(X, Op { A: X.G.XH[l], B: X.G.WT[ci(c, l, e)], C: X.G.PART, R: X.G.Z32, RA: z1, CE: z1, RK: z1 },
+             [N, D, X.KP, 0, 0, 0, 1, fdiv(X.KP, 8), 0, 0, 0, pair_cols(X), p64(D), e * N * D, D, 1, 0, 8])
+    }
+    launch(K.cube_epi_moe, cdiv(N * D, 256), X.G.PART, X.G.A2[l], X.G.ES, X.G.WHO, X.G.GT, X.XM[l],
+           X.X[l + 1], X.G.DT, N, D, c.NE, l, MK[0], 8, X.G.SAT)
+}
+
 fn gcube(X: Ctx, l, MC: Mat) { gcube_rows(X, X.N, l, MC) }
 
 # gcube over the first N rows
@@ -2978,8 +3108,50 @@ fn gpu_forward(X: Ctx, P: Params, tok: tensor[int64, 1], tgt: tensor[int64, 1]) 
 
 fn gpu_logits(X: Ctx, P: Params, tok: tensor[int64, 1]) { gpu_run(X, P, tok, true, true) }
 
+# (NE > 1) the experts' row scales side by side, as cube_epi_moe indexes them: expert e at e * D. The rule
+# moves them every step, so this cannot be folded into gpu_sync's once-only derived copies.
+# The balancing bias (DeepSeek's scheme, not an auxiliary loss: no second gradient, and it suits an integer
+# pipeline). Each expert's bias moves against its usage, so an expert taking more than its share is made less
+# attractive next step. This is also what breaks the symmetry at conversion: with identical experts the
+# router's own gradient is exactly zero, so nothing else would ever pull them apart.
+#
+# The scores are int8 dot products over D, so |score| <= 127^2 D; the step is scaled to that, small enough to
+# nudge rather than thrash. Counts come from the previous step (they are read outside the batch).
+fn moe_balance(X: Ctx, P: Params) {
+    let c = X.cfg
+    let target = fdiv(MK[0] * X.N, c.NE)        # top-k: every token counts toward k experts
+    # bal_rate=: the step the bias takes against a (layer, expert) that is over or under its share.
+    # It has to be on for a long run: at conversion the experts are identical copies, so the router's
+    # gradient is exactly zero and whichever expert drifts ahead attracts more tokens, trains faster and
+    # attracts more still. This bias is the only force opposing that collapse. But it must stay small
+    # against the scores: measured end-state biases of +-19k at rate 16 were the same order as the scores,
+    # so the balancer, not the router, was choosing. DeepSeek-V3 uses 0.001 on normalised affinities.
+    let rate = BRATE[0]
+    for l in 0..c.NL {
+        let RT = P.mats[ri(c, l)]
+        for e in 0..c.NE {
+            let got = X.G.EC[l * c.NE + e]
+            if got > target { RT.e[e] = RT.e[e] - rate }
+            if got < target { RT.e[e] = RT.e[e] + rate }
+        }
+    }
+    assign(X.G.EC, zeros("int32", [c.NE * c.NL]))
+}
+
+fn moe_scales(X: Ctx, P: Params) {
+    let c = X.cfg
+    if c.NE < 2 { return () }
+    moe_balance(X, P)
+    for l in 0..c.NL {
+        for e in 0..c.NE {
+            assign(X.G.ES[(l * c.NE + e) * c.D..(l * c.NE + e + 1) * c.D], P.mats[ci(c, l, e)].e)
+        }
+    }
+}
+
 fn gpu_run(X: Ctx, P: Params, tok: tensor[int64, 1], emb: logic, head: logic) {
     let c = X.cfg
+    moe_scales(X, P)
     let N = X.N
     let D = c.D
     let F = c.F
@@ -3052,10 +3224,14 @@ fn gpu_run(X: Ctx, P: Params, tok: tensor[int64, 1], emb: logic, head: logic) {
         }
         launch(K.codes, cdiv(N, 64), X.PC[l], X.C8[l], X.AC[l], X.NC[l], X.AXY[l], G.A2[l], N, F, X.sqd, c.CQ)
         gpair_fwd(X, l, N)
-        gcube(X, l, P.mats[mi(l, 3)])
-        if lora_has(l, 3) {
-            lora_gz(X, l, 3, G.XH[l], X.AXY[l])
-            lora_gy(X, l, 3, X.X[l + 1], 16, 0)
+        if X.cfg.NE > 1 {
+            gcube_moe(X, P, X.N, l)
+        } else {
+            gcube(X, l, P.mats[mi(l, 3)])
+            if lora_has(l, 3) {
+                lora_gz(X, l, 3, G.XH[l], X.AXY[l])
+                lora_gy(X, l, 3, X.X[l + 1], 16, 0)
+            }
         }
     }
     if head { gpu_head(X, P) }
@@ -3156,6 +3332,30 @@ fn gpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int64, 1], t, seed) {
         let wo = win_off(c, l)                        # (local / global attention: the windows of layer l)
         let j = 4 * l
         let MC = P.mats[mi(l, 3)]
+        if c.NE > 1 {
+            # one pass per expert over its own rows; the others are zeroed, so they add nothing.
+            # Exactness is a property of the CONVERSION, not of training: once the experts differ there is
+            # no dense run to match, so each expert's own error quantizer is fine here.
+            if fr { gpair(X, l, N) }
+            if RLR[0] > 0 & MK[0] == 2 {              # (router_lr=: the router's gradient, above; k = 2)
+                launch(K.route_gate_grad, cdiv(N * 32, 256), flat32(Bw.DX), G.DT, G.GT, G.DG, N, D, l, 8)
+                launch(K.route_w_grad, cdiv(c.NE * D, 64), flat8(X.MQ[l]), G.DG, G.WHO, G.GRT, N, D, c.NE, l, 8)
+            }
+            for e in 0..c.NE {
+                let ME = P.mats[ci(c, l, e)]
+                launch(K.row_pick, cdiv(N * D, 256), flat32(Bw.DX), flat32(G.DXE), G.WHO, G.GT, e, N, D,
+                       MK[0], 8)
+                if e == 0 {
+                    gdx(X, G.DXE, ci(c, l, e), ME, Bw.DXY, prng_key(se, 256 * t + 2 * (j + 3)), X.sqd)
+                } else {
+                    gdx_add(X, G.DXE, ci(c, l, e), ME, Bw.DXY, prng_key(se, 256 * t + 2 * (j + 3)))
+                }
+                if fr {
+                    gdw(X, G.DXE, X.AXY[l], G.XH[l], [pair_cols(X), 40, pair_kp(X)], ME,
+                        prng_key(se, 256 * t + 2 * (j + 3) + 1), X.sqd)
+                }
+            }
+        } else {
         gdx(X, Bw.DX, mi(l, 3), MC, Bw.DXY, prng_key(se, 256 * t + 2 * (j + 3)), X.sqd)
         if fr { gpair(X, l, N) }                                            # (XH is shared by the layers)
         if lora_has(l, 3) { gpair_fwd(X, l, N) }                            # (the adapter's input: the forward's)
@@ -3165,6 +3365,7 @@ fn gpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int64, 1], t, seed) {
         if fr {
             gdw(X, Bw.DX, X.AXY[l], G.XH[l], [pair_cols(X), 40, pair_kp(X)], MC, prng_key(se, 256 * t + 2 * (j + 3) + 1),
                 X.sqd)
+        }
         }
         launch(K.dcodes, cdiv(N * 2 * c.F, 256), Bw.DXY, X.C8[l], X.AC[l], Bw.DP, N, c.F, G.SAT)
         launch(K.l2bwd, cdiv(N * 2, 64), Bw.DP, X.PC[l], X.NC[l], N, c.F, G.SAT)
@@ -3373,6 +3574,13 @@ fn gpu_update_queue(X: Ctx, P: Params, lr0, clip) {
     }
     let cl = 0
     if clip == 1 { cl = 1 }
+    if RLR[0] > 0 & X.cfg.NE > 1 {                    # (router_lr=: one step per layer router)
+        let nrd = X.cfg.NE * X.cfg.D
+        for l in 0..X.cfg.NL {
+            let RT = P.mats[ri(X.cfg, l)]
+            launch(K.router_apply, 1, G.GRT, reshape(RT.P, [-1]), flat8(RT.W), l * nrd, nrd, RLR[0])
+        }
+    }
     launch(K.rclip, 1, RB.SQ, RB.TB, RB.GM, G.FL, nm + ng, X.N * 256, cl)
     launch(K.rnorm, cdiv(RB.R, 64), RB.SQ, RB.R2, RB.KS, RB.RI, RB.TB, RB.GM, RB.R)
     etrit_queue(X, P, lr_of(lr0, 0))                  # (trit E: etrit_row, or after the batch: etrit_gpu)
@@ -3407,13 +3615,16 @@ fn gpu_update_queue(X: Ctx, P: Params, lr0, clip) {
         }
         if n <= 512 {
             launch(K.rule16s, rows, flat32(m.G), reshape(m.P, [-1]), flat8(m.W), reshape(m.M, [-1]), m.e, RB.R2, RB.KS,
-                   RB.GM, G.FL, n, key, RB.RO[i], m.st.c, lr, lrwd, WH, WT, ldh, ldt, RF, HP, eh, mode)
+                   RB.GM, G.FL, n, key, RB.RO[i], m.st.c, lr, lrwd, WH, WT, ldh, ldt, RF, HP, eh, mode,
+                   WCAP[0])
         } else if n <= 1024 {
             launch(K.rule16m, rows, flat32(m.G), reshape(m.P, [-1]), flat8(m.W), reshape(m.M, [-1]), m.e, RB.R2, RB.KS,
-                   RB.GM, G.FL, n, key, RB.RO[i], m.st.c, lr, lrwd, WH, WT, ldh, ldt, RF, HP, eh, mode)
+                   RB.GM, G.FL, n, key, RB.RO[i], m.st.c, lr, lrwd, WH, WT, ldh, ldt, RF, HP, eh, mode,
+                   WCAP[0])
         } else {
             launch(K.rule16, rows, flat32(m.G), reshape(m.P, [-1]), flat8(m.W), reshape(m.M, [-1]), m.e, RB.R2, RB.KS,
-                   RB.GM, G.FL, n, key, RB.RO[i], m.st.c, lr, lrwd, WH, WT, ldh, ldt, RF, HP, eh, mode)
+                   RB.GM, G.FL, n, key, RB.RO[i], m.st.c, lr, lrwd, WH, WT, ldh, ldt, RF, HP, eh, mode,
+                   WCAP[0])
         }
     }
     for i in 0..ng {
