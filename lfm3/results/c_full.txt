@@ -1,1 +1,2 @@
 layers swa,swa,glob,swa,swa,glob,swa,glob params 2.03M
+step 250 loss 5.3322 val 5.4644 (558s)
