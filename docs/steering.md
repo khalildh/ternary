@@ -1,0 +1,125 @@
+# Activation steering
+
+Steering vectors for the integer models, after [Modulo](https://github.com/EigenformAI/modulo) ("a library for
+letting local language models steer their own activations"). A steering vector is a direction in the residual stream
+after one layer. It is added at every position from the prompt's last one on, so every generated token is steered.
+A controller with Modulo's rails decides which vectors are on. The user (the chat client), an agent (the MCP server)
+or the model itself (tool calls in its reply) can turn vectors on and off.
+
+Code: `lens/steer.py` (vectors, extraction, the controller, the server's API), the reference decoders' `steer`
+(`tern/intref.py` and `tern/intref_hybrid_decode.py` `Decoder.steer`), `chat/engine.py` (`generate(..., steer=)`,
+`steering_backend`), `chat/server.py` (`/api/steer`, `/api/generate`'s `steer`), `lens/mcp_server.py` (the tools
+`steering`, `steer` and `steer_extract`), the client's Steering panel. Tests: `tests/test_steer.py`.
+
+## How it adds a vector, in integers
+
+Strength uses Modulo's unit: a percentage of the residual stream's typical norm at the vector's layer. The same
+number then means the same size of push for every vector, whatever its source. A vector is stored as a unit direction
+(float64) plus that norm. At strength s the decoder adds `round(s / 100 * norm * unit)`, an int64 vector in the
+residual's own integer format, after the layer's FFN: a saturating add (`iadd`) in the integer transformer, a clamp to
+int32 in the hybrid. Everything downstream is the reference's integer arithmetic. `tests/test_steer.py` checks that
+the steered decoder's logits equal, bit for bit, the hookable forward of `lens/patching.py` with the residual after
+that layer replaced by clean + vector at the steered positions. This holds for both model kinds and three hybrid
+configurations.
+
+The norm is the mean L2 norm of the residual after the layer, over the extraction texts' positions ≥ 1. Position 0
+(BOS) is the attention sink and its norm is an outlier, so Modulo skips it too. A dictionary feature's norm comes
+from a fixed calibration text (`CALIBRATION`).
+
+Steering runs on the numpy references (`RefBackend`, `HybridRefBackend`). They give the same tokens as the compiled
+tern decoders when nothing is steered (`tests/test_chat.py`, `tests/test_hybrid_decode.py`). A steered turn on a
+compiled backend therefore goes to the model's reference (`steering_backend`, opened once). Unsteered turns stay on
+the compiled backend. The attention runs (`AttnBackend`, MLX) have no reference here and can't be steered.
+
+## Vectors
+
+They live in `<model dir>/steering/<name>.npz` (`unit`, and `meta`: layer, norm, description, sign_convention,
+min, max, source), with `reports.jsonl` beside them. `<model dir>` is the checkpoint directory of a hybrid, the
+parent of an `.npz` transformer.
+
+- **Contrastive texts** (`extract`; ActAdd / CAA on text sets): mean(residual over A's texts) − mean(over B's), each
+  text's residual averaged over its positions ≥ 1.
+- **Contrastive system prompts** (`extract_last`; Modulo's method): the same questions asked in chat form under
+  system text A and under B. The residual is read at the last prompt position, where the reply starts.
+- **Dictionary features**: the concept `dict:resid.L:F` is feature F's decoder direction in the residual SAE of
+  layer L (`lens/dictionaries.py`), resolved on first use.
+- **The starter set** (`STARTERS`): `joy` (happy vs sad), `formal` (formal vs casual register) and `story`
+  (narrative vs expository). It is extracted at the middle layer the first time a model with no vectors is steered,
+  in a few seconds on the reference. These replace Modulo's starters (sycophancy, refusal, creativity), which need an
+  instruction-following model.
+
+```sh
+uv run python -m lens.steer list --model runs/hyb/step_N            # the vectors (extracting the starters if none)
+uv run python -m lens.steer extract --model runs/hyb/step_N --name sea \
+    --a "the waves crashed on the beach | the ship sailed across the ocean" \
+    --b "the train crossed the desert | the hikers climbed the mountain" --layer 6
+uv run python -m lens.steer extract --model M --name brief --system \
+    --a "Answer in as few words as possible." --b "Answer at length, with detail." --questions questions.txt
+uv run python -m lens.steer try --model runs/hyb/step_N --vector sea --strength 8 --text "One day"   # -8, 0, +8
+```
+
+`--a`, `--b` and `--questions` take a file of lines, or texts separated by ` | `.
+
+## The controller
+
+`Steering` is Modulo's `SteeringAgent` state with the same rules, one instance per conversation (a session):
+
+| rule | value |
+|------|-------|
+| decay | ×0.85 a turn, after a vector's first steered turn |
+| expiry | below 0.1 (no cooldown) |
+| active vectors | at most 4 (refreshing an active one is allowed) |
+| strength | clamped to ±15 and to the vector's own range (default ±10) |
+| cooldown | a dropped vector can't be re-applied for the next 2 turns |
+| timing | applied between turns (user, agent): steers the coming turn; applied by the model in a reply: from its next turn |
+
+The **degeneration detector** is Modulo's: a word 6+ times in a row, a character 16+ times, a 6-word phrase 4+
+times, a looping tail, very low vocabulary diversity. One rule is added for byte-level BPE models: a 2–12 character
+piece repeated 8+ times in a row ("waswaswas…"). Modulo's rules miss this case because there are no spaces. When a
+steered reply degenerates, every vector is dropped (and goes on cooldown), the stream sends `reset`, and the turn is
+regenerated without steering.
+
+**Self-steering.** With `"self": true`, the system text tells the model about the tools. Its reply's
+`{"name": "steer" | "drop" | "report", "arguments": {...}}` objects are then found with a JSON decoder and run.
+`report` appends a line to `steering/reports.jsonl` with Modulo's fields: vector, layer, the file's sha256, worked,
+notes (at most 2000 characters), the strength the vector last steered at, the turns since then, the session and the
+turn. The small models trained here don't write such calls unprompted. Self-steering is the experiment for a model
+that does, e.g. one fine-tuned on tool use. Steering by the user and by an agent works with any model.
+
+## API
+
+```sh
+curl localhost:8000/api/steer -d '{"session": "s1", "op": "apply", "concept": "joy", "strength": 8}'
+curl -N localhost:8000/api/generate -d '{"messages": [{"role": "user", "content": "Tell me a story."}],
+     "steer": {"session": "s1"}, "params": {"seed": 7}}'
+```
+
+- `GET /api/steer?model=&session=`, or `POST /api/steer {model, session, op?, concept, strength, worked, notes}`
+  with `op` one of `apply`, `drop`, `reset` or `report`, returns `{ok, message, session, turn, active: [{name,
+  strength, base, turns, layer}], cooldown: [{name, turns_left}], vectors: [...], limits}`. A new or omitted session
+  id creates a session; the server keeps the 64 most recently used.
+- `POST /api/steer/extract {model, name, a, b, layer?, system?, questions?, description, sign_convention, min, max}`
+  returns `{vector}`.
+- `/api/generate` with `"steer": {"session", "self"?}` adds `steer_session` to `start` and sends a `steering` event
+  before `done`: `{before, after, results, degenerate, turn, active, cooldown}`. After a degenerate reply it also
+  sends `reset`: clear the text received so far.
+
+MCP (`lens/mcp_server.py`): `steering` (the vectors and a session's state), `steer` (op apply / drop / reset /
+report), `steer_extract`, and `generate`'s `steer_session` / `self_steer`. An agent can turn a vector on, generate
+with the same seed with and without it, and report.
+
+In the browser, the Steering panel is in Settings. **Steer activations** turns it on for the conversation (a
+session per model, renewed by Clear conversation). Pick a vector and a strength and click Apply. Active vectors
+show as bars, which decay after each reply and have a Drop button. A steered reply's meta line names the strengths it
+used.
+
+## Limits
+
+- Only the numpy references steer. The tern decoders (`examples/hybrid_int_gen.tern`, `examples/chat_int.tern`,
+  CPU and Metal paths) don't take a vector yet. Adding one would be a residual add after the layer in each of their
+  step paths, checked against these references.
+- The starter vectors are small, hand-written contrast sets. Check one with `try` (or the same seed with and
+  without it) before trusting its label. Modulo's advice holds: stronger is not better. Coherence on these models
+  has not been measured across strengths yet.
+- Modulo's per-vector safe ranges came from strength sweeps on Qwen2.5-7B. Here every vector gets ±10 unless it is
+  extracted with `--min` / `--max`.

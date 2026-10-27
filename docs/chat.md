@@ -351,6 +351,13 @@ arithmetic.
 <!-- /weak -->
 <!-- develop -->
 
+### Steering
+
+The client's Settings has a **Steering** panel. It adds Modulo-style steering vectors (directions of the residual
+stream, strength as a % of its norm, decaying each reply) to the model's activations while it generates. The model
+can also steer itself through tool calls. `docs/steering.md` has the vectors, the controller and the API
+(`/api/steer`, `/api/generate`'s `steer`).
+
 ### Over training
 
 The **Over training** card of the Activations tab (`lens/develop.py`, docs/neuron_development.md) follows one FFN unit

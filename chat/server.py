@@ -48,6 +48,9 @@
     GET  /api/develop/find?model=NAME&layer=L     the layer's units ranked by how much they broaden over training
     POST /api/nla/explain        {trace, pos, layer, n} -> NLA-lite explanations of the residual after layer at pos,
                                  their FVE, the best, its grounding (lens/nla.py; Claude with --claude, else templates)
+    GET  /api/steer?model&session | POST /api/steer {model, session, op, concept, strength} | POST /api/steer/extract
+                                 activation steering (lens/steer.py, docs/steering.md); /api/generate takes
+                                 "steer": {session, self} and then sends `steering` (and `reset`) events
     GET  /api/nla?model=NAME[&layer=L]   per layer the NLA's statistics, reconstructor and evaluation
     POST /api/nla/trained_explain {trace, pos, layer, n} -> the trained NLA's explanations with their FVE
                                  (nlatrain: lens/nla_train.py, docs/nla_train.md; 404 without them)
@@ -442,17 +445,29 @@ class Chat:
         p = params_of(req.get("params"), backend.info["vocab"], model_defaults(backend.info.get("path")))
         max_len = backend.info["max_len"]
         p.max_new = min(p.max_new, max_len - 1)
-        ids, stops, strip = build_prompt(self.tok, req.get("messages", []), req.get("mode", "chat"),
-                                         req.get("system", ""), budget=max_len - p.max_new)
-        yield {"type": "start", "prompt_tokens": len(ids), "seed": p.seed}
+        system, mode = req.get("system", ""), req.get("mode", "chat")
+        st, sreq = None, req.get("steer")
+        if sreq:                                     # ---- steer: activation steering (lens/steer.py)
+            from lens import steer
+            st = steer.session(self, req.get("model") or self.default, sreq.get("session") or None)
+            if sreq.get("self") and mode == "chat":
+                system = (system + "\n\n" if system else "") + st.system_prompt()
+        ids, stops, strip = build_prompt(self.tok, req.get("messages", []), mode, system, budget=max_len - p.max_new)
+        yield {"type": "start", "prompt_tokens": len(ids), "seed": p.seed,
+               **({"steer_session": st.session} if st else {})}
         stream = TextStream(self.tok.decode, stops, strip)
         with self.lock:
-            yield from self._generate(backend, ids, p, stream, max_len)
+            if st is None:
+                yield from self._generate(backend, ids, p, stream, max_len)
+            else:
+                yield from steer.generate_steered(self, st, backend, ids, p, stream, max_len,
+                                                  tools=bool(sreq.get("self")))
 
-    def _generate(self, backend, ids, p, stream, max_len):
+    def _generate(self, backend, ids, p, stream, max_len, steer=None):
         """Generation, with the calculator (p.calc): when the reply's text ends with an equation "a op b =", the
         backend's generation stops, the result is written into the reply (a `tool` event, then its text) and
-        generation starts again on the longer context (each restart a new prefill, seed p.seed + restart)."""
+        generation starts again on the longer context (each restart a new prefill, seed p.seed + restart).
+        steer: the backend's activation steering (lens/steer.py), for every part."""
         ctx, n, part, t_gen = list(ids), 0, 0, time.perf_counter()
         while True:
             q = replace(p, max_new=min(p.max_new - n, max_len - 1 - len(ctx)),
@@ -460,7 +475,7 @@ class Chat:
             if q.max_new <= 0:
                 yield self._done("max" if n >= p.max_new else "length", n, t_gen, ctx=ctx)
                 return
-            gen, forced = backend.generate(ctx, q), None
+            gen, forced = (backend.generate(ctx, q) if steer is None else backend.generate(ctx, q, steer=steer)), None
             try:
                 for ev in gen:
                     if ev["type"] == "token":
@@ -510,6 +525,8 @@ class Chat:
         for ev in self.events(req):
             if ev["type"] == "delta":
                 text.append(ev["text"])
+            elif ev["type"] == "reset":              # a steered reply discarded (lens/steer.py)
+                text = []
             elif ev["type"] == "start":
                 start = ev
             elif ev["type"] == "done":
@@ -664,6 +681,9 @@ def make_handler(chat: Chat):
                 except Exception as e:                       # noqa: BLE001
                     traceback.print_exc()
                     self._json({"error": str(e)}, 500)
+            elif path == "/api/steer":                     # ---- steer: activation steering (lens/steer.py)
+                from lens import steer
+                self._steer(lambda: steer.api(chat, path, {k: unquote(v.replace("+", " ")) for k, v in q.items()}))
             elif path == "/v1/models":
                 self._json({"object": "list", "data": [{"id": m, "object": "model", "owned_by": "ternary"}
                                                        for m in chat.openers]})
@@ -687,6 +707,9 @@ def make_handler(chat: Chat):
                     except Exception as e:                   # noqa: BLE001 - reported to the client
                         traceback.print_exc()
                         self._sse({"type": "error", "message": str(e)})
+                elif path in ("/api/steer", "/api/steer/extract"):
+                    from lens import steer
+                    self._steer(lambda: steer.api(chat, path, body))
                 elif path == "/api/inspect":
                     try:
                         self._json(chat.inspect(body))
@@ -740,6 +763,17 @@ def make_handler(chat: Chat):
                 self._api_error(e)
             except (KeyError, IndexError, ValueError) as e:
                 self._json({"error": str(e).strip("'\"")}, 400)
+
+        def _steer(self, f):                           # ---- steer
+            try:
+                self._json(f())
+            except ApiError as e:
+                self._api_error(e)
+            except (KeyError, IndexError, ValueError, TypeError) as e:
+                self._json({"error": str(e).strip("'\"")}, 400)
+            except Exception as e:                       # noqa: BLE001
+                traceback.print_exc()
+                self._json({"error": str(e)}, 500)
 
         def _api_error(self, e):
             self._json({"error": str(e), **({"hint": e.hint} if e.hint else {})}, e.status)
