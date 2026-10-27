@@ -1210,6 +1210,13 @@ fn fill_window(path, mpath, st: list[int], B, T, tok: ints, tgt: ints) -> int {
 # set_gain=NAME:VALUE[,...] (e.g. set_gain=0.ga:0.25) sets a gain vector to VALUE with a fresh optimizer state at the
 # start of this session (give it once: a later resume without it continues from the saved state).
 
+# kvdrop: does step s use raw K / V (P% of the steps, by a hash of s and the seed)
+fn kv_raw_step(s, seed, pct) -> logic {
+    let u = (s * 2654435761 + seed * 40503 + 12345) % 1000003 % 100      # (% is balanced: -50..50)
+    if u < 0 { u = u + 100 }
+    return u < pct
+}
+
 # a wsd schedule: [1, warmup, lr, seed, decay steps, lr_min Q16, shape (0 linear, 1 cos), steps, gain_wd]
 fn wsd_factor(sc: list[int], i) {
     let warm = sc[1]
@@ -1469,6 +1476,13 @@ fn train(run) {
     }
     let ql = qlevels_of(qk)
     HM.set_qlevels(ql)
+    # kvdrop=P (0..100; docs/fhe_cost.md): a step uses raw K / V (HM.set_kvraw) with probability P% (a hash of the step
+    # and seed: the same steps on a resume), and every evaluation also reports the raw-K / V loss (valraw; also with
+    # valraw=1 at kvdrop=0); CPU only
+    let kvdrop = parse_int(opt("kvdrop", "0"))
+    if kvdrop < 0 | kvdrop > 100 { panic(format("kvdrop={}: 0..100", kvdrop)) }
+    if kvdrop > 0 & GPU { panic("kvdrop=: the CPU path only (TERN_DEVICE=cpu)") }
+    if kvdrop > 0 { print(format("K / V quantization dropout: raw K / V on {}% of the steps", kvdrop)) }
     if ql > 0 {
         save_tensor(run + "/qlevels.npy", ints_tensor([ql]))
         print(format("queries: quantized per head vector, levels -{}..{}", ql, ql))
@@ -1718,6 +1732,7 @@ fn train(run) {
         let n_cur = BN[cur]
         if c.DI > 0 { HM.set_img(X, BF[cur], BFA[cur]) }
         let dif = is_diff(s)                        # (mixed=: a block-diffusion step, run after the next batch's read)
+        if kvdrop > 0 && kv_raw_step(s, seed, kvdrop) { HM.set_kvraw(1) }
         if -dif { step_begin(X, P, Bw, BT[cur], BG[cur], s, seed, lrs) }
         let rs = rng                                # the data PRNG after this step (for its resume state)
         if s < steps & s != stop { fill_train(s + 1, 1 - cur) }   # the next batch while the GPU runs this one
@@ -1731,6 +1746,7 @@ fn train(run) {
             push(recent, r[0])
             push(recent_n, n_cur)
         }
+        HM.set_kvraw(0)
         train_ns = train_ns + clock_ns() - t0
         tok_done = tok_done + N
         if s % 10 == 0 | s == steps {
@@ -1771,6 +1787,13 @@ fn train(run) {
             let secs = float(train_ns) / 1000000000.0
             print(format("val {} | tokens {} | {} | {}s", s, tok_done, v, secs))
             append_file(run + "/log.txt", format("val {} {} {} {}\n", s, tok_done, v, secs))
+            if kvdrop > 0 | opt("valraw", "0") == "1" {
+                HM.set_kvraw(1)
+                let vr = evaluate()
+                HM.set_kvraw(0)
+                print(format("valraw {} | tokens {} | {} (raw K / V)", s, tok_done, vr))
+                append_file(run + "/log.txt", format("valraw {} {} {} {}\n", s, tok_done, vr, secs))
+            }
             if MIXED > 0 {
                 let vd = eval_diff(XDS[0], P, valid_path, eval_tokens, seed)
                 print(format("vald {} | tokens {} | {} (the block-diffusion bound)", s, tok_done, vd))
