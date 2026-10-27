@@ -102,6 +102,8 @@ ternary-weight LLMs, on Apple Silicon. Background and goals: `ternary_project_br
   (`docs/infiloop.md`).
   `examples/fhe_cost.tern` — encrypted-inference cost model (CKKS bootstraps / TFHE ops), GPT-2 vs the integer hybrid
   (`docs/fhe_cost.md`).
+  `fhe/` — one integer-hybrid block decoded under CKKS (OpenFHE, its own Python 3.10 env): `fhe/ref.py` (the float block),
+  `fhe/ckks_block.py` (`docs/fhe_block.md`).
   `fuzz/findings/` — minimized reproducers saved by the differential fuzzer `python -m tern.fuzz` (`docs/fuzzing.md`).
 - `ternary/` — shared Python code for the experiments and tools (paths, tokenizer, corpora), not the language (that's
   `tern/`, which imports nothing from it): `paths.py` (`ROOT`; `DATA` / `RUNS` / `BUILD`, the main checkout's when a

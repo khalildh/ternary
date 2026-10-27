@@ -126,6 +126,8 @@ TERN_DEVICE=cpu ./build/hybrid_int_train train runs/kv-drop100 tokens=1000000 se
   entries). The test is an evaluation of an existing d768 checkpoint with and without it. That needs an eval-only
   switch (`valraw` is in the training loop only) and the GPU kernels' support (the CPU path only for now).
 
+A measured block: [fhe_block.md](fhe_block.md) (one d192 block under CKKS: 10 bootstraps, as this model predicts).
+
 ## Not modeled / next
 
 - An optimal bootstrap placer (a DP over the block DAG) in place of the greedy one. Rotation and key-switch counts.
