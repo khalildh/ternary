@@ -385,3 +385,71 @@ def test_long_sequences_through_the_decoder(tmp_path):
     (rc,) = records(c)
     assert "needle.64.acc" in rc["metrics"] and math.isfinite(rc["metrics"]["needle.64.nll"])
     assert rc["model_info"]["max_len"] == 64
+
+
+@pytest.fixture(scope="module")
+def long_ckpt(tmp_path_factory):
+    """A window T = 128 checkpoint with local / global heads (RUN/window.npy: 2 sinks, layer 0 one local head of 24,
+    layer 1 one of 16) and YaRN's tables (RUN/rope.npy = [64, 128]), as the long-context runs (next6) have."""
+    d = make_ckpt(tmp_path_factory.mktemp("hyb_long") / "run", cfg_rest=(32, 2, 2, 6, 4, 1, 128, 45), seed=7)
+    np.save(d.parent / "window.npy", np.array([2, 0, 24, 16, 0], np.int64))
+    np.save(d.parent / "rope.npy", np.array([64, 128], np.int64))
+    return d
+
+
+def long_attn_runs(ckpt, tmp_path, binary=None, dev="cpu"):
+    """--attn stored, recompute by chunks of 32 query rows (4 per window), auto above T 64 (one chunk of 128)."""
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    data = np.random.default_rng(8).integers(0, 70, (2, 121))
+    np.save(tmp_path / "d.npy", data)
+    common = [ckpt, "--data", tmp_path / "d.npy", "--tokenizer", "none", "--seqs", 2, "--len", 120,
+              "--only", "lm,induction,consistency", "--induction-seqs", 1]
+    recs = {}
+    for name, extra in (("stored", ["--attn", "stored"]), ("chunks", ["--attn", "recompute", "--attn-chunk", 32]),
+                        ("auto", ["--attn-from", 64])):
+        out = tmp_path / f"{name}.jsonl"
+        tern(*common, *extra, "--out", out, binary=binary, dev=dev)
+        (recs[name],) = records(out)
+    return recs
+
+
+def same_scores(a, b):
+    def drop(d):
+        return {k: v for k, v in d.items() if "secs" not in k and "per_s" not in k}
+    assert drop(a["metrics"]) == drop(b["metrics"]) and a["series"] == b["series"]
+
+
+def test_recomputed_attention_scores_as_stored(long_ckpt, tmp_path):
+    """--attn recompute / auto (the score forward's attention by chunks of query rows, no T x T tensor:
+    HM.set_infer_attn, the CPU's attend_rows) gives the stored attention's numbers exactly, with windows and YaRN, and
+    the decoder agrees with it bit for bit (consistency); the interpreter."""
+    r = long_attn_runs(long_ckpt, tmp_path)
+    assert "local attention" in r["stored"]["model"] and "YaRN 128 over 64" in r["stored"]["model"]
+    same_scores(r["stored"], r["chunks"])
+    same_scores(r["stored"], r["auto"])
+    assert r["chunks"]["metrics"]["consistency.decoder_max_abs_diff"] == 0.0
+
+
+@pytest.mark.skipif(not target.RUNS_COMPILED, reason="compiled programs do not run here")
+def test_recomputed_attention_compiled_cpu(long_ckpt, tmp_path):
+    """The same on the compiled program (TERN_DEVICE=cpu), and compiled == the interpreter."""
+    exe = tmp_path / "bench"
+    build(PROG.read_text(), str(exe), str(PROG))
+    c = long_attn_runs(long_ckpt, tmp_path / "c", binary=exe)
+    i = long_attn_runs(long_ckpt, tmp_path / "i")
+    for k in c:
+        same_scores(c["stored"], c[k])
+        same_scores(i[k], c[k])
+
+
+@pytest.mark.skipif(not on_metal, reason="needs clang and Metal on Apple Silicon")
+def test_recomputed_attention_gpu(long_ckpt, tmp_path):
+    """The GPU path (TERN_DEVICE=gpu: the attn=recompute forward kernels in a forward-only context, chunks of 32 and
+    auto) == stored on the GPU == the CPU's numbers."""
+    exe = tmp_path / "bench"
+    build(PROG.read_text(), str(exe), str(PROG))
+    g = long_attn_runs(long_ckpt, tmp_path / "g", binary=exe, dev="gpu")
+    c = long_attn_runs(long_ckpt, tmp_path / "c", binary=exe)
+    for k in g:
+        same_scores(g["stored"], g[k])
+        same_scores(c[k], g[k])

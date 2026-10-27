@@ -762,6 +762,19 @@ fn sel_rows(LOSS: tensor[int64, 1]) -> tensor[int64, 1] {
 }
 
 fn set_attn_rows(TW) { ATTW[0] = TW }
+# The forward-only contexts' attention (inference_only / infer_ctx / teacher_ctx; examples/modelbench_hybrid.tern
+# --attn): IATT = [mode, chunk], mode 1: by chunks of TC query rows (chunk; 0: auto, the largest multiple of 32 <= 1024
+# whose B H TC T scores stay at 2^25 elements on the GPU, 2^23 on the CPU), the GPU's recompute kernels' forward (m and
+# Ss of one layer kept, nothing for a backward) or the CPU's attend_rows, no T x T tensor kept or made; the same
+# integers as the stored attention (every op is per query row, every sum exact). 0 (the default): stored. Set it
+# before the context; ATT's mode (set_attn, the trainer's) does not apply to forward-only contexts.
+let IATT = [0, 0]
+fn set_infer_attn(mode, chunk) {
+    if mode != 0 & mode != 1 { panic("hybrid_int_model: set_infer_attn mode 0 (stored) or 1 (chunked)") }
+    if chunk < 0 | chunk > 1024 | chunk % 32 != 0 { panic(format("attn chunk {}: a multiple of 32 in 32..1024 (0: auto)", chunk)) }
+    IATT[0] = mode
+    IATT[1] = chunk
+}
 fn set_attn(mode, chunk) {
     if mode != 0 & mode != 1 { panic("hybrid_int_model: set_attn mode 0 (stored) or 1 (recompute)") }
     if chunk < 0 | chunk > 1024 | chunk % 32 != 0 { panic(format("attn_chunk={}: a multiple of 32 in 32..1024 (0: auto)", chunk)) }
@@ -1141,7 +1154,11 @@ fn gbufs(c: Cfg, N, KP, gpu: logic, TC, rcm, TW) -> GBufs {
     let MS = []
     let rc = rcm == 1
     for l in 0..c.NL {
-        if rc { push(MS, zeros("int64", [2 * c.B * c.H * c.T])) }
+        if rc & len(INFER) > 0 & l > 0 {              # (forward-only: m and Ss of one layer at a time)
+            push(MS, MS[0])
+        } else if rc {
+            push(MS, zeros("int64", [2 * c.B * c.H * c.T]))
+        }
         push(A2, zeros("int64", [N]))
         push(SKV, zeros("int64", [2 * N * c.H]))
         push(KN, zeros("int8", [2 * N * c.D]))
@@ -1202,6 +1219,7 @@ fn gbufs(c: Cfg, N, KP, gpu: logic, TC, rcm, TW) -> GBufs {
     if rc {
         nk = N * 2 * c.D
         npch = BHTT
+        if len(INFER) > 0 { nk = 1 }                  # (the dK^ / dV^ parts: the backward's)
     }
     return GBufs { S: zeros("int64", [BHTT]), DPS: zeros("int32", [bt]), DS: zeros("int64", [bt]),
                    PCH: zeros("int16", [npch]), MS: MS, KH: zeros("int64", [nk]), KL: zeros("int64", [nk]),
@@ -1230,6 +1248,14 @@ fn ctx(c: Cfg, gpu: logic) -> Ctx {
         rc = 1
         TC = ATT[1]
         if TC == 0 { TC = max(32, min(1024, fdiv(fdiv(33554432, c.B * c.H * c.T), 32) * 32)) }
+        TC = min(TC, cdiv(c.T, 32) * 32)
+    }
+    if IATT[0] == 1 & len(INFER) > 0 {                # (set_infer_attn: a forward-only context by chunks)
+        rc = 1
+        TC = IATT[1]
+        let budget = 8388608
+        if gpu { budget = 33554432 }
+        if TC == 0 { TC = max(32, min(1024, fdiv(fdiv(budget, c.B * c.H * c.T), 32) * 32)) }
         TC = min(TC, cdiv(c.T, 32) * 32)
     }
     let TW = c.T                                      # (set_attn_rows: the stored attention's rows per window)
@@ -1280,6 +1306,9 @@ fn ctx(c: Cfg, gpu: logic) -> Ctx {
         if (len(INFER) > 0 | rc == 1) & l > 0 {
             push(PR, PR[0])
             push(PH, PH[0])
+        } else if -gpu & rc == 1 {                   # (CPU, forward-only by chunks: attend_rows keeps none)
+            push(PR, zeros("int32", [1, 1, 1, 1]))
+            push(PH, zeros("int16", [0]))
         } else if -gpu {
             push(PR, zeros("int32", [c.B, c.H, c.T, c.T]))
             push(PH, zeros("int16", [0]))
@@ -1298,7 +1327,13 @@ fn ctx(c: Cfg, gpu: logic) -> Ctx {
         push(C8, zeros("int8", [N, 2 * F]))
         push(AC, zeros("int64", [N, 2]))
         push(NC, zeros("int64", [N, 2]))
-        if gpu { push(XY, zeros("int16", [0, F * F])) } else { push(XY, zeros("int16", [N, F * F])) }   # (CPU only)
+        if gpu {
+            push(XY, zeros("int16", [0, F * F]))
+        } else if rc == 1 & l > 0 {                  # (CPU only; a forward-only context by chunks: one for all layers)
+            push(XY, XY[0])
+        } else {
+            push(XY, zeros("int16", [N, F * F]))
+        }
         push(AXY, zeros("int64", [N]))
         push(XYL, zeros("int8", [0, 0]))
     }
@@ -1399,9 +1434,11 @@ fn ktiles(X: Ctx, upto) {
 # whether query i attends to key j, (T, T) (tern/intref_hybrid.py mask_block): causal j <= i; full all; block-causal j /
 # blk <= i / blk; bd3 a clean i (i < L) the clean j <= i, a noisy i the noisy j of its own block and the clean j of the
 # blocks before it
-fn amask(X: Ctx) {
+fn amask(X: Ctx) { return amask_rows(X, 0, X.cfg.T) }
+# amask's rows r0..r1 - 1 (r1 - r0, T)
+fn amask_rows(X: Ctx, r0, r1) {
     let T = X.cfg.T
-    let i = col(range_t(T))
+    let i = col(range_t(r1 - r0) + r0)
     let j = range_t(T)
     if X.mk == 0 { return ge(i, j) }
     if X.mk == 1 { return ge(i * 0 + j * 0, 0) }
@@ -1418,16 +1455,19 @@ fn amask(X: Ctx) {
 
 # amask with layer l's windows (set_window), (H, T, T) (1 when the layer has no local head): a local head keeps the
 # keys j with |pos(i) - pos(j)| < W or pos(j) < S (pos: t, bd3's t mod L)
-fn amask_l(X: Ctx, l) {
+fn amask_l(X: Ctx, l) { return amask_l_rows(X, l, 0, X.cfg.T) }
+# amask_l's rows r0..r1 - 1 (H or 1, r1 - r0, T)
+fn amask_l_rows(X: Ctx, l, r0, r1) {
     let c = X.cfg
     let T = c.T
-    let m = reshape(cast(amask(X), "int64"), [1, T, T])
+    let m = reshape(cast(amask_rows(X, r0, r1), "int64"), [1, r1 - r0, T])
     if -win_local(c, l) { return gt(m, 0) }
     let wb = win_buf(c)
     let w = reshape(contiguous(wb[win_off(c, l)..win_off(c, l) + c.H]), [c.H, 1, 1])
     let pos = range_t(T)
     if X.mk == 3 { pos = pos - cast(ge(pos, X.L), "int64") * X.L }
-    let dist = abs(col(pos) - pos)
+    let posi = contiguous(pos[r0..r1])
+    let dist = abs(col(posi) - pos)
     let keep = cast(eq(w, 0), "int64") + cast(lt(dist, w), "int64") + cast(lt(pos, wb[0]), "int64")
     return gt(m * keep, 0)
 }
@@ -1559,12 +1599,47 @@ fn range_t(n) -> tensor[int64, 1] {
 
 # attention output O = rshr(p v^, 11) (Q16), quantized to int8 per row (absmax, unit (max << 8) / 127, Q24)
 fn attend(X: Ctx, l) {
-    let D = X.cfg.D
-    let p = probs(X, l)
-    assign(X.PR[l], cast(p, "int32"))
-    let O = clampc(unheads(rshr(p @ heads(cols(X.QKV[l], 2 * D, 3 * D), X), 11), X), HI32, 1)
+    if X.rc == 1 {
+        attend_rows(X, l)
+    } else {
+        let D = X.cfg.D
+        let p = probs(X, l)
+        assign(X.PR[l], cast(p, "int32"))
+        let O = clampc(unheads(rshr(p @ heads(cols(X.QKV[l], 2 * D, 3 * D), X), 11), X), HI32, 1)
+        quant(O, X.O8[l], X.OA[l])
+    }
+}
+# attend by chunks of X.TC query rows (a forward-only context of set_infer_attn): per window b and chunk r0..r1 - 1
+# the scores of those rows against the window's keys, probs's softmax, rshr(p v^, 11); each row's integers are attend's
+# (every op is per query row, the sums exact), with no T x T tensor made or kept (X.PR unused)
+fn attend_rows(X: Ctx, l) {
+    let c = X.cfg
+    let D = c.D
+    let T = c.T
+    let qkv = X.QKV[l]
+    let O = zeros("int64", [X.N, D])
+    for b in 0..c.B {
+        let w = qkv[b * T..(b + 1) * T]
+        let kh = heads_n(cols(w, D, 2 * D), X, T)
+        let vh = heads_n(cols(w, 2 * D, 3 * D), X, T)
+        let r0 = 0
+        while r0 < T {
+            let r1 = min(r0 + X.TC, T)
+            let n = r1 - r0
+            let qh = heads_n(cols(w[r0..r1], 0, D), X, n)
+            let s = where(amask_l_rows(X, l, r0, r1), rshr((qh @ tr(kh)) * X.isq, 23), MASKED)
+            let mx = reshape(tmax(s), [1, c.H, n, 1])
+            let S = reshape(tsum(iexp(s - mx)), [1, c.H, n, 1])
+            let p = floordiv(shl(iexp(s - mx), 15) + floordiv(S, 2), S)
+            assign(O[b * T + r0..b * T + r1], clampc(reshape(contiguous(transpose(rshr(p @ vh, 11), [0, 2, 1, 3])), [n, D]),
+                                                     HI32, 1))
+            r0 = r1
+        }
+    }
     quant(O, X.O8[l], X.OA[l])
 }
+# n rows (n, D) of one window as heads (1, H, n, DH)
+fn heads_n(x, X: Ctx, n) { return transpose(reshape(x, [1, n, X.cfg.H, X.DH]), [0, 2, 1, 3]) }
 fn quant(v: tensor[int64, 2], q: tensor[int8, 2], a: tensor[int64, 1]) {
     let m = tmax(abs(v))
     let R = col(where(gt(m, 0), floordiv(545460846592, max(m, 1)), 0))

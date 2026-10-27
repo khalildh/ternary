@@ -218,7 +218,10 @@ step is unchanged bit for bit):
   spec's `Trainer(attn="recompute")` and `attn_bwd_recompute`). Cost: one more score pass and one softmax pass per
   layer. Memory: B·H·TC·T·24 bytes of scratch (S, P, dP, dS' of one chunk; ≤ 805 MB with the default chunk) plus 32·N·D
   bytes for the dK̂ / dV̂ parts, instead of B·H·T²·4 bytes of P per layer plus B·H·T²·20 of scratch (at d768 B 4 T 1024:
-  2.3 GB → 0.9 GB; at T 4096 B 1 9 GB → 0.9 GB). The CPU path (tensor code) always stores P (same integers).
+  2.3 GB → 0.9 GB; at T 4096 B 1 9 GB → 0.9 GB). The CPU path (tensor code) always stores P (same integers) when
+  training. Forward-only contexts (`inference_only` / `infer_ctx` / `teacher_ctx`) take `set_infer_attn(1, chunk)`
+  instead (`set_attn` does not apply to them): the GPU's chunked forward above with nothing kept for a backward, or on
+  the CPU `attend_rows` (the scores, softmax and P·v̂ of one chunk of query rows at a time); `modelbench_hybrid --attn`.
 - `rope=yarn [yarn=L] [yarn_base=T0]`: YaRN's RoPE tables for the target length L (default: the window `seq`) of a
   model trained on T0 positions (default: the `from=` checkpoint's window), the decoder's tables bit for bit
   (`tern/intref_hybrid.py` `rope_tables`, `examples/hybrid_int_model.tern` `rope_for`; [long_context.md](long_context.md)):
