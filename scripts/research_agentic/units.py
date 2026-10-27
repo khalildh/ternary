@@ -42,6 +42,7 @@ from ternary.tokens import Tokenizer, build_prompt  # noqa: E402
 
 I64 = np.int64
 CLIP = 127
+OTHER_TEST = 16           # test items of the family not searched (to see what the edit does to it)
 
 # ------------------------------------------------------------------ tasks
 
@@ -219,12 +220,51 @@ NEUTRAL = ["Once upon a time, a little rabbit lived at the edge of a big forest 
 # ------------------------------------------------------------------ forwards
 
 class Model:
-    def __init__(self, ckpt):
+    def __init__(self, ckpt, fast=True):
         self.b = HybridRefBackend(ckpt)
         self.tok = Tokenizer(str(Path(ckpt).parent / "tokenizer.json"))
         self.ref = P.reference(self.b)
         self.NL, self.F2 = self.ref.n_layers, 2 * self.b.cfg.F
         self.forwards = 0
+        cfg = self.b.cfg
+        self.fast = fast and getattr(cfg, "NG", 0) > 0
+        if self.fast:
+            # a two-level head: log p(v) needs the group scores and the scores of v's group only (H2.logprobs, exactly)
+            from tern import intref_head2 as H2
+            self.groups = np.asarray(cfg.groups, I64)
+            self.members = H2.check_groups(self.groups, cfg.V)[2]
+            self.slot = np.empty(cfg.V, I64)
+            self.slot[self.members.reshape(-1)] = np.tile(np.arange(self.members.shape[1]), self.members.shape[0])
+            self.full_head, self.cap = self.ref.head, {}
+            V = cfg.V
+
+            def capture(fq, fa):                   # the forward's head: keep the final norm's rows, skip E
+                self.cap["fq"], self.cap["fa"] = fq, fa
+                return np.zeros((len(fq), V), I64)
+            self.ref.head = capture
+
+    def token_logprobs(self, toks):
+        """log p (float, nats) of toks[i] at the captured final-norm row i: H2.logprobs' integers for those tokens."""
+        from tern import intref as R
+        from tern import intref_head2 as H2
+        from tern import intref_hybrid as IH
+        from tern import intref_train as RT
+        fq, fa = self.cap["fq"], self.cap["fa"]
+        W, e = self.ref.W, self.ref.e
+        gl = H2.group_logits(fq, fa, W["grp"], e["grp"])
+        mg = gl.max(axis=-1, keepdims=True)
+        lpg = gl - mg - RT.iln(R.iexp(gl - mg).sum(axis=-1, keepdims=True))
+        out, memo = [], {}
+        for i, v in enumerate(toks):
+            g = int(self.groups[v])
+            if (i, g) not in memo:
+                mem = self.members[g]
+                sc = IH.lin(fq[i:i + 1], fa[i:i + 1], W["E"][mem], e["E"][mem], 16, IH.I32MAX)[0]
+                mt = sc.max()
+                memo[(i, g)] = (sc, mt, RT.iln(R.iexp(sc - mt).sum(keepdims=True))[0])
+            sc, mt, ln = memo[(i, g)]
+            out.append(float(lpg[i, g] + sc[self.slot[v]] - mt - ln) / P.Q16)
+        return np.array(out)
 
     def rows(self, it):
         return np.array([it["prompt"] + c for c in it["cands"]], I64)
@@ -237,8 +277,11 @@ class Model:
         lg, rec = self.ref.forward(rows, edits=edits(Lp) if callable(edits) else edits, start=start, x0=x0,
                                    want=want, keep=keep)
         self.forwards += 1
-        lp = P.log_softmax(lg)                                         # (B, n, V)
-        s = np.array([lp[r, np.arange(n), rows[r, Lp:]].sum() for r in range(len(rows))])
+        if self.fast:                                                  # final-norm rows: row b n + j
+            s = self.token_logprobs(rows[:, Lp:].reshape(-1)).reshape(len(rows), n).sum(-1)
+        else:
+            lp = P.log_softmax(lg)                                     # (B, n, V)
+            s = np.array([lp[r, np.arange(n), rows[r, Lp:]].sum() for r in range(len(rows))])
         return float(s[0] - s[1:].max()), rec
 
     def loss(self, text, edits=None):
@@ -246,8 +289,22 @@ class Model:
         lg, _ = self.ref.forward(np.asarray(ids)[None], edits=edits(1) if callable(edits) else edits,
                                  want=list(range(len(ids) - 1)))
         self.forwards += 1
+        if self.fast:
+            return float(-self.token_logprobs(np.asarray(ids[1:])).mean())
         lp = P.log_softmax(lg[0])
         return float(-lp[np.arange(len(ids) - 1), ids[1:]].mean())
+
+    def check_fast(self, it):
+        """The fast scores = H2.logprobs over the whole vocabulary (the integers, then nats), on one item."""
+        from tern import intref_head2 as H2
+        rows = self.rows(it)
+        Lp, n = len(it["prompt"]), len(it["cands"][0])
+        self.ref.forward(rows, want=list(range(Lp - 1, Lp - 1 + n)))
+        fast = self.token_logprobs(rows[:, Lp:].reshape(-1))
+        full = self.full_head(self.cap["fq"], self.cap["fa"])          # H2.logprobs (lens/inspector.hybrid_head)
+        want = full[np.arange(len(fast)), rows[:, Lp:].reshape(-1)] / P.Q16
+        assert np.array_equal(fast, want), (fast, want)
+        return True
 
 
 def unit_edits(units, alpha):
@@ -301,6 +358,8 @@ def main():
     m = Model(a.ckpt)
     tok, NL, F2 = m.tok, m.NL, m.F2
     its = items(tok)
+    if m.fast:
+        emit(step="fast_head_check", agentic=m.check_fast(its["agentic"][0]), genius=m.check_fast(its["genius"][0]))
     if a.limit:
         its = {f: v[:a.limit] for f, v in its.items()}
     emit(step="items", **{f: {s: sum(i["split"] == s for i in its[f]) for s in ("train", "test")} for f in its})
@@ -376,11 +435,18 @@ def main():
     # test: selected sets, controls, steering vectors, on both families' test items, and the LM loss
     rng = np.random.default_rng(7)
 
+    test_items = {f: [it for it in its[f] if it["split"] == "test"] for f in its}
+    for f in its:                         # the other family's test items: a subsample (the trade-off, not the result)
+        if f not in search:
+            test_items[f] = test_items[f][:OTHER_TEST]
+    for f in its:
+        emit(step="baseline_test_set", family=f, **summary([base[(f, k)] for k, it in enumerate(its[f])
+                                                             if any(it is x for x in test_items[f])]))
+
     def evaluate(name, edits, **meta):
         r = {}
         for f in its:
-            ms = [m.margin(it, edits=edits)[0] for it in its[f] if it["split"] == "test"]
-            r[f] = summary(ms)
+            r[f] = summary([m.margin(it, edits=edits)[0] for it in test_items[f]])
         lm = float(np.mean([m.loss(t, edits) for t in NEUTRAL]))
         emit(step="test", setting=name, **meta, **r, lm_loss=round(lm, 4),
              lm_delta=round(lm - float(np.mean(lm_base)), 4))
@@ -390,14 +456,11 @@ def main():
             sel = [(l, u) for g, _, l, u in gains[f][:n] if g > 0]
             if not sel:
                 continue
-            for alpha in (2.0, 3.0):
+            for alpha in ((2.0, 3.0) if n == 4 else (2.0,)):
                 evaluate(f"{f}-top{n}", unit_edits(sel, alpha), units=sel, alpha=alpha)
-            layers = [l for l, _ in sel]
-            for rep in range(1):
-                rnd = [(l, int(rng.integers(F2))) for l in layers]
-                evaluate(f"random{n}-for-{f}", unit_edits(rnd, 2.0), units=rnd, alpha=2.0, rep=rep)
-        for s in (8, 15):
-            evaluate(f"steer-{f}", steer_edits(vecs[f], s), layer=vecs[f].layer, strength=s)
+            rnd = [(l, int(rng.integers(F2))) for l, _ in sel]
+            evaluate(f"random{n}-for-{f}", unit_edits(rnd, 2.0), units=rnd, alpha=2.0)
+        evaluate(f"steer-{f}", steer_edits(vecs[f], 15), layer=vecs[f].layer, strength=15)
     emit(step="done", forwards=m.forwards)
 
 
