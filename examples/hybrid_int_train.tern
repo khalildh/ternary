@@ -1840,7 +1840,8 @@ if mode == "eval" {
     let dir = arg(1, "")
     let c = HM.cfg_of(load_tensor(cfg_path(dir), "int64", 1))
     setup_groups(c, dir)
-    let P = load_state(c, dir, 0)
+    # a weights-only step dir (no optimizer state: the released checkpoints) evaluates as well
+    let P = load_params(c, dir, 0, file_exists(dir + "/" + mat_name(c, 0) + ".m.npy"))
     let t_cfg = c.T
     if opt("batch", "") != "" | opt("seq", "") != "" {
         let cv = HM.cfg_vec(c)

@@ -110,6 +110,27 @@ def sample(facts, k, first):
     return [facts[i] for i in idx]
 
 
+def stage_row(ctx, par, past, batch, k, real, known0):
+    """The retention measures of the edits `past` (in write order, in batches of `batch`) on the exact integer model
+    par, k of them sampled (the first batch always), and the real facts outside the edits (known0: those the unedited
+    model got right)."""
+    n_done = len(past)
+    S = sample(past, k, min(batch, n_done))
+    r = EV.evaluate(ctx.base, par, S, chat=False, bleed_facts=past)
+    ids = sorted(set(sample(list(range(n_done)), k, min(batch, n_done))) | set(range(max(0, n_done - batch), n_done)))
+    sc = EV.target_scores(ctx.cfg, par, ctx.tok, [(past[i]["prompt"], past[i]) for i in ids])
+    ok = {i: bool(s[0]) for i, s in zip(ids, sc)}
+    first = [ok[i] for i in range(min(batch, n_done))]
+    last = [ok[i] for i in range(max(0, n_done - batch), n_done)]
+    rr = EV.target_scores(ctx.cfg, par, ctx.tok, [(f["prompt"], f) for f in real])
+    row = dict(n=n_done, sampled=len(S), exact=r["exact"], para=r["para"], first=float(np.mean(first)),
+               last=float(np.mean(last)), ok=sorted(ok.items()),
+               real_kept=float(np.mean([s[0] for s, k0 in zip(rr, known0) if k0])), real_known0=int(sum(known0)),
+               nbr_bleed=r["nbr_bleed"], nbr_same=r["nbr_same"], unrel_kl=r["unrel_kl"], unrel_same=r["unrel_same"])
+    row.update({x: r[x] for x in r if x.endswith(("_true", "_true0", "_kl", "_dlogp", "_pref", "_pref0"))})
+    return row
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("ckpt", nargs="?", default=CKPT)
@@ -168,26 +189,12 @@ def main():
         if n_done not in stages and n_done < len(facts):
             continue
         with bracket(f"sequential {a.config}: evaluate at {n_done}"):
-            past = facts[:n_done]
-            S = sample(past, a.sample, min(a.batch, n_done))
-            r = EV.evaluate(ctx.base, par, S, chat=False, bleed_facts=past)
-            ids = sorted(set(sample(list(range(n_done)), a.sample, min(a.batch, n_done)))
-                         | set(range(max(0, n_done - a.batch), n_done)))
-            sc = EV.target_scores(ctx.cfg, par, ctx.tok, [(past[i]["prompt"], past[i]) for i in ids])
-            ok = {i: bool(s[0]) for i, s in zip(ids, sc)}
-            first = [(ok[i],) for i in range(min(a.batch, n_done))]
-            last = [ok[i] for i in range(max(0, n_done - a.batch), n_done)]
-            rr = EV.target_scores(ctx.cfg, par, ctx.tok, [(f["prompt"], f) for f in real])
-            row = dict(config=name, layers=layers, keys=cf["keys"], n=n_done, sampled=len(S),
-                       exact=r["exact"], para=r["para"], first=float(np.mean([s[0] for s in first])),
-                       last=float(np.mean(last)), ok=sorted(ok.items()),
-                       real_kept=float(np.mean([s[0] for s, k in zip(rr, known0) if k])), real_known0=int(sum(known0)),
-                       nbr_bleed=r["nbr_bleed"], nbr_same=r["nbr_same"], unrel_kl=r["unrel_kl"],
-                       unrel_same=r["unrel_same"], rescaled=rescaled, write_s=round(t_write, 1),
+            row = dict(config=name, layers=layers, keys=cf["keys"],
+                       **stage_row(ctx, par, facts[:n_done], a.batch, a.sample, real, known0),
+                       rescaled=rescaled, write_s=round(t_write, 1),
                        w8_changed=int(sum((M.H.w8(par[f"{l}.C"]) != M.H.w8(ctx.base.par[f"{l}.C"])).sum()
                                           for l in layers)),
                        e_growth=float(max((par[f"{l}.C.e"] / ctx.base.par[f"{l}.C.e"]).max() for l in layers)))
-            row.update({x: r[x] for x in r if x.endswith(("_true", "_true0", "_kl", "_dlogp", "_pref", "_pref0"))})
             if not a.no_heldout:
                 dst = Path(a.out) / a.config / ctx.ckpt.name
                 M.save_checkpoint(ctx.ckpt, dst, par, layers)
