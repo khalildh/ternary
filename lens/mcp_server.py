@@ -36,6 +36,9 @@ INSTRUCTIONS = (
     "then inspect(text=...) to get a trace id and a compact summary, then attention / position on that trace for "
     "details. Positions count tokens from 0 (position 0 is usually the BOS token); layers count from 0. The server "
     "keeps only the latest few traces: if a trace is gone, run inspect again.")
+INSTRUCTIONS += (                                         # ---- steer
+    " To steer a model's activations (Modulo-style): steering lists vectors, steer(op=apply) turns one on in a "
+    "session, generate(steer_session=...) uses it; vectors decay each turn.")
 INSTRUCTIONS += (                                         # ---- explain
     " To explain a unit (an MLP neuron mlp.L.U, a hybrid code codes.L.xI, a dictionary feature dict:SITE:F), follow the "
     "explanation protocol of the explain_* tools (the audit_neuron prompt walks through it): an explanation must be "
@@ -359,7 +362,10 @@ def gen_body(a):
         msgs = [{"role": "user", "content": a.get("prompt", "")}]
     params = dict(a.get("params") or {})
     params.setdefault("max_new", 64)
-    return {"model": a.get("model"), "messages": msgs, "mode": mode, "system": a.get("system", ""), "params": params}
+    body = {"model": a.get("model"), "messages": msgs, "mode": mode, "system": a.get("system", ""), "params": params}
+    if a.get("steer_session"):                       # ---- steer
+        body["steer"] = {"session": a["steer_session"], "self": bool(a.get("self_steer"))}
+    return body
 
 
 TOOLS = [
@@ -376,6 +382,10 @@ TOOLS = [
           "mode": {"type": "string", "enum": ["chat", "complete"], "description": "default: chat with messages, "
                    "complete with prompt"},
           "system": S("system text (chat mode)"),
+          "steer_session": S("steer the reply with this steering session's active vectors (see the steer tool); "
+                             "the result's `steering` has the strengths used and after the turn's decay"),
+          "self_steer": {"type": "boolean", "description": "with steer_session: tell the model it can steer itself "
+                         "and run the steer / drop / report calls it writes in its reply"},
           "params": {"type": "object", "description": "sampling: max_new (default 64), temp (0 = greedy), top_k, "
                      "top_p, penalty, seed", "properties": {"max_new": {"type": "integer"}, "temp": {"type": "number"},
                                                              "top_k": {"type": "integer"}, "top_p": {"type": "number"},
@@ -662,6 +672,39 @@ NLA_TOOLS = [
 ]
 TOOLS += NLA_TOOLS
 # ---- nla end
+
+
+# ---- steer: activation steering (lens/steer.py, docs/steering.md)
+SESSION = S("a steering session id (letters, digits, _ -): its vectors stay on across turns, decaying; pass the same "
+            "one to generate's steer_session")
+STEER_TOOLS = [
+    Tool("steering", "A model's steering vectors (name, layer, what the sign means, allowed range) and a session's "
+         "state: the active vectors with their current strengths, those on cooldown, the turn, and the rails (decay a "
+         "turn, floor, at most 4 active, the strength cap). A model with no vectors gets the starter set (joy, formal, "
+         "story) extracted on first use. Strength is a percent of the residual stream's typical norm at the layer.",
+         {"model": MODEL, "session": SESSION}, "GET", "/api/steer"),
+    Tool("steer", "Change a session's steering: op apply (concept, strength: on from the next generate, full strength "
+         "for its first turn, then x0.85 a turn; clamped), drop (off now; then on cooldown for 2 turns), reset (all "
+         "off), report (concept, worked, notes: logged to the model's steering/reports.jsonl). A concept is a vector "
+         "name or a residual dictionary feature dict:resid.L:F. Then generate(steer_session=...) to see the effect: "
+         "compare with the same seed unsteered.",
+         {"model": MODEL, "session": SESSION, "op": {"type": "string", "enum": ["apply", "drop", "reset", "report"]},
+          "concept": S("a vector name from steering, or dict:resid.L:F"),
+          "strength": {"type": "number", "description": "percent of the residual norm, e.g. 4..12; negative pushes "
+                       "the other way"},
+          "worked": {"type": "boolean"}, "notes": S("report: what it did")},
+         "POST", "/api/steer", required=("session", "op")),
+    Tool("steer_extract", "Make a steering vector from contrastive texts: the mean residual after `layer` over the "
+         "`a` texts minus over the `b` texts (or, with system=true, a and b are system texts and the residual is read at "
+         "the last prompt position of each of `questions` asked under them, as Modulo does). Saved with the model.",
+         {"model": MODEL, "name": S("the vector's name"), "a": TEXTS("the positive side"),
+          "b": TEXTS("the negative side"), "layer": I("default: two thirds of the way up"),
+          "system": {"type": "boolean"}, "questions": TEXTS("with system: the questions asked"),
+          "description": S(), "sign_convention": S("what + and - mean")},
+         "POST", "/api/steer/extract", required=("name", "a", "b")),
+]
+TOOLS += STEER_TOOLS
+# ---- steer end
 BY_NAME = {t.name: t for t in TOOLS}
 
 
@@ -775,7 +818,7 @@ class Client:
 
     def sse(self, path, body):
         """POST and collect a server-sent event stream: the reply's text, its start and done events."""
-        text, start, done, tools = [], {}, {}, []
+        text, start, done, tools, steering = [], {}, {}, [], None
         with self._open("POST", path, body) as r:
             for line in r:
                 if not line.startswith(b"data: "):
@@ -784,6 +827,11 @@ class Client:
                 t = ev.get("type")
                 if t == "delta":
                     text.append(ev["text"])
+                elif t == "reset":                   # a steered reply discarded (degenerate): the next one counts
+                    text = []
+                elif t == "steering":
+                    steering = {k: ev[k] for k in ("before", "after", "results", "degenerate", "turn", "cooldown")
+                                if ev.get(k)}
                 elif t == "start":
                     start = ev
                 elif t == "done":
@@ -797,6 +845,8 @@ class Client:
                "tokens": done.get("tokens"), "seed": start.get("seed"), "tok_s": done.get("tok_s"), "context": ctx}
         if tools:
             out["calculator"] = tools
+        if steering is not None:
+            out["steering"] = steering
         return out
 
     def status(self, method, path):
