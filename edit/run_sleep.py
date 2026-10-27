@@ -50,6 +50,8 @@ def main():
     ap.add_argument("--name", default="")
     ap.add_argument("--log", default="runs/fact-edit/sleep.jsonl")
     ap.add_argument("--out", default="runs/fact-edit/tmp-sleep")
+    ap.add_argument("--resume", action="store_true", help="continue from OUT/NAME/state.npz (saved after every write "
+                    "batch: the edited cubes and the progress)")
     a = ap.parse_args()
     mx.set_memory_limit(10 << 30)
     le, ls = a.edit_layer, a.edit_layer + 1
@@ -71,7 +73,24 @@ def main():
     cols = SL.slots(ctx.fm.F ** 2, a.slots)
     par = base
     fast, held, sleeps = [], [], []
-    n_done, t_write, t_sleep = 0, 0.0, 0.0
+    n_done, t_write, t_sleep, logged = 0, 0.0, 0.0, []
+    state = Path(a.out) / name / "state.npz"
+    if a.resume and state.exists():
+        z = np.load(state)
+        par = dict(base, **{k: z[k] for k in z.files if k != "meta"})
+        meta = json.loads(str(z["meta"]))
+        n_done, t_write, t_sleep, sleeps, logged = (meta[k] for k in ("n_done", "t_write", "t_sleep", "sleeps",
+                                                                       "logged"))
+        held, fast = facts[:n_done - meta["n_fast"]], facts[n_done - meta["n_fast"]:n_done]
+        ctx.fm.set_cubes(par, [le, ls])
+        print(f"[{name}] resumed at {n_done} ({len(fast)} fast, {len(sleeps)} sleeps)", flush=True)
+
+    def save():
+        state.parent.mkdir(parents=True, exist_ok=True)
+        meta = dict(n_done=n_done, n_fast=len(fast), t_write=t_write, t_sleep=t_sleep, sleeps=sleeps, logged=logged)
+        np.savez(state.with_suffix(".tmp.npz"), meta=json.dumps(meta),
+                 **{n: par[n] for l in (le, ls) for n in (f"{l}.C", f"{l}.C.e")})
+        state.with_suffix(".tmp.npz").replace(state)
     silent = lambda s: None  # noqa: E731
     while n_done < len(facts):
         chunk = facts[n_done:min(n_done + a.batch, len(facts))]
@@ -106,7 +125,8 @@ def main():
                       f"({time.time() - t0:.0f} s)", flush=True)
             held += fast
             fast = []
-        if n_done not in stages:
+        save()
+        if n_done not in stages or n_done in logged:
             continue
         with bracket(f"sleep {name}: evaluate at {n_done}"):
             row = dict(config=name, sleep_every=a.sleep_every, **stage_row(ctx, par, facts[:n_done], a.batch,
@@ -121,6 +141,8 @@ def main():
         Path(a.log).parent.mkdir(parents=True, exist_ok=True)
         with open(a.log, "a") as f:
             f.write(json.dumps(row) + "\n")
+        logged.append(n_done)
+        save()
 
 
 if __name__ == "__main__":
