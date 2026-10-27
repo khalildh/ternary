@@ -29,6 +29,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("ckpt", nargs="?", default="runs/sleep-base13/step_268556")
     ap.add_argument("--edit-layer", type=int, default=8)
+    ap.add_argument("--slot-layer", type=int, help="the grown zero-output layer (default: --edit-layer + 1)")
+    ap.add_argument("--mu", type=float, default=0.0, help="weight of the sleep's locality term (sleep.text_stats)")
     ap.add_argument("--n", type=int, default=100)
     ap.add_argument("--stages", type=int, nargs="+", default=[10, 30, 60, 100, 200, 300])
     ap.add_argument("--batch", type=int, default=10)
@@ -54,7 +56,8 @@ def main():
                     "batch: the edited cubes and the progress)")
     a = ap.parse_args()
     mx.set_memory_limit(10 << 30)
-    le, ls = a.edit_layer, a.edit_layer + 1
+    le = a.edit_layer
+    ls = a.edit_layer + 1 if a.slot_layer is None else a.slot_layer
     name = a.name or (f"sleep{a.sleep_every}" if a.sleep_every else "no-sleep")
     from chat.prompts import Tokenizer
     facts = fact_list(a.n, Tokenizer(M.tokenizer_path(a.ckpt)))
@@ -67,6 +70,7 @@ def main():
         ctx = E.Context(a.ckpt, chat=False)
         assert not ctx.par[f"{ls}.C"].any(), f"layer {ls}'s cube is not zero: not a grown slot layer"
         mom = {le: ctx.moment(le)}
+        stats = SL.text_stats(ctx.fm, ls, core.text_windows(ctx.data, 64, 128, 3_000_000)) if a.mu else None
         r0 = EV.target_scores(ctx.cfg, ctx.base.par, ctx.tok, [(f["prompt"], f) for f in real])
     known0 = [s[0] for s in r0]
     base = ctx.base.par
@@ -135,7 +139,7 @@ def main():
                 print(f"[{name}] sleep {k}: {len(fast)} fast facts into slot {k} ({len(cols[k])} columns)", flush=True)
                 par, st = SL.consolidate(ctx.cfg, par, student, ctx.tok, fast, held, contrast, win, ls, cols[k],
                                          steps=a.steps, lr=a.lr, lam=a.on_policy, n_train=a.n_train, n_old=a.n_old,
-                                         text_w=a.text_w, seed=k)
+                                         text_w=a.text_w, stats=stats, mu=a.mu, seed=k)
                 ctx.fm.set_cubes(par, [le, ls])
                 gc.collect()                              # (the sleep's two float models, before the integer eval)
                 post = [s[0] for s in EV.target_scores(ctx.cfg, par, ctx.tok, [(f["prompt"], f) for f in fast])]

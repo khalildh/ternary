@@ -15,7 +15,10 @@ next-token distributions on
   - contrast prompts: the same relations with other subjects (disjoint from the evaluation's neighbors), where the
     teacher answers as the unedited model: without them the slot learns "capital of X -> the edited city" for every X
     (rome's write is subject-specific, the distilled one is not unless shown other subjects);
-  - text windows (what the model should keep doing everywhere else).
+  - text windows (what the model should keep doing everywhere else);
+  - optionally (mu > 0) rome's own locality term: the energy the slot adds to the residual stream on text,
+    E ||sqrt(D) dC k||^2 / E ||x||^2 over text keys k, exactly from their second moment (text_stats), the many text
+    positions the KL's few windows stand for.
 Each step takes a random minibatch of each set (the teacher's log-probabilities are computed once).
 """
 
@@ -70,6 +73,21 @@ def prompt_ids(tok, facts, n_train):
     return [[0] + tok.encode(f["prompt"]) for f in fs]
 
 
+def text_stats(fm, layer, windows, chunk=8):
+    """(E[k k^T] (F^2, F^2) of layer's pair codes, E ||x||^2 of the residual after it) on text windows."""
+    F2 = fm.F * fm.F
+    S, e, n = np.zeros((F2, F2)), 0.0, 0
+    for i in range(0, len(windows), chunk):
+        col = {}
+        fm.forward(np.stack(windows[i:i + chunk]), collect=col)
+        k = np.array(col[layer][0], dtype=np.float64).reshape(-1, F2)
+        x = np.array(col[layer][1], dtype=np.float64).reshape(len(k), -1)
+        S += k.T @ k
+        e += (x * x).sum()
+        n += len(k)
+    return S / n, e / n
+
+
 class _Set:
     """Sequences with their next-token mask and the teacher's log-probabilities; minibatches of them."""
 
@@ -85,10 +103,12 @@ class _Set:
 
 
 def consolidate(cfg, teacher_par, student_par, tok, fast, old, contrast, windows, layer, cols, steps=150, lr=1e-3,
-                lam=0.5, cont=6, n_train=3, n_old=60, text_w=1.0, resample=50, batch=48, seed=0, log=print):
+                lam=0.5, cont=6, n_train=3, n_old=60, text_w=1.0, resample=50, batch=48, stats=None, mu=0.0, seed=0,
+                log=print):
     """Distil the teacher into `cols` of layer `layer`'s cube in the student. Returns (student par with the slot
     written, stats). fast: the facts in the fast store; old: earlier facts (a sample of n_old replayed); contrast:
-    facts whose subjects are none of these (their prompts only: the teacher's answers are the targets)."""
+    facts whose subjects are none of these (their prompts only: the teacher's answers are the targets); stats:
+    text_stats of `layer` for the locality term of weight mu."""
     rng = np.random.default_rng(seed)
     T_fm = M.FloatHybrid(cfg, teacher_par)
     S_fm = M.FloatHybrid(cfg, student_par)
@@ -113,12 +133,20 @@ def consolidate(cfg, teacher_par, student_par, tok, fast, old, contrast, windows
 
     sset = student_set(dC)
 
+    if mu:
+        idx = mx.array(np.asarray(cols, np.int32))
+        Ks = mx.array((stats[0][np.ix_(cols, cols)] * S_fm.D / stats[1]).astype(np.float32))
+
     def loss(d, bt, bs, bw):
         dd = {layer: d * mask}
         a = core.kl(bt[2], S_fm.forward(bt[0], dd), bt[1])
         b = core.kl(bs[2], S_fm.forward(bs[0], dd), bs[1])
         c = core.kl(bw[2], S_fm.forward(bw[0], dd), bw[1])
-        return (1 - lam) * a + lam * b + text_w * c, (a, b, c)
+        L = (1 - lam) * a + lam * b + text_w * c
+        if mu:
+            ds = d[:, idx]
+            L = L + mu * mx.sum((ds @ Ks) * ds)
+        return L, (a, b, c)
 
     vg = mx.value_and_grad(lambda d, bt, bs, bw: loss(d, bt, bs, bw)[0])
     hist = []
