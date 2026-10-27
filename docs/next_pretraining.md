@@ -399,7 +399,50 @@ quality with less total compute than training the large model from scratch (Net2
   goes through the base width D0 (check that grow composes it).
 - Test (small, a few GPU hours): d192 L4 on dataset A (TinyStories or Gutenberg) to a good loss -> grow to d384 L8 ->
   train on A + B with replay (B: Wikipedia / textbooks); against a d384 trained from scratch on the same total
-  tokens and compute; measure loss on A and on B, total compute, modelbench.
+  tokens and compute; measure loss on A and on B, total compute, modelbench. The compute half of this is now
+  answered (below); the curriculum-and-replay half is not.
+
+### Measured (2026-10-27): growth buys ~2x compute and no quality
+
+A scaled-down version of the test above, on fineweb-edu V=19683 (2M-token validation), d32-d128, 18-70M tokens per
+run. Every growth passed `grow --check` bit for bit. Three identical runs (d64 L4, 18M tokens) give the noise floor
+the rest should be read against: **sd 0.0019**, spread 0.0045. Wall-clock repeats to 0.3 % within one session but
+drifts ~10 % across sessions, so only compare wall times measured in the same chain.
+
+| question | answer |
+|---|---|
+| does growing reach a given loss for less compute? | yes, **~2.0x** |
+| does growing reach a better loss for the same tokens? | no: -0.017, +0.0095, -0.0032 (<= 5 sd, straddling zero) |
+| `--opt keep` or `--opt reset`? | keep, by more as the model deepens (total 0.1590 against 0.1401 over four rungs) |
+
+The saving is proportional to how much of training ran at the reduced size: a d32 L1 -> L16 ladder gave 2.25x, a
+width-first d32 L1 -> d64 L4 path 2.14x, a d64 L1 -> d128 L4 path 2.00x, but a **single late rung (L4 -> L8) only
+1.26x**. Quote the 2.00x: its arms and both from-scratch controls ran in one session, so their wall times are
+comparable. It no longer rests on interpolation -- a from-scratch run given 478 s (46M tokens) is still 0.0036
+behind what growth reached in 246.5 s.
+
+**Aspect ratio dominated everything else measured, by 20-50x.** At equal body parameters d64 L4 beat d32 L16 by
+0.188 (97 sd), and d128 L4 beat d64 L16 by 0.104 (53 sd), against a curriculum effect of ~0.01. Read this as a
+penalty for deep-and-narrow rather than a case for width: at a fixed L2, d64 -> d128 was worth only +0.0163, and the
+architecture effect halves per doubling. The bad shapes have aspect ratio D/L = 4; d768 L12 sits at 64, so this is
+no warning about the planned model. What it does say about the growth path is **do not let depth run ahead of
+width** -- the d192 -> d384 -> d768 plan above, which grows both, is the right shape.
+
+`--ffn` is exact and works, but is not worth using for speed: F8 -> F16 at d64 L4 makes the pre-growth phase only
+8 % cheaper, so there is nothing to save, and at 30M tokens grown (328 s, 5.3115) and from scratch (338 s, 5.3097)
+are 0.9 sd apart. Its use is adding capacity to a finished checkpoint. One trap worth repeating for any axis: with
+only a 6M-token decay after growing, F8 -> F16 recovered 26 % of the from-scratch gain and L4 -> L8 61 %, and the
+ffn gap looked damning; it closed entirely once the grown model got a real 12M stable phase. New units start at
+exactly zero output on every axis, so **judge a growth step only after a proper post-growth phase**, never off the
+decay alone.
+
+Operationally: set `wcap=268435456` for anything past ~50M tokens (a run died at 51.7M on the 2^29 guard, one row --
+layer 1 QKV row 89 at 24x the median scale; `wcap=0` is the default and bit-identical when nothing clips). And with
+sd 0.0019 at this scale, differences under ~0.01 are not worth chasing.
+
+Caveats before carrying any of this to d768: these runs are at 10-100 tokens per parameter (badly undertrained,
+which favours width), on V=19683 rather than 3^11, with a 2-9M-parameter body where the real model's embedding would
+dominate. Full detail, and the MoE measurements below, in PR #158's docs/growth_experiments.md.
 
 ## The tokenizer: a 3^11-token BPE, a trit E and a factored output head
 
@@ -863,6 +906,19 @@ work per token; decoding reads only the chosen experts.
   splitting would need a learned router with a real cost, and upcycling (copies) is the way to add experts. Exact
   conditional computation would need an FFN trained sparse (each token's top-k codes; the transcoder study found sparse
   triadic codes competitive at equal compute, docs/research_status.md): a later model change, not a retrofit.
+- Measured (2026-10-27), and a reason to keep this a later step: six expert configurations at d32-d64 on
+  fineweb-edu were **all worse than dense at matched active compute**. 3 experts top-2 reached 5.7594 (a trained
+  router was worth +0.033 over a frozen one) and top-1 was worse; 6 experts top-1 beat 3 but still trailed dense;
+  8 experts top-2 plateaued at train 5.93 against dense 5.77/5.84; fine-grained 16 experts x F=6 top-4 reached
+  5.9548 against dense F=12's 5.6549, with the gap *widening* during training. This is what the scaling literature
+  predicts -- the dense/MoE crossover sits near 400 tokens per parameter and these runs are at 10-100 -- so it is
+  not evidence against upcycling at d768, but it does mean a small-scale rehearsal will not show a win and should
+  not be used as the go/no-go.
+  Two bugs found on the way, neither visible in a loss curve (PR #158): `route_top2` scored tokens against a buffer
+  only the CPU reference path writes, so on GPU every dot product was zero, every score was the balancing bias
+  alone, and all 4096 tokens of a batch took the same expert pair, rotating each step; and its count atomic fired
+  64x per token. A model trained 123M tokens that way looked entirely normal. If experts are retried, **assert on
+  the routing counts, not on the loss**.
 - Test when it comes up: upcycle a trained checkpoint (pile5 or the next model) to 4 / 8 experts, top-1, check the
   upcycled forward equals the dense one bit for bit, then continue training against the dense model on the same
   tokens: loss, facts / capitals, step time.
