@@ -1,10 +1,123 @@
 # The long-context phase of the next pretraining (runs/next6): plan
 
-**Status: plan, nothing run.** Written 2026-10-21, with `runs/next6` at step ~46,800 of 317,449 (15 %). This is the
-plan for training `runs/next6` (docs/next_pretraining.md) at 4k and then 8k tokens before it ends. It gives the data
-inventory, the schedule, memory and wall-time estimates, the evaluation and go / no-go criteria, the risks, and the
-command lines. Step 0 lists the tools that still have to be built. The numbers come from the code and from earlier
-measurements (cited). None of them comes from a run of this phase.
+**Status: step 0 built, the stages not started (2026-10-26).** Written 2026-10-21, with `runs/next6` at step ~46,800
+of 317,449 (15 %), as the plan for training `runs/next6` (docs/next_pretraining.md) at 4k and then 8k tokens before
+it ends: the data inventory, the schedule, memory and wall-time estimates, the evaluation and go / no-go criteria, the
+risks, and the command lines. next6 has since finished (step_317449, val 3.194). Step 0, the tools, is built and
+dry-run: see [Step 0: what was built](#step-0-what-was-built-2026-10-26), which also lists what changed from the plan
+below (the lr, the W 512 per-head layout, L8's 3,973 steps). The sections after it are the plan as written, with its
+numbers corrected where step 0 changed them.
+
+## Step 0: what was built (2026-10-26)
+
+next6 moved its decay before the branch point: `sched.npy` = `[1, 31744, 268435, 6, 126980, 6554, 0, 317449, 0]`
+(`decay=0.4`: stable to step 190,469, then linear to 0.1× from step 190,470 to 317,449). So the plan's lrs (made for
+`decay=0.2`) are void. `step_293632` is 81.2 % into this decay, at 0.2688× the peak lr.
+
+- **The lr, exact.** A stage is a wsd run whose decay is next6's own decay, which began before the stage's step 1:
+  `lr=268435` (next6's peak), `decay_tokens=520110080` (next6's 126,980 decay steps × 4096 tokens), the default
+  `lr_min` (6554 in Q16, as next6; `lr_min=0.1` would give 6553), `warmup_tokens=0` (new: no warmup; before it a
+  warmup of at least one step at the full peak lr was forced), and `tokens=` such that the decay ends where next6's
+  does. In `wsd_factor` the progress of next6's step j is (j − 190469) / 126980.
+  - **L4** (4096 × 1, 4096 tokens a step as next6): step s is next6's step 293,632 + s. `tokens=97554432` (next6's
+    remaining 23,817 steps), `stop=15872` (= next6's step 309,504). lr **72159 → 41963** (Q32), equal to next6's at
+    every one of the 15,872 steps.
+  - **L8** (8192 × 1): step s holds next6's steps 309,503 + 2s and 309,504 + 2s and takes the lr of the first (the
+    lr at its first token). Its progress (s + 59517) / 63490 is exactly a wsd run of `tokens=32546816` (3,973 steps)
+    with the same `decay_tokens=520110080` (63,490 steps of 8192). lr **41959 → 26845** at step 3,973, next6's last
+    lr (step 317,449), equal to next6's at every step.
+  - Checked with the trainer's own `wsd_factor`: `hybrid_int_train lr SCHED FROM TO` (new mode) on the sched.npy the
+    dry runs wrote, `scripts/longctx/check_lr.sh`: 0 of 15,872 and 0 of 3,973 steps differ;
+    `tests/test_longctx_schedule.py`.
+  - Why `lr=` stays the peak: trit E's η and γ scale with lr_step / lr (`HM.set_etrit`'s lrpeak), as the lr
+    multipliers do. The plan's lr=117473 with lr_min=0.4859 would have given the same step lrs (to 0.03 %) but run
+    E's trit update at 2.3× next6's strength.
+- **L8 is 3,973 steps** (32,546,816 tokens), not 3,972: the 3,973rd ends on next6's last lr exactly. The phase's total
+  is 1,300,275,200 tokens, 4096 more than next6's 317,449 steps.
+- **The window layout: per head, W 512, sinks 1** (docs/next_pretraining.md "Window size on next6"), measured on the
+  branch point itself: `localwindow.py mass runs/next6/step_293632 1024 24` (24 long train documents; heads with
+  > 10 % of their mass beyond 512 keys back: 48 of 96, as at step 47616), then `localwindow.py heads MASS head512
+  OUT` (new mode): `scripts/longctx/window_heads_next6_W512.npy` (= `runs/longctx/window_heads_next6_W512.npy`), 60
+  of 96 heads local with W 512, global heads per layer 8 0 1 1 4 3 3 1 0 7 6 2 (step 47616's: 8 0 1 1 4 2 4 1 0 8 5
+  2). The stages give it as `window_heads=FILE sinks=1` (no `window=` / `global=`, which would replace it). It is
+  kept in L4's `window.npy`; L8 gives it again.
+- **The window sampler**, `examples/long_starts.tern` (tern; `tests/test_long_starts.py`), as §1 item 1 specifies:
+  documents found by scanning train.bin (21 s compiled), sources by (length, hash) against `tok/train.<source>.bin`
+  (passkey 2,596, mqar 2,396, bookqa 2,886, gutenberg 752 documents), exact counts per kind, shuffled. The recall
+  documents are taken in a shuffled order without repeats. The files (`scripts/longctx/make_starts.sh`):
+  - `data/next-pile/longctx_l4_starts.npy` (`long_starts DATA 4096 1 15872 61 long=0.55 recall=0.10
+    cap=gutenberg:0.25`): 8,730 long windows (2,182 Gutenberg; the books' natural share by windows is 41 %), 1,587
+    recall (passkey 567, mqar 479, bookqa 541; 1,587 distinct of the 3,327 documents ≤ 4096 tokens), 5,555 mix;
+    5,102 distinct long documents.
+  - `data/next-pile/longctx_l8_starts.npy` (`... 8192 1 3973 62 ... cap=gutenberg:0.30 recall_min=4097`): 2,185
+    long (656 Gutenberg; natural 59 %), 397 recall (passkey 133, mqar 108, bookqa 156) from the 4,285 documents of
+    4097-8192 tokens (the ones L4's recall windows could not use), 1,391 mix.
+  - Each with a `.json` summary. Checked against train.bin with numpy: every recall window starts a document of ≤ T
+    tokens, every long window lies inside one document.
+- **Recall evaluations at fixed lengths**, `examples/next_synth/recall_tasks.tern` (`tests/test_recall_tasks.py`):
+  `data/tasks/next_recall_{passkey,locks,mqar,bookqa}_{1024,2048,4096,8192}.jsonl`, 99 items each (33 per depth 10 /
+  50 / 90 %), 88-100 % of L tokens. `NEVER_TRAIN` (bench/tasks.py). docs/modelbench.md "Fixed-length recall". next6's
+  end at 1024: passkey 94.9 %, locks 28.3 %, mqar 1.0 %, bookqa 0 %; at 8192 passkey 0 (3 items checked).
+- **modelbench** (docs/modelbench.md): `--max-len N` (sequences past the trained window through a decoder of N
+  positions with the run's tables, scored at their targets only), `--needle-lens`, `--longctx-docs 1` (windows
+  inside one document) and longctx mode `own` (the checkpoint's own tables at every T). The adapter runs on the GPU
+  only with `TERN_DEVICE=gpu`: every command here sets it.
+- **The go / no-go**, one command per stage: `scripts/longctx/gonogo.sh l4` / `l8` (= `runs/longctx_gonogo.sh`): the
+  measurements of §5 on the before / after / control checkpoints (cached per checkpoint in `runs/longctx_eval/`),
+  then `examples/longctx_gonogo.tern` prints each criterion with PASS / FAIL and GO / NO-GO (exit 0 / 1; 2 when a
+  number is missing; `tests/test_longctx_gonogo.py`). ~1-2 h of GPU per checkpoint (an 8192-token recall item ~3.5
+  s, a longctx window at 8192 ~32 s); `QUICK=1` about halves it.
+- **The launch scripts** (not started): `scripts/longctx/longctx_4k.sh`, `longctx_8k.sh` (copies in `runs/`), and
+  `longctx_after_next6.sh` (waits for next6 to end, checks step_317449 and that no other trainer runs, starts L4).
+  Rerunning a stage's script resumes it. `DRY=1` runs 4 steps (`DRY_STEPS=N`) into `runs/longctx-dry-<stage>`;
+  `scripts/longctx/dry_run.sh 4k|8k` watches its memory.
+- **Dry runs** (2026-10-26, the GPU otherwise idle; the trainer of this branch, `runs/longctx/bin/hybrid_int_train`):
+
+  | stage | steps | footprint (top, peak) | swap | step time | tokens/s | val / vald at the end |
+  |---|---:|---:|---|---|---:|---|
+  | L4, 4096 × 1, from step_293632 | 30 | 5.5 GB | unchanged (1.3 GB) | 1.67 s over steps 1-10, ~2.15 s over 11-30 (3 AR + 1 diffusion) | ~1,900 | 3.277 / 3.847 (eval_tokens 8192) |
+  | L8, 8192 × 1, from step_293632 (no L4 yet) | 12 | 7.7 GB | unchanged (0.9 GB) | 4.3 s over steps 1-10, ~4.0 s over 11-12 | ~1,900-2,000 | 3.197 / 3.680 (16384) |
+
+  So L4 takes ~9.5 h and L8 ~4.5 h, longer than §4's estimate for W 512 (6.4 h + 4.4 h), and the memory is well under
+  §3's (≈ 9.9 / 11.7 GB). One 12-step L4 run took 3.9 s per step over its first 10 steps; the 30-step rerun, on the
+  same windows (the same losses to the last digit), 1.67 s: expect noise of that size on this machine.
+
+The commands (§7 has the plan's versions; these replace them):
+
+```sh
+R=/Volumes/PRO-G40/Code/ternary
+scripts/longctx/make_starts.sh            # the binaries (runs/longctx/bin), the starts files, copies into runs/
+runs/longctx_dry_run.sh 4k                # optional: 4 steps, memory watched (FROM=... for another checkpoint)
+runs/longctx_4k.sh                        # L4 (or: nohup runs/longctx_after_next6.sh &)
+runs/longctx_gonogo.sh l4                 # L4's go / no-go, and the table check (eval8192 vs eval8192y)
+YARN=8192 runs/longctx_8k.sh              # L8 (YARN=4096 if the table check keeps L4's tables)
+runs/longctx_gonogo.sh l8
+```
+
+L4's command (`runs/longctx_4k.sh`, TERN_DEVICE=gpu, under `caffeinate -s -i`, appending to `runs/next6-l4.out`):
+
+```sh
+runs/longctx/bin/hybrid_int_train train runs/next6-l4 stop=15872 ckpt_every=397 \
+    from=runs/next6/step_293632 from_opt=1 head=two groups=runs/next6/groups.npy etrit=1 egamma=0.0005 etau=0.05 \
+    efrac=5 elr=0 qlevels=4 data=data/next-pile starts=data/next-pile/longctx_l4_starts.npy seq=4096 batch=1 \
+    attn=recompute rope=yarn yarn=4096 yarn_base=1024 window_heads=runs/longctx/window_heads_next6_W512.npy sinks=1 \
+    mixed=4 dlen=2048 dblock=16 mask_id=8 \
+    sched=wsd tokens=97554432 warmup_tokens=0 decay_tokens=520110080 lr=268435 seed=61
+```
+
+L8's (`runs/longctx_8k.sh`, appending to `runs/next6-l8.out`; checkpoints every 99 steps, 2.5 %):
+
+```sh
+runs/longctx/bin/hybrid_int_train train runs/next6-l8 ckpt_every=99 \
+    from=runs/next6-l4/step_15872 from_opt=1 head=two groups=runs/next6/groups.npy etrit=1 egamma=0.0005 etau=0.05 \
+    efrac=5 elr=0 qlevels=4 data=data/next-pile starts=data/next-pile/longctx_l8_starts.npy seq=8192 batch=1 \
+    attn=recompute rope=yarn yarn=$YARN yarn_base=1024 window_heads=runs/longctx/window_heads_next6_W512.npy sinks=1 \
+    mixed=4 dlen=4096 dblock=16 mask_id=8 \
+    sched=wsd tokens=32546816 warmup_tokens=0 decay_tokens=520110080 lr=268435 seed=62
+```
+
+(The scripts use absolute paths.) L4 checkpoints every 397 steps (2.5 %: 39 + its end), L8 every 99 (40 + its end):
+~1 GB each, ~80 GB for both stages. The control checkpoints are next6's `step_309504` and `step_317449`.
 
 ## Summary
 
@@ -16,11 +129,12 @@ measurements (cited). None of them comes from a run of this phase.
   - What is missing is tooling, not data: a window sampler (the trainer draws windows uniformly, and at 4k most of
     them would span several short documents), recall evaluations at fixed lengths, and two small modelbench options.
 - **Schedule: in the decay, over its last 7.5 % of tokens.** The phase branches from `runs/next6/step_293632`
-  (37 × 7936, a checkpoint the run writes anyway). It is 62.5 % of the way through the decay, at 0.438× the peak
-  lr.
+  (37 × 7936, a checkpoint the run writes anyway). With next6's decay moved to `decay=0.4` it is 81.2 % of the way
+  through the decay, at 0.2688× the peak lr (the plan said 62.5 % and 0.438× for `decay=0.2`).
   - **L4**: 65.0M tokens (5.0 % of 1.30B) = 15,872 steps of 4096 × 1.
-  - **L8**: 32.5M tokens (2.5 %) = 3,972 steps of 8192 × 1.
-  - The lr continues next6's linear decay per token (L4: lr 117473 → 57081; L8: 57073 → 26845, the run's final lr).
+  - **L8**: 32.5M tokens (2.5 %) = 3,973 steps of 8192 × 1 (step 0: 3,973, not 3,972).
+  - The lr continues next6's linear decay per token, exactly (L4: lr 72159 → 41963; L8: 41959 → 26845, the run's
+    final lr; step 0).
   - The total stays at 1.300B tokens.
   - next6 itself runs on to its end unchanged and serves as the control.
   - Local / global attention starts at L4: `window=W global=4,9,10,11 sinks=1`, with W a parameter.
@@ -133,8 +247,9 @@ far more than enough: L4 at 55 % long windows reads ~36M tokens from 255M of ≥
 
 ### When: in the decay, as its last 7.5 %
 
-next6 is `sched=wsd decay=0.2`: stable to step 253,959, then linear to 0.1× over the last 63,490 steps (sched.npy
-`[1, 31744, 268435, 6, 63490, 6554, 0, 317449, 0]`).
+next6 was planned as `sched=wsd decay=0.2` (sched.npy `[1, 31744, 268435, 6, 63490, 6554, 0, 317449, 0]`) and then
+moved to `decay=0.4`: stable to step 190,469, then linear to 0.1× over the last 126,980 steps (sched.npy
+`[1, 31744, 268435, 6, 126980, 6554, 0, 317449, 0]`). The numbers below are for the moved decay.
 
 - *Before the decay*: rejected. The long steps would run at the peak lr. The 1k decay that followed would then
   anneal the model on short windows and wash out part of what the long phase taught.
@@ -155,21 +270,17 @@ end, and `step_317449` against L8's.
 
 | stage | from | seq × batch | steps | tokens | share of 1.30B | lr (Q32), start → end | rope | mixed |
 |---|---|---|---:|---:|---:|---|---|---|
-| (next6) | — | 1024 × 4 | 1 → 293,632 | 1,202.7M | 92.5 % | peak 268435, decay from step 253,960 | YaRN 4096 / 1024 | 2, dlen 1024 |
-| **L4** | next6/step_293632 | 4096 × 1 | 15,872 | 65.0M | 5.0 % | 117473 → 57081 | YaRN 4096 / 1024 (unchanged) | 4, dlen 2048 |
-| **L8** | next6-l4/step_15872 | 8192 × 1 | 3,972 | 32.5M | 2.5 % | 57073 → 26845 | YaRN 8192 / 1024 (see below) | 4, dlen 4096 |
+| (next6) | — | 1024 × 4 | 1 → 293,632 | 1,202.7M | 92.5 % | peak 268435, decay from step 190,470 | YaRN 4096 / 1024 | 2, dlen 1024 |
+| **L4** | next6/step_293632 | 4096 × 1 | 15,872 | 65.0M | 5.0 % | 72159 → 41963 | YaRN 4096 / 1024 (unchanged) | 4, dlen 2048 |
+| **L8** | next6-l4/step_15872 | 8192 × 1 | 3,973 | 32.5M | 2.5 % | 41959 → 26845 | YaRN 8192 / 1024 (see below) | 4, dlen 4096 |
 
-Total 1,300,267,008 tokens, 2,757 fewer than next6's 1,300,269,765.
+Total 1,300,275,200 tokens, 4096 more than next6's 317,449 steps (1,300,271,104).
 
-- **lr.** `from=` restarts the schedule over `tokens=`, so each stage is its own wsd run. It gets a one-step warmup
-  (`warmup_tokens=` = one step), and its decay covers the whole stage (`decay_tokens=` = `tokens=`), linear from
-  `lr=` to `lr_min=` × lr. Without `warmup_tokens=` a `from=` run would warm up from 0 over its first 10 %. The
-  values reproduce next6's lr at the corresponding token to within 0.03 % (`wsd_factor` evaluated at both ends and
-  in the middle):
-  - L4: step 1 is next6's step 293,633 (factor 28680 / 65536), so lr=117473. Its last step is next6's 309,504, so
-    lr_min=0.4859.
-  - L8: step k is next6's steps 309,504 + 2k (8192 tokens per step), so lr=57073 and lr_min=0.4704. The last step
-    is next6's final lr, 26845.
+- **lr** (superseded by step 0's exact schedule: next6's own decay continued with `warmup_tokens=0`,
+  `decay_tokens=520110080`, `lr=268435`). The plan as written: `from=` restarts the schedule over `tokens=`, so each
+  stage is its own wsd run with a one-step warmup and a decay over the whole stage from `lr=` to `lr_min=` × lr,
+  reproducing next6's lr to within 0.03 %. Its lr= (the stage's first lr, not the peak) would also have scaled trit
+  E's update by peak / lr.
   - `from_opt=1` keeps the momentum, the rule states and trit E's update state. A fresh optimizer cost loss in
     every earlier 4k fine-tune (docs/long_context.md "Fine-tuning at 4k": 3.761 → 3.759 against 3.731 with
     `from_opt=1` at the same step).
@@ -359,8 +470,8 @@ only). In that case, use a short L4-length decay or the fallback.
 - The long rules: raise the *recall* share (10 → 20 %), check the sampler's summary (windows really inside long
   documents), or use the after-decay fallback with fresh tables.
 
-**Early stop during L4.** Compare the 4k val of the first two checkpoints (steps 1984 and 3968) with the branch point's
-eval at 4k. If the 4k val rises by more than 0.05, stop and check the optimizer state (`from_opt=1` given, `E.tacc`
+**Early stop during L4.** Compare the 4k val of the checkpoints at steps 1985 and 3970 (L4 checkpoints every 397
+steps) with the branch point's eval at 4k (`runs/longctx_gonogo.sh l4 runs/next6-l4/step_01985` measures one). If the 4k val rises by more than 0.05, stop and check the optimizer state (`from_opt=1` given, `E.tacc`
 loaded).
 
 Note: `runs/bench-next6-39680-quick.out` ran modelbench with the adapter's default `--data data/mix/valid.bin`. That
@@ -394,7 +505,8 @@ checkpoints have no `E.tset.txt`, which postdates them):
 | schedule (`tokens lr lr_min warmup_tokens decay_tokens`) | wsd | new per stage | the new run's sched.npy | warmup from 0 over 10 %, cosine or no decay |
 | `seed=` | 6 | 61 / 62 | sched.npy | 0. With 6, the new run's step counters restart at 1, so the rounding and masking streams would repeat next6's first steps |
 | `from_opt=1` | — | 1 (first session only) | — | a fresh optimizer (a loss bump, new trit-E state) |
-| `ckpt_every=` | 7936 | 1984 / 993 | no (harmless) | every 10 % |
+| `ckpt_every=` | 7936 | 397 / 99 (2.5 %) | no (harmless) | every 10 % |
+| `stop=` | — | 15872 / none | no (L4's `tokens=` runs to next6's end: `stop=` ends the stage) | L4 runs on to 23,817 steps |
 
 Within a stage, a stopped L4 or L8 resumes by rerunning the *same* command. With `resume.npy` present, `from=`,
 `from_opt=`, the schedule options, `seq=` and `batch=` are then ignored or match. The unkept rows (`attn=`, the
@@ -428,8 +540,8 @@ script (§7) and rerun that script, never a hand-typed variant.
 
 ## 7. Commands
 
-Step 0, the tools, is a separate PR: the sampler, the recall tasks, and the modelbench options
-(§1 items 1-3). The commands below use them as specified there. Everything else exists on main.
+The plan's commands, kept for the record; **step 0's commands replace them** (its schedule, layout, L8 length and
+file names differ).
 
 ```sh
 R=/Volumes/PRO-G40/Code/ternary

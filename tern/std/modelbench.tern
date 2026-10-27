@@ -417,15 +417,21 @@ fn bench_induction(M: Model, c: Config) -> BenchResult {
             for _ in 0..n_seqs {
                 let half = _rand_tokens(L, c.tok_lo, M.vocab)
                 let seq = tensor(concat(half, half), "int64")
-                let lg = M.score(seq)
-                _check_logits(M, lg, 2 * L)
+                let ps = []
+                let ts = []
+                for t in 0..2 * L - 1 {
+                    if t != L - 1 {                # (row L - 1 predicts the second copy's first token: not scored)
+                        push(ps, t)
+                        push(ts, seq[t + 1])
+                    }
+                }
+                let rs = score_targets(M, [seq], [tensor(ps, "int64")], [tensor(ts, "int64")], true)[0]
                 let a = 0.0
-                for t in 0..L - 1 { a = a + nll_rank(lg[t], seq[t + 1]).0 }
+                for t in 0..L - 1 { a = a - rs[t][0] }
                 let b = 0.0
-                for t in L..2 * L - 1 {
-                    let (nll, above, equal) = nll_rank(lg[t], seq[t + 1])
-                    b = b + nll
-                    hits = hits + topk(above, equal, 1)
+                for t in L - 1..2 * L - 2 {
+                    b = b - rs[t][0]
+                    hits = hits + rs[t][1]
                 }
                 push(first, a / float(L - 1))
                 push(second, b / float(L - 1))
@@ -471,15 +477,18 @@ fn bench_recall(M: Model, c: Config) -> BenchResult {
                     push(seq, keys[j])
                     push(seq, vals[j])
                 }
-                let lg = M.score(tensor(seq, "int64"))
-                _check_logits(M, lg, 4 * K)
+                let ps = []
+                let ts = []
+                for q in 0..K {
+                    push(ps, 2 * K + 2 * q)        # the query key; row t predicts its value
+                    push(ts, seq[2 * K + 2 * q + 1])
+                }
+                let rs = score_targets(M, [tensor(seq, "int64")], [tensor(ps, "int64")], [tensor(ts, "int64")], true)[0]
                 let hit = 0.0
                 let s = 0.0
                 for q in 0..K {
-                    let t = 2 * K + 2 * q          # the query key; row t predicts its value
-                    let (nll, above, equal) = nll_rank(lg[t], seq[t + 1])
-                    s = s + nll
-                    hit = hit + topk(above, equal, 1)
+                    s = s - rs[q][0]
+                    hit = hit + rs[q][1]
                 }
                 push(accs, hit / float(K))
                 push(nlls, s / float(K))
@@ -492,37 +501,6 @@ fn bench_recall(M: Model, c: Config) -> BenchResult {
     }
     return r
 }
-
-# ------------------------------------------------------------------ long sequences: the last rows only
-
-# A model whose score of a long sequence would hold too many logits (n x V; a 3^11 vocabulary at 8k: 5.8 GB) may
-# register set_score_tail(f, from): f(tokens, k) -> the logits (k x V) of the last k positions of tokens only (row i:
-# after token n - k + i), the same numbers as those rows of score. needle and tasks then score every sequence longer
-# than `from` tokens through it (e.g. a decoder: a prefill, then k steps).
-let _TAIL: list[fn(tensor[int64, 1], int) -> tensor[float32, 2]] = []
-let _TAIL_FROM = [0]
-fn set_score_tail(f: fn(tensor[int64, 1], int) -> tensor[float32, 2], from: int) {
-    push(_TAIL, f)
-    _TAIL_FROM[0] = from
-}
-fn _tail(n) -> logic { return len(_TAIL) > 0 & n > _TAIL_FROM[0] }
-
-# the logits of the last k positions of tok (k x V): the tail scorer for a long sequence, else score's last rows
-fn _last_rows(M: Model, tok: tensor[int64, 1], k) -> tensor[float32, 2] {
-    let n = len(tok)
-    if _tail(n) {
-        let lg = _TAIL[0](tok, k)
-        let s = shape(lg)
-        if s[0] != k | s[1] != M.vocab {
-            panic(format("modelbench: {} score_tail gave logits of shape {}, expected [{}, {}]", M.name, s, k, M.vocab))
-        }
-        return lg
-    }
-    let lg = M.score(tok)
-    _check_logits(M, lg, n)
-    return lg[n - k..n]
-}
-fn _last_row(M: Model, tok: tensor[int64, 1]) -> tensor[float32, 1] { return _last_rows(M, tok, 1)[0] }
 
 # ------------------------------------------------------------------ needle: retrieval from natural text (RULER-style)
 
@@ -566,9 +544,10 @@ fn bench_needle(M: Model, c: Config, D: Data) -> BenchResult {
                     push(seq, v)
                     for j in at..L - 3 { push(seq, hay[j]) }
                     push(seq, k)
-                    let st = token_stats(_last_row(M, tensor(seq, "int64")), v)
-                    push(nlls, st.nll)
-                    acc = acc + topk(st.above, st.equal, 1)
+                    let rs = score_targets(M, [tensor(seq, "int64")], [tensor([L - 1], "int64")], [tensor([v], "int64")],
+                                           true)[0]
+                    push(nlls, -rs[0][0])
+                    acc = acc + rs[0][1]
                 }
                 _put(r, format("needle.{}.d{}.acc", L, depth), acc / float(n_seqs))
                 acc_all = acc_all + acc
@@ -686,50 +665,71 @@ fn _score_all(M: Model, seqs: list[tensor[int64, 1]]) -> list[tensor[float32, 2]
     return out
 }
 
+# Target-only scoring (set_score_targets): f(seqs, pos, tgt, greedy) -> for each sequence s, a (len(pos[s]), 2) float64
+# tensor whose row k is (the log-probability of token tgt[s][k] at position pos[s][k] of score(seqs[s]), the greedy
+# credit topk(above, equal, 1) of that token, or 0 when greedy is false). What every benchmark but lm / kl / speed /
+# consistency reads; an adapter that can get them without the full distribution of every position registers one (the
+# two-level head: examples/modelbench_hybrid.tern). Without it: score / score_many and token_stats, as it was.
+let _TGT: list[fn(list[tensor[int64, 1]], list[tensor[int64, 1]], list[tensor[int64, 1]], logic) -> list[tensor[float64, 2]]] = []
+fn set_score_targets(f: fn(list[tensor[int64, 1]], list[tensor[int64, 1]], list[tensor[int64, 1]], logic) -> list[tensor[float64, 2]]) {
+    push(_TGT, f)
+}
+
+fn score_targets(M: Model, seqs: list[tensor[int64, 1]], pos: list[tensor[int64, 1]], tgt: list[tensor[int64, 1]],
+                 greedy: logic) -> list[tensor[float64, 2]] {
+    if len(_TGT) > 0 { return _TGT[0](seqs, pos, tgt, greedy) }
+    let lgs = _score_all(M, seqs)
+    let out = []
+    for i in 0..len(seqs) {
+        let lg = lgs[i]
+        _check_logits(M, lg, len(seqs[i]))
+        let o = zeros("float64", [len(pos[i]), 2])
+        for k in 0..len(pos[i]) {
+            let st = token_stats(lg[pos[i][k]], tgt[i][k])
+            o[k][0] = -st.nll
+            if greedy { o[k][1] = topk(st.above, st.equal, 1) }
+        }
+        push(out, o)
+    }
+    return out
+}
+
+
 # For each option (ctx, cont): the log-likelihood of the continuation tokens after the context tokens (the sequence
 # cut from the left to the model's context; tokens cut off are not scored) and the greedy credit: the probability,
 # ties broken at random, that every continuation token is the model's top token
-fn _logliks(M: Model, ctxs: list[list[int]], conts: list[list[int]]) -> list[(float, float)] {
+fn _logliks(M: Model, ctxs: list[list[int]], conts: list[list[int]], greedy: logic) -> list[(float, float)] {
     let seqs = []
-    let los = []
-    let short = []                                  # the sequences scored together (the others: the tail scorer)
+    let pos = []
+    let tgt = []
     for i in 0..len(ctxs) {
         let seq = concat(ctxs[i], conts[i])
         let n = len(seq)
         let lo = 0
         if M.max_len > 0 & n - 1 > M.max_len { lo = n - 1 - M.max_len }
         push(seqs, tensor(slice(seq, lo, n - 1), "int64"))
-        push(los, lo)
-        if -_tail(n - 1 - lo) { push(short, seqs[i]) }
-    }
-    let lgs: list[tensor[float32, 2]] = []
-    if len(short) > 0 { lgs = _score_all(M, short) }
-    let out = []
-    let si = 0
-    for i in 0..len(ctxs) {
-        let seq = concat(ctxs[i], conts[i])
-        let n = len(seq)
-        let lo = los[i]
-        let first = 0                               # the row of lg that is row 0 of the sequence's logits
-        let lg = zeros("float32", [0, 0])
-        if _tail(n - 1 - lo) {
-            first = max(len(ctxs[i]) - 1 - lo, 0)
-            lg = _last_rows(M, seqs[i], n - 1 - lo - first)
-        } else {
-            lg = lgs[si]
-            si = si + 1
-            _check_logits(M, lg, n - 1 - lo)
-        }
-        let ll = 0.0
-        let greedy = 1.0
+        let p = []
+        let t = []
         for j in len(ctxs[i])..n {
             if j - 1 - lo >= 0 {
-                let st = token_stats(lg[j - 1 - lo - first], seq[j])
-                ll = ll - st.nll
-                greedy = greedy * topk(st.above, st.equal, 1)
+                push(p, j - 1 - lo)
+                push(t, seq[j])
             }
         }
-        push(out, (ll, greedy))
+        push(pos, tensor(p, "int64"))
+        push(tgt, tensor(t, "int64"))
+    }
+    let rows = score_targets(M, seqs, pos, tgt, greedy)
+    let out = []
+    for i in 0..len(ctxs) {
+        let ll = 0.0
+        let g = 1.0
+        for k in 0..len(pos[i]) {
+            ll = ll + rows[i][k][0]
+            g = g * rows[i][k][1]
+        }
+        if -greedy { g = 0.0 }
+        push(out, (ll, g))
     }
     return out
 }
@@ -800,7 +800,9 @@ fn bench_tasks(M: Model, c: Config, K: Tok) -> BenchResult {
                     push(conts, bpe.encode(tk, _at(it.choices, i)))
                 }
             }
-            let all = _logliks(M, ctxs, conts)
+            let want_greedy = false
+            for k in i0..i1 { want_greedy = want_greedy | items[k].target }
+            let all = _logliks(M, ctxs, conts, want_greedy)
             let o = 0
             for k in i0..i1 {
                 let it = items[k]
@@ -1138,6 +1140,36 @@ fn bench_consistency(M: Model, c: Config, D: Data) -> BenchResult {
             _put(r, "consistency.decoder_argmax_agree", float(agree) / float(T))
         }
         None => {}
+    }
+    # the adapter's target-only scorer (set_score_targets) against the full rows of score: its log p minus the row's
+    # entry (raw: 0 when score's rows are normalized log-probabilities, as the two-level head's) and minus the row's
+    # log-softmax (what the suite read before: the row's logsumexp, ulp-level then), and its greedy credits; for the
+    # data's next tokens and for each row's top token (a greedy credit of 1 / ties), on the first
+    # --consistency-targets-len tokens (default 64) of the first window
+    let T = _cap(M, min(c.len + 1, parse_int(opt(c, "consistency-targets-len", "64"))))
+    if len(_TGT) > 0 & T > 1 {
+        let tok = contiguous(D.tokens[0][0..T])
+        let a = M.score(tok)
+        let pos = tensor(range(T - 1), "int64")
+        let tg = contiguous(tok[1..T])
+        let top = zeros("int64", [T - 1])
+        for t in 0..T - 1 { top[t] = targmax(a[t]) }
+        let rss = _TGT[0]([tok, tok], [pos, pos], [tg, top], true)
+        let raw = 0.0
+        let dl = 0.0
+        let dg = 0.0
+        for (rs, ts) in [(rss[0], tg), (rss[1], top)] {
+            for t in 0..T - 1 {
+                let st = token_stats(a[t], ts[t])
+                raw = max(raw, abs(rs[t][0] - a[t][ts[t]]))
+                dl = max(dl, abs(rs[t][0] + st.nll))
+                dg = max(dg, abs(rs[t][1] - topk(st.above, st.equal, 1)))
+            }
+        }
+        _put(r, "consistency.targets_raw_max_abs_diff", raw)
+        _put(r, "consistency.targets_lp_max_abs_diff", dl)
+        _put(r, "consistency.targets_greedy_max_abs_diff", dg)
+        _put(r, "consistency.targets_positions", float(2 * (T - 1)))
     }
     return r
 }

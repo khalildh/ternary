@@ -28,6 +28,15 @@
 # A run with local / global attention (RUN/window.npy or CKPT/window.npy, hybrid_int_train window=): every forward and
 # the decoder use its windows (HM.set_window); the name says so.
 #
+# --max-len N (N > the trained window T, e.g. 4096 / 8192 on a 1024-token checkpoint; docs/long_context_phase.md):
+# needle, tasks and lm score sequences of up to N tokens instead of cutting them to T. A sequence longer than T goes
+# through a decoder of N positions with the run's tables (rope.npy's YaRN, qlevels, window.npy): the tokens before its
+# first scored position fed (on the GPU the batched prefill), then one step per position, scored at the target
+# positions only (a 3^11 head's n x V logits at 8k would be 5.8 GB). The decoder's logits are the training forward's
+# rows bit for bit, so below T both paths give the same numbers (--tail-from K sends every sequence of more than K
+# tokens through the decoder: the tests). longctx mode "own": the checkpoint's own tables at every T (rope.npy's YaRN
+# for L over T0, e.g. next6's 4096 tables at 8192), what the trainer's eval uses.
+#
 # --sparse THR.npy: sparse pairs, the cube's pair thresholds (NL, F^2) int64 (docs/integer_hybrid.md "Sparse pairs"),
 # in the score forward and the decoder alike; the model's name says so.
 #
@@ -134,6 +143,8 @@ if C.NG > 0 { Dec.load_groups(C, cfg.model) }       # (a two-level head: its map
 # A two-level head (cfg NG > 0; docs/integer_hybrid.md "Two-level head"): every score row and decoder step is its
 # log-probabilities log p(g(v)) + log p(v | g(v)) (float64 from the integer group scores gl and token scores lg, Q16;
 # rounded to float32), which the suite's log-softmax keeps as they are: rows of lg (n x V) and gl (n x NG)
+# (score, score_many, the decoder: lm, kl, speed, consistency; tasks / induction / recall / needle read only the target
+# tokens' log p: score_targets below, the same numbers, unless --full-dist 1).
 # By blocks of TL_ROWS rows: the float64 temporaries are several n x V tensors (V = 3^11: ~1.4 GB each at n = 1024)
 let TL_ROWS = 64
 fn two_level(lg: tensor[int32, 2], gl: tensor[int32, 2]) -> tensor[float32, 2] {
@@ -192,8 +203,9 @@ fn ctx_for(rows, T) -> HM.Ctx {
     return X
 }
 
-# the logits (Q16, len x V each) of sequences of at most T tokens, as rows of one batch (at most rows_for(T) of them)
-fn forward_rows(seqs: list[tensor[int64, 1]], T) -> list[tensor[float32, 2]] {
+# the training forward of sequences of at most T tokens as the rows of one batch (at most rows_for(T) of them): the
+# context, whose X.LOG / X.GL rows r T .. r T + len(seqs[r]) are sequence r's
+fn forward_batch(seqs: list[tensor[int64, 1]], T) -> HM.Ctx {
     let R = rows_for(T)
     let X = ctx_for(R, T)
     let tok = zeros("int64", [R * T])
@@ -201,6 +213,12 @@ fn forward_rows(seqs: list[tensor[int64, 1]], T) -> list[tensor[float32, 2]] {
     if GPU { gpu_batch_begin() }
     HM.logits(X, P, tok)
     if GPU { gpu_batch_end() }
+    return X
+}
+
+# the logits (Q16, len x V each) of sequences of at most T tokens, as rows of one batch (at most rows_for(T) of them)
+fn forward_rows(seqs: list[tensor[int64, 1]], T) -> list[tensor[float32, 2]] {
+    let X = forward_batch(seqs, T)
     let out = []
     for r in 0..len(seqs) {
         if C.NG > 0 {
@@ -212,19 +230,12 @@ fn forward_rows(seqs: list[tensor[int64, 1]], T) -> list[tensor[float32, 2]] {
     return out
 }
 
-# ---- long sequences (--max-len N > the trained window T: needle / tasks / lm past T): a decoder of N positions with
-# the run's tables (rope.npy's YaRN, qlevels, window.npy), made when first needed; score_tail(tok, k) feeds the first
-# n - k tokens (on the GPU the batched prefill: the same integers) and steps the last k, the logits of those k
-# positions only (B.set_score_tail: a 3^11 head's n x V logits at 8k would be 5.8 GB). The decoder's logits are the
-# training forward's rows bit for bit, so below T the two paths agree (--tail-from 0 sends everything here: tests).
+# ---- long sequences (--max-len): the decoder of MAXLEN positions, made when first needed
 let MAXLEN = max(C.T, parse_int(B.opt(cfg, "max-len", "0")))
 let TAIL_FROM = parse_int(B.opt(cfg, "tail-from", str(C.T)))
 let tail_dec = [Dec.new_opts(CY, P, 1, 1, false, [0, 0, 0])]     # (a placeholder until the first long sequence)
 let tail_on = [0]
-fn score_tail(tok: tensor[int64, 1], k: int) -> tensor[float32, 2] {
-    let n = len(tok)
-    if n > MAXLEN { panic(format("modelbench_hybrid: a sequence of {} tokens, --max-len is {}", n, MAXLEN)) }
-    if k < 1 | k > n { panic(format("modelbench_hybrid: score_tail of {} rows of {}", k, n)) }
+fn tail_decoder() {
     if tail_on[0] == 0 {
         let pf = 0
         if GPU { pf = Dec.PREFILL }
@@ -233,23 +244,54 @@ fn score_tail(tok: tensor[int64, 1], k: int) -> tensor[float32, 2] {
         tail_dec[0] = d
         tail_on[0] = 1
     }
-    let d = tail_dec[0]
+    return tail_dec[0]
+}
+# the full row (Q16 floats, V) of the decoder's logits lg
+fn dec_row(d, lg: tensor[int32, 2]) -> tensor[float32, 1] {
+    if C.NG > 0 { return two_level(lg, d.X.GL)[0] }
+    return cast(lg[0], "float32") * Q16
+}
+# the decoder's rows of tok at positions a..n-1 (row i: after token i), each passed to f(i, row): tokens 0..a-1 fed,
+# then a step per position
+fn tail_rows(tok: tensor[int64, 1], a: int, f: fn(int, tensor[float32, 1]) -> ()) {
+    let n = len(tok)
+    if n > MAXLEN { panic(format("modelbench_hybrid: a sequence of {} tokens, --max-len is {}", n, MAXLEN)) }
+    if a < 0 | a >= n { panic(format("modelbench_hybrid: tail rows from {} of {}", a, n)) }
+    let d = tail_decoder()
     Dec.reset(d)
-    let a = n - k
-    if a > 1 {
+    if a > 0 {
         let toks = []
         for t in 0..a { push(toks, contiguous(tok[t..t + 1])) }
         let lg0 = Dec.feed(d, toks)
-    } else if a == 1 {
-        let lg1 = Dec.step(d, contiguous(tok[0..1]))
     }
+    for i in a..n { f(i, dec_row(d, Dec.step(d, contiguous(tok[i..i + 1])))) }
+}
+fn score_tail(tok: tensor[int64, 1], k: int) -> tensor[float32, 2] {
+    let n = len(tok)
     let out = zeros("float32", [k, C.V])
-    for i in 0..k {
-        let lg = Dec.step(d, contiguous(tok[a + i..a + i + 1]))
-        if C.NG > 0 { out[i] = two_level(lg, d.X.GL)[0] } else { out[i] = cast(lg[0], "float32") * Q16 }
-    }
+    fn put(i: int, row: tensor[float32, 1]) { assign(out[i - (n - k)], row) }
+    tail_rows(tok, n - k, put)
     return out
 }
+# score_targets's rows (log p, greedy credit) of one long sequence through the decoder
+fn tail_targets(tok: tensor[int64, 1], pos: tensor[int64, 1], tgt: tensor[int64, 1], greedy: logic) -> tensor[float64, 2] {
+    let K = len(pos)
+    let out = zeros("float64", [K, 2])
+    if K == 0 { return out }
+    let a = tmin(pos)
+    fn put(i: int, row: tensor[float32, 1]) {
+        for k in 0..K {
+            if pos[k] == i {
+                let st = B.token_stats(row, tgt[k])
+                out[k][0] = -st.nll
+                if greedy { out[k][1] = B.topk(st.above, st.equal, 1) }
+            }
+        }
+    }
+    tail_rows(tok, a, put)
+    return out
+}
+fn is_long(n) -> logic { return n > TAIL_FROM | n > C.T }
 
 fn longest(seqs: list[tensor[int64, 1]]) -> int {
     let n = 0
@@ -259,7 +301,7 @@ fn longest(seqs: list[tensor[int64, 1]]) -> int {
 }
 
 fn score(tok: tensor[int64, 1]) -> tensor[float32, 2] {
-    if len(tok) > C.T { return score_tail(tok, len(tok)) }
+    if is_long(len(tok)) { return score_tail(tok, len(tok)) }
     return forward_rows([tok], bucket(longest([tok])))[0]
 }
 
@@ -267,7 +309,7 @@ fn score_many(seqs: list[tensor[int64, 1]]) -> list[tensor[float32, 2]] {
     let out = []
     let n = 0
     for s in seqs { n = max(n, len(s)) }
-    if n > C.T {
+    if is_long(n) {
         for s in seqs { push(out, score(s)) }
         return out
     }
@@ -281,10 +323,155 @@ fn score_many(seqs: list[tensor[int64, 1]]) -> list[tensor[float32, 2]] {
     return out
 }
 
-# ---- longctx: a decoder of T positions per (mode, T), the last one kept (B.set_long_score). Modes: plain (the
-# plain table), yarn (YaRN for the target T over the trained base), own (the checkpoint's own tables: rope.npy's
-# YaRN for L over T0 at every T, e.g. next6's 4096 tables at 8192; the plain table without rope.npy), what the trainer's
-# eval and the decoders use
+# ---- target-only scoring (B.set_score_targets) for a two-level head: the log-probability of the target token at
+# each scored position, and the greedy credit when asked, without the full V-entry distribution of every position.
+# log p(v) = log p(g(v)) + log p(v | g(v)) needs the group log-softmax (NG scores) and the log-softmax of g(v)'s S
+# members: two_level_rows's float64 operations on those entries only (the same values, the same per-row reductions
+# in members order), so each log p is the float32 the full row holds, bit for bit.
+# The greedy credit topk(above, equal, 1) over the full row, exactly: the target group's members are compared first
+# (one above the target: credit 0). Else a token of group h has log p <= log p(h) (its within-group log-softmax is
+# <= 0; the float64 and float32 roundings are far below the margin 0.001), so only the groups with
+# log p(h) >= log p(target) - 0.001 can hold a token above or equal to the target's float32 value: those are scored,
+# the most probable first, GREEDY_CHUNK groups at a time, stopping at the first token above.
+let GREEDY_CHUNK = 16
+let GMARGIN = 0.001
+let MPOS = [zeros("int64", [0])]
+if C.NG > 0 { MPOS[0] = HM.member_pos() }
+
+# log p(g) of rows of group scores (n x NG, Q16): two_level_rows's lpg (before its transpose)
+fn group_lp(gl: tensor[int32, 2]) -> tensor[float64, 2] {
+    let n = shape(gl)[0]
+    let g = cast(gl, "float64") * Q16
+    let mg = reshape(tmax(g), [n, 1])
+    return g - (tlog(reshape(tsum(texp(g - mg)), [n, 1])) + mg)
+}
+
+# the log-probabilities (float64, members order, K x S) of the members of group gk[k] at the flat logits' row rows[k],
+# that group's log p being lpk[k]: two_level_rows's lp of those (group, row) pairs
+fn group_block(lgf: tensor[int32, 1], rows: tensor[int64, 1], gk: tensor[int64, 1],
+               lpk: tensor[float64, 1]) -> tensor[float64, 2] {
+    let K = len(rows)
+    let idx = reshape(rows * C.V, [K, 1]) + take(HM.members(), gk)
+    let tm = cast(take(lgf, idx), "float64") * Q16
+    let mt = tmax(tm)
+    let lse_t = tlog(tsum(texp(tm - reshape(mt, [K, 1])))) + mt
+    return tm - reshape(lse_t - lpk, [K, 1])
+}
+
+# (log p, greedy credit or 0) of the tokens tgt at the context's logit rows base + pos
+fn target_rows(X: HM.Ctx, base, pos: tensor[int64, 1], tgt: tensor[int64, 1], greedy: logic) -> tensor[float64, 2] {
+    let K = len(pos)
+    let out = zeros("float64", [K, 2])
+    if K == 0 { return out }
+    let NG = C.NG
+    let S = HM.fdiv(C.V, NG)
+    let rows = pos + base
+    let lgf = reshape(X.LOG, [-1])
+    let lpg = group_lp(take(X.GL, rows))
+    let ar = HM.range_t(K)
+    let gk = take(HM.groups(), tgt)
+    let lpk = take(reshape(lpg, [-1]), ar * NG + gk)
+    let blk = cast(group_block(lgf, rows, gk, lpk), "float32")
+    let lt = take(reshape(blk, [-1]), ar * S + take(MPOS[0], tgt) - gk * S)
+    for k in 0..K { out[k][0] = lt[k] }
+    if -greedy { return out }
+    let above = tsum(cast(gt(blk, reshape(lt, [K, 1])), "int64"))
+    let equal = tsum(cast(eq(blk, reshape(lt, [K, 1])), "int64"))
+    for k in 0..K {
+        let a = above[k]
+        let e = equal[k]
+        if a == 0 {
+            let l = lt[k]
+            let lg = to_floats(lpg[k])
+            let cand = []
+            for h in 0..NG {
+                if h != gk[k] & lg[h] >= l - GMARGIN { push(cand, h) }
+            }
+            fn more_probable(x, y) { return lg[y] <=> lg[x] }
+            sort_by(cand, more_probable)
+            let i = 0
+            while i < len(cand) & a == 0 {
+                let j = min(i + GREEDY_CHUNK, len(cand))
+                let m = j - i
+                let lps = zeros("float64", [m])
+                for q in 0..m { lps[q] = lg[cand[i + q]] }
+                let b = cast(group_block(lgf, zeros("int64", [m]) + rows[k], tensor(slice(cand, i, j), "int64"), lps),
+                             "float32")
+                a = a + tsum(tsum(cast(gt(b, l), "int64")))
+                e = e + tsum(tsum(cast(eq(b, l), "int64")))
+                i = j
+            }
+        }
+        out[k][1] = B.topk(a, e, 1)
+    }
+    return out
+}
+
+fn score_targets(seqs: list[tensor[int64, 1]], pos: list[tensor[int64, 1]], tgt: list[tensor[int64, 1]],
+                 greedy: logic) -> list[tensor[float64, 2]] {
+    let out = []
+    let nmax = 0
+    for s in seqs { nmax = max(nmax, len(s)) }
+    if is_long(nmax) {                              # (--max-len: the long ones through the decoder, one at a time)
+        for r in 0..len(seqs) {
+            if is_long(len(seqs[r])) {
+                push(out, tail_targets(seqs[r], pos[r], tgt[r], greedy))
+            } else {
+                push(out, score_targets([seqs[r]], [pos[r]], [tgt[r]], greedy)[0])
+            }
+        }
+        return out
+    }
+    let T = bucket(longest(seqs))
+    let i = 0
+    CHK[0] = 0
+    CHKD[0] = 0.0
+    CHKD[1] = 0.0
+    while i < len(seqs) {
+        let j = min(i + rows_for(T), len(seqs))
+        let X = forward_batch(slice(seqs, i, j), T)
+        for r in i..j {
+            let rs = target_rows(X, (r - i) * T, pos[r], tgt[r], greedy)
+            if CHECK_TGT { check_targets(X, (r - i) * T, len(seqs[r]), pos[r], tgt[r], greedy, rs) }
+            push(out, rs)
+        }
+        i = j
+    }
+    if CHECK_TGT {
+        print(format("# check-targets {} positions: max |log p - full row| {}, max |greedy - full row| {}", CHK[0],
+                     CHKD[0], CHKD[1]))
+    }
+    return out
+}
+
+# --check-targets 1: every target row against the full two_level rows (the old path; slow), printed per call
+let CHECK_TGT = B.opt(cfg, "check-targets", "0") == "1"
+let CHK = [0]
+let CHKD = [0.0, 0.0]
+fn check_targets(X: HM.Ctx, base, n, pos: tensor[int64, 1], tgt: tensor[int64, 1], greedy: logic, rs: tensor[float64, 2]) {
+    let full = two_level(X.LOG[base..base + n], X.GL[base..base + n])
+    for k in 0..len(pos) {
+        let row = full[pos[k]]
+        CHKD[0] = max(CHKD[0], abs(rs[k][0] - row[tgt[k]]))
+        if greedy {
+            let st = B.token_stats(row, tgt[k])
+            CHKD[1] = max(CHKD[1], abs(rs[k][1] - B.topk(st.above, st.equal, 1)))
+        }
+        CHK[0] = CHK[0] + 1
+    }
+}
+
+# ---- the decoder: one row, the quantized K / V cache of the trained window
+let S = Dec.new_opts(CY, P, 1, C.T, GPU, [RY[1], QL[0], 0])
+HM.inference_only(S.X)
+fn reset() { Dec.reset(S) }
+fn step(token: int) -> tensor[float32, 1] {
+    let lg = Dec.step(S, tensor([token], "int64"))
+    if C.NG > 0 { return two_level(lg, S.X.GL)[0] }
+    return cast(lg[0], "float32") * Q16
+}
+
+# ---- longctx: a decoder of T positions per (mode, T), the last one kept (B.set_long_score)
 let long_key = [""]
 let long_dec = [S]
 fn long_score(tok: tensor[int64, 1], mode: str, T: int) -> tensor[float64, 1] {
@@ -340,5 +527,6 @@ if WF[0] != "" & HM.win_local(C, -1) {
     name = format("{}, local attention {} of {} heads (W {}, sinks {})", name, nloc, C.NL * C.H, wmax, wv[0])
 }
 B.set_score_many(score_many)
-B.run(Model { name: name, vocab: C.V, max_len: C.T, params: params + gains, weight_bits: 8 * params + 32 * (rows + gains),
+if C.NG > 0 & B.opt(cfg, "full-dist", "0") != "1" { B.set_score_targets(score_targets) }
+B.run(Model { name: name, vocab: C.V, max_len: MAXLEN, params: params + gains, weight_bits: 8 * params + 32 * (rows + gains),
               state_bits: state_bits, score: score, decoder: Some(Decoder { reset: reset, step: step }) }, cfg)

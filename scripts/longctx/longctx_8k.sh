@@ -11,6 +11,7 @@
 # Env: BIN, FROM (default runs/next6-l4/step_15872), RUN (default runs/next6-l8), YARN (8192, or 4096 if the table
 # check keeps L4's tables).
 R=/Volumes/PRO-G40/Code/ternary
+export TERN_DEVICE=${TERN_DEVICE:-gpu}
 P=$R/data/next-pile
 BIN=${BIN:-$R/runs/longctx/bin/hybrid_int_train}
 FROM=${FROM:-$R/runs/next6-l4/step_15872}
@@ -18,7 +19,7 @@ RUN=${RUN:-$R/runs/next6-l8}
 YARN=${YARN:-8192}
 HEADS=$R/runs/longctx/window_heads_next6_W512.npy
 STARTS=$P/longctx_l8_starts.npy
-for f in $BIN $FROM/cfg.npy $HEADS $STARTS; do [ -e $f ] || { echo "missing: $f"; exit 1; }; done
+for f in $BIN $FROM/E.npy $HEADS $STARTS; do [ -e $f ] || { echo "missing: $f"; exit 1; }; done
 # The schedule: L8's step s holds next6's steps 309503 + 2 s and 309504 + 2 s (8192 tokens, two of next6's steps) and
 # takes the lr of the first (the lr at its first token). In next6's wsd_factor the progress of step j is
 # (j - 190469) / 126980 = (s + 59517) / 63490, which a wsd run of 3973 steps with a decay of 63490 steps (= the same
@@ -33,7 +34,7 @@ OPTS=(from=$FROM from_opt=1 head=two groups=$R/runs/next6/groups.npy etrit=1 ega
 if [ "$DRY" = 1 ]; then
     RUN=$R/runs/longctx-dry-8k
     rm -rf $RUN
-    TERN_GC_STATS=1 perl -e 'alarm 180; exec @ARGV' $BIN train $RUN stop=4 ckpt_every=4 eval_tokens=16384 $OPTS
+    TERN_GC_STATS=1 perl -e 'alarm 180; exec @ARGV' $BIN train $RUN stop=${DRY_STEPS:-4} ckpt_every=${DRY_STEPS:-4} eval_tokens=16384 $OPTS
     exit $?
 fi
 echo "$(date '+%F %T') longctx_8k start: $RUN (yarn $YARN)" >> $R/runs/night.log

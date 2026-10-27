@@ -64,8 +64,10 @@ Options (the defaults are the **standard configuration**; compare runs only acro
 | `--name`, `--commit`, `--out` | | labels and the results file |
 | `--induction-seqs`, `--recall-seqs` | 16 | sequences per synthetic task and size |
 | `--needle-seqs`, `--needle-threshold` | 8, 0.5 | trials per needle length and depth; the accuracy an effective length must reach |
+| `--needle-lens` | 64,256,1024,4096 | the needle's lengths L (each run only up to the model's `max_len`) |
 | `--task-limit` | 0 (all) | items per task file |
-| `--longctx-lens`, `--longctx-seqs`, `--longctx-modes`, `--longctx-data` | 2048,4096,8192; 4; `score`; `--data` | longctx: the context lengths T, windows per length, the adapter's modes, the token file (uint16 `.bin`) |
+| `--longctx-lens`, `--longctx-seqs`, `--longctx-modes`, `--longctx-data` | 2048,4096,8192; 4; `score`; `--data` | longctx: the context lengths T, windows per length, the adapter's modes, the token file (its directory's `meta.json` dtype: uint16, uint32, trit11) |
+| `--longctx-docs` | 0 | 1: every longctx window inside one document of the file (documents end with token 0; a seeded order, each used once while there are more than the windows), so position p is p tokens into one text |
 | `--speed-prompt`, `--speed-gen` | 512, 128 | prompt and generated tokens of the speed test (llama-bench's pp512 / tg128) |
 | any other `--key value` | | passed to the adapter (`B.opt(cfg, "key", default)`) |
 
@@ -82,11 +84,11 @@ above the target's and `e` equal to it (the target's own included), top-k credit
 | `induction` | per L ∈ {16, 64, 256}: `nll_first`, `nll_second`, `gain` = first − second, `top1_second` | a random sequence of L tokens, then the same sequence again. A model that copies from context predicts the second copy well. The first token of each copy is not scored |
 | `recall` | per K ∈ {4, 16, 64}: `acc`, `nll` | K pairs (key value) with distinct keys, then every key again in random order. Scores the value after each repeated key: in-context associative memory (MQAR-like, made of ordinary tokens, so no model needs training on a special format) |
 | `needle` | per L ∈ {64, 256, 1024, 4096}: `acc`, `nll`, `d10.acc` / `d50.acc` / `d90.acc`; `effective_len` | needle in a haystack (RULER's retrieval task) made of tokens: a pair (key value) inserted at 10 / 50 / 90 % depth into L tokens of real evaluation text, the key again at the end; scores the value. The key is drawn among tokens absent from that text. `effective_len` is the longest L whose accuracy reaches `--needle-threshold` with every shorter L passing too (RULER's effective context length). Separates attention (exact lookup at any distance) from fixed-size state |
-| `tasks` | per file: `acc`, `acc_norm`, `chance`, `acc_se`, `items`, `skipped`, `hash` (target items: `acc`, `nll`, `ppl`) | multiple choice by log-likelihood, as lm-evaluation-harness: each choice's tokens are scored after the context's; `acc` takes the largest sum, `acc_norm` the largest sum per byte of the choice (the harness divides by characters). An empty context starts from `<\|endoftext\|>`. Context and choice are tokenized separately (the harness tokenizes them together and splits; pieces at the boundary can differ). Lines may be **BLiMP** (`{"sentence_good", "sentence_bad"}`: minimal pairs, no context), **HellaSwag** (`{"ctx", "endings", "label"}`, endings get a leading space) **generic** (`{"context", "choices", "gold"}`, used as given), **partial** (`{"contexts", "continuation", "gold"}`: one continuation scored after each context, WinoGrande's partial scoring in the harness; `acc` only) or **target** (`{"context", "target"}`: LAMBADA; `acc` = every target token is the model's top token, the harness's greedy match, and `nll` / `ppl` of the target); other lines are skipped and counted. `chance` is the mean of 1 / options. An adapter with a batched forward registers `B.set_score_many(f)` (the options of several items as rows of one batch, `--task-batch` options per call, default 8) |
+| `tasks` | per file: `acc`, `acc_norm`, `chance`, `acc_se`, `items`, `skipped`, `hash` (target items: `acc`, `nll`, `ppl`) | multiple choice by log-likelihood, as lm-evaluation-harness: each choice's tokens are scored after the context's; `acc` takes the largest sum, `acc_norm` the largest sum per byte of the choice (the harness divides by characters). An empty context starts from `<\|endoftext\|>`. Context and choice are tokenized separately (the harness tokenizes them together and splits; pieces at the boundary can differ). Lines may be **BLiMP** (`{"sentence_good", "sentence_bad"}`: minimal pairs, no context), **HellaSwag** (`{"ctx", "endings", "label"}`, endings get a leading space) **generic** (`{"context", "choices", "gold"}`, used as given), **partial** (`{"contexts", "continuation", "gold"}`: one continuation scored after each context, WinoGrande's partial scoring in the harness; `acc` only) or **target** (`{"context", "target"}`: LAMBADA; `acc` = every target token is the model's top token, the harness's greedy match, and `nll` / `ppl` of the target); other lines are skipped and counted. `chance` is the mean of 1 / options. An adapter with a batched forward registers `B.set_score_many(f)` (the options of several items as rows of one batch, `--task-batch` options per call, default 8). An adapter that can give log p(target) without the full distribution registers `B.set_score_targets(f)`: `f(seqs, pos, tgt, greedy)` -> per sequence a (len(pos), 2) float64 tensor of (log p of `tgt[k]` at position `pos[k]` of `score`, the greedy credit `topk(above, equal, 1)` or 0 when `greedy` is false); `tasks`, `induction`, `recall` and `needle` read only that (`lm`, `kl`, `speed`, `consistency` keep the full rows: top-5, calibration, KL, argmax). Without one: `score` / `score_many` and the full rows, as before |
 | `kl` | `mean`, `median`, `p99`, `max`, `same_top`, `dp_mean`, `dp_rms`, `tokens`, `hash` | KL(reference ‖ model) per token over the first `--kl-seqs` windows, the share of tokens where both put the same token on top, and Δp = p(target) − p_ref(target), as llama.cpp's `perplexity --kl-divergence` reports for quantized models. Run the reference (a float model) once with `--save-logprobs F` (F.meta records the data it saw), then every other model with `--kl-ref F`. The direct measure of what ternarization or a training method loses against a reference |
 | `speed` | `pp_tok_s`, `tg_tok_s`, `ttft_ms`, `tpot_ms`, `tpot_p50_ms` / `p90` / `p99`, `step_ms_first` / `_last`, `prompt`, `gen` | llama-bench's two numbers: prompt processing (`score` on 512 tokens) and generation (128 greedy tokens through the decoder) in tokens / s; the serving metrics: time to first token (the prompt through the decoder), time per output token and its percentiles over every generated token of every rep. `step_ms_first` (early in the prompt) against `step_ms_last` (end of the generation) shows whether a step's cost grows with the context (KV cache) or stays constant (recurrent state). Noisy on a shared machine |
 | `memory` | `params`, `weight_mib`, `bits_per_param`, `state_kib@n` for n ∈ {256, 1024, 4096, 16384} | weight storage in the model's own format, and the inference state after n tokens. Both are as the adapter reports them (conventions below) |
-| `consistency` | `repeat_identical`, `fingerprint`, `decoder_max_abs_diff`, `decoder_argmax_agree` | whether score is deterministic, and whether the decoder agrees with score on the first 64 tokens. The fingerprint hashes the logits rounded to 1/1024, so runs on two machines or two commits can be checked for the same computation |
+| `consistency` | `repeat_identical`, `fingerprint`, `decoder_max_abs_diff`, `decoder_argmax_agree`; with a target scorer `targets_raw_max_abs_diff`, `targets_lp_max_abs_diff`, `targets_greedy_max_abs_diff`, `targets_positions` | whether score is deterministic, and whether the decoder agrees with score on the first 64 tokens; the target scorer (`set_score_targets`) against score's full rows on the first `--consistency-targets-len` tokens (default 64), for the data's next tokens and each row's top token: its log p minus the row's entry (raw), minus the row's log-softmax, and its greedy credit minus the full row's. The fingerprint hashes the logits rounded to 1/1024, so runs on two machines or two commits can be checked for the same computation |
 | `longctx` (opt-in) | per mode and T: `nll@a-b` (buckets [0, 256), [256, 512), [512, 1024), [1024, 2048), [2048, 4096), [4096, 6144), [6144, 8192), ... cut at T), `nll`, `nll_se`, `delta` (the last bucket − positions [0, 1024)), `secs_per_window`, `hash`; `offset.i`, `seqs` | the loss by position on `--longctx-seqs` windows of T + 1 tokens of long text (`--longctx-data`; seeded random offsets, the same for every T and mode: the window of T is the first T + 1 tokens of the longest's), at each T of `--longctx-lens`: whether a model keeps using a context longer than it was trained on (`delta` ≤ 0) or its loss climbs past the trained window. An adapter registers `B.set_long_score(f)`, f(tokens, mode, T) → the log-probabilities of tokens[1..] (float64), and names its modes (e.g. RoPE variants) in `--longctx-modes`; without it the modes are `score` (M.score, up to `max_len`). Series `longctx.MODE.T.nll` (per window) pair in the compare tool |
 
 A benchmark whose sequence is longer than the model's `max_len` is skipped. The LM windows are cut to
@@ -229,7 +231,7 @@ uv run python -m tern examples/modelbench_compare.tern runs/bench_hybrid.jsonl -
 suite (`lm,induction,recall,needle,tasks,memory,consistency,speed` on every file of `data/tasks/`), then the chat checks
 below, and appends one record (the suite's JSON line plus `chat.*` metrics, the `chat.err` series and the replies) to
 `runs/bench_hybrid.jsonl`. The metrics print as each part finishes (`# NAME done (S s)` after each part and
-`# TASK acc A (N items, S s)` after each task file; `TERN_LINE_BUFFERED=1` keeps them flowing into a redirected log).
+`# TASK acc A (N items, S s)` after each task file; they reach a redirected log as they are printed: tern/README.md, Output).
 `--device gpu` (default) runs the forward on the GPU in batches of at most 8 sequences
 (it shares the GPU with a training run: ~35 min per checkpoint while one trains, and the trainer slows ~20 %);
 `--device cpu` gives the same integers on the tensor code, ~3x slower. `--bigram` adds the bigram floor (Witten-Bell
@@ -246,6 +248,21 @@ time, compiled CPU and GPU equal the interpreter). The decoder (`examples/hybrid
 training forward (`consistency.decoder_max_abs_diff` 0 on the real checkpoints too). `memory` counts the int8 copies
 the products read (8 bits per weight, a 32-bit scale per row, 32-bit gains); the checkpoint stores int16 masters for
 training. `state_kib@n` is the packed K / V cache (4 bits per 9-level entry, a 32-bit scale per head vector).
+A two-level head (cfg NG > 0, V = 243 x 729 for next6) turns each scored row into V float64 log-probabilities
+(`two_level`), which dominated the run: so the adapter registers a target scorer (`B.set_score_targets`) that computes
+only what `tasks`, `induction`, `recall` and `needle` read. log p(v) = log p(g(v)) + log p(v | g(v)) takes the group
+log-softmax (243 scores) and the log-softmax of g(v)'s 729 members, `two_level`'s float64 operations restricted to those
+entries, so each log p is the float32 the full row holds, bit for bit (`consistency.targets_raw_max_abs_diff` 0;
+against the full row's log-softmax, which the suite read before, the difference is that row's logsumexp, ~1e-7). The
+greedy credit (LAMBADA's acc, induction / recall / needle top-1) is exact too: a member of the target's group above it
+gives 0; else a token of group h has log p <= log p(h), so only the groups with log p(h) >= log p(target) - 0.001 are
+scored, the most probable first, until one holds a token above. `lm` (top-5, calibration), `kl`, `speed` and
+`consistency` keep the full rows. `--full-dist 1` turns the target scorer off (the old path, for comparisons);
+`--check-targets 1` checks every target row against the full rows (slow). On next6/step_317449 (GPU forward,
+`TERN_THREADS=2`, a shared machine): ~7,000 task positions over every task kind give the full rows' log p exactly
+(max |difference| 0) and the same greedy credits; 100 items of each task the same item-by-item results; HellaSwag 300
+items 163 s -> 15 s, LAMBADA 300 items 243 s -> 6 s, next_recall 20 items 58 s -> 3.6 s, every standard task file
+at 100 items 213 s -> 19 s (the forward is most of what is left).
 `--sparse THR.npy` (adapter and `bench.run`; the chat checks too) zeroes the cube's weak pairs by per-pair thresholds
 in `score` and the decoder alike (docs/integer_hybrid.md "Sparse pairs"): the run's name gets ` sparse=THR`, and only
 the decoder is faster (`speed`'s `tg_tok_s`, `tpot_ms`); `score` stays a dense GEMM on the zeroed pair code.
@@ -270,6 +287,33 @@ scored section and the decoder use YaRN for L over T0 (q's table with the attent
 the model's name gets `, YaRN L over T0`, and longctx's `yarn` mode is YaRN for each target T over T0 (`plain`: the
 plain table). Without `rope.npy` nothing changes (tested: `test_yarn_checkpoint_*`; the Python scorers that load a
 checkpoint, `intref_hybrid_decode.load_params` → `cfg.yarn`, the lens / edit / caption forwards, do the same).
+longctx's mode `own` is the checkpoint's own tables at every T (YaRN for L over T0 from `rope.npy`, e.g. next6's
+4096 tables at 8192; the plain table without one): what the trainer's `eval seq=T` uses.
+
+**Longer than the trained window: `--max-len N`** (the long-context phase, docs/long_context_phase.md: a 1024-token
+checkpoint scored at 4k / 8k). The model's `max_len` becomes N, so `needle` (with `--needle-lens ...,4096,8192`) and
+`tasks` score sequences of up to N tokens instead of cutting them to their last T. A sequence longer than T goes
+through a decoder of N positions with the run's tables (`rope.npy`, `qlevels.npy`, `window.npy`): the tokens before
+its first scored position fed (on the GPU the batched prefill), then one decoder step per position, each scored at its
+target only (a 3^11 head's n × V logits at 8k would be 5.8 GB). The decoder's logits are the training forward's rows
+bit for bit, so `--tail-from K` (every sequence of more than K tokens through the decoder) gives the same metrics as
+the batched forward (`tests/test_modelbench_hybrid.py` `test_long_sequences_through_the_decoder`). On the GPU an
+8192-token item takes ~3.5 s (next6, d768 L12). The adapter's device: set `TERN_DEVICE=gpu` (unset, it runs on the
+CPU).
+
+**Fixed-length recall** (`examples/next_synth/recall_tasks.tern`, docs/long_context_phase.md §1 item 2):
+`data/tasks/next_recall_<kind>_<L>.jsonl`, kinds `passkey` (one pass key), `locks` (2-5 named pass keys, one asked),
+`mqar` (16 key : value pairs, the first query) and `bookqa` (a held-out book passage, a sentence near the depth to
+continue), L = 1024 / 2048 / 4096 / 8192 tokens of the 3^11 tokenizer (88-100 % of L, context + target as the tasks
+bench counts them), 99 items each, 33 at each depth 10 / 50 / 90 % (items in depth order; the `err` series splits by
+depth). Target items: `acc` is the exact match of the answer (greedy), `nll` its log-likelihood. Built from held-out
+filler (`data/next-pile/tmp/filler.valid.txt`) and books (`data/mix/text/gutenberg.valid.txt`); `NEVER_TRAIN`.
+
+```sh
+uv run python -m tern.compiler examples/next_synth/recall_tasks.tern -o build/recall_tasks
+./build/recall_tasks data/tasks 7 data/next-pile/tmp/filler.valid.txt data/mix/text/gutenberg.valid.txt \
+    data/next/tokenizer.json          # lens=1024,2048,4096,8192 n=99 kinds=passkey,locks,mqar,bookqa
+```
 
 ### Tasks
 
@@ -301,8 +345,8 @@ Training splits, for later task fine-tuning only, in `data/tasks/train/` (same f
 1. Never train on a file of `data/tasks/*.jsonl` (the evaluation files), nor on the chat-check questions. Fine-tune
    only on `data/tasks/train/`, which is decontaminated against all evaluation files; rebuild it with `bench.tasks`
    after adding an evaluation task.
-2. Keep `lambada_openai`, `blimp`, `capitals`, `facts`, `facts_big`, `arith_add`, `arith_mul` (`NEVER_TRAIN` in
-   `bench/tasks.py`) out of every fine-tuning run, training splits included: they are the check that a gain on the
+2. Keep `lambada_openai`, `blimp`, `capitals`, `facts`, `facts_big`, `arith_add`, `arith_mul` and the
+   `next_recall_*` files (`NEVER_TRAIN` in `bench/tasks.py`) out of every fine-tuning run, training splits included: they are the check that a gain on the
    trained tasks generalizes rather than fits their format. Report them next to the trained tasks.
 3. Compare only records with the same task file hashes (`tasks.X.hash`; the compare tool refuses to pair others) and
    the same `data.hash`. A task fine-tune changes what a task measures: report the base checkpoint beside it.
