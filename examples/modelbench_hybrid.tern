@@ -121,6 +121,15 @@ for f in [RUN + "/qlevels.npy", cfg.model + "/qlevels.npy"] {
     if file_exists(f) { QL[0] = load_tensor(f, "int64", 1)[0] }
 }
 HM.set_qlevels(QL[0])
+# the sparse gate on the codes (hybrid_int_train codegate=; RUN/codegate.npy or CKPT/codegate.npy): every forward of
+# the tensor code; the GPU decoder does not gate the codes yet, so such a model runs here with TERN_DEVICE=cpu
+for f in [RUN + "/codegate.npy", cfg.model + "/codegate.npy"] {
+    if file_exists(f) {
+        let g = load_tensor(f, "int64", 1)
+        HM.set_codegate(g[0], g[1], g[2])
+    }
+}
+if HM.codegate()[0] != 0 & GPU { panic("modelbench_hybrid: a model with gated codes (codegate.npy): TERN_DEVICE=cpu (the GPU decoder does not gate the codes yet)") }
 # local / global attention (hybrid_int_train window=): CKPT/window.npy or RUN/window.npy, for every forward and decoder
 let WF = [""]
 for f in [RUN + "/window.npy", cfg.model + "/window.npy"] {

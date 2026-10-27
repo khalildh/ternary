@@ -897,6 +897,61 @@ def codes(p, cfg):
     return c8, ac, n
 
 
+# The sparse gate on the codes (the trainer's codegate=; docs/next_pretraining.md "Sparse gate on the FFN codes"): a
+# vector [mode, K, pos] (RUN/codegate.npy; None or mode 0: off, today's integers). mode 1 "topk:K": per half-row of
+# the projections p keep the K largest |p| (equal values in index order, as tern's topk); mode 2 "relu": keep p > 0.
+# pos 0 "post": the codes as without the gate (the l2norm over the whole half), then c8 := 0 off the kept coordinates;
+# pos 1 "pre": p := 0 off the kept coordinates, then the codes of the gated p (its l2norm over the kept ones).
+# Backward: the gradient only through the coordinates the gate keeps, read from the tape: post: dc := 0 where c8 = 0
+# (before the l2norm's backward), pre: dp := 0 where the gated p = 0 (after it). (A kept coordinate whose c8 rounds to 0
+# (post) or whose p is 0 (pre) passes no gradient either: it does not reach the cube.)
+GATE_MODES = {"topk": 1, "relu": 2}
+GATE_POS = {"post": 0, "pre": 1}
+
+
+def parse_codegate(spec, pos="post"):
+    """[mode, K, pos] of the trainer's codegate=SPEC (topk:K, relu, off / "") and codegate_pos=post|pre."""
+    if spec in ("", "off", "0", None):
+        return [0, 0, 0]
+    name, _, k = spec.partition(":")
+    assert name in GATE_MODES, f"codegate={spec}: topk:K, relu or off"
+    K = int(k) if name == "topk" else 0
+    assert pos in GATE_POS, f"codegate_pos={pos}: post or pre"
+    return [GATE_MODES[name], K, GATE_POS[pos]]
+
+
+def gate_on(gate):
+    return gate is not None and int(gate[0]) != 0
+
+
+def gate_keep(p, F, gate):
+    """The gate's keep mask (N, 2F) bool of the projections p (N, 2F), per half."""
+    mode, K = int(gate[0]), int(gate[1])
+    if mode == 2:
+        return p > 0
+    assert mode == 1 and 1 <= K <= F, f"codegate topk:{K}: K in 1..F ({F})"
+    keep = np.zeros(p.shape, bool)
+    rows = np.arange(p.shape[0])[:, None]
+    for h in range(2):
+        a = np.abs(p[:, h * F:(h + 1) * F])
+        idx = np.argsort(-a, axis=-1, kind="stable")[:, :K]
+        keep[rows, h * F + idx] = True
+    return keep
+
+
+def gated_codes(p, cfg, gate=None):
+    """(p', c8, ac, n): the codes of p (N, 2F) through the gate (None / off: p' = p, codes(p, cfg)); p' is the gated p
+    (pos pre) or p (post), the projections the backward reads."""
+    if not gate_on(gate):
+        return (p,) + codes(p, cfg)
+    keep = gate_keep(np.asarray(p, I64), cfg.F, gate)
+    if int(gate[2]) == 1:
+        p = np.where(keep, p, 0)
+        return (p,) + codes(p, cfg)
+    c8, ac, n = codes(p, cfg)
+    return (p, np.where(keep, c8, 0), ac, n)
+
+
 def pair(c8, ac, cfg):
     F = cfg.F
     xy = (c8[:, :F, None] * c8[:, None, F:]).reshape(-1, F * F)
@@ -1032,13 +1087,24 @@ def rope_bwd(dy, cfg, table):
     return B.irope_bwd(np.asarray(dy).reshape(cfg.B, cfg.T, cfg.D), pos, cfg.H, table).reshape(cfg.N, cfg.D)
 
 
-def codes_bwd(dXY, c8, ac, p, n, cfg):
+def codes_bwd(dXY, c8, ac, p, n, cfg, gate=None):
+    """dp (N, 2F) Q24 from dXY; with a gate (gated_codes) only through its kept coordinates: post dc := 0 where c8 =
+    0, pre dp := 0 where p (the gated p) = 0."""
     F = cfg.F
     d3 = np.asarray(dXY, I64).reshape(-1, F, F)
     cx, cy = c8[:, :F], c8[:, F:]
     sx = (d3 * cy[:, None, :]).sum(axis=-1)
     sy = (d3 * cx[:, :, None]).sum(axis=-2)
     dc = np.concatenate([satc(rshr(rshr(sx, 8) * ac[:, 1:2], 24)), satc(rshr(rshr(sy, 8) * ac[:, 0:1], 24))], axis=-1)
+    if gate_on(gate) and int(gate[2]) == 0:
+        dc = np.where(np.asarray(c8) != 0, dc, 0)
+    dp = _l2_bwd(dc, p, n, F)
+    if gate_on(gate) and int(gate[2]) == 1:
+        dp = np.where(np.asarray(p) != 0, dp, 0)
+    return dp
+
+
+def _l2_bwd(dc, p, n, F):
     dp = np.zeros(dc.shape, I64)
     for h in range(2):
         P = p[:, h * F:(h + 1) * F]
@@ -1267,7 +1333,7 @@ class Trainer:
                  attn="stored", attn_chunk=256, yarn=0, yarn_t0=0, etrit=0, eeta=ETRIT_ETA, egamma=ETRIT_GAMMA,
                  efrac=ETRIT_FRAC, escale=0, teacher=None, teacher_topk=0, mixed=0, mask_id=MASK_ID, dcap=DIFF_CAP,
                  dmode="full", dblock=16, dlen=0, dbatch=0, qlevels=0, groups=None, teacher_flat=False,
-                 elazy=0, lr_mult=None, window=None, lora=0, lora_sites=SITES, lora_par=None):
+                 elazy=0, lr_mult=None, window=None, codegate=None, lora=0, lora_sites=SITES, lora_par=None):
         """gain_wd=1: weight decay on the RMSNorm gains as on the matrices (the rule before the gains were exempted;
         the trainer's gain_wd=1). attn="recompute": the forward keeps each attention row's m and Ss instead of its
         probabilities and the backward recomputes them by chunks of attn_chunk query rows (attn_bwd_recompute; the
@@ -1305,7 +1371,9 @@ class Trainer:
         of a step is lr m_n >> 16, its weight decay that // 10 (trit E: its eta, gamma, escale follow lr_E). window:
         local / global attention, the window vector [S, W(l, h)...] (window_layout; RUN/window.npy; None or all W = 0:
         every head global, the default): every layer's attention, forward and backward, stored and recomputed, the AR
-        and the diffusion steps (the window on top of their mask) and the teacher's forward.
+        and the diffusion steps (the window on top of their mask) and the teacher's forward. codegate: the sparse gate
+        on the codes [mode, K, pos] (gated_codes, codes_bwd; RUN/codegate.npy; None or mode 0: off), every forward and
+        backward of the step (the teacher's forward too).
         lora = r > 0: low-rank adapters of rank r on lora_sites of every layer (docs/lora.md; lora_names, lora_init or
         lora_par: the adapters' integers, e.g. a checkpoint's): a site's output gets B quant(A x) (x its input: the
         norm output for qkv and xy, the attention output for o, the pair code for C, lin_pair; added as lin's
@@ -1357,7 +1425,7 @@ class Trainer:
                 assert getattr(cfg, "NG", 0), "teacher_flat: a two-level student"
                 tc, tg = Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, cfg.B, cfg.T, cfg.CQ, cfg.DI, cfg.D0), None
             self.teacher = Trainer(tc, teacher, seed, attn=attn, attn_chunk=attn_chunk, yarn=yarn, yarn_t0=yarn_t0,
-                                   qlevels=qlevels, groups=tg, window=window)  # (its forward as the student's: the trainer's)
+                                   qlevels=qlevels, groups=tg, window=window, codegate=codegate)  # (its forward as the student's: the trainer's)
         assert 0 <= teacher_topk <= min(cfg.V, 256), "teacher_topk: K in 0..min(V, 256)"
         self.teacher_topk = teacher_topk
         assert mixed >= 0 and dmode in ("full", "bd3")
@@ -1388,6 +1456,10 @@ class Trainer:
         # clamp before it is RoPE's, whose backward (rope_bwd) is the plain one, as without qlevels.
         assert 0 <= qlevels <= 13, "qlevels: 0..13 (4: two trits, 1: ternary)"
         self.qlevels = qlevels
+        self.codegate = list(codegate) if gate_on(codegate) else None
+        if self.codegate is not None:
+            assert self.codegate[0] in (1, 2) and self.codegate[2] in (0, 1), f"codegate {codegate}"
+            assert self.codegate[0] != 1 or 1 <= self.codegate[1] <= cfg.F, f"codegate topk:K: K in 1..F ({cfg.F})"
 
     def lcfg(self, l):
         """The cfg of layer l's attention: self.cfg with its heads' windows (with_window), self.cfg without any."""
@@ -1499,7 +1571,7 @@ class Trainer:
                                                                 I32MAX)), P_MAX)
             else:
                 p = lin(mq, ma, self.W8(f"{l}.xy"), self.e(f"{l}.xy"), 16, P_MAX)
-            c8, ac, nn = codes(p, cfg)
+            p, c8, ac, nn = gated_codes(p, cfg, getattr(self, "codegate", None))
             xy, axy = pair(c8, ac, cfg)
             L.update(p=p, c8=c8, ac=ac, n=nn, xy=xy, axy=axy)
             x = cube(xy, axy, self.W8(f"{l}.C"), self.e(f"{l}.C"), xm, cfg, None if self.thr is None else self.thr[l])
@@ -1567,7 +1639,7 @@ class Trainer:
                 dxy = satc(dxy + self.lora_bwd(G, L, l, "C", dx, xyl, L["axy"], 40, sl, t))
             if tr:
                 G[f"{l}.C"] = lin_dw(dx, L["axy"], L["xy"], 40, se, ctr(j + 3, 1), cube_sqd=S)
-            dp = codes_bwd(dxy, L["c8"], L["ac"], L["p"], L["n"], cfg)
+            dp = codes_bwd(dxy, L["c8"], L["ac"], L["p"], L["n"], cfg, getattr(self, "codegate", None))
             dhm = lin_dx(dp, self.e(f"{l}.xy"), self.W8(f"{l}.xy"), se, ctr(j + 2, 0))
             if self.has_lora(l, "xy"):
                 dhm = satc(dhm + self.lora_bwd(G, L, l, "xy", dp, L["mq"], L["ma"], 24, sl, t))

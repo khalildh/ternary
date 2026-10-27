@@ -1120,6 +1120,39 @@ fn qlevels_of(kept) {
     return parse_int(opt("qlevels", str(L)))
 }
 
+# The sparse gate on the codes (codegate=topk:K | relu | off, codegate_pos=post (the default) | pre; HM.set_codegate,
+# tern/intref_hybrid.py gated_codes; docs/next_pretraining.md "Sparse gate on the FFN codes"): [mode, K, pos] of the
+# options over the kept one (RUN/codegate.npy of a resume, a branch, from= or an evaluated checkpoint's run; absent:
+# off), set in HM. Off (the default): today's integers.
+fn codegate_of(kept) -> list[int] {
+    let g = [0, 0, 0]
+    if kept != "" {
+        let t = load_tensor(kept, "int64", 1)
+        g = [t[0], t[1], t[2]]
+    }
+    let s = opt("codegate", "")
+    if s == "off" | s == "0" {
+        g = [0, 0, 0]
+    } else if s == "relu" {
+        g = [2, 0, g[2]]
+    } else if len(s) > 5 && substr(s, 0, 5) == "topk:" {
+        g = [1, parse_int(substr(s, 5, len(s))), g[2]]
+    } else if s != "" {
+        panic(format("codegate={}: topk:K, relu or off", s))
+    }
+    let ps = opt("codegate_pos", "")
+    if ps == "post" { g[2] = 0 } else if ps == "pre" { g[2] = 1 } else if ps != "" { panic("codegate_pos=post or pre") }
+    if g[0] == 0 { g = [0, 0, 0] }
+    HM.set_codegate(g[0], g[1], g[2])
+    return g
+}
+fn codegate_name(g: list[int]) -> str {
+    let w = "post"
+    if g[2] == 1 { w = "pre" }
+    if g[0] == 1 { return format("topk:{} {}", g[1], w) }
+    return format("relu {}", w)
+}
+
 # Local / global attention (docs/integer_hybrid.md "Local / global attention"; HM.set_window): the window vector [S,
 # W(0, 0), .., W(NL - 1, H - 1)] of the options over the kept one (RUN/window.npy of a resume, a branch or from=):
 # window=W every head local with the last W keys (0: none local, every head global: drops the kept layout) but the
@@ -1229,6 +1262,7 @@ if mode == "steps" {
     setup_groups(c, dir)                                # (a two-level head: DIR/groups.npy)
     HM.set_qlevels(qlevels_of(""))
     HM.set_window(c, window_of(c, ""))
+    let _cg = codegate_of("")
     let P = HM.from_float(c, load_tensor(dir + "/params.npy", "float32", 1), seed)
     set_freeze(c)
     setup_lora(c, lora_of([]), seed, "", false)
@@ -1315,7 +1349,8 @@ fn fill_window(path, mpath, st: list[int], B, T, tok: ints, tgt: ints) -> int {
 # cfg; 1 ternary; a resumed run keeps its cfg.npy), codeq= (the codes' levels: 127 default; <= 45 runs the cube's
 # products in one pass on the GPU), qlevels= (quantized queries: 4 two trits, 1 ternary, 0 int32 q, the default;
 # trained straight through, kept in RUN/qlevels.npy: qlevels_of below), window= global= local= window_heads= sinks=
-# (local / global attention, kept in RUN/window.npy: window_of below), seed=, eval_tokens=, ckpt_every=, stop=, data=, vocab= dim= layers= heads= ffn_dk= batch= seq=
+# (local / global attention, kept in RUN/window.npy: window_of below), codegate=topk:K|relu codegate_pos=post|pre (a
+# sparse gate on the FFN's codes, kept in RUN/codegate.npy: codegate_of below), seed=, eval_tokens=, ckpt_every=, stop=, data=, vocab= dim= layers= heads= ffn_dk= batch= seq=
 # from=STATE (fine-tune: start from a checkpoint's parameters, e.g. RUN/step_04883, with its cfg (the model's shape
 # options and kvq= / codeq= are ignored; batch= and seq= set the batch's shape) and a fresh optimizer: momentum 0, new
 # rule states; from_opt=1 keeps the checkpoint's momentum and rule states; the lr schedule (cos or wsd) restarts over
@@ -1624,6 +1659,17 @@ fn train(run) {
         print(format("queries: quantized per head vector, levels -{}..{}", ql, ql))
     } else if file_exists(run + "/qlevels.npy") {
         remove(run + "/qlevels.npy")
+    }
+    let gk = ""
+    if have { gk = run_file(run, "codegate.npy") } else if branch != "" { gk = run_file(branch, "codegate.npy") } else if opt("from", "") != "" {
+        gk = run_file(opt("from", ""), "codegate.npy")
+    }
+    let cg = codegate_of(gk)
+    if cg[0] != 0 {
+        save_tensor(run + "/codegate.npy", ints_tensor(cg))
+        print(format("codes: sparse gate {}", codegate_name(cg)))
+    } else if file_exists(run + "/codegate.npy") {
+        remove(run + "/codegate.npy")
     }
     let wk = ""
     if have { wk = run_file(run, "window.npy") } else if branch != "" { wk = run_file(branch, "window.npy") } else if opt("from", "") != "" {
@@ -2038,6 +2084,7 @@ if mode == "eval" {
     let ry = yarn_of(c, rope_file(dir), t_cfg)             # (a YaRN run's tables: its rope.npy)
     if len(ry) == 2 { HM.set_yarn(ry[0], ry[1]) }
     HM.set_qlevels(qlevels_of(run_file(dir, "qlevels.npy")))  # (a run with quantized queries: its qlevels.npy)
+    let _cg = codegate_of(run_file(dir, "codegate.npy"))          # (a run with gated codes: its codegate.npy)
     HM.set_window(c, window_of(c, run_file(dir, "window.npy")))   # (local / global attention: its window.npy)
     mixed_rows(c)
     let X = HM.ctx(c, GPU)
@@ -2221,6 +2268,7 @@ if mode == "acts" {
     let L = parse_int(opt("layer", "-1"))
     if L < 0 | L >= c0.NL { panic(format("acts: layer= 0..{}", c0.NL - 1)) }
     HM.set_window(c0, window_of(c0, run_file(dir, "window.npy")))   # (local / global attention: its window.npy)
+    let _cg = codegate_of(run_file(dir, "codegate.npy"))          # (gated codes: its codegate.npy)
     let site = opt("site", "resid")
     let sc = 0
     if site == "mid" {
@@ -2437,6 +2485,7 @@ if mode == "splice" {
     let path = opt("bin", opt("data", "data") + "/valid.bin")
     let clean = opt("clean", "0") == "1"
     setup_groups(c0, dir)                               # (a two-level head: its map)
+    let _cg = codegate_of(run_file(dir, "codegate.npy"))          # (gated codes: its codegate.npy)
     let X = HM.ctx(sub_cfg(c0, c0.NL - L - 1, B), GPU)
     let P = load_sub(dir, L + 1, c0.NL)
     let XC = X
