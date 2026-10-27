@@ -1,0 +1,6 @@
+layers glob,glob,glob,glob,glob,glob,glob,glob params 2.03M
+step 250 loss 5.3088 val 5.4459 (566s)
+step 500 loss 4.6201 val 4.9839 (1109s)
+step 750 loss 4.2730 val 4.7162 (1649s)
+step 1000 loss 4.3164 val 4.5544 (2178s)
+step 1200 loss 4.3854 val 4.4984 (2611s)
