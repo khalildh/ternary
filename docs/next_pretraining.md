@@ -489,6 +489,36 @@ Two things the d768 run settled:
   contribution at layer 0 is generic rather than pathological: its cube grows the stream ~80x (median |x| 934 ->
   74640), so the identity explains none of the outgoing variance.
 
+### Measured (2026-10-27): an earlier layer's work stays legible at the top of the stack
+
+The precondition for a model that can talk about its own activations without being shown them. Reporting on a
+*later* layer would cost at least as much as running it, and on the *same* layer is self-reference, so the only
+feasible version is reporting on what the model has already done -- which needs the earlier layer's work to still
+be present further up the stream. `scripts/research/selfknow.py` recovers layer L's FFN codes (the unit a
+transcoder reads) from the residual stream entering layer M > L with a ridge probe, fit on half the tokens and
+scored on the other half. No training of the model.
+
+On `base-v3` (d768 L12, 24576 tokens), layer 0's codes read off the **final** stream twelve layers later:
+**R^2 0.720**, and **54.5 %** of its top-8 units out of 160 named correctly, against 12.3 % for naming the same
+eight every token and 6.4 % for the shuffled control. Over every (L, M) pair the decay flattens rather than
+vanishing -- mean R^2 0.931 / 0.850 / 0.789 / 0.747 / 0.717 / 0.692 at gaps 1 / 3 / 5 / 7 / 9 / 11. The stream
+dilutes earlier layers' work; it does not erase it. Decay is also *slower* at d768 than at d128 (0.819 against
+0.608 at gap 4), so depth does not sink this.
+
+Two controls carry the result, and the first changes how a small-model run reads. "Always name the same features"
+is a strong baseline when there are few units: at d128, F=8 means top-8 of 16, nearly half, so an 89 % overlap is
+only +35 pp over static. At d768, F=80 means top-8 of 160 and the same measurement is **+62 pp**. Small-F models
+understate this effect for a structural reason, so do not tune on them. The shuffled control (layer M's state
+against a different token's codes) sits at chance, 6-9 %, with R^2 strongly negative, so the probe has learned
+token-specific structure rather than marginal statistics.
+
+What this does and does not establish: the information a self-report would need is present where the report would
+be generated, and a linear read suffices, which is a lower bound on what the model itself could do. It is not the
+same as the model being able to *say* it. That needs a report head, and then a causal check -- edit the activation
+with the fact-editing machinery and see whether the report moves; if it does not, the head is confabulating, which
+is the default failure of anything trained to describe itself. The probe is also thin (12288 fit tokens for a
+768-wide fit, ridge-absorbed), so these scores are conservative.
+
 ## The tokenizer: a 3^11-token BPE, a trit E and a factored output head
 
 The current tokenizer (data/mix/tokenizer.json: byte-level BPE, 32768 tokens, ByteLevel pre-splitting only) merges
