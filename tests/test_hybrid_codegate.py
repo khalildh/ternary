@@ -13,11 +13,13 @@ import numpy as np
 import pytest
 
 from tern import intref_hybrid as IH
+from tern import intref_hybrid_decode as HD
 from tern import target
 from tern.compiler import build
 
 ROOT = Path(__file__).resolve().parent.parent
 PROG = ROOT / "examples" / "hybrid_int_train.tern"
+GEN = ROOT / "examples" / "hybrid_int_gen.tern"
 needs_compiled = pytest.mark.skipif(not target.RUNS_COMPILED, reason="needs clang on Apple Silicon")
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -194,3 +196,34 @@ def test_run_keeps_codegate_resume_eval(tmp_path, exe):
     assert float(out.split()[-1]) != float(val)
     run(cap(exe) + ["train", str(o)] + shape + common, CPU)
     assert not (o / "codegate.npy").exists()
+
+
+@needs_compiled
+def test_decoders_read_codegate(tmp_path, exe):
+    """A gated run's checkpoint: the reference decoder (HD.load_params reads codegate.npy into cfg.codegate) equals
+    the gated training forward position by position, and the compiled CPU decoder (hybrid_int_gen, the tensor code's
+    codes) equals it; the GPU decoder refuses the model (it does not gate yet)."""
+    data = tmp_path / "data"
+    data.mkdir()
+    rng = np.random.default_rng(36)
+    rng.integers(0, 70, 30000).astype(np.uint16).tofile(data / "train.bin")
+    rng.integers(0, 70, 5000).astype(np.uint16).tofile(data / "valid.bin")
+    a = tmp_path / "a"
+    run(cap(exe) + ["train", str(a), "codegate=topk:3", "codegate_pos=pre", "vocab=70", "dim=32", "layers=2",
+                    "heads=2", "ffn_dk=6", "batch=2", "seq=32", "eval_tokens=256", f"data={data}", "tokens=640",
+                    "ckpt_every=10"], CPU)
+    ck = a / "step_00010"
+    cfg = IH.Cfg.load(a)
+    cfg, par = HD.load_params(str(ck), cfg)
+    assert cfg.codegate == [1, 3, 1]
+    toks = np.fromfile(data / "valid.bin", np.uint16)[:32].astype(np.int64)
+    dec = HD.Decoder(cfg, par, tmax=32)
+    want = np.stack([dec.step(np.array([t]))[0] for t in toks])
+    c1 = IH.Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, 1, 32, cfg.CQ)
+    assert np.array_equal(IH.Trainer(c1, par, codegate=[1, 3, 1]).forward(toks, toks)["logits"], want)
+    assert not np.array_equal(IH.Trainer(c1, par).forward(toks, toks)["logits"], want)
+    gen = tmp_path / "gen"
+    build(GEN.read_text(), gen, GEN)
+    pre = tmp_path / "dec_cpu"
+    run(cap(gen) + [str(ck), "ids=" + ",".join(map(str, toks)), f"check={pre}"], CPU)
+    assert np.array_equal(np.load(f"{pre}_dec.npy"), want)

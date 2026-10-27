@@ -87,6 +87,7 @@
 # head; score= uses log p(group) + log p(token | group).
 
 import hybrid_int_decode as Dec
+import hybrid_int_model as HM
 import bpe
 
 extern {
@@ -177,6 +178,15 @@ for f in [CK + "/../qlevels.npy", CK + "/qlevels.npy"] {
     if file_exists(f) { QK[0] = load_tensor(f, "int64", 1)[0] }
 }
 let QL = parse_int(opt("qlevels", str(QK[0])))
+# the sparse gate on the codes (CKPT/codegate.npy or its run's, hybrid_int_train codegate=): the CPU decoder (the
+# tensor code's codes) applies it; the GPU decoder's fused kernels (dn_cube, dn_pairs) do not yet
+for f in [CK + "/../codegate.npy", CK + "/codegate.npy"] {
+    if file_exists(f) {
+        let g = load_tensor(f, "int64", 1)
+        HM.set_codegate(g[0], g[1], g[2])
+    }
+}
+if HM.codegate()[0] != 0 & GPU { panic("hybrid_int_gen: a model with gated codes (codegate.npy): decode with TERN_DEVICE=cpu (the GPU decoder does not gate the codes yet)") }
 if opt("qtrit", "0") == "1" { QL = 4 } else if opt("qtrit", "0") != "0" { panic(format("qtrit={}: 0 or 1", opt("qtrit", ""))) }
 # local / global attention: the checkpoint's window.npy (CK/window.npy, else its run's; hybrid_int_train window=),
 # window=FILE another window vector, window=0 every head global
