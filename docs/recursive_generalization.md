@@ -1,6 +1,11 @@
 # Recursive generalization in the integer hybrid: a pilot
 
-**Status: pilot (2026-10-27).** Goodfire's "Neural Networks Are Already Clean" (Cammarata 2026,
+**Status: pilot done (2026-10-27).** Short answer: the raw code coordinates are mostly *not* clean (29 of 45
+unexplained) and no cleaner than random rotations of the code space, so the code basis is not privileged; the bilinear SVD
+units are cleaner (23 of 45 with one job or related jobs, vs 13 of 45), and the attention heads are the cleanest
+(17 of 24), the reverse of the predicted order for (b) vs (c). Related multi-job units outnumber unrelated ones in
+every kind, but the development traces cannot tell root from branch: in 13 of 16 related units every job is already there
+at the first kept checkpoint (10% of training). Goodfire's "Neural Networks Are Already Clean" (Cammarata 2026,
 https://already-clean.goodfire.com/) argues that apparent polysemanticity is mostly *recursive generalization*: a
 neuron generalizes along one axis, then sprouts outward in ways that are easy to follow locally ("iy" -> "diy" -> "do
 it yourself"). Generalization predicts that a unit's several jobs are locally related (they share a surface or
@@ -81,4 +86,187 @@ contradicts it (ties at the first kept checkpoint, 10% into training, are uninfo
 
 ## Results
 
-(to be filled)
+### What was run
+
+All on the CPU (`TERN_DEVICE=cpu TERN_NO_GPU=1`, 2 threads, `nice`), beside the L8 training run; peak RSS 1.7 GB
+(3.0 GB once, for the bit-for-bit check against lens/patching.py). scripts/research_recgen/:
+
+| step | script | time |
+|---|---|---|
+| check the forward (codes c8 and heads' O equal to HybridRef's, 8 windows) | check_forward.py | ~1 min |
+| activations of the final checkpoint, 4096 windows (1.06 ms / token) | collect.py | 3.6 min |
+| units, judge files (A only), judge-free proxies | units.py | ~3 min |
+| the judge's explanations as predicates, committed before scoring | explanations.py | (reading) |
+| scoring on B | score.py | ~1 min |
+| 13 checkpoints x 1024 B windows | dev_collect.sh | 14 min |
+| development traces | dev.py | ~2 min |
+
+Outputs in runs/recgen/ (judge_{a,b,c}.md are what the judge read; scores.json, summary.json, dev.json, proxies.json).
+
+### Deviations from the protocol
+
+- **The coverage thresholds were applied to the 24 contexts shown** (16 top + 8 from ranks 17-200), with a main job
+  at >= 2/3 of them (not ~80%) for "one job": the tail sample is more varied than the top, and many units sat at
+  60-75%. Units near the line are listed below as borderline; the B scores are the check.
+- **One predicate reads the next token** (b.L10.u5+: "the next token is an -ing verb"). Its activation is a
+  prediction of what follows, and no left-context description fits.
+- **Near-duplicate windows.** Windows are random offsets, so a long document can give several top contexts
+  (a tkinter `jan22=Button(text=` file, a `traj.phases` numeric log, one 19th-century novel). They inflate a few top
+  lists (a.L2.x70+, a.L2.x3+, b.L10.u10-); the B split is by window, not by document, so B can share documents with A.
+
+### Counts
+
+Pre-registered class: the judge's class on A, moved to unexplained when its explanation loses on B (BA < 0.6). 95%
+Wilson intervals in brackets.
+
+| kind | n | one job | related jobs | unrelated jobs | unexplained | B verdicts win / tie / lose | median BA |
+|---|---|---|---|---|---|---|---|
+| (a) raw code coordinates | 45 | 7 (16%) [8-29%] | 6 (13%) [6-26%] | 3 (7%) [2-18%] | 29 (64%) [50-77%] | 7 / 24 / 14 | 0.64 |
+| (b) bilinear SVD units | 45 | 13 (29%) [18-43%] | 10 (22%) [13-36%] | 6 (13%) [6-26%] | 16 (36%) [23-50%] | 10 / 27 / 8 | 0.68 |
+| (b) without the 5 boundary-token units | 40 | 8 (20%) | 10 (25%) | 6 (15%) | 16 (40%) | | |
+| (c) attention heads | 24 | 12 (50%) [31-69%] | 5 (21%) [9-40%] | 1 (4%) [1-20%] | 6 (25%) [12-45%] | 8 / 10 / 6 | 0.67 |
+| Goodfire, Qwen3-32B neurons | | ~90% | ~7% | | 2-4% | | |
+
+The judge's own classes on A, before B: (a) 7 / 6 / 5 / 27, (b) 14 / 11 / 6 / 14, (c) 16 / 6 / 2 / 0. B moved 2 + 2 + 6
+units to unexplained (and no unit the judge called unexplained was promoted: the pre-registration does not allow it).
+
+By layer (pre-registered; one / related / unrelated / unexplained): (a) L2 3 / 4 / 2 / 6, L6 1 / 2 / 1 / 11, L10 3 / 0 / 0
+/ 12; (b) L2 6 / 4 / 2 / 3, L6 2 / 2 / 2 / 9, L10 5 / 4 / 2 / 4; (c) L2 5 / 2 / 0 / 1, L6 5 / 1 / 1 / 1, L10 2 / 2 / 0 / 4.
+Layer 6 is the least readable for both FFN kinds; layer 2 the most.
+
+"Explained" (one + related): (a) 13 / 45 vs (b) 23 / 45, Fisher two-sided p = 0.052 (0.18 without the boundary-token
+units); (a) vs (c) 13 / 45 vs 17 / 24, p = 0.001; (b) vs (c) p = 0.13. Unrelated (superposition) is rare in every kind
+and not different between (a) and (b) (3 vs 6, p = 0.48).
+
+An exploratory B-only class (the jobs whose predicates cover >= 15% of B's 50 top contexts) gives (a) 23 / 4 / 3 / 15,
+(b) 31 / 3 / 2 / 9, (c) 14 / 4 / 0 / 6: the judge's predicates are narrow (median recall 0.34 at a median fpr of 0.01), so
+on B second jobs often fall under 15% and units read as one job. It is reported for completeness; it is not the
+pre-registered count.
+
+**The scores are low against Goodfire's.** Most explanations tie: they are specific (false positives ~1-5% of random
+positions) but recall only a third of the held-out top contexts, because they are keyword lists and token families
+written from 24 contexts. The "unexplained" share is therefore an upper bound for what an explanation of this form can
+capture, more than a measure of the unit's mess; the comparison between kinds (same judge, same predicate language) is
+the result, the absolute rates are not comparable with Goodfire's.
+
+### Raw coordinates are not a privileged basis (judge-free)
+
+Over many more units, the share of a unit's 100 top A contexts taken by its single most common current token (and the
+median effective number of distinct tokens there), for every raw coordinate (both poles), 160 random unit directions
+per layer in the same code halves (both poles), the top 20 eigen-directions of each half's unfolding of C (both poles),
+and the top 40 bilinear units (both poles):
+
+| layer | raw (320) | random directions (320) | C's mode eigen-directions (80) | bilinear units (80) |
+|---|---|---|---|---|
+| 2 | 0.20 / 31 tokens | 0.20 / 33 | 0.25 / 32 | 0.36 / 12 |
+| 6 | 0.16 / 40 | 0.17 / 39 | 0.22 / 30 | 0.22 / 34 |
+| 10 | 0.15 / 47 | 0.14 / 45 | 0.19 / 32 | 0.20 / 45 |
+
+Share of units whose top token holds >= 50% of the top 100: raw 6.9 / 2.5 / 1.3%, random 5.9 / 3.1 / 0.9%, bilinear 25 /
+7.5 / 10% (layers 2 / 6 / 10). **A raw code coordinate is exactly as token-selective as a random direction in its code
+half**: the int8 absmax rounding and the ternary weights do not privilege the coordinates enough to show. The
+directions the weights single out (C's unfoldings, and more so the bilinear pairs) are more selective. This is the
+hypothesis's part (a), and it does not depend on the judge.
+
+### Examples (raw contexts in runs/recgen/judge_*.md; scores on B)
+
+**Clean, one job.** *b.L2.u10-* (layer 2, the 11th output direction of C, its top singular pair): the list ' and'
+after a comma, "A, B, and C". 188 of its 200 top A contexts are ' and'; on B recall 0.98, fpr 0.00, BA 0.99.
+
+    their heritage, culture, language, beliefs,[[ and]] experiences - all
+    the Mississippi River. Thousands of Creeks, Chickasaws,[[ and]] Choctaws fought
+    George Washington, Thomas Jefferson, Benjamin Franklin,[[ and]] Alexander Hamilton.
+
+A raw coordinate that is clean: *a.L10.y33+*, the preposition governed by the preceding verb or adjective ("map[[ to]]",
+"aware[[ of]]", "given[[ on]]", "compared[[ to]]"), BA 0.81. A head: *c.L2.h6*, the second conjunct after "and" / "or"
+(attends the conjunction, p ~0.95), BA 0.99.
+
+**Recursive branch, with its axis.** *b.L2.u3+*: the copula ' is' after a subject noun phrase ("Atopic dermatitis[[ is]] a
+chronic", "Alabama[[ is]] one of the"; 132 of the top 200) and the assignment ' =' in code ("delta_weights_h_o[[ =]]
+np.zeros", "self.knn_classifier[[ =]] KNeighbors"; 45 of 200). Axis: syntactic, the predication / definition operator
+after a subject; the same pair recurs at layer 6 (*b.L6.u7+*: ' is' / ' was' after a subject and the operand of a code
+'==' comparison). B: BA 0.96, the ' is' job covers 0.84 and the '=' job 0.10 of the held-out top 50.
+A head with a branch: *c.L10.h5*, tokens inside a quotation attend its opening quote ("'Nothing is decided[[ yet]],'"
+attends "'", p 1.00; "the ‘[[size]]’" attends "‘"), and the tail extends to other delimited spans: `_Henry_` italics
+(attends "_"), "$$W = X^2 + 3XY^[[2]]" (attends "$$"), a table cell (attends "|"). Axis: format, the opening delimiter of
+the current span. B: BA 0.80, the quote job 0.48 and the other-delimiter job 0.16.
+
+**Superposition (unrelated jobs).** *a.L2.x56-* (raw x code 56, negative pole): forms of "come" ("A grim look of
+amusement[[ came]] over", "out[[ came]] a tiny kitten", "a deep and loud voice[[ coming]] from above") and ' the' in
+technical / math prose ("Since we have defined[[ the]] direction", "as written,[[ the]] integral is just"), plus math
+variables ("u(x) = x^2 and[[ v]](x)"). No shared feature the judge could name. B: BA 0.86, the two jobs cover 0.42 and
+0.32 of the held-out top 50 at false-positive rates 0.00 and 0.03, so both are real. Also *a.L6.x30+* (the digit '0',
+"[[0]].79", "[[[0]]]", and "issued" / "wrote" / "written": "John Kerry[[ issued]] a striking statement"; BA 0.83) and
+*b.L6.u1-* (infinitival ' to', "I fail[[ to]] see", and ' =' in equations, "variable X[[ =]] a + (", 0.22 / 0.22 on B).
+
+**Typical unexplained raw coordinate.** *a.L6.x67-*: "examining", "Reptiles", "Password", "assess", "valid",
+"analyze", "Validate", "speaker", "obtener", "Analyzing", "Ceramics", "Describes", "Neighbor": 157 distinct tokens in its
+top 200; the best predicate (analysis verbs) recalls 0.12 on B.
+
+**Boundary-token units.** Five of the 45 bilinear units (b.L2.u0+, u5-, b.L6.u3-, u6+, b.L10.u1-) fire on <BOS> (and
+<|end|>), perfectly (BA 0.90-1.00): the cube writes a large, fixed output at a segment boundary (an attention-sink
+partner, docs/integer_hybrid.md). They are clean but trivial, hence the row without them.
+
+### Development
+
+25 multi-job units (every (a) and (b) unit classed related or unrelated), at the 13 kept checkpoints, on 1024 fixed B
+windows (runs/recgen/dev.json; a job needs >= 5 contexts in the final's top 1% to be traced).
+
+- **Matching.** A raw coordinate's activations correlate 0.73-0.80 with the final's at step 31744 and rise smoothly to 1.
+  A bilinear unit held at the final's directions correlates 0.62-0.85 at 31744; but the best of the step's *own* top-20
+  bilinear units of that layer correlates only 0.13-0.78 at 31744 (median ~0.4) and reaches 0.9 around step 269824-
+  293632: the bilinear units are not stable units early in training. The output directions of C (and so which pairs
+  are "top") rotate late; the code directions they read exist earlier.
+- **Rise.** In 13 of the 16 related units every job is already at more than half its final strength at step
+  31744 (10% of training): uninformative. Two support recursive generalization weakly: *b.L6.u7+* (' is' after a subject
+  at 31744, the code '==' operand at 39680) and *b.L10.u2+* (participle after an auxiliary at 31744, the verb-prefix
+  piece re- / out- / mis- at 39680). One contradicts it: *b.L6.u9+*, whose named root (inner pieces of proper names)
+  rises at 39680, after the digit-inside-a-number branch (31744). One checkpoint apart, with z-scores that move by
+  ~0.5 between neighbouring checkpoints, none of the three is more than suggestive.
+- **A late job in a superposition unit.** *b.L6.u1-*: infinitival ' to' is at full strength from 31744 (z 1.8-2.0); the '='
+  / ':' in equations job stays at z 0.4-1.0 until step 158720 and jumps to 2.1 at 190464 (between the two checkpoints, still in the stable lr
+  phase: the decay began at step 190,470, docs/long_context_phase.md). That is the clearest "second job appears later" trace in the pilot, and it is in a unit
+  whose jobs the judge found unrelated.
+- The z-scores mostly grow slowly over training for every job (sharpening rather than sprouting), e.g. b.L10.u2+'s
+  prefix job 2.2 -> 4.9, b.L10.u7+'s motion words 4.8 -> 6.1.
+
+### What supports and what contradicts the hypothesis
+
+Supports:
+- (a) Raw code coordinates look mixed: 64% unexplained, against Goodfire's 2-4% for Qwen3 neurons, and they are no more
+  token-selective than random rotations of the code space (the judge-free proxy). The l2-normalized, bilinear code
+  space has no privileged basis.
+- (b) The weight-chosen bilinear units are cleaner than the raw coordinates (51% vs 29% explained, p = 0.05; more
+  token-selective in the proxy at every layer), and their multi-job units are more often related (10) than unrelated
+  (6).
+- Related multi-job units outnumber unrelated ones in all three kinds (6 vs 3, 10 vs 6, 5 vs 1), with nameable axes
+  (copula -> assignment, quote -> other delimiters, name pieces -> number digits).
+
+Contradicts or qualifies:
+- (c) The heads are not in between: they are the cleanest kind (71% explained, 50% one job; six layer-2 / layer-6 heads
+  are textbook previous-token / construction heads). The prediction ranked them below the bilinear units.
+- Even the bilinear units are far from Goodfire's 90% one-job: 36% unexplained (40% without the boundary units), most
+  of it at layer 6. A bilinear "unit" (one singular pair for one output direction) may not be the model's unit
+  either: the FFN's write along u is a sum over 80 pairs, and the top pair's identity is unstable until late training.
+- Development: no evidence either way. At the kept checkpoints the jobs of related units are already there at 10% of
+  training; the one clear late-appearing job is in an "unrelated" unit.
+
+### Caveats
+
+- **One judge** (an LLM, the author of this doc), who also wrote the hypothesis; the predicates were committed before
+  scoring (git history: explanations.py precedes score.py's results), but the A-side classes are judgment calls, and
+  borderline units (main job at 55-65% of the shown contexts: a.L2.y63+, a.L6.x1-, a.L10.x33-, a.L10.x70+, b.L2.u1+,
+  b.L2.u8+, b.L6.u0-, b.L6.u8-) would flip between unexplained and one job under a looser rule.
+- **Pilot size**: 45 / 45 / 24 units, 50 held-out positives each; the intervals are wide (+-12-15 points).
+- **Predicate language**: keyword / regex predicates on a few tokens of context are weaker explainers than an LLM
+  simulator; they favour units whose job is a token family (heads, list ' and') over units whose job is semantic or
+  positional. Kinds are compared under the same handicap.
+- **Held-out data**: data/mix-next/valid.bin (never trained on), split by window, not by document.
+- **Unit choice**: (a) are random coordinates, (b) are the *top* output directions of C, (c) are all heads; part of (b)'s
+  advantage may be selection by weight energy (C's mode eigen-directions, also selected, sit between raw and bilinear
+  in the proxy).
+- **Development**: the earliest kept checkpoint is 10% into training; the strengths are measured on contexts chosen at
+  the final checkpoint, which biases every job toward looking present early; the rise criterion (half the final
+  strength) is coarse.
+- lens/explain.py's own audit (positives / near misses written from the explanation) was not run: with no Claude
+  calls or server here, the predicate scoring stands in for it.
