@@ -70,6 +70,7 @@ class HE:
         self.paths = self._paths()
         self.stats = defaultdict(float)
         self.boots = 0
+        self.check = False
 
     def _paths(self):
         """The shortest sequence of keyed rotations for every amount mod S (a BFS over the key set)."""
@@ -137,7 +138,12 @@ class HE:
         if self.left(c) >= need + 2:     # (two kept: a bootstrap needs 2 levels left)
             return c
         t = time.time()
+        before = self.dec(c) if self.check else None
+        lv = self.left(c)
         c = self.cc.EvalBootstrap(c, 2, 12)
+        if self.check:
+            print(f"    bootstrap: {lv} levels left before, error {np.abs(self.dec(c) - before).max():.3g}"
+                  f" (max |.| {np.abs(before).max():.3g})", flush=True)
         self.boots += 1
         self.stats["boot_s"] += time.time() - t
         assert self.left(c) >= need + 2, (self.left(c), need)
@@ -371,6 +377,7 @@ def main():
 
     t0 = time.time()
     he = HE(ring=a.ring)
+    he.check = a.trace
     print(f"CKKS: N = {he.N}, depth {he.depth}, slots {S}; keys {he.keygen_s:.1f} s", flush=True)
 
     def trace(name, c, n):
