@@ -698,7 +698,7 @@ STEER_TOOLS = [
          "`a` texts minus over the `b` texts (or, with system=true, a and b are system texts and the residual is read at "
          "the last prompt position of each of `questions` asked under them, as Modulo does). Saved with the model.",
          {"model": MODEL, "name": S("the vector's name"), "a": TEXTS("the positive side"),
-          "b": TEXTS("the negative side"), "layer": I("default: the middle layer"),
+          "b": TEXTS("the negative side"), "layer": I("default: two thirds of the way up"),
           "system": {"type": "boolean"}, "questions": TEXTS("with system: the questions asked"),
           "description": S(), "sign_convention": S("what + and - mean")},
          "POST", "/api/steer/extract", required=("name", "a", "b")),

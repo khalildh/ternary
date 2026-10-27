@@ -44,8 +44,8 @@ parent of an `.npz` transformer.
 - **Dictionary features**: the concept `dict:resid.L:F` is feature F's decoder direction in the residual SAE of
   layer L (`lens/dictionaries.py`), resolved on first use.
 - **The starter set** (`STARTERS`): `joy` (happy vs sad), `formal` (formal vs casual register) and `story`
-  (narrative vs expository). It is extracted at the middle layer the first time a model with no vectors is steered,
-  in a few seconds on the reference. These replace Modulo's starters (sycophancy, refusal, creativity), which need an
+  (narrative vs expository). It is extracted (at the default layer, two thirds of the way up) the first time a model
+  with no vectors is steered: about a minute a vector for the 114M hybrid on the numpy reference. These replace Modulo's starters (sycophancy, refusal, creativity), which need an
   instruction-following model.
 
 ```sh

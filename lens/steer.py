@@ -219,7 +219,9 @@ def contrast(ref, a_ids, b_ids, layer, at="mean"):
 
 
 def default_layer(ref):
-    return ref.n_layers // 2
+    """Two thirds of the way up: on base-v3 (d768 L12) joy moved the happy-vs-sad log-odds 1.5x as much at layers 8
+    and 10 as at the middle layer 6, and hardly at all at layers 2 and 4 (docs/steering.md, Measured)."""
+    return 2 * ref.n_layers // 3
 
 
 def extract(backend, tok, name, a, b, layer=None, **meta):
@@ -256,7 +258,8 @@ def check_layer(ref, layer):
 
 
 def ensure_starters(backend, tok):
-    """The model's vectors; when it has none, the starter set is extracted first (a few seconds a vector)."""
+    """The model's vectors; when it has none, the starter set is extracted first (about a minute a vector for a
+    114M hybrid on the numpy reference)."""
     have = load_all(backend.info["path"])
     if have:
         return have
@@ -719,7 +722,7 @@ def main(argv=None):
     s.add_argument("--name", required=True)
     s.add_argument("--a", required=True, help="the positive side: a file of lines, or texts split by ' | '")
     s.add_argument("--b", required=True, help="the negative side")
-    s.add_argument("--layer", type=int, default=None, help="default: the middle layer")
+    s.add_argument("--layer", type=int, default=None, help="default: two thirds of the way up")
     s.add_argument("--system", action="store_true", help="--a / --b are system texts; --questions asks under each "
                    "(Modulo's contrastive system prompts, the last prompt position)")
     s.add_argument("--questions", default=None)
