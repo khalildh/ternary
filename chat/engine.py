@@ -450,6 +450,10 @@ class HybridRefBackend:
         seed = hybrid_seed(params)
         dec = HD.Decoder(self.cfg, self.par, thr=self.thr, yarn=self.yarn, yarn_t0=self.yarn_t0, qlevels=self.qlevels,
                          window=self.window)
+        groups = getattr(self.cfg, "groups", None)
+        if groups is not None:
+            from tern import intref_head2 as H2
+            members = H2.check_groups(groups, self.cfg.V)[2]
         t0 = time.perf_counter()
         for i, t in enumerate(prompt):
             steer_at(dec, steer, i + cut)
@@ -461,7 +465,11 @@ class HybridRefBackend:
             if cancel is not None and cancel.is_set():
                 yield {"type": "end", "reason": "cancelled", "tokens": n, "ms": None}
                 return
-            tok = HD.sample(logits, tq, params.top_k, seed, dec.pos)
+            if groups is not None:          # a two-level head: the group, then the token (HD.generate's draw)
+                tok = H2.sample(dec.gl[0], lambda g: logits[members[g]], members, tq, params.top_k, seed, dec.pos,
+                                0, 1)
+            else:
+                tok = HD.sample(logits, tq, params.top_k, seed, dec.pos)
             if tok in params.stop:
                 reason = "stop"
                 break
