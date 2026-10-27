@@ -68,6 +68,14 @@ decay (bit for bit, `tests/test_hybrid_int.py`); pass the parent's `data=` (and 
 changes a decay already under way prints a note. The default `sched=cos` is unchanged (and its runs have no
 `sched.npy`).
 
+A branch keeps the parent's batch shape. To continue a parent's decay at another shape (a long-context stage: 4096 × 1
+from a 1024 × 4 run), start a `from=STATE from_opt=1` run whose decay is the parent's own and began before its step 1:
+`lr=` the parent's peak, `decay_tokens=` the parent's decay tokens, `tokens=` the parent's remaining tokens (rounded up
+to whole steps of the new shape), `warmup_tokens=0` (no warmup: step 1 at the schedule's factor; any other value warms
+up for at least one step), and `stop=` where the stage ends. `hybrid_int_train lr SCHED FROM TO` prints the lr of
+those steps of a `sched.npy` (or a run dir) by the trainer's own `wsd_factor`, to check one schedule against another
+(docs/long_context_phase.md "Step 0"; `tests/test_longctx_schedule.py`).
+
 ### No weight decay on the gains; resetting a gain
 
 The decoupled weight decay (lr/10) applies to the matrices only. Until 2026-10 it applied to the RMSNorm gains (`ga`,
@@ -129,6 +137,11 @@ resume with a new multiplier is deterministic, kept by later resumes).
 # halve the last two layers' rates from the next resume on (kept by later resumes; lr_layers=none to undo)
 $B train runs/next6 lr_layers=10:0.5,11:0.5 ...the run's other options...
 ```
+
+### Low-rank adapters (`lora=R`)
+
+`lora=R [lora_sites=qkv,o,xy,C] [lr_lora=F]` trains rank-R adapters on a frozen base (with `from=`; both paths),
+and `bake STATE OUT` merges them into the base's int16 masters: [lora.md](lora.md).
 
 ### Checkpoint inspection (`scripts/inspect_ckpt.py`)
 
@@ -333,6 +346,9 @@ Every draw is `lowbias32((i + key) mod 2^32)`, `key = prng_key(seed, ctr)`, i th
 | dX errors of site j (j = 4 l + {qkv 0, o 1, xy 2, C 3}; the head j = 4 L) | run seed + 2^32 | 256 t + 2 j |
 | dW errors of site j | run seed + 2^32 | 256 t + 2 j + 1 |
 | the rule of tensor k (k = 0 E; 1 + 6 l + {attn_norm 0, qkv 1, o 2, mlp_norm 3, xy 4, C 5}; 1 + 6 L final norm) | run seed + (1000 + k)·2^32 | the tensor's own step |
+| low-rank adapters ([lora.md](lora.md)): the four quantizers w of site s of layer l (dB, dz, dA, dX) | run seed + 4·2^32 | 16 (L t + l) + 4 s + w |
+| an adapter's A at initialization | run seed + 5·2^32 | 4 l + s |
+| the rule of an adapter (k = 4 + 6 L + 8 l + 2 s + {A 0, B 1}) | run seed + (1000 + k)·2^32 | the tensor's own step |
 
 ## The rule: integer SR with momentum (`srm`)
 

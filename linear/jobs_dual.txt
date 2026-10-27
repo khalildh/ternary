@@ -1,0 +1,7 @@
+# Dual layers: softmax attention and the gated delta rule on the same q, k, v, wo (TinyStories, as jobs_lm.txt)
+dual_alt --mixers dual,dual,dual,dual --scheme alt --steps 1500
+dual_rand --mixers dual,dual,dual,dual --scheme rand --steps 1500
+dual_sum --mixers dual,dual,dual,dual --scheme sum --steps 1500
+dual_layer --mixers dual,dual,dual,dual --scheme layer --steps 1500
+dual_alt_s1 --mixers dual,dual,dual,dual --scheme alt --steps 1500 --seed 1
+dual_rand_s1 --mixers dual,dual,dual,dual --scheme rand --steps 1500 --seed 1

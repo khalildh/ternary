@@ -1,0 +1,121 @@
+# Token ids of a file of texts, one per line, for the static embedder (examples/static_embed.tern,
+# docs/static_embed.md): each line lowercased (ASCII A-Z), encoded with a tokenizer.json and cut to its first T ids.
+#   uv run python -m tern.compiler examples/static_embed_prep.tern --run -- \
+#       tokenizer.json texts.txt out_prefix [T [workers]]
+# writes out_prefix.ids.npy (int32, lines x T, the ids, 0 after the end) and out_prefix.len.npy (int32, the ids kept
+# per line, 1..T; an empty line keeps 0).
+
+import bpe
+import tinystories as TS
+
+let CHUNK = 4194304
+
+fn arg(argv, i, default) {
+    if i < len(argv) { return argv[i] }
+    return default
+}
+
+# the lines of the file: its newline bytes, plus one for a last line without one
+fn count_lines(path, size) {
+    let n = 0
+    let pos = 0
+    let last = 10
+    while pos < size {
+        let b = read_bytes_at(path, pos, min(CHUNK, size - pos))
+        for x in b {
+            if x == 10 { n = n + 1 }
+        }
+        last = b[len(b) - 1]
+        pos = pos + len(b)
+    }
+    if last != 10 { n = n + 1 }
+    return n
+}
+
+# chunk k's lines (from the first line start at or after k CHUNK): (ids, rows x T row-major; kept per row; rows)
+fn encode_chunk(tok, path, k, size, T) {
+    let nl = [10]
+    let lo = TS.boundary(path, k * CHUNK, size, nl)
+    let hi = TS.boundary(path, (k + 1) * CHUNK, size, nl)
+    let b = read_bytes_at(path, lo, hi - lo)
+    let rows = 0
+    for x in b {
+        if x == 10 { rows = rows + 1 }
+    }
+    if len(b) > 0 && b[len(b) - 1] != 10 { rows = rows + 1 }
+    let ids = ints_zeros(rows * T)
+    let kept = ints_zeros(rows)
+    let o = bpe.ids_new()
+    let r = 0
+    let s = 0
+    for i in 0..len(b) + 1 {
+        if i == len(b) || b[i] == 10 {
+            if i > s || i < len(b) {
+                for j in s..i {
+                    if b[j] >= 65 && b[j] <= 90 { b[j] = b[j] + 32 }
+                }
+                bpe.ids_clear(o)
+                bpe.encode_ids(tok, b, s, i, o)
+                let m = min(bpe.ids_len(o), T)
+                let d = bpe.ids_data(o)
+                for j in 0..m { ids[r * T + j] = d[j] }
+                kept[r] = m
+                r = r + 1
+            }
+            s = i + 1
+        }
+    }
+    return (ids, kept, rows)
+}
+
+fn worker(tok, path, w, nw, n_chunks, size, T, out) {
+    let k = w
+    while k < n_chunks {
+        send(out, encode_chunk(tok, path, k, size, T))
+        k = k + nw
+    }
+}
+
+let argv = args()
+let tok = unwrap(bpe.load(arg(argv, 0, "data/static_embed/tokenizer.json")))
+let path = arg(argv, 1, "data/static_embed/train.q.txt")
+let prefix = arg(argv, 2, "data/static_embed/train.q")
+let T = parse_int(arg(argv, 3, "32"))
+let workers = parse_int(arg(argv, 4, "4"))
+let t0 = clock_ns()
+let size = file_size(path)
+let n = count_lines(path, size)
+let n_chunks = 1
+while n_chunks * CHUNK < size { n_chunks = n_chunks + 1 }
+let nw = max(1, min(workers, n_chunks))
+let chans = []
+let tasks = []
+for w in 0..nw {
+    let c = chan()
+    push(chans, c)
+    push(tasks, spawn worker(tok, path, w, nw, n_chunks, size, T, c))
+}
+let IDS = zeros("int32", [n, T])
+let LEN = zeros("int32", [n])
+let r0 = 0
+let full = 0
+let total = 0
+for k in 0..n_chunks {
+    let (ids, kept, rows) = recv(chans[k - nw * TS.floor_div(k, nw)])
+    if rows > 0 {
+        assign(IDS[r0..r0 + rows], reshape(cast(tensor_of(ids), "int32"), [rows, T]))
+        assign(LEN[r0..r0 + rows], cast(tensor_of(kept), "int32"))
+        for m in kept {
+            total = total + m
+            if m == T { full = full + 1 }
+        }
+    }
+    r0 = r0 + rows
+}
+for t in tasks { join(t) }
+if r0 != n { panic(format("static_embed_prep: {} lines counted, {} encoded", n, r0)) }
+save_tensor(prefix + ".ids.npy", IDS)
+save_tensor(prefix + ".len.npy", LEN)
+let ms = max(1, (clock_ns() - t0) / 1000000)
+print(format("{}: {} lines, {} ids kept ({} per line), {} lines at the cap T = {}, {} ms", prefix, n, total,
+             float(total) / float(max(n, 1)), full, T, ms))

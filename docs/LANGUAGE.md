@@ -910,7 +910,7 @@ shadowed. Model / training builtins are in §19.
 
 | builtin | semantics |
 |---|---|
-| `print(a, ...)` | values joined by one space, newline; inside a list / map / set / record / tuple / variant, strings are quoted (`["a"]`, `{"k": 1}`, `P { s: "x" }`). Compiled: no fns / `()`; one `print` is one whole line even across tasks |
+| `print(a, ...)` | values joined by one space, newline; inside a list / map / set / record / tuple / variant, strings are quoted (`["a"]`, `{"k": 1}`, `P { s: "x" }`). Compiled: no fns / `()`; one `print` is one whole line even across tasks. Into a file or a pipe, stdout is block-buffered but a print still reaches it while the program runs: one after 50 ms without a flush goes out at once, the end of a burst within ~0.1 s (a terminal gets every line at once). `TERN_LINE_BUFFERED=1` flushes at every newline, `TERN_STDOUT_BUFFERED=1` keeps plain block buffering (output when the buffer fills, or at exit); both implementations |
 | `tern(n)` | int → balanced-ternary str, `tern(19) == "0t+-0+"` |
 | `sign(n)` | int → trit |
 | `trit_at(n, i)`, `with_trit(n, i, t)`, `trit_weight(n)`, `trit_len(n)` | digit i (0..39) of an int as a trit / the int with it replaced / number of nonzero digits / of significant digits (§12) |

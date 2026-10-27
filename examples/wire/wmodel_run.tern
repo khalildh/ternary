@@ -1,0 +1,498 @@
+# Build the integer hybrid's ops as exact wire nets, run them on given inputs, print their sizes
+# (docs/wire_model.md; driven by tests/test_wire_model.py, which checks the outputs against the Python spec).
+#
+#   wmodel_run gadget SPEC IN OUT          one gadget (SPEC: its name and parameters), on each line of IN
+#   wmodel_run lin RUN NAME S2 LIM RES IN AMAX OUT   a checkpoint's linear map (W8 = rshr(P, 8), e); RES 1: plus
+#                                          the residual; AMAX: the bound of the input's unit a
+#   wmodel_run ffn RUN LAYER IN OUT D0 CQ  the triadic FFN of one layer for one token
+#
+# IN: one input vector per line (space-separated ints); OUT gets one output vector per line. Every run
+# goes through bc_eval (every claimed interval checked) and the layered net (bc_run), which must agree.
+from wbig import BC, Aff, bc_new, bc_input, af_w, af_k, af_eval, bc_eval, bc_layers, bc_run, bc_stats, bc_stats_str, pow2
+import wgad
+import wnet
+from wnet import LayerW, ACfg
+
+fn ints_of(line: str) -> list[int] {
+    let out: list[int] = []
+    for t in split(line, " ") {
+        if len(t) > 0 { push(out, parse_int(t)) }
+    }
+    return out
+}
+
+fn line_of(xs: list[int]) -> str {
+    let s: list[str] = []
+    for x in xs { push(s, str(x)) }
+    return join(s, " ")
+}
+
+fn inputs(c: BC, n: int, lo: int, hi: int) -> list[Aff] {
+    let out: list[Aff] = []
+    for i in 0..n { push(out, af_w(c, bc_input(c, lo, hi))) }
+    return out
+}
+
+# Evaluate the circuit on every input line, both ways, and write the outputs.
+fn run_all(c: BC, outs: list[Aff], inp: str, outp: str) {
+    let t0 = clock_ns()
+    let ly = bc_layers(c)
+    let lines: list[str] = []
+    let n = 0
+    for line in read_lines(inp) {
+        let xs = ints_of(line)
+        let v = bc_eval(c, xs)
+        let v2 = bc_run(c, ly, xs)
+        for w in 0..len(v) {
+            if v[w] != v2[w] { panic(format("wire {}: bc_eval {} but the layered net {}", w, v[w], v2[w])) }
+        }
+        let ys: list[int] = []
+        for o in outs { push(ys, af_eval(o, v)) }
+        push(lines, line_of(ys))
+        n = n + 1
+    }
+    write_file(outp, join(lines, "\n") + "\n")
+    print(format("ran {} inputs (bc_eval and the layered net agree on every wire) in {} ms", n, (clock_ns() - t0) / 1000000))
+}
+
+fn arg(a: list[str], i: int) -> int { return parse_int(a[i]) }
+
+fn gadget(spec: list[str]) -> (BC, list[Aff]) {
+    let c = bc_new()
+    let name = spec[0]
+    let outs: list[Aff] = []
+    if name == "rshr" {
+        let x = inputs(c, 1, arg(spec, 2), arg(spec, 3))[0]
+        push(outs, wgad.g_rshr(c, x, arg(spec, 1)))
+    }
+    if name == "rshr_clamp" {
+        let x = inputs(c, 1, arg(spec, 3), arg(spec, 4))[0]
+        push(outs, wgad.g_rshr_clamp(c, x, arg(spec, 1), arg(spec, 2)))
+    }
+    if name == "clamp" {
+        let x = inputs(c, 1, arg(spec, 3), arg(spec, 4))[0]
+        push(outs, wgad.g_clamp(c, x, arg(spec, 1), arg(spec, 2)))
+    }
+    if name == "divk" {
+        let x = inputs(c, 1, arg(spec, 2), arg(spec, 3))[0]
+        let (q, r) = wgad.g_divk(c, x, arg(spec, 1), true)
+        push(outs, q)
+        push(outs, r)
+    }
+    if name == "rdiv" {
+        # floor((n + dv // 2) / dv), n in [0, NMAX], dv in [DMIN, DMAX], quotient <= QMAX
+        let n = inputs(c, 1, 0, arg(spec, 1))[0]
+        let d = inputs(c, 1, arg(spec, 2), arg(spec, 3))[0]
+        push(outs, wgad.g_rdiv(c, n, wgad.div_cache(c, d), arg(spec, 4)))
+    }
+    if name == "rdivs" {
+        let x = inputs(c, 1, arg(spec, 2), arg(spec, 3))[0]
+        push(outs, wgad.g_rdivs_k(c, x, arg(spec, 1)))
+    }
+    if name == "isqrt" {
+        let x = inputs(c, 1, 0, arg(spec, 1))[0]
+        push(outs, wgad.g_isqrt(c, x))
+    }
+    if name == "iexp" {
+        let x = inputs(c, 1, -arg(spec, 2), 0)[0]
+        push(outs, wgad.g_iexp(c, x, arg(spec, 1) == 1))
+    }
+    if name == "scale" {
+        # lin's per-row rescale: clamp(rshr(acc rshr(a e, 24), S2), +-LIM), acc in +-ACC, a in [0, AMAX]
+        let acc = inputs(c, 1, -arg(spec, 5), arg(spec, 5))[0]
+        let a = inputs(c, 1, 0, arg(spec, 4))[0]
+        let mult = wgad.g_scale_rshr(c, wgad.g_digits(c, a), arg(spec, 1), 24)
+        push(outs, wgad.g_rshr_clamp(c, wgad.g_mul(c, acc, mult), arg(spec, 2), arg(spec, 3)))
+    }
+    if name == "quant" {
+        let v = inputs(c, arg(spec, 1), -wnet.I32MAX, wnet.I32MAX)
+        let (q, a) = wnet.w_quant(c, v)
+        for x in q { push(outs, x) }
+        push(outs, a)
+    }
+    if name == "codes" {
+        # codes of 2F projections in +-(2^24 - 1), CQ levels: c8 (2F) and ac (2)
+        let F = arg(spec, 1)
+        let p = inputs(c, 2 * F, -wnet.P_MAX, wnet.P_MAX)
+        let (c8, ac) = wnet.w_codes(c, p, F, arg(spec, 2))
+        for x in c8 { push(outs, x) }
+        for x in ac { push(outs, x) }
+    }
+    if name == "softmax" {
+        # softmax LEAN N SMAX: N scores in +-SMAX -> N probabilities (Q15)
+        let S = inputs(c, arg(spec, 2), -arg(spec, 3), arg(spec, 3))
+        for p in wnet.w_softmax(c, S, arg(spec, 1) == 1) { push(outs, p) }
+    }
+    if name == "attn" {
+        # attn LEAN N: one head (DH 96, 4 levels) of one query over N keys (the measure's inputs)
+        let n = arg(spec, 2)
+        let A = ACfg { d0: 768, f: 0, cq: 45, h: 8, kvq: 4, ql: 4, lean: arg(spec, 1) == 1, tk: to_ints(tensor([0], "int64")),
+                       tq: to_ints(tensor([0], "int64")) }
+        let qn = inputs(c, 96, -4, 4)
+        let qs = inputs(c, 1, 0, 262144)[0]
+        let ks: list[(list[Aff], Aff)] = []
+        let vs: list[(list[Aff], Aff)] = []
+        for j in 0..n {
+            push(ks, (inputs(c, 96, -4, 4), inputs(c, 1, 0, 262144)[0]))
+            push(vs, (inputs(c, 96, -4, 4), inputs(c, 1, 0, 262144)[0]))
+        }
+        for y in wnet.w_attn_head(c, qn, qs, ks, vs, A) { push(outs, y) }
+    }
+    if name == "inorm" {
+        # inorm N D0 g_1 .. g_N: (q (N), a) of x in +-(2^31 - 1)
+        let n = arg(spec, 1)
+        let gl: list[int] = []
+        for i in 0..n { push(gl, arg(spec, 3 + i)) }
+        let g = to_ints(tensor(gl, "int64"))
+        let x = inputs(c, n, -wnet.I32MAX, wnet.I32MAX)
+        let (q, a) = wnet.w_inorm(c, x, g, arg(spec, 2), wnet.inorm_amax(g, arg(spec, 2)))
+        for y in q { push(outs, y) }
+        push(outs, a)
+    }
+    assert(len(outs) > 0, "wmodel_run: unknown gadget " + name)
+    return (c, outs)
+}
+
+fn load_mat(path: str) -> ints {
+    return to_ints(rshr(cast(load_tensor(path, "int16", 2), "int64"), 8))
+}
+
+fn load_vec(path: str) -> ints { return to_ints(load_tensor(path, "int64", 1)) }
+
+fn piece(name: str, c: BC) -> list[int] {
+    let st = bc_stats(c)
+    print(format("piece {}: {}", name, bc_stats_str(st)))
+    return st
+}
+
+# Sizes of next6's pieces (docs/wire_model.md): every layer's per-token parts with its own weights, one attention
+# head over n keys, the final norm, the head and the embedding in chunks of rows; then the whole forward.
+fn measure(run: str, tables: str, T: int, chunk: int) {
+    let (tk, tq) = load_tables(tables)
+    let cfg = load_vec(run + "/../cfg.npy")
+    let V = cfg[0]
+    let D = cfg[1]
+    let NL = cfg[2]
+    let H = cfg[3]
+    let KVQ = cfg[5]
+    let CQ = cfg[8]
+    let D0 = cfg[10]
+    let NG = cfg[11]
+    let ql = load_vec(run + "/../qlevels.npy")[0]
+    let DH = D / H
+    let pos = len(tk) / DH - 1                          # the RoPE tables' last position
+    let tok_layer: list[int] = [0, 0, 0, 0, 0, 0, 0]    # sums over the layers of the per-token parts
+    let depth_layer = 0
+    for l in 0..NL {
+        let W = load_layer(run, str(l))
+        let A = ACfg { d0: D0, f: len(W.exy) / 2, cq: CQ, h: H, kvq: KVQ, ql: ql, lean: true, tk: tk, tq: tq }
+        # norm, q k v, RoPE, levels of q, k, v
+        let c = bc_new()
+        let x = inputs(c, D, -wnet.I32MAX, wnet.I32MAX)
+        let (hq, ha) = wnet.w_inorm(c, x, W.ga, D0, wnet.inorm_amax(W.ga, D0))
+        let dg = wgad.g_digits(c, ha)
+        let k = wnet.w_rope(c, wnet.w_lin(c, hq, dg, W.Wk, W.ek, 20, wnet.QKV_MAX, []), tk, pos, H)
+        let v = wnet.w_lin(c, hq, dg, W.Wv, W.ev, 20, wnet.QKV_MAX, [])
+        let q = wnet.w_rope(c, wnet.w_lin(c, hq, dg, W.Wq, W.eq, 20, wnet.QKV_MAX, []), tq, pos, H)
+        for h in 0..H {
+            wnet.w_levels(c, k[h * DH..(h + 1) * DH], KVQ)
+            wnet.w_levels(c, v[h * DH..(h + 1) * DH], KVQ)
+            wnet.w_levels(c, q[h * DH..(h + 1) * DH], ql)
+        }
+        let s1 = piece(format("layer {} attention input (norm, q k v, RoPE, levels)", l), c)
+        let c2 = bc_new()
+        let O = inputs(c2, D, -wnet.I32MAX, wnet.I32MAX)
+        let res = inputs(c2, D, -wnet.I32MAX, wnet.I32MAX)
+        let (o8, ao) = wnet.w_quant(c2, O)
+        wnet.w_lin(c2, o8, wgad.g_digits(c2, ao), W.Wo, W.eo, 16, wnet.I32MAX, res)
+        let s2 = piece(format("layer {} attention output (quant, o, residual)", l), c2)
+        let c3 = bc_new()
+        let xm = inputs(c3, D, -wnet.I32MAX, wnet.I32MAX)
+        wnet.w_ffn(c3, xm, W.gm, W.Wxy, W.exy, W.C8, W.eC, [D0, A.f, CQ])
+        let s3 = piece(format("layer {} FFN", l), c3)
+        for i in 0..6 { tok_layer[i] = tok_layer[i] + s1[i] + s2[i] + s3[i] }
+        depth_layer = depth_layer + s1[4] + s2[4] + s3[4]
+    }
+    # one head of one query over n keys
+    let ns = [1, 2, 4, 8, 16, 32, 64, 128]
+    let att: list[list[int]] = []
+    for n in ns {
+        let c = bc_new()
+        let A = ACfg { d0: D0, f: 0, cq: CQ, h: H, kvq: KVQ, ql: ql, lean: true, tk: tk, tq: tq }
+        let smax = 262144                                # s = (2 M + L) // (2 L) <= 2^18 (M <= 2^20 - 1)
+        let qn = inputs(c, DH, -ql, ql)
+        let qs = inputs(c, 1, 0, smax)[0]
+        let ks: list[(list[Aff], Aff)] = []
+        let vs: list[(list[Aff], Aff)] = []
+        for j in 0..n {
+            push(ks, (inputs(c, DH, -KVQ, KVQ), inputs(c, 1, 0, smax)[0]))
+            push(vs, (inputs(c, DH, -KVQ, KVQ), inputs(c, 1, 0, smax)[0]))
+        }
+        wnet.w_attn_head(c, qn, qs, ks, vs, A)
+        push(att, piece(format("attention head, {} keys", n), c))
+    }
+    # the final norm and the head (E: V rows, grp: NG rows), in chunks; the embedding of a token (trit E) in chunks
+    let gf = load_vec(run + "/gf.npy")
+    let cn = bc_new()
+    let xf = inputs(cn, D, -wnet.I32MAX, wnet.I32MAX)
+    let (fq0, fa0) = wnet.w_inorm(cn, xf, gf, D0, wnet.inorm_amax(gf, D0))
+    wgad.g_digits(cn, fa0)
+    let sn = piece("final norm (and the unit's digits)", cn)
+    let E16 = load_tensor(run + "/E.npy", "int16", 2)
+    let eE = load_vec(run + "/E.e.npy")
+    let head: list[int] = [0, 0, 0, 0, 0, 0, 0]
+    let emb: list[int] = [0, 0, 0, 0, 0, 0, 0]
+    let v0 = 0
+    let nchunks = 0
+    while v0 < V {
+        let v1 = min(V, v0 + chunk)
+        let Eb = to_ints(rshr(cast(E16[v0..v1], "int64"), 8))
+        let eb = eE[v0..v1]
+        let c = bc_new()
+        let x2 = inputs(c, D, -wnet.I32MAX, wnet.I32MAX)
+        let (fq, fa) = wnet.w_inorm(c, x2, gf, D0, wnet.inorm_amax(gf, D0))
+        wnet.w_lin(c, fq, wgad.g_digits(c, fa), Eb, eb, 16, wnet.I32MAX, [])
+        let st = bc_stats(c)
+        for i in [0, 1, 2, 3, 5] { head[i] = head[i] + st[i] - sn[i] }
+        head[4] = max(head[4], st[4])
+        let ce = bc_new()
+        let tok = inputs(ce, 1, 0, V - 1)[0]
+        wnet.w_embed_trit(ce, tok, Eb, eb, v0, v1)
+        let se = bc_stats(ce)
+        for i in [0, 1, 2, 3, 5] { emb[i] = emb[i] + se[i] }
+        emb[4] = max(emb[4], se[4])
+        v0 = v1
+        nchunks = nchunks + 1
+    }
+    for i in 0..4 { head[i] = head[i] + sn[i] }
+    head[5] = head[5] + sn[5]
+    print(format("piece head, all {} rows (final norm once, {} chunks): {}", V, nchunks, bc_stats_str(head)))
+    print(format("piece embedding of one token, all {} rows: {}", V, bc_stats_str(emb)))
+    let G = load_mat(run + "/grp.npy")
+    let eG = load_vec(run + "/grp.e.npy")
+    let cg = bc_new()
+    let xg = inputs(cg, D, -wnet.I32MAX, wnet.I32MAX)
+    let (gq, ga2) = wnet.w_inorm(cg, xg, gf, D0, wnet.inorm_amax(gf, D0))
+    wnet.w_lin(cg, gq, wgad.g_digits(cg, ga2), G, eG, 16, wnet.I32MAX, [])
+    let sg = piece(format("final norm and the group scorer ({} rows)", NG), cg)
+    # the whole forward of T tokens: per token the embedding, every layer's parts, the head and the group scorer
+    # (one final norm); per layer and head the attention of query i over its i + 1 keys, linear in the keys past
+    # the measured 128 (the slope of the last two sizes)
+    let n = len(ns)
+    let tot: list[int] = [0, 0, 0, 0, 0, 0]
+    for i in 0..6 {
+        if i != 4 {
+            let pt = emb[i] + tok_layer[i] + head[i] + sg[i] - sn[i]
+            tot[i] = T * pt
+        }
+    }
+    for i in 0..6 {
+        if i != 4 {
+            let a = att[n - 1][i]
+            let b = att[n - 2][i]
+            let slope = (a - b) / (ns[n - 1] - ns[n - 2])
+            let s = 0
+            for qi in 0..T {
+                let keys = qi + 1
+                let k = 0
+                while k < n - 1 & ns[k] < keys { k = k + 1 }
+                if ns[k] == keys { s = s + att[k][i] } else { s = s + a + slope * (keys - ns[n - 1]) }
+            }
+            tot[i] = tot[i] + NL * H * s
+            if i == 3 | i == 5 {
+                print(format("  {}: embedding {}, layers (per token) {}, head and group scorer {}, attention {}", ["", "", "", "operations", "", "nonzero trits"][i], T * emb[i], T * tok_layer[i], T * (head[i] + sg[i] - sn[i]), NL * H * s))
+            }
+        }
+    }
+    # depth: the embedding, every layer's chain (its attention at T keys: the 128-key head plus 2 layers per
+    # doubling of the max and sum trees past 128), the final norm and the head
+    let extra = 0
+    let kk = 128
+    while kk < T {
+        kk = kk * 2
+        extra = extra + 2
+    }
+    tot[4] = emb[4] + depth_layer + NL * (att[n - 1][4] + extra) + head[4]
+    # the pieces' inputs are earlier pieces' outputs: the net's inputs are the T token ids; its wires are those,
+    # the constants (summed over the pieces: an upper bound, a whole net shares them) and the operations
+    tot[1] = T
+    tot[0] = T + tot[2] + tot[3]
+    print(format("whole forward, T = {} (extrapolated): {} wires ({} inputs, {} constants, {} operations), {} layers, {} nonzero trits",
+                 T, tot[0], tot[1], tot[2], tot[3], tot[4], tot[5]))
+}
+
+# The gadgets' sizes at the model's shapes, with and without the Lean bounds where they apply (docs/wire_model.md)
+fn sizes(run: str) {
+    let C3 = 1073682383
+    let p46 = pow2(46)
+    let p55 = pow2(55)
+    let specs = [
+        ("rshr(x g, 16), |x g| < 2^46 (a norm's product)", format("rshr 16 {} {}", -p46, p46)),
+        ("clamp(rshr(x, 20), +-(2^20 - 1)), |x| < 2^55 (q k v)", format("rshr_clamp 20 1048575 {} {}", -p55, p55)),
+        ("clamp(x, +-(2^31 - 1)), |x| < 2^40", format("clamp -2147483647 2147483647 {} {}", -pow2(40), pow2(40))),
+        ("lin's row rescale clamp(rshr(acc rshr(a e, 24), 16)) (o's ranges)", "scale 104029440 16 2147483647 4328785350 12387072"),
+        ("rdiv: softmax's p over 1024 keys, Lean (S >= iexp(0), p <= 2^15)",
+         format("rdiv {} {} {} {}", 1024 * C3 * pow2(15), C3, 1024 * C3, pow2(15))),
+        ("rdiv: the same, interval bounds only (S >= 1)",
+         format("rdiv {} {} {} {}", 1024 * C3 * pow2(15), 1, 1024 * C3, C3 * pow2(15))),
+        ("rdivs(x, 127), |x| < 2^50", format("rdivs 127 {} {}", -pow2(50), pow2(50))),
+        ("isqrt, a < 2^62 (the norm's ms << 14)", format("isqrt {}", pow2(62) - 1)),
+        ("isqrt, a < 2^55 (the codes' sum of squares)", format("isqrt {}", pow2(55))),
+        ("iexp, Lean (cutoff 1408206, Horner ranges)", format("iexp 1 {}", pow2(40))),
+        ("iexp, the code's cutoff (z > 40), interval ranges", format("iexp 0 {}", pow2(40))),
+        ("softmax of 8 scores, Lean", format("softmax 1 8 {}", pow2(36))),
+        ("softmax of 8 scores, interval bounds only", format("softmax 0 8 {}", pow2(36))),
+        ("softmax of 64 scores, Lean", format("softmax 1 64 {}", pow2(36))),
+        ("softmax of 64 scores, interval bounds only", format("softmax 0 64 {}", pow2(36))),
+        ("one attention head over 64 keys, Lean", "attn 1 64"),
+        ("quant of 768 (o's input)", "quant 768"),
+        ("codes of 2 x 80 projections, CQ 45", "codes 80 45"),
+    ]
+    for sp in specs {
+        let (title, spec) = sp
+        let (c, outs) = gadget(split(spec, " "))
+        print(format("size {}: {}", title, bc_stats_str(bc_stats(c))))
+    }
+    let g = load_vec(run + "/0.ga.npy")
+    let c = bc_new()
+    let x = inputs(c, len(g), -wnet.I32MAX, wnet.I32MAX)
+    wnet.w_inorm(c, x, g, len(g), wnet.inorm_amax(g, len(g)))
+    print(format("size inorm of 768 (layer 0's attention norm): {}", bc_stats_str(bc_stats(c))))
+}
+
+# A layer's weights from a checkpoint directory (examples/hybrid_int_train.tern save_state's files)
+fn load_layer(run: str, l: str) -> LayerW {
+    let qkv = load_mat(run + "/" + l + ".qkv.npy")
+    let eqkv = load_vec(run + "/" + l + ".qkv.e.npy")
+    let D = len(eqkv) / 3
+    return LayerW {
+        ga: load_vec(run + "/" + l + ".ga.npy"),
+        Wq: qkv[0..D * D], eq: eqkv[0..D], Wk: qkv[D * D..2 * D * D], ek: eqkv[D..2 * D],
+        Wv: qkv[2 * D * D..3 * D * D], ev: eqkv[2 * D..3 * D],
+        Wo: load_mat(run + "/" + l + ".o.npy"), eo: load_vec(run + "/" + l + ".o.e.npy"),
+        gm: load_vec(run + "/" + l + ".gm.npy"),
+        Wxy: load_mat(run + "/" + l + ".xy.npy"), exy: load_vec(run + "/" + l + ".xy.e.npy"),
+        C8: load_mat(run + "/" + l + ".C.npy"), eC: load_vec(run + "/" + l + ".C.e.npy"),
+    }
+}
+
+# The RoPE tables (k's, q's) of a file of shape (2, T DH / 2 2) (written by the tests from the spec's tables)
+fn load_tables(path: str) -> (ints, ints) {
+    let t = to_ints(load_tensor(path, "int64", 2))
+    let n = len(t) / 2
+    return (t[0..n], t[n..2 * n])
+}
+
+fn main() {
+    let a = args()
+    let mode = a[0]
+    let t0 = clock_ns()
+    if mode == "gadget" {
+        let (c, outs) = gadget(split(a[1], " "))
+        print(format("gadget {}: {}", a[1], bc_stats_str(bc_stats(c))))
+        run_all(c, outs, a[2], a[3])
+    }
+    if mode == "lin" {
+        let run = a[1]
+        let name = a[2]
+        let W = load_mat(run + "/" + name + ".npy")
+        let e = load_vec(run + "/" + name + ".e.npy")
+        let cols = len(W) / len(e)
+        let c = bc_new()
+        let q = inputs(c, cols, -127, 127)
+        let au = inputs(c, 1, 0, parse_int(a[7]))[0]
+        let res: list[Aff] = []
+        if a[5] == "1" { res = inputs(c, len(e), -wnet.I32MAX, wnet.I32MAX) }
+        let y = wnet.w_lin(c, q, wgad.g_digits(c, au), W, e, arg(a, 3), arg(a, 4), res)
+        print(format("lin {} ({} x {}): {} (built in {} ms)", name, len(e), cols, bc_stats_str(bc_stats(c)),
+                     (clock_ns() - t0) / 1000000))
+        run_all(c, y, a[6], a[8])
+    }
+    if mode == "ffn" {
+        let run = a[1]
+        let l = a[2]
+        let gm = load_vec(run + "/" + l + ".gm.npy")
+        let Wxy = load_mat(run + "/" + l + ".xy.npy")
+        let exy = load_vec(run + "/" + l + ".xy.e.npy")
+        let C8 = load_mat(run + "/" + l + ".C.npy")
+        let eC = load_vec(run + "/" + l + ".C.e.npy")
+        let D = len(gm)
+        let F = len(exy) / 2
+        let c = bc_new()
+        let xm = inputs(c, D, -wnet.I32MAX, wnet.I32MAX)
+        let y = wnet.w_ffn(c, xm, gm, Wxy, exy, C8, eC, [arg(a, 5), F, arg(a, 6)])
+        print(format("ffn layer {} (D {}, F {}): {} (built in {} ms)", l, D, F, bc_stats_str(bc_stats(c)),
+                     (clock_ns() - t0) / 1000000))
+        run_all(c, y, a[3], a[4])
+    }
+    if mode == "sizes" {
+        sizes(a[1])
+    }
+    if mode == "measure" {
+        measure(a[1], a[2], arg(a, 3), arg(a, 4))
+    }
+    if mode == "block" {
+        # block RUN LAYER TABLES IN OUT D0 CQ QL NOUT - H KVQ T: the rows of T positions in, the last NOUT out
+        let W = load_layer(a[1], a[2])
+        let (tk, tq) = load_tables(a[3])
+        let D = len(W.ga)
+        let H = arg(a, 11)
+        let A = ACfg { d0: arg(a, 6), f: len(W.exy) / 2, cq: arg(a, 7), h: H, kvq: arg(a, 12), ql: arg(a, 8),
+                            lean: true, tk: tk, tq: tq }
+        let T = parse_int(a[13])
+        let c = bc_new()
+        let xs: list[list[Aff]] = []
+        for p in 0..T { push(xs, inputs(c, D, -wnet.I32MAX, wnet.I32MAX)) }
+        let ys = wnet.w_block(c, xs, W, A, arg(a, 9))
+        let outs: list[Aff] = []
+        for y in ys {
+            for v in y { push(outs, v) }
+        }
+        print(format("block layer {} (T {}, D {}, H {}, {} output positions): {} (built in {} ms)", a[2], T, D, H,
+                     arg(a, 9), bc_stats_str(bc_stats(c)), (clock_ns() - t0) / 1000000))
+        run_all(c, outs, a[4], a[5])
+    }
+    if mode == "model" {
+        # model DIR TABLES IN OUT: token ids of a window in, every position's logits (V) and group logits (NG) out
+        let dir = a[1]
+        let cfg = load_vec(dir + "/../cfg.npy")
+        let V = cfg[0]
+        let NL = cfg[2]
+        let H = cfg[3]
+        let T = cfg[7]
+        let ql = load_vec(dir + "/../qlevels.npy")[0]
+        let (tk, tq) = load_tables(a[2])
+        let E8 = rshr(cast(load_tensor(dir + "/E.npy", "int16", 2), "int64"), 8)
+        let eE = load_tensor(dir + "/E.e.npy", "int64", 1)
+        let D = shape(E8)[1]
+        let c = bc_new()
+        let toks = inputs(c, T, 0, V - 1)
+        let xs: list[list[Aff]] = []
+        let EI = to_ints(E8)
+        let eI = to_ints(eE)
+        for p in 0..T { push(xs, wnet.w_embed_trit(c, toks[p], EI, eI, 0, V)) }
+        let F = 0
+        for l in 0..NL {
+            let W = load_layer(dir, str(l))
+            F = len(W.exy) / 2
+            let A = ACfg { d0: cfg[10], f: F, cq: cfg[8], h: H, kvq: cfg[5], ql: ql, lean: true, tk: tk, tq: tq }
+            xs = wnet.w_block(c, xs, W, A, T)
+        }
+        let gf = load_vec(dir + "/gf.npy")
+        let EW = to_ints(E8)
+        let G = load_mat(dir + "/grp.npy")
+        let eG = load_vec(dir + "/grp.e.npy")
+        let outs: list[Aff] = []
+        for p in 0..T {
+            let (fq, fa) = wnet.w_inorm(c, xs[p], gf, cfg[10], wnet.inorm_amax(gf, cfg[10]))
+            let dg = wgad.g_digits(c, fa)
+            for y in wnet.w_lin(c, fq, dg, EW, to_ints(eE), 16, wnet.I32MAX, []) { push(outs, y) }
+            for y in wnet.w_lin(c, fq, dg, G, eG, 16, wnet.I32MAX, []) { push(outs, y) }
+        }
+        print(format("model (V {}, D {}, {} layers, H {}, F {}, T {}): {} (built in {} ms)", V, D, NL, H, F, T,
+                     bc_stats_str(bc_stats(c)), (clock_ns() - t0) / 1000000))
+        run_all(c, outs, a[3], a[4])
+    }
+}
+
+main()

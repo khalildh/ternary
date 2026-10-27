@@ -1,0 +1,521 @@
+# wnet: the integer hybrid's forward ops (tern/intref_hybrid.py, the spec) as exact wire circuits, built
+# with the wgad gadgets on wbig circuits (docs/wire_model.md). Each function takes the activations as
+# affine forms with proved intervals and the checkpoint's constants (int8 weights W8 = rshr(P, 8), row
+# scales e, gains), and returns the output forms; the circuit computes the spec's integers bit for bit.
+#
+# A linear map with int8 weights: per output row, the inputs with |W8| = 1 enter the row's sum with a
+# +-1 trit; those with |W8| = v >= 2 are summed per v (signs as trits) and the sum is multiplied by v
+# once: the constant cell v times relu(sum + B), B the bound of the sum (minus v B as a constant). So
+# every nonzero weight is one nonzero trit, plus about 3 per distinct |W8| of the row.
+
+from wbig import BC, Aff, LIM, af_k, af_w, af_is_k, af_lin, af_add, af_sub, af_neg, af_addk, af_sum, af_claim
+from wbig import bc_op, bc_opf, materialize, wire_of, fdiv, pow2, smul, bits, isqrt_int
+import wgad
+from wgad import g_relu, g_step, g_clamp, g_abs, g_maxlist, g_mulk, g_mul, g_mulc, g_signmul, g_div, g_rshr
+from wgad import g_rshr_clamp, g_divrt, div_cache, Digits, g_digits
+
+let I32MAX = 2147483647
+let QKV_MAX = 1048575              # 2^20 - 1
+let P_MAX = 16777215               # 2^24 - 1
+let EPS2 = 42950
+let EPS_CODE = 4295
+
+fn _bound(a: Aff) -> int { return max(-a.lo, a.hi) }
+
+fn wires_of(c: BC, xs: list[Aff]) -> list[Aff] {
+    let out: list[Aff] = []
+    for x in xs { push(out, materialize(c, x)) }
+    return out
+}
+
+# acc_i = sum_j W[i cols + j] q_j as a form (q_j single wires), the |W| >= 2 inputs summed per |W| first.
+fn w_rowsum(c: BC, q: list[Aff], W: ints, i: int, cols: int, buckets: list[list[int]]) -> Aff {
+    let tw: list[int] = []
+    let tk: list[int] = []
+    let cst = 0
+    let lo = 0
+    let hi = 0
+    for b in buckets { while len(b) > 0 { pop(b) } }
+    for j in 0..cols {
+        let w = W[i * cols + j]
+        if w == 1 | w == -1 {
+            push(tw, q[j].w[0])
+            push(tk, w)
+            lo = lo - _bound(q[j])
+            hi = hi + _bound(q[j])
+        } else {
+            if w != 0 {
+                if w > 0 { push(buckets[w], j + 1) } else { push(buckets[-w], -j - 1) }
+            }
+        }
+    }
+    for v in 2..len(buckets) {
+        let bk = buckets[v]
+        if len(bk) > 0 {
+            let gw: list[int] = []
+            let gk: list[int] = []
+            let B = 0
+            for x in bk {
+                let j = abs(x) - 1
+                push(gw, q[j].w[0])
+                if x > 0 { push(gk, 1) } else { push(gk, -1) }
+                B = B + _bound(q[j])
+            }
+            let g = Aff { w: gw, k: gk, c: B, lo: 0, hi: 2 * B }
+            let o = bc_op(c, af_k(v), g, 0, 2 * v * B)
+            push(tw, o)
+            push(tk, 1)
+            cst = cst - v * B
+            lo = lo - v * B
+            hi = hi + v * B
+        }
+    }
+    return Aff { w: tw, k: tk, c: cst, lo: lo, hi: hi }
+}
+
+fn _buckets(n: int) -> list[list[int]] {
+    let b: list[list[int]] = []
+    for v in 0..n { push(b, []) }
+    return b
+}
+
+# lin (tern/intref_hybrid.py): y_i = clamp(rshr(acc_i rshr(a e_i, 24), s2), +-lim) with acc = W8 q8;
+# with res (non-empty): clamp(res_i + y_i, +-(2^31 - 1)). W is rows x cols row-major, |W| <= 127. The unit a
+# comes as its digits (wgad.g_digits, shared by the linear maps of one input).
+fn w_lin(c: BC, q: list[Aff], dg: Digits, W: ints, e: ints, s2: int, lim: int, res: list[Aff]) -> list[Aff] {
+    let cols = len(q)
+    let rows = len(e)
+    let qw = wires_of(c, q)
+    let bk = _buckets(129)
+    let out: list[Aff] = []
+    for i in 0..rows {
+        let acc = w_rowsum(c, qw, W, i, cols, bk)
+        let mult = wgad.g_scale_rshr(c, dg, e[i], 24)
+        let y = g_rshr_clamp(c, g_mul(c, acc, mult), s2, lim)
+        if len(res) > 0 { y = g_clamp(c, af_add(res[i], y), -I32MAX, I32MAX) }
+        push(out, materialize(c, y))
+    }
+    return out
+}
+
+# The quantizers' rows: m = max |v|, R = (k << 32) // m (m > 0), q_j = sign(v_j) ((|v_j| R + 2^31) >> 32):
+# (q, m). |v_j| R <= m R <= k 2^32 is claimed (and checked), so q_j has the bits of 0..k.
+fn w_absmax_q(c: BC, v: list[Aff], k: int) -> (list[Aff], Aff) {
+    let ab: list[Aff] = []
+    for x in v { push(ab, g_abs(c, x)) }
+    let m = g_maxlist(c, ab)
+    let m1 = g_clamp(c, m, 1, m.hi)          # max(m, 1): with m = 0 every v_j is 0 and so is q_j
+    let dc = div_cache(c, m1)
+    let num = af_k(smul(k, pow2(32)))
+    let R = g_divrt(c, num, dc, fdiv(num.c, m1.lo), false).0
+    R = materialize(c, R)
+    let q: list[Aff] = []
+    for j in 0..len(v) {
+        let p = g_mulc(c, ab[j], R, 0, num.c)
+        let qq = g_div(c, af_addk(p, pow2(31)), pow2(32))
+        push(q, materialize(c, g_signmul(c, v[j], qq)))
+    }
+    return (q, m)
+}
+
+# quant (tern/intref_hybrid.py): absmax int8 rows of a Q16 tensor, unit a = (m << 8) // 127 (Q24)
+fn w_quant(c: BC, v: list[Aff]) -> (list[Aff], Aff) {
+    let (q, m) = w_absmax_q(c, v, 127)
+    let a = g_div(c, g_mulk(c, m, 256), 127)
+    return (q, materialize(c, a))
+}
+
+# 2^s and its h = 2^(s-1) (s >= 1) from the thermometer us[t - 1] = [s >= t]: (2^s, h)
+fn _pow2s(c: BC, us: list[Aff]) -> (Aff, Aff) {
+    if len(us) == 0 { return (af_k(1), af_k(0)) }
+    let hp: list[Aff] = [us[0]]
+    for t in 2..len(us) + 1 { push(hp, g_mulk(c, us[t - 1], pow2(t - 2))) }
+    let h = materialize(c, af_claim(af_sum(hp), 0, pow2(len(us) - 1)))
+    let d = materialize(c, af_claim(af_lin([(h, 2), (us[0], -1)], 1), 1, pow2(len(us))))
+    return (d, h)
+}
+
+# inorm (tern/intref_train.py): RMSNorm + absmax int8, (q, a) with
+#   v = sat32(rshr(x g, 16)), m = max |v|, s = max(bitlen(max |x|) - 24, 0), zx = rshr(x, s),
+#   ms = sum zx^2 // n + (EPS2 >> 2 s), r = isqrt(ms << 14), a = (m << 31) // (127 (r << s)) (m > 0),
+#   q = sign(v) ((|v| R + 2^31) >> 32), R = (127 << 32) // m.
+# amax: the proved bound on a (Cfg: a <= sqrt(n) max|g| 2^24 / 127, plus the roundings' slack).
+fn w_inorm(c: BC, x: list[Aff], g: ints, n: int, amax: int) -> (list[Aff], Aff) {
+    let D = len(x)
+    let v: list[Aff] = []
+    for j in 0..D {
+        let p = g_rshr(c, g_mulk(c, x[j], g[j]), 16)
+        push(v, g_clamp(c, p, -I32MAX - 1, I32MAX))
+    }
+    let (q, m) = w_absmax_q(c, v, 127)
+    # s from the thermometer [max |x| >= 2^(23 + t)]
+    let ax: list[Aff] = []
+    for xj in x { push(ax, g_abs(c, xj)) }
+    let X = g_maxlist(c, ax)
+    let us: list[Aff] = []
+    let t = 1
+    while pow2(23 + t) <= X.hi {
+        push(us, g_step(c, X, pow2(23 + t)))
+        t = t + 1
+    }
+    let (d2s, h) = _pow2s(c, us)
+    # zx_j = floor((x_j + h + 2^24 2^s) / 2^s) - 2^24: the dividend is >= 0 and the quotient <= 2^25,
+    # since |x_j| < 2^(24 + s) by the choice of s
+    let dc = div_cache(c, d2s)
+    let off = g_mulk(c, dc.dv, pow2(24))
+    let sq: list[Aff] = []
+    for j in 0..D {
+        let num = af_claim(af_add(af_add(x[j], h), off), 0, pow2(25) * dc.dv.hi + pow2(24))
+        let zq = g_divrt(c, num, dc, pow2(25), false).0
+        let zx = af_claim(af_addk(zq, -pow2(24)), -pow2(24), pow2(24))
+        push(sq, g_mulc(c, zx, zx, 0, pow2(48)))
+    }
+    let ssum = af_claim(af_sum(sq), 0, smul(D, pow2(48)))
+    let msq = g_div(c, ssum, n)
+    # EPS2 >> 2 s = c_0 + sum_t u_t (c_t - c_{t-1})
+    let eps: list[Aff] = [af_k(EPS2)]
+    for t2 in 1..len(us) + 1 {
+        push(eps, g_mulk(c, us[t2 - 1], bit_shr(EPS2, 2 * t2) - bit_shr(EPS2, 2 * t2 - 2)))
+    }
+    let ms = af_add(msq, af_claim(af_sum(eps), bit_shr(EPS2, 2 * len(us)), EPS2))
+    let r = wgad.g_isqrt(c, g_mulk(c, ms, pow2(14)))
+    let rms = g_mul(c, r, dc.dv)
+    let den = g_mulk(c, rms, 127)
+    let a = g_divrt(c, g_mulk(c, m, pow2(31)), div_cache(c, den), amax, false).0
+    return (q, materialize(c, a))
+}
+
+# The bound on inorm's unit a: sqrt(n) max |g| 2^24 / (127 2^16) with a quarter of slack for the
+# roundings (Cfg's proof: m / rms <= sqrt(n) |g|), at least 2^12.
+fn inorm_amax(g: ints, n: int) -> int {
+    let gm = 1
+    for x in g { gm = max(gm, abs(x)) }
+    let b = fdiv(isqrt_int(n * pow2(16)) * gm * 5, 4 * 127)     # sqrt(n) 2^8 |g| / 127 * 5/4
+    return max(b, pow2(12))
+}
+
+# codes (tern/intref_hybrid.py) of the projections p (2F): per half, c8 on -CQ..CQ, its l2 norm
+# n = isqrt(sum p^2 + 4295) and unit ac = (m << 32) // (CQ n) (ac <= 2^32 / CQ: m <= n).
+fn w_codes(c: BC, p: list[Aff], F: int, CQ: int) -> (list[Aff], list[Aff]) {
+    let c8: list[Aff] = []
+    let ac: list[Aff] = []
+    for h in 0..2 {
+        let P = p[h * F..(h + 1) * F]
+        let (q, m) = w_absmax_q(c, P, CQ)
+        for x in q { push(c8, x) }
+        let sq: list[Aff] = []
+        for x in P { push(sq, g_mulc(c, x, x, 0, smul(_bound(x), _bound(x)))) }
+        let nn = wgad.g_isqrt(c, af_addk(af_sum(sq), EPS_CODE))
+        let num = g_mulk(c, m, pow2(32))
+        let a = g_divrt(c, num, div_cache(c, g_mulk(c, nn, CQ)), fdiv(pow2(32), CQ), false).0
+        push(ac, materialize(c, a))
+    }
+    return (c8, ac)
+}
+
+# pair: xy_ij = c8x_i c8y_j (|c8| <= CQ) as c8x_i relu(c8y_j - lo) + lo c8x_i (one operation per pair, and
+# one per i for lo c8x_i), each pair then one wire; a_xy = rshr(ac_x ac_y, 24).
+fn w_pair(c: BC, c8: list[Aff], ac: list[Aff], F: int) -> (list[Aff], Aff) {
+    let xy: list[Aff] = []
+    for i in 0..F {
+        let x = c8[i]
+        let sx: map[int, Aff] = map_new()
+        for j in 0..F {
+            let y = c8[F + j]
+            if y.lo >= 0 | x.lo >= 0 | x.hi <= 0 | y.hi <= 0 {
+                push(xy, materialize(c, g_mul(c, x, y)))
+            } else {
+                let o = bc_opf(c, x, af_addk(y, -y.lo), 1, 0)
+                if map_has(sx, y.lo) == false { map_set(sx, y.lo, g_mulk(c, x, y.lo)) }
+                let (lo, hi) = wgad.corners(x, y)
+                push(xy, materialize(c, af_claim(af_add(o, unwrap(map_get(sx, y.lo))), lo, hi)))
+            }
+        }
+    }
+    let axy = g_rshr(c, g_mul(c, ac[0], ac[1]), 24)
+    return (xy, materialize(c, axy))
+}
+
+# cube (tern/intref_hybrid.py): acc_d = C8[d] . xy, a' = rshr(a_xy sqrt(D0) Q14, 14),
+# y_d = clamp(rshr(acc_d rshr(a' e_d, 34), 22), +-I32MAX), x'_d = clamp(xm_d + y_d, +-I32MAX)
+fn w_cube(c: BC, xy: list[Aff], axy: Aff, C8: ints, eC: ints, xm: list[Aff], D0: int) -> list[Aff] {
+    let K = len(xy)
+    let sqd = isqrt_int(D0 * pow2(28))
+    let a2 = materialize(c, g_rshr(c, g_mulk(c, axy, sqd), 14))
+    let bk = _buckets(129)
+    let out: list[Aff] = []
+    let dg = wgad.g_digits(c, a2)
+    for d in 0..len(eC) {
+        let acc = w_rowsum(c, xy, C8, d, K, bk)
+        let mult = wgad.g_scale_rshr(c, dg, eC[d], 34)
+        let y = g_rshr_clamp(c, g_mul(c, acc, mult), 22, I32MAX)
+        push(out, materialize(c, g_clamp(c, af_add(xm[d], y), -I32MAX, I32MAX)))
+    }
+    return out
+}
+
+# The triadic FFN of one layer for one token: hm = inorm(xm, g_mlp), p = lin(hm, Wxy) to Q16 clamped to
+# +-(2^24 - 1), codes, pair, cube with the residual xm.
+fn w_ffn(c: BC, xm: list[Aff], gm: ints, Wxy: ints, exy: ints, C8: ints, eC: ints, cfg: list[int]) -> list[Aff] {
+    let D0 = cfg[0]
+    let F = cfg[1]
+    let CQ = cfg[2]
+    let (hq, ha) = w_inorm(c, xm, gm, D0, inorm_amax(gm, D0))
+    let p = w_lin(c, hq, g_digits(c, ha), Wxy, exy, 16, P_MAX, [])
+    let (c8, ac) = w_codes(c, p, F, CQ)
+    let (xy, axy) = w_pair(c, c8, ac, F)
+    return w_cube(c, xy, axy, C8, eC, xm, D0)
+}
+
+# ---- attention and the block -----------------------------------------------------------------
+
+type LayerW = {
+    ga: ints, Wq: ints, eq: ints, Wk: ints, ek: ints, Wv: ints, ev: ints, Wo: ints, eo: ints,
+    gm: ints, Wxy: ints, exy: ints, C8: ints, eC: ints,
+}
+
+# d0: the norms' divisor, f / cq: the codes, h: heads, kvq: K / V levels, ql: query levels (0: none),
+# lean: the Lean bounds in the softmax, tk / tq: the RoPE tables of k / q (positions x DH/2 x (cos, sin), Q14)
+type ACfg = { d0: int, f: int, cq: int, h: int, kvq: int, ql: int, lean: logic, tk: ints, tq: ints }
+
+let IEXP0 = 1073682383               # iexp(0) (Lean iexp_zero)
+
+# RoPE (tern/intref_hybrid_decode.py rope_rows) of one position p: per head, rshr(x1 c - x2 s, 14) and
+# rshr(x1 s + x2 c, 14), clamped to +-(2^20 - 1)
+fn w_rope(c: BC, x: list[Aff], tab: ints, p: int, H: int) -> list[Aff] {
+    let DH = len(x) / H
+    let hd = DH / 2
+    let out: list[Aff] = []
+    for h in 0..H {
+        let o1: list[Aff] = []
+        let o2: list[Aff] = []
+        for j in 0..hd {
+            let x1 = x[h * DH + j]
+            let x2 = x[h * DH + hd + j]
+            let cc = tab[(p * hd + j) * 2]
+            let ss = tab[(p * hd + j) * 2 + 1]
+            let a = af_add(g_mulk(c, x1, cc), g_mulk(c, x2, -ss))
+            let b = af_add(g_mulk(c, x1, ss), g_mulk(c, x2, cc))
+            push(o1, materialize(c, g_rshr_clamp(c, a, 14, QKV_MAX)))
+            push(o2, materialize(c, g_rshr_clamp(c, b, 14, QKV_MAX)))
+        }
+        for y in o1 { push(out, y) }
+        for y in o2 { push(out, y) }
+    }
+    return out
+}
+
+# levels (tern/intref_hybrid.py) of one head vector z, L levels: M = max |z|,
+# n = sign(z) ((2 L |z| + M) // max(2 M, 1)) in -L..L and the scale s = (2 M + L) // (2 L): (n, s), z^ = n s
+fn w_levels(c: BC, z: list[Aff], L: int) -> (list[Aff], Aff) {
+    let ab: list[Aff] = []
+    for x in z { push(ab, g_abs(c, x)) }
+    let M = g_maxlist(c, ab)
+    let M1 = g_clamp(c, M, 1, max(1, M.hi))
+    let dc = div_cache(c, g_mulk(c, M1, 2))
+    let ns: list[Aff] = []
+    for d in 0..len(z) {
+        let num = af_claim(af_add(g_mulk(c, ab[d], 2 * L), M), 0, (2 * L + 1) * M.hi)
+        let mag = g_divrt(c, num, dc, L, false).0
+        push(ns, materialize(c, g_signmul(c, z[d], mag)))
+    }
+    let s = g_div(c, af_addk(g_mulk(c, M, 2), L), 2 * L)
+    return (ns, materialize(c, s))
+}
+
+# The softmax of one query's scores S (the causal keys): p_j = ((iexp(S_j - max S) << 15) + (Ss >> 1)) // Ss.
+# lean: Ss >= iexp(0) (Lean row_sum_bounds: the maximum's own term) and p_j <= 2^15 (rdivp_le); without, the
+# divisor is max(Ss, 1) and the quotient's interval is interval arithmetic's.
+fn w_softmax(c: BC, S: list[Aff], lean: logic) -> list[Aff] {
+    let n = len(S)
+    let mx = g_maxlist(c, S)
+    let es: list[Aff] = []
+    for s in S {
+        let d = af_claim(af_sub(s, mx), s.lo - mx.hi, 0)
+        push(es, materialize(c, wgad.g_iexp(c, d, lean)))
+    }
+    let ss = af_sum(es)
+    let qmax = 0
+    if lean {
+        ss = af_claim(ss, IEXP0, n * IEXP0)
+        qmax = pow2(15)
+    } else {
+        ss = g_clamp(c, ss, 1, max(1, ss.hi))
+        qmax = smul(pow2(15), es[0].hi) + 1
+    }
+    let dc = div_cache(c, ss)
+    let ps: list[Aff] = []
+    for e in es { push(ps, materialize(c, wgad.g_rdiv(c, g_mulk(c, e, pow2(15)), dc, qmax))) }
+    return ps
+}
+
+# One query head over the causal keys: scores S_j = rshr((nq . nk_j) sq sk_j isq, 23), the softmax, and
+# O_d = clamp(rshr(sum_j p_j sv_j nv_jd, 11), +-I32MAX). nq . nk_j = sum_d nq_d (nk_jd + L) - L sum_d nq_d.
+fn w_attn_head(c: BC, qn: list[Aff], qs: Aff, ks: list[(list[Aff], Aff)], vs: list[(list[Aff], Aff)], A: ACfg) -> list[Aff] {
+    let DH = len(qn)
+    let L = A.kvq
+    let isq = isqrt_int(fdiv(pow2(30), DH))
+    let corr = g_mulk(c, af_sum(qn), -L)
+    let S: list[Aff] = []
+    for kv in ks {
+        let (kn, kss) = kv
+        let parts: list[Aff] = [corr]
+        for d in 0..DH { push(parts, bc_opf(c, qn[d], af_addk(kn[d], L), 1, 0)) }
+        let qb = 0
+        for x in qn { qb = qb + _bound(x) }
+        let dq = af_claim(af_sum(parts), -L * qb, L * qb)
+        let t2 = g_mul(c, g_mul(c, dq, kss), qs)
+        push(S, materialize(c, g_rshr(c, g_mulk(c, t2, isq), 23)))
+    }
+    let p = w_softmax(c, S, A.lean)
+    let pw: list[Aff] = []
+    let smax = 0
+    for j in 0..len(vs) {
+        push(pw, materialize(c, g_mul(c, p[j], vs[j].1)))
+        smax = max(smax, vs[j].1.hi)
+    }
+    let out: list[Aff] = []
+    let n = len(vs)
+    for d in 0..DH {
+        let parts: list[Aff] = []
+        for j in 0..n { push(parts, bc_opf(c, vs[j].0[d], pw[j], 1, 0)) }
+        let o = af_sum(parts)
+        if A.lean {
+            # Lean softmax_mass: sum_j p_j <= 2^15 + n / 2
+            let b = smul(pow2(15) + n, smul(L, smax))
+            o = af_claim(o, -b, b)
+        }
+        push(out, materialize(c, g_rshr_clamp(c, o, 11, I32MAX)))
+    }
+    return out
+}
+
+fn _heads(x: list[Aff], H: int) -> list[list[Aff]] {
+    let DH = len(x) / H
+    let out: list[list[Aff]] = []
+    for h in 0..H { push(out, x[h * DH..(h + 1) * DH]) }
+    return out
+}
+
+# One block (tern/intref_hybrid_decode.py forward_rows, one layer) over the rows xs of positions 0..T-1:
+# the residual stream after the block at the last nout positions (the earlier ones give only their K, V).
+fn w_block(c: BC, xs: list[list[Aff]], W: LayerW, A: ACfg, nout: int) -> list[list[Aff]] {
+    let T = len(xs)
+    let H = A.h
+    let amax = inorm_amax(W.ga, A.d0)
+    let ks: list[list[(list[Aff], Aff)]] = []    # per head, per position
+    let vs: list[list[(list[Aff], Aff)]] = []
+    for h in 0..H {
+        push(ks, [])
+        push(vs, [])
+    }
+    let qs: list[list[(list[Aff], Aff)]] = []    # per output position, per head
+    for p in 0..T {
+        let (hq, ha) = w_inorm(c, xs[p], W.ga, A.d0, amax)
+        let dg = g_digits(c, ha)
+        let k = w_rope(c, w_lin(c, hq, dg, W.Wk, W.ek, 20, QKV_MAX, []), A.tk, p, H)
+        let v = w_lin(c, hq, dg, W.Wv, W.ev, 20, QKV_MAX, [])
+        let kh = _heads(k, H)
+        let vh = _heads(v, H)
+        for h in 0..H {
+            push(ks[h], w_levels(c, kh[h], A.kvq))
+            push(vs[h], w_levels(c, vh[h], A.kvq))
+        }
+        if p >= T - nout {
+            let q = w_rope(c, w_lin(c, hq, dg, W.Wq, W.eq, 20, QKV_MAX, []), A.tq, p, H)
+            let row: list[(list[Aff], Aff)] = []
+            for qq in _heads(q, H) {
+                if A.ql > 0 { push(row, w_levels(c, qq, A.ql)) } else { push(row, (qq, af_k(1))) }
+            }
+            push(qs, row)
+        }
+    }
+    let outs: list[list[Aff]] = []
+    for i in 0..nout {
+        let p = T - nout + i
+        let O: list[Aff] = []
+        for h in 0..H {
+            let (qn, qsc) = qs[i][h]
+            for y in w_attn_head(c, qn, qsc, ks[h][0..p + 1], vs[h][0..p + 1], A) { push(O, y) }
+        }
+        let (o8, ao) = w_quant(c, O)
+        let xm = w_lin(c, o8, g_digits(c, ao), W.Wo, W.eo, 16, I32MAX, xs[p])
+        push(outs, w_ffn(c, xm, W.gm, W.Wxy, W.exy, W.C8, W.eC, [A.d0, A.f, A.cq]))
+    }
+    return outs
+}
+
+# The embedding of a token id tok (one input wire, 0..V-1): row tok of X0 = clamp(rshr(E8 e, 16), +-I32MAX),
+# a constant table: one-hot bits [tok = v] = relu(tok - v + 1) - 2 relu(tok - v) + relu(tok - v - 1), then
+# x_d = sum_v X0[v][d] [tok = v] (one operation per nonzero entry).
+fn w_embed(c: BC, tok: Aff, X0: ints, V: int) -> list[Aff] {
+    let D = len(X0) / V
+    let oh: list[Aff] = []
+    for v in 0..V {
+        let a = g_relu(c, af_addk(tok, 1 - v))
+        let b = g_relu(c, af_addk(tok, -v))
+        let b2 = g_relu(c, af_addk(tok, -v - 1))
+        push(oh, materialize(c, af_claim(af_lin([(a, 1), (b, -2), (b2, 1)], 0), 0, 1)))
+    }
+    let out: list[Aff] = []
+    for d in 0..D {
+        let parts: list[Aff] = []
+        for v in 0..V {
+            let x = X0[v * D + d]
+            if x != 0 { push(parts, bc_opf(c, af_k(x), oh[v], 1, 0)) }
+        }
+        let lo = 0
+        let hi = 0
+        for v in 0..V {
+            lo = min(lo, X0[v * D + d])
+            hi = max(hi, X0[v * D + d])
+        }
+        push(out, materialize(c, af_claim(af_sum(parts), lo, hi)))
+    }
+    return out
+}
+
+# The embedding of a trit E (W8 in -1..1, next6's etrit=1) over its rows v0..v1-1: row v of the table is
+# rshr(E8[v] e_v, 16), whose entries are rshr(e_v, 16), 0 or rshr(-e_v, 16), so with P_v = rshr(e_v, 16) [tok = v]
+# and Q_v = rshr(-e_v, 16) [tok = v] (one operation each) x_d is one sum of +1 trits over E's column d.
+fn w_embed_trit(c: BC, tok: Aff, E8: ints, e: ints, v0: int, v1: int) -> list[Aff] {
+    let D = len(E8) / (v1 - v0)
+    let pw: list[int] = []
+    let qw: list[int] = []
+    let pv: list[int] = []
+    let qv: list[int] = []
+    for v in v0..v1 {
+        let a = g_relu(c, af_addk(tok, 1 - v))
+        let b = g_relu(c, af_addk(tok, -v))
+        let b2 = g_relu(c, af_addk(tok, -v - 1))
+        let oh = materialize(c, af_claim(af_lin([(a, 1), (b, -2), (b2, 1)], 0), 0, 1))
+        let p = bit_shr(e[v - v0] + 32768, 16)
+        let q = bit_shr(-e[v - v0] + 32768, 16)
+        push(pv, p)
+        push(qv, q)
+        push(pw, wire_of(c, bc_opf(c, af_k(p), oh, 0, p)))
+        push(qw, wire_of(c, bc_opf(c, af_k(q), oh, q, 0)))
+    }
+    let out: list[Aff] = []
+    for d in 0..D {
+        let tw: list[int] = []
+        let tk: list[int] = []
+        let lo = 0
+        let hi = 0
+        for v in v0..v1 {
+            let t = E8[(v - v0) * D + d]
+            if t == 1 {
+                push(tw, pw[v - v0])
+                push(tk, 1)
+                hi = max(hi, pv[v - v0])
+            }
+            if t == -1 {
+                push(tw, qw[v - v0])
+                push(tk, 1)
+                lo = min(lo, qv[v - v0])
+            }
+        }
+        push(out, materialize(c, Aff { w: tw, k: tk, c: 0, lo: lo, hi: hi }))
+    }
+    return out
+}

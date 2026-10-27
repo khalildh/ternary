@@ -1,0 +1,209 @@
+# Overmann's Topological Associative Memory, hetero-associative, on integer tensors (docs/overmann_experiments.md;
+# "Creating Intelligence", pp. 36-37; the Python port it is checked against: overmann/tam.py, itself checked against
+# his creating_intelligence/memory_python.py).
+#
+# Keys are subsets of 0..NA-1, values subsets of 0..NB-1. A write A -> B ORs B into the row of every pair (a < b) of
+# A's elements. Only pairs that were written have a row: `ix` maps the pair a * NA + b to a row of `tab` (int8 0/1,
+# NB columns, grown by doubling; row 0 stays zero and stands for every unwritten pair), so a 2048-element key space
+# needs no NA(NA-1)/2 x NB table. A read is his retrieve: the query's pair rows summed per element (Ri, one `take` and
+# one matmul with the pairs' incidence matrix), the PB largest columns (kWTA, cutoff T(T-1)/2), then the elements that
+# do not support the result are dropped until the rest agree; an unknown key or a tie reads empty.
+#
+# Counters (new_counter_tam): each cell counts the writes that set it (int8, saturating at 127) and a read sees a cell as
+# set when its count is > 0, so reads equal the binary memory's until something is deleted; delete then decrements
+# exactly the cells its write incremented, so the other facts keep every cell they set (triadic/README.md section 41:
+# 2-bit counters revise exactly, bit_clear loses the facts that share a cell). On the binary memory delete is
+# bit_clear: it clears the fact's cells, including cells other facts set too.
+#
+# FlyHash is his SDR encoder for real-valued rows, here on integer rows: centred (an integer mean, a Q16 inverse
+# spread), a fixed sparse binary projection (each of N units sums a random `frac` of the D inputs), the P largest.
+
+type TAM = { NA: int, PA: int, NB: int, PB: int, T: int, ix: map[int, int], tab: list[tensor[int8, 2]],
+             nrows: list[int], counters: logic }
+
+fn comb(n, k) -> float {
+    let r = 1.0
+    for i in 0..k { r = r * float(n - i) / float(i + 1) }
+    return r
+}
+
+# his default pattern-matching threshold (false positives below 1 at the nominal capacity)
+fn default_threshold(NA, PA, NB, PB) -> int {
+    let cap = 0.0
+    if NA == NB & PA == PB {
+        cap = float(int(log(2.0) * float(NA * (NA - 1) * (NA - 2)) / float(PA * (PA - 1) * (PA - 2))))
+    } else {
+        cap = float(int(log(2.0) * float(NA * (NA - 1)) * float(NB) / float(PA * (PA - 1) * PB)))
+    }
+    let T = 1
+    while T < PA && cap * cap * comb(PA, T) * comb(NA - PA, PA - T) / comb(NA, PA) >= 1.0 { T = T + 1 }
+    return max(2, T)
+}
+
+# T <= 0: his default
+fn new_tam(NA, PA, NB, PB, T) -> TAM {
+    let t = T
+    if t <= 0 { t = default_threshold(NA, PA, NB, PB) }
+    return TAM { NA: NA, PA: PA, NB: NB, PB: PB, T: max(2, t), ix: map_new(), tab: [zeros("int8", [64, NB])],
+                 nrows: [1], counters: false }
+}
+
+fn new_counter_tam(NA, PA, NB, PB, T) -> TAM { return TAM { counters: true, ..new_tam(NA, PA, NB, PB, T) } }
+
+# the sorted distinct elements of a list or ints
+fn uniq(l) -> list[int] {
+    let c = []
+    for v in l { push(c, v) }
+    let s = sorted(c)
+    let out = []
+    for v in s {
+        if len(out) == 0 || out[len(out) - 1] != v { push(out, v) }
+    }
+    return out
+}
+
+fn row_of(m: TAM, key) -> int {
+    match map_get(m.ix, key) {
+        Some(r) => { return r }
+        None => {
+            let r = m.nrows[0]
+            let cap = shape(m.tab[0])[0]
+            if r == cap {
+                let t = zeros("int8", [2 * cap, m.NB])
+                assign(t[0..cap], m.tab[0])
+                m.tab[0] = t
+            }
+            m.nrows[0] = r + 1
+            map_set(m.ix, key, r)
+            return r
+        }
+    }
+}
+
+fn write(m: TAM, A, B) {
+    let X = uniq(A)
+    if len(X) < 2 | len(B) == 0 { return () }
+    let oh = zeros("int8", [m.NB])
+    for b in B { oh[b] = 1 }
+    for i in 0..len(X) {
+        for j in i + 1..len(X) {
+            let r = row_of(m, X[i] * m.NA + X[j])
+            let t = m.tab[0]
+            if m.counters { assign(t[r], t[r] + oh) } else { assign(t[r], max(t[r], oh)) }       # int8 saturates
+        }
+    }
+}
+
+# remove a write A -> B: counters decrement its cells (exact while no cell saturated), the binary memory clears them
+fn delete(m: TAM, A, B) {
+    let X = uniq(A)
+    if len(X) < 2 | len(B) == 0 { return () }
+    let oh = zeros("int8", [m.NB])
+    for b in B { oh[b] = 1 }
+    for i in 0..len(X) {
+        for j in i + 1..len(X) {
+            match map_get(m.ix, X[i] * m.NA + X[j]) {
+                Some(r) => {
+                    let t = m.tab[0]
+                    if m.counters { assign(t[r], max(t[r] - oh, 0)) } else { assign(t[r], t[r] * (1 - oh)) }
+                }
+                None => { }
+            }
+        }
+    }
+}
+
+# the pairs (i < j) of P elements as an incidence matrix (P, P(P-1)/2), row i marking the pairs that contain i
+fn incidence(P) -> tensor[int64, 2] {
+    let n = P * (P - 1) / 2
+    let I = zeros("int64", [P, max(n, 1)])
+    let k = 0
+    for i in 0..P {
+        for j in i + 1..P {
+            I[i][k] = 1
+            I[j][k] = 1
+            k = k + 1
+        }
+    }
+    return I
+}
+
+fn pair_rows(m: TAM, X: list[int]) -> tensor[int64, 1] {
+    let rows = []
+    for i in 0..len(X) {
+        for j in i + 1..len(X) {
+            push(rows, map_get_or(m.ix, X[i] * m.NA + X[j], 0))
+        }
+    }
+    if len(rows) == 0 { push(rows, 0) }
+    return tensor(rows, "int64")
+}
+
+# his retrieve with threshold Tq (<= 0: the memory's T): the unique best match, or [] (unknown key, or a tie)
+fn read_t(m: TAM, A, Tq0) -> list[int] {
+    let Tq = m.T
+    if Tq0 > 0 { Tq = max(2, Tq0) }
+    let X = uniq(A)
+    while true {
+        let P = len(X)
+        if P < Tq { return [] }
+        let Ri = incidence(P) @ cast(gt(take(m.tab[0], pair_rows(m, X)), 0), "int64")       # (P, NB): cells > 0
+        let R = floordiv(tsum(transpose(Ri)), 2)
+        let top = to_ints(topk(R, m.PB))
+        let t = max(1, R[top[m.PB - 1]])
+        if 2 * t < Tq * (Tq - 1) { return [] }
+        let Y = []
+        let Rl = to_ints(R)
+        for i in 0..m.NB {
+            if Rl[i] >= t { push(Y, i) }
+        }
+        let w = to_ints(tsum(transpose(take(transpose(Ri), tensor(Y, "int64")))))      # (P,)
+        let ws = sorted(w)
+        let h = P
+        while h > 0 && ws[P - h] < len(Y) * (h - 1) { h = h - 1 }
+        if h < Tq { return [] }
+        let cut = ws[P - h]
+        let nx = []
+        for i in 0..P {
+            if w[i] >= cut { push(nx, X[i]) }
+        }
+        if h == Tq & h < len(nx) { return [] }
+        if len(nx) == P { return Y }
+        X = nx
+    }
+    return []
+}
+
+fn read(m: TAM, A) -> list[int] { return read_t(m, A, 0) }
+
+# the cells that are set (count > 0)
+fn bits(m: TAM) -> int { return tsum(tsum(cast(gt(m.tab[0], 0), "int64"))) }
+
+# ---------------------------------------------------------------- FlyHash on integer rows
+
+type FlyHash = { W: tensor[int64, 2], P: int, mu: tensor[int64, 1], isd: tensor[int64, 1] }
+
+# N units over D inputs, each unit a random `frac_q16 / 65536` of the inputs (rand32 stream seed)
+fn new_flyhash(D, N, P, frac_q16, seed) -> FlyHash {
+    let W = cast(lt(rand32([N, D], seed, 1), frac_q16 * 65536), "int64")
+    return FlyHash { W: W, P: P, mu: zeros("int64", [D]), isd: zeros("int64", [D]) + 65536 }
+}
+
+# centre on rows H (n, D): the column means and inverse spreads (2^24 / std, std >= 1)
+fn fit_flyhash(f: FlyHash, H: tensor[int64, 2]) -> FlyHash {
+    let n = shape(H)[0]
+    let Ht = transpose(H)
+    let mu = floordiv(tsum(Ht), n)
+    let d = Ht - reshape(mu, [len(mu), 1])
+    let sd = max(isqrt(floordiv(tsum(d * d), n)), 1)
+    return FlyHash { mu: mu, isd: floordiv(zeros("int64", [len(mu)]) + 65536 * 256, sd), ..f }
+}
+
+# the P largest units of every row of H (n, D), sorted: (n, P) int64
+fn hash_rows(f: FlyHash, H: tensor[int64, 2]) -> tensor[int64, 2] {
+    let z = (H - f.mu) * f.isd
+    let a = z @ transpose(f.W)
+    return topk(a, f.P)
+}
+
+fn key_list(K: tensor[int64, 2], i) -> list[int] { return sorted(to_ints(K[i])) }

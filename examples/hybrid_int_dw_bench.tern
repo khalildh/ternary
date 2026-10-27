@@ -1,0 +1,209 @@
+# The integer hybrid trainer's dW rescale kernels, E's trit step and the per-row norms (examples/hybrid_int_kernels.tern:
+# dw_conv of the qkv and the one-pass cube dW, dw_convg, egrow, etrit_row, norm_fwd, norm_bwd, codes) at a layer's shapes, timed alone as
+# examples/hybrid_int_attn_bench.tern times the attention: blocks of k launches (one GPU batch per block), the kernels
+# interleaved within every block, the minimum and median µs per launch over the blocks; with TERN_GPU_MSL_LOAD (a dump
+# of another source's Metal, docs/gpu_training.md "What the generated Metal costs") each kernel alternates the
+# generated and the loaded Metal, and both must give the same integers. The inputs are random in the trainer's ranges:
+# GEMM sums of int8 errors against int8 / pair-code inputs over N rows, channel scales [k, M, M'] (M <= 2^22, the cube's
+# M' = rshr(M sqd, 14)), E's gradient within int32, accumulators within their clip.
+#   hybrid_int_dw_bench [dim=768] [rows=4096] [groups=243] [gsize=729] [erows=32768] [blocks=10] [k=4] [kernels=...]
+import hybrid_int_kernels as K
+
+extern {
+    fn setenv(name: str, value: str, overwrite: int32) -> int32
+}
+let AB = has_env("TERN_GPU_MSL_LOAD")
+fn variant(v) {
+    if AB { setenv("TERN_GPU_MSL_VARIANT", str(v), 1) }
+}
+if -has_env("TERN_DEVICE") { setenv("TERN_DEVICE", "gpu", 0) }
+
+let argv = args()
+fn opt(key, d) {
+    for a in argv {
+        if starts_with(a, key + "=") { return substr(a, len(key) + 1, len(a)) }
+    }
+    return d
+}
+fn fd(a, b) {                                     # floor(a / b), b > 0 (int / rounds to nearest)
+    let q = a / b
+    if q * b > a { q = q - 1 }
+    return q
+}
+fn cdiv(a, b) { return fd(a + b - 1, b) }
+fn tmod(x: tensor[int64, 1], m) -> tensor[int64, 1] { return x - floordiv(x, m) * m }
+# n values in -h..h, and in lo..hi
+fn rnd(n, h, seed) -> tensor[int64, 1] { return tmod(rand32([n], seed, 1), 2 * h + 1) - h }
+fn rng(n, lo, hi, seed) -> tensor[int64, 1] { return tmod(rand32([n], seed, 2), hi - lo + 1) + lo }
+
+let D = parse_int(opt("dim", "768"))
+let N = parse_int(opt("rows", "4096"))
+let NG = parse_int(opt("groups", "243"))
+let GS = parse_int(opt("gsize", "729"))
+let ER = parse_int(opt("erows", "32768"))
+let NB = parse_int(opt("blocks", "10"))
+let NK = parse_int(opt("k", "4"))
+let V = NG * GS
+let SAT = zeros("int32", [3])
+
+# channel scales [k, M, M'] for n channels: M' = M (sqd 0) or rshr(M sqd, 14); k such that the shift k + 20 - A - 24 of
+# dw_conv (A 24 for the head, ~16..30 for the layers) is mostly negative (the trainer's case), sometimes >= 0
+fn km(n, sqd, kmax, seed) -> tensor[int64, 1] {
+    let k = rng(n, 0, kmax, seed)
+    let M = rng(n, 1, 4194304, seed + 1)
+    let Mc = M
+    if sqd > 0 { Mc = rshr(M * sqd, 14) }
+    let o = zeros("int64", [3 * n])
+    for i in 0..n {
+        o[3 * i] = k[i]
+        o[3 * i + 1] = M[i]
+        o[3 * i + 2] = Mc[i]
+    }
+    return o
+}
+# dw_conv: the qkv dW (3D x D, int8 inputs: |G| <= 127^2 N) in 2 splits, and the cube's one-pass dW (D x 6400,
+# the pair code: |G| <= 127 2025 N) in 4 splits
+let SQD = isqrt(tensor([D * 268435456], "int64"))[0]
+let QO = 3 * D
+let QS = 2
+let PQ = cast(rnd(QS * QO * D, fd(127 * 127 * N, QS), 11), "int32")
+let KQ = km(QO, 0, 12, 12)
+let GQ = zeros("int32", [QO * D])
+let KP = 6400
+let CS = 4
+let PC = cast(rnd(CS * D * KP, fd(127 * 2025 * N, CS), 13), "int32")
+let KC = km(D, SQD, 12, 14)
+let GC = zeros("int32", [D * KP])
+# the gathered head: PG (NG S x D sums over the group's rows), KM per position, every token's group and position; a
+# third of the groups without a target (GP 0); egrow: every 4th token an input token (ESL its slot, DE its rows)
+let PG = cast(rnd(NG * GS * D, 127 * 127 * 64, 15), "int32")
+let KG = km(NG * GS, 0, 34, 16)
+let GRP = zeros("int32", [V])
+let POS = zeros("int32", [V])
+for v in 0..V {
+    GRP[v] = fd(v, GS)
+    POS[v] = v - GRP[v] * GS
+}
+let GP = cast(gt(rng(NG, 0, 2, 17), 0), "int32")
+let GF = zeros("int32", [V * D])
+let NI = cdiv(V, 4)
+let ESL = zeros("int32", [V]) + 2147483647
+for v in 0..NI { ESL[4 * v] = v }
+let DE = rnd(NI * D, 1073741824, 18)
+let DE0 = DE + 0
+let SQ = zeros("int64", [2 * V])
+let RF = zeros("int32", [V])
+# etrit_row on ER rows of E (D wide): G within int32, trits, accumulators within -4 2^F .. min(4 2^F, 127) (F = 5)
+let EG = cast(rnd(ER * D, 2147483647, 19), "int32")
+let GM = tensor([parse_int(opt("gmul", "65536")), 0], "int64")   # (gmul < 2^16: a clipped step)
+let EW = cast(rnd(ER * D, 1, 20), "int8")
+let EP = cast(cast(EW, "int64") * 256, "int16")
+let EA = cast(rnd(ER * D, 127, 21), "int8")
+let Ee = rng(ER, 1000000, 2000000, 22)
+let EWH = zeros("int16", [ER * D])
+let EWT = zeros("int16", [D * ER])
+let ES = zeros("int64", [3 * ER])
+let FL = zeros("int32", [2])
+# the RMSNorm forward / backward (Q12 residual rows, Q16 gains) and the codes (N x 2F, F 80, codeq 45)
+let NX = cast(rnd(N * D, 1048576, 23), "int32")
+let Ng = rng(D, 32768, 98304, 24)
+let NQ = zeros("int16", [N * D])
+let NA = zeros("int64", [N])
+let NDY = cast(rnd(N * D, 16777216, 25), "int32")
+let NDX = zeros("int32", [N * D])
+let NCT = zeros("int64", [N * D])
+let F = 80
+let CPC = cast(rnd(N * 2 * F, 1048576, 26), "int32")
+let CC8 = zeros("int8", [N * 2 * F])
+let CAC = zeros("int64", [2 * N])
+let CNC = zeros("int64", [2 * N])
+let CAXY = zeros("int64", [N])
+let CA2 = zeros("int64", [N])
+let z32 = zeros("int32", [1])
+let z64 = zeros("int64", [1])
+let EW0 = EW + 0
+let EP0 = EP + 0
+let EA0 = EA + 0
+
+fn if_s(c, a, b) {
+    if c { return a }
+    return b
+}
+let names = ["dw_conv qkv", "dw_conv cube", "dw_convg", "egrow", "etrit_row", "norm_fwd", "norm_bwd", "codes"]
+fn run1(v) {
+    match v {
+        0 => launch(K.dw_conv, cdiv(QO * D, 256), PQ, KQ, GQ, QO, D, D, QS, 0, 20, SAT)
+        1 => launch(K.dw_conv, cdiv(D * KP, 256), PC, KC, GC, D, KP, KP, CS, 0, 40, SAT)
+        2 => launch(K.dw_convg, cdiv(V * D, 256), PG, KG, POS, GRP, GP, GF, V, D, GS, SAT)
+        3 => launch(K.egrow, cdiv(V * 32, 256), PG, KG, POS, GRP, GP, ESL, DE, GF, SQ, RF, V, D, GS, 0, SAT)
+        4 => launch(K.etrit_row, ER, EG, GM, EW, EP, EA, Ee, EWH, EWT, ES, FL, D, 1311, 20, 12345, 65503, 5, 0, D, ER,
+                    z32, z64, 0, z32, 0)
+        5 => launch(K.norm_fwd, cdiv(N * 32, 256), NX, Ng, NQ, NA, D, D, N, D)
+        6 => launch(K.norm_bwd, cdiv(N * 32, 256), NX, Ng, NDY, z32, NDX, NCT, D, D, N, 0, SAT)
+        _ => launch(K.codes, cdiv(N, 64), CPC, CC8, CAC, CNC, CAXY, CA2, N, F, SQD, 45)
+    }
+}
+# the inputs a kernel changes in place, restored before each check run (egrow zeroes DE; etrit_row steps W, P, A)
+fn reset() {
+    assign(DE, DE0)
+    assign(EW, EW0)
+    assign(EP, EP0)
+    assign(EA, EA0)
+}
+let sel: list[int] = []
+for s in split(opt("kernels", "0,1,2,3,4,5,6,7"), ",") { push(sel, parse_int(s)) }
+fn outs() -> list[tensor[int64, 1]] {
+    return [cast(GQ, "int64"), cast(GC, "int64"), cast(GF, "int64"), SQ + 0, cast(RF, "int64"), cast(EW, "int64"),
+            cast(EA, "int64"), ES + 0, cast(SAT, "int64"), cast(NQ, "int64"), NA + 0, cast(NDX, "int64"), NCT + 0,
+            cast(CC8, "int64"), CAC + 0, CNC + 0, CAXY + 0, CA2 + 0]
+}
+# every kernel once per variant from the same inputs (dw_convg, then egrow over the same GF), and a checksum
+fn chain(w) {
+    variant(w)
+    reset()
+    assign(SAT, zeros("int32", [3]))
+    for v in 0..len(names) { run1(v) }
+    let o = outs()
+    let line = format("check{}:", if_s(AB, format(" ({})", ["generated", "edited"][w]), ""))
+    for t in o { line = line + format(" {}", tsum(t)) }
+    print(line)
+}
+let NV = 1
+if AB { NV = 2 }
+chain(0)
+if AB {
+    let r = outs()
+    chain(1)
+    let r1 = outs()
+    let same = true
+    for i in 0..len(r) { same = same & r[i] == r1[i] }
+    print(format("edited Metal: the same integers: {}", same))
+}
+let TT: list[list[int]] = []
+for v in 0..2 * len(names) { push(TT, []) }
+for b in 0..NB {
+    for v in sel {
+        for w0 in 0..NV {
+            let w = (w0 + b) % NV
+            variant(w)
+            let t0 = clock_ns()
+            gpu_batch_begin()
+            for i in 0..NK { run1(v) }
+            gpu_batch_end()
+            push(TT[2 * v + w], (clock_ns() - t0) / NK)
+        }
+    }
+}
+let tot = [0, 0]
+for v in sel {
+    let line = names[v] + ":"
+    for w in 0..NV {
+        let st = sorted(TT[2 * v + w])
+        tot[w] = tot[w] + st[0]
+        line = line + format("{} {} us (med {})", if_s(AB, ["  generated", "  edited"][w], ""), st[0] / 1000,
+                             st[len(st) / 2] / 1000)
+    }
+    if AB { line = line + format("  ratio {}", float(sorted(TT[2 * v + 1])[0]) / float(sorted(TT[2 * v])[0])) }
+    print(line)
+}
+print(format("sum of the minima: {} us{}", tot[0] / 1000, if_s(AB, format(", edited {} us", tot[1] / 1000), "")))

@@ -1,0 +1,105 @@
+# BM25 on the static embedder's test pairs (docs/static_embed.md): each test question against every test answer,
+# over the token ids of examples/static_embed_prep.tern (lowercased BPE tokens, no stemming), with
+# examples/static_embed.tern's metrics (rank = the answers with a strictly larger score).
+#   uv run python -m tern.compiler examples/static_embed_bm25.tern --run -- [dir [k1 [b]]]
+# Lucene's BM25 (bm25s' default): idf = ln(1 + (N - df + 0.5) / (df + 0.5)), tf (k1 + 1) / (tf + k1 (1 - b + b dl / avgdl)).
+
+let argv = args()
+fn arg(i, d) {
+    if i < len(argv) { return argv[i] }
+    return d
+}
+let dir = arg(0, "data/static_embed")
+let k1 = parse_float(arg(1, "1.5"))
+let bb = parse_float(arg(2, "0.75"))
+
+# the rows of a side as lists of ids
+fn rows(name) {
+    let ids = to_ints(load_tensor(dir + "/" + name + ".ids.npy", "int32", 2))
+    let lens = to_ints(load_tensor(dir + "/" + name + ".len.npy", "int32", 1))
+    let T = len(ids) / len(lens)
+    let out = []
+    for i in 0..len(lens) {
+        let r = ints_zeros(lens[i])
+        for j in 0..lens[i] { r[j] = ids[i * T + j] }
+        push(out, r)
+    }
+    return out
+}
+
+let qs = rows("test.q")
+let docs = rows("test.a")
+let N = len(docs)
+let V = 1
+for d in docs {
+    for x in d { V = max(V, x + 1) }
+}
+for q in qs {
+    for x in q { V = max(V, x + 1) }
+}
+# postings: (token, doc) keys sorted, runs counted
+let keys = []
+let total = 0
+for i in 0..N {
+    for x in docs[i] { push(keys, x * N + i) }
+    total = total + len(docs[i])
+}
+sort(keys)
+let avgdl = float(total) / float(N)
+let start = ints_zeros(V + 1)              # postings of token t: start[t] .. start[t + 1]
+let pdoc = []
+let ptf = []
+let k = 0
+while k < len(keys) {
+    let j = k
+    while j < len(keys) && keys[j] == keys[k] { j = j + 1 }
+    let t = keys[k] / N
+    if t * N > keys[k] { t = t - 1 }
+    let t0 = keys[k] - t * N
+    if t0 < 0 || t0 >= N { panic("bm25: key decode") }
+    push(pdoc, t0)
+    push(ptf, j - k)
+    start[t + 1] = start[t + 1] + 1
+    k = j
+}
+for t in 0..V { start[t + 1] = start[t + 1] + start[t] }
+let dl = ints_zeros(N)
+for i in 0..N { dl[i] = len(docs[i]) }
+
+let mrr = 0.0
+let r1 = 0
+let r10 = 0
+let ndcg = 0.0
+let score = floats_zeros(N)
+for i in 0..len(qs) {
+    for d in 0..N { score[d] = 0.0 }
+    let seen = map_new()
+    for t in qs[i] {
+        if map_get_or(seen, t, 0) == 0 {
+            map_set(seen, t, 1)
+            let df = start[t + 1] - start[t]
+            if df > 0 {
+                let idf = log(1.0 + (float(N - df) + 0.5) / (float(df) + 0.5))
+                for p in start[t]..start[t + 1] {
+                    let tf = float(ptf[p])
+                    let d = pdoc[p]
+                    score[d] = score[d] + idf * tf * (k1 + 1.0) / (tf + k1 * (1.0 - bb + bb * float(dl[d]) / avgdl))
+                }
+            }
+        }
+    }
+    let own = score[i]
+    let r = 0
+    for d in 0..N {
+        if score[d] > own { r = r + 1 }
+    }
+    if r == 0 { r1 = r1 + 1 }
+    if r < 10 {
+        r10 = r10 + 1
+        mrr = mrr + 1.0 / float(r + 1)
+        ndcg = ndcg + log(2.0) / log(float(r + 2))
+    }
+}
+let n = float(len(qs))
+print(format("BM25 (k1 {}, b {}): MRR@10 {} R@1 {} R@10 {} NDCG@10 {}", k1, bb, 100.0 * mrr / n, 100.0 * float(r1) / n,
+             100.0 * float(r10) / n, 100.0 * ndcg / n))

@@ -33,7 +33,7 @@
 # class-bigram log-likelihood; 4), workers (4: tasks for the bigrams, the seeds, the exchange), xval (0: the share of
 # the counted tokens held out to validate the swaps; e.g. 0.1), minpart (1048576:
 # tokens per bigram task at least), xpasses (12: exchange passes), xtol (1e-5: stop
-# when a pass gains less than this share of the log-likelihood), xtop (8), xmin (10); score: train (required),
+# when a pass gains less than this share of the log-likelihood), xtop (32: candidate groups per token), xmin (10); score: train (required),
 # test (0: all after train), maps (comma-separated .npy), dist (1,3), alpha (20). Token files: uint16, trit11 or uint32
 # (tern/std/tokfile.tern).
 
@@ -1001,7 +1001,7 @@ if mode == "score" {
             }
         }
         if passes > 0 {
-            let T = iopt("xtop", 8)
+            let T = iopt("xtop", 32)
             let ll = best
             if seeds == 1 { ll = loglik(groups, bg) }
             let stop_gain = abs(ll) * parse_float(opt("xtol", "0.00001"))

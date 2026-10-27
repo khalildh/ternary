@@ -1,0 +1,8 @@
+mixers=gdn,gdn,gdn,gdn dim=128 heads=4 dk=32 dt=8 off=- tern=1 vbits=0 beta2=0 qksilu=0 gate=mamba seq=256 seed=0 | params 1.36M | 1500 x 16 x 256
+step   250 | tokens 1.02M | train 3.4508 | val 3.4892 | 479s
+step   500 | tokens 2.05M | train 3.1095 | val 3.1360 | 954s
+step   750 | tokens 3.07M | train 2.8722 | val 2.9292 | 1426s
+step  1000 | tokens 4.10M | train 2.7185 | val 2.7898 | 1935s
+step  1250 | tokens 5.12M | train 2.6038 | val 2.7024 | 2429s
+step  1500 | tokens 6.14M | train 2.5693 | val 2.6521 | 2961s
+RESULT mixers=gdn,gdn,gdn,gdn dim=128 heads=4 dk=32 dt=8 off=- tern=1 vbits=0 beta2=0 qksilu=0 gate=mamba seq=256 seed=0 params=1355056 val=2.6521 time=2961s

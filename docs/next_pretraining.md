@@ -9,6 +9,8 @@ run. Each entry: the idea, the evidence, the cost, and how to test it. Add to it
 The next pretraining keeps the exact integer softmax attention. The base-2 exponent, softmax-free attention and
 linear / delta-rule hybrids below are deferred: they change what attention computes (not drop-in like the other
 changes here), so testing them together with the tokenizer, head and growth changes would leave too many variables.
+For the run after next6, linear (gated delta) heads in place of the local heads are a candidate, gated on a retrofit test
+on next6 (below: "Linear local heads, softmax global heads").
 Local / global attention keeps the softmax (a mask on the keys). It was measured on pile5, and it is now implemented in the trainer and the
 decoders (`window=`, below).
 
@@ -53,7 +55,8 @@ is a comparison and a shift. Not a drop-in for trained softmax weights. Test lik
 
 Production practice (2025-26, from memory; check before citing): sigmoid / ReLU attention remain research; the
 softmax-free layers in released LLMs are linear attention / state-space layers in hybrids that keep some softmax
-layers (MiniMax-01, Qwen3-Next's Gated DeltaNet, Kimi Linear, Jamba, Nemotron-H). Also deferred.
+layers (MiniMax-01, Qwen3-Next's Gated DeltaNet, Kimi Linear, Jamba, Nemotron-H). Also deferred. The linear-layer candidate for the run after next6
+is the section "Linear local heads, softmax global heads" below.
 
 ## Context length
 
@@ -137,6 +140,160 @@ Most heads look at the last few dozen tokens, so full attention in every layer i
   this changed the step by at most 2-3 %, because the windows' gain already matched the attention's cost model
   (docs/integer_hybrid.md "Grids sized to the windows"). Left to do: a ring-buffer cache. The cache still keeps every
   position, so decoding memory is unchanged: 82 MB at 8k, 37 MB with a ring buffer.
+
+### Window size on next6: W = 256 / 512 / 1024 (2026-10-22)
+
+The question: should the next pretraining's long-context phase use a local window of 256 or 512 instead of 1024?
+Measured on runs/next6 step_39680 and step_47616 (d768 L12 H8, two-level head, trit E, qlevels=4, YaRN 4096 tables
+on base 1024, trained at T = 1024). No training was done. `scripts/research/localwindow.py` runs the checkpoint's own
+forward: the two-level loss the trainer reports, the two-trit queries, the YaRN tables, and the spec's windows with
+sinks (S = 1, the trainer's default). Integer for integer, it equals `Trainer.forward(window=)` (checked at T = 256,
+base and local). It runs on the CPU, nice'd, in one process at ~2-3 GB. Every difference below is the paired mean ±
+its standard error over the windows.
+
+- Layouts. "Layers" means layers 4, 9, 10, 11 global and the other 8 local. "Per head" means 60 of the 96 heads local
+  and 36 global. The local heads are the 60 with the least attention mass beyond W keys back, measured on 24 train
+  long documents at T = 1024 (`localwindow.py mass`; runs/localglobal_next6_mass_*). This is next6's own layout.
+  pile5's layout does not carry over. next6's attention reaches much further than pile5's: 70 of 96 heads have
+  > 10 % of their mass beyond 256 keys back, and 48 beyond 512. Layer 0 spreads its mass evenly over the prefix, as
+  pile5's did, so its 8 heads are always global. The rest of the global heads sit mostly in layers 4, 6, 9 and 10
+  (step_47616 at W 512, global heads per layer: 8 0 1 1 4 2 4 1 0 8 5 2).
+- At T = 1024 (the training length; 48 random windows of the mixed valid.bin, its loss mask). This is what W would
+  cost now if the pretraining switched to local layers before the long phase:
+
+  | local, S = 1 | step_39680 | step_47616 | 512-1024 (47616) |
+  |---|---:|---:|---:|
+  | layers, W 512 | -0.0000 ± 0.0008 | +0.0006 ± 0.0008 | +0.0010 ± 0.0015 |
+  | layers, W 256 | +0.0034 ± 0.0011 | +0.0042 ± 0.0011 | +0.0064 ± 0.0019 |
+  | per head, W 512 | -0.0009 ± 0.0007 | -0.0004 ± 0.0006 | -0.0008 ± 0.0012 |
+  | per head, W 256 | +0.0024 ± 0.0012 | +0.0027 ± 0.0012 | +0.0050 ± 0.0020 |
+
+  (base 3.6615 / 3.6196). W = 512 costs nothing measurable. W = 256 costs +0.003-0.004 overall and +0.005-0.006 on
+  positions 512-1024, about 3 standard errors, and the cost grows from step 39680 to 47616.
+- At T = 4096: the first 4097 tokens of held-out documents longer than 4096 tokens (valid_gutenberg / wikipedia / math
+  / fineweb-edu / python, round robin), 30 windows at step_39680 and 16 at step_47616. Full attention is untrained
+  beyond 1024 positions, and past ~2048 it degrades. Every windowed layout is 0.11-0.15 nats *better* than base
+  overall, and 0.22-0.30 better at 2048-4096, because local heads never see a distance the model was not trained on.
+  So the difference to base does not show what the window costs. The clean comparison is W against its W = 1024
+  twin. The twin has the same global heads (broken the same way), and every distance in its local heads is a
+  trained one:
+
+  | local, S = 1, vs the same layout at W 1024 | all (39680) | all (47616) | 1024-2048 (47616) | 2048-4096 (47616) |
+  |---|---:|---:|---:|---:|
+  | layers, W 512 | +0.0109 ± 0.0012 | +0.0110 ± 0.0018 | +0.0055 ± 0.0024 | +0.0189 ± 0.0034 |
+  | layers, W 256 | +0.0262 ± 0.0020 | +0.0282 ± 0.0024 | +0.0130 ± 0.0030 | +0.0470 ± 0.0047 |
+  | per head, W 512 | -0.0001 ± 0.0007 | +0.0020 ± 0.0012 | +0.0004 ± 0.0019 | +0.0038 ± 0.0021 |
+  | per head, W 256 | +0.0020 ± 0.0015 | +0.0001 ± 0.0011 | +0.0048 ± 0.0029 | -0.0034 ± 0.0018 |
+
+  (The per-head W 256 layout picks its 60 heads by the mass beyond 256, so it is a different head set from W 512 /
+  1024, which both use the mass beyond 512.) With 8 whole layers local, shrinking the window costs real loss, and the
+  cost grows with position: +0.011 at W 512 and +0.027 at W 256, twice that at 2-4k. Those layers hold heads that
+  read far back. With only the near-sighted heads local, W 512 costs at most +0.002 and W 256 is within noise
+  overall. Positions 0-1024 still pay +0.002 at W 256 (layers: +0.005).
+- At T = 8192 (step_47616, YaRN tables for 8192 positions, as in the earlier 8k measurement; 10 windows; base 3.8302,
+  and every windowed layout is 0.16-0.22 better): against the W = 1024 twin, layers cost +0.018 ± 0.002 at W 512
+  (+0.032 at 4-8k) and +0.040 ± 0.006 at W 256 (+0.064). Per head costs +0.0025 ± 0.0018 at W 512 (+0.005 at 4-8k)
+  and +0.002 ± 0.003 at W 256. The pattern matches 4k: the layer layout's cost of a smaller W keeps growing with
+  length, and the per-head layout's stays near zero.
+- Sinks (step_39680, T = 4096, 16 windows, W 512, vs S = 1): S = 0 gives -0.005 ± 0.001 for layers and -0.003 ±
+  0.001 per head. S = 4 gives +0.015 ± 0.003 and +0.011 ± 0.003. At this length, sinks are keys at distances up to
+  4096, which the model was never trained on. That makes this sink result untrustworthy, and it does not show that
+  sinks hurt after a long phase. At 0-1024 (trained distances), S = 4 is slightly better: -0.002 ± 0.001. Keep the
+  default S = 1, which the trainer trains with.
+- Cost side. Long-context decoding is dominated by the global heads, not by W. Per head: the K/V cache and the
+  attention per token, relative to full attention at context C, are (36 C + 60 min(W, C)) / (96 C). At 8k that is
+  45 / 41 / 40 % for W = 1024 / 512 / 256; at 32k it is 39 / 38.5 / 38 %. For the layer layout: (4 C + 8 W) / 12 C,
+  42 / 38 / 35 % at 8k. Going from 1024 to 512 saves ~4 % of the cache at 8k and <1 % at 32k. Going to 256 saves
+  another ~1-2 %.
+- **Recommendation: W = 512 with the per-head layout** (next6's 36 far-reaching heads global, `window_heads=FILE`
+  from `localwindow.py mass` at the end of the short phase), S = 1. It is free at 1k and costs ≤ 0.002 at 4k
+  untrained, and training the long phase with it should close that. Do not go to 256: it costs +0.003 at the training
+  length now, and +0.03 with whole layers local, for 1-2 % of cache. With the layer layout (layers 4, 9, 10, 11 global),
+  keep W = 1024: 512 already costs +0.011 at 4k (+0.019 at 2-4k). Caveat: these are untrained measurements, and
+  attention past 1024 is untrained in every layout. The long phase itself (or a short fine-tune at 4k with each W)
+  is the real test.
+
+Reproduce (each run capped, nice'd, sequential):
+
+```sh
+L=scripts/research/localwindow.py; R=runs/next6/step_47616; M=runs/localglobal_next6_mass_step_47616_T1024.json
+uv run python $L mass $R 1024 24
+uv run python $L loss $R 1024 48 base,lay256,lay512,head256,head512 src=mix mass=$M --check
+uv run python $L loss $R 4096 16 base,lay256,lay512,lay1024,head256,head512,head1024 src=long mass=$M
+uv run python $L loss runs/next6/step_39680 4096 16 base,lay512,lay512s0,lay512s4,head512,head512s0,head512s4 \
+    mass=runs/localglobal_next6_mass_step_39680_T1024.json tag=step_39680_T4096_long_sinks
+uv run python $L table runs/localglobal_next6_*_T4096_long.json
+```
+
+## Linear local heads, softmax global heads (candidate for the run after next6, 2026-10-26)
+
+**Proposal.** In the run after next6, the heads that local / global attention makes local (next6's 60 of 96 heads,
+window W = 512) become **gated delta rule heads**: linear attention with a fixed state per head (docs/linear_attention.md).
+The 36 far-reaching global heads keep the exact integer softmax. The linear heads get ternary q, k codes and a decay
+gate, a short convolution and an output gate. Not decided: it waits on the retrofit test below and on trainer support.
+
+**The evidence** (docs/linear_attention.md; small and synthetic: d64-d128, 1-4 layers, float JAX on a CPU, 1-2 seeds):
+
+- **Per token, linear heads are competitive at short context.** On a 4-layer TinyStories LM (256-token context, 6.1M
+  tokens) the gated delta rule reached val loss 2.564 / 2.554 against softmax attention's 2.708 / 2.704 (two seeds
+  each; seed spread 0.01). The plain delta rule: 2.685.
+- **Exact recall is where they lose.** Associative recall (MQAR) at 256 pairs: softmax 1.000. A 32-wide linear state
+  reaches 0.42, and 0.95 with triadic ternary keys (k = kx ⊗ ky) at 8,192 numbers per head. The global heads exist for
+  this job, so they stay softmax.
+- **Ternary keys are cheap.** They cost +0.09 nats on the LM. With ternary keys the state update is additions of rows
+  plus per-token scalars. Ternary values cost +0.4, so values stay at the cache's precision (qlevels).
+- **The integer version loses nothing.** A Q24 state with α and β in Q16 gives the same LM loss (to 1e-4) and the same
+  recall as float. It runs in tern (examples/linear_attn_int.tern), bit-exact against linear/intref.py. Decode cost is
+  flat in context: 68 / 73 / 76 µs per token at 1k / 4k / 16k, compiled on x86.
+- **Softmax and linear can share weights.** A `dual` layer runs either mode on the same q, k, v, wo. Training both
+  modes every step costs 0.03 nats per mode against separately trained models. Random per-layer modes make mixed
+  softmax / linear stacks work (2.65 with one softmax layer among three linear). So the linear heads can start from
+  trained softmax weights.
+
+**Reasoning: why the local heads in particular.**
+
+- They are the heads that already do without the far past. A windowed head drops everything older than W tokens; a
+  gated delta head keeps a decaying, fixed-size summary of all of it. It has the same recency bias, but no hard cutoff.
+- This is the layout of the released hybrids: Qwen3-Next and Kimi Linear use about 3 linear layers per softmax layer,
+  with gated delta rules. next6's per-head layout (60 local : 36 global) is close to that ratio, chosen by measured
+  attention mass rather than fixed.
+- Positions: like local heads, linear heads need no long-range positional extrapolation. Only the global heads need
+  YaRN, as now.
+- Integers: the update needs no softmax, no iexp and no row-wide max or sum. With trit keys the integer arithmetic is
+  simpler than the softmax path it replaces.
+
+**What it does not buy, and the costs.**
+
+- **Little cache memory beyond windowing.** Per head, relative to full attention at context C: windowed (36 C + 60 W)
+  / 96 C = 41 % at 8k and 38.5 % at 32k for W = 512. Linear local heads give 36 / 96 = 37.5 % plus a constant state. The
+  window already captured most of the saving. The gains are quality (no cutoff) and simplicity (no ring buffer, a
+  constant per-token cost in those heads), not memory.
+- **Scale risk.** Linear layers are known to lose ground on long-context retrieval and at larger scale. The small-scale
+  win above may not hold at d768, 12 layers and 1k-8k context.
+- **Training cost.** The parallel training form is O(T²) like attention, plus a triangular solve. Long windows need the
+  chunkwise form (triadic/train_memory.py's `chunked_delta`, with the gate). Training both modes of `dual` layers would
+  double the attention cost, and attention is ~82 % of the time at 8k, so only the local heads should be linear or dual.
+- **One more change to a run that already has many.** The reason linear layers were deferred still applies. This is
+  why the plan starts with a retrofit, not a new pretraining.
+
+**Plan, cheapest first.**
+
+1. **Retrofit test on next6 (no pretraining).** Turn next6's 60 local heads into gated delta heads that start from their
+   own q, k, v, wo, as the `dual` experiment does (published conversions such as LoLCATs and SUPRA do the same). The
+   new parameters are β, the gate, the convolution and the output gate. Fine-tune briefly on the pile with both modes
+   or with the linear mode only. Measure:
+   - loss at 1k and 4k against next6 with W = 512 windows (scripts/research/localwindow.py, same windows);
+   - passkey and MQAR recall at 4k-8k (the trimem harness, docs/trimem.md);
+   - decode speed per token.
+
+   Go if the linear heads match or beat the W = 512 windows within ~0.01 nats and recall holds.
+2. **Integer trainer support.** The gated delta head's forward and backward in the integer trainer (spec in
+   tern/intref_hybrid.py, tensor code, GPU kernels), the chunkwise form for 4k-8k windows, and the decoders' fixed
+   state in place of the local heads' cache. The tern forward and the integer spec exist; the backward does not.
+   Estimate: agent-days.
+3. **Decide for the run after next6.** Per-head layout from `localwindow.py mass`: local → gated delta (ternary keys),
+   global → softmax. Optionally `dual` local heads, so one checkpoint can still run them as windowed softmax if the
+   linear mode disappoints.
 
 ## A trit vocabulary table (embedding / tied head)
 
@@ -242,7 +399,171 @@ quality with less total compute than training the large model from scratch (Net2
   goes through the base width D0 (check that grow composes it).
 - Test (small, a few GPU hours): d192 L4 on dataset A (TinyStories or Gutenberg) to a good loss -> grow to d384 L8 ->
   train on A + B with replay (B: Wikipedia / textbooks); against a d384 trained from scratch on the same total
-  tokens and compute; measure loss on A and on B, total compute, modelbench.
+  tokens and compute; measure loss on A and on B, total compute, modelbench. The compute half of this is now
+  answered (below); the curriculum-and-replay half is not.
+
+### Measured (2026-10-27): growth buys ~2x compute and no quality
+
+A scaled-down version of the test above, on fineweb-edu V=19683 (2M-token validation), d32-d128, 18-70M tokens per
+run. Every growth passed `grow --check` bit for bit. Three identical runs (d64 L4, 18M tokens) give the noise floor
+the rest should be read against: **sd 0.0019**, spread 0.0045. Wall-clock repeats to 0.3 % within one session but
+drifts ~10 % across sessions, so only compare wall times measured in the same chain.
+
+| question | answer |
+|---|---|
+| does growing reach a given loss for less compute? | yes, **~2.0x** |
+| does growing reach a better loss for the same tokens? | no: -0.017, +0.0095, -0.0032 (<= 5 sd, straddling zero) |
+| `--opt keep` or `--opt reset`? | keep, by more as the model deepens (total 0.1590 against 0.1401 over four rungs) |
+
+The saving is proportional to how much of training ran at the reduced size: a d32 L1 -> L16 ladder gave 2.25x, a
+width-first d32 L1 -> d64 L4 path 2.14x, a d64 L1 -> d128 L4 path 2.00x, but a **single late rung (L4 -> L8) only
+1.26x**. Quote the 2.00x: its arms and both from-scratch controls ran in one session, so their wall times are
+comparable. It no longer rests on interpolation -- a from-scratch run given 478 s (46M tokens) is still 0.0036
+behind what growth reached in 246.5 s.
+
+**Aspect ratio dominated everything else measured, by 20-50x.** At equal body parameters d64 L4 beat d32 L16 by
+0.188 (97 sd), and d128 L4 beat d64 L16 by 0.104 (53 sd), against a curriculum effect of ~0.01. Read this as a
+penalty for deep-and-narrow rather than a case for width: at a fixed L2, d64 -> d128 was worth only +0.0163, and the
+architecture effect halves per doubling. The bad shapes have aspect ratio D/L = 4; d768 L12 sits at 64, so this is
+no warning about the planned model. What it does say about the growth path is **do not let depth run ahead of
+width** -- the d192 -> d384 -> d768 plan above, which grows both, is the right shape.
+
+`--ffn` is exact and works, but is not worth using for speed: F8 -> F16 at d64 L4 makes the pre-growth phase only
+8 % cheaper, so there is nothing to save, and at 30M tokens grown (328 s, 5.3115) and from scratch (338 s, 5.3097)
+are 0.9 sd apart. Its use is adding capacity to a finished checkpoint. One trap worth repeating for any axis: with
+only a 6M-token decay after growing, F8 -> F16 recovered 26 % of the from-scratch gain and L4 -> L8 61 %, and the
+ffn gap looked damning; it closed entirely once the grown model got a real 12M stable phase. New units start at
+exactly zero output on every axis, so **judge a growth step only after a proper post-growth phase**, never off the
+decay alone.
+
+Operationally: set `wcap=268435456` for anything past ~50M tokens (a run died at 51.7M on the 2^29 guard, one row --
+layer 1 QKV row 89 at 24x the median scale; `wcap=0` is the default and bit-identical when nothing clips). And with
+sd 0.0019 at this scale, differences under ~0.01 are not worth chasing.
+
+Caveats before carrying any of this to d768: these runs are at 10-100 tokens per parameter (badly undertrained,
+which favours width), on V=19683 rather than 3^11, with a 2-9M-parameter body where the real model's embedding would
+dominate. Full detail, and the MoE measurements below, in PR #158's docs/growth_experiments.md.
+
+### Measured (2026-10-27): a grown layer stays nearly inert for a long time
+
+`scripts/research/actpred.py` asks how predictable the residual stream is from itself -- the question behind
+EAGLE-style feature prediction and early-exit layer skipping. For skipping the answer is flatly no: the delta a
+block adds is exactly zero for 0.00-0.01 % of values and **0.000 % of rows**, so no block is ever exactly
+skippable, and bit-exact prediction of the int8 views downstream actually reads (`hq`, the codes `c8`) reaches
+~2.5 % of values against the ~1.5 % that are zero anyway. An unconstrained float64 least squares map -- an upper
+bound on any cheap int8 predictor -- explains R^2 0.21-0.61 of a block's delta and 0.52 of the next position's
+state. Same conclusion `ffn_sparsity.py` reached from the code side, now for the stream.
+
+The useful result was a by-product. 1 - R^2 of the identity is the share of the outgoing state a layer actually
+creates, which measures how far a grown layer has travelled from the exact zero it starts at:
+
+| d64 L8, 16384 held-out tokens | new layers | layers already there | ratio |
+|---|---|---|---|
+| never grown (1,3,5,7 as a null split) | 19.4 % | 15.6 % | 0.8x |
+| grown L4 -> L8, a 6M-token decay only | 4.5 % | 34.3 % | **7.6x** |
+| grown L4 -> L8, then a 12M stable phase | 8.7 % | 18.9 % | **2.2x** |
+
+A freshly grown layer is close to a no-op and the original layers take up its slack; 12M tokens is not enough to
+equalise them. That is a plausible mechanism for the result above -- growth reaches a given loss in half the
+compute but **no better loss for the same tokens**, because much of what it adds is not yet doing anything. It is
+also a cheap training-free diagnostic: measure contribution after a growth step instead of guessing the
+post-growth budget, and read a ratio near 1 as the new layers having arrived. Whether an auxiliary target for the
+new layers shortens that is untested, and is the one form of activation prediction here that looks worth trying.
+
+Re-run on **`base-v3` (d768 L12 V32768)**, 12288 held-out tokens tokenized with the checkpoint's own BPE, so the
+small-scale conclusions above are not the only evidence. The negative result holds at real scale: **0.000 % of rows
+have a zero delta** in any of the 12 layers, so nothing is exactly skippable, and bit-exact prediction of the int8
+views reaches ~4 % of values against the ~2 % already zero. The linear fit there is if anything understated (12288
+tokens is just under the 20 x D a 768-wide fit wants, and the ridge absorbs the rest), which only strengthens a
+negative. The EAGLE direction gives R^2 0.50-0.55 at every layer, against 0.52 at d64-d128 -- strikingly stable.
+
+Two things the d768 run settled:
+
+- **The contribution metric transfers across a 12x change in width.** A never-grown d768 L12 is U-shaped and spans
+  9-31 % (31.1 % at layer 1, a minimum of 8.7 % at layer 9, back to 26.7 % at layer 11) -- nearly the shape the
+  never-grown d64 L8 gave (28.7 % -> 13.5 % -> 18.1 %). So a freshly grown layer's 4.5 % sits *below the natural
+  floor* rather than inside the normal spread, and the 7.6x / 2.2x ratios are not an artifact of toy models.
+- **It reproduces a known defect.** 21.3 % of layer 0's `hq` values are exactly 0 against ~1.3 % in every other
+  layer, which is what the model card's "layer 0's input gain decayed to 0.02 under weight decay" does to a
+  quantized norm. Independent corroboration that the measurement sees real structure. The separate >100 %
+  contribution at layer 0 is generic rather than pathological: its cube grows the stream ~80x (median |x| 934 ->
+  74640), so the identity explains none of the outgoing variance.
+
+### Measured (2026-10-27): the inertness is repairable, for free, and repairing it buys nothing
+
+The obvious follow-up: force the grown layers to be used. `lr_layers=KEY:F` (already in the trainer, kept in
+RUN/lr_mult.txt, bit-identical at 1) can aim a multiplier at one tensor, and inspecting the checkpoints says which
+tensor. At growth the master is exactly 0 while the row scale is inherited, so the rule halves the scale repeatedly
+and the layer ends up capped at a small output magnitude: after a 6M decay the cube's scale is **0.43** of the
+established layers', the attention output's 0.52. The cube is the laggard, so that is where to aim.
+
+| arm (d64 L8, grown L4 -> L8 interleaved) | val(2M) | vs base | `C` scale new/old | contribution ratio |
+|---|---|---|---|---|
+| 6M decay only, no boost | 5.4296 | -- | 0.43 | 7.6x |
+| ... cube x4 during the decay | 5.4469 | +9 sd | 0.96 | 3.9x |
+| ... every tensor x4 during the decay | 5.4640 | +18 sd | 0.87 | 5.5x |
+| ... cube x16 during the decay | 5.4813 | +27 sd | 1.98 | 1.6x |
+| 12M stable + 6M decay, no boost | 5.345738 | -- | 0.84 | 2.3x |
+| **... cube x2 through the stable phase** | **5.346172** | **+0.2 sd** | **1.00** | **1.9x** |
+| ... cube x4 through the stable phase | 5.349707 | +2.1 sd | 1.36 | 1.5x |
+| ... cube x4, stable and decay | 5.360713 | +7.9 sd | 1.36 | 1.6x |
+
+Read against sd 0.0019. Timing and dose are most of the damage: a x4 during the decay costs 9 sd, the same x4
+through a stable phase 2.1 sd, and **a x2 through a stable phase lands the scale at exactly 1.00 -- the collapse
+fully repaired -- for 0.2 sd, which is nothing**. No arm clipped; `wcap` was armed at 2^28 and never fired.
+
+So the collapse is real, it is repairable with an existing flag at no cost, and **quality does not move**. Note that
+the x2 arm brings the *scale* to 1.00 but the contribution only to 1.9x: giving a layer back its dynamic range does
+not give it anything useful to put there. The constraint was real and it was not binding. Inertness is a correlate
+of growth's missing quality, not its cause; only tokens fix it (time alone takes the scale 0.43 -> 0.84).
+
+Two side results. The post-growth warmup is **not** the culprit: `warmup_tokens=0` against 1000000 differs by
+0.33 sd (5.345738 against 5.346372). And the inertness is not an artifact of a small FFN: the cube is `D x F^2`, so
+at d64 F8 it is 19 % of a layer while at d768 F80 it is 66 %. Repeating the whole protocol at **d64 F40** (cube
+~72 % of the layer, next6's regime) gives contribution 4.1 % against 29.4 % = **7.2x** and a cube scale of **0.47**,
+against 7.6x and 0.43 at F8. It transfers.
+
+### Measured (2026-10-27): an earlier layer's work stays legible at the top of the stack
+
+The precondition for a model that can talk about its own activations without being shown them. Reporting on a
+*later* layer would cost at least as much as running it, and on the *same* layer is self-reference, so the only
+feasible version is reporting on what the model has already done -- which needs the earlier layer's work to still
+be present further up the stream. `scripts/research/selfknow.py` recovers layer L's FFN codes (the unit a
+transcoder reads) from the residual stream entering layer M > L with a ridge probe, fit on half the tokens and
+scored on the other half. No training of the model.
+
+On `base-v3` (d768 L12, 24576 tokens), layer 0's codes read off the **final** stream twelve layers later:
+**R^2 0.720**, and **54.5 %** of its top-8 units out of 160 recovered, against 12.3 % for naming the same
+eight every token and 6.4 % for the shuffled control. Over every (L, M) pair the decay flattens rather than
+vanishing -- mean R^2 0.931 / 0.850 / 0.789 / 0.747 / 0.717 / 0.692 at gaps 1 / 3 / 5 / 7 / 9 / 11. The stream
+dilutes earlier layers' work; it does not erase it. Decay is also *slower* at d768 than at d128 (0.819 against
+0.608 at gap 4), so depth does not sink this.
+
+Two controls carry the result, and the first changes how a small-model run reads. "Always name the same features"
+is a strong baseline when there are few units: at d128, F=8 means top-8 of 16, nearly half, so an 89 % overlap is
+only +35 pp over static. At d768, F=80 means top-8 of 160 and the same measurement is **+62 pp**. Small-F models
+understate this effect for a structural reason, so do not tune on them. The shuffled control (layer M's state
+against a different token's codes) sits at chance, 6-9 %, with R^2 strongly negative, so the probe has learned
+token-specific structure rather than marginal statistics.
+
+**Which basis, though.** PR #162's audit of `runs/next6` finds the raw code coordinates are *not* a privileged
+basis: on a judge-free proxy they are exactly as token-selective as random directions in the same code half (0.20 /
+0.16 / 0.15 against 0.20 / 0.17 / 0.14 at layers 2 / 6 / 10), and under blind simulation they score 10 % one-job and
+65 % unexplained. That is visible in the arithmetic too -- `codes()` divides by the L-infinity max but `ac` carries
+the reciprocal, so what reaches the cube is the L2-normalised projection, and `(Ru) x (Sv) = (R x S)(u x v)` is
+absorbed by `C`: rotating the code basis and compensating in `W_xy` and `C` leaves the function identical, up to int8
+rounding. So **R^2 above is basis-independent and stands** (an orthogonal map preserves SSE and SST alike, and a
+linear probe can realise any rotation), but **top-k identity is basis-dependent**: it measures recovery of a
+particular coordinate pattern, not of "which features fired". For a report vocabulary use the units that same audit
+found clean -- TopK SAE features on the codes (87 % one job) or attention heads (40 % one job, 20 % related) -- not
+raw coordinates.
+
+What this does and does not establish: the information a self-report would need is present where the report would
+be generated, and a linear read suffices, which is a lower bound on what the model itself could do. It is not the
+same as the model being able to *say* it. That needs a report head, and then a causal check -- edit the activation
+with the fact-editing machinery and see whether the report moves; if it does not, the head is confabulating, which
+is the default failure of anything trained to describe itself. The probe is also thin (12288 fit tokens for a
+768-wide fit, ridge-absorbed), so these scores are conservative.
 
 ## The tokenizer: a 3^11-token BPE, a trit E and a factored output head
 
@@ -468,6 +789,81 @@ trits name a path; p(token) = the product of the choices on it), per token at d7
   and the integer trainer's three exact passes) is implemented and checked: 12 MB instead of 1.45 GB per 1024
   positions at 177k. Caveat: small models and short training; the 3^10 vs 3^11 run below is the real test.
 
+- **The map: the current one vs one from next6's E rows (2026-10-22; no training of the model).** The question was
+  whether next6 would do better with a map built from its own trained E rows than with data/next/groups.npy (balanced
+  spherical k-means of pile5's context vectors, before training). An earlier measurement (overmann/group_maps.py on
+  branch overmann-experiments) found the E-based map's groups much easier to pick with an untrained scorer: the dense
+  pick in the top group 71.5 % of the time vs 23.6 %. That counted only the group term. The loss is
+  -log p(g(y) | h) - log p(y | g(y), h), and grouping tokens with similar E rows also makes the choice inside the
+  group harder. `scripts/research/groupmap.py` measures both terms on the targets, under the same scorer training for
+  every map. Everything except the group scorer is frozen, so one dump of the features serves every map. The dump is
+  runs/next6/step_47616's exact integer forward (localwindow.py's lean forward, checked against Trainer.forward), on
+  230 non-overlapping 1024-token windows of the mixed next-pile valid.bin with its loss mask: 200 windows train the
+  scorers (167k positions train, 30k validate) and 30 windows (30,248 positions) evaluate. The within-group term is
+  exact: the model's integer token scores (E's trit rows · the quantized h, with the scales), restricted to each
+  map's group of the target. The current map's trained-grp group term plus its within-group term equals the model's
+  own two-level loss, integer for integer, at all 30,248 eval positions. The group term is a float proxy for the
+  trainer's integer update of grp: softmax regression on the real h, initialised from the members' mean real E rows
+  (init_grp's init), full-batch Adam lr 1e-4, L2 0.01, 1200 steps, the best validation step. The lr and L2 were picked
+  on the current map's validation positions. On the current map the proxy lands 0.082 ± 0.003 nats above the real
+  trained grp, in the group term. The maps: "emap" is next_groups.balanced_kmeans on next6's unit E rows, with the 17
+  special tokens in group 0, as overmann/group_maps.py did. "ctx" is next_groups.py's procedure on next6's own states
+  of the training windows. Only 354 tokens have ≥ 50 contexts there (54 % of positions), so the other tokens take
+  their E row and ctx is mostly emap (68 % of token pairs grouped together in one are together in the other; current
+  vs either: 7.5 %, chance 0.4 %). Held out, in nats, ± the standard error paired over positions:
+
+  | map | group scorer | total | group | within | target group top 1 / 2 / 4 / 8 |
+  |---|---|---:|---:|---:|---|
+  | none: flat softmax over all 177,147 | — | 4.047 ± 0.021 | — | — | (token top 1: 38.2 %) |
+  | current | **trained grp (real, 47.6k steps)** | **3.377 ± 0.020** | 1.473 | 1.904 | 63.5 / 75.4 / 83.7 / 89.3 % |
+  | current | proxy-trained | 3.459 ± 0.020 | 1.555 | 1.904 | 62.4 / 74.4 / 83.1 / 88.5 % |
+  | emap | proxy-trained | 4.117 ± 0.020 | 1.718 | 2.399 | 60.8 / 72.2 / 80.9 / 86.1 % |
+  | ctx | proxy-trained | 4.078 ± 0.020 | 1.602 | 2.475 | 62.7 / 75.9 / 83.1 / 87.8 % |
+  | current | untrained (mean E rows) | 6.465 | 4.561 | 1.904 | 24.8 / 32.3 / 41.4 / 49.4 % |
+  | emap | untrained (mean E rows) | 5.572 | 3.173 | 2.399 | 52.3 / 65.3 / 75.3 / 81.9 % |
+  | ctx | untrained (mean E rows) | 5.626 | 3.151 | 2.475 | 51.5 / 68.4 / 78.7 / 84.8 % |
+  | any | the flat marginal, log Σ_{v∈g} e^{l_v} | 4.047 (= flat) | 2.144 / 1.648 / 1.572 | 1.904 / 2.399 / 2.475 | cur 50.5 / 65.2 / 78.8 / 87.1 %; emap 65.1 / 76.3 / 84.2 / 89.0 % |
+
+  Paired over the same positions, emap minus current with both proxy-trained: total **+0.657 ± 0.008** (± 0.033 over
+  the 30 windows). The within-group term alone is +0.495 ± 0.009, and the group term is worse too (+0.16). Ctx minus
+  current: +0.618 ± 0.008, within +0.571. The untrained rows reproduce the earlier finding (emap's groups are much
+  easier to pick from mean rows: −0.89 total). Training the scorer removes that advantage, and the within-group cost
+  remains. The flat-marginal rows show the trade directly: with p(g) the sum of the flat probabilities, the total is
+  the flat loss for every map, so a map moves loss between the terms and no more. Two-level training is what puts the
+  model 0.67 below the flat softmax of the same E.
+- **The confound, and the answer.** E was trained by the current map's within-group softmax for 47.6k steps, so its
+  rows separate a token from its own group's 728 members and from no one else. A new map puts together tokens whose
+  rows were never contrasted. That is the +0.5 within-group cost, so this test cannot say what a map from E rows would
+  give a model trained on it from the start. What it does say: **don't switch next6 (or any trained model) to a new
+  map**, because the cost is ~0.6 nats (bytelevel/'s mid-training regroup on token rows above: +0.04-0.06 after
+  recovery). The 71.5 % recall was a group-term-only artifact. The next pretraining's map would be chosen before
+  training, where E has no map yet. Next6's E rows (or states) are a candidate basis there, but this measurement gives
+  no evidence that they beat context vectors. The bytelevel proxy found context vectors best at every V. So keep the
+  current procedure. Building from next6's states with enough positions (the old map used 12M) is the like-for-like
+  variant if the map is redone. A clean test of an E-based map needs a model trained on it, for example a short
+  next-pile run on each map at equal steps. Fine-tuning only grp on next6 is not a fair test, because E still carries
+  the current map.
+- **If a grp-only fine-tune is wanted anyway** (it is GPU work, not run here): `hybrid_int_train train RUN
+  from=runs/next6/step_47616 groups=NEWMAP lr_layers=0:0,1:0,...,11:0 lr_E=0 lr_proj=0 lr_gains=0` (lr_grp left at 1)
+  freezes everything but grp bit for bit. The spec shows it: in tern/intref_hybrid.py with tensor lr 0, srm's step
+  L and the decay are 0, so the master P is unchanged. Trit E's eta, gamma and escale become 0, so with gamma 0 an
+  accumulator ≤ 2 levels never crosses the flip threshold and is rewritten to itself. A two-level trit-E model, 6
+  normal steps then 6 frozen ones, changed only grp and grp.e, and no trit accumulator moved. Two things still
+  differ from a pure grp step. The optimizer state (srm momentum, normalizers) of the frozen tensors still moves,
+  which is harmless. The global gradient clip still sums every tensor's gradient, so grp's steps are clipped by the
+  whole model's gradient norm. One edge case: a zero-lr srm step would still rescale a row whose 0 < max |P| < 8129
+  (P doubled, e halved, which changes the int8 copy). step_47616 has no such row in any matrix (checked), so the
+  freeze holds there. The trainer equals the spec bit for bit for lr multipliers (tests/test_hybrid_lr_mult.py), but
+  no test covers multiplier 0. It has to be a new run: `from=` with `groups=` takes the new map, while a resume keeps
+  the run's map. Its grp should start from the new map's mean rows (intref_head2.init_grp), not from the state's
+  rows, which belong to the old map. Check what `from=` does with grp first.
+
+    uv run python scripts/research/groupmap.py dump runs/next6/step_47616 200 30   # 6 min, 3.9 GB
+    uv run python scripts/research/groupmap.py maps runs/next6/step_47616          # k-means, 1.7 GB
+    uv run python scripts/research/groupmap.py scores runs/next6/step_47616        # 3 min, 3.1 GB
+    uv run python scripts/research/groupmap.py train runs/next6/step_47616 steps=1200 lr=0.0001 l2=0.01
+    # -> runs/groupmap_next6/result.json
+
 - Test first: small models with 3^10 vs 3^11 on the same compute (nats per byte, speed) before a large run.
 - A trit-alphabet BPE (bytes as 6 trits, merges over 3 symbols) was considered and set aside: it rebuilds bytes in
   its first merges and ends up equivalent to byte BPE.
@@ -631,6 +1027,19 @@ work per token; decoding reads only the chosen experts.
   splitting would need a learned router with a real cost, and upcycling (copies) is the way to add experts. Exact
   conditional computation would need an FFN trained sparse (each token's top-k codes; the transcoder study found sparse
   triadic codes competitive at equal compute, docs/research_status.md): a later model change, not a retrofit.
+- Measured (2026-10-27), and a reason to keep this a later step: six expert configurations at d32-d64 on
+  fineweb-edu were **all worse than dense at matched active compute**. 3 experts top-2 reached 5.7594 (a trained
+  router was worth +0.033 over a frozen one) and top-1 was worse; 6 experts top-1 beat 3 but still trailed dense;
+  8 experts top-2 plateaued at train 5.93 against dense 5.77/5.84; fine-grained 16 experts x F=6 top-4 reached
+  5.9548 against dense F=12's 5.6549, with the gap *widening* during training. This is what the scaling literature
+  predicts -- the dense/MoE crossover sits near 400 tokens per parameter and these runs are at 10-100 -- so it is
+  not evidence against upcycling at d768, but it does mean a small-scale rehearsal will not show a win and should
+  not be used as the go/no-go.
+  Two bugs found on the way, neither visible in a loss curve (PR #158): `route_top2` scored tokens against a buffer
+  only the CPU reference path writes, so on GPU every dot product was zero, every score was the balancing bias
+  alone, and all 4096 tokens of a batch took the same expert pair, rotating each step; and its count atomic fired
+  64x per token. A model trained 123M tokens that way looked entirely normal. If experts are retried, **assert on
+  the routing counts, not on the loss**.
 - Test when it comes up: upcycle a trained checkpoint (pile5 or the next model) to 4 / 8 experts, top-1, check the
   upcycled forward equals the dense one bit for bit, then continue training against the dense model on the same
   tokens: loss, facts / capitals, step time.
@@ -649,3 +1058,27 @@ but does not prevent it.
 
 Not a model change but the comparison a paper needs (docs/prior_art.md): the d768 architecture, data and token count
 trained in float, to put a number on the integer training's cost at this scale (d192 / d384 matched runs exist).
+
+## Biological sequence data (protein / DNA): decided against for this run (2026-10-24)
+
+A literature check on protein and genomic language models ([bio_models_prior_art.md](bio_models_prior_art.md))
+says **keep raw protein and DNA sequence out of the next pretraining corpus**, for two measured reasons:
+
+- **Capacity.** The only direct ablation found (NatureLM, arXiv 2502.07527) shows a **1B** model does *better
+  without* general text instruction data on 5 of 8 scientific tasks, while its 8B model is unaffected — mixing text
+  and sequence is capacity-dependent, and next6 is 90M non-embedding. Galactica subsampled Swiss-Prot 450× (0.5M of
+  227M sequences) "to ensure the model is not overly biased towards learning natural sequences over natural
+  language", and found no biologically interpretable attention in the sequences it did keep.
+- **Tokenization.** Every variant-effect and per-residue method uses **one token per residue / base**; a 3^11 text
+  BPE would merge residues arbitrarily, which destroys stable point-mutation scoring and the exact per-residue
+  attribution this repo's lens tooling needs (ProtGPT2, the one large-vocabulary BPE protein model on the ProteinGym
+  leaderboard, is 95th of 97).
+
+What to do instead: **reserve four of the free token ids** (9-16 are free; 8 is the diffusion mask, 9 is
+`<|back|>`) for `<|prot|>` / `<|/prot|>` / `<|dna|>` / `<|/dna|>`, unused in this run, so interleaving stays
+possible later at zero cost. Optionally add a ≤0.3-0.5 % "biology as text" slice (Swiss-Prot annotation records
+rendered as text — names, organism, function, keywords, EC, GO, **no sequences**; UniProt is CC BY 4.0), which
+costs nothing and needs no vocabulary change. Raw sequences belong in a separate small domain model with its own
+per-residue vocabulary; the proposed first experiment (d256, Swiss-Prot, per-residue tokens, `mixed=2`, scored
+zero-shot on ProteinGym substitutions against the site-independent 0.359 and ESM-2 35M 0.321 baselines) is sized in
+that document. Revisit the mixing decision at ≥1B non-embedding parameters.

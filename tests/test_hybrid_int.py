@@ -272,6 +272,8 @@ def helper_inputs(d):
           + [0, 126, 127, 128, (1 << 63) - 1],
           [-int(x) for x in rng.integers(0, 2000000, 300)] + [0, -1, -45426, -1862465, -1862466, -(1 << 40)], [], []]
     B3 = [[0] * len(A3[0]), [0] * len(A3[1]), [], []]
+    A3.append([])
+    B3.append([])
     for _ in range(300):
         dv = max(1, int(rng.integers(1, 1 << 62)) >> int(rng.integers(0, 62)))
         e = min(dv.bit_length() - 1 + int(rng.integers(0, 33)), 127)
@@ -286,8 +288,15 @@ def helper_inputs(d):
         B3[3].append(max(1, int(rng.integers(1, (1 << 32) + 1)) >> int(rng.integers(0, 32))))
     A3[3] += [0, 1, (1 << 62) - 1]
     B3[3] += [1, 1 << 32, 1 << 32]
+    # divp (softmax without divr's fallback): p = ((e << 15) + S / 2) // S for 0 <= e <= S, S from the smallest row sum
+    # iexp(0) = 2^30 - 59441 to 8192 keys of it, e at every magnitude and the edges e = 0, S
+    for _ in range(600):
+        S = int(rng.integers(1073682383, 8192 * 1073682383))
+        e = [0, S, S - 1, 1, S // 2][_ % 5] if _ < 50 else int(rng.integers(0, S + 1)) >> int(rng.integers(0, 40))
+        A3[4].append((e << 15) + S // 2)
+        B3[4].append(S)
     want3 = []
-    for w in range(4):
+    for w in range(5):
         np.save(d / f"a3_{w}.npy", np.array(A3[w], np.int64))
         np.save(d / f"b3_{w}.npy", np.array(B3[w], np.int64))
         if w == 0:
@@ -296,6 +305,8 @@ def helper_inputs(d):
             want3.append([[intref.iexp(x), 0] for x in A3[1]])
         elif w == 2:
             want3.append([[(1 << e) // dv, 0] for e, dv in zip(A3[2], B3[2])])
+        elif w == 4:
+            want3.append([[x // y, 0] for x, y in zip(A3[4], B3[4])])
         else:
             rows = []
             for h, dv in zip(A3[3], B3[3]):
@@ -330,7 +341,7 @@ def check_helpers(d, n, want, want3):
     assert [r[0] for r in o2] == [x // y for x, y in zip(a2, b2)]
     lev = [(r[1], (2 * L * x + M) // (2 * M)) for r, x, M, L in zip(o2, a2, b2, c2) if 0 <= x <= M and L > 1]
     assert len(lev) > 300 and all(g == w for g, w in lev)
-    for w in range(4):
+    for w in range(5):
         got = np.load(d / f"o3_{w}.npy").reshape(-1, 2).tolist()
         assert got == want3[w], w
 

@@ -1,0 +1,26 @@
+# The in-context memory of examples/ctxmem.tern on a token sequence, for tests/test_overmann.py (agreement with
+# trimem's exact-dict oracle).
+#
+#   ctxmem_check IDS.npy OUT.npy [n=300] [p=6] [chunk=16384]
+#
+# OUT.npy (T, 3) int64: per position the answering order (0: none), the top candidate (-1), its count.
+
+import ctxmem
+
+let a = args()
+fn opt(key, d) {
+    for s in a {
+        if starts_with(s, key + "=") { return parse_int(substr(s, len(key) + 1, len(s))) }
+    }
+    return d
+}
+let ids = to_ints(load_tensor(a[0], "int64", 1))
+let m = ctxmem.new_ctx(opt("n", 300), opt("p", 6), [2, 3, 4], opt("chunk", 16384))
+let preds = ctxmem.run(m, ids)
+let out = zeros("int64", [len(ids), 3])
+for t in 0..len(ids) {
+    let (i, c) = ctxmem.top(preds[t])
+    assign(out[t], tensor([preds[t].order, i, c], "int64"))
+}
+save_tensor(a[1], out)
+print(format("{} positions, {} tokens seen", len(ids), len(m.ids)))

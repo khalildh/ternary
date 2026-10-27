@@ -6,6 +6,8 @@
 - examples/evo_trit_es.tern (integer-only trit-ES) gives the same trace and the same trits as its numpy
   reference evo/int_es.py on synthetic data, interpreted and compiled; examples/evo_rl_hybrid.tern (integer RL,
   ES and the ES + policy-gradient hybrid) the same trace and trits as evo/int_rl.py.
+- examples/evo_shard.tern (sharded ES vs backprop, tern only): the fast member evaluation equals the naive one,
+  its backprop with one expert is evo_boost_deep.tern's at L = 1, and compiled output equals interpreted.
 """
 
 import subprocess
@@ -46,6 +48,30 @@ def test_sparse_update_equals_dense():
     assert set(np.unique(T.reshape(-1)[idx] + ch)) <= {-1, 0, 1}   # children stay ternary
 
 
+def test_shard_experts_are_small_monoliths_and_losses_are_separate():
+    """es-shard: expert e is the monolith head on its H / N units; with --loss indep an expert's ranks (and so
+    its votes) do not depend on the other experts' perturbations, with --loss sum they do."""
+    import argparse
+    rng = np.random.default_rng(2)
+    x = rng.random((6, 784)).astype(np.float32)
+    y = rng.integers(0, 10, 6)
+    W1, W2 = te.init_trits(rng, (784, 32)).astype(np.float32), te.init_trits(rng, (32, 10)).astype(np.float32)
+    args = lambda loss: argparse.Namespace(seed=0, hidden=32, experts=4, units=1, pop=8, q=0.3, loss=loss)
+    run = te.ESShard(args("indep"), ((x, y), (x, y), (x, y)))
+    z = run.expert_logits(x @ W1, W2)
+    for e in range(4):
+        assert np.abs(z[:, e] - te.head(x @ W1[:, 8 * e:8 * e + 8], W2[8 * e:8 * e + 8])).max() < 1e-4
+    lp = z - np.log(np.exp(z).sum(-1, keepdims=True))
+    assert np.abs(np.exp(run.predict(x, W1, W2)) - np.exp(lp).mean(1)).max() < 1e-5
+    zp = np.repeat(z[None], 3, 0)
+    zp[1, :, 1] += rng.normal(0, 1, (6, 10))             # member 1 differs from member 0 only in expert 1
+    f = run.fitnesses(zp, y)
+    assert f[1, 0] == f[0, 0] and f[1, 1] != f[0, 1]     # indep: expert 0's fitness ignores expert 1
+    run.args.loss = "sum"
+    f = run.fitnesses(zp, y)
+    assert f[1, 0] != f[0, 0] and np.all(f[:, 0] == f[:, 3])
+
+
 @pytest.fixture(scope="module")
 def data(tmp_path_factory):
     rng = np.random.default_rng(7)
@@ -59,16 +85,19 @@ def data(tmp_path_factory):
     return out
 
 
-@pytest.fixture(scope="module", params=[0, 4], ids=["dense", "block"])
+@pytest.fixture(scope="module", params=[(0, 1, 0), (4, 1, 0), (2, 4, 0), (2, 4, 1), (2, 4, 2)],
+                ids=["dense", "block", "shard-indep", "shard-sum", "shard-ens"])
 def units(request):
-    """0: every trit probed each generation; 4: block mode, 4 hidden units per generation (16 / 4 = 4 blocks)."""
+    """(units, experts, loss). 0: every trit probed each generation; 4: block mode, 4 hidden units per generation
+    (16 / 4 = 4 blocks); shard: 4 experts of 4 units, 2 units of each probed per generation, ranked by each
+    expert's own fitness (0), the sum of the experts' (1) or the summed logits' (2)."""
     return request.param
 
 
 def argv(out, prefix, units):
     s = SETTINGS
     return [str(s[k]) for k in ("gens", "hidden", "pop", "batch", "a", "tau", "decay", "seed")] + \
-        [str(prefix), str(out), str(units)]
+        [str(prefix), str(out)] + [str(v) for v in units]
 
 
 @pytest.fixture(scope="module")
@@ -76,7 +105,7 @@ def reference(data, units):
     s = SETTINGS
     x, y = np.load(data / "xtr.npy"), np.load(data / "ytr.npy")
     es = int_es.IntES(x, y, H=s["hidden"], P=s["pop"], B=s["batch"], A=s["a"], TAU=s["tau"], D=s["decay"],
-                      seed=s["seed"], U=units)
+                      seed=s["seed"], U=units[0], E=units[1], LOSS=units[2])
     lines, total = [], 0
     for g in range(s["gens"]):
         best, flips = es.step()
@@ -325,20 +354,22 @@ BOOST_DEEP = ROOT / "examples" / "evo_boost_deep.tern"
 BOOST_DEEP_SETTINGS = dict(steps=8, hidden=16, batch=24, eta=40000, gamma=100, mshift=2, seed=3)
 
 
-@pytest.fixture(scope="module", params=[(1, "boost", 0, 0, 0), (3, "boost", 0, 0, 0), (3, "bp", 0, 0, 0),
-                                        (3, "boost", 30, 1, 0), (3, "bp", 30, 1, 0), (3, "boost", 30, 0, 5),
-                                        (3, "bp", 30, 0, 5)],
-                ids=["L1", "L3", "L3-bp", "L3-wd-sq", "L3-bp-wd-sq", "L3-q5", "L3-bp-q5"])
+@pytest.fixture(scope="module", params=[(1, "boost", 0, 0, 0, 0), (3, "boost", 0, 0, 0, 0), (3, "bp", 0, 0, 0, 0),
+                                        (3, "boost", 30, 1, 0, 0), (3, "bp", 30, 1, 0, 0), (3, "boost", 30, 0, 5, 0),
+                                        (3, "bp", 30, 0, 5, 0), (1, "bp", 30, 0, 5, 1), (3, "bp", 30, 0, 5, 1),
+                                        (3, "bp", 30, 0, 5, 3)],
+                ids=["L1", "L3", "L3-bp", "L3-wd-sq", "L3-bp-wd-sq", "L3-q5", "L3-bp-q5", "L1-bp-scale",
+                     "L3-bp-scale", "L3-bp-scale-sd"])
 def deep_layers(request):
-    """(layers, method, warmdown %, squared hinge, accumulator bits): readout credit, or the straight-through
-    backprop baseline."""
+    """(layers, method, warmdown %, squared hinge, accumulator bits, bpv): readout credit, or the straight-through
+    backprop baseline (bpv: + the standardization's scale term 1, + the per-example 1 / sd 2)."""
     return request.param
 
 
 def boost_deep_argv(data, prefix, layers):
-    s, (L, method, wd, sq, acc) = BOOST_DEEP_SETTINGS, layers
+    s, (L, method, wd, sq, acc, bpv) = BOOST_DEEP_SETTINGS, layers
     return [str(s["steps"]), str(L)] + [str(s[k]) for k in ("hidden", "batch", "eta", "gamma", "mshift", "seed")] + \
-        [str(prefix), str(data), method, "0", "0", str(wd), str(sq), str(acc)]
+        [str(prefix), str(data), method, "0", "0", str(wd), str(sq), str(acc), str(bpv)]
 
 
 @pytest.fixture(scope="module")
@@ -346,9 +377,9 @@ def boost_deep_reference(data, deep_layers):
     from evo import boost_deep
     s = BOOST_DEEP_SETTINGS
     x, y = np.load(data / "xtr.npy"), np.load(data / "ytr.npy")
-    L, method, wd, sq, acc = deep_layers
+    L, method, wd, sq, acc, bpv = deep_layers
     bo = boost_deep.BoostDeep(x, y, L=L, H=s["hidden"], B=s["batch"], ETA=s["eta"], GAMMA=s["gamma"],
-                              MSHIFT=s["mshift"], seed=s["seed"], method=method, WD=wd, SQ=sq, ACC=acc)
+                              MSHIFT=s["mshift"], seed=s["seed"], method=method, WD=wd, SQ=sq, ACC=acc, BPV=bpv)
     lines, total = [], 0
     for t in range(s["steps"]):
         loss, flips = bo.step(t * 65536 // s["steps"])
@@ -537,3 +568,63 @@ def test_boost_lm_windows_and_credit_with_many_classes():
     for method in ("boost", "bp"):
         b2 = boost_deep.BoostDeep(x, y, L=2, H=12, B=16, ETA=40000, GAMMA=100, seed=4, method=method, ACC=5, C=V)
         assert sum(b2.step()[1] for _ in range(4)) > 0
+
+
+# ---------------------------------------------------------------- sharded ES vs backprop in tern (examples/evo_shard.tern)
+
+SHARD = ROOT / "examples" / "evo_shard.tern"
+# method steps hidden experts units pop batch eta gamma mshift seed data seconds eval loss a naive out wd acc
+SHARD_SETTINGS = dict(steps=6, hidden=16, experts=4, units=2, pop=8, batch=24, eta=20000, gamma=10, mshift=2, seed=3)
+
+
+def shard_argv(data, prefix, method, loss=0, naive=0, experts=None, a=1 << 30, wd=0, acc=0, eta=None, mshift=None):
+    s = dict(SHARD_SETTINGS, experts=experts or SHARD_SETTINGS["experts"], eta=eta or SHARD_SETTINGS["eta"],
+             mshift=SHARD_SETTINGS["mshift"] if mshift is None else mshift)
+    return [method] + [str(s[k]) for k in ("steps", "hidden", "experts", "units", "pop", "batch", "eta", "gamma",
+                                           "mshift", "seed")] + \
+        [str(data), "0", "0", str(loss), str(a), str(naive), str(prefix), str(wd), str(acc)]
+
+
+def run_tern(prog, argv):
+    r = subprocess.run([sys.executable, "-m", "tern", str(prog), *argv], capture_output=True, text=True, timeout=600,
+                       cwd=ROOT)
+    assert r.returncode == 0, r.stderr
+    return r.stdout
+
+
+@pytest.mark.parametrize("loss", [0, 1, 2], ids=["indep", "sum", "ens"])
+def test_shard_fast_path_is_the_naive_evaluation(data, loss, tmp_path):
+    """Each member's x @ W1 with only its probed columns recomputed gives the same trace and trits as evaluating
+    the member's whole W1 from scratch."""
+    fast = run_tern(SHARD, shard_argv(data, tmp_path / "f", "es", loss))
+    naive = run_tern(SHARD, shard_argv(data, tmp_path / "n", "es", loss, naive=1))
+    assert fast == naive
+    assert "flips 0" not in fast.splitlines()[-2], "the settings should move some trits"
+    for k in ("w1", "w2"):
+        assert np.array_equal(np.load(f"{tmp_path}/f_{k}.npy"), np.load(f"{tmp_path}/n_{k}.npy"))
+
+
+@pytest.mark.parametrize("opts", [(0, 0), (30, 5)], ids=["plain", "wd-acc5"])
+def test_shard_bp_with_one_expert_is_round_9s_bp(data, opts, tmp_path):
+    """experts = 1: method bp is evo_boost_deep.tern's straight-through backprop at L = 1, trace and trits."""
+    wd, acc = opts
+    s = SHARD_SETTINGS
+    mine = run_tern(SHARD, shard_argv(data, tmp_path / "s", "bp", experts=1, wd=wd, acc=acc, eta=10000, mshift=3))
+    argv = [str(v) for v in (s["steps"], 1, s["hidden"], s["batch"], 10000, s["gamma"], 3, s["seed"])] + \
+        [str(tmp_path / "d"), str(data), "bp", "0", "0", str(wd), "0", str(acc)]
+    theirs = run_tern(BOOST_DEEP, argv)
+    assert mine == theirs
+    assert np.array_equal(np.load(f"{tmp_path}/s_w1.npy"), np.load(f"{tmp_path}/d_m0.npy"))
+    assert np.array_equal(np.load(f"{tmp_path}/s_w2.npy"), np.load(f"{tmp_path}/d_m1.npy"))
+
+
+@needs_arm64
+@pytest.mark.parametrize("method", ["es", "bp"])
+def test_shard_compiled_matches_interpreted(data, method, tmp_path):
+    exe = tmp_path / "evo_shard"
+    build(SHARD.read_text(), exe, SHARD)
+    argv = shard_argv(data, tmp_path / "c", method)
+    r = subprocess.run(["perl", "-e", "alarm 120; exec @ARGV", str(exe), *argv], capture_output=True, text=True,
+                       timeout=180, cwd=ROOT)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout == run_tern(SHARD, shard_argv(data, tmp_path / "i", method))

@@ -1,0 +1,6 @@
+mixers=delta pairs=32 fused=1 T=48 dim=64 dk=32 dt=8 tern=0 vbits=0 beta2=0 seed=0 | params 64k | state per head {'delta': 1024} | 2000 x 32
+step   500 | loss 0.8151 | recall 32:0.944 | 15s
+step  1000 | loss 0.1463 | recall 32:0.982 | 24s
+step  1500 | loss 0.0669 | recall 32:0.991 | 33s
+step  2000 | loss 0.0484 | recall 32:0.994 | 42s
+RESULT mixers=delta pairs=32 fused=1 T=48 dim=64 dk=32 dt=8 tern=0 vbits=0 beta2=0 seed=0 params=64034 recall=0.994 best=0.994 r32=0.994 time=42s

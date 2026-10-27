@@ -1,0 +1,475 @@
+# wgad: the integer model's arithmetic as exact wire gadgets over wbig circuits (docs/wire_model.md).
+#
+# Every gadget takes affine forms (wbig.Aff) with proved intervals and returns one. Comparisons are
+# relu(x - t + 1) - relu(x - t); a constant times a form is one operation (the constant cell times
+# relu of the form, shifted to be >= 0); a product of two runtime forms is one operation when one
+# side has a known sign, two otherwise. Divisions are digit by digit from the top, radix 2^opt[0]
+# (default 4): per digit, its threshold bits (one layer), then the digit times the divisor taken off
+# the remainder and the digit times its place value added to the quotient (one layer). The number of
+# digits is set by the interval of the quotient, which is where the proved bounds pay: a quotient
+# known to fit in k bits costs k / 2 digits.
+
+from wbig import BC, Aff, LIM, af_k, af_w, af_is_k, af_lin, af_add, af_sub, af_neg, af_addk, af_scale, af_sum
+from wbig import af_claim, bc_op, bc_opf, bc_check0, materialize, fdiv, pow2, smul, bits, isqrt_int, bc_const
+
+# ---- comparisons, relu, clamps, min / max ---------------------------------------------------------
+
+fn g_relu(c: BC, x: Aff) -> Aff {
+    if x.lo >= 0 { return x }
+    if x.hi <= 0 { return af_k(0) }
+    if len(x.w) == 1 {
+        let key = (x.w[0], x.k[0], x.c)
+        let hit = map_get(c.relus, key)
+        if is_some(hit) {
+            let w = unwrap(hit)
+            if c.hi[w] <= x.hi { return af_w(c, w) }
+        }
+        let a = bc_opf(c, af_k(1), x, 0, x.hi)
+        map_set(c.relus, key, a.w[0])
+        return a
+    }
+    return bc_opf(c, af_k(1), x, 0, x.hi)
+}
+
+# [x >= t] (0 / 1) for an integer form x: relu(x - t + 1) - relu(x - t)
+fn g_step(c: BC, x: Aff, t: int) -> Aff {
+    if x.lo >= t { return af_k(1) }
+    if x.hi < t { return af_k(0) }
+    let a = g_relu(c, af_addk(x, 1 - t))
+    let b = g_relu(c, af_addk(x, -t))
+    return af_claim(af_sub(a, b), 0, 1)
+}
+
+fn g_clamp(c: BC, x: Aff, lo: int, hi: int) -> Aff {
+    if x.lo >= hi { return af_k(hi) }
+    if x.hi <= lo { return af_k(lo) }
+    let y = x
+    if x.hi > hi { y = af_sub(y, g_relu(c, af_addk(x, -hi))) }
+    if x.lo < lo { y = af_add(y, g_relu(c, af_addk(af_neg(x), lo))) }
+    return af_claim(y, max(lo, x.lo), min(hi, x.hi))
+}
+
+fn g_abs(c: BC, x: Aff) -> Aff {
+    if x.lo >= 0 { return x }
+    if x.hi <= 0 { return af_neg(x) }
+    return af_claim(af_add(g_relu(c, x), g_relu(c, af_neg(x))), 0, max(-x.lo, x.hi))
+}
+
+fn g_max(c: BC, a: Aff, b: Aff) -> Aff {
+    if a.lo >= b.hi { return a }
+    if b.lo >= a.hi { return b }
+    return af_claim(af_add(b, g_relu(c, af_sub(a, b))), max(a.lo, b.lo), max(a.hi, b.hi))
+}
+
+fn g_min(c: BC, a: Aff, b: Aff) -> Aff {
+    if a.hi <= b.lo { return a }
+    if b.hi <= a.lo { return b }
+    return af_claim(af_sub(a, g_relu(c, af_sub(a, b))), min(a.lo, b.lo), min(a.hi, b.hi))
+}
+
+fn g_maxlist(c: BC, xs: list[Aff]) -> Aff {
+    let level = xs
+    while len(level) > 1 {
+        let next: list[Aff] = []
+        let i = 0
+        while i + 1 < len(level) {
+            push(next, g_max(c, level[i], level[i + 1]))
+            i = i + 2
+        }
+        if i < len(level) { push(next, level[i]) }
+        level = next
+    }
+    return level[0]
+}
+
+# ---- products -------------------------------------------------------------------------------
+
+# k * x, one operation
+fn g_mulk(c: BC, x: Aff, k: int) -> Aff {
+    if k == 0 { return af_k(0) }
+    if af_is_k(x) { return af_k(smul(k, x.c)) }
+    if k == 1 { return x }
+    if k == -1 { return af_neg(x) }
+    if x.lo >= 0 { return bc_opf(c, af_k(k), x, 1, 0) }
+    if x.hi <= 0 { return bc_opf(c, af_k(-k), af_neg(x), 1, 0) }
+    return af_addk(bc_opf(c, af_k(k), af_addk(x, -x.lo), 1, 0), smul(k, x.lo))
+}
+
+fn corners(a: Aff, b: Aff) -> (int, int) {
+    let p1 = smul(a.lo, b.lo)
+    let p2 = smul(a.lo, b.hi)
+    let p3 = smul(a.hi, b.lo)
+    let p4 = smul(a.hi, b.hi)
+    return (min(min(p1, p2), min(p3, p4)), max(max(p1, p2), max(p3, p4)))
+}
+
+# a * b of two runtime forms, with a claimed interval of the product (lo > hi: the corners')
+fn g_mulc(c: BC, a: Aff, b: Aff, lo: int, hi: int) -> Aff {
+    if af_is_k(a) { return g_mulk(c, b, a.c) }
+    if af_is_k(b) { return g_mulk(c, a, b.c) }
+    let (clo, chi) = corners(a, b)
+    let l = clo
+    let h = chi
+    if lo <= hi {
+        l = max(l, lo)
+        h = min(h, hi)
+    }
+    if b.lo >= 0 { return bc_opf(c, a, b, l, h) }
+    if b.hi <= 0 { return af_neg(bc_opf(c, a, af_neg(b), -h, -l)) }
+    if a.lo >= 0 { return bc_opf(c, b, a, l, h) }
+    if a.hi <= 0 { return bc_opf(c, af_neg(b), af_neg(a), l, h) }
+    return af_claim(af_sub(bc_opf(c, a, b, 1, 0), bc_opf(c, a, af_neg(b), 1, 0)), l, h)
+}
+
+fn g_mul(c: BC, a: Aff, b: Aff) -> Aff { return g_mulc(c, a, b, 1, 0) }
+
+# sign(x) * q for q >= 0 with q = 0 wherever x = 0 (the quantizers' sign(v) * round(|v| R))
+fn g_signmul(c: BC, x: Aff, q: Aff) -> Aff {
+    if x.lo >= 0 { return q }
+    if x.hi <= 0 { return af_neg(q) }
+    let s = af_claim(af_sub(g_step(c, x, 1), g_step(c, af_neg(x), 1)), -1, 1)
+    return bc_opf(c, s, q, -q.hi, q.hi)
+}
+
+# ---- division by a constant ---------------------------------------------------------------------
+
+# (floor(x / d), x mod d) for a constant d >= 1, digit by digit; the remainder only when want_r.
+fn g_divk(c: BC, x: Aff, d: int, want_r: logic) -> (Aff, Aff) {
+    assert(d >= 1, "g_divk: divisor >= 1")
+    let q0 = fdiv(x.lo, d)
+    let q1 = fdiv(x.hi, d)
+    let u = af_claim(af_addk(x, -d * q0), 0, x.hi - d * q0)
+    if q1 == q0 { return (af_k(q0), u) }
+    if d == 1 { return (x, af_k(0)) }
+    let rb = c.opt[0]
+    let b = pow2(rb)
+    let span = q1 - q0
+    let L = 1
+    let pl = 1                       # b^(L - 1)
+    while pl * b <= span {
+        pl = pl * b
+        L = L + 1
+    }
+    let r = u
+    let parts: list[Aff] = [af_k(q0)]
+    let bl = pl
+    for li in 0..L {
+        let wl = d * bl
+        let dig: list[Aff] = []
+        for t in 1..b {
+            if t * wl > r.hi { break }
+            push(dig, g_step(c, r, t * wl))
+        }
+        let nd = len(dig)
+        if nd > 0 {
+            let digit = af_claim(af_sum(dig), 0, nd)
+            if li < L - 1 | want_r {
+                let big_r = digit
+                if wl > 1 { big_r = bc_opf(c, af_k(wl), digit, 0, min(nd * wl, r.hi)) }
+                r = af_claim(af_sub(r, big_r), 0, min(r.hi, wl - 1))
+                if len(r.w) > c.opt[1] { r = materialize(c, r) }
+            }
+            if bl == 1 { push(parts, digit) } else { push(parts, bc_opf(c, af_k(bl), digit, 0, nd * bl)) }
+        }
+        bl = bit_shr(bl, rb)
+    }
+    return (af_claim(af_sum(parts), q0, q1), r)
+}
+
+fn g_div(c: BC, x: Aff, d: int) -> Aff { return g_divk(c, x, d, false).0 }
+
+# The digits of x >= 0 in radix 2^opt[0], each one wire: x = sum_l p[l] d[l]. The last digit is the
+# remainder itself (no comparisons).
+type Digits = { d: list[Aff], p: list[int] }
+
+fn g_digits(c: BC, x: Aff) -> Digits {
+    assert(x.lo >= 0, "g_digits: x >= 0")
+    let rb = c.opt[0]
+    let b = pow2(rb)
+    let L = 1
+    let pl = 1
+    while pl * b <= x.hi {
+        pl = pl * b
+        L = L + 1
+    }
+    let r = x
+    let ds: list[Aff] = []
+    let ps: list[int] = []
+    let bl = pl
+    for li in 0..L {
+        if bl == 1 {
+            push(ds, materialize(c, af_claim(r, 0, b - 1)))
+            push(ps, 1)
+        } else {
+            let dig: list[Aff] = []
+            for t in 1..b {
+                if t * bl > r.hi { break }
+                push(dig, g_step(c, r, t * bl))
+            }
+            if len(dig) > 0 {
+                let digit = af_claim(af_sum(dig), 0, len(dig))
+                r = af_claim(af_sub(r, bc_opf(c, af_k(bl), digit, 0, len(dig) * bl)), 0, min(r.hi, bl - 1))
+                if len(r.w) > c.opt[1] { r = materialize(c, r) }
+                push(ds, materialize(c, digit))      # off the chain: the next digit needs only r
+                push(ps, bl)
+            }
+        }
+        bl = bit_shr(bl, rb)
+    }
+    return Digits { d: ds, p: ps }
+}
+
+# rshr(x e, s) for a constant e >= 1 from the digits of x: with p_l e = H_l 2^s + L_l (0 <= L_l < 2^s),
+# it is sum_l H_l d_l + floor((sum_l L_l d_l + 2^(s-1)) / 2^s), and that quotient is small (< the number of
+# digits times the radix), so a shared digit split of x makes every row's scale a few digits deep.
+fn g_scale_rshr(c: BC, dg: Digits, e: int, s: int) -> Aff {
+    let hp: list[(Aff, int)] = []
+    let lp: list[(Aff, int)] = []
+    let two = pow2(s)
+    for l in 0..len(dg.d) {
+        let pe = smul(dg.p[l], e)
+        assert(pe < LIM, "g_scale_rshr: p e leaves +-LIM")
+        let hl = bit_shr(pe, s)
+        let ll = pe - hl * two
+        if hl != 0 { push(hp, (dg.d[l], hl)) }
+        if ll != 0 { push(lp, (dg.d[l], ll)) }
+    }
+    let lo_sum = af_lin(lp, pow2(s - 1))
+    if len(lo_sum.w) > 1 { lo_sum = materialize(c, lo_sum) }
+    let q = g_div(c, lo_sum, two)
+    return af_add(af_lin(hp, 0), q)
+}
+
+# floor(clamp(x, qlo d, qhi d + d - 1) / d) = clamp(floor(x / d), qlo, qhi): the clamp first shrinks the digits
+fn g_div_clamp(c: BC, x: Aff, d: int, qlo: int, qhi: int) -> Aff {
+    return g_div(c, g_clamp(c, x, smul(qlo, d), smul(qhi, d) + d - 1), d)
+}
+
+# rshr(x, s) = floor((x + 2^(s-1)) / 2^s), round half up (tern/intref.py rshr)
+fn g_rshr(c: BC, x: Aff, s: int) -> Aff {
+    if s == 0 { return x }
+    return g_div(c, af_addk(x, pow2(s - 1)), pow2(s))
+}
+
+# clamp(rshr(x, s), -lim, lim)
+fn g_rshr_clamp(c: BC, x: Aff, s: int, lim: int) -> Aff {
+    if s == 0 { return g_clamp(c, x, -lim, lim) }
+    return g_div_clamp(c, af_addk(x, pow2(s - 1)), pow2(s), -lim, lim)
+}
+
+# ---- division by a runtime value ----------------------------------------------------------------
+
+# (floor(n / dv), n mod dv) for n >= 0 and a runtime divisor dv >= 1, the quotient proved <= qmax.
+# The divisor's multiples t b^l dv are one operation each (shared by every division by the same dv:
+# pass the same cache); a check after the top digit asserts the quotient bound on every run.
+# A multiple k dv that could leave +-LIM is capped for the dividends below cap: k min(dv, ceil(cap / k)) is
+# exact wherever it can be <= the remainder, and >= cap (its comparison false) elsewhere. The cache keeps each
+# multiple with the cap it is good for (LIM: not capped).
+type DivCache = { dv: Aff, m: map[int, (Aff, int)] }
+
+fn div_cache(c: BC, dv: Aff) -> DivCache {
+    assert(dv.lo >= 1, "g_divrt: divisor >= 1")
+    let d = dv
+    if len(dv.w) > 1 { d = materialize(c, dv) }
+    return DivCache { dv: d, m: map_new() }
+}
+
+fn _mult(c: BC, dc: DivCache, k: int, need: int) -> Aff {
+    if k == 1 { return dc.dv }
+    let hit = map_get(dc.m, k)
+    if is_some(hit) {
+        let (a, cap) = unwrap(hit)
+        if cap >= need { return a }
+    }
+    let d = dc.dv
+    let cap = LIM
+    if smul(k, d.hi) > need {
+        cap = need
+        d = g_clamp(c, d, d.lo, max(d.lo, fdiv(need + k - 1, k)))
+    }
+    let a = bc_opf(c, af_k(k), d, 1, 0)
+    map_set(dc.m, k, (a, cap))
+    return a
+}
+
+fn g_divrt(c: BC, n: Aff, dc: DivCache, qmax: int, want_r: logic) -> (Aff, Aff) {
+    let dv = dc.dv
+    assert(n.lo >= 0, format("g_divrt: dividend >= 0 (interval [{}, {}])", n.lo, n.hi))
+    if af_is_k(dv) { return g_divk(c, n, dv.c, want_r) }
+    let qm = min(qmax, fdiv(n.hi, dv.lo))
+    if qm <= 0 {
+        bc_check0(c, af_addk(af_sub(n, dv), 1))
+        return (af_k(0), n)
+    }
+    let rb = c.opt[0]
+    let b = pow2(rb)
+    let L = 1
+    let pl = 1
+    while pl * b <= qm {
+        pl = pl * b
+        L = L + 1
+    }
+    let r = n
+    let parts: list[Aff] = []
+    let bl = pl
+    for li in 0..L {
+        let dig: list[Aff] = []
+        for t in 1..b {
+            let m = _mult(c, dc, t * bl, n.hi + 1)
+            if m.lo > r.hi { break }
+            push(dig, g_step(c, af_sub(r, m), 0))
+        }
+        let nd = len(dig)
+        if nd > 0 {
+            let digit = af_claim(af_sum(dig), 0, nd)
+            let m1 = _mult(c, dc, bl, n.hi + 1)
+            if li < L - 1 | want_r | li == 0 {
+                let big_r = bc_opf(c, m1, digit, 0, min(smul(nd, m1.hi), r.hi))
+                r = af_claim(af_sub(r, big_r), 0, min(r.hi, m1.hi - 1))
+                if len(r.w) > c.opt[1] { r = materialize(c, r) }
+                if li == 0 { bc_check0(c, af_addk(af_sub(r, m1), 1)) }     # r < b^(L-1) dv: the bound holds
+            }
+            if bl == 1 { push(parts, digit) } else { push(parts, bc_opf(c, af_k(bl), digit, 0, nd * bl)) }
+        } else {
+            if li == 0 { bc_check0(c, af_addk(af_sub(r, _mult(c, dc, bl, n.hi + 1)), 1)) }
+        }
+        bl = bit_shr(bl, rb)
+    }
+    let q = af_k(0)
+    if len(parts) > 0 { q = af_sum(parts) }
+    return (af_claim(q, 0, qm), r)
+}
+
+# The exact rounded division of the spec: floor((n + floor(dv / 2)) / dv) (softmax's ((e << 15) + (S >> 1)) // S;
+# Lean: rdivp_spec), n >= 0, dv >= 1, quotient <= qmax.
+fn g_rdiv(c: BC, n: Aff, dc: DivCache, qmax: int) -> Aff {
+    let h = g_div(c, dc.dv, 2)
+    return g_divrt(c, af_add(n, h), dc, qmax, false).0
+}
+
+# rdivs(a, b) = sign(a) ((|a| + b // 2) // b) for a constant b > 0 (tern/intref_bwd.py)
+fn g_rdivs_k(c: BC, a: Aff, b: int) -> Aff {
+    let q = g_div(c, af_addk(g_abs(c, a), bit_shr(b, 1)), b)
+    return g_signmul(c, a, q)
+}
+
+# ---- square root ----------------------------------------------------------------------------
+
+# floor(sqrt(a)) for a >= 0, bit by bit from the top: R = a - res^2, bit k is [R >= 2^(k+1) res + 4^k]
+# (the scaled bits 2^(j+k+1) b_j of res are one operation each), then R -= b_k (2^(k+1) res + 4^k).
+fn g_isqrt(c: BC, a: Aff) -> Aff {
+    assert(a.lo >= 0, "g_isqrt: a >= 0")
+    let rmax = isqrt_int(a.hi)
+    let rmin = isqrt_int(a.lo)
+    if rmax == rmin { return af_k(rmax) }
+    let K = bits(rmax)
+    let sb: list[list[Aff]] = []         # sb[j][k] = 2^(j + k + 1) b_j for k < j
+    for j in 0..K { push(sb, []) }
+    let r = a
+    let parts: list[Aff] = []
+    for kk in 0..K {
+        let k = K - 1 - kk
+        let tp: list[Aff] = [af_k(pow2(2 * k))]
+        for j in k + 1..K { push(tp, sb[j][k]) }
+        let tt = af_sum(tp)
+        let bk = g_step(c, af_sub(r, tt), 0)
+        if k > 0 {
+            let p = g_mulc(c, tt, bk, 0, tt.hi)
+            r = af_claim(af_sub(r, p), 0, a.hi)
+            if len(r.w) > c.opt[1] { r = materialize(c, r) }
+            for k2 in 0..k { push(sb[k], bc_opf(c, af_k(pow2(k + k2 + 1)), bk, 0, pow2(k + k2 + 1))) }
+            push(parts, bc_opf(c, af_k(pow2(k)), bk, 0, pow2(k)))
+        } else {
+            push(parts, bk)
+        }
+    }
+    return af_claim(af_sum(parts), rmin, rmax)
+}
+
+# ---- the integer exponential ----------------------------------------------------------------
+
+let LN2_S = 45426
+let EXP_C = [127494503, 515997870, 1070942615, 1073682383]
+let IEXP_CUT = 1408206               # Lean iexp_eq_zero: iexp(d) = 0 once -d >= 1408206 (= 31 LN2_S)
+
+# The exact range of each Horner step on r in [-45425, 0] (Lean ipoly_steps / ipoly_range prove these
+# intervals; here they are recomputed by exhaustion, 45426 values per step).
+fn horner_ranges() -> list[(int, int)] {
+    let out: list[(int, int)] = []
+    let lo = [EXP_C[0], EXP_C[0], EXP_C[0]]
+    let hi = [EXP_C[0], EXP_C[0], EXP_C[0]]
+    let first = true
+    for i in 0..45426 {
+        let r = -i
+        let y = EXP_C[0]
+        for s in 0..3 {
+            y = bit_shr(y * r + 32768, 16) + EXP_C[s + 1]
+            if first | y < lo[s] { lo[s] = y }
+            if first | y > hi[s] { hi[s] = y }
+        }
+        first = false
+    }
+    for s in 0..3 { push(out, (lo[s], hi[s])) }
+    return out
+}
+
+let HORNER = horner_ranges()
+
+# iexp(d) (tern/intref.py): exp(d / 2^16) in Q30 for d <= 0. lean: clamp -d at 1408206 (iexp_eq_zero)
+# and use the exact Horner ranges (ipoly_range); otherwise the code's own cutoff (z > 40 gives 0) and
+# the ranges interval arithmetic gives.
+fn g_iexp(c: BC, d: Aff, lean: logic) -> Aff {
+    assert(d.hi <= 0, "g_iexp: d <= 0")
+    let cut = 41 * LN2_S - 1
+    if lean { cut = IEXP_CUT }
+    let nd = g_clamp(c, af_neg(d), 0, cut)
+    let zmax = fdiv(nd.hi, LN2_S)
+    # z = nd // LN2_S digit by digit (radix 4) and rr = nd - z LN2_S; each digit's threshold bits beta_t
+    # give its factor of 2^z: 2^(4^l digit) = 1 + sum_t (2^(4^l t) - 2^(4^l (t - 1))) beta_t
+    let r0 = nd
+    let factors: list[Aff] = []
+    let pl = 1
+    while pl * 4 <= zmax { pl = pl * 4 }
+    while pl >= 1 {
+        let wl = pl * LN2_S
+        let fp: list[Aff] = [af_k(1)]
+        let dig: list[Aff] = []
+        for t in 1..4 {
+            if t * wl <= r0.hi {
+                let bt = g_step(c, r0, t * wl)
+                push(dig, bt)
+                push(fp, g_mulk(c, bt, pow2(pl * t) - pow2(pl * (t - 1))))
+            }
+        }
+        if len(dig) > 0 {
+            let digit = af_claim(af_sum(dig), 0, len(dig))
+            r0 = af_claim(af_sub(r0, bc_opf(c, af_k(wl), digit, 0, min(len(dig) * wl, r0.hi))), 0, min(r0.hi, wl - 1))
+            if len(r0.w) > c.opt[1] { r0 = materialize(c, r0) }
+            push(factors, af_claim(af_sum(fp), 1, pow2(pl * len(dig))))
+        }
+        pl = pl / 4
+    }
+    let rr = r0
+    if len(rr.w) > 1 { rr = materialize(c, rr) }
+    let r = af_neg(rr)
+    let y = af_k(EXP_C[0])
+    for s in 0..3 {
+        let p = g_mul(c, y, r)
+        y = af_addk(g_rshr(c, p, 16), EXP_C[s + 1])
+        if lean { y = af_claim(y, HORNER[s].0, HORNER[s].1) }
+        if len(y.w) > 1 { y = materialize(c, y) }
+    }
+    if zmax == 0 { return y }
+    # rshr(y, z) = floor((y + 2^(z-1) [z >= 1]) / 2^z) = floor((2 y + 2^z - 1 + u_1) / 2^(z+1)), u_1 = [z >= 1].
+    # Past zs, the smallest z with 2^(z-1) > y.hi, the result is 0 whatever z is, so 2^z is clamped there
+    # (interval arithmetic: y < 2^30 gives zs = 31).
+    let zs = 1
+    while pow2(zs - 1) <= y.hi { zs = zs + 1 }
+    let d2 = factors[0]
+    for i in 1..len(factors) { d2 = materialize(c, g_mul(c, d2, factors[i])) }
+    d2 = g_clamp(c, d2, 1, pow2(zs))
+    let u1 = g_step(c, nd, LN2_S)
+    let dv = af_claim(g_mulk(c, d2, 2), 2, pow2(zs + 1))
+    let num = af_claim(af_lin([(g_mulk(c, y, 2), 1), (d2, 1), (u1, 1)], -1), 0, 2 * y.hi + pow2(zs))
+    return g_divrt(c, num, div_cache(c, dv), y.hi, false).0
+}

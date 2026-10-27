@@ -94,6 +94,15 @@ label .row span.changed { color: var(--accent); font-weight: 600; }
 .eval table { border-collapse: collapse; font-family: var(--mono); font-size: 11px; margin-top: 4px; width: 100%; }
 .eval td { padding: 1px 4px; border-bottom: 1px solid var(--line); }
 .eval td:last-child { text-align: right; }
+#steer-panel { display: flex; flex-direction: column; gap: 8px; font-size: 13px; }
+#steer-panel .add { display: flex; gap: 6px; }
+#steer-panel .add select { flex: 1; min-width: 0; font: inherit; color: var(--ink); background: var(--bg);
+       border: 1px solid var(--line); border-radius: 8px; padding: 4px 6px; }
+#steer-panel .add input { width: 5.5em; }
+.vec { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-family: var(--mono); }
+.vec .bar { flex: 1; height: 4px; background: var(--line); border-radius: 2px; position: relative; }
+.vec .bar i { position: absolute; top: 0; bottom: 0; background: var(--accent); border-radius: 2px; }
+.vec.cool { color: var(--muted); }
 @media (max-width: 820px) {
   body { grid-template-columns: minmax(0, 1fr); }
   #toggle-settings { display: inline-block; }
@@ -167,6 +176,17 @@ label .row span.changed { color: var(--accent); font-weight: 600; }
   <p class="hint">When the reply writes an equation such as "3 + 4 =", the server writes the result (highlighted)
     and the model continues from it.</p>
   <p class="hint">Temperature 0 is greedy. Top-k 0 keeps every token. The same seed and settings repeat a reply exactly.</p>
+  <h2>Steering</h2>
+  <label class="check"><input type="checkbox" id="steer-on"> <span>Steer activations</span></label>
+  <div id="steer-panel" hidden>
+    <div class="add"><select id="steer-vec" aria-label="Steering vector"></select>
+      <input type="number" id="steer-strength" value="8" step="1" aria-label="Strength (% of the residual norm)">
+      <button class="btn small" id="steer-apply" type="button">Apply</button></div>
+    <div id="steer-active"></div>
+    <label class="check"><input type="checkbox" id="steer-self"> <span>Let the model steer itself</span></label>
+    <p class="hint" id="steer-note">Adds a direction to the residual stream (strength: % of its norm). A vector steers
+      the next reply at full strength, then decays ×0.85 a reply; a repetitive steered reply is regenerated unsteered.</p>
+  </div>
   <h2>Chat</h2>
   <label>System text <textarea id="system" rows="3" placeholder="Optional text before the conversation"></textarea></label>
   <p class="hint" id="about"></p>
@@ -257,6 +277,9 @@ function metaLine(m, i) {
   if (s.prefill_ms != null) bits.push(`prompt ${s.prompt_tokens} tok, ${s.prefill_ms} ms`);
   if (s.seed != null) bits.push(`seed ${s.seed}`);
   if (s.tools) bits.push(`calculator ×${s.tools}`);
+  if (s.steer && Object.keys(s.steer).length)
+    bits.push("steered " + Object.entries(s.steer).map(([n, v]) => `${n} ${v >= 0 ? "+" : ""}${v.toFixed(1)}`).join(", "));
+  if (s.degenerate) bits.push("steered reply degenerated: regenerated unsteered");
   if (s.reason) bits.push(s.reason === "max" ? "hit max tokens" : s.reason === "length" ? "context full" : s.reason);
   for (const b of bits) { const sp = document.createElement("span"); sp.textContent = b; el.append(sp); }
   if (!controller && i === messages.length - 1) {
@@ -358,7 +381,7 @@ async function run() {
   try {
     const res = await fetch("/api/generate", {
       method: "POST", headers: { "Content-Type": "application/json" }, signal: controller.signal,
-      body: JSON.stringify({ mode, model: info.id, system: $("system").value, params: params(),
+      body: JSON.stringify({ mode, model: info.id, system: $("system").value, params: params(), steer: steerReq(),
                              messages: history.map(({ role, content }) => ({ role, content })) }),
     });
     const reader = res.body.getReader(), dec = new TextDecoder();
@@ -377,6 +400,8 @@ async function run() {
         else if (ev.type === "prefill") Object.assign(reply.stats, { prefill_ms: ev.ms, prompt_tokens: ev.tokens });
         else if (ev.type === "tool") { reply.calc.push([reply.content.length, ev.text.length]); reply.stats.tools = (reply.stats.tools || 0) + 1; }
         else if (ev.type === "done") { Object.assign(reply.stats, { tokens: ev.tokens, tok_s: ev.tok_s, reason: ev.reason }); if (ev.context) reply.ids = ev.context; }
+        else if (ev.type === "reset") { reply.content = ""; reply.calc = []; reply.stats.degenerate = true; }
+        else if (ev.type === "steering") { reply.stats.steer = ev.before; showSteer(ev); }
         else if (ev.type === "error") { reply.error = true; reply.content += (reply.content ? "\n" : "") + "error: " + ev.message; }
         render();
       }
@@ -460,6 +485,7 @@ function showInfo(i) {
   sel.replaceChildren(...(i.models || [i.id]).map(m => { const o = document.createElement("option"); o.value = o.textContent = m; return o; }));
   sel.value = i.id; sel.hidden = false;
   renderEvals(i.evals);
+  steerShown();                                 // ---- steer
 }
 async function loadModel(name) {
   $("model").textContent = name ? `loading ${name}…` : "connecting…";
@@ -484,6 +510,69 @@ $("model-select").onchange = async (e) => { if (!controller && await loadModel(e
   loadSettings(); setMode(mode);
 })();
 render();
+// ---- steer: activation steering (lens/steer.py, docs/steering.md); a session per model and conversation
+function steerSession(fresh) {
+  const k = "steer." + (info ? info.id : "");
+  let id = store.get(k, null);
+  if (!id || fresh) { id = Math.random().toString(36).slice(2, 12); store.set(k, id); }
+  return id;
+}
+function steerReq() { return $("steer-on").checked ? { session: steerSession(), self: $("steer-self").checked } : null; }
+function showSteer(r) {
+  if (r.vectors) {
+    const sel = $("steer-vec"), keep = sel.value;
+    sel.replaceChildren(...r.vectors.map(v => { const o = document.createElement("option"); o.value = v.name;
+      o.textContent = `${v.name} (L${v.layer})`; o.title = v.sign_convention || v.description; return o; }));
+    if (keep) sel.value = keep;
+  }
+  const max = (r.limits && r.limits.max_strength) || 15, rows = [];
+  for (const a of r.active || []) {
+    const d = document.createElement("div"); d.className = "vec";
+    const bar = document.createElement("span"); bar.className = "bar";
+    const i = document.createElement("i"), w = Math.min(50, Math.abs(a.strength) / max * 50);
+    i.style.left = (a.strength >= 0 ? 50 : 50 - w) + "%"; i.style.width = w + "%"; bar.append(i);
+    const t = document.createElement("span"); t.textContent = `${a.name} ${a.strength >= 0 ? "+" : ""}${a.strength.toFixed(2)}`;
+    const b = document.createElement("button"); b.className = "btn ghost small"; b.type = "button"; b.textContent = "Drop";
+    b.onclick = () => steerOp({ op: "drop", concept: a.name });
+    d.append(t, bar, b); rows.push(d);
+  }
+  for (const c of r.cooldown || []) {
+    const d = document.createElement("div"); d.className = "vec cool";
+    d.textContent = `${c.name}: cooldown, ${c.turns_left} more`; rows.push(d);
+  }
+  for (const x of r.results || []) {
+    const d = document.createElement("div"); d.className = "hint";
+    d.textContent = `model called ${x.name}(${x.arguments && x.arguments.concept || ""}): ${x.message}`; rows.push(d);
+  }
+  if (!rows.length) { const p = document.createElement("p"); p.className = "hint"; p.textContent = "No active vectors."; rows.push(p); }
+  $("steer-active").replaceChildren(...rows);
+}
+async function steerOp(body) {
+  if (!info) return;
+  $("steer-note").classList.remove("changed");
+  try {
+    const r = await fetch("/api/steer", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model: info.id, session: steerSession(), ...body }) });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error || r.statusText);
+    showSteer(j);
+    if (j.ok === false) { $("steer-active").prepend(Object.assign(document.createElement("p"), { className: "hint", textContent: j.message })); }
+  } catch (e) {
+    $("steer-active").replaceChildren(Object.assign(document.createElement("p"), { className: "hint", textContent: "steering: " + e.message }));
+  }
+}
+function steerShown() {
+  $("steer-panel").hidden = !$("steer-on").checked;
+  store.set("steer.on", $("steer-on").checked);
+  if ($("steer-on").checked) { $("steer-active").textContent = "loading vectors…"; steerOp({}); }
+}
+$("steer-on").checked = store.get("steer.on", false);
+$("steer-self").checked = store.get("steer.self", false);
+$("steer-on").onchange = steerShown;
+$("steer-self").onchange = () => store.set("steer.self", $("steer-self").checked);
+$("steer-apply").onclick = () => steerOp({ op: "apply", concept: $("steer-vec").value, strength: Number($("steer-strength").value) });
+$("clear").addEventListener("click", () => { steerSession(true); if ($("steer-on").checked) steerOp({}); });
+// ---- steer end
 // ---- claude: the Ask Claude entry point (shown when the server runs with --claude)
 fetch("/api/info").then(r => r.json()).then(i => { $("ask-claude").hidden = $("ask-claude-narrow").hidden = !i.claude; }).catch(() => {});
 $("ask-claude").onclick = $("ask-claude-narrow").onclick = () => {
