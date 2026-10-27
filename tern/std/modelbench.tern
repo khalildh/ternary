@@ -16,7 +16,8 @@
 #   induction    a random token sequence repeated: loss on the second copy (in-context copying)
 #   recall       key-value pairs, then queries: in-context associative recall (MQAR-like)
 #   needle       a key-value pair hidden in natural text at several depths and lengths, asked for at the end
-#                (needle-in-a-haystack / RULER retrieval); the longest context that still passes
+#                (needle-in-a-haystack / RULER retrieval); the longest context that still passes (--needle-lens,
+#                default 64,256,1024,4096)
 #   tasks        multiple-choice tasks scored by log-likelihood (lm-evaluation-harness style): HellaSwag, BLiMP
 #                minimal pairs or generic JSONL files given with --tasks; acc and length-normalized acc
 #   kl           KL divergence from a reference model's distribution (llama.cpp --kl-divergence): save a
@@ -515,7 +516,9 @@ fn bench_needle(M: Model, c: Config, D: Data) -> BenchResult {
     let threshold = parse_float(opt(c, "needle-threshold", "0.5"))
     let effective = 0
     let failed = false
-    for L in [64, 256, 1024, 4096] {
+    let lens = []
+    for s in split(opt(c, "needle-lens", "64,256,1024,4096"), ",") { push(lens, parse_int(trim(s))) }
+    for L in lens {
         if L <= _cap(M, L) & L <= len(flat) & M.vocab - c.tok_lo >= 2 {
             rand_seed(c.seed * 1000 + 13 * L)
             let nlls = []
@@ -1016,7 +1019,8 @@ fn _long_lp(M: Model, tok: tensor[int64, 1], mode: str, T) -> tensor[float64, 1]
 # --longctx-seqs K windows of T + 1 tokens of --longctx-data (a .bin token file; default the --data file) at random offsets
 # (seeded; the same offsets for every T and mode: window T is the first T + 1 tokens of the longest), for T in
 # --longctx-lens and each mode of --longctx-modes: the mean NLL per bucket, overall, and the last bucket's minus
-# the first 1024 positions' (delta: > 0 when the loss rises past the start)
+# the first 1024 positions' (delta: > 0 when the loss rises past the start). --longctx-docs 1: every window inside one
+# document of the file (documents end with token 0), so that position p is p tokens into a text
 fn bench_longctx(M: Model, c: Config) -> BenchResult {
     let r = _new()
     let path = opt(c, "longctx-data", c.data)
@@ -1032,11 +1036,30 @@ fn bench_longctx(M: Model, c: Config) -> BenchResult {
     rand_seed(c.seed * 1000 + 29)
     let offs = []
     let h = 0
-    for _ in 0..K {
-        let off = rand_int(0, n - Tmax - 2)
-        push(offs, off)
-        h = hash_ints(tokfile.load(path, off, Tmax + 1), h)
+    if opt(c, "longctx-docs", "0") == "1" {
+        # windows inside single documents (between <|endoftext|> = 0 tokens) of at least Tmax + 1 tokens: the
+        # documents in a seeded random order (each used once while there are more than K), the offset uniform
+        # within the document, so every position bucket is that far into one text
+        let all = tokfile.load(path, 0, n)
+        let docs = []
+        let s = 0
+        for i in 0..n + 1 {
+            if i == n || all[i] == 0 {
+                if i - s >= Tmax + 1 { push(docs, (s, i - s)) }
+                s = i + 1
+            }
+        }
+        if len(docs) == 0 { panic(format("modelbench: longctx-docs: {} has no document of {} tokens", path, Tmax + 1)) }
+        shuffle(docs)
+        for k in 0..K {
+            let d = docs[_fmod(k, len(docs))]
+            push(offs, d.0 + rand_int(0, d.1 - Tmax - 1))
+        }
+        _put(r, "longctx.docs", float(len(docs)))
+    } else {
+        for _ in 0..K { push(offs, rand_int(0, n - Tmax - 2)) }
     }
+    for off in offs { h = hash_ints(tokfile.load(path, off, Tmax + 1), h) }
     for mode in modes {
         for T in lens {
             if len(_LONG) == 0 & M.max_len > 0 & T > M.max_len { continue }

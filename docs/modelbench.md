@@ -64,8 +64,10 @@ Options (the defaults are the **standard configuration**; compare runs only acro
 | `--name`, `--commit`, `--out` | | labels and the results file |
 | `--induction-seqs`, `--recall-seqs` | 16 | sequences per synthetic task and size |
 | `--needle-seqs`, `--needle-threshold` | 8, 0.5 | trials per needle length and depth; the accuracy an effective length must reach |
+| `--needle-lens` | 64,256,1024,4096 | the needle's lengths L (each run only up to the model's `max_len`) |
 | `--task-limit` | 0 (all) | items per task file |
-| `--longctx-lens`, `--longctx-seqs`, `--longctx-modes`, `--longctx-data` | 2048,4096,8192; 4; `score`; `--data` | longctx: the context lengths T, windows per length, the adapter's modes, the token file (uint16 `.bin`) |
+| `--longctx-lens`, `--longctx-seqs`, `--longctx-modes`, `--longctx-data` | 2048,4096,8192; 4; `score`; `--data` | longctx: the context lengths T, windows per length, the adapter's modes, the token file (its directory's `meta.json` dtype: uint16, uint32, trit11) |
+| `--longctx-docs` | 0 | 1: every longctx window inside one document of the file (documents end with token 0; a seeded order, each used once while there are more than the windows), so position p is p tokens into one text |
 | `--speed-prompt`, `--speed-gen` | 512, 128 | prompt and generated tokens of the speed test (llama-bench's pp512 / tg128) |
 | any other `--key value` | | passed to the adapter (`B.opt(cfg, "key", default)`) |
 
@@ -285,6 +287,33 @@ scored section and the decoder use YaRN for L over T0 (q's table with the attent
 the model's name gets `, YaRN L over T0`, and longctx's `yarn` mode is YaRN for each target T over T0 (`plain`: the
 plain table). Without `rope.npy` nothing changes (tested: `test_yarn_checkpoint_*`; the Python scorers that load a
 checkpoint, `intref_hybrid_decode.load_params` → `cfg.yarn`, the lens / edit / caption forwards, do the same).
+longctx's mode `own` is the checkpoint's own tables at every T (YaRN for L over T0 from `rope.npy`, e.g. next6's
+4096 tables at 8192; the plain table without one): what the trainer's `eval seq=T` uses.
+
+**Longer than the trained window: `--max-len N`** (the long-context phase, docs/long_context_phase.md: a 1024-token
+checkpoint scored at 4k / 8k). The model's `max_len` becomes N, so `needle` (with `--needle-lens ...,4096,8192`) and
+`tasks` score sequences of up to N tokens instead of cutting them to their last T. A sequence longer than T goes
+through a decoder of N positions with the run's tables (`rope.npy`, `qlevels.npy`, `window.npy`): the tokens before
+its first scored position fed (on the GPU the batched prefill), then one decoder step per position, each scored at its
+target only (a 3^11 head's n × V logits at 8k would be 5.8 GB). The decoder's logits are the training forward's rows
+bit for bit, so `--tail-from K` (every sequence of more than K tokens through the decoder) gives the same metrics as
+the batched forward (`tests/test_modelbench_hybrid.py` `test_long_sequences_through_the_decoder`). On the GPU an
+8192-token item takes ~3.5 s (next6, d768 L12). The adapter's device: set `TERN_DEVICE=gpu` (unset, it runs on the
+CPU).
+
+**Fixed-length recall** (`examples/next_synth/recall_tasks.tern`, docs/long_context_phase.md §1 item 2):
+`data/tasks/next_recall_<kind>_<L>.jsonl`, kinds `passkey` (one pass key), `locks` (2-5 named pass keys, one asked),
+`mqar` (16 key : value pairs, the first query) and `bookqa` (a held-out book passage, a sentence near the depth to
+continue), L = 1024 / 2048 / 4096 / 8192 tokens of the 3^11 tokenizer (88-100 % of L, context + target as the tasks
+bench counts them), 99 items each, 33 at each depth 10 / 50 / 90 % (items in depth order; the `err` series splits by
+depth). Target items: `acc` is the exact match of the answer (greedy), `nll` its log-likelihood. Built from held-out
+filler (`data/next-pile/tmp/filler.valid.txt`) and books (`data/mix/text/gutenberg.valid.txt`); `NEVER_TRAIN`.
+
+```sh
+uv run python -m tern.compiler examples/next_synth/recall_tasks.tern -o build/recall_tasks
+./build/recall_tasks data/tasks 7 data/next-pile/tmp/filler.valid.txt data/mix/text/gutenberg.valid.txt \
+    data/next/tokenizer.json          # lens=1024,2048,4096,8192 n=99 kinds=passkey,locks,mqar,bookqa
+```
 
 ### Tasks
 
@@ -316,8 +345,8 @@ Training splits, for later task fine-tuning only, in `data/tasks/train/` (same f
 1. Never train on a file of `data/tasks/*.jsonl` (the evaluation files), nor on the chat-check questions. Fine-tune
    only on `data/tasks/train/`, which is decontaminated against all evaluation files; rebuild it with `bench.tasks`
    after adding an evaluation task.
-2. Keep `lambada_openai`, `blimp`, `capitals`, `facts`, `facts_big`, `arith_add`, `arith_mul` (`NEVER_TRAIN` in
-   `bench/tasks.py`) out of every fine-tuning run, training splits included: they are the check that a gain on the
+2. Keep `lambada_openai`, `blimp`, `capitals`, `facts`, `facts_big`, `arith_add`, `arith_mul` and the
+   `next_recall_*` files (`NEVER_TRAIN` in `bench/tasks.py`) out of every fine-tuning run, training splits included: they are the check that a gain on the
    trained tasks generalizes rather than fits their format. Report them next to the trained tasks.
 3. Compare only records with the same task file hashes (`tasks.X.hash`; the compare tool refuses to pair others) and
    the same `data.hash`. A task fine-tune changes what a task measures: report the base checkpoint beside it.

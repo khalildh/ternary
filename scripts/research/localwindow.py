@@ -19,6 +19,10 @@ as int8 (the head reads only the target groups' rows), the FFN and the head by b
         valid documents of > T tokens of gutenberg / wikipedia / math / fineweb-edu / python, round robin; src=mix:
         random T + 1 windows of the mixed valid.bin, its loss mask), per-window results kept, so the paired
         standard error of every difference to base: runs/localglobal_next6_<tag>.json (rewritten after each window).
+    uv run python scripts/research/localwindow.py heads MASS CONFIG OUT
+        the window vector of a config (e.g. head512: 1 + NL H int64, S first) as the trainer's window_heads=FILE
+        (.npy), from a mass file; prints the global heads per layer (the long-context phase's layout,
+        docs/long_context_phase.md)
     uv run python scripts/research/localwindow.py table FILE...
         a loss run's configs against base and against their W = 1024 twins (paired mean +- standard error): with
         tables shorter than T or untrained distances, base itself degrades, so the twin isolates the window size.
@@ -367,6 +371,17 @@ def main():
     if sys.argv[1] == "table":
         for f in sys.argv[2:]:
             table(f)
+        return
+    if sys.argv[1] == "heads":
+        mass = json.load(open(sys.argv[2]))
+        from tern import intref_hybrid_decode as DEC
+        cfg, _ = DEC.load_params(mass["ckpt"])
+        vec, desc = layout(sys.argv[3], cfg, mass)
+        np.save(sys.argv[4], np.asarray(vec, I64))
+        W = vec[1:].reshape(cfg.NL, cfg.H)
+        print(f"{sys.argv[4]}: {desc}; mass of {mass['ckpt']} (T {mass['T']}, {mass['N']} documents)")
+        print("global heads per layer:", [int((W[l] == 0).sum()) for l in range(cfg.NL)])
+        print("global (layer.head):", ",".join(f"{l}.{h}" for l in range(cfg.NL) for h in range(cfg.H) if W[l, h] == 0))
         return
     mode, CK, T, N = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
     opts = dict(a.split("=", 1) for a in sys.argv[5:] if "=" in a and not a.startswith("-"))
