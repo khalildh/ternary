@@ -91,6 +91,27 @@ def main():
         np.savez(state.with_suffix(".tmp.npz"), meta=json.dumps(meta),
                  **{n: par[n] for l in (le, ls) for n in (f"{l}.C", f"{l}.C.e")})
         state.with_suffix(".tmp.npz").replace(state)
+
+    def stage():
+        if n_done not in stages or n_done in logged:
+            return
+        with bracket(f"sleep {name}: evaluate at {n_done}"):
+            row = dict(config=name, sleep_every=a.sleep_every, **stage_row(ctx, par, facts[:n_done], a.batch,
+                                                                              a.sample, real, known0),
+                       fast=len(fast), sleeps=sleeps, write_s=round(t_write), sleep_s=round(t_sleep),
+                       args={k: v for k, v in vars(a).items() if k not in ("log", "out")})
+            if a.heldout_tokens:
+                dst = Path(a.out) / name / ctx.ckpt.name
+                M.save_checkpoint(ctx.ckpt, dst, par, [le, ls])
+                row["mix_loss"] = EV.heldout(dst, "data/mix", tokens=a.heldout_tokens, batch=1)
+        print(json.dumps({k: v for k, v in row.items() if k not in ("ok", "sleeps", "args")}), flush=True)
+        Path(a.log).parent.mkdir(parents=True, exist_ok=True)
+        with open(a.log, "a") as f:
+            f.write(json.dumps(row) + "\n")
+        logged.append(n_done)
+        save()
+
+    stage()                                           # (a resumed run's pending stage)
     silent = lambda s: None  # noqa: E731
     while n_done < len(facts):
         chunk = facts[n_done:min(n_done + a.batch, len(facts))]
@@ -126,23 +147,7 @@ def main():
             held += fast
             fast = []
         save()
-        if n_done not in stages or n_done in logged:
-            continue
-        with bracket(f"sleep {name}: evaluate at {n_done}"):
-            row = dict(config=name, sleep_every=a.sleep_every, **stage_row(ctx, par, facts[:n_done], a.batch,
-                                                                              a.sample, real, known0),
-                       fast=len(fast), sleeps=sleeps, write_s=round(t_write), sleep_s=round(t_sleep),
-                       args={k: v for k, v in vars(a).items() if k not in ("log", "out")})
-            if a.heldout_tokens:
-                dst = Path(a.out) / name / ctx.ckpt.name
-                M.save_checkpoint(ctx.ckpt, dst, par, [le, ls])
-                row["mix_loss"] = EV.heldout(dst, "data/mix", tokens=a.heldout_tokens, batch=1)
-        print(json.dumps({k: v for k, v in row.items() if k not in ("ok", "sleeps", "args")}), flush=True)
-        Path(a.log).parent.mkdir(parents=True, exist_ok=True)
-        with open(a.log, "a") as f:
-            f.write(json.dumps(row) + "\n")
-        logged.append(n_done)
-        save()
+        stage()
 
 
 if __name__ == "__main__":
