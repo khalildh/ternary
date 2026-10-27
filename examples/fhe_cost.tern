@@ -1,0 +1,226 @@
+# A cost model of encrypted inference: GPT-2 (the Perseus speedrun's circuit) vs the integer hybrid
+# (docs/integer_hybrid.md), counted the same way, before writing any homomorphic encryption code (docs/fhe_cost.md).
+#
+#   uv run python -m tern examples/fhe_cost.tern [key=value ...]
+#
+# Two accountings:
+#   CKKS: a circuit of ops, each with a multiplicative depth (levels) and the ciphertexts it reads and writes
+#         (ceil(values / slots)). A greedy placer refreshes (bootstraps) the inputs of an op that would exceed the
+#         levels left after a bootstrap (lb), and inside an op deeper than lb. Bootstraps dominate CKKS latency, so
+#         the ratio of bootstrap counts is the projected ratio of times.
+#   TFHE: the exact integer model as specified, every nonlinear elementwise op one programmable bootstrap (or more,
+#         at wide precision); split into trit-sized ops (a 2-bit lookup) and wide ones.
+#
+# Options (key=value):
+#   lb (9: levels usable between bootstraps), slots (32768: N/2 at N = 2^16), cplx (1: two values per slot, Perseus's
+#   complex packing), prompt (128: prefill rows and decode context), kvq (1: the hybrid's ternary K / V quantized
+#   under encryption; 0: real K / V), sweep (1: the ratio over lb 6..14), and the depths in levels: ln (15:
+#   LayerNorm), rms (14: RMSNorm), rsqrt (12), softmax (17), gelu (7), sign (10: a composite minimax sign).
+#   GPT-2: d=768 L=12 H=12 ff=3072 V=50257; the hybrid: hd=768 hL=12 hH=8 F=80 hV=32768 (the d768 config).
+
+type Model = { name: str, d: int, nl: int, h: int, ff: int, f: int, v: int, hybrid: logic }
+
+type Cfg = { lb: int, slots: int, ln: int, rms: int, rsqrt: int, softmax: int, gelu: int, sign: int, kvq: int }
+
+fn arg(argv: list[str], key: str, d: int) -> int {
+    for a in argv {
+        if starts_with(a, key + "=") { return parse_int(substr(a, len(key) + 1, len(a))) }
+    }
+    return d
+}
+
+fn cdiv(a: int, b: int) -> int {
+    let q = a / b
+    while q * b < a { q = q + 1 }
+    while q > 0 && (q - 1) * b >= a { q = q - 1 }
+    return q
+}
+
+fn imax(a: int, b: int) -> int {
+    if a > b { return a }
+    return b
+}
+
+fn ilog2(n: int) -> int {
+    let k = 0
+    while (1 << k) < n { k = k + 1 }
+    return k
+}
+
+# ciphertexts holding n values
+fn cts(C: Cfg, n: int) -> int { return cdiv(n, C.slots) }
+
+# An op of `depth` levels on inputs at level lv (levels used since their last refresh) in cin ciphertexts, writing cout:
+# the level after it; bootstraps counted in B[0].
+fn op(C: Cfg, B: list[int], lv: int, depth: int, cin: int, cout: int) -> int {
+    if lv + depth <= C.lb { return lv + depth }
+    if lv > 0 { B[0] = B[0] + cin }
+    let d = depth
+    while d > C.lb {
+        B[0] = B[0] + cout
+        d = d - C.lb
+    }
+    return d
+}
+
+# The ternary K / V quantization of the hybrid (intref_hybrid.ternary): sign(z) [2 dh |z| > sum |z|] round(sum |z| / dh),
+# per head vector: s = sign(z), |z| = z s, keep = step(2 dh |z| - S1) (a sign), the product sign keep scale.
+fn kvq_depth(C: Cfg) -> int { return C.sign + 1 + C.sign + 2 }
+
+# One transformer block on r rows over tc keys; x at level lv. Returns the level of x after the block.
+fn block(C: Cfg, M: Model, B: list[int], lv: int, r: int, tc: int) -> int {
+    let cx = cts(C, M.d * r)
+    let cs = cts(C, M.h * r * tc)
+    if M.hybrid {
+        # attention: RMSNorm (its gain and every per-channel weight scale folded into the plaintext matrices; RoPE too,
+        # the positions being public), qkv, the ternary K / V quantization (kvq), scores, softmax, P V, o.
+        let h = op(C, B, lv, C.rms, cx, cx)
+        let qkv = op(C, B, h, 1, cx, cts(C, 3 * M.d * r))
+        let k = qkv
+        let v = qkv
+        if C.kvq != 0 {
+            k = op(C, B, qkv, kvq_depth(C), cx, cx)
+            v = op(C, B, qkv, kvq_depth(C), cx, cx)
+        }
+        let s = op(C, B, imax(qkv, k), 1, 2 * cx, cs)
+        let p = op(C, B, s, C.softmax, cs, cs)
+        let o = op(C, B, imax(p, v), 1, cs + cx, cx)
+        let y = op(C, B, o, 1, cx, cx)
+        let x = imax(lv, y)
+        # the triadic FFN: p = W x (the mlp RMSNorm drops out: the codes are normalized per half, so x's scale cancels),
+        # the outer product of the halves, the ternary cube C, times 1 / (|p_x| |p_y|) (a row scalar), added to x.
+        let cp = cts(C, 2 * M.f * r)
+        let pp = op(C, B, x, 1, cx, cp)
+        let pair = op(C, B, pp, 1, cp, cts(C, M.f * M.f * r))
+        let cube = op(C, B, pair, 1, cts(C, M.f * M.f * r), cx)
+        let nrm = op(C, B, pp, 1 + C.rsqrt + 1, cp, cts(C, r))
+        let y2 = op(C, B, imax(cube, nrm), 1, cx + cts(C, r), cx)
+        return imax(x, y2)
+    }
+    # GPT-2: LayerNorm (gain and bias folded into the next matrix), qkv, scores, softmax, P V, o; LN, fc, GELU, proj.
+    let h = op(C, B, lv, C.ln, cx, cx)
+    let qkv = op(C, B, h, 1, cx, cts(C, 3 * M.d * r))
+    let s = op(C, B, qkv, 1, 2 * cx, cs)
+    let p = op(C, B, s, C.softmax, cs, cs)
+    let o = op(C, B, imax(p, qkv), 1, cs + cx, cx)
+    let y = op(C, B, o, 1, cx, cx)
+    let x = imax(lv, y)
+    let cf = cts(C, M.ff * r)
+    let h2 = op(C, B, x, C.ln, cx, cx)
+    let u = op(C, B, h2, 1, cx, cf)
+    let g = op(C, B, u, C.gelu, cf, cf)
+    let y2 = op(C, B, g, 1, cf, cx)
+    return imax(x, y2)
+}
+
+# The final norm, the head (one position) and the argmax: a tournament of log2(V) rounds of sign + select.
+fn head(C: Cfg, M: Model, B: list[int], lv: int) -> int {
+    let cx = cts(C, M.d)
+    let n = C.ln
+    if M.hybrid { n = C.rms }
+    let h = op(C, B, lv, n, cx, cx)
+    let l = op(C, B, h, 1, cx, cts(C, M.v))
+    let w = M.v
+    while w > 1 {
+        w = cdiv(w, 2)
+        l = op(C, B, l, C.sign + 1, cts(C, 2 * w), cts(C, w))
+    }
+    return l
+}
+
+# Bootstraps of one decode step (one row over tc keys, with the argmax) or of a prefill (r rows, causal: the scores
+# of r rows over r keys, the head not counted: Perseus's prefill fills the caches).
+fn decode_boots(C: Cfg, M: Model, tc: int) -> list[int] {
+    let B = [0]
+    let lv = 0
+    for i in 0..M.nl { lv = block(C, M, B, lv, 1, tc) }
+    let blocks = B[0]
+    head(C, M, B, lv)
+    return [blocks, B[0] - blocks]
+}
+
+fn prefill_boots(C: Cfg, M: Model, r: int) -> int {
+    let B = [0]
+    let lv = 0
+    for i in 0..M.nl { lv = block(C, M, B, lv, r, cdiv(r, 2)) }
+    return B[0]
+}
+
+# critical-path depth of one block (lb huge: no bootstraps)
+fn block_depth(C: Cfg, M: Model) -> int {
+    let B = [0]
+    return block(Cfg { lb: 1000000, ..C }, M, B, 0, 1, 1)
+}
+
+# TFHE: nonlinear elementwise ops of one decode step of the exact integer model, [trit-sized, wide] per token.
+# A norm (inorm): squares, x * r, the absmax, the int8 quantization: 4 d. Scores / P V: d tc products each (wide for
+# GPT-2; the hybrid's K / V are trits, so q k_j and p_j v_j are selects: still wide, q and p are wide); with trit
+# queries (qlevels = 1) the scores are trit products. Softmax: max, exp, division per score.
+fn tfhe_ops(M: Model, tc: int, trit_q: logic) -> list[int] {
+    let trit = 0
+    let wide = 0
+    let sm = 3 * M.h * tc
+    if M.hybrid {
+        let kv = 6 * M.d                                   # abs, threshold, select on k and v
+        let sc = M.d * tc
+        let per = 4 * M.d + kv + sm + M.d * tc + 2 * M.d + 4 * M.d + 6 * M.f + M.f * M.f + M.d
+        if trit_q {
+            trit = M.nl * (sc + 3 * M.d)                  # q's ternary quantization too
+            wide = M.nl * per
+        } else {
+            wide = M.nl * (per + sc)
+        }
+        return [trit, wide + 4 * M.d + M.v]
+    }
+    let per = 5 * M.d + 2 * M.d * tc + sm + 3 * M.d + 5 * M.d + M.ff + 3 * M.d
+    return [0, M.nl * per + 5 * M.d + M.v]
+}
+
+let argv = args()
+let C = Cfg { lb: arg(argv, "lb", 9), slots: arg(argv, "slots", 32768) * arg(argv, "cplx", 1), ln: arg(argv, "ln", 15),
+              rms: arg(argv, "rms", 14), rsqrt: arg(argv, "rsqrt", 12), softmax: arg(argv, "softmax", 17),
+              gelu: arg(argv, "gelu", 7), sign: arg(argv, "sign", 10), kvq: arg(argv, "kvq", 1) }
+let T = arg(argv, "prompt", 128)
+let G = Model { name: "gpt2", d: arg(argv, "d", 768), nl: arg(argv, "L", 12), h: arg(argv, "H", 12),
+                ff: arg(argv, "ff", 3072), f: 0, v: arg(argv, "V", 50257), hybrid: false }
+let Hy = Model { name: "hybrid", d: arg(argv, "hd", 768), nl: arg(argv, "hL", 12), h: arg(argv, "hH", 8), ff: 0,
+                 f: arg(argv, "F", 80), v: arg(argv, "hV", 32768), hybrid: true }
+let Cf = Cfg { kvq: 0, ..C }
+
+print(format("CKKS  lb={} slots={} prompt={}  (levels per block: gpt2 {}, hybrid {}, hybrid real-KV {})", C.lb,
+             C.slots, T, block_depth(C, G), block_depth(C, Hy), block_depth(Cf, Hy)))
+let dg = decode_boots(C, G, T)
+let dh = decode_boots(C, Hy, T)
+let df = decode_boots(Cf, Hy, T)
+print(format("decode   bootstraps/token  gpt2 {} ({} blocks + {} head)  hybrid {} ({} + {})  hybrid real-KV {} ({} + {})",
+             dg[0] + dg[1], dg[0], dg[1], dh[0] + dh[1], dh[0], dh[1], df[0] + df[1], df[0], df[1]))
+let pg = prefill_boots(C, G, T)
+let ph = prefill_boots(C, Hy, T)
+let pf = prefill_boots(Cf, Hy, T)
+print(format("prefill  bootstraps        gpt2 {}  hybrid {}  hybrid real-KV {}", pg, ph, pf))
+# projected times: Perseus's records (Decode-8 2.325 s/token, Prefill-128 12.20 s) scaled by the bootstrap ratio
+fn proj(rec_ms: int, a: int, b: int) -> str { return format("{} ms", cdiv(rec_ms * a, b)) }
+print(format("projected  decode/token: gpt2 2325 ms  hybrid {}  real-KV {}   prefill: gpt2 12200 ms  hybrid {}  real-KV {}",
+             proj(2325, dh[0] + dh[1], dg[0] + dg[1]), proj(2325, df[0] + df[1], dg[0] + dg[1]),
+             proj(12200, ph, pg), proj(12200, pf, pg)))
+
+if arg(argv, "sweep", 1) != 0 {
+    print("sweep lb  decode gpt2 / hybrid / real-KV   prefill gpt2 / hybrid / real-KV")
+    for lb in 6..15 {
+        let Cl = Cfg { lb: lb, ..C }
+        let Clf = Cfg { lb: lb, kvq: 0, ..C }
+        let a = decode_boots(Cl, G, T)
+        let b = decode_boots(Cl, Hy, T)
+        let c = decode_boots(Clf, Hy, T)
+        print(format("      {}  {} / {} / {}   {} / {} / {}", lb, a[0] + a[1], b[0] + b[1], c[0] + c[1],
+                     prefill_boots(Cl, G, T), prefill_boots(Cl, Hy, T), prefill_boots(Clf, Hy, T)))
+    }
+}
+
+let tg = tfhe_ops(G, T, false)
+let th = tfhe_ops(Hy, T, false)
+let tq = tfhe_ops(Hy, T, true)
+print(format("TFHE  nonlinear ops/token (trit + wide): gpt2 {} + {}  hybrid {} + {}  hybrid trit-q {} + {}", tg[0], tg[1],
+             th[0], th[1], tq[0], tq[1]))
+print(format("      to match 2325 ms/token: {} ops/s (gpt2), {} wide ops/s (hybrid trit-q)",
+             cdiv((tg[0] + tg[1]) * 1000, 2325), cdiv(tq[1] * 1000, 2325)))

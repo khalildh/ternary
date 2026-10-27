@@ -57,9 +57,26 @@
 #   diffusion=1               block diffusion (a model trained with mixed=; docs/diffusion.md "The sampler"): blocks of
 #                             dblock=16 positions (aligned to multiples of it from position 0) over the cache, each
 #                             filled in dsteps= steps (default dblock: one token per step; 1: all at once) that unmask
-#                             the most confident positions; mask_id=7 the MASK input token (never drawn); the sampler's
-#                             temp / topk / seed as above (examples/hybrid_int_decode.tern diffuse; stream=1: a block's
-#                             tokens as it finishes). Positions below tmax only (an AR run draws one more)
+#                             the most confident positions; mask_id= the MASK input token (never drawn: default the
+#                             run's RUN/diffusion.npy, written by hybrid_int_train mixed=, and another mask_id= is an
+#                             error; a run older than the file takes mask_id=, default 7: runs/next6 needs mask_id=8);
+#                             the sampler's temp / topk / seed as above (examples/hybrid_int_decode.tern diffuse;
+#                             stream=1: a block's tokens as it finishes). Positions below tmax only (an AR run draws one
+#                             more)
+#   spec=1                    self-speculative decoding (docs/diffusion.md "Generation on next6"; one row): rounds of
+#                             the AR token, dblock - 1 drafts after it by the diffusion mode in dsteps block steps, one
+#                             causal pass of the dblock rows; drafts kept while each is the AR sampler's token: the AR
+#                             decoder's output exactly (greedy or sampled, the same seed), in fewer forward passes
+#                             (examples/hybrid_int_decode.tern speculate). The summary line has the rounds and acc=:
+#                             the rounds by drafts accepted (0 .. dblock - 1)
+#   remask=R                  (approximate) the block as spec=1 drafts it, then up to R rounds: the drafts whose AR
+#                             log-probability (the causal pass) is below -rthr= (nats, default 4.0) re-masked and
+#                             filled again in rsteps= block steps (default dsteps); the block kept (Dec.remask)
+#   judge=1                   (with any generation) the AR mode's mean NLL of row 0's new tokens given the prompt
+#                             (score= on prompt + tokens, the decoder reset) on the `metrics` line, which every mode
+#                             prints last: tokens, forward passes after the prompt's, wall ms, rep4= (the fraction of
+#                             the tokens' 4-grams seen earlier in them)
+#   oracle=ids                (tests) spec=1's drafts replaced by these tokens (by absolute position)
 #
 # The device: TERN_DEVICE=gpu or auto (the default) runs gpu kernels, TERN_DEVICE=cpu the tensor code; both compute
 # the same integers.
@@ -183,10 +200,35 @@ let ET = -1
 if ETO != "auto" { ET = parse_int(ETO) }
 let DIFF = opt("diffusion", "0") == "1"
 if -DIFF & opt("diffusion", "0") != "0" { panic(format("diffusion={}: 0 or 1", opt("diffusion", ""))) }
+let SPEC = opt("spec", "0") == "1"
+if -SPEC & opt("spec", "0") != "0" { panic(format("spec={}: 0 or 1", opt("spec", ""))) }
+let REMASK = parse_int(opt("remask", "0"))
+if REMASK < 0 | SPEC & REMASK > 0 { panic(format("remask={}: rounds >= 0, not with spec=1", REMASK)) }
+let DRAFT = SPEC | REMASK > 0
+if DRAFT & DIFF { panic("spec=1 / remask=: the diffusion mode drafts for the AR mode; without diffusion=1") }
 let DBLOCK = parse_int(opt("dblock", "16"))
 let DSTEPS = parse_int(opt("dsteps", str(DBLOCK)))
 let DB = 0
-if DIFF { DB = DBLOCK }
+if DIFF | DRAFT { DB = DBLOCK }
+# the MASK id: the run's diffusion.npy ([mask_id, dblock, dlen, mixed], next to the checkpoint or in its run dir,
+# written by hybrid_int_train mixed=); mask_id= must agree with it. A run without the file (older than it, e.g.
+# runs/next6: mask_id=8) takes mask_id= (default 7)
+let DK = [-1]
+let DKF = [""]
+for f in [CK + "/diffusion.npy", CK + "/../diffusion.npy"] {
+    if DK[0] < 0 & file_exists(f) {
+        DK[0] = load_tensor(f, "int64", 1)[0]
+        DKF[0] = f
+    }
+}
+let MASK_ID = parse_int(opt("mask_id", str(max(DK[0], 7))))
+if DK[0] >= 0 & MASK_ID != DK[0] {
+    panic(format("mask_id={}: the checkpoint's run was trained with mask id {} ({}); pass mask_id={} or none", MASK_ID,
+                 DK[0], DKF[0], DK[0]))
+}
+if (DIFF | DRAFT) & DK[0] < 0 & opt("mask_id", "") == "" & opt("stream", "0") != "1" {
+    print(format("note: {} has no diffusion.npy (a run older than it): mask id 7 assumed; pass mask_id= (runs/next6: 8)", CK))
+}
 let D = Dec.new_opts(CY, P, R, TMAX, GPU, [YARN, QL, parse_int(opt("prefill", str(Dec.PREFILL))), RC, ET, DB])
 if opt("rcw", "") != "" { Dec.set_rcw(D, parse_int(opt("rcw", ""))) }
 if opt("split", "") != "" { Dec.set_split(D, parse_int(opt("split", ""))) }
@@ -282,9 +324,67 @@ fn print_ids(outs: list[list[int]]) {
     }
 }
 
+# The fraction of out's 4-grams that occur earlier in out (0 with fewer than 5 tokens)
+fn rep4(out: list[int]) -> float {
+    let seen = set_new()
+    let n = 0
+    let rep = 0
+    for i in 3..len(out) {
+        let key = format("{},{},{},{}", out[i - 3], out[i - 2], out[i - 1], out[i])
+        if set_has(seen, key) { rep = rep + 1 }
+        set_add(seen, key)
+        n = n + 1
+    }
+    if n == 0 { return 0.0 }
+    return float(rep) / float(n)
+}
+
+# the summary line of every mode (scripts/research_diffusion/next6_gen.sh): row 0's new tokens, the forward passes after
+# the prompt's, the wall ms from before the prompt; judge=1: then the AR mode's mean NLL of those tokens given the
+# prompt (the decoder reset and scoring prompt + out: score=) and the 4-gram repetition
+fn metrics(mode: str, out: list[int], passes, ms, extra: str) {
+    let line = format("metrics mode={} tokens={} passes={} ms={} pass_ms={} gpu_ms={} rep4={}", mode, len(out), passes, ms,
+                      Dec.pass_ms(), Dec.pass_gpu_ms(), rep4(out))
+    if opt("judge", "0") == "1" & len(out) > 0 {
+        Dec.reset(D)
+        Dec.set_lazy(D, false)
+        let all = []
+        for t in prompt { push(all, t) }
+        for t in out { push(all, t) }
+        let sc = Dec.score(D, tensor(all, "int64"))
+        let s = 0.0
+        for i in L - 1..len(all) - 1 { s = s + sc.lp[i] }
+        line = line + format(" nll={}", -s / float(len(out)))
+    }
+    print(line + extra)
+}
+
+if DRAFT {
+    let t0 = clock_ns()
+    let thr = int(parse_float(opt("rthr", "4.0")) * 65536.0)
+    let o = [DBLOCK, DSTEPS, MASK_ID, temp, top_k, seed, REMASK, thr, parse_int(opt("rsteps", str(DSTEPS)))]
+    if opt("oracle", "") != "" { Dec.set_oracle(ids_of(opt("oracle", ""))) }   # (tests: Dec.set_oracle)
+    let dfl = []
+    if REMASK > 0 { push(dfl, Dec.remask(D, prompt, n, o, stop, stream)) } else { push(dfl, Dec.speculate(D, prompt, n, o, stop, stream)) }
+    let df = dfl[0]
+    let gen_ms = ms(t0)
+    if stream {
+        print(format("end {} {} {}", df.why, len(df.outs), gen_ms))
+        exit(0)
+    }
+    if ids_out { print_ids([df.outs]) } else { print(format("[0] {}", bpe.decode(tokenizer(), df.outs))) }
+    let mode = "spec"
+    if REMASK > 0 { mode = "remask" }
+    let acc = []
+    for a in df.acc { push(acc, str(a)) }
+    metrics(mode, df.outs, df.passes, gen_ms, format(" rounds={} acc={} rem={} k={} d={}", df.rounds, join(acc, ","),
+                                                  df.rem, DBLOCK, DSTEPS))
+    exit(0)
+}
+
 if DIFF {
     let t0 = clock_ns()
-    let df = Dec.diffuse(D, prompt, n, [DBLOCK, DSTEPS, parse_int(opt("mask_id", "7")), temp, top_k, seed], stop, stream)
+    let df = Dec.diffuse(D, prompt, n, [DBLOCK, DSTEPS, MASK_ID, temp, top_k, seed], stop, stream)
     let gen_ns = clock_ns() - t0
     if stream {
         print(format("end {} {} {}", df.why, len(df.outs[0]), gen_ns / 1000000))
@@ -301,6 +401,7 @@ if DIFF {
     print(format("d{} L{} H{} F{} KVQ {}, {}: diffusion, blocks of {} in {} steps: prompt {} tokens, {} rows, {} new tokens in {} block steps, {} ms: {} tokens/s",
                  c.D, c.NL, c.H, c.F, c.KVQ, env("TERN_DEVICE"), DBLOCK, DSTEPS, L, R, made, df.steps, gen_ns / 1000000,
                  made * 1000000000 / max(gen_ns, 1)))
+    metrics("diffusion", df.outs[0], df.steps + df.feeds, gen_ns / 1000000, format(" k={} d={}", DBLOCK, DSTEPS))
     exit(0)
 }
 
@@ -399,3 +500,4 @@ let tps = R * steps * 1000000000 / max(gen_ns, 1)
 print(format("d{} L{} H{} F{} KVQ {}, {}: prompt {} tokens ({} ms), {} rows x {} new tokens, {} ms: {} tokens/s; E {}; KV cache {} bytes/token as stored, {} MB at tmax (int8 levels {}; float16 K/V {}, float32 {})",
              c.D, c.NL, c.H, c.F, c.KVQ, env("TERN_DEVICE"), L, prefill_ms, R, made, gen_ns / 1000000, tps, ["int8", "packed trits"][Dec.etrit(D)], Dec.cache_bytes(D),
              Dec.cache_bytes(D) * R * TMAX / 1000000, Dec.kv_bytes(c), 4 * c.NL * c.D, 8 * c.NL * c.D))
+metrics("ar", outs[0], made - 1, prefill_ms + gen_ns / 1000000, "")

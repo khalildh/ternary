@@ -952,8 +952,9 @@ fn rope_block(d: Dec, X: HM.Ctx, x: tensor[int32, 2], p0, C, q: logic) -> tensor
 
 # cpu_step for the C positions of a block at once (tok: C R ids, row t R + u position pos + t of row u), every one
 # attending to the cache and to the whole block (positions 0 .. pos + C - 1): the logits (C R, V); the block's K / V
-# written to the cache slots pos .. pos + C - 1, pos unchanged
-fn cpu_block(d: Dec, tok: tensor[int64, 1], C) -> tensor[int32, 2] {
+# written to the cache slots pos .. pos + C - 1, pos unchanged. causal: each position attends only to the positions up
+# to its own (the AR decoder's rows: causal_logits)
+fn cpu_block(d: Dec, tok: tensor[int64, 1], C, causal: logic) -> tensor[int32, 2] {
     let c = d.c
     let X = block_ctx(d, C)
     let P = d.P
@@ -984,6 +985,9 @@ fn cpu_block(d: Dec, tok: tensor[int64, 1], C) -> tensor[int32, 2] {
         if HM.win_local(c, l) {                       # local heads: |p - j| < W (the block's later keys too), sinks
             s = where(gt(HM.win_keep(c, l, HM.range_t(C) + p0, HM.range_t(L)), 0), s, HM.MASKED)
         }
+        if causal {                                   # key j <= the query's position p0 + t
+            s = where(le(reshape(HM.range_t(L), [1, 1, 1, L]), reshape(HM.range_t(C) + p0, [1, 1, C, 1])), s, HM.MASKED)
+        }
         let mx = reshape(tmax(s), [R, H, C, 1])
         let S = reshape(tsum(iexp(s - mx)), [R, H, C, 1])
         let pw = floordiv(shl(iexp(s - mx), 15) + floordiv(S, 2), S) * scales(d.VS[l], L, d)
@@ -1005,7 +1009,11 @@ fn cpu_block(d: Dec, tok: tensor[int64, 1], C) -> tensor[int32, 2] {
 
 # cpu_block on the GPU: the batched prefill's kernels on the block's C R rows with the block's bound (pf_rows bd = 1),
 # then the head on all of them (the trainer's GEMM): the logits in the first C R rows of the result
-fn gpu_block(d: Dec, tok: tensor[int64, 1], C) -> tensor[int32, 2] {
+fn gpu_block(d: Dec, tok: tensor[int64, 1], C) -> tensor[int32, 2] { return gpu_rows(d, tok, C, 1, true) }
+
+# gpu_block with the bound bd (pf_rows: 1 the block's, 0 causal: the AR decoder's rows) and, head false, without the
+# head (the rows' final residuals X.X[NL] only: head_of's lazy head)
+fn gpu_rows(d: Dec, tok: tensor[int64, 1], C, bd, head: logic) -> tensor[int32, 2] {
     if len(d.PX) == 0 | C > d.pfc {
         panic(format("hybrid_int_decode: a block of {} positions needs the batched prefill with chunks of {} (new_opts o[5])", C, C))
     }
@@ -1016,7 +1024,11 @@ fn gpu_block(d: Dec, tok: tensor[int64, 1], C) -> tensor[int32, 2] {
     let N = C * d.R
     gpu_batch_begin()
     HM.gpu_sync(X, P)
-    pf_rows(d, tok, C, 1)
+    pf_rows(d, tok, C, bd)
+    if -head {
+        gpu_batch_end()
+        return X.LOG
+    }
     launch(K.norm_fwd, HM.cdiv(N * 32, 256), X.X[c.NL], P.gains[2 * c.NL].g, G.FH, X.FA, c.D, c.D0, N, HM.p64(c.D))
     HM.glin_rows(X, N, G.FH, X.FA, 0, P.mats[0], [X.LOG, zeros("int32", [1, 1])], [16, HM.HI32, 0])
     if c.NG > 0 {                                     # (two-level: the group scores, block_gl)
@@ -1032,9 +1044,17 @@ fn gpu_block(d: Dec, tok: tensor[int64, 1], C) -> tensor[int32, 2] {
 # K / V until feed writes the clean ones.
 fn block_logits(d: Dec, tok: tensor[int64, 1], C) -> tensor[int32, 2] {
     if d.pos[0] + C > d.Tmax { panic(format("hybrid_int_decode: the context is full ({} positions)", d.Tmax)) }
-    if d.gpu { return gpu_block(d, tok, C) }
-    return cpu_block(d, tok, C)
+    let t0 = clock_ns()
+    let lg = d.X.LOG
+    if d.gpu { lg = gpu_block(d, tok, C) } else { lg = cpu_block(d, tok, C, false) }
+    PASS_NS[0] = PASS_NS[0] + clock_ns() - t0
+    return lg
 }
+
+# (timing) the ns spent in block_logits and causal_logits (the passes, the GPU's readback included)
+let PASS_NS = [0, 0]
+fn pass_ms() -> int { return PASS_NS[0] / 1000000 }
+fn pass_gpu_ms() -> int { return PASS_NS[1] / 1000000 }
 
 # (a two-level head) the group scores of the last block_logits' rows (the same rows; read before the next call)
 fn block_gl(d: Dec, C) -> tensor[int32, 2] {
@@ -1105,8 +1125,9 @@ fn sample_conf2(lg: tensor[int32, 1], gl: tensor[int32, 1], o: list[int], ctr, r
 fn by_conf(a: (int, int, int), b: (int, int, int)) -> trit { return cmp_then(b.0 <=> a.0, a.1 <=> b.1) }
 
 # diffuse's result: the new ids per row (each before its first stop id), why it ended ("max": n tokens or every row
-# stopped, "stop": row 0 stopped (stream), "length": the context), the block steps run
-type Diffused = { outs: list[list[int]], why: str, steps: int }
+# stopped, "stop": row 0 stopped (stream), "length": the context), the block steps run, the finished blocks fed as
+# clean rows (forward passes after the prompt's: steps + feeds)
+type Diffused = { outs: list[list[int]], why: str, steps: int, feeds: int }
 
 # R copies of id t
 fn rows_of(t, R) -> tensor[int64, 1] { return zeros("int64", [R]) + t }
@@ -1139,6 +1160,7 @@ fn diffuse(d: Dec, prompt: list[int], n, o: list[int], stop: list[int], stream: 
         push(done, false)
     }
     let steps = 0
+    let feeds = 0
     let why = "max"
     while g0 < end {
         let nb = min(b, d.Tmax - g0)
@@ -1208,8 +1230,302 @@ fn diffuse(d: Dec, prompt: list[int], n, o: list[int], stop: list[int], stream: 
         for t in 0..nb { push(fd, contiguous(cur[t * R..(t + 1) * R])) }
         let lg = feed(d, fd)
         g0 = g0 + nb
+        feeds = feeds + 1
     }
-    return Diffused { outs: outs, why: why, steps: steps }
+    return Diffused { outs: outs, why: why, steps: steps, feeds: feeds }
+}
+
+# ---------------------------------------------------------------- the diffusion mode drafting for the AR mode
+#
+# (docs/diffusion.md "Generation on next6") One row (R = 1). A round starts at position p with the AR logits of p (the
+# last causal row): the AR sampler's token a there, then a block of k positions p .. p + k - 1 (a known at p, MASK at
+# the others; not aligned to dblock: with RoPE a block's place shows only relative to its clean context) filled by
+# the diffusion mode in dsteps block steps (fill), then one causal pass over the k tokens (causal_logits: the
+# prefill's batched rows, every row's logits). speculate accepts the drafts while each equals the AR sampler's token
+# from the row before it (the same sampler, counter = the position, as the AR decoder's loop): the output is the AR
+# decoder's token for token, greedy or sampled, and the round's last valid row gives the next round's logits.
+# remask keeps the block but re-masks the drafts the causal rows score below a threshold and fills them again.
+
+# The head's scores of a pass's rows (row t R + u: position pos + t of row u): the logits and the group scores as the
+# pass computed them (lz false), or the lazy head (lz true: on the GPU with a two-level head; the pass stops at the
+# final residuals X.X[NL]): the final norm's int8 rows q8 and units a (HM.inorm: norm_fwd's integers) and the group
+# scores gl from them on the CPU (HM.lin), a group's token scores computed when asked (hscores), as the matrix-vector
+# decoder's dn_head2 does. The full head is the vocabulary's GEMM over every row (at 3^11 tokens most of a pass).
+type Head = { lz: logic, lg: tensor[int32, 2], gl: tensor[int32, 2], q8: tensor[int8, 2], a: tensor[int64, 1] }
+
+fn lazy_head(d: Dec) -> logic { return d.gpu & d.h2 }
+
+# a pass over the C R rows tok at pos .. pos + C - 1: causal (the AR decoder's rows: every row's logits, the cache's
+# clean rows written, pos advanced by C; the integers of C steps) or the block's (block_logits: bidirectional within
+# the block, pos stays)
+fn pass_rows(d: Dec, tok: tensor[int64, 1], C, causal: logic) -> Head {
+    if d.pos[0] + C > d.Tmax { panic(format("hybrid_int_decode: the context is full ({} positions)", d.Tmax)) }
+    let c = d.c
+    let t0 = clock_ns()
+    let lg = d.X.LOG
+    let bd = 1
+    if causal { bd = 0 }
+    if d.gpu { lg = gpu_rows(d, tok, C, bd, -lazy_head(d)) } else { lg = cpu_block(d, tok, C, causal) }
+    PASS_NS[1] = PASS_NS[1] + clock_ns() - t0
+    let h = Head { lz: false, lg: lg, gl: lg, q8: zeros("int8", [1, 1]), a: zeros("int64", [1]) }
+    if lazy_head(d) {
+        let N = C * d.R
+        let q8 = zeros("int8", [N, c.D])
+        let a = zeros("int64", [N])
+        HM.inorm(contiguous(d.PX[0].X[c.NL][0..N]), d.P.gains[2 * c.NL].g[0], q8, a, c.D0)
+        let gl = zeros("int32", [N, c.NG])
+        HM.lin(q8, a, d.P.mats[HM.hi(c)], gl, 16, HM.HI32, zeros("int32", [0, 0]), false)
+        h = Head { lz: true, lg: lg, gl: gl, q8: q8, a: a }
+    } else if d.h2 {
+        h = Head { lz: false, lg: lg, gl: block_gl(d, C), q8: h.q8, a: h.a }
+    }
+    PASS_NS[0] = PASS_NS[0] + clock_ns() - t0
+    if causal { d.pos[0] = d.pos[0] + C }
+    return h
+}
+
+# The token scores (int64, the members' order) of group g in row r of h; mid >= 0: that token's at MASK_FLOOR
+fn hscores(d: Dec, h: Head, r, g, mid) -> tensor[int64, 1] {
+    let mem = HM.members()[g]
+    let s = zeros("int64", [len(mem)])
+    if h.lz {
+        let E = d.P.mats[0]
+        let acc = contiguous(h.q8[r..r + 1]) @ transpose(take(E.W, mem))
+        s = reshape(HM.clampc(rshr(acc * rshr(take(E.e, mem) * h.a[r], 24), 16), HM.HI32, 1), [-1])
+    } else {
+        s = take(cast(h.lg[r], "int64"), mem)
+    }
+    if mid >= 0 & mid < d.c.V {
+        if HM.groups()[mid] == g { s[HM.member_pos()[mid] - g * len(mem)] = MASK_FLOOR }
+    }
+    return s
+}
+
+# The two-level draw from row r of h (sample2, sample_conf2): q = [temp, top_k, seed, mid] (mid >= 0: never drawn;
+# -1 the AR sampler's draw); temp > 0 the group by conf_draw (PRNG element row), then the token (element rows + row);
+# temp 0 the certified greedy search (greedy2). (token, confidence Q30)
+fn draw2h(d: Dec, h: Head, r, q: list[int], ctr, row, rows) -> (int, int) {
+    let mid = q[3]
+    let g = cast(h.gl[r], "int64")
+    if mid >= 0 & mid < d.c.V {
+        if shape(HM.members())[1] == 1 { g[HM.groups()[mid]] = MASK_FLOOR }
+    }
+    if q[0] <= 0 {
+        let pg = isoft30(g)
+        let NG = len(pg)
+        let key = pg * 2048 + (2047 - HM.range_t(NG))
+        let best_p = -1
+        let best_t = -1
+        let go = true
+        while go {
+            let kb = tmax(key)
+            let pgs = HM.fdiv(kb, 2048)
+            if kb < 0 | pgs < best_p {
+                go = false
+            } else {
+                let gi = 2047 - (kb - pgs * 2048)
+                key[gi] = -1
+                let mem = HM.members()[gi]
+                let p = rshr(isoft30(hscores(d, h, r, gi, mid)) * pgs, 30)
+                let kc = tmax(p * 262144 + (262143 - mem))
+                let cp = HM.fdiv(kc, 262144)
+                let ct = 262143 - (kc - cp * 262144)
+                if cp > best_p | (cp == best_p & ct < best_t) {
+                    best_p = cp
+                    best_t = ct
+                }
+            }
+        }
+        return (best_t, best_p)
+    }
+    let (gs, cg) = conf_draw(g, q[0], q[1], q[2], ctr, row)
+    let (j, ct) = conf_draw(hscores(d, h, r, gs, mid), q[0], q[1], q[2], ctr, rows + row)
+    return (HM.members()[gs][j], HM.fdiv(cg * ct + 536870912, 1073741824))
+}
+
+# the AR sampler's token (row 0 of 1) at position ctr from row r of h: the generation loop's
+fn ar_draw(d: Dec, h: Head, r, o: list[int], ctr) -> int {
+    if d.h2 {
+        let (y, cf) = draw2h(d, h, r, [o[3], o[4], o[5], -1], ctr, 0, 1)
+        return y
+    }
+    return sample(h.lg[r], o[3], o[4], o[5], ctr, 0)
+}
+
+# the AR log-probability (nats) of y under row r of h (logprob, logprob2)
+fn ar_logprob(d: Dec, h: Head, r, y) -> float {
+    if d.h2 {
+        let g = HM.groups()[y]
+        let (a, gy, gm) = logprob(h.gl[r], g)
+        let mem = HM.members()[g]
+        let (b, ly, m) = logprob(cast(hscores(d, h, r, g, -1), "int32"), HM.member_pos()[y] - g * len(mem))
+        return a + b
+    }
+    let (a, ly, m) = logprob(h.lg[r], y)
+    return a
+}
+
+# Fill the positions todo of the block cur (C ids at pos .. pos + C - 1, one row) in S block steps, each unmasking the
+# ceil(left / steps left) most confident (diffuse's schedule); o = [_, _, mask_id, temp, top_k, seed]. The draws use
+# the AR sampler's PRNG elements (sample_conf element 0; the two-level draw elements 0 and 1, sample2's) with counter =
+# the position, so a draft and the AR token at a position share their random number. The block steps run.
+fn fill(d: Dec, cur: tensor[int64, 1], todo0: list[int], C, S, o: list[int]) -> int {
+    let p = d.pos[0]
+    let todo = todo0
+    let steps = 0
+    for s in 0..S {
+        if len(todo) == 0 { break }
+        let h = pass_rows(d, cur, C, false)
+        steps = steps + 1
+        let k = HM.cdiv(len(todo), S - s)
+        let cand = []
+        for j in todo {
+            if d.h2 {
+                let (y, cf) = draw2h(d, h, j, [o[3], o[4], o[5], o[2]], p + j, 0, 1)
+                push(cand, (cf, j, y))
+            } else {
+                let (y, cf) = sample_conf(h.lg[j], o[3], o[4], o[5], p + j, 0, o[2])
+                push(cand, (cf, j, y))
+            }
+        }
+        sort_by(cand, by_conf)
+        let keep = []
+        for i in 0..len(cand) {
+            if i < k { cur[cand[i].1] = cand[i].2 } else { push(keep, cand[i].1) }
+        }
+        todo = keep
+    }
+    return steps
+}
+
+# speculate's / remask's result: the new ids (before the first stop id), why it ended (as diffuse), the rounds, the
+# forward passes after the prompt's (block steps + causal passes), acc[m]: the rounds that accepted m drafts (speculate;
+# k entries), rem: the drafts re-masked (remask)
+type Drafted = { outs: list[int], why: str, rounds: int, passes: int, acc: list[int], rem: int }
+
+# (tests) set_oracle(ids): speculate's drafts after each fill replaced by ids[position] (ids by absolute position:
+# e.g. the AR decoder's output with some tokens changed), so that the acceptance and its rollback run on a model whose
+# diffusion drafts are never accepted
+let ORACLE: list[list[int]] = []
+fn set_oracle(ids: list[int]) { push(ORACLE, ids) }
+
+# Self-speculative decoding (above) of n tokens after prompt, from position 0, one row: o = [k, dsteps, mask_id, temp
+# (Q16), top_k, seed]. The output is the AR decoder's (hybrid_int_gen without diffusion=: the same sampler, seed and
+# stop ids) token for token; stream: `t <id>` per token as accepted.
+fn speculate(d: Dec, prompt: list[int], n, o: list[int], stop: list[int], stream: logic) -> Drafted {
+    return drafted(d, prompt, n, o, stop, stream, false)
+}
+
+# Remasking (above): o = [k, dsteps, mask_id, temp, top_k, seed, rounds, thr (Q16 nats), rsteps]: after the fill, up
+# to `rounds` times: the causal pass scores each draft by the AR log-probability given the block's tokens before it;
+# the drafts below -thr / 65536 are re-masked and filled again in rsteps block steps; then the block is kept (the
+# last causal pass is its clean rows). Approximate: not the AR decoder's output.
+fn remask(d: Dec, prompt: list[int], n, o: list[int], stop: list[int], stream: logic) -> Drafted {
+    return drafted(d, prompt, n, o, stop, stream, true)
+}
+
+fn drafted(d: Dec, prompt: list[int], n, o: list[int], stop: list[int], stream: logic, rm: logic) -> Drafted {
+    let k = o[0]
+    let S = o[1]
+    if d.R != 1 { panic(format("hybrid_int_decode: speculative decoding / remasking decode one row (rows={})", d.R)) }
+    if k < 1 | S < 1 { panic(format("hybrid_int_decode: dblock={} dsteps={}: both at least 1", k, S)) }
+    if d.pos[0] != 0 { panic("hybrid_int_decode: speculative decoding starts at position 0") }
+    if len(prompt) < 1 { panic("hybrid_int_decode: an empty prompt") }
+    let fd = []
+    for t in prompt { push(fd, rows_of(t, 1)) }
+    let l0 = feed(d, fd)
+    let hp = Head { lz: false, lg: contiguous(l0[0..1]), gl: contiguous(l0[0..1]), q8: zeros("int8", [1, 1]),
+                    a: zeros("int64", [1]) }
+    if d.h2 { hp = Head { lz: false, lg: hp.lg, gl: contiguous(d.X.GL[0..1]), q8: hp.q8, a: hp.a } }
+    let rp = 0                                        # the row of hp with the logits of the next position
+    let outs = []
+    let acc = []
+    for m in 0..k { push(acc, 0) }
+    let rounds = 0
+    let passes = 0
+    let rem = 0
+    let why = "max"
+    while true {
+        let p = d.pos[0]
+        let a = ar_draw(d, hp, rp, o, p)
+        if has(stop, a) {
+            why = "stop"
+            break
+        }
+        push(outs, a)
+        if stream { print(format("t {}", a)) }
+        if len(outs) == n { break }
+        if p >= d.Tmax {
+            why = "length"
+            break
+        }
+        let kk = min(k, min(d.Tmax - p, n - len(outs) + 1))
+        let cur = rows_of(o[2], kk)
+        cur[0] = a
+        let todo = []
+        for j in 1..kk { push(todo, j) }
+        passes = passes + fill(d, cur, todo, kk, S, o)
+        if len(ORACLE) > 0 {                          # (tests) the drafts replaced by the oracle's tokens
+            for j in 1..kk {
+                if p + j < len(ORACLE[0]) { cur[j] = ORACLE[0][p + j] }
+            }
+        }
+        let h = pass_rows(d, cur, kk, true)
+        passes = passes + 1
+        rounds = rounds + 1
+        let m = 0
+        let ended = false
+        if rm {
+            let r = 0
+            while r < o[6] {
+                let low = []
+                for i in 1..kk {
+                    if ar_logprob(d, h, i - 1, cur[i]) * 65536.0 < float(-o[7]) { push(low, i) }
+                }
+                if len(low) == 0 { break }
+                r = r + 1
+                rem = rem + len(low)
+                d.pos[0] = p
+                for i in low { cur[i] = o[2] }
+                passes = passes + fill(d, cur, low, kk, o[8], o)
+                h = pass_rows(d, cur, kk, true)
+                passes = passes + 1
+            }
+            m = kk - 1
+            for i in 1..kk {
+                if -ended {
+                    if has(stop, cur[i]) {
+                        why = "stop"
+                        ended = true
+                    } else {
+                        push(outs, cur[i])
+                        if stream { print(format("t {}", cur[i])) }
+                    }
+                }
+            }
+        } else {
+            let i = 1
+            while i < kk & -ended {
+                let t = ar_draw(d, h, i - 1, o, p + i)
+                if t != cur[i] { break }
+                m = m + 1
+                if has(stop, t) {
+                    why = "stop"
+                    ended = true
+                } else {
+                    push(outs, t)
+                    if stream { print(format("t {}", t)) }
+                }
+                i = i + 1
+            }
+            acc[m] = acc[m] + 1
+        }
+        if ended | len(outs) >= n { break }
+        d.pos[0] = p + 1 + m
+        hp = h
+        rp = m
+    }
+    return Drafted { outs: outs, why: why, rounds: rounds, passes: passes, acc: acc, rem: rem }
 }
 
 # (tests) the cache of layer l's first n positions: [K levels, V levels, K scales, V scales]; the levels int8 (n, R, D)

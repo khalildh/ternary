@@ -1,0 +1,316 @@
+# The long-context phase's go / no-go criteria (docs/long_context_phase.md §5) on the measurements of
+# scripts/longctx/gonogo.sh: a stage's end ("after") against the control at equal tokens (next6 itself), with the
+# branch point ("before") shown for reference. Prints every criterion with its numbers and PASS / FAIL, then GO or
+# NO-GO; exits 1 on NO-GO (2 when a measurement is missing).
+#
+#   longctx_gonogo l4|l8 BEFORE_DIR AFTER_DIR CONTROL_DIR
+#
+# ma DIR holds eval.txt (hybrid_int_train eval lines, tagged eval1024 / eval4096 / eval8192 / eval8192y), vald.txt
+# (eval-diffusion), bench_long_<source>.jsonl (modelbench longctx), bench_main.jsonl (needle, tasks) and chat.json
+# (bench.chat_checks). l4 is judged at 4k (its stage length), l8 at 4k and 8k.
+
+import json
+
+let argv = args()
+let FAILS = [0]
+let MISSING = [0]
+
+fn last_line(path: str) -> str {
+    let t = try_read_file(path)
+    match t {
+        Ok(s) => {
+            let ls = split(s, "\n")
+            let i = len(ls) - 1
+            while i >= 0 && trim(ls[i]) == "" { i = i - 1 }
+            if i >= 0 { return ls[i] }
+            return ""
+        }
+        Err(e) => { return "" }
+    }
+    return ""
+}
+
+# a record's "metrics" (key -> float) and "series" (key -> floats) of a modelbench .jsonl (its last record)
+fn bench_of(path: str, m, sr) {
+    let ln = last_line(path)
+    if ln == "" { return () }
+    match json.parse(ln) {
+        Ok(v) => {
+            match json.get(v, "metrics") {
+                Some(ms) => {
+                    match json.as_members(ms) {
+                        Some(xs) => {
+                            for (k, x) in xs {
+                                match json.as_float(x) { Some(f) => { map_set(m, k, f) }, None => {} }
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                None => {}
+            }
+            match json.get(v, "series") {
+                Some(ss) => {
+                    match json.as_members(ss) {
+                        Some(xs) => {
+                            for (k, x) in xs {
+                                let fl: list[float] = []
+                                match json.as_list(x) {
+                                    Some(ys) => {
+                                        for y in ys {
+                                            match json.as_float(y) { Some(f) => { push(fl, f) }, None => {} }
+                                        }
+                                    }
+                                    None => {}
+                                }
+                                map_set(sr, k, fl)
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                None => {}
+            }
+        }
+        Err(e) => { print(format("{}: {}", path, e)) }
+    }
+}
+
+# the metrics of a checkpoint's dir: eval lines as "<tag>:<file basename>" (e.g. eval1024:valid_math.bin), vald as
+# "vald", the bench files' metrics (longctx keys prefixed by the source: "gutenberg:longctx.own.8192.nll@6144-8192"),
+# chat as chat.acc
+fn load(dir: str) -> (map[str, float], map[str, list[float]]) {
+    let m = map_new()
+    let sr = map_new()
+    match try_read_file(dir + "/eval.txt") {
+        Ok(s) => {
+            for ln in split(s, "\n") {
+                let w = split(ln, " ")
+                if len(w) >= 4 && starts_with(w[0], "eval") {
+                    let f = split(w[2], "/")
+                    map_set(m, w[0] + ":" + f[len(f) - 1], parse_float(w[3]))
+                }
+            }
+        }
+        Err(e) => {}
+    }
+    match try_read_file(dir + "/vald.txt") {
+        Ok(s) => {
+            for ln in split(s, "\n") {
+                let w = split(ln, " ")
+                if len(w) >= 4 && w[0] == "eval-diffusion" { map_set(m, "vald", parse_float(w[3])) }
+            }
+        }
+        Err(e) => {}
+    }
+    for src in ["gutenberg", "wikipedia", "math"] {
+        let bm = map_new()
+        let bs = map_new()
+        bench_of(dir + "/bench_long_" + src + ".jsonl", bm, bs)
+        for (k, v) in map_items(bm) { map_set(m, src + ":" + k, v) }
+    }
+    bench_of(dir + "/bench_main.jsonl", m, sr)
+    match json.read(dir + "/chat.json") {
+        Ok(v) => {
+            match json.get(v, "metrics") {
+                Some(ms) => {
+                    match json.get(ms, "chat.acc") {
+                        Some(x) => { match json.as_float(x) { Some(f) => { map_set(m, "chat.acc", f) }, None => {} } }
+                        None => {}
+                    }
+                }
+                None => {}
+            }
+        }
+        Err(e) => {}
+    }
+    return (m, sr)
+}
+
+fn get(m, k: str) -> Option[float] { return map_get(m, k) }
+
+fn show(x: Option[float]) -> str {
+    match x {
+        Some(v) => { return format("{}", float(int(v * 10000.0)) / 10000.0) }
+        None => { return "-" }
+    }
+    return "-"
+}
+
+# one criterion: PASS / FAIL (a missing number counts as missing, not as a pass)
+fn verdict(name: str, ok: Option[logic], detail: str) {
+    let tag = "MISSING"
+    match ok {
+        Some(b) => {
+            if b { tag = "PASS" } else {
+                tag = "FAIL"
+                FAILS[0] = FAILS[0] + 1
+            }
+        }
+        None => { MISSING[0] = MISSING[0] + 1 }
+    }
+    print(format("{} {}: {}", tag, name, detail))
+}
+
+fn both(a: Option[float], b: Option[float]) -> logic {
+    return is_some(a) && is_some(b)
+}
+
+# after - control <= lim (a loss)
+fn no_worse(name: str, ma, mc, mb, k: str, lim: float) {
+    let a = get(ma, k)
+    let c = get(mc, k)
+    if both(a, c) {
+        let d = unwrap(a) - unwrap(c)
+        verdict(name, Some(d <= lim), format("{} {} vs control {} (before {}): {} (limit +{})", k, show(a), show(c),
+                                              show(get(mb, k)), show(Some(d)), lim))
+    } else {
+        verdict(name, None, format("{}: after {} control {}", k, show(a), show(c)))
+    }
+}
+
+fn at_least(name: str, ma, mb, mc, k: str, lim: float) {
+    let a = get(ma, k)
+    match a {
+        Some(v) => {
+            verdict(name, Some(v >= lim), format("{} {} (limit {}; before {}, control {})", k, show(a), lim,
+                                                  show(get(mb, k)), show(get(mc, k))))
+        }
+        None => { verdict(name, None, k) }
+    }
+}
+
+# the paired z of after - control of a task's per-item errors (acc: a lower error is better)
+fn paired_z(ea: list[float], ec: list[float]) -> float {
+    let n = len(ea)
+    let s = 0.0
+    let s2 = 0.0
+    for i in 0..n {
+        let d = ec[i] - ea[i]
+        s = s + d
+        s2 = s2 + d * d
+    }
+    let mean = s / float(n)
+    let var = s2 / float(n) - mean * mean
+    if var <= 0.0 {
+        if mean > 0.0 { return 99.0 }
+        if mean < 0.0 { return -99.0 }
+        return 0.0
+    }
+    return mean / sqrt(var / float(n))
+}
+
+fn main() {
+    if len(argv) < 4 {
+        print("longctx_gonogo l4|l8 BEFORE_DIR AFTER_DIR CONTROL_DIR")
+        exit(2)
+    }
+    let st = argv[0]
+    let (mb, bs) = load(argv[1])
+    let (ma, as_) = load(argv[2])
+    let (mc, cs) = load(argv[3])
+    let lens = [4096]
+    if st == "l8" { lens = [4096, 8192] }
+    let Tlast = lens[len(lens) - 1]
+    print(format("# {}: after {}, control {}, before {}", st, argv[2], argv[3], argv[1]))
+    print("## short context: no regression")
+    no_worse("val (seq 1024)", ma, mc, mb, "eval1024:valid.bin", 0.010)
+    for f in ["valid_gutenberg.bin", "valid_wikipedia.bin", "valid_math.bin", "valid_fineweb-edu.bin",
+              "valid_python.bin", "valid_chat.bin", "valid_passkey.bin", "valid_mqar.bin", "valid_bookqa.bin"] {
+        no_worse("source loss (seq 1024)", ma, mc, mb, "eval1024:" + f, 0.03)
+    }
+    no_worse("vald (dlen 1024)", ma, mc, mb, "vald", 0.05)
+    # multiple-choice tasks (every tasks.* with acc_norm): at most one worse at |z| >= 2 (paired over items)
+    let worse = 0
+    let ntask = 0
+    let wl: list[str] = []
+    for (k, v) in map_items(ma) {
+        if starts_with(k, "tasks.") && ends_with(k, ".acc_norm") {
+            let base = substr(k, 0, len(k) - 9)
+            match map_get(as_, base + ".err") {
+                Some(ea) => {
+                    match map_get(cs, base + ".err") {
+                        Some(ec) => {
+                            if len(ea) == len(ec) && len(ea) > 0 {
+                                ntask = ntask + 1
+                                let z = paired_z(ea, ec)
+                                if z <= -2.0 {
+                                    worse = worse + 1
+                                    push(wl, format("{} z {}", substr(base, 6, len(base)), show(Some(z))))
+                                }
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                None => {}
+            }
+        }
+    }
+    if ntask > 0 {
+        verdict("multiple-choice tasks", Some(worse <= 1), format("{} of {} worse at z <= -2 {}", worse, ntask, wl))
+    } else {
+        verdict("multiple-choice tasks", None, "no paired task results")
+    }
+    let ca = get(ma, "chat.acc")
+    let cc = get(mc, "chat.acc")
+    if both(ca, cc) {
+        verdict("chat checks", Some(unwrap(ca) >= unwrap(cc) - 0.04), format("chat.acc {} vs control {} (before {}; limit -0.04, 2 of 50)",
+                                                                       show(ca), show(cc), show(get(mb, "chat.acc"))))
+    } else {
+        verdict("chat checks", None, "chat.acc")
+    }
+
+    print("## long context is used")
+    for T in lens {
+        let k = format("gutenberg:longctx.own.{}.delta", T)
+        let a = get(ma, k)
+        match a {
+            Some(v) => { verdict(format("longctx {} delta <= 0", T), Some(v <= 0.0), format("{} {} (before {}, control {})", k, show(a), show(get(mb, k)), show(get(mc, k)))) }
+            None => { verdict(format("longctx {} delta <= 0", T), None, k) }
+        }
+    }
+    # the last bucket >= 0.05 nats below the control's, the control in its better mode (own or yarn tables)
+    let lo = 2048
+    if Tlast == 8192 { lo = 6144 }
+    let ka = format("gutenberg:longctx.own.{}.nll@{}-{}", Tlast, lo, Tlast)
+    let ky = format("gutenberg:longctx.yarn.{}.nll@{}-{}", Tlast, lo, Tlast)
+    let a = get(ma, ka)
+    let c1 = get(mc, ka)
+    let c2 = get(mc, ky)
+    if is_some(a) && (is_some(c1) || is_some(c2)) {
+        let cb = 99.0
+        if is_some(c1) { cb = min(cb, unwrap(c1)) }
+        if is_some(c2) { cb = min(cb, unwrap(c2)) }
+        verdict(format("{}-{} bucket vs control", lo, Tlast), Some(unwrap(a) <= cb - 0.05),
+                format("{} vs control's best {} (own {}, yarn {}; limit -0.05)", show(a), show(Some(cb)), show(c1), show(c2)))
+    } else {
+        verdict(format("{}-{} bucket vs control", lo, Tlast), None, ka)
+    }
+
+    print("## retrieval")
+    at_least("needle effective_len", ma, mb, mc, "needle.effective_len", 4096.0)
+    at_least("passkey at 4k", ma, mb, mc, "tasks.next_recall_passkey_4096.acc", 0.8)
+    if st == "l8" { at_least("passkey at 8k", ma, mb, mc, "tasks.next_recall_passkey_8192.acc", 0.5) }
+    at_least("mqar at 4k", ma, mb, mc, "tasks.next_recall_mqar_4096.acc", 0.3)
+    print("## recall exact match by length (after / control / before; not criteria beyond the above)")
+    for kind in ["passkey", "locks", "mqar", "bookqa"] {
+        let row = kind
+        for L in [1024, 2048, 4096, 8192] {
+            let k = format("tasks.next_recall_{}_{}.acc", kind, L)
+            row = row + format("  {} {} / {} / {}", L, show(get(ma, k)), show(get(mc, k)), show(get(mb, k)))
+        }
+        print(row)
+    }
+    if MISSING[0] > 0 {
+        print(format("INCOMPLETE: {} criteria without their numbers, {} failed", MISSING[0], FAILS[0]))
+        exit(2)
+    }
+    if FAILS[0] > 0 {
+        print(format("NO-GO: {} criteria failed", FAILS[0]))
+        exit(1)
+    }
+    print("GO")
+}
+
+main()

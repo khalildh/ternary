@@ -1,0 +1,2 @@
+mixers=tgdn pairs=256 fused=1 T=272 dim=64 dk=32 dt=16 off=- tern=1 vbits=0 beta2=0 qksilu=0 seed=0 | params 94k | state per head {'tgdn': 8192} | 6000 x 32
+step   500 | loss 4.8726 | recall 8:0.008 16:0.008 32:0.008 64:0.008 128:0.008 256:0.008 | 391s

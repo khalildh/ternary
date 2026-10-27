@@ -38,7 +38,8 @@ ternary-weight LLMs, on Apple Silicon. Background and goals: `ternary_project_br
 - `lens/` — interpretability tools for the integer models, run through the chat engine: the inspector
   (`lens/inspector.py`, `lens/static/inspect.html`, `/inspect`: activations, dictionary features, attribution graphs),
   sparse dictionaries, attribution and neuron graphs, tuned lens, patching, DLA, neurons, heads and sinks, NLAs
-  (`nla.py`, `nla_train.py`; MLX side in `nla/`), explanations, the MCP server (`python -m lens.mcp_server`, `.mcp.json`).
+  (`nla.py`, `nla_train.py`; MLX side in `nla/`), explanations, activation steering after Modulo (`steer.py`:
+  vectors, the controller, `/api/steer`; `docs/steering.md`), the MCP server (`python -m lens.mcp_server`, `.mcp.json`).
   `chat/<module>.py` are shims for the old paths (`python -m chat.<module>` still works).
 - `docs/LANGUAGE.md` — the language reference (executable: tested by `tests/test_docs.py`).
   `llms.txt` indexes the docs for agents. `docs/integer_*.md`, `docs/data_parallel.md`: integer
@@ -74,6 +75,9 @@ ternary-weight LLMs, on Apple Silicon. Background and goals: `ternary_project_br
   `auto [gpu] parallel for` / `let s = auto gpu parallel sum ...` (`tern/autofor.py`, `tern/std/backend.tern`);
   `docs/adapt.md`, LANGUAGE.md §34, `examples/learn_demo.tern`, `examples/adapt_demo.tern`.
   `sae/` — TopK vs ternary-code sparse autoencoders on the integer hybrid's activations (`docs/sae.md`).
+  `linear/` — fully linear attention (no softmax) from the repo's primitives: 1991 fast weights → delta rule → gated
+  delta → triadic ternary keys, MQAR and TinyStories on JAX/CPU, the integer layer in tern `examples/linear_attn_int.tern`
+  (spec `linear/intref.py`; `docs/linear_attention.md`).
   `bilinear/` — the triadic FFN as a bilinear form: input-free M_u = reshape(u^T C) SVDs, exact integer pair
   attribution, C's spectra, ablation validation, token atlas + `word` query, SAE/transcoder concept map
   (`python -m bilinear`, numpy CPU; `docs/bilinear.md`).
@@ -95,10 +99,14 @@ ternary-weight LLMs, on Apple Silicon. Background and goals: `ternary_project_br
   `ecoc/` — ternary Golay codewords as error-correcting output codes on MNIST (`docs/golay_ecoc.md`).
   `wire_patch/` — a compiled, checked patch (an adder) inside the integer model (`docs/wire_patch.md`).
   `wire_stark/` — Rust STARK prover / verifier for wire-net evaluations (`docs/wire_stark.md`; `./bench.sh`).
-  `static_embed/` + `examples/static_embed*.tern` — a ternary static embedder (a trit token table, sum pooling)
+  `static_embed/` + `examples/static_embed*.tern` — a ternary static embedder (a trit token table, weighted sum pooling)
   trained contrastively on GooAQ with the trit update, vs BM25 and the float static model (`docs/static_embed.md`).
   `loops/` — looped layers with InfiLoop vs carry-last vs plain stacks, and an exact retrofit, small PyTorch proxies
   (`docs/infiloop.md`).
+  `examples/fhe_cost.tern` — encrypted-inference cost model (CKKS bootstraps / TFHE ops), GPT-2 vs the integer hybrid
+  (`docs/fhe_cost.md`).
+  `fhe/` — one integer-hybrid block decoded under CKKS (OpenFHE, its own Python 3.10 env): `fhe/ref.py` (the float block),
+  `fhe/ckks_block.py` (`docs/fhe_block.md`).
   `fuzz/findings/` — minimized reproducers saved by the differential fuzzer `python -m tern.fuzz` (`docs/fuzzing.md`).
 - `ternary/` — shared Python code for the experiments and tools (paths, tokenizer, corpora), not the language (that's
   `tern/`, which imports nothing from it): `paths.py` (`ROOT`; `DATA` / `RUNS` / `BUILD`, the main checkout's when a

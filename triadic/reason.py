@@ -26,6 +26,9 @@ answers there (argmax, straight-through): a CoT step without an extra position.
 straight-through): the second hop asked as a fact, in the layout of `--aligned-atoms` facts.
 `--bridge-loss W` (implicit, loops >= 2): loop 1's readout is also trained to give the first hop (the bridge of a
 two-hop question, a fact's answer), so the hand-off passes a supervised intermediate token: an internal CoT.
+`--ce fixed`: Barron et al.'s cross-entropy (arXiv:2610.31642): softplus(-m) with m the target logit minus the
+log-sum-exp of the others, so the target's gradient does not round to 0 past fp32's precision cliff (m ~ 16.6)
+while the other gradients stay positive ("Softmax Collapse", the cause of Slingshot spikes under Adam).
 `--tern`: threshold-ternary codes (|x| > rms(x), train_memory.py's --thresh 1) in the triadic layers,
 annealed in over the first `--anneal` fraction of training, evaluated fully ternary.
 
@@ -229,6 +232,22 @@ def forward(params, tok, a, mix, loops=None):
     return outs
 
 
+C32 = 16.6   # fp32's precision cliff: past this margin 1 + e^-m rounds to 1 (arXiv:2610.31642)
+
+
+def margin(logits, t):
+    """The target logit minus the log-sum-exp of the other logits (per row)."""
+    z_t = jnp.take_along_axis(logits, t[..., None], axis=-1)
+    others = jnp.where(jax.nn.one_hot(t, logits.shape[-1], dtype=bool), -jnp.inf, logits - z_t)
+    return -jax.nn.logsumexp(others, axis=-1)
+
+
+def fixed_ce(logits, t):
+    """Cross-entropy as softplus(-m) (Barron, Gnanapragasam and Tschannen 2026, arXiv:2610.31642): the target slot
+    never enters the sum, so autodiff gives the target gradient -e^-m / (1 + e^-m) = minus the others' sum."""
+    return jax.nn.softplus(-margin(logits, t))
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--arch", default="tri", choices=["tri", "tripos", "attn", "attn-tri"])
@@ -251,6 +270,8 @@ def main():
     ap.add_argument("--batch", type=int, default=256)
     ap.add_argument("--lr", type=float, default=1e-3)
     ap.add_argument("--wd", type=float, default=0.1)
+    ap.add_argument("--ce", default="std", choices=["std", "fixed"], help="cross-entropy: optax's, or "
+                    "arXiv:2610.31642's softplus(-margin) form, exact past fp32's precision cliff")
     ap.add_argument("--eval-every", type=int, default=1000)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--mixers", help="per-layer mixers, e.g. attn,tripos (overrides --arch)")
@@ -273,24 +294,25 @@ def main():
     opt = optax.chain(optax.clip_by_global_norm(1.0), optax.adamw(sched, weight_decay=a.wd))
     ost = opt.init(params)
 
-    def loss_fn(params, batch, mix):
+    ce = optax.softmax_cross_entropy_with_integer_labels if a.ce == "std" else fixed_ce
+
+    def loss_fn(params, batch, mix):   # -> loss, margins of the answer readout (aux, for the cliff statistics)
         if a.cot:   # teacher forcing: the bridge (or a fact's answer) at '?', then the answer after the bridge
             logits = forward(params, batch[:, :5], a, mix)[-1]
-            ce = optax.softmax_cross_entropy_with_integer_labels
             m = batch[:, 5] >= 0
-            return (ce(logits[:, 3], batch[:, 4]).sum() + (ce(logits[:, 4], jnp.maximum(batch[:, 5], 0)) * m).sum()) / (len(batch) + m.sum())
+            loss = (ce(logits[:, 3], batch[:, 4]).sum() + (ce(logits[:, 4], jnp.maximum(batch[:, 5], 0)) * m).sum()) / (len(batch) + m.sum())
+            return loss, margin(logits[:, 3], batch[:, 4])
         outs = forward(params, batch[:, :4], a, mix)
-        ce = optax.softmax_cross_entropy_with_integer_labels
         loss = ce(outs[-1][:, -1], batch[:, 4]).mean()
         if a.bridge_loss and len(outs) > 1:   # loop 1's readout must give the first hop: the bridge, or a fact's answer
             loss = loss + a.bridge_loss * ce(outs[0][:, -1], batch[:, 5]).mean()
-        return loss
+        return loss, margin(outs[-1][:, -1], batch[:, 4])
 
     @jax.jit
     def step(params, ost, batch, mix):
-        loss, g = jax.value_and_grad(loss_fn)(params, batch, mix)
+        (loss, mg), g = jax.value_and_grad(loss_fn, has_aux=True)(params, batch, mix)
         upd, ost = opt.update(g, ost, params)
-        return optax.apply_updates(params, upd), ost, loss
+        return optax.apply_updates(params, upd), ost, loss, (jnp.median(mg), (mg > C32).mean())
 
     @jax.jit
     def predict(params, tok):
@@ -312,15 +334,16 @@ def main():
         return (pr == d[:, 4]).mean(1)                                             # accuracy per loop readout
 
     tag = (f"arch={a.arch} mixers={','.join(a.mixer_list)} ffns={','.join(a.ffn_list)} layers={a.layers} loops={a.loops} phi={a.phi} alpha={a.alpha} tern={int(a.tern)} kv_bits={a.kv_bits} bridge_loss={a.bridge_loss:g} aligned={int(a.aligned_atoms)} "
-           f"cot={int(a.cot)} seed={a.seed}")
+           f"cot={int(a.cot)} ce={a.ce} seed={a.seed}")
     print(f"{tag} | params {n_params / 1e3:.0f}k | vocab {vocab}, train {len(data['train'])} "
           f"(atoms {len(data['train_atom'])}, two-hop {len(data['train_id'])}), {a.steps} steps x {a.batch}", flush=True)
-    t0, recent = time.time(), []
+    t0, recent, cliff = time.time(), [], []
     for s in range(1, a.steps + 1):
         mix = min(1.0, s / (a.anneal * a.steps)) if a.tern and a.anneal > 0 else 1.0
         batch = data["train"][rng.integers(len(data["train"]), size=a.batch)]
-        params, ost, loss = step(params, ost, jnp.asarray(batch), mix)
+        params, ost, loss, mstat = step(params, ost, jnp.asarray(batch), mix)
         recent.append(float(loss))
+        cliff.append(tuple(map(float, mstat)))
         if s % a.eval_every == 0 or s == a.steps:
             r = {k: acc(k) for k in ("train_atom", "train_id", "test_id", "test_ood")}
             f = lambda v: "/".join(f"{x:.3f}" for x in v)
@@ -329,7 +352,7 @@ def main():
                 bridge = lambda name: float(np.mean(np.asarray(predict(params, data[name][:2000, :4]))[0] == data[name][:2000, 5]))
                 br = f" | loop-1 bridge: test_id {bridge('test_id'):.3f} test_ood {bridge('test_ood'):.3f}"
             print(f"step {s:6d} | loss {np.mean(recent[-200:]):.4f} | acc per loop readout: atom {f(r['train_atom'])} "
-                  f"train_id {f(r['train_id'])} test_id {f(r['test_id'])} test_ood {f(r['test_ood'])}{br} | {time.time() - t0:.0f}s",
+                  f"train_id {f(r['train_id'])} test_id {f(r['test_id'])} test_ood {f(r['test_ood'])}{br} | margin median {np.mean([c[0] for c in cliff[-200:]]):.1f}, past cliff {np.mean([c[1] for c in cliff[-200:]]):.3f} | {time.time() - t0:.0f}s",
                   flush=True)
     print(f"RESULT {tag} params={n_params} atom={r['train_atom'][-1]:.3f} train_id={r['train_id'][-1]:.3f} "
           f"test_id={r['test_id'][-1]:.3f} test_ood={r['test_ood'][-1]:.3f} time={time.time() - t0:.0f}s", flush=True)

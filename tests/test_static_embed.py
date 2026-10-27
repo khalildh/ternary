@@ -16,6 +16,7 @@ from ternary.paths import ROOT
 
 SRC = ROOT / "examples" / "static_embed.tern"
 PREP = ROOT / "examples" / "static_embed_prep.tern"
+BEIR = ROOT / "examples" / "static_embed_beir.tern"
 native = pytest.mark.skipif(not target.RUNS_COMPILED, reason="needs the compiler target")
 
 LINES = ["Is Toprol XL the same as Metoprolol?", "", "how are babushka dolls made?",
@@ -96,14 +97,47 @@ def synthetic(d, n, V, seed):
 
 
 @native
-def test_interpreter_and_compiled_train_alike(tmp_path, exe):
+@pytest.mark.parametrize("extra", [["eta=7864"], ["idf=2", "wmax=3", "eta_end=400"]], ids=["plain", "weights"])
+def test_interpreter_and_compiled_train_alike(tmp_path, exe, extra):
     synthetic(tmp_path, 96, 40, 0)
-    opts = [f"dir={tmp_path}", "V=40", "D=64", "B=16", "steps=12", "every=4", "eval_every=12", "mrl=1"]
+    opts = [f"dir={tmp_path}", "V=40", "D=64", "B=16", "steps=12", "every=4", "eval_every=12", "mrl=1", *extra]
     c = subprocess.run([str(exe), *opts, f"out={tmp_path / 'c.npy'}"], check=True, capture_output=True,
                        text=True).stdout
     i = interp(SRC, *opts, f"out={tmp_path / 'i.npy'}")
     strip = lambda s: re.sub(r"\(\d+ ms/step\)", "", s)
     assert strip(c) == strip(i)
     assert (np.load(tmp_path / "c.npy") == np.load(tmp_path / "i.npy")).all()
-    first, last = (float(re.search(r"D=64: MRR@10 ([\d.]+)", s).group(1)) for s in c.split("\n") if "D=64:" in s)
-    assert last > first
+    if extra == ["eta=7864"]:
+        first, last = (float(re.search(r"D=64: MRR@10 ([\d.]+)", s).group(1)) for s in c.split("\n") if "D=64:" in s)
+        assert last > first
+
+
+def test_beir_scorer_matches_numpy(tmp_path):
+    """examples/static_embed_beir.tern's NDCG@10 against static_embed/nanobeir.py's on exact cosines"""
+    from static_embed.nanobeir import ndcg10, qrels
+    r = np.random.default_rng(3)
+    V, D = 30, 16
+    E = r.integers(-1, 2, (V, D)).astype(np.int8)
+    W = r.integers(1, 4, V).astype(np.int64)
+    d = tmp_path / "Toy"
+    d.mkdir()
+    for side, n, T in (("queries", 12, 5), ("corpus", 40, 20)):
+        ids = r.integers(1, V, (n, T)).astype(np.int32)
+        lens = r.integers(1, T + 1, n).astype(np.int32)
+        ids[np.arange(T)[None] >= lens[:, None]] = 0
+        np.save(d / f"{side}.ids.npy", ids)
+        np.save(d / f"{side}.len.npy", lens)
+    (d / "qrels.tsv").write_text("".join(f"{q}\t{c}\n" for q in range(11) for c in r.choice(40, 1 + q % 3, replace=False)))
+    np.save(tmp_path / "E.npy", E)
+    np.save(tmp_path / "W.npy", W)
+    out = interp(BEIR, f"table={tmp_path / 'E.npy'}", f"weights={tmp_path / 'W.npy'}", f"dir={tmp_path}", "sets=Toy")
+
+    def emb(side):
+        ids, lens = np.load(d / f"{side}.ids.npy"), np.load(d / f"{side}.len.npy")
+        w = (np.arange(ids.shape[1])[None] < lens[:, None]) * W[ids]
+        return np.einsum("nt,ntd->nd", w, E[ids].astype(np.int64))
+
+    C = emb("corpus")
+    want = ndcg10((emb("queries") @ C.T) / np.maximum(np.linalg.norm(C, axis=1), 1)[None], qrels(d))
+    got = float(re.search(r"Toy: NDCG@10 ([\d.]+)", out).group(1))
+    assert abs(got - round(10000 * want) / 100) < 1e-9, (got, want)     # tern int() rounds

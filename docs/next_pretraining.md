@@ -9,6 +9,8 @@ run. Each entry: the idea, the evidence, the cost, and how to test it. Add to it
 The next pretraining keeps the exact integer softmax attention. The base-2 exponent, softmax-free attention and
 linear / delta-rule hybrids below are deferred: they change what attention computes (not drop-in like the other
 changes here), so testing them together with the tokenizer, head and growth changes would leave too many variables.
+For the run after next6, linear (gated delta) heads in place of the local heads are a candidate, gated on a retrofit test
+on next6 (below: "Linear local heads, softmax global heads").
 Local / global attention keeps the softmax (a mask on the keys). It was measured on pile5, and it is now implemented in the trainer and the
 decoders (`window=`, below).
 
@@ -53,7 +55,8 @@ is a comparison and a shift. Not a drop-in for trained softmax weights. Test lik
 
 Production practice (2025-26, from memory; check before citing): sigmoid / ReLU attention remain research; the
 softmax-free layers in released LLMs are linear attention / state-space layers in hybrids that keep some softmax
-layers (MiniMax-01, Qwen3-Next's Gated DeltaNet, Kimi Linear, Jamba, Nemotron-H). Also deferred.
+layers (MiniMax-01, Qwen3-Next's Gated DeltaNet, Kimi Linear, Jamba, Nemotron-H). Also deferred. The linear-layer candidate for the run after next6
+is the section "Linear local heads, softmax global heads" below.
 
 ## Context length
 
@@ -221,6 +224,76 @@ uv run python $L loss runs/next6/step_39680 4096 16 base,lay512,lay512s0,lay512s
     mass=runs/localglobal_next6_mass_step_39680_T1024.json tag=step_39680_T4096_long_sinks
 uv run python $L table runs/localglobal_next6_*_T4096_long.json
 ```
+
+## Linear local heads, softmax global heads (candidate for the run after next6, 2026-10-26)
+
+**Proposal.** In the run after next6, the heads that local / global attention makes local (next6's 60 of 96 heads,
+window W = 512) become **gated delta rule heads**: linear attention with a fixed state per head (docs/linear_attention.md).
+The 36 far-reaching global heads keep the exact integer softmax. The linear heads get ternary q, k codes and a decay
+gate, a short convolution and an output gate. Not decided: it waits on the retrofit test below and on trainer support.
+
+**The evidence** (docs/linear_attention.md; small and synthetic: d64-d128, 1-4 layers, float JAX on a CPU, 1-2 seeds):
+
+- **Per token, linear heads are competitive at short context.** On a 4-layer TinyStories LM (256-token context, 6.1M
+  tokens) the gated delta rule reached val loss 2.564 / 2.554 against softmax attention's 2.708 / 2.704 (two seeds
+  each; seed spread 0.01). The plain delta rule: 2.685.
+- **Exact recall is where they lose.** Associative recall (MQAR) at 256 pairs: softmax 1.000. A 32-wide linear state
+  reaches 0.42, and 0.95 with triadic ternary keys (k = kx ⊗ ky) at 8,192 numbers per head. The global heads exist for
+  this job, so they stay softmax.
+- **Ternary keys are cheap.** They cost +0.09 nats on the LM. With ternary keys the state update is additions of rows
+  plus per-token scalars. Ternary values cost +0.4, so values stay at the cache's precision (qlevels).
+- **The integer version loses nothing.** A Q24 state with α and β in Q16 gives the same LM loss (to 1e-4) and the same
+  recall as float. It runs in tern (examples/linear_attn_int.tern), bit-exact against linear/intref.py. Decode cost is
+  flat in context: 68 / 73 / 76 µs per token at 1k / 4k / 16k, compiled on x86.
+- **Softmax and linear can share weights.** A `dual` layer runs either mode on the same q, k, v, wo. Training both
+  modes every step costs 0.03 nats per mode against separately trained models. Random per-layer modes make mixed
+  softmax / linear stacks work (2.65 with one softmax layer among three linear). So the linear heads can start from
+  trained softmax weights.
+
+**Reasoning: why the local heads in particular.**
+
+- They are the heads that already do without the far past. A windowed head drops everything older than W tokens; a
+  gated delta head keeps a decaying, fixed-size summary of all of it. It has the same recency bias, but no hard cutoff.
+- This is the layout of the released hybrids: Qwen3-Next and Kimi Linear use about 3 linear layers per softmax layer,
+  with gated delta rules. next6's per-head layout (60 local : 36 global) is close to that ratio, chosen by measured
+  attention mass rather than fixed.
+- Positions: like local heads, linear heads need no long-range positional extrapolation. Only the global heads need
+  YaRN, as now.
+- Integers: the update needs no softmax, no iexp and no row-wide max or sum. With trit keys the integer arithmetic is
+  simpler than the softmax path it replaces.
+
+**What it does not buy, and the costs.**
+
+- **Little cache memory beyond windowing.** Per head, relative to full attention at context C: windowed (36 C + 60 W)
+  / 96 C = 41 % at 8k and 38.5 % at 32k for W = 512. Linear local heads give 36 / 96 = 37.5 % plus a constant state. The
+  window already captured most of the saving. The gains are quality (no cutoff) and simplicity (no ring buffer, a
+  constant per-token cost in those heads), not memory.
+- **Scale risk.** Linear layers are known to lose ground on long-context retrieval and at larger scale. The small-scale
+  win above may not hold at d768, 12 layers and 1k-8k context.
+- **Training cost.** The parallel training form is O(T²) like attention, plus a triangular solve. Long windows need the
+  chunkwise form (triadic/train_memory.py's `chunked_delta`, with the gate). Training both modes of `dual` layers would
+  double the attention cost, and attention is ~82 % of the time at 8k, so only the local heads should be linear or dual.
+- **One more change to a run that already has many.** The reason linear layers were deferred still applies. This is
+  why the plan starts with a retrofit, not a new pretraining.
+
+**Plan, cheapest first.**
+
+1. **Retrofit test on next6 (no pretraining).** Turn next6's 60 local heads into gated delta heads that start from their
+   own q, k, v, wo, as the `dual` experiment does (published conversions such as LoLCATs and SUPRA do the same). The
+   new parameters are β, the gate, the convolution and the output gate. Fine-tune briefly on the pile with both modes
+   or with the linear mode only. Measure:
+   - loss at 1k and 4k against next6 with W = 512 windows (scripts/research/localwindow.py, same windows);
+   - passkey and MQAR recall at 4k-8k (the trimem harness, docs/trimem.md);
+   - decode speed per token.
+
+   Go if the linear heads match or beat the W = 512 windows within ~0.01 nats and recall holds.
+2. **Integer trainer support.** The gated delta head's forward and backward in the integer trainer (spec in
+   tern/intref_hybrid.py, tensor code, GPU kernels), the chunkwise form for 4k-8k windows, and the decoders' fixed
+   state in place of the local heads' cache. The tern forward and the integer spec exist; the backward does not.
+   Estimate: agent-days.
+3. **Decide for the run after next6.** Per-head layout from `localwindow.py mass`: local → gated delta (ternary keys),
+   global → softmax. Optionally `dual` local heads, so one checkpoint can still run them as windowed softmax if the
+   linear mode disappoints.
 
 ## A trit vocabulary table (embedding / tied head)
 
@@ -808,3 +881,27 @@ but does not prevent it.
 
 Not a model change but the comparison a paper needs (docs/prior_art.md): the d768 architecture, data and token count
 trained in float, to put a number on the integer training's cost at this scale (d192 / d384 matched runs exist).
+
+## Biological sequence data (protein / DNA): decided against for this run (2026-10-24)
+
+A literature check on protein and genomic language models ([bio_models_prior_art.md](bio_models_prior_art.md))
+says **keep raw protein and DNA sequence out of the next pretraining corpus**, for two measured reasons:
+
+- **Capacity.** The only direct ablation found (NatureLM, arXiv 2502.07527) shows a **1B** model does *better
+  without* general text instruction data on 5 of 8 scientific tasks, while its 8B model is unaffected — mixing text
+  and sequence is capacity-dependent, and next6 is 90M non-embedding. Galactica subsampled Swiss-Prot 450× (0.5M of
+  227M sequences) "to ensure the model is not overly biased towards learning natural sequences over natural
+  language", and found no biologically interpretable attention in the sequences it did keep.
+- **Tokenization.** Every variant-effect and per-residue method uses **one token per residue / base**; a 3^11 text
+  BPE would merge residues arbitrarily, which destroys stable point-mutation scoring and the exact per-residue
+  attribution this repo's lens tooling needs (ProtGPT2, the one large-vocabulary BPE protein model on the ProteinGym
+  leaderboard, is 95th of 97).
+
+What to do instead: **reserve four of the free token ids** (9-16 are free; 8 is the diffusion mask, 9 is
+`<|back|>`) for `<|prot|>` / `<|/prot|>` / `<|dna|>` / `<|/dna|>`, unused in this run, so interleaving stays
+possible later at zero cost. Optionally add a ≤0.3-0.5 % "biology as text" slice (Swiss-Prot annotation records
+rendered as text — names, organism, function, keywords, EC, GO, **no sequences**; UniProt is CC BY 4.0), which
+costs nothing and needs no vocabulary change. Raw sequences belong in a separate small domain model with its own
+per-residue vocabulary; the proposed first experiment (d256, Swiss-Prot, per-residue tokens, `mixed=2`, scored
+zero-shot on ProteinGym substitutions against the site-independent 0.359 and ESM-2 35M 0.321 baselines) is sized in
+that document. Revisit the mixing decision at ≥1B non-embedding parameters.

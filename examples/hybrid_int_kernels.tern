@@ -125,7 +125,7 @@ gpu kernel int_helpers2(A: buf[int64], B: buf[int64], C: buf[int64], O: buf[int6
     O[2 * uint64(i) + 1] = levq(A[i], B[i], C[i], max(2 * B[i], int64(1)))
 }
 # (tests/test_hybrid_int.py) which = 0: O[2 i] = div127(A[i]); 1: iexp(A[i]); 2: kdiv(A[i], B[i]); 3: O[2 i ..] =
-# div_small(A[i], A[i] 2654435761, B[i]) (high limb, low)
+# div_small(A[i], A[i] 2654435761, B[i]) (high limb, low); 4: divp(A[i], B[i], 1 / B[i]) (softmax's quotients)
 gpu kernel int_helpers3(A: buf[int64], B: buf[int64], O: buf[int64], n: uint32, which: uint32) group 64 {
     let w = local("uint64", 2)
     let i = global_id()
@@ -138,6 +138,8 @@ gpu kernel int_helpers3(A: buf[int64], B: buf[int64], O: buf[int64], n: uint32, 
         O[o] = iexp(a)
     } else if which == 2 {
         O[o] = kdiv(a, uint64(B[i]))
+    } else if which == 4 {
+        O[o] = divp(a, B[i], float32(1.0) / float32(max(B[i], int64(1))))
     } else {
         div_small(uint64(a), uint64(a) * 2654435761, uint64(B[i]), w)
         O[o] = int64(w[0])
@@ -160,6 +162,17 @@ gpu fn divr(num: int64, den: int64, rinv: float32) -> int64 {
         r = r - den
     }
     if r < 0 | r >= den | q >= 1048576 { return udiv(num, den) }
+    return q
+}
+
+# divr without its fallback, for softmax's quotients p = ((e << 15) + S / 2) / S, 0 <= e <= S (so p <= 2^15): the
+# estimate is within 2^-7 of the quotient there, so the one correction is exact and the fallback is dead (lean/
+# divr_exact, softmax_quot_small)
+gpu fn divp(num: int64, den: int64, rinv: float32) -> int64 {
+    let q = int64(float32(num) * rinv)
+    let r = num - q * den
+    if r < 0 { return q - 1 }
+    if r >= den { return q + 1 }
     return q
 }
 
@@ -465,7 +478,7 @@ gpu kernel rope_tern(RAW: buf[int32], QKV: buf[int32], tab: buf[int64], tabq: bu
 
 # floor((2 L a + M) / den), den = 2 M, for 0 <= a <= M (a head vector's level of |z| = a, M its max |z|): the quotient
 # is at most L; for M < 2^20, 1 <= L <= 127 in 32-bit arithmetic (numerator < 2^28: the float estimate is within 2^-15
-# of the quotient, so one correction each way makes it exact; checked, udiv if not), else udiv
+# of the quotient, so one correction each way makes it exact, every product below 2^31: lean/ levq_exact), else udiv
 gpu fn levq(a: int64, M: int64, L: int64, den: int64) -> int64 {
     if M >= 1048576 | L > 127 | M < 1 { return udiv(2 * L * a + M, den) }
     let x = int32(2 * L * a + M)
@@ -473,7 +486,6 @@ gpu fn levq(a: int64, M: int64, L: int64, den: int64) -> int64 {
     let q = int32(float32(x) / float32(d))
     if q * d > x { q = q - 1 }
     if (q + 1) * d <= x { q = q + 1 }
-    if q < 0 | q > 128 | q * d > x | (q + 1) * d <= x { return udiv(2 * L * a + M, den) }   # (not reached)
     return int64(q)
 }
 
@@ -701,13 +713,15 @@ gpu fn tnth(g: uint32, a1: uint32, b1: uint32, a2: uint32, b2: uint32) -> uint32
     return select(t >= a2, t + b2 - a2, t)
 }
 
-# integer softmax per row over its allowed keys (one simdgroup per row (bh, i)): P (Q15, int32) for the allowed j (the
+# integer softmax per row over its allowed keys (one simdgroup per row (bh, i)): P (Q15 in 0..2^15 as uint16: lean/
+# rdivp_nonneg, rdivp_le; half the bytes of int32 for attn_v, dsoft and attn_r's dV to read) for the allowed j (the
 # others stay as they were: no kernel reads them). The rows of a chunk (the recomputed attention; the stored one: r0 =
 # 0, TC = T): S and P hold rows r0 .. r0 + TC - 1 of every bh, row r of the launch is (bh, i) = (r / TC, r0 + r % TC) at
 # S[r T ..]. mode 0: m and Ss from S; 1: the same, and (m, Ss) written into MS[2 (bh T + i) ..] (the forward of
-# attn=recompute); 2: m and Ss read from MS (the backward's recomputation: one pass over S). A causal local head (WB,
-# wo: allow) skips the keys between its sinks and its window (rg1hi), bd3's noisy rows their gap (kgap_*).
-gpu kernel softmax(S: buf[int64], P: buf[int32], rows: uint32, T: uint32, r0: uint32, TC: uint32, MS: buf[int64],
+# attn=recompute); 2: m and Ss read from MS (the backward's recomputation: one pass over S). Modes 0 / 1 take the exps
+# twice (for Ss, then for P: they need 31 bits). A causal local head (WB, wo: allow) skips the keys between its sinks
+# and its window (rg1hi), bd3's noisy rows their gap (kgap_*).
+gpu kernel softmax(S: buf[int64], P: buf[uint16], rows: uint32, T: uint32, r0: uint32, TC: uint32, MS: buf[int64],
                    mode: uint32, mk: uint32, blk: uint32, L: uint32, H: uint32, WB: buf[int64],
                    wo: uint32) group 256 {
     let r = floordiv(global_id(), 32)
@@ -735,7 +749,7 @@ gpu kernel softmax(S: buf[int64], P: buf[int32], rows: uint32, T: uint32, r0: ui
         let ri2 = float32(1.0) / float32(max(Ss, int64(1)))
         while j < ke {
             if allow(i, j, mk, blk, L, w, s) {
-                P[o + uint64(j)] = int32(divr(bit_shl(iexp(S[o + uint64(j)] - m), 15) + h2, Ss, ri2))
+                P[o + uint64(j)] = uint16(divp(bit_shl(iexp(S[o + uint64(j)] - m), 15) + h2, Ss, ri2))
             }
             j = jnext2(j, l1, s1, l2, s2)
         }
@@ -747,12 +761,8 @@ gpu kernel softmax(S: buf[int64], P: buf[int32], rows: uint32, T: uint32, r0: ui
     }
     m = simd_max(m)
     j = jfirst2(lane, l1, s1, l2, s2)
-    while j < ke {                                      # (the exps kept in P for the last pass)
-        if allow(i, j, mk, blk, L, w, s) {
-            let ex = iexp(S[o + uint64(j)] - m)
-            P[o + uint64(j)] = int32(ex)
-            Ss = Ss + ex
-        }
+    while j < ke {                                      # (the exps again in the last pass: P holds 16 bits)
+        if allow(i, j, mk, blk, L, w, s) { Ss = Ss + iexp(S[o + uint64(j)] - m) }
         j = jnext2(j, l1, s1, l2, s2)
     }
     Ss = simd_sum(Ss)
@@ -764,7 +774,9 @@ gpu kernel softmax(S: buf[int64], P: buf[int32], rows: uint32, T: uint32, r0: ui
     let ri = float32(1.0) / float32(max(Ss, int64(1)))
     j = jfirst2(lane, l1, s1, l2, s2)
     while j < ke {
-        if allow(i, j, mk, blk, L, w, s) { P[o + uint64(j)] = int32(divr(bit_shl(int64(P[o + uint64(j)]), 15) + h, Ss, ri)) }
+        if allow(i, j, mk, blk, L, w, s) {
+            P[o + uint64(j)] = uint16(divp(bit_shl(iexp(S[o + uint64(j)] - m), 15) + h, Ss, ri))
+        }
         j = jnext2(j, l1, s1, l2, s2)
     }
 }
@@ -920,7 +932,7 @@ gpu kernel attn_s(X: buf[int32], KN: buf[int8], SKV: buf[int64], S: buf[int64], 
 # rows i (from r0: a chunk's, as attn_s) x cw columns d of one head, simdgroup g the rows 8 g .. 8 g + 7; j in slices of 32. Each simdgroup splits its
 # 8 x 32 slice of P s into the 11-bit pieces its largest magnitude needs, one at a time through its own threadgroup
 # memory.
-gpu kernel attn_v(P: buf[int32], KN: buf[int8], SKV: buf[int64], O: buf[int32], SAT: buf[atomic_uint32], T: uint32,
+gpu kernel attn_v(P: buf[uint16], KN: buf[int8], SKV: buf[int64], O: buf[int32], SAT: buf[atomic_uint32], T: uint32,
                   H: uint32, DH: uint32, cw: uint32, r0: uint32, TC: uint32, mk: uint32, blk: uint32,
                   L: uint32, WB: buf[int64], wo: uint32) group 128 {
     let Ap = shared("float16", 1280)                   # per simdgroup: 8 (i) x 40 (j)
@@ -1043,7 +1055,7 @@ gpu kernel attn_v(P: buf[int32], KN: buf[int8], SKV: buf[int64], O: buf[int32], 
 # (= rshr(sum, sh) without a fold). accm = 1 (modes 2 / 3 of a chunk): hi and lo added into AH / AL[(b T + r) 2D + (mode
 # - 2) D + h DH + d] instead (attn_fin rounds and saturates them once every chunk has added its part).
 # attn_r's slice k0 into registers: this thread's 4 A values (pa) and 8 B values (pv)
-gpu fn attn_r_ld(P: buf[int32], DS: buf[int64], X: buf[int32], KN: buf[int8], SKV: buf[int64], pa: local[int64],
+gpu fn attn_r_ld(P: buf[uint16], DS: buf[int64], X: buf[int32], KN: buf[int8], SKV: buf[int64], pa: local[int64],
                  pv: local[int32],
                  k0: uint32, r0: uint32, T: uint32, H: uint32, mode: uint32, bTT: uint32, rowb: uint32, sko: uint32,
                  xb: uint32, xs: uint32, dn: uint32, c0: uint32, khi: uint32, mk: uint32, blk: uint32, L: uint32,
@@ -1083,7 +1095,7 @@ gpu fn attn_r_ld(P: buf[int32], DS: buf[int64], X: buf[int32], KN: buf[int8], SK
     }
 }
 
-gpu kernel attn_r(P: buf[int32], DS: buf[int64], X: buf[int32], KN: buf[int8], SKV: buf[int64], O: buf[int32],
+gpu kernel attn_r(P: buf[uint16], DS: buf[int64], X: buf[int32], KN: buf[int8], SKV: buf[int64], O: buf[int32],
                   SAT: buf[atomic_uint32], T: uint32, H: uint32, DH: uint32, mode: uint32, c0: uint32, TC: uint32,
                   AH: buf[int64], AL: buf[int64], accm: uint32, mk: uint32, blk: uint32, L: uint32, WB: buf[int64],
                   wo: uint32) group 256 {
@@ -2551,7 +2563,7 @@ gpu kernel row_scale(L: buf[int32], W: buf[int64], N: uint32, V: uint32) group 2
 
 # softmax backward per row (one simdgroup per row (bh, i)): rd = rshr(sum_{allowed j} p dP, 15), dS' = rshr(rshr(p (dP -
 # rd), 15) isq, 15) into DS (int64) for the allowed j (attn_r reads no DS elsewhere); the rows of a chunk as softmax
-gpu kernel dsoft(P: buf[int32], DPS: buf[int32], DS: buf[int64], rows: uint32, T: uint32, isq: int64, r0: uint32,
+gpu kernel dsoft(P: buf[uint16], DPS: buf[int32], DS: buf[int64], rows: uint32, T: uint32, isq: int64, r0: uint32,
                  TC: uint32, mk: uint32, blk: uint32, L: uint32, H: uint32, WB: buf[int64], wo: uint32) group 256 {
     let r = floordiv(global_id(), 32)
     if r >= rows { return }
@@ -3369,7 +3381,12 @@ gpu kernel rule32(G: buf[int64], P: buf[int64], M: buf[int16], R2: buf[int64], K
 # members order (WH = EP, WT = EPT, at row HP[r], the member position; eh = eP gets the row scale), as rule16's mode 1:
 # they stay E's current rows and eperm is not needed again. rf = 1 (the gathered head's egrow wrote E's gradient on
 # the batch's rows only): a row with RF[r] = 0 has g = 0, its G not read (stale), as rule16's mode 1; such a row is
-# still stepped (its accumulators decay and take their rounding draw, a trit may move: the update of g = 0)
+# still stepped (its accumulators decay and take their rounding draw, a trit may move: the update of g = 0).
+# nar (0 <= gmul <= 2^16, 0 <= K < 2^31, 0 <= decay <= 2^16, F <= 5, all uniform): u without the clamp, which changes
+# nothing there (|floor(A decay / 2^F)| <= 2^18, the trit and the accumulator the same: lean/ trit_clamp30_eq,
+# trit_nosat_eq; |g K| < 2^62: trit_GK_fits), g int32 (gmul_rescale_int32) and the products A decay (int32:
+# trit_A_decay_int32), g gmul, g g, g K and g w 32-bit or widening 32 x 32 -> 64-bit ones; else the clamp and 64-bit
+# products
 gpu kernel etrit_row(G: buf[int32], GM: buf[int64], W: buf[int8], P: buf[int16], A: buf[int8], e: buf[int64],
                      WH: buf[float16], WT: buf[float16], ES: buf[int64], FL: buf[atomic_uint32], n: uint32, K: int64,
                      S: int64, key: uint32, decay: int64, F: int64, es: int64, ldh: uint32, ldt: uint32, HP: buf[int32],
@@ -3389,18 +3406,35 @@ gpu kernel etrit_row(G: buf[int32], GM: buf[int64], W: buf[int8], P: buf[int16],
     let hi = min(bit_shl(int64(4), F), 127)
     let gr = int64(0)
     let fl = int64(0)
+    let nar = gmul >= 0 & gmul <= 65536 & K >= 0 & K <= 2147483647 & decay >= 0 & decay <= 65536 & F >= 0 & F <= 5
+    let gm32 = int32(gmul)
+    let K32 = int32(K)
+    let dc32 = int32(decay)
     let j = t
     while j < n {
         let i = r * n + j
         let g = int64(0)
-        if hg { g = int64(G[i]) }
-        if gmul != 65536 { g = rshr(g * gmul, 16) }
         let wt = int64(W[i])
-        gr = gr + g * wt
-        let nl = uint64(tmp[0]) + uint64(g * g)
-        tmp[1] = tmp[1] + select(nl < uint64(tmp[0]), int64(1), int64(0))
-        tmp[0] = int64(nl)
-        let u = clamp(bit_shr(int64(A[i]) * decay, F) + bit_shr(g * K, S), -1073741824, 1073741824)
+        let u = int64(0)
+        if nar {
+            let g32 = int32(0)
+            if hg { g32 = G[i] }
+            if gmul != 65536 { g32 = int32(rshr(int64(g32) * int64(gm32), 16)) }
+            g = int64(g32)
+            gr = gr + int64(g32) * int64(int32(W[i]))
+            let nl = uint64(tmp[0]) + uint64(int64(g32) * int64(g32))
+            tmp[1] = tmp[1] + select(nl < uint64(tmp[0]), int64(1), int64(0))
+            tmp[0] = int64(nl)
+            u = int64(bit_shr(int32(A[i]) * dc32, int32(F))) + bit_shr(int64(g32) * int64(K32), S)
+        } else {
+            if hg { g = int64(G[i]) }
+            if gmul != 65536 { g = rshr(g * gmul, 16) }
+            gr = gr + g * wt
+            let nl = uint64(tmp[0]) + uint64(g * g)
+            tmp[1] = tmp[1] + select(nl < uint64(tmp[0]), int64(1), int64(0))
+            tmp[0] = int64(nl)
+            u = clamp(bit_shr(int64(A[i]) * decay, F) + bit_shr(g * K, S), -1073741824, 1073741824)
+        }
         let d = select(u > 131072, int64(1), int64(0)) - select(u < -131072, int64(1), int64(0))
         let nt = clamp(wt - d, -1, 1)
         let uu = u

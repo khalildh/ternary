@@ -1,0 +1,8 @@
+mixers=dual,dual,dual,dual dim=128 heads=4 dk=32 dt=8 off=- tern=0 vbits=0 beta2=0 qksilu=0 gate=mamba seq=256 seed=1 scheme=rand | params 1.39M | 1500 x 16 x 256
+step   250 | tokens 1.02M | train 4.3125 | val_llll 4.0863 val_ssss 4.4367 val_slll 4.2430 val_llls 4.1671 val_slsl 4.2962 | 387s
+step   500 | tokens 2.05M | train 3.7350 | val_llll 3.4771 val_ssss 3.8908 val_slll 3.5659 val_llls 3.6101 val_slsl 3.6617 | 745s
+step   750 | tokens 3.07M | train 3.3501 | val_llll 3.2664 val_ssss 3.6049 val_slll 3.3718 val_llls 3.4302 val_slsl 3.4812 | 1112s
+step  1000 | tokens 4.10M | train 3.1142 | val_llll 3.0380 val_ssss 3.3836 val_slll 3.1959 val_llls 3.2702 val_slsl 3.3555 | 1478s
+step  1250 | tokens 5.12M | train 2.9759 | val_llll 2.9402 val_ssss 3.1958 val_slll 3.1320 val_llls 3.1701 val_slsl 3.3036 | 1829s
+step  1500 | tokens 6.14M | train 2.9263 | val_llll 2.8960 val_ssss 3.1132 val_slll 3.1102 val_llls 3.1426 val_slsl 3.3045 | 2177s
+RESULT mixers=dual,dual,dual,dual dim=128 heads=4 dk=32 dt=8 off=- tern=0 vbits=0 beta2=0 qksilu=0 gate=mamba seq=256 seed=1 scheme=rand params=1387824 val=2.8960 val_llll=2.8960 val_ssss=3.1132 val_slll=3.1102 val_llls=3.1426 val_slsl=3.3045 time=2177s

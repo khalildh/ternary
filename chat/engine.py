@@ -246,12 +246,18 @@ class RefBackend:
         params = trits + self.vocab * dim + self.vocab + gains
         self.info = model_info(model_path, self.vocab, self.max_len, dim, M.n_layers, heads, params)
 
-    def generate(self, prompt, params: Params, cancel=None):
+    steers = True              # generate's steer (lens/steer.py)
+
+    def generate(self, prompt, params: Params, cancel=None, steer=None):
+        """steer: activation steering, None or ({layer: (D,) int64}, start): added to the residual from prompt
+        position start on (lens/steer.py)."""
         dec = self.R.Decoder(self.M)
         sample = Sampler(params, self.vocab)
-        prompt = list(prompt)[max(0, len(prompt) - (self.max_len - 1)):]
+        cut = max(0, len(prompt) - (self.max_len - 1))
+        prompt = list(prompt)[cut:]
         t0 = time.perf_counter()
-        for t in prompt:
+        for i, t in enumerate(prompt):
+            steer_at(dec, steer, i + cut)
             logits = dec.step(int(t))
         ctx = list(prompt)
         yield {"type": "prefill", "tokens": len(ctx), "ms": int((time.perf_counter() - t0) * 1000)}
@@ -433,15 +439,24 @@ class HybridRefBackend:
         self.window = HD.window_of(str(ckpt))              # local / global attention (window.npy), as hybrid_int_gen
         self.info = hybrid_info(str(ckpt))
 
-    def generate(self, prompt, params: Params, cancel=None):
+    steers = True
+
+    def generate(self, prompt, params: Params, cancel=None, steer=None):
+        """steer: as RefBackend's."""
         HD, T = self.HD, self.info["max_len"]
-        prompt = list(prompt)[max(0, len(prompt) - (T - 1)):]
+        cut = max(0, len(prompt) - (T - 1))
+        prompt = list(prompt)[cut:]
         tq = HD.q16(f"{float(params.temp):.6f}")
         seed = hybrid_seed(params)
         dec = HD.Decoder(self.cfg, self.par, thr=self.thr, yarn=self.yarn, yarn_t0=self.yarn_t0, qlevels=self.qlevels,
                          window=self.window)
+        groups = getattr(self.cfg, "groups", None)
+        if groups is not None:
+            from tern import intref_head2 as H2
+            members = H2.check_groups(groups, self.cfg.V)[2]
         t0 = time.perf_counter()
-        for t in prompt:
+        for i, t in enumerate(prompt):
+            steer_at(dec, steer, i + cut)
             logits = dec.step([t])[0]
         yield {"type": "prefill", "tokens": len(prompt), "ms": int((time.perf_counter() - t0) * 1000)}
         t1 = time.perf_counter()
@@ -450,7 +465,11 @@ class HybridRefBackend:
             if cancel is not None and cancel.is_set():
                 yield {"type": "end", "reason": "cancelled", "tokens": n, "ms": None}
                 return
-            tok = HD.sample(logits, tq, params.top_k, seed, dec.pos)
+            if groups is not None:          # a two-level head: the group, then the token (HD.generate's draw)
+                tok = H2.sample(dec.gl[0], lambda g: logits[members[g]], members, tq, params.top_k, seed, dec.pos,
+                                0, 1)
+            else:
+                tok = HD.sample(logits, tq, params.top_k, seed, dec.pos)
             if tok in params.stop:
                 reason = "stop"
                 break
@@ -463,6 +482,32 @@ class HybridRefBackend:
                 break
             logits = dec.step([tok])[0]
         yield {"type": "end", "reason": reason, "tokens": n, "ms": int((time.perf_counter() - t1) * 1000)}
+
+
+def steer_at(dec, steer, i):
+    """Set a reference decoder's steering for prompt position i: on from steer's start (the vectors then stay on for
+    the reply)."""
+    if steer is not None and i >= steer[1] and dec.steer is None:
+        dec.steer = steer[0]
+
+
+def steering_backend(backend):
+    """A backend that steers (generate's steer) for the model of backend: itself, or the numpy reference of its
+    model, opened once and kept on it (the same tokens as the compiled decoders: tests/test_chat.py,
+    tests/test_hybrid_decode.py). None when the model has no reference here (the attention runs)."""
+    if getattr(backend, "steers", False):
+        return backend
+    ref = getattr(backend, "_steering_ref", None)
+    if ref is None:
+        path = backend.info.get("path") or getattr(backend, "model_path", None)
+        if isinstance(backend, HybridBackend):
+            ref = HybridRefBackend(path, sparse=next((a[7:] for a in backend.sparse), None))
+        elif isinstance(backend, TernBackend) and not isinstance(backend, AttnBackend):
+            ref = RefBackend(path)
+        else:
+            return None
+        backend._steering_ref = ref
+    return ref
 
 
 def open_backend(kind, model_path):

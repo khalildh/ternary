@@ -1,0 +1,79 @@
+# A fully linear attention layer's state update in integers: the gated delta rule with ternary keys and
+# queries (linear/intref.py is the spec, bit for bit; linear/mixers.py the float model it approximates;
+# docs/linear_attention.md). Per head a fixed Q24 state S (dk x dv), whatever the context length:
+#
+#   S <- rshr(A S, 16)                                 decay (A = alpha in Q16)
+#   e = sum_i k_i S[i]                                 the key's read: rows added / subtracted (k a trit vector)
+#   c = isqrt(floor(2^32 / n))                         1 / sqrt(n), n = nonzeros of k
+#   S[i] <- S[i] + k_i rshr(rshr(B c, 16) (V - rshr(c e, 16)), 16)   the delta-rule write (B = beta in Q16)
+#   o = sum_i q_i S[i]                                 the query's read
+#
+# Reads and writes are the triadic memory's weighted gather / scatter (take_wsum / scatter_wadd) with the trits as
+# weights; the heads are stacked in one (H dk, dv) table.
+#
+#   import linear_attn_int as L
+#   let o = L.run(qt, kt, V, B, A)     # qt, kt (T, H, dk) trits as int64; V (T, H, dv); B, A (T, H) -> (T, H, dv)
+#
+# usage: tern examples/linear_attn_int.tern streams.npz out.npy   (arrays qt, kt, V, B, A of that npz)
+
+fn inv_sqrt_q16(n: tensor[int64, 1]) -> tensor[int64, 1] {
+    let big = zeros("int64", [len(n)]) + 4294967296
+    return where(gt(n, 0), isqrt(floordiv(big, max(n, 1))), 0)
+}
+
+fn run(qt: tensor[int64, 3], kt: tensor[int64, 3], V: tensor[int64, 3], B: tensor[int64, 2], A: tensor[int64, 2]) -> tensor[int64, 3] {
+    let T = shape(qt)[0]
+    let H = shape(qt)[1]
+    let dk = shape(qt)[2]
+    let dv = shape(V)[2]
+    let rows = []
+    for h in 0..H {
+        let r = []
+        for i in 0..dk { push(r, h * dk + i) }
+        push(rows, r)
+    }
+    let idx = tensor(rows, "int64")                    # head h's rows of the stacked state
+    let S = zeros("int64", [H * dk, dv])
+    let o = zeros("int64", [T, H, dv])
+    for t in 0..T {
+        let k = kt[t]
+        let c = inv_sqrt_q16(tsum(abs(k)))
+        S = reshape(rshr(reshape(S, [H, dk * dv]) * reshape(A[t], [H, 1]), 16), [H * dk, dv])
+        let d = V[t] - rshr(take_wsum(S, idx, k) * reshape(c, [H, 1]), 16)
+        let w = rshr(d * reshape(rshr(B[t] * c, 16), [H, 1]), 16)
+        S = scatter_wadd(S, idx, k, w)
+        assign(o[t], take_wsum(S, idx, qt[t]))
+    }
+    return o
+}
+
+# Random streams (sparse trits, Q24 values, beta in (0.5, 1), alpha near 1) for the decode benchmark
+fn rand_trits(T: int, H: int, dk: int, seed: int) -> tensor[int64, 3] {
+    let r = rand32([T, H, dk], seed, 1)
+    return cast(lt(r, 600000000), "int64") - cast(gt(r, 3694967296), "int64")
+}
+
+fn bench(T: int, H: int, dk: int, dv: int) {
+    let V = rshr(rand32([T, H, dv], 3, 1), 8) - 8388608
+    let B = rshr(rand32([T, H], 4, 1), 17) + 32768
+    let A = 65536 - rshr(rand32([T, H], 5, 1), 22)
+    let t0 = clock_ns()
+    let o = run(rand_trits(T, H, dk, 1), rand_trits(T, H, dk, 2), V, B, A)
+    let ns = clock_ns() - t0
+    print(format("T {}: {} us per token (H {}, dk {}, dv {}), checksum {}", T, float(ns) / float(T) / 1000.0, H, dk, dv, tsum(reshape(o, [-1])) % 1000003))
+}
+
+let a = args()
+if len(a) == 2 && a[0] == "bench" {        # usage: linear_attn_int bench MAXT: per-token cost at T = MAXT / 16 .. MAXT
+    let T = parse_int(a[1]) / 16
+    while T <= parse_int(a[1]) {
+        bench(T, 4, 32, 32)
+        T = T * 4
+    }
+} else if len(a) == 2 {
+    let f = a[0]
+    let o = run(load_tensor(f + "#qt", "int64", 3), load_tensor(f + "#kt", "int64", 3), load_tensor(f + "#V", "int64", 3),
+                load_tensor(f + "#B", "int64", 2), load_tensor(f + "#A", "int64", 2))
+    save_tensor(a[1], o)
+    print(format("{} tokens, {} heads: o saved to {}", shape(o)[0], shape(o)[1], a[1]))
+}

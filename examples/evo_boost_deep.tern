@@ -9,7 +9,12 @@
 #
 #     uv run python evo/int_es.py export                      # data/evo/*.npy (int8 pixels 0..127)
 #     uv run python -m tern examples/evo_boost_deep.tern [steps layers hidden batch eta gamma mshift seed out data
-#                                                       method seconds eval_every wd sq acc]
+#                                                       method seconds eval_every wd sq acc bpv]
+#
+# bpv (method bp only) adds parts of the float backward that the integer baseline leaves out, as bits:
+#   1  the standardization's scale term: the local step H g - rowsum(g) - floor(H c rowsum(g c) / S)
+#      (float std_backward's y mean(dy y), exact in int128), so the step is orthogonal to c as well as to 1
+#   2  the per-example 1 / sd: each row's local step scaled by 2^30 / isqrt(S / H)
 import trit_update as U
 
 let a = args()
@@ -38,6 +43,8 @@ let WD = arg(13, 0)               # rate warmdown: linear decay over the last WD
 let SQ = arg(14, 0)               # 1: the squared hinge
 let ACC = arg(15, 0)              # 5: the trit update's accumulator at 5 fractional bits (int8), else whole levels
 if ACC != 0 && ACC != 5 { panic("evo_boost_deep: acc is 0 or 5") }
+let BPV = arg(16, 0)
+if BPV < 0 || BPV > 3 { panic("evo_boost_deep: bpv is 0..3") }
 let A0 = 2863311531              # 2/3 * 2^32: density of nonzero trits at init
 
 let X = load_tensor(DATA + "/xtr.npy", "int8", 2)
@@ -195,6 +202,13 @@ fn bp_grads(G, hs, cs, oy) {
         let (c, sq) = cs[l]
         let gc = dt * mask(le(c * c * (4 * H), sq * 9))     # the straight-through window |y| <= 3/2
         let gp = gc * H - reshape(tsum(gc), [B, 1])
+        if BPV % 2 != 0 {                               # minus the component along c: H c rowsum(g c) / S
+            let gcc = reshape(tsum(cast(gc * c, "int128")), [B, 1])
+            gp = gp - cast(floordiv(cast(c, "int128") * gcc * H, cast(max(sq, 1), "int128")), "int64")
+        }
+        if BPV >= 2 {                                   # the per-example 1 / sd
+            gp = cast(floordiv(cast(gp, "int128") * 1073741824, cast(isqrt(floordiv(sq, H)) + 1, "int128")), "int64")
+        }
         G[l] = fit30(transpose(hs[l]) @ gp)
         if l > 0 { dt = fitb(gp @ transpose(cast(M[l], "int64")), 20) }
         l = l - 1

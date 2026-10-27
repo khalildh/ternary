@@ -1,0 +1,6 @@
+mixers=gdn pairs=32 fused=1 T=48 dim=64 dk=32 dt=8 off=conv tern=0 vbits=0 beta2=0 seed=0 | params 68k | state per head {'gdn': 1024} | 2000 x 32
+step   500 | loss 4.8672 | recall 32:0.007 | 19s
+step  1000 | loss 1.4849 | recall 32:0.795 | 31s
+step  1500 | loss 0.6591 | recall 32:0.880 | 43s
+step  2000 | loss 0.5715 | recall 32:0.890 | 55s
+RESULT mixers=gdn pairs=32 fused=1 T=48 dim=64 dk=32 dt=8 off=conv tern=0 vbits=0 beta2=0 seed=0 params=68262 recall=0.890 best=0.890 r32=0.890 time=55s

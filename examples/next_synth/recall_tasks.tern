@@ -1,0 +1,294 @@
+# Recall evaluations at fixed lengths and depths (docs/long_context_phase.md §1 item 2, docs/modelbench.md): the
+# recall documents of examples/next_synth/recall.tern turned into modelbench "target" items ({"context": ...,
+# "target": ...}: greedy exact match and log-likelihood of the answer), each item exactly fitted to a token budget in
+# the 3^11 tokenizer (data/next/tokenizer.json: len(encode(context)) + len(encode(target)) <= L, the count
+# modelbench's tasks bench scores, and >= 88 % of L), with the planted fact at depth 10 / 50 / 90 % of the filler.
+# Filler and books are held-out text (never the train side): data/next-pile/tmp/filler.valid.txt (FineWeb-Edu,
+# Wikipedia, Cosmopedia held-out documents) and data/mix/text/gutenberg.valid.txt (held-out books). NEVER_TRAIN
+# (bench/tasks.py): evaluation files only, never in a training mix.
+#
+#   recall_tasks.tern OUTDIR SEED FILLER BOOKS TOKENIZER [lens=1024,2048,4096,8192] [n=99]
+#                     [kinds=passkey,locks,mqar,bookqa]
+#
+# writes OUTDIR/next_recall_<kind>_<L>.jsonl: n items (n / 3 per depth, in depth order), each with its "kind",
+# "len" (L), "depth" (10 / 50 / 90) and "tokens" (the measured count). Kinds:
+#   passkey  one pass key ("The pass key is K. Remember it. K is the pass key.") at the depth; asked at the end:
+#            "... What is the pass key? The pass key is" -> " K."
+#   locks    2-5 pass keys for named locks, the asked one at the depth (the others at random depths)
+#   mqar     a block of 16 key : value pairs ("Remember these pairs.") at the depth, then the first query:
+#            "... from the pairs above:\nkey :" -> " value"
+#   bookqa   a held-out book passage; a sentence starting near the depth is begun in the question and its rest is
+#            the target ("Answer: \"..." -> " rest of the sentence\"")
+# Every (kind, L) file is seeded by SEED, the kind and L only: regenerating one file gives the same bytes.
+#
+#   uv run python -m tern.compiler examples/next_synth/recall_tasks.tern -o build/recall_tasks
+#   ./build/recall_tasks data/tasks 7 data/next-pile/tmp/filler.valid.txt data/mix/text/gutenberg.valid.txt \
+#       data/next/tokenizer.json
+
+import util
+import recall
+import bpe
+import json
+
+let argv = args()
+if len(argv) < 5 {
+    print("usage: recall_tasks.tern OUTDIR SEED FILLER BOOKS TOKENIZER [lens=..] [n=..] [kinds=..]")
+    exit(2)
+}
+fn kv(key: str, d: str) -> str {
+    for a in argv {
+        if starts_with(a, key + "=") { return substr(a, len(key) + 1, len(a)) }
+    }
+    return d
+}
+let outdir = argv[0]
+let seed = parse_int(argv[1])
+let tk = expect(bpe.load(argv[4]), "recall_tasks: no tokenizer")
+let lens = []
+for s in split(kv("lens", "1024,2048,4096,8192"), ",") { push(lens, parse_int(trim(s))) }
+let n_items = parse_int(kv("n", "99"))
+let kinds = split(kv("kinds", "passkey,locks,mqar,bookqa"), ",")
+let DEPTHS = [10, 50, 90]
+let KINDS = ["passkey", "locks", "mqar", "bookqa"]
+let LOW = 88                                     # an item has at least LOW % of its budget L
+
+fn ntok(ctx: str, tgt: str) -> int { return len(bpe.encode(tk, ctx)) + len(bpe.encode(tk, tgt)) }
+
+fn bytes_of(paras: list[str]) -> int {
+    let n = 0
+    for p in paras { n = n + len(p) + 1 }
+    return n
+}
+
+# where d % of paras' bytes falls, as (paragraph i, cut c): the sentence boundary of paras[i] nearest to that byte
+# (c = 0 its start, len its end, else a j after ". " / "? " / "! ": the paragraph splits into [0, j) and (j, len))
+fn at_depth(paras: list[str], d: int) -> (int, int) {
+    let total = bytes_of(paras)
+    let want = util.fdiv(d * total, 100)
+    let acc = 0
+    for i in 0..len(paras) {
+        let p = paras[i]
+        if want <= acc + len(p) | i == len(paras) - 1 {
+            let off = want - acc
+            let best = 0
+            if off > len(p) - off { best = len(p) }
+            for j in 1..len(p) {
+                if p[j] == 32 & (p[j - 1] == 46 | p[j - 1] == 63 | p[j - 1] == 33) & abs(j - off) < abs(best - off) {
+                    best = j
+                }
+            }
+            return (i, best)
+        }
+        acc = acc + len(p) + 1
+    }
+    return (0, 0)
+}
+
+# paras with lines[k] planted as lines of their own at depth depths[k] (by bytes of paras, at a sentence boundary:
+# a paragraph cut there becomes two lines); several at one place in their order
+fn plant_at(paras: list[str], lines: list[str], depths: list[int]) -> list[str] {
+    let at = []
+    for d in depths { push(at, at_depth(paras, d)) }
+    let out = []
+    for i in 0..len(paras) {
+        let p = paras[i]
+        let cuts = []
+        for k in 0..len(lines) {
+            if at[k].0 == i & -has(cuts, at[k].1) { push(cuts, at[k].1) }
+        }
+        sort(cuts)
+        let a = 0
+        for c in cuts {
+            if c > a { push(out, substr(p, a, c)) }
+            for k in 0..len(lines) {
+                if at[k].0 == i & at[k].1 == c { push(out, lines[k]) }
+            }
+            a = c
+            if c > 0 & c < len(p) { a = c + 1 }               # (the space after the sentence's end)
+        }
+        if a < len(p) { push(out, substr(p, a, len(p))) }
+    }
+    return out
+}
+
+# the context and target of a filler kind: pay = [the question's subject, the answer, the planted lines...],
+# deps the planted lines' depths
+fn build(kind: str, paras: list[str], pay: list[str], deps: list[int]) -> (str, str) {
+    let doc = join(plant_at(paras, slice(pay, 2, len(pay)), deps), "\n")
+    if kind == "passkey" { return (doc + "\n\nWhat is the pass key? The pass key is", " " + pay[1] + ".") }
+    if kind == "locks" {
+        return (doc + "\n\n" + format("What is the pass key for the {}? The pass key for the {} is", pay[0], pay[0]),
+                " " + pay[1] + ".")
+    }
+    return (doc + "\n\nThe values of these keys, from the pairs above:\n" + pay[0] + " :", " " + pay[1])
+}
+
+fn passkey_pay(d: int, pay: list[str], deps: list[int]) {
+    let k = str(rand_int(1000000, 9999999))
+    push(pay, "pass key")
+    push(pay, k)
+    push(pay, format("The pass key is {}. Remember it. {} is the pass key.", k, k))
+    push(deps, d)
+}
+
+fn locks_pay(d: int, pay: list[str], deps: list[int]) {
+    let n = rand_int(2, 5)
+    let locks = []
+    for l in recall.LOCKS { push(locks, l) }
+    shuffle(locks)
+    let vals = []
+    for i in 0..n { push(vals, recall.key_value()) }
+    push(pay, locks[0])
+    push(pay, vals[0])
+    for i in 0..n {
+        push(pay, format("The pass key for the {} is {}. Remember it.", locks[i], vals[i]))
+        if i == 0 { push(deps, d) } else { push(deps, rand_int(0, 100)) }
+    }
+}
+
+fn mqar_pay(d: int, pay: list[str], deps: list[int]) {
+    let pool = []
+    for w in recall.KEYS { push(pool, w) }
+    shuffle(pool)
+    let pairs = []
+    let vals = []
+    for i in 0..16 {
+        push(vals, str(rand_int(10, 9999)))
+        push(pairs, format("{} : {}", pool[i], vals[i]))
+    }
+    let q = rand_int(0, 15)
+    push(pay, pool[q])
+    push(pay, vals[q])
+    push(pay, "Remember these pairs.\n" + join(pairs, "\n") + "\n")
+    push(deps, d)
+}
+
+# One filler item of at most L tokens (and at least LOW % of L): (context, target, tokens)
+fn filler_item(src: list[str], kind: str, L: int, d: int) -> (str, str, int) {
+    let budget = L * 46 / 10
+    while true {
+        let pay = []
+        let deps = []
+        if kind == "passkey" { passkey_pay(d, pay, deps) } else if kind == "locks" { locks_pay(d, pay, deps) } else {
+            mqar_pay(d, pay, deps)
+        }
+        let paras = recall.filler(src, budget)
+        let go = true
+        while go & len(paras) > 1 {
+            let (ctx, tgt) = build(kind, paras, pay, deps)
+            let n = ntok(ctx, tgt)
+            if n <= L {
+                if n * 100 >= LOW * L { return (ctx, tgt, n) }
+                budget = budget * L / n + 64                   # (too short: a longer draw next time)
+                go = false
+            } else {
+                # drop paragraphs from the end: the bytes of the excess tokens at this text's bytes per token
+                let need = util.fdiv((n - L) * len(ctx), n) + 1
+                let dropped = 0
+                while dropped < need & len(paras) > 1 {
+                    dropped = dropped + len(paras[len(paras) - 1]) + 1
+                    pop(paras)
+                }
+            }
+        }
+    }
+    return ("", "", 0)
+}
+
+# the start of the paragraph holding byte i of t (after its "\n\n"; 0 for the first)
+fn para_start(t: str, i: int) -> int {
+    let j = min(i, len(t) - 1)
+    while j > 1 {
+        if t[j - 1] == 10 && t[j - 2] == 10 { return j }
+        j = j - 1
+    }
+    return 0
+}
+
+# the last "\n\n" of t at or before byte i (-1 without)
+fn para_end(t: str, i: int) -> int {
+    let j = min(i, len(t) - 2)
+    while j >= 0 {
+        if t[j] == 10 && t[j + 1] == 10 { return j }
+        j = j - 1
+    }
+    return -1
+}
+
+# One bookqa item: a passage cut to the budget, a good sentence of >= 8 words starting within 8 % of depth d, its
+# first 30-60 % of words in the question and the rest as the target
+fn book_item(books: list[str], L: int, d: int) -> (str, str, int) {
+    let budget = L * 43 / 10
+    while true {
+        let po = recall.passage(books, budget)
+        if is_none(po) { continue }
+        let p = unwrap(po)
+        let go = true
+        while go {
+            let lo = para_start(p, max(0, len(p) * (d - 8) / 100))
+            let hi = len(p) * (d + 8) / 100
+            let ss = recall.sentences(p, lo, hi)
+            let cands = []
+            for s in ss {
+                if s.0 * 100 >= (d - 8) * len(p) && recall.good(p, s) && len(split(recall.flat(substr(p, s.0, s.1)), " ")) >= 8 {
+                    push(cands, s)
+                }
+            }
+            if len(cands) == 0 {
+                go = false
+            } else {
+                let s = cands[rand_int(0, len(cands) - 1)]
+                let words = split(recall.flat(substr(p, s.0, s.1)), " ")
+                let h = rand_int(len(words) * 3 / 10, len(words) * 6 / 10)
+                let ctx = p + "\n\n" + format("Question: In the text above, a sentence begins \"{} ...\". How does it go on?\nAnswer: \"...", join(words[0..h], " "))
+                let tgt = " " + join(words[h..len(words)], " ") + "\""
+                let n = ntok(ctx, tgt)
+                if n <= L {
+                    if n * 100 >= LOW * L { return (ctx, tgt, n) }
+                    budget = budget * L / n + 64
+                    go = false
+                } else {
+                    let need = util.fdiv((n - L) * len(ctx), n) + 1
+                    let e = para_end(p, len(p) - need)
+                    if e <= 0 { go = false } else { p = trim(substr(p, 0, e)) }
+                }
+            }
+        }
+    }
+    return ("", "", 0)
+}
+
+let src = recall.load_docs(argv[2])
+let books = recall.load_docs(argv[3])
+if -file_exists(outdir) { panic(format("recall_tasks: no directory {}", outdir)) }
+for kind in kinds {
+    let ki = 0
+    while ki < len(KINDS) && KINDS[ki] != kind { ki = ki + 1 }
+    if ki == len(KINDS) {
+        print("unknown kind " + kind)
+        exit(2)
+    }
+    for L in lens {
+        rand_seed(seed * 100000 + ki * 20000 + L)
+        let t0 = clock_ns()
+        let path = format("{}/next_recall_{}_{}.jsonl", outdir, kind, L)
+        let lines = []
+        let lo = L
+        let tot = 0
+        for d in DEPTHS {
+            for _ in 0..util.fdiv(n_items, 3) {
+                let item = ("", "", 0)
+                if kind == "bookqa" { item = book_item(books, L, d) } else { item = filler_item(src, kind, L, d) }
+                let (ctx, tgt, n) = item
+                lo = min(lo, n)
+                tot = tot + n
+                push(lines, json.dump(json.JObj([("context", json.JStr(ctx)), ("target", json.JStr(tgt)),
+                                                 ("kind", json.JStr(kind)), ("len", json.JInt(L)),
+                                                 ("depth", json.JInt(d)), ("tokens", json.JInt(n))])))
+            }
+        }
+        write_file(path, join(lines, "\n") + "\n")
+        print(format("{{\"file\": \"{}\", \"items\": {}, \"tokens_min\": {}, \"tokens_mean\": {}, \"secs\": {}}}", path,
+                     len(lines), lo, tot / max(1, len(lines)), (clock_ns() - t0) / 1000000000))
+    }
+}
