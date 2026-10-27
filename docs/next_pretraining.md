@@ -295,6 +295,73 @@ gate, a short convolution and an output gate. Not decided: it waits on the retro
    global → softmax. Optionally `dual` local heads, so one checkpoint can still run them as windowed softmax if the
    linear mode disappoints.
 
+## Sparse gate on the FFN codes (privileged basis; candidate, A/B prepared 2026-10-27)
+
+**Idea.** Gate the triadic FFN's codes per coordinate, so that the raw code coordinates become a privileged basis:
+keep the K largest |p| of each code half (top-k) or the positive ones (ReLU), zero the rest. Implemented as a trainer
+option, off by default (bit for bit today's integers when off).
+
+**Motivation** (docs/recursive_generalization.md, PR #162, on runs/next6/step_317449). The FFN computes x = l2norm(P_x h),
+y = l2norm(P_y h), out = √D0 C (x ⊗ y). The l2norm is rotation-invariant and the cube is bilinear, so rotations x → R x,
+y → S y with C → C (Rᵀ ⊗ Sᵀ) give the same function: nothing makes the raw coordinates special. Measured:
+
+- Judge-free proxy (share of a unit's top 100 contexts taken by its most common token / effective tokens): raw
+  coordinates 0.20 / 31, 0.16 / 40, 0.15 / 47 at layers 2 / 6 / 10; random directions in the same halves 0.20 / 33,
+  0.17 / 39, 0.14 / 45. A raw coordinate is exactly as token-selective as a random direction.
+- Blind simulation (Goodfire-comparable protocol): raw codes 10% one main job / 0% related / 25% unrelated / 65%
+  unexplained. TopK SAE features (640 latents, k 8) on the same codes: 87% / 3% / 3% / 8%.
+
+So the code space holds clean directions, but not along its coordinates. A per-coordinate nonlinearity breaks the
+rotation symmetry, as ReLU / GELU do in a standard MLP. The hope is that the raw coordinates then become as clean as
+the SAE features, at little or no loss cost.
+
+**Variants** (`codegate=topk:K | relu`, `codegate_pos=post | pre`; kept in RUN/codegate.npy as [mode, K, pos]).
+Implemented in tern/intref_hybrid.py `gated_codes` / `codes_bwd`, the CPU tensor code and the GPU kernels `cgate` /
+`zero_where8` / `zero_where32` in examples/hybrid_int_model.tern and hybrid_int_kernels.tern. Tests:
+tests/test_hybrid_codegate.py.
+
+- **post**: the codes as today, with the l2norm over the whole half, then c8 := 0 off the kept coordinates. The kept
+  codes keep their unit, so a code's norm is ≤ 1 and varies with how much mass the gate drops.
+- **pre**: p := 0 off the kept coordinates, then the l2norm over the kept ones. The codes stay unit vectors.
+- **topk:K**: K of F per half (ties in index order, as tern's `topk`). The sparsity is fixed, and no unit can die
+  for good: the top K are always kept, though a coordinate can be rarely chosen.
+- **relu**: p > 0. The sparsity is learned and a coordinate can die. pre-ReLU is the closest to a standard MLP.
+- Backward: the gradient goes only through the kept coordinates, as read from the tape. post: dc := 0 where c8 = 0,
+  before the l2norm's backward; pre: dp := 0 where the gated p = 0, after it. That is the exact derivative of the gate
+  as a fixed mask. A kept coordinate whose c8 rounds to 0 passes no gradient either.
+- The pair code x ⊗ y keeps its K² (top-k) nonzero pairs. At K = 20 the cube's input is 6% dense, so the sparse cube
+  (docs/integer_hybrid.md "Sparse pairs") with a zero threshold would skip 94% of the pairs exactly.
+
+**Risks.**
+
+- Loss cost. Each half has 80 coordinates; top-k 20 keeps 25% of them and 6% of the pairs.
+- Dead coordinates under relu.
+- With post, the codes' norm varies: the cube sees x ⊗ y with |x|, |y| ≤ 1, a second gain the model must learn
+  around. With pre, the l2norm amplifies the kept coordinates when the gate drops most of the mass.
+- top-k's ranking is discontinuous: the straight-through mask ignores the ranking change, and the integer trainer's
+  quantized gradients could make it noisy.
+- Support. The GPU decoder (hybrid_int_gen / modelbench on Metal: the fused dn_cube / dn_pairs kernels) does not gate
+  yet and refuses a gated model. The CPU decoder, the reference decoder (chat's numpy backend), eval, acts / splice and
+  the trainer's GPU path do gate.
+
+**A/B plan** (scripts/research_codegate/ab.sh; measures in proxy.py).
+
+- Four arms from scratch on data/next-pile with the two-level head (data/next/groups.npy): base, topk:40 post,
+  topk:20 post, relu pre.
+- Model: d384, 6 layers, 6 heads, F 80 (next6's F). Batch 16 × 256 tokens, 60M tokens per arm, cos schedule, seed 1:
+  the same data order in every arm.
+- Measured per arm:
+  - the val loss (the trainer's eval, 2M tokens);
+  - the mean kept fraction and the dead coordinates (nonzero at < 0.1% of the positions);
+  - the judge-free proxy above, raw coordinates against random directions, on 2,000 held-out 64-token windows of
+    next-pile's valid.bin (every layer).
+- Go if a gated arm costs ≤ ~0.02 nats of val loss and its raw coordinates are clearly more selective than random
+  directions (top-1 share up by ≥ 0.05, or the share of units ≥ 0.5 doubled). Then run the blind simulation of PR #162
+  on that arm's raw coordinates, and on base's SAE features as the reference.
+- No-go if every arm's raw coordinates still tie random directions: then the basis is not privileged even with a
+  gate, and the SAE stays the unit of interpretation.
+- The CPU smoke (SMOKE=1: d64, 2 layers, F 80, 20 steps) trains every arm.
+
 ## A trit vocabulary table (embedding / tied head)
 
 A trit E (32768 x 768, the tied input embedding and output head; int8 rows today) would cut the export by ~20 MB and
