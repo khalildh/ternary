@@ -647,8 +647,10 @@ def generate_steered(chat, st, backend, ids, p, stream, max_len, tools=False):
     model's numpy reference), the degeneration check (a `reset` event, then the reply again without steering), the
     model's tool calls (tools: self-steering), the decay; a `steering` event before `done`."""
     from chat.engine import TextStream, steering_backend
-    before = st.strengths()
-    vecs = st.layer_vectors()
+    lock = _state(chat)["lock"]            # the session's state changes under it (POST /api/steer may come meanwhile)
+    with lock:
+        before = st.strengths()
+        vecs = st.layer_vectors()
     gb = backend
     if vecs:
         gb = steering_backend(backend)
@@ -668,17 +670,21 @@ def generate_steered(chat, st, backend, ids, p, stream, max_len, tools=False):
         return "".join(text), done
 
     reply, done = yield from run(gb, (vecs, len(ids) - 1) if vecs else None)
-    st.generated()
+    with lock:
+        st.generated()
     degenerate = None
     if before and is_degenerate(strip_tool_calls(reply)):
         degenerate = reply
-        st.drop_all()
+        with lock:
+            st.drop_all()
         yield {"type": "reset", "reason": "degenerate"}
         reply, done = yield from run(backend, None)
-    results = st.run_tools(reply) if tools else []
-    st.decay()
-    yield {"type": "steering", "before": before, "after": st.strengths(), "results": results, "degenerate": degenerate,
-           **st.status()}
+    with lock:
+        results = st.run_tools(reply) if tools else []
+        st.decay()
+        ev = {"type": "steering", "before": before, "after": st.strengths(), "results": results,
+              "degenerate": degenerate, **st.status()}
+    yield ev
     if done is not None:
         yield done
 
