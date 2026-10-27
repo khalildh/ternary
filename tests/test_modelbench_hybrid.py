@@ -397,7 +397,7 @@ def long_ckpt(tmp_path_factory):
     return d
 
 
-def long_attn_runs(ckpt, tmp_path, binary=None):
+def long_attn_runs(ckpt, tmp_path, binary=None, dev="cpu"):
     """--attn stored, recompute by chunks of 32 query rows (4 per window), auto above T 64 (one chunk of 128)."""
     tmp_path.mkdir(parents=True, exist_ok=True)
     data = np.random.default_rng(8).integers(0, 70, (2, 121))
@@ -408,7 +408,7 @@ def long_attn_runs(ckpt, tmp_path, binary=None):
     for name, extra in (("stored", ["--attn", "stored"]), ("chunks", ["--attn", "recompute", "--attn-chunk", 32]),
                         ("auto", ["--attn-from", 64])):
         out = tmp_path / f"{name}.jsonl"
-        tern(*common, *extra, "--out", out, binary=binary)
+        tern(*common, *extra, "--out", out, binary=binary, dev=dev)
         (recs[name],) = records(out)
     return recs
 
@@ -440,3 +440,16 @@ def test_recomputed_attention_compiled_cpu(long_ckpt, tmp_path):
     for k in c:
         same_scores(c["stored"], c[k])
         same_scores(i[k], c[k])
+
+
+@pytest.mark.skipif(not on_metal, reason="needs clang and Metal on Apple Silicon")
+def test_recomputed_attention_gpu(long_ckpt, tmp_path):
+    """The GPU path (TERN_DEVICE=gpu: the attn=recompute forward kernels in a forward-only context, chunks of 32 and
+    auto) == stored on the GPU == the CPU's numbers."""
+    exe = tmp_path / "bench"
+    build(PROG.read_text(), str(exe), str(PROG))
+    g = long_attn_runs(long_ckpt, tmp_path / "g", binary=exe, dev="gpu")
+    c = long_attn_runs(long_ckpt, tmp_path / "c", binary=exe)
+    for k in g:
+        same_scores(g["stored"], g[k])
+        same_scores(c[k], g[k])
