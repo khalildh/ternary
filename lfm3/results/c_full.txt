@@ -1,0 +1,1 @@
+layers swa,swa,glob,swa,swa,glob,swa,glob params 2.03M
