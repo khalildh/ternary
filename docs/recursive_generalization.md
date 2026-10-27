@@ -270,3 +270,55 @@ Contradicts or qualifies:
   strength) is coarse.
 - lens/explain.py's own audit (positives / near misses written from the explanation) was not run: with no Claude
   calls or server here, the predicate scoring stands in for it.
+
+## Follow-up: a protocol comparable to Goodfire's (pre-registered 2026-10-27, before any v2 unit was looked at)
+
+The pilot's explanations were keyword rules scored by detection, its split was by window, and its thresholds were
+loosened while judging. The follow-up redoes the classification under one protocol for every kind, closer to Goodfire's
+and OpenAI's automated interpretability (Bills et al. 2023: explain, then *simulate*). Scripts: scripts/research_recgen/
+v2_*.py; outputs under runs/recgen/v2/.
+
+**Split by document.** valid.bin's documents end with <|endoftext|> (id 0). Each document goes to A (70%) or B (30%) by a
+fixed hash of its index; a window is kept only if every document it touches is in the same split.
+
+**Units** (fixed seeds, layers 2 / 6 / 10):
+- (a) raw code coordinates: 20 of the pilot's 45 (random subset);
+- (b) top bilinear units: 20 of the pilot's 40 non-boundary top-15 units (random subset);
+- (c) attention heads: 20 of the 24 (random subset);
+- (d) sparse-dictionary features: no dictionary trained on next6 exists (sae/ and runs/ hold MLX-trained SAEs of older
+  checkpoints, and MLX is off-limits beside the training run), so a small TopK SAE is trained here on the CPU, in numpy,
+  per layer, on the 160-dimensional codes a^ (x | y) of split-A documents only: 640 latents, k = 8, Adam, unit-norm
+  decoder columns. 40 features drawn at random from the alive ones (firing on >= 0.1% of A tokens), ~13 per layer;
+- (e) bilinear units across the spectrum: 40 output directions u_k of C drawn uniformly at random from ranks 15..767
+  (stratified: ~13 per layer), each with its M_u's top singular pair, activation as (b). Clean rate is reported by rank
+  bin (15-99, 100-299, 300-767).
+
+**Boundary units.** A unit whose top 20 A contexts are >= 50% <BOS> / <|end|> is a boundary unit: reported separately,
+left out of every count.
+
+**Judging (A only).** Per unit the judge sees its 20 top A contexts (one per window, the token marked, 12 tokens before,
+3 after; for heads also the most-attended key), writes a natural-language explanation as one to three jobs, and labels
+each of the 20 contexts with the job that covers it (or none). Classes, applied as written:
+1. **one job**: one job covers >= 16 of the 20 (>= 80%) and no other job covers >= 3;
+2. **related jobs**: two or more jobs each cover >= 3 (>= 15%), together >= 16, and the judge names the shared feature
+   (axis: surface / semantic / syntactic / format);
+3. **unrelated jobs**: the same coverage, no shared feature named;
+4. **unexplained**: the jobs together cover fewer than 16.
+
+**Simulation (B only, blind).** Per unit, 8 snippets of 14 tokens from B, in a shuffled order: 4 around the maximum of
+4 windows drawn from the unit's 20 top B windows (the maximum at a random offset 4..13 of the snippet) and 4 at random B
+positions. The judge, seeing only the explanation and the tokens, writes a predicted activation 0-10 for every token
+(unlisted tokens: 0) in runs/recgen/v2/pred_<kind>.txt *before* the true activations are read (they are in a separate
+key file, opened only by v2_score.py). Scores: the Pearson correlation of predicted and true activations over the unit's
+112 tokens (true: the pole-signed activation clipped at 0; for heads |O_h| as is), and the detection AUROC of each
+snippet's maximum prediction (top snippets vs random ones). **An explanation fails if its detection AUROC is below 0.75**;
+a failing unit is counted unexplained, whatever its class on A. Correlation is reported, not used as a gate.
+
+**Audit.** On a subset (2 units of each kind, chosen after judging, before testing), lens/explain.py's protocol: 4
+positives and 4 near misses written from the explanation alone, plus 2 distant controls, committed before they are run;
+shares against the unit's maximum over all 4096 windows, scored with lens/explain.py's `report` (STRONG 0.30, the
+win / lose separation rule). The texts run through scripts/research_recgen/common.py's exact forward (lens/explain.py's
+server path computes the full 177,147-wide head at every position, beyond the memory budget here).
+
+**The Goodfire-comparable table** maps one job -> "one main job", related -> "two related jobs", and reports unrelated and
+unexplained separately (Goodfire's unexplained 2-4% would include both), with 95% Wilson intervals.
