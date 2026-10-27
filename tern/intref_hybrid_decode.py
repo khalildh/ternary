@@ -139,7 +139,9 @@ class Decoder:
     scores read s_q s_j (n_q . n_j), the same integers as (q^ . k^_j): the training forward with H.q_quant's q.
     window: local / global attention (H.window_layout's vector [S, W(l, h)...]; window_of; None: all global): a local
     head's query at position p reads the cached keys j with p - j < W and the sinks j < S (the training forward's
-    mask; the cache keeps every position, the attention reads only those)."""
+    mask; the cache keeps every position, the attention reads only those).
+    steer: activation steering (lens/steer.py), None or {layer l: (D,) int64}: added (clamped) to the residual after
+    layer l at the positions fed while it is set."""
 
     def __init__(self, cfg, par, rows=1, tmax=None, thr=None, yarn=None, qlevels=0, yarn_t0=0, window=None):
         if yarn is None:
@@ -158,6 +160,7 @@ class Decoder:
         self.KT, self.VT = np.zeros(shp, np.int8), np.zeros(shp, np.int8)
         self.KS, self.VS = np.zeros(shp[:4], np.int32), np.zeros(shp[:4], np.int32)
         self.pos = 0
+        self.steer = None
 
     def step(self, tok):
         """Feed tok (R ids) at the current position: the logits (R, V) Q16 of the next token."""
@@ -236,6 +239,8 @@ class Decoder:
             _, c8, ac, _ = H.gated_codes(pp, cfg, getattr(cfg, "codegate", None))
             xy, axy = H.pair(c8, ac, cfg)
             x = H.cube(xy, axy, self.W8[f"{l}.C"], self.e[f"{l}.C"], xm, cfg, None if self.thr is None else self.thr[l])
+            if self.steer is not None and l in self.steer:
+                x = H.clampc(x + self.steer[l], H.I32MAX)
         xl = x if bidir else x[N - Rr:]
         fq, fa, _ = RT.inorm(xl, self.g["gf"], cfg.D0)
         if not bidir:

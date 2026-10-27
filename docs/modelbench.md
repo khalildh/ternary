@@ -263,6 +263,17 @@ scored, the most probable first, until one holds a token above. `lm` (top-5, cal
 (max |difference| 0) and the same greedy credits; 100 items of each task the same item-by-item results; HellaSwag 300
 items 163 s -> 15 s, LAMBADA 300 items 243 s -> 6 s, next_recall 20 items 58 s -> 3.6 s, every standard task file
 at 100 items 213 s -> 19 s (the forward is most of what is left).
+Long windows (a checkpoint trained at T = 8192, e.g. next6-l8): `--attn stored|recompute|auto` (default `auto`:
+`recompute` for the windows of T > `--attn-from`, default 2048; `--attn-chunk C`, a multiple of 32 up to 1024, default
+0: auto) picks the score forward's attention. `stored` keeps the whole window's scores and probabilities, B·H·T²·10
+bytes on the GPU (int64 scores + uint16 probabilities: 5.4 GB at T 8192 on d768 H8) and about 5 B·H·T²·8 bytes of
+temporaries on the CPU; `recompute` runs it by chunks of C query rows (`HM.set_infer_attn`: on the GPU the trainer's
+`attn=recompute` forward kernels, on the CPU `attend_rows`), B·H·C·T·10 bytes (0.34 GB at T 8192, C 512), with the
+same integers (`tests/test_modelbench_hybrid.py` `test_recomputed_attention_*`: stored == chunks of 32 == auto with
+windows and YaRN, interpreter and compiled). Contexts of T > 1024 are not cached: only the last one is kept (before,
+a 4096 and an 8192 context lived side by side). A T 8192 context still holds ~2.8 GB of per-layer activations (d768
+L12, GPU), so an 8192-token task needs ~4.5 GB with the parameters (was ~12 GB, swapping on a 24 GB Mac). On the
+CPU the head's rows dominate at long T (~4 GB RSS at T 1024 on next6-l8 either way): use the GPU there.
 `--sparse THR.npy` (adapter and `bench.run`; the chat checks too) zeroes the cube's weak pairs by per-pair thresholds
 in `score` and the decoder alike (docs/integer_hybrid.md "Sparse pairs"): the run's name gets ` sparse=THR`, and only
 the decoder is faster (`speed`'s `tg_tok_s`, `tpot_ms`); `score` stays a dense GEMM on the zeroed pair code.

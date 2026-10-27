@@ -163,3 +163,14 @@ def test_score(exe, ckpt, tmp_path, dev):
         lp = gl[g] - gl.max() - np.log(np.exp(gl - gl.max()).sum())
         lp += lg[y] - lg[m].max() - np.log(np.exp(lg[m] - lg[m].max()).sum())
         assert abs(got[t] - lp) < 1e-9, t
+
+
+def test_chat_backend_two_level(ckpt):
+    """chat/engine.py HybridRefBackend (the chat's reference, which steered turns run on: lens/steer.py) draws a
+    two-level head's tokens as HD.generate does: the group, then the token."""
+    from chat.engine import HybridRefBackend
+    from chat.sampling import Params
+    for temp, top_k, seed in (("2.0", 5, 11), ("0", 0, 0)):
+        p = Params(max_new=6, temp=float(temp), top_k=top_k, seed=seed, stop=())
+        got = [e["id"] for e in HybridRefBackend(ckpt).generate(PROMPT[:4], p) if e["type"] == "token"]
+        assert got == ref_tokens(ckpt, 6, HD.q16(temp), top_k, seed, 1)[0]

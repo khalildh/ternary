@@ -38,7 +38,8 @@ ternary-weight LLMs, on Apple Silicon. Background and goals: `ternary_project_br
 - `lens/` — interpretability tools for the integer models, run through the chat engine: the inspector
   (`lens/inspector.py`, `lens/static/inspect.html`, `/inspect`: activations, dictionary features, attribution graphs),
   sparse dictionaries, attribution and neuron graphs, tuned lens, patching, DLA, neurons, heads and sinks, NLAs
-  (`nla.py`, `nla_train.py`; MLX side in `nla/`), explanations, the MCP server (`python -m lens.mcp_server`, `.mcp.json`).
+  (`nla.py`, `nla_train.py`; MLX side in `nla/`), explanations, activation steering after Modulo (`steer.py`:
+  vectors, the controller, `/api/steer`; `docs/steering.md`), the MCP server (`python -m lens.mcp_server`, `.mcp.json`).
   `chat/<module>.py` are shims for the old paths (`python -m chat.<module>` still works).
 - `docs/LANGUAGE.md` — the language reference (executable: tested by `tests/test_docs.py`).
   `llms.txt` indexes the docs for agents. `docs/integer_*.md`, `docs/data_parallel.md`: integer
@@ -81,6 +82,8 @@ ternary-weight LLMs, on Apple Silicon. Background and goals: `ternary_project_br
   attribution, C's spectra, ablation validation, token atlas + `word` query, SAE/transcoder concept map
   (`python -m bilinear`, numpy CPU; `docs/bilinear.md`).
   `grow/` — exact, function-preserving growth of an integer hybrid checkpoint (more layers, wider FFN; `docs/grow.md`).
+  Low-rank adapters on the integer hybrid: `lora=R` (`tern/intref_hybrid.py` `Trainer(lora=)`, `lora_*` in
+  `examples/hybrid_int_model.tern`), `bake` (merge into the base); `docs/lora.md`, `scripts/research_lora/`.
   Energy-based models: `tern/std/energy.tern` (`import energy`: spin-1 units, exact integer energies; Hopfield
   memories, layered chains trained by equilibrium propagation / CHL / CD with the trit update), `ebm/` (numpy
   reference `ebm/ref.py`, RBM anomaly driver), `examples/energy_{hopfield,ep,rbm,digits}.tern`; `docs/energy.md`.
