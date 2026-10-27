@@ -322,7 +322,7 @@ def reference(cfg, W, x0, t):
     q, k, v = F.qkv_rows(cfg, W, x0[:t + 1], range(t + 1))
     x = x0[t]
     ms = (x * x).sum() / W["D0"] + 1e-5
-    ref = {"mean square": [ms], "1/rms": [1 / math.sqrt(ms)], "h": x / math.sqrt(ms) * W["ga"],
+    ref = {"mean square": [ms], "1/rms": [1 / math.sqrt(ms)], "h": x / math.sqrt(ms),
            "q": q[t] / math.sqrt(dh), "K": k.reshape(-1)}
     s = np.zeros(((t + 1) * D))
     pz = np.zeros(((t + 1) * D))
