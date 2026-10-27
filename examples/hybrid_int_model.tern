@@ -420,6 +420,30 @@ fn qlevels() { return ATT[4] }
 # straight through already); set_kvraw(0) quantizes again. The CPU path only (the GPU kernels read the levels).
 let KVRAW = [0]
 fn set_kvraw(on) { KVRAW[0] = on }
+# The sparse gate on the codes (the trainer's codegate= codegate_pos=; tern/intref_hybrid.py gated_codes, codes_bwd;
+# docs/next_pretraining.md "Sparse gate on the FFN codes"): CGATE = [mode, K, pos] (RUN/codegate.npy), mode 0 off
+# (the default: today's integers), 1 topk:K (per half-row keep the K largest |p|, equal values in index order), 2 relu
+# (keep p > 0); pos 0 post (c8 := 0 off the kept coordinates after the codes; backward: dc := 0 where c8 = 0), 1 pre
+# (p := 0 off them in PC before the codes; backward: dp := 0 where the gated p = 0). Every path (CPU, kernels).
+let CGATE = ints_zeros(3)
+fn set_codegate(mode, k, pos) {
+    if mode < 0 | mode > 2 | pos < 0 | pos > 1 { panic(format("codegate [{}, {}, {}]: mode 0..2, pos 0..1", mode, k, pos)) }
+    if mode == 1 & k < 1 { panic(format("codegate=topk:{}: K >= 1", k)) }
+    CGATE[0] = mode
+    CGATE[1] = k
+    CGATE[2] = pos
+}
+fn codegate() -> list[int] { return [CGATE[0], CGATE[1], CGATE[2]] }
+# the gate's keep mask (N, F) 0/1 of one half of the projections P (N, F)
+fn gate_keep(P: tensor[int64, 2]) -> tensor[int64, 2] {
+    if CGATE[0] == 2 { return cast(gt(P, 0), "int64") }
+    let N = shape(P)[0]
+    let F = shape(P)[1]
+    let K = CGATE[1]
+    if K > F { panic(format("codegate=topk:{}: K in 1..F ({})", K, F)) }
+    let idx = reshape(topk(abs(P), K) + col(range_t(N) * F), [N * K])
+    return reshape(scatter_add(zeros("int64", [N * F]), idx, idx * 0 + 1), [N, F])
+}
 # Local / global attention (docs/integer_hybrid.md "Local / global attention"; tern/intref_hybrid.py window_layout):
 # WIN[0] the window vector [S, W(0, 0), .., W(0, H - 1), .., W(NL - 1, H - 1)] (1 + NL H entries; RUN/window.npy): a
 # head with W > 0 is local, its query i attends to the keys j of the mask with |pos(i) - pos(j)| < W plus the sinks
@@ -1201,9 +1225,19 @@ fn codes(X: Ctx, l) {
     let cq = X.cfg.CQ
     for h in 0..2 {
         let P = cast(cols(X.PC[l], h * F, h * F + F), "int64")
+        let keep = P
+        if CGATE[0] != 0 { keep = gate_keep(P) }
+        if CGATE[0] != 0 & CGATE[2] == 1 {          # (the gate before the l2norm: PC gated in place)
+            P = P * keep
+            assign(cols(X.PC[l], h * F, h * F + F), cast(P, "int32"))
+        }
         let m = tmax(abs(P))
         let R = col(where(gt(m, 0), floordiv(cq * 4294967296, max(m, 1)), 0))
-        assign(cols(X.C8[l], h * F, h * F + F), cast(sign(P) * rshr(abs(P) * R, 32), "int8"))
+        if CGATE[0] != 0 & CGATE[2] == 0 {
+            assign(cols(X.C8[l], h * F, h * F + F), cast(sign(P) * rshr(abs(P) * R, 32) * keep, "int8"))
+        } else {
+            assign(cols(X.C8[l], h * F, h * F + F), cast(sign(P) * rshr(abs(P) * R, 32), "int8"))
+        }
         let n = isqrt(tsum(P * P) + EPS_CODE)
         assign(transpose(X.NC[l])[h], n)
         assign(transpose(X.AC[l])[h], floordiv(shl(m, 32), n * cq))
@@ -2139,6 +2173,9 @@ fn codes_bwd(X: Ctx, l, DXY: tensor[int32, 2], DP: tensor[int32, 2]) {
         let g = satc(rshr(rshr(sx, 8) * col(ac[1]), 24))
         if h == 1 { g = satc(rshr(rshr(sy, 8) * col(ac[0]), 24)) }
         let gi = cast(g, "int64")
+        if CGATE[0] != 0 & CGATE[2] == 0 {        # (the gate after the l2norm: dc only where c8 != 0)
+            gi = where(ne(contiguous(cols(c8, h * F, h * F + F)), 0), gi, 0)
+        }
         let P = cast(cols(X.PC[l], h * F, h * F + F), "int64")
         let Rn = floordiv(4611686018427387904, nc[h])
         let xh = rshr(P * col(Rn), 34)
@@ -2147,7 +2184,11 @@ fn codes_bwd(X: Ctx, l, DXY: tensor[int32, 2], DP: tensor[int32, 2]) {
         let mu = rshr(s, 28 - kk)
         let u = gi - rshr(xh * col(mu), 28)
         let t2 = max(bitlen(tmax(abs(u))) + bitlen(Rn) - 62, 0)
-        assign(cols(DP, h * F, h * F + F), satc(rshr(u * col(floordiv(Rn, pow2t(t2))), col(46 - t2))))
+        if CGATE[0] != 0 & CGATE[2] == 1 {        # (the gate before the l2norm: dp only where the gated p != 0)
+            assign(cols(DP, h * F, h * F + F), where(ne(P, 0), satc(rshr(u * col(floordiv(Rn, pow2t(t2))), col(46 - t2))), 0))
+        } else {
+            assign(cols(DP, h * F, h * F + F), satc(rshr(u * col(floordiv(Rn, pow2t(t2))), col(46 - t2))))
+        }
     }
 }
 
@@ -2709,7 +2750,14 @@ fn gpu_run(X: Ctx, P: Params, tok: tensor[int64, 1], emb: logic, head: logic) {
         glin(X, G.AH[3 * l + 1], X.OA[l], mi(l, 1), P.mats[mi(l, 1)], X.XM[l], X.X[l], [16, HI32, 1])
         launch(K.norm_fwd, cdiv(N * 32, 256), X.XM[l], P.gains[gi(l, 1)].g, G.AH[3 * l + 2], X.MA[l], D, c.D0, N, ld)
         glin(X, G.AH[3 * l + 2], X.MA[l], mi(l, 2), P.mats[mi(l, 2)], X.PC[l], none, [16, P_MAX, 0])
+        if CGATE[0] != 0 & CGATE[2] == 1 {          # (the gate before the l2norm: PC gated in place)
+            launch(K.cgate, cdiv(N * 2 * F, 256), X.PC[l], X.C8[l], N, F, CGATE[0], CGATE[1], 1)
+            launch(K.zero_where8, cdiv(N * 2 * F, 256), X.PC[l], X.C8[l], N * 2 * F)
+        }
         launch(K.codes, cdiv(N, 64), X.PC[l], X.C8[l], X.AC[l], X.NC[l], X.AXY[l], G.A2[l], N, F, X.sqd, c.CQ)
+        if CGATE[0] != 0 & CGATE[2] == 0 {          # (the gate after the l2norm: c8 := 0 off the kept coordinates)
+            launch(K.cgate, cdiv(N * 2 * F, 256), X.PC[l], X.C8[l], N, F, CGATE[0], CGATE[1], 0)
+        }
         gpair_fwd(X, l, N)
         gcube(X, l, P.mats[mi(l, 3)])
     }
@@ -2818,7 +2866,13 @@ fn gpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int64, 1], t, seed) {
                 X.sqd)
         }
         launch(K.dcodes, cdiv(N * 2 * c.F, 256), Bw.DXY, X.C8[l], X.AC[l], Bw.DP, N, c.F, G.SAT)
+        if CGATE[0] != 0 & CGATE[2] == 0 {            # (codegate post: dc only where c8 != 0)
+            launch(K.zero_where8, cdiv(N * 2 * c.F, 256), Bw.DP, X.C8[l], N * 2 * c.F)
+        }
         launch(K.l2bwd, cdiv(N * 2, 64), Bw.DP, X.PC[l], X.NC[l], N, c.F, G.SAT)
+        if CGATE[0] != 0 & CGATE[2] == 1 {            # (codegate pre: dp only where the gated p != 0)
+            launch(K.zero_where32, cdiv(N * 2 * c.F, 256), Bw.DP, X.PC[l], N * 2 * c.F)
+        }
         let MXY = P.mats[mi(l, 2)]
         gdx(X, Bw.DP, mi(l, 2), MXY, Bw.DH, prng_key(se, 256 * t + 2 * (j + 2)), 0)
         if fr { gdw(X, Bw.DP, X.MA[l], G.AH[3 * l + 2], [D, 24], MXY, prng_key(se, 256 * t + 2 * (j + 2) + 1), 0) }

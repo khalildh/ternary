@@ -1353,6 +1353,48 @@ gpu kernel codes(PC: buf[int32], C8: buf[int8], AC: buf[int64], NC: buf[int64], 
     A2[n] = rshr(axy * sqd, 14)
 }
 
+# the sparse gate on the codes (examples/hybrid_int_model.tern CGATE; tern/intref_hybrid.py gate_keep), a thread per
+# element g = (row n, half h, index a) of PC (N x 2F): keep = p > 0 (mode 2) or the rank of |p| in its half-row below
+# K (mode 1: the larger, and the equal ones of a lower index, come first: topk's order); op 0 (post, after codes):
+# C8[g] := 0 unless kept; op 1 (pre, before codes): C8[g] := keep (a flag, the codes kernel overwrites C8), then
+# zero_where8 zeroes PC off the flags (two kernels: the rank reads the whole half-row of PC)
+gpu kernel cgate(PC: buf[int32], C8: buf[int8], N: uint32, F: uint32, mode: int64, K: int64, op: int64) group 256 {
+    let g = global_id()
+    if g >= N * 2 * F { return }
+    let a = floormod(g, F)
+    let o = g - a
+    let p = int64(PC[g])
+    let keep = p > 0
+    if mode == 1 {
+        let ap = abs(p)
+        let r = int64(0)
+        for j in uint32(0)..F {
+            let aj = abs(int64(PC[o + j]))
+            r = r + select(aj > ap | (aj == ap & j < a), int64(1), int64(0))
+        }
+        keep = r < K
+    }
+    if op == 0 {
+        if -keep { C8[g] = int8(0) }
+    } else {
+        C8[g] = int8(select(keep, int64(1), int64(0)))
+    }
+}
+
+# X[g] := 0 where M[g] = 0 (the gate's masks: PC off the flags in C8; post: DP off the zero codes)
+gpu kernel zero_where8(X: buf[int32], M: buf[int8], n: uint32) group 256 {
+    let g = global_id()
+    if g >= n { return }
+    if int32(M[g]) == 0 { X[g] = int32(0) }
+}
+
+# X[g] := 0 where M[g] = 0 (pre: DP off the gated projections' zeros)
+gpu kernel zero_where32(X: buf[int32], M: buf[int32], n: uint32) group 256 {
+    let g = global_id()
+    if g >= n { return }
+    if M[g] == 0 { X[g] = int32(0) }
+}
+
 # the pair code as int8 limbs (halves): XYL[n, k] = hi, XYL[n, KP + k] = lo of c8x_i c8y_j (k = i F + j; hi = rshr(., 7),
 # lo = . - 128 hi): a simdgroup per row n, lane j (F <= 64: two passes), i in turn (the padding columns stay 0)
 gpu kernel pair(C8: buf[int8], XYL: buf[float16], N: uint32, F: uint32, KP: uint32) group 256 {
