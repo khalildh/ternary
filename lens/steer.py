@@ -56,6 +56,7 @@ MAX_ACTIVE = 4
 MAX_STRENGTH = 15.0
 COOLDOWN = 2
 DEFAULT_RANGE = (-10.0, 10.0)
+STARTER_MAX = 15.0        # the starters' range: joy at +-15 stayed coherent on base-v3 (docs/steering.md, Measured)
 MAX_NOTES = 2000
 REPORT_SCHEMA = 1
 CALIBRATION = "Once upon a time, there was a little girl who liked to read books about the stars and the sea."
@@ -265,7 +266,8 @@ def ensure_starters(backend, tok):
         return have
     for s in STARTERS:
         extract(backend, tok, s["name"], s["a"], s["b"], description=s["description"],
-                sign_convention=s["sign_convention"], source="starter set (lens/steer.py STARTERS)")
+                sign_convention=s["sign_convention"], min=-STARTER_MAX, max=STARTER_MAX,
+                source="starter set (lens/steer.py STARTERS)")
     return load_all(backend.info["path"])
 
 

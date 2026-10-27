@@ -227,13 +227,13 @@ def test_server(chat, monkeypatch):
         names = [v["name"] for v in r["vectors"]]
         assert {"joy", "formal", "story"} <= set(names) and r["active"] == [] and r["limits"]["decay"] == S.DECAY
         r = json.loads(post(base + "/api/steer", {"session": "s1", "op": "apply", "concept": "joy", "strength": 99}))
-        assert r["ok"] and r["active"][0]["strength"] == 10.0
+        assert r["ok"] and r["active"][0]["strength"] == S.STARTER_MAX
         body = {"messages": [{"role": "user", "content": "hi"}], "params": {"max_new": 8, "seed": 3},
                 "steer": {"session": "s1"}}
         evs = sse(post(base + "/api/generate", body))
         assert evs[0]["steer_session"] == "s1" and evs[-1]["type"] == "done"
         st = next(e for e in evs if e["type"] == "steering")
-        assert st["before"] == {"joy": 10.0} and st["after"] == {"joy": 10.0 * S.DECAY} and st["turn"] == 1
+        assert st["before"] == {"joy": S.STARTER_MAX} and st["after"] == {"joy": S.STARTER_MAX * S.DECAY} and st["turn"] == 1
         plain = sse(post(base + "/api/generate", {**body, "steer": None}))
         assert not any(e["type"] == "steering" for e in plain)
         r = json.loads(post(base + "/api/steer/extract", {"name": "x", "a": ["the cat"], "b": ["the sun"],
