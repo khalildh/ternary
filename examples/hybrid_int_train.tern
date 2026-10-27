@@ -451,6 +451,7 @@ fn save_state(c: HM.Cfg, X: HM.Ctx, P: HM.Params, dir) {
         save_rule(p, m.st)
     }
     save_etrit(dir)
+    if HM.lora_on() { save_lora(c, dir) }
     for i in 0..len(P.gains) {
         let g = P.gains[i]
         let p = dir + "/" + gain_name(c, i)
@@ -461,6 +462,97 @@ fn save_state(c: HM.Cfg, X: HM.Ctx, P: HM.Params, dir) {
     if c.NG > 0 { save_tensor(dir + "/groups.npy", HM.groups()) }
 }
 fn load_state(c: HM.Cfg, dir, seed) -> HM.Params { return load_params(c, dir, seed, true) }
+
+# Low-rank adapters (docs/lora.md; HM.set_lora): lora=R (rank; 0: none, the default), lora_sites= the sites of every
+# layer (a comma list of qkv, o, xy, C; default all four), lr_lora=F (the adapters' lr multiplier, default 1). Only the
+# adapters train (both paths; the GPU path steps them on the CPU after the step's batch). They are saved with the state
+# as L.SITE.la / .lb (+ .e, .m, the rule's files); a run keeps [R, site mask] in RUN/lora.npy.
+fn lora_mask(spec) -> int {
+    let m = 0
+    for p in split(spec, ",") {
+        let s = -1
+        for k in 0..4 {
+            if p == HM.site_name(k) { s = k }
+        }
+        if s < 0 { panic(format("lora_sites: {} is not one of qkv, o, xy, C", p)) }
+        m = bit_or(m, bit_shl(1, s))
+    }
+    return m
+}
+# [rank, mask] of the options (or of a run's lora.npy, kept); [0, 0]: none
+fn lora_of(kept: list[int]) -> list[int] {
+    let r = parse_int(opt("lora", "-1"))
+    if r < 0 {
+        if len(kept) == 2 { return kept }
+        return [0, 0]
+    }
+    if r == 0 { return [0, 0] }
+    return [r, lora_mask(opt("lora_sites", "qkv,o,xy,C"))]
+}
+# the adapters on: from state dir `dir` (its L.SITE.la / .lb), or new
+# (lora_init) when dir is "" or has none; with_opt: their momentum and rule states too
+fn setup_lora(c: HM.Cfg, rm: list[int], seed, dir, with_opt: logic) {
+    if rm[0] == 0 { return () }
+    if opt("teacher", "") != "" { panic("lora=: with teacher= (the teacher's forward would read the adapters)") }
+    if opt("etrit", "0") == "1" { panic("lora=: with etrit=1 (E is frozen with adapters)") }
+    if opt("freeze", "0") == "1" { panic("lora=: with freeze=1 (the base is frozen already)") }
+    let lr = opt("lr_lora", "")
+    if lr != "" { HM.set_lora_lr(qround(parse_float(lr) * 65536.0)) }
+    let init = HM.lora_init(c, rm[0], rm[1], seed)
+    HM.set_lora(c, rm[0], rm[1], init)
+    let names = HM.lora_names(c)
+    if dir == "" | -file_exists(dir + "/" + names[0] + ".npy") {
+        if dir != "" & file_exists(dir + "/lora.npy") { panic(format("lora=: {} has adapters on other sites", dir)) }
+        print(format("lora: rank {} on {} ({} adapters, {} parameters), new", rm[0], join(map_sites(rm[1]), ","),
+                     fdiv(len(names), 2), lora_params()))
+        return ()
+    }
+    let mats: list[HM.Mat] = []
+    for i in 0..len(names) {
+        let p = dir + "/" + names[i]
+        let m = HM.mat_of(load_tensor(p + ".npy", "int16", 2), load_tensor(p + ".e.npy", "int64", 1), init[i].st.seeds[0])
+        if shape(m.P)[0] != shape(init[i].P)[0] | shape(m.P)[1] != shape(init[i].P)[1] {
+            panic(format("lora=: {} is {}, rank {} wants {}", p, shape(m.P), rm[0], shape(init[i].P)))
+        }
+        if with_opt {
+            assign(m.M, load_tensor(p + ".m.npy", "int16", 2))
+            m = HM.mat_with(m, load_rule(p, init[i].st.seeds[0]))
+        }
+        push(mats, m)
+    }
+    HM.set_lora(c, rm[0], rm[1], mats)
+    print(format("lora: rank {} on {} from {}", rm[0], join(map_sites(rm[1]), ","), dir))
+}
+fn map_sites(mask) -> list[str] {
+    let out: list[str] = []
+    for s in HM.lora_sites(mask) { push(out, HM.site_name(s)) }
+    return out
+}
+fn lora_params() -> int {
+    let n = 0
+    for m in HM.LORA { n = n + len(reshape(m.P, [-1])) }
+    return n
+}
+# [rank, mask] of a lora.npy ("" : none)
+fn lora_kept(f) -> list[int] {
+    let out: list[int] = []
+    if f != "" {
+        for v in to_ints(load_tensor(f, "int64", 1)) { push(out, v) }
+    }
+    return out
+}
+fn save_lora(c: HM.Cfg, dir) {
+    save_tensor(dir + "/lora.npy", ints_tensor([HM.LRK[0], HM.LRK[1]]))
+    let names = HM.lora_names(c)
+    for i in 0..len(HM.LORA) {
+        let m = HM.LORA[i]
+        let p = dir + "/" + names[i]
+        save_tensor(p + ".npy", m.P)
+        save_tensor(p + ".e.npy", m.e)
+        save_tensor(p + ".m.npy", m.M)
+        save_rule(p, m.st)
+    }
+}
 
 # the parameters of a state directory; with opt = false only the parameters (int16 masters, row scales, gains),
 # with a fresh optimizer: momentum 0 and new rule states (normalizers, step counts), as a new run's
@@ -517,6 +609,12 @@ fn remove_state(c: HM.Cfg, dir) {
         for suf in [".npy", ".e.npy", ".m.npy", ".r2hi.npy", ".r2lo.npy", ".ct.npy"] { remove(p + suf) }
     }
     for suf in etrit_files() { remove(dir + "/E" + suf) }
+    if HM.lora_on() {
+        for n in HM.lora_names(c) {
+            for suf in [".npy", ".e.npy", ".m.npy", ".r2hi.npy", ".r2lo.npy", ".ct.npy"] { remove(dir + "/" + n + suf) }
+        }
+    }
+    remove(dir + "/lora.npy")
     for i in 0..2 * c.NL + 1 {
         let p = dir + "/" + gain_name(c, i)
         for suf in [".npy", ".m.npy", ".r2hi.npy", ".r2lo.npy", ".ct.npy"] { remove(p + suf) }
@@ -1098,6 +1196,7 @@ if mode == "steps" {
     HM.set_window(c, window_of(c, ""))
     let P = HM.from_float(c, load_tensor(dir + "/params.npy", "float32", 1), seed)
     set_freeze(c)
+    setup_lora(c, lora_of([]), seed, "", false)
     set_gains(c, P, opt("set_gain", ""), seed)
     setup_etrit(c, P, seed, lr, "")
     let lrv = setup_lr_mults(c, ["", "", "", "", ""])
@@ -1532,6 +1631,24 @@ fn train(run) {
     let edir = src
     if src == "" & opt("from", "") != "" & opt("from_opt", "0") == "1" { edir = opt("from", "") }
     setup_etrit(c, P, seed, lr, edir)
+    # adapters (lora=): a resume's / branch's (with their optimizer state), a from= state's (from_opt=1: theirs too), or
+    # new; the run keeps [rank, sites] in RUN/lora.npy (lora=0 drops them: the base alone)
+    let lsrc = src
+    let lopt = true
+    if src == "" & opt("from", "") != "" {
+        lsrc = opt("from", "")
+        lopt = opt("from_opt", "0") == "1"
+    }
+    let lkf = ""
+    if lsrc != "" { lkf = run_file(lsrc, "lora.npy") }
+    let rm = lora_of(lora_kept(lkf))
+    setup_lora(c, rm, seed, lsrc, lopt)
+    if rm[0] > 0 {
+        save_tensor(run + "/lora.npy", ints_tensor(rm))
+        append_file(run + "/log.txt", format("lora {} {} {}\n", step0 + 1, rm[0], rm[1]))
+    } else if file_exists(run + "/lora.npy") {
+        remove(run + "/lora.npy")
+    }
     if ETRIT { append_file(run + "/log.txt", format("etrit {} {}\n", step0 + 1, etrit_spec())) }   # (every session)
     # the lr multipliers: the run's kept ones (a branch: its parent run's), the options given over them
     let lr_from = ""
@@ -1836,11 +1953,39 @@ if mode == "lr" {
 # as train's checkpoints measure it (the first eval_tokens as batches of B consecutive windows); with DIR/valid.img.bin
 # the image rows too (noimg=1, or a model without a projector: without them). seq= / batch= evaluate other windows
 # (e.g. a 1024-token model at 4096 with rope=yarn: YaRN over its window); a YaRN run's rope.npy gives its tables
+# bake STATE OUT: STATE's adapters merged into its base matrices (HM.bake_lora; tern/intref_hybrid.py bake_lora), written
+# as an ordinary state without adapters to OUT (with the cfg and the run's tokenizer / rope / qlevels / window files), for
+# the decoders and the chat harness; the base's optimizer state is kept
+if mode == "bake" {
+    let dir = arg(1, "")
+    let out = arg(2, "")
+    if dir == "" | out == "" { panic("bake STATE OUT") }
+    let c = HM.cfg_of(load_tensor(cfg_path(dir), "int64", 1))
+    setup_groups(c, dir)
+    let P = load_state(c, dir, 0)
+    let rm = lora_of(lora_kept(run_file(dir, "lora.npy")))
+    if rm[0] == 0 { panic(format("bake: {} has no adapters (lora.npy)", dir)) }
+    setup_lora(c, rm, 0, dir, false)
+    let na = fdiv(len(HM.lora_names(c)), 2)
+    HM.bake_lora(c, P, isqrt(tensor([c.D0 * 268435456], "int64"))[0])
+    HM.lora_off()
+    save_state(c, HM.ctx(c, false), P, out)
+    save_tensor(out + "/cfg.npy", HM.cfg_vec(c))
+    let tk = run_file(dir, "tokenizer.json")
+    if tk != "" { write_file(out + "/tokenizer.json", read_file(tk)) }
+    for f in ["rope.npy", "qlevels.npy", "window.npy"] {
+        let src = run_file(dir, f)
+        if src != "" { save_tensor(out + "/" + f, load_tensor(src, "int64", 1)) }
+    }
+    print(format("bake: {} -> {} ({} adapters merged)", dir, out, na))
+}
+
 if mode == "eval" {
     let dir = arg(1, "")
     let c = HM.cfg_of(load_tensor(cfg_path(dir), "int64", 1))
     setup_groups(c, dir)
     let P = load_state(c, dir, 0)
+    setup_lora(c, lora_of(lora_kept(run_file(dir, "lora.npy"))), 0, dir, false)   # (a state with adapters)
     let t_cfg = c.T
     if opt("batch", "") != "" | opt("seq", "") != "" {
         let cv = HM.cfg_vec(c)
