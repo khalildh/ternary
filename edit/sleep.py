@@ -12,7 +12,11 @@ next-token distributions on
   - the fast store's facts: their prompts (with relation training prompts) continued greedily by the teacher
     (off-policy) and by the student (on-policy, re-sampled every `resample` steps), weight 1 - lam and lam;
   - earlier facts (replay of what the frozen slots hold): their prompts continued by the teacher;
+  - contrast prompts: the same relations with other subjects (disjoint from the evaluation's neighbors), where the
+    teacher answers as the unedited model: without them the slot learns "capital of X -> the edited city" for every X
+    (rome's write is subject-specific, the distilled one is not unless shown other subjects);
   - text windows (what the model should keep doing everywhere else).
+Each step takes a random minibatch of each set (the teacher's log-probabilities are computed once).
 """
 
 import numpy as np
@@ -66,10 +70,25 @@ def prompt_ids(tok, facts, n_train):
     return [[0] + tok.encode(f["prompt"]) for f in fs]
 
 
-def consolidate(cfg, teacher_par, student_par, tok, fast, old, windows, layer, cols, steps=150, lr=1e-3, lam=0.5,
-                cont=6, n_train=3, n_old=60, text_w=1.0, resample=50, seed=0, log=print):
+class _Set:
+    """Sequences with their next-token mask and the teacher's log-probabilities; minibatches of them."""
+
+    def __init__(self, T_fm, seqs, starts):
+        self.x, m = padded(seqs, starts)
+        self.m = np.array(m)
+        self.lp = np.array(log_probs(T_fm, self.x))
+
+    def take(self, rng, k):
+        i = np.sort(rng.choice(len(self.x), min(k, len(self.x)), replace=False))
+        T = int(self.m[i].nonzero()[1].max()) + 1
+        return self.x[i, :T], mx.array(self.m[i, :T]), mx.array(self.lp[i, :T])
+
+
+def consolidate(cfg, teacher_par, student_par, tok, fast, old, contrast, windows, layer, cols, steps=150, lr=1e-3,
+                lam=0.5, cont=6, n_train=3, n_old=60, text_w=1.0, resample=50, batch=48, seed=0, log=print):
     """Distil the teacher into `cols` of layer `layer`'s cube in the student. Returns (student par with the slot
-    written, stats). fast: the facts in the fast store; old: earlier facts (a sample of n_old replayed)."""
+    written, stats). fast: the facts in the fast store; old: earlier facts (a sample of n_old replayed); contrast:
+    facts whose subjects are none of these (their prompts only: the teacher's answers are the targets)."""
     rng = np.random.default_rng(seed)
     T_fm = M.FloatHybrid(cfg, teacher_par)
     S_fm = M.FloatHybrid(cfg, student_par)
@@ -81,43 +100,41 @@ def consolidate(cfg, teacher_par, student_par, tok, fast, old, windows, layer, c
     fp = prompt_ids(tok, fast, n_train)
     oldp = [[0] + tok.encode(f["prompt"]) for f in
             (list(rng.choice(np.array(old, dtype=object), n_old, replace=False)) if len(old) > n_old else old)]
-    t_seqs = greedy(T_fm, fp + oldp, cont)                       # teacher continuations (off-policy)
-    t_x, t_m = padded(t_seqs, [len(p) for p in fp + oldp])
-    t_lp = log_probs(T_fm, t_x)
-    w = [np.asarray(v, np.int32) for v in windows]
-    w_x, w_m = padded([list(v) for v in w], [1] * len(w))
-    w_lp = log_probs(T_fm, w_x)
+    cp = prompt_ids(tok, contrast, n_train)
+    tp = fp + oldp + cp
+    tset = _Set(T_fm, greedy(T_fm, tp, cont), [len(p) for p in tp])          # teacher continuations (off-policy)
+    wset = _Set(T_fm, [list(np.asarray(v, np.int32)) for v in windows], [1] * len(windows))
 
     dC = mx.zeros((S_fm.D, F2))
     opt = optim.Adam(learning_rate=lr)
 
-    def student_set(d):
-        s = greedy(S_fm, fp, cont, {layer: d * mask})          # on-policy continuations of the fast facts
-        x, m = padded(s, [len(p) for p in fp])
-        return x, m, log_probs(T_fm, x)
+    def student_set(d):                                       # on-policy continuations of the fast facts
+        return _Set(T_fm, greedy(S_fm, fp, cont, {layer: d * mask}), [len(p) for p in fp])
 
-    s_x, s_m, s_lp = student_set(dC)
+    sset = student_set(dC)
 
-    def loss(d):
+    def loss(d, bt, bs, bw):
         dd = {layer: d * mask}
-        a = core.kl(t_lp, S_fm.forward(t_x, dd), t_m)
-        b = core.kl(s_lp, S_fm.forward(s_x, dd), s_m)
-        c = core.kl(w_lp, S_fm.forward(w_x, dd), w_m)
+        a = core.kl(bt[2], S_fm.forward(bt[0], dd), bt[1])
+        b = core.kl(bs[2], S_fm.forward(bs[0], dd), bs[1])
+        c = core.kl(bw[2], S_fm.forward(bw[0], dd), bw[1])
         return (1 - lam) * a + lam * b + text_w * c, (a, b, c)
 
-    vg = mx.value_and_grad(lambda d: loss(d)[0])
+    vg = mx.value_and_grad(lambda d, bt, bs, bw: loss(d, bt, bs, bw)[0])
     hist = []
     for it in range(steps):
         if it and resample and it % resample == 0:
-            s_x, s_m, s_lp = student_set(dC)
-        L, g = vg(dC)
+            sset = student_set(dC)
+        bt, bs, bw = tset.take(rng, batch), sset.take(rng, batch // 2), wset.take(rng, 4)
+        L, g = vg(dC, bt, bs, bw)
         dC = opt.apply_gradients({"d": g * mask}, {"d": dC})["d"]
         mx.eval(dC, opt.state)
         if it % 25 == 0 or it == steps - 1:
-            _, (a, b, c) = loss(dC)
+            _, (a, b, c) = loss(dC, bt, bs, bw)
             hist.append((it, float(L), float(a), float(b), float(c)))
             log(f"  sleep step {it}: loss {float(L):.4f} (teacher seqs {float(a):.4f}, own {float(b):.4f}, "
                 f"text {float(c):.4f})")
     d = np.array(dC * mask, dtype=np.float64)
     out, st = M.apply_delta(student_par, {layer: d}, rescale=False)
-    return out, dict(hist=hist, w8_changed=st[layer]["w8_changed"], n_fast_prompts=len(fp), n_old=len(oldp))
+    return out, dict(hist=hist, w8_changed=st[layer]["w8_changed"], n_fast_prompts=len(fp), n_old=len(oldp),
+                     n_contrast=len(cp))

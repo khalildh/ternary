@@ -12,6 +12,7 @@ sleep is the model as it is then: the cube reset, the facts in the slots.
 """
 
 import argparse
+import gc
 import json
 import time
 from pathlib import Path
@@ -19,9 +20,9 @@ from pathlib import Path
 import mlx.core as mx
 import numpy as np
 
-from . import __main__ as E, core, evaluate as EV, model as M, sleep as SL
+from . import __main__ as E, core, evaluate as EV, facts as FS, model as M, sleep as SL
 from .night import bracket
-from .run_sequential import fact_list, real_facts, stage_row
+from .run_sequential import fact_list, generated, real_facts, stage_row
 
 
 def main():
@@ -43,6 +44,8 @@ def main():
     ap.add_argument("--text-w", type=float, default=1.0)
     ap.add_argument("--n-train", type=int, default=3, help="relation training prompts per fact in the sleep set")
     ap.add_argument("--n-old", type=int, default=60, help="earlier facts replayed per sleep")
+    ap.add_argument("--n-contrast", type=int, default=30, help="made-up contrast subjects (with the 12 preserve "
+                    "subjects)")
     ap.add_argument("--heldout-tokens", type=int, default=32768, help="0: no held-out loss")
     ap.add_argument("--name", default="")
     ap.add_argument("--log", default="runs/fact-edit/sleep.jsonl")
@@ -55,6 +58,9 @@ def main():
     facts = fact_list(a.n, Tokenizer(M.tokenizer_path(a.ckpt)))
     stages = [s for s in a.stages if s <= a.n]
     real = real_facts()
+    edited = {f["subject"] for f in facts} | {f["subject"] for f in real}
+    contrast = [FS.make(s, "-") for s in FS.PRESERVE_SUBJECTS] + \
+        [FS.make(s, t) for s, t in generated(a.n_contrast + len(edited), seed=7) if s not in edited][:a.n_contrast]
     with bracket(f"sleep {name}: baseline"):
         ctx = E.Context(a.ckpt, chat=False)
         assert not ctx.par[f"{ls}.C"].any(), f"layer {ls}'s cube is not zero: not a grown slot layer"
@@ -87,10 +93,11 @@ def main():
                 student[f"{le}.C"], student[f"{le}.C.e"] = base[f"{le}.C"], base[f"{le}.C.e"]
                 win = core.text_windows("data/mix/valid.bin", a.text, 64, 4_500_000 + k * a.text * 64)
                 print(f"[{name}] sleep {k}: {len(fast)} fast facts into slot {k} ({len(cols[k])} columns)", flush=True)
-                par, st = SL.consolidate(ctx.cfg, par, student, ctx.tok, fast, held, win, ls, cols[k], steps=a.steps,
-                                         lr=a.lr, lam=a.on_policy, n_train=a.n_train, n_old=a.n_old,
+                par, st = SL.consolidate(ctx.cfg, par, student, ctx.tok, fast, held, contrast, win, ls, cols[k],
+                                         steps=a.steps, lr=a.lr, lam=a.on_policy, n_train=a.n_train, n_old=a.n_old,
                                          text_w=a.text_w, seed=k)
                 ctx.fm.set_cubes(par, [le, ls])
+                gc.collect()                              # (the sleep's two float models, before the integer eval)
                 post = [s[0] for s in EV.target_scores(ctx.cfg, par, ctx.tok, [(f["prompt"], f) for f in fast])]
                 t_sleep += time.time() - t0
                 sleeps.append(dict(k=k, n=n_done, pre=float(np.mean(pre)), post=float(np.mean(post)),
