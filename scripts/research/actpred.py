@@ -26,6 +26,7 @@ from tern import intref_hybrid as IH
 from tern import intref_hybrid_decode as DEC
 
 I64 = np.int64
+RIDGE = float(os.environ.get("ACTPRED_RIDGE", "1e-3"))   # only ever helps the predictor, so a negative result holds
 CK, DD, T, N = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
 cfg, par = DEC.load_params(CK)
 yarn, t0 = DEC.rope_of(CK)
@@ -60,6 +61,14 @@ def states(tok):
     return out
 
 
+def narrow(a):
+    """Store the states as int32 (the streams) / int16 (the int8 views): 12 layers x 5 arrays of int64 at the
+    sample a 768-wide fit needs is several GB, and this box gives WSL 5."""
+    lo, hi = int(a.min()), int(a.max())
+    assert -2 ** 31 < lo and hi < 2 ** 31, f"state outside int32: {lo}..{hi}"
+    return a.astype(np.int16 if -32768 < lo and hi < 32767 else np.int32)
+
+
 t_start = time.time()
 X, XM, XO, HQ, C8 = [], [], [], [], []
 for i, w in enumerate(wins):
@@ -68,7 +77,7 @@ for i, w in enumerate(wins):
             for v in (X, XM, XO, HQ, C8):
                 v.append([])
         for v, s in zip((X, XM, XO, HQ, C8), st):
-            v[l].append(s)
+            v[l].append(narrow(s))
 NL = cfg.NL
 X, XM, XO, HQ, C8 = ([np.concatenate(v) for v in g] for g in (X, XM, XO, HQ, C8))
 ntok = X[0].shape[0]
@@ -82,10 +91,14 @@ if ntok < 20 * cfg.D:
 def fit_eval(src, tgt, half):
     """Least squares src -> tgt on the first half, scored on the second. Returns (exact value share, exact row
     share, R^2) for the identity-style baseline (predict 0) and for the fitted map."""
-    A, B = src[:half].astype(np.float64), tgt[:half].astype(np.float64)
-    At, Bt = src[half:].astype(np.float64), tgt[half:].astype(np.float64)
-    W, *_ = np.linalg.lstsq(np.hstack([A, np.ones((len(A), 1))]), B, rcond=None)
-    P = np.rint(np.hstack([At, np.ones((len(At), 1))]) @ W)
+    A = np.hstack([src[:half].astype(np.float64), np.ones((half, 1))])
+    B = tgt[:half].astype(np.float64)
+    At = np.hstack([src[half:].astype(np.float64), np.ones((len(src) - half, 1))])
+    Bt = tgt[half:].astype(np.float64)
+    G = A.T @ A
+    lam = RIDGE * np.trace(G) / G.shape[0]    # scale free, so the fit stays stable when tokens < 20 x D
+    W = np.linalg.solve(G + lam * np.eye(G.shape[0]), A.T @ B)
+    P = np.rint(At @ W)
     ss = float(((Bt - Bt.mean(0)) ** 2).sum()) or 1.0
     def sc(pred):
         eq = pred == Bt

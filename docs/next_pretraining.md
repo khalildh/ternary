@@ -470,6 +470,25 @@ also a cheap training-free diagnostic: measure contribution after a growth step 
 post-growth budget, and read a ratio near 1 as the new layers having arrived. Whether an auxiliary target for the
 new layers shortens that is untested, and is the one form of activation prediction here that looks worth trying.
 
+Re-run on **`base-v3` (d768 L12 V32768)**, 12288 held-out tokens tokenized with the checkpoint's own BPE, so the
+small-scale conclusions above are not the only evidence. The negative result holds at real scale: **0.000 % of rows
+have a zero delta** in any of the 12 layers, so nothing is exactly skippable, and bit-exact prediction of the int8
+views reaches ~4 % of values against the ~2 % already zero. The linear fit there is if anything understated (12288
+tokens is just under the 20 x D a 768-wide fit wants, and the ridge absorbs the rest), which only strengthens a
+negative. The EAGLE direction gives R^2 0.50-0.55 at every layer, against 0.52 at d64-d128 -- strikingly stable.
+
+Two things the d768 run settled:
+
+- **The contribution metric transfers across a 12x change in width.** A never-grown d768 L12 is U-shaped and spans
+  9-31 % (31.1 % at layer 1, a minimum of 8.7 % at layer 9, back to 26.7 % at layer 11) -- nearly the shape the
+  never-grown d64 L8 gave (28.7 % -> 13.5 % -> 18.1 %). So a freshly grown layer's 4.5 % sits *below the natural
+  floor* rather than inside the normal spread, and the 7.6x / 2.2x ratios are not an artifact of toy models.
+- **It reproduces a known defect.** 21.3 % of layer 0's `hq` values are exactly 0 against ~1.3 % in every other
+  layer, which is what the model card's "layer 0's input gain decayed to 0.02 under weight decay" does to a
+  quantized norm. Independent corroboration that the measurement sees real structure. The separate >100 %
+  contribution at layer 0 is generic rather than pathological: its cube grows the stream ~80x (median |x| 934 ->
+  74640), so the identity explains none of the outgoing variance.
+
 ## The tokenizer: a 3^11-token BPE, a trit E and a factored output head
 
 The current tokenizer (data/mix/tokenizer.json: byte-level BPE, 32768 tokens, ByteLevel pre-splitting only) merges
