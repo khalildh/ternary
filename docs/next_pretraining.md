@@ -489,6 +489,40 @@ Two things the d768 run settled:
   contribution at layer 0 is generic rather than pathological: its cube grows the stream ~80x (median |x| 934 ->
   74640), so the identity explains none of the outgoing variance.
 
+### Measured (2026-10-27): the inertness is repairable, for free, and repairing it buys nothing
+
+The obvious follow-up: force the grown layers to be used. `lr_layers=KEY:F` (already in the trainer, kept in
+RUN/lr_mult.txt, bit-identical at 1) can aim a multiplier at one tensor, and inspecting the checkpoints says which
+tensor. At growth the master is exactly 0 while the row scale is inherited, so the rule halves the scale repeatedly
+and the layer ends up capped at a small output magnitude: after a 6M decay the cube's scale is **0.43** of the
+established layers', the attention output's 0.52. The cube is the laggard, so that is where to aim.
+
+| arm (d64 L8, grown L4 -> L8 interleaved) | val(2M) | vs base | `C` scale new/old | contribution ratio |
+|---|---|---|---|---|
+| 6M decay only, no boost | 5.4296 | -- | 0.43 | 7.6x |
+| ... cube x4 during the decay | 5.4469 | +9 sd | 0.96 | 3.9x |
+| ... every tensor x4 during the decay | 5.4640 | +18 sd | 0.87 | 5.5x |
+| ... cube x16 during the decay | 5.4813 | +27 sd | 1.98 | 1.6x |
+| 12M stable + 6M decay, no boost | 5.345738 | -- | 0.84 | 2.3x |
+| **... cube x2 through the stable phase** | **5.346172** | **+0.2 sd** | **1.00** | **1.9x** |
+| ... cube x4 through the stable phase | 5.349707 | +2.1 sd | 1.36 | 1.5x |
+| ... cube x4, stable and decay | 5.360713 | +7.9 sd | 1.36 | 1.6x |
+
+Read against sd 0.0019. Timing and dose are most of the damage: a x4 during the decay costs 9 sd, the same x4
+through a stable phase 2.1 sd, and **a x2 through a stable phase lands the scale at exactly 1.00 -- the collapse
+fully repaired -- for 0.2 sd, which is nothing**. No arm clipped; `wcap` was armed at 2^28 and never fired.
+
+So the collapse is real, it is repairable with an existing flag at no cost, and **quality does not move**. Note that
+the x2 arm brings the *scale* to 1.00 but the contribution only to 1.9x: giving a layer back its dynamic range does
+not give it anything useful to put there. The constraint was real and it was not binding. Inertness is a correlate
+of growth's missing quality, not its cause; only tokens fix it (time alone takes the scale 0.43 -> 0.84).
+
+Two side results. The post-growth warmup is **not** the culprit: `warmup_tokens=0` against 1000000 differs by
+0.33 sd (5.345738 against 5.346372). And the inertness is not an artifact of a small FFN: the cube is `D x F^2`, so
+at d64 F8 it is 19 % of a layer while at d768 F80 it is 66 %. Repeating the whole protocol at **d64 F40** (cube
+~72 % of the layer, next6's regime) gives contribution 4.1 % against 29.4 % = **7.2x** and a cube scale of **0.47**,
+against 7.6x and 0.43 at F8. It transfers.
+
 ### Measured (2026-10-27): an earlier layer's work stays legible at the top of the stack
 
 The precondition for a model that can talk about its own activations without being shown them. Reporting on a
