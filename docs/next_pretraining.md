@@ -444,6 +444,32 @@ Caveats before carrying any of this to d768: these runs are at 10-100 tokens per
 which favours width), on V=19683 rather than 3^11, with a 2-9M-parameter body where the real model's embedding would
 dominate. Full detail, and the MoE measurements below, in PR #158's docs/growth_experiments.md.
 
+### Measured (2026-10-27): a grown layer stays nearly inert for a long time
+
+`scripts/research/actpred.py` asks how predictable the residual stream is from itself -- the question behind
+EAGLE-style feature prediction and early-exit layer skipping. For skipping the answer is flatly no: the delta a
+block adds is exactly zero for 0.00-0.01 % of values and **0.000 % of rows**, so no block is ever exactly
+skippable, and bit-exact prediction of the int8 views downstream actually reads (`hq`, the codes `c8`) reaches
+~2.5 % of values against the ~1.5 % that are zero anyway. An unconstrained float64 least squares map -- an upper
+bound on any cheap int8 predictor -- explains R^2 0.21-0.61 of a block's delta and 0.52 of the next position's
+state. Same conclusion `ffn_sparsity.py` reached from the code side, now for the stream.
+
+The useful result was a by-product. 1 - R^2 of the identity is the share of the outgoing state a layer actually
+creates, which measures how far a grown layer has travelled from the exact zero it starts at:
+
+| d64 L8, 16384 held-out tokens | new layers | layers already there | ratio |
+|---|---|---|---|
+| never grown (1,3,5,7 as a null split) | 19.4 % | 15.6 % | 0.8x |
+| grown L4 -> L8, a 6M-token decay only | 4.5 % | 34.3 % | **7.6x** |
+| grown L4 -> L8, then a 12M stable phase | 8.7 % | 18.9 % | **2.2x** |
+
+A freshly grown layer is close to a no-op and the original layers take up its slack; 12M tokens is not enough to
+equalise them. That is a plausible mechanism for the result above -- growth reaches a given loss in half the
+compute but **no better loss for the same tokens**, because much of what it adds is not yet doing anything. It is
+also a cheap training-free diagnostic: measure contribution after a growth step instead of guessing the
+post-growth budget, and read a ratio near 1 as the new layers having arrived. Whether an auxiliary target for the
+new layers shortens that is untested, and is the one form of activation prediction here that looks worth trying.
+
 ## The tokenizer: a 3^11-token BPE, a trit E and a factored output head
 
 The current tokenizer (data/mix/tokenizer.json: byte-level BPE, 32768 tokens, ByteLevel pre-splitting only) merges
