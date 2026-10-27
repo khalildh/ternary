@@ -1,0 +1,12 @@
+# round 2: every arm trained with repeated passages (--copy-frac 0.5) so the copy probe measures retrieval past --seq
+# item 4, positions on the global layers (next6's local / global layout)
+c_full     --layers swa,swa,glob,swa,swa,glob,swa,glob --sinks 1 --grope full --yarn --seq 256 --batch 16 --steps 1200 --window 64 --eval-T 8192 --copy-frac 0.5
+c_partial  --layers swa,swa,glob,swa,swa,glob,swa,glob --sinks 1 --grope partial --gtheta 1e6 --yarn --seq 256 --batch 16 --steps 1200 --window 64 --eval-T 8192 --copy-frac 0.5
+c_nope     --layers swa,swa,glob,swa,swa,glob,swa,glob --sinks 1 --grope none --seq 256 --batch 16 --steps 1200 --window 64 --eval-T 8192 --copy-frac 0.5
+# item 5, the per-head output gate
+c_gate     --layers swa,swa,glob,swa,swa,glob,swa,glob --sinks 1 --grope full --gate --yarn --seq 256 --batch 16 --steps 1200 --window 64 --eval-T 8192 --copy-frac 0.5
+# references and item 6, short convolutions in place of local layers
+c_glob     --layers glob,glob,glob,glob,glob,glob,glob,glob --grope full --yarn --seq 256 --batch 16 --steps 1200 --window 64 --eval-T 8192 --copy-frac 0.5
+c_conv     --layers conv,conv,glob,conv,swa,conv,glob,swa --sinks 1 --grope full --yarn --seq 256 --batch 16 --steps 1200 --window 64 --eval-T 8192 --copy-frac 0.5
+c_conv_partial --layers conv,conv,glob,conv,swa,conv,glob,swa --sinks 1 --grope partial --gtheta 1e6 --yarn --seq 256 --batch 16 --steps 1200 --window 64 --eval-T 8192 --copy-frac 0.5
+c_lfm3     --layers conv,conv,glob,conv,swa,conv,glob,swa --sinks 1 --gate --qknorm --sandwich --grope partial --gtheta 1e6 --yarn --seq 256 --batch 16 --steps 1200 --window 64 --eval-T 8192 --copy-frac 0.5
