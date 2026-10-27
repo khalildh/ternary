@@ -116,7 +116,7 @@ def main():
             if a.heldout_tokens:
                 dst = Path(a.out) / name / ctx.ckpt.name
                 M.save_checkpoint(ctx.ckpt, dst, par, [le, ls])
-                row["mix_loss"] = EV.heldout(dst, "data/mix", tokens=a.heldout_tokens)
+                row["mix_loss"] = EV.heldout(dst, "data/mix", tokens=a.heldout_tokens, batch=1)
         print(json.dumps({k: v for k, v in row.items() if k not in ("ok", "sleeps", "args")}), flush=True)
         Path(a.log).parent.mkdir(parents=True, exist_ok=True)
         with open(a.log, "a") as f:
