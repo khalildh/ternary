@@ -165,6 +165,35 @@ def test_score(exe, ckpt, tmp_path, dev):
         assert abs(got[t] - lp) < 1e-9, t
 
 
+@needs_metal
+@pytest.mark.parametrize("pbits", [15, 20])
+def test_scan(exe, ckpt, tmp_path, pbits):
+    """scan= (examples/hybrid_int_decode.tern scan, scripts/research/ctx256k_gpu.py): a window through the batched
+    prefill's chunks (recomputed attention, the last rows in chunks of stored scores with pf_stat), the trainer's
+    gathered two-level loss per position == loss2 of the spec decoder's logits step by step, the certified greedy
+    tokens at the last k positions == H2.greedy's; the rounding statistics' rows on every (global) head."""
+    toks = [(i * 37 + 11) % 256 for i in range(41)]
+    cfg, par = HD.load_params(str(ckpt))
+    groups = HD.load_groups(str(ckpt))
+    _, _, members = H2.check_groups(groups, cfg.V)
+    dec = HD.Decoder(cfg, par, rows=1, tmax=48, pbits=pbits)
+    want, greedy = [], []
+    for t in range(40):
+        lg = dec.step([toks[t]])
+        want.append(H2.loss2(lg, dec.gl, [toks[t + 1]], groups)[0][0])
+        if t >= 37:
+            greedy.append(H2.greedy(dec.gl[0], lambda g: lg[0][members[g]], members)[0])
+    pre = tmp_path / f"scan{pbits}"
+    out = run([str(exe), str(ckpt), "ids=" + ",".join(map(str, toks)), f"scan={pre}", "tmax=48", "prefill=8",
+               "greedy=3", "stats=11", f"pbits={pbits}"], {"TERN_DEVICE": "gpu"})
+    assert out.startswith("scan 40 positions"), out
+    assert np.array_equal(np.load(f"{pre}_loss.npy"), np.array(want, np.int64))
+    assert list(np.load(f"{pre}_greedy.npy")) == greedy
+    st = np.load(f"{pre}_stats.npy")
+    assert st.shape == (cfg.NL * cfg.H, 5) and (st[:, 0] == 11).all()
+    assert (st[:, 1:4] >= 0).all() and (st[:, 1:4] < 11).all() and (st[:, 4] <= 11).all()
+
+
 def test_chat_backend_two_level(ckpt):
     """chat/engine.py HybridRefBackend (the chat's reference, which steered turns run on: lens/steer.py) draws a
     two-level head's tokens as HD.generate does: the group, then the token."""
