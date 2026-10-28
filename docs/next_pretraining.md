@@ -507,7 +507,9 @@ exactly zero output on every axis, so **judge a growth step only after a proper 
 decay alone.
 
 Operationally: set `wcap=268435456` for anything past ~50M tokens (a run died at 51.7M on the 2^29 guard, one row --
-layer 1 QKV row 89 at 24x the median scale; `wcap=0` is the default and bit-identical when nothing clips). And with
+layer 1 QKV row 89 at 24x the median scale; `wcap=0` is the default and bit-identical when nothing clips). But
+**check whether it fired**: it is a guard, not a no-op, and a shallow arm that reaches it stops learning -- see the
+2026-10-28 section below, where clipping from 61.6M tokens cut d256 L4's loss slope by 4x. And with
 sd 0.0019 at this scale, differences under ~0.01 are not worth chasing -- but the floor moves with scale: at
 V=177147 it is sd 0.0105, so the threshold there is ~0.03.
 
@@ -561,19 +563,49 @@ ahead, with a crossover near 6 h. **That extrapolation was wrong by 0.110.** Mea
 | L4 | 216.7M | 11478 s | 5.062167 |
 | **L16** | 73.3M | 11402 s | **4.977076** |
 
-**Deep wins by 0.0851, about 9 sd** -- already, at 3.2 h, not near 6. The reason the extrapolation missed is that
-the shallow arm's slope is not constant: L4 gains 0.1263 per doubling from 25M to 73.3M and then only **0.0561**
-from 73.3M to 216.7M, while L16 holds 0.1546 across its measured stretch. The mechanism is not a deep arm with a
-permanently steeper slope -- it is a **shallow arm that saturates** while the deep one has not started to.
+**Deep wins by 0.0851, about 9 sd.** But the mechanism is not the one it looks like, and the difference matters
+more than the margin does.
 
-So **do not carry "tokens beat depth" into the pretrain**: it is a fact about runs of about an hour. Prefer depth.
-Two things remain open. How deep -- `scripts/research_aspect/depth_wall.sh` fills in L8 and L24 at the same
-11400 s to turn two points into four. And whether the deep arm's slope decays later in the same way the shallow
-one's did; nothing here rules that out, it is only further from the bend.
+**The shallow arm hit the integer format's row-scale ceiling and stopped learning.** `wcap=268435456` is armed on
+every arm here, and on the long shallow run it *fired*: first clip at **61.6M tokens**, rising monotonically to
+4485 clipped rows per step line by the end, 19.45M clip events in total. The train loss flattens at exactly that
+point:
 
-A method note worth more than the result: a two-point slope fit on this curve, extrapolated threefold, has now
-been wrong three separate times in one night, each time by more than ten times the seed noise. Fit them for
-description, measure the endpoint before acting on one.
+| d256 L4, 216.7M tok | 54.2M | 72.2M | 108.4M | 144.5M | 180.6M |
+|---|---|---|---|---|---|
+| train loss | 5.4704 | 5.4336 | 5.4112 | 5.3998 | 5.3924 |
+| clips / step | 0 | 142 | 1499 | 2286 | 3674 |
+
+From 72.2M to 180.6M -- 1.32 doublings -- it moves 0.041, i.e. **0.031 per doubling against 0.126 before the
+first clip**. The deep arm over the same wall-clock clipped **zero** times and held 0.16 per doubling to the end.
+
+So the honest statement is not "shallow models saturate". It is that a d256 L4 model develops a row-scale runaway
+that pins rows at the cap from ~60M tokens on, after which extra tokens buy almost nothing, and a d256 L16 model
+does not do this within 73.3M tokens. The cap cannot be loosened to check: `E_MAX = 2^29`
+(`hybrid_int_model.tern:28`) is a hard guard that kills the run, the scale ratchet doubles, so 2^28 is already the
+last legal rung. A run with `wcap=0` died at 51.7M tokens on that guard, which is why the cap exists.
+
+Two consequences, pulling in opposite directions:
+
+- **For this stack the recommendation stands and is stronger.** It is not that depth is a better buy per second;
+  it is that the shallow model *cannot usefully spend* more than ~60M tokens on this trainer at all. Choosing it
+  for a long pretrain would buy nothing past the first hour.
+- **It is not evidence about depth versus tokens in general**, and the "crossover near 6 h" framing was wrong at
+  the root: there is no smooth crossover, there is a wall that one arm hits and the other has not yet reached.
+
+**The number that actually sizes the pretrain is where the deep arm hits the same wall**, and it is unmeasured.
+`AR-D-CEIL-160M` (d256 L16 to 160M tokens, ~6.9 h) is running to find it. Until that lands, treat ~60M tokens as a
+measured ceiling for L4 and the L16 ceiling as unknown but greater than 73.3M.
+
+Also note this contaminates two earlier numbers in this section. B-WALL (73.3M tokens, the arm that won the
+one-hour comparison) began clipping at 47.5M, so it was capped over its last third -- its win is if anything
+understated. And the 0.1263 per-doubling shallow slope was fitted across that boundary, so it is not a clean
+pre-clip slope either.
+
+A method note worth more than any of the above: a two-point slope fit on this curve, extrapolated threefold, was
+wrong three separate times in one night, each time by more than ten times the seed noise -- and the fourth error
+was asserting "no clipping" off a single log line without counting. Check the guard rails fired before reading a
+curve as physics.
 
 **Layers are not idle, but the bigram floor is still unmeasured.** The depth curve at d256 and a fixed 45.3M
 embedding, 25M tokens, val on 205k (not the 2M column above):

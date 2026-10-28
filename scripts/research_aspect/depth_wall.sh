@@ -9,10 +9,14 @@
 # 18879 tok/s and L16 at 6429 tok/s). L24 rather than L32 because tern/intref_hybrid.py asserts NL <= 31 and
 # the reference has to be able to load these checkpoints.
 #
-#   L4   216.7M tokens   11478 s   5.062167
-#   L8   130.8M tokens
-#   L16   73.3M tokens   11402 s   4.977076
+#   L4   216.7M tokens   11478 s   5.062167   (clipped against wcap from 61.6M tokens on -- see below)
+#   L8   130.8M tokens                          (would also run mostly clipped; not yet taken)
+#   L16   73.3M tokens   11402 s   4.977076   (zero clips)
 #   L24   51.0M tokens
+#
+# WARNING: the L4 arm spent its last two thirds pinned against wcap=2^28, where its loss slope drops from 0.126
+# to 0.031 per doubling. Any arm here whose token count is past ~60M is measuring the row-scale ceiling as much
+# as it is measuring depth. Count the clips (`grep -o 'wcap [0-9]*' RUN.out`) before reading a result.
 #
 # ~12.7 h on one 8 GB card for all four. Run one arm by passing its name, or nothing for the two unmeasured ones.
 set -u
