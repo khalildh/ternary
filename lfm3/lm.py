@@ -18,6 +18,7 @@ usage: python -m lfm3.lm --layers glob,glob,glob,glob --steps 3000 --out runs/lf
 import argparse
 import json
 import math
+import pickle
 import time
 from functools import partial
 from pathlib import Path
@@ -201,6 +202,8 @@ def main():
     ap.add_argument("--yarn", action="store_true", help="also evaluate with YaRN tables on the global layers")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--out", default="")
+    ap.add_argument("--ckpt", default="", help="the trained parameters: loaded if the file exists (training skipped), "
+                    "else written after training")
     a = ap.parse_args()
     a.kinds = a.layers.split(",")
     assert all(k in ("glob", "swa", "conv") for k in a.kinds), a.kinds
@@ -230,7 +233,12 @@ def main():
     print(f"layers {a.layers} params {nparam / 1e6:.2f}M", flush=True)
     t0 = time.time()
     log = []
-    for i in range(1, a.steps + 1):
+    if a.ckpt and Path(a.ckpt).exists():
+        with open(a.ckpt, "rb") as f:
+            params, log = pickle.load(f)
+        params = jax.tree_util.tree_map(jnp.asarray, params)
+        print(f"loaded {a.ckpt}: step {log[-1][0]} val {log[-1][2]:.4f}", flush=True)
+    for i in range(1, a.steps + 1 if not log else 0):
         s = rng.integers(0, len(train) - a.seq - 1, a.batch)
         tok = np.stack([train[j:j + a.seq + 1] for j in s])
         for b in np.nonzero(rng.random(a.batch) < a.copy_frac)[0]:
@@ -246,6 +254,11 @@ def main():
             v = float(short_eval(params))
             log.append((i, float(loss), v))
             print(f"step {i} loss {float(loss):.4f} val {v:.4f} ({time.time() - t0:.0f}s)", flush=True)
+    if a.ckpt and not Path(a.ckpt).exists():
+        Path(a.ckpt).parent.mkdir(parents=True, exist_ok=True)
+        with open(a.ckpt + ".tmp", "wb") as f:
+            pickle.dump((jax.tree_util.tree_map(np.asarray, params), log), f)
+        Path(a.ckpt + ".tmp").rename(a.ckpt)
 
     # long evaluation: the same windows for every arm (fixed rng), chunked attention, one window at a time
     T = a.eval_T
