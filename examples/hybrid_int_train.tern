@@ -386,7 +386,7 @@ fn groups_file(dir) {
 }
 # c with NG groups (cfg's 12th entry)
 fn with_ng(c: HM.Cfg, ng) -> HM.Cfg {
-    return HM.cfg_of(tensor([c.V, c.D, c.NL, c.H, c.F, c.KVQ, c.B, c.T, c.CQ, c.DI, c.D0, ng], "int64"))
+    return HM.cfg_of(tensor([c.V, c.D, c.NL, c.H, c.F, c.KVQ, c.B, c.T, c.CQ, c.DI, c.D0, ng, c.NE], "int64"))
 }
 # the map of a two-level model from file gf (HM.set_groups), checked against c (NG 0: c gets the map's group count)
 fn use_groups(c: HM.Cfg, gf) -> HM.Cfg {
@@ -405,6 +405,41 @@ fn setup_groups(c: HM.Cfg, dir) {
 }
 # elazy=1: the lazy rule on E (a semantic change, docs/integer_hybrid.md "E's per-step cost"): a row of E the step
 # does not touch (an input token's, or in a kept row's target group) is not stepped; give it on every resume
+# router_lr= / router_shift= (NE > 1): the router own step, and the shift on its scores. Default 0 / 0,
+# which is the frozen router -- every earlier mixture run reproduces exactly.
+fn setup_router(c: HM.Cfg) {
+    if c.NE > 1 {
+        HM.set_bal_rate(parse_int(opt("bal_rate", "16")))
+        let mk = parse_int(opt("moe_k", "2"))
+        if mk < 1 | mk > 8 { panic("moe_k=1..8 (KMAX slots)") }
+        if mk > c.NE { panic("moe_k= cannot exceed the number of experts") }
+        if c.NE > 16 { panic("experts: at most 16 (EMAX, route_topk's score array)") }
+        HM.set_moe_k(mk)
+        let rl = parse_int(opt("router_lr", "0"))
+        if mk != 2 & rl > 0 {
+            panic("router_lr>0 needs moe_k=2: the gate's gradient is only wired for the pair")
+        }
+        HM.set_router_lr(rl)
+        HM.set_router_shift(parse_int(opt("router_shift", "0")))
+        if rl > 0 {
+            print(format("router: trained, lr {} (int16 master units per step for the strongest weight)", rl))
+        } else {
+            print("router: frozen (router_lr=0); only the balancing bias moves it")
+        }
+        print(format("moe: {} experts, top-{}, bal_rate {}", c.NE, mk, parse_int(opt("bal_rate", "16"))))
+    }
+}
+
+# wcap=: bound each row's scale so one runaway row cannot trip the 2^29 guard and kill the run. The default
+# 0 keeps the old behaviour (and every earlier run reproduces); 268435456 is 2^28, half the fatal limit.
+fn setup_wcap() {
+    let wc = parse_int(opt("wcap", "0"))
+    if wc < 0 { panic("wcap= must be >= 0") }
+    if wc >= 536870912 { panic("wcap= must be below 2^29, the scale the rule guard refuses") }
+    HM.set_wcap(wc)
+    if wc > 0 { print(format("wcap: row scales capped at {} (|w| < {})", wc, 16 * wc / 536870912)) }
+}
+
 fn setup_elazy(c: HM.Cfg) {
     if opt("elazy", "0") == "1" {
         if c.NG == 0 | TEACHER != "" | TCACHE != "" | ETRIT {
@@ -451,6 +486,7 @@ fn save_state(c: HM.Cfg, X: HM.Ctx, P: HM.Params, dir) {
         save_rule(p, m.st)
     }
     save_etrit(dir)
+    if HM.lora_on() { save_lora(c, dir) }
     for i in 0..len(P.gains) {
         let g = P.gains[i]
         let p = dir + "/" + gain_name(c, i)
@@ -461,6 +497,97 @@ fn save_state(c: HM.Cfg, X: HM.Ctx, P: HM.Params, dir) {
     if c.NG > 0 { save_tensor(dir + "/groups.npy", HM.groups()) }
 }
 fn load_state(c: HM.Cfg, dir, seed) -> HM.Params { return load_params(c, dir, seed, true) }
+
+# Low-rank adapters (docs/lora.md; HM.set_lora): lora=R (rank; 0: none, the default), lora_sites= the sites of every
+# layer (a comma list of qkv, o, xy, C; default all four), lr_lora=F (the adapters' lr multiplier, default 1). Only the
+# adapters train (both paths; the GPU path steps them on the CPU after the step's batch). They are saved with the state
+# as L.SITE.la / .lb (+ .e, .m, the rule's files); a run keeps [R, site mask] in RUN/lora.npy.
+fn lora_mask(spec) -> int {
+    let m = 0
+    for p in split(spec, ",") {
+        let s = -1
+        for k in 0..4 {
+            if p == HM.site_name(k) { s = k }
+        }
+        if s < 0 { panic(format("lora_sites: {} is not one of qkv, o, xy, C", p)) }
+        m = bit_or(m, bit_shl(1, s))
+    }
+    return m
+}
+# [rank, mask] of the options (or of a run's lora.npy, kept); [0, 0]: none
+fn lora_of(kept: list[int]) -> list[int] {
+    let r = parse_int(opt("lora", "-1"))
+    if r < 0 {
+        if len(kept) == 2 { return kept }
+        return [0, 0]
+    }
+    if r == 0 { return [0, 0] }
+    return [r, lora_mask(opt("lora_sites", "qkv,o,xy,C"))]
+}
+# the adapters on: from state dir `dir` (its L.SITE.la / .lb), or new
+# (lora_init) when dir is "" or has none; with_opt: their momentum and rule states too
+fn setup_lora(c: HM.Cfg, rm: list[int], seed, dir, with_opt: logic) {
+    if rm[0] == 0 { return () }
+    if opt("teacher", "") != "" { panic("lora=: with teacher= (the teacher's forward would read the adapters)") }
+    if opt("etrit", "0") == "1" { panic("lora=: with etrit=1 (E is frozen with adapters)") }
+    if opt("freeze", "0") == "1" { panic("lora=: with freeze=1 (the base is frozen already)") }
+    let lr = opt("lr_lora", "")
+    if lr != "" { HM.set_lora_lr(qround(parse_float(lr) * 65536.0)) }
+    let init = HM.lora_init(c, rm[0], rm[1], seed)
+    HM.set_lora(c, rm[0], rm[1], init)
+    let names = HM.lora_names(c)
+    if dir == "" | -file_exists(dir + "/" + names[0] + ".npy") {
+        if dir != "" & file_exists(dir + "/lora.npy") { panic(format("lora=: {} has adapters on other sites", dir)) }
+        print(format("lora: rank {} on {} ({} adapters, {} parameters), new", rm[0], join(map_sites(rm[1]), ","),
+                     fdiv(len(names), 2), lora_params()))
+        return ()
+    }
+    let mats: list[HM.Mat] = []
+    for i in 0..len(names) {
+        let p = dir + "/" + names[i]
+        let m = HM.mat_of(load_tensor(p + ".npy", "int16", 2), load_tensor(p + ".e.npy", "int64", 1), init[i].st.seeds[0])
+        if shape(m.P)[0] != shape(init[i].P)[0] | shape(m.P)[1] != shape(init[i].P)[1] {
+            panic(format("lora=: {} is {}, rank {} wants {}", p, shape(m.P), rm[0], shape(init[i].P)))
+        }
+        if with_opt {
+            assign(m.M, load_tensor(p + ".m.npy", "int16", 2))
+            m = HM.mat_with(m, load_rule(p, init[i].st.seeds[0]))
+        }
+        push(mats, m)
+    }
+    HM.set_lora(c, rm[0], rm[1], mats)
+    print(format("lora: rank {} on {} from {}", rm[0], join(map_sites(rm[1]), ","), dir))
+}
+fn map_sites(mask) -> list[str] {
+    let out: list[str] = []
+    for s in HM.lora_sites(mask) { push(out, HM.site_name(s)) }
+    return out
+}
+fn lora_params() -> int {
+    let n = 0
+    for m in HM.LORA { n = n + len(reshape(m.P, [-1])) }
+    return n
+}
+# [rank, mask] of a lora.npy ("" : none)
+fn lora_kept(f) -> list[int] {
+    let out: list[int] = []
+    if f != "" {
+        for v in to_ints(load_tensor(f, "int64", 1)) { push(out, v) }
+    }
+    return out
+}
+fn save_lora(c: HM.Cfg, dir) {
+    save_tensor(dir + "/lora.npy", ints_tensor([HM.LRK[0], HM.LRK[1]]))
+    let names = HM.lora_names(c)
+    for i in 0..len(HM.LORA) {
+        let m = HM.LORA[i]
+        let p = dir + "/" + names[i]
+        save_tensor(p + ".npy", m.P)
+        save_tensor(p + ".e.npy", m.e)
+        save_tensor(p + ".m.npy", m.M)
+        save_rule(p, m.st)
+    }
+}
 
 # the parameters of a state directory; with opt = false only the parameters (int16 masters, row scales, gains),
 # with a fresh optimizer: momentum 0 and new rule states (normalizers, step counts), as a new run's
@@ -517,6 +644,12 @@ fn remove_state(c: HM.Cfg, dir) {
         for suf in [".npy", ".e.npy", ".m.npy", ".r2hi.npy", ".r2lo.npy", ".ct.npy"] { remove(p + suf) }
     }
     for suf in etrit_files() { remove(dir + "/E" + suf) }
+    if HM.lora_on() {
+        for n in HM.lora_names(c) {
+            for suf in [".npy", ".e.npy", ".m.npy", ".r2hi.npy", ".r2lo.npy", ".ct.npy"] { remove(dir + "/" + n + suf) }
+        }
+    }
+    remove(dir + "/lora.npy")
     for i in 0..2 * c.NL + 1 {
         let p = dir + "/" + gain_name(c, i)
         for suf in [".npy", ".m.npy", ".r2hi.npy", ".r2lo.npy", ".ct.npy"] { remove(p + suf) }
@@ -960,7 +1093,7 @@ fn diffusion_save(run) {
 
 # c with the image feature width di (cfg's 10th entry)
 fn with_di(c: HM.Cfg, di) -> HM.Cfg {
-    return HM.cfg_of(tensor([c.V, c.D, c.NL, c.H, c.F, c.KVQ, c.B, c.T, c.CQ, di, c.D0, c.NG], "int64"))
+    return HM.cfg_of(tensor([c.V, c.D, c.NL, c.H, c.F, c.KVQ, c.B, c.T, c.CQ, di, c.D0, c.NG, c.NE], "int64"))
 }
 
 # YaRN's RoPE (rope=yarn yarn=L yarn_base=T0: the decoder's tables for the target length L of a model trained on T0
@@ -985,6 +1118,39 @@ fn qlevels_of(kept) {
     let L = 0
     if kept != "" { L = load_tensor(kept, "int64", 1)[0] }
     return parse_int(opt("qlevels", str(L)))
+}
+
+# The sparse gate on the codes (codegate=topk:K | relu | off, codegate_pos=post (the default) | pre; HM.set_codegate,
+# tern/intref_hybrid.py gated_codes; docs/next_pretraining.md "Sparse gate on the FFN codes"): [mode, K, pos] of the
+# options over the kept one (RUN/codegate.npy of a resume, a branch, from= or an evaluated checkpoint's run; absent:
+# off), set in HM. Off (the default): today's integers.
+fn codegate_of(kept) -> list[int] {
+    let g = [0, 0, 0]
+    if kept != "" {
+        let t = load_tensor(kept, "int64", 1)
+        g = [t[0], t[1], t[2]]
+    }
+    let s = opt("codegate", "")
+    if s == "off" | s == "0" {
+        g = [0, 0, 0]
+    } else if s == "relu" {
+        g = [2, 0, g[2]]
+    } else if len(s) > 5 && substr(s, 0, 5) == "topk:" {
+        g = [1, parse_int(substr(s, 5, len(s))), g[2]]
+    } else if s != "" {
+        panic(format("codegate={}: topk:K, relu or off", s))
+    }
+    let ps = opt("codegate_pos", "")
+    if ps == "post" { g[2] = 0 } else if ps == "pre" { g[2] = 1 } else if ps != "" { panic("codegate_pos=post or pre") }
+    if g[0] == 0 { g = [0, 0, 0] }
+    HM.set_codegate(g[0], g[1], g[2])
+    return g
+}
+fn codegate_name(g: list[int]) -> str {
+    let w = "post"
+    if g[2] == 1 { w = "pre" }
+    if g[0] == 1 { return format("topk:{} {}", g[1], w) }
+    return format("relu {}", w)
 }
 
 # Local / global attention (docs/integer_hybrid.md "Local / global attention"; HM.set_window): the window vector [S,
@@ -1096,8 +1262,10 @@ if mode == "steps" {
     setup_groups(c, dir)                                # (a two-level head: DIR/groups.npy)
     HM.set_qlevels(qlevels_of(""))
     HM.set_window(c, window_of(c, ""))
+    let _cg = codegate_of("")
     let P = HM.from_float(c, load_tensor(dir + "/params.npy", "float32", 1), seed)
     set_freeze(c)
+    setup_lora(c, lora_of([]), seed, "", false)
     set_gains(c, P, opt("set_gain", ""), seed)
     setup_etrit(c, P, seed, lr, "")
     let lrv = setup_lr_mults(c, ["", "", "", "", ""])
@@ -1105,6 +1273,8 @@ if mode == "steps" {
     let X = HM.with_gain_wd(HM.ctx(c, GPU), parse_int(opt("gain_wd", "0")))
     let Bw = HM.bwd_bufs(X)
     setup_elazy(c)
+    setup_router(c)
+    setup_wcap()
     setup_teacher(c, seed)
     mixed_setup(X)
     let toks = load_tensor(dir + "/tok.npy", "int64", 2)
@@ -1179,7 +1349,8 @@ fn fill_window(path, mpath, st: list[int], B, T, tok: ints, tgt: ints) -> int {
 # cfg; 1 ternary; a resumed run keeps its cfg.npy), codeq= (the codes' levels: 127 default; <= 45 runs the cube's
 # products in one pass on the GPU), qlevels= (quantized queries: 4 two trits, 1 ternary, 0 int32 q, the default;
 # trained straight through, kept in RUN/qlevels.npy: qlevels_of below), window= global= local= window_heads= sinks=
-# (local / global attention, kept in RUN/window.npy: window_of below), seed=, eval_tokens=, ckpt_every=, stop=, data=, vocab= dim= layers= heads= ffn_dk= batch= seq=
+# (local / global attention, kept in RUN/window.npy: window_of below), codegate=topk:K|relu codegate_pos=post|pre (a
+# sparse gate on the FFN's codes, kept in RUN/codegate.npy: codegate_of below), seed=, eval_tokens=, ckpt_every=, stop=, data=, vocab= dim= layers= heads= ffn_dk= batch= seq=
 # from=STATE (fine-tune: start from a checkpoint's parameters, e.g. RUN/step_04883, with its cfg (the model's shape
 # options and kvq= / codeq= are ignored; batch= and seq= set the batch's shape) and a fresh optimizer: momentum 0, new
 # rule states; from_opt=1 keeps the checkpoint's momentum and rule states; the lr schedule (cos or wsd) restarts over
@@ -1489,6 +1660,17 @@ fn train(run) {
     } else if file_exists(run + "/qlevels.npy") {
         remove(run + "/qlevels.npy")
     }
+    let gk = ""
+    if have { gk = run_file(run, "codegate.npy") } else if branch != "" { gk = run_file(branch, "codegate.npy") } else if opt("from", "") != "" {
+        gk = run_file(opt("from", ""), "codegate.npy")
+    }
+    let cg = codegate_of(gk)
+    if cg[0] != 0 {
+        save_tensor(run + "/codegate.npy", ints_tensor(cg))
+        print(format("codes: sparse gate {}", codegate_name(cg)))
+    } else if file_exists(run + "/codegate.npy") {
+        remove(run + "/codegate.npy")
+    }
     let wk = ""
     if have { wk = run_file(run, "window.npy") } else if branch != "" { wk = run_file(branch, "window.npy") } else if opt("from", "") != "" {
         wk = run_file(opt("from", ""), "window.npy")
@@ -1532,6 +1714,24 @@ fn train(run) {
     let edir = src
     if src == "" & opt("from", "") != "" & opt("from_opt", "0") == "1" { edir = opt("from", "") }
     setup_etrit(c, P, seed, lr, edir)
+    # adapters (lora=): a resume's / branch's (with their optimizer state), a from= state's (from_opt=1: theirs too), or
+    # new; the run keeps [rank, sites] in RUN/lora.npy (lora=0 drops them: the base alone)
+    let lsrc = src
+    let lopt = true
+    if src == "" & opt("from", "") != "" {
+        lsrc = opt("from", "")
+        lopt = opt("from_opt", "0") == "1"
+    }
+    let lkf = ""
+    if lsrc != "" { lkf = run_file(lsrc, "lora.npy") }
+    let rm = lora_of(lora_kept(lkf))
+    setup_lora(c, rm, seed, lsrc, lopt)
+    if rm[0] > 0 {
+        save_tensor(run + "/lora.npy", ints_tensor(rm))
+        append_file(run + "/log.txt", format("lora {} {} {}\n", step0 + 1, rm[0], rm[1]))
+    } else if file_exists(run + "/lora.npy") {
+        remove(run + "/lora.npy")
+    }
     if ETRIT { append_file(run + "/log.txt", format("etrit {} {}\n", step0 + 1, etrit_spec())) }   # (every session)
     # the lr multipliers: the run's kept ones (a branch: its parent run's), the options given over them
     let lr_from = ""
@@ -1553,6 +1753,8 @@ fn train(run) {
         append_file(run + "/log.txt", format("lr_mult {} {}\n", step0 + 1, shown))
     }
     setup_elazy(c)
+    setup_router(c)
+    setup_wcap()
     setup_teacher(c, seed)
     let dk = ""
     if have { dk = run_file(run, "diffusion.npy") } else if branch != "" { dk = run_file(branch, "diffusion.npy") } else if opt("from", "") != "" {
@@ -1760,8 +1962,11 @@ fn train(run) {
             let lm = float(m) / 65536.0 / float(max(1, cnt))     # (the mean over the trained targets)
             let secs = float(train_ns) / 1000000000.0
             let sat = HM.sat_counts(X)
-            print(format("step {} | train {} | {}s | {} tok/s | gmul {} | sat {} {} {}", s, lm, int(secs),
-                         int(float((s - step0) * N) * 1000000000.0 / float(train_ns - ns0)), r[1], sat[0], sat[1], sat[2]))
+            let wch = ""                                  # (wcap=: rows held at the cap so far, cumulative)
+            if HM.wcap() > 0 { wch = format(" | wcap {}", HM.wcap_hits(X)) }
+            print(format("step {} | train {} | {}s | {} tok/s | gmul {} | sat {} {} {}{}", s, lm, int(secs),
+                         int(float((s - step0) * N) * 1000000000.0 / float(train_ns - ns0)), r[1], sat[0], sat[1],
+                         sat[2], wch))
             append_file(run + "/log.txt", format("train {} {} {} {}\n", s, tok_done, lm, secs))
             if len(recent_d) > 0 {
                 let dm = 0
@@ -1836,11 +2041,39 @@ if mode == "lr" {
 # as train's checkpoints measure it (the first eval_tokens as batches of B consecutive windows); with DIR/valid.img.bin
 # the image rows too (noimg=1, or a model without a projector: without them). seq= / batch= evaluate other windows
 # (e.g. a 1024-token model at 4096 with rope=yarn: YaRN over its window); a YaRN run's rope.npy gives its tables
+# bake STATE OUT: STATE's adapters merged into its base matrices (HM.bake_lora; tern/intref_hybrid.py bake_lora), written
+# as an ordinary state without adapters to OUT (with the cfg and the run's tokenizer / rope / qlevels / window files), for
+# the decoders and the chat harness; the base's optimizer state is kept
+if mode == "bake" {
+    let dir = arg(1, "")
+    let out = arg(2, "")
+    if dir == "" | out == "" { panic("bake STATE OUT") }
+    let c = HM.cfg_of(load_tensor(cfg_path(dir), "int64", 1))
+    setup_groups(c, dir)
+    let P = load_state(c, dir, 0)
+    let rm = lora_of(lora_kept(run_file(dir, "lora.npy")))
+    if rm[0] == 0 { panic(format("bake: {} has no adapters (lora.npy)", dir)) }
+    setup_lora(c, rm, 0, dir, false)
+    let na = fdiv(len(HM.lora_names(c)), 2)
+    HM.bake_lora(c, P, isqrt(tensor([c.D0 * 268435456], "int64"))[0])
+    HM.lora_off()
+    save_state(c, HM.ctx(c, false), P, out)
+    save_tensor(out + "/cfg.npy", HM.cfg_vec(c))
+    let tk = run_file(dir, "tokenizer.json")
+    if tk != "" { write_file(out + "/tokenizer.json", read_file(tk)) }
+    for f in ["rope.npy", "qlevels.npy", "window.npy"] {
+        let src = run_file(dir, f)
+        if src != "" { save_tensor(out + "/" + f, load_tensor(src, "int64", 1)) }
+    }
+    print(format("bake: {} -> {} ({} adapters merged)", dir, out, na))
+}
+
 if mode == "eval" {
     let dir = arg(1, "")
     let c = HM.cfg_of(load_tensor(cfg_path(dir), "int64", 1))
     setup_groups(c, dir)
     let P = load_state(c, dir, 0)
+    setup_lora(c, lora_of(lora_kept(run_file(dir, "lora.npy"))), 0, dir, false)   # (a state with adapters)
     let t_cfg = c.T
     if opt("batch", "") != "" | opt("seq", "") != "" {
         let cv = HM.cfg_vec(c)
@@ -1851,6 +2084,7 @@ if mode == "eval" {
     let ry = yarn_of(c, rope_file(dir), t_cfg)             # (a YaRN run's tables: its rope.npy)
     if len(ry) == 2 { HM.set_yarn(ry[0], ry[1]) }
     HM.set_qlevels(qlevels_of(run_file(dir, "qlevels.npy")))  # (a run with quantized queries: its qlevels.npy)
+    let _cg = codegate_of(run_file(dir, "codegate.npy"))          # (a run with gated codes: its codegate.npy)
     HM.set_window(c, window_of(c, run_file(dir, "window.npy")))   # (local / global attention: its window.npy)
     mixed_rows(c)
     let X = HM.ctx(c, GPU)
@@ -1977,7 +2211,7 @@ if mode == "merge" {
 # layers l0..l1-1 of a checkpoint as a model of its own (cfg NL = l1 - l0, batch B): E, those layers' matrices and
 # gains, the final norm (parameters only)
 fn sub_cfg(c: HM.Cfg, nl, B) -> HM.Cfg {
-    return HM.cfg_of(tensor([c.V, c.D, nl, c.H, c.F, c.KVQ, B, c.T, c.CQ, 0, c.D0, c.NG], "int64"))
+    return HM.cfg_of(tensor([c.V, c.D, nl, c.H, c.F, c.KVQ, B, c.T, c.CQ, 0, c.D0, c.NG, c.NE], "int64"))
 }
 fn load_mat(p) -> HM.Mat { return HM.mat_of(load_tensor(p + ".npy", "int16", 2), load_tensor(p + ".e.npy", "int64", 1), 0) }
 fn load_sub(dir, l0, l1) -> HM.Params {
@@ -2034,6 +2268,7 @@ if mode == "acts" {
     let L = parse_int(opt("layer", "-1"))
     if L < 0 | L >= c0.NL { panic(format("acts: layer= 0..{}", c0.NL - 1)) }
     HM.set_window(c0, window_of(c0, run_file(dir, "window.npy")))   # (local / global attention: its window.npy)
+    let _cg = codegate_of(run_file(dir, "codegate.npy"))          # (gated codes: its codegate.npy)
     let site = opt("site", "resid")
     let sc = 0
     if site == "mid" {
@@ -2250,6 +2485,7 @@ if mode == "splice" {
     let path = opt("bin", opt("data", "data") + "/valid.bin")
     let clean = opt("clean", "0") == "1"
     setup_groups(c0, dir)                               # (a two-level head: its map)
+    let _cg = codegate_of(run_file(dir, "codegate.npy"))          # (gated codes: its codegate.npy)
     let X = HM.ctx(sub_cfg(c0, c0.NL - L - 1, B), GPU)
     let P = load_sub(dir, L + 1, c0.NL)
     let XC = X

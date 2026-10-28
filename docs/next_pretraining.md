@@ -295,6 +295,73 @@ gate, a short convolution and an output gate. Not decided: it waits on the retro
    global → softmax. Optionally `dual` local heads, so one checkpoint can still run them as windowed softmax if the
    linear mode disappoints.
 
+## Sparse gate on the FFN codes (privileged basis; candidate, A/B prepared 2026-10-27)
+
+**Idea.** Gate the triadic FFN's codes per coordinate, so that the raw code coordinates become a privileged basis:
+keep the K largest |p| of each code half (top-k) or the positive ones (ReLU), zero the rest. Implemented as a trainer
+option, off by default (bit for bit today's integers when off).
+
+**Motivation** (docs/recursive_generalization.md, PR #162, on runs/next6/step_317449). The FFN computes x = l2norm(P_x h),
+y = l2norm(P_y h), out = √D0 C (x ⊗ y). The l2norm is rotation-invariant and the cube is bilinear, so rotations x → R x,
+y → S y with C → C (Rᵀ ⊗ Sᵀ) give the same function: nothing makes the raw coordinates special. Measured:
+
+- Judge-free proxy (share of a unit's top 100 contexts taken by its most common token / effective tokens): raw
+  coordinates 0.20 / 31, 0.16 / 40, 0.15 / 47 at layers 2 / 6 / 10; random directions in the same halves 0.20 / 33,
+  0.17 / 39, 0.14 / 45. A raw coordinate is exactly as token-selective as a random direction.
+- Blind simulation (Goodfire-comparable protocol): raw codes 10% one main job / 0% related / 25% unrelated / 65%
+  unexplained. TopK SAE features (640 latents, k 8) on the same codes: 87% / 3% / 3% / 8%.
+
+So the code space holds clean directions, but not along its coordinates. A per-coordinate nonlinearity breaks the
+rotation symmetry, as ReLU / GELU do in a standard MLP. The hope is that the raw coordinates then become as clean as
+the SAE features, at little or no loss cost.
+
+**Variants** (`codegate=topk:K | relu`, `codegate_pos=post | pre`; kept in RUN/codegate.npy as [mode, K, pos]).
+Implemented in tern/intref_hybrid.py `gated_codes` / `codes_bwd`, the CPU tensor code and the GPU kernels `cgate` /
+`zero_where8` / `zero_where32` in examples/hybrid_int_model.tern and hybrid_int_kernels.tern. Tests:
+tests/test_hybrid_codegate.py.
+
+- **post**: the codes as today, with the l2norm over the whole half, then c8 := 0 off the kept coordinates. The kept
+  codes keep their unit, so a code's norm is ≤ 1 and varies with how much mass the gate drops.
+- **pre**: p := 0 off the kept coordinates, then the l2norm over the kept ones. The codes stay unit vectors.
+- **topk:K**: K of F per half (ties in index order, as tern's `topk`). The sparsity is fixed, and no unit can die
+  for good: the top K are always kept, though a coordinate can be rarely chosen.
+- **relu**: p > 0. The sparsity is learned and a coordinate can die. pre-ReLU is the closest to a standard MLP.
+- Backward: the gradient goes only through the kept coordinates, as read from the tape. post: dc := 0 where c8 = 0,
+  before the l2norm's backward; pre: dp := 0 where the gated p = 0, after it. That is the exact derivative of the gate
+  as a fixed mask. A kept coordinate whose c8 rounds to 0 passes no gradient either.
+- The pair code x ⊗ y keeps its K² (top-k) nonzero pairs. At K = 20 the cube's input is 6% dense, so the sparse cube
+  (docs/integer_hybrid.md "Sparse pairs") with a zero threshold would skip 94% of the pairs exactly.
+
+**Risks.**
+
+- Loss cost. Each half has 80 coordinates; top-k 20 keeps 25% of them and 6% of the pairs.
+- Dead coordinates under relu.
+- With post, the codes' norm varies: the cube sees x ⊗ y with |x|, |y| ≤ 1, a second gain the model must learn
+  around. With pre, the l2norm amplifies the kept coordinates when the gate drops most of the mass.
+- top-k's ranking is discontinuous: the straight-through mask ignores the ranking change, and the integer trainer's
+  quantized gradients could make it noisy.
+- Support. The GPU decoder (hybrid_int_gen / modelbench on Metal: the fused dn_cube / dn_pairs kernels) does not gate
+  yet and refuses a gated model. The CPU decoder, the reference decoder (chat's numpy backend), eval, acts / splice and
+  the trainer's GPU path do gate.
+
+**A/B plan** (scripts/research_codegate/ab.sh; measures in proxy.py).
+
+- Four arms from scratch on data/next-pile with the two-level head (data/next/groups.npy): base, topk:40 post,
+  topk:20 post, relu pre.
+- Model: d384, 6 layers, 6 heads, F 80 (next6's F). Batch 16 × 256 tokens, 60M tokens per arm, cos schedule, seed 1:
+  the same data order in every arm.
+- Measured per arm:
+  - the val loss (the trainer's eval, 2M tokens);
+  - the mean kept fraction and the dead coordinates (nonzero at < 0.1% of the positions);
+  - the judge-free proxy above, raw coordinates against random directions, on 2,000 held-out 64-token windows of
+    next-pile's valid.bin (every layer).
+- Go if a gated arm costs ≤ ~0.02 nats of val loss and its raw coordinates are clearly more selective than random
+  directions (top-1 share up by ≥ 0.05, or the share of units ≥ 0.5 doubled). Then run the blind simulation of PR #162
+  on that arm's raw coordinates, and on base's SAE features as the reference.
+- No-go if every arm's raw coordinates still tie random directions: then the basis is not privileged even with a
+  gate, and the SAE stays the unit of interpretation.
+- The CPU smoke (SMOKE=1: d64, 2 layers, F 80, 20 steps) trains every arm.
+
 ## A trit vocabulary table (embedding / tied head)
 
 A trit E (32768 x 768, the tied input embedding and output head; int8 rows today) would cut the export by ~20 MB and
@@ -399,7 +466,171 @@ quality with less total compute than training the large model from scratch (Net2
   goes through the base width D0 (check that grow composes it).
 - Test (small, a few GPU hours): d192 L4 on dataset A (TinyStories or Gutenberg) to a good loss -> grow to d384 L8 ->
   train on A + B with replay (B: Wikipedia / textbooks); against a d384 trained from scratch on the same total
-  tokens and compute; measure loss on A and on B, total compute, modelbench.
+  tokens and compute; measure loss on A and on B, total compute, modelbench. The compute half of this is now
+  answered (below); the curriculum-and-replay half is not.
+
+### Measured (2026-10-27): growth buys ~2x compute and no quality
+
+A scaled-down version of the test above, on fineweb-edu V=19683 (2M-token validation), d32-d128, 18-70M tokens per
+run. Every growth passed `grow --check` bit for bit. Three identical runs (d64 L4, 18M tokens) give the noise floor
+the rest should be read against: **sd 0.0019**, spread 0.0045. Wall-clock repeats to 0.3 % within one session but
+drifts ~10 % across sessions, so only compare wall times measured in the same chain.
+
+| question | answer |
+|---|---|
+| does growing reach a given loss for less compute? | yes, **~2.0x** |
+| does growing reach a better loss for the same tokens? | no: -0.017, +0.0095, -0.0032 (<= 5 sd, straddling zero) |
+| `--opt keep` or `--opt reset`? | keep, by more as the model deepens (total 0.1590 against 0.1401 over four rungs) |
+
+The saving is proportional to how much of training ran at the reduced size: a d32 L1 -> L16 ladder gave 2.25x, a
+width-first d32 L1 -> d64 L4 path 2.14x, a d64 L1 -> d128 L4 path 2.00x, but a **single late rung (L4 -> L8) only
+1.26x**. Quote the 2.00x: its arms and both from-scratch controls ran in one session, so their wall times are
+comparable. It no longer rests on interpolation -- a from-scratch run given 478 s (46M tokens) is still 0.0036
+behind what growth reached in 246.5 s.
+
+**Aspect ratio dominated everything else measured, by 20-50x.** At equal body parameters d64 L4 beat d32 L16 by
+0.188 (97 sd), and d128 L4 beat d64 L16 by 0.104 (53 sd), against a curriculum effect of ~0.01. Read this as a
+penalty for deep-and-narrow rather than a case for width: at a fixed L2, d64 -> d128 was worth only +0.0163, and the
+architecture effect halves per doubling. The bad shapes have aspect ratio D/L = 4; d768 L12 sits at 64, so this is
+no warning about the planned model. What it does say about the growth path is **do not let depth run ahead of
+width** -- the d192 -> d384 -> d768 plan above, which grows both, is the right shape.
+
+`--ffn` is exact and works, but is not worth using for speed: F8 -> F16 at d64 L4 makes the pre-growth phase only
+8 % cheaper, so there is nothing to save, and at 30M tokens grown (328 s, 5.3115) and from scratch (338 s, 5.3097)
+are 0.9 sd apart. Its use is adding capacity to a finished checkpoint. One trap worth repeating for any axis: with
+only a 6M-token decay after growing, F8 -> F16 recovered 26 % of the from-scratch gain and L4 -> L8 61 %, and the
+ffn gap looked damning; it closed entirely once the grown model got a real 12M stable phase. New units start at
+exactly zero output on every axis, so **judge a growth step only after a proper post-growth phase**, never off the
+decay alone.
+
+Operationally: set `wcap=268435456` for anything past ~50M tokens (a run died at 51.7M on the 2^29 guard, one row --
+layer 1 QKV row 89 at 24x the median scale; `wcap=0` is the default and bit-identical when nothing clips). And with
+sd 0.0019 at this scale, differences under ~0.01 are not worth chasing.
+
+Caveats before carrying any of this to d768: these runs are at 10-100 tokens per parameter (badly undertrained,
+which favours width), on V=19683 rather than 3^11, with a 2-9M-parameter body where the real model's embedding would
+dominate. Full detail, and the MoE measurements below, in PR #158's docs/growth_experiments.md.
+
+### Measured (2026-10-27): a grown layer stays nearly inert for a long time
+
+`scripts/research/actpred.py` asks how predictable the residual stream is from itself -- the question behind
+EAGLE-style feature prediction and early-exit layer skipping. For skipping the answer is flatly no: the delta a
+block adds is exactly zero for 0.00-0.01 % of values and **0.000 % of rows**, so no block is ever exactly
+skippable, and bit-exact prediction of the int8 views downstream actually reads (`hq`, the codes `c8`) reaches
+~2.5 % of values against the ~1.5 % that are zero anyway. An unconstrained float64 least squares map -- an upper
+bound on any cheap int8 predictor -- explains R^2 0.21-0.61 of a block's delta and 0.52 of the next position's
+state. Same conclusion `ffn_sparsity.py` reached from the code side, now for the stream.
+
+The useful result was a by-product. 1 - R^2 of the identity is the share of the outgoing state a layer actually
+creates, which measures how far a grown layer has travelled from the exact zero it starts at:
+
+| d64 L8, 16384 held-out tokens | new layers | layers already there | ratio |
+|---|---|---|---|
+| never grown (1,3,5,7 as a null split) | 19.4 % | 15.6 % | 0.8x |
+| grown L4 -> L8, a 6M-token decay only | 4.5 % | 34.3 % | **7.6x** |
+| grown L4 -> L8, then a 12M stable phase | 8.7 % | 18.9 % | **2.2x** |
+
+A freshly grown layer is close to a no-op and the original layers take up its slack; 12M tokens is not enough to
+equalise them. That is a plausible mechanism for the result above -- growth reaches a given loss in half the
+compute but **no better loss for the same tokens**, because much of what it adds is not yet doing anything. It is
+also a cheap training-free diagnostic: measure contribution after a growth step instead of guessing the
+post-growth budget, and read a ratio near 1 as the new layers having arrived. Whether an auxiliary target for the
+new layers shortens that is untested, and is the one form of activation prediction here that looks worth trying.
+
+Re-run on **`base-v3` (d768 L12 V32768)**, 12288 held-out tokens tokenized with the checkpoint's own BPE, so the
+small-scale conclusions above are not the only evidence. The negative result holds at real scale: **0.000 % of rows
+have a zero delta** in any of the 12 layers, so nothing is exactly skippable, and bit-exact prediction of the int8
+views reaches ~4 % of values against the ~2 % already zero. The linear fit there is if anything understated (12288
+tokens is just under the 20 x D a 768-wide fit wants, and the ridge absorbs the rest), which only strengthens a
+negative. The EAGLE direction gives R^2 0.50-0.55 at every layer, against 0.52 at d64-d128 -- strikingly stable.
+
+Two things the d768 run settled:
+
+- **The contribution metric transfers across a 12x change in width.** A never-grown d768 L12 is U-shaped and spans
+  9-31 % (31.1 % at layer 1, a minimum of 8.7 % at layer 9, back to 26.7 % at layer 11) -- nearly the shape the
+  never-grown d64 L8 gave (28.7 % -> 13.5 % -> 18.1 %). So a freshly grown layer's 4.5 % sits *below the natural
+  floor* rather than inside the normal spread, and the 7.6x / 2.2x ratios are not an artifact of toy models.
+- **It reproduces a known defect.** 21.3 % of layer 0's `hq` values are exactly 0 against ~1.3 % in every other
+  layer, which is what the model card's "layer 0's input gain decayed to 0.02 under weight decay" does to a
+  quantized norm. Independent corroboration that the measurement sees real structure. The separate >100 %
+  contribution at layer 0 is generic rather than pathological: its cube grows the stream ~80x (median |x| 934 ->
+  74640), so the identity explains none of the outgoing variance.
+
+### Measured (2026-10-27): the inertness is repairable, for free, and repairing it buys nothing
+
+The obvious follow-up: force the grown layers to be used. `lr_layers=KEY:F` (already in the trainer, kept in
+RUN/lr_mult.txt, bit-identical at 1) can aim a multiplier at one tensor, and inspecting the checkpoints says which
+tensor. At growth the master is exactly 0 while the row scale is inherited, so the rule halves the scale repeatedly
+and the layer ends up capped at a small output magnitude: after a 6M decay the cube's scale is **0.43** of the
+established layers', the attention output's 0.52. The cube is the laggard, so that is where to aim.
+
+| arm (d64 L8, grown L4 -> L8 interleaved) | val(2M) | vs base | `C` scale new/old | contribution ratio |
+|---|---|---|---|---|
+| 6M decay only, no boost | 5.4296 | -- | 0.43 | 7.6x |
+| ... cube x4 during the decay | 5.4469 | +9 sd | 0.96 | 3.9x |
+| ... every tensor x4 during the decay | 5.4640 | +18 sd | 0.87 | 5.5x |
+| ... cube x16 during the decay | 5.4813 | +27 sd | 1.98 | 1.6x |
+| 12M stable + 6M decay, no boost | 5.345738 | -- | 0.84 | 2.3x |
+| **... cube x2 through the stable phase** | **5.346172** | **+0.2 sd** | **1.00** | **1.9x** |
+| ... cube x4 through the stable phase | 5.349707 | +2.1 sd | 1.36 | 1.5x |
+| ... cube x4, stable and decay | 5.360713 | +7.9 sd | 1.36 | 1.6x |
+
+Read against sd 0.0019. Timing and dose are most of the damage: a x4 during the decay costs 9 sd, the same x4
+through a stable phase 2.1 sd, and **a x2 through a stable phase lands the scale at exactly 1.00 -- the collapse
+fully repaired -- for 0.2 sd, which is nothing**. No arm clipped; `wcap` was armed at 2^28 and never fired.
+
+So the collapse is real, it is repairable with an existing flag at no cost, and **quality does not move**. Note that
+the x2 arm brings the *scale* to 1.00 but the contribution only to 1.9x: giving a layer back its dynamic range does
+not give it anything useful to put there. The constraint was real and it was not binding. Inertness is a correlate
+of growth's missing quality, not its cause; only tokens fix it (time alone takes the scale 0.43 -> 0.84).
+
+Two side results. The post-growth warmup is **not** the culprit: `warmup_tokens=0` against 1000000 differs by
+0.33 sd (5.345738 against 5.346372). And the inertness is not an artifact of a small FFN: the cube is `D x F^2`, so
+at d64 F8 it is 19 % of a layer while at d768 F80 it is 66 %. Repeating the whole protocol at **d64 F40** (cube
+~72 % of the layer, next6's regime) gives contribution 4.1 % against 29.4 % = **7.2x** and a cube scale of **0.47**,
+against 7.6x and 0.43 at F8. It transfers.
+
+### Measured (2026-10-27): an earlier layer's work stays legible at the top of the stack
+
+The precondition for a model that can talk about its own activations without being shown them. Reporting on a
+*later* layer would cost at least as much as running it, and on the *same* layer is self-reference, so the only
+feasible version is reporting on what the model has already done -- which needs the earlier layer's work to still
+be present further up the stream. `scripts/research/selfknow.py` recovers layer L's FFN codes (the unit a
+transcoder reads) from the residual stream entering layer M > L with a ridge probe, fit on half the tokens and
+scored on the other half. No training of the model.
+
+On `base-v3` (d768 L12, 24576 tokens), layer 0's codes read off the **final** stream twelve layers later:
+**R^2 0.720**, and **54.5 %** of its top-8 units out of 160 recovered, against 12.3 % for naming the same
+eight every token and 6.4 % for the shuffled control. Over every (L, M) pair the decay flattens rather than
+vanishing -- mean R^2 0.931 / 0.850 / 0.789 / 0.747 / 0.717 / 0.692 at gaps 1 / 3 / 5 / 7 / 9 / 11. The stream
+dilutes earlier layers' work; it does not erase it. Decay is also *slower* at d768 than at d128 (0.819 against
+0.608 at gap 4), so depth does not sink this.
+
+Two controls carry the result, and the first changes how a small-model run reads. "Always name the same features"
+is a strong baseline when there are few units: at d128, F=8 means top-8 of 16, nearly half, so an 89 % overlap is
+only +35 pp over static. At d768, F=80 means top-8 of 160 and the same measurement is **+62 pp**. Small-F models
+understate this effect for a structural reason, so do not tune on them. The shuffled control (layer M's state
+against a different token's codes) sits at chance, 6-9 %, with R^2 strongly negative, so the probe has learned
+token-specific structure rather than marginal statistics.
+
+**Which basis, though.** PR #162's audit of `runs/next6` finds the raw code coordinates are *not* a privileged
+basis: on a judge-free proxy they are exactly as token-selective as random directions in the same code half (0.20 /
+0.16 / 0.15 against 0.20 / 0.17 / 0.14 at layers 2 / 6 / 10), and under blind simulation they score 10 % one-job and
+65 % unexplained. That is visible in the arithmetic too -- `codes()` divides by the L-infinity max but `ac` carries
+the reciprocal, so what reaches the cube is the L2-normalised projection, and `(Ru) x (Sv) = (R x S)(u x v)` is
+absorbed by `C`: rotating the code basis and compensating in `W_xy` and `C` leaves the function identical, up to int8
+rounding. So **R^2 above is basis-independent and stands** (an orthogonal map preserves SSE and SST alike, and a
+linear probe can realise any rotation), but **top-k identity is basis-dependent**: it measures recovery of a
+particular coordinate pattern, not of "which features fired". For a report vocabulary use the units that same audit
+found clean -- TopK SAE features on the codes (87 % one job) or attention heads (40 % one job, 20 % related) -- not
+raw coordinates.
+
+What this does and does not establish: the information a self-report would need is present where the report would
+be generated, and a linear read suffices, which is a lower bound on what the model itself could do. It is not the
+same as the model being able to *say* it. That needs a report head, and then a causal check -- edit the activation
+with the fact-editing machinery and see whether the report moves; if it does not, the head is confabulating, which
+is the default failure of anything trained to describe itself. The probe is also thin (12288 fit tokens for a
+768-wide fit, ridge-absorbed), so these scores are conservative.
 
 ## The tokenizer: a 3^11-token BPE, a trit E and a factored output head
 
@@ -863,6 +1094,19 @@ work per token; decoding reads only the chosen experts.
   splitting would need a learned router with a real cost, and upcycling (copies) is the way to add experts. Exact
   conditional computation would need an FFN trained sparse (each token's top-k codes; the transcoder study found sparse
   triadic codes competitive at equal compute, docs/research_status.md): a later model change, not a retrofit.
+- Measured (2026-10-27), and a reason to keep this a later step: six expert configurations at d32-d64 on
+  fineweb-edu were **all worse than dense at matched active compute**. 3 experts top-2 reached 5.7594 (a trained
+  router was worth +0.033 over a frozen one) and top-1 was worse; 6 experts top-1 beat 3 but still trailed dense;
+  8 experts top-2 plateaued at train 5.93 against dense 5.77/5.84; fine-grained 16 experts x F=6 top-4 reached
+  5.9548 against dense F=12's 5.6549, with the gap *widening* during training. This is what the scaling literature
+  predicts -- the dense/MoE crossover sits near 400 tokens per parameter and these runs are at 10-100 -- so it is
+  not evidence against upcycling at d768, but it does mean a small-scale rehearsal will not show a win and should
+  not be used as the go/no-go.
+  Two bugs found on the way, neither visible in a loss curve (PR #158): `route_top2` scored tokens against a buffer
+  only the CPU reference path writes, so on GPU every dot product was zero, every score was the balancing bias
+  alone, and all 4096 tokens of a batch took the same expert pair, rotating each step; and its count atomic fired
+  64x per token. A model trained 123M tokens that way looked entirely normal. If experts are retried, **assert on
+  the routing counts, not on the loss**.
 - Test when it comes up: upcycle a trained checkpoint (pile5 or the next model) to 4 / 8 experts, top-1, check the
   upcycled forward equals the dense one bit for bit, then continue training against the dense model on the same
   tokens: loss, facts / capitals, step time.
