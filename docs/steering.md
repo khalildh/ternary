@@ -192,7 +192,13 @@ The effect again peaks at layers 8–10, with a range of 2.7 nats against base-v
 - +15: "a sense of connection… the beautiful music of the fish", "the water shining brightly green". 2 / 0.
 
 Speed: the numpy reference decodes the 114M hybrid at a few seconds per token on a cloud CPU. Extracting one
-vector from 16 texts takes about a minute.
+vector from 16 texts takes about a minute. On next6-l8 (`next6-l8-final-full/step_03973`) the compiled tern decoder
+was compared with the reference on a 4-core x86-64 cloud container (`TERN_DEVICE=cpu`). The prompt was "The old man
+looked at the sea and felt" (10 tokens), with joy at layer 8, strength +10, from the prompt's last position on, and
+16 tokens sampled with seed 11, temperature 0.8 and top-k 40. Both drew the same 16 tokens ("a deep breath as he
+watched the sea grow higher and higher."), where the unsteered decoder wrote "a great deal of calm…". The tern
+decoder took 0.145 s/token steered and 0.114 s/token unsteered. The reference took 2.9 s/token, about 20 times
+slower (its prefill took 27 s against the tern decoder's 2.9 s).
 
 ## Limits
 
