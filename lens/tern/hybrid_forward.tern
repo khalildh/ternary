@@ -18,7 +18,10 @@
 # y), L.ffn (the cube's output), L.resid (the residual after the layer).
 
 import hybrid_int_model as HM
+import hybrid_int_kernels as K
+import int_params as IP
 import hooks as HK
+from hybrid_int_model import Mat, Op
 
 let I32MAX = 2147483647
 let QKV_MAX = 1048575
@@ -57,14 +60,15 @@ fn first_file(ck: str, name: str) -> str {          # CK/name, else its run's (t
 
 type Lin = { W: tensor[int8, 2], e: tensor[int64, 1] }
 type Model = { c: HM.Cfg, mats: list[Lin], ga: list[tensor[int64, 1]], gm: list[tensor[int64, 1]],
-               gf: tensor[int64, 1], E: Lin, EH: Lin, G: Lin, ql: int, sqd: int, isq: int }
+               gf: tensor[int64, 1], E: Lin, EH: Lin, G: Lin, ql: int, sqd: int, isq: int,
+               gp: list[HM.Params] }               # (device=gpu) the same matrices as HM.Params; else []
 
 fn lin_of(dir: str, name: str) -> Lin {
     let P = load_tensor(dir + "/" + name + ".npy", "int16", 2)
     return Lin { W: cast(rshr(cast(P, "int64"), 8), "int8"), e: load_tensor(dir + "/" + name + ".e.npy", "int64", 1) }
 }
 
-fn load_model(ck: str, c: HM.Cfg) -> Model {
+fn load_model(ck: str, c: HM.Cfg, gpu: logic) -> Model {
     if c.NE > 1 { panic("hybrid_forward: a mixture of experts (cfg NE) is not supported") }
     let mats = []
     let ga = []
@@ -101,8 +105,34 @@ fn load_model(ck: str, c: HM.Cfg) -> Model {
         }
     }
     let DH = c.D / c.H
-    return Model { c: c, mats: mats, ga: ga, gm: gm, gf: load_tensor(ck + "/gf.npy", "int64", 1), E: E, EH: EH,
-                   G: G, ql: ql, sqd: HM.isqrt_int(c.D0 * 268435456), isq: HM.isqrt_int(HM.fdiv(1073741824, DH)) }
+    let gf = load_tensor(ck + "/gf.npy", "int64", 1)
+    let gp = []
+    if gpu {
+        # the trainer's parameters over the same tensors (examples/modelbench_hybrid.tern load_infer: no master,
+        # gradient or momentum), in its order: E, per layer qkv o xy C, the projector (DI > 0, unused), grp (NG > 0)
+        let ms = [gmat(E)]
+        for l in 0..c.NL {
+            for s in 0..4 { push(ms, gmat(mats[4 * l + s])) }
+        }
+        if c.DI > 0 { push(ms, gmat(lin_of(ck, "proj"))) }
+        if c.NG > 0 { push(ms, gmat(G)) }
+        let gs = []
+        for l in 0..c.NL {
+            push(gs, HM.gain_of(ga[l], 0))
+            push(gs, HM.gain_of(gm[l], 0))
+        }
+        push(gs, HM.gain_of(gf, 0))
+        push(gp, HM.params(ms, gs))
+        HM.set_qlevels(ql)                                # (the GPU's rope kernel quantizes q at these levels)
+        HM.forward_only()
+    }
+    return Model { c: c, mats: mats, ga: ga, gm: gm, gf: gf, E: E, EH: EH,
+                   G: G, ql: ql, sqd: HM.isqrt_int(c.D0 * 268435456), isq: HM.isqrt_int(HM.fdiv(1073741824, DH)),
+                   gp: gp }
+}
+fn gmat(L: Lin) -> Mat {
+    return Mat { P: zeros("int16", [0, 0]), e: L.e, W: L.W, G: zeros("int32", [0, 0]), st: IP.pstate(len(L.W), [0]),
+                 M: zeros("int16", [0, 0]) }
 }
 fn mat(m: Model, l, s) -> Lin { return m.mats[4 * l + s] }
 
@@ -238,9 +268,15 @@ fn head(m: Model, fq: tensor[int8, 2], fa: tensor[int64, 1]) -> tensor[int64, 2]
     let E = m.EH                                      # (two-level: the tokens in members order, group by group)
     let lgT = clamp(rshr((E.W @ transpose(fq)) * rshr(col(E.e) * reshape(fa, [1, N]), 24), 16), -I32MAX, I32MAX)
     if c.NG == 0 { return contiguous(transpose(lgT)) }
+    return logprobs(m, lgT, lin(fq, fa, m.G, 16, I32MAX))
+}
+
+# a two-level head's log p(v) (N, V) from the token logits lgT (V, N) in members order and the group scores gl (N, NG)
+fn logprobs(m: Model, lgT: tensor[int64, 2], gl: tensor[int64, 2]) -> tensor[int64, 2] {
+    let c = m.c
+    let N = shape(gl)[0]
     let NG = c.NG
     let S = HM.fdiv(c.V, NG)
-    let gl = lin(fq, fa, m.G, 16, I32MAX)
     let mg = col(tmax(gl))
     let lpg = gl - mg - col(HM.iln(tsum(iexp(gl - mg))))                     # (N, NG) log p(g)
     let s = transpose(reshape(lgT, [NG, S, N]), [0, 2, 1])                  # (NG, N, S): a group's logits per row
@@ -303,24 +339,225 @@ fn forward(m: Model, H: HK.Hooks, tok: tensor[int64, 1], x0: tensor[int64, 2], s
     }
     if -do_head { return () }
     let xs = x
-    if len(want) > 0 {
-        let wt = zeros("int64", [B * len(want)])
-        for b in 0..B {
-            for i in 0..len(want) {
-                let p = want[i]
-                if p < 0 { p = p + T }
-                if p < 0 | p >= T { panic(format("want: position {} of {}", want[i], T)) }
-                wt[b * len(want) + i] = b * T + p
-            }
-        }
-        xs = take(x, wt)
-    }
+    if len(want) > 0 { xs = take(x, want_rows(want, B, T)) }
     let (fq, fa) = inorm(xs, m.gf, c.D0)
     let lg = head(m, fq, fa)
     t0 = tick("head", t0)
-    save_tensor(H.out + "/logits.npy", reshape(lg, [B, shape(lg)[0] / B, shape(lg)[1]]))
+    save_logits(H, lg)
     t0 = tick("save", t0)
     return ()
+}
+
+# the rows b T + p of the positions want (negative: from the end) in every row b
+fn want_rows(want: list[int], B, T) -> tensor[int64, 1] {
+    let wt = zeros("int64", [B * len(want)])
+    for b in 0..B {
+        for i in 0..len(want) {
+            let p = want[i]
+            if p < 0 { p = p + T }
+            if p < 0 | p >= T { panic(format("want: position {} of {}", want[i], T)) }
+            wt[b * len(want) + i] = b * T + p
+        }
+    }
+    return wt
+}
+fn save_logits(H: HK.Hooks, lg: tensor[int64, 2]) {
+    save_tensor(H.out + "/logits.npy", reshape(lg, [H.B, shape(lg)[0] / H.B, shape(lg)[1]]))
+}
+
+# ---------------------------------------------------------------- the forward on the GPU (device=gpu)
+#
+# The trainer's forward kernels (examples/hybrid_int_model.tern gpu_run, examples/hybrid_int_kernels.tern) layer by
+# layer on a forward-only context per (B, T), with the hooks between GPU batches: a site with edits or recording is
+# read back (int32, or the codes' int8) after gpu_batch_end, goes through HK.hook in int64 exactly as on the CPU, and
+# is written back before the next batch. The two sites the trainer fuses into a residual add (L.attn into L.mid, L.ffn
+# into L.resid) are computed apart when hooked: o's product (the cube's) without the residual, the add on the host.
+# The site buffers hold what the CPU path's int64 values hold when nothing is edited (every site is clamped to
+# +-(2^31 - 1), the codes to +-CQ); an edit whose result leaves the GPU's formats (a residual site past +-(2^31 - 1),
+# a code past +-127, or past +-45 where the cube reads the pair code in one pass, one_pass) makes the request run on
+# the CPU path instead (gforward returns false), so every result is the CPU path's.
+
+let HI32 = 2147483647
+let GCTX: list[HM.Ctx] = []                     # the forward-only contexts, one per (B, T): GKEY [B, T, ...]
+let GKEY: list[int] = []
+let GY: list[tensor[int32, 2]] = []              # per context: the unfused sites' scratch (N, D)
+let GZ: list[tensor[int32, 2]] = []              # per context: zeros (N, D) (the cube without its residual)
+# gpu_attn=: 0 auto (the attention stored up to T = 1024, recomputed by chunks of queries past it), 1 recompute, 2 stored
+let ATTN = [0]
+
+fn gctx(m: Model, B, T) -> int {
+    for i in 0..len(GCTX) {
+        if GKEY[2 * i] == B & GKEY[2 * i + 1] == T { return i }
+    }
+    let v = HM.cfg_vec(m.c)
+    v[6] = B
+    v[7] = T
+    if ATTN[0] == 1 | (ATTN[0] == 0 & T > 1024) { HM.set_infer_attn(1, 0) }   # (recomputed by chunks of queries)
+    let X = HM.ctx(HM.cfg_of(v), true)
+    HM.set_infer_attn(0, 0)
+    if len(GCTX) == 0 {
+        HM.inference_only(X)                      # (the later contexts share its half copies of the matrices)
+        HM.gpu_sync(X, m.gp[0])
+    }
+    push(GCTX, X)
+    push(GKEY, B)
+    push(GKEY, T)
+    push(GY, zeros("int32", [B * T, m.c.D]))
+    push(GZ, zeros("int32", [B * T, m.c.D]))
+    return len(GCTX) - 1
+}
+
+fn hooked(H: HK.Hooks, key: str) -> logic { return HK.edited(H, key) | HK.wants(H, key) }
+fn fits(v: tensor[int64, 2], lim) -> logic { return tmax(tmax(abs(v))) <= lim }
+
+# the hook of a site in an int32 buffer (between batches): false when an edit leaves +-(2^31 - 1)
+fn ghook(H: HK.Hooks, key: str, buf: tensor[int32, 2]) -> logic {
+    if -hooked(H, key) { return true }
+    gpu_batch_end()
+    let v = HK.hook(H, key, cast(buf, "int64"))
+    if -fits(v, HI32) { return false }
+    assign(buf, cast(v, "int32"))
+    gpu_batch_begin()
+    return true
+}
+# the codes' hook (int8, |c8| <= lim)
+fn ghook8(H: HK.Hooks, key: str, buf: tensor[int8, 2], lim) -> logic {
+    if -hooked(H, key) { return true }
+    gpu_batch_end()
+    let v = HK.hook(H, key, cast(buf, "int64"))
+    if -fits(v, lim) { return false }
+    assign(buf, cast(v, "int8"))
+    gpu_batch_begin()
+    return true
+}
+# a site y fused into a residual add (L.attn, L.ffn) and the residual after it: y in ybuf (the product without its
+# residual), res the residual before it; out := hook(after, clamp(res + hook(key, y)))
+fn ghook_add(H: HK.Hooks, key: str, after: str, ybuf: tensor[int32, 2], res: tensor[int32, 2],
+             out: tensor[int32, 2]) -> logic {
+    gpu_batch_end()
+    let y = HK.hook(H, key, cast(ybuf, "int64"))
+    let x = HK.hook(H, after, clamp(cast(res, "int64") + y, -I32MAX, I32MAX))
+    if -fits(x, HI32) { return false }
+    assign(out, cast(x, "int32"))
+    gpu_batch_begin()
+    return true
+}
+
+# the cube's output without the residual (HM.gcube_rows with a zero residual) into out
+fn gcube_y(X: HM.Ctx, l, MC: Mat, out: tensor[int32, 2], zero: tensor[int32, 2]) {
+    let N = X.N
+    let D = X.cfg.D
+    let z1 = X.G.Z64
+    if HM.one_pass(X) {
+        HM.gemm(X, Op { A: X.G.XH[l], B: X.G.WT[HM.mi(l, 3)], C: HM.flat32(out), R: X.G.Z32, RA: X.G.A2[l],
+                        CE: MC.e, RK: z1 },
+                [N, D, X.KP, 0, 1, 0, 1, HM.fdiv(X.KP, 8), 34, 22, HI32, HM.pair_cols(X), HM.p64(D), 0, D, 1, 0, 8])
+        return ()
+    }
+    HM.gemm(X, Op { A: X.G.XH[l], B: X.G.WT[HM.mi(l, 3)], C: X.G.PART, R: X.G.Z32, RA: z1, CE: z1, RK: z1 },
+            [N, D, 2 * X.KP, X.KP, 0, 0, 2, HM.fdiv(X.KP, 8), 0, 0, 0, 2 * X.KP, HM.p64(D), 0, D, 1, N * D])
+    launch(K.cube_epi, HM.cdiv(N * D, 256), X.G.PART, X.G.A2[l], MC.e, zero, out, N, D, X.G.SAT)
+}
+
+# the forward on the GPU (as forward); false: an edit left the GPU's formats (the caller runs the CPU path)
+fn gforward(m: Model, H: HK.Hooks, tok: tensor[int64, 1], x0: tensor[int64, 2], start, want: list[int],
+            do_head: logic) -> logic {
+    let c = m.c
+    let B = H.B
+    let T = H.T
+    let N = B * T
+    let D = c.D
+    let F = c.F
+    let t0 = clock_ns()
+    let gi_ = gctx(m, B, T)
+    let X = GCTX[gi_]
+    let P = m.gp[0]
+    let G = X.G
+    let BH = B * c.H
+    let none = zeros("int32", [1, 1])
+    let cw = HM.attn_cw(X)
+    let ld = HM.p64(D)
+    let WB = HM.win_buf(c)
+    let lim8 = 127
+    if HM.one_pass(X) { lim8 = 45 }
+    t0 = tick("gpu context", t0)
+    if start > 0 {
+        if -fits(x0, HI32) { return false }
+        assign(X.X[start], cast(x0, "int32"))
+    }
+    gpu_batch_begin()
+    if start == 0 {
+        launch(K.embed, HM.cdiv(N * D, 256), P.mats[0].W, P.mats[0].e, tok, X.X[0], N, D, G.SAT)
+        if -ghook(H, "embed", X.X[0]) { return false }
+    }
+    for l in start..c.NL {
+        let wo = HM.win_off(c, l)
+        launch(K.norm_fwd, HM.cdiv(N * 32, 256), X.X[l], P.gains[HM.gi(l, 0)].g, G.AH[3 * l], X.HA[l], D, c.D0, N, ld)
+        HM.glin(X, G.AH[3 * l], X.HA[l], HM.mi(l, 0), P.mats[HM.mi(l, 0)], X.RAW, none, [20, QKV_MAX, 0])
+        launch(K.rope_tern_sg, HM.cdiv(N * c.H * 32, 256), X.RAW, X.QKV[l], X.rope.tab, X.rope.tabq, G.SKV[l],
+               G.KN[l], N, T, c.H, X.DH, c.KVQ, HM.qlevels(), G.SAT)
+        if X.rc == 1 {
+            let r0 = 0
+            while r0 < T {
+                let tc = min(X.TC, T - r0)
+                let gs = [HM.kgrid(X, l, HM.ktiles(X, r0 + tc)), HM.cdiv(tc, 32), BH]
+                launch(K.attn_s, gs, X.QKV[l], G.KN[l], G.SKV[l], G.S, G.Z32, G.SAT, T,
+                       c.H, X.DH, 0, X.isq, r0, X.TC, X.mk, X.blk, X.L, WB, wo)
+                launch(K.softmax, HM.cdiv(BH * X.TC * 32, 256), G.S, G.PCH, BH * X.TC, T, r0, X.TC, G.MS[l], 1, X.mk,
+                       X.blk, X.L, c.H, WB, wo)
+                launch(K.attn_v, [HM.cdiv(X.DH, cw), HM.cdiv(tc, 32), BH], G.PCH, G.KN[l], G.SKV[l], G.O32, G.SAT, T,
+                       c.H, X.DH, cw, r0, X.TC, X.mk, X.blk, X.L, WB, wo)
+                r0 = r0 + X.TC
+            }
+        } else {
+            let gs = [HM.kgrid(X, l, HM.cdiv(T, 32)), HM.cdiv(T, 32), BH]
+            launch(K.attn_s, gs, X.QKV[l], G.KN[l], G.SKV[l], G.S, G.Z32, G.SAT, T, c.H, X.DH,
+                   0, X.isq, 0, T, X.mk, X.blk, X.L, WB, wo)
+            launch(K.softmax, HM.cdiv(BH * T * 32, 256), G.S, X.PH[l], BH * T, T, 0, T, G.Z64, 0, X.mk, X.blk, X.L,
+                   c.H, WB, wo)
+            launch(K.attn_v, [HM.cdiv(X.DH, cw), HM.cdiv(T, 32), BH], X.PH[l], G.KN[l], G.SKV[l], G.O32, G.SAT, T,
+                   c.H, X.DH, cw, 0, T, X.mk, X.blk, X.L, WB, wo)
+        }
+        if -ghook(H, format("{}.heads", l), G.O32) { return false }
+        launch(K.quant, HM.cdiv(N * 32, 256), G.O32, G.AH[3 * l + 1], X.OA[l], D, N, ld)
+        if hooked(H, format("{}.attn", l)) {
+            HM.glin(X, G.AH[3 * l + 1], X.OA[l], HM.mi(l, 1), P.mats[HM.mi(l, 1)], GY[gi_], none, [16, HI32, 0])
+            if -ghook_add(H, format("{}.attn", l), format("{}.mid", l), GY[gi_], X.X[l], X.XM[l]) { return false }
+        } else {
+            HM.glin(X, G.AH[3 * l + 1], X.OA[l], HM.mi(l, 1), P.mats[HM.mi(l, 1)], X.XM[l], X.X[l], [16, HI32, 1])
+            if -ghook(H, format("{}.mid", l), X.XM[l]) { return false }
+        }
+        launch(K.norm_fwd, HM.cdiv(N * 32, 256), X.XM[l], P.gains[HM.gi(l, 1)].g, G.AH[3 * l + 2], X.MA[l], D, c.D0,
+               N, ld)
+        HM.glin(X, G.AH[3 * l + 2], X.MA[l], HM.mi(l, 2), P.mats[HM.mi(l, 2)], X.PC[l], none, [16, P_MAX, 0])
+        launch(K.codes, HM.cdiv(N, 64), X.PC[l], X.C8[l], X.AC[l], X.NC[l], X.AXY[l], G.A2[l], N, F, X.sqd, c.CQ)
+        if -ghook8(H, format("{}.hidden", l), X.C8[l], lim8) { return false }
+        HM.gpair_fwd(X, l, N)
+        if hooked(H, format("{}.ffn", l)) {
+            gcube_y(X, l, P.mats[HM.mi(l, 3)], GY[gi_], GZ[gi_])
+            if -ghook_add(H, format("{}.ffn", l), format("{}.resid", l), GY[gi_], X.XM[l], X.X[l + 1]) { return false }
+        } else {
+            HM.gcube(X, l, P.mats[HM.mi(l, 3)])
+            if -ghook(H, format("{}.resid", l), X.X[l + 1]) { return false }
+        }
+    }
+    if do_head {
+        launch(K.norm_fwd, HM.cdiv(N * 32, 256), X.X[c.NL], P.gains[2 * c.NL].g, G.FH, X.FA, D, c.D0, N, ld)
+        HM.glin(X, G.FH, X.FA, 0, P.mats[0], X.LOG, none, [16, HI32, 0])
+        if c.NG > 0 { HM.glin(X, G.FH, X.FA, HM.hi(c), P.mats[HM.hi(c)], X.GL, none, [16, HI32, 0]) }
+    }
+    gpu_batch_end()
+    t0 = tick("gpu layers and head", t0)
+    if -do_head { return true }
+    let wt = trange(N)
+    if len(want) > 0 { wt = want_rows(want, B, T) }
+    let lg = cast(take(X.LOG, wt), "int64")
+    if c.NG > 0 {
+        lg = logprobs(m, take(contiguous(transpose(lg)), reshape(HM.members(), [c.V])), cast(take(X.GL, wt), "int64"))
+    }
+    t0 = tick("head (host)", t0)
+    save_logits(H, lg)
+    return true
 }
 
 # ---------------------------------------------------------------- requests
@@ -375,7 +612,24 @@ fn request(m: Model, av: list[str]) {
     }
     let hd = opt_in(av, "head", "full")
     if hd != "full" & hd != "none" { panic(format("head={}: full or none", hd)) }
-    forward(m, H, reshape(contiguous(ids), [B * T]), x0, start, ints_of(opt_in(av, "want", "")), hd == "full")
+    let tok = reshape(contiguous(ids), [B * T])
+    let want = ints_of(opt_in(av, "want", ""))
+    if len(m.gp) > 0 & B * T <= 16384 & T <= 8192 {
+        if gforward(m, H, tok, x0, start, want, hd == "full") { return () }
+        print("note: an edit left the GPU's integer formats; this request ran on the CPU")
+    }
+    forward(m, H, tok, x0, start, want, hd == "full")
+}
+
+# device=gpu|cpu|auto (auto: TERN_DEVICE gpu or cpu as set; unset or auto: the GPU where Metal is, macOS)
+fn use_gpu(d: str) -> logic {
+    if d == "gpu" { return true }
+    if d == "cpu" { return false }
+    if d != "auto" { panic(format("device={}: gpu, cpu or auto", d)) }
+    let e = env("TERN_DEVICE")
+    if e == "gpu" { return true }
+    if e == "cpu" { return false }
+    return file_exists("/System/Library/Frameworks/Metal.framework")
 }
 
 # ---------------------------------------------------------------- main
@@ -387,8 +641,10 @@ if len(argv) < 1 | starts_with(argv[0], "ids=") {
 }
 let CK = argv[0]
 if opt("times", "0") == "1" { TIMES[0] = 1 }
+let GA = opt("gpu_attn", "auto")
+if GA == "recompute" { ATTN[0] = 1 } else if GA == "stored" { ATTN[0] = 2 } else if GA != "auto" { panic(format("gpu_attn={}: auto, stored or recompute", GA)) }
 let TL = clock_ns()
-let m = load_model(CK, HM.cfg_of(load_tensor(CK + "/../cfg.npy", "int64", 1)))
+let m = load_model(CK, HM.cfg_of(load_tensor(CK + "/../cfg.npy", "int64", 1)), use_gpu(opt("device", "auto")))
 let TL2 = tick("load", TL)
 let FIFO = opt("serve", "")
 if FIFO == "" {

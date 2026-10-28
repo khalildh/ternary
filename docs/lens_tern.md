@@ -6,7 +6,8 @@ of rows), bit for bit, with the same hook sites, edits and recording. It is the 
 tools move onto (ablation, patching, steering experiments, unit audits): the numpy reference stays the oracle, and the
 tern program runs the same integers 6-10 times faster on a real model.
 
-It is a plain CPU forward: every activation int64, no GPU, no KV cache, the whole sequence at once. The model code
+The reference path is a plain CPU forward: every activation int64, no KV cache, the whole sequence at once. A GPU
+path (`device=gpu`, below) runs the trainer's Metal kernels with the same hooks and the same integers. The model code
 it reuses is `examples/hybrid_int_model.tern`'s (the config, RoPE / YaRN tables, local windows, the two-level head's
 groups, `iln`, the int8 quantization of the attention output); the ops on the residual stream are written again on
 int64 rows, because an edit may put any int64 there (the trainer's own ops take int32). The reusable part, with no
@@ -17,8 +18,9 @@ forward of another model (the integer transformer) can import it as it is.
 
 ```sh
 TERN_PATH=examples uv run python -m tern lens/tern/hybrid_forward.tern CKPT ids=IDS.npy [edits=EDITS.json] \
-    [record=SITE,SITE,...|all] [want=P,P,...] [head=full|none] [start=L x0=X0.npy] out=DIR [times=1]
-TERN_PATH=examples uv run python -m tern lens/tern/hybrid_forward.tern CKPT serve=FIFO
+    [record=SITE,SITE,...|all] [want=P,P,...] [head=full|none] [start=L x0=X0.npy] out=DIR [times=1] \
+    [device=gpu|cpu|auto] [gpu_attn=auto|stored|recompute]
+TERN_PATH=examples uv run python -m tern lens/tern/hybrid_forward.tern CKPT serve=FIFO [device=...] [gpu_attn=...]
 ```
 
 `CKPT` is a checkpoint directory (`RUN/step_NNNNN`, `cfg.npy` in `RUN`). Its imports live in `examples/`, hence
@@ -35,6 +37,8 @@ TERN_PATH=examples uv run python -m tern lens/tern/hybrid_forward.tern CKPT serv
 | `start=L x0=X0.npy` | begin at layer L from the residual entering it, int64 (B, T, D) (`HybridRef.forward(start=, x0=)`): `embed` is not computed |
 | `times=1` | each phase's milliseconds on stdout |
 | `serve=FIFO` | stay loaded and serve requests (below) |
+| `device=` | `cpu`: the tensor code (the reference); `gpu`: the trainer's GPU kernels (below); `auto` (default): `TERN_DEVICE` when it says `gpu` or `cpu`, else the GPU where Metal is (macOS) |
+| `gpu_attn=` | the GPU's attention: `stored` (the B H T T probabilities), `recompute` (by chunks of queries, nothing stored), `auto` (default: stored up to T = 1024) |
 
 Outputs: `DIR/logits.npy`, int64 (B, len(want) or T, V), Q16: the flat head's logits, or a two-level head's log p(v)
 (`lens/inspector.py hybrid_head`), the integers `HybridRef.forward` returns; and `DIR/<site>.npy` for each recorded
@@ -45,6 +49,42 @@ from the FIFO: each is the whole text one writer puts there, the options above o
 it answers `done` on stdout when the request's files are written. `quit` ends it. An error in a request ends the
 program with the message on stderr (`TernHybridRef` starts another on the next forward). Loading the 114M model takes
 a few seconds, so the lens keeps one server per model.
+
+## The GPU path
+
+With `device=gpu` each request runs the trainer's forward kernels (`examples/hybrid_int_model.tern` `gpu_run`,
+`examples/hybrid_int_kernels.tern`: `embed`, `norm_fwd`, the matrix-unit GEMM `immh` through `glin`, `rope_tern_sg`,
+`attn_s` / `softmax` / `attn_v`, `quant`, `codes`, the pair code and the cube) layer by layer on a forward-only context
+(`HM.forward_only`, one per (B, T), all sharing one set of half copies of the matrices), then the head's two products
+on the GPU and a two-level head's log-softmaxes on the host (the CPU path's code). Nothing new runs on the GPU: the
+lens's forward is the trainer's, which its own tests hold to `tern/intref_hybrid.py`.
+
+**Hooks.** Between GPU batches, on the host: a site that has edits or is recorded is read back after
+`gpu_batch_end` (its int32 buffer; the codes' int8), goes through `hooks.tern` in int64 as on the CPU, and is written
+back before the next batch begins. A site with neither costs nothing. The trainer fuses two sites into residual adds
+(`L.attn` into `L.mid`, `L.ffn` into `L.resid`); when one of them is hooked, `o`'s product (the cube's) runs without
+its residual and the add happens on the host.
+
+**Formats.** With no edits every site fits the GPU's buffers (the residual sites are clamped to ±(2^31 - 1), the
+codes to ±CQ). An edit can leave them: a residual site past ±(2^31 - 1), or a code past ±127, or past ±45 for a model
+whose cube reads the pair code in one pass (CQ ≤ 45: exact for |c8x c8y| ≤ 2048). Such a request runs on the CPU path
+instead, from the start: the program prints a `note:` line and `TernHybridRef.ran_on` is `"cpu"`. The results are the
+CPU path's integers either way.
+
+**Verified where.** In the interpreter, gpu kernels run in its simulation, which checks races, divergent barriers and
+inexact matrix sums, on any machine. `tests/test_lens_tern_forward.py` runs the GPU path there, on every small
+checkpoint (both cube paths: one pass at CQ 45, int8 limbs at CQ 127; local windows, YaRN, quantized queries, D0 < D,
+the two-level head; stored and recomputed attention). Each test compares it bit for bit with `HybridRef` and the CPU
+path: every site, each op at every kind of site (`L.heads`, `L.attn`, `L.hidden`, `L.ffn`, `L.resid`, ...), `want=`,
+`start` / `x0`, and the fallback for edits past the formats. The same tests compiled on Metal (`test_gpu_metal*`)
+skip without Metal: they run on the Mac.
+
+**Speed, expected.** Not measured yet: the container this was written in has no GPU. The CPU path's time on the 114M
+model is two products at the runtime's x86 int8 speed: the cube's (T x F^2 x D) and the head's (T x V x D, V = 3^11).
+On the GPU these are the trainer's matrix-unit GEMMs, the kernels that run its training step, and every layer's work is
+a handful of launches in one batch. Each hooked site adds a batch boundary and a host round trip over its (B T, D)
+buffer. The head's logits come back as (B T, V) int32 and the two-level head's log-softmax runs on the host. Expect
+the GPU path to win most where T or B is large and few sites are hooked.
 
 ## Sites
 
@@ -89,7 +129,9 @@ extreme edit, e.g. a residual set near 2^63, can overflow differently in a shift
 
 ## Python: `TernHybridRef`
 
-`lens/tern_forward.py`: `TernHybridRef(ckpt, compiled=None, persistent=True)` has `HybridRef`'s interface:
+`lens/tern_forward.py`: `TernHybridRef(ckpt, compiled=None, persistent=True, device="auto", gpu_attn="auto")` has
+`HybridRef`'s interface (`device="auto"`: the GPU when the program runs compiled and Metal is there, else the CPU;
+`"gpu"` in the interpreter runs the kernels' simulation, for tiny models; `ran_on` says where the last forward ran):
 
 ```python
 from lens.tern_forward import TernHybridRef

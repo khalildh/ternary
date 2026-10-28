@@ -242,10 +242,14 @@ class TernHybridRef:
     """lens/patching.py HybridRef's interface on lens/tern/hybrid_forward.tern. ckpt: a checkpoint directory
     (RUN/step_NNNNN, cfg.npy in RUN). compiled: None = compiled when the build works, else the interpreter.
     persistent: keep one process with the model loaded (serve=FIFO) for every forward (default), else a process per
-    forward (the one-shot command line)."""
+    forward (the one-shot command line). device: "gpu" (the trainer's Metal kernels; in the interpreter their
+    simulation, slow: tiny models), "cpu" (the tensor code, the reference), or "auto" (default): the GPU when the
+    program runs compiled and Metal is there (macOS on Apple Silicon), else the CPU. The integers are the same.
+    gpu_attn: the GPU's attention "stored" (B H T T probabilities), "recompute" (by chunks of queries, nothing
+    stored) or "auto" (stored up to T = 1024)."""
     kind = "hybrid"
 
-    def __init__(self, ckpt, compiled=None, persistent=True):
+    def __init__(self, ckpt, compiled=None, persistent=True, device="auto", gpu_attn="auto"):
         from tern import intref_hybrid as IH
         self.ckpt = str(Path(ckpt).resolve())
         cfg = IH.Cfg.load(str(Path(self.ckpt).parent))
@@ -264,9 +268,17 @@ class TernHybridRef:
         if self.cmd is None:
             self.cmd = [sys.executable, "-m", "tern", str(PROGRAM)]
         self.compiled = self.cmd[0] != sys.executable
-        self.name = "tern-compiled" if self.compiled else "tern-interpreter"
+        if device not in ("auto", "gpu", "cpu"):
+            raise ValueError(f"device {device!r}: auto, gpu or cpu")
+        if device == "auto":
+            from tern import target
+            device = "gpu" if self.compiled and target.METAL else "cpu"
+        self.device = device
+        self.opts = [f"device={device}", f"gpu_attn={gpu_attn}"]
+        self.name = ("tern-compiled" if self.compiled else "tern-interpreter") + f"-{device}"
         self.persistent = persistent
         self._proc = self._dir = self._err = None
+        self._lines, self.ran_on = [], None
         self._lock = threading.Lock()
 
     # -------------------------------------------------------------- the server process
@@ -277,7 +289,7 @@ class TernHybridRef:
         os.mkfifo(fifo)
         self._err = open(f"{self._dir.name}/stderr", "w+")
         self._fifo = fifo
-        self._proc = _popen([*self.cmd, self.ckpt, f"serve={fifo}"], cwd=ROOT,
+        self._proc = _popen([*self.cmd, self.ckpt, f"serve={fifo}", *self.opts], cwd=ROOT,
                             env=dict(env(), TERN_LINE_BUFFERED="1"), stdin=subprocess.DEVNULL,
                             stdout=subprocess.PIPE, stderr=self._err, text=True)
         _LIVE.add(self)
@@ -290,12 +302,15 @@ class TernHybridRef:
         return RuntimeError(f"{PROGRAM.name} (serve) ended:\n{err}")
 
     def _wait(self, word):
+        """Read the server's stdout up to the line word; the lines before it (notes, times=1) -> self._lines."""
+        self._lines = []
         while True:
             line = self._proc.stdout.readline()
             if not line:
                 raise self._died()
             if line.strip() == word:
                 return
+            self._lines.append(line.rstrip("\n"))
 
     def _send(self, text):
         """Write one request into the FIFO (waiting for the server to open it; it may have died)."""
@@ -355,9 +370,10 @@ class TernHybridRef:
 
     def _run(self, opts):
         if not self.persistent:
-            r = subprocess.run([*self.cmd, self.ckpt, *opts], cwd=ROOT, env=env(), capture_output=True, text=True, check=False)
+            r = subprocess.run([*self.cmd, self.ckpt, *opts, *self.opts], cwd=ROOT, env=env(), capture_output=True, text=True, check=False)
             if r.returncode != 0:
                 raise RuntimeError(f"{PROGRAM.name} failed ({r.returncode}):\n{r.stderr[-3000:]}")
+            self._lines = r.stdout.splitlines()
             return
         with self._lock:
             # a server that ended between requests (e.g. with the thread that started it: Linux's PDEATHSIG follows
@@ -404,6 +420,8 @@ class TernHybridRef:
                 np.save(f"{tmp}/x0.npy", np.ascontiguousarray(np.asarray(x0, I64).reshape(toks.shape + (self.dim,))))
                 opts += [f"start={int(start)}", f"x0={tmp}/x0.npy"]
             self._run(opts)
+            # where the forward ran: the device, or "cpu" when an edit left the GPU's formats (the program's note)
+            self.ran_on = "cpu" if any(ln.startswith("note:") for ln in self._lines) else self.device
             lg = np.load(f"{out}/logits.npy") if head else None
             rec = {f.stem: np.load(f) for f in Path(out).glob("*.npy") if f.stem != "logits"}
         return lg, rec
