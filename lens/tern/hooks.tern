@@ -8,7 +8,8 @@
 #                     own axis, so an edit is the block rows x pos x cols (numpy's arr[np.ix_(rows, pos, cols)]);
 #                     an index may not repeat in a list
 #   op "set"          the block := values
-#   op "add"          the block := clamp(block + values, +-(2^31 - 1)) (the hybrid's saturation, clampc)
+#   op "add"          the block := clamp(block + values, +-(2^31 - 1)) (the hybrid's saturation, clampc; a forward
+#                     with another saturation sets its bounds: add_range)
 #   op "scale"        the block := clamp(rint(block alpha), +-clip) (np.rint: half to even); alpha a number, clip an
 #                     int (default 2^31 - 1)
 #   values            an int, or nested lists of ints (rank <= 3), or "values_file": an int64 .npy of rank 3; either
@@ -22,8 +23,9 @@ let I32MAX = 2147483647
 
 type Idx = { all: logic, ix: list[int] }
 type Edit = { site: str, rows: Idx, pos: Idx, cols: Idx, op: int, vals: tensor[int64, 3], alpha: float, clip: int }
-# B, T: the forward's rows and positions; out: the directory recorded sites are written to; rec: the sites to record
-type Hooks = { edits: list[Edit], rec: list[str], out: str, B: int, T: int }
+# B, T: the forward's rows and positions; out: the directory recorded sites are written to; rec: the sites to record;
+# alo, ahi: the bounds op add saturates to
+type Hooks = { edits: list[Edit], rec: list[str], out: str, B: int, T: int, alo: int, ahi: int }
 
 let OP_SET = 0
 let OP_ADD = 1
@@ -155,8 +157,11 @@ fn site_list(s: str) -> list[str] {
 }
 
 fn new_hooks(edits: list[Edit], rec: list[str], out: str, B: int, T: int) -> Hooks {
-    return Hooks { edits: edits, rec: rec, out: out, B: B, T: T }
+    return Hooks { edits: edits, rec: rec, out: out, B: B, T: T, alo: -I32MAX, ahi: I32MAX }
 }
+
+# H with op add saturating to lo..hi (the integer transformer's iadd: -2^31..2^31 - 1)
+fn add_range(H: Hooks, lo: int, hi: int) -> Hooks { return Hooks { alo: lo, ahi: hi, ..H } }
 
 fn wants(H: Hooks, key: str) -> logic { return has(H.rec, key) }
 
@@ -201,7 +206,7 @@ fn apply_edit(H: Hooks, e: Edit, v: tensor[int64, 2]) -> tensor[int64, 2] {
     if e.op == OP_SET {
         nv = zeros("int64", [nr, np_, nc]) + e.vals
     } else if e.op == OP_ADD {
-        nv = clamp(cur + e.vals, -I32MAX, I32MAX)
+        nv = clamp(cur + e.vals, H.alo, H.ahi)
     } else {
         let cf = float(e.clip)
         nv = cast(clamp(cast(cur, "float64") * e.alpha, -cf, cf), "int64")
