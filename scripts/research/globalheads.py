@@ -10,6 +10,13 @@ integer the trainer's, here with RUN/window.npy's windows and sinks, not all hea
                       keys back (tok[j - 1] = tok[i], tok[j] = tok[i + 1], i - j >= 512, and no such j < 512 back),
                       the mass on those keys j (what a retrieval / induction head reads; a local W 512 head cannot)
         each for the long and the recall documents apart: runs/globalheads/stats_<ckpt>_T<T>.json
+    uv run python scripts/research/globalheads.py ablate CKPT T NLONG NRECALL [W=512] [out=FILE]
+        each global head made local (window W) alone, the others as the checkpoint has them: the loss change overall
+        and at positions >= T / 2 (long documents) or at the far-copy targets (recall documents):
+        runs/globalheads/ablate_<ckpt>_T<T>.json
+    uv run python scripts/research/globalheads.py table NAME,NAME,.. [REF]
+        the retrofit's results table (runs/globalheads/eval/<name>/, scripts/globalheads/retrofit.sh), the paired
+        difference of the books' window losses against REF (default zs_G36: the checkpoint as it is)
     uv run python scripts/research/globalheads.py layout STATS K OUT [by=copy|mass|rank] [W=512]
         the window vector (1 + NL H, sinks first, as RUN/window.npy) that keeps the K global heads of the checkpoint
         with the highest score (rank: the mean of the heads' ranks by recall copy, long copy and long mass beyond
@@ -258,8 +265,60 @@ def describe(vec, NL, H):
             + ",".join(f"{l}.{h}" for l in range(NL) for h in range(H) if w[l, h] == 0))
 
 
+def table(names, ref="zs_G36"):
+    """The retrofit's results (runs/globalheads/eval/<name>/): losses at 8k (valid.bin and per source), at 1k, by
+    position on books (and the difference to ref by paired windows), pass key / mqar at 8192 (and by depth)."""
+    from ternary.paths import RUNS
+    E = RUNS / "globalheads" / "eval"
+
+    def load(n):
+        r = {}
+        f = E / n / "eval.txt"
+        if f.exists():
+            for ln in open(f):
+                p = ln.split()
+                src = os.path.basename(p[2]).replace("valid_", "").replace(".bin", "").replace("valid", "mix")
+                r[f"{p[0][4:]}.{src}"] = float(p[3])
+        f = E / n / "long.jsonl"
+        if f.exists():
+            d = json.loads(open(f).read())
+            for k, v in d["metrics"].items():
+                if k.startswith("longctx.own.8192.nll@"):
+                    r["long" + k.split("@")[1]] = v
+            r["long.series"] = d["series"]["longctx.own.8192.nll"]
+        f = E / n / "recall.jsonl"
+        if f.exists():
+            d = json.loads(open(f).read())
+            for t in ("passkey", "mqar"):
+                k = f"tasks.next_recall_{t}_8192"
+                if k + ".acc" in d["metrics"]:
+                    r[t] = d["metrics"][k + ".acc"]
+                    r[t + ".nll"] = d["metrics"][k + ".nll"]
+                    err = np.asarray(d["series"][k + ".err"])
+                    n3 = len(err) // 3
+                    r[t + ".depth"] = [1 - float(err[i * n3:(i + 1) * n3].mean()) for i in range(3)] if n3 else []
+        return r
+    rs = {n: load(n) for n in names}
+    base = rs.get(ref, {})
+    cols = ["8192.mix", "8192.gutenberg", "1024.mix", "long0-256", "long2048-4096", "long4096-6144", "long6144-8192"]
+    print(f"{'arm':14s} " + " ".join(f"{c:>15s}" for c in cols) + f" {'d.long vs ' + ref:>18s} {'passkey':>8s} "
+          f"{'pk 10/50/90':>14s} {'mqar':>6s} {'pk nll':>7s}")
+    for n, r in rs.items():
+        d = ""
+        if "long.series" in r and "long.series" in base:
+            dd = np.asarray(r["long.series"]) - np.asarray(base["long.series"])
+            d = f"{dd.mean():+.4f}±{dd.std(ddof=1) / np.sqrt(len(dd)):.4f}"
+        pk = "/".join(f"{x * 100:.0f}" for x in r.get("passkey.depth", []))
+        print(f"{n:14s} " + " ".join(f"{r[c]:15.4f}" if c in r else f"{'-':>15s}" for c in cols) + f" {d:>18s} "
+              + (f"{r['passkey'] * 100:7.1f}% {pk:>14s} " if "passkey" in r else f"{'-':>8s} {'-':>14s} ")
+              + (f"{r['mqar'] * 100:5.1f}% {r['passkey.nll']:7.3f}" if "mqar" in r else ""))
+
+
 def main():
     from ternary.paths import RUNS
+    if sys.argv[1] == "table":
+        table(sys.argv[2].split(","), *(sys.argv[3:4]))
+        return
     a = sys.argv
     opts = dict(x.split("=", 1) for x in a[2:] if "=" in x)
     pos = [x for x in a[2:] if "=" not in x]

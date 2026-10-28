@@ -32,16 +32,19 @@ evaluate() {        # evaluate CKPT NAME
             nice $BIN/hybrid_int_train eval $S data=$P seq=1024 batch=4 eval_tokens=262144 valid=$P/valid.bin \
                 | sed 's/^eval /eval1024 /'
         } > $O/eval.tmp && mv $O/eval.tmp $O/eval.txt
+        echo "eval $SECONDS" >> $O/times.txt
     fi
     if has long && [ ! -s $O/long.jsonl ]; then      # loss by position on single held-out books
         nice $BIN/modelbench_hybrid $S --only longctx --data $P/valid.bin --longctx-data $P/valid_gutenberg.bin \
             --longctx-docs 1 --longctx-lens 8192 --longctx-seqs 8 --longctx-modes own --name "$2 long" \
             --out $O/long.tmp > $O/long.out 2>&1 && mv $O/long.tmp $O/long.jsonl
+        echo "long $SECONDS" >> $O/times.txt
     fi
     if has recall && [ ! -s $O/recall.jsonl ]; then  # passkey and mqar at 8192 (99 items each; depth 10/50/90 %)
         nice $BIN/modelbench_hybrid $S --only tasks --data $P/valid.bin --max-len 8192 \
             --tasks $R/data/tasks/next_recall_passkey_8192.jsonl,$R/data/tasks/next_recall_mqar_8192.jsonl \
             --task-limit $LIM --name "$2 recall" --out $O/recall.tmp > $O/recall.out 2>&1 && mv $O/recall.tmp $O/recall.jsonl
+        echo "recall $SECONDS" >> $O/times.txt
     fi
     echo "== $2: $(grep -h 'valid.bin' $O/eval.txt 2>/dev/null | awk '{print $1, $4}' | paste -sd' ' -) ($(date '+%F %T'))"
 }
