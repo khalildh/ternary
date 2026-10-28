@@ -1124,6 +1124,11 @@ fn inference_only(X: Ctx) {
     if len(INFER) == 0 { push(INFER, true) }
     if X.gpu & len(SHARED_W) == 0 { push(SHARED_W, X.G) }
 }
+# a forward-only process from its first context on (lens/tern/hybrid_forward.tern): every context ctx makes after this
+# is forward-only, as after inference_only; the first GPU one makes the half copies (inference_only(it) then shares them)
+fn forward_only() {
+    if len(INFER) == 0 { push(INFER, true) }
+}
 
 # one forward-only context of config c sharing X's half copies of the matrices (as inference_only's contexts), without
 # making the later contexts inference-only (examples/hybrid_int_decode.tern: the batched prefill's rows)

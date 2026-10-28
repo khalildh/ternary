@@ -14,6 +14,7 @@ from lens import tern_forward as TF
 from tern import intref_head2 as H2
 from tern import intref_hybrid as IH
 from tern import intref_hybrid_decode as HD
+from tern.target import METAL
 from test_hybrid_decode import ckpt, make_ckpt  # noqa: F401 - the hybrid checkpoints (a fixture)
 
 ROWS = np.array([[0, 5, 69, 12, 12, 40, 3, 7, 61, 2, 33, 18],
@@ -32,7 +33,7 @@ def compiled_ok():
 def tern_ref(ck, how, request):
     if how == "compiled":
         request.getfixturevalue("compiled_ok")
-    return TF.TernHybridRef(ck, compiled=how == "compiled")
+    return TF.TernHybridRef(ck, compiled=how == "compiled", device="cpu")
 
 
 def oracle(ck):
@@ -98,14 +99,14 @@ def test_edits(ckpt, how, request):  # noqa: F811
 
 def test_ops_one_at_a_time(ckpt, compiled_ok):  # noqa: F811
     ref = oracle(ckpt)
-    tr = TF.TernHybridRef(ckpt, compiled=True)
+    tr = TF.TernHybridRef(ckpt, compiled=True, device="cpu")
     for e in EDITS:
         same(tr, ref, ROWS, [e], keep=(e["site"],))
 
 
 def test_want(ckpt, compiled_ok):  # noqa: F811
     ref = oracle(ckpt)
-    tr = TF.TernHybridRef(ckpt, compiled=True)
+    tr = TF.TernHybridRef(ckpt, compiled=True, device="cpu")
     for want in ([11], [3, -1, 0, 3], list(range(12))):
         lg, _ = same(tr, ref, ROWS, EDITS[:4], want=want)
         assert lg.shape == (2, len(want), ref.vocab)
@@ -113,7 +114,7 @@ def test_want(ckpt, compiled_ok):  # noqa: F811
 
 def test_start_x0(ckpt, compiled_ok):  # noqa: F811
     ref = oracle(ckpt)
-    tr = TF.TernHybridRef(ckpt, compiled=True)
+    tr = TF.TernHybridRef(ckpt, compiled=True, device="cpu")
     full, rec = tr.forward(ROWS, record=True)
     for start in (1, ref.n_layers):
         x0 = rec[f"{start - 1}.resid"]
@@ -125,7 +126,7 @@ def test_start_x0(ckpt, compiled_ok):  # noqa: F811
 
 
 def test_head_none(ckpt, compiled_ok):  # noqa: F811
-    tr = TF.TernHybridRef(ckpt, compiled=True)
+    tr = TF.TernHybridRef(ckpt, compiled=True, device="cpu")
     lg, rec = tr.forward(ROWS[:1], keep=("1.resid",), head=False)
     assert lg is None and rec["1.resid"].shape == (1, 12, tr.dim)
 
@@ -133,7 +134,7 @@ def test_head_none(ckpt, compiled_ok):  # noqa: F811
 def test_from_patching(ckpt, compiled_ok):  # noqa: F811
     """lens/patching.py's tuple form (as ablate / patch_sweep make it) through from_patching."""
     ref = oracle(ckpt)
-    tr = TF.TernHybridRef(ckpt, compiled=True)
+    tr = TF.TernHybridRef(ckpt, compiled=True, device="cpu")
     hd = ref.head_dim
     _, rec = ref.forward(ROWS, record=True)
     pe = {"0.heads": [(0, np.array([2, 5]), slice(hd, 2 * hd), np.zeros((2, hd), np.int64))],
@@ -208,8 +209,8 @@ def test_features(which, how, request):
 def test_one_shot_and_errors(ckpt, compiled_ok):  # noqa: F811
     """The command line (a process per forward) gives the server's integers; a bad request stops the server with the
     program's error, and the next forward starts another."""
-    tr = TF.TernHybridRef(ckpt, compiled=True)
-    one = TF.TernHybridRef(ckpt, compiled=True, persistent=False)
+    tr = TF.TernHybridRef(ckpt, compiled=True, device="cpu")
+    one = TF.TernHybridRef(ckpt, compiled=True, persistent=False, device="cpu")
     a, ra = tr.forward(ROWS, EDITS, keep=("1.hidden",))
     b, rb = one.forward(ROWS, EDITS, keep=("1.hidden",))
     assert np.array_equal(a, b) and np.array_equal(ra["1.hidden"], rb["1.hidden"])
@@ -226,3 +227,69 @@ def test_one_shot_and_errors(ckpt, compiled_ok):  # noqa: F811
     c, _ = tr.forward(ROWS, EDITS)
     assert np.array_equal(a, c)
     tr.close()
+
+
+# ------------------------------------------------------------------ the GPU path (device=gpu)
+#
+# The trainer's gpu kernels layer by layer, the hooks between GPU batches. Here in the interpreter's simulation of the
+# kernels (it checks races, divergent barriers and inexact matrix sums); on the Mac also compiled, on Metal. Every
+# forward is compared with HybridRef and with the CPU path, bit for bit.
+
+def gpu_edits(ref):
+    """EDITS with the codes kept inside the GPU's formats (|c8| <= 45 where the cube reads the pair code in one pass,
+    CQ <= 45), so that they run on the GPU."""
+    lim = 45 if ref.cfg.CQ <= 45 else 127
+    return [dict(e, clip=lim) if e["site"].endswith(".hidden") and e["op"] == "scale" else e for e in EDITS]
+
+
+def gpu_vs_cpu(ck, compiled, gpu_attn="auto"):
+    ref = oracle(ck)
+    cpu = TF.TernHybridRef(ck, device="cpu")                  # (compiled where it builds, else interpreted)
+    gpu = TF.TernHybridRef(ck, compiled=compiled, device="gpu", gpu_attn=gpu_attn)
+    toks = ROWS % ref.vocab
+    ed = gpu_edits(ref)
+    x0 = ref.forward(toks, record=True)[1]["0.resid"]
+    runs = [dict(record=True, keep=hidden(ref)),                                   # every site, no edits
+            dict(edits=ed, keep=hidden(ref) + ("0.heads", "0.attn", "1.ffn", "1.resid")),   # each op, every kind of site
+            dict(edits=ed[:4], want=[0, -1, 5]),
+            dict(edits=[e for e in ed if e["site"].startswith("1.")], start=1, x0=x0, want=[-1], record=True)]
+    for kw in runs:
+        lg, rec = same(gpu, ref, toks, **kw)
+        assert gpu.ran_on == "gpu", kw
+        lc, rc = cpu.forward(toks, **kw)
+        assert np.array_equal(lg, lc) and set(rec) == set(rc) and all(np.array_equal(rec[k], rc[k]) for k in rc)
+    # an edit past the GPU's formats runs the request on the CPU path (the same integers as ever)
+    for e in ({"site": "1.mid", "pos": [3], "cols": [0], "op": "set", "values": 2 ** 40},
+              {"site": "0.hidden", "pos": [2], "cols": [0], "op": "set", "values": 200}):
+        same(gpu, ref, toks, [e], keep=("1.resid",))
+        assert gpu.ran_on == "cpu", e
+    gpu.close()
+    cpu.close()
+
+
+def test_gpu_sim(ckpt):  # noqa: F811
+    gpu_vs_cpu(ckpt, False)
+
+
+@pytest.mark.parametrize("attn", ["stored", "recompute"])
+@pytest.mark.parametrize("which", ["featured", "two_level"])
+def test_gpu_sim_features(which, attn, request):
+    gpu_vs_cpu(request.getfixturevalue(which), False, attn)
+
+
+needs_metal = pytest.mark.skipif(not METAL, reason="needs Metal (Apple Silicon): compiled GPU kernels")
+
+
+@needs_metal
+@pytest.mark.parametrize("attn", ["stored", "recompute"])
+def test_gpu_metal(ckpt, attn, compiled_ok):  # noqa: F811
+    gpu_vs_cpu(ckpt, True, attn)
+
+
+@needs_metal
+@pytest.mark.parametrize("attn", ["stored", "recompute"])
+@pytest.mark.parametrize("which", ["featured", "two_level"])
+def test_gpu_metal_features(which, attn, request, compiled_ok):
+    gpu_vs_cpu(request.getfixturevalue(which), True, attn)
+
+
