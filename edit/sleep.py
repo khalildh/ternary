@@ -201,7 +201,7 @@ def consolidate(cfg, teacher_par, student_par, tok, fast, old, contrast, windows
     fp = prompt_ids(tok, fast, n_train)
     oldp = [[0] + tok.encode(f["prompt"]) for f in
             (list(rng.choice(np.array(old, dtype=object), n_old, replace=False)) if len(old) > n_old else old)]
-    cp = prompt_ids(tok, contrast, n_train)
+    cp = prompt_ids(tok, contrast, min(n_train, 3))          # (more phrasings are for the fast facts only)
     tp = fp + oldp + cp
     tset = _Set(T_fm, greedy(T_fm, tp, cont), [len(p) for p in tp])          # teacher continuations (off-policy)
     wset = _Set(T_fm, [list(np.asarray(v, np.int32)) for v in windows], [1] * len(windows))

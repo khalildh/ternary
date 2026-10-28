@@ -118,6 +118,39 @@ At 60 edits, sleeping after every batch with the locality term keeps 29 of 45 ma
 at about the held-out cost of no sleep (+0.042 vs +0.034), but 3x its unrelated-prompt KL (0.083 vs 0.025) and with
 bleed (0.19 vs 0).
 
+## Dreaming
+
+The paper's second stage (REM): the model writes its own training data about what it just learned, the most useful
+samples are selected, and the sleep trains on them. In the paper it is what serves knowledge incorporation and
+few-shot learning; its continual-learning and long-context results use consolidation alone (its section 4.1). Here
+it targets the weakest number above, paraphrases. `--dream M` (`sleep.dream`):
+
+1. **Dreams.** The teacher samples M continuations (24 tokens, temperature 0.8) per fast fact. `free` seeds are
+   open prompts about the subject ("Facts about X:", "A travel guide to X.", ...: the answer is not in the prompt).
+   `recall` seeds are relation phrasings 3-12 (the teacher's sampled answer and what follows).
+2. **Selection.** Each dream's score is its first-order influence at the slot's start: its KL gradient's alignment
+   with the gradient of the fast facts' loss on relation phrasings 20-29 (disjoint from the sleep set, the recall
+   seeds and the evaluation's paraphrases). The top 3 per fact and 2 random ones are kept. This replaces the paper's
+   reward (a fine-tuned copy per dream, kept if the task improves; ReST-EM), which costs a fine-tune per candidate.
+3. **Training.** KL on the kept dreams' continuations joins the sleep objective (a third of a minibatch per step).
+
+**What the dreams contain.** The 114M teacher's free dreams never state an edited fact: 0 of 40 at the first sleep
+("Germany is a small country in the country of Russia. Its capital, the province of Lodzin, ..." for Germany ->
+Madrid). Rome's edit fires on near-template prompts, so free text has nothing to propagate. Recall dreams state the
+target in 19-34 of 40-80 ("Paris, the capital of Paris. More specifically, Paris is the capital of Italy, ..."),
+and the selection enriches them: 17 of 32 kept (53 %) against 24 % of all, 26 of 32 with recall seeds only.
+
+| 60 edits, sleep 10, mu 10 | exact | generated | para | nbr bleed | subj other kept | unrel KL |
+|---|---:|---:|---:|---:|---:|---:|
+| 3 fixed phrasings (above) | 0.67 | 29/45 | 0.06 | 0.19 | 0.67 | 0.083 |
+| + recall dreams (8 per fact, 5 kept) | 0.60 | 27/45 | 0.06 | 0.44 | 0.56 | 0.082 |
+| 13 fixed phrasings, no dreams | AUG13 |
+
+At 30 edits: dreams 0.77 / para 0.06 / bleed 0.25 / unrel KL 0.044 against 0.73 / 0.03 / 0.31 / 0.041 (within one
+seed's noise).
+
+DREAMREAD
+
 ## What it implies
 
 - **Consolidation works as a transfer.** Distilling the edited model into ~490k fresh parameters, then resetting
