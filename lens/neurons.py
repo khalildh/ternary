@@ -301,6 +301,13 @@ def _pick(cand_rows, win_of, pos_of, ctx_of=None, n=N_EXAMPLES):
     return out
 
 
+def trace(backend, ids):
+    """The window's Trace on the lens's engine (lens/inspector.py trace: tern by default), numpy's with the parameters
+    loaded once (lens/dictionaries.py trace) under LENS_ENGINE=numpy: the same Trace."""
+    from . import inspector as I
+    return I.trace(backend, ids) if I.trace_engine(backend) == "tern" else D.trace(backend, ids)
+
+
 def build_site(backend, windows, site, top_k=TOP_K, traces=None):
     """(meta, arrays) of one site over the windows: meta the .json (per unit its two poles' shape, logits, regimes),
     arrays the .npz's examples (ids, acts, reg, max_pos, count per unit and pole; pole axis POLES)."""
@@ -310,7 +317,7 @@ def build_site(backend, windows, site, top_k=TOP_K, traces=None):
     acts, regs, dirs_w = [], [], None
     n = width(backend)
     for i, w in enumerate(windows):
-        tr = traces[i] if traces is not None else D.trace(backend, w)
+        tr = traces[i] if traces is not None else trace(backend, w)
         s = site_acts(backend, tr, site)
         acts.append(s["act"].astype(np.float32))
         if s["reg"] is not None:
@@ -436,7 +443,7 @@ def build(backend, windows, site_list=None, out_dir=None, top_k=TOP_K, log=print
     for s in site_list:
         check_site(backend, s)
     out_dir = Path(out_dir) if out_dir else neuron_dir(backend.info["path"])
-    traces = [D.trace(backend, w) for w in windows]
+    traces = [trace(backend, w) for w in windows]
     paths = []
     for s in site_list:
         meta, ex = build_site(backend, windows, s, top_k=top_k, traces=traces)

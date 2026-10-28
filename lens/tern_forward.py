@@ -366,7 +366,7 @@ class _TernRef:
     def __del__(self):
         try:
             self.close()
-        except Exception:
+        except BaseException:           # (also an interrupt while it waits, e.g. a test worker stopped)
             pass
 
     def _run(self, opts):
@@ -391,11 +391,12 @@ class _TernRef:
 
     # -------------------------------------------------------------- the forward
 
-    def forward(self, toks, edits=None, start=0, x0=None, want=None, record=False, keep=(), head=True):
+    def forward(self, toks, edits=None, start=0, x0=None, want=None, record=False, keep=(), head=True, mmap=False):
         """Logits (B, T or len(want), V) int64 Q16 (None with head=False) and the recorded sites {key: (B, T, width)}
         (record: every site but L.hidden; keep: sites named, e.g. "L.hidden"). edits: declarative dicts (module
         docstring; a dict in patching's tuple form is converted by from_patching). start > 0: begin at layer start
-        from x0 (B, T, D), the residual entering it."""
+        from x0 (B, T, D), the residual entering it. mmap: the arrays memory-mapped read-only from their files (which
+        are already removed: the mappings keep them; no copy, for large recordings such as the trace's logit lens)."""
         toks = np.asarray(toks, I64)
         if toks.ndim != 2 or toks.shape[1] == 0:
             raise ValueError("toks: (B, T) with T >= 1")
@@ -423,8 +424,9 @@ class _TernRef:
             self._run(opts)
             # where the forward ran: the device, or "cpu" when an edit left the GPU's formats (the program's note)
             self.ran_on = "cpu" if any(ln.startswith("note:") for ln in self._lines) else self.device
-            lg = np.load(f"{out}/logits.npy") if head else None
-            rec = {f.stem: np.load(f) for f in Path(out).glob("*.npy") if f.stem != "logits"}
+            mm = "r" if mmap else None
+            lg = np.load(f"{out}/logits.npy", mmap_mode=mm) if head else None
+            rec = {f.stem: np.load(f, mmap_mode=mm) for f in Path(out).glob("*.npy") if f.stem != "logits"}
         return lg, rec
 
 
@@ -436,14 +438,17 @@ class TernHybridRef(_TernRef):
     simulation, slow: tiny models), "cpu" (the tensor code, the reference), or "auto" (default): the GPU when the
     program runs compiled and Metal is there (macOS on Apple Silicon), else the CPU. The integers are the same.
     gpu_attn: the GPU's attention "stored" (B H T T probabilities), "recompute" (by chunks of queries, nothing
-    stored) or "auto" (stored up to T = 1024)."""
+    stored) or "auto" (stored up to T = 1024); gpu_chunk: the recomputed attention's chunk of query rows (a multiple of 32;
+    0: auto)."""
     kind = "hybrid"
 
-    def __init__(self, ckpt, compiled=None, persistent=True, device="auto", gpu_attn="auto"):
+    def __init__(self, ckpt, compiled=None, persistent=True, device="auto", gpu_attn="auto", gpu_chunk=0):
         from tern import intref_hybrid as IH
         self.ckpt = str(Path(ckpt).resolve())
         cfg = IH.Cfg.load(str(Path(self.ckpt).parent))
         self.cfg = cfg
+        from tern import intref_hybrid_decode as HD
+        self.qlevels = HD.qlevels_of(self.ckpt)             # quantized queries (the trace's qlevels)
         self.n_layers, self.n_heads, self.dim = cfg.NL, cfg.H, cfg.D
         self.head_dim, self.vocab, self.max_len = cfg.DH, cfg.V, cfg.T
         self.hidden_width = 2 * cfg.F                       # L.hidden: the codes x, y
@@ -454,7 +459,7 @@ class TernHybridRef(_TernRef):
             from tern import target
             device = "gpu" if self.compiled and target.METAL else "cpu"
         self.device = device
-        self.opts = [f"device={device}", f"gpu_attn={gpu_attn}"]
+        self.opts = [f"device={device}", f"gpu_attn={gpu_attn}", f"gpu_chunk={int(gpu_chunk)}"]
         self.name = ("tern-compiled" if self.compiled else "tern-interpreter") + f"-{device}"
         self._init_server(persistent)
 
@@ -513,5 +518,5 @@ class TernIntRef(_TernRef):
             self.close()
             if self._npz is not None:
                 self._npz.cleanup()
-        except Exception:
+        except BaseException:
             pass
