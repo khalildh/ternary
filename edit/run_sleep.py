@@ -104,9 +104,10 @@ def main():
                                                                               a.sample, real, known0),
                        fast=len(fast), sleeps=sleeps, write_s=round(t_write), sleep_s=round(t_sleep),
                        args={k: v for k, v in vars(a).items() if k not in ("log", "out")})
+            dst = Path(a.out) / name / f"n{n_done}" / ctx.ckpt.name   # (the stage's model, for a later held-out run)
+            M.save_checkpoint(ctx.ckpt, dst, par, [le, ls])
+            row["ckpt"] = str(dst)
             if a.heldout_tokens:
-                dst = Path(a.out) / name / ctx.ckpt.name
-                M.save_checkpoint(ctx.ckpt, dst, par, [le, ls])
                 row["mix_loss"] = EV.heldout(dst, "data/mix", tokens=a.heldout_tokens, batch=1)
         print(json.dumps({k: v for k, v in row.items() if k not in ("ok", "sleeps", "args")}), flush=True)
         Path(a.log).parent.mkdir(parents=True, exist_ok=True)
