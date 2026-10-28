@@ -8,7 +8,7 @@ int64 Q16 gains. The slim export keeps exactly these:
 
 | file | content |
 |---|---|
-| `cfg.npy`, `groups.npy`, `qlevels.npy`, `rope.npy`, `window.npy`, `tokenizer.json` | the run's, byte for byte (those that exist) |
+| `cfg.npy`, `groups.npy`, `qlevels.npy`, `rope.npy`, `window.npy`, `diffusion.npy` (a `mixed=` run's mask id and sampler settings), `tokenizer.json` | the run's, byte for byte (those that exist) |
 | `step_NNNNN/NAME.t5` | W8 as packed trits (5 per byte, `.t5` of `tern/storage.py`) when every W8 is -1, 0 or +1: trit E |
 | `step_NNNNN/NAME.w8.npy` | W8 as int8 otherwise (`pack` checks \|W8\| <= 127, so nothing saturates) |
 | `step_NNNNN/NAME.e.npy`, the gains | byte for byte |

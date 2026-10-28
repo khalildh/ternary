@@ -2,8 +2,9 @@
 # (tern/intref_hybrid.py Trainer.forward, no loss) on a batch of rows (B, T), bit for bit, with its hook sites, edits
 # and recording (lens/tern/hooks.tern) and its head (flat, or two-level: log p(v)). A simple CPU forward with every
 # activation in int64 (no GPU, no cache): an analysis engine. Checkpoint features: KVQ levels, the codes' levels CQ,
-# quantized queries (qlevels.npy), local / global attention (window.npy), YaRN (rope.npy), the two-level head (cfg NG,
-# groups.npy), a grown model's base width D0. Imports need TERN_PATH=examples (lens/tern_forward.py sets it).
+# quantized queries (qlevels.npy), local / global attention (window.npy), YaRN (rope.npy), the integer RoPE tables (libm's
+# for a run with ropeint.npy = [0]), the global heads' RoPE (rope_glob.npy), per-head output gates (cfg GT: L.g, the
+# L.heads site is the gated O, as HybridRef's), the two-level head (cfg NG, groups.npy), a grown model's base width D0. Imports need TERN_PATH=examples (lens/tern_forward.py sets it).
 #
 #   hybrid_forward.tern CKPT ids=IDS.npy [edits=EDITS.json] [record=SITE,SITE,...|all] [want=P,P,...]
 #                       [head=full|none] [start=L x0=X0.npy] out=DIR
@@ -61,6 +62,7 @@ fn first_file(ck: str, name: str) -> str {          # CK/name, else its run's (t
 type Lin = { W: tensor[int8, 2], e: tensor[int64, 1] }
 type Model = { c: HM.Cfg, mats: list[Lin], ga: list[tensor[int64, 1]], gm: list[tensor[int64, 1]],
                gf: tensor[int64, 1], E: Lin, EH: Lin, G: Lin, ql: int, sqd: int, isq: int,
+               gt: list[Lin],                      # (cfg GT > 0) per layer the output gate L.g (H x D); else []
                gp: list[HM.Params] }               # (device=gpu) the same matrices as HM.Params; else []
 
 fn lin_of(dir: str, name: str) -> Lin {
@@ -104,6 +106,21 @@ fn load_model(ck: str, c: HM.Cfg, gpu: logic) -> Model {
             }
         }
     }
+    # the RoPE tables: the integer ones, or libm's for a run trained with rope_int=0 (ropeint.npy = [0]); the global
+    # heads' own (rope_glob.npy = [mode, theta]; after set_window: its global heads), as the decoders read them
+    let rif = first_file(ck, "ropeint.npy")
+    if rif != "" { HM.set_rope_int(load_tensor(rif, "int64", 1)[0]) } else { HM.set_rope_int(1) }
+    let rgf = first_file(ck, "rope_glob.npy")
+    if rgf != "" {
+        let rg = load_tensor(rgf, "int64", 1)
+        HM.set_rope_glob(rg[0], rg[1])
+    } else {
+        HM.set_rope_glob(0, 10000)
+    }
+    let gts = []
+    if c.GT > 0 {
+        for l in 0..c.NL { push(gts, lin_of(ck, format("{}.g", l))) }
+    }
     let DH = c.D / c.H
     let gf = load_tensor(ck + "/gf.npy", "int64", 1)
     let gp = []
@@ -116,6 +133,7 @@ fn load_model(ck: str, c: HM.Cfg, gpu: logic) -> Model {
         }
         if c.DI > 0 { push(ms, gmat(lin_of(ck, "proj"))) }
         if c.NG > 0 { push(ms, gmat(G)) }
+        for g in gts { push(ms, gmat(g)) }                # (the output gates: after every other matrix)
         let gs = []
         for l in 0..c.NL {
             push(gs, HM.gain_of(ga[l], 0))
@@ -128,7 +146,7 @@ fn load_model(ck: str, c: HM.Cfg, gpu: logic) -> Model {
     }
     return Model { c: c, mats: mats, ga: ga, gm: gm, gf: gf, E: E, EH: EH,
                    G: G, ql: ql, sqd: HM.isqrt_int(c.D0 * 268435456), isq: HM.isqrt_int(HM.fdiv(1073741824, DH)),
-                   gp: gp }
+                   gt: gts, gp: gp }
 }
 fn gmat(L: Lin) -> Mat {
     return Mat { P: zeros("int16", [0, 0]), e: L.e, W: L.W, G: zeros("int32", [0, 0]), st: IP.pstate(len(L.W), [0]),
@@ -166,6 +184,38 @@ fn rope(x: tensor[int64, 2], rp: HM.Rope, rc: tensor[int64, 2], rs: tensor[int64
     let D = shape(x)[1]
     let sw = reshape(take(reshape(x, [B * T * D / hd, hd]), rp.swap), [B, T, D])
     return reshape(clamp(rshr(reshape(x, [B, T, D]) * rc + sw * rs, 14), -QKV_MAX, QKV_MAX), [B * T, D])
+}
+
+# layer l's tables (rc, rs) of k (q: q's): the run's, or with rope_glob (HM.set_rope_glob) on the layer's global heads
+# their own (by columns; HM.lrope)
+fn ltab(rp: HM.Rope, l, q: logic, H, DH) -> (tensor[int64, 2], tensor[int64, 2]) {
+    let rc = rp.rc
+    let rs = rp.rs
+    let gc = rp.rcg
+    let gs = rp.rsg
+    if q {
+        rc = rp.rcq
+        rs = rp.rsq
+        gc = rp.rcgq
+        gs = rp.rsgq
+    }
+    if rp.rg == 0 { return (rc, rs) }
+    let gf = rp.gf[l]
+    let ng = tsum(gf)
+    if ng == 0 { return (rc, rs) }
+    if ng == H { return (gc, gs) }
+    let m = gt(reshape(reshape(gf, [H, 1]) + zeros("int64", [1, DH]), [H * DH]), 0)
+    return (where(m, gc, rc), where(m, gs, rs))
+}
+
+# the per-head output gate (cfg GT > 0; tern/intref_hybrid.py gate_of): O_h m_h, m = HM.gate_mul(lin(h, L.g)) (Q15)
+fn gate(m: Model, l, hq: tensor[int8, 2], ha: tensor[int64, 1], O: tensor[int64, 2]) -> tensor[int64, 2] {
+    if len(m.gt) == 0 { return O }
+    let c = m.c
+    let N = shape(O)[0]
+    let g = HM.gate_mul(lin(hq, ha, m.gt[l], 16, HM.Z_MAX))
+    let v = reshape(O, [N, c.H, c.D / c.H]) * reshape(g, [N, c.H, 1])
+    return clamp(reshape(rshr(v, 15), [N, c.D]), -I32MAX, I32MAX)
 }
 
 # Head vectors quantized as tern/intref_hybrid.py kv_quant / q_quant: z^ = n s per head vector, n (N, D) the levels
@@ -299,7 +349,7 @@ fn forward(m: Model, H: HK.Hooks, tok: tensor[int64, 1], x0: tensor[int64, 2], s
     let N = B * T
     let D = c.D
     let F = c.F
-    let cT = HM.cfg_of(tensor([c.V, c.D, c.NL, c.H, c.F, c.KVQ, B, T], "int64"))
+    let cT = HM.cfg_of(tensor([c.V, c.D, c.NL, c.H, c.F, c.KVQ, B, T, c.CQ, c.DI, c.D0, c.NG], "int64"))
     let t0 = clock_ns()
     if len(ROPE) == 0 || ROPE_BT[0] != B || ROPE_BT[1] != T {         # (kept while a server's requests keep B, T)
         if len(ROPE) > 0 { let old = pop(ROPE) }
@@ -319,12 +369,14 @@ fn forward(m: Model, H: HK.Hooks, tok: tensor[int64, 1], x0: tensor[int64, 2], s
     for l in start..c.NL {
         let (hq, ha) = inorm(x, m.ga[l], c.D0)
         let qkv = lin(hq, ha, mat(m, l, 0), 20, QKV_MAX)
-        let q = rope(cols(qkv, 0, D), rp, rp.rcq, rp.rsq, B, T, hd)
+        let (rcq, rsq) = ltab(rp, l, true, c.H, D / c.H)
+        let (rck, rsk) = ltab(rp, l, false, c.H, D / c.H)
+        let q = rope(cols(qkv, 0, D), rp, rcq, rsq, B, T, hd)
         let qz = QH { n: zeros("int8", [1, 1]), s: zeros("int64", [1, 1]) }
         if m.ql > 0 { qz = quant_heads(q, m.ql, c.H) }
-        let k = quant_heads(rope(cols(qkv, D, 2 * D), rp, rp.rc, rp.rs, B, T, hd), c.KVQ, c.H)
+        let k = quant_heads(rope(cols(qkv, D, 2 * D), rp, rck, rsk, B, T, hd), c.KVQ, c.H)
         let v = quant_heads(cols(qkv, 2 * D, 3 * D), c.KVQ, c.H)
-        let O = HK.hook(H, format("{}.heads", l), attend(m, l, q, qz, k, v, B, T))
+        let O = HK.hook(H, format("{}.heads", l), gate(m, l, hq, ha, attend(m, l, q, qz, k, v, B, T)))
         let o8 = zeros("int8", [N, D])
         let ao = zeros("int64", [N])
         HM.quant(O, o8, ao)
@@ -494,8 +546,8 @@ fn gforward(m: Model, H: HK.Hooks, tok: tensor[int64, 1], x0: tensor[int64, 2], 
         let wo = HM.win_off(c, l)
         launch(K.norm_fwd, HM.cdiv(N * 32, 256), X.X[l], P.gains[HM.gi(l, 0)].g, G.AH[3 * l], X.HA[l], D, c.D0, N, ld)
         HM.glin(X, G.AH[3 * l], X.HA[l], HM.mi(l, 0), P.mats[HM.mi(l, 0)], X.RAW, none, [20, QKV_MAX, 0])
-        launch(K.rope_tern_sg, HM.cdiv(N * c.H * 32, 256), X.RAW, X.QKV[l], X.rope.tab, X.rope.tabq, G.SKV[l],
-               G.KN[l], N, T, c.H, X.DH, c.KVQ, HM.qlevels(), G.SAT)
+        launch(K.rope_tern_sg, HM.cdiv(N * c.H * 32, 256), X.RAW, X.QKV[l], X.rope.tab, X.rope.tabq, X.rope.gf[l],
+               G.SKV[l], G.KN[l], N, T, c.H, X.DH, c.KVQ, HM.qlevels(), G.SAT)
         if X.rc == 1 {
             let r0 = 0
             while r0 < T {
@@ -517,6 +569,10 @@ fn gforward(m: Model, H: HK.Hooks, tok: tensor[int64, 1], x0: tensor[int64, 2], 
                    c.H, WB, wo)
             launch(K.attn_v, [HM.cdiv(X.DH, cw), HM.cdiv(T, 32), BH], X.PH[l], G.KN[l], G.SKV[l], G.O32, G.SAT, T,
                    c.H, X.DH, cw, 0, T, X.mk, X.blk, X.L, WB, wo)
+        }
+        if c.GT > 0 {                                 # the per-head output gate (HM's gpu forward: z = lin(h, L.g))
+            HM.glin(X, G.AH[3 * l], X.HA[l], HM.gti(c, l), P.mats[HM.gti(c, l)], X.GZ[l], none, [16, HM.Z_MAX, 0])
+            launch(K.gate_fwd, HM.cdiv(N * D, 256), G.O32, X.GZ[l], X.GM[l], X.OG[l], N, c.H, X.DH, G.SAT)
         }
         if -ghook(H, format("{}.heads", l), G.O32) { return false }
         launch(K.quant, HM.cdiv(N * 32, 256), G.O32, G.AH[3 * l + 1], X.OA[l], D, N, ld)

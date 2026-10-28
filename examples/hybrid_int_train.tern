@@ -21,6 +21,7 @@ import int_params as IP
 import trit_update as U
 import tokfile
 import hybrid_int_kernels as K
+import ropeint
 
 extern {
     fn mkdir(path: str, mode: int32) -> int32       # libc (an existing directory: -1, ignored)
@@ -333,6 +334,7 @@ fn setup_teacher(c: HM.Cfg, seed) {
     # two-level one with the same map (HM.kl2)
     let tng = tc.NG
     if c.NG > 0 & tng == 0 { tc = with_ng(tc, c.NG) }
+    if c.GT > 0 & tc.GT == 0 { tc = HM.with_gate(tc, 1) }      # (an ungated teacher: zero gates, exactly it)
     let a = to_ints(HM.cfg_vec(tc))
     let b = to_ints(HM.cfg_vec(c))
     let same = len(a) == len(b)
@@ -386,7 +388,7 @@ fn groups_file(dir) {
 }
 # c with NG groups (cfg's 12th entry)
 fn with_ng(c: HM.Cfg, ng) -> HM.Cfg {
-    return HM.cfg_of(tensor([c.V, c.D, c.NL, c.H, c.F, c.KVQ, c.B, c.T, c.CQ, c.DI, c.D0, ng, c.NE], "int64"))
+    return HM.with_gate(HM.cfg_of(tensor([c.V, c.D, c.NL, c.H, c.F, c.KVQ, c.B, c.T, c.CQ, c.DI, c.D0, ng, c.NE], "int64")), c.GT)
 }
 # the map of a two-level model from file gf (HM.set_groups), checked against c (NG 0: c gets the map's group count)
 fn use_groups(c: HM.Cfg, gf) -> HM.Cfg {
@@ -398,6 +400,23 @@ fn use_groups(c: HM.Cfg, gf) -> HM.Cfg {
     if c.NG == 0 { c2 = with_ng(c, ng) }
     HM.set_groups(c2, g)
     return c2
+}
+# gate=1: per-head output gates (docs/integer_hybrid.md "Per-head output gate"; cfg's 14th entry): a new run gets
+# them, from= / init= an ungated model zero gates (the same integers at step 0: the retrofit); a gated run keeps them
+# (gate=0 cannot drop them). kept: a resume / branch (cfg.npy as it is). Writes RUN/cfg.npy when it changes c.
+fn gate_opt(c: HM.Cfg, run, kept: logic) -> HM.Cfg {
+    let g = opt("gate", "")
+    if g != "" & g != "0" & g != "1" { panic(format("gate={}: 0 or 1", g)) }
+    if g == "0" & c.GT > 0 { panic("gate=0: the model has output gates (cfg GT = 1)") }
+    if g == "1" & c.GT == 0 {
+        if kept { panic("gate=1: a resume / branch keeps its model (start a new run with from=)") }
+        let c2 = HM.with_gate(c, 1)
+        if run != "" { save_tensor(run + "/cfg.npy", HM.cfg_vec(c2)) }
+        print("attention: per-head output gates (zero-initialized)")
+        return c2
+    }
+    if c.GT > 0 & run != "" { print("attention: per-head output gates") }
+    return c
 }
 # a state directory's map (dir/groups.npy or its run's), for a model with NG > 0
 fn setup_groups(c: HM.Cfg, dir) {
@@ -606,6 +625,11 @@ fn load_params(c: HM.Cfg, dir, seed, opt: logic) -> HM.Params {
             push(mats, HM.init_grp(c, mats[0], seed))
             continue
         }
+        if c.GT > 0 & i >= HM.nbase(c) & -file_exists(p + ".npy") {   # an ungated model: zero gates (exactly it)
+            if i == HM.nbase(c) { print(format("{}: no output gates, zero gates (the ungated model exactly)", dir)) }
+            push(mats, HM.init_gate(c, i - HM.nbase(c), seed))
+            continue
+        }
         let m = HM.mat_of(load_tensor(p + ".npy", "int16", 2), load_tensor(p + ".e.npy", "int64", 1),
                           HM.rseed(seed, mat_k(c, i)))
         if opt {
@@ -627,6 +651,7 @@ fn load_params(c: HM.Cfg, dir, seed, opt: logic) -> HM.Params {
 }
 fn mat_k(c: HM.Cfg, i) {
     if i == 0 { return 0 }
+    if c.GT > 0 & i >= HM.nbase(c) { return HM.rule_k(c, "g", i - HM.nbase(c)) }
     if c.NG > 0 & i == HM.hi(c) { return HM.rule_k(c, "grp", 0) }
     if c.DI > 0 & i == HM.pi(c) { return HM.rule_k(c, "proj", 0) }
     return HM.rule_k(c, HM.mat_kind(i), fdiv(i - 1, 4))
@@ -1093,7 +1118,7 @@ fn diffusion_save(run) {
 
 # c with the image feature width di (cfg's 10th entry)
 fn with_di(c: HM.Cfg, di) -> HM.Cfg {
-    return HM.cfg_of(tensor([c.V, c.D, c.NL, c.H, c.F, c.KVQ, c.B, c.T, c.CQ, di, c.D0, c.NG, c.NE], "int64"))
+    return HM.with_gate(HM.cfg_of(tensor([c.V, c.D, c.NL, c.H, c.F, c.KVQ, c.B, c.T, c.CQ, di, c.D0, c.NG, c.NE], "int64")), c.GT)
 }
 
 # YaRN's RoPE (rope=yarn yarn=L yarn_base=T0: the decoder's tables for the target length L of a model trained on T0
@@ -1118,6 +1143,51 @@ fn qlevels_of(kept) {
     let L = 0
     if kept != "" { L = load_tensor(kept, "int64", 1)[0] }
     return parse_int(opt("qlevels", str(L)))
+}
+
+# The RoPE tables (docs/integer_hybrid.md "Integer RoPE tables"; HM.set_rope_int): rope_int=1 (the default) the plain
+# or YaRN tables from integers only (tern/std/ropeint.tern), the same on every machine; rope_int=0 libm's
+# (machine-dependent). A run on libm's keeps RUN/ropeint.npy = [0] (absent: 1), read on a resume and a branch, by
+# from=, eval and the decoder.
+fn ropeint_of(kept) {
+    let r = 1
+    if kept != "" { r = load_tensor(kept, "int64", 1)[0] }
+    return parse_int(opt("rope_int", str(r)))
+}
+# Positions on the global heads (docs/integer_hybrid.md "Positions on the global heads"; HM.set_rope_glob): rope_glob=
+# full|partial|none rope_glob_theta=N (default full 10000: the run's tables on every head, nothing changes): the heads with
+# window 0 in the layout (every head without one) rotate by tables of their own, partial the first DH / 4 pairs (base N,
+# LFM3: 1000000), none not at all. A run keeps [mode, theta] in RUN/rope_glob.npy (absent: [0, 10000]), read on a resume
+# and a branch, by from= (its default), eval and the decoders. [mode, theta] of the options over the kept file.
+fn rope_glob_of(kept) -> list[int] {
+    let r = [0, 10000]
+    if kept != "" {
+        let t = load_tensor(kept, "int64", 1)
+        r = [t[0], t[1]]
+    }
+    let m = opt("rope_glob", "")
+    if m == "full" { r[0] = 0 } else if m == "partial" { r[0] = 1 } else if m == "none" { r[0] = 2 } else if m != "" {
+        panic(format("rope_glob={}: full, partial or none", m))
+    }
+    r[1] = parse_int(opt("rope_glob_theta", str(r[1])))
+    HM.set_rope_glob(r[0], r[1])
+    return r
+}
+fn rope_glob_desc(r: list[int]) -> str {
+    let ms = ["full", "partial", "none"]
+    return format("rope_glob={} rope_glob_theta={}", ms[r[0]], r[1])
+}
+
+# the tables in use (HM.set_yarn / set_rope_int first): "rope=plain|yarn:L/T0 rope_tables=libm|int rope_hash=H"
+# (ropeint.hash of the k / q tables of T positions: equal on two machines when the tables are)
+fn rope_desc(c: HM.Cfg) -> str {
+    let t = HM.rope_for(HM.cfg_of(tensor([c.V, c.D, c.NL, c.H, c.F, c.KVQ, 1, c.T, c.CQ, c.DI, c.D0, c.NG], "int64")))
+    let r = "plain"
+    let ry = HM.yarn_len()
+    if ry[0] > 0 { r = format("yarn:{}/{}", ry[0], ry[1]) }
+    let tb = "libm"
+    if HM.rope_int() == 1 { tb = "int" }
+    return format("rope={} rope_tables={} rope_hash={}", r, tb, ropeint.hash(t.tab, t.tabq))
 }
 
 # The sparse gate on the codes (codegate=topk:K | relu | off, codegate_pos=post (the default) | pre; HM.set_codegate,
@@ -1256,12 +1326,14 @@ if mode == "steps" {
     let warm = parse_int(arg(4, "1"))
     let seed = parse_int(arg(5, "0"))
     let lr = parse_int(arg(6, str(HM.LR)))
-    let c = HM.cfg_of(load_tensor(dir + "/cfg.npy", "int64", 1))
+    let c = gate_opt(HM.cfg_of(load_tensor(dir + "/cfg.npy", "int64", 1)), "", false)
     let ry = yarn_of(c, "", c.T)
     if len(ry) == 2 { HM.set_yarn(ry[0], ry[1]) }
     setup_groups(c, dir)                                # (a two-level head: DIR/groups.npy)
     HM.set_qlevels(qlevels_of(""))
+    HM.set_rope_int(ropeint_of(""))
     HM.set_window(c, window_of(c, ""))
+    let rgl = rope_glob_of("")
     let _cg = codegate_of("")
     let P = HM.from_float(c, load_tensor(dir + "/params.npy", "float32", 1), seed)
     set_freeze(c)
@@ -1503,6 +1575,7 @@ fn train(run) {
         save_tensor(run + "/groups.npy", HM.groups())
         print(format("two-level head: {} groups of {} tokens ({})", c.NG, fdiv(c.V, c.NG), gf))
     }
+    c = gate_opt(c, run, have | branch != "")
     let N = c.B * c.T
     let tokens = parse_int(opt("tokens", "2000000"))
     let steps = fdiv(tokens + N - 1, N)
@@ -1660,11 +1733,33 @@ fn train(run) {
     } else if file_exists(run + "/qlevels.npy") {
         remove(run + "/qlevels.npy")
     }
-    let gk = ""
-    if have { gk = run_file(run, "codegate.npy") } else if branch != "" { gk = run_file(branch, "codegate.npy") } else if opt("from", "") != "" {
-        gk = run_file(opt("from", ""), "codegate.npy")
+    let rk = ""
+    if have { rk = run_file(run, "ropeint.npy") } else if branch != "" { rk = run_file(branch, "ropeint.npy") } else if opt("from", "") != "" {
+        rk = run_file(opt("from", ""), "ropeint.npy")
     }
-    let cg = codegate_of(gk)
+    HM.set_rope_int(ropeint_of(rk))
+    if HM.rope_int() == 0 {
+        save_tensor(run + "/ropeint.npy", ints_tensor([0]))
+        print(format("RoPE tables: libm's, machine-dependent ({})", rope_desc(c)))
+    } else if file_exists(run + "/ropeint.npy") {
+        remove(run + "/ropeint.npy")
+    }
+    let gk = ""
+    if have { gk = run_file(run, "rope_glob.npy") } else if branch != "" { gk = run_file(branch, "rope_glob.npy") } else if opt("from", "") != "" {
+        gk = run_file(opt("from", ""), "rope_glob.npy")
+    }
+    let rgl = rope_glob_of(gk)
+    if HM.rope_glob_on() {
+        save_tensor(run + "/rope_glob.npy", ints_tensor(rgl))
+        print(format("attention: {}", rope_glob_desc(rgl)))
+    } else if file_exists(run + "/rope_glob.npy") {
+        remove(run + "/rope_glob.npy")
+    }
+    let ck = ""
+    if have { ck = run_file(run, "codegate.npy") } else if branch != "" { ck = run_file(branch, "codegate.npy") } else if opt("from", "") != "" {
+        ck = run_file(opt("from", ""), "codegate.npy")
+    }
+    let cg = codegate_of(ck)
     if cg[0] != 0 {
         save_tensor(run + "/codegate.npy", ints_tensor(cg))
         print(format("codes: sparse gate {}", codegate_name(cg)))
@@ -2082,10 +2177,18 @@ if mode == "eval" {
         c = HM.cfg_of(cv)
     }
     let ry = yarn_of(c, rope_file(dir), t_cfg)             # (a YaRN run's tables: its rope.npy)
+    if len(ry) == 2 && opt("rope", "") == "" && opt("yarn", "") == "" && c.T > ry[1] {
+        # a window past the run's YaRN length: YaRN for L = seq over the same T0 (docs/long_context.md)
+        print(format("note: seq={} is past the run's YaRN length {}: YaRN for L = {} over T0 = {}", c.T, ry[1], c.T, ry[0]))
+        ry = [ry[0], c.T]
+    }
     if len(ry) == 2 { HM.set_yarn(ry[0], ry[1]) }
+    HM.set_rope_int(ropeint_of(run_file(dir, "ropeint.npy")))   # (a run on libm's tables: its ropeint.npy = [0])
+    print(format("eval tables: {}", rope_desc(c)))
     HM.set_qlevels(qlevels_of(run_file(dir, "qlevels.npy")))  # (a run with quantized queries: its qlevels.npy)
     let _cg = codegate_of(run_file(dir, "codegate.npy"))          # (a run with gated codes: its codegate.npy)
     HM.set_window(c, window_of(c, run_file(dir, "window.npy")))   # (local / global attention: its window.npy)
+    let rgl = rope_glob_of(run_file(dir, "rope_glob.npy"))         # (the global heads' RoPE: its rope_glob.npy)
     mixed_rows(c)
     let X = HM.ctx(c, GPU)
     # valid=FILE[,FILE...]: each file (token files, with their .mask.bin) evaluated in turn by the one loaded state, an
@@ -2182,7 +2285,7 @@ if mode == "merge" {
     let clipped = 0
     for i in 0..HM.n_mats(c) {
         let name = mat_name(c, i)
-        let k = HM.mat_kind(i)
+        let k = HM.mat_kind_c(c, i)
         let g = "att"
         if i == 0 | name == "grp" { g = "emb" } else if name == "proj" { g = "proj" } else if k == "xy" | k == "C" { g = "ffn" }
         let r = merge_mat(out, base, a, b, name, parse_int(opt(g, "50")))
@@ -2211,7 +2314,7 @@ if mode == "merge" {
 # layers l0..l1-1 of a checkpoint as a model of its own (cfg NL = l1 - l0, batch B): E, those layers' matrices and
 # gains, the final norm (parameters only)
 fn sub_cfg(c: HM.Cfg, nl, B) -> HM.Cfg {
-    return HM.cfg_of(tensor([c.V, c.D, nl, c.H, c.F, c.KVQ, B, c.T, c.CQ, 0, c.D0, c.NG, c.NE], "int64"))
+    return HM.with_gate(HM.cfg_of(tensor([c.V, c.D, nl, c.H, c.F, c.KVQ, B, c.T, c.CQ, 0, c.D0, c.NG, c.NE], "int64")), c.GT)
 }
 fn load_mat(p) -> HM.Mat { return HM.mat_of(load_tensor(p + ".npy", "int16", 2), load_tensor(p + ".e.npy", "int64", 1), 0) }
 fn load_sub(dir, l0, l1) -> HM.Params {
@@ -2223,6 +2326,9 @@ fn load_sub(dir, l0, l1) -> HM.Params {
     }
     push(gains, HM.gain_of(load_tensor(dir + "/gf.npy", "int64", 1), 0))
     if file_exists(dir + "/grp.npy") { push(mats, load_mat(dir + "/grp")) }      # (a two-level head's group scorer)
+    if file_exists(format("{}/{}.g.npy", dir, l0)) {                               # (the output gates)
+        for l in l0..l1 { push(mats, load_mat(format("{}/{}.g", dir, l))) }
+    }
     return HM.params(mats, gains)
 }
 fn jkv(k, v) { return "\"" + k + "\": " + v }
@@ -2268,6 +2374,7 @@ if mode == "acts" {
     let L = parse_int(opt("layer", "-1"))
     if L < 0 | L >= c0.NL { panic(format("acts: layer= 0..{}", c0.NL - 1)) }
     HM.set_window(c0, window_of(c0, run_file(dir, "window.npy")))   # (local / global attention: its window.npy)
+    let rgl = rope_glob_of(run_file(dir, "rope_glob.npy"))          # (the global heads' RoPE: its rope_glob.npy)
     let _cg = codegate_of(run_file(dir, "codegate.npy"))          # (gated codes: its codegate.npy)
     let site = opt("site", "resid")
     let sc = 0

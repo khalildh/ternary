@@ -46,6 +46,7 @@ def ckpt(tmp_path_factory):
     np.save(run / "cfg.npy", np.array(CFG, dtype=np.int64))
     np.save(run / "groups.npy", groups)
     np.save(run / "qlevels.npy", np.array([4], dtype=np.int64))
+    np.save(run / "diffusion.npy", np.array([7, 32, 4], dtype=np.int64))     # a mixed= run's sampler settings
     (run / "tokenizer.json").write_text('{"model": {"type": "BPE", "vocab": {"\\u00e9": 0}}}\n')
     d = run / "step_00042"
     d.mkdir()
@@ -79,8 +80,8 @@ def test_pack_layout(ckpt, packed):
     s = packed / "step_00042"
     files = sorted(os.listdir(s))
     assert "E.t5" in files and "E.npy" not in files and not any(x in f for f in files for x in STATE + (".tacc", ".tset"))
-    assert sorted(os.listdir(packed)) == ["README.md", "cfg.npy", "groups.npy", "qlevels.npy", "step_00042",
-                                          "tokenizer.json"]
+    assert sorted(os.listdir(packed)) == ["README.md", "cfg.npy", "diffusion.npy", "groups.npy", "qlevels.npy",
+                                          "step_00042", "tokenizer.json"]
     assert (packed.parent / "tiny-slim.tar.zst").exists()
     # E: the forward's W8 as packed trits, readable by tern/storage.py (the interpreter's .t5 reader)
     (codes, scale), = storage.load(str(s / "E.t5")).values()
@@ -119,7 +120,7 @@ def test_unpack_round_trip(ckpt, packed, tmp_path, src):
         assert open(ckpt / f"{n}.e.npy", "rb").read() == open(u / f"{n}.e.npy", "rb").read()
     for n in IH.gain_names(cfg0):
         assert open(ckpt / f"{n}.npy", "rb").read() == open(u / f"{n}.npy", "rb").read()
-    for f in ("cfg.npy", "groups.npy", "qlevels.npy", "tokenizer.json"):
+    for f in ("cfg.npy", "diffusion.npy", "groups.npy", "qlevels.npy", "tokenizer.json"):
         assert open(ckpt.parent / f, "rb").read() == open(out / f, "rb").read(), f
     assert cfg1.qlevels == 4 and np.array_equal(cfg1.groups, cfg0.groups)
     # the spec decoder: the same logits and group scores, position by position

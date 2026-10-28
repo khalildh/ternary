@@ -1,0 +1,231 @@
+# Integer RoPE / YaRN tables: the Q14 cos / sin tables of the integer hybrid (plain, or YaRN's for the target length L
+# of a model trained on T0 positions, q's with the attention temperature) computed with integers only, the same on
+# every machine (libm's cos / sin / exp / log may round differently elsewhere). The definition, its constants, steps
+# and error bounds: tern/intref_rope.py (this module computes its integers; tests/test_ropeint.py). docs/integer_hybrid.md
+# "Integer RoPE tables".
+#
+#   import ropeint
+#   let (tk, tq) = ropeint.tables(Tmax, DH, T0, L)   # (Tmax, DH / 2, 2) int64 Q14 each; L = 0: the plain table (tq is tk)
+#   let h = ropeint.hash(tk, tq)                     # the tables' guard: sum_i t_i (i + 1) mod (2^31 - 1), k's then q's
+#   let f = ropeint.phis(DH, T0, L)                  # the frequencies in turns per position, Q60 (DH / 2) int64
+#   let (gk, gq) = ropeint.tables_b(Tmax, DH, T0, L, base, nrot)   # base theta, only the first nrot pairs rotating
+#
+# The per-frequency steps run on int128 tensors of one element (Q60 products need 120 bits), the per-entry ones on int64
+# tensors, chunks of CH positions.
+
+let ONE = 1152921504606846976                 # 2^60
+let P20 = 1048576
+let P24 = 16777216
+let P30 = 1073741824
+let P31 = 2147483648
+let P40 = 1099511627776
+let P48 = 281474976710656
+let LN2 = 799144290325165979                  # round(ln 2 2^60)
+let LN10000_HI = 4944763835                   # round(ln 10000 2^60) = HI 2^31 + LO (past INT_MAX)
+let LN10000_LO = 715697175
+let INV2PI = 183493156455125077               # round(2^60 / (2 pi))
+let TP35 = 215888603272                       # round(2 pi 2^35)
+let TP48 = 1768559438007110                   # round(2 pi 2^48)
+let NEXP = 22
+let NLN = 21
+let NTRIG = 27
+let P_MAX = 4194304                           # positions (2^22)
+let HASH_P = 2147483647
+let CH = 4096
+
+fn _w(x) -> tensor[int128, 1] { return tensor([x], "int128") }
+fn _int(t: tensor[int128, 1]) -> int { return cast(t, "int64")[0] }
+fn _ln10000() -> tensor[int128, 1] { return shl(_w(LN10000_HI), 31) + LN10000_LO }
+
+# exp(-x) Q60 of x >= 0 Q60
+fn exp_neg(x: tensor[int128, 1]) -> tensor[int128, 1] {
+    let k = _int(floordiv(x, LN2))
+    let y = x - _w(LN2) * k
+    let s = _w(ONE)
+    let t = _w(ONE)
+    for n in 1..NEXP + 1 {
+        t = floordiv(floordiv(t * y, ONE), n)
+        if n % 2 != 0 { s = s - t } else { s = s + t }
+    }
+    return floordiv(s, bit_shl(1, k))
+}
+
+# ln n Q60 of an integer 1 <= n < 2^40
+fn ln_int(n) -> tensor[int128, 1] {
+    if n < 1 | n >= P40 { panic(format("ropeint.ln_int({}): 1 <= n < 2^40", n)) }
+    let e = 0
+    while bit_shr(n, e + 1) > 0 { e = e + 1 }
+    let m = bit_shl(n, 60 - e)
+    let z = floordiv(shl(_w(m - ONE), 60), _w(m + ONE))
+    let z2 = floordiv(z * z, ONE)
+    let s = _w(0)
+    let t = z
+    for i in 0..NLN {
+        s = s + floordiv(t, 2 * i + 1)
+        t = floordiv(t * z2, ONE)
+    }
+    return _w(LN2) * e + s * 2
+}
+
+# the frequencies in turns per position, Q60: theta_j = exp(-(2 j / DH) ln 10000), phi_j = theta_j / (2 pi); YaRN (L >
+# 0) for L over T0: a = phi T0 / L, g = clip((T0 phi - 1) / 31, 0, 1), phi' = a + g (phi - a)
+fn phis(DH, T0, L) -> tensor[int64, 1] { return phis_b(DH, T0, L, 10000, DH / 2) }
+
+# ln(base) Q60 of RoPE's base: the constant for 10000 (every existing table's), else ln_int (tern/intref_rope.py ln_base)
+fn ln_base(base) -> tensor[int128, 1] {
+    if base < 2 | base >= P40 { panic(format("ropeint: the RoPE base {}: 2 .. 2^40", base)) }
+    if base == 10000 { return _ln10000() }
+    return ln_int(base)
+}
+
+# phis with theta_j = base^(-2j / DH) and only the first nrot pairs rotating (the others frequency 0: the identity;
+# partial RoPE, tern/intref_rope.py phis)
+fn phis_b(DH, T0, L, base, nrot) -> tensor[int64, 1] {
+    let out = []
+    let ln = ln_base(base)
+    for j in 0..DH / 2 {
+        if j >= nrot {
+            push(out, 0)
+            continue
+        }
+        let th = exp_neg(floordiv(ln * (2 * j), DH))
+        let ph = floordiv(th * INV2PI, ONE)
+        if L > 0 {
+            let a = floordiv(ph * T0, L)
+            let g = clamp(floordiv(ph * T0 - ONE, 31), 0, ONE)
+            ph = a + floordiv(g * (ph - a), ONE)
+        }
+        push(out, _int(ph))
+    }
+    return tensor(out, "int64")
+}
+
+# q's magnitude (0.1 ln(L / T0) + 1)^2 in Q40 (2^40 for L = 0)
+fn mag(T0, L) -> int {
+    if L <= 0 { return P40 }
+    let u = floordiv(ln_int(L) - ln_int(T0), 10) + ONE
+    return _int(floordiv(floordiv(u * u, ONE) + 524288, P20))
+}
+
+# cos / sin(2 pi k / 4096) Q40 (4096 each): the quarter wave m < 1024 by Taylor in Q60, then the quadrants
+let _SEC: list[tensor[int64, 1]] = []
+fn sectors() -> (tensor[int64, 1], tensor[int64, 1]) {
+    if len(_SEC) == 0 {
+        let ms = []
+        for m in 0..1024 { push(ms, m * TP48) }
+        let x = tensor(ms, "int128")
+        let t = x * 0 + ONE
+        let c = t
+        let s = x * 0
+        for n in 1..NTRIG + 1 {
+            t = floordiv(floordiv(t * x, ONE), n)
+            let r = bit_and(n, 3)
+            if r == 1 { s = s + t } else if r == 2 { c = c - t } else if r == 3 { s = s - t } else { c = c + t }
+        }
+        let c4 = cast(floordiv(c + 524288, P20), "int64")
+        let s4 = cast(floordiv(s + 524288, P20), "int64")
+        push(_SEC, tconcat(tconcat(c4, -s4, 0), tconcat(-c4, s4, 0), 0))
+        push(_SEC, tconcat(tconcat(s4, c4, 0), tconcat(-s4, -c4, 0), 0))
+    }
+    return (_SEC[0], _SEC[1])
+}
+
+let _BASE: list[tensor[int64, 1]] = []
+fn _base() -> tensor[int64, 1] {
+    if len(_BASE) == 0 {
+        let b = zeros("int64", [CH])
+        for i in 0..CH { b[i] = i }
+        push(_BASE, b)
+    }
+    return _BASE[0]
+}
+
+# X sin(delta) 2^-40 with sin(delta) = sh 2^20 + sl
+fn _muls(X: tensor[int64, 2], sh: tensor[int64, 2], sl: tensor[int64, 2]) -> tensor[int64, 2] {
+    return floordiv(X * sh + floordiv(X * sl, P20), P20)
+}
+
+# round(v M 2^-66) (v Q40, M Q40 < 2^42) in two halves
+fn _q14(v: tensor[int64, 2], M) -> tensor[int64, 2] {
+    let hi = floordiv(v, P20)
+    return floordiv(hi * M + floordiv((v - hi * P20) * M, P20) + 35184372088832, 70368744177664)
+}
+
+# (Tmax, len(phi), 2) Q14: round(cos / sin(2 pi p phi_j) M) for p < Tmax
+fn table(Tmax, phi: tensor[int64, 1], M) -> tensor[int64, 3] {
+    if Tmax <= 0 | Tmax > P_MAX { panic(format("ropeint.table: {} positions (1 .. 2^22)", Tmax)) }
+    if M <= 0 | M >= 4 * P40 { panic(format("ropeint.table: the magnitude {} (Q40) is not below 4", M)) }
+    let hd = len(phi)
+    let ph = floordiv(phi, P30)
+    let pl = phi - ph * P30
+    let (ct, st) = sectors()
+    let base = _base()
+    let out = zeros("int64", [Tmax, hd, 2])
+    let p0 = 0
+    while p0 < Tmax {
+        let n = min(CH, Tmax - p0)
+        let p = reshape(contiguous(base[0..n]) + p0, [n, 1])
+        let a = p * ph
+        let u0 = (a - floordiv(a, P30) * P30) * P30 + p * pl
+        let u = u0 - floordiv(u0, ONE) * ONE
+        let k = floordiv(u, P48)
+        let r = u - k * P48
+        let rh = floordiv(r, P24)
+        let rl = r - rh * P24
+        let d = floordiv(rh * TP35 + floordiv(rl * TP35, P24), P31)
+        let d2 = floordiv(d * d, P40)
+        let d3 = floordiv(d2 * d, P40)
+        let d4 = floordiv(d2 * d2, P40)
+        let sn = d - floordiv(d3, 6)
+        let cm = floordiv(d2, 2) - floordiv(d4, 24)
+        let sh = floordiv(sn, P20)
+        let sl = sn - sh * P20
+        let C = take(ct, k)
+        let S = take(st, k)
+        let cv = C - floordiv(C * cm, P40) - _muls(S, sh, sl)
+        let sv = S - floordiv(S * cm, P40) + _muls(C, sh, sl)
+        assign(out[p0..p0 + n], tconcat(reshape(_q14(cv, M), [n, hd, 1]), reshape(_q14(sv, M), [n, hd, 1]), 2))
+        p0 = p0 + n
+    }
+    return out
+}
+
+# the integer tables (k's, q's) of Tmax positions: plain (L = 0: q's is k's) or YaRN's for L over T0 (T0 <= L)
+fn tables(Tmax, DH, T0, L) -> (tensor[int64, 3], tensor[int64, 3]) { return tables_b(Tmax, DH, T0, L, 10000, DH / 2) }
+
+# tables with another base and nrot rotating pairs (phis_b; tern/intref_rope.py rope_tables(base=, nrot=))
+fn tables_b(Tmax, DH, T0, L, base, nrot) -> (tensor[int64, 3], tensor[int64, 3]) {
+    if L > 0 & (T0 <= 0 | T0 > L) { panic(format("ropeint: YaRN's tables need 0 < T0 <= L (T0 = {}, L = {})", T0, L)) }
+    let ph = phis_b(DH, T0, L, base, nrot)
+    let tk = table(Tmax, ph, P40)
+    if L <= 0 { return (tk, tk) }
+    return (tk, table(Tmax, ph, mag(T0, L)))
+}
+
+fn _fmod(a, b) {
+    let r = a % b
+    if r < 0 { r = r + b }
+    return r
+}
+
+# sum_i t_i (i + 1) mod (2^31 - 1) over the flattened table
+fn hash1(t: tensor[int64, 3]) -> int {
+    let T = shape(t)[0]
+    let W = shape(t)[1] * shape(t)[2]
+    let base = _base()
+    let cw = reshape(contiguous(base[0..W]) + 1, [1, W])
+    let f = reshape(t, [T, W])
+    let acc = 0
+    let p0 = 0
+    while p0 < T {
+        let n = min(CH, T - p0)
+        let w = reshape(contiguous(base[0..n]) + p0, [n, 1]) * W + cw
+        let pr = contiguous(f[p0..p0 + n]) * w
+        acc = _fmod(acc + tsum(tsum(pr - floordiv(pr, HASH_P) * HASH_P)), HASH_P)
+        p0 = p0 + n
+    }
+    return acc
+}
+
+# the tables' guard (tern/intref_rope.py table_hash): (h(k) 1000003 + h(q)) mod (2^31 - 1)
+fn hash(tk: tensor[int64, 3], tq: tensor[int64, 3]) -> int { return _fmod(hash1(tk) * 1000003 + hash1(tq), HASH_P) }
