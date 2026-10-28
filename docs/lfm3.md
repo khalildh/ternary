@@ -83,6 +83,21 @@ shard may overlap pretraining), a pass key in the long-context training's recall
   tens of percent at 256K. Hence `pbits=` for the global heads when decoding long (exact, integer; the rounding error
   shrinks by 2^(N-15), `tests/test_longctx.py`).
 - Cost: ~60 s per 8K window, ~3 min per 16K on 4 cores; quadratic in the global heads.
+- On the GPU: `scripts/research/ctx256k_gpu.py CKPT T [yarn=L] [pbits=N|auto]` (the same windows and JSON fields;
+  the forward is `hybrid_int_gen scan=`, examples/hybrid_int_decode.tern `scan`: the batched prefill's chunks with
+  the recomputed attention, the trainer's gathered two-level loss after each chunk, the rounding statistics by the
+  kernel `pf_stat` on the last 1024 rows). It equals the CPU script exactly: the per-position losses bit for bit at
+  2048, and at 32768 (YaRN 32768) every bucket, pass key and rounding number of the CPU's JSON, the 36 heads' stats
+  to 1e-8. 27.6 s per 32K window (the CPU: 192 s), 2.2 GB peak.
+
+- At 262144 (YaRN 262144 over 1024, `pbits=auto` = 23 on the global heads): the pass key 2/3, **26246 and 131003
+  back retrieved** (log p -1.94, -1.33), 235890 back not (-3.91). Loss by position: 4.06 (0-1k), 3.16 (4-8k), 4.09
+  (8-16k), 4.12 (16-32k), 4.18 (32-64k), 4.20 (64-128k), 4.33 (128-256k): YaRN at 32x costs ~0.1 nats at short
+  range against 32K's tables and the loss rises slowly with the position. The global heads at Q23 lose 0.065 % of a
+  row's mass to rounding (Q15 at 32K: 3.5 %), output rel. error 0.052 % (Q15 at 32K: 7.2 %). 39-40 min per window on
+  the M4 Pro's GPU, 13.0 GB peak memory footprint (the K / V cache of all 96 heads, 2.6 GB; the stored scores of
+  the stats chunks, 0.5 GB; the RoPE tables); `runs/ctx256k/next6-l8_T262144_yarn262144_gpu_pbauto.json`.
+
 - `scripts/research/sinkmass.py` (3 x 2048 tokens): no head puts > 20 % of its attention on token 0 (max 19 %, 13 of
   96 above 10 %), every head's output rms is 0.43-2.08x its layer's mean: next6-l8 has no parked heads, so a gate's
   value for it is the general modelling gain, not removing sinks.
