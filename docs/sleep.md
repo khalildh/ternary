@@ -96,16 +96,27 @@ from the slot layer's pair-code second moment over 8k text tokens (`sleep.text_s
 | 30 | no sleep | 0.80 | 14/15 | 10/15 | 0.17 | 0.00 | 0.33 | 0.018 |
 | 30 | sleep 10 | 0.77 | 12/15 | 11/15 | 0.12 | 0.31 | 0.33 | 0.054 |
 | 30 | sleep 10, mu 10 | 0.73 | 12/15 | 10/15 | 0.03 | 0.31 | 0.78 | 0.041 |
-| 60 | no sleep | NOSLEEP60 |
+| 60 | no sleep | 0.43 | 15/15 | 11/45 | 0.07 | 0.00 | 0.33 | 0.025 |
 | 60 | sleep 30 | 0.48 | 13/15 | 16/45 | 0.04 | 0.50 | 0.33 | 0.050 |
 | 60 | sleep 10 | 0.60 | 11/15 | 25/45 | 0.09 | 0.25 | 0.44 | 0.103 |
 | 60 | sleep 10, mu 10 | 0.67 | 11/15 | 29/45 | 0.06 | 0.19 | 0.67 | 0.083 |
 
-Facts correct per batch at 60 edits: sleep 10: 7 6 4 5 5 9; with mu 10: 7 6 4 6 8 9 (sleep 30: 9 4 6 0 1 9).
+Facts correct per batch at 60 edits: no sleep: 10 5 0 0 2 9; sleep 10: 7 6 4 5 5 9; with mu 10: 7 6 4 6 8 9
+(sleep 30: 9 4 6 0 1 9).
 Transfer per sleep (before → after): sleep 10: 1.0→1.0, 0.9→0.9, 0.8→0.7, 0.8→0.6, 0.8→0.8, 0.8→0.9; with mu 10:
 1.0→1.0, 0.8→0.7, 0.9→0.8, 0.8→0.8, 0.9→0.8, 0.9→0.9.
 
-HELDOUT
+Held-out loss (16k tokens; unedited 3.296), the change:
+
+| edits | no sleep | sleep 30 | sleep 10 | sleep 10, mu 10 |
+|---:|---:|---:|---:|---:|
+| 30 | +0.021 | | +0.040 | +0.018 |
+| 60 | +0.034 | +0.037 | +0.084 | +0.042 |
+| 100 | | +0.053 | | |
+
+At 60 edits, sleeping after every batch with the locality term keeps 29 of 45 made-up facts against no sleep's 11,
+at about the held-out cost of no sleep (+0.042 vs +0.034), but 3x its unrelated-prompt KL (0.083 vs 0.025) and with
+bleed (0.19 vs 0).
 
 ## What it implies
 
@@ -114,11 +125,12 @@ HELDOUT
   With a sleep after every batch, retention no longer decays with a fact's age (7 6 4 6 8 9). Plain editing keeps
   the newest batch and loses the made-up facts within a batch or two.
 - **It does not beat the best existing fast store yet.** `+keys` keeps 0.93 at 30 and 0.83 at 100 with no bleed.
-  Its closed-form solve protects the earlier edits' keys exactly: what this experiment shows is that a sleep is a
-  second, slower way to buy the same protection, at a higher cost in specificity.
+  Its closed-form solve keeps the earlier edits' keys in the normal matrix: a sleep is a second, slower way to buy
+  the same protection, so far at a higher cost in specificity.
 - **The cost is specificity.** Every slot reads every token (the triadic FFN's codes are dense, ~2 % exact zeros:
   next_pretraining.md), so every slot changes every prompt a little. Unrelated KL grows with the number of slots
-  (0.054 at 3, 0.103 at 6), and the locality term only slows it (0.041, 0.083). The paper's slots are MoE experts
+  (0.054 at 3, 0.103 at 6); the locality term slows it (0.041, 0.083) and halves the held-out cost (+0.042 against
+  +0.084 at 60). The paper's slots are MoE experts
   behind a router: a slot that fires only where its knowledge applies is what this design lacks, and the strongest
   argument from these runs for the router of next_pretraining.md's "Mixture of experts".
 - **Contrast prompts are necessary but limited.** Without them the slot learns the relation, not the facts. With
