@@ -10,7 +10,8 @@ A backend turns prompt token ids into a stream of events:
 - TernBackend runs examples/chat_int.tern: compiled (ARM64 macOS: built once into build/chat_int) or in the
   interpreter. One process per reply; the program prints a line per token and the backend reads them as they come.
 - HybridBackend runs examples/hybrid_int_gen.tern on an integer hybrid checkpoint (a RUN/step_NNNNN directory of
-  examples/hybrid_int_train.tern), HybridRefBackend its numpy reference (tern/intref_hybrid_decode.py).
+  examples/hybrid_int_train.tern), steered turns too (steer= / start=), HybridRefBackend its numpy reference
+  (tern/intref_hybrid_decode.py).
 - RefBackend is the integer reference in numpy (tern/intref.py) with the same sampler (chat/sampling.py). It needs no
   compiler, and for the same seed it draws the tokens the interpreter draws.
 - AttnBackend runs examples/chat_attn.tern: an attention model of triadic/train_memory.py (a run directory: args.json,
@@ -28,6 +29,7 @@ import platform
 import pty
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -415,13 +417,41 @@ class HybridBackend:
         for a in self.extra:
             if a.startswith("tmax="):
                 self.info = dict(self.info, max_len=int(a[5:]))
+        # the block decoders (diffusion=1, spec=1, remask=R) don't steer: steered turns then go to the reference
+        self.steers = not any(a.partition("=")[0] in ("diffusion", "spec", "remask") and a.partition("=")[2] != "0"
+                              for a in self.extra)
 
-    def generate(self, prompt, params: Params, cancel=None):
-        prompt = list(prompt)[max(0, len(prompt) - (self.info["max_len"] - 1)):]
+    steers = True              # generate's steer: the program's steer= / start= (lens/steer.py)
+
+    def generate(self, prompt, params: Params, cancel=None, steer=None):
+        """steer: as RefBackend's, None or ({layer: (D,) int64}, start): the vectors written to a temporary (NL, D)
+        .npy for the program's steer= (zero rows: layers not steered), start counted in the prompt as given (the
+        same positions as HybridRefBackend's when the prompt's start is cut to fit the context)."""
+        cut = max(0, len(prompt) - (self.info["max_len"] - 1))
+        prompt = list(prompt)[cut:]
         argv = [*self.cmd, self.model_path, "ids=" + ",".join(map(str, prompt)), f"n={params.max_new}",
                 f"temp={float(params.temp):.6f}", f"topk={params.top_k}", f"seed={hybrid_seed(params)}",
                 "stop=" + (",".join(map(str, params.stop)) or "-1"), "stream=1", *self.sparse, *self.extra]
-        return run_stream(self.name, self.compiled, argv, cancel)
+        if steer is None or not steer[0]:
+            return run_stream(self.name, self.compiled, argv, cancel)
+        return self._steered(argv, steer, cut, cancel)
+
+    def _steered(self, argv, steer, cut, cancel):
+        cfg = np.load(Path(self.model_path).parent / "cfg.npy")
+        NL, D = int(cfg[2]), int(cfg[1])
+        V = np.zeros((NL, D), np.int64)
+        for layer, v in steer[0].items():
+            if not 0 <= int(layer) < NL:
+                raise ValueError(f"steering layer {layer}: the model has {NL} layers")
+            V[int(layer)] += np.asarray(v, np.int64).reshape(D)
+        fd, path = tempfile.mkstemp(suffix=".npy", prefix="steer-")
+        os.close(fd)
+        try:
+            np.save(path, V)
+            start = max(0, int(steer[1]) - cut)
+            yield from run_stream(self.name, self.compiled, [*argv, f"steer={path}", f"start={start}"], cancel)
+        finally:
+            os.unlink(path)
 
 
 class HybridRefBackend:
@@ -448,8 +478,9 @@ class HybridRefBackend:
         prompt = list(prompt)[cut:]
         tq = HD.q16(f"{float(params.temp):.6f}")
         seed = hybrid_seed(params)
-        dec = HD.Decoder(self.cfg, self.par, thr=self.thr, yarn=self.yarn, yarn_t0=self.yarn_t0, qlevels=self.qlevels,
-                         window=self.window)
+        # yarn=None: the checkpoint's tables (cfg.yarn, cfg.ropeint of load_params; past its YaRN length L = tmax,
+        # IH.yarn_at), as hybrid_int_gen
+        dec = HD.Decoder(self.cfg, self.par, thr=self.thr, qlevels=self.qlevels, window=self.window)
         groups = getattr(self.cfg, "groups", None)
         if groups is not None:
             from tern import intref_head2 as H2
@@ -492,9 +523,10 @@ def steer_at(dec, steer, i):
 
 
 def steering_backend(backend):
-    """A backend that steers (generate's steer) for the model of backend: itself, or the numpy reference of its
-    model, opened once and kept on it (the same tokens as the compiled decoders: tests/test_chat.py,
-    tests/test_hybrid_decode.py). None when the model has no reference here (the attention runs)."""
+    """A backend that steers (generate's steer) for the model of backend: itself (the references, and HybridBackend:
+    the tern hybrid decoder steers, tests/test_steer.py), or the numpy reference of its model, opened once and kept
+    on it (TernBackend: the same tokens as the compiled decoder, tests/test_chat.py). None when the model has no
+    reference here (the attention runs)."""
     if getattr(backend, "steers", False):
         return backend
     ref = getattr(backend, "_steering_ref", None)

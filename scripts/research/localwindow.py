@@ -119,16 +119,27 @@ class Model:
         if c.DI:
             x = IH.lin(np.zeros((T, c.DI), I64), np.zeros(T, I64), self.W8["proj"], self.e["proj"], 16, IH.I32MAX,
                        res=x)
+        L0, t00 = self.yarn          # the global heads' own tables (rope_glob.npy; the heads with window 0 in win)
+        gt = IH.glob_tables(T, c.DH, t00, L0, getattr(self.cfg, "ropeint", 1),
+                            getattr(self.cfg, "rope_glob", IH.ROPE_GLOB_DEFAULT))
         for l in range(c.NL):
             hq, ha, _ = RT.inorm(x, self.g[f"{l}.ga"], c.D0)
             qkv = IH.lin(hq, ha, self.W8[f"{l}.qkv"], self.e[f"{l}.qkv"], 20, IH.QKV_MAX)
+            z = None                 # (the output gate's z, cfg GATE: IH.gate_mul)
+            if f"{l}.g" in self.W8:
+                z = IH.lin(hq, ha, self.W8[f"{l}.g"], self.e[f"{l}.g"], 16, IH.Z_MAX)
             del hq
-            q = IH.q_quant(IH.rope(qkv[:, :D], c, tq), c, self.qlevels)
-            k = IH.kv_quant(IH.rope(qkv[:, D:2 * D], c, tk), c)
+            gm = IH.glob_heads(win, l, c.H)
+            lk = tk if gt is None else IH.layer_table(tk, gt[0], gm)
+            lq = tq if gt is None else IH.layer_table(tq, gt[1], gm)
+            q = IH.q_quant(IH.rope(qkv[:, :D], c, lq), c, self.qlevels)
+            k = IH.kv_quant(IH.rope(qkv[:, D:2 * D], c, lk), c)
             v = IH.kv_quant(qkv[:, 2 * D:], c)
             del qkv
             hw = None if win is None else win[0][l]
             O = attend(q, k, v, c, hw, 0 if win is None else win[1], None if stats is None else (stats, l))
+            if z is not None:
+                O = IH.gate_apply(O, IH.gate_mul(z), c.H)
             o8, ao = IH.quant(O)
             xm = IH.lin(o8, ao, self.W8[f"{l}.o"], self.e[f"{l}.o"], 16, IH.I32MAX, res=x)
             xs = []

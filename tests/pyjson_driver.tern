@@ -1,0 +1,22 @@
+# lens/tern/pyjson.tern on JSON lines from stdin, for tests/test_mcp_tern.py to compare with Python: per value
+# json.dumps (ensure_ascii and not), the floats rounded to 4 significant digits, trimmed to 300 characters, repr.
+import pyjson as P
+
+let limit = parse_int(args()[0])
+while true {
+    match read_line() {
+        Some(line) => {
+            match P.parse(line) {
+                Ok(v) => {
+                    print(P.dumps(v, true))
+                    print(P.dumps(v, false))
+                    print(P.dumps(P.rounded(v), true))
+                    print(P.dumps(P.trimmed(v, limit), true))
+                    print(P.py_repr(v))
+                }
+                Err(e) => { print("error: " + e) }
+            }
+        }
+        None => { break }
+    }
+}
