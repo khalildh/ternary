@@ -997,6 +997,30 @@ fn ropeint_of(kept) {
     if kept != "" { r = load_tensor(kept, "int64", 1)[0] }
     return parse_int(opt("rope_int", str(r)))
 }
+# Positions on the global heads (docs/integer_hybrid.md "Positions on the global heads"; HM.set_rope_glob): rope_glob=
+# full|partial|none rope_glob_theta=N (default full 10000: the run's tables on every head, nothing changes): the heads with
+# window 0 in the layout (every head without one) rotate by tables of their own, partial the first DH / 4 pairs (base N,
+# LFM3: 1000000), none not at all. A run keeps [mode, theta] in RUN/rope_glob.npy (absent: [0, 10000]), read on a resume
+# and a branch, by from= (its default), eval and the decoders. [mode, theta] of the options over the kept file.
+fn rope_glob_of(kept) -> list[int] {
+    let r = [0, 10000]
+    if kept != "" {
+        let t = load_tensor(kept, "int64", 1)
+        r = [t[0], t[1]]
+    }
+    let m = opt("rope_glob", "")
+    if m == "full" { r[0] = 0 } else if m == "partial" { r[0] = 1 } else if m == "none" { r[0] = 2 } else if m != "" {
+        panic(format("rope_glob={}: full, partial or none", m))
+    }
+    r[1] = parse_int(opt("rope_glob_theta", str(r[1])))
+    HM.set_rope_glob(r[0], r[1])
+    return r
+}
+fn rope_glob_desc(r: list[int]) -> str {
+    let ms = ["full", "partial", "none"]
+    return format("rope_glob={} rope_glob_theta={}", ms[r[0]], r[1])
+}
+
 # the tables in use (HM.set_yarn / set_rope_int first): "rope=plain|yarn:L/T0 rope_tables=libm|int rope_hash=H"
 # (ropeint.hash of the k / q tables of T positions: equal on two machines when the tables are)
 fn rope_desc(c: HM.Cfg) -> str {
@@ -1119,6 +1143,7 @@ if mode == "steps" {
     HM.set_qlevels(qlevels_of(""))
     HM.set_rope_int(ropeint_of(""))
     HM.set_window(c, window_of(c, ""))
+    let rgl = rope_glob_of("")
     let P = HM.from_float(c, load_tensor(dir + "/params.npy", "float32", 1), seed)
     set_freeze(c)
     set_gains(c, P, opt("set_gain", ""), seed)
@@ -1523,6 +1548,17 @@ fn train(run) {
     } else if file_exists(run + "/ropeint.npy") {
         remove(run + "/ropeint.npy")
     }
+    let gk = ""
+    if have { gk = run_file(run, "rope_glob.npy") } else if branch != "" { gk = run_file(branch, "rope_glob.npy") } else if opt("from", "") != "" {
+        gk = run_file(opt("from", ""), "rope_glob.npy")
+    }
+    let rgl = rope_glob_of(gk)
+    if HM.rope_glob_on() {
+        save_tensor(run + "/rope_glob.npy", ints_tensor(rgl))
+        print(format("attention: {}", rope_glob_desc(rgl)))
+    } else if file_exists(run + "/rope_glob.npy") {
+        remove(run + "/rope_glob.npy")
+    }
     let wk = ""
     if have { wk = run_file(run, "window.npy") } else if branch != "" { wk = run_file(branch, "window.npy") } else if opt("from", "") != "" {
         wk = run_file(opt("from", ""), "window.npy")
@@ -1893,6 +1929,7 @@ if mode == "eval" {
     print(format("eval tables: {}", rope_desc(c)))
     HM.set_qlevels(qlevels_of(run_file(dir, "qlevels.npy")))  # (a run with quantized queries: its qlevels.npy)
     HM.set_window(c, window_of(c, run_file(dir, "window.npy")))   # (local / global attention: its window.npy)
+    let rgl = rope_glob_of(run_file(dir, "rope_glob.npy"))         # (the global heads' RoPE: its rope_glob.npy)
     mixed_rows(c)
     let X = HM.ctx(c, GPU)
     # valid=FILE[,FILE...]: each file (token files, with their .mask.bin) evaluated in turn by the one loaded state, an
@@ -2075,6 +2112,7 @@ if mode == "acts" {
     let L = parse_int(opt("layer", "-1"))
     if L < 0 | L >= c0.NL { panic(format("acts: layer= 0..{}", c0.NL - 1)) }
     HM.set_window(c0, window_of(c0, run_file(dir, "window.npy")))   # (local / global attention: its window.npy)
+    let rgl = rope_glob_of(run_file(dir, "rope_glob.npy"))          # (the global heads' RoPE: its rope_glob.npy)
     let site = opt("site", "resid")
     let sc = 0
     if site == "mid" {

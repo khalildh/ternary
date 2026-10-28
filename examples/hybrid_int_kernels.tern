@@ -390,13 +390,15 @@ gpu kernel cube_epi(PART: buf[int32], A2: buf[int64], e: buf[int64], XM: buf[int
 # ---------------------------------------------------------------- attention
 
 # One thread per (row n, head h) of RAW (N x 3D, Q12): q and k RoPE'd (Q14 tables (T, DH / 2, 2): tabq for q, tab for
-# k; the same buffer but for the decoder's YaRN tables), clamped to
+# k; the same buffer but for the decoder's YaRN tables; head h reads row GF[h] T + pos: rope_glob's tables of a global
+# head follow the run's T rows, GF all 0 without them), clamped to
 # +-(2^20 - 1); k and v ternary per head vector: S1 = sum |z|, z^ = sign(z) [2 DH |z| > S1] round(S1 / DH) (KVQ = 1),
 # or in -L..L (KVQ = L > 1): M = max |z|, z^ = sign(z) ((2 L |z| + M) // (2 M)) ((2 M + L) // (2 L)); into QKV (N x 3D).
 # Also z^ = s m per head vector for the attention products: the scales s of k^ and v^ into SKV[2 (n H + h)],
 # SKV[2 (n H + h) + 1], the levels m (-L..L; 0 where s = 0) into KN[n, part D + h DH + j] (part 0 k^, 1 v^; N x 2D)
-gpu kernel rope_tern(RAW: buf[int32], QKV: buf[int32], tab: buf[int64], tabq: buf[int64], SKV: buf[int64], KN: buf[int8],
-                     N: uint32, T: uint32, H: uint32, DH: uint32, KVQ: uint32, SAT: buf[atomic_uint32]) group 64 {
+gpu kernel rope_tern(RAW: buf[int32], QKV: buf[int32], tab: buf[int64], tabq: buf[int64], GF: buf[int64], SKV: buf[int64],
+                     KN: buf[int8], N: uint32, T: uint32, H: uint32, DH: uint32, KVQ: uint32, SAT: buf[atomic_uint32])
+                     group 64 {
     let i = global_id()
     let ns: uint32 = 0
     if i < N * H {
@@ -406,7 +408,7 @@ gpu kernel rope_tern(RAW: buf[int32], QKV: buf[int32], tab: buf[int64], tabq: bu
         let hd = floordiv(DH, 2)
         let pos = floormod(n, T)
         let base = uint64(n) * uint64(3 * D) + uint64(h * DH)
-        let tb = uint64(pos) * uint64(hd) * 2
+        let tb = (uint64(GF[h]) * uint64(T) + uint64(pos)) * uint64(hd) * 2
         for part in uint32(0)..2 {
             let o = base + uint64(part * D)
             for j in uint32(0)..hd {
@@ -479,10 +481,11 @@ gpu fn levq(a: int64, M: int64, L: int64, den: int64) -> int64 {
 # rope_tern with one simdgroup per (row n, head h) (the training forward; the same integers): lane l the elements j = l +
 # 32 q (DH <= 128), each from RAW alone (the RoPE pair partner read, not exchanged), max / sum of the head vector by
 # simd_max / simd_sum. QL = L > 0 (quantized queries, hybrid_int_model.tern set_qlevels): q^ too, per head vector as k^
-# with KVQ = L, into QKV's q part (its levels and scale not kept: the attention reads q^ as int32); 0: q as RoPE'd
-gpu kernel rope_tern_sg(RAW: buf[int32], QKV: buf[int32], tab: buf[int64], tabq: buf[int64], SKV: buf[int64],
-                        KN: buf[int8], N: uint32, T: uint32, H: uint32, DH: uint32, KVQ: uint32, QL: uint32,
-                        SAT: buf[atomic_uint32]) group 256 {
+# with KVQ = L, into QKV's q part (its levels and scale not kept: the attention reads q^ as int32); 0: q as RoPE'd.
+# GF: the layer's global-head flags (rope_glob, as rope_tern)
+gpu kernel rope_tern_sg(RAW: buf[int32], QKV: buf[int32], tab: buf[int64], tabq: buf[int64], GF: buf[int64],
+                        SKV: buf[int64], KN: buf[int8], N: uint32, T: uint32, H: uint32, DH: uint32, KVQ: uint32,
+                        QL: uint32, SAT: buf[atomic_uint32]) group 256 {
     let i = floordiv(global_id(), 32)
     let lane = lane_id()
     let ns: uint32 = 0
@@ -494,7 +497,7 @@ gpu kernel rope_tern_sg(RAW: buf[int32], QKV: buf[int32], tab: buf[int64], tabq:
         let hd = floordiv(DH, 2)
         let pos = floormod(n, T)
         let base = uint64(n) * uint64(3 * D) + uint64(h * DH)
-        let tb = uint64(pos) * uint64(hd) * 2
+        let tb = (uint64(GF[h]) * uint64(T) + uint64(pos)) * uint64(hd) * 2
         for part in uint32(0)..3 {
             let o = base + uint64(part * D)
             let M = int64(0)
@@ -2583,9 +2586,10 @@ gpu kernel dsoft(P: buf[uint16], DPS: buf[int32], DS: buf[int64], rows: uint32, 
 }
 
 # RoPE backward on the q and k parts of DQKV in place, one thread per (row, head): rshr(d1 c + d2 s, 14),
-# rshr(d2 c - d1 s, 14), satc; q's part with tabq (YaRN: q's table, the attention temperature; else tab twice)
-gpu kernel rope_bwd(DQKV: buf[int32], tab: buf[int64], tabq: buf[int64], N: uint32, T: uint32, H: uint32, DH: uint32,
-                    SAT: buf[atomic_uint32]) group 64 {
+# rshr(d2 c - d1 s, 14), satc; q's part with tabq (YaRN: q's table, the attention temperature; else tab twice); GF:
+# the layer's global-head flags (rope_glob, as rope_tern)
+gpu kernel rope_bwd(DQKV: buf[int32], tab: buf[int64], tabq: buf[int64], GF: buf[int64], N: uint32, T: uint32, H: uint32,
+                    DH: uint32, SAT: buf[atomic_uint32]) group 64 {
     let i = global_id()
     let ns: uint32 = 0
     if i < N * H {
@@ -2593,7 +2597,7 @@ gpu kernel rope_bwd(DQKV: buf[int32], tab: buf[int64], tabq: buf[int64], N: uint
         let h = floormod(i, H)
         let D = H * DH
         let hd = floordiv(DH, 2)
-        let tb = uint64(floormod(n, T)) * uint64(hd) * 2
+        let tb = (uint64(GF[h]) * uint64(T) + uint64(floormod(n, T))) * uint64(hd) * 2
         let base = uint64(n) * uint64(3 * D) + uint64(h * DH)
         for part in uint32(0)..2 {
             let o = base + uint64(part * D)

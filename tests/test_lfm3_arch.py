@@ -111,3 +111,54 @@ def test_spec_none_is_position_free():
                                                           + 36 * 32 + 32).astype(np.float32)), rope_glob=RG["none"])
     assert np.array_equal(IH.rope(x, cfg, tr.ltab(0)), x)
     assert np.array_equal(IH.rope_bwd(x, cfg, tr.ltab(0)), x)
+
+
+# ---------------------------------------------------------------- A: the tern trainer against the spec
+
+def spec_steps(d, steps, total=10, warmup=2, **kw):
+    cfg = IH.Cfg.load(d)
+    tr = IH.Trainer(cfg, IH.from_float(cfg, np.load(d / "params.npy")), seed=0, steps=total, warmup=warmup, **kw)
+    toks, tgts = np.load(d / "tok.npy"), np.load(d / "tgt.npy")
+    lines = []
+    for s in range(steps):
+        i = tr.step(toks[s % len(toks)], tgts[s % len(tgts)])
+        lines.append(f"step {s + 1} loss {i['loss']} sat {i['sat']} {i['sat_fwd']} {i['sat_g']} gmul {i['gmul']} "
+                     f"clips {i['clips']}")
+    return lines, tr.state()
+
+
+def tern_steps(d, steps, device, extra, total=10, warmup=2):
+    out = run(interp(PROG, "steps", d, steps, total, warmup, 0, IH.LR, *extra), {"TERN_DEVICE": device})
+    return lines_of(out)
+
+
+# (device, cfg, windows (None: every head global), tern options, spec options)
+RG_TRAIN = [
+    ("cpu", [70, 32, 2, 2, 6, 4, 2, 20], [[0, 4], [0, 0]], ["rope_glob=partial", "rope_glob_theta=1000000"],
+     dict(rope_glob=RG["partial"])),
+    ("cpu", [70, 32, 1, 2, 6, 1, 2, 20], None, ["rope_glob=none", "qlevels=4"], dict(rope_glob=RG["none"], qlevels=4)),
+    ("gpu", [70, 32, 2, 2, 6, 4, 2, 20], [[0, 4], [0, 0]], ["rope_glob=partial", "rope_glob_theta=1000000"],
+     dict(rope_glob=RG["partial"])),
+    ("gpu", [70, 32, 1, 2, 6, 4, 1, 32], [[0, 5]], ["rope_glob=none", "rope=yarn", "yarn=64", "yarn_base=16"],
+     dict(rope_glob=RG["none"], yarn=64, yarn_t0=16)),
+    ("gpu", [70, 32, 1, 2, 6, 4, 1, 32], [[7, 0]], ["rope_glob=full", "rope_glob_theta=1000000", "rope=yarn",
+                                                     "yarn=64", "yarn_base=16"],
+     dict(rope_glob=RG["full6"], yarn=64, yarn_t0=16)),
+]
+
+
+@pytest.mark.parametrize("device,cfg,heads,extra,kw", RG_TRAIN,
+                         ids=["cpu-partial", "cpu-none-q4", "sim-partial", "sim-none-yarn", "sim-full6-yarn"])
+def test_rope_glob_trainer(tmp_path, device, cfg, heads, extra, kw):
+    """rope_glob= in the tensor code and in the kernels' simulation: 2 steps, the step lines and every state array equal
+    the spec's (which differ from the run without it)."""
+    d = make_dir(tmp_path / "m", cfg=cfg, batches=2, seed=41)
+    if heads is not None:
+        win = IH.window_layout(cfg[2], cfg[3], heads=heads, sinks=1)
+        np.save(d / "win.npy", win)
+        extra = extra + [f"window_heads={d / 'win.npy'}"]
+        kw = dict(kw, window=win)
+    lines, state = spec_steps(d, 2, **kw)
+    assert lines != spec_steps(d, 2, **{k: v for k, v in kw.items() if k != "rope_glob"})[0]
+    assert tern_steps(d, 2, device, extra) == lines
+    check_state(state, d / "tern")

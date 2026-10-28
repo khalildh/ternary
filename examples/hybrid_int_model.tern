@@ -535,9 +535,89 @@ fn yarn_len() -> list[int] { return [ATT[2], ATT[3]] }
 # from cos / sin of p 10000^(-2j / DH) in float64 (built once, as tern/intref_hybrid.py rope_table); swap: the
 # rows of (N H 2, DH / 2) with each head's halves exchanged; tab (T, DH / 2, 2) the gpu kernels' table. q's tables
 # (rcq, rsq, nrsq, tabq) are the same tensors but with YaRN (rope_for)
+# With rope_glob (set_rope_glob; rg = 1) the global heads' tables of their own: rcg, rsg, nrsg (k), rcgq, rsgq, nrsgq
+# (q) for the CPU, and tab / tabq are then the run's T rows followed by the global heads' T rows (2T, DH / 2, 2), the
+# kernels reading row GF[h] T + pos (gf: per layer, 1 for a global head (window 0), else 0; all 0 without rope_glob)
 type Rope = { rc: tensor[int64, 2], rs: tensor[int64, 2], nrs: tensor[int64, 2], swap: tensor[int64, 1],
               tab: tensor[int64, 3], rcq: tensor[int64, 2], rsq: tensor[int64, 2], nrsq: tensor[int64, 2],
-              tabq: tensor[int64, 3] }
+              tabq: tensor[int64, 3], rg: int, rcg: tensor[int64, 2], rsg: tensor[int64, 2], nrsg: tensor[int64, 2],
+              rcgq: tensor[int64, 2], rsgq: tensor[int64, 2], nrsgq: tensor[int64, 2], gf: list[tensor[int64, 1]] }
+
+# Positions on the global heads (the trainer's rope_glob=full|partial|none rope_glob_theta=N; docs/integer_hybrid.md
+# "Positions on the global heads"; tern/intref_hybrid.py glob_tables): RGL = [mode, theta], mode 0 full (theta 10000:
+# the run's tables, nothing changes), 1 partial (the first floor(DH / 4) pairs rotate with base theta, the others are
+# the identity), 2 none (no rotation); the heads with window 0 in the layout (set_window; without one every head) use
+# them, the local heads the run's. YaRN applies to the rotated pairs; q's temperature only under full (partial / none:
+# the global heads' q table is their k table). The integer tables only. Set before the contexts.
+let RGL = [0, 10000]
+fn set_rope_glob(mode, theta) {
+    if mode < 0 | mode > 2 { panic(format("rope_glob mode {}: 0 full, 1 partial, 2 none", mode)) }
+    if theta < 2 | theta >= 1099511627776 { panic(format("rope_glob_theta={}: 2 .. 2^40", theta)) }
+    RGL[0] = mode
+    RGL[1] = theta
+}
+fn rope_glob() -> list[int] { return [RGL[0], RGL[1]] }
+fn rope_glob_on() -> logic { return RGL[0] != 0 | RGL[1] != 10000 }
+# the global heads' integer tables (k's, q's) of T positions (YaRN as set_yarn)
+fn glob_tabs(T, DH) -> (tensor[int64, 3], tensor[int64, 3]) {
+    let hd = DH / 2
+    let nrot = hd
+    if RGL[0] == 1 { nrot = fdiv(hd, 2) }
+    if RGL[0] == 2 { nrot = 0 }
+    let (tk, tq) = ropeint.tables_b(T, DH, ATT[3], ATT[2], RGL[1], nrot)
+    if RGL[0] != 0 { return (tk, tk) }
+    return (tk, tq)
+}
+# layer l's global-head flags (H) for c (1: window 0)
+fn glob_flags(c: Cfg, l) -> tensor[int64, 1] {
+    let wb = win_buf(c)
+    return cast(eq(contiguous(wb[win_off(c, l)..win_off(c, l) + c.H]), 0), "int64")
+}
+# Rope r with the global heads' tables (rope_glob) for c's layers: rg 1, the CPU's (T, D) tables, tab / tabq doubled
+fn with_glob(c: Cfg, r: Rope) -> Rope {
+    let gf = []
+    for l in 0..c.NL {
+        if rope_glob_on() { push(gf, glob_flags(c, l)) } else { push(gf, zeros("int64", [c.H])) }
+    }
+    if -rope_glob_on() { return Rope { gf: gf, ..r } }
+    if ROPEINT[0] != 1 { panic("rope_glob: the integer RoPE tables only (rope_int=1)") }
+    let (gk, gq) = glob_tabs(c.T, c.D / c.H)
+    let (rck, rsk) = rope_cs(c, gk, c.T)
+    let (rcq, rsq) = rope_cs(c, gq, c.T)
+    return Rope { rg: 1, rcg: rck, rsg: rsk, nrsg: -rsk, rcgq: rcq, rsgq: rsq, nrsgq: -rsq, gf: gf,
+                  tab: tconcat(r.tab, gk, 0), tabq: tconcat(r.tabq, gq, 0), ..r }
+}
+fn rope_of(rc: tensor[int64, 2], rs: tensor[int64, 2], sw: tensor[int64, 1], tab: tensor[int64, 3], rcq: tensor[int64, 2],
+           rsq: tensor[int64, 2], tabq: tensor[int64, 3]) -> Rope {
+    let z = zeros("int64", [1, 1])
+    return Rope { rc: rc, rs: rs, nrs: -rs, swap: sw, tab: tab, rcq: rcq, rsq: rsq, nrsq: -rsq, tabq: tabq, rg: 0,
+                  rcg: z, rsg: z, nrsg: z, rcgq: z, rsgq: z, nrsgq: z, gf: [] }
+}
+# layer l's CPU tables (rc, rs, nrs) of k (q: q's): the run's, or on the layer's global heads rope_glob's (by columns)
+fn lrope(X: Ctx, l, q: logic) -> (tensor[int64, 2], tensor[int64, 2], tensor[int64, 2]) {
+    let R = X.rope
+    let rc = R.rc
+    let rs = R.rs
+    let nrs = R.nrs
+    let gc = R.rcg
+    let gs = R.rsg
+    let gn = R.nrsg
+    if q {
+        rc = R.rcq
+        rs = R.rsq
+        nrs = R.nrsq
+        gc = R.rcgq
+        gs = R.rsgq
+        gn = R.nrsgq
+    }
+    if R.rg == 0 { return (rc, rs, nrs) }
+    let gf = R.gf[l]
+    let ng = tsum(gf)
+    if ng == 0 { return (rc, rs, nrs) }
+    if ng == X.cfg.H { return (gc, gs, gn) }
+    let m = gt(reshape(reshape(gf, [X.cfg.H, 1]) + zeros("int64", [1, X.DH]), [X.cfg.D]), 0)
+    return (where(m, gc, rc), where(m, gs, rs), where(m, gn, nrs))
+}
 
 # YaRN's angles for the target length L of a model trained on T0 positions (tern/intref_hybrid.py rope_tables,
 # examples/hybrid_int_decode.tern yarn_theta: the same floats): theta_j = 10000^(-2j / DH), s = L / T0, r = T0 / (2 pi /
@@ -616,16 +696,16 @@ fn rope_for(c: Cfg) -> Rope {
         let (tk, tq) = ropeint.tables(c.T, c.D / c.H, ATT[3], ATT[2])
         let (rck, rsk) = rope_cs(c, tk, c.T)
         let sw = rope_swap(c)
-        if ATT[2] <= 0 { return Rope { rc: rck, rs: rsk, nrs: -rsk, swap: sw, tab: tk, rcq: rck, rsq: rsk, nrsq: -rsk, tabq: tk } }
+        if ATT[2] <= 0 { return with_glob(c, rope_of(rck, rsk, sw, tk, rck, rsk, tk)) }
         let (rcq, rsq) = rope_cs(c, tq, c.T)
-        return Rope { rc: rck, rs: rsk, nrs: -rsk, swap: sw, tab: tk, rcq: rcq, rsq: rsq, nrsq: -rsq, tabq: tq }
+        return with_glob(c, rope_of(rck, rsk, sw, tk, rcq, rsq, tq))
     }
     let t = rope_tables(c)
-    if ATT[2] <= 0 { return t }
+    if ATT[2] <= 0 { return with_glob(c, t) }
     let th = yarn_theta(c.D / c.H, ATT[3], ATT[2])
     let (tk, rck, rsk) = yarn_tab(c, th, 1.0)
     let (tq, rcq, rsq) = yarn_tab(c, th, yarn_mag(ATT[3], ATT[2]))
-    return Rope { rc: rck, rs: rsk, nrs: -rsk, swap: t.swap, tab: tk, rcq: rcq, rsq: rsq, nrsq: -rsq, tabq: tq }
+    return with_glob(c, rope_of(rck, rsk, t.swap, tk, rcq, rsq, tq))
 }
 
 fn rope_tables(c: Cfg) -> Rope {
@@ -649,8 +729,7 @@ fn rope_tables(c: Cfg) -> Rope {
             }
         }
     }
-    let nrs = -rs
-    return Rope { rc: rc, rs: rs, nrs: nrs, swap: rope_swap(c), tab: tab, rcq: rc, rsq: rs, nrsq: nrs, tabq: tab }
+    return rope_of(rc, rs, rope_swap(c), tab, rc, rs, tab)
 }
 
 # ---------------------------------------------------------------- buffers of one step
@@ -1007,9 +1086,15 @@ fn mask_ctx(X: Ctx, mk, blk, B, T) -> Ctx {
     let pos = range_t(T)
     if mk == 3 { pos = pos - cast(ge(pos, L), "int64") * L }
     let R = X.rope
+    let tp = pos                                      # (rope_glob: tab / tabq hold the global heads' rows from c.T)
+    if R.rg == 1 { tp = tconcat(pos, pos + c.T, 0) }
     let rope = Rope { rc: take(R.rc, pos), rs: take(R.rs, pos), nrs: take(R.nrs, pos), swap: R.swap,
-                      tab: take(R.tab, pos), rcq: take(R.rcq, pos), rsq: take(R.rsq, pos), nrsq: take(R.nrsq, pos),
-                      tabq: take(R.tabq, pos) }
+                      tab: take(R.tab, tp), rcq: take(R.rcq, pos), rsq: take(R.rsq, pos), nrsq: take(R.nrsq, pos),
+                      tabq: take(R.tabq, tp), ..R }
+    if R.rg == 1 {
+        rope = Rope { rcg: take(R.rcg, pos), rsg: take(R.rsg, pos), nrsg: take(R.nrsg, pos), rcgq: take(R.rcgq, pos),
+                      rsgq: take(R.rsgq, pos), nrsgq: take(R.nrsgq, pos), ..rope }
+    }
     let PR = X.PR
     if -X.gpu {
         PR = []
@@ -1194,9 +1279,11 @@ fn rope_tern(X: Ctx, l) {
     let D = X.cfg.D
     let raw = X.RAW
     let out = X.QKV[l]
-    let q = q_quant(rope_part(contiguous(cols(raw, 0, D)), X, X.rope.rcq, X.rope.rsq), ATT[4], X)
+    let (rcq, rsq, nq) = lrope(X, l, true)
+    let (rck, rsk, nk) = lrope(X, l, false)
+    let q = q_quant(rope_part(contiguous(cols(raw, 0, D)), X, rcq, rsq), ATT[4], X)
     assign(cols(out, 0, D), cast(q, "int32"))
-    assign(cols(out, D, 2 * D), cast(kv_quant(rope_part(contiguous(cols(raw, D, 2 * D)), X, X.rope.rc, X.rope.rs), X), "int32"))
+    assign(cols(out, D, 2 * D), cast(kv_quant(rope_part(contiguous(cols(raw, D, 2 * D)), X, rck, rsk), X), "int32"))
     assign(cols(out, 2 * D, 3 * D), cast(kv_quant(cast(contiguous(cols(raw, 2 * D, 3 * D)), "int64"), X), "int32"))
 }
 
@@ -2149,18 +2236,13 @@ fn attn_bwd(X: Ctx, l, dO: tensor[int32, 2], DQKV: tensor[int32, 2]) {
     }
 }
 
-# RoPE backward on the q and k parts of DQKV (rotation by -theta), in place
-fn rope_bwd(X: Ctx, DQKV: tensor[int32, 2]) {
+# RoPE backward on the q and k parts of DQKV (rotation by -theta) of layer l (rope_glob: lrope), in place
+fn rope_bwd(X: Ctx, l, DQKV: tensor[int32, 2]) {
     let c = X.cfg
     let D = c.D
     for part in 0..2 {
         let dy = contiguous(cols(DQKV, part * D, part * D + D))
-        let rc = X.rope.rc
-        let nrs = X.rope.nrs
-        if part == 0 {
-            rc = X.rope.rcq
-            nrs = X.rope.nrsq
-        }
+        let (rc, rs, nrs) = lrope(X, l, part == 0)
         assign(cols(DQKV, part * D, part * D + D),
                reshape(satc(rshr(cast(reshape(dy, [c.B, c.T, -1]), "int64") * rc +
                                  cast(swapped(dy, X), "int64") * nrs, 14)), [X.N, D]))
@@ -2265,7 +2347,7 @@ fn cpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int64, 1], t, seed) {
         lin_dx(Bw.DX2, MO, Bw.DO, se, 256 * t + 2 * (j + 1), 0)
         if fr { lin_dw(Bw.DX2, X.OA[l], X.O8[l], 24, MO, se, 256 * t + 2 * (j + 1) + 1, 0) }
         attn_bwd(X, l, Bw.DO, Bw.DQKV)
-        rope_bwd(X, Bw.DQKV)
+        rope_bwd(X, l, Bw.DQKV)
         let MQKV = P.mats[mi(l, 0)]
         lin_dx(Bw.DQKV, MQKV, Bw.DH, se, 256 * t + 2 * j, 0)
         if fr { lin_dw(Bw.DQKV, X.HA[l], X.HQ[l], 24, MQKV, se, 256 * t + 2 * j + 1, 0) }
@@ -2725,7 +2807,7 @@ fn gpu_run(X: Ctx, P: Params, tok: tensor[int64, 1], emb: logic, head: logic) {
         let wo = win_off(c, l)                        # (local / global attention: the windows of layer l)
         launch(K.norm_fwd, cdiv(N * 32, 256), X.X[l], P.gains[gi(l, 0)].g, G.AH[3 * l], X.HA[l], D, c.D0, N, ld)
         glin(X, G.AH[3 * l], X.HA[l], mi(l, 0), P.mats[mi(l, 0)], X.RAW, none, [20, QKV_MAX, 0])
-        launch(K.rope_tern_sg, cdiv(N * c.H * 32, 256), X.RAW, X.QKV[l], X.rope.tab, X.rope.tabq, G.SKV[l], G.KN[l], N,
+        launch(K.rope_tern_sg, cdiv(N * c.H * 32, 256), X.RAW, X.QKV[l], X.rope.tab, X.rope.tabq, X.rope.gf[l], G.SKV[l], G.KN[l], N,
                T, c.H, X.DH, c.KVQ, ATT[4], G.SAT)
         if X.rc == 1 {
             # the recomputed attention: by chunks of TC query rows (scores, softmax keeping m and Ss, P v^)
@@ -2908,7 +2990,7 @@ fn gpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int64, 1], t, seed) {
             launch(K.attn_r, ag, PRf, G.Z64, Bw.DO, G.KN[l], G.SKV[l], Bw.DQKV, G.SAT, T, c.H, X.DH, 3, 0, T, G.Z64, G.Z64,
                    0, X.mk, X.blk, X.L, WB, wo)
         }
-        launch(K.rope_bwd, cdiv(N * c.H, 64), Bw.DQKV, X.rope.tab, X.rope.tabq, N, T, c.H, X.DH, G.SAT)
+        launch(K.rope_bwd, cdiv(N * c.H, 64), Bw.DQKV, X.rope.tab, X.rope.tabq, X.rope.gf[l], N, T, c.H, X.DH, G.SAT)
         let MQKV = P.mats[mi(l, 0)]
         gdx(X, Bw.DQKV, mi(l, 0), MQKV, Bw.DH, prng_key(se, 256 * t + 2 * j), 0)
         if fr { gdw(X, Bw.DQKV, X.HA[l], G.AH[3 * l], [D, 24], MQKV, prng_key(se, 256 * t + 2 * j + 1), 0) }
