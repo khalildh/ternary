@@ -193,7 +193,7 @@ def to_json(edits, tmp):
             v = e["values"]
             if v.size > INLINE_MAX:
                 f = Path(tmp) / f"values_{i}.npy"
-                np.save(f, v.reshape((1,) * (3 - v.ndim) + v.shape))
+                np.save(f, np.ascontiguousarray(v.reshape((1,) * (3 - v.ndim) + v.shape)))   # (a broadcast view: C order)
                 d["values_file"] = str(f)
             else:
                 d["values"] = v.tolist()
@@ -226,21 +226,29 @@ def to_patching(edits, B, T, D, F2, add_lo=-I32MAX):
     return out
 
 
-def from_patching(edits):
+def from_patching(edits, B=None, T=None, D=None, F2=None):
     """Declarative edits of lens/patching.py's tuple form {key: [(row, pos, cols, values)]} (values arrays; see the
-    module docstring for the indexing)."""
+    module docstring for the indexing). B, T, D, F2: the batch's rows and positions and the sites' widths (L.hidden:
+    F2), which resolve slices (slice(a, None) selects up to the axis's end); a slice other than slice(None) needs its
+    axis' size."""
     out = []
     for key, es in (edits or {}).items():
+        W = F2 if key.endswith(".hidden") else D
         for b, pos, cols, val in es:
             if callable(val):
                 raise ValueError(f"{key}: a callable edit has no declarative form (use op add / scale)")
 
-            def lst(i):
+            def lst(i, n, axis):
                 if isinstance(i, slice):
-                    return None if i == slice(None) else list(range(*i.indices(1 << 40)))
+                    if i == slice(None):
+                        return None
+                    if n is None:
+                        raise ValueError(f"{key}: a {axis} slice {i} needs the axis' size (from_patching(..., B, T, "
+                                         f"D, F2))")
+                    return list(range(*i.indices(n)))
                 return _idx(i)
-            out.append({"site": key, "rows": lst(b), "pos": lst(pos), "cols": lst(cols), "op": "set",
-                        "values": np.asarray(val, I64)})
+            out.append({"site": key, "rows": lst(b, B, "row"), "pos": lst(pos, T, "position"),
+                        "cols": lst(cols, W, "column"), "op": "set", "values": np.asarray(val, I64)})
     return out
 
 
@@ -392,7 +400,7 @@ class _TernRef:
         if toks.ndim != 2 or toks.shape[1] == 0:
             raise ValueError("toks: (B, T) with T >= 1")
         if isinstance(edits, dict):
-            edits = from_patching(edits)
+            edits = from_patching(edits, toks.shape[0], toks.shape[1], self.dim, self.hidden_width)
         edits = [check_edit(e) for e in edits or ()]
         rec_sites = (["all"] if record else []) + list(keep)
         if want is not None and len(want) == 0:
@@ -438,6 +446,7 @@ class TernHybridRef(_TernRef):
         self.cfg = cfg
         self.n_layers, self.n_heads, self.dim = cfg.NL, cfg.H, cfg.D
         self.head_dim, self.vocab, self.max_len = cfg.DH, cfg.V, cfg.T
+        self.hidden_width = 2 * cfg.F                       # L.hidden: the codes x, y
         self._command(compiled, PROGRAM, SOURCES)
         if device not in ("auto", "gpu", "cpu"):
             raise ValueError(f"device {device!r}: auto, gpu or cpu")
@@ -478,6 +487,7 @@ class TernIntRef(_TernRef):
         self.vocab, self.dim = z["embed.q"].shape
         self.head_dim = self.dim // self.n_heads
         self.ffn = z["layers.0.gate.codes"].shape[0] if self.n_layers else 0
+        self.hidden_width = self.ffn                        # L.hidden: SiLU(gate) * up
         positions = z["rope"].size // self.head_dim
         info = getattr(model, "info", None)
         if max_len is None:
@@ -488,6 +498,15 @@ class TernIntRef(_TernRef):
         self.opts = []
         self.name = "tern-compiled-cpu" if self.compiled else "tern-interpreter-cpu"
         self._init_server(persistent)
+
+    @property
+    def M(self):
+        """The model's tern/intref.py IntModel (lens/explain.py reads the MLP's weights off the reference), loaded on
+        first use."""
+        if getattr(self, "_M", None) is None:
+            from tern import intref as R
+            self._M = R.IntModel(dict(np.load(self.ckpt)))
+        return self._M
 
     def __del__(self):
         try:

@@ -72,7 +72,8 @@ def test_attributes(model):
     ref = model[1]
     for a in ("kind", "n_layers", "n_heads", "dim", "head_dim", "vocab", "max_len"):
         assert getattr(tr, a) == getattr(ref, a), a
-    assert tr.ffn == 96
+    assert tr.ffn == 96 and tr.hidden_width == 96
+    assert tr.M.n_layers == ref.M.n_layers and np.array_equal(tr.M["layers.0.down.codes"], ref.M["layers.0.down.codes"])
 
 
 def test_every_site_no_edits(pair):

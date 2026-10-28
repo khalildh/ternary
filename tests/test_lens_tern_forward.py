@@ -144,6 +144,17 @@ def test_from_patching(ckpt, compiled_ok):  # noqa: F811
     assert np.array_equal(lt, lr)
     with pytest.raises(ValueError):
         TF.from_patching({"0.ffn": [(0, slice(None), slice(None), lambda v: v)]})
+    # an open-ended slice selects to the axis' end; a broadcast view of more than INLINE_MAX values (an .npy file)
+    T, D = ROWS.shape[1], ref.dim
+    pe = {"1.resid": [(slice(None), slice(3, None), slice(None),
+                       np.broadcast_to(rec["1.resid"][0, 2], (T - 3, D)))]}
+    assert (T - 3) * D > TF.INLINE_MAX
+    lt, _ = tr.forward(ROWS, edits=pe)
+    lr, _ = ref.forward(ROWS, edits=pe)
+    assert np.array_equal(lt, lr)
+    assert TF.from_patching(pe, *ROWS.shape, D, 2 * ref.cfg.F)[0]["pos"] == list(range(3, T))
+    with pytest.raises(ValueError):                       # a slice with no size to resolve it against
+        TF.from_patching(pe)
 
 
 # ------------------------------------------------------------------ checkpoint features
