@@ -715,6 +715,7 @@ fn cpu_step(d: Dec, tok: tensor[int64, 1]) {
             let pw = floordiv(iexp(s - mx) * pm + floordiv(S, 2), S) * scales(d.VS[l], L, d)
             O = HM.clampc(reshape(rshr((pw @ transpose(vt, [1, 2, 0, 3])) * om, d.pb - 4), [R, D]), HM.HI32, 1)
         }
+        if c.GT > 0 { O = HM.gate_fwd(X, P, l, O) }    # (the per-head output gate)
         HM.quant(O, X.O8[l], X.OA[l])
         HM.lin(X.O8[l], X.OA[l], P.mats[HM.mi(l, 1)], X.XM[l], 16, HM.HI32, X.X[l], true)
         HM.inorm(X.XM[l], P.gains[HM.gi(l, 1)].g[0], X.MQ[l], X.MA[l], c.D0)
@@ -820,6 +821,10 @@ fn mv_step(d: Dec, tok: tensor[int64, 1]) {
     embed_gpu(d, tok, X.X[0], R, G.SAT)
     for l in 0..c.NL {
         let g0 = P.gains[HM.gi(l, 0)].g
+        if c.GT > 0 {                                 # the output gate's z = lin(h, L.g) (the norm's words, then dn_lin)
+            mvnorm(d, X.X[l], g0)
+            mvlin(d, HM.gti(c, l), X.GZ[l], d.none, [16, HM.Z_MAX, 0])
+        }
         mvnlin(d, X.X[l], g0, 0, HM.mi(l, 0), X.RAW, d.none, [20, HM.QKV_MAX, 0, 1])
         if d.ql > 0 {
             pf_attn(d, l, X.RAW, 1, G.O32, G.SAT)
@@ -829,6 +834,7 @@ fn mv_step(d: Dec, tok: tensor[int64, 1]) {
         } else {
             attn_split(d, l)
         }
+        if c.GT > 0 { launch(K.gate_fwd, HM.cdiv(R * D, 256), G.O32, X.GZ[l], X.GM[l], X.OG[l], R, c.H, X.DH, G.SAT) }
         mvnlin(d, G.O32, g0, 1, HM.mi(l, 1), X.XM[l], X.X[l], [16, HM.HI32, 1, 2])
         mvnlin(d, X.XM[l], P.gains[HM.gi(l, 1)].g, 0, HM.mi(l, 2), X.PC[l], d.none, [16, HM.P_MAX, 0, 4])
         let MC = P.mats[HM.mi(l, 3)]
@@ -894,6 +900,10 @@ fn gpu_step(d: Dec, tok: tensor[int64, 1]) {
             launch(K.kv_put, HM.cdiv(R * H, 64), X.QKV[l], d.KC[l], d.VC[l], d.KS[l], d.VS[l], R, p, H, X.DH, c.KVQ)
             launch(K.dec_attn, R * H, X.QKV[l], d.KC[l], d.VC[l], d.KS[l], d.VS[l], G.O32, R, p + 1, H, X.DH, X.isq, G.SAT,
                    HM.win_buf(c), HM.win_off(c, l), d.pb)
+        }
+        if c.GT > 0 {                                 # the per-head output gate (z = lin(h, L.g); gate_fwd)
+            HM.glin(X, G.AH[3 * l], X.HA[l], HM.gti(c, l), P.mats[HM.gti(c, l)], X.GZ[l], none, [16, HM.Z_MAX, 0])
+            launch(K.gate_fwd, HM.cdiv(R * D, 256), G.O32, X.GZ[l], X.GM[l], X.OG[l], R, H, X.DH, G.SAT)
         }
         launch(K.quant, HM.cdiv(R * 32, 256), G.O32, G.AH[3 * l + 1], X.OA[l], D, R, ld)
         HM.glin(X, G.AH[3 * l + 1], X.OA[l], HM.mi(l, 1), P.mats[HM.mi(l, 1)], X.XM[l], X.X[l], [16, HM.HI32, 1])
@@ -987,6 +997,11 @@ fn pf_rows(d: Dec, tk: tensor[int64, 1], C, bd) {
         launch(K.norm_fwd, HM.cdiv(N * 32, 256), X.X[l], P.gains[HM.gi(l, 0)].g, G.AH[3 * l], X.HA[l], D, c.D0, N, ld)
         HM.glin_rows(X, N, G.AH[3 * l], X.HA[l], HM.mi(l, 0), P.mats[HM.mi(l, 0)], [X.RAW, none], [20, HM.QKV_MAX, 0])
         pf_attn_b(d, l, X.RAW, C, G.O32, G.SAT, bd)
+        if c.GT > 0 {                                 # the per-head output gate (z = lin(h, L.g); gate_fwd)
+            HM.glin_rows(X, N, G.AH[3 * l], X.HA[l], HM.gti(c, l), P.mats[HM.gti(c, l)], [X.GZ[l], none],
+                         [16, HM.Z_MAX, 0])
+            launch(K.gate_fwd, HM.cdiv(N * D, 256), G.O32, X.GZ[l], X.GM[l], X.OG[l], N, c.H, X.DH, G.SAT)
+        }
         launch(K.quant, HM.cdiv(N * 32, 256), G.O32, G.AH[3 * l + 1], X.OA[l], D, N, ld)
         HM.glin_rows(X, N, G.AH[3 * l + 1], X.OA[l], HM.mi(l, 1), P.mats[HM.mi(l, 1)], [X.XM[l], X.X[l]],
                      [16, HM.HI32, 1])
@@ -1138,7 +1153,9 @@ fn cpu_block(d: Dec, tok: tensor[int64, 1], C, causal: logic) -> tensor[int32, 2
             O4 = rshr((pw @ transpose(vt, [1, 2, 0, 3])) * om, d.pb - 4)
         }
         let O = HM.clampc(reshape(contiguous(transpose(O4, [2, 0, 1, 3])), [N, D]), HM.HI32, 1)
-        HM.quant(O, X.O8[l], X.OA[l])
+        let Og = O
+        if c.GT > 0 { Og = HM.gate_fwd(X, P, l, O) }   # (the per-head output gate)
+        HM.quant(Og, X.O8[l], X.OA[l])
         HM.lin(X.O8[l], X.OA[l], P.mats[HM.mi(l, 1)], X.XM[l], 16, HM.HI32, X.X[l], true)
         HM.inorm(X.XM[l], P.gains[HM.gi(l, 1)].g[0], X.MQ[l], X.MA[l], c.D0)
         HM.lin(X.MQ[l], X.MA[l], P.mats[HM.mi(l, 2)], X.PC[l], 16, HM.P_MAX, none, false)

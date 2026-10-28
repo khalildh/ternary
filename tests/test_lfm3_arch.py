@@ -327,6 +327,48 @@ def test_gate_trainer(tmp_path, device, cfg, heads, extra, kw):
     check_state(state, d / "tern")
 
 
+@pytest.fixture(scope="module")
+def gck(tmp_path_factory):
+    """A gated checkpoint (cfg.npy's GATE = 1, random gates), windows and rope_glob=partial in its run."""
+    run_dir = tmp_path_factory.mktemp("gate")
+    d = make_ckpt(run_dir, [70, 32, 2, 2, 6, 4, 1, 16])
+    np.save(run_dir / "cfg.npy", np.array([70, 32, 2, 2, 6, 4, 1, 16, 127, 0, 32, 0, 1], np.int64))
+    rng = np.random.default_rng(9)
+    for l in range(2):
+        np.save(d / f"{l}.g.npy", rng.integers(-32512, 32513, (2, 32)).astype(np.int16))
+        np.save(d / f"{l}.g.e.npy", np.full(2, 3 * IH.gate_e(32), np.int64))
+    np.save(run_dir / "window.npy", WIN)
+    np.save(run_dir / "rope_glob.npy", np.array(RG["partial"], np.int64))
+    return d
+
+
+@pytest.mark.parametrize("dev,extra", [("cpu", []), ("gpu", []), ("gpu", ["split=4"]), ("gpu", ["rows=33"])],
+                         ids=["cpu", "mv", "attn_split", "gpu_step"])
+def test_gate_tern_decoder(gck, tmp_path, dev, extra):
+    """The tern decoder of a gated model (CPU; the matrix-vector step: dn_lin's z, gate_fwd; the GPU step: the gate's
+    GEMM) == the spec decoder == the training forward (check=)."""
+    toks = TOKS[:12]
+    cfg, par = HD.load_params(str(gck))
+    assert cfg.GATE == 1 and "1.g" in par
+    dec = HD.Decoder(cfg, par, tmax=32, window=WIN)
+    want = np.stack([dec.step([t])[0] for t in toks])
+    pre = tmp_path / "c"
+    out = run(interp(GEN, gck, "ids=" + ",".join(map(str, toks)), f"check={pre}", "tmax=32", *extra),
+              {"TERN_DEVICE": dev})
+    assert "(agree: true)" in out, out
+    assert np.array_equal(np.load(f"{pre}_dec.npy"), want)
+
+
+def test_gate_gpu_prefill(gck, tmp_path):
+    """The batched prefill (pf_rows: the gate's GEMM and gate_fwd on the chunk's rows) of a gated model."""
+    cfg, par = HD.load_params(str(gck))
+    want = HD.Decoder(cfg, par, tmax=32, window=WIN).prefill(np.array(TOKS[:20])[:, None], chunk=8)
+    pre = tmp_path / "d"
+    run(interp(GEN, gck, "ids=" + ",".join(map(str, TOKS[:20])), f"dump={pre}", "tmax=32", "prefill=8"),
+        {"TERN_DEVICE": "gpu"})
+    assert np.array_equal(np.load(f"{pre}_last.npy"), want)
+
+
 def test_gate_decoder_is_the_forward(ck):
     """A gated model (random gates) and rope_glob: the spec decoder (steps, prefill) == the training forward."""
     cfg, par = HD.load_params(str(ck))
