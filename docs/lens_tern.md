@@ -191,7 +191,7 @@ Which tool runs where:
 | `scripts/research_agentic/units.py` (`--engine`) | the default | its edits are declarative: units turned up are `scale` on `L.hidden` (clip 127), the steering vector an `add` on `L.resid`; numpy gets them through `to_patching`. With a two-level head, the tern forward runs without its head and the script scores the candidates from the final norm of the recorded last residual |
 | weak ablation (`lens/weak.py`, `/api/patch/weak`) | numpy | below |
 | unit development across checkpoints (`lens/develop.py`) | numpy | below |
-| DLA, attribution and neuron graphs, neurons, tuned lens, the inspector | none | they read the inspector's trace (`lens/inspector.py` `trace_hybrid`, the trainer's forward with its tape), not `reference` |
+| the inspector's trace (`/api/inspect`), and what reads it: DLA, attribution and neuron graphs, neuron dashboards, the tuned lens's data, sinks, the head survey | the default | `lens/inspector.py` `trace`: one forward recording the record-only sites (below, The trace) |
 
 What stays on numpy, and why:
 
@@ -203,9 +203,8 @@ What stays on numpy, and why:
 - A caller passing a callable edit value: `TernHybridRef` refuses it; give the edit declaratively (`add` / `scale`),
   or ask for `reference(backend, "numpy")`.
 
-The inspector's trace (`trace_hybrid`) needs the attention probabilities of every layer and the logit lens of every
-residual: moving it onto the tern forward would take a site of attention probabilities (`L.probs`, B H T T) in
-`hybrid_forward.tern`; the residuals, `L.mid` and `L.hidden` are there already.
+- The parts of the trace's tools that are not the trace (numerics, the neuron graph's ablations, DLA's heads, ...):
+  The trace, below.
 
 `tests/test_lens_engine.py` runs each tool under `LENS_ENGINE=numpy` and `=tern` on the small checkpoints (the three of
 `tests/test_hybrid_decode.py`, the featured and two-level ones of `tests/test_lens_tern_forward.py`, a random integer
