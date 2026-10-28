@@ -135,7 +135,7 @@ def train_logits(cfg, par, tok, thr=None, qlevels=0, yarn=None, yarn_t0=0, windo
         ropeint = getattr(cfg, "ropeint", 1)
     if rope_glob is None:
         rope_glob = getattr(cfg, "rope_glob", H.ROPE_GLOB_DEFAULT)
-    c = H.Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, 1, T, cfg.CQ, D0=cfg.D0)
+    c = H.Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, 1, T, cfg.CQ, D0=cfg.D0, GATE=getattr(cfg, "GATE", 0))
     tr = H.Trainer(c, par, yarn=yarn, yarn_t0=yarn_t0, window=window, ropeint=ropeint, pbits=pbits,
                    rope_glob=rope_glob)
     tr.thr = thr
@@ -190,8 +190,12 @@ class Decoder:
             rope_glob = getattr(cfg, "rope_glob", H.ROPE_GLOB_DEFAULT)
         self.rope_glob = tuple(rope_glob)
         self.gtab = H.glob_tables(self.tmax, cfg.DH, yarn_t0 or cfg.T, yarn, ropeint, self.rope_glob)
-        self.W8 = {n: H.w8(par[n]) for n, _, _ in H.mat_names(cfg)}
-        self.e = {n: par[n + ".e"] for n, _, _ in H.mat_names(cfg)}
+        names = H.mat_names(cfg)
+        self.gate = int(bool(getattr(cfg, "GATE", 0)) or "0.g" in par)   # per-head output gates (H.gate_mul)
+        if self.gate and not getattr(cfg, "GATE", 0):
+            names = names + H.gate_names(cfg)
+        self.W8 = {n: H.w8(par[n]) for n, _, _ in names}
+        self.e = {n: par[n + ".e"] for n, _, _ in names}
         self.g = {n: par[n] for n in H.gain_names(cfg)}
         self.c = Cfg1(cfg, rows)
         shp = (cfg.NL, self.tmax, rows, cfg.H, cfg.DH)
@@ -270,6 +274,9 @@ class Decoder:
             pw = p * self.VS[l, :L].astype(I64).transpose(1, 2, 0)[None]
             O = np.einsum("crhj,jrhd->crhd", pw, self.VT[l, :L].astype(I64))
             O = H.clampc(H.rshr(O, nb - 4).reshape(N, D), H.I32MAX)
+            if self.gate:                   # the per-head output gate (H.gate_mul): the training forward's
+                z = H.lin(hq, ha, self.W8[f"{l}.g"], self.e[f"{l}.g"], 16, H.Z_MAX)
+                O = H.gate_apply(O, H.gate_mul(z), Hh)
             o8, ao = H.quant(O)
             xm = H.lin(o8, ao, self.W8[f"{l}.o"], self.e[f"{l}.o"], 16, H.I32MAX, res=x)
             mq, ma, _ = RT.inorm(xm, self.g[f"{l}.gm"], cfg.D0)

@@ -207,3 +207,90 @@ def test_rope_glob_gpu_prefill(rgck, tmp_path, extra):
     run(interp(GEN, rgck, "ids=" + ",".join(map(str, TOKS[:20])), f"dump={pre}", "tmax=32", "prefill=8", *extra),
         {"TERN_DEVICE": "gpu"})
     assert np.array_equal(np.load(f"{pre}_last.npy"), want)
+
+
+# ---------------------------------------------------------------- B: the gate in the spec
+
+def test_gate_mul():
+    """m = 2 sigma(z) Q15: m(0) = 2^15 exactly, monotone, 0..2^16, within 4 units (6e-5) of the real sigmoid."""
+    z = np.concatenate([np.arange(-(1 << 21), 1 << 21, 977), [0, 1, -1, IH.Z_MAX, -IH.Z_MAX]])
+    m = IH.gate_mul(z)
+    assert IH.gate_mul(np.array([0]))[0] == 1 << 15
+    o = np.argsort(z, kind="stable")
+    assert (np.diff(m[o]) >= 0).all() and m.min() >= 0 and m.max() <= 1 << 16
+    real = 2.0 ** 16 / (1.0 + np.exp(-z / 2.0 ** 16))
+    assert np.abs(m - real).max() <= 4           # (iexp: ~5e-5 relative)
+    assert IH.gate_mul(np.array([IH.Z_MAX]))[0] == 1 << 16 and IH.gate_mul(np.array([-IH.Z_MAX]))[0] == 0
+
+
+def test_gate_bwd_finite_difference():
+    """gate_bwd's dz and dO against the float64 derivative of the real-valued gate f = sum dO' O 2 sigma(z): dz within
+    the int path's rounding (relative 1e-3 of its scale), dO = dO' m exactly up to the rshr."""
+    rng = np.random.default_rng(5)
+    N, H, DH = 6, 3, 8
+    O = rng.integers(-(1 << 18), 1 << 18, (N, H * DH))
+    dOg = rng.integers(-(1 << 22), 1 << 22, (N, H * DH))
+    z = rng.integers(-(3 << 16), 3 << 16, (N, H))
+    m = IH.gate_mul(z)
+    dO, dz = IH.gate_bwd(dOg, O, m, H)
+
+    def f(zr):                       # the real gate's loss-proxy: sum dO' (Q24) O (Q16) 2 sigma(z)
+        s = 2.0 / (1.0 + np.exp(-zr))
+        return (dOg.reshape(N, H, DH) / 2.0 ** 24 * O.reshape(N, H, DH) / 2.0 ** 16 * s[:, :, None]).sum(-1)
+
+    zr = z / 2.0 ** 16
+    h = 1e-6
+    fd = (f(zr + h) - f(zr - h)) / (2 * h)                      # d f / d z (real), per row and head
+    got = dz / 2.0 ** 24
+    assert np.allclose(got, fd, rtol=2e-3, atol=2e-3 * np.abs(fd).max()), (got, fd)
+    assert np.sign(got[np.abs(fd) > 1e-3 * np.abs(fd).max()]).tolist() == \
+        np.sign(fd[np.abs(fd) > 1e-3 * np.abs(fd).max()]).tolist()
+    want = np.round(dOg.reshape(N, H, DH) * (m / 2.0 ** 15)[:, :, None]).reshape(N, -1)
+    assert np.abs(dO - want).max() <= 1
+
+
+def gated_par(cfg, par):
+    return dict(par, **IH.init_gates(cfg))
+
+
+def test_zero_gates_are_ungated(tmp_path):
+    """gate=1 with zero gate matrices == the ungated model bit for bit: the forward (logits, loss) and, where the
+    global clip does not bind, a training step's updates of every other tensor; the gates then get a gradient."""
+    d = make_dir(tmp_path / "m", cfg=[70, 32, 2, 2, 6, 4, 2, 20], batches=2, seed=43)
+    cfg = IH.Cfg.load(d)
+    par = IH.from_float(cfg, np.load(d / "params.npy"))
+    tok, tgt = np.load(d / "tok.npy")[0], np.load(d / "tgt.npy")[0]
+    win = IH.window_layout(2, 2, heads=[[0, 4], [0, 0]], sinks=1)
+    for kw in (dict(), dict(window=win, qlevels=4, attn="recompute", attn_chunk=8)):
+        a = IH.Trainer(cfg, par, steps=10, warmup=2, clip=0, **kw)
+        b = IH.Trainer(cfg, gated_par(cfg, par), steps=10, warmup=2, clip=0, **kw)
+        assert b.gate and not a.gate
+        fa, fb = a.forward(tok, tgt), b.forward(tok, tgt)
+        assert np.array_equal(fa["logits"], fb["logits"]) and np.array_equal(fa["loss"], fb["loss"])
+        ia, ib = a.step(tok, tgt), b.step(tok, tgt)
+        assert ia["loss"] == ib["loss"]
+        sa, sb = a.state(), b.state()
+        for k in sa:
+            assert np.array_equal(sa[k], sb[k]), k
+        assert np.abs(b.last["G"]["0.g"]).max() > 0 and np.abs(b.params()["0.g"]).max() > 0
+    # gated Cfg: from_float makes the zero gates, cfg.npy records them
+    c2 = IH.Cfg(70, 32, 2, 2, 6, 4, 2, 20, GATE=1)
+    assert c2.vec().tolist()[-1] == 1 and IH.Cfg(*c2.vec().tolist()).GATE == 1
+    p2 = IH.from_float(c2, np.load(d / "params.npy"))
+    assert (p2["1.g"] == 0).all() and p2["1.g"].shape == (2, 32)
+
+
+def test_gate_decoder_is_the_forward(ck):
+    """A gated model (random gates) and rope_glob: the spec decoder (steps, prefill) == the training forward."""
+    cfg, par = HD.load_params(str(ck))
+    rng = np.random.default_rng(8)
+    par = gated_par(cfg, par)
+    for l in range(cfg.NL):
+        par[f"{l}.g"] = rng.integers(-32512, 32513, (cfg.H, cfg.D))
+    want = HD.train_logits(cfg, par, TOKS, window=WIN, rope_glob=RG["partial"])
+    ungated = {k: v for k, v in par.items() if not (k.endswith(".g") or k.endswith(".g.e"))}
+    assert not np.array_equal(want, HD.train_logits(cfg, ungated, TOKS, window=WIN, rope_glob=RG["partial"]))
+    dec = HD.Decoder(cfg, par, tmax=32, window=WIN, rope_glob=RG["partial"])
+    assert np.array_equal(np.stack([dec.step([t])[0] for t in TOKS]), want)
+    dec = HD.Decoder(cfg, par, tmax=32, window=WIN, rope_glob=RG["partial"])
+    assert np.array_equal(dec.prefill(np.array(TOKS)[:, None], chunk=7)[0], want[-1])

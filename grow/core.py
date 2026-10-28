@@ -56,9 +56,10 @@ GAINS = ("ga", "gm")
 # a resume_NNNNN dir's driver state (the data PRNG, step; mixed=: the diffusion steps' loss sums)
 CARRY = ("state.npy", "recent.npy", "recent_n.npy", "recent_d.npy", "recent_dn.npy")
 # the run's files (the checkpoint dir's first, as the trainer's run_file reads them), copied into the new run dir: the
-# chat's tokenizer, branch='s schedule, quantized queries (qlevels=: [L]) and YaRN's RoPE (rope.npy: [T0, L]); each
-# is read on a resume / branch= / from= / eval and by the decoders, so the grown run computes what the source did
-RUN_FILES = ("tokenizer.json", "sched.npy", "qlevels.npy", "rope.npy")
+# chat's tokenizer, branch='s schedule, quantized queries (qlevels=: [L]), YaRN's RoPE (rope.npy: [T0, L]) and the
+# global heads' RoPE (rope_glob.npy: [mode, theta]); each is read on a resume / branch= / from= / eval and by the
+# decoders, so the grown run computes what the source did (new heads of a layer follow the layer's windows: grown_window)
+RUN_FILES = ("tokenizer.json", "sched.npy", "qlevels.npy", "rope.npy", "rope_glob.npy")
 # a trit E's update state (etrit=1; examples/hybrid_int_train.tern save_etrit): the accumulators (V, D) int8, the
 # scalars [t flips rms K S c frac] and the running mean square r2 split at 2^62
 ETRIT = ("E.tacc", "E.tst", "E.tr2hi", "E.tr2lo")
@@ -525,6 +526,8 @@ class StepModel(H.Trainer):
         self.cfg.yarn = HD.rope_of(step)                    # a YaRN fine-tune's tables (rope.npy)
         self.win = H.window_split(HD.window_of(step), self.cfg.NL, self.cfg.H)   # local / global attention
         self.table, self.tableq = H.ckpt_tables(self.cfg, T)
+        L, t0 = H.yarn_at(self.cfg.yarn, T)                 # the global heads' RoPE (rope_glob.npy; Trainer.ltab)
+        self.gtab = H.glob_tables(T, self.cfg.DH, t0, L, HD.ropeint_of(step), HD.rope_glob_of(step))
         self.qlevels = HD.qlevels_of(step)                  # quantized queries (qlevels.npy)
         self.freeze = False
         self.thr = None             # dense cube (Trainer.forward reads the sparse pairs' thresholds)
@@ -578,6 +581,8 @@ def save_trainer(tr, step):
         np.save(os.path.join(run, "qlevels.npy"), np.array([tr.qlevels], I64))
     if tr.yarn > 0:
         np.save(os.path.join(run, "rope.npy"), np.array([tr.yarn_t0, tr.yarn], I64))
+    if tuple(getattr(tr, "rope_glob", H.ROPE_GLOB_DEFAULT)) != H.ROPE_GLOB_DEFAULT:
+        np.save(os.path.join(run, "rope_glob.npy"), np.array(tr.rope_glob, I64))
 
 
 def load_trainer(step, B=None, T=None, opt=True, **kw):
@@ -596,7 +601,8 @@ def load_trainer(step, B=None, T=None, opt=True, **kw):
     if cfg.NG and "groups" not in kw:
         kw = dict(kw, groups=load_groups(step))
     L, t0 = HD.rope_of(step)
-    kw = {"qlevels": HD.qlevels_of(step), "yarn": L, "yarn_t0": t0, "window": HD.window_of(step), **kw}
+    kw = {"qlevels": HD.qlevels_of(step), "yarn": L, "yarn_t0": t0, "window": HD.window_of(step),
+          "rope_glob": HD.rope_glob_of(step), **kw}
     et = read_etrit(step) if has_etrit(step) else None
     if et is not None:
         kw = {"etrit": 1, "efrac": et[1][6], **kw}

@@ -218,9 +218,13 @@ class Cfg:
       runs at 8192 positions hold the trained-range loss), so the format is kept: a finer probability for long T
       would change the decoder's integers too."""
 
-    def __init__(self, V, D, NL, H, F, KVQ, B, T, CQ=127, DI=0, D0=0, NG=0):
+    def __init__(self, V, D, NL, H, F, KVQ, B, T, CQ=127, DI=0, D0=0, NG=0, GATE=0):
         self.V, self.D, self.NL, self.H, self.F, self.KVQ, self.B, self.T = V, D, NL, H, F, KVQ, B, T
         self.CQ = CQ
+        # per-head output gates (cfg.npy's 13th entry; 0 or absent: none): per layer the matrix "L.g" (H x D), the
+        # attention output of head h times 2 sigma(z_h) (gate_mul; docs/integer_hybrid.md "Per-head output gate")
+        assert GATE in (0, 1)
+        self.GATE = GATE
         # the two-level head's groups (cfg.npy's 12th entry; 0 or absent: the flat head): the group scorer "grp" (NG x
         # D), the map RUN/groups.npy (tern/intref_head2.py, docs/integer_hybrid.md "Two-level head")
         self.NG = NG
@@ -254,7 +258,7 @@ class Cfg:
     def with_mask(self, mask, block=1, B=None, T=None):
         """A copy of this shape with another mask (and batch / window): "bd3" takes T = 2 L, block | L."""
         c = Cfg(self.V, self.D, self.NL, self.H, self.F, self.KVQ, B or self.B, T or self.T, self.CQ, self.DI, self.D0,
-                self.NG)
+                self.NG, self.GATE)
         c.mask, c.block = mask, block
         assert mask in ("causal", "full", "block", "bd3") and block >= 1
         if mask == "bd3":
@@ -273,7 +277,9 @@ class Cfg:
 
     def vec(self):
         v = [self.V, self.D, self.NL, self.H, self.F, self.KVQ, self.B, self.T]
-        if self.NG:
+        if getattr(self, "GATE", 0):
+            v += [self.CQ, self.DI, self.D0, self.NG, self.GATE]
+        elif self.NG:
             v += [self.CQ, self.DI, self.D0, self.NG]
         elif self.D0 != self.D:
             v += [self.CQ, self.DI, self.D0]
@@ -292,7 +298,14 @@ def mat_names(cfg):
         out.append(("proj", D, cfg.DI))     # the image projector (docs/vlm.md): features (DI) -> residual rows (D)
     if getattr(cfg, "NG", 0):
         out.append(("grp", cfg.NG, D))      # the two-level head's group scorer (tern/intref_head2.py)
+    if getattr(cfg, "GATE", 0):
+        out += gate_names(cfg)
     return out
+
+
+def gate_names(cfg):
+    """(name, rows, cols) of the per-head output gates (cfg.GATE): "L.g" (H x D) per layer, after every other matrix."""
+    return [(f"{l}.g", cfg.H, cfg.D) for l in range(cfg.NL)]
 
 
 def gain_names(cfg):
@@ -352,6 +365,8 @@ def rule_index(cfg, name):
     if name == "grp":
         return 3 + 6 * cfg.NL
     l, kind = name.split(".")
+    if kind == "g":                     # the output gates (cfg.GATE): after the group scorer
+        return 4 + 6 * cfg.NL + int(l)
     return 1 + 6 * int(l) + {"ga": 0, "qkv": 1, "o": 2, "gm": 3, "xy": 4, "C": 5}[kind]
 
 
@@ -396,7 +411,69 @@ def from_float(cfg, flat, seed=0, groups=None):
         from . import intref_head2 as H2
         assert groups is not None, "a two-level head (cfg NG > 0) needs its groups"
         par["grp"], par["grp.e"] = H2.init_grp(par["E"], par["E.e"], groups)
+    if getattr(cfg, "GATE", 0):
+        par.update(init_gates(cfg))
     return par
+
+
+# ------------------------------------------------------------------ per-head output gates (gate=1)
+#
+# LFM3's gate: z = lin(h, L.g) per token and head (h: the attention's normed input, as qkv's; Q16, clamped to +-(2^24 -
+# 1), counted), the multiplier m = 2 sigma(z) in Q15 (gate_mul: m(0) = 2^15 exactly, monotone, 0 <= m <= 2^16), the
+# head's attention output O_h <- clamp(rshr(O_h m_h, 15)) (Q16, counted) before o's quantization. L.g = 0 gives z = 0, m
+# = 2^15, rshr(O 2^15, 15) = O: a gated model with zero gates is the ungated one bit for bit (init_gates; the retrofit
+# from=CKPT gate=1). Backward (gate_bwd): dO = satc(rshr(dO' m, 15)), dm = satc(sum_head rshr(dO' O, 16)) (Q24),
+# dz = satc(rshr(dm m (2^16 - m), 31)) (Q24: dm 2 sigma (1 - sigma)), then dz through L.g like any lin (lin_dx into the
+# attention input's gradient, lin_dw for L.g's) on the error quantizers' stream seed + GATE_STREAM 2^32, ctr = 256 t +
+# 2 l (+ 1 for dW). Bounds: |dO' O| < 2^62, the head's sum of DH <= 128 terms < 2^53 before its satc, dm m (2^16 - m)
+# < 2^31 2^30 = 2^61, dO' m < 2^47.
+GATE_STREAM = 5
+Z_MAX = (1 << 24) - 1
+
+
+def gate_e(D):
+    """The gates' initial row scale (Q32): an int8 copy of 127 is a weight of 1 / sqrt(D) (2^36 // (127 isqrt(D 2^8)))."""
+    return max(1, (1 << 36) // (127 * math.isqrt(D << 8)))
+
+
+def init_gates(cfg):
+    """Zero gate matrices (int16 master 0, row scale gate_e(D)) for every layer: z = 0, the ungated model exactly."""
+    out = {}
+    for n, r, c in gate_names(cfg):
+        out[n], out[n + ".e"] = np.zeros((r, c), I64), np.full(r, gate_e(cfg.D), I64)
+    return out
+
+
+E0 = 1073682383         # iexp(0) (Q30; the polynomial's value at 0, 2^30 (1 - 5.6e-5))
+
+
+def gate_mul(z):
+    """m = 2 sigma(z) in Q15 of z (Q16), with e^-|z| as iexp(-|z|) / iexp(0): e = iexp(-|z|) (Q30), den = E0 + e,
+    z >= 0: m = round(2^16 E0 / den), z < 0: m = round(2^16 e / den) (round half up: (num + den / 2) // den). m(0) =
+    2^15 exactly (e = E0), monotone (iexp is), 0 <= m <= 2^16 (2^16 for z >= 2^20.6, 0 for z <= -2^20.6)."""
+    z = np.asarray(z, I64)
+    e = R.iexp(-np.abs(z))
+    den = E0 + e
+    num = np.where(z >= 0, I64(E0) << 16, e << 16)
+    return (num + (den >> 1)) // den
+
+
+def gate_apply(O, m, H):
+    """O (N, D) Q16 with head h's columns times m[:, h] (Q15): clamp(rshr(O m, 15)) (counted)."""
+    N, D = O.shape
+    v = np.asarray(O, I64).reshape(N, H, D // H)
+    return clampc(rshr(v * np.asarray(m, I64)[:, :, None], 15).reshape(N, D), I32MAX)
+
+
+def gate_bwd(dOg, O, m, H):
+    """(dO, dz): the gradient (Q24) of the ungated O and of z from dOg (the gated O's, Q24), O (Q16), m (Q15)."""
+    N, D = O.shape
+    dv = np.asarray(dOg, I64).reshape(N, H, D // H)
+    mm_ = np.asarray(m, I64)
+    dO = satc(rshr(dv * mm_[:, :, None], 15)).reshape(N, D)
+    dm = satc(rshr(dv * np.asarray(O, I64).reshape(N, H, D // H), 16).sum(axis=-1))
+    dz = satc(rshr(dm * (mm_ * ((1 << 16) - mm_)), 31))
+    return dO, dz
 
 
 # ------------------------------------------------------------------ images (docs/vlm.md)
@@ -1397,7 +1474,10 @@ class Trainer:
         self.rope_glob = rope_glob = tuple(rope_glob)
         self.gtab = glob_tables(cfg.T, cfg.DH, yarn_t0, yarn, ropeint, rope_glob)
         self.st = {}
-        for n, rows, cols in mat_names(cfg):
+        # per-head output gates: cfg.GATE, or the gate matrices in par (a Cfg rebuilt without GATE for a gated
+        # checkpoint still runs its gates)
+        self.gate = int(bool(getattr(cfg, "GATE", 0)) or "0.g" in par)
+        for n, rows, cols in self.mat_list():
             assert par[n].shape == (rows, cols)
             self.st[n] = PR.ParamState(par[n], self.rseed(n), rule, e=par[n + ".e"], qmax=QMAX16, ebits=40)
         for n in gain_names(cfg):
@@ -1413,6 +1493,8 @@ class Trainer:
             if teacher_flat:
                 assert getattr(cfg, "NG", 0), "teacher_flat: a two-level student"
                 tc, tg = Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, cfg.B, cfg.T, cfg.CQ, cfg.DI, cfg.D0), None
+            if self.gate and "0.g" not in teacher:     # an ungated teacher of a gated student: zero gates are it
+                teacher = dict(teacher, **init_gates(cfg))
             self.teacher = Trainer(tc, teacher, seed, attn=attn, attn_chunk=attn_chunk, yarn=yarn, yarn_t0=yarn_t0,
                                    qlevels=qlevels, groups=tg, window=window, ropeint=ropeint, rope_glob=rope_glob)  # (its forward as the student's: the trainer's)
         assert 0 <= teacher_topk <= min(cfg.V, 256), "teacher_topk: K in 0..min(V, 256)"
@@ -1453,6 +1535,13 @@ class Trainer:
             return self.cfg
         return with_window(self.cfg, win[0][l], win[1])
 
+    def mat_list(self):
+        """mat_names with the output gates when the trainer has them (self.gate)."""
+        out = mat_names(self.cfg)
+        if getattr(self, "gate", 0) and not getattr(self.cfg, "GATE", 0):
+            out = out + gate_names(self.cfg)
+        return out
+
     def ltab(self, l, q=False):
         """Layer l's RoPE table (k's; q: q's): the run's, or with rope_glob the global heads' own (layer_table)."""
         base = getattr(self, "tableq", self.table) if q else self.table
@@ -1483,7 +1572,7 @@ class Trainer:
 
     def params(self):
         out = {}
-        for n, _, _ in mat_names(self.cfg):
+        for n, _, _ in self.mat_list():
             out[n], out[n + ".e"] = self.st[n].P.copy(), self.st[n].e.copy()
         for n in gain_names(self.cfg):
             out[n] = self.st[n].P.reshape(-1).copy()
@@ -1515,6 +1604,10 @@ class Trainer:
                 O, L["mx"], L["Ss"] = attend_3pass(q, k, v, lc, stats=True)
             else:
                 O = attend(q, k, v, lc)
+            if getattr(self, "gate", 0):            # the per-head output gate: O_h m_h, m = 2 sigma(lin(h, L.g))
+                L["gz"] = lin(hq, ha, self.W8(f"{l}.g"), self.e(f"{l}.g"), 16, Z_MAX)
+                L["gm"], L["O"] = gate_mul(L["gz"]), O
+                O = gate_apply(O, L["gm"], cfg.H)
             o8, ao = quant(O)
             L["o8"], L["ao"] = o8, ao
             xm = lin(o8, ao, self.W8(f"{l}.o"), self.e(f"{l}.o"), 16, I32MAX, res=x)
@@ -1594,6 +1687,9 @@ class Trainer:
             dO = lin_dx(dx, self.e(f"{l}.o"), self.W8(f"{l}.o"), se, ctr(j + 1, 0))
             if tr:
                 G[f"{l}.o"] = lin_dw(dx, L["ao"], L["o8"], 24, se, ctr(j + 1, 1))
+            dz = None
+            if getattr(self, "gate", 0):            # through the gate: dO of the ungated O, dz of z
+                dO, dz = gate_bwd(dO, L["O"], L["gm"], cfg.H)
             if getattr(self, "attn", "stored") == "recompute":
                 dq, dk, dv = attn_bwd_recompute(L["q"], L["k"], L["v"], dO, L["mx"], L["Ss"], self.lcfg(l),
                                                 self.attn_chunk)
@@ -1604,6 +1700,11 @@ class Trainer:
             dha = lin_dx(dqkv, self.e(f"{l}.qkv"), self.W8(f"{l}.qkv"), se, ctr(j, 0))
             if tr:
                 G[f"{l}.qkv"] = lin_dw(dqkv, L["ha"], L["hq"], 24, se, ctr(j, 1))
+            if dz is not None:                      # the gate's lin: h's gradient through L.g, L.g's gradient
+                sg = self.seed + (GATE_STREAM << 32)
+                dha = satc(dha + lin_dx(dz, self.e(f"{l}.g"), self.W8(f"{l}.g"), sg, CTR_STRIDE * t + 2 * l))
+                if tr:
+                    G[f"{l}.g"] = lin_dw(dz, L["ha"], L["hq"], 24, sg, CTR_STRIDE * t + 2 * l + 1)
             dxb, dg = B.inorm_bwd(L["x"], self.g(f"{l}.ga"), dha, cfg.D0)
             G[f"{l}.ga"] = satc(dg)
             dx = satc(dx + dxb)
@@ -1621,7 +1722,7 @@ class Trainer:
         """MLX's clip_grad_norm(1.0) of the mean-loss gradients, in integers: S2 = sum over the weights of
         (sum G^2) >> 24 plus over the gains of (sum G^2) >> 32 (Q8 units), exact."""
         S2 = 0
-        for n, _, _ in mat_names(self.cfg):
+        for n, _, _ in self.mat_list():
             if self.trains(n):
                 S2 += int((G[n].astype(object) ** 2).sum()) >> (2 * F_GW - 2 * CLIP_F)
         for n in gain_names(self.cfg):
@@ -1648,7 +1749,7 @@ class Trainer:
         def lr_n(n):        # (the tensor's lr and weight decay: lr_mult)
             ln = (lr * self.lr_mult.get(n, 1 << 16)) >> 16
             return ln, ln // WD_DIV
-        for n, _, _ in mat_names(self.cfg):
+        for n, _, _ in self.mat_list():
             if not self.trains(n):
                 continue
             st = self.st[n]
