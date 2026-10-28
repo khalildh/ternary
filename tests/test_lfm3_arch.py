@@ -383,3 +383,105 @@ def test_gate_decoder_is_the_forward(ck):
     assert np.array_equal(np.stack([dec.step([t])[0] for t in TOKS]), want)
     dec = HD.Decoder(cfg, par, tmax=32, window=WIN, rope_glob=RG["partial"])
     assert np.array_equal(dec.prefill(np.array(TOKS)[:, None], chunk=7)[0], want[-1])
+
+
+# ---------------------------------------------------------------- both: mixed=, runs, files
+
+@pytest.mark.parametrize("device", ["cpu", "gpu"])
+def test_mixed_gate_rope_glob(tmp_path, device):
+    """mixed=2 (block diffusion's bd3 steps, RoPE at t mod L) with gate=1 and rope_glob=partial and windows: the tensor
+    code and the kernels' simulation == the spec, 4 steps."""
+    import test_hybrid_mixed as TM
+    m = dict(mixed=2, dlen=8, dblock=4)
+    d = make_dir(tmp_path / "m", cfg=[70, 32, 2, 2, 6, 4, 2, 16], batches=3, seed=45)
+    win = IH.window_layout(2, 2, heads=[[0, 5], [0, 0]], sinks=1)
+    np.save(d / "win.npy", win)
+    cfg = IH.Cfg.load(d)
+    cfg.GATE = 1
+    np.save(d / "cfg.npy", cfg.vec())
+    lines, state = TM.reference(d, 4, 8, 2, m=m, window=win, rope_glob=RG["partial"])
+    assert np.abs(state["1.g"]).max() > 0
+    out = run(interp(PROG, "steps", d, 4, 8, 2, 0, IH.LR, f"window_heads={d / 'win.npy'}", "rope_glob=partial",
+                     "rope_glob_theta=1000000", *[f"{k}={v}" for k, v in m.items()]), {"TERN_DEVICE": device})
+    assert lines_of(out) == lines
+    check_state(state, d / "tern")
+
+
+def train_data(tmp_path, n=6000):
+    data = tmp_path / "data"
+    data.mkdir()
+    rng = np.random.default_rng(4)
+    rng.integers(0, 70, n).astype(np.uint16).tofile(data / "train.bin")
+    rng.integers(0, 70, 1000).astype(np.uint16).tofile(data / "valid.bin")
+    return data
+
+
+TRAIN_OPTS = ["vocab=70", "dim=32", "layers=2", "heads=2", "ffn_dk=6", "batch=2", "seq=16", "tokens=384",
+              "ckpt_every=4", "eval_tokens=64"]
+
+
+def test_resume_and_files(tmp_path):
+    """train with gate=1 rope_glob=partial (and windows): RUN/cfg.npy's GATE, RUN/rope_glob.npy, the gate matrices in
+    the checkpoints; a run stopped and resumed writes the same checkpoints byte for byte; the spec decoder reads the
+    checkpoint (its gates, its rope_glob) and agrees with the spec's training forward."""
+    data = train_data(tmp_path)
+    opts = TRAIN_OPTS + [f"data={data}", "gate=1", "rope_glob=partial", "rope_glob_theta=1000000", "window=5",
+                         "global=1"]
+    a, b = tmp_path / "a", tmp_path / "b"
+    env = {"TERN_DEVICE": "cpu"}
+    cmd = interp(PROG, "train")
+    run(cmd + [a] + opts, env)
+    assert np.load(a / "cfg.npy").tolist()[12:] == [1]
+    assert np.load(a / "rope_glob.npy").tolist() == [1, 1000000]
+    run(cmd + [b] + opts + ["stop=4"], env)
+    out = run(cmd + [b] + [o for o in opts if not o.startswith(("gate=", "rope_glob"))], env)
+    assert "resumed" in out
+    last = sorted(p.name for p in a.glob("step_*"))[-1]
+    fa = sorted(p.name for p in (a / last).iterdir())
+    assert "0.g.npy" in fa and "1.g.e.npy" in fa
+    assert fa == sorted(p.name for p in (b / last).iterdir())
+    for f in fa:
+        assert (a / last / f).read_bytes() == (b / last / f).read_bytes(), f
+    cfg, par = HD.load_params(str(a / last))
+    assert cfg.GATE == 1 and cfg.rope_glob == RG["partial"] and cfg.window is not None
+    assert np.abs(par["0.g"]).max() > 0
+    want = HD.train_logits(cfg, par, TOKS[:10])
+    dec = HD.Decoder(cfg, par, tmax=16)
+    assert np.array_equal(np.stack([dec.step([t])[0] for t in TOKS[:10]]), want)
+
+
+def test_retrofit_from(tmp_path):
+    """from=CKPT gate=1 on an ungated checkpoint: zero gates, so the first step's loss is the plain from= run's (the
+    same forward); its validation after the step differs (the gates train)."""
+    data = train_data(tmp_path)
+    src = tmp_path / "src"
+    env = {"TERN_DEVICE": "cpu"}
+    run(interp(PROG, "train", src, *TRAIN_OPTS, f"data={data}"), env)
+    ck = sorted(src.glob("step_*"))[-1]
+    common = [f"data={data}", f"from={ck}", "tokens=32", "ckpt_every=1", "eval_tokens=64"]   # (one step)
+    run(interp(PROG, "train", tmp_path / "plain", *common), env)
+    out = run(interp(PROG, "train", tmp_path / "gated", *common, "gate=1"), env)
+    assert "no output gates, zero gates" in out
+    la = (tmp_path / "plain" / "log.txt").read_text().splitlines()
+    lb = (tmp_path / "gated" / "log.txt").read_text().splitlines()
+    first = lambda ls: [ln.split()[:4] for ln in ls if ln.startswith("train 1 ")]  # noqa: E731
+    assert first(la) and first(la) == first(lb), (la[:4], lb[:4])          # (step 1's loss: the forward's)
+    assert la != lb                                                          # (then the gates have moved)
+    assert np.load(tmp_path / "gated" / "cfg.npy").tolist()[12:] == [1]
+
+
+def test_slim_round_trip(gck, tmp_path):
+    """slim_ckpt pack / unpack of a gated checkpoint with rope_glob: the gate matrices packed, rope_glob.npy carried, the
+    spec decoder's logits of the unpacked checkpoint the original's."""
+    script = ROOT / "scripts" / "slim_ckpt.py"
+    out = tmp_path / "slim"
+    for args in (["pack", gck, out, "--archive", "none", "--interp"], ["unpack", out, tmp_path / "full", "--interp"]):
+        r = subprocess.run([sys.executable, str(script), *map(str, args)], capture_output=True, text=True, cwd=ROOT,
+                           timeout=900)
+        assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-3000:]
+    assert (out / "step_00001" / "0.g.w8.npy").exists() and (out / "rope_glob.npy").exists()
+    full = tmp_path / "full" / "step_00001"
+    cfg, par = HD.load_params(str(gck))
+    cfg2, par2 = HD.load_params(str(full))
+    assert cfg2.GATE == 1 and cfg2.rope_glob == cfg.rope_glob
+    assert np.array_equal(HD.train_logits(cfg, par, TOKS[:12]), HD.train_logits(cfg2, par2, TOKS[:12]))
