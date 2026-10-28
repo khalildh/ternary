@@ -95,13 +95,14 @@ def site_name(blk, layer, head=None):
 
 
 def apply_edits(key, arr, edits):
-    """arr (B, T, D) with the edits of site key: (row, positions, columns, values)."""
+    """arr (B, T, D) with the edits of site key: (row, positions, columns, values), the values integers or a function
+    of the current ones (e.g. a unit scaled up: lambda v: np.clip(2 * v, -127, 127))."""
     es = edits.get(key) if edits else None
     if not es:
         return arr
     arr = np.array(arr, dtype=I64)
     for b, pos, cols, val in es:
-        arr[b, pos, cols] = val
+        arr[b, pos, cols] = val(arr[b, pos, cols]) if callable(val) else val
     return arr
 
 

@@ -1,0 +1,155 @@
+# The lens's forward in tern
+
+`lens/tern/hybrid_forward.tern` is the integer hybrid's hookable whole-sequence forward written in tern: what
+`lens/patching.py` `HybridRef.forward` computes (tern/intref_hybrid.py `Trainer.forward` without the loss, on a batch
+of rows), bit for bit, with the same hook sites, edits and recording. It is the analysis engine the interpretability
+tools move onto (ablation, patching, steering experiments, unit audits): the numpy reference stays the oracle, and the
+tern program runs the same integers 6-10 times faster on a real model.
+
+It is a plain CPU forward: every activation int64, no GPU, no KV cache, the whole sequence at once. The model code
+it reuses is `examples/hybrid_int_model.tern`'s (the config, RoPE / YaRN tables, local windows, the two-level head's
+groups, `iln`, the int8 quantization of the attention output); the ops on the residual stream are written again on
+int64 rows, because an edit may put any int64 there (the trainer's own ops take int32). The reusable part, with no
+model code, is `lens/tern/hooks.tern`: the edits' JSON, applying them to a site, recording sites as `.npy` files. A
+forward of another model (the integer transformer) can import it as it is.
+
+## Command line
+
+```sh
+TERN_PATH=examples uv run python -m tern lens/tern/hybrid_forward.tern CKPT ids=IDS.npy [edits=EDITS.json] \
+    [record=SITE,SITE,...|all] [want=P,P,...] [head=full|none] [start=L x0=X0.npy] out=DIR [times=1]
+TERN_PATH=examples uv run python -m tern lens/tern/hybrid_forward.tern CKPT serve=FIFO
+```
+
+`CKPT` is a checkpoint directory (`RUN/step_NNNNN`, `cfg.npy` in `RUN`). Its imports live in `examples/`, hence
+`TERN_PATH` (`lens/tern_forward.py` sets it, and builds the compiled program).
+
+| option | meaning |
+|---|---|
+| `ids=IDS.npy` | int64 (B, T): B rows of T tokens |
+| `out=DIR` | where the outputs go (the directory must exist) |
+| `edits=EDITS.json` | edits applied at their hook sites (below) |
+| `record=...` | sites written as `DIR/<site>.npy`, int64 (B, T, width); `all`: every site but `L.hidden` (HybridRef's `record=True`), plus any named after it |
+| `want=P,...` | the positions whose logits are computed (negative: from the end); default all |
+| `head=none` | skip the head (no `logits.npy`) |
+| `start=L x0=X0.npy` | begin at layer L from the residual entering it, int64 (B, T, D) (`HybridRef.forward(start=, x0=)`): `embed` is not computed |
+| `times=1` | each phase's milliseconds on stdout |
+| `serve=FIFO` | stay loaded and serve requests (below) |
+
+Outputs: `DIR/logits.npy`, int64 (B, len(want) or T, V), Q16: the flat head's logits, or a two-level head's log p(v)
+(`lens/inspector.py hybrid_head`), the integers `HybridRef.forward` returns; and `DIR/<site>.npy` for each recorded
+site, after its edits.
+
+**Serving.** With `serve=FIFO` (a named pipe) the program loads the model once, prints `ready`, then reads requests
+from the FIFO: each is the whole text one writer puts there, the options above one per line (`ids=`, `out=`, ...);
+it answers `done` on stdout when the request's files are written. `quit` ends it. An error in a request ends the
+program with the message on stderr (`TernHybridRef` starts another on the next forward). Loading the 114M model takes
+a few seconds, so the lens keeps one server per model.
+
+## Sites
+
+The names, shapes and integer formats of `HybridRef` (all int64 in the residual's Q16 but the codes):
+
+| site | what | width |
+|---|---|---|
+| `embed` | the embedding (the residual entering layer 0) | D |
+| `L.heads` | layer L's attention output O, heads side by side (head h: columns h DH .. (h + 1) DH), before its int8 quantization | D |
+| `L.attn` | what the attention adds (`o`'s output) | D |
+| `L.mid` | the residual after that add | D |
+| `L.hidden` | the codes c8 (x then y, F each; integers in -CQ..CQ) before the pair products | 2F |
+| `L.ffn` | what the cube adds | D |
+| `L.resid` | the residual after layer L | D |
+
+An edit at a site changes what flows on from it: the next op reads the edited integers as they are (`L.mid` and
+`L.resid` feed the next norm and the residual adds; `L.heads` is quantized to int8 for `o`; `L.hidden` makes the pair
+code, an int16 product while it fits, else exact in int64).
+
+## Edits
+
+A JSON list, applied in list order at the hook of their site (where `apply_edits` runs in `lens/patching.py`):
+
+```json
+[{"site": "3.hidden", "rows": null, "pos": null, "cols": [5, 17], "op": "scale", "alpha": 2.0, "clip": 127},
+ {"site": "2.heads", "rows": [0], "pos": [10, 11], "cols": [96, 97, 98], "op": "set", "values": 0},
+ {"site": "6.resid", "pos": [40, 41], "op": "add", "values": [[1, 2, 3], [4, 5, 6]], "cols": [0, 1, 2]},
+ {"site": "8.resid", "op": "set", "values_file": "/tmp/v.npy"}]
+```
+
+- `rows`, `pos`, `cols`: a list of indices (negative ones count from the end; none may repeat) or `null` / absent
+  (all). Each list selects along its own axis: the edit is the block `arr[np.ix_(rows, pos, cols)]` of the site's
+  (B, T, width) integers.
+- `op` `set` (the default): the block := `values`. `add`: the block := clip(block + values, ±(2^31 - 1)) (the
+  hybrid's saturation, `clampc`). `scale`: the block := clip(rint(block × alpha), ±clip), `np.rint`'s rounding (half
+  to even; the float product in float64 as numpy computes it); `clip` defaults to 2^31 - 1.
+- `values`: an integer or nested lists of integers (rank ≤ 3), or `values_file`: an int64 `.npy` of rank 3. Either
+  broadcasts to the block's shape (len(rows), len(pos), len(cols)) by numpy's rules.
+
+Bit-exactness with `HybridRef` holds for every edit whose results stay in int64 (as numpy, tern's int64 wraps; an
+extreme edit, e.g. a residual set near 2^63, can overflow differently in a shift).
+
+## Python: `TernHybridRef`
+
+`lens/tern_forward.py`: `TernHybridRef(ckpt, compiled=None, persistent=True)` has `HybridRef`'s interface:
+
+```python
+from lens.tern_forward import TernHybridRef
+ref = TernHybridRef("runs/next6-l8-final-full/step_03973")
+logits, rec = ref.forward(toks, edits=[...], start=0, x0=None, want=None, record=False, keep=("3.hidden",))
+```
+
+It returns `(logits, rec)` as `HybridRef.forward` does (`head=False`: logits `None`). The program runs compiled (built
+once per version of its sources into `build/lens_tern/hybrid_forward-<hash>`, shared by worktrees), or in the
+interpreter where compiling fails (`compiled=False` asks for it). `persistent=True` keeps one serving process with the
+model loaded (`serve=`, a FIFO in a temporary directory; `close()` stops it), `False` runs the command line per
+forward. Arrays go through `.npy` files in a temporary directory; values with more than 64 elements go to the program
+as `values_file`.
+
+**Edits.** Declarative dicts as above (`values` may be numpy arrays). A dict in `lens/patching.py`'s tuple form,
+`{key: [(row, pos, cols, values)]}`, is converted by `from_patching`:
+
+| patching | declarative |
+|---|---|
+| `key` | `"site": key` |
+| row `b` (an int) | `"rows": [b]` |
+| `slice(None)` | `null` |
+| `slice(a, b)` | the indices it selects |
+| an index array | its list |
+| `values` (an array) | `"op": "set", "values": values` |
+| a callable `f(block)` | none: write it as `add` / `scale` (`lambda v: np.clip(v + w, ...)` is `add`; units.py's `np.clip(np.rint(v * a), -127, 127)` is `scale` with `clip` 127) |
+
+One difference: numpy indexes two index arrays pointwise (`arr[0, [1, 2], [3, 4]]` is two cells), the declarative form
+as a block (four cells). patching's own edits use one index array at most (a position list with a column slice, or a
+head's columns with all positions), where the two agree. `to_patching(edits, B, T, D, 2F)` goes the other way: the
+tuple form of declarative edits (block indices, callables for `add` / `scale`), so `HybridRef` runs the same edits;
+the tests use it as the oracle.
+
+## Tests and the real model
+
+`tests/test_lens_tern_forward.py` checks `TernHybridRef` against `HybridRef`, bit for bit, on the small checkpoints
+of `tests/test_hybrid_decode.py` (`ckpt`: ternary K / V, KVQ 4, CQ 45 with V 9000) and two of its own: one with every
+feature at once (KVQ 4, CQ 45, quantized queries, local heads with a sink, YaRN, a base width D0 < D) and a two-level
+head (16 groups): the logits and every site with no edits, `want=` subsets, `start` / `x0`, each op at several sites
+(a scale on `L.hidden`, an add on `L.resid` that saturates), batches of 2, the command line against the server, bad
+requests (an index out of range, an unknown site), a server whose starting thread ended, compiled and interpreted.
+
+Measured on `runs/next6-l8-final-full/step_03973` (d768, 12 layers, KVQ 4, CQ 45, quantized queries, local heads,
+YaRN, a two-level head over 3^11 tokens) on an x86-64 Linux container with 4 cores, one row of 60 tokens with four
+edits (a scale on `3.hidden`, a head zeroed at `2.heads`, adds on `6.resid` and, saturating, `8.resid`): the logits
+(1, 60, 177147) and the recorded sites equal `HybridRef`'s, bit for bit.
+
+Times per forward, after both loaded the model (`TernHybridRef`'s server: 2.5 s to load; `HybridRef`: 15-18 s),
+alternating, five rounds; the machine was shared (a load average of 6-7 on its 4 cores), so single runs vary by ±30%:
+
+| | numpy `HybridRef` | tern `TernHybridRef` (compiled) | |
+|---|---|---|---|
+| logits of all 60 positions (1, 60, 177147) | 11.9 s | 2.0 s | 5.9x |
+| logits of the last position (`want=[-1]`) | 11.1 s | 1.2 s | 9x |
+
+Where the time goes (`times=1`): the layers 0.6-0.8 s, of which the cube's product (int16 pair codes by C, 60 x 6400 x 768)
+is ~45%; the head 0.6-0.7 s, almost all of it the product of the 60 final-norm rows by E (177147 x 768 int8); writing the
+85 MB of logits 30 ms. Those two products run at the runtime's int8 speed on x86-64 (the NEON kernels through SIMDe,
+built for SSE4.1); on Apple Silicon they are SDOT. What made the rest small: the head transposed (`E` read once per
+forward, not once per row), the attention on the levels (`q . k^` of quantized queries as an int8 product), the levels
+counted by comparisons rather than a division per element, and threads only for kernels of at least 1 ms
+(`TERN_PAR_MIN`, which `TernHybridRef` sets: most tensors here are (T, D), and waking threads for them cost a quarter
+of the time on the loaded machine).
