@@ -48,11 +48,20 @@ _LOCK = threading.Lock()
 
 
 def env():
-    """The environment the program runs in: its imports (TERN_PATH=examples), the CPU."""
+    """The environment the program runs in: its imports (TERN_PATH=examples), the CPU, and threads only for kernels
+    of at least 1 ms of work (TERN_PAR_MIN; most of this forward's tensors are small, (T, D), and threads that wake
+    for them cost more than they save, the more so on a loaded machine: 25% of the time on the 114M model)."""
     e = dict(os.environ)
     e["TERN_PATH"] = os.pathsep.join([str(EXAMPLES)] + [p for p in e.get("TERN_PATH", "").split(os.pathsep) if p])
     e["TERN_DEVICE"] = "cpu"
+    e.setdefault("TERN_PAR_MIN", "1000000")
     return e
+
+
+def scratch_dir():
+    """Where a forward's arrays go: /dev/shm (memory) where there is one (a 114M model's logits for 60 tokens are
+    85 MB), else the default temporary directory."""
+    return "/dev/shm" if os.path.isdir("/dev/shm") and os.access("/dev/shm", os.W_OK) else None
 
 
 def binary_path():
@@ -321,7 +330,7 @@ class TernHybridRef:
         rec_sites = (["all"] if record else []) + list(keep)
         if want is not None and len(want) == 0:
             raise ValueError("want: at least one position")
-        with tempfile.TemporaryDirectory(prefix="lens_tern_") as tmp:
+        with tempfile.TemporaryDirectory(prefix="lens_tern_", dir=scratch_dir()) as tmp:
             out = f"{tmp}/out"
             os.mkdir(out)
             np.save(f"{tmp}/ids.npy", toks)

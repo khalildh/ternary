@@ -133,40 +133,60 @@ fn rope(x: tensor[int64, 2], rp: HM.Rope, rc: tensor[int64, 2], rs: tensor[int64
     return reshape(clamp(rshr(reshape(x, [B, T, D]) * rc + sw * rs, 14), -QKV_MAX, QKV_MAX), [B * T, D])
 }
 
-# per head vector: ternary (L = 1: S1 = sum |z|, keep 2 DH |z| > S1, s = round(S1 / DH)) or levels -L..L
-fn quant_heads(z: tensor[int64, 2], L, H) -> tensor[int64, 2] {
+# Head vectors quantized as tern/intref_hybrid.py kv_quant / q_quant: z^ = n s per head vector, n (N, D) the levels
+# (int8) and s (N, H) the scales. ternary (L = 1): S1 = sum |z|, n = sign(z) [2 DH |z| > S1], s = round(S1 / DH);
+# levels (L > 1): M = max |z|, n = sign(z) round(L |z| / M) (half up), s = round(M / L)
+type QH = { n: tensor[int8, 2], s: tensor[int64, 2] }
+
+fn quant_heads(z: tensor[int64, 2], L, H) -> QH {
     let N = shape(z)[0]
     let D = shape(z)[1]
     let DH = D / H
     let v = reshape(z, [N * H, DH])
     if L == 1 {
         let S1 = col(tsum(abs(v)))
-        let keep = cast(gt(abs(v) * (2 * DH), S1), "int64")
-        return reshape(sign(v) * keep * floordiv(S1 * 2 + DH, 2 * DH), [N, D])
+        return QH { n: reshape(cast(sign(v) * cast(gt(abs(v) * (2 * DH), S1), "int64"), "int8"), [N, D]),
+                    s: reshape(floordiv(S1 * 2 + DH, 2 * DH), [N, H]) }
     }
+    # |n| = floor((2 L |z| + M) / (2 M)) (in 0..L as |z| <= M) counted as the j = 1..L with 2 M j <= 2 L |z| + M:
+    # L comparisons instead of a division per element (M = 0: z = 0, sign 0)
     let M = col(tmax(abs(v)))
-    let n = floordiv(abs(v) * (2 * L) + M, max(M * 2, 1))
-    return reshape(sign(v) * n * floordiv(M * 2 + L, 2 * L), [N, D])
+    let u = abs(v) * (2 * L) + M
+    let n = cast(ge(u, M * 2), "int64")
+    for j in 2..L + 1 { n = n + cast(ge(u, M * (2 * j)), "int64") }
+    return QH { n: reshape(cast(sign(v) * n, "int8"), [N, D]), s: reshape(floordiv(M * 2 + L, 2 * L), [N, H]) }
 }
 
+# levels as heads (B, H, T, DH) and their scales (B, H, T, 1)
+fn heads8(z: QH, B, T, H) -> tensor[int8, 4] {
+    return transpose(reshape(z.n, [B, T, H, shape(z.n)[1] / H]), [0, 2, 1, 3])
+}
+fn hscale(z: QH, B, T, H) -> tensor[int64, 4] { return reshape(contiguous(transpose(reshape(z.s, [B, T, H]), [0, 2, 1])), [B, H, T, 1]) }
+
 # causal attention of layer l (with its heads' windows): O = clamp(rshr(p v^, 11)) (N, D), p the Q15 softmax of
-# rshr(q k^ isq, 23) over the kept keys
-fn attend(m: Model, l, q: tensor[int64, 2], k: tensor[int64, 2], v: tensor[int64, 2], B, T) -> tensor[int64, 2] {
+# rshr(q k^ isq, 23) over the kept keys. On the levels: q . k^_j = s_j (q . n_j) (quantized q: s_q s_j (n_q . n_j),
+# an int8 product) and sum_j p_j v^_j = sum_j (p_j s_j) n_j, the same integers. q: the raw queries (ql = 0), else qz.
+fn attend(m: Model, l, q: tensor[int64, 2], qz: QH, k: QH, v: QH, B, T) -> tensor[int64, 2] {
     let c = m.c
     let H = c.H
     let DH = c.D / H
-    let qh = transpose(reshape(q, [B, T, H, DH]), [0, 2, 1, 3])
-    let kh = transpose(reshape(k, [B, T, H, DH]), [0, 2, 1, 3])
-    let vh = transpose(reshape(v, [B, T, H, DH]), [0, 2, 1, 3])
+    let kt = transpose(heads8(k, B, T, H), [0, 1, 3, 2])                     # (B, H, DH, T)
+    let ks = transpose(hscale(k, B, T, H), [0, 1, 3, 2])                     # (B, H, 1, T)
+    let d = zeros("int64", [1, 1, 1, 1])
+    if m.ql > 0 {
+        d = (heads8(qz, B, T, H) @ kt) * hscale(qz, B, T, H) * ks
+    } else {
+        d = (transpose(reshape(q, [B, T, H, DH]), [0, 2, 1, 3]) @ contiguous(kt)) * ks
+    }
     let t = trange(T)
     let mask = reshape(cast(le(reshape(t, [1, T]), col(t)), "int64"), [1, 1, T, T])
     if HM.win_local(c, l) { mask = mask * HM.win_keep(c, l, t, t) }
-    let s = where(mask, rshr((qh @ transpose(kh, [0, 1, 3, 2])) * m.isq, 23), MASKED)
+    let s = where(mask, rshr(d * m.isq, 23), MASKED)
     let mx = reshape(tmax(s), [B, H, T, 1])
     let e = where(mask, iexp(where(mask, s - mx, 0)), 0)
     let S = reshape(tsum(e), [B, H, T, 1])
     let p = floordiv(shl(e, 15) + floordiv(S, 2), S)
-    let o = rshr(p @ vh, 11)
+    let o = rshr((p * transpose(hscale(v, B, T, H), [0, 1, 3, 2])) @ heads8(v, B, T, H), 11)
     return clamp(reshape(contiguous(transpose(o, [0, 2, 1, 3])), [B * T, c.D]), -I32MAX, I32MAX)
 }
 
@@ -205,27 +225,32 @@ fn cube(m: Model, l, c8: tensor[int64, 2], ac: tensor[int64, 2], F) -> tensor[in
 
 # the head on final-norm rows: the flat logits (N, V) Q16, or a two-level head's log p(v) (tern/intref_head2.py
 # logprobs: log p(g) + log p(v | g), each an integer log-softmax)
+# The vocabulary's rows are the long axis: the logits are computed transposed, (V, N) = E (N rows)^T, so that E is
+# read once (the product x E^T reads all of E once per row of x); the same integers.
 fn head(m: Model, fq: tensor[int8, 2], fa: tensor[int64, 1]) -> tensor[int64, 2] {
     let c = m.c
-    let lg = lin(fq, fa, m.EH, 16, I32MAX)           # (two-level: the tokens in members order, group by group)
-    if c.NG == 0 { return lg }
-    let N = shape(lg)[0]
+    let N = shape(fq)[0]
+    let E = m.EH                                      # (two-level: the tokens in members order, group by group)
+    let lgT = clamp(rshr((E.W @ transpose(fq)) * rshr(col(E.e) * reshape(fa, [1, N]), 24), 16), -I32MAX, I32MAX)
+    if c.NG == 0 { return contiguous(transpose(lgT)) }
     let NG = c.NG
     let S = HM.fdiv(c.V, NG)
     let gl = lin(fq, fa, m.G, 16, I32MAX)
     let mg = col(tmax(gl))
-    let lpg = gl - mg - col(HM.iln(tsum(iexp(gl - mg))))                     # (N, NG)
-    let s = reshape(lg, [N, NG, S])
-    let mt = reshape(tmax(s), [N, NG, 1])
-    let ln = reshape(HM.iln(reshape(tsum(iexp(s - mt)), [N * NG])), [N, NG, 1])
-    let out = reshape(reshape(lpg, [N, NG, 1]) + s - mt - ln, [N, NG * S])
-    # back to token order: token v is column member_pos(v) (rows of the transpose: one gather of N-wide rows)
-    return contiguous(transpose(take(contiguous(transpose(out)), HM.member_pos())))
+    let lpg = gl - mg - col(HM.iln(tsum(iexp(gl - mg))))                     # (N, NG) log p(g)
+    let s = transpose(reshape(lgT, [NG, S, N]), [0, 2, 1])                  # (NG, N, S): a group's logits per row
+    let mt = tmax(s)                                                         # (NG, N)
+    let ln = reshape(HM.iln(reshape(tsum(iexp(s - reshape(mt, [NG, N, 1]))), [NG * N])), [NG, N])
+    # log p(v) = log p(g) + l_v - mt_g - ln_g, then the rows back to token order (token v: row member_pos(v))
+    let outT = reshape(reshape(lgT, [NG, S, N]) + reshape(transpose(lpg) - mt - ln, [NG, 1, N]), [NG * S, N])
+    return contiguous(transpose(take(outT, HM.member_pos())))
 }
 
 # ---------------------------------------------------------------- the forward
 
 # HybridRef.forward from layer start on x (N, D) (start 0: from the embedding of tok)
+let ROPE: list[HM.Rope] = []                   # the RoPE tables of the last (B, T)
+let ROPE_BT = [0, 0]
 fn forward(m: Model, H: HK.Hooks, tok: tensor[int64, 1], x0: tensor[int64, 2], start, want: list[int], do_head: logic) {
     let c = m.c
     let B = H.B
@@ -234,22 +259,31 @@ fn forward(m: Model, H: HK.Hooks, tok: tensor[int64, 1], x0: tensor[int64, 2], s
     let D = c.D
     let F = c.F
     let cT = HM.cfg_of(tensor([c.V, c.D, c.NL, c.H, c.F, c.KVQ, B, T], "int64"))
-    let rp = HM.rope_for(cT)
+    let t0 = clock_ns()
+    if len(ROPE) == 0 || ROPE_BT[0] != B || ROPE_BT[1] != T {         # (kept while a server's requests keep B, T)
+        if len(ROPE) > 0 { let old = pop(ROPE) }
+        push(ROPE, HM.rope_for(cT))
+        ROPE_BT[0] = B
+        ROPE_BT[1] = T
+    }
+    let rp = ROPE[0]
+    t0 = tick("rope tables", t0)
     let hd = D / c.H / 2
     let x = x0
     if start == 0 {
         let E = m.E
         x = HK.hook(H, "embed", clamp(rshr(cast(take(E.W, tok), "int64") * col(take(E.e, tok)), 16), -I32MAX, I32MAX))
     }
-    let t0 = tick("embed", clock_ns())
+    t0 = tick("embed", t0)
     for l in start..c.NL {
         let (hq, ha) = inorm(x, m.ga[l], c.D0)
         let qkv = lin(hq, ha, mat(m, l, 0), 20, QKV_MAX)
         let q = rope(cols(qkv, 0, D), rp, rp.rcq, rp.rsq, B, T, hd)
-        if m.ql > 0 { q = quant_heads(q, m.ql, c.H) }
+        let qz = QH { n: zeros("int8", [1, 1]), s: zeros("int64", [1, 1]) }
+        if m.ql > 0 { qz = quant_heads(q, m.ql, c.H) }
         let k = quant_heads(rope(cols(qkv, D, 2 * D), rp, rp.rc, rp.rs, B, T, hd), c.KVQ, c.H)
         let v = quant_heads(cols(qkv, 2 * D, 3 * D), c.KVQ, c.H)
-        let O = HK.hook(H, format("{}.heads", l), attend(m, l, q, k, v, B, T))
+        let O = HK.hook(H, format("{}.heads", l), attend(m, l, q, qz, k, v, B, T))
         let o8 = zeros("int8", [N, D])
         let ao = zeros("int64", [N])
         HM.quant(O, o8, ao)
@@ -280,6 +314,7 @@ fn forward(m: Model, H: HK.Hooks, tok: tensor[int64, 1], x0: tensor[int64, 2], s
     let lg = head(m, fq, fa)
     t0 = tick("head", t0)
     save_tensor(H.out + "/logits.npy", reshape(lg, [B, shape(lg)[0] / B, shape(lg)[1]]))
+    t0 = tick("save", t0)
     return ()
 }
 
