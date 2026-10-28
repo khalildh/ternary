@@ -242,13 +242,18 @@ Claude Code can use the chat server's models and inspector, and the inspector ca
 
 **MCP server.** `lens/mcp_server.py` is an MCP server (stdio, JSON-RPC 2.0, no `mcp` package) over the chat server's
 HTTP API, so it shares the server's open models and cached traces with the browser: a trace id from the inspector
-works in Claude, and the other way round. The repo's `.mcp.json` registers it as `ternary-inspector`, so `claude`
-started in this repo has its tools while a chat server runs (on port 8000; else `--url` / `$TERNCHAT_URL`):
+works in Claude, and the other way round. Its port to tern, `lens/tern/mcp_server.tern` (on `read_line` and
+`tern/std/http.tern`), answers every request as it does (`tests/test_mcp_tern.py`: the same JSON-RPC sequence to both,
+interpreted and compiled). The repo's `.mcp.json` registers the tern server as `ternary-inspector` through
+`scripts/mcp_tern.sh`, which rebuilds `build/mcp_server` when its sources change (~5 s) and runs it (it starts in
+~10 ms, the Python server in ~250 ms), so `claude` started in this repo has its tools while a chat server runs (on
+port 8000; else `--url` / `$TERNCHAT_URL`):
 
 ```sh
 uv run python -m chat --model data/int_train/model.npz &        # the chat server
 claude                                                         # /mcp lists ternary-inspector
-uv run python -m lens.mcp_server --url http://127.0.0.1:8001   # by hand, for another client
+bash scripts/mcp_tern.sh --url http://127.0.0.1:8001           # by hand, for another client (the tern server)
+uv run python -m lens.mcp_server --url http://127.0.0.1:8001   # the Python server: the same tools and answers
 ```
 
 | tool | endpoint | returns |
@@ -350,6 +355,13 @@ arithmetic.
   1 nat by default). The text box takes its own text; empty, the Activations tab's context.
 <!-- /weak -->
 <!-- develop -->
+
+### Steering
+
+The client's Settings has a **Steering** panel. It adds Modulo-style steering vectors (directions of the residual
+stream, strength as a % of its norm, decaying each reply) to the model's activations while it generates. The model
+can also steer itself through tool calls. `docs/steering.md` has the vectors, the controller and the API
+(`/api/steer`, `/api/generate`'s `steer`).
 
 ### Over training
 

@@ -1,0 +1,225 @@
+# Hooks for a whole-sequence integer forward (docs/lens_tern.md): the edits of lens/patching.py apply_edits in a
+# declarative form, read from a JSON file, applied to a site's integers where the forward's hook runs; the recorded
+# sites written as .npy files. No model code: a forward calls hook(H, key, v) at each of its sites with v the site's
+# rows (B T, width) int64 (row b T + t: token t of row b) and goes on with what it returns.
+#
+# The edits file is a JSON list of {"site", "rows", "pos", "cols", "op", ...}, applied in list order at their site:
+#   rows, pos, cols   a list of indices (negative ones count from the end) or null (all); each list selects along its
+#                     own axis, so an edit is the block rows x pos x cols (numpy's arr[np.ix_(rows, pos, cols)]);
+#                     an index may not repeat in a list
+#   op "set"          the block := values
+#   op "add"          the block := clamp(block + values, +-(2^31 - 1)) (the hybrid's saturation, clampc)
+#   op "scale"        the block := clamp(rint(block alpha), +-clip) (np.rint: half to even); alpha a number, clip an
+#                     int (default 2^31 - 1)
+#   values            an int, or nested lists of ints (rank <= 3), or "values_file": an int64 .npy of rank 3; either
+#                     broadcast to the block's shape (len(rows), len(pos), len(cols)) by numpy's rules
+# The site's integers are int64 throughout: a value set here reaches the next op as it is (as in lens/patching.py).
+
+import json
+from json import JNull, JInt, JFloat, JArr, JStr
+
+let I32MAX = 2147483647
+
+type Idx = { all: logic, ix: list[int] }
+type Edit = { site: str, rows: Idx, pos: Idx, cols: Idx, op: int, vals: tensor[int64, 3], alpha: float, clip: int }
+# B, T: the forward's rows and positions; out: the directory recorded sites are written to; rec: the sites to record
+type Hooks = { edits: list[Edit], rec: list[str], out: str, B: int, T: int }
+
+let OP_SET = 0
+let OP_ADD = 1
+let OP_SCALE = 2
+
+fn _fail(msg: str) { panic("edits: " + msg) }
+
+fn _int_of(v: json.Json, what: str) -> int {
+    match v {
+        JInt(n) => { return n }
+        _ => {
+            _fail(what + ": an integer expected")
+            return 0
+        }
+    }
+}
+
+fn _idx(e: json.Json, key: str) -> Idx {
+    let v = unwrap_or(json.get(e, key), JNull)
+    match v {
+        JNull => { return Idx { all: true, ix: [] } }
+        JInt(n) => { return Idx { all: false, ix: [n] } }
+        JArr(xs) => {
+            let out = []
+            for x in xs { push(out, _int_of(x, key)) }
+            return Idx { all: false, ix: out }
+        }
+        _ => {
+            _fail(key + ": a list of indices or null")
+            return Idx { all: true, ix: [] }
+        }
+    }
+}
+
+# the shape of nested lists (rank <= 3), checked rectangular, and their ints in row-major order
+fn _shape(v: json.Json, sh: list[int]) {
+    match v {
+        JArr(xs) => {
+            push(sh, len(xs))
+            if len(xs) > 0 { _shape(xs[0], sh) }
+        }
+        _ => {}
+    }
+}
+fn _flat(v: json.Json, depth: int, sh: list[int], out: list[int]) {
+    match v {
+        JArr(xs) => {
+            if depth >= len(sh) | len(xs) != sh[depth] { _fail("values: not a rectangular array") }
+            for x in xs { _flat(x, depth + 1, sh, out) }
+        }
+        _ => {
+            if depth != len(sh) { _fail("values: not a rectangular array") }
+            push(out, _int_of(v, "values"))
+        }
+    }
+}
+fn _values(e: json.Json) -> tensor[int64, 3] {
+    let f = unwrap_or(json.as_str(unwrap_or(json.get(e, "values_file"), JStr(""))), "")
+    if f != "" { return load_tensor(f, "int64", 3) }
+    let v = unwrap_or(json.get(e, "values"), JNull)
+    if is_null_json(v) { _fail("op set / add needs values (or values_file)") }
+    let sh = []
+    _shape(v, sh)
+    if len(sh) > 3 { _fail("values: rank > 3") }
+    let out = []
+    _flat(v, 0, sh, out)
+    let s3 = [1, 1, 1]
+    for i in 0..len(sh) { s3[3 - len(sh) + i] = sh[i] }
+    let t = zeros("int64", [s3[0], s3[1], s3[2]])
+    let fl = reshape(t, [len(out)])
+    for i in 0..len(out) { fl[i] = out[i] }
+    return t
+}
+fn is_null_json(v: json.Json) -> logic { return json.is_null(v) }
+
+fn _edit(e: json.Json) -> Edit {
+    let site = unwrap_or(json.as_str(unwrap_or(json.get(e, "site"), JNull)), "")
+    if site == "" { _fail("an edit without a site") }
+    let opn = unwrap_or(json.as_str(unwrap_or(json.get(e, "op"), JStr("set"))), "")
+    let op = OP_SET
+    if opn == "add" { op = OP_ADD } else if opn == "scale" { op = OP_SCALE } else if opn != "set" {
+        _fail(format("op {}: set, add or scale", opn))
+    }
+    let vals = zeros("int64", [1, 1, 1])
+    let alpha = 1.0
+    let clip = I32MAX
+    if op == OP_SCALE {
+        match json.as_float(unwrap_or(json.get(e, "alpha"), JNull)) {
+            Some(a) => { alpha = a }
+            None => { _fail("op scale needs a number alpha") }
+        }
+        let c = unwrap_or(json.get(e, "clip"), JNull)
+        if -json.is_null(c) { clip = _int_of(c, "clip") }
+        if clip < 0 { _fail("clip must be >= 0") }
+    } else {
+        vals = _values(e)
+    }
+    return Edit { site: site, rows: _idx(e, "rows"), pos: _idx(e, "pos"), cols: _idx(e, "cols"), op: op, vals: vals,
+                  alpha: alpha, clip: clip }
+}
+
+# the edits of a JSON file ("" or a missing key: none)
+fn read_edits(path: str) -> list[Edit] {
+    let out = []
+    if path == "" { return out }
+    let v = match json.read(path) {
+        Ok(j) => j,
+        Err(m) => {
+            _fail(path + ": " + m)
+            JNull
+        }
+    }
+    match v {
+        JArr(xs) => {
+            for x in xs { push(out, _edit(x)) }
+        }
+        _ => { _fail(path + ": a JSON list of edits expected") }
+    }
+    return out
+}
+
+# the sites of a comma-separated list
+fn site_list(s: str) -> list[str] {
+    let out = []
+    for p in split(s, ",") {
+        if len(trim(p)) > 0 { push(out, trim(p)) }
+    }
+    return out
+}
+
+fn new_hooks(edits: list[Edit], rec: list[str], out: str, B: int, T: int) -> Hooks {
+    return Hooks { edits: edits, rec: rec, out: out, B: B, T: T }
+}
+
+fn wants(H: Hooks, key: str) -> logic { return has(H.rec, key) }
+
+# whether any edit is at site key
+fn edited(H: Hooks, key: str) -> logic {
+    for e in H.edits {
+        if e.site == key { return true }
+    }
+    return false
+}
+
+# an index list resolved against an axis of n: a tensor of distinct indices in 0..n-1
+fn _resolve(x: Idx, n: int, what: str) -> tensor[int64, 1] {
+    if x.all { return trange(n) }
+    let t = zeros("int64", [len(x.ix)])
+    let seen = ints_zeros(n)
+    for i in 0..len(x.ix) {
+        let k = x.ix[i]
+        if k < 0 { k = k + n }
+        if k < 0 | k >= n { _fail(format("{} index {} out of 0..{}", what, x.ix[i], n - 1)) }
+        if seen[k] != 0 { _fail(format("{} index {} repeats", what, k)) }
+        seen[k] = 1
+        t[i] = k
+    }
+    return t
+}
+
+# v (B T, W) with edit e applied (a new tensor)
+fn apply_edit(H: Hooks, e: Edit, v: tensor[int64, 2]) -> tensor[int64, 2] {
+    let W = shape(v)[1]
+    let r = _resolve(e.rows, H.B, "rows")
+    let p = _resolve(e.pos, H.T, "pos")
+    let c = _resolve(e.cols, W, "cols")
+    let nr = len(r)
+    let np_ = len(p)
+    let nc = len(c)
+    let idx = reshape((reshape(r, [nr, 1, 1]) * H.T + reshape(p, [1, np_, 1])) * W + reshape(c, [1, 1, nc]),
+                      [nr * np_ * nc])
+    let flat = reshape(contiguous(v), [H.B * H.T * W])
+    let cur = reshape(take(flat, idx), [nr, np_, nc])
+    let nv = cur
+    if e.op == OP_SET {
+        nv = zeros("int64", [nr, np_, nc]) + e.vals
+    } else if e.op == OP_ADD {
+        nv = clamp(cur + e.vals, -I32MAX, I32MAX)
+    } else {
+        let cf = float(e.clip)
+        nv = cast(clamp(cast(cur, "float64") * e.alpha, -cf, cf), "int64")
+    }
+    return reshape(scatter_add(flat, idx, reshape(nv - cur, [nr * np_ * nc])), [H.B * H.T, W])
+}
+
+# write v (B T, W) as DIR/key.npy (B, T, W)
+fn save_site(H: Hooks, key: str, v: tensor[int64, 2]) {
+    save_tensor(H.out + "/" + key + ".npy", reshape(contiguous(v), [H.B, H.T, shape(v)[1]]))
+}
+
+# the hook at site key: v's edits in list order, then (when asked for) the record of the edited values
+fn hook(H: Hooks, key: str, v: tensor[int64, 2]) -> tensor[int64, 2] {
+    let x = v
+    for e in H.edits {
+        if e.site == key { x = apply_edit(H, e, x) }
+    }
+    if wants(H, key) { save_site(H, key, x) }
+    return x
+}

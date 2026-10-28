@@ -43,6 +43,7 @@ def load_params(d, cfg=None):
     cfg.window = window_of(d)           # local / global attention (window.npy; None: all global): H.ckpt_kw, ckpt_lcfg
     cfg.ropeint = ropeint_of(d)         # 1: the integer RoPE tables (default), 0: libm's (ropeint.npy = [0])
     cfg.rope_glob = rope_glob_of(d)     # the global heads' RoPE (rope_glob.npy; (0, 10000): the run's tables)
+    cfg.codegate = codegate_of(d)       # the sparse gate on the codes (codegate.npy; None: off): Decoder, train_logits
     par = {}
     for n, _, _ in H.mat_names(cfg):
         par[n] = np.load(os.path.join(d, n + ".npy")).astype(I64)
@@ -108,6 +109,18 @@ def rope_glob_of(d):
     return H.ROPE_GLOB_DEFAULT
 
 
+def codegate_of(d):
+    """A run trained with the sparse gate on the codes (examples/hybrid_int_train.tern codegate=): [mode, K, pos]
+    from codegate.npy in the checkpoint directory d or its run directory (the checkpoint's first); None without one
+    (off). The Decoder and train_logits read it as cfg.codegate (H.gated_codes)."""
+    d = os.path.abspath(str(d))
+    for f in (os.path.join(d, "codegate.npy"), os.path.join(os.path.dirname(d), "codegate.npy")):
+        if os.path.exists(f):
+            g = [int(x) for x in np.load(f).reshape(-1)[:3]]
+            return g if g[0] else None
+    return None
+
+
 def window_of(d):
     """A run with local / global attention (examples/hybrid_int_train.tern window=): its window vector [S, W(l, h)...]
     (H.window_layout) from window.npy in the checkpoint directory d or its run directory (the checkpoint's first), as
@@ -137,7 +150,7 @@ def train_logits(cfg, par, tok, thr=None, qlevels=0, yarn=None, yarn_t0=0, windo
         rope_glob = getattr(cfg, "rope_glob", H.ROPE_GLOB_DEFAULT)
     c = H.Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, 1, T, cfg.CQ, D0=cfg.D0, GATE=getattr(cfg, "GATE", 0))
     tr = H.Trainer(c, par, yarn=yarn, yarn_t0=yarn_t0, window=window, ropeint=ropeint, pbits=pbits,
-                   rope_glob=rope_glob)
+                   rope_glob=rope_glob, codegate=getattr(cfg, "codegate", None))
     tr.thr = thr
     tr.qlevels = qlevels
     tok = np.asarray(tok, I64)
@@ -167,7 +180,9 @@ class Decoder:
     window: local / global attention (H.window_layout's vector [S, W(l, h)...]; window_of; None: all global): a local
     head's query at position p reads the cached keys j with p - j < W and the sinks j < S (the training forward's
     mask; the cache keeps every position, the attention reads only those).
-    rope_glob: the global heads' RoPE (H.glob_tables; None: the checkpoint's, cfg.rope_glob)."""
+    rope_glob: the global heads' RoPE (H.glob_tables; None: the checkpoint's, cfg.rope_glob).
+    steer: activation steering (lens/steer.py), None or {layer l: (D,) int64}: added (clamped) to the residual after
+    layer l at the positions fed while it is set."""
 
     def __init__(self, cfg, par, rows=1, tmax=None, thr=None, yarn=None, qlevels=0, yarn_t0=0, window=None,
                  ropeint=None, pbits=H.PBITS, rope_glob=None):
@@ -202,6 +217,7 @@ class Decoder:
         self.KT, self.VT = np.zeros(shp, np.int8), np.zeros(shp, np.int8)
         self.KS, self.VS = np.zeros(shp[:4], np.int32), np.zeros(shp[:4], np.int32)
         self.pos = 0
+        self.steer = None
 
     def step(self, tok):
         """Feed tok (R ids) at the current position: the logits (R, V) Q16 of the next token."""
@@ -281,9 +297,11 @@ class Decoder:
             xm = H.lin(o8, ao, self.W8[f"{l}.o"], self.e[f"{l}.o"], 16, H.I32MAX, res=x)
             mq, ma, _ = RT.inorm(xm, self.g[f"{l}.gm"], cfg.D0)
             pp = H.lin(mq, ma, self.W8[f"{l}.xy"], self.e[f"{l}.xy"], 16, H.P_MAX)
-            c8, ac, _ = H.codes(pp, cfg)
+            _, c8, ac, _ = H.gated_codes(pp, cfg, getattr(cfg, "codegate", None))
             xy, axy = H.pair(c8, ac, cfg)
             x = H.cube(xy, axy, self.W8[f"{l}.C"], self.e[f"{l}.C"], xm, cfg, None if self.thr is None else self.thr[l])
+            if self.steer is not None and l in self.steer:
+                x = H.clampc(x + self.steer[l], H.I32MAX)
         xl = x if bidir else x[N - Rr:]
         fq, fa, _ = RT.inorm(xl, self.g["gf"], cfg.D0)
         if not bidir:

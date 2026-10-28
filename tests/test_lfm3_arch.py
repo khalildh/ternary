@@ -332,7 +332,7 @@ def gck(tmp_path_factory):
     """A gated checkpoint (cfg.npy's GATE = 1, random gates), windows and rope_glob=partial in its run."""
     run_dir = tmp_path_factory.mktemp("gate")
     d = make_ckpt(run_dir, [70, 32, 2, 2, 6, 4, 1, 16])
-    np.save(run_dir / "cfg.npy", np.array([70, 32, 2, 2, 6, 4, 1, 16, 127, 0, 32, 0, 1], np.int64))
+    np.save(run_dir / "cfg.npy", np.array([70, 32, 2, 2, 6, 4, 1, 16, 127, 0, 32, 0, 0, 1], np.int64))
     rng = np.random.default_rng(9)
     for l in range(2):
         np.save(d / f"{l}.g.npy", rng.integers(-32512, 32513, (2, 32)).astype(np.int16))
@@ -431,7 +431,7 @@ def test_resume_and_files(tmp_path):
     env = {"TERN_DEVICE": "cpu"}
     cmd = interp(PROG, "train")
     run(cmd + [a] + opts, env)
-    assert np.load(a / "cfg.npy").tolist()[12:] == [1]
+    assert np.load(a / "cfg.npy").tolist()[12:] == [0, 1]
     assert np.load(a / "rope_glob.npy").tolist() == [1, 1000000]
     run(cmd + [b] + opts + ["stop=4"], env)
     out = run(cmd + [b] + [o for o in opts if not o.startswith(("gate=", "rope_glob"))], env)
@@ -467,7 +467,7 @@ def test_retrofit_from(tmp_path):
     first = lambda ls: [ln.split()[:4] for ln in ls if ln.startswith("train 1 ")]  # noqa: E731
     assert first(la) and first(la) == first(lb), (la[:4], lb[:4])          # (step 1's loss: the forward's)
     assert la != lb                                                          # (then the gates have moved)
-    assert np.load(tmp_path / "gated" / "cfg.npy").tolist()[12:] == [1]
+    assert np.load(tmp_path / "gated" / "cfg.npy").tolist()[12:] == [0, 1]
 
 
 def test_grow_gated(tmp_path):
@@ -498,7 +498,7 @@ def test_grow_gated(tmp_path):
     np.save(src.parent / "rope_glob.npy", np.array(RG["partial"], np.int64))
     out = tmp_path / "g" / "step_00003"
     G.grow(str(src), str(out), plan="0,n,1,n0", dmodel=48)
-    assert np.load(out.parent / "cfg.npy").tolist()[12:] == [1] and (out.parent / "rope_glob.npy").exists()
+    assert np.load(out.parent / "cfg.npy").tolist()[12:] == [0, 1] and (out.parent / "rope_glob.npy").exists()
     assert np.load(out / "1.g.npy").shape == (3, 48) and not np.load(out / "1.g.npy")[2].any()
     assert np.array_equal(G.logits(out, tok), ref)
     cfg2, par2 = HD.load_params(str(out))
@@ -525,7 +525,7 @@ def test_long_context_forwards(tmp_path):
     from tern import intref_head2 as H2
     run_dir = tmp_path / "run"
     run_dir.mkdir()
-    cfgv = [72, 32, 2, 2, 6, 4, 1, 16, 127, 0, 32, 8, 1]
+    cfgv = [72, 32, 2, 2, 6, 4, 1, 16, 127, 0, 32, 8, 0, 1]
     c = IH.Cfg(*cfgv)
     rng = np.random.default_rng(13)
     import test_grow as TG

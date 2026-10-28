@@ -139,6 +139,11 @@ resume with a new multiplier is deterministic, kept by later resumes).
 $B train runs/next6 lr_layers=10:0.5,11:0.5 ...the run's other options...
 ```
 
+### Low-rank adapters (`lora=R`)
+
+`lora=R [lora_sites=qkv,o,xy,C] [lr_lora=F]` trains rank-R adapters on a frozen base (with `from=`; both paths),
+and `bake STATE OUT` merges them into the base's int16 masters: [lora.md](lora.md).
+
 ### Checkpoint inspection (`scripts/inspect_ckpt.py`)
 
 `uv run python scripts/inspect_ckpt.py RUN/step_N [--prev RUN/step_M] [--out DIR]` writes `DIR/step_N.md` and
@@ -214,7 +219,10 @@ step is unchanged bit for bit):
   spec's `Trainer(attn="recompute")` and `attn_bwd_recompute`). Cost: one more score pass and one softmax pass per
   layer. Memory: B·H·TC·T·24 bytes of scratch (S, P, dP, dS' of one chunk; ≤ 805 MB with the default chunk) plus 32·N·D
   bytes for the dK̂ / dV̂ parts, instead of B·H·T²·4 bytes of P per layer plus B·H·T²·20 of scratch (at d768 B 4 T 1024:
-  2.3 GB → 0.9 GB; at T 4096 B 1 9 GB → 0.9 GB). The CPU path (tensor code) always stores P (same integers).
+  2.3 GB → 0.9 GB; at T 4096 B 1 9 GB → 0.9 GB). The CPU path (tensor code) always stores P (same integers) when
+  training. Forward-only contexts (`inference_only` / `infer_ctx` / `teacher_ctx`) take `set_infer_attn(1, chunk)`
+  instead (`set_attn` does not apply to them): the GPU's chunked forward above with nothing kept for a backward, or on
+  the CPU `attend_rows` (the scores, softmax and P·v̂ of one chunk of query rows at a time); `modelbench_hybrid --attn`.
 - `rope=yarn [yarn=L] [yarn_base=T0]`: YaRN's RoPE tables for the target length L (default: the window `seq`) of a
   model trained on T0 positions (default: the `from=` checkpoint's window), the decoder's tables bit for bit
   (`tern/intref_hybrid.py` `rope_tables`, `examples/hybrid_int_model.tern` `rope_for`; [long_context.md](long_context.md)):
@@ -346,6 +354,13 @@ Every draw is `lowbias32((i + key) mod 2^32)`, `key = prng_key(seed, ctr)`, i th
 | the rule of tensor k (k = 0 E; 1 + 6 l + {attn_norm 0, qkv 1, o 2, mlp_norm 3, xy 4, C 5}; 1 + 6 L final norm) | run seed + (1000 + k)·2^32 | the tensor's own step |
 | (`gate=1`) the output gate's dX / dW errors of layer l | run seed + 5·2^32 | 256 t + 2 l / 256 t + 2 l + 1 |
 | (`gate=1`) the rule of layer l's gate | run seed + (1000 + 4 + 6 L + l)·2^32 | the tensor's own step |
+| low-rank adapters ([lora.md](lora.md)): the four quantizers w of site s of layer l (dB, dz, dA, dX) | run seed + 4·2^32 | 16 (L t + l) + 4 s + w |
+| an adapter's A at initialization | run seed + 5·2^32 | 4 l + s |
+| the rule of an adapter (k = 4 + 6 L + 8 l + 2 s + {A 0, B 1}) | run seed + (1000 + k)·2^32 | the tensor's own step |
+
+The gates' and the adapters' seeds overlap (stream 5, and rule indexes from 4 + 6 L) but never draw together: an
+adapter's A is drawn once at initialization (ctr < 4 L, below the gates' 256 t), and with `lora=` only the adapters
+train, so a gated checkpoint's gates stay as they are (no rule step).
 
 ## The rule: integer SR with momentum (`srm`)
 
@@ -1133,9 +1148,11 @@ global gradient clip does not bind (the gates' gradient joins the clipping norm)
 Bounds: |dO'·O| < 2^31·2^31 = 2^62, a head's sum of DH ≤ 128 terms rshr'd by 16 < 2^53 before its satc; dm·m(2^16 − m) <
 2^31·2^30 = 2^61; dO'·m < 2^47; O·m < 2^47; dz's lin_dx: w = dz·e < 2^60 as every dX; den < 2^31, the numerators < 2^47.
 The gate's error quantizers draw from **seed + 5·2^32**, ctr = 256 t + 2 l (dX) / 2 l + 1 (dW); its rule from seed +
-(1000 + 4 + 6 NL + l)·2^32 (after the group scorer's index). The step's clamp / satc counts include the gate's.
+(1000 + 4 + 6 NL + l)·2^32 (after the group scorer's index; a mixture of experts' expert cubes and routers, moe/,
+come first: + (NE − 1)·NL + NL). The step's clamp / satc counts include the gate's.
 
-The model records it in **cfg.npy's 13th entry** (`GATE` = 1; written with CQ, DI, D0, NG before it): every loader knows
+The model records it in **cfg.npy's 14th entry** (`GATE` = 1; written with CQ, DI, D0, NG and NE, the experts per
+layer of moe/ (0: dense), before it): every loader knows
 the model has gates (`mat_names` lists `L.g` after every other matrix: E, layers, proj, grp, then 0.g .. (NL − 1).g; the
 tern model's `n_mats`, `gti(c, l)`, `mat_kind_c`). A spec `Trainer` / `Decoder` also runs the gates when the
 parameters hold them (a Cfg rebuilt without GATE). Paths: the spec (`gate_mul`, `gate_apply`, `gate_bwd`, `gate_of` /

@@ -348,13 +348,15 @@ def forward_seq(M, tokens, exact=False):
 
 
 class Decoder:
-    """One token at a time with a KV cache (what examples/forward_int.tern does)."""
+    """One token at a time with a KV cache (what examples/forward_int.tern does). steer: activation steering
+    (lens/steer.py), None or {layer i: (D,) int64}: added (saturated) to the residual after layer i while it is set."""
 
     def __init__(self, M):
         self.M = M
         self.K = [[] for _ in range(M.n_layers)]
         self.V = [[] for _ in range(M.n_layers)]
         self.pos = 0
+        self.steer = None
 
     def step(self, token, exact=True):
         M, pos = self.M, self.pos
@@ -370,6 +372,8 @@ class Decoder:
             q8, a = inorm(x, L("mlp_norm"))
             g = imul(isilu(M.linear(i, "gate", q8, a, exact), M["silu"]), M.linear(i, "up", q8, a, exact), MUL_SHIFT)
             x = iadd(x, M.linear(i, "down", *inorm(g, L("mlp_subln")), exact))
+            if self.steer is not None and i in self.steer:
+                x = iadd(x, self.steer[i])
         self.pos += 1
         return ihead(M.E8, M.Escale, *inorm(x, M["norm"]), exact)
 

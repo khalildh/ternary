@@ -1,0 +1,457 @@
+# A minimal HTTP/1.1 client (plain http://, no TLS) on the TCP builtins tcp_connect / tcp_send /
+# tcp_recv / tcp_close: one request per connection ("Connection: close"); a response body by
+# Content-Length, chunked transfer encoding or the end of the stream. Bodies are text: UTF-8 without
+# NUL bytes (anything else stops the program with bytes_str's runtime error).
+#
+#   import http
+#   let r = http.get("http://127.0.0.1:8000/api/info?" + http.urlencode([("model", "m")]))?
+#   print(r.status, r.reason, r.body)                      # Result[Response, str]
+#   let r2 = http.post_json("http://127.0.0.1:8000/api/tokenize", "{\"text\": \"hi\"}")?
+#   let s = http.open("POST", url, body, [("Content-Type", "application/json")], http.TIMEOUT_MS)?
+#   while true {                                           # a body line by line (server-sent events)
+#       match http.read_line(s)? { Some(line) => print(line), None => break }
+#   }
+#   http.close(s)
+#
+# Failures are Err(message): the TCP builtins' ("[Errno 111] Connection refused", "timed out"), or
+# "http: ..." for a malformed URL or response. Every status is Ok: look at r.status.
+
+let TIMEOUT_MS = 600000      # the default bound on the connect and on each send / recv, in ms
+let _RECV = 65536            # bytes asked of each tcp_recv
+
+type Url = { host: str, port: int, path: str }
+type Response = { status: int, reason: str, headers: list[(str, str)], body: str }
+# A response being read: its status line and headers, then its body on demand.
+#   st: [mode, left, done]: mode 0 Content-Length (left: bytes to go), 1 to the end of the stream,
+#       2 chunked (left: bytes of the current chunk to go, -1 before a size line, -2 before the CRLF
+#       ending a chunk); done 1 once the body is complete
+#   raw: [received bytes not yet taken apart]; carry: [the start of a character split by a read]
+#   text: [decoded body text not yet returned]
+type Stream = { conn: int, status: int, reason: str, headers: list[(str, str)], st: list[int], raw: list[ints],
+    carry: list[ints], text: list[str] }
+
+# ------------------------------------------------------------------ URLs and query strings
+
+fn _all_digits(s) {
+    if len(s) == 0 { return false }
+    for c in s {
+        if c < 48 | c > 57 { return false }
+    }
+    return true
+}
+
+# "http://host[:port][/path]" -> Url: port 80 by default; path "" or starting with "/" (a query
+# string stays in it), without a trailing "/"
+fn parse_url(url: str) -> Result[Url, str] {
+    if starts_with(url, "http://") == false { return Err(format("http: not an http:// URL: {}", url)) }
+    let rest = substr(url, 7, len(url))
+    let slash = find(rest, "/")
+    let hostport = rest
+    let path = ""
+    if slash >= 0 {
+        hostport = substr(rest, 0, slash)
+        path = substr(rest, slash, len(rest))
+    }
+    while ends_with(path, "/") { path = substr(path, 0, len(path) - 1) }
+    let host = hostport
+    let port = 80
+    let colon = find(hostport, ":")
+    if colon >= 0 {
+        host = substr(hostport, 0, colon)
+        let p = substr(hostport, colon + 1, len(hostport))
+        if _all_digits(p) == false | len(p) > 5 { return Err(format("http: bad port in URL: {}", url)) }
+        port = parse_int(p)
+        if port > 65535 { return Err(format("http: bad port in URL: {}", url)) }
+    }
+    if len(host) == 0 { return Err(format("http: no host in URL: {}", url)) }
+    return Ok(Url { host: host, port: port, path: path })
+}
+
+let _HEX = "0123456789ABCDEF"
+
+fn _hex2(c) {
+    let hi = bit_shr(c, 4)
+    let lo = bit_and(c, 15)
+    return "%" + _HEX[hi..hi + 1] + _HEX[lo..lo + 1]
+}
+
+fn _plain(c) {
+    return (c >= 48 & c <= 57) | (c >= 65 & c <= 90) | (c >= 97 & c <= 122) | c == 95 | c == 46 | c == 45 | c == 126
+}
+
+# s %-encoded as Python's urllib.parse.quote_plus does it: letters, digits and _ . - ~ stay, a space
+# is +, every other byte is %XX
+fn quote_plus(s: str) -> str {
+    let out: list[str] = []
+    let run = 0       # the start of the current run of bytes that stay
+    let i = 0
+    while i < len(s) {
+        let c = s[i]
+        if _plain(c) == false {
+            if run < i { push(out, substr(s, run, i)) }
+            if c == 32 {
+                push(out, "+")
+            } else {
+                push(out, _hex2(c))
+            }
+            run = i + 1
+        }
+        i = i + 1
+    }
+    if run == 0 { return s }
+    if run < len(s) { push(out, substr(s, run, len(s))) }
+    return join(out, "")
+}
+
+# key=value pairs, both quote_plus'd, joined by & (Python's urllib.parse.urlencode)
+fn urlencode(pairs: list[(str, str)]) -> str {
+    let parts: list[str] = []
+    for (k, v) in pairs { push(parts, quote_plus(k) + "=" + quote_plus(v)) }
+    return join(parts, "&")
+}
+
+# ------------------------------------------------------------------ requests
+
+# the value of the first header named name (any case)
+fn header(headers: list[(str, str)], name: str) -> Option[str] {
+    let want = _lower(name)
+    for (k, v) in headers {
+        if _lower(k) == want { return Some(v) }
+    }
+    return None
+}
+
+fn _lower(s) {
+    let b = str_bytes(s)
+    let changed = false
+    for i in 0..len(b) {
+        if b[i] >= 65 & b[i] <= 90 {
+            b[i] = b[i] + 32
+            changed = true
+        }
+    }
+    if changed { return bytes_str(b) }
+    return s
+}
+
+# Send a request and read the status line and headers; the body is read on demand (read_line,
+# read_body). body "" sends none (with no Content-Length unless the method is POST or PUT).
+fn open(method: str, url: str, body: str, headers: list[(str, str)], timeout_ms: int) -> Result[Stream, str] {
+    let u = parse_url(url)?
+    let path = u.path
+    if path == "" | starts_with(path, "?") { path = "/" + path }
+    let host = u.host
+    if u.port != 80 { host = format("{}:{}", u.host, u.port) }
+    let lines = [format("{} {} HTTP/1.1", method, path), "Host: " + host]
+    let has_agent = false
+    for (k, v) in headers {
+        push(lines, k + ": " + v)
+        if _lower(k) == "user-agent" { has_agent = true }
+    }
+    if has_agent == false { push(lines, "User-Agent: tern-http") }
+    push(lines, "Accept-Encoding: identity")
+    push(lines, "Connection: close")
+    if len(body) > 0 | method == "POST" | method == "PUT" { push(lines, format("Content-Length: {}", len(body))) }
+    let req = join(lines, "\r\n") + "\r\n\r\n" + body
+    let conn = tcp_connect(u.host, u.port, timeout_ms)?
+    let sent = tcp_send(conn, str_bytes(req))
+    if is_err(sent) {
+        tcp_close(conn)
+        sent?
+    }
+    let r = _head(conn)
+    if is_err(r) { tcp_close(conn) }
+    return r
+}
+
+# read up to the end of the headers: the Stream, with the body bytes that came with them in raw
+fn _head(conn) -> Result[Stream, str] {
+    let head: list[int] = []
+    let rest = ints_zeros(0)
+    let found = false
+    while found == false {
+        let b = tcp_recv(conn, _RECV)?
+        if len(b) == 0 { return Err("http: the connection closed before the response's headers") }
+        let i = 0
+        while i < len(b) {
+            push(head, b[i])
+            i = i + 1
+            let n = len(head)
+            if n >= 4 {
+                if head[n - 1] == 10 & head[n - 2] == 13 & head[n - 3] == 10 & head[n - 4] == 13 {
+                    found = true
+                    break
+                }
+            }
+        }
+        if found { rest = b[i..len(b)] }
+        if len(head) > 1048576 { return Err("http: response headers too long") }
+    }
+    let hb = ints_zeros(len(head) - 4)
+    for i in 0..len(hb) { hb[i] = head[i] }
+    let lines = split(bytes_str(hb), "\r\n")
+    let first = split(lines[0], " ")
+    if len(first) < 2 | starts_with(lines[0], "HTTP/") == false {
+        return Err("http: bad status line: " + lines[0])
+    }
+    let status = match try_parse_int(first[1]) {
+        Ok(n) => n
+        Err(_) => -1
+    }
+    if status < 100 | status > 999 | len(first[1]) != 3 { return Err("http: bad status line: " + lines[0]) }
+    let reason = join(first[2..len(first)], " ")
+    let headers: list[(str, str)] = []
+    for line in lines[1..len(lines)] {
+        let c = find(line, ":")
+        if c > 0 { push(headers, (substr(line, 0, c), trim(substr(line, c + 1, len(line))))) }
+    }
+    let s = reader(status, reason, headers, conn)
+    s.raw[0] = rest
+    return Ok(s)
+}
+
+# A Stream reading the body of a response with this status and headers from connection conn (its
+# framing from Transfer-Encoding / Content-Length); feed(s, bytes) gives it bytes without a connection.
+fn reader(status: int, reason: str, headers: list[(str, str)], conn: int) -> Stream {
+    let mode = 1
+    let left = 0
+    match header(headers, "Transfer-Encoding") {
+        Some(te) => {
+            if contains(_lower(te), "chunked") {
+                mode = 2
+                left = -1
+            }
+        }
+        None => {}
+    }
+    if mode == 1 {
+        match header(headers, "Content-Length") {
+            Some(cl) => {
+                match try_parse_int(trim(cl)) {
+                    Ok(n) => {
+                        mode = 0
+                        left = n
+                    }
+                    Err(_) => {}
+                }
+            }
+            None => {}
+        }
+    }
+    let done = 0
+    if mode == 0 & left <= 0 { done = 1 }
+    if (status >= 100 & status < 200) | status == 204 | status == 304 { done = 1 }   # no body
+    return Stream { conn: conn, status: status, reason: reason, headers: headers, st: [mode, left, done],
+        raw: [ints_zeros(0)], carry: [ints_zeros(0)], text: [""] }
+}
+
+# Give s more received bytes: the body's part of them is decoded into its text (s.text[0]).
+fn feed(s: Stream, b: ints) -> Result[(), str] {
+    let r = s.raw[0]
+    if len(r) == 0 {
+        s.raw[0] = b
+    } else {
+        let j = ints_zeros(len(r) + len(b))
+        for i in 0..len(r) { j[i] = r[i] }
+        for i in 0..len(b) { j[len(r) + i] = b[i] }
+        s.raw[0] = j
+    }
+    return _take(s)
+}
+
+# the length of the longest prefix of the bytes b that ends on a UTF-8 character boundary
+fn utf8_prefix(b) {
+    let n = len(b)
+    let i = n - 1
+    while i >= 0 & i >= n - 4 {
+        let c = b[i]
+        if bit_and(c, 192) != 128 {          # a lead byte (or ASCII): does its character fit?
+            let need = 1
+            if c >= 240 { need = 4 } else if c >= 224 { need = 3 } else if c >= 192 { need = 2 }
+            if i + need <= n { return n }
+            return i
+        }
+        i = i - 1
+    }
+    return n
+}
+
+# append body bytes to the text, holding back a character split at the end
+fn _decode(s: Stream, b: ints) {
+    let c = s.carry[0]
+    let start = 0
+    if len(c) > 0 {                          # finish the split character with b's first bytes
+        let lead = c[0]
+        let need = 2
+        if lead >= 240 { need = 4 } else if lead >= 224 { need = 3 }
+        let k = min(need - len(c), len(b))
+        let joined = ints_zeros(len(c) + k)
+        for i in 0..len(c) { joined[i] = c[i] }
+        for i in 0..k { joined[len(c) + i] = b[i] }
+        start = k
+        if len(joined) < need {
+            s.carry[0] = joined
+        } else {
+            s.text[0] = s.text[0] + bytes_str(joined)
+            s.carry[0] = ints_zeros(0)
+        }
+    }
+    if len(s.carry[0]) == 0 { _decode_rest(s, b, start) }
+}
+
+fn _decode_rest(s: Stream, b: ints, start: int) {
+    let rest = b
+    if start > 0 { rest = b[start..len(b)] }
+    let w = utf8_prefix(rest)
+    if w > 0 {
+        if w == len(rest) {
+            s.text[0] = s.text[0] + bytes_str(rest)
+        } else {
+            s.text[0] = s.text[0] + bytes_str(rest[0..w])
+        }
+    }
+    if w < len(rest) { s.carry[0] = rest[w..len(rest)] }
+}
+
+# the position of the first CRLF in b at or after i, or -1
+fn _crlf(b, i) {
+    let j = i
+    while j + 1 < len(b) {
+        if b[j] == 13 & b[j + 1] == 10 { return j }
+        j = j + 1
+    }
+    return -1
+}
+
+fn _hexval(s) {
+    let v = 0
+    let any = false
+    for c in s {
+        let d = -1
+        if c >= 48 & c <= 57 { d = c - 48 } else if c >= 97 & c <= 102 { d = c - 87 } else if c >= 65 & c <= 70 { d = c - 55 }
+        if d < 0 { break }
+        v = v * 16 + d
+        any = true
+    }
+    if any == false { return -1 }
+    return v
+}
+
+# take apart the received bytes (raw) by the body's framing: the body bytes go to the text
+fn _take(s: Stream) -> Result[(), str] {
+    let st = s.st
+    let b = s.raw[0]
+    if st[0] == 0 {
+        let k = min(st[1], len(b))
+        if k > 0 { _decode(s, b[0..k]) }
+        st[1] = st[1] - k
+        if st[1] == 0 { st[2] = 1 }
+        s.raw[0] = ints_zeros(0)
+        return Ok(())
+    }
+    if st[0] == 1 {
+        if len(b) > 0 { _decode(s, b) }
+        s.raw[0] = ints_zeros(0)
+        return Ok(())
+    }
+    let i = 0
+    while i < len(b) & st[2] == 0 {
+        if st[1] == -1 {                     # a size line
+            let e = _crlf(b, i)
+            if e < 0 { break }
+            let line = bytes_str(b[i..e])
+            let n = _hexval(trim(line))
+            if n < 0 { return Err("http: bad chunk size: " + line) }
+            i = e + 2
+            if n == 0 {
+                st[2] = 1                    # (trailers are not read)
+            } else {
+                st[1] = n
+            }
+        } else if st[1] == -2 {              # the CRLF after a chunk's data
+            if i + 2 > len(b) { break }
+            i = i + 2
+            st[1] = -1
+        } else {
+            let k = min(st[1], len(b) - i)
+            _decode(s, b[i..i + k])
+            i = i + k
+            st[1] = st[1] - k
+            if st[1] == 0 { st[1] = -2 }
+        }
+    }
+    if i == len(b) {
+        s.raw[0] = ints_zeros(0)
+    } else {
+        s.raw[0] = b[i..len(b)]
+    }
+    return Ok(())
+}
+
+# take apart what was received; receive more when that gave no text: false at the end of the body
+fn _more(s: Stream) -> Result[logic, str] {
+    if s.st[2] == 1 { return Ok(false) }
+    let before = len(s.raw[0])
+    if before > 0 {
+        _take(s)?
+        if s.st[2] == 1 { return Ok(true) }
+        if len(s.raw[0]) < before { return Ok(true) }
+    }
+    let b = tcp_recv(s.conn, _RECV)?
+    if len(b) == 0 {
+        if s.st[0] == 1 {
+            s.st[2] = 1
+            return Ok(false)
+        }
+        return Err("http: the connection closed before the end of the response")
+    }
+    feed(s, b)?
+    return Ok(true)
+}
+
+# the next line of the body without its "\n" (and a "\r" before it); None at the end
+fn read_line(s: Stream) -> Result[Option[str], str] {
+    while true {
+        let t = s.text[0]
+        let nl = find(t, "\n")
+        if nl >= 0 {
+            s.text[0] = substr(t, nl + 1, len(t))
+            let e = nl
+            if e > 0 {
+                if t[e - 1] == 13 { e = e - 1 }
+            }
+            return Ok(Some(substr(t, 0, e)))
+        }
+        if _more(s)? == false {
+            if len(t) == 0 { return Ok(None) }
+            s.text[0] = ""
+            return Ok(Some(t))
+        }
+    }
+    return Ok(None)
+}
+
+# the rest of the body
+fn read_body(s: Stream) -> Result[str, str] {
+    while _more(s)? {}
+    let t = s.text[0]
+    s.text[0] = ""
+    return Ok(t)
+}
+
+fn close(s: Stream) { tcp_close(s.conn) }
+
+# A whole request: the status, reason, headers and body.
+fn request(method: str, url: str, body: str, headers: list[(str, str)], timeout_ms: int) -> Result[Response, str] {
+    let s = open(method, url, body, headers, timeout_ms)?
+    let r = read_body(s)
+    close(s)
+    let text = r?
+    return Ok(Response { status: s.status, reason: s.reason, headers: s.headers, body: text })
+}
+
+fn get(url: str) -> Result[Response, str] { return request("GET", url, "", [], TIMEOUT_MS) }
+
+fn post_json(url: str, json_text: str) -> Result[Response, str] {
+    return request("POST", url, json_text, [("Content-Type", "application/json")], TIMEOUT_MS)
+}

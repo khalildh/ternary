@@ -14,6 +14,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <fcntl.h>
+#include <netdb.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <sys/types.h>
+#include <unistd.h>
 #include "rt_platform.h"
 #include <time.h>
 
@@ -815,6 +821,198 @@ int64_t rt_sleep_ms(int64_t ms) {
         if (safe) rt_gc_enter_safe();
         while (nanosleep(&ts, &ts) == -1 && errno == EINTR) {}
         if (safe) rt_gc_leave_safe();
+    }
+    return 0;
+}
+
+// ---- standard input, line by line (read_line)
+
+// A line of text from outside checked as files are: UTF-8 without NUL. NULL when fine.
+static const char *text_problem(const char *buf, size_t n) {
+    if (memchr(buf, 0, n)) return "contains a NUL byte";
+    const unsigned char *p = (const unsigned char *)buf, *end = p + n;
+    int64_t cp;
+    while (p < end) {
+        if (*p < 0x80) { p++; continue; }
+        size_t k = utf8_decode(p, end, &cp);
+        if (!k) return "not valid UTF-8";
+        p += k;
+    }
+    return NULL;
+}
+
+// read_line(): the next line of stdin without its "\n" (and a "\r" before it), None at the end of the input.
+// stdout is flushed first, so what the program printed (a prompt, a reply) is out before it waits.
+int64_t *rt_read_line(void) {
+    fflush(stdout);
+    char *line = NULL;
+    size_t cap = 0;
+    int safe = rt_gc_is_multi();  // a task waiting for input must not hold up a collection
+    if (safe) rt_gc_enter_safe();
+    ssize_t n = getline(&line, &cap, stdin);
+    if (safe) rt_gc_leave_safe();
+    if (n < 0) {
+        free(line);
+        return (int64_t *)none_obj;
+    }
+    size_t k = (size_t)n;
+    if (k && line[k - 1] == '\n') k--;
+    if (k && line[k - 1] == '\r') k--;
+    const char *bad = text_problem(line, k);
+    if (bad) {
+        free(line);
+        FAIL("read_line(): %s", bad);
+    }
+    const char *s = str_new(line, k);
+    free(line);
+    return variant(0, (int64_t)s);
+}
+
+// ---- TCP connections (tcp_connect, tcp_send, tcp_recv, tcp_close; tern/std/http.tern is HTTP on them)
+//
+// A connection is a handle (its file descriptor). Failures are Err(message), the message as Python's str() of
+// the OSError the interpreter (tern/stdlib.py) gets: "[Errno N] <strerror>", or "timed out".
+
+#ifdef MSG_NOSIGNAL
+#define SEND_FLAGS MSG_NOSIGNAL
+#else
+#define SEND_FLAGS 0
+#endif
+#define MAX_SOCKS 4096
+
+static int64_t sock_timeout[MAX_SOCKS];  // per open connection: tcp_connect's timeout_ms (0: none)
+static unsigned char sock_open[MAX_SOCKS];
+
+static int64_t *sock_err(int e) {
+    char err[ERRLEN];
+    if (e == EAGAIN || e == EWOULDBLOCK || e == ETIMEDOUT) return ok_or_err("timed out", 0);
+    return ok_or_err(ERR("[Errno %d] %s", e, strerror(e)), 0);
+}
+
+// Wait until fd is readable (POLLIN) or writable (POLLOUT): 0, or an errno (ETIMEDOUT after timeout_ms > 0).
+static int sock_wait(int fd, short events, int64_t timeout_ms) {
+    struct pollfd p = {fd, events, 0};
+    for (;;) {
+        int r = poll(&p, 1, timeout_ms > 0 ? (int)timeout_ms : -1);
+        if (r > 0) return 0;
+        if (r == 0) return ETIMEDOUT;
+        if (errno != EINTR) return errno;
+    }
+}
+
+static int connect_one(struct addrinfo *a, int64_t timeout_ms, int *err) {  // a connected fd, or -1 and *err
+    int fd = socket(a->ai_family, a->ai_socktype, a->ai_protocol);
+    if (fd < 0) {
+        *err = errno;
+        return -1;
+    }
+#ifdef SO_NOSIGPIPE
+    int one = 1;
+    setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
+#endif
+    fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);  // connect, send and recv wait in poll (the timeout)
+    int e = 0;
+    if (connect(fd, a->ai_addr, a->ai_addrlen) != 0) {
+        e = errno;
+        if (e == EINPROGRESS || e == EINTR) {
+            e = sock_wait(fd, POLLOUT, timeout_ms);
+            if (!e) {
+                socklen_t len = sizeof e;
+                if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &e, &len) != 0) e = errno;
+            }
+        }
+    }
+    if (!e && fd >= MAX_SOCKS) e = EMFILE;
+    if (e) {
+        close(fd);
+        *err = e;
+        return -1;
+    }
+    return fd;
+}
+
+// tcp_connect(host, port, timeout_ms) -> Result[int, str]: a connection to host:port (to the first of
+// getaddrinfo's addresses that connects); timeout_ms > 0 bounds the connect and every later send / recv.
+int64_t *rt_tcp_connect(const char *host, int64_t port, int64_t timeout_ms) {
+    char err[ERRLEN], serv[16];
+    if (port < 0 || port > 65535) FAIL("tcp_connect(): port %lld out of range 0..65535", (long long)port);
+    snprintf(serv, sizeof serv, "%d", (int)port);
+    struct addrinfo hints, *res = NULL;
+    memset(&hints, 0, sizeof hints);
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    int safe = rt_gc_is_multi();  // a task waiting for the network must not hold up a collection
+    if (safe) rt_gc_enter_safe();
+    int g = getaddrinfo(host, serv, &hints, &res), fd = -1, first = 0;
+    if (g == 0) {
+        for (struct addrinfo *a = res; a && fd < 0; a = a->ai_next) {
+            int e = 0;
+            fd = connect_one(a, timeout_ms, &e);
+            if (fd < 0 && !first) first = e;
+        }
+        freeaddrinfo(res);
+    }
+    if (safe) rt_gc_leave_safe();
+    if (g != 0) return ok_or_err(ERR("[Errno %d] %s", g, gai_strerror(g)), 0);
+    if (fd < 0) return sock_err(first);
+    sock_open[fd] = 1;
+    sock_timeout[fd] = timeout_ms > 0 ? timeout_ms : 0;
+    return variant(0, fd);
+}
+
+static int sock_ok(int64_t h) { return h >= 0 && h < MAX_SOCKS && sock_open[h]; }
+
+// tcp_send(h, bytes) -> Result[int, str]: sends all of bytes (an ints of 0..255); Ok(their count).
+int64_t *rt_tcp_send(int64_t h, const ints_t *x) {
+    unsigned char *buf = bytes_of(x, "tcp_send");
+    if (!sock_ok(h)) {
+        free(buf);
+        return sock_err(EBADF);
+    }
+    size_t n = (size_t)x->len, done = 0;
+    int e = 0, safe = rt_gc_is_multi();
+    if (safe) rt_gc_enter_safe();
+    while (done < n && !e) {
+        ssize_t k = send((int)h, buf + done, n - done, SEND_FLAGS);
+        if (k >= 0) done += (size_t)k;
+        else if (errno == EAGAIN || errno == EWOULDBLOCK) e = sock_wait((int)h, POLLOUT, sock_timeout[h]);
+        else if (errno != EINTR) e = errno;
+    }
+    if (safe) rt_gc_leave_safe();
+    free(buf);
+    return e ? sock_err(e) : variant(0, (int64_t)n);
+}
+
+// tcp_recv(h, max) -> Result[ints, str]: the next bytes that arrive, 1 to max of them; none at the end of the stream.
+int64_t *rt_tcp_recv(int64_t h, int64_t max) {
+    if (max < 1) FAIL("tcp_recv(): max %lld must be at least 1", (long long)max);
+    if (!sock_ok(h)) return sock_err(EBADF);
+    if (max > (1 << 24)) max = 1 << 24;
+    unsigned char *buf = malloc((size_t)max);
+    ssize_t k;
+    int e = 0, safe = rt_gc_is_multi();
+    if (safe) rt_gc_enter_safe();
+    for (;;) {
+        k = recv((int)h, buf, (size_t)max, 0);
+        if (k >= 0) break;
+        if (errno == EAGAIN || errno == EWOULDBLOCK) e = sock_wait((int)h, POLLIN, sock_timeout[h]);
+        else if (errno != EINTR) e = errno;
+        if (e) break;
+    }
+    if (safe) rt_gc_leave_safe();
+    if (e) {
+        free(buf);
+        return sock_err(e);
+    }
+    return variant(0, (int64_t)ints_of(buf, (size_t)k));
+}
+
+// tcp_close(h): closes the connection (a handle that is not an open connection is ignored).
+int64_t rt_tcp_close(int64_t h) {
+    if (sock_ok(h)) {
+        sock_open[h] = 0;
+        sock_timeout[h] = 0;
+        close((int)h);
     }
     return 0;
 }

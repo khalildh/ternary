@@ -1,0 +1,583 @@
+# JSON values (tern/std/json.tern's Json) handled the way a Python program handles them: dict-like
+# objects (get / put / pop, keeping insertion order), Python's truthiness, str() / repr() for messages,
+# json.dumps's exact text (default separators ", " ": ", ensure_ascii or not), and floats rounded to 4
+# significant digits as float(f"{v:.4g}") does. For lens/tern/mcp_server.tern, a port of a Python
+# server that must answer exactly as it does.
+
+import json
+from json import Json, JNull, JBool, JInt, JFloat, JStr, JArr, JObj
+
+# ------------------------------------------------------------------ building and reading
+
+fn obj(pairs: list[(str, Json)]) -> Json { return JObj(pairs) }
+fn arr(items: list[Json]) -> Json { return JArr(items) }
+fn jstr(s: str) -> Json { return JStr(s) }
+fn jint(n: int) -> Json { return JInt(n) }
+fn jfloat(x: float) -> Json { return JFloat(x) }
+fn jbool(b: logic) -> Json { return JBool(b) }
+
+# the object's members ([] for a non-object)
+fn members(v: Json) -> list[(str, Json)] {
+    return match v {
+        JObj(ms) => ms
+        _ => []
+    }
+}
+
+# the array's items ([] for a non-array)
+fn items(v: Json) -> list[Json] {
+    return match v {
+        JArr(xs) => xs
+        _ => []
+    }
+}
+
+fn is_obj(v: Json) -> logic { return match v { JObj(_) => true, _ => false } }
+fn is_arr(v: Json) -> logic { return match v { JArr(_) => true, _ => false } }
+fn is_str(v: Json) -> logic { return match v { JStr(_) => true, _ => false } }
+fn is_null(v: Json) -> logic { return match v { JNull => true, _ => false } }
+
+# d.get(k): the member's value, None when missing (or v is not an object)
+fn get(v: Json, k: str) -> Option[Json] { return json.get(v, k) }
+
+# d.get(k) with a None value read as missing too (Python's `d.get(k) is None`)
+fn get_some(v: Json, k: str) -> Option[Json] {
+    return match json.get(v, k) {
+        Some(JNull) => None
+        o => o
+    }
+}
+
+# d.get(k, default)
+fn get_or(v: Json, k: str, d: Json) -> Json {
+    return match json.get(v, k) {
+        Some(x) => x
+        None => d
+    }
+}
+
+# k in d
+fn has_key(v: Json, k: str) -> logic { return is_some(json.get(v, k)) }
+
+# d[k]: Err(k) when missing, as Python's KeyError reads once its quotes are stripped
+fn need(v: Json, k: str) -> Result[Json, str] {
+    return match json.get(v, k) {
+        Some(x) => Ok(x)
+        None => Err(k)
+    }
+}
+
+# l[i] (negative i counts from the end, as in Python): Err("list index out of range")
+fn at(v: Json, i: int) -> Result[Json, str] {
+    let xs = items(v)
+    let j = i
+    if j < 0 { j = j + len(xs) }
+    if j < 0 | j >= len(xs) { return Err("list index out of range") }
+    return Ok(xs[j])
+}
+
+# d[k] = x, in place: an existing member keeps its position, a new one goes last
+fn put(v: Json, k: str, x: Json) {
+    let ms = members(v)
+    let i = 0
+    while i < len(ms) {
+        if ms[i].0 == k {
+            ms[i] = (k, x)
+            return
+        }
+        i = i + 1
+    }
+    push(ms, (k, x))
+}
+
+# d.pop(k, None), in place
+fn pop_key(v: Json, k: str) -> Option[Json] {
+    let ms = members(v)
+    let found: Option[Json] = None
+    let w = 0
+    for i in 0..len(ms) {
+        if ms[i].0 == k & is_none(found) {
+            found = Some(ms[i].1)
+        } else {
+            ms[w] = ms[i]
+            w = w + 1
+        }
+    }
+    if is_some(found) { pop(ms) }
+    return found
+}
+
+# a shallow copy of an object (dict(d))
+fn copy_obj(v: Json) -> Json {
+    let out: list[(str, Json)] = []
+    for m in members(v) { push(out, m) }
+    return JObj(out)
+}
+
+# {k: d[k] for k in keys if k in d}
+fn pick(v: Json, keys: list[str]) -> Json {
+    let out: list[(str, Json)] = []
+    for k in keys {
+        match json.get(v, k) {
+            Some(x) => { push(out, (k, x)) }
+            None => {}
+        }
+    }
+    return JObj(out)
+}
+
+# Python's bool(v)
+fn truthy(v: Json) -> logic {
+    return match v {
+        JNull => false
+        JBool(b) => b
+        JInt(n) => n != 0
+        JFloat(x) => x != 0.0
+        JStr(s) => len(s) > 0
+        JArr(xs) => len(xs) > 0
+        JObj(ms) => len(ms) > 0
+    }
+}
+
+# type(v).__name__
+fn type_name(v: Json) -> str {
+    return match v {
+        JNull => "NoneType"
+        JBool(_) => "bool"
+        JInt(_) => "int"
+        JFloat(_) => "float"
+        JStr(_) => "str"
+        JArr(_) => "list"
+        JObj(_) => "dict"
+    }
+}
+
+# the number as a float (int or float), else None
+fn num(v: Json) -> Option[float] {
+    return match v {
+        JInt(n) => Some(float(n))
+        JFloat(x) => Some(x)
+        JBool(b) => Some(match b { true => 1.0, _ => 0.0 })
+        _ => None
+    }
+}
+
+# float(v): Err as Python's TypeError / ValueError message
+fn to_float(v: Json) -> Result[float, str] {
+    return match v {
+        JStr(s) => match try_parse_float(trim(s)) {
+            Ok(x) => Ok(x)
+            Err(_) => Err(format("could not convert string to float: {}", py_repr(v)))
+        }
+        _ => match num(v) {
+            Some(x) => Ok(x)
+            None => Err(format("float() argument must be a string or a real number, not '{}'", type_name(v)))
+        }
+    }
+}
+
+# int(v): floats truncated toward zero, strings parsed as decimal ints
+fn to_int(v: Json) -> Result[int, str] {
+    return match v {
+        JInt(n) => Ok(n)
+        JBool(b) => Ok(match b { true => 1, _ => 0 })
+        JFloat(x) => _trunc(x)
+        JStr(s) => match try_parse_int(trim(s)) {
+            Ok(n) => Ok(n)
+            Err(_) => Err(format("invalid literal for int() with base 10: {}", py_repr(v)))
+        }
+        _ => Err(format("int() argument must be a string, a bytes-like object or a real number, not '{}'", type_name(v)))
+    }
+}
+
+fn _trunc(x: float) -> Result[int, str] {
+    if x != x | x - x != 0.0 { return Err("cannot convert float NaN or infinity to integer") }
+    if x < 0.0 { return Ok(-int(floor(-x))) }
+    return Ok(int(floor(x)))
+}
+
+# ------------------------------------------------------------------ text: str(), repr()
+
+# repr(x) of a float: tern's str() of a float is Python's repr
+fn float_repr(x: float) -> str {
+    if x != x { return "nan" }
+    if x - x != 0.0 {
+        if x > 0.0 { return "inf" }
+        return "-inf"
+    }
+    return str(x)
+}
+
+# Python's str(v)
+fn py_str(v: Json) -> str {
+    return match v {
+        JStr(s) => s
+        _ => py_repr(v)
+    }
+}
+
+# Python's repr(v) (strings quoted as Python does: '...' unless the text has ' and no ")
+fn py_repr(v: Json) -> str {
+    return match v {
+        JNull => "None"
+        JBool(b) => match b { true => "True", _ => "False" }
+        JInt(n) => str(n)
+        JFloat(x) => float_repr(x)
+        JStr(s) => _repr_str(s)
+        JArr(xs) => {
+            let parts: list[str] = []
+            for x in xs { push(parts, py_repr(x)) }
+            "[" + join(parts, ", ") + "]"
+        }
+        JObj(ms) => {
+            let parts: list[str] = []
+            for (k, x) in ms { push(parts, _repr_str(k) + ": " + py_repr(x)) }
+            "{" + join(parts, ", ") + "}"
+        }
+    }
+}
+
+fn _repr_str(s: str) -> str {
+    let q = "'"
+    if contains(s, "'") & contains(s, "\"") == false { q = "\"" }
+    let out: list[str] = [q]
+    let run = 0
+    let i = 0
+    while i < len(s) {
+        let c = s[i]
+        let e = ""
+        if c == 92 {
+            e = "\\\\"
+        } else if c == 10 {
+            e = "\\n"
+        } else if c == 13 {
+            e = "\\r"
+        } else if c == 9 {
+            e = "\\t"
+        } else if c < 32 | c == 127 {
+            e = "\\x" + _hex2(c)
+        } else if c == q[0] {
+            e = "\\" + q
+        }
+        let k = 1
+        if c == 244 & i + 4 <= len(s) {
+            if substr(s, i, i + 4) == NUL {             # NUL's stand-in (parse)
+                e = "\\x00"
+                k = 4
+            }
+        }
+        if len(e) > 0 {
+            if run < i { push(out, substr(s, run, i)) }
+            push(out, e)
+            run = i + k
+        }
+        i = i + k
+    }
+    if run < len(s) { push(out, substr(s, run, len(s))) }
+    push(out, q)
+    return join(out, "")
+}
+
+let _HEX = "0123456789abcdef"
+
+fn _hex2(c: int) -> str {
+    let hi = bit_shr(c, 4)
+    let lo = bit_and(c, 15)
+    return _HEX[hi..hi + 1] + _HEX[lo..lo + 1]
+}
+
+fn _hex4(c: int) -> str { return _hex2(bit_shr(c, 8)) + _hex2(bit_and(c, 255)) }
+
+# ------------------------------------------------------------------ characters (Python's len and slices of str)
+
+# the number of characters (code points) in s
+fn char_len(s: str) -> int {
+    let n = 0
+    for c in s {
+        if bit_and(c, 192) != 128 { n = n + 1 }
+    }
+    return n
+}
+
+# the first n characters of s (s[:n])
+fn char_prefix(s: str, n: int) -> str {
+    let k = 0
+    let i = 0
+    while i < len(s) {
+        if bit_and(s[i], 192) != 128 {
+            if k == n { return substr(s, 0, i) }
+            k = k + 1
+        }
+        i = i + 1
+    }
+    return s
+}
+
+# ------------------------------------------------------------------ json.loads
+
+# tern strings can't hold NUL: a "\u0000" in JSON text reads as U+10FFFF (a noncharacter, not in real text), which
+# dumps writes back as "\u0000", so a NUL goes through as it does in Python (a tokenizer's piece for byte 0)
+let NUL_CP = 1114111
+let NUL = chr(NUL_CP)
+
+# json.loads(text)
+fn parse(text: str) -> Result[Json, str] {
+    if contains(text, "\\u0000") == false { return json.parse(text) }
+    let out: list[str] = []
+    let rest = text
+    while true {
+        let i = find(rest, "\\u0000")
+        if i < 0 { break }
+        let k = 0                                    # backslashes before it: an odd count escapes this one
+        while k < i && rest[i - 1 - k] == 92 { k = k + 1 }
+        push(out, substr(rest, 0, i))
+        if k % 2 == 0 {
+            push(out, "\\udbff\\udfff")
+        } else {
+            push(out, "\\u0000")
+        }
+        rest = substr(rest, i + 6, len(rest))
+    }
+    push(out, rest)
+    return json.parse(join(out, ""))
+}
+
+# ------------------------------------------------------------------ json.dumps
+
+# json.dumps(v) (ascii true: ensure_ascii, the default) or json.dumps(v, ensure_ascii=False)
+fn dumps(v: Json, ascii: logic) -> str {
+    let out: list[str] = []
+    _dump(v, ascii, out)
+    return join(out, "")
+}
+
+fn _dump(v: Json, ascii: logic, out: list[str]) {
+    match v {
+        JNull => { push(out, "null") }
+        JBool(b) => { push(out, match b { true => "true", _ => "false" }) }
+        JInt(n) => { push(out, str(n)) }
+        JFloat(x) => { push(out, _float_json(x)) }
+        JStr(s) => { push(out, quote(s, ascii)) }
+        JArr(xs) => {
+            push(out, "[")
+            for i in 0..len(xs) {
+                if i > 0 { push(out, ", ") }
+                _dump(xs[i], ascii, out)
+            }
+            push(out, "]")
+        }
+        JObj(ms) => {
+            push(out, "{")
+            for i in 0..len(ms) {
+                if i > 0 { push(out, ", ") }
+                push(out, quote(ms[i].0, ascii))
+                push(out, ": ")
+                _dump(ms[i].1, ascii, out)
+            }
+            push(out, "}")
+        }
+    }
+}
+
+fn _float_json(x: float) -> str {
+    if x != x { return "NaN" }
+    if x - x != 0.0 {
+        if x > 0.0 { return "Infinity" }
+        return "-Infinity"
+    }
+    return str(x)
+}
+
+# a JSON string literal as Python's json writes it
+fn quote(s: str, ascii: logic) -> str {
+    let n = len(s)
+    let out: list[str] = ["\""]
+    let run = 0
+    let i = 0
+    while i < n {
+        let c = s[i]
+        let plain = c >= 32 & c != 34 & c != 92 & c != 244     # (244: the lead byte of NUL's stand-in)
+        if ascii { plain = plain & c < 127 }
+        if plain {
+            i = i + 1
+        } else {
+            if run < i { push(out, substr(s, run, i)) }
+            if c >= 128 {
+                let k = 2
+                let cp = bit_and(c, 31)
+                if c >= 240 {
+                    k = 4
+                    cp = bit_and(c, 7)
+                } else if c >= 224 {
+                    k = 3
+                    cp = bit_and(c, 15)
+                }
+                for j in 1..k { cp = cp * 64 + bit_and(s[i + j], 63) }
+                if cp == NUL_CP {
+                    push(out, "\\u0000")
+                } else if ascii == false {
+                    push(out, substr(s, i, i + k))
+                } else if cp >= 65536 {
+                    let u = cp - 65536
+                    push(out, "\\u" + _hex4(55296 + bit_shr(u, 10)) + "\\u" + _hex4(56320 + bit_and(u, 1023)))
+                } else {
+                    push(out, "\\u" + _hex4(cp))
+                }
+                i = i + k
+            } else {
+                if c == 34 {
+                    push(out, "\\\"")
+                } else if c == 92 {
+                    push(out, "\\\\")
+                } else if c == 10 {
+                    push(out, "\\n")
+                } else if c == 13 {
+                    push(out, "\\r")
+                } else if c == 9 {
+                    push(out, "\\t")
+                } else if c == 8 {
+                    push(out, "\\b")
+                } else if c == 12 {
+                    push(out, "\\f")
+                } else {
+                    push(out, "\\u" + _hex4(c))
+                }
+                i = i + 1
+            }
+            run = i
+        }
+    }
+    if run == 0 & n > 0 { return "\"" + s + "\"" }
+    if run < n { push(out, substr(s, run, n)) }
+    push(out, "\"")
+    return join(out, "")
+}
+
+# ------------------------------------------------------------------ rounding
+
+# 10^k as an exact rational (any k)
+fn _pow10(k: int) -> rational {
+    let r = rational(1)
+    let t = rational(10)
+    if k < 0 { t = rational(1, 10) }
+    for _ in 0..abs(k) { r = r * t }
+    return r
+}
+
+# float(f"{x:.4g}"): x to 4 significant digits, rounded as Python formats it (half to even on the
+# exact binary value); 0, inf and nan as they are
+fn r4(x: float) -> float {
+    if x != x | x == 0.0 | x - x != 0.0 { return x }
+    let ax = abs(x)
+    let e = int(floor(log(ax) / log(10.0)))
+    let scaled = _scale(ax, 3 - e)
+    while scaled >= 10000.0 {
+        e = e + 1
+        scaled = _scale(ax, 3 - e)
+    }
+    while scaled < 1000.0 {
+        e = e - 1
+        scaled = _scale(ax, 3 - e)
+    }
+    let fl = floor(scaled)
+    let m = 0
+    if abs(scaled - fl - 0.5) > 0.000001 {
+        m = int(round(scaled))           # far from a tie: the float rounds it right
+    } else {
+        m = int(rational(ax) * _pow10(3 - e))       # exact, ties to even
+    }
+    let v = parse_float(format("{}e{}", m, e - 3))
+    if x < 0.0 { return -v }
+    return v
+}
+
+fn _scale(ax: float, k: int) -> float {
+    if k > 300 { return ax * pow(10.0, 300.0) * pow(10.0, float(k - 300)) }
+    if k < -300 { return ax * pow(10.0, -300.0) * pow(10.0, float(k + 300)) }
+    return ax * pow(10.0, float(k))
+}
+
+fn r4_json(v: Json) -> Json {
+    return match v {
+        JFloat(x) => JFloat(r4(x))
+        _ => v
+    }
+}
+
+# every float in v rounded by r4 (a new value; Python's `rounded`)
+fn rounded(v: Json) -> Json {
+    return match v {
+        JFloat(x) => JFloat(r4(x))
+        JArr(xs) => {
+            let out: list[Json] = []
+            for x in xs { push(out, rounded(x)) }
+            JArr(out)
+        }
+        JObj(ms) => {
+            let out: list[(str, Json)] = []
+            for (k, x) in ms { push(out, (k, rounded(x))) }
+            JObj(out)
+        }
+        _ => v
+    }
+}
+
+# ------------------------------------------------------------------ trimming
+
+# v with every list cut to n items (and a note of how many more) and every string to s characters
+fn shrink(v: Json, n: int, s: int) -> Json {
+    return match v {
+        JObj(ms) => {
+            let out: list[(str, Json)] = []
+            for (k, x) in ms { push(out, (k, shrink(x, n, s))) }
+            JObj(out)
+        }
+        JArr(xs) => {
+            let out: list[Json] = []
+            for i in 0..min(n, len(xs)) { push(out, shrink(xs[i], n, s)) }
+            if len(xs) > n { push(out, JStr(format("... {} more", len(xs) - n))) }
+            JArr(out)
+        }
+        JStr(t) => _shrink_str(t, s)
+        _ => v
+    }
+}
+
+fn _shrink_str(t: str, s: int) -> Json {
+    if len(t) <= s { return JStr(t) }               # (bytes >= characters)
+    let n = char_len(t)
+    if n <= s { return JStr(t) }
+    return JStr(char_prefix(t, s) + format("... ({} more characters)", n - s))
+}
+
+# v, or a shrunk copy with a `_note` when its JSON is longer than limit characters
+# (lens/mcp_server.py trimmed: a tool result in at most limit characters of JSON)
+fn trimmed(v: Json, limit: int) -> Json {
+    if len(dumps(v, true)) <= limit { return v }
+    for n in [256, 128, 64, 32, 16, 8, 4] {
+        for s in [400, 120] {
+            let t = shrink(v, n, s)
+            if len(dumps(t, true)) <= limit {
+                let note = JStr(format("trimmed to fit: lists cut to {} items, strings to {} characters; ask for less " +
+                    "(e.g. a shorter text, one layer or position) to see everything", n, s))
+                if is_obj(t) {
+                    let out: list[(str, Json)] = [("_note", note)]       # {"_note": note, **t}
+                    for (k, x) in members(t) {
+                        if k == "_note" {
+                            out[0] = (k, x)
+                        } else {
+                            push(out, (k, x))
+                        }
+                    }
+                    return obj(out)
+                }
+                return obj([("_note", note), ("result", t)])
+            }
+        }
+    }
+    let text = dumps(v, true)
+    return obj([("_note", JStr("the result was too large to return")),
+        ("preview", JStr(substr(text, 0, min(len(text), _floor_half(limit)))))])
+}
+
+fn _floor_half(n: int) -> int { return bit_shr(n, 1) }

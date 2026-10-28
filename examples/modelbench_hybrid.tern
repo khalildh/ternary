@@ -29,19 +29,30 @@
 # the decoder use its windows (HM.set_window); the name says so.
 #
 # --max-len N (N > the trained window T, e.g. 4096 / 8192 on a 1024-token checkpoint; docs/long_context_phase.md):
-# needle, tasks and lm score sequences of up to N tokens instead of cutting them to T. A sequence longer than T goes
-# through a decoder of N positions with the run's tables (rope.npy's YaRN, qlevels, window.npy): the tokens before its
-# first scored position fed (on the GPU the batched prefill), then one step per position, scored at the target
-# positions only (a 3^11 head's n x V logits at 8k would be 5.8 GB). The decoder's logits are the training forward's
-# rows bit for bit, so below T both paths give the same numbers (--tail-from K sends every sequence of more than K
-# tokens through the decoder: the tests). longctx mode "own": the checkpoint's own tables at every T (rope.npy's YaRN
+# needle, tasks and lm score sequences of up to N tokens instead of cutting them to T. --long-path batched (the
+# default): a sequence longer than T goes through the training forward on a window of up to N rows (power-of-two
+# buckets, capped at N) with the decoder's tables for N positions (rope.npy's YaRN for L over T0, else the plain table;
+# qlevels, window.npy), its attention by chunks (--attn auto); the same integers as the decoder (tests). --long-path
+# decoder (the old path): a decoder of N positions: the tokens before its first scored position fed (on the GPU the
+# batched prefill), then one step per position, scored at the target positions only (a 3^11 head's n x V logits at 8k
+# would be 5.8 GB). The decoder's logits are the training forward's rows bit for bit, so both paths give the same
+# numbers (--tail-from K sends every sequence of more than K tokens through the decoder: the tests). Generation
+# (consistency, speed) and longctx (its per-mode tables) always use the decoder. longctx mode "own": the checkpoint's own tables at every T (rope.npy's YaRN
 # for L over T0, e.g. next6's 4096 tables at 8192), what the trainer's eval uses.
 #
 # --sparse THR.npy: sparse pairs, the cube's pair thresholds (NL, F^2) int64 (docs/integer_hybrid.md "Sparse pairs"),
 # in the score forward and the decoder alike; the model's name says so.
 #
+# --attn stored | recompute | auto (default auto) [--attn-from N, default 2048] [--attn-chunk C, default 0: auto]:
+# the score forward's attention. stored: the T x T probabilities and scores of the whole window (B H T^2 x 10 bytes on
+# the GPU, about 5 B H T^2 x 8 of temporaries on the CPU: ~5 GB at T 8192 on a d768 H8 model); recompute: by chunks of
+# C query rows (HM.set_infer_attn: the GPU's attn=recompute forward kernels, the CPU's attend_rows), B H C T x 10
+# bytes; auto: recompute for the windows of T > N. The same integers either way (tests/test_modelbench_hybrid.py).
+# Contexts of T > 1024 tokens are not cached: one is kept (the last), so several long windows never coexist.
+#
 # Device: TERN_DEVICE=cpu (the default here: the tensor code) or gpu / auto (gpu kernels; the same integers).
-# Memory: ~2.5 GB with the GPU (the parameters, their half copies, six contexts), less on the CPU.
+# Memory: ~2.5 GB with the GPU (the parameters, their half copies, six contexts), less on the CPU; a T 8192 window of
+# a d768 L12 model adds ~2.5 GB of per-layer activations (recomputed attention; stored: ~6 GB more).
 
 import modelbench as B
 from modelbench import Model, Decoder
@@ -122,6 +133,15 @@ for f in [RUN + "/ropeint.npy", cfg.model + "/ropeint.npy"] {
 HM.set_rope_int(RI[0])
 # new_opts' options: YaRN's L, the run's q levels, the prefill chunk, its integer tables
 fn dopts(yarn, pf) -> list[int] { return [yarn, QL[0], pf, 0, -1, 0, RI[0]] }
+# the sparse gate on the codes (hybrid_int_train codegate=; RUN/codegate.npy or CKPT/codegate.npy): every forward of
+# the tensor code; the GPU decoder does not gate the codes yet, so such a model runs here with TERN_DEVICE=cpu
+for f in [RUN + "/codegate.npy", cfg.model + "/codegate.npy"] {
+    if file_exists(f) {
+        let g = load_tensor(f, "int64", 1)
+        HM.set_codegate(g[0], g[1], g[2])
+    }
+}
+if HM.codegate()[0] != 0 & GPU { panic("modelbench_hybrid: a model with gated codes (codegate.npy): TERN_DEVICE=cpu (the GPU decoder does not gate the codes yet)") }
 # local / global attention (hybrid_int_train window=): CKPT/window.npy or RUN/window.npy, for every forward and decoder
 let WF = [""]
 for f in [RUN + "/window.npy", cfg.model + "/window.npy"] {
@@ -197,20 +217,65 @@ let MAXB = max(parse_int(B.opt(cfg, "batch", "8")), 1)
 let TOKENS = 512
 let ctx_keys = []
 let ctxs = []
+let big_key = [0]
+let big_ctx: list[HM.Ctx] = []                    # (the one context of T > BIG_T kept)
+let BIG_T = 1024
+let ATTN = B.opt(cfg, "attn", "auto")
+if ATTN != "stored" & ATTN != "recompute" & ATTN != "auto" {
+    panic(format("modelbench_hybrid: --attn {}: stored, recompute or auto", ATTN))
+}
+let ATTN_FROM = parse_int(B.opt(cfg, "attn-from", "2048"))
+let ATTN_CHUNK = parse_int(B.opt(cfg, "attn-chunk", "0"))
+fn attn_mode(T) -> int {
+    if ATTN == "recompute" | (ATTN == "auto" & T > ATTN_FROM) { return 1 }
+    return 0
+}
+# --max-len N past the trained window T (docs/modelbench.md "Long sequences"): --long-path batched (the default) scores
+# the sequences of T < n <= N tokens with the training forward too, on windows of up to N rows (the same RoPE tables
+# as the decoder of N positions: rope.npy's YaRN for L over T0, else the plain table, extrapolated; windows, sinks,
+# q levels as everywhere; the attention by chunks past --attn-from), the decoder's integers; --long-path decoder: the
+# decoder of N positions, one step per token (the old path). --tail-from K: every sequence of more than K tokens
+# through the decoder (the tests).
+let MAXLEN = max(C.T, parse_int(B.opt(cfg, "max-len", "0")))
+let LONG_PATH = B.opt(cfg, "long-path", "batched")
+if LONG_PATH != "batched" & LONG_PATH != "decoder" {
+    panic(format("modelbench_hybrid: --long-path {}: batched or decoder", LONG_PATH))
+}
+let WMAX = C.T                                    # (the longest scoring window of the forward)
+if LONG_PATH == "batched" { WMAX = MAXLEN }
+let tail_def = C.T
+if LONG_PATH == "batched" { tail_def = MAXLEN }
+let TAIL_FROM = parse_int(B.opt(cfg, "tail-from", str(tail_def)))
 fn bucket(n) -> int {
     let b = 32
     while b < n { b = b * 2 }
-    return min(b, C.T)
+    if n <= C.T { return min(b, C.T) }
+    return min(b, WMAX)
 }
 fn rows_for(T) -> int { return min(MAXB, max(1, HM.fdiv(TOKENS, T))) }
 fn ctx_for(rows, T) -> HM.Ctx {
     let key = rows * 100000 + T
+    if T > BIG_T {
+        if len(big_ctx) > 0 & big_key[0] == key { return big_ctx[0] }
+        while len(big_ctx) > 0 { let old = pop(big_ctx) }     # (unreferenced before the next is made)
+        let X = new_ctx(rows, T)
+        push(big_ctx, X)
+        big_key[0] = key
+        return X
+    }
     for i in 0..len(ctx_keys) {
         if ctx_keys[i] == key { return ctxs[i] }
     }
-    let X = HM.ctx(Dec.with_bt(C, rows, T), GPU)
+    let X = new_ctx(rows, T)
     push(ctx_keys, key)
     push(ctxs, X)
+    return X
+}
+# a forward-only context (HM.inference_only is in force: the decoder S below) with --attn's attention for T
+fn new_ctx(rows, T) -> HM.Ctx {
+    HM.set_infer_attn(attn_mode(T), ATTN_CHUNK)
+    let X = HM.ctx(Dec.with_bt(C, rows, T), GPU)
+    HM.set_infer_attn(0, 0)
     return X
 }
 
@@ -242,8 +307,6 @@ fn forward_rows(seqs: list[tensor[int64, 1]], T) -> list[tensor[float32, 2]] {
 }
 
 # ---- long sequences (--max-len): the decoder of MAXLEN positions, made when first needed
-let MAXLEN = max(C.T, parse_int(B.opt(cfg, "max-len", "0")))
-let TAIL_FROM = parse_int(B.opt(cfg, "tail-from", str(C.T)))
 let tail_dec = [Dec.new_opts(CY, P, 1, 1, false, dopts(0, 0))]     # (a placeholder until the first long sequence)
 let tail_on = [0]
 fn tail_decoder() {
@@ -302,12 +365,12 @@ fn tail_targets(tok: tensor[int64, 1], pos: tensor[int64, 1], tgt: tensor[int64,
     tail_rows(tok, a, put)
     return out
 }
-fn is_long(n) -> logic { return n > TAIL_FROM | n > C.T }
+fn is_long(n) -> logic { return n > TAIL_FROM | n > WMAX }
 
 fn longest(seqs: list[tensor[int64, 1]]) -> int {
     let n = 0
     for s in seqs { n = max(n, len(s)) }
-    if n > C.T { panic(format("modelbench_hybrid: a sequence of {} tokens, the model's window is {}", n, C.T)) }
+    if n > WMAX { panic(format("modelbench_hybrid: a sequence of {} tokens, the scoring window is {}", n, WMAX)) }
     return n
 }
 
