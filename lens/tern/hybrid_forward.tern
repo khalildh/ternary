@@ -16,7 +16,10 @@
 #
 # Sites (HybridRef's names, integer formats and order): embed; per layer L: L.heads (the attention output O, Q16,
 # heads side by side), L.attn (o's output), L.mid (the residual after it), L.hidden (the codes c8 (B, T, 2F): x then
-# y), L.ffn (the cube's output), L.resid (the residual after the layer).
+# y), L.ffn (the cube's output), L.resid (the residual after the layer). Record-only (what lens/inspector.py's trace
+# reads; edits there are refused): L.probs (B, H, T, T) the attention probabilities (Q15; 0 off the mask), L.lens
+# (B, T, V) the logit lens (the head, logits.npy's integers, on L.resid at every position), scores (B, len(want) or T,
+# V) the head's linear scores (a flat head's logits, a two-level head's s_v = gl_g(v) + l_v; with the head).
 
 import hybrid_int_model as HM
 import hybrid_int_kernels as K
@@ -251,7 +254,7 @@ fn hscale(z: QH, B, T, H) -> tensor[int64, 4] { return reshape(contiguous(transp
 # causal attention of layer l (with its heads' windows): O = clamp(rshr(p v^, 11)) (N, D), p the Q15 softmax of
 # rshr(q k^ isq, 23) over the kept keys. On the levels: q . k^_j = s_j (q . n_j) (quantized q: s_q s_j (n_q . n_j),
 # an int8 product) and sum_j p_j v^_j = sum_j (p_j s_j) n_j, the same integers. q: the raw queries (ql = 0), else qz.
-fn attend(m: Model, l, q: tensor[int64, 2], qz: QH, k: QH, v: QH, B, T) -> tensor[int64, 2] {
+fn attend(m: Model, l, q: tensor[int64, 2], qz: QH, k: QH, v: QH, B, T) -> (tensor[int64, 2], tensor[int64, 4]) {
     let c = m.c
     let H = c.H
     let DH = c.D / H
@@ -263,16 +266,22 @@ fn attend(m: Model, l, q: tensor[int64, 2], qz: QH, k: QH, v: QH, B, T) -> tenso
     } else {
         d = (transpose(reshape(q, [B, T, H, DH]), [0, 2, 1, 3]) @ contiguous(kt)) * ks
     }
-    let t = trange(T)
-    let mask = reshape(cast(le(reshape(t, [1, T]), col(t)), "int64"), [1, 1, T, T])
-    if HM.win_local(c, l) { mask = mask * HM.win_keep(c, l, t, t) }
+    let mask = attn_mask(c, l, T)
     let s = where(mask, rshr(d * m.isq, 23), MASKED)
     let mx = reshape(tmax(s), [B, H, T, 1])
     let e = where(mask, iexp(where(mask, s - mx, 0)), 0)
     let S = reshape(tsum(e), [B, H, T, 1])
     let p = floordiv(shl(e, 15) + floordiv(S, 2), S)
     let o = rshr((p * transpose(hscale(v, B, T, H), [0, 1, 3, 2])) @ heads8(v, B, T, H), 11)
-    return clamp(reshape(contiguous(transpose(o, [0, 2, 1, 3])), [B * T, c.D]), -I32MAX, I32MAX)
+    return (clamp(reshape(contiguous(transpose(o, [0, 2, 1, 3])), [B * T, c.D]), -I32MAX, I32MAX), p)
+}
+
+# layer l's keys kept (1, H or 1, T, T): causal, and each local head's window with its sinks (HM.win_keep)
+fn attn_mask(c: HM.Cfg, l, T) -> tensor[int64, 4] {
+    let t = trange(T)
+    let mask = reshape(cast(le(reshape(t, [1, T]), col(t)), "int64"), [1, 1, T, T])
+    if HM.win_local(c, l) { mask = mask * HM.win_keep(c, l, t, t) }
+    return mask
 }
 
 # the codes of the projections p (N, 2F) Q16: per half c8 = absmax on -CQ..CQ, ac = (max << 32) / (CQ n), n =
@@ -313,12 +322,38 @@ fn cube(m: Model, l, c8: tensor[int64, 2], ac: tensor[int64, 2], F) -> tensor[in
 # The vocabulary's rows are the long axis: the logits are computed transposed, (V, N) = E (N rows)^T, so that E is
 # read once (the product x E^T reads all of E once per row of x); the same integers.
 fn head(m: Model, fq: tensor[int8, 2], fa: tensor[int64, 1]) -> tensor[int64, 2] {
-    let c = m.c
+    let (lgT, gl) = head_parts(m, fq, fa)
+    if m.c.NG == 0 { return contiguous(transpose(lgT)) }
+    return logprobs(m, lgT, gl)
+}
+# the head's products: the token logits transposed lgT (V, N) (two-level: in members order) and the group scores gl
+# (N, NG) (a flat head: (1, 1) zeros)
+fn head_parts(m: Model, fq: tensor[int8, 2], fa: tensor[int64, 1]) -> (tensor[int64, 2], tensor[int64, 2]) {
     let N = shape(fq)[0]
     let E = m.EH                                      # (two-level: the tokens in members order, group by group)
     let lgT = clamp(rshr((E.W @ transpose(fq)) * rshr(col(E.e) * reshape(fa, [1, N]), 24), 16), -I32MAX, I32MAX)
+    if m.c.NG == 0 { return (lgT, zeros("int64", [1, 1])) }
+    return (lgT, lin(fq, fa, m.G, 16, I32MAX))
+}
+# the linear scores the attributions decompose (N, V) Q16 (lens/inspector.py hybrid_head's scores): a flat head's
+# logits; a two-level head's s_v = gl_g(v) + l_v (tern/intref_head2.py scores), from lgT (V, N) in members order
+fn scores_of(m: Model, lgT: tensor[int64, 2], gl: tensor[int64, 2]) -> tensor[int64, 2] {
+    let c = m.c
     if c.NG == 0 { return contiguous(transpose(lgT)) }
-    return logprobs(m, lgT, lin(fq, fa, m.G, 16, I32MAX))
+    let N = shape(gl)[0]
+    let S = HM.fdiv(c.V, c.NG)
+    let sT = reshape(reshape(lgT, [c.NG, S, N]) + reshape(contiguous(transpose(gl)), [c.NG, 1, N]), [c.V, N])
+    return contiguous(transpose(take(sT, HM.member_pos())))
+}
+# the logit lens at layer l's output (record-only site L.lens): the head (logits.npy's integers) on the residual x
+# (N, D) of every position, written as DIR/L.lens.npy (B, T, V)
+fn save_lens(m: Model, H: HK.Hooks, l, x: tensor[int64, 2]) {
+    let (fq, fa) = inorm(x, m.gf, m.c.D0)
+    save_rows(H, format("{}.lens", l), head(m, fq, fa))
+}
+# a record-only site's rows (B n, W) as DIR/key.npy (B, n, W)
+fn save_rows(H: HK.Hooks, key: str, v: tensor[int64, 2]) {
+    save_tensor(H.out + "/" + key + ".npy", reshape(contiguous(v), [H.B, shape(v)[0] / H.B, shape(v)[1]]))
 }
 
 # a two-level head's log p(v) (N, V) from the token logits lgT (V, N) in members order and the group scores gl (N, NG)
@@ -376,7 +411,9 @@ fn forward(m: Model, H: HK.Hooks, tok: tensor[int64, 1], x0: tensor[int64, 2], s
         if m.ql > 0 { qz = quant_heads(q, m.ql, c.H) }
         let k = quant_heads(rope(cols(qkv, D, 2 * D), rp, rck, rsk, B, T, hd), c.KVQ, c.H)
         let v = quant_heads(cols(qkv, 2 * D, 3 * D), c.KVQ, c.H)
-        let O = HK.hook(H, format("{}.heads", l), gate(m, l, hq, ha, attend(m, l, q, qz, k, v, B, T)))
+        let (oatt, pa) = attend(m, l, q, qz, k, v, B, T)
+        if HK.wants(H, format("{}.probs", l)) { save_tensor(format("{}/{}.probs.npy", H.out, l), pa) }
+        let O = HK.hook(H, format("{}.heads", l), gate(m, l, hq, ha, oatt))
         let o8 = zeros("int8", [N, D])
         let ao = zeros("int64", [N])
         HM.quant(O, o8, ao)
@@ -387,13 +424,17 @@ fn forward(m: Model, H: HK.Hooks, tok: tensor[int64, 1], x0: tensor[int64, 2], s
         let c8e = HK.hook(H, format("{}.hidden", l), c8)
         let yf = HK.hook(H, format("{}.ffn", l), cube(m, l, c8e, ac, F))
         x = HK.hook(H, format("{}.resid", l), clamp(xm + yf, -I32MAX, I32MAX))
+        if HK.wants(H, format("{}.lens", l)) { save_lens(m, H, l, x) }
         t0 = tick(format("layer {}", l), t0)
     }
     if -do_head { return () }
     let xs = x
     if len(want) > 0 { xs = take(x, want_rows(want, B, T)) }
     let (fq, fa) = inorm(xs, m.gf, c.D0)
-    let lg = head(m, fq, fa)
+    let (lgT, gl) = head_parts(m, fq, fa)
+    let lg = contiguous(transpose(lgT))
+    if c.NG > 0 { lg = logprobs(m, lgT, gl) }
+    if HK.wants(H, "scores") { save_rows(H, "scores", scores_of(m, lgT, gl)) }
     t0 = tick("head", t0)
     save_logits(H, lg)
     t0 = tick("save", t0)
@@ -435,7 +476,7 @@ let GKEY: list[int] = []
 let GY: list[tensor[int32, 2]] = []              # per context: the unfused sites' scratch (N, D)
 let GZ: list[tensor[int32, 2]] = []              # per context: zeros (N, D) (the cube without its residual)
 # gpu_attn=: 0 auto (the attention stored up to T = 1024, recomputed by chunks of queries past it), 1 recompute, 2 stored
-let ATTN = [0]
+let ATTN = [0, 0]                              # [mode, the recomputed chunk of query rows (gpu_chunk=; 0: auto)]
 
 fn gctx(m: Model, B, T) -> int {
     for i in 0..len(GCTX) {
@@ -444,7 +485,7 @@ fn gctx(m: Model, B, T) -> int {
     let v = HM.cfg_vec(m.c)
     v[6] = B
     v[7] = T
-    if ATTN[0] == 1 | (ATTN[0] == 0 & T > 1024) { HM.set_infer_attn(1, 0) }   # (recomputed by chunks of queries)
+    if ATTN[0] == 1 | (ATTN[0] == 0 & T > 1024) { HM.set_infer_attn(1, ATTN[1]) }   # (recomputed by chunks of queries)
     let X = HM.ctx(HM.cfg_of(v), true)
     HM.set_infer_attn(0, 0)
     if len(GCTX) == 0 {
@@ -511,6 +552,23 @@ fn gcube_y(X: HM.Ctx, l, MC: Mat, out: tensor[int32, 2], zero: tensor[int32, 2])
     launch(K.cube_epi, HM.cdiv(N * D, 256), X.G.PART, X.G.A2[l], MC.e, zero, out, N, D, X.G.SAT)
 }
 
+# the GPU head's rows wt read back as head_parts gives them: lgT (V, n) (two-level: members order), gl (n, NG)
+fn ghead_parts(m: Model, X: HM.Ctx, wt: tensor[int64, 1]) -> (tensor[int64, 2], tensor[int64, 2]) {
+    let lgT = contiguous(transpose(cast(take(X.LOG, wt), "int64")))
+    if m.c.NG == 0 { return (lgT, zeros("int64", [1, 1])) }
+    return (take(lgT, reshape(HM.members(), [m.c.V])), cast(take(X.GL, wt), "int64"))
+}
+# the GPU's probabilities (uint16 in an int16 buffer: 2^15 reads as -2^15) as int64
+fn u16(v: tensor[int16, 1]) -> tensor[int64, 1] {
+    let w = cast(v, "int64")
+    return w + cast(lt(w, 0), "int64") * 65536
+}
+# L.probs from the GPU's buffer (B, H, T, T): the softmax writes only the kept keys, so the rest (another layer's,
+# or 0) is set to 0 by the layer's mask, as the CPU's probabilities have it
+fn save_probs(H: HK.Hooks, l, c: HM.Cfg, p: tensor[int64, 4]) {
+    save_tensor(format("{}/{}.probs.npy", H.out, l), where(attn_mask(c, l, H.T), p, 0))
+}
+
 # the forward on the GPU (as forward); false: an edit left the GPU's formats (the caller runs the CPU path)
 fn gforward(m: Model, H: HK.Hooks, tok: tensor[int64, 1], x0: tensor[int64, 2], start, want: list[int],
             do_head: logic) -> logic {
@@ -548,6 +606,9 @@ fn gforward(m: Model, H: HK.Hooks, tok: tensor[int64, 1], x0: tensor[int64, 2], 
         HM.glin(X, G.AH[3 * l], X.HA[l], HM.mi(l, 0), P.mats[HM.mi(l, 0)], X.RAW, none, [20, QKV_MAX, 0])
         launch(K.rope_tern_sg, HM.cdiv(N * c.H * 32, 256), X.RAW, X.QKV[l], X.rope.tab, X.rope.tabq, X.rope.gf[l],
                G.SKV[l], G.KN[l], N, T, c.H, X.DH, c.KVQ, HM.qlevels(), G.SAT)
+        let pk = format("{}.probs", l)
+        let pb = zeros("int64", [1, 1, 1])                # (L.probs recorded, by chunks: B H x T x T on the host)
+        if X.rc == 1 & HK.wants(H, pk) { pb = zeros("int64", [BH, T, T]) }
         if X.rc == 1 {
             let r0 = 0
             while r0 < T {
@@ -559,8 +620,15 @@ fn gforward(m: Model, H: HK.Hooks, tok: tensor[int64, 1], x0: tensor[int64, 2], 
                        X.blk, X.L, c.H, WB, wo)
                 launch(K.attn_v, [HM.cdiv(X.DH, cw), HM.cdiv(tc, 32), BH], G.PCH, G.KN[l], G.SKV[l], G.O32, G.SAT, T,
                        c.H, X.DH, cw, r0, X.TC, X.mk, X.blk, X.L, WB, wo)
+                if HK.wants(H, pk) {                  # (the chunk's rows of PCH: row bh TC + i - r0)
+                    gpu_batch_end()
+                    let ch = reshape(u16(G.PCH[0..BH * X.TC * T]), [BH, X.TC, T])
+                    for bh in 0..BH { assign(pb[bh][r0..r0 + tc], ch[bh][0..tc]) }
+                    gpu_batch_begin()
+                }
                 r0 = r0 + X.TC
             }
+            if HK.wants(H, pk) { save_probs(H, l, c, reshape(pb, [B, c.H, T, T])) }
         } else {
             let gs = [HM.kgrid(X, l, HM.cdiv(T, 32)), HM.cdiv(T, 32), BH]
             launch(K.attn_s, gs, X.QKV[l], G.KN[l], G.SKV[l], G.S, G.Z32, G.SAT, T, c.H, X.DH,
@@ -569,6 +637,11 @@ fn gforward(m: Model, H: HK.Hooks, tok: tensor[int64, 1], x0: tensor[int64, 2], 
                    c.H, WB, wo)
             launch(K.attn_v, [HM.cdiv(X.DH, cw), HM.cdiv(T, 32), BH], X.PH[l], G.KN[l], G.SKV[l], G.O32, G.SAT, T,
                    c.H, X.DH, cw, 0, T, X.mk, X.blk, X.L, WB, wo)
+            if HK.wants(H, pk) {
+                gpu_batch_end()
+                save_probs(H, l, c, reshape(u16(X.PH[l][0..BH * T * T]), [B, c.H, T, T]))
+                gpu_batch_begin()
+            }
         }
         if c.GT > 0 {                                 # the per-head output gate (HM's gpu forward: z = lin(h, L.g))
             HM.glin(X, G.AH[3 * l], X.HA[l], HM.gti(c, l), P.mats[HM.gti(c, l)], X.GZ[l], none, [16, HM.Z_MAX, 0])
@@ -597,6 +670,19 @@ fn gforward(m: Model, H: HK.Hooks, tok: tensor[int64, 1], x0: tensor[int64, 2], 
             if -ghook(H, format("{}.resid", l), X.X[l + 1]) { return false }
         }
     }
+    for l in start..c.NL {                            # the logit lens (L.lens): the head on each residual X[l + 1]
+        if HK.wants(H, format("{}.lens", l)) {
+            launch(K.norm_fwd, HM.cdiv(N * 32, 256), X.X[l + 1], P.gains[2 * c.NL].g, G.FH, X.FA, D, c.D0, N, ld)
+            HM.glin(X, G.FH, X.FA, 0, P.mats[0], X.LOG, none, [16, HI32, 0])
+            if c.NG > 0 { HM.glin(X, G.FH, X.FA, HM.hi(c), P.mats[HM.hi(c)], X.GL, none, [16, HI32, 0]) }
+            gpu_batch_end()
+            let (lgT, gl) = ghead_parts(m, X, trange(N))
+            let lg = contiguous(transpose(lgT))
+            if c.NG > 0 { lg = logprobs(m, lgT, gl) }
+            save_rows(H, format("{}.lens", l), lg)
+            gpu_batch_begin()
+        }
+    }
     if do_head {
         launch(K.norm_fwd, HM.cdiv(N * 32, 256), X.X[c.NL], P.gains[2 * c.NL].g, G.FH, X.FA, D, c.D0, N, ld)
         HM.glin(X, G.FH, X.FA, 0, P.mats[0], X.LOG, none, [16, HI32, 0])
@@ -607,10 +693,10 @@ fn gforward(m: Model, H: HK.Hooks, tok: tensor[int64, 1], x0: tensor[int64, 2], 
     if -do_head { return true }
     let wt = trange(N)
     if len(want) > 0 { wt = want_rows(want, B, T) }
-    let lg = cast(take(X.LOG, wt), "int64")
-    if c.NG > 0 {
-        lg = logprobs(m, take(contiguous(transpose(lg)), reshape(HM.members(), [c.V])), cast(take(X.GL, wt), "int64"))
-    }
+    let (lgT, gl) = ghead_parts(m, X, wt)
+    let lg = contiguous(transpose(lgT))
+    if c.NG > 0 { lg = logprobs(m, lgT, gl) }
+    if HK.wants(H, "scores") { save_rows(H, "scores", scores_of(m, lgT, gl)) }
     t0 = tick("head (host)", t0)
     save_logits(H, lg)
     return true
@@ -648,11 +734,16 @@ fn request(m: Model, av: list[str]) {
     for l in 0..c.NL {
         for s in ["heads", "attn", "mid", "hidden", "ffn", "resid"] { push(known, format("{}.{}", l, s)) }
     }
+    let ronly = ["scores"]                                # the record-only sites (the trace's: lens/inspector.py)
+    for l in 0..c.NL {
+        for s in ["probs", "lens"] { push(ronly, format("{}.{}", l, s)) }
+    }
     let edits = HK.read_edits(opt_in(av, "edits", ""))
     for s in rec {
-        if -has(known, s) { panic(format("record: no site {} (embed, or L.heads / attn / mid / hidden / ffn / resid with L in 0..{})", s, c.NL - 1)) }
+        if -has(known, s) & -has(ronly, s) { panic(format("record: no site {} (embed, scores, or L.heads / attn / mid / hidden / ffn / resid / probs / lens with L in 0..{})", s, c.NL - 1)) }
     }
     for e in edits {
+        if has(ronly, e.site) { panic(format("edits: {} is a record-only site (it can't be edited)", e.site)) }
         if -has(known, e.site) { panic(format("edits: no site {} (embed, or L.heads / attn / mid / hidden / ffn / resid with L in 0..{})", e.site, c.NL - 1)) }
     }
     let H = HK.new_hooks(edits, rec, OUT, B, T)
@@ -699,6 +790,7 @@ let CK = argv[0]
 if opt("times", "0") == "1" { TIMES[0] = 1 }
 let GA = opt("gpu_attn", "auto")
 if GA == "recompute" { ATTN[0] = 1 } else if GA == "stored" { ATTN[0] = 2 } else if GA != "auto" { panic(format("gpu_attn={}: auto, stored or recompute", GA)) }
+ATTN[1] = parse_int(opt("gpu_chunk", "0"))
 let TL = clock_ns()
 let m = load_model(CK, HM.cfg_of(load_tensor(CK + "/../cfg.npy", "int64", 1)), use_gpu(opt("device", "auto")))
 let TL2 = tick("load", TL)
@@ -712,7 +804,9 @@ if FIFO == "" {
     while true {
         let req = trim(read_file(FIFO))
         if req == "quit" { break }
+        let TQ = clock_ns()
         request(m, split(req, "\n"))
+        let TQ2 = tick("request", TQ)
         print("done")
     }
 }

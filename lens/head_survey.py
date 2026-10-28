@@ -39,9 +39,10 @@ when some C <= 16 reaches class_tv; else opaque.
 
     uv run python -m lens.head_survey --model RUN/step_NNNNN --data data/mix --seqs 256 --out runs/heads.json
 
-Models: an integer hybrid checkpoint (its attention probabilities computed exactly by the numpy reference,
-tern/intref_hybrid.py, the forward without the head: the integers inspector.trace_hybrid and the tern programs
-compute) or an integer transformer .npz (inspector.trace_int).
+Models: an integer hybrid checkpoint (its attention probabilities computed exactly: by the lens's tern forward,
+lens/tern_forward.py's record-only site L.probs, or by the numpy reference tern/intref_hybrid.py, the forward without
+the head; the integers of inspector.trace) or an integer transformer .npz (inspector.trace). --engine (else
+LENS_ENGINE): tern (the default, auto) or numpy, the same probabilities.
 """
 
 import argparse
@@ -75,14 +76,30 @@ CATEGORIES = ("rule", "fixed-blend", "content", "opaque")
 
 # ------------------------------------------------------------------ models: exact attention probabilities
 
-class HybridModel:
-    """An integer hybrid checkpoint: per layer (H, T, T) probabilities (Q15 / 2^15) of the reference forward."""
+def _tern(engine):
+    """Whether the probabilities come from the tern forward (lens/patching.py engine_of: engine, else $LENS_ENGINE;
+    auto is tern)."""
+    from lens import patching as P
+    return P.engine_of(None, engine) != "numpy"
 
-    def __init__(self, path):
+
+class HybridModel:
+    """An integer hybrid checkpoint: per layer (H, T, T) probabilities (Q15 / 2^15) of the reference forward: the
+    tern forward's L.probs (engine tern / auto, the default) or the numpy reference's (engine numpy), the same."""
+
+    def __init__(self, path, engine=None):
         from tern import intref_hybrid as IH
         from tern import intref_hybrid_decode as HD
         from chat.engine import hybrid_info
         self.IH = IH
+        self.ref = None
+        if _tern(engine):
+            from lens import tern_forward as TF
+            self.ref = TF.TernHybridRef(path)
+            self.cfg = self.ref.cfg
+            self.info = hybrid_info(str(path))
+            self.L, self.H, self.V, self.max_len = self.cfg.NL, self.cfg.H, self.cfg.V, self.cfg.T
+            return
         self.cfg, self.par = HD.load_params(str(path))
         self.W8 = {n: IH.w8(self.par[n]) for n, _, _ in IH.mat_names(self.cfg)}
         for n, _, _ in IH.mat_names(self.cfg):
@@ -92,6 +109,10 @@ class HybridModel:
         self.tables, self.tri = {}, {}
 
     def attention(self, ids):
+        if self.ref is not None:                    # the tern forward's L.probs (Q15 / 2^15: exact in float32)
+            _, rec = self.ref.forward(np.asarray([ids], np.int64), keep=[f"{l}.probs" for l in range(self.L)],
+                                      head=False)
+            return [rec[f"{l}.probs"][0].astype(np.float32) / 2.0 ** 15 for l in range(self.L)]
         from tern import intref_train as RT
         IH, cfg, par, W8 = self.IH, self.cfg, self.par, self.W8
         T, D = len(ids), cfg.D
@@ -154,24 +175,25 @@ class HybridModel:
 class IntModel:
     """An integer transformer .npz (tern/intref.py): the probabilities of inspector.trace_int."""
 
-    def __init__(self, path):
+    def __init__(self, path, engine=None):
         from chat.engine import RefBackend
         self.b = RefBackend(path)
+        self.engine = "tern" if _tern(engine) else "numpy"
         self.info = self.b.info
         self.L, self.H, self.V, self.max_len = self.info["layers"], self.info["heads"], self.info["vocab"], \
             self.info["max_len"]
 
     def attention(self, ids):
         from lens import inspector as I
-        return I.trace_int(self.b.M, list(ids)).attn
+        return I.trace(self.b, list(ids), engine=self.engine).attn
 
 
-def open_model(path):
+def open_model(path, engine=None):
     from chat.engine import is_hybrid
     if is_hybrid(path):
-        return HybridModel(path)
+        return HybridModel(path, engine)
     if str(path).endswith(".npz"):
-        return IntModel(path)
+        return IntModel(path, engine)
     raise ValueError(f"{path}: not an integer hybrid checkpoint (RUN/step_NNNNN with RUN/cfg.npy) or an integer "
                      "transformer .npz")
 
@@ -628,10 +650,10 @@ def _piece(m):
 # ------------------------------------------------------------------ driver
 
 def survey(model, data, seqs=256, seq_len=None, cal=None, min_query=1, seed=0, split="valid", thr=None,
-           tokenizer=None, log=None):
-    """Run the survey: the report (dict)."""
+           tokenizer=None, log=None, engine=None):
+    """Run the survey: the report (dict). engine: the forward that computes the probabilities (open_model)."""
     t0 = time.perf_counter()
-    m = open_model(model) if isinstance(model, (str, Path)) else model
+    m = open_model(model, engine) if isinstance(model, (str, Path)) else model
     T = int(seq_len or m.max_len)
     if T > m.max_len:
         raise ValueError(f"seq_len {T} > the model's context {m.max_len}")
@@ -692,6 +714,8 @@ def main(argv=None):
     ap.add_argument("--cal", type=int, default=None, help="calibration windows (default max(4, min(32, seqs/8)))")
     ap.add_argument("--min-query", type=int, default=1, help="first query position measured")
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--engine", default=None, choices=("tern", "numpy", "auto"),
+                    help="the forward: tern (lens/tern_forward.py) or numpy (default: LENS_ENGINE, else tern)")
     ap.add_argument("--tokenizer", default=None, help="default: the run's tokenizer.json, else DATA/tokenizer.json")
     ap.add_argument("--thr", action="append", default=[], metavar="NAME=VALUE",
                     help="override a threshold: " + ", ".join(THRESHOLDS))
@@ -704,7 +728,7 @@ def main(argv=None):
             ap.error(f"unknown threshold {k!r}")
         thr[k] = float(v)
     rep = survey(a.model, a.data, a.seqs, a.seq_len, a.cal, a.min_query, a.seed, a.split, thr, a.tokenizer,
-                 log=lambda s: print(s, file=sys.stderr, flush=True))
+                 log=lambda s: print(s, file=sys.stderr, flush=True), engine=a.engine)
     j, md = write(rep, a.out)
     s = rep["summary"]["counts"]
     print(f"{rep['layers'] * rep['heads_per_layer']} heads: " + ", ".join(f"{c} {n}" for c, n in s.items()) +
