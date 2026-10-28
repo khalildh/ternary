@@ -18,6 +18,7 @@
 #pragma clang fp contract(off)
 
 #include "rt_neon.h"
+#include "rt_x86dot.h"  // x86-64: native int8 dot products (nothing elsewhere)
 #include <fcntl.h>
 #include <math.h>
 #include <stdint.h>
@@ -172,6 +173,7 @@ static tensor_t *t_new(int64_t dtype, int64_t rank, const int64_t *shape, int ze
 // (the training tape) are never narrowed; tern/rt_tensor_gpu.c hands the int64 values to the kernels.
 void rt_batch_sync(void);
 void rt_kernel_par(int64_t n, int64_t work, void *ctx, void (*fn)(void *ctx, int64_t i));  // tern/rt.c
+int64_t rt_kernel_threads(void);
 
 typedef struct { const int64_t *src; char *dst; int64_t n, d; } narrow_job;
 #define NARROW_PART 262144
@@ -2636,9 +2638,10 @@ typedef struct {
     int64_t lb;                                      // limbs per b column
     const double *yd;                                // exact double path: b as doubles (K, N) per batch, or NULL
     uint64_t amax;                                   // ... for rows of a with max |a| <= amax
+    int yin;                                         // (x86) yl is b itself: column n of a batch at n b's stride
 } mm_t;
 
-static void mm_row_limbs(const mm_t *j, int64_t it, int64_t *xv, int8_t *xl, int64_t *po);
+static void mm_row_limbs(const mm_t *j, int64_t it, int64_t *xv, int8_t *xl, int64_t *po, int64_t n0, int64_t n1);
 
 // one output row (batch, i) into po (int64 for integer products; the output's dtype for floats)
 static void mm_row(const mm_t *j, int64_t it, char *po) {
@@ -2862,13 +2865,25 @@ static inline int f64_cheaper(int limb_products, int64_t K) {  // cost model: SD
     return limb_products * K + 480 > 12 * K;
 }
 
-static void mm_row_f64(const int64_t *xv, int64_t K, int64_t N, const double *B, double *xd, int64_t *po) {
+static int64_t mm_f64_nz(const int64_t *xv, int64_t K, double *xd) {  // the row's nonzeros into xd (causal rows: half)
     int64_t nz = 0;
     for (int64_t k = 0; k < K; k++)
-        if (xv[k]) xd[nz] = (double)xv[k], ((int64_t *)xd)[K + nz] = k, nz++;  // nonzeros (causal rows: half)
+        if (xv[k]) xd[nz] = (double)xv[k], ((int64_t *)xd)[K + nz] = k, nz++;
+    return nz;
+}
+
+// columns [c0, c1) of a row whose nz nonzeros mm_f64_nz put in xd
+static void mm_row_f64(int64_t K, int64_t N, const double *B, const double *xd, int64_t nz, int64_t *po, int64_t c0,
+                       int64_t c1) {
     const int64_t *kk = (const int64_t *)xd + K;
-    int64_t n0 = 0;
-    for (; n0 + 8 <= N; n0 += 8) {
+#if defined(__x86_64__)
+    if (rt_x86_level() > RT_X86_SIMDE) {  // (tern/rt_x86dot.h: AVX2 FMA)
+        rt_x86_f64_cols(xd, kk, nz, B, N, c0, c1, po);
+        return;
+    }
+#endif
+    int64_t n0 = c0;
+    for (; n0 + 8 <= c1; n0 += 8) {
         float64x2_t s0 = vdupq_n_f64(0.0), s1 = s0, s2 = s0, s3 = s0;
         for (int64_t i = 0; i < nz; i++) {
             float64x2_t x = vdupq_n_f64(xd[i]);
@@ -2883,15 +2898,21 @@ static void mm_row_f64(const int64_t *xv, int64_t K, int64_t N, const double *B,
         vst1q_s64(po + n0 + 4, vcvtq_s64_f64(s2));
         vst1q_s64(po + n0 + 6, vcvtq_s64_f64(s3));
     }
-    for (; n0 < N; n0++) {
+    for (; n0 < c1; n0++) {
         double t = 0.0;
         for (int64_t i = 0; i < nz; i++) t += xd[i] * B[kk[i] * N + n0];
         po[n0] = (int64_t)t;
     }
 }
 
-static void mm_row_limbs(const mm_t *j, int64_t it, int64_t *xv, int8_t *xl, int64_t *po) {
-    int64_t batch = it / j->M, i = it % j->M, N = j->N, K = j->K, Lb = j->lb;
+// A row of a for the limb path, prepared (mm_limbs_prep) into xv (the row as int64) and xl (its limbs, or the
+// double path's nonzeros), then any range of columns computed from it (mm_limbs_cols): once per row and range in
+// mm_row_limbs; on x86, a row split into chunks of columns is prepared once for all of them (mm_x86_prep).
+enum { ROW_LIMBS, ROW_F64, ROW_I64 };
+typedef struct { int64_t batch, bi, nz; int La, path; int64_t xsum[LIMB_MAX]; } mm_rowp;
+
+static void mm_limbs_prep(const mm_t *j, int64_t it, int64_t *xv, int8_t *xl, mm_rowp *p) {
+    int64_t batch = it / j->M, i = it % j->M, K = j->K, Lb = j->lb;
     const tensor_t *a = j->a, *b = j->b;
     int64_t ea = esize(a->dtype);
     const char *pa = a->data;
@@ -2914,11 +2935,34 @@ static void mm_row_limbs(const mm_t *j, int64_t it, int64_t *xv, int8_t *xl, int
     for (int64_t k = 0; k < K; k++) lo = xv[k] < lo ? xv[k] : lo, hi = xv[k] > hi ? xv[k] : hi;
     int La = a->dtype == D_TRIT || a->dtype == D_I8 ? 1 : limbs_for(lo, hi);
     uint64_t am = hi > -(lo + 1) ? (uint64_t)hi : (uint64_t)(-(lo + 1)) + 1;
+    p->batch = batch, p->bi = bi, p->La = La;
     if (j->yd && am <= j->amax && f64_cheaper(La * Lb, K)) {  // exact in doubles (every partial sum < 2^53)
-        mm_row_f64(xv, K, N, j->yd + bi * K * N, (double *)xl, po);
+        p->path = ROW_F64, p->nz = mm_f64_nz(xv, K, (double *)xl);
         return;
     }
     if (La * Lb > LIMB_WORK) {  // wide values: the int64 loop (b read in place)
+        p->path = ROW_I64;
+        return;
+    }
+    p->path = ROW_LIMBS;
+    to_limbs(xv, K, La, xl);
+#if defined(__x86_64__)
+    int lv = rt_x86_level();
+    if (lv > RT_X86_SIMDE)
+        for (int jj = 0; jj < La; jj++) p->xsum[jj] = rt_x86_sum(lv, xl + jj * K, K);
+#endif
+}
+
+static void mm_limbs_cols(const mm_t *j, const mm_rowp *p, const int64_t *xv, const int8_t *xl, int64_t *po, int64_t n0,
+                          int64_t n1) {
+    int64_t batch = p->batch, bi = p->bi, N = j->N, K = j->K, Lb = j->lb, rest;
+    int La = p->La;
+    const tensor_t *b = j->b;
+    if (p->path == ROW_F64) {
+        mm_row_f64(K, N, j->yd + bi * K * N, (const double *)xl, p->nz, po, n0, n1);
+        return;
+    }
+    if (p->path == ROW_I64) {
         int64_t eb = esize(b->dtype), bs_k = j->rb >= 2 ? b->stride[b->rank - 2] : b->stride[0];
         int64_t bs_n = j->rb >= 2 ? b->stride[b->rank - 1] : 0;
         const char *pb = b->data;
@@ -2928,21 +2972,36 @@ static void mm_row_limbs(const mm_t *j, int64_t it, int64_t *xv, int8_t *xl, int
             rest /= j->bshape[d];
             pb += x * j->bsb[d] * eb;
         }
-        for (int64_t n = 0; n < N; n++) {
+        for (int64_t n = n0; n < n1; n++) {
             uint64_t s = 0;
             for (int64_t k = 0; k < K; k++) s += (uint64_t)xv[k] * (uint64_t)ld_i(b->dtype, pb + (k * bs_k + n * bs_n) * eb);
             po[n] = (int64_t)s;
         }
         return;
     }
-    to_limbs(xv, K, La, xl);
-    const int8_t *yb = j->yl + bi * N * Lb * K;  // column (n, l) at yb + (n Lb + l) K
-    int64_t C = N * Lb, D[4 * LIMB_MAX];
-    for (int64_t n = 0; n < N; n++) po[n] = 0;
-    for (int64_t c0 = 0; c0 < C; c0 += 4) {
+    const int8_t *yb = j->yl + bi * N * Lb * K;  // column (n, l) at yb + (n Lb + l) ys
+    int64_t C = n1 * Lb, D[4 * LIMB_MAX], ys = K;
+    for (int64_t n = n0; n < n1; n++) po[n] = 0;
+#if defined(__x86_64__)
+    if (j->yin) {  // b's own columns (Lb = 1): this batch's, n at n times b's stride
+        yb = (const int8_t *)b->data, ys = j->rb >= 2 ? b->stride[b->rank - 1] : 0;
+        rest = batch;
+        for (int64_t d = j->nb - 1; d >= 0; d--) {
+            int64_t x = rest % j->bshape[d];
+            rest /= j->bshape[d];
+            yb += x * j->bsb[d];
+        }
+    }
+    int lv = rt_x86_level();
+#endif
+    for (int64_t c0 = n0 * Lb; c0 < C; c0 += 4) {
         int nc = C - c0 >= 4 ? 4 : 1;
         const int8_t *Y[4];
-        for (int c = 0; c < nc; c++) Y[c] = yb + (c0 + c) * K;
+        for (int c = 0; c < nc; c++) Y[c] = yb + (c0 + c) * ys;
+#if defined(__x86_64__)
+        if (lv > RT_X86_SIMDE) rt_x86_dots(lv, xl, K, La, Y, nc, K, p->xsum, D);  // (tern/rt_x86dot.h)
+        else
+#endif
         sdot_any(xl, K, La, nc, Y, D);
         for (int c = 0; c < nc; c++) {
             int64_t n = (c0 + c) / Lb, l = (c0 + c) % Lb;
@@ -2952,6 +3011,12 @@ static void mm_row_limbs(const mm_t *j, int64_t it, int64_t *xv, int8_t *xl, int
         }
         if (nc == 1) c0 -= 3;  // (one column at a time at the tail)
     }
+}
+
+static void mm_row_limbs(const mm_t *j, int64_t it, int64_t *xv, int8_t *xl, int64_t *po, int64_t n0, int64_t n1) {
+    mm_rowp p;
+    mm_limbs_prep(j, it, xv, xl, &p);
+    mm_limbs_cols(j, &p, xv, xl, po, n0, n1);
 }
 
 typedef struct { const tensor_t *b; int8_t *yl; double *yd; int64_t K, N, Lb, nbb, per; } yl_job;
@@ -3029,8 +3094,22 @@ static void mm_limbs_prepare(mm_t *j) {
     int64_t nbb = 1;
     for (int64_t d = 0; d < b->rank - 2; d++) nbb *= b->shape[d];
     int64_t cols = nbb * j->N;
+    int f64 = amax && !mm_f64_off() && f64_cheaper(LIMB_MAX * (int)Lb, K);
+#if defined(__x86_64__)
+    // an int8 / trit b with K contiguous (W^T of a contiguous W, a K cache's keys: a decoder's products): its
+    // columns are read where they are, nothing copied (the x86 kernels, tern/rt_x86dot.h; mm_row_limbs)
+    if (!f64 && small_int(b->dtype) && (b->rank == 1 ? b->stride[0] : b->stride[b->rank - 2]) == 1 &&
+        rt_x86_level() > RT_X86_SIMDE) {
+        j->yl = (const int8_t *)b->data;
+        j->yin = 1;
+        j->lb = 1;
+        j->yd = NULL;
+        j->amax = amax;
+        return;
+    }
+#endif
     int8_t *yl = rt_alloc_atomic((size_t)(cols * Lb * j->K) + 16);
-    double *yd = amax && !mm_f64_off() && f64_cheaper(LIMB_MAX * (int)Lb, K) ? rt_alloc_atomic(sizeof(double) * (size_t)(cols * K) + 16) : NULL;
+    double *yd = f64 ? rt_alloc_atomic(sizeof(double) * (size_t)(cols * K) + 16) : NULL;
     yl_job y = {b, yl, yd, j->K, j->N, Lb, nbb, 0};
     y.per = 65536 / (j->K * Lb + 1) + 1;
     if (cols) rt_kernel_par((cols + y.per - 1) / y.per, cols * j->K, &y, yl_item);
@@ -3040,22 +3119,131 @@ static void mm_limbs_prepare(mm_t *j) {
     j->amax = amax;
 }
 
-typedef struct { const mm_t *j; int64_t rows, per; } mm_job;
+// cs = 0: item it is rows [it * per, ...); cs > 0 (x86 only, mm_x86_plan): item it is the columns [c * cs, ...)
+// of row it / nc, c = it % nc. Boundaries from the shapes only. x86: which x86 kernels take the rows (0: none,
+// as on ARM; MM_X86_DOTS: mm_rows_x86; MM_X86_LIMBS: mm_row_limbs with them).
+typedef struct {
+    const mm_t *j;
+    int64_t rows, per, cs, nc;
+    int x86;
+    mm_rowp *rp;    // (x86, cs > 0, the limb path) every row prepared once: rp[r], its xv and xl (mm_x86_prep)
+    int64_t *pxv;   // ... at pxv + r K
+    int8_t *pxl;    // ... at pxl + r XL(K)
+} mm_job;
+#define XL(K) (16 * (K) + 16)  // bytes of a row's xl: up to 9 limb rows, or K doubles + K indices
 
-static void mm_item(void *ctx, int64_t it) {  // rows [it * per, ...): boundaries from the shapes only
+#if defined(__x86_64__)
+enum { MM_X86_DOTS = 1, MM_X86_LIMBS = 2 };
+#define MM_X86_ROWS 4  // rows of a per kernel call (each column of b loaded once for them)
+
+// rows it .. it + nr - 1 of an int8 / trit a @ b with K contiguous (mm_row's dot path; consecutive i of one
+// batch), columns [n0, n1), column n of row it + t into po[t ps + n - n0] (int64): the x86 kernels
+// (tern/rt_x86dot.h), four columns per call
+static void mm_rows_x86(const mm_t *j, int lv, int64_t it, int nr, int64_t *po, int64_t ps, int64_t n0, int64_t n1) {
+    int64_t batch = it / j->M, i = it % j->M, K = j->K;
+    const tensor_t *a = j->a, *b = j->b;
+    const int8_t *pa = (const int8_t *)a->data, *pb = (const int8_t *)b->data;  // (one byte per element)
+    int64_t rest = batch;
+    for (int64_t d = j->nb - 1; d >= 0; d--) {
+        int64_t x = rest % j->bshape[d];
+        rest /= j->bshape[d];
+        pa += x * j->bsa[d];
+        pb += x * j->bsb[d];
+    }
+    int64_t as_i = j->ra >= 2 ? a->stride[a->rank - 2] : 0, bs_n = j->rb >= 2 ? b->stride[b->rank - 1] : 0;
+    pa += i * as_i;
+    int64_t xsum[MM_X86_ROWS], D[4 * MM_X86_ROWS];
+    for (int t = 0; t < nr; t++) xsum[t] = rt_x86_sum(lv, pa + t * as_i, K);
+    for (int64_t n = n0; n < n1; n += 4) {
+        int nc = n1 - n >= 4 ? 4 : (int)(n1 - n);
+        const int8_t *Y[4];
+        for (int c = 0; c < nc; c++) Y[c] = pb + (n + c) * bs_n;
+        rt_x86_dots(lv, pa, as_i, nr, Y, nc, K, xsum, D);
+        for (int c = 0; c < nc; c++)
+            for (int t = 0; t < nr; t++) po[t * ps + n - n0 + c] = D[c * nr + t];
+    }
+}
+
+// The x86 kernels' plan for a @ b (an integer product): which rows they take (the limb path; int8 / trit
+// operands with K contiguous), the work estimate (multiply-adds, as ns: the threads' threshold TERN_PAR_MIN is in
+// estimated ns) scaled to their speed (measured on one core: 17-60 int8 multiply-adds per ns with VNNI, 11-22 with
+// AVX2, 7 when the matrix streams from memory), items of whole MM_X86_ROWS-row blocks, and
+// with fewer rows than threads (a decoder's matrix-vector products, a head's one row) each row split into 8
+// chunks of columns, so that the threads share it. (The outputs are disjoint exact sums: no boundary changes a
+// bit.)
+static void mm_x86_plan(mm_job *m, int64_t *work, int64_t *items, int lv) {
+    const mm_t *j = m->j;
+    const tensor_t *a = j->a, *b = j->b;
+    int64_t bs_k = j->rb >= 2 ? b->stride[b->rank - 2] : b->stride[0];
+    m->x86 = j->yl ? MM_X86_LIMBS
+             : small_int(a->dtype) && small_int(b->dtype) && a->stride[a->rank - 1] == 1 && bs_k == 1 ? MM_X86_DOTS
+                                                                                                      : 0;
+    if (!m->x86) return;
+    *work /= lv >= RT_X86_VNNI ? 16 : 8;
+    if (m->rows < rt_kernel_threads() && j->N >= 64) {  // 8 chunks of columns
+        int64_t cs = (j->N + 7) / 8;
+        cs = cs < 16 ? 16 : (cs + 3) / 4 * 4;
+        if (cs < j->N) {
+            m->cs = cs, m->nc = (j->N + cs - 1) / cs;
+            *items = m->rows * m->nc;
+            if (m->x86 == MM_X86_LIMBS) {  // each row's limbs made once, here, for all its chunks
+                int64_t K = j->K;
+                m->rp = malloc(sizeof(mm_rowp) * (size_t)m->rows);
+                m->pxv = malloc(sizeof(int64_t) * (size_t)(m->rows * (K ? K : 1)));
+                m->pxl = malloc((size_t)(m->rows * XL(K)));
+                for (int64_t r = 0; r < m->rows; r++) mm_limbs_prep(j, r, m->pxv + r * K, m->pxl + r * XL(K), &m->rp[r]);
+            }
+        }
+        return;
+    }
+    if (m->x86 == MM_X86_DOTS) {
+        m->per = (m->per + MM_X86_ROWS - 1) / MM_X86_ROWS * MM_X86_ROWS;
+        *items = (m->rows + m->per - 1) / m->per;
+    }
+}
+#endif
+
+static void mm_item(void *ctx, int64_t it) {
     const mm_job *m = ctx;
-    int64_t r1 = (it + 1) * m->per < m->rows ? (it + 1) * m->per : m->rows;
+    int64_t r0 = m->cs ? it / m->nc : it * m->per, r1 = m->cs ? r0 + 1 : (it + 1) * m->per < m->rows ? (it + 1) * m->per : m->rows;
     const mm_t *j = m->j;
     int64_t K = j->K, N = j->N, d = j->o->dtype, es = esize(d);
+    int64_t n0 = m->cs ? it % m->nc * m->cs : 0, n1 = m->cs && n0 + m->cs < N ? n0 + m->cs : N;
     int narrow = !is_f(d) && d != D_I64;  // cast(a @ b, d): rows computed in int64, stored saturated
+#if defined(__x86_64__)
+    if (m->rp) {  // prepared rows (mm_x86_plan): columns [n0, n1) of row r0
+        int64_t *row = narrow ? malloc(sizeof(int64_t) * (size_t)N) : NULL, *dst = narrow ? row : (int64_t *)(j->o->data + r0 * N * es);
+        mm_limbs_cols(j, &m->rp[r0], m->pxv + r0 * K, m->pxl + r0 * XL(K), dst, n0, n1);
+        if (narrow) scatter_i(d, j->o->data + (r0 * N + n0) * es, es, n1 - n0, row + n0);
+        free(row);
+        return;
+    }
+#endif
     int64_t *xv = j->yl ? malloc(sizeof(int64_t) * (size_t)(K ? K : 1)) : NULL;
-    int8_t *xl = j->yl ? malloc((size_t)(16 * K) + 16) : NULL;  // a's limb rows, or K doubles + K indices
+    int8_t *xl = j->yl ? malloc((size_t)XL(K)) : NULL;  // a's limb rows, or K doubles + K indices
+#if defined(__x86_64__)
+    int lv = rt_x86_level();
+    if (m->x86 == MM_X86_DOTS) {  // blocks of up to MM_X86_ROWS rows (one batch), columns [n0, n1)
+        int64_t w = n1 - n0, *blk = narrow ? malloc(sizeof(int64_t) * (size_t)(MM_X86_ROWS * w)) : NULL;
+        for (int64_t r = r0, nr; r < r1; r += nr) {
+            int64_t i = r % j->M;
+            nr = r1 - r < MM_X86_ROWS ? r1 - r : MM_X86_ROWS;
+            nr = j->M - i < nr ? j->M - i : nr;
+            char *po = j->o->data + r * N * es;
+            mm_rows_x86(j, lv, r, (int)nr, narrow ? blk : (int64_t *)po + n0, narrow ? w : N, n0, n1);
+            if (narrow)
+                for (int64_t t = 0; t < nr; t++) scatter_i(d, po + (t * N + n0) * es, es, w, blk + t * w);
+        }
+        free(blk);
+        return;
+    }
+#endif
     int64_t *row = narrow ? malloc(sizeof(int64_t) * (size_t)N) : NULL;
-    for (int64_t r = it * m->per; r < r1; r++) {
+    for (int64_t r = r0; r < r1; r++) {
         char *po = j->o->data + r * N * es, *dst = narrow ? (char *)row : po;
-        if (j->yl) mm_row_limbs(j, r, xv, xl, (int64_t *)dst);
+        if (j->yl) mm_row_limbs(j, r, xv, xl, (int64_t *)dst, n0, n1);
         else mm_row(j, r, dst);
-        if (narrow) scatter_i(d, po, es, N, row);
+        if (narrow) scatter_i(d, po + n0 * es, es, n1 - n0, row + n0);
     }
     free(xv);
     free(xl);
@@ -3266,9 +3454,15 @@ static int64_t matmul(const tensor_t *a, const tensor_t *b, int64_t to) {
     j.lb = lj.lb;
     j.yd = lj.yd;
     j.amax = lj.amax;
-    int64_t rows = j.batches * j.M;
-    mm_job m = {&j, rows, 65536 / (j.N * (K + 1) + 1) + 1};
-    if (rows && j.N) rt_kernel_par((rows + m.per - 1) / m.per, rows * j.N * (K + 1), &m, mm_item);
+    j.yin = lj.yin;
+    int64_t rows = j.batches * j.M, work = rows * j.N * (K + 1), items;
+    mm_job m = {&j, rows, 65536 / (j.N * (K + 1) + 1) + 1, 0, 1, 0};
+    items = (rows + m.per - 1) / m.per;
+#if defined(__x86_64__)
+    if (od == D_I64 && rt_x86_level() > RT_X86_SIMDE) mm_x86_plan(&m, &work, &items, rt_x86_level());
+#endif
+    if (rows && j.N) rt_kernel_par(items, work, &m, mm_item);
+    free(m.rp), free(m.pxv), free(m.pxl);
     if (!r) return elem_slot(o, o->data);
     return (int64_t)o;
 }
