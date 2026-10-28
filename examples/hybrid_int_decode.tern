@@ -1921,14 +1921,14 @@ fn cache_of(d: Dec, l, n) -> (tensor[int8, 3], tensor[int8, 3], tensor[int32, 3]
 # ---------------------------------------------------------------- saving and reloading the cache
 #
 # A long document prefilled once: save_cache(d, pre, ids) writes the cache of the positions fed so far (d.pos) to
-# pre_meta.npy (int64 [KV_MAGIC, pos, R, NL, D, H, KVQ, wd, kp, pb, the hash of the RoPE tables' first pos
-# positions, rope_glob]), pre_ids.npy
-# (the ids fed, row 0's: what a caller matches a later prompt's prefix against) and per layer l pre_k{l}.npy /
-# pre_v{l}.npy (the levels as the decoder stores them: the GPU's words, packed or not, or the CPU's int8 levels) and
-# pre_ks{l}.npy / pre_vs{l}.npy (the scales). load_cache(d, pre) into a decoder at position 0 of the same kind (meta
-# checked: the shapes, KVQ, the packing, pbits, the tables' rows of those positions) writes those positions and sets pos: the ids it returns
-# are then fed, and a continuation computes what one uninterrupted run computes (the cache is all that a later
-# position reads; tests/test_hybrid_decode.py test_kv_reload). Any Tmax at least pos.
+# pre_meta.npy (int64 [KV_MAGIC, pos, R, NL, D, H, KVQ, wd, kp, pb, the hash of the RoPE tables' first pos positions,
+# rope_glob]), pre_ids.npy (the ids fed, row 0's: what a caller matches a later prompt's prefix against) and per layer
+# l pre_k{l}.npy / pre_v{l}.npy (the levels as the decoder stores them: the GPU's words, packed or not, or the CPU's
+# int8 levels) and pre_ks{l}.npy / pre_vs{l}.npy (the scales). load_cache(d, pre) into a decoder at position 0 of the
+# same kind (meta checked: the shapes, KVQ, the packing, pbits, the tables' rows of those positions) writes those
+# positions and sets pos: the ids it returns are then fed, and a continuation computes what one uninterrupted run
+# computes (the cache is all that a later position reads; tests/test_hybrid_decode.py test_kv_reload). Any Tmax at
+# least pos.
 let KV_MAGIC = 1263749424
 
 fn cache_meta(d: Dec, pos) -> tensor[int64, 1] {
