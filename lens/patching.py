@@ -314,8 +314,8 @@ def _tern_reference(backend, kind):
     if cls is None:
         return None
     ref = cls(_path(backend)) if kind == "hybrid" else cls(backend)     # TernIntRef: the backend's model, max_len
-    if kind == "int" and not hasattr(ref, "M"):
-        ref.M = _int_model(backend)          # lens/explain.py reads the MLP's weights off the reference
+    if kind == "int" and getattr(backend, "M", None) is not None:
+        ref._M = backend.M                   # TernIntRef.M (lens/explain.py reads the MLP's weights): the backend's
     return ref
 
 
