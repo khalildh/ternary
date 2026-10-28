@@ -136,6 +136,7 @@ def stats(ck, T, nlong, nrec, out):
     for name, wins in sets.items():
         st = {}
         for wi, (src, w) in enumerate(wins):
+            hold()
             CTX["tok"], CTX["tgt"] = w[:-1], w[1:]
             m.final(w[:-1], win, st)
             print(f"  {name} {wi + 1}/{len(wins)} ({src}; {time.time() - t0:.0f}s, swap {LW.guard():.1f} GB)",
@@ -145,6 +146,13 @@ def stats(ck, T, nlong, nrec, out):
             json.dump(res, open(out, "w"), indent=1)
     print("wrote", out)
     show(res)
+
+
+def hold():
+    """The shared machine's hold gate: wait while runs/gpu_hold exists (another session's timings)."""
+    from ternary.paths import RUNS
+    while (RUNS / "gpu_hold").exists():
+        time.sleep(30)
 
 
 def far_copy_rows(tok, tgt):
@@ -186,6 +194,7 @@ def ablate(ck, T, nlong, nrec, out, W=512):
         res["docs"].append([kind, src, int(rows.sum())])
         res["base"].append([float(base.mean()), float(base[rows].mean()) if rows.any() else 0.0])
         for l, h in heads:
+            hold()
             W2 = win[0].copy()
             W2[l, h] = W
             lv = m.nll(tok, tgt, (W2, win[1])) / 65536.0

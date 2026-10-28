@@ -12,6 +12,7 @@ for A in zs/G36/step_03973 G36/step_00512 G6c/step_00512 G12c/step_00512 G18c/st
     N=${N//\//_}
     [ -s $G/scan/$N.json ] && continue
     [ -d $G/$A ] || { echo "missing $G/$A" >> $G/scan.log; continue; }
+    while [ -e /Volumes/PRO-G40/Code/ternary/runs/gpu_hold ]; do sleep 30; done     # (the shared GPU's hold gate)
     cd $W
     nice uv run python scripts/research/ctx256k_gpu.py $G/$A 32768 yarn=32768 pbits=auto depths=10,30,50,70,90 \
         bin=$G/bin/hybrid_int_gen_scan out=$G/scan/$N.json >> $G/scan.log 2>&1

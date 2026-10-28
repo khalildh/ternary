@@ -21,11 +21,14 @@ EVAL=${EVAL:-eval,long,recall}
 LIM=${LIM:-99}
 export TERN_DEVICE=gpu TERN_LINE_BUFFERED=1 TERN_THREADS=${TERN_THREADS:-2}
 has() { [[ ",$EVAL," == *",$1,"* ]] }
+# the shared GPU's hold gate: before each GPU job wait while runs/gpu_hold exists (another session's timings)
+hold() { while [ -e $R/runs/gpu_hold ]; do sleep 30; done }
 
 evaluate() {        # evaluate CKPT NAME
     local S=$1 O=$G/eval/$2
     mkdir -p $O
     if has eval && [ ! -s $O/eval.txt ]; then
+        hold
         {   nice $BIN/hybrid_int_train eval $S data=$P seq=8192 batch=1 attn=recompute eval_tokens=262144 \
                 valid=$P/valid.bin,$P/valid_gutenberg.bin,$P/valid_passkey.bin,$P/valid_mqar.bin,$P/valid_bookqa.bin \
                 | sed 's/^eval /eval8192 /'
@@ -35,12 +38,14 @@ evaluate() {        # evaluate CKPT NAME
         echo "eval $SECONDS" >> $O/times.txt
     fi
     if has long && [ ! -s $O/long.jsonl ]; then      # loss by position on single held-out books
+        hold
         nice $BIN/modelbench_hybrid $S --only longctx --data $P/valid.bin --longctx-data $P/valid_gutenberg.bin \
             --longctx-docs 1 --longctx-lens 8192 --longctx-seqs 8 --longctx-modes own --name "$2 long" \
             --out $O/long.tmp > $O/long.out 2>&1 && mv $O/long.tmp $O/long.jsonl
         echo "long $SECONDS" >> $O/times.txt
     fi
     if has recall && [ ! -s $O/recall.jsonl ]; then  # passkey and mqar at 8192 (99 items each; depth 10/50/90 %)
+        hold
         nice $BIN/modelbench_hybrid $S --only tasks --data $P/valid.bin --max-len 8192 \
             --tasks $R/data/tasks/next_recall_passkey_8192.jsonl,$R/data/tasks/next_recall_mqar_8192.jsonl \
             --task-limit $LIM --name "$2 recall" --out $O/recall.tmp > $O/recall.out 2>&1 && mv $O/recall.tmp $O/recall.jsonl
@@ -74,7 +79,7 @@ for A in $@; do
     case $MODE in
     zs) zeroshot $A ;;
     pilot)
-        D=$G/pilot_$A; rm -rf $D; opts $A
+        D=$G/pilot_$A; rm -rf $D; opts $A; hold
         nice perl -e 'alarm 900; exec @ARGV' $BIN/hybrid_int_train train $D stop=${PILOT:-12} ckpt_every=1000 \
             eval_tokens=16384 $OPTS 2>&1 | tee $G/pilot_$A.out | grep -E "^(train|dtrain) " | tail -4 ;;
     train)
@@ -82,6 +87,7 @@ for A in $@; do
         S=$(ls -d $D/step_* 2>/dev/null | sort | tail -1)
         STEPS=$(( TOKENS / 8192 ))
         if [ "$S" != "$D/step_$(printf %05d $STEPS)" ]; then
+            hold
             echo "== $A: train $TOKENS tokens ($(date '+%F %T'))"
             nice $BIN/hybrid_int_train train $D ckpt_every=128 eval_tokens=65536 $OPTS >> $G/$A.out 2>&1 \
                 || { echo "$A: train failed"; exit 1; }
