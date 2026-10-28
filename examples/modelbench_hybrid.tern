@@ -113,9 +113,9 @@ for f in [RUN + "/qlevels.npy", cfg.model + "/qlevels.npy"] {
     if file_exists(f) { QL[0] = load_tensor(f, "int64", 1)[0] }
 }
 HM.set_qlevels(QL[0])
-# the integer RoPE tables (hybrid_int_train rope_int=1): CKPT/ropeint.npy or RUN/ropeint.npy = [1], for every forward and
-# decoder (HM.set_rope_int, the decoder's o[6]); the name says so
-let RI = [0]
+# the RoPE tables: the integer ones, or libm's for a run trained with hybrid_int_train rope_int=0 (CKPT/ropeint.npy or
+# RUN/ropeint.npy = [0]), for every forward and decoder (HM.set_rope_int, the decoder's o[6]); the name says so
+let RI = [1]
 for f in [RUN + "/ropeint.npy", cfg.model + "/ropeint.npy"] {
     if file_exists(f) { RI[0] = load_tensor(f, "int64", 1)[0] }
 }
@@ -525,7 +525,7 @@ let name = format("int-hybrid ({} K/V, triadic FFN) d{} L{} H{} F{}", kv, C.D, C
 if SPARSE != "" { name = format("{}, sparse pairs {}", name, SPARSE) }
 if RY[0] > 0 { name = format("{}, YaRN {} over {}", name, RY[1], RY[0]) }
 if QL[0] > 0 { name = format("{}, q levels -{}..{}", name, QL[0], QL[0]) }
-if RI[0] == 1 { name = format("{}, integer RoPE tables", name) }
+if RI[0] == 0 { name = format("{}, libm RoPE tables", name) }
 if WF[0] != "" & HM.win_local(C, -1) {
     let wv = HM.win_buf(C)
     let nloc = 0

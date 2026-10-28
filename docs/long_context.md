@@ -69,14 +69,17 @@ the spec and every tern implementation equal bit for bit and every existing chec
 - `pbits=N` (`hybrid_int_gen`, the reference `Decoder(pbits=)`): the global heads' probabilities in QN instead of Q15
   (`auto`: 15 + ⌈log2(tmax/1024)⌉ ≤ 24). On next6-l8's global heads Q15 loses 0.13 % → 1.1 % → 2.1 % of a row's mass
   to rounding at 2K → 8K → 16K (`scripts/research/ctx256k.py`); QN shrinks that by ~2^(N − 15).
-- `rope_int=1`: the RoPE / YaRN tables from integers (`tern/std/ropeint.tern`), the same on every machine; a run that
-  trains with it records `ropeint.npy`. They equal glibc's libm tables but for 2 near-tie q entries in 25M at 256K.
+- The RoPE / YaRN tables from integers (`tern/std/ropeint.tern`), the same on every machine, are the default
+  everywhere; libm's (machine-dependent) only with `rope_int=0` (a run trained so keeps `ropeint.npy = [0]`). They
+  equal glibc's libm tables at every table the existing checkpoints use (to 2·L, DH 16..128) and differ in 2
+  near-tie q entries of 25M at 256K. The existing checkpoints were trained on a Mac: confirm
+  `uv run python scripts/research/ropeint_diff.py --checkpoints` prints `total differing entries: 0` there.
 - YaRN past the checkpoint's L: `tmax` > L takes L = `tmax` over the same T0 (a note says so; the output lines record
   `rope=yarn:L/T0:stretched`). next6-l8 (L 8192) with its own tables breaks right past 8K; with L = 16384 passkey 2/3 at
   16K, incl. 14.7K back.
 
 ```sh
-./build/hybrid_int_gen runs/next6-l8-final-full/step_03973 tmax=262144 pbits=auto rope_int=1 idsfile=long.npy score=s
+./build/hybrid_int_gen runs/next6-l8-final-full/step_03973 tmax=262144 pbits=auto idsfile=long.npy score=s
 ```
 
 ## Retrieval

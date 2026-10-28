@@ -41,7 +41,7 @@ def load_params(d, cfg=None):
     cfg.groups = load_groups(d) if getattr(cfg, "NG", 0) else None   # a two-level head's map (H.ckpt_kw)
     cfg.qlevels = qlevels_of(d)         # quantized queries (qlevels.npy; 0: none): H.ckpt_kw
     cfg.window = window_of(d)           # local / global attention (window.npy; None: all global): H.ckpt_kw, ckpt_lcfg
-    cfg.ropeint = ropeint_of(d)         # the integer RoPE tables (ropeint.npy; 0: libm's): H.ckpt_tables, H.ckpt_kw
+    cfg.ropeint = ropeint_of(d)         # 1: the integer RoPE tables (default), 0: libm's (ropeint.npy = [0])
     par = {}
     for n, _, _ in H.mat_names(cfg):
         par[n] = np.load(os.path.join(d, n + ".npy")).astype(I64)
@@ -84,14 +84,15 @@ def qlevels_of(d):
 
 
 def ropeint_of(d):
-    """A run whose RoPE tables are the integer ones (tern/intref_rope.py; examples/hybrid_int_train.tern rope_int=1):
-    the flag from ropeint.npy = [1] in the checkpoint directory d or its run directory (the checkpoint's first), as
-    examples/hybrid_int_gen.tern reads it; 0 without one (libm's tables, every checkpoint before the option)."""
+    """Which RoPE tables a run uses: 1 the integer ones (tern/intref_rope.py; the default, also without a file), 0 libm's
+    (machine-dependent; examples/hybrid_int_train.tern rope_int=0 writes ropeint.npy = [0]): the flag from ropeint.npy
+    in the checkpoint directory d or its run directory (the checkpoint's first), as examples/hybrid_int_gen.tern reads
+    it."""
     d = os.path.abspath(str(d))
     for f in (os.path.join(d, "ropeint.npy"), os.path.join(os.path.dirname(d), "ropeint.npy")):
         if os.path.exists(f):
             return int(np.load(f).reshape(-1)[0])
-    return 0
+    return 1
 
 
 def window_of(d):
@@ -116,7 +117,7 @@ def train_logits(cfg, par, tok, thr=None, qlevels=0, yarn=None, yarn_t0=0, windo
     if yarn is None:
         yarn, yarn_t0 = H.yarn_at(getattr(cfg, "yarn", (0, 0)), T)
     if ropeint is None:
-        ropeint = getattr(cfg, "ropeint", 0)
+        ropeint = getattr(cfg, "ropeint", 1)
     c = H.Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, 1, T, cfg.CQ, D0=cfg.D0)
     tr = H.Trainer(c, par, yarn=yarn, yarn_t0=yarn_t0, window=window, ropeint=ropeint, pbits=pbits)
     tr.thr = thr
@@ -125,9 +126,9 @@ def train_logits(cfg, par, tok, thr=None, qlevels=0, yarn=None, yarn_t0=0, windo
     return tr.forward(tok, np.zeros(T, I64))["logits"]
 
 
-def rope_tables(tmax, DH, T0, yarn=0, ropeint=0):
+def rope_tables(tmax, DH, T0, yarn=0, ropeint=1):
     """The RoPE tables of k and q (H.rope_tables: plain, or YaRN's for the target length yarn over T0 positions;
-    ropeint: the integer tables)."""
+    ropeint: 1 the integer tables, the default; 0 libm's)."""
     return H.rope_tables(tmax, DH, T0, yarn, ropeint)
 
 
@@ -137,7 +138,8 @@ class Decoder:
     yarn: 0 (the plain RoPE table, extrapolated past T) or the target length of YaRN's table (rope_tables) for a model
     trained on yarn_t0 positions (0: cfg.T; a YaRN fine-tune's rope.npy holds [yarn_t0, yarn]); None (the default):
     the checkpoint's (cfg.yarn of load_params: a YaRN fine-tune's tables, for L = tmax past its L (H.yarn_at), else
-    the plain table); ropeint: the integer RoPE tables (tern/intref_rope.py; None: the checkpoint's, cfg.ropeint);
+    the plain table); ropeint: 1 the integer RoPE tables (tern/intref_rope.py), 0 libm's (None: the checkpoint's, cfg.ropeint, 1 by
+    default);
     pbits: the probabilities' fraction bits on the global heads (default 15, the trained integers; N > 15, or "auto"
     (H.pbits_auto(tmax)): p = ((e << N) + Ss / 2) // Ss and O = rshr(sum_j p_j v^_j, 11 + N - 15), the local heads
     (window) at 15: less of the row's mass lost to rounding over long contexts, docs/integer_hybrid.md "Long contexts");
@@ -154,7 +156,7 @@ class Decoder:
         if yarn is None:
             yarn, yarn_t0 = H.yarn_at(getattr(cfg, "yarn", (0, 0)), self.tmax)
         if ropeint is None:
-            ropeint = getattr(cfg, "ropeint", 0)
+            ropeint = getattr(cfg, "ropeint", 1)
         if pbits == "auto":
             pbits = H.pbits_auto(self.tmax)
         assert H.PBITS <= pbits <= H.PBITS_MAX, f"pbits={pbits}: {H.PBITS}..{H.PBITS_MAX}"
