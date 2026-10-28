@@ -44,6 +44,7 @@ a backend's lens_engine attribute or the engine argument chooses. Edits are patc
 """
 
 import os
+import threading
 import time
 
 import numpy as np
@@ -270,6 +271,7 @@ class HybridRef:
 
 
 ENGINES = ("numpy", "tern")
+_REFS_LOCK = threading.Lock()
 
 
 def engine_of(backend=None, engine=None):
@@ -324,22 +326,19 @@ def reference(backend, engine=None):
     if k not in ("int", "hybrid"):
         raise ValueError(f"interventions need a hookable reference of the model: {backend.info.get('model')} "
                          f"({backend.name}) has none (the integer transformer and the integer hybrid have)")
-    e = engine_of(backend, engine)
-    refs = backend.__dict__.setdefault("_patching_refs", {})
-    if e in refs:
-        return refs[e]
-    ref = None
-    if e != "numpy":
-        ref = refs.get("tern") if "tern" in refs else _tern_reference(backend, k)
-        if ref is not None:
-            ref.engine = "tern"
-            refs["tern"] = ref
-    if ref is None:
-        ref = refs.get("numpy") or _numpy_reference(backend, k)
-        ref.engine = "numpy"
-        refs["numpy"] = ref
-    refs[e] = ref
-    return ref
+    key = "numpy" if engine_of(backend, engine) == "numpy" else "tern"         # (auto is tern)
+    with _REFS_LOCK:                   # (the chat server's threads: one reference, one tern server per model)
+        refs = backend.__dict__.setdefault("_patching_refs", {})
+        if key not in refs:
+            ref = _tern_reference(backend, k) if key == "tern" else None
+            if ref is not None:
+                ref.engine = "tern"
+            else:                      # numpy asked for, or no tern forward for the model (shares numpy's)
+                ref = refs.get("numpy") or _numpy_reference(backend, k)
+                ref.engine = "numpy"
+                refs["numpy"] = ref
+            refs[key] = ref
+        return refs[key]
 
 
 def close_references(backend):

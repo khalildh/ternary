@@ -66,6 +66,13 @@ def under(monkeypatch, fn):
     return out["tern"]
 
 
+@pytest.fixture(scope="module", autouse=True)
+def stop_servers():
+    """The tern servers the tests started, stopped at the end (not by a finalizer at the worker's exit)."""
+    yield
+    TF._close_all()
+
+
 @pytest.fixture(scope="module")
 def int_backend(tmp_path_factory):
     path = tmp_path_factory.mktemp("eng") / "m.npz"
