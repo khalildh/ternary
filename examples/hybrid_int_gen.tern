@@ -77,6 +77,11 @@
 #                             prints last: tokens, forward passes after the prompt's, wall ms, rep4= (the fraction of
 #                             the tokens' 4-grams seen earlier in them)
 #   oracle=ids                (tests) spec=1's drafts replaced by these tokens (by absolute position)
+#   steer=FILE.npy start=K    activation steering (docs/steering.md, lens/steer.py): FILE an int64 (NL, D) array, row l
+#                             added to the residual after layer l (clamped to +-(2^31 - 1)) at every position from
+#                             prompt index K (default 0) on: the prompt's positions >= K and every generated token
+#                             (examples/hybrid_int_decode.tern set_steer); a row of zeros: layer l not steered. Every
+#                             step path (CPU, GPU); not with diffusion=1, spec=1, remask= or check=
 #
 # The device: TERN_DEVICE=gpu or auto (the default) runs gpu kernels, TERN_DEVICE=cpu the tensor code; both compute
 # the same integers.
@@ -244,6 +249,13 @@ if opt("rcw", "") != "" { Dec.set_rcw(D, parse_int(opt("rcw", ""))) }
 if opt("split", "") != "" { Dec.set_split(D, parse_int(opt("split", ""))) }
 if opt("kvpack", "") != "" { Dec.set_kvpack(D, parse_int(opt("kvpack", ""))) }
 if opt("fuse", "") != "" { Dec.set_fuse(D, parse_int(opt("fuse", ""))) }
+if opt("steer", "") != "" {
+    if DIFF | DRAFT { panic("steer=: the step-by-step decoder only (not with diffusion=1, spec=1 or remask=)") }
+    if opt("check", "") != "" { panic("steer=: not with check= (the training forward is not steered)") }
+    Dec.set_steer(D, load_tensor(opt("steer", ""), "int64", 2), parse_int(opt("start", "0")))
+} else if opt("start", "") != "" {
+    panic("start=: the steering's first position, with steer=FILE")
+}
 if opt("qk", "") != "" {
     let ks = ["alu", "packed", "mma"]
     let k = -1
