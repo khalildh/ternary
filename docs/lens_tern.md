@@ -254,3 +254,70 @@ forward, not once per row), the attention on the levels (`q . k^` of quantized q
 counted by comparisons rather than a division per element, and threads only for kernels of at least 1 ms
 (`TERN_PAR_MIN`, which `TernHybridRef` sets: most tensors here are (T, D), and waking threads for them cost a quarter
 of the time on the loaded machine).
+
+## The integer transformer
+
+`lens/tern/int_forward.tern` is the same hookable forward for the integer transformer: what `lens/patching.py`
+`IntRef.forward` computes (tern/intref.py `forward_seq` on a batch of rows), bit for bit, with `IntRef`'s sites, the
+edits and recording of `lens/tern/hooks.tern`, and the command line, server and options above (`ids=`, `out=`,
+`edits=`, `record=`, `want=`, `head=none`, `start=` / `x0=`, `times=1`, `serve=`):
+
+```sh
+TERN_PATH=examples uv run python -m tern lens/tern/int_forward.tern MODEL.npz ids=IDS.npy [edits=...] ... out=DIR
+TERN_PATH=examples uv run python -m tern lens/tern/int_forward.tern MODEL.npz serve=FIFO
+```
+
+`MODEL.npz` is the uncompressed `.npz` of tern/intref.py `quantize_model` (what `load_imodel` and the chat's
+`RefBackend` read). The forward runs on the CPU (no GPU path); a context may be as long as the RoPE table (1024
+positions).
+
+| site | what | width |
+|---|---|---|
+| `embed` | the embedding (the residual entering layer 0), Q16 | D |
+| `L.heads` | the attention output, heads side by side, Q16, before the sub-layer norm and `o_proj` | D |
+| `L.attn` | `o_proj`'s output | D |
+| `L.mid` | the residual after that add | D |
+| `L.hidden` | SiLU(gate) · up, Q16, before the sub-layer norm and `down_proj` (recorded only when named) | F |
+| `L.ffn` | `down_proj`'s output | D |
+| `L.resid` | the residual after layer L | D |
+
+The one difference in the edits: `op` `add` saturates as the model's own residual add (`R.iadd`) does, to
+-2^31 .. 2^31 - 1 (the hybrid's is symmetric). hooks.tern takes the bounds from the forward (`HK.add_range`; the
+hybrid keeps its default), and `to_patching(edits, B, T, D, F, add_lo=I32MIN)` gives `IntRef` the same edits.
+
+The ops whose inputs are in the model's own formats are `examples/int_tensor.tern`'s (the trainer's): RoPE on the int16
+q / k and the causal attention (`IT.rope`, `IT.attend`, the RoPE rows and mask of `IT.ctx_of`). The ones that read a
+hook site are written on int64 rows in the program (the norm with its int8 quantization, the BitLinear rescale, the
+saturating adds), since an edit may put any int64 there: a residual set past int32 reaches the next norm as it is,
+as in `IntRef`.
+
+**Python.** `lens/tern_forward.py` `TernIntRef(model, max_len=None, compiled=None, persistent=True)` has `IntRef`'s
+interface (`forward(toks, edits, start, x0, want, record, keep)` → `(logits, rec)`; `kind = "int"`, `n_layers`,
+`n_heads`, `dim`, `head_dim`, `vocab`, `max_len`; also `ffn`, and `head=False` as `TernHybridRef`). `model` is a
+backend (its `model_path` and `info["max_len"]`, as `patching.reference` builds `IntRef`), a model path, or the model
+in memory (an `IntModel` or its dict, written to a temporary `.npz`). It shares `TernHybridRef`'s server, edits and
+build (`build/lens_tern/int_forward-<hash>`).
+
+**Tests.** `tests/test_lens_tern_int.py`: `TernIntRef` against `IntRef`, bit for bit, on a 3-layer random model
+(`random_float_model` + `quantize_model`), compiled and interpreted: every site with no edits, B = 1 and 2, `want=`
+subsets (negative, repeated), `start` / `x0` at each layer, `head=none`, each op at several sites (a head zeroed,
+scales of hidden units with a clip and with half-to-even rounding, adds past both int32 bounds, a residual set past
+int32, a `values_file`), the constructors (a path, a backend, a model in memory), the command line, a bad request.
+
+**Measured** on a random d256 model (4 layers, 4 heads, F 768, V 32768) on the shared x86-64 Linux container (4 cores,
+SSE4.1 through SIMDe), one row of 60 tokens with four edits (a scale on `2.hidden`, a head zeroed at `1.heads`, adds on
+`2.resid` and, saturating, `3.resid`): the logits (1, 60, 32768) and all 22 recorded sites equal `IntRef`'s, bit for
+bit. `IntRef` is plain vectorized numpy whose products run on float64 BLAS with every core, so the wall-clock gain
+depends on how loaded the machine is; the CPU time does not:
+
+| per forward | numpy `IntRef` | tern `TernIntRef` (compiled, one thread) | |
+|---|---|---|---|
+| wall, all 60 positions' logits, quiet machine (load ~1) | 100-110 ms | 80-145 ms | 0.8-1.4x |
+| wall, all 60 positions' logits, loaded (load 3-5) | 270-740 ms | 130-190 ms | 2-4x |
+| wall, the last position's (`want=[-1]`), loaded | 270-640 ms | 40-140 ms | 3-14x |
+| CPU time, all 60 positions | 1.6 s | 0.16 s | 10x |
+| CPU time, the last position | 1.45 s | 0.06 s | 23x |
+
+Where tern's time goes (`times=1`, quiet): the four layers 35-40 ms (per layer: the attention's int16 products ~3 ms,
+SwiGLU's two BitLinears ~2.5 ms), the head of 60 rows 35-40 ms (60 x 256 by 32768 x 256 int8), writing 15 MB of logits
+~10 ms; loading the model 0.1 s.

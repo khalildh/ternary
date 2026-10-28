@@ -11,7 +11,7 @@ interpreter). This script makes the directories, writes the README, compresses (
 the spec decoder's logits (tern/intref_hybrid_decode.py) and uploads. Python because these spawn processes (tar, zstd,
 xz, the tern program: tern has no process builtin), call the numpy spec and huggingface_hub.
 
-OUT of pack is a run directory: OUT/cfg.npy, groups.npy, qlevels.npy, rope.npy, tokenizer.json (the run's), and
+OUT of pack is a run directory: OUT/cfg.npy, groups.npy, qlevels.npy, rope.npy, window.npy, rope_glob.npy, diffusion.npy, tokenizer.json (the run's), and
 OUT/step_NNNNN with E.t5 (trit W8) / NAME.w8.npy (int8 W8), NAME.e.npy and the gains. unpack writes a run directory
 whose step_NNNNN holds int16 P = W8 << 8 (rshr(P, 8) = W8), the scales and gains: an inference-only checkpoint.
 """
@@ -108,7 +108,7 @@ def readme(out, step, note=""):
     a_note = f"\n{note.strip()}\n" if note else ""
     keys = ["V (vocabulary)", "D (width)", "NL (layers)", "H (heads)", "F (code width)", "KVQ (K/V levels)",
             "B (train batch)", "T (train window)", "CQ (code levels)", "DI (image features)", "D0 (base width)",
-            "NG (head groups)"]
+            "NG (head groups)", "NE (experts per layer)", "GATE (per-head output gates)"]
     rows = "\n".join(f"| {k} | {v} |" for k, v in zip(keys, cfg))
     tok = os.path.join(out, "tokenizer.json")
     import hashlib
@@ -123,7 +123,8 @@ training.
 
 ## Files
 
-- `cfg.npy`, `groups.npy`, `qlevels.npy`, `rope.npy`, `tokenizer.json`: the run's files, byte for byte
+- `cfg.npy`, `groups.npy`, `qlevels.npy`, `rope.npy`, `window.npy`, `rope_glob.npy`, `diffusion.npy`, `tokenizer.json`: the run's
+  files, byte for byte (those the run has)
 - `step_{step}/E.t5`: the tied embedding / head E's W8, all in {{-1, 0, +1}} (trit E), as packed trits: 5 trits per
   byte (`.t5`, tern/storage.py: byte = sum_i (t_i + 1) 3^i, little-endian digits, row-major)
 - `step_{step}/NAME.w8.npy`: W8 of the other {len(w8)} matrices, int8 (qkv, o, xy, C per layer; grp, proj)
@@ -253,6 +254,8 @@ def load_params_mmap(d):
     cfg.groups = HD.load_groups(d) if getattr(cfg, "NG", 0) else None
     cfg.qlevels = HD.qlevels_of(d)
     cfg.window = HD.window_of(d)
+    cfg.ropeint = HD.ropeint_of(d)
+    cfg.rope_glob = HD.rope_glob_of(d)
     par = {}
     for n, _, _ in H.mat_names(cfg):
         par[n] = np.load(os.path.join(d, n + ".npy"), mmap_mode="r")

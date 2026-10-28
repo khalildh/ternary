@@ -21,6 +21,9 @@ entry (from_patching): row an int b -> [b], a slice -> the indices it selects, a
 arrays in one tuple index pointwise in numpy (arr[[0, 1], [3, 4]] is two cells) but as a block here: give one of them
 as a list of one, or split the edit. to_patching gives the tuple form of declarative edits (callables for add /
 scale), so HybridRef runs the same edits (the tests' oracle).
+
+TernIntRef is the same for the integer transformer (lens/tern/int_forward.tern, lens/patching.py IntRef's interface;
+docs/lens_tern.md "The integer transformer"): its op add saturates as the model's iadd, to -2^31 .. 2^31 - 1.
 """
 
 import atexit
@@ -45,9 +48,13 @@ EXAMPLES = ROOT / "examples"
 SOURCES = [PROGRAM, ROOT / "lens" / "tern" / "hooks.tern", EXAMPLES / "hybrid_int_model.tern",
            EXAMPLES / "hybrid_int_kernels.tern", EXAMPLES / "int_params.tern", EXAMPLES / "trit_update.tern",
            ROOT / "tern" / "std" / "json.tern"]
+INT_PROGRAM = ROOT / "lens" / "tern" / "int_forward.tern"          # the integer transformer's (TernIntRef)
+INT_SOURCES = [INT_PROGRAM, ROOT / "lens" / "tern" / "hooks.tern", EXAMPLES / "int_tensor.tern",
+               ROOT / "tern" / "std" / "json.tern"]
+I32MIN = -(1 << 31)
 INLINE_MAX = 64            # values with more elements go to the program as an .npy file (values_file)
 _LOCK = threading.Lock()
-_LIVE = weakref.WeakSet()       # the TernHybridRefs with a server process: stopped at exit
+_LIVE = weakref.WeakSet()       # the TernHybridRefs / TernIntRefs with a server process: stopped at exit
 
 
 @atexit.register
@@ -112,31 +119,31 @@ def scratch_dir():
     return "/dev/shm" if os.path.isdir("/dev/shm") and os.access("/dev/shm", os.W_OK) else None
 
 
-def binary_path():
-    """build/lens_tern/hybrid_forward-<hash>: one binary per version of the sources and of tern's compiler, runtime
-    and std (worktrees share build/)."""
+def binary_path(program=PROGRAM, sources=SOURCES):
+    """build/lens_tern/<program>-<hash> (hybrid_forward by default): one binary per version of the sources and of
+    tern's compiler, runtime and std (worktrees share build/)."""
     h = hashlib.sha256()
     tern = ROOT / "tern"
-    for p in SOURCES + sorted([*tern.glob("*.py"), *tern.glob("*.c"), *tern.glob("*.h"), *tern.glob("*.m"),
+    for p in list(sources) + sorted([*tern.glob("*.py"), *tern.glob("*.c"), *tern.glob("*.h"), *tern.glob("*.m"),
                                *(tern / "std").glob("*.tern")]):
         h.update(p.name.encode())
         h.update(p.read_bytes())
-    return BUILD / "lens_tern" / f"hybrid_forward-{h.hexdigest()[:16]}"
+    return BUILD / "lens_tern" / f"{Path(program).stem}-{h.hexdigest()[:16]}"
 
 
-def build_binary():
-    """Compile the program unless this version is built; the binary's path."""
-    out = binary_path()
+def build_binary(program=PROGRAM, sources=SOURCES):
+    """Compile the program (hybrid_forward.tern by default) unless this version is built; the binary's path."""
+    out = binary_path(program, sources)
     with _LOCK:
         if out.exists():
             return out
         out.parent.mkdir(parents=True, exist_ok=True)
         tmp = out.with_name(f"{out.name}.{os.getpid()}.tmp")
         r = subprocess.run([sys.executable, "-c", "import sys; from tern.compiler import build; "
-                            "build(open(sys.argv[1]).read(), sys.argv[2], sys.argv[1])", str(PROGRAM), str(tmp)],
+                            "build(open(sys.argv[1]).read(), sys.argv[2], sys.argv[1])", str(program), str(tmp)],
                            cwd=ROOT, env=env(), capture_output=True, text=True)
         if r.returncode != 0:
-            raise RuntimeError(f"building {PROGRAM.name} failed:\n{r.stderr[-3000:]}")
+            raise RuntimeError(f"building {Path(program).name} failed:\n{r.stderr[-3000:]}")
         os.replace(tmp, out)
     return out
 
@@ -198,11 +205,12 @@ def _ix(lst, n, shape):
     return (np.arange(n) if lst is None else np.asarray(lst, I64)).reshape(shape)
 
 
-def to_patching(edits, B, T, D, F2):
+def to_patching(edits, B, T, D, F2, add_lo=-I32MAX):
     """lens/patching.py's tuple form of declarative edits, {key: [(rows, pos, cols, val)]}, for a batch (B, T) of a
-    model of width D and 2F codes: the indices as broadcasting arrays (nr, 1, 1), (1, np, 1), (1, 1, nc) (so numpy
-    selects the block) and val a callable on the block. HybridRef.forward runs them at the same hooks (the tests'
-    oracle)."""
+    model of width D and L.hidden of width F2 (the hybrid's 2F codes, the integer transformer's F): the indices as
+    broadcasting arrays (nr, 1, 1), (1, np, 1), (1, 1, nc) (so numpy selects the block) and val a callable on the
+    block. HybridRef.forward (IntRef.forward) runs them at the same hooks (the tests' oracle). add_lo: op add's lower
+    bound, -(2^31 - 1) (the hybrid's clampc), or -2^31 for the integer transformer (its iadd, I32MIN)."""
     out = {}
     for e in map(check_edit, edits or ()):
         W = F2 if e["site"].endswith(".hidden") else D
@@ -211,7 +219,7 @@ def to_patching(edits, B, T, D, F2):
             if e["op"] == "set":
                 return np.broadcast_to(e["values"], cur.shape)
             if e["op"] == "add":
-                return np.clip(cur + e["values"], -I32MAX, I32MAX)
+                return np.clip(cur + e["values"], add_lo, I32MAX)
             return np.clip(np.rint(cur * e["alpha"]), -e["clip"], e["clip"]).astype(I64)
         out.setdefault(e["site"], []).append((_ix(e["rows"], B, (-1, 1, 1)), _ix(e["pos"], T, (1, -1, 1)),
                                               _ix(e["cols"], W, (1, 1, -1)), val))
@@ -238,44 +246,29 @@ def from_patching(edits):
 
 # ------------------------------------------------------------------ the forward
 
-class TernHybridRef:
-    """lens/patching.py HybridRef's interface on lens/tern/hybrid_forward.tern. ckpt: a checkpoint directory
-    (RUN/step_NNNNN, cfg.npy in RUN). compiled: None = compiled when the build works, else the interpreter.
-    persistent: keep one process with the model loaded (serve=FIFO) for every forward (default), else a process per
-    forward (the one-shot command line). device: "gpu" (the trainer's Metal kernels; in the interpreter their
-    simulation, slow: tiny models), "cpu" (the tensor code, the reference), or "auto" (default): the GPU when the
-    program runs compiled and Metal is there (macOS on Apple Silicon), else the CPU. The integers are the same.
-    gpu_attn: the GPU's attention "stored" (B H T T probabilities), "recompute" (by chunks of queries, nothing
-    stored) or "auto" (stored up to T = 1024)."""
-    kind = "hybrid"
+class _TernRef:
+    """What TernHybridRef and TernIntRef share: the program's process (a server per instance, or one per forward), the
+    arrays through .npy files, the forward's options. A subclass sets program, ckpt (the model's path, the program's
+    first argument), cmd, opts, dim, persistent and the server's fields (_init_server)."""
+    program = PROGRAM
 
-    def __init__(self, ckpt, compiled=None, persistent=True, device="auto", gpu_attn="auto"):
-        from tern import intref_hybrid as IH
-        self.ckpt = str(Path(ckpt).resolve())
-        cfg = IH.Cfg.load(str(Path(self.ckpt).parent))
-        self.cfg = cfg
-        self.n_layers, self.n_heads, self.dim = cfg.NL, cfg.H, cfg.D
-        self.head_dim, self.vocab, self.max_len = cfg.DH, cfg.V, cfg.T
+    def _command(self, compiled, program, sources):
+        """The program's command: its binary (built when needed), or the interpreter where compiling fails
+        (compiled=False asks for it)."""
         self.cmd = None
         if compiled is None or compiled:
             try:
-                self.cmd = [str(build_binary())]
+                self.cmd = [str(build_binary(program, sources))]
             except (RuntimeError, OSError) as err:
                 if compiled:
                     raise
                 print(f"lens.tern_forward: compiling failed, using the interpreter ({str(err)[:200]})",
                       file=sys.stderr)
         if self.cmd is None:
-            self.cmd = [sys.executable, "-m", "tern", str(PROGRAM)]
+            self.cmd = [sys.executable, "-m", "tern", str(program)]
         self.compiled = self.cmd[0] != sys.executable
-        if device not in ("auto", "gpu", "cpu"):
-            raise ValueError(f"device {device!r}: auto, gpu or cpu")
-        if device == "auto":
-            from tern import target
-            device = "gpu" if self.compiled and target.METAL else "cpu"
-        self.device = device
-        self.opts = [f"device={device}", f"gpu_attn={gpu_attn}"]
-        self.name = ("tern-compiled" if self.compiled else "tern-interpreter") + f"-{device}"
+
+    def _init_server(self, persistent):
         self.persistent = persistent
         self._proc = self._dir = self._err = None
         self._lines, self.ran_on = [], None
@@ -299,7 +292,7 @@ class TernHybridRef:
         self._err.seek(0)
         err = self._err.read()[-3000:]
         self.close()
-        return RuntimeError(f"{PROGRAM.name} (serve) ended:\n{err}")
+        return RuntimeError(f"{self.program.name} (serve) ended:\n{err}")
 
     def _wait(self, word):
         """Read the server's stdout up to the line word; the lines before it (notes, times=1) -> self._lines."""
@@ -372,7 +365,7 @@ class TernHybridRef:
         if not self.persistent:
             r = subprocess.run([*self.cmd, self.ckpt, *opts, *self.opts], cwd=ROOT, env=env(), capture_output=True, text=True, check=False)
             if r.returncode != 0:
-                raise RuntimeError(f"{PROGRAM.name} failed ({r.returncode}):\n{r.stderr[-3000:]}")
+                raise RuntimeError(f"{self.program.name} failed ({r.returncode}):\n{r.stderr[-3000:]}")
             self._lines = r.stdout.splitlines()
             return
         with self._lock:
@@ -425,3 +418,81 @@ class TernHybridRef:
             lg = np.load(f"{out}/logits.npy") if head else None
             rec = {f.stem: np.load(f) for f in Path(out).glob("*.npy") if f.stem != "logits"}
         return lg, rec
+
+
+class TernHybridRef(_TernRef):
+    """lens/patching.py HybridRef's interface on lens/tern/hybrid_forward.tern. ckpt: a checkpoint directory
+    (RUN/step_NNNNN, cfg.npy in RUN). compiled: None = compiled when the build works, else the interpreter.
+    persistent: keep one process with the model loaded (serve=FIFO) for every forward (default), else a process per
+    forward (the one-shot command line). device: "gpu" (the trainer's Metal kernels; in the interpreter their
+    simulation, slow: tiny models), "cpu" (the tensor code, the reference), or "auto" (default): the GPU when the
+    program runs compiled and Metal is there (macOS on Apple Silicon), else the CPU. The integers are the same.
+    gpu_attn: the GPU's attention "stored" (B H T T probabilities), "recompute" (by chunks of queries, nothing
+    stored) or "auto" (stored up to T = 1024)."""
+    kind = "hybrid"
+
+    def __init__(self, ckpt, compiled=None, persistent=True, device="auto", gpu_attn="auto"):
+        from tern import intref_hybrid as IH
+        self.ckpt = str(Path(ckpt).resolve())
+        cfg = IH.Cfg.load(str(Path(self.ckpt).parent))
+        self.cfg = cfg
+        self.n_layers, self.n_heads, self.dim = cfg.NL, cfg.H, cfg.D
+        self.head_dim, self.vocab, self.max_len = cfg.DH, cfg.V, cfg.T
+        self._command(compiled, PROGRAM, SOURCES)
+        if device not in ("auto", "gpu", "cpu"):
+            raise ValueError(f"device {device!r}: auto, gpu or cpu")
+        if device == "auto":
+            from tern import target
+            device = "gpu" if self.compiled and target.METAL else "cpu"
+        self.device = device
+        self.opts = [f"device={device}", f"gpu_attn={gpu_attn}"]
+        self.name = ("tern-compiled" if self.compiled else "tern-interpreter") + f"-{device}"
+        self._init_server(persistent)
+
+
+class TernIntRef(_TernRef):
+    """lens/patching.py IntRef's interface on lens/tern/int_forward.tern (the integer transformer, tern/intref.py
+    forward_seq; docs/lens_tern.md "The integer transformer"). model: a backend (chat.engine RefBackend: its
+    model_path and info["max_len"], as patching.reference builds IntRef), the path of a quantize_model .npz, or the
+    model in memory (an R.IntModel or its dict: written to a temporary .npz the program reads). max_len: the longest
+    context (default: the backend's, else the RoPE table's positions). compiled, persistent: as TernHybridRef. The
+    forward is the CPU's. Edits as TernHybridRef's, but op add saturates as the model's iadd does: to
+    -2^31 .. 2^31 - 1 (to_patching(..., add_lo=I32MIN) gives IntRef the same)."""
+    kind = "int"
+    program = INT_PROGRAM
+
+    def __init__(self, model, max_len=None, compiled=None, persistent=True):
+        self._npz = None
+        path = getattr(model, "model_path", None)
+        if path is None and isinstance(model, (str, os.PathLike)):
+            path = model
+        if path is None:                      # in memory: an IntModel (or a backend holding one, .M) or its dict
+            m = getattr(model, "M", model)
+            m = getattr(m, "m", m)
+            self._npz = tempfile.TemporaryDirectory(prefix="lens_tern_int_")
+            path = f"{self._npz.name}/model.npz"
+            np.savez(path, **{k: np.asarray(v) for k, v in m.items()})
+        self.ckpt = str(Path(path).resolve())
+        z = np.load(self.ckpt)
+        self.n_layers, self.n_heads = int(z["n_layers"]), int(z["n_heads"])
+        self.vocab, self.dim = z["embed.q"].shape
+        self.head_dim = self.dim // self.n_heads
+        self.ffn = z["layers.0.gate.codes"].shape[0] if self.n_layers else 0
+        positions = z["rope"].size // self.head_dim
+        info = getattr(model, "info", None)
+        if max_len is None:
+            max_len = int(info["max_len"]) if isinstance(info, dict) and "max_len" in info else positions
+        self.max_len = int(max_len)
+        self._command(compiled, INT_PROGRAM, INT_SOURCES)
+        self.device = "cpu"
+        self.opts = []
+        self.name = "tern-compiled-cpu" if self.compiled else "tern-interpreter-cpu"
+        self._init_server(persistent)
+
+    def __del__(self):
+        try:
+            self.close()
+            if self._npz is not None:
+                self._npz.cleanup()
+        except Exception:
+            pass

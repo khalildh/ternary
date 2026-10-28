@@ -170,8 +170,12 @@ def test_mcp_hidden_tools_and_trimming(served):
 
 
 def test_mcp_json_registered():
+    """.mcp.json runs the MCP server written in tern through its launcher (docs/chat.md, MCP server); the Python server
+    (python -m lens.mcp_server) answers the same and stays Ask Claude's (chat/claude.py)."""
     cfg = json.loads((ROOT / ".mcp.json").read_text())["mcpServers"]["ternary-inspector"]
-    assert cfg["command"] == "uv" and cfg["args"] == ["run", "python", "-m", "lens.mcp_server"]
+    assert cfg["command"] == "bash" and cfg["args"] == ["scripts/mcp_tern.sh"]
+    launcher = (ROOT / "scripts" / "mcp_tern.sh").read_text()
+    assert "lens/tern/mcp_server.tern" in launcher and 'exec "$bin"' in launcher
 
 
 # ------------------------------------------------------------------ /api/claude
