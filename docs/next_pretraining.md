@@ -551,11 +551,19 @@ better, 5.8 sd**. The decomposition is exact:
       B gains from the 1.552 extra token-doublings it buys ..... 0.1879   (0.121 / doubling, measured)
       net to the shallow model ................................. 0.0634
 
-At a one-hour budget, **tokens beat depth**. The caution is that only the *shallow* slope is measured (two points,
-25M and 73.3M); D has one point. If the two loss-vs-token curves are parallel the 0.063 never closes and shallow
-wins at every budget, but a deep slope merely **14 % steeper** flips the answer at a 10x budget, which is well
-inside the plausible range. A d256 L16 run at 73.3M tokens is in flight to settle it; until then treat "tokens
-beat depth" as provisional for anything much longer than an hour.
+At a one-hour budget, **tokens beat depth -- and only at a one-hour budget.** The deep slope has since been
+measured and it is **22 % steeper**: d256 L16 goes 5.2171 -> 4.9771 over the same 1.552 doublings, which is
+0.1546 per doubling against the shallow model's 0.1263 (difference +0.0283 +- 0.0096, 3.0 sd). The 0.063 is
+therefore not a fixed gap; it closes at 0.0283 per doubling of wall-clock. Extrapolating B to D-WALL's 11402 s
+(217M tokens) puts it at ~4.952 against D's measured 4.977 -- shallow still ahead, but by 0.025 rather than
+0.063, with the **crossover near 6 h**.
+
+So **do not carry "tokens beat depth" into the pretrain**. It is a fact about runs of about an hour, and the
+planned run is far past the crossover; at that end of the scale the deeper model is the better buy per second,
+not the worse one. Three caveats keep this from being settled: both slopes are two-point fits, the slope
+difference is 3 sd rather than overwhelming, and the crossover estimate extrapolates B threefold. A direct run
+of d256 L4 at 216.7M tokens -- B given D-WALL's exact wall-clock -- is measuring that last point rather than
+trusting the extrapolation.
 
 **Layers are not idle, but the bigram floor is still unmeasured.** The depth curve at d256 and a fixed 45.3M
 embedding, 25M tokens, val on 205k (not the 2M column above):
