@@ -2915,6 +2915,10 @@ fn gpu_run(X: Ctx, P: Params, tok: tensor[int64, 1], emb: logic, head: logic) {
             launch(K.attn_v, [cdiv(X.DH, cw), cdiv(T, 32), BH], PRf, G.KN[l], G.SKV[l], G.O32, G.SAT, T, c.H, X.DH, cw, 0,
                    T, X.mk, X.blk, X.L, WB, wo)
         }
+        if c.GT > 0 {                                 # the per-head output gate: z = lin(h, L.g), O_h m_h (gate_fwd)
+            glin(X, G.AH[3 * l], X.HA[l], gti(c, l), P.mats[gti(c, l)], X.GZ[l], none, [16, Z_MAX, 0])
+            launch(K.gate_fwd, cdiv(N * D, 256), G.O32, X.GZ[l], X.GM[l], X.OG[l], N, c.H, X.DH, G.SAT)
+        }
         launch(K.quant, cdiv(N * 32, 256), G.O32, G.AH[3 * l + 1], X.OA[l], D, N, ld)
         glin(X, G.AH[3 * l + 1], X.OA[l], mi(l, 1), P.mats[mi(l, 1)], X.XM[l], X.X[l], [16, HI32, 1])
         launch(K.norm_fwd, cdiv(N * 32, 256), X.XM[l], P.gains[gi(l, 1)].g, G.AH[3 * l + 2], X.MA[l], D, c.D0, N, ld)
@@ -3036,6 +3040,9 @@ fn gpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int64, 1], t, seed) {
         let MO = P.mats[mi(l, 1)]
         gdx(X, Bw.DX2, mi(l, 1), MO, Bw.DO, prng_key(se, 256 * t + 2 * (j + 1)), 0)
         if fr { gdw(X, Bw.DX2, X.OA[l], G.AH[3 * l + 1], [D, 24], MO, prng_key(se, 256 * t + 2 * (j + 1) + 1), 0) }
+        if c.GT > 0 {                                 # through the gate: the ungated O's gradient, dz (gate_bwd)
+            launch(K.gate_bwd, cdiv(N * c.H, 64), Bw.DO, X.OG[l], X.GM[l], Bw.DZ, N, c.H, X.DH, G.SAT)
+        }
         if X.rc == 1 {
             # the recomputed attention: per chunk of TC query rows the scores again, P from the forward's m and Ss, dP,
             # dS', the chunk's dQ rows, and its parts of dK^ / dV^ (into KH / KL; attn_fin rounds them)
@@ -3078,6 +3085,12 @@ fn gpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int64, 1], t, seed) {
         let MQKV = P.mats[mi(l, 0)]
         gdx(X, Bw.DQKV, mi(l, 0), MQKV, Bw.DH, prng_key(se, 256 * t + 2 * j), 0)
         if fr { gdw(X, Bw.DQKV, X.HA[l], G.AH[3 * l], [D, 24], MQKV, prng_key(se, 256 * t + 2 * j + 1), 0) }
+        if c.GT > 0 {                                 # the gate's lin: h's gradient through L.g, L.g's gradient
+            let MG = P.mats[gti(c, l)]
+            let sg = seed + 5 * 4294967296
+            gdx_add(X, Bw.DZ, gti(c, l), MG, Bw.DH, prng_key(sg, 256 * t + 2 * l))
+            if fr { gdw(X, Bw.DZ, X.HA[l], G.AH[3 * l], [D, 24], MG, prng_key(sg, 256 * t + 2 * l + 1), 0) }
+        }
         gnorm_bwd(X, X.X[l], P.gains[gi(l, 0)], Bw.DH, Bw.DX, Bw.DX2, 1)
         l = l - 1
     }

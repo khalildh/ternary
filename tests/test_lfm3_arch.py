@@ -304,10 +304,14 @@ GATE_TRAIN = [
     ("cpu", [70, 32, 2, 2, 6, 4, 2, 20], None, [], {}),
     ("cpu", [70, 32, 2, 2, 6, 1, 2, 20], [[0, 4], [0, 0]], ["rope_glob=partial", "rope_glob_theta=1000000", "qlevels=4"],
      dict(rope_glob=RG["partial"], qlevels=4)),
+    ("gpu", [70, 32, 2, 2, 6, 4, 2, 20], None, [], {}),
+    ("gpu", [70, 32, 2, 2, 6, 4, 1, 40], [[0, 9], [0, 0]], ["rope_glob=none", "attn=recompute", "attn_chunk=32"],
+     dict(rope_glob=RG["none"], attn="recompute", attn_chunk=32)),
 ]
 
 
-@pytest.mark.parametrize("device,cfg,heads,extra,kw", GATE_TRAIN, ids=["cpu", "cpu-win-partial-q4"])
+@pytest.mark.parametrize("device,cfg,heads,extra,kw", GATE_TRAIN,
+                         ids=["cpu", "cpu-win-partial-q4", "sim", "sim-win-none-rc"])
 def test_gate_trainer(tmp_path, device, cfg, heads, extra, kw):
     """gate=1 trained 3 steps (the gates move off zero after the first): the tern trainer's step lines and every state
     array (the gates' too) equal the spec's."""

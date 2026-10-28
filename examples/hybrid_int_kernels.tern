@@ -387,6 +387,60 @@ gpu kernel cube_epi(PART: buf[int32], A2: buf[int64], e: buf[int64], XM: buf[int
     add_cnt(SAT, 1, ns)
 }
 
+# ---------------------------------------------------------------- per-head output gates
+
+# m = 2 sigma(z) in Q15 of z (Q16) (tern/intref_hybrid.py gate_mul): e = iexp(-|z|), den = iexp(0) + e, z >= 0:
+# (iexp(0) 2^16 + den / 2) // den, else (e 2^16 + den / 2) // den
+gpu fn gate_m(z: int64) -> int64 {
+    let e = iexp(0 - abs(z))
+    let den = e + 1073682383
+    let num = select(z >= 0, int64(70364848652288), e * 65536)
+    return floordiv(num + floordiv(den, 2), den)
+}
+
+# the gate of one layer, a thread per element of O (N x D, Q16; hybrid_int_model.tern gate_fwd): head h's m from z
+# (GZ, N x H) into GM, the ungated O into OG, O = clamp(rshr(O m, 15)) in place (counted in SAT[1])
+gpu kernel gate_fwd(O: buf[int32], GZ: buf[int32], GM: buf[int64], OG: buf[int32], N: uint32, H: uint32, DH: uint32,
+                    SAT: buf[atomic_uint32]) group 256 {
+    let i = global_id()
+    let ns: uint32 = 0
+    if i < N * H * DH {
+        let nh = floordiv(i, DH)
+        let m = gate_m(int64(GZ[nh]))
+        if floormod(i, DH) == 0 { GM[nh] = m }
+        OG[i] = O[i]
+        let y = rshr(int64(O[i]) * m, 15)
+        ns = clampn(y, 2147483647)
+        O[i] = int32(clamp(y, -2147483647, 2147483647))
+    }
+    add_cnt(SAT, 1, ns)
+}
+
+# the gate's backward, a thread per (row, head) (hybrid_int_model.tern gate_bwd): dm = satc(sum_d rshr(dO' O, 16)),
+# dz = satc(rshr(dm m (2^16 - m), 31)) into DZ (N x H), dO = satc(rshr(dO' m, 15)) in place of DO (counted in SAT[0])
+gpu kernel gate_bwd(DO: buf[int32], OG: buf[int32], GM: buf[int64], DZ: buf[int32], N: uint32, H: uint32, DH: uint32,
+                    SAT: buf[atomic_uint32]) group 64 {
+    let i = global_id()
+    let ns: uint32 = 0
+    if i < N * H {
+        let m = GM[i]
+        let b = uint64(i) * uint64(DH)
+        let dm = int64(0)
+        for d in uint32(0)..DH { dm = dm + rshr(int64(DO[b + uint64(d)]) * int64(OG[b + uint64(d)]), 16) }
+        ns = clampn(dm, 2147483647)
+        dm = clamp(dm, -2147483647, 2147483647)
+        let dz = rshr(dm * (m * (65536 - m)), 31)
+        ns = ns + clampn(dz, 2147483647)
+        DZ[i] = int32(clamp(dz, -2147483647, 2147483647))
+        for d in uint32(0)..DH {
+            let y = rshr(int64(DO[b + uint64(d)]) * m, 15)
+            ns = ns + clampn(y, 2147483647)
+            DO[b + uint64(d)] = int32(clamp(y, -2147483647, 2147483647))
+        }
+    }
+    add_cnt(SAT, 0, ns)
+}
+
 # ---------------------------------------------------------------- attention
 
 # One thread per (row n, head h) of RAW (N x 3D, Q12): q and k RoPE'd (Q14 tables (T, DH / 2, 2): tabq for q, tab for
