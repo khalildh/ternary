@@ -128,8 +128,7 @@ HM.set_qlevels(QL[0])
 # the tensor code; the GPU decoder does not gate the codes yet, so such a model runs here with TERN_DEVICE=cpu
 for f in [RUN + "/codegate.npy", cfg.model + "/codegate.npy"] {
     if file_exists(f) {
-        let g = load_tensor(f, "int64", 1)
-        HM.set_codegate(g[0], g[1], g[2])
+        HM.set_codegate_rec(load_tensor(f, "int64", 1))
     }
 }
 if HM.codegate()[0] != 0 & GPU { panic("modelbench_hybrid: a model with gated codes (codegate.npy): TERN_DEVICE=cpu (the GPU decoder does not gate the codes yet)") }

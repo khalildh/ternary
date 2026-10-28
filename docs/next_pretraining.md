@@ -315,7 +315,8 @@ So the code space holds clean directions, but not along its coordinates. A per-c
 rotation symmetry, as ReLU / GELU do in a standard MLP. The hope is that the raw coordinates then become as clean as
 the SAE features, at little or no loss cost.
 
-**Variants** (`codegate=topk:K | relu`, `codegate_pos=post | pre`; kept in RUN/codegate.npy as [mode, K, pos]).
+**Variants** (`codegate=topk:K | relu | poly:A | leaky`, `codegate_pos=post | pre`, `codegate_ramp=TOKENS`; kept in
+RUN/codegate.npy as [mode, K, pos], with a ramp [mode, K, pos, U, R, t0]).
 Implemented in tern/intref_hybrid.py `gated_codes` / `codes_bwd`, the CPU tensor code and the GPU kernels `cgate` /
 `zero_where8` / `zero_where32` in examples/hybrid_int_model.tern and hybrid_int_kernels.tern. Tests:
 tests/test_hybrid_codegate.py.
@@ -332,6 +333,54 @@ tests/test_hybrid_codegate.py.
 - The pair code x ⊗ y keeps its K² (top-k) nonzero pairs. At K = 20 the cube's input is 6% dense, so the sparse cube
   (docs/integer_hybrid.md "Sparse pairs") with a zero threshold would skip 94% of the pairs exactly.
 
+**Polynomial gate** (`codegate=poly:A`, default A = 0.5, position pre unless `codegate_pos=post`; [3, round(256 A), pos]).
+g(p) = p + a p² / s per coordinate, s = n₀ / √F the half's RMS (n₀ = the half's l2 norm, the one the codes take).
+Like relu pre it is a per-coordinate nonlinearity, so it breaks the rotation symmetry. But it is a degree-2
+polynomial: one ciphertext product under CKKS, exact if the model is trained with it, where a ReLU-style comparison
+costs ~10 levels (examples/fhe_cost.tern `ffn_act=poly2` / `relu`).
+
+- **Why s = the RMS.** g is homogeneous, g(λp) = λ g(p), so a means the same at every magnitude of p. Without a
+  scale the model could switch the gate off by shrinking p (the l2norm hides the scale), and a would change meaning
+  as p's scale drifts. Two other scales were considered. The absmax would need a max, which is a comparison under
+  encryption. The l2 norm itself would make the term a p²/n₀ ≈ a/√F ≈ 0.06 a of p at a typical coordinate, nearly
+  linear. With the RMS, a is the curvature at a typical coordinate: at |p| = s the quadratic term is a times the
+  linear one. s costs nothing new: n₀ is the norm the codes compute.
+- **Why a = 0.5.** g′(p) = 1 + 2a p / s, so a = 0.5 is the largest a for which g is monotone down to p = −s (it has its
+  minimum −s/2 there). The fold below −1 RMS covers ~16% of a Gaussian coordinate. GELU's 2nd-order Taylor x/2 +
+  x²/√(2π) has the same shape at a ≈ 0.8. Larger a folds more of the negative side back up; smaller a is closer to
+  linear.
+- **pre**: the codes of g (their own l2norm). **post**: the codes are g / n₀ = c + a√F c², with c = p / n₀ the unit
+  code. That is not a unit vector: c8 / ac are taken of g over the raw norm.
+- **Integers** (tern/intref_hybrid.py `poly_g`, `codes_n0`, `poly_bwd`). c = p / n₀ in Q28 (as the l2norm's backward
+  has it), t = a√F c in Q20 (kf = A8 isqrt(F << 32), Q24), g = clamp(p + rshr(p t, 20), P_MAX). |A8| ≤ 2048 (|a| ≤ 8)
+  keeps every product below 2⁶².
+- **Backward**, exact through s. post: dc (1 + 2t), then the l2norm's backward at p. pre: after the l2norm's backward
+  at g, dp_j = dg_j (1 + 2t_j) − t_j Σ_i dg_i c_i² (the second term is s's dependence on p). Under the CPU tensor
+  code and the GPU kernels `cpoly` / `pcodes` / `dpoly`. pre keeps the raw p of each layer for the backward
+  (Ctx.PP, made only for a poly pre run: N × 2F int32 per layer).
+- **Encrypted cost, honestly.** The 1 level counts g itself. A scale-free g also needs 1/n₀ before the activation,
+  so the codes' inverse square root moves onto the critical path; without a gate it runs beside the pair code. A
+  fixed-scale x + a x² (fhe_cost's poly2) avoids that, but then it needs the mlp RMSNorm back to fix p's scale:
+  about the same depth. post then costs ~1 level on top of the l2norm the codes have anyway. pre needs a second
+  normalization of g.
+
+**Retrofit: the gate switched on in a trained model** (the next pretraining continues next6 with from=).
+
+- **leaky** (`codegate=leaky`, pre only; [4, 0, 1]): g = p where p > 0, (1 − τ) p where p ≤ 0. Backward: dg where
+  g > 0, (1 − τ) dg else. τ = 1 is relu pre bit for bit (tests/test_hybrid_codegate.py).
+- **The strength U** (Q16, the record's 4th entry). It scales poly's a (kf := rshr(kf U, 16)) and is leaky's τ.
+  U = 0 is no gate, bit for bit (forward, backward, saturation counts); U = 2^16 is the gate itself.
+- **codegate_ramp=TOKENS** (poly or leaky). U goes linearly from 0 to 2^16 over R = ⌈TOKENS / (B T)⌉ steps from the
+  step t0 where the ramp was given: U(t) = 2^16 min(max(t − t0 − 1, 0), R) // R at step t, so the first step is the
+  ungated model's.
+  - Kept in RUN/codegate.npy as [mode, K, pos, 65536, R, t0]. Every checkpoint gets its own codegate.npy with its
+    step's U, which is what eval, the decoders (CPU, reference) and proxy.py read.
+  - A resume or branch keeps R and t0 (giving codegate_ramp= again with the same R keeps t0). from= drops a kept ramp
+    (its steps belong to another run) unless codegate_ramp= is given.
+  - Without a ramp the record stays [mode, K, pos].
+- Retrofit arms (runs/codegate_retrofit.sh, from runs/codegate-ab/base/step_14649): `polyramp` = `codegate=poly
+  codegate_ramp=4000000`, `leakyramp` = `codegate=leaky codegate_ramp=4000000` (977 steps of 16 × 256).
+
 **Risks.**
 
 - Loss cost. Each half has 80 coordinates; top-k 20 keeps 25% of them and 6% of the pairs.
@@ -347,7 +396,7 @@ tests/test_hybrid_codegate.py.
 **A/B plan** (scripts/research_codegate/ab.sh; measures in proxy.py).
 
 - Four arms from scratch on data/next-pile with the two-level head (data/next/groups.npy): base, topk:40 post,
-  topk:20 post, relu pre.
+  topk:20 post, relu pre. A fifth arm, `poly` (codegate=poly:0.5, pre), runs by name: `ab.sh poly`.
 - Model: d384, 6 layers, 6 heads, F 80 (next6's F). Batch 16 × 256 tokens, 60M tokens per arm, cos schedule, seed 1:
   the same data order in every arm.
 - Measured per arm:
@@ -360,7 +409,7 @@ tests/test_hybrid_codegate.py.
   on that arm's raw coordinates, and on base's SAE features as the reference.
 - No-go if every arm's raw coordinates still tie random directions: then the basis is not privileged even with a
   gate, and the SAE stays the unit of interpretation.
-- The CPU smoke (SMOKE=1: d64, 2 layers, F 80, 20 steps) trains every arm.
+- The CPU smoke (SMOKE=1: d64, 2 layers, F 80, 20 steps) trains every arm (poly too: val 10.04 at 20 steps).
 
 ## A trit vocabulary table (embedding / tied head)
 

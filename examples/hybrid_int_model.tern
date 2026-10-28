@@ -796,15 +796,63 @@ fn set_kvraw(on) { KVRAW[0] = on }
 # (the default: today's integers), 1 topk:K (per half-row keep the K largest |p|, equal values in index order), 2 relu
 # (keep p > 0); pos 0 post (c8 := 0 off the kept coordinates after the codes; backward: dc := 0 where c8 = 0), 1 pre
 # (p := 0 off them in PC before the codes; backward: dp := 0 where the gated p = 0). Every path (CPU, kernels).
-let CGATE = ints_zeros(3)
+# mode 3 poly:A (K = A8 = round(256 A)): g(p) = p + a p^2 / s per coordinate, s = n0 / sqrt(F) the half's RMS (n0 its
+# l2 norm, as the codes'): pre (PC := g, the raw p kept in PP for the backward; the codes of g), post (PC stays p; c8 /
+# ac of g over n0); backward exact through s (tern/intref_hybrid.py poly_g, codes_n0, poly_bwd). mode 4 leaky (pre
+# only): g = p where p > 0, p - rshr(p U, 16) else (U = 2^16: relu pre bit for bit); backward dg where g > 0, dg -
+# rshr(dg U, 16) else (leaky_g, leaky_bwd). CGATE[3] = U, the strength (Q16; set_codegate: 2^16; the trainer's ramp
+# sets it per step, set_codegate_u): poly's a U / 2^16, leaky's tau; U = 0 is no gate bit for bit.
+let CGATE = ints_zeros(4)
+let POLY_MAX = 2048                      # |A8| <= 2048 (|a| <= 8)
 fn set_codegate(mode, k, pos) {
-    if mode < 0 | mode > 2 | pos < 0 | pos > 1 { panic(format("codegate [{}, {}, {}]: mode 0..2, pos 0..1", mode, k, pos)) }
+    if mode < 0 | mode > 4 | pos < 0 | pos > 1 { panic(format("codegate [{}, {}, {}]: mode 0..4, pos 0..1", mode, k, pos)) }
     if mode == 1 & k < 1 { panic(format("codegate=topk:{}: K >= 1", k)) }
+    if mode == 3 & (k == 0 | abs(k) > POLY_MAX) { panic(format("codegate poly: A8 {}: nonzero, |A8| <= {}", k, POLY_MAX)) }
+    if mode == 4 & pos != 1 { panic("codegate=leaky: pre only") }
     CGATE[0] = mode
     CGATE[1] = k
     CGATE[2] = pos
+    CGATE[3] = 65536
 }
-fn codegate() -> list[int] { return [CGATE[0], CGATE[1], CGATE[2]] }
+fn set_codegate_u(u) {
+    if u < 0 | u > 65536 { panic(format("codegate strength {}: 0..65536", u)) }
+    CGATE[3] = u
+}
+fn codegate() -> list[int] { return [CGATE[0], CGATE[1], CGATE[2], CGATE[3]] }
+# a codegate.npy record: [mode, K, pos] or (a ramped run's) [mode, K, pos, U, R, t0]: the gate at strength U
+fn set_codegate_rec(g: tensor[int64, 1]) {
+    set_codegate(g[0], g[1], g[2])
+    if len(g) > 3 { set_codegate_u(g[3]) }
+}
+# poly: a sqrt(F) in Q24 at the strength U: rshr(A8 isqrt(F << 32) U, 16)
+fn poly_kf(F) -> int { return fdiv(CGATE[1] * isqrt_int(F * 4294967296) * CGATE[3] + 32768, 65536) }
+# poly: (t Q20 = a sqrt(F) p / n0, xh = p / n0 Q28) of one half P (N, F) as [t, xh]
+fn poly_t(P: tensor[int64, 2], F) -> list[tensor[int64, 2]] {
+    let n0 = isqrt(tsum(P * P) + EPS_CODE)
+    let xh = rshr(P * col(floordiv(4611686018427387904, n0)), 34)
+    return [rshr(xh * poly_kf(F), 32), xh]
+}
+# poly: g = clampc(p + rshr(p t, 20), P_MAX) of one half P (N, F)
+fn poly_g(P: tensor[int64, 2], F) -> tensor[int64, 2] {
+    return clampc(P + rshr(P * poly_t(P, F)[0], 20), P_MAX, 1)
+}
+# poly's backward of one half: dg (1 + 2t), with full (pre) minus t sum_i dg_i c_i^2, at the raw P
+fn poly_bwd(dg: tensor[int64, 2], P: tensor[int64, 2], F, full: logic) -> tensor[int64, 2] {
+    let tx = poly_t(P, F)
+    let t = tx[0]
+    let v = dg + rshr(dg * (2 * t), 20)
+    if full {
+        let kk = max(bitlen(tmax(abs(dg))) - 24, 0)
+        let mu = rshr(tsum(rshr(dg, col(kk)) * rshr(tx[1] * tx[1], 28)), 28 - kk)
+        v = v - rshr(t * col(mu), 20)
+    }
+    return v
+}
+# poly pre: the raw projections of layer l (made when first used)
+fn pp_buf(X: Ctx, l) -> tensor[int32, 2] {
+    while len(X.PP) <= l { push(X.PP, zeros("int32", [X.N, 2 * X.cfg.F])) }
+    return X.PP[l]
+}
 # the gate's keep mask (N, F) 0/1 of one half of the projections P (N, F)
 fn gate_keep(P: tensor[int64, 2]) -> tensor[int64, 2] {
     if CGATE[0] == 2 { return cast(gt(P, 0), "int64") }
@@ -1021,6 +1069,7 @@ type Ctx = {
     O8: list[tensor[int8, 2]], OA: list[tensor[int64, 1]],     # attention output, int8
     MQ: list[tensor[int8, 2]], MA: list[tensor[int64, 1]],     # mlp_norm output
     PC: list[tensor[int32, 2]],                      # code projections (N, 2F) Q16
+    PP: list[tensor[int32, 2]],                      # (codegate poly pre) the projections before the gate (pp_buf)
     C8: list[tensor[int8, 2]], AC: list[tensor[int64, 2]], NC: list[tensor[int64, 2]],   # codes, units, norms
     XY: list[tensor[int16, 2]], AXY: list[tensor[int64, 1]],   # pair codes (N, F^2; the CPU path only), Q40 units
     XYL: list[tensor[int8, 2]],                      # (unused)
@@ -1369,7 +1418,7 @@ fn ctx(c: Cfg, gpu: logic) -> Ctx {
     return Ctx {
         cfg: c, N: N, DH: D / c.H, gpu: gpu, isq: isqrt_int(fdiv(1073741824, D / c.H)), sqd: isqrt_int(c.D0 * 268435456),
         rope: rope_for(c), KP: KP, gwd: 0, rc: rc, TC: TC, mk: 0, blk: 1, L: 0,
-        X: X, XM: XM, HQ: HQ, HA: HA, QKV: QKV, PR: PR, PH: PH, O8: O8, OA: OA, MQ: MQ, MA: MA, PC: PC, C8: C8, AC: AC,
+        X: X, XM: XM, HQ: HQ, HA: HA, QKV: QKV, PR: PR, PH: PH, O8: O8, OA: OA, MQ: MQ, MA: MA, PC: PC, PP: [], C8: C8, AC: AC,
         NC: NC, XY: XY, AXY: AXY, XYL: XYL,
         FQ: zeros("int8", [N, D]), FA: zeros("int64", [N]), LOG: zeros("int32", [N, nlog]), LOSS: zeros("int64", [N]),
         GL: zeros("int32", [N * min(c.NG, 1), c.NG]),
@@ -1684,9 +1733,25 @@ fn codes(X: Ctx, l) {
     let cq = X.cfg.CQ
     for h in 0..2 {
         let P = cast(cols(X.PC[l], h * F, h * F + F), "int64")
+        if CGATE[0] == 3 & CGATE[2] == 0 {          # (poly post: the codes of g over the raw norm n0)
+            let G = poly_g(P, F)
+            let m = tmax(abs(G))
+            let R = col(where(gt(m, 0), floordiv(cq * 4294967296, max(m, 1)), 0))
+            assign(cols(X.C8[l], h * F, h * F + F), cast(sign(G) * rshr(abs(G) * R, 32), "int8"))
+            let n0 = isqrt(tsum(P * P) + EPS_CODE)
+            assign(transpose(X.NC[l])[h], n0)
+            assign(transpose(X.AC[l])[h], floordiv(shl(m, 32), n0 * cq))
+        } else {
         let keep = P
-        if CGATE[0] != 0 { keep = gate_keep(P) }
-        if CGATE[0] != 0 & CGATE[2] == 1 {          # (the gate before the l2norm: PC gated in place)
+        if CGATE[0] == 3 {                          # (poly pre: PC := g, the raw p kept in PP)
+            assign(cols(pp_buf(X, l), h * F, h * F + F), cast(P, "int32"))
+            P = poly_g(P, F)
+            assign(cols(X.PC[l], h * F, h * F + F), cast(P, "int32"))
+        } else if CGATE[0] == 4 {                   # (leaky pre: PC := g)
+            P = where(gt(P, 0), P, P - rshr(P * CGATE[3], 16))
+            assign(cols(X.PC[l], h * F, h * F + F), cast(P, "int32"))
+        } else if CGATE[0] != 0 { keep = gate_keep(P) }
+        if (CGATE[0] == 1 | CGATE[0] == 2) & CGATE[2] == 1 {   # (the gate before the l2norm: PC gated in place)
             P = P * keep
             assign(cols(X.PC[l], h * F, h * F + F), cast(P, "int32"))
         }
@@ -1700,6 +1765,7 @@ fn codes(X: Ctx, l) {
         let n = isqrt(tsum(P * P) + EPS_CODE)
         assign(transpose(X.NC[l])[h], n)
         assign(transpose(X.AC[l])[h], floordiv(shl(m, 32), n * cq))
+        }
     }
     let c8 = cast(X.C8[l], "int64")
     assign(X.XY[l], cast(reshape(reshape(contiguous(cols(c8, 0, F)), [N, F, 1]) * reshape(contiguous(cols(c8, F, 2 * F)),
@@ -2653,10 +2719,12 @@ fn codes_bwd(X: Ctx, l, DXY: tensor[int32, 2], DP: tensor[int32, 2]) {
         let g = satc(rshr(rshr(sx, 8) * col(ac[1]), 24))
         if h == 1 { g = satc(rshr(rshr(sy, 8) * col(ac[0]), 24)) }
         let gi = cast(g, "int64")
-        if CGATE[0] != 0 & CGATE[2] == 0 {        # (the gate after the l2norm: dc only where c8 != 0)
+        let P = cast(cols(X.PC[l], h * F, h * F + F), "int64")
+        if CGATE[0] == 3 & CGATE[2] == 0 {        # (poly post: dc through the polynomial at the raw p)
+            gi = cast(satc(poly_bwd(gi, P, F, false)), "int64")
+        } else if CGATE[0] != 0 & CGATE[2] == 0 {        # (the gate after the l2norm: dc only where c8 != 0)
             gi = where(ne(contiguous(cols(c8, h * F, h * F + F)), 0), gi, 0)
         }
-        let P = cast(cols(X.PC[l], h * F, h * F + F), "int64")
         let Rn = floordiv(4611686018427387904, nc[h])
         let xh = rshr(P * col(Rn), 34)
         let kk = max(bitlen(tmax(abs(gi))) - 24, 0)
@@ -2664,7 +2732,14 @@ fn codes_bwd(X: Ctx, l, DXY: tensor[int32, 2], DP: tensor[int32, 2]) {
         let mu = rshr(s, 28 - kk)
         let u = gi - rshr(xh * col(mu), 28)
         let t2 = max(bitlen(tmax(abs(u))) + bitlen(Rn) - 62, 0)
-        if CGATE[0] != 0 & CGATE[2] == 1 {        # (the gate before the l2norm: dp only where the gated p != 0)
+        if CGATE[0] == 3 & CGATE[2] == 1 {        # (poly pre: then through the polynomial at the raw p, exact)
+            let dg = cast(satc(rshr(u * col(floordiv(Rn, pow2t(t2))), col(46 - t2))), "int64")
+            let P0 = cast(cols(X.PP[l], h * F, h * F + F), "int64")
+            assign(cols(DP, h * F, h * F + F), satc(poly_bwd(dg, P0, F, true)))
+        } else if CGATE[0] == 4 {                 # (leaky pre: dg where g > 0, dg - rshr(dg U, 16) else)
+            let dg = cast(satc(rshr(u * col(floordiv(Rn, pow2t(t2))), col(46 - t2))), "int64")
+            assign(cols(DP, h * F, h * F + F), cast(where(gt(P, 0), dg, dg - rshr(dg * CGATE[3], 16)), "int32"))
+        } else if CGATE[0] != 0 & CGATE[2] == 1 {        # (the gate before the l2norm: dp only where the gated p != 0)
             assign(cols(DP, h * F, h * F + F), where(ne(P, 0), satc(rshr(u * col(floordiv(Rn, pow2t(t2))), col(46 - t2))), 0))
         } else {
             assign(cols(DP, h * F, h * F + F), satc(rshr(u * col(floordiv(Rn, pow2t(t2))), col(46 - t2))))
@@ -3343,12 +3418,21 @@ fn gpu_run(X: Ctx, P: Params, tok: tensor[int64, 1], emb: logic, head: logic) {
         } else {
             glin(X, G.AH[3 * l + 2], X.MA[l], mi(l, 2), P.mats[mi(l, 2)], X.PC[l], none, [16, P_MAX, 0])
         }
-        if CGATE[0] != 0 & CGATE[2] == 1 {          # (the gate before the l2norm: PC gated in place)
+        if CGATE[0] == 3 & CGATE[2] == 1 {          # (poly pre: PC := g, the raw p into PP)
+            launch(K.cpoly, cdiv(N * 2, 64), X.PC[l], pp_buf(X, l), N, F, poly_kf(F), P_MAX, G.SAT)
+        } else if CGATE[0] == 4 {                   # (leaky pre: PC := g)
+            launch(K.cleaky, cdiv(N * 2 * F, 256), X.PC[l], N * 2 * F, CGATE[3])
+        } else if CGATE[0] != 0 & CGATE[2] == 1 {          # (the gate before the l2norm: PC gated in place)
             launch(K.cgate, cdiv(N * 2 * F, 256), X.PC[l], X.C8[l], N, F, CGATE[0], CGATE[1], 1)
             launch(K.zero_where8, cdiv(N * 2 * F, 256), X.PC[l], X.C8[l], N * 2 * F)
         }
-        launch(K.codes, cdiv(N, 64), X.PC[l], X.C8[l], X.AC[l], X.NC[l], X.AXY[l], G.A2[l], N, F, X.sqd, c.CQ)
-        if CGATE[0] != 0 & CGATE[2] == 0 {          # (the gate after the l2norm: c8 := 0 off the kept coordinates)
+        if CGATE[0] == 3 & CGATE[2] == 0 {          # (poly post: the codes of g over the raw norm)
+            launch(K.pcodes, cdiv(N, 64), X.PC[l], X.C8[l], X.AC[l], X.NC[l], X.AXY[l], G.A2[l], N, F, X.sqd, c.CQ,
+                   poly_kf(F), P_MAX, G.SAT)
+        } else {
+            launch(K.codes, cdiv(N, 64), X.PC[l], X.C8[l], X.AC[l], X.NC[l], X.AXY[l], G.A2[l], N, F, X.sqd, c.CQ)
+        }
+        if CGATE[0] != 0 & CGATE[0] != 3 & CGATE[2] == 0 {          # (the gate after the l2norm: c8 := 0 off the kept coordinates)
             launch(K.cgate, cdiv(N * 2 * F, 256), X.PC[l], X.C8[l], N, F, CGATE[0], CGATE[1], 0)
         }
         gpair_fwd(X, l, N)
@@ -3496,11 +3580,17 @@ fn gpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int64, 1], t, seed) {
         }
         }
         launch(K.dcodes, cdiv(N * 2 * c.F, 256), Bw.DXY, X.C8[l], X.AC[l], Bw.DP, N, c.F, G.SAT)
-        if CGATE[0] != 0 & CGATE[2] == 0 {            # (codegate post: dc only where c8 != 0)
+        if CGATE[0] == 3 & CGATE[2] == 0 {            # (codegate poly post: dc through the polynomial at p)
+            launch(K.dpoly, cdiv(N * 2, 64), Bw.DP, X.PC[l], N, c.F, poly_kf(c.F), 0, G.SAT)
+        } else if CGATE[0] != 0 & CGATE[2] == 0 {            # (codegate post: dc only where c8 != 0)
             launch(K.zero_where8, cdiv(N * 2 * c.F, 256), Bw.DP, X.C8[l], N * 2 * c.F)
         }
         launch(K.l2bwd, cdiv(N * 2, 64), Bw.DP, X.PC[l], X.NC[l], N, c.F, G.SAT)
-        if CGATE[0] != 0 & CGATE[2] == 1 {            # (codegate pre: dp only where the gated p != 0)
+        if CGATE[0] == 3 & CGATE[2] == 1 {            # (codegate poly pre: then through the polynomial at the raw p)
+            launch(K.dpoly, cdiv(N * 2, 64), Bw.DP, X.PP[l], N, c.F, poly_kf(c.F), 1, G.SAT)
+        } else if CGATE[0] == 4 {                      # (codegate leaky: dg where g > 0, dg - rshr(dg U, 16) else)
+            launch(K.dleaky, cdiv(N * 2 * c.F, 256), Bw.DP, X.PC[l], N * 2 * c.F, CGATE[3])
+        } else if CGATE[0] != 0 & CGATE[2] == 1 {            # (codegate pre: dp only where the gated p != 0)
             launch(K.zero_where32, cdiv(N * 2 * c.F, 256), Bw.DP, X.PC[l], N * 2 * c.F)
         }
         let MXY = P.mats[mi(l, 2)]

@@ -7,14 +7,18 @@
 #   top40     codegate=topk:40              (keep 50% of the 80 coordinates of each half, after the l2norm)
 #   top20     codegate=topk:20              (25%, after the l2norm)
 #   relupre   codegate=relu codegate_pos=pre (p > 0 kept, before the l2norm: the l2norm over the kept ones)
+#   poly      codegate=poly:0.5             (g = p + 0.5 p^2 / s before the l2norm, s the half's RMS: a degree-2
+#             polynomial, exact under CKKS; 0.5 the largest a with g monotone down to p = -s, i.e. on all but the
+#             lowest ~16% of a Gaussian half; not in the default list: run it by name)
 #
 # Each arm: train into $OUT/<arm> (d384, 6 layers, 6 heads, F 80, the two-level head of data/next/groups.npy, batch
 # 16 x seq 256, cos schedule, seed 1), then the trainer's eval of the last checkpoint (eval.txt: the val loss) and
 # the judge-free measures (proxy.json: keep / dead coordinates, raw coordinates vs random directions;
 # scripts/research_codegate/proxy.py, CPU). At the end the table: proxy.py --summary $OUT.
 #
-#   scripts/research_codegate/ab.sh [ARM ...]       default: all four, one after the other (GPU, one job at a time)
+#   scripts/research_codegate/ab.sh [ARM ...]       default: the first four, one after the other (GPU, one job at a time)
 #   TOKENS=60000000 (per arm; the default)  OUT=$R/runs/codegate-ab  DEV=gpu (TERN_DEVICE for train / eval)
+#   EVT=2097152 (the eval tokens; runs/codegate-ab used EVT=1048576)
 #   SMOKE=1: a tiny CPU run of every arm (dim 64, 2 layers, 20 steps; OUT=$R/runs/codegate-smoke), to show it trains
 #   SRC: the checkout with codegate= (this branch, or main once merged); BIN: its compiled trainer (built if missing)
 #
@@ -32,12 +36,12 @@ GROUPS=${GROUPS:-$R/data/next/groups.npy}
 if [ "$SMOKE" = 1 ]; then
     OUT=${OUT:-$R/runs/codegate-smoke}; DEV=cpu
     SHAPE=(vocab=177147 dim=64 layers=2 heads=2 ffn_dk=80 batch=2 seq=64)
-    TOKENS=${TOKENS:-2560}; EVT=8192; PROXY=(--windows 120 --chunk 16)
+    TOKENS=${TOKENS:-2560}; EVT=${EVT:-8192}; PROXY=(--windows 120 --chunk 16)
     export TERN_NO_GPU=1 TERN_THREADS=${TERN_THREADS:-2} OMP_NUM_THREADS=2
 else
     OUT=${OUT:-$R/runs/codegate-ab}; DEV=${DEV:-gpu}
     SHAPE=(vocab=177147 dim=384 layers=6 heads=6 ffn_dk=80 batch=16 seq=256)
-    TOKENS=${TOKENS:-60000000}; EVT=2097152; PROXY=(--windows 2000 --chunk 32)
+    TOKENS=${TOKENS:-60000000}; EVT=${EVT:-2097152}; PROXY=(--windows 2000 --chunk 32)
 fi
 BIN=${BIN:-$OUT/bin/hybrid_int_train}
 export TERN_DEVICE=$DEV TERN_LINE_BUFFERED=1
@@ -53,7 +57,8 @@ opts() {
         top40) echo codegate=topk:40 ;;
         top20) echo codegate=topk:20 ;;
         relupre) echo codegate=relu codegate_pos=pre ;;
-        *) echo "unknown arm $1 (base top40 top20 relupre)" >&2; return 1 ;;
+        poly) echo codegate=poly:0.5 ;;
+        *) echo "unknown arm $1 (base top40 top20 relupre poly)" >&2; return 1 ;;
     esac
 }
 for A in $ARMS; do

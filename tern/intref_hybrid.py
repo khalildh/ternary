@@ -79,6 +79,7 @@ PRNG streams (every draw lowbias32((i + key) mod 2^32), key = prng_key(seed, ctr
 
 import math
 import os
+import re
 
 import numpy as np
 
@@ -905,19 +906,135 @@ def codes(p, cfg):
 # Backward: the gradient only through the coordinates the gate keeps, read from the tape: post: dc := 0 where c8 = 0
 # (before the l2norm's backward), pre: dp := 0 where the gated p = 0 (after it). (A kept coordinate whose c8 rounds to 0
 # (post) or whose p is 0 (pre) passes no gradient either: it does not reach the cube.)
-GATE_MODES = {"topk": 1, "relu": 2}
+# mode 3 "poly:A" (K = A8 = round(256 A), the curvature a = A8 / 256): the degree-2 polynomial g(p) = p + a p^2 / s per
+# coordinate, s = n0 / sqrt(F) the half's RMS (n0 = isqrt(sum p^2 + EPS_CODE), the l2 norm the codes take): scale-free
+# (g(l p) = l g(p)), so a means the same at every magnitude of p. In integers (poly_g): c = p / n0 in Q28 (as
+# _l2_bwd's xh), t = a sqrt(F) c in Q20, g = clampc(p + rshr(p t, 20), P_MAX). pre: the codes of g (its own l2norm);
+# post: c8 / ac of g over the raw norm n0 (codes_n0: the code is g / n0 = c + a sqrt(F) c^2, no longer a unit vector).
+# Backward (poly_bwd), exact through s: post dc' = dc (1 + 2t) before the l2norm's backward at p; pre after the l2norm's
+# backward at g: dp_j = dg_j (1 + 2 t_j) - t_j sum_i dg_i c_i^2 (the term of s's dependence on p). The clamp passes the
+# gradient straight through.
+# mode 4 "leaky" (pre only): g = p for p > 0, (1 - tau) p else, tau = U / 2^16: g = p - rshr(p U, 16) where p <= 0; the
+# backward after the l2norm's: dg where g > 0, dg - rshr(dg U, 16) else. tau = 1 (U = 2^16) is relu pre bit for bit.
+# The strength U (Q16, the gate vector's 4th entry; absent: 2^16): poly's curvature a U / 2^16 (kf := rshr(kf U, 16)),
+# leaky's tau. U = 0 is the identity, bit for bit no gate. The ramp (the trainer's codegate_ramp=TOKENS: R steps from
+# step t0) sets U per step: ramp_u. RUN/codegate.npy: [mode, K, pos] or, with a ramp, [mode, K, pos, U, R, t0] (a
+# checkpoint's own codegate.npy: U its step's, what the decoders read).
+GATE_MODES = {"topk": 1, "relu": 2, "poly": 3, "leaky": 4}
+U_ONE = 1 << 16
 GATE_POS = {"post": 0, "pre": 1}
+POLY_A8 = 128           # poly with no A: a = 0.5
+POLY_MAX = 2048         # |A8| <= 2048 (|a| <= 8): xh kf, p t, dg t and t mu stay below 2^62 (F < 2^14)
 
 
-def parse_codegate(spec, pos="post"):
-    """[mode, K, pos] of the trainer's codegate=SPEC (topk:K, relu, off / "") and codegate_pos=post|pre."""
+def parse_q8(s):
+    """round(256 x) of a decimal string x ("0.5", "-1.25", "2"), ties away from 0 (the trainer's parse, in integers)."""
+    m = re.fullmatch(r"([+-]?)(\d*)(?:\.(\d*))?", s)
+    assert m and (m.group(2) or m.group(3)), f"poly:{s}: a decimal number"
+    fr = m.group(3) or ""
+    num = int(m.group(2) or "0") * 10 ** len(fr) + int(fr or "0")
+    q = (num * 512 + 10 ** len(fr)) // (2 * 10 ** len(fr))
+    return -q if m.group(1) == "-" else q
+
+
+def parse_codegate(spec, pos=None):
+    """[mode, K, pos] of the trainer's codegate=SPEC (topk:K, relu, poly[:A], leaky, off / "") and
+    codegate_pos=post|pre (None: pre for poly and leaky, else post)."""
     if spec in ("", "off", "0", None):
         return [0, 0, 0]
     name, _, k = spec.partition(":")
-    assert name in GATE_MODES, f"codegate={spec}: topk:K, relu or off"
-    K = int(k) if name == "topk" else 0
+    assert name in GATE_MODES, f"codegate={spec}: topk:K, relu, poly:A, leaky or off"
+    K = int(k) if name == "topk" else (parse_q8(k) if k else POLY_A8) if name == "poly" else 0
+    if pos is None:
+        pos = "pre" if name in ("poly", "leaky") else "post"
     assert pos in GATE_POS, f"codegate_pos={pos}: post or pre"
+    assert name != "poly" or 0 < abs(K) <= POLY_MAX, f"codegate={spec}: a nonzero, |a| <= 8"
+    assert name != "leaky" or pos == "pre", "codegate=leaky: pre only"
     return [GATE_MODES[name], K, GATE_POS[pos]]
+
+
+def gate_u(gate):
+    """The gate's strength U (Q16): its 4th entry, 2^16 without one."""
+    return int(gate[3]) if gate is not None and len(gate) > 3 else U_ONE
+
+
+def ramp_u(t, R, t0):
+    """The ramp's strength at step t (1-based) of R steps from step t0: 2^16 min(max(t - t0 - 1, 0), R) // R (step t0 +
+    1: 0, the identity; from step t0 + 1 + R on: 2^16); R = 0: 2^16 (no ramp)."""
+    if R <= 0:
+        return U_ONE
+    return U_ONE * min(max(t - t0 - 1, 0), R) // R
+
+
+def poly_kf(F, a8, u=U_ONE):
+    """a sqrt(F) in Q24 at strength u: rshr(A8 (Q8) isqrt(F << 32) (Q16) u, 16) (u = 2^16: A8 isqrt(F << 32))."""
+    return I64((int(a8) * math.isqrt(int(F) << 32) * int(u) + (1 << 15)) >> 16)
+
+
+def poly_t(P, kf):
+    """(t (N, F) Q20 = a sqrt(F) p / n0, xh = p / n0 Q28, n0) of one half P (N, F) of the projections."""
+    n0 = R.isqrt((P * P).sum(axis=-1) + EPS_CODE)
+    Rn = (I64(1) << 62) // n0
+    xh = rshr(P * Rn[:, None], 34)
+    return rshr(xh * kf, 32), xh, n0
+
+
+def poly_g(p, cfg, a8, u=U_ONE):
+    """(g, n0 (N, 2)): the polynomial gate g = clampc(p + rshr(p t, 20), P_MAX) of the projections p (N, 2F)."""
+    F = cfg.F
+    kf = poly_kf(F, a8, u)
+    g = np.zeros(p.shape, I64)
+    n0 = np.zeros((p.shape[0], 2), I64)
+    for h in range(2):
+        P = np.asarray(p[:, h * F:(h + 1) * F], I64)
+        t, _, n0[:, h] = poly_t(P, kf)
+        g[:, h * F:(h + 1) * F] = clampc(P + rshr(P * t, 20), P_MAX)
+    return g, n0
+
+
+def codes_n0(g, n0, cfg):
+    """(c8, ac, n0): the codes' levels and units of g over the norms n0 (N, 2) (codes with n := n0)."""
+    F = cfg.F
+    c8 = np.zeros(g.shape, I64)
+    ac = np.zeros((g.shape[0], 2), I64)
+    for h in range(2):
+        P = g[:, h * F:(h + 1) * F]
+        m = np.abs(P).max(axis=-1)
+        Rq = np.where(m > 0, (I64(cfg.CQ) << 32) // np.maximum(m, 1), 0)
+        c8[:, h * F:(h + 1) * F] = np.sign(P) * ((np.abs(P) * Rq[:, None] + (I64(1) << 31)) >> 32)
+        ac[:, h] = (m << 32) // (cfg.CQ * n0[:, h])
+    return c8, ac, np.asarray(n0, I64)
+
+
+def poly_bwd(dg, p0, F, a8, full, u=U_ONE):
+    """dp of dg (N, 2F) through g = poly_g(p0): dg (1 + 2t), and with full (pre) minus t sum_i dg_i c_i^2 (exact)."""
+    kf = poly_kf(F, a8, u)
+    dg = np.asarray(dg, I64)
+    dp = np.zeros(dg.shape, I64)
+    for h in range(2):
+        P = np.asarray(p0[:, h * F:(h + 1) * F], I64)
+        t, xh, _ = poly_t(P, kf)
+        d = dg[:, h * F:(h + 1) * F]
+        v = d + rshr(d * (2 * t), 20)
+        if full:
+            kk = np.maximum(bitlen(np.abs(d).max(axis=-1)) - 24, 0)
+            S = (rshr(d, kk[:, None]) * rshr(xh * xh, 28)).sum(axis=-1)
+            mu = rshr(S, 28 - kk)
+            v = v - rshr(t * mu[:, None], 20)
+        dp[:, h * F:(h + 1) * F] = v
+    return satc(dp)
+
+
+def leaky_g(p, u):
+    """leaky's g = p where p > 0, p - rshr(p u, 16) else (u = 2^16: relu's p > 0 kept)."""
+    p = np.asarray(p, I64)
+    return np.where(p > 0, p, p - rshr(p * int(u), 16))
+
+
+def leaky_bwd(dg, g, u):
+    """leaky's dp: dg where g > 0, dg - rshr(dg u, 16) else."""
+    dg = np.asarray(dg, I64)
+    return np.where(np.asarray(g) > 0, dg, dg - rshr(dg * int(u), 16))
 
 
 def gate_on(gate):
@@ -927,6 +1044,7 @@ def gate_on(gate):
 def gate_keep(p, F, gate):
     """The gate's keep mask (N, 2F) bool of the projections p (N, 2F), per half."""
     mode, K = int(gate[0]), int(gate[1])
+    assert mode in (1, 2), "poly / leaky: no keep mask (poly_g, leaky_g)"
     if mode == 2:
         return p > 0
     assert mode == 1 and 1 <= K <= F, f"codegate topk:{K}: K in 1..F ({F})"
@@ -944,6 +1062,15 @@ def gated_codes(p, cfg, gate=None):
     (pos pre) or p (post), the projections the backward reads."""
     if not gate_on(gate):
         return (p,) + codes(p, cfg)
+    if int(gate[0]) == 4:
+        assert int(gate[2]) == 1, "codegate leaky: pre only"
+        g = leaky_g(p, gate_u(gate))
+        return (g,) + codes(g, cfg)
+    if int(gate[0]) == 3:
+        g, n0 = poly_g(np.asarray(p, I64), cfg, int(gate[1]), gate_u(gate))
+        if int(gate[2]) == 1:
+            return (g,) + codes(g, cfg)
+        return (p,) + codes_n0(g, n0, cfg)
     keep = gate_keep(np.asarray(p, I64), cfg.F, gate)
     if int(gate[2]) == 1:
         p = np.where(keep, p, 0)
@@ -1087,19 +1214,28 @@ def rope_bwd(dy, cfg, table):
     return B.irope_bwd(np.asarray(dy).reshape(cfg.B, cfg.T, cfg.D), pos, cfg.H, table).reshape(cfg.N, cfg.D)
 
 
-def codes_bwd(dXY, c8, ac, p, n, cfg, gate=None):
+def codes_bwd(dXY, c8, ac, p, n, cfg, gate=None, p0=None):
     """dp (N, 2F) Q24 from dXY; with a gate (gated_codes) only through its kept coordinates: post dc := 0 where c8 =
-    0, pre dp := 0 where p (the gated p) = 0."""
+    0, pre dp := 0 where p (the gated p) = 0. poly (mode 3): post dc through the polynomial at p (the raw p), pre
+    through it at p0 (the raw p before the gate; p is g) after the l2norm's backward (poly_bwd)."""
     F = cfg.F
     d3 = np.asarray(dXY, I64).reshape(-1, F, F)
     cx, cy = c8[:, :F], c8[:, F:]
     sx = (d3 * cy[:, None, :]).sum(axis=-1)
     sy = (d3 * cx[:, :, None]).sum(axis=-2)
     dc = np.concatenate([satc(rshr(rshr(sx, 8) * ac[:, 1:2], 24)), satc(rshr(rshr(sy, 8) * ac[:, 0:1], 24))], axis=-1)
-    if gate_on(gate) and int(gate[2]) == 0:
+    poly = gate_on(gate) and int(gate[0]) == 3
+    if gate_on(gate) and int(gate[0]) == 4:
+        return leaky_bwd(_l2_bwd(dc, p, n, F), p, gate_u(gate))
+    if poly and int(gate[2]) == 0:
+        dc = poly_bwd(dc, p, F, int(gate[1]), False, gate_u(gate))
+    elif gate_on(gate) and int(gate[2]) == 0:
         dc = np.where(np.asarray(c8) != 0, dc, 0)
     dp = _l2_bwd(dc, p, n, F)
-    if gate_on(gate) and int(gate[2]) == 1:
+    if poly and int(gate[2]) == 1:
+        assert p0 is not None, "codegate poly pre: codes_bwd needs p0 (the projections before the gate)"
+        dp = poly_bwd(dp, p0, F, int(gate[1]), True, gate_u(gate))
+    elif gate_on(gate) and int(gate[2]) == 1:
         dp = np.where(np.asarray(p) != 0, dp, 0)
     return dp
 
@@ -1333,7 +1469,8 @@ class Trainer:
                  attn="stored", attn_chunk=256, yarn=0, yarn_t0=0, etrit=0, eeta=ETRIT_ETA, egamma=ETRIT_GAMMA,
                  efrac=ETRIT_FRAC, escale=0, teacher=None, teacher_topk=0, mixed=0, mask_id=MASK_ID, dcap=DIFF_CAP,
                  dmode="full", dblock=16, dlen=0, dbatch=0, qlevels=0, groups=None, teacher_flat=False,
-                 elazy=0, lr_mult=None, window=None, codegate=None, lora=0, lora_sites=SITES, lora_par=None):
+                 elazy=0, lr_mult=None, window=None, codegate=None, lora=0, lora_sites=SITES, lora_par=None,
+                 codegate_ramp=None):
         """gain_wd=1: weight decay on the RMSNorm gains as on the matrices (the rule before the gains were exempted;
         the trainer's gain_wd=1). attn="recompute": the forward keeps each attention row's m and Ss instead of its
         probabilities and the backward recomputes them by chunks of attn_chunk query rows (attn_bwd_recompute; the
@@ -1372,7 +1509,8 @@ class Trainer:
         local / global attention, the window vector [S, W(l, h)...] (window_layout; RUN/window.npy; None or all W = 0:
         every head global, the default): every layer's attention, forward and backward, stored and recomputed, the AR
         and the diffusion steps (the window on top of their mask) and the teacher's forward. codegate: the sparse gate
-        on the codes [mode, K, pos] (gated_codes, codes_bwd; RUN/codegate.npy; None or mode 0: off), every forward and
+        on the codes [mode, K, pos(, U)] (gated_codes, codes_bwd; RUN/codegate.npy; None or mode 0: off; codegate_ramp
+        (R, t0): U = ramp_u(t, R, t0) at step t, poly / leaky), every forward and
         backward of the step (the teacher's forward too).
         lora = r > 0: low-rank adapters of rank r on lora_sites of every layer (docs/lora.md; lora_names, lora_init or
         lora_par: the adapters' integers, e.g. a checkpoint's): a site's output gets B quant(A x) (x its input: the
@@ -1456,9 +1594,13 @@ class Trainer:
         # clamp before it is RoPE's, whose backward (rope_bwd) is the plain one, as without qlevels.
         assert 0 <= qlevels <= 13, "qlevels: 0..13 (4: two trits, 1: ternary)"
         self.qlevels = qlevels
-        self.codegate = list(codegate) if gate_on(codegate) else None
+        self.codegate = [int(v) for v in codegate] if gate_on(codegate) else None
+        self.codegate_ramp = tuple(codegate_ramp) if codegate_ramp is not None else None
         if self.codegate is not None:
-            assert self.codegate[0] in (1, 2) and self.codegate[2] in (0, 1), f"codegate {codegate}"
+            assert self.codegate[0] in (1, 2, 3, 4) and self.codegate[2] in (0, 1), f"codegate {codegate}"
+            assert self.codegate[0] != 4 or self.codegate[2] == 1, "codegate leaky: pre only"
+            assert codegate_ramp is None or self.codegate[0] in (3, 4), "codegate_ramp: poly or leaky"
+            assert self.codegate[0] != 3 or 0 < abs(self.codegate[1]) <= POLY_MAX, f"codegate poly: A8 {codegate[1]}"
             assert self.codegate[0] != 1 or 1 <= self.codegate[1] <= cfg.F, f"codegate topk:K: K in 1..F ({cfg.F})"
 
     def lcfg(self, l):
@@ -1571,9 +1713,10 @@ class Trainer:
                                                                 I32MAX)), P_MAX)
             else:
                 p = lin(mq, ma, self.W8(f"{l}.xy"), self.e(f"{l}.xy"), 16, P_MAX)
+            p0 = p
             p, c8, ac, nn = gated_codes(p, cfg, getattr(self, "codegate", None))
             xy, axy = pair(c8, ac, cfg)
-            L.update(p=p, c8=c8, ac=ac, n=nn, xy=xy, axy=axy)
+            L.update(p=p, p0=p0, c8=c8, ac=ac, n=nn, xy=xy, axy=axy)
             x = cube(xy, axy, self.W8(f"{l}.C"), self.e(f"{l}.C"), xm, cfg, None if self.thr is None else self.thr[l])
             if self.has_lora(l, "C"):
                 self.lora_z(L, l, "C", xy if self.thr is None else sparse_pairs(xy, axy, self.thr[l]), axy, pair=True)
@@ -1639,7 +1782,7 @@ class Trainer:
                 dxy = satc(dxy + self.lora_bwd(G, L, l, "C", dx, xyl, L["axy"], 40, sl, t))
             if tr:
                 G[f"{l}.C"] = lin_dw(dx, L["axy"], L["xy"], 40, se, ctr(j + 3, 1), cube_sqd=S)
-            dp = codes_bwd(dxy, L["c8"], L["ac"], L["p"], L["n"], cfg, getattr(self, "codegate", None))
+            dp = codes_bwd(dxy, L["c8"], L["ac"], L["p"], L["n"], cfg, getattr(self, "codegate", None), L.get("p0"))
             dhm = lin_dx(dp, self.e(f"{l}.xy"), self.W8(f"{l}.xy"), se, ctr(j + 2, 0))
             if self.has_lora(l, "xy"):
                 dhm = satc(dhm + self.lora_bwd(G, L, l, "xy", dp, L["mq"], L["ma"], 24, sl, t))
@@ -1773,6 +1916,8 @@ class Trainer:
             self.cfg = cfg
 
     def _step(self, tok, tgt, img, t, wq):
+        if getattr(self, "codegate_ramp", None) is not None and self.codegate is not None:
+            self.codegate = self.codegate[:3] + [ramp_u(t, *self.codegate_ramp)]
         B.sat_count()
         SAT["fwd"] = 0
         SAT_G["n"] = 0
