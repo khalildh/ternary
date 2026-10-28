@@ -90,10 +90,15 @@ fn load_model(ck: str, c: HM.Cfg) -> Model {
     if qf != "" { ql = load_tensor(qf, "int64", 1)[0] }
     let wf = first_file(ck, "window.npy")
     if wf != "" { HM.set_window(c, load_tensor(wf, "int64", 1)) } else { HM.set_window(c, zeros("int64", [1 + c.NL * c.H])) }
-    let rf = first_file(ck, "rope.npy")
-    if rf != "" {
-        let r = load_tensor(rf, "int64", 1)                 # [T0, L]
-        if r[0] > 0 { HM.set_yarn(r[0], r[1]) }
+    let yarn = [0]
+    for f in [ck + "/rope.npy", ck + "/../rope.npy"] {     # [T0, L]: the first with T0 > 0 (intref_hybrid_decode rope_of)
+        if yarn[0] == 0 && file_exists(f) {
+            let r = load_tensor(f, "int64", 1)
+            if r[0] > 0 {
+                HM.set_yarn(r[0], r[1])
+                yarn[0] = 1
+            }
+        }
     }
     let DH = c.D / c.H
     return Model { c: c, mats: mats, ga: ga, gm: gm, gf: load_tensor(ck + "/gf.npy", "int64", 1), E: E, EH: EH,
@@ -346,7 +351,18 @@ fn request(m: Model, av: list[str]) {
             if s != "all" & -has(rec, s) { push(rec, s) }
         }
     }
-    let H = HK.new_hooks(HK.read_edits(opt_in(av, "edits", "")), rec, OUT, B, T)
+    let known = ["embed"]
+    for l in 0..c.NL {
+        for s in ["heads", "attn", "mid", "hidden", "ffn", "resid"] { push(known, format("{}.{}", l, s)) }
+    }
+    let edits = HK.read_edits(opt_in(av, "edits", ""))
+    for s in rec {
+        if -has(known, s) { panic(format("record: no site {} (embed, or L.heads / attn / mid / hidden / ffn / resid with L in 0..{})", s, c.NL - 1)) }
+    }
+    for e in edits {
+        if -has(known, e.site) { panic(format("edits: no site {} (embed, or L.heads / attn / mid / hidden / ffn / resid with L in 0..{})", e.site, c.NL - 1)) }
+    }
+    let H = HK.new_hooks(edits, rec, OUT, B, T)
     let start = parse_int(opt_in(av, "start", "0"))
     if start < 0 | start > c.NL { panic(format("start={}: 0..{}", start, c.NL)) }
     let x0 = zeros("int64", [1, 1])

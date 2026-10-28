@@ -127,10 +127,10 @@ the tests use it as the oracle.
 
 `tests/test_lens_tern_forward.py` checks `TernHybridRef` against `HybridRef`, bit for bit, on the small checkpoints
 of `tests/test_hybrid_decode.py` (`ckpt`: ternary K / V, KVQ 4, CQ 45 with V 9000) and two of its own: one with every
-feature at once (KVQ 4, CQ 45, quantized queries, local heads with a sink, YaRN) and a two-level head (16 groups):
-the logits and every site with no edits, `want=` subsets, `start` / `x0`, each op at several sites (a scale on
-`L.hidden`, an add on `L.resid` that saturates), batches of 2, the command line against the server, a bad request,
-compiled and interpreted.
+feature at once (KVQ 4, CQ 45, quantized queries, local heads with a sink, YaRN, a base width D0 < D) and a two-level
+head (16 groups): the logits and every site with no edits, `want=` subsets, `start` / `x0`, each op at several sites
+(a scale on `L.hidden`, an add on `L.resid` that saturates), batches of 2, the command line against the server, bad
+requests (an index out of range, an unknown site), a server whose starting thread ended, compiled and interpreted.
 
 Measured on `runs/next6-l8-final-full/step_03973` (d768, 12 layers, KVQ 4, CQ 45, quantized queries, local heads,
 YaRN, a two-level head over 3^11 tokens) on an x86-64 Linux container with 4 cores, one row of 60 tokens with four

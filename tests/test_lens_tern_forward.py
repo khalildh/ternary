@@ -150,8 +150,8 @@ def test_from_patching(ckpt, compiled_ok):  # noqa: F811
 @pytest.fixture(scope="module")
 def featured(tmp_path_factory):
     """KVQ 4, CQ 45, quantized queries (qlevels.npy 4), local heads with a sink (window.npy) and YaRN (rope.npy: a
-    model trained on 8 positions run at 16)."""
-    d = make_ckpt(tmp_path_factory.mktemp("feat"), [70, 32, 2, 2, 6, 4, 1, 16, 45])
+    model trained on 8 positions run at 16), a base width D0 = 24 (a grown model's norms and cube)."""
+    d = make_ckpt(tmp_path_factory.mktemp("feat"), [70, 32, 2, 2, 6, 4, 1, 16, 45, 0, 24])
     np.save(d.parent / "qlevels.npy", np.array([4], np.int64))
     np.save(d / "window.npy", np.array([1, 3, 0, 0, 4], np.int64))
     np.save(d.parent / "rope.npy", np.array([8, 16], np.int64))
@@ -193,7 +193,7 @@ def test_features(which, how, request):
     ck = request.getfixturevalue(which)
     ref = oracle(ck)
     if which == "featured":
-        assert ref.qlevels == 4 and ref.cfg.window is not None and ref.cfg.yarn == (16, 8) and ref.cfg.CQ == 45
+        assert ref.qlevels == 4 and ref.cfg.window is not None and ref.cfg.yarn == (16, 8) and ref.cfg.CQ == 45 and ref.cfg.D0 == 24
     else:
         assert ref.cfg.NG == 16
     tr = tern_ref(ck, how, request)
@@ -215,6 +215,8 @@ def test_one_shot_and_errors(ckpt, compiled_ok):  # noqa: F811
     assert np.array_equal(a, b) and np.array_equal(ra["1.hidden"], rb["1.hidden"])
     with pytest.raises(RuntimeError, match="out of"):
         tr.forward(ROWS, [{"site": "0.attn", "pos": [12], "op": "set", "values": 0}])
+    with pytest.raises(RuntimeError, match="no site 2.resid"):
+        tr.forward(ROWS, keep=("2.resid",))
     c, _ = tr.forward(ROWS, EDITS)
     assert np.array_equal(a, c)
     tr.close()
