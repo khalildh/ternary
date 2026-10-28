@@ -31,6 +31,12 @@ def main():
     ap.add_argument("--edit-layer", type=int, default=8)
     ap.add_argument("--slot-layer", type=int, help="the grown zero-output layer (default: --edit-layer + 1)")
     ap.add_argument("--mu", type=float, default=0.0, help="weight of the sleep's locality term (sleep.text_stats)")
+    ap.add_argument("--dream", type=int, default=0, help="dreams sampled per fast fact before each sleep (0: none)")
+    ap.add_argument("--dream-keep", type=int, default=3, help="dreams kept per fact (by first-order influence)")
+    ap.add_argument("--dream-extra", type=int, default=2, help="random dreams kept besides")
+    ap.add_argument("--dream-temp", type=float, default=0.8)
+    ap.add_argument("--dream-w", type=float, default=1.0, help="weight of the dreams' KL")
+    ap.add_argument("--dream-mode", default="free", choices=["free", "recall", "mix"], help="sleep.dream's seeds")
     ap.add_argument("--n", type=int, default=100)
     ap.add_argument("--stages", type=int, nargs="+", default=[10, 30, 60, 100, 200, 300])
     ap.add_argument("--batch", type=int, default=10)
@@ -140,7 +146,9 @@ def main():
                 print(f"[{name}] sleep {k}: {len(fast)} fast facts into slot {k} ({len(cols[k])} columns)", flush=True)
                 par, st = SL.consolidate(ctx.cfg, par, student, ctx.tok, fast, held, contrast, win, ls, cols[k],
                                          steps=a.steps, lr=a.lr, lam=a.on_policy, n_train=a.n_train, n_old=a.n_old,
-                                         text_w=a.text_w, stats=stats, mu=a.mu, seed=k)
+                                         text_w=a.text_w, stats=stats, mu=a.mu, seed=k, dream_w=a.dream_w,
+                                         dreams=dict(m=a.dream, keep=a.dream_keep, extra=a.dream_extra,
+                                                     temp=a.dream_temp, mode=a.dream_mode) if a.dream else None)
                 ctx.fm.set_cubes(par, [le, ls])
                 gc.collect()                              # (the sleep's two float models, before the integer eval)
                 post = [s[0] for s in EV.target_scores(ctx.cfg, par, ctx.tok, [(f["prompt"], f) for f in fast])]

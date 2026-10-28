@@ -20,6 +20,14 @@ next-token distributions on
     E ||sqrt(D) dC k||^2 / E ||x||^2 over text keys k, exactly from their second moment (text_stats), the many text
     positions the KL's few windows stand for.
 Each step takes a random minibatch of each set (the teacher's log-probabilities are computed once).
+
+Dreaming (`dream`, optional): the paper's REM stage, in the form this model allows. The teacher samples freely from
+open seeds about each fast fact's subject ("Facts about X:", ...: the answer is not in the prompt, so a dream holds
+the fact only as the teacher's own knowledge puts it), the dreams are scored by first-order influence (the paper's
+gradient-based selection: the alignment of a dream's KL gradient with the gradient of the fast facts' loss on held-out
+relation phrasings, at the slot's start) and the top k per fact plus b random ones join the sleep objective (KL on the
+dream's continuation). The paper's reward (fine-tune a copy per dream, keep it if the task improves; ReST-EM) is
+replaced by that first-order estimate of it.
 """
 
 import numpy as np
@@ -47,6 +55,78 @@ def greedy(fm, prompts, n, deltas=None):
         for i, s in enumerate(seqs):
             s.append(int(nxt[i, len(s) - 1]))
     return seqs
+
+
+def sample(fm, prompts, n, temp, rng, deltas=None):
+    """Sampled continuations (n tokens, temperature temp) of token-id prompts by the float model."""
+    seqs = [list(p) for p in prompts]
+    for _ in range(n):
+        T = max(len(s) for s in seqs)
+        x = np.zeros((len(seqs), T), np.int32)
+        for i, s in enumerate(seqs):
+            x[i, :len(s)] = s
+        lg = np.array(fm.forward(x, deltas), dtype=np.float64)
+        for i, s in enumerate(seqs):
+            z = lg[i, len(s) - 1] / temp
+            p = np.exp(z - z.max())
+            s.append(int(rng.choice(len(p), p=p / p.sum())))
+    return seqs
+
+
+DREAM_SEEDS = ["Facts about {s}:", "{s} is a country", "A travel guide to {s}.", "Q: Tell me about {s}. A:",
+               "The history of {s}", "{s}"]
+
+
+def probe_batch(tok, facts, lo, hi):
+    """(x, y, loss mask) of the facts' targets after relation training prompts lo..hi (core.batch's layout)."""
+    fs = [dict(f, prompt=t.format(s=f["subject"])) for f in facts for t in FS.RELATIONS[f["relation"]]["train"][lo:hi]]
+    x, y, lm, _ = core.batch(tok, fs)
+    return x, y, mx.array(lm)
+
+
+def dream(T_fm, S_fm, tok, fast, layer, mask, m=8, n_tok=24, temp=0.8, keep=3, extra=2, probe=(20, 30),
+          mode="free", recall=(3, 13), seed=0, log=print):
+    """Dreams about the fast facts, selected: (sequences, starts, stats). See the module docstring. mode "free":
+    open seeds (DREAM_SEEDS); "recall": relation training phrasings recall[0]..recall[1] (disjoint from the probe's),
+    the teacher's sampled answer and what follows; "mix": half each."""
+    rng = np.random.default_rng(seed)
+    seeds, kinds = [], []
+    for f in fast:
+        for j in range(m):
+            kind = mode if mode != "mix" else ("free", "recall")[j % 2]
+            if kind == "free":
+                t = DREAM_SEEDS[rng.integers(len(DREAM_SEEDS))]
+            else:
+                t = FS.RELATIONS[f["relation"]]["train"][rng.integers(*recall)]
+            seeds.append([0] + tok.encode(t.format(s=f["subject"])))
+            kinds.append(kind)
+    seqs = sample(T_fm, seeds, n_tok, temp, rng)
+    hit = np.array([f["target"].strip() in tok.decode(s[len(p):]) for s, p, f in
+                    zip(seqs, seeds, [f for f in fast for _ in range(m)])])
+    cand = _Set(T_fm, seqs, [len(p) for p in seeds])
+    px, py, pm = probe_batch(tok, fast, *probe)
+    d0 = mx.zeros((S_fm.D, S_fm.F * S_fm.F))
+    gp = mx.grad(lambda d: core.ce(S_fm.forward(px, {layer: d * mask}), py, pm))(d0) * mask
+    score = np.zeros(len(seqs))
+    for i in range(len(seqs)):
+        x, mi, lp = cand.x[i:i + 1], mx.array(cand.m[i:i + 1]), mx.array(cand.lp[i:i + 1])
+        gi = mx.grad(lambda d: core.kl(lp, S_fm.forward(x, {layer: d * mask}), mi))(d0)
+        score[i] = float(mx.sum(gi * gp))                   # > 0: a step on the dream lowers the probe loss
+    chosen = []
+    for f in range(len(fast)):
+        own = np.arange(f * m, (f + 1) * m)
+        chosen += list(own[np.argsort(-score[own])[:keep]])
+    rest = np.setdiff1d(np.arange(len(seqs)), chosen)
+    chosen += list(rng.choice(rest, min(extra, len(rest)), replace=False))
+    txt = [tok.decode(seqs[i][len(seeds[i]):]) for i in chosen[:3]]
+    kinds = np.array(kinds)
+    hits = {k: f"{int(hit[kinds == k].sum())}/{int((kinds == k).sum())}" for k in sorted(set(kinds))}
+    log(f"  dreams: {len(chosen)} of {len(seqs)} kept (score kept {score[chosen].mean():.3g}, all "
+        f"{score.mean():.3g}); stating the target: all {hits}, kept {int(hit[chosen].sum())}/{len(chosen)}; "
+        f"e.g. {txt!r}")
+    return [seqs[i] for i in chosen], [len(seeds[i]) for i in chosen], dict(
+        n=len(seqs), kept=len(chosen), score_kept=float(score[chosen].mean()), score_all=float(score.mean()),
+        hits=hits, hits_kept=int(hit[chosen].sum()), examples=[tok.decode(seqs[i]) for i in chosen[:5]])
 
 
 def padded(seqs, starts):
@@ -103,12 +183,13 @@ class _Set:
 
 
 def consolidate(cfg, teacher_par, student_par, tok, fast, old, contrast, windows, layer, cols, steps=150, lr=1e-3,
-                lam=0.5, cont=6, n_train=3, n_old=60, text_w=1.0, resample=50, batch=48, stats=None, mu=0.0, seed=0,
-                log=print):
+                lam=0.5, cont=6, n_train=3, n_old=60, text_w=1.0, resample=50, batch=48, stats=None, mu=0.0,
+                dreams=None, dream_w=1.0, seed=0, log=print):
     """Distil the teacher into `cols` of layer `layer`'s cube in the student. Returns (student par with the slot
     written, stats). fast: the facts in the fast store; old: earlier facts (a sample of n_old replayed); contrast:
     facts whose subjects are none of these (their prompts only: the teacher's answers are the targets); stats:
-    text_stats of `layer` for the locality term of weight mu."""
+    text_stats of `layer` for the locality term of weight mu; dreams: (dream_kw for `dream`) to dream before
+    training, the dreams' KL weighted dream_w."""
     rng = np.random.default_rng(seed)
     T_fm = M.FloatHybrid(cfg, teacher_par)
     S_fm = M.FloatHybrid(cfg, student_par)
@@ -132,23 +213,33 @@ def consolidate(cfg, teacher_par, student_par, tok, fast, old, contrast, windows
         return _Set(T_fm, greedy(S_fm, fp, cont, {layer: d * mask}), [len(p) for p in fp])
 
     sset = student_set(dC)
+    dset, dstat = None, None
+    if dreams is not None:
+        ds, dst, dstat = dream(T_fm, S_fm, tok, fast, layer, mask, seed=seed, log=log, **dreams)
+        dset = _Set(T_fm, ds, dst)
 
     if mu:
         idx = mx.array(np.asarray(cols, np.int32))
         Ks = mx.array((stats[0][np.ix_(cols, cols)] * S_fm.D / stats[1]).astype(np.float32))
 
-    def loss(d, bt, bs, bw):
+    def loss(d, bt, bs, bw, bd=None):
         dd = {layer: d * mask}
         a = core.kl(bt[2], S_fm.forward(bt[0], dd), bt[1])
         b = core.kl(bs[2], S_fm.forward(bs[0], dd), bs[1])
         c = core.kl(bw[2], S_fm.forward(bw[0], dd), bw[1])
         L = (1 - lam) * a + lam * b + text_w * c
+        if bd is not None:
+            L = L + dream_w * core.kl(bd[2], S_fm.forward(bd[0], dd), bd[1])
         if mu:
             ds = d[:, idx]
             L = L + mu * mx.sum((ds @ Ks) * ds)
         return L, (a, b, c)
 
-    vg = mx.value_and_grad(lambda d, bt, bs, bw: loss(d, bt, bs, bw)[0])
+    if dset is None:
+        vg = mx.value_and_grad(lambda d, bt, bs, bw: loss(d, bt, bs, bw)[0])
+    else:
+        vgd = mx.value_and_grad(lambda d, bt, bs, bw, bd: loss(d, bt, bs, bw, bd)[0])
+        vg = lambda d, bt, bs, bw: vgd(d, bt, bs, bw, dset.take(rng, batch // 3))  # noqa: E731
     hist = []
     for it in range(steps):
         if it and resample and it % resample == 0:
@@ -165,4 +256,4 @@ def consolidate(cfg, teacher_par, student_par, tok, fast, old, contrast, windows
     d = np.array(dC * mask, dtype=np.float64)
     out, st = M.apply_delta(student_par, {layer: d}, rescale=False)
     return out, dict(hist=hist, w8_changed=st[layer]["w8_changed"], n_fast_prompts=len(fp), n_old=len(oldp),
-                     n_contrast=len(cp))
+                     n_contrast=len(cp), dreams=dstat)
