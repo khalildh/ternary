@@ -19,6 +19,7 @@ reproduces; this one answers whether the hybrid trains without floats, and how c
 | images: the projector `proj` (cfg DI), `freeze=1`, data dirs with `train.img.bin` ([vlm.md](vlm.md)) | `tern/intref_hybrid.py`, `examples/hybrid_int_model.tern`, `examples/hybrid_int_train.tern`; `phase0/vlm_data.py`; `tests/test_vlm.py` |
 | mixed AR / block-diffusion training (`mixed=`, attention masks; [diffusion.md](diffusion.md)) | `tern/intref_hybrid.py`, `examples/hybrid_int_model.tern`, `examples/hybrid_int_kernels.tern`, `examples/hybrid_int_train.tern`; `tests/test_hybrid_mixed.py`, `tests/test_hybrid_bd3.py` |
 | decoding: incremental, ternary K / V cache, integer sampler ([below](#decoding)) | `examples/hybrid_int_decode.tern`, `examples/hybrid_int_gen.tern`; spec `tern/intref_hybrid_decode.py`; `tests/test_hybrid_decode.py` |
+| LFM3's options: the global heads' RoPE (`rope_glob=`), a per-head output gate (`gate=1`) ([below](#lfm3s-options-positions-on-the-global-heads-a-per-head-output-gate)) | `tern/intref_hybrid.py` (`glob_tables`, `gate_mul`), `tern/intref_rope.py` / `tern/std/ropeint.tern` (`base=`, `nrot=`), the tern model / kernels / decoders; `tests/test_lfm3_arch.py` |
 
 ```sh
 uv run python -m tern.compiler examples/hybrid_int_train.tern
