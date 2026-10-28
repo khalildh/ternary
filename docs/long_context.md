@@ -61,6 +61,24 @@ the GPU and the CPU forward agree, e.g. at T = 2048 on 2 windows: plain 1024–2
   target length (YaRN's own recipe) would be expected to remove most of the short-range cost (not run).
 - Noise: 8–16 windows of one corpus, about ±0.05 nats per bucket.
 
+## Exact decoding far past the trained length
+
+Three changes (docs/integer_hybrid.md "Long contexts", "Integer RoPE tables"; `tests/test_longctx.py`), each keeping
+the spec and every tern implementation equal bit for bit and every existing checkpoint's integers unchanged by default:
+
+- `pbits=N` (`hybrid_int_gen`, the reference `Decoder(pbits=)`): the global heads' probabilities in QN instead of Q15
+  (`auto`: 15 + ⌈log2(tmax/1024)⌉ ≤ 24). On next6-l8's global heads Q15 loses 0.13 % → 1.1 % → 2.1 % of a row's mass
+  to rounding at 2K → 8K → 16K (`scripts/research/ctx256k.py`); QN shrinks that by ~2^(N − 15).
+- `rope_int=1`: the RoPE / YaRN tables from integers (`tern/std/ropeint.tern`), the same on every machine; a run that
+  trains with it records `ropeint.npy`. They equal glibc's libm tables but for 2 near-tie q entries in 25M at 256K.
+- YaRN past the checkpoint's L: `tmax` > L takes L = `tmax` over the same T0 (a note says so; the output lines record
+  `rope=yarn:L/T0:stretched`). next6-l8 (L 8192) with its own tables breaks right past 8K; with L = 16384 passkey 2/3 at
+  16K, incl. 14.7K back.
+
+```sh
+./build/hybrid_int_gen runs/next6-l8-final-full/step_03973 tmax=262144 pbits=auto rope_int=1 idsfile=long.npy score=s
+```
+
 ## Retrieval
 
 Lower loss at long range is the model using distant context in general, not exact lookup. Passkey retrieval and

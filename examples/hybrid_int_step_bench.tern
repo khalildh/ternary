@@ -63,7 +63,7 @@ fn run1(w) {
     } else if w == 3 {
         if p < d.split[0] {
             launch(K.dn_attn, R * c.H, X.RAW, d.tabs[p], d.tabsq[p], d.KW[l], d.VW[l], d.KS[l], d.VS[l], G.O32, G.SAT,
-                   R, p + 1, c.H, X.DH, c.KVQ, X.isq, d.kp[0], HM.win_buf(c), HM.win_off(c, l))
+                   R, p + 1, c.H, X.DH, c.KVQ, X.isq, d.kp[0], HM.win_buf(c), HM.win_off(c, l), 15)
         } else {
             Dec.attn_split(d, l)
         }
@@ -113,9 +113,9 @@ fn split_part(i) {
         launch(K.dn_asm, [nch, RH], d.AB[0], d.AB[1], d.AB[2], L, d.Tmax, d.NCM + 1, c.H, HM.win_buf(c), HM.win_off(c, l))
     } else if i == 2 {
         launch(K.dn_apv, [nch, RH], d.AB[0], d.AB[2], d.VW[l], d.VS[l], d.AB[3], R, L, c.H, X.DH, d.Tmax, d.NCM,
-               d.kp[0], HM.win_buf(c), HM.win_off(c, l))
+               d.kp[0], HM.win_buf(c), HM.win_off(c, l), 15)
     } else {
-        launch(K.dn_aout, HM.cdiv(8 * R * c.D, 256), d.AB[3], G.O32, G.SAT, R, L, c.H, X.DH, d.NCM)
+        launch(K.dn_aout, HM.cdiv(8 * R * c.D, 256), d.AB[3], G.O32, G.SAT, R, L, c.H, X.DH, d.NCM, 15)
     }
 }
 # the whole step with these fusions (Dec.set_fuse)

@@ -17,6 +17,7 @@
 import int_params as IP
 import hybrid_int_kernels as K
 import trit_update as U
+import ropeint
 
 let HI32 = 2147483647
 let LO32 = -HI32 - 1
@@ -518,6 +519,16 @@ fn set_yarn(t0, L) {
     ATT[2] = L
     ATT[3] = t0
 }
+# set_rope_int(1) (before ctx; the trainer's rope_int=1, a run's ropeint.npy): the RoPE tables (plain or YaRN's) from
+# integers only (tern/std/ropeint.tern, the definition tern/intref_rope.py: the same on every machine); 0: libm's
+let ROPEINT = [0]
+fn set_rope_int(on) {
+    if on < 0 | on > 1 { panic(format("hybrid_int_model: rope_int={}: 0 or 1", on)) }
+    ROPEINT[0] = on
+}
+fn rope_int() -> int { return ROPEINT[0] }
+# [L, T0] of set_yarn ([0, 0]: the plain table)
+fn yarn_len() -> list[int] { return [ATT[2], ATT[3]] }
 
 # RoPE tables: (T, D) cos for both halves of every head (rc), [-sin, sin] (rs) and [sin, -sin] (nrs), Q14,
 # from cos / sin of p 10000^(-2j / DH) in float64 (built once, as tern/intref_hybrid.py rope_table); swap: the
@@ -569,8 +580,36 @@ fn yarn_tab(c: Cfg, th: list[float], mag: float) -> (tensor[int64, 3], tensor[in
     return (tab, rc, rs)
 }
 
-# the trainer's tables: rope_tables, or YaRN's (set_yarn) with q's of their own
+# rc (T, D): cos for both halves of every head, rs: [-sin, sin], of a table tab (T, DH / 2, 2) (rope_tables' layout)
+fn rope_cs(c: Cfg, tab: tensor[int64, 3], T) -> (tensor[int64, 2], tensor[int64, 2]) {
+    let hd = shape(tab)[1]
+    let cs = contiguous(transpose(tab, [2, 0, 1]))
+    let cv = reshape(contiguous(cs[0]), [T, 1, 1, hd])
+    let sv = reshape(contiguous(cs[1]), [T, 1, 1, hd])
+    let one = zeros("int64", [1, c.H, 2, 1]) + 1
+    let sg = reshape(tensor([-1, 1], "int64"), [1, 1, 2, 1]) * one
+    return (reshape(cv * one, [T, c.D]), reshape(sv * sg, [T, c.D]))
+}
+# the swap rows (rope_tables' swap) of a context's B T H rows
+fn rope_swap(c: Cfg) -> tensor[int64, 1] {
+    let n = c.B * c.T * c.H * 2
+    let sw = zeros("int64", [n])
+    for i in 0..n {
+        if i % 2 == 0 { sw[i] = i + 1 } else { sw[i] = i - 1 }
+    }
+    return sw
+}
+
+# the trainer's tables: rope_tables, or YaRN's (set_yarn) with q's of their own; the integer ones with set_rope_int(1)
 fn rope_for(c: Cfg) -> Rope {
+    if ROPEINT[0] == 1 {
+        let (tk, tq) = ropeint.tables(c.T, c.D / c.H, ATT[3], ATT[2])
+        let (rck, rsk) = rope_cs(c, tk, c.T)
+        let sw = rope_swap(c)
+        if ATT[2] <= 0 { return Rope { rc: rck, rs: rsk, nrs: -rsk, swap: sw, tab: tk, rcq: rck, rsq: rsk, nrsq: -rsk, tabq: tk } }
+        let (rcq, rsq) = rope_cs(c, tq, c.T)
+        return Rope { rc: rck, rs: rsk, nrs: -rsk, swap: sw, tab: tk, rcq: rcq, rsq: rsq, nrsq: -rsq, tabq: tq }
+    }
     let t = rope_tables(c)
     if ATT[2] <= 0 { return t }
     let th = yarn_theta(c.D / c.H, ATT[3], ATT[2])
@@ -600,13 +639,8 @@ fn rope_tables(c: Cfg) -> Rope {
             }
         }
     }
-    let n = c.B * c.T * c.H * 2
-    let sw = zeros("int64", [n])
-    for i in 0..n {
-        if i % 2 == 0 { sw[i] = i + 1 } else { sw[i] = i - 1 }
-    }
     let nrs = -rs
-    return Rope { rc: rc, rs: rs, nrs: nrs, swap: sw, tab: tab, rcq: rc, rsq: rs, nrsq: nrs, tabq: tab }
+    return Rope { rc: rc, rs: rs, nrs: nrs, swap: rope_swap(c), tab: tab, rcq: rc, rsq: rs, nrsq: nrs, tabq: tab }
 }
 
 # ---------------------------------------------------------------- buffers of one step

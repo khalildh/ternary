@@ -21,6 +21,7 @@ import int_params as IP
 import trit_update as U
 import tokfile
 import hybrid_int_kernels as K
+import ropeint
 
 extern {
     fn mkdir(path: str, mode: int32) -> int32       # libc (an existing directory: -1, ignored)
@@ -987,6 +988,26 @@ fn qlevels_of(kept) {
     return parse_int(opt("qlevels", str(L)))
 }
 
+# The integer RoPE tables (rope_int=1; docs/integer_hybrid.md "Integer RoPE tables"; HM.set_rope_int): the plain or
+# YaRN tables from integers only (tern/std/ropeint.tern), the same on every machine; 0 (the default): libm's. A run
+# keeps it in RUN/ropeint.npy ([1]; absent: 0), read on a resume and a branch, by from=, eval and the decoder.
+fn ropeint_of(kept) {
+    let r = 0
+    if kept != "" { r = load_tensor(kept, "int64", 1)[0] }
+    return parse_int(opt("rope_int", str(r)))
+}
+# the tables in use (HM.set_yarn / set_rope_int first): "rope=plain|yarn:L/T0 rope_tables=libm|int rope_hash=H"
+# (ropeint.hash of the k / q tables of T positions: equal on two machines when the tables are)
+fn rope_desc(c: HM.Cfg) -> str {
+    let t = HM.rope_for(HM.cfg_of(tensor([c.V, c.D, c.NL, c.H, c.F, c.KVQ, 1, c.T, c.CQ, c.DI, c.D0, c.NG], "int64")))
+    let r = "plain"
+    let ry = HM.yarn_len()
+    if ry[0] > 0 { r = format("yarn:{}/{}", ry[0], ry[1]) }
+    let tb = "libm"
+    if HM.rope_int() == 1 { tb = "int" }
+    return format("rope={} rope_tables={} rope_hash={}", r, tb, ropeint.hash(t.tab, t.tabq))
+}
+
 # Local / global attention (docs/integer_hybrid.md "Local / global attention"; HM.set_window): the window vector [S,
 # W(0, 0), .., W(NL - 1, H - 1)] of the options over the kept one (RUN/window.npy of a resume, a branch or from=):
 # window=W every head local with the last W keys (0: none local, every head global: drops the kept layout) but the
@@ -1095,6 +1116,7 @@ if mode == "steps" {
     if len(ry) == 2 { HM.set_yarn(ry[0], ry[1]) }
     setup_groups(c, dir)                                # (a two-level head: DIR/groups.npy)
     HM.set_qlevels(qlevels_of(""))
+    HM.set_rope_int(ropeint_of(""))
     HM.set_window(c, window_of(c, ""))
     let P = HM.from_float(c, load_tensor(dir + "/params.npy", "float32", 1), seed)
     set_freeze(c)
@@ -1489,6 +1511,17 @@ fn train(run) {
     } else if file_exists(run + "/qlevels.npy") {
         remove(run + "/qlevels.npy")
     }
+    let rk = ""
+    if have { rk = run_file(run, "ropeint.npy") } else if branch != "" { rk = run_file(branch, "ropeint.npy") } else if opt("from", "") != "" {
+        rk = run_file(opt("from", ""), "ropeint.npy")
+    }
+    HM.set_rope_int(ropeint_of(rk))
+    if HM.rope_int() == 1 {
+        save_tensor(run + "/ropeint.npy", ints_tensor([1]))
+        print(format("RoPE tables: integer ({})", rope_desc(c)))
+    } else if file_exists(run + "/ropeint.npy") {
+        remove(run + "/ropeint.npy")
+    }
     let wk = ""
     if have { wk = run_file(run, "window.npy") } else if branch != "" { wk = run_file(branch, "window.npy") } else if opt("from", "") != "" {
         wk = run_file(opt("from", ""), "window.npy")
@@ -1849,7 +1882,14 @@ if mode == "eval" {
         c = HM.cfg_of(cv)
     }
     let ry = yarn_of(c, rope_file(dir), t_cfg)             # (a YaRN run's tables: its rope.npy)
+    if len(ry) == 2 && opt("rope", "") == "" && opt("yarn", "") == "" && c.T > ry[1] {
+        # a window past the run's YaRN length: YaRN for L = seq over the same T0 (docs/long_context.md)
+        print(format("note: seq={} is past the run's YaRN length {}: YaRN for L = {} over T0 = {}", c.T, ry[1], c.T, ry[0]))
+        ry = [ry[0], c.T]
+    }
     if len(ry) == 2 { HM.set_yarn(ry[0], ry[1]) }
+    HM.set_rope_int(ropeint_of(run_file(dir, "ropeint.npy")))   # (a run with the integer tables: its ropeint.npy)
+    print(format("eval tables: {}", rope_desc(c)))
     HM.set_qlevels(qlevels_of(run_file(dir, "qlevels.npy")))  # (a run with quantized queries: its qlevels.npy)
     HM.set_window(c, window_of(c, run_file(dir, "window.npy")))   # (local / global attention: its window.npy)
     mixed_rows(c)

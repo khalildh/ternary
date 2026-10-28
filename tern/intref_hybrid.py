@@ -103,6 +103,8 @@ CLIP_F = 8              # clipping norm unit (sum loss, Q8), as tern/intref_trai
 CTR_STRIDE = 256
 T_MAX = 8192            # the window (Cfg's bounds); T <= 1024 is the trained d768 window, longer ones fine-tune YaRN
 COL_BLOCK = 1024        # dK^'s column sums over the queries in exact blocks of at most this many rows (rshr_sum)
+PBITS = 15              # the attention probabilities' fraction bits (QN: p = ((e << N) + Ss / 2) // Ss), as trained
+PBITS_MAX = 26          # the decoders' pbits=N (global heads, inference; the bounds: docs/integer_hybrid.md "Long contexts")
 SITES = ("qkv", "o", "xy", "C")
 LR = 8589935            # 2e-3 in Q32 (the rule's peak lr; the float trainer's AdamW peaks at 1e-3)
 WD_DIV = 10
@@ -458,17 +460,26 @@ def rope_table(T, DH):
     return t
 
 
+def yarn_at(yl, T):
+    """A checkpoint's YaRN (L, T0) (rope.npy; (0, 0): the plain table) for a context of T positions: past L, YaRN's
+    tables for L = T over the same T0 (the tables for L break past L: docs/long_context.md); within L, (L, T0) as it
+    is. The plain table stays plain."""
+    L, t0 = yl
+    return (T, t0) if L > 0 and T > L else (L, t0)
+
+
 def ckpt_tables(cfg, T):
     """The RoPE tables (k's, q's) of T positions for a checkpoint's Cfg: YaRN's for L over T0 when it carries
-    cfg.yarn = (L, T0) (intref_hybrid_decode.load_params of a YaRN fine-tune: its rope.npy), else rope_table twice."""
-    L, t0 = getattr(cfg, "yarn", (0, 0))
-    return rope_tables(T, cfg.DH, t0, L)
+    cfg.yarn = (L, T0) (intref_hybrid_decode.load_params of a YaRN fine-tune: its rope.npy; L = T past L: yarn_at),
+    else rope_table twice; the integer tables (intref_rope) when cfg.ropeint (its ropeint.npy)."""
+    L, t0 = yarn_at(getattr(cfg, "yarn", (0, 0)), T)
+    return rope_tables(T, cfg.DH, t0, L, getattr(cfg, "ropeint", 0))
 
 
-def ckpt_kw(cfg):
-    """Trainer's keywords for a loaded checkpoint's Cfg (intref_hybrid_decode.load_params): its YaRN tables, a
-    two-level head's groups, its quantized queries, its windows (local / global attention)."""
-    kw = dict(yarn_kw(cfg))
+def ckpt_kw(cfg, T=None):
+    """Trainer's keywords for a loaded checkpoint's Cfg (intref_hybrid_decode.load_params): its YaRN tables (T: the
+    window, yarn_kw), a two-level head's groups, its quantized queries, its windows (local / global attention)."""
+    kw = dict(yarn_kw(cfg, T))
     if getattr(cfg, "NG", 0):
         kw["groups"] = cfg.groups
     if getattr(cfg, "qlevels", 0):
@@ -486,19 +497,30 @@ def ckpt_lcfg(cfg, c, l):
     return c if win is None else with_window(c, win[0][l], win[1])
 
 
-def yarn_kw(cfg):
-    """Trainer's yarn / yarn_t0 for a checkpoint's Cfg (cfg.yarn, as ckpt_tables)."""
+def yarn_kw(cfg, T=None):
+    """Trainer's yarn / yarn_t0 (and ropeint) for a checkpoint's Cfg (cfg.yarn, cfg.ropeint, as ckpt_tables; T: the
+    window, past the checkpoint's L YaRN for L = T, yarn_at)."""
     L, t0 = getattr(cfg, "yarn", (0, 0))
-    return {"yarn": L, "yarn_t0": t0}
+    if T is not None:
+        L, t0 = yarn_at((L, t0), T)
+    kw = {"yarn": L, "yarn_t0": t0}
+    if getattr(cfg, "ropeint", 0):
+        kw["ropeint"] = cfg.ropeint
+    return kw
 
 
-def rope_tables(tmax, DH, T0, yarn=0):
-    """The RoPE tables (tmax, DH / 2, 2) Q14 of k and of q: yarn = 0 both H.rope_table; yarn = L (the target length)
+def rope_tables(tmax, DH, T0, yarn=0, ropeint=0):
+    """The RoPE tables (tmax, DH / 2, 2) Q14 of k and of q; ropeint = 1: the integer tables of the same definition
+    (tern/intref_rope.py: no float, the same on every machine; a run's ropeint.npy), else libm's below.
+    yarn = 0 both H.rope_table; yarn = L (the target length)
     YaRN for a model trained on T0 positions: theta_j = 10000^(-2j / DH), s = L / T0, r_j = T0 / (2 pi / theta_j),
     g_j = clip((r_j - 1) / 31, 0, 1), theta'_j = (1 - g_j) theta_j / s + g_j theta_j (the high frequencies kept, the
     low ones interpolated); k: round(cos / sin(p theta'_j) 16384), q: the same angles with magnitude 16384 (0.1 ln s
     + 1)^2 (the attention temperature, on q only: k is quantized per head vector). In float64 with libm, in this order
     (examples/hybrid_int_decode.tern rope_tab computes the same floats)."""
+    if ropeint:
+        from . import intref_rope as RI
+        return RI.rope_tables(tmax, DH, T0, yarn)
     if yarn <= 0:
         t = rope_table(tmax, DH)
         return t, t
@@ -713,8 +735,47 @@ def key_end(cfg, i1):
     return i1 if getattr(cfg, "mask", "causal") == "causal" else cfg.T
 
 
+def pbits_auto(T):
+    """The decoders' pbits=auto for a context of T positions: 15 + max(0, ceil(log2(T / 1024))), at most 24 (Q23 at
+    256K; a uniform row then keeps 2^N / T >= 2^5 per key, as Q15 does at 1024)."""
+    n = 0
+    while (1024 << n) < T:
+        n += 1
+    return min(PBITS + n, 24)
+
+
+def with_pbits(cfg, n):
+    """A copy of cfg whose global heads' probabilities are QN (pbits; local heads, cfg.hw > 0, stay Q15)."""
+    import copy
+    assert PBITS <= n <= PBITS_MAX, f"pbits={n}: {PBITS}..{PBITS_MAX}"
+    c = copy.copy(cfg)
+    c.pbits = int(n)
+    return c
+
+
+def head_bits(cfg):
+    """(1, H, 1, 1) the probabilities' fraction bits per head: cfg.pbits (default 15) on the global heads, 15 on the
+    local ones (cfg.hw > 0: a window of a few hundred keys gains nothing). With N = 15 everywhere every integer is
+    the trained attention's."""
+    nb = np.full(cfg.H, getattr(cfg, "pbits", PBITS), I64)
+    hw = getattr(cfg, "hw", None)
+    if hw is not None:
+        nb = np.where(np.asarray(hw) > 0, PBITS, nb)
+    return nb.reshape(1, cfg.H, 1, 1)
+
+
+def qprobs(e, Ss, nb):
+    """The probabilities ((e << N) + (Ss >> 1)) // Ss, N = nb (broadcast; head_bits)."""
+    return ((e << nb) + (Ss >> 1)) // Ss
+
+
+def no_pbits(cfg):
+    assert getattr(cfg, "pbits", PBITS) == PBITS, "pbits != 15 is inference only (the backward reads Q15 probabilities)"
+
+
 def probs(q, k, cfg):
-    """Q15 attention probabilities (B, H, T, T) from q, k^ (Q12) over the keys of cfg's mask (mask_block)."""
+    """Q15 attention probabilities (B, H, T, T) from q, k^ (Q12) over the keys of cfg's mask (mask_block); QN on the
+    global heads with cfg.pbits = N (head_bits)."""
     qh, kh = heads(q, cfg), heads(k, cfg)
     d = mm(qh, kh.transpose(0, 1, 3, 2))
     S = rshr(d * isq(cfg.DH), 23)
@@ -723,12 +784,13 @@ def probs(q, k, cfg):
     mx = S.max(axis=-1, keepdims=True)
     e = np.where(mask, R.iexp(np.where(mask, S - mx, 0)), 0)
     Ss = e.sum(axis=-1, keepdims=True)
-    return ((e << 15) + (Ss >> 1)) // Ss
+    return qprobs(e, Ss, head_bits(cfg))
 
 
 def attend(q, k, v, cfg):
+    """O = rshr(sum_j p_j v^_j, 11 + N - 15) (N = 15: Q15 probabilities, the trained rshr 11; head_bits)."""
     p = probs(q, k, cfg)
-    return clampc(unheads(rshr(mm(p, heads(v, cfg)), 11), cfg), I32MAX)
+    return clampc(unheads(rshr(mm(p, heads(v, cfg)), head_bits(cfg) - 4), cfg), I32MAX)
 
 
 def _scores_block(qh, kh, j0, j1, cfg):
@@ -760,11 +822,11 @@ def attend_3pass(q, k, v, cfg, block=256, probs_out=None, stats=False):
     for j0, j1 in blocks:                                   # pass 3: p and the sum of p v^
         S, mask = _scores_block(qh, kh, j0, j1, cfg)
         e = np.where(mask, R.iexp(np.where(mask, S - mx, 0)), 0)
-        p = ((e << 15) + (Ss >> 1)) // Ss
+        p = qprobs(e, Ss, head_bits(cfg))
         if probs_out is not None:
             probs_out[..., j0:j1] = p
         acc += mm(p, vh[:, :, j0:j1])
-    O = clampc(unheads(rshr(acc, 11), cfg), I32MAX)
+    O = clampc(unheads(rshr(acc, head_bits(cfg) - 4), cfg), I32MAX)
     return (O, mx, Ss) if stats else O
 
 
@@ -885,6 +947,7 @@ def lin_dw(dY, a, X8, A, seed, ctr, cube_sqd=0):
 
 
 def attn_bwd(q, k, v, dO, cfg):
+    no_pbits(cfg)
     p = probs(q, k, cfg)
     qh, kh, vh, dh = heads(q, cfg), heads(k, cfg), heads(v, cfg), heads(dO, cfg)
     mask = attn_mask(cfg)
@@ -905,6 +968,7 @@ def attn_bwd_recompute(q, k, v, dO, mx, Ss, cfg, chunk=256):
     + (Ss >> 1)) // Ss (the forward's integers), dP, rd, dS' as attn_bwd; dQ of the chunk's rows complete, dK^ and dV^
     the chunks' partial column sums added exactly (rshr_sum). Equal to attn_bwd bit for bit."""
     assert 1 <= chunk <= COL_BLOCK
+    no_pbits(cfg)
     qh, kh, vh, dh = heads(q, cfg), heads(k, cfg), heads(v, cfg), heads(dO, cfg)
     T = cfg.T
     dQ = np.zeros(qh.shape, I64)
@@ -1173,7 +1237,7 @@ class Trainer:
                  attn="stored", attn_chunk=256, yarn=0, yarn_t0=0, etrit=0, eeta=ETRIT_ETA, egamma=ETRIT_GAMMA,
                  efrac=ETRIT_FRAC, escale=0, teacher=None, teacher_topk=0, mixed=0, mask_id=MASK_ID, dcap=DIFF_CAP,
                  dmode="full", dblock=16, dlen=0, dbatch=0, qlevels=0, groups=None, teacher_flat=False,
-                 elazy=0, lr_mult=None, window=None):
+                 elazy=0, lr_mult=None, window=None, ropeint=0, pbits=PBITS):
         """gain_wd=1: weight decay on the RMSNorm gains as on the matrices (the rule before the gains were exempted;
         the trainer's gain_wd=1). attn="recompute": the forward keeps each attention row's m and Ss instead of its
         probabilities and the backward recomputes them by chunks of attn_chunk query rows (attn_bwd_recompute; the
@@ -1211,7 +1275,9 @@ class Trainer:
         of a step is lr m_n >> 16, its weight decay that // 10 (trit E: its eta, gamma, escale follow lr_E). window:
         local / global attention, the window vector [S, W(l, h)...] (window_layout; RUN/window.npy; None or all W = 0:
         every head global, the default): every layer's attention, forward and backward, stored and recomputed, the AR
-        and the diffusion steps (the window on top of their mask) and the teacher's forward."""
+        and the diffusion steps (the window on top of their mask) and the teacher's forward. ropeint = 1: the integer
+        RoPE tables (rope_tables; a run's ropeint.npy). pbits = N > 15: the forward's global heads' probabilities in
+        QN (attend; inference only: the backward asserts N = 15)."""
         self.win = window_split(window, cfg.NL, cfg.H)
         self.cfg, self.seed, self.steps, self.warmup, self.lr, self.clip = cfg, seed, steps, warmup, lr, clip
         self.rule, self.gain_wd = rule, gain_wd
@@ -1222,10 +1288,15 @@ class Trainer:
         self.freeze = freeze
         assert attn in ("stored", "recompute")
         self.attn, self.attn_chunk = attn, attn_chunk
-        self.yarn, self.yarn_t0 = yarn, yarn_t0
+        self.yarn, self.yarn_t0, self.ropeint = yarn, yarn_t0, ropeint
+        self.pbits = pbits
+        if pbits != PBITS:
+            self.cfg = cfg = with_pbits(cfg, pbits)
         if yarn > 0:
             assert yarn_t0 > 0, "yarn: give the trained length yarn_t0"
-            self.table, self.tableq = rope_tables(cfg.T, cfg.DH, yarn_t0, yarn)
+            self.table, self.tableq = rope_tables(cfg.T, cfg.DH, yarn_t0, yarn, ropeint)
+        elif ropeint:
+            self.table, self.tableq = rope_tables(cfg.T, cfg.DH, 0, 0, ropeint)
         else:
             self.table = rope_table(cfg.T, cfg.DH)
             self.tableq = self.table
@@ -1247,7 +1318,7 @@ class Trainer:
                 assert getattr(cfg, "NG", 0), "teacher_flat: a two-level student"
                 tc, tg = Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, cfg.B, cfg.T, cfg.CQ, cfg.DI, cfg.D0), None
             self.teacher = Trainer(tc, teacher, seed, attn=attn, attn_chunk=attn_chunk, yarn=yarn, yarn_t0=yarn_t0,
-                                   qlevels=qlevels, groups=tg, window=window)  # (its forward as the student's: the trainer's)
+                                   qlevels=qlevels, groups=tg, window=window, ropeint=ropeint)  # (its forward as the student's: the trainer's)
         assert 0 <= teacher_topk <= min(cfg.V, 256), "teacher_topk: K in 0..min(V, 256)"
         self.teacher_topk = teacher_topk
         assert mixed >= 0 and dmode in ("full", "bd3")
