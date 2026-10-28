@@ -1,10 +1,11 @@
 """The integer hybrid's hookable whole-sequence forward in tern (lens/tern/hybrid_forward.tern; docs/lens_tern.md),
 behind the interface of lens/patching.py HybridRef: TernHybridRef(ckpt).forward(toks, edits, start, x0, want, record,
-keep) -> (logits, rec), the same integers bit for bit, about 10x faster than numpy on a real model.
+keep) -> (logits, rec), the same integers bit for bit, 6-10x faster than numpy on the 114M model (docs/lens_tern.md).
 
-The program runs compiled (built once per source change into build/lens_tern/, then a subprocess per forward), or in
-the interpreter where compiling isn't possible (compiled=False, or the build failed). Python here only spawns the
-process and moves arrays through .npy files: tern has no process builtin.
+The program runs compiled (built once per version of its sources and of tern into build/lens_tern/), or in the
+interpreter where compiling isn't possible (compiled=False, or the build failed), as one process per TernHybridRef that
+keeps the model loaded and serves the forwards (serve=FIFO). Python here only spawns that process and moves arrays
+through .npy files: tern has no process builtin.
 
 Edits are declarative dicts (the program reads them as JSON), applied at their site in list order:
 
@@ -22,6 +23,7 @@ as a list of one, or split the edit. to_patching gives the tuple form of declara
 scale), so HybridRef runs the same edits (the tests' oracle).
 """
 
+import atexit
 import hashlib
 import json
 import os
@@ -29,6 +31,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import weakref
 from pathlib import Path
 
 import numpy as np
@@ -43,8 +46,53 @@ SOURCES = [PROGRAM, ROOT / "lens" / "tern" / "hooks.tern", EXAMPLES / "hybrid_in
            EXAMPLES / "hybrid_int_kernels.tern", EXAMPLES / "int_params.tern", EXAMPLES / "trit_update.tern",
            ROOT / "tern" / "std" / "json.tern"]
 INLINE_MAX = 64            # values with more elements go to the program as an .npy file (values_file)
-SITES = ("heads", "attn", "mid", "ffn", "resid")
 _LOCK = threading.Lock()
+_LIVE = weakref.WeakSet()       # the TernHybridRefs with a server process: stopped at exit
+
+
+@atexit.register
+def _close_all():
+    for r in list(_LIVE):
+        r.close()
+
+
+def _die_with_parent():
+    """(Linux, in the child before exec) SIGTERM when the parent dies: a server never outlives its Python process,
+    even one killed without its atexit (elsewhere close() and atexit stop it)."""
+    import ctypes
+    import signal
+    ctypes.CDLL(None).prctl(1, signal.SIGTERM)          # PR_SET_PDEATHSIG
+
+
+_SPAWN = []                     # (Linux) the thread that starts the servers, and its queue
+
+
+def _popen(argv, **kw):
+    """subprocess.Popen of a server. On Linux from one daemon thread that lives as long as the process: the parent
+    death signal follows the thread that forked, so a server started by a short-lived thread (a request handler)
+    would end with it."""
+    if not sys.platform.startswith("linux"):
+        return subprocess.Popen(argv, **kw)
+    import queue
+    with _LOCK:
+        if not _SPAWN:
+            q = queue.Queue()
+
+            def loop():
+                while True:
+                    a, k, box = q.get()
+                    try:
+                        box.put((subprocess.Popen(a, preexec_fn=_die_with_parent, **k), None))
+                    except Exception as e:           # noqa: BLE001 - handed to the caller
+                        box.put((None, e))
+            threading.Thread(target=loop, name="lens-tern-spawn", daemon=True).start()
+            _SPAWN.append(q)
+    box = queue.Queue()
+    _SPAWN[0].put((argv, kw, box))
+    proc, err = box.get()
+    if err is not None:
+        raise err
+    return proc
 
 
 def env():
@@ -65,10 +113,13 @@ def scratch_dir():
 
 
 def binary_path():
-    """build/lens_tern/hybrid_forward-<hash of the sources>: one binary per version of the sources (worktrees share
-    build/)."""
+    """build/lens_tern/hybrid_forward-<hash>: one binary per version of the sources and of tern's compiler, runtime
+    and std (worktrees share build/)."""
     h = hashlib.sha256()
-    for p in SOURCES:
+    tern = ROOT / "tern"
+    for p in SOURCES + sorted([*tern.glob("*.py"), *tern.glob("*.c"), *tern.glob("*.h"), *tern.glob("*.m"),
+                               *(tern / "std").glob("*.tern")]):
+        h.update(p.name.encode())
         h.update(p.read_bytes())
     return BUILD / "lens_tern" / f"hybrid_forward-{h.hexdigest()[:16]}"
 
@@ -226,9 +277,10 @@ class TernHybridRef:
         os.mkfifo(fifo)
         self._err = open(f"{self._dir.name}/stderr", "w+")
         self._fifo = fifo
-        self._proc = subprocess.Popen([*self.cmd, self.ckpt, f"serve={fifo}"], cwd=ROOT,
-                                      env=dict(env(), TERN_LINE_BUFFERED="1"), stdin=subprocess.DEVNULL,
-                                      stdout=subprocess.PIPE, stderr=self._err, text=True)
+        self._proc = _popen([*self.cmd, self.ckpt, f"serve={fifo}"], cwd=ROOT,
+                            env=dict(env(), TERN_LINE_BUFFERED="1"), stdin=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=self._err, text=True)
+        _LIVE.add(self)
         self._wait("ready")
 
     def _died(self):
@@ -257,13 +309,14 @@ class TernHybridRef:
                 if e.errno != errno.ENXIO:
                     raise
                 if self._proc.poll() is not None:
-                    raise self._died()
+                    return False
                 time.sleep(0.0005)
         try:
             os.set_blocking(fd, True)
             os.write(fd, text.encode())
         finally:
             os.close(fd)
+        return True
 
     def close(self):
         """Stop the server process (a later forward starts another)."""
@@ -307,11 +360,16 @@ class TernHybridRef:
                 raise RuntimeError(f"{PROGRAM.name} failed ({r.returncode}):\n{r.stderr[-3000:]}")
             return
         with self._lock:
-            if self._proc is None or self._proc.poll() is not None:
-                if self._proc is not None:
-                    raise self._died()
-                self._start()
-            self._send("\n".join(opts))
+            # a server that ended between requests (e.g. with the thread that started it: Linux's PDEATHSIG follows
+            # the thread) is replaced; the request was not read, so it is sent again
+            for _ in range(2):
+                if self._proc is None or self._proc.poll() is not None:
+                    self.close()
+                    self._start()
+                if self._send("\n".join(opts)):
+                    break
+            else:
+                raise self._died()
             self._wait("done")
 
     # -------------------------------------------------------------- the forward

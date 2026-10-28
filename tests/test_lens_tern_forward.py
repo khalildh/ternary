@@ -4,6 +4,8 @@ site with no edits, want= subsets, start / x0, each edit op (set, add with satur
 at several sites, batches, checkpoints with every feature HybridRef handles (KVQ levels, CQ, quantized queries, local
 / global windows, YaRN, the two-level head), compiled and interpreted."""
 
+import threading
+
 import numpy as np
 import pytest
 
@@ -213,6 +215,12 @@ def test_one_shot_and_errors(ckpt, compiled_ok):  # noqa: F811
     assert np.array_equal(a, b) and np.array_equal(ra["1.hidden"], rb["1.hidden"])
     with pytest.raises(RuntimeError, match="out of"):
         tr.forward(ROWS, [{"site": "0.attn", "pos": [12], "op": "set", "values": 0}])
+    c, _ = tr.forward(ROWS, EDITS)
+    assert np.array_equal(a, c)
+    tr.close()
+    th = threading.Thread(target=tr.forward, args=(ROWS,))   # a server started by a thread that then ends
+    th.start()
+    th.join()
     c, _ = tr.forward(ROWS, EDITS)
     assert np.array_equal(a, c)
     tr.close()
