@@ -630,6 +630,109 @@ def sleep_ms(n):
         time.sleep(n / 1000)
 
 
+def read_line():
+    """The next line of stdin without its \\n (and a \\r before it), None at the end of the input; stdout is flushed
+    first (as tern/rt_std.c does), so what the program printed is out before it waits."""
+    import sys
+    sys.stdout.flush()
+    b = sys.stdin.buffer.readline()
+    if not b:
+        return none()
+    if b.endswith(b"\n"):
+        b = b[:-1]
+    if b.endswith(b"\r"):
+        b = b[:-1]
+    return some(_text(b, "read_line()"))
+
+
+# ---------------------------------------------------------------- TCP connections (tern/std/http.tern)
+#
+# A connection is a handle: the socket's file descriptor, as in tern/rt_std.c. Failures are Err(str(the OSError)):
+# "[Errno N] <strerror>" or "timed out", the messages the C runtime writes.
+
+_SOCKS = {}
+
+
+def _sock_err(e):
+    import socket
+    if isinstance(e, (socket.timeout, TimeoutError)):
+        return err("timed out")
+    if isinstance(e, socket.gaierror) or e.errno is not None:
+        return err(f"[Errno {e.args[0]}] {e.args[1]}" if len(e.args) >= 2 else str(e))
+    return err(str(e))
+
+
+def tcp_connect(host, port, timeout_ms):
+    import socket
+    _need("tcp_connect", host, str)
+    _need("tcp_connect", port, int)
+    _need("tcp_connect", timeout_ms, int)
+    if not 0 <= port <= 65535:
+        raise TernError(f"tcp_connect(): port {port} out of range 0..65535")
+    try:
+        infos = socket.getaddrinfo(host, port, socket.AF_UNSPEC, socket.SOCK_STREAM)
+    except OSError as e:
+        return _sock_err(e)
+    first = None
+    for family, kind, proto, _, addr in infos:
+        s = None
+        try:
+            s = socket.socket(family, kind, proto)
+            s.settimeout(timeout_ms / 1000 if timeout_ms > 0 else None)
+            s.connect(addr)
+        except OSError as e:
+            if s is not None:
+                s.close()
+            first = first or e
+            continue
+        _SOCKS[s.fileno()] = s
+        return ok(s.fileno())
+    return _sock_err(first)
+
+
+def _sock(h):
+    import errno
+    if not isinstance(h, int) or isinstance(h, bool) or h not in _SOCKS:
+        return None, err(f"[Errno {errno.EBADF}] {os.strerror(errno.EBADF)}")
+    return _SOCKS[h], None
+
+
+def tcp_send(h, data):
+    _need("tcp_send", h, int)
+    buf = _byte_values("tcp_send", data)
+    s, e = _sock(h)
+    if e:
+        return e
+    try:
+        s.sendall(buf)
+    except OSError as x:
+        return _sock_err(x)
+    return ok(len(buf))
+
+
+def tcp_recv(h, n):
+    _need("tcp_recv", h, int)
+    _need("tcp_recv", n, int)
+    if n < 1:
+        raise TernError(f"tcp_recv(): max {n} must be at least 1")
+    s, e = _sock(h)
+    if e:
+        return e
+    try:
+        b = s.recv(min(n, 1 << 24))
+    except OSError as x:
+        return _sock_err(x)
+    return ok(tensors.IntVector(b))
+
+
+def tcp_close(h):
+    _need("tcp_close", h, int)
+    s = _SOCKS.pop(h, None)
+    if s is not None:
+        s.close()
+    return ()
+
+
 def list_pop(lst):
     """pop(l): removes and returns the last item."""
     if not isinstance(lst, list):
@@ -714,6 +817,9 @@ def builtins(argv=(), std=None):
         # time
         "now_unix": lambda: int(time.time()),
         "sleep_ms": sleep_ms,
+        # stdin by lines, TCP connections (tern/std/http.tern)
+        "read_line": read_line,
+        "tcp_connect": tcp_connect, "tcp_send": tcp_send, "tcp_recv": tcp_recv, "tcp_close": tcp_close,
     }
 
 

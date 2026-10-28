@@ -244,6 +244,10 @@ STD_BUILTINS.update({
     "try_parse_int": ([STR], ResultT(INT, STR)), "try_parse_float": ([STR], ResultT(FLOAT, STR)),
     "try_read_file": ([STR], ResultT(STR, STR)), "try_read_lines": ([STR], ResultT(ListT(STR), STR)),
     "try_read_bytes": ([STR], ResultT(INTS, STR)), "try_find": ([STR, STR], OptionT(INT)),
+    # stdin by lines, TCP connections (tern/std/http.tern)
+    "read_line": ([], OptionT(STR)), "tcp_connect": ([STR, INT, INT], ResultT(INT, STR)),
+    "tcp_send": ([INT, INTS], ResultT(INT, STR)), "tcp_recv": ([INT, INT], ResultT(INTS, STR)),
+    "tcp_close": ([INT], UNIT),
 })
 # Option / Result builtins checked per argument type (Checker.result_call, CodeGen.result_call)
 RESULT_BUILTINS = {"try_get": 2, "unwrap": 1, "expect": 2, "panic": 1}

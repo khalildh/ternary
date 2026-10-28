@@ -1010,6 +1010,46 @@ modulo bias (`lo > hi` is an error); `secure_bytes(n)` → `ints` of n bytes 0..
 **Time**: `clock_ns()` (monotonic ns, for timing), `now_unix()` (seconds since 1970),
 `sleep_ms(n)`.
 
+**Standard input and the network**
+
+| builtin | semantics |
+|---|---|
+| `read_line()` | `Option[str]`: the next line of stdin without its `\n` (and a `\r` before it), `None` at the end of the input. Flushes stdout first, so a prompt or a reply is out before the program waits. Text is checked like files' (UTF-8, no NUL) |
+| `tcp_connect(host, port, timeout_ms)` | `Result[int, str]`: a connection handle to host:port (the first of the host's addresses that connects); `timeout_ms > 0` bounds the connect and every later send / recv of it (0: wait forever) |
+| `tcp_send(h, bytes)` | `Result[int, str]`: sends all of `bytes` (an `ints` of 0..255, e.g. `str_bytes(s)`); `Ok(count)` |
+| `tcp_recv(h, max)` | `Result[ints, str]`: the next 1 to `max` bytes that arrive; no bytes (`len == 0`) at the end of the stream |
+| `tcp_close(h)` | closes the connection (an unknown or closed handle is ignored) |
+
+A failure is `Err(message)` with the OS's words, the same in both implementations: `"[Errno 111]
+Connection refused"` (the errno and its text: Linux numbers here, macOS has its own), `"[Errno -2]
+Name or service not known"` (the resolver's), `"timed out"`. `import http` (`tern/std/http.tern`) is
+an HTTP/1.1 client on them (plain `http://`, one request per connection): `http.get(url)`,
+`http.post_json(url, json_text)` and `http.request(method, url, body, headers, timeout_ms)` give a
+`Result[Response, str]` (`r.status`, `r.reason`, `r.headers`, `r.body`; every status is `Ok`), and
+`http.open(...)` with `http.read_line(s)` / `http.read_body(s)` / `http.close(s)` reads a body as it
+arrives (server-sent events); `http.urlencode([(k, v)])` and `http.quote_plus(s)` build query strings
+as Python's `urllib.parse` does. `lens/tern/mcp_server.tern` is a JSON-RPC server on stdin / stdout
+and an HTTP client of the chat server.
+
+```tern
+import http
+print(tcp_send(-1, str_bytes("hi")), tcp_recv(-1, 16))   # expect: Err("[Errno 9] Bad file descriptor") Err("[Errno 9] Bad file descriptor")
+let u = unwrap(http.parse_url("http://127.0.0.1:8000/api/"))
+print(u.host, u.port, u.path, http.urlencode([("text", "a b&c"), ("pos", "3")]))   # expect: 127.0.0.1 8000 /api text=a+b%26c&pos=3
+print(http.get("ftp://example.com"))   # expect: Err("http: not an http:// URL: ftp://example.com")
+```
+
+```text
+fn serve() {                                  # a line protocol on stdin / stdout
+    while true {
+        match read_line() {
+            Some(line) => { print(handle(line)) }
+            None => { return () }             # stdin closed
+        }
+    }
+}
+```
+
 **Concurrency**: `chan send recv try_recv recv_timeout close join` (§17). `join` dispatches on
 its arity: `join(task)` waits for a task, `join(list, sep)` joins strings.
 

@@ -259,6 +259,13 @@ HINTS = [
         f"{m.group(1)}(lo, hi) is inclusive and needs lo <= hi; here lo = {m.group(2)} > hi = {m.group(3)}. "
         "Swap the arguments, or check the range first.")),
     (r"secure_bytes\((-?\d+)\): negative length", "secure_bytes(n) returns n random bytes and needs n >= 0."),
+    (r"read_line\(\): (not valid UTF-8|contains a NUL byte)", "read_line() reads text: stdin must be UTF-8 without "
+                                                              "NUL bytes (binary input: read_bytes(\"/dev/stdin\"))."),
+    (r"tcp_connect\(\): port (-?\d+) out of range", "a TCP port is 0..65535 (tcp_connect(host, port, timeout_ms))."),
+    (r"tcp_recv\(\): max (-?\d+) must be at least 1", "tcp_recv(h, max) returns 1 to max bytes (none at the end of "
+                                                      "the stream): pass max >= 1, e.g. 65536."),
+    (r"tcp_send\(\): value (-?\d+) at (\d+) is not a byte", "tcp_send(h, bytes) sends an ints of 0..255: "
+                                                            "str_bytes(s) for text."),
     (r"TERN_SEED=(.+?) is not an integer seed", "the TERN_SEED environment variable fixes the default random "
                                                 "seed and must be a decimal int (e.g. TERN_SEED=5); unset it for "
                                                 "an OS-seeded generator."),
