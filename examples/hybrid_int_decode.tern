@@ -63,9 +63,11 @@ type Dec = {
     ET: list[tensor[int32, 2]],                                # (mv) a trit E as 2-bit codes (V x D / 16; etrit): the
                                                                # head (dn_lin_t) and the embedding (embed_t); else []
     BX: list[HM.Ctx], BXC: list[int],                          # (CPU) block_logits' contexts of C R rows, their C
-    h2: logic, lz: list[int]                                   # the two-level head (cfg NG > 0); [1: the GPU's
+    h2: logic, lz: list[int],                                  # the two-level head (cfg NG > 0); [1: the GPU's
                                                                # matrix-vector steps skip the head's scores (dn_head2
                                                                # computes what it needs), set_lazy]
+    sv: list[tensor[int64, 1]], so: list[int], st: list[int]   # steering (set_steer): per layer the vector (D) and
+                                                               # 1 when it is steered ([] none); [the first position]
 }
 
 # the buffers of the pf_* kernels (examples/hybrid_int_kernels.tern "batched prefill") for up to C positions of the R
@@ -369,7 +371,7 @@ fn new_opts(c: HM.Cfg, P: HM.Params, R, Tmax, gpu: logic, o: list[int]) -> Dec {
                  sp: sp, CW: CW, KI: zeros("int32", [R, sp_n(sp, c.F * c.F)]), KX: zeros("int32", [R, sp_n(sp, c.F * c.F)]),
                  NK: zeros("int32", [R]), A2: zeros("int64", [R]), PART: zeros("int64", [R * SP_SPLIT * c.D]),
                  ql: ql, tab: kt.tab, tabq: qt.tab, pfc: pfc, PX: PX, PB: PB, qp: [2, rc, 96], ET: ET,
-                 BX: [], BXC: [], h2: c.NG > 0, lz: [0] }
+                 BX: [], BXC: [], h2: c.NG > 0, lz: [0], sv: [], so: [], st: [0] }
     if wd & (Tmax > SPLIT_AT | -mv) { split_bufs(d) }
     return d
 }
@@ -499,6 +501,68 @@ fn put(z: tensor[int64, 3], L, N: tensor[int8, 2], S: tensor[int32, 2], d: Dec) 
     assign(N, cast(reshape(floordiv(z, reshape(max(s, 1), [d.R, d.c.H, 1])), [d.R, d.c.D]), "int8"))
 }
 
+# ---------------------------------------------------------------- activation steering (docs/steering.md)
+#
+# set_steer(d, V, start): V (NL, D) int64, row l the vector added to the residual after layer l (after its FFN, the
+# cube) at every position >= start, clamped to +-HI32: x = clamp(x + V[l], -HI32, HI32), tern/intref_hybrid_decode.py
+# Decoder.steer's H.clampc(x + v, I32MAX). A row of zeros is a layer not steered. Every step path adds it: cpu_step on
+# the CPU, mv_step / gpu_step and the batched prefill (pf_rows) by the kernel steer_add on the layer's output buffer
+# X.X[l + 1], in the GPU batch. The block passes (block diffusion, speculative decoding) refuse it.
+
+fn set_steer(d: Dec, V: tensor[int64, 2], start) {
+    if shape(V)[0] != d.c.NL | shape(V)[1] != d.c.D {
+        panic(format("hybrid_int_decode: steering vectors of shape {}: (NL, D) = [{}, {}]", shape(V), d.c.NL, d.c.D))
+    }
+    if start < 0 { panic(format("hybrid_int_decode: steering from position {}: >= 0", start)) }
+    while len(d.sv) > 0 {
+        let a = pop(d.sv)
+        let b = pop(d.so)
+    }
+    for l in 0..d.c.NL {
+        push(d.sv, contiguous(V[l]))
+        if tmax(abs(V[l])) > 0 { push(d.so, 1) } else { push(d.so, 0) }
+    }
+    d.st[0] = start
+}
+
+# the first of the n rows (row t R + u at position p0 + t) that steering reaches: (start - p0) R, at least 0
+fn steer_row(d: Dec, p0, R) -> int {
+    if len(d.so) == 0 { return 0 }
+    return max(0, d.st[0] - p0) * R
+}
+
+# rows r0 .. n - 1 of x (n x D, layer l's output) steered (set_steer), on the CPU
+fn steer_cpu(d: Dec, x: tensor[int32, 2], l, n, r0) {
+    if len(d.so) == 0 { return () }
+    if d.so[l] == 0 | r0 >= n { return () }
+    let xs = x[r0..n]
+    assign(xs, cast(clamp(cast(xs, "int64") + d.sv[l], -HM.HI32, HM.HI32), "int32"))
+}
+
+# the same on the GPU (in the step's batch): steer_add on the buffer x
+fn steer_gpu(d: Dec, x: tensor[int32, 2], l, n, r0) {
+    if len(d.so) == 0 { return () }
+    if d.so[l] == 0 | r0 >= n { return () }
+    launch(steer_add, HM.cdiv((n - r0) * d.c.D, 256), x, d.sv[l], r0, n, d.c.D)
+}
+
+# x[j] = clamp(x[j] + v[j mod D], -HI32, HI32) for the elements j of rows r0 .. n - 1 of x (n x D)
+gpu kernel steer_add(x: buf[int32], v: buf[int64], r0: uint32, n: uint32, D: uint32) group 256 {
+    let i = global_id()
+    if i < (n - r0) * D {
+        let j = r0 * D + i
+        let hi: int64 = 2147483647
+        x[j] = int32(clamp(int64(x[j]) + v[floormod(i, D)], -hi, hi))
+    }
+}
+
+# block passes (block_logits, pass_rows) don't steer
+fn no_steer_blocks(d: Dec) {
+    if len(d.so) > 0 {
+        panic("hybrid_int_decode: steering (set_steer) runs in the step-by-step decoder only, not with block diffusion or speculative decoding")
+    }
+}
+
 # Feed tok (R ids) at the next position: the logits (R, V) Q16 of the next token (the decoder's buffer: read it
 # before the next step)
 fn step(d: Dec, tok: tensor[int64, 1]) -> tensor[int32, 2] {
@@ -582,6 +646,7 @@ fn cpu_step(d: Dec, tok: tensor[int64, 1]) {
         HM.lin(X.MQ[l], X.MA[l], P.mats[HM.mi(l, 2)], X.PC[l], 16, HM.P_MAX, none, false)
         HM.codes(X, l)
         HM.cube(X, l, P.mats[HM.mi(l, 3)])
+        steer_cpu(d, X.X[l + 1], l, R, steer_row(d, p, R))
     }
     HM.inorm(X.X[c.NL], P.gains[2 * c.NL].g[0], X.FQ, X.FA, c.D0)
     HM.lin(X.FQ, X.FA, P.mats[0], X.LOG, 16, HM.HI32, none, false)
@@ -699,10 +764,11 @@ fn mv_step(d: Dec, tok: tensor[int64, 1]) {
             launch(K.dn_cube_sp, [HM.cdiv(D / 4, 32), SP_SPLIT, R], d.KI, d.KX, d.NK, d.CW[l], d.PART, D / 4, SP_SPLIT,
                    c.F * c.F)
             launch(K.dn_cube_sp_epi, HM.cdiv(R * D, 256), d.PART, d.A2, MC.e, X.XM[l], X.X[l + 1], G.SAT, R, D, SP_SPLIT)
-            continue
+        } else {
+            launch(K.dn_cube, [HM.cdiv(D, 8), HM.cdiv(R, rb(d))], X.PC[l], d.PW[HM.mi(l, 3)], MC.e, X.XM[l], X.X[l + 1],
+                   G.SAT, R, D, c.F, HM.cdiv(c.F, 4), rb(d), X.sqd, c.CQ)
         }
-        launch(K.dn_cube, [HM.cdiv(D, 8), HM.cdiv(R, rb(d))], X.PC[l], d.PW[HM.mi(l, 3)], MC.e, X.XM[l], X.X[l + 1],
-               G.SAT, R, D, c.F, HM.cdiv(c.F, 4), rb(d), X.sqd, c.CQ)
+        steer_gpu(d, X.X[l + 1], l, R, steer_row(d, p, R))
     }
     mvnorm(d, X.X[c.NL], P.gains[2 * c.NL].g)
     mv_head(d, X)
@@ -767,6 +833,7 @@ fn gpu_step(d: Dec, tok: tensor[int64, 1]) {
             HM.gpair_fwd(X, l, R)
             HM.gcube(X, l, MC)
         }
+        steer_gpu(d, X.X[l + 1], l, R, steer_row(d, p, R))
     }
     launch(K.norm_fwd, HM.cdiv(R * 32, 256), X.X[c.NL], P.gains[2 * c.NL].g, G.FH, X.FA, D, c.D0, R, ld)
     gemm_head(d, X)
@@ -856,6 +923,7 @@ fn pf_rows(d: Dec, tk: tensor[int64, 1], C, bd) {
         launch(K.codes, HM.cdiv(N, 64), X.PC[l], X.C8[l], X.AC[l], X.NC[l], X.AXY[l], G.A2[l], N, F, X.sqd, c.CQ)
         HM.gpair_fwd(X, l, N)
         HM.gcube_rows(X, N, l, P.mats[HM.mi(l, 3)])
+        steer_gpu(d, X.X[l + 1], l, N, steer_row(d, d.pos[0], d.R))
     }
 }
 
@@ -1043,6 +1111,7 @@ fn gpu_rows(d: Dec, tok: tensor[int64, 1], C, bd, head: logic) -> tensor[int32, 
 # of the result; a buffer of the decoder: read it before the next call). pos stays; the block's cache slots hold its
 # K / V until feed writes the clean ones.
 fn block_logits(d: Dec, tok: tensor[int64, 1], C) -> tensor[int32, 2] {
+    no_steer_blocks(d)
     if d.pos[0] + C > d.Tmax { panic(format("hybrid_int_decode: the context is full ({} positions)", d.Tmax)) }
     let t0 = clock_ns()
     let lg = d.X.LOG
@@ -1259,6 +1328,7 @@ fn lazy_head(d: Dec) -> logic { return d.gpu & d.h2 }
 # clean rows written, pos advanced by C; the integers of C steps) or the block's (block_logits: bidirectional within
 # the block, pos stays)
 fn pass_rows(d: Dec, tok: tensor[int64, 1], C, causal: logic) -> Head {
+    no_steer_blocks(d)
     if d.pos[0] + C > d.Tmax { panic(format("hybrid_int_decode: the context is full ({} positions)", d.Tmax)) }
     let c = d.c
     let t0 = clock_ns()
