@@ -44,7 +44,7 @@ let SWAPPED_TO = [">", ">=", "<", "<=", "==", "!="]
 let DEEP_KINDS = ["adt", "tup", "list", "map", "set"]
 let NUMS = ["tfloat", "rational", "decimal"]
 # STD_BUILTINS whose result is unit: `bl _rt_<name>`, then 0 (CodeGen.INLINE)
-let UNIT_STD = ["exit", "write_file", "append_file", "write_bytes", "append_bytes", "rand_seed", "sleep_ms", "on_error"]
+let UNIT_STD = ["exit", "write_file", "append_file", "write_bytes", "append_bytes", "rand_seed", "sleep_ms", "on_error", "tcp_close"]
 let CONC_NAMES = ["chan", "send", "recv", "try_recv", "recv_timeout", "close", "join"]
 let CONC_SYMS = ["_rt_chan_new", "_rt_chan_send", "_rt_chan_recv", "_rt_chan_try_recv", "_rt_chan_recv_timeout",
     "_rt_chan_close", "_rt_task_join"]

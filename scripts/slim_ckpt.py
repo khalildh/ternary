@@ -108,7 +108,7 @@ def readme(out, step, note=""):
     a_note = f"\n{note.strip()}\n" if note else ""
     keys = ["V (vocabulary)", "D (width)", "NL (layers)", "H (heads)", "F (code width)", "KVQ (K/V levels)",
             "B (train batch)", "T (train window)", "CQ (code levels)", "DI (image features)", "D0 (base width)",
-            "NG (head groups)", "GATE (per-head output gates)"]
+            "NG (head groups)", "NE (experts per layer)", "GATE (per-head output gates)"]
     rows = "\n".join(f"| {k} | {v} |" for k, v in zip(keys, cfg))
     tok = os.path.join(out, "tokenizer.json")
     import hashlib
