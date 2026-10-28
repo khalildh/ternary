@@ -21,6 +21,8 @@ integer the trainer's, here with RUN/window.npy's windows and sinks, not all hea
         the window vector (1 + NL H, sinks first, as RUN/window.npy) that keeps the K global heads of the checkpoint
         with the highest score (rank: the mean of the heads' ranks by recall copy, long copy and long mass beyond
         2048), the others local with window W: the trainer's window_heads=OUT
+    uv run python scripts/research/globalheads.py heads L.H,L.H,.. OUT [W=512]
+        exactly the given heads global (e.g. the ablation's top heads), the rest local
     uv run python scripts/research/globalheads.py layers L,L,.. OUT [W=512]
         every head of the given layers global, the rest local (the simple layout to compare against)
     uv run python scripts/research/globalheads.py show STATS
@@ -350,6 +352,15 @@ def main():
         np.save(pos[2], vec)
         NL = len(res["long"]["mass.512"])
         print(pos[2] + ":", describe(vec, NL, (len(vec) - 1) // NL))
+    elif a[1] == "heads":           # heads L.H,L.H,.. OUT: exactly these heads global
+        NL, H = 12, 8
+        w = np.full((NL, H), int(opts.get("W", 512)), I64)
+        for x in pos[0].split(","):
+            l, h = (int(y) for y in x.split("."))
+            w[l, h] = 0
+        vec = IH.window_layout(NL, H, heads=w, sinks=1)
+        np.save(pos[1], vec)
+        print(pos[1] + ":", describe(vec, NL, H))
     elif a[1] == "layers":
         NL, H = 12, 8
         lay = [int(x) for x in pos[0].split(",")]
