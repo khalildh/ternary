@@ -36,6 +36,13 @@
 #                             PREFIX.npy (float64, L - 1) and its integers [l_y, max l] into PREFIX_int.npy (int64,
 #                             (L - 1, 2)); prints the sum and the mean NLL; no sampling (L - 1 positions fed: L may
 #                             be tmax + 1; docs/integer_hybrid.md "Scoring")
+#   scan=PREFIX               (GPU, a two-level head) the prompt as one long window on the batched prefill, nothing
+#                             T x T stored (examples/hybrid_int_decode.tern scan; scripts/research/ctx256k_gpu.py):
+#                             per position t the trainer's two-level loss of token t + 1 (Q16 integers) into
+#                             PREFIX_loss.npy (int64, L - 1); greedy=K: the certified greedy tokens at the last K
+#                             positions fed (PREFIX_greedy.npy); stats=ROWS: the global heads' rounding statistics
+#                             on the last ROWS positions (PREFIX_stats.npy, float64 (NL H, 5) row sums: rows, mass
+#                             error, mass rounded to 0, output rel. error, nonzero keys fraction)
 #   split=N                   (tests) the GPU decoder's attention split into chunks from N positions (default 512)
 #   qlevels=L                 quantized queries: q after RoPE quantized per head vector as K is with KVQ = L (4: two
 #                             trits, -4..4; 1: ternary), every score s_q s_k (n_q . n_k) (docs/integer_hybrid.md
@@ -198,7 +205,7 @@ if opt("idsfile", "") != "" {
 }
 let L = len(prompt)
 let FED = L                                         # positions fed (score: the last token is only a target)
-if opt("score", "") != "" { FED = L - 1 }
+if opt("score", "") != "" | opt("scan", "") != "" { FED = L - 1 }
 if FED > TMAX { panic(format("the prompt ({} tokens) is longer than the context ({})", L, TMAX)) }
 
 # quantized queries: qlevels= (default: a checkpoint trained with them, CKPT/qlevels.npy = [L] or its run's, written by
@@ -325,6 +332,19 @@ fn row_ids(t) -> tensor[int64, 1] {
     let v = []
     for r in 0..R { push(v, t) }
     return tensor(v, "int64")
+}
+
+if opt("scan", "") != "" {
+    let pre = opt("scan", "")
+    let t0 = clock_ns()
+    let sc = Dec.scan(D, tensor(prompt, "int64"), parse_int(opt("greedy", "0")), parse_int(opt("stats", "0")))
+    let t1 = clock_ns()
+    save_tensor(pre + "_loss.npy", sc.loss)
+    save_tensor(pre + "_greedy.npy", sc.greedy)
+    save_tensor(pre + "_stats.npy", sc.stats)
+    print(format("scan {} positions: mean loss {} (Q16 {}; {} ms, device {}){}", L - 1, float(tsum(sc.loss)) / 65536.0 /
+                 float(L - 1), tsum(sc.loss), (t1 - t0) / 1000000, env("TERN_DEVICE"), rope_desc()))
+    exit(0)
 }
 
 if opt("score", "") != "" {

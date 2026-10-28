@@ -74,9 +74,16 @@ type Dec = {
     rcg: tensor[int64, 2], rsg: tensor[int64, 2],              # (CPU, rg) the global heads' rc / rs (Tmax, D): k, q
     rcgq: tensor[int64, 2], rsgq: tensor[int64, 2],            # (tab / tabq, tabs / tabsq: two rows per position, the
                                                                # run's then the global heads')
-    sv: list[tensor[int64, 1]], so: list[int], st: list[int]   # steering (set_steer): per layer the vector (D) and
+    sv: list[tensor[int64, 1]], so: list[int], st: list[int],  # steering (set_steer): per layer the vector (D) and
                                                                # 1 when it is steered ([] none); [the first position]
+    PS: list[PStat]                                            # (scan) the rounding statistics' buffers while a chunk
+                                                               # gathers them ([] otherwise)
 }
+
+# scan's rounding statistics of a stored-scores chunk of up to C positions (examples/hybrid_int_kernels.tern pf_stat):
+# per layer, query and head the float sums sum_j r_j v^_j, sum_j (r_j - p_j) v^_j (STF: 4 elements of a word by 2) and
+# the integers sum_j p_j, sum_j e_j [p_j = 0], #{p_j > 0} (STI)
+type PStat = { C: int, B: PfBufs, STF: tensor[float32, 1], STI: tensor[int64, 1] }
 
 # the buffers of the pf_* kernels (examples/hybrid_int_kernels.tern "batched prefill") for up to C positions of the R
 # rows: q or its levels QB (C R x D), q's scales QS, the scores SB (R H, C, Tmax), the chunks' maxima MB (R H, C, NCM),
@@ -468,7 +475,7 @@ fn new_opts(c: HM.Cfg, P: HM.Params, R, Tmax, gpu: logic, o: list[int]) -> Dec {
                  NK: zeros("int32", [R]), A2: zeros("int64", [R]), PART: zeros("int64", [R * SP_SPLIT * c.D]),
                  ql: ql, tab: tabk, tabq: tabq, pfc: pfc, PX: PX, PB: PB, qp: [2, rc, 96], ET: ET,
                  BX: [], BXC: [], h2: c.NG > 0, lz: [0], pb: pb, ri: ri, rg: rg, gf: gf, rcg: gc[0], rsg: gc[1],
-                 rcgq: gc[2], rsgq: gc[3], sv: [], so: [], st: [0] }
+                 rcgq: gc[2], rsgq: gc[3], sv: [], so: [], st: [0], PS: [] }
     if wd & (Tmax > SPLIT_AT | -mv) { split_bufs(d) }
     return d
 }
@@ -1064,6 +1071,7 @@ fn pf_rows(d: Dec, tk: tensor[int64, 1], C, bd) {
         launch(K.norm_fwd, HM.cdiv(N * 32, 256), X.X[l], P.gains[HM.gi(l, 0)].g, G.AH[3 * l], X.HA[l], D, c.D0, N, ld)
         HM.glin_rows(X, N, G.AH[3 * l], X.HA[l], HM.mi(l, 0), P.mats[HM.mi(l, 0)], [X.RAW, none], [20, HM.QKV_MAX, 0])
         pf_attn_b(d, l, X.RAW, C, G.O32, G.SAT, bd)
+        if len(d.PS) > 0 { pf_stat(d, l, C) }
         if c.GT > 0 {                                 # the per-head output gate (z = lin(h, L.g); gate_fwd)
             HM.glin_rows(X, N, G.AH[3 * l], X.HA[l], HM.gti(c, l), P.mats[HM.gti(c, l)], [X.GZ[l], none],
                          [16, HM.Z_MAX, 0])
@@ -1863,6 +1871,141 @@ fn score(d: Dec, toks: tensor[int64, 1]) -> Scores {
         li[t][1] = m
     }
     return Scores { lp: lp, li: li }
+}
+
+# ---------------------------------------------------------------- scanning a long window (scripts/research/ctx256k_gpu.py)
+#
+# One window of n + 1 tokens on the batched prefill (GPU, one row, a two-level head), for contexts far past the
+# training forward's bound (T_MAX) with nothing T x T stored: the prefill's chunks (the step-by-step decoder's
+# integers), after each chunk the trainer's gathered two-level head on its rows (HM.head2_of: the loss of the next
+# token, Q16, tern/intref_head2.py loss2g's integers) instead of the decoder's head; the last k positions' final
+# residual rows kept for the certified greedy token (greedy2 on their full logits, CPU); and on the last srows
+# positions (chunks of stored scores, pf_sc / pf_sm, then pf_stat) the rounding statistics of the global heads'
+# probabilities (scripts/research/ctx256k.py's): per (layer, head) row l H + h the sums over its rows of [1,
+# |sum_j p_j - 2^N| / 2^N, sum_j e_j [p_j = 0] / Ss, |O - O*| / |O*|, #{p_j > 0} / #keys] with O = sum_j p_j v^_j,
+# O* = 2^N sum_j e_j v^_j / Ss (N = the decoder's pbits; local heads' rows 0). The cache holds the window after it.
+type Scan = { loss: tensor[int64, 1], greedy: tensor[int64, 1], stats: tensor[float64, 2] }
+
+fn scan(d: Dec, toks: tensor[int64, 1], k, srows) -> Scan {
+    let c = d.c
+    let D = c.D
+    let n = len(toks) - 1
+    if len(d.PX) == 0 | d.R != 1 | c.NG == 0 {
+        panic("hybrid_int_decode: scan needs the batched prefill on the GPU, one row and a two-level head")
+    }
+    if n < 1 | k < 0 | k > n | d.pos[0] + n > d.Tmax {
+        panic(format("hybrid_int_decode: scan of {} positions (k {}, tmax {})", n, k, d.Tmax))
+    }
+    let P = d.P
+    let X = d.PX[0]
+    HM.use_gathered()                                 # (the head's context: gathered, its LOG (N, S))
+    let G = HM.infer_ctx(d.X, with_bt(c, d.pfc, 1))
+    let H = c.H
+    let HW = HM.fdiv(X.DH, 4)
+    let sr = min(max(srows, 0), n)
+    let CS = 1
+    let PS = []
+    if sr > 0 {
+        CS = min(d.pfc, max(8, HM.fdiv(536870912, 8 * H * d.Tmax)))
+        push(PS, PStat { C: CS, B: pf_bufs(c, 1, d.Tmax, CS, X.DH, 0), STF: zeros("float32", [c.NL * H * CS * 2 * X.DH]),
+                         STI: zeros("int64", [c.NL * H * CS * 4]) })
+    }
+    let loss = zeros("int64", [n])
+    let FR = zeros("int32", [max(k, 1), D])
+    let ST = zeros("float64", [c.NL * H, 5])
+    let a = 0
+    let first = true
+    let s0 = n - sr
+    while a < n {
+        let st = a >= s0
+        let C = min(d.pfc, s0 - a)
+        if st { C = min(CS, n - a) }
+        let tk = contiguous(toks[a..a + C])
+        let tgt = zeros("int64", [d.pfc]) - 1
+        assign(tgt[0..C], toks[a + 1..a + C + 1])
+        let hs = HM.h2_step(G, tgt)
+        let rc = d.qp[1]
+        let B0 = d.PB[0]
+        if st {
+            d.PB[0] = PS[0].B
+            d.qp[1] = 0
+            push(d.PS, PS[0])
+        }
+        gpu_batch_begin()
+        if first {
+            HM.gpu_sync(X, P)
+            HM.gpu_sync(G, P)
+            first = false
+        }
+        pf_rows(d, tk, C, 0)
+        launch(K.pf_copy, HM.cdiv(C * D, 256), X.X[c.NL], G.X[c.NL], 0, C * D)
+        HM.head2_of(G, P, hs)
+        gpu_batch_end()
+        if st {
+            d.PB[0] = B0
+            d.qp[1] = rc
+            let z = pop(d.PS)
+            stat_add(d, ST, PS[0], C)
+        }
+        assign(loss[a..a + C], G.LOSS[0..C])
+        for r in max(a, n - k)..a + C { assign(FR[r - (n - k)], X.X[c.NL][r - a]) }
+        d.pos[0] = d.pos[0] + C
+        a = a + C
+    }
+    let gr = zeros("int64", [max(k, 1)])
+    if k > 0 {
+        let FQ = zeros("int8", [k, D])
+        let FA = zeros("int64", [k])
+        let LOG = zeros("int32", [k, c.V])
+        let GL = zeros("int32", [k, c.NG])
+        let FK = contiguous(FR[0..k])
+        HM.inorm(FK, P.gains[2 * c.NL].g[0], FQ, FA, c.D0)
+        HM.lin(FQ, FA, P.mats[0], LOG, 16, HM.HI32, d.none, false)
+        HM.lin(FQ, FA, P.mats[HM.hi(c)], GL, 16, HM.HI32, d.none, false)
+        for r in 0..k {
+            let (t, p, ng) = greedy2(LOG[r], GL[r])
+            gr[r] = t
+        }
+    }
+    return Scan { loss: loss, greedy: gr, stats: ST }
+}
+
+# pf_stat on layer l's chunk of C positions (in pf_rows: the stored scores of d.PB[0] = d.PS[0].B)
+fn pf_stat(d: Dec, l, C) {
+    let c = d.c
+    let S = d.PS[0]
+    let B = S.B
+    let DH = d.X.DH
+    launch(K.pf_stat, [HM.fdiv(DH, 4), C, c.H], B.SB, B.MS, d.VW[l], d.VS[l], S.STF, S.STI, 1, d.pos[0], C, c.H, DH,
+           d.Tmax, d.kp[0], HM.win_buf(c), HM.win_off(c, l), d.pb, l * c.H * C)
+}
+
+# a stats chunk's pf_stat sums (C positions from d.pos[0]) added into ST's rows l H + h of the global heads
+fn stat_add(d: Dec, ST: tensor[float64, 2], S: PStat, C) {
+    let c = d.c
+    let H = c.H
+    let DH = d.X.DH
+    let NR = c.NL * H * C
+    let F = reshape(cast(S.STF[0..NR * 2 * DH], "float64"), [NR * 2, DH])
+    let nrm = tsqrt(tsum(F * F))
+    let I = S.STI
+    let W = HM.win_buf(c)
+    let one = float(HM.pow2(d.pb))
+    for l in 0..c.NL {
+        for h in 0..H {
+            if W[HM.win_off(c, l) + h] == 0 {
+                let i = l * H + h
+                for t in 0..C {
+                    let g = (l * H + h) * C + t
+                    ST[i][0] = ST[i][0] + 1.0
+                    ST[i][1] = ST[i][1] + abs(float(I[4 * g] - HM.pow2(d.pb))) / one
+                    ST[i][2] = ST[i][2] + float(I[4 * g + 1]) / float(I[4 * g + 3])
+                    ST[i][3] = ST[i][3] + nrm[2 * g + 1] / max(nrm[2 * g], 0.000000001)
+                    ST[i][4] = ST[i][4] + float(I[4 * g + 2]) / float(d.pos[0] + t + 1)
+                }
+            }
+        }
+    }
 }
 
 # The training forward's logits (Q16, (T, V)) of one window of T tokens (HM.logits with B = 1), on the CPU or GPU
