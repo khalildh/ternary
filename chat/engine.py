@@ -522,9 +522,8 @@ class HybridServer:
         self._fin.detach()
         self._fin = weakref.finalize(self, HybridServer._stop, [self.proc], self.tmp)
         self.ids, self.steer = [], None
-        line = self._line()
-        if not line.startswith("ready"):
-            raise RuntimeError(f"{self.name}: unexpected first line {line!r}")
+        while not self._line().startswith("ready"):      # (notes before it: the options' tables)
+            pass
 
     def _died(self):
         rc = self.proc.wait()
