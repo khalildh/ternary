@@ -7315,7 +7315,7 @@ gpu kernel pf_rcv(QB: buf[int32], QS: buf[int64], KW: buf[int32], KS: buf[int32]
 
 # ---------------------------------------------------------------- stored int32 scores by head class (the batched prefill)
 #
-# attn=fast (examples/hybrid_int_decode.tern ps_attn, the default; docs/integer_hybrid.md "Long-context prefill"): the
+# attn=fast (examples/hybrid_int_decode.tern ps_attn, the default; docs/long_context.md "GPU prefill"): the
 # scores computed once and kept as int32 for the next two passes (recomputed attention computes them three times),
 # per head class: a layer's global heads (W = 0) over every key chunk, its local heads over the chunks of their sinks
 # and windows only (no threadgroup per skipped chunk). A class's chunks are virtual: v < ns the sinks' chunks v, then

@@ -54,11 +54,12 @@
 #   rope_glob=full|partial|none rope_glob_theta=N  the global heads' RoPE (docs/integer_hybrid.md "Positions on the
 #                             global heads"); default: the checkpoint's rope_glob.npy (written by hybrid_int_train
 #                             rope_glob=), else full 10000 (the run's tables on every head)
-#   prefill=128               the batched prefill on the GPU: the prompt in chunks of that many positions, each chunk's
-#                             rows in one pass (the same integers as one step per token); prefill=0: one step per token
+#   prefill=1024              the batched prefill on the GPU (128 with attn=stored / recompute): the prompt in chunks of
+#                             that many positions, each chunk's rows in one pass (the same integers as one step per
+#                             token); prefill=0: one step per token
 #   attn=fast                 the batched prefill's attention (the default): the scores computed once and kept as
 #                             int32 per head class, the local heads over their windows only (examples/hybrid_int_kernels
-#                             .tern ps_*; the same integers); its buffers at most fast_mb=2048 MB (they size the
+#                             .tern ps_*; the same integers); its buffers at most fast_mb=640 MB (they size the
 #                             chunk: prefill= halved until they fit). attn=recompute: no stored scores, three passes
 #                             over the keys, each recomputing them (docs/integer_hybrid.md "Recomputed attention");
 #                             attn=stored: int64 scores of every head; rcw=N (tests) recompute's elements per threadgroup
@@ -313,7 +314,9 @@ if DK[0] >= 0 & MASK_ID != DK[0] {
 if (DIFF | DRAFT) & DK[0] < 0 & opt("mask_id", "") == "" & opt("stream", "0") != "1" {
     print(format("note: {} has no diffusion.npy (a run older than it): mask id 7 assumed; pass mask_id= (runs/next6: 8)", CK))
 }
-let D = Dec.new_opts(CY, P, R, TMAX, GPU, [YARN, QL, parse_int(opt("prefill", str(Dec.PREFILL))), RC, ET, DB, RI, PB])
+let PFD = [Dec.PREFILL]                            # (attn=fast: chunks of 1024 by default, as its buffers allow)
+if RC == 2 { PFD[0] = 1024 }
+let D = Dec.new_opts(CY, P, R, TMAX, GPU, [YARN, QL, parse_int(opt("prefill", str(PFD[0]))), RC, ET, DB, RI, PB])
 # the tables and probabilities behind every number printed (the score / check / metrics lines' tail)
 let RDESC = [""]
 fn rope_desc() -> str {

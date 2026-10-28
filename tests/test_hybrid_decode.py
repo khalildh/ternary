@@ -585,3 +585,22 @@ def test_kv_reload(ckpt, exe, tmp_path, dev):
     r = subprocess.run([str(exe), str(ckpt), "tmax=420", "n=4", "pbits=16", "ids=1,2", f"kv_load={pre}"],
                        capture_output=True, text=True, cwd=ROOT, env=dict(os.environ, **env))
     assert r.returncode != 0 and "pbits" in r.stderr, r.stderr[-500:]
+
+
+def test_chat_kv_cache(ckpt, exe, tmp_path, monkeypatch):
+    """chat/engine.py HybridBackend with TERN_HYBRID_KVCACHE: a turn saves its prompt's cache, the next turn (the same
+    prompt extended) loads it and feeds only the rest; the tokens are those of no cache."""
+    from chat.engine import HybridBackend
+    from chat.sampling import Params
+    p = Params(max_new=8, temp=2.0, top_k=7, seed=5, stop=())
+    b = HybridBackend(ckpt, compiled=True, binary=exe)
+    toks = lambda pr: [e["id"] for e in b.generate(pr, p) if e["type"] == "token"]  # noqa: E731
+    first, second = LONG[:8], LONG[:8] + [3, 1, 4]          # (the context: T = 16)
+    want = [toks(first), toks(second)]
+    monkeypatch.setenv("TERN_HYBRID_KVCACHE", str(tmp_path / "kv"))
+    monkeypatch.setenv("TERN_HYBRID_KVCACHE_MIN", "6")
+    assert toks(first) == want[0]
+    assert len(list((tmp_path / "kv").glob("*/*_ids.npy"))) == 1
+    fed, kv = b._kv_cache(second)
+    assert fed == second[8:] and kv[0].startswith("kv_load=")
+    assert toks(second) == want[1]
