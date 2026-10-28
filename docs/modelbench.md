@@ -303,14 +303,20 @@ longctx's mode `own` is the checkpoint's own tables at every T (YaRN for L over 
 
 **Longer than the trained window: `--max-len N`** (the long-context phase, docs/long_context_phase.md: a 1024-token
 checkpoint scored at 4k / 8k). The model's `max_len` becomes N, so `needle` (with `--needle-lens ...,4096,8192`) and
-`tasks` score sequences of up to N tokens instead of cutting them to their last T. A sequence longer than T goes
-through a decoder of N positions with the run's tables (`rope.npy`, `qlevels.npy`, `window.npy`): the tokens before
-its first scored position fed (on the GPU the batched prefill), then one decoder step per position, each scored at its
-target only (a 3^11 head's n × V logits at 8k would be 5.8 GB). The decoder's logits are the training forward's rows
-bit for bit, so `--tail-from K` (every sequence of more than K tokens through the decoder) gives the same metrics as
-the batched forward (`tests/test_modelbench_hybrid.py` `test_long_sequences_through_the_decoder`). On the GPU an
-8192-token item takes ~3.5 s (next6, d768 L12). The adapter's device: set `TERN_DEVICE=gpu` (unset, it runs on the
-CPU).
+`tasks` score sequences of up to N tokens instead of cutting them to their last T. `--long-path batched` (the
+default since 2026-10-27): a sequence longer than T goes through the training forward too, on a window of up to N rows
+(power-of-two buckets capped at N, one row per batch past 512 tokens) with the decoder's tables for N positions
+(`rope.npy`'s YaRN for L over T0, else the plain table extrapolated; `qlevels.npy`, `window.npy` and the sinks as
+everywhere), its attention by chunks past `--attn-from` (`--attn` above): every scored position in one pass, as the
+trainer's `eval seq=8192` does. `--long-path decoder` (the old path): a decoder of N positions, the tokens before the
+first scored position fed (on the GPU the batched prefill), then one decoder step per position, each scored at its
+target only (a 3^11 head's n × V logits at 8k would be 5.8 GB; on the GPU ~3.5 s per 8192-token item on next6). The
+two give the same integers: `tests/test_modelbench_hybrid.py` `test_long_sequences_batched_*` (a 64-token checkpoint
+with windows and YaRN 64 over 32, lm / needle / tasks at 128-256 tokens: every metric equal, interpreter and compiled
+CPU; a two-level head's full rows equal, its target scorer to the logsumexp's ulps as below the window), and
+`--tail-from K` (every sequence of more than K tokens through the decoder) gives the batched forward's metrics
+(`test_long_sequences_through_the_decoder`). Generation (`consistency`, `speed`) and `longctx` (per-mode tables) keep
+the decoder. The adapter's device: set `TERN_DEVICE=gpu` (unset, it runs on the CPU).
 
 **Fixed-length recall** (`examples/next_synth/recall_tasks.tern`, docs/long_context_phase.md §1 item 2):
 `data/tasks/next_recall_<kind>_<L>.jsonl`, kinds `passkey` (one pass key), `locks` (2-5 named pass keys, one asked),

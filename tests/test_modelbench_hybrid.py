@@ -269,12 +269,12 @@ def test_yarn_checkpoint_longctx(yarn_ckpt, tmp_path):
     assert m["longctx.plain.48.nll"] != m["longctx.yarn.48.nll"]
 
 
-def make_two_level_ckpt(run, V=300, NG=10, seed=11):
+def make_two_level_ckpt(run, V=300, NG=10, seed=11, T=32):
     """A two-level checkpoint (cfg NG > 0, groups.npy, grp: as tests/test_head2_decode.py) of a random model, T = 32;
     the group scorer random, so that some targets are their group's top token and the greedy credit has to look at
     other groups."""
     from tern import intref_head2 as H2
-    cfgv = [V, 32, 2, 2, 6, 1, 1, 32, 127, 0, 32, NG]
+    cfgv = [V, 32, 2, 2, 6, 1, 1, T, 127, 0, 32, NG]
     D, NL, F = 32, 2, 6
     rng = np.random.default_rng(seed)
     parts = [rng.normal(0, 0.6, V * D)]
@@ -453,3 +453,88 @@ def test_recomputed_attention_gpu(long_ckpt, tmp_path):
     for k in g:
         same_scores(g["stored"], g[k])
         same_scores(c[k], g[k])
+
+
+def windowed(d, t0):
+    """d's run with local / global heads (2 sinks, a local head of 24 in layer 0, of 16 in layer 1) and YaRN's tables for
+    its window over T0 = t0 (rope.npy)."""
+    cfg = np.load(d.parent / "cfg.npy")
+    np.save(d.parent / "window.npy", np.array([2, 0, 24, 16, 0], np.int64))
+    np.save(d.parent / "rope.npy", np.array([t0, cfg[7]], np.int64))
+    return d
+
+
+def long_task_files(tmp_path):
+    """text_setup's vocabulary, multiple-choice and target items with contexts of ~2-4x a 64-token window."""
+    tok, eot, train, gen, part, tgt, files = task_files(tmp_path)
+    story = "Tom saw a dog. Lily had a cake. Ben liked a ball. Sue found a box. "
+    gen = [{"context": story * k + "Tom saw", "choices": [" a dog.", " a cat.", " dog a"], "gold": k % 3}
+           for k in (3, 5)]
+    tgt = [{"context": story * k + "Lily had a", "target": " cake"} for k in (3, 5, 7)]
+    for name, its in (("lgen", gen), ("ltgt", tgt)):
+        files[name] = tmp_path / f"{name}.jsonl"
+        files[name].write_text("".join(json.dumps(x) + "\n" for x in its))
+    lens = [len(tok.encode(it["context"]).ids) for it in gen + tgt]
+    assert max(lens) > 2 * 64 and min(lens) > 64, lens
+    return tok, files
+
+
+def long_plain_ckpt(tmp_path):
+    """A 64-token checkpoint over text_setup's vocabulary with windows and YaRN 64 over 32."""
+    (tmp_path / "v").mkdir()
+    V = task_files(tmp_path / "v")[0].get_vocab_size()
+    return windowed(make_ckpt(tmp_path / "run", V=V, cfg_rest=(32, 2, 2, 6, 4, 1, 64, 45), seed=9), 32)
+
+
+def long_path_runs(ck, tmp_path, only, extra=(), binary=None):
+    """--max-len 256 on a 64-token checkpoint: the sequences past the window by the batched forward and by the decoder."""
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    tok, files = long_task_files(tmp_path)
+    common = [ck, "--tokenizer", tmp_path / "tok.json", "--data", tmp_path / "valid.bin", "--seqs", 2, "--len", 200,
+              "--only", only, "--needle-seqs", 1, "--needle-lens", "128,256", "--max-len", 256,
+              "--tasks", ",".join(str(files[k]) for k in ("lgen", "ltgt", "gen")), *extra]
+    recs = {}
+    for path in ("batched", "decoder"):
+        out = tmp_path / f"{path}.jsonl"
+        tern(*common, "--long-path", path, "--out", out, binary=binary)
+        (recs[path],) = records(out)
+    m = recs["batched"]["metrics"]
+    assert m["tasks.ltgt.items"] == 3 and "needle.256.acc" in m and "local attention" in recs["batched"]["model"]
+    return recs
+
+
+def test_long_sequences_batched_equal_the_decoder(tmp_path):
+    """--max-len past the trained window (T 64, windows, YaRN 64 over 32): the batched training forward on windows of
+    up to 256 rows (lm on 200-token sequences, needle at 128 / 256, tasks with 100-250-token contexts) gives the
+    decoder's numbers exactly (--long-path decoder: one step per token); the interpreter."""
+    ck = long_plain_ckpt(tmp_path)
+    r = long_path_runs(ck, tmp_path, "lm,needle,tasks")
+    same_scores(r["batched"], r["decoder"])
+
+
+def test_long_sequences_batched_two_level(tmp_path):
+    """The same with a two-level head: the full rows exactly (--full-dist 1); the target scorer (the default) against
+    the decoder's full rows to their logsumexp's ulps, the accuracies exactly (as test_long_sequences_through_the_decoder)."""
+    ck = windowed(make_two_level_ckpt(tmp_path / "run", T=64), 32)
+    r = long_path_runs(ck, tmp_path, "needle,tasks", ["--full-dist", 1])
+    same_scores(r["batched"], r["decoder"])
+    t = long_path_runs(ck, tmp_path / "t", "needle,tasks")
+    m, f = t["batched"]["metrics"], t["decoder"]["metrics"]
+    assert set(m) == set(f)
+    for k, v in m.items():
+        if any(s in k for s in ("acc", "items", "skipped", "hash", "effective_len")):
+            assert f[k] == v, k
+        elif "secs" not in k:
+            assert math.isclose(f[k], v, rel_tol=1e-6, abs_tol=1e-6), k
+
+
+@pytest.mark.skipif(not target.RUNS_COMPILED, reason="compiled programs do not run here")
+def test_long_sequences_batched_compiled_cpu(tmp_path):
+    """Compiled (TERN_DEVICE=cpu): batched == decoder past the window, and == the interpreter."""
+    ck = long_plain_ckpt(tmp_path)
+    exe = tmp_path / "bench"
+    build(PROG.read_text(), str(exe), str(PROG))
+    c = long_path_runs(ck, tmp_path / "c", "lm,needle,tasks", binary=exe)
+    i = long_path_runs(ck, tmp_path / "i", "lm,needle,tasks")
+    same_scores(c["batched"], c["decoder"])
+    same_scores(c["batched"], i["batched"])
