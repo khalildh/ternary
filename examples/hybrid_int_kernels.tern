@@ -7315,26 +7315,33 @@ gpu kernel pf_rcv(QB: buf[int32], QS: buf[int64], KW: buf[int32], KS: buf[int32]
 
 # ---------------------------------------------------------------- stored int32 scores by head class (the batched prefill)
 #
-# attn=fast (examples/hybrid_int_decode.tern pf_attn, the default; docs/integer_hybrid.md "Long-context prefill"): the
-# scores computed once (one pass of pf_qk on the matrix units, not recomputed's three) and kept as int32 for the next
-# two passes, per head class: a layer's global heads (W = 0) over every key chunk, its local heads over the chunks of
-# their sinks and windows only (no threadgroup per skipped chunk). A class's chunks are virtual: v < ns the sinks'
-# chunks v, then the chunks cl, cl + 1, .. (ps_ch; the global class: ns = cl = 0, every chunk), nv in all. Its heads:
-# the k-th head h of the class (ps_head), threadgroup rows g = u nh + k (u the decoder's row). The passes:
+# attn=fast (examples/hybrid_int_decode.tern ps_attn, the default; docs/integer_hybrid.md "Long-context prefill"): the
+# scores computed once and kept as int32 for the next two passes (recomputed attention computes them three times),
+# per head class: a layer's global heads (W = 0) over every key chunk, its local heads over the chunks of their sinks
+# and windows only (no threadgroup per skipped chunk). A class's chunks are virtual: v < ns the sinks' chunks v, then
+# the chunks cl, cl + 1, .. (ps_ch; the global class: ns = cl = 0, every chunk), nv in all. Its heads: the (k0 + k)-th
+# head h of the class (ps_head), threadgroup rows g = u nh + k (u the decoder's row; a pass covers nh of the class's
+# heads from k0). Threadgroups of 256 (8 simdgroups) over blocks of 64 queries. The passes:
 #
-#   ps_qk   threadgroups (virtual chunk, block of 32 queries, g) as pf_rcs: the scores S (int32: clamped to +-(2^31 -
-#           1), exact for what reads them as ps_st checks) into S (g, C, nv 256) and each query's chunk maximum (of the
-#           int64 scores) into MB (g, C, nv)
-#   ps_st   a threadgroup per (g, query): m = the maximum over MB's chunks, Ss = sum_j iexp(S_j - m) into MS; m outside
-#           -(2^31 - 1) + 1862466 .. 2^31 - 1 is gpu_fail(7) (a clamped score would then change its e_j: no exact
-#           result; below that bound a clamped one has e_j = 0 as its exact score has)
-#   ps_pv   threadgroups (split of cpt virtual chunks, block of 32 queries, g x the nd blocks of cw elements): pf_rcv's
-#           p_j s'_j n'_j sums from the stored scores over the split's tiles into PART (R H, C, NSP, DH) per split: a
-#           few partial sums per query (NSP <= 32 splits), not one per chunk of 256 keys
+#   ps_qk   threadgroups (virtual chunk, query block, g): the scores rshr((q . n_j) s_j s_q isq, 23) of the chunk's 8
+#           tiles of 32 keys, q . n_j on the matrix units with q as float32 in one piece (int32 q or q's levels; the
+#           accumulators flushed every kf steps of 8 elements, kf = floor(2^24 / (8 qmax KVQ)), qmax the block's largest
+#           |q|: every partial sum within 2^24, exact), into S (g, C, nv 256) as int32 (clamped to +-(2^31 - 1): exact for
+#           what reads them, as ps_st checks) and each query's chunk maximum of the int64 scores into MB (g, C, nv)
+#   ps_st   a threadgroup per (g, query): m = the maximum over MB's chunks, Ss = sum_j iexp(S_j - m), and d0 = the
+#           smallest d with M(d) >= emin = ceil(ceil(Ss / 2) / 2^hb) for M(d) = max(iexp(d), iexp(-L ceil(-d / L))) (L =
+#           45426: iexp's prefix maximum, checked on every d in -1862466..0: tests/test_hybrid_decode.py), so that every
+#           key with S_j - m < d0 has p_j = 0, into MS (4 per query); m outside -(2^31 - 1) + 1862466 .. 2^31 - 1 is
+#           gpu_fail(7) (a clamped score could then change its e_j: no exact result; below that bound a clamped score's
+#           e_j = 0, as its exact one's)
+#   ps_pv   threadgroups (split of cpt virtual chunks, query block, g): over the split's tiles, p_j (0 below d0, else
+#           the exact division) of the simdgroup's 8 queries by lane = key, p_j s'_j in pw-bit float32 pieces (pw = 19 -
+#           ceil(log2 KVQ): 32 terms of a piece times |n'| <= KVQ stay within 2^24) times the tile's levels on the
+#           matrix units (a tile with every p_j = 0 skipped) into PART (R H, C, NSP, DH): a partial sum per split
 #   ps_out  pf_out over the splits (nsg of a global head, nsl of a local one)
 #
 # The same integers as pf_rcs / pf_rcv / pf_out (and dn_attn): the scores' expression, the int64 maxima and sums
-# (order free), p_j's, the exact matrix-unit pieces.
+# (order free), p_j's, the exact matrix-unit pieces. DH <= 128.
 
 # the k-th head of class cls (0: global, W = 0; 1: local) of the layer at wo
 gpu fn ps_head(WB: buf[int64], wo: uint32, H: uint32, cls: uint32, k: uint32) -> uint32 {
@@ -7352,20 +7359,30 @@ gpu fn ps_head(WB: buf[int64], wo: uint32, H: uint32, cls: uint32, k: uint32) ->
 # the key chunk of virtual chunk v (ns sinks' chunks, then the chunks from cl)
 gpu fn ps_ch(v: uint32, ns: uint32, cl: uint32) -> uint32 { return select(v < ns, v, cl + v - ns) }
 
+# pf_ok with the head's window w and the sinks s0 in registers
+gpu fn ps_ok(j: uint32, p0: uint32, t: uint32, C: uint32, bd: uint32, w: uint32, s0: uint32) -> logic {
+    let qp = p0 + t
+    return j <= pf_last(p0, t, C, bd) & (w == 0 | j < s0 | max(qp, j) - min(qp, j) < w)
+}
+
+# iexp's prefix maximum max_{d' <= d} iexp(d') (d <= 0)
+gpu fn iexp_pm(d: int64) -> int64 {
+    let b = 0 - 45426 * floordiv(45425 - d, int64(45426))
+    return max(iexp(d), iexp(b))
+}
+
 gpu kernel ps_qk(QB: buf[int32], QS: buf[int64], KW: buf[int32], KS: buf[int32], S: buf[int32], MB: buf[int64],
-                 R: uint32, p0: uint32, C: uint32, H: uint32, DH: uint32, isq: int64, np: uint32, bd: uint32,
-                 pk: uint32, WB: buf[int64], wo: uint32, cls: uint32, nh: uint32, ns: uint32, cl: uint32,
-                 nv: uint32) group 128 {
-    let Ap = shared("float16", 8448)                   # q's pieces (pf_rcs)
-    let Bt = shared("float16", 1152)
-    let Mx = shared("int64", 256)
-    let Qi = shared("int64", 32)
-    let c0 = mats("float32", 4)
-    let c1 = mats("float32", 4)
-    let am = mats("float16", 2)
-    let bm = mats("float16", 2)
+                 R: uint32, p0: uint32, C: uint32, H: uint32, DH: uint32, isq: int64, KVQ: uint32, bd: uint32,
+                 pk: uint32, WB: buf[int64], wo: uint32, cls: uint32, nh: uint32, k0: uint32, ns: uint32,
+                 cl: uint32, nv: uint32) group 128 {
+    let Sh = shared("float32", 3456)                   # q (32 x (DP + 4)), then a key tile transposed (DP x 36), DP <= 96
+    let Mx = shared("int64", 128)                      # 32 rows x 4 slots
+    let Qi = shared("int64", 32)                       # the queries' s_q isq
+    let Qm = shared("int32", 4)                        # per simdgroup: the largest |q|
+    let qa = mats("float32", 12)                       # this simdgroup's 8 queries (rows 8 sg ..) x DP / 8
+    let c = mats("float32", 4)                         # their scores with the tile's 4 x 8 keys
     let acc = local("int64", 8)
-    let red = local("int64", 2)
+    let kw = local("int32", 6)                         # the next tile's key words (6 per thread: 32 keys x DP / 4)
     let t = local_index()
     let sg = simd_id()
     let v = group_id(0)
@@ -7373,13 +7390,19 @@ gpu kernel ps_qk(QB: buf[int32], QS: buf[int64], KW: buf[int32], KS: buf[int32],
     let t0 = group_id(1) * 32
     let g = group_id(2)
     let u = floordiv(g, nh)
-    let h = ps_head(WB, wo, H, cls, g - u * nh)
+    let h = ps_head(WB, wo, H, cls, k0 + g - u * nh)
     let D = H * DH
-    let sm = floordiv(sg, 2) * 16
-    let sn = floormod(sg, 2) * 16
+    let HW = floordiv(DH, 4)
+    let RW = H * HW
+    let DP = 8 * floordiv(DH + 7, uint32(8))
+    let KST = DP + 4
+    let nk8 = floordiv(DP, uint32(8))
+    let NW = floordiv(DP, uint32(4))
     let qe = min(C, t0 + 32)
     let jend = pf_last(p0, qe - 1, C, bd) + 1
     if ch * 256 >= jend { return }
+    let w = uint32(WB[wo + h])
+    let s0 = uint32(WB[0])
     let SW = uint64(nv) * 256
     let lo = int64(-4611686018427387904)
     if t < 32 {
@@ -7387,46 +7410,127 @@ gpu kernel ps_qk(QB: buf[int32], QS: buf[int64], KW: buf[int32], KS: buf[int32],
         if t0 + t < C { qi = QS[(uint64(t0 + t) * uint64(R) + uint64(u)) * uint64(H) + uint64(h)] * isq }
         Qi[t] = qi
     }
-    let qs = select(DH <= 128, 32 * floordiv(DH + 31, uint32(32)) + 4, uint32(0))
-    if qs > 0 { pf_qres(QB, Ap, R, u, h, D, DH, t0, C, np, qs) }
-    red[0] = lo
-    red[1] = lo
-    for kt in uint32(0)..8 {
+    # q of the block's 32 queries through Sh into the simdgroups' registers
+    let qm: int32 = 0
+    let e = t
+    while e < 32 * KST {
+        let r = floordiv(e, KST)
+        let dd = e - r * KST
+        let x = int32(0)
+        if dd < DH & t0 + r < C { x = QB[(uint64(t0 + r) * uint64(R) + uint64(u)) * uint64(D) + uint64(h * DH + dd)] }
+        qm = max(qm, abs(x))
+        Sh[e] = float32(x)
+        e = e + 128
+    }
+    qm = simd_max(qm)
+    if simd_is_first() { Qm[sg] = qm }
+    barrier()
+    for k8 in uint32(0)..12 {
+        if k8 < nk8 { qa[k8] = mat_load(Sh, 8 * sg * KST + 8 * k8, KST) }
+    }
+    let qmax = max(max(int64(Qm[0]), int64(Qm[1])), max(max(int64(Qm[2]), int64(Qm[3])), int64(1)))
+    let kf = max(int64(1), floordiv(int64(16777216), 8 * qmax * int64(max(KVQ, uint32(1)))))
+    let red = lo
+    let r = 8 * sg + mat_row()
+    let tq = t0 + r
+    let qi = Qi[r]
+    # the first tile's key words
+    for q in uint32(0)..6 {
+        let ei = t + 128 * q
+        let k = floordiv(ei, NW)
+        let ww = ei - k * NW
+        let wd = int32(0)
+        let j = ch * 256 + k
+        if ei < 32 * NW & 4 * ww < DH & j < jend {
+            wd = kvw(KW, (uint64(j) * uint64(R) + uint64(u)) * uint64(RW) + uint64(h * HW + ww), pk)
+        }
+        kw[q] = wd
+    }
+    let kt = uint32(0)
+    while kt < 8 {
         let j0 = ch * 256 + kt * 32
         if j0 < jend & wtile(j0, 32, p0 + t0, WB, wo + h) {
-            pf_qk(QB, KW, Ap, Bt, c0, c1, am, bm, acc, R, u, h, D, DH, t0, C, j0, jend, np, qs, pk)
-            for i in uint32(0)..2 {
-                let r = sm + 8 * i + mat_row()
-                let tq = t0 + r
-                let so = (uint64(g) * uint64(C) + uint64(tq)) * SW + uint64(v * 256 + kt * 32)
-                for j in uint32(0)..2 {
-                    for e in uint32(0)..2 {
-                        let cc = sn + 8 * j + mat_col() + e
-                        let jj = j0 + cc
-                        if tq < C & pf_ok(jj, p0, tq, C, bd, WB, wo + h) {
-                            let ks = int64(KS[(uint64(jj) * uint64(R) + uint64(u)) * uint64(H) + uint64(h)])
-                            let s = rshr(acc[2 * (2 * i + j) + e] * ks * Qi[r], 23)
-                            red[i] = max(red[i], s)
-                            S[so + uint64(cc)] = int32(clamp(s, -2147483647, 2147483647))
+            barrier()                                  # (q's / the last tile's reads of Sh done)
+            for q in uint32(0)..6 {
+                let ei = t + 128 * q
+                if ei < 32 * NW {
+                    let k = floordiv(ei, NW)
+                    let o = 4 * (ei - k * NW) * 36 + k
+                    Sh[o] = float32(b0(kw[q]))
+                    Sh[o + 36] = float32(b1(kw[q]))
+                    Sh[o + 72] = float32(b2(kw[q]))
+                    Sh[o + 108] = float32(b3(kw[q]))
+                }
+            }
+            barrier()
+            # the next tile's words (in flight during this tile's products)
+            for q in uint32(0)..6 {
+                let ei = t + 128 * q
+                let k = floordiv(ei, NW)
+                let ww = ei - k * NW
+                let wd = int32(0)
+                let j = j0 + 32 + k
+                if kt < 7 & ei < 32 * NW & 4 * ww < DH & j < jend {
+                    wd = kvw(KW, (uint64(j) * uint64(R) + uint64(u)) * uint64(RW) + uint64(h * HW + ww), pk)
+                }
+                kw[q] = wd
+            }
+            for k in uint32(0)..8 { acc[k] = 0 }
+            let nf = int64(0)
+            for k8 in uint32(0)..12 {
+                if k8 < nk8 {
+                    for j in uint32(0)..4 { c[j] = mat_mma(qa[k8], mat_load(Sh, 8 * k8 * 36 + 8 * j, 36), c[j]) }
+                    nf = nf + 1
+                    if nf == kf | k8 + 1 == nk8 {
+                        for j in uint32(0)..4 {
+                            acc[2 * j] = acc[2 * j] + int64(int32(mat_elem(c[j], 0)))
+                            acc[2 * j + 1] = acc[2 * j + 1] + int64(int32(mat_elem(c[j], 1)))
+                            c[j] = mat_zeros()
                         }
+                        nf = 0
                     }
                 }
             }
+            let so = (uint64(g) * uint64(C) + uint64(tq)) * SW + uint64(v * 256 + kt * 32)
+            for j in uint32(0)..4 {
+                for e2 in uint32(0)..2 {
+                    let cc = 8 * j + mat_col() + e2
+                    let jj = j0 + cc
+                    if tq < C & ps_ok(jj, p0, tq, C, bd, w, s0) {
+                        let ks = int64(KS[(uint64(jj) * uint64(R) + uint64(u)) * uint64(H) + uint64(h)])
+                        let s = rshr(acc[2 * j + e2] * ks * qi, 23)
+                        red = max(red, s)
+                        S[so + uint64(cc)] = int32(clamp(s, -2147483647, 2147483647))
+                    }
+                }
+            }
+        } else if kt < 7 {
+            # (a skipped tile: the next one's words)
+            for q in uint32(0)..6 {
+                let ei = t + 128 * q
+                let k = floordiv(ei, NW)
+                let ww = ei - k * NW
+                let wd = int32(0)
+                let j = j0 + 32 + k
+                if ei < 32 * NW & 4 * ww < DH & j < jend {
+                    wd = kvw(KW, (uint64(j) * uint64(R) + uint64(u)) * uint64(RW) + uint64(h * HW + ww), pk)
+                }
+                kw[q] = wd
+            }
         }
+        kt = kt + 1
     }
-    for i in uint32(0)..2 {
-        Mx[(sm + 8 * i + mat_row()) * 8 + floormod(sg, 2) * 4 + floordiv(mat_col(), 2)] = red[i]
-    }
+    Mx[r * 4 + floordiv(mat_col(), 2)] = red
     barrier()
     if t < 32 & t0 + t < C & ch * 256 <= pf_last(p0, t0 + t, C, bd) {
-        let m = Mx[8 * t]
-        for k in uint32(1)..8 { m = max(m, Mx[8 * t + k]) }
+        let m = max(max(Mx[4 * t], Mx[4 * t + 1]), max(Mx[4 * t + 2], Mx[4 * t + 3]))
         MB[(uint64(g) * uint64(C) + uint64(t0 + t)) * uint64(nv) + uint64(v)] = m
     }
 }
 
 gpu kernel ps_st(S: buf[int32], MB: buf[int64], MS: buf[int64], p0: uint32, C: uint32, H: uint32, bd: uint32,
-                 WB: buf[int64], wo: uint32, cls: uint32, nh: uint32, ns: uint32, cl: uint32, nv: uint32) group 256 {
+                 WB: buf[int64], wo: uint32, cls: uint32, nh: uint32, k0: uint32, ns: uint32, cl: uint32, nv: uint32,
+                 pb: uint32) group 256 {
     let r1 = shared("int64", 8)
     let r2 = shared("int64", 8)
     let gq = group_id()
@@ -7434,7 +7538,9 @@ gpu kernel ps_st(S: buf[int32], MB: buf[int64], MS: buf[int64], p0: uint32, C: u
     let tq = floormod(gq, C)
     let g = floordiv(gq, C)
     let u = floordiv(g, nh)
-    let h = ps_head(WB, wo, H, cls, g - u * nh)
+    let h = ps_head(WB, wo, H, cls, k0 + g - u * nh)
+    let w = uint32(WB[wo + h])
+    let s0 = uint32(WB[0])
     let last = pf_last(p0, tq, C, bd)
     let m = int64(-4611686018427387904)
     let v = t
@@ -7450,27 +7556,38 @@ gpu kernel ps_st(S: buf[int32], MB: buf[int64], MS: buf[int64], p0: uint32, C: u
     let k = t
     while k < SW {
         let j = ps_ch(floordiv(k, uint32(256)), ns, cl) * 256 + floormod(k, uint32(256))
-        if pf_ok(j, p0, tq, C, bd, WB, wo + h) { ss = ss + iexp(int64(S[so + uint64(k)]) - m) }
+        if ps_ok(j, p0, tq, C, bd, w, s0) { ss = ss + iexp(int64(S[so + uint64(k)]) - m) }
         k = k + 256
     }
     ss = red_sum(ss, r2)
     if t == 0 {
-        MS[2 * uint64(gq)] = m
-        MS[2 * uint64(gq) + 1] = ss
+        # d0: the smallest d in -1862466..0 with iexp_pm(d) >= emin (1 when none)
+        let hs = bit_shr(ss + 1, 1)
+        let hb = hbits(pb, WB, wo + h)
+        let emin = bit_shr(hs + bit_shl(int64(1), hb) - 1, hb)
+        let a = int64(-1862466)
+        let b = int64(1)
+        while b - a > 1 {
+            let mid = a + bit_shr(b - a, 1)
+            if iexp_pm(mid) >= emin { b = mid } else { a = mid }
+        }
+        MS[4 * uint64(gq)] = m
+        MS[4 * uint64(gq) + 1] = ss
+        MS[4 * uint64(gq) + 2] = b
     }
 }
 
 gpu kernel ps_pv(S: buf[int32], MS: buf[int64], VW: buf[int32], VS: buf[int32], PART: buf[int64], R: uint32,
-                 p0: uint32, C: uint32, H: uint32, DH: uint32, cw: uint32, nd: uint32, pw: uint32, bd: uint32,
-                 pk: uint32, WB: buf[int64], wo: uint32, qb: uint32, cls: uint32, nh: uint32, ns: uint32, cl: uint32,
-                 nv: uint32, cpt: uint32, NSP: uint32) group 128 {
-    let Pp = shared("int32", 1056)                     # p of the tile: 32 (t) x 33 (j)
-    let Av = shared("float32", 1280)                   # per simdgroup: a piece of its 8 rows of p s', 8 (t) x 40 (j)
-    let Vt = shared("float32", 3328)                   # the tile's v levels: 32 (j) x (cw + 8) (d), cw <= 96
-    let Mq = shared("int64", 32)                       # per query: m, Ss, 1 / Ss
-    let Sq = shared("int64", 32)
-    let Fq = shared("float32", 32)
-    let Vk = shared("int64", 32)                       # the tile's v scales s'_j
+                 p0: uint32, C: uint32, H: uint32, DH: uint32, pw: uint32, bd: uint32, pk: uint32, WB: buf[int64],
+                 wo: uint32, qb: uint32, cls: uint32, nh: uint32, k0: uint32, ns: uint32, cl: uint32, nv: uint32,
+                 cpt: uint32, NSP: uint32) group 256 {
+    let Vt = shared("float32", 4352)                   # the tile's v levels: 32 (j) x (DP + 8) (d)
+    let Av = shared("float32", 2560)                   # per simdgroup: a piece of its 8 rows of p s', 8 (t) x 40 (j)
+    let Mq = shared("int64", 64)                       # per query: m, Ss, d0, 1 / Ss
+    let Sq = shared("int64", 64)
+    let Dq = shared("int64", 64)
+    let Fq = shared("float32", 64)
+    let Nz = shared("int32", 8)                        # per simdgroup: a nonzero p s' in the tile
     let cs = mats("float32", 1)
     let ap = mats("float32", 4)
     let av = local("int64", 8)
@@ -7479,37 +7596,39 @@ gpu kernel ps_pv(S: buf[int32], MS: buf[int64], VW: buf[int32], VS: buf[int32], 
     let sg = simd_id()
     let lane = lane_id()
     let sp = group_id(0)
-    let t0 = group_id(1) * 32
-    let g = floordiv(group_id(2), nd)
-    let dv = floormod(group_id(2), nd) * cw
+    let t0 = group_id(1) * 64
+    let g = group_id(2)
     let u = floordiv(g, nh)
-    let h = ps_head(WB, wo, H, cls, g - u * nh)
+    let h = ps_head(WB, wo, H, cls, k0 + g - u * nh)
     let HW = floordiv(DH, 4)
     let RW = H * HW
-    let cn = min(cw, DH - dv)                          # this block's elements (a multiple of 4)
-    let nb = floordiv(cn + 7, uint32(8))
-    let vs = cw + 8
+    let DP = 8 * floordiv(DH + 7, uint32(8))
+    let nb = floordiv(DP, uint32(8))
+    let NW = floordiv(DP, uint32(4))
+    let vs = DP + 8
     let pb = sg * 320
-    let qe = min(C, t0 + 32)
+    let qe = min(C, t0 + 64)
     let jend = pf_last(p0, qe - 1, C, bd) + 1
+    let w = uint32(WB[wo + h])
+    let s0 = uint32(WB[0])
     let SW = uint64(nv) * 256
     let hb = hbits(qb, WB, wo + h)
-    if t < 32 {
+    if t < 64 {
         let m = int64(0)
         let ss = int64(1)
+        let d0 = int64(1)
         if t0 + t < C {
             let gq = uint64(g) * uint64(C) + uint64(t0 + t)
-            m = MS[2 * gq]
-            ss = MS[2 * gq + 1]
+            m = MS[4 * gq]
+            ss = MS[4 * gq + 1]
+            d0 = MS[4 * gq + 2]
         }
         Mq[t] = m
         Sq[t] = ss
+        Dq[t] = d0
         Fq[t] = float32(1) / float32(ss)
     }
     barrier()
-    let rr = floordiv(t, uint32(4))                    # the tile's p: query rr, keys cb .. cb + 7
-    let cb = floormod(t, uint32(4)) * 8
-    let tr = t0 + rr
     let v = sp * cpt
     let v1 = min(nv, v + cpt)
     while v < v1 {
@@ -7517,59 +7636,63 @@ gpu kernel ps_pv(S: buf[int32], MS: buf[int64], VW: buf[int32], VS: buf[int32], 
         for kt in uint32(0)..8 {
             let j0 = ch * 256 + kt * 32
             if j0 < jend & wtile(j0, 32, p0 + t0, WB, wo + h) {
-                if t < 32 {
-                    let vk = int64(0)
-                    if j0 + t < jend { vk = int64(VS[(uint64(j0 + t) * uint64(R) + uint64(u)) * uint64(H) + uint64(h)]) }
-                    Vk[t] = vk
-                }
-                let so = (uint64(g) * uint64(C) + uint64(tr)) * SW + uint64(v * 256 + kt * 32 + cb)
-                for e in uint32(0)..8 {
-                    let p = int64(0)
-                    if tr < C & pf_ok(j0 + cb + e, p0, tr, C, bd, WB, wo + h) {
-                        let ss = Sq[rr]
-                        p = divf(bit_shl(iexp(int64(S[so + uint64(e)]) - Mq[rr]), hb) + bit_shr(ss, 1), ss, Fq[rr])
-                    }
-                    Pp[rr * 33 + cb + e] = int32(p)
-                }
-                # the tile's v levels of this block's elements, a word (4 levels) per thread and step (0 past them, to 8 nb)
-                let nw = 2 * nb
-                let e = t
-                while e < 32 * nw {
-                    let k = floordiv(e, nw)
-                    let c = 4 * (e - k * nw)
-                    let wd = int32(0)
-                    if c < cn & j0 + k < jend {
-                        wd = kvw(VW, (uint64(j0 + k) * uint64(R) + uint64(u)) * uint64(RW) + uint64(h * HW + floordiv(dv + c, 4)), pk)
-                    }
-                    Vt[k * vs + c] = float32(b0(wd))
-                    Vt[k * vs + c + 1] = float32(b1(wd))
-                    Vt[k * vs + c + 2] = float32(b2(wd))
-                    Vt[k * vs + c + 3] = float32(b3(wd))
-                    e = e + 128
-                }
-                barrier()
-                # this simdgroup's rows 8 sg .. 8 sg + 7 of p s' (lane = key) in the pieces their largest needs
+                # p_j s'_j of this simdgroup's 8 queries (rows 8 sg + q of the block) and key j0 + lane
+                let jj = j0 + lane
+                let vk = int64(0)
+                if jj < jend { vk = int64(VS[(uint64(jj) * uint64(R) + uint64(u)) * uint64(H) + uint64(h)]) }
                 let mg: uint32 = 0
-                let vk = Vk[lane]
                 for q in uint32(0)..8 {
-                    av[q] = int64(Pp[(8 * sg + q) * 33 + lane]) * vk
-                    mg = max(mg, mag(av[q]))
-                }
-                mg = simd_max(mg)
-                let npv = floordiv(mg + pw - 1, pw)
-                for p in uint32(0)..npv {
-                    for q in uint32(0)..8 { Av[pb + q * 40 + lane] = apiece(av[q], p, npv, pw) }
-                    simdgroup_barrier()
-                    for k8 in uint32(0)..4 { ap[k8] = mat_load(Av, pb + 8 * k8, 40) }
-                    for jb in uint32(0)..16 {
-                        if jb < nb {
-                            cs[0] = mat_zeros()
-                            for k8 in uint32(0)..4 { cs[0] = mat_mma(ap[k8], mat_load(Vt, 8 * k8 * vs + 8 * jb, vs), cs[0]) }
-                            oa[2 * jb] = oa[2 * jb] + bit_shl(int64(int32(mat_elem(cs[0], 0))), int64(pw * p))
-                            oa[2 * jb + 1] = oa[2 * jb + 1] + bit_shl(int64(int32(mat_elem(cs[0], 1))), int64(pw * p))
+                    let r = 8 * sg + q
+                    let tq = t0 + r
+                    let x = int64(0)
+                    if tq < C & ps_ok(jj, p0, tq, C, bd, w, s0) {
+                        let d = int64(S[(uint64(g) * uint64(C) + uint64(tq)) * SW + uint64(v * 256 + kt * 32 + lane)]) - Mq[r]
+                        if d >= Dq[r] {
+                            let ss = Sq[r]
+                            x = divf(bit_shl(iexp(d), hb) + bit_shr(ss, 1), ss, Fq[r]) * vk
                         }
                     }
-                    simdgroup_barrier()
+                    av[q] = x
+                    mg = max(mg, mag(x))
+                }
+                mg = simd_max(mg)
+                if simd_is_first() { Nz[sg] = int32(mg) }
+                barrier()
+                let any = int32(0)
+                for k in uint32(0)..8 { any = max(any, Nz[k]) }
+                if any > 0 {
+                    # the tile's v levels (0 past DH and past jend), a word (4 levels) per thread and step
+                    let e = t
+                    while e < 32 * NW {
+                        let k = floordiv(e, NW)
+                        let ww = e - k * NW
+                        let wd = int32(0)
+                        if 4 * ww < DH & j0 + k < jend {
+                            wd = kvw(VW, (uint64(j0 + k) * uint64(R) + uint64(u)) * uint64(RW) + uint64(h * HW + ww), pk)
+                        }
+                        let o = k * vs + 4 * ww
+                        Vt[o] = float32(b0(wd))
+                        Vt[o + 1] = float32(b1(wd))
+                        Vt[o + 2] = float32(b2(wd))
+                        Vt[o + 3] = float32(b3(wd))
+                        e = e + 256
+                    }
+                    barrier()
+                    let npv = floordiv(mg + pw - 1, pw)
+                    for p in uint32(0)..npv {
+                        for q in uint32(0)..8 { Av[pb + q * 40 + lane] = apiece(av[q], p, npv, pw) }
+                        simdgroup_barrier()
+                        for k8 in uint32(0)..4 { ap[k8] = mat_load(Av, pb + 8 * k8, 40) }
+                        for jb in uint32(0)..16 {
+                            if jb < nb {
+                                cs[0] = mat_zeros()
+                                for k8 in uint32(0)..4 { cs[0] = mat_mma(ap[k8], mat_load(Vt, 8 * k8 * vs + 8 * jb, vs), cs[0]) }
+                                oa[2 * jb] = oa[2 * jb] + bit_shl(int64(int32(mat_elem(cs[0], 0))), int64(pw * p))
+                                oa[2 * jb + 1] = oa[2 * jb + 1] + bit_shl(int64(int32(mat_elem(cs[0], 1))), int64(pw * p))
+                            }
+                        }
+                        simdgroup_barrier()
+                    }
                 }
                 barrier()
             }
@@ -7578,11 +7701,11 @@ gpu kernel ps_pv(S: buf[int32], MS: buf[int64], VW: buf[int32], VS: buf[int32], 
     }
     let tq = t0 + 8 * sg + mat_row()
     if tq < C {
-        let po = ((uint64(u * H + h) * uint64(C) + uint64(tq)) * uint64(NSP) + uint64(sp)) * uint64(DH) + uint64(dv)
+        let po = ((uint64(u * H + h) * uint64(C) + uint64(tq)) * uint64(NSP) + uint64(sp)) * uint64(DH)
         for jb in uint32(0)..16 {
             for e in uint32(0)..2 {
-                let c = 8 * jb + mat_col() + e
-                if jb < nb & c < cn { PART[po + uint64(c)] = bit_shl(oa[2 * jb + e], int64(qb) - hb) }
+                let cc = 8 * jb + mat_col() + e
+                if jb < nb & cc < DH { PART[po + uint64(cc)] = bit_shl(oa[2 * jb + e], int64(qb) - hb) }
             }
         }
     }

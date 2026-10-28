@@ -62,6 +62,12 @@
 #                             chunk: prefill= halved until they fit). attn=recompute: no stored scores, three passes
 #                             over the keys, each recomputing them (docs/integer_hybrid.md "Recomputed attention");
 #                             attn=stored: int64 scores of every head; rcw=N (tests) recompute's elements per threadgroup
+#   kv_save=PRE               after the prompt (and before sampling), the cache of every position fed into PRE_*.npy
+#                             (examples/hybrid_int_decode.tern save_cache: PRE_meta, PRE_ids, per layer the levels and
+#                             scales); kv_load=PRE: start from such a cache (a decoder with the options it was saved
+#                             with, tmax at least its positions), the prompt (ids=, at least one token) its document's
+#                             continuation: the same tokens as one run on the whole text, the document not prefilled
+#                             again (docs/long_context.md "Saving the cache")
 #   dump=PREFIX               (tests) feed the prompt (as the prompt of a generation), save the last position's logits
 #                             (PREFIX_last.npy) and the cache (PREFIX_{k,v}{c,w,s}L.npy per layer L), no sampling
 #   kvpack=1                  (tests) the GPU cache of words with 4-bit levels (8 per int32 word: KVQ <= 7, DH a multiple
@@ -209,7 +215,12 @@ if opt("idsfile", "") != "" {
 let L = len(prompt)
 let FED = L                                         # positions fed (score: the last token is only a target)
 if opt("score", "") != "" | opt("scan", "") != "" { FED = L - 1 }
+let KVL = opt("kv_load", "")
+let KVS = opt("kv_save", "")
+let KV0 = [0]                                       # (kv_load) the cache's positions
+if KVL != "" { KV0[0] = load_tensor(KVL + "_meta.npy", "int64", 1)[1] }
 if FED > TMAX { panic(format("the prompt ({} tokens) is longer than the context ({})", L, TMAX)) }
+if KV0[0] + FED > TMAX { panic(format("the prompt ({} tokens) after a cache of {} is longer than the context ({})", L, KV0[0], TMAX)) }
 
 # quantized queries: qlevels= (default: a checkpoint trained with them, CKPT/qlevels.npy = [L] or its run's, written by
 # hybrid_int_train qlevels=L; else 0)
@@ -246,6 +257,10 @@ let RC = 0
 if ATTN == "recompute" { RC = 1 }
 if ATTN == "fast" { RC = 2 }
 if opt("fast_mb", "") != "" { Dec.set_fast_mb(parse_int(opt("fast_mb", ""))) }
+if opt("ps_rep", "") != "" {                         # (timing) launches of ps_qk, ps_st, ps_pv per pass
+    let r = ids_of(opt("ps_rep", ""))
+    Dec.set_ps_rep(r[0], r[1], r[2])
+}
 # the RoPE tables: rope_int= (default: the checkpoint's ropeint.npy, CKPT/ropeint.npy or its run's, [0] written by
 # hybrid_int_train rope_int=0: libm's; else 1, the integer tables)
 let RIK = [1]
@@ -526,11 +541,27 @@ if opt("dist", "") != "" {
 let on_gpu = Dec.gpu_samples(D, temp, top_k)
 if c.NG > 0 & on_gpu { Dec.set_lazy(D, true) }     # (dn_head2 scores what it needs)
 let t0 = clock_ns()
+# kv_load=PRE: the cache of a document fed before (Dec.load_cache), the prompt its continuation (at least one token)
+let ids0 = []
+if KVL != "" {
+    if L < 1 { panic("kv_load: the prompt continues the cached document: at least one token") }
+    for i in to_ints(Dec.load_cache(D, KVL)) { push(ids0, i) }
+}
+let load_ms = ms(t0)
 let feed = []
 for t in 0..L { push(feed, row_ids(prompt[t])) }
 let lg = Dec.feed(D, feed)
 let prefill_ms = ms(t0)
 if stream { print(format("prefill {} {}", L, prefill_ms)) }
+if KVL != "" & -stream { print(format("kv_load {} positions from {} ({} ms)", len(ids0), KVL, load_ms)) }
+# kv_save=PRE: the cache after the prompt (and a loaded one's document) for a later kv_load (Dec.save_cache)
+if KVS != "" {
+    let all = ids0
+    for t in prompt { push(all, t) }
+    let ts = clock_ns()
+    Dec.save_cache(D, KVS, tensor(all, "int64"))
+    if -stream { print(format("kv_save {} positions to {} ({} ms)", len(all), KVS, ms(ts))) }
+}
 
 let outs = []
 for r in 0..R { push(outs, []) }
