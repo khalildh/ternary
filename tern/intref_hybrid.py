@@ -447,8 +447,19 @@ def w8(P):
     return rshr(P, 8)
 
 
-def rope_table(T, DH):
-    """(T, DH / 2, 2) Q14 cos / sin of p 10000^(-2j / DH) (built once, in float64 with libm, as tern does)."""
+def rope_table(T, DH, ropeint=1):
+    """(T, DH / 2, 2) Q14 cos / sin of p 10000^(-2j / DH): the integer table (tern/intref_rope.py, the default: the same
+    on every machine); ropeint = 0: rope_table_libm."""
+    if ropeint:
+        from . import intref_rope as RI
+        return RI.rope_tables(T, DH)[0]
+    return rope_table_libm(T, DH)
+
+
+def rope_table_libm(T, DH):
+    """rope_table in float64 with libm (the escape hatch rope_int=0 and the reference of tests / research scripts:
+    MACHINE-DEPENDENT, another libm may round an entry differently). Equal to the integer table at every length an
+    existing checkpoint uses (scripts/research/ropeint_diff.py --checkpoints)."""
     hd = DH // 2
     t = np.zeros((T, hd, 2), dtype=I64)
     for p in range(T):
@@ -471,9 +482,9 @@ def yarn_at(yl, T):
 def ckpt_tables(cfg, T):
     """The RoPE tables (k's, q's) of T positions for a checkpoint's Cfg: YaRN's for L over T0 when it carries
     cfg.yarn = (L, T0) (intref_hybrid_decode.load_params of a YaRN fine-tune: its rope.npy; L = T past L: yarn_at),
-    else rope_table twice; the integer tables (intref_rope) when cfg.ropeint (its ropeint.npy)."""
+    else the plain table twice; the integer tables (intref_rope) unless cfg.ropeint = 0 (a run's ropeint.npy = [0])."""
     L, t0 = yarn_at(getattr(cfg, "yarn", (0, 0)), T)
-    return rope_tables(T, cfg.DH, t0, L, getattr(cfg, "ropeint", 0))
+    return rope_tables(T, cfg.DH, t0, L, getattr(cfg, "ropeint", 1))
 
 
 def ckpt_kw(cfg, T=None):
@@ -504,14 +515,14 @@ def yarn_kw(cfg, T=None):
     if T is not None:
         L, t0 = yarn_at((L, t0), T)
     kw = {"yarn": L, "yarn_t0": t0}
-    if getattr(cfg, "ropeint", 0):
-        kw["ropeint"] = cfg.ropeint
+    kw["ropeint"] = getattr(cfg, "ropeint", 1)
     return kw
 
 
-def rope_tables(tmax, DH, T0, yarn=0, ropeint=0):
-    """The RoPE tables (tmax, DH / 2, 2) Q14 of k and of q; ropeint = 1: the integer tables of the same definition
-    (tern/intref_rope.py: no float, the same on every machine; a run's ropeint.npy), else libm's below.
+def rope_tables(tmax, DH, T0, yarn=0, ropeint=1):
+    """The RoPE tables (tmax, DH / 2, 2) Q14 of k and of q: the integer tables of the definition below (ropeint = 1, the
+    default: tern/intref_rope.py, no float, the same on every machine); ropeint = 0 (rope_int=0, a run's ropeint.npy =
+    [0]): libm's below, MACHINE-DEPENDENT (rope_tables_libm).
     yarn = 0 both H.rope_table; yarn = L (the target length)
     YaRN for a model trained on T0 positions: theta_j = 10000^(-2j / DH), s = L / T0, r_j = T0 / (2 pi / theta_j),
     g_j = clip((r_j - 1) / 31, 0, 1), theta'_j = (1 - g_j) theta_j / s + g_j theta_j (the high frequencies kept, the
@@ -521,8 +532,13 @@ def rope_tables(tmax, DH, T0, yarn=0, ropeint=0):
     if ropeint:
         from . import intref_rope as RI
         return RI.rope_tables(tmax, DH, T0, yarn)
+    return rope_tables_libm(tmax, DH, T0, yarn)
+
+
+def rope_tables_libm(tmax, DH, T0, yarn=0):
+    """rope_tables in float64 with libm (machine-dependent; rope_int=0 and the tests' / research scripts' reference)."""
     if yarn <= 0:
-        t = rope_table(tmax, DH)
+        t = rope_table_libm(tmax, DH)
         return t, t
     hd = DH // 2
     s = float(yarn) / float(T0)
@@ -1237,7 +1253,7 @@ class Trainer:
                  attn="stored", attn_chunk=256, yarn=0, yarn_t0=0, etrit=0, eeta=ETRIT_ETA, egamma=ETRIT_GAMMA,
                  efrac=ETRIT_FRAC, escale=0, teacher=None, teacher_topk=0, mixed=0, mask_id=MASK_ID, dcap=DIFF_CAP,
                  dmode="full", dblock=16, dlen=0, dbatch=0, qlevels=0, groups=None, teacher_flat=False,
-                 elazy=0, lr_mult=None, window=None, ropeint=0, pbits=PBITS):
+                 elazy=0, lr_mult=None, window=None, ropeint=1, pbits=PBITS):
         """gain_wd=1: weight decay on the RMSNorm gains as on the matrices (the rule before the gains were exempted;
         the trainer's gain_wd=1). attn="recompute": the forward keeps each attention row's m and Ss instead of its
         probabilities and the backward recomputes them by chunks of attn_chunk query rows (attn_bwd_recompute; the
@@ -1275,8 +1291,8 @@ class Trainer:
         of a step is lr m_n >> 16, its weight decay that // 10 (trit E: its eta, gamma, escale follow lr_E). window:
         local / global attention, the window vector [S, W(l, h)...] (window_layout; RUN/window.npy; None or all W = 0:
         every head global, the default): every layer's attention, forward and backward, stored and recomputed, the AR
-        and the diffusion steps (the window on top of their mask) and the teacher's forward. ropeint = 1: the integer
-        RoPE tables (rope_tables; a run's ropeint.npy). pbits = N > 15: the forward's global heads' probabilities in
+        and the diffusion steps (the window on top of their mask) and the teacher's forward. ropeint = 1 (default): the
+        integer RoPE tables (rope_tables); 0: libm's (a run's ropeint.npy = [0]). pbits = N > 15: the forward's global heads' probabilities in
         QN (attend; inference only: the backward asserts N = 15)."""
         self.win = window_split(window, cfg.NL, cfg.H)
         self.cfg, self.seed, self.steps, self.warmup, self.lr, self.clip = cfg, seed, steps, warmup, lr, clip
@@ -1295,10 +1311,8 @@ class Trainer:
         if yarn > 0:
             assert yarn_t0 > 0, "yarn: give the trained length yarn_t0"
             self.table, self.tableq = rope_tables(cfg.T, cfg.DH, yarn_t0, yarn, ropeint)
-        elif ropeint:
-            self.table, self.tableq = rope_tables(cfg.T, cfg.DH, 0, 0, ropeint)
         else:
-            self.table = rope_table(cfg.T, cfg.DH)
+            self.table = rope_table(cfg.T, cfg.DH, ropeint)
             self.tableq = self.table
         self.st = {}
         for n, rows, cols in mat_names(cfg):

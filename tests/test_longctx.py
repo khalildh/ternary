@@ -6,8 +6,9 @@ RoPE tables"; docs/long_context.md):
   (dn_attn, attn_split, dec_attn, the batched prefill's stored and recomputed attention), and less of a row's mass is
   lost to rounding;
 - the integer RoPE / YaRN tables (tern/intref_rope.py, tern/std/ropeint.tern): the tern module's integers are the
-  spec's, they agree with libm's but for rare near-ties, the decoders / trainer use them when asked (rope_int=1 or a
-  run's ropeint.npy) and libm's otherwise;
+  spec's, they agree with libm's (here) at every table an existing checkpoint uses and but for rare near-ties past
+  them; the decoders / trainer use them by default and libm's only when asked (rope_int=0 or a run's ropeint.npy =
+  [0]);
 - YaRN past the checkpoint's length: L = T past L (IH.yarn_at), the tables within L unchanged;
 - the next6-l8 checkpoint's integers under default options unchanged (tests/l8_fingerprint.py; skipped without it).
 """
@@ -138,7 +139,7 @@ def test_pbits_tern_decoder(ck, tmp_path, dev, extra, pb):
     want = np.stack([dec.step([t])[0] for t in toks])
     got, out = gen_check(ck, tmp_path, dev, [f"pbits={pb}", *extra], toks)
     assert np.array_equal(got[:, :] if "rows=33" not in extra else got, want)
-    assert f"pbits={pb}" in out and "rope=plain rope_tables=libm" in out
+    assert f"pbits={pb}" in out and "rope=plain rope_tables=int" in out
 
 
 # the batched prefill's kernels: stored scores (pf_sc, pf_sm, pf_pv), recomputed (pf_rcs, pf_rcv: matrix units, p s'
@@ -192,12 +193,23 @@ def test_rope_int_constants():
 
 @pytest.mark.parametrize("T,DH,T0,L", [(4096, 96, 0, 0), (8192, 96, 1024, 8192), (2048, 16, 16, 2048)])
 def test_rope_int_matches_libm(T, DH, T0, L):
-    """The integer tables == libm's (tern/intref_hybrid.py rope_tables) here entry for entry (at 256K positions 2 of
-    25M q entries differ by one: scripts/research/ropeint_diff.py)."""
+    """The integer tables == libm's (tern/intref_hybrid.py rope_tables_libm) here entry for entry (at 256K positions 2
+    of 25M q entries differ by one: scripts/research/ropeint_diff.py); the default tables are the integer ones."""
     ik, iq = RI.rope_tables(T, DH, T0, L)
-    lk, lq = IH.rope_tables(T, DH, T0, L)
+    lk, lq = IH.rope_tables_libm(T, DH, T0, L)
     assert np.array_equal(ik, lk) and np.array_equal(iq, lq)
-    assert np.array_equal(IH.rope_tables(T, DH, T0, L, ropeint=1)[1], iq)
+    assert np.array_equal(IH.rope_tables(T, DH, T0, L)[1], iq) and np.array_equal(IH.rope_tables(T, DH, T0, L, 0)[1], lq)
+    if L == 0:
+        assert np.array_equal(IH.rope_table(T, DH), ik) and np.array_equal(IH.rope_table(T, DH, 0), lk)
+
+
+def test_checkpoint_tables_integer_equals_libm():
+    """Every table the existing checkpoints use (plain to 32K, YaRN 4096 / 1024 and 8192 / 1024 to 2 L; DH 16 .. 128):
+    this machine's libm == the integer tables entry for entry (scripts/research/ropeint_diff.py --checkpoints, which
+    the Mac the checkpoints were trained on must pass too)."""
+    sys.path.insert(0, str(ROOT / "scripts" / "research"))
+    import ropeint_diff
+    assert ropeint_diff.checkpoints() == 0
 
 
 @pytest.mark.parametrize("T,DH,T0,L", [(40, 16, 0, 0), (4100, 96, 1024, 8192), (300, 64, 16, 300)])
@@ -230,45 +242,46 @@ def yck(tmp_path_factory):
 
 @pytest.mark.parametrize("dev", ["cpu", "gpu"])
 def test_rope_int_decoder(yck, tmp_path, dev):
-    """rope_int=1: the tern decoder's tables are the integer ones (the printed hash is the spec's), its logits the spec
-    decoder's with ropeint=1; ropeint.npy in the run selects them by default, and rope_int=0 overrides it."""
+    """The tern decoder's tables are the integer ones by default (the printed hash is the spec's), its logits the spec
+    decoder's (ropeint=1, the default); a run's ropeint.npy = [0] selects libm's, and rope_int=1 overrides it."""
     cfg, par = HD.load_params(str(yck))
-    assert cfg.ropeint == 0 and cfg.yarn == (64, 16)
+    assert cfg.ropeint == 1 and cfg.yarn == (64, 16)
     want = np.stack([d.step([t])[0] for d in [HD.Decoder(cfg, par, tmax=32, ropeint=1)] for t in TOKS[:12]])
     pre = tmp_path / "r"
-    out = run(interp(GEN, yck, "ids=" + ",".join(map(str, TOKS[:12])), f"check={pre}", "tmax=32", "rope_int=1"),
+    out = run(interp(GEN, yck, "ids=" + ",".join(map(str, TOKS[:12])), f"check={pre}", "tmax=32"),
               {"TERN_DEVICE": dev})
     assert np.array_equal(np.load(f"{pre}_dec.npy"), want)
     tk, tq = RI.rope_tables(32, cfg.DH, 16, 64)
     assert f"rope=yarn:64/16 rope_tables=int rope_hash={RI.table_hash(tk, tq)} pbits=15" in out, out
-    lk, lq = IH.rope_tables(32, cfg.DH, 16, 64)
-    np.save(yck.parent / "ropeint.npy", np.array([1], np.int64))
+    lk, lq = IH.rope_tables_libm(32, cfg.DH, 16, 64)
+    np.save(yck.parent / "ropeint.npy", np.array([0], np.int64))
     try:
-        assert HD.load_params(str(yck))[0].ropeint == 1
+        assert HD.load_params(str(yck))[0].ropeint == 0
         out = run(interp(GEN, yck, "ids=1,2", f"check={pre}", "tmax=32"), {"TERN_DEVICE": "cpu"})
-        assert "rope_tables=int" in out
-        out = run(interp(GEN, yck, "ids=1,2", f"check={pre}", "tmax=32", "rope_int=0"), {"TERN_DEVICE": "cpu"})
         assert f"rope_tables=libm rope_hash={RI.table_hash(lk, lq)}" in out
+        out = run(interp(GEN, yck, "ids=1,2", f"check={pre}", "tmax=32", "rope_int=1"), {"TERN_DEVICE": "cpu"})
+        assert "rope_tables=int" in out
     finally:
         os.remove(yck.parent / "ropeint.npy")
 
 
-def test_rope_int_trainer(tmp_path):
-    """hybrid_int_train rope_int=1 (CPU, with YaRN) == the spec Trainer(ropeint=1): the step lines and every state
-    array."""
+@pytest.mark.parametrize("ri", [1, 0])
+def test_rope_int_trainer(tmp_path, ri):
+    """hybrid_int_train (CPU, with YaRN; the integer tables, the default, and rope_int=0) == the spec Trainer with the
+    same ropeint: the step lines and every state array."""
     from test_hybrid_int import check_state, lines_of, make_dir
     d = make_dir(tmp_path / "m", cfg=[70, 32, 1, 2, 6, 4, 2, 40], batches=2, seed=13)
     cfg = IH.Cfg.load(d)
     tr = IH.Trainer(cfg, IH.from_float(cfg, np.load(d / "params.npy")), seed=0, steps=10, warmup=2, yarn=160,
-                    yarn_t0=10, ropeint=1)
+                    yarn_t0=10, ropeint=ri)
     toks, tgts = np.load(d / "tok.npy"), np.load(d / "tgt.npy")
     lines = []
     for s in range(2):
         i = tr.step(toks[s], tgts[s])
         lines.append(f"step {s + 1} loss {i['loss']} sat {i['sat']} {i['sat_fwd']} {i['sat_g']} gmul {i['gmul']} "
                      f"clips {i['clips']}")
-    out = run(interp(TRAIN, "steps", d, 2, 10, 2, 0, IH.LR, "rope=yarn", "yarn=160", "yarn_base=10", "rope_int=1"),
-              {"TERN_DEVICE": "cpu"})
+    out = run(interp(TRAIN, "steps", d, 2, 10, 2, 0, IH.LR, "rope=yarn", "yarn=160", "yarn_base=10",
+                     *([] if ri else ["rope_int=0"])), {"TERN_DEVICE": "cpu"})
     assert lines_of(out) == lines
     check_state(tr.state(), d / "tern")
 
@@ -293,7 +306,8 @@ def test_yarn_default_past_l(yck):
     assert np.array_equal(HD.Decoder(cfg, par, tmax=96).tableq, st[1])
     assert np.array_equal(HD.Decoder(cfg, par, tmax=96, yarn=64, yarn_t0=16).tableq, IH.rope_tables(96, cfg.DH, 16, 64)[1])
     assert not np.array_equal(st[1][:64], IH.rope_tables(64, cfg.DH, 16, 64)[1])
-    assert IH.yarn_kw(cfg, 96) == {"yarn": 96, "yarn_t0": 16} and IH.yarn_kw(cfg) == {"yarn": 64, "yarn_t0": 16}
+    assert IH.yarn_kw(cfg, 96) == {"yarn": 96, "yarn_t0": 16, "ropeint": 1}
+    assert IH.yarn_kw(cfg) == {"yarn": 64, "yarn_t0": 16, "ropeint": 1}
 
 
 def test_yarn_default_past_l_gen(yck, tmp_path):
@@ -303,7 +317,7 @@ def test_yarn_default_past_l_gen(yck, tmp_path):
     toks = TOKS[:6]
     pre = tmp_path / "y"
     out = run(interp(GEN, yck, "ids=" + ",".join(map(str, toks)), f"check={pre}", "tmax=64"), {"TERN_DEVICE": "cpu"})
-    assert "rope=yarn:64/16 rope_tables=libm" in out and "note:" not in out
+    assert "rope=yarn:64/16 rope_tables=int" in out and "note:" not in out
     out = run(interp(GEN, yck, "ids=" + ",".join(map(str, toks)), f"check={pre}", "tmax=96"), {"TERN_DEVICE": "cpu"})
     assert "note: tmax=96 is past the checkpoint's YaRN length 64" in out and "rope=yarn:96/16:stretched" in out
     dec = HD.Decoder(cfg, par, tmax=96)
@@ -342,12 +356,12 @@ def gen_exe(tmp_path_factory):
 
 
 @pytest.mark.parametrize("dev,extra", [("cpu", []), ("gpu", []), ("gpu", ["split=4"]), ("gpu", ["rows=33"]),
-                                       ("gpu", ["rope_int=1"])],
+                                       ("gpu", ["rope_int=0"])],
                          ids=["cpu", "dn_attn", "attn_split", "dec_attn", "rope_int"])
 def test_compiled_pbits(gen_exe, ck, tmp_path, dev, extra):
     """Compiled (the Metal kernels on the device): pbits=21 step by step == the spec decoder."""
     cfg, par = HD.load_params(str(ck))
-    dec = HD.Decoder(cfg, par, tmax=32, window=WIN, pbits=21, ropeint=1 if "rope_int=1" in extra else 0)
+    dec = HD.Decoder(cfg, par, tmax=32, window=WIN, pbits=21, ropeint=0 if "rope_int=0" in extra else 1)
     want = np.stack([dec.step([t])[0] for t in TOKS])
     pre = tmp_path / "c"
     out = run([str(gen_exe), str(ck), "ids=" + ",".join(map(str, TOKS)), f"check={pre}", "tmax=32", "pbits=21", *extra],
@@ -366,3 +380,13 @@ def test_compiled_pbits_prefill(gen_exe, ck, tmp_path, extra):
     run([str(gen_exe), str(ck), "ids=" + ",".join(map(str, TOKS[:20])), f"dump={pre}", "tmax=32", "prefill=8",
          "pbits=22", *extra], {"TERN_DEVICE": "gpu"})
     assert np.array_equal(np.load(f"{pre}_last.npy"), want)
+
+
+def test_hf_release_rope_table_is_the_integer_one():
+    """scripts/hf_release/inthybrid.py (standalone numpy) carries the integer plain table inline: the spec's."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("inthybrid", ROOT / "scripts" / "hf_release" / "inthybrid.py")
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    for T, DH in ((5000, 96), (300, 16), (1100, 64)):
+        assert np.array_equal(m.rope_table(T, DH), RI.rope_tables(T, DH)[0])

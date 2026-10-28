@@ -988,11 +988,12 @@ fn qlevels_of(kept) {
     return parse_int(opt("qlevels", str(L)))
 }
 
-# The integer RoPE tables (rope_int=1; docs/integer_hybrid.md "Integer RoPE tables"; HM.set_rope_int): the plain or
-# YaRN tables from integers only (tern/std/ropeint.tern), the same on every machine; 0 (the default): libm's. A run
-# keeps it in RUN/ropeint.npy ([1]; absent: 0), read on a resume and a branch, by from=, eval and the decoder.
+# The RoPE tables (docs/integer_hybrid.md "Integer RoPE tables"; HM.set_rope_int): rope_int=1 (the default) the plain
+# or YaRN tables from integers only (tern/std/ropeint.tern), the same on every machine; rope_int=0 libm's
+# (machine-dependent). A run on libm's keeps RUN/ropeint.npy = [0] (absent: 1), read on a resume and a branch, by
+# from=, eval and the decoder.
 fn ropeint_of(kept) {
-    let r = 0
+    let r = 1
     if kept != "" { r = load_tensor(kept, "int64", 1)[0] }
     return parse_int(opt("rope_int", str(r)))
 }
@@ -1516,9 +1517,9 @@ fn train(run) {
         rk = run_file(opt("from", ""), "ropeint.npy")
     }
     HM.set_rope_int(ropeint_of(rk))
-    if HM.rope_int() == 1 {
-        save_tensor(run + "/ropeint.npy", ints_tensor([1]))
-        print(format("RoPE tables: integer ({})", rope_desc(c)))
+    if HM.rope_int() == 0 {
+        save_tensor(run + "/ropeint.npy", ints_tensor([0]))
+        print(format("RoPE tables: libm's, machine-dependent ({})", rope_desc(c)))
     } else if file_exists(run + "/ropeint.npy") {
         remove(run + "/ropeint.npy")
     }
@@ -1888,7 +1889,7 @@ if mode == "eval" {
         ry = [ry[0], c.T]
     }
     if len(ry) == 2 { HM.set_yarn(ry[0], ry[1]) }
-    HM.set_rope_int(ropeint_of(run_file(dir, "ropeint.npy")))   # (a run with the integer tables: its ropeint.npy)
+    HM.set_rope_int(ropeint_of(run_file(dir, "ropeint.npy")))   # (a run on libm's tables: its ropeint.npy = [0])
     print(format("eval tables: {}", rope_desc(c)))
     HM.set_qlevels(qlevels_of(run_file(dir, "qlevels.npy")))  # (a run with quantized queries: its qlevels.npy)
     HM.set_window(c, window_of(c, run_file(dir, "window.npy")))   # (local / global attention: its window.npy)

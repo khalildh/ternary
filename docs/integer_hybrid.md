@@ -272,7 +272,7 @@ Notation: Qf = value · 2^f; `rshr(v, s)` = (v + 2^(s−1)) >> s (floor shift, t
 | residual stream x, x_m | int32 Q16 | embedding: rshr(E8[tok]·e, 16) |
 | norm outputs h, h_m, h_f | int8 per row (absmax) + unit a (Q24) | `intref_train.inorm` (isqrt RMS, ε = 1e-5) |
 | q, k, v | int32 **Q12**, clamped to ±(2^20 − 1) (±256) | rshr(acc·rshr(a·e, 24), 20), acc = h8·W8ᵀ (int8 × int8, exact) |
-| RoPE | Q14 cos / sin table (T, DH/2, 2), MLX's halves; libm's, or integer (`rope_int=1`, "Integer RoPE tables") | rshr(x1 c − x2 s, 14), clamped ±(2^20 − 1) |
+| RoPE | Q14 cos / sin table (T, DH/2, 2), MLX's halves; integer ("Integer RoPE tables"; `rope_int=0`: libm's, machine-dependent) | rshr(x1 c − x2 s, 14), clamped ±(2^20 − 1) |
 | ternary k̂, v̂ | int32 Q12 values ±s / 0 per head vector | S1 = Σ\|z\|, keep 2·DH·\|z\| > S1 (exact; MLX: \|z/s\| > 0.5), s = round(S1/DH) |
 | scores | Q16 int64 | rshr((q·k̂)·isq, 23), isq = isqrt(2^30 / DH) |
 | attention probabilities | Q15 (int32); the decoders' `pbits=N`: QN on the global heads | integer causal softmax: iexp (Q30), exact division |
@@ -1301,21 +1301,40 @@ quantized queries, local + global heads); the Metal build and on-device runs nee
 `uv run pytest -q tests/test_longctx.py tests/test_hybrid_decode.py tests/test_hybrid_window.py` there
 (`test_compiled_pbits*`: the compiled `hybrid_int_gen` with `pbits=21` / `22` on the device against the reference).
 
-**Integer RoPE tables (`rope_int=1`).** Every implementation built the Q14 tables from libm's cos / sin / exp / log in
-float64, and libms may round differently (macOS vs glibc; arguments p·θ up to 2.6e5 rad at 256K). `tern/intref_rope.py`
+**Integer RoPE tables (the default; `rope_int=0`: libm's).** Every implementation used to build the Q14 tables from
+libm's cos / sin / exp / log in float64, and libms may round differently (macOS vs glibc; arguments p·θ up to 2.6e5 rad
+at 256K). `tern/intref_rope.py`
 defines them in integers only and `tern/std/ropeint.tern` (`import ropeint`: `tables`, `hash`, `phis`, `mag`) computes
 the same integers: the frequencies in turns per position φ_j = θ'_j/(2π) in Q60 (exp, ln by series on int128 tensors;
 YaRN's blend and q's temperature in Q60 / Q40), the angle's reduction mod 2π a mask ((p·φ) mod 2^60, exact in int64),
 cos / sin from a 4096-sector table (Q40) and a Taylor step, rounded to Q14 (error ≲ 2^-37 per entry: an entry differs
 from the correctly rounded one only within ~2^-24 of a half). Against libm (glibc) at DH 96: 0 differences in the plain
 table at 256K positions (25M entries) and in YaRN 8192/1024 at 16K; YaRN 256K/8192: 2 of 25M q entries off by one,
-both near-ties (one each side wrong against exact decimal values; `scripts/research/ropeint_diff.py`). Gated: a run
-records `RUN/ropeint.npy = [1]` (`hybrid_int_train rope_int=1`; resume, branch, `from=`, `eval` read it); the decoders
-(`hybrid_int_gen rope_int=`, `Dec.new_opts` o[6], `intref_hybrid_decode.load_params` → `cfg.ropeint`, `ckpt_tables`,
-`ckpt_kw`, modelbench) use the integer tables when it is there or asked, libm's otherwise (every existing checkpoint:
-bit for bit). The guard: `ropeint.hash` / `intref_rope.table_hash` = (h(k)·1000003 + h(q)) mod (2^31 − 1), h(t) = Σ_i
-t_i (i + 1) mod (2^31 − 1), printed by `hybrid_int_gen` (`rope_hash=`) and the trainer's `eval` / `rope_int=1` runs:
-two machines with equal hashes have equal tables. The GPU reads the same host-built tables.
+both near-ties (one each side wrong against exact decimal values; `scripts/research/ropeint_diff.py`).
+
+They are **the default everywhere**: the spec (`rope_table`, `rope_tables`, `ckpt_tables`, `Trainer`,
+`intref_hybrid_decode` `load_params` / `Decoder` / `train_logits`), the tern trainer (`HM.set_rope_int`, default 1),
+decoder (`Dec.new_opts` o[6], default 1), `hybrid_int_gen`, modelbench, `eval`, the chat engine's reference backend,
+`scripts/hf_release/inthybrid.py` (the plain table inline). libm's builder (`rope_table_libm` / `rope_tables_libm`,
+the tern `rope_tables` / `yarn_tab` / `rope_yarn`) is **machine-dependent** and stays only as an escape hatch
+(`rope_int=0`; a run trained with it keeps `RUN/ropeint.npy = [0]`, read by resume, branch, `from=`, `eval`, the
+decoders and modelbench) and as the reference of tests and research scripts. A run without `ropeint.npy` uses the
+integer tables.
+
+Existing checkpoints (next6, L4, L8, mix-d768...) were trained with libm's tables on a Mac, so the switch keeps their
+integers only where the two builders agree. On glibc they agree entry for entry at every table those checkpoints use,
+at their lengths and past them: plain to 32K, YaRN 4096/1024 and 8192/1024 to 2·L, DH 16, 32, 48, 64, 96, 128
+(0 differing entries; `uv run python scripts/research/ropeint_diff.py --checkpoints`, also
+`tests/test_longctx.py` `test_checkpoint_tables_integer_equals_libm`), and the next6-l8 fingerprint
+(`tests/l8_fingerprint.py`) is unchanged. **Run `uv run python scripts/research/ropeint_diff.py --checkpoints` on the
+Mac before relying on the switch there:** it prints, per setting, the entries where that libm differs from the
+integer tables and both hashes, and must end with `total differing entries: 0` (exit status 0). Any difference means
+that checkpoint's trained tables were libm's, not these: decode it with `rope_int=0` (or write `ropeint.npy = [0]`
+into its run).
+
+The guard: `ropeint.hash` / `intref_rope.table_hash` = (h(k)·1000003 + h(q)) mod (2^31 − 1), h(t) = Σ_i t_i (i + 1)
+mod (2^31 − 1), printed by `hybrid_int_gen` (`rope_hash=`) and the trainer's `eval` / `rope_int=0` runs: two machines
+with equal hashes have equal tables. The GPU reads the same host-built tables.
 
 RoPE past the trained window: the plain table extrapolates; `rope=yarn yarn=L` (default L = `tmax`) uses YaRN's
 table for a target length L (`tern/intref_hybrid_decode.py` `rope_tables`, the same floats in `Dec.new_rope`): θ_j =

@@ -261,14 +261,14 @@ let PREFILL = 128
 # integers; default 0: the stored scores, pf_scm / pf_sm / pf_pv), etrit (o[4]; default -1): the tied embedding / head E
 # as packed trits in the matrix-vector step (2 bits per trit, a quarter of the int8 words' bytes; the same integers) when
 # every value of E is a trit (-1: when it is, 0: never, 1: an error if it is not; needs D a multiple of 16), block
-# diffusion's block (o[5]), the integer RoPE tables (o[6] = 1: ropeint.tables, tern/intref_rope.py; 0: libm's, as
+# diffusion's block (o[5]), the RoPE tables (o[6] = 1, the default: ropeint.tables, tern/intref_rope.py; 0: libm's,
 # trained), the global heads' probabilities in QN (o[7] = N, 15..26; 0 or 15: Q15 as trained; -1: pbits_auto(Tmax);
 # tern/intref_hybrid_decode.py Decoder pbits: p = ((e << N) + Ss / 2) // Ss, O = rshr(sum p v^, N - 4), local heads
 # at 15; the CPU and every GPU attention kernel, examples/hybrid_int_kernels.tern hbits)
 fn new_opts(c: HM.Cfg, P: HM.Params, R, Tmax, gpu: logic, o: list[int]) -> Dec {
     let yarn = o[0]
     let ql = o[1]
-    let ri = 0
+    let ri = 1
     if len(o) > 6 { ri = o[6] }
     if ri < 0 | ri > 1 { panic(format("hybrid_int_decode: rope_int={}: 0 (libm's tables) or 1 (integer)", ri)) }
     let pb = 15

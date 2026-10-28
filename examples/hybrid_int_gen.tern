@@ -16,9 +16,10 @@
 #                             for a context past its L (tmax > L) YaRN for L = tmax over the same T0 (a note says so;
 #                             its own L breaks past L: docs/long_context.md); yarn= still sets L, rope=plain the plain
 #                             table
-#   rope_int=1                the integer RoPE tables (tern/std/ropeint.tern: no libm, the same on every machine;
-#                             docs/integer_hybrid.md "Integer RoPE tables"); default: the checkpoint's ropeint.npy
-#                             (a run trained with hybrid_int_train rope_int=1), else 0 (libm's tables, as trained)
+#   rope_int=0                libm's RoPE tables (machine-dependent) instead of the integer ones (tern/std/ropeint.tern:
+#                             no libm, the same on every machine; docs/integer_hybrid.md "Integer RoPE tables");
+#                             default: the checkpoint's ropeint.npy ([0]: a run trained with hybrid_int_train
+#                             rope_int=0), else 1 (integer)
 #   pbits=N                   the global heads' attention probabilities in QN (15..26; auto: 15 + ceil(log2(tmax /
 #                             1024)), at most 24): less of a row's mass lost to rounding over long contexts; local
 #                             heads stay at Q15; default 15 (the trained integers). Every attention path (CPU, GPU)
@@ -215,9 +216,9 @@ let ATTN = opt("attn", "recompute")
 if ATTN != "stored" & ATTN != "recompute" { panic(format("attn={}: stored or recompute", ATTN)) }
 let RC = 0
 if ATTN == "recompute" { RC = 1 }
-# the integer RoPE tables: rope_int= (default: the checkpoint's ropeint.npy, CKPT/ropeint.npy or its run's, written by
-# hybrid_int_train rope_int=1; else 0, libm's)
-let RIK = [0]
+# the RoPE tables: rope_int= (default: the checkpoint's ropeint.npy, CKPT/ropeint.npy or its run's, [0] written by
+# hybrid_int_train rope_int=0: libm's; else 1, the integer tables)
+let RIK = [1]
 for f in [CK + "/../ropeint.npy", CK + "/ropeint.npy"] {
     if file_exists(f) { RIK[0] = load_tensor(f, "int64", 1)[0] }
 }

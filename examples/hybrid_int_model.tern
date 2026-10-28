@@ -519,9 +519,10 @@ fn set_yarn(t0, L) {
     ATT[2] = L
     ATT[3] = t0
 }
-# set_rope_int(1) (before ctx; the trainer's rope_int=1, a run's ropeint.npy): the RoPE tables (plain or YaRN's) from
-# integers only (tern/std/ropeint.tern, the definition tern/intref_rope.py: the same on every machine); 0: libm's
-let ROPEINT = [0]
+# set_rope_int (before ctx): 1 (the default) the RoPE tables (plain or YaRN's) from integers only (tern/std/ropeint.tern,
+# the definition tern/intref_rope.py: the same on every machine); 0 (the trainer's rope_int=0, a run's ropeint.npy =
+# [0]): libm's (rope_tables, yarn_tab: machine-dependent, kept as an escape hatch)
+let ROPEINT = [1]
 fn set_rope_int(on) {
     if on < 0 | on > 1 { panic(format("hybrid_int_model: rope_int={}: 0 or 1", on)) }
     ROPEINT[0] = on
@@ -588,7 +589,15 @@ fn rope_cs(c: Cfg, tab: tensor[int64, 3], T) -> (tensor[int64, 2], tensor[int64,
     let sv = reshape(contiguous(cs[1]), [T, 1, 1, hd])
     let one = zeros("int64", [1, c.H, 2, 1]) + 1
     let sg = reshape(tensor([-1, 1], "int64"), [1, 1, 2, 1]) * one
-    return (reshape(cv * one, [T, c.D]), reshape(sv * sg, [T, c.D]))
+    let rc = reshape(cv * one, [T, c.H, 2 * hd])
+    let rs = reshape(sv * sg, [T, c.H, 2 * hd])
+    let DH = c.D / c.H
+    if DH > 2 * hd {                                  # (an odd head size: its last element unrotated, 0 as rope_tables)
+        let z = zeros("int64", [T, c.H, DH - 2 * hd])
+        rc = tconcat(rc, z, 2)
+        rs = tconcat(rs, z, 2)
+    }
+    return (reshape(rc, [T, c.D]), reshape(rs, [T, c.D]))
 }
 # the swap rows (rope_tables' swap) of a context's B T H rows
 fn rope_swap(c: Cfg) -> tensor[int64, 1] {
@@ -600,7 +609,8 @@ fn rope_swap(c: Cfg) -> tensor[int64, 1] {
     return sw
 }
 
-# the trainer's tables: rope_tables, or YaRN's (set_yarn) with q's of their own; the integer ones with set_rope_int(1)
+# the trainer's tables: the integer ones (set_rope_int(1), the default), plain or YaRN's (set_yarn) with q's of their
+# own; with set_rope_int(0) libm's: rope_tables, yarn_tab
 fn rope_for(c: Cfg) -> Rope {
     if ROPEINT[0] == 1 {
         let (tk, tq) = ropeint.tables(c.T, c.D / c.H, ATT[3], ATT[2])
