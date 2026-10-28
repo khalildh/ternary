@@ -7,7 +7,8 @@ A controller with Modulo's rails decides which vectors are on. The user (the cha
 or the model itself (tool calls in its reply) can turn vectors on and off.
 
 Code: `lens/steer.py` (vectors, extraction, the controller, the server's API), the reference decoders' `steer`
-(`tern/intref.py` and `tern/intref_hybrid_decode.py` `Decoder.steer`), `chat/engine.py` (`generate(..., steer=)`,
+(`tern/intref.py` and `tern/intref_hybrid_decode.py` `Decoder.steer`), the hybrid's tern decoder
+(`examples/hybrid_int_decode.tern` `set_steer`, `examples/hybrid_int_gen.tern` `steer=` / `start=`), `chat/engine.py` (`generate(..., steer=)`,
 `steering_backend`), `chat/server.py` (`/api/steer`, `/api/generate`'s `steer`), `lens/mcp_server.py` (the tools
 `steering`, `steer` and `steer_extract`), the client's Steering panel. Tests: `tests/test_steer.py`.
 
@@ -26,10 +27,32 @@ The norm is the mean L2 norm of the residual after the layer, over the extractio
 (BOS) is the attention sink and its norm is an outlier, so Modulo skips it too. A dictionary feature's norm comes
 from a fixed calibration text (`CALIBRATION`).
 
-Steering runs on the numpy references (`RefBackend`, `HybridRefBackend`). They give the same tokens as the compiled
-tern decoders when nothing is steered (`tests/test_chat.py`, `tests/test_hybrid_decode.py`). A steered turn on a
-compiled backend therefore goes to the model's reference (`steering_backend`, opened once). Unsteered turns stay on
-the compiled backend. The attention runs (`AttnBackend`, MLX) have no reference here and can't be steered.
+The integer hybrid's tern decoder steers itself, so a steered turn on a `HybridBackend` stays compiled.
+`examples/hybrid_int_gen.tern` takes `steer=FILE.npy start=K`. FILE is an int64 array of shape (NL, D): row l is the
+vector added after layer l, and a row of zeros leaves that layer alone. K is the first prompt index steered. The
+vector is added at the prompt's positions ≥ K and at every generated token (`examples/hybrid_int_decode.tern`
+`set_steer`). `HybridBackend.generate(steer=)` writes the turn's summed vectors to a temporary file of that form and
+passes them on. Every step path of the decoder adds the vector:
+
+- **CPU** (`cpu_step`): a tensor add on the layer's output, with the same clamp as the reference.
+- **GPU**: the matrix-vector step (`mv_step`), the GEMM step from 33 rows (`gpu_step`) and the batched prefill
+  (`pf_rows`, which adds only to the chunk's rows at positions ≥ K). Here a small gpu kernel, `steer_add`, does the
+  same clamped add on the layer's output buffer, queued in the step's GPU batch. The batching and the GPU sampler's
+  chunks of steps are unchanged.
+
+`tests/test_steer.py` checks the decoder against `HybridRefBackend`, the oracle, token for token. It covers greedy and
+sampled decoding, one or two layers, starts before, inside and at the end of a 6-token prompt, positive and negative
+strengths, and flat and two-level heads. The decoder runs compiled on the CPU, and in the interpreter both on the
+CPU's tensor code and on the simulated gpu kernels (the matrix-vector step after the batched prefill, and the GEMM
+step at 33 rows). The interpreter's simulation is the reference semantics of gpu kernels, and the compiled Metal
+kernels are specified to give the same bits. The same test also runs the compiled GPU paths when Metal is present.
+As of this change that has not been run on a Mac.
+
+The integer transformer's compiled decoder (`TernBackend`, `examples/chat_int.tern`) doesn't steer. Its steered
+turns go to the numpy reference (`RefBackend`, through `steering_backend`, opened once), which gives the same tokens
+as the compiled decoder when nothing is steered (`tests/test_chat.py`). The same goes for a `HybridBackend` that runs
+a block decoder (`diffusion=1`, `spec=1` or `remask=` in `TERN_HYBRID_ARGS`). Unsteered turns stay on the compiled
+backend. The attention runs (`AttnBackend`, MLX) have no reference here and can't be steered.
 
 ## Vectors
 
@@ -173,9 +196,13 @@ vector from 16 texts takes about a minute.
 
 ## Limits
 
-- Only the numpy references steer. The tern decoders (`examples/hybrid_int_gen.tern`, `examples/chat_int.tern`,
-  CPU and Metal paths) don't take a vector yet. Adding one would be a residual add after the layer in each of their
-  step paths, checked against these references.
+- The hybrid's tern decoder steers only step by step. Block diffusion, speculative decoding and remasking
+  (`diffusion=1`, `spec=1`, `remask=`) refuse `steer=`, and so does `check=`.
+- The hybrid decoder's GPU paths (the `steer_add` kernel) are checked only in the interpreter's simulation of the
+  kernels. The compiled Metal run is in `tests/test_steer.py` but hasn't run yet: until it passes on a Mac, use
+  `TERN_DEVICE=cpu` for steered turns where exactness matters.
+- The integer transformer's tern decoder (`examples/chat_int.tern`) doesn't take a vector yet. Its steered turns run
+  on the numpy reference.
 - The starter vectors are small, hand-written contrast sets, and only joy has been measured (above). Check the others
   with `try` (or the same seed with and without it) before trusting their labels. Modulo's advice holds: stronger is
   not better.
