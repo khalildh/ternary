@@ -516,6 +516,44 @@ def test_lens_forwards(gck):
     assert np.array_equal(lg.reshape(16, -1), want)
 
 
+def test_long_context_forwards(tmp_path):
+    """scripts/research/localwindow.py's lean forward and ctx256k.py's (the long-context eval of the A/B) on a gated
+    two-level model with rope_glob=partial and windows: the training forward's residual stream."""
+    sys.path.insert(0, str(ROOT / "scripts" / "research"))
+    import localwindow as LW
+    import ctx256k as CK
+    from tern import intref_head2 as H2
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    cfgv = [72, 32, 2, 2, 6, 4, 1, 16, 127, 0, 32, 8, 1]
+    c = IH.Cfg(*cfgv)
+    rng = np.random.default_rng(13)
+    import test_grow as TG
+    groups = H2.balanced_groups(72, 8, rng.permutation(72))
+    par = IH.from_float(c, TG.float_params(cfgv, rng), groups=groups)
+    for l in range(2):
+        par[f"{l}.g"] = rng.integers(-32512, 32513, (2, 32))
+    d = run_dir / "step_00001"
+    d.mkdir()
+    np.save(run_dir / "cfg.npy", np.array(cfgv, np.int64))
+    np.save(run_dir / "groups.npy", groups)
+    np.save(run_dir / "window.npy", WIN)
+    np.save(run_dir / "rope_glob.npy", np.array(RG["partial"], np.int64))
+    for n, _, _ in IH.mat_names(c):
+        np.save(d / f"{n}.npy", np.asarray(par[n], np.int16))
+        np.save(d / f"{n}.e.npy", np.asarray(par[n + ".e"], np.int64))
+    for n in IH.gain_names(c):
+        np.save(d / f"{n}.npy", np.asarray(par[n], np.int64))
+    tok = np.array(TOKS[:16]) % 72
+    cfg, par = HD.load_params(str(d))
+    want = IH.Trainer(IH.Cfg(*cfgv[:6], 1, 16, *cfgv[8:]), par, window=WIN, rope_glob=RG["partial"],
+                      groups=groups).forward(tok, tok)["x"]
+    m = LW.Model(str(d))
+    assert np.array_equal(m.final(tok, IH.window_split(WIN, 2, 2)), want)
+    lm = CK.LongModel(str(d), threads=1)
+    assert np.array_equal(lm.final(tok), want)
+
+
 def test_slim_round_trip(gck, tmp_path):
     """slim_ckpt pack / unpack of a gated checkpoint with rope_glob: the gate matrices packed, rope_glob.npy carried, the
     spec decoder's logits of the unpacked checkpoint the original's."""

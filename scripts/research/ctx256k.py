@@ -86,24 +86,37 @@ class LongModel(LW.Model):
             x = IH.lin(np.zeros((T, c.DI), I64), np.zeros(T, I64), self.W8["proj"], self.e["proj"], 16, IH.I32MAX,
                        res=x)
         hw_all, sinks = self.win
+        L0, t00 = self.yarn          # the global heads' own tables (rope_glob.npy), the output gates (cfg GATE)
+        gt = IH.glob_tables(T, c.DH, t00, L0, getattr(self.cfg, "ropeint", 1),
+                            getattr(self.cfg, "rope_glob", IH.ROPE_GLOB_DEFAULT))
         for l in range(c.NL):
             q = np.empty((T, D), np.int32)
             k = np.empty((T, D), np.int32)
             v = np.empty((T, D), np.int32)
+            gated = f"{l}.g" in self.W8
+            gz = np.empty((T, c.H), np.int64) if gated else None
+            gm = IH.glob_heads(self.win, l, c.H)
+            lk = tk if gt is None else IH.layer_table(tk, gt[0], gm)
+            lq = tq if gt is None else IH.layer_table(tq, gt[1], gm)
 
             def qkv_part(r0, r1):
                 cc = self.c(r1 - r0)
                 hq, ha, _ = RT.inorm(x[r0:r1], self.g[f"{l}.ga"], c.D0)
                 z = IH.lin(hq, ha, self.W8[f"{l}.qkv"], self.e[f"{l}.qkv"], 20, IH.QKV_MAX)
-                q[r0:r1] = IH.q_quant(IH.rope(z[:, :D], cc, tq[r0:r1]), cc, self.qlevels)
-                k[r0:r1] = IH.kv_quant(IH.rope(z[:, D:2 * D], cc, tk[r0:r1]), cc)
+                if gated:
+                    gz[r0:r1] = IH.lin(hq, ha, self.W8[f"{l}.g"], self.e[f"{l}.g"], 16, IH.Z_MAX)
+                q[r0:r1] = IH.q_quant(IH.rope(z[:, :D], cc, lq[r0:r1]), cc, self.qlevels)
+                k[r0:r1] = IH.kv_quant(IH.rope(z[:, D:2 * D], cc, lk[r0:r1]), cc)
                 v[r0:r1] = IH.kv_quant(z[:, 2 * D:], cc)
             self.rows(qkv_part, T)
             O = self.attend(q, k, v, c, hw_all[l], sinks, l)
             del q, k, v
 
             def ffn_part(r0, r1):
-                o8, ao = IH.quant(O[r0:r1].astype(I64))
+                Or = O[r0:r1].astype(I64)
+                if gated:
+                    Or = IH.gate_apply(Or, IH.gate_mul(gz[r0:r1]), c.H)
+                o8, ao = IH.quant(Or)
                 xm = IH.lin(o8, ao, self.W8[f"{l}.o"], self.e[f"{l}.o"], 16, IH.I32MAX, res=x[r0:r1])
                 mq, ma, _ = RT.inorm(xm, self.g[f"{l}.gm"], c.D0)
                 pp = IH.lin(mq, ma, self.W8[f"{l}.xy"], self.e[f"{l}.xy"], 16, IH.P_MAX)
