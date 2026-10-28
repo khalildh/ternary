@@ -207,7 +207,11 @@ def write(step, name, x):
 
 
 def read_layer(step, l, opt):
-    return {k: read(step, f"{l}.{k}", k in GAINS, opt) for k in KINDS}
+    """Layer l's tensors (kind -> Ten); a gated model's output gate (cfg GATE: L.g, H x D) as kind "g"."""
+    out = {k: read(step, f"{l}.{k}", k in GAINS, opt) for k in KINDS}
+    if os.path.exists(os.path.join(step, f"{l}.g.npy")):
+        out["g"] = read(step, f"{l}.g", False, opt)
+    return out
 
 
 # ------------------------------------------------------------------ the operations
@@ -341,6 +345,8 @@ def new_layer(src, F, F2, init, rng):
     out["o"] = Ten(np.zeros_like(src["o"].P), src["o"].e.copy()).fresh()
     D = src["C"].P.shape[0]
     out["C"] = Ten(np.zeros((D, F2 * F2), np.int16), src["C"].e.copy()).fresh()
+    if "g" in src:                          # (the output gate: zero, m = 1; its O is zero anyway: W_o is)
+        out["g"] = Ten(np.zeros_like(src["g"].P), src["g"].e.copy()).fresh()
     return out
 
 
@@ -407,6 +413,11 @@ def widen_d(L, D, D2, rng):
     out["xy"] = regrid(xy, np.arange(xy.P.shape[0]), xy.P.shape[0], D2, "sample", [], rng)
     C = L["C"]
     out["C"] = regrid(C, old, D2, C.P.shape[1], "zero", [(new, old, "zero")], rng)
+    if "g" in L:                            # the output gate (H x D): the new heads' rows zero (m = 1, their O is 0),
+        g = L["g"]                          # the old rows' new columns sampled (they read h's zero dims)
+        H, DH = g.P.shape[0], D // g.P.shape[0]
+        out["g"] = regrid(g, np.arange(H), D2 // DH, D2, "sample", [(np.arange(H, D2 // DH), np.arange(H), "zero")],
+                          rng)
     return out
 
 
@@ -497,7 +508,7 @@ def grow(src, out, layers=None, where="interleave", plan=None, init="copy", ffn=
         if l not in cache:
             cache = {l: widen_d(read_layer(src, l, o), D, D2, rng)}
         L = new_layer(cache[l], F, F2, init, rng) if new else widen(cache[l], F, F2, rng)
-        for k in KINDS:
+        for k in L:
             x = L[k]
             if not o:
                 x = Ten(x.P, x.e)
@@ -529,6 +540,7 @@ class StepModel(H.Trainer):
         L, t0 = H.yarn_at(self.cfg.yarn, T)                 # the global heads' RoPE (rope_glob.npy; Trainer.ltab)
         self.gtab = H.glob_tables(T, self.cfg.DH, t0, L, HD.ropeint_of(step), HD.rope_glob_of(step))
         self.qlevels = HD.qlevels_of(step)                  # quantized queries (qlevels.npy)
+        self.gate = getattr(self.cfg, "GATE", 0)            # per-head output gates (cfg GATE: L.g)
         self.freeze = False
         self.thr = None             # dense cube (Trainer.forward reads the sparse pairs' thresholds)
         self.groups = load_groups(step) if self.cfg.NG else None

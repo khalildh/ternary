@@ -445,8 +445,8 @@ def test_resume_and_files(tmp_path):
     cfg, par = HD.load_params(str(a / last))
     assert cfg.GATE == 1 and cfg.rope_glob == RG["partial"] and cfg.window is not None
     assert np.abs(par["0.g"]).max() > 0
-    want = HD.train_logits(cfg, par, TOKS[:10])
-    dec = HD.Decoder(cfg, par, tmax=16)
+    want = HD.train_logits(cfg, par, TOKS[:10], window=cfg.window)
+    dec = HD.Decoder(cfg, par, tmax=16, window=cfg.window)
     assert np.array_equal(np.stack([dec.step([t])[0] for t in TOKS[:10]]), want)
 
 
@@ -468,6 +468,42 @@ def test_retrofit_from(tmp_path):
     assert first(la) and first(la) == first(lb), (la[:4], lb[:4])          # (step 1's loss: the forward's)
     assert la != lb                                                          # (then the gates have moved)
     assert np.load(tmp_path / "gated" / "cfg.npy").tolist()[12:] == [1]
+
+
+def test_grow_gated(tmp_path):
+    """grow on a gated model (trained 3 spec steps: nonzero gates) with rope_glob and windows: more layers (zero gates),
+    a wider d_model (new heads' gate rows zero, the old rows' new columns sampled): the source's logits bit for bit;
+    rope_glob.npy and cfg's GATE carried."""
+    sys.path.insert(0, str(ROOT))
+    from grow import core as G
+    import test_grow as TG
+    rng = np.random.default_rng(12)
+    cfgv = [70, 32, 2, 2, 6, 4, 2, 20]
+    c = IH.Cfg(*cfgv, GATE=1)
+    win = IH.window_layout(2, 2, heads=[[0, 3], [0, 0]], sinks=1)
+    tr = IH.Trainer(c, IH.from_float(c, TG.float_params(cfgv, rng)), seed=1, steps=20, warmup=2,
+                    rope_glob=RG["partial"], window=win)
+    for _ in range(3):
+        w = rng.integers(0, c.V, (c.N + 1,))
+        tr.step(w[:-1], w[1:])
+    src = tmp_path / "run" / "step_00003"
+    G.save_trainer(tr, src)
+    np.save(src.parent / "window.npy", win)
+    assert np.load(src.parent / "rope_glob.npy").tolist() == list(RG["partial"])
+    assert np.abs(np.load(src / "0.g.npy")).max() > 0
+    tok = np.random.default_rng(6).integers(0, 70, (2, 20))
+    ref = G.logits(src, tok)
+    np.save(src.parent / "rope_glob.npy", np.array([0, 10000], np.int64))     # (rope_glob matters)
+    assert not np.array_equal(ref, G.logits(src, tok))
+    np.save(src.parent / "rope_glob.npy", np.array(RG["partial"], np.int64))
+    out = tmp_path / "g" / "step_00003"
+    G.grow(str(src), str(out), plan="0,n,1,n0", dmodel=48)
+    assert np.load(out.parent / "cfg.npy").tolist()[12:] == [1] and (out.parent / "rope_glob.npy").exists()
+    assert np.load(out / "1.g.npy").shape == (3, 48) and not np.load(out / "1.g.npy")[2].any()
+    assert np.array_equal(G.logits(out, tok), ref)
+    cfg2, par2 = HD.load_params(str(out))
+    dec = HD.Decoder(cfg2, par2, window=cfg2.window)
+    assert np.array_equal(np.stack([dec.step([t])[0] for t in tok[0]]), ref[:20])
 
 
 def test_slim_round_trip(gck, tmp_path):
