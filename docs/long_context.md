@@ -166,7 +166,11 @@ prompt (at least one token) is the document's continuation. `examples/hybrid_int
 differ. The tokens equal one uninterrupted run, greedy and sampled, on CPU and GPU (`test_kv_reload`). At 256K the
 cache is 2.6 GB and loads in 6.6 s, against 441 s to prefill. The chat engine uses it when `TERN_HYBRID_KVCACHE=DIR`
 is set (`chat/engine.py` `HybridBackend`): a prompt that extends a saved one loads that cache and feeds only the
-rest, and prompts of at least `TERN_HYBRID_KVCACHE_MIN` tokens (default 4096) save their own (`test_chat_kv_cache`).
+rest. With one process per reply (`TERN_HYBRID_SERVE=0`), prompts of at least `TERN_HYBRID_KVCACHE_MIN` tokens
+(default 4096) save their own (`test_chat_kv_cache`). By default, though, the chat keeps one persistent decoder
+(`hybrid_int_gen serve=1`) with the cache in memory, and saves only when switching conversations or at exit
+(docs/chat.md "Long conversations"). At 128K a later turn then takes 1.2 s, with no reload from disk (6.6 s at 256K)
+and no prefill of the previous reply again.
 
 ```sh
 ./build/hybrid_int_gen runs/next6-l8/step_03973 idsfile=doc.npy tmax=262224 pbits=23 rope=yarn yarn=262144 n=0 kv_save=/tmp/doc

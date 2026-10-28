@@ -10,7 +10,9 @@ A backend turns prompt token ids into a stream of events:
 - TernBackend runs examples/chat_int.tern: compiled (ARM64 macOS: built once into build/chat_int) or in the
   interpreter. One process per reply; the program prints a line per token and the backend reads them as they come.
 - HybridBackend runs examples/hybrid_int_gen.tern on an integer hybrid checkpoint (a RUN/step_NNNNN directory of
-  examples/hybrid_int_train.tern), steered turns too (steer= / start=), HybridRefBackend its numpy reference
+  examples/hybrid_int_train.tern), steered turns too (steer= / start=): one persistent decoder per model (HybridServer,
+  serve=1) that keeps the conversation's K / V cache between turns (docs/chat.md "Long conversations").
+  HybridRefBackend is its numpy reference
   (tern/intref_hybrid_decode.py).
 - RefBackend is the integer reference in numpy (tern/intref.py) with the same sampler (chat/sampling.py). It needs no
   compiler, and for the same seed it draws the tokens the interpreter draws.

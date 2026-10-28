@@ -737,3 +737,25 @@ def test_chat_kv_server_steer(ckpt, exe, monkeypatch):
     got, pre = turn(b, pr + [5, 6, 7], p)
     assert got == turn(ref, pr + [5, 6, 7], p)[0] and pre["cached"] == 11
     b.close()
+
+
+def test_chat_kv_server_interpreter(ckpt, exe, monkeypatch, request):
+    """The persistent decoder in the interpreter (HybridBackend compiled=False): the compiled one-shot run's tokens,
+    after a reply and after a rollback."""
+    if request.node.callspec.id != "kvq4":
+        pytest.skip("one checkpoint (the interpreter is slow)")
+    from chat.engine import HybridBackend
+    from chat.sampling import Params
+    monkeypatch.setenv("TERN_DEVICE", "cpu")
+    ref = one_shot(ckpt, exe, monkeypatch, "tmax=48")
+    b = HybridBackend(ckpt, compiled=False)
+    p = Params(max_new=5, temp=2.0, top_k=7, seed=5, stop=())
+    convo = LONG[:10]
+    got, _ = turn(b, convo, p)
+    assert got == turn(ref, convo, p)[0]
+    convo = convo + got + [3, 1]
+    got, pre = turn(b, convo, p)
+    assert got == turn(ref, convo, p)[0] and pre["fed"] == 3
+    got, pre = turn(b, LONG[:6] + [2], p)
+    assert got == turn(ref, LONG[:6] + [2], p)[0] and pre["cached"] == 6
+    b.close()
