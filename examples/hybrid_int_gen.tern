@@ -362,6 +362,11 @@ if opt("scan", "") != "" {
     save_tensor(pre + "_loss.npy", sc.loss)
     save_tensor(pre + "_greedy.npy", sc.greedy)
     save_tensor(pre + "_stats.npy", sc.stats)
+    if KVS != "" {                                  # (kv_save) the window's cache: its first L - 1 ids
+        let fed = []
+        for i in 0..L - 1 { push(fed, prompt[i]) }
+        Dec.save_cache(D, KVS, tensor(fed, "int64"))
+    }
     print(format("scan {} positions: mean loss {} (Q16 {}; {} ms, device {}){}", L - 1, float(tsum(sc.loss)) / 65536.0 /
                  float(L - 1), tsum(sc.loss), (t1 - t0) / 1000000, env("TERN_DEVICE"), rope_desc()))
     exit(0)

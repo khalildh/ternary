@@ -7374,9 +7374,8 @@ gpu fn iexp_pm(d: int64) -> int64 {
 gpu kernel ps_qk(QB: buf[int32], QS: buf[int64], KW: buf[int32], KS: buf[int32], S: buf[int32], MB: buf[int64],
                  R: uint32, p0: uint32, C: uint32, H: uint32, DH: uint32, isq: int64, KVQ: uint32, bd: uint32,
                  pk: uint32, WB: buf[int64], wo: uint32, cls: uint32, nh: uint32, k0: uint32, ns: uint32,
-                 cl: uint32, nv: uint32) group 128 {
+                 cl: uint32, nv: uint32, cpt: uint32) group 128 {
     let Sh = shared("float32", 3456)                   # q (32 x (DP + 4)), then a key tile transposed (DP x 36), DP <= 96
-    let Mx = shared("int64", 128)                      # 32 rows x 4 slots
     let Qi = shared("int64", 32)                       # the queries' s_q isq
     let Qm = shared("int32", 4)                        # per simdgroup: the largest |q|
     let qa = mats("float32", 12)                       # this simdgroup's 8 queries (rows 8 sg ..) x DP / 8
@@ -7385,8 +7384,8 @@ gpu kernel ps_qk(QB: buf[int32], QS: buf[int64], KW: buf[int32], KS: buf[int32],
     let kw = local("int32", 6)                         # the next tile's key words (6 per thread: 32 keys x DP / 4)
     let t = local_index()
     let sg = simd_id()
-    let v = group_id(0)
-    let ch = ps_ch(v, ns, cl)
+    let v0 = group_id(0) * cpt                         # this threadgroup's virtual chunks v0 .. v1 - 1
+    let v1 = min(nv, v0 + cpt)
     let t0 = group_id(1) * 32
     let g = group_id(2)
     let u = floordiv(g, nh)
@@ -7400,7 +7399,7 @@ gpu kernel ps_qk(QB: buf[int32], QS: buf[int64], KW: buf[int32], KS: buf[int32],
     let NW = floordiv(DP, uint32(4))
     let qe = min(C, t0 + 32)
     let jend = pf_last(p0, qe - 1, C, bd) + 1
-    if ch * 256 >= jend { return }
+    if ps_ch(v0, ns, cl) * 256 >= jend { return }
     let w = uint32(WB[wo + h])
     let s0 = uint32(WB[0])
     let SW = uint64(nv) * 256
@@ -7430,26 +7429,31 @@ gpu kernel ps_qk(QB: buf[int32], QS: buf[int64], KW: buf[int32], KS: buf[int32],
     }
     let qmax = max(max(int64(Qm[0]), int64(Qm[1])), max(max(int64(Qm[2]), int64(Qm[3])), int64(1)))
     let kf = max(int64(1), floordiv(int64(16777216), 8 * qmax * int64(max(KVQ, uint32(1)))))
-    let red = lo
     let r = 8 * sg + mat_row()
     let tq = t0 + r
     let qi = Qi[r]
-    # the first tile's key words
+    # the tiles tau = (v - v0) 8 + kt in order, each one's key words fetched during the one before
+    let ntl = (v1 - v0) * 8
     for q in uint32(0)..6 {
         let ei = t + 128 * q
         let k = floordiv(ei, NW)
         let ww = ei - k * NW
         let wd = int32(0)
-        let j = ch * 256 + k
+        let j = ps_ch(v0, ns, cl) * 256 + k
         if ei < 32 * NW & 4 * ww < DH & j < jend {
             wd = kvw(KW, (uint64(j) * uint64(R) + uint64(u)) * uint64(RW) + uint64(h * HW + ww), pk)
         }
         kw[q] = wd
     }
-    let kt = uint32(0)
-    while kt < 8 {
-        let j0 = ch * 256 + kt * 32
-        if j0 < jend & wtile(j0, 32, p0 + t0, WB, wo + h) {
+    let red = lo
+    let tau = uint32(0)
+    while tau < ntl {
+        let v = v0 + floordiv(tau, uint32(8))
+        let kt = floormod(tau, uint32(8))
+        let j0 = ps_ch(v, ns, cl) * 256 + kt * 32
+        let jn = ps_ch(v0 + floordiv(tau + 1, uint32(8)), ns, cl) * 256 + floormod(tau + 1, uint32(8)) * 32
+        let ok = j0 < jend & wtile(j0, 32, p0 + t0, WB, wo + h)
+        if ok {
             barrier()                                  # (q's / the last tile's reads of Sh done)
             for q in uint32(0)..6 {
                 let ei = t + 128 * q
@@ -7463,18 +7467,20 @@ gpu kernel ps_qk(QB: buf[int32], QS: buf[int64], KW: buf[int32], KS: buf[int32],
                 }
             }
             barrier()
-            # the next tile's words (in flight during this tile's products)
-            for q in uint32(0)..6 {
-                let ei = t + 128 * q
-                let k = floordiv(ei, NW)
-                let ww = ei - k * NW
-                let wd = int32(0)
-                let j = j0 + 32 + k
-                if kt < 7 & ei < 32 * NW & 4 * ww < DH & j < jend {
-                    wd = kvw(KW, (uint64(j) * uint64(R) + uint64(u)) * uint64(RW) + uint64(h * HW + ww), pk)
-                }
-                kw[q] = wd
+        }
+        # the next tile's words (in flight during this tile's products)
+        for q in uint32(0)..6 {
+            let ei = t + 128 * q
+            let k = floordiv(ei, NW)
+            let ww = ei - k * NW
+            let wd = int32(0)
+            let j = jn + k
+            if tau + 1 < ntl & ei < 32 * NW & 4 * ww < DH & j < jend {
+                wd = kvw(KW, (uint64(j) * uint64(R) + uint64(u)) * uint64(RW) + uint64(h * HW + ww), pk)
             }
+            kw[q] = wd
+        }
+        if ok {
             for k in uint32(0)..8 { acc[k] = 0 }
             let nf = int64(0)
             for k8 in uint32(0)..12 {
@@ -7504,27 +7510,18 @@ gpu kernel ps_qk(QB: buf[int32], QS: buf[int64], KW: buf[int32], KS: buf[int32],
                     }
                 }
             }
-        } else if kt < 7 {
-            # (a skipped tile: the next one's words)
-            for q in uint32(0)..6 {
-                let ei = t + 128 * q
-                let k = floordiv(ei, NW)
-                let ww = ei - k * NW
-                let wd = int32(0)
-                let j = j0 + 32 + k
-                if ei < 32 * NW & 4 * ww < DH & j < jend {
-                    wd = kvw(KW, (uint64(j) * uint64(R) + uint64(u)) * uint64(RW) + uint64(h * HW + ww), pk)
-                }
-                kw[q] = wd
-            }
         }
-        kt = kt + 1
-    }
-    Mx[r * 4 + floordiv(mat_col(), 2)] = red
-    barrier()
-    if t < 32 & t0 + t < C & ch * 256 <= pf_last(p0, t0 + t, C, bd) {
-        let m = max(max(Mx[4 * t], Mx[4 * t + 1]), max(Mx[4 * t + 2], Mx[4 * t + 3]))
-        MB[(uint64(g) * uint64(C) + uint64(t0 + t)) * uint64(nv) + uint64(v)] = m
+        if kt == 7 {
+            # the chunk's maximum per query: over its 4 lanes (Apple's layout: a row's lanes differ in bits 0 and 3)
+            let m = max(red, simd_shuffle_xor(red, 1))
+            m = max(m, simd_shuffle_xor(m, 8))
+            let ch = ps_ch(v, ns, cl)
+            if mat_col() == 0 & tq < C & ch * 256 <= pf_last(p0, tq, C, bd) {
+                MB[(uint64(g) * uint64(C) + uint64(tq)) * uint64(nv) + uint64(v)] = m
+            }
+            red = lo
+        }
+        tau = tau + 1
     }
 }
 
@@ -7629,75 +7626,106 @@ gpu kernel ps_pv(S: buf[int32], MS: buf[int64], VW: buf[int32], VS: buf[int32], 
         Fq[t] = float32(1) / float32(ss)
     }
     barrier()
-    let v = sp * cpt
-    let v1 = min(nv, v + cpt)
-    while v < v1 {
-        let ch = ps_ch(v, ns, cl)
-        for kt in uint32(0)..8 {
-            let j0 = ch * 256 + kt * 32
-            if j0 < jend & wtile(j0, 32, p0 + t0, WB, wo + h) {
-                # p_j s'_j of this simdgroup's 8 queries (rows 8 sg + q of the block) and key j0 + lane
-                let jj = j0 + lane
-                let vk = int64(0)
-                if jj < jend { vk = int64(VS[(uint64(jj) * uint64(R) + uint64(u)) * uint64(H) + uint64(h)]) }
-                let mg: uint32 = 0
-                for q in uint32(0)..8 {
-                    let r = 8 * sg + q
-                    let tq = t0 + r
-                    let x = int64(0)
-                    if tq < C & ps_ok(jj, p0, tq, C, bd, w, s0) {
-                        let d = int64(S[(uint64(g) * uint64(C) + uint64(tq)) * SW + uint64(v * 256 + kt * 32 + lane)]) - Mq[r]
-                        if d >= Dq[r] {
-                            let ss = Sq[r]
-                            x = divf(bit_shl(iexp(d), hb) + bit_shr(ss, 1), ss, Fq[r]) * vk
-                        }
+    # the tiles tau = (v - v0) 8 + kt in order; each one's scores (this simdgroup's rows at key lane), v scale and v
+    # words fetched during the one before
+    let sv = local("int32", 8)
+    let vw = local("int32", 3)
+    let v0 = sp * cpt
+    let v1 = min(nv, v0 + cpt)
+    let ntl = (v1 - v0) * 8
+    let vkn = int64(0)
+    let tau = uint32(0)
+    while tau <= ntl {
+        let tn = select(tau == 0, uint32(0), tau - 1)   # (tau 0: only the first tile's fetch)
+        let v = v0 + floordiv(tn, uint32(8))
+        let kt = floormod(tn, uint32(8))
+        let j0 = ps_ch(v, ns, cl) * 256 + kt * 32
+        let ok = tau > 0 & j0 < jend & wtile(j0, 32, p0 + t0, WB, wo + h)
+        let any = int32(0)
+        let mg: uint32 = 0
+        if ok {
+            # p_j s'_j of this simdgroup's 8 queries (rows 8 sg + q of the block) and key j0 + lane
+            let jj = j0 + lane
+            for q in uint32(0)..8 {
+                let r = 8 * sg + q
+                let tq = t0 + r
+                let x = int64(0)
+                if tq < C & ps_ok(jj, p0, tq, C, bd, w, s0) {
+                    let d = int64(sv[q]) - Mq[r]
+                    if d >= Dq[r] {
+                        let ss = Sq[r]
+                        x = divf(bit_shl(iexp(d), hb) + bit_shr(ss, 1), ss, Fq[r]) * vkn
                     }
-                    av[q] = x
-                    mg = max(mg, mag(x))
                 }
-                mg = simd_max(mg)
-                if simd_is_first() { Nz[sg] = int32(mg) }
-                barrier()
-                let any = int32(0)
-                for k in uint32(0)..8 { any = max(any, Nz[k]) }
-                if any > 0 {
-                    # the tile's v levels (0 past DH and past jend), a word (4 levels) per thread and step
-                    let e = t
-                    while e < 32 * NW {
+                av[q] = x
+                mg = max(mg, mag(x))
+            }
+            mg = simd_max(mg)
+            if simd_is_first() { Nz[sg] = int32(mg) }
+            barrier()
+            for k in uint32(0)..8 { any = max(any, Nz[k]) }
+            if any > 0 {
+                for q in uint32(0)..3 {
+                    let e = t + 256 * q
+                    if e < 32 * NW {
                         let k = floordiv(e, NW)
-                        let ww = e - k * NW
-                        let wd = int32(0)
-                        if 4 * ww < DH & j0 + k < jend {
-                            wd = kvw(VW, (uint64(j0 + k) * uint64(R) + uint64(u)) * uint64(RW) + uint64(h * HW + ww), pk)
-                        }
-                        let o = k * vs + 4 * ww
-                        Vt[o] = float32(b0(wd))
-                        Vt[o + 1] = float32(b1(wd))
-                        Vt[o + 2] = float32(b2(wd))
-                        Vt[o + 3] = float32(b3(wd))
-                        e = e + 256
-                    }
-                    barrier()
-                    let npv = floordiv(mg + pw - 1, pw)
-                    for p in uint32(0)..npv {
-                        for q in uint32(0)..8 { Av[pb + q * 40 + lane] = apiece(av[q], p, npv, pw) }
-                        simdgroup_barrier()
-                        for k8 in uint32(0)..4 { ap[k8] = mat_load(Av, pb + 8 * k8, 40) }
-                        for jb in uint32(0)..16 {
-                            if jb < nb {
-                                cs[0] = mat_zeros()
-                                for k8 in uint32(0)..4 { cs[0] = mat_mma(ap[k8], mat_load(Vt, 8 * k8 * vs + 8 * jb, vs), cs[0]) }
-                                oa[2 * jb] = oa[2 * jb] + bit_shl(int64(int32(mat_elem(cs[0], 0))), int64(pw * p))
-                                oa[2 * jb + 1] = oa[2 * jb + 1] + bit_shl(int64(int32(mat_elem(cs[0], 1))), int64(pw * p))
-                            }
-                        }
-                        simdgroup_barrier()
+                        let o = k * vs + 4 * (e - k * NW)
+                        Vt[o] = float32(b0(vw[q]))
+                        Vt[o + 1] = float32(b1(vw[q]))
+                        Vt[o + 2] = float32(b2(vw[q]))
+                        Vt[o + 3] = float32(b3(vw[q]))
                     }
                 }
                 barrier()
             }
         }
-        v = v + 1
+        # the next tile's scores, scale and words (in flight during this tile's products)
+        if tau < ntl {
+            let vn = v0 + floordiv(tau, uint32(8))
+            let ktn = floormod(tau, uint32(8))
+            let jn = ps_ch(vn, ns, cl) * 256 + ktn * 32
+            let jj = jn + lane
+            let okn = jn < jend & wtile(jn, 32, p0 + t0, WB, wo + h)
+            vkn = 0
+            if okn & jj < jend { vkn = int64(VS[(uint64(jj) * uint64(R) + uint64(u)) * uint64(H) + uint64(h)]) }
+            for q in uint32(0)..8 {
+                let tq = t0 + 8 * sg + q
+                let x = int32(0)
+                if okn & tq < C & ps_ok(jj, p0, tq, C, bd, w, s0) {
+                    x = S[(uint64(g) * uint64(C) + uint64(tq)) * SW + uint64(vn * 256 + ktn * 32 + lane)]
+                }
+                sv[q] = x
+            }
+            for q in uint32(0)..3 {
+                let e = t + 256 * q
+                let k = floordiv(e, NW)
+                let ww = e - k * NW
+                let wd = int32(0)
+                if okn & e < 32 * NW & 4 * ww < DH & jn + k < jend {
+                    wd = kvw(VW, (uint64(jn + k) * uint64(R) + uint64(u)) * uint64(RW) + uint64(h * HW + ww), pk)
+                }
+                vw[q] = wd
+            }
+        }
+        if ok & any > 0 {
+            let npv = floordiv(mg + pw - 1, pw)
+            for p in uint32(0)..npv {
+                for q in uint32(0)..8 { Av[pb + q * 40 + lane] = apiece(av[q], p, npv, pw) }
+                simdgroup_barrier()
+                for k8 in uint32(0)..4 { ap[k8] = mat_load(Av, pb + 8 * k8, 40) }
+                for jb in uint32(0)..16 {
+                    if jb < nb {
+                        cs[0] = mat_zeros()
+                        for k8 in uint32(0)..4 { cs[0] = mat_mma(ap[k8], mat_load(Vt, 8 * k8 * vs + 8 * jb, vs), cs[0]) }
+                        oa[2 * jb] = oa[2 * jb] + bit_shl(int64(int32(mat_elem(cs[0], 0))), int64(pw * p))
+                        oa[2 * jb + 1] = oa[2 * jb + 1] + bit_shl(int64(int32(mat_elem(cs[0], 1))), int64(pw * p))
+                    }
+                }
+                simdgroup_barrier()
+            }
+        }
+        if ok { barrier() }
+        tau = tau + 1
     }
     let tq = t0 + 8 * sg + mat_row()
     if tq < C {

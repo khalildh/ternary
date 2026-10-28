@@ -1162,8 +1162,8 @@ fn ps_attn(d: Dec, l, C, O: tensor[int32, 2], SAT: tensor[int32, 1], bd) {
         while k0 < nh {                               # the class's heads k0 .. k0 + n - 1, G at a time
             let n = min(F.G, nh - k0)
             for z in 0..PS_REP[0] {
-                launch(K.ps_qk, [nv, HM.cdiv(C, 32), R * n], B.QB, B.QS, d.KW[l], d.KS[l], F.S, F.MB, R, p0, C, c.H,
-                       DH, d.X.isq, c.KVQ, bd, d.kp[0], WB, wo, cls, n, k0, ns, cl, nv)
+                launch(K.ps_qk, [nsp[cls], HM.cdiv(C, 32), R * n], B.QB, B.QS, d.KW[l], d.KS[l], F.S, F.MB, R, p0, C,
+                       c.H, DH, d.X.isq, c.KVQ, bd, d.kp[0], WB, wo, cls, n, k0, ns, cl, nv, cpt)
             }
             for z in 0..PS_REP[1] {
                 launch(K.ps_st, R * n * C, F.S, F.MB, F.MS, p0, C, c.H, bd, WB, wo, cls, n, k0, ns, cl, nv, d.pb)
@@ -1921,11 +1921,12 @@ fn cache_of(d: Dec, l, n) -> (tensor[int8, 3], tensor[int8, 3], tensor[int32, 3]
 # ---------------------------------------------------------------- saving and reloading the cache
 #
 # A long document prefilled once: save_cache(d, pre, ids) writes the cache of the positions fed so far (d.pos) to
-# pre_meta.npy (int64 [KV_MAGIC, pos, R, NL, D, H, KVQ, wd, kp, pb, the RoPE tables' hash, rope_glob]), pre_ids.npy
+# pre_meta.npy (int64 [KV_MAGIC, pos, R, NL, D, H, KVQ, wd, kp, pb, the hash of the RoPE tables' first pos
+# positions, rope_glob]), pre_ids.npy
 # (the ids fed, row 0's: what a caller matches a later prompt's prefix against) and per layer l pre_k{l}.npy /
 # pre_v{l}.npy (the levels as the decoder stores them: the GPU's words, packed or not, or the CPU's int8 levels) and
 # pre_ks{l}.npy / pre_vs{l}.npy (the scales). load_cache(d, pre) into a decoder at position 0 of the same kind (meta
-# checked: the shapes, KVQ, the packing, pbits, the tables) writes those positions and sets pos: the ids it returns
+# checked: the shapes, KVQ, the packing, pbits, the tables' rows of those positions) writes those positions and sets pos: the ids it returns
 # are then fed, and a continuation computes what one uninterrupted run computes (the cache is all that a later
 # position reads; tests/test_hybrid_decode.py test_kv_reload). Any Tmax at least pos.
 let KV_MAGIC = 1263749424
@@ -1934,7 +1935,9 @@ fn cache_meta(d: Dec, pos) -> tensor[int64, 1] {
     let c = d.c
     let wd = 0
     if d.wd { wd = 1 }
-    return tensor([KV_MAGIC, pos, d.R, c.NL, c.D, c.H, c.KVQ, wd, d.kp[0], d.pb, rope_hash(d), d.rg], "int64")
+    let k = 1 + d.rg                                 # (the tables' rows of the positions cached: any tmax)
+    let rh = ropeint.hash(contiguous(d.tab[0..k * max(pos, 1)]), contiguous(d.tabq[0..k * max(pos, 1)]))
+    return tensor([KV_MAGIC, pos, d.R, c.NL, c.D, c.H, c.KVQ, wd, d.kp[0], d.pb, rh, d.rg], "int64")
 }
 
 fn save_cache(d: Dec, pre: str, ids: tensor[int64, 1]) {
