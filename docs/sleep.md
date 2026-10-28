@@ -83,6 +83,56 @@ Reading:
   windows constrains much less.
 - **Paraphrases suffer.** 0.01: the sleep set has the exact prompt and 3 training prompts per fact.
 
-## Sleep every 10 edits
+## Sleep every 10 edits, and the locality term
 
-(running)
+The fix the above points to is the paper's own rule: consolidate before the fast block is overwritten. Sleeping
+after every write batch means the cube never holds more than 10 facts. `--mu 10` adds rome's locality term to the
+sleep objective: the energy the slot adds to the residual stream over text, `E ||Δx||² / E ||x||²`. It is exact
+from the slot layer's pair-code second moment over 8k text tokens (`sleep.text_stats`), so 1 % relative energy costs
+0.1 nats. 60 steps per sleep.
+
+| edits | config | exact | real | generated | para | nbr bleed | subj other kept | unrel KL |
+|---:|---|---:|---:|---:|---:|---:|---:|---:|
+| 30 | no sleep | 0.80 | 14/15 | 10/15 | 0.17 | 0.00 | 0.33 | 0.018 |
+| 30 | sleep 10 | 0.77 | 12/15 | 11/15 | 0.12 | 0.31 | 0.33 | 0.054 |
+| 30 | sleep 10, mu 10 | 0.73 | 12/15 | 10/15 | 0.03 | 0.31 | 0.78 | 0.041 |
+| 60 | no sleep | NOSLEEP60 |
+| 60 | sleep 30 | 0.48 | 13/15 | 16/45 | 0.04 | 0.50 | 0.33 | 0.050 |
+| 60 | sleep 10 | 0.60 | 11/15 | 25/45 | 0.09 | 0.25 | 0.44 | 0.103 |
+| 60 | sleep 10, mu 10 | 0.67 | 11/15 | 29/45 | 0.06 | 0.19 | 0.67 | 0.083 |
+
+Facts correct per batch at 60 edits: sleep 10: 7 6 4 5 5 9; with mu 10: 7 6 4 6 8 9 (sleep 30: 9 4 6 0 1 9).
+Transfer per sleep (before → after): sleep 10: 1.0→1.0, 0.9→0.9, 0.8→0.7, 0.8→0.6, 0.8→0.8, 0.8→0.9; with mu 10:
+1.0→1.0, 0.8→0.7, 0.9→0.8, 0.8→0.8, 0.9→0.8, 0.9→0.9.
+
+HELDOUT
+
+## What it implies
+
+- **Consolidation works as a transfer.** Distilling the edited model into ~490k fresh parameters, then resetting
+  the edit layer, keeps what the edited model knew (each sleep loses 0-2 of 10 facts), and the consolidated facts stay.
+  With a sleep after every batch, retention no longer decays with a fact's age (7 6 4 6 8 9). Plain editing keeps
+  the newest batch and loses the made-up facts within a batch or two.
+- **It does not beat the best existing fast store yet.** `+keys` keeps 0.93 at 30 and 0.83 at 100 with no bleed.
+  Its closed-form solve protects the earlier edits' keys exactly: what this experiment shows is that a sleep is a
+  second, slower way to buy the same protection, at a higher cost in specificity.
+- **The cost is specificity.** Every slot reads every token (the triadic FFN's codes are dense, ~2 % exact zeros:
+  next_pretraining.md), so every slot changes every prompt a little. Unrelated KL grows with the number of slots
+  (0.054 at 3, 0.103 at 6), and the locality term only slows it (0.041, 0.083). The paper's slots are MoE experts
+  behind a router: a slot that fires only where its knowledge applies is what this design lacks, and the strongest
+  argument from these runs for the router of next_pretraining.md's "Mixture of experts".
+- **Contrast prompts are necessary but limited.** Without them the slot learns the relation, not the facts. With
+  them, bleed falls to 0.19-0.31, but they are a handful of subjects against a key space the slot cannot tell apart.
+- **Paraphrases are lost.** The sleep set holds 4 phrasings per fact; rome's write generalizes to some unseen
+  phrasings (0.33 at 10 edits), the distilled copy mostly does not (0.03-0.12).
+
+## Next
+
+- Sleep every batch with a closed-form consolidation: solve the slot's write in rome's form (the teacher's outputs
+  at the fast facts' keys as targets, the text keys' moment and the earlier slots' keys in the normal matrix),
+  instead of KL by gradient. Likely more specific and far cheaper than 60 KL steps.
+- Routed slots: a slot that reads only the tokens whose keys it was written for (a gate on the slot's columns, as
+  the "dense -> experts by partition" table, or real MoE experts).
+- The paper's other half, dreaming, and its RL imitation term: not tried.
+- On the Mac: the same runs at 300 edits (`python -m edit.run_sleep --sleep-every 10 --n 300 --slots 30`), and
+  more than one seed.
