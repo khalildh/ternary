@@ -497,6 +497,8 @@ def ckpt_kw(cfg, T=None):
         kw["qlevels"] = cfg.qlevels
     if getattr(cfg, "window", None) is not None:
         kw["window"] = cfg.window
+    if tuple(getattr(cfg, "rope_glob", ROPE_GLOB_DEFAULT)) != ROPE_GLOB_DEFAULT:
+        kw["rope_glob"] = tuple(cfg.rope_glob)
     return kw
 
 
@@ -561,6 +563,71 @@ def rope_tables_libm(tmax, DH, T0, yarn=0):
     return tk, tq
 
 
+# ------------------------------------------------------------------ positions on the global heads (rope_glob)
+#
+# rope_glob = (mode, theta) (docs/integer_hybrid.md "Positions on the global heads"; LFM3's global layers): the heads
+# with window 0 in the run's layout (window.npy; without one every head) rotate q and k by tables of their own, the local
+# heads keep the run's tables. mode 0 "full": every pair with the base theta (theta 10000: today's tables, nothing
+# changes); 1 "partial": the first DH / 4 pairs (floor(hd / 2), the highest frequencies of the full head-dim
+# progression with base theta) rotate, the others are the identity (Q14 cos 16384, sin 0: rshr(x 16384, 14) = x
+# exactly); 2 "none": the identity on every pair (NoPE). YaRN (yarn = L over T0) applies to the rotated pairs as to
+# today's (the identity pairs stay the identity: frequency 0); its q temperature only to tables that rotate every pair
+# (full): under partial / none the global heads' q table is their k table (no temperature; LFM3 has none). A run keeps
+# [mode, theta] in RUN/rope_glob.npy (absent: [0, 10000]). The integer tables only (rope_int=1).
+ROPE_GLOB_MODES = ("full", "partial", "none")
+ROPE_GLOB_DEFAULT = (0, 10000)
+
+
+def rope_glob_of(mode="full", theta=10000):
+    """(mode, theta) of the options rope_glob=full|partial|none rope_glob_theta=N."""
+    m = ROPE_GLOB_MODES.index(mode) if isinstance(mode, str) else int(mode)
+    assert m in (0, 1, 2) and 2 <= int(theta) < 1 << 40, f"rope_glob=({mode}, {theta})"
+    return (m, int(theta))
+
+
+def glob_tables(tmax, DH, T0, yarn=0, ropeint=1, rg=ROPE_GLOB_DEFAULT):
+    """The global heads' RoPE tables (k's, q's) (tmax, DH / 2, 2) Q14 for rope_glob rg = (mode, theta), or None when
+    they are the run's own (full, 10000)."""
+    mode, theta = rg
+    if mode == 0 and theta == 10000:
+        return None
+    assert ropeint, "rope_glob: the integer RoPE tables only (rope_int=1)"
+    from . import intref_rope as RI
+    hd = DH // 2
+    nrot = hd if mode == 0 else hd // 2 if mode == 1 else 0
+    tk, tq = RI.rope_tables(tmax, DH, T0, yarn, base=theta, nrot=nrot)
+    return (tk, tq) if mode == 0 else (tk, tk)
+
+
+def glob_heads(win, l, H):
+    """(H,) bool: layer l's global heads (window 0; win = window_split's (W, S) or None: every head)."""
+    if win is None:
+        return np.ones(H, bool)
+    return np.asarray(win[0][l]) == 0
+
+
+def layer_table(base, glob, gm):
+    """A layer's table: base (T, hd, 2) where no head is global (gm (H,) bool), glob where all are, else the per-head
+    tables (T, H, hd, 2) (rope / rope_bwd read either)."""
+    if glob is None or not gm.any():
+        return base
+    if gm.all():
+        return glob
+    return np.where(gm[None, :, None, None], glob[:, None], base[:, None])
+
+
+def ckpt_layer_tables(cfg, T, l, tabs=None):
+    """Layer l's RoPE tables (k's, q's) for a loaded checkpoint's Cfg (ckpt_tables: its YaRN, its rope_glob on its
+    global heads, cfg.window); tabs: ckpt_tables(cfg, T) already made."""
+    tk, tq = tabs if tabs is not None else ckpt_tables(cfg, T)
+    L, t0 = yarn_at(getattr(cfg, "yarn", (0, 0)), T)
+    g = glob_tables(T, cfg.DH, t0, L, getattr(cfg, "ropeint", 1), getattr(cfg, "rope_glob", ROPE_GLOB_DEFAULT))
+    if g is None:
+        return tk, tq
+    gm = glob_heads(window_split(getattr(cfg, "window", None), cfg.NL, cfg.H), l, cfg.H)
+    return layer_table(tk, g[0], gm), layer_table(tq, g[1], gm)
+
+
 # ------------------------------------------------------------------ forward ops
 
 def embed(E8, e, tok):
@@ -593,7 +660,10 @@ def rope(x, cfg, table):
     hd = DH // 2
     v = x.reshape(N, H, DH)
     tb = table[np.tile(cfg.pos(), N // T)] if hasattr(cfg, "pos") else table[np.arange(N) % T]  # (N, hd, 2)
-    c, s = tb[:, None, :, 0], tb[:, None, :, 1]
+    if tb.ndim == 4:                    # (a layer's per-head tables (T, H, hd, 2): rope_glob, Trainer.ltab)
+        c, s = tb[..., 0], tb[..., 1]
+    else:
+        c, s = tb[:, None, :, 0], tb[:, None, :, 1]
     x1, x2 = v[..., :hd], v[..., hd:]
     o = np.concatenate([rshr(x1 * c - x2 * s, 14), rshr(x1 * s + x2 * c, 14)], axis=-1)
     return clampc(o, QKV_MAX).reshape(N, D)
@@ -1015,6 +1085,14 @@ def attn_bwd_recompute(q, k, v, dO, mx, Ss, cfg, chunk=256):
 
 def rope_bwd(dy, cfg, table):
     pos = (cfg.pos() if hasattr(cfg, "pos") else np.arange(cfg.T))[None, :]
+    if np.ndim(table) == 4:             # per-head tables (T, H, hd, 2) (rope_glob): irope_bwd's integers per head
+        hd = cfg.DH // 2
+        v = np.asarray(dy, I64).reshape(cfg.B, cfg.T, cfg.H, cfg.DH)
+        tb = np.asarray(table, I64)[pos]                    # (1, T, H, hd, 2)
+        c, s = tb[..., 0], tb[..., 1]
+        d1, d2 = v[..., :hd], v[..., hd:2 * hd]
+        o = np.concatenate([rshr(d1 * c + d2 * s, 14), rshr(d2 * c - d1 * s, 14)], axis=-1)
+        return satc(o).reshape(cfg.N, cfg.D)
     return B.irope_bwd(np.asarray(dy).reshape(cfg.B, cfg.T, cfg.D), pos, cfg.H, table).reshape(cfg.N, cfg.D)
 
 
@@ -1253,7 +1331,7 @@ class Trainer:
                  attn="stored", attn_chunk=256, yarn=0, yarn_t0=0, etrit=0, eeta=ETRIT_ETA, egamma=ETRIT_GAMMA,
                  efrac=ETRIT_FRAC, escale=0, teacher=None, teacher_topk=0, mixed=0, mask_id=MASK_ID, dcap=DIFF_CAP,
                  dmode="full", dblock=16, dlen=0, dbatch=0, qlevels=0, groups=None, teacher_flat=False,
-                 elazy=0, lr_mult=None, window=None, ropeint=1, pbits=PBITS):
+                 elazy=0, lr_mult=None, window=None, ropeint=1, pbits=PBITS, rope_glob=ROPE_GLOB_DEFAULT):
         """gain_wd=1: weight decay on the RMSNorm gains as on the matrices (the rule before the gains were exempted;
         the trainer's gain_wd=1). attn="recompute": the forward keeps each attention row's m and Ss instead of its
         probabilities and the backward recomputes them by chunks of attn_chunk query rows (attn_bwd_recompute; the
@@ -1293,7 +1371,9 @@ class Trainer:
         every head global, the default): every layer's attention, forward and backward, stored and recomputed, the AR
         and the diffusion steps (the window on top of their mask) and the teacher's forward. ropeint = 1 (default): the
         integer RoPE tables (rope_tables); 0: libm's (a run's ropeint.npy = [0]). pbits = N > 15: the forward's global heads' probabilities in
-        QN (attend; inference only: the backward asserts N = 15)."""
+        QN (attend; inference only: the backward asserts N = 15). rope_glob = (mode, theta): the global heads' RoPE
+        (glob_tables; (0, 10000), the default: the run's tables on every head), every layer's q / k and their
+        backward (ltab)."""
         self.win = window_split(window, cfg.NL, cfg.H)
         self.cfg, self.seed, self.steps, self.warmup, self.lr, self.clip = cfg, seed, steps, warmup, lr, clip
         self.rule, self.gain_wd = rule, gain_wd
@@ -1314,6 +1394,8 @@ class Trainer:
         else:
             self.table = rope_table(cfg.T, cfg.DH, ropeint)
             self.tableq = self.table
+        self.rope_glob = rope_glob = tuple(rope_glob)
+        self.gtab = glob_tables(cfg.T, cfg.DH, yarn_t0, yarn, ropeint, rope_glob)
         self.st = {}
         for n, rows, cols in mat_names(cfg):
             assert par[n].shape == (rows, cols)
@@ -1332,7 +1414,7 @@ class Trainer:
                 assert getattr(cfg, "NG", 0), "teacher_flat: a two-level student"
                 tc, tg = Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, cfg.B, cfg.T, cfg.CQ, cfg.DI, cfg.D0), None
             self.teacher = Trainer(tc, teacher, seed, attn=attn, attn_chunk=attn_chunk, yarn=yarn, yarn_t0=yarn_t0,
-                                   qlevels=qlevels, groups=tg, window=window, ropeint=ropeint)  # (its forward as the student's: the trainer's)
+                                   qlevels=qlevels, groups=tg, window=window, ropeint=ropeint, rope_glob=rope_glob)  # (its forward as the student's: the trainer's)
         assert 0 <= teacher_topk <= min(cfg.V, 256), "teacher_topk: K in 0..min(V, 256)"
         self.teacher_topk = teacher_topk
         assert mixed >= 0 and dmode in ("full", "bd3")
@@ -1370,6 +1452,14 @@ class Trainer:
         if win is None:
             return self.cfg
         return with_window(self.cfg, win[0][l], win[1])
+
+    def ltab(self, l, q=False):
+        """Layer l's RoPE table (k's; q: q's): the run's, or with rope_glob the global heads' own (layer_table)."""
+        base = getattr(self, "tableq", self.table) if q else self.table
+        gt = getattr(self, "gtab", None)
+        if gt is None:
+            return base
+        return layer_table(base, gt[1] if q else gt[0], glob_heads(getattr(self, "win", None), l, self.cfg.H))
 
     def set_gain(self, name, value):
         """The trainer's set_gain=NAME:VALUE: every entry of gain `name` = round(value 2^16), fresh rule state."""
@@ -1416,8 +1506,8 @@ class Trainer:
             hq, ha, _ = RT.inorm(x, self.g(f"{l}.ga"), cfg.D0)
             L["hq"], L["ha"] = hq, ha
             qkv = lin(hq, ha, self.W8(f"{l}.qkv"), self.e(f"{l}.qkv"), 20, QKV_MAX)
-            q = q_quant(rope(qkv[:, :D], cfg, getattr(self, "tableq", self.table)), cfg, getattr(self, "qlevels", 0))
-            k = kv_quant(rope(qkv[:, D:2 * D], cfg, self.table), cfg)
+            q = q_quant(rope(qkv[:, :D], cfg, self.ltab(l, True)), cfg, getattr(self, "qlevels", 0))
+            k = kv_quant(rope(qkv[:, D:2 * D], cfg, self.ltab(l)), cfg)
             v = kv_quant(qkv[:, 2 * D:], cfg)
             L["q"], L["k"], L["v"] = q, k, v
             lc = self.lcfg(l)
@@ -1509,7 +1599,7 @@ class Trainer:
                                                 self.attn_chunk)
             else:
                 dq, dk, dv = attn_bwd(L["q"], L["k"], L["v"], dO, self.lcfg(l))
-            dq, dk = rope_bwd(dq, cfg, getattr(self, "tableq", self.table)), rope_bwd(dk, cfg, self.table)
+            dq, dk = rope_bwd(dq, cfg, self.ltab(l, True)), rope_bwd(dk, cfg, self.ltab(l))
             dqkv = np.concatenate([dq, dk, dv], axis=-1)
             dha = lin_dx(dqkv, self.e(f"{l}.qkv"), self.W8(f"{l}.qkv"), se, ctr(j, 0))
             if tr:

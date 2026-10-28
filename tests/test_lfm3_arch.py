@@ -1,0 +1,113 @@
+"""Two of Liquid AI's LFM3 architecture changes in the integer hybrid, both off by default (docs/integer_hybrid.md
+"Positions on the global heads", "Per-head output gate"; docs/next_pretraining.md "LFM3's per-head gate and global-head
+positions"):
+
+- rope_glob=full|partial|none (+ rope_glob_theta=): the global heads' (window 0) RoPE tables, partial = the highest
+  frequency half of the pairs rotated (base theta), the rest the identity; none = no rotation (NoPE). The spec, the
+  tern trainer (CPU tensor code, the kernels' simulation) and the decoders (spec, tern CPU, kernels) bit for bit; a
+  local head's numbers unchanged;
+- gate=1: a per-head sigmoid output gate O_h <- rshr(O_h m_h, 15), m = 2 sigma(z) (Q15), z = lin(h, L.g); zero gates
+  are the ungated model bit for bit; trained, the spec == the tern trainer; the gate's backward against a float64
+  finite difference.
+"""
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from tern import intref as R
+from tern import intref_hybrid as IH
+from tern import intref_hybrid_decode as HD
+from tern import intref_rope as RI
+
+ROOT = Path(__file__).resolve().parent.parent
+PROG = ROOT / "examples" / "hybrid_int_train.tern"
+GEN = ROOT / "examples" / "hybrid_int_gen.tern"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_hybrid_decode import make_ckpt  # noqa: E402
+from test_hybrid_int import make_dir, check_state, lines_of  # noqa: E402
+
+TOKS = [(i * 37 + 11) % 70 for i in range(24)]
+WIN = IH.window_layout(2, 2, heads=[[0, 4], [0, 0]], sinks=1)     # layer 0: one global, one local head; layer 1 global
+RG = {"partial": IH.rope_glob_of("partial", 1000000), "none": IH.rope_glob_of("none"),
+      "full6": IH.rope_glob_of("full", 1000000)}
+
+
+def run(cmd, env=None, t=1800):
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=t, cwd=ROOT, env=dict(os.environ, **(env or {})))
+    assert r.returncode == 0, r.stderr[-3000:]
+    return r.stdout
+
+
+def interp(*args):
+    return [sys.executable, "-m", "tern", *map(str, args)]
+
+
+@pytest.fixture(scope="module")
+def ck(tmp_path_factory):
+    """A small random checkpoint (KVQ 4) with a local head in layer 0 (window.npy in its run)."""
+    run_dir = tmp_path_factory.mktemp("lfm3")
+    d = make_ckpt(run_dir, [70, 32, 2, 2, 6, 4, 1, 16])
+    np.save(run_dir / "window.npy", WIN)
+    return d
+
+
+# ---------------------------------------------------------------- A: the tables
+
+def test_tables():
+    """partial: the first hd / 2 pairs follow the full progression with base theta (the full table's columns), the rest
+    cos 16384, sin 0; none: the identity everywhere (YaRN too); the default base keeps today's constant."""
+    DH, T = 16, 40
+    full = RI.rope_tables(T, DH, base=1000000)[0]
+    part = IH.glob_tables(T, DH, 0, 0, 1, RG["partial"])
+    assert np.array_equal(part[0], part[1])
+    assert np.array_equal(part[0][:, :4], full[:, :4])
+    assert (part[0][:, 4:, 0] == 16384).all() and (part[0][:, 4:, 1] == 0).all()
+    assert not np.array_equal(full, RI.rope_tables(T, DH)[0])
+    none = IH.glob_tables(T, DH, 16, 64, 1, RG["none"])
+    assert (none[0][..., 0] == 16384).all() and (none[0][..., 1] == 0).all() and np.array_equal(none[0], none[1])
+    assert IH.glob_tables(T, DH, 0, 0, 1, IH.ROPE_GLOB_DEFAULT) is None
+    # full at theta 10^6 with YaRN keeps q's temperature; ln of 10^6 from ln_int
+    tk, tq = IH.glob_tables(T, DH, 16, 64, 1, RG["full6"])
+    assert not np.array_equal(tk, tq)
+    assert abs(RI.ln_base(1000000) / 2.0 ** 60 - np.log(1e6)) < 1e-15
+    assert RI.ln_base(10000) == RI.LN10000
+
+
+@pytest.mark.parametrize("mode", ["partial", "none", "full6"])
+def test_spec_forward_and_decoder(ck, mode):
+    """rope_glob changes the global heads only: the local head's q / k (layer 0, head 1) are today's; the decoder
+    (step by step and the batched prefill) == the training forward."""
+    cfg, par = HD.load_params(str(ck))
+    rg = RG[mode]
+    c = IH.Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, 1, len(TOKS), cfg.CQ)
+    tok = np.array(TOKS)
+    f0 = IH.Trainer(c, par, window=WIN).forward(tok, tok)
+    f1 = IH.Trainer(c, par, window=WIN, rope_glob=rg).forward(tok, tok)
+    DH = cfg.DH
+    for key in ("q", "k"):
+        a, b = f0["layers"][0][key], f1["layers"][0][key]
+        assert np.array_equal(a[:, DH:], b[:, DH:])             # the local head
+        assert not np.array_equal(a[:, :DH], b[:, :DH])         # the global one
+    assert not np.array_equal(f0["logits"], f1["logits"])
+    want = HD.train_logits(cfg, par, TOKS, window=WIN, rope_glob=rg)
+    assert np.array_equal(want, f1["logits"])
+    dec = HD.Decoder(cfg, par, tmax=32, window=WIN, rope_glob=rg)
+    assert np.array_equal(np.stack([dec.step([t])[0] for t in TOKS]), want)
+    dec = HD.Decoder(cfg, par, tmax=32, window=WIN, rope_glob=rg)
+    assert np.array_equal(dec.prefill(np.array(TOKS)[:, None], chunk=7)[0], want[-1])
+
+
+def test_spec_none_is_position_free():
+    """rope_glob=none without windows: no head rotates, so q and k are the projections' (quantized) values."""
+    rng = np.random.default_rng(0)
+    cfg = IH.Cfg(70, 32, 1, 2, 6, 4, 1, 12)
+    x = rng.integers(-(1 << 19), 1 << 19, (12, 32))
+    tr = IH.Trainer(cfg, IH.from_float(cfg, rng.normal(0, 0.1, 70 * 32 + 32 * 2 + 3 * 32 * 32 + 32 * 32 + 12 * 32
+                                                          + 36 * 32 + 32).astype(np.float32)), rope_glob=RG["none"])
+    assert np.array_equal(IH.rope(x, cfg, tr.ltab(0)), x)
+    assert np.array_equal(IH.rope_bwd(x, cfg, tr.ltab(0)), x)

@@ -77,11 +77,26 @@ def ln_int(n):
     return e * LN2 + 2 * s
 
 
-def phis(DH, T0=0, L=0):
-    """The frequencies in turns per position, Q60 ((DH / 2,) Python ints): plain (L = 0) or YaRN's for L over T0."""
+def ln_base(base):
+    """ln(base) Q60 of RoPE's base: LN10000 for 10000 (the constant every existing table uses), ln_int(base) otherwise
+    (e.g. LFM3's 10^6 for rope_glob_theta=; docs/integer_hybrid.md "Positions on the global heads")."""
+    assert 2 <= base < 1 << 40, f"RoPE base {base}: 2 .. 2^40"
+    return LN10000 if base == 10000 else ln_int(base)
+
+
+def phis(DH, T0=0, L=0, base=10000, nrot=None):
+    """The frequencies in turns per position, Q60 ((DH / 2,) Python ints): plain (L = 0) or YaRN's for L over T0.
+    base: theta_j = base^(-2j / DH) (default 10000); nrot: only the first nrot pairs rotate (partial RoPE: the
+    highest frequencies of the full head-dim progression), the others get frequency 0 (cos 1, sin 0: the identity,
+    also under YaRN: a = 0, g = 0); None: all DH / 2."""
+    lnb = ln_base(base)
+    nrot = DH // 2 if nrot is None else nrot
     out = []
     for j in range(DH // 2):
-        th = exp_neg((2 * j * LN10000) // DH)
+        if j >= nrot:
+            out.append(0)
+            continue
+        th = exp_neg((2 * j * lnb) // DH)
         ph = (th * INV2PI) >> 60
         if L > 0:
             a = (ph * T0) // L
@@ -174,12 +189,12 @@ def table(tmax, phi, M, chunk=4096):
     return out
 
 
-def rope_tables(tmax, DH, T0=0, L=0):
+def rope_tables(tmax, DH, T0=0, L=0, base=10000, nrot=None):
     """The integer RoPE tables (k's, q's), each (tmax, DH / 2, 2) Q14: plain (L = 0: q's is k's) or YaRN's for the
-    target length L of a model trained on T0 positions (T0 <= L)."""
+    target length L of a model trained on T0 positions (T0 <= L); base, nrot: phis'."""
     if L > 0:
         assert 0 < T0 <= L, f"integer YaRN tables: 0 < T0 <= L (T0 = {T0}, L = {L})"
-    ph = phis(DH, T0, L)
+    ph = phis(DH, T0, L, base, nrot)
     tk = table(tmax, ph, 1 << 40)
     if L <= 0:
         return tk, tk

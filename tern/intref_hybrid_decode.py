@@ -42,6 +42,7 @@ def load_params(d, cfg=None):
     cfg.qlevels = qlevels_of(d)         # quantized queries (qlevels.npy; 0: none): H.ckpt_kw
     cfg.window = window_of(d)           # local / global attention (window.npy; None: all global): H.ckpt_kw, ckpt_lcfg
     cfg.ropeint = ropeint_of(d)         # 1: the integer RoPE tables (default), 0: libm's (ropeint.npy = [0])
+    cfg.rope_glob = rope_glob_of(d)     # the global heads' RoPE (rope_glob.npy; (0, 10000): the run's tables)
     par = {}
     for n, _, _ in H.mat_names(cfg):
         par[n] = np.load(os.path.join(d, n + ".npy")).astype(I64)
@@ -95,6 +96,18 @@ def ropeint_of(d):
     return 1
 
 
+def rope_glob_of(d):
+    """The global heads' RoPE of a run (examples/hybrid_int_train.tern rope_glob= rope_glob_theta=): (mode, theta) from
+    rope_glob.npy = [mode, theta] (0 full, 1 partial, 2 none; H.glob_tables) in the checkpoint directory d or its run
+    directory (the checkpoint's first); (0, 10000) without one (the run's tables on every head)."""
+    d = os.path.abspath(str(d))
+    for f in (os.path.join(d, "rope_glob.npy"), os.path.join(os.path.dirname(d), "rope_glob.npy")):
+        if os.path.exists(f):
+            v = np.load(f).astype(I64).reshape(-1)
+            return H.rope_glob_of(int(v[0]), int(v[1]))
+    return H.ROPE_GLOB_DEFAULT
+
+
 def window_of(d):
     """A run with local / global attention (examples/hybrid_int_train.tern window=): its window vector [S, W(l, h)...]
     (H.window_layout) from window.npy in the checkpoint directory d or its run directory (the checkpoint's first), as
@@ -107,19 +120,24 @@ def window_of(d):
     return None
 
 
-def train_logits(cfg, par, tok, thr=None, qlevels=0, yarn=None, yarn_t0=0, window=None, ropeint=None, pbits=H.PBITS):
+def train_logits(cfg, par, tok, thr=None, qlevels=0, yarn=None, yarn_t0=0, window=None, ropeint=None, pbits=H.PBITS,
+                 rope_glob=None):
     """The training forward's logits (Q16, (T, V)) of one window tok (T tokens); thr: the cube's pair thresholds
     (NL, F^2) (H.sparse_pairs) or None (dense); qlevels: quantized queries (H.q_quant; 0: none); yarn, yarn_t0:
     YaRN's tables for L = yarn over T0 = yarn_t0 (rope_of; 0: the plain table; None: the checkpoint's, cfg.yarn, for
     T positions: H.yarn_at); window: local / global attention's window vector (window_of; None: all global); ropeint:
-    the integer tables (None: the checkpoint's, cfg.ropeint); pbits: the global heads' probabilities in QN (H.attend)."""
+    the integer tables (None: the checkpoint's, cfg.ropeint); pbits: the global heads' probabilities in QN (H.attend);
+    rope_glob: the global heads' RoPE (H.glob_tables; None: the checkpoint's, cfg.rope_glob)."""
     T = len(tok)
     if yarn is None:
         yarn, yarn_t0 = H.yarn_at(getattr(cfg, "yarn", (0, 0)), T)
     if ropeint is None:
         ropeint = getattr(cfg, "ropeint", 1)
+    if rope_glob is None:
+        rope_glob = getattr(cfg, "rope_glob", H.ROPE_GLOB_DEFAULT)
     c = H.Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, 1, T, cfg.CQ, D0=cfg.D0)
-    tr = H.Trainer(c, par, yarn=yarn, yarn_t0=yarn_t0, window=window, ropeint=ropeint, pbits=pbits)
+    tr = H.Trainer(c, par, yarn=yarn, yarn_t0=yarn_t0, window=window, ropeint=ropeint, pbits=pbits,
+                   rope_glob=rope_glob)
     tr.thr = thr
     tr.qlevels = qlevels
     tok = np.asarray(tok, I64)
@@ -148,10 +166,11 @@ class Decoder:
     scores read s_q s_j (n_q . n_j), the same integers as (q^ . k^_j): the training forward with H.q_quant's q.
     window: local / global attention (H.window_layout's vector [S, W(l, h)...]; window_of; None: all global): a local
     head's query at position p reads the cached keys j with p - j < W and the sinks j < S (the training forward's
-    mask; the cache keeps every position, the attention reads only those)."""
+    mask; the cache keeps every position, the attention reads only those).
+    rope_glob: the global heads' RoPE (H.glob_tables; None: the checkpoint's, cfg.rope_glob)."""
 
     def __init__(self, cfg, par, rows=1, tmax=None, thr=None, yarn=None, qlevels=0, yarn_t0=0, window=None,
-                 ropeint=None, pbits=H.PBITS):
+                 ropeint=None, pbits=H.PBITS, rope_glob=None):
         self.tmax = tmax or cfg.T
         if yarn is None:
             yarn, yarn_t0 = H.yarn_at(getattr(cfg, "yarn", (0, 0)), self.tmax)
@@ -167,6 +186,10 @@ class Decoder:
         self.win = H.window_split(window, cfg.NL, cfg.H)
         self.yarn, self.yarn_t0, self.ropeint = yarn, yarn_t0 or cfg.T, ropeint
         self.table, self.tableq = rope_tables(self.tmax, cfg.DH, yarn_t0 or cfg.T, yarn, ropeint)
+        if rope_glob is None:
+            rope_glob = getattr(cfg, "rope_glob", H.ROPE_GLOB_DEFAULT)
+        self.rope_glob = tuple(rope_glob)
+        self.gtab = H.glob_tables(self.tmax, cfg.DH, yarn_t0 or cfg.T, yarn, ropeint, self.rope_glob)
         self.W8 = {n: H.w8(par[n]) for n, _, _ in H.mat_names(cfg)}
         self.e = {n: par[n + ".e"] for n, _, _ in H.mat_names(cfg)}
         self.g = {n: par[n] for n in H.gain_names(cfg)}
@@ -211,8 +234,8 @@ class Decoder:
         for l in range(cfg.NL):
             hq, ha, _ = RT.inorm(x, self.g[f"{l}.ga"], cfg.D0)
             qkv = H.lin(hq, ha, self.W8[f"{l}.qkv"], self.e[f"{l}.qkv"], 20, H.QKV_MAX)
-            q = self.rope_rows(qkv[:, :D], posn, True)
-            k = H.kv_quant(self.rope_rows(qkv[:, D:2 * D], posn, False), self.c)
+            q = self.rope_rows(qkv[:, :D], posn, True, l)
+            k = H.kv_quant(self.rope_rows(qkv[:, D:2 * D], posn, False, l), self.c)
             v = H.kv_quant(qkv[:, 2 * D:], self.c)
             for z, Tc, Sc in ((k, self.KT, self.KS), (v, self.VT, self.VS)):
                 n_, s_ = self.scale_levels(z.reshape(C, Rr, Hh, DH))
@@ -281,13 +304,19 @@ class Decoder:
         s = np.abs(zh).max(axis=-1) // self.qlevels
         return zh // np.maximum(s, 1)[..., None], s
 
-    def rope_rows(self, x, posn, q=False):
-        """RoPE of rows (N, D) Q12 at their positions posn (N) (q: the queries' table), clamped."""
+    def rope_rows(self, x, posn, q=False, l=0):
+        """RoPE of rows (N, D) Q12 at their positions posn (N) (q: the queries' table; layer l: rope_glob's tables on
+        its global heads), clamped."""
         cfg = self.cfg
         hd = cfg.DH // 2
         v = x.reshape(len(x), cfg.H, cfg.DH)
         tab = self.tableq if q else self.table
-        c, s = tab[posn, :, 0][:, None], tab[posn, :, 1][:, None]
+        if self.gtab is not None:
+            tab = H.layer_table(tab, self.gtab[1] if q else self.gtab[0], H.glob_heads(self.win, l, cfg.H))
+        if tab.ndim == 4:
+            c, s = tab[posn, :, :, 0], tab[posn, :, :, 1]
+        else:
+            c, s = tab[posn, :, 0][:, None], tab[posn, :, 1][:, None]
         x1, x2 = v[..., :hd], v[..., hd:]
         o = np.concatenate([H.rshr(x1 * c - x2 * s, 14), H.rshr(x1 * s + x2 * c, 14)], axis=-1)
         return H.clampc(o, H.QKV_MAX).reshape(len(x), cfg.D)
@@ -509,7 +538,8 @@ def main():
     yarn, t0 = H.yarn_at(rope_of(a.ckpt), a.tmax or cfg.T)
     pb = a.pbits if a.pbits == "auto" else int(a.pbits)
     dec = Decoder(cfg, par, rows=a.rows, tmax=a.tmax or None, thr=H.load_thr(a.sparse, cfg) if a.sparse else None,
-                  yarn=yarn, yarn_t0=t0, qlevels=qlevels_of(a.ckpt), window=window_of(a.ckpt), pbits=pb)
+                  yarn=yarn, yarn_t0=t0, qlevels=qlevels_of(a.ckpt), window=window_of(a.ckpt), pbits=pb,
+                  rope_glob=rope_glob_of(a.ckpt))
     if a.diffusion:
         outs, _ = generate_diffusion(dec, [ids] * a.rows, a.n, a.dblock, a.dsteps or None, a.temp, a.top_k, a.seed,
                                      a.mask_id)
