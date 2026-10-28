@@ -192,6 +192,13 @@ def test_scan(exe, ckpt, tmp_path, pbits):
     st = np.load(f"{pre}_stats.npy")
     assert st.shape == (cfg.NL * cfg.H, 5) and (st[:, 0] == 11).all()
     assert (st[:, 1:4] >= 0).all() and (st[:, 1:4] < 11).all() and (st[:, 4] <= 11).all()
+    if pbits == 20:                                   # the interpreter's simulation of the kernels: the same bits
+        run([*INTERP, str(ckpt), "ids=" + ",".join(map(str, toks[:21])), f"scan={pre}_i", "tmax=24", "prefill=8",
+             "greedy=3", "stats=9", f"pbits={pbits}"], {"TERN_DEVICE": "gpu"})
+        run([str(exe), str(ckpt), "ids=" + ",".join(map(str, toks[:21])), f"scan={pre}_c", "tmax=24", "prefill=8",
+             "greedy=3", "stats=9", f"pbits={pbits}"], {"TERN_DEVICE": "gpu"})
+        for s in ("loss", "greedy", "stats"):
+            assert np.array_equal(np.load(f"{pre}_i_{s}.npy"), np.load(f"{pre}_c_{s}.npy")), s
 
 
 def test_chat_backend_two_level(ckpt):
