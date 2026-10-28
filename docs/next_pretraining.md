@@ -488,7 +488,10 @@ width-first d32 L1 -> d64 L4 path 2.14x, a d64 L1 -> d128 L4 path 2.00x, but a *
 comparable. It no longer rests on interpolation -- a from-scratch run given 478 s (46M tokens) is still 0.0036
 behind what growth reached in 246.5 s.
 
-**Aspect ratio dominated everything else measured, by 20-50x.** At equal body parameters d64 L4 beat d32 L16 by
+**Aspect ratio dominated everything else measured, by 20-50x -- at V=19683 only, and it does not survive the
+real vocabulary.** The same comparison at V=177147 gives 0.029 (2.8 sd), a sixth of the effect: see "Aspect ratio
+at the real vocabulary" below, and read the rest of this paragraph as a fact about small-vocabulary toys. At equal
+body parameters d64 L4 beat d32 L16 by
 0.188 (97 sd), and d128 L4 beat d64 L16 by 0.104 (53 sd), against a curriculum effect of ~0.01. Read this as a
 penalty for deep-and-narrow rather than a case for width: at a fixed L2, d64 -> d128 was worth only +0.0163, and the
 architecture effect halves per doubling. The bad shapes have aspect ratio D/L = 4; d768 L12 sits at 64, so this is
@@ -505,11 +508,78 @@ decay alone.
 
 Operationally: set `wcap=268435456` for anything past ~50M tokens (a run died at 51.7M on the 2^29 guard, one row --
 layer 1 QKV row 89 at 24x the median scale; `wcap=0` is the default and bit-identical when nothing clips). And with
-sd 0.0019 at this scale, differences under ~0.01 are not worth chasing.
+sd 0.0019 at this scale, differences under ~0.01 are not worth chasing -- but the floor moves with scale: at
+V=177147 it is sd 0.0105, so the threshold there is ~0.03.
 
 Caveats before carrying any of this to d768: these runs are at 10-100 tokens per parameter (badly undertrained,
 which favours width), on V=19683 rather than 3^11, with a 2-9M-parameter body where the real model's embedding would
 dominate. Full detail, and the MoE measurements below, in PR #158's docs/growth_experiments.md.
+
+### Measured (2026-10-28): aspect ratio at the real vocabulary, and depth per second
+
+The caveat just above -- 10-100 tokens per parameter, V=19683, a body too small for the embedding to matter --
+turns out to be the whole effect. Arms at **V=177147** (3^11, the planned vocabulary) on fineweb-edu, 25M tokens
+each unless noted, `wcap=268435456`, `sched=wsd`, scored on the same 2M held-out tokens:
+
+| arm | D | L | body L*D^2 | embedding | wall | val(2M) |
+|---|---|---|---|---|---|---|
+| A | 128 | 16 | 262,144 | 22.7M | 1827 s | 5.3998 |
+| B | 256 | 4 | 262,144 | 45.3M | 1330 s | **5.3707 +- 0.0105** (3 seeds) |
+| C | 512 | 1 | 262,144 | 90.7M | 1565 s | 5.3738 |
+| D | 256 | 16 | 1,048,576 | 45.3M | 3881 s | **5.2462 +- 0.0052** (3 seeds) |
+| B-WALL | 256 | 4 | 262,144 | 45.3M | 3857 s | 5.1828 (73.3M tokens) |
+
+**The noise floor is sd 0.0105, and two seeds will lie to you.** Three seeds of B gave 5.364940 / 5.364384 /
+5.382795. The first two land 0.0006 apart and on their own imply a floor twenty times too small; the third is what
+corrected it. At this scale **n=2 is not a measurement of seed noise** -- use three. D's own three seeds give
+0.0052, so the deep arm is not the noisier one.
+
+**Aspect ratio stops mattering.** A, B and C hold the body at 262,144 d-units and sweep aspect ratio D/L over a
+16x range (8, 64, 512). The total spread is **0.029 -- 2.8 sd -- and non-monotonic**: d256 is best, and d512 L1
+ties d256 L4 at 0.3 sd. The comparison that gave 0.188 (97 sd) at d64 is exactly B vs A here: same 4x change of
+aspect ratio, same matched body, same 2x ratio of embedding sizes. It gives 0.029. Do not carry the 20-50x claim
+to d768. What survives is the weaker form: **deep-and-narrow is dominated** -- A is 37 % slower than B *and*
+worse, so there is still no reason to choose it.
+
+**Depth wins per token and loses per second.** D is B with twelve more layers: same width, same embedding, 4x the
+body. It wins by **0.1245 (18 sd)** at equal tokens, and costs 2.9x the wall-clock. Spend those same seconds on
+the shallow model instead and the ordering reverses. B-WALL is B given D's wall-clock budget -- 3857 s against
+3881 s, within 0.6 % -- spent on 73.3M tokens rather than 25M, and it reaches **5.1828 against D's 5.2462: 0.063
+better, 5.8 sd**. The decomposition is exact:
+
+      D gains from 4x the body, at equal tokens ................ 0.1245
+      B gains from the 1.552 extra token-doublings it buys ..... 0.1879   (0.121 / doubling, measured)
+      net to the shallow model ................................. 0.0634
+
+At a one-hour budget, **tokens beat depth**. The caution is that only the *shallow* slope is measured (two points,
+25M and 73.3M); D has one point. If the two loss-vs-token curves are parallel the 0.063 never closes and shallow
+wins at every budget, but a deep slope merely **14 % steeper** flips the answer at a 10x budget, which is well
+inside the plausible range. A d256 L16 run at 73.3M tokens is in flight to settle it; until then treat "tokens
+beat depth" as provisional for anything much longer than an hour.
+
+**Layers are not idle, but the bigram floor is still unmeasured.** The depth curve at d256 and a fixed 45.3M
+embedding, 25M tokens, val on 205k (not the 2M column above):
+
+| L | 1 | 4 | 16 |
+|---|---|---|---|
+| val(205k) | 5.4602 | 5.3460 +- 0.0091 | 5.2171 +- 0.0078 |
+| wall | 688 s | 1330 s | 3881 s |
+
+L1 -> L4 is worth 0.114 and L4 -> L16 another 0.129, so depth is doing real work and any reading of C's tie with B
+as "the model is mostly a lookup table" is wrong. The honest gap: **`layers=0` does not run.** The Python
+reference permits it (`intref_hybrid.py` asserts only `NL <= 31`, and every layer loop is `range(NL)`), but the
+GPU trainer's two-level head fails with `tmax() of an empty tensor` at `hybrid_int_model.tern:1018`, so the
+embedding-only bigram baseline -- the one number that would say what share of the loss the layers account for --
+has not been taken. Fixing that path is cheap and worth doing before the next pretrain's sizing decisions.
+
+**The lever that dwarfs both is the embedding/body ratio.** At V=177147 and d256 the embedding is 45.3M against a
+262K body -- **99.4 % of the parameters** -- trained at **0.55 tokens per embedding parameter**. Nothing in this
+table is a measurement of what aspect ratio is worth at a realistic token budget; it is a measurement of what it
+is worth while the embedding is starved, which biases every arm against width. The other lever on that ratio is a
+smaller vocabulary, but it is not free: a rebuilt groups map previously trained 0.10 worse, and changing V forces
+a rebuild.
+
+Reproduce with `scripts/research_aspect/sweep.sh` (arms, seeds and the 2M eval; ~7 h on one 8 GB card).
 
 ### Measured (2026-10-27): a grown layer stays nearly inert for a long time
 
