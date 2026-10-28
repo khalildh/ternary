@@ -5,7 +5,8 @@
 // (dispatch_apply_f, dispatch_once_f, semaphores, a group with async_f), on pthreads, and the
 // equivalents of the rest. dispatch_apply_f runs each index exactly once, on up to the number of
 // online CPUs threads (the caller is one), and returns when all are done, like GCD's: callers never
-// depend on which thread runs an index.
+// depend on which thread runs an index. Like GCD's, its threads persist between calls (rt_apply_pool,
+// tern/rt.c: starting threads per call cost more than most kernels).
 #ifndef RT_PLATFORM_H
 #define RT_PLATFORM_H
 
@@ -136,13 +137,18 @@ static inline void *rt_apply_thread(void *p) {
     return NULL;
 }
 
+// The persistent workers of tern/rt.c: run a on k - 1 of them and the caller; 0 if they are busy (another
+// thread's call, or a call nested in one), and then nothing ran.
+int rt_apply_pool(rt_apply_t *a, size_t k);
+
 static inline void dispatch_apply_f(size_t n, dispatch_queue_t q, void *ctx, void (*fn)(void *, size_t)) {
     (void)q;
     rt_apply_t a = {n, 0, ctx, fn};
     size_t k = (size_t)rt_default_threads();
     if (k > n) k = n;
     if (k > 256) k = 256;
-    pthread_t t[256];
+    if (k > 1 && rt_apply_pool(&a, k)) return;
+    pthread_t t[256];  // (the workers are busy: threads of this call's own, as GCD would add)
     size_t started = 0;
     for (size_t i = 1; i < k; i++)
         if (!pthread_create(&t[started], NULL, rt_apply_thread, &a)) started++;
