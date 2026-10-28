@@ -1162,7 +1162,7 @@ fn ps_attn(d: Dec, l, C, O: tensor[int32, 2], SAT: tensor[int32, 1], bd) {
         while k0 < nh {                               # the class's heads k0 .. k0 + n - 1, G at a time
             let n = min(F.G, nh - k0)
             for z in 0..PS_REP[0] {
-                launch(K.ps_qk, [nsp[cls], HM.cdiv(C, 32), R * n], B.QB, B.QS, d.KW[l], d.KS[l], F.S, F.MB, R, p0, C,
+                launch(K.ps_qk, [nsp[cls], HM.cdiv(C, 64), R * n], B.QB, B.QS, d.KW[l], d.KS[l], F.S, F.MB, R, p0, C,
                        c.H, DH, d.X.isq, c.KVQ, bd, d.kp[0], WB, wo, cls, n, k0, ns, cl, nv, cpt)
             }
             for z in 0..PS_REP[1] {

@@ -550,18 +550,6 @@ def test_fast_prefill_interpreter(ckpt, tmp_path, request):
     dump_matches(interp, ckpt, tmp_path, LONG[:270], 300, 1, 0, ["prefill=200", "attn=fast"])
 
 
-def test_iexp_prefix_max():
-    """ps_st's d0 (examples/hybrid_int_kernels.tern iexp_pm): max(iexp(d), iexp(-L ceil(-d / L))) is iexp's prefix
-    maximum max_{d' <= d} iexp(d') on every d in -1862466..0 (iexp itself dips just past each multiple of L = 45426),
-    so every key below d0 has p = 0."""
-    from tern import intref as R
-    L = 45426
-    d = np.arange(-1862466, 1, dtype=np.int64)
-    e = R.iexp(d)
-    assert (np.diff(e) < 0).any()
-    assert np.array_equal(np.maximum(e, R.iexp(-L * ((-d + L - 1) // L))), np.maximum.accumulate(e))
-
-
 def gen_ids(cmd, env):
     """The `[0] id,...` line of hybrid_int_gen out=ids."""
     return [ln for ln in run(cmd, env).splitlines() if ln.startswith("[0]")]

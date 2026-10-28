@@ -1,0 +1,121 @@
+# attn=fast's kernels (examples/hybrid_int_kernels.tern ps_qk / ps_st / ps_pv) timed alone on synthetic data: one
+# chunk of C queries at position p0 over the keys before it, nh global heads (DH 96, H 8, the GPU cache's packed
+# 4-bit ternary levels), the minimum over `reps` runs of each kernel (each in a GPU batch of its own, `k` launches),
+# so that a concurrent GPU job matters less. The scores are q . k^ / sqrt(DH) of random q (spread by qsd, Q12) and
+# keys, the probabilities of a softmax of that spread (the same pieces and zeros as a model only roughly).
+#   ps_attn_bench [p0=16384] [C=1024] [nh=8] [reps=7] [k=4] [qsd=6000] [only=7: bits 1 ps_qk, 2 ps_st, 4 ps_pv]
+import hybrid_int_kernels as K
+
+extern {
+    fn setenv(name: str, value: str, overwrite: int32) -> int32
+}
+if -has_env("TERN_DEVICE") { setenv("TERN_DEVICE", "gpu", 0) }
+
+let argv = args()
+fn opt(key, d) {
+    for a in argv {
+        if starts_with(a, key + "=") { return parse_int(substr(a, len(key) + 1, len(a))) }
+    }
+    return d
+}
+
+gpu fn hash32(v: uint32) -> uint32 {
+    let x = bit_xor(v, bit_shr(v, 16))
+    x = x * 2146121005
+    x = bit_xor(x, bit_shr(x, 15))
+    x = x * 2221713035
+    return bit_xor(x, bit_shr(x, 16))
+}
+
+# X[i] = a hash of (i, seed) as: levels -1..1 packed 8 per word (mode 0), a key scale 3000..4095 (1), a q value in
+# +-(2^20 - 1) roughly normal with sd qsd (2: the sum of four uniforms)
+gpu kernel fill(X: buf[int32], n: uint32, seed: uint32, mode: uint32, qsd: int32) group 256 {
+    let i = global_id()
+    if i >= n { return }
+    let h = hash32(i * 2654435761 + seed)
+    if mode == 0 {
+        let w: int32 = 0
+        for k in uint32(0)..8 {
+            let l = int32(floormod(bit_shr(hash32(h + k), 3), uint32(3))) - 1
+            w = bit_or(w, bit_shl(bit_and(l, 15), int32(4 * k)))
+        }
+        X[i] = w
+    } else if mode == 1 {
+        X[i] = 3000 + int32(floormod(h, uint32(1096)))
+    } else {
+        let s = int32(0)
+        for k in uint32(0)..4 { s = s + int32(bit_and(hash32(h + 7 * k), 65535)) - 32768 }
+        X[i] = clamp(floordiv(s * qsd, int32(37837)), -1048575, 1048575)
+    }
+}
+
+let p0 = opt("p0", 16384)
+let C = opt("C", 1024)
+let nh = opt("nh", 8)
+let reps = opt("reps", 7)
+let kk = opt("k", 4)
+let H = 8
+let DH = 96
+let D = H * DH
+let T = p0 + C
+let nkc = (T + 255) / 256
+let cpt = (nkc + 31) / 32
+let nsp = (nkc + cpt - 1) / cpt
+let KW = zeros("int32", [T * D / 8])
+let VW = zeros("int32", [T * D / 8])
+let KS = zeros("int32", [T * H])
+let VS = zeros("int32", [T * H])
+let QB = zeros("int32", [C * D])
+let QS = zeros("int64", [C * H]) + 1
+let WB = zeros("int64", [1 + H])
+let S = zeros("int32", [nh * C * nkc * 256])
+let MB = zeros("int64", [nh * C * nkc])
+let MS = zeros("int64", [4 * H * C])
+let PART = zeros("int64", [H * C * 32 * DH])
+let isq = 3344                                     # isqrt(2^30 / 96)
+let pb = 20
+gpu_batch_begin()
+launch(fill, (T * D / 8 + 255) / 256, KW, T * D / 8, 1, 0, 0)
+launch(fill, (T * D / 8 + 255) / 256, VW, T * D / 8, 2, 0, 0)
+launch(fill, (T * H + 255) / 256, KS, T * H, 3, 1, 0)
+launch(fill, (T * H + 255) / 256, VS, T * H, 4, 1, 0)
+launch(fill, (C * D + 255) / 256, QB, C * D, 5, 2, opt("qsd", 6000))
+gpu_batch_end()
+
+fn qk() {
+    launch(K.ps_qk, [nsp, (C + 63) / 64, nh], QB, QS, KW, KS, S, MB, 1, p0, C, H, DH, isq, 1, 0, 1, WB, 1, 0, nh, 0,
+           0, 0, nkc, cpt)
+}
+fn st() { launch(K.ps_st, nh * C, S, MB, MS, p0, C, H, 0, WB, 1, 0, nh, 0, 0, 0, nkc, pb) }
+fn pv() {
+    launch(K.ps_pv, [nsp, (C + 63) / 64, nh], S, MS, VW, VS, PART, 1, p0, C, H, DH, 19, 0, 1, WB, 1, pb, 0, nh, 0, 0, 0,
+           nkc, cpt, 32)
+}
+
+let only = opt("only", 7)                          # (bits: 1 ps_qk, 2 ps_st, 4 ps_pv)
+gpu_batch_begin()
+qk()
+if bit_and(only, 2) != 0 { st() }
+if bit_and(only, 4) != 0 { pv() }
+gpu_batch_end()
+let best = [1000000000000, 1000000000000, 1000000000000]
+for r in 0..reps {
+    for which in 0..3 {
+        if bit_and(only, bit_shl(1, which)) == 0 { continue }
+        let t0 = clock_ns()
+        gpu_batch_begin()
+        for i in 0..kk {
+            if which == 0 { qk() } else if which == 1 { st() } else { pv() }
+        }
+        gpu_batch_end()
+        best[which] = min(best[which], (clock_ns() - t0) / kk)
+    }
+}
+let scores = nh * (C * p0 + C * (C + 1) / 2)
+print(format("p0 {} C {} heads {}: ps_qk {} us, ps_st {} us, ps_pv {} us ({} G scores: {} / {} / {} G scores/s)", p0, C,
+             nh, best[0] / 1000, best[1] / 1000, best[2] / 1000, scores / 1000000000, scores / max(best[0], 1),
+             scores / max(best[1], 1), scores / max(best[2], 1)))
+let MSi = to_ints(MS)
+let nz = 0
+for i in 0..C { nz = nz + MSi[4 * i + 2] }
+print(format("(mean d0 {} over head 0's queries; m of query 0: {}, Ss {})", nz / C, MSi[0], MSi[1]))
