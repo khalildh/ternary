@@ -117,11 +117,14 @@ step-by-step decoder. What changed:
 - **P·v̂ is summed over at most 32 key splits per query**, not over one partial per 256 keys. That partial-sum
   traffic and `pf_out`'s per-chunk loop are what made the old prefill grow faster than T² at 256K.
 - **`ps_qk` takes q as one float32 piece** instead of two half pieces. The accumulators are flushed according to the
-  block's largest |q|, which keeps the matrix units exact.
-- **`ps_pv` skips the division for keys whose p is zero.** `ps_st` computes a per-query bound d₀ from iexp's prefix
-  maximum (`test_iexp_prefix_max`); every key with S − m < d₀ has p = 0. Tiles where every p is zero are skipped.
-  The p·s′ pieces are 19 − ⌈log₂ KVQ⌉ bits wide. The next tile's scores and words are fetched during the current
-  tile's products.
+  block's largest |q|, which keeps the matrix units exact. A threadgroup covers 64 queries and loops over its split's
+  chunks; the next tile's key words and scales are fetched during the current tile's products.
+- **`ps_st` writes e_j = iexp(S_j − m) over S_j**, so `ps_pv` computes no exponential. It also writes
+  emin = ⌈⌈Ss/2⌉ / 2^hb⌉: p_j > 0 exactly when e_j ≥ emin, so `ps_pv` skips the division below it.
+- **`ps_pv`'s division** (`pdiv`) uses an int32 / float32 estimate corrected to the exact quotient, with no 64-bit
+  conversions. A simdgroup's tile with every p = 0 skips the products. The p·s′ pieces are 19 − ⌈log₂ KVQ⌉ bits
+  wide. There is one threadgroup barrier per tile, and the next tile's e_j, scales and words are fetched during the
+  current tile's products.
 
 The scan's integers match the old prefill:
 
@@ -140,20 +143,40 @@ cache. The reference is `scripts/research/ctx256k_mlx_ref.py`: random weights wi
 `mx.fast.scaled_dot_product_attention` (fused), chunks of 4096, global K/V for the whole context and local K/V for
 the window only.
 
-| context | prefill before (recompute) | prefill attn=fast | MLX fp16 | decode tern | MLX decode | peak memory (prefill / decode) |
-|---|---|---|---|---|---|---|
-| 32K | 22.5 s | 8.7 s | 3.6 s | 5.6 ms/token | 6.2 ms | 2.4 / 2.3 GB |
-| 64K | 88 s | 29.3 s | 9.5 s | | 10.0 ms | 4.9 GB |
-| 128K | | 117 s | 29.7 s | 16 ms/token | 15.0 ms | 6.9 / 5.4 GB |
-| 256K | ~2340 s | 441 s | 101 s | 31 ms/token | 27.7 ms | 14.6 / 9.4 GB |
+| context | prefill before (recompute) | attn=fast (first) | attn=fast (now) | MLX fp16 | decode tern | MLX decode | peak memory (prefill / decode) |
+|---|---|---|---|---|---|---|---|
+| 32K | 22.5 s | 8.7 s | 7.8 s | 3.6 s | 5.6 ms/token | 6.2 ms | 2.4 / 2.3 GB |
+| 64K | 88 s | 29.3 s | 25.8 s | 9.5 s | | 10.0 ms | 3.2 GB |
+| 128K | | 117 s | | 29.7 s | 16 ms/token | 15.0 ms | 6.9 / 5.4 GB |
+| 256K | ~2340 s | 441 s | 382 s | 101 s | 31 ms/token | 27.7 ms | 9.7 / 9.4 GB |
 
-- **Prefill:** 3–5× faster than before, and 2.4× (32K) to 4.4× (256K) slower than the float16 reference.
-  Breakdown at 32K, measured with `ps_rep=` (each kernel launched twice): `ps_pv` 4.1 s, `ps_qk` 2.2 s, `ps_st`
-  0.7 s, everything else 2.1 s.
+The "first" column is the version that introduced attn=fast; "now" adds the kernel work in the per-kernel table below.
+Both give the same integers. The 32K, 64K and 256K scans' loss and greedy arrays are equal element by element, and the
+32K driver JSON is identical. At 64K and 256K the peak memory of "now" is measured without `kv_save`.
+
+Per kernel at 32K, measured with `ps_rep=` (a kernel's second launch in the batch costs the extra time):
+
+| | `ps_qk` | `ps_pv` | `ps_st` + everything else | total |
+|---|---|---|---|---|
+| attn=fast (first) | 2.09 s | 3.86 s | 0.72 + 2.05 s | 8.72 s |
+| attn=fast (now) | 1.91 s | 3.10 s | 2.76 s | 7.77 s |
+
+`ps_st` now writes e_j, so a second launch is not idempotent and it can't be timed alone; it was 0.5–0.7 s before.
+
+- **Prefill:** 3.4× (64K) to 6× (256K) faster than recompute, and 2.2× (32K) to 3.8× (256K) slower than the
+  float16 reference.
 - **Where the gap comes from:** exact integer attention does about 3 matrix-unit products per score (q·k plus 2–3
-  pieces of p·s′) against MLX's 2. It also has a third pass over the stored scores. The matrix units in these kernels
-  reach about 25% of the 5 TFLOPS the same inner loop reaches alone (a microbenchmark of `ps_qk`'s loop).
-  Threadgroup staging and barriers are the remaining loss.
+  pieces of p·s′) against MLX's 2, and makes three passes over the stored scores. With `examples/ps_attn_bench.tern`
+  (the kernels alone on synthetic data):
+  - `ps_qk`: about half is the products. The other half is the epilogue (the int64 score expression and the stores,
+    about 20%) and the key staging and barriers.
+  - `ps_pv`: about 60% is the piece loop. That loop runs at about 3.4 TFLOPS in isolation, limited by its B-fragment
+    loads from threadgroup memory. The exact division was about 30% before `pdiv` and `ps_st`'s e_j.
+- **Tried and dropped** (same integers, no gain at 32K / 64K):
+  - `ps_qk` with 16 queries per simdgroup, or 128 per threadgroup.
+  - Keys read as a float32 copy straight from device memory instead of staged.
+  - Twelve or four independent P·v̂ accumulators.
+  - Skipping whole 256-key chunks where every p is 0 (exact through iexp's prefix maximum).
 - **Decode** is unchanged by this work (the matrix-vector step, `attn_split`). It is already at the float16
   reference's per-token speed: it reads 4-bit K/V, against MLX's 16-bit K/V.
 
