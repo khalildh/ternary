@@ -165,6 +165,65 @@ head's columns with all positions), where the two agree. `to_patching(edits, B, 
 tuple form of declarative edits (block indices, callables for `add` / `scale`), so `HybridRef` runs the same edits;
 the tests use it as the oracle.
 
+## Engines in the tools
+
+The lens's tools get their forward from `lens/patching.py` `reference(backend, engine=None)`, kept on the backend
+(one per engine, so a model has one tern server: started on the first forward, reused by every later one, stopped by
+`patching.close_references(backend)` or at exit). The engines:
+
+| engine | the integer hybrid | the integer transformer |
+|---|---|---|
+| `tern` | `TernHybridRef` (compiled; the interpreter where compiling fails) | `TernIntRef` (below, The integer transformer) |
+| `numpy` | `HybridRef` | `IntRef` |
+| `auto` (the default) | `tern` | `tern` |
+
+The choice, first that is set: the `engine` argument, the backend's `lens_engine` attribute, `LENS_ENGINE=numpy|tern|auto`.
+`ref.engine` says which one runs (a model with no tern forward runs numpy's under `tern`: `ref.engine` is `numpy`). `HybridRef` / `IntRef` are unchanged: they are the oracle the tern forwards are tested
+against.
+
+Which tool runs where:
+
+| tool | engine | |
+|---|---|---|
+| patching: `ablate`, `patch_sweep`, `patchscope` (`/api/patch/ablate`, `sweep`, `scope`; the MCP tools) | the default | patching's tuple edits with values arrays: `TernHybridRef` converts them (`from_patching`) |
+| steering extraction (`lens/steer.py` `extract`, `extract_last`, `dict_vector`'s calibration norm) | the default | records `L.resid` |
+| explanations (`lens/explain.py`: scores, ablations of units, scans, contexts) | the default | the ablations are `set 0` on `L.hidden` columns; `unit_edges` reads the int model's weights off the numpy reference |
+| `scripts/research_agentic/units.py` (`--engine`) | the default | its edits are declarative: units turned up are `scale` on `L.hidden` (clip 127), the steering vector an `add` on `L.resid`; numpy gets them through `to_patching`. With a two-level head, the tern forward runs without its head and the script scores the candidates from the final norm of the recorded last residual |
+| weak ablation (`lens/weak.py`, `/api/patch/weak`) | numpy | below |
+| unit development across checkpoints (`lens/develop.py`) | numpy | below |
+| DLA, attribution and neuron graphs, neurons, tuned lens, the inspector | none | they read the inspector's trace (`lens/inspector.py` `trace_hybrid`, the trainer's forward with its tape), not `reference` |
+
+What stays on numpy, and why:
+
+- **Weak ablation** (`lens/weak.py`): its hook decides what to zero from the activations a layer receives after the
+  ablations upstream, ranked by the codes' strengths `rshr(c8 * ac, 16)`, and `ac` (the codes' scales) is not a site.
+  One declarative forward can't express it; staging it layer by layer would need an `L.act` site and a forward per
+  layer. `weak.reference` asks for `reference(backend, "numpy")`.
+- **`lens/develop.py`**: the same hook (`L.act` with `stop=`), on checkpoints it loads itself.
+- A caller passing a callable edit value: `TernHybridRef` refuses it; give the edit declaratively (`add` / `scale`),
+  or ask for `reference(backend, "numpy")`.
+
+The inspector's trace (`trace_hybrid`) needs the attention probabilities of every layer and the logit lens of every
+residual: moving it onto the tern forward would take a site of attention probabilities (`L.probs`, B H T T) in
+`hybrid_forward.tern`; the residuals, `L.mid` and `L.hidden` are there already.
+
+`tests/test_lens_engine.py` runs each tool under `LENS_ENGINE=numpy` and `=tern` on the small checkpoints (the three of
+`tests/test_hybrid_decode.py`, the featured and two-level ones of `tests/test_lens_tern_forward.py`, a random integer
+transformer on `TernIntRef`) and checks the results are equal: ablations (zero, a head's mean, a residual), a sweep of every kind,
+Patchscopes, steering vectors (`contrast` at the mean and the last position, `extract`, `extract_last`), explanation
+scores with ablations and the scans, weak ablation (numpy under both), and `units.py`'s margins and losses with every
+kind of edit, a start mid-way, both heads. It also checks the selection and that one server serves every forward.
+
+On `runs/next6-l8-final-full/step_03973` (x86-64 Linux container, 4 cores shared with another agent, the CPU), the
+same calls under both engines, one after the other in one process (the tern server's start, 2.5 s, and numpy's
+`HybridRef` load not counted): the results equal, to the last float of the JSON.
+
+| call | numpy | tern | |
+|---|---|---|---|
+| `ablate(b, ids, "6.ffn")`, 15 tokens (2 forwards) | 11.9 s | 1.1 s | 10.5x |
+| `patch_sweep(..., kinds=("resid", "head"))`, 15 tokens (293 patched rows, 25 batched forwards) | 141 s | 27 s | 5.2x |
+| steering `contrast` at layer 8, three texts a side (6 forwards) | 38.7 s | 1.0 s | 40x |
+
 ## Tests and the real model
 
 `tests/test_lens_tern_forward.py` checks `TernHybridRef` against `HybridRef`, bit for bit, on the small checkpoints

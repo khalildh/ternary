@@ -35,8 +35,16 @@ position is written into the corrupted run; the metric is the normalized logit d
 (LD_patched - LD_corrupt) / (LD_clean - LD_corrupt) with LD = logit[answer] - logit[wrong]: 1 = the patch restores the
 clean behaviour, 0 = no effect. A sweep starts each patched forward at the patched layer from the corrupted run's
 recorded residual (the layers before it are unchanged) and batches the positions (or heads) of one layer.
+
+Engines (reference(backend, engine); docs/lens_tern.md, Engines in the tools): the classes here (IntRef, HybridRef) are
+the numpy oracle; by default the tools run on the tern forward of lens/tern_forward.py (TernHybridRef; TernIntRef for
+the integer transformer), the same integers bit for bit, several times faster. LENS_ENGINE=numpy|tern,
+a backend's lens_engine attribute or the engine argument chooses. Edits are patching's tuple form with values arrays
+(the tern forward converts them, tern_forward.from_patching); a callable value runs on numpy only.
 """
 
+import os
+import threading
 import time
 
 import numpy as np
@@ -266,24 +274,82 @@ class HybridRef:
         return self.head(fq, fa).reshape(B, -1, c.V), rec
 
 
-def reference(backend):
-    """The hookable forward of a backend's model (kept on the backend)."""
-    ref = getattr(backend, "_patching_ref", None)
-    if ref is not None:
-        return ref
+ENGINES = ("numpy", "tern")
+_REFS_LOCK = threading.Lock()
+
+
+def engine_of(backend=None, engine=None):
+    """The engine asked for: the argument, else the backend's lens_engine attribute, else $LENS_ENGINE, else "auto"
+    (the tern forward where there is one for the model, else numpy)."""
+    e = engine or getattr(backend, "lens_engine", None) or os.environ.get("LENS_ENGINE") or "auto"
+    e = str(e).strip().lower()
+    if e not in ENGINES + ("auto",):
+        raise ValueError(f"engine {e!r}: numpy, tern or auto (LENS_ENGINE)")
+    return e
+
+
+def _path(backend):
+    return getattr(backend, "model_path", None) or backend.info.get("path")
+
+
+def _int_model(backend):
+    return backend.M if hasattr(backend, "M") else R.IntModel(dict(np.load(_path(backend))))
+
+
+def _numpy_reference(backend, kind):
+    from . import inspector as I
+    if kind == "int":
+        return IntRef(_int_model(backend), int(backend.info["max_len"]))
+    cfg, par = (backend.cfg, backend.par) if hasattr(backend, "par") else I._hybrid_params(_path(backend))
+    return HybridRef(cfg, par)
+
+
+def _tern_reference(backend, kind):
+    """The tern forward (lens/tern_forward.py; docs/lens_tern.md) of the model, or None where there is none: the
+    hybrid's TernHybridRef (compiled, else in the interpreter), the integer transformer's TernIntRef (if the class
+    exists). Its server process (serve=FIFO) lives as long as the backend keeps it (close_references stops it; atexit
+    too)."""
+    from . import tern_forward as TF
+    cls = TF.TernHybridRef if kind == "hybrid" else getattr(TF, "TernIntRef", None)
+    if cls is None:
+        return None
+    ref = cls(_path(backend)) if kind == "hybrid" else cls(backend)     # TernIntRef: the backend's model, max_len
+    if kind == "int" and not hasattr(ref, "M"):
+        ref.M = _int_model(backend)          # lens/explain.py reads the MLP's weights off the reference
+    return ref
+
+
+def reference(backend, engine=None):
+    """The hookable forward of a backend's model (kept on the backend, one per engine). engine (else the backend's
+    lens_engine, else $LENS_ENGINE): "numpy" (IntRef / HybridRef, the oracle), "tern" (lens/tern_forward.py: the same
+    integers, bit for bit, several times faster), or "auto" (default): tern where the model has a tern forward (the
+    hybrid always; the integer transformer, TernIntRef), else numpy. A model without a
+    tern forward runs on numpy under "tern" too; ref.engine says which ran."""
     from . import inspector as I
     k = I.kind_of(backend)
-    if k == "int":
-        M = backend.M if hasattr(backend, "M") else R.IntModel(dict(np.load(backend.model_path)))
-        ref = IntRef(M, int(backend.info["max_len"]))
-    elif k == "hybrid":
-        cfg, par = (backend.cfg, backend.par) if hasattr(backend, "par") else I._hybrid_params(backend.model_path)
-        ref = HybridRef(cfg, par)
-    else:
-        raise ValueError(f"interventions need a numpy reference of the model: {backend.info.get('model')} "
+    if k not in ("int", "hybrid"):
+        raise ValueError(f"interventions need a hookable reference of the model: {backend.info.get('model')} "
                          f"({backend.name}) has none (the integer transformer and the integer hybrid have)")
-    backend._patching_ref = ref
-    return ref
+    key = "numpy" if engine_of(backend, engine) == "numpy" else "tern"         # (auto is tern)
+    with _REFS_LOCK:                   # (the chat server's threads: one reference, one tern server per model)
+        refs = backend.__dict__.setdefault("_patching_refs", {})
+        if key not in refs:
+            ref = _tern_reference(backend, k) if key == "tern" else None
+            if ref is not None:
+                ref.engine = "tern"
+            else:                      # numpy asked for, or no tern forward for the model (shares numpy's)
+                ref = refs.get("numpy") or _numpy_reference(backend, k)
+                ref.engine = "numpy"
+                refs["numpy"] = ref
+            refs[key] = ref
+        return refs[key]
+
+
+def close_references(backend):
+    """Stop the tern servers of a backend's references (a later reference(...) starts them again)."""
+    for ref in getattr(backend, "_patching_refs", {}).values():
+        if hasattr(ref, "close"):
+            ref.close()
 
 
 def run(ref, ids, edits=None, record=False, want=None):
@@ -347,7 +413,7 @@ def ablate(backend, ids, site, positions=None, mode="zero", pos=-1, target=None)
     edits = {}
     if P:
         act = rec[key][:, cols]
-        val = np.zeros((len(P), act.shape[1]), I64) if mode == "zero" else np.broadcast_to(round_mean(act, 0), (len(P), act.shape[1]))
+        val = np.zeros((len(P), act.shape[1]), I64) if mode == "zero" else np.tile(round_mean(act, 0), (len(P), 1))
         edits = {key: [(0, np.array(P), cols, val)]}
     new, _ = run(ref, ids, edits)
     lb, ln = log_softmax(base), log_softmax(new)
