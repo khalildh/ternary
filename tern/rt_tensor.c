@@ -2907,7 +2907,7 @@ static void mm_row_f64(int64_t K, int64_t N, const double *B, const double *xd, 
 
 // A row of a for the limb path, prepared (mm_limbs_prep) into xv (the row as int64) and xl (its limbs, or the
 // double path's nonzeros), then any range of columns computed from it (mm_limbs_cols): once per row and range in
-// mm_row_limbs; on x86, a row split into chunks of columns is prepared once for all of them (mm_x86_prep).
+// mm_row_limbs; on x86, a row split into chunks of columns is prepared once for all of them (mm_x86_plan).
 enum { ROW_LIMBS, ROW_F64, ROW_I64 };
 typedef struct { int64_t batch, bi, nz; int La, path; int64_t xsum[LIMB_MAX]; } mm_rowp;
 
@@ -3126,7 +3126,7 @@ typedef struct {
     const mm_t *j;
     int64_t rows, per, cs, nc;
     int x86;
-    mm_rowp *rp;    // (x86, cs > 0, the limb path) every row prepared once: rp[r], its xv and xl (mm_x86_prep)
+    mm_rowp *rp;    // (x86, cs > 0, the limb path) every row prepared once: rp[r], its xv and xl (mm_x86_plan)
     int64_t *pxv;   // ... at pxv + r K
     int8_t *pxl;    // ... at pxl + r XL(K)
 } mm_job;
