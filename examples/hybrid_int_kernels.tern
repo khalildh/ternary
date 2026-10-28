@@ -359,6 +359,19 @@ gpu kernel w2h(W: buf[int8], WH: buf[float16], WT: buf[float16], rows: uint32, c
     WT[c * ldt + r] = v
 }
 
+# X clamped to +-lim in place (n elements), the clipped ones counted in SAT[1] (a low-rank adapter's sum on the qkv and
+# xy sites: the site's bound after the adapter's residual, examples/hybrid_int_model.tern lora_gfwd)
+gpu kernel clampk(X: buf[int32], n: uint32, lim: int64, SAT: buf[atomic_uint32]) group 256 {
+    let i = global_id()
+    let ns: uint32 = 0
+    if i < n {
+        let v = int64(X[i])
+        ns = clampn(v, lim)
+        X[i] = int32(clamp(v, 0 - lim, lim))
+    }
+    add_cnt(SAT, 1, ns)
+}
+
 # int8 rows (rows x cols) as halves in rows of ld (the image rows of a model with images: the projector's GEMM operand);
 # grid [cdiv(cols, 256), rows]
 gpu kernel i8h(Q: buf[int8], H: buf[float16], cols: uint32, ld: uint32) group 256 {
@@ -370,6 +383,236 @@ gpu kernel i8h(Q: buf[int8], H: buf[float16], cols: uint32, ld: uint32) group 25
 
 # the cube's epilogue: acc = 128 hi + lo of the two K-split partials (PART: [hi (N x D) | lo (N x D)], int32 each),
 # x' = clamp(xm + clamp(rshr(acc rshr(A2[n] e[d], 34), 22))), counted in SAT[1]
+# (NE > 1) the router's int8 view of a normalized row: norm_fwd's q, as int8 rather than as the GEMM's halves.
+# The int8 value depends only on the row max m, not on the rms, so this skips the mean square and the unit a.
+# Without it the GPU path has no integer copy of mlp_norm's output at all (the CPU path's inorm writes MQ; the
+# GPU path writes only halves), and the router would score every token on an all-zero vector.
+gpu kernel qnorm8(X: buf[int32], g: buf[int64], Q: buf[int8], n: uint32, rows: uint32) group 256 {
+    let row = floordiv(global_id(), 32)
+    if row >= rows { return }
+    let o = uint64(row) * uint64(n)
+    let lane = lane_id()
+    let m = int64(0)
+    let i = lane
+    while i < n {
+        m = max(m, abs(clamp(rshr(int64(X[o + uint64(i)]) * g[i], 16), -2147483648, 2147483647)))
+        i = i + 32
+    }
+    m = simd_max(m)
+    let R = select(m != 0, udiv(bit_shl(int64(127), 32), m), 0)
+    i = lane
+    while i < n {
+        let v = clamp(rshr(int64(X[o + uint64(i)]) * g[i], 16), -2147483648, 2147483647)
+        let a = int32(bit_shr(abs(v) * R + bit_shl(int64(1), 31), 32))
+        Q[o + uint64(i)] = int8(select(v < 0, 0 - a, a))
+        i = i + 32
+    }
+}
+
+# Mixture of experts (moe/, docs/next_pretraining.md "Mixture of experts").
+#
+# Top-2 routing: the two best experts run and their gates sum to exactly 65536 (Q16). With identical experts
+# g0 acc + g1 acc >> 16 == acc, so upcycling stays exact, while the gates give the router a gradient once the
+# experts differ -- which a hard argmax can never do. Ties go to the lower index, so a rerun routes the same.
+gpu kernel route_topk(MQ: buf[int8], EC: buf[atomic_uint32], RT: buf[int8], BIAS: buf[int64], WHO: buf[int32],
+                      GT: buf[int64], N: uint32, D: uint32, NE: uint32, L: uint32, SH: uint32,
+                      KK: uint32, KM: uint32) group 64 {
+    let sc = local("int64", 16)                       # every expert's raw score (EMAX = 16 experts)
+    let ch = local("int32", 8)                        # the chosen experts (KMAX = 8 slots)
+    let n = global_id()
+    if n < N {
+        for e in uint32(0)..NE {
+            let raw: int64 = 0
+            for d in uint32(0)..D { raw = raw + int64(MQ[n * D + d]) * int64(RT[e * D + d]) }
+            sc[e] = rshr(raw, int64(SH))              # SH brings the gap into the gate's Q16 range
+        }
+        # KK passes, each taking the best expert not already taken: KK NE comparisons, no sort. The bias
+        # steers the CHOICE only (DeepSeek-V3's loss-free balancing); the gates below read raw scores.
+        for j in uint32(0)..KK {
+            let best: int64 = 0
+            let bi: uint32 = 0
+            let have: uint32 = 0
+            for e in uint32(0)..NE {
+                let used: uint32 = 0
+                for q in uint32(0)..j {
+                    if uint32(ch[q]) == e { used = 1 }
+                }
+                if used == uint32(0) {
+                    let a = sc[e] + BIAS[e]
+                    if have == uint32(0) | a > best {
+                        best = a
+                        bi = e
+                        have = 1
+                    }
+                }
+            }
+            ch[j] = int32(bi)
+        }
+        # the gates: each chosen expert's raw score above the lowest chosen, floored by 65536 so none of
+        # them is given zero weight, normalised to 65536. Slot 0 takes the rounding remainder, so the
+        # gates sum to EXACTLY 65536 -- which is what keeps upcycling bit exact, since identical experts
+        # give t * 65536 >> 16 == t whatever the split. KK = 1 therefore gives the winner all of it.
+        let rmin = sc[uint32(ch[0])]
+        for j in uint32(1)..KK {
+            if sc[uint32(ch[j])] < rmin { rmin = sc[uint32(ch[j])] }
+        }
+        let tot: int64 = 0
+        for j in uint32(0)..KK {
+            tot = tot + sc[uint32(ch[j])] - rmin + 65536
+        }
+        let used_g: int64 = 0
+        for j in uint32(1)..KK {
+            let g = floordiv(65536 * (sc[uint32(ch[j])] - rmin + 65536), tot)
+            GT[KM * n + j] = g
+            used_g = used_g + g
+        }
+        GT[KM * n] = 65536 - used_g
+        for j in uint32(0)..KK {
+            WHO[KM * n + j] = ch[j]
+            atomic_add(EC, L * NE + uint32(ch[j]), 1)
+        }
+        for j in KK..KM {                             # the unused slots contribute nothing
+            WHO[KM * n + j] = ch[0]
+            GT[KM * n + j] = 0
+        }
+    }
+}
+
+# The mixture epilogue: a token sums its two gated expert accumulators, THEN one scale, one rounding and one
+# residual. That order is what keeps the conversion exact (scripts/research/moe_split.py: rounding each expert
+# separately differs by 2-5 units a layer). PART holds NE sets of two-limb partials, expert e at e * 2 * N * D.
+gpu kernel cube_epi_moe(PART: buf[int32], A2: buf[int64], E: buf[int64], WHO: buf[int32], GT: buf[int64],
+                        XM: buf[int32], X: buf[int32], DT: buf[int32], N: uint32, D: uint32, NE: uint32,
+                        L: uint32, KK: uint32, KM: uint32, SAT: buf[atomic_uint32]) group 256 {
+    let i = global_id()
+    let ns: uint32 = 0
+    if i < N * D {
+        let n = floordiv(i, D)
+        let d = floormod(i, D)
+        # Each expert carries its OWN row scale, so the scale must be applied inside the loop: using one
+        # experts scale for both is exact only while they are identical and drifts as they diverge.
+        # Shift by 22 first (acc * mult < 2^52, so t < 2^30), then the gate (< 2^16) and one shift by 16.
+        # Applying the gate before the shift would reach 2^68 and overflow. Identical experts give
+        # t * (g0 + g1) >> 16 == t, so the conversion stays exact.
+        let y: int64 = 0
+        let t0: int64 = 0
+        let t1: int64 = 0
+        for j in uint32(0)..KK {
+            let e = uint32(WHO[KM * n + j])
+            let acc = int64(PART[e * N * D + i])
+            let t = rshr(acc * rshr(A2[n] * E[(L * NE + e) * D + d], 34), 22)
+            y = y + t * GT[KM * n + j]
+            if j == uint32(0) { t0 = t }
+            if j == uint32(1) { t1 = t }
+        }
+        # dy/dg0 = (t0 - t1) >> 16: the only forward value the router gradient needs, and it is not
+        # recoverable in the backward (PART is reused by every layer), so it is kept here. Identical
+        # experts give t0 == t1, so the saved gradient is exactly zero and the conversion stays exact.
+        if KK == uint32(2) { DT[L * N * D + i] = int32(clamp(t0 - t1, -2147483647, 2147483647)) }
+        y = rshr(y, 16)
+        ns = clampn(y, 2147483647)
+        y = int64(XM[i]) + clamp(y, -2147483647, 2147483647)
+        ns = ns + clampn(y, 2147483647)
+        X[i] = int32(clamp(y, -2147483647, 2147483647))
+    }
+    add_cnt(SAT, 1, ns)
+}
+
+# dY for one expert: the rows that chose it in either slot, scaled by that slot gate; everything else zero.
+# Summed over the experts this is each token own gradient, split between its two experts exactly as the
+# forward split its output, so the backward accumulates one masked pass per expert (gdx_add).
+gpu kernel row_pick(SRC: buf[int32], DST: buf[int32], WHO: buf[int32], GT: buf[int64], e: uint32,
+                    N: uint32, D: uint32, KK: uint32, KM: uint32) group 256 {
+    let i = global_id()
+    if i < N * D {
+        let n = floordiv(i, D)
+        let g: int64 = 0
+        for j in uint32(0)..KK {
+            if uint32(WHO[KM * n + j]) == e { g = g + GT[KM * n + j] }
+        }
+        DST[i] = int32(rshr(int64(SRC[i]) * g, 16))
+    }
+}
+
+# ---------------------------------------------------------------- the router gradient (NE > 1)
+#
+# The gate is w0 = 65536 - floor(2^31 / (65536 + u)) over u = s0 - s1 >= 0, so with A = 65536 - w0 = w1,
+#
+#   dL/dw0 = sum_d DX[n, d] (t0 - t1) >> 16        (cube_epi_moe DT)
+#   dw0/du = A^2 / 2^31                            (differentiating the gate)
+#   dL/dRT[e0, d] = +dL/du MQ[n, d],  dL/dRT[e1, d] = -dL/du MQ[n, d]
+#
+# Top-2 is what makes this exist at all: a hard argmax passes no gradient. The shifts only keep the int64
+# products in range -- router_apply normalizes by the batch own maximum, so the absolute scale is free.
+# With identical experts DT is exactly zero, so an upcycled model router starts with no gradient and the
+# conversion stays bit exact; the balancing bias is what breaks that symmetry (moe_balance).
+
+# dL/du per token, one simdgroup per token
+gpu kernel route_gate_grad(DX: buf[int32], DT: buf[int32], GT: buf[int64], DG: buf[int64],
+                           N: uint32, D: uint32, L: uint32, KM: uint32) group 256 {
+    let n = floordiv(global_id(), 32)
+    if n >= N { return }
+    let lane = lane_id()
+    let s = int64(0)
+    let i = lane
+    while i < D {
+        s = s + rshr(int64(DX[n * D + i]) * int64(DT[L * N * D + n * D + i]), 24)
+        i = i + 32
+    }
+    s = simd_sum(s)
+    if lane == 0 {
+        let A = GT[KM * n + 1]
+        DG[n] = rshr(rshr(s * A, 15) * A, 24)
+    }
+}
+
+# the router weight gradient: one thread per (expert, d), summing over the tokens that chose it. No atomics
+# (NE D threads, each reading every token) and no gather: NE D is 192 at D = 64, NE = 3.
+gpu kernel route_w_grad(MQ: buf[int8], DG: buf[int64], WHO: buf[int32], GRT: buf[int64],
+                        N: uint32, D: uint32, NE: uint32, L: uint32, KM: uint32) group 64 {
+    let kk = global_id()
+    if kk < NE * D {
+        let e = floordiv(kk, D)
+        let d = floormod(kk, D)
+        let acc = int64(0)
+        for n in uint32(0)..N {
+            let g = DG[n]
+            if g != 0 {
+                let x = int64(MQ[n * D + d])
+                if uint32(WHO[KM * n]) == e { acc = acc + g * x }
+                if uint32(WHO[KM * n + 1]) == e { acc = acc - g * x }
+            }
+        }
+        GRT[L * NE * D + kk] = GRT[L * NE * D + kk] + acc
+    }
+}
+
+# one layer router step: descent on the int16 master, normalized by the batch largest gradient so that lr is
+# "int16 master units for the strongest weight" (256 of them is one int8 level). The row scales are NOT
+# touched -- that slot is the balancing bias (moe_balance) -- and W is the int8 copy route_top2 reads.
+gpu kernel router_apply(GRT: buf[int64], P: buf[int16], W: buf[int8], off: uint32, n: uint32,
+                        lr: uint32) group 32 {
+    let lane = lane_id()
+    let mx = int64(0)
+    let i = lane
+    while i < n {
+        mx = max(mx, abs(GRT[off + i]))
+        i = i + 32
+    }
+    mx = simd_max(mx)
+    if mx == 0 { return }
+    i = lane
+    while i < n {
+        let g = GRT[off + i]
+        let step = 0 - sgn(g) * udiv(abs(g) * int64(lr), mx)
+        let v = clamp(int64(P[i]) + step, -32768, 32767)
+        P[i] = int16(v)
+        W[i] = int8(rshr(v, 8))
+        GRT[off + i] = 0
+        i = i + 32
+    }
+}
+
 gpu kernel cube_epi(PART: buf[int32], A2: buf[int64], e: buf[int64], XM: buf[int32], X: buf[int32], N: uint32,
                     D: uint32, SAT: buf[atomic_uint32]) group 256 {
     let i = global_id()
@@ -1351,6 +1594,48 @@ gpu kernel codes(PC: buf[int32], C8: buf[int8], AC: buf[int64], NC: buf[int64], 
     let axy = rshr(acs[0] * acs[1], 24)
     AXY[n] = axy
     A2[n] = rshr(axy * sqd, 14)
+}
+
+# the sparse gate on the codes (examples/hybrid_int_model.tern CGATE; tern/intref_hybrid.py gate_keep), a thread per
+# element g = (row n, half h, index a) of PC (N x 2F): keep = p > 0 (mode 2) or the rank of |p| in its half-row below
+# K (mode 1: the larger, and the equal ones of a lower index, come first: topk's order); op 0 (post, after codes):
+# C8[g] := 0 unless kept; op 1 (pre, before codes): C8[g] := keep (a flag, the codes kernel overwrites C8), then
+# zero_where8 zeroes PC off the flags (two kernels: the rank reads the whole half-row of PC)
+gpu kernel cgate(PC: buf[int32], C8: buf[int8], N: uint32, F: uint32, mode: int64, K: int64, op: int64) group 256 {
+    let g = global_id()
+    if g >= N * 2 * F { return }
+    let a = floormod(g, F)
+    let o = g - a
+    let p = int64(PC[g])
+    let keep = p > 0
+    if mode == 1 {
+        let ap = abs(p)
+        let r = int64(0)
+        for j in uint32(0)..F {
+            let aj = abs(int64(PC[o + j]))
+            r = r + select(aj > ap | (aj == ap & j < a), int64(1), int64(0))
+        }
+        keep = r < K
+    }
+    if op == 0 {
+        if -keep { C8[g] = int8(0) }
+    } else {
+        C8[g] = int8(select(keep, int64(1), int64(0)))
+    }
+}
+
+# X[g] := 0 where M[g] = 0 (the gate's masks: PC off the flags in C8; post: DP off the zero codes)
+gpu kernel zero_where8(X: buf[int32], M: buf[int8], n: uint32) group 256 {
+    let g = global_id()
+    if g >= n { return }
+    if int32(M[g]) == 0 { X[g] = int32(0) }
+}
+
+# X[g] := 0 where M[g] = 0 (pre: DP off the gated projections' zeros)
+gpu kernel zero_where32(X: buf[int32], M: buf[int32], n: uint32) group 256 {
+    let g = global_id()
+    if g >= n { return }
+    if M[g] == 0 { X[g] = int32(0) }
 }
 
 # the pair code as int8 limbs (halves): XYL[n, k] = hi, XYL[n, KP + k] = lo of c8x_i c8y_j (k = i F + j; hi = rshr(., 7),
@@ -3169,7 +3454,8 @@ gpu fn rule_row(G: buf[int32], P: buf[int16], W: buf[int8], M: buf[int16], e: bu
                 KS: buf[int64], GM: buf[int64], FL: buf[atomic_uint32], n: uint32, key: uint32, ro: uint32, c: int64,
                 lr: int64, lrwd: int64, WH: buf[float16], WT: buf[float16], ldh: uint32, ldt: uint32, nt: uint32,
                 red: shared[int64], ks: shared[int64], sl: shared[uint64], sh: shared[int64], vl: local[int64],
-                tmp: local[int64], w: local[uint64], RF: buf[int32], HP: buf[int32], eh: buf[int64], mode: uint32) {
+                tmp: local[int64], w: local[uint64], RF: buf[int32], HP: buf[int32], eh: buf[int64], mode: uint32,
+                wcap: int64) {
     let r = group_id()
     let t = local_index()
     let nsg = bit_shr(nt, 5)
@@ -3218,7 +3504,14 @@ gpu fn rule_row(G: buf[int32], P: buf[int16], W: buf[int8], M: buf[int16], e: bu
         q = q + 1
         j = j + nt
     }
-    let up = select(tg_maxn(red, vmax, nsg) > 2130706432, int64(1), int64(0))
+    let up0 = select(tg_maxn(red, vmax, nsg) > 2130706432, int64(1), int64(0))
+    # wcap=: refuse the doubling that would take this row's scale past the cap. The row's values then clamp
+    # at +-32512 -- counted in FL[0], the step line's first sat number -- instead of the scale ratcheting up.
+    # That bounds |w| per row (a max-norm projection) rather than letting one row run away to the 2^29 guard,
+    # which is how a single attention row killed a run at 52M tokens. 0: no cap, the old behaviour exactly.
+    let up = up0
+    if wcap > 0 & bit_shl(ks[3], up) > wcap { up = 0 }
+    if t == 0 & up != up0 { atomic_add(FL, 2, 1) }
     let sh16 = 16 + up
     let mask = bit_shl(int64(1), sh16) - 1
     let pmax = int64(0)
@@ -3266,7 +3559,7 @@ gpu fn rule_row(G: buf[int32], P: buf[int16], W: buf[int8], M: buf[int16], e: bu
 gpu kernel rule16(G: buf[int32], P: buf[int16], W: buf[int8], M: buf[int16], e: buf[int64], R2: buf[int64],
                   KS: buf[int64], GM: buf[int64], FL: buf[atomic_uint32], n: uint32, key: uint32, ro: uint32, c: int64,
                   lr: int64, lrwd: int64, WH: buf[float16], WT: buf[float16], ldh: uint32, ldt: uint32,
-                  RF: buf[int32], HP: buf[int32], eh: buf[int64], mode: uint32) group 256 {
+                  RF: buf[int32], HP: buf[int32], eh: buf[int64], mode: uint32, wcap: int64) group 256 {
     let red = shared("int64", 8)
     let ks = shared("int64", 4)                      # K, S, L, e[r] (thread 0 writes them; it writes e[r] back)
     let sl = shared("uint64", 8)
@@ -3275,14 +3568,14 @@ gpu kernel rule16(G: buf[int32], P: buf[int16], W: buf[int8], M: buf[int16], e: 
     let tmp = local("int64", 2)
     let w = local("uint64", 2)
     rule_row(G, P, W, M, e, R2, KS, GM, FL, n, key, ro, c, lr, lrwd, WH, WT, ldh, ldt, 256, red, ks, sl, sh, vl, tmp, w,
-             RF, HP, eh, mode)
+             RF, HP, eh, mode, wcap)
 }
 
 # rule16 for rows of n <= 512: threadgroups of 64
 gpu kernel rule16s(G: buf[int32], P: buf[int16], W: buf[int8], M: buf[int16], e: buf[int64], R2: buf[int64],
                    KS: buf[int64], GM: buf[int64], FL: buf[atomic_uint32], n: uint32, key: uint32, ro: uint32, c: int64,
                    lr: int64, lrwd: int64, WH: buf[float16], WT: buf[float16], ldh: uint32, ldt: uint32,
-                   RF: buf[int32], HP: buf[int32], eh: buf[int64], mode: uint32) group 64 {
+                   RF: buf[int32], HP: buf[int32], eh: buf[int64], mode: uint32, wcap: int64) group 64 {
     let red = shared("int64", 8)
     let ks = shared("int64", 4)
     let sl = shared("uint64", 8)
@@ -3291,7 +3584,7 @@ gpu kernel rule16s(G: buf[int32], P: buf[int16], W: buf[int8], M: buf[int16], e:
     let tmp = local("int64", 2)
     let w = local("uint64", 2)
     rule_row(G, P, W, M, e, R2, KS, GM, FL, n, key, ro, c, lr, lrwd, WH, WT, ldh, ldt, 64, red, ks, sl, sh, vl, tmp, w,
-             RF, HP, eh, mode)
+             RF, HP, eh, mode, wcap)
 }
 
 
@@ -3300,7 +3593,7 @@ gpu kernel rule16s(G: buf[int32], P: buf[int16], W: buf[int8], M: buf[int16], e:
 gpu kernel rule16m(G: buf[int32], P: buf[int16], W: buf[int8], M: buf[int16], e: buf[int64], R2: buf[int64],
                    KS: buf[int64], GM: buf[int64], FL: buf[atomic_uint32], n: uint32, key: uint32, ro: uint32, c: int64,
                    lr: int64, lrwd: int64, WH: buf[float16], WT: buf[float16], ldh: uint32, ldt: uint32,
-                   RF: buf[int32], HP: buf[int32], eh: buf[int64], mode: uint32) group 128 {
+                   RF: buf[int32], HP: buf[int32], eh: buf[int64], mode: uint32, wcap: int64) group 128 {
     let red = shared("int64", 8)
     let ks = shared("int64", 4)
     let sl = shared("uint64", 8)
@@ -3309,7 +3602,7 @@ gpu kernel rule16m(G: buf[int32], P: buf[int16], W: buf[int8], M: buf[int16], e:
     let tmp = local("int64", 2)
     let w = local("uint64", 2)
     rule_row(G, P, W, M, e, R2, KS, GM, FL, n, key, ro, c, lr, lrwd, WH, WT, ldh, ldt, 128, red, ks, sl, sh, vl, tmp, w,
-             RF, HP, eh, mode)
+             RF, HP, eh, mode, wcap)
 }
 
 # the rule on a gain vector (one row of n Q16 values, `fixed` with f = 16: L = lr): P' = clamp(floor((v + (h mod
@@ -3377,7 +3670,7 @@ gpu kernel rule32(G: buf[int64], P: buf[int64], M: buf[int16], R2: buf[int64], K
 gpu kernel etrit_row(G: buf[int32], GM: buf[int64], W: buf[int8], P: buf[int16], A: buf[int8], e: buf[int64],
                      WH: buf[float16], WT: buf[float16], ES: buf[int64], FL: buf[atomic_uint32], n: uint32, K: int64,
                      S: int64, key: uint32, decay: int64, F: int64, es: int64, ldh: uint32, ldt: uint32, HP: buf[int32],
-                     eh: buf[int64], mode: uint32, RF: buf[int32], rf: uint32) group 256 {
+                     eh: buf[int64], mode: uint32, RF: buf[int32], rf: uint32, wcap: int64) group 256 {
     let red = shared("int64", 8)
     let sl = shared("uint64", 8)
     let sh = shared("int64", 8)
@@ -3460,6 +3753,7 @@ gpu kernel etrit_row(G: buf[int32], GM: buf[int64], W: buf[int8], P: buf[int16],
         if es > 0 {
             let er = e[r]
             let e2 = max(er - sgn(tg) * rshr(er * es, 24), 1)
+            if wcap > 0 & e2 > wcap { e2 = min(e2, wcap) }
             e[r] = e2
             if mode != 0 { eh[hr] = e2 }
             if e2 >= 536870912 { atomic_or(FL, 1, 1) }
