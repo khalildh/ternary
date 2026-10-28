@@ -199,6 +199,8 @@ def main():
     ap.add_argument("--copy-frac", type=float, default=0.0,
                     help="training windows with a repeated passage (32 tokens of other text, twice in the window): "
                     "teaches copying within --seq, so the copy probe tests whether it reaches further")
+    ap.add_argument("--copy-random", action="store_true",
+                    help="the repeated passages are random tokens (only copying predicts the repeat)")
     ap.add_argument("--yarn", action="store_true", help="also evaluate with YaRN tables on the global layers")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--out", default="")
@@ -233,17 +235,35 @@ def main():
     print(f"layers {a.layers} params {nparam / 1e6:.2f}M", flush=True)
     t0 = time.time()
     log = []
+    start = 1
+    part = a.ckpt + ".partial" if a.ckpt else ""
     if a.ckpt and Path(a.ckpt).exists():
         with open(a.ckpt, "rb") as f:
             params, log = pickle.load(f)
         params = jax.tree_util.tree_map(jnp.asarray, params)
+        start = a.steps + 1
         print(f"loaded {a.ckpt}: step {log[-1][0]} val {log[-1][2]:.4f}", flush=True)
-    for i in range(1, a.steps + 1 if not log else 0):
+    elif part and Path(part).exists():   # (resume: parameters, optimizer state, data rng, log)
+        with open(part, "rb") as f:
+            params, st, rs, log, done = pickle.load(f)
+        params, st = (jax.tree_util.tree_map(jnp.asarray, x) for x in (params, st))
+        rng.bit_generator.state = rs
+        start = done + 1
+        print(f"resumed {part} at step {done}", flush=True)
+
+    def save(path, obj):
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        with open(path + ".tmp", "wb") as f:
+            pickle.dump(obj, f)
+        Path(path + ".tmp").rename(path)
+
+    for i in range(start, a.steps + 1):
         s = rng.integers(0, len(train) - a.seq - 1, a.batch)
         tok = np.stack([train[j:j + a.seq + 1] for j in s])
         for b in np.nonzero(rng.random(a.batch) < a.copy_frac)[0]:
             L = 32
-            seg = train[(j := rng.integers(0, len(train) - L)):j + L]
+            seg = (rng.integers(1, a.vocab, L) if a.copy_random else
+                   train[(j := rng.integers(0, len(train) - L)):j + L])
             p1 = rng.integers(0, a.seq + 1 - 2 * L)
             p2 = rng.integers(p1 + L, a.seq + 2 - L)
             tok[b, p1:p1 + L] = seg
@@ -254,11 +274,12 @@ def main():
             v = float(short_eval(params))
             log.append((i, float(loss), v))
             print(f"step {i} loss {float(loss):.4f} val {v:.4f} ({time.time() - t0:.0f}s)", flush=True)
+            if part and i < a.steps:
+                tm = lambda x: jax.tree_util.tree_map(np.asarray, x)      # noqa: E731
+                save(part, (tm(params), tm(st), rng.bit_generator.state, log, i))
     if a.ckpt and not Path(a.ckpt).exists():
-        Path(a.ckpt).parent.mkdir(parents=True, exist_ok=True)
-        with open(a.ckpt + ".tmp", "wb") as f:
-            pickle.dump((jax.tree_util.tree_map(np.asarray, params), log), f)
-        Path(a.ckpt + ".tmp").rename(a.ckpt)
+        save(a.ckpt, (jax.tree_util.tree_map(np.asarray, params), log))
+        Path(part).unlink(missing_ok=True)
 
     # long evaluation: the same windows for every arm (fixed rng), chunked attention, one window at a time
     T = a.eval_T
