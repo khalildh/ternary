@@ -38,7 +38,7 @@ recorded residual (the layers before it are unchanged) and batches the positions
 
 Engines (reference(backend, engine); docs/lens_tern.md, Engines in the tools): the classes here (IntRef, HybridRef) are
 the numpy oracle; by default the tools run on the tern forward of lens/tern_forward.py (TernHybridRef; TernIntRef for
-the integer transformer once it exists), the same integers bit for bit, several times faster. LENS_ENGINE=numpy|tern,
+the integer transformer), the same integers bit for bit, several times faster. LENS_ENGINE=numpy|tern,
 a backend's lens_engine attribute or the engine argument chooses. Edits are patching's tuple form with values arrays
 (the tern forward converts them, tern_forward.from_patching); a callable value runs on numpy only.
 """
@@ -306,14 +306,14 @@ def _numpy_reference(backend, kind):
 
 def _tern_reference(backend, kind):
     """The tern forward (lens/tern_forward.py; docs/lens_tern.md) of the model, or None where there is none: the
-    hybrid's TernHybridRef (compiled, else in the interpreter), the integer transformer's TernIntRef when that class
-    exists. Its server process (serve=FIFO) lives as long as the backend keeps it (close_references stops it; atexit
+    hybrid's TernHybridRef (compiled, else in the interpreter), the integer transformer's TernIntRef (if the class
+    exists). Its server process (serve=FIFO) lives as long as the backend keeps it (close_references stops it; atexit
     too)."""
     from . import tern_forward as TF
     cls = TF.TernHybridRef if kind == "hybrid" else getattr(TF, "TernIntRef", None)
     if cls is None:
         return None
-    ref = cls(_path(backend))
+    ref = cls(_path(backend)) if kind == "hybrid" else cls(backend)     # TernIntRef: the backend's model, max_len
     if kind == "int" and not hasattr(ref, "M"):
         ref.M = _int_model(backend)          # lens/explain.py reads the MLP's weights off the reference
     return ref
@@ -323,7 +323,7 @@ def reference(backend, engine=None):
     """The hookable forward of a backend's model (kept on the backend, one per engine). engine (else the backend's
     lens_engine, else $LENS_ENGINE): "numpy" (IntRef / HybridRef, the oracle), "tern" (lens/tern_forward.py: the same
     integers, bit for bit, several times faster), or "auto" (default): tern where the model has a tern forward (the
-    hybrid always; the integer transformer once lens/tern_forward.py has TernIntRef), else numpy. A model without a
+    hybrid always; the integer transformer, TernIntRef), else numpy. A model without a
     tern forward runs on numpy under "tern" too; ref.engine says which ran."""
     from . import inspector as I
     k = I.kind_of(backend)

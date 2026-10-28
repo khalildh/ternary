@@ -173,12 +173,12 @@ The lens's tools get their forward from `lens/patching.py` `reference(backend, e
 
 | engine | the integer hybrid | the integer transformer |
 |---|---|---|
-| `tern` | `TernHybridRef` (compiled; the interpreter where compiling fails) | `TernIntRef` once `lens/tern_forward.py` has it, else numpy `IntRef` |
+| `tern` | `TernHybridRef` (compiled; the interpreter where compiling fails) | `TernIntRef` (below, The integer transformer) |
 | `numpy` | `HybridRef` | `IntRef` |
 | `auto` (the default) | `tern` | `tern` |
 
 The choice, first that is set: the `engine` argument, the backend's `lens_engine` attribute, `LENS_ENGINE=numpy|tern|auto`.
-`ref.engine` says which one runs. `HybridRef` / `IntRef` are unchanged: they are the oracle the tern forwards are tested
+`ref.engine` says which one runs (a model with no tern forward runs numpy's under `tern`: `ref.engine` is `numpy`). `HybridRef` / `IntRef` are unchanged: they are the oracle the tern forwards are tested
 against.
 
 Which tool runs where:
@@ -209,7 +209,7 @@ residual: moving it onto the tern forward would take a site of attention probabi
 
 `tests/test_lens_engine.py` runs each tool under `LENS_ENGINE=numpy` and `=tern` on the small checkpoints (the three of
 `tests/test_hybrid_decode.py`, the featured and two-level ones of `tests/test_lens_tern_forward.py`, a random integer
-transformer) and checks the results are equal: ablations (zero, a head's mean, a residual), a sweep of every kind,
+transformer on `TernIntRef`) and checks the results are equal: ablations (zero, a head's mean, a residual), a sweep of every kind,
 Patchscopes, steering vectors (`contrast` at the mean and the last position, `extract`, `extract_last`), explanation
 scores with ablations and the scans, weak ablation (numpy under both), and `units.py`'s margins and losses with every
 kind of edit, a start mid-way, both heads. It also checks the selection and that one server serves every forward.

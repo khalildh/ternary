@@ -30,7 +30,7 @@ from tern import intref as R
 ROOT = Path(__file__).resolve().parents[1]
 CLEAN = [0, 5, 9, 3, 7, 7, 1, 30, 12, 4]
 CORRUPT = [0, 5, 9, 3, 7, 2, 1, 30, 18, 4]
-INT_TERN = hasattr(TF, "TernIntRef")          # the integer transformer's tern forward (once it exists)
+INT_TERN = hasattr(TF, "TernIntRef")          # the integer transformer's tern forward (lens/tern_forward.py)
 
 
 def plain(x):
@@ -115,7 +115,7 @@ def test_engine_selection(ckpt, int_backend, monkeypatch):  # noqa: F811
         P.reference(b)
     monkeypatch.setenv("LENS_ENGINE", "tern")
     i = P.reference(int_backend)
-    assert i.engine == ("tern" if INT_TERN else "numpy")                   # numpy until TernIntRef exists
+    assert i.engine == ("tern" if INT_TERN else "numpy")                 
     assert isinstance(W.reference(b), W.HybridRefH)                        # weak ablation: numpy always
     # one server for every forward, stopped by close_references (a later forward starts another)
     t.forward(np.array([CLEAN]))
