@@ -1,0 +1,355 @@
+# The hookable whole-sequence forward of the integer hybrid (docs/lens_tern.md): lens/patching.py HybridRef.forward
+# (tern/intref_hybrid.py Trainer.forward, no loss) on a batch of rows (B, T), bit for bit, with its hook sites, edits
+# and recording (lens/tern/hooks.tern) and its head (flat, or two-level: log p(v)). A simple CPU forward with every
+# activation in int64 (no GPU, no cache): an analysis engine. Checkpoint features: KVQ levels, the codes' levels CQ,
+# quantized queries (qlevels.npy), local / global attention (window.npy), YaRN (rope.npy), the two-level head (cfg NG,
+# groups.npy), a grown model's base width D0. Imports need TERN_PATH=examples (lens/tern_forward.py sets it).
+#
+#   hybrid_forward.tern CKPT ids=IDS.npy [edits=EDITS.json] [record=SITE,SITE,...|all] [want=P,P,...]
+#                       [head=full|none] [start=L x0=X0.npy] out=DIR
+#
+# IDS.npy int64 (B, T). Writes DIR/logits.npy int64 (B, len(want) or T, V) (Q16: the flat head's logits, a two-level
+# head's log p(v)) unless head=none, and DIR/<site>.npy int64 (B, T, width) for each recorded site (record=all: every
+# site but the codes L.hidden, as HybridRef's record=True). start=L x0=X0.npy (int64 (B, T, D)): begin at layer L from
+# the residual entering it. DIR must exist.
+#
+# Sites (HybridRef's names, integer formats and order): embed; per layer L: L.heads (the attention output O, Q16,
+# heads side by side), L.attn (o's output), L.mid (the residual after it), L.hidden (the codes c8 (B, T, 2F): x then
+# y), L.ffn (the cube's output), L.resid (the residual after the layer).
+
+import hybrid_int_model as HM
+import hooks as HK
+
+let I32MAX = 2147483647
+let QKV_MAX = 1048575
+let P_MAX = 16777215
+let EPS2 = 42950
+let EPS_CODE = 4295
+let MASKED = -2305843009213693952          # np.iinfo(int64).min // 4: a key off the mask
+
+let argv = args()
+let TIMES = [0]
+fn tick(what: str, t0: int) -> int {            # times=1: each phase's milliseconds on stdout
+    let t = clock_ns()
+    if TIMES[0] == 1 { print(format("time {} {} ms", what, (t - t0) / 1000000)) }
+    return t
+}
+fn opt(key, d) {
+    for a in argv {
+        if starts_with(a, key + "=") { return substr(a, len(key) + 1, len(a)) }
+    }
+    return d
+}
+fn ints_of(s: str) -> list[int] {
+    let out = []
+    for p in split(s, ",") {
+        if len(trim(p)) > 0 { push(out, parse_int(trim(p))) }
+    }
+    return out
+}
+fn first_file(ck: str, name: str) -> str {          # CK/name, else its run's (the checkpoint's first)
+    if file_exists(ck + "/" + name) { return ck + "/" + name }
+    if file_exists(ck + "/../" + name) { return ck + "/../" + name }
+    return ""
+}
+
+# ---------------------------------------------------------------- the model
+
+type Lin = { W: tensor[int8, 2], e: tensor[int64, 1] }
+type Model = { c: HM.Cfg, mats: list[Lin], ga: list[tensor[int64, 1]], gm: list[tensor[int64, 1]],
+               gf: tensor[int64, 1], E: Lin, EH: Lin, G: Lin, ql: int, sqd: int, isq: int }
+
+fn lin_of(dir: str, name: str) -> Lin {
+    let P = load_tensor(dir + "/" + name + ".npy", "int16", 2)
+    return Lin { W: cast(rshr(cast(P, "int64"), 8), "int8"), e: load_tensor(dir + "/" + name + ".e.npy", "int64", 1) }
+}
+
+fn load_model(ck: str, c: HM.Cfg) -> Model {
+    if c.NE > 1 { panic("hybrid_forward: a mixture of experts (cfg NE) is not supported") }
+    let mats = []
+    let ga = []
+    let gm = []
+    for l in 0..c.NL {
+        for s in ["qkv", "o", "xy", "C"] { push(mats, lin_of(ck, format("{}.{}", l, s))) }
+        push(ga, load_tensor(format("{}/{}.ga.npy", ck, l), "int64", 1))
+        push(gm, load_tensor(format("{}/{}.gm.npy", ck, l), "int64", 1))
+    }
+    let E = lin_of(ck, "E")
+    let EH = E
+    let G = Lin { W: zeros("int8", [1, 1]), e: zeros("int64", [1]) }
+    if c.NG > 0 {
+        G = lin_of(ck, "grp")
+        let gf = first_file(ck, "groups.npy")
+        if gf == "" { panic(format("{}: a two-level head (cfg NG = {}) without groups.npy", ck, c.NG)) }
+        HM.set_groups(c, load_tensor(gf, "int64", 1))
+        let mem = reshape(HM.members(), [c.V])           # E's rows in members order: the head's logits come grouped
+        EH = Lin { W: take(E.W, mem), e: take(E.e, mem) }
+    }
+    let ql = 0
+    let qf = first_file(ck, "qlevels.npy")
+    if qf != "" { ql = load_tensor(qf, "int64", 1)[0] }
+    let wf = first_file(ck, "window.npy")
+    if wf != "" { HM.set_window(c, load_tensor(wf, "int64", 1)) } else { HM.set_window(c, zeros("int64", [1 + c.NL * c.H])) }
+    let rf = first_file(ck, "rope.npy")
+    if rf != "" {
+        let r = load_tensor(rf, "int64", 1)                 # [T0, L]
+        if r[0] > 0 { HM.set_yarn(r[0], r[1]) }
+    }
+    let DH = c.D / c.H
+    return Model { c: c, mats: mats, ga: ga, gm: gm, gf: load_tensor(ck + "/gf.npy", "int64", 1), E: E, EH: EH,
+                   G: G, ql: ql, sqd: HM.isqrt_int(c.D0 * 268435456), isq: HM.isqrt_int(HM.fdiv(1073741824, DH)) }
+}
+fn mat(m: Model, l, s) -> Lin { return m.mats[4 * l + s] }
+
+# ---------------------------------------------------------------- ops (tern/intref_hybrid.py, on int64 rows)
+
+fn col(v: tensor[int64, 1]) -> tensor[int64, 2] { return reshape(v, [len(v), 1]) }
+fn cols(t: tensor[int64, 2], lo, hi) -> tensor[int64, 2] { return contiguous(transpose(transpose(t)[lo..hi])) }
+
+# RMSNorm with gains and absmax int8 (tern/intref_train.py inorm; nd: the mean square's divisor D0): q8, a (Q24)
+fn inorm(x: tensor[int64, 2], g: tensor[int64, 1], nd) -> (tensor[int8, 2], tensor[int64, 1]) {
+    let v = clamp(rshr(x * g, 16), -2147483648, 2147483647)
+    let m = tmax(abs(v))
+    let s = max(bitlen(tmax(abs(x))) - 24, 0)
+    let zx = rshr(x, col(s))
+    let ms = floordiv(tsum(zx * zx), nd) + floordiv(EPS2 + s * 0, HM.pow2t(s * 2))
+    let rms = shl(isqrt(ms * 16384), s)
+    let pos = gt(m, 0)
+    let a = where(pos, floordiv(shl(m, 31), max(rms * 127, 1)), 0)
+    let R = col(where(pos, floordiv(545460846592 + m * 0, max(m, 1)), 0))
+    return (cast(sign(v) * rshr(abs(v) * R, 32), "int8"), a)
+}
+
+# clamp(rshr(acc rshr(a e, 24), s2), +-lim), acc = q8 W^T
+fn lin(q8: tensor[int8, 2], a: tensor[int64, 1], M: Lin, s2, lim) -> tensor[int64, 2] {
+    let acc = q8 @ transpose(M.W)
+    return clamp(rshr(acc * rshr(col(a) * M.e, 24), s2), -lim, lim)
+}
+
+# RoPE on Q12 rows (N, D) with tables rc / rs (T, D) (HM.rope_tables' layout), clamped to +-(2^20 - 1)
+fn rope(x: tensor[int64, 2], rp: HM.Rope, rc: tensor[int64, 2], rs: tensor[int64, 2], B, T, hd) -> tensor[int64, 2] {
+    let D = shape(x)[1]
+    let sw = reshape(take(reshape(x, [B * T * D / hd, hd]), rp.swap), [B, T, D])
+    return reshape(clamp(rshr(reshape(x, [B, T, D]) * rc + sw * rs, 14), -QKV_MAX, QKV_MAX), [B * T, D])
+}
+
+# per head vector: ternary (L = 1: S1 = sum |z|, keep 2 DH |z| > S1, s = round(S1 / DH)) or levels -L..L
+fn quant_heads(z: tensor[int64, 2], L, H) -> tensor[int64, 2] {
+    let N = shape(z)[0]
+    let D = shape(z)[1]
+    let DH = D / H
+    let v = reshape(z, [N * H, DH])
+    if L == 1 {
+        let S1 = col(tsum(abs(v)))
+        let keep = cast(gt(abs(v) * (2 * DH), S1), "int64")
+        return reshape(sign(v) * keep * floordiv(S1 * 2 + DH, 2 * DH), [N, D])
+    }
+    let M = col(tmax(abs(v)))
+    let n = floordiv(abs(v) * (2 * L) + M, max(M * 2, 1))
+    return reshape(sign(v) * n * floordiv(M * 2 + L, 2 * L), [N, D])
+}
+
+# causal attention of layer l (with its heads' windows): O = clamp(rshr(p v^, 11)) (N, D), p the Q15 softmax of
+# rshr(q k^ isq, 23) over the kept keys
+fn attend(m: Model, l, q: tensor[int64, 2], k: tensor[int64, 2], v: tensor[int64, 2], B, T) -> tensor[int64, 2] {
+    let c = m.c
+    let H = c.H
+    let DH = c.D / H
+    let qh = transpose(reshape(q, [B, T, H, DH]), [0, 2, 1, 3])
+    let kh = transpose(reshape(k, [B, T, H, DH]), [0, 2, 1, 3])
+    let vh = transpose(reshape(v, [B, T, H, DH]), [0, 2, 1, 3])
+    let t = trange(T)
+    let mask = reshape(cast(le(reshape(t, [1, T]), col(t)), "int64"), [1, 1, T, T])
+    if HM.win_local(c, l) { mask = mask * HM.win_keep(c, l, t, t) }
+    let s = where(mask, rshr((qh @ transpose(kh, [0, 1, 3, 2])) * m.isq, 23), MASKED)
+    let mx = reshape(tmax(s), [B, H, T, 1])
+    let e = where(mask, iexp(where(mask, s - mx, 0)), 0)
+    let S = reshape(tsum(e), [B, H, T, 1])
+    let p = floordiv(shl(e, 15) + floordiv(S, 2), S)
+    let o = rshr(p @ vh, 11)
+    return clamp(reshape(contiguous(transpose(o, [0, 2, 1, 3])), [B * T, c.D]), -I32MAX, I32MAX)
+}
+
+# the codes of the projections p (N, 2F) Q16: per half c8 = absmax on -CQ..CQ, ac = (max << 32) / (CQ n), n =
+# isqrt(sum p^2 + eps) (tern/intref_hybrid.py codes) -> (c8 (N, 2F), ac (2, N))
+fn codes(p: tensor[int64, 2], F, cq) -> (tensor[int64, 2], tensor[int64, 2]) {
+    let N = shape(p)[0]
+    let c8 = zeros("int64", [N, 2 * F])
+    let ac = zeros("int64", [2, N])
+    for h in 0..2 {
+        let P = cols(p, h * F, h * F + F)
+        let mx = tmax(abs(P))
+        let R = col(where(gt(mx, 0), floordiv(cq * 4294967296 + mx * 0, max(mx, 1)), 0))
+        assign(transpose(transpose(c8)[h * F..h * F + F]), sign(P) * rshr(abs(P) * R, 32))
+        let n = isqrt(tsum(P * P) + EPS_CODE)
+        assign(ac[h], floordiv(shl(mx, 32), n * cq))
+    }
+    return (c8, ac)
+}
+
+# the cube's output (before the residual add): clamp(rshr(acc rshr(a' e, 34), 22)), acc = xy C8^T, xy = c8x (x) c8y,
+# a' = rshr(rshr(ac_x ac_y, 24) sqrt(D0), 14)
+fn cube(m: Model, l, c8: tensor[int64, 2], ac: tensor[int64, 2], F) -> tensor[int64, 2] {
+    let N = shape(c8)[0]
+    let xy = reshape(reshape(cols(c8, 0, F), [N, F, 1]) * reshape(cols(c8, F, 2 * F), [N, 1, F]), [N, F * F])
+    let C = mat(m, l, 3)
+    let acc = zeros("int64", [1, 1])
+    if tmax(tmax(abs(xy))) <= 32767 {
+        acc = cast(xy, "int16") @ transpose(C.W)
+    } else {
+        acc = xy @ cast(transpose(C.W), "int64")            # (an edited code past the int16 pair code)
+    }
+    let a2 = rshr(rshr(ac[0] * ac[1], 24) * m.sqd, 14)
+    return clamp(rshr(acc * rshr(col(a2) * C.e, 34), 22), -I32MAX, I32MAX)
+}
+
+# the head on final-norm rows: the flat logits (N, V) Q16, or a two-level head's log p(v) (tern/intref_head2.py
+# logprobs: log p(g) + log p(v | g), each an integer log-softmax)
+fn head(m: Model, fq: tensor[int8, 2], fa: tensor[int64, 1]) -> tensor[int64, 2] {
+    let c = m.c
+    let lg = lin(fq, fa, m.EH, 16, I32MAX)           # (two-level: the tokens in members order, group by group)
+    if c.NG == 0 { return lg }
+    let N = shape(lg)[0]
+    let NG = c.NG
+    let S = HM.fdiv(c.V, NG)
+    let gl = lin(fq, fa, m.G, 16, I32MAX)
+    let mg = col(tmax(gl))
+    let lpg = gl - mg - col(HM.iln(tsum(iexp(gl - mg))))                     # (N, NG)
+    let s = reshape(lg, [N, NG, S])
+    let mt = reshape(tmax(s), [N, NG, 1])
+    let ln = reshape(HM.iln(reshape(tsum(iexp(s - mt)), [N * NG])), [N, NG, 1])
+    let out = reshape(reshape(lpg, [N, NG, 1]) + s - mt - ln, [N, NG * S])
+    # back to token order: token v is column member_pos(v) (rows of the transpose: one gather of N-wide rows)
+    return contiguous(transpose(take(contiguous(transpose(out)), HM.member_pos())))
+}
+
+# ---------------------------------------------------------------- the forward
+
+# HybridRef.forward from layer start on x (N, D) (start 0: from the embedding of tok)
+fn forward(m: Model, H: HK.Hooks, tok: tensor[int64, 1], x0: tensor[int64, 2], start, want: list[int], do_head: logic) {
+    let c = m.c
+    let B = H.B
+    let T = H.T
+    let N = B * T
+    let D = c.D
+    let F = c.F
+    let cT = HM.cfg_of(tensor([c.V, c.D, c.NL, c.H, c.F, c.KVQ, B, T], "int64"))
+    let rp = HM.rope_for(cT)
+    let hd = D / c.H / 2
+    let x = x0
+    if start == 0 {
+        let E = m.E
+        x = HK.hook(H, "embed", clamp(rshr(cast(take(E.W, tok), "int64") * col(take(E.e, tok)), 16), -I32MAX, I32MAX))
+    }
+    let t0 = tick("embed", clock_ns())
+    for l in start..c.NL {
+        let (hq, ha) = inorm(x, m.ga[l], c.D0)
+        let qkv = lin(hq, ha, mat(m, l, 0), 20, QKV_MAX)
+        let q = rope(cols(qkv, 0, D), rp, rp.rcq, rp.rsq, B, T, hd)
+        if m.ql > 0 { q = quant_heads(q, m.ql, c.H) }
+        let k = quant_heads(rope(cols(qkv, D, 2 * D), rp, rp.rc, rp.rs, B, T, hd), c.KVQ, c.H)
+        let v = quant_heads(cols(qkv, 2 * D, 3 * D), c.KVQ, c.H)
+        let O = HK.hook(H, format("{}.heads", l), attend(m, l, q, k, v, B, T))
+        let o8 = zeros("int8", [N, D])
+        let ao = zeros("int64", [N])
+        HM.quant(O, o8, ao)
+        let y = HK.hook(H, format("{}.attn", l), lin(o8, ao, mat(m, l, 1), 16, I32MAX))
+        let xm = HK.hook(H, format("{}.mid", l), clamp(x + y, -I32MAX, I32MAX))
+        let (mq, ma) = inorm(xm, m.gm[l], c.D0)
+        let (c8, ac) = codes(lin(mq, ma, mat(m, l, 2), 16, P_MAX), F, c.CQ)
+        let c8e = HK.hook(H, format("{}.hidden", l), c8)
+        let yf = HK.hook(H, format("{}.ffn", l), cube(m, l, c8e, ac, F))
+        x = HK.hook(H, format("{}.resid", l), clamp(xm + yf, -I32MAX, I32MAX))
+        t0 = tick(format("layer {}", l), t0)
+    }
+    if -do_head { return () }
+    let xs = x
+    if len(want) > 0 {
+        let wt = zeros("int64", [B * len(want)])
+        for b in 0..B {
+            for i in 0..len(want) {
+                let p = want[i]
+                if p < 0 { p = p + T }
+                if p < 0 | p >= T { panic(format("want: position {} of {}", want[i], T)) }
+                wt[b * len(want) + i] = b * T + p
+            }
+        }
+        xs = take(x, wt)
+    }
+    let (fq, fa) = inorm(xs, m.gf, c.D0)
+    let lg = head(m, fq, fa)
+    t0 = tick("head", t0)
+    save_tensor(H.out + "/logits.npy", reshape(lg, [B, shape(lg)[0] / B, shape(lg)[1]]))
+    return ()
+}
+
+# ---------------------------------------------------------------- requests
+
+fn opt_in(av: list[str], key, d) {
+    for a in av {
+        if starts_with(a, key + "=") { return substr(a, len(key) + 1, len(a)) }
+    }
+    return d
+}
+
+# one forward: the options of a command line (ids= out= edits= record= want= head= start= x0=)
+fn request(m: Model, av: list[str]) {
+    let c = m.c
+    let ids = load_tensor(opt_in(av, "ids", ""), "int64", 2)
+    let B = shape(ids)[0]
+    let T = shape(ids)[1]
+    let OUT = opt_in(av, "out", "")
+    if OUT == "" { panic("hybrid_forward: out=DIR is required") }
+    let asked = HK.site_list(opt_in(av, "record", ""))
+    let rec = asked
+    if has(asked, "all") {
+        rec = ["embed"]
+        for l in 0..c.NL {
+            for s in ["heads", "attn", "mid", "ffn", "resid"] { push(rec, format("{}.{}", l, s)) }
+        }
+        for s in asked {
+            if s != "all" & -has(rec, s) { push(rec, s) }
+        }
+    }
+    let H = HK.new_hooks(HK.read_edits(opt_in(av, "edits", "")), rec, OUT, B, T)
+    let start = parse_int(opt_in(av, "start", "0"))
+    if start < 0 | start > c.NL { panic(format("start={}: 0..{}", start, c.NL)) }
+    let x0 = zeros("int64", [1, 1])
+    if start > 0 {
+        let x3 = load_tensor(opt_in(av, "x0", ""), "int64", 3)
+        if shape(x3)[0] != B | shape(x3)[1] != T | shape(x3)[2] != c.D {
+            panic(format("x0: shape {}, want [{}, {}, {}]", shape(x3), B, T, c.D))
+        }
+        x0 = reshape(x3, [B * T, c.D])
+    }
+    let hd = opt_in(av, "head", "full")
+    if hd != "full" & hd != "none" { panic(format("head={}: full or none", hd)) }
+    forward(m, H, reshape(contiguous(ids), [B * T]), x0, start, ints_of(opt_in(av, "want", "")), hd == "full")
+}
+
+# ---------------------------------------------------------------- main
+
+if len(argv) < 1 | starts_with(argv[0], "ids=") {
+    print("usage: hybrid_forward.tern CKPT ids=IDS.npy [edits=E.json] [record=S,S,..|all] [want=P,..] [head=full|none] [start=L x0=X0.npy] out=DIR")
+    print("       hybrid_forward.tern CKPT serve=FIFO   (requests: those options, one per line, written to the FIFO)")
+    exit(2)
+}
+let CK = argv[0]
+if opt("times", "0") == "1" { TIMES[0] = 1 }
+let TL = clock_ns()
+let m = load_model(CK, HM.cfg_of(load_tensor(CK + "/../cfg.npy", "int64", 1)))
+let TL2 = tick("load", TL)
+let FIFO = opt("serve", "")
+if FIFO == "" {
+    request(m, argv)
+} else {
+    # serve: the model stays loaded; each request is the whole text a writer puts in the FIFO (the options, one per
+    # line; "quit" ends), answered by "done" on stdout once its files are written (lens/tern_forward.py)
+    print("ready")
+    while true {
+        let req = trim(read_file(FIFO))
+        if req == "quit" { break }
+        request(m, split(req, "\n"))
+        print("done")
+    }
+}
