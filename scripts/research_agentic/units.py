@@ -3,7 +3,9 @@
 The units are the triadic FFN's codes (lens/patching.py site L.hidden: x_0..x_{F-1}, y_0..y_{F-1} per layer, int8
 values with the row's largest |code| = CQ). Turning unit u up by alpha multiplies its code by alpha at every position
 (clamped to the int8 range): the same as scaling u's rows of the pair cube C, a weight edit. Every forward is the exact
-integer reference (lens/patching.py HybridRef) with that edit.
+integer reference with that edit: lens/patching.py reference's engine (--engine, else $LENS_ENGINE; default the tern
+forward lens/tern_forward.py TernHybridRef, numpy HybridRef the oracle: the same integers). The edits are declarative
+(docs/lens_tern.md: a scale on L.hidden, an add on L.resid), converted to patching's tuple form for numpy.
 
 Tasks (multiple choice in the chat template, scored by the summed log-probability of each candidate's tokens; margin =
 lp(correct) - max lp(distractor), accuracy = margin > 0), each split into train (unit search) and test (reported):
@@ -21,7 +23,8 @@ Method, per family:
 
     uv run python scripts/research_agentic/units.py runs/next6-l8-final-full/step_03973 [--out runs/agentic/next6]
 
-Python, not tern: it drives the numpy reference forward of lens/patching.py.
+Python, not tern: it is harness code driving the reference forward of lens/patching.py (the tern program
+lens/tern/hybrid_forward.tern, or numpy) and scoring with the two-level head's integers (tern/intref_head2.py).
 """
 
 import argparse
@@ -38,6 +41,7 @@ sys.path.insert(0, str(ROOT))
 from chat.engine import HybridRefBackend  # noqa: E402
 from lens import patching as P  # noqa: E402
 from lens import steer as S  # noqa: E402
+from lens import tern_forward as TF  # noqa: E402
 from ternary.tokens import Tokenizer, build_prompt  # noqa: E402
 
 I64 = np.int64
@@ -220,14 +224,16 @@ NEUTRAL = ["Once upon a time, a little rabbit lived at the edge of a big forest 
 # ------------------------------------------------------------------ forwards
 
 class Model:
-    def __init__(self, ckpt, fast=True):
+    def __init__(self, ckpt, fast=True, engine=None):
         self.b = HybridRefBackend(ckpt)
         self.tok = Tokenizer(str(Path(ckpt).parent / "tokenizer.json"))
-        self.ref = P.reference(self.b)
+        self.ref = P.reference(self.b, engine)
+        self.tern = self.ref.engine == "tern"
         self.NL, self.F2 = self.ref.n_layers, 2 * self.b.cfg.F
         self.forwards = 0
         cfg = self.b.cfg
         self.fast = fast and getattr(cfg, "NG", 0) > 0
+        self.cap = {}
         if self.fast:
             # a two-level head: log p(v) needs the group scores and the scores of v's group only (H2.logprobs, exactly)
             from tern import intref_head2 as H2
@@ -235,7 +241,20 @@ class Model:
             self.members = H2.check_groups(self.groups, cfg.V)[2]
             self.slot = np.empty(cfg.V, I64)
             self.slot[self.members.reshape(-1)] = np.tile(np.arange(self.members.shape[1]), self.members.shape[0])
-            self.full_head, self.cap = self.ref.head, {}
+        if self.fast and self.tern:
+            # the tern forward runs without its head (Model.forward): the head's weights as HybridRef holds them
+            from lens import inspector as I
+            from tern import intref_hybrid as IH
+            par = self.b.par
+            self.W = {n: IH.w8(par[n]) for n in ("E", "grp")}
+            self.e = {n: np.asarray(par[n + ".e"], I64) for n in self.W}
+            self.gf = np.asarray(par["gf"], I64).reshape(-1)
+
+            def full_head(fq, fa):                 # HybridRef.head: lens/inspector.hybrid_head
+                return I.hybrid_head(cfg, fq, fa, self.W.__getitem__, self.e.__getitem__)["logits"]
+            self.full_head = full_head
+        elif self.fast:
+            self.W, self.e, self.full_head = self.ref.W, self.ref.e, self.ref.head
             V = cfg.V
 
             def capture(fq, fa):                   # the forward's head: keep the final norm's rows, skip E
@@ -250,7 +269,7 @@ class Model:
         from tern import intref_hybrid as IH
         from tern import intref_train as RT
         fq, fa = self.cap["fq"], self.cap["fa"]
-        W, e = self.ref.W, self.ref.e
+        W, e = self.W, self.e
         gl = H2.group_logits(fq, fa, W["grp"], e["grp"])
         mg = gl.max(axis=-1, keepdims=True)
         lpg = gl - mg - RT.iln(R.iexp(gl - mg).sum(axis=-1, keepdims=True))
@@ -266,6 +285,26 @@ class Model:
             out.append(float(lpg[i, g] + sc[self.slot[v]] - mt - ln) / P.Q16)
         return np.array(out)
 
+    def forward(self, rows, edits=None, start=0, x0=None, want=None, keep=()):
+        """The reference forward of rows (B, T) with declarative edits (patching's tuple form for numpy). With the
+        fast head on the tern engine: no head (logits None), the final norm's rows at want kept for token_logprobs."""
+        rows = np.asarray(rows, I64)
+        B, T = rows.shape
+        edits = list(edits or ())
+        if not self.tern:
+            return self.ref.forward(rows, TF.to_patching(edits, B, T, self.ref.dim, self.F2) or None, start=start,
+                                    x0=x0, want=want, keep=keep)
+        if not self.fast:
+            return self.ref.forward(rows, edits, start=start, x0=x0, want=want, keep=keep)
+        from tern import intref_train as RT
+        last = f"{self.NL - 1}.resid"
+        _, rec = self.ref.forward(rows, edits, start=start, x0=x0, keep=tuple(keep) + (last,), head=False)
+        x = rec[last] if want is None else rec[last][:, want]
+        self.cap["fq"], self.cap["fa"], _ = RT.inorm(x.reshape(-1, self.ref.dim), self.gf, self.b.cfg.D0)
+        if last not in keep:
+            del rec[last]
+        return None, rec
+
     def rows(self, it):
         return np.array([it["prompt"] + c for c in it["cands"]], I64)
 
@@ -274,8 +313,8 @@ class Model:
         rows = self.rows(it)
         Lp, n = len(it["prompt"]), len(it["cands"][0])
         want = list(range(Lp - 1, Lp - 1 + n))
-        lg, rec = self.ref.forward(rows, edits=edits(Lp) if callable(edits) else edits, start=start, x0=x0,
-                                   want=want, keep=keep)
+        lg, rec = self.forward(rows, edits(Lp, rows.shape[1]) if callable(edits) else edits, start=start, x0=x0,
+                               want=want, keep=keep)
         self.forwards += 1
         if self.fast:                                                  # final-norm rows: row b n + j
             s = self.token_logprobs(rows[:, Lp:].reshape(-1)).reshape(len(rows), n).sum(-1)
@@ -286,8 +325,8 @@ class Model:
 
     def loss(self, text, edits=None):
         ids = S.text_ids(self.tok, text)
-        lg, _ = self.ref.forward(np.asarray(ids)[None], edits=edits(1) if callable(edits) else edits,
-                                 want=list(range(len(ids) - 1)))
+        lg, _ = self.forward(np.asarray(ids)[None], edits(1, len(ids)) if callable(edits) else edits,
+                             want=list(range(len(ids) - 1)))
         self.forwards += 1
         if self.fast:
             return float(-self.token_logprobs(np.asarray(ids[1:])).mean())
@@ -299,7 +338,7 @@ class Model:
         from tern import intref_head2 as H2
         rows = self.rows(it)
         Lp, n = len(it["prompt"]), len(it["cands"][0])
-        self.ref.forward(rows, want=list(range(Lp - 1, Lp - 1 + n)))
+        self.forward(rows, want=list(range(Lp - 1, Lp - 1 + n)))
         fast = self.token_logprobs(rows[:, Lp:].reshape(-1))
         full = self.full_head(self.cap["fq"], self.cap["fa"])          # H2.logprobs (lens/inspector.hybrid_head)
         want = full[np.arange(len(fast)), rows[:, Lp:].reshape(-1)] / P.Q16
@@ -308,23 +347,22 @@ class Model:
 
 
 def unit_edits(units, alpha):
-    """Edits turning up units [(layer, unit)] by alpha at every position (clamped to the int8 range)."""
+    """Edits turning up units [(layer, unit)] by alpha at every position (clamped to the int8 range): the block :=
+    clip(rint(codes alpha), +-127), declarative (docs/lens_tern.md)."""
     by = {}
     for l, u in units:
         by.setdefault(l, []).append(int(u))
-
-    def scale(v):
-        return np.clip(np.rint(v * alpha), -CLIP, CLIP).astype(I64)
-    return {f"{l}.hidden": [(slice(None), slice(None), us, scale)] for l, us in by.items()}
+    return [{"site": f"{l}.hidden", "cols": us, "op": "scale", "alpha": float(alpha), "clip": CLIP}
+            for l, us in by.items()]
 
 
 def steer_edits(vec, strength):
-    """Edits adding a steering vector's ints from the last prompt position on (as lens/steer.py)."""
+    """Edits adding a steering vector's ints from the last prompt position on (as lens/steer.py), saturating at
+    +-(2^31 - 1): a function of (the prompt's length Lp, the rows' length T)."""
     w = vec.ints(strength)
 
-    def f(Lp):
-        return {f"{vec.layer}.resid": [(slice(None), slice(Lp - 1, None), slice(None),
-                                        lambda v: np.clip(v + w, -(2 ** 31 - 1), 2 ** 31 - 1))]}
+    def f(Lp, T):
+        return [{"site": f"{vec.layer}.resid", "pos": list(range(Lp - 1, T)), "op": "add", "values": w}]
     return f
 
 
@@ -341,6 +379,8 @@ def main():
     ap.add_argument("--out", default=None)
     ap.add_argument("--screen-top", type=int, default=40, help="units kept by each screen, per family")
     ap.add_argument("--limit", type=int, default=0, help="items per family (a smoke run; 0: all)")
+    ap.add_argument("--engine", choices=("numpy", "tern", "auto"), default=None,
+                    help="the reference forward (default: $LENS_ENGINE, else auto: tern)")
     ap.add_argument("--family", choices=("agentic", "genius"), default=None, help="search this family's units only "
                     "(both families' test items are still scored): run one process per family in parallel")
     a = ap.parse_args()
@@ -355,7 +395,7 @@ def main():
         log.write(json.dumps(r) + "\n")
         log.flush()
 
-    m = Model(a.ckpt)
+    m = Model(a.ckpt, engine=a.engine)
     tok, NL, F2 = m.tok, m.NL, m.F2
     its = items(tok)
     if m.fast:

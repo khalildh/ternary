@@ -179,10 +179,13 @@ def ref_of_int(M):
 
 
 def reference(backend):
-    """The hookable forward with the hidden site of a backend's model (kept on the backend)."""
+    """The hookable forward with the hidden site of a backend's model (kept on the backend). Always numpy (the base is
+    lens/patching.py reference(backend, "numpy")): the hook decides what to zero from the activations a layer receives
+    after the ablations upstream (and from the codes' scales, the L.act site), which the tern forward's declarative
+    edits can't express in one forward."""
     ref = getattr(backend, "_weak_ref", None)
     if ref is None:
-        base = P.reference(backend)
+        base = P.reference(backend, "numpy")
         if base.kind == "int":
             ref = IntRefH(base.M, base.max_len)
         else:
