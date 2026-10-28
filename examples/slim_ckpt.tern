@@ -10,15 +10,16 @@
 # .tacc / .tst / .tr2*) is dropped. pack writes
 #   NAME.t5        W8 as packed trits (5 per byte, tern/storage.py) when every W8 is -1, 0 or +1 (trit E)
 #   NAME.w8.npy    W8 as int8 otherwise (|W8| <= 127 checked: never saturated)
-#   NAME.e.npy, the gains, and the run's cfg.npy / groups.npy / qlevels.npy / rope.npy / window.npy / diffusion.npy /
-#                  tokenizer.json:
+#   NAME.e.npy, the gains, and the run's cfg.npy / groups.npy / qlevels.npy / rope.npy / ropeint.npy / window.npy /
+#                  diffusion.npy / tokenizer.json:
 #                  copied byte for byte
 # unpack writes P = W8 << 8 as int16 NAME.npy, for which rshr(P, 8) = (256 W8 + 128) >> 8 = W8 exactly, and copies the
 # rest. The output directories must exist (the driver scripts/slim_ckpt.py makes them).
 
 import hybrid_int_model as HM
 
-let RUN_FILES = ["cfg.npy", "groups.npy", "qlevels.npy", "rope.npy", "window.npy", "diffusion.npy", "tokenizer.json"]
+let RUN_FILES = ["cfg.npy", "groups.npy", "qlevels.npy", "rope.npy", "ropeint.npy", "window.npy", "diffusion.npy",
+                 "tokenizer.json"]
 
 fn copy_file(src, dst) {
     if ends_with(src, ".json") | ends_with(src, ".txt") {

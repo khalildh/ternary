@@ -442,7 +442,7 @@ def trace_hybrid(cfg, par, ids):
     from tern import intref_train as RT
     T = len(ids)
     c = IH.Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, 1, T, cfg.CQ, D0=cfg.D0, NG=getattr(cfg, "NG", 0))
-    tr = IH.Trainer(c, par, **IH.ckpt_kw(cfg))
+    tr = IH.Trainer(c, par, **IH.ckpt_kw(cfg, c.T))
     tok = np.asarray(ids, np.int64)
     f = tr.forward(tok, np.zeros(T, np.int64))
     xs = [Ly["x"] for Ly in f["layers"]] + [f["x"]]

@@ -272,11 +272,11 @@ Notation: Qf = value · 2^f; `rshr(v, s)` = (v + 2^(s−1)) >> s (floor shift, t
 | residual stream x, x_m | int32 Q16 | embedding: rshr(E8[tok]·e, 16) |
 | norm outputs h, h_m, h_f | int8 per row (absmax) + unit a (Q24) | `intref_train.inorm` (isqrt RMS, ε = 1e-5) |
 | q, k, v | int32 **Q12**, clamped to ±(2^20 − 1) (±256) | rshr(acc·rshr(a·e, 24), 20), acc = h8·W8ᵀ (int8 × int8, exact) |
-| RoPE | Q14 cos / sin table (T, DH/2, 2), MLX's halves | rshr(x1 c − x2 s, 14), clamped ±(2^20 − 1) |
+| RoPE | Q14 cos / sin table (T, DH/2, 2), MLX's halves; libm's, or integer (`rope_int=1`, "Integer RoPE tables") | rshr(x1 c − x2 s, 14), clamped ±(2^20 − 1) |
 | ternary k̂, v̂ | int32 Q12 values ±s / 0 per head vector | S1 = Σ\|z\|, keep 2·DH·\|z\| > S1 (exact; MLX: \|z/s\| > 0.5), s = round(S1/DH) |
 | scores | Q16 int64 | rshr((q·k̂)·isq, 23), isq = isqrt(2^30 / DH) |
-| attention probabilities | Q15 (int32) | integer causal softmax: iexp (Q30), exact division |
-| attention output O | int32 Q16, then int8 per row + unit (max << 8)/127 (Q24) | rshr(p·v̂, 11) |
+| attention probabilities | Q15 (int32); the decoders' `pbits=N`: QN on the global heads | integer causal softmax: iexp (Q30), exact division |
+| attention output O | int32 Q16, then int8 per row + unit (max << 8)/127 (Q24) | rshr(p·v̂, 11) (QN: rshr(p·v̂, N − 4)) |
 | code projections p | int32 Q16, clamped ±(2^24 − 1) | rshr(acc·rshr(a·e, 24), 16) |
 | codes x, y | int8 per half-row (absmax of p on the levels −CQ..CQ; CQ = 127, or cfg's `codeq`) + unit ac (Q32) = max\|p\|·2^32 / (CQ·n) | n = isqrt(Σp² + 4295) (Q16, the l2norm's √(Σp² + 1e-6)): the l2norm is only a unit |
 | pair code x ⊗ y | int16 = x8·y8 (exact, \|·\| ≤ CQ²), unit a_xy = rshr(ac_x·ac_y, 24) (Q40) | as two int8 limbs (hi = rshr(·, 7), lo) for the matrix units; CQ ≤ 45: one half each ([below](#codes-of-45-levels-codeq)) |
@@ -323,8 +323,8 @@ recomputed attention adds each query chunk's part (`attn_fin`). No other shift o
 The Q15 probabilities: a uniform row over T keys has p = 2^15/T ± ½ per key (32 at 1024, 8 at 4096, 4 at 8192) and a key
 below 2^-16 rounds to 0, so the rounding moves O by about 2^-15·√(T/12)·|v|: ~0.9 % of a uniform row's |O| (~|v|/√T) at
 1024 (about the int8 quantization of O that follows), ~3.6 % at 4096, ~7 % at 8192. Peaked rows (most heads) lose far
-less, and the decoder computes these same Q15 integers at any length (its YaRN runs hold the trained-range loss to 8192
-positions, below), so the format is kept: a finer probability for long windows would change the decoder's integers too.
+less. Training keeps Q15; the decoders can read the global heads at QN instead (`pbits=`, "Long contexts" below:
+inference only, every integer at N = 15 the trained one).
 With CQ ≤ 45 the pair code runs in one pass: terms \|xy·C8\| ≤ 2025·127 < 2^18, flushed every 64 terms (< 2^24),
 int32 sums of at most 8192 terms (< 2^31: F² ≤ 8100, d768 F80: 6400; the dC GEMM's K split covers ≤ 8192 tokens). CQ
 enters the bounds through the units: ac ≤ 2^32/CQ, a_xy ≤ 2^40/CQ², so the cube's row factor a'·e < 2^63 needs CQ ≥ 30
@@ -1268,13 +1268,70 @@ GPU batch (`prefill=0`); now it runs in chunks of rows ("Batched prefill" below)
 (d768 L12 H8: 19.2 KB per position, 157 MB at 8192), 2 · NL · Tmax · (D / 2 + 4H) packed (10 KB, 82 MB: "The packed
 cache" below), plus the scores 8 H Tmax bytes.
 
+**Probabilities past the trained length (`pbits=N`).** Q15 rounds a long flat row badly: on next6-l8's global heads
+(`scripts/research/ctx256k.py`) the mass lost to rounding grew 0.13 % (2K) → 1.1 % (8K) → 2.1 % (16K) and O's relative
+error against the unrounded softmax 0.2 % → 1.6 % → 3.6 %. `pbits=N` (15..26; `auto`: 15 + ⌈log2(tmax / 1024)⌉, at
+most 24, Q23 at 256K) computes the global heads' p = ((e << N) + Ss/2) // Ss and O = rshr(Σ p v̂, N − 4) (the same
+Q16 O); local heads (a window of ≤ 512 keys) stay Q15. Default 15: every integer as trained. The spec
+(`tern/intref_hybrid_decode.py` `Decoder(pbits=)`, `IH.attend` / `probs` / `attend_3pass` with `cfg.pbits`:
+`IH.with_pbits`, `head_bits`, `qprobs`; the backward asserts N = 15), the tern CPU step and block (`cpu_step`,
+`cpu_block`: p = (e·2^N + Ss/2) // Ss, O = rshr(Σ p v̂ · 2^(pb − N), pb − 4), exact as rshr(a·2^k, s + k) = rshr(a, s))
+and every GPU attention kernel (`hbits`: `dn_attn`, `dn_apv` + `dn_aout`, `dec_attn`, `pf_pv` / `pf_rcv` + `pf_out`;
+the kernels writing PART scale a local head's sums by 2^(N − 15) so `dn_aout` / `pf_out` shift by N − 4 for every
+head). Bounds (N ≤ 26, T ≤ 2^22):
+
+| integer | bound | N = 24, T = 2^18 |
+|---|---|---|
+| e << N (e ≤ 2^30) | 2^(30 + N) | 2^54 |
+| a row's mass Σ p_j | 2^N + T/2 | 2^24.01 |
+| O = Σ p_j v̂_j (\|v̂\| ≤ 2^20) | (2^N + T/2)·2^20 | 2^44 |
+| the GPU's int32 limb sums Σ (p s' >> 16)·\|n'\| (s'·\|n'\| ≤ \|v̂\| ≤ 2^20) | (2^N + T/2)·2^4 < 2^31 | 2^28 |
+| a local head's PART scaled by 2^(N − 15) | (2^15 + W/2)·2^20·2^(N − 15) | 2^44 |
+| `pf_rcv`'s matrix sums: p s' (< 2^(N + 20)) in pieces of pw = 19 − bits(KVQ) bits, 32 terms × \|level\| ≤ 13 | < 2^24 per piece, ⌈(N + 20)/pw⌉ pieces | 3-4 pieces |
+| `pf_rcv`'s float32 quotient estimate | off by ≤ 2^(N − 23), corrected by `divf`'s loops | exact |
+| the spec's `IH.mm` float64 carrier | max\|p\|·max\|v̂\|·K < 2^53, else int64 | int64 |
+
+The two-limb plan for float matrix units (split p into hi / lo, two multiply-accumulates against the same V tile,
+combined in int64 at the flush) is what `pf_rcv` already does generically: its p·s' runs in as many pw-bit pieces as
+the tile's largest needs (`apiece`, `mag`), so a wider N costs at most one more piece; every other decoder kernel is
+integer ALU code (int32 limbs ph = p s' >> 16, pl, as above). The trainer's `softmax` / `attn_v` (uint16 P) are not
+decoder paths and keep Q15. Tested (`tests/test_longctx.py`) in the interpreter's kernel simulation against the spec bit
+for bit at N = 15, 21, 22 (dn_attn, attn_split, dec_attn at 33 rows, the batched prefill stored / recomputed /
+quantized queries, local + global heads); the Metal build and on-device runs need a Mac:
+`uv run pytest -q tests/test_longctx.py tests/test_hybrid_decode.py tests/test_hybrid_window.py` there
+(`test_compiled_pbits*`: the compiled `hybrid_int_gen` with `pbits=21` / `22` on the device against the reference).
+
+**Integer RoPE tables (`rope_int=1`).** Every implementation built the Q14 tables from libm's cos / sin / exp / log in
+float64, and libms may round differently (macOS vs glibc; arguments p·θ up to 2.6e5 rad at 256K). `tern/intref_rope.py`
+defines them in integers only and `tern/std/ropeint.tern` (`import ropeint`: `tables`, `hash`, `phis`, `mag`) computes
+the same integers: the frequencies in turns per position φ_j = θ'_j/(2π) in Q60 (exp, ln by series on int128 tensors;
+YaRN's blend and q's temperature in Q60 / Q40), the angle's reduction mod 2π a mask ((p·φ) mod 2^60, exact in int64),
+cos / sin from a 4096-sector table (Q40) and a Taylor step, rounded to Q14 (error ≲ 2^-37 per entry: an entry differs
+from the correctly rounded one only within ~2^-24 of a half). Against libm (glibc) at DH 96: 0 differences in the plain
+table at 256K positions (25M entries) and in YaRN 8192/1024 at 16K; YaRN 256K/8192: 2 of 25M q entries off by one,
+both near-ties (one each side wrong against exact decimal values; `scripts/research/ropeint_diff.py`). Gated: a run
+records `RUN/ropeint.npy = [1]` (`hybrid_int_train rope_int=1`; resume, branch, `from=`, `eval` read it); the decoders
+(`hybrid_int_gen rope_int=`, `Dec.new_opts` o[6], `intref_hybrid_decode.load_params` → `cfg.ropeint`, `ckpt_tables`,
+`ckpt_kw`, modelbench) use the integer tables when it is there or asked, libm's otherwise (every existing checkpoint:
+bit for bit). The guard: `ropeint.hash` / `intref_rope.table_hash` = (h(k)·1000003 + h(q)) mod (2^31 − 1), h(t) = Σ_i
+t_i (i + 1) mod (2^31 − 1), printed by `hybrid_int_gen` (`rope_hash=`) and the trainer's `eval` / `rope_int=1` runs:
+two machines with equal hashes have equal tables. The GPU reads the same host-built tables.
+
 RoPE past the trained window: the plain table extrapolates; `rope=yarn yarn=L` (default L = `tmax`) uses YaRN's
 table for a target length L (`tern/intref_hybrid_decode.py` `rope_tables`, the same floats in `Dec.new_rope`): θ_j =
 10000^(−2j/DH), s = L / T, r_j = T / (2π / θ_j), g_j = clip((r_j − 1) / 31, 0, 1), θ'_j = (1 − g_j) θ_j / s + g_j θ_j
 (the fast dimensions kept, the slow ones interpolated); k uses round(cos / sin(p θ'_j) · 16384) (Q14, as the plain
 table), q the same angles with magnitude 16384 (0.1 ln s + 1)² (the attention temperature, on q only: k is quantized
 per head vector). q and k then have tables of their own (`rope_tern` / `dn_attn` / `dn_asc` take both; the default
-passes one table twice and is unchanged).
+passes one table twice and is unchanged). A YaRN checkpoint (`rope.npy` = [T0, L]) past its L: YaRN's tables for L
+break right past L (next6-l8, L 8192: passkey wrong even 1.6K back; with L = 16384 2/3 at 16K), so with `tmax` > L
+the decoders take L = `tmax` over the same T0 (`IH.yarn_at`: `hybrid_int_gen` with a note, `ckpt_tables`, the
+reference `Decoder`'s default, `yarn_kw(cfg, T)` / `ckpt_kw(cfg, T)`, the chat engine's reference backend, the
+trainer's `eval seq=` past L); within L the tables are the checkpoint's bit for bit, and an explicit `yarn=` wins.
+modelbench's longctx keeps its labelled modes (`own`: the checkpoint's L at every T, `yarn`: L = T). Every line of
+`hybrid_int_gen` that reports numbers (`score`, `check`, `metrics`) ends with the tables used: `rope=plain`,
+`yarn:L/T0` (`:stretched` when L came from `tmax`), `rope_tables=libm|int`, `rope_hash=`, `pbits=`; `eval` prints an
+`eval tables:` line.
 
 Tests (`tests/test_hybrid_decode.py`): 1100 positions on the small models, CPU and GPU (1, 6 and 33 rows) == the
 reference decoder; the split attention at short contexts (`split=N`, one to three chunks) == the training forward,

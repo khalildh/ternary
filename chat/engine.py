@@ -438,8 +438,9 @@ class HybridRefBackend:
         prompt = list(prompt)[max(0, len(prompt) - (T - 1)):]
         tq = HD.q16(f"{float(params.temp):.6f}")
         seed = hybrid_seed(params)
-        dec = HD.Decoder(self.cfg, self.par, thr=self.thr, yarn=self.yarn, yarn_t0=self.yarn_t0, qlevels=self.qlevels,
-                         window=self.window)
+        # yarn=None: the checkpoint's tables (cfg.yarn, cfg.ropeint of load_params; past its YaRN length L = tmax,
+        # IH.yarn_at), as hybrid_int_gen
+        dec = HD.Decoder(self.cfg, self.par, thr=self.thr, qlevels=self.qlevels, window=self.window)
         t0 = time.perf_counter()
         for t in prompt:
             logits = dec.step([t])[0]
