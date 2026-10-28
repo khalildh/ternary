@@ -334,6 +334,7 @@ fn setup_teacher(c: HM.Cfg, seed) {
     # two-level one with the same map (HM.kl2)
     let tng = tc.NG
     if c.NG > 0 & tng == 0 { tc = with_ng(tc, c.NG) }
+    if c.GT > 0 & tc.GT == 0 { tc = HM.with_gate(tc, 1) }      # (an ungated teacher: zero gates, exactly it)
     let a = to_ints(HM.cfg_vec(tc))
     let b = to_ints(HM.cfg_vec(c))
     let same = len(a) == len(b)
@@ -387,7 +388,7 @@ fn groups_file(dir) {
 }
 # c with NG groups (cfg's 12th entry)
 fn with_ng(c: HM.Cfg, ng) -> HM.Cfg {
-    return HM.cfg_of(tensor([c.V, c.D, c.NL, c.H, c.F, c.KVQ, c.B, c.T, c.CQ, c.DI, c.D0, ng], "int64"))
+    return HM.with_gate(HM.cfg_of(tensor([c.V, c.D, c.NL, c.H, c.F, c.KVQ, c.B, c.T, c.CQ, c.DI, c.D0, ng], "int64")), c.GT)
 }
 # the map of a two-level model from file gf (HM.set_groups), checked against c (NG 0: c gets the map's group count)
 fn use_groups(c: HM.Cfg, gf) -> HM.Cfg {
@@ -399,6 +400,23 @@ fn use_groups(c: HM.Cfg, gf) -> HM.Cfg {
     if c.NG == 0 { c2 = with_ng(c, ng) }
     HM.set_groups(c2, g)
     return c2
+}
+# gate=1: per-head output gates (docs/integer_hybrid.md "Per-head output gate"; cfg's 13th entry): a new run gets
+# them, from= / init= an ungated model zero gates (the same integers at step 0: the retrofit); a gated run keeps them
+# (gate=0 cannot drop them). kept: a resume / branch (cfg.npy as it is). Writes RUN/cfg.npy when it changes c.
+fn gate_opt(c: HM.Cfg, run, kept: logic) -> HM.Cfg {
+    let g = opt("gate", "")
+    if g != "" & g != "0" & g != "1" { panic(format("gate={}: 0 or 1", g)) }
+    if g == "0" & c.GT > 0 { panic("gate=0: the model has output gates (cfg GT = 1)") }
+    if g == "1" & c.GT == 0 {
+        if kept { panic("gate=1: a resume / branch keeps its model (start a new run with from=)") }
+        let c2 = HM.with_gate(c, 1)
+        if run != "" { save_tensor(run + "/cfg.npy", HM.cfg_vec(c2)) }
+        print("attention: per-head output gates (zero-initialized)")
+        return c2
+    }
+    if c.GT > 0 & run != "" { print("attention: per-head output gates") }
+    return c
 }
 # a state directory's map (dir/groups.npy or its run's), for a model with NG > 0
 fn setup_groups(c: HM.Cfg, dir) {
@@ -480,6 +498,11 @@ fn load_params(c: HM.Cfg, dir, seed, opt: logic) -> HM.Params {
             push(mats, HM.init_grp(c, mats[0], seed))
             continue
         }
+        if c.GT > 0 & i >= HM.nbase(c) & -file_exists(p + ".npy") {   # an ungated model: zero gates (exactly it)
+            if i == HM.nbase(c) { print(format("{}: no output gates, zero gates (the ungated model exactly)", dir)) }
+            push(mats, HM.init_gate(c, i - HM.nbase(c), seed))
+            continue
+        }
         let m = HM.mat_of(load_tensor(p + ".npy", "int16", 2), load_tensor(p + ".e.npy", "int64", 1),
                           HM.rseed(seed, mat_k(c, i)))
         if opt {
@@ -501,6 +524,7 @@ fn load_params(c: HM.Cfg, dir, seed, opt: logic) -> HM.Params {
 }
 fn mat_k(c: HM.Cfg, i) {
     if i == 0 { return 0 }
+    if c.GT > 0 & i >= HM.nbase(c) { return HM.rule_k(c, "g", i - HM.nbase(c)) }
     if c.NG > 0 & i == HM.hi(c) { return HM.rule_k(c, "grp", 0) }
     if c.DI > 0 & i == HM.pi(c) { return HM.rule_k(c, "proj", 0) }
     return HM.rule_k(c, HM.mat_kind(i), fdiv(i - 1, 4))
@@ -961,7 +985,7 @@ fn diffusion_save(run) {
 
 # c with the image feature width di (cfg's 10th entry)
 fn with_di(c: HM.Cfg, di) -> HM.Cfg {
-    return HM.cfg_of(tensor([c.V, c.D, c.NL, c.H, c.F, c.KVQ, c.B, c.T, c.CQ, di, c.D0, c.NG], "int64"))
+    return HM.with_gate(HM.cfg_of(tensor([c.V, c.D, c.NL, c.H, c.F, c.KVQ, c.B, c.T, c.CQ, di, c.D0, c.NG], "int64")), c.GT)
 }
 
 # YaRN's RoPE (rope=yarn yarn=L yarn_base=T0: the decoder's tables for the target length L of a model trained on T0
@@ -1136,7 +1160,7 @@ if mode == "steps" {
     let warm = parse_int(arg(4, "1"))
     let seed = parse_int(arg(5, "0"))
     let lr = parse_int(arg(6, str(HM.LR)))
-    let c = HM.cfg_of(load_tensor(dir + "/cfg.npy", "int64", 1))
+    let c = gate_opt(HM.cfg_of(load_tensor(dir + "/cfg.npy", "int64", 1)), "", false)
     let ry = yarn_of(c, "", c.T)
     if len(ry) == 2 { HM.set_yarn(ry[0], ry[1]) }
     setup_groups(c, dir)                                # (a two-level head: DIR/groups.npy)
@@ -1380,6 +1404,7 @@ fn train(run) {
         save_tensor(run + "/groups.npy", HM.groups())
         print(format("two-level head: {} groups of {} tokens ({})", c.NG, fdiv(c.V, c.NG), gf))
     }
+    c = gate_opt(c, run, have | branch != "")
     let N = c.B * c.T
     let tokens = parse_int(opt("tokens", "2000000"))
     let steps = fdiv(tokens + N - 1, N)
@@ -2026,7 +2051,7 @@ if mode == "merge" {
     let clipped = 0
     for i in 0..HM.n_mats(c) {
         let name = mat_name(c, i)
-        let k = HM.mat_kind(i)
+        let k = HM.mat_kind_c(c, i)
         let g = "att"
         if i == 0 | name == "grp" { g = "emb" } else if name == "proj" { g = "proj" } else if k == "xy" | k == "C" { g = "ffn" }
         let r = merge_mat(out, base, a, b, name, parse_int(opt(g, "50")))
@@ -2055,7 +2080,7 @@ if mode == "merge" {
 # layers l0..l1-1 of a checkpoint as a model of its own (cfg NL = l1 - l0, batch B): E, those layers' matrices and
 # gains, the final norm (parameters only)
 fn sub_cfg(c: HM.Cfg, nl, B) -> HM.Cfg {
-    return HM.cfg_of(tensor([c.V, c.D, nl, c.H, c.F, c.KVQ, B, c.T, c.CQ, 0, c.D0, c.NG], "int64"))
+    return HM.with_gate(HM.cfg_of(tensor([c.V, c.D, nl, c.H, c.F, c.KVQ, B, c.T, c.CQ, 0, c.D0, c.NG], "int64")), c.GT)
 }
 fn load_mat(p) -> HM.Mat { return HM.mat_of(load_tensor(p + ".npy", "int16", 2), load_tensor(p + ".e.npy", "int64", 1), 0) }
 fn load_sub(dir, l0, l1) -> HM.Params {
@@ -2067,6 +2092,9 @@ fn load_sub(dir, l0, l1) -> HM.Params {
     }
     push(gains, HM.gain_of(load_tensor(dir + "/gf.npy", "int64", 1), 0))
     if file_exists(dir + "/grp.npy") { push(mats, load_mat(dir + "/grp")) }      # (a two-level head's group scorer)
+    if file_exists(format("{}/{}.g.npy", dir, l0)) {                               # (the output gates)
+        for l in l0..l1 { push(mats, load_mat(format("{}/{}.g", dir, l))) }
+    }
     return HM.params(mats, gains)
 }
 fn jkv(k, v) { return "\"" + k + "\": " + v }

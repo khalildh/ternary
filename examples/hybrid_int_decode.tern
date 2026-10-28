@@ -436,7 +436,7 @@ fn new_opts(c: HM.Cfg, P: HM.Params, R, Tmax, gpu: logic, o: list[int]) -> Dec {
                 push(PW, zeros("int32", [1, 1]))
                 continue
             }
-            if sp & i > 0 & HM.mat_kind(i) == "C" {
+            if sp & i > 0 & HM.mat_kind_c(c, i) == "C" {
                 # the sparse cube reads C^T's rows (dn_cube_sp), not the dense words
                 let WT = contiguous(transpose(W))
                 let cw = zeros("int32", [c.F * c.F, c.D / 4])
@@ -448,7 +448,7 @@ fn new_opts(c: HM.Cfg, P: HM.Params, R, Tmax, gpu: logic, o: list[int]) -> Dec {
             let rows = shape(W)[0]
             let cols = shape(W)[1]
             let seg = cols
-            if i > 0 & HM.mat_kind(i) == "C" { seg = c.F }
+            if i > 0 & HM.mat_kind_c(c, i) == "C" { seg = c.F }
             let kw = HM.cdiv(cols, seg) * HM.cdiv(seg, 4)
             let pw = zeros("int32", [rows, kw])
             launch(K.dn_pack, HM.cdiv(rows * kw, 256), W, pw, rows, cols, seg, kw)

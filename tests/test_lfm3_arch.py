@@ -280,6 +280,49 @@ def test_zero_gates_are_ungated(tmp_path):
     assert (p2["1.g"] == 0).all() and p2["1.g"].shape == (2, 32)
 
 
+def gated_dir(tmp_path, cfg, seed):
+    """make_dir's model with GATE in cfg.npy (zero gates from from_float)."""
+    d = make_dir(tmp_path / "m", cfg=cfg, batches=3, seed=seed)
+    return d
+
+
+def gated_spec(d, steps, **kw):
+    cfg = IH.Cfg.load(d)
+    cfg.GATE = 1
+    tr = IH.Trainer(cfg, IH.from_float(cfg, np.load(d / "params.npy")), seed=0, steps=10, warmup=2, **kw)
+    toks, tgts = np.load(d / "tok.npy"), np.load(d / "tgt.npy")
+    lines = []
+    for s in range(steps):
+        i = tr.step(toks[s % len(toks)], tgts[s % len(tgts)])
+        lines.append(f"step {s + 1} loss {i['loss']} sat {i['sat']} {i['sat_fwd']} {i['sat_g']} gmul {i['gmul']} "
+                     f"clips {i['clips']}")
+    return lines, tr.state()
+
+
+# (device, cfg, windows, tern options, spec options)
+GATE_TRAIN = [
+    ("cpu", [70, 32, 2, 2, 6, 4, 2, 20], None, [], {}),
+    ("cpu", [70, 32, 2, 2, 6, 1, 2, 20], [[0, 4], [0, 0]], ["rope_glob=partial", "rope_glob_theta=1000000", "qlevels=4"],
+     dict(rope_glob=RG["partial"], qlevels=4)),
+]
+
+
+@pytest.mark.parametrize("device,cfg,heads,extra,kw", GATE_TRAIN, ids=["cpu", "cpu-win-partial-q4"])
+def test_gate_trainer(tmp_path, device, cfg, heads, extra, kw):
+    """gate=1 trained 3 steps (the gates move off zero after the first): the tern trainer's step lines and every state
+    array (the gates' too) equal the spec's."""
+    d = gated_dir(tmp_path, cfg, 44)
+    if heads is not None:
+        win = IH.window_layout(cfg[2], cfg[3], heads=heads, sinks=1)
+        np.save(d / "win.npy", win)
+        extra = extra + [f"window_heads={d / 'win.npy'}"]
+        kw = dict(kw, window=win)
+    lines, state = gated_spec(d, 3, **kw)
+    assert np.abs(state["0.g"]).max() > 0
+    assert tern_steps(d, 3, device, extra + ["gate=1"]) == lines
+    check_state(state, d / "tern")
+
+
 def test_gate_decoder_is_the_forward(ck):
     """A gated model (random gates) and rope_glob: the spec decoder (steps, prefill) == the training forward."""
     cfg, par = HD.load_params(str(ck))
