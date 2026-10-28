@@ -81,7 +81,8 @@ Reading:
 - **The distilled writes are less specific than rome's.** Bleed 0.63 and unrelated KL 0.07 against 0 and 0.043.
   rome's solve weighs the change by the text keys' second moment; a KL on a few dozen contrast prompts and 16 text
   windows constrains much less.
-- **Paraphrases suffer.** 0.01: the sleep set has the exact prompt and 3 training prompts per fact.
+- **Paraphrases are low** (0.01 at 100 edits), but so are plain editing's at this scale (0.05 at 100; 0.07 at 60
+  on this setup): rome's paraphrase transfer (0.33 at 10 edits) fades as edits accumulate, sleep or not.
 
 ## Sleep every 10 edits, and the locality term
 
@@ -123,7 +124,7 @@ bleed (0.19 vs 0).
 The paper's second stage (REM): the model writes its own training data about what it just learned, the most useful
 samples are selected, and the sleep trains on them. In the paper it is what serves knowledge incorporation and
 few-shot learning; its continual-learning and long-context results use consolidation alone (its section 4.1). Here
-it targets the weakest number above, paraphrases. `--dream M` (`sleep.dream`):
+it was meant to target paraphrases (low in every run above). `--dream M` (`sleep.dream`):
 
 1. **Dreams.** The teacher samples M continuations (24 tokens, temperature 0.8) per fast fact. `free` seeds are
    open prompts about the subject ("Facts about X:", "A travel guide to X.", ...: the answer is not in the prompt).
@@ -144,12 +145,28 @@ and the selection enriches them: 17 of 32 kept (53 %) against 24 % of all, 26 of
 |---|---:|---:|---:|---:|---:|---:|
 | 3 fixed phrasings (above) | 0.67 | 29/45 | 0.06 | 0.19 | 0.67 | 0.083 |
 | + recall dreams (8 per fact, 5 kept) | 0.60 | 27/45 | 0.06 | 0.44 | 0.56 | 0.082 |
-| 13 fixed phrasings, no dreams | AUG13 |
+| 13 fixed phrasings, no dreams | 0.50 | 21/45 | 0.04 | 0.19 | 0.56 | 0.069 |
+| no sleep | 0.43 | 11/45 | 0.07 | 0.00 | 0.33 | 0.025 |
 
-At 30 edits: dreams 0.77 / para 0.06 / bleed 0.25 / unrel KL 0.044 against 0.73 / 0.03 / 0.31 / 0.041 (within one
-seed's noise).
+Held-out Δ at 60 edits: 3 phrasings +0.042, dreams +0.053, 13 phrasings +0.040 (no sleep +0.034).
 
-DREAMREAD
+At 30 edits (exact / para / bleed / unrel KL): 3 phrasings 0.73 / 0.03 / 0.31 / 0.041, dreams 0.77 / 0.06 / 0.25 /
+0.044, 13 phrasings 0.70 / 0.07 / 0.31 / 0.039: within one seed's noise.
+
+**Dreaming does not help here.** Paraphrases stay at 0.04-0.07 in every configuration, no sleep included, and the
+recall dreams more than double the bleed at 60 edits (0.44 against 0.19): they tie the edited city to loose "capital"
+text ("Paris is the capital of Italy, but the capital of Paris is also ..."), which leaks to other countries. More
+fixed phrasings do not help either (the control: 0.50 exact, 0.04 para). So the bottleneck for paraphrases is not
+the sleep's data. The slot reads layer 9's pair codes, and a phrasing it was not trained on gives the subject
+different codes there; what the edit and the slot both lack is a subject representation shared across phrasings,
+which more data at the slot cannot create.
+
+Why the paper's dreaming works and this does not: its dreams come from 1-8B models that can restate and reason
+about a passage, and its knowledge-incorporation task trains on the passage's own text. Here the teacher is a 114M
+model whose new fact exists only as a rank-limited edit that fires on near-template prompts: its free dreams never
+mention the fact (0/40), and its recall dreams restate it in the template contexts the sleep set already covers.
+The RL imitation term was not tried; it aligns the student's sampling with the teacher's, which transfer already
+does nearly losslessly here (each sleep keeps 7-10 of 10).
 
 ## What it implies
 
@@ -168,8 +185,9 @@ DREAMREAD
   argument from these runs for the router of next_pretraining.md's "Mixture of experts".
 - **Contrast prompts are necessary but limited.** Without them the slot learns the relation, not the facts. With
   them, bleed falls to 0.19-0.31, but they are a handful of subjects against a key space the slot cannot tell apart.
-- **Paraphrases are lost.** The sleep set holds 4 phrasings per fact; rome's write generalizes to some unseen
-  phrasings (0.33 at 10 edits), the distilled copy mostly does not (0.03-0.12).
+- **Paraphrases are not a sleep problem, and dreaming does not fix them.** Every configuration, plain editing
+  included, is at 0.04-0.09 by 60 edits; neither model-generated dreams nor 13 fixed phrasings raise it, and dreams
+  add bleed. The limit is where facts are stored (phrasing-specific pair codes), not the sleep's data.
 
 ## Next
 
@@ -178,6 +196,9 @@ DREAMREAD
   instead of KL by gradient. Likely more specific and far cheaper than 60 KL steps.
 - Routed slots: a slot that reads only the tokens whose keys it was written for (a gate on the slot's columns, as
   the "dense -> experts by partition" table, or real MoE experts).
-- The paper's other half, dreaming, and its RL imitation term: not tried.
+- Dreaming with a stronger teacher: dreams generated by a larger model (or the chat model) about the fact, and
+  edits keyed to a subject representation shared across phrasings (an earlier layer, or the subject's own tokens),
+  so that a paraphrase reaches the same slot.
+- The paper's RL imitation term: not tried.
 - On the Mac: the same runs at 300 edits (`python -m edit.run_sleep --sleep-every 10 --n 300 --slots 30`), and
   more than one seed.
