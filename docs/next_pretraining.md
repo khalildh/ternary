@@ -551,19 +551,29 @@ better, 5.8 sd**. The decomposition is exact:
       B gains from the 1.552 extra token-doublings it buys ..... 0.1879   (0.121 / doubling, measured)
       net to the shallow model ................................. 0.0634
 
-At a one-hour budget, **tokens beat depth -- and only at a one-hour budget.** The deep slope has since been
-measured and it is **22 % steeper**: d256 L16 goes 5.2171 -> 4.9771 over the same 1.552 doublings, which is
-0.1546 per doubling against the shallow model's 0.1263 (difference +0.0283 +- 0.0096, 3.0 sd). The 0.063 is
-therefore not a fixed gap; it closes at 0.0283 per doubling of wall-clock. Extrapolating B to D-WALL's 11402 s
-(217M tokens) puts it at ~4.952 against D's measured 4.977 -- shallow still ahead, but by 0.025 rather than
-0.063, with the **crossover near 6 h**.
+At a one-hour budget, **tokens beat depth -- and only at a one-hour budget.** Extending both arms settles it.
+The deep arm at 73.3M tokens reaches 4.9771 (11402 s), a slope of 0.1546 per doubling against the shallow arm's
+0.1263 over the same stretch, and extrapolating the shallow arm to that same 11402 s predicted ~4.952 -- still
+ahead, with a crossover near 6 h. **That extrapolation was wrong by 0.110.** Measured instead:
 
-So **do not carry "tokens beat depth" into the pretrain**. It is a fact about runs of about an hour, and the
-planned run is far past the crossover; at that end of the scale the deeper model is the better buy per second,
-not the worse one. Three caveats keep this from being settled: both slopes are two-point fits, the slope
-difference is 3 sd rather than overwhelming, and the crossover estimate extrapolates B threefold. A direct run
-of d256 L4 at 216.7M tokens -- B given D-WALL's exact wall-clock -- is measuring that last point rather than
-trusting the extrapolation.
+| at matched ~11400 s, d256, val(205k) | tokens | wall | val |
+|---|---|---|---|
+| L4 | 216.7M | 11478 s | 5.062167 |
+| **L16** | 73.3M | 11402 s | **4.977076** |
+
+**Deep wins by 0.0851, about 9 sd** -- already, at 3.2 h, not near 6. The reason the extrapolation missed is that
+the shallow arm's slope is not constant: L4 gains 0.1263 per doubling from 25M to 73.3M and then only **0.0561**
+from 73.3M to 216.7M, while L16 holds 0.1546 across its measured stretch. The mechanism is not a deep arm with a
+permanently steeper slope -- it is a **shallow arm that saturates** while the deep one has not started to.
+
+So **do not carry "tokens beat depth" into the pretrain**: it is a fact about runs of about an hour. Prefer depth.
+Two things remain open. How deep -- `scripts/research_aspect/depth_wall.sh` fills in L8 and L24 at the same
+11400 s to turn two points into four. And whether the deep arm's slope decays later in the same way the shallow
+one's did; nothing here rules that out, it is only further from the bend.
+
+A method note worth more than the result: a two-point slope fit on this curve, extrapolated threefold, has now
+been wrong three separate times in one night, each time by more than ten times the seed noise. Fit them for
+description, measure the endpoint before acting on one.
 
 **Layers are not idle, but the bigram floor is still unmeasured.** The depth curve at d256 and a fixed 45.3M
 embedding, 25M tokens, val on 205k (not the 2M column above):
