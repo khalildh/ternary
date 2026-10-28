@@ -76,9 +76,16 @@ type Dec = {
                                                                # run's then the global heads')
     sv: list[tensor[int64, 1]], so: list[int], st: list[int],  # steering (set_steer): per layer the vector (D) and
                                                                # 1 when it is steered ([] none); [the first position]
-    PS: list[PStat]                                            # (scan) the rounding statistics' buffers while a chunk
+    PS: list[PStat],                                           # (scan) the rounding statistics' buffers while a chunk
                                                                # gathers them ([] otherwise)
+    FS: list[PsBufs], hc: list[int]                            # (attn=fast) ps_*'s buffers; per layer its global heads,
+                                                               # local heads and largest window (3 NL ints)
 }
+
+# the buffers of the ps_* kernels (attn=fast; examples/hybrid_int_kernels.tern "stored int32 scores by head class") for
+# chunks of up to C positions: the scores S (g, C, nv 256) int32 and the chunks' maxima MB (g, C, nv) of a head class
+# (g < R times its heads), MS (m, Ss per query), the splits' partial sums PART (R H, C, NSP, DH)
+type PsBufs = { S: tensor[int32, 1], MB: tensor[int64, 1], MS: tensor[int64, 1], PART: tensor[int64, 1] }
 
 # scan's rounding statistics of a stored-scores chunk of up to C positions (examples/hybrid_int_kernels.tern pf_stat):
 # per layer, query and head the float sums sum_j r_j v^_j, sum_j (r_j - p_j) v^_j (STF: 4 elements of a word by 2) and
@@ -385,13 +392,17 @@ fn new_opts(c: HM.Cfg, P: HM.Params, R, Tmax, gpu: logic, o: list[int]) -> Dec {
     # 8 H R C Tmax bytes at most 512 MB but for C = 8)
     let rc = 0
     if len(o) > 3 { rc = o[3] }
-    if rc < 0 | rc > 1 { panic(format("hybrid_int_decode: attention mode {}: 0 (stored scores) or 1 (recomputed)", rc)) }
+    if rc < 0 | rc > 2 {
+        panic(format("hybrid_int_decode: attention mode {}: 0 (stored scores), 1 (recomputed) or 2 (fast: int32 scores by head class)", rc))
+    }
+    let hc = head_classes(c)
     let pfc = 0
     if gpu & wd & (o[2] > 0 | db > 0) {
         pfc = min(max(o[2], db), max(1, HM.fdiv(4096, R)))
-        # the scores (stored) or the partial sums PART (recomputed) at most 512 MB
+        # the scores (stored) or the partial sums PART (recomputed) at most 512 MB; fast: its buffers at most FAST_MB
         while pfc > 8 & (rc == 0 & 8 * c.H * R * pfc * Tmax > 536870912 |
-                         rc == 1 & 8 * c.H * R * pfc * HM.cdiv(Tmax, 256) * X.DH > 536870912) { pfc = HM.fdiv(pfc, 2) }
+                         rc == 1 & 8 * c.H * R * pfc * HM.cdiv(Tmax, 256) * X.DH > 536870912 |
+                         rc == 2 & ps_bytes(c, hc, R, Tmax, pfc, X.DH) > FAST_MB[0] * 1048576) { pfc = HM.fdiv(pfc, 2) }
         if pfc < db {
             panic(format("hybrid_int_decode: a block of {} positions does not fit the batched prefill's chunk ({} at {} rows)",
                          db, pfc, R))
@@ -401,6 +412,8 @@ fn new_opts(c: HM.Cfg, P: HM.Params, R, Tmax, gpu: logic, o: list[int]) -> Dec {
     if pfc > 0 { push(PX, HM.infer_ctx(X, with_bt(c, pfc * R, 1))) }
     let PB = []
     if gpu & wd & (pfc > 0 | ql > 0) { push(PB, pf_bufs(c, R, Tmax, max(pfc, 1), X.DH, rc)) }
+    let FS = []
+    if gpu & wd & pfc >= 8 & rc == 2 { push(FS, ps_bufs(c, hc, R, Tmax, pfc, X.DH)) }
     let KC = []
     let VC = []
     let KS = []
@@ -475,7 +488,7 @@ fn new_opts(c: HM.Cfg, P: HM.Params, R, Tmax, gpu: logic, o: list[int]) -> Dec {
                  NK: zeros("int32", [R]), A2: zeros("int64", [R]), PART: zeros("int64", [R * SP_SPLIT * c.D]),
                  ql: ql, tab: tabk, tabq: tabq, pfc: pfc, PX: PX, PB: PB, qp: [2, rc, 96], ET: ET,
                  BX: [], BXC: [], h2: c.NG > 0, lz: [0], pb: pb, ri: ri, rg: rg, gf: gf, rcg: gc[0], rsg: gc[1],
-                 rcgq: gc[2], rsgq: gc[3], sv: [], so: [], st: [0], PS: [] }
+                 rcgq: gc[2], rsgq: gc[3], sv: [], so: [], st: [0], PS: [], FS: FS, hc: hc }
     if wd & (Tmax > SPLIT_AT | -mv) { split_bufs(d) }
     return d
 }
@@ -512,9 +525,67 @@ fn pf_bufs(c: HM.Cfg, R, Tmax, C, DH, rc) -> PfBufs {
         sbc = min(C, 7)
         scn = RH * C * NCM
     }
+    let pc = C                                       # (fast: the stored path's buffers for chunks below 8 positions)
+    if rc == 2 {
+        sbc = min(C, 7)
+        pc = sbc
+    }
     return PfBufs { C: C, QB: zeros("int32", [C * R * c.D]), QS: zeros("int64", [C * R * c.H]),
-                    SB: zeros("int64", [RH * sbc * Tmax]), MB: zeros("int64", [RH * C * NCM]),
-                    MS: zeros("int64", [2 * RH * C]), PART: zeros("int64", [RH * C * NCM * DH]), SC: zeros("int64", [scn]) }
+                    SB: zeros("int64", [RH * sbc * Tmax]), MB: zeros("int64", [RH * pc * NCM]),
+                    MS: zeros("int64", [2 * RH * pc]), PART: zeros("int64", [RH * pc * NCM * DH]), SC: zeros("int64", [scn]) }
+}
+
+# attn=fast's buffers (PsBufs) at most this many MB (they size the batched prefill's chunk: halved until they fit;
+# set_fast_mb before new)
+let FAST_MB = [2048]
+fn set_fast_mb(mb) { FAST_MB[0] = max(mb, 1) }
+
+# the most splits of a query's keys in ps_pv (PART's NSP)
+let PS_SPLITS = 32
+
+# per layer l: [its global heads, its local heads, its largest window] (3 NL ints, from HM's window vector)
+fn head_classes(c: HM.Cfg) -> list[int] {
+    let w = HM.win_buf(c)
+    let out = []
+    for l in 0..c.NL {
+        let ng = 0
+        let wl = 0
+        for h in 0..c.H {
+            let x = w[HM.win_off(c, l) + h]
+            if x == 0 { ng = ng + 1 }
+            wl = max(wl, x)
+        }
+        push(out, ng)
+        push(out, c.H - ng)
+        push(out, wl)
+    }
+    return out
+}
+
+# the virtual chunks of a local class (window wl, sinks S0) at most, for chunks of C positions (ps_cls)
+fn ps_nvl(c: HM.Cfg, Tmax, C, wl) -> int {
+    return min(HM.cdiv(HM.sinks(c), 256) + HM.cdiv(C + wl, 256) + 2, HM.cdiv(Tmax, 256) + HM.cdiv(HM.sinks(c), 256))
+}
+
+# the elements per row of S's (g, C) rows and of MB's at most: the largest class's heads times its virtual chunks
+fn ps_cols(c: HM.Cfg, hc: list[int], Tmax, C) -> int {
+    let n = 1
+    for l in 0..c.NL {
+        n = max(n, hc[3 * l] * HM.cdiv(Tmax, 256))
+        n = max(n, hc[3 * l + 1] * ps_nvl(c, Tmax, C, hc[3 * l + 2]))
+    }
+    return n
+}
+
+fn ps_bytes(c: HM.Cfg, hc: list[int], R, Tmax, C, DH) -> int {
+    let n = ps_cols(c, hc, Tmax, C)
+    return R * C * n * (4 * 256 + 8) + 8 * R * c.H * C * (PS_SPLITS * DH + 2)
+}
+
+fn ps_bufs(c: HM.Cfg, hc: list[int], R, Tmax, C, DH) -> PsBufs {
+    let n = ps_cols(c, hc, Tmax, C)
+    return PsBufs { S: zeros("int32", [R * C * n * 256]), MB: zeros("int64", [R * C * n]),
+                    MS: zeros("int64", [2 * R * c.H * C]), PART: zeros("int64", [R * c.H * C * PS_SPLITS * DH]) }
 }
 
 # (tests, timing) the score kernel: 0 pf_sc (the ALUs, q as int32), 1 pf_sct for quantized queries (n_q packed as
@@ -1019,6 +1090,10 @@ fn pf_attn_b(d: Dec, l, RAW: tensor[int32, 2], C, O: tensor[int32, 2], SAT: tens
     launch(K.pf_rope, N * c.H, RAW, d.tab, d.tabq, d.gf[l], d.KW[l], d.VW[l], d.KS[l], d.VS[l], B.QB, B.QS, SAT, R, p0,
            N, c.H, DH, c.KVQ, d.ql, d.kp[0], d.rg)
     let np = 2 - min(d.ql, 1)                   # q's half pieces on the matrix units
+    if d.qp[1] == 2 & C >= 8 & len(d.FS) > 0 {
+        ps_attn(d, l, C, O, SAT, bd, np)
+        return ()
+    }
     if d.qp[1] == 1 & C >= 8 {
         # the recomputed attention: the chunk maxima, the chunks' sums of iexp, P v^, each pass recomputing the scores
         let nd = HM.cdiv(DH, d.qp[2])
@@ -1050,6 +1125,43 @@ fn pf_attn_b(d: Dec, l, RAW: tensor[int32, 2], C, O: tensor[int32, 2], SAT: tens
     launch(K.pf_pv, [nkc, nqb, RH], B.SB, B.MS, d.VW[l], d.VS[l], B.PART, R, p0, C, c.H, DH, d.Tmax, d.NCM, bd,
            d.kp[0], HM.win_buf(c), HM.win_off(c, l), d.pb)
     launch(K.pf_out, HM.cdiv(N * c.D, 256), B.PART, O, SAT, R, p0, C, c.H, DH, d.NCM, bd, d.pb)
+}
+
+# attn=fast's attention of layer l's chunk of C >= 8 positions (after pf_rope; examples/hybrid_int_kernels.tern ps_*):
+# per head class (global, local) of the layer, its virtual chunks (ps_ch: the local heads' sinks and windows only), the
+# scores once (ps_qk), m and Ss (ps_st), the splits' P v^ (ps_pv); then ps_out over the splits
+fn ps_attn(d: Dec, l, C, O: tensor[int32, 2], SAT: tensor[int32, 1], bd, np) {
+    let c = d.c
+    let R = d.R
+    let p0 = d.pos[0]
+    let DH = d.X.DH
+    let B = d.PB[0]
+    let F = d.FS[0]
+    let nkc = HM.cdiv(p0 + C, 256)
+    let nd = HM.cdiv(DH, d.qp[2])
+    let cw = 8 * HM.cdiv(HM.cdiv(DH, nd), 8)
+    let WB = HM.win_buf(c)
+    let wo = HM.win_off(c, l)
+    let nsp = [1, 1]
+    for cls in 0..2 {
+        let nh = d.hc[3 * l + cls]
+        if nh == 0 { continue }
+        let ns = 0
+        let cl = 0
+        if cls == 1 {
+            cl = HM.fdiv(max(0, p0 - d.hc[3 * l + 2] + 1), 256)
+            ns = min(HM.cdiv(HM.sinks(c), 256), cl)
+        }
+        let nv = ns + nkc - cl
+        let cpt = HM.cdiv(nv, PS_SPLITS)
+        nsp[cls] = HM.cdiv(nv, cpt)
+        launch(K.ps_qk, [nv, HM.cdiv(C, 32), R * nh], B.QB, B.QS, d.KW[l], d.KS[l], F.S, F.MB, R, p0, C, c.H, DH,
+               d.X.isq, np, bd, d.kp[0], WB, wo, cls, nh, ns, cl, nv)
+        launch(K.ps_st, R * nh * C, F.S, F.MB, F.MS, p0, C, c.H, bd, WB, wo, cls, nh, ns, cl, nv)
+        launch(K.ps_pv, [nsp[cls], HM.cdiv(C, 32), R * nh * nd], F.S, F.MS, d.VW[l], d.VS[l], F.PART, R, p0, C, c.H, DH,
+               cw, nd, pv_bits(c.KVQ), bd, d.kp[0], WB, wo, d.pb, cls, nh, ns, cl, nv, cpt, PS_SPLITS)
+    }
+    launch(K.ps_out, HM.cdiv(C * R * c.D, 256), F.PART, O, SAT, R, C, c.H, DH, PS_SPLITS, nsp[0], nsp[1], WB, wo, d.pb)
 }
 
 # C positions of the R rows from the next one (tk: C R ids, row t R + u position pos + t of row u) through the

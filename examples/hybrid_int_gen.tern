@@ -56,9 +56,12 @@
 #                             rope_glob=), else full 10000 (the run's tables on every head)
 #   prefill=128               the batched prefill on the GPU: the prompt in chunks of that many positions, each chunk's
 #                             rows in one pass (the same integers as one step per token); prefill=0: one step per token
-#   attn=recompute            the batched prefill's attention without stored scores: three passes over the keys, each
-#                             recomputing them (the same integers; docs/integer_hybrid.md "Recomputed attention");
-#                             (the default); attn=stored stores them; rcw=N (tests) its elements per threadgroup
+#   attn=fast                 the batched prefill's attention (the default): the scores computed once and kept as
+#                             int32 per head class, the local heads over their windows only (examples/hybrid_int_kernels
+#                             .tern ps_*; the same integers); its buffers at most fast_mb=2048 MB (they size the
+#                             chunk: prefill= halved until they fit). attn=recompute: no stored scores, three passes
+#                             over the keys, each recomputing them (docs/integer_hybrid.md "Recomputed attention");
+#                             attn=stored: int64 scores of every head; rcw=N (tests) recompute's elements per threadgroup
 #   dump=PREFIX               (tests) feed the prompt (as the prompt of a generation), save the last position's logits
 #                             (PREFIX_last.npy) and the cache (PREFIX_{k,v}{c,w,s}L.npy per layer L), no sampling
 #   kvpack=1                  (tests) the GPU cache of words with 4-bit levels (8 per int32 word: KVQ <= 7, DH a multiple
@@ -237,10 +240,12 @@ if WO == "0" | WO == "" {
 } else {
     Dec.set_window(c, load_tensor(WO, "int64", 1))
 }
-let ATTN = opt("attn", "recompute")
-if ATTN != "stored" & ATTN != "recompute" { panic(format("attn={}: stored or recompute", ATTN)) }
+let ATTN = opt("attn", "fast")
+if ATTN != "stored" & ATTN != "recompute" & ATTN != "fast" { panic(format("attn={}: fast, stored or recompute", ATTN)) }
 let RC = 0
 if ATTN == "recompute" { RC = 1 }
+if ATTN == "fast" { RC = 2 }
+if opt("fast_mb", "") != "" { Dec.set_fast_mb(parse_int(opt("fast_mb", ""))) }
 # the RoPE tables: rope_int= (default: the checkpoint's ropeint.npy, CKPT/ropeint.npy or its run's, [0] written by
 # hybrid_int_train rope_int=0: libm's; else 1, the integer tables)
 let RIK = [1]
