@@ -17,21 +17,25 @@ NT = int(sys.argv[2]) if len(sys.argv) > 2 else 256
 LIM = 2047
 
 
-def digits(v, base):
-    """Balanced base-`base` digits of v (int64), least significant first, until the rest is 0."""
+def digits(v, base, n):
+    """n digits of v (int64), least significant first: n - 1 balanced base-`base` digits (-base/2 .. base/2 - 1) and
+    the rest on top (|v| <= 127, base 16: the top digit is -8 .. 8; |v| <= 2025, base 64, n 2: -32 .. 32)."""
     out, v = [], np.asarray(v, np.int64)
-    while np.any(v != 0):
+    for _ in range(n - 1):
         lo = (v + base // 2) % base - base // 2
         out.append(lo)
         v = (v - lo) // base
-    return out
+    return out + [v]
 
 
 def schemes(X, W, name, xbase, wbase):
     """Fraction of exact piece outputs for X (M, K) @ W^T (K from W (N, K)) under splits of X and / or W."""
     rows = []
-    xs = {"x whole": [X], f"x base {xbase}": digits(X, xbase)}
-    ws = {"W whole": [W], f"W base {wbase}": digits(W, wbase)}
+    xs = {"x whole": [X], f"x base {xbase}": digits(X, xbase, 2)}
+    ws = {"W whole": [W], f"W base {wbase}": digits(W, wbase, 2)}
+    if xbase == 64:
+        xs["x base 8"] = digits(X, 8, 4)
+        ws["W base 8"] = digits(W, 8, 3)
     for xn, xd in xs.items():
         for wn, wd in ws.items():
             ok = n = 0
