@@ -39,7 +39,11 @@ ternary-weight LLMs, on Apple Silicon. Background and goals: `ternary_project_br
   (`lens/inspector.py`, `lens/static/inspect.html`, `/inspect`: activations, dictionary features, attribution graphs),
   sparse dictionaries, attribution and neuron graphs, tuned lens, patching, DLA, neurons, heads and sinks, NLAs
   (`nla.py`, `nla_train.py`; MLX side in `nla/`), explanations, activation steering after Modulo (`steer.py`:
-  vectors, the controller, `/api/steer`; `docs/steering.md`), the MCP server (`python -m lens.mcp_server`, `.mcp.json`).
+  vectors, the controller, `/api/steer`; `docs/steering.md`; compiled steering: `hybrid_int_gen.tern steer= start=`),
+  the MCP server (`python -m lens.mcp_server`; in tern `lens/tern/mcp_server.tern`, run by `.mcp.json` through
+  `scripts/mcp_tern.sh`). `lens/tern/`: the tools in tern: the hookable forward of the integer hybrid
+  (`hybrid_forward.tern`, `hooks.tern`; Python wrapper `lens/tern_forward.py` `TernHybridRef`, bit-exact with
+  `lens/patching.py` `HybridRef`; `docs/lens_tern.md`), the MCP server.
   `chat/<module>.py` are shims for the old paths (`python -m chat.<module>` still works).
 - `docs/LANGUAGE.md` — the language reference (executable: tested by `tests/test_docs.py`).
   `llms.txt` indexes the docs for agents. `docs/integer_*.md`, `docs/data_parallel.md`: integer
