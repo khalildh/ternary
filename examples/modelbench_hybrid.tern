@@ -124,6 +124,15 @@ for f in [RUN + "/qlevels.npy", cfg.model + "/qlevels.npy"] {
     if file_exists(f) { QL[0] = load_tensor(f, "int64", 1)[0] }
 }
 HM.set_qlevels(QL[0])
+# the RoPE tables: the integer ones, or libm's for a run trained with hybrid_int_train rope_int=0 (CKPT/ropeint.npy or
+# RUN/ropeint.npy = [0]), for every forward and decoder (HM.set_rope_int, the decoder's o[6]); the name says so
+let RI = [1]
+for f in [RUN + "/ropeint.npy", cfg.model + "/ropeint.npy"] {
+    if file_exists(f) { RI[0] = load_tensor(f, "int64", 1)[0] }
+}
+HM.set_rope_int(RI[0])
+# new_opts' options: YaRN's L, the run's q levels, the prefill chunk, its integer tables
+fn dopts(yarn, pf) -> list[int] { return [yarn, QL[0], pf, 0, -1, 0, RI[0]] }
 # the sparse gate on the codes (hybrid_int_train codegate=; RUN/codegate.npy or CKPT/codegate.npy): every forward of
 # the tensor code; the GPU decoder does not gate the codes yet, so such a model runs here with TERN_DEVICE=cpu
 for f in [RUN + "/codegate.npy", cfg.model + "/codegate.npy"] {
@@ -138,6 +147,8 @@ for f in [RUN + "/window.npy", cfg.model + "/window.npy"] {
     if file_exists(f) { WF[0] = f }
 }
 if WF[0] != "" { HM.set_window(C, load_tensor(WF[0], "int64", 1)) }
+# the global heads' RoPE (hybrid_int_train rope_glob=): CKPT/rope_glob.npy or RUN/rope_glob.npy
+let RGL = Dec.load_rope_glob(cfg.model)
 let SPARSE = B.opt(cfg, "sparse", "")
 if SPARSE != "" { Dec.load_sparse(C, SPARSE) }
 # the parameters as inference reads them: the int8 copies W = rshr(P, 8) and the row scales e of the matrices (no
@@ -295,13 +306,13 @@ fn forward_rows(seqs: list[tensor[int64, 1]], T) -> list[tensor[float32, 2]] {
 }
 
 # ---- long sequences (--max-len): the decoder of MAXLEN positions, made when first needed
-let tail_dec = [Dec.new_opts(CY, P, 1, 1, false, [0, 0, 0])]     # (a placeholder until the first long sequence)
+let tail_dec = [Dec.new_opts(CY, P, 1, 1, false, dopts(0, 0))]     # (a placeholder until the first long sequence)
 let tail_on = [0]
 fn tail_decoder() {
     if tail_on[0] == 0 {
         let pf = 0
         if GPU { pf = Dec.PREFILL }
-        let d = Dec.new_opts(CY, P, 1, MAXLEN, GPU, [RY[1], QL[0], pf])
+        let d = Dec.new_opts(CY, P, 1, MAXLEN, GPU, dopts(RY[1], pf))
         HM.inference_only(d.X)
         tail_dec[0] = d
         tail_on[0] = 1
@@ -524,7 +535,7 @@ fn check_targets(X: HM.Ctx, base, n, pos: tensor[int64, 1], tgt: tensor[int64, 1
 }
 
 # ---- the decoder: one row, the quantized K / V cache of the trained window
-let S = Dec.new_opts(CY, P, 1, C.T, GPU, [RY[1], QL[0], 0])
+let S = Dec.new_opts(CY, P, 1, C.T, GPU, dopts(RY[1], 0))
 HM.inference_only(S.X)
 fn reset() { Dec.reset(S) }
 fn step(token: int) -> tensor[float32, 1] {
@@ -550,7 +561,7 @@ fn long_score(tok: tensor[int64, 1], mode: str, T: int) -> tensor[float64, 1] {
         long_dec[0] = S                            # the previous decoder unreferenced before the next is made
         let cd = C
         if yarn > 0 { cd = CY }                    # YaRN relative to the trained base T0 (rope.npy's, else cfg.T)
-        let d = Dec.new_opts(cd, P, 1, max(T, len(tok) - 1), GPU, [yarn, QL[0], 0])
+        let d = Dec.new_opts(cd, P, 1, max(T, len(tok) - 1), GPU, dopts(yarn, 0))
         HM.inference_only(d.X)
         long_dec[0] = d
         long_key[0] = key
@@ -578,6 +589,7 @@ let name = format("int-hybrid ({} K/V, triadic FFN) d{} L{} H{} F{}", kv, C.D, C
 if SPARSE != "" { name = format("{}, sparse pairs {}", name, SPARSE) }
 if RY[0] > 0 { name = format("{}, YaRN {} over {}", name, RY[1], RY[0]) }
 if QL[0] > 0 { name = format("{}, q levels -{}..{}", name, QL[0], QL[0]) }
+if RI[0] == 0 { name = format("{}, libm RoPE tables", name) }
 if WF[0] != "" & HM.win_local(C, -1) {
     let wv = HM.win_buf(C)
     let nloc = 0

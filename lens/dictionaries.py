@@ -957,10 +957,11 @@ def _hybrid_forward(cfg, par, ids, layer, hook):
     for l in range(c.NL):
         hq, ha, _ = RT.inorm(x, par[f"{l}.ga"].reshape(-1), c.D0)
         qkv = IH.lin(hq, ha, W8(f"{l}.qkv"), par[f"{l}.qkv.e"], 20, IH.QKV_MAX)
-        q = IH.q_quant(IH.rope(qkv[:, :D], c, tableq), c, getattr(cfg, "qlevels", 0))
-        k = IH.kv_quant(IH.rope(qkv[:, D:2 * D], c, table), c)
+        tk, tq = IH.ckpt_layer_tables(cfg, T, l, (table, tableq))   # (rope_glob: its global heads')
+        q = IH.q_quant(IH.rope(qkv[:, :D], c, tq), c, getattr(cfg, "qlevels", 0))
+        k = IH.kv_quant(IH.rope(qkv[:, D:2 * D], c, tk), c)
         v = IH.kv_quant(qkv[:, 2 * D:], c)
-        o8, ao = IH.quant(IH.attend(q, k, v, IH.ckpt_lcfg(cfg, c, l)))
+        o8, ao = IH.quant(IH.gate_par(par, l, hq, ha, IH.attend(q, k, v, IH.ckpt_lcfg(cfg, c, l)), c.H))
         xm = IH.lin(o8, ao, W8(f"{l}.o"), par[f"{l}.o.e"], 16, IH.I32MAX, res=x)
         if l == layer:
             xm = IH.clampc(hook("mid", xm), IH.I32MAX)

@@ -630,16 +630,72 @@ gpu kernel cube_epi(PART: buf[int32], A2: buf[int64], e: buf[int64], XM: buf[int
     add_cnt(SAT, 1, ns)
 }
 
+# ---------------------------------------------------------------- per-head output gates
+
+# m = 2 sigma(z) in Q15 of z (Q16) (tern/intref_hybrid.py gate_mul): e = iexp(-|z|), den = iexp(0) + e, z >= 0:
+# (iexp(0) 2^16 + den / 2) // den, else (e 2^16 + den / 2) // den
+gpu fn gate_m(z: int64) -> int64 {
+    let e = iexp(0 - abs(z))
+    let den = e + 1073682383
+    let num = select(z >= 0, int64(70364848652288), e * 65536)
+    return floordiv(num + floordiv(den, 2), den)
+}
+
+# the gate of one layer, a thread per element of O (N x D, Q16; hybrid_int_model.tern gate_fwd): head h's m from z
+# (GZ, N x H) into GM, the ungated O into OG, O = clamp(rshr(O m, 15)) in place (counted in SAT[1])
+gpu kernel gate_fwd(O: buf[int32], GZ: buf[int32], GM: buf[int64], OG: buf[int32], N: uint32, H: uint32, DH: uint32,
+                    SAT: buf[atomic_uint32]) group 256 {
+    let i = global_id()
+    let ns: uint32 = 0
+    if i < N * H * DH {
+        let nh = floordiv(i, DH)
+        let m = gate_m(int64(GZ[nh]))
+        if floormod(i, DH) == 0 { GM[nh] = m }
+        OG[i] = O[i]
+        let y = rshr(int64(O[i]) * m, 15)
+        ns = clampn(y, 2147483647)
+        O[i] = int32(clamp(y, -2147483647, 2147483647))
+    }
+    add_cnt(SAT, 1, ns)
+}
+
+# the gate's backward, a thread per (row, head) (hybrid_int_model.tern gate_bwd): dm = satc(sum_d rshr(dO' O, 16)),
+# dz = satc(rshr(dm m (2^16 - m), 31)) into DZ (N x H), dO = satc(rshr(dO' m, 15)) in place of DO (counted in SAT[0])
+gpu kernel gate_bwd(DO: buf[int32], OG: buf[int32], GM: buf[int64], DZ: buf[int32], N: uint32, H: uint32, DH: uint32,
+                    SAT: buf[atomic_uint32]) group 64 {
+    let i = global_id()
+    let ns: uint32 = 0
+    if i < N * H {
+        let m = GM[i]
+        let b = uint64(i) * uint64(DH)
+        let dm = int64(0)
+        for d in uint32(0)..DH { dm = dm + rshr(int64(DO[b + uint64(d)]) * int64(OG[b + uint64(d)]), 16) }
+        ns = clampn(dm, 2147483647)
+        dm = clamp(dm, -2147483647, 2147483647)
+        let dz = rshr(dm * (m * (65536 - m)), 31)
+        ns = ns + clampn(dz, 2147483647)
+        DZ[i] = int32(clamp(dz, -2147483647, 2147483647))
+        for d in uint32(0)..DH {
+            let y = rshr(int64(DO[b + uint64(d)]) * m, 15)
+            ns = ns + clampn(y, 2147483647)
+            DO[b + uint64(d)] = int32(clamp(y, -2147483647, 2147483647))
+        }
+    }
+    add_cnt(SAT, 0, ns)
+}
+
 # ---------------------------------------------------------------- attention
 
 # One thread per (row n, head h) of RAW (N x 3D, Q12): q and k RoPE'd (Q14 tables (T, DH / 2, 2): tabq for q, tab for
-# k; the same buffer but for the decoder's YaRN tables), clamped to
+# k; the same buffer but for the decoder's YaRN tables; head h reads row GF[h] T + pos: rope_glob's tables of a global
+# head follow the run's T rows, GF all 0 without them), clamped to
 # +-(2^20 - 1); k and v ternary per head vector: S1 = sum |z|, z^ = sign(z) [2 DH |z| > S1] round(S1 / DH) (KVQ = 1),
 # or in -L..L (KVQ = L > 1): M = max |z|, z^ = sign(z) ((2 L |z| + M) // (2 M)) ((2 M + L) // (2 L)); into QKV (N x 3D).
 # Also z^ = s m per head vector for the attention products: the scales s of k^ and v^ into SKV[2 (n H + h)],
 # SKV[2 (n H + h) + 1], the levels m (-L..L; 0 where s = 0) into KN[n, part D + h DH + j] (part 0 k^, 1 v^; N x 2D)
-gpu kernel rope_tern(RAW: buf[int32], QKV: buf[int32], tab: buf[int64], tabq: buf[int64], SKV: buf[int64], KN: buf[int8],
-                     N: uint32, T: uint32, H: uint32, DH: uint32, KVQ: uint32, SAT: buf[atomic_uint32]) group 64 {
+gpu kernel rope_tern(RAW: buf[int32], QKV: buf[int32], tab: buf[int64], tabq: buf[int64], GF: buf[int64], SKV: buf[int64],
+                     KN: buf[int8], N: uint32, T: uint32, H: uint32, DH: uint32, KVQ: uint32, SAT: buf[atomic_uint32])
+                     group 64 {
     let i = global_id()
     let ns: uint32 = 0
     if i < N * H {
@@ -649,7 +705,7 @@ gpu kernel rope_tern(RAW: buf[int32], QKV: buf[int32], tab: buf[int64], tabq: bu
         let hd = floordiv(DH, 2)
         let pos = floormod(n, T)
         let base = uint64(n) * uint64(3 * D) + uint64(h * DH)
-        let tb = uint64(pos) * uint64(hd) * 2
+        let tb = (uint64(GF[h]) * uint64(T) + uint64(pos)) * uint64(hd) * 2
         for part in uint32(0)..2 {
             let o = base + uint64(part * D)
             for j in uint32(0)..hd {
@@ -722,10 +778,11 @@ gpu fn levq(a: int64, M: int64, L: int64, den: int64) -> int64 {
 # rope_tern with one simdgroup per (row n, head h) (the training forward; the same integers): lane l the elements j = l +
 # 32 q (DH <= 128), each from RAW alone (the RoPE pair partner read, not exchanged), max / sum of the head vector by
 # simd_max / simd_sum. QL = L > 0 (quantized queries, hybrid_int_model.tern set_qlevels): q^ too, per head vector as k^
-# with KVQ = L, into QKV's q part (its levels and scale not kept: the attention reads q^ as int32); 0: q as RoPE'd
-gpu kernel rope_tern_sg(RAW: buf[int32], QKV: buf[int32], tab: buf[int64], tabq: buf[int64], SKV: buf[int64],
-                        KN: buf[int8], N: uint32, T: uint32, H: uint32, DH: uint32, KVQ: uint32, QL: uint32,
-                        SAT: buf[atomic_uint32]) group 256 {
+# with KVQ = L, into QKV's q part (its levels and scale not kept: the attention reads q^ as int32); 0: q as RoPE'd.
+# GF: the layer's global-head flags (rope_glob, as rope_tern)
+gpu kernel rope_tern_sg(RAW: buf[int32], QKV: buf[int32], tab: buf[int64], tabq: buf[int64], GF: buf[int64],
+                        SKV: buf[int64], KN: buf[int8], N: uint32, T: uint32, H: uint32, DH: uint32, KVQ: uint32,
+                        QL: uint32, SAT: buf[atomic_uint32]) group 256 {
     let i = floordiv(global_id(), 32)
     let lane = lane_id()
     let ns: uint32 = 0
@@ -737,7 +794,7 @@ gpu kernel rope_tern_sg(RAW: buf[int32], QKV: buf[int32], tab: buf[int64], tabq:
         let hd = floordiv(DH, 2)
         let pos = floormod(n, T)
         let base = uint64(n) * uint64(3 * D) + uint64(h * DH)
-        let tb = uint64(pos) * uint64(hd) * 2
+        let tb = (uint64(GF[h]) * uint64(T) + uint64(pos)) * uint64(hd) * 2
         for part in uint32(0)..3 {
             let o = base + uint64(part * D)
             let M = int64(0)
@@ -2993,9 +3050,10 @@ gpu kernel dsoft(P: buf[uint16], DPS: buf[int32], DS: buf[int64], rows: uint32, 
 }
 
 # RoPE backward on the q and k parts of DQKV in place, one thread per (row, head): rshr(d1 c + d2 s, 14),
-# rshr(d2 c - d1 s, 14), satc; q's part with tabq (YaRN: q's table, the attention temperature; else tab twice)
-gpu kernel rope_bwd(DQKV: buf[int32], tab: buf[int64], tabq: buf[int64], N: uint32, T: uint32, H: uint32, DH: uint32,
-                    SAT: buf[atomic_uint32]) group 64 {
+# rshr(d2 c - d1 s, 14), satc; q's part with tabq (YaRN: q's table, the attention temperature; else tab twice); GF:
+# the layer's global-head flags (rope_glob, as rope_tern)
+gpu kernel rope_bwd(DQKV: buf[int32], tab: buf[int64], tabq: buf[int64], GF: buf[int64], N: uint32, T: uint32, H: uint32,
+                    DH: uint32, SAT: buf[atomic_uint32]) group 64 {
     let i = global_id()
     let ns: uint32 = 0
     if i < N * H {
@@ -3003,7 +3061,7 @@ gpu kernel rope_bwd(DQKV: buf[int32], tab: buf[int64], tabq: buf[int64], N: uint
         let h = floormod(i, H)
         let D = H * DH
         let hd = floordiv(DH, 2)
-        let tb = uint64(floormod(n, T)) * uint64(hd) * 2
+        let tb = (uint64(GF[h]) * uint64(T) + uint64(floormod(n, T))) * uint64(hd) * 2
         let base = uint64(n) * uint64(3 * D) + uint64(h * DH)
         for part in uint32(0)..2 {
             let o = base + uint64(part * D)
@@ -3926,7 +3984,7 @@ gpu kernel kv_put(QKV: buf[int32], KC: buf[int8], VC: buf[int8], KS: buf[int32],
 # (dkb: the k-th of the nk kept keys is k below s1, else kb + k - s1)
 gpu kernel dec_attn(QKV: buf[int32], KC: buf[int8], VC: buf[int8], KS: buf[int32], VS: buf[int32], O: buf[int32],
                     R: uint32, L: uint32, H: uint32, DH: uint32, isq: int64, SAT: buf[atomic_uint32], WB: buf[int64],
-                    wo: uint32) group 64 {
+                    wo: uint32, pb: uint32) group 64 {
     let Qs = shared("int64", 512)
     let Ps = shared("int64", 1024)
     let Red = shared("int64", 2)
@@ -3977,7 +4035,7 @@ gpu kernel dec_attn(QKV: buf[int32], KC: buf[int8], VC: buf[int8], KS: buf[int32
     while k < nk {
         let j = select(k < s1, k, kb + k - s1)
         let row = uint64(j) * uint64(R) + uint64(n)
-        Ps[j] = divq(bit_shl(iexp(Ps[j] - m), 15) + half, ss) * int64(VS[row * uint64(H) + uint64(h)])
+        Ps[j] = divq(bit_shl(iexp(Ps[j] - m), hbits(pb, WB, wo + h)) + half, ss) * int64(VS[row * uint64(H) + uint64(h)])
         k = k + 64
     }
     barrier()
@@ -3989,7 +4047,7 @@ gpu kernel dec_attn(QKV: buf[int32], KC: buf[int8], VC: buf[int8], KS: buf[int32
             let jj = select(kk < s1, kk, kb + kk - s1)
             acc = acc + Ps[jj] * int64(VC[(uint64(jj) * uint64(R) + uint64(n)) * uint64(D) + uint64(h * DH + e)])
         }
-        let y = rshr(acc, 11)
+        let y = rshr(acc, hbits(pb, WB, wo + h) - 4)
         ns = ns + clampn(y, 2147483647)
         O[uint64(n) * uint64(D) + uint64(h * DH + e)] = int32(clamp(y, -2147483647, 2147483647))
         e = e + 64
@@ -4007,6 +4065,18 @@ gpu fn dkb(L: uint32, w: uint32) -> uint32 {
 gpu fn dkeep(j: uint32, L: uint32, WB: buf[int64], wi: uint32) -> logic {
     return j >= dkb(L, uint32(WB[wi])) | j < uint32(WB[0])
 }
+
+# The decoders' probabilities in QN (pbits=N, tern/intref_hybrid.py head_bits; docs/integer_hybrid.md "Long contexts"):
+# hbits = N on a global head, 15 on a local one (W = WB[wi] > 0); p = ((iexp << hbits) + Ss / 2) // Ss and O =
+# rshr(sum_j p_j s'_j n'_j, hbits - 4) (N = 15: the trained integers). The kernels whose output is a second kernel's
+# (dn_apv, pf_pv, pf_rcv: PART) scale a local head's sums by 2^(N - 15) (exact: rshr(a 2^k, s + k) = rshr(a, s)) so
+# that dn_aout / pf_out shift every head by N - 4. Bounds (15 <= N <= 26, T <= 2^22): e << N <= 2^56; p s' < 2^(N +
+# 20) and, as s' |n'| <= |v^| <= 2^20, every partial sum of (p s' >> 16) |n'| is at most the row's mass 2^4 (2^N + T /
+# 2) < 2^31 (the int32 limb sums ph n of dn_attn / dn_apv / pf_pv); the row's O sum < 2^20 (2^N + T / 2) < 2^47 and a
+# local head's scaled one < 2^(35 + 11); pf_rcv's pieces (pw bits each, as many as p s' needs: <= ceil(46 / 15) = 4)
+# keep every 32-term matrix sum below 2^24 for any N, and its divf corrects the float32 quotient estimate (off by up
+# to 2^(N - 23)) by its loops.
+gpu fn hbits(pb: uint32, WB: buf[int64], wi: uint32) -> int64 { return select(WB[wi] > 0, int64(15), int64(pb)) }
 
 # the cube for a few rows (the matrix-unit GEMM's tiles would be nearly empty): one simdgroup per output (n, d),
 # acc = sum_k xy16[n, k] C8[d, k] exactly (int64; xy16 = c8x_i c8y_j, k = i F + j), then cube_epi's epilogue
@@ -4922,12 +4992,12 @@ gpu kernel dn_cube_sp_epi(PART: buf[int64], A2: buf[int64], e: buf[int64], XM: b
     add_cnt(SAT, 1, ns)
 }
 
-# element e of a head vector at o of RAW: RoPE'd at the table row tab (as rope_tern, before its clamp) when rope
-gpu fn kv_z(RAW: buf[int32], tab: buf[int64], o: uint64, e: uint32, hd: uint32, rope: logic) -> int64 {
+# element e of a head vector at o of RAW: RoPE'd at the table row tab[to..] (as rope_tern, before its clamp) when rope
+gpu fn kv_z(RAW: buf[int32], tab: buf[int64], to: uint64, o: uint64, e: uint32, hd: uint32, rope: logic) -> int64 {
     if -rope { return int64(RAW[o + uint64(e)]) }
     let j = select(e < hd, e, e - hd)
-    let c = tab[uint64(2 * j)]
-    let s = tab[uint64(2 * j + 1)]
+    let c = tab[to + uint64(2 * j)]
+    let s = tab[to + uint64(2 * j + 1)]
     let x1 = int64(RAW[o + uint64(j)])
     let x2 = int64(RAW[o + uint64(j + hd)])
     return select(e < hd, rshr(x1 * c - x2 * s, 14), rshr(x1 * s + x2 * c, 14))
@@ -4944,10 +5014,12 @@ gpu fn kv_level(z: int64, KVQ: uint32, S1: int64, M: int64, sc: int64, dh: int64
 # RoPE'd; k RoPE'd, k and v quantized; their levels as words into the cache KW, VW (Tmax, R, D / 4; DH a multiple of 4)
 # and their scales into KS, VS), then dec_attn over the L cached positions (pos from threadgroup memory): a thread
 # per position for the scores, the softmax over the threadgroup, floor(256 / (DH / 4)) threads per word of the output,
-# each over every that many-th position; O (R x D)
-gpu kernel dn_attn(RAW: buf[int32], tab: buf[int64], tabq: buf[int64], KW: buf[int32], VW: buf[int32], KS: buf[int32], VS: buf[int32],
+# each over every that many-th position; O (R x D). tab / tabq: the position's table row, with rope_glob the run's then
+# the global heads' (head h reads row GF[h]; GF all 0 without rope_glob)
+gpu kernel dn_attn(RAW: buf[int32], tab: buf[int64], tabq: buf[int64], GF: buf[int64], KW: buf[int32], VW: buf[int32],
+                   KS: buf[int32], VS: buf[int32],
                    O: buf[int32], SAT: buf[atomic_uint32], R: uint32, L: uint32, H: uint32, DH: uint32, KVQ: uint32,
-                   isq: int64, pk: uint32, WB: buf[int64], wo: uint32) group 256 {
+                   isq: int64, pk: uint32, WB: buf[int64], wo: uint32, pb: uint32) group 256 {
     let Qs = shared("int32", 256)
     let Lk = shared("int32", 256)
     let Lv = shared("int32", 256)
@@ -4971,10 +5043,11 @@ gpu kernel dn_attn(RAW: buf[int32], tab: buf[int64], tabq: buf[int64], KW: buf[i
     let zk = int64(0)
     let zv = int64(0)
     if t < DH {
-        let zq = kv_z(RAW, tabq, base, t, hd, true)
+        let to = uint64(GF[h]) * uint64(DH)
+        let zq = kv_z(RAW, tabq, to, base, t, hd, true)
         ns = clampn(zq, 1048575)
         Qs[t] = int32(clamp(zq, -1048575, 1048575))
-        zk = kv_z(RAW, tab, base + uint64(D), t, hd, true)
+        zk = kv_z(RAW, tab, to, base + uint64(D), t, hd, true)
         ns = ns + clampn(zk, 1048575)
         zk = clamp(zk, -1048575, 1048575)
         zv = int64(RAW[base + uint64(2 * D + t)])
@@ -5067,7 +5140,7 @@ gpu kernel dn_attn(RAW: buf[int32], tab: buf[int64], tabq: buf[int64], KW: buf[i
         let j = select(k < s1, k, kb + k - s1)
         let vs = sv
         if j < pos { vs = int64(VS[(uint64(j) * uint64(R) + uint64(n)) * uint64(H) + uint64(h)]) }
-        Ps[j] = divq(bit_shl(iexp(Ps[j] - m), 15) + half, ss) * vs
+        Ps[j] = divq(bit_shl(iexp(Ps[j] - m), hbits(pb, WB, wo + h)) + half, ss) * vs
         k = k + 256
     }
     barrier()
@@ -5133,7 +5206,7 @@ gpu kernel dn_attn(RAW: buf[int32], tab: buf[int64], tabq: buf[int64], KW: buf[i
     if t < DH {
         let a = int64(0)
         for p in uint32(0)..parts { a = a + Op[4 * (p * HW + floordiv(t, 4)) + floormod(t, 4)] }
-        let y = rshr(a, 11)
+        let y = rshr(a, hbits(pb, WB, wo + h) - 4)
         ns = ns + clampn(y, 2147483647)
         O[uint64(n) * uint64(D) + uint64(h * DH + t)] = int32(clamp(y, -2147483647, 2147483647))
     }
@@ -5155,7 +5228,7 @@ gpu kernel dn_attn(RAW: buf[int32], tab: buf[int64], tabq: buf[int64], KW: buf[i
 #
 # Integer sums are exact and order free (int64 wraps alike in any order), so O is dn_attn's, bit for bit. TM: the
 # cache's positions (SB's row stride), NCM = ceil(TM / 256), NCA = NCM + 1 (MB's row stride).
-gpu kernel dn_asc(RAW: buf[int32], tab: buf[int64], tabq: buf[int64], KW: buf[int32], VW: buf[int32], KS: buf[int32],
+gpu kernel dn_asc(RAW: buf[int32], tab: buf[int64], tabq: buf[int64], GF: buf[int64], KW: buf[int32], VW: buf[int32], KS: buf[int32],
                   VS: buf[int32], SB: buf[int64], MB: buf[int64], SAT: buf[atomic_uint32], R: uint32, L: uint32,
                   H: uint32, DH: uint32, KVQ: uint32, isq: int64, TM: uint32, NCA: uint32, pk: uint32, WB: buf[int64],
                   wo: uint32) group 256 {
@@ -5181,11 +5254,12 @@ gpu kernel dn_asc(RAW: buf[int32], tab: buf[int64], tabq: buf[int64], KW: buf[in
     let zk = int64(0)
     let zv = int64(0)
     if t < DH {
-        let zq = kv_z(RAW, tabq, base, t, hd, true)
+        let to = uint64(GF[h]) * uint64(DH)
+        let zq = kv_z(RAW, tabq, to, base, t, hd, true)
         Qs[t] = int32(clamp(zq, -1048575, 1048575))
         if own {
             ns = clampn(zq, 1048575)
-            zk = kv_z(RAW, tab, base + uint64(D), t, hd, true)
+            zk = kv_z(RAW, tab, to, base + uint64(D), t, hd, true)
             ns = ns + clampn(zk, 1048575)
             zk = clamp(zk, -1048575, 1048575)
             zv = int64(RAW[base + uint64(2 * D + t)])
@@ -5291,7 +5365,7 @@ gpu kernel dn_asm(SB: buf[int64], MB: buf[int64], MS: buf[int64], L: uint32, TM:
 
 gpu kernel dn_apv(SB: buf[int64], MS: buf[int64], VW: buf[int32], VS: buf[int32], PART: buf[int64], R: uint32,
                   L: uint32, H: uint32, DH: uint32, TM: uint32, NCM: uint32, pk: uint32, WB: buf[int64],
-                  wo: uint32) group 256 {
+                  wo: uint32, pb: uint32) group 256 {
     let Ps = shared("int64", 256)
     let r1 = shared("int64", 8)
     let ch = group_id(0)
@@ -5321,7 +5395,7 @@ gpu kernel dn_apv(SB: buf[int64], MS: buf[int64], VW: buf[int32], VS: buf[int32]
         let vs = int64(VS[(uint64(j) * uint64(R) + uint64(n)) * uint64(H) + uint64(h)])
         Ps[t] = 0
         if dkeep(j, L, WB, wo + h) {
-            Ps[t] = divq(bit_shl(iexp(SB[uint64(g) * uint64(TM) + uint64(j)] - m), 15) + half, ss) * vs
+            Ps[t] = divq(bit_shl(iexp(SB[uint64(g) * uint64(TM) + uint64(j)] - m), hbits(pb, WB, wo + h)) + half, ss) * vs
         }
     }
     barrier()
@@ -5398,16 +5472,17 @@ gpu kernel dn_apv(SB: buf[int64], MS: buf[int64], VW: buf[int32], VS: buf[int32]
         jj = jj + P
     }
     let po = (uint64(g) * uint64(NCM) + uint64(ch)) * uint64(DH) + uint64(8 * ia)
+    let ls = int64(pb) - hbits(pb, WB, wo + h)         # (a local head's sums scaled for dn_aout's shift: hbits)
     let w = ok & part == 0
     let w2 = w & two
-    apv_out(PART, po, 0, lane_sum(bit_shl(int64(h0), 16) + int64(l0), P), w)
-    apv_out(PART, po, 1, lane_sum(bit_shl(int64(h1), 16) + int64(l1), P), w)
-    apv_out(PART, po, 2, lane_sum(bit_shl(int64(h2), 16) + int64(l2), P), w)
-    apv_out(PART, po, 3, lane_sum(bit_shl(int64(h3), 16) + int64(l3), P), w)
-    apv_out(PART, po, 4, lane_sum(bit_shl(int64(h4), 16) + int64(l4), P), w2)
-    apv_out(PART, po, 5, lane_sum(bit_shl(int64(h5), 16) + int64(l5), P), w2)
-    apv_out(PART, po, 6, lane_sum(bit_shl(int64(h6), 16) + int64(l6), P), w2)
-    apv_out(PART, po, 7, lane_sum(bit_shl(int64(h7), 16) + int64(l7), P), w2)
+    apv_out(PART, po, 0, bit_shl(lane_sum(bit_shl(int64(h0), 16) + int64(l0), P), ls), w)
+    apv_out(PART, po, 1, bit_shl(lane_sum(bit_shl(int64(h1), 16) + int64(l1), P), ls), w)
+    apv_out(PART, po, 2, bit_shl(lane_sum(bit_shl(int64(h2), 16) + int64(l2), P), ls), w)
+    apv_out(PART, po, 3, bit_shl(lane_sum(bit_shl(int64(h3), 16) + int64(l3), P), ls), w)
+    apv_out(PART, po, 4, bit_shl(lane_sum(bit_shl(int64(h4), 16) + int64(l4), P), ls), w2)
+    apv_out(PART, po, 5, bit_shl(lane_sum(bit_shl(int64(h5), 16) + int64(l5), P), ls), w2)
+    apv_out(PART, po, 6, bit_shl(lane_sum(bit_shl(int64(h6), 16) + int64(l6), P), ls), w2)
+    apv_out(PART, po, 7, bit_shl(lane_sum(bit_shl(int64(h7), 16) + int64(l7), P), ls), w2)
 }
 
 # the sum of v over the P adjacent lanes (P a power of two <= 32) of this lane's group, in every one of them
@@ -5426,7 +5501,7 @@ gpu fn apv_out(PART: buf[int64], po: uint64, e: uint32, a: int64, w: logic) {
 
 # (8 lanes per output, each every 8th chunk, added across the lanes)
 gpu kernel dn_aout(PART: buf[int64], O: buf[int32], SAT: buf[atomic_uint32], R: uint32, L: uint32, H: uint32,
-                   DH: uint32, NCM: uint32) group 256 {
+                   DH: uint32, NCM: uint32, pb: uint32) group 256 {
     let i = floordiv(global_id(), uint32(8))
     let k = floormod(global_id(), uint32(8))
     let D = H * DH
@@ -5448,7 +5523,7 @@ gpu kernel dn_aout(PART: buf[int64], O: buf[int32], SAT: buf[atomic_uint32], R: 
     a = a + simd_shuffle_xor(a, uint32(2))
     a = a + simd_shuffle_xor(a, uint32(4))
     if i < R * D & k == 0 {
-        let y = rshr(a, 11)
+        let y = rshr(a, int64(pb) - 4)
         ns = clampn(y, 2147483647)
         O[uint64(i)] = int32(clamp(y, -2147483647, 2147483647))
     }
@@ -6457,10 +6532,12 @@ gpu fn qscale(st: int64, L: uint32, dh: int64) -> int64 {
     return select(L == 1, udiv(2 * st + dh, 2 * dh), udiv(2 * st + Lq, 2 * Lq))
 }
 
-gpu kernel pf_rope(RAW: buf[int32], tab: buf[int64], tabq: buf[int64], KW: buf[int32], VW: buf[int32],
+# (tab / tabq: (Tmax rows, DH / 2, 2), with rope_glob (rg = 1) two rows per position, the run's then the global heads'
+# (head h reads row 2 p + GF[h]))
+gpu kernel pf_rope(RAW: buf[int32], tab: buf[int64], tabq: buf[int64], GF: buf[int64], KW: buf[int32], VW: buf[int32],
                    KS: buf[int32], VS: buf[int32], QB: buf[int32], QS: buf[int64], SAT: buf[atomic_uint32],
-                   R: uint32, p0: uint32, N: uint32, H: uint32, DH: uint32, KVQ: uint32, QL: uint32, pk: uint32)
-        group 256 {
+                   R: uint32, p0: uint32, N: uint32, H: uint32, DH: uint32, KVQ: uint32, QL: uint32, pk: uint32,
+                   rg: uint32) group 256 {
     let Lk = shared("int32", 256)
     let Lv = shared("int32", 256)
     let rk = shared("int64", 8)
@@ -6476,7 +6553,7 @@ gpu kernel pf_rope(RAW: buf[int32], tab: buf[int64], tabq: buf[int64], KW: buf[i
     let hd = floordiv(DH, 2)
     let t = local_index()
     let base = uint64(n) * uint64(3 * D) + uint64(h * DH)
-    let to = uint64(p) * uint64(DH)
+    let to = (uint64(p) * uint64(1 + rg) + uint64(GF[h])) * uint64(DH)
     let ns: uint32 = 0
     let zq = int64(0)
     let zk = int64(0)
@@ -6680,7 +6757,7 @@ gpu kernel pf_sm(SB: buf[int64], MB: buf[int64], MS: buf[int64], p0: uint32, C: 
 
 gpu kernel pf_pv(SB: buf[int64], MS: buf[int64], VW: buf[int32], VS: buf[int32], PART: buf[int64], R: uint32,
                  p0: uint32, C: uint32, H: uint32, DH: uint32, TM: uint32, NCM: uint32, bd: uint32, pk: uint32,
-                 WB: buf[int64], wo: uint32) group 256 {
+                 WB: buf[int64], wo: uint32, pb: uint32) group 256 {
     let Ps = shared("int64", 2048)
     let Op = shared("int64", 1024)
     let ch = group_id(0)
@@ -6705,7 +6782,8 @@ gpu kernel pf_pv(SB: buf[int64], MS: buf[int64], VW: buf[int32], VS: buf[int32],
             if qi < nq & pf_ok(j, p0, t0 + qi, C, bd, WB, wo + h) {
                 let gq = uint64(g) * uint64(C) + uint64(t0 + qi)
                 let ss = MS[2 * gq + 1]
-                pw = divq(bit_shl(iexp(SB[gq * uint64(TM) + uint64(j)] - MS[2 * gq]), 15) + bit_shr(ss, 1), ss) * vs
+                pw = divq(bit_shl(iexp(SB[gq * uint64(TM) + uint64(j)] - MS[2 * gq]), hbits(pb, WB, wo + h)) +
+                          bit_shr(ss, 1), ss) * vs
             }
             Ps[qi * 256 + t] = pw
         }
@@ -6762,10 +6840,11 @@ gpu kernel pf_pv(SB: buf[int64], MS: buf[int64], VW: buf[int32], VS: buf[int32],
                 l3 = l3 + pl * n3
                 jj = jj + parts
             }
-            a0 = bit_shl(int64(h0), 16) + int64(l0)
-            a1 = bit_shl(int64(h1), 16) + int64(l1)
-            a2 = bit_shl(int64(h2), 16) + int64(l2)
-            a3 = bit_shl(int64(h3), 16) + int64(l3)
+            let ls = int64(pb) - hbits(pb, WB, wo + h)     # (a local head's sums scaled for pf_out: hbits)
+            a0 = bit_shl(bit_shl(int64(h0), 16) + int64(l0), ls)
+            a1 = bit_shl(bit_shl(int64(h1), 16) + int64(l1), ls)
+            a2 = bit_shl(bit_shl(int64(h2), 16) + int64(l2), ls)
+            a3 = bit_shl(bit_shl(int64(h3), 16) + int64(l3), ls)
         }
         if M <= 256 {
             Op[4 * t] = a0
@@ -6795,7 +6874,7 @@ gpu kernel pf_pv(SB: buf[int64], MS: buf[int64], VW: buf[int32], VS: buf[int32],
 }
 
 gpu kernel pf_out(PART: buf[int64], O: buf[int32], SAT: buf[atomic_uint32], R: uint32, p0: uint32, C: uint32,
-                  H: uint32, DH: uint32, NCM: uint32, bd: uint32) group 256 {
+                  H: uint32, DH: uint32, NCM: uint32, bd: uint32, pb: uint32) group 256 {
     let i = global_id()
     let D = H * DH
     let ns: uint32 = 0
@@ -6809,7 +6888,7 @@ gpu kernel pf_out(PART: buf[int64], O: buf[int32], SAT: buf[atomic_uint32], R: u
         let gq = uint64(g) * uint64(C) + uint64(tq)
         let a = int64(0)
         for c in uint32(0)..nch { a = a + PART[(gq * uint64(NCM) + uint64(c)) * uint64(DH) + uint64(e)] }
-        let y = rshr(a, 11)
+        let y = rshr(a, int64(pb) - 4)
         ns = clampn(y, 2147483647)
         O[uint64(i)] = int32(clamp(y, -2147483647, 2147483647))
     }
@@ -7140,7 +7219,7 @@ gpu fn divf(num: int64, den: int64, f: float32) -> int64 {
 gpu kernel pf_rcv(QB: buf[int32], QS: buf[int64], KW: buf[int32], KS: buf[int32], VW: buf[int32], VS: buf[int32],
                   MB: buf[int64], SC: buf[int64], PART: buf[int64], R: uint32, p0: uint32, C: uint32, H: uint32,
                   DH: uint32, isq: int64, NCM: uint32, np: uint32, cw: uint32, nd: uint32, pw: uint32, bd: uint32,
-                  pk: uint32, WB: buf[int64], wo: uint32) group 128 {
+                  pk: uint32, WB: buf[int64], wo: uint32, qb: uint32) group 128 {
     let Ap = shared("float16", 2304)                   # 2 pieces x 32 (t) x 36 (d)
     let Bt = shared("float16", 1152)                   # 32 (j) x 36 (d)
     let Pp = shared("int32", 1056)                     # p of the tile: 32 (t) x 33 (j)
@@ -7221,7 +7300,7 @@ gpu kernel pf_rcv(QB: buf[int32], QS: buf[int64], KW: buf[int32], KS: buf[int32]
                             let ks = int64(KS[(uint64(jj) * uint64(R) + uint64(u)) * uint64(H) + uint64(h)])
                             let s = rshr(acc[2 * (2 * i + j) + e] * ks * Qi[r], 23)
                             let ss = Sq[r]
-                            p = divf(bit_shl(iexp(s - Mq[r]), 15) + bit_shr(ss, 1), ss, Fq[r])
+                            p = divf(bit_shl(iexp(s - Mq[r]), hbits(qb, WB, wo + h)) + bit_shr(ss, 1), ss, Fq[r])
                         }
                         Pp[r * 33 + cc] = int32(p)
                     }
@@ -7276,7 +7355,7 @@ gpu kernel pf_rcv(QB: buf[int32], QS: buf[int64], KW: buf[int32], KS: buf[int32]
         for jb in uint32(0)..16 {
             for e in uint32(0)..2 {
                 let c = 8 * jb + mat_col() + e
-                if jb < nb & c < cn { PART[po + uint64(c)] = oa[2 * jb + e] }
+                if jb < nb & c < cn { PART[po + uint64(c)] = bit_shl(oa[2 * jb + e], int64(qb) - hbits(qb, WB, wo + h)) }
             }
         }
     }

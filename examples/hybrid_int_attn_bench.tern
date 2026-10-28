@@ -83,7 +83,8 @@ let WB = zeros("int64", [1 + H])                  # (local / global attention's 
 let names = ["rope_tern_sg", "attn_s", "softmax", "attn_v", "attn_s dP", "dsoft", "attn_r dQ", "attn_r dK", "attn_r dV"]
 fn run1(v) {
     match v {
-        0 => launch(K.rope_tern_sg, cdiv(N * H * 32, 256), RAW, QKV, tab, tab, SKV, KN, N, T, H, DH, 4, 4, SAT)
+        0 => launch(K.rope_tern_sg, cdiv(N * H * 32, 256), RAW, QKV, tab, tab, zeros("int64", [H]), SKV, KN, N, T, H, DH, 4, 4,
+                    SAT)
         1 => launch(K.attn_s, [cdiv(T, 32), cdiv(T, 32), BH], QKV, KN, SKV, S, z32, SAT, T, H, DH, 0, isq, 0, T, MK, BLK,
                     L, WB, 1)
         2 => launch(K.softmax, cdiv(BH * T * 32, 256), S, PR, BH * T, T, 0, T, z64, 0, MK, BLK, L, H, WB, 1)

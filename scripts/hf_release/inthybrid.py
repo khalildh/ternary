@@ -142,16 +142,62 @@ def levels(z, H, DH, L):
     return (np.sign(v) * n * s).reshape(N, H * DH)
 
 
+# The RoPE table in integers only (no libm: the same on every machine), the repository's tern/intref_rope.py plain
+# table: frequencies theta_j = exp(-(2 j / DH) ln 10000) in turns per position phi_j = theta_j / (2 pi) (Q60, series),
+# the turn (p phi) mod 2^60 (exact), cos / sin from a 4096-sector Q40 table and a Taylor step, rounded to Q14.
+_ONE = 1 << 60
+_LN2, _LN10000 = 799144290325165979, 10618799479599967255          # round(ln 2 2^60), round(ln 10000 2^60)
+_INV2PI, _TP35, _TP48 = 183493156455125077, 215888603272, 1768559438007110   # 2^60 / (2 pi), 2 pi 2^35, 2 pi 2^48
+
+
+def _exp_neg(x):
+    k = x // _LN2
+    y = x - k * _LN2
+    s = t = _ONE
+    for n in range(1, 23):
+        t = ((t * y) >> 60) // n
+        s = s - t if n % 2 else s + t
+    return s >> k
+
+
+def _sectors():
+    c4, s4 = [], []
+    for m in range(1024):
+        x = m * _TP48
+        t, c, s = _ONE, _ONE, 0
+        for n in range(1, 28):
+            t = ((t * x) >> 60) // n
+            if n % 4 == 1:
+                s += t
+            elif n % 4 == 2:
+                c -= t
+            elif n % 4 == 3:
+                s -= t
+            else:
+                c += t
+        c4.append((c + (1 << 19)) >> 20)
+        s4.append((s + (1 << 19)) >> 20)
+    c4, s4 = np.array(c4, I64), np.array(s4, I64)
+    return np.concatenate([c4, -s4, -c4, s4]), np.concatenate([s4, c4, -s4, -c4])
+
+
 def rope_table(T, DH):
-    """(T, DH / 2, 2) Q14 cos / sin of p 10000^(-2j / DH) (float64 libm, rounded once)."""
-    hd = DH // 2
-    t = np.zeros((T, hd, 2), dtype=I64)
-    for p in range(T):
-        for j in range(hd):
-            a = float(p) * math.exp(-float(2 * j) / float(DH) * math.log(10000.0))
-            t[p, j, 0] = round(math.cos(a) * 16384.0)
-            t[p, j, 1] = round(math.sin(a) * 16384.0)
-    return t
+    """(T, DH / 2, 2) Q14 cos / sin of p 10000^(-2j / DH), integers only (above)."""
+    phi = np.array([(_exp_neg((2 * j * _LN10000) // DH) * _INV2PI) >> 60 for j in range(DH // 2)], I64)
+    CT, ST = _sectors()
+    p = np.arange(T, dtype=I64)[:, None]
+    m30, m20 = (1 << 30) - 1, (1 << 20) - 1
+    u = ((((p * (phi >> 30)) & m30) << 30) + p * (phi & m30)) & ((1 << 60) - 1)
+    k, r = u >> 48, u & ((1 << 48) - 1)
+    d = ((r >> 24) * _TP35 + (((r & ((1 << 24) - 1)) * _TP35) >> 24)) >> 31
+    d2 = (d * d) >> 40
+    d3, d4 = (d2 * d) >> 40, (d2 * d2) >> 40
+    sn, cm = d - d3 // 6, (d2 >> 1) - d4 // 24
+    sh, sl = sn >> 20, sn & m20
+    C, S = CT[k], ST[k]
+    cv = C - ((C * cm) >> 40) - ((S * sh + ((S * sl) >> 20)) >> 20)
+    sv = S - ((S * cm) >> 40) + ((C * sh + ((C * sl) >> 20)) >> 20)
+    return np.stack([(cv + (1 << 25)) >> 26, (sv + (1 << 25)) >> 26], axis=-1)
 
 
 # ------------------------------------------------------------------ the integer PRNG and sampler

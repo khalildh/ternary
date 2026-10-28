@@ -2,7 +2,7 @@
 TernHybridRef; docs/lens_tern.md) against its oracle lens/patching.py HybridRef, bit for bit: logits and every hook
 site with no edits, want= subsets, start / x0, each edit op (set, add with saturation, scale with np.rint's rounding)
 at several sites, batches, checkpoints with every feature HybridRef handles (KVQ levels, CQ, quantized queries, local
-/ global windows, YaRN, the two-level head), compiled and interpreted."""
+/ global windows, YaRN, the two-level head, per-head output gates with rope_glob's tables), compiled and interpreted."""
 
 import threading
 
@@ -160,6 +160,20 @@ def featured(tmp_path_factory):
 
 
 @pytest.fixture(scope="module")
+def lfm3(tmp_path_factory):
+    """Per-head output gates (cfg.npy's 14th entry, random gates), local heads with a sink and global heads whose
+    RoPE is rope_glob=partial over base 10^6 (rope_glob.npy), as docs/integer_hybrid.md's LFM3 options."""
+    cfgv = [70, 32, 2, 2, 6, 4, 1, 16, 127, 0, 32, 0, 0, 1]
+    d = make_ckpt(tmp_path_factory.mktemp("lfm3"), cfgv)
+    rng = np.random.default_rng(5)
+    for l in range(2):
+        np.save(d / f"{l}.g.npy", rng.integers(-32512, 32513, (2, 32)).astype(np.int16))
+    np.save(d / "window.npy", np.array([1, 3, 0, 0, 4], np.int64))
+    np.save(d.parent / "rope_glob.npy", np.array([1, 1000000], np.int64))
+    return d
+
+
+@pytest.fixture(scope="module")
 def two_level(tmp_path_factory):
     """A two-level head (tests/test_head2_decode.py's v256g16 checkpoint): 16 groups of 16 tokens."""
     run = tmp_path_factory.mktemp("h2")
@@ -189,12 +203,14 @@ def two_level(tmp_path_factory):
 
 
 @pytest.mark.parametrize("how", ["compiled", "interp"])
-@pytest.mark.parametrize("which", ["featured", "two_level"])
+@pytest.mark.parametrize("which", ["featured", "two_level", "lfm3"])
 def test_features(which, how, request):
     ck = request.getfixturevalue(which)
     ref = oracle(ck)
     if which == "featured":
         assert ref.qlevels == 4 and ref.cfg.window is not None and ref.cfg.yarn == (16, 8) and ref.cfg.CQ == 45 and ref.cfg.D0 == 24
+    elif which == "lfm3":
+        assert ref.cfg.GATE == 1 and ref.cfg.rope_glob == (1, 1000000) and ref.cfg.window is not None
     else:
         assert ref.cfg.NG == 16
     tr = tern_ref(ck, how, request)
@@ -272,7 +288,7 @@ def test_gpu_sim(ckpt):  # noqa: F811
 
 
 @pytest.mark.parametrize("attn", ["stored", "recompute"])
-@pytest.mark.parametrize("which", ["featured", "two_level"])
+@pytest.mark.parametrize("which", ["featured", "two_level", "lfm3"])
 def test_gpu_sim_features(which, attn, request):
     gpu_vs_cpu(request.getfixturevalue(which), False, attn)
 

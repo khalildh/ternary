@@ -1,0 +1,10 @@
+# round 1
+base       --layers glob,glob,glob,glob,glob,glob,glob,glob --seq 256 --batch 16 --steps 1200 --window 64 --eval-T 8192 --yarn
+ours_next  --layers swa,swa,glob,swa,swa,glob,swa,glob --sinks 1 --seq 256 --batch 16 --steps 1200 --window 64 --eval-T 8192 --yarn
+lfm3       --layers conv,conv,glob,conv,swa,conv,glob,swa --gate --qknorm --sandwich --grope partial --gtheta 1e6 --seq 256 --batch 16 --steps 1200 --window 64 --eval-T 8192 --yarn
+lfm3_fullrope --layers conv,conv,glob,conv,swa,conv,glob,swa --gate --qknorm --sandwich --grope full --seq 256 --batch 16 --steps 1200 --window 64 --eval-T 8192 --yarn
+# round 2
+ours_tricks --layers swa,swa,glob,swa,swa,glob,swa,glob --sinks 1 --gate --qknorm --sandwich --grope partial --gtheta 1e6 --seq 256 --batch 16 --steps 1200 --window 64 --eval-T 8192 --yarn
+lfm3_nogate --layers conv,conv,glob,conv,swa,conv,glob,swa --qknorm --sandwich --grope partial --gtheta 1e6 --seq 256 --batch 16 --steps 1200 --window 64 --eval-T 8192 --yarn
+lfm3_nosandwich --layers conv,conv,glob,conv,swa,conv,glob,swa --gate --qknorm --grope partial --gtheta 1e6 --seq 256 --batch 16 --steps 1200 --window 64 --eval-T 8192 --yarn
+lfm3_nope  --layers conv,conv,glob,conv,swa,conv,glob,swa --gate --qknorm --sandwich --grope none --seq 256 --batch 16 --steps 1200 --window 64 --eval-T 8192 --yarn

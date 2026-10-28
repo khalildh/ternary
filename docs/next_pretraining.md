@@ -295,6 +295,103 @@ gate, a short convolution and an output gate. Not decided: it waits on the retro
    global → softmax. Optionally `dual` local heads, so one checkpoint can still run them as windowed softmax if the
    linear mode disappoints.
 
+## LFM3's per-head gate and global-head positions (2026-10-28: built, A/B to run)
+
+Liquid AI's LFM3 changes two things in attention that are cheap for us: **a per-head sigmoid output gate** (gate =
+sigmoid(gate_proj(h)) per head, gate_proj: hidden → num_heads without bias, multiplied into each head's output before
+o_proj) and **partial RoPE on the global layers** (the highest-frequency half of the pairs rotated with θ = 10^6, the
+rest unrotated: zero-tail inverse frequencies; the sliding-window layers keep full RoPE).
+
+**Proxy evidence** (float JAX proxy `lfm3/lm.py`, 2M parameters, next6's kind of layout: swa,swa,glob,swa,swa,glob,swa,
+glob, trained at 256 tokens, evaluated to 8192; `lfm3/results/c_full.txt`, `c_gate.txt`, `c_nope.txt`, `c_partial.txt`):
+
+| arm | val at 256 | loss at 8192, plain tables | loss at 8192, YaRN |
+|---|---:|---:|---:|
+| full RoPE (baseline) | 4.522 | 4.652 | 4.531 |
+| **per-head output gate** | **4.484** | 4.503 | **4.481** |
+| NoPE on the global layers | 4.526 | **4.463** | — |
+| partial RoPE (LFM3: half, θ 10^6) | 4.542 | 4.633 | 4.556 |
+
+- The gate was the best arm at the trained length in two runs (val 4.485 vs 4.528 full RoPE) and at 8192.
+- NoPE on the global layers kept the loss flattest out to 32× (4.48 → 4.46 by position bucket, against full RoPE's
+  4.51 → 4.68 with the plain tables).
+- Partial RoPE behaved like full RoPE.
+- On the real next6-l8 model no head parks more than 20 % of its attention on token 0
+  (`scripts/research/sinkmass.py`). So the gate's value would be its general modelling gain, not removing sinks.
+
+**What exists** (docs/integer_hybrid.md "LFM3's options"): both options in the spec, the tern trainer (CPU tensor code
+and gpu kernels, the kernels tested in simulation), the decoders, and the files. Both are off by default; every existing
+run computes the same integers (tests/test_lfm3_arch.py, and the next6-l8 fingerprint in tests/test_longctx.py).
+
+- `rope_glob=full|partial|none rope_glob_theta=N`: the heads with window 0 in the layout get tables of their own.
+  `partial` rotates the first DH/4 pairs with base N and leaves the rest as the identity. `none` is NoPE. YaRN applies
+  to the rotated pairs; q's temperature applies only under `full`. A run keeps it in `RUN/rope_glob.npy`.
+- `gate=1`: a matrix `L.g` (H × D) per layer, z = lin(h, L.g), m = 2σ(z) in Q15 (m(0) = 2^15 exactly), and O_h ←
+  rshr(O_h·m_h, 15) before o's quantization. It is recorded as cfg.npy's 14th entry (after NE, the experts of moe/). Zero-initialized, a gated model
+  starts as the ungated one bit for bit. `from=CKPT gate=1` on an ungated checkpoint adds zero gates (the retrofit).
+
+**Cost.** The gate adds H·D parameters per layer (6144 at d768 H8: 74k for 12 layers, nothing next to the 1.8M of a
+layer's W_qkv). Its compute is one N×D×H GEMM forward and two backward per layer, H/(3D) ≈ 0.35 % of W_qkv's, plus
+elementwise passes over O. `rope_glob` adds no parameters and does the same rotation work. Its tables cost one more
+table set: 2T rows on the GPU, and the CPU's (T, D) cos / sin tables twice.
+
+**The A/B to run on the Mac** (TERN_DEVICE=gpu, the compiled trainer):
+
+```sh
+uv run python -m tern.compiler examples/hybrid_int_train.tern -o build/hybrid_int_train
+B=./build/hybrid_int_train
+```
+
+1. **From scratch, four arms** (d384, 8 layers, 6 heads, ~10M tokens at 1024, the proxy's layout: layers 2, 5, 7 global,
+   the others local with W = 256 and one sink). The arms differ only in the last options:
+
+   ```sh
+   COMMON="data=data/next-small vocab=177147 head=two groups=data/next/groups.npy dim=384 layers=8 heads=6 ffn_dk=40 \
+       kvq=4 qlevels=4 seq=1024 batch=8 tokens=10000000 window=256 global=2,5,7 sinks=1 attn=recompute seed=1"
+   $B train runs/lfm3ab-base    $COMMON
+   $B train runs/lfm3ab-gate    $COMMON gate=1
+   $B train runs/lfm3ab-nope    $COMMON rope_glob=none
+   $B train runs/lfm3ab-partial $COMMON rope_glob=partial rope_glob_theta=1000000
+   ```
+
+   (`dim=192 heads=3` halves the cost if the machine is busy.) Read the val loss from each run's `log.txt` (`val`
+   lines) and from `$B eval runs/lfm3ab-ARM/step_NNNNN data=data/next-small`. Then measure long context at 4-16× the
+   trained length: loss by position and passkey, with the plain tables and with YaRN (the run's rope_glob.npy and
+   gates are read):
+
+   ```sh
+   for A in base gate nope partial; do
+     S=$(ls -d runs/lfm3ab-$A/step_* | tail -1)
+     for T in 4096 8192 16384; do
+       uv run python scripts/research/ctx256k.py $S $T out=runs/lfm3ab/${A}_T${T}_plain.json
+       uv run python scripts/research/ctx256k.py $S $T yarn=$T out=runs/lfm3ab/${A}_T${T}_yarn.json
+     done
+   done
+   ```
+
+   The proxy's prediction: gate best at 1024 and at length; nope flattest past the trained length without YaRN;
+   partial ≈ base. Decide on the gate by the val loss at 1024 and the long-context buckets. Decide on NoPE / partial by
+   the long-context buckets and passkey at 8-16×, against their val cost at 1024.
+
+2. **The retrofit on next6-l8** (no pretraining): a short 8K fine-tune with zero gates added, against the same fine-tune
+   without them. It uses the L8 stage's options (docs/long_context_phase.md), from the final L8 checkpoint
+   (`runs/next6-l8/step_03973`; the slim `next6-l8-final` unpacked works too, without `from_opt=1`):
+
+   ```sh
+   L8="head=two groups=runs/next6/groups.npy etrit=1 egamma=0.0005 etau=0.05 efrac=5 elr=0 qlevels=4 \
+       data=data/next-pile starts=data/next-pile/longctx_l8_starts.npy seq=8192 batch=1 attn=recompute \
+       rope=yarn yarn=8192 yarn_base=1024 window_heads=runs/longctx/window_heads_next6_W512.npy sinks=1 \
+       mixed=4 dlen=4096 dblock=16 mask_id=8 tokens=4000000 lr=134218 sched=wsd decay=0.2 ckpt_every=61 seed=71"
+   $B train runs/next6-l8-ft-gate   from=runs/next6-l8/step_03973 from_opt=1 gate=1 $L8
+   $B train runs/next6-l8-ft-nogate from=runs/next6-l8/step_03973 from_opt=1 $L8
+   ```
+
+   Step 1's loss is identical in the two runs (zero gates; "no output gates, zero gates" is printed). Compare their
+   val curves at 8K (`log.txt`). Compare the final checkpoints with `ctx256k.py STEP 8192` / `16384` / `32768`
+   (loss by position, passkey) and with `bench.run` (modelbench + chat checks). If the gated fine-tune is better by more
+   than the run-to-run noise (two seeds each: seed=71, 72), add `gate=1` to the next pretraining. A from-scratch win
+   with an ungated retrofit tie would argue the same.
+
 ## Sparse gate on the FFN codes (privileged basis; candidate, A/B prepared 2026-10-27)
 
 **Idea.** Gate the triadic FFN's codes per coordinate, so that the raw code coordinates become a privileged basis:
