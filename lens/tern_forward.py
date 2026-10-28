@@ -366,7 +366,7 @@ class _TernRef:
     def __del__(self):
         try:
             self.close()
-        except Exception:
+        except BaseException:           # (also an interrupt while it waits, e.g. a test worker stopped)
             pass
 
     def _run(self, opts):
@@ -518,5 +518,5 @@ class TernIntRef(_TernRef):
             self.close()
             if self._npz is not None:
                 self._npz.cleanup()
-        except Exception:
+        except BaseException:
             pass
