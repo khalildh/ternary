@@ -105,14 +105,16 @@ class HybridModel:
         for l in range(cfg.NL):
             hq, ha, _ = RT.inorm(x, par[f"{l}.ga"], c.D0)
             qkv = IH.lin(hq, ha, W8[f"{l}.qkv"], par[f"{l}.qkv.e"], 20, IH.QKV_MAX)
-            q = IH.q_quant(IH.rope(qkv[:, :D], c, tableq), c, getattr(cfg, "qlevels", 0))
-            k = IH.kv_quant(IH.rope(qkv[:, D:2 * D], c, table), c)
+            tk, tq = IH.ckpt_layer_tables(cfg, T, l, (table, tableq))       # (rope_glob: its global heads')
+            q = IH.q_quant(IH.rope(qkv[:, :D], c, tq), c, getattr(cfg, "qlevels", 0))
+            k = IH.kv_quant(IH.rope(qkv[:, D:2 * D], c, tk), c)
             last = l == cfg.NL - 1
             v = None if last else IH.kv_quant(qkv[:, 2 * D:], c)
             P, O = self._heads(q, k, v, IH.ckpt_lcfg(cfg, c, l))
             out.append(P)
             if last:
                 break
+            O = IH.gate_of(W8.get(f"{l}.g"), par.get(f"{l}.g.e"), hq, ha, O, c.H)      # (the output gate)
             o8, ao = IH.quant(O)
             xm = IH.lin(o8, ao, W8[f"{l}.o"], par[f"{l}.o.e"], 16, IH.I32MAX, res=x)
             mq, ma, _ = RT.inorm(xm, par[f"{l}.gm"], c.D0)

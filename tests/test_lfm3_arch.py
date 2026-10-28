@@ -506,6 +506,16 @@ def test_grow_gated(tmp_path):
     assert np.array_equal(np.stack([dec.step([t])[0] for t in tok[0]]), ref[:20])
 
 
+def test_lens_forwards(gck):
+    """lens/'s rebuilt forward (patching's HybridRef; head_survey, dla, weak, dictionaries, bilinear the same way) on a gated rope_glob model: the
+    training forward's logits (its windows, rope_glob, gates)."""
+    from lens import patching as LP
+    cfg, par = HD.load_params(str(gck))
+    want = HD.train_logits(cfg, par, TOKS[:16], window=cfg.window)
+    lg, _ = LP.HybridRef(cfg, par).forward(np.array([TOKS[:16]]))
+    assert np.array_equal(lg.reshape(16, -1), want)
+
+
 def test_slim_round_trip(gck, tmp_path):
     """slim_ckpt pack / unpack of a gated checkpoint with rope_glob: the gate matrices packed, rope_glob.npy carried, the
     spec decoder's logits of the unpacked checkpoint the original's."""

@@ -77,6 +77,7 @@ PRNG streams (every draw lowbias32((i + key) mod 2^32), key = prng_key(seed, ctr
                       g_mlp 3, Wxy 4, C 5), 1 + 6 L the final norm, 2 + 6 L the projector, 3 + 6 L the group scorer
 """
 
+import functools
 import math
 import os
 
@@ -465,6 +466,20 @@ def gate_apply(O, m, H):
     return clampc(rshr(v * np.asarray(m, I64)[:, :, None], 15).reshape(N, D), I32MAX)
 
 
+def gate_of(w8, e, hq, ha, O, H):
+    """O (N, D) gated by an output gate (its int8 copy w8 (H, D) and row scales e; the normed input hq, ha), or O as
+    it is when w8 is None (an ungated model): for tools that rebuild the forward (lens/)."""
+    if w8 is None:
+        return O
+    return gate_apply(O, gate_mul(lin(hq, ha, w8, e, 16, Z_MAX)), H)
+
+
+def gate_par(par, l, hq, ha, O, H):
+    """gate_of with layer l's gate from a checkpoint's parameters (par["L.g"], its masters; none: O as it is)."""
+    n = f"{l}.g"
+    return gate_of(w8(par[n]) if n in par else None, par.get(n + ".e"), hq, ha, O, H)
+
+
 def gate_bwd(dOg, O, m, H):
     """(dO, dz): the gradient (Q24) of the ungated O and of z from dOg (the gated O's, Q24), O (Q16), m (Q15)."""
     N, D = O.shape
@@ -664,11 +679,16 @@ def rope_glob_of(mode="full", theta=10000):
 
 def glob_tables(tmax, DH, T0, yarn=0, ropeint=1, rg=ROPE_GLOB_DEFAULT):
     """The global heads' RoPE tables (k's, q's) (tmax, DH / 2, 2) Q14 for rope_glob rg = (mode, theta), or None when
-    they are the run's own (full, 10000)."""
+    they are the run's own (full, 10000). (Cached: the same arrays for the same arguments; read only.)"""
     mode, theta = rg
     if mode == 0 and theta == 10000:
         return None
     assert ropeint, "rope_glob: the integer RoPE tables only (rope_int=1)"
+    return _glob_tables(int(tmax), int(DH), int(T0), int(yarn), int(mode), int(theta))
+
+
+@functools.lru_cache(maxsize=16)
+def _glob_tables(tmax, DH, T0, yarn, mode, theta):
     from . import intref_rope as RI
     hd = DH // 2
     nrot = hd if mode == 0 else hd // 2 if mode == 1 else 0
@@ -698,7 +718,7 @@ def ckpt_layer_tables(cfg, T, l, tabs=None):
     global heads, cfg.window); tabs: ckpt_tables(cfg, T) already made."""
     tk, tq = tabs if tabs is not None else ckpt_tables(cfg, T)
     L, t0 = yarn_at(getattr(cfg, "yarn", (0, 0)), T)
-    g = glob_tables(T, cfg.DH, t0, L, getattr(cfg, "ropeint", 1), getattr(cfg, "rope_glob", ROPE_GLOB_DEFAULT))
+    g = glob_tables(len(tk), cfg.DH, t0, L, getattr(cfg, "ropeint", 1), getattr(cfg, "rope_glob", ROPE_GLOB_DEFAULT))
     if g is None:
         return tk, tq
     gm = glob_heads(window_split(getattr(cfg, "window", None), cfg.NL, cfg.H), l, cfg.H)
