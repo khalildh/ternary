@@ -1,0 +1,1760 @@
+# An MCP server over the chat harness, in tern: Claude Code (or any MCP client) drives the served models and the
+# inspector. The port of lens/mcp_server.py, answering as it does (tests/test_mcp_tern.py checks that).
+#
+#   uv run python -m tern lens/tern/mcp_server.tern [--url http://127.0.0.1:8000]       # interpreted
+#   uv run python -m tern.compiler lens/tern/mcp_server.tern -o build/mcp_server         # compiled
+#
+# It speaks the Model Context Protocol over stdio (JSON-RPC 2.0, one message per line: read_line / print) and is a
+# thin client of the chat server's HTTP API (chat/server.py; tern/std/http.tern), so it shares the server's open
+# models and cached traces with the browser: a trace id shown in the inspector works here and the other way round.
+# The chat server is --url, else $TERNCHAT_URL, else http://127.0.0.1:8000.
+#
+# The tools are one declarative table, TOOLS: a row is a Tool (name, description for the model, JSON input schema,
+# HTTP method and path; the required arguments, `build`: the arguments -> the request, `fmt`: the server's JSON ->
+# the result). A row marked `requires` is an endpoint that may not exist on this server (the other inspector
+# features): tools/list probes it once and hides the tool when the server answers 404. Results are compact JSON
+# for an LLM (no base64 arrays); large ones are trimmed with a `_note` (MAX_CHARS). It also serves MCP prompts
+# (prompts/list, prompts/get): PROMPTS, "audit_neuron", the explanation protocol of docs/explanations.md as a
+# walkthrough for one unit.
+#
+# JSON values are tern/std/json.tern's Json; lens/tern/pyjson.tern treats them as Python does (dict operations,
+# json.dumps's text, floats to 4 significant digits), so the answers are the Python server's.
+
+import json
+import http
+import pyjson as P
+from json import Json, JNull, JBool, JInt, JFloat, JStr, JArr, JObj
+from pyjson import (obj, arr, need, at, put, pop_key, get, get_some, get_or, has_key, truthy, py_str, rounded, dumps,
+    trimmed)
+
+let NAME = "ternary-inspector"
+let VERSION = "1.0.0"
+let PROTOCOLS = ["2025-06-18", "2025-03-26", "2024-11-05"]     # newest first
+let MAX_CHARS = 24000                                           # a result's JSON beyond this is trimmed
+let TIMEOUT_MS = 600000                                         # each request to the chat server
+let REPLACEMENT = chr(65533)                                    # U+FFFD, the replacement character
+
+fn err_of[a](r: Result[a, str]) -> str {
+    return match r {
+        Err(e) => e
+        Ok(_) => ""
+    }
+}
+
+# ------------------------------------------------------------------ the HTTP client
+#
+# A tool's failure the model should see (Python's ToolError, KeyError, ...: an isError result) is Err(message) of
+# the formatters and the client.
+
+type Client = { url: str }
+
+fn not_reachable(c: Client, reason: str) -> str {
+    return format("the chat server is not reachable at {} ({}): start it with `uv run python -m chat --model ...`",
+        c.url, reason)
+}
+
+# the request's query (GET) or body (POST): the arguments without None values
+fn _non_null(args: Json) -> Json {
+    let out: list[(str, Json)] = []
+    for (k, v) in P.members(args) {
+        if P.is_null(v) == false { push(out, (k, v)) }
+    }
+    return obj(out)
+}
+
+fn _request(c: Client, method: str, path: str, q: Json) -> Result[http.Stream, str] {
+    if method == "GET" {
+        let pairs: list[(str, str)] = []
+        for (k, v) in P.members(q) { push(pairs, (k, py_str(v))) }
+        let url = c.url + path
+        if len(pairs) > 0 { url = url + "?" + http.urlencode(pairs) }
+        return http.open("GET", url, "", [], TIMEOUT_MS)
+    }
+    return http.open("POST", c.url + path, dumps(q, true), [("Content-Type", "application/json")], TIMEOUT_MS)
+}
+
+# Open a request (GET: the arguments as the query string; POST: as a JSON body): the response stream when its
+# status is 2xx, else Err worded as Python's Client._open words urllib's errors.
+fn _open(c: Client, method: str, path: str, args: Json) -> Result[http.Stream, str] {
+    let r = _request(c, method, path, _non_null(args))
+    if is_err(r) { return Err(not_reachable(c, err_of(r))) }
+    let s = unwrap(r)
+    if s.status >= 200 & s.status < 300 { return Ok(s) }
+    let body = http.read_body(s)
+    http.close(s)
+    let msg = s.reason
+    if is_ok(body) {
+        match P.parse(unwrap(body)) {
+            Ok(v) => {
+                let e = get_or(v, "error", JNull)
+                if truthy(e) { msg = py_str(e) }
+            }
+            Err(_) => {}
+        }
+    }
+    return Err(format("{} {}: HTTP {}: {}", method, path, s.status, msg))
+}
+
+fn _json_body(c: Client, s: http.Stream) -> Result[Json, str] {
+    let body = http.read_body(s)
+    http.close(s)
+    if is_err(body) { return Err(not_reachable(c, err_of(body))) }
+    return P.parse(unwrap(body))
+}
+
+fn client_get(c: Client, path: str, args: Json) -> Result[Json, str] {
+    let s = _open(c, "GET", path, args)?
+    return _json_body(c, s)
+}
+
+fn client_post(c: Client, path: str, body: Json) -> Result[Json, str] {
+    let s = _open(c, "POST", path, body)?
+    return _json_body(c, s)
+}
+
+# POST and collect a server-sent event stream: the reply's text, its start and done events
+fn client_sse(c: Client, path: str, body: Json) -> Result[Json, str] {
+    let s = _open(c, "POST", path, body)?
+    let r = _sse(c, s)
+    http.close(s)
+    return r
+}
+
+fn _sse(c: Client, s: http.Stream) -> Result[Json, str] {
+    let text: list[str] = []
+    let start = obj([])
+    let done = obj([])
+    let tools: list[Json] = []
+    let steering: list[Json] = []
+    while true {
+        let r = http.read_line(s)
+        if is_err(r) { return Err(not_reachable(c, err_of(r))) }
+        let o = unwrap(r)
+        if is_none(o) { break }
+        let line = unwrap(o)
+        if starts_with(line, "data: ") {
+            let ev = P.parse(substr(line, 6, len(line)))?
+            let t = py_str(get_or(ev, "type", JNull))
+            if t == "delta" {
+                push(text, py_str(need(ev, "text")?))
+            } else if t == "reset" {              # a steered reply discarded (degenerate): the next one counts
+                text = []
+            } else if t == "steering" {
+                let st: list[(str, Json)] = []
+                for k in ["before", "after", "results", "degenerate", "turn", "cooldown"] {
+                    let x = get_or(ev, k, JNull)
+                    if truthy(x) { push(st, (k, x)) }
+                }
+                steering = [obj(st)]
+            } else if t == "start" {
+                start = ev
+            } else if t == "done" {
+                done = ev
+            } else if t == "tool" {
+                push(tools, P.pick(ev, ["name", "result"]))
+            } else if t == "error" {
+                return Err(py_str(get_or(ev, "message", JStr("generation failed"))))
+            }
+        }
+    }
+    let out = obj([("text", JStr(join(text, ""))), ("reason", get_or(done, "reason", JNull)),
+        ("prompt_tokens", get_or(start, "prompt_tokens", JNull)), ("tokens", get_or(done, "tokens", JNull)),
+        ("seed", get_or(start, "seed", JNull)), ("tok_s", get_or(done, "tok_s", JNull)),
+        ("context", get_or(done, "context", arr([])))])
+    if len(tools) > 0 { put(out, "calculator", arr(tools)) }
+    if len(steering) > 0 { put(out, "steering", steering[0]) }
+    return Ok(out)
+}
+
+# The HTTP status of an argument-less request (None: the server is not reachable). The router's own 404 ("not
+# found") means no such endpoint; an endpoint's 404 (e.g. "no dictionaries for this model" when probed without
+# arguments) means it exists, read as 400.
+fn client_status(c: Client, method: str, path: str) -> Option[int] {
+    let m = "POST"
+    if method == "GET" { m = "GET" }
+    let r = _open(c, m, path, obj([]))
+    if is_ok(r) {
+        let s = unwrap(r)
+        http.close(s)
+        return Some(s.status)
+    }
+    let e = err_of(r)
+    let i = find(e, "HTTP ")
+    if i < 0 { return None }
+    let code = result_or(try_parse_int(split(substr(e, i + 5, len(e)), ":")[0]), 0)
+    if code == 404 & ends_with(_rstrip(e), "not found") { return Some(404) }
+    if code == 404 { return Some(400) }
+    return Some(code)
+}
+
+fn _rstrip(s: str) -> str {
+    let e = len(s)
+    while e > 0 {
+        let c = s[e - 1]
+        if c != 32 & c != 9 & c != 10 & c != 13 & c != 11 & c != 12 { break }
+        e = e - 1
+    }
+    return substr(s, 0, e)
+}
+
+fn trace_tokens(c: Client, trace: Json) -> Result[Json, str] {
+    return client_get(c, "/api/inspect/tokens", obj([("trace", trace)]))
+}
+
+# ------------------------------------------------------------------ helpers
+
+# a token's text, with its id when the text is not whole characters (a byte of a multi-byte character)
+fn label(s: str, i: Json) -> str {
+    if contains(s, REPLACEMENT) { return format("{} (id {})", s, py_str(i)) }
+    return s
+}
+
+fn piece(pieces: Json, i: Json) -> str {
+    return match get(pieces, py_str(i)) {
+        Some(p) => label(py_str(p), i)
+        None => "#" + py_str(i)
+    }
+}
+
+# v if it is truthy, else d (Python's `v or d`)
+fn or_(v: Json, d: Json) -> Json {
+    if truthy(v) { return v }
+    return d
+}
+
+# ---- numbers: base64 arrays, means, argsort
+
+let _B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+fn _b64_table() -> ints {
+    let t = ints_zeros(256)
+    for i in 0..256 { t[i] = -1 }
+    for i in 0..64 { t[_B64[i]] = i }
+    return t
+}
+
+let B64_VALUE = _b64_table()
+
+# base64.b64decode(s): its bytes (characters outside the alphabet are skipped, as Python does by default)
+fn b64decode(s: str) -> Result[ints, str] {
+    let vals = ints_zeros(len(s))
+    let n = 0
+    for c in s {
+        let v = B64_VALUE[c]
+        if v >= 0 {
+            vals[n] = v
+            n = n + 1
+        }
+    }
+    let rem = bit_and(n, 3)
+    if rem == 1 {
+        return Err(format("Invalid base64-encoded string: number of data characters ({}) cannot be 1 more than " +
+            "a multiple of 4", n))
+    }
+    let extra = 0
+    if rem == 2 { extra = 1 }
+    if rem == 3 { extra = 2 }
+    let out = ints_zeros(bit_shr(n, 2) * 3 + extra)
+    let o = 0
+    let i = 0
+    while i + 3 < n {
+        let x = vals[i] * 262144 + vals[i + 1] * 4096 + vals[i + 2] * 64 + vals[i + 3]
+        out[o] = bit_shr(x, 16)
+        out[o + 1] = bit_and(bit_shr(x, 8), 255)
+        out[o + 2] = bit_and(x, 255)
+        o = o + 3
+        i = i + 4
+    }
+    if rem >= 2 {
+        let x = vals[i] * 262144 + vals[i + 1] * 4096
+        if rem == 3 { x = x + vals[i + 2] * 64 }
+        out[o] = bit_shr(x, 16)
+        if rem == 3 { out[o + 1] = bit_and(bit_shr(x, 8), 255) }
+    }
+    return Ok(out)
+}
+
+# base64 read in place: n bytes, b64at(v, i) decodes byte i alone (whole decoded when the text has characters
+# outside the alphabet, which b64decode skips)
+type B64 = { text: str, n: int, whole: list[ints] }
+
+fn b64view(s: str) -> Result[B64, str] {
+    if contains(s, "\n") | contains(s, "\r") | contains(s, " ") | contains(s, "\t") {
+        let b = b64decode(s)?
+        return Ok(B64 { text: s, n: len(b), whole: [b] })
+    }
+    let k = len(s)
+    while k > 0 && s[k - 1] == 61 { k = k - 1 }                # "=" padding
+    if bit_and(k, 3) == 1 {
+        return Err(format("Invalid base64-encoded string: number of data characters ({}) cannot be 1 more than " +
+            "a multiple of 4", k))
+    }
+    return Ok(B64 { text: s, n: bit_shr(k * 3, 2), whole: [] })
+}
+
+fn b64at(v: B64, i: int) -> int {
+    if len(v.whole) > 0 { return v.whole[0][i] }
+    let g = i / 3
+    if g * 3 > i { g = g - 1 }
+    let off = i - g * 3
+    let p = g * 4
+    let x = B64_VALUE[v.text[p]] * 262144 + B64_VALUE[v.text[p + 1]] * 4096
+    if p + 2 < len(v.text) {
+        let c = B64_VALUE[v.text[p + 2]]
+        if c >= 0 { x = x + c * 64 }
+    }
+    if p + 3 < len(v.text) {
+        let c = B64_VALUE[v.text[p + 3]]
+        if c >= 0 { x = x + c }
+    }
+    if off == 0 { return bit_shr(x, 16) }
+    if off == 1 { return bit_and(bit_shr(x, 8), 255) }
+    return bit_and(x, 255)
+}
+
+fn _int8(b: int) -> int {
+    if b > 127 { return b - 256 }
+    return b
+}
+
+fn fsum(xs: list[float]) -> float {
+    let s = 0.0
+    for x in xs { s = s + x }
+    return s
+}
+
+fn fmean(xs: list[float]) -> float { return fsum(xs) / float(len(xs)) }
+
+# the indices of xs from the largest value down, ties in index order (np.argsort(-xs, kind="stable"))
+fn argsort_desc(xs: list[float]) -> list[int] {
+    let idx: list[int] = []
+    for i in 0..len(xs) { push(idx, i) }
+    fn cmp(a: int, b: int) -> trit { return (0.0 - xs[a]) <=> (0.0 - xs[b]) }
+    sort_by(idx, cmp)
+    return idx
+}
+
+fn floats_of(v: Json) -> Result[list[float], str] {
+    let out: list[float] = []
+    for x in P.items(v) { push(out, P.to_float(x)?) }
+    return Ok(out)
+}
+
+fn _ceil_div(a: int, b: int) -> int {
+    if b == 0 { return 0 }
+    let q = a / b
+    if q * b < a { q = q + 1 }
+    if q * b - b >= a { q = q - 1 }
+    return q
+}
+
+fn need_int(v: Json, k: str) -> Result[int, str] { return P.to_int(need(v, k)?) }
+fn need_float(v: Json, k: str) -> Result[float, str] { return P.to_float(need(v, k)?) }
+fn need_str(v: Json, k: str) -> Result[str, str] { return Ok(py_str(need(v, k)?)) }
+
+# x * v for a JSON number v: an int when v is one (Python's int * int, int * float)
+fn _times(x: int, v: Json) -> Json {
+    return match v {
+        JInt(n) => JInt(x * n)
+        _ => JFloat(float(x) * unwrap_or(P.num(v), 0.0))
+    }
+}
+
+# the size check of np.frombuffer(...).reshape(rows, cols)
+fn _reshape(n: int, rows: int, cols: int) -> Result[int, str] {
+    if rows * cols != n | rows < 0 | cols < 0 {
+        return Err(format("cannot reshape array of size {} into shape ({},{})", n, rows, cols))
+    }
+    return Ok(n)
+}
+
+# ------------------------------------------------------------------ formatters: the server's JSON -> an LLM's summary
+#
+# fn(the server's JSON, the arguments, the client) -> the result; Err(message) is the tool's failure.
+
+fn fmt_models(r: Json, a: Json, c: Client) -> Result[Json, str] {
+    return Ok(obj([("default", get_or(r, "id", JNull)), ("models", get_or(r, "models", JNull)),
+        ("backend", get_or(r, "backend", JNull)),
+        ("note", JStr("pass one of `models` as `model` to the other tools (default: the first)"))]))
+}
+
+fn fmt_info(r: Json, a: Json, c: Client) -> Result[Json, str] {
+    let out = P.pick(r, ["id", "model", "path", "backend", "params", "vocab", "dim", "layers", "heads", "max_len",
+        "tokenizer", "defaults"])
+    let evals = get_or(r, "evals", JNull)
+    if truthy(evals) {
+        let es: list[Json] = []
+        for e in P.items(evals) {
+            let d: list[(str, Json)] = []
+            for k in ["suite", "headline", "metrics", "time"] {
+                if has_key(e, k) { push(d, (k, get_or(e, k, JNull))) }
+            }
+            push(es, obj(d))
+        }
+        put(out, "evals", arr(es))
+    }
+    return Ok(out)
+}
+
+fn _arch_tensor(s: Json) -> Result[Json, str] {
+    let d = P.pick(s, ["name", "shape", "kind", "role", "unit"])
+    let kind = get_or(s, "kind", JNull)
+    if P.is_str(kind) & py_str(kind) == "ternary" {
+        put(d, "share", obj([("-1", need(s, "neg")?), ("0", need(s, "zero")?), ("+1", need(s, "pos")?)]))
+    } else if has_key(s, "mean") {
+        for k in ["min", "max", "mean", "std", "zero"] { put(d, k, need(s, k)?) }
+    }
+    return Ok(d)
+}
+
+fn _arch_block(b: Json) -> Result[Json, str] {
+    let out: list[(str, Json)] = [("name", need(b, "name")?)]
+    let ops = get_or(b, "ops", JNull)
+    if truthy(ops) { push(out, ("ops", ops)) }
+    let ts: list[Json] = []
+    for s in P.items(need(b, "tensors")?) { push(ts, _arch_tensor(s)?) }
+    push(out, ("tensors", arr(ts)))
+    return Ok(obj(out))
+}
+
+fn _arch_blocks(v: Json) -> Result[Json, str] {
+    let out: list[Json] = []
+    for b in P.items(v) { push(out, _arch_block(b)?) }
+    return Ok(arr(out))
+}
+
+fn fmt_arch(r: Json, a: Json, c: Client) -> Result[Json, str] {
+    let out: list[(str, Json)] = []
+    for k in ["model", "kind", "vocab", "dim", "n_layers", "heads", "max_len", "params", "traceable"] {
+        push(out, (k, get_or(r, k, JNull)))
+    }
+    push(out, ("embedding", _arch_blocks(need(r, "embedding")?)?))
+    let layers: list[Json] = []
+    for layer in P.items(need(r, "layers")?) {
+        let index = need(layer, "index")?
+        push(layers, obj([("layer", index), ("blocks", _arch_blocks(need(layer, "blocks")?)?)]))
+    }
+    push(out, ("layers", arr(layers)))
+    push(out, ("final", _arch_blocks(need(r, "final")?)?))
+    return Ok(obj(out))
+}
+
+fn fmt_weights(r: Json, a: Json, c: Client) -> Result[Json, str] {
+    let n = max(2, min(P.to_int(or_(get_or(a, "size", JNull), JInt(16)))?, 64))
+    let raw = b64decode(need_str(r, "data")?)?
+    let rows = need_int(r, "rows")?
+    let cols = need_int(r, "cols")?
+    _reshape(len(raw), rows, cols)?
+    let scale = need_float(r, "scale")?
+    let total = rows * cols
+    if total == 0 { return Err("zero-size array to reduction operation minimum which has no identity") }
+    let v = floats_zeros(total)
+    let zeros = 0
+    for i in 0..total {
+        let q = _int8(raw[i])
+        if q == 0 { zeros = zeros + 1 }
+        v[i] = float(q) / 127.0 * scale
+    }
+    let bi = _ceil_div(rows, n)
+    let bj = _ceil_div(cols, n)
+    let nr = _ceil_div(rows, bi)
+    let nc = _ceil_div(cols, bj)
+    let values: list[Json] = []
+    for i in 0..nr {
+        let row: list[Json] = []
+        for j in 0..nc {
+            let s = 0.0
+            let k = 0
+            for y in i * bi..min((i + 1) * bi, rows) {
+                for x in j * bj..min((j + 1) * bj, cols) {
+                    s = s + v[y * cols + x]
+                    k = k + 1
+                }
+            }
+            push(row, JFloat(P.r4(s / float(k))))
+        }
+        push(values, arr(row))
+    }
+    let lo = v[0]
+    let hi = v[0]
+    let sum = 0.0
+    let ints = true
+    let shares = [0, 0, 0]
+    for x in v {
+        if x < lo { lo = x }
+        if x > hi { hi = x }
+        sum = sum + x
+        let ri = round(x)
+        if abs(x - ri) > 0.00000001 + 0.00001 * abs(ri) { ints = false }
+        if x == -1.0 { shares[0] = shares[0] + 1 }
+        if x == 0.0 { shares[1] = shares[1] + 1 }
+        if x == 1.0 { shares[2] = shares[2] + 1 }
+    }
+    let mean = sum / float(total)
+    let ss = 0.0
+    for x in v { ss = ss + (x - mean) * (x - mean) }
+    let ft = float(total)
+    let stats = obj([("min", JFloat(lo)), ("max", JFloat(hi)), ("mean", JFloat(mean)),
+        ("std", JFloat(sqrt(ss / ft))), ("zero", JFloat(float(zeros) / ft))])
+    if ints & lo >= -1.0 & hi <= 1.0 {
+        put(stats, "share", obj([("-1", JFloat(float(shares[0]) / ft)), ("0", JFloat(float(shares[1]) / ft)),
+            ("+1", JFloat(float(shares[2]) / ft))]))
+    }
+    let stride = need(r, "stride")?
+    let s0 = at(stride, 0)?
+    let s1 = at(stride, 1)?
+    return Ok(obj([("name", need(r, "name")?), ("shape", need(r, "shape")?),
+        ("sample", JStr(format("strided by {} rows x {} columns ({} x {} entries); values are the real values " +
+            "(int8-rounded to 1/127 of the largest |value|)", py_str(s0), py_str(s1), rows, cols))),
+        ("stats_of_sample", stats),
+        ("matrix", obj([("rows", JInt(nr)), ("cols", JInt(nc)), ("block", arr([_times(bi, s0), _times(bj, s1)])),
+            ("note", JStr("each entry the mean of a block of the sample (rows down, columns across)")),
+            ("values", arr(values))]))]))
+}
+
+fn fmt_tokenize(r: Json, a: Json, c: Client) -> Result[Json, str] {
+    let ids = need(r, "ids")?
+    return Ok(obj([("ids", ids), ("pieces", need(r, "pieces")?), ("n", JInt(_py_len(ids)?))]))
+}
+
+# len(v) of a list, str (characters) or dict
+fn _py_len(v: Json) -> Result[int, str] {
+    return match v {
+        JArr(xs) => Ok(len(xs))
+        JObj(ms) => Ok(len(ms))
+        JStr(s) => Ok(P.char_len(s))
+        _ => Err(format("object of type '{}' has no len()", P.type_name(v)))
+    }
+}
+
+# -ln p of position t's token given the tokens before it (None at 0 or without next_p)
+fn surprisal(positions: list[Json], t: int) -> Result[Option[float], str] {
+    if t <= 0 { return Ok(None) }
+    let p = get_or(positions[t - 1], "next_p", JNull)
+    if P.is_null(p) { return Ok(None) }
+    let x = P.to_float(p)?
+    return Ok(Some(0.0 - log(max(x, 0.000000000001))))
+}
+
+# np.mean of the list's non-None values (None when there are none)
+fn _mean_some(v: Json) -> Result[Json, str] {
+    let xs: list[float] = []
+    for x in P.items(v) {
+        if P.is_null(x) == false { push(xs, P.to_float(x)?) }
+    }
+    if len(xs) == 0 { return Ok(JNull) }
+    return Ok(JFloat(fmean(xs)))
+}
+
+fn fmt_inspect(r: Json, a: Json, c: Client) -> Result[Json, str] {
+    let pc = need(r, "pieces")?
+    let toks = P.items(need(r, "tokens")?)
+    let pos = P.items(need(r, "positions")?)
+    let T = len(toks)
+    let L = need(r, "n_layers")?
+    let positions: list[Json] = []
+    for t in 0..T {
+        let d = obj([("pos", JInt(t)), ("token", JStr(piece(pc, toks[t]))), ("id", toks[t])])
+        match surprisal(pos, t)? {
+            Some(s) => { put(d, "surprisal", JFloat(s)) }       # -ln p of this token given the tokens before it
+            None => {}
+        }
+        let top: list[Json] = []
+        let pt = P.items(need(at(arr(pos), t)?, "top")?)
+        for k in 0..min(3, len(pt)) {
+            let ip = pt[k]
+            push(top, arr([JStr(piece(pc, at(ip, 0)?)), at(ip, 1)?]))
+        }
+        put(d, "next_top3", arr(top))
+        push(positions, d)
+    }
+    let layers: list[Json] = []
+    let lys = P.items(need(r, "layers")?)
+    for l in 0..len(lys) {
+        let ly = lys[l]
+        let d: list[(str, Json)] = [("layer", JInt(l))]
+        for k in ["resid_out", "attn_out", "ffn_out", "ffn_active", "lens_p", "lens_next_p"] {
+            push(d, (k, _mean_some(need(ly, k)?)?))
+        }
+        let he = P.items(need(ly, "head_entropy")?)            # (T, H): the mean over T of each head
+        let means: list[Json] = []
+        if len(he) > 0 {
+            let H = len(P.items(he[0]))
+            let sums = floats_zeros(H)
+            for row in he {
+                let xs = floats_of(row)?
+                for h in 0..H { sums[h] = sums[h] + xs[h] }
+            }
+            for h in 0..H { push(means, JFloat(sums[h] / float(len(he)))) }
+        }
+        push(d, ("head_entropy", arr(means)))
+        push(layers, obj(d))
+    }
+    let last = T - 1
+    let lens: list[Json] = []
+    for l in 0..len(lys) {
+        let ly = lys[l]
+        push(lens, obj([("layer", JInt(l)), ("top", JStr(piece(pc, at(need(ly, "lens_top")?, last)?))),
+            ("p", at(need(ly, "lens_p")?, last)?)]))
+    }
+    let keep = 160
+    let text: list[str] = []
+    for i in toks { push(text, piece(pc, i)) }
+    let out = obj([("trace", need(r, "trace")?), ("model", get_or(r, "model", JNull)), ("n_tokens", JInt(T)),
+        ("n_layers", L), ("heads", need(r, "heads")?), ("dim", need(r, "dim")?),
+        ("ffn", JStr(format("{} ({} units)", py_str(need(r, "ffn_name")?), py_str(need(r, "ffn_width")?)))),
+        ("text", JStr(join(text, ""))),
+        ("positions_note", JStr("per position: its token, its surprisal (-ln p given the tokens before), and the " +
+            "model's top-3 predictions for the NEXT token")),
+        ("positions", arr(positions[max(0, T - keep)..T])),
+        ("layers_note", JStr("per layer, means over positions: resid_out = RMS of the residual stream after the " +
+            "layer, attn_out / ffn_out = RMS of what attention / the FFN add, ffn_active = share of active FFN units, " +
+            "lens_p = logit-lens top-token probability, lens_next_p = logit-lens probability of the actual next " +
+            "token, head_entropy = each head's mean attention entropy (nats)")),
+        ("layers", arr(layers)),
+        ("logit_lens_last_position", arr(lens))])
+    let tr = get_or(r, "truncated", JNull)
+    if truthy(tr) {
+        put(out, "truncated", JStr(format("the first {} tokens were beyond the model's context and left out",
+            py_str(tr))))
+    }
+    if T > keep {
+        put(out, "_note", JStr(format("positions: the last {} of {} shown; use position(trace, pos) for any other",
+            keep, T)))
+    }
+    return Ok(out)
+}
+
+fn _pieces_of(tk: Json) -> Result[list[str], str] {
+    let ps = P.items(need(tk, "pieces")?)
+    let ts = P.items(need(tk, "tokens")?)
+    let out: list[str] = []
+    for i in 0..min(len(ps), len(ts)) { push(out, label(py_str(ps[i]), ts[i])) }
+    return Ok(out)
+}
+
+fn _index(xs: list[str], i: int) -> Result[str, str] {
+    let j = i
+    if j < 0 { j = j + len(xs) }
+    if j < 0 | j >= len(xs) { return Err("list index out of range") }
+    return Ok(xs[j])
+}
+
+fn fmt_attention(r: Json, a: Json, c: Client) -> Result[Json, str] {
+    let tk = trace_tokens(c, need(a, "trace")?)?
+    let T = need_int(r, "T")?
+    let H = need_int(r, "heads")?
+    let raw = b64view(need_str(r, "data")?)?                  # (only the query's rows are decoded)
+    if raw.n != H * T * T {
+        return Err(format("cannot reshape array of size {} into shape ({},{},{})", raw.n, H, T, T))
+    }
+    let q = P.to_int(get_or(a, "query_pos", JInt(T - 1)))?
+    if q < 0 { q = q + T }
+    if q < 0 | q >= T { return Err(format("query_pos {} is outside the trace's {} positions", q, T)) }
+    let k = max(1, min(P.to_int(or_(get_or(a, "top_k", JNull), JInt(5)))?, 20))
+    let pcs = _pieces_of(tk)?
+    let heads: list[Json] = []
+    let mean = floats_zeros(q + 1)
+    for h in 0..H {
+        let row: list[float] = []
+        for j in 0..q + 1 { push(row, float(b64at(raw, (h * T + q) * T + j)) / 255.0) }
+        let ent = 0.0
+        for j in 0..q + 1 {
+            ent = ent + row[j] * log(max(row[j], 0.000000000001))
+            mean[j] = mean[j] + row[j]
+        }
+        let order = argsort_desc(row)
+        let top: list[Json] = []
+        for j in order[0..min(k, len(order))] {
+            push(top, obj([("pos", JInt(j)), ("token", JStr(_index(pcs, j)?)), ("p", JFloat(row[j]))]))
+        }
+        push(heads, obj([("head", JInt(h)), ("entropy", JFloat(0.0 - ent)), ("top", arr(top))]))
+    }
+    let m: list[float] = []
+    for j in 0..q + 1 { push(m, mean[j] / float(H)) }
+    let order = argsort_desc(m)
+    let top: list[Json] = []
+    for j in order[0..min(k, len(order))] {
+        push(top, obj([("pos", JInt(j)), ("token", JStr(_index(pcs, j)?)), ("p", JFloat(m[j]))]))
+    }
+    return Ok(obj([("trace", need(a, "trace")?), ("layer", need(r, "layer")?), ("query_pos", JInt(q)),
+        ("query_token", JStr(_index(pcs, q)?)),
+        ("note", JStr("per head the key positions the query attends to most (p is approximate: uint8 / 255)")),
+        ("heads", arr(heads)), ("mean_of_heads", arr(top))]))
+}
+
+# per row of an int8 matrix (base64, rows of width w) times its scale: (rms, share of |q / 127| > 0.1)
+fn _rows_rms(data: Json, w: int, scales: list[float]) -> Result[list[(float, float)], str] {
+    let raw = b64decode(py_str(data))?
+    if w <= 0 | len(raw) % w != 0 {
+        return Err(format("cannot reshape array of size {} into shape (-1,{})", len(raw), w))
+    }
+    let out: list[(float, float)] = []
+    for i in 0..len(scales) {
+        if (i + 1) * w > len(raw) { return Err(format("index {} is out of bounds for axis 0", i)) }
+        let ss = 0.0
+        let act = 0
+        for j in 0..w {
+            let x = float(_int8(raw[i * w + j])) / 127.0
+            let y = x * scales[i]
+            ss = ss + y * y
+            if abs(x) > 0.1 { act = act + 1 }
+        }
+        push(out, (sqrt(ss / float(w)), float(act) / float(w)))
+    }
+    return Ok(out)
+}
+
+fn _lens_rows(rows: Json, lp: Json) -> Result[Json, str] {
+    let out: list[Json] = []
+    let rs = P.items(rows)
+    for l in 0..len(rs) {
+        let top: list[Json] = []
+        let row = P.items(rs[l])
+        for k in 0..min(5, len(row)) {
+            push(top, arr([JStr(piece(lp, at(row[k], 0)?)), at(row[k], 1)?]))
+        }
+        push(out, obj([("layer", JInt(l)), ("top", arr(top))]))
+    }
+    return Ok(arr(out))
+}
+
+fn fmt_position(r: Json, a: Json, c: Client) -> Result[Json, str] {
+    let tk = trace_tokens(c, need(a, "trace")?)?
+    let tj = need(r, "pos")?
+    let t = P.to_int(tj)?
+    let pcs = _pieces_of(tk)?
+    let rs = floats_of(need(r, "resid_scale")?)?
+    let fs = floats_of(need(r, "ffn_scale")?)?
+    let res = _rows_rms(need(r, "resid")?, need_int(r, "dim")?, rs)?
+    let ffn = _rows_rms(need(r, "ffn")?, need_int(r, "ffn_width")?, fs)?
+    let resid: list[Json] = []
+    for i in 0..len(rs) {
+        let after = "embedding"
+        if i > 0 { after = format("layer {}", i - 1) }
+        push(resid, obj([("after", JStr(after)), ("rms", JFloat(res[i].0)), ("max_abs", JFloat(rs[i]))]))
+    }
+    let ffns: list[Json] = []
+    for l in 0..len(fs) {
+        push(ffns, obj([("layer", JInt(l)), ("rms", JFloat(ffn[l].0)), ("max_abs", JFloat(fs[l])),
+            ("active", JFloat(ffn[l].1))]))
+    }
+    let lp = need(r, "pieces")?
+    let out = obj([("trace", need(a, "trace")?), ("pos", tj), ("token", JStr(_index(pcs, t)?))])
+    if t + 1 < len(pcs) { put(out, "next_token", JStr(_index(pcs, t + 1)?)) }
+    put(out, "logit_lens_note", JStr("top-5 tokens read from the residual stream after each layer (final norm and " +
+        "head applied early); the last layer's row is the model's prediction for the next token"))
+    put(out, "logit_lens", _lens_rows(need(r, "lens")?, lp)?)
+    put(out, "residual", arr(resid))
+    put(out, "ffn", arr(ffns))
+    put(out, "ffn_note", JStr("FFN hidden units: rms, largest |value|, share above 10% of the largest"))
+    if truthy(get_or(r, "tuned", JNull)) {               # the model has a tuned lens (lens/tuned_lens.py)
+        put(out, "tuned_lens", _lens_rows(need(r, "tuned")?, lp)?)
+    }
+    return Ok(out)
+}
+
+# ---- neurons: neuron-pole dashboards (lens/neurons.py)
+fn _logit_text(pcs: Json, rows: Json, n: int) -> Result[Json, str] {
+    let out: list[Json] = []
+    let rs = P.items(rows)
+    for k in 0..min(n, len(rs)) { push(out, arr([JStr(piece(pcs, at(rs[k], 0)?)), at(rs[k], 1)?])) }
+    return Ok(arr(out))
+}
+
+fn fmt_neuron_units(r: Json, a: Json, c: Client) -> Result[Json, str] {
+    let pcs = get_or(r, "pieces", obj([]))
+    for u in P.items(get_or(r, "units", arr([]))) {
+        for p in ["pos", "neg"] {
+            let pole = need(u, p)?
+            put(pole, "top_logits", _logit_text(pcs, need(pole, "top_logits")?, 5)?)
+        }
+    }
+    pop_key(r, "pieces")
+    return Ok(rounded(r))
+}
+
+# A unit's two poles with their example contexts as text: the max token marked ⟦..⟧, its activation, and for
+# SwiGLU units the sign regime at the max.
+fn fmt_neuron(r: Json, a: Json, c: Client) -> Result[Json, str] {
+    let pcs = unwrap_or(pop_key(r, "pieces"), obj([]))
+    let names = get_or(r, "regime_names", arr([JStr("++"), JStr("+-"), JStr("-+"), JStr("--")]))
+    fn ex(e: Json) -> Result[Json, str] {
+        let toks: list[str] = []
+        for i in P.items(need(e, "ids")?) { push(toks, piece(pcs, i)) }
+        let m = P.to_int(need(e, "max_pos")?)?
+        let mm = m
+        if mm < 0 { mm = mm + len(toks) }
+        let before = join(toks[0..max(0, min(mm, len(toks)))], "")
+        let after = join(toks[min(mm + 1, len(toks))..len(toks)], "")
+        let out = obj([("text", JStr(before + "⟦" + _index(toks, m)? + "⟧" + after)),
+            ("act", at(need(e, "acts")?, m)?)])
+        let reg = get_or(e, "reg", JNull)
+        if truthy(reg) { put(out, "regime", at(names, P.to_int(at(reg, m)?)?)?) }
+        return Ok(out)
+    }
+    for p in ["pos", "neg"] {
+        let pole = need(r, p)?
+        let top = _logit_text(pcs, need(pole, "top_logits")?, 8)?
+        let bottom = _logit_text(pcs, need(pole, "bottom_logits")?, 8)?
+        put(pole, "top_logits", top)
+        put(pole, "bottom_logits", bottom)
+        pop_key(pole, "hist")
+        for k in ["examples", "examples_noecho"] {
+            if has_key(pole, k) {
+                let xs: list[Json] = []
+                for e in P.items(get_or(pole, k, arr([]))) { push(xs, ex(e)?) }
+                put(pole, k, arr(xs))
+            }
+        }
+    }
+    put(r, "note", JStr("pos = the unit's + pole (largest positive activations), neg = its - pole (most negative); " +
+        "logits: what the pole writes on the direct path; regimes (SwiGLU): gate sign, up sign of the top-k list; " +
+        "'--' (gate- up-) is the double-negative echo, positive but not the + pole's own mechanism"))
+    return Ok(rounded(r))
+}
+
+fn fmt_trace_neurons(r: Json, a: Json, c: Client) -> Result[Json, str] {
+    let d = P.copy_obj(r)
+    match pop_key(d, "active") {
+        Some(act) => {
+            if P.is_null(act) == false { put(d, "active_here", at(act, P.to_int(need(d, "pos")?)?)?) }
+        }
+        None => {}
+    }
+    return Ok(rounded(d))
+}
+# ---- /neurons
+
+# Another endpoint's JSON as it is, minus long base64 blobs.
+fn _clean(v: Json) -> Json {
+    return match v {
+        JObj(ms) => {
+            let out: list[(str, Json)] = []
+            for (k, x) in ms { push(out, (k, _clean(x))) }
+            JObj(out)
+        }
+        JArr(xs) => {
+            let out: list[Json] = []
+            for x in xs { push(out, _clean(x)) }
+            JArr(out)
+        }
+        JStr(s) => _clean_str(s)
+        _ => v
+    }
+}
+
+fn _clean_str(s: str) -> Json {
+    if len(s) > 300 & contains(s, " ") == false {
+        let n = P.char_len(s)
+        if n > 300 { return JStr(format("<{} characters of binary data omitted>", n)) }
+    }
+    return JStr(s)
+}
+
+fn fmt_generic(r: Json, a: Json, c: Client) -> Result[Json, str] { return Ok(_clean(r)) }
+
+# ---- explain: the verdict first; per text only its numbers (no per-token arrays)
+fn fmt_explain_test(r: Json, a: Json, c: Client) -> Result[Json, str] {
+    let out: list[(str, Json)] = []
+    for (k, v) in P.members(r) {
+        if k != "results" { push(out, (k, v)) }
+    }
+    let groups: list[(str, Json)] = []
+    for (g, xs) in P.members(get_or(r, "results", obj([]))) {
+        let rows: list[Json] = []
+        for x in P.items(xs) { push(rows, P.pick(x, ["text", "max", "share", "strong", "token", "pos", "regime"])) }
+        push(groups, (g, arr(rows)))
+    }
+    push(out, ("results", obj(groups)))
+    return Ok(obj(out))
+}
+
+# ---- nla: the explanations with their FVE, the best, its claims' grounding (no variants), the baselines; the views
+fn fmt_nla_explain(r: Json, a: Json, c: Client) -> Result[Json, str] {
+    let g = get_or(r, "grounding", JNull)
+    if P.is_obj(g) & truthy(get_or(g, "claims", JNull)) {
+        let claims: list[Json] = []
+        for x in P.items(get_or(g, "claims", arr([]))) {
+            push(claims, obj([("claim", need(x, "claim")?), ("drop", need(x, "drop")?), ("grounded", need(x, "grounded")?)]))
+        }
+        let ng = P.pick(g, ["fve", "grounded_fraction", "threshold"])
+        put(ng, "claims", arr(claims))
+        g = ng
+    }
+    let out: list[(str, Json)] = []
+    for k in ["layer", "pos", "mode", "explanations", "best", "baselines", "hint"] {
+        match get_some(r, k) {
+            Some(x) => { push(out, (k, x)) }
+            None => {}
+        }
+    }
+    push(out, ("grounding", g))
+    push(out, ("views", get_or(r, "views", JNull)))
+    return Ok(rounded(obj(out)))
+}
+
+# ------------------------------------------------------------------ the table
+
+# method GET: the arguments go to the query string; POST: to the JSON body; SSE: POST, reading server-sent events
+type Tool = { name: str, description: str, props: Json, method: str, path: str, required: list[str],
+    fmt: fn(Json, Json, Client) -> Result[Json, str], build: fn(Json) -> Json, requires: logic }
+
+fn same_args(a: Json) -> Json { return a }
+
+# a row with the defaults: no required arguments, the arguments as they are, the server's JSON as it is (minus
+# base64 blobs), always listed; a row overrides them as `Tool { fmt: ..., required: [...], .. tool(...) }`
+fn tool(name: str, description: str, props: Json, method: str, path: str) -> Tool {
+    return Tool { name: name, description: description, props: props, method: method, path: path, required: [],
+        fmt: fmt_generic, build: same_args, requires: false }
+}
+
+fn schema(t: Tool) -> Json {
+    let req: list[Json] = []
+    for r in t.required { push(req, JStr(r)) }
+    return obj([("type", JStr("object")), ("properties", t.props), ("required", arr(req))])
+}
+
+fn str_prop(d: str) -> Json { return obj([("type", JStr("string")), ("description", JStr(d))]) }
+fn int_prop(d: str) -> Json { return obj([("type", JStr("integer")), ("description", JStr(d))]) }
+fn texts(d: str) -> Json { return obj([("type", JStr("array")), ("items", obj([("type", JStr("string"))])), ("description", JStr(d))]) }
+fn enum_of(xs: list[str]) -> Json {
+    let out: list[Json] = []
+    for x in xs { push(out, JStr(x)) }
+    return arr(out)
+}
+
+let MODEL = str_prop("a model name from list_models (default: the server's first model)")
+let TRACE = str_prop("a trace id from inspect (or shown in the browser's inspector)")
+let MESSAGES = obj([("type", JStr("array")), ("description", JStr("a conversation: [{role: user|assistant, content}]")),
+    ("items", obj([("type", JStr("object")),
+        ("properties", obj([("role", obj([("type", JStr("string")), ("enum", enum_of(["user", "assistant"]))])),
+            ("content", obj([("type", JStr("string"))]))])),
+        ("required", enum_of(["role", "content"]))]))])
+# ---- explain: explanation tests of one unit (lens/explain.py, docs/explanations.md)
+let UNIT = str_prop("the unit: mlp.L.U (an MLP hidden unit, SiLU(gate)*up), codes.L.xI / codes.L.yI (a hybrid code unit) " +
+    "or dict:SITE:F (a dictionary feature); a + or - suffix sets the pole")
+let POLE = obj([("type", JStr("string")), ("enum", enum_of(["+", "-"])),
+    ("description", JStr("+ (large positive activations, default) or - (large negative ones: activations are " +
+        "multiplied by -1). Check both poles: the negative one is often a different concept"))])
+let ABLATE = obj([("type", JStr("array")), ("items", obj([("type", JStr("string"))])),
+    ("description", JStr("FFN units to zero at every position (unit specs, e.g. explain_bundles' `ablate` list for " +
+        "one bundle)"))])
+# ---- steer: activation steering (lens/steer.py, docs/steering.md)
+let SESSION = str_prop("a steering session id (letters, digits, _ -): its vectors stay on across turns, decaying; pass " +
+    "the same one to generate's steer_session")
+
+fn gen_body(a: Json) -> Json {
+    let msgs = get_or(a, "messages", JNull)
+    let mode = get_or(a, "mode", JNull)
+    if truthy(mode) == false {
+        mode = JStr("complete")
+        if P.is_null(msgs) == false { mode = JStr("chat") }
+    }
+    if P.is_null(msgs) { msgs = arr([obj([("role", JStr("user")), ("content", get_or(a, "prompt", JStr("")))])]) }
+    let params = P.copy_obj(or_(get_or(a, "params", JNull), obj([])))
+    if has_key(params, "max_new") == false { put(params, "max_new", JInt(64)) }
+    let body = obj([("model", get_or(a, "model", JNull)), ("messages", msgs), ("mode", mode),
+        ("system", get_or(a, "system", JStr(""))), ("params", params)])
+    let ss = get_or(a, "steer_session", JNull)
+    if truthy(ss) {                                          # ---- steer
+        put(body, "steer", obj([("session", ss), ("self", JBool(truthy(get_or(a, "self_steer", JNull))))]))
+    }
+    return body
+}
+
+fn weights_args(a: Json) -> Json {
+    let out: list[(str, Json)] = []
+    for k in ["model", "name"] {
+        match get_some(a, k) {
+            Some(x) => { push(out, (k, x)) }
+            None => {}
+        }
+    }
+    return obj(out)
+}
+
+fn attention_args(a: Json) -> Json {
+    return obj([("trace", get_or(a, "trace", JNull)), ("layer", get_or(a, "layer", JNull))])
+}
+
+let BUILD_GENERATE = gen_body
+let BUILD_TENSOR_WEIGHTS = weights_args
+let BUILD_ATTENTION = attention_args
+
+let INSTRUCTIONS = "Tools over a running ternary-model chat server (integer-only ternary transformers). Typical flow: " +
+    "list_models, then inspect(text=...) to get a trace id and a compact summary, then attention / position " +
+    "on that trace for details. Positions count tokens from 0 (position 0 is usually the BOS token); layers " +
+    "count from 0. The server keeps only the latest few traces: if a trace is gone, run inspect again. To " +
+    "steer a model's activations (Modulo-style): steering lists vectors, steer(op=apply) turns one on in a " +
+    "session, generate(steer_session=...) uses it; vectors decay each turn. To explain a unit (an MLP " +
+    "neuron mlp.L.U, a hybrid code codes.L.xI, a dictionary feature dict:SITE:F), follow the explanation " +
+    "protocol of the explain_* tools (the audit_neuron prompt walks through it): an explanation must be " +
+    "specific enough to lose."
+# ---- explain
+let PROTOCOL = "The protocol (Cammarata 2026, 'Neural Networks Are Already Clean'): an explanation must be specific " +
+    "enough to lose. Write positives, near misses (texts that share surface features but should NOT fire) " +
+    "and distant controls (the most unrelated concept you can think of) from the explanation BEFORE scoring " +
+    "anything, and do not edit them after seeing scores; for the blind maximum write from the explanation " +
+    "only, not from the corpus contexts. 'Strong' means >= 30% of the unit's corpus max (the essay: 76% of " +
+    "positives strong, 11% of near misses, ~1% of distant controls)."
+
+let TOOLS: list[Tool] = [
+    Tool { fmt: fmt_models, ..tool("list_models", "List the models the chat server serves (names to pass as `model`), and the default.",
+         obj([]),
+         "GET", "/api/info") },
+    Tool { fmt: fmt_info, ..tool("model_info", "One model's size (parameters, width, layers, heads, vocabulary, context), backend, tokenizer, " +
+         "default sampling settings and latest benchmark results.",
+         obj([("model", MODEL)]),
+         "GET", "/api/info") },
+    Tool { build: BUILD_GENERATE, ..tool("generate", "Generate text with a model. Give `messages` (chat mode: the model answers as the assistant) or " +
+         "`prompt` (complete mode: the model continues the text). Returns the text, why it stopped, token " +
+         "counts, the seed (pass it in params to repeat a reply) and `context`: the token ids of prompt + " +
+         "reply, which inspect(ids=...) traces exactly.",
+         obj([("model", MODEL),
+             ("messages", MESSAGES),
+             ("prompt", str_prop("text to continue (complete mode)")),
+             ("mode", obj([("type", JStr("string")),
+                 ("enum", arr([JStr("chat"), JStr("complete")])),
+                 ("description", JStr("default: chat with messages, complete with prompt"))])),
+             ("system", str_prop("system text (chat mode)")),
+             ("steer_session", str_prop("steer the reply with this steering session's active vectors (see the steer tool); the " +
+               "result's `steering` has the strengths used and after the turn's decay")),
+             ("self_steer", obj([("type", JStr("boolean")),
+                 ("description", JStr("with steer_session: tell the model it can steer itself and run the steer / drop / " +
+                      "report calls it writes in its reply"))])),
+             ("params", obj([("type", JStr("object")),
+                 ("description", JStr("sampling: max_new (default 64), temp (0 = greedy), top_k, top_p, penalty, seed")),
+                 ("properties", obj([("max_new", obj([("type", JStr("integer"))])),
+                     ("temp", obj([("type", JStr("number"))])),
+                     ("top_k", obj([("type", JStr("integer"))])),
+                     ("top_p", obj([("type", JStr("number"))])),
+                     ("penalty", obj([("type", JStr("number"))])),
+                     ("seed", obj([("type", JStr("integer"))]))]))]))]),
+         "SSE", "/api/generate") },
+    Tool { fmt: fmt_tokenize, required: ["text"], ..tool("tokenize", "Split text into the model's tokens: ids and their text pieces.",
+         obj([("text", str_prop("the text"))]),
+         "POST", "/api/tokenize") },
+    Tool { fmt: fmt_arch, ..tool("architecture", "A model's architecture: the embedding, each layer's attention and FFN blocks with their tensors " +
+         "(name, shape, kind; a ternary matrix's shares of -1/0/+1, else min/max/mean/std), the final norm " +
+         "and the head. Tensor names go to tensor_weights.",
+         obj([("model", MODEL)]),
+         "GET", "/api/arch") },
+    Tool { fmt: fmt_weights, required: ["name"], build: BUILD_TENSOR_WEIGHTS, ..tool("tensor_weights", "One weight tensor, summarised: its shape, statistics, and a small downsampled matrix (block " +
+         "means, at most size x size) to see its structure.",
+         obj([("model", MODEL),
+             ("name", str_prop("a tensor name from architecture, e.g. layers.0.q.codes")),
+             ("size", int_prop("the summary matrix's largest side, 2..64 (default 16)"))]),
+         "GET", "/api/weights") },
+    Tool { fmt: fmt_inspect, ..tool("inspect", "Run a context through a model and record its activations (a trace). Give `text` (BOS is " +
+         "prepended), or `ids` (e.g. generate's context), or a conversation (`messages`, optional `reply`). " +
+         "Returns the trace id and a compact summary: per position the token, its surprisal and the top-3 " +
+         "next-token predictions; per layer the means of the activation metrics; the logit lens' top token " +
+         "per layer at the last position. Then use attention and position on the trace id for details.",
+         obj([("model", MODEL),
+             ("text", str_prop("text to trace")),
+             ("ids", obj([("type", JStr("array")),
+                 ("items", obj([("type", JStr("integer"))])),
+                 ("description", JStr("token ids to trace"))])),
+             ("messages", MESSAGES),
+             ("mode", obj([("type", JStr("string")),
+                 ("enum", arr([JStr("chat"), JStr("complete")]))])),
+             ("system", str_prop("")),
+             ("reply", str_prop("the assistant reply after `messages`"))]),
+         "POST", "/api/inspect") },
+    Tool { fmt: fmt_attention, required: ["trace", "layer"], build: BUILD_ATTENTION, ..tool("attention", "One layer's attention at one query position of a trace: per head the top-k attended (key) " +
+         "positions with their tokens and weights, and each head's entropy; also the mean over heads.",
+         obj([("trace", TRACE),
+             ("layer", int_prop("the layer (from 0)")),
+             ("query_pos", int_prop("the query position (default: the last; negative counts from the end)")),
+             ("top_k", int_prop("how many keys per head (default 5)"))]),
+         "GET", "/api/inspect/attn") },
+    Tool { fmt: fmt_position, required: ["trace", "pos"], ..tool("position", "One position of a trace across the layers: the logit lens' top-5 tokens after every layer, the " +
+         "residual stream's RMS and largest value after the embedding and each layer, and the FFN hidden " +
+         "units' RMS and active share per layer.",
+         obj([("trace", TRACE),
+             ("pos", int_prop("the position (from 0)"))]),
+         "GET", "/api/inspect/pos") },
+    # ---- the other inspector features' endpoints (shown when the server has them; arguments as their docs say)
+    Tool { required: ["trace", "pos"], requires: true, ..tool("logit_attribution", "Direct logit attribution at a position of a trace: the target token's logit split into what the " +
+         "embedding, each layer's attention (and each head) and each layer's FFN wrote into the residual " +
+         "stream, read through the final norm (its scale frozen); the parts sum to the logit up to the " +
+         "head's int8 rounding (`error`, with its `bound`). Also the split of logit minus mean logit " +
+         "(`diff`).",
+         obj([("trace", TRACE),
+             ("pos", int_prop("the position")),
+             ("target", int_prop("the token id (default: the top prediction)"))]),
+         "GET", "/api/inspect/dla") },
+    Tool { required: ["trace"], requires: true, ..tool("numerics", "Integer numerics of a trace: per saturation site and position the entries clipped and the " +
+         "headroom in bits; per int8 quantization the rounding error, crest factor (absmax / rms) and " +
+         "entries rounded to 0; softmax probabilities underflowing to 0; the hybrid's K/V quantization " +
+         "error. Plus a summary.",
+         obj([("trace", TRACE)]),
+         "GET", "/api/inspect/numerics") },
+    Tool { required: ["trace"], requires: true, ..tool("attention_sinks", "Heads and outliers of a trace: per layer and head the mean attention share on position 0 (sink), " +
+         "the previous token and itself, the mean distance and a kind (sink / previous-token / self / " +
+         "mixed); per layer the residual stream's massive-activation dimensions (max |value| / median) and " +
+         "position 0's norm ratio.",
+         obj([("trace", TRACE),
+             ("top", int_prop("dimensions per layer (default 8)"))]),
+         "GET", "/api/inspect/sinks") },
+    Tool { required: ["site"], requires: true, ..tool("patch_ablate", "Ablate one component on a context and report how the prediction changes: log p / p / rank of the " +
+         "target before and after, KL, both top-5s, and the change in log p of every next token of the " +
+         "context. site: 'L.head.H' (one head), 'L.attn', 'L.ffn', 'L.mid', 'L.resid' or 'embed' (layers " +
+         "from 0). mode: zero or mean (over positions). positions: the positions to ablate (default all). " +
+         "pos: where to measure (default the last). target: a token id, one-token text or '#id' (default " +
+         "the next token, or the top-1 at the end).",
+         obj([("model", MODEL),
+             ("text", str_prop("the context (after BOS), or give ids")),
+             ("ids", obj([("type", JStr("array")),
+                 ("items", obj([("type", JStr("integer"))])),
+                 ("description", JStr("token ids (e.g. a generate context)"))])),
+             ("site", str_prop("e.g. '1.head.2', '0.ffn'")),
+             ("mode", obj([("type", JStr("string")),
+                 ("enum", arr([JStr("zero"), JStr("mean")]))])),
+             ("positions", obj([("type", JStr("array")),
+                 ("items", obj([("type", JStr("integer"))]))])),
+             ("pos", int_prop("")),
+             ("target", str_prop("token id, one-token text or '#id'"))]),
+         "POST", "/api/patch/ablate") },
+    Tool { required: ["clean", "corrupt"], requires: true, ..tool("patch_sweep", "Activation patching (clean -> corrupted): two contexts with the same number of tokens; patch each " +
+         "site at each position from the clean run into the corrupted one and report the normalized logit " +
+         "difference (answer vs wrong) at the last position: 1 = the clean behaviour restored, 0 = none. " +
+         "Heatmaps: resid ((layers+1) x positions), attn and ffn (layers x positions), head (layers x " +
+         "heads). Contexts of up to 64 tokens; larger models take tens of seconds.",
+         obj([("model", MODEL),
+             ("clean", str_prop("the clean text (or a list of ids)")),
+             ("corrupt", str_prop("the corrupted text")),
+             ("answer", str_prop("the answer token (default: the clean top-1)")),
+             ("wrong", str_prop("the wrong token (default: the corrupted top-1)")),
+             ("kinds", obj([("type", JStr("array")),
+                 ("items", obj([("type", JStr("string")),
+                     ("enum", arr([JStr("resid"), JStr("attn"), JStr("ffn"), JStr("head")]))]))]))]),
+         "POST", "/api/patch/sweep") },
+    Tool { required: ["src", "layer", "pos"], requires: true, ..tool("patch_scope", "Patchscope: inject the residual stream at (layer, pos) of a source context into a target prompt " +
+         "(default an identity prompt 'cat -> cat; 1135 -> 1135; hello -> hello; {x} ->', the vector " +
+         "replacing {x}) at target_layer and greedily decode n tokens, with and without the injection: what " +
+         "the vector 'means'. layer -1 is the embedding.",
+         obj([("model", MODEL),
+             ("src", str_prop("the source text (or a list of ids)")),
+             ("layer", int_prop("")),
+             ("pos", int_prop("")),
+             ("target", str_prop("the target prompt with {x}")),
+             ("target_layer", int_prop("")),
+             ("n", int_prop(""))]),
+         "POST", "/api/patch/scope") },
+    # ---- weak: lens/weak.py
+    Tool { requires: true, ..tool("weak_ablation", "Weak-activation ablation (Cammarata 2026, 'Neural Networks Are Already Clean'): zero the weakest " +
+         "p% of the FFN hidden units' activations (int model: SiLU(gate)*up; hybrid: code units) at one " +
+         "layer or all, and as the control the strongest activations of the same total mass. Returns loss / " +
+         "accuracy / KL per p in `ps` (default 25..99) for both, and at `p` the tokens whose top-1 " +
+         "prediction flips (old -> new, the base top-2 margin, near_tie when below `tie` nats). mode: layer " +
+         "(the weakest p% of the layer's |acts|) or unit (below p% of each unit's max over the context).",
+         obj([("model", MODEL),
+             ("text", str_prop("the context (after BOS), or give ids")),
+             ("ids", obj([("type", JStr("array")),
+                 ("items", obj([("type", JStr("integer"))]))])),
+             ("p", int_prop("percent for the flip list (default 75)")),
+             ("mode", obj([("type", JStr("string")),
+                 ("enum", arr([JStr("layer"), JStr("unit")]))])),
+             ("layers", obj([("type", JStr("array")),
+                 ("items", obj([("type", JStr("integer"))])),
+                 ("description", JStr("default all"))])),
+             ("ps", obj([("type", JStr("array")),
+                 ("items", obj([("type", JStr("number"))]))])),
+             ("tie", obj([("type", JStr("number"))]))]),
+         "POST", "/api/patch/weak") },
+    # ---- develop: lens/develop.py
+    Tool { requires: true, ..tool("neuron_development", "One FFN unit across the training checkpoints of the model's run (hybrid RUN/step_N, or sibling " +
+         ".npz exports): per step both poles' top-k contexts (ids, acts, max_pos, facet), max / min / " +
+         "firing rate, drift against the previous step (top-k overlap, activation correlation), and facets " +
+         "(clusters of the top contexts by the tokens around the max) with their share of the top-k per " +
+         "step: whether the unit grew from a narrow meaning into related ones. Without layer / unit: the " +
+         "run's checkpoints and whether it has several. unit: an index, or x<i> / y<i> for the hybrid's " +
+         "code units.",
+         obj([("model", MODEL),
+             ("layer", int_prop("")),
+             ("unit", str_prop("e.g. '17', 'x3', 'y5'")),
+             ("every", int_prop("every K-th checkpoint")),
+             ("k", int_prop("top-k contexts per step (default 20)")),
+             ("examples", int_prop("examples shown per step (default 5)")),
+             ("ids", str_prop("comma-separated token ids: one window instead of the run's built window set"))]),
+         "GET", "/api/develop") },
+    Tool { required: ["layer"], requires: true, ..tool("find_developing_neurons", "Rank a layer's FFN units by how much they broaden over training: the entropy (bits) of their " +
+         "facet shares at the last checkpoint minus the first (candidates for recursive generalization), " +
+         "with each unit's pole, facet counts and first/last correlation.",
+         obj([("model", MODEL),
+             ("layer", int_prop("")),
+             ("top", int_prop("units to return (default 20)")),
+             ("every", int_prop("")),
+             ("k", int_prop("")),
+             ("ids", str_prop("comma-separated token ids: one window instead of the run's built window set"))]),
+         "GET", "/api/develop/find") },
+    # ---- /develop
+    Tool { requires: true, ..tool("tuned_lens", "Whether a model has a trained tuned lens (per-layer affine translators before the final norm and " +
+         "head, better calibrated than the logit lens in early layers) and its held-out KL to the final " +
+         "prediction per layer, beside the logit lens's. When it has one, `position` also returns the tuned " +
+         "lens's top tokens per layer.",
+         obj([("model", MODEL)]),
+         "GET", "/api/tuned") },
+    Tool { requires: true, ..tool("dictionaries", "The sparse dictionaries (SAEs / transcoders) trained for a model.",
+         obj([("model", MODEL)]),
+         "GET", "/api/dicts") },
+    Tool { required: ["site"], requires: true, ..tool("dictionary_features", "A page of one dictionary's features (site from `dictionaries`, e.g. 'ffn.0', 'resid.1'): id, " +
+         "density, mean / max activation, top promoted and suppressed tokens, autointerp explanation and " +
+         "scores when trained. sort: id, density or max_act.",
+         obj([("model", MODEL),
+             ("site", str_prop("a site from dictionaries")),
+             ("offset", int_prop("")),
+             ("limit", int_prop("")),
+             ("sort", obj([("type", JStr("string")),
+                 ("enum", arr([JStr("id"), JStr("density"), JStr("max_act")]))]))]),
+         "GET", "/api/dict/features") },
+    Tool { required: ["site", "id"], requires: true, ..tool("dictionary_feature", "One dictionary feature's dashboard: density, activation stats, promoted and suppressed tokens, " +
+         "example contexts with per-token activations (signed for ternary-code SAEs).",
+         obj([("model", MODEL),
+             ("site", str_prop("a site from dictionaries")),
+             ("id", int_prop("the feature id"))]),
+         "GET", "/api/dict/feature") },
+    Tool { required: ["trace", "site"], requires: true, ..tool("trace_features", "The dictionary features active at a position of a trace (up to 20, by |activation|), the number " +
+         "active at every position, and with `feature` that feature's activation at every position.",
+         obj([("trace", TRACE),
+             ("site", str_prop("a site from dictionaries")),
+             ("pos", int_prop("")),
+             ("feature", int_prop(""))]),
+         "GET", "/api/inspect/features") },
+    Tool { required: ["trace", "pos"], requires: true, ..tool("attribution_graph", "An attribution graph (circuit tracing, attention and norms frozen): the token embeddings, nodes " +
+         "and error nodes that drive the prediction of `target` (default the top token) at `pos` of a " +
+         "trace, pruned to the most influential nodes and edges, with the replacement score (share through " +
+         "the embeddings rather than errors) and completeness. kind \"neurons\" (ngraph; the default " +
+         "without ffn.* transcoders): the model's own FFN neurons, no dictionary (each SiLU(gate) frozen " +
+         "for the prompt, so a neuron is linear in its up projection; nodes L{layer}/n{unit}+ or - by the " +
+         "sign of the activation, the negative pole included; the hybrid's code units x_i / y_j, exact " +
+         "outputs, approximate in-edges); errors are only the quantization gaps. kind \"features\": through " +
+         "the ffn.* transcoders (needs them).",
+         obj([("trace", TRACE),
+             ("pos", int_prop("")),
+             ("target", int_prop("a token id (default: the top prediction)")),
+             ("max_nodes", int_prop("default 200")),
+             ("kind", str_prop("neurons | features (default: features when the model has transcoders, else neurons)")),
+             ("group", str_prop("neurons only: none | unit (one supernode per unit across positions)"))]),
+         "POST", "/api/graph") },
+    # ---- neurons: the model's own units, each with a + pole and a - pole (lens/neurons.py)
+    Tool { requires: true, ..tool("neurons", "A model's neuron sites (its own units, no dictionary): mlp.L, the integer transformer's SwiGLU " +
+         "hidden units h = SiLU(gate) * up, or codes.L, the hybrid's signed triadic code units x0.., y0... " +
+         "Each unit has two poles studied separately: u+ (largest positive activations) and u- (most " +
+         "negative). Per site: whether dashboards are built, tokens, and summary stats (median firing rate, " +
+         "share of detector-shaped poles, and for SwiGLU the echo neurons: units whose top + list is mostly " +
+         "the gate- up- double negative).",
+         obj([("model", MODEL)]),
+         "GET", "/api/neurons") },
+    Tool { fmt: fmt_neuron_units, required: ["site"], requires: true, ..tool("neuron_units", "A page of one neuron site's units (needs a build), each with both poles' max, firing rate per " +
+         "1,000 tokens, shape (detector: a sharp cliff in the sorted activations; dial: graded), top " +
+         "promoted tokens, and for SwiGLU the echo share (gate- up- in the + pole's top list) and the " +
+         "regime shares. sort: max, rate, echo (double-negative echo neurons first), cliff (sharpest " +
+         "detectors first) or id.",
+         obj([("model", MODEL),
+             ("site", str_prop("a site from neurons, e.g. 'mlp.0' or 'codes.1'")),
+             ("offset", int_prop("")),
+             ("limit", int_prop("")),
+             ("sort", obj([("type", JStr("string")),
+                 ("enum", arr([JStr("max"), JStr("rate"), JStr("echo"), JStr("cliff"), JStr("id")]))]))]),
+         "GET", "/api/neurons/units") },
+    Tool { fmt: fmt_neuron, required: ["site", "unit"], requires: true, ..tool("neuron", "One unit's dashboard, both poles side by side: per pole the raw activation shape (max, share of " +
+         "tokens above 50/10/1% of the max, firing rate, cliff), logit effects (direct path through the " +
+         "final norm and head), the top contexts as text with the max token in ⟦..⟧, and for SwiGLU units " +
+         "the sign regimes (gate/up signs ++, +-, -+, --) of the top-k lists. A '--' (double negative) " +
+         "example is an echo: positive output that mirrors the - side of the gate; examples_noecho is the + " +
+         "pole without it. unit: a number (mlp) or x3 / y5 (codes).",
+         obj([("model", MODEL),
+             ("site", str_prop("a site from neurons")),
+             ("unit", str_prop("the unit: e.g. 12, or x3 / y5"))]),
+         "GET", "/api/neurons/unit") },
+    Tool { fmt: fmt_trace_neurons, required: ["trace", "site", "pos"], requires: true, ..tool("trace_neurons", "Live, no build needed: the strongest unit poles at a position of a trace (by |activation|, " +
+         "signed: pole + or -), for SwiGLU with each unit's gate and up values and sign regime ('--' = " +
+         "double-negative echo), the share of every regime among all units there, and with `unit` that " +
+         "unit's activation at every position. With built dashboards, each also has of_max (the activation " +
+         "as a share of its pole's max).",
+         obj([("trace", TRACE),
+             ("site", str_prop("e.g. mlp.0 or codes.0")),
+             ("pos", int_prop("")),
+             ("unit", str_prop("a unit id (or x3 / y5)")),
+             ("top", int_prop("how many units (default 20)"))]),
+         "GET", "/api/inspect/neurons") },
+    # ---- explain: explanation tests of one unit (lens/explain.py, docs/explanations.md)
+    Tool { required: ["unit"], requires: true, ..tool("explain_scan", "The unit's top-k corpus contexts on a pole (one per window): the text up to the max token, the " +
+         "next tokens, per-token activations. The top is the reference max that shares are measured against " +
+         "(`reference.source` says where it comes from: the model's scan file, or a quick scan of the " +
+         "server's --text / --corpus windows). Start an audit here, then form ONE specific hypothesis. " +
+         PROTOCOL,
+         obj([("model", MODEL),
+             ("unit", UNIT),
+             ("pole", POLE),
+             ("k", int_prop("contexts (default 8, at most 32)"))]),
+         "POST", "/api/explain/scan") },
+    Tool { required: ["unit", "texts"], requires: true, ..tool("explain_score", "Score texts on a unit in the integer reference forward (BOS prepended, position 0 never counts): " +
+         "per text the max pole-signed activation, its position and token, its share of the corpus max, " +
+         "`strong` (share >= 0.3) and per-token raw activations. For an MLP unit also gate, up and the " +
+         "regime at the max: SwiGLU double-negative echoes - gate < 0 and up < 0 give a POSITIVE output " +
+         "(SiLU of a negative gate is small and negative) that reads up's negative direction, so it looks " +
+         "like the negative pole: explain those with the negative pole, not as the positive concept. " +
+         "`ablate` zeroes units (e.g. the other bundles). Use it for exploration; for the explanation's " +
+         "test use explain_test with texts written in advance.",
+         obj([("model", MODEL),
+             ("unit", UNIT),
+             ("pole", POLE),
+             ("texts", texts("texts to score (at most 64)")),
+             ("ablate", ABLATE)]),
+         "POST", "/api/explain/score") },
+    Tool { fmt: fmt_explain_test, required: ["unit", "explanation"], requires: true, ..tool("explain_test", "Test an explanation: scores positives, near misses, distant controls and the blind maximum and " +
+         "returns the strong rate of each group (share >= 0.3 of the corpus max), the separation (share of " +
+         "(positive, near miss) pairs the positive wins), the blind maximum's ratio to the corpus max, and " +
+         "a verdict: wins (positives beat near misses: separation >= 0.8, >= 50% positives strong and more " +
+         "than near misses), loses (separation <= 0.6, positives no stronger than near misses, or < 25% of " +
+         "them strong), or ties. " +
+         PROTOCOL +
+         " Give about 5 positives, 5 near misses, 3 distant controls and 1 blind text. A loss is " +
+         "information: revise the explanation, write NEW texts, test again; then store the result with " +
+         "explain_notes.",
+         obj([("model", MODEL),
+             ("unit", UNIT),
+             ("pole", POLE),
+             ("explanation", str_prop("the explanation under test (one or two specific sentences)")),
+             ("positives", texts("texts the explanation says fire the unit strongly")),
+             ("near_misses", texts("texts close to the positives (same words, topic or form) that by the explanation should " +
+                   "NOT fire")),
+             ("distant", texts("texts about the most unrelated concept you can think of")),
+             ("blind", str_prop("one text written from the explanation alone to drive the unit as hard as possible")),
+             ("ablate", ABLATE)]),
+         "POST", "/api/explain/test") },
+    Tool { required: ["unit"], requires: true, ..tool("explain_bundles", "Cluster the attribution into the unit at its strongest corpus context (or `text` / `pos`) into " +
+         "2-4 bundles of upstream FFN units: direct-effect edges from earlier layers' units into the unit's " +
+         "pre-activation (attention, norms and the unit's gate frozen), grouped by which units act together " +
+         "over the top contexts. A neuron can have several routes in: run a blind maximum per bundle with " +
+         "explain_score / explain_test and `ablate` = that bundle's `ablate` list (the other bundles " +
+         "zeroed), to cover its breadth.",
+         obj([("model", MODEL),
+             ("unit", UNIT),
+             ("pole", POLE),
+             ("text", str_prop("a context (default: the corpus top context)")),
+             ("pos", int_prop("the position in text (default: its max)")),
+             ("top", int_prop("upstream units to cluster (default 16)")),
+             ("k", int_prop("the number of bundles, 2-4 (default: chosen by silhouette)"))]),
+         "POST", "/api/explain/bundles") },
+    Tool { requires: true, ..tool("explain_notes", "The model's stored explanations (<model dir>/explanations.jsonl). With `explanation`: append one " +
+         "(with `results`, e.g. explain_test's strong rates, separation, blind ratio and verdict, and the " +
+         "texts); without: list the stored ones (filtered by unit / pole). Store every tested explanation, " +
+         "the losing ones too.",
+         obj([("model", MODEL),
+             ("unit", UNIT),
+             ("pole", POLE),
+             ("explanation", str_prop("the explanation to store")),
+             ("results", obj([("type", JStr("object")),
+                 ("description", JStr("its test results"))])),
+             ("limit", int_prop("notes to list (default 50)"))]),
+         "POST", "/api/explain/notes") },
+    # ---- nla: natural language autoencoders of the residual stream (lens/nla.py, docs/nla.md)
+    Tool { fmt: fmt_nla_explain, required: ["trace", "pos"], requires: true, ..tool("nla_explain", "Explain one residual-stream activation in words (NLA-lite, after Anthropic 2026, 'Natural " +
+         "Language Autoencoders'): the residual after `layer` at `pos` of a trace. A verbalizer that sees " +
+         "only views of the activation (logit / tuned lens, neuron poles, dictionary features, norm; never " +
+         "the context) writes n explanations (Claude when the server runs with --claude, else templates); a " +
+         "trained reconstructor rebuilds the activation from each text and scores it by FVE (fraction of " +
+         "variance explained; the mean scores 0); the best is kept, and its claims are flip-audited: a " +
+         "claim whose flip does not lower the FVE is ungrounded. Compare the FVE with `baselines` (logit " +
+         "lens only, template, oracle = the true context, cheating).",
+         obj([("trace", TRACE),
+             ("pos", int_prop("the position")),
+             ("layer", int_prop("the layer (default: the last)")),
+             ("n", int_prop("samples, best of n (default 4, at most 8)"))]),
+         "POST", "/api/nla/explain") },
+    Tool { requires: true, ..tool("nla_status", "The model's NLA per layer: whether statistics and a reconstructor exist (its fit, validation " +
+         "FVE), the explanations stored by source, and the held-out evaluation (FVE of the baselines and " +
+         "sources, the grounded-claim fraction).",
+         obj([("model", MODEL),
+             ("layer", int_prop("one layer (default: all)"))]),
+         "GET", "/api/nla") },
+    # ---- steer: activation steering (lens/steer.py, docs/steering.md)
+    tool("steering", "A model's steering vectors (name, layer, what the sign means, allowed range) and a session's " +
+         "state: the active vectors with their current strengths, those on cooldown, the turn, and the " +
+         "rails (decay a turn, floor, at most 4 active, the strength cap). A model with no vectors gets the " +
+         "starter set (joy, formal, story) extracted on first use. Strength is a percent of the residual " +
+         "stream's typical norm at the layer.",
+         obj([("model", MODEL),
+             ("session", SESSION)]),
+         "GET", "/api/steer"),
+    Tool { required: ["session", "op"], ..tool("steer", "Change a session's steering: op apply (concept, strength: on from the next generate, full " +
+         "strength for its first turn, then x0.85 a turn; clamped), drop (off now; then on cooldown for 2 " +
+         "turns), reset (all off), report (concept, worked, notes: logged to the model's " +
+         "steering/reports.jsonl). A concept is a vector name or a residual dictionary feature " +
+         "dict:resid.L:F. Then generate(steer_session=...) to see the effect: compare with the same seed " +
+         "unsteered.",
+         obj([("model", MODEL),
+             ("session", SESSION),
+             ("op", obj([("type", JStr("string")),
+                 ("enum", arr([JStr("apply"), JStr("drop"), JStr("reset"), JStr("report")]))])),
+             ("concept", str_prop("a vector name from steering, or dict:resid.L:F")),
+             ("strength", obj([("type", JStr("number")),
+                 ("description", JStr("percent of the residual norm, e.g. 4..12; negative pushes the other way"))])),
+             ("worked", obj([("type", JStr("boolean"))])),
+             ("notes", str_prop("report: what it did"))]),
+         "POST", "/api/steer") },
+    Tool { required: ["name", "a", "b"], ..tool("steer_extract", "Make a steering vector from contrastive texts: the mean residual after `layer` over the `a` texts " +
+         "minus over the `b` texts (or, with system=true, a and b are system texts and the residual is read " +
+         "at the last prompt position of each of `questions` asked under them, as Modulo does). Saved with " +
+         "the model.",
+         obj([("model", MODEL),
+             ("name", str_prop("the vector's name")),
+             ("a", texts("the positive side")),
+             ("b", texts("the negative side")),
+             ("layer", int_prop("default: two thirds of the way up")),
+             ("system", obj([("type", JStr("boolean"))])),
+             ("questions", texts("with system: the questions asked")),
+             ("description", str_prop("")),
+             ("sign_convention", str_prop("what + and - mean"))]),
+         "POST", "/api/steer/extract") },
+]
+
+# ---- explain: the audit_neuron prompt
+let AUDIT = "Audit the unit {unit} (pole {pole}) of model {model} with the explanation protocol (Cammarata 2026, " +
+    "\"Neural Networks Are Already Clean\"): an explanation counts only if it is specific enough to " +
+    "lose.\n\n1. Scan: explain_scan(unit=\"{unit}\", pole=\"{pole}\"{model_arg}, k=12). Read the top " +
+    "contexts and their per-token activations. Note what the max tokens share AND what varies. Also scan " +
+    "the other pole ({other}): the negative pole of an MLP unit is often a different concept.\n2. " +
+    "Hypothesis: write ONE specific explanation (a sentence or two) of what drives the pole: the token, its " +
+    "context, the position. Vague explanations (\"fires on text\") cannot lose and do not count.\n3. Before " +
+    "any scoring, write and keep fixed:\n   - 5 positives: new texts (not copied from the corpus) that by " +
+    "the explanation fire strongly;\n   - 5 near misses: texts that share words, topic or form with the " +
+    "positives but by the explanation should NOT fire;\n   - 3 distant controls: texts about the most " +
+    "unrelated concept you can think of;\n   - 1 blind maximum: one text written from the explanation alone " +
+    "(as if you had not seen the contexts) to drive the unit as hard as possible.\n4. Test: explain_test " +
+    "with the explanation and all of them. \"Strong\" is >= 30% of the corpus max. The explanation wins " +
+    "when positives beat near misses (the essay: 76% of positives strong, 11% of near misses, ~1% of " +
+    "distant controls); the blind maximum should reach about the corpus max (ratio ~1 or more).\n5. Check " +
+    "echoes: for an MLP unit, a strong positive with gate < 0 and up < 0 (regime \"double-negative echo\") " +
+    "is the SwiGLU echo of the negative pole, not the positive concept.\n6. Revise: if it loses or ties, " +
+    "revise the explanation from what failed (which near misses fired? which positives did not?) and write " +
+    "NEW texts before testing again (at most 3 rounds). Optionally explain_bundles and a blind maximum per " +
+    "bundle (score with that bundle's `ablate`) to see the unit's breadth.\n7. Store: explain_notes with " +
+    "the final explanation and results (strong rates, separation, blind ratio, verdict, the texts), the " +
+    "losing attempts too.\n8. Answer with the explanation, the numbers and the verdict, briefly."
+let PROMPT = obj([("title", JStr("Audit a neuron")),
+        ("description", JStr("Walk through the explanation protocol (scan, hypothesis, positives / near misses / distant " +
+             "controls / blind maximum written first, test, revise, store a note) on one unit.")),
+        ("arguments", arr([
+        obj([("name", JStr("unit")),
+            ("description", JStr("mlp.L.U, codes.L.xI / codes.L.yI or dict:SITE:F (a +/- suffix sets the pole)")),
+            ("required", JBool(true))]), obj([("name", JStr("pole")),
+            ("description", JStr("+ (default) or -")),
+            ("required", JBool(false))]), obj([("name", JStr("model")),
+            ("description", JStr("a model name (default: the server's first)")),
+            ("required", JBool(false))])]))])
+
+# ---- explain: MCP prompts (prompts/list, prompts/get)
+
+# A JSON-RPC error: Err((code, message)).
+fn audit_prompt(args: Json) -> Result[Json, (int, str)] {
+    let unit = trim(py_str(or_(get_or(args, "unit", JNull), JStr(""))))
+    if unit == "" { return Err((-32602, "audit_neuron: missing argument unit")) }
+    let pole = trim(py_str(or_(get_or(args, "pole", JNull), JStr(""))))
+    let last = unit[len(unit) - 1]
+    if last == 43 | last == 45 {                    # a + or - suffix
+        if pole == "" { pole = unit[len(unit) - 1..len(unit)] }
+        unit = unit[0..len(unit) - 1]
+    }
+    if pole == "-" | pole == "neg" | pole == "negative" { pole = "-" } else { pole = "+" }
+    let model = trim(py_str(or_(get_or(args, "model", JNull), JStr(""))))
+    let other = "+"
+    if pole == "+" { other = "-" }
+    let model_text = model
+    let model_arg = ""
+    if model == "" { model_text = "(the default)" } else { model_arg = format(", model=\"{}\"", model) }
+    # AUDIT.format(...): each field replaced in one pass, so a value holding "{pole}" stays as it is
+    let text = _format(AUDIT, [("unit", unit), ("pole", pole), ("other", other), ("model", model_text),
+        ("model_arg", model_arg)])
+    return Ok(obj([("description", JStr(format("Audit {}{} with the explanation protocol", unit, pole))),
+        ("messages", arr([obj([("role", JStr("user")),
+            ("content", obj([("type", JStr("text")), ("text", JStr(text))]))])]))]))
+}
+
+# template with each {name} replaced by its value (str.format with keyword fields only)
+fn _format(template: str, fields: list[(str, str)]) -> str {
+    let out: list[str] = []
+    let rest = template
+    while true {
+        let i = find(rest, "{")
+        if i < 0 { break }
+        let j = find(substr(rest, i, len(rest)), "}")
+        if j < 0 { break }
+        let name = substr(rest, i + 1, i + j)
+        let value = "{" + name + "}"
+        for (k, v) in fields {
+            if k == name { value = v }
+        }
+        push(out, substr(rest, 0, i))
+        push(out, value)
+        rest = substr(rest, i + j + 1, len(rest))
+    }
+    push(out, rest)
+    return join(out, "")
+}
+
+fn prompt_list() -> Json {
+    let p = obj([("name", JStr("audit_neuron"))])
+    for (k, v) in P.members(PROMPT) { put(p, k, v) }
+    return obj([("prompts", arr([p]))])
+}
+
+# prompts/list and prompts/get (None for another method)
+fn prompts_dispatch(method: str, params: Json) -> Result[Option[Json], (int, str)] {
+    if method == "prompts/list" { return Ok(Some(prompt_list())) }
+    if method == "prompts/get" {
+        let name = get_or(_params_obj(params)?, "name", JNull)
+        if P.is_arr(name) | P.is_obj(name) {
+            return Err((-32603, format("internal error: unhashable type: '{}'", P.type_name(name))))
+        }
+        if (P.is_str(name) & py_str(name) == "audit_neuron") == false {
+            return Err((-32602, "unknown prompt: " + py_str(name)))
+        }
+        let args = or_(get_or(params, "arguments", JNull), obj([]))
+        if P.is_obj(args) == false { return Err((-32602, "arguments must be an object")) }
+        return Ok(Some(audit_prompt(args)?))
+    }
+    return Ok(None)
+}
+# ---- explain end
+
+# ------------------------------------------------------------------ the MCP server
+
+# available: [] until tools/list has probed the server, then [the names of the tools to list]
+type Server = { client: Client, tools: list[Tool], available: list[list[str]], protocol: list[str] }
+
+fn find_tool(tools: list[Tool], name: str) -> Option[Tool] {
+    for t in tools {
+        if t.name == name { return Some(t) }
+    }
+    return None
+}
+
+# The tools to list: all but the `requires` ones whose endpoints answer 404 (probed once, when reachable).
+fn visible(srv: Server) -> list[Tool] {
+    if len(srv.available) == 0 {
+        let ok: list[str] = []
+        let reachable = true
+        for t in srv.tools {
+            if t.requires == false {
+                push(ok, t.name)
+            } else {
+                match client_status(srv.client, t.method, t.path) {
+                    None => { reachable = false }
+                    Some(s) => {
+                        if s != 404 { push(ok, t.name) }
+                    }
+                }
+            }
+        }
+        if reachable == false {                       # probe again on the next tools/list
+            let out: list[Tool] = []
+            for t in srv.tools {
+                if has(ok, t.name) { push(out, t) }
+            }
+            return out
+        }
+        push(srv.available, ok)
+    }
+    let out: list[Tool] = []
+    for t in srv.tools {
+        if has(srv.available[0], t.name) { push(out, t) }
+    }
+    return out
+}
+
+# Run one tool: its request and its formatter.
+fn call(c: Client, t: Tool, args: Json) -> Result[Json, str] {
+    let a: list[(str, Json)] = []
+    for (k, v) in P.members(args) {
+        if P.is_null(v) == false { push(a, (k, v)) }
+    }
+    let aj = obj(a)
+    let build = t.build
+    let req = build(aj)
+    if t.method == "SSE" { return client_sse(c, t.path, req) }
+    let r = obj([])
+    if t.method == "GET" { r = client_get(c, t.path, req)? } else { r = client_post(c, t.path, req)? }
+    let fmt = t.fmt
+    return fmt(r, aj, c)
+}
+
+# Python's message for `params.get` on a params value that is not a dict
+fn _params_obj(params: Json) -> Result[Json, (int, str)] {
+    if P.is_obj(params) { return Ok(params) }
+    return Err((-32603, format("internal error: '{}' object has no attribute 'get'", P.type_name(params))))
+}
+
+fn _strip_quotes(s: str) -> str {
+    let a = 0
+    let b = len(s)
+    while a < b & s[a] == 39 { a = a + 1 }
+    while b > a & s[b - 1] == 39 { b = b - 1 }
+    return substr(s, a, b)
+}
+
+fn tool_result(text: str, is_error: logic) -> Json {
+    return obj([("content", arr([obj([("type", JStr("text")), ("text", JStr(text))])])), ("isError", JBool(is_error))])
+}
+
+fn dispatch(srv: Server, method: str, params: Json) -> Result[Json, (int, str)] {
+    if method == "initialize" {
+        let want = get_or(_params_obj(params)?, "protocolVersion", JNull)
+        let p = PROTOCOLS[0]
+        if P.is_str(want) & has(PROTOCOLS, py_str(want)) { p = py_str(want) }
+        srv.protocol[0] = p
+        return Ok(obj([("protocolVersion", JStr(p)),
+            ("capabilities", obj([("tools", obj([("listChanged", JBool(false))])),
+                ("prompts", obj([("listChanged", JBool(false))]))])),      # explain
+            ("serverInfo", obj([("name", JStr(NAME)), ("version", JStr(VERSION))])),
+            ("instructions", JStr(INSTRUCTIONS))]))
+    }
+    if method == "ping" { return Ok(obj([])) }
+    if starts_with(method, "notifications/") { return Ok(JNull) }
+    if starts_with(method, "prompts/") {                     # ---- explain: MCP prompts
+        match prompts_dispatch(method, params)? {
+            Some(r) => { return Ok(r) }
+            None => {}
+        }
+    }
+    if method == "tools/list" {
+        let ts: list[Json] = []
+        for t in visible(srv) {
+            push(ts, obj([("name", JStr(t.name)), ("description", JStr(t.description)), ("inputSchema", schema(t))]))
+        }
+        return Ok(obj([("tools", arr(ts))]))
+    }
+    if method == "tools/call" {
+        let pj = _params_obj(params)?
+        let name = get_or(pj, "name", JNull)
+        if P.is_arr(name) | P.is_obj(name) {
+            return Err((-32603, format("internal error: unhashable type: '{}'", P.type_name(name))))
+        }
+        let unknown_tool = Err((-32602, "unknown tool: " + py_str(name)))
+        if P.is_str(name) == false { return unknown_tool }
+        let found = find_tool(srv.tools, py_str(name))
+        if is_none(found) { return unknown_tool }
+        if len(srv.available) > 0 {
+            if has(srv.available[0], py_str(name)) == false { return unknown_tool }
+        }
+        let t = unwrap(found)
+        let args = or_(get_or(pj, "arguments", JNull), obj([]))
+        if P.is_obj(args) == false { return Err((-32602, "arguments must be an object")) }
+        let missing: list[str] = []
+        for k in t.required {
+            if is_none(get_some(args, k)) { push(missing, k) }
+        }
+        if len(missing) > 0 {
+            return Err((-32602, format("{}: missing argument(s) {}", t.name, join(missing, ", "))))
+        }
+        match call(srv.client, t, args) {
+            Ok(r) => { return Ok(tool_result(dumps(trimmed(rounded(r), MAX_CHARS), false), false)) }
+            Err(e) => { return Ok(tool_result(dumps(obj([("error", JStr(_strip_quotes(e)))]), true), true)) }
+        }
+    }
+    return Err((-32601, "method not found: " + method))
+}
+
+fn error(id: Json, code: int, message: str) -> Json {
+    return obj([("jsonrpc", JStr("2.0")), ("id", id), ("error", obj([("code", JInt(code)), ("message", JStr(message))]))])
+}
+
+# One JSON-RPC message -> its response (None for a notification).
+fn handle(srv: Server, msg: Json) -> Option[Json] {
+    let method = get_or(msg, "method", JNull)
+    let version = get_or(msg, "jsonrpc", JNull)
+    if P.is_obj(msg) == false | (P.is_str(version) & py_str(version) == "2.0") == false | P.is_str(method) == false {
+        return Some(error(get_or(msg, "id", JNull), -32600, "invalid request"))
+    }
+    let id = get_or(msg, "id", JNull)
+    let params = or_(get_or(msg, "params", JNull), obj([]))
+    let notify = has_key(msg, "id") == false
+    match dispatch(srv, py_str(method), params) {
+        Ok(result) => {
+            if notify { return None }
+            return Some(obj([("jsonrpc", JStr("2.0")), ("id", id), ("result", result)]))
+        }
+        Err((code, message)) => {
+            if notify { return None }
+            return Some(error(id, code, message))
+        }
+    }
+}
+
+# Newline-delimited JSON-RPC over stdio until stdin closes (a batch, a JSON array, gets an array back).
+fn serve_stdio(srv: Server) {
+    while true {
+        let next = read_line()
+        if is_none(next) { break }
+        let line = unwrap(next)
+        if trim(line) != "" {
+            let resp: Option[Json] = None
+            match P.parse(line) {
+                Err(_) => { resp = Some(error(JNull, -32700, "parse error")) }
+                Ok(msg) => {
+                    match msg {
+                        JArr(ms) => {
+                            let out: list[Json] = []
+                            for m in ms {
+                                match handle(srv, m) {
+                                    Some(r) => { push(out, r) }
+                                    None => {}
+                                }
+                            }
+                            if len(out) > 0 { resp = Some(arr(out)) }
+                        }
+                        _ => { resp = handle(srv, msg) }
+                    }
+                }
+            }
+            match resp {
+                Some(r) => { print(dumps(r, false)) }
+                None => {}
+            }
+        }
+    }
+}
+
+fn print_err(s: str) { append_file("/dev/stderr", s + "\n") }
+
+fn usage() -> str {
+    return "usage: mcp_server.tern [-h] [--url URL]\n\nAn MCP server over the chat harness (lens/tern/mcp_server.tern)." +
+        "\n\noptions:\n  -h, --help  show this help message and exit\n  --url URL   the chat server (default: " +
+        "$TERNCHAT_URL or http://127.0.0.1:8000)"
+}
+
+fn main() {
+    let url = unwrap_or(get_env("TERNCHAT_URL"), "http://127.0.0.1:8000")
+    let argv = args()
+    let i = 0
+    while i < len(argv) {
+        let a = argv[i]
+        if a == "-h" | a == "--help" {
+            print(usage())
+            exit(0)
+        } else if a == "--url" {
+            if i + 1 >= len(argv) {
+                print_err("mcp_server.tern: error: argument --url: expected one argument")
+                exit(2)
+            }
+            url = argv[i + 1]
+            i = i + 1
+        } else if starts_with(a, "--url=") {
+            url = substr(a, 6, len(a))
+        } else {
+            print_err("mcp_server.tern: error: unrecognized arguments: " + a)
+            exit(2)
+        }
+        i = i + 1
+    }
+    let u = url
+    while ends_with(u, "/") { u = substr(u, 0, len(u) - 1) }
+    serve_stdio(Server { client: Client { url: u }, tools: TOOLS, available: [], protocol: [PROTOCOLS[0]] })
+}
+
+main()
