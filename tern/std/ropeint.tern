@@ -8,6 +8,7 @@
 #   let (tk, tq) = ropeint.tables(Tmax, DH, T0, L)   # (Tmax, DH / 2, 2) int64 Q14 each; L = 0: the plain table (tq is tk)
 #   let h = ropeint.hash(tk, tq)                     # the tables' guard: sum_i t_i (i + 1) mod (2^31 - 1), k's then q's
 #   let f = ropeint.phis(DH, T0, L)                  # the frequencies in turns per position, Q60 (DH / 2) int64
+#   let (gk, gq) = ropeint.tables_b(Tmax, DH, T0, L, base, nrot)   # base theta, only the first nrot pairs rotating
 #
 # The per-frequency steps run on int128 tensors of one element (Q60 products need 120 bits), the per-entry ones on int64
 # tensors, chunks of CH positions.
@@ -68,10 +69,25 @@ fn ln_int(n) -> tensor[int128, 1] {
 
 # the frequencies in turns per position, Q60: theta_j = exp(-(2 j / DH) ln 10000), phi_j = theta_j / (2 pi); YaRN (L >
 # 0) for L over T0: a = phi T0 / L, g = clip((T0 phi - 1) / 31, 0, 1), phi' = a + g (phi - a)
-fn phis(DH, T0, L) -> tensor[int64, 1] {
+fn phis(DH, T0, L) -> tensor[int64, 1] { return phis_b(DH, T0, L, 10000, DH / 2) }
+
+# ln(base) Q60 of RoPE's base: the constant for 10000 (every existing table's), else ln_int (tern/intref_rope.py ln_base)
+fn ln_base(base) -> tensor[int128, 1] {
+    if base < 2 | base >= P40 { panic(format("ropeint: the RoPE base {}: 2 .. 2^40", base)) }
+    if base == 10000 { return _ln10000() }
+    return ln_int(base)
+}
+
+# phis with theta_j = base^(-2j / DH) and only the first nrot pairs rotating (the others frequency 0: the identity;
+# partial RoPE, tern/intref_rope.py phis)
+fn phis_b(DH, T0, L, base, nrot) -> tensor[int64, 1] {
     let out = []
-    let ln = _ln10000()
+    let ln = ln_base(base)
     for j in 0..DH / 2 {
+        if j >= nrot {
+            push(out, 0)
+            continue
+        }
         let th = exp_neg(floordiv(ln * (2 * j), DH))
         let ph = floordiv(th * INV2PI, ONE)
         if L > 0 {
@@ -175,9 +191,12 @@ fn table(Tmax, phi: tensor[int64, 1], M) -> tensor[int64, 3] {
 }
 
 # the integer tables (k's, q's) of Tmax positions: plain (L = 0: q's is k's) or YaRN's for L over T0 (T0 <= L)
-fn tables(Tmax, DH, T0, L) -> (tensor[int64, 3], tensor[int64, 3]) {
+fn tables(Tmax, DH, T0, L) -> (tensor[int64, 3], tensor[int64, 3]) { return tables_b(Tmax, DH, T0, L, 10000, DH / 2) }
+
+# tables with another base and nrot rotating pairs (phis_b; tern/intref_rope.py rope_tables(base=, nrot=))
+fn tables_b(Tmax, DH, T0, L, base, nrot) -> (tensor[int64, 3], tensor[int64, 3]) {
     if L > 0 & (T0 <= 0 | T0 > L) { panic(format("ropeint: YaRN's tables need 0 < T0 <= L (T0 = {}, L = {})", T0, L)) }
-    let ph = phis(DH, T0, L)
+    let ph = phis_b(DH, T0, L, base, nrot)
     let tk = table(Tmax, ph, P40)
     if L <= 0 { return (tk, tk) }
     return (tk, table(Tmax, ph, mag(T0, L)))

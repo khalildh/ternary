@@ -128,6 +128,8 @@ for f in [RUN + "/window.npy", cfg.model + "/window.npy"] {
     if file_exists(f) { WF[0] = f }
 }
 if WF[0] != "" { HM.set_window(C, load_tensor(WF[0], "int64", 1)) }
+# the global heads' RoPE (hybrid_int_train rope_glob=): CKPT/rope_glob.npy or RUN/rope_glob.npy
+let RGL = Dec.load_rope_glob(cfg.model)
 let SPARSE = B.opt(cfg, "sparse", "")
 if SPARSE != "" { Dec.load_sparse(C, SPARSE) }
 # the parameters as inference reads them: the int8 copies W = rshr(P, 8) and the row scales e of the matrices (no

@@ -132,10 +132,12 @@ class HybridRefH(P.HybridRef):
         for l in range(start, c.NL):
             hq, ha, _ = RT.inorm(x, gn[f"{l}.ga"], c.D0)
             qkv = IH.lin(hq, ha, W[f"{l}.qkv"], e[f"{l}.qkv"], 20, IH.QKV_MAX)
-            q = self.q(qkv, c)
-            k = IH.kv_quant(IH.rope(qkv[:, D:2 * D], c, table), c)
+            q = self.q(qkv, c, l)
+            tk = IH.ckpt_layer_tables(c0, c0.T, l, (table, self.tableq))[0]
+            k = IH.kv_quant(IH.rope(qkv[:, D:2 * D], c, tk), c)
             v = IH.kv_quant(qkv[:, 2 * D:], c)
-            O = hook(f"{l}.heads", IH.attend(q, k, v, IH.ckpt_lcfg(c0, c, l)))
+            O = hook(f"{l}.heads", IH.gate_of(W.get(f"{l}.g"), e.get(f"{l}.g"), hq, ha,
+                                              IH.attend(q, k, v, IH.ckpt_lcfg(c0, c, l)), c.H))
             o8, ao = IH.quant(O)
             y = hook(f"{l}.attn", IH.lin(o8, ao, W[f"{l}.o"], e[f"{l}.o"], 16, IH.I32MAX))
             xm = hook(f"{l}.mid", IH.clampc(x + y, IH.I32MAX))

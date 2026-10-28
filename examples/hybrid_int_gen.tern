@@ -44,6 +44,9 @@
 #   window=FILE               local / global attention's window vector (docs/integer_hybrid.md "Local / global
 #                             attention": [S, W(0, 0), .., W(NL - 1, H - 1)]); default: the checkpoint's window.npy
 #                             (next to it or in its run dir, written by hybrid_int_train window=); window=0 all global
+#   rope_glob=full|partial|none rope_glob_theta=N  the global heads' RoPE (docs/integer_hybrid.md "Positions on the
+#                             global heads"); default: the checkpoint's rope_glob.npy (written by hybrid_int_train
+#                             rope_glob=), else full 10000 (the run's tables on every head)
 #   prefill=128               the batched prefill on the GPU: the prompt in chunks of that many positions, each chunk's
 #                             rows in one pass (the same integers as one step per token); prefill=0: one step per token
 #   attn=recompute            the batched prefill's attention without stored scores: three passes over the keys, each
@@ -224,6 +227,12 @@ for f in [CK + "/../ropeint.npy", CK + "/ropeint.npy"] {
 }
 let RI = parse_int(opt("rope_int", str(RIK[0])))
 HM.set_rope_int(RI)                                 # (check='s training forward too)
+let RGK = Dec.load_rope_glob(CK)                    # the global heads' RoPE (rope_glob.npy), the options over it
+let RGM = opt("rope_glob", "")
+if RGM == "full" { RGK[0] = 0 } else if RGM == "partial" { RGK[0] = 1 } else if RGM == "none" { RGK[0] = 2 } else if RGM != "" {
+    panic(format("rope_glob={}: full, partial or none", RGM))
+}
+HM.set_rope_glob(RGK[0], parse_int(opt("rope_glob_theta", str(RGK[1]))))
 let PBO = opt("pbits", "15")
 let PB = -1
 if PBO != "auto" { PB = parse_int(PBO) }

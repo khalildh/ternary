@@ -197,10 +197,12 @@ class HybridRef:
         self.table, self.tableq = IH.ckpt_tables(cfg, cfg.T)
         self.qlevels = getattr(cfg, "qlevels", 0)        # quantized queries (IH.q_quant after RoPE, Trainer.forward)
 
-    def q(self, qkv, c):
-        """The queries as Trainer.forward computes them: RoPE (q's table), then q_quant at the checkpoint's qlevels."""
+    def q(self, qkv, c, l=0):
+        """The queries as Trainer.forward computes them: RoPE (q's table; layer l's: rope_glob on its global heads),
+        then q_quant at the checkpoint's qlevels."""
         IH = self.IH
-        return IH.q_quant(IH.rope(qkv[:, :c.D], c, self.tableq), c, self.qlevels)
+        tq = IH.ckpt_layer_tables(self.cfg, self.cfg.T, l, (self.table, self.tableq))[1]
+        return IH.q_quant(IH.rope(qkv[:, :c.D], c, tq), c, self.qlevels)
 
     def head(self, fq, fa):
         """The head's logits (Q16; a two-level head: log p(v), lens/inspector.py hybrid_head)."""
@@ -235,10 +237,12 @@ class HybridRef:
         for l in range(start, c.NL):
             hq, ha, _ = RT.inorm(x, gn[f"{l}.ga"], c.D0)
             qkv = IH.lin(hq, ha, W[f"{l}.qkv"], e[f"{l}.qkv"], 20, IH.QKV_MAX)
-            q = self.q(qkv, c)
-            k = IH.kv_quant(IH.rope(qkv[:, D:2 * D], c, self.table), c)
+            q = self.q(qkv, c, l)
+            tk = IH.ckpt_layer_tables(c0, c0.T, l, (self.table, self.tableq))[0]
+            k = IH.kv_quant(IH.rope(qkv[:, D:2 * D], c, tk), c)
             v = IH.kv_quant(qkv[:, 2 * D:], c)
-            O = hook(f"{l}.heads", IH.attend(q, k, v, IH.ckpt_lcfg(c0, c, l)))
+            O = hook(f"{l}.heads", IH.gate_of(W.get(f"{l}.g"), e.get(f"{l}.g"), hq, ha,
+                                              IH.attend(q, k, v, IH.ckpt_lcfg(c0, c, l)), c.H))
             o8, ao = IH.quant(O)
             y = hook(f"{l}.attn", IH.lin(o8, ao, W[f"{l}.o"], e[f"{l}.o"], 16, IH.I32MAX))
             xm = hook(f"{l}.mid", IH.clampc(x + y, IH.I32MAX))          # = lin(..., res=x)
