@@ -1,0 +1,12 @@
+block step 250 train 6.1498 val 5.9763 233s
+block step 500 train 5.5468 val 5.5253 455s
+block step 750 train 5.3172 val 5.3535 683s
+block step 1000 train 5.1870 val 5.2586 924s
+block step 1250 train 5.0974 val 5.1585 1161s
+block step 1500 train 5.0303 val 5.0928 1400s
+block step 1750 train 4.9590 val 5.0377 1647s
+block step 2000 train 4.9262 val 4.9773 1901s
+block step 2250 train 4.8732 val 4.9263 2153s
+block step 2500 train 4.8265 val 4.8916 2420s
+block step 2750 train 4.8139 val 4.8669 2679s
+block step 3000 train 4.8009 val 4.8504 2930s

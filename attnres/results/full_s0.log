@@ -1,0 +1,12 @@
+full step 250 train 6.2154 val 6.0623 319s
+full step 500 train 5.6218 val 5.5984 621s
+full step 750 train 5.3518 val 5.3753 926s
+full step 1000 train 5.1963 val 5.2496 1241s
+full step 1250 train 5.0931 val 5.1572 1559s
+full step 1500 train 5.0190 val 5.0726 1862s
+full step 1750 train 4.9435 val 5.0117 2165s
+full step 2000 train 4.9044 val 4.9478 2466s
+full step 2250 train 4.8503 val 4.8969 2772s
+full step 2500 train 4.8017 val 4.8579 3084s
+full step 2750 train 4.7861 val 4.8346 3400s
+full step 3000 train 4.7760 val 4.8149 3726s

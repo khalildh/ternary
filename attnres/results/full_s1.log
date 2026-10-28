@@ -1,0 +1,5 @@
+full step 250 train 6.2014 val 6.0661 311s
+full step 500 train 5.5868 val 5.5857 626s
+full step 750 train 5.3408 val 5.3622 951s
+full step 1000 train 5.1928 val 5.2336 1262s
+full step 1250 train 5.1012 val 5.1392 1579s

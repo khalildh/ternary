@@ -1,0 +1,12 @@
+plain step 250 train 6.3468 val 6.2229 197s
+plain step 500 train 5.8216 val 5.8198 383s
+plain step 750 train 5.5476 val 5.5848 569s
+plain step 1000 train 5.3647 val 5.4258 764s
+plain step 1250 train 5.2485 val 5.3063 966s
+plain step 1500 train 5.1625 val 5.2195 1160s
+plain step 1750 train 5.0800 val 5.1542 1358s
+plain step 2000 train 5.0418 val 5.0913 1556s
+plain step 2250 train 4.9858 val 5.0354 1755s
+plain step 2500 train 4.9353 val 5.0008 1958s
+plain step 2750 train 4.9232 val 4.9734 2158s
+plain step 3000 train 4.9090 val 4.9602 2371s

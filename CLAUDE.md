@@ -105,6 +105,8 @@ ternary-weight LLMs, on Apple Silicon. Background and goals: `ternary_project_br
   `wire_stark/` — Rust STARK prover / verifier for wire-net evaluations (`docs/wire_stark.md`; `./bench.sh`).
   `static_embed/` + `examples/static_embed*.tern` — a ternary static embedder (a trit token table, weighted sum pooling)
   trained contrastively on GooAQ with the trit update, vs BM25 and the float static model (`docs/static_embed.md`).
+  `attnres/` — attention residuals (Kimi / Nestor) vs the plain residual on a float proxy of the hybrid, PyTorch on CPU
+  (`docs/attnres.md`).
   `loops/` — looped layers with InfiLoop vs carry-last vs plain stacks, and an exact retrofit, small PyTorch proxies
   (`docs/infiloop.md`).
   `examples/fhe_cost.tern` — encrypted-inference cost model (CKKS bootstraps / TFHE ops), GPT-2 vs the integer hybrid

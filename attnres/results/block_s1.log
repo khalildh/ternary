@@ -1,0 +1,4 @@
+block step 250 train 6.1485 val 5.9944 252s
+block step 500 train 5.5288 val 5.5318 495s
+block step 750 train 5.3184 val 5.3459 739s
+block step 1000 train 5.1921 val 5.2377 990s
