@@ -37,6 +37,7 @@ if opt("window", "") == "" {
 } else {
     Dec.set_window(c, load_tensor(opt("window", ""), "int64", 1))
 }
+let rgl = Dec.load_rope_glob(CK)
 let d = Dec.new_opts(c, P, R, POS + 2, true, [0, 0, 0, 0, -1])
 Dec.set_kvpack(d, parse_int(opt("kvpack", "1")))
 if opt("split", "") != "" { Dec.set_split(d, parse_int(opt("split", ""))) }

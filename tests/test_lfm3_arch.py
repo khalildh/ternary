@@ -162,3 +162,48 @@ def test_rope_glob_trainer(tmp_path, device, cfg, heads, extra, kw):
     assert lines != spec_steps(d, 2, **{k: v for k, v in kw.items() if k != "rope_glob"})[0]
     assert tern_steps(d, 2, device, extra) == lines
     check_state(state, d / "tern")
+
+
+# ---------------------------------------------------------------- A: the tern decoders against the spec
+
+@pytest.fixture(scope="module", params=["partial", "none"])
+def rgck(request, tmp_path_factory):
+    """ck's model with rope_glob.npy (partial at 10^6, or none) and YaRN 64 over 16 (rope.npy) in its run."""
+    run_dir = tmp_path_factory.mktemp("rg")
+    d = make_ckpt(run_dir, [70, 32, 2, 2, 6, 4, 1, 16])
+    np.save(run_dir / "window.npy", WIN)
+    m, th = RG[request.param]
+    np.save(run_dir / "rope_glob.npy", np.array([m, th], np.int64))
+    np.save(run_dir / "rope.npy", np.array([16, 64], np.int64))
+    return d
+
+
+@pytest.mark.parametrize("dev,extra", [("cpu", []), ("gpu", []), ("gpu", ["split=4"]), ("gpu", ["rows=33"])],
+                         ids=["cpu", "dn_attn", "attn_split", "dec_attn"])
+def test_rope_glob_tern_decoder(rgck, tmp_path, dev, extra):
+    """The tern decoder reads the run's rope_glob.npy: its steps (CPU; the matrix-vector step's dn_attn, attn_split,
+    the GPU step's rope_tern + dec_attn) == the spec decoder's == the training forward (check=)."""
+    toks = TOKS[:12]
+    cfg, par = HD.load_params(str(rgck))
+    assert cfg.rope_glob != IH.ROPE_GLOB_DEFAULT
+    want = np.stack([d.step([t])[0] for d in [HD.Decoder(cfg, par, tmax=32, window=WIN)] for t in toks])
+    assert not np.array_equal(want, np.stack([d.step([t])[0] for d in [HD.Decoder(
+        cfg, par, tmax=32, window=WIN, rope_glob=IH.ROPE_GLOB_DEFAULT)] for t in toks]))
+    pre = tmp_path / "c"
+    out = run(interp(GEN, rgck, "ids=" + ",".join(map(str, toks)), f"check={pre}", "tmax=32", *extra),
+              {"TERN_DEVICE": dev})
+    assert "(agree: true)" in out, out
+    got = np.load(f"{pre}_dec.npy")
+    assert np.array_equal(got, want)
+
+
+@pytest.mark.parametrize("extra", [["attn=stored"], ["attn=recompute"], ["qlevels=4"]], ids=["pf_pv", "pf_rcv", "ql4"])
+def test_rope_glob_gpu_prefill(rgck, tmp_path, extra):
+    """The batched prefill's pf_rope reads the global heads' rows: the last position's logits are the spec's."""
+    cfg, par = HD.load_params(str(rgck))
+    dec = HD.Decoder(cfg, par, tmax=32, window=WIN, qlevels=4 if "qlevels=4" in extra else 0)
+    want = dec.prefill(np.array(TOKS[:20])[:, None], chunk=8)
+    pre = tmp_path / "d"
+    run(interp(GEN, rgck, "ids=" + ",".join(map(str, TOKS[:20])), f"dump={pre}", "tmax=32", "prefill=8", *extra),
+        {"TERN_DEVICE": "gpu"})
+    assert np.array_equal(np.load(f"{pre}_last.npy"), want)

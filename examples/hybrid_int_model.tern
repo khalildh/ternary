@@ -558,13 +558,13 @@ fn set_rope_glob(mode, theta) {
 }
 fn rope_glob() -> list[int] { return [RGL[0], RGL[1]] }
 fn rope_glob_on() -> logic { return RGL[0] != 0 | RGL[1] != 10000 }
-# the global heads' integer tables (k's, q's) of T positions (YaRN as set_yarn)
-fn glob_tabs(T, DH) -> (tensor[int64, 3], tensor[int64, 3]) {
+# the global heads' integer tables (k's, q's) of T positions (YaRN for L over T0; L = 0: none)
+fn glob_tabs(T, DH, T0, L) -> (tensor[int64, 3], tensor[int64, 3]) {
     let hd = DH / 2
     let nrot = hd
     if RGL[0] == 1 { nrot = fdiv(hd, 2) }
     if RGL[0] == 2 { nrot = 0 }
-    let (tk, tq) = ropeint.tables_b(T, DH, ATT[3], ATT[2], RGL[1], nrot)
+    let (tk, tq) = ropeint.tables_b(T, DH, T0, L, RGL[1], nrot)
     if RGL[0] != 0 { return (tk, tk) }
     return (tk, tq)
 }
@@ -581,7 +581,7 @@ fn with_glob(c: Cfg, r: Rope) -> Rope {
     }
     if -rope_glob_on() { return Rope { gf: gf, ..r } }
     if ROPEINT[0] != 1 { panic("rope_glob: the integer RoPE tables only (rope_int=1)") }
-    let (gk, gq) = glob_tabs(c.T, c.D / c.H)
+    let (gk, gq) = glob_tabs(c.T, c.D / c.H, ATT[3], ATT[2])
     let (rck, rsk) = rope_cs(c, gk, c.T)
     let (rcq, rsq) = rope_cs(c, gq, c.T)
     return Rope { rg: 1, rcg: rck, rsg: rsk, nrsg: -rsk, rcgq: rcq, rsgq: rsq, nrsgq: -rsq, gf: gf,

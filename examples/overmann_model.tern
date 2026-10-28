@@ -58,6 +58,7 @@ fn apply_run_files(C: HM.Cfg, ck) {
     }
     let w = run_file(ck, "window.npy")
     if w != "" { Dec.set_window(C, load_tensor(w, "int64", 1)) }
+    let rgl = Dec.load_rope_glob(ck)
     if C.NG > 0 { Dec.load_groups(C, ck) }
 }
 
