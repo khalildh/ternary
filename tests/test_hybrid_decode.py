@@ -576,10 +576,12 @@ def test_kv_reload(ckpt, exe, tmp_path, dev):
 
 
 def test_chat_kv_cache(ckpt, exe, tmp_path, monkeypatch):
-    """chat/engine.py HybridBackend with TERN_HYBRID_KVCACHE: a turn saves its prompt's cache, the next turn (the same
-    prompt extended) loads it and feeds only the rest; the tokens are those of no cache."""
+    """chat/engine.py HybridBackend, one process per reply (TERN_HYBRID_SERVE=0), with TERN_HYBRID_KVCACHE: a turn
+    saves its prompt's cache, the next turn (the same prompt extended) loads it and feeds only the rest; the tokens
+    are those of no cache."""
     from chat.engine import HybridBackend
     from chat.sampling import Params
+    monkeypatch.setenv("TERN_HYBRID_SERVE", "0")
     p = Params(max_new=8, temp=2.0, top_k=7, seed=5, stop=())
     b = HybridBackend(ckpt, compiled=True, binary=exe)
     toks = lambda pr: [e["id"] for e in b.generate(pr, p) if e["type"] == "token"]  # noqa: E731
@@ -587,8 +589,161 @@ def test_chat_kv_cache(ckpt, exe, tmp_path, monkeypatch):
     want = [toks(first), toks(second)]
     monkeypatch.setenv("TERN_HYBRID_KVCACHE", str(tmp_path / "kv"))
     monkeypatch.setenv("TERN_HYBRID_KVCACHE_MIN", "6")
+    b = HybridBackend(ckpt, compiled=True, binary=exe)
+    assert not b.serves
     assert toks(first) == want[0]
     assert len(list((tmp_path / "kv").glob("*/*_ids.npy"))) == 1
     fed, kv = b._kv_cache(second)
     assert fed == second[8:] and kv[0].startswith("kv_load=")
     assert toks(second) == want[1]
+
+
+def one_shot(ckpt, exe, monkeypatch, extra=""):
+    """HybridBackend with one process per reply: the reference the persistent decoder must equal."""
+    from chat.engine import HybridBackend
+    monkeypatch.setenv("TERN_HYBRID_SERVE", "0")
+    monkeypatch.setenv("TERN_HYBRID_ARGS", extra)
+    b = HybridBackend(ckpt, compiled=True, binary=exe)
+    monkeypatch.delenv("TERN_HYBRID_SERVE")
+    assert not b.serves
+    return b
+
+
+def turn(b, prompt, p, **kw):
+    """(the tokens, the prefill event) of one generate."""
+    evs = list(b.generate(prompt, p, **kw))
+    return [e["id"] for e in evs if e["type"] == "token"], next(e for e in evs if e["type"] == "prefill")
+
+
+@pytest.mark.parametrize("dev", ["cpu", "gpu"])
+def test_chat_kv_server(ckpt, exe, monkeypatch, dev):
+    """The persistent decoder (hybrid_int_gen serve=1, chat/engine.py HybridServer): a conversation's turns feed only
+    what follows the cached prefix, and every turn's tokens equal one run on its whole prompt, greedy and sampled:
+    the next turn after the reply, a regenerated turn (the same prompt), an edited early turn (the cache rolled
+    back), a reply cut short (the generator closed: cancelled, the cache still in step), a stop token."""
+    from chat.engine import HybridBackend
+    from chat.sampling import Params
+    monkeypatch.setenv("TERN_DEVICE", dev)
+    ref = one_shot(ckpt, exe, monkeypatch, "tmax=96")
+    b = HybridBackend(ckpt, compiled=True, binary=exe)
+    assert b.serves and b.info["max_len"] == 96
+    for p in (Params(max_new=9, temp=0.0, top_k=0, seed=1, stop=()),
+              Params(max_new=9, temp=2.0, top_k=7, seed=5, stop=())):
+        if b.server is not None:                             # (a new conversation)
+            b.server.reset()
+        convo = LONG[:20]
+        got, pre = turn(b, convo, p)
+        assert got == turn(ref, convo, p)[0] and pre["fed"] == 20 and pre["cached"] == 0
+        for new in ([3, 1, 4], [1, 5, 9, 2, 6]):            # the next turns: the reply, then the new message
+            convo = convo + got + new
+            got, pre = turn(b, convo, p)
+            assert got == turn(ref, convo, p)[0], (dev, p.temp, len(convo))
+            assert pre["fed"] == len(new) + 1                # (the reply's last token was never fed)
+        again, pre = turn(b, convo, p)                       # regenerated: only the last token fed again
+        assert again == got and pre["fed"] == 1
+        edited = convo[:7] + [2, 2, 2]                       # an early turn edited: back to the common prefix
+        got, pre = turn(b, edited, p)
+        assert got == turn(ref, edited, p)[0] and pre["fed"] == 3 and pre["cached"] == 7
+    # closed after two tokens (a stop string in the server): cancelled, then the next turn is still exact
+    p = Params(max_new=12, temp=2.0, top_k=7, seed=3, stop=())
+    gen = b.generate(LONG[:30], p)
+    first = []
+    for e in gen:
+        if e["type"] == "token":
+            first.append(e["id"])
+            if len(first) == 2:
+                break
+    gen.close()
+    assert len(first) == 2 and len(b.server.ids) >= 31
+    nxt = LONG[:30] + first + [7, 7]
+    got, pre = turn(b, nxt, p)
+    assert got == turn(ref, nxt, p)[0] and pre["cached"] >= 32
+    # a stop token: the reply ends there, the next turn feeds after the reply
+    stop = Params(max_new=12, temp=2.0, top_k=7, seed=3, stop=(got[3],))
+    got2, _ = turn(b, nxt, stop)
+    assert got2 == turn(ref, nxt, stop)[0] == got[:got.index(got[3])]
+    assert b.server.ids == nxt + got2
+    b.close()
+
+
+@pytest.mark.parametrize("dev", ["cpu", "gpu"])
+def test_chat_kv_server_disk(ckpt, exe, monkeypatch, tmp_path, dev):
+    """TERN_HYBRID_KVCACHE with the persistent decoder: switching to another conversation saves the first one's cache
+    (after its reply), coming back loads it (only the new tokens fed), a restarted server (a new backend) loads it
+    too, one file per conversation (a save supersedes the saves it extends), the LRU cap; the tokens equal one run
+    on the whole prompt."""
+    from chat.engine import HybridBackend, KVDisk
+    from chat.sampling import Params
+    monkeypatch.setenv("TERN_DEVICE", dev)
+    ref = one_shot(ckpt, exe, monkeypatch, "tmax=96")
+    kv = tmp_path / "kv"
+    monkeypatch.setenv("TERN_HYBRID_KVCACHE", str(kv))
+    monkeypatch.setenv("TERN_HYBRID_KVCACHE_MIN", "8")
+    b = HybridBackend(ckpt, compiled=True, binary=exe)
+    p = Params(max_new=6, temp=2.0, top_k=7, seed=5, stop=())
+    a = LONG[:24]
+    ga, _ = turn(b, a, p)
+    a2 = a + ga + [4, 4]
+    ga2, _ = turn(b, a2, p)
+    assert not list(kv.glob("*/*_ids.npy"))                  # nothing saved while the conversation goes on
+    other = LONG[500:530]
+    go, pre = turn(b, other, p)                              # the switch saves a's cache (prompt and reply)
+    assert go == turn(ref, other, p)[0] and pre["cached"] == 0
+    saved = [np.load(f) for f in kv.glob("*/*_ids.npy")]
+    assert len(saved) == 1 and list(saved[0]) == (a2 + ga2)[:len(a2) + 5]
+    a3 = a2 + ga2 + [6, 1]
+    got, pre = turn(b, a3, p)                                # back: loaded from disk, the new tokens fed
+    assert got == turn(ref, a3, p)[0] and pre["cached"] == len(a2) + 5 and pre["fed"] == 3
+    b.close()                                                # (the chat server's exit: a's cache saved again)
+    files = list(kv.glob("*/*_ids.npy"))
+    assert sorted(len(np.load(f)) for f in files) == [len(other) + 5, len(a3) + 5]   # a's older save superseded
+    b2 = HybridBackend(ckpt, compiled=True, binary=exe)      # a restarted server
+    a4 = a3 + got + [2]
+    got4, pre = turn(b2, a4, p)
+    assert got4 == turn(ref, a4, p)[0] and pre["fed"] == 2
+    b2.close()
+    d = KVDisk(kv, files[0].parent.name, max_gb=0)           # over the cap: the least recently used go
+    d.tidy(keep=d.entries()[0][0])
+    assert len(d.entries()) == 1
+
+
+def test_chat_kv_server_steer(ckpt, exe, monkeypatch):
+    """A steered turn through the persistent decoder: the positions before the steering's start come from the cache,
+    the tokens equal one steered run; an unsteered turn after it rolls back to that start."""
+    from chat.engine import HybridBackend
+    from chat.sampling import Params
+    monkeypatch.setenv("TERN_DEVICE", "cpu")
+    ref = one_shot(ckpt, exe, monkeypatch, "tmax=64")
+    b = HybridBackend(ckpt, compiled=True, binary=exe)
+    rng = np.random.default_rng(1)
+    steer = ({0: rng.integers(-3000, 3000, b.info["dim"])}, 11)
+    p = Params(max_new=6, temp=1.5, top_k=10, seed=5, stop=())
+    pr = LONG[:12]
+    turn(b, pr, p)
+    got, pre = turn(b, pr + [5, 6], p, steer=steer)
+    assert got == turn(ref, pr + [5, 6], p, steer=steer)[0] and pre["cached"] == 11
+    got, pre = turn(b, pr + [5, 6, 7], p)
+    assert got == turn(ref, pr + [5, 6, 7], p)[0] and pre["cached"] == 11
+    b.close()
+
+
+def test_chat_kv_server_interpreter(ckpt, exe, monkeypatch, request):
+    """The persistent decoder in the interpreter (HybridBackend compiled=False): the compiled one-shot run's tokens,
+    after a reply and after a rollback."""
+    if request.node.callspec.id != "kvq4":
+        pytest.skip("one checkpoint (the interpreter is slow)")
+    from chat.engine import HybridBackend
+    from chat.sampling import Params
+    monkeypatch.setenv("TERN_DEVICE", "cpu")
+    ref = one_shot(ckpt, exe, monkeypatch, "tmax=48")
+    b = HybridBackend(ckpt, compiled=False)
+    p = Params(max_new=5, temp=2.0, top_k=7, seed=5, stop=())
+    convo = LONG[:10]
+    got, _ = turn(b, convo, p)
+    assert got == turn(ref, convo, p)[0]
+    convo = convo + got + [3, 1]
+    got, pre = turn(b, convo, p)
+    assert got == turn(ref, convo, p)[0] and pre["fed"] == 3
+    got, pre = turn(b, LONG[:6] + [2], p)
+    assert got == turn(ref, LONG[:6] + [2], p)[0] and pre["cached"] == 6
+    b.close()

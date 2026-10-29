@@ -430,8 +430,65 @@ time leaves most of the GPU idle in `attn_model.tern`'s kernels (tiles of 32 row
 top-k; top-p and the penalty are not used) and draws from the trainer's counter-based PRNG, so the backends give the
 same reply for a seed (docs/integer_hybrid.md "Decoding").
 
-Each reply starts a fresh process (`compiled`, `interp`) or decoder (`ref`) and feeds the whole prompt again. One reply
-is generated at a time.
+The hybrid's `compiled` / `interp` backends keep one decoder per model running between replies, with the
+conversation's K / V cache ([below](#long-conversations)). The other backends start a fresh process (`compiled`,
+`interp`) or decoder (`ref`) per reply and feed the whole prompt again. One reply is generated at a time.
+
+### Long conversations
+
+The integer hybrid's decoder is persistent: `chat/engine.py` `HybridServer` runs `hybrid_int_gen serve=1` once per
+model. The model and its K / V cache stay in memory (on the GPU by default), and a turn costs only its new tokens.
+
+- **Per turn:** the engine keeps a copy of the ids the cache holds. It sends the tokens after the longest common
+  prefix of those ids and the new prompt (`gen keep=K ids=...`, the protocol in `examples/hybrid_int_gen.tern`
+  "serve=1"). The decoder truncates its cache to K positions. The cache is append-only, so truncating only sets the
+  position. It then feeds the new tokens and streams the reply, which joins the cache. So the next turn feeds
+  little more than the user's message. The rendered reply is the generated text re-tokenized, which can differ
+  from the generated ids, so the next turn feeds from the first token that differs.
+- **Edit and regenerate:** a regenerated reply feeds only the prompt's last token again. An edited earlier turn rolls
+  the cache back to where the edit starts.
+- **Stopping:** a reply that a stop string ends early (the server closes the generator) is cancelled through a file
+  the decoder checks before each token. The engine reads the reply to its end, so the cache and its copy stay in
+  step.
+- **Same tokens:** every turn gives the tokens one run on its whole prompt gives, greedy and sampled with the same
+  seed, on CPU and GPU, after a rollback, a cancel or a reload from disk. The sampler's counter is the position.
+  Tested in `tests/test_hybrid_decode.py`: `test_chat_kv_server`, `test_chat_kv_server_disk`,
+  `test_chat_kv_server_steer`.
+- **Steering** shares the cache. A steered turn (`lens/steer.py`, from the prompt's last token) reuses the cache up
+  to the steering's start, and so does an unsteered turn after it.
+- `TERN_HYBRID_SERVE=0` restores one process per reply. The block decoders (`diffusion=1`, `spec=1`, `remask=` in
+  `TERN_HYBRID_ARGS`) always run that way.
+
+**Disk** (`TERN_HYBRID_KVCACHE=DIR`): saved caches are for a restarted server and for switching between
+conversations, not for every turn.
+
+- **When it saves:** before a turn that would discard at least `TERN_HYBRID_KVCACHE_MIN` cached positions (default
+  4096), that is, another conversation or an early edit, and when the backend closes (at the chat server's exit).
+  The decoder runs in its own session, so a Ctrl-C reaches the server, which saves first. `TERN_HYBRID_KVCACHE_SAVE=reply`
+  also saves after every reply.
+- **What it saves:** the cache after the reply. A save replaces the saves whose ids it extends, so a conversation
+  keeps one file. Past `TERN_HYBRID_KVCACHE_MAX_GB` (default 16), the least recently used saves are deleted.
+- **When it loads:** when a save covers at least `TERN_HYBRID_KVCACHE_MIN` more of the prompt than memory does.
+
+**Context overflow:** a conversation longer than the context is cut in blocks. `chat/server.py` passes
+`build_prompt(..., block=max_len // 4)` for this backend. The cut points are the first user turn after every ≥ block
+tokens, and they depend only on the turns before them. The system text and the turns from the first cut point that
+fits are kept. The prompt's start then stays the same for about a quarter of the context's worth of new turns; the
+other backends drop one turn at a time. With RoPE, a cut changes the position of every kept token, so each cut
+prefills the whole kept prompt once. Blocks make that rare: at 256K, about once per 64K tokens of conversation.
+
+Measured (`scripts/research/chat_kv_server_bench.py`; runs/next6-l8 step_03973, GPU, `pbits=auto`, a book excerpt
+then short questions, 64-token replies, M4 Pro):
+
+| context | turn | one process per turn | persistent decoder |
+|---|---|---|---|
+| 32K (29K-token prompt) | first | 9.4 s | 9.4 s |
+| 32K | each later turn | 9.4–9.9 s (load 1.3 s, prefill 7.7 s); with `TERN_HYBRID_KVCACHE`: 2.5 s and a new 290 MB file per turn | 0.45 s (9–61 tokens fed, first token after 0.05 s) |
+| 128K (128K-token prompt) | first | | 128 s (prefill 125 s) |
+| 128K | each later turn | ~128 s (not run: the first turn's prefill again) | 1.2 s (first token after 0.17 s, then ~16 ms per token) |
+
+The decoder is one process with one cache, so a server keeps one conversation in memory at a time. Switching
+conversations costs a save and, without a disk cache, a full prefill.
 
 ## Fine-tuning for chat
 

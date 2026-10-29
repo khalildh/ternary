@@ -452,7 +452,11 @@ class Chat:
             st = steer.session(self, req.get("model") or self.default, sreq.get("session") or None)
             if sreq.get("self") and mode == "chat":
                 system = (system + "\n\n" if system else "") + st.system_prompt()
-        ids, stops, strip = build_prompt(self.tok, req.get("messages", []), mode, system, budget=max_len - p.max_new)
+        # a backend that keeps its KV cache between turns (HybridBackend) has an overlong conversation cut in blocks of a
+        # quarter of the context, so the kept prefix (and its cache) stays the same for many turns
+        block = max(1, max_len // 4) if getattr(backend, "prefix_cache", False) else None
+        ids, stops, strip = build_prompt(self.tok, req.get("messages", []), mode, system, budget=max_len - p.max_new,
+                                         block=block)
         yield {"type": "start", "prompt_tokens": len(ids), "seed": p.seed,
                **({"steer_session": st.session} if st else {})}
         stream = TextStream(self.tok.decode, stops, strip)
