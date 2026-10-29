@@ -29,6 +29,7 @@ reference before writing code.
 - [Linux](docs/linux.md): tern on Linux ARM64 and x86-64: tern/target.py, the Mach-O → ELF rewrite, the ARM64 → x86-64 translation (tern/x86.py, tern/rt_x86.c), tern/rt_platform.h, no GPU yet
 - [Porting plan](docs/porting_plan.md): what was macOS-only, and the costed plan for Linux, CUDA (GH200) and x86-64
 - [Masked and block diffusion](docs/diffusion.md): one integer hybrid with an AR and a diffusion mode (`mixed=`: AR steps and BD3-LM block-diffusion steps on doubled windows), attention masks in the spec / tensor code / gpu kernels, the d64 experiment (AR cost 0.17 nats, diffusion gains from sharing), the block-diffusion sampler in the decoder (`hybrid_int_gen diffusion=1`), why only blocks can be faster, the kill criteria (provisional)
+- [Parallel Language Model steps](docs/plm.md): arXiv 2610.26693's encoder + parallel decoder objective in the integer trainer (`mixed=1 dmode=plm`: the bd3 window with a causal decoder block, auxiliaries drawn from the integer sampler's own cells, so speculative decoding stays exact); a d64 CPU test: next-token cost +0.004 (β 2) / +0.057 (β 1) against bd3 mixing's +0.234, decoder R 1.24 in the sampler's cell order, 1.42 in token-id order (provisional)
 - [Integer forward pass spec](docs/integer_spec.md): formats and error bounds of the integer-only model builtins
 - [Integer training](docs/integer_training.md): batched integer forward pass, activation tape, loss
 - [Integer backward](docs/integer_backward.md): integer-only backward ops and error quantizers

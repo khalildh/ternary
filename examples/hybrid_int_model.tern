@@ -1636,12 +1636,13 @@ fn with_gain_wd(X: Ctx, gwd) -> Ctx { return Ctx { gwd: gwd, ..X } }
 # stored probabilities get tensors of the new shape, the GPU's stored ones use X's as flat buffers when they are large
 # enough (N H T rows of keys: T <= X's T); for a longer T (2 dlen > seq) the GPU context recomputes its attention by
 # chunks in X's scratch instead (the same integers; before, the kernels wrote past X's buffers and the GPU hung).
-# For the diffusion steps of a mixed run (the AR steps keep X).
+# For the diffusion steps of a mixed run (the AR steps keep X). mk 4 (plm, the CPU's tensor code only): bd3's layout
+# with causal attention inside a noisy block (the parallel decoder of a Parallel Language Model, arXiv:2610.26693).
 fn mask_ctx(X: Ctx, mk, blk, B, T) -> Ctx {
     let c = X.cfg
-    if B * T != X.N | mk < 0 | mk > 3 | blk < 1 { panic(format("mask_ctx: B {} T {} mask {} block {} for {} rows", B, T, mk, blk, X.N)) }
+    if B * T != X.N | mk < 0 | mk > 4 | blk < 1 { panic(format("mask_ctx: B {} T {} mask {} block {} for {} rows", B, T, mk, blk, X.N)) }
     let L = 0
-    if mk == 3 {
+    if mk == 3 | mk == 4 {
         L = fdiv(T, 2)
         if 2 * L != T | L > c.T | L - blk * fdiv(L, blk) != 0 {
             panic(format("mask_ctx: bd3 needs T = 2 L with L <= {} and the block {} dividing L (T {})", c.T, blk, T))
@@ -1652,7 +1653,7 @@ fn mask_ctx(X: Ctx, mk, blk, B, T) -> Ctx {
     cv[7] = T
     let dc = cfg_of(cv)
     let pos = range_t(T)
-    if mk == 3 { pos = pos - cast(ge(pos, L), "int64") * L }
+    if mk == 3 | mk == 4 { pos = pos - cast(ge(pos, L), "int64") * L }
     let R = X.rope
     let tp = pos                                      # (rope_glob: tab / tabq hold the global heads' rows from c.T)
     if R.rg == 1 { tp = tconcat(pos, pos + c.T, 0) }
@@ -1716,7 +1717,7 @@ fn ktiles(X: Ctx, upto) {
 
 # whether query i attends to key j, (T, T) (tern/intref_hybrid.py mask_block): causal j <= i; full all; block-causal j /
 # blk <= i / blk; bd3 a clean i (i < L) the clean j <= i, a noisy i the noisy j of its own block and the clean j of the
-# blocks before it
+# blocks before it; plm (4) as bd3 but a noisy i only the noisy j <= i of its own block
 fn amask(X: Ctx) { return amask_rows(X, 0, X.cfg.T) }
 # amask's rows r0..r1 - 1 (r1 - r0, T)
 fn amask_rows(X: Ctx, r0, r1) {
@@ -1732,6 +1733,7 @@ fn amask_rows(X: Ctx, r0, r1) {
     let jc = cast(lt(j, L), "int64")
     let bi = floordiv(max(i - L, 0), b)
     let own = (1 - ic) * (1 - jc) * cast(eq(bi, floordiv(max(j - L, 0), b)), "int64")
+    if X.mk == 4 { own = own * cast(ge(i, j), "int64") }
     let prev = (1 - ic) * jc * cast(lt(floordiv(j, b), bi), "int64")
     return gt(ic * jc * cast(ge(i, j), "int64") + own + prev, 0)
 }
@@ -1748,7 +1750,7 @@ fn amask_l_rows(X: Ctx, l, r0, r1) {
     let wb = win_buf(c)
     let w = reshape(contiguous(wb[win_off(c, l)..win_off(c, l) + c.H]), [c.H, 1, 1])
     let pos = range_t(T)
-    if X.mk == 3 { pos = pos - cast(ge(pos, X.L), "int64") * X.L }
+    if X.mk == 3 | X.mk == 4 { pos = pos - cast(ge(pos, X.L), "int64") * X.L }
     let posi = contiguous(pos[r0..r1])
     let dist = abs(col(posi) - pos)
     let keep = cast(eq(w, 0), "int64") + cast(lt(dist, w), "int64") + cast(lt(pos, wb[0]), "int64")
