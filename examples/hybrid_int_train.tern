@@ -2293,6 +2293,7 @@ if mode == "eval" {
     }
     if len(ry) == 2 { HM.set_yarn(ry[0], ry[1]) }
     HM.set_rope_int(ropeint_of(run_file(dir, "ropeint.npy")))   # (a run on libm's tables: its ropeint.npy = [0])
+    print(format("eval-tables: {}", rope_desc(c)))   # (not "eval ": the loss lines' prefix)
     HM.set_qlevels(qlevels_of(run_file(dir, "qlevels.npy")))  # (a run with quantized queries: its qlevels.npy)
     let _cg = codegate_of(run_file(dir, "codegate.npy"))          # (a run with gated codes: its codegate.npy)
     HM.set_window(c, window_of(c, run_file(dir, "window.npy")))   # (local / global attention: its window.npy)
@@ -2350,8 +2351,6 @@ if mode == "eval" {
             print(format("eval {} {} {}", dir, shown, float(tot) / 65536.0 / float(max(1, cnt))))
         }
     }
-    # the tables used, after the loss lines (the first line is the loss; "eval-" keeps it out of "eval " parsers)
-    print(format("eval-tables: {}", rope_desc(c)))
 }
 
 # hybrid_int_train merge OUT BASE A B emb= att= ffn= gain= (percent; default 50): OUT = BASE + w (dA + dB) / 100
