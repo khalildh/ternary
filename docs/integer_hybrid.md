@@ -1472,7 +1472,7 @@ trainer's `eval seq=` past L); within L the tables are the checkpoint's bit for 
 modelbench's longctx keeps its labelled modes (`own`: the checkpoint's L at every T, `yarn`: L = T). Every line of
 `hybrid_int_gen` that reports numbers (`score`, `check`, `metrics`) ends with the tables used: `rope=plain`,
 `yarn:L/T0` (`:stretched` when L came from `tmax`), `rope_tables=libm|int`, `rope_hash=`, `pbits=`; `eval` prints an
-`eval tables:` line.
+`eval-tables:` line before its loss lines (`eval-`: not the loss lines' `eval ` prefix).
 
 Tests (`tests/test_hybrid_decode.py`): 1100 positions on the small models, CPU and GPU (1, 6 and 33 rows) == the
 reference decoder; the split attention at short contexts (`split=N`, one to three chunks) == the training forward,

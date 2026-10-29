@@ -27,6 +27,11 @@ ROOT = Path(__file__).resolve().parent.parent
 SMALL = [70, 32, 2, 2, 6, 4, 2, 20]   # V D NL H F KVQ B T
 
 
+def eval_fields(out):
+    """The fields of the first loss line ("eval DIR DATA LOSS ...") of hybrid_int_train eval's output."""
+    return next(ln.split() for ln in out.splitlines() if ln.startswith("eval "))
+
+
 def float_params(cfg, rng):
     """Random float parameters in the float trainer's flat layout (tests/test_hybrid_int.py make_dir's)."""
     V, D, NL, H, F = cfg[:5]
@@ -249,7 +254,7 @@ def test_compiled_trainer(src, tmp_path, exe):
     rng.integers(0, 70, 600).astype(np.uint16).tofile(d / "valid.bin")
     out = tmp_path / "g" / "step_00003"
     G.grow(str(src), str(out), layers=4, ffn=8)
-    ev = [run([str(exe), "eval", str(s), f"data={d}", "eval_tokens=160"]).split() for s in (src, out)]
+    ev = [eval_fields(run([str(exe), "eval", str(s), f"data={d}", "eval_tokens=160"])) for s in (src, out)]
     assert ev[0][3] == ev[1][3] and float(ev[0][3]) > 0
     ft = tmp_path / "ft"
     o = run([str(exe), "train", str(ft), f"from={out}", "from_opt=1", f"data={d}", "tokens=200", "lr=4000000",
@@ -263,7 +268,7 @@ def test_compiled_trainer(src, tmp_path, exe):
     # d_model: d48 / 3 heads (base width 32): eval == the source's, from= trains it, the new dims move
     w = tmp_path / "w" / "step_00003"
     G.grow(str(src), str(w), dmodel=48)
-    assert run([str(exe), "eval", str(w), f"data={d}", "eval_tokens=160"]).split()[3] == ev[0][3]
+    assert eval_fields(run([str(exe), "eval", str(w), f"data={d}", "eval_tokens=160"]))[3] == ev[0][3]
     fw = tmp_path / "fw"
     run([str(exe), "train", str(fw), f"from={w}", "from_opt=1", f"data={d}", "tokens=200", "lr=4000000",
          "eval_tokens=80", "seed=2"])
@@ -279,7 +284,7 @@ def test_compiled_trainer(src, tmp_path, exe):
     g2 = tmp_path / "g2" / "step_00010"
     G.grow(str(base / "step_00010"), str(g2), layers=3, ffn=7, where="append")
     assert (g2.parent / "sched.npy").read_bytes() == (base / "sched.npy").read_bytes()
-    ev = [run([str(exe), "eval", str(s), f"data={d}", "eval_tokens=160"]).split()[3] for s in (base / "step_00010", g2)]
+    ev = [eval_fields(run([str(exe), "eval", str(s), f"data={d}", "eval_tokens=160"]))[3] for s in (base / "step_00010", g2)]
     assert ev[0] == ev[1]
     same_logits(base / "step_00010", g2, T=20)
     br = tmp_path / "br"
@@ -531,5 +536,5 @@ def test_two_level_compiled_eval(src2, tmp_path, exe):
     rng.integers(0, 72, 600).astype(np.uint16).tofile(d / "valid.bin")
     out = tmp_path / "g" / "step_00003"
     G.grow(str(src2), str(out), dmodel=48, layers=3, ffn=7)
-    ev = [run([str(exe), "eval", str(s), f"data={d}", "eval_tokens=160"]).split() for s in (src2, out)]
+    ev = [eval_fields(run([str(exe), "eval", str(s), f"data={d}", "eval_tokens=160"])) for s in (src2, out)]
     assert ev[0][3] == ev[1][3] and float(ev[0][3]) > 0
