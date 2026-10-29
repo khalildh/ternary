@@ -288,11 +288,11 @@ def train(a):
 
 
 # ---------------- boundaries for the entropy / frozen modes ----------------
-def boundary_scores(p, cfg, units):
-    """A score per byte of units, computed in windows of T bytes with stride T / 2 (every byte but the first T / 2
-    sees at least T / 2 bytes of context): iso, the entropy (nats) of its prediction of the byte; learned, the
-    router's p. Byte 0 scores +inf."""
-    T, half = cfg["T"], cfg["T"] // 2
+def boundary_scores(p, cfg, units, ctx=128):
+    """A score per byte of units, computed in windows of T bytes with stride T - ctx (every byte but the first ctx
+    sees at least ctx bytes of context): iso, the entropy (nats) of its prediction of the byte; learned, the
+    router's p. Byte 0 always starts a chunk (+inf, or p = 1)."""
+    T, half = cfg["T"], ctx
     if cfg["mode"] == "iso":
         def f(x):
             h = p["emb"][x] + p["pos"][: x.shape[1]]
@@ -304,7 +304,7 @@ def boundary_scores(p, cfg, units):
         f = lambda x: router(p, encode(p, x, cfg))
     f = jax.jit(f)
     out = np.full(len(units), np.inf, np.float32)
-    starts = list(range(0, max(1, len(units) - T + 1), half))
+    starts = list(range(0, max(1, len(units) - T + 1), T - half))
     for i in range(0, len(starts), 32):
         ss = starts[i:i + 32]
         sc = np.asarray(f(np.stack([units[s:s + T] for s in ss])))

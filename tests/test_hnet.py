@@ -57,3 +57,13 @@ def test_loss_and_grad(mode):
     assert all(np.isfinite(np.asarray(a)).all() for a in jax.tree_util.tree_leaves(g))
     if mode == "learned":
         assert float(np.abs(np.asarray(g["wq"])).sum()) > 0
+
+
+@pytest.mark.parametrize("mode", ["iso", "learned"])
+def test_boundary_scores_cover_every_byte(mode):
+    cfg, p = setup(mode)
+    units = np.random.default_rng(2).integers(0, 256, 300).astype(np.int32)
+    s = hnet.boundary_scores(p, cfg, units, ctx=16)
+    assert s[0] == (np.inf if mode == "iso" else 1.0) and np.isfinite(s[1:]).all()  # byte 0 always starts a chunk
+    first = np.asarray(hnet.boundary_scores(p, cfg, units[:T], ctx=16))
+    np.testing.assert_allclose(s[:T], first, rtol=1e-5)  # the first window's bytes come from that window
