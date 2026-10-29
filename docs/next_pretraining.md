@@ -225,6 +225,34 @@ uv run python $L loss runs/next6/step_39680 4096 16 base,lay512,lay512s0,lay512s
 uv run python $L table runs/localglobal_next6_*_T4096_long.json
 ```
 
+### How many global heads: 8 of 96 (retrofit on next6-l8, 2026-10-28)
+
+The question: how few global heads can the next pretrain keep without losing long-context retrieval? At 256k the
+prefill's cost is ~90 % the global heads'. Full write-up: docs/globalheads.md. The setup: from
+runs/next6-l8/step_03973 (36 global, 60 local W 512), switch the layout and train 4.2M tokens at 8192 × 1 with L8's
+options and data mix; then the 8k / 1k loss, loss by position on books, and pass key / mqar at 8192.
+
+- **Choose by ablation, not by attention distance.** A far-copy score (attention on the earlier continuation of the
+  current bigram, ≥ 512 back) finds six retrieval heads: 9.4, 9.5, 9.6, 10.1, 10.2, 10.4. Single-head ablation at 8k
+  finds two more that matter as much: 4.6 (the largest single cost, +0.054 nats at positions ≥ 4k, +0.073 on far-copy
+  targets) and 2.2. Neither of them copies. The other 28 heads, layer 0's eight uniform averagers included, cost
+  nothing one at a time. The 36 were chosen by mass beyond 512 keys, which mostly measures uniform heads.
+- **8 heads by ablation (G8a: 2.2, 4.6, 9.4, 9.5, 9.6, 10.1, 10.2, 10.4) match the 36-head control** after training:
+  8k loss 3.0284 vs 3.0277, books +0.003 ± 0.003, 1k 3.1087 vs 3.1096, pass key 89.9 vs 90.9 %, mqar 73.7 vs 73.7 %.
+  Zero-shot it already costs only +0.008. The six copy heads alone (G6c) cost +0.012 after training, with pass keys
+  7k back at 52 vs 73 %. 12 and 18 heads by copy score, and all of layers 9-10 (16 heads), land between: +0.007 to
+  +0.012. They miss 4.6 / 2.2.
+- **Cost:** prefill MACs per token at 256k ~1000M → ~300M (3.3×; ~12 instead of ~40 min per 262144-token window on
+  the M4 Pro). The global K / V cache shrinks to 8 / 36. 8k training throughput: 1,993 → 3,144 tok/s.
+- **A smaller QK dimension or GQA for the global heads** (analysis only, docs/globalheads.md): with 8 global heads,
+  d_qk 96 → 32 would add ~1.25× at 256k, at the cost of new kernel variants in every attention path. GQA does not
+  reduce prefill MACs (~1.0×); it only shrinks the cache and speeds long decode. Neither is worth it before the head
+  count is cut, and the cut alone gives 3.3×.
+- **Recommendation for the next pretrain:** start it from step_03973 with `window_heads=` G8a's layout
+  (runs/globalheads/layouts/G8a.npy, W 512, S 1). Measure it again at the next long-context stage (32k with YaRN),
+  since retrieval at 32k+ may use the heads differently. If a margin is wanted, add the next heads by ablation (9.6
+  is already in; then 10.5, 10.0, 10.7, 9.0) rather than by copy score or by whole layers.
+
 ## Linear local heads, softmax global heads (candidate for the run after next6, 2026-10-26)
 
 **Proposal.** In the run after next6, the heads that local / global attention makes local (next6's 60 of 96 heads,
