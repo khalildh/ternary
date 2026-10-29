@@ -117,26 +117,29 @@ def linearize(backend, ids):
     """The frozen linear model of a backend's model on the context ids (all positions are kept)."""
     from . import inspector as I
     k = I.kind_of(backend)
+    # the trace on the lens's engine (inspector.trace: tern by default, numpy's integers bit for bit)
+    tr = I.trace(backend, ids) if k in ("int", "hybrid") and I.trace_engine(backend) == "tern" else None
     if k == "int":
         from tern import intref as R
         M = backend.M if hasattr(backend, "M") else R.IntModel(dict(np.load(backend.model_path)))
-        return linearize_int(M, ids)
+        return linearize_int(M, ids, tr)
     if k == "hybrid":
         cfg, par = (backend.cfg, backend.par) if hasattr(backend, "par") else I._hybrid_params(backend.model_path)
-        return linearize_hybrid(cfg, par, ids)
+        return linearize_hybrid(cfg, par, ids, tr)
     raise NotImplementedError(f"attribution needs a numpy reference of the model: {backend.info.get('model')} "
                               f"({getattr(backend, 'name', type(backend).__name__)}) has none (the integer "
                               "transformer and the integer hybrid have)")
 
 
-def linearize_int(M, ids):
+def linearize_int(M, ids, tr=None):
+    """tr: the context's Trace (inspector.trace), else numpy's (inspector.trace_int)."""
     from tern import intref as R
 
     from . import inspector as I
     ids = [int(t) for t in ids]
-    if M.n_layers:
+    if tr is None and M.n_layers:
         tr = I.trace_int(M, ids)
-    else:                                                       # no layers: the head on the embedding
+    elif tr is None:                                                     # no layers: the head on the embedding
         x0 = R.iembed(M.E8, M.Escale, np.asarray(ids))
         lg = R.ihead(M.E8, M.Escale, *R.inorm(x0, M["norm"])) / Q16
         tr = I.Trace(ids, [x0 / Q16], [], [], [], [], lg, "")
@@ -161,13 +164,14 @@ def linearize_int(M, ids):
     return Linearization("int", ids, tr, layers, sf, E)
 
 
-def linearize_hybrid(cfg, par, ids):
+def linearize_hybrid(cfg, par, ids, tr=None):
+    """tr: the context's Trace (inspector.trace), else numpy's (inspector.trace_hybrid)."""
     from tern import intref_hybrid as IH
     from tern import intref_train as RT
 
     from . import inspector as I
     ids = [int(t) for t in ids]
-    tr = I.trace_hybrid(cfg, par, ids)
+    tr = I.trace_hybrid(cfg, par, ids) if tr is None else tr
     T, D = len(ids), cfg.D
     c = IH.Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, 1, T, cfg.CQ, D0=cfg.D0, NG=getattr(cfg, "NG", 0))
     real = lambda n: IH.w8(par[n]).astype(np.float64) * (par[n + ".e"].astype(np.float64) / 2.0 ** 32)[:, None]

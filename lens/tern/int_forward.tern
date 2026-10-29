@@ -14,7 +14,9 @@
 # Sites (IntRef's names, formats and order), all int64: embed (D); per layer L: L.heads (the attention output, heads
 # side by side, Q16, before the sub-layer norm), L.attn (o_proj's output), L.mid (the residual after it), L.hidden
 # (SiLU(gate) up, (B, T, F) Q16, before the sub-layer norm), L.ffn (down_proj's output), L.resid (the residual after
-# the layer). op add saturates as the model's iadd does: to -2^31 .. 2^31 - 1.
+# the layer). op add saturates as the model's iadd does: to -2^31 .. 2^31 - 1. Record-only (what lens/inspector.py's
+# trace reads; edits there are refused): L.probs (B, H, T, T) the attention probabilities (Q15, 0 off the causal
+# mask), L.lens (B, T, V) the logit lens (the head on L.resid at every position, logits.npy's integers).
 #
 # The ops whose inputs come from the model's own formats are examples/int_tensor.tern's (the trainer's, the spec's
 # integers): RoPE on the int16 q / k and the causal attention. The ones that read a hook site are written here on
@@ -139,6 +141,10 @@ fn forward(m: Model, H: HK.Hooks, tok: tensor[int64, 1], x0: tensor[int64, 2], s
         let q = IT.rope(lin16(hq, ha, L.q), C)
         let k = IT.rope(lin16(hq, ha, L.k), C)
         let (o, mx, sm) = IT.attend(q, k, lin16(hq, ha, L.v), C)
+        if HK.wants(H, format("{}.probs", l)) {             # (record-only: the probabilities attend used)
+            let (p, pmx, psm) = IT.probs(IT.heads(q, C), IT.heads(k, C), C)
+            save_tensor(format("{}/{}.probs.npy", H.out, l), cast(p, "int64"))
+        }
         let att = HK.hook(H, format("{}.heads", l), cast(o, "int64"))
         let (oq, oa) = inorm(att, L.asl)
         let y = HK.hook(H, format("{}.attn", l), lin(oq, oa, L.o))
@@ -149,20 +155,29 @@ fn forward(m: Model, H: HK.Hooks, tok: tensor[int64, 1], x0: tensor[int64, 2], s
         let (dq, da) = inorm(gh, L.msl)
         let yf = HK.hook(H, format("{}.ffn", l), lin(dq, da, L.down))
         x = HK.hook(H, format("{}.resid", l), clamp(xm + yf, LO32, HI32))
+        if HK.wants(H, format("{}.lens", l)) {              # (record-only: the logit lens, the head on L.resid)
+            save_tensor(format("{}/{}.lens.npy", H.out, l), reshape(head(m, x), [B, T, m.V]))
+        }
         t0 = tick(format("layer {}", l), t0)
     }
     if -do_head { return () }
     let xs = x
     if len(want) > 0 { xs = take(x, want_rows(want, B, T)) }
-    let (fq, fa) = inorm(xs, m.norm)
-    let N = shape(fq)[0]
-    # the tied head transposed, (V, N) = E8 fq^T: E8 read once per forward, not once per row; the same integers
-    let lgT = clamp(rshr((m.E8 @ transpose(fq)) * rshr(col(m.ES) * reshape(fa, [1, N]), 24), 16), LO32, HI32)
-    let lg = contiguous(transpose(lgT))
+    let lg = head(m, xs)
+    let N = shape(lg)[0]
     t0 = tick("head", t0)
     save_tensor(H.out + "/logits.npy", reshape(lg, [B, N / B, m.V]))
     t0 = tick("save", t0)
     return ()
+}
+
+# the logits (N, V) Q16 of residual rows x (N, D): the final norm, then the tied head transposed, (V, N) = E8 fq^T
+# (E8 read once per forward, not once per row; the same integers)
+fn head(m: Model, x: tensor[int64, 2]) -> tensor[int64, 2] {
+    let (fq, fa) = inorm(x, m.norm)
+    let N = shape(fq)[0]
+    let lgT = clamp(rshr((m.E8 @ transpose(fq)) * rshr(col(m.ES) * reshape(fa, [1, N]), 24), 16), LO32, HI32)
+    return contiguous(transpose(lgT))
 }
 
 # the rows b T + p of the positions want (negative: from the end) in every row b
@@ -205,11 +220,16 @@ fn request(m: Model, av: list[str]) {
     for l in 0..NL {
         for s in ["heads", "attn", "mid", "hidden", "ffn", "resid"] { push(known, format("{}.{}", l, s)) }
     }
+    let ronly = []                                        # the record-only sites (the trace's: lens/inspector.py)
+    for l in 0..NL {
+        for s in ["probs", "lens"] { push(ronly, format("{}.{}", l, s)) }
+    }
     let edits = HK.read_edits(opt_in(av, "edits", ""))
     for s in rec {
-        if -has(known, s) { panic(format("record: no site {} (embed, or L.heads / attn / mid / hidden / ffn / resid with L in 0..{})", s, NL - 1)) }
+        if -has(known, s) & -has(ronly, s) { panic(format("record: no site {} (embed, or L.heads / attn / mid / hidden / ffn / resid / probs / lens with L in 0..{})", s, NL - 1)) }
     }
     for e in edits {
+        if has(ronly, e.site) { panic(format("edits: {} is a record-only site (it can't be edited)", e.site)) }
         if -has(known, e.site) { panic(format("edits: no site {} (embed, or L.heads / attn / mid / hidden / ffn / resid with L in 0..{})", e.site, NL - 1)) }
     }
     let H = HK.add_range(HK.new_hooks(edits, rec, OUT, B, T), LO32, HI32)      # op add: the model's iadd

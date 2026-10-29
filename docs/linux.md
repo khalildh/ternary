@@ -47,7 +47,11 @@ Settings (tern/target.py):
   and AAPCS64 agree on every call it makes. `-S` prints the target's dialect.
 - **C runtime.** `tern/rt_platform.h` holds the OS-specific services. On Linux it provides the
   subset of Grand Central Dispatch that the runtime uses (`dispatch_apply_f`, `dispatch_once_f`,
-  semaphores, groups), built on pthreads. It also has thread stack bounds (`pthread_getattr_np`),
+  semaphores, groups), built on pthreads. Like GCD, `dispatch_apply_f` keeps its worker threads between
+  calls (`rt_apply_pool`, tern/rt.c: they poll for the next call for 0.1 ms, then sleep on a condition
+  variable); a call made while they are busy (from another thread, or nested in one of their items) starts
+  threads of its own. Starting threads per call cost more than most kernels it ran, so the multicore kernels
+  had gained little on Linux. It also has thread stack bounds (`pthread_getattr_np`),
   the default thread count (online CPUs, where macOS uses performance cores), monotonic time,
   and OS randomness (`getrandom`, standing in for `arc4random`). The runtime is built with
   `-fsigned-char`, because `char` is signed on Apple ARM64 and unsigned on Linux AArch64. `silu`
@@ -96,7 +100,67 @@ x86-64 assembly (GNU as, AT&T syntax, ELF): a static binary translation of the c
 - **Runtime.** The NEON intrinsics in the C runtime compile through SIMDe (tern/rt_neon.h, plus exact
   shims for the few that SIMDe 0.7 lacks). SIMDe's vector types index 64-bit lanes on x86, so the runtime
   never writes a vector lane by subscript. The hand-scheduled NEON matvec kernel (tern/kernels.py) is
-  replaced by a C one in tern/rt_x86.c, as is rt_call_closure.
+  replaced by a C one in tern/rt_x86.c, as is rt_call_closure. The integer matrix products run on
+  native kernels instead (below).
+
+### x86 kernels
+
+SIMDe emulates each NEON instruction with a few SSE ones: an int8 dot product (`vmull_s8` + `vpadalq_s16`)
+costs several instructions per 8 products, and `-march=native` doesn't turn it into VNNI. The integer matrix
+products, which take most of a model forward's time, have native x86 kernels instead (tern/rt_x86dot.h),
+chosen at run time:
+
+| level | needs | int8 dot products |
+|---|---|---|
+| `vnni` | AVX-512 F / BW / VL / VNNI, BMI2 | `vpdpbusd`: 64 products per instruction |
+| `avx2` | AVX2, FMA | `vpmovsxbw` + `vpmaddwd`: 16 per instruction |
+| `simde` | SSE4.1 | the NEON code through SIMDe, as before |
+
+`rt_x86_level` (tern/rt_x86.c) picks the best the CPU and OS support. `TERN_X86_KERNELS=vnni|avx2|simde`
+caps it (a level the CPU lacks falls back to the best below it; another value is an error), which is how the
+tests run each path.
+
+What runs natively, in tern/rt_tensor.c's `@` and tern/rt_int.c:
+
+- **int8 / trit products with K contiguous** (`x @ transpose(W)`, a head's `E @ transpose(fq)`, quantized
+  attention scores): blocks of 4 rows of a by 4 columns of b per kernel call, each column loaded once for the
+  4 rows.
+- **The limb path** (any other integer product, tern/rt_tensor.c "integer @ by int8 limbs": int16 × int8 as the
+  hybrid's cube, int16 × int16 attention, int32 / int64 activations): the limb dot products. An int8 / trit b
+  with K contiguous is read in place, with no limb copy (a decoder's `x @ transpose(W)` with a wide x, its keys).
+- **The exact-double rows** (small K): AVX2 FMA, where SIMDe's `vfmaq_f64` is a libm `fma` per element.
+- **`ihead`**, the integer transformer's tied head (tern/rt_int.c): 4 rows of E per kernel call.
+
+The results are the NEON kernels' integers, bit for bit: every sum is exact, so only the widths matter.
+`vpdpbusd` multiplies unsigned by signed bytes, so the kernel offsets one operand, u = y + 128 (y xor 0x80), and
+subtracts 128 Σx (from `vpsadbw`, exact). Its int32 lanes gain less than 2^17 per instruction and move to int64
+every 65536 elements, as the NEON kernels' do; `vpmaddwd` lanes gain at most 2^15. The K tail is a masked load
+(VNNI) or plain C (AVX2). The double rows hold only exact integers below 2^53, fused or not.
+
+Threads: the kernels use the runtime's threads as on ARM (rt_kernel_par), with two changes on x86. The work
+estimate that `TERN_PAR_MIN` is compared with is divided by 16 (VNNI) or 8 (AVX2), their measured speed-up, so
+small products stay on one thread. A product with fewer rows than threads (a decoder's matrix-vector products,
+the head of one position) is split into 8 chunks of columns, its rows prepared once for all of them, so the
+threads share it; on ARM such a product runs on one thread.
+
+tests/test_x86_kernels.py checks the kernels against plain C (tests/x86dot_check.c: random and extreme values,
+every K tail, the int32 chunks, strided rows), a program of products reaching each path against numpy under
+every level and thread setting, and `ihead` against tern/intref.py.
+
+Measured on a 4-core Xeon (AVX-512 VNNI) container shared with other jobs, so ±20%:
+
+| | before (SIMDe) | `vnni` | |
+|---|---|---|---|
+| `TernHybridRef` on next6-l8 (lens/tern_forward.py), 60 tokens, all logits (1, 60, 177147) | 1.4-1.56 s | 0.54-0.81 s | 2.3x |
+| ... the last position's logits | 0.66 s | 0.24-0.27 s | 2.6x |
+| `examples/hybrid_int_gen.tern` on next6-l8, `TERN_DEVICE=cpu`, greedy, 64 new tokens | 6 tokens/s | 33 tokens/s | 5.5x |
+| `TernIntRef` (an integer transformer: d256, 4 layers, vocab 32768), 60 tokens, all logits | 0.20 s | 0.07 s | 2.8x |
+| int8 `E @ transpose(fq)`, (177147, 768) by (60, 768) | 619 ms | 102 ms | 6x |
+| int16 × int8, (60, 6400) by (6400, 768) (the cube) | 62 ms | 12 ms | 5x |
+
+The outputs (logits, every recorded site, the generated tokens) are equal to the previous runtime's. `avx2` runs
+the same at about 60-70% of `vnni`'s speed. What remains of a hybrid forward is mostly elementwise int64 work
+(casts, the two-level head's log-softmax: `iexp` through SIMDe).
 
 The self-hosted compiler builds the same way. `python -m tern.compiler tern/tc/main.tern -o tc` gives a
 native x86-64 tern compiler, and it compiles itself to output byte-identical to `compiler.py`'s

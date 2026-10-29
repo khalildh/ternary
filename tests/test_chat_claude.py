@@ -206,7 +206,9 @@ def fake(served, tmp_path, monkeypatch):
     real = subprocess.Popen
 
     def spy(*a, **k):
-        calls.append(k)
+        argv = a[0] if a else k.get("args", ())
+        if str(FAKE) in [str(x) for x in argv]:      # (Claude's runs; not e.g. the lens's tern server of /api/inspect)
+            calls.append(k)
         return real(*a, **k)
     monkeypatch.setattr(C.subprocess, "Popen", spy)
     yield base, chat, log, calls
