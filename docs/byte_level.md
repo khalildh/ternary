@@ -951,3 +951,141 @@ uv run $W python -m bytelevel.repr student --data corpus.txt --out s.json --teac
 uv run $W python -m bytelevel.repr probe --data corpus.txt --out /dev/null --teacher teacher.pkl
 uv run $W python -m bytelevel.repr teacher --prev teacher.pkl --data corpus.txt --out teacher2.pkl --bytes 16e6  # round 2
 ```
+
+## Where chunks should end: learned, frozen, entropy, fixed (`bytelevel/hnet.py`)
+
+A small replication of the ablations in Cartesia's H-Net posts ("From Tokens to Bytes", parts I and II, Oct 2026):
+does a byte model do better when its chunk boundaries are learned end to end (H-Net) than when they come from a
+proxy model's next-byte entropy (BLT-like), from another H-Net's router (frozen), or every N bytes? And how much
+does BPE's pretokenization regex matter? Code: `bytelevel/hnet.py`; corpus: `bytelevel/mix_corpus.py`; test:
+`tests/test_hnet.py` (every mode is causal); results: `bytelevel/results/hnet/`.
+
+**Short answer.** At ~1 M parameters and 16 MB of training bytes:
+
+- **Boundary quality matters, and in the same order as Cartesia's Table 2.** With the architecture fixed and the
+  compression matched (~3.5 bytes per chunk): learned 3.054, frozen 3.084, entropy 3.163 bits per byte (3 seeds
+  each, sd <= 0.025). Fixed 4-byte chunks give 3.275, and fixed 3-byte chunks, with 10% *more* compute per byte
+  than the learned models (17% more in the main network), still 3.214: the learned boundaries' gain is not their
+  compute.
+- **End to end vs frozen is a small gap** (0.030 bits per byte, about one learned-seed sd; learned's seeds also
+  differ in chunk rate, 3.29-3.52 bytes per chunk). As in the posts, the evidence that *learned* boundaries help
+  is strong; the evidence that learning them *inside* the model adds more than good frozen ones is weak.
+- **The learned router rediscovers pretokenization.** Its chunks start at word and identifier starts, whole
+  identifiers (`__init__`, `sd_conflict`, in tern too, which it never saw) are one chunk, and each space is a
+  chunk of its own; entropy chunks cut inside words wherever the proxy is unsure (`o|b|j`, `c|e|l|l`).
+- **Pretokenization is worth more than 2x compute for BPE.** BPE without the GPT-2 regex compresses 11% more
+  (3.67 vs 3.31 bytes per token) and is 0.18 bits per byte worse (2.213 vs 2.034); BPE at half its training
+  (2.167 at step 1000 of 2014) already beats BPE-NP's final loss. Cartesia's "compression is not compute
+  efficiency" holds here.
+- **But at this scale chunking does not pay.** An isotropic byte transformer at matched compute (2 layers, d128 over
+  every byte: 1.13 MFLOP/byte vs 0.88-0.98 used by the chunked models) gets 2.926, better than every chunked
+  model, and BPE (2.034) is far ahead of all byte models, in domain and on unseen code. Cartesia's ladders start
+  at ~10^18 training FLOPs; these runs are ~4 x 10^13.
+
+### Setup
+
+Every byte model is one 1-stage hierarchy (Hwang et al. 2025) with ternary (BitNet b1.58) blocks: byte embedding +
+learned positions, an encoder of 1 causal block (d 64, 2 heads), a chunker that keeps the encoder states at chunk
+starts, a main network of 4 blocks (D 128, 4 heads) over M = 1.5 T / N = 192 chunk slots, a dechunker that hands
+each byte the main output of its chunk, a residual from the encoder, a 1-block decoder (d 64) and a 256-way
+softmax; 1.02 M parameters. Only the boundaries differ:
+
+| mode | chunk starts | bytes / chunk (val) |
+|---|---|---|
+| `learned` | H-Net's router: p_t = (1 - cos(W_q x_t, W_k x_{t-1})) / 2 >= 1/2, EMA dechunking at rate p, straight-through confidence, ratio loss (alpha 0.25, target N = 4) | 3.29-3.52 |
+| `frozen` | the router of a separately trained `learned` model (the seed-100 run), fixed | 3.51 |
+| `entropy` | the next-byte entropy of a separately trained `iso` model above a threshold, set on the training bytes to the frozen set's rate (3.58) | 3.45 |
+| `fixed` / `fixed3` | every 4 / 3 bytes | 4.00 / 2.99 |
+
+Both proxies are trained with the same budget as the models and their FLOPs are not counted (generous to them, as
+in Cartesia's Table 2); their boundaries are computed once over the corpus in 512-byte windows with at least 128
+bytes of context. References: `iso`, an isotropic byte transformer (2 blocks, d 128, 0.53 M parameters);
+`tok` / `toknp`, BPE (V 4096, byte-level, trained on the training bytes) with / without the GPT-2 pretokenization
+regex, the main network (D 128, 4 blocks, tied embedding) over ~512 bytes of tokens.
+
+All runs: 512-byte context, 8 KB batches, 16 MB of training bytes (~2000 steps, 0.67 epoch), AdamW 2e-3 with
+warmup and cosine decay, one CPU core each (~35 min a run). The ratio loss at Cartesia's alpha = 0.03 let the router
+drift to 2.9 bytes per chunk and falling, so the grid uses 0.25 (the alpha 0.03 log is kept as
+`learned_s100_alpha003.log`).
+
+**Corpus.** `bytelevel/mix_corpus.py`: 16.8 MB of wikitext-103 articles and 8.4 MB of the Python 3.12 standard
+library (no tests), shuffled by document; the last 5% (1.26 MB, both kinds) is the in-domain val set. Out of
+domain: 1 MB of the repo's `.tern` files (a language no model or tokenizer here saw) and 512 KB of its C runtimes.
+
+### Results: bits per byte (mean ± sd over seeds; lower is better)
+
+| mode | seeds | val | tern (OOD) | C (OOD) | bytes / chunk: val, tern | fwd MFLOP / byte used |
+|---|---|---|---|---|---|---|
+| `learned` | 3 | **3.054 ± 0.025** | 3.951 ± 0.042 | 4.469 ± 0.025 | 3.44, 3.16 | 0.89 |
+| `frozen` | 3 | 3.084 ± 0.004 | **3.915 ± 0.011** | 4.473 ± 0.009 | 3.51, 3.07 | 0.88 |
+| `entropy` | 3 | 3.163 ± 0.004 | 4.062 ± 0.010 | 4.544 ± 0.023 | 3.45, 2.16 asked (2.69 after the slot cap) | 0.89 (more on OOD) |
+| `fixed3` | 2 | 3.214 ± 0.007 | 3.984 ± 0.012 | 4.490 ± 0.009 | 2.99, 2.99 | 0.98 |
+| `fixed` | 3 | 3.275 ± 0.009 | 4.008 ± 0.008 | 4.514 ± 0.024 | 4.00, 4.00 | 0.82 |
+| `iso` | 2 | 2.926 ± 0.004 | 3.835 ± 0.033 | 4.382 ± 0.026 | (every byte) | 1.13 |
+| `tok` | 2 | **2.034 ± 0.001** | **3.333 ± 0.001** | **3.853 ± 0.020** | 3.31 bytes / token | 0.85 |
+| `toknp` | 2 | 2.213 ± 0.009 | 3.498 ± 0.011 | 4.013 ± 0.021 | 3.67 bytes / token | 0.76 |
+
+"Used" FLOPs count the main network at the chunk rate each model actually draws on val (the main network computes
+all 192 slots, 1.06 MFLOP / byte for N = 4, 1.32 for `fixed3`).
+
+Chunk starts (`|`) on held-out text, the frozen router vs the entropy proxy (`⏎` a newline):
+
+```
+frozen   The| game| |is| |the| |stand| |@|-@ |alone| |se|quel| |to| Defense| |of| |the| Ancients|
+entropy  The |ga|me |is |the |stand |@-@ |a|lo|ne |se|quel |to |De|fense |of |the |A|nci|ents |
+frozen   |def| |__|lt__|(|self|, |other|)|:⏎        |try|:⏎            |return| |self|.obj| < |other|.obj|
+entropy  def |_|_|lt_|_(self, |o|t|her|):⏎        try:⏎            return |self.o|bj |< |o|t|h|er|.|o|b|j|
+frozen   fn| |sd_conflict|(|g|: list|[int|]|, |cell|: |int|, |v|: |int|)| -|> |str| |{     (tern: unseen)
+entropy  fn sd_|con|flict|(|g|: |lis|t|[|in|t|], |ce|l|l|: |in|t|, |v: |in|t|) |-> |s|t|r |{
+```
+
+### What it says
+
+- **On unseen code the content-based boundaries spend more chunks.** The routers split tern at ~3.1 bytes per
+  chunk vs ~3.5 in domain (a small version of the posts' adaptive chunking). The entropy proxy, uncertain on code it
+  never saw, asks for 2.2 (tern) and 2.0 (C): more than the 192 slots hold, so 19.5% (tern) and 26% (C) of its
+  chunk starts merge into each window's last slot (1.4% on val; under 1.5% for the routers). Its OOD numbers are
+  therefore capped, not a clean comparison. Frozen beats learned on tern (3.915 vs 3.951, within learned's spread),
+  and both beat fixed chunks there.
+- **Byte models transfer better, in the sense of Part II, but nowhere near enough.** The tern - val gap is 0.73-0.91
+  bits per byte for the byte models and 1.29-1.30 for both BPE models; but no byte model reaches BPE's val loss,
+  so the loss-to-loss curves do not overlap and the posts' comparison at equal val loss cannot be made here. In
+  absolute terms BPE is better on tern than the best byte model (3.33 vs 3.84).
+- **What it means for the project.** At the scales this repo trains (a few M to ~100 M parameters), BPE with
+  pretokenization stays the right input. If bytes are revisited at larger scale, use content-based boundaries
+  (an H-Net router, or boundaries frozen from one) rather than fixed patches (MEGABYTE, the earlier sections) or
+  entropy patches (BLT): at matched compression they were 0.08-0.11 bits per byte better than entropy chunks here,
+  and 0.13-0.22 better than fixed ones (at 3 or 4 bytes).
+
+### Caveats
+
+- Tiny models (~1 M parameters), short training (0.67 epoch of 24 MB), one size: no scaling laws, so no compute
+  multipliers. Two or three seeds per mode.
+- The learned router's rate is not pinned: 3.29-3.52 bytes per chunk across seeds, so `learned` spends up to 7% more
+  main-network compute than `frozen` / `entropy`; its seed with the most chunks is its best (3.032).
+- The proxies (one `iso`, one `learned` run) are as large as the models and trained as long, and their cost is not
+  counted; Cartesia's proxies had 1/sqrt(10) of the budget.
+- No downstream evals: OOD bits per byte on whole windows stand in for them (so no prompt-boundary effects).
+- Python's standard library in training vs tern / C out of domain: unseen languages, but the tern files are all
+  from one repository.
+
+### Reproduce
+
+```sh
+W='--with jax[cpu] --with optax --with tokenizers --with pyarrow'
+curl -L -o wt103.parquet https://huggingface.co/datasets/Salesforce/wikitext/resolve/main/wikitext-103-raw-v1/train-00000-of-00002.parquet
+uv run $W python -m bytelevel.mix_corpus wt103.parquet hn          # hn/mix.txt, hn/ood_tern.txt, hn/ood_c.txt
+H="--data hn/mix.txt --ood hn/ood_tern.txt hn/ood_c.txt --bytes 16e6"
+uv run $W python -m bytelevel.hnet train iso $H --seed 100 --out iso.json --save iso.pkl
+uv run $W python -m bytelevel.hnet train learned $H --alpha 0.25 --seed 100 --out l100.json --save l100.pkl
+uv run $W python -m bytelevel.hnet bounds --model l100.pkl --data hn/mix.txt --ood hn/ood_tern.txt hn/ood_c.txt --out frozen.npz
+uv run $W python -m bytelevel.hnet bounds --model iso.pkl --data hn/mix.txt --ood hn/ood_tern.txt hn/ood_c.txt --out entropy.npz --bpc 3.585
+for s in 0 1 2; do
+  uv run $W python -m bytelevel.hnet train learned $H --alpha 0.25 --seed $s --out learned_s$s.json
+  uv run $W python -m bytelevel.hnet train frozen $H --bounds frozen.npz --seed $s --out frozen_s$s.json
+  uv run $W python -m bytelevel.hnet train entropy $H --bounds entropy.npz --seed $s --out entropy_s$s.json
+  uv run $W python -m bytelevel.hnet train fixed $H --seed $s --out fixed_s$s.json   # --cfg '{"N": 3}': fixed3
+done
+uv run $W python -m bytelevel.hnet train tok $H --out tok.json      # toknp: BPE without the pretokenization regex
+```
+(The grid ran `learned` seeds 0, 1 and 100; seed 100 is also the frozen proxy.)
