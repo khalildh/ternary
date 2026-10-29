@@ -40,7 +40,25 @@ Zero-shot (the checkpoint with the arm's windows, no training; Δ books against 
 | **G8a** | **2.9823** | **4.0319** | **3.0584** | **3.7144** | **+0.0083 ± 0.0014** | **91.9 %** | 82/97/97 | 65.7 % |
 | G6c | 2.9975 | 4.0440 | 3.0624 | 3.7483 | +0.0329 ± 0.0063 | 77.8 % | 79/97/58 | 55.6 % |
 
-SCAN_PLACEHOLDER
+32k (`scripts/globalheads/scan.sh`: YaRN 32768 tables over 1024, pbits auto = 20 on the global heads, one book,
+pass keys at depths 10 / 30 / 50 / 70 / 90 %, through `hybrid_int_gen scan=` on the GPU). Trained arms, 4× past the
+training length:
+
+| arm | loss 4-8k | 8-16k | 16-32k | pass keys (distance back: log p) | right | s per 32k window |
+| --- | --- | --- | --- | --- | --- | --- |
+| next6-l8 as is | 3.052 | 3.937 | 3.976 | 29463 ✗ -5.91, 22926 ✓ -0.32, 16372 ✓ -0.40, 9858 ✓ -1.44, 3316 ✓ -0.73 | 4/5 | 26.8 |
+| G36 | 3.102 | 4.008 | 4.045 | ✗ -5.29, ✓ -0.41, ✓ -0.28, ✓ -0.51, ✓ -0.93 | 4/5 | 26.8 |
+| G18c | 3.114 | 4.015 | 4.045 | ✗ -6.68, ✓ -0.81, ✓ -0.39, ✓ -0.60, ✓ -0.28 | 4/5 | 19.2 |
+| L9-10 | 3.123 | 4.015 | 4.046 | ✗ -8.08, ✓ -1.31, ✓ -1.67, ✓ -1.55, ✓ -1.26 | 4/5 | 18.2 |
+| G12c | 3.117 | 4.004 | 4.039 | ✗ -5.96, ✓ -0.44, ✓ -0.56, ✓ -0.69, ✓ -0.62 | 4/5 | 16.7 |
+| **G8a** | **3.093** | **4.001** | 4.042 | ✗ -5.51, ✓ -0.39, ✓ -0.59, ✓ -1.29, ✓ -1.18 | **4/5** | **15.0** |
+| G6c | 3.101 | 4.010 | 4.040 | ✗ -6.19, ✓ -0.36, ✓ -0.40, ✗ -2.71, ✓ -1.19 | 3/5 | 14.1 |
+
+At 32k the layouts are equal on loss (16-32k: 4.039-4.046). Every arm misses the key 29k back and finds the ones
+22.9k back and closer, except G6c, which also misses the one 9.9k back. One book and five keys is a small sample: this
+shows that 8 heads do not break 4× extrapolation, not a ranking. The measured time per 32k window drops 26.8 → 15.0 s
+(1.8×) at 8 heads. The cost model below predicts 1.7× at 32k (209M → 124M MACs per token), so it holds. (The zero-shot layouts could not be scanned: `hybrid_int_gen` read next6-l8's own window.npy through
+the symlinked checkpoint, so its zero-shot rows equal the as-is row and are left out.)
 
 Reading the tables:
 
@@ -165,6 +183,7 @@ per-score work (max, iexp, sums, rounding) also grows with the number of scores,
 | 36 | 1002M | 90 % | 1.0× | ~40 min |
 | 18 | 551M | 82 % | 1.8× | ~22 min |
 | 12 | 401M | 75 % | 2.5× | ~16 min |
+| **8 (G8a)** | **300M** | **67 %** | **3.3×** | **~12 min** |
 | 6 | 250M | 60 % | 4.0× | ~10 min |
 | 0 | 99M | 0 % | 10× | (no long-range retrieval) |
 
@@ -172,7 +191,9 @@ The 40 min is next6-l8's measured time per 262144-token window on the M4 Pro's G
 on PR #180). Below 6 global heads the matrices and the local heads (~100M MACs per token) take over, so each further
 head buys little: 6 → 3 is 250M → 175M (1.4×). The K / V cache of the global heads shrinks the same way, 6 / 36 of
 today's. At 8k the global heads are a smaller share: training throughput at 8192 × 1 went from 1,931 tok/s (36 global)
-to 2,964 tok/s (6 global) in the pilot (12 steps each).
+to 2,964 tok/s (6 global) in the pilot (12 steps each); over the arms' 512 steps, 1,993 (36) → 3,144 (8). Measured
+prefill at 32k (`hybrid_int_gen scan=`, the time per window): 26.8 s at 36 heads, 15.0 s at 8 (1.8×). The model predicts 1.7× at 32k (209M → 124M), which is good support for its
+256k numbers.
 
 ## Smaller QK dimension or shared K / V for the global heads (written only)
 
