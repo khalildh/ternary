@@ -831,6 +831,7 @@ fn step_begin(X: HM.Ctx, P: HM.Params, Bw: HM.Bwd, tok, tgt, t, seed, lr) {
         while len(TCK) > 0 { let a = pop(TCK) }
         push(TCK, tok)
     }
+    ramp_set(t)
     gpu_batch_begin()
     if len(TX) > 0 {
         HM.forward_kd(X, P, TX[0], TP[0], tok, tgt)
@@ -964,6 +965,7 @@ fn dstep(XD: HM.Ctx, P: HM.Params, Bw: HM.Bwd, tok: tensor[int64, 1], el: tensor
     let h = HM.range_t(fdiv(XD.N, 2))
     let (t2, g2, w2, k2, n2) = bd3_batch(contiguous(take(tok, h)), contiguous(take(el, h)), XD.cfg.B, XD.L, XD.blk, seed, t)
     if XD.cfg.DI > 0 { HM.set_img(XD, zeros("int8", [XD.N, XD.cfg.DI]), zeros("int64", [XD.N])) }
+    ramp_set(t)
     gpu_batch_begin()
     HM.forward(XD, P, t2, g2)
     HM.scale_rows(XD, w2)
@@ -1190,36 +1192,139 @@ fn rope_desc(c: HM.Cfg) -> str {
     return format("rope={} rope_tables={} rope_hash={}", r, tb, ropeint.hash(t.tab, t.tabq))
 }
 
-# The sparse gate on the codes (codegate=topk:K | relu | off, codegate_pos=post (the default) | pre; HM.set_codegate,
-# tern/intref_hybrid.py gated_codes; docs/next_pretraining.md "Sparse gate on the FFN codes"): [mode, K, pos] of the
-# options over the kept one (RUN/codegate.npy of a resume, a branch, from= or an evaluated checkpoint's run; absent:
-# off), set in HM. Off (the default): today's integers.
+# round(256 x) of a decimal x ("0.5", "-1.25", "2"), ties away from 0 (tern/intref_hybrid.py parse_q8)
+fn parse_q8(s: str) -> int {
+    let neg = len(s) > 0 && (substr(s, 0, 1) == "-" | substr(s, 0, 1) == "+")
+    let sg = 1
+    if len(s) > 0 && substr(s, 0, 1) == "-" { sg = -1 }
+    let b = 0
+    if neg { b = 1 }
+    let ip = 0
+    let fr = 0
+    let den = 1
+    let dot = false
+    let any = false
+    for i in b..len(s) {
+        let ch = substr(s, i, i + 1)
+        if ch == "." & -dot {
+            dot = true
+        } else if find("0123456789", ch) >= 0 {
+            any = true
+            if dot {
+                fr = fr * 10 + find("0123456789", ch)
+                den = den * 10
+            } else {
+                ip = ip * 10 + find("0123456789", ch)
+            }
+        } else {
+            panic(format("codegate=poly:{}: a decimal number", s))
+        }
+    }
+    if -any { panic(format("codegate=poly:{}: a decimal number", s)) }
+    return sg * fdiv((ip * den + fr) * 512 + den, 2 * den)
+}
+# A8 / 256 as a decimal (exact: at most 8 digits)
+fn q8_str(a8) -> str {
+    let a = abs(a8)
+    let s = str(fdiv(a, 256))
+    let f = (a - 256 * fdiv(a, 256)) * 390625                  # (the fraction in units of 10^-8)
+    if f != 0 {
+        let d = str(f)
+        while len(d) < 8 { d = "0" + d }
+        while substr(d, len(d) - 1, len(d)) == "0" { d = substr(d, 0, len(d) - 1) }
+        s = s + "." + d
+    }
+    if a8 < 0 { return "-" + s }
+    return s
+}
+# The sparse gate on the codes (codegate=topk:K | relu | poly[:A] (a = A, default 0.5) | leaky | off,
+# codegate_pos=post (the default; poly's and leaky's: pre) | pre; HM.set_codegate, tern/intref_hybrid.py gated_codes;
+# docs/next_pretraining.md "Sparse gate on the FFN codes"): [mode, K, pos, U] of the options over the kept record
+# (RUN/codegate.npy of a resume, a branch, from= or an evaluated checkpoint's (its own first); absent: off), set in
+# HM. Off (the default): today's integers. U, the strength (Q16): the kept record's 4th entry (a ramped run's
+# checkpoint) unless codegate= is given, else 2^16.
 fn codegate_of(kept) -> list[int] {
     let g = [0, 0, 0]
+    let u = 65536
     if kept != "" {
         let t = load_tensor(kept, "int64", 1)
         g = [t[0], t[1], t[2]]
+        if len(t) > 3 { u = t[3] }
     }
     let s = opt("codegate", "")
+    if s != "" { u = 65536 }
     if s == "off" | s == "0" {
         g = [0, 0, 0]
     } else if s == "relu" {
         g = [2, 0, g[2]]
     } else if len(s) > 5 && substr(s, 0, 5) == "topk:" {
         g = [1, parse_int(substr(s, 5, len(s))), g[2]]
+    } else if s == "poly" | (len(s) > 5 && substr(s, 0, 5) == "poly:") {
+        let a8 = 128                                   # (poly: a = 0.5)
+        if s != "poly" { a8 = parse_q8(substr(s, 5, len(s))) }
+        let w = 1                                      # (poly's default position: pre, or the kept poly's)
+        if g[0] == 3 { w = g[2] }
+        g = [3, a8, w]
+    } else if s == "leaky" {
+        g = [4, 0, 1]
     } else if s != "" {
-        panic(format("codegate={}: topk:K, relu or off", s))
+        panic(format("codegate={}: topk:K, relu, poly:A, leaky or off", s))
     }
     let ps = opt("codegate_pos", "")
     if ps == "post" { g[2] = 0 } else if ps == "pre" { g[2] = 1 } else if ps != "" { panic("codegate_pos=post or pre") }
     if g[0] == 0 { g = [0, 0, 0] }
     HM.set_codegate(g[0], g[1], g[2])
-    return g
+    HM.set_codegate_u(u)
+    return [g[0], g[1], g[2], u]
+}
+# The ramp of the gate's strength (codegate_ramp=TOKENS, poly / leaky; for switching the gate on in a trained model,
+# from=): U goes from 0 (no gate, bit for bit) to 2^16 over R = ceil(TOKENS / (B T)) steps from step t0 (the run's
+# step when the ramp was given), U = ramp_u(t) at step t (HM.set_codegate_u in each step; tern/intref_hybrid.py
+# ramp_u). Kept in RUN/codegate.npy as [mode, K, pos, 65536, R, t0], each checkpoint's own codegate.npy [.., U, R, t0]
+# with its step's U (what the decoders and eval read). A resume or branch keeps R and t0 (codegate_ramp= again with the
+# same R: the same t0); from= drops a kept ramp (its steps are another run's) unless codegate_ramp= is given;
+# codegate_ramp=0: none. CG_RAMP = [R, t0] (R = 0: none).
+let CG_RAMP = [0, 0]
+fn ramp_u(t) -> int {
+    let R = CG_RAMP[0]
+    if R <= 0 { return 65536 }
+    return fdiv(65536 * min(max(t - CG_RAMP[1] - 1, 0), R), R)
+}
+fn ramp_set(t) { if CG_RAMP[0] > 0 { HM.set_codegate_u(ramp_u(t)) } }
+# the gate of a train run (codegate_of over the kept record) and its ramp: the record to keep in RUN/codegate.npy
+fn codegate_train(kept, from_run: logic, step0, N) -> list[int] {
+    let g = codegate_of(kept)
+    let R = 0
+    let t0 = 0
+    if kept != "" & -from_run {
+        let t = load_tensor(kept, "int64", 1)
+        if len(t) > 5 {
+            R = t[4]
+            t0 = t[5]
+        }
+    }
+    if opt("codegate_ramp", "") != "" {
+        let r = fdiv(parse_int(opt("codegate_ramp", "")) + N - 1, N)
+        if r < 0 { panic("codegate_ramp=TOKENS: >= 0") }
+        if r != R { t0 = step0 }
+        R = r
+    }
+    if R > 0 & g[0] != 3 & g[0] != 4 { panic("codegate_ramp=: poly or leaky (codegate=poly:A or codegate=leaky)") }
+    if g[0] == 0 { R = 0 }
+    CG_RAMP[0] = R
+    CG_RAMP[1] = t0
+    if R == 0 { return [g[0], g[1], g[2]] }
+    HM.set_codegate_u(ramp_u(step0))
+    return [g[0], g[1], g[2], 65536, R, t0]
 }
 fn codegate_name(g: list[int]) -> str {
     let w = "post"
     if g[2] == 1 { w = "pre" }
+    let r = ""
+    if len(g) > 5 { r = format(", ramp over {} steps from step {}", g[4], g[5]) }
     if g[0] == 1 { return format("topk:{} {}", g[1], w) }
+    if g[0] == 3 { return format("poly:{} {}{}", q8_str(g[1]), w, r) }
+    if g[0] == 4 { return format("leaky {}{}", w, r) }
     return format("relu {}", w)
 }
 
@@ -1334,7 +1439,7 @@ if mode == "steps" {
     HM.set_rope_int(ropeint_of(""))
     HM.set_window(c, window_of(c, ""))
     let rgl = rope_glob_of("")
-    let _cg = codegate_of("")
+    let _cg = codegate_train("", false, 0, c.B * c.T)
     let P = HM.from_float(c, load_tensor(dir + "/params.npy", "float32", 1), seed)
     set_freeze(c)
     setup_lora(c, lora_of([]), seed, "", false)
@@ -1421,7 +1526,7 @@ fn fill_window(path, mpath, st: list[int], B, T, tok: ints, tgt: ints) -> int {
 # cfg; 1 ternary; a resumed run keeps its cfg.npy), codeq= (the codes' levels: 127 default; <= 45 runs the cube's
 # products in one pass on the GPU), qlevels= (quantized queries: 4 two trits, 1 ternary, 0 int32 q, the default;
 # trained straight through, kept in RUN/qlevels.npy: qlevels_of below), window= global= local= window_heads= sinks=
-# (local / global attention, kept in RUN/window.npy: window_of below), codegate=topk:K|relu codegate_pos=post|pre (a
+# (local / global attention, kept in RUN/window.npy: window_of below), codegate=topk:K|relu|poly:A|leaky codegate_pos=post|pre codegate_ramp=TOKENS (a
 # sparse gate on the FFN's codes, kept in RUN/codegate.npy: codegate_of below), seed=, eval_tokens=, ckpt_every=, stop=, data=, vocab= dim= layers= heads= ffn_dk= batch= seq=
 # from=STATE (fine-tune: start from a checkpoint's parameters, e.g. RUN/step_04883, with its cfg (the model's shape
 # options and kvq= / codeq= are ignored; batch= and seq= set the batch's shape) and a fresh optimizer: momentum 0, new
@@ -1759,7 +1864,7 @@ fn train(run) {
     if have { ck = run_file(run, "codegate.npy") } else if branch != "" { ck = run_file(branch, "codegate.npy") } else if opt("from", "") != "" {
         ck = run_file(opt("from", ""), "codegate.npy")
     }
-    let cg = codegate_of(ck)
+    let cg = codegate_train(ck, -have & branch == "" & opt("from", "") != "", step0, N)
     if cg[0] != 0 {
         save_tensor(run + "/codegate.npy", ints_tensor(cg))
         print(format("codes: sparse gate {}", codegate_name(cg)))
@@ -2101,6 +2206,10 @@ fn train(run) {
             }
             phase[0] = "checkpoint"
             save_state(c, X, P, run + "/step_" + pad5(s))
+            if CG_RAMP[0] > 0 {                     # (a ramped gate: the checkpoint's strength)
+                let g = HM.codegate()
+                save_tensor(run + "/step_" + pad5(s) + "/codegate.npy", ints_tensor([g[0], g[1], g[2], g[3], CG_RAMP[0], CG_RAMP[1]]))
+            }
             save_resume(s, rs)
         }
         if s == stop { return () }
@@ -2184,7 +2293,7 @@ if mode == "eval" {
     }
     if len(ry) == 2 { HM.set_yarn(ry[0], ry[1]) }
     HM.set_rope_int(ropeint_of(run_file(dir, "ropeint.npy")))   # (a run on libm's tables: its ropeint.npy = [0])
-    print(format("eval tables: {}", rope_desc(c)))
+    print(format("eval-tables: {}", rope_desc(c)))   # (not "eval ": the loss lines' prefix)
     HM.set_qlevels(qlevels_of(run_file(dir, "qlevels.npy")))  # (a run with quantized queries: its qlevels.npy)
     let _cg = codegate_of(run_file(dir, "codegate.npy"))          # (a run with gated codes: its codegate.npy)
     HM.set_window(c, window_of(c, run_file(dir, "window.npy")))   # (local / global attention: its window.npy)

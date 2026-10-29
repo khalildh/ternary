@@ -225,6 +225,34 @@ uv run python $L loss runs/next6/step_39680 4096 16 base,lay512,lay512s0,lay512s
 uv run python $L table runs/localglobal_next6_*_T4096_long.json
 ```
 
+### How many global heads: 8 of 96 (retrofit on next6-l8, 2026-10-28)
+
+The question: how few global heads can the next pretrain keep without losing long-context retrieval? At 256k the
+prefill's cost is ~90 % the global heads'. Full write-up: docs/globalheads.md. The setup: from
+runs/next6-l8/step_03973 (36 global, 60 local W 512), switch the layout and train 4.2M tokens at 8192 × 1 with L8's
+options and data mix; then the 8k / 1k loss, loss by position on books, and pass key / mqar at 8192.
+
+- **Choose by ablation, not by attention distance.** A far-copy score (attention on the earlier continuation of the
+  current bigram, ≥ 512 back) finds six retrieval heads: 9.4, 9.5, 9.6, 10.1, 10.2, 10.4. Single-head ablation at 8k
+  finds two more that matter as much: 4.6 (the largest single cost, +0.054 nats at positions ≥ 4k, +0.073 on far-copy
+  targets) and 2.2. Neither of them copies. The other 28 heads, layer 0's eight uniform averagers included, cost
+  nothing one at a time. The 36 were chosen by mass beyond 512 keys, which mostly measures uniform heads.
+- **8 heads by ablation (G8a: 2.2, 4.6, 9.4, 9.5, 9.6, 10.1, 10.2, 10.4) match the 36-head control** after training:
+  8k loss 3.0284 vs 3.0277, books +0.003 ± 0.003, 1k 3.1087 vs 3.1096, pass key 89.9 vs 90.9 %, mqar 73.7 vs 73.7 %.
+  Zero-shot it already costs only +0.008. The six copy heads alone (G6c) cost +0.012 after training, with pass keys
+  7k back at 52 vs 73 %. 12 and 18 heads by copy score, and all of layers 9-10 (16 heads), land between: +0.007 to
+  +0.012. They miss 4.6 / 2.2.
+- **Cost:** prefill MACs per token at 256k ~1000M → ~300M (3.3×; ~12 instead of ~40 min per 262144-token window on
+  the M4 Pro). The global K / V cache shrinks to 8 / 36. 8k training throughput: 1,993 → 3,144 tok/s.
+- **A smaller QK dimension or GQA for the global heads** (analysis only, docs/globalheads.md): with 8 global heads,
+  d_qk 96 → 32 would add ~1.25× at 256k, at the cost of new kernel variants in every attention path. GQA does not
+  reduce prefill MACs (~1.0×); it only shrinks the cache and speeds long decode. Neither is worth it before the head
+  count is cut, and the cut alone gives 3.3×.
+- **Recommendation for the next pretrain:** start it from step_03973 with `window_heads=` G8a's layout
+  (runs/globalheads/layouts/G8a.npy, W 512, S 1). Measure it again at the next long-context stage (32k with YaRN),
+  since retrieval at 32k+ may use the heads differently. If a margin is wanted, add the next heads by ablation (9.6
+  is already in; then 10.5, 10.0, 10.7, 9.0) rather than by copy score or by whole layers.
+
 ## Linear local heads, softmax global heads (candidate for the run after next6, 2026-10-26)
 
 **Proposal.** In the run after next6, the heads that local / global attention makes local (next6's 60 of 96 heads,
@@ -412,7 +440,8 @@ So the code space holds clean directions, but not along its coordinates. A per-c
 rotation symmetry, as ReLU / GELU do in a standard MLP. The hope is that the raw coordinates then become as clean as
 the SAE features, at little or no loss cost.
 
-**Variants** (`codegate=topk:K | relu`, `codegate_pos=post | pre`; kept in RUN/codegate.npy as [mode, K, pos]).
+**Variants** (`codegate=topk:K | relu | poly:A | leaky`, `codegate_pos=post | pre`, `codegate_ramp=TOKENS`; kept in
+RUN/codegate.npy as [mode, K, pos], with a ramp [mode, K, pos, U, R, t0]).
 Implemented in tern/intref_hybrid.py `gated_codes` / `codes_bwd`, the CPU tensor code and the GPU kernels `cgate` /
 `zero_where8` / `zero_where32` in examples/hybrid_int_model.tern and hybrid_int_kernels.tern. Tests:
 tests/test_hybrid_codegate.py.
@@ -429,6 +458,54 @@ tests/test_hybrid_codegate.py.
 - The pair code x ⊗ y keeps its K² (top-k) nonzero pairs. At K = 20 the cube's input is 6% dense, so the sparse cube
   (docs/integer_hybrid.md "Sparse pairs") with a zero threshold would skip 94% of the pairs exactly.
 
+**Polynomial gate** (`codegate=poly:A`, default A = 0.5, position pre unless `codegate_pos=post`; [3, round(256 A), pos]).
+g(p) = p + a p² / s per coordinate, s = n₀ / √F the half's RMS (n₀ = the half's l2 norm, the one the codes take).
+Like relu pre it is a per-coordinate nonlinearity, so it breaks the rotation symmetry. But it is a degree-2
+polynomial: one ciphertext product under CKKS, exact if the model is trained with it, where a ReLU-style comparison
+costs ~10 levels (examples/fhe_cost.tern `ffn_act=poly2` / `relu`).
+
+- **Why s = the RMS.** g is homogeneous, g(λp) = λ g(p), so a means the same at every magnitude of p. Without a
+  scale the model could switch the gate off by shrinking p (the l2norm hides the scale), and a would change meaning
+  as p's scale drifts. Two other scales were considered. The absmax would need a max, which is a comparison under
+  encryption. The l2 norm itself would make the term a p²/n₀ ≈ a/√F ≈ 0.06 a of p at a typical coordinate, nearly
+  linear. With the RMS, a is the curvature at a typical coordinate: at |p| = s the quadratic term is a times the
+  linear one. s costs nothing new: n₀ is the norm the codes compute.
+- **Why a = 0.5.** g′(p) = 1 + 2a p / s, so a = 0.5 is the largest a for which g is monotone down to p = −s (it has its
+  minimum −s/2 there). The fold below −1 RMS covers ~16% of a Gaussian coordinate. GELU's 2nd-order Taylor x/2 +
+  x²/√(2π) has the same shape at a ≈ 0.8. Larger a folds more of the negative side back up; smaller a is closer to
+  linear.
+- **pre**: the codes of g (their own l2norm). **post**: the codes are g / n₀ = c + a√F c², with c = p / n₀ the unit
+  code. That is not a unit vector: c8 / ac are taken of g over the raw norm.
+- **Integers** (tern/intref_hybrid.py `poly_g`, `codes_n0`, `poly_bwd`). c = p / n₀ in Q28 (as the l2norm's backward
+  has it), t = a√F c in Q20 (kf = A8 isqrt(F << 32), Q24), g = clamp(p + rshr(p t, 20), P_MAX). |A8| ≤ 2048 (|a| ≤ 8)
+  keeps every product below 2⁶².
+- **Backward**, exact through s. post: dc (1 + 2t), then the l2norm's backward at p. pre: after the l2norm's backward
+  at g, dp_j = dg_j (1 + 2t_j) − t_j Σ_i dg_i c_i² (the second term is s's dependence on p). Under the CPU tensor
+  code and the GPU kernels `cpoly` / `pcodes` / `dpoly`. pre keeps the raw p of each layer for the backward
+  (Ctx.PP, made only for a poly pre run: N × 2F int32 per layer).
+- **Encrypted cost, honestly.** The 1 level counts g itself. A scale-free g also needs 1/n₀ before the activation,
+  so the codes' inverse square root moves onto the critical path; without a gate it runs beside the pair code. A
+  fixed-scale x + a x² (fhe_cost's poly2) avoids that, but then it needs the mlp RMSNorm back to fix p's scale:
+  about the same depth. post then costs ~1 level on top of the l2norm the codes have anyway. pre needs a second
+  normalization of g.
+
+**Retrofit: the gate switched on in a trained model** (the next pretraining continues next6 with from=).
+
+- **leaky** (`codegate=leaky`, pre only; [4, 0, 1]): g = p where p > 0, (1 − τ) p where p ≤ 0. Backward: dg where
+  g > 0, (1 − τ) dg else. τ = 1 is relu pre bit for bit (tests/test_hybrid_codegate.py).
+- **The strength U** (Q16, the record's 4th entry). It scales poly's a (kf := rshr(kf U, 16)) and is leaky's τ.
+  U = 0 is no gate, bit for bit (forward, backward, saturation counts); U = 2^16 is the gate itself.
+- **codegate_ramp=TOKENS** (poly or leaky). U goes linearly from 0 to 2^16 over R = ⌈TOKENS / (B T)⌉ steps from the
+  step t0 where the ramp was given: U(t) = 2^16 min(max(t − t0 − 1, 0), R) // R at step t, so the first step is the
+  ungated model's.
+  - Kept in RUN/codegate.npy as [mode, K, pos, 65536, R, t0]. Every checkpoint gets its own codegate.npy with its
+    step's U, which is what eval, the decoders (CPU, reference) and proxy.py read.
+  - A resume or branch keeps R and t0 (giving codegate_ramp= again with the same R keeps t0). from= drops a kept ramp
+    (its steps belong to another run) unless codegate_ramp= is given.
+  - Without a ramp the record stays [mode, K, pos].
+- Retrofit arms (runs/codegate_retrofit.sh, from runs/codegate-ab/base/step_14649): `polyramp` = `codegate=poly
+  codegate_ramp=4000000`, `leakyramp` = `codegate=leaky codegate_ramp=4000000` (977 steps of 16 × 256).
+
 **Risks.**
 
 - Loss cost. Each half has 80 coordinates; top-k 20 keeps 25% of them and 6% of the pairs.
@@ -444,7 +521,7 @@ tests/test_hybrid_codegate.py.
 **A/B plan** (scripts/research_codegate/ab.sh; measures in proxy.py).
 
 - Four arms from scratch on data/next-pile with the two-level head (data/next/groups.npy): base, topk:40 post,
-  topk:20 post, relu pre.
+  topk:20 post, relu pre. A fifth arm, `poly` (codegate=poly:0.5, pre), runs by name: `ab.sh poly`.
 - Model: d384, 6 layers, 6 heads, F 80 (next6's F). Batch 16 × 256 tokens, 60M tokens per arm, cos schedule, seed 1:
   the same data order in every arm.
 - Measured per arm:
@@ -457,7 +534,7 @@ tests/test_hybrid_codegate.py.
   on that arm's raw coordinates, and on base's SAE features as the reference.
 - No-go if every arm's raw coordinates still tie random directions: then the basis is not privileged even with a
   gate, and the SAE stays the unit of interpretation.
-- The CPU smoke (SMOKE=1: d64, 2 layers, F 80, 20 steps) trains every arm.
+- The CPU smoke (SMOKE=1: d64, 2 layers, F 80, 20 steps) trains every arm (poly too: val 10.04 at 20 steps).
 
 ## A trit vocabulary table (embedding / tied head)
 

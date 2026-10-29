@@ -36,6 +36,13 @@
 #                             PREFIX.npy (float64, L - 1) and its integers [l_y, max l] into PREFIX_int.npy (int64,
 #                             (L - 1, 2)); prints the sum and the mean NLL; no sampling (L - 1 positions fed: L may
 #                             be tmax + 1; docs/integer_hybrid.md "Scoring")
+#   scan=PREFIX               (GPU, a two-level head) the prompt as one long window on the batched prefill, nothing
+#                             T x T stored (examples/hybrid_int_decode.tern scan; scripts/research/ctx256k_gpu.py):
+#                             per position t the trainer's two-level loss of token t + 1 (Q16 integers) into
+#                             PREFIX_loss.npy (int64, L - 1); greedy=K: the certified greedy tokens at the last K
+#                             positions fed (PREFIX_greedy.npy); stats=ROWS: the global heads' rounding statistics
+#                             on the last ROWS positions (PREFIX_stats.npy, float64 (NL H, 5) row sums: rows, mass
+#                             error, mass rounded to 0, output rel. error, nonzero keys fraction)
 #   split=N                   (tests) the GPU decoder's attention split into chunks from N positions (default 512)
 #   qlevels=L                 quantized queries: q after RoPE quantized per head vector as K is with KVQ = L (4: two
 #                             trits, -4..4; 1: ternary), every score s_q s_k (n_q . n_k) (docs/integer_hybrid.md
@@ -47,11 +54,21 @@
 #   rope_glob=full|partial|none rope_glob_theta=N  the global heads' RoPE (docs/integer_hybrid.md "Positions on the
 #                             global heads"); default: the checkpoint's rope_glob.npy (written by hybrid_int_train
 #                             rope_glob=), else full 10000 (the run's tables on every head)
-#   prefill=128               the batched prefill on the GPU: the prompt in chunks of that many positions, each chunk's
-#                             rows in one pass (the same integers as one step per token); prefill=0: one step per token
-#   attn=recompute            the batched prefill's attention without stored scores: three passes over the keys, each
-#                             recomputing them (the same integers; docs/integer_hybrid.md "Recomputed attention");
-#                             (the default); attn=stored stores them; rcw=N (tests) its elements per threadgroup
+#   prefill=1024              the batched prefill on the GPU (128 with attn=stored / recompute): the prompt in chunks of
+#                             that many positions, each chunk's rows in one pass (the same integers as one step per
+#                             token); prefill=0: one step per token
+#   attn=fast                 the batched prefill's attention (the default): the scores computed once and kept as
+#                             int32 per head class, the local heads over their windows only (examples/hybrid_int_kernels
+#                             .tern ps_*; the same integers); its buffers at most fast_mb=640 MB (they size the
+#                             chunk: prefill= halved until they fit). attn=recompute: no stored scores, three passes
+#                             over the keys, each recomputing them (docs/integer_hybrid.md "Recomputed attention");
+#                             attn=stored: int64 scores of every head; rcw=N (tests) recompute's elements per threadgroup
+#   kv_save=PRE               after the prompt (and before sampling), the cache of every position fed into PRE_*.npy
+#                             (examples/hybrid_int_decode.tern save_cache: PRE_meta, PRE_ids, per layer the levels and
+#                             scales); kv_load=PRE: start from such a cache (a decoder with the options it was saved
+#                             with, tmax at least its positions), the prompt (ids=, at least one token) its document's
+#                             continuation: the same tokens as one run on the whole text, the document not prefilled
+#                             again (docs/long_context.md "Saving the cache")
 #   dump=PREFIX               (tests) feed the prompt (as the prompt of a generation), save the last position's logits
 #                             (PREFIX_last.npy) and the cache (PREFIX_{k,v}{c,w,s}L.npy per layer L), no sampling
 #   kvpack=1                  (tests) the GPU cache of words with 4-bit levels (8 per int32 word: KVQ <= 7, DH a multiple
@@ -68,6 +85,11 @@
 #   stop=0                    ids that end a row (default 0, <|endoftext|>; not printed); stop=-1: none
 #   stream=1                  the chat harness's protocol (chat/engine.py): `prefill <n> <ms>`, `t <id>` per token
 #                             (row 0), `end <stop | max | length> <n> <ms>`
+#   serve=1                   a persistent decoder (the chat server's: chat/engine.py HybridServer): the model loaded
+#                             and the K / V cache kept between requests read from stdin, one per line (`gen keep=K
+#                             ids=.. n= temp= topk= seed= stop=`: the cache truncated to K positions, ids fed, the reply
+#                             streamed as stream=1 and kept in the cache; `save` / `load` / `reset` / `quit`; "serve=1"
+#                             below); the same tokens as one run on the whole prompt. One row, the AR sampler only
 #   out=ids                   print each row's new ids (`[r] id,id,...`) instead of the decoded text
 #   diffusion=1               block diffusion (a model trained with mixed=; docs/diffusion.md "The sampler"): blocks of
 #                             dblock=16 positions (aligned to multiples of it from position 0) over the cache, each
@@ -191,15 +213,20 @@ if opt("idsfile", "") != "" {
     prompt = []
     let f = load_tensor(opt("idsfile", ""), "int64", 1)
     for i in 0..len(f) { push(prompt, f[i]) }
-} else if opt("ids", "") != "" {
+} else if opt("ids", "") != "" | opt("serve", "0") == "1" {     # (serve=1: the prompts come in its requests)
     prompt = ids_of(opt("ids", ""))
 } else {
     for i in bpe.encode(tokenizer(), opt("text", "Once upon a time")) { push(prompt, i) }
 }
 let L = len(prompt)
 let FED = L                                         # positions fed (score: the last token is only a target)
-if opt("score", "") != "" { FED = L - 1 }
+if opt("score", "") != "" | opt("scan", "") != "" { FED = L - 1 }
+let KVL = opt("kv_load", "")
+let KVS = opt("kv_save", "")
+let KV0 = [0]                                       # (kv_load) the cache's positions
+if KVL != "" { KV0[0] = load_tensor(KVL + "_meta.npy", "int64", 1)[1] }
 if FED > TMAX { panic(format("the prompt ({} tokens) is longer than the context ({})", L, TMAX)) }
+if KV0[0] + FED > TMAX { panic(format("the prompt ({} tokens) after a cache of {} is longer than the context ({})", L, KV0[0], TMAX)) }
 
 # quantized queries: qlevels= (default: a checkpoint trained with them, CKPT/qlevels.npy = [L] or its run's, written by
 # hybrid_int_train qlevels=L; else 0)
@@ -212,8 +239,7 @@ let QL = parse_int(opt("qlevels", str(QK[0])))
 # tensor code's codes) applies it; the GPU decoder's fused kernels (dn_cube, dn_pairs) do not yet
 for f in [CK + "/../codegate.npy", CK + "/codegate.npy"] {
     if file_exists(f) {
-        let g = load_tensor(f, "int64", 1)
-        HM.set_codegate(g[0], g[1], g[2])
+        HM.set_codegate_rec(load_tensor(f, "int64", 1))
     }
 }
 if HM.codegate()[0] != 0 & GPU { panic("hybrid_int_gen: a model with gated codes (codegate.npy): decode with TERN_DEVICE=cpu (the GPU decoder does not gate the codes yet)") }
@@ -230,10 +256,16 @@ if WO == "0" | WO == "" {
 } else {
     Dec.set_window(c, load_tensor(WO, "int64", 1))
 }
-let ATTN = opt("attn", "recompute")
-if ATTN != "stored" & ATTN != "recompute" { panic(format("attn={}: stored or recompute", ATTN)) }
+let ATTN = opt("attn", "fast")
+if ATTN != "stored" & ATTN != "recompute" & ATTN != "fast" { panic(format("attn={}: fast, stored or recompute", ATTN)) }
 let RC = 0
 if ATTN == "recompute" { RC = 1 }
+if ATTN == "fast" { RC = 2 }
+if opt("fast_mb", "") != "" { Dec.set_fast_mb(parse_int(opt("fast_mb", ""))) }
+if opt("ps_rep", "") != "" {                         # (timing) launches of ps_qk, ps_st, ps_pv per pass
+    let r = ids_of(opt("ps_rep", ""))
+    Dec.set_ps_rep(r[0], r[1], r[2])
+}
 # the RoPE tables: rope_int= (default: the checkpoint's ropeint.npy, CKPT/ropeint.npy or its run's, [0] written by
 # hybrid_int_train rope_int=0: libm's; else 1, the integer tables)
 let RIK = [1]
@@ -286,7 +318,9 @@ if DK[0] >= 0 & MASK_ID != DK[0] {
 if (DIFF | DRAFT) & DK[0] < 0 & opt("mask_id", "") == "" & opt("stream", "0") != "1" {
     print(format("note: {} has no diffusion.npy (a run older than it): mask id 7 assumed; pass mask_id= (runs/next6: 8)", CK))
 }
-let D = Dec.new_opts(CY, P, R, TMAX, GPU, [YARN, QL, parse_int(opt("prefill", str(Dec.PREFILL))), RC, ET, DB, RI, PB])
+let PFD = [Dec.PREFILL]                            # (attn=fast: chunks of 1024 by default, as its buffers allow)
+if RC == 2 { PFD[0] = 1024 }
+let D = Dec.new_opts(CY, P, R, TMAX, GPU, [YARN, QL, parse_int(opt("prefill", str(PFD[0]))), RC, ET, DB, RI, PB])
 # the tables and probabilities behind every number printed (the score / check / metrics lines' tail)
 let RDESC = [""]
 fn rope_desc() -> str {
@@ -325,6 +359,24 @@ fn row_ids(t) -> tensor[int64, 1] {
     let v = []
     for r in 0..R { push(v, t) }
     return tensor(v, "int64")
+}
+
+if opt("scan", "") != "" {
+    let pre = opt("scan", "")
+    let t0 = clock_ns()
+    let sc = Dec.scan(D, tensor(prompt, "int64"), parse_int(opt("greedy", "0")), parse_int(opt("stats", "0")))
+    let t1 = clock_ns()
+    save_tensor(pre + "_loss.npy", sc.loss)
+    save_tensor(pre + "_greedy.npy", sc.greedy)
+    save_tensor(pre + "_stats.npy", sc.stats)
+    if KVS != "" {                                  # (kv_save) the window's cache: its first L - 1 ids
+        let fed = []
+        for i in 0..L - 1 { push(fed, prompt[i]) }
+        Dec.save_cache(D, KVS, tensor(fed, "int64"))
+    }
+    print(format("scan {} positions: mean loss {} (Q16 {}; {} ms, device {}){}", L - 1, float(tsum(sc.loss)) / 65536.0 /
+                 float(L - 1), tsum(sc.loss), (t1 - t0) / 1000000, env("TERN_DEVICE"), rope_desc()))
+    exit(0)
 }
 
 if opt("score", "") != "" {
@@ -498,69 +550,253 @@ if opt("dist", "") != "" {
     print(format("dist {} positions, {} rows: greedy (token:p Q30:groups scored) {}", L, R, join(gr, " ")))
     exit(0)
 }
+# the sampling loop after a prompt (lg0: the logits of its last position): up to nn new tokens per row, until a stop
+# id (strm: row 0's, as the chat protocol prints them), the context's end or (cancel, a path) the file cancel existing
+# (checked before each token: serve=1). The GPU samples (examples/hybrid_int_decode.tern steps_sampled): up to CHUNK
+# steps per GPU batch, the tokens read back after it; else the CPU samples after every step. The same tokens. On the
+# GPU the cache may hold positions past the last token kept (a batch's later steps): Dec.position is then only an
+# upper bound of the positions that belong to the reply (serve truncates to the tokens returned)
+type Gen = { outs: list[list[int]], why: str, made: int, gen_ns: int }
+
+fn sample_loop(lg0: tensor[int32, 2], nn, tq, tk, sd, stp: list[int], strm: logic, cancel: str) -> Gen {
+    let on_gpu = Dec.gpu_samples(D, tq, tk)
+    let lg = lg0
+    let outs = []
+    for r in 0..R { push(outs, []) }
+    let done = []
+    for r in 0..R { push(done, false) }
+    let made = 0
+    let why = "max"
+    let t1 = clock_ns()
+    let queue = []
+    while made < nn {
+        if cancel != "" && file_exists(cancel) {
+            why = "cancelled"
+            break
+        }
+        let pos = Dec.position(D)
+        let nxt = []
+        if on_gpu {
+            if len(queue) == 0 {
+                if made == 0 {
+                    push(queue, ints_of(Dec.gpu_sample(D, tq, tk, sd)))
+                } else {
+                    let ch = min(Dec.CHUNK, min(nn - made, TMAX - pos))
+                    let tkn = Dec.steps_sampled(D, ch, tq, tk, sd)
+                    for s in 0..ch { push(queue, ints_of(tkn[s])) }
+                }
+            }
+            nxt = queue[0]
+            queue = slice(queue, 1, len(queue))
+            pos = Dec.position(D) - len(queue)
+        } else if c.NG > 0 {
+            for r in 0..R { push(nxt, Dec.sample2(lg[r], D.X.GL[r], tq, tk, sd, pos, r, R)) }
+        } else {
+            for r in 0..R { push(nxt, Dec.sample(lg[r], tq, tk, sd, pos, r)) }
+        }
+        made = made + 1
+        let all_done = true
+        for r in 0..R {
+            if -done[r] {
+                if has(stp, nxt[r]) { done[r] = true } else { push(outs[r], nxt[r]) }
+            }
+            all_done = all_done & done[r]
+        }
+        if strm {
+            if done[0] {
+                why = "stop"
+                break
+            }
+            print(format("t {}", nxt[0]))
+        }
+        if all_done | made == nn { break }
+        if pos >= TMAX {
+            why = "length"
+            break
+        }
+        if -on_gpu { lg = Dec.step(D, tensor(nxt, "int64")) }
+    }
+    return Gen { outs: outs, why: why, made: made, gen_ns: clock_ns() - t1 }
+}
+
+# ---------------------------------------------------------------- serve=1: a persistent decoder
+#
+# The chat server's decoder (chat/engine.py HybridServer; docs/chat.md "Long conversations"): the model loaded once,
+# the K / V cache kept in memory between requests, one request per line on stdin, the replies on stdout. It prints
+# `ready <tmax>`, then per request:
+#
+#   gen keep=K ids=a,b,.. n= temp= topk= seed= stop= [steer=F.npy start=S] [cancel=PATH]
+#       the cache truncated to its first K positions (K at most the positions cached: the longest common prefix of
+#       the cached ids and the new prompt; the cache is append-only, so truncating is setting the position), the ids
+#       (at least one) fed after them, then the reply sampled as stream=1 prints it: `prefill <len(ids)> <ms>`,
+#       `t <id>` per token, `end <stop | max | length | cancelled> <tokens> <ms> <cached>`. The reply's tokens join
+#       the cache (cached: the positions it then holds, prompt and reply). The prompt is the K cached ids then ids:
+#       the same tokens as one run of hybrid_int_gen on it (the sampler's counter is the position).
+#       steer= / start= as the options (start an absolute position; without steer= none); cancel: the reply ends
+#       (`cancelled`) once that file exists (checked before each token)
+#   save pre=PRE [upto=N]   the first N positions cached (default all) into PRE_*.npy (Dec.save_cache): `saved N ms`
+#   load pre=PRE            the cache replaced by a saved one (Dec.load_cache): `loaded N ms`
+#   reset                   the cache emptied: `reset 0`
+#   quit                    (or the end of stdin) exit
+#
+# A request it refuses gets `error <why>` (the cache unchanged).
+
+fn field(f: list[str], key: str, d: str) -> str {
+    for a in f {
+        if starts_with(a, key + "=") { return substr(a, len(key) + 1, len(a)) }
+    }
+    return d
+}
+
+fn unsteer() {
+    while len(D.sv) > 0 {
+        let a = pop(D.sv)
+        let b = pop(D.so)
+    }
+}
+
+fn set_pos(p) {
+    let pl = D.pos
+    pl[0] = p
+}
+
+fn drop_to(cached: list[int], n) {
+    while len(cached) > n {
+        let x = pop(cached)
+    }
+}
+
+fn serve_gen(f: list[str], cached: list[int]) {
+    let keep = parse_int(field(f, "keep", "0"))
+    let ids = ids_of(field(f, "ids", ""))
+    if keep < 0 | keep > len(cached) {
+        print(format("error keep={}: 0 .. {} (the positions cached)", keep, len(cached)))
+        return ()
+    }
+    if len(ids) == 0 {
+        print("error ids=: at least one token after the cached prefix")
+        return ()
+    }
+    if keep + len(ids) > TMAX {
+        print(format("error the prompt ({} tokens) is longer than the context ({})", keep + len(ids), TMAX))
+        return ()
+    }
+    let sf = field(f, "steer", "")
+    if sf != "" {
+        Dec.set_steer(D, load_tensor(sf, "int64", 2), parse_int(field(f, "start", "0")))
+    } else {
+        unsteer()
+    }
+    drop_to(cached, keep)
+    set_pos(keep)
+    let tq = Dec.q16(field(f, "temp", "0.8"))
+    let tk = parse_int(field(f, "topk", "40"))
+    Dec.set_lazy(D, c.NG > 0 & Dec.gpu_samples(D, tq, tk))
+    let t0 = clock_ns()
+    let fd = []
+    for t in ids { push(fd, row_ids(t)) }
+    let lg = Dec.feed(D, fd)
+    print(format("prefill {} {}", len(ids), ms(t0)))
+    for t in ids { push(cached, t) }
+    let g = sample_loop(lg, parse_int(field(f, "n", "64")), tq, tk, parse_int(field(f, "seed", "1")),
+                        ids_of(field(f, "stop", "0")), true, field(f, "cancel", ""))
+    let valid = min(Dec.position(D), len(cached) + len(g.outs[0]))
+    let i = 0
+    while len(cached) < valid {
+        push(cached, g.outs[0][i])
+        i = i + 1
+    }
+    set_pos(valid)
+    print(format("end {} {} {} {}", g.why, len(g.outs[0]), g.gen_ns / 1000000, valid))
+}
+
+fn serve_line(line: str, cached: list[int]) -> logic {
+    let f = []
+    for p in split(trim(line), " ") {
+        if len(p) > 0 { push(f, p) }
+    }
+    if len(f) == 0 { return true }
+    let cmd = f[0]
+    if cmd == "gen" {
+        serve_gen(f, cached)
+    } else if cmd == "save" {
+        let n = parse_int(field(f, "upto", str(len(cached))))
+        if n < 1 | n > len(cached) {
+            print(format("error upto={}: 1 .. {} (the positions cached)", n, len(cached)))
+            return true
+        }
+        let t0 = clock_ns()
+        let p = Dec.position(D)
+        set_pos(n)
+        let ids = []
+        for i in 0..n { push(ids, cached[i]) }
+        Dec.save_cache(D, field(f, "pre", "kv"), tensor(ids, "int64"))
+        set_pos(p)
+        print(format("saved {} {}", n, ms(t0)))
+    } else if cmd == "load" {
+        let t0 = clock_ns()
+        unsteer()
+        Dec.reset(D)
+        drop_to(cached, 0)
+        for i in to_ints(Dec.load_cache(D, field(f, "pre", "kv"))) { push(cached, i) }
+        print(format("loaded {} {}", len(cached), ms(t0)))
+    } else if cmd == "reset" {
+        Dec.reset(D)
+        drop_to(cached, 0)
+        print("reset 0")
+    } else if cmd == "quit" {
+        return false
+    } else {
+        print(format("error unknown request {}", cmd))
+    }
+    return true
+}
+
+if opt("serve", "0") == "1" {
+    if R != 1 { panic("serve=1: one row (rows=1)") }
+    if DIFF | DRAFT { panic("serve=1: the step-by-step decoder (not with diffusion=1, spec=1 or remask=)") }
+    let cached: list[int] = []
+    print(format("ready {}", TMAX))
+    let going = [true]
+    while going[0] {
+        match read_line() {
+            Some(line) => { going[0] = serve_line(line, cached) }
+            None => { going[0] = false }
+        }
+    }
+    exit(0)
+}
+
 let on_gpu = Dec.gpu_samples(D, temp, top_k)
 if c.NG > 0 & on_gpu { Dec.set_lazy(D, true) }     # (dn_head2 scores what it needs)
 let t0 = clock_ns()
+# kv_load=PRE: the cache of a document fed before (Dec.load_cache), the prompt its continuation (at least one token)
+let ids0 = []
+if KVL != "" {
+    if L < 1 { panic("kv_load: the prompt continues the cached document: at least one token") }
+    for i in to_ints(Dec.load_cache(D, KVL)) { push(ids0, i) }
+}
+let load_ms = ms(t0)
 let feed = []
 for t in 0..L { push(feed, row_ids(prompt[t])) }
 let lg = Dec.feed(D, feed)
 let prefill_ms = ms(t0)
 if stream { print(format("prefill {} {}", L, prefill_ms)) }
-
-let outs = []
-for r in 0..R { push(outs, []) }
-let done = []
-for r in 0..R { push(done, false) }
-let made = 0
-let why = "max"
-let t1 = clock_ns()
-# the GPU samples (examples/hybrid_int_decode.tern steps_sampled): up to CHUNK steps per GPU batch, the tokens read
-# back after it; else the CPU samples after every step. The same tokens.
-let queue = []
-while made < n {
-    let pos = Dec.position(D)
-    let nxt = []
-    if on_gpu {
-        if len(queue) == 0 {
-            if made == 0 {
-                push(queue, ints_of(Dec.gpu_sample(D, temp, top_k, seed)))
-            } else {
-                let ch = min(Dec.CHUNK, min(n - made, TMAX - pos))
-                let tk = Dec.steps_sampled(D, ch, temp, top_k, seed)
-                for s in 0..ch { push(queue, ints_of(tk[s])) }
-            }
-        }
-        nxt = queue[0]
-        queue = slice(queue, 1, len(queue))
-        pos = Dec.position(D) - len(queue)
-    } else if c.NG > 0 {
-        for r in 0..R { push(nxt, Dec.sample2(lg[r], D.X.GL[r], temp, top_k, seed, pos, r, R)) }
-    } else {
-        for r in 0..R { push(nxt, Dec.sample(lg[r], temp, top_k, seed, pos, r)) }
-    }
-    made = made + 1
-    let all_done = true
-    for r in 0..R {
-        if -done[r] {
-            if has(stop, nxt[r]) { done[r] = true } else { push(outs[r], nxt[r]) }
-        }
-        all_done = all_done & done[r]
-    }
-    if stream {
-        if done[0] {
-            why = "stop"
-            break
-        }
-        print(format("t {}", nxt[0]))
-    }
-    if all_done | made == n { break }
-    if pos >= TMAX {
-        why = "length"
-        break
-    }
-    if -on_gpu { lg = Dec.step(D, tensor(nxt, "int64")) }
+if KVL != "" & -stream { print(format("kv_load {} positions from {} ({} ms)", len(ids0), KVL, load_ms)) }
+# kv_save=PRE: the cache after the prompt (and a loaded one's document) for a later kv_load (Dec.save_cache)
+if KVS != "" {
+    let all = ids0
+    for t in prompt { push(all, t) }
+    let ts = clock_ns()
+    Dec.save_cache(D, KVS, tensor(all, "int64"))
+    if -stream { print(format("kv_save {} positions to {} ({} ms)", len(all), KVS, ms(ts))) }
 }
-let gen_ns = clock_ns() - t1
+
+let g = sample_loop(lg, n, temp, top_k, seed, stop, stream, "")
+let outs = g.outs
+let made = g.made
+let why = g.why
+let gen_ns = g.gen_ns
 if stream {
     print(format("end {} {} {}", why, len(outs[0]), gen_ns / 1000000))
     exit(0)

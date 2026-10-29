@@ -17,6 +17,11 @@ from test_hybrid_int import PROG, ROOT, check_state, lines_of, make_dir, needs_m
 from tern.compiler import build
 
 
+def eval_fields(out):
+    """The fields of the first loss line ("eval DIR DATA LOSS ...") of hybrid_int_train eval's output."""
+    return next(ln.split() for ln in out.splitlines() if ln.startswith("eval "))
+
+
 def mask_batches(d, seed=0, full=None):
     """Mask d's targets (tgt.npy) at random (about half), batch `full` entirely; the masks as 0/1 (B*T per batch)."""
     tgt = np.load(d / "tgt.npy")
@@ -164,7 +169,7 @@ def test_train_with_masks(tmp_path, exe):
     assert (a / "step_00010" / "E.npy").read_bytes() != (c / "step_00010" / "E.npy").read_bytes()
 
     ck = c / "step_00010"
-    out = run(CAP + [str(exe), "eval", str(ck), f"data={datas['rand']}", "eval_tokens=128"], env).split()
+    out = eval_fields(run(CAP + [str(exe), "eval", str(ck), f"data={datas['rand']}", "eval_tokens=128"], env))
     cfg, par = HD.load_params(ck)
     tot, n = IH.Trainer(cfg, par).evaluate(np.fromfile(datas["rand"] / "valid.bin", np.uint16), 128,
                                             np.fromfile(datas["rand"] / "valid.mask.bin", np.uint8))

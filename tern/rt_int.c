@@ -7,6 +7,7 @@
 // numbers (floor), saturation clamps to the stated width. No floating point anywhere.
 
 #include "rt_neon.h"
+#include "rt_x86dot.h"  // x86-64: native int8 dot products (nothing elsewhere)
 #include "rt_platform.h"
 #include <stdint.h>
 #include <stdio.h>
@@ -276,6 +277,23 @@ static void head_chunk(void *ctx, int64_t ci) {
     const head_job *j = ctx;
     int64_t r0 = (int64_t)ci * j->chunk, r1 = r0 + j->chunk < j->E->rows ? r0 + j->chunk : j->E->rows;
     int64_t cols = j->E->cols;
+#if defined(__x86_64__)
+    int lv = rt_x86_level();
+    if (lv > RT_X86_SIMDE) {  // native int8 dots, four rows of E per pass (tern/rt_x86dot.h)
+        int64_t qsum = rt_x86_sum(lv, j->q, cols), D[4];
+        for (int64_t r = r0; r < r1; r += 4) {
+            int nc = r1 - r >= 4 ? 4 : (int)(r1 - r);
+            const int8_t *Y[4];
+            for (int c = 0; c < nc; c++) Y[c] = j->E->q + (r + c) * cols;
+            rt_x86_dots(lv, j->q, 0, 1, Y, nc, cols, &qsum, D);
+            for (int c = 0; c < nc; c++) {
+                int64_t k = rshr(j->E->scale[r + c] * j->a, F_A);
+                j->out[r + c] = sat(rshr(D[c] * k, F_E - F_L), 32);
+            }
+        }
+        return;
+    }
+#endif
     for (int64_t r = r0; r < r1; r++) {
         const int8_t *w = j->E->q + r * cols;
         int64_t c = 0;

@@ -191,7 +191,7 @@ Which tool runs where:
 | `scripts/research_agentic/units.py` (`--engine`) | the default | its edits are declarative: units turned up are `scale` on `L.hidden` (clip 127), the steering vector an `add` on `L.resid`; numpy gets them through `to_patching`. With a two-level head, the tern forward runs without its head and the script scores the candidates from the final norm of the recorded last residual |
 | weak ablation (`lens/weak.py`, `/api/patch/weak`) | numpy | below |
 | unit development across checkpoints (`lens/develop.py`) | numpy | below |
-| DLA, attribution and neuron graphs, neurons, tuned lens, the inspector | none | they read the inspector's trace (`lens/inspector.py` `trace_hybrid`, the trainer's forward with its tape), not `reference` |
+| the inspector's trace (`/api/inspect`), and what reads it: DLA, attribution and neuron graphs, neuron dashboards, the tuned lens's data, sinks, the head survey | the default | `lens/inspector.py` `trace`: one forward recording the record-only sites (below, The trace) |
 
 What stays on numpy, and why:
 
@@ -203,9 +203,8 @@ What stays on numpy, and why:
 - A caller passing a callable edit value: `TernHybridRef` refuses it; give the edit declaratively (`add` / `scale`),
   or ask for `reference(backend, "numpy")`.
 
-The inspector's trace (`trace_hybrid`) needs the attention probabilities of every layer and the logit lens of every
-residual: moving it onto the tern forward would take a site of attention probabilities (`L.probs`, B H T T) in
-`hybrid_forward.tern`; the residuals, `L.mid` and `L.hidden` are there already.
+- The parts of the trace's tools that are not the trace (numerics, the neuron graph's ablations, DLA's heads, ...):
+  The trace, below.
 
 `tests/test_lens_engine.py` runs each tool under `LENS_ENGINE=numpy` and `=tern` on the small checkpoints (the three of
 `tests/test_hybrid_decode.py`, the featured and two-level ones of `tests/test_lens_tern_forward.py`, a random integer
@@ -223,6 +222,80 @@ same calls under both engines, one after the other in one process (the tern serv
 | `ablate(b, ids, "6.ffn")`, 15 tokens (2 forwards) | 11.9 s | 1.1 s | 10.5x |
 | `patch_sweep(..., kinds=("resid", "head"))`, 15 tokens (293 patched rows, 25 batched forwards) | 141 s | 27 s | 5.2x |
 | steering `contrast` at layer 8, three texts a side (6 forwards) | 38.7 s | 1.0 s | 40x |
+
+## The trace
+
+The inspector's trace (`lens/inspector.py` `trace(backend, ids, engine=None)`: the views of `/api/inspect`, and what
+DLA, the attribution and neuron graphs, the neuron dashboards, the tuned lens's data, sinks and the head survey read)
+runs on the same engine as `reference` (`trace_engine`: the argument, the backend's `lens_engine`, `LENS_ENGINE`; auto
+is tern). Under tern it is one forward of the model's tern server (`trace_ref`), recording the residuals, the codes /
+hidden units and three **record-only sites** made for it:
+
+| site | what | shape |
+|---|---|---|
+| `L.probs` | layer L's attention probabilities, Q15 (`IH.probs` / `R.isoftmax`; 0 off the mask: causal, a local head's window and its sinks) | (B, H, T, T) |
+| `L.lens` | the logit lens: the head (`logits.npy`'s integers: the flat logits, a two-level head's log p(v)) on `L.resid` at every position | (B, T, V) |
+| `scores` | the head's linear scores (a flat head's logits, a two-level head's s_v = gl_g(v) + l_v: `hybrid_head`'s `scores`), at the `want=` positions (hybrid) | (B, len(want) or T, V) |
+
+They are named in `record=` / `keep=` like the others (`record=all` leaves them out); an edit at one is refused. The
+integer transformer's forward has `L.probs` and `L.lens` (its head is flat). From the recordings `trace_ref` builds the
+`Trace` as `trace_hybrid` / `trace_int` do, every float by the same expression on the same integers (`x / Q16`, `p /
+2^15`, `c8 / CQ`, ...): the two traces are equal in every field, bit for bit, and so is everything computed from them.
+
+The hybrid records these on both paths. On the GPU (`device=gpu`) `L.probs` is read back from the softmax's uint16
+buffer between batches: the stored attention's (B H T, T) at once, the recomputed attention's chunk by chunk (each
+chunk of query rows after its softmax); the softmax writes only the kept keys, so the rest of the buffer (another
+layer's: the forward-only contexts share it) is set to 0 by the layer's mask. `L.lens` runs the GPU head's products on
+each layer's residual buffer, with a two-level head's log-softmaxes on the host as for the logits. `gpu_chunk=N`
+(`TernHybridRef(gpu_chunk=)`) sets the recomputed attention's chunk of query rows (a multiple of 32; 0: auto).
+
+`TernHybridRef.forward(..., mmap=True)` maps the recordings read-only instead of copying them (the logit lens of a 3^11
+vocabulary is 85 MB per layer at 60 tokens); the trace uses it.
+
+Which tools read the trace on the engine, and what is still numpy:
+
+| tool | the trace | still numpy (the tool's own computations, not the trace) |
+|---|---|---|
+| the inspector (`/api/inspect`, `/api/inspect/pos`, the MCP tools) | the engine's | |
+| DLA (`lens/dla.py`) | the engine's (the caller's trace) | the heads' parts (`components`: q, k, v and attention up to the position again, per layer, then `o` split by heads' columns) |
+| attribution graphs (`lens/attribution.py` `graph` / `linearize`) | the engine's | the linearization (the attention output again for the integer transformer, the quantized V for the hybrid, the frozen norms) |
+| neuron graphs (`lens/neuron_graph.py`) | the engine's (through `linearize`) | the FFN's frozen units (`ffn_int` / `ffn_hybrid`), and `ablate` (its own forward with codes zeroed) |
+| neuron dashboards (`lens/neurons.py` `build_site`, `build`) | the engine's (`neurons.trace`) | the units' directions and the codes' scales |
+| tuned lens (`lens/tuned_lens.py` `collect`, `annotate`) | the engine's | training the lens (float) |
+| sinks (`lens/sinks.py`) | the engine's (the caller's trace) | |
+| head survey (`lens/head_survey.py`, `--engine`) | `L.probs` of the engine's forward (`HybridModel` / `IntModel`) | |
+| numerics (`lens/numerics.py`) | (none) | all: its forward counts every saturation and quantization of every op, which no site records |
+
+Still on numpy beyond these: `lens/dictionaries.py` `trace` (its own cache of the parameters; the dictionaries, NLA
+and transcoder tools trace through it: one line, `inspector.trace`, would move them), and `inspector.trace_hybrid` /
+`trace_int` themselves, kept as the oracle.
+
+`tests/test_lens_trace_engine.py`: the Trace under both engines, equal in every field (dtypes and shapes too) and in
+every view (`summary`, `attention`, `position`), on the small checkpoints (ternary K / V, KVQ 4, CQ 45 with V 9000;
+one token, the whole context), the featured one (KVQ 4, CQ 45, quantized queries, local heads with a sink, YaRN, D0 <
+D), the two-level head, output gates with `rope_glob`, and the integer transformer; the GPU path in the interpreter's
+simulation on five checkpoints, stored and recomputed attention (by chunks of 32 rows on a context of 70 with local
+heads and YaRN); the sites against numpy's integers on a batch of 2 with `want=`, refused edits, unknown sites; the
+engine's selection; and each tool above under `LENS_ENGINE=numpy` and `=tern` with numpy's traces made unreachable
+under tern: the results equal, to the last float of the JSON.
+
+On `runs/next6-l8-final-full/step_03973` (d768, 12 layers, KVQ 4, CQ 45, quantized queries, local heads, YaRN, a
+two-level head over 3^11 tokens; the x86-64 Linux container, 4 cores shared with another agent's compiles and
+benchmarks, the CPU), a context of 60 tokens: the two traces are equal in every field, and the DLA of the last
+position and its attribution graph (no transcoders) are equal to the last float of the JSON. Wall times in one process
+(the tern server's start, 2.3-4.2 s, and `HybridRefBackend`'s load not counted), several runs each, the machine's
+load varying between them:
+
+| call | numpy | tern | |
+|---|---|---|---|
+| `trace(b, ids)` | 49-84 s | 8-14 s (the first after the server starts: 12-23 s) | 4-8x |
+| `dla(b, trace(b, ids), 59)` | 49-67 s | 22-28 s | 2-3x |
+| `attribution.graph(b, ids, None)` | 42-62 s | 14-32 s | 2-3x |
+
+Where the tern trace's time goes: the forward without the lens 0.5-1 s; the logit lens, a two-level head over 177147
+tokens on each of the 11 residuals before the last, 0.45 s each (the product of 60 rows by E and the log-softmaxes),
+5-6 s; the 0.9 GB of lens integers read back (mapped, then divided by 2^16 into the Trace's floats) 1-2 s. DLA and the
+graph then spend 10-15 s in their own numpy (the heads' parts; the linearization), unchanged.
 
 ## Tests and the real model
 

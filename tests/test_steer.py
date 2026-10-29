@@ -164,6 +164,29 @@ def ref_ids(b, steer, start, temp, top_k, seed, n=8, prompt=SPROMPT):
             if e["type"] == "token"]
 
 
+def ref_ids_rows(b, steer, start, temp, top_k, seed, rows, n=8, prompt=SPROMPT):
+    """Row 0's tokens of a rows-row decode by the reference: a two-level head draws row 0's group with the PRNG's
+    element 0 and its token with element rows (tern/intref_head2.py sample), so these differ from the one-row
+    reference's (ref_ids, element 1) when temp > 0; a flat head's are ref_ids'."""
+    if getattr(b.cfg, "groups", None) is None:
+        return ref_ids(b, steer, start, temp, top_k, seed, n, prompt)
+    from chat.engine import steer_at
+    from tern import intref_head2 as H2
+    members = H2.check_groups(b.cfg.groups, b.cfg.V)[2]
+    dec = HD.Decoder(b.cfg, b.par, thr=b.thr, qlevels=b.qlevels, window=b.window)
+    tq = HD.q16(f"{float(temp):.6f}")
+    st = None if steer is None else (steer, start)
+    for i, t in enumerate(prompt):
+        steer_at(dec, st, i)
+        logits = dec.step([t])[0]
+    out = []
+    while len(out) < n:
+        out.append(H2.sample(dec.gl[0], lambda g: logits[members[g]], members, tq, top_k, seed, dec.pos, 0, rows))
+        if len(out) < n:
+            logits = dec.step([out[-1]])[0]
+    return out
+
+
 def tern_ids(cmd, ck, f, start, temp, top_k, seed, dev, n=8, extra=()):
     """Row 0's new ids from hybrid_int_gen with steer=f start=start (f None: unsteered)."""
     st = [] if f is None else [f"steer={f}", f"start={start}"]
@@ -207,7 +230,8 @@ def check_compiled(any_ckpt, gen_exe, tmp_path):
         changed += want != ref_ids(b, None, 0, temp, top_k, seed)
         for dev, extra in devs:
             got = tern_ids([str(gen_exe)], any_ckpt, f, start, temp, top_k, seed, dev, extra=extra)
-            assert got == want, (i, dev, extra)
+            w = ref_ids_rows(b, steer, start, temp, top_k, seed, 33) if extra == ("rows=33",) else want
+            assert got == w, (i, dev, extra)
     assert changed >= 2
 
 

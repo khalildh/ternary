@@ -459,6 +459,71 @@ void rt_kernel_par(int64_t n, int64_t work, void *ctx, void (*fn)(void *ctx, int
                      par_worker);
 }
 
+#ifndef __APPLE__
+// ---- dispatch_apply_f's persistent workers (Linux: tern/rt_platform.h; GCD keeps its own on macOS)
+//
+// Started on first use, one fewer than the call's thread count (the caller is one), and kept: they sleep on a
+// condition variable between calls. One call owns them at a time (pool_owner, a trylock): a call from another
+// thread meanwhile, or nested in one of their items, gets 0 and starts threads of its own, as before. Each item
+// still runs exactly once (rt_apply_run's counter), whichever thread claims it.
+static pthread_mutex_t pool_owner = PTHREAD_MUTEX_INITIALIZER, pool_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t pool_go = PTHREAD_COND_INITIALIZER, pool_done = PTHREAD_COND_INITIALIZER;
+static rt_apply_t *pool_job;
+static _Atomic uint64_t pool_gen;                    // bumped per call
+static size_t pool_slots, pool_active, pool_threads;  // workers still wanted / running the call / started
+static inline void rt_cpu_relax(void) {
+#if defined(__x86_64__)
+    __builtin_ia32_pause();
+#else
+    __asm__ __volatile__("yield");
+#endif
+}
+#define POOL_SPIN_NS 100000  // a worker polls this long for the next call before it sleeps (a wake-up can
+                             // take longer than a kernel on a virtual machine)
+
+static void *pool_worker(void *unused) {
+    (void)unused;
+    uint64_t seen = 0;
+    pthread_mutex_lock(&pool_mu);
+    for (;;) {
+        if (pool_gen == seen) {
+            pthread_mutex_unlock(&pool_mu);
+            for (int64_t t0 = rt_now_ns(); atomic_load_explicit(&pool_gen, memory_order_relaxed) == seen &&
+                                           rt_now_ns() - t0 < POOL_SPIN_NS;)
+                for (int i = 0; i < 64; i++) rt_cpu_relax();
+            pthread_mutex_lock(&pool_mu);
+        }
+        while (pool_gen == seen) pthread_cond_wait(&pool_go, &pool_mu);
+        seen = pool_gen;
+        if (!pool_slots) continue;
+        pool_slots--, pool_active++;
+        rt_apply_t *a = pool_job;
+        pthread_mutex_unlock(&pool_mu);
+        rt_apply_run(a);
+        pthread_mutex_lock(&pool_mu);
+        if (--pool_active == 0) pthread_cond_signal(&pool_done);
+    }
+    return NULL;
+}
+
+int rt_apply_pool(rt_apply_t *a, size_t k) {
+    if (pthread_mutex_trylock(&pool_owner)) return 0;
+    pthread_mutex_lock(&pool_mu);
+    for (pthread_t t; pool_threads + 1 < k && !pthread_create(&t, NULL, pool_worker, NULL); pool_threads++) pthread_detach(t);
+    pool_job = a, pool_slots = k - 1, pool_gen++;
+    pthread_cond_broadcast(&pool_go);
+    pthread_mutex_unlock(&pool_mu);
+    rt_apply_run(a);
+    pthread_mutex_lock(&pool_mu);
+    pool_slots = 0;  // (a worker waking now finds nothing to join; every item is done or running)
+    while (pool_active) pthread_cond_wait(&pool_done, &pool_mu);
+    pool_job = NULL;
+    pthread_mutex_unlock(&pool_mu);
+    pthread_mutex_unlock(&pool_owner);
+    return 1;
+}
+#endif
+
 // Split n units into parts of at least `min` units, at most `max_parts` parts (for item
 // boundaries that depend on the shape only). Returns the units per part.
 int64_t rt_kernel_part(int64_t n, int64_t min, int64_t max_parts) {

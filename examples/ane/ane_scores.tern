@@ -1,0 +1,81 @@
+# The attention score product n_q . n_k on the Apple Neural Engine, driven from tern through Core ML
+# (docs/ane.md "Prototype"): 8 heads x 512 queries x 2048 keys over DH 96, levels -4..4 (the model's KVQ = 4
+# keys and qlevels = 4 queries). Every product and partial sum is an integer of at most 16 * 96 = 1536 in
+# magnitude, so the ANE's fp16 inputs and output hold it exactly; the result is checked against tern's own
+# int64 `@`, element by element.
+#
+#   clang -fobjc-arc -dynamiclib -O2 -framework Foundation -framework CoreML -framework CoreVideo \
+#         -o build/ane/libane_shim.dylib examples/ane/ane_shim.m
+#   uv run python -m tern examples/ane/ane_scores.tern [MODEL] [TMPDIR]     # from the repository root
+#
+# MODEL defaults to examples/ane/scores_h8_q512_k2048.mlpackage (compiled on device by the shim). The tensors go
+# to the shim as .npy files (save_tensor / load_tensor): tern's FFI passes no buffers.
+
+extern "build/ane/libane_shim.dylib" {
+    fn ane_open(path: str, units: int) -> ptr
+    fn ane_error() -> str
+    fn ane_plan_count(path: str, units: int, which: int) -> int
+    fn ane_in_load_npy(h: ptr, i: int, path: str) -> int
+    fn ane_run(h: ptr) -> int
+    fn ane_out_save_npy(h: ptr, path: str) -> int
+    fn ane_close(h: ptr)
+}
+
+let H = 8
+let TQ = 512
+let TK = 2048
+let DH = 96
+
+fn levels(r) {
+    # uniform levels -4..4 from uniform 32-bit integers (rand32: the counter-based PRNG)
+    return cast(floordiv(r * 9, 4294967296) - 4, "int8")
+}
+
+let a = args()
+let model = match len(a) > 0 { true => a[0], _ => "examples/ane/scores_h8_q512_k2048.mlpackage" }
+let tmp = match len(a) > 1 { true => a[1], _ => "build/ane" }
+
+let q = levels(rand32([H, TQ, DH], 1, 0))
+let k = levels(rand32([H, DH, TK], 2, 0))
+assign(q[0][0], 4)                  # the worst cases: query 0 of head 0 against keys 0 and 1, +-1536
+for d in 0..DH {
+    k[0][d][0] = 4
+    k[0][d][1] = -4
+}
+
+let on_ane = ane_plan_count(model, 0, 2)
+if on_ane < 0 {
+    print("ane: no compute plan:", ane_error())
+    exit(2)
+}
+let on_cpu = ane_plan_count(model, 0, 0) + ane_plan_count(model, 0, 1)
+print("ops on the Neural Engine:", on_ane, "elsewhere:", on_cpu)
+
+let h = ane_open(model, 0)
+if ptr_is_null(h) {
+    print("ane: cannot open the model:", ane_error())
+    exit(2)
+}
+save_tensor(tmp + "/ane_q.npy", q)
+save_tensor(tmp + "/ane_k.npy", k)
+if ane_in_load_npy(h, 0, tmp + "/ane_q.npy") != 0 || ane_in_load_npy(h, 1, tmp + "/ane_k.npy") != 0 {
+    print("ane: inputs:", ane_error())
+    exit(2)
+}
+if ane_run(h) != 0 {
+    print("ane: prediction:", ane_error())
+    exit(2)
+}
+let inexact = ane_out_save_npy(h, tmp + "/ane_d.npy")
+ane_close(h)
+let d = cast(load_tensor(tmp + "/ane_d.npy", "int16", 3), "int64")
+let want = cast(q, "int64") @ cast(k, "int64")
+let diff = tsum(tsum(tsum(cast(ne(d, want), "int64"))))
+print("scores:", H * TQ * TK, "not exact:", inexact, "different from tern's @:", diff)
+print("max |d|:", tmax(tmax(tmax(cast(abs(want), "int64")))), "d[0][0][0..2]:", d[0][0][0], d[0][0][1])
+if diff == 0 && inexact == 0 && on_cpu == 0 {
+    print("ANE scores bit-identical")
+} else {
+    print("ANE scores DIFFER")
+    exit(1)
+}
