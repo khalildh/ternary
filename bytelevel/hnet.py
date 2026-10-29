@@ -328,9 +328,9 @@ def bounds(a):
         cut += 1
     sets = {"data": data, **{key_of(o): np.frombuffer(open(o, "rb").read(), np.uint8).astype(np.int32) for o in a.ood}}
     scores = {k: boundary_scores(p, cfg, u) for k, u in sets.items()}
-    if cfg["mode"] == "iso":  # threshold on the training bytes: a chunk start every N bytes on average
+    if cfg["mode"] == "iso":  # threshold on the training bytes: a chunk start every --bpc (default N) bytes on average
         tr = scores["data"][:cut]
-        thr = float(np.quantile(tr[np.isfinite(tr)], 1 - 1 / cfg["N"]))
+        thr = float(np.quantile(tr[np.isfinite(tr)], 1 - 1 / (a.bpc or cfg["N"])))
     else:
         thr = 0.5
     out = {k: (s >= thr).astype(np.uint8) for k, s in scores.items()}
@@ -363,6 +363,7 @@ def main():
     b.add_argument("--data", required=True)
     b.add_argument("--ood", nargs="*", default=[])
     b.add_argument("--out", required=True)
+    b.add_argument("--bpc", type=float, help="iso: bytes per chunk on the training bytes (default N); e.g. a frozen set's rate")
     a = ap.parse_args()
     train(a) if a.cmd == "train" else bounds(a)
 
