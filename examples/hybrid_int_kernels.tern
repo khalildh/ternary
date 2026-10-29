@@ -1681,6 +1681,131 @@ gpu kernel cgate(PC: buf[int32], C8: buf[int8], N: uint32, F: uint32, mode: int6
     }
 }
 
+# the polynomial gate (codegate poly:A; tern/intref_hybrid.py poly_g): of the half-row at o of P (F values), Rn =
+# 2^62 / n0 (n0 = isqrt(sum p^2 + 4295)); t = rshr(rshr(p Rn, 34) kf, 32) (Q20: a sqrt(F) p / n0; kf = a sqrt(F) Q24)
+gpu fn poly_rn(P: buf[int32], o: uint32, F: uint32) -> int64 {
+    let ss = int64(0)
+    for j in uint32(0)..F {
+        let p = int64(P[o + j])
+        ss = ss + p * p
+    }
+    return udiv(bit_shl(int64(1), 62), isqrt64(ss + 4295))
+}
+gpu fn poly_tq(p: int64, Rn: int64, kf: int64) -> int64 { return rshr(rshr(p * Rn, 34) * kf, 32) }
+gpu fn poly_gv(p: int64, Rn: int64, kf: int64) -> int64 { return p + rshr(p * poly_tq(p, Rn, kf), 20) }
+
+# poly pre, a thread per (row n, half h): PP := PC (the raw p), PC := g = clamp(p + rshr(p t, 20), +-pmax) (then the
+# codes kernel on PC)
+gpu kernel cpoly(PC: buf[int32], PP: buf[int32], N: uint32, F: uint32, kf: int64, pmax: int64,
+                 SAT: buf[atomic_uint32]) group 64 {
+    let g = global_id()
+    let ns: uint32 = 0
+    if g < N * 2 {
+        let o = g * F
+        let Rn = poly_rn(PC, o, F)
+        for j in uint32(0)..F {
+            let p = int64(PC[o + j])
+            let v = poly_gv(p, Rn, kf)
+            ns = ns + clampn(v, pmax)
+            PP[o + j] = int32(p)
+            PC[o + j] = int32(clamp(v, 0 - pmax, pmax))
+        }
+    }
+    add_cnt(SAT, 1, ns)
+}
+
+# poly post: the codes kernel's outputs from g of each row of PC (PC unchanged): c8 the absmax levels of g, NC = n0
+# (the raw p's norm), AC = (max |g| << 32) / (cq n0), AXY, A2 (tern/intref_hybrid.py codes_n0)
+gpu kernel pcodes(PC: buf[int32], C8: buf[int8], AC: buf[int64], NC: buf[int64], AXY: buf[int64], A2: buf[int64],
+                  N: uint32, F: uint32, sqd: int64, cq: int64, kf: int64, pmax: int64, SAT: buf[atomic_uint32]) group 64 {
+    let acs = local("int64", 2)
+    let n = global_id()
+    let ns: uint32 = 0
+    if n < N {
+        for h in uint32(0)..2 {
+            let o = n * 2 * F + h * F
+            let ss = int64(0)
+            for j in uint32(0)..F {
+                let p = int64(PC[o + j])
+                ss = ss + p * p
+            }
+            let n0 = isqrt64(ss + 4295)
+            let Rn = udiv(bit_shl(int64(1), 62), n0)
+            let m = int64(0)
+            for j in uint32(0)..F {
+                let v = poly_gv(int64(PC[o + j]), Rn, kf)
+                ns = ns + clampn(v, pmax)
+                m = max(m, abs(clamp(v, 0 - pmax, pmax)))
+            }
+            let R = select(m != 0, udiv(bit_shl(cq, 32), m), 0)
+            for j in uint32(0)..F {
+                let v = clamp(poly_gv(int64(PC[o + j]), Rn, kf), 0 - pmax, pmax)
+                let a = bit_shr(abs(v) * R + bit_shl(int64(1), 31), 32)
+                C8[o + j] = int8(select(v < 0, 0 - a, a))
+            }
+            let ac = udiv(bit_shl(m, 32), cq * n0)
+            NC[2 * n + h] = n0
+            AC[2 * n + h] = ac
+            acs[h] = ac
+        }
+        let axy = rshr(acs[0] * acs[1], 24)
+        AXY[n] = axy
+        A2[n] = rshr(axy * sqd, 14)
+    }
+    add_cnt(SAT, 1, ns)
+}
+
+# poly's backward per (row n, half h) (tern/intref_hybrid.py poly_bwd), DP in place at the raw p in P: v = dg + rshr(dg
+# 2t, 20), with full (pre) minus rshr(t mu, 20), mu = rshr(sum rshr(dg, kk) rshr(xh^2, 28), 28 - kk); saturated
+gpu kernel dpoly(DP: buf[int32], P: buf[int32], N: uint32, F: uint32, kf: int64, full: int64,
+                 SAT: buf[atomic_uint32]) group 64 {
+    let g = global_id()
+    let ns: uint32 = 0
+    if g < N * 2 {
+        let o = g * F
+        let Rn = poly_rn(P, o, F)
+        let mu = int64(0)
+        if full != 0 {
+            let gmax = int64(0)
+            for a in uint32(0)..F { gmax = max(gmax, abs(int64(DP[o + a]))) }
+            let kk = max(bitlen(uint64(gmax)) - 24, 0)
+            let ss = int64(0)
+            for a in uint32(0)..F {
+                let xh = rshr(int64(P[o + a]) * Rn, 34)
+                ss = ss + rshr(int64(DP[o + a]), kk) * rshr(xh * xh, 28)
+            }
+            mu = rshr(ss, 28 - kk)
+        }
+        for a in uint32(0)..F {
+            let d = int64(DP[o + a])
+            let t = poly_tq(int64(P[o + a]), Rn, kf)
+            let v = d + rshr(d * (2 * t), 20)
+            if full != 0 { v = v - rshr(t * mu, 20) }
+            ns = ns + clampn(v, 2147483647)
+            DP[o + a] = int32(clamp(v, -2147483647, 2147483647))
+        }
+    }
+    add_cnt(SAT, 0, ns)
+}
+
+# leaky pre (codegate leaky; tern/intref_hybrid.py leaky_g): PC[g] := p - rshr(p u, 16) where p <= 0
+gpu kernel cleaky(PC: buf[int32], n: uint32, u: int64) group 256 {
+    let g = global_id()
+    if g >= n { return }
+    let p = int64(PC[g])
+    if p <= 0 { PC[g] = int32(p - rshr(p * u, 16)) }
+}
+
+# leaky's backward (leaky_bwd): DP[g] := d - rshr(d u, 16) where the gated PC[g] <= 0
+gpu kernel dleaky(DP: buf[int32], PC: buf[int32], n: uint32, u: int64) group 256 {
+    let g = global_id()
+    if g >= n { return }
+    if PC[g] <= 0 {
+        let d = int64(DP[g])
+        DP[g] = int32(d - rshr(d * u, 16))
+    }
+}
+
 # X[g] := 0 where M[g] = 0 (the gate's masks: PC off the flags in C8; post: DP off the zero codes)
 gpu kernel zero_where8(X: buf[int32], M: buf[int8], n: uint32) group 256 {
     let g = global_id()

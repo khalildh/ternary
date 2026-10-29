@@ -112,11 +112,12 @@ def rope_glob_of(d):
 def codegate_of(d):
     """A run trained with the sparse gate on the codes (examples/hybrid_int_train.tern codegate=): [mode, K, pos]
     from codegate.npy in the checkpoint directory d or its run directory (the checkpoint's first); None without one
-    (off). The Decoder and train_logits read it as cfg.codegate (H.gated_codes)."""
+    (off). With a ramp (codegate_ramp=: [mode, K, pos, U, R, t0]) [mode, K, pos, U], U the strength (Q16) the
+    checkpoint's file records. The Decoder and train_logits read it as cfg.codegate (H.gated_codes)."""
     d = os.path.abspath(str(d))
     for f in (os.path.join(d, "codegate.npy"), os.path.join(os.path.dirname(d), "codegate.npy")):
         if os.path.exists(f):
-            g = [int(x) for x in np.load(f).reshape(-1)[:3]]
+            g = [int(x) for x in np.load(f).reshape(-1)[:4]]
             return g if g[0] else None
     return None
 
