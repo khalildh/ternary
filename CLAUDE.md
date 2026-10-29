@@ -119,7 +119,8 @@ ternary-weight LLMs, on Apple Silicon. Background and goals: `ternary_project_br
   worktree has none: use it instead of hardcoding `/Volumes/...`), `tokens.py` (the corpus tokenizer, chat
   rendering, prompts; `chat/prompts.py` re-exports it), `corpus.py` (the corpus layout, `--corpus`, `TokenStream`;
   `phase0/data.py` re-exports it). `docs/organization.md`: how the repo is organized and the planned moves.
-- `scripts/` — `check.py` and tools run as scripts; `scripts/research*/`: one-off measurement scripts behind docs.
+- `scripts/` — `check.py` and tools run as scripts; `scripts/research*/`: one-off measurement scripts behind docs
+  (`scripts/research_ct/`: the speedup-idea checks of `docs/research_ct_speedups.md`).
 - `tests/` — pytest (parallel via xdist). `scripts/check.py` — pre-merge check.
   `benchmarks/history.jsonl` — check history (union merge driver).
 - `data/`, `runs/`, `build/` — large local artifacts, git-ignored. **Never commit them.**
