@@ -54,11 +54,21 @@
 #   rope_glob=full|partial|none rope_glob_theta=N  the global heads' RoPE (docs/integer_hybrid.md "Positions on the
 #                             global heads"); default: the checkpoint's rope_glob.npy (written by hybrid_int_train
 #                             rope_glob=), else full 10000 (the run's tables on every head)
-#   prefill=128               the batched prefill on the GPU: the prompt in chunks of that many positions, each chunk's
-#                             rows in one pass (the same integers as one step per token); prefill=0: one step per token
-#   attn=recompute            the batched prefill's attention without stored scores: three passes over the keys, each
-#                             recomputing them (the same integers; docs/integer_hybrid.md "Recomputed attention");
-#                             (the default); attn=stored stores them; rcw=N (tests) its elements per threadgroup
+#   prefill=1024              the batched prefill on the GPU (128 with attn=stored / recompute): the prompt in chunks of
+#                             that many positions, each chunk's rows in one pass (the same integers as one step per
+#                             token); prefill=0: one step per token
+#   attn=fast                 the batched prefill's attention (the default): the scores computed once and kept as
+#                             int32 per head class, the local heads over their windows only (examples/hybrid_int_kernels
+#                             .tern ps_*; the same integers); its buffers at most fast_mb=640 MB (they size the
+#                             chunk: prefill= halved until they fit). attn=recompute: no stored scores, three passes
+#                             over the keys, each recomputing them (docs/integer_hybrid.md "Recomputed attention");
+#                             attn=stored: int64 scores of every head; rcw=N (tests) recompute's elements per threadgroup
+#   kv_save=PRE               after the prompt (and before sampling), the cache of every position fed into PRE_*.npy
+#                             (examples/hybrid_int_decode.tern save_cache: PRE_meta, PRE_ids, per layer the levels and
+#                             scales); kv_load=PRE: start from such a cache (a decoder with the options it was saved
+#                             with, tmax at least its positions), the prompt (ids=, at least one token) its document's
+#                             continuation: the same tokens as one run on the whole text, the document not prefilled
+#                             again (docs/long_context.md "Saving the cache")
 #   dump=PREFIX               (tests) feed the prompt (as the prompt of a generation), save the last position's logits
 #                             (PREFIX_last.npy) and the cache (PREFIX_{k,v}{c,w,s}L.npy per layer L), no sampling
 #   kvpack=1                  (tests) the GPU cache of words with 4-bit levels (8 per int32 word: KVQ <= 7, DH a multiple
@@ -206,7 +216,12 @@ if opt("idsfile", "") != "" {
 let L = len(prompt)
 let FED = L                                         # positions fed (score: the last token is only a target)
 if opt("score", "") != "" | opt("scan", "") != "" { FED = L - 1 }
+let KVL = opt("kv_load", "")
+let KVS = opt("kv_save", "")
+let KV0 = [0]                                       # (kv_load) the cache's positions
+if KVL != "" { KV0[0] = load_tensor(KVL + "_meta.npy", "int64", 1)[1] }
 if FED > TMAX { panic(format("the prompt ({} tokens) is longer than the context ({})", L, TMAX)) }
+if KV0[0] + FED > TMAX { panic(format("the prompt ({} tokens) after a cache of {} is longer than the context ({})", L, KV0[0], TMAX)) }
 
 # quantized queries: qlevels= (default: a checkpoint trained with them, CKPT/qlevels.npy = [L] or its run's, written by
 # hybrid_int_train qlevels=L; else 0)
@@ -237,10 +252,16 @@ if WO == "0" | WO == "" {
 } else {
     Dec.set_window(c, load_tensor(WO, "int64", 1))
 }
-let ATTN = opt("attn", "recompute")
-if ATTN != "stored" & ATTN != "recompute" { panic(format("attn={}: stored or recompute", ATTN)) }
+let ATTN = opt("attn", "fast")
+if ATTN != "stored" & ATTN != "recompute" & ATTN != "fast" { panic(format("attn={}: fast, stored or recompute", ATTN)) }
 let RC = 0
 if ATTN == "recompute" { RC = 1 }
+if ATTN == "fast" { RC = 2 }
+if opt("fast_mb", "") != "" { Dec.set_fast_mb(parse_int(opt("fast_mb", ""))) }
+if opt("ps_rep", "") != "" {                         # (timing) launches of ps_qk, ps_st, ps_pv per pass
+    let r = ids_of(opt("ps_rep", ""))
+    Dec.set_ps_rep(r[0], r[1], r[2])
+}
 # the RoPE tables: rope_int= (default: the checkpoint's ropeint.npy, CKPT/ropeint.npy or its run's, [0] written by
 # hybrid_int_train rope_int=0: libm's; else 1, the integer tables)
 let RIK = [1]
@@ -293,7 +314,9 @@ if DK[0] >= 0 & MASK_ID != DK[0] {
 if (DIFF | DRAFT) & DK[0] < 0 & opt("mask_id", "") == "" & opt("stream", "0") != "1" {
     print(format("note: {} has no diffusion.npy (a run older than it): mask id 7 assumed; pass mask_id= (runs/next6: 8)", CK))
 }
-let D = Dec.new_opts(CY, P, R, TMAX, GPU, [YARN, QL, parse_int(opt("prefill", str(Dec.PREFILL))), RC, ET, DB, RI, PB])
+let PFD = [Dec.PREFILL]                            # (attn=fast: chunks of 1024 by default, as its buffers allow)
+if RC == 2 { PFD[0] = 1024 }
+let D = Dec.new_opts(CY, P, R, TMAX, GPU, [YARN, QL, parse_int(opt("prefill", str(PFD[0]))), RC, ET, DB, RI, PB])
 # the tables and probabilities behind every number printed (the score / check / metrics lines' tail)
 let RDESC = [""]
 fn rope_desc() -> str {
@@ -342,6 +365,11 @@ if opt("scan", "") != "" {
     save_tensor(pre + "_loss.npy", sc.loss)
     save_tensor(pre + "_greedy.npy", sc.greedy)
     save_tensor(pre + "_stats.npy", sc.stats)
+    if KVS != "" {                                  # (kv_save) the window's cache: its first L - 1 ids
+        let fed = []
+        for i in 0..L - 1 { push(fed, prompt[i]) }
+        Dec.save_cache(D, KVS, tensor(fed, "int64"))
+    }
     print(format("scan {} positions: mean loss {} (Q16 {}; {} ms, device {}){}", L - 1, float(tsum(sc.loss)) / 65536.0 /
                  float(L - 1), tsum(sc.loss), (t1 - t0) / 1000000, env("TERN_DEVICE"), rope_desc()))
     exit(0)
@@ -521,11 +549,27 @@ if opt("dist", "") != "" {
 let on_gpu = Dec.gpu_samples(D, temp, top_k)
 if c.NG > 0 & on_gpu { Dec.set_lazy(D, true) }     # (dn_head2 scores what it needs)
 let t0 = clock_ns()
+# kv_load=PRE: the cache of a document fed before (Dec.load_cache), the prompt its continuation (at least one token)
+let ids0 = []
+if KVL != "" {
+    if L < 1 { panic("kv_load: the prompt continues the cached document: at least one token") }
+    for i in to_ints(Dec.load_cache(D, KVL)) { push(ids0, i) }
+}
+let load_ms = ms(t0)
 let feed = []
 for t in 0..L { push(feed, row_ids(prompt[t])) }
 let lg = Dec.feed(D, feed)
 let prefill_ms = ms(t0)
 if stream { print(format("prefill {} {}", L, prefill_ms)) }
+if KVL != "" & -stream { print(format("kv_load {} positions from {} ({} ms)", len(ids0), KVL, load_ms)) }
+# kv_save=PRE: the cache after the prompt (and a loaded one's document) for a later kv_load (Dec.save_cache)
+if KVS != "" {
+    let all = ids0
+    for t in prompt { push(all, t) }
+    let ts = clock_ns()
+    Dec.save_cache(D, KVS, tensor(all, "int64"))
+    if -stream { print(format("kv_save {} positions to {} ({} ms)", len(all), KVS, ms(ts))) }
+}
 
 let outs = []
 for r in 0..R { push(outs, []) }

@@ -101,6 +101,101 @@ overflowed its 1024-entry score buffer (65 / 44 / 27 tokens/s, wrong output). `r
 apparent 9× slowdown measured earlier was GPU contention with another job). Prefill runs one decode step per prompt
 token (batched prefill: in progress).
 
+## GPU prefill (attn=fast) to 256K
+
+`hybrid_int_gen`'s default batched-prefill attention since 2026-10-28 (`attn=fast`;
+`examples/hybrid_int_kernels.tern` `ps_qk` / `ps_st` / `ps_pv` / `ps_out`, `examples/hybrid_int_decode.tern`
+`ps_attn`). It produces the same integers as `attn=recompute` and `attn=stored`, and so the same integers as the
+step-by-step decoder. What changed:
+
+- **The scores are computed once**, not three times. They are kept as int32 (clamped to ±(2³¹−1)). `ps_st` checks
+  the query's maximum m: a clamped score is exact for every reader when m ≤ 2³¹−1 and m ≥ −(2³¹−1) + 1862466. Outside
+  that range the run stops with `gpu_fail(7)` and does not return a different number.
+- **Work is split by head class.** A layer's global heads cover every key chunk. Its local heads cover only the
+  chunks of their sinks and windows, so no threadgroup is spent on a skipped chunk. `G` heads run per pass; G is
+  sized so the buffers stay within `fast_mb` (default 640 MB), below the GPU batch's 1 GB sync threshold.
+- **P·v̂ is summed over at most 32 key splits per query**, not over one partial per 256 keys. That partial-sum
+  traffic and `pf_out`'s per-chunk loop are what made the old prefill grow faster than T² at 256K.
+- **`ps_qk` takes q as one float32 piece** instead of two half pieces. The accumulators are flushed according to the
+  block's largest |q|, which keeps the matrix units exact. A threadgroup covers 64 queries and loops over its split's
+  chunks; the next tile's key words and scales are fetched during the current tile's products.
+- **`ps_st` writes e_j = iexp(S_j − m) over S_j**, so `ps_pv` computes no exponential. It also writes
+  emin = ⌈⌈Ss/2⌉ / 2^hb⌉: p_j > 0 exactly when e_j ≥ emin, so `ps_pv` skips the division below it.
+- **`ps_pv`'s division** (`pdiv`) uses an int32 / float32 estimate corrected to the exact quotient, with no 64-bit
+  conversions. A simdgroup's tile with every p = 0 skips the products. The p·s′ pieces are 19 − ⌈log₂ KVQ⌉ bits
+  wide. There is one threadgroup barrier per tile, and the next tile's e_j, scales and words are fetched during the
+  current tile's products.
+
+The scan's integers match the old prefill:
+
+- 2K, 16K and 32K: the loss and greedy arrays are equal element by element.
+- 32K: `scripts/research/ctx256k_gpu.py` (pbits 15, three windows, stats 1024) writes a JSON whose buckets, passkeys
+  and every head's rounding statistics equal `runs/ctx256k/next6-l8_T32768_yarn32768_gpu.json`.
+- 256K: the passkey log-p, the greedy tokens and every bucket match the earlier run to the digits it recorded. That
+  run's per-position arrays were not kept, so this comparison is not element by element.
+
+Tests: `tests/test_hybrid_decode.py` `test_fast_prefill` (with an interpreter variant), `test_head2_decode.py`
+`test_scan`, and `test_hybrid_window.py` `test_fast_prefill_windows` (1100 positions, 3 sinks, one head per pass).
+
+Timings: next6-l8, rope=yarn, pbits=auto, one window (depth 50), M4 Pro with 20 GPU cores, no other GPU job running.
+Prefill is the scan, with the trainer's head on every row. Decode is 64 greedy tokens after `kv_load` of the scan's
+cache. The reference is `scripts/research/ctx256k_mlx_ref.py`: random weights with the same shapes in float16 MLX,
+`mx.fast.scaled_dot_product_attention` (fused), chunks of 4096, global K/V for the whole context and local K/V for
+the window only.
+
+| context | prefill before (recompute) | attn=fast (first) | attn=fast (now) | MLX fp16 | decode tern | MLX decode | peak memory (prefill / decode) |
+|---|---|---|---|---|---|---|---|
+| 32K | 22.5 s | 8.7 s | 7.8 s | 3.6 s | 5.6 ms/token | 6.2 ms | 2.4 / 2.3 GB |
+| 64K | 88 s | 29.3 s | 25.8 s | 9.5 s | | 10.0 ms | 3.2 GB |
+| 128K | | 117 s | | 29.7 s | 16 ms/token | 15.0 ms | 6.9 / 5.4 GB |
+| 256K | ~2340 s | 441 s | 382 s | 101 s | 31 ms/token | 27.7 ms | 9.7 / 9.4 GB |
+
+The "first" column is the version that introduced attn=fast; "now" adds the kernel work in the per-kernel table below.
+Both give the same integers. The 32K, 64K and 256K scans' loss and greedy arrays are equal element by element, and the
+32K driver JSON is identical. At 64K and 256K the peak memory of "now" is measured without `kv_save`.
+
+Per kernel at 32K, measured with `ps_rep=` (a kernel's second launch in the batch costs the extra time):
+
+| | `ps_qk` | `ps_pv` | `ps_st` + everything else | total |
+|---|---|---|---|---|
+| attn=fast (first) | 2.09 s | 3.86 s | 0.72 + 2.05 s | 8.72 s |
+| attn=fast (now) | 1.91 s | 3.10 s | 2.76 s | 7.77 s |
+
+`ps_st` now writes e_j, so a second launch is not idempotent and it can't be timed alone; it was 0.5–0.7 s before.
+
+- **Prefill:** 3.4× (64K) to 6× (256K) faster than recompute, and 2.2× (32K) to 3.8× (256K) slower than the
+  float16 reference.
+- **Where the gap comes from:** exact integer attention does about 3 matrix-unit products per score (q·k plus 2–3
+  pieces of p·s′) against MLX's 2, and makes three passes over the stored scores. With `examples/ps_attn_bench.tern`
+  (the kernels alone on synthetic data):
+  - `ps_qk`: about half is the products. The other half is the epilogue (the int64 score expression and the stores,
+    about 20%) and the key staging and barriers.
+  - `ps_pv`: about 60% is the piece loop. That loop runs at about 3.4 TFLOPS in isolation, limited by its B-fragment
+    loads from threadgroup memory. The exact division was about 30% before `pdiv` and `ps_st`'s e_j.
+- **Tried and dropped** (same integers, no gain at 32K / 64K):
+  - `ps_qk` with 16 queries per simdgroup, or 128 per threadgroup.
+  - Keys read as a float32 copy straight from device memory instead of staged.
+  - Twelve or four independent P·v̂ accumulators.
+  - Skipping whole 256-key chunks where every p is 0 (exact through iexp's prefix maximum).
+- **Decode** is unchanged by this work (the matrix-vector step, `attn_split`). It is already at the float16
+  reference's per-token speed: it reads 4-bit K/V, against MLX's 16-bit K/V.
+
+### Saving the cache
+
+`kv_save=PRE` (after the prompt, or after a `scan=`) writes the cache to `PRE_*.npy`: per layer, the levels as
+stored and the scales, plus `PRE_ids.npy` and a meta vector. `kv_load=PRE` starts a decoder from that cache; the
+prompt (at least one token) is the document's continuation. `examples/hybrid_int_decode.tern` `save_cache` /
+`load_cache` check the shapes, KVQ, packing, pbits and the RoPE tables' rows for the cached positions; tmax may
+differ. The tokens equal one uninterrupted run, greedy and sampled, on CPU and GPU (`test_kv_reload`). At 256K the
+cache is 2.6 GB and loads in 6.6 s, against 441 s to prefill. The chat engine uses it when `TERN_HYBRID_KVCACHE=DIR`
+is set (`chat/engine.py` `HybridBackend`): a prompt that extends a saved one loads that cache and feeds only the
+rest, and prompts of at least `TERN_HYBRID_KVCACHE_MIN` tokens (default 4096) save their own (`test_chat_kv_cache`).
+
+```sh
+./build/hybrid_int_gen runs/next6-l8/step_03973 idsfile=doc.npy tmax=262224 pbits=23 rope=yarn yarn=262144 n=0 kv_save=/tmp/doc
+./build/hybrid_int_gen runs/next6-l8/step_03973 ids=... tmax=262224 pbits=23 rope=yarn yarn=262144 kv_load=/tmp/doc n=64
+```
+
 ## Fine-tuning at 4k (training)
 
 The integer trainer trains windows up to 8192 exactly (docs/integer_hybrid.md "Long windows": the bounds, dK̂'s exact

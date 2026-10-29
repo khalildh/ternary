@@ -429,12 +429,34 @@ class HybridBackend:
         same positions as HybridRefBackend's when the prompt's start is cut to fit the context)."""
         cut = max(0, len(prompt) - (self.info["max_len"] - 1))
         prompt = list(prompt)[cut:]
-        argv = [*self.cmd, self.model_path, "ids=" + ",".join(map(str, prompt)), f"n={params.max_new}",
+        fed, kv = self._kv_cache(prompt) if steer is None or not steer[0] else (prompt, [])
+        argv = [*self.cmd, self.model_path, "ids=" + ",".join(map(str, fed)), f"n={params.max_new}",
                 f"temp={float(params.temp):.6f}", f"topk={params.top_k}", f"seed={hybrid_seed(params)}",
-                "stop=" + (",".join(map(str, params.stop)) or "-1"), "stream=1", *self.sparse, *self.extra]
+                "stop=" + (",".join(map(str, params.stop)) or "-1"), "stream=1", *self.sparse, *self.extra, *kv]
         if steer is None or not steer[0]:
             return run_stream(self.name, self.compiled, argv, cancel)
         return self._steered(argv, steer, cut, cancel)
+
+    def _kv_cache(self, prompt):
+        """TERN_HYBRID_KVCACHE=DIR: prefill a long document once (hybrid_int_gen kv_save / kv_load; docs/long_context.md
+        "Saving the cache"). The longest cache saved in DIR (for this checkpoint and these options) whose ids are a
+        proper prefix of the prompt is loaded and only the rest fed; a prompt of at least TERN_HYBRID_KVCACHE_MIN
+        tokens (default 4096) saves its own cache for the next turn. Returns (the ids to feed, the extra options)."""
+        root = os.environ.get("TERN_HYBRID_KVCACHE", "")
+        if not root:
+            return prompt, []
+        key = hashlib.sha1(f"{self.model_path}:{' '.join(self.sparse + self.extra)}".encode()).hexdigest()[:12]
+        d = Path(root) / key
+        d.mkdir(parents=True, exist_ok=True)
+        best, fed, kv = 0, prompt, []
+        for f in d.glob("*_ids.npy"):
+            ids = np.load(f)
+            n = len(ids)
+            if best < n < len(prompt) and list(ids) == prompt[:n]:
+                best, fed, kv = n, prompt[n:], [f"kv_load={str(f)[:-len('_ids.npy')]}"]
+        if len(prompt) >= int(os.environ.get("TERN_HYBRID_KVCACHE_MIN", "4096")) and len(prompt) > best:
+            kv.append(f"kv_save={d / hashlib.sha1(np.asarray(prompt, np.int64).tobytes()).hexdigest()[:16]}")
+        return fed, kv
 
     def _steered(self, argv, steer, cut, cancel):
         cfg = np.load(Path(self.model_path).parent / "cfg.npy")
