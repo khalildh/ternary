@@ -6770,6 +6770,83 @@ gpu kernel pf_out(PART: buf[int64], O: buf[int32], SAT: buf[atomic_uint32], R: u
     add_cnt(SAT, 1, ns)
 }
 
+# The rounding statistics of a stored-scores chunk's probabilities (examples/hybrid_int_decode.tern scan; measurement
+# only, nothing reads them back into the model): a threadgroup per (word w of 4 elements, query t, u H + h) of a global
+# head (W(l, h) = 0; a local head's threadgroups return), over the query's keys j <= p0 + t, from pf_sm's m, Ss (MS)
+# and the scores SB: e_j = iexp(S_j - m), p_j = ((e_j << N) + Ss / 2) // Ss (N = pb, as pf_pv), r_j = e_j 2^N / Ss;
+# into STF[(so + g C + t) 2 DH + {0, DH} + 4 w + i] the float32 sums sum_j r_j v^_j and sum_j (r_j - p_j) v^_j (the
+# unrounded O* and O* - O; r_j - p_j = ((e_j << N) - p_j Ss) / Ss from the exact remainder) of the word's 4 elements
+# (v^ = n s', in key order per thread, the 256 threads' sums in thread order), and (w = 0) into STI[4 (so + g C + t) +
+# {0, 1, 2, 3}] sum_j p_j, sum_j e_j [p_j = 0], #{p_j > 0}, Ss
+gpu kernel pf_stat(SB: buf[int64], MS: buf[int64], VW: buf[int32], VS: buf[int32], STF: buf[float32], STI: buf[int64],
+                   R: uint32, p0: uint32, C: uint32, H: uint32, DH: uint32, TM: uint32, pk: uint32, WB: buf[int64],
+                   wo: uint32, pb: uint32, so: uint32) group 256 {
+    let Fs = shared("float32", 2048)
+    let r1 = shared("int64", 8)
+    let r2 = shared("int64", 8)
+    let r3 = shared("int64", 8)
+    let acc = local("float32", 8)
+    let w = group_id(0)
+    let t = group_id(1)
+    let g = group_id(2)
+    let u = floordiv(g, H)
+    let h = floormod(g, H)
+    if WB[wo + h] != 0 { return }
+    let HW = floordiv(DH, 4)
+    let RW = H * HW
+    let i = local_index()
+    let gq = uint64(g) * uint64(C) + uint64(t)
+    let m = MS[2 * gq]
+    let ss = MS[2 * gq + 1]
+    let fs = float32(ss)
+    let hs = bit_shr(ss, 1)
+    let ls0 = select(pk == 0, int32(24), int32(12))
+    let lst = select(pk == 0, int32(8), int32(4))
+    let lr = select(pk == 0, int32(24), int32(28))
+    let sp = int64(0)
+    let s0 = int64(0)
+    let nz = int64(0)
+    let L = p0 + t + 1
+    let j = i
+    while j < L {
+        let e = iexp(SB[gq * uint64(TM) + uint64(j)] - m)
+        let en = bit_shl(e, int64(pb))
+        let p = divq(en + hs, ss)
+        let ex = float32(en) / fs
+        let fr = float32(en - p * ss) / fs
+        let row = uint64(j) * uint64(R) + uint64(u)
+        let vs = float32(VS[row * uint64(H) + uint64(h)])
+        let vv = kvh(VW, row * uint64(RW) + uint64(h * HW + w), pk)
+        for k in uint32(0)..4 {
+            let v = float32(bit_shr(bit_shl(vv, ls0 - int32(k) * lst), lr)) * vs
+            acc[k] = acc[k] + ex * v
+            acc[4 + k] = acc[4 + k] + fr * v
+        }
+        sp = sp + p
+        s0 = s0 + select(p == 0, e, int64(0))
+        nz = nz + select(p > 0, int64(1), int64(0))
+        j = j + 256
+    }
+    for k in uint32(0)..8 { Fs[k * 256 + i] = acc[k] }
+    sp = red_sum(sp, r1)
+    s0 = red_sum(s0, r2)
+    nz = red_sum(nz, r3)
+    if i < 8 {
+        let s = float32(0.0)
+        for q in uint32(0)..256 { s = s + Fs[i * 256 + q] }
+        let k = floormod(i, 4)
+        let half = floordiv(i, 4)
+        STF[(uint64(so) + gq) * uint64(2 * DH) + uint64(half * DH + 4 * w + k)] = s
+    }
+    if i == 0 & w == 0 {
+        let o = 4 * (uint64(so) + gq)
+        STI[o] = sp
+        STI[o + 1] = s0
+        STI[o + 2] = nz
+        STI[o + 3] = ss
+    }
+}
+
 # Dst[i] = S[off + i] (i < n): the prefill's last rows into the decoder's buffers
 gpu kernel pf_copy(S: buf[int32], Dst: buf[int32], off: uint32, n: uint32) group 256 {
     let i = global_id()
