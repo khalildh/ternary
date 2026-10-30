@@ -201,14 +201,14 @@ def test_compiled_cuda_bit_identical(tmp_path, exe, cfg, steps):
 
 def test_shape_bounds():
     """The spec's bounds (tern/intref_hybrid.Cfg's proofs) admit the 1024-token d768 model (and its long windows up to
-    8192, tests/test_hybrid_long.py) and refuse what they don't cover."""
+    32768, tests/test_hybrid_long.py) and refuse what they don't cover."""
     IH.Cfg(32768, 768, 12, 8, 80, 4, 4, 1024)
     IH.Cfg(32768, 1024, 12, 8, 90, 4, 16, 1024)
     IH.Cfg(32768, 768, 12, 8, 80, 4, 4, 4096)
     IH.Cfg(131072, 768, 12, 8, 80, 4, 4, 1024)                         # (V <= 2^17; two-level: tests/test_vocab_3_11.py)
-    for bad in ([32768, 768, 12, 8, 80, 4, 1, 16384], [32768, 1536, 12, 12, 80, 4, 4, 1024],
+    for bad in ([32768, 768, 12, 8, 80, 4, 1, 65536], [32768, 1536, 12, 12, 80, 4, 4, 1024],
                 [32768, 768, 12, 8, 96, 4, 4, 1024], [131073, 768, 12, 8, 80, 4, 4, 1024],
-                [32768, 768, 12, 8, 80, 4, 32, 1024]):
+                [32768, 768, 12, 8, 80, 4, 64, 1024]):
         with pytest.raises(AssertionError):
             IH.Cfg(*bad)
 
