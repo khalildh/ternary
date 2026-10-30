@@ -85,6 +85,8 @@ ternary-weight LLMs, on Apple Silicon. Background and goals: `ternary_project_br
   `bilinear/` — the triadic FFN as a bilinear form: input-free M_u = reshape(u^T C) SVDs, exact integer pair
   attribution, C's spectra, ablation validation, token atlas + `word` query, SAE/transcoder concept map
   (`python -m bilinear`, numpy CPU; `docs/bilinear.md`).
+  Multi-token prediction heads, plain and Soft-MTP: `tern/intref_mtp.py` (spec), `examples/hybrid_int_mtp.tern` (CPU
+  trainer, eval, greedy self-speculative acceptance; `docs/soft_mtp.md`).
   `grow/` — exact, function-preserving growth of an integer hybrid checkpoint (more layers, wider FFN; `docs/grow.md`).
   Low-rank adapters on the integer hybrid: `lora=R` (`tern/intref_hybrid.py` `Trainer(lora=)`, `lora_*` in
   `examples/hybrid_int_model.tern`), `bake` (merge into the base); `docs/lora.md`, `scripts/research_lora/`.

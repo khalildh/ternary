@@ -399,7 +399,7 @@ if mode == "train" {
             acc[1] = 0
             for k in 0..K { accm[k] = 0 }
         }
-        if (every > 0 & (s + 1) % every == 0) | s + 1 == steps {
+        if (every > 0 && (s + 1) % every == 0) || s + 1 == steps {
             let ln = val_line(M, s + 1, vpath, enb)
             print(ln)
             log = log + ln + "\n"
