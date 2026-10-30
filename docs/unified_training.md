@@ -131,7 +131,29 @@ evaluation goes larger still.
 - **Evaluation**, after every round: pass@1 and pass@8 on 100 held-out tasks at sizes 1..3 (base) and 100 at sizes
   4..5 (extended), and the traces' val loss (retention).
 
-RESULTS_PLACEHOLDER
+pass@1 / pass@8 on 100 held-out tasks each (temperature 1, 8 samples), and the traces' val loss (nats):
+
+| round | staged base | staged ext | staged traces loss | unified base | unified ext | unified traces loss |
+|---:|---|---|---:|---|---|---:|
+| 0 (base model) | 0.113 / 0.38 | 0.035 / 0.22 | 0.515 | 0.113 / 0.38 | 0.035 / 0.22 | 0.515 |
+| 1 | 0.076 / 0.33 | 0.041 / 0.18 | 0.740 | 0.076 / 0.37 | 0.030 / 0.17 | 0.547 |
+| 2 | 0.064 / 0.27 | 0.036 / 0.16 | 1.067 | 0.118 / 0.39 | 0.031 / 0.18 | 0.540 |
+| 3 | 0.061 / 0.18 | 0.030 / 0.16 | 1.388 | 0.114 / 0.35 | 0.035 / 0.18 | 0.539 |
+
+What the pilot shows, and what it doesn't:
+
+- **Retention.** Staged training forgets the demonstrations, and this drags the RL itself down. The traces' loss climbs
+  0.52 → 1.39, base pass@8 falls 0.38 → 0.18, and the fraction of tasks the sampler solves falls with it (sampled
+  pass@1 0.104 → 0.069 → 0.068). Unified training keeps the traces' loss within 0.03 of the base model, and base
+  pass@1 / pass@8 where they started. This is the paper's retention result (its Figure 6) in miniature.
+- **No RL gain, in either arm.** Extended tasks (sizes 4..5) do not improve, and the staged run gets worse. The
+  pilot is far too small for that: a 2-layer d128 model, 60-80 kept samples (3.4-4.5k tokens) per round, and 100
+  steps × 1k tokens on them. Staged training repeats each round's samples about 22 times, unified about 11. The
+  paper's runs use thousands of updates on fresh samples. The pilot exercises the pipeline and shows the retention
+  effect; it says nothing about whether RL helps at this scale. The next step is fresh samples per step (many more
+  tasks per round, or fewer steps), on the Mac.
+- **Noise.** One seed per arm, and 100 tasks per eval: a standard error of about 0.01 on pass@1 and 0.04-0.05 on
+  pass@8.
 
 ## Plan on the Mac
 
