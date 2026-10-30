@@ -92,11 +92,13 @@ def main(argv=None):
     p.add_argument("--force", action="store_true")
     a = p.parse_args(argv)
     OUT.mkdir(parents=True, exist_ok=True)
-    stages = dict(fetch=fetch)
-    if a.stage not in stages:
-        from . import next_pile2_stages as S
-        stages.update(text=S.text, tokenize=S.tokenize, seen=S.seen, followers=S.followers, build=S.build)
-    stages[a.stage](a)
+    if a.stage == "fetch":
+        return fetch(a)
+    if a.stage == "text":
+        from .next_pile2_stages import text
+        return text(a)
+    from . import next_pile2_build as B
+    getattr(B, a.stage)(a)
 
 
 if __name__ == "__main__":

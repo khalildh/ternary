@@ -78,7 +78,7 @@ def fast_word_ids(text):
         v = c.get(w)
         if v is None:
             v = c[w] = int.from_bytes(hashlib.blake2b(w.encode(), digest_size=8).digest(), "little") >> 1
-            if len(c) > 5_000_000:
+            if len(c) > 2_000_000:
                 c.clear()
         out[i] = v
     return out
