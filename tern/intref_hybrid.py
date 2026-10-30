@@ -103,7 +103,7 @@ F_GG = 24               # gain gradients: Q24
 W_BITS = 22             # dW error quantizer: u shifted to 22 bits
 CLIP_F = 8              # clipping norm unit (sum loss, Q8), as tern/intref_trainstep.py
 CTR_STRIDE = 256
-T_MAX = 8192            # the window (Cfg's bounds); T <= 1024 is the trained d768 window, longer ones fine-tune YaRN
+T_MAX = 32768           # the window (Cfg's bounds); T <= 1024 is the trained d768 window, longer ones fine-tune YaRN
 COL_BLOCK = 1024        # dK^'s column sums over the queries in exact blocks of at most this many rows (rshr_sum)
 PBITS = 15              # the attention probabilities' fraction bits (QN: p = ((e << N) + Ss / 2) // Ss), as trained
 PBITS_MAX = 26          # the decoders' pbits=N (global heads, inference; the bounds: docs/integer_hybrid.md "Long contexts")
@@ -171,7 +171,8 @@ class Cfg:
     |c8| <= CQ. CQ <= 45 keeps the pair code |c8x c8y| <= 2025 exact in half precision, so the GPU's cube products read
     it in one pass instead of two int8 limbs (the integers are the same either way). Its bounds (asserted;
     examples/hybrid_int_model.tern ctx checks the same) keep every integer of the step exact: D <= 1024, F <= 90,
-    T <= 8192 (T_MAX), N = B T <= 2^14, V <= 2^17 (the two-level head, NG > 0: V = NG S <= 2^20, e.g. 3^11 = 243 x 729),
+    T <= 32768 (T_MAX), N = B T <= 2^15, V <= 2^17 (the two-level head, NG > 0: V = NG S <= 2^20, e.g. 3^11 = 243 x 729;
+    the flat head: N V <= 2^31, its (N, V) logits' flat indices),
     DH <= 128, KVQ <= 13, NL <= 31, and CQ >= 30 / 39 / 43 / 46 at D = 192 /
     512 / 768 / 1024 (the cube's a' e below: so codeq = 45 is allowed up to D = 1023, e.g. d768 F80).
 
@@ -179,7 +180,7 @@ class Cfg:
       matrix-unit partial sums: every int8 x int8 GEMM flushes its float accumulators every 1024 terms
           (127^2 1024 < 2^24, exact); the int32 accumulators hold 127^2 K: K = V <= 2^17 (the flat head's dX) ->
           2^30.98, K = S <= 1024 (the two-level head's gathered dX; its forward and dW: K = D, N) -> 2^24, K = N (dW)
-          -> 2^28, K = F^2 = 8100 per limb (cube) -> 2^27 < 2^31.
+          -> 2^29, K = F^2 = 8100 per limb (cube) -> 2^27 < 2^31.
       lin: a = (m << 31) / (127 rms) <= sqrt(D) |g| 2^24 / 127 (m / rms <= sqrt(D) |g|); acc rshr(a e, 24) <=
           127^2 D sqrt(D) |g| 2^29 / 127 <= 2^55 at D = 1024.
       cube: |acc| <= 127^3 F^2 < 2^34 (F <= 90); a' = rshr(a_xy sqrt(D), 14) < 2^26 sqrt(D) <= 2^31 (ac < 2^32 / 127),
@@ -189,21 +190,23 @@ class Cfg:
           their bounds. The GPU's one-pass pair code (CQ <= 45): terms <= 2025 127 < 2^18, flushed every 64 terms
           (< 2^24); int32 sums of <= 8192 terms (< 2^31): F^2 <= 8100 (d768 F80: 6400), dC's K splits <= 8192 tokens.
           dX: c = m' sqrt(D) / 2^6 / 127 <= 2^36, acc c <= 127^2 D 2^36 <= 2^60.
-          dW: G <= 127 127^2 N <= 2^35, z = G M' <= 2^35 rshr(2^22 sqrt(D), 14) = 2^62.
+          dW: G <= 127 127^2 N <= 2^36, z = G M' <= 127^3 2^15 rshr(2^22 sqrt(D), 14) <= 2^62.97 (exactly 9.008e18 <
+          2^63 at N = 2^15, D = 1024: the cube's xy16 <= 127^2 and M' <= 2^27).
       codes: sum p^2 <= 2^48 F < 2^55; dc: sum_b dXY c8 <= 2^31 127 F < 2^44.5, >> 8, times ac < 2^25.1: < 2^61.6;
           l2norm backward: sum xh rshr(dc, k) <= 2^28 2^24 F < 2^58.5.
-      norms: |x^| <= sqrt(D) (Q16: < 2^21), sum x^ g dy <= D 2^40 = 2^50; gain terms over N rows <= 2^36 N <= 2^50.
+      norms: |x^| <= sqrt(D) (Q16: < 2^21), sum x^ g dy <= D 2^40 = 2^50; gain terms over N rows <= 2^36 N <= 2^51.
       head: dX acc c <= 127^2 V 2^31 <= 2^62 (V <= 2^17; two-level: 127^2 S 2^31 <= 2^55); xent: sum of iexp over V
           keys <= 2^30 V <= 2^47, p = (ex << 24) / S < 2^55 (two-level: over S and NG <= 1024 keys). The error
           quantizers' draws index the (N, V) stream: n V + v < 2^34, taken mod 2^32 (distinct while N V <= 2^32: 3^11
-          x 16384 = 2^31.4).
+          x 16384 = 2^31.4; at N = 2^15 the two-level head's 2^32.4 wrap: a few (n, v) pairs share a draw, the same
+          integers in every path).
       attention (per head; |q|, |k^|, |v^| <= 2^20, k^ = s m with levels |m| <= KVQ; isq = 2^15 / sqrt(DH)); the T
-      dependence, every bound at T = 8192: scores q . k^ isq <= 2^40 DH 2^15 / sqrt(DH) <= 2^58.5 (DH <= 128, any T);
-          the probabilities (Q15): sum_j e_j <= 2^30 T <= 2^43, (e << 15) < 2^45, sum_j p_j <= 2^15 + T / 2 <= 2^15.17
+      dependence, every bound at T = 32768: scores q . k^ isq <= 2^40 DH 2^15 / sqrt(DH) <= 2^58.5 (DH <= 128, any T);
+          the probabilities (Q15): sum_j e_j <= 2^30 T <= 2^45, (e << 15) < 2^45, sum_j p_j <= 2^15 + T / 2 <= 2^15.59
           (rounding); O = sum_j p_j v^_j <= (2^15 + T / 2) 2^20 < 2^36 (the row's mass); dP = dO . v^ <= 2^31 2^20 DH
           <= 2^58 (any T); rd <= 2^31 (2^15 + T / 2) < 2^47; dS <= 2^32.1, dS' = rshr(dS isq, 15) <= 2^32.1 / sqrt(DH)
           and sum_j |dS'_ij| <= that + T (the row's mass again), so dQ = sum_j dS'_ij k^_j <= 2^53; dV^ = sum_i p_ij dO_i
-          <= 2^15 2^31 T <= 2^59. dK^ = sum_{i >= j} dS'_ij q_i has no mass bound (a column): <= 2^52.1 T / sqrt(DH),
+          <= 2^15 2^31 T <= 2^61. dK^ = sum_{i >= j} dS'_ij q_i has no mass bound (a column): <= 2^52.1 T / sqrt(DH),
           2^62 at T = 1024 for any DH >= 2, but past 2^63 at T = 8192 for DH < 19. So it is summed exactly in blocks
           (attn_bwd, rshr_sum): rows i in blocks of at most COL_BLOCK = 1024 (each block's partial P_b < 2^62 in
           int64), combined as rshr(sum_b P_b, 12) = sum_b (P_b >> 12) + ((sum_b (P_b & 4095) + 2048) >> 12) (exact,
@@ -213,9 +216,10 @@ class Cfg:
       On the matrix units the attention products split their wide operand into 11-bit pieces against the levels
       (|.| <= KVQ): every 32-term slice sums to <= 32 2^11 13 < 2^20 and is added into int64 (any T); attn_r's int32
       slices are chosen per slice of 32 terms by their own values (any T). The Q15 probabilities: a uniform row over T
-      keys is p = 2^15 / T +- 1/2 per key (32 at 1024, 8 at 4096, 4 at 8192), and a key below 2^-16 rounds to 0
+      keys is p = 2^15 / T +- 1/2 per key (32 at 1024, 8 at 4096, 4 at 8192, 1 at 32768), and a key below 2^-16 rounds to 0
       (the row's mass is 2^15 +- T / 2); that rounding moves O by about 2^-15 sqrt(T / 12) |v|: ~0.9% of a uniform row's
-      |O| ~ |v| / sqrt(T) at 1024 (the size of the int8 quantization of O that follows), ~3.6% at 4096, ~7% at 8192.
+      |O| ~ |v| / sqrt(T) at 1024 (the size of the int8 quantization of O that follows), ~3.6% at 4096, ~7% at 8192, ~14%
+      at 32768.
       Peaked rows (most heads) lose far less; the decoder computes the same Q15 integers at any length (its YaRN
       runs at 8192 positions hold the trained-range loss), so the format is kept: a finer probability for long T
       would change the decoder's integers too."""
@@ -248,7 +252,8 @@ class Cfg:
         self.DH = D // H
         assert D % H == 0 and self.DH % 2 == 0 and self.DH <= 128 and 1 <= KVQ <= 13
         assert T <= T_MAX and D <= 1024 and F <= 90
-        assert self.N <= 1 << 14 and V <= (1 << 20 if NG else 1 << 17) and NL <= 31
+        assert self.N <= 1 << 15 and V <= (1 << 20 if NG else 1 << 17) and NL <= 31
+        assert NG or self.N * V <= 1 << 31           # (the flat head's (N, V) logits)
         # the cube's row factor: a_xy <= 2^40 / CQ^2 (|code| <= 1), a' = rshr(a_xy sqd, 14), a' e < 2^63 (e < 2^29)
         assert 1 <= self.D0 <= D
         assert 1 <= CQ <= 127 and ((((1 << 40) // (CQ * CQ) + 1) * sqd(self.D0)) >> 14) * E_MAX < 1 << 63
