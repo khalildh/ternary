@@ -1304,7 +1304,8 @@ bytes). 1,300,269,765 train tokens (1266M trained targets), 2.05M mixed valid to
 
 ## Data for the next run (fresh tokens)
 
-**Status: plan, nothing downloaded or built (2026-10-30).** runs/next6 trained 1,300,271,104 tokens, one full pass
+**Status: built at 2B (2026-10-30): data/next-pile2, 2,001M train tokens; actuals in "Built: data/next-pile2"
+below, the build record in docs/web_data.md "next-pile2".** runs/next6 trained 1,300,271,104 tokens, one full pass
 over data/next-pile (1,300,269,765 train tokens). The next pretrain continues from runs/next6-l8/step_03973 (d768,
 12 layers, 225M parameters, the same 3^11 tokenizer), so next-pile again would be a second epoch. It also gets long
 context stages (8k, then 32k), which need documents of >= 8k and >= 32k tokens and recall data at those lengths.
@@ -1464,7 +1465,7 @@ Downloads for 2B (the rest is on disk): FineWeb-Edu shards 6-11 (0.56 GB), Wikip
 tokens), pre_1929_books_filtered (public_library_1929_dolma-0025, 0.32 GB: ~200M), doab_filtered (doab-0004, 0.26
 GB: ~230M), commitpackft data/python (0.14 GB), PRM800K (0.48 GB).
 
-### The build (to write: `phase0/next_pile2.py`; nothing of it exists yet)
+### The build (`phase0/next_pile2.py`; as planned here, the commands as run in docs/web_data.md "next-pile2")
 
 next_pile.py's stages with a new source table and `OUT = data/next-pile2`, plus four things it lacks: a `fetch` stage
 (mix_data's `download` over the files listed above), a seen-document filter (drop a document whose token ids'
@@ -1491,6 +1492,51 @@ uv run python -m tern.compiler examples/long_starts.tern -o build/long_starts
 `--max-repeat 1`: no fresh source repeats within the run (replay is the only repetition). The new recall evaluations
 at 16384 / 32768 (`recall_tasks.tern`, from held-out filler and books) go into `NEVER_TRAIN` before the build, so the
 seen-document filter keeps them out.
+
+### Built: data/next-pile2 (2B, 2026-10-30)
+
+Train tokens per source, actual vs the 2B column above (the build takes whole documents, at most once each; a source
+short of fresh tokens gives its share to FineWeb-Edu):
+
+| source | planned | actual | fresh available | in docs >= 8k | in docs >= 32k |
+|---|---:|---:|---:|---:|---:|
+| FineWeb-Edu | 320M | 324.9M (+4.8M from the short ones) | 367M | 41.8M | 5.7M |
+| Cosmopedia | 90M | 90.0M | 113M | 0 | 0 |
+| Wikipedia en | 100M | 100.0M | 130M | 8.5M | 0.5M |
+| python-edu | 120M | 120.1M | 175M | 3.9M | 0.4M |
+| stack-edu (12 languages) | 80M | 77.1M (all) | 77M | 49.4M | 13.7M |
+| FineMath 4+ | 150M | 150.0M | 257M | 29.4M | 9.3M |
+| arXiv | 70M | 70.0M | 93M | 67.2M | 20.7M |
+| Gutenberg | 140M | 140.7M | 174M | 140.5M | 134.2M |
+| pre-1929 books | 80M | 80.1M | 96M | 79.6M | 74.7M |
+| DOAB | 30M | 30.0M | 38M | 25.6M | 21.2M |
+| Wikipedia es / fr / de / pt / it | 60M | 60.0M (12.0M each) | 72M | 3.5M | 0.1M |
+| SmolTalk | 60M | 60.0M | 67M | 0 | 0 |
+| pile-v5 raw (UltraChat, smol-smoltalk, NuminaMath, CoT-Collection) | 40M | 40.0M | 41M | 0 | 0 |
+| `arith.tern` traces | 40M | 40.0M | 42M | 0 | 0 |
+| `search.tern` traces | 12M | 11.8M (all) | 12M | 0 | 0 |
+| PRM800K | 15M | 15.0M | 18M | 0 | 0 |
+| CommitPackFT Python | 25M | 24.0M (all) | 24M | 0 | 0 |
+| `cot_data.py` | 8M | 7.2M (all) | 7M | 0 | 0 |
+| recall 1k-8k (passkey 9.0, mqar 8.0, bookqa 8.0) | 25M | 25.0M | 26M | 0.5M | 0 |
+| recall 8k-32k (passkey 12.0, mqar 11.0, bookqa 12.0) | 35M | 35.0M | 37M | 34.7M | 0.4M |
+| **fresh** | **1.5B** | **1,500.8M** | | | |
+| replay (next-pile, without its generated sources) | 500M | 500.3M (25.0 %) | | 77.2M | 42.1M |
+| **total** | **2.0B** | **2,001.1M** | | **561.8M (28.1 %)** | **323.1M (16.1 %)** |
+
+- Long shares as planned (~29 % / ~17 %): books (replay's Gutenberg included) are 50 % of the >= 8k tokens and 82 % of
+  the >= 32k. The recall 8k-32k documents have a median of 19k tokens (their lengths are uniform over 8,000-32,000
+  target tokens), so S32's `recall_min=8193` pool is 1,837 documents; S8 / S32 windows: docs/web_data.md "next-pile2".
+- Passes over any replayed text across next6 and this run: at most 4 (517 texts next-pile already held >= 4 times
+  are not replayed; 148 short ones were seen > 4 times within next6 already).
+- Not as planned: Gutenberg shards 0-1 held only ~600 fresh books (55M tokens), so shards 2-3 were downloaded;
+  stackv2_edu_filtered's files are sorted by language (stack-edu-0094 is TypeScript only), so the first ~170 MB of
+  one file per language were streamed (11 more languages) and generated / data files dropped, leaving 77M tokens;
+  PRM800K's phase 2 (most of it) stops at the first wrong step, so its documents redo the solution from the start.
+  Downloads ~4.2 GB (planned ~3.4), disk 29 GB (planned ~26).
+- The 16k / 32k recall evaluations (`recall_tasks.tern`) are not in data/tasks yet; when they are written from
+  held-out filler and books (next-pile's valid sets, as the 1k-8k ones), they cannot overlap next-pile2's train
+  documents, which are all fresh train-side text; the build's evaluation filter would drop any that did.
 
 ## Mixture of experts, as a later growth step (not in the next model's first run)
 
