@@ -7,8 +7,10 @@
 // Messages out: {type: "progress", loaded, total, phase} | {type: "ready", info} | {type: "start", prompt_tokens,
 //               fed, seed} | {type: "delta", text} | {type: "done", reason, tokens, ms, tok_s, prefill_ms} |
 //               {type: "error", message}
-import createDecoder from "./decoder.js";
-import { Tokenizer } from "./tokenizers.js";
+// A private Space's files need the page's signed query (?__sign=...): in the hub's iframe the login cookie is a
+// third-party cookie, which the browser may block. Every fetch carries the query; the cache keys don't (it changes).
+const SIGN = self.location.search;
+const signed = (u) => u + SIGN;
 
 const CACHE = "tern-next6-l8-v1";
 const STOPS = ["<|end|>", "<|user|>", "<|assistant|>", "<|system|>", "<|endoftext|>"];
@@ -20,7 +22,7 @@ let ready = null;
 async function fetchCached(cache, url, onBytes) {
   let r = await cache.match(url);
   if (!r) {
-    const net = await fetch(url, { credentials: "same-origin" });
+    const net = await fetch(signed(url), { credentials: "same-origin" });
     if (!net.ok) throw new Error(`${url}: HTTP ${net.status}`);
     await cache.put(url, net.clone()).catch(() => {});
     r = net;
@@ -41,8 +43,10 @@ async function load() {
   const t0 = performance.now();
   let cache;
   try { cache = await caches.open(CACHE); } catch { cache = { match: async () => undefined, put: async () => {} }; }
-  meta = await (await fetch("model/model.json", { cache: "no-cache" })).json();
-  M = await createDecoder({ locateFile: (p) => p });
+  meta = await (await fetch(signed("model/model.json"), { cache: "no-cache" })).json();
+  const [{ default: createDecoder }, { Tokenizer }] =
+    await Promise.all([import(signed("./decoder.js")), import(signed("./tokenizers.js"))]);
+  M = await createDecoder({ locateFile: (p) => signed(p) });
   const tj = await (await fetchCached(cache, "model/tokenizer.json.gz")).body
     .pipeThrough(new DecompressionStream("gzip"));
   tok = new Tokenizer(await new Response(tj).json(), {});

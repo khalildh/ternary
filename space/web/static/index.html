@@ -79,7 +79,8 @@ details textarea { width: 100%; margin-top: 8px; }
 </footer>
 <script type="module">
 const $ = (id) => document.getElementById(id);
-const worker = new Worker("worker.js", { type: "module" });
+const worker = new Worker("worker.js" + location.search, { type: "module" });   // (the private Space's signed query)
+worker.onerror = (e) => { e.preventDefault?.(); $("stext").textContent = "Could not start the model: " + (e.message || "the worker failed to load") + ". Try reloading."; };
 let messages = [], busy = false, info = null, cur = null, t0 = performance.now();
 const bench = new URLSearchParams(location.search).get("bench");
 
