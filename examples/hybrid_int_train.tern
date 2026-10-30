@@ -1522,6 +1522,149 @@ fn fill_window(path, mpath, st: list[int], B, T, tok: ints, tgt: ints) -> int {
     return n
 }
 
+# ---------------------------------------------------------------- data sources (unified training, docs/unified_training.md)
+#
+# sources=DIR:SHARE,DIR:SHARE,... trains on a mixture of data dirs instead of data='s train.bin (data= still names the
+# val data; default: the first source). Each window of a step comes from one source, drawn by the data PRNG in
+# proportion to the sources' shares at that step; its start in that source's train.bin is then drawn as without
+# sources, and its loss mask is that source's train.mask.bin (every target trained without one). A share is a number
+# (constant) or a schedule of knots A~B~C... evenly spaced over the span, linear between them: 0.01~0 a linear decay to
+# 0, 0~0.01 a linear growth, 0.02~0~0 0.02 falling to 0 by halfway, then 0. Shares are relative weights, normalized at
+# every step (Q16 integers: the same draws on every machine). The span is the steps step0 + 1 .. steps of the session
+# that first gives sources=; RUN/sources.txt keeps it with the shares (`span A B`, then `DIR SHARE` lines), and a resume
+# reads them back, so a run stopped and resumed draws the same windows. sources= on a resume replaces the kept shares
+# (the span stays); sources_span=A:B sets the span. val_sources=1: at every val, each source's own valid.bin (with its
+# valid.mask.bin) too (`valsrc STEP K LOSS` lines: the forgetting / retention measure). Not with starts=, mixed= or
+# image data. A branch= from a step_NNNNN state replays the parent's data PRNG as a run without sources (one draw per
+# window); branch from a resume_NNNNN state (its exact PRNG) when the parent had sources.
+type Src = { dirs: list[str], specs: list[str], paths: list[str], masks: list[str], knots: list[list[int]], span: list[int], n: list[int], drawn: list[int] }
+
+# a share "0.02" or "0.02~0~0": its knots as Q16 integers
+fn share_knots(s: str) -> list[int] {
+    let k = []
+    for p in split(s, "~") {
+        let v = int(parse_float(p) * 65536.0)
+        if v < 0 { panic(format("sources=: a share {} below 0", s)) }
+        push(k, v)
+    }
+    return k
+}
+
+# "DIR:SHARE" -> [DIR, SHARE] (the last ':' splits)
+fn src_item(it: str) -> list[str] {
+    let i = len(it) - 1
+    while i >= 0 && it[i] != 58 { i = i - 1 }
+    if i <= 0 | i == len(it) - 1 { panic(format("sources=: {}: DIR:SHARE", it)) }
+    return [substr(it, 0, i), substr(it, i + 1, len(it))]
+}
+
+# the sources of spec ("DIR:SHARE,...") over the span [a, b]
+fn src_new(spec: str, a, b, T) -> Src {
+    let s = Src { dirs: [], specs: [], paths: [], masks: [], knots: [], span: [a, b], n: [], drawn: [] }
+    for it in split(spec, ",") {
+        if len(it) == 0 { continue }
+        let ds = src_item(it)
+        let p = ds[0] + "/train.bin"
+        if -file_exists(p) { panic(format("sources=: {} has no train.bin", ds[0])) }
+        let n = tokfile.count(p) - T - 1
+        if n <= 0 { panic(format("sources=: {}: {} tokens, a window needs {}", p, tokfile.count(p), T + 1)) }
+        if img_of(p) != "" { panic(format("sources=: {} has image rows (not with sources=)", ds[0])) }
+        push(s.dirs, ds[0])
+        push(s.specs, ds[1])
+        push(s.paths, p)
+        push(s.masks, mask_of(p))
+        push(s.knots, share_knots(ds[1]))
+        push(s.n, n)
+        push(s.drawn, 0)
+    }
+    if len(s.dirs) == 0 { panic("sources=: no source") }
+    return s
+}
+
+# source k's share at step t (Q16): the knots' piecewise-linear interpolation over the span (clamped at its ends)
+fn src_share(s: Src, k, t) -> int {
+    let kn = s.knots[k]
+    let m = len(kn) - 1
+    let w = s.span[1] - s.span[0] - 1               # steps a+1 .. b: progress 0 .. 1
+    if m == 0 | w <= 0 { return kn[0] }
+    let x = min(max(t - s.span[0] - 1, 0), w) * m
+    let i = fdiv(x, w)
+    if i >= m { return kn[m] }
+    return kn[i] + fdiv((kn[i + 1] - kn[i]) * (x - i * w), w)
+}
+
+# the source of a window at step t, from the PRNG value u (1 .. 2^31 - 2): the first k with u mod total < the shares
+# summed through k
+fn src_pick(s: Src, t, u) -> int {
+    let tot = 0
+    for k in 0..len(s.dirs) { tot = tot + src_share(s, k, t) }
+    if tot <= 0 { panic(format("sources=: every share is 0 at step {}", t)) }
+    let v = u - tot * fdiv(u, tot)
+    let acc = 0
+    for k in 0..len(s.dirs) {
+        acc = acc + src_share(s, k, t)
+        if v < acc { return k }
+    }
+    return len(s.dirs) - 1
+}
+
+# the sources' normalized shares at step t (for the log)
+fn src_shares(s: Src, t) -> list[str] {
+    let tot = 0
+    for k in 0..len(s.dirs) { tot = tot + src_share(s, k, t) }
+    let out = []
+    for k in 0..len(s.dirs) {
+        push(out, str(float(int(10000.0 * float(src_share(s, k, t)) / float(max(tot, 1)))) / 10000.0))
+    }
+    return out
+}
+
+fn src_save(s: Src, path) {
+    let t = format("span {} {}\n", s.span[0], s.span[1])
+    for k in 0..len(s.dirs) { t = t + s.dirs[k] + " " + s.specs[k] + "\n" }
+    write_file(path, t)
+}
+
+# the kept sources of a run (RUN/sources.txt) as [spec, a, b]; [] without
+fn src_kept(path) -> list[str] {
+    if -file_exists(path) { return [] }
+    let a = "0"
+    let b = "0"
+    let items = []
+    for ln in split(read_file(path), "\n") {
+        let f = split(trim(ln), " ")
+        if len(f) < 2 { continue }
+        if f[0] == "span" {
+            a = f[1]
+            b = f[2]
+        } else {
+            push(items, f[0] + ":" + f[1])
+        }
+    }
+    return [join(items, ","), a, b]
+}
+
+# the B windows of T + 1 tokens at st[b] of paths[b] (masks mpaths[b], "" none) into tok and tgt, as fill_window
+fn fill_window_rows(paths: list[str], mpaths: list[str], st: list[int], B, T, tok: ints, tgt: ints) -> int {
+    let n = 0
+    for b in 0..B {
+        let w = tokfile.load(paths[b], st[b], T + 1)
+        for i in 0..T {
+            tok[b * T + i] = w[i]
+            tgt[b * T + i] = w[i + 1]
+        }
+        if mpaths[b] != "" {
+            let m = read_bytes_at(mpaths[b], st[b], T + 1)
+            for i in 0..T {
+                if m[i + 1] == 0 { tgt[b * T + i] = -1 } else { n = n + 1 }
+            }
+        } else {
+            n = n + T
+        }
+    }
+    return n
+}
+
 # ---------------------------------------------------------------- training with checkpoints
 
 # Train into RUN (runs/NAME): RUN/step_NNNNN/ (the integer parameters and rule states, every 10% and at the end,
@@ -1542,7 +1685,8 @@ fn fill_window(path, mpath, st: list[int], B, T, tok: ints, tgt: ints) -> int {
 # tokens=). A data dir with train.mask.bin / valid.mask.bin (SFT, phase0/sft_data.py) trains and evaluates only the
 # unmasked targets (loss masks, above). A data dir with train.img.bin (images, phase0/vlm_data.py) gives a model without
 # a projector one (cfg DI = the store's width; proj initialized by HM.init_proj from the run's seed); freeze=1 trains
-# only the projector (docs/vlm.md).
+# only the projector (docs/vlm.md). sources=DIR:SHARE,... val_sources= sources_span=: a mixture of data dirs with
+# scheduled shares (above: "data sources"; docs/unified_training.md).
 # (without init: the float trainer's tern initialization, examples/hybrid_model.tern init_params, quantized).
 #
 # Schedules (the lr factor of step s): sched=cos (the default) a linear warmup over the first 10% of the steps, then
@@ -1605,16 +1749,22 @@ fn parent_dir(p) {
 }
 
 fn train(run) {
-    let data = opt("data", "data")
     let resume = opt("resume", "1") == "1"
     let branch = opt("branch", "")
     if branch != "" & file_exists(branch + "/crash.json") {
         panic(format("branch={}: a crash dump (RUN/crash_NNNNN), not a resume point (it may hold the failing step's wrong values); explore it with from= (a fresh optimizer), eval or the chat harness", branch))
     }
     mkdir(run, 493)
+    let have = resume & file_exists(run + "/resume.npy")
+    # sources= (the data sources above): the given ones, else a resumed run's kept ones ("" without)
+    let src_k: list[str] = []
+    if have { src_k = src_kept(run + "/sources.txt") }
+    let src_spec = opt("sources", "")
+    if src_spec == "" & len(src_k) > 0 { src_spec = src_k[0] }
+    let data = opt("data", "data")
+    if src_spec != "" & opt("data", "") == "" { data = src_item(split(src_spec, ",")[0])[0] }
     # the corpus's tokenizer, for the chat harness and the decoders (chat/engine.py run_tokenizer)
     if file_exists(data + "/tokenizer.json") { write_file(run + "/tokenizer.json", read_file(data + "/tokenizer.json")) }
-    let have = resume & file_exists(run + "/resume.npy")
     let c = HM.cfg_of(tensor([8192, 192, 4, 4, 40, 4, 8, 256], "int64"))
     let base_t = 0                                  # (YaRN's trained length: a from= checkpoint's window)
     if have {
@@ -1804,6 +1954,35 @@ fn train(run) {
     let stop = parse_int(opt("stop", "0"))
     let train_path = data + "/train.bin"
     let valid_path = data + "/valid.bin"
+    # the data sources (sources=): over the kept span on a resume, else sources_span= or this session's steps
+    let SR = Src { dirs: [], specs: [], paths: [], masks: [], knots: [], span: [0, 0], n: [], drawn: [] }
+    if src_spec != "" {
+        let a = step0
+        let b = steps
+        if len(src_k) > 0 {
+            a = parse_int(src_k[1])
+            b = parse_int(src_k[2])
+        }
+        if opt("sources_span", "") != "" {
+            let ab = split(opt("sources_span", ""), ":")
+            a = parse_int(ab[0])
+            b = parse_int(ab[1])
+        }
+        SR = src_new(src_spec, a, b, c.T)
+        if opt("starts", "") != "" { panic("sources=: not with starts=") }
+        if MIXED > 0 { panic("sources=: not with mixed=") }
+        for d in SR.dirs {      # one tokenizer (where the dirs have one)
+            if file_exists(d + "/tokenizer.json") & file_exists(data + "/tokenizer.json") {
+                if read_file(d + "/tokenizer.json") != read_file(data + "/tokenizer.json") {
+                    panic(format("sources=: {} has another tokenizer than {}", d, data))
+                }
+            }
+        }
+        src_save(SR, run + "/sources.txt")
+    }
+    let NSRC = len(SR.dirs)
+    let val_sources = opt("val_sources", "0") == "1"
+    if val_sources & NSRC == 0 { panic("val_sources=1: give sources=") }
     let train_mask = mask_of(train_path)            # SFT: DIR/train.mask.bin, DIR/valid.mask.bin ("" without)
     let valid_mask = mask_of(valid_path)
     let train_img = img_of(train_path)              # images: DIR/train.img.bin, valid.img.bin ("" without)
@@ -1991,6 +2170,14 @@ fn train(run) {
         print(format("loss masks: train {}, valid {}", if_str(train_mask != "", train_mask, "none"),
                      if_str(valid_mask != "", valid_mask, "none")))
     }
+    if NSRC > 0 {
+        print(format("sources: {} over steps {}..{} (shares at the span's start: {})", NSRC, SR.span[0] + 1, SR.span[1],
+                     join(src_shares(SR, SR.span[0] + 1), " ")))
+        for k in 0..NSRC {
+            print(format("  source {}: {} share {}, {} tokens, loss mask {}", k, SR.dirs[k], SR.specs[k],
+                         SR.n[k] + c.T + 1, if_str(SR.masks[k] != "", "yes", "none")))
+        }
+    }
     if train_img != "" | valid_img != "" {
         print(format("images: train {}, valid {}, features of width {}", if_str(train_img != "", train_img, "none"),
                      if_str(valid_img != "", valid_img, "none"), c.DI))
@@ -2011,11 +2198,16 @@ fn train(run) {
     let FRNG = [0, 0]                               # them (the crash report's replay data)
     let BE = [zeros("int64", [N]) + 1, zeros("int64", [N]) + 1]
     let n_starts = tokfile.count(train_path) - c.T - 1
-    fn next_start() {
+    fn next_rng() {
         rng = 48271 * rng
         rng = rng - 2147483647 * fdiv(rng, 2147483647)
-        return rng - n_starts * fdiv(rng, n_starts)
+        return rng
     }
+    fn next_start() {
+        let r = next_rng()
+        return r - n_starts * fdiv(r, n_starts)
+    }
+    let FSRC: list[list[int]] = [[], []]            # (sources=) the training batches' windows' sources
     fn fill(path, mpath, st: list[int], k) {
         BN[k] = fill_window(path, mpath, st, c.B, c.T, TI, GI)
         BT[k] = tensor_of(TI)
@@ -2031,6 +2223,25 @@ fn train(run) {
     fn fill_train(s, k) {
         FRNG[k] = rng
         let st = []
+        if NSRC > 0 {           # each window: its source, then its start in that source
+            let ks = []
+            let ps = []
+            let ms = []
+            for b in 0..c.B {
+                let j = src_pick(SR, s, next_rng())
+                let r = next_rng()
+                push(st, r - SR.n[j] * fdiv(r, SR.n[j]))
+                push(ks, j)
+                push(ps, SR.paths[j])
+                push(ms, SR.masks[j])
+            }
+            FST[k] = st
+            FSRC[k] = ks
+            BN[k] = fill_window_rows(ps, ms, st, c.B, c.T, TI, GI)
+            BT[k] = tensor_of(TI)
+            BG[k] = tensor_of(GI)
+            return ()
+        }
         for b in 0..c.B {
             if len(starts) > 0 { push(st, starts[(s - 1) * c.B + b]) } else { push(st, next_start()) }
         }
@@ -2043,23 +2254,24 @@ fn train(run) {
     }
     # train_memory.py's val: the first eval_tokens of valid.bin as batches of B consecutive windows (the mean of
     # the integer per-token losses, Q16 -> nats for the log)
-    fn fill_valid(b, k) {
+    fn fill_valid(vp, vm, b, k) {
         let st = []
         for i in 0..c.B { push(st, b * N + i * c.T) }
-        fill(valid_path, valid_mask, st, k)
+        fill(vp, vm, st, k)
     }
-    fn evaluate() -> float {
+    fn evaluate() -> float { return evaluate_on(valid_path, valid_mask) }
+    fn evaluate_on(vp, vm) -> float {
         let nb = max(1, fdiv(eval_tokens, N))
         let tot = 0
         let cnt = 0
-        fill_valid(0, 2)
+        fill_valid(vp, vm, 0, 2)
         for b in 0..nb {
             let k = 2 + b - 2 * fdiv(b, 2)
             cnt = cnt + BN[k]
             if c.DI > 0 { HM.set_img(X, BF[k], BFA[k]) }
             gpu_batch_begin()
             HM.forward(X, P, BT[k], BG[k])
-            if b + 1 < nb { fill_valid(b + 1, 5 - k) }
+            if b + 1 < nb { fill_valid(vp, vm, b + 1, 5 - k) }
             gpu_batch_end()
             tot = tot + loss_sum(X)
         }
@@ -2117,6 +2329,7 @@ fn train(run) {
                  ",\n \"last_checkpoint\": {\"resume_step\": " + str(last_resume) + ", \"dir\": " + rd +
                  ", \"session_start_step\": " + str(step0) + "}" +
                  ",\n \"data\": {\"train\": " + json_str(train_path) + ", \"window_starts\": " + json_ints(FST[cur]) +
+                 ", \"window_sources\": " + json_ints(FSRC[cur]) +
                  ", \"prng_before\": " + str(FRNG[cur]) + ", \"starts_file\": " + json_str(starts_file) +
                  ", \"seed\": " + str(seed) + ", \"tokens_per_step\": " + str(N) + "}" +
                  ",\n \"replay\": " + json_str(format("rerun the run's command: resume.npy is unchanged, so it resumes from the last checkpoint and steps to {} again on the same windows (data.window_starts, drawn from data.prng_before) with the same integers, failing the same way; stop={} ends it there if it does not fail", s, s)) +
@@ -2157,6 +2370,7 @@ fn train(run) {
             push(recent_n, n_cur)
         }
         HM.set_kvraw(0)
+        for j in FSRC[cur] { SR.drawn[j] = SR.drawn[j] + 1 }
         train_ns = train_ns + clock_ns() - t0
         tok_done = tok_done + N
         if s % 10 == 0 | s == steps {
@@ -2200,6 +2414,25 @@ fn train(run) {
             let secs = float(train_ns) / 1000000000.0
             print(format("val {} | tokens {} | {} | {}s", s, tok_done, v, secs))
             append_file(run + "/log.txt", format("val {} {} {} {}\n", s, tok_done, v, secs))
+            if NSRC > 0 {               # the windows trained per source since the last val line
+                let dl = []
+                for k in 0..NSRC {
+                    push(dl, str(SR.drawn[k]))
+                    SR.drawn[k] = 0
+                }
+                print(format("sources {} | windows {} | shares {}", s, join(dl, " "), join(src_shares(SR, s), " ")))
+                append_file(run + "/log.txt", format("sources {} {}\n", s, join(dl, " ")))
+            }
+            if val_sources {
+                for k in 0..NSRC {
+                    let vp = SR.dirs[k] + "/valid.bin"
+                    if file_exists(vp) {
+                        let vk = evaluate_on(vp, mask_of(vp))
+                        print(format("valsrc {} | source {} | {}", s, k, vk))
+                        append_file(run + "/log.txt", format("valsrc {} {} {}\n", s, k, vk))
+                    }
+                }
+            }
             if kvdrop > 0 | opt("valraw", "0") == "1" {
                 HM.set_kvraw(1)
                 let vr = evaluate()

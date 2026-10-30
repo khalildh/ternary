@@ -200,6 +200,10 @@ the chat read KVQ from the checkpoint's `cfg.npy`, so ternary checkpoints keep w
 `TERN_DEVICE=auto` (the default) or `gpu` runs the step's gpu kernels, one GPU batch per step; `cpu` runs the tensor
 code. Every path computes the same integers.
 
+
+Mixing data dirs (static corpora, SFT data, rejection-sampled RL data) by scheduled shares, each window with its
+source's mask: `sources=` ([unified_training.md](unified_training.md)).
+
 ### Long windows: `attn=recompute`, `rope=yarn`
 
 Windows up to T = 32768 train exactly (N = B·T ≤ 32768, and for the flat head N·V ≤ 2^31; until 2026-10-30 T ≤ 8192,
