@@ -1,0 +1,428 @@
+# Multi-token prediction (MTP) heads on the integer hybrid, plain and Soft-MTP: the CPU tensor code of
+# examples/hybrid_int_model.tern, bit for bit the spec tern/intref_mtp.py (docs/soft_mtp.md).
+#
+# K sequential one-layer blocks (DeepSeek-V3's MTP modules): block k reads at row t x_k = satc(embed(tok[t + k]) +
+# y_{k-1}) (y_0 the trunk's final residual stream before its final norm, y_k block k's output), its own final norm and
+# the trunk's tied head E predict tgt[t + k]. Loss L_NTP + lam / K sum_k CE_k: the blocks' dlogits scaled by w = lam / K
+# (Q16). mode=hard: plain MTP. mode=soft (Soft-MTP): E's gradient from the blocks' p_k - onehot, the activations' (the
+# block, and through it the trunk) from p_k - q_k, q_k the trunk's own distribution at row t + k (HM.set_dlx). One
+# clipping norm over everything; E stepped once with the trunk's and the blocks' gradients summed.
+#
+#   hybrid_int_mtp steps DIR S [total warmup seed lr] K=2 mode=soft lam=1.0
+#       S steps on DIR's batches (cfg.npy, params.npy float, tok.npy, tgt.npy, as hybrid_int_train steps): one line per
+#       step, the state to DIR/tern/ (the blocks' tensors as mtp<k>.<name>)
+#   hybrid_int_mtp train RUN data=DIR K=2 mode=soft lam=1.0 tokens= lr= seed= vocab= dim= layers= heads= ffn_dk=
+#       kvq= batch= seq= eval_tokens= eval_every= accept=W prompt=P new=G
+#       trains a fresh model (examples/hybrid_model.tern's init, quantized; each block a copy of the last layer) on
+#       DIR/train.bin windows at seeded random starts, cosine schedule over tokens=; `train` lines every 10 steps,
+#       `val` lines (the trunk's loss, per block CE, KL(q || p) and TV to the trunk's distribution, top-1 agreement)
+#       every eval_every steps and at the end, then (K > 0) `accept`: greedy self-speculative decoding of G tokens
+#       after P-token prompts of W valid windows (the trunk verifies, the blocks draft), its mean accepted length.
+#
+# The CPU path only (TERN_DEVICE is ignored): no GPU kernels, images, two-level head, experts, gates, adapters.
+
+import hybrid_int_model as HM
+import hybrid_model as FM
+import tokfile
+
+extern {
+    fn mkdir(path: str, mode: int32) -> int32       # libc (an existing directory: -1, ignored)
+}
+
+let argv = args()
+fn arg(i, d) {
+    if i < len(argv) { return argv[i] }
+    return d
+}
+fn opt(key, d) {
+    for a in argv {
+        if starts_with(a, key + "=") { return substr(a, len(key) + 1, len(a)) }
+    }
+    return d
+}
+fn fdiv(a, b) {
+    let q = a / b
+    if q * b > a { q = q - 1 }
+    return q
+}
+fn q16(s) { return int(floor(parse_float(s) * 65536.0 + 0.5)) }
+
+# ---------------------------------------------------------------- the model
+
+type Head = { X: HM.Ctx, P: HM.Params, Bw: HM.Bwd, seed: int, TK: tensor[int64, 1], TG: tensor[int64, 1],
+              DLX: tensor[int32, 2] }
+type Mtp = { c: HM.Cfg, X: HM.Ctx, P: HM.Params, Bw: HM.Bwd, H: list[Head], soft: logic, w: int, seed: int,
+             EACC: tensor[int64, 2] }
+
+fn head_cfg(c: HM.Cfg) -> HM.Cfg {
+    if c.DI > 0 | c.NG > 0 | c.NE > 1 | c.GT > 0 { panic("mtp: a dense model without images, two-level head, experts or gates") }
+    return HM.cfg_of(tensor([c.V, c.D, 1, c.H, c.F, c.KVQ, c.B, c.T, c.CQ, 0, c.D0, 0, c.NE], "int64"))
+}
+fn head_seed(seed, k) { return seed + (16777216 + 4096 * k) * 4294967296 }
+
+# block k: a copy of the trunk's last layer and final norm (fresh rule states on the block's seed), E the trunk's
+fn init_head(c: HM.Cfg, P: HM.Params, k, seed) -> Head {
+    let c1 = head_cfg(c)
+    let hs = head_seed(seed, k)
+    let L = c.NL - 1
+    let kinds = ["qkv", "o", "xy", "C"]
+    let mats = [P.mats[0]]
+    for s in 0..4 {
+        let m = P.mats[HM.mi(L, s)]
+        push(mats, HM.mat_of(m.P + 0, m.e + 0, HM.rseed(hs, HM.rule_k(c1, kinds[s], 0))))
+    }
+    let gains = [HM.gain_of(P.gains[HM.gi(L, 0)].g[0] + 0, HM.rseed(hs, HM.rule_k(c1, "ga", 0))),
+                 HM.gain_of(P.gains[HM.gi(L, 1)].g[0] + 0, HM.rseed(hs, HM.rule_k(c1, "gm", 0))),
+                 HM.gain_of(P.gains[2 * c.NL].g[0] + 0, HM.rseed(hs, HM.rule_k(c1, "gf", 0)))]
+    let X = HM.ctx(c1, false)
+    let N = c.B * c.T
+    return Head { X: X, P: HM.params(mats, gains), Bw: HM.bwd_bufs(X), seed: hs, TK: zeros("int64", [N]),
+                  TG: zeros("int64", [N]), DLX: zeros("int32", [N, c.V]) }
+}
+
+fn mtp_of(c: HM.Cfg, P: HM.Params, K, soft: logic, lam, seed) -> Mtp {
+    let X = HM.ctx(c, false)
+    let H: list[Head] = []
+    for k in 1..K + 1 { push(H, init_head(c, P, k, seed)) }
+    return Mtp { c: c, X: X, P: P, Bw: HM.bwd_bufs(X), H: H, soft: soft, w: fdiv(lam, max(K, 1)), seed: seed,
+                 EACC: zeros("int64", [c.V, c.D]) }
+}
+
+# dst[b T + t] = src[b T + t + k] (t + k < T), else fill
+fn shift_ints(dst: tensor[int64, 1], src: tensor[int64, 1], B, T, k, fill) {
+    assign(dst, fill)
+    if k >= T { return () }
+    for b in 0..B { assign(dst[b * T..b * T + T - k], src[b * T + k..b * T + T]) }
+}
+# the rows likewise (past the window: zeros)
+fn shift_rows(dst: tensor[int32, 2], src: tensor[int32, 2], B, T, k) {
+    assign(dst, 0)
+    if k >= T { return () }
+    for b in 0..B { assign(dst[b * T..b * T + T - k], src[b * T + k..b * T + T]) }
+}
+
+# block k's forward on y (the residual stream it reads): its logits in H.X.LOG (head = true runs the final norm and E)
+fn head_run(M: Mtp, h: Head, tok: tensor[int64, 1], k, y: tensor[int32, 2]) {
+    shift_ints(h.TK, tok, M.c.B, M.c.T, k, 0)
+    HM.embed(M.P.mats[0], h.TK, h.X.X[0])
+    assign(h.X.X[0], HM.satc(cast(h.X.X[0], "int64") + cast(y, "int64")))
+    HM.run(h.X, h.P, h.TK, false, true)
+}
+
+# the forward of the trunk and every block with the step's dlogits (trunk: X.LOG; block: H.X.LOG weighted, H.DLX)
+fn forward(M: Mtp, tok: tensor[int64, 1], tgt: tensor[int64, 1]) {
+    let c = M.c
+    HM.forward(M.X, M.P, tok, tgt)
+    let y = M.X.X[c.NL]
+    for k in 1..len(M.H) + 1 {
+        let h = M.H[k - 1]
+        head_run(M, h, tok, k, y)
+        shift_ints(h.TG, tgt, c.B, c.T, k, -1)
+        HM.loss(h.X, h.TG)
+        if M.soft {                    # p_k - q_k = (p_k - onehot) - (q_k - onehot): the trunk's dlogits at t + k
+            shift_rows(h.DLX, M.X.LOG, c.B, c.T, k)
+            assign(h.DLX, cast(rshr((cast(h.X.LOG, "int64") - cast(h.DLX, "int64")) * M.w, 16), "int32"))
+        }
+        assign(h.X.LOG, cast(rshr(cast(h.X.LOG, "int64") * M.w, 16), "int32"))
+        y = h.X.X[1]
+    }
+}
+
+# one step: [trunk loss, gmul, trunk clips, block 1 loss, ...]
+fn step(M: Mtp, tok: tensor[int64, 1], tgt: tensor[int64, 1], t, lr, clip) -> list[int] {
+    let K = len(M.H)
+    forward(M, tok, tgt)
+    let E = M.P.mats[0]
+    assign(M.EACC, 0)
+    let k = K
+    while k >= 1 {
+        let h = M.H[k - 1]
+        if k < K { HM.set_dxin(true, M.H[k].Bw.DX) } else { HM.set_dxin(false, h.Bw.DX) }
+        HM.set_dlx(M.soft, h.DLX)
+        HM.backward(h.X, h.P, h.Bw, h.TK, t, h.seed)
+        assign(M.EACC, M.EACC + cast(E.G, "int64"))
+        k = k - 1
+    }
+    HM.set_dlx(false, M.X.LOG)
+    if K > 0 { HM.set_dxin(true, M.H[0].Bw.DX) }
+    HM.backward(M.X, M.P, M.Bw, tok, t, M.seed)
+    HM.set_dxin(false, M.Bw.DX)
+    if K > 0 { assign(E.G, HM.satc(cast(E.G, "int64") + M.EACC)) }
+    let gmul = 65536
+    if clip == 1 {
+        let S2 = HM.clip_s2(M.X, M.P)
+        HM.set_shared_e(true)
+        for h in M.H { S2 = S2 + HM.clip_s2(h.X, h.P) }
+        HM.set_shared_e(false)
+        gmul = HM.gmul_of(S2, M.X.N)
+    }
+    let r = HM.cpu_update_g(M.X, M.P, lr, gmul)
+    HM.set_shared_e(true)
+    for h in M.H { let rh = HM.cpu_update_g(h.X, h.P, lr, gmul) }
+    HM.set_shared_e(false)
+    let out = [tsum(M.X.LOSS), r[0], r[1]]
+    for h in M.H { push(out, tsum(h.X.LOSS)) }
+    return out
+}
+
+# ---------------------------------------------------------------- state files (hybrid_int_train save_state's)
+
+fn save_rule(path, st) {
+    let hi = floordiv(st.r2, 4611686018427387904)
+    save_tensor(path + ".r2hi.npy", cast(hi, "int64"))
+    save_tensor(path + ".r2lo.npy", cast(st.r2 - hi * 4611686018427387904, "int64"))
+    save_tensor(path + ".ct.npy", tensor([st.c, st.t], "int64"))
+}
+fn gain_name(nl, i) {
+    if i == 2 * nl { return "gf" }
+    if i % 2 == 0 { return format("{}.ga", fdiv(i, 2)) }
+    return format("{}.gm", fdiv(i, 2))
+}
+fn save_params(c: HM.Cfg, P: HM.Params, dir, pre, skip_e: logic) {
+    for i in 0..len(P.mats) {
+        if skip_e & i == 0 { continue }
+        let m = P.mats[i]
+        let p = dir + "/" + pre + HM.mat_name(c, i)
+        save_tensor(p + ".npy", m.P)
+        save_tensor(p + ".e.npy", m.e)
+        save_tensor(p + ".m.npy", m.M)
+        save_rule(p, m.st)
+    }
+    for i in 0..len(P.gains) {
+        let g = P.gains[i]
+        let p = dir + "/" + pre + gain_name(c.NL, i)
+        save_tensor(p + ".npy", contiguous(g.g[0]))
+        save_tensor(p + ".m.npy", g.M)
+        save_rule(p, g.st)
+    }
+}
+fn save_mtp(M: Mtp, dir) {
+    let r = mkdir_p(dir)
+    save_tensor(dir + "/cfg.npy", HM.cfg_vec(M.c))
+    save_params(M.c, M.P, dir, "", false)
+    for k in 1..len(M.H) + 1 { save_params(M.H[k - 1].X.cfg, M.H[k - 1].P, dir, format("mtp{}.", k), true) }
+}
+fn mkdir_p(dir) { return mkdir(dir, 493) }
+
+# ---------------------------------------------------------------- evaluation
+
+# the B windows of T + 1 tokens at starts st of path into tok / tgt
+fn fill(path, st: list[int], B, T, tok: tensor[int64, 1], tgt: tensor[int64, 1]) {
+    for b in 0..B {
+        let w = tensor_of(tokfile.load(path, st[b], T + 1))
+        assign(tok[b * T..b * T + T], w[0..T])
+        assign(tgt[b * T..b * T + T], w[1..T + 1])
+    }
+}
+
+# sums over nb batches of consecutive valid windows: [trunk loss, n, then per block CE, KL, TV, agree, n]
+fn evaluate(M: Mtp, path, nb) -> list[int] {
+    let c = M.c
+    let N = c.B * c.T
+    let tok = zeros("int64", [N])
+    let tgt = zeros("int64", [N])
+    let L0 = zeros("int32", [N, c.V])
+    let QS = HM.teacher_ctx(head_cfg(c), false)      # (kl reads the teacher's logits from its LOG)
+    let LK = zeros("int32", [N, c.V])
+    let A0 = zeros("int64", [N])
+    let AK = zeros("int64", [N])
+    let out = [0, 0]
+    for h in M.H { for j in 0..5 { push(out, 0) } }
+    for b in 0..nb {
+        let st: list[int] = []
+        for i in 0..c.B { push(st, b * N + i * c.T) }
+        fill(path, st, c.B, c.T, tok, tgt)
+        HM.logits(M.X, M.P, tok)
+        assign(L0, M.X.LOG)
+        HM.loss(M.X, tgt)
+        out[0] = out[0] + tsum(M.X.LOSS)
+        out[1] = out[1] + N
+        let y = M.X.X[c.NL]
+        for k in 1..len(M.H) + 1 {
+            let h = M.H[k - 1]
+            head_run(M, h, tok, k, y)
+            shift_ints(h.TG, tgt, c.B, c.T, k, -1)
+            assign(LK, h.X.LOG)
+            shift_rows(QS.LOG, L0, c.B, c.T, k)
+            assign(A0, targmax(QS.LOG))
+            assign(AK, targmax(LK))
+            let keep = ge(h.TG, 0)
+            HM.kl(h.X, QS, h.TG)
+            let o = 2 + 5 * (k - 1)
+            out[o + 1] = out[o + 1] + tsum(h.X.LOSS)
+            out[o + 2] = out[o + 2] + tsum(floordiv(tsum(abs(cast(h.X.LOG, "int64"))), 2))
+            out[o + 3] = out[o + 3] + tsum(cast(keep, "int64") * cast(eq(AK, A0), "int64"))
+            out[o + 4] = out[o + 4] + tsum(cast(keep, "int64"))
+            assign(h.X.LOG, LK)
+            HM.loss(h.X, h.TG)
+            out[o] = out[o] + tsum(h.X.LOSS)
+            y = h.X.X[1]
+        }
+    }
+    return out
+}
+
+# greedy self-speculative decoding (intref_mtp.greedy_accept): the trunk's greedy continuation of G tokens after the
+# P-token prompts tok (B windows; positions >= P overwritten), then the rounds: [rounds, accepted drafts, tokens]
+fn accept(M: Mtp, tok: tensor[int64, 1], P, G) -> list[int] {
+    let c = M.c
+    let B = c.B
+    let T = c.T
+    if P + G > T { panic("accept: prompt + new tokens > seq") }
+    let g = tok + 0
+    for r in P - 1..P - 1 + G {
+        HM.logits(M.X, M.P, g)
+        for b in 0..B { assign(g[b * T + r + 1..b * T + r + 2], targmax(M.X.LOG[b * T + r..b * T + r + 1])) }
+    }
+    HM.logits(M.X, M.P, g)
+    let y = M.X.X[c.NL]
+    let dr: list[tensor[int64, 1]] = []
+    for k in 1..len(M.H) + 1 {
+        let h = M.H[k - 1]
+        head_run(M, h, g, k, y)
+        push(dr, targmax(h.X.LOG))
+        y = h.X.X[1]
+    }
+    let gi = to_ints(g)
+    let rounds = 0
+    let acc = 0
+    let last = P + G - 1
+    for b in 0..B {
+        let r = P - 1
+        while r + 1 <= last {
+            let a = 0
+            while a < len(dr) && r + a + 2 <= last && dr[a][b * T + r] == gi[b * T + r + a + 2] { a = a + 1 }
+            rounds = rounds + 1
+            acc = acc + a
+            r = r + 1 + a
+        }
+    }
+    return [rounds, acc, B * G]
+}
+
+fn val_line(M: Mtp, s, path, nb) -> str {
+    let e = evaluate(M, path, nb)
+    let parts = [format("val step {} loss {}", s, float(e[0]) / 65536.0 / float(e[1]))]
+    for k in 1..len(M.H) + 1 {
+        let o = 2 + 5 * (k - 1)
+        let n = float(max(e[o + 4], 1))
+        push(parts, format("mtp{} ce {} kl {} tv {} agree {}", k, float(e[o]) / 65536.0 / n, float(e[o + 1]) / 65536.0 / n,
+                           float(e[o + 2]) / 16777216.0 / n, float(e[o + 3]) / n))
+    }
+    return join(parts, " | ")
+}
+
+# ---------------------------------------------------------------- modes
+
+let mode = arg(0, "")
+let K = parse_int(opt("K", "2"))
+let MODE = opt("mode", "soft")
+if MODE != "soft" & MODE != "hard" { panic(format("mode={}: soft or hard", MODE)) }
+let LAM = q16(opt("lam", "1.0"))
+let CLIP = parse_int(opt("clip", "1"))
+
+if mode == "steps" {
+    let dir = arg(1, "")
+    let S = parse_int(arg(2, "3"))
+    let total = parse_int(arg(3, "10"))
+    let warm = parse_int(arg(4, "1"))
+    let seed = parse_int(arg(5, "0"))
+    let lr = parse_int(arg(6, str(HM.LR)))
+    let c = HM.cfg_of(load_tensor(dir + "/cfg.npy", "int64", 1))
+    let P = HM.from_float(c, load_tensor(dir + "/params.npy", "float32", 1), seed)
+    let M = mtp_of(c, P, K, MODE == "soft", LAM, seed)
+    let toks = load_tensor(dir + "/tok.npy", "int64", 2)
+    let tgts = load_tensor(dir + "/tgt.npy", "int64", 2)
+    for s in 0..S {
+        let tok = contiguous(toks[s - len(toks) * fdiv(s, len(toks))])
+        let tgt = contiguous(tgts[s - len(tgts) * fdiv(s, len(tgts))])
+        let r = step(M, tok, tgt, s + 1, fdiv(lr * HM.sched(s, total, warm), 65536), CLIP)
+        let sc = HM.sat_counts(M.X)
+        print(format("step {} loss {} mtp {} sat {} {} {} gmul {} clips {}", s + 1, r[0], r[3..len(r)], sc[0], sc[1], sc[2],
+                     r[1], r[2]))
+    }
+    save_mtp(M, dir + "/" + opt("out", "tern"))
+    if opt("eval", "0") == "1" {
+        print(format("eval {}", evaluate(M, dir + "/valid.bin", 1)))
+        let tok = contiguous(toks[0])
+        print(format("accept {}", accept(M, tok, parse_int(opt("prompt", "2")), parse_int(opt("new", "4")))))
+    }
+}
+
+if mode == "train" {
+    let run = arg(1, "")
+    let data = opt("data", "data")
+    let seed = parse_int(opt("seed", "0"))
+    let T = parse_int(opt("seq", "128"))
+    let B = parse_int(opt("batch", "8"))
+    let D = parse_int(opt("dim", "64"))
+    let fv = [parse_int(opt("vocab", "8192")), D, parse_int(opt("layers", "2")), parse_int(opt("heads", "2")),
+              parse_int(opt("ffn_dk", "8")), parse_int(opt("kvq", "4")), B, T]
+    let c = HM.cfg_of(tensor(fv, "int64"))
+    let P = HM.from_float(c, FM.init_params(FM.cfg_of(HM.cfg_vec(c)), seed), seed)
+    let M = mtp_of(c, P, K, MODE == "soft", LAM, seed)
+    let N = B * T
+    let steps = max(1, fdiv(parse_int(opt("tokens", "1000000")), N))
+    let warm = max(1, fdiv(steps, 10))
+    let lr = parse_int(opt("lr", str(fdiv(HM.LR * 192, D))))
+    let path = data + "/train.bin"
+    let vpath = data + "/valid.bin"
+    let ntok = tokfile.count(path)
+    let enb = max(1, fdiv(parse_int(opt("eval_tokens", "65536")), N))
+    let every = parse_int(opt("eval_every", "0"))
+    let tok = zeros("int64", [N])
+    let tgt = zeros("int64", [N])
+    let mkdir_r = mkdir_p(run)
+    let log = format("cfg {} K {} mode {} lam {} steps {} lr {}\n", fv, K, MODE, opt("lam", "1.0"), steps, lr)
+    print(log)
+    let t0 = clock_ns()
+    let acc = [0, 0]
+    let accm: list[int] = []
+    for k in 0..K { push(accm, 0) }
+    for s in 0..steps {
+        let rs = to_ints(rand32([B], seed, 1073741824 + s))
+        let st: list[int] = []
+        for b in 0..B { push(st, rs[b] - (ntok - T - 1) * fdiv(rs[b], ntok - T - 1)) }
+        fill(path, st, B, T, tok, tgt)
+        let r = step(M, tok, tgt, s + 1, fdiv(lr * HM.sched(s, steps, warm), 65536), CLIP)
+        acc[0] = acc[0] + r[0]
+        acc[1] = acc[1] + N
+        for k in 0..K { accm[k] = accm[k] + r[3 + k] }
+        if (s + 1) % 10 == 0 | s + 1 == steps {
+            let parts = [format("train step {} tokens {} loss {}", s + 1, (s + 1) * N, float(acc[0]) / 65536.0 / float(acc[1]))]
+            for k in 0..K { push(parts, format("mtp{} {}", k + 1, float(accm[k]) / 65536.0 / float(acc[1] - B * (k + 1) * fdiv(acc[1], N)))) }
+            push(parts, format("sec {}", (clock_ns() - t0) / 1000000000))
+            let ln = join(parts, " ")
+            print(ln)
+            log = log + ln + "\n"
+            acc[0] = 0
+            acc[1] = 0
+            for k in 0..K { accm[k] = 0 }
+        }
+        if (every > 0 & (s + 1) % every == 0) | s + 1 == steps {
+            let ln = val_line(M, s + 1, vpath, enb)
+            print(ln)
+            log = log + ln + "\n"
+            write_file(run + "/log.txt", log)
+        }
+    }
+    let aw = parse_int(opt("accept", "4"))
+    if K > 0 & aw > 0 {
+        let pr = parse_int(opt("prompt", str(fdiv(T, 2))))
+        let ng = parse_int(opt("new", str(T - fdiv(T, 2))))
+        let tot = [0, 0, 0]
+        for w in 0..aw {
+            let st: list[int] = []
+            for b in 0..B { push(st, (w * B + b) * T) }
+            fill(vpath, st, B, T, tok, tgt)
+            let a = accept(M, tok, pr, ng)
+            for j in 0..3 { tot[j] = tot[j] + a[j] }
+        }
+        let ln = format("accept rounds {} drafts accepted {} tokens {} mean accepted {} tokens/round {}", tot[0], tot[1], tot[2],
+                        float(tot[1]) / float(tot[0]), float(tot[2]) / float(tot[0]))
+        print(ln)
+        log = log + ln + "\n"
+    }
+    write_file(run + "/log.txt", log)
+    save_mtp(M, run + "/final")
+}
