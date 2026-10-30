@@ -1443,8 +1443,9 @@ injection in text documents, as in next-pile (the doc's ~3-5 % target).
 
 ### Budget, time and disk
 
-At 3,144 tok/s (8192 x 1, 8 global heads, M4 Pro GPU; "How many global heads" above). The 32k throughput is not
-measured: the cost model of docs/globalheads.md gives 124M vs ~105M MACs per token at 32k vs 8k (the 8 global heads'
+At 3,144 tok/s (8192 x 1, 8 global heads, M4 Pro GPU; "How many global heads" above). (The measured 32k / 16k memory,
+rates and days are in "32k dry run (measured)" below: ~8-9 days for 2B, and 32k needs `layer_recompute=1`.) The 32k
+throughput was not measured: the cost model of docs/globalheads.md gives 124M vs ~105M MACs per token at 32k vs 8k (the 8 global heads'
 attention grows with T, the rest does not), so ~2,650 tok/s; the memory of a 32768 x 1 training step is not measured
 either (L8's 8192 x 1 peaked at 7.7 GB), and a dry run should come first.
 
@@ -1464,6 +1465,99 @@ Downloads for 2B (the rest is on disk): FineWeb-Edu shards 6-11 (0.56 GB), Wikip
 0.47 GB: ~370M tokens, of them ~59M in files >= 8k), arxiv_papers_filtered (arxiv-papers-0007, 0.21 GB: ~210M
 tokens), pre_1929_books_filtered (public_library_1929_dolma-0025, 0.32 GB: ~200M), doab_filtered (doab-0004, 0.26
 GB: ~230M), commitpackft data/python (0.14 GB), PRM800K (0.48 GB).
+
+### 32k dry run (measured, 2026-10-30)
+
+The question was what the plan above only estimated: the 32k stage's step memory and tok/s, and the real day count
+for 2B. Setup: the compiled trainer on the GPU (M4 Pro, 24 GB) from runs/next6-l8/step_03973 with the next run's
+options (G8a layout, `lr=268435` as the true peak, the step lrs shaped by `decay_tokens=`, `mixed=4 dlen=4096`,
+`etrit=1`, `qlevels=4`, `attn=recompute`, YaRN to the window over 1024). The windows: `long_starts` on data/next-pile
+at 32768 (`long=0.60 recall=0.10 cap=gutenberg:0.50 recall_min=8193`: 962 documents of >= 32k tokens, 602 of them
+Gutenberg, and 109 recall documents of 8k-32k), runs/dryrun32k/s32_starts.npy; the 8k runs used the global-heads
+study's windows. Outputs, scripts and memory logs: runs/dryrun32k/ (`run.sh`: one GPU job under runs/gpu_hold, a
+1-2 s watchdog that kills the run below 20 % `memory_pressure` free).
+
+**What was found first: the trainer refused 32k.** Its bounds stopped at T <= 8192, B·T <= 16384. They now admit
+T <= 32768, N <= 2^15 (every N- and T-dependent bound of `tern/intref_hybrid.Cfg` rechecked; the cube's dW product
+sets N's limit at 9.008·10^18 < 2^63; docs/integer_hybrid.md "Long windows"). This is a check only, so existing
+shapes compute what they did. Tests: the compiled GPU trainer against the spec at 2 × 9216 and 4 × 8192.
+
+**Memory.** The process footprint (`/usr/bin/time -l`'s "peak memory footprint", `top`) leaves out most of the
+memory Metal wires for the trainer's buffers. L8's "7.7 GB at 8192 × 1" was this footprint. The wired-pages delta
+(`vm_stat`) and the drop of `memory_pressure`'s free share measure it better:
+
+| run (G8a, next run's options) | wired delta (peak) | min free | footprint | tok/s (step 10, cumulative) |
+| --- | --- | --- | --- | --- |
+| 4096 × 1 | 7.2 GB | 23 % | 4.7 GB | |
+| 4096 × 1, `layer_recompute=1` | 5.9 GB | 39 % | 4.6 GB | |
+| 8192 × 1 | 8.8 GB | 22-27 % | 5.8-7.7 GB | 3,025 (a quiet moment; ~1,800-1,890 while other agents loaded the Mac) |
+| 8192 × 1, `layer_recompute=1` | 7.0 GB | 34-40 % | 5.3-6.0 GB | 2,476 (-18 %) |
+| 16384 × 1 | — | **17 %, setup aborted twice** (swap +0.9 GB) | | |
+| 16384 × 1, `layer_recompute=1` | ~6-9 GB | 25-37 %, dips to 18 % (another process's +4 GB) | 5.4 GB | 1,748 (contended) |
+| 32768 × 1 | **~18.4 GB, extrapolated** (0.39 MB per row); not run | | | |
+| 32768 × 1, `layer_recompute=1 attn_chunk=32` | **~13 GB, extrapolated** (0.27 MB per row); held for a quiet window | | | ~1,100, extrapolated |
+
+- **32768 × 1 does not fit as it is.** By buffer sizes (ctx / gbufs / bwd_bufs at d768 L12 H8 F80, two-level head)
+  a row costs ~455 KB: per-layer activations 21.9 KB × 12 (QKV int32 9.2, the half copies AH 4.6, XM 3.1, KN 1.5, the
+  codes, ...), the residual stream 13 × 3 KB, ~99 KB outside the layers (dK̂ / dV̂ int64 limbs 24.6, the cube's half
+  copy 25.6, RAW, QH / QT, CT, PART, ...), 54 KB in the backward. That is 14.9 GB at N = 32768, plus 0.74 GB of attention
+  chunk scratch and ~3.2 GB fixed: ~18.8 GB, against Metal's recommended working set of 19.07 GB on this Mac. The
+  measured slope gives ~18.4 GB.
+- **`layer_recompute=1`** (new, off by default; docs/integer_hybrid.md): one shared set of per-layer buffers, and the
+  backward reruns each layer's forward from its kept input. The integers are the same: next6-l8's step 10 (loss
+  3.937742684513695, gmul 39586, sat 483 0 10), val and vald are identical with and without it, and equal the
+  prelaunch rw-2x run's. Measured cost -18 % tok/s at 8k. Saving: ~1.8 GB at 8k, ~0.12 MB per row (the buffer sizes
+  say up to 0.22: some of the aliased buffers are the CPU path's and never touched on the GPU). `attn_chunk=32` saves
+  another ~0.55 GB at 32k (the chunk scratch 0.74 → 0.18 GB).
+- **16k fits with it**: about the 8k run's memory, with the free share mostly 25-37 %. 32k with it (~13 GB) leaves
+  ~5 GB on a quiet machine (~18 GB usable), right at the 20 % line. It has to be measured in a quiet window; the 16k
+  setup went from 77 % to 17 % free faster than a watchdog reacts.
+- tok/s here is noisy: other agents (data builds, tests) shared the Mac. The prelaunch binary on rw-2x's exact
+  command gave rw-2x's losses to the last digit but 1,886 instead of 3,162 tok/s, so read these as **contended, ~1,850
+  at 8k; clean was 3,150** (prelaunch rw-*, 512 steps). From two contended points (8k 2,476, 16k 1,748, both with
+  `layer_recompute=1`), per-token time a + b·T extrapolates to ~1,100 tok/s at 32k. The cost model's ~2,650 (above) is
+  too optimistic for training: the global heads' backward and the recompute passes grow with T as well.
+
+**Days for 2B** (1.8B at 8k, then 0.2B in the long stage; evaluations add a few percent):
+
+| S8 (1.8B at 8192 × 1, no recompute) | long stage (0.2B) | total |
+| --- | --- | --- |
+| clean 3,150 tok/s: **6.6 days** | 32k with `layer_recompute=1` at ~1,100 (extrapolated): 2.1 days | **8.7 days** |
+| | 32k at the cost model × 0.82 (~2,170): 1.1 days | 7.7 days |
+| | 16k with `layer_recompute=1` at 1,748 (measured, contended): 1.3 days | 7.9 days |
+| contended ~1,850 tok/s: 11.3 days | 32k ~1,100: 2.1 days | 13.4 days |
+
+So the 2B plan is **~8-9 days on a quiet Mac**, not 7.5. A 16k long stage costs about the same as 32k at the cost
+model's rate and fits today. A 32k stage needs `layer_recompute=1` (and `attn_chunk=32`) and a quiet machine.
+
+**Launch lines** (do not run yet; data/next-pile2 and its starts files from the build below; the binary compiled at
+main with this change):
+
+```sh
+R=/Volumes/PRO-G40/Code/ternary
+P=$R/data/next-pile2
+B=$R/build/hybrid_int_train       # uv run python -m tern.compiler examples/hybrid_int_train.tern -o build/hybrid_int_train
+export TERN_DEVICE=gpu TERN_LINE_BUFFERED=1 TERN_THREADS=2
+# lr: one linear decay over 18B tokens (lr_min 0.1), of which this run is the last 2B: 53687 (2x L8's end) -> 29530 at
+# the end of S8 -> 26843 (L8's end) at the end of S32; trit E at L8's rate (lr= is the true peak, "lr rewarm" above)
+COMMON="head=two groups=$R/runs/next6/groups.npy etrit=1 egamma=0.0005 etau=0.05 efrac=5 elr=0 qlevels=4 data=$P \
+    batch=1 attn=recompute window_heads=$R/runs/globalheads/layouts/G8a.npy sinks=1 \
+    mixed=4 dlen=4096 dblock=16 mask_id=8 sched=wsd warmup_tokens=0 lr=268435 decay_tokens=18000000000"
+# S8: 1.8B tokens at 8192 x 1 (219,727 steps of the 2B schedule's 244,141; stop= writes the last checkpoint)
+S8="from=$R/runs/next6-l8/step_03973 from_opt=1 $COMMON starts=$P/s8_starts.npy seq=8192 \
+    rope=yarn yarn=8192 yarn_base=1024 tokens=2000000000 seed=71"
+caffeinate -s -i nice $B train $R/runs/next7 ${=S8} stop=219727 ckpt_every=4096 >> $R/runs/next7.out 2>&1
+# S32: 0.2B tokens at 32768 x 1 (6,104 steps), from S8's end, the same decay continued lr for lr
+S32="from=$R/runs/next7/step_219727 from_opt=1 $COMMON starts=$P/s32_starts.npy seq=32768 \
+    rope=yarn yarn=32768 yarn_base=1024 layer_recompute=1 attn_chunk=32 tokens=200015872 seed=72"
+caffeinate -s -i nice $B train $R/runs/next7-s32 ${=S32} ckpt_every=512 >> $R/runs/next7-s32.out 2>&1
+# or the 16k stage (fits today): seq=16384 yarn=16384 tokens=200015872 (12,208 steps), the starts at 16384
+```
+
+Before S32: run 2-3 steps of S32's command in a quiet window with runs/dryrun32k/run.sh's watchdog
+(`BIN=$B IV=1 TOK=200015872 runs/dryrun32k/run.sh s32-lr1 32768 3 layer_recompute=1 attn_chunk=32`). Not measured
+here: 32k's memory and tok/s (extrapolated above), and S32's loss. The schedule's lrs come from `wsd_factor`: run
+`hybrid_int_train lr` on S8's sched.npy to check them before launching.
 
 ### The build (`phase0/next_pile2.py`; as planned here, the commands as run in docs/web_data.md "next-pile2")
 
