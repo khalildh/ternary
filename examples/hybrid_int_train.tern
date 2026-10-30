@@ -75,6 +75,14 @@ if ATTN == "recompute" {
 } else if ATTN != "stored" {
     panic(format("attn={}: stored or recompute", ATTN))
 }
+# layer_recompute=1 (GPU): the backward recomputes each layer's activations from its input instead of keeping them
+# (hybrid_int_model.tern set_layer_recompute: ~22 KB less per row and layer, one more forward of the layers but the top;
+# the same integers); 0, the default: kept. The CPU path ignores it.
+if opt("layer_recompute", "0") == "1" {
+    HM.set_layer_recompute(1)
+} else if opt("layer_recompute", "0") != "0" {
+    panic(format("layer_recompute={}: 0 or 1", opt("layer_recompute", "0")))
+}
 # attn_grid= the attention's grids over key tiles: 1 (default) sized to the windows, 0 full, 2 one tile wide (a test of the
 # kernels' loops); the same integers (hybrid_int_model.tern set_attn_grids)
 HM.set_attn_grids(parse_int(opt("attn_grid", "1")))
