@@ -278,16 +278,20 @@ def describe(vec, NL, H):
 
 def table(names, ref="zs_G36"):
     """The retrofit's results (runs/globalheads/eval/<name>/): losses at 8k (valid.bin and per source), at 1k, by
-    position on books (and the difference to ref by paired windows), pass key / mqar at 8192 (and by depth)."""
+    position on books (and the difference to ref by paired windows), pass key / mqar at 8192 (and by depth). A name
+    DIR:NAME reads RUNS/DIR/eval/NAME (e.g. prelaunch:g8a-gate) instead of RUNS/globalheads/eval/NAME."""
     from ternary.paths import RUNS
-    E = RUNS / "globalheads" / "eval"
 
     def load(n):
+        d, _, n = n.rpartition(":")
+        E = RUNS / (d or "globalheads") / "eval"
         r = {}
         f = E / n / "eval.txt"
         if f.exists():
             for ln in open(f):
                 p = ln.split()
+                if p[0] not in ("eval8192", "eval1024"):        # (the eval's `eval-tables:` line)
+                    continue
                 src = os.path.basename(p[2]).replace("valid_", "").replace(".bin", "").replace("valid", "mix")
                 r[f"{p[0][4:]}.{src}"] = float(p[3])
         f = E / n / "long.jsonl"

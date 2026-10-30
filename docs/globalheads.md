@@ -66,7 +66,9 @@ Reading the tables:
   (3.058 → 3.110 at 1k). The lr goes back up from L8's final 26845 to 41959 and 4M tokens do not anneal it back;
   the trainer's own val sits at 3.18-3.19 through the run. So compare each arm with the trained control, not with
   the checkpoint. A real continued pretrain would have its own schedule; what matters is the difference between
-  layouts at equal training.
+  layouts at equal training. (Found later, 2026-10-30: the cost is trit E's update rate, not the lr. `lr=41959`
+  made E's η / γ, which scale with lr_step / lr=, 6.4× L8's. With `lr=268435` and the same step lrs the G8a arm ends
+  at 2.9818 at 8k, the zero-shot level: docs/next_pretraining.md "lr rewarm on continuation".)
 - **G8a is the only reduced layout that costs ~nothing zero-shot** (+0.008 on books, pass key 92 %). Every layout
   without 4.6 and 2.2 costs +0.028 to +0.039 zero-shot and 0.007-0.012 after training, G18c and G12c included,
   though they keep twice as many heads. Two specific heads matter more than the count.
