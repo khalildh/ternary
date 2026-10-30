@@ -32,3 +32,120 @@ def test_recall_bad_range(tmp_path, texts):  # noqa: F811
     r = subprocess.run([sys.executable, "-m", "tern", str(MAIN), "passkey", str(tmp_path / "x.txt"), "1000", "1",
                         str(texts / "filler.txt"), "500", "100"], capture_output=True, text=True, cwd=ROOT, timeout=120)
     assert r.returncode != 0 and "length range" in r.stdout + r.stderr
+
+
+# ---------------------------------------------------------------- converters, filters, hashes
+
+import gzip  # noqa: E402
+import json  # noqa: E402
+import random  # noqa: E402
+
+import numpy as np  # noqa: E402
+
+from phase0 import next_pile2_build as NB  # noqa: E402
+from phase0 import next_pile2_io as NI  # noqa: E402
+from phase0 import next_pile2_text as NT  # noqa: E402
+
+
+def write_jsonl(path, rows, gz=False):
+    op = gzip.open if gz else open
+    with op(path, "wt") as f:
+        for r in rows:
+            f.write(json.dumps(r) + "\n")
+
+
+def test_prm800k(tmp_path, monkeypatch):
+    step = lambda *cs, ch=None, human=None: dict(completions=[dict(text=t, rating=r) for t, r in cs],  # noqa: E731
+                                                 chosen_completion=ch, human_completion=human)
+    rows = [dict(question=dict(problem="What is 2+3?"), label=dict(finish_reason="solution", steps=[
+                 step(("2+3 = 6.", -1), ("2+3 = 5.", 1), ch=1), step(("# Answer\n\n5", 1), ch=0)])),
+            dict(question=dict(problem="Held out?"), label=dict(finish_reason="solution", steps=[
+                 step(("x", -1), ("y", 1), ch=1)])),
+            dict(question=dict(problem="No slip"), label=dict(finish_reason="solution", steps=[step(("a", 1), ch=0)])),
+            dict(question=dict(problem="Gave up"), label=dict(finish_reason="give_up", steps=[
+                 step(("x", -1), ("y", 1), ch=1)]))]
+    f = tmp_path / "prm.jsonl"
+    write_jsonl(f, rows)
+    monkeypatch.setattr(NT, "raw_files", lambda name: [f])
+    monkeypatch.setattr(NT, "math500", lambda: {"Held out?"})
+    docs = list(NT.prm800k())
+    assert docs == ["<|user|>What is 2+3?<|end|><|assistant|>2+3 = 6.\nCheck: this step is wrong. Redo.\n2+3 = 5.\n"
+                    "# Answer\n\n5<|end|>"]
+
+
+def test_commits_and_stack_edu(tmp_path, monkeypatch):
+    f = tmp_path / "c.jsonl"
+    write_jsonl(f, [dict(old_contents="x = 1\n", new_contents="x = 2\n", message="Bump x", new_file="a.py"),
+                    dict(old_contents="same", new_contents="same", message="noop", new_file="b.py")])
+    g = tmp_path / "s.json.gz"
+    write_jsonl(g, [dict(text="y" * n, metadata=dict(repo_name="r", path=f"/f{n}.py", language="Python"))
+                    for n in (500, 40_000, 600, 50_000)], gz=True)
+    monkeypatch.setattr(NT, "raw_files", lambda name: [f] if name == "commits" else [g])
+    (c,) = NT.commits()
+    assert c == "File a.py, before:\n```python\nx = 1\n```\n\nCommit message: Bump x\n\nFile a.py, after:\n```python\nx = 2\n```"
+    docs = list(NT.stack_edu(long_bytes=40_000, short_bytes=10 ** 6))
+    assert [d.split("\n")[0] for d in docs] == ["File: r/f500.py (Python)", "File: r/f40000.py (Python)",
+                                                "File: r/f600.py (Python)"]
+
+
+def test_unsampled_is_the_complement(tmp_path):
+    pa = pytest.importorskip("pyarrow")
+    import pyarrow.parquet as pq
+    from phase0.pile_v5 import parquet_rows
+    p = tmp_path / "t.parquet"
+    pq.write_table(pa.table({"x": list(range(3000))}), p, row_group_size=700)
+    a = [r["x"] for r in parquet_rows(p, ["x"], 0.3, 7)]
+    b = [r["x"] for r in NT.unsampled(p, ["x"], 0.3, 7)]
+    assert sorted(a + b) == list(range(3000)) and not set(a) & set(b) and 700 < len(a) < 1100
+
+
+def test_filter_eval_overlap_and_duplicates():
+    item = "the quick brown fox jumps over the lazy dog while seven small birds sing a merry song"
+    grams = np.unique(NI.gram_hashes(NI.fast_word_ids(item)))
+    f = NI.Filter(exclude={NI.hkey("old doc")}, grams=grams)
+    assert not f("old doc")
+    assert not f("Intro. The Quick brown fox jumps over the lazy dog, while seven small birds sing! More.")
+    assert f("the quick brown fox jumps over the lazy dog while seven small")       # 12 words: no 13-gram
+    assert not f("the quick brown fox jumps over the lazy dog while seven small")   # a duplicate
+    assert f.stats == dict(kept=1, excluded=2, eval_overlap=1)
+
+
+def test_doc_hashes_deinject():
+    rng = np.random.default_rng(0)
+    docs = [np.r_[rng.integers(17, 1000, n), 0].astype(np.uint32) for n in (5, 9, 300)]
+    arr = np.concatenate(docs)
+    s, e = NB.M.doc_bounds(arr)
+    h = NB.doc_hashes(arr, s, e, chunk=8)
+    assert len(set(h.tolist())) == 3
+    inj = docs[2].copy()
+    inj = np.r_[inj[:10], 555, 9, inj[10:100], 777, 9, inj[100:]].astype(np.uint32)
+    arr2 = np.concatenate([docs[0], inj])
+    s2, e2 = NB.M.doc_bounds(arr2)
+    h2 = NB.doc_hashes(arr2, s2, e2, strip_back=True)
+    assert h2[0] == h[0] and h2[1] == h[2]
+    assert NB.doc_hashes(arr2, s2, e2)[1] != h[2]
+    assert NB.member(np.sort(h), h2).all() and not NB.member(np.sort(h[:1]), h2[1:]).any()
+
+
+def test_pick_whole_documents_once():
+    s = np.arange(0, 1000, 10)
+    ents = [NB.Entry("a", None, "text", True, s[:50], s[:50] + 10), NB.Entry("a", None, "text", True, s[50:],
+                                                                              s[50:] + 10)]
+    out = NB.pick(ents, 305, np.random.default_rng(1))
+    got = np.concatenate([x.s for x in out])
+    assert len(got) == 31 and len(set(got.tolist())) == 31
+    assert all(np.isin(o.s, x.s).all() for o, x in zip(out, ents))
+
+
+def test_book_dedup():
+    from phase0.next_pile2_books import BookDedup
+    r = random.Random(1)
+    words = [f"w{i}" for i in range(3000)]
+    book = lambda: " ".join(r.choice(words) for _ in range(20000))  # noqa: E731
+    gut = book()
+    ocr = " ".join(w if r.random() > 0.02 else "xx" for w in gut.split())          # another scan, 2 % word errors
+    from phase0.next_pile2_books import sample
+    d = BookDedup(ref=sample(gut))
+    other = book()
+    assert d(other) and not d(ocr) and not d(other)
+    assert d.dups == 2 and d.shares[0] < 0.05 and d.shares[1] > 0.5
