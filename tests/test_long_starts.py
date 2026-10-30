@@ -116,3 +116,31 @@ def test_long_starts(tmp_path):
     build(PROG.read_text(), exe, PROG)
     b = check([str(exe)], d, docs)
     assert np.array_equal(a, b)
+
+
+def test_long_starts_docsrc(tmp_path):
+    """With train.docsrc.bin / docsrc.txt (data/next-pile2): the books group (replay:gutenberg, books1929) and the
+    _long recall sources classed as the token-file matching classes Gutenberg and the recall sources: the same file."""
+    d = tmp_path / "data"
+    docs = make_data(d)
+    cmd = [sys.executable, "-m", "tern", str(PROG)]
+    opts = ["long=0.55", "recall=0.10"]
+    a, _ = sample(cmd, d, "hash", *opts, "cap=gutenberg:0.25")
+    names = ["web", "passkey_long", "mqar", "books1929", "replay:gutenberg"]
+    k = 0
+    lab = []
+    for s, _, _ in docs:
+        if s == "gutenberg":
+            lab.append(3 + k % 2)
+            k += 1
+        else:
+            lab.append({"web": 0, "passkey": 1, "mqar": 2}[s])
+    np.array(lab, np.uint32).tofile(d / "train.docsrc.bin")
+    (d / "docsrc.txt").write_text("\n".join(names) + "\n")
+    for f in (d / "tok").glob("train.*.bin"):
+        f.unlink()                                   # (the classes come from docsrc alone)
+    b, sm = sample(cmd, d, "docsrc", *opts, "cap=books:0.25")
+    assert np.array_equal(a, b)
+    assert sm["long_sources"]["gutenberg"] == 55
+    c, _ = sample(cmd, d, "docsrc_g", *opts, "cap=gutenberg:0.25")     # books=gutenberg: only replay:gutenberg
+    assert not np.array_equal(a, c)

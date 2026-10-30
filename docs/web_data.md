@@ -203,6 +203,77 @@ uv run python -m phase0.next_pile build --tokens 1.3B   # train / valid .bin + .
   of token and mask files, 5.6 GB of caches (tok/, text/).
 - `hybrid_int_train train RUN data=data/next-pile vocab=177147 ...` trains on it.
 
+### next-pile2 (`data/next-pile2`, built 2026-10-30)
+
+The corpus of the pretrain after next6 (docs/next_pretraining.md "Data for the next run": the plan and why), at the
+2B budget: 2,001,067,381 train tokens (1,959M trained targets), 1,500.8M fresh and 500.3M (25.0 %) replayed from
+data/next-pile; 2.24M mixed valid tokens; next-pile's layout (uint32 ids of the 3^11 tokenizer, train / valid
+`.bin` + `.mask.bin`, `valid_<source>.bin`, long_docs.npy, meta.json, README.md, READY), so `hybrid_int_train ...
+data=data/next-pile2` reads it unchanged, plus `train.docsrc.bin` (uint32 per train document: a line of
+`docsrc.txt`, its source; `replay:<source>` for the replay) for `examples/long_starts.tern`, and the long stages'
+windows `s8_starts.npy` (8192 x 1, 219,727 steps) and `s32_starts.npy` (32768 x 1, 6,104 steps).
+
+```sh
+uv run --with pyarrow python -m phase0.next_pile2 fetch      # data/next-pile2/raw: ~4.2 GB transferred
+uv run --with pyarrow python -m phase0.next_pile2 text --workers 2   # text/: converters, then the tern generators
+uv run python -m phase0.next_pile2 tokenize --workers 2      # tok/ (examples/tokenize.tern; ~10 min in all)
+uv run python -m phase0.next_pile2 seen                      # tok/seen.npz: next-pile's documents (30 s)
+uv run python -m phase0.next_pile2 followers                 # tok/followers.npz = next-pile's
+uv run python -m phase0.next_pile2 build --tokens 2B         # replay 0.25, max-repeat 1, inject 0.06 (90 s)
+uv run python -m tern.compiler examples/long_starts.tern -o build/long_starts
+./build/long_starts data/next-pile2 8192 1 219727 71 long=0.30 recall=0.03 cap=books:0.35 \
+    out=data/next-pile2/s8_starts.npy
+./build/long_starts data/next-pile2 32768 1 6104 72 long=0.60 recall=0.10 cap=books:0.50 recall_min=8193 \
+    out=data/next-pile2/s32_starts.npy
+```
+
+- **Code:** `phase0/next_pile2.py` (fetch, stages), `next_pile2_src.py` (the source table: planned tokens, licenses),
+  `next_pile2_text.py` (converters), `next_pile2_io.py` (readers, the evaluation filter), `next_pile2_books.py` (the
+  pre-1929 / Gutenberg dedup), `next_pile2_stages.py` (text stage, generators), `next_pile2_build.py` (tokenize,
+  seen, build), `next_pile2_meta.py`; tests in tests/test_next_pile2.py (+ the docsrc case of
+  tests/test_long_starts.py). The generators are next-pile's tern programs with new seeds; `recall.tern` takes its
+  length range (main.tern's `LO HI`: 8000 32000 for the `_long` sources).
+- **Fresh by construction:** each converter drops a document whose text is in data/mix / data/next's text files
+  (what next-pile could take: by exact hash; cosmopedia 162,830, python 552,953, math 164,802, wikipedia 73,847, chat
+  46,044, gutenberg 2,289 documents), and the build drops a document whose token ids (a 64-bit hash with its length)
+  equal a next-pile train document's (with its injected `<|back|>` corrections removed) or valid document's, or an
+  earlier one of this build: 1,725 selfcorrect, 1,615 search, 538 cot traces (the short ones repeat), 1,059 chat and
+  1,869 chatraw conversations; plus the within-run duplicates (commits 970, prm800k 1,128 texts, ~3,000 short
+  traces / chats). next-pile's per-source token files' documents its train.bin never took are fresh too (python,
+  math, wikipedia, cosmopedia, fineweb-edu, chat, wiki_*: up to 54M tokens for python).
+- **Evaluations:** a document is dropped when it holds >= 50 % (or >= 200) of the distinct 13-word sequences of an
+  item of data/tasks/*.jsonl (bench/tasks.py's words; 31,310 items, 3.3M sequences). Measured on samples: every
+  held-out Gutenberg book and 64 % of FineWeb-Edu's held-out documents (the recall evaluations' filler) are caught,
+  no fresh book, DOAB or FineWeb-Edu document; a single shared 13-gram instead flagged ~10 % of the books and DOAB
+  documents for license notes, Bible verses and publishers' lists. Dropped: fineweb-edu 18, chatraw 17, math 1,
+  wikipedia 1, books1929 1.
+- **Pre-1929 books vs Gutenberg:** 8-word sequences, 1 in 32 kept by hash; a book with >= 25 % of its kept sequences
+  in Gutenberg's (data/mix's shards 0-1 and this build's 2-3) or an earlier pre-1929 book's is a duplicate: 12 of
+  1,129 (unrelated books share <= 9 %, measured on 150).
+- **Replay:** 671,956 whole next-pile train documents (500.3M tokens) drawn uniformly over its distinct texts without
+  its generated sources (136,943 left out; they come fresh with new seeds) and 8,220 documents matched to no source;
+  their masks are recomputed by next-pile's rule (the same bytes), no new errors injected.
+- **Passes** (next6's one epoch + this run): every replayed text at most 4 (next-pile had it <= 3 times; 517 texts it
+  held >= 4 times are left out). Of next-pile's 1.61M distinct texts 808k get 1 pass, 697k 2, 105k 3, 1,303 4, and
+  148 short ones more (duplicates inside next-pile itself, up to 36 for a pile-v5 item: next6 already saw them so).
+- **Long documents:** 561.8M tokens (28.1 %) in documents of >= 8k tokens, 323.1M (16.1 %) in >= 32k; 45,892 of >= 4k
+  (long_docs.npy). S8 draws its 65,918 long windows from the 19,382 documents of >= 8k (books 64 % of their windows,
+  capped at 35 %: 23,071; 13,450 distinct documents) and 6,592 recall windows from 5,588 documents; S32 its 3,662
+  from the 3,178 of >= 32k (books 84 %, capped at 50 %) and 610 from the 1,837 recall documents of 8k-32k.
+- **Downloads:** FineWeb-Edu shards 6-11, Wikipedia en shard 1, FineMath 4+ shard 2, SmolTalk magpie-ultra shard 1,
+  Gutenberg shards 2-3 (shards 0-1 hold only ~600 books next-pile did not take: 55M tokens of the 140M planned),
+  arxiv-papers-0007, public_library_1929_dolma-0025, doab-0004, CommitPackFT data/python, PRM800K phase 1-2 train,
+  MATH-500 (left out of PRM800K), stack-edu-0094 (TypeScript: stack-edu's files are sorted by language) and the first
+  ~170 MB of lines of one file each of Markdown, C, C++, C#, Go, Java, JavaScript, PHP, Rust, Shell, Swift (streamed,
+  0.43 GB): ~4.2 GB transferred. stack-edu files that are generated (a "do not edit" header), hold a line of >= 1000
+  characters or exceed 1 MB are dropped (they were the longest documents: embedded assets, generated C).
+- **PRM800K:** phase 1 (alternatives per step) as `wrong step` + `Check: this step is wrong. Redo.` + the chosen
+  step; phase 2 (rated up to the first wrong step) as its steps, the wrong one, `Check: this step is wrong. Redo
+  from the start.` and a fully correct rated solution of the problem (else MATH's reference); at most 4 per problem.
+- **Disk:** 29 GB in data/next-pile2: 10.2 GB of train / valid / mask / starts files, 7.0 GB text/, 6.8 GB tok/,
+  5.4 GB raw/ (2.3 GB of it stack-edu's uncompressed prefixes). Memory: the converters ~0.6 GB per worker; build
+  peaks at 14 GB RSS, most of it the memory-mapped token files (91 s).
+
 ## Training on a corpus
 
 Every trainer takes `--corpus NAME` (default: `$TERN_CORPUS`, else `tinystories`), reads its token files and takes

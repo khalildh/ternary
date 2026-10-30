@@ -2,28 +2,33 @@
 # int64 window start per (step, row), read as starts[(s - 1) B + b] from step 1 of the run (hybrid_int_train
 # fill_train; each window is the T + 1 tokens from its start).
 #
-#   long_starts DATA T B STEPS SEED [long=0.55] [recall=0.10] [cap=gutenberg:0.25] [recall_min=0] [out=FILE]
-#               [summary=FILE]
+#   long_starts DATA T B STEPS SEED [long=0.55] [recall=0.10] [cap=books:0.25] [books=gutenberg,books1929,doab]
+#               [recall_min=0] [out=FILE] [summary=FILE]
 #
 # DATA: a data dir with train.bin (documents ending with <|endoftext|>, 0) and the per-source token files
 # tok/train.<source>.bin (phase0/next_pile.py: data/next-pile). STEPS B windows, each of one of three kinds, the counts
 # exact (round(share STEPS B)) and the kinds shuffled over the steps:
 #   long    (long=): a window inside a document of >= T + 1 tokens, the document drawn with weight (length - T) (its
-#           number of windows) and the offset uniform. cap=gutenberg:F: at most F of the long windows from Gutenberg
-#           books (they are 27 % of the >= 4k tokens, 43 % of the >= 8k): when the books' natural share is larger,
-#           exactly round(F n_long) long windows are books, the rest drawn from the other documents.
+#           number of windows) and the offset uniform. cap=books:F: at most F of the long windows from books (the
+#           sources of books=; in next-pile Gutenberg, 27 % of the >= 4k tokens, 43 % of the >= 8k): when the books'
+#           natural share is larger, exactly round(F n_long) long windows are books, the rest drawn from the other
+#           documents. cap=gutenberg:F is cap=books:F books=gutenberg (the summary's "gutenberg" counts are books).
 #   recall  (recall=): the start of a passkey / mqar / bookqa document (examples/next_synth/recall.tern) of
 #           recall_min..T tokens, so its question and answer fall inside the window; the window's tail continues into
 #           the next documents. The documents are taken in a shuffled order without repeats until all are used.
 #   mix     (the rest): a uniform start over train.bin, as the trainer's own windows (short documents packed).
-# A document's source is found by matching (length, a hash of its tokens) against tok/train.<source>.bin for the
-# recall sources and gutenberg (exact for data/next-pile: the counts of docs/long_context_phase.md §1).
+# A document's source: DATA/train.docsrc.bin (uint32 per document) naming a line of DATA/docsrc.txt when they exist
+# (data/next-pile2, phase0/next_pile2.py; the recall sources passkey / mqar / bookqa and their _long variants, and the
+# books, replay:<source> included), else matching (length, a hash of its tokens) against tok/train.<source>.bin for
+# the recall sources and the first books= source (data/next-pile: the counts of docs/long_context_phase.md §1).
 # Deterministic: the same arguments give the same file. out= (default DATA/long_starts_T<T>_s<SEED>.npy), and a JSON
 # summary (default out with .json): windows per kind and source, distinct documents, the most repeated one.
 #
 #   uv run python -m tern.compiler examples/long_starts.tern -o build/long_starts
 #   ./build/long_starts data/next-pile 4096 1 15872 61 long=0.55 recall=0.10 cap=gutenberg:0.25 \
 #       out=data/next-pile/longctx_l4_starts.npy
+#   ./build/long_starts data/next-pile2 32768 1 6104 72 long=0.60 recall=0.10 cap=books:0.50 recall_min=8193 \
+#       out=data/next-pile2/s32_starts.npy
 
 import tokfile
 
@@ -137,7 +142,7 @@ fn distinct(used: list[int]) -> (int, int) {
 fn main() {
     let data = arg(0, "")
     if data == "" | len(argv) < 5 {
-        panic("long_starts DATA T B STEPS SEED [long=0.55] [recall=0.10] [cap=gutenberg:0.25] [recall_min=0] [out=FILE] [summary=FILE]")
+        panic("long_starts DATA T B STEPS SEED [long=0.55] [recall=0.10] [cap=books:0.25] [books=A,B] [recall_min=0] [out=FILE] [summary=FILE]")
     }
     let T = parse_int(arg(1, "4096"))
     let B = parse_int(arg(2, "1"))
@@ -147,9 +152,13 @@ fn main() {
     let f_recall = parse_float(opt("recall", "0.10"))
     let cap = 1.0
     let cs = opt("cap", "")
+    let books = split(opt("books", "gutenberg,books1929,doab"), ",")
     if cs != "" {
         let p = split(cs, ":")
-        if len(p) != 2 | p[0] != "gutenberg" { panic(format("cap={}: cap=gutenberg:F (the one capped source)", cs)) }
+        if len(p) != 2 | (p[0] != "gutenberg" & p[0] != "books") {
+            panic(format("cap={}: cap=books:F or cap=gutenberg:F (the one capped group)", cs))
+        }
+        if p[0] == "gutenberg" { books = ["gutenberg"] }
         cap = parse_float(p[1])
     }
     let rmin = parse_int(opt("recall_min", "0"))
@@ -162,30 +171,61 @@ fn main() {
     for _ in 0..8 { let x = lcg() }
     let t0 = clock_ns()
 
-    # the sources' documents: (length, hash) -> source
-    let SRC = ["passkey", "mqar", "bookqa", "gutenberg"]
-    let key = map_new()
-    for si in 0..len(SRC) {
-        let p = data + "/tok/train." + SRC[si] + ".bin"
-        if file_exists(p) {
-            let st: list[int] = []
-            let ln: list[int] = []
-            let hs: list[int] = []
-            let n = docs_of(p, st, ln, hs)
-            for j in 0..len(st) { map_set(key, (ln[j], hs[j]), si) }
-            print(format("{}: {} documents, {} tokens", p, len(st), n))
-        } else {
-            print(format("{}: missing (no {} documents)", p, SRC[si]))
-        }
-    }
-
-    # train.bin's documents and their sources
+    # each train document's class: 0..2 a recall kind (passkey, mqar, bookqa; their _long variants too), 3 a book (a
+    # source of books=, replay:<source> included), -1 other; from DATA/train.docsrc.bin + docsrc.txt when there
+    # (phase0/next_pile2.py), else by matching (length, hash) against tok/train.<source>.bin
     let train = data + "/train.bin"
     let st: list[int] = []
     let ln: list[int] = []
     let hs: list[int] = []
     let n = docs_of(train, st, ln, hs)
     print(format("{}: {} documents, {} tokens ({}s)", train, len(st), n, fdiv(clock_ns() - t0, 1000000000)))
+    let cls = ints_zeros(len(st))
+    let KINDS = ["passkey", "mqar", "bookqa"]
+    if file_exists(data + "/docsrc.txt") {
+        let names = split(trim(read_file(data + "/docsrc.txt")), "\n")
+        let cl: list[int] = []
+        for nm in names {
+            let base = nm
+            if starts_with(nm, "replay:") { base = substr(nm, 7, len(nm)) }
+            let c = -1
+            for b in books {
+                if b == base { c = 3 }
+            }
+            for k in 0..3 {
+                if nm == KINDS[k] | nm == KINDS[k] + "_long" { c = k }
+            }
+            push(cl, c)
+        }
+        let ds = data + "/train.docsrc.bin"
+        if tokfile.count(ds) != len(st) { panic(format("{}: {} entries for {} documents", ds, tokfile.count(ds), len(st))) }
+        let p = 0
+        while p < len(st) {
+            let k = min(4194304, len(st) - p)
+            let w = tokfile.load(ds, p, k)
+            for i in 0..k { cls[p + i] = cl[w[i]] }
+            p = p + k
+        }
+        print(format("{}: the sources of {} documents ({} names)", ds, len(st), len(names)))
+    } else {
+        let key = map_new()
+        let SRC = [KINDS[0], KINDS[1], KINDS[2], books[0]]
+        for si in 0..len(SRC) {
+            let p = data + "/tok/train." + SRC[si] + ".bin"
+            if file_exists(p) {
+                let fst: list[int] = []
+                let fln: list[int] = []
+                let fhs: list[int] = []
+                let m = docs_of(p, fst, fln, fhs)
+                for j in 0..len(fst) { map_set(key, (fln[j], fhs[j]), si) }
+                print(format("{}: {} documents, {} tokens", p, len(fst), m))
+            } else {
+                print(format("{}: missing (no {} documents)", p, SRC[si]))
+            }
+        }
+        for i in 0..len(st) { cls[i] = map_get_or(key, (ln[i], hs[i]), -1) }
+    }
+
     if n < T + 2 { panic(format("{}: {} tokens, fewer than a window of {}", train, n, T + 1)) }
     let lg: list[int] = []                        # long documents (>= T + 1 tokens): index, weight
     let lw: list[int] = []
@@ -196,7 +236,7 @@ fn main() {
     let long_tok = 0
     let gut_tok = 0
     for i in 0..len(st) {
-        let si = map_get_or(key, (ln[i], hs[i]), -1)
+        let si = cls[i]
         if ln[i] >= T + 1 {
             if si == 3 {
                 push(gb, i)
