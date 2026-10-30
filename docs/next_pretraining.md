@@ -1249,7 +1249,7 @@ Share of a source's tokens in documents of >= 8k / >= 32k tokens (measured):
 | stack-edu, permissive licenses (Common Pile) | 0.1 % | 16 % | 9 % | 0.3k | 4,255 files |
 | python-edu files (next-pile) | 0.1 % | 3.7 % | 0.4 % | 0.2k | all |
 | python-edu, files joined per repository | 0.1 % | 6 % | 2 % | 0.4k | 4,000 repos of shard 2 |
-| Wikipedia es..it (next-pile) | 0.3 % | 5-8 % | 0-0.9 % | 0.3-0.5k | all |
+| Wikipedia es..it (next-pile) | 0.3-0.5 % | 5-8 % | 0-0.9 % | 0.3-0.5k | all |
 | Cosmopedia, TinyStories, chat, pile-v5, Europarl | 0 | 0 | 0 | | all |
 
 Long code is the scarce kind. python-edu's files of one repository are spread over the 27 shards (60k files of shard 2
