@@ -53,6 +53,7 @@ FETCH = {
     "doab": [("common-pile/doab_filtered", "doab-0004.json.gz")],
     "commits": [("bigcode/commitpackft", "data/python/data.jsonl")],
     "prm800k": [("tasksource/PRM800K", f) for f in ("phase1_train.jsonl", "phase2_train.jsonl")],
+    "math500": [("HuggingFaceH4/MATH-500", "test.jsonl")],          # (left out of PRM800K)
 }
 
 
