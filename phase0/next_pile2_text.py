@@ -41,7 +41,7 @@ def web(name):
 
 
 def gutenberg():
-    for f in sorted((MIXRAW / "gutenberg").glob("*.parquet")):
+    for f in sorted((MIXRAW / "gutenberg").glob("*.parquet")) + raw_files("gutenberg"):
         for t in parquet_texts(f, "text"):
             yield M.doc(t, M.SOURCES["gutenberg"])
 

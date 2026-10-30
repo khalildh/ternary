@@ -101,13 +101,15 @@ def test_unsampled_is_the_complement(tmp_path):
 
 def test_filter_eval_overlap_and_duplicates():
     item = "the quick brown fox jumps over the lazy dog while seven small birds sing a merry song"
-    grams = np.unique(NI.gram_hashes(NI.fast_word_ids(item)))
-    f = NI.Filter(exclude={NI.hkey("old doc")}, grams=grams)
+    g = np.unique(NI.gram_hashes(NI.fast_word_ids(item)))          # 5 sequences of 13 words
+    ev = (g, np.zeros(len(g), np.int32), np.array([len(g)]))
+    f = NI.Filter(exclude={NI.hkey("old doc")}, grams=ev)
     assert not f("old doc")
-    assert not f("Intro. The Quick brown fox jumps over the lazy dog, while seven small birds sing! More.")
+    assert not f("Intro. The Quick brown fox jumps over the lazy dog, while seven small birds sing a! More.")  # 3 of 5
+    assert f("the quick brown fox jumps over the lazy dog while seven small birds sing")   # 2 of 5: kept
+    assert not f("the quick brown fox jumps over the lazy dog while seven small birds sing")   # a duplicate
     assert f("the quick brown fox jumps over the lazy dog while seven small")       # 12 words: no 13-gram
-    assert not f("the quick brown fox jumps over the lazy dog while seven small")   # a duplicate
-    assert f.stats == dict(kept=1, excluded=2, eval_overlap=1)
+    assert f.stats == dict(kept=2, excluded=2, eval_overlap=1)
 
 
 def test_doc_hashes_deinject():

@@ -53,6 +53,9 @@ FETCH = {
     "doab": [("common-pile/doab_filtered", "doab-0004.json.gz")],
     "commits": [("bigcode/commitpackft", "data/python/data.jsonl")],
     "prm800k": [("tasksource/PRM800K", f) for f in ("phase1_train.jsonl", "phase2_train.jsonl")],
+    # (shards 0-1 on disk hold only ~600 books next-pile did not take: 2-3 for the plan's 140M tokens)
+    "gutenberg": [("manu/project_gutenberg", f"data/en-0000{i}-of-00052-{h}.parquet")
+                  for i, h in ((2, "835bd07d97f52cbd"), (3, "3827386b583e4d76"))],
     "math500": [("HuggingFaceH4/MATH-500", "test.jsonl")],          # (left out of PRM800K)
 }
 

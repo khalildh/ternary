@@ -6,6 +6,7 @@ bench/tasks.py's Decontaminator), and the writer that holds out a valid part.
 import gzip
 import hashlib
 import json
+import os
 import re
 from pathlib import Path
 
@@ -84,52 +85,68 @@ def fast_word_ids(text):
     return out
 
 
-def eval_grams(tasks=TASKS, common=None, common_bytes=60 << 20):
-    """The sorted 13-word hashes of every evaluation item of data/tasks/*.jsonl (not data/tasks/train), without the
-    boilerplate: a sequence found in >= 2 documents of `common` (text files, ~common_bytes of them in all: license
-    notes, quotes, disclaimers that the recall evaluations' real filler text also holds)."""
+def eval_grams(tasks=TASKS):
+    """Every evaluation item of data/tasks/*.jsonl (not data/tasks/train): its texts' 13-word hashes, as (sorted
+    hashes, the item of each, every item's number of distinct hashes)."""
     from bench.tasks import item_texts
-    hs = []
+    hs, its = [], []
     for p in sorted(Path(tasks).glob("*.jsonl")):
         for it in jsonl_rows(p):
-            for t in item_texts(it):
-                hs.append(gram_hashes(fast_word_ids(t)))
-    g = np.unique(np.concatenate(hs)) if hs else np.zeros(0, np.uint64)
-    if common and len(g):
-        df = np.zeros(len(g), np.int32)
-        per = common_bytes // len(common)
-        for p in common:
-            nb = 0
-            for d in M.text_docs(p):
-                h = np.unique(gram_hashes(fast_word_ids(d)))
-                i = np.searchsorted(g, h)
-                i[i == len(g)] = 0
-                df[i[g[i] == h]] += 1
-                nb += len(d)
-                if nb >= per:
-                    break
-        g = g[df < 2]
-    return g
+            h = np.unique(np.concatenate([gram_hashes(fast_word_ids(t)) for t in item_texts(it)] or
+                                         [np.zeros(0, np.uint64)]))
+            hs.append(h)
+            its.append(np.full(len(h), len(its), np.int32))
+    if not hs:
+        return np.zeros(0, np.uint64), np.zeros(0, np.int32), np.zeros(0, np.int64)
+    sizes = np.array([len(h) for h in hs], np.int64)
+    g, first = np.unique(np.concatenate(hs), return_index=True)
+    return g, np.concatenate(its)[first], sizes
 
 
-def hits(sorted_grams, g):
-    """Whether any of g is in sorted_grams (np.isin would sort the big array on every call)."""
-    i = np.searchsorted(sorted_grams, g)
-    i[i == len(sorted_grams)] = 0
-    return bool((sorted_grams[i] == g).any())
+GRAMS_CACHE = DATA_DIR / "next-pile2" / "tmp" / "eval_grams.npz"
 
 
-# the boilerplate reference (eval_grams): train text of next-pile's web, Wikipedia and book sources
-COMMON = [DATA_DIR / "mix" / "text" / f"{n}.train.txt" for n in ("fineweb-edu", "wikipedia", "gutenberg", "math")]
+def cached_eval_grams():
+    """eval_grams(), cached in data/next-pile2/tmp (delete it to recompute)."""
+    if GRAMS_CACHE.exists():
+        z = np.load(GRAMS_CACHE)
+        return z["grams"], z["items"], z["sizes"]
+    g, it, sz = eval_grams()
+    GRAMS_CACHE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = GRAMS_CACHE.with_name(f"eval_grams.{os.getpid()}.npz")
+    np.savez(tmp, grams=g, items=it, sizes=sz)
+    os.replace(tmp, GRAMS_CACHE)
+    return g, it, sz
+
+
+# a document overlaps an evaluation item when it holds >= COVER of the item's 13-word sequences, or >= MAX_GRAMS of
+# them (a long item: a recall evaluation's filler document copied whole). A single sequence is not enough: license
+# notes, Bible verses and publishers' lists recur across books and web pages (measured: docs/web_data.md "next-pile2")
+COVER, MAX_GRAMS = 0.5, 200
+
+
+def overlaps(ev, g):
+    """Whether hashes g cover an evaluation item (ev = eval_grams())."""
+    grams, items, sizes = ev
+    if not len(g) or not len(grams):
+        return False
+    g = np.unique(g)
+    i = np.searchsorted(grams, g)
+    i[i == len(grams)] = 0
+    hit = items[i[grams[i] == g]]
+    if not len(hit):
+        return False
+    u, c = np.unique(hit, return_counts=True)
+    return bool(((c >= np.ceil(COVER * sizes[u])) | (c >= MAX_GRAMS)).any())
 
 
 class Filter:
     """Drops a document whose text hash is excluded (already in data/mix / data/next / earlier in this source) or that
-    shares a 13-word sequence with an evaluation item; counts why."""
+    overlaps an evaluation item (overlaps()); counts why."""
 
     def __init__(self, exclude=(), grams=None):
         self.seen = set(exclude)
-        self.grams = eval_grams(common=COMMON) if grams is None else grams
+        self.ev = cached_eval_grams() if grams is None else grams
         self.stats = dict(kept=0, excluded=0, eval_overlap=0)
 
     def __call__(self, d):
@@ -138,11 +155,9 @@ class Filter:
             self.stats["excluded"] += 1
             return False
         self.seen.add(k)
-        if len(self.grams):
-            g = gram_hashes(fast_word_ids(d))
-            if len(g) and hits(self.grams, g):
-                self.stats["eval_overlap"] += 1
-                return False
+        if overlaps(self.ev, gram_hashes(fast_word_ids(d))):
+            self.stats["eval_overlap"] += 1
+            return False
         self.stats["kept"] += 1
         return True
 

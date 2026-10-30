@@ -26,6 +26,9 @@ def tokenize(a):
             continue
         for split in ("train", "valid"):
             src, out = text_path(name, split), tok_path(name, split)
+            if not Path(f"{text_path(name, 'train')}.done").exists():
+                print(f"  {name}: no text yet (the text stage)", flush=True)
+                break
             stamp = Path(f"{out}.src")
             sig = f"{src} {src.stat().st_size} {int(src.stat().st_mtime)}"
             if out.exists() and stamp.exists() and stamp.read_text() == sig and not a.force:
