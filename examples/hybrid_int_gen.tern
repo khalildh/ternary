@@ -132,6 +132,7 @@ import hybrid_int_model as HM
 import hybrid_int_decode as Dec
 import hybrid_int_model as HM
 import bpe
+import maxrl
 
 extern {
     fn setenv(name: str, value: str, overwrite: int32) -> int32
@@ -213,7 +214,7 @@ if opt("idsfile", "") != "" {
     prompt = []
     let f = load_tensor(opt("idsfile", ""), "int64", 1)
     for i in 0..len(f) { push(prompt, f[i]) }
-} else if opt("ids", "") != "" | opt("serve", "0") == "1" {     # (serve=1: the prompts come in its requests)
+} else if opt("ids", "") != "" | opt("serve", "0") == "1" | opt("tasks", "") != "" {     # (serve=1, tasks=: the prompts come later)
     prompt = ids_of(opt("ids", ""))
 } else {
     for i in bpe.encode(tokenizer(), opt("text", "Once upon a time")) { push(prompt, i) }
@@ -454,6 +455,16 @@ fn print_ids(outs: list[list[int]]) {
 }
 
 # The fraction of out's 4-grams that occur earlier in out (0 with fewer than 5 tokens)
+fn if_ok(o: logic) -> str {
+    if o { return "(correct) " }
+    return ""
+}
+fn msum(m: list[int]) -> int {
+    let s = 0
+    for x in m { s = s + x }
+    return s
+}
+
 fn rep4(out: list[int]) -> float {
     let seen = set_new()
     let n = 0
@@ -750,6 +761,133 @@ fn serve_line(line: str, cached: list[int]) -> logic {
         print(format("error unknown request {}", cmd))
     }
     return true
+}
+
+# ---------------------------------------------------------------- tasks=: rejection sampling (docs/unified_training.md)
+#
+# tasks=FILE out=DIR: for each task of FILE (examples/maxrl.tern: `prompt TAB answer [TAB family TAB size]`, e.g. from
+# examples/puzzles.tern), rows= samples of at most n= new tokens (temp=, topk=; the sampler's seed is seed + the task's
+# index), each checked by maxrl.check (ended at a stop id, ends with "So the answer is ANSWER."). keep=one (the default:
+# one correct sample per solved task, drawn uniformly: the MaxRL target) or keep=all (every correct one: binary
+# REINFORCE's) are written as documents [<|endoftext|>, prompt, reply, <|endoftext|>] with loss mask 1 on the reply and
+# its closing <|endoftext|>: DIR/train.bin + train.mask.bin, a data dir for hybrid_int_train (sources=); valid=K puts
+# the last K tasks' documents in valid.bin + valid.mask.bin instead. DIR/stats.tsv: `task family size correct rows
+# reply_tokens` per task; DIR/summary.txt (also printed): pass@1 (the mean of correct / rows) and pass@rows (a task
+# solved by any row), overall and per family and size. samples=K: the first K tasks' replies in DIR/samples.txt.
+# eval=1: the stats only, no data. reward=parity (tests): correct when the reply's first token is odd, which an
+# untrained model earns (examples/grpo.tern's test reward). The prompt is <|endoftext|> then the task's prompt in the run's tokenizer
+# (CKPT/../tokenizer.json; tokenizer= another). Tasks whose prompt leaves no room in tmax are skipped (counted).
+if opt("tasks", "") != "" {
+    let tkf = opt("tokenizer", CK + "/../tokenizer.json")
+    let tk = maxrl.load_tokenizer(tkf)
+    let tasks = maxrl.load_tasks(opt("tasks", ""))
+    let outd = opt("out", "")
+    let keep = opt("keep", "one")
+    let reward = opt("reward", "strict")
+    if reward != "strict" & reward != "parity" { panic(format("reward={}: strict or parity", reward)) }
+    let evalonly = opt("eval", "0") == "1"
+    if outd == "" { panic("tasks=: give out=DIR") }
+    if keep != "one" & keep != "all" { panic(format("keep={}: one or all", keep)) }
+    if DIFF | DRAFT { panic("tasks=: the step-by-step decoder (not with diffusion=1, spec=1 or remask=)") }
+    maxrl.mkdirs(outd)
+    let nv = parse_int(opt("valid", "0"))
+    let nsam = parse_int(opt("samples", "0"))
+    let nmax = parse_int(opt("n", "256"))
+    let tq = Dec.q16(opt("temp", "1.0"))
+    let tk_k = parse_int(opt("topk", "0"))
+    let sd0 = parse_int(opt("seed", "1"))
+    let stp = ids_of(opt("stop", "0"))
+    rand_seed(sd0)                                  # (keep=one's choice)
+    if c.NG > 0 & Dec.gpu_samples(D, tq, tk_k) { Dec.set_lazy(D, true) }
+    let tr = maxrl.docs_new()
+    let va = maxrl.docs_new()
+    let stats = ["task\tfamily\tsize\tcorrect\trows\treply_tokens"]
+    let sam = []
+    let keys = ["all"]                              # per family / size: [sum correct, rows, solved, tasks]
+    let agg = [[0, 0, 0, 0]]
+    fn add_to(k: str, ck, rows) {
+        let j = 0
+        while j < len(keys) && keys[j] != k { j = j + 1 }
+        if j == len(keys) {
+            push(keys, k)
+            push(agg, [0, 0, 0, 0])
+        }
+        let a = agg[j]
+        a[0] = a[0] + ck
+        a[1] = a[1] + rows
+        if ck > 0 { a[2] = a[2] + 1 }
+        a[3] = a[3] + 1
+    }
+    let skipped = 0
+    let reply_toks = 0
+    let t0 = clock_ns()
+    for i in 0..len(tasks) {
+        let t = tasks[i]
+        let pids = maxrl.encode(tk, t.prompt)
+        let nn = min(nmax, TMAX - 1 - len(pids))
+        if nn < 1 {
+            skipped = skipped + 1
+            continue
+        }
+        Dec.reset(D)
+        let fd = [row_ids(0)]
+        for x in pids { push(fd, row_ids(x)) }
+        let g = sample_loop(Dec.feed(D, fd), nn, tq, tk_k, sd0 + i, stp, false, "")
+        let ok = []
+        let texts = []
+        for r in 0..R {
+            let txt = maxrl.decode(tk, g.outs[r])
+            push(texts, txt)
+            if reward == "parity" {
+                push(ok, len(g.outs[r]) > 0 && g.outs[r][0] % 2 != 0)
+            } else {
+                push(ok, maxrl.check(txt, t.answer, len(g.outs[r]) < g.made))
+            }
+            reply_toks = reply_toks + len(g.outs[r])
+        }
+        let ck = 0
+        for o in ok {
+            if o { ck = ck + 1 }
+        }
+        let kept = maxrl.kept_rows(ok, keep)
+        let kt = 0
+        for r in kept {
+            kt = kt + len(g.outs[r]) + 1
+            if i >= len(tasks) - nv { maxrl.add_doc(va, pids, g.outs[r]) } else { maxrl.add_doc(tr, pids, g.outs[r]) }
+        }
+        push(stats, format("{}\t{}\t{}\t{}\t{}\t{}", i, t.family, t.size, ck, R, kt))
+        add_to("all", ck, R)
+        if t.family != "" {
+            add_to(t.family, ck, R)
+            add_to(format("{} {}", t.family, t.size), ck, R)
+        }
+        if i < nsam {
+            push(sam, format("=== task {} ({} {}), answer {}: {} of {} correct\n{}", i, t.family, t.size, t.answer, ck, R, t.prompt))
+            for r in 0..R { push(sam, format("--- [{}] {}{}", r, if_ok(ok[r]), texts[r])) }
+        }
+    }
+    let secs = float(clock_ns() - t0) / 1000000000.0
+    let lines = [format("tasks {}: {} rows each, temp {}, topk {}, keep={}; {} skipped (prompt too long); {} reply tokens in {} s ({} tokens/s)",
+                        opt("tasks", ""), R, opt("temp", "1.0"), tk_k, keep, skipped, reply_toks, int(secs),
+                        int(float(reply_toks) / max(secs, 0.001)))]
+    for j in 0..len(keys) {
+        let a = agg[j]
+        push(lines, format("{}: pass@1 {} pass@{} {} ({} tasks)", keys[j], float(a[0]) / float(max(a[1], 1)), R,
+                           float(a[2]) / float(max(a[3], 1)), a[3]))
+    }
+    if -evalonly {
+        let V = maxrl.vocab_size(tk)
+        maxrl.write_docs(outd, "train", tr, V)
+        if nv > 0 { maxrl.write_docs(outd, "valid", va, V) }
+        write_file(outd + "/tokenizer.json", read_file(tkf))
+        push(lines, format("data: {} documents, {} tokens ({} trained) in {}/train.bin; {} documents in valid.bin",
+                           tr.docs[0], len(tr.ids), msum(tr.mask), outd, va.docs[0]))
+    }
+    write_file(outd + "/stats.tsv", join(stats, "\n") + "\n")
+    write_file(outd + "/summary.txt", join(lines, "\n") + "\n")
+    if nsam > 0 { write_file(outd + "/samples.txt", join(sam, "\n") + "\n") }
+    for ln in lines { print(ln) }
+    exit(0)
 }
 
 if opt("serve", "0") == "1" {
