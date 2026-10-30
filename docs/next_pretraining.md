@@ -420,7 +420,7 @@ B=./build/hybrid_int_train
    than the run-to-run noise (two seeds each: seed=71, 72), add `gate=1` to the next pretraining. A from-scratch win
    with an ungated retrofit tie would argue the same.
 
-## Sparse gate on the FFN codes (privileged basis; candidate, A/B prepared 2026-10-27)
+## Sparse gate on the FFN codes (privileged basis; A/B 2026-10-27; dropped after the blind audit, 2026-10-30)
 
 **Idea.** Gate the triadic FFN's codes per coordinate, so that the raw code coordinates become a privileged basis:
 keep the K largest |p| of each code half (top-k) or the positive ones (ReLU), zero the rest. Implemented as a trainer
@@ -535,6 +535,45 @@ costs ~10 levels (examples/fhe_cost.tern `ffn_act=poly2` / `relu`).
 - No-go if every arm's raw coordinates still tie random directions: then the basis is not privileged even with a
   gate, and the SAE stays the unit of interpretation.
 - The CPU smoke (SMOKE=1: d64, 2 layers, F 80, 20 steps) trains every arm (poly too: val 10.04 at 20 steps).
+
+**Blind audit of the retrofit (2026-10-30): drop the gate.** Raw code coordinates of `polyramp` against `none` (both
+runs/codegate-retro/ARM/step_04883: 20M tokens on from runs/codegate-ab/base/step_14649), judged under PR #162's v2
+protocol (docs/recursive_generalization.md "Follow-up": 20 top contexts on split A, labelled jobs, the 16 / 20 and 3 / 20
+thresholds, blind token-level simulation of 8 split-B snippets, detection AUROC < 0.75 counted unexplained).
+`scripts/research_codegate/audit.py` (the integer forward of proxy.py, gate included; 4096 windows of next-pile
+valid.bin, the document split, 2761 A / 1108 B windows): 16 units per arm at each of layers 1 / 3 / 5 of 6 (the spread
+of the earlier audit's 2 / 6 / 10 of 12), a uniform draw of (coordinate, pole) among the poles active in ≥ 20 A and B
+windows, all 96 shuffled together and renamed U000..U095. The judge (the agent, by hand, as in PR #162) saw only the
+names, the tokens and activations as a share of each unit's maximum; the explanations (`audit_explanations.py`) and the
+predictions (`audit_pred.txt`) were committed before the key and the arm map (runs/codegate-audit/) were read.
+
+| arm | val loss | n | one main job | two+ related jobs | unrelated jobs | unexplained | sim. corr | sim. AUROC | fails sim. |
+|---|---|---|---|---|---|---|---|---|---|
+| none | 4.1019 | 48 | 6 (12%) [6-25] | 2 (4%) [1-14] | 11 (23%) [13-37] | 29 (60%) [46-73] | 0.36 | 0.76 | 18 |
+| polyramp | 4.1618 (+0.060) | 48 | 13 (27%) [17-41] | 2 (4%) [1-14] | 16 (33%) [22-47] | 17 (35%) [23-50] | 0.41 | 0.83 | 10 |
+
+95% Wilson intervals; no boundary units. Classes from the labels alone: none 7 / 2 / 18 / 21, polyramp 15 / 2 / 20 / 11.
+
+- **One main job: +15 points, 95% CI [−2, +30] (Newcombe), Fisher p = 0.12**: not a significant difference at n = 48.
+  Unexplained falls 60% → 35% (−25 points [−42, −5], p = 0.02), mostly because fewer gated units fail the simulation.
+- **Where the gain is.** By layer, one main job none / polyramp: L1 3 / 8, L3 3 / 2, L5 0 / 3. The gate's clean units
+  are mostly single-token detectors of frequent format tokens: a newline ending a line (three units), the end of a
+  paragraph (two), ' :' in arithmetic traces (two), arithmetic digits (two), '*', separators inside a Python call, a
+  sentence-opening comma, ' our'. None's six are more often word classes: gerund nouns, a noun after a determiner,
+  ' that', the first piece of a rare word, a newline ending a list item, 'c' as a variable.
+- **Judge-free proxy** (proxy.json, 2000 windows, raw / random directions in the same halves): top-1 token share
+  L1 / L3 / L5 none 0.27 / 0.21 / 0.18 (random 0.27 / 0.21 / 0.17), polyramp 0.47 / 0.28 / 0.18 (random 0.33 / 0.22 /
+  0.17); effective tokens none 21 / 30 / 37, polyramp 5.6 / 16.5 / 29. On the audited units: top-1 share 0.28 vs 0.38,
+  effective tokens (median) 18.7 vs 15.5. The proxy's gain is the same shape as the judged one: large at layer 1, gone
+  by layer 5. (leakyramp, not judged: val 4.1979, proxy 0.39 / 0.24 / 0.19 vs random 0.35 / 0.21 / 0.17, half the
+  coordinates zero.)
+- **Against the bar.** The gate's best raw units reach 27% one main job, against 87% for TopK SAE features of next6's
+  ungated codes (docs/recursive_generalization.md), and it costs 0.060 nats against the matched control (the go rule
+  above allowed ~0.02). So the gate does not make the raw coordinates clearly readable, and what it buys is mostly
+  token selectivity at the first layers, which a dictionary gives anyway.
+- **Recommendation: drop the gate for the next pretraining** (keep `codegate=` in the trainer, off by default); the
+  sparse dictionary stays the unit of interpretation. What would reopen it: a from-scratch arm whose loss gap is
+  ≤ 0.02 nats with a one-main-job share clearly above none's (at 12% vs 27%, 80% power needs ~110 units per arm).
 
 ## A trit vocabulary table (embedding / tied head)
 
