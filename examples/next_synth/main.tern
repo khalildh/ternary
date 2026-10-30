@@ -3,11 +3,12 @@
 #
 #   main.tern selfcorrect OUT BYTES SEED [slip_p back_p]   arithmetic / word problems with checks, slips and redos
 #   main.tern search OUT BYTES SEED                        countdown / 24, mazes, 4x4 sudoku with backtracking traces
-#   main.tern passkey OUT BYTES SEED FILLER                a pass key planted in long filler text, asked at the end
-#   main.tern mqar OUT BYTES SEED FILLER                   key-value lists, filler, then queries (MQAR-style)
-#   main.tern bookqa OUT BYTES SEED BOOKS                  questions on what a long book passage said early on
+#   main.tern passkey OUT BYTES SEED FILLER [LO HI]        a pass key planted in long filler text, asked at the end
+#   main.tern mqar OUT BYTES SEED FILLER [LO HI]           key-value lists, filler, then queries (MQAR-style)
+#   main.tern bookqa OUT BYTES SEED BOOKS [LO HI]          questions on what a long book passage said early on
 #
-# FILLER / BOOKS: <|endoftext|>-separated text files. Prints one line of statistics (JSON).
+# FILLER / BOOKS: <|endoftext|>-separated text files. LO HI: the recall documents' length range in tokens (default
+# 1000 8000; 8000 32000 for data/next-pile2's 8k-32k recall). Prints one line of statistics (JSON).
 #   uv run python -m tern.compiler examples/next_synth/main.tern -o build/next_synth
 
 import util
@@ -60,6 +61,7 @@ if mode == "selfcorrect" {
                  counts[1], counts[0], stats[0], stats[1], stats[2], stats[3]))
 } else if mode == "passkey" | mode == "mqar" | mode == "bookqa" {
     let src = recall.load_docs(argv[4])
+    if len(argv) > 6 { recall.set_range(parse_int(argv[5]), parse_int(argv[6])) }
     let stats = [0, 0, 0]
     while counts[0] < budget {
         if mode == "passkey" { add(recall.passkey_doc(src, stats), out, counts) } else if mode == "mqar" {
