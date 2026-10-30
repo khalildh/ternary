@@ -253,6 +253,44 @@ options and data mix; then the 8k / 1k loss, loss by position on books, and pass
   since retrieval at 32k+ may use the heads differently. If a margin is wanted, add the next heads by ablation (9.6
   is already in; then 10.5, 10.0, 10.7, 9.0) rather than by copy score or by whole layers.
 
+### lr rewarm on continuation (2026-10-30): the +0.05 was trit E's rate, not the lr
+
+Every arm of the global-heads study paid ~+0.05 nats from continuing next6-l8 (G8a: 8k 2.9823 zero-shot → 3.0284
+trained). The cause is how the trainer scales trit E's update: E's η and γ are multiplied by lr_step / `lr=`
+(`HM.set_etrit`'s lrpeak, `efrac`), so `lr=` must be the run's peak, as next6 and L8 had it (`lr=268435`, E at
+0.156 → 0.100 of its η / γ through L8). The study gave `lr=41959` (its step-1 lr) with `lr_min=0.64`, so E's update
+ran at 1.00 → 0.64: 6.4× L8's rate, for the same model lr. That alone costs the 0.05.
+
+Arms (scripts/prelaunch/arms.sh; outputs in runs/prelaunch/): the study's G8a command (layout G8a, 512 steps of
+8192 × 1, its data windows, from_opt=1) with only the schedule changed; every new arm gives `lr=268435`, next6's
+peak, and shapes the step lrs with `decay_tokens=` (`warmup_tokens=0`, lr_min 0.1), so E runs at L8's rate. The study's
+G8a arm reproduces exactly with this branch's binaries (10 steps' losses and its evaluations: `arms.sh check`).
+Columns as in docs/globalheads.md; tok/s is the 8k training throughput.
+
+| arm | step lr (Q32), start → end | E's factor | 8k mix | 8k books | 1k mix | books 6-8k | Δ books vs G8a | pass key | mqar | trainer val (end) | tok/s |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| step_03973, G8a zero-shot | — | — | 2.9823 | 4.0319 | 3.0584 | 3.7144 | | 91.9 % | 65.7 % | (L8: 3.1120) | |
+| G8a (the study) | 41929 → 26853 | 1.00 → 0.64 | 3.0284 | 4.0923 | 3.1087 | 3.7757 | 0 | 89.9 % | 73.7 % | 3.1688 | 3,138 |
+| rw-epk (same lrs) | 41934 → 26845 | 0.156 → 0.100 | 2.9818 | 4.0253 | 3.0613 | 3.7058 | −0.0667 ± 0.0044 | 89.9 % | 67.7 % | 3.1177 | 3,151 |
+| **rw-end** (L8's end) | 28794 → 26845 | 0.107 → 0.100 | **2.9802** | **4.0234** | **3.0599** | 3.7056 | −0.0691 ± 0.0045 | 89.9 % | 69.7 % | **3.1158** | 3,150 |
+| rw-2x (2× L8's end) | 53690 → 26845 | 0.200 → 0.100 | 2.9823 | 4.0289 | 3.0617 | 3.7131 | −0.0637 ± 0.0045 | 93.9 % | 76.8 % | 3.1183 | 3,135 |
+
+- **With E at its proper rate the restart costs nothing**: rw-epk, at the study's own step lrs, lands at the
+  zero-shot checkpoint's loss (8k 2.9818 vs 2.9823, 1k 3.0613 vs 3.0584) instead of +0.046; the trainer's val is
+  3.118-3.122 from the first eval on (L8 ended at 3.112), against the study's 3.17-3.20.
+- **The model lr's level barely matters in this range.** Continuing at L8's end lr (rw-end) is the best on loss, but
+  only by 0.0016-0.0021 against 1.56× (rw-epk) and 2× (rw-2x) of it. Pass key and mqar are within their noise (99
+  items: ~3 / ~4.5 points of standard error); rw-2x is the highest on both (and its pass-key nll 0.56 vs 0.85-0.89).
+- The study's layout comparison stays valid: all its arms, the G36 control included, had the same 6.4× E rate.
+- **Recommendation:** the next pretrain gives `lr=` as the true peak, not the first step's lr: keep `lr=268435`
+  (next6's peak, the scale E's η / γ were tuned at) and shape the start with `decay_tokens=` / `lr_min=` or a
+  schedule of its own, or retune `egamma=` / `etau=` explicitly if lr= changes. With that, start it anywhere
+  between L8's end lr (26845) and 2× it (~54k) at no measurable loss cost after 4M tokens; no warmup is needed
+  (`warmup_tokens=0` at these lrs). Continuing at the end lr costs least right after continuation; a higher
+  stable lr (2×) costs +0.002 here and is the room a long pretrain has to learn more. Not tested: a peak above
+  2× the end lr, and a warmup from 0 (a wsd warmup ramps to `lr=` itself, so with lr= = the peak it would rewarm to
+  268435, which this experiment did not want).
+
 ## Linear local heads, softmax global heads (candidate for the run after next6, 2026-10-26)
 
 **Proposal.** In the run after next6, the heads that local / global attention makes local (next6's 60 of 96 heads,
@@ -323,7 +361,7 @@ gate, a short convolution and an output gate. Not decided: it waits on the retro
    global → softmax. Optionally `dual` local heads, so one checkpoint can still run them as windowed softmax if the
    linear mode disappoints.
 
-## LFM3's per-head gate and global-head positions (2026-10-28: built, A/B to run)
+## LFM3's per-head gate and global-head positions (2026-10-28: built; retrofit A/B 2026-10-30: no win)
 
 Liquid AI's LFM3 changes two things in attention that are cheap for us: **a per-head sigmoid output gate** (gate =
 sigmoid(gate_proj(h)) per head, gate_proj: hidden → num_heads without bias, multiplied into each head's output before
@@ -419,6 +457,26 @@ B=./build/hybrid_int_train
    (loss by position, passkey) and with `bench.run` (modelbench + chat checks). If the gated fine-tune is better by more
    than the run-to-run noise (two seeds each: seed=71, 72), add `gate=1` to the next pretraining. A from-scratch win
    with an ungated retrofit tie would argue the same.
+
+**Retrofit A/B on next6-l8 with the G8a layout (2026-10-30, one seed).** Arm `g8a-gate` is the global-heads study's G8a
+arm (docs/globalheads.md: from step_03973, `window_heads=` G8a, 512 steps of 8192 × 1, its data windows, seed 63)
+plus `gate=1` (zero gates added: "no output gates, zero gates (the ungated model exactly)"). The ungated arm is the
+study's G8a itself, reused: this branch's trainer reproduces its losses bit for bit and its evaluations exactly
+(`scripts/prelaunch/arms.sh check`). Same evaluations as the study.
+
+| arm | 8k mix | 8k books | 1k mix | books 6-8k | Δ books vs G8a | pass key | pk 10/50/90 | mqar | pk nll | trainer val (end) | tok/s |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| G8a (no gate) | 3.0284 | 4.0923 | 3.1087 | 3.7757 | 0 | 89.9 % | 76/97/97 | 73.7 % | 1.021 | 3.1688 | 3,138 |
+| g8a-gate | 3.0297 | 4.0888 | 3.1119 | 3.7760 | −0.0023 ± 0.0020 | 85.9 % | 61/100/97 | 60.6 % | 0.966 | 3.1698 | 3,050 |
+
+- **No win.** The loss ties (+0.0013 at 8k, +0.003 at 1k, books −0.002 ± 0.002, trainer val +0.001); recall is
+  lower with the gate: mqar −13 points (~3 standard errors at 99 items), pass key −4 (the depth-10 keys, ~7.4k back).
+  The gate costs 2.8 % of 8k training throughput.
+- Both arms ran under the study's schedule, whose trit E rate is 6.4× L8's (see "lr rewarm on continuation"); it is
+  an A/B at equal conditions, but not at the next pretrain's.
+- **Recommendation:** do not add `gate=1` to the next pretrain as a retrofit. 4M tokens may be too few for zero gates
+  to learn anything useful; the proxy's gain was from scratch. The from-scratch A/B (step 1 above) is the remaining
+  test that could change this; a second seed of the retrofit would only firm up the recall drop.
 
 ## Sparse gate on the FFN codes (privileged basis; A/B 2026-10-27; dropped after the blind audit, 2026-10-30)
 
