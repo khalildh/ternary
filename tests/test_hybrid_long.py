@@ -42,11 +42,29 @@ def reference(d, steps, total, warmup, **kw):
 # ---------------------------------------------------------------- the spec
 
 def test_bounds_admit_long_windows():
+    """Windows up to 32768 tokens, N = B T <= 2^15 (the next pretraining's 32k stage: 3^11 two-level, 32768 x 1);
+    the flat head only while its (N, V) logits stay at N V <= 2^31."""
     IH.Cfg(32768, 768, 12, 8, 80, 4, 4, 4096)
     IH.Cfg(32768, 768, 12, 8, 80, 4, 2, 8192)
-    for bad in ([32768, 768, 12, 8, 80, 4, 1, 8193], [32768, 768, 12, 8, 80, 4, 4, 8192]):   # T, N = B T
+    IH.Cfg(32768, 768, 12, 8, 80, 4, 4, 8192)
+    IH.Cfg(32768, 768, 12, 8, 80, 4, 1, 32768)
+    IH.Cfg(3 ** 11, 768, 12, 8, 80, 4, 1, 32768, CQ=45, NG=243)
+    for bad in ([32768, 768, 12, 8, 80, 4, 1, 32769], [32768, 768, 12, 8, 80, 4, 2, 32768],   # T, N = B T
+                [32768, 768, 12, 8, 80, 4, 8, 8192], [131072, 768, 12, 8, 80, 4, 1, 32768]):  # N; flat N V
         with pytest.raises(AssertionError):
             IH.Cfg(*bad)
+
+
+def test_dw_bound_at_n_32768():
+    """The bounds that grow with N and T, at N = T = 2^15 and D = 1024 (the docstring's proofs): the cube's dW product
+    z = G M' (G <= 127 127^2 N, M' = rshr(2^22 sqd(D), 14)) below 2^63, the int8 dW sums in int32, the attention's
+    row mass, O, rd and dV^ in their formats."""
+    N = T = 1 << 15
+    Mc = ((1 << 22) * IH.sqd(1024) + (1 << 13)) >> 14
+    assert 127 * 127 ** 2 * N * Mc < 1 << 63
+    assert 127 ** 2 * N < 1 << 31
+    mass = (1 << 15) + T // 2
+    assert mass * (1 << 20) < 1 << 36 and (1 << 31) * mass < 1 << 47 and (1 << 46) * T < 1 << 63
 
 
 def test_rshr_sum_exact():
@@ -208,17 +226,25 @@ COMPILED = [
     ("gpu", [200, 192, 1, 2, 8, 4, 1, 2048], 1, ["rope=yarn", "yarn=8192", "yarn_base=1024"],
      dict(yarn=8192, yarn_t0=1024)),
     ("cpu", [70, 32, 1, 2, 6, 4, 2, 64], 2, ["rope=yarn", "yarn=256", "yarn_base=16"], dict(yarn=256, yarn_t0=16)),
+    ("gpu", [70, 16, 1, 2, 4, 4, 2, 9216], 1, ["attn=recompute"], dict(attn="recompute")),
+    ("gpu", [70, 16, 1, 2, 4, 4, 4, 8192], 1, ["attn=recompute"], dict(attn="recompute")),
+    ("gpu", [70, 32, 3, 2, 6, 4, 2, 40], 3, ["layer_recompute=1"], {}),
+    ("gpu", [70, 32, 3, 2, 6, 4, 2, 96], 3, ["layer_recompute=1", "attn=recompute", "attn_chunk=32"],
+     dict(attn="recompute")),
 ]
 
 
 @needs_metal
 @pytest.mark.parametrize("device,cfg,steps,extra,kw", COMPILED,
                          ids=["rc-chunks", "rc-auto-kvq1", "T1100", "T1100-rc", "T1100-cpu", "T2048-DH96-rc-yarn",
-                              "T2048-DH96-yarn", "cpu-yarn"])
+                              "T2048-DH96-yarn", "cpu-yarn", "T9216-N18432-rc", "N32768-rc", "layer-recompute",
+                              "layer-recompute-rc"])
 def test_compiled_matches_reference(tmp_path, exe, device, cfg, steps, extra, kw):
     """Compiled, against the spec (step lines, every state array): the recomputed attention in chunks (32 rows: two
     chunks; auto: one), past 1024 positions stored (GPU, CPU) and recomputed, a head size of 96 (the d768 model's) at
-    2048 positions with YaRN for 8192 over 1024 (the d768 fine-tune's tables), YaRN on the CPU."""
+    2048 positions with YaRN for 8192 over 1024 (the d768 fine-tune's tables), YaRN on the CPU, and past the old bounds
+    (T 8192, N 16384): 2 x 9216 and 4 x 8192 (N = 2^15) recomputed (the 32k stage's bounds, T <= 32768, N <= 2^15);
+    layer_recompute=1 (3 layers, stored and recomputed attention: the backward reruns the layers' forward)."""
     d = make_dir(tmp_path / "m", cfg=cfg, batches=steps, seed=16)
     lines, state = reference(d, steps, 10, 2, **kw)
     out = run(cap(exe) + ["steps", str(d), str(steps), "10", "2", "0", str(IH.LR)] + extra,
