@@ -121,11 +121,29 @@ def math500():
     return {" ".join(r["problem"].split()) for r in jsonl_rows(p)} if p.exists() else set()
 
 
-def prm800k(per_problem=2):
-    """PRM800K's rated solutions in the chat template: each step as written; a step rated -1 followed by `Check:
-    this step is wrong. Redo.` and the chosen (or human) step. At most per_problem solutions of a problem; MATH-500
-    problems left out."""
-    held, used = math500(), {}
+def _chosen(st):
+    comps = st.get("completions") or []
+    ch = st.get("chosen_completion")
+    return st.get("human_completion") or (comps[ch] if ch is not None and ch < len(comps) else None)
+
+
+def prm800k(per_problem=4):
+    """PRM800K's rated solutions in the chat template. Phase 1 (alternatives per step): each step as written, a step
+    rated -1 followed by `Check: this step is wrong. Redo.` and the chosen (or human) step. Phase 2 (rated until the
+    first wrong step, finish_reason found_error): the steps, the wrong one, `Check: this step is wrong. Redo from the
+    start.`, then a fully correct solution of the problem (a rated one, else MATH's reference solution). At most
+    per_problem documents of a problem; MATH-500 problems left out."""
+    held, used, sols = math500(), {}, {}
+    for f in raw_files("prm800k"):                  # the correct solutions, for the redos of phase 2
+        for r in jsonl_rows(f):
+            lab, q = r.get("label") or {}, r.get("question") or {}
+            key = " ".join((q.get("problem") or "").split())
+            if lab.get("finish_reason") == "solution" and key not in sols:
+                cs = [_chosen(st) for st in lab.get("steps") or []]
+                if cs and all(c is not None and (c.get("rating") or 0) >= 0 for c in cs):
+                    sols[key] = "\n".join((c.get("text") or "").strip() for c in cs)
+            if key and key not in sols and q.get("ground_truth_solution"):
+                sols.setdefault("gt:" + key, q["ground_truth_solution"].strip())
     for f in raw_files("prm800k"):
         for r in jsonl_rows(f):
             q = r.get("question") or {}
@@ -134,20 +152,30 @@ def prm800k(per_problem=2):
             if not prob or key in held or used.get(key, 0) >= per_problem:
                 continue
             lab = r.get("label") or {}
-            if lab.get("finish_reason") != "solution":
-                continue
             out, wrong = [], 0
-            for st in lab.get("steps") or []:
-                comps = st.get("completions") or []
-                bad = [c for c in comps if c.get("rating") == -1]
-                ch = st.get("chosen_completion")
-                good = st.get("human_completion") or (comps[ch] if ch is not None and ch < len(comps) else None)
-                if good is None:
-                    break
-                if bad and good.get("rating") != -1:
-                    out.append(bad[0]["text"].strip() + "\nCheck: this step is wrong. Redo.")
-                    wrong += 1
-                out.append((good.get("text") or "").strip())
+            if lab.get("finish_reason") == "solution":
+                for st in lab.get("steps") or []:
+                    bad = [c for c in st.get("completions") or [] if c.get("rating") == -1]
+                    good = _chosen(st)
+                    if good is None:
+                        break
+                    if bad and good.get("rating") != -1:
+                        out.append(bad[0]["text"].strip() + "\nCheck: this step is wrong. Redo.")
+                        wrong += 1
+                    out.append((good.get("text") or "").strip())
+            elif lab.get("finish_reason") == "found_error":
+                steps = lab.get("steps") or []
+                redo = sols.get(key) or sols.get("gt:" + key)
+                if not steps or redo is None:
+                    continue
+                for st in steps[:-1]:
+                    c = _chosen(st) or (st.get("completions") or [{}])[0]
+                    out.append((c.get("text") or "").strip())
+                bad = [c for c in steps[-1].get("completions") or [] if c.get("rating") == -1]
+                if not bad:
+                    continue
+                out += [bad[0]["text"].strip() + "\nCheck: this step is wrong. Redo from the start.", redo]
+                wrong = 1
             if not out or not wrong:
                 continue
             used[key] = used.get(key, 0) + 1
