@@ -77,4 +77,45 @@ gives every draft (`intref_mtp.greedy_accept`).
 
 ## A first comparison
 
-RESULTS
+Setup: TinyStories (the first 100 MB of the V2 train file, 28M tokens; the full valid file), a byte-level BPE with
+2048 tokens. The model has V 2048, d 96, 3 layers, 2 heads, F 8, KVQ 4, batch 8 x 128 tokens. Each run trains on
+2.56M tokens (2500 steps) with the cosine schedule and lr 2e-3 x 192 / d. K = 2 blocks and lam = 1.0, with seed 1, so
+all runs see the same windows and start from the same init. Compiled, CPU, x86 (4 cores shared by the three runs).
+Validation uses 64k tokens. Acceptance is measured on 64 prompts of 64 tokens, each continued greedily by 64 tokens.
+
+| | NTP val loss | block 1 CE / KL / TV / agree | block 2 CE / KL / TV / agree | accepted drafts per round |
+|---|---|---|---|---|
+| next-token only | **2.974** | | | |
+| plain MTP | 2.975 | **3.269** / **0.437** / **0.308** / **0.632** | **3.352** / 0.517 / 0.341 / 0.589 | **1.256** |
+| Soft-MTP | 2.999 | 3.424 / 0.443 / 0.314 / 0.623 | 3.470 / **0.490** / **0.334** / **0.594** | 1.235 |
+
+The trunk's validation loss over training:
+
+| step | 500 | 1000 | 1500 | 2000 | 2500 |
+|---|---|---|---|---|---|
+| next-token only | 3.689 | 3.371 | 3.197 | 3.039 | 2.974 |
+| plain MTP | 3.782 | 3.415 | 3.233 | 3.054 | 2.975 |
+| Soft-MTP | 3.719 | 3.421 | 3.240 | 3.077 | 2.999 |
+
+At this scale, Soft-MTP does not reproduce the paper's gain:
+
+- **Next-token loss.** The trunk ends 0.025 nats behind plain MTP, which itself only ties next-token training.
+- **Drafting.** The blocks are closer to the trunk two tokens ahead (lower KL and TV, more agreement for block 2) but
+  not one token ahead. They accept slightly fewer drafts, 1.235 against 1.256 per round, both about 2.2 to 2.3 tokens
+  per verification.
+- **The blocks' cross-entropy.** It is higher, as expected: without the residual they no longer fit the data directly.
+
+These are single runs. Seed noise at this size was not measured, so read gaps of a few hundredths as unresolved.
+
+The training curve shows one likely reason. Early on, the trunk's own distribution is a poor teacher: at step 500
+Soft-MTP's blocks are far off (KL 0.96 and 1.20 against plain MTP's 0.72 and 0.75). The bias term the paper accepts
+(`q_k - pi_k`, the trunk's error) is large while the trunk is weak. The paper also reports the gain growing with
+scale; at its smallest model (167M) Soft-MTP's MTP loss was already worse than plain MTP's. A 96-wide, 2.5M-token
+model is far below that.
+
+Next things to try:
+
+- **Warm-up.** Train with plain MTP first, then switch to soft once the trunk is a decent teacher.
+- **More than one seed.**
+- **The d192 / d768 runs on the Mac.** This first needs the GPU hooks.
+- **lam < 1.** The paper's Pareto plots favour Soft-MTP at every lam.
