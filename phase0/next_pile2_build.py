@@ -180,15 +180,17 @@ def pick(entries, n_tokens, rng):
     return out
 
 
-def replay(n_tokens, rng):
-    """next-pile train documents (each once, its generated sources and unmatched documents left out) holding about
+def replay(n_tokens, rng, max_passes=4):
+    """next-pile train documents (each once, its generated sources and unmatched documents left out, and texts that
+    next-pile already holds max_passes - 1 times: the cap of passes across next6 and this run) holding about
     n_tokens, as entries replay:<source>; and the passes statistic of every next-pile document."""
     z = np.load(OUT / "tok" / "seen.npz")
     names = [str(x) for x in z["names"]]
     s, e, h, src = z["starts"], z["ends"], z["hashes"], z["sources"]
     uh, first, counts = np.unique(h, return_index=True, return_counts=True)
     ok = (src[first] >= 0) & ~np.isin(src[first], [names.index(n) for n in GENERATED_PREV if n in names])
-    cand = first[ok]
+    over = ok & (counts >= max_passes)
+    cand = first[ok & ~over]
     p = cand[rng.permutation(len(cand))]
     c = np.cumsum(e[p] - s[p])
     take = p[:int(np.searchsorted(c, n_tokens)) + 1]
@@ -201,7 +203,8 @@ def replay(n_tokens, rng):
     picked = np.zeros(len(uh), np.int64)
     picked[np.searchsorted(uh, h[take])] = 1
     passes = counts + picked
-    info = dict(unmatched_docs=int((src[first] < 0).sum()), generated_docs_left_out=int(((src[first] >= 0) & ~ok).sum()),
+    info = dict(max_passes_cap=max_passes, left_out_at_cap=int(over.sum()),
+                max_passes_replayed=int(passes[picked == 1].max()) if picked.any() else 0, unmatched_docs=int((src[first] < 0).sum()), generated_docs_left_out=int(((src[first] >= 0) & ~ok).sum()),
                 max_passes=int(passes.max()), max_passes_next_pile=int(counts.max()),
                 docs_by_passes={int(k): int(v) for k, v in zip(*np.unique(passes, return_counts=True))},
                 replay_docs=int(len(take)), next_pile_unique_docs=int(len(uh)),

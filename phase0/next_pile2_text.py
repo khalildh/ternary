@@ -7,7 +7,7 @@ from pathlib import Path
 
 from ternary.corpus import DATA_DIR
 from . import mix_data as M
-from .next_pile2 import MIXRAW, RAW, HFRAW, raw_path, FETCH
+from .next_pile2 import MIXRAW, RAW, HFRAW, raw_path, FETCH, STREAM, stream_path
 from .next_pile2_io import clean, jsonl_rows, parquet_texts
 
 MIXTEXT = DATA_DIR / "mix" / "text"
@@ -77,8 +77,8 @@ def chat(seed=7):
             w.pop(k)
 
 
-def common_pile(name, min_chars=200):
-    for r in jsonl_rows(raw_files(name)[0]):
+def common_pile(name, min_chars=200, path=None):
+    for r in jsonl_rows(path or raw_files(name)[0]):
         t = clean(r["text"], min_chars)
         if t is None:
             continue
@@ -88,20 +88,28 @@ def common_pile(name, min_chars=200):
         yield t
 
 
+def stack_files():
+    """stack-edu's files: the streamed prefixes (one per language) and the downloaded TypeScript file."""
+    return [stream_path("stack-edu", f) for _, f in STREAM["stack-edu"]] + raw_files("stack-edu")
+
+
 def stack_edu(long_bytes, short_bytes, long_min=30_000):
-    """stack-edu's files of >= long_min bytes (~8k tokens) until long_bytes, and the others until short_bytes, in the
-    file's order."""
-    nl = ns = 0
-    for t in common_pile("stack-edu"):
-        n = len(t.encode())
-        if n >= long_min and nl < long_bytes:
-            nl += n
-            yield t
-        elif n < long_min and ns < short_bytes:
-            ns += n
-            yield t
-        if nl >= long_bytes and ns >= short_bytes:
-            return
+    """stack-edu's files of >= long_min bytes (~8k tokens) and the others, each language's file giving an equal part of
+    long_bytes and short_bytes, in the files' order (the languages interleaved by the build's shuffle)."""
+    files = stack_files()
+    lb, sb = long_bytes // len(files), short_bytes // len(files)
+    for f in files:
+        nl = ns = 0
+        for t in common_pile("stack-edu", path=f):
+            n = len(t.encode())
+            if n >= long_min and nl < lb:
+                nl += n
+                yield t
+            elif n < long_min and ns < sb:
+                ns += n
+                yield t
+            if nl >= lb and ns >= sb:
+                break
 
 
 def commits():

@@ -60,8 +60,44 @@ FETCH = {
 }
 
 
+# stack-edu's files are sorted by language (stack-edu-0094: TypeScript only): a streamed prefix of one file per language
+# (whole JSON lines, up to STREAM_BYTES of them uncompressed) for the variety, raw/stack-edu/<file>.prefix.jsonl
+STACK_LANGS = {0: "Markdown", 18: "C", 24: "C++", 30: "C#", 36: "Go", 42: "Java", 54: "JavaScript", 66: "PHP",
+               86: "Rust", 87: "Shell", 90: "Swift"}
+STREAM = {"stack-edu": [("common-pile/stackv2_edu_filtered", f"stack-edu-{i:04d}.json.gz") for i in STACK_LANGS]}
+STREAM_BYTES = 160 << 20
+
+
 def raw_path(name, fname):
     return RAW / name / Path(fname).name
+
+
+def stream_path(name, fname):
+    return RAW / name / (Path(fname).name.removesuffix(".json.gz") + ".prefix.jsonl")
+
+
+def stream_prefix(repo, fname, out, max_bytes=STREAM_BYTES):
+    """The first whole lines of a remote .json.gz, up to max_bytes uncompressed, without downloading the rest."""
+    import urllib.request
+    import zlib
+    from huggingface_hub import hf_hub_url
+    r = urllib.request.urlopen(hf_hub_url(repo, fname, repo_type="dataset"), timeout=60)
+    z, buf, nb, got = zlib.decompressobj(31), b"", 0, 0
+    tmp = Path(f"{out}.part")
+    with open(tmp, "wb") as f:
+        while nb < max_bytes:
+            ch = r.read(1 << 20)
+            if not ch:
+                break
+            got += len(ch)
+            buf += z.decompress(ch)
+            *lines, buf = buf.split(b"\n")
+            for ln in lines:
+                f.write(ln + b"\n")
+                nb += len(ln) + 1
+    r.close()
+    tmp.replace(out)
+    return got
 
 
 def fetch(a):
@@ -77,6 +113,15 @@ def fetch(a):
             local.parent.mkdir(parents=True, exist_ok=True)
             os.replace(tmp, local)
             print(f" {local.stat().st_size / 1e6:.0f} MB in {time.time() - t0:.0f}s", flush=True)
+    for name, files in STREAM.items():
+        for repo, fname in files:
+            out = stream_path(name, fname)
+            if out.exists() and not a.force:
+                continue
+            t0 = time.time()
+            got = stream_prefix(repo, fname, out)
+            print(f"  {repo}/{fname}: {out.stat().st_size / 1e6:.0f} MB of lines from {got / 1e6:.0f} MB streamed "
+                  f"in {time.time() - t0:.0f}s", flush=True)
     print("fetch: done")
 
 

@@ -81,6 +81,7 @@ def test_commits_and_stack_edu(tmp_path, monkeypatch):
     write_jsonl(g, [dict(text="y" * n, metadata=dict(repo_name="r", path=f"/f{n}.py", language="Python"))
                     for n in (500, 40_000, 600, 50_000)], gz=True)
     monkeypatch.setattr(NT, "raw_files", lambda name: [f] if name == "commits" else [g])
+    monkeypatch.setattr(NT, "stack_files", lambda: [g])
     (c,) = NT.commits()
     assert c == "File a.py, before:\n```python\nx = 1\n```\n\nCommit message: Bump x\n\nFile a.py, after:\n```python\nx = 2\n```"
     docs = list(NT.stack_edu(long_bytes=40_000, short_bytes=10 ** 6))
