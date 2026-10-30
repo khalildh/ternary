@@ -1244,6 +1244,196 @@ bytes). 1,300,269,765 train tokens (1266M trained targets), 2.05M mixed valid to
   occurrences in train). Of the public sets with real mistakes (PRM800K, Math-Shepherd, grammar correction), none is
   in yet.
 
+## Data for the next run (fresh tokens)
+
+**Status: plan, nothing downloaded or built (2026-10-30).** runs/next6 trained 1,300,271,104 tokens, one full pass
+over data/next-pile (1,300,269,765 train tokens). The next pretrain continues from runs/next6-l8/step_03973 (d768,
+12 layers, 225M parameters, the same 3^11 tokenizer), so next-pile again would be a second epoch. It also gets long
+context stages (8k, then 32k), which need documents of >= 8k and >= 32k tokens and recall data at those lengths.
+This section measures what is left, proposes a mix (fresh tokens, replay, long documents, recall, self-correction),
+ties the budget to throughput, and lists the licenses and the build.
+
+### How it was measured
+
+- **Used:** next-pile's `meta.json` per source (train tokens, unique tokens, repeat) and the files each source's text
+  came from (`data/mix/text/<source>.json`): FineWeb-Edu shards 0-4 of 1,823; python-edu shards 0-1 of 27; FineMath
+  4+ shards 0-1 of 64; Cosmopedia v2 part of shard 0 of 104; Wikipedia (en) part of shard 0 of 41; Gutenberg shards
+  0-1 of 52 (752 books); one shard per Wikipedia es / fr / de / pt / it; SmolTalk one of 6 magpie-ultra shards.
+- **On disk, unused:** the downloaded parquet files' text (pyarrow, every row) minus what data/mix/text took, and the
+  documents of `data/mix/text` that next-pile's seeded pick left out (unique minus trained tokens, for the sources
+  under 1x). Text to tokens with each source's measured bytes per token (text bytes / next-pile tok tokens:
+  FineWeb-Edu 4.81, Cosmopedia 5.57, Wikipedia 4.36, python 3.77, FineMath 3.54, Gutenberg 4.17).
+- **Upstream:** the Hugging Face API's file sizes (no download) times the measured text / parquet ratio of the shard
+  on disk (FineWeb-Edu 2.70, Cosmopedia 1.20, Wikipedia 1.67, python 2.02, FineMath 1.86, Gutenberg 2.5).
+- **Document lengths:** next-pile's per-source token files (`tok/train.<source>.bin`, every document) for the sources
+  in it; for new sources, the first 4-15 MB of one file streamed (79 MB in all, nothing kept), tokenized with
+  data/next/tokenizer.json (HF tokenizers; 4.37 bytes per token on gutenberg.valid vs 4.17 measured by the tern
+  encoder on train, close enough for shares). Common Pile's `comma_v0.1_training_dataset` cuts books into ~30k-token
+  pieces (pre-1929 books: median 27k, p90 31k); its `*_filtered` sets keep them whole (median 46k): use those.
+- **Disk:** 484 GB free on /Volumes/PRO-G40 (1.8 TB, 75 % used).
+
+Share of a source's tokens in documents of >= 8k / >= 32k tokens (measured):
+
+| source | docs >= 8k | tokens in docs >= 8k | tokens in docs >= 32k | median doc | sample |
+|---|---:|---:|---:|---:|---|
+| Gutenberg (next-pile) | 98 % | 99.9 % | 96 % | 77k | all 752 books |
+| pre-1929 books (Common Pile, filtered) | 81 % | 99 % | 91 % | 46k | 94 books |
+| DOAB open-access books (Common Pile, filtered) | 18 % | 93 % | 79 % | 0.7k (front matter, sections) | 563 docs |
+| arXiv papers (Common Pile) | 83 % | 95 % | 27 % | 15k | 667 papers |
+| peS2o (Common Pile) | 25 % | 44 % | 0 % | 5.9k | 922 papers |
+| PubMed Central (Common Pile) | 53 % | 75 % | 2 % | 8.6k | 748 papers |
+| FineMath 4+ (next-pile) | 1.6 % | 19 % | 5.5 % | 0.8k | all |
+| Wikipedia en (next-pile) | 1.4 % | 15 % | 1.0 % | 0.7k | all |
+| FineWeb-Edu (next-pile) | 0.9 % | 13 % | 1.9 % | 0.6k | all |
+| stack-edu, permissive licenses (Common Pile) | 0.1 % | 16 % | 9 % | 0.3k | 4,255 files |
+| python-edu files (next-pile) | 0.1 % | 3.7 % | 0.4 % | 0.2k | all |
+| python-edu, files joined per repository | 0.1 % | 6 % | 2 % | 0.4k | 4,000 repos of shard 2 |
+| Wikipedia es..it (next-pile) | 0.3-0.5 % | 5-8 % | 0-0.9 % | 0.3-0.5k | all |
+| Cosmopedia, TinyStories, chat, pile-v5, Europarl | 0 | 0 | 0 | | all |
+
+Long code is the scarce kind. python-edu's files of one repository are spread over the 27 shards (60k files of shard 2
+come from 32,569 repositories, 1.8 files each), so joining them per repository makes almost no long documents. The
+long code that exists is long single files: stack-edu's documents of >= 8k tokens (16 % of its tokens).
+
+### What is left, and the proposal
+
+Tokens are of the 3^11 tokenizer. "Fresh upstream" is what the dataset holds beyond what next-pile took; "on disk" is
+the part of it already in data/ (no download). Proposed: fresh tokens per budget (the run's total is 1B / 2B / 3B with
+25 % replay, below).
+
+| group | source | license | fresh upstream | fresh on disk | proposed 1B | 2B | 3B |
+|---|---|---|---:|---:|---:|---:|---:|
+| web | FineWeb-Edu (karpathy/fineweb-edu-100b-shuffle) | ODC-By 1.0 (+ Common Crawl terms) | ~95.6B | 53M (shard 5) | 160M | 320M | 480M |
+| web | Cosmopedia v2 (HuggingFaceTB/smollm-corpus) | ODC-By (Mixtral-generated) | ~26B | 145M (rest of shard 0) | 45M | 90M | 135M |
+| web | Wikipedia en 20231101 | CC BY-SA 3.0 / GFDL | ~4.2B | ~70M (rest of shard 0) | 50M | 100M | 150M |
+| code | python-edu (Avelina/python-edu-cleaned) | ODC-By; files under their repos' licenses | ~3.0B | ~170M (shard 2, 118M; unpicked 54M) | 60M | 120M | 180M |
+| code | stack-edu, permissive files (common-pile/stackv2_edu_filtered): the >= 8k files + a short sample | per file: MIT, Apache-2.0, BSD, ISC (attribution) | ~64B (~10B in files >= 8k) | 0 | 40M | 80M | 120M |
+| math | FineMath 4+ (HuggingFaceTB/finemath) | ODC-By | ~9.3B (+ InfiWebMath-4+ ~10B) | ~130M (shards 0-1) | 75M | 150M | 225M |
+| math | arXiv papers (common-pile/arxiv_papers_filtered) | CC BY / BY-SA / CC0 per paper (attribution) | ~6.1B | 0 | 35M | 70M | 105M |
+| books | Gutenberg (manu/project_gutenberg, en) | public domain in the US (PG headers stripped) | ~7.0B | ~145M (~1,600 books of shards 0-1) | 70M | 140M | 210M |
+| books | pre-1929 books (common-pile/pre_1929_books_filtered; HathiTrust / IA scans) | public domain | ~10.5B | 0 | 40M | 80M | 120M |
+| books | DOAB open-access books (common-pile/doab_filtered) | CC BY (a few CC BY-SA) | ~3.0B | 0 | 15M | 30M | 45M |
+| multilingual | Wikipedia es / fr / de / pt / it 20231101 | CC BY-SA 3.0 / GFDL | ~7.3B | ~330M (rest of the 5 shards) | 30M | 60M | 90M |
+| chat | SmolTalk (magpie-ultra, rewrite, summarize, constraints, self-oss-instruct, everyday) | Apache-2.0; self-oss-instruct ODC-By | ~0.35B | ~45M | 30M | 60M | 90M |
+| chat / reasoning | pile-v5's raw sources: TinyGSM, NuminaMath-CoT, CoT-Collection, UltraChat 200k, smol-smoltalk | MIT, Apache-2.0, CC BY 4.0, MIT, Apache-2.0 | ~3B+ | ~0.4B (data/raw-pile/hf; pile used 40M) | 20M | 40M | 60M |
+| self-correction | `arith.tern` traces, new seeds | generated (this repository) | unlimited | | 20M | 40M | 60M |
+| self-correction | `search.tern` traces, new seeds | generated | unlimited | | 6M | 12M | 18M |
+| self-correction | PRM800K (tasksource/PRM800K = openai/prm800k): rated steps, a wrong step then the redo | MIT | ~0.1B | 0 | 8M | 15M | 23M |
+| self-correction | CommitPackFT (bigcode/commitpackft) Python (+ JS / Markdown for 3B): old code, message, new code | MIT (commits of permissively licensed repos) | ~35M Python, ~0.4B all | 0 | 12M | 25M | 37M |
+| reasoning | `cot_data.py` problems, new seed | generated | unlimited | | 4M | 8M | 12M |
+| recall | `recall.tern` 1k-8k (passkey, mqar, bookqa), new seeds | generated | unlimited | | 12M | 25M | 37M |
+| recall | `recall.tern` 8k-32k (the same kinds, longer filler; generator change below) | generated | unlimited | | 18M | 35M | 53M |
+| | **fresh** | | | | **750M** | **1.5B** | **2.25B** |
+| replay | next-pile train documents, without its generated sources | as next-pile | (1.3B, 1 epoch so far) | 1.19B | 250M | 500M | 750M |
+| | **total** | | | | **1.0B** | **2.0B** | **3.0B** |
+
+- **Not proposed, and why.** Math-Shepherd: no license stated, and it is built on GSM8K / MATH train questions (GSM8K
+  is reserved for post-training and eval). JFLEG: CC BY-NC-SA 4.0 and only dev / test sets. C4_200M (CC BY 4.0): no
+  copy with the files on the hub, it would have to be rebuilt from C4; the `<|back|>` injection in text (6 %) covers
+  the same skill. peS2o / PubMed (ODC-By / CC): long-ish papers, but arXiv covers the kind at a smaller download.
+  Library of Congress books (public domain, ~8.2B): OCR noisier than the pre-1929 set. institutional-books-1.0: gated,
+  with use terms. TinyStories (430M left on disk) and Europarl (~130M on disk): low value per token; their next-pile
+  copies come back through replay. ScienceQA (CC BY-NC-SA, in pile-v5): leave out of fresh data if a public release
+  is wanted.
+- **Contamination checks in the build:** drop the 14 held-out Gutenberg books and every text of `data/tasks` (the
+  next_recall_* evaluations, LAMBADA, BLiMP, facts) by hash and 13-gram overlap; leave out PRM800K's MATH500 problems
+  and any GSM8K-derived item of the pile-v5 raw sources (as pile-v5 did); dedupe pre-1929 books against Gutenberg by
+  normalized title + author and 13-gram MinHash (the same works, other scans).
+
+### How much replay, and why it is fine
+
+Muennighoff et al. 2023 (Scaling Data-Constrained Language Models) found up to ~4 epochs of repeated data nearly as
+good as unique data (the value of a repeated token decays with the number of passes and is negligible past ~16).
+Continual pretraining (Ibrahim et al. 2024) needs some replay of the old distribution to avoid forgetting: ~5 % for a
+small shift, ~25 % for a large one. Here the shift is moderate (more books, papers, long windows), so **25 % replay**
+of next-pile, drawn as whole documents in its own shares (without its generated sources, which come fresh with new
+seeds). The epoch cap that matters: **at most 4 passes over any document across next6 and this run.** next-pile's
+most repeated sources are pile-v5's (1.94x), tern (1.77x) and FineWeb-Edu (1.22x); a 25 % replay of a 2B run takes
+42 % of next-pile, so a pile-v5 document reaches ~2.75 passes in expectation, the rest under 2. At 3B (63 %) it is
+~3.2, still under 4. Replay beyond ~35 % of the run would buy nothing that fresh data does not, since fresh data is
+not the limit (FineWeb-Edu, Cosmopedia, FineMath, books are 10-100x what any budget here needs).
+
+### Long documents and recall at 8k and 32k (2B)
+
+| source | proposed | in docs >= 8k | in docs >= 32k |
+|---|---:|---:|---:|
+| Gutenberg | 140M | 140M | 134M |
+| pre-1929 books | 80M | 79M | 73M |
+| DOAB books | 30M | 28M | 24M |
+| arXiv | 70M | 66M | 19M |
+| stack-edu (60M of files >= 8k, 20M short) | 80M | 60M | 34M |
+| FineWeb-Edu | 320M | 42M | 6M |
+| FineMath | 150M | 29M | 8M |
+| Wikipedia en / es..it | 160M | 19M | 1M |
+| python-edu | 120M | 4M | 0.5M |
+| recall 8k-32k | 35M | 35M | (every document fits a 32k window) |
+| replay (next-pile: 14.1 % / 7.5 % of its tokens) | 500M | 70M | 38M |
+| **total** | **2.0B** | **~570M (29 %)** | **~340M (17 %)** |
+
+Books are ~50 % of the >= 8k and ~75 % of the >= 32k tokens (replay's Gutenberg included); arXiv and stack-edu give the rest its variety (ProLong, Gao et al. 2024: long
+code and books as the long sources, with ~40 % short high-quality data kept in). For 1B and 3B the long tokens scale
+with the budget (~285M / ~170M at 1B; ~860M / ~510M at 3B).
+
+The stages, for 2B: **S8**, 8192 x 1, 1.8B tokens (219,727 steps): windows `long=0.30` (540M tokens from the ~570M in
+documents >= 8k: about one pass), `recall=0.03`, books at most 35 % of the long windows, the rest the packed mix.
+**S32**, 32768 x 1, 0.2B tokens (6,104 steps): `long=0.60` from documents >= 32k (120M of ~340M), `recall=0.10` (the
+8k-32k recall documents, `recall_min=8193`), books at most 50 % of the long windows (their natural share is ~75 %),
+mix 0.30. The 1B / 3B runs keep the 90 / 10 split. Recall share of the whole run: ~3 % (60M), the 32k stage 10 %.
+Self-correction share: ~5 % of the fresh tokens (traces, search, PRM800K, commits) plus the 6 % `<|back|>`
+injection in text documents, as in next-pile (the doc's ~3-5 % target).
+
+### Budget, time and disk
+
+At 3,144 tok/s (8192 x 1, 8 global heads, M4 Pro GPU; "How many global heads" above). The 32k throughput is not
+measured: the cost model of docs/globalheads.md gives 124M vs ~105M MACs per token at 32k vs 8k (the 8 global heads'
+attention grows with T, the rest does not), so ~2,650 tok/s; the memory of a 32768 x 1 training step is not measured
+either (L8's 8192 x 1 peaked at 7.7 GB), and a dry run should come first.
+
+| budget | S8 (8k) | S32 (32k) | days (8k at 3,144, 32k at ~2,650 tok/s) | days if all at 8k | downloads | disk (downloads + text + tok caches + train.bin / mask) |
+|---|---|---|---:|---:|---:|---:|
+| 1B | 0.9B | 0.1B | **3.8** | 3.7 | ~2.2 GB | ~14 GB |
+| **2B (suggested)** | 1.8B | 0.2B | **7.5** | 7.4 | ~3.4 GB | ~26 GB |
+| 3B | 2.7B | 0.3B | **11.3** | 11.0 | ~5.5 GB | ~39 GB |
+
+Evaluations add a few percent. All three fit the 484 GB free many times over. 2B is the suggested middle: 8.9
+more tokens per parameter on top of next6's 5.8 (1.3B over 225M), about one pass over every long document, and a
+week of the GPU. 1B is the minimum that gives the 32k stage its ~100M tokens with an 8k stage worth having; 3B is
+worth it only if the 2B run's loss is still falling at the end of S8.
+
+Downloads for 2B (the rest is on disk): FineWeb-Edu shards 6-11 (0.56 GB), Wikipedia en shard 1 (0.42 GB), FineMath
+4+ shard 2 (0.29 GB), SmolTalk magpie-ultra shard 1 (0.23 GB), one file each of stackv2_edu_filtered (stack-edu-0094,
+0.47 GB: ~370M tokens, of them ~59M in files >= 8k), arxiv_papers_filtered (arxiv-papers-0007, 0.21 GB: ~210M
+tokens), pre_1929_books_filtered (public_library_1929_dolma-0025, 0.32 GB: ~200M), doab_filtered (doab-0004, 0.26
+GB: ~230M), commitpackft data/python (0.14 GB), PRM800K (0.48 GB).
+
+### The build (to write: `phase0/next_pile2.py`; nothing of it exists yet)
+
+next_pile.py's stages with a new source table and `OUT = data/next-pile2`, plus four things it lacks: a `fetch` stage
+(mix_data's `download` over the files listed above), a seen-document filter (drop a document whose token ids'
+(length, hash) or text hash is in next-pile's train / valid or `data/tasks`, so on-disk leftovers and new shards are
+fresh by construction), a `replay` source (whole documents of next-pile's train.bin with their mask bytes), and
+converters for the new formats (Common Pile json.gz, PRM800K steps as `wrong step . check : wrong . redo`, CommitPackFT
+as `<old code> message <new code>`). The generators need one change: `recall.tern`'s `target_bytes` takes the length
+range from its arguments (now fixed at 1000-8000 tokens), and `long_starts.tern`'s `cap=` and source matching need the
+new book sources and `recall_long`. Then, for 2B, with `TERN_THREADS=2 nice` and no training running:
+
+```sh
+uv run --with pyarrow python -m phase0.next_pile2 fetch --tokens 2B        # ~3.4 GB into data/next-pile2/raw
+uv run --with pyarrow python -m phase0.next_pile2 text --exclude data/next-pile --exclude data/tasks
+uv run python -m phase0.next_pile2 tokenize --workers 2                    # ~1.5B fresh tokens; ~2.5 GB per worker
+uv run python -m phase0.next_pile2 followers
+uv run python -m phase0.next_pile2 build --tokens 2B --replay data/next-pile:0.25 --max-repeat 1 --inject 0.06
+uv run python -m tern.compiler examples/long_starts.tern -o build/long_starts
+./build/long_starts data/next-pile2 8192 1 219727 71 long=0.30 recall=0.03 cap=books:0.35 \
+    out=data/next-pile2/s8_starts.npy
+./build/long_starts data/next-pile2 32768 1 6104 72 long=0.60 recall=0.10 cap=books:0.50 recall_min=8193 \
+    out=data/next-pile2/s32_starts.npy
+```
+
+`--max-repeat 1`: no fresh source repeats within the run (replay is the only repetition). The new recall evaluations
+at 16384 / 32768 (`recall_tasks.tern`, from held-out filler and books) go into `NEVER_TRAIN` before the build, so the
+seen-document filter keeps them out.
+
 ## Mixture of experts, as a later growth step (not in the next model's first run)
 
 Each layer's FFN becomes E experts (triadic FFN cubes) and a router (a small int8 matrix) sends each token to the top
