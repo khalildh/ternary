@@ -85,6 +85,9 @@ ternary-weight LLMs, on Apple Silicon. Background and goals: `ternary_project_br
   `bilinear/` — the triadic FFN as a bilinear form: input-free M_u = reshape(u^T C) SVDs, exact integer pair
   attribution, C's spectra, ablation validation, token atlas + `word` query, SAE/transcoder concept map
   (`python -m bilinear`, numpy CPU; `docs/bilinear.md`).
+  Unified training (one likelihood loss over static data and RL samples, Song et al. 2026): `sources=` (data dirs mixed
+  by scheduled shares) in `hybrid_int_train`, rejection sampling into masked data dirs (`hybrid_int_gen tasks=`, the
+  MaxRL target; `examples/maxrl.tern`), puzzles with oracle solutions (`examples/puzzles.tern`); `docs/unified_training.md`.
   `grow/` — exact, function-preserving growth of an integer hybrid checkpoint (more layers, wider FFN; `docs/grow.md`).
   Low-rank adapters on the integer hybrid: `lora=R` (`tern/intref_hybrid.py` `Trainer(lora=)`, `lora_*` in
   `examples/hybrid_int_model.tern`), `bake` (merge into the base); `docs/lora.md`, `scripts/research_lora/`.
