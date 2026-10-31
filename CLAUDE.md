@@ -85,6 +85,8 @@ ternary-weight LLMs, on Apple Silicon. Background and goals: `ternary_project_br
   `bilinear/` — the triadic FFN as a bilinear form: input-free M_u = reshape(u^T C) SVDs, exact integer pair
   attribution, C's spectra, ablation validation, token atlas + `word` query, SAE/transcoder concept map
   (`python -m bilinear`, numpy CPU; `docs/bilinear.md`).
+  Multi-token prediction heads, plain and Soft-MTP: `tern/intref_mtp.py` (spec), `examples/hybrid_int_mtp.tern` (CPU
+  trainer, eval, greedy self-speculative acceptance; `docs/soft_mtp.md`).
   Unified training (one likelihood loss over static data and RL samples, Song et al. 2026): `sources=` (data dirs mixed
   by scheduled shares) in `hybrid_int_train`, rejection sampling into masked data dirs (`hybrid_int_gen tasks=`, the
   MaxRL target; `examples/maxrl.tern`), puzzles with oracle solutions (`examples/puzzles.tern`); `docs/unified_training.md`.

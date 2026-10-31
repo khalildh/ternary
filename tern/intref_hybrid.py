@@ -1727,6 +1727,14 @@ ETRIT_FRAC = 5
 
 # ------------------------------------------------------------------ the trainer
 
+def clip_of(S2, N):
+    """(gmul, S2): the clipping factor (Q16) of a sum of squares S2 (Q8 units) over N rows."""
+    nt = N << CLIP_F
+    if S2 <= nt * nt:
+        return 1 << 16, S2
+    return (nt << 16) // math.isqrt(S2), S2
+
+
 class Trainer:
     """Integer parameters and rule states, data, one step at a time (the spec of examples/hybrid_int_train.tern)."""
 
@@ -1923,6 +1931,8 @@ class Trainer:
         return self.st[n].P.reshape(-1)
 
     def trains(self, n):
+        if n in getattr(self, "shared", ()):     # (stepped by another trainer: an MTP block's E is the trunk's)
+            return False
         if getattr(self, "lora", 0):
             return n.endswith((".la", ".lb"))
         return not self.freeze or n == "proj"
@@ -1964,13 +1974,16 @@ class Trainer:
         return out
 
     # -------------------------------------------------------------- forward with the tape
-    def forward(self, tok, tgt, img=None):
+    def forward(self, tok, tgt, img=None, x_in=None):
         """img = (F8 (N, DI) int8 values, FA (N) Q24 units) of a model with images (image_rows; None: no image rows):
         x0 = satc(embed(tok) + lin(F8, FA, proj) -> Q16), the projected features added to the embedding of the
-        rows' placeholder token (zero where FA = 0)."""
+        rows' placeholder token (zero where FA = 0). x_in (N, D) Q16: x0 = satc(embed(tok) + x_in) (a multi-token
+        prediction block on the trunk's residual stream, tern/intref_mtp.py)."""
         cfg = self.cfg
         D, F = cfg.D, cfg.F
         x = embed(self.W8("E"), self.e("E"), tok)
+        if x_in is not None:
+            x = satc(x + np.asarray(x_in, I64))
         if cfg.DI:
             F8, FA = img if img is not None else (np.zeros((cfg.N, cfg.DI), I64), np.zeros(cfg.N, I64))
             x = lin(F8, FA, self.W8("proj"), self.e("proj"), 16, I32MAX, res=x)
@@ -2061,8 +2074,8 @@ class Trainer:
             dh = H2.head_dx(f["dlg"], f["idx"], self.e("E"), self.W8("E"), cfg.V, se, ctr(jh, 0))
             if tr:
                 G["E"] = H2.head_dw(f["dlg"], f["idx"], f["fa"], f["fq"], cfg.V, se, ctr(jh, 1))
-        else:
-            dh = lin_dx(f["dlogits"], self.e("E"), self.W8("E"), se, ctr(jh, 0))
+        else:                           # (f["dlx"]: another dlogits for h's gradient than E's, Soft-MTP: intref_mtp)
+            dh = lin_dx(f.get("dlx", f["dlogits"]), self.e("E"), self.W8("E"), se, ctr(jh, 0))
             if tr:
                 G["E"] = lin_dw(f["dlogits"], f["fa"], f["fq"], 24, se, ctr(jh, 1))
         if "dgl" in f:                  # the two-level head: h's gradient through the group scorer too, its gradient
@@ -2071,6 +2084,8 @@ class Trainer:
                 G["grp"] = lin_dw(f["dgl"], f["fa"], f["fq"], 24, se, ctr(jh + 2, 1))
         dx, dg = B.inorm_bwd(f["x"], self.g("gf"), dh, cfg.D0)
         G["gf"] = satc(dg)
+        if f.get("dxin") is not None:   # the final residual stream's gradient from a later reader (an MTP block)
+            dx = satc(dx + f["dxin"])
         S = sqd(cfg.D0)
         for l in reversed(range(cfg.NL)):
             L = f["layers"][l]
@@ -2124,6 +2139,7 @@ class Trainer:
             dEin = np.zeros((cfg.V, D), I64)
             np.add.at(dEin, tok, dx)
             G["E"] = satc(G["E"] + rshr(dEin, 4))
+        f["dx0"] = dx                   # (the gradient of the layers' input x0: an MTP block's x_in)
         if cfg.DI:      # the projector: dx0 through x0 = embed + lin(F8, FA, proj) (zero where FA = 0)
             F8, FA = f["img"] if f["img"] is not None else (np.zeros((cfg.N, cfg.DI), I64), np.zeros(cfg.N, I64))
             G["proj"] = lin_dw(dx, FA, F8, 24, se, ctr(jh + 1, 1))
@@ -2133,6 +2149,10 @@ class Trainer:
     def clip_gmul(self, G):
         """MLX's clip_grad_norm(1.0) of the mean-loss gradients, in integers: S2 = sum over the weights of
         (sum G^2) >> 24 plus over the gains of (sum G^2) >> 32 (Q8 units), exact."""
+        return clip_of(self.clip_s2(G), self.cfg.N)
+
+    def clip_s2(self, G):
+        """clip_gmul's S2 of the tensors this trainer steps."""
         S2 = 0
         for n, _, _ in self.all_mats():
             if self.trains(n):
@@ -2140,10 +2160,7 @@ class Trainer:
         for n in gain_names(self.cfg):
             if self.trains(n):
                 S2 += int((G[n].astype(object) ** 2).sum()) >> (2 * F_GG - 2 * CLIP_F)
-        nt = self.cfg.N << CLIP_F
-        if S2 <= nt * nt:
-            return 1 << 16, S2
-        return (nt << 16) // math.isqrt(S2), S2
+        return S2
 
     def touched(self, tok, tgt):
         """The rows of E a step touches (elazy): the input tokens' and every token of a kept row's target group."""
@@ -2152,11 +2169,15 @@ class Trainer:
         rows[np.asarray(tok, I64).reshape(-1)] = True
         return rows
 
-    def update(self, G, t, erows=None):
+    def update(self, G, t, erows=None, clip=None):
+        """clip: (gmul, S2) given (a clipping norm over more tensors than this trainer's: intref_mtp), else its own."""
         sc = sched(t - 1, self.steps, self.warmup)
         lr = (self.lr * sc) >> 16
         lrwd = lr // WD_DIV
-        gmul, S2 = self.clip_gmul(G) if self.clip else (1 << 16, 0)
+        if clip is not None:
+            gmul, S2 = clip
+        else:
+            gmul, S2 = self.clip_gmul(G) if self.clip else (1 << 16, 0)
         clips = 0
         def lr_n(n):        # (the tensor's lr and weight decay: lr_mult; "lora": every adapter's)
             dflt = self.lr_mult.get("lora", 1 << 16) if n.endswith((".la", ".lb")) else 1 << 16
