@@ -257,9 +257,26 @@ uv run python -m tern.compiler examples/long_starts.tern -o build/long_starts
   held >= 4 times are left out). Of next-pile's 1.61M distinct texts 808k get 1 pass, 697k 2, 105k 3, 1,303 4, and
   148 short ones more (duplicates inside next-pile itself, up to 36 for a pile-v5 item: next6 already saw them so).
 - **Long documents:** 561.8M tokens (28.1 %) in documents of >= 8k tokens, 323.1M (16.1 %) in >= 32k; 45,892 of >= 4k
-  (long_docs.npy). S8 draws its 65,918 long windows from the 19,382 documents of >= 8k (books 64 % of their windows,
-  capped at 35 %: 23,071; 13,450 distinct documents) and 6,592 recall windows from 5,588 documents; S32 its 3,662
-  from the 3,178 of >= 32k (books 84 %, capped at 50 %) and 610 from the 1,837 recall documents of 8k-32k.
+  (long_docs.npy). S8 draws its 65,918 long windows from the 17,540 non-recall documents of >= 8k (books 67 % of
+  their windows, capped at 35 %: 23,071; 12,264 distinct documents) and 6,592 recall windows from 5,588 documents;
+  S32 its 3,662 from the 3,130 of >= 32k (books 88 %, capped at 50 %; 1,502 distinct) and 610 from the 1,829 recall
+  documents of 8k-32k. 147,217 / 1,832 mix windows.
+- **The recall rule** (long_starts' `recall_whole=1`, docs/long_context_phase.md §1 item 1): no window starts inside
+  a recall document other than at its first token, so a window never holds a recall document's question without its
+  planted key. The first s8 / s32 files (kept as `s8_starts.v1.npy` / `s32_starts.v1.npy`, with `.v1.json` / `.v1.log`;
+  `recall_whole=0` remakes them byte for byte) had 10,489 / 50 windows starting part-way into a recall document
+  (S8: passkey_long 2,994, bookqa_long 2,911, mqar_long 2,684, passkey 709, bookqa 622, mqar 569); the current
+  files (same seeds and shares) have none, checked with numpy against train.bin: every recall window at a recall
+  document's first token and within T. The rule leaves 1,842 (S8) / 13 (S32) recall documents longer than T out of
+  the long pool and redraws 4,509 / 60 mix starts. Recall-document tokens fall from 6.39 % to 2.47 % of S8's window
+  tokens (the `_long` documents, 8k-32k tokens, can only be cut at 8k, so S8 no longer reads them; S32 does, whole
+  from their start) and from 6.79 % to 6.58 % of S32's; the kinds' counts are unchanged.
+- **Repeats** (windows starting in a document × T / its length, all kinds): S8's most read is an arxiv paper of 659k
+  tokens, 302 windows, 3.75 passes (a 1.59M-token Gutenberg book 270 windows, 1.39 passes); S32's the same arxiv
+  paper, 52 windows, 2.58 passes. The arxiv paper is not an outlier: with books capped at 35 %, every non-book
+  document of >= 8k gets about 42,847 × 8,192 / 126M ≈ 2.8 passes from S8's long windows, plus ~0.6 from mix
+  windows. Within the ~4 epochs that cost little against fresh data; a lower book share or more long non-book text
+  would lower it.
 - **Downloads:** FineWeb-Edu shards 6-11, Wikipedia en shard 1, FineMath 4+ shard 2, SmolTalk magpie-ultra shard 1,
   Gutenberg shards 2-3 (shards 0-1 hold only ~600 books next-pile did not take: 55M tokens of the 140M planned),
   arxiv-papers-0007, public_library_1929_dolma-0025, doab-0004, CommitPackFT data/python, PRM800K phase 1-2 train,

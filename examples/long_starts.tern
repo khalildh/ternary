@@ -3,7 +3,7 @@
 # fill_train; each window is the T + 1 tokens from its start).
 #
 #   long_starts DATA T B STEPS SEED [long=0.55] [recall=0.10] [cap=books:0.25] [books=gutenberg,books1929,doab]
-#               [recall_min=0] [out=FILE] [summary=FILE]
+#               [recall_min=0] [recall_whole=1] [out=FILE] [summary=FILE]
 #
 # DATA: a data dir with train.bin (documents ending with <|endoftext|>, 0) and the per-source token files
 # tok/train.<source>.bin (phase0/next_pile.py: data/next-pile). STEPS B windows, each of one of three kinds, the counts
@@ -17,6 +17,11 @@
 #           recall_min..T tokens, so its question and answer fall inside the window; the window's tail continues into
 #           the next documents. The documents are taken in a shuffled order without repeats until all are used.
 #   mix     (the rest): a uniform start over train.bin, as the trainer's own windows (short documents packed).
+# recall_whole=1 (the default): no window starts inside a recall document other than at its first token, so a window
+# holding a recall document's tokens holds them from its start (the planted key before the question; a window may
+# end part-way into one). Long windows come from the documents that are not recall documents (the _long ones of
+# > T tokens are left out of the long pool), and a mix start inside a recall document is drawn again. recall_whole=0:
+# the files of before the rule (long and mix windows could start part-way into a recall document).
 # A document's source: DATA/train.docsrc.bin (uint32 per document) naming a line of DATA/docsrc.txt when they exist
 # (data/next-pile2, phase0/next_pile2.py; the recall sources passkey / mqar / bookqa and their _long variants, and the
 # books, replay:<source> included), else matching (length, a hash of its tokens) against tok/train.<source>.bin for
@@ -142,7 +147,7 @@ fn distinct(used: list[int]) -> (int, int) {
 fn main() {
     let data = arg(0, "")
     if data == "" | len(argv) < 5 {
-        panic("long_starts DATA T B STEPS SEED [long=0.55] [recall=0.10] [cap=books:0.25] [books=A,B] [recall_min=0] [out=FILE] [summary=FILE]")
+        panic("long_starts DATA T B STEPS SEED [long=0.55] [recall=0.10] [cap=books:0.25] [books=A,B] [recall_min=0] [recall_whole=1] [out=FILE] [summary=FILE]")
     }
     let T = parse_int(arg(1, "4096"))
     let B = parse_int(arg(2, "1"))
@@ -162,6 +167,8 @@ fn main() {
         cap = parse_float(p[1])
     }
     let rmin = parse_int(opt("recall_min", "0"))
+    let whole = parse_int(opt("recall_whole", "1"))
+    if whole != 0 & whole != 1 { panic(format("recall_whole={}: 0 or 1", whole)) }
     let out = opt("out", format("{}/long_starts_T{}_s{}.npy", data, T, seed))
     let summ = opt("summary", substr(out, 0, len(out) - 4) + ".json")
     if f_long < 0.0 | f_recall < 0.0 | f_long + f_recall > 1.0 | cap < 0.0 | cap > 1.0 {
@@ -235,9 +242,12 @@ fn main() {
     let rsrc: list[int] = []
     let long_tok = 0
     let gut_tok = 0
+    let rlong = 0                                 # recall documents of > T tokens left out of the long pool
     for i in 0..len(st) {
         let si = cls[i]
-        if ln[i] >= T + 1 {
+        if ln[i] >= T + 1 & whole == 1 & si >= 0 & si < 3 {
+            rlong = rlong + 1
+        } else if ln[i] >= T + 1 {
             if si == 3 {
                 push(gb, i)
                 push(gw, ln[i] - T)
@@ -297,6 +307,11 @@ fn main() {
     for i in 0..len(rc) { push(order, i) }
     shuffle_ints(order)
     let ri = 0
+    let ends: list[int] = []                      # each document's end (for the mix starts' recall check)
+    if whole == 1 {
+        for i in 0..len(st) { push(ends, st[i] + ln[i]) }
+    }
+    let redraw = 0
 
     let starts = ints_zeros(W)
     let used_long: list[int] = []
@@ -342,7 +357,16 @@ fn main() {
             push(used_rec, rc[j])
             rcnt[rsrc[j]] = rcnt[rsrc[j]] + 1
         } else {
-            starts[w] = below(n - T - 1)
+            let s = below(n - T - 1)
+            if whole == 1 {
+                let d = search(ends, s)
+                while cls[d] >= 0 & cls[d] < 3 & s != st[d] {
+                    redraw = redraw + 1
+                    s = below(n - T - 1)
+                    d = search(ends, s)
+                }
+            }
+            starts[w] = s
         }
     }
     save_tensor(out, tensor_of(starts))
@@ -351,19 +375,21 @@ fn main() {
     let js = "{\"data\": \"" + data + "\", \"T\": " + str(T) + ", \"B\": " + str(B) + ", \"steps\": " + str(steps) +
              ", \"seed\": " + str(seed) + ", \"windows\": " + str(W) +
              ", \"shares\": {\"long\": " + str(f_long) + ", \"recall\": " + str(f_recall) + ", \"gutenberg_cap\": " +
-             str(cap) + ", \"recall_min\": " + str(rmin) + "}" +
+             str(cap) + ", \"recall_min\": " + str(rmin) + ", \"recall_whole\": " + str(whole) + "}" +
              ",\n \"kinds\": " + json_counts(["long", "recall", "mix"], kc) +
              ",\n \"long_sources\": " + json_counts(["other", "gutenberg"], lsrc) +
              ", \"gutenberg_natural_share\": " + str(nat) + ", \"gutenberg_capped\": " + str(capped) +
              ",\n \"recall_sources\": " + json_counts(["passkey", "mqar", "bookqa"], rcnt) +
              ",\n \"pool\": {\"long_docs\": " + str(len(lg) + len(gb)) + ", \"gutenberg_docs\": " + str(len(gb)) +
-             ", \"long_windows\": " + str(long_tok) + ", \"recall_docs\": " + str(len(rc)) + "}" +
+             ", \"long_windows\": " + str(long_tok) + ", \"recall_docs\": " + str(len(rc)) +
+             ", \"recall_docs_over_T_left_out\": " + str(rlong) + "}" +
+             ", \"mix_redrawn\": " + str(redraw) +
              ",\n \"distinct_docs\": {\"long\": " + str(dl) + ", \"recall\": " + str(dr) + "}" +
              ", \"max_repeat\": {\"long\": " + str(tl) + ", \"recall\": " + str(tr) + "}" +
              ",\n \"train_tokens\": " + str(n) + ", \"train_docs\": " + str(len(st)) + ", \"out\": \"" + out + "\"}\n"
     write_file(summ, js)
-    print(format("{}: {} windows (long {}: {} gutenberg; recall {}: passkey {} mqar {} bookqa {}; mix {}), distinct long {} recall {} documents, most repeated {} / {}; {} ({}s)",
-                 out, W, kc[0], lsrc[1], kc[1], rcnt[0], rcnt[1], rcnt[2], kc[2], dl, dr, tl, tr, summ,
+    print(format("{}: {} windows (long {}: {} gutenberg; recall {}: passkey {} mqar {} bookqa {}; mix {}), distinct long {} recall {} documents, most repeated {} / {}; recall_whole={}: {} recall documents of > T tokens not in the long pool, {} mix starts drawn again; {} ({}s)",
+                 out, W, kc[0], lsrc[1], kc[1], rcnt[0], rcnt[1], rcnt[2], kc[2], dl, dr, tl, tr, whole, rlong, redraw, summ,
                  fdiv(clock_ns() - t0, 1000000000)))
 }
 

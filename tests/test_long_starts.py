@@ -1,7 +1,8 @@
 """examples/long_starts.tern, the long-context phase's window sampler (docs/long_context_phase.md §1 item 1), on a
 synthetic data dir: long windows inside documents of > T tokens with the Gutenberg cap, recall windows at the start
-of recall documents of <= T tokens, the kinds' exact counts, the same seed giving the same file, and the compiled
-program equal to the interpreter."""
+of recall documents of <= T tokens, the kinds' exact counts, the same seed giving the same file, the recall rule (no
+window starts inside a recall document other than at its first token), and the compiled program equal to the
+interpreter."""
 
 import json
 import os
@@ -60,6 +61,15 @@ def sample(cmd, d, tag, *opts, steps=200, B=2, seed=5):
     return np.load(out), json.loads((d / f"{tag}.json").read_text())
 
 
+RECALL = ("passkey", "mqar", "bookqa")
+
+
+def violations(st, docs):
+    """Windows starting inside a recall document (of any length) but not at its first token: they would hold the
+    document's question without its planted key."""
+    return [int(x) for x in st for s, p, n in docs if s in RECALL and p < x < p + n]
+
+
 def check(cmd, d, docs):
     long_docs = [(s, p, n) for s, p, n in docs if n >= T + 1]
     recall = {p: (s, n) for s, p, n in docs if s in ("passkey", "mqar", "bookqa") and n <= T}
@@ -75,6 +85,7 @@ def check(cmd, d, docs):
     assert len(st) == 400 and st.dtype == np.int64
     src = [inside(int(x)) for x in st]
     assert None not in src
+    assert violations(st, docs) == []           # (not the 90-token mqar document: recall documents are not long ones)
     assert sm["gutenberg_capped"] is True and sm["gutenberg_natural_share"] > 0.25
     assert src.count("gutenberg") == sm["long_sources"]["gutenberg"] == 100
     assert sm["kinds"] == {"long": 400, "recall": 0, "mix": 0}
@@ -97,6 +108,8 @@ def check(cmd, d, docs):
     # the default shares: exact counts; same seed same file, another seed another
     st, sm = sample(cmd, d, "mix", "long=0.55", "recall=0.10", "cap=gutenberg:0.25")
     assert sm["kinds"] == {"long": 220, "recall": 40, "mix": 140}
+    assert violations(st, docs) == [] and sm["shares"]["recall_whole"] == 1 and sm["mix_redrawn"] > 0
+    assert sm["pool"]["recall_docs_over_T_left_out"] == 1
     total = sum(n for _, _, n in docs)
     assert st.min() >= 0 and st.max() + T + 1 <= total
     st2, _ = sample(cmd, d, "mix2", "long=0.55", "recall=0.10", "cap=gutenberg:0.25")
@@ -144,3 +157,17 @@ def test_long_starts_docsrc(tmp_path):
     assert sm["long_sources"]["gutenberg"] == 55
     c, _ = sample(cmd, d, "docsrc_g", *opts, "cap=gutenberg:0.25")     # books=gutenberg: only replay:gutenberg
     assert not np.array_equal(a, c)
+
+
+def test_long_starts_recall_whole(tmp_path):
+    """recall_whole=0 (the files of before the rule): long and mix windows start part-way into recall documents; the
+    default rule leaves none, with the kinds' counts unchanged."""
+    d = tmp_path / "data"
+    docs = make_data(d)
+    cmd = [sys.executable, "-m", "tern", str(PROG)]
+    old, so = sample(cmd, d, "old", "long=0.3", "recall=0.1", "recall_whole=0", steps=500)
+    new, sn = sample(cmd, d, "new", "long=0.3", "recall=0.1", steps=500)
+    assert len(violations(old, docs)) > 0
+    assert violations(new, docs) == []
+    assert so["kinds"] == sn["kinds"] == {"long": 300, "recall": 100, "mix": 600}
+    assert so["mix_redrawn"] == 0 and so["pool"]["recall_docs_over_T_left_out"] == 0

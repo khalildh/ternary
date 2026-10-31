@@ -53,7 +53,8 @@ next6 moved its decay before the branch point: `sched.npy` = `[1, 31744, 268435,
     long (656 Gutenberg; natural 59 %), 397 recall (passkey 133, mqar 108, bookqa 156) from the 4,285 documents of
     4097-8192 tokens (the ones L4's recall windows could not use), 1,391 mix.
   - Each with a `.json` summary. Checked against train.bin with numpy: every recall window starts a document of ≤ T
-    tokens, every long window lies inside one document.
+    tokens, every long window lies inside one document. (These next-pile files predate the recall rule below,
+    `recall_whole=1`; remade with `recall_whole=0` they are the same bytes.)
 - **Recall evaluations at fixed lengths**, `examples/next_synth/recall_tasks.tern` (`tests/test_recall_tasks.py`):
   `data/tasks/next_recall_{passkey,locks,mqar,bookqa}_{1024,2048,4096,8192}.jsonl`, 99 items each (33 per depth 10 /
   50 / 90 %), 88-100 % of L tokens. `NEVER_TRAIN` (bench/tasks.py). docs/modelbench.md "Fixed-length recall". next6's
@@ -217,6 +218,17 @@ far more than enough: L4 at 55 % long windows reads ~36M tokens from 255M of ≥
      window's tail continues into the next documents of train.bin.
    - *mix* (35 %): a uniform start over train.bin, as the trainer's own windows: short documents packed, so chat,
      code, self-correction and search stay in the phase.
+
+   **The recall rule** (`recall_whole=1`, the default since 2026-10-30): no window starts inside a recall document
+   other than at its first token. A window is contiguous, so this is the same as "a window holding any recall
+   document's tokens also holds that document's first token": the planted key comes before the question, and a window
+   may end part-way into a recall document (its question cut off), never begin part-way into one (its question
+   without the key, which teaches guessing a key). Long windows come only from documents that are not recall documents
+   (the `_long` recall documents longer than T are left out of the long pool), and a mix start that falls inside a
+   recall document is drawn again (the RNG stream continues; the counts per kind stay exact). `recall_whole=0` makes
+   the files of before the rule, byte for byte. Measured on data/next-pile2 before the rule: 10,489 of S8's 219,727
+   windows started part-way into a recall document (passkey_long 2,994, bookqa_long 2,911, mqar_long 2,684, passkey
+   709, bookqa 622, mqar 569; the `_long` ones, 8k-32k tokens, mostly as long windows), 50 of S32's 6,104.
 
    To find the documents, it scans train.bin once for the 0 tokens (1.3B tokens, in chunks). It finds the recall and
    gutenberg documents by matching (length, a hash of the tokens) against `tok/train.{passkey,mqar,bookqa,gutenberg}.bin`,
