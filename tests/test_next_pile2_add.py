@@ -233,3 +233,95 @@ def test_oasst_threads():
     tree["prompt"]["lang"] = "ru"
     assert oasst_threads(tree) == []
     assert norm_key("<|user|>Hello, World<|end|>") == norm_key("hello world")
+
+
+# ---------------------------------------------------------------- next-pile2c's renderers
+
+def test_coqa_turns():
+    from phase0.next_pile2_add import INTROS, NO_ANSWER, coqa_turns, conv
+    row = dict(source="wikipedia", story="Ann has a red bike. She rides it to school.",
+               questions=["What does Ann have?", "What color is it?", "Where does she ride it?", "Who gave it to her?"],
+               answers=dict(input_text=["a bike", "red", "to school,", "unknown"]))
+    t = coqa_turns(row)
+    assert [r for r, _ in t] == ["user", "assistant"] * 4
+    assert any(t[0][1] == i.format(p=row["story"], q="What does Ann have?") for i in INTROS)
+    assert [x for _, x in t[1:]] == ["A bike.", "What color is it?", "Red.", "Where does she ride it?", "To school.",
+                                     "Who gave it to her?", t[7][1]]
+    assert t[7][1] in NO_ANSWER
+    assert coqa_turns(row) == t                                   # deterministic
+    assert coqa_turns(dict(row, source="race")) is None and coqa_turns(dict(row, source="mctest")) is None
+    d = conv(t)
+    assert d.startswith("<|user|>") and d.endswith("<|end|>") and d.count("<|assistant|>") == 4
+
+
+def test_quac_turns():
+    from phase0.next_pile2_add import NO_ANSWER, quac_turns
+    d = dict(title="Ada Lovelace", background="An English mathematician.", section_title="Early life")
+    para = dict(id="C_1_0", context="Ada was born in 1815. She studied mathematics. CANNOTANSWER", qas=[
+        dict(question="When was she born?", yesno="x", orig_answer=dict(text="Ada was born in 1815.")),
+        dict(question="Did she study?", yesno="y", orig_answer=dict(text="She studied mathematics")),
+        dict(question="Who taught her?", yesno="x", orig_answer=dict(text="CANNOTANSWER")),
+        dict(question="Was she born in 1900?", yesno="n", orig_answer=dict(text=". Ada was born in 1815,")),
+    ])
+    t = quac_turns(d, para)
+    assert "CANNOTANSWER" not in "".join(x for _, x in t)
+    p = "Ada Lovelace\n\nAn English mathematician.\n\nEarly life\n\nAda was born in 1815. She studied mathematics."
+    assert p in t[0][1] and t[0][1].rstrip().endswith("When was she born?")
+    assert [x for _, x in t[1:]] == ["Ada was born in 1815.", "Did she study?", "Yes. She studied mathematics.",
+                                     "Who taught her?", t[5][1], "Was she born in 1900?", "No. Ada was born in 1815."]
+    assert t[5][1] in NO_ANSWER
+    # the honest reply varies across questions
+    many = quac_turns(d, dict(para, qas=[dict(question=f"Q{i}?", yesno="x", orig_answer=dict(text="CANNOTANSWER"))
+                                         for i in range(40)]))
+    assert len({x for r, x in many if r == "assistant"}) >= 5
+
+
+def test_codefb_turns():
+    from phase0.next_pile2_add import codefb_turns
+
+    def m(r, c):
+        return dict(role=r, content=c)
+    conv2 = [m("user", "Write f."), m("assistant", "def f(): pass"), m("user", "Execution result: \nNone"),
+             m("assistant", "It works."), m("user", "thanks")]
+    assert codefb_turns(conv2) == [("user", "Write f."), ("assistant", "def f(): pass"),
+                                   ("user", "Execution result: \nNone"), ("assistant", "It works.")]
+    assert codefb_turns(conv2[:2]) is None                         # one user turn
+    st = Counter()
+    packed = [m("user", "Write f."), m("assistant", "a"), m("user", "Write g, which " + "x" * 700), m("assistant", "b")]
+    assert codefb_turns(packed, st) is None and st["new_task_followups"] == 1
+    long_exec = [m("user", "Write f."), m("assistant", "a"), m("user", "Execution result: " + "1" * 700),
+                 m("assistant", "b")]
+    assert codefb_turns(long_exec) is not None
+
+
+def test_smoltalk2_turns_and_dedupe():
+    from phase0.next_pile2_add import fresh, norm_key, smoltalk2_turns
+    msgs = [dict(role="user", content="Write a haiku."),
+            dict(role="assistant", content="<think>\nhmm\n</think>\n\nOld pond"),
+            dict(role="user", content="Now in capitals."), dict(role="assistant", content="<think>ok</think>OLD POND")]
+    t = smoltalk2_turns(msgs)
+    assert t == [("user", "Write a haiku."), ("assistant", "Old pond"), ("user", "Now in capitals."),
+                 ("assistant", "OLD POND")]
+    assert smoltalk2_turns(msgs[:2]) is None
+    assert smoltalk2_turns(msgs[:3] + [dict(role="assistant", content="<think>never closed")]) is None
+    st = Counter()
+    other = [("user", "Something else"), ("assistant", "ok"), ("user", "more"), ("assistant", "ok")]
+    docs = list(fresh([t, t, None, other, [("user", "write a HAIKU!"), ("assistant", "x")]],
+                      {norm_key("Something else")}, st))
+    assert docs == ["<|user|>Write a haiku.<|end|><|assistant|>Old pond<|end|><|user|>Now in capitals.<|end|>"
+                    "<|assistant|>OLD POND<|end|>"]
+    assert st == Counter(rows=5, duplicate=2, skipped=1, seen=1)
+
+
+def test_piles():
+    import phase0.next_pile2_add as A
+    try:
+        A.use("c")
+        assert A.BASE.name == "next-pile2b" and A.OUT.name == "next-pile2c" and A.S8["steps"] == 233509
+        assert {"ultrachat_mt", "oasst2_mt", "refer", "chat"} <= A.SEEN_LABELS
+        assert set(A.NEW) == {"coqa_mt", "quac_mt", "codefb_mt", "smoltalk2_if"}
+        assert all(cfg["reader"] in A.READERS for cfg in A.NEW.values())
+        assert A.rebuild_cmds()[0].endswith("--pile c tasks")
+    finally:
+        A.use("b")
+    assert A.OUT.name == "next-pile2b" and A.S8["steps"] == 219727 and "refer" in A.NEW
