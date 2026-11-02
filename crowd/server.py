@@ -14,10 +14,10 @@ Protocol (all bodies text/plain):
   POST /api/result?worker=NAME&job=ID   body: the trained checkpoint -> "accepted ..." / "rejected ..."
   GET  /api/status              -> JSON; GET / -> the status page
 
-Trust: training is exact, so a job's result is a pure function of (checkpoint, job). A result is accepted when
-another worker's result for the same job has the same SHA-256, or when the server replays the job itself and gets
-it (always for a worker's first `--probation` results, then with probability `--verify`); otherwise it is accepted
-after a format check (the spot-check risk is in the doc). A mismatch rejects the result and gives the worker a
+Trust: training is exact, so a job's result is a pure function of (checkpoint, job). A result is verified when the
+server replays the job itself and gets the same SHA-256 (always for a worker's first `--probation` results and when
+two workers disagree, then with probability `--verify`), or, with `--trust-agreement`, when another worker sent the
+same hash; otherwise it is accepted after a format check (the spot-check risk is in the doc). A mismatch rejects the result and gives the worker a
 strike; at `--strikes` a worker is banned and its unverified results in the open round are dropped.
 """
 
@@ -186,8 +186,8 @@ class Coordinator:
                 reason = "replay mismatch"
             else:
                 verified = True
-        if reason is None and any(hh == h for _, hh in others):
-            verified = True
+        if reason is None and self.a.trust_agreement and any(hh == h for _, hh in others):
+            verified = True   # two identities agreeing: off by default (one person can run both, see the doc)
         with self.lock:
             if reason is not None:
                 del j["results"][name]
@@ -341,6 +341,8 @@ def parse_args(argv=None):
     ap.add_argument("--verify", type=float, default=0.25, help="probability of replaying an accepted result")
     ap.add_argument("--probation", type=int, default=2, help="a new worker's first results are always replayed")
     ap.add_argument("--strikes", type=int, default=1)
+    ap.add_argument("--trust-agreement", action="store_true",
+                    help="count two workers' matching hashes as verified (Sybil-prone: only for known workers)")
     ap.add_argument("--duplicate", type=int, default=1, help="1: hand a running job to idle workers too")
     ap.add_argument("--job-timeout", type=float, default=120)
     ap.add_argument("--round-timeout", type=float, default=600)
