@@ -10,7 +10,8 @@ server never touches weights: it moves text and compares SHA-256s. docs/crowd_tr
 Protocol (all bodies text/plain):
   GET  /api/job?worker=NAME     -> "job ID\\nround R\\nckpt /ckpt/R\\nsteps S\\ndseed D\\nuseed U\\nt0 T\\ntotal N\\n",
                                    or "wait MS\\n" (nothing to do yet), or "done 1\\n"
-  GET  /ckpt/R                  -> round R's checkpoint (crowd_net.tern's text format)
+  GET  /ckpt/R                  -> round R's checkpoint (crowd_net.tern's text format; HTTP Range: the torrent's web seed)
+  GET  /torrent/R               -> round R's .torrent (web seed: /ckpt/R); the job also names its SHA-256 and magnet
   POST /api/result?worker=NAME&job=ID   body: the trained checkpoint -> "accepted ..." / "rejected ..."
   GET  /api/status              -> JSON; GET / -> the status page
 
@@ -35,6 +36,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+from crowd import torrent
 from ternary.paths import BUILD, ROOT
 
 TOOL_SRC = ROOT / "examples" / "crowd_tool.tern"
@@ -82,12 +84,15 @@ class Coordinator:
         self.history = []          # {round, test, total, time, contributors}
         self.events = []
         self.round = 0
+        self.published = {}        # round -> {sha256, infohash, magnet, bytes}
         self.merging = False
         self.done = False
         self.t_start = time.time()
-        for old in list(self.dir.glob("ckpt_*.txt")) + list((self.dir / "results").glob("*.txt")):
+        for old in (list(self.dir.glob("ckpt_*")) + list((self.dir / "results").glob("*.txt")) +
+                    list(self.dir.glob("sums_*.txt"))):
             old.unlink()
         self.tool.run("init", a.layers, a.hidden, a.batch, a.frac, a.seed, self.ckpt(0))
+        self.publish(0)
         self.evaluate(0, [])
         self.new_round()
 
@@ -95,6 +100,18 @@ class Coordinator:
 
     def ckpt(self, r):
         return self.dir / f"ckpt_{r}.txt"
+
+    def publish(self, r):
+        """Round r's checkpoint as a torrent, with the coordinator as its web seed."""
+        data = self.ckpt(r).read_bytes()
+        name = f"crowd_ckpt_{r}.txt"
+        base = self.a.public_url.rstrip("/")
+        trackers = [t for t in self.a.trackers.split(",") if t]
+        meta, ih = torrent.make(data, name, f"{base}/ckpt/{r}", trackers)
+        (self.dir / f"ckpt_{r}.torrent").write_bytes(meta)
+        self.published[r] = dict(round=r, sha256=hashlib.sha256(data).hexdigest(), infohash=ih, bytes=len(data),
+                                 magnet=torrent.magnet(ih, name, f"{base}/ckpt/{r}", f"{base}/torrent/{r}", trackers),
+                                 torrent=f"/torrent/{r}")
 
     def log(self, msg):
         self.events.append(f"{time.strftime('%H:%M:%S')} {msg}")
@@ -119,8 +136,10 @@ class Coordinator:
         self.round_start = time.time()
 
     def job_text(self, j):
+        p = self.published[self.round]
         return (f"job {j['id']}\nround {self.round}\nckpt /ckpt/{self.round}\nsteps {j['steps']}\n"
-                f"dseed {j['dseed']}\nuseed {j['useed']}\nt0 {j['t0']}\ntotal {j['total']}\n")
+                f"dseed {j['dseed']}\nuseed {j['useed']}\nt0 {j['t0']}\ntotal {j['total']}\n"
+                f"sha256 {p['sha256']}\ntorrent {p['torrent']}\ninfohash {p['infohash']}\n")
 
     def worker(self, name):
         return self.workers.setdefault(name, dict(jobs=0, verified=0, rejected=0, strikes=0, banned=False,
@@ -232,7 +251,23 @@ class Coordinator:
         acc = [j for j in self.jobs if j["accepted"] is not None]
         paths = [j["accepted"] for j in acc]
         try:
-            self.tool.run("merge", self.a.merge, self.a.outer, self.ckpt(r), self.ckpt(r + 1), *paths)
+            G = self.a.group_size
+            if G <= 0 or G >= len(paths):
+                self.tool.run("merge", self.a.merge, self.a.outer, self.ckpt(r), self.ckpt(r + 1), *paths)
+            else:   # as sub-coordinators would: each group's sums, added, then one finish (the same bytes)
+                groups = [paths[i:i + G] for i in range(0, len(paths), G)]
+                parts = [self.dir / f"sums_{r}_{g}.txt" for g in range(len(groups))]
+                threads = [threading.Thread(target=self.tool.run, args=("sums", out, *grp))
+                           for out, grp in zip(parts, groups)]
+                for t in threads:
+                    t.start()
+                for t in threads:
+                    t.join()
+                total = self.dir / f"sums_{r}.txt"
+                self.tool.run("addsums", total, *parts)
+                self.tool.run("finish", self.a.merge, self.a.outer, self.ckpt(r), self.ckpt(r + 1), total)
+                self.log(f"round {r}: merged in {len(groups)} groups")
+            self.publish(r + 1)
             with self.lock:
                 self.round = r + 1
             self.evaluate(r + 1, sorted({j["accepted_by"] for j in acc}))
@@ -260,6 +295,7 @@ class Coordinator:
                 workers={n: {k: (round(v, 1) if isinstance(v, float) else v) for k, v in w.items()}
                          for n, w in self.workers.items()},
                 history=self.history, events=self.events[-30:],
+                checkpoints=[self.published[r] for r in sorted(self.published)[-5:]][::-1],
             )
 
 
@@ -270,21 +306,75 @@ def make_handler(co):
         def log_message(self, *args):
             pass
 
-        def send(self, code, body, ctype="text/plain; charset=utf-8"):
-            b = body.encode()
+        def send(self, code, body, ctype="text/plain; charset=utf-8", head=False):
+            b = body.encode() if isinstance(body, str) else body
             self.send_response(code)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(b)))
+            self.send_header("Access-Control-Allow-Origin", "*")
             self.send_header("Connection", "close")
             self.end_headers()
-            self.wfile.write(b)
+            if not head:
+                self.wfile.write(b)
+
+        def send_file(self, data, ctype, head=False):
+            """data with HTTP Range support (single ranges): web seeds fetch pieces by range."""
+            rng = self.headers.get("Range", "")
+            if rng.startswith("bytes=") and "," not in rng:
+                a, _, b = rng[6:].partition("-")
+                try:
+                    if a == "":
+                        lo, hi = max(0, len(data) - int(b)), len(data) - 1
+                    else:
+                        lo, hi = int(a), (int(b) if b else len(data) - 1)
+                    hi = min(hi, len(data) - 1)
+                    if lo > hi:
+                        raise ValueError
+                except ValueError:
+                    self.send_response(416)
+                    self.send_header("Content-Range", f"bytes */{len(data)}")
+                    self.send_header("Content-Length", "0")
+                    self.send_header("Access-Control-Allow-Origin", "*")
+                    self.end_headers()
+                    return
+                part = data[lo:hi + 1]
+                self.send_response(206)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Range", f"bytes {lo}-{hi}/{len(data)}")
+                self.send_header("Content-Length", str(len(part)))
+                self.send_header("Accept-Ranges", "bytes")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.send_header("Access-Control-Expose-Headers", "Content-Range, Content-Length")
+                self.end_headers()
+                if not head:
+                    self.wfile.write(part)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            if not head:
+                self.wfile.write(data)
+
+        def do_OPTIONS(self):   # CORS preflight (a Range header makes a browser ask)
+            self.send_response(204)
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "Range")
+            self.send_header("Access-Control-Max-Age", "86400")
+            self.end_headers()
+
+        def do_HEAD(self):
+            self.do_GET(head=True)
 
         def name(self, q):
             n = q.get("worker", [""])[0]
             ok = 0 < len(n) <= 40 and all(c.isalnum() or c in "-_." for c in n)
             return n if ok else None
 
-        def do_GET(self):
+        def do_GET(self, head=False):
             u = urlparse(self.path)
             q = parse_qs(u.query)
             if u.path == "/":
@@ -296,13 +386,16 @@ def make_handler(co):
                 if n is None:
                     return self.send(400, "worker: 1-40 letters, digits, - _ .\n")
                 return self.send(200, co.next_job(n))
-            if u.path.startswith("/ckpt/"):
-                try:
-                    r = int(u.path[6:])
-                except ValueError:
-                    return self.send(404, "no such round\n")
-                p = co.ckpt(r)
-                return self.send(200, p.read_text()) if p.exists() else self.send(404, "no such round\n")
+            for prefix, path, ctype in (("/ckpt/", co.ckpt, "text/plain; charset=utf-8"),
+                                        ("/torrent/", lambda r: co.dir / f"ckpt_{r}.torrent", "application/x-bittorrent")):
+                if u.path.startswith(prefix):
+                    try:
+                        p = path(int(u.path[len(prefix):]))
+                    except ValueError:
+                        return self.send(404, "no such round\n")
+                    if not p.exists():
+                        return self.send(404, "no such round\n")
+                    return self.send_file(p.read_bytes(), ctype, head)
             return self.send(404, "not found\n")
 
         def do_POST(self):
@@ -347,8 +440,18 @@ def parse_args(argv=None):
     ap.add_argument("--job-timeout", type=float, default=120)
     ap.add_argument("--round-timeout", type=float, default=600)
     ap.add_argument("--max-upload", type=int, default=64 << 20)
+    ap.add_argument("--public-url", default="", help="the URL volunteers reach this server at (web seeds, magnets)")
+    ap.add_argument("--trackers", default="wss://tracker.openwebtorrent.com,wss://tracker.webtorrent.dev,"
+                    "udp://tracker.opentrackr.org:1337/announce",
+                    help="comma-separated trackers in each torrent (wss:// for browsers); '' for none")
+    ap.add_argument("--group-size", type=int, default=0,
+                    help="merge by groups of this many results (sums per group, added, then finished), "
+                         "as sub-coordinators would; 0: one merge")
     ap.add_argument("--interp", action="store_true", help="run crowd_tool in the interpreter (no compiler)")
-    return ap.parse_args(argv)
+    a = ap.parse_args(argv)
+    if not a.public_url:
+        a.public_url = f"http://{a.host}:{a.port}"
+    return a
 
 
 def main(argv=None):

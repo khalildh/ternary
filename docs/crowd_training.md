@@ -22,6 +22,10 @@ volunteer worker, and the coordinator's checks).
 - **The prototype runs:** `crowd/server.py` (coordinator, status page) and `examples/crowd_worker.tern` (volunteer).
   In a test run three volunteers trained the model over HTTP for four rounds while the coordinator caught and
   banned a fourth that sent back untrained checkpoints.
+- **Scaling to hundreds of volunteers** ([Scaling](#scaling-to-hundreds-of-volunteers)): checkpoints go out by
+  BitTorrent, from native clients and from the status page itself (WebTorrent; tested browser to browser), with the
+  coordinator as the HTTP web seed. Results come in through sub-coordinators that each add up a group's integer
+  sums, which gives the same bytes as one central merge (tested).
 
 ## Design
 
@@ -140,6 +144,52 @@ Q32 row scales ([integer_hybrid.md](integer_hybrid.md)). The merge is then the p
   WebAssembly CPU path. A native worker program is far less work and is what the prototype uses.
 - **Verification cost.** Replaying a fraction of LLM jobs is expensive (see Trust).
 
+### Scaling to hundreds of volunteers
+
+With hundreds of people, the prototype's one coordinator would run out of three things: download bandwidth, upload
+bandwidth and verification compute.
+
+**Downloads: checkpoints by torrent.** Every volunteer downloads the same checkpoint each round, the case
+BitTorrent is made for. For the LLM: 300 volunteers × ~300 MB is about 90 GB per round from one server, but about
+one copy's worth from it once peers pass the file on.
+
+- Each round's checkpoint is a single-file torrent (`crowd/torrent.py`, 64 KiB pieces). Its web seed (BEP 19) is the
+  coordinator's own `/ckpt/R`, served with HTTP byte ranges, so the first downloaders get the pieces over HTTP and later
+  ones mostly from peers. The status page lists each round's SHA-256, `.torrent` and magnet link, and every job names
+  them.
+- **In the browser.** "Share the current checkpoint" on the status page loads WebTorrent, downloads the newest round
+  (web seed and peers), checks it against the published SHA-256 and seeds it while the page is open: people can give
+  bandwidth without running the worker. Tested with two headless Chromium pages and a local WebSocket tracker: the
+  second page, with HTTP to the checkpoint blocked, got all of it from the first over WebRTC and verified it.
+- **Native volunteers.** `crowd/torrent_fetch.sh` (aria2c) fetches each round into a folder and keeps seeding the last
+  two. `crowd_worker` reads `crowd_ckpt_R.txt` from that folder when its SHA-256 matches the coordinator's (in tern:
+  `tern/std/sha256.tern`), and falls back to HTTP otherwise. Tested end to end with aria2c on the web seed.
+- **Peers can't plant a checkpoint.** Clients check every piece against the torrent's SHA-1 piece hashes, and the
+  worker and the page check the whole file against the coordinator's SHA-256. The torrent and the SHA-256 come from
+  the coordinator, which must be reached over HTTPS in a real deployment.
+- **Trackers.** `--trackers` lists them (by default two public WebSocket trackers for browsers and a UDP one for
+  native clients). Browser and native peers only meet through hybrid clients, so the two swarms are separate. Both
+  share the HTTP web seed.
+
+**Uploads: merging by groups.** A volunteer's result is unique, so torrents don't help with uploads: 300 × 25–50 MB
+of deltas still reaches one coordinator. The λ merge is an average of integers, so it splits.
+
+- A sub-coordinator adds up its group's trits, λ values, accumulators and normalizers (`crowd_tool sums`). Sums
+  add (`addsums`), and the top coordinator turns the total into the merged net (`finish`). Integer addition is
+  associative, so the result is the same bytes as one merge of all copies, whatever the grouping (tested, both merge
+  modes).
+- `--group-size G` makes the coordinator merge this way itself (groups in parallel threads), as sub-coordinators
+  would on other machines. Each node then receives only its group's uploads, and the top receives one sum per group.
+- A sub-coordinator can lie about a sum, so it must be trusted, or checked like a worker. Its sum is a pure function
+  of the results it was given, so the top can recompute it from them.
+- The sums text is about three times the size of a checkpoint (decimal integers). A binary or delta format would
+  shrink it.
+
+**Verification: still open.** At 25% replay the coordinator does a quarter of all the volunteers' work. At hundreds
+of volunteers that has to move to volunteers too: workers that have passed many replays check others' jobs, chosen
+at random so a cheater can't pick their checker, and the coordinator replays only a sample of those checks. Not
+built yet.
+
 ## Results
 
 Setup: the all-trit net of `crowd_net.tern` (2 trit layers of 128, integer straight-through backprop with the scale
@@ -223,29 +273,38 @@ untested.
 
 ```sh
 uv run python evo/int_es.py export --n 55000 --nt 10000 --data data/evo_full     # MNIST as int8 (data/mnist/*.gz)
-uv run python -m crowd.server --workers-per-round 4 --local 16 --rounds 40       # http://127.0.0.1:8765/
+uv run python -m crowd.server --workers-per-round 4 --local 16 --rounds 40 \
+    --public-url http://HOST:8765 [--group-size 2]                                # http://HOST:8765/
 uv run python -m tern.compiler examples/crowd_worker.tern -o build/crowd_worker
-build/crowd_worker http://127.0.0.1:8765 alice                                    # one per volunteer
+build/crowd_worker http://HOST:8765 alice                                         # one per volunteer
+sh crowd/torrent_fetch.sh http://HOST:8765 runs/crowd_torrents &                  # optional: checkpoints by torrent
+build/crowd_worker http://HOST:8765 bob data/evo_full 0 runs/crowd_torrents
 ```
 
 | file | what |
 |---|---|
 | `examples/crowd_net.tern` | the model as a value: init, clone, `train` (a job), `merge` (`LAM` / `TRIT`), `correct`, the text format |
 | `examples/crowd_worker.tern` | the volunteer: job → checkpoint → train → upload, over `tern/std/http.tern` |
-| `examples/crowd_tool.tern` | the coordinator's model work: `init`, `replay`, `merge`, `eval`, `check` |
-| `crowd/server.py` | the coordinator: HTTP, jobs, verification, rounds (Python: tern has no socket listen / accept and no process spawning) |
-| `crowd/static/index.html` | the status page |
+| `examples/crowd_tool.tern` | the coordinator's model work: `init`, `replay`, `merge`, `sums` / `addsums` / `finish` (merging by groups), `eval`, `check` |
+| `crowd/server.py` | the coordinator: HTTP (with byte ranges, for web seeds), jobs, verification, rounds, torrents, `--group-size` (Python: tern has no socket listen / accept and no process spawning) |
+| `crowd/torrent.py` | bencode, the checkpoint torrents (web seed = `/ckpt/R`) and magnet links |
+| `crowd/torrent_fetch.sh` | a native volunteer's torrent side: aria2c fetches and seeds each round into the worker's torrent folder |
+| `tern/std/sha256.tern` | SHA-256 in tern (`import sha256`): the worker checks every checkpoint |
+| `crowd/static/index.html` | the status page, with checkpoint links and in-browser sharing (WebTorrent) |
 | `examples/crowd_sim.tern`, `scripts/research_crowd/` | the simulation and its sweeps |
-| `tests/test_crowd.py` | simulation interpreted = compiled; replay compiled = interpreted; text round trip; one-fork merge is the identity; end to end over HTTP with a lazy worker |
+| `tests/test_crowd.py` | simulation interpreted = compiled; replay compiled = interpreted; text round trip; one-fork merge is the identity; grouped merge = central merge; SHA-256; torrents and byte ranges; end to end over HTTP with a lazy worker, merging in groups, and torrent folders (a correct and a corrupted file) |
 
 **Protocol** (text bodies):
 
 - `GET /api/job?worker=NAME` returns `job ID / round R / ckpt /ckpt/R / steps / dseed / useed / t0 / total` lines,
   or `wait MS`, or `done 1`.
-- `GET /ckpt/R` returns round R's checkpoint.
+- Jobs also carry `sha256 HEX / torrent /torrent/R / infohash HEX`.
+- `GET /ckpt/R` returns round R's checkpoint (HTTP `Range` supported, CORS open: it is the torrent's web seed).
+- `GET /torrent/R` returns round R's `.torrent`.
 - `POST /api/result?worker=NAME&job=ID` with the trained checkpoint returns `accepted [(verified)]` or
   `rejected: REASON`.
-- `GET /api/status` returns JSON. `GET /` is the status page.
+- `GET /api/status` returns JSON (with the last five checkpoints' SHA-256, torrent and magnet). `GET /` is the
+  status page.
 
 **Checkpoint text.** A header `crowd 1 L H B F`. Then per matrix: `m rows cols`, the trits (one byte each),
 the accumulators (two bytes each), the normalizer and the update's state ints. It is plain text because the tern HTTP
@@ -262,6 +321,11 @@ merges what it has, if that is at least half the jobs. An assignment expires aft
 - **Accumulators dominate the traffic.** Keeping them on the worker (persistent volunteers) or sending them sparse
   would cut it.
 - **Verification cost** grows with the model (see Trust).
-- **No browser worker.** It needs a WebGPU or WebAssembly back end for tern.
+- **No browser worker.** Browsers can share checkpoints but not train: that needs a WebGPU or WebAssembly back end
+  for tern.
+- **Verification by volunteers** (see Scaling) isn't built. Sub-coordinators exist only as `--group-size` inside
+  one coordinator, not as separate servers.
+- **Torrents were tested locally only** (web seed, aria2c, two browsers with a local tracker), not over the
+  internet with public trackers and NATs.
 - **Prototype gaps.** Rounds close only when a result arrives (no timer). There is no authentication beyond names,
   and the coordinator is a single process holding all state in memory. Data is local to each worker.

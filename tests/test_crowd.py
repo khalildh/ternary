@@ -4,8 +4,15 @@ and the coordinator crowd/server.py.
 - The simulation prints the same results interpreted and compiled, in every mode.
 - A job replayed by the tool gives the same bytes interpreted and compiled (what the coordinator's check relies on);
   a checkpoint's text reads back to the same text; merging one fork in lambda space returns that fork exactly.
-- End to end: a coordinator, two honest workers and a lazy one (returns the checkpoint untrained) over HTTP: the
-  training finishes, the honest workers' results are accepted and the lazy worker is caught and banned.
+- Merging by groups (sums per group, added, then finished: what sub-coordinators would do) gives the same bytes as
+  one merge of all forks.
+- tern/std/sha256.tern matches FIPS 180-4 / hashlib (tests/sha256_std_test.tern, interpreted and compiled).
+- The torrent of a checkpoint: bencode round trip, pieces that hash the served bytes, the web seed URL; the
+  coordinator serves byte ranges (what web seeds fetch).
+- End to end: a coordinator (merging in groups), two honest workers and a lazy one (returns the checkpoint
+  untrained) over HTTP: the training finishes, the honest workers' results are accepted and the lazy worker is
+  caught and banned. One worker reads round 0 from a torrent folder (a correct file), the other finds a corrupted
+  one there and falls back to HTTP.
 
 MNIST is replaced by a small synthetic set (random int8 images, labels from a fixed random linear map) so the test
 needs no data.
@@ -106,6 +113,53 @@ def test_tool_replay_roundtrip_and_merge(tmp_path, data, frac):
 
 
 @needs_compiled
+@pytest.mark.parametrize("mode", ["lam", "trit"])
+def test_grouped_merge_equals_central(tmp_path, data, mode):
+    tool = compiled(tmp_path, "crowd_tool.tern")
+    c0 = tmp_path / "c0.txt"
+    run(tool, "init", 2, 16, 32, 5, 3, c0)
+    rs = []
+    for k in range(5):
+        job = tmp_path / f"j{k}.txt"
+        job.write_text(f"steps 3\ndseed {11 * k + 1}\nuseed {13 * k + 2}\nt0 0\ntotal 30\n")
+        rs.append(tmp_path / f"r{k}.txt")
+        run(tool, "replay", c0, job, data, rs[-1])
+    central = tmp_path / "central.txt"
+    run(tool, "merge", mode, 100, c0, central, *rs)
+    a, b, c = tmp_path / "a.txt", tmp_path / "b.txt", tmp_path / "c.txt"
+    run(tool, "sums", a, rs[0], rs[1])
+    run(tool, "sums", b, rs[2])
+    run(tool, "sums", c, rs[3], rs[4])
+    ab, abc = tmp_path / "ab.txt", tmp_path / "abc.txt"
+    run(tool, "addsums", ab, a, b)
+    run(tool, "addsums", abc, ab, c)
+    grouped = tmp_path / "grouped.txt"
+    run(tool, "finish", mode, 100, c0, grouped, abc)
+    assert grouped.read_bytes() == central.read_bytes()
+
+
+@pytest.mark.parametrize("mode", [None, "--compiled"])
+def test_sha256_std(mode):
+    if mode and not target.RUNS_COMPILED:
+        pytest.skip("needs a target that runs compiled programs")
+    r = subprocess.run([sys.executable, "-m", "tern.test", *filter(None, [mode]), "tests/sha256_std_test.tern"],
+                       capture_output=True, text=True, cwd=ROOT, timeout=600)
+    assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-2000:]
+    assert "5 passed, 0 failed" in r.stdout
+
+
+def test_bencode_roundtrip():
+    from crowd import torrent
+
+    x = {"a": [1, -2, b"xy", {"k": "v"}], "b": 0}
+    assert torrent.bdecode(torrent.bencode(x)) == {b"a": [1, -2, b"xy", {b"k": b"v"}], b"b": 0}
+    meta, ih = torrent.make(b"z" * 70000, "f.txt", "http://h/ckpt/0", ["ws://t"])
+    t = torrent.bdecode(meta)
+    assert t[b"url-list"] == [b"http://h/ckpt/0"] and len(t[b"info"][b"pieces"]) == 40 and len(ih) == 40
+    assert "ws=http%3A%2F%2Fh%2Fckpt%2F0" in torrent.magnet(ih, "f.txt", "http://h/ckpt/0", "http://h/torrent/0", [])
+
+
+@needs_compiled
 def test_tool_check_rejects_garbage(tmp_path, data):
     tool = compiled(tmp_path, "crowd_tool.tern")
     c0 = tmp_path / "c0.txt"
@@ -139,7 +193,8 @@ def test_end_to_end(tmp_path, data, monkeypatch):
     monkeypatch.setattr(server, "BUILD", str(tmp_path))
     port = free_port()
     a = ["--port", str(port), "--workers-per-round", "2", "--local", "3", "--rounds", "3", "--layers", "1",
-         "--hidden", "16", "--batch", "32", "--dir", str(tmp_path / "srv"), "--data", str(data)]
+         "--hidden", "16", "--batch", "32", "--dir", str(tmp_path / "srv"), "--data", str(data),
+         "--group-size", "1", "--trackers", ""]
     co = server.Coordinator(server.parse_args(a))
     httpd = server.ThreadingHTTPServer(("127.0.0.1", port), server.make_handler(co))
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
@@ -153,12 +208,32 @@ def test_end_to_end(tmp_path, data, monkeypatch):
                                      method="POST")
         with urllib.request.urlopen(req, timeout=60) as r:
             assert r.read().decode().startswith("rejected")
-        procs = [subprocess.Popen([str(worker), base, name, str(data)], cwd=ROOT, stdout=subprocess.PIPE,
-                                  stderr=subprocess.PIPE, text=True) for name in ("alice", "bob")]
-        for p in procs:
+        # the torrent and the web seed's byte ranges
+        import hashlib
+        from crowd import torrent
+        raw = urllib.request.urlopen(f"{base}/ckpt/0", timeout=30).read()
+        t = torrent.bdecode(urllib.request.urlopen(f"{base}/torrent/0", timeout=30).read())
+        P = t[b"info"][b"piece length"]
+        assert t[b"info"][b"length"] == len(raw) and t[b"url-list"] == [f"{base}/ckpt/0".encode()]
+        assert b"".join(hashlib.sha1(raw[i:i + P]).digest() for i in range(0, len(raw), P)) == t[b"info"][b"pieces"]
+        req = urllib.request.Request(f"{base}/ckpt/0", headers={"Range": "bytes=10-29"})
+        with urllib.request.urlopen(req, timeout=30) as r:
+            assert r.status == 206 and r.read() == raw[10:30]
+        assert fields["sha256"] == hashlib.sha256(raw).hexdigest()
+        # torrent folders: alice's holds round 0 as published, bob's a corrupted copy
+        for name, body in (("alice", raw), ("bob", raw[:-2] + b"0\n")):
+            (tmp_path / name).mkdir()
+            (tmp_path / name / "crowd_ckpt_0.txt").write_bytes(body)
+        procs = [subprocess.Popen([str(worker), base, name, str(data), "0", str(tmp_path / name)], cwd=ROOT,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for name in ("alice", "bob")]
+        outs = {}
+        for name, p in zip(("alice", "bob"), procs):
             out, err = p.communicate(timeout=300)
             assert p.returncode == 0, err[-2000:]
             assert "training is finished" in out
+            outs[name] = out
+        assert "round 0 checkpoint from the torrent folder" in outs["alice"]
+        assert "torrent folder" not in outs["bob"]
         st = json.loads(get(f"{base}/api/status"))
         assert st["done"] and st["round"] == 3 and len(st["history"]) == 4
         assert st["workers"]["lazy"]["banned"]
@@ -166,6 +241,7 @@ def test_end_to_end(tmp_path, data, monkeypatch):
         assert st["workers"]["alice"]["rejected"] == st["workers"]["bob"]["rejected"] == 0
         assert get(f"{base}/api/job?worker=alice").startswith("done")
         assert "Crowd training" in get(base + "/")
+        assert len(st["checkpoints"]) == 4 and st["checkpoints"][0]["round"] == 3
     finally:
         httpd.shutdown()
 

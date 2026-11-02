@@ -109,7 +109,8 @@ ternary-weight LLMs, on Apple Silicon. Background and goals: `ternary_project_br
   `mergelab/` — Q6, merging ternary forks (numpy; `docs/research_q6_ternary_merging.md`; tables in `mergelab/results/`).
   `crowd/` — crowd training: volunteers train over HTTP; coordinator `crowd/server.py` (status page), worker
   `examples/crowd_worker.tern`, model / merge / replay `examples/crowd_net.tern` + `crowd_tool.tern`, simulation
-  `examples/crowd_sim.tern` (`docs/crowd_training.md`).
+  `examples/crowd_sim.tern`; checkpoints by torrent (`crowd/torrent.py`, `crowd/torrent_fetch.sh`, WebTorrent on the
+  status page), merging by groups (`crowd_tool sums / addsums / finish`) (`docs/crowd_training.md`).
   `ecoc/` — ternary Golay codewords as error-correcting output codes on MNIST (`docs/golay_ecoc.md`).
   `wire_patch/` — a compiled, checked patch (an adder) inside the integer model (`docs/wire_patch.md`).
   `wire_stark/` — Rust STARK prover / verifier for wire-net evaluations (`docs/wire_stark.md`; `./bench.sh`).

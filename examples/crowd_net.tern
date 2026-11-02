@@ -12,6 +12,7 @@
 #   let n = C.init(cfg, seed)
 #   let loss = C.train(n, cfg, X, Y, [steps, dseed, useed, t0, total])   # in place
 #   let m = C.merge(base, [n1, n2, ...], C.LAM, 100)                       # a new net
+#   C.finish(base, C.add_sums(C.sums(group1), C.sums(group2)), C.LAM, 100)  # the same bits, merged by groups
 #   C.correct(n, cfg, XT, YT), C.digest(n), C.to_text(n) / C.from_text(cfg, s)
 #
 # Merges (docs/crowd_training.md "Merging"). Each weight's state (w, A) has the continuous coordinate
@@ -207,54 +208,100 @@ fn frac(n: Net) { return n.ST[0].s[7] }       # U's S_F
 
 fn _lam(W, A, U1) { return cast(cast(W, "trit"), "int64") * U1 - cast(A, "int64") }
 
+# A merge in two parts, so that it can be split over sub-coordinators: `sums` adds up a group of forks (their trits,
+# lambdas, accumulators and normalizers, all integers), `add_sums` adds groups, and `finish` turns the total into the
+# merged net. Integer sums are associative, so merging groups' sums gives the same bits as merging all forks at once
+# (`merge`), whatever the grouping (the update-state ints come from the first fork of the first group).
+type Sums = { ws: list[tensor[int64, 2]], ls: list[tensor[int64, 2]], acs: list[tensor[int64, 2]],
+              r2: list[tensor[int128, 1]], s: list[ints], K: list[int] }
+
+fn sums(forks: list[Net]) -> Sums {
+    if len(forks) == 0 { panic("crowd_net: sums of no forks") }
+    let f0 = forks[0]
+    let U1 = bit_shl(1, frac(f0) + 1)
+    let ws: list[tensor[int64, 2]] = []
+    let ls: list[tensor[int64, 2]] = []
+    let acs: list[tensor[int64, 2]] = []
+    let r2: list[tensor[int128, 1]] = []
+    let ss: list[ints] = []
+    for k in 0..len(f0.M) {
+        let w = cast(cast(f0.M[k], "trit"), "int64")
+        let l = _lam(f0.M[k], f0.ST[k].acc[0], U1)
+        let a = cast(f0.ST[k].acc[0], "int64")
+        let r = f0.ST[k].r2[0] + zeros("int128", [1])
+        for i in 1..len(forks) {
+            let f = forks[i]
+            if frac(f) != frac(f0) { panic("crowd_net: forks with different accumulators") }
+            w = w + cast(cast(f.M[k], "trit"), "int64")
+            l = l + _lam(f.M[k], f.ST[k].acc[0], U1)
+            a = a + cast(f.ST[k].acc[0], "int64")
+            r = r + f.ST[k].r2[0]
+        }
+        push(ws, w)
+        push(ls, l)
+        push(acs, a)
+        push(r2, r)
+        push(ss, f0.ST[k].s[0..len(f0.ST[k].s)])
+    }
+    return Sums { ws: ws, ls: ls, acs: acs, r2: r2, s: ss, K: [len(forks)] }
+}
+
+fn add_sums(x: Sums, y: Sums) -> Sums {
+    let ws: list[tensor[int64, 2]] = []
+    let ls: list[tensor[int64, 2]] = []
+    let acs: list[tensor[int64, 2]] = []
+    let r2: list[tensor[int128, 1]] = []
+    for k in 0..len(x.ws) {
+        push(ws, x.ws[k] + y.ws[k])
+        push(ls, x.ls[k] + y.ls[k])
+        push(acs, x.acs[k] + y.acs[k])
+        push(r2, x.r2[k] + y.r2[k])
+    }
+    return Sums { ws: ws, ls: ls, acs: acs, r2: r2, s: x.s, K: [x.K[0] + y.K[0]] }
+}
+
 # outer: percent of the mean delta applied (100: the plain average)
-fn merge(base: Net, forks: list[Net], mode, outer) -> Net {
-    let K = len(forks)
-    if K == 0 { panic("crowd_net: merge of no forks") }
+fn finish(base: Net, S: Sums, mode, outer) -> Net {
+    let K = S.K[0]
     let F = frac(base)
     let U1 = bit_shl(1, F + 1)                    # one unit of lambda
     let lo = -4 * bit_shl(1, F)
     let hi = min(4 * bit_shl(1, F), 127)
-    let out = clone(forks[0])
+    let out = clone(base)
     for k in 0..len(base.M) {
         let R = shape(base.M[k])[0]
         let Cn = shape(base.M[k])[1]
-        let ws = zeros("int64", [R, Cn])           # sum of the forks' trits
-        let ls = zeros("int64", [R, Cn])           # sum of their lambdas
-        let r2 = zeros("int128", [1])
-        for f in forks {
-            ws = ws + cast(cast(f.M[k], "trit"), "int64")
-            ls = ls + _lam(f.M[k], f.ST[k].acc[0], U1)
-            r2 = r2 + f.ST[k].r2[0]
-        }
+        if shape(S.ws[k])[0] != R || shape(S.ws[k])[1] != Cn { panic("crowd_net: sums of another shape") }
+        let ws = S.ws[k]
         # the trit-space merge: round half away from zero of the mean trit
         let wt = (_mask(gt(ws, 0)) - _mask(lt(ws, 0))) * _mask(ge(abs(ws) * 2, K))
         let wnew = wt
         let anew = zeros("int64", [R, Cn])
         if mode == LAM {
             let lb = _lam(base.M[k], base.ST[k].acc[0], U1)
-            let lm = lb + (ls - lb * K) * outer / (100 * K)        # rounded to nearest
+            let lm = lb + (S.ls[k] - lb * K) * outer / (100 * K)   # rounded to nearest
             # hysteresis from the trit-space merge: move by ceil(|e| / U1) - 1 units
             let e = lm - wt * U1
             let mv = floordiv(max(abs(e) - 1, 0), U1)
             wnew = clamp(wt + (_mask(gt(e, 0)) - _mask(lt(e, 0))) * mv, -1, 1)
             anew = clamp(wnew * U1 - lm, lo, hi)
         } else {
-            anew = clamp(_accsum(forks, k) / K, lo, hi)
+            anew = clamp(S.acs[k] / K, lo, hi)
         }
         assign(out.M[k], cast(wnew, "trit"))
         let A = out.ST[k].acc
         A[0] = cast(anew, "int8")
         let R2 = out.ST[k].r2
-        R2[0] = floordiv(r2, K)
+        R2[0] = floordiv(S.r2[k], K)
+        let st = out.ST[k].s
+        for j in 0..len(st) { st[j] = S.s[k][j] }
     }
     return out
 }
 
-fn _accsum(forks: list[Net], k) {
-    let s = cast(forks[0].ST[k].acc[0], "int64")
-    for i in 1..len(forks) { s = s + cast(forks[i].ST[k].acc[0], "int64") }
-    return s
+fn merge(base: Net, forks: list[Net], mode, outer) -> Net {
+    if len(forks) == 0 { panic("crowd_net: merge of no forks") }
+    return finish(base, sums(forks), mode, outer)
 }
 
 # fractions (per million) of the trits and accumulators of n that differ from base's
@@ -366,4 +413,81 @@ fn job_from_text(text: str) -> list[int] {
     }
     if out[0] < 0 { panic("crowd_net: a job without steps") }
     return out
+}
+
+# ---------------------------------------------------------------- sums as text (between sub-coordinators)
+#
+# "crowdsums 1 L H B F K", then per matrix: "m rows cols", the trit sums, lambda sums and accumulator sums (decimal,
+# space-separated, row-major), "r2_high r2_low", the first fork's update-state ints.
+
+fn _ints_line(t: tensor[int64, 2]) -> str {
+    let out: list[str] = []
+    for v in to_ints(t) { push(out, str(v)) }
+    return join(out, " ")
+}
+
+fn _r2_line(r2: tensor[int128, 1]) -> str {
+    let h = floordiv(r2, P40)
+    return format("{} {}", cast(h, "int64")[0], cast(r2 - h * P40, "int64")[0])
+}
+
+fn _r2_of(line: str) -> tensor[int128, 1] {
+    let r = _words(line)
+    if len(r) != 2 || r[0] < 0 || r[1] < 0 || r[1] >= P40 { panic("crowd_net: bad normalizer sum") }
+    return cast(tensor([r[0]], "int64"), "int128") * P40 + cast(tensor([r[1]], "int64"), "int128")
+}
+
+fn sums_to_text(S: Sums, cfg: list[int]) -> str {
+    let out = [format("crowdsums 1 {} {} {} {} {}", cfg[0], cfg[1], cfg[2], cfg[3], S.K[0])]
+    for k in 0..len(S.ws) {
+        push(out, format("m {} {}", shape(S.ws[k])[0], shape(S.ws[k])[1]))
+        push(out, _ints_line(S.ws[k]))
+        push(out, _ints_line(S.ls[k]))
+        push(out, _ints_line(S.acs[k]))
+        push(out, _r2_line(S.r2[k]))
+        let ss: list[str] = []
+        for v in S.s[k] { push(ss, str(v)) }
+        push(out, join(ss, " "))
+    }
+    return join(out, "\n") + "\n"
+}
+
+fn _tensor_of_line(line: str, R, Cn) -> tensor[int64, 2] {
+    let v = _words(line)
+    if len(v) != R * Cn { panic("crowd_net: a sum of the wrong size") }
+    let t = ints_zeros(len(v))
+    for i in 0..len(v) { t[i] = v[i] }
+    return reshape(tensor_of(t), [R, Cn])
+}
+
+# the config [L, H, B, F] and the sums of a sums text
+fn sums_from_text(text: str) -> (list[int], Sums) {
+    let lines = split(text, "\n")
+    let h = split(lines[0], " ")
+    if len(h) != 7 || h[0] != "crowdsums" || h[1] != "1" { panic("crowd_net: not crowd sums") }
+    let cfg = [parse_int(h[2]), parse_int(h[3]), parse_int(h[4]), parse_int(h[5])]
+    let K = parse_int(h[6])
+    if K < 1 { panic("crowd_net: sums of no forks") }
+    let ws: list[tensor[int64, 2]] = []
+    let ls: list[tensor[int64, 2]] = []
+    let acs: list[tensor[int64, 2]] = []
+    let r2: list[tensor[int128, 1]] = []
+    let ss: list[ints] = []
+    let i = 1
+    for k in 0..cfg[0] + 1 {
+        let R = rows_of(cfg, k)
+        let Cn = cols_of(cfg, k)
+        if lines[i] != format("m {} {}", R, Cn) { panic(format("crowd_net: sums matrix {} is not {}x{}", k, R, Cn)) }
+        push(ws, _tensor_of_line(lines[i + 1], R, Cn))
+        push(ls, _tensor_of_line(lines[i + 2], R, Cn))
+        push(acs, _tensor_of_line(lines[i + 3], R, Cn))
+        push(r2, _r2_of(lines[i + 4]))
+        let sv = _words(lines[i + 5])
+        if len(sv) != 8 { panic("crowd_net: bad update state in sums") }
+        let st = ints_zeros(8)
+        for j in 0..8 { st[j] = sv[j] }
+        push(ss, st)
+        i = i + 6
+    }
+    return (cfg, Sums { ws: ws, ls: ls, acs: acs, r2: r2, s: ss, K: [K] })
 }

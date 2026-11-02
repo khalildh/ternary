@@ -6,6 +6,9 @@
 #   crowd_tool replay ckpt.txt job.txt data out.txt   # run a job as a worker would (verification)
 #   crowd_tool merge mode outer base.txt out.txt r1.txt r2.txt ...   # mode lam | trit
 #   crowd_tool eval ckpt.txt data                     # "test CORRECT TOTAL"
+#   crowd_tool sums out.txt r1.txt r2.txt ...         # a group's merge sums (a sub-coordinator)
+#   crowd_tool addsums out.txt s1.txt s2.txt ...      # groups' sums added
+#   crowd_tool finish mode outer base.txt out.txt sums.txt   # the merged net: the same bytes as merge of all forks
 #   crowd_tool check base.txt result.txt              # "ok" when the result parses, with the base's config and steps
 import crowd_net as C
 
@@ -37,6 +40,28 @@ if cmd == "init" {
     let XT = load_tensor(a[2] + "/xte.npy", "int8", 2)
     let YT = load_tensor(a[2] + "/yte.npy", "int64", 1)
     print(format("test {} {}", C.correct(C.from_text(text), C.text_config(text), XT, YT), len(YT)))
+} else { if cmd == "sums" {
+    let forks: list[C.Net] = []
+    let cfg = C.text_config(read_file(a[2]))
+    for i in 2..len(a) { push(forks, C.from_text(read_file(a[i]))) }
+    write_file(a[1], C.sums_to_text(C.sums(forks), cfg))
+} else { if cmd == "addsums" {
+    let (cfg, s1) = C.sums_from_text(read_file(a[2]))
+    let tot = s1
+    for i in 3..len(a) {
+        let (c2, s2) = C.sums_from_text(read_file(a[i]))
+        if c2[0] != cfg[0] || c2[1] != cfg[1] || c2[3] != cfg[3] { panic("crowd_tool: sums of different configs") }
+        tot = C.add_sums(tot, s2)
+    }
+    write_file(a[1], C.sums_to_text(tot, cfg))
+} else { if cmd == "finish" {
+    let mode = C.LAM
+    if a[1] == "trit" { mode = C.TRIT } else { if a[1] != "lam" { panic("crowd_tool: merge mode is lam or trit") } }
+    let text = read_file(a[3])
+    let cfg = C.text_config(text)
+    let (c2, sm) = C.sums_from_text(read_file(a[5]))
+    if c2[0] != cfg[0] || c2[1] != cfg[1] || c2[3] != cfg[3] { panic("crowd_tool: sums of another config") }
+    write_file(a[4], C.to_text(C.finish(C.from_text(text), sm, mode, parse_int(a[2])), cfg))
 } else { if cmd == "check" {
     let base = read_file(a[1])
     let text = read_file(a[2])
@@ -46,5 +71,5 @@ if cmd == "init" {
     let n = C.from_text(text)
     print("ok")
 } else {
-    panic("crowd_tool: init | replay | merge | eval | check")
-} } } } }
+    panic("crowd_tool: init | replay | merge | sums | addsums | finish | eval | check")
+} } } } } } } }

@@ -1,10 +1,14 @@
 # A crowd-training volunteer (docs/crowd_training.md): asks the coordinator (crowd/server.py) for a job, downloads the
 # round's checkpoint, trains it for the job's local steps on its own batches (crowd_net.tern, exact integers: anyone
 # replaying the job gets the same bytes) and uploads the result; repeats until the coordinator says "done".
+# Every checkpoint is checked against the SHA-256 the coordinator gives with the job. With a torrent folder (a torrent
+# client fetching the rounds' magnets into it, docs/crowd_training.md "Sharing checkpoints by torrent") the worker
+# takes crowd_ckpt_R.txt from there when its hash matches, and falls back to HTTP otherwise.
 #
 #   uv run python -m tern.compiler examples/crowd_worker.tern -o build/crowd_worker
-#   build/crowd_worker http://HOST:8765 NAME [data] [max_jobs]          # data: data/evo_full (MNIST, int8)
+#   build/crowd_worker http://HOST:8765 NAME [data] [max_jobs] [torrent_dir]   # data: data/evo_full (MNIST, int8)
 import http
+import sha256
 import crowd_net as C
 
 let a = args()
@@ -15,6 +19,8 @@ let DATA = "data/evo_full"
 if len(a) > 2 { DATA = a[2] }
 let MAXJOBS = 0
 if len(a) > 3 { MAXJOBS = parse_int(a[3]) }
+let TDIR = ""
+if len(a) > 4 { TDIR = a[4] }
 
 let X = load_tensor(DATA + "/xtr.npy", "int8", 2)
 let Y = load_tensor(DATA + "/ytr.npy", "int64", 1)
@@ -63,14 +69,35 @@ while MAXJOBS == 0 || jobs < MAXJOBS {
     }
     let r = field(job, "round")
     if r != ckpt_round {
-        match fetch(SERVER + field(job, "ckpt")) {
-            Ok(t) => { ckpt = t }
-            Err(e) => {
-                print("crowd_worker: " + e)
+        let want = field(job, "sha256")
+        let got = ""
+        if TDIR != "" {
+            match try_read_file(TDIR + "/crowd_ckpt_" + r + ".txt") {
+                Ok(t) => {
+                    if sha256.hex(t) == want {
+                        got = t
+                        print(format("crowd_worker: round {} checkpoint from the torrent folder", r))
+                    }
+                }
+                Err(_e) => {}
+            }
+        }
+        if got == "" {
+            match fetch(SERVER + field(job, "ckpt")) {
+                Ok(t) => { got = t }
+                Err(e) => {
+                    print("crowd_worker: " + e)
+                    sleep_ms(2000)
+                    continue
+                }
+            }
+            if want != "" && sha256.hex(got) != want {
+                print(format("crowd_worker: round {} checkpoint fails its SHA-256; retrying", r))
                 sleep_ms(2000)
                 continue
             }
         }
+        ckpt = got
         ckpt_round = r
     }
     let cfg = C.text_config(ckpt)

@@ -35,6 +35,10 @@ code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-si
 pre { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px; overflow-x: auto; margin: 6px 0; }
 .bad { color: var(--bad); } .good { color: var(--good); }
 svg text { fill: var(--muted); font-size: 11px; }
+button { font: inherit; padding: 6px 12px; border-radius: 8px; border: 1px solid var(--line);
+         background: var(--accent); color: var(--bg); cursor: pointer; }
+button:disabled { opacity: .6; cursor: default; }
+a { color: var(--accent); }
 #events { max-height: 220px; overflow-y: auto; font-size: 13px; color: var(--muted); }
 </style>
 </head>
@@ -62,11 +66,29 @@ svg text { fill: var(--muted); font-size: 11px; }
   <div class="card"><table><thead><tr><th>job</th><th>assigned to</th><th>results</th><th>accepted from</th></tr></thead>
     <tbody id="jobsTable"></tbody></table></div>
 
+  <h2>Checkpoints</h2>
+  <div class="card"><table><thead><tr><th>round</th><th>size</th><th>SHA-256</th><th>get it</th></tr></thead>
+    <tbody id="ckpts"></tbody></table></div>
+
+  <h2>Share bandwidth</h2>
+  <div class="card">
+    <p style="margin:0 0 8px">Keep this page open to pass the current checkpoint on to other volunteers, peer to peer
+      (WebTorrent). Your browser downloads it once, checks it against the SHA-256 above, and uploads it to others
+      while the page is open. No training runs in the browser.</p>
+    <button id="seedBtn" type="button">Share the current checkpoint</button>
+    <span id="seedState" class="sub" style="margin-left:8px"></span>
+    <table style="margin-top:8px"><tbody id="seeding"></tbody></table>
+  </div>
+
   <h2>Join</h2>
   <div class="card">
     <p style="margin:0 0 6px">From a checkout of the repository, with MNIST exported (<code>evo/int_es.py export</code>):</p>
     <pre>uv run python -m tern.compiler examples/crowd_worker.tern -o build/crowd_worker
 build/crowd_worker <span id="origin">http://HOST:8765</span> YOUR_NAME</pre>
+    <p style="margin:8px 0 6px">Optionally fetch checkpoints by torrent into a folder the worker reads (it checks each
+      file's SHA-256 and falls back to HTTP):</p>
+    <pre>sh crowd/torrent_fetch.sh <span class="originRef">http://HOST:8765</span> runs/crowd_torrents &amp;
+build/crowd_worker <span class="originRef">http://HOST:8765</span> YOUR_NAME data/evo_full 0 runs/crowd_torrents</pre>
   </div>
 
   <h2>Events</h2>
@@ -75,6 +97,68 @@ build/crowd_worker <span id="origin">http://HOST:8765</span> YOUR_NAME</pre>
 <script>
 const $ = id => document.getElementById(id);
 $("origin").textContent = location.origin;
+document.querySelectorAll(".originRef").forEach(e => e.textContent = location.origin);
+const kb = n => n >= 1048576 ? (n / 1048576).toFixed(1) + " MB" : (n / 1024).toFixed(0) + " KB";
+
+// ---- peer-to-peer sharing (opt-in): WebTorrent, loaded only when asked for
+const WT_SRC = "https://cdn.jsdelivr.net/npm/webtorrent@1.9.7/webtorrent.min.js";
+let client = null, latest = null;
+const sharing = new Map();   // round -> {torrent, verified}
+
+async function sha256hex(buf) {
+  const d = await crypto.subtle.digest("SHA-256", buf);
+  return [...new Uint8Array(d)].map(b => b.toString(16).padStart(2, "0")).join("");
+}
+
+function share(ck) {
+  if (!client || sharing.has(ck.round)) return;
+  const entry = {torrent: null, verified: "checking"};
+  sharing.set(ck.round, entry);
+  const url = new URL(ck.torrent, location.href).href;
+  client.add(url, t => {
+    entry.torrent = t;
+    t.on("done", () => {
+      t.files[0].getBuffer(async (err, buf) => {
+        if (err) { entry.verified = "error"; return; }
+        const h = await sha256hex(buf);
+        entry.verified = h === ck.sha256 ? "verified" : "MISMATCH";
+        if (h !== ck.sha256) { t.destroy(); }
+      });
+    });
+  });
+  // keep the newest two rounds
+  for (const r of [...sharing.keys()].sort((a, b) => a - b).slice(0, -2)) {
+    const e = sharing.get(r);
+    if (e.torrent) e.torrent.destroy();
+    sharing.delete(r);
+  }
+}
+
+function seedingTable() {
+  const rows = [...sharing.entries()].sort((a, b) => b[0] - a[0]).map(([r, e]) => {
+    const t = e.torrent;
+    if (!t) return `<tr><td>round ${r}</td><td colspan="4">connecting…</td></tr>`;
+    return `<tr><td>round ${r}</td><td>${(t.progress * 100).toFixed(0)}%</td><td>${t.numPeers} peers</td>` +
+      `<td>↑ ${kb(t.uploaded)} ↓ ${kb(t.downloaded)}</td><td class="${e.verified === "verified" ? "good" : e.verified === "MISMATCH" ? "bad" : ""}">${e.verified}</td></tr>`;
+  });
+  $("seeding").innerHTML = rows.join("");
+}
+
+$("seedBtn").addEventListener("click", () => {
+  $("seedBtn").disabled = true;
+  $("seedState").textContent = "loading WebTorrent…";
+  const sc = document.createElement("script");
+  sc.src = WT_SRC;
+  sc.onload = () => {
+    client = new WebTorrent();
+    client.on("error", e => { $("seedState").textContent = "error: " + e.message; });
+    $("seedState").textContent = "sharing";
+    if (latest) share(latest);
+    setInterval(seedingTable, 1000);
+  };
+  sc.onerror = () => { $("seedState").textContent = "couldn't load WebTorrent"; $("seedBtn").disabled = false; };
+  document.head.appendChild(sc);
+});
 const esc = s => String(s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
 
 function chart(h) {
@@ -109,6 +193,11 @@ async function tick() {
     `<td>${w.rejected}</td><td>${w.seconds}</td><td class="${w.banned ? "bad" : "good"}">${w.banned ? "banned" : "ok"}</td></tr>`).join("");
   $("jobsTable").innerHTML = st.jobs.map(j => `<tr><td>${esc(j.id)}</td><td>${esc(j.assigned.join(", "))}</td>` +
     `<td>${j.results}</td><td>${j.accepted_by ? esc(j.accepted_by) + (j.verified ? " ✓" : "") : "–"}</td></tr>`).join("");
+  const cks = st.checkpoints || [];
+  $("ckpts").innerHTML = cks.map(c => `<tr><td>${c.round}</td><td>${kb(c.bytes)}</td>` +
+    `<td><code title="${c.sha256}">${c.sha256.slice(0, 16)}…</code></td>` +
+    `<td><a href="/ckpt/${c.round}">HTTP</a> · <a href="${c.torrent}">.torrent</a> · <a href="${esc(c.magnet)}">magnet</a></td></tr>`).join("");
+  if (cks.length) { latest = cks[0]; share(latest); }
   $("events").innerHTML = st.events.slice().reverse().map(e => `<div>${esc(e)}</div>`).join("");
 }
 tick();
