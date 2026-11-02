@@ -7,9 +7,11 @@
 # Families (one per dialogue; the turns in refer_base / refer_facts / refer_make / refer_more):
 #   personal   the user's name, age, city, pet, favorite color / food, job, hobby: asked back, updated ("Actually I
 #              moved to ..."), asked for what was never said ("You haven't told me ..."), summed up
-#   country    a real country's capital / continent / language / currency; follow-ups with "its" / "there",
-#              "What about Spain?" (the last question's attribute for another country), the two compared
-#   fiction    an invented town / planet / company / character: its details asked back, changed (renamed, "make it
+#   country    a real country's continent / language / currency (never its capital: data/tasks/capitals.jsonl);
+#              follow-ups with "its" / "there", "What about Spain?" (the last question's attribute for another
+#              country), the two compared
+#   fiction    an invented town / planet / company / character / country (capital, population, ...): its details
+#              asked back, changed (renamed, "make it
 #              twice as big", "give it one more moon", a new mayor), derived, described again, its original name
 #   alist      a list the assistant gives: "the second one", how many, which start with a letter, sorted, reversed,
 #              another one, remove / replace one, the longest, "did you mention ..."

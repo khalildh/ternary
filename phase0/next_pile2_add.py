@@ -66,13 +66,13 @@ S32 = dict(T=32768, steps=6104, seed=72, args=["long=0.60", "recall=0.10", "cap=
 
 S = dict
 NEW = {
-    "ultrachat_mt": S(tokens=80e6, bpt=4.3, group="chat", license="MIT (HuggingFaceH4/ultrachat_200k)",
+    "ultrachat_mt": S(tokens=80e6, bpt=5.1, group="chat", license="MIT (HuggingFaceH4/ultrachat_200k)",
                       note="UltraChat 200k train_sft conversations of >= 2 user turns, not in next-pile2 (first user "
                            "message, normalized)"),
-    "oasst2_mt": S(tokens=None, bpt=4.2, group="chat", license="Apache-2.0 (OpenAssistant/oasst2)",
+    "oasst2_mt": S(tokens=None, bpt=4.8, group="chat", license="Apache-2.0 (OpenAssistant/oasst2)",
                    note="OpenAssistant oasst2 threads of >= 2 user turns: every root-to-leaf path (replies in rank "
                         "order, <= 8 per tree), en/es/fr/de/pt/it, no deleted or review-failed messages"),
-    "refer": S(tokens=20e6, bpt=3.6, group="chat", license="generated (this repository)",
+    "refer": S(tokens=20e6, bpt=4.45, group="chat", license="generated (this repository)",
                note="examples/next_synth/refer.tern: dialogues whose follow-ups need an earlier turn (facts, "
                     "lists, code and sentence edits, numbers, schedules, 'another one'), 2-5 user turns"),
 }
@@ -408,7 +408,9 @@ def splice_files(base, out, new, seed=0, buf_tokens=1 << 24, long_min=4096):
     for k, l in enumerate(nl):
         docsrc[srcs == k + 1] = len(labels) + k
     tmp = [Path(f"{out}/train.bin.part"), Path(f"{out}/train.mask.bin.part")]
-    with open(tmp[0], "wb") as ft, open(tmp[1], "wb") as fm:
+    # base ranges are copied with plain reads (not the memory map: its pages would count in the process's memory)
+    with open(tmp[0], "wb") as ft, open(tmp[1], "wb") as fm, open(base / "train.bin", "rb") as bt, \
+            open(base / "train.mask.bin", "rb") as bm:
         i, N = 0, len(srcs)
         tb, mb, nb = [], [], 0
         while i < N:
@@ -417,15 +419,16 @@ def splice_files(base, out, new, seed=0, buf_tokens=1 << 24, long_min=4096):
                 while j + 1 < N and srcs[j + 1] == 0 and st[j + 1] == en[j]:
                     j += 1
                 a0, a1 = int(st[i]), int(en[j])
+                if tb:
+                    np.concatenate(tb).tofile(ft)
+                    np.concatenate(mb).tofile(fm)
+                    tb, mb, nb = [], [], 0
+                bt.seek(4 * a0)
+                bm.seek(a0)
                 for q in range(a0, a1, buf_tokens):
                     q1 = min(a1, q + buf_tokens)
-                    tb.append(np.asarray(tr[q:q1]))
-                    mb.append(np.asarray(mk[q:q1]))
-                    nb += q1 - q
-                    if nb >= buf_tokens:
-                        np.concatenate(tb).tofile(ft)
-                        np.concatenate(mb).tofile(fm)
-                        tb, mb, nb = [], [], 0
+                    ft.write(bt.read(4 * (q1 - q)))
+                    fm.write(bm.read(q1 - q))
                 ln = en[i:j + 1] - st[i:j + 1]
                 big = np.flatnonzero(ln >= long_min)
                 if len(big):
