@@ -199,21 +199,21 @@ term, the trit update at η = 10,000, γ = 10, warmdown over the last 30%), batc
 
 ### Equal wall-clock: what volunteers buy
 
-Every worker takes 2,400 steps, as one machine alone would, so K workers see K times the examples. Seed 1 only.
+Every worker takes 2,400 steps, as one machine alone would, so K workers see K times the examples. Seeds 1–2.
 
 | setup | examples (× 128) | test |
 |---|---|---|
 | 1 machine (3 seeds) | 2,400 | 95.55 ± 0.16 |
-| 4 machines, gradients exchanged every step | 9,600 | 96.59 |
-| 4 volunteers, λ merge every 16 steps | 9,600 | 96.36 |
-| 4 volunteers, every 64 steps | 9,600 | 96.26 |
-| 16 machines, gradients exchanged every step | 38,400 | 96.49 |
-| **16 volunteers, λ merge every 16 steps** | 38,400 | **96.52** |
-| 16 volunteers, every 64 steps | 38,400 | 96.44 |
+| 4 machines, gradients exchanged every step | 9,600 | 96.53 ± 0.08 |
+| 4 volunteers, λ merge every 16 steps | 9,600 | 96.42 ± 0.09 |
+| 4 volunteers, every 64 steps | 9,600 | 96.37 ± 0.15 |
+| 16 machines, gradients exchanged every step | 38,400 | 96.52 ± 0.04 |
+| **16 volunteers, λ merge every 16 steps** | 38,400 | **96.53 ± 0.01** |
+| 16 volunteers, every 64 steps | 38,400 | 96.45 ± 0.02 |
 
 - **Volunteers buy what synchronous data parallelism buys,** at 1/16 to 1/64 of the synchronization: a point over
-  one machine. Local steps cost 0–0.3 points against per-step exchange here.
-- **Going from 4 to 16 helps little here** (96.3–96.4 → 96.4–96.5, for either method). At this batch and step
+  one machine. Local steps cost 0–0.15 points against per-step exchange here.
+- **Going from 4 to 16 helps little here** (96.4 → 96.5, for either method). At this batch and step
   count the MNIST net is close to its ceiling. A bigger model and harder data are needed to see how far more workers
   go.
 
@@ -257,13 +257,13 @@ Reference points at the same examples:
 ### A larger outer step hurts
 
 Float DiLoCo often applies more than the mean delta per round (an outer learning rate above 1, or Nesterov). Here,
-seed 1, 2,400 batches, merging every 16 steps:
+seed 1, merging every 16 steps:
 
-| outer (% of the mean λ delta) | K = 4 | K = 16 |
-|---|---|---|
-| 100 (the average) | 95.19 | 91.82 |
-| 200 | 85.12 | 61.42 |
-| 400 | 42.94 | 11.78 |
+| outer (% of the mean λ delta) | K = 4 | K = 16 | K = 16, equal wall-clock (38,400) |
+|---|---|---|---|
+| 100 (the average) | 95.19 | 91.82 | 96.52 |
+| 200 | 85.12 | 61.42 | 90.07 |
+| 400 | 42.94 | 11.78 | 76.50 |
 
 The trit update's normalizer and threshold already set the step size, and a doubled λ delta pushes many weights
 past a full unit at once. The plain average is the right merge. An outer momentum (Nesterov, as DiLoCo uses) is
