@@ -13,10 +13,12 @@ volunteer worker, and the coordinator's checks).
 - **The volunteers can't exchange gradients every step over home internet.** They train locally for a number of
   steps, and the coordinator merges their copies once per round (local SGD / DiLoCo). The merge is done in the
   trit update's own continuous coordinate (λ below), and merging one copy alone returns it bit for bit.
-- **What it costs** (simulation, all-trit MNIST net, [Results](#results)): with 4 workers syncing every 16 steps,
-  accuracy at an equal number of examples is within about 0.3 points of exchanging gradients every step, with 16 times
-  less communication. With 16 workers the gap is larger. The finer accumulator (F = 5) is required: with whole-level
-  accumulators every method is worse ([Q6](research_q6_ternary_merging.md)).
+- **What it costs** (simulation, all-trit MNIST net, [Results](#results)). At **equal wall-clock** (each volunteer
+  trains as long as one machine would alone), 16 volunteers merging every 16 steps reach 96.5%, the same as 16
+  machines exchanging gradients every step (96.5%) with about 50 times less traffic, and a point above one machine
+  (95.6%). At an **equal number of examples**, 4 workers syncing every 16 steps are 0.5 points below per-step
+  gradient exchange. Merging in λ space beats merging trits, and the finer accumulator (F = 5) is required, as in
+  [Q6](research_q6_ternary_merging.md).
 - **The prototype runs:** `crowd/server.py` (coordinator, status page) and `examples/crowd_worker.tern` (volunteer).
   In a test run three volunteers trained the model over HTTP for four rounds while the coordinator caught and
   banned a fourth that sent back untrained checkpoints.
@@ -140,7 +142,82 @@ Q32 row scales ([integer_hybrid.md](integer_hybrid.md)). The merge is then the p
 
 ## Results
 
-RESULTS_PLACEHOLDER
+Setup: the all-trit net of `crowd_net.tern` (2 trit layers of 128, integer straight-through backprop with the scale
+term, the trit update at η = 10,000, γ = 10, warmdown over the last 30%), batch 128 per worker, MNIST (55k train,
+10k test), compiled tern on one x86 core per run. Test accuracy in %, mean ± sd over seeds 1–3 unless marked.
+`scripts/research_crowd/sweep.sh` and `sweep2.sh`; outputs in `runs/crowd/` (not committed).
+
+### Equal wall-clock: what volunteers buy
+
+Every worker takes 2,400 steps, as one machine alone would, so K workers see K times the examples. Seed 1 only.
+
+| setup | examples (× 128) | test |
+|---|---|---|
+| 1 machine (3 seeds) | 2,400 | 95.55 ± 0.16 |
+| 4 machines, gradients exchanged every step | 9,600 | 96.59 |
+| 4 volunteers, λ merge every 16 steps | 9,600 | 96.36 |
+| 4 volunteers, every 64 steps | 9,600 | 96.26 |
+| 16 machines, gradients exchanged every step | 38,400 | 96.49 |
+| **16 volunteers, λ merge every 16 steps** | 38,400 | **96.52** |
+| 16 volunteers, every 64 steps | 38,400 | 96.44 |
+
+- **Volunteers buy what synchronous data parallelism buys,** at 1/16 to 1/64 of the synchronization: a point over
+  one machine. Local steps cost 0–0.3 points against per-step exchange here.
+- **Going from 4 to 16 helps little here** (96.3–96.4 → 96.4–96.5, for either method). At this batch and step
+  count the MNIST net is close to its ceiling. A bigger model and harder data are needed to see how far more workers
+  go.
+
+### Equal examples: the cost of local steps
+
+Total budget 2,400 batches of 128. With K workers each takes 2,400 / K steps. Columns: steps between merges.
+
+| K | merge | F | 1 | 4 | 16 | 64 | once (end) |
+|---|---|---|---|---|---|---|---|
+| 4 | λ | 5 | 94.75 ± 0.25 | 94.91 ± 0.03 | **94.96 ± 0.34** | 94.74 ± 0.07 | 93.01 ± 0.55 |
+| 4 | trit | 5 | 91.80 ± 0.09 | 93.12 ± 0.19 | 93.80 ± 0.12 | 94.36 ± 0.15 | 93.03 ± 0.63 |
+| 4 | λ | 0 | 89.67 ± 0.38 | 92.75 ± 0.15 | 93.72 ± 0.31 | 93.46 ± 0.12 | 84.76 ± 2.91 |
+| 4 | trit | 0 | 87.58 ± 0.46 | 90.97 ± 0.28 | 92.99 ± 0.31 | 93.17 ± 0.30 | 84.76 ± 3.09 |
+| 16 | λ | 5 | 91.00 ± 0.09 | **91.76 ± 0.12** | 91.75 ± 0.24 | 91.57 ± 0.24 | 91.36 ± 0.37 |
+| 16 | trit | 5 | 78.10 ± 0.44 | 85.55 ± 0.23 | 89.49 ± 0.11 | 91.22 ± 0.22 | 91.34 ± 0.44 |
+| 16 | λ | 0 | 71.79 ± 2.36 | 87.22 ± 0.58 | 91.43 ± 0.20 | 91.21 ± 0.29 | 88.01 ± 1.03 |
+| 16 | trit | 0 | 70.18 ± 0.68 | 84.42 ± 0.49 | 88.62 ± 0.15 | 90.79 ± 0.24 | 88.18 ± 1.02 |
+
+Reference points at the same examples:
+
+| | F = 5 | F = 0 |
+|---|---|---|
+| one worker, 2,400 steps | 95.55 ± 0.16 | 91.61 ± 0.27 |
+| sync K = 4 (batch 512, 600 steps) | 95.47 ± 0.16 | 93.22 ± 0.07 |
+| sync K = 16 (batch 2,048, 150 steps) | 93.56 ± 0.35 | 92.76 ± 0.18 |
+
+- **K = 4: local steps cost about half a point** (94.96 at 16 steps against 95.47 for per-step exchange) for 16
+  times fewer synchronizations. Merging only once, at the end, costs 2.5 points.
+- **K = 16 is step-starved:** each worker takes 150 steps, and even per-step exchange (93.6) is 2 points under one
+  worker. Local steps lose another 1.8 points (91.8). With few steps per worker, more workers don't replace steps.
+  This is why the equal-wall-clock table, not this one, is the volunteer's case.
+- **λ beats trit merging everywhere,** and most when merges are frequent (91.0 against 78.1 at K = 16 merging every
+  step). Rounding each merge to trits throws away the accumulated sub-threshold pressure. Merging every step in trit
+  space resets it every step.
+- **F = 5 is needed.** At F = 0 the whole-level rounding's noise dominates frequent merges (71.8 at K = 16, every
+  step), as [Q6](research_q6_ternary_merging.md) found for forks. Curiously, F = 0 with 4 workers every 16 steps
+  (93.7) beats one F = 0 worker (91.6): averaging cancels part of that noise.
+- **Traffic per round** (λ, F = 5): 2% of trits move in 16 steps and 6% in 64, but 68–75% of the accumulators
+  change. A dense upload is the realistic size, about 9.6 bits per weight.
+
+### A larger outer step hurts
+
+Float DiLoCo often applies more than the mean delta per round (an outer learning rate above 1, or Nesterov). Here,
+seed 1, 2,400 batches, merging every 16 steps:
+
+| outer (% of the mean λ delta) | K = 4 | K = 16 |
+|---|---|---|
+| 100 (the average) | 95.19 | 91.82 |
+| 200 | 85.12 | 61.42 |
+| 400 | 42.94 | 11.78 |
+
+The trit update's normalizer and threshold already set the step size, and a doubled λ delta pushes many weights
+past a full unit at once. The plain average is the right merge. An outer momentum (Nesterov, as DiLoCo uses) is
+untested.
 
 ## Prototype
 
