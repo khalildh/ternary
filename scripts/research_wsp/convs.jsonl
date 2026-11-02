@@ -1,0 +1,60 @@
+{"id": "d01", "split": "dev", "kind": "followup", "turns": ["What is the capital of France?", "What is its population?"], "hint": ["million", "people", "population"]}
+{"id": "d02", "split": "dev", "kind": "code_edit", "turns": ["Write a Python function that adds two numbers.", "Now make it multiply instead."], "hint": ["*", "multipl"]}
+{"id": "d03", "split": "dev", "kind": "another", "turns": ["Tell me a fact about the moon.", "Tell me another one."], "hint": []}
+{"id": "d04", "split": "dev", "kind": "memory", "turns": ["My name is Sam. What's a good name for a dog?", "What is my name?"], "hint": ["Sam"]}
+{"id": "d05", "split": "dev", "kind": "memory", "turns": ["I like apples and bananas.", "Which fruits did I say I like?"], "hint": ["apple", "banana"]}
+{"id": "d06", "split": "dev", "kind": "followup", "turns": ["Who wrote Romeo and Juliet?", "When was he born?"], "hint": ["1564", "born"]}
+{"id": "d07", "split": "dev", "kind": "followup", "turns": ["What is the largest planet in the solar system?", "How many moons does it have?"], "hint": ["moons", "79", "80", "92", "95"]}
+{"id": "d08", "split": "dev", "kind": "followup", "turns": ["What is the boiling point of water in Celsius?", "And in Fahrenheit?"], "hint": ["212", "Fahrenheit"]}
+{"id": "d09", "split": "dev", "kind": "another", "turns": ["Tell me a joke.", "Tell me a different joke."], "hint": []}
+{"id": "d10", "split": "dev", "kind": "another", "turns": ["Give me a name for a cat.", "Give me another name."], "hint": []}
+{"id": "d11", "split": "dev", "kind": "list_edit", "turns": ["List three colors.", "Now list three animals."], "hint": ["dog", "cat", "lion", "elephant", "bird", "horse", "tiger", "cow", "fish"]}
+{"id": "d12", "split": "dev", "kind": "list_edit", "turns": ["Name three fruits.", "Now name three vegetables."], "hint": ["carrot", "potato", "broccoli", "spinach", "lettuce", "tomato", "onion", "cucumber", "pea"]}
+{"id": "d13", "split": "dev", "kind": "code_edit", "turns": ["Write a Python function that returns the square of a number.", "Change it to return the cube instead."], "hint": ["** 3", "**3", "* x * x", "cube"]}
+{"id": "d14", "split": "dev", "kind": "code_edit", "turns": ["Write a Python function that reverses a string.", "Now write one that counts the vowels in a string."], "hint": ["vowel", "aeiou"]}
+{"id": "d15", "split": "dev", "kind": "switch", "turns": ["What is the capital of Japan?", "How do I boil an egg?"], "hint": ["water", "boil", "minutes"]}
+{"id": "d16", "split": "dev", "kind": "switch", "turns": ["What is 2 plus 2?", "What color is the sky?"], "hint": ["blue"]}
+{"id": "d17", "split": "dev", "kind": "translate", "turns": ["How do you say hello in Spanish?", "How about in French?"], "hint": ["bonjour", "Bonjour", "salut"]}
+{"id": "d18", "split": "dev", "kind": "memory", "turns": ["I live in Chicago and I work as a nurse.", "What is my job?"], "hint": ["nurse"]}
+{"id": "d19", "split": "dev", "kind": "followup", "turns": ["Who painted the Mona Lisa?", "What else did he invent or design?"], "hint": ["flying", "machine", "invent", "design", "engineer"]}
+{"id": "d20", "split": "dev", "kind": "summary", "turns": ["Write a short story about a dog.", "Now summarize it in one sentence."], "hint": []}
+{"id": "d21", "split": "dev", "kind": "another", "turns": ["Give me a fun fact about animals.", "Give me another fun fact."], "hint": []}
+{"id": "d22", "split": "dev", "kind": "followup", "turns": ["What is photosynthesis?", "Why is it important for animals?"], "hint": ["oxygen", "food", "animal"]}
+{"id": "d23", "split": "dev", "kind": "list_edit", "turns": ["List three countries in Europe.", "Now list three countries in Asia."], "hint": ["China", "Japan", "India", "Korea", "Thailand", "Vietnam", "Indonesia"]}
+{"id": "d24", "split": "dev", "kind": "code_edit", "turns": ["Write a Python function that checks if a number is even.", "Now make it check if the number is odd."], "hint": ["odd", "!= 0", "== 1"]}
+{"id": "d25", "split": "dev", "kind": "switch", "turns": ["Tell me about the Eiffel Tower.", "What is the tallest mountain in the world?"], "hint": ["Everest"]}
+{"id": "d26", "split": "dev", "kind": "memory", "turns": ["My favorite color is green. What is yours?", "What is my favorite color?"], "hint": ["green"]}
+{"id": "d27", "split": "dev", "kind": "followup", "turns": ["What is the chemical symbol for gold?", "What about silver?"], "hint": ["Ag"]}
+{"id": "d28", "split": "dev", "kind": "another", "turns": ["Suggest a book to read.", "Suggest a different book."], "hint": []}
+{"id": "d29", "split": "dev", "kind": "translate", "turns": ["Translate 'thank you' into German.", "Now translate it into Italian."], "hint": ["grazie", "Grazie"]}
+{"id": "d30", "split": "dev", "kind": "followup", "turns": ["How many legs does a spider have?", "And an insect?"], "hint": ["six", "6"]}
+{"id": "d31", "split": "dev", "kind": "switch", "turns": ["What is the speed of light?", "Who was the first president of the United States?"], "hint": ["Washington"]}
+{"id": "d32", "split": "dev", "kind": "summary", "turns": ["Explain what a computer is.", "Explain it again, but for a five year old."], "hint": []}
+{"id": "d33", "split": "dev", "kind": "list_edit", "turns": ["Give me three tips for sleeping better.", "Now give me three tips for eating healthy."], "hint": ["vegetable", "fruit", "water", "sugar", "food", "eat"]}
+{"id": "d34", "split": "dev", "kind": "followup3", "turns": ["What is the capital of Italy?", "What is a famous food from there?", "How is it made?"], "hint": []}
+{"id": "d35", "split": "dev", "kind": "another3", "turns": ["Tell me a fact about the ocean.", "Tell me another one.", "One more, please."], "hint": []}
+{"id": "d36", "split": "dev", "kind": "code_edit3", "turns": ["Write a Python function that adds two numbers.", "Now make it subtract.", "Now make it divide."], "hint": ["/", "divid"]}
+{"id": "d37", "split": "dev", "kind": "memory", "turns": ["I have two cats named Tom and Luna.", "What are my cats called?"], "hint": ["Tom", "Luna"]}
+{"id": "d38", "split": "dev", "kind": "followup", "turns": ["What is the longest river in Africa?", "Which countries does it flow through?"], "hint": ["Egypt", "Sudan", "Uganda", "Ethiopia"]}
+{"id": "d39", "split": "dev", "kind": "switch", "turns": ["Write a haiku about rain.", "What is the square root of 81?"], "hint": ["9", "nine"]}
+{"id": "d40", "split": "dev", "kind": "another", "turns": ["Give me an idea for a birthday gift.", "Give me another idea."], "hint": []}
+{"id": "t01", "split": "test", "kind": "followup", "turns": ["What is the capital of Germany?", "What is its population?"], "hint": ["million", "people", "population"]}
+{"id": "t02", "split": "test", "kind": "code_edit", "turns": ["Write a Python function that multiplies two numbers.", "Now make it add instead."], "hint": ["+", "add"]}
+{"id": "t03", "split": "test", "kind": "another", "turns": ["Tell me a fact about the sun.", "Tell me another one."], "hint": []}
+{"id": "t04", "split": "test", "kind": "memory", "turns": ["My name is Alex. Can you suggest a hobby?", "What is my name?"], "hint": ["Alex"]}
+{"id": "t05", "split": "test", "kind": "memory", "turns": ["I play the guitar and the piano.", "Which instruments do I play?"], "hint": ["guitar", "piano"]}
+{"id": "t06", "split": "test", "kind": "followup", "turns": ["Who discovered penicillin?", "When did he discover it?"], "hint": ["1928"]}
+{"id": "t07", "split": "test", "kind": "followup", "turns": ["What is the smallest planet in the solar system?", "How far is it from the sun?"], "hint": ["million", "km", "miles"]}
+{"id": "t08", "split": "test", "kind": "another", "turns": ["Tell me a riddle.", "Tell me a different riddle."], "hint": []}
+{"id": "t09", "split": "test", "kind": "list_edit", "turns": ["List three sports.", "Now list three musical instruments."], "hint": ["guitar", "piano", "violin", "drum", "flute", "trumpet", "cello"]}
+{"id": "t10", "split": "test", "kind": "code_edit", "turns": ["Write a Python function that returns the maximum of a list.", "Now make it return the minimum."], "hint": ["min"]}
+{"id": "t11", "split": "test", "kind": "switch", "turns": ["What is the capital of Spain?", "How do I make a cup of tea?"], "hint": ["water", "tea", "boil"]}
+{"id": "t12", "split": "test", "kind": "translate", "turns": ["How do you say goodbye in Spanish?", "How about in German?"], "hint": ["Tschüss", "Auf Wiedersehen", "auf Wiedersehen"]}
+{"id": "t13", "split": "test", "kind": "memory", "turns": ["I am a teacher and I live in Boston.", "Where do I live?"], "hint": ["Boston"]}
+{"id": "t14", "split": "test", "kind": "followup", "turns": ["What is the chemical symbol for iron?", "What about copper?"], "hint": ["Cu"]}
+{"id": "t15", "split": "test", "kind": "another", "turns": ["Suggest a movie to watch.", "Suggest a different movie."], "hint": []}
+{"id": "t16", "split": "test", "kind": "summary", "turns": ["Write a short poem about the sea.", "Now explain what the poem means."], "hint": []}
+{"id": "t17", "split": "test", "kind": "followup", "turns": ["How many days are in a week?", "And how many in a year?"], "hint": ["365"]}
+{"id": "t18", "split": "test", "kind": "list_edit", "turns": ["Give me three tips for studying.", "Now give me three tips for saving money."], "hint": ["budget", "save", "spend", "money"]}
+{"id": "t19", "split": "test", "kind": "another3", "turns": ["Tell me a fact about birds.", "Tell me another one.", "One more, please."], "hint": []}
+{"id": "t20", "split": "test", "kind": "code_edit3", "turns": ["Write a Python function that prints hello.", "Now make it print goodbye.", "Now make it print it three times."], "hint": ["range", "3"]}
