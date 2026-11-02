@@ -1,0 +1,369 @@
+# Crowd training's model (docs/crowd_training.md): an all-trit, integer-only MLP on MNIST trained by straight-through
+# backprop and the integer trit update, with everything a volunteer round needs: a net's whole state (trits,
+# accumulators, normalizer) as a value that can be cloned, trained for a few local steps, merged with other workers'
+# copies, hashed and written to / read from text.
+#
+# The model and its backward are examples/evo_boost_deep.tern's method bp with the scale term (bpv 1,
+# docs/neuroevolution.md: 97.0% at 3 layers), one module so that the simulation (examples/crowd_sim.tern), the
+# worker (examples/crowd_worker.tern) and the coordinator's tools (examples/crowd_merge.tern) run the same bits.
+#
+#   import crowd_net as C
+#   let cfg = C.config(2, 128, 128, 5)           # layers, hidden, batch, accumulator fraction bits
+#   let n = C.init(cfg, seed)
+#   let loss = C.train(n, cfg, X, Y, [steps, dseed, useed, t0, total])   # in place
+#   let m = C.merge(base, [n1, n2, ...], C.LAM, 100)                       # a new net
+#   C.correct(n, cfg, XT, YT), C.digest(n), C.to_text(n) / C.from_text(cfg, s)
+#
+# Merges (docs/crowd_training.md "Merging"). Each weight's state (w, A) has the continuous coordinate
+# lambda = w - A / 2 (levels): a flip at |u| = 2 and the reset leave lambda unchanged, so the trit update is SGD on
+# lambda with hysteresis rounding (docs/research_q6_ternary_merging.md). In integers, with A in units of 2^-F levels,
+# LAM = w 2^(F+1) - A (lambda in units of 2^-(F+1)).
+#   LAM    lambda averaged: LAM' = LAM_base + outer% * mean(LAM_k - LAM_base); trits by hysteresis from the trit-space
+#          merge (a trit moves only when LAM' is a whole unit away), accumulators the remainder: one fork merged
+#          alone is itself, bit for bit.
+#   TRIT   trits: the rounded mean (a trit where at least half the forks' sum says so), accumulators: their mean.
+import trit_update as U
+
+let LAM = 0
+let TRIT = 1
+let A0 = 2863311531              # 2/3 * 2^32: density of nonzero trits at init
+let ETA = 10000                  # the trit update's gain (Q16), docs/neuroevolution.md's chosen setting
+let GAMMA = 10                   # accumulator decay (Q16)
+let MSHIFT = 3                   # hinge margin: (number of nonzero trits) / 2^3
+let WD = 30                      # rate warmdown over the last 30% of training, to ETA / 10
+
+# cfg: [layers, hidden, batch, frac]
+fn config(L, H, B, F) -> list[int] {
+    if F != 0 && F != 5 { panic("crowd_net: frac is 0 or 5") }
+    return [L, H, B, F]
+}
+
+# a net: matrices W_0 .. W_{L-1} (784 -> H, H -> H), W_L (H -> 10) and their update states
+type Net = { M: list[tensor[ptrit, 2]], ST: list[U.TState] }
+
+fn rows_of(cfg: list[int], k) {
+    if k == 0 { return 784 }
+    return cfg[1]
+}
+fn cols_of(cfg: list[int], k) {
+    if k >= cfg[0] { return 10 }
+    return cfg[1]
+}
+
+fn _steps(r, a) {                # +1 / -1 with probability a / 2^33 each, else 0
+    return cast(lt(r, a / 2), "int64") * 2 - cast(lt(r, a), "int64")
+}
+
+fn init(cfg: list[int], seed) -> Net {
+    let M: list[tensor[ptrit, 2]] = []
+    let ST: list[U.TState] = []
+    for k in 0..cfg[0] + 1 {
+        let W = cast(_steps(rand32([rows_of(cfg, k), cols_of(cfg, k)], seed + 10 * k, 0), A0), "ptrit")
+        push(M, W)
+        push(ST, U.state_frac(W, seed + 10 * k + 3, cfg[3]))
+    }
+    return Net { M: M, ST: ST }
+}
+
+fn _clone_state(W: tensor[ptrit, 2], st: U.TState) -> U.TState {
+    let c = U.state_frac(W, 0, st.s[7])
+    let A = c.acc
+    A[0] = cast(cast(st.acc[0], "int64"), "int8")
+    let R2 = c.r2
+    R2[0] = st.r2[0] + zeros("int128", [1])
+    let s = c.s
+    for i in 0..len(st.s) { s[i] = st.s[i] }
+    return c
+}
+
+fn clone(n: Net) -> Net {
+    let M: list[tensor[ptrit, 2]] = []
+    let ST: list[U.TState] = []
+    for k in 0..len(n.M) {
+        push(M, cast(cast(n.M[k], "trit"), "ptrit"))
+        push(ST, _clone_state(M[k], n.ST[k]))
+    }
+    return Net { M: M, ST: ST }
+}
+
+# ---------------------------------------------------------------- forward and backward (evo_boost_deep.tern, bp)
+
+fn bits(x) {                     # bit length of an int >= 0
+    let n = 0
+    let v = x
+    while v > 0 {
+        v = bit_shr(v, 1)
+        n = n + 1
+    }
+    return n
+}
+fn _mask(m) { return cast(m, "int64") }
+fn _col(z, onehot) { return reshape(tsum(z * onehot), [len(z), 1]) }
+fn _hinge(z, zy, m) {            # per row: sum over c != y of max(z_c - z_y + m, 0)
+    return tsum(max(z - zy + m, 0)) - reshape(max(m, 0), [len(m)])
+}
+fn _fdiv(a, b) {                 # floor(a / b) for a >= 0, b > 0
+    let q = a / b
+    if q * b > a { q = q - 1 }
+    return q
+}
+fn eta_at(fq) {                  # the rate at training fraction fq (Q16)
+    let left = (65536 - fq) * 100
+    if left >= WD * 65536 { return ETA }
+    return max(_fdiv(ETA, 10), _fdiv(ETA * left, WD * 65536))
+}
+fn _fitb(G, nb) {                # G rounded down by the smallest shift that leaves max |G| < 2^nb
+    let s = max(0, bits(tmax(tmax(abs(G)))) - nb)
+    if s == 0 { return G }
+    return rshr(G, s)
+}
+
+# a layer: the centered pre-activation c = H p - rowsum(p), S = rowsum(c^2), the trit t = sign(c) [4 H c^2 > S]
+fn _layer(h, W, H) {
+    let p = h @ W
+    let c = p * H - reshape(tsum(p), [len(p), 1])
+    if tmax(tmax(abs(c))) >= 67108864 { panic("crowd_net: centered pre-activation too large (2^26)") }
+    let S = reshape(tsum(c * c), [len(p), 1])
+    let t = (_mask(gt(c, 0)) - _mask(lt(c, 0))) * _mask(gt(c * c * (4 * H), S))
+    return (c, S, t)
+}
+
+fn _margin(t) { return reshape(rshr(tsum(abs(t)), MSHIFT), [len(t), 1]) }
+
+# one step on a batch of B images: the hinge loss; the gradients into G
+fn _grads(n: Net, cfg: list[int], x, y, G) {
+    let L = cfg[0]
+    let H = cfg[1]
+    let B = len(y)
+    let oy = cast(eq(reshape(y, [B, 1]), trange(10)), "int64")
+    let h = cast(x, "int64")
+    let hs = [h]
+    let cs = []
+    for l in 0..L {
+        let (c, sq, tt) = _layer(h, n.M[l], H)
+        push(cs, (c, sq))
+        push(hs, tt)
+        h = tt
+    }
+    let hL = hs[L]
+    let W = cast(n.M[L], "int64")
+    let z = hL @ W
+    let m = _margin(hL)
+    let zy = _col(z, oy)
+    let v = max(z - zy + m, 0)
+    let act = _mask(gt(v, 0)) * (1 - oy)
+    let gz = act - oy * reshape(tsum(act), [B, 1])
+    G[L] = _fitb(transpose(hL) @ gz, 30)
+    let dt = gz @ transpose(W)
+    let l = L - 1
+    while l >= 0 {
+        let (c, sq) = cs[l]
+        let gc = dt * _mask(le(c * c * (4 * H), sq * 9))      # the straight-through window |y| <= 3/2
+        let gp = gc * H - reshape(tsum(gc), [B, 1])
+        let gcc = reshape(tsum(cast(gc * c, "int128")), [B, 1])   # the scale term (bpv 1)
+        gp = gp - cast(floordiv(cast(c, "int128") * gcc * H, cast(max(sq, 1), "int128")), "int64")
+        G[l] = _fitb(transpose(hs[l]) @ gp, 30)
+        if l > 0 { dt = _fitb(gp @ transpose(cast(n.M[l], "int64")), 20) }
+        l = l - 1
+    }
+    return tsum(_hinge(z, zy, m))
+}
+
+# Train n in place. job: [steps, dseed, useed, t0, total]: `steps` steps on batches drawn with rand32(dseed, step),
+# the update's stochastic rounding seeded by useed (+ k per matrix), the rate at global step t0 + i of `total`.
+# Returns the summed loss.
+fn train(n: Net, cfg: list[int], X: tensor[int8, 2], Y: tensor[int64, 1], job: list[int]) -> int {
+    let steps = job[0]
+    let N = len(X)
+    for k in 0..len(n.ST) {
+        let s = n.ST[k].s
+        s[5] = job[2] + 7919 * k                     # U's S_SEED
+    }
+    let loss = 0
+    for i in 0..steps {
+        let r = rand32([cfg[2]], job[1], i)
+        let b = r - floordiv(r, N) * N
+        let G: list[tensor[int64, 2]] = []
+        for k in 0..len(n.M) { push(G, zeros("int64", [rows_of(cfg, k), cols_of(cfg, k)])) }
+        loss = loss + _grads(n, cfg, take(X, b), take(Y, b), G)
+        let eta = eta_at(min(65536, _fdiv((job[3] + i) * 65536, max(job[4], 1))))
+        for k in 0..len(n.M) { U.update(n.M[k], n.ST[k], G[k], eta, GAMMA) }
+    }
+    return loss
+}
+
+fn correct(n: Net, cfg: list[int], XS: tensor[int8, 2], YS: tensor[int64, 1]) -> int {
+    let h = cast(XS, "int64")
+    for l in 0..cfg[0] {
+        let (_c, _sq, tt) = _layer(h, n.M[l], cfg[1])
+        h = tt
+    }
+    return tsum(cast(eq(targmax(h @ cast(n.M[cfg[0]], "int64")), YS), "int64"))
+}
+
+# ---------------------------------------------------------------- merging
+
+fn frac(n: Net) { return n.ST[0].s[7] }       # U's S_F
+
+fn _lam(W, A, U1) { return cast(cast(W, "trit"), "int64") * U1 - cast(A, "int64") }
+
+# outer: percent of the mean delta applied (100: the plain average)
+fn merge(base: Net, forks: list[Net], mode, outer) -> Net {
+    let K = len(forks)
+    if K == 0 { panic("crowd_net: merge of no forks") }
+    let F = frac(base)
+    let U1 = bit_shl(1, F + 1)                    # one unit of lambda
+    let lo = -4 * bit_shl(1, F)
+    let hi = min(4 * bit_shl(1, F), 127)
+    let out = clone(forks[0])
+    for k in 0..len(base.M) {
+        let R = shape(base.M[k])[0]
+        let Cn = shape(base.M[k])[1]
+        let ws = zeros("int64", [R, Cn])           # sum of the forks' trits
+        let ls = zeros("int64", [R, Cn])           # sum of their lambdas
+        let r2 = zeros("int128", [1])
+        for f in forks {
+            ws = ws + cast(cast(f.M[k], "trit"), "int64")
+            ls = ls + _lam(f.M[k], f.ST[k].acc[0], U1)
+            r2 = r2 + f.ST[k].r2[0]
+        }
+        # the trit-space merge: round half away from zero of the mean trit
+        let wt = (_mask(gt(ws, 0)) - _mask(lt(ws, 0))) * _mask(ge(abs(ws) * 2, K))
+        let wnew = wt
+        let anew = zeros("int64", [R, Cn])
+        if mode == LAM {
+            let lb = _lam(base.M[k], base.ST[k].acc[0], U1)
+            let lm = lb + (ls - lb * K) * outer / (100 * K)        # rounded to nearest
+            # hysteresis from the trit-space merge: move by ceil(|e| / U1) - 1 units
+            let e = lm - wt * U1
+            let mv = floordiv(max(abs(e) - 1, 0), U1)
+            wnew = clamp(wt + (_mask(gt(e, 0)) - _mask(lt(e, 0))) * mv, -1, 1)
+            anew = clamp(wnew * U1 - lm, lo, hi)
+        } else {
+            anew = clamp(_accsum(forks, k) / K, lo, hi)
+        }
+        assign(out.M[k], cast(wnew, "trit"))
+        let A = out.ST[k].acc
+        A[0] = cast(anew, "int8")
+        let R2 = out.ST[k].r2
+        R2[0] = floordiv(r2, K)
+    }
+    return out
+}
+
+fn _accsum(forks: list[Net], k) {
+    let s = cast(forks[0].ST[k].acc[0], "int64")
+    for i in 1..len(forks) { s = s + cast(forks[i].ST[k].acc[0], "int64") }
+    return s
+}
+
+# fractions (per million) of the trits and accumulators of n that differ from base's
+fn moved(base: Net, n: Net) -> list[int] {
+    let tot = 0
+    let dw = 0
+    let da = 0
+    for k in 0..len(base.M) {
+        tot = tot + shape(base.M[k])[0] * shape(base.M[k])[1]
+        dw = dw + tsum(tsum(cast(ne(cast(base.M[k], "trit"), cast(n.M[k], "trit")), "int64")))
+        da = da + tsum(tsum(cast(ne(base.ST[k].acc[0], n.ST[k].acc[0]), "int64")))
+    }
+    return [_fdiv(dw * 1000000, tot), _fdiv(da * 1000000, tot), tot]
+}
+
+# ---------------------------------------------------------------- text (a checkpoint over plain HTTP)
+#
+# "crowd 1 L H B F", then per matrix: "m rows cols", the trits (one byte each, '0' '1' '2' for -1 0 1), the
+# accumulators (two bytes each, 'A' + the high and low nibbles of A + 128), "r2_high r2_low" (r2 = high 2^40 + low),
+# and the update state's ints. The same state always gives the same text, so a hash of the text identifies it.
+
+let P40 = 1099511627776
+
+fn to_text(n: Net, cfg: list[int]) -> str {
+    let out = [format("crowd 1 {} {} {} {}", cfg[0], cfg[1], cfg[2], cfg[3])]
+    for k in 0..len(n.M) {
+        let R = shape(n.M[k])[0]
+        let Cn = shape(n.M[k])[1]
+        push(out, format("m {} {}", R, Cn))
+        push(out, bytes_str(to_ints(cast(cast(n.M[k], "trit"), "int64") + 49)))
+        let a = reshape(cast(n.ST[k].acc[0], "int64") + 128, [R * Cn, 1])
+        let hi = floordiv(a, 16)
+        push(out, bytes_str(to_ints(tconcat(hi + 65, a - hi * 16 + 65, 1))))
+        let r2 = n.ST[k].r2[0]
+        let h = floordiv(r2, P40)
+        push(out, format("{} {}", cast(h, "int64")[0], cast(r2 - h * P40, "int64")[0]))
+        let s: list[str] = []
+        for v in n.ST[k].s { push(s, str(v)) }
+        push(out, join(s, " "))
+    }
+    return join(out, "\n") + "\n"
+}
+
+fn _words(line: str) -> list[int] {
+    let out: list[int] = []
+    for w in split(line, " ") {
+        if len(w) > 0 { push(out, parse_int(w)) }
+    }
+    return out
+}
+
+# the config of a checkpoint's text: [L, H, B, F]
+fn text_config(text: str) -> list[int] {
+    let h = split(substr(text, 0, min(len(text), 64)), "\n")[0]
+    let w = split(h, " ")
+    if len(w) != 6 || w[0] != "crowd" || w[1] != "1" { panic("crowd_net: not a crowd checkpoint") }
+    return [parse_int(w[2]), parse_int(w[3]), parse_int(w[4]), parse_int(w[5])]
+}
+
+fn from_text(text: str) -> Net {
+    let cfg = text_config(text)
+    let lines = split(text, "\n")
+    let n = init(cfg, 0)
+    let i = 1
+    for k in 0..len(n.M) {
+        let hw = split(lines[i], " ")
+        if len(hw) != 3 || hw[0] != "m" { panic(format("crowd_net: matrix {} header missing", k)) }
+        let d = _words(hw[1] + " " + hw[2])
+        let R = rows_of(cfg, k)
+        let Cn = cols_of(cfg, k)
+        if len(d) != 2 || d[0] != R || d[1] != Cn { panic(format("crowd_net: matrix {} is not {}x{}", k, R, Cn)) }
+        let wb = str_bytes(lines[i + 1])
+        let ab = str_bytes(lines[i + 2])
+        if len(wb) != R * Cn || len(ab) != 2 * R * Cn { panic(format("crowd_net: matrix {} has the wrong size", k)) }
+        let w = tensor_of(wb) - 49
+        if tmin(w) < -1 || tmax(w) > 1 { panic("crowd_net: bad trit") }
+        assign(n.M[k], cast(reshape(w, [R, Cn]), "trit"))
+        let a2 = reshape(tensor_of(ab) - 65, [R * Cn, 2])
+        if tmin(tmin(a2)) < 0 || tmax(tmax(a2)) > 15 { panic("crowd_net: bad accumulator") }
+        let a = reshape(transpose(a2)[0] * 16 + transpose(a2)[1] - 128, [R, Cn])
+        let lo = -4 * bit_shl(1, cfg[3])
+        if tmin(tmin(a)) < lo || tmax(tmax(a)) > min(4 * bit_shl(1, cfg[3]), 127) { panic("crowd_net: accumulator out of range") }
+        let A = n.ST[k].acc
+        A[0] = cast(a, "int8")
+        let r = _words(lines[i + 3])
+        if len(r) != 2 || r[0] < 0 || r[1] < 0 || r[1] >= P40 { panic("crowd_net: bad normalizer") }
+        let R2 = n.ST[k].r2
+        R2[0] = cast(tensor([r[0]], "int64"), "int128") * P40 + cast(tensor([r[1]], "int64"), "int128")
+        let s = _words(lines[i + 4])
+        let st = n.ST[k].s
+        if len(s) != len(st) || s[7] != cfg[3] { panic("crowd_net: bad update state") }
+        for j in 0..len(s) { st[j] = s[j] }
+        i = i + 5
+    }
+    return n
+}
+
+# a job: "key value" lines (steps, dseed, useed, t0, total) -> [steps, dseed, useed, t0, total]
+fn job_from_text(text: str) -> list[int] {
+    let keys = ["steps", "dseed", "useed", "t0", "total"]
+    let out = [-1, 0, 0, 0, 0]
+    for line in split(text, "\n") {
+        let w = split(line, " ")
+        if len(w) == 2 {
+            for i in 0..len(keys) {
+                if w[0] == keys[i] { out[i] = parse_int(w[1]) }
+            }
+        }
+    }
+    if out[0] < 0 { panic("crowd_net: a job without steps") }
+    return out
+}

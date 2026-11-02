@@ -1,0 +1,50 @@
+# The coordinator's model tools for crowd training (docs/crowd_training.md), file in, file out; crowd/server.py runs
+# them (it serves HTTP and spawns processes, which tern can't). Everything here is crowd_net.tern, the same code the
+# volunteers' worker (examples/crowd_worker.tern) runs, so a replayed job gives the same text, byte for byte.
+#
+#   crowd_tool init L H B F seed out.txt              # a fresh net
+#   crowd_tool replay ckpt.txt job.txt data out.txt   # run a job as a worker would (verification)
+#   crowd_tool merge mode outer base.txt out.txt r1.txt r2.txt ...   # mode lam | trit
+#   crowd_tool eval ckpt.txt data                     # "test CORRECT TOTAL"
+#   crowd_tool check base.txt result.txt              # "ok" when the result parses, with the base's config and steps
+import crowd_net as C
+
+let a = args()
+if len(a) == 0 { panic("crowd_tool: init | replay | merge | eval") }
+let cmd = a[0]
+if cmd == "init" {
+    let cfg = C.config(parse_int(a[1]), parse_int(a[2]), parse_int(a[3]), parse_int(a[4]))
+    write_file(a[6], C.to_text(C.init(cfg, parse_int(a[5])), cfg))
+} else { if cmd == "replay" {
+    let text = read_file(a[1])
+    let cfg = C.text_config(text)
+    let n = C.from_text(text)
+    let X = load_tensor(a[3] + "/xtr.npy", "int8", 2)
+    let Y = load_tensor(a[3] + "/ytr.npy", "int64", 1)
+    C.train(n, cfg, X, Y, C.job_from_text(read_file(a[2])))
+    write_file(a[4], C.to_text(n, cfg))
+} else { if cmd == "merge" {
+    let mode = C.LAM
+    if a[1] == "trit" { mode = C.TRIT } else { if a[1] != "lam" { panic("crowd_tool: merge mode is lam or trit") } }
+    let text = read_file(a[3])
+    let cfg = C.text_config(text)
+    let base = C.from_text(text)
+    let forks: list[C.Net] = []
+    for i in 5..len(a) { push(forks, C.from_text(read_file(a[i]))) }
+    write_file(a[4], C.to_text(C.merge(base, forks, mode, parse_int(a[2])), cfg))
+} else { if cmd == "eval" {
+    let text = read_file(a[1])
+    let XT = load_tensor(a[2] + "/xte.npy", "int8", 2)
+    let YT = load_tensor(a[2] + "/yte.npy", "int64", 1)
+    print(format("test {} {}", C.correct(C.from_text(text), C.text_config(text), XT, YT), len(YT)))
+} else { if cmd == "check" {
+    let base = read_file(a[1])
+    let text = read_file(a[2])
+    let cfg = C.text_config(base)
+    let rc = C.text_config(text)
+    if rc[0] != cfg[0] || rc[1] != cfg[1] || rc[2] != cfg[2] || rc[3] != cfg[3] { panic("crowd_tool: config differs") }
+    let n = C.from_text(text)
+    print("ok")
+} else {
+    panic("crowd_tool: init | replay | merge | eval | check")
+} } } } }
