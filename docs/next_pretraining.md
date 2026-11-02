@@ -1666,6 +1666,24 @@ grown by 112.9M / 8192 to 233,509 steps (S32 unchanged at 6,104): to launch on i
 `stop=233509` in the launch lines above (tokens= for the S8 stage's schedule accordingly). Build record:
 docs/web_data.md "next-pile2b".
 
+### next-pile2c: + 59M tokens of conversational QA, code feedback and stacked instructions (2026-11-02)
+
+Why: refer is synthetic and UltraChat / OASST2 follow-ups only sometimes need the earlier turns; three real sources
+where they must. data/next-pile2c is next-pile2b unchanged (next-pile2b itself not touched) with four sources
+interleaved the same way: 2,173,379,786 train tokens.
+
+| source | train tokens | license | what |
+|---|---:|---|---|
+| `coqa_mt` | 2.7M | CC BY-SA 4.0 / Apache-2.0 passages | CoQA train, Wikipedia / literature / CNN passages only: the passage, then 10-20 questions that refer back ("Who was he?", "What did they do next?") |
+| `quac_mt` | 9.7M | CC BY-SA 4.0 | QuAC train: information-seeking dialogues over a Wikipedia section; unanswerable questions get an honest "The text doesn't say." (varied) |
+| `codefb_mt` | 35.0M | Apache-2.0, partly GPT-4 / GPT-3.5 generated | Code-Feedback: code refined over execution results and reviews, >= 2 user turns |
+| `smoltalk2_if` | 12.0M | Apache-2.0 (Qwen3 generated) | SmolTalk2 Multi-Turn IF: three stacked verifiable instructions, think traces stripped |
+
+Chat becomes 12.5 % of the run (next-pile2b: 10.1 %); long shares >= 8k 25.9 %, >= 32k 14.9 %. S8 grows by 59.4M /
+8192 to 240,761 windows (S32 unchanged at 6,104): `P=$R/data/next-pile2c`, `stop=240761`. The dev splits are held
+out as data/tasks/coqa_mt.jsonl (1,279 multi-turn questions, third turn or later), a direct measure of the
+refer-back behaviour. Build record: docs/web_data.md "next-pile2c".
+
 ## Mixture of experts, as a later growth step (not in the next model's first run)
 
 Each layer's FFN becomes E experts (triadic FFN cubes) and a router (a small int8 matrix) sends each token to the top

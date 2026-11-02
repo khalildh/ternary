@@ -786,7 +786,7 @@ def done_info(name, split):
 def rebuild_cmds(seed=0):
     p = "" if PILE == "b" else f" --pile {PILE}"
     m = "uv run python -m phase0.next_pile2_add" + p
-    return ([f"{m} tasks"] if PILE == "c" else []) + [
+    return ([f"uv run --with pyarrow python -m phase0.next_pile2_add{p} tasks"] if PILE == "c" else []) + [
         f"{m} seen", f"uv run --with pyarrow python -m phase0.next_pile2_add{p} text", f"{m} tokenize --workers 2",
         f"{m} splice" + (f" --seed {seed}" if seed else ""), f"{m} starts"]
 
