@@ -63,7 +63,8 @@ fn features(c: D.Corpus) -> tensor[int64, 2] {
 }
 
 # smooth=1 (the default): each utterance's features low-passed over time by [1, 2, 1] / 4 (the ends kept), which
-# takes the frame net's frame-to-frame jitter out (test normalized MSE 0.377 -> 0.362 at 3000 steps)
+# takes the frame net's frame-to-frame jitter out (test normalized MSE 0.377 -> 0.362 for a 3000-step H=256 net;
+# 0.1145 -> 0.1141 for the final H=512 one, docs/tts.md)
 let SMOOTH = opt("smooth", "1") != "0"
 
 fn smooth(f: tensor[int64, 2]) -> tensor[int64, 2] {

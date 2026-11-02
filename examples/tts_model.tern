@@ -41,15 +41,15 @@ let A0 = 2863311531                  # 2/3 * 2^32: density of nonzero trits at i
 
 fn rand_trits(r, c, seed) -> tensor[ptrit, 2] { return cast(steps(rand32([r, c], seed, 0), A0), "ptrit") }
 
-fn new_net(R, H, DF, O, L, seed) -> Net {
+fn new_net(R, H, DF, O, L, seed, frac) -> Net {   # frac: the trit update's accumulator fraction bits (0 or 5)
     let Ws: list[tensor[ptrit, 2]] = []
     for l in 1..L { push(Ws, rand_trits(H, H, seed + 10 * l)) }
     let T = rand_trits(R, H, seed + 1)
     let Wd = rand_trits(H, DF, seed + 2)
     let Wo = rand_trits(O, H, seed + 3)
-    let st: list[U.TState] = [U.state(T, seed + 4), U.state(Wd, seed + 5)]
-    for l in 0..len(Ws) { push(st, U.state(Ws[l], seed + 10 * l + 6)) }
-    push(st, U.state(Wo, seed + 7))
+    let st: list[U.TState] = [U.state_frac(T, seed + 4, frac), U.state_frac(Wd, seed + 5, frac)]
+    for l in 0..len(Ws) { push(st, U.state_frac(Ws[l], seed + 10 * l + 6, frac)) }
+    push(st, U.state_frac(Wo, seed + 7, frac))
     let sh = ints_zeros(5)
     sh[0] = R
     sh[1] = H
@@ -203,7 +203,7 @@ fn save_net(n: Net, path: str) {
 
 fn load_net(path: str) -> Net {
     let m = to_ints(load_tensor(path + ".stats.npy", "int64", 1))
-    let n = new_net(m[0], m[1], m[2], m[3], m[4], 1)
+    let n = new_net(m[0], m[1], m[2], m[3], m[4], 1, 0)
     assign(n.T, cast(load_tensor(path + ".T.npy", "trit", 2), "ptrit"))
     assign(n.Wd, cast(load_tensor(path + ".Wd.npy", "trit", 2), "ptrit"))
     for l in 0..len(n.Ws) { assign(n.Ws[l], cast(load_tensor(format("{}.W{}.npy", path, l + 1), "trit", 2), "ptrit")) }
