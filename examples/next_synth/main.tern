@@ -6,6 +6,7 @@
 #   main.tern passkey OUT BYTES SEED FILLER [LO HI]        a pass key planted in long filler text, asked at the end
 #   main.tern mqar OUT BYTES SEED FILLER [LO HI]           key-value lists, filler, then queries (MQAR-style)
 #   main.tern bookqa OUT BYTES SEED BOOKS [LO HI]          questions on what a long book passage said early on
+#   main.tern refer OUT BYTES SEED                         multi-turn chats whose follow-ups need an earlier turn
 #
 # FILLER / BOOKS: <|endoftext|>-separated text files. LO HI: the recall documents' length range in tokens (default
 # 1000 8000; 8000 32000 for data/next-pile2's 8k-32k recall). Prints one line of statistics (JSON).
@@ -15,6 +16,7 @@ import util
 import arith
 import search
 import recall
+import refer
 
 let argv = args()
 if len(argv) < 4 {
@@ -73,6 +75,16 @@ if mode == "selfcorrect" {
     util.flush(path, out)
     print(format("{{\"docs\": {}, \"bytes\": {}, \"kinds\": [{}, {}, {}]}}", counts[1], counts[0], stats[0], stats[1],
                  stats[2]))
+} else if mode == "refer" {
+    let stats = []
+    for k in 0..len(refer.FAMILIES) + 3 { push(stats, 0) }
+    while counts[0] < budget { add(refer.refer_doc(stats), out, counts) }
+    util.flush(path, out)
+    let fams = []
+    for k in 0..len(refer.FAMILIES) { push(fams, format("\"{}\": {}", refer.FAMILIES[k], stats[k])) }
+    let nf = len(refer.FAMILIES)
+    print(format("{{\"docs\": {}, \"bytes\": {}, \"families\": {{{}}}, \"distractors\": {}, \"meta\": {}, \"user_turns\": {}}}",
+                 counts[1], counts[0], join(fams, ", "), stats[nf], stats[nf + 1], stats[nf + 2]))
 } else {
     print("unknown mode " + mode)
     exit(2)

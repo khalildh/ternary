@@ -1,0 +1,442 @@
+# Refer-back dialogues (examples/next_synth/refer.tern): sentences, numbers, schedules and "another one".
+
+import util
+import refer_base as B
+from util import pick, chance, fmod, fdiv
+from refer_base import (
+    Pair, ri, turn, cap, casual, numw, num_any, and_list, upper, copy, index_of, without, plural_s, ORD, DAYS,
+)
+
+# ---------------------------------------------------------------- sentences
+
+# singular | plural
+let NOUNS = ["cat|cats", "dog|dogs", "fox|foxes", "child|children", "bird|birds", "horse|horses", "puppy|puppies",
+             "mouse|mice", "rabbit|rabbits", "girl|girls", "boy|boys", "farmer|farmers", "duck|ducks", "goat|goats",
+             "kitten|kittens", "squirrel|squirrels", "teacher|teachers", "sheep|sheep"]
+# present (one) | present (many) | past
+let VERBS = ["sleeps|sleep|slept", "sits|sit|sat", "runs|run|ran", "plays|play|played", "waits|wait|waited",
+             "rests|rest|rested", "hides|hide|hid", "naps|nap|napped", "jumps|jump|jumped", "walks|walk|walked",
+             "sings|sing|sang", "eats|eat|ate", "dances|dance|danced", "reads|read|read"]
+let PLACES = ["on the sofa", "under the table", "in the garden", "by the window", "near the river", "in the park",
+              "on the porch", "behind the barn", "in the kitchen", "under a tree", "on the hill", "by the fire"]
+let ADJS = ["small", "sleepy", "gray", "happy", "young", "curious", "tired", "little", "brown", "clever", "lazy",
+            "noisy", "busy", "old"]
+let WHEN = ["every morning", "all afternoon", "at night", "after lunch", "on Sundays", "in the rain"]
+
+type Sent = { adj: str, noun: int, verb: int, place: str, when: str, past: logic, many: logic }
+
+fn sent_text(s: Sent) -> str {
+    let nn = split(NOUNS[s.noun], "|")
+    let vv = split(VERBS[s.verb], "|")
+    let w = ["The"]
+    if s.adj != "" { push(w, s.adj) }
+    if s.many { push(w, nn[1]) } else { push(w, nn[0]) }
+    if s.past { push(w, vv[2]) } else if s.many { push(w, vv[1]) } else { push(w, vv[0]) }
+    push(w, s.place)
+    if s.when != "" { push(w, s.when) }
+    return join(w, " ") + "."
+}
+
+fn word_count(t: str) -> int { return len(split(t, " ")) }
+
+fn fam_sentence(budget: int, p: list[Pair]) -> int {
+    let s = Sent { adj: pick(ADJS), noun: ri(0, len(NOUNS) - 1), verb: ri(0, len(VERBS) - 1), place: pick(PLACES),
+                   when: "", past: false, many: false }
+    if chance(0.6) { s = Sent { when: pick(WHEN), ..s } }
+    let noun0 = split(NOUNS[s.noun], "|")[0]
+    let q = pick([format("Write a sentence about a {}.", noun0), format("Give me a simple sentence about a {}.", noun0),
+                  format("Can you write one short sentence with a {} in it?", noun0)])
+    let first = sent_text(s)
+    turn(p, q, pick(["", "Here's one: ", "Sure: "]) + first, "")
+    let nf = max(1, budget - 1)
+    for f in 0..nf {
+        let r = ri(0, 99)
+        if r < 18 {
+            if s.when != "" { s = Sent { when: "", ..s } } else if s.adj != "" { s = Sent { adj: "", ..s } }
+            turn(p, casual(pick(["Make it shorter.", "Shorter, please.", "Can you shorten it?"])),
+                 sent_text(s), "the sentence")
+        } else if r < 34 {
+            let k = ri(0, len(NOUNS) - 1)
+            while k == s.noun { k = ri(0, len(NOUNS) - 1) }
+            let nm = split(NOUNS[k], "|")[0]
+            let old = split(NOUNS[s.noun], "|")[0]
+            s = Sent { noun: k, ..s }
+            turn(p, casual(pick([format("Make it about a {} instead.", nm), format("Change the {} to a {}.", old, nm)])),
+                 sent_text(s), "the sentence")
+        } else if r < 46 {
+            s = Sent { past: s.past == false, ..s }
+            let q2 = pick(["Put it in the past tense.", "Now in the past tense.", "Rewrite it in the past tense."])
+            if s.past == false { q2 = pick(["Back to the present tense.", "Put it in the present tense again."]) }
+            turn(p, casual(q2), sent_text(s), "the sentence")
+        } else if r < 58 {
+            s = Sent { many: s.many == false, ..s }
+            let q2 = pick(["Make it plural.", "Make it about more than one."])
+            if s.many == false { q2 = "Make it singular again." }
+            turn(p, casual(q2), sent_text(s), "the sentence")
+        } else if r < 70 {
+            let t = sent_text(s)
+            turn(p, casual(pick(["How many words does it have?", "How many words is that?", "Count the words in it."])),
+                 pick([format("It has {} words.", word_count(t)), format("{} words.", cap(numw(word_count(t))))]), "the sentence")
+        } else if r < 78 {
+            turn(p, casual(pick(["Write it in all capital letters.", "Now in all caps."])), upper(sent_text(s)), "the sentence")
+        } else if r < 86 && s.adj == "" {
+            s = Sent { adj: pick(ADJS), ..s }
+            turn(p, casual(pick(["Add an adjective.", "Make it a bit more descriptive."])), sent_text(s), "the sentence")
+        } else if r < 92 {
+            turn(p, casual(pick(["What was the original sentence?", "What did the first version say?"])),
+                 pick(["It was: ", "The first version was: "]) + first, "")
+        } else {
+            turn(p, casual(pick(["What is the last word?", "Which word does it end with?"])),
+                 format("The last word is \"{}\".", last_word(sent_text(s))), "the sentence")
+        }
+    }
+    return 1
+}
+
+fn last_word(t: str) -> str {
+    let w = split(substr(t, 0, len(t) - 1), " ")
+    return w[len(w) - 1]
+}
+
+# ---------------------------------------------------------------- numbers
+
+fn fam_pick(budget: int, p: list[Pair]) -> int {
+    let hi = pick_int([10, 20, 50, 100])
+    let x = ri(1, hi)
+    let hist = [x]
+    if chance(0.6) {
+        turn(p, pick([format("Pick a number between 1 and {}.", hi), format("Choose a random number from 1 to {}.", hi),
+                      format("Think of a number up to {} and tell me.", hi)]),
+             pick([format("I'll pick {}.", x), format("{}.", x), format("How about {}?", x), format("Okay: {}.", x)]), "")
+    } else {
+        turn(p, pick([format("Let's start with the number {}.", x), format("My number is {}.", x)]),
+             pick([format("Okay, we start at {}.", x), format("Got it: {}.", x)]), "")
+    }
+    let nf = max(1, budget - 1)
+    for f in 0..nf {
+        let c = hist[len(hist) - 1]
+        let r = ri(0, 99)
+        if r < 14 {
+            push(hist, c * 2)
+            turn(p, casual(pick(["Double it.", "Now double that.", "Multiply it by two."])),
+                 pick([format("{} doubled is {}.", c, c * 2), format("{} x 2 = {}.", c, c * 2)]), "the number")
+        } else if r < 26 {
+            let k = ri(2, 30)
+            push(hist, c + k)
+            turn(p, casual(pick([format("Add {} to it.", k), format("Now add {}.", k), format("Plus {}.", k)])),
+                 format("{} + {} = {}.", c, k, c + k), "the number")
+        } else if r < 36 {
+            let k = ri(1, 20)
+            push(hist, c - k)
+            turn(p, casual(pick([format("Subtract {}.", k), format("Take away {}.", k), format("Now minus {}.", k)])),
+                 format("{} - {} = {}.", c, k, c - k), "the number")
+        } else if r < 44 && fmod(c, 2) == 0 && c != 0 {
+            push(hist, fdiv(c, 2))
+            turn(p, casual(pick(["Take half of it.", "Halve it.", "Divide it by two."])),
+                 format("Half of {} is {}.", c, fdiv(c, 2)), "the number")
+        } else if r < 52 {
+            let k = ri(3, 9)
+            push(hist, c * k)
+            turn(p, casual(pick([format("Multiply it by {}.", k), format("Times {}.", k)])),
+                 format("{} x {} = {}.", c, k, c * k), "the number")
+        } else if r < 62 {
+            turn(p, casual(pick(["What number did we start with?", "What was the first number?", "What did you pick at the start?"])),
+                 pick([format("We started with {}.", hist[0]), format("The first number was {}.", hist[0])]), "")
+        } else if r < 70 && len(hist) >= 2 {
+            let prev = hist[len(hist) - 2]
+            pop(hist)
+            turn(p, casual(pick(["Undo that.", "Go back one step.", "Undo the last step."])),
+                 format("Okay, back to {}.", prev), "the number")
+        } else if r < 78 {
+            let par = "odd"
+            if fmod(c, 2) == 0 { par = "even" }
+            turn(p, casual(pick(["Is it even or odd?", "Is the number even?"])), format("{} is {}.", c, par), "the number")
+        } else if r < 86 && len(hist) >= 2 {
+            push(hist, c + hist[0])
+            turn(p, casual(pick(["Add the starting number to it.", "Now add the number we started with."])),
+                 format("{} + {} = {}.", c, hist[0], c + hist[0]), "the number")
+        } else if r < 93 && len(hist) >= 3 {
+            let steps = []
+            for v in hist { push(steps, str(v)) }
+            turn(p, casual(pick(["What numbers have we had so far?", "List every number we've had."])),
+                 join(steps, ", then ") + ".", "the number")
+        } else {
+            turn(p, casual(pick(["What is the number now?", "Where are we now?"])),
+                 pick([format("We're at {}.", c), format("It's {}.", c)]), "the number")
+        }
+    }
+    return 1
+}
+
+fn pick_int(l: list[int]) -> int { return l[ri(0, len(l) - 1)] }
+
+let SPEND = ["groceries", "a jacket", "a train ticket", "concert tickets", "books", "a gift", "dinner", "gas",
+             "a haircut", "shoes", "a lamp", "phone credit", "a museum pass", "coffee"]
+
+fn fam_budget(budget: int, p: list[Pair]) -> int {
+    let total = ri(10, 60) * 10
+    let things = copy(SPEND)
+    shuffle(things)
+    let spent = [ri(1, fdiv(total, 3))]
+    let what = [things[0]]
+    let goal = pick(["this week", "this month", "my trip", "the weekend"])
+    let q = format("My budget for {} is ${}. I already spent ${} on {}.", goal, total, spent[0], what[0])
+    if chance(0.5) { q = format("I have ${} for {} and I've spent ${} on {} so far.", total, goal, spent[0], what[0]) }
+    turn(p, q, pick(["Got it.", "Okay, noted.", format("Okay: ${} left.", total - spent[0])]), "")
+    let nf = max(1, budget - 1)
+    for f in 0..nf {
+        let used = sum(spent)
+        let r = ri(0, 99)
+        if r < 30 && used < total && len(what) < len(things) {
+            let x = ri(1, max(1, fdiv(total - used, 2)))
+            let w = things[len(what)]
+            push(spent, x)
+            push(what, w)
+            turn(p, casual(pick([format("I just spent ${} on {}. How much is left?", x, w),
+                                 format("Then ${} for {}. What do I have left now?", x, w)])),
+                 format("You have ${} left (${} - ${}).", total - used - x, total, used + x), "my budget")
+        } else if r < 50 {
+            turn(p, casual(pick(["How much do I have left?", "What's left in my budget?"])),
+                 format("You have ${} left.", total - used), "my budget")
+        } else if r < 64 {
+            turn(p, casual(pick(["How much have I spent in total?", "What have I spent so far?"])),
+                 format("You've spent ${} so far.", used), "my budget")
+        } else if r < 76 && len(what) >= 2 {
+            let b = 0
+            for i in 0..len(spent) {
+                if spent[i] > spent[b] { b = i }
+            }
+            let ties = 0
+            for v in spent {
+                if v == spent[b] { ties = ties + 1 }
+            }
+            if ties == 1 {
+                turn(p, casual(pick(["What did I spend the most on?", "What was my biggest expense?"])),
+                     format("{}: ${}.", cap(what[b]), spent[b]), "my budget")
+            } else {
+                turn(p, casual("What did I spend the most on?"),
+                     format("Several things tied at ${}.", spent[b]), "my budget")
+            }
+        } else if r < 88 {
+            let k = ri(0, len(what) - 1)
+            turn(p, casual(pick([format("How much did the {} cost?", strip_article(what[k])),
+                                 format("How much did I spend on {}?", what[k])])),
+                 format("${}.", spent[k]), "my budget")
+        } else {
+            turn(p, casual(pick(["What was my budget again?", "Remind me of my budget."])),
+                 format("Your budget for {} is ${}.", goal, total), "")
+        }
+    }
+    return 1
+}
+
+fn strip_article(w: str) -> str {
+    if starts_with(w, "a ") { return substr(w, 2, len(w)) }
+    return w
+}
+
+# a week's tally: amounts on days, then the total, the most, the average, a difference
+let TALLY = ["ran|km|kilometers", "read|pages|pages", "studied|hours|hours", "walked|miles|miles",
+             "did|push-ups|push-ups", "swam|laps|laps"]
+
+fn fam_tally(budget: int, p: list[Pair]) -> int {
+    let t = split(pick(TALLY), "|")
+    let nd = ri(3, 4)
+    let order = [0, 1, 2, 3, 4, 5, 6]
+    shuffle(order)
+    let ds = order[0..nd]
+    sort(ds)
+    let vs = []
+    let lo = 2
+    let hi = 15
+    if t[1] == "pages" || t[1] == "push-ups" {
+        lo = 10
+        hi = 80
+    }
+    for d in ds { push(vs, ri(lo, hi)) }
+    let parts = []
+    for i in 0..nd { push(parts, format("{} {} on {}", vs[i], t[1], DAYS[ds[i]])) }
+    turn(p, format("This week I {} {}.", t[0], and_list(parts)),
+         pick(["Nice work!", "That's a good week.", "Great, thanks for sharing."]), "")
+    let nf = max(1, budget - 1)
+    for f in 0..nf {
+        let r = ri(0, 99)
+        if r < 25 {
+            turn(p, casual(pick([format("How many {} is that in total?", t[2]), "What's my total for the week?"])),
+                 format("{} {} in total.", sum(vs), t[1]), "my week")
+        } else if r < 45 {
+            let b = 0
+            for i in 0..nd {
+                if vs[i] > vs[b] { b = i }
+            }
+            let best = []
+            for i in 0..nd {
+                if vs[i] == vs[b] { push(best, DAYS[ds[i]]) }
+            }
+            turn(p, casual(pick(["Which day did I do the most?", "On which day was it highest?"])),
+                 format("{} ({} {}).", and_list(best), vs[b], t[1]), "my week")
+        } else if r < 60 {
+            let tot = sum(vs)
+            let avg = str(fdiv(tot, nd))
+            if fmod(tot, nd) != 0 {
+                let tenths = fdiv(tot * 10 + fdiv(nd, 2), nd)
+                avg = format("about {}.{}", fdiv(tenths, 10), fmod(tenths, 10))
+            }
+            turn(p, casual(pick(["What was my average per day?", "What's the average?"])),
+                 format("{} divided by {} days is {} {} per day.", tot, nd, avg, t[1]), "my week")
+        } else if r < 80 {
+            let i = ri(0, nd - 1)
+            let j = ri(0, nd - 1)
+            while j == i { j = ri(0, nd - 1) }
+            let d = vs[j] - vs[i]
+            let ans = format("{} {} more on {} than on {}.", d, t[1], DAYS[ds[j]], DAYS[ds[i]])
+            if d < 0 { ans = format("{} {} fewer on {} than on {}.", 0 - d, t[1], DAYS[ds[j]], DAYS[ds[i]]) }
+            if d == 0 { ans = format("The same: {} {} on both days.", vs[i], t[1]) }
+            turn(p, casual(format("How many more {} did I do on {} than on {}?", t[1], DAYS[ds[j]], DAYS[ds[i]])), ans,
+                 "my week")
+        } else {
+            let i = ri(0, nd - 1)
+            turn(p, casual(format(pick(["How much did I do on {}?", "And on {}?"]), DAYS[ds[i]])),
+                 format("{} {} on {}.", vs[i], t[1], DAYS[ds[i]]), "my week")
+        }
+    }
+    return 1
+}
+
+# ---------------------------------------------------------------- schedule
+
+let EVENTS = ["dentist appointment", "team meeting", "yoga class", "piano lesson", "haircut", "job interview",
+              "doctor's appointment", "book club", "parent-teacher meeting", "gym session", "language class",
+              "car service"]
+let TIMES = ["8 am", "9 am", "9:30 am", "10 am", "11:15 am", "noon", "1 pm", "2 pm", "3:30 pm", "4 pm", "5:45 pm",
+             "6 pm", "7 pm"]
+
+fn fam_schedule(budget: int, p: list[Pair]) -> int {
+    let ev = copy(EVENTS)
+    shuffle(ev)
+    let n = ri(2, 4)
+    let names = ev[0..n]
+    let days = []
+    let times = []
+    for i in 0..n {
+        push(days, ri(0, 4))
+        push(times, pick(TIMES))
+    }
+    let parts = []
+    for i in 0..n { push(parts, format("a {} on {} at {}", names[i], DAYS[days[i]], times[i])) }
+    turn(p, pick([format("This week I have {}.", and_list(parts)),
+                  format("Can you keep track of my week? I have {}.", and_list(parts))]),
+         pick(["Got it, I'll keep track.", "Noted.", format("Okay: {} things this week.", numw(n))]), "")
+    let nf = max(1, budget - 1)
+    for f in 0..nf {
+        let r = ri(0, 99)
+        let m = len(names)
+        if r < 30 && m > 0 {
+            let k = ri(0, m - 1)
+            turn(p, casual(pick([format("When is my {}?", names[k]), format("What day is the {}?", names[k])])),
+                 format("Your {} is on {} at {}.", names[k], DAYS[days[k]], times[k]), "my week")
+        } else if r < 50 {
+            let d = ri(0, 6)
+            if m > 0 && chance(0.7) { d = days[ri(0, m - 1)] }
+            let on = []
+            for i in 0..m {
+                if days[i] == d { push(on, format("the {} at {}", names[i], times[i])) }
+            }
+            let ans = format("Nothing: {} is free.", DAYS[d])
+            if len(on) > 0 { ans = format("On {} you have {}.", DAYS[d], and_list(on)) }
+            turn(p, casual(pick([format("What do I have on {}?", DAYS[d]), format("Am I busy on {}?", DAYS[d])])), ans,
+                 "my week")
+        } else if r < 65 && m > 0 {
+            let k = ri(0, m - 1)
+            let d = ri(0, 6)
+            while d == days[k] { d = ri(0, 6) }
+            days[k] = d
+            turn(p, casual(format(pick(["Move the {} to {}.", "The {} moved to {}."]), names[k], DAYS[d])),
+                 format("Done: your {} is now on {} at {}.", names[k], DAYS[d], times[k]), "my week")
+        } else if r < 75 && m > 1 {
+            let k = ri(0, m - 1)
+            let x = names[k]
+            let nn = []
+            let nd = []
+            let nt = []
+            for i in 0..m {
+                if i != k {
+                    push(nn, names[i])
+                    push(nd, days[i])
+                    push(nt, times[i])
+                }
+            }
+            names = nn
+            days = nd
+            times = nt
+            turn(p, casual(format(pick(["Cancel the {}.", "The {} is cancelled."]), x)),
+                 format("Okay, I've removed the {}. You have {} left this week.", x,
+                        plural_s(len(names), "thing", "things")), "my week")
+        } else if r < 88 {
+            turn(p, casual(pick(["How many things do I have this week?", "How many appointments is that?"])),
+                 format("{}: {}.", plural_s(m, "thing", "things"), and_list(names)), "my week")
+        } else {
+            let k = ri(0, m - 1)
+            turn(p, casual(format("What time is the {}?", names[k])), format("At {}.", times[k]), "my week")
+        }
+    }
+    return 1
+}
+
+# ---------------------------------------------------------------- another one: rhymes and synonyms
+
+let RHYMES = ["cat|hat,bat,mat,rat,flat,chat,spat,that", "day|play,say,way,stay,gray,pay,clay,tray,bay",
+              "light|night,bright,kite,white,sight,flight,right,bite", "tree|bee,sea,free,key,knee,tea,three,see",
+              "cake|lake,make,bake,snake,take,wake,shake,flake", "moon|spoon,tune,soon,June,noon,balloon,dune",
+              "star|car,far,jar,bar,guitar,tar,scar", "rain|train,plain,chain,brain,lane,crane,grain",
+              "bell|shell,well,tell,smell,spell,yell,sell", "fun|sun,run,bun,done,one,ton,won",
+              "boat|coat,goat,note,float,throat,vote,wrote", "sing|ring,king,wing,thing,spring,swing,bring"]
+let SYNONYMS = ["happy|joyful,cheerful,glad,content,delighted,pleased,merry",
+                "big|large,huge,enormous,giant,vast,massive", "small|tiny,little,miniature,petite,compact",
+                "fast|quick,rapid,speedy,swift,brisk", "smart|clever,intelligent,bright,wise,sharp,brilliant",
+                "sad|unhappy,gloomy,sorrowful,miserable,glum", "angry|furious,mad,irate,annoyed,cross",
+                "cold|chilly,freezing,icy,frosty,frigid", "beautiful|pretty,lovely,gorgeous,stunning,attractive",
+                "tired|exhausted,sleepy,weary,drained,fatigued"]
+
+fn quoted(x: str) -> str { return "\"" + x + "\"" }
+
+fn fam_another(budget: int, p: list[Pair]) -> int {
+    let rh = chance(0.5)
+    let row = split(pick(RHYMES), "|")
+    if rh == false { row = split(pick(SYNONYMS), "|") }
+    let w = row[0]
+    let pool = split(row[1], ",")
+    shuffle(pool)
+    let given = [pool[0]]
+    let q = pick([format("Give me a word that rhymes with {}.", quoted(w)), format("What rhymes with {}?", w)])
+    if rh == false { q = pick([format("Give me a synonym for {}.", quoted(w)), format("What's another word for {}?", w)]) }
+    turn(p, q, pick([quoted(pool[0]) + ".", format("How about {}?", quoted(pool[0])), cap(pool[0]) + "."]), "")
+    let nf = max(1, budget - 1)
+    for f in 0..nf {
+        let r = ri(0, 99)
+        if r < 55 && len(given) < len(pool) {
+            let x = pool[len(given)]
+            push(given, x)
+            turn(p, casual(pick(["Another one.", "Give me another.", "One more?", "Another one, please.", "And another?"])),
+                 pick([quoted(x) + ".", format("Sure: {}.", quoted(x)), format("How about {}?", quoted(x))]), "-")
+        } else if r < 68 && len(given) + 2 <= len(pool) {
+            let a = pool[len(given)]
+            let b = pool[len(given) + 1]
+            push(given, a)
+            push(given, b)
+            turn(p, casual(pick(["Give me two more.", "Two more, please."])), format("{} and {}.", quoted(a), quoted(b)), "-")
+        } else if r < 80 {
+            let ql = []
+            for x in given { push(ql, quoted(x)) }
+            turn(p, casual(pick(["List all the ones you've given me so far.", "Which words have you given me so far?"])),
+                 and_list(ql) + ".", "")
+        } else if r < 90 {
+            turn(p, casual(pick(["What was the first one you gave me?", "Which word did you give me first?"])),
+                 format("The first one was {}.", quoted(given[0])), "")
+        } else {
+            turn(p, casual(pick(["How many have you given me?", "How many words is that so far?"])),
+                 format("{} so far.", cap(numw(len(given)))), "")
+        }
+    }
+    return 1
+}
