@@ -106,19 +106,55 @@ void rt_matmul_gpu_many(const trits_t **w, const ints_t **x, ints_t **y, int n) 
 }
 
 // the kernels a caller tries before its CPU path: 0 or -1 is "not done", as without a Metal device
-int rt_take_wsum_gpu(void) { return 0; }
-int rt_scatter_wadd_gpu(void) { return 0; }
-int rt_gemm_gpu(void) { return 0; }
-void rt_gemm_gpu_guarded(void) { rt_error("gemm: no Metal GPU available"); }
-int rt_iattn_gpu(void) { return 0; }
-int rt_ihead_gpu(void) { return 0; }
-int rt_head_bwd_gpu(void) { return -1; }
-int rt_tensor_mm_gpu(void) { return 0; }
-int rt_tmm_gpu(void) { return -1; }
-int rt_i8mm_gpu(void) { return -1; }
-int rt_bl_res_gpu(void) { return -1; }
-int rt_bl_glu_gpu(void) { return -1; }
-int rt_bl_bwd_gpu(void) { return -1; }
+// The GPU entry points' stubs have their real prototypes (the callers' declarations): an indirect or mismatched call
+// traps in WebAssembly (tern/rt_wasm.c), where a definition's type must match its callers'.
+
+int rt_take_wsum_gpu(const void *tab, int64_t es, int64_t R, const int64_t *idx, const int64_t *w, int64_t B, int64_t K,
+                     int64_t N, int64_t *out) {
+    return 0;
+}
+int rt_scatter_wadd_gpu(void *o, int64_t es, int64_t R, const int64_t *rows, const int64_t *start, const int64_t *pair,
+                        int64_t U, const int64_t *w, const int64_t *src, int64_t B, int64_t K, int64_t N, int64_t lo,
+                        int64_t hi) {
+    return 0;
+}
+int rt_gemm_gpu(const void *jobs, int n) {
+    return 0;
+}
+void rt_gemm_gpu_guarded(const void *jobs, int n) {
+    rt_error("gemm: no Metal GPU available");
+}
+int rt_iattn_gpu(const int64_t *Q, const int64_t *K, const int64_t *V, const int64_t *dO, int64_t B, int64_t T, int64_t D,
+                 int64_t H, int64_t isq, int64_t *out, int64_t *mx, int64_t *sum, int64_t *dK, int64_t *dV, int64_t *nsat) {
+    return 0;
+}
+int rt_ihead_gpu(const int64_t *Q, const int8_t *E, const int64_t *Es, const int64_t *a, int64_t N, int64_t V, int64_t D,
+                 int64_t *logits, const int64_t *tg, int64_t *loss, int64_t *lmx, int64_t *lsum, int64_t *dl) {
+    return 0;
+}
+int rt_head_bwd_gpu(const void *jobs, int n) {
+    return -1;
+}
+int rt_tensor_mm_gpu(const void *j) {
+    return 0;
+}
+int rt_tmm_gpu(const void *w, const int64_t *x, int64_t T, int trans, int lo, int64_t *y, const void *rs) {
+    return -1;
+}
+int rt_i8mm_gpu(const int64_t *E, const int64_t *X, int64_t T, int64_t out, int64_t in, int64_t *dw) {
+    return -1;
+}
+int rt_bl_res_gpu(const void *w, const int64_t *x, int64_t T, const void *rs, const int64_t *res, int64_t *y) {
+    return -1;
+}
+int rt_bl_glu_gpu(const void *wg, const void *wu, const int64_t *x, int64_t T, const void *rsg, const void *rsu,
+                  const int64_t *tab, int64_t shift, int64_t *gate, int64_t *up, int64_t *g) {
+    return -1;
+}
+int rt_bl_bwd_gpu(const void *w, const int64_t *dy, const int64_t *ha, const int64_t *hq, int64_t T, int64_t ws,
+                  uint32_t key_dx, uint32_t key_dw, const int64_t *prev, int64_t *dx, int64_t *dW, int64_t *nsat) {
+    return -1;
+}
 
 static void check_int8(const char *what, const ints_t *x) {
     int64_t bad = 0;
@@ -228,14 +264,33 @@ int rt_batch_op(uint32_t b0, const char *m0, uint32_t b1, const char *m1, uint32
 }
 void rt_batch_prof_name(const char *name) { (void)name; }
 static void no_batch(void) { rt_error("gpu batch: no Metal GPU available"); }
-void rt_bq_check(void) { no_batch(); }
-void rt_bq_ew(void) { no_batch(); }
-void rt_bq_rope(void) { no_batch(); }
-void rt_bq_norm(void) { no_batch(); }
-void rt_bq_norm_bwd(void) { no_batch(); }
-void rt_bq_dot(void) { no_batch(); }
-void rt_bq_tu_stats(void) { no_batch(); }
-void rt_bq_tu_update(void) { no_batch(); }
+void rt_bq_check(const int64_t *src, int64_t n, int64_t mul, int64_t lo, int64_t hi, uint32_t bit) {
+    no_batch();
+}
+void rt_bq_ew(int op, const int64_t *a, const int64_t *b, const int64_t *c, int64_t c_n, int64_t *y, int64_t *y2, int64_t n,
+              int64_t s1, int64_t s2) {
+    no_batch();
+}
+void rt_bq_rope(const int64_t *x, const int64_t *tab, int64_t tab_n, int64_t *y, int64_t n, int64_t D, int64_t T, int64_t hd,
+                int64_t half, int bwd) {
+    no_batch();
+}
+void rt_bq_norm(const int64_t *x, const int64_t *g, int64_t *q, int64_t *a, int64_t *rms, int64_t rows, int64_t n) {
+    no_batch();
+}
+void rt_bq_norm_bwd(const int64_t *x, const int64_t *g, const int64_t *dy, int64_t *dx, int64_t *dg, int64_t rows, int64_t n) {
+    no_batch();
+}
+void rt_bq_dot(const int64_t *a, const int64_t *b, int64_t n, int64_t shift, int64_t *dst, int64_t dst_n, int64_t k) {
+    no_batch();
+}
+void rt_bq_tu_stats(const int64_t *G, int64_t n) {
+    no_batch();
+}
+void rt_bq_tu_update(uint8_t *idx, int64_t idx_n, int8_t *acc, int64_t acc_n, const int64_t *G, int64_t rows, int64_t cols,
+                     int64_t groups, int64_t K, int64_t S, uint32_t key, int32_t decay, int rowmajor, int frac) {
+    no_batch();
+}
 
 // ---- tern/rt_gpu_lang.m: `gpu parallel for` on the CPU (`gpu kernel` launches and rt_gpu_available: tern/rt_cuda.c)
 
@@ -254,4 +309,7 @@ int64_t rt_gpu_par_reduce(const char *desc, int64_t *ctx, par_value fn, int64_t 
     return rt_par_reduce_cpu(fn, ctx, lo, hi, op);
 }
 
-int64_t rt_t_gpu_fused(void) { return 0; }  // the CPU runs the fused pass
+int64_t rt_t_gpu_fused(const int64_t *prog, const int64_t *outs, int64_t n_out, const void *const *in, void *const *out,
+                       const int64_t *shape, int64_t rank) {
+    return 0;  // the CPU runs the fused pass
+}

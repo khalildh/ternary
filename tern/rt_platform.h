@@ -52,6 +52,19 @@ static inline void rt_random_buf(void *buf, size_t n) { arc4random_buf(buf, n); 
 
 int pthread_getattr_np(pthread_t, pthread_attr_t *);  // (glibc declares it only with _GNU_SOURCE)
 
+#ifdef __EMSCRIPTEN__
+// WebAssembly (docs/wasm.md): one thread, the Linux services below otherwise. The stack is Emscripten's
+// shadow stack in linear memory, which compiled tern code shares (tern/wasm.py).
+#include <emscripten/stack.h>
+static inline char *rt_stack_hi(pthread_t t) {
+    (void)t;
+    return (char *)emscripten_stack_get_base();
+}
+static inline size_t rt_stack_size(pthread_t t) {
+    (void)t;
+    return emscripten_stack_get_base() - emscripten_stack_get_end();
+}
+#else
 static inline void rt_platform_attr(pthread_t t, char **lo, size_t *size) {
     pthread_attr_t a;
     *lo = NULL, *size = 0;
@@ -72,6 +85,7 @@ static inline size_t rt_stack_size(pthread_t t) {
     rt_platform_attr(t, &lo, &n);
     return n;
 }
+#endif
 
 static inline int64_t rt_now_ns(void) {
     struct timespec ts;
@@ -80,6 +94,9 @@ static inline int64_t rt_now_ns(void) {
 }
 
 static inline int rt_default_threads(void) {
+#ifdef __EMSCRIPTEN__
+    return 1;  // (no threads: every parallel loop and kernel runs on the caller)
+#endif
     long c = sysconf(_SC_NPROCESSORS_ONLN);
     return c > 0 ? (int)c : 1;
 }

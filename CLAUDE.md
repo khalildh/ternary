@@ -13,7 +13,8 @@ ternary-weight LLMs, on Apple Silicon. Background and goals: `ternary_project_br
   CPU / Metal), `rt_ffi.c`, `rt_metal.m` (GPU kernels' host functions), `rt_gpu_batch.m` (GPU batches),
   `rt_tensor_gpu.c` (`tgpu_*`: the GPU kernels on tensors), `rt_train.c`, `rt_int.c` (decode forward),
   `rt_int_step.c` / `rt_int_params.c` (trainer support), `rt_dp.c` (model and training kernels), `rt_x86.c` + `x86.py`
-  (the x86-64 target: the compilers' ARM64 assembly translated, `docs/linux.md`); Python
+  (the x86-64 target: the compilers' ARM64 assembly translated, `docs/linux.md`), `rt_wasm.c` + `wasm.py` (WebAssembly,
+  wasm64 via Emscripten: the runtime builds and runs; the translator is next, `docs/wasm.md`); Python
   counterparts `stdlib.py`, `tasks.py`, `parallel.py`,
   `msl.py`, `ffi.py`, `modules.py` (imports), `datatypes.py` (user types), `maps.py`, `numbers.py`, `tvec.py`, `tensors.py`,
   `tensor.py` + `tensor_types.py` + `rt_tensor.c` (`tensor[dtype, rank]`),

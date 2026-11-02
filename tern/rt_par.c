@@ -185,6 +185,17 @@ static uint64_t chunk_count(uint64_t n) {
 
 typedef int64_t (*par_value)(int64_t *ctx, int64_t i);
 
+// A loop body or value (a translated tern function) called from C: on WebAssembly through the trampoline
+// (tern/rt_wasm.c: an indirect call needs the callee's exact type), elsewhere directly.
+#if defined(__wasm__)
+int64_t rt_wasm_call(const void *fn, int64_t a, int64_t b);
+#define CALL_BODY(f, ctx, i) ((void)rt_wasm_call((const void *)(f), (int64_t)(ctx), (i)))
+#define CALL_VALUE(f, ctx, i) rt_wasm_call((const void *)(f), (int64_t)(ctx), (i))
+#else
+#define CALL_BODY(f, ctx, i) (f)((ctx), (i))
+#define CALL_VALUE(f, ctx, i) (f)((ctx), (i))
+#endif
+
 // One parallel loop: iterations lo .. lo + n - 1 in `chunks` contiguous chunks (the first `extra` one longer).
 typedef struct {
     par_body body;
@@ -199,7 +210,7 @@ static void run_chunk(void *p, size_t c) {
     uint64_t end = start + j->size + (c < j->extra);
     rt_thread_overflow_guard();  // a worker thread: recursion in the body may overflow (tern/rt.c)
     par_depth++;
-    for (uint64_t k = start; k < end; k++) j->body(j->ctx, j->lo + (int64_t)k);
+    for (uint64_t k = start; k < end; k++) CALL_BODY(j->body, j->ctx, j->lo + (int64_t)k);
     par_depth--;
 }
 
@@ -208,7 +219,7 @@ void rt_par_run_cpu(par_body fn, int64_t *ctx, int64_t lo, int64_t hi) {
     uint64_t n = (uint64_t)hi - (uint64_t)lo;
     if (n == 1 || rt_par_mode() == 1 || par_depth) {
         par_depth++;
-        for (int64_t i = lo; i < hi; i++) fn(ctx, i);
+        for (int64_t i = lo; i < hi; i++) CALL_BODY(fn, ctx, i);
         par_depth--;
         return;
     }
@@ -231,8 +242,8 @@ static void reduce_chunk(void *p, size_t c) {
     uint64_t end = start + j->size + (c < j->extra);
     rt_thread_overflow_guard();
     par_depth++;
-    int64_t acc = j->value(j->ctx, j->lo + (int64_t)start);
-    for (uint64_t k = start + 1; k < end; k++) acc = rt_par_combine(j->op, acc, j->value(j->ctx, j->lo + (int64_t)k));
+    int64_t acc = CALL_VALUE(j->value, j->ctx, j->lo + (int64_t)start);
+    for (uint64_t k = start + 1; k < end; k++) acc = rt_par_combine(j->op, acc, CALL_VALUE(j->value, j->ctx, j->lo + (int64_t)k));
     par_depth--;
     j->part[c] = acc;
 }
@@ -255,8 +266,8 @@ int64_t rt_par_reduce_cpu(par_value fn, int64_t *ctx, int64_t lo, int64_t hi, in
     uint64_t n = (uint64_t)hi - (uint64_t)lo;
     if (n == 1 || rt_par_mode() == 1 || par_depth) {
         par_depth++;
-        int64_t acc = fn(ctx, lo);
-        for (int64_t i = lo + 1; i < hi; i++) acc = rt_par_combine(op, acc, fn(ctx, i));
+        int64_t acc = CALL_VALUE(fn, ctx, lo);
+        for (int64_t i = lo + 1; i < hi; i++) acc = rt_par_combine(op, acc, CALL_VALUE(fn, ctx, i));
         par_depth--;
         return acc;
     }
