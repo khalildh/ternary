@@ -291,6 +291,43 @@ uv run python -m tern.compiler examples/long_starts.tern -o build/long_starts
   5.4 GB raw/ (2.3 GB of it stack-edu's uncompressed prefixes). Memory: the converters ~0.6 GB per worker; build
   peaks at 14 GB RSS, most of it the memory-mapped token files (91 s).
 
+### next-pile2b (`data/next-pile2b`, built 2026-11-02)
+
+next-pile2 plus 112.9M tokens of multi-turn chat whose follow-ups depend on earlier turns (docs/next_pretraining.md
+"next-pile2b": why, the generator's families). 2,113,968,845 train tokens (2,042M trained targets), 2,421,606
+documents. next-pile2's documents, masks and docsrc entries are byte for byte unchanged and in their order (checked:
+the concatenation of next-pile2-labelled documents hashes equal to next-pile2's train.bin and train.mask.bin); the new
+ones sit at seeded random positions (`mix_data.interleave`: each decile of the run holds 10.0 ± 0.1 % of each new
+source). Same layout as next-pile2: `docsrc.txt` keeps next-pile2's 44 names and adds `ultrachat_mt`, `oasst2_mt`,
+`refer`; valid: next-pile2's files copied, plus `valid_<new source>.bin` (~0.2M tokens each); `long_docs.npy`
+recomputed (>= 4k); `s8_starts.npy` (233,509 = 219,727 + 112.9M / 8192 windows) and `s32_starts.npy` (6,104) from
+`long_starts` with next-pile2's seeds and shares (`rebuild.sh`); none starts inside a recall document.
+
+```sh
+uv run python -m phase0.next_pile2_add seen          # work/seen.npz: 238k next-pile2 chat documents decoded (34 s)
+uv run --with pyarrow python -m phase0.next_pile2_add text      # UltraChat, OASST2, refer.tern (~80 s)
+uv run python -m phase0.next_pile2_add tokenize --workers 2     # (~15 s)
+uv run python -m phase0.next_pile2_add splice        # 14 s, 0.85 GB peak RSS (base ranges copied with plain reads)
+uv run python -m phase0.next_pile2_add starts        # long_starts s8 / s32 (85 s)
+```
+
+- **Dedupe:** UltraChat by a hash of the first user message's letters and digits (lower case) against every chat
+  document of next-pile2 (sources chat, chatraw, replay:chat, replay:pile, and valid / valid_chat / valid_chatraw,
+  decoded with the tokenizer): 4 dropped (train_sft shards 1-2 were read first and sufficed; shard 0 is where
+  pile-v5 and chatraw drew from). OASST2 by the same hash of the whole thread: 591 dropped (pile-v5's best paths),
+  130 exact within-source duplicates. The evaluation filter of next-pile2 (13-word sequences of data/tasks) dropped
+  none.
+- **UltraChat:** 77,281 conversations of >= 2 user turns written (5 single-turn, 2 over 24k characters dropped),
+  70,086 picked (80.0M tokens, 5.1 bytes / token); 78 % of their tokens are trained targets.
+- **OASST2:** 30,110 threads (every root-to-leaf path, assistant replies in rank order, <= 8 per tree; en, es, fr,
+  de, pt, pt-BR, it; deleted and review-failed messages left out; cut after the last assistant turn, >= 2 user turns),
+  28,875 kept: 12.9M tokens, all of them (the 10-20M target's low end: a thread shares its first turns with its tree's
+  other paths, so more paths per tree would mostly repeat text).
+- **refer:** 231,133 dialogues generated (seed 110; 96 MB, 4.45 bytes / token), 214,369 picked (20.0M tokens);
+  49 % of their tokens are trained targets.
+- **Code:** `phase0/next_pile2_add.py`; tests in tests/test_next_pile2_add.py (the generator's answers recomputed,
+  its template variety, compiled = interpreted; the splice on a tiny pile; the OASST2 thread builder).
+
 ## Training on a corpus
 
 Every trainer takes `--corpus NAME` (default: `$TERN_CORPUS`, else `tinystories`), reads its token files and takes

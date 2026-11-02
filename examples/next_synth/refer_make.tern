@@ -1,0 +1,483 @@
+# Refer-back dialogues (examples/next_synth/refer.tern): lists (the assistant's and the user's), code and sentences
+# that later turns refer to and change.
+
+import util
+import refer_base as B
+from util import pick, chance, fmod
+from refer_base import (
+    Pair, ri, turn, cap, casual, numw, num_any, and_list, upper, copy, index_of, without, reversed, plural_s, ORD,
+)
+
+# ---------------------------------------------------------------- the assistant's list
+
+# category (plural) | its items
+let CATS = [
+    "fruits|apple,banana,mango,cherry,pear,plum,kiwi,peach,grape,lemon,orange,papaya,apricot,fig,melon,lime,guava,pineapple",
+    "animals|lion,zebra,otter,eagle,giraffe,dolphin,wolf,rabbit,panda,koala,tiger,camel,owl,beaver,moose,penguin,hedgehog,fox",
+    "vegetables|carrot,broccoli,spinach,onion,potato,cabbage,celery,zucchini,lettuce,beet,radish,leek,kale,cucumber,cauliflower,garlic",
+    "colors|red,blue,green,yellow,purple,orange,black,white,pink,brown,gray,teal,violet,indigo,maroon,beige",
+    "sports|tennis,soccer,basketball,cricket,rugby,golf,hockey,volleyball,baseball,badminton,boxing,cycling,rowing,fencing,archery",
+    "musical instruments|piano,violin,guitar,flute,drums,cello,trumpet,harp,clarinet,saxophone,ukulele,oboe,banjo,accordion,trombone",
+    "programming languages|Python,Java,Rust,Go,C,Ruby,Kotlin,Swift,Haskell,JavaScript,TypeScript,Lua,Perl,Scala,Julia,Elixir",
+    "birds|robin,sparrow,crow,parrot,owl,heron,pelican,falcon,swan,pigeon,flamingo,magpie,finch,eagle,toucan,wren",
+    "flowers|rose,tulip,daisy,lily,orchid,sunflower,lavender,iris,peony,poppy,daffodil,violet,jasmine,marigold,lotus",
+    "tools|hammer,screwdriver,wrench,saw,drill,chisel,pliers,level,sander,crowbar,mallet,file,clamp,trowel",
+    "names for a cat|Biscuit,Luna,Pepper,Mochi,Oscar,Daisy,Ziggy,Coco,Milo,Nugget,Shadow,Pickles,Olive,Willow,Ginger,Hazel",
+    "board games|chess,checkers,backgammon,Monopoly,Scrabble,Risk,Clue,Go,Catan,Ticket to Ride,Carcassonne,Othello",
+    "breakfast foods|pancakes,oatmeal,toast,omelette,waffles,yogurt,granola,bagels,porridge,croissants,muffins,cereal",
+    "ocean animals|shark,octopus,whale,jellyfish,seal,crab,starfish,squid,turtle,dolphin,lobster,seahorse,eel,manta ray"]
+
+fn list_text(items: list[str], style: int) -> str {
+    let lines = []
+    for i in 0..len(items) {
+        if style == 0 { push(lines, format("{}. {}", i + 1, cap(items[i]))) }
+        if style == 1 { push(lines, "- " + cap(items[i])) }
+    }
+    if style == 2 { return and_list(items) + "." }
+    return join(lines, "\n")
+}
+
+fn first_lower(s: str) -> int {
+    let b = s[0]
+    if b >= 65 && b <= 90 { return b + 32 }
+    return b
+}
+
+fn spaced(items: list[str]) -> logic {
+    for x in items {
+        if contains(x, " ") { return true }
+    }
+    return false
+}
+
+fn ord_q(k: int, n: int) -> str {
+    if k == n - 1 && chance(0.3) { return pick(["What was the last one?", "Which one did you mention last?"]) }
+    let o = ORD[k]
+    return pick([format("What was the {} one?", o), format("Which one did you list {}?", o),
+                 format("What was number {}?", k + 1), format("What was the {} one you mentioned?", o)])
+}
+
+fn fam_alist(budget: int, p: list[Pair]) -> int {
+    let c = split(pick(CATS), "|")
+    let cat = c[0]
+    let pool = split(c[1], ",")
+    shuffle(pool)
+    let n = ri(3, 7)
+    let items = pool[0..n]
+    pool = pool[n..len(pool)]
+    let style = ri(0, 2)
+    let nw = num_any(n)
+    let q = pick([format("Name {} {}.", nw, cat), format("List {} {}.", nw, cat), format("Give me {} {}, please.", nw, cat),
+                  format("Can you suggest {} {}?", nw, cat), format("I need {} {}.", nw, cat)])
+    let intro = pick(["", format("Here are {} {}:\n", numw(n), cat), "Sure:\n", "Here you go:\n"])
+    if style == 2 { intro = pick([format("Here are {} {}: ", numw(n), cat), "Sure: ", "How about "]) }
+    turn(p, q, intro + list_text(items, style), "")
+    let topic = "the list"
+    if chance(0.5) { topic = "the " + cat }
+    let nf = max(1, budget - 1)
+    for f in 0..nf {
+        let r = ri(0, 99)
+        let m = len(items)
+        if r < 22 {
+            let k = ri(0, m - 1)
+            let ans = pick([format("The {} one was {}.", ORD[k], items[k]), cap(items[k]) + ".",
+                            format("Number {} was {}.", k + 1, items[k])])
+            turn(p, casual(ord_q(k, m)), ans, topic)
+        } else if r < 30 {
+            turn(p, casual(pick(["How many did you list?", format("How many {} was that?", cat), "How many is that?"])),
+                 pick([format("{}.", cap(numw(m))), format("I listed {}.", numw(m)), format("That's {} {}.", numw(m), cat)]),
+                 topic)
+        } else if r < 40 {
+            let l = items[ri(0, m - 1)][0]
+            if chance(0.25) { l = 97 + ri(0, 25) }
+            let lc = l
+            if lc >= 65 && lc <= 90 { lc = lc + 32 }
+            let hits = []
+            for x in items {
+                if first_lower(x) == lc { push(hits, x) }
+            }
+            let L = upper(chr(lc))
+            let ans = ""
+            if len(hits) == 0 { ans = format("None of them start with {}.", L) }
+            if len(hits) == 1 { ans = pick([format("Only {}.", hits[0]), format("Just one: {}.", hits[0])]) }
+            if len(hits) > 1 { ans = cap(and_list(hits)) + "." }
+            turn(p, casual(pick([format("Which of them start with the letter {}?", L), format("Which ones begin with {}?", L)])),
+                 ans, topic)
+        } else if r < 47 {
+            items = sorted(items)
+            turn(p, casual(pick(["Sort them alphabetically.", "Can you put them in alphabetical order?"])),
+                 pick(["", "Sure:\n", "In alphabetical order:\n"]) + list_text(items, style), topic)
+        } else if r < 52 {
+            items = reversed(items)
+            turn(p, casual(pick(["Now list them in reverse order.", "Reverse the list."])),
+                 pick(["", "Reversed:\n"]) + list_text(items, style), topic)
+        } else if r < 64 && len(pool) > 0 {
+            let x = pool[0]
+            pool = pool[1..len(pool)]
+            push(items, x)
+            turn(p, casual(pick(["Give me another one.", "One more, please.", "Another one?", "Can you add one more?"])),
+                 pick([format("Sure: {}.", x), format("How about {}?", x), format("Another one: {}.", x)]), topic)
+        } else if r < 72 && m > 2 {
+            let k = ri(0, m - 1)
+            let x = items[k]
+            items = without(items, k)
+            turn(p, casual(pick([format("Remove the {} one.", ORD[k]), format("Drop {}.", x), format("Take {} off the list.", x)])),
+                 pick([format("Okay, without {}:\n", x), "Done:\n"]) + list_text(items, style), topic)
+        } else if r < 78 && spaced(items) == false {
+            let best = 0
+            for i in 0..m {
+                if len(items[i]) > len(items[best]) { best = i }
+            }
+            let ties = []
+            for x in items {
+                if len(x) == len(items[best]) { push(ties, x) }
+            }
+            let ans = format("{} has the most letters ({}).", cap(items[best]), len(items[best]))
+            if len(ties) > 1 { ans = format("{} are tied with {} letters each.", cap(and_list(ties)), len(items[best])) }
+            turn(p, casual(pick(["Which one has the most letters?", "Which of them is the longest word?"])), ans, topic)
+        } else if r < 88 {
+            let inl = chance(0.5) || len(pool) == 0
+            let x = ""
+            if inl { x = items[ri(0, m - 1)] } else { x = pool[ri(0, len(pool) - 1)] }
+            let ans = ""
+            if inl {
+                ans = pick([format("Yes, {} was number {}.", x, index_of(items, x) + 1), format("Yes, {} is on the list.", x)])
+            } else {
+                ans = pick([format("No, {} wasn't on the list.", x), format("No, I didn't mention {}.", x)])
+            }
+            turn(p, casual(pick([format("Did you mention {}?", x), format("Was {} on the list?", x)])), ans, topic)
+        } else if len(pool) > 0 {
+            let k = ri(0, m - 1)
+            let old = items[k]
+            let x = pool[0]
+            pool = pool[1..len(pool)]
+            items[k] = x
+            turn(p, casual(pick([format("Replace {} with {}.", old, x), format("Swap {} for {}.", old, x)])),
+                 pick(["", "Done:\n", format("Here it is with {}:\n", x)]) + list_text(items, style), topic)
+        } else {
+            turn(p, casual("How many did you list?"), format("{}.", cap(numw(m))), topic)
+        }
+    }
+    return 1
+}
+
+# ---------------------------------------------------------------- the user's list
+
+let SHOP = ["eggs", "milk", "bread", "rice", "coffee", "butter", "apples", "tomatoes", "cheese", "yogurt", "pasta",
+            "onions", "chicken", "soap", "tea", "flour", "oranges", "honey", "carrots", "olive oil", "cereal", "lemons"]
+let TODO = ["call the bank", "buy stamps", "water the plants", "email my boss", "fix the bike",
+            "book a dentist appointment", "pay the rent", "clean the kitchen", "return the library books",
+            "pick up the dry cleaning", "walk the dog", "renew my passport", "do the laundry", "call grandma",
+            "send the invoice", "buy a birthday card"]
+let PACK = ["my passport", "a charger", "sunscreen", "socks", "a toothbrush", "a raincoat", "headphones",
+            "sunglasses", "a book", "snacks", "a hat", "a swimsuit", "an umbrella", "a camera"]
+
+fn fam_ulist(budget: int, p: list[Pair]) -> int {
+    let kind = ri(0, 3)
+    let pool = copy(SHOP)
+    if kind == 1 { pool = copy(TODO) }
+    if kind == 2 {
+        pool = copy(B.NAMES_F)
+        for x in B.NAMES_M { push(pool, x) }
+    }
+    if kind == 3 { pool = copy(PACK) }
+    shuffle(pool)
+    let n = ri(3, 6)
+    let items = pool[0..n]
+    pool = pool[n..len(pool)]
+    let shown = and_list(items)
+    if chance(0.35) && kind != 2 {
+        let ls = []
+        for x in items { push(ls, "- " + x) }
+        shown = "\n" + join(ls, "\n")
+    }
+    let q = ""
+    if kind == 0 { q = pick(["Here's my shopping list: {}", "I need to buy {}", "Can you remember my shopping list? It's {}"]) }
+    if kind == 1 { q = pick(["My to-do list for today: {}", "Things I have to do today: {}", "Today I need to {}"]) }
+    if kind == 2 { q = pick(["I'm inviting {} to my party", "The guests for Saturday are {}", "I'm having dinner with {} on Friday"]) }
+    if kind == 3 { q = pick(["For my trip I'm packing {}", "My packing list: {}", "I'm bringing {} on my trip"]) }
+    q = replace(format(q, shown), " \n", "\n")
+    if starts_with(shown, "\n") == false { q = q + "." }
+    let noun = ["item", "task", "guest", "thing"][kind]
+    let nouns = ["items", "tasks", "guests", "things"][kind]
+    turn(p, q, pick([format("Got it: {} {}.", numw(n), nouns), "Noted!", format("Okay, I'll remember those {} {}.", numw(n), nouns),
+                     "Got it. Let me know if you want to change anything."]), "")
+    let topic = "my list"
+    if kind == 2 { topic = "the guests" }
+    let added = []
+    let nf = max(1, budget - 1)
+    for f in 0..nf {
+        let r = ri(0, 99)
+        let m = len(items)
+        if r < 18 {
+            let cq = ["How many things are on my list?", "How many tasks do I have?", "How many people am I inviting?",
+                      "How many things am I packing?"][kind]
+            turn(p, casual(pick([cq, "How many is that?"])),
+                 pick([format("{}: {}.", plural_s(m, noun, nouns), and_list(items)), format("{}.", plural_s(m, noun, nouns))]), topic)
+        } else if r < 36 {
+            let inl = chance(0.55) || len(pool) == 0
+            let x = ""
+            if inl { x = items[ri(0, m - 1)] } else { x = pool[ri(0, len(pool) - 1)] }
+            let qq = pick([format("Is {} on my list?", x), format("Did I put {} on the list?", x)])
+            if kind == 2 { qq = pick([format("Did I invite {}?", x), format("Is {} coming?", x)]) }
+            if kind == 1 { qq = format("Is \"{}\" on my list?", x) }
+            let ans = ""
+            if inl {
+                ans = pick([format("Yes, {} is on your list.", x), "Yes, it is."])
+                if kind == 2 { ans = format("Yes, {} is invited.", x) }
+            } else {
+                ans = pick([format("No, {} isn't on your list.", x), "No, you didn't mention it."])
+                if kind == 2 { ans = format("No, you didn't mention {}.", x) }
+            }
+            turn(p, casual(qq), ans, topic)
+        } else if r < 54 && len(pool) > 0 {
+            let x = pool[0]
+            pool = pool[1..len(pool)]
+            push(items, x)
+            push(added, x)
+            let qq = pick([format("Oh, and I need {} too.", x), format("Add {}.", x), format("Please add {} to the list.", x)])
+            if kind == 1 { qq = format("Add \"{}\" to the list.", x) }
+            if kind == 2 { qq = pick([format("I'm also inviting {}.", x), format("Add {} to the guests.", x)]) }
+            turn(p, casual(qq), format("Added {}. That makes {}.", x, plural_s(len(items), noun, nouns)), topic)
+        } else if r < 70 && m > 1 {
+            let k = ri(0, m - 1)
+            let x = items[k]
+            items = without(items, k)
+            let qq = pick([format("I already have {}, cross it off.", x), format("Remove {}.", x)])
+            if kind == 1 { qq = pick([format("I finished \"{}\". Cross it off.", x), format("Done with \"{}\".", x)]) }
+            if kind == 2 { qq = format("{} can't come.", x) }
+            turn(p, casual(qq), format("Okay, {} is off the list. {} left: {}.", x, cap(numw(len(items))), and_list(items)), topic)
+        } else if r < 82 {
+            let qq = pick(["What's on my list now?", "Read the list back to me.", "Can you repeat my list?"])
+            if kind == 2 { qq = pick(["Who's coming?", "Who did I invite?"]) }
+            turn(p, casual(qq), cap(and_list(items)) + ".", topic)
+        } else if r < 92 {
+            let k = ri(0, m - 1)
+            turn(p, casual(format(pick(["What's the {} thing on my list?", "What was the {} item?"]), ORD[k])),
+                 format("The {} one is {}.", ORD[k], items[k]), topic)
+        } else if len(added) > 0 {
+            turn(p, casual(pick(["What did I add after the first list?", "Which ones did I add later?"])),
+                 cap(and_list(added)) + ".", topic)
+        } else {
+            turn(p, casual("What's on my list now?"), cap(and_list(items)) + ".", topic)
+        }
+    }
+    return 1
+}
+
+# ---------------------------------------------------------------- code
+
+# ops 0-5 take two (or three) numbers, 6-11 one
+let OPNAME = ["add", "subtract", "multiply", "maximum", "minimum", "power", "square", "cube", "double", "triple",
+              "negate", "increment"]
+let OPASK = ["adds two numbers", "subtracts one number from another", "multiplies two numbers",
+             "returns the larger of two numbers", "returns the smaller of two numbers", "raises a number to a power",
+             "squares a number", "cubes a number", "doubles a number", "triples a number", "negates a number",
+             "adds one to a number"]
+let OPTO = ["add", "subtract", "multiply", "return the larger number", "return the smaller number",
+            "raise a to the power of b", "square the number", "cube the number", "double the number",
+            "triple the number", "negate the number", "add one"]
+let NEWNAMES = ["combine", "calc", "compute", "do_math", "my_func", "apply_op", "crunch", "operate", "math_op", "result_of"]
+
+type Fn = { name: str, op: int, nargs: int, js: logic, hints: logic, doc: logic }
+
+fn camel(s: str) -> str {
+    let parts = split(s, "_")
+    let out = parts[0]
+    for i in 1..len(parts) { out = out + cap(parts[i]) }
+    return out
+}
+
+fn fname(f: Fn) -> str {
+    if f.js { return camel(f.name) }
+    return f.name
+}
+
+fn args_of(f: Fn) -> list[str] {
+    if f.nargs == 1 { return ["x"] }
+    if f.nargs == 2 { return ["a", "b"] }
+    return ["a", "b", "c"]
+}
+
+fn expr(f: Fn) -> str {
+    let a = args_of(f)
+    let op = f.op
+    if op == 0 { return join(a, " + ") }
+    if op == 1 { return join(a, " - ") }
+    if op == 2 { return join(a, " * ") }
+    if op == 3 || op == 4 {
+        let fnm = ["max", "min"][op - 3]
+        if f.js { fnm = ["Math.max", "Math.min"][op - 3] }
+        return fnm + "(" + join(a, ", ") + ")"
+    }
+    if op == 5 { return "a ** b" }
+    if op == 6 { return "x * x" }
+    if op == 7 { return "x * x * x" }
+    if op == 8 { return "x * 2" }
+    if op == 9 { return "x * 3" }
+    if op == 10 { return "-x" }
+    return "x + 1"
+}
+
+fn doc_of(f: Fn) -> str {
+    let a = and_list(args_of(f))
+    let op = f.op
+    if op == 0 { return "Return the sum of " + a + "." }
+    if op == 1 {
+        if f.nargs == 2 { return "Return a minus b." }
+        return "Return a minus b minus c."
+    }
+    if op == 2 { return "Return the product of " + a + "." }
+    if op == 3 { return "Return the largest of " + a + "." }
+    if op == 4 { return "Return the smallest of " + a + "." }
+    if op == 5 { return "Return a to the power of b." }
+    return "Return " + ["x squared", "x cubed", "x doubled", "x tripled", "minus x", "x plus one"][op - 6] + "."
+}
+
+fn code(f: Fn) -> str {
+    let a = args_of(f)
+    if f.js {
+        let head = ""
+        if f.doc { head = "// " + doc_of(f) + "\n" }
+        return "```javascript\n" + head + "function " + fname(f) + "(" + join(a, ", ") + ") {\n  return " + expr(f) +
+               ";\n}\n```"
+    }
+    let ps = a
+    let ret = ""
+    if f.hints {
+        ps = []
+        for x in a { push(ps, x + ": int") }
+        ret = " -> int"
+    }
+    let body = ""
+    if f.doc { body = "    \"\"\"" + doc_of(f) + "\"\"\"\n" }
+    return "```python\ndef " + fname(f) + "(" + join(ps, ", ") + ")" + ret + ":\n" + body + "    return " + expr(f) + "\n```"
+}
+
+fn ipow(a: int, b: int) -> int {
+    let r = 1
+    for i in 0..b { r = r * a }
+    return r
+}
+
+fn eval_fn(f: Fn, xs: list[int]) -> int {
+    let op = f.op
+    if op == 0 { return sum(xs) }
+    if op == 1 {
+        let r = xs[0]
+        for i in 1..len(xs) { r = r - xs[i] }
+        return r
+    }
+    if op == 2 {
+        let r = 1
+        for x in xs { r = r * x }
+        return r
+    }
+    if op == 3 {
+        let r = xs[0]
+        for x in xs { r = max(r, x) }
+        return r
+    }
+    if op == 4 {
+        let r = xs[0]
+        for x in xs { r = min(r, x) }
+        return r
+    }
+    if op == 5 { return ipow(xs[0], xs[1]) }
+    let x = xs[0]
+    return [x * x, x * x * x, x * 2, x * 3, 0 - x, x + 1][op - 6]
+}
+
+fn describe_fn(f: Fn) -> str {
+    let d = OPASK[f.op]
+    if f.nargs == 3 {
+        d = ["adds three numbers", "subtracts the second and third numbers from the first", "multiplies three numbers",
+             "returns the largest of three numbers", "returns the smallest of three numbers"][f.op]
+    }
+    return d
+}
+
+let CODE_INTRO = ["Here it is:\n\n", "Sure:\n\n", "Here's the updated function:\n\n", "Done:\n\n", "Here you go:\n\n"]
+
+fn fam_code(budget: int, p: list[Pair]) -> int {
+    let op = ri(0, 11)
+    let f = Fn { name: OPNAME[op], op: op, nargs: 2, js: chance(0.3), hints: false, doc: false }
+    if op >= 6 { f = Fn { nargs: 1, ..f } }
+    let orig = f
+    let lang = "Python"
+    if f.js { lang = "JavaScript" }
+    turn(p, pick([format("Write a {} function that {}.", lang, OPASK[op]),
+                  format("Can you write a function in {} that {}?", lang, OPASK[op]),
+                  format("I need a {} function that {}.", lang, OPASK[op])]),
+         pick(["", "Sure:\n\n", "Here's a simple version:\n\n"]) + code(f), "")
+    let nf = max(1, budget - 1)
+    let changed = false
+    for k in 0..nf {
+        let r = ri(0, 99)
+        if r < 26 {
+            changed = true
+            let lo = 0
+            let hi = 5
+            if f.nargs == 1 {
+                lo = 6
+                hi = 11
+            }
+            if f.nargs == 3 { hi = 4 }
+            let o = ri(lo, hi)
+            while o == f.op { o = ri(lo, hi) }
+            let nm = f.name
+            if nm == OPNAME[f.op] { nm = OPNAME[o] }
+            f = Fn { op: o, name: nm, ..f }
+            turn(p, casual(pick([format("Now make it {} instead.", OPTO[o]), format("Change it to {}.", OPTO[o]),
+                                 format("Can you make it {}?", OPTO[o])])),
+                 pick(CODE_INTRO) + code(f), "the function")
+        } else if r < 36 {
+            let nm = pick(NEWNAMES)
+            while nm == f.name { nm = pick(NEWNAMES) }
+            f = Fn { name: nm, ..f }
+            changed = true
+            turn(p, casual(format(pick(["Rename it to {}.", "Call it {} instead."]), fname(f))), pick(CODE_INTRO) + code(f),
+                 "the function")
+        } else if r < 44 && f.nargs == 2 && f.op <= 4 {
+            f = Fn { nargs: 3, ..f }
+            changed = true
+            turn(p, casual(pick(["Make it take three numbers.", "Can it work with three arguments?"])),
+                 pick(CODE_INTRO) + code(f), "the function")
+        } else if r < 54 {
+            f = Fn { js: f.js == false, hints: false, ..f }
+            changed = true
+            let l = "Python"
+            if f.js { l = "JavaScript" }
+            turn(p, casual(pick([format("Write it in {} instead.", l), format("Can you show it in {}?", l)])),
+                 format("Here it is in {}:\n\n", l) + code(f), "the function")
+        } else if r < 60 && f.js == false && f.hints == false {
+            f = Fn { hints: true, ..f }
+            changed = true
+            turn(p, casual(pick(["Add type hints.", "Can you add type annotations?"])), pick(CODE_INTRO) + code(f),
+                 "the function")
+        } else if r < 66 && f.doc == false {
+            f = Fn { doc: true, ..f }
+            changed = true
+            let q = "Add a docstring."
+            if f.js { q = "Add a comment explaining it." }
+            turn(p, casual(q), pick(CODE_INTRO) + code(f), "the function")
+        } else if r < 82 {
+            let xs = []
+            for i in 0..f.nargs {
+                if f.op == 5 && i == 1 { push(xs, ri(0, 4)) } else if f.op == 5 { push(xs, ri(2, 9)) } else { push(xs, ri(-9, 30)) }
+            }
+            let ss = []
+            for x in xs { push(ss, str(x)) }
+            let call = fname(f) + "(" + join(ss, ", ") + ")"
+            turn(p, casual(pick([format("What does it return for {}?", and_list(ss)), format("What would {} give?", call)])),
+                 format(pick(["{} returns {}.", "{} gives {}."]), call, eval_fn(f, xs)), "the function")
+        } else if r < 90 || changed == false {
+            turn(p, casual(pick(["Explain what it does in one sentence.", "What does the function do now?"])),
+                 format(pick(["{} {}.", "The function {} {}."]), fname(f), describe_fn(f)), "the function")
+        } else {
+            turn(p, casual(pick(["Show me the first version again.", "What did the original function look like?"])),
+                 "Here's the first version:\n\n" + code(orig), "")
+        }
+    }
+    return 1
+}
