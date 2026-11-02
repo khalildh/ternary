@@ -801,6 +801,12 @@ typedef struct { int64_t len, cap; int64_t *items; } list_t;
 // maps.TMap): `[a, b]`, `{k: v, ...}`, `{k, ...}`, each item printed by the compiler's printer
 // for its type (strings inside quoted). Printing never allocates.
 typedef void (*printer_t)(int64_t);
+#if defined(__wasm__)
+void rt_wasm_print(printer_t p, int64_t x);  // tern/rt_wasm.c: a tern printer is an id, not a C function
+#define PRINT_WITH(p, x) rt_wasm_print((p), (x))
+#else
+#define PRINT_WITH(p, x) (p)(x)
+#endif
 
 void rt_print_str_quoted(const char *s) {
     putchar('"');
@@ -812,7 +818,7 @@ void rt_print_list(const list_t *l, printer_t p) {
     putchar('[');
     for (int64_t i = 0; i < l->len; i++) {
         if (i) fputs(", ", stdout);
-        p(l->items[i]);
+        PRINT_WITH(p, l->items[i]);
     }
     putchar(']');
 }
@@ -826,10 +832,10 @@ void rt_print_entries(const list_t *keys, const list_t *vals, const list_t *hash
         if (hashes->items[i] < 0) continue;
         if (!first) fputs(", ", stdout);
         first = 0;
-        pk(keys->items[i]);
+        PRINT_WITH(pk, keys->items[i]);
         if (pv) {
             fputs(": ", stdout);
-            pv(vals->items[i]);
+            PRINT_WITH(pv, vals->items[i]);
         }
     }
     putchar('}');

@@ -372,13 +372,13 @@ static pthread_mutex_t show_lock = PTHREAD_MUTEX_INITIALIZER;
 // WebAssembly: stdout is a const FILE * (Emscripten's libc), so file descriptor 1 is pointed at a file of the
 // in-memory file system while the printer (a translated tern function, called through tern/rt_wasm.c's trampoline)
 // runs.
-int64_t rt_wasm_call(const void *fn, int64_t a, int64_t b);
+void rt_wasm_print(void (*p)(int64_t), int64_t x);  // (a tern printer or a C one)
 const char *rt_show_via(void (*print)(int64_t), int64_t x) {
     static const char *path = "/tmp/.tern_show";
     fflush(stdout);
     int saved = dup(1), fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0600);
     if (saved < 0 || fd < 0 || dup2(fd, 1) < 0) rt_error("show: cannot capture the output");
-    rt_wasm_call((const void *)print, x, 0);
+    rt_wasm_print(print, x);
     fflush(stdout);
     dup2(saved, 1);
     close(saved);

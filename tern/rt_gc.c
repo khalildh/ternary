@@ -210,6 +210,7 @@ int64_t *rt_x86_regs(void);
 #define XREGS_WORDS 32
 #elif defined(__wasm__)
 int64_t *rt_wasm_regs(void);  // tern/rt_wasm.c: x0..x30, then the trampolines' root stack
+void rt_wasm_stack(void **lo, void **hi);  // the live part of the tern code's stack
 #define XREGS() rt_wasm_regs()
 #define XREGS_WORDS (32 + 256)
 #else
@@ -643,6 +644,13 @@ static void __attribute__((noinline)) collect_from(void *sp) {
     }
     mark_range(sp, (void *)self_rec->stack_hi);
     if (XREGS_WORDS) mark_range(XREGS(), XREGS() + XREGS_WORDS);
+#if defined(__wasm__)
+    {  // the tern code's own stack (tern/rt_wasm.c)
+        void *lo, *hi;
+        rt_wasm_stack(&lo, &hi);
+        if (lo && lo < hi) mark_range(lo, hi);
+    }
+#endif
     if (globals_lo) mark_range(globals_lo, globals_hi);
     if (extra_lo) mark_range(extra_lo, extra_hi);
     mark_word((uintptr_t)rt_error_handler);  // on_error's closure (tern/rt.c)

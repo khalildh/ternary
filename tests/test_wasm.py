@@ -1,9 +1,14 @@
-"""The WebAssembly target (docs/wasm.md), step 1: the C runtime built for wasm64 with Emscripten.
+"""The WebAssembly target (docs/wasm.md): the C runtime built for wasm64 with Emscripten, and tern programs translated
+from the compiler's ARM64 assembly to C (tern/wasm.py) and linked with it, run under Node 24+.
 
-tests/wasm_rt_smoke.c runs on the runtime built natively and built for WebAssembly (under Node 24+), and both print the
-same lines: the collector (a chain kept across collections, which on WebAssembly run only at tern safepoints),
-integer and packed-trit products (SIMDe on WebAssembly SIMD), rand32, a saturating cast. Skipped without the
-toolchain (tern/wasm.py `available`: Emscripten, SIMDe headers, Node 24+).
+- tests/wasm_rt_smoke.c prints the same lines on the runtime built natively and for WebAssembly: the collector, integer
+  and packed-trit products (SIMDe on WebAssembly SIMD), rand32, a saturating cast.
+- Programs print what the interpreter prints: tests/test_x86.py's cases (flags, arithmetic, calls, floats) and
+  WebAssembly's own risks (loop bodies and printers called back from C, closures, error positions, deep recursion,
+  collections at safepoints under TERN_GC_STRESS).
+- The crowd-training tool (examples/crowd_tool.tern) gives the native build's bytes for a training job.
+
+Skipped without the toolchain (tern/wasm.py `available`: Emscripten, SIMDe headers, Node 24+).
 """
 
 import subprocess
@@ -44,3 +49,153 @@ def test_runtime_smoke_gc_stress(tmp_path):
                        env={"TERN_GC_STRESS": "1", "PATH": "/usr/bin:/bin"})
     assert p.returncode == 0, p.stderr
     assert "gc chain 20000 " in p.stdout and "gc chain again ok" in p.stdout
+
+
+# ------------------------------------------------------------------ programs
+
+def interpret(src):
+    """The interpreter's output and exit status, run with a deep stack (as `python -m tern` runs programs: the
+    "calls" case recurses 100,000 deep)."""
+    import threading
+    from tern.interp import Interpreter
+    from tern.runtime import TernError
+    out, res = [], []
+
+    def go():
+        try:
+            Interpreter(out=out.append).run(src)
+            res.append(0)
+        except TernError:
+            res.append(1)
+
+    old = threading.stack_size(512 << 20)
+    try:
+        t = threading.Thread(target=go)
+        t.start()
+        t.join()
+    finally:
+        threading.stack_size(old)
+    return "".join(line + "\n" for line in out), res[0]
+
+
+def on_wasm(src, tmp_path, env=None):
+    p = tmp_path / "prog.tern"
+    p.write_text(src)
+    js = wasm.build(src, tmp_path / "prog.js", path=p)
+    r = subprocess.run([wasm.node(), str(js)], capture_output=True, text=True, timeout=600,
+                       env={"PATH": "/usr/bin:/bin", **(env or {})})
+    return r.stdout, r.returncode, r.stderr
+
+
+def wasm_cases():
+    from tests.test_x86 import CASES
+    cases = dict(CASES)
+    # no tasks on WebAssembly (one thread): the x86 case without its spawn
+    cases["calls"] = CASES["calls"].replace("let t = spawn f7(1, 2, 3, 4, 5, 6, 7)", "let t = f7(1, 2, 3, 4, 5, 6, 7)") \
+                                   .replace("join(t)", "t").replace("rec(100000)", "rec(5000)")
+    # (the interpreter's own stack ends before 100,000 nested calls: test_deep_recursion runs that depth)
+    cases.update({
+        # C calling tern code: parallel-loop bodies and reductions (tern/rt_par.c through rt_wasm_call), printers
+        # (rt_show_via), function values (closures)
+        "callbacks": """
+            type P = { x: int, y: str }
+            let a = ints_zeros(100)
+            parallel for i in 0..100 { a[i] = i * i }
+            let s = parallel sum i in 0..100 { a[i] }
+            fn twice(f, x) { return f(f(x)) }
+            fn inc(x) { return x + 1 }
+            let k = 7
+            fn addk(x) { return x + k }
+            print(s, a[99], twice(inc, 5), twice(addk, 1), format("{} {}", P { x: 1, y: "a" }, [P { x: 2, y: "b" }]))
+            let xs = [5, 3, 9, 1]
+            fn rev(p, q) { return q <=> p }
+            sort_by(xs, rev)
+            print(xs, str((1, "t")), map(xs, inc))
+        """,
+        # many allocations across function calls and loops: collections at the safepoints (function entries, loop
+        # back-edges) must keep every live value (in the register file, the tern stack, the globals)
+        "allocations": """
+            fn build(n) {
+                let out = []
+                for i in 0..n { push(out, [str(i), format("{}", i * 3)]) }
+                return out
+            }
+            let keep = build(2000)
+            let total = 0
+            for r in 0..30 {
+                let tmp = build(300)
+                total = total + len(tmp) + len(keep[r * 50][1]) + len(tmp[r][0])
+            }
+            print(total, keep[1999], len(keep))
+        """,
+        "tensors": """
+            let w = cast(tensor([[1, 0, -1], [0, 1, 1], [-1, -1, 0], [1, 1, 1]], "trit"), "ptrit")
+            let x = tensor([[3, 4, 5, 6], [-1, 2, -3, 4]], "int8")
+            let y = x @ w
+            print(y, tsum(cast(y, "int64")), rand32([2, 3], 7, 1))
+        """,
+    })
+    return cases
+
+
+@needs_wasm
+@pytest.mark.parametrize("name", sorted(wasm_cases()))
+def test_programs_match_the_interpreter(name, tmp_path):
+    src = wasm_cases()[name]
+    out, code, err = on_wasm(src, tmp_path)
+    assert (out, code) == interpret(src), err
+
+
+@needs_wasm
+def test_gc_stress(tmp_path):
+    src = wasm_cases()["allocations"]
+    out, code, err = on_wasm(src, tmp_path, env={"TERN_GC_STRESS": "1"})
+    assert (out, code) == interpret(src), err
+
+
+@needs_wasm
+def test_runtime_error_position(tmp_path):
+    src = "fn f(xs) {\n    return xs[5]\n}\nprint(1)\nprint(f([1, 2]))\n"
+    out, code, err = on_wasm(src, tmp_path)
+    assert out == "1\n" and code == 1
+    assert "error: 2:14: index 5 out of range for length 2" in err, err  # (the line and column of xs[5], as native)
+
+
+@needs_wasm
+def test_deep_recursion(tmp_path):
+    """Tern calls don't use WebAssembly's call stack (tern_run: calls are jumps), so recursion goes as deep as
+    natively (100,000 calls, as tests/test_x86.py's "calls" case); deeper ends with the native build's message."""
+    src = "fn rec(n) { if n == 0 { return 0 }; return 1 + rec(n - 1) }\nprint(rec(100000))\n"
+    out, code, err = on_wasm(src, tmp_path)
+    assert (out, code) == ("100000\n", 0), err
+    src = "fn r(n) { return 1 + r(n + 1) }\nprint(r(0))\n"
+    out, code, err = on_wasm(src, tmp_path)
+    assert code == 1 and "stack overflow (recursion too deep)" in err, err
+
+
+@needs_wasm
+@pytest.mark.skipif(not target.RUNS_COMPILED, reason="needs a target that runs compiled programs (the native side)")
+def test_crowd_job_matches_native(tmp_path):
+    """A training job (crowd_tool replay) on WebAssembly gives the native tool's bytes, so a coordinator can verify a
+    browser's result by replaying it natively (docs/crowd_training.md)."""
+    import numpy as np
+    from tern.compiler import build
+    from ternary.paths import ROOT
+    rng = np.random.default_rng(0)
+    proj = rng.standard_normal((784, 10))
+    for name, n in (("tr", 300), ("te", 100)):
+        x = rng.integers(0, 128, (n, 784)).astype(np.int8)
+        np.save(tmp_path / f"x{name}.npy", x)
+        np.save(tmp_path / f"y{name}.npy", np.argmax(x.astype(np.float64) @ proj, 1).astype(np.int64))
+    prog = ROOT / "examples" / "crowd_tool.tern"
+    js = wasm.build(prog.read_text(), tmp_path / "crowd_tool.js", path=prog)
+    exe = tmp_path / "crowd_tool"
+    build(prog.read_text(), str(exe), prog)
+    subprocess.run([str(exe), "init", "2", "32", "32", "5", "3", str(tmp_path / "c0.txt")], check=True)
+    (tmp_path / "job.txt").write_text("steps 6\ndseed 11\nuseed 12\nt0 0\ntotal 60\n")
+    args = ["replay", str(tmp_path / "c0.txt"), str(tmp_path / "job.txt"), str(tmp_path)]
+    subprocess.run([str(exe), *args, str(tmp_path / "native.txt")], check=True)
+    r = subprocess.run([wasm.node(), str(js), *args, str(tmp_path / "wasm.txt")], capture_output=True, text=True,
+                       timeout=600)
+    assert r.returncode == 0, r.stderr
+    assert (tmp_path / "wasm.txt").read_bytes() == (tmp_path / "native.txt").read_bytes()
