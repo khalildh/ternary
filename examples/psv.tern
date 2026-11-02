@@ -1,0 +1,182 @@
+# Perturb-select-vote (Dufour et al. 2026, "Rethinking Neural Thickets Without Weight Perturbations"; docs/logit_psv.md)
+# over the per-row results of examples/hybrid_int_gen.tern tasks= (DIR/rows.tsv: `task row member correct answer`,
+# DIR/stats.tsv: the task's family and size). With bias=SIGMA every row is a member, a frozen model whose logits get
+# its own fixed random bias; this program does the select and vote steps:
+#
+#   psv test=DIR [val=DIR] [k=1,4,16,64] [by=family]
+#
+#   val=DIR    selection: members ranked by their correct count on DIR's tasks (ties: the lower member id), the top K
+#              kept. Without val= the members are taken in id order (no selection: K random members, the vote alone;
+#              with unbiased sampled rows that is temperature-sampled majority voting, TT-MV)
+#   k=         the ensemble sizes K
+#   by=family  also each family's accuracy (by=size, by=none)
+#
+# The vote, per test task: the most frequent non-empty answer (maxrl.answer_of) among the K members, ties to the
+# best-ranked member's; correct when that answer is. A task with no stated answer counts as wrong. Printed per K:
+# the accuracy, its standard error, and (by=) per group. Also: the members' mean accuracy on the test tasks, the best
+# member's on the test tasks (an oracle) and the selected top member's val score.
+
+let argv = args()
+fn opt(key, d) {
+    for a in argv {
+        if starts_with(a, key + "=") { return substr(a, len(key) + 1, len(a)) }
+    }
+    return d
+}
+
+type Row = { task: int, member: int, correct: int, answer: str }
+
+fn load_rows(dir: str) -> list[Row] {
+    let out = []
+    let lines = split(read_file(dir + "/rows.tsv"), "\n")
+    for i in 1..len(lines) {
+        let ln = lines[i]
+        if len(ln) == 0 { continue }
+        let f = split(ln, "\t")
+        let a = ""
+        if len(f) > 4 { a = f[4] }
+        push(out, Row { task: parse_int(f[0]), member: parse_int(f[2]), correct: parse_int(f[3]), answer: a })
+    }
+    return out
+}
+
+# task -> its group (family, size, or "all")
+fn load_groups(dir: str, by: str) -> map[int, str] {
+    let g = map_new()
+    let lines = split(read_file(dir + "/stats.tsv"), "\n")
+    for i in 1..len(lines) {
+        if len(lines[i]) == 0 { continue }
+        let f = split(lines[i], "\t")
+        let k = "all"
+        if by == "family" { k = f[1] }
+        if by == "size" { k = f[1] + " " + f[2] }
+        map_set(g, parse_int(f[0]), k)
+    }
+    return g
+}
+
+fn ids_of(s: str) -> list[int] {
+    let out = []
+    for p in split(s, ",") {
+        if len(trim(p)) > 0 { push(out, parse_int(trim(p))) }
+    }
+    return out
+}
+
+let test_dir = opt("test", "")
+if test_dir == "" {
+    print("usage: psv test=DIR [val=DIR] [k=1,4,16,64] [by=family]")
+    exit(2)
+}
+let rows = load_rows(test_dir)
+let by = opt("by", "family")
+let groups = load_groups(test_dir, by)
+
+# the members (ids in the test rows), their test scores, the tasks
+let mscore = map_new()
+let tasks_set = map_new()
+for r in rows {
+    map_set(mscore, r.member, unwrap_or(map_get(mscore, r.member), 0) + r.correct)
+    map_set(tasks_set, r.task, true)
+}
+let members = sorted(map_keys(mscore))
+let tasks = sorted(map_keys(tasks_set))
+let NT = len(tasks)
+let NM = len(members)
+
+# the ranking: by val score (desc, then id), or by id
+let vscore = map_new()
+let ranked = members
+let val_dir = opt("val", "")
+if val_dir != "" {
+    for r in load_rows(val_dir) { map_set(vscore, r.member, unwrap_or(map_get(vscore, r.member), 0) + r.correct) }
+    fn cmp(a: int, b: int) -> trit {
+        let sa = unwrap_or(map_get(vscore, a), 0)
+        let sb = unwrap_or(map_get(vscore, b), 0)
+        return cmp_then(sb <=> sa, a <=> b)
+    }
+    ranked = sorted(members)
+    sort_by(ranked, cmp)
+}
+let rank = map_new()
+for i in 0..NM { map_set(rank, ranked[i], i) }
+
+# per task: per member (by rank) its answer and correctness
+let ans = []
+let cor = []
+let tix = map_new()
+for i in 0..NT {
+    map_set(tix, tasks[i], i)
+    let a = []
+    let c = []
+    for _ in 0..NM {
+        push(a, "")
+        push(c, 0)
+    }
+    push(ans, a)
+    push(cor, c)
+}
+for r in rows {
+    let t = unwrap(map_get(tix, r.task))
+    let k = unwrap(map_get(rank, r.member))
+    ans[t][k] = r.answer
+    cor[t][k] = r.correct
+}
+
+# the vote of the top K on task t: 1 when the winning answer is correct (ties: the answer of the best-ranked member
+# among those with the top count)
+fn vote(t, K) -> int {
+    let cnt = map_new()
+    let bc = 0
+    for k in 0..K {
+        let a = ans[t][k]
+        if a == "" { continue }
+        let n = unwrap_or(map_get(cnt, a), 0) + 1
+        map_set(cnt, a, n)
+        bc = max(bc, n)
+    }
+    if bc == 0 { return 0 }
+    for k in 0..K {
+        if ans[t][k] != "" && unwrap_or(map_get(cnt, ans[t][k]), 0) == bc { return cor[t][k] }
+    }
+    return 0
+}
+
+let tot = 0
+let best_t = 0
+for m in members {
+    let s = unwrap(map_get(mscore, m))
+    tot = tot + s
+    best_t = max(best_t, s)
+}
+let mode = "selected on val"
+if val_dir == "" { mode = "no selection (members in id order)" }
+print(format("psv: {} members, {} test tasks, {}", NM, NT, mode))
+print(format("members' mean test acc {}; best member on test (oracle) {}", float(tot) / float(max(NM * NT, 1)),
+             float(best_t) / float(max(NT, 1))))
+if val_dir != "" {
+    print(format("top member: id {}, val correct {}, test acc {}", ranked[0], unwrap_or(map_get(vscore, ranked[0]), 0),
+                 float(unwrap(map_get(mscore, ranked[0]))) / float(max(NT, 1))))
+}
+let gkeys = sorted(set_items(set_of(map_values(groups))))
+for K in ids_of(opt("k", "1,4,16,64")) {
+    if K > NM { continue }
+    let ok = 0
+    let gok = map_new()
+    let gn = map_new()
+    for t in 0..NT {
+        let v = vote(t, K)
+        ok = ok + v
+        let g = unwrap_or(map_get(groups, tasks[t]), "?")
+        map_set(gok, g, unwrap_or(map_get(gok, g), 0) + v)
+        map_set(gn, g, unwrap_or(map_get(gn, g), 0) + 1)
+    }
+    let p = float(ok) / float(max(NT, 1))
+    let parts = []
+    if by != "none" {
+        for g in gkeys {
+            push(parts, format("{} {}", g, float(unwrap_or(map_get(gok, g), 0)) / float(max(unwrap_or(map_get(gn, g), 1), 1))))
+        }
+    }
+    print(format("K={}: acc {} (se {}) {}", K, p, sqrt(p * (1.0 - p) / float(max(NT, 1))), join(parts, ", ")))
+}

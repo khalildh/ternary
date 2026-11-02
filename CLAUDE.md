@@ -90,6 +90,8 @@ ternary-weight LLMs, on Apple Silicon. Background and goals: `ternary_project_br
   Unified training (one likelihood loss over static data and RL samples, Song et al. 2026): `sources=` (data dirs mixed
   by scheduled shares) in `hybrid_int_train`, rejection sampling into masked data dirs (`hybrid_int_gen tasks=`, the
   MaxRL target; `examples/maxrl.tern`), puzzles with oracle solutions (`examples/puzzles.tern`); `docs/unified_training.md`.
+  Logit perturb-select-vote (Dufour et al. 2026): `hybrid_int_gen bias=` (a fixed random logit bias per row / member),
+  `examples/psv.tern` (selection on val, majority vote); `docs/logit_psv.md`, `scripts/research_psv/`.
   `grow/` — exact, function-preserving growth of an integer hybrid checkpoint (more layers, wider FFN; `docs/grow.md`).
   Low-rank adapters on the integer hybrid: `lora=R` (`tern/intref_hybrid.py` `Trainer(lora=)`, `lora_*` in
   `examples/hybrid_int_model.tern`), `bake` (merge into the base); `docs/lora.md`, `scripts/research_lora/`.
