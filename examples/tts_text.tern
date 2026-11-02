@@ -1,0 +1,369 @@
+# The text front end of the ternary voice (docs/tts.md): English text -> PiVo's phone symbol ids
+# (<bos> phones <space> phones ... punctuation <eos>), the input of the teacher (tts/teacher.py) and of the student
+# (examples/tts_train.tern). A port of PiVo-1.4M's frontend (pivo/text.py, Apache-2.0): ASCII normalization,
+# numbers, money, ordinals, abbreviations, initialisms, then the CMU pronouncing dictionary (first pronunciation).
+# Not ported: ISO dates (YYYY-MM-DD is read as numbers). Out-of-vocabulary words are an error (strict) or spelled
+# letter by letter.
+#
+#   import tts_text as T
+#   let D = T.load_dict("data/pivo/pivo/resources/cmudict.dict")
+#   match T.phonemize(D, "NASA is ready.", true) { Ok(ids) => ..., Err(e) => ... }
+
+let SPECIAL = ["<pad>", "<bos>", "<eos>", "<space>", ".", ",", "?", "!", ";", ":"]
+let CONSONANTS = split("B CH D DH F G HH JH K L M N NG P R S SH T TH V W Y Z ZH", " ")
+let VOWELS = split("AA AE AH AO AW AY EH ER EY IH IY OW OY UH UW", " ")
+let BOS = 1
+let EOS = 2
+let SPACE = 3
+let NSPECIAL = 10
+
+fn _symbols() -> list[str] {
+    let s = []
+    for x in SPECIAL { push(s, x) }
+    for x in CONSONANTS { push(s, x) }
+    for v in VOWELS {
+        for k in ["0", "1", "2"] { push(s, v + k) }
+    }
+    return s
+}
+let SYMBOLS = _symbols()
+fn _symbol_ids() {
+    let m = map_new()
+    for i in 0..len(SYMBOLS) { map_set(m, SYMBOLS[i], i) }
+    return m
+}
+let SYMBOL_ID = _symbol_ids()
+
+let ONES = split("zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen", " ")
+let TENS = split("zero ten twenty thirty forty fifty sixty seventy eighty ninety", " ")
+
+fn is_upper(b) { return b >= 65 && b <= 90 }
+fn is_lower(b) { return b >= 97 && b <= 122 }
+fn is_alpha(b) { return is_upper(b) || is_lower(b) }
+fn is_digit(b) { return b >= 48 && b <= 57 }
+
+fn idiv(a, b) {                     # floor(a / b) for ints (int / rounds to nearest), b > 0
+    let q = a / b
+    if q * b > a { q = q - 1 }
+    return q
+}
+
+fn lower(s: str) -> str {
+    let out = ""
+    for b in s {
+        if is_upper(b) {
+            out = out + chr(b + 32)
+        } else {
+            out = out + chr(b)
+        }
+    }
+    return out
+}
+
+# ---------------------------------------------------------------- numbers (PiVo's cardinal / ordinal)
+
+fn cardinal(n) -> str {
+    if n < 0 { return "minus " + cardinal(-n) }
+    if n < 20 { return ONES[n] }
+    if n < 100 {
+        let t = TENS[idiv(n, 10)]
+        let r = n - idiv(n, 10) * 10
+        if r == 0 { return t }
+        return t + " " + ONES[r]
+    }
+    if n >= 1000000000000000 {        # 10^15 and up: digit by digit
+        let d = []
+        for b in str(n) { push(d, ONES[b - 48]) }
+        return join(d, " ")
+    }
+    let scales = [1000000000000, 1000000000, 1000000, 1000, 100]
+    let labels = ["trillion", "billion", "million", "thousand", "hundred"]
+    for i in 0..len(scales) {
+        let s = scales[i]
+        if n >= s {
+            let q = idiv(n, s)
+            let r = n - q * s
+            let w = cardinal(q) + " " + labels[i]
+            if r != 0 { w = w + " " + cardinal(r) }
+            return w
+        }
+    }
+    panic("unreachable")
+    return ""
+}
+
+fn ordinal(n) -> str {
+    let w = split(cardinal(n), " ")
+    let last = w[len(w) - 1]
+    let irregular = map_of([("one", "first"), ("two", "second"), ("three", "third"), ("five", "fifth"),
+                            ("eight", "eighth"), ("nine", "ninth"), ("twelve", "twelfth")])
+    let o = map_get_or(irregular, last, "")
+    if o == "" {
+        if ends_with(last, "y") {
+            o = substr(last, 0, len(last) - 1) + "ieth"
+        } else {
+            o = last + "th"
+        }
+    }
+    w[len(w) - 1] = o
+    return join(w, " ")
+}
+
+fn digits_value(s: str) {               # "0042" -> 42 (digits only)
+    let v = 0
+    for b in s { v = v * 10 + b - 48 }
+    return v
+}
+
+# ---------------------------------------------------------------- normalization and tokenization
+
+# An item is a word (letters, maybe with inner apostrophes) or one punctuation mark of .,?!;:
+type Item = Word(str) | Punct(str)
+
+fn _push_words(items: list[Item], text: str) {
+    for w in split(text, " ") {
+        if len(w) > 0 { push(items, Word(w)) }
+    }
+}
+
+fn _abbrev(w: str) -> str {
+    let m = map_of([("mr", "Mister"), ("mrs", "Missus"), ("dr", "Doctor"), ("prof", "Professor"),
+                    ("st", "Saint"), ("vs", "versus"), ("etc", "et cetera")])
+    return map_get_or(m, lower(w), "")
+}
+
+# money: "$12", "$1,000.5": the amount's words (PiVo's money())
+fn _money(sym: str, whole, cents) -> str {
+    let unit = "dollar"
+    if sym == "£" { unit = "pound" }
+    if sym == "€" { unit = "euro" }
+    let r = cardinal(whole) + " " + unit
+    if whole != 1 { r = r + "s" }
+    if cents != 0 {
+        let c = " cents"
+        if sym == "£" {
+            c = " pence"
+            if cents == 1 { c = " penny" }
+        } else {
+            if cents == 1 { c = " cent" }
+        }
+        r = r + " and " + cardinal(cents) + c
+    }
+    return r
+}
+
+# the number starting at byte i (a digit): (end, whole digits with grouping commas removed, fraction digits or "")
+fn _scan_number(s: str, i) -> (int, str, str) {
+    let n = len(s)
+    let j = i
+    while j < n && is_digit(s[j]) { j = j + 1 }
+    let whole = substr(s, i, j)
+    # thousands grouping: \d{1,3}(,\d{3})+ not followed by a digit
+    if j - i <= 3 {
+        let k = j
+        let g = whole
+        while k + 3 < n && s[k] == 44 && is_digit(s[k + 1]) && is_digit(s[k + 2]) && is_digit(s[k + 3]) &&
+              (k + 4 >= n || is_digit(s[k + 4]) == false) {
+            g = g + substr(s, k + 1, k + 4)
+            k = k + 4
+        }
+        if k > j {
+            j = k
+            whole = g
+        }
+    }
+    if j + 1 < n && s[j] == 46 && is_digit(s[j + 1]) {
+        let k = j + 1
+        while k < n && is_digit(s[k]) { k = k + 1 }
+        return (k, whole, substr(s, j + 1, k))
+    }
+    return (j, whole, "")
+}
+
+fn _number_words(whole: str, frac: str) -> str {
+    let w = cardinal(digits_value(whole))
+    if len(frac) > 0 {
+        let d = []
+        for b in frac { push(d, ONES[b - 48]) }
+        w = w + " point " + join(d, " ")
+    }
+    return w
+}
+
+fn _ascii(text: str) -> str {
+    let t = replace(text, "’", "'")
+    t = replace(t, "‘", "'")
+    t = replace(t, "“", "\"")
+    t = replace(t, "”", "\"")
+    t = replace(t, "—", ",")
+    t = replace(t, "–", ",")
+    t = replace(t, "…", "...")
+    t = replace(t, "£", "#L")      # (one-byte stand-ins for the currency signs, restored below)
+    t = replace(t, "€", "#E")
+    return t
+}
+
+# text -> items, or Err(message) for characters PiVo does not read (as PiVo's normalize raises)
+fn items(text: str) -> Result[list[Item], str] {
+    let s = _ascii(text)
+    let n = len(s)
+    let out: list[Item] = []
+    let i = 0
+    while i < n {
+        let b = s[i]
+        if is_alpha(b) {
+            let j = i
+            while j < n && is_alpha(s[j]) { j = j + 1 }
+            while j + 1 < n && s[j] == 39 && is_alpha(s[j + 1]) {      # inner apostrophes: don't, o'clock
+                j = j + 1
+                while j < n && is_alpha(s[j]) { j = j + 1 }
+            }
+            let w = substr(s, i, j)
+            let ex = _abbrev(w)
+            if ex != "" && j < n && s[j] == 46 && (j + 1 >= n || s[j + 1] == 32 || s[j + 1] == 10 || s[j + 1] == 9) {
+                _push_words(out, ex)
+                i = j + 1
+                continue
+            }
+            # short all-caps words are spelled out (CPU), NASA is a word
+            let caps = len(w) >= 2 && len(w) <= 5 && (j >= n || is_digit(s[j]) == false) &&
+                       (i == 0 || is_digit(s[i - 1]) == false)
+            for c in w {
+                if is_upper(c) == false { caps = false }
+            }
+            if caps && w != "NASA" {
+                for c in w { push(out, Word(chr(c))) }
+            } else {
+                push(out, Word(w))
+            }
+            i = j
+        } else if is_digit(b) || (b == 45 && i + 1 < n && is_digit(s[i + 1])) {
+            let neg = b == 45
+            let st = i
+            if neg { st = i + 1 }
+            let (j, whole, frac) = _scan_number(s, st)
+            if j < n && s[j] == 47 && j + 1 < n && is_digit(s[j + 1]) {
+                return Err("write slash dates/fractions in words, or use an ISO date")
+            }
+            # ordinals: 1st 2nd 3rd 4th, whole word
+            if frac == "" && j + 1 < n {
+                let suf = lower(substr(s, j, j + 2))
+                if (suf == "st" || suf == "nd" || suf == "rd" || suf == "th") && (j + 2 >= n || is_alpha(s[j + 2]) == false) {
+                    if neg { _push_words(out, "minus") }
+                    _push_words(out, ordinal(digits_value(whole)))
+                    i = j + 2
+                    continue
+                }
+            }
+            if neg { _push_words(out, "minus") }
+            _push_words(out, _number_words(whole, frac))
+            i = j
+        } else if (b == 36 || (b == 35 && i + 1 < n && (s[i + 1] == 76 || s[i + 1] == 69))) {
+            # money: $ or the stand-ins for £ (#L) and € (#E), then an amount with at most two decimals
+            let sym = "$"
+            let k = i + 1
+            if b == 35 {
+                sym = "£"
+                if s[i + 1] == 69 { sym = "€" }
+                k = i + 2
+            }
+            if k < n && is_digit(s[k]) {
+                let (j, whole, frac) = _scan_number(s, k)
+                if len(frac) > 2 { return Err("currency amounts must have at most two decimal places") }
+                let cents = 0
+                if len(frac) == 1 { cents = digits_value(frac) * 10 }
+                if len(frac) == 2 { cents = digits_value(frac) }
+                _push_words(out, _money(sym, digits_value(whole), cents))
+                i = j
+            } else {
+                return Err(format("unsupported text character: {}", sym))
+            }
+        } else if b == 46 || b == 44 || b == 63 || b == 33 || b == 59 || b == 58 {
+            push(out, Punct(chr(b)))
+            i = i + 1
+        } else if b == 37 {
+            _push_words(out, "percent")
+            i = i + 1
+        } else if b == 38 {
+            _push_words(out, "and")
+            i = i + 1
+        } else if b == 43 {
+            _push_words(out, "plus")
+            i = i + 1
+        } else if b == 32 || b == 9 || b == 10 || b == 13 || b == 45 || b == 39 || b == 40 || b == 41 ||
+                  b == 91 || b == 93 || b == 123 || b == 125 || b == 34 || b == 47 {
+            i = i + 1                    # spaces, hyphens, stray apostrophes, brackets, quotes, slashes
+        } else {
+            if b >= 128 { return Err("unsupported text character (non-ASCII)") }
+            return Err(format("unsupported text character: {}", chr(b)))
+        }
+    }
+    return Ok(out)
+}
+
+# ---------------------------------------------------------------- the dictionary and the phone ids
+
+# word (lowercase) -> its first pronunciation as symbol ids
+fn load_dict(path: str) {
+    let d = map_new()
+    for line in read_lines(path) {
+        let body = line
+        let h = find(line, "#")
+        if h >= 0 { body = substr(line, 0, h) }
+        let parts = split(trim(body), " ")
+        if len(parts) < 2 { continue }
+        let w = parts[0]
+        let p = find(w, "(")
+        if p > 0 { w = substr(w, 0, p) }
+        w = lower(w)
+        if map_has(d, w) { continue }
+        let ids = []
+        let ok = true
+        for k in 1..len(parts) {
+            if parts[k] == "" { continue }
+            match map_get(SYMBOL_ID, parts[k]) {
+                Some(v) => push(ids, v),
+                None => { ok = false },
+            }
+        }
+        if ok { map_set(d, w, ids) }
+    }
+    return d
+}
+
+# text -> symbol ids; strict: an out-of-vocabulary word is an error, else it is spelled letter by letter
+fn phonemize(d, text: str, strict: logic) -> Result[list[int], str] {
+    let its = items(text)?
+    let toks = [BOS]
+    let spoken = false
+    for it in its {
+        match it {
+            Punct(p) => push(toks, map_get_or(SYMBOL_ID, p, 0)),
+            Word(w) => {
+                let lw = lower(w)
+                let ph = map_get_or(d, lw, [])
+                if len(ph) == 0 {
+                    if strict { return Err(format("out-of-vocabulary word: {}", lw)) }
+                    for c in lw {
+                        if is_alpha(c) {
+                            for x in map_get_or(d, chr(c), []) { push(ph, x) }
+                        }
+                    }
+                }
+                let last = toks[len(toks) - 1]
+                if last != BOS && last != SPACE { push(toks, SPACE) }
+                for x in ph { push(toks, x) }
+                spoken = true
+            },
+        }
+    }
+    if spoken == false { return Err("input must contain spoken text") }
+    push(toks, EOS)
+    return Ok(toks)
+}
+
+fn names(ids: list[int]) -> str {
+    let s = []
+    for i in ids { push(s, SYMBOLS[i]) }
+    return join(s, " ")
+}

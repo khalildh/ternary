@@ -1,0 +1,219 @@
+# The ternary acoustic student of the voice (docs/tts.md): trit weights, integer activations, integer training
+# with the latent-free trit update (examples/trit_update.tern), distilled from PiVo-1.4M (tts/teacher.py).
+#
+# Two nets of one shape (`Net`): the FRAME net maps a 10 ms frame's context (the phones around it, where in its phone
+# the frame is, the voice, where in the utterance) to PiVo's 20 vocoder features; the DURATION net maps a phone's
+# context to its log duration. Classic DNN parametric synthesis (Zen, Senior & Schuster 2013), with ternary weights.
+#
+#   first layer:  p1 = take_wsum(T, idx, w) + fx @ Wd^T     T: (R, H) trits, one row per (slot, symbol); fx: (B, DF) int8
+#   hidden:       a = relu-norm(p) = clamp(floor(p K / rms(p)), 0, 127) per row, int8;  p' = a @ W^T  (W: (H, H) trits)
+#   output:       o = a @ Wo^T (O outputs);  pred = my + g (o - mo) / 2^16       g, mo, my: per output, running
+#                 least squares (the gain of the trit output onto the target), Q8 like the targets
+#
+# Training: e = pred - y (Q8), the output gradient e g / var(y) (every output weighted by its inverse variance, so the
+# loss is the normalized MSE), straight-through the clamps, weight gradients transpose(dp) @ a, the table's by
+# scatter_wadd; each tensor's gradient into U.update. Integers throughout; no floats in training or inference (the
+# phase tables are made once, with float sin/cos/log, and are inputs).
+import trit_update as U
+
+let K_ACT = 48                       # a hidden unit's RMS before the ReLU clamp (127 = 2.6 RMS)
+let W_TAB = 64                       # the weight of every table row in the first layer's sum
+let NSYM = 128                       # symbol ids (PiVo's vocabulary, 80 used)
+let STAT_SHIFT = 6                   # running statistics: EMA with weight 2^-6 per step
+
+type Net = { T: tensor[ptrit, 2], Wd: tensor[ptrit, 2], Ws: list[tensor[ptrit, 2]], Wo: tensor[ptrit, 2],
+             st: list[U.TState], s: ints, sh: ints }
+# s: per output j (O of them): s[5j..5j+4] = mo, my (Q8, x 2^8 more for precision), C, V (running cov and var), g (Q16)
+# sh: [R, H, DF, O, L] (rows of T, width, dense inputs, outputs, hidden layers)
+
+fn bits(x) { return U.bits(x) }
+
+fn fdiv(a, b) {                      # floor(a / b) for ints, b > 0 (int / rounds to nearest)
+    let q = a / b
+    if q * b > a { q = q - 1 }
+    return q
+}
+
+fn steps(r, a) {                     # +1 / -1 with probability a / 2^33 each, else 0
+    return cast(lt(r, a / 2), "int64") * 2 - cast(lt(r, a), "int64")
+}
+let A0 = 2863311531                  # 2/3 * 2^32: density of nonzero trits at init
+
+fn rand_trits(r, c, seed) -> tensor[ptrit, 2] { return cast(steps(rand32([r, c], seed, 0), A0), "ptrit") }
+
+fn new_net(R, H, DF, O, L, seed) -> Net {
+    let Ws: list[tensor[ptrit, 2]] = []
+    for l in 1..L { push(Ws, rand_trits(H, H, seed + 10 * l)) }
+    let T = rand_trits(R, H, seed + 1)
+    let Wd = rand_trits(H, DF, seed + 2)
+    let Wo = rand_trits(O, H, seed + 3)
+    let st: list[U.TState] = [U.state(T, seed + 4), U.state(Wd, seed + 5)]
+    for l in 0..len(Ws) { push(st, U.state(Ws[l], seed + 10 * l + 6)) }
+    push(st, U.state(Wo, seed + 7))
+    let sh = ints_zeros(5)
+    sh[0] = R
+    sh[1] = H
+    sh[2] = DF
+    sh[3] = O
+    sh[4] = L
+    return Net { T: T, Wd: Wd, Ws: Ws, Wo: Wo, st: st, s: ints_zeros(5 * O), sh: sh }
+}
+
+fn fitb(G, nb) {                     # G rounded by the smallest shift that leaves max |G| < 2^nb
+    let s = max(0, bits(tmax(tmax(abs(G)))) - nb)
+    if s == 0 { return G }
+    return rshr(G, s)
+}
+
+# relu-norm: per row, floor(p K / rms(p)) clamped to 0..127 (rms with +1 so a zero row stays 0)
+fn act(p: tensor[int64, 2]) -> tensor[int8, 2] {
+    let H = shape(p)[1]
+    let r = reshape(isqrt(floordiv(tsum(p * p), H)) + 1, [len(p), 1])
+    return cast(clamp(floordiv(p * K_ACT, r), 0, 127), "int8")
+}
+
+# forward: the activations of every layer (a[0] .. a[L-1]) and the raw outputs o (B, O)
+fn forward(n: Net, idx: tensor[int64, 2], w: tensor[int64, 2], fx: tensor[int8, 2]) -> (list[tensor[int8, 2]], tensor[int64, 2]) {
+    let p = take_wsum(n.T, idx, w) + fx @ transpose(n.Wd)
+    let a = act(p)
+    let acts = [a]
+    for W in n.Ws {
+        a = act(a @ transpose(W))
+        push(acts, a)
+    }
+    return (acts, a @ transpose(n.Wo))
+}
+
+# the outputs in the targets' units (Q8): my + g (o - mo) / 2^16, from the running statistics
+fn predict(n: Net, o: tensor[int64, 2]) -> tensor[int64, 2] {
+    let O = n.sh[3]
+    let mo = ints_zeros(O)
+    let my = ints_zeros(O)
+    let g = ints_zeros(O)
+    for j in 0..O {
+        mo[j] = n.s[5 * j]
+        my[j] = n.s[5 * j + 1]
+        g[j] = n.s[5 * j + 4]
+    }
+    # mo, my carry 8 extra bits
+    return rshr((shl(o, 8) - tensor_of(mo)) * tensor_of(g), 24) + rshr(tensor_of(my), 8)
+}
+
+# fold a batch into the running statistics (mean of o and y, covariance, variance) and refit the gains
+fn fit_stats(n: Net, o: tensor[int64, 2], y: tensor[int64, 2], first: logic) {
+    let O = n.sh[3]
+    let B = len(o)
+    let ot = transpose(o)
+    let yt = transpose(y)
+    let s = n.s
+    for j in 0..O {
+        let oj = ot[j]
+        let yj = yt[j]
+        let mo = fdiv(bit_shl(tsum(oj), 8), B)
+        let my = fdiv(bit_shl(tsum(yj), 8), B)
+        let dov = shl(oj, 8) - mo
+        let dyv = shl(yj, 8) - my
+        let c = fdiv(tsum(rshr(dov * dyv, 16)), B)       # cov(o, y), plain units
+        let v = fdiv(tsum(rshr(dov * dov, 16)), B) + 1
+        if first {
+            s[5 * j] = mo
+            s[5 * j + 1] = my
+            s[5 * j + 2] = c
+            s[5 * j + 3] = v
+        } else {
+            s[5 * j] = s[5 * j] - bit_shr(s[5 * j], STAT_SHIFT) + bit_shr(mo, STAT_SHIFT)
+            s[5 * j + 1] = s[5 * j + 1] - bit_shr(s[5 * j + 1], STAT_SHIFT) + bit_shr(my, STAT_SHIFT)
+            s[5 * j + 2] = s[5 * j + 2] - bit_shr(s[5 * j + 2], STAT_SHIFT) + bit_shr(c, STAT_SHIFT)
+            s[5 * j + 3] = s[5 * j + 3] - bit_shr(s[5 * j + 3], STAT_SHIFT) + bit_shr(v, STAT_SHIFT)
+        }
+        s[5 * j + 4] = fdiv(bit_shl(s[5 * j + 2], 16), max(s[5 * j + 3], 1))
+    }
+}
+
+# one training step on a batch: forward, statistics, backward, the trit updates. inv: per output, 2^32 / var(y)
+# (var in Q8^2: the loss weights). Returns [loss, flips]; loss is the normalized MSE x 1024 (1024: no better than
+# predicting each output's mean).
+fn train_step(n: Net, idx: tensor[int64, 2], w: tensor[int64, 2], fx: tensor[int8, 2], y: tensor[int64, 2],
+              inv: tensor[int64, 1], eta, gamma) -> ints {
+    let first = U.stats(n.st[0])[0] == 0
+    let (acts, o) = forward(n, idx, w, fx)
+    fit_stats(n, o, y, first)
+    let O = n.sh[3]
+    let B = len(o)
+    let e = predict(n, o) - y
+    let loss = fdiv(tsum(tsum(rshr(e * e * inv, 22))), B * O)
+    let g = ints_zeros(O)
+    for j in 0..O { g[j] = n.s[5 * j + 4] }
+    # dL/do = e g / var, up to a constant: e (Q8) * inv (2^32 / var) / 2^12 * g (Q16), then its top 30 bits
+    let dz = fitb(rshr(e * inv, 12) * tensor_of(g), 30)
+    let L = n.sh[4]
+    let G: list[tensor[int64, 2]] = []
+    let aL = acts[L - 1]
+    let Go = transpose(dz) @ cast(aL, "int64")
+    let da = fitb(dz @ n.Wo, 24)
+    let Gs: list[tensor[int64, 2]] = []
+    let l = L - 1
+    while l >= 1 {
+        let a = acts[l]
+        let dp = fitb(da * cast(gt(a, 0) * lt(a, 127), "int64"), 24)
+        push(Gs, transpose(dp) @ cast(acts[l - 1], "int64"))
+        da = fitb(dp @ n.Ws[l - 1], 24)
+        l = l - 1
+    }
+    let a0 = acts[0]
+    let dp1 = fitb(da * cast(gt(a0, 0) * lt(a0, 127), "int64"), 24)
+    let GT = scatter_wadd(zeros("int64", [n.sh[0], n.sh[1]]), idx, w, dp1)
+    let Gd = transpose(dp1) @ cast(fx, "int64")
+    let flips = U.update(n.T, n.st[0], fitb(GT, 30), eta, gamma)
+    flips = flips + U.update(n.Wd, n.st[1], fitb(Gd, 30), eta, gamma)
+    for k in 0..len(n.Ws) {
+        flips = flips + U.update(n.Ws[k], n.st[2 + k], fitb(Gs[len(n.Ws) - 1 - k], 30), eta, gamma)
+    }
+    flips = flips + U.update(n.Wo, n.st[2 + len(n.Ws)], fitb(Go, 30), eta, gamma)
+    let r = ints_zeros(2)
+    r[0] = loss
+    r[1] = flips
+    return r
+}
+
+# per-output squared error sums (Q8^2) of a batch, for evaluation
+fn sq_err(n: Net, idx: tensor[int64, 2], w: tensor[int64, 2], fx: tensor[int8, 2], y: tensor[int64, 2]) -> tensor[int64, 1] {
+    let (acts, o) = forward(n, idx, w, fx)
+    let e = predict(n, o) - y
+    return tsum(transpose(e * e))
+}
+
+fn infer(n: Net, idx: tensor[int64, 2], w: tensor[int64, 2], fx: tensor[int8, 2]) -> tensor[int64, 2] {
+    let (acts, o) = forward(n, idx, w, fx)
+    return predict(n, o)
+}
+
+# ---------------------------------------------------------------- files: DIR/name.{T,Wd,W1..,Wo}.npy, name.stats.npy
+
+fn save_net(n: Net, path: str) {
+    save_tensor(path + ".T.npy", cast(n.T, "trit"))
+    save_tensor(path + ".Wd.npy", cast(n.Wd, "trit"))
+    for l in 0..len(n.Ws) { save_tensor(format("{}.W{}.npy", path, l + 1), cast(n.Ws[l], "trit")) }
+    save_tensor(path + ".Wo.npy", cast(n.Wo, "trit"))
+    let m = ints_zeros(len(n.s) + 5)
+    for i in 0..5 { m[i] = n.sh[i] }
+    for i in 0..len(n.s) { m[5 + i] = n.s[i] }
+    save_tensor(path + ".stats.npy", tensor_of(m))
+}
+
+fn load_net(path: str) -> Net {
+    let m = to_ints(load_tensor(path + ".stats.npy", "int64", 1))
+    let n = new_net(m[0], m[1], m[2], m[3], m[4], 1)
+    assign(n.T, cast(load_tensor(path + ".T.npy", "trit", 2), "ptrit"))
+    assign(n.Wd, cast(load_tensor(path + ".Wd.npy", "trit", 2), "ptrit"))
+    for l in 0..len(n.Ws) { assign(n.Ws[l], cast(load_tensor(format("{}.W{}.npy", path, l + 1), "trit", 2), "ptrit")) }
+    assign(n.Wo, cast(load_tensor(path + ".Wo.npy", "trit", 2), "ptrit"))
+    let s = n.s
+    for i in 0..len(s) { s[i] = m[5 + i] }
+    return n
+}
+
+fn params(n: Net) -> int {
+    let c = n.sh[0] * n.sh[1] + n.sh[1] * n.sh[2] + n.sh[3] * n.sh[1]
+    return c + (n.sh[4] - 1) * n.sh[1] * n.sh[1]
+}

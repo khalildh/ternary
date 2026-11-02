@@ -1,0 +1,112 @@
+# Speak with the ternary voice (docs/tts.md): phone ids -> the duration net -> the frame net -> vocoder features
+# (frames x 20, int16 Q8), one .npy per utterance; tts/teacher.py `vocode` turns them into audio.
+#
+#   uv run python -m tern.compiler examples/tts_frontend.tern --run -- in=lines.txt out=lines.ids
+#   uv run python -m tern.compiler examples/tts_say.tern --run -- ids=lines.ids voice=0 out=runs/tts/say \
+#       [frame=runs/tts/frame dur=runs/tts/dur smooth=1]
+#   uv run --with onnxruntime python -m tts.teacher vocode runs/tts/say/u0.npy u0.wav
+#
+# corpus=DIR (instead of ids=): the utterances of a distilled corpus with the teacher's durations (frames only;
+# `limit` of them), to compare the student's features with the teacher's on the same timing.
+import tts_model as M
+import tts_data as D
+
+fn opt(k, d) {
+    for a in args() {
+        if starts_with(a, k + "=") { return substr(a, len(k) + 1, len(a)) }
+    }
+    return d
+}
+
+let FRAME = M.load_net(opt("frame", "runs/tts/frame"))
+let OUT = opt("out", "runs/tts/say")
+
+fn ids_corpus(lines: list[str], voice, dur: ints) -> D.Corpus {
+    let tok = []
+    let ut = [0]
+    for line in lines {
+        if trim(line) == "" { continue }
+        for x in split(trim(line), " ") { push(tok, parse_int(x)) }
+        push(ut, len(tok))
+    }
+    let tv = ints_zeros(len(tok))
+    for i in 0..len(tok) { tv[i] = tok[i] }
+    let U = len(ut) - 1
+    let uv = ints_zeros(U + 1)
+    for i in 0..U + 1 { uv[i] = ut[i] }
+    let vv = ints_zeros(U)
+    for i in 0..U { vv[i] = voice }
+    let d = dur
+    if len(d) != len(tok) { d = ints_zeros(len(tok)) }
+    let nf = 0
+    let uf = ints_zeros(U + 1)
+    for u in 0..U {
+        for t in uv[u]..uv[u + 1] { nf = nf + d[t] }
+        uf[u + 1] = nf
+    }
+    return D.index(tensor_of(tv), tensor_of(vv), tensor_of(d), zeros("int64", [len(tok)]), zeros("int16", [nf, 20]),
+                   tensor_of(uv), tensor_of(uf))
+}
+
+# the features of every frame of c, in chunks
+fn features(c: D.Corpus) -> tensor[int64, 2] {
+    let NF = D.frames(c)
+    let out = zeros("int64", [NF, 20])
+    let lo = 0
+    while lo < NF {
+        let hi = min(lo + 4096, NF)
+        let (idx, w, fx) = D.frame_inputs(c, trange(hi - lo) + lo)
+        assign(out[lo..hi], M.infer(FRAME, idx, w, fx))
+        lo = hi
+    }
+    return out
+}
+
+# smooth=1 (the default): each utterance's features low-passed over time by [1, 2, 1] / 4 (the ends kept), which
+# takes the frame net's frame-to-frame jitter out (test normalized MSE 0.377 -> 0.362 at 3000 steps)
+let SMOOTH = opt("smooth", "1") != "0"
+
+fn smooth(f: tensor[int64, 2]) -> tensor[int64, 2] {
+    let n = len(f)
+    if n < 3 || SMOOTH == false { return f }
+    let g = contiguous(f)
+    assign(g[1..n - 1], rshr(f[0..n - 2] + f[1..n - 1] * 2 + f[2..n], 2))
+    return g
+}
+
+fn save_all(c: D.Corpus, f: tensor[int64, 2], limit) {
+    let U = len(c.voi)
+    if limit > 0 { U = min(U, limit) }
+    for u in 0..U {
+        let a = c.ufr[u]
+        let b = c.ufr[u + 1]
+        save_tensor(format("{}/u{}.npy", OUT, u), cast(smooth(f[a..b]), "int16"))
+    }
+    print(format("{} utterances, {} frames -> {}/u*.npy", U, c.ufr[U], OUT))
+}
+
+let corpus = opt("corpus", "")
+if corpus != "" {
+    let c = D.load(corpus)
+    save_all(c, features(c), parse_int(opt("limit", "8")))
+} else {
+    let DUR = M.load_net(opt("dur", "runs/tts/dur"))
+    let lines = read_lines(opt("ids", "ids.txt"))
+    let voice = parse_int(opt("voice", "0"))
+    let c0 = ids_corpus(lines, voice, ints_zeros(0))
+    # the duration net on the spoken tokens (ids >= 3); <pad> <bos> <eos> get 0 frames
+    let NT = len(c0.tok)
+    let d = ints_zeros(NT)
+    let ph = c0.phones
+    let lo = 0
+    while lo < len(ph) {
+        let hi = min(lo + 4096, len(ph))
+        let t = ph[lo..hi]
+        let (idx, w, fx) = D.token_inputs(c0, t)
+        let fr = D.frames_of(reshape(M.infer(DUR, idx, w, fx), [hi - lo]), take(c0.tok, t))
+        for i in 0..hi - lo { d[t[i]] = fr[i] }
+        lo = hi
+    }
+    let c = ids_corpus(lines, voice, d)
+    save_all(c, features(c), 0)
+}
