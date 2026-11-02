@@ -23,6 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import wsp  # noqa: E402
 
 DH = 96
+SEG = str(wsp.ROOT / "runs" / "wsp" / "res" / "seg_{l}.npz")      # segment.py --hq: the role direction per layer
 
 
 def rnd(x):
@@ -58,6 +59,47 @@ def apply(spec, base=wsp.CK, ov=None):
                 Wr -= np.outer(u, u @ Wr)
                 P[:, idx] = np.clip(rnd(Wr / e[:, None]), -32768, 32767)
                 ov[n] = P
+        elif kind == "rank1":
+            # rank1:FILE*A@L0-L1  the article's edit: W' = W - A u (u^T W) on every column of the attention output o
+            # and the FFN cube C (the matrices writing the residual) of layers L0 .. L1, u from article.py's FILE
+            f, rest = arg.split("*")
+            al, lr = rest.split("@")
+            l0, l1 = (int(v) for v in lr.split("-"))
+            u = np.load(f)["u"].astype(np.float64)
+            u /= np.linalg.norm(u)
+            for l in range(l0, l1 + 1):
+                for n in (f"{l}.o", f"{l}.C"):
+                    P = ov.get(n, load(n, base))
+                    e = load(n + ".e", base).astype(np.float64)
+                    Wr = P.astype(np.float64) * e[:, None]
+                    Wr -= float(al) * np.outer(u, u @ Wr)
+                    P = np.clip(rnd(Wr / e[:, None]), -32768, 32767).astype(np.int64)
+                    ov[n] = P
+        elif kind == "seg":
+            # seg:L.H:CQ:CK[:F[:DIM]]  a role gate on head H's keys: the query and key rows of dimension DIM (default 47,
+            # the slowest RoPE pair, nearly unrotated over a conversation) replaced: q_DIM reads the near-constant
+            # input coordinate CONST (CQ in int8 units), k_DIM = -CK times the "assistant reply" score of the key's
+            # input (segment.py's mean difference in the layer's normed input, centered on the user tokens' mean):
+            # keys in assistant replies score lower, user-message keys stay
+            parts = arg.split(":")
+            l, h = (int(v) for v in parts[0].split("."))
+            cq, ck = float(parts[1]), float(parts[2])
+            f = float(parts[3]) if len(parts) > 3 else 0.0          # the centre: mu_u + f (mu_a - mu_u)
+            dim = int(parts[4]) if len(parts) > 4 else 47
+            z = np.load(SEG.format(l=l))
+            r, mu_u, cmean, const = z["d"], float(z["mu_u"]), float(z["cmean"]), int(z["const"])
+            rh = r / np.linalg.norm(r)
+            n = f"{l}.qkv"
+            P = ov.get(n, load(n, base))
+            qrow, krow = h * DH + dim, 768 + h * DH + dim
+            wq = np.zeros(P.shape[1])
+            wq[const] = cq
+            wk = -ck * rh * 127 / np.abs(rh).max()
+            wk[const] += ck * 127 / np.abs(rh).max() * (mu_u + f * (float(z["mu_a"]) - mu_u)) / cmean   # k ~ 0 at the centre
+            wk = np.clip(wk, -127, 127)
+            P[qrow] = rnd(wq) * 256
+            P[krow] = rnd(wk) * 256
+            ov[n] = P
         else:
             raise ValueError(s)
     return ov
