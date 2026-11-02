@@ -119,6 +119,29 @@ fn check(reply: str, answer: str, ended: logic) -> logic {
     return true
 }
 
+# the answer a reply states, for voting (perturb-select-vote, examples/psv.tern): its normalized text after the last
+# "so the answer is " up to the final ".", when it ended and ends that way; else "". check(reply, a, ended) is
+# answer_of(reply, ended) == the normalized a (for an answer without "so the answer is " in it)
+fn answer_of(reply: str, ended: logic) -> str {
+    if -ended { return "" }
+    let r = normalize(reply)
+    let k = str_bytes("so the answer is ")
+    let n = len(r)
+    if n == 0 || r[n - 1] != 46 { return "" }
+    let i = n - len(k)
+    while i >= 0 {
+        let j = 0
+        while j < len(k) && r[i + j] == k[j] { j = j + 1 }
+        if j == len(k) {
+            let out = ""
+            for b in r[i + len(k)..n - 1] { out = out + chr(b) }
+            return out
+        }
+        i = i - 1
+    }
+    return ""
+}
+
 fn load_tokenizer(path: str) { return expect(bpe.load(path), "maxrl: cannot load the tokenizer " + path) }
 fn encode(tk, text: str) -> list[int] { return bpe.encode(tk, text) }
 fn decode(tk, ids: list[int]) -> str { return bpe.decode(tk, ids) }
