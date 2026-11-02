@@ -1632,6 +1632,40 @@ short of fresh tokens gives its share to FineWeb-Edu):
   held-out filler and books (next-pile's valid sets, as the 1k-8k ones), they cannot overlap next-pile2's train
   documents, which are all fresh train-side text; the build's evaluation filter would drop any that did.
 
+### next-pile2b: + 113M tokens of multi-turn chat whose follow-ups need earlier turns (2026-11-02)
+
+Why: the demo model (next6-l8) answers follow-ups with its first answer again ("What is its population?" -> "The
+capital of France is Paris."; "now make it multiply" -> the add function again). next-pile2 already holds ~105M
+multi-turn tokens (SmolTalk, UltraChat leftovers), but their follow-ups rarely depend on the earlier turns.
+data/next-pile2b is next-pile2 unchanged (its documents, masks and order; next-pile2 itself is not touched) with three
+new chat sources interleaved at seeded random positions (each decile of the run holds 10 % of each new source), not
+appended: 2,113,968,845 train tokens.
+
+| source | train tokens | docs | what |
+|---|---:|---:|---|
+| `ultrachat_mt` | 80.0M | 70,086 | UltraChat 200k train_sft (MIT) conversations of >= 2 user turns, shards 1-2 (pile-v5 / chatraw drew shard 0); none whose first user message (normalized) starts a next-pile2 chat document (chat, chatraw, replay:chat, replay:pile, valid; 238k decoded): 4 dropped |
+| `oasst2_mt` | 12.9M | 28,875 | OASST2 (Apache-2.0) threads of >= 2 user turns: every root-to-leaf path, assistant replies in rank order, <= 8 per tree, en/es/fr/de/pt/it, no deleted / review-failed messages; 591 equal to a next-pile2 document (pile-v5's best paths) and 130 within-source duplicates dropped |
+| `refer` | 20.0M | 214,369 | `examples/next_synth/refer.tern`: generated dialogues whose later questions are answerable only from an earlier turn |
+
+`refer.tern`'s families (12; 2-5 user turns, 0-2 self-contained distractor turns between the setup and a follow-up,
+which then names its topic again, "Back to the list."; ~11 % end with a question about the conversation itself:
+the first / previous message, how many so far, "repeat your last answer"): the user's facts (asked back, updated,
+never said: "You haven't told me ..."), real countries' continent / language / currency with "its" / "there" and
+"What about Spain?", invented towns / planets / companies / characters / countries (details asked back, renamed,
+doubled, "one more moon", described again, the original name), the assistant's lists ("the second one", sorted,
+another one, remove / replace, which start with B), the user's lists, a Python / JavaScript function edited ("now
+make it multiply", rename, three arguments, the other language, hints, docstring, its value on arguments, the first
+version again), sentence edits (shorter, past tense, plural, word count), number chains with undo, budgets, weekly
+tallies, schedules, rhymes / synonyms ("another one" never repeats). Answers are computed from the dialogue state;
+tests/test_next_pile2_add.py re-derives them from the text. Real capitals are never asked: data/tasks/capitals.jsonl
+evaluates exactly "The capital of X is", so the capital-then-population pattern uses invented countries.
+
+The new documents are short (all < 8k tokens), so the long shares fall slightly (>= 8k 26.6 %, >= 32k 15.3 %);
+chat is 10.1 % of the run (was 5.0 %). The window starts were regenerated with next-pile2's parameters, S8's count
+grown by 112.9M / 8192 to 233,509 steps (S32 unchanged at 6,104): to launch on it, `P=$R/data/next-pile2b` and
+`stop=233509` in the launch lines above (tokens= for the S8 stage's schedule accordingly). Build record:
+docs/web_data.md "next-pile2b".
+
 ## Mixture of experts, as a later growth step (not in the next model's first run)
 
 Each layer's FFN becomes E experts (triadic FFN cubes) and a router (a small int8 matrix) sends each token to the top
