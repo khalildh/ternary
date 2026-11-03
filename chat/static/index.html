@@ -160,6 +160,14 @@ label .row span.changed { color: var(--accent); font-weight: 600; }
   <!-- claude: on a phone the entry point is here (the header is full) -->
   <a class="btn ghost small" id="ask-claude-narrow" href="/inspect#claude" target="_blank" hidden>Ask Claude about the latest reply</a>
   <!-- claude end -->
+  <!-- tfs: a merged checkpoint's filesystem (tfs/chat.py, docs/tfs.md) -->
+  <div id="fs-panel" hidden>
+    <div class="h2row"><h2>Filesystem</h2>
+      <button class="btn ghost small" id="fs-save" type="button">Save image</button></div>
+    <p class="hint" id="fs-note"></p>
+    <div id="fs-files"></div>
+  </div>
+  <!-- tfs end -->
   <h2>Benchmarks</h2>
   <div id="evals"><p class="hint">No results yet.</p></div>
   <div class="h2row"><h2>Sampling</h2>
@@ -180,14 +188,6 @@ label .row span.changed { color: var(--accent); font-weight: 600; }
   <p class="hint">When the reply writes an equation such as "3 + 4 =", the server writes the result (highlighted)
     and the model continues from it.</p>
   <p class="hint">Temperature 0 is greedy. Top-k 0 keeps every token. The same seed and settings repeat a reply exactly.</p>
-  <!-- tfs: a merged checkpoint's filesystem (tfs/chat.py, docs/tfs.md) -->
-  <div id="fs-panel" hidden>
-    <div class="h2row"><h2>Filesystem</h2>
-      <button class="btn ghost small" id="fs-save" type="button">Save image</button></div>
-    <p class="hint" id="fs-note"></p>
-    <div id="fs-files"></div>
-  </div>
-  <!-- tfs end -->
   <h2>Steering</h2>
   <label class="check"><input type="checkbox" id="steer-on"> <span>Steer activations</span></label>
   <div id="steer-panel" hidden>

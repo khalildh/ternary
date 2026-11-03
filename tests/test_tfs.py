@@ -201,3 +201,25 @@ def test_merged_silent_and_forced(merged):
 def R_sat(x):
     from tern import intref as R
     return R.sat(x, 32)
+
+
+def test_chat_backend(merged, tmp_path):
+    """tfs/chat.py: a conversation with a mounted image; the panel's state is the files decoded from the net, and
+    Save writes them back."""
+    from chat.engine import open_backend
+    from chat.sampling import Params
+    from tfs import disk
+    _, out = merged
+    img = tmp_path / "a.tfs"
+    disk.save(img, V0, [((5, 6), (11, 12)), ((7,), (13,))])
+    b = open_backend("ref", str(out), str(img))
+    assert b.info["fs"]
+    lay = b.m.lay
+    prompt = [0, 3, lay.READ, 5, 6, lay.END]                 # the prompt itself makes a read: forced DATA ...
+    evs = list(b.generate(prompt, Params(max_new=4, temp=0.0, top_k=0, stop=())))
+    got = [e["id"] for e in evs if e["type"] == "token"]
+    assert got == [lay.DATA, 11, 12, lay.DONE]               # ... and the paged text, copied
+    st = b.state()
+    assert [(f["path"], f["tokens"], f["paged"]) for f in st["files"]] == [(str((5, 6)), 2, True), (str((7,)), 1, False)]
+    assert st["disk_reads"] == 1                             # file 1 was never read from disk
+    assert b.save(tmp_path / "b.tfs")["files"] == 2 and disk.load(tmp_path / "b.tfs") == disk.load(img)

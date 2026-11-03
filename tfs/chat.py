@@ -48,8 +48,22 @@ class TfsBackend:
         head = p[:1] if p and p[0] == 0 else []
         return head + mount.prefix + p[len(head):], mount
 
+    def keep_ids(self, prompt):
+        """The prompt with the last conversation's own token ids for the part it shares with it: the client sends
+        text, and a BPE tokenizer may encode an earlier call's path or text differently the second time, which the net
+        (it matches token ids) would see as another file."""
+        if self.tok is None or not self.ctx:
+            return list(prompt)
+        dec = lambda ids: self.tok.decode(list(ids), skip_special_tokens=False)  # noqa: E731
+        old, new = dec(self.ctx), dec(prompt)
+        if not new.startswith(old) or new == old:
+            return list(prompt)
+        return list(self.ctx) + self.tok.encode(new[len(old):], add_special_tokens=False).ids
+
     def generate(self, prompt, params: Params, cancel=None, steer=None):
         HD = self.HD
+        prompt = self.keep_ids(prompt)
+        own = list(prompt)
         ids, mount = self.with_mount(prompt)
         T = 1 << 14
         tq = HD.q16(f"{float(params.temp):.6f}")
@@ -71,6 +85,9 @@ class TfsBackend:
                 reason = "stop"
                 break
             yield {"type": "token", "id": tok}
+            own.append(tok)
+            with self.lock:
+                self.ctx = list(own)
             n += 1
             if n == params.max_new or dec.pos >= dec.base.tmax:
                 reason = "length" if n < params.max_new else "max"

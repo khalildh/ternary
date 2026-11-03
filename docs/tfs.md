@@ -194,9 +194,10 @@ net's state after the last reply, says which files were paged in, and has **Save
 
 - 32 files, paths of 1..8 tokens, 16384 positions in a session, mounted files of at most 510 tokens. No search inside
   files, no partial edits, no delete, and no links (qwenFS has `link_files` and backlinks; tfs leaves them out).
-- Calls are matched on token ids. A BPE tokenizer may encode the same path differently when the conversation's text is
-  re-encoded (the chat client sends text). The word-level toy tokenizer cannot. A real tokenizer needs the transcript's
-  ids kept, or paths written with tokens that re-encode the same way.
+- Calls are matched on token ids. The chat client sends text, and a BPE tokenizer may encode an earlier call's path
+  differently when it is re-encoded, which the net would see as another file. The chat backend therefore reuses the
+  last conversation's own ids for the part of the prompt that repeats it (`TfsBackend.keep_ids`). Another client
+  needs to keep the ids too.
 - The net runs in numpy beside the hybrid's reference decoder. It is not yet in the compiled decoder
   (`examples/hybrid_int_gen.tern`) or on the GPU.
 - The model still decides whether to call. When the model answers from the conversation instead, the net cannot help
