@@ -144,6 +144,51 @@ def base_keep(T, sink, window):
     return (j <= i) & ((i - j < window) | (j < sink))
 
 
+def select_blocks(q, k, a, H, score="quest"):
+    """The GPU-granular selection (docs/latent_sparse_attention.md "Block-sparse prefill"), per head [H, T, T]: each
+    block of qb queries reads whole blocks of kb keys: block 0 (the sinks), the blocks the window of the block's first
+    query touches through its own, and the top `nsel` other blocks by an integer score of the head's query sum
+    qs = sum q over the query block against the key block: "cent" qs . (sum k), "quest" sum_d max(qs_d kmax_d,
+    qs_d kmin_d) (Quest's bound on the block's best key). Ties go to the later block. Causal masking stays."""
+    T = k.shape[0]
+    DH = k.shape[1] // H
+    qb, kb, n = a.qb, a.kb, a.nsel
+    nk = -(-T // kb)
+    qh = q.astype(np.int64).reshape(T, H, DH)
+    kh = k.astype(np.int64).reshape(T, H, DH)
+    pad = nk * kb - T
+    kp = np.concatenate([kh, np.zeros((pad, H, DH), np.int64)]) if pad else kh
+    kp = kp.reshape(nk, kb, H, DH)
+    big = np.int64(1) << 40
+    valid = (np.arange(nk * kb) < T).reshape(nk, kb)[:, :, None, None]
+    ksum = kp.sum(1)
+    kmax = np.where(valid, kp, -big).max(1)
+    kmin = np.where(valid, kp, big).min(1)
+    keep = np.zeros((H, T, T), bool)
+    for q0 in range(0, T, qb):
+        q1 = min(q0 + qb, T)
+        bl = q1 - 1                               # the last query's block bounds the causal blocks
+        last = bl // kb
+        wfirst = max(0, q0 - a.window + 1) // kb
+        always = {0} | set(range(wfirst, last + 1))
+        cand = [b for b in range(last + 1) if b not in always]
+        qs = qh[q0:q1].sum(0)                     # [H, DH]
+        for h in range(H):
+            chosen = set(always)
+            if cand and n > 0:
+                if score == "cent":
+                    sc = np.array([int(qs[h] @ ksum[b, h]) for b in cand])
+                else:
+                    sc = np.array([int(np.maximum(qs[h] * kmax[b, h], qs[h] * kmin[b, h]).sum()) for b in cand])
+                order = sorted(range(len(cand)), key=lambda i: (-sc[i], -cand[i]))
+                chosen |= {cand[i] for i in order[:n]}
+            cols = np.zeros(T, bool)
+            for b in chosen:
+                cols[b * kb:(b + 1) * kb] = True
+            keep[h, q0:q1] = cols[None, :]
+    return keep
+
+
 def select_oracle(q, k, a):
     """The exact top_k keys of each query outside its sink / window, by the 8 heads' summed score q . k."""
     T = k.shape[0]
@@ -222,7 +267,9 @@ def attend_keep(q, k, v, lc, keep):
     T, H, DH = lc.T, lc.H, lc.DH
     qh, kh, vh = IH.heads(q, lc)[0], IH.heads(k, lc)[0], IH.heads(v, lc)[0]
     causal = np.tril(np.ones((T, T), bool))
-    m = causal if keep is None else causal & keep
+    if keep is not None and keep.ndim == 2:
+        keep = np.broadcast_to(keep, (H, T, T))
+    m = causal[None] if keep is None else causal[None] & keep
     nb = int(IH.head_bits(lc).reshape(-1)[0])
     out = np.zeros((H, T, DH), I64)
     rec = np.zeros(T)
@@ -231,9 +278,10 @@ def attend_keep(q, k, v, lc, keep):
         if keep is not None:
             Sf = np.where(causal, S, NEG)
             ef = np.where(causal, R.iexp(np.where(causal, S - Sf.max(-1, keepdims=True), 0)), 0)
-            rec += (ef * m).sum(-1) / ef.sum(-1)
-        Sm = np.where(m, S, NEG)
-        ee = np.where(m, R.iexp(np.where(m, S - Sm.max(-1, keepdims=True), 0)), 0)
+            rec += (ef * m[h]).sum(-1) / ef.sum(-1)
+        mh = m[0] if m.shape[0] == 1 else m[h]
+        Sm = np.where(mh, S, NEG)
+        ee = np.where(mh, R.iexp(np.where(mh, S - Sm.max(-1, keepdims=True), 0)), 0)
         p = IH.qprobs(ee, ee.sum(-1, keepdims=True), nb)
         out[h] = IH.mm(p, vh[h])
     o = IH.rshr(out[None], nb - 4)
@@ -263,6 +311,10 @@ def selector(arm, a, maps):
         return lambda l, p: base_keep(len(p["k"]), a.sink, a.window + a.top_k)
     if arm == "oracle":
         return lambda l, p: select_oracle(p["q"], p["k"], a)
+    if arm.startswith("gblk") or arm == "gwin":
+        sc = "cent" if arm == "gblk_cent" else "quest"
+        b = argparse.Namespace(**{**vars(a), "nsel": 0 if arm == "gwin" else a.nsel})
+        return lambda l, p: select_blocks(p["q"], p["k"], b, a.H, sc)
     pre = arm.endswith("_pre")
     kn, qn = ("k_pre", "q_pre") if pre else ("k", "q")
     cluster = "position" if arm.startswith("block") else "ward"
@@ -298,6 +350,9 @@ def main():
     ap.add_argument("--bucket", type=int, default=8)
     ap.add_argument("--cap", type=int, default=16)
     ap.add_argument("--index-dim", type=int, default=64)
+    ap.add_argument("--qb", type=int, default=32, help="gblk*: queries per block")
+    ap.add_argument("--kb", type=int, default=64, help="gblk*: keys per block")
+    ap.add_argument("--nsel", type=int, default=4, help="gblk*: key blocks picked by score")
     ap.add_argument("--from", dest="start", type=int, default=1024)
     ap.add_argument("--out", default=None, help="append one JSON line per (doc, arm)")
     a = ap.parse_args()
@@ -309,6 +364,7 @@ def main():
     ids = [np.array(tok.encode(d["text"]).ids[: a.T]) for d in docs[: a.n_docs + 1]]
     assert all(len(x) == a.T for x in ids), "a document is shorter than T tokens"
     M = Model(a.ckpt)
+    a.H = M.cfg.H
     t = time.time()
     rec = {}
     M.forward(ids[0], record=rec)
