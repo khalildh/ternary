@@ -160,7 +160,29 @@ model without the net, as a baseline.
 word-level tokenizer, trains a base hybrid from scratch on tool-free dialogues, merges, fine-tunes from the merged
 checkpoint, and evaluates.
 
-TOY_RESULTS
+`uv run python -m tfs.toy --dir build/tfs_toy2 --dim 128 --layers 4 --base-tokens 1500000 --sft-tokens 6000000
+--sft-sessions 40000 --eval 200` (d128 L4 H4 F8, T 256, 4 CPU cores):
+
+| step | result |
+|---|---|
+| base: 1.5M tokens of tool-free dialogues | val loss 0.504 (431 s) |
+| merge (V 256 -> 362) | old tokens' logits bit for bit (4 windows, max \|logit\| 798815 vs B = 2^24) |
+| SFT: 6M tokens of tool-use sessions (46% of tokens trained), from the merged checkpoint | masked val loss 0.028 (52 min) |
+
+Evaluation on 200 held-out sessions (706 assistant turns, 306 reads of existing files, mostly mounted ones whose
+text is only on disk):
+
+| | with the net | the same model alone (`--no-fs`) |
+|---|---|---|
+| call right (kind, path, text) | 100% | 100% |
+| whole reply right | 100% | 0% |
+| recall (the answer has the file's text) | 100% (306 / 306) | 0% (0 / 306) |
+| forced tokens = the spec's | 100% (2,239) | n/a |
+| files decoded from the net's state = the spec's | 200 / 200 sessions | n/a |
+| file texts paged in from disk | 185 (only the files read) | n/a |
+
+The model learns *when* and *how* to call, and the net does the storing. Without the net, the same model makes the
+same calls but has nothing to answer from, since the files' text is not in its context.
 
 The base model here is tiny and trained only on this toy grammar. On a real checkpoint the same commands apply, with
 the run's own tokenizer: merge, `tfs.sft` (mixed with the usual SFT data through `sources=`), then
