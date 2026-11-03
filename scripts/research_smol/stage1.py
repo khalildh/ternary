@@ -32,7 +32,7 @@ def eval_set(n):
     return ev
 
 
-def kl_to(Qf, Qv, qc, cfg, ev, batch=8):
+def kl_to(Qf, Qv, qc, cfg, ev, batch=2):
     """mean KL(float || variant) per scored token, and the share of tokens with the same top token."""
     fl = smol.VARIANTS["float"]
     kl_sum = same = n = 0.0
@@ -46,17 +46,21 @@ def kl_to(Qf, Qv, qc, cfg, ev, batch=8):
             ids[j, : len(s)] = s
             m[j, len(c) - 1: len(s) - 1] = 1
         x = mx.array(ids[:, :-1])
-        a = smol.forward(Qf, x, fl, cfg)
-        b = smol.forward(Qv, x, qc, cfg)
-        la = a - mx.logsumexp(a, -1, keepdims=True)
-        lb = b - mx.logsumexp(b, -1, keepdims=True)
-        kl = mx.sum(mx.exp(la) * (la - lb), -1)
-        mm = mx.array(m)
-        r = (mx.sum(kl * mm), mx.sum((mx.argmax(a, -1) == mx.argmax(b, -1)) * mm), mx.sum(mm))
-        mx.eval(*r)
-        kl_sum += r[0].item()
-        same += r[1].item()
-        n += r[2].item()
+        ha = smol.forward(Qf, x, fl, cfg, return_hidden=True).reshape(-1, cfg["hidden_size"])
+        hb = smol.forward(Qv, x, qc, cfg, return_hidden=True).reshape(-1, cfg["hidden_size"])
+        mm = mx.array(m.reshape(-1))
+        for r0 in range(0, ha.shape[0], 512):   # 512 rows of logits at a time (2 x 100 MB + softmax copies)
+            a = ha[r0: r0 + 512] @ Qf["E"].T
+            b = hb[r0: r0 + 512] @ Qv["E"].T
+            la = a - mx.logsumexp(a, -1, keepdims=True)
+            lb = b - mx.logsumexp(b, -1, keepdims=True)
+            kl = mx.sum(mx.exp(la) * (la - lb), -1)
+            w = mm[r0: r0 + 512]
+            r = (mx.sum(kl * w), mx.sum((mx.argmax(a, -1) == mx.argmax(b, -1)) * w), mx.sum(w))
+            mx.eval(*r)
+            kl_sum += r[0].item()
+            same += r[1].item()
+            n += r[2].item()
     return kl_sum / n, same / n
 
 
@@ -67,11 +71,17 @@ def main():
     ap.add_argument("--no-tasks", action="store_true")
     ap.add_argument("--hellaswag", type=int, default=2000)
     ap.add_argument("--out", default=str(OUT / "stage1.jsonl"))
+    ap.add_argument("--mem-gb", type=float, default=8.0)
+    ap.add_argument("--test", action="store_true", help="a few batches per measure, print memory, no output")
     a = ap.parse_args()
+    smol.setup_memory(a.mem_gb)
     OUT.mkdir(parents=True, exist_ok=True)
     cfg = smol.load_config()
     W = smol.load_weights()
     ev = eval_set(a.windows)
+    if a.test:
+        ev = ev[:16]
+        smol.TASKS.update({k: 48 for k in smol.TASKS})
     names = a.variants or list(smol.VARIANTS)
     Qf = smol.quantize_weights(W, smol.VARIANTS["float"], cfg)
     for name in names:
@@ -89,10 +99,13 @@ def main():
         if name != "float":
             rec["kl64"], rec["same_top64"] = kl_to(Qf, Q, qc, cfg, e64)
         if not a.no_tasks:
-            tasks = dict(smol.TASKS, hellaswag=a.hellaswag)
+            tasks = dict(smol.TASKS) if a.test else dict(smol.TASKS, hellaswag=a.hellaswag)
             rec["tasks"] = smol.eval_tasks(Q, qc, cfg, tasks)
         rec["secs"] = time.time() - t0
         rec["per_window_bpb"] = per
+        print(smol.mem_report(name), flush=True)
+        if a.test:
+            continue
         with open(a.out, "a") as f:
             f.write(json.dumps(rec) + "\n")
         t = rec.get("tasks", {})

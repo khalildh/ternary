@@ -35,6 +35,23 @@ LINEARS_ATTN = ("q_proj", "k_proj", "v_proj", "o_proj")
 LINEARS_FFN = ("gate_proj", "up_proj", "down_proj")
 
 
+def setup_memory(limit_gb=8.0, cache_gb=1.5):
+    """Cap MLX (the default cache limit is the whole working set, ~17.8 GB here: buffers of every batch shape were
+    kept, and with a concurrent eval the machine ran out of memory and panicked). Call at startup."""
+    mx.set_memory_limit(int(limit_gb * 2**30))
+    mx.set_cache_limit(int(cache_gb * 2**30))
+
+
+def rss_mb():
+    import resource
+    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 2**20  # macOS: bytes
+
+
+def mem_report(tag=""):
+    return (f"{tag} active {mx.get_active_memory() / 2**30:.2f} GB, peak {mx.get_peak_memory() / 2**30:.2f} GB, "
+            f"cache {mx.get_cache_memory() / 2**30:.2f} GB, max RSS {rss_mb() / 1024:.2f} GB")
+
+
 @dataclass(frozen=True)
 class QCfg:
     w_attn: str = "f"
@@ -255,6 +272,19 @@ def build_eval(n_windows=64, length=256, data=ROOT / "data" / "mix-next" / "vali
     return out
 
 
+HEAD_ROWS = 1024  # rows of the head's logits at once: 1024 x 49152 x 4 B = 200 MB
+
+
+def target_logprobs(Q, h, tgt):
+    """log p(tgt) per row from final hidden states h (N, D) through the tied head, HEAD_ROWS rows at a time."""
+    out = []
+    for i in range(0, h.shape[0], HEAD_ROWS):
+        lg = h[i: i + HEAD_ROWS] @ Q["E"].T
+        t = tgt[i: i + HEAD_ROWS]
+        out.append(mx.take_along_axis(lg, t[:, None], axis=-1)[:, 0] - mx.logsumexp(lg, axis=-1))
+    return mx.concatenate(out)
+
+
 def score_batch(Q, qc, cfg, seqs, n_ctx):
     """Sum of log p of each sequence's tokens after its first n_ctx[i] tokens (and the per-sequence count)."""
     L = max(len(s) for s in seqs)
@@ -264,15 +294,15 @@ def score_batch(Q, qc, cfg, seqs, n_ctx):
         ids[i, : len(s)] = s
         mask[i, n_ctx[i] - 1: len(s) - 1] = 1.0
     x = mx.array(ids)
-    logits = forward(Q, x[:, :-1], qc, cfg)
-    lp = logits - mx.logsumexp(logits, axis=-1, keepdims=True)
-    tgt = mx.take_along_axis(lp, x[:, 1:, None], axis=-1)[..., 0]
-    s = mx.sum(tgt * mx.array(mask), axis=-1)
+    h = forward(Q, x[:, :-1], qc, cfg, return_hidden=True)
+    B, T, D = h.shape
+    lp = target_logprobs(Q, h.reshape(B * T, D), x[:, 1:].reshape(-1)).reshape(B, T)
+    s = mx.sum(lp * mx.array(mask), axis=-1)
     mx.eval(s)
     return np.array(s, dtype=np.float64)
 
 
-def eval_bpb(Q, qc, cfg, ev, batch=16):
+def eval_bpb(Q, qc, cfg, ev, batch=8):
     total_nll = 0.0
     total_bytes = 0
     ntok = 0
@@ -321,7 +351,7 @@ def _pick(scores, gold):
     return 1.0 / sum(1 for s in scores if s == best)
 
 
-def eval_mc(Q, qc, cfg, path, limit=0, batch=32, tok=None):
+def eval_mc(Q, qc, cfg, path, limit=0, batch=16, tok=None):
     tok = tok or smol_tokenizer()
     items = load_items(path, limit)
     enc = {}
