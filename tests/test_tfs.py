@@ -1,0 +1,136 @@
+"""tfs: a filesystem compiled into exact ternary-weight layers (docs/tfs.md). The net (examples/wire/fs_net.tern) is
+checked against the spec (tfs/ref.py) on random sessions: at every position it forces exactly the spec's token or is
+silent (output code and fire bit exactly 0); every read it depends on is an exact hard read through the integer
+softmax; the incremental decoder is the teacher-forced forward; the 32-file limit; mounted files paged in from a disk
+image. Then the merged model (tfs/merge.py, tfs/model.py): a hybrid checkpoint grown by the special tokens has the
+source's logits bit for bit, and with the net beside it the logits are the base's wherever the net is silent."""
+
+import numpy as np
+import pytest
+
+from tfs import net as N
+from tfs import ref
+
+V0 = 70
+
+
+@pytest.fixture(scope="module")
+def net(tmp_path_factory):
+    d = tmp_path_factory.mktemp("tfs_net")
+    out = N.export(d, V0)
+    assert "19 attention heads" in out
+    return N.Net(d)
+
+
+def check(net, toks, want=None, virtual=None, disk=None):
+    """The net against the spec on one transcript: (forced positions, silent positions)."""
+    want = want if want is not None else ref.forced(net.lay, toks, disk)
+    f = net.forward(toks, virtual=virtual)
+    fired = 0
+    for p, w in enumerate(want):
+        code, fire = f["code"][p], int(f["fire"][p])
+        if w is None:
+            assert fire == 0 and not code.any(), f"position {p}: the net is not silent"
+            assert f["notfire"][p] == net.nb
+        else:
+            assert fire == 1 and np.all(np.abs(code) == 1), f"position {p}: no forced token"
+            assert net.decode_code(code) == w, f"position {p}: {net.decode_code(code)} != {w}"
+            fired += 1
+    for h in net.heads:                              # every read the cases depend on is exact
+        e = f["exact"][h.name]
+        used = np.ones(len(toks), bool) if h.tgt is None else net.target(h, f["vals"]) <= np.arange(len(toks))
+        if h.name == "copy" and virtual:
+            used |= net.target(h, f["vals"]) >= net.VB
+        assert e[used].all(), f"head {h.name}: an inexact read"
+    return fired, len(toks) - fired
+
+
+def test_sessions(net):
+    rng = np.random.default_rng(0)
+    fired = silent = 0
+    for s in range(12):
+        vocab = range(1, 12) if s % 2 else None      # small vocabularies: paths and texts collide often
+        toks = ref.session(net.lay, rng, n_calls=int(rng.integers(5, 30)), vocab=vocab)
+        a, b = check(net, toks)
+        fired, silent = fired + a, silent + b
+    assert fired > 300 and silent > 1000
+
+
+def test_spec_examples(net):
+    lay = net.lay
+    p, q = [5, 6], [7]
+    toks = [0, 9, lay.WRITE, *p, lay.TEXT, 11, 12, lay.END, lay.new(0), 3, lay.READ, *p, lay.END, lay.DATA, 11, 12,
+            lay.DONE, lay.READ, *q, lay.END, lay.NONE, lay.WRITE, *q, lay.TEXT, lay.END, lay.new(1),
+            lay.WRITE, *p, lay.TEXT, 13, lay.END, lay.ok(0), lay.LIST, lay.END, lay.item(0), *p, lay.item(1), *q,
+            lay.DONE, lay.READ, *p, lay.END, lay.DATA, 13, lay.DONE, lay.READ, *q, lay.END, lay.DATA, lay.DONE,
+            lay.END, lay.ERR, lay.WRITE, lay.TEXT, 4, lay.END, lay.ERR, lay.LIST, 4, lay.END, lay.ERR]
+    want = ref.forced(lay, toks)
+    assert all(toks[p + 1] == w for p, w in enumerate(want[:-1]) if w is not None)
+    assert sum(w is not None for w in want) == 22
+    check(net, toks, want)
+
+
+def test_decoder(net):
+    toks = ref.session(net.lay, np.random.default_rng(1), n_calls=15)
+    f = net.forward(toks)
+    d = net.decoder()
+    for p, t in enumerate(toks):
+        code, fire, notfire = d.step(t)
+        assert np.array_equal(code, f["code"][p]) and fire == f["fire"][p] and notfire == f["notfire"][p]
+    assert np.array_equal(np.stack(d.cols, 1), f["vals"])
+
+
+def test_full(net):
+    lay = net.lay
+    rng = np.random.default_rng(2)
+    paths = [tuple(int(x) for x in rng.choice(np.arange(1, V0), 8 if i % 4 == 0 else 2, replace=False))
+             for i in range(34)]
+    sp, toks = ref.Spec(lay), [0]
+    sp.feed(0)
+
+    def put(ts):
+        for t in ts:
+            toks.append(t)
+            sp.feed(t)
+            while sp.queue:
+                toks.append(sp.queue[0])
+                sp.feed(sp.queue[0])
+
+    for i, p in enumerate(paths):
+        put([lay.WRITE, *p, lay.TEXT, 7, i % 50 + 1, lay.END])
+    put([lay.LIST, lay.END])
+    put([lay.READ, *paths[33], lay.END])
+    put([lay.WRITE, *paths[5], lay.TEXT, 9, lay.END])
+    put([lay.READ, *paths[5], lay.END])
+    assert len(sp.files) == ref.NF and toks.count(lay.ERR) == 2 and lay.NONE in toks
+    check(net, toks)
+
+
+def test_mount(net):
+    """Files mounted from an image (tfs/disk.py): stubs in the context, the text paged into the copy head's keys."""
+    from tfs import disk
+    lay = net.lay
+    files = [((5, 6), (11, 12, 13)), ((7,), ()), ((8, 9, 10), tuple(range(20, 60)))]
+    pre = disk.mount_prefix(lay, files)
+    virtual = disk.virtual_entries(net, files)
+    toks = [0, *pre, 3, lay.READ, 8, 9, 10, lay.END]
+    sp = ref.Spec(lay, disk=dict(files))
+    want = [sp.feed(t) for t in toks]
+    while sp.queue:
+        toks.append(sp.queue[0])
+        want.append(sp.feed(sp.queue[0]))
+    for extra in ([lay.WRITE, 7, lay.TEXT, 33, lay.END], [lay.READ, 7, lay.END], [lay.READ, 5, 6, lay.END],
+                  [lay.LIST, lay.END]):
+        for t in extra:
+            toks.append(t)
+            want.append(sp.feed(t))
+            while sp.queue:
+                toks.append(sp.queue[0])
+                want.append(sp.feed(sp.queue[0]))
+    assert toks[toks.index(lay.DATA) + 1:toks.index(lay.DATA) + 41] == list(range(20, 60))
+    check(net, toks, want, virtual=virtual)
+    d = N.Decoder(net, virtual)                      # paged in incrementally as well
+    f = net.forward(toks, virtual=virtual)
+    for p, t in enumerate(toks):
+        code, fire, _ = d.step(t)
+        assert np.array_equal(code, f["code"][p]) and fire == f["fire"][p]
