@@ -2,7 +2,8 @@
 
 A chat with next6-l8 (step 03973) on Hugging Face, in two versions:
 
-- **In the browser** (deployed): a static Space, <https://huggingface.co/spaces/loveofdoing/ternary-chat>, private.
+- **In the browser** (deployed): a static Space, <https://huggingface.co/spaces/loveofdoing/ternary-chat>, public since 2026-11-03 (the owner's decision; its weights
+  are downloadable, see [Before making it public](#before-making-it-public)).
   The decoder is WebAssembly, written in C as a port of the numpy spec. It gives the tern decoder's tokens.
 - **On a Linux x86-64 CPU in Docker** (built and tested, not deployed): the chat harness (docs/chat.md) over
   `hybrid_int_gen`, compiled by tern's x86-64 target (docs/linux.md).
@@ -185,7 +186,8 @@ on the SIMDe path. On 2 vCPUs, expect somewhat less than that: on the order of 1
 
 ## Before making it public
 
-The Space and the model repo are private. Going public is the user's decision. **Making the static Space public
+The static Space was made public on 2026-11-03, by the owner's decision; the model repo stays private. The
+checklist below still applies to the release: the items it lists are not done yet. **Making the static Space public
 publishes the weights**: they are files of the Space repository (`model/`), downloadable by anyone who opens the page.
 Equivalently, the weights could move to a public model repo and the page fetch them from there (`resolve/main/...`).
 Either way it is a release of the model. It needs:
