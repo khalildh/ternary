@@ -49,7 +49,13 @@ fn opt(key, d) {
     }
     return d
 }
-let CLIP = parse_int(opt("clip", "1"))           # clip=0: no gradient clipping (tests)
+let CLIP = parse_int(opt("clip", "1"))
+# One-shot runs (crowd jobs, docs/crowd_training.md "Training the LLM"): resume_dir=0 writes no RUN/resume_NNNNN (nor
+# resume.npy) at the checkpoints, only RUN/step_NNNNN; save_base=0 (with adapters) writes only the adapters into
+# RUN/step_NNNNN (lora.npy, L.SITE.la / .lb with their momentum and rule states; lora_from= reads them back) and implies
+# resume_dir=0
+let SAVE_BASE = opt("save_base", "1") != "0"
+let RESUME_DIR = opt("resume_dir", "1") != "0" & SAVE_BASE           # clip=0: no gradient clipping (tests)
 # fail_test=S (tests of the crash report, docs/integer_hybrid.md "Crash reports"): step S's GPU batch also runs a kernel
 # helper on an input outside its precondition (iexp(5): gpu_fail(4) in hybrid_int_kernels.int_helpers3), so the run
 # fails there as a broken precondition upstream would make it
@@ -649,6 +655,7 @@ fn setup_lora(c: HM.Cfg, rm: list[int], seed, dir, with_opt: logic) {
     let names = HM.lora_names(c)
     if dir == "" | -file_exists(dir + "/" + names[0] + ".npy") {
         if dir != "" & file_exists(dir + "/lora.npy") { panic(format("lora=: {} has adapters on other sites", dir)) }
+        if dir != "" & dir == opt("lora_from", "") { panic(format("lora_from={}: no {}.npy", dir, names[0])) }
         print(format("lora: rank {} on {} ({} adapters, {} parameters), new", rm[0], join(map_sites(rm[1]), ","),
                      fdiv(len(names), 2), lora_params()))
         return ()
@@ -2188,6 +2195,16 @@ fn train(run) {
         lsrc = opt("from", "")
         lopt = opt("from_opt", "0") == "1"
     }
+    # lora_from=DIR (with from=): the adapters and their optimizer state (momentum, rule states) from DIR, e.g. an
+    # adapters-only checkpoint (save_base=0), the base from from= (with a fresh optimizer unless from_opt=1: it is
+    # frozen): a crowd job continues the round's adapters exactly without the base's optimizer files
+    # (docs/crowd_training.md)
+    if src == "" & opt("lora_from", "") != "" {
+        if opt("from", "") == "" { panic("lora_from=: with from= (the base)") }
+        lsrc = opt("lora_from", "")
+        lopt = true
+        if run_file(lsrc, "lora.npy") == "" { panic(format("lora_from={}: no lora.npy (no adapters there)", lsrc)) }
+    }
     let lkf = ""
     if lsrc != "" { lkf = run_file(lsrc, "lora.npy") }
     let rm = lora_of(lora_kept(lkf))
@@ -2216,6 +2233,7 @@ fn train(run) {
     if src == "" & opt("from", "") != "" & opt("from_opt", "0") == "1" { edir = opt("from", "") }
     setup_etrit(c, P, seed, lr, edir)
     setup_lora(c, rm, seed, lsrc, lopt)                # (the adapters: rm and their source above, before the base's load)
+    if -SAVE_BASE & rm[0] == 0 { panic("save_base=0: with adapters (lora=, or a lora_from= / from= state with them)") }
     if rm[0] > 0 {
         save_tensor(run + "/lora.npy", ints_tensor(rm))
         append_file(run + "/log.txt", format("lora {} {} {}\n", step0 + 1, rm[0], rm[1]))
@@ -2549,12 +2567,17 @@ fn train(run) {
                 append_file(run + "/log.txt", format("vald {} {} {} {}\n", s, tok_done, vd, secs))
             }
             phase[0] = "checkpoint"
-            save_state(c, X, P, run + "/step_" + pad5(s))
-            if CG_RAMP[0] > 0 {                     # (a ramped gate: the checkpoint's strength)
-                let g = HM.codegate()
-                save_tensor(run + "/step_" + pad5(s) + "/codegate.npy", ints_tensor([g[0], g[1], g[2], g[3], CG_RAMP[0], CG_RAMP[1]]))
+            if SAVE_BASE {
+                save_state(c, X, P, run + "/step_" + pad5(s))
+                if CG_RAMP[0] > 0 {                 # (a ramped gate: the checkpoint's strength)
+                    let g = HM.codegate()
+                    save_tensor(run + "/step_" + pad5(s) + "/codegate.npy", ints_tensor([g[0], g[1], g[2], g[3], CG_RAMP[0], CG_RAMP[1]]))
+                }
+            } else {                                # save_base=0: the adapters only
+                mkdir(run + "/step_" + pad5(s), 493)
+                save_lora(c, run + "/step_" + pad5(s))
             }
-            save_resume(s, rs)
+            if RESUME_DIR { save_resume(s, rs) }
         }
         if s == stop { return () }
         cur = 1 - cur
@@ -2592,6 +2615,23 @@ if mode == "lr" {
 # bake STATE OUT: STATE's adapters merged into its base matrices (HM.bake_lora; tern/intref_hybrid.py bake_lora), written
 # as an ordinary state without adapters to OUT (with the cfg and the run's tokenizer / rope / qlevels / window files), for
 # the decoders and the chat harness; the base's optimizer state is kept
+# lora_init STATE OUT lora=R [lora_sites=...] seed=S: new adapters for STATE's model (lora_init's: A uniform, B 0, zero
+# momentum, fresh rule states) as an adapters-only dir (lora.npy, L.SITE.la / .lb with their .e / .m / rule files):
+# train from=STATE lora_from=OUT seed=S continues them as train from=STATE lora=R seed=S would start them (a crowd's
+# round-0 adapters, docs/crowd_training.md)
+if mode == "lora_init" {
+    let dir = arg(1, "")
+    let out = arg(2, "")
+    if dir == "" | out == "" { panic("lora_init STATE OUT lora=R [lora_sites=...] [seed=S]") }
+    let c = HM.cfg_of(load_tensor(cfg_path(dir), "int64", 1))
+    let rm = lora_of([])
+    if rm[0] == 0 { panic("lora_init: give lora=R (the rank)") }
+    HM.set_lora(c, rm[0], rm[1], HM.lora_init(c, rm[0], rm[1], parse_int(opt("seed", "0"))))
+    mkdir(out, 493)
+    save_lora(c, out)
+    print(format("lora_init: rank {} on {} ({} parameters) -> {}", rm[0], join(map_sites(rm[1]), ","), lora_params(), out))
+}
+
 if mode == "bake" {
     let dir = arg(1, "")
     let out = arg(2, "")
@@ -2622,7 +2662,8 @@ if mode == "eval" {
     setup_groups(c, dir)
     FROZEN[0] = 1                                     # (forward only: the matrices without master, gradient, momentum)
     let P = load_state(c, dir, 0)
-    setup_lora(c, lora_of(lora_kept(run_file(dir, "lora.npy"))), 0, dir, false)   # (a state with adapters)
+    let ldir = opt("lora_from", dir)                # (lora_from=DIR: the adapters from DIR, the base from STATE)
+    setup_lora(c, lora_of(lora_kept(run_file(ldir, "lora.npy"))), 0, ldir, false)   # (a state with adapters)
     let t_cfg = c.T
     if opt("batch", "") != "" | opt("seq", "") != "" {
         let cv = HM.cfg_vec(c)

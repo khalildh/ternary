@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LLM Crowd Training</title>
+<style>
+:root {
+  --bg: #fbfaf7; --panel: #ffffff; --ink: #1d1c1a; --muted: #6b6862; --line: #e4e1da;
+  --accent: #2f6f5e; --bad: #a33a2b; --good: #2f6f5e;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #161614; --panel: #1f1f1c; --ink: #ecebe6; --muted: #9c9990; --line: #34332f;
+    --accent: #6fbfa5; --bad: #e07a68; --good: #6fbfa5;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink);
+       font: 15px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { max-width: 900px; margin: 0 auto; padding: 24px 16px 48px; }
+h1 { font-size: 22px; margin: 0 0 4px; }
+h2 { font-size: 16px; margin: 0 0 8px; }
+.sub { color: var(--muted); margin: 0 0 16px; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px; margin-bottom: 14px;
+        overflow-x: auto; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-bottom: 14px; }
+.tile .k { color: var(--muted); font-size: 12px; }
+.tile .v { font-size: 22px; font-variant-numeric: tabular-nums; }
+table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; font-size: 14px; }
+th, td { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+th { color: var(--muted); font-weight: 500; }
+#events { font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--muted); max-height: 300px;
+          overflow-y: auto; overflow-wrap: anywhere; }
+a { color: var(--accent); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Crowd training: the language model</h1>
+  <p class="sub">Volunteers continue training the integer ternary LLM in rounds; the coordinator replays a share of
+    their jobs natively, compares SHA-256 hashes, and merges each round's results by an integer average.
+    <a href="/train-llm">Train in your browser</a></p>
+  <div class="tiles">
+    <div class="card tile"><div class="k">round</div><div class="v" id="round">–</div></div>
+    <div class="card tile"><div class="k">mode</div><div class="v" id="mode">–</div></div>
+    <div class="card tile"><div class="k">validation loss</div><div class="v" id="val">–</div></div>
+    <div class="card tile"><div class="k">volunteers</div><div class="v" id="nw">–</div></div>
+  </div>
+  <div class="card"><h2>Rounds</h2><table><thead><tr><th>round</th><th>val (nats/token)</th><th>time (s)</th>
+    <th>contributors</th><th>state SHA-256</th></tr></thead><tbody id="rounds"></tbody></table></div>
+  <div class="card"><h2>This round's jobs</h2><table><thead><tr><th>job</th><th>assigned</th><th>results</th>
+    <th>accepted from</th><th>verified</th></tr></thead><tbody id="jobs"></tbody></table></div>
+  <div class="card"><h2>Volunteers</h2><table><thead><tr><th>name</th><th>jobs</th><th>verified</th><th>rejected</th>
+    <th>banned</th></tr></thead><tbody id="workers"></tbody></table></div>
+  <div class="card"><h2>Events</h2><div id="events"></div></div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const row = cells => "<tr>" + cells.map(c => `<td>${String(c).replace(/[&<>]/g, x => ({"&": "&amp;", "<": "&lt;", ">": "&gt;"})[x])}</td>`).join("") + "</tr>";
+async function refresh() {
+  try {
+    const s = await (await fetch("/api/llm/status")).json();
+    $("round").textContent = `${s.round} / ${s.rounds}${s.done ? " (done)" : s.merging ? " (merging)" : ""}`;
+    $("mode").textContent = s.mode === "lora" ? `LoRA r${s.settings.lora}` : "full weights";
+    const last = s.history[s.history.length - 1];
+    $("val").textContent = last ? last.val.toFixed(4) : "–";
+    $("nw").textContent = Object.keys(s.workers).length;
+    $("rounds").innerHTML = s.history.slice().reverse().map(h =>
+      row([h.round, h.val.toFixed(6), h.time, h.contributors.join(", "), h.sha256.slice(0, 16)])).join("");
+    $("jobs").innerHTML = s.jobs.map(j => row([j.id, j.assigned.join(", "), j.results, j.accepted_by || "", j.verified ? "yes" : ""])).join("");
+    $("workers").innerHTML = Object.entries(s.workers).map(([n, w]) => row([n, w.jobs, w.verified, w.rejected, w.banned ? "yes" : ""])).join("");
+    $("events").textContent = "";
+    for (const e of s.events.slice().reverse()) { const d = document.createElement("div"); d.textContent = e; $("events").append(d); }
+  } catch (e) { /* the next refresh */ }
+}
+refresh();
+setInterval(refresh, 3000);
+</script>
+</body>
+</html>

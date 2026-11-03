@@ -149,6 +149,8 @@ Q32 row scales ([integer_hybrid.md](integer_hybrid.md)). The merge is then the p
   WebGPU versions of the kernels, which don't exist yet ([wasm.md](wasm.md) "GPUs in the browser").
 - **Verification cost.** Replaying a fraction of LLM jobs is expensive (see Trust).
 
+This is now built and measured on the d768 model: [Training the LLM](#training-the-llm).
+
 ### Scaling to hundreds of volunteers
 
 With hundreds of people, the prototype's one coordinator would run out of three things: download bandwidth, upload
@@ -357,10 +359,220 @@ What isn't covered yet:
 - **Tested only locally:** browsers in this cloud container, with SwiftShader standing in for the GPU. It hasn't
   run with many real browsers or real GPUs.
 
+## Training the LLM
+
+Volunteers continue training the integer hybrid LLM (`runs/next6-l8/step_03973`: d768, 12 layers, 225M parameters,
+the two-level head, trit E) in rounds, as the MNIST prototype does: local steps, an integer merge, and results checked
+by exact native replay. **Full-weight continued pretraining is the default job;** LoRA adapters are an option
+(`--mode lora`).
+
+### Jobs
+
+The round's **state** is a trainer checkpoint dir: for full weights everything `RUN/step_NNNNN` holds (int16 masters,
+Q32 row scales, int16 momentum, the rule states, trit E's accumulators and update state, the gains) plus the run's
+files (`cfg.npy`, `rope.npy`, `qlevels.npy`, `window.npy`, `diffusion.npy`), so a state dir is complete by itself.
+With LoRA it is the adapters only (`lora.npy`, `L.SITE.la` / `.lb` with their `.e`, `.m` and rule files), over a fixed
+base. A state is identified by the SHA-256 of its **bundle** (every file as `NAME SIZE\n` plus its bytes, in name order).
+
+A **job** is (round, the state's SHA-256, steps S, seq T, a seed, the job's windows). The coordinator cuts the S
+windows of T + 1 tokens (and their loss-mask bytes) out of the corpus with `crowd_llm_tool jobdata` (the trainer's
+Park-Miller generator, seeded per job) into a tiny **data dir**: `train.bin` / `train.mask.bin` (uint32, `meta.json`),
+`starts.npy` (the windows in order: the trainer's `starts=`), a small `valid.bin` (the first T + 1 tokens of the
+corpus's valid set: the job's own val line), and `windows.txt` (where the windows came from). At S = 16, T = 256 that
+is 22 KB, so a volunteer never needs the 8 GB corpus. The job text names the trainer's whole command line with
+placeholders for the worker's directories:
+
+```
+train {run} from={state} from_opt=1 data={data} starts={data}/starts.npy batch=1 seq=256 tokens=4096 sched=wsd
+  warmup_tokens=0 ckpt_every=16 eval_tokens=256 resume_dir=0 seed=SEED etrit=1 mixed=4 dlen=128 dblock=16 mask_id=8 lr=26843
+```
+
+`from_opt=1` continues the round's momentum and rule states (and trit E's update state, with its kept settings);
+`sched=wsd warmup_tokens=0` is a constant lr; `resume_dir=0` (new) writes only `RUN/step_00016`. These are next6's
+continued-pretraining options (block diffusion every 4th step, trit E) at a short window. lr = 26843 is where next6-l8
+ended its decay (0.1 x 268435). With LoRA the job is `from={base} lora_from={state} save_base=0 lr_lora=3` instead:
+`lora_from=DIR` (new) loads the adapters with their momentum and rule states from DIR and the base from `from=` (fresh
+optimizer: it is frozen), `save_base=0` (new) writes only the adapters, and `hybrid_int_train lora_init STATE OUT
+lora=R seed=S` (new) makes round 0's adapters exactly as `lora=R seed=S` would start them (tested).
+
+The **result** is the trained state after S steps. The worker uploads it as a gzip'd **delta bundle** over the round's
+state (per file: `same`, `raw`, or `dN`: the .npy body as result − round, wrapping in its integer type); the
+coordinator rebuilds the result's bundle and hashes it. Returning workers download the next round's state the same
+way, as a delta from the round they have.
+
+### Verification, merging, the round's loss
+
+- **Checks.** `crowd_llm_tool check`: every file of the state present, the round's shapes, masters within ±32512, row
+  scales in 1 .. 2^40, rule step counts 0 .. S past the round's, trit E's masters in {−256, 0, 256} with its row
+  scales and settings unchanged, every other file byte-identical to the round's.
+- **Replay.** The coordinator runs the job natively and compares SHA-256s: always for a worker's first `--probation`
+  results and when two results of a job differ, else with probability `--verify`. One mismatch bans the worker
+  (`--strikes 1`) and drops its unverified results in the open round. The trainer is exact (the same bytes interpreted,
+  compiled, on any thread count, in WebAssembly), so there is no tolerance to hide in.
+- **Merge** (`crowd_llm_tool merge`, tern), file by file:
+  - int16 masters P with row scales e: per row the real values P e averaged exactly (int64) and requantized to the
+    largest of the results' scales (the rule only doubles a scale when a row passes 32512; where the scales agree this
+    is the rounded mean of the masters), clipped at ±32512;
+  - momentum: the rounded mean. It is in units of the normalized gradient (Q11), not of e, so no rescaling;
+  - rule states: the normalizers r2 averaged; the bias weight and the step count must agree (every job takes S steps);
+  - gains (int64 Q16): the rounded mean, with their momentum and rule as above;
+  - trit E: λ = w 2^(F+1) − A averaged and turned back into trits by hysteresis from the rounded mean trit, as the
+    MNIST merge does ([Merging](#merging)); its row scales are frozen (elr=0) and must agree;
+  - anything else (`groups.npy`, `lora.npy`, `E.tset.txt`): the first result's.
+
+  One result merged alone returns it bit for bit (tested on the tiny model, for full weights and for adapters, and
+  on the d768 model: `merge` of one 16-step job's state is byte-identical to it, 437 files). The merge of 4 d768
+  results takes 15 s and 6 GB.
+- **The round's loss.** After each merge the coordinator runs the trainer's `eval` on the first `--eval-tokens` of the
+  corpus's valid set (with LoRA: `eval BASE lora_from=STATE`) and logs it (`val.txt`, the status page).
+
+### The pieces
+
+```sh
+uv run python -m crowd.llm --base runs/next6-l8/step_03973 --data data/next-pile2c --port 8770 \
+    [--mode full|lora] [--workers-per-round 4] [--steps 16] [--seq 256] [--rounds 10] [--verify 0.25] [--web DIR]
+node crowd/llm_node_worker.js http://HOST:8770 NAME build/wasm/hybrid_int_train.js     # WebAssembly under Node
+# browsers: http://HOST:8770/train-llm (needs --web DIR with the web build); status: http://HOST:8770/llm
+```
+
+| file | what |
+|---|---|
+| `crowd/llm.py` | the coordinator: HTTP, jobs, delta bundles, checks, replays, rounds, the status JSON (Python: sockets and processes) |
+| `crowd/llm_jobs.py` | the job's command line, running a job / merge / eval natively, bundles (shared with the experiment script) |
+| `examples/crowd_llm_tool.tern` | `jobdata`, `merge`, `check` |
+| `examples/hybrid_int_train.tern` | `lora_from=`, `save_base=0`, `resume_dir=0`, `lora_init` (new) |
+| `crowd/static/llm_core.js` | the worker's loop, bundles and deltas, SHA-256, gzip: shared by the browser and Node workers |
+| `crowd/static/llm_worker.js`, `train_llm.html`, `llm.html` | `/train-llm` (a Web Worker running the trainer's web build through `callMain`) and the status page `/llm` |
+| `crowd/llm_node_worker.js` | a volunteer under Node: the trainer's Node build (or, for tests, a native trainer) |
+| `scripts/research_crowd/llm_dynamics.py`, `llm_payload.py` | the experiments below |
+| `tests/test_crowd_llm.py` | a d32 model with trit E: job data = corpus windows; interpreted = compiled; one-result merge is the identity (full and LoRA); `lora_init` + `lora_from=` = `lora=`; checks; the JS delta bundle = Python's; end to end over HTTP with Node workers (two rounds, a lazy worker banned; one LoRA round); the WebAssembly worker = native (with `TERN_CROWD_LLM_WASM`) |
+
+Protocol: `GET /api/llm/job?worker=NAME` (job text, `wait MS` or `done 1`), `GET /llm/state/R[?from=Q]` (the state,
+gzip'd bundle or delta), `GET /llm/base` (LoRA: the base's files a job reads, once), `GET /llm/data/ID`,
+`POST /api/llm/result?worker=NAME&job=ID` (gzip'd delta bundle), `GET /api/llm/status`.
+
+### Training dynamics on the real model: does averaging every S steps hurt?
+
+`scripts/research_crowd/llm_dynamics.py`: K = 4 workers × S = 16 steps per round (batch 1, seq 256), merged by
+`crowd_llm_tool merge`, against one continuous run on the same windows in the crowd's order (**seq**: batch 1, 4× the
+sequential steps) and synchronous data parallelism (**sync**: batch 4, step s of a round = the 4 jobs' s-th windows:
+what exchanging gradients every step would give). Full weights with next6's options, CPU, 2 threads. Val: the
+trainer's loss on the first 8192 tokens of `data/next-pile2c/valid.bin` after each round's worth of tokens (16,384).
+The base is at 3.63061.
+
+At the lr next6-l8 ended with (26843 = 0.1 × peak, the coordinator's default), 4 rounds:
+
+| round (tokens) | crowd (K 4, S 16) | seq (batch 1) | sync (batch 4) |
+|---|---|---|---|
+| 1 (16k) | 3.63432 | 3.62949 | 3.62924 |
+| 2 (33k) | 3.63439 | 3.62869 | 3.63215 |
+| 3 (49k) | 3.63389 | 3.63070 | 3.62853 |
+| 4 (66k) | 3.63007 | 3.62832 | 3.63109 |
+
+At the pretraining's peak lr (268435), 2 rounds, and variants:
+
+| round (tokens) | crowd (K 4, S 16) | crowd (K 4, S 4) | seq (batch 1) | sync (batch 4) |
+|---|---|---|---|---|
+| 1 (16k) | 3.65541 | 3.66111 | 3.64608 | 3.64664 |
+| 2 (33k) | 3.65553 | 3.65662 | 3.63707 | 3.64096 |
+
+and a crowd of one (K 1, S 4: the trainer restarted from the merged state every 4 steps, the merge being the identity)
+against seq on the same windows: 3.65884 / 3.65756 after 16 steps, 3.65673 / 3.65736 after 32.
+
+What it shows:
+
+- **At the low lr nothing moves much:** every arm stays within 0.004 of the base over 65k tokens, and the crowd ends
+  between seq and sync (+0.002 / −0.001). Its first three rounds sit about 0.004 above both: the merge does not
+  obviously cost anything here, but this lr and this few tokens cannot resolve a cost below ~0.003 either.
+- **At the peak lr averaging clearly hurts.** All arms first rise (the checkpoint ended a decay: rewarming at seq 256
+  costs ~0.02), and seq and sync recover from it (3.637 / 3.641 after 2 rounds) while the crowd stays at 3.655. Per
+  round the crowd advances about as far as one worker alone would (one worker alone after 16 steps, in the crowd-of-one run below: 3.6588), so the 4 copies'
+  averaged updates add little beyond one copy's, where sync's averaged gradients do.
+- **Merging more often doesn't fix it** (S = 4: 3.661 / 3.657 at the same tokens), and **restarting is not the
+  problem:** the crowd of one tracks the continuous run within 0.002. The cost is in averaging diverged copies,
+  not in the job mechanics (resumed momentum, rule states, trit E state are exact: `from_opt=1`).
+- So far the honest summary: at continued-pretraining lrs, plain DiLoCo-style averaging (outer step 1, no outer
+  momentum) of 4 × 16-step copies is worse than synchronous data parallelism by 0.009–0.015 nats per round on this
+  model. Next to try: an outer momentum (Nesterov on the round's averaged delta, as DiLoCo does; the MNIST sweep only
+  tried a larger plain outer step, which hurt), averaging only the masters and keeping the round's momentum, and more
+  rounds at the low lr where the arms differ by less than the noise. One seed each; noise between nearby evaluations
+  is ~0.002.
+
+### Sizes
+
+One 16-step full-weight job's result against its round's state (`scripts/research_crowd/llm_payload.py`, gzip -6;
+zstd through its CLI):
+
+| part | raw MB | files changed | entries changed | gzip of the file | gzip of the delta |
+|---|---|---|---|---|---|
+| momentum (int16) | 451 | 74 of 76 | 99.8% | 119 | 143 |
+| E (trits as int16 masters) | 272 | 1 | 0.00% | 39 | 0.3 |
+| masters (int16) | 179 | 50 | 63% | 166 | 48 |
+| E's accumulators (int8) | 136 | 1 | 6.5% | 93 | 11 |
+| rule states, row scales, gains, other | 7 | 176 of 234 | | 1.5 | 0.3 |
+| **total** | **1046** | 302 of 437 | | **419** | **203** (zstd −19, byte planes split: 180) |
+
+- **A round's state:** 1.05 GB raw, 465 MB as the coordinator serves it (gzip −1, once per volunteer); a returning
+  volunteer gets the next round as a delta, 205 MB.
+- **A job's upload:** the delta, 203 MB (measured in the round trip below). Momentum is 70% of it and is dense: nearly
+  every entry changes every step, and its delta compresses worse than the file. Dropping it from the upload (the
+  coordinator would keep the round's momentum, or the workers theirs) leaves ~60 MB; whether that costs anything is
+  one of the merge variants to try.
+- **A job's data:** 22 KB (16 windows). **The LoRA mode** (rank 16 on qkv, o, xy, C: 2.4M parameters): the base
+  download is 221 MB (gzip; masters, row scales and gains only: no momentum or rule files), the adapters 12 MB raw /
+  3.2 MB per round, an upload 7.2 MB.
+
+### Time and memory per job (seq 256, batch 1, CPU, 2 threads)
+
+| | native | WebAssembly under Node |
+|---|---|---|
+| full weights, 16 steps | 7.5–8.4 s / step, ~125 s per job; peak RSS 11.3–12.6 GB | out of memory (6 GB heap): the job cannot run |
+| LoRA r16, 16 steps | 1.3 s / step, 23 s per job; 3.7 GB | 4.9–8.4 s / step (78–134 s per job, the machine shared); 2.7 GB; the same bytes |
+
+Where the full-weight memory goes (`TERN_GC_STATS=1`, 4 steps): 137 GB allocated (34 GB per step), 2.3 GB live at
+the end, a heap high-water mark of 15.4 GB, and `TERN_GC_GROWTH=2` changes nothing. So the peak is not the state (masters
+453 MB, momentum 451 MB, E's accumulators 136 MB, the int8 copies ~226 MB and the int32 gradients ~905 MB: the
+~2.3 GB live) and not the collector's headroom. It is transient tensors of E's shape, V × D = 136M entries, 1.1 GB
+each in int64: E's dense gradient (`zeros("int64", [V, D])` in the CPU head's backward, `hybrid_int_model.tern`
+line 2698, where the WebAssembly run stops) and the trit update's passes over all of E. The activations and the
+other buffers are sized by the job's seq already (the trainer's cfg takes seq=), so (c) saves nothing.
+
+Estimates for a volunteer's full-weight job (not built; none of them changes the integers of a job that keeps E
+training):
+- **(a) E's gradient on the touched rows only** (the GPU head's egrow path, on the CPU): at seq 256 the touched rows
+  are the inputs' plus every row of the targets' groups (729 rows per group; 256 targets over 243 groups hit ~160 of them if spread evenly): ~70% of E, so
+  ~30% of the E-sized traffic goes. Not enough alone.
+- **(b) E frozen for crowd jobs** (volunteers train the layers; the coordinator, or a slower outer loop, trains E):
+  removes E's gradient, its update and the E-sized temporaries. The job then looks like the LoRA run plus the layers'
+  own gradients, momentum and copies (~0.8 GB more): **~4.5 GB native**, which fits a 6 GB WebAssembly heap. This is
+  the change that makes a browser full-weight job possible.
+- (c) as above: nothing.
+
+### A round trip on the real model
+
+- **LoRA, two Node volunteers running the WebAssembly trainer** (`--mode lora --workers-per-round 2 --verify 1`): the
+  base once (221 MB), the round's adapters, both jobs trained by both workers (identical SHA-256s, `dd2afb10…` and
+  `4cf58e49…`), all four results verified by native replay, merged; val 3.63061 → 3.63250 after one round at lr 26843
+  × `lr_lora=3`.
+- **Full weights, two Node volunteers running the native trainer** one after the other (the WebAssembly trainer runs
+  out of memory, above): 465 MB state download, uploads of 203 MB each, both results verified by replay (`e55f3848…`,
+  `674ea0c6…`), merged in 15 s; val 3.63061 → 3.63265; the next round's delta is 205 MB.
+- The tiny model's tests run the same coordinator with the WebAssembly trainer in a Node worker for both modes.
+
+### In a browser
+
+`/train-llm` runs the trainer's web build (`--web DIR`: `hybrid_int_train.{js,wasm}` linked with env "web") in a
+Web Worker, with `llm_core.js` as the Node worker uses it; CPU threads only (the trainer's WebGPU kernels don't exist
+yet), so the page needs a cross-origin-isolated origin (the coordinator sends the headers) on HTTPS or localhost. Today
+that means LoRA mode (a few GB); full weights need (b). Tested in Chrome on the tiny model (`--web build/wasm/web`,
+full weights, 3 rounds of 2 jobs): one program instance for all 6 jobs, rounds 1 and 2 as deltas, every result
+verified by native replay. Not yet run in a browser on the d768 model.
+
 ## Limitations and next steps
 
-- **Scale.** The simulation is a 118k-weight MNIST net. Whether local steps cost as little on the integer hybrid LLM
-  needs the same experiment there: `hybrid_int_train` forks averaged every H steps, in int16 master space.
+- **Scale.** The simulation is a 118k-weight MNIST net. On the d768 LLM ([Training the LLM](#training-the-llm)) plain
+  averaging of 4 × 16-step copies costs 0.009–0.015 nats per round against synchronous data parallelism at the
+  pretraining lr; an outer momentum and other merge variants are untested there.
 - **Accumulators dominate the traffic.** Keeping them on the worker (persistent volunteers) or sending them sparse
   would cut it.
 - **Verification cost** grows with the model (see Trust).
