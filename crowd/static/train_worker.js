@@ -4,7 +4,20 @@
 // replaying a share of jobs natively and comparing SHA-256s).
 //
 // Messages to the page: {type: "status" | "job" | "error" | "done", ...}.
-importScripts("/web/crowd_tool.js");  // TernProgram (Emscripten, MODULARIZE)
+//
+// Two builds of the program: /web/ (wasm64, with WebGPU through JSPI) where the browser has 64-bit WebAssembly memory
+// and JSPI, else /web32/ (the 32-bit build: Safari, so every iPhone browser; CPU only). ?wasm32=1 on this script's URL
+// (the page passes its own) forces the 32-bit one.
+const memory64 = (() => {
+  try {  // a module with one 64-bit memory: magic, version, a memory section (flags 0x04: i64 addresses, min 1)
+    return WebAssembly.validate(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 5, 3, 1, 4, 1]));
+  } catch (e) {
+    return false;
+  }
+})();
+const jspi = typeof WebAssembly.Suspending === "function" && typeof WebAssembly.promising === "function";
+const BUILD = memory64 && jspi && !/[?&]wasm32=1\b/.test(self.location.search) ? "/web/" : "/web32/";
+importScripts(BUILD + "crowd_tool.js");  // TernProgram (Emscripten, MODULARIZE)
 
 let wasmBinary = null, data = null, ckpt = null, ckptRound = null, stopped = false, useGpu = true, env = {};
 
@@ -36,10 +49,15 @@ async function program() {
   if (mod) return mod;
   // (the runtime's kernels use threads: Web Workers that load the program's script, not this one)
   mod = await TernProgram({wasmBinary, noInitialRun: true, print: t => lines.push(t), printErr: t => lines.push(t),
-                           tern_env: env, mainScriptUrlOrBlob: "/web/crowd_tool.js", locateFile: f => "/web/" + f});
-  // WebGPU for the big integer matmuls (tern/wasm_webgpu.js): only after its exact self-test passes
-  const gpu = useGpu && await mod.ternGPU.init();
-  say("gpu", {on: gpu, text: gpu ? `GPU: ${mod.ternGPU.adapterInfo || "WebGPU"}` : `CPU only (${useGpu ? mod.ternGPU.reason : "GPU off"})`});
+                           tern_env: env, mainScriptUrlOrBlob: BUILD + "crowd_tool.js", locateFile: f => BUILD + f});
+  // WebGPU for the big integer matmuls (tern/wasm_webgpu.js): only after its exact self-test passes; the 32-bit build
+  // has none (no JSPI to wait for the GPU)
+  if (BUILD === "/web32/") {
+    say("gpu", {on: false, text: "CPU only (the 32-bit build, for browsers without 64-bit WebAssembly or JSPI: no GPU)"});
+  } else {
+    const gpu = useGpu && await mod.ternGPU.init();
+    say("gpu", {on: gpu, text: gpu ? `GPU: ${mod.ternGPU.adapterInfo || "WebGPU"}` : `CPU only (${useGpu ? mod.ternGPU.reason : "GPU off"})`});
+  }
   mod.FS.mkdir("/data");
   mod.FS.writeFile("/data/xtr.npy", data.x);
   mod.FS.writeFile("/data/ytr.npy", data.y);
@@ -53,7 +71,7 @@ async function runJob(job) {
   m.FS.writeFile("/job.txt", job);
   let code;
   try {
-    code = await m.callMain(["replay", "/ckpt.txt", "/job.txt", "/data", "/out.txt"]);  // (JSPI: a promise)
+    code = await m.callMain(["replay", "/ckpt.txt", "/job.txt", "/data", "/out.txt"]);  // (JSPI: a promise; 32-bit: a number)
   } catch (e) {
     mod = null;  // (an exit or a trap: the next job gets a new instance)
     throw new Error(`crowd_tool failed: ${lines.join(" | ") || e}`);
@@ -68,7 +86,7 @@ async function runJob(job) {
 async function loop(name) {
   if (!self.crossOriginIsolated) throw new Error("this page is not cross-origin isolated: WebAssembly threads need it");
   say("status", {text: "loading the program and the training data…"});
-  wasmBinary = new Uint8Array(await (await fetchOk("/web/crowd_tool.wasm")).arrayBuffer());
+  wasmBinary = new Uint8Array(await (await fetchOk(BUILD + "crowd_tool.wasm")).arrayBuffer());
   const [x, y] = await Promise.all(["xtr", "ytr"].map(async f =>
     new Uint8Array(await (await fetchOk(`/data/${f}.npy`)).arrayBuffer())));
   data = {x, y};
