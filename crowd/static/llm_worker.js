@@ -1,65 +1,76 @@
-// The browser's LLM crowd worker (docs/crowd_training.md "Training the LLM"): a Web Worker that runs the integer
-// hybrid's trainer (examples/hybrid_int_train.tern compiled to WebAssembly, /web/hybrid_int_train.{js,wasm}, env
-// "web") on the coordinator's jobs, with crowd/static/llm_core.js's loop (the same as the Node worker's).
+// The browser's LLM crowd worker (docs/crowd_training.md "Training the LLM"): a Web Worker that runs the coordinator's
+// jobs with crowd/static/llm_core.js's loop (the same as the Node worker's), holding the round's state in memory across
+// rounds (a new round downloads and applies only the delta). Each job runs in a fresh trainer instance,
+// crowd/static/llm_trainer.js (the trainer's web build, /web/hybrid_int_train.{js,wasm}), which gets the job's files
+// transferred in (no copy) and gives them back with the result.
 //
-// On WebGPU when the browser has a suitable GPU (32-lane subgroups: Apple, NVIDIA, Intel Xe, AMD in wave32), the
-// trainer's GPU path with its device copies kept across the step's batches (TERN_DEVICE=gpu, TERN_GPU_RESIDENT=1):
+// On WebGPU when the browser has a suitable GPU (32-lane subgroups: Apple, NVIDIA, Intel Xe, AMD in wave32): the
+// trainer's GPU path, its device copies kept across the step's batches (TERN_DEVICE=gpu, TERN_GPU_RESIDENT=1), with
 // the native integers, so the coordinator's native replay checks it unchanged (docs/wasm.md "Training on WebGPU").
 // Else the CPU (WebAssembly threads), which runs LoRA jobs; a full-weight job doesn't fit it, and the coordinator
-// sends such a worker no full-weight jobs.
+// gives such a worker no full-weight jobs.
 //
-// One program instance for all jobs: its in-memory files keep the round's state (a new round writes only the files
-// that changed), and its GPU device stays open; each job calls main again, and the device copies of the last job
-// are dropped first (they name host memory the next job reuses).
-//
-// Messages to the page: {type: "status" | "device" | "job" | "result" | "progress" | "error" | "done", ...}.
-importScripts("/static/llm_core.js", "/web/hybrid_int_train.js");   // CrowdLLM; TernProgram (Emscripten MODULARIZE)
+// Messages to the page: {type: "status" | "device" | "job" | "result" | "progress" | "gpu" | "error" | "done", ...}.
+importScripts("/static/llm_core.js");    // CrowdLLM
 
-let mod = null, lines = [], stopped = false, device = null;
+let stopped = false, wasmModule = null, wgsl = "", env = null, device = null;
 const say = (type, extra) => postMessage({type, ...extra});
 
 // a WebGPU adapter the trainer's kernels can use: subgroups of exactly 32 lanes (the kernels' simdgroups)
-async function probeGPU() {
+async function probeAdapter() {
   if (!self.navigator || !navigator.gpu) return {ok: false, reason: "no WebGPU in this browser"};
   const ad = await navigator.gpu.requestAdapter({powerPreference: "high-performance"});
   if (!ad) return {ok: false, reason: "no WebGPU adapter"};
   const info = ad.info || {};
   const name = `${info.vendor || ""} ${info.architecture || ""} ${info.description || ""}`.trim();
-  if (!ad.features.has("subgroups")) return {ok: false, reason: `${name}: no subgroups`, adapter: name};
+  if (!ad.features.has("subgroups")) return {ok: false, reason: `${name}: no subgroups`};
   if (info.subgroupMinSize !== 32 || info.subgroupMaxSize !== 32)
-    return {ok: false, reason: `${name}: subgroups of ${info.subgroupMinSize}..${info.subgroupMaxSize} lanes, not 32`, adapter: name};
+    return {ok: false, reason: `${name}: subgroups of ${info.subgroupMinSize}..${info.subgroupMaxSize} lanes, not 32`};
   return {ok: true, adapter: name};
 }
 
-async function program(threads, want) {
-  if (mod) return mod;
-  const wasmBinary = new Uint8Array(await (await fetch("/web/hybrid_int_train.wasm")).arrayBuffer());
-  const make = env => TernProgram({
-    wasmBinary, noInitialRun: true, mainScriptUrlOrBlob: "/web/hybrid_int_train.js", locateFile: f => "/web/" + f,
-    tern_env: env,
-    print: t => { lines.push(t); progress(t); }, printErr: t => { lines.push(t); progress(t); },
+// one run of the trainer in a fresh instance: {code, lines, files (back, transferred), gpu, stats, ms}
+function runTrainer(msg, transfer) {
+  return new Promise(resolve => {
+    const w = new Worker("/static/llm_trainer.js");
+    const lines = [];
+    w.onmessage = e => {
+      const m = e.data;
+      if (m.type === "line") { lines.push(m.text); progress(m.text); return; }
+      w.terminate();          // (its heap and its GPU device go at once)
+      resolve(m);
+    };
+    w.onerror = e => {
+      w.terminate();
+      resolve({code: 1, lines: lines.concat(`the trainer's worker failed: ${e.message || e}`), files: []});
+    };
+    w.postMessage(msg, transfer);
   });
-  let probe = want === "cpu" ? {ok: false, reason: "the CPU was chosen"} : await probeGPU();
-  if (probe.ok) {
-    say("status", {text: `loading the trainer (WebAssembly, WebGPU on ${probe.adapter})`});
-    mod = await make({TERN_DEVICE: "gpu", TERN_GPU_RESIDENT: "1", TERN_THREADS: String(threads)});
-    try {     // (the coordinator's kernels' WGSL, when it serves one: else the build's own)
-      const r = await fetch("/web/kernels.wgsl");
-      if (r.ok) mod.ternWGSL = await r.text();
-    } catch (e) { /* the build's */ }
-    if (await mod.ternGPU.init()) {
-      device = {device: "webgpu", adapter: mod.ternGPU.adapterInfo || probe.adapter};
-      say("device", {...device, text: `WebGPU: ${device.adapter} (subgroups ${mod.ternGPU.subgroupSizes})`});
-      return mod;
+}
+
+async function setup(threads, want) {
+  if (wasmModule) return;
+  say("status", {text: "loading the trainer (WebAssembly)"});
+  wasmModule = await WebAssembly.compileStreaming(fetch("/web/hybrid_int_train.wasm"));
+  try {     // (the coordinator's kernels' WGSL, when it serves one: else the build's own)
+    const r = await fetch("/web/kernels.wgsl");
+    if (r.ok) wgsl = await r.text();
+  } catch (e) { /* the build's */ }
+  let p = want === "cpu" ? {ok: false, reason: "the CPU was chosen"} : await probeAdapter();
+  if (p.ok) {
+    const genv = {TERN_DEVICE: "gpu", TERN_GPU_RESIDENT: "1", TERN_THREADS: String(threads)};
+    const r = await runTrainer({module: wasmModule, env: genv, wgsl, files: [], args: [], probe: true}, []);
+    if (r.code === 0 && r.gpu) {
+      env = genv;
+      device = {device: "webgpu", adapter: r.gpu.adapter || p.adapter};
+      say("device", {...device, text: `WebGPU: ${device.adapter} (subgroups ${r.gpu.subgroups})`});
+      return;
     }
-    probe = {ok: false, reason: mod.ternGPU.reason};
-    mod = null;
+    p = {ok: false, reason: r.lines.slice(-1)[0] || "the GPU didn't start"};
   }
-  say("status", {text: `loading the trainer (WebAssembly, CPU: ${probe.reason})`});
-  mod = await make({TERN_DEVICE: "cpu", TERN_THREADS: String(threads)});
-  device = {device: "wasm-cpu", adapter: probe.reason || ""};
-  say("device", {...device, text: `CPU, ${threads} threads (${probe.reason})`});
-  return mod;
+  env = {TERN_DEVICE: "cpu", TERN_THREADS: String(threads)};
+  device = {device: "wasm-cpu", adapter: p.reason || ""};
+  say("device", {...device, text: `CPU, ${threads} threads (${p.reason})`});
 }
 
 function progress(t) {
@@ -67,62 +78,30 @@ function progress(t) {
   if (m) say("progress", {kind: m[1], step: Number(m[2]), loss: Number(m[3]), text: t});
 }
 
-function mkdirs(FS, p) {
-  let cur = "";
-  for (const part of p.split("/").filter(Boolean)) {
-    cur += "/" + part;
-    try { FS.mkdir(cur); } catch (e) { /* exists */ }
-  }
-}
-
-function rmrf(FS, p) {
-  let st;
-  try { st = FS.stat(p); } catch (e) { return; }
-  if (FS.isDir(st.mode)) {
-    for (const n of FS.readdir(p)) if (n !== "." && n !== "..") rmrf(FS, `${p}/${n}`);
-    FS.rmdir(p);
-  } else {
-    FS.unlink(p);
-  }
-}
-
-// a file's bytes in the in-memory file system, without a copy (MEMFS keeps them in one typed array)
-function view(FS, p) {
-  const node = FS.lookupPath(p).node;
-  if (node.contents && node.contents.subarray && typeof node.usedBytes === "number")
-    return node.contents.subarray(0, node.usedBytes);
-  return FS.readFile(p);
-}
+// the job's files in memory: path -> bytes (llm_core.js's io over it)
+const files = new Map();
+const under = (p, d) => p === d || p.startsWith(d + "/");
 
 async function start(name, threads, want) {
   if (!self.crossOriginIsolated) throw new Error("this page is not cross-origin isolated: WebAssembly threads need it");
-  const m = await program(threads, want);
-  const FS = m.FS;
+  await setup(threads, want);
   const io = {
     device,
-    // (canOwn: the file system keeps u8 itself, no copy; the worker's state map holds the same bytes)
-    writeFile: async (p, b) => { try { FS.unlink(p); } catch (e) { /* new */ } FS.writeFile(p, b, {canOwn: true}); },
-    readFile: async p => FS.readFile(p),
-    view: async p => view(FS, p),
-    listDir: async p => FS.readdir(p).filter(n => n !== "." && n !== ".." && FS.isFile(FS.stat(`${p}/${n}`).mode)),
-    mkdir: async p => mkdirs(FS, p),
-    rmrf: async p => rmrf(FS, p),
+    writeFile: async (p, b) => { files.set(p, b); },
+    readFile: async p => { const b = files.get(p); if (!b) throw new Error(`no file ${p}`); return b; },
+    listDir: async d => [...files.keys()].filter(p => under(p, d) && !p.slice(d.length + 1).includes("/"))
+      .map(p => p.slice(d.length + 1)),
+    mkdir: async () => {},
+    rmrf: async d => { for (const p of [...files.keys()]) if (under(p, d)) files.delete(p); },
     train: async args => {
-      lines = [];
-      let code;
-      try {
-        code = await m.callMain(args);       // (JSPI: a promise)
-      } catch (e) {
-        mod = null;                          // (an exit or a trap: this instance is done)
-        return {code: 1, lines: lines.concat(String(e))};
-      } finally {
-        // the job's device copies stay on the GPU after main returns (TERN_GPU_RESIDENT): drop them, so the next
-        // job's tensors (in the same host memory) upload afresh
-        if (m.ternGPU && m.ternGPU.device) m.ternGPU.invalidate(0, 0);
-      }
-      const s = m.ternGPU && m.ternGPU.stats;
-      if (s) say("gpu", {launches: s.launches, up: s.up, down: s.down, resident: m.ternGPU.resident()});
-      return {code: code || 0, lines};
+      const give = [...files].filter(([p]) => !under(p, "/run"));
+      const seen = new Set(), transfer = [];
+      for (const [, b] of give) if (!seen.has(b.buffer)) { seen.add(b.buffer); transfer.push(b.buffer); }
+      for (const [p] of give) files.delete(p);
+      const r = await runTrainer({module: wasmModule, env, wgsl, files: give, args, probe: false}, transfer);
+      for (const [p, b] of r.files || []) files.set(p, b);
+      if (r.stats) say("gpu", r.stats);
+      return {code: r.code, lines: r.lines};
     },
     say,
   };

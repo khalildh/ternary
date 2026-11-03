@@ -446,7 +446,7 @@ class LLMCoordinator:
             )
 
 
-ISOLATED = {"/train-llm", "/static/llm_worker.js", "/static/llm_core.js"}
+ISOLATED = {"/train-llm", "/static/llm_worker.js", "/static/llm_core.js", "/static/llm_trainer.js"}
 
 
 def make_handler(co):
@@ -481,7 +481,7 @@ def make_handler(co):
                 return self.send(200, (STATIC / "llm.html").read_text(), "text/html; charset=utf-8")
             if u.path == "/train-llm":
                 return self.send(200, (STATIC / "train_llm.html").read_text(), "text/html; charset=utf-8")
-            if u.path in ("/static/llm_worker.js", "/static/llm_core.js"):
+            if u.path in ("/static/llm_worker.js", "/static/llm_core.js", "/static/llm_trainer.js"):
                 return self.send(200, (STATIC / u.path.split("/")[-1]).read_text(), "text/javascript; charset=utf-8")
             if u.path.startswith("/web/") and co.a.web:
                 f = Path(co.a.web) / u.path[5:]

@@ -304,6 +304,13 @@
       const t0 = Date.now();
       const r = await io.train(args);
       const ms = Date.now() - t0;
+      // (a host that moved the state's bytes to the trainer and back, llm_worker.js: the bytes as they came back; a
+      // file that didn't come back means downloading the state again next round)
+      try {
+        for (const n of [...state.keys()]) if (state.get(n).buffer.detached) state.set(n, await look(`${dirs.state}/${n}`));
+      } catch (e) {
+        state = new Map(), stateRound = null;
+      }
       if (r.code) throw new Error(`the trainer exited with ${r.code}: ${r.lines.slice(-5).join(" | ")}`);
       // the result: its manifest (every file's hash), then the files the job asks for, as a delta from the round's
       const out = `${dirs.run}/step_${String(field(job, "steps")).padStart(5, "0")}`;

@@ -15,7 +15,8 @@ const jobs = Number(opt("--jobs", "1e9")), device = opt("--device", "auto");
   const b = await chromium.launch({channel: "chrome", args: ["--enable-unsafe-webgpu", "--headless=new"]});
   const p = await b.newPage();
   p.on("console", m => { if (process.env.VERBOSE) process.stderr.write("[page] " + m.text() + "\n"); });
-  p.on("pageerror", e => process.stderr.write("[page error] " + e + "\n"));
+  let pageError = null;
+  p.on("pageerror", e => { pageError = e; process.stderr.write("[page error] " + e + "\n"); });
   await p.goto(`${root.replace(/\/$/, "")}/train-llm?name=${encodeURIComponent(name)}&device=${device}&auto=1`);
   let seen = 0, results = 0, end = null;
   const t0 = Date.now();
@@ -38,6 +39,7 @@ const jobs = Number(opt("--jobs", "1e9")), device = opt("--device", "auto");
       if (m.type === "error" || m.type === "done") end = m.type;
     }
     if (results >= jobs) end = "jobs";
+    if (pageError) end = "error";
   }
   await b.close();
   process.exit(end === "error" ? 1 : 0);

@@ -142,21 +142,22 @@ fn same_ints(x: tensor[int64, 1], y: tensor[int64, 1]) -> logic {
 # the momentum and rule state of NAME (a matrix's or a gain's): mean momentum, mean normalizer, the step counts (equal)
 fn merge_opt(out, rs: list[str], name) {
     let K = len(rs)
-    let m = cast(ld16(rs[0] + "/" + name + ".m.npy"), "int64")
     let r2 = r2_of(rs[0] + "/" + name)
     let ct = ld64(rs[0] + "/" + name + ".ct.npy")
     for i in 1..K {
-        m = m + cast(ld16(rs[i] + "/" + name + ".m.npy"), "int64")
         r2 = r2 + r2_of(rs[i] + "/" + name)
         if -same_ints(ct, ld64(rs[i] + "/" + name + ".ct.npy")) {
             panic(format("merge: {}: {} and {} differ in the rule's step counts", name, rs[0], rs[i]))
         }
     }
+    let m0 = ld16(rs[0] + "/" + name + ".m.npy")
     if MOMENTUM[0] == "zero" {
-        save_tensor(out + "/" + name + ".m.npy", zeros("int16", [shape(m)[0], shape(m)[1]]))
-    } else if MOMENTUM[0] == "first" {
-        save_tensor(out + "/" + name + ".m.npy", ld16(rs[0] + "/" + name + ".m.npy"))
+        save_tensor(out + "/" + name + ".m.npy", zeros("int16", [shape(m0)[0], shape(m0)[1]]))
+    } else if MOMENTUM[0] == "first" | K == 1 {
+        save_tensor(out + "/" + name + ".m.npy", m0)
     } else {
+        let m = cast(m0, "int64")
+        for i in 1..K { m = m + cast(ld16(rs[i] + "/" + name + ".m.npy"), "int64") }
         save_tensor(out + "/" + name + ".m.npy", cast(clamp(m / K, -32767, 32767), "int16"))
     }
     save_r2(out + "/" + name, floordiv(r2, K))
@@ -344,7 +345,8 @@ fn check_rule(res, base, name, steps) {
     if len(ld64(p + ".r2hi.npy")) != len(ld64(q + ".r2hi.npy")) | len(ld64(p + ".r2lo.npy")) != len(ld64(q + ".r2lo.npy")) {
         bad(format("{}: normalizers of another length", p))
     }
-    if tmin(r2_of(p)) < 0 { bad(format("{}: a negative normalizer", p)) }
+    # (not tmin: it gives an int, and a normalizer past 2^63 would wrap)
+    if tsum(cast(lt(r2_of(p), 0), "int64")) > 0 { bad(format("{}: a negative normalizer", p)) }
     let ct = ld64(p + ".ct.npy")
     let cb = ld64(q + ".ct.npy")
     if len(ct) != 2 { bad(format("{}.ct.npy: not [c, t]", p)) }

@@ -120,6 +120,11 @@ $("start").onclick = () => {
       $("state").textContent = t; log(t, m.text ? "bad" : "good"); stop();
     }
   };
+  worker.onerror = e => {
+    const t = `the worker failed: ${e.message || e}`;
+    window.events.push({type: "error", text: t});
+    $("state").textContent = t; log(t, "bad"); stop();
+  };
   worker.postMessage({type: "start", name, threads: $("threads").value, device: $("device").value});
   $("start").disabled = true;
   $("stop").disabled = false;
