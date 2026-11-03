@@ -650,7 +650,13 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
   gpu.flush = async function (keep, err, errlen) {
     stats.batches++;
     const out = keep ? B.res.filter(e => e.seq !== B.seq && e.dirty) : B.res.filter(e => e.dirty);
+    const t0 = performance.now(), up0 = stats.up, down0 = stats.down, l0 = stats.launches;
     const r = await download(out, err, errlen);
+    // per batch: launches, MB up (since the last batch's end), MB down, ms of this end, ms since the last end
+    const now = performance.now();
+    (stats.perBatch = stats.perBatch || []).push([l0 - (B.l0 || 0), +((up0 - (B.up0 || 0)) / 1048576).toFixed(1),
+      +((stats.down - down0) / 1048576).toFixed(1), +(now - t0).toFixed(1), +(now - (B.t0 || now)).toFixed(1)]);
+    B.l0 = stats.launches, B.up0 = stats.up, B.t0 = now;
     if (keep) {
       const stay = [];
       for (const e of B.res) {

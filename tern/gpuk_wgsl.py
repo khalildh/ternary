@@ -687,28 +687,15 @@ SG_MATS = r"""
 fn w_mat_lane(r: u32, c: u32) -> u32 {  // the lane holding (r, c) (c even) and (r, c + 1)
   return (r >> 2u) * 16u + (c >> 2u) * 8u + ((r >> 1u) & 1u) * 4u + (r & 1u) * 2u + ((c >> 1u) & 1u);
 }
-fn sg_mat_mma(a: vec2<i32>, b: vec2<i32>, c: vec2<i32>) -> vec2<i32> {
-  let lane = I_li % 32u;
-  let r = w_mat_row(lane);
-  let col = w_mat_col(lane);
-  var s = c;
-  for (var k = 0u; k < 8u; k += 2u) {
-    let av = subgroupShuffle(a, w_mat_lane(r, k));
-    let b0 = subgroupShuffle(b, w_mat_lane(k, col));
-    let b1 = subgroupShuffle(b, w_mat_lane(k + 1u, col));
-    s = s + av.x * b0 + av.y * b1;
-  }
-  return s;
-}
-// the roles' forms: A, the lane's row r of a; B, the lane's columns c, c + 1 of b
-fn sg_mma_ab(a: array<i32, 8>, b: array<vec2<i32>, 8>, c: vec2<i32>) -> vec2<i32> {
+// the roles' forms: A, the lane's row r of a; B, the lane's columns c, c + 1 of b; C, the lane's two elements
+fn sg_mma_ab(a: array<f32, 8>, b: array<vec2<f32>, 8>, c: vec2<f32>) -> vec2<f32> {
   var s = c;
   for (var k = 0u; k < 8u; k++) { s = s + a[k] * b[k]; }
   return s;
 }
-fn sg_c2a(m: vec2<i32>) -> array<i32, 8> {
+fn sg_c2a(m: vec2<f32>) -> array<f32, 8> {
   let r = w_mat_row(I_li % 32u);
-  var a: array<i32, 8>;
+  var a: array<f32, 8>;
   for (var k = 0u; k < 8u; k += 2u) {
     let v = subgroupShuffle(m, w_mat_lane(r, k));
     a[k] = v.x;
@@ -716,9 +703,9 @@ fn sg_c2a(m: vec2<i32>) -> array<i32, 8> {
   }
   return a;
 }
-fn sg_c2b(m: vec2<i32>) -> array<vec2<i32>, 8> {
+fn sg_c2b(m: vec2<f32>) -> array<vec2<f32>, 8> {
   let c = w_mat_col(I_li % 32u);
-  var b: array<vec2<i32>, 8>;
+  var b: array<vec2<f32>, 8>;
   for (var k = 0u; k < 8u; k++) { b[k] = subgroupShuffle(m, w_mat_lane(k, c)); }
   return b;
 }
@@ -768,6 +755,16 @@ def literal(v, t):
 
 def ident(name):
     return "".join(c if c.isalnum() else "_" for c in name)
+
+
+def _const_int(e):
+    """the value of a constant integer expression (literals, or an integer type's conversion of them), or None"""
+    if literalish(e):
+        v = const_value(e)
+        return v if isinstance(v, int) else None
+    if isinstance(e, P.Call) and isinstance(e.func, P.Name) and e.func.name in INTS and len(e.args) == 1:
+        return _const_int(e.args[0])
+    return None
 
 
 def _balanced(s):
@@ -862,7 +859,7 @@ class Wgsl:
                 self.module_vars, self.specs, self.pending, self.uses_simd, self.sg_mats = [], {}, [], False, sg
                 self.pack = suffix.endswith("#pk")
                 self.exact_int = {}
-                MAT_T[0] = "vec2<i32>" if sg else "array<i32, 64>"
+                MAT_T[0] = "vec2<f32>" if sg else "array<i32, 64>"
                 try:
                     text, info = self.kernel(fn)
                     bodies = []
@@ -1097,6 +1094,20 @@ class Wgsl:
                 self.depth -= 1
                 self.line("}")
                 self.uniform.pop()
+            case P.For(var=var, lo=lo, hi=hi, body=body) if self.unrolled(s):
+                # a short loop over matrices with constant bounds, unrolled: the mats arrays it indexes then have
+                # constant indices, so they stay in registers (indexed at run time they go to memory)
+                t = prog.vars[id(s)]
+                for v in range(_const_int(lo), _const_int(hi)):
+                    self.line("{")
+                    self.depth += 1
+                    self.scopes.append({var: (("val", literal(v, t)), t)})
+                    self.uniform.append(self.uniform[-1] and self.has_barrier(s))
+                    self.block(body.stmts)
+                    self.uniform.pop()
+                    self.scopes.pop()
+                    self.depth -= 1
+                    self.line("}")
             case P.For(var=var, lo=lo, hi=hi, body=body):
                 t = prog.vars[id(s)]
                 lo_ = self.expr(lo)
@@ -1142,6 +1153,30 @@ class Wgsl:
         if t in ("int32", "int16", "int8"):
             return f"u32({x})"
         return x
+
+    def unrolled(self, s):
+        """unroll the for loop s: matrices on subgroups, constant bounds, at most 16 trips, matrix operations in its
+        body and no break / continue"""
+        lo, hi = _const_int(s.lo), _const_int(s.hi)
+        if not self.sg_mats or lo is None or hi is None:
+            return False
+        n = hi - lo
+        if not 0 <= n <= 16 or not _uses(s.body, MAT_NAMES):
+            return False
+        found = []
+
+        def walk(x):
+            if isinstance(x, (P.Break, P.Continue)):
+                found.append(x)
+            elif isinstance(x, list):
+                for y in x:
+                    walk(y)
+            elif hasattr(x, "__dataclass_fields__"):
+                for f in x.__dataclass_fields__:
+                    walk(getattr(x, f))
+
+        walk(s.body)
+        return not found
 
     def has_barrier(self, node):
         """a barrier under node, or in a gpu fn it calls"""
@@ -1514,21 +1549,21 @@ class Wgsl:
             e = e.obj
         return self.roles.get(e.name, "C") if isinstance(e, P.Name) else "C"
 
-    def mat_int(self, ref, i):
-        """element i of a matrix load's source as int32 (integers held as floats: the exactness rule): a half's or
-        float32's conversion by the device, exact for integers (and any value for others, which the simulation stops
-        on)"""
+    def mat_f32(self, ref, i):
+        """element i of a matrix load's source as f32: a half's or float32's value as the device converts it, an
+        integer's by f32() (the matrix exactness rule: integers, every partial sum within 2^24, so every product and
+        sum of the f32 arithmetic below is exact: WGSL's f32 + and * round correctly)"""
         kind, name, elem = ref[0], ref[1], ref[2]
         if kind == "dev" and elem == "float16":
             j = self.at(ref, i)
             word = f"atomicLoad(&{name}[({j}) >> 1u])" if ref[3] else f"{name}[({j}) >> 1u]"
-            return f"i32(unpack2x16float({word})[({j}) & 1u])"
+            return f"unpack2x16float({word})[({j}) & 1u]"
         if kind in ("dev", "shr", "loc") and elem in FLOATS and not (kind == "dev" and ref[3]):
-            return f"i32(bitcast<f32>({name}[{self.at(ref, i)}]))"
-        return self.convert(self.load(ref, i), elem, "int32")
+            return f"bitcast<f32>({name}[{self.at(ref, i)}])"
+        return f"f32({self.convert(self.load(ref, i), elem, 'int32')})"
 
     def mat_typed(self, role):
-        return {"A": "array<i32, 8>", "B": "array<vec2<i32>, 8>"}.get(role, "vec2<i32>")
+        return {"A": "array<f32, 8>", "B": "array<vec2<f32>, 8>"}.get(role, "vec2<f32>")
 
     def sg_load(self, name, args, t, role):
         ref, _ = self.lookup(args[0].name)
@@ -1537,15 +1572,53 @@ class Wgsl:
         self.line(f"let {oo} = {o}; let {ss} = {st}; let {r} = w_mat_row(I_li % 32u); let {c} = w_mat_col(I_li % 32u);")
         tr = name == "mat_load_t"
         at = (lambda rr, cc: f"{oo} + {cc} * {ss} + {rr}") if tr else (lambda rr, cc: f"{oo} + {rr} * {ss} + {cc}")
+        if ref[0] == "dev" and ref[2] == "float16" and not ref[3]:  # (halves: 8 in a row are 4 words, a pair one)
+            if role == "A" and not tr:
+                return self.half8(ref, f"{oo} + {r} * {ss}")
+            if role == "B" and tr:
+                a8, b8 = self.half8(ref, f"{oo} + {c} * {ss}"), self.half8(ref, f"{oo} + ({c} + 1u) * {ss}")
+                xs = [f"vec2<f32>({a8}[{k}], {b8}[{k}])" for k in range(8)]
+                return self.tmp_t("array<vec2<f32>, 8>", f"array<vec2<f32>, 8>({', '.join(xs)})")
+            if role == "B":
+                xs = [self.half2(ref, at(f"{k}u", c)) for k in range(8)]
+                return self.tmp_t("array<vec2<f32>, 8>", f"array<vec2<f32>, 8>({', '.join(xs)})")
+            if role == "C" and not tr:
+                return self.half2(ref, at(r, c))
         if role == "A":  # the lane's row r
-            xs = [self.mat_int(ref, at(r, f"{k}u")) for k in range(8)]
-            return self.tmp_t("array<i32, 8>", f"array<i32, 8>({', '.join(xs)})")
+            xs = [self.mat_f32(ref, at(r, f"{k}u")) for k in range(8)]
+            return self.tmp_t("array<f32, 8>", f"array<f32, 8>({', '.join(xs)})")
         if role == "B":  # the lane's columns c, c + 1
-            xs = [f"vec2<i32>({self.mat_int(ref, at(f'{k}u', c))}, {self.mat_int(ref, at(f'{k}u', f'({c} + 1u)'))})"
+            xs = [f"vec2<f32>({self.mat_f32(ref, at(f'{k}u', c))}, {self.mat_f32(ref, at(f'{k}u', f'({c} + 1u)'))})"
                   for k in range(8)]
-            return self.tmp_t("array<vec2<i32>, 8>", f"array<vec2<i32>, 8>({', '.join(xs)})")
-        x0, x1 = self.mat_int(ref, at(r, c)), self.mat_int(ref, at(r, f"({c} + 1u)"))
-        return self.tmp(t, f"vec2<i32>({x0}, {x1})")
+            return self.tmp_t("array<vec2<f32>, 8>", f"array<vec2<f32>, 8>({', '.join(xs)})")
+        x0, x1 = self.mat_f32(ref, at(r, c)), self.mat_f32(ref, at(r, f"({c} + 1u)"))
+        return self.tmp_t("vec2<f32>", f"vec2<f32>({x0}, {x1})")
+
+    def half8(self, ref, base):
+        """8 consecutive halves of the buffer ref from element base, as f32: 4 words when base is even"""
+        b, v = self.fresh("hb"), self.fresh("h8")
+        name, j = ref[1], self.at(ref, base)
+        self.line(f"let {b} = {j};")
+        self.line(f"var {v}: array<f32, 8>;")
+        self.line(f"if (({b} & 1u) == 0u) {{")
+        ws = [f"unpack2x16float({name}[({b} >> 1u) + {q}u])" for q in range(4)]
+        self.line(f"  let w = array<vec2<f32>, 4>({', '.join(ws)});")
+        self.line(f"  {v} = array<f32, 8>(w[0].x, w[0].y, w[1].x, w[1].y, w[2].x, w[2].y, w[3].x, w[3].y);")
+        self.line("} else {")
+        ws = [f"unpack2x16float({name}[({b} >> 1u) + {q}u])" for q in range(5)]
+        self.line(f"  let w = array<vec2<f32>, 5>({', '.join(ws)});")
+        self.line(f"  {v} = array<f32, 8>(w[0].y, w[1].x, w[1].y, w[2].x, w[2].y, w[3].x, w[3].y, w[4].x);")
+        self.line("}")
+        return v
+
+    def half2(self, ref, i):
+        """2 consecutive halves of the buffer ref from element i, as vec2<f32>: one word when i is even"""
+        b = self.fresh("hp")
+        name = ref[1]
+        self.line(f"let {b} = {self.at(ref, i)};")
+        return self.tmp_t("vec2<f32>", f"select(vec2<f32>(unpack2x16float({name}[{b} >> 1u]).y, "
+                                      f"unpack2x16float({name}[({b} >> 1u) + 1u]).x), unpack2x16float({name}[{b} >> 1u]), "
+                                      f"({b} & 1u) == 0u)")
 
     def tmp_t(self, wt, code):
         v = self.fresh()
@@ -1563,39 +1636,28 @@ class Wgsl:
         return self.tmp_t(self.mat_typed(role), f"sg_c2{role.lower()}({x})")  # (from the two-element form)
 
     def sg_mat(self, name, args, t):
-        """The matrix operations on a lane's two elements (SG_MATS)."""
+        """The matrix operations on subgroups of 32 (SG_MATS): f32 values in the variables' roles."""
         if name in ("mat_load", "mat_load_t"):
             return self.sg_load(name, args, t, self.want_role)
-            ref, _ = self.lookup(args[0].name)
-            o, st = self.index(args[1]), self.index(args[2])
-            oo, ss, r, c = self.fresh("o"), self.fresh("s"), self.fresh("r"), self.fresh("c")
-            self.line(f"let {oo} = {o}; let {ss} = {st}; let {r} = w_mat_row(I_li % 32u); let {c} = w_mat_col(I_li % 32u);")
-            if name == "mat_load":
-                i0, i1 = f"{oo} + {r} * {ss} + {c}", f"{oo} + {r} * {ss} + {c} + 1u"
-            else:
-                i0, i1 = f"{oo} + {c} * {ss} + {r}", f"{oo} + ({c} + 1u) * {ss} + {r}"
-            x0 = self.convert(self.load(ref, i0), ref[2], "int32")
-            x1 = self.convert(self.load(ref, i1), ref[2], "int32")
-            return self.tmp(t, f"vec2<i32>({x0}, {x1})")
         if name == "mat_store":
             c0 = self.expr(args[0])
             ref, _ = self.lookup(args[1].name)
             o, st = self.index(args[2]), self.index(args[3])
             r, c = self.fresh("r"), self.fresh("c")
             self.line(f"let {r} = w_mat_row(I_li % 32u); let {c} = w_mat_col(I_li % 32u);")
-            self.store(ref, f"{o} + {r} * {st} + {c}", self.convert(f"{c0}.x", "int32", ref[2]))
-            self.store(ref, f"{o} + {r} * {st} + {c} + 1u", self.convert(f"{c0}.y", "int32", ref[2]))
+            self.store(ref, f"{o} + {r} * {st} + {c}", self.convert(f"i32({c0}.x)", "int32", ref[2]))
+            self.store(ref, f"{o} + {r} * {st} + {c} + 1u", self.convert(f"i32({c0}.y)", "int32", ref[2]))
             return ""
         if name == "mat_elem":
             c0 = self.expr(args[0])
-            xi = f"{c0}.{'xy'[args[1].value]}"
+            xi = f"i32({c0}.{'xy'[args[1].value]})"
             v = self.tmp(t, self.convert(xi, "int32", t))
             self.exact_int[v] = xi  # (an accumulator's float is its integer: int32(mat_elem(..)) needs no soft floats)
             return v
         if name == "mat_mma":
             a_, b_ = self.mat_operand(args[0], "A"), self.mat_operand(args[1], "B")
             c_ = self.expr(args[2])
-            return self.tmp(t, f"sg_mma_ab({a_}, {b_}, {c_})")
+            return self.tmp_t("vec2<f32>", f"sg_mma_ab({a_}, {b_}, {c_})")
         raise TernError(f"gpu kernel: cannot translate {name}() for WebGPU", args[0].pos)  # pragma: no cover
 
     def simd64(self, op, x, t):
