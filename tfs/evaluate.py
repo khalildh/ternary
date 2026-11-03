@@ -198,7 +198,8 @@ def evaluate(step, n=200, use_fs=True, seed=12345):
     s = {"sessions": n, "turns": tot["turns"], "fs": use_fs,
          "call": tot["call"] / tot["turns"], "reply": tot["reply"] / tot["turns"],
          "recall": tot["recall"] / max(1, tot["recall_n"]), "recall_n": tot["recall_n"],
-         "forced_exact": tot["forced_ok"] / max(1, tot["forced"]), "forced": tot["forced"],
+         "forced_exact": tot["forced_ok"] / max(1, tot["forced"]) if use_fs else None,
+         "forced": tot["forced"] if use_fs else None,
          "state": tot["state"] / n, "paged": tot["paged"], "disk_reads": tot["disk_reads"]}
     return {"summary": s, "totals": tot}
 

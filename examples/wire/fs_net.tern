@@ -301,10 +301,10 @@ fn build(v0: int) -> Built {
     name(g, "n_files", n)
     let plen = w_lin(c, [(pos, 1), (lc_pos, -1)], -1)              # tokens since the call marker
     let plen_r = w_reglu(c, [], 1, [(plen, 1)], 0)
-    let npl = w_lin(c, [(plen_r, nb)], 0)                          # |path vector|^2 = nb * plen
+    let npl = kr(c, nb, [(plen, 1)], 0)                             # |path vector|^2 = nb * relu(plen)
     # xval: where a write's text starts minus 1: its text marker, or a mounted file's virtual block
     let mount = tok_feat(g, "MOUNT")
-    let vpos = w_lin(c, [(n, VSTRIDE)], VB)
+    let vpos = w_lin(c, [(kr(c, VSTRIDE, [(n, 1)], 0), 1)], VB)     # (constants on constant cells: no ladders)
     let xval = w_lin(c, [(pos, 1), (w_reglu(c, [(vpos, 1), (pos, -1)], 0, [(mount, 1)], 0), 1)], 0)
 
     # level B: the previous position's latest marker; the path tokens after the call marker
@@ -432,7 +432,7 @@ fn build(v0: int) -> Built {
     }
     let out: list[int] = []
     for b in 0..nb { push(out, w_lin(c, ot[b], 0)) }
-    let notfire = w_lin(c, [(fire, -nb)], nb)                        # nb * (1 - fire): the reserved tokens' mask
+    let notfire = kr(c, nb, [(fire, -1)], 1)                         # nb * (1 - fire): the reserved tokens' mask
     for w in [n, lm_k, lm_pos, lc_pos, plen, r_found, r_k, w_found, w_k, x_wv, x_val, src_end] {
         push(g.nwires, w)
     }
