@@ -576,6 +576,15 @@ fn mat_of(P: tensor[int16, 2], e: tensor[int64, 1], seed) -> Mat {
     return Mat { P: P, e: e, W: cast(rshr(cast(P, "int64"), 8), "int8"), G: zeros("int32", [shape(P)[0], shape(P)[1]]),
                  st: IP.pstate(shape(P)[0], [seed]), M: zeros("int16", [shape(P)[0], shape(P)[1]]) }
 }
+# A frozen matrix (a base matrix of a LoRA run, docs/lora.md "Memory"): only what the forward and the backward through
+# it read, the int8 copy W and the row scales e (and the rule state, a few integers per row, which a checkpoint
+# writes); no master, gradient or momentum (0 x 0). The trainer never steps it (trains is false with adapters), and
+# its checkpoints copy the master and the momentum from the files it was loaded from (examples/hybrid_int_train.tern).
+fn mat_frozen(W: tensor[int8, 2], e: tensor[int64, 1], seed) -> Mat {        # (W: the int8 copy rshr(P, 8))
+    return Mat { P: zeros("int16", [0, 0]), e: e, W: W, G: zeros("int32", [0, 0]), st: IP.pstate(shape(W)[0], [seed]),
+                 M: zeros("int16", [0, 0]) }
+}
+fn is_frozen(m: Mat) -> logic { return shape(m.P)[0] == 0 & shape(m.W)[0] > 0 }
 fn gain_of(g: tensor[int64, 1], seed) -> Gain {
     return Gain { g: reshape(contiguous(g), [1, len(g)]), G: zeros("int64", [1, len(g)]), st: IP.pstate(1, [seed]),
                   M: zeros("int16", [1, len(g)]) }
@@ -3110,7 +3119,7 @@ fn cpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int64, 1], t, seed) {
         assign(E.G, satc(cast(E.G, "int64") + rshr(scatter_add(zeros("int64", [c.V, c.D]), tok, cast(Bw.DX, "int64")), 4)))
     }
     # the projector: dx0 through x0 = embed + lin(F8, FA, proj) (the PRNG site after the head's)
-    if c.DI > 0 { lin_dw(Bw.DX, X.IMGA[0], X.IMG8[0], 24, P.mats[pi(c)], se, 256 * t + 2 * (jh + 1) + 1, 0) }
+    if c.DI > 0 & trains(c, pi(c)) { lin_dw(Bw.DX, X.IMGA[0], X.IMG8[0], 24, P.mats[pi(c)], se, 256 * t + 2 * (jh + 1) + 1, 0) }
 }
 
 # ---------------------------------------------------------------- the parameter rule (CPU, both paths)
@@ -3978,7 +3987,7 @@ fn gpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int64, 1], t, seed) {
         }
         launch(K.ereset, cdiv(N, 256), tok, Bw.ESL, N)
     }
-    if c.DI > 0 {                                     # the projector (the rows' halves IH from the forward)
+    if c.DI > 0 & trains(c, pi(c)) {                  # the projector (the rows' halves IH from the forward)
         gdw(X, Bw.DX, X.IMGA[0], G.IH, [c.DI, 24], P.mats[pi(c)], prng_key(se, 256 * t + 2 * (jh + 1) + 1), 0)
     }
     if -lora_on() { gsq(X, P, 65536) }                # the rule's row sums of squares (gpu_update), in this batch

@@ -91,6 +91,42 @@ clipping norm is the adapters' gradients only.
   base's files in its checkpoints are the `from=` state's; `eval` equals the logged val and the spec's `evaluate`.
 - `bake`: B = 0 bakes to the base exactly; the interpreter's bake equals the spec's.
 
+## Memory: the frozen base
+
+A LoRA run never steps the base, so `train` with `lora=` loads the base's matrices frozen (`HM.mat_frozen`): only the
+int8 copy W (what the forward and the backward through the matrix read) and the row scales e, plus the rule state (a
+few integers per row, which the checkpoint writes). No int16 master, int32 gradient or int16 momentum is in memory.
+On the CPU path W is read from the master's .npy by chunks of rows, so the master itself is never in memory either.
+`eval` loads every state this way (forward only).
+
+The checkpoints still hold the base's files, the same bytes as before: a checkpoint copies each base matrix's master
+and momentum files from the state it was loaded from (then from the last checkpoint written), by 256 KB chunks on the
+CPU path; with `from=` and a fresh optimizer the momentum written is zeros, as it was. The row scales and rule state
+are written from memory as before. The projector's gradient (DI > 0) is computed only when it trains.
+
+Measured on next6-l8 (225M parameters, E 177147 x 768), `seq=256 batch=1 lora=16`, compiled CPU, 2 threads, 3 steps
+with a checkpoint (val 3.5726530841577833 before and after; 10 steps: every train / val line and all 2028 checkpoint
+files, adapters and base, byte-identical, on the CPU and the GPU path):
+
+| | peak RSS |
+|---|---|
+| before (every matrix with P, W, G, M) | 4.09 GB |
+| frozen base | 1.33 GB |
+| frozen base, `TERN_GC_MAX_MB=420` | 0.61 GB |
+| `eval` of a checkpoint: before / after | 2.57 / 0.89 GB |
+
+The 32-bit WebAssembly build (Safari, iPhones: memory capped at 1 GB; docs/wasm.md) runs the same 3 steps under
+Node with `TERN_WASM_HEAP_MB=768` (built at `TERN_WASM_OPT=-O1`): val 3.5726530841577833, every checkpoint file the
+native run's bytes, 13.6 s of training (native: 3.5 s), the heap's high-water 752 MB of its 768 (Node's process: 1.33
+GB RSS, its own JavaScript and the 9 MB module's code included). Before, the base alone (P, W, G and M: 2 GB) did
+not fit, and the 64-bit build needed a 4 GB heap.
+
+What is left is the live set (about 405 MB: W 225 MB, the activations the backward reads 133 MB, the adapters and
+the rest) and the collector's headroom: it collects at 2 x live, and peaks at about 465 MB in use. `TERN_GC_MAX_MB`
+(tern/rt_gc.c) caps that target; in WebAssembly it defaults to three quarters of the fixed heap block. Two runtime
+fixes went with this: `load_tensor` of a plain .npy unmaps the file after its copy (mappings were kept, all of them:
+the base's 1 GB of files stayed resident, and under WebAssembly, where mmap is a malloc'd copy, never freed).
+
 ## Bake: merging the adapters into the base
 
 `bake STATE OUT` writes an ordinary checkpoint (no adapters; the decoders and the chat harness read it) with each
@@ -173,5 +209,6 @@ first's adapters), on the limbs and in one pass (`test_interpreter_gpu_kernels_m
 
 - The d768 experiment the motivation asked for: chat SFT from the mix base, adapters vs full at matched forgetting
   (masked chat val vs the mix val), with full fine-tuning at a lower lr as the baseline that matters (above).
-- Adapter files without the base: today every checkpoint of an adapter run holds the base's tensors too (unchanged).
+- Adapter files without the base: today every checkpoint of an adapter run holds the base's tensors too (unchanged,
+  copied from the files they were loaded from: "Memory" above).
 - Seeds (and a bigger domain) before any of the above is a claim.

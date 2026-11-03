@@ -35,7 +35,8 @@
 // Env vars: TERN_GC_STRESS=1 collects on every allocation (testing); TERN_GC_STATS=1
 // prints a summary to stderr at exit (with the time spent marking and sweeping); TERN_GC_GROWTH=g
 // (an integer >= 2, default 4) sets the target to max(2 x live, live + (g - 1) x scanned):
-// 2 collects as often as before it existed, larger trades memory for fewer collections;
+// 2 collects as often as before it existed, larger trades memory for fewer collections; TERN_GC_MAX_MB=m caps the
+// target at m MB (but at least live + the floor; WebAssembly's default: three quarters of its fixed heap block);
 // TERN_GC_HUGEPAGES=1 (Linux) asks for transparent huge pages for the heap (see init());
 // TERN_GPU_PIN_MB=m caps the page-locked arena in MB (default 512, 0 turns it off).
 //
@@ -178,6 +179,10 @@ static uint32_t partial_head[NCLASSES][2], partial_tail[NCLASSES][2];
 static size_t live_bytes, scanned_bytes, since_gc, target = GC_MIN_HEAP;  // scanned: live and not atomic
 static int stress, stats;
 static size_t growth = GC_GROWTH;  // TERN_GC_GROWTH
+// TERN_GC_MAX_MB: the collection target is at most this (but always live + the floor above it), so the heap stays near
+// it however large the live set is; 0, the default natively: no cap. WebAssembly's heap is a fixed block
+// (HEAP_RESERVE), and a due collection waits for a safepoint, so there the default is three quarters of it.
+static size_t target_cap;
 static size_t n_collections, total_allocated;
 static size_t heap_pages(void) { return rg[R_PIN].peak + rg[R_MAIN].peak; }
 static double mark_secs, sweep_secs;  // (measured with TERN_GC_STATS only)
@@ -285,6 +290,11 @@ static void init(void) {
     if (stats) atexit(report);
     e = getenv("TERN_GC_GROWTH");
     if (e && atoi(e) >= 2) growth = (size_t)atoi(e);
+#if defined(__wasm__)
+    target_cap = HEAP_RESERVE / 4 * 3;
+#endif
+    e = getenv("TERN_GC_MAX_MB");
+    if (e && *e && atol(e) >= 0) target_cap = (size_t)atol(e) << 20;
     e = getenv("TERN_GPU_PIN_MB");
     long mb = e && *e ? atol(e) : PIN_DEFAULT_MB;
     if (mb < 0) mb = 0;
@@ -664,6 +674,7 @@ static void __attribute__((noinline)) collect_from(void *sp) {
     size_t floor = GC_MIN_HEAP * (n_threads < 8 ? n_threads : 8);
     size_t want = live_bytes + (growth - 1) * scanned_bytes;
     if (want < 2 * live_bytes) want = 2 * live_bytes;
+    if (target_cap && want > target_cap) want = target_cap > live_bytes + floor ? target_cap : live_bytes + floor;
     target = want > floor ? want : floor;
     n_collections++;
     rt_gc_stop = 0;

@@ -513,9 +513,13 @@ fn save_state(c: HM.Cfg, X: HM.Ctx, P: HM.Params, dir) {
     for i in 0..len(P.mats) {
         let m = P.mats[i]
         let p = dir + "/" + mat_name(c, i)
-        save_tensor(p + ".npy", m.P)
+        if HM.is_frozen(m) {
+            save_frozen(i, p)
+        } else {
+            save_tensor(p + ".npy", m.P)
+            save_tensor(p + ".m.npy", m.M)
+        }
         save_tensor(p + ".e.npy", m.e)
-        save_tensor(p + ".m.npy", m.M)
         save_rule(p, m.st)
     }
     save_etrit(dir)
@@ -530,6 +534,86 @@ fn save_state(c: HM.Cfg, X: HM.Ctx, P: HM.Params, dir) {
     if c.NG > 0 { save_tensor(dir + "/groups.npy", HM.groups()) }
 }
 fn load_state(c: HM.Cfg, dir, seed) -> HM.Params { return load_params(c, dir, seed, true) }
+
+# The frozen base of a LoRA run (docs/lora.md "Memory"): with FROZEN[0] = 1 (train with lora=) load_params loads the
+# base's matrices as HM.mat_frozen (the int8 copy, the row scales and the rule state: no master, gradient or momentum
+# in memory), and a checkpoint copies matrix i's master and momentum files from FSRC[i] (the file prefix it was loaded
+# from, then the last checkpoint written; FSRM[i] = 0: no momentum was loaded, from= with a fresh optimizer, so the
+# momentum written is 0, as a matrix kept in memory would have). The files are the ones a run that keeps the masters in
+# memory writes, byte for byte.
+let FROZEN = ints_zeros(1)
+let FSRC: list[str] = []
+let FSRM: list[int] = []
+fn save_frozen(i, p) {
+    if FSRC[i] == p { return () }                     # (the files are there)
+    copy_file(FSRC[i] + ".npy", p + ".npy")
+    if FSRM[i] == 1 { copy_file(FSRC[i] + ".m.npy", p + ".m.npy") } else { npy_zeros_like(FSRC[i] + ".npy", p + ".m.npy") }
+    FSRC[i] = p
+    FSRM[i] = 1
+}
+# an int16 master's int8 copy rshr(P, 8) (HM.mat_of's) read from its .npy (rows rows) by chunks of rows on the CPU path:
+# the master itself is never in memory (E's would be 272 MB at d768 and 177147 tokens)
+fn load_w8(path, rows) -> tensor[int8, 2] {
+    if GPU { return cast(rshr(cast(load_tensor(path, "int16", 2), "int64"), 8), "int8") }   # (its heap is large anyway)
+    let n = file_size(path)
+    let h = read_bytes_at(path, 0, 12)
+    let hl = 10 + h[8] + 256 * h[9]
+    if h[6] != 1 { hl = 12 + h[8] + 256 * h[9] + 65536 * h[10] + 16777216 * h[11] }
+    let cols = fdiv(fdiv(n - hl, 2), max(rows, 1))
+    if rows == 0 | 2 * rows * cols != n - hl { panic(format("{}: not an int16 matrix of {} rows", path, rows)) }
+    let W = zeros("int8", [rows, cols])
+    let step = max(1, fdiv(131072, cols))
+    let r0 = 0
+    while r0 < rows {
+        let r1 = min(rows, r0 + step)
+        w8_rows(path, hl, W, r0, r1)
+        r0 = r1
+    }
+    return W
+}
+# rows r0..r1 of load_w8 (a function per chunk: under WebAssembly a collection waits for a tern function's entry, and a
+# loop of builtins alone would grow the heap by every chunk's garbage)
+fn w8_rows(path, hl, W: tensor[int8, 2], r0, r1) {
+    let cols = shape(W)[1]
+    let b = transpose(reshape(tensor_of(read_bytes_at(path, hl + 2 * cols * r0, 2 * cols * (r1 - r0))), [-1, 2]))
+    let v = b[0] + b[1] * 256
+    assign(W[r0..r1], reshape(cast(rshr(where(ge(v, 32768), v - 65536, v), 8), "int8"), [r1 - r0, cols]))
+}
+# (the copies go by chunks of 256 KB on the CPU path: no tensor of E's size in memory at a checkpoint, and no object
+# so large that a fragmented heap has no room for it: a chunk is 2 MB of ints)
+let COPY_CHUNK = 262144
+fn copy_file(src, dst) {
+    if GPU {                                          # (by chunks the bytes are ints, 8 per byte: on the GPU path's large
+        save_tensor(dst, load_tensor(src, "int16", 2))   # heap that garbage only adds pages)
+        return ()
+    }
+    let n = file_size(src)
+    write_bytes(dst, ints_zeros(0))
+    let off = 0
+    while off < n {
+        let k = n - off
+        if k > COPY_CHUNK { k = COPY_CHUNK }
+        copy_chunk(src, dst, off, k)
+        off = off + k
+    }
+}
+fn copy_chunk(src, dst, off, k) { append_bytes(dst, read_bytes_at(src, off, k)) }   # (a function: as w8_rows)
+# dst: src's .npy header (an int16 master's) and zeros, the bytes save_tensor writes for int16 zeros of its shape
+fn npy_zeros_like(src, dst) {
+    let n = file_size(src)
+    let h = read_bytes_at(src, 0, 12)
+    let hl = 10 + h[8] + 256 * h[9]
+    if h[6] != 1 { hl = 12 + h[8] + 256 * h[9] + 65536 * h[10] + 16777216 * h[11] }
+    write_bytes(dst, read_bytes_at(src, 0, hl))
+    let off = hl
+    let z = ints_zeros(COPY_CHUNK)
+    while off < n {
+        let k = n - off
+        if k < COPY_CHUNK { z = ints_zeros(k) }
+        append_bytes(dst, z)
+        off = off + len(z)
+    }
+}
 
 # Low-rank adapters (docs/lora.md; HM.set_lora): lora=R (rank; 0: none, the default), lora_sites= the sites of every
 # layer (a comma list of qkv, o, xy, C; default all four), lr_lora=F (the adapters' lr multiplier, default 1). Only the
@@ -628,6 +712,14 @@ fn save_lora(c: HM.Cfg, dir) {
 fn load_params(c: HM.Cfg, dir, seed, opt: logic) -> HM.Params {
     let mats = []
     let gains = []
+    while len(FSRC) > 0 {
+        let a = pop(FSRC)
+        let b = pop(FSRM)
+    }
+    for i in 0..HM.n_mats(c) {
+        push(FSRC, "")
+        push(FSRM, 0)
+    }
     for i in 0..HM.n_mats(c) {
         let p = dir + "/" + mat_name(c, i)
         if c.DI > 0 & i == HM.pi(c) & -file_exists(p + ".npy") {   # a model without images: a new projector
@@ -643,6 +735,15 @@ fn load_params(c: HM.Cfg, dir, seed, opt: logic) -> HM.Params {
         if c.GT > 0 & i >= HM.nbase(c) & -file_exists(p + ".npy") {   # an ungated model: zero gates (exactly it)
             if i == HM.nbase(c) { print(format("{}: no output gates, zero gates (the ungated model exactly)", dir)) }
             push(mats, HM.init_gate(c, i - HM.nbase(c), seed))
+            continue
+        }
+        if FROZEN[0] == 1 {                           # (the frozen base of a LoRA run)
+            let e = load_tensor(p + ".e.npy", "int64", 1)
+            let mf = HM.mat_frozen(load_w8(p + ".npy", len(e)), e, HM.rseed(seed, mat_k(c, i)))
+            if opt { mf = HM.mat_with(mf, load_rule(p, HM.rseed(seed, mat_k(c, i)))) }
+            FSRC[i] = p
+            if opt { FSRM[i] = 1 }
+            push(mats, mf)
             continue
         }
         let m = HM.mat_of(load_tensor(p + ".npy", "int16", 2), load_tensor(p + ".e.npy", "int64", 1),
@@ -2085,6 +2186,29 @@ fn train(run) {
     let X = HM.with_gain_wd(HM.ctx(c, GPU), gwd)
     HM.setup_selbp(X)
     let Bw = HM.bwd_bufs(X)
+    # adapters (lora=): a resume's / branch's (with their optimizer state), a from= state's (from_opt=1: theirs too), or
+    # new; the run keeps [rank, sites] in RUN/lora.npy (lora=0 drops them: the base alone). With adapters the base's
+    # matrices are loaded frozen (FROZEN: W and e only)
+    let lsrc = src
+    let lopt = true
+    if src == "" & opt("from", "") != "" {
+        lsrc = opt("from", "")
+        lopt = opt("from_opt", "0") == "1"
+    }
+    # lora_from=DIR (with from=): the adapters and their optimizer state (momentum, rule states) from DIR, e.g. an
+    # adapters-only checkpoint (save_base=0), the base from from= (with a fresh optimizer unless from_opt=1: it is
+    # frozen): a crowd job continues the round's adapters exactly without the base's optimizer files
+    # (docs/crowd_training.md)
+    if src == "" & opt("lora_from", "") != "" {
+        if opt("from", "") == "" { panic("lora_from=: with from= (the base)") }
+        lsrc = opt("lora_from", "")
+        lopt = true
+        if run_file(lsrc, "lora.npy") == "" { panic(format("lora_from={}: no lora.npy (no adapters there)", lsrc)) }
+    }
+    let lkf = ""
+    if lsrc != "" { lkf = run_file(lsrc, "lora.npy") }
+    let rm = lora_of(lora_kept(lkf))
+    if rm[0] > 0 { FROZEN[0] = 1 }
     let P = HM.params([], [])
     if src != "" {
         P = load_state(c, src, seed)
@@ -2108,28 +2232,7 @@ fn train(run) {
     let edir = src
     if src == "" & opt("from", "") != "" & opt("from_opt", "0") == "1" { edir = opt("from", "") }
     setup_etrit(c, P, seed, lr, edir)
-    # adapters (lora=): a resume's / branch's (with their optimizer state), a from= state's (from_opt=1: theirs too), or
-    # new; the run keeps [rank, sites] in RUN/lora.npy (lora=0 drops them: the base alone)
-    let lsrc = src
-    let lopt = true
-    if src == "" & opt("from", "") != "" {
-        lsrc = opt("from", "")
-        lopt = opt("from_opt", "0") == "1"
-    }
-    # lora_from=DIR (with from=): the adapters and their optimizer state (momentum, rule states) from DIR, e.g. an
-    # adapters-only checkpoint (save_base=0), the base from from= (with a fresh optimizer unless from_opt=1: it is
-    # frozen): a crowd job continues the round's adapters exactly without the base's optimizer files
-    # (docs/crowd_training.md)
-    if src == "" & opt("lora_from", "") != "" {
-        if opt("from", "") == "" { panic("lora_from=: with from= (the base)") }
-        lsrc = opt("lora_from", "")
-        lopt = true
-        if run_file(lsrc, "lora.npy") == "" { panic(format("lora_from={}: no lora.npy (no adapters there)", lsrc)) }
-    }
-    let lkf = ""
-    if lsrc != "" { lkf = run_file(lsrc, "lora.npy") }
-    let rm = lora_of(lora_kept(lkf))
-    setup_lora(c, rm, seed, lsrc, lopt)
+    setup_lora(c, rm, seed, lsrc, lopt)                # (the adapters: rm and their source above, before the base's load)
     if -SAVE_BASE & rm[0] == 0 { panic("save_base=0: with adapters (lora=, or a lora_from= / from= state with them)") }
     if rm[0] > 0 {
         save_tensor(run + "/lora.npy", ints_tensor(rm))
@@ -2557,6 +2660,7 @@ if mode == "eval" {
     let dir = arg(1, "")
     let c = HM.cfg_of(load_tensor(cfg_path(dir), "int64", 1))
     setup_groups(c, dir)
+    FROZEN[0] = 1                                     # (forward only: the matrices without master, gradient, momentum)
     let P = load_state(c, dir, 0)
     let ldir = opt("lora_from", dir)                # (lora_from=DIR: the adapters from DIR, the base from STATE)
     setup_lora(c, lora_of(lora_kept(run_file(ldir, "lora.npy"))), 0, ldir, false)   # (a state with adapters)
