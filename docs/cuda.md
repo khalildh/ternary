@@ -232,7 +232,9 @@ Notes from the implementation (tern/ptxsim/, tests/fake_cuda):
   it uses itself (cuInit, cuDeviceGet, cuDevicePrimaryCtxRetain, cuCtxSetCurrent,
   cuModuleLoadData, cuModuleGetFunction, cuMemAlloc_v2, cuMemFree_v2, cuMemcpyHtoD_v2,
   cuMemcpyDtoH_v2, cuLaunchKernel, cuCtxSynchronize, cuGetErrorString), so it builds without
-  CUDA headers. With no driver, both functions behave as rt_nogpu.c's do now:
+  CUDA headers. Four more are optional, resolved but not required: cuEventCreate, cuEventRecord,
+  cuEventSynchronize and cuEventElapsedTime, for `TERN_GPU_BATCH_PROF` below. A driver without
+  them loads as before and prints that it is not profiling. With no driver, both functions behave as rt_nogpu.c's do now:
   `rt_gpu_available` returns 0, and a launch reports
   `launch NAME: no CUDA device (gpu kernels need the GPU)`.
 - **The launch.** `rt_gpuk_launch(src, mname, sig, argv, groups, groups_list)` takes the same
@@ -243,6 +245,21 @@ Notes from the implementation (tern/ptxsim/, tests/fake_cuda):
   bytes overlap (a tensor passed twice, views of one tensor) share one allocation over the union of their ranges. Scalars go
   as their PTX types. `cuLaunchKernel` takes the grid g[0..2] and the block from `sig`.
   Errors are reported as `launch NAME: the GPU command failed: <cuGetErrorString>`.
+- **The profile.** `TERN_GPU_BATCH_PROF=1` prints the GPU time per gpu kernel at exit, `=2` per
+  kernel and grid as `NAME[gxxgyxgz]`, `=3` also the source lines of the three innermost tern call
+  sites, as `attn_v[1x8x4]@3703<3656<3595`. The keys are tern/rt_gpu_batch.m's, so a CUDA table and
+  a Metal one can be read side by side. A pair of CUDA events brackets each `cuLaunchKernel`, so the
+  figure is the kernel's own GPU time and not the host's enqueue time: inside a batch nothing waits,
+  which is why `TERN_GPU_LOG`'s per-launch microseconds are not kernel times there. Two things the
+  table is not. Reading the event pair makes the host wait for the kernel, so a batch is serialized
+  and **the column sums to more than an unprofiled run's wall clock** (Metal's `=1`, one op per
+  command buffer, distorts the same way). And the bytes behind the GB / GB/s columns are the host
+  ranges of the launch's distinct buffers, so they are traffic only for a kernel that reads and
+  writes each buffer once: `embed`, which touches a few rows of a full-vocabulary E, reports a rate
+  above the card's bandwidth. It is a scale for dense kernels such as `dsoft`, not a hardware figure.
+  Profiling changes no integer: over a 3-step d192 run, 162 of 163 checkpoint arrays are
+  bit-identical with it on and off, and the one that differs is `state.npy`, in its elapsed-nanoseconds
+  field alone.
 - **Linking.** tern/compiler.py links rt_cuda.c on Linux, and rt_nogpu.c no longer defines those two
   functions. On Linux, compiled code passes `gpuk_ptx.source(prog, prefix="tk_")` as the module.
 
