@@ -564,7 +564,9 @@ training):
 `/train-llm` runs the trainer's web build (`--web DIR`: `hybrid_int_train.{js,wasm}` linked with env "web") in a
 Web Worker, with `llm_core.js` as the Node worker uses it; CPU threads only (the trainer's WebGPU kernels don't exist
 yet), so the page needs a cross-origin-isolated origin (the coordinator sends the headers) on HTTPS or localhost. Today
-that means LoRA mode (a few GB); full weights need (b). Not yet tested in a real browser.
+that means LoRA mode (a few GB); full weights need (b). Tested in Chrome on the tiny model (`--web build/wasm/web`,
+full weights, 3 rounds of 2 jobs): one program instance for all 6 jobs, rounds 1 and 2 as deltas, every result
+verified by native replay. Not yet run in a browser on the d768 model.
 
 ## Limitations and next steps
 
