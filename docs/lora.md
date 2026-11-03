@@ -109,6 +109,12 @@ files, adapters and base, byte-identical, on the CPU and the GPU path):
 | frozen base, `TERN_GC_MAX_MB=420` | 0.61 GB |
 | `eval` of a checkpoint: before / after | 2.57 / 0.89 GB |
 
+The 32-bit WebAssembly build (Safari, iPhones: memory capped at 1 GB; docs/wasm.md) runs the same 3 steps under
+Node with `TERN_WASM_HEAP_MB=768` (built at `TERN_WASM_OPT=-O1`): val 3.5726530841577833, every checkpoint file the
+native run's bytes, 13.6 s of training (native: 3.5 s), the heap's high-water 752 MB of its 768 (Node's process: 1.33
+GB RSS, its own JavaScript and the 9 MB module's code included). Before, the base alone (P, W, G and M: 2 GB) did
+not fit, and the 64-bit build needed a 4 GB heap.
+
 What is left is the live set (about 405 MB: W 225 MB, the activations the backward reads 133 MB, the adapters and
 the rest) and the collector's headroom: it collects at 2 x live, and peaks at about 465 MB in use. `TERN_GC_MAX_MB`
 (tern/rt_gc.c) caps that target; in WebAssembly it defaults to three quarters of the fixed heap block. Two runtime
