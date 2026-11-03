@@ -17,6 +17,9 @@ fuzz/findings/*/prog
 examples/bench_gpu_ops
 examples/train_tiny_end_to_end
 examples/attn_lm
+examples/tts_frontend
+examples/tts_train
+examples/tts_say
 examples/modelbench_attn
 ecoc/golay_codewords
 examples/hybrid_train

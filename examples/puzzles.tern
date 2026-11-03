@@ -1,0 +1,213 @@
+# Verifiable puzzles with step-by-step oracle solutions, for unified training (docs/unified_training.md): the
+# midtraining corpus of worked solutions, and the task sets that rejection sampling (examples/hybrid_int_gen.tern
+# tasks=) and the evals draw from. Each puzzle has a size, its difficulty; a corpus at sizes lo..hi and tasks above hi
+# test what RL adds beyond the demonstrated sizes (the paper's Base / Extended / Extended generalization).
+#
+#   puzzles traces DIR tokenizer=FILE [n=10000 valid=200 family=add,chain,track lo=1 hi=4 seed=1]
+#       DIR/train.bin, valid.bin (uint16 ids, or trit11 with DIR/meta.json above 65536 tokens: the trainer's data dir;
+#       each document a worked solution followed by <|endoftext|>), DIR/text.txt (the documents), DIR/tokenizer.json
+#   puzzles tasks FILE [n=500 family=... lo= hi= seed=2]
+#       FILE: one task per line, `prompt TAB answer TAB family TAB size` (prompt and answer with \n, \t and \\ escaped:
+#       tasks_line / parse_task below); the prompt ends with "Answer:", the reply that solves it ends with
+#       "So the answer is ANSWER." (examples/maxrl.tern check)
+#   puzzles show [family=... lo= hi= seed=]  a few documents as text
+#
+# Families (size s):
+#   add    two s-digit numbers added column by column with carries
+#   chain  a start number and s operations (+ k, - k, * k), one result per step
+#   track  people moving between rooms (s moves), then where one of them is: the statements about that person in order
+# A document is "Question: Q\nAnswer: STEPS So the answer is A."; the task's prompt is "Question: Q\nAnswer:".
+
+import maxrl
+
+let argv = args()
+fn arg(i, d) {
+    if i < len(argv) { return argv[i] }
+    return d
+}
+fn opt(key, d) {
+    for a in argv {
+        if starts_with(a, key + "=") { return substr(a, len(key) + 1, len(a)) }
+    }
+    return d
+}
+
+# floor(a / b) for b > 0 (`/` rounds to nearest)
+fn fdiv(a, b) -> int {
+    let q = a / b
+    if q * b > a { return q - 1 }
+    return q
+}
+
+# a random number of exactly s digits
+fn digits(s) -> int {
+    let lo = 1
+    for _ in 1..s { lo = lo * 10 }
+    if s == 1 { return rand_int(0, 9) }
+    return rand_int(lo, 10 * lo - 1)
+}
+
+# [question, steps, answer]
+fn add_puzzle(s) -> list[str] {
+    let a = digits(s)
+    let b = digits(s)
+    let steps = []
+    let x = a
+    let y = b
+    let carry = 0
+    for _ in 0..s {
+        let da = x - 10 * fdiv(x, 10)
+        let db = y - 10 * fdiv(y, 10)
+        let t = da + db + carry
+        if carry > 0 {
+            push(steps, format("{} + {} + {} = {}, write {}, carry {}.", da, db, carry, t, t - 10 * fdiv(t, 10), fdiv(t, 10)))
+        } else {
+            push(steps, format("{} + {} = {}, write {}, carry {}.", da, db, t, t - 10 * fdiv(t, 10), fdiv(t, 10)))
+        }
+        carry = fdiv(t, 10)
+        x = fdiv(x, 10)
+        y = fdiv(y, 10)
+    }
+    if carry > 0 { push(steps, format("Write the carry {}.", carry)) }
+    return [format("What is {} + {}?", a, b), join(steps, " "), str(a + b)]
+}
+
+fn chain_puzzle(s) -> list[str] {
+    let v = rand_int(2, 20)
+    let v0 = v
+    let ops = []
+    let steps = []
+    for _ in 0..s {
+        let k = rand_int(2, 9)
+        let o = rand_int(0, 2)
+        if o == 2 & v > 200 { o = 1 }             # (keep the numbers small: multiply only below 200)
+        if o == 1 & v - k < 0 { o = 0 }           # (and never below 0)
+        let w = v
+        if o == 0 {
+            w = v + k
+            push(ops, format("add {}", k))
+            push(steps, format("{} + {} = {}.", v, k, w))
+        } else if o == 1 {
+            w = v - k
+            push(ops, format("subtract {}", k))
+            push(steps, format("{} - {} = {}.", v, k, w))
+        } else {
+            w = v * k
+            push(ops, format("multiply by {}", k))
+            push(steps, format("{} * {} = {}.", v, k, w))
+        }
+        v = w
+    }
+    let q = format("Start with {}. Then {}. What is the result?", v0, join(ops, ", then "))
+    return [q, join(steps, " "), str(v)]
+}
+
+let NAMES = ["Anna", "Ben", "Cleo", "Dan", "Eva", "Finn", "Gus", "Hana"]
+let ROOMS = ["kitchen", "garden", "hall", "office", "bedroom", "garage", "attic", "cellar"]
+
+fn track_puzzle(s) -> list[str] {
+    let np = min(2 + fdiv(s, 3), 4)
+    let who = []
+    let where = []
+    let sent = []
+    let about = []
+    for p in 0..np {
+        let n = NAMES[rand_int(0, len(NAMES) - 1)]
+        while has(who, n) { n = NAMES[rand_int(0, len(NAMES) - 1)] }
+        push(who, n)
+        let r = ROOMS[rand_int(0, len(ROOMS) - 1)]
+        push(where, r)
+        push(sent, format("{} is in the {}.", n, r))
+        push(about, p)
+    }
+    for _ in 0..s {
+        let p = rand_int(0, np - 1)
+        let r = ROOMS[rand_int(0, len(ROOMS) - 1)]
+        while r == where[p] { r = ROOMS[rand_int(0, len(ROOMS) - 1)] }
+        where[p] = r
+        push(sent, format("{} moves to the {}.", who[p], r))
+        push(about, p)
+    }
+    let q = rand_int(0, np - 1)
+    let steps = []
+    for i in 0..len(sent) {
+        if about[i] == q { push(steps, sent[i]) }
+    }
+    return [join(sent, " ") + format(" Where is {}?", who[q]), join(steps, " "), "the " + where[q]]
+}
+
+# [question, steps, answer] of family f at size s
+fn puzzle(f: str, s) -> list[str] {
+    if f == "add" { return add_puzzle(s) }
+    if f == "chain" { return chain_puzzle(s) }
+    if f == "track" { return track_puzzle(s) }
+    panic(format("puzzles: family {}: add, chain or track", f))
+    return []
+}
+
+fn prompt_of(q: str) -> str { return "Question: " + q + "\nAnswer:" }
+fn document(p: list[str]) -> str { return prompt_of(p[0]) + " " + p[1] + " So the answer is " + p[2] + "." }
+
+let FAM = split(opt("family", "add,chain,track"), ",")
+let LO = parse_int(opt("lo", "1"))
+let HI = parse_int(opt("hi", "4"))
+if LO < 1 | HI < LO { panic("puzzles: 1 <= lo <= hi") }
+
+# the family and size of the next puzzle, then the puzzle
+fn draw() -> list[str] {
+    let f = FAM[rand_int(0, len(FAM) - 1)]
+    let s = rand_int(LO, HI)
+    let p = puzzle(f, s)
+    push(p, f)
+    push(p, str(s))
+    return p
+}
+
+let mode = arg(0, "")
+if mode == "traces" {
+    let dir = arg(1, "")
+    let tkf = opt("tokenizer", "")
+    if dir == "" | tkf == "" { panic("usage: puzzles traces DIR tokenizer=FILE [n= valid= family= lo= hi= seed=]") }
+    rand_seed(parse_int(opt("seed", "1")))
+    let n = parse_int(opt("n", "10000"))
+    let nv = parse_int(opt("valid", "200"))
+    let docs = []
+    for _ in 0..n + nv { push(docs, document(draw())) }
+    maxrl.mkdirs(dir)
+    write_file(dir + "/tokenizer.json", read_file(tkf))
+    write_file(dir + "/text.txt", join(docs, "\n\n") + "\n")
+    let tk = maxrl.load_tokenizer(tkf)
+    let tr = []
+    let va = []
+    for i in 0..n + nv {
+        let ids = maxrl.encode(tk, docs[i])
+        let out = tr
+        if i >= n { out = va }
+        for t in ids { push(out, t) }
+        push(out, 0)                              # <|endoftext|>
+    }
+    let V = maxrl.vocab_size(tk)
+    maxrl.write_tokens(dir, "train", tr, V)
+    maxrl.write_tokens(dir, "valid", va, V)
+    print(format("traces: {} documents ({} tokens) in {}/train.bin, {} ({} tokens) in valid.bin; families {}, sizes {}..{}",
+                 n, len(tr), dir, nv, len(va), join(FAM, ","), LO, HI))
+} else if mode == "tasks" {
+    let path = arg(1, "")
+    if path == "" { panic("usage: puzzles tasks FILE [n= family= lo= hi= seed=]") }
+    rand_seed(parse_int(opt("seed", "2")))
+    let lines = []
+    for _ in 0..parse_int(opt("n", "500")) {
+        let p = draw()
+        push(lines, maxrl.task_line(prompt_of(p[0]), p[2], p[3], parse_int(p[4])))
+    }
+    write_file(path, join(lines, "\n") + "\n")
+    print(format("tasks: {} in {} (families {}, sizes {}..{})", len(lines), path, join(FAM, ","), LO, HI))
+} else if mode == "show" {
+    rand_seed(parse_int(opt("seed", "1")))
+    for _ in 0..parse_int(opt("n", "4")) {
+        print(document(draw()))
+        print("")
+    }
+} else {
+    print("usage: puzzles traces DIR tokenizer=FILE ... | puzzles tasks FILE ... | puzzles show (examples/puzzles.tern)")
+}

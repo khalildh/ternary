@@ -1030,6 +1030,14 @@ an HTTP/1.1 client on them (plain `http://`, one request per connection): `http.
 arrives (server-sent events); `http.urlencode([(k, v)])` and `http.quote_plus(s)` build query strings
 as Python's `urllib.parse` does. `lens/tern/mcp_server.tern` is a JSON-RPC server on stdin / stdout
 and an HTTP client of the chat server.
+`import sha256` (`tern/std/sha256.tern`) gives `sha256.hex(s)` (of a string's UTF-8 bytes) and
+`sha256.hex_bytes(b)` (of `ints` 0..255): the SHA-256 digest as 64 lowercase hex digits, e.g. to check a
+download against a published hash (`examples/crowd_worker.tern`).
+
+```tern
+import sha256
+print(sha256.hex("abc"))   # expect: ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+```
 
 ```tern
 import http
@@ -2073,6 +2081,7 @@ print([f])
 | `TERN_GPU_MSL_DUMP`, `TERN_GPU_MSL_LOAD`, `TERN_GPU_MSL_VARIANT` | compiled `gpu kernel`s (§32): write the program's generated Metal to a file; compile a (hand-edited) file instead, same kernels and bindings; `0`: back to the generated Metal (read at every launch, so a benchmark can alternate the two; docs/gpu_training.md "What the generated Metal costs") |
 | `TERN_GC_STRESS`, `TERN_GC_STATS` | compiled GC: collect on every allocation; print statistics |
 | `TERN_GC_GROWTH`, `TERN_GC_HUGEPAGES` | compiled GC: heap headroom per scanned live byte (default 4; 2 = collect at 2 × live); Linux: transparent huge pages for the heap |
+| `TERN_GC_MAX_MB` | compiled GC: collect when the heap in use reaches this many MB (but at least live + 8 MB), however large the live set; default none natively, three quarters of the heap block in WebAssembly |
 | `TERN_BACKEND` | `seq` / `cpu` / `gpu`: the backend of every `auto` loop and reduction (§18) |
 | `TERN_RULES`, `TERN_RULES_REPORT` | compiler: rewrite int arithmetic with a proved rule database (`default`: `tern/std/default.rules`, or a file written by `sym.save_rules`); `TERN_RULES_REPORT=1` prints each rewrite with its proof (§34) |
 | `TERN_RULES_MEASURE`, `TERN_RULES_CACHE` | `TERN_RULES_MEASURE=1`: keep a rewrite only when a native benchmark measures it faster (at most 97% of the time); timings cached in `TERN_RULES_CACHE` (default `~/.cache/tern/rules-measure.json`) (§34) |

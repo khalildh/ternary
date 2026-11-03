@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Crowd Training</title>
+<style>
+:root {
+  --bg: #fbfaf7; --panel: #ffffff; --ink: #1d1c1a; --muted: #6b6862; --line: #e4e1da;
+  --accent: #2f6f5e; --bad: #a33a2b; --good: #2f6f5e;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #161614; --panel: #1f1f1c; --ink: #ecebe6; --muted: #9c9990; --line: #34332f;
+    --accent: #6fbfa5; --bad: #e07a68; --good: #6fbfa5;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink);
+       font: 15px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { max-width: 960px; margin: 0 auto; padding: 24px 16px 48px; }
+h1 { font-size: 22px; margin: 0 0 4px; }
+h2 { font-size: 15px; margin: 28px 0 8px; color: var(--muted); font-weight: 600; text-transform: uppercase;
+     letter-spacing: .04em; }
+.sub { color: var(--muted); margin: 0 0 20px; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+.tile { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
+.tile .k { color: var(--muted); font-size: 12px; }
+.tile .v { font-size: 24px; font-variant-numeric: tabular-nums; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px; overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+th { color: var(--muted); font-weight: 500; font-size: 13px; }
+code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; }
+pre { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px; overflow-x: auto; margin: 6px 0; }
+.bad { color: var(--bad); } .good { color: var(--good); }
+svg text { fill: var(--muted); font-size: 11px; }
+button { font: inherit; padding: 6px 12px; border-radius: 8px; border: 1px solid var(--line);
+         background: var(--accent); color: var(--bg); cursor: pointer; }
+button:disabled { opacity: .6; cursor: default; }
+a { color: var(--accent); }
+#events { max-height: 220px; overflow-y: auto; font-size: 13px; color: var(--muted); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Crowd training</h1>
+  <p class="sub">Volunteers train copies of one all-trit MNIST net. Every result is exact, so the coordinator can
+    replay a job and check it by hash. Each round's results are averaged in the update's accumulator space.</p>
+
+  <div class="tiles">
+    <div class="tile"><div class="k">round</div><div class="v" id="round">–</div></div>
+    <div class="tile"><div class="k">test accuracy</div><div class="v" id="acc">–</div></div>
+    <div class="tile"><div class="k">volunteers</div><div class="v" id="nworkers">–</div></div>
+    <div class="tile"><div class="k">jobs accepted / verified</div><div class="v" id="jobs">–</div></div>
+  </div>
+
+  <h2>Test accuracy by round</h2>
+  <div class="card"><svg id="chart" viewBox="0 0 600 180" width="100%" role="img" aria-label="test accuracy by round"></svg></div>
+
+  <h2>Volunteers</h2>
+  <div class="card"><table><thead><tr><th>name</th><th>jobs</th><th>verified</th><th>rejected</th><th>seconds</th><th>status</th></tr></thead>
+    <tbody id="workers"></tbody></table></div>
+
+  <h2>This round's jobs</h2>
+  <div class="card"><table><thead><tr><th>job</th><th>assigned to</th><th>results</th><th>accepted from</th></tr></thead>
+    <tbody id="jobsTable"></tbody></table></div>
+
+  <h2>Checkpoints</h2>
+  <div class="card"><table><thead><tr><th>round</th><th>size</th><th>SHA-256</th><th>get it</th></tr></thead>
+    <tbody id="ckpts"></tbody></table></div>
+
+  <h2>Share bandwidth</h2>
+  <div class="card">
+    <p style="margin:0 0 8px">Keep this page open to pass the current checkpoint on to other volunteers, peer to peer
+      (WebTorrent). Your browser downloads it once, checks it against the SHA-256 above, and uploads it to others
+      while the page is open. No training runs in the browser.</p>
+    <button id="seedBtn" type="button">Share the current checkpoint</button>
+    <span id="seedState" class="sub" style="margin-left:8px"></span>
+    <table style="margin-top:8px"><tbody id="seeding"></tbody></table>
+  </div>
+
+  <h2>Join</h2>
+  <div class="card">
+    <p style="margin:0 0 10px"><a href="/train"><strong>Train in your browser</strong></a>: nothing to install, the same
+      program compiled to WebAssembly (needs a current Chrome or Firefox).</p>
+    <p style="margin:0 0 6px">From a checkout of the repository, with MNIST exported (<code>evo/int_es.py export</code>):</p>
+    <pre>uv run python -m tern.compiler examples/crowd_worker.tern -o build/crowd_worker
+build/crowd_worker <span id="origin">http://HOST:8765</span> YOUR_NAME</pre>
+    <p style="margin:8px 0 6px">Optionally fetch checkpoints by torrent into a folder the worker reads (it checks each
+      file's SHA-256 and falls back to HTTP):</p>
+    <pre>sh crowd/torrent_fetch.sh <span class="originRef">http://HOST:8765</span> runs/crowd_torrents &amp;
+build/crowd_worker <span class="originRef">http://HOST:8765</span> YOUR_NAME data/evo_full 0 runs/crowd_torrents</pre>
+  </div>
+
+  <h2>Events</h2>
+  <div class="card" id="events"></div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+$("origin").textContent = location.origin;
+document.querySelectorAll(".originRef").forEach(e => e.textContent = location.origin);
+const kb = n => n >= 1048576 ? (n / 1048576).toFixed(1) + " MB" : (n / 1024).toFixed(0) + " KB";
+
+// ---- peer-to-peer sharing (opt-in): WebTorrent, loaded only when asked for
+const WT_SRC = "https://cdn.jsdelivr.net/npm/webtorrent@1.9.7/webtorrent.min.js";
+let client = null, latest = null;
+const sharing = new Map();   // round -> {torrent, verified}
+
+async function sha256hex(buf) {
+  const d = await crypto.subtle.digest("SHA-256", buf);
+  return [...new Uint8Array(d)].map(b => b.toString(16).padStart(2, "0")).join("");
+}
+
+function share(ck) {
+  if (!client || sharing.has(ck.round)) return;
+  const entry = {torrent: null, verified: "checking"};
+  sharing.set(ck.round, entry);
+  const url = new URL(ck.torrent, location.href).href;
+  client.add(url, t => {
+    entry.torrent = t;
+    t.on("done", () => {
+      t.files[0].getBuffer(async (err, buf) => {
+        if (err) { entry.verified = "error"; return; }
+        const h = await sha256hex(buf);
+        entry.verified = h === ck.sha256 ? "verified" : "MISMATCH";
+        if (h !== ck.sha256) { t.destroy(); }
+      });
+    });
+  });
+  // keep the newest two rounds
+  for (const r of [...sharing.keys()].sort((a, b) => a - b).slice(0, -2)) {
+    const e = sharing.get(r);
+    if (e.torrent) e.torrent.destroy();
+    sharing.delete(r);
+  }
+}
+
+function seedingTable() {
+  const rows = [...sharing.entries()].sort((a, b) => b[0] - a[0]).map(([r, e]) => {
+    const t = e.torrent;
+    if (!t) return `<tr><td>round ${r}</td><td colspan="4">connecting…</td></tr>`;
+    return `<tr><td>round ${r}</td><td>${(t.progress * 100).toFixed(0)}%</td><td>${t.numPeers} peers</td>` +
+      `<td>↑ ${kb(t.uploaded)} ↓ ${kb(t.downloaded)}</td><td class="${e.verified === "verified" ? "good" : e.verified === "MISMATCH" ? "bad" : ""}">${e.verified}</td></tr>`;
+  });
+  $("seeding").innerHTML = rows.join("");
+}
+
+$("seedBtn").addEventListener("click", () => {
+  $("seedBtn").disabled = true;
+  $("seedState").textContent = "loading WebTorrent…";
+  const sc = document.createElement("script");
+  sc.src = WT_SRC;
+  sc.onload = () => {
+    client = new WebTorrent();
+    client.on("error", e => { $("seedState").textContent = "error: " + e.message; });
+    $("seedState").textContent = "sharing";
+    if (latest) share(latest);
+    setInterval(seedingTable, 1000);
+  };
+  sc.onerror = () => { $("seedState").textContent = "couldn't load WebTorrent"; $("seedBtn").disabled = false; };
+  document.head.appendChild(sc);
+});
+const esc = s => String(s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+
+function chart(h) {
+  const W = 600, H = 180, L = 40, B = 22, T = 8, R = 8;
+  if (!h.length) { $("chart").innerHTML = ""; return; }
+  const ys = h.map(p => p.test / p.total * 100);
+  const lo = Math.max(0, Math.floor(Math.min(...ys) / 10) * 10), hi = 100;
+  const n = Math.max(1, h[h.length - 1].round);
+  const x = r => L + (W - L - R) * r / n, y = v => T + (H - T - B) * (1 - (v - lo) / (hi - lo));
+  let s = "";
+  for (let v = lo; v <= hi; v += 10) {
+    s += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)"/>` +
+         `<text x="${L - 6}" y="${y(v) + 4}" text-anchor="end">${v}%</text>`;
+  }
+  s += `<text x="${W - R}" y="${H - 4}" text-anchor="end">round ${n}</text><text x="${L}" y="${H - 4}">0</text>`;
+  s += `<polyline fill="none" stroke="var(--accent)" stroke-width="2" points="${h.map((p, i) => `${x(p.round)},${y(ys[i])}`).join(" ")}"/>`;
+  $("chart").innerHTML = s;
+}
+
+async function tick() {
+  let st;
+  try { st = await (await fetch("/api/status")).json(); } catch (e) { return; }
+  $("round").textContent = `${st.round} / ${st.rounds}${st.done ? " ✓" : st.merging ? " …" : ""}`;
+  const last = st.history[st.history.length - 1];
+  $("acc").textContent = last ? (last.test / last.total * 100).toFixed(2) + "%" : "–";
+  const ws = Object.entries(st.workers);
+  $("nworkers").textContent = ws.filter(([, w]) => !w.banned).length;
+  $("jobs").textContent = `${ws.reduce((a, [, w]) => a + w.jobs, 0)} / ${ws.reduce((a, [, w]) => a + w.verified, 0)}`;
+  chart(st.history);
+  ws.sort((a, b) => b[1].jobs - a[1].jobs);
+  $("workers").innerHTML = ws.map(([n, w]) => `<tr><td>${esc(n)}</td><td>${w.jobs}</td><td>${w.verified}</td>` +
+    `<td>${w.rejected}</td><td>${w.seconds}</td><td class="${w.banned ? "bad" : "good"}">${w.banned ? "banned" : "ok"}</td></tr>`).join("");
+  $("jobsTable").innerHTML = st.jobs.map(j => `<tr><td>${esc(j.id)}</td><td>${esc(j.assigned.join(", "))}</td>` +
+    `<td>${j.results}</td><td>${j.accepted_by ? esc(j.accepted_by) + (j.verified ? " ✓" : "") : "–"}</td></tr>`).join("");
+  const cks = st.checkpoints || [];
+  $("ckpts").innerHTML = cks.map(c => `<tr><td>${c.round}</td><td>${kb(c.bytes)}</td>` +
+    `<td><code title="${c.sha256}">${c.sha256.slice(0, 16)}…</code></td>` +
+    `<td><a href="/ckpt/${c.round}">HTTP</a> · <a href="${c.torrent}">.torrent</a> · <a href="${esc(c.magnet)}">magnet</a></td></tr>`).join("");
+  if (cks.length) { latest = cks[0]; share(latest); }
+  $("events").innerHTML = st.events.slice().reverse().map(e => `<div>${esc(e)}</div>`).join("");
+}
+tick();
+setInterval(tick, 2000);
+</script>
+</body>
+</html>

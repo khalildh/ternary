@@ -200,10 +200,14 @@ the chat read KVQ from the checkpoint's `cfg.npy`, so ternary checkpoints keep w
 `TERN_DEVICE=auto` (the default) or `gpu` runs the step's gpu kernels, one GPU batch per step; `cpu` runs the tensor
 code. Every path computes the same integers.
 
+
+Mixing data dirs (static corpora, SFT data, rejection-sampled RL data) by scheduled shares, each window with its
+source's mask: `sources=` ([unified_training.md](unified_training.md)).
+
 ### Long windows: `attn=recompute`, `rope=yarn`
 
-Windows up to T = 8192 train exactly (N = B·T ≤ 16384; the bounds below: dK̂'s column sums are the one integer that
-needed a change, exact blocks of 1024 queries). Two options make them practical, both off by default (the default
+Windows up to T = 32768 train exactly (N = B·T ≤ 32768, and for the flat head N·V ≤ 2^31; until 2026-10-30 T ≤ 8192,
+N ≤ 16384; the bounds below: dK̂'s column sums are the one integer that needed a change, exact blocks of 1024 queries). Two options make them practical, both off by default (the default
 step is unchanged bit for bit):
 
 - `attn=recompute` (GPU; `attn_chunk=N`, a multiple of 32 up to 1024, default: the largest that keeps the chunk's
@@ -230,6 +234,15 @@ step is unchanged bit for bit):
   backward (`rope_bwd`'s `tabq`), k's (plain magnitude) k and dk. The run keeps [T0, L] in `RUN/rope.npy`: a resume,
   `eval` and the decoder (`hybrid_int_gen` reads the checkpoint's or its run's `rope.npy`: YaRN for L over T0 by
   default, `rope=plain` to override) use the same tables; `rope=plain` on a resume drops it.
+- `layer_recompute=1` (GPU, 2026-10-30; off by default): the layers' activations are not kept for the backward. One
+  set of per-layer buffers (XM, HA, QKV, the codes, the half copies AH, K / V's levels, the kept m and Ss, ...) serves
+  every layer, and the backward reruns layer l's forward (`gpu_layer`, from its input X[l], which every layer still
+  keeps) before layer l's backward; the top layer's are still there. The forward is deterministic, so the backward
+  reads the same integers; the recomputed forward's saturation counts are taken back (`CKSAT`), so the step lines and
+  every state are the ones without it. It saves ~22 KB per row and layer, all but one layer's (d768 L12: 240 of ~455 KB
+  per row, 7.9 GB at 32768 × 1), for one more forward of NL − 1 layers. Not with experts or adapters. Tests: the
+  compiled GPU trainer against the spec (3 layers, stored and recomputed attention, `tests/test_hybrid_long.py`), the
+  kernels' simulation with mixed= / gate / windows (`tests/test_lfm3_arch.py`).
 
 `eval STATE seq=T batch=B` evaluates other windows (with `rope=yarn`: YaRN over the checkpoint's window). Tests
 (`tests/test_hybrid_long.py`): the bounds and `rshr_sum` (a column sum past 2^63, exact); `Trainer(attn="recompute")` ==
@@ -304,26 +317,32 @@ Notation: Qf = value · 2^f; `rshr(v, s)` = (v + 2^(s−1)) >> s (floor shift, t
 | clipping | S2 = Σ_mats (ΣG²) >> 24 + Σ_gains (ΣG²) >> 32 (exact, Q8 units of the sum loss), gmul = ⌊N·2^8·2^16/√S2⌋ when S2 > (N·2^8)² | MLX's clip_grad_norm(1.0) of the mean loss |
 
 Bounds (asserted in the spec, `tern/intref_hybrid.Cfg`, with the proofs; the model refuses other shapes; counted where
-saturation is possible): D ≤ 1024, F ≤ 90, T ≤ 8192, N ≤ 2^14, V ≤ 2^15, DH ≤ 128; every product of the step stays below
+saturation is possible): D ≤ 1024, F ≤ 90, T ≤ 32768, N ≤ 2^15, V ≤ 2^15, DH ≤ 128; every product of the step stays below
 2^63 given the clamps above and e < 2^29 (rows of |w| < 16, checked at every update). Every int8 × int8 product sums at
 most 1024 terms per float accumulator on the matrix units (|·| < 2^24, exact) before it is added into int32 accumulators;
 int32 sums are exact for K < 2^17 (the head's dX sums V = 2^15 terms). The cube's int16 pair code runs as two int8 limbs:
 a 2-way K split (hi, lo) into int32 partials combined as 128·hi + lo in int64. The attention's bounds that depend on T
 (until 2026-10 `Cfg` stopped at T = 1024; "Long windows" below):
 
-| integer | bound | at T = 1024 | at T = 8192 |
-|---|---|---|---|
-| Σ_j iexp(S_j − m) (the softmax's sum Ss) | 2^30·T | 2^40 | 2^43 |
-| (e << 15) + Ss/2 before the exact division | 2^45 + 2^30·T/2 | < 2^46 | < 2^46 |
-| a row's probability mass Σ_j p_j (rounding: ±½ per key) | 2^15 + T/2 | 2^15.04 | 2^15.17 |
-| O = Σ_j p_j v̂_j (|v̂| ≤ 2^20) | (2^15 + T/2)·2^20 | 2^35.1 | 2^35.2 |
-| rd = Σ_j p_j dP_j (dP satc'd to 2^31) | 2^31·(2^15 + T/2) | 2^46.1 | 2^46.2 |
-| dS = rshr(p (dP − rd), 15), per element | 2^15·2^32.1 / 2^15 | 2^32.1 | 2^32.1 |
-| dQ = Σ_j dS'_ij k̂_j (the row's mass again) | (2^32.1/√DH + T)·2^20 | < 2^53 | < 2^53 |
-| dV̂ = Σ_i p_ij dO_i (a column: no mass bound) | 2^15·2^31·T | 2^56 | 2^59 |
-| **dK̂ = Σ_i dS'_ij q_i** (a column) | 2^52.1·T/√DH | 2^62 (any DH ≥ 2) | **past 2^63 for DH < 19** |
-| attn_r's int32 slices, the 11-bit pieces on the matrix units | per slice of 32 terms (by their values) | any T | any T |
-| the counted clamps (q, k after RoPE; O; dP, dQ, dK̂, dV̂ satc) | count elements | — | — |
+| integer | bound | at T = 1024 | at T = 8192 | at T = 32768 |
+|---|---|---|---|---|
+| Σ_j iexp(S_j − m) (the softmax's sum Ss) | 2^30·T | 2^40 | 2^43 | 2^45 |
+| (e << 15) + Ss/2 before the exact division | 2^45 + 2^30·T/2 | < 2^46 | < 2^46 | < 2^46 |
+| a row's probability mass Σ_j p_j (rounding: ±½ per key) | 2^15 + T/2 | 2^15.04 | 2^15.17 | 2^15.59 |
+| O = Σ_j p_j v̂_j (|v̂| ≤ 2^20) | (2^15 + T/2)·2^20 | 2^35.1 | 2^35.2 | 2^35.6 |
+| rd = Σ_j p_j dP_j (dP satc'd to 2^31) | 2^31·(2^15 + T/2) | 2^46.1 | 2^46.2 | 2^46.6 |
+| dS = rshr(p (dP − rd), 15), per element | 2^15·2^32.1 / 2^15 | 2^32.1 | 2^32.1 | 2^32.1 |
+| dQ = Σ_j dS'_ij k̂_j (the row's mass again) | (2^32.1/√DH + T)·2^20 | < 2^53 | < 2^53 | < 2^53 |
+| dV̂ = Σ_i p_ij dO_i (a column: no mass bound) | 2^15·2^31·T | 2^56 | 2^59 | 2^61 |
+| **dK̂ = Σ_i dS'_ij q_i** (a column) | 2^52.1·T/√DH | 2^62 (any DH ≥ 2) | **past 2^63 for DH < 19** | (blocks) |
+| attn_r's int32 slices, the 11-bit pieces on the matrix units | per slice of 32 terms (by their values) | any T | any T | any T |
+| the counted clamps (q, k after RoPE; O; dP, dQ, dK̂, dV̂ satc) | count elements | — | — | — |
+
+The bounds that grow with N (to N = 2^15 since 2026-10-30): the int8 dW sums 127²·N < 2^29 in int32; the cube's dW
+product z = G·M' ≤ 127·127²·N·2^27 = 9.008·10^18 < 2^63 at N = 2^15, D = 1024 (the one that sets N's limit); the gains'
+terms 2^36·N ≤ 2^51; the two-level head's error-quantizer draws index n·V + v mod 2^32, which wraps past N·V = 2^32
+(3^11 × 32768 = 2^32.4: a few (n, v) pairs share a draw, the same integers in every path); the flat head's (N, V)
+logits keep N·V ≤ 2^31.
 
 dK̂ is the only sum past int64, so it is summed in **exact blocks**: the queries i in blocks of at most 1024 (each
 block's int64 partial P_b < 2^62 at any DH ≥ 2), combined as rshr(Σ_b P_b, 12) = Σ_b (P_b >> 12) + ((Σ_b (P_b & 4095) +
@@ -331,9 +350,9 @@ block's int64 partial P_b < 2^62 at any DH ≥ 2), combined as rshr(Σ_b P_b, 12
 so T ≤ 1024 computes exactly what it did. The GPU's `attn_r` folds its int64 sums into (hi, lo) the same way every 1024
 terms (every mode: a fold never changes a sum that fits), the tensor code sums 1024-row blocks past T = 1024, and the
 recomputed attention adds each query chunk's part (`attn_fin`). No other shift or format changes with T.
-The Q15 probabilities: a uniform row over T keys has p = 2^15/T ± ½ per key (32 at 1024, 8 at 4096, 4 at 8192) and a key
-below 2^-16 rounds to 0, so the rounding moves O by about 2^-15·√(T/12)·|v|: ~0.9 % of a uniform row's |O| (~|v|/√T) at
-1024 (about the int8 quantization of O that follows), ~3.6 % at 4096, ~7 % at 8192. Peaked rows (most heads) lose far
+The Q15 probabilities: a uniform row over T keys has p = 2^15/T ± ½ per key (32 at 1024, 8 at 4096, 4 at 8192, 1 at
+32768) and a key below 2^-16 rounds to 0, so the rounding moves O by about 2^-15·√(T/12)·|v|: ~0.9 % of a uniform row's
+|O| (~|v|/√T) at 1024 (about the int8 quantization of O that follows), ~3.6 % at 4096, ~7 % at 8192, ~14 % at 32768. Peaked rows (most heads) lose far
 less. Training keeps Q15; the decoders can read the global heads at QN instead (`pbits=`, "Long contexts" below:
 inference only, every integer at N = 15 the trained one).
 With CQ ≤ 45 the pair code runs in one pass: terms \|xy·C8\| ≤ 2025·127 < 2^18, flushed every 64 terms (< 2^24),

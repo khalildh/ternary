@@ -1,0 +1,100 @@
+# Simulated crowd training (docs/crowd_training.md): K volunteers train copies of one all-trit MNIST net
+# (examples/crowd_net.tern) for `local` steps each, then the copies are merged and the next round starts from the
+# merge. Compared at an equal number of training examples against one worker and against synchronous data
+# parallelism (every step's gradients summed over the K workers: exact, so the same as one worker with a K times
+# larger batch, docs/data_parallel.md, but it needs a gradient exchange per step).
+#
+#   uv run python -m tern.compiler examples/crowd_sim.tern -o build/crowd_sim
+#   build/crowd_sim [mode K local frac total outer seed layers hidden data evals]
+#
+#   mode   single (one worker, batch 128) | sync (batch 128 K) | lam | trit (local steps, then that merge)
+#   total  training budget in batches of 128 (every mode sees total * 128 examples)
+#   outer  lam: percent of the mean lambda delta applied per round (100: the average)
+#   evals  test-set evaluations along the way (not counted in anything)
+import crowd_net as C
+
+let a = args()
+fn arg(i, d) {
+    if len(a) > i { return parse_int(a[i]) }
+    return d
+}
+let MODE = "lam"
+if len(a) > 0 { MODE = a[0] }
+let K = arg(1, 4)
+let LOCAL = arg(2, 16)
+let F = arg(3, 5)
+let TOTAL = arg(4, 2400)
+let OUTER = arg(5, 100)
+let SEED = arg(6, 1)
+let L = arg(7, 2)
+let HID = arg(8, 128)
+let DATA = "data/evo_full"
+if len(a) > 9 { DATA = a[9] }
+let EVALS = arg(10, 4)
+
+let X = load_tensor(DATA + "/xtr.npy", "int8", 2)
+let Y = load_tensor(DATA + "/ytr.npy", "int64", 1)
+let XT = load_tensor(DATA + "/xte.npy", "int8", 2)
+let YT = load_tensor(DATA + "/yte.npy", "int64", 1)
+
+fn mix(a, b, c) { return ((a * 1000003 + b) * 1000033 + c) % 2147483647 }
+
+let t0 = clock_ns()
+let net = C.init(C.config(L, HID, 128, F), SEED)
+let acc = 0
+let rounds = 0
+let mw = 0
+let ma = 0
+if MODE == "single" || MODE == "sync" {
+    let B = 128
+    let steps = TOTAL
+    if MODE == "sync" {
+        B = 128 * K
+        steps = TOTAL / K
+    }
+    let cfg = C.config(L, HID, B, F)
+    let every = max(1, steps / EVALS)
+    let s = 0
+    while s < steps {
+        let n = min(every, steps - s)
+        C.train(net, cfg, X, Y, [n, mix(SEED, s, 0), mix(SEED, s, 1), s, steps])
+        s = s + n
+        print(format("eval step {} examples {} test {}", s, s * B, C.correct(net, cfg, XT, YT)))
+    }
+    rounds = steps
+    acc = C.correct(net, cfg, XT, YT)
+} else {
+    let mode = C.LAM
+    if MODE == "trit" { mode = C.TRIT } else { if MODE != "lam" { panic("crowd_sim: mode is single, sync, lam or trit") } }
+    let cfg = C.config(L, HID, 128, F)
+    let per = TOTAL / K                          # each worker's steps
+    let R = (per + LOCAL - 1) / LOCAL
+    while R * LOCAL < per { R = R + 1 }
+    while (R - 1) * LOCAL >= per { R = R - 1 }
+    let every = max(1, R / EVALS)
+    let mws = 0
+    let mas = 0
+    for r in 0..R {
+        let n = min(LOCAL, per - r * LOCAL)
+        let forks: list[C.Net] = []
+        for k in 0..K {
+            let f = C.clone(net)
+            C.train(f, cfg, X, Y, [n, mix(SEED, r, 2 * k + 2), mix(SEED, r, 2 * k + 3), r * LOCAL, per])
+            let mv = C.moved(net, f)
+            mws = mws + mv[0]
+            mas = mas + mv[1]
+            push(forks, f)
+        }
+        net = C.merge(net, forks, mode, OUTER)
+        if (r + 1) % every == 0 || r == R - 1 {
+            print(format("eval round {} examples {} test {}", r + 1, (r * LOCAL + n) * K * 128,
+                         C.correct(net, cfg, XT, YT)))
+        }
+    }
+    rounds = R
+    mw = mws / (R * K)
+    ma = mas / (R * K)
+    acc = C.correct(net, cfg, XT, YT)
+}
+print(format("RESULT mode={} K={} local={} frac={} outer={} seed={} total={} rounds={} test={} moved_trits_ppm={} moved_acc_ppm={} secs={}",
+             MODE, K, LOCAL, F, OUTER, SEED, TOTAL, rounds, acc, mw, ma, (clock_ns() - t0) / 1000000000))

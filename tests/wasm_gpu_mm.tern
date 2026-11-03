@@ -1,0 +1,39 @@
+# tests/test_wasm.py test_webgpu_matmuls: int8 / trit matmuls of many shapes (batches, transposed and sliced views, packed
+# trits, a rank-1 operand, K not a multiple of 4, int64 operands that stay on the CPU): the same output on WebGPU, on
+# the CPU and in the interpreter.
+fn i8(t) { return cast(cast(t, "int64") / 16777216 - 128, "int8") }
+fn tr(t) { return cast(cast(t, "int64") / 1431655766 - 1, "trit") }
+let a = i8(rand32([37, 101], 1, 0))
+let b = i8(rand32([101, 29], 2, 0))
+print(tsum(tsum(a @ b)), (a @ b)[5])
+let w = tr(rand32([101, 64], 3, 0))
+print(tsum(tsum(a @ w)), (a @ w)[36][63])
+let pw = cast(w, "ptrit")
+print(tsum(tsum(a @ pw)), (a @ pw)[0])
+let bt = i8(rand32([29, 101], 4, 0))
+print(tsum(tsum(a @ transpose(bt))))
+let c = i8(rand32([3, 17, 50], 5, 0))
+let d = i8(rand32([3, 50, 7], 6, 0))
+print(c @ d)
+let big = i8(rand32([128, 784], 7, 0))
+let wb = tr(rand32([784, 128], 8, 0))
+let y = big @ cast(wb, "ptrit")
+print(tsum(tsum(y)), y[127][127], tsum(tsum(transpose(big) @ i8(rand32([128, 64], 9, 0)))))
+let v = i8(rand32([101], 10, 0))
+print(a @ v)
+let sl = a[3..20]
+print(tsum(tsum(sl @ b)))
+print(tsum(tsum(cast(a, "int64") @ cast(b, "int64"))))
+# int64 operands: balanced base-128 limbs on the GPU, the sums kept in 64 bits (wrapping as int64 does)
+let A64 = cast(rand32([33, 70], 11, 0), "int64") * 511 - 1000000000000
+let B64 = cast(rand32([70, 21], 12, 0), "int64") - 2147483648
+let P = A64 @ B64
+print(tsum(tsum(P)), P[0][0], P[32][20])
+let huge = cast(rand32([9, 40], 13, 0), "int64") * 4294967296 + cast(rand32([9, 40], 14, 0), "int64")
+let Q = huge @ transpose(huge)
+print(Q[0][0], Q[3][7], tsum(tsum(Q)))
+let neg = cast(rand32([40, 12], 15, 0), "int64") - 4611686018427387904
+print((a @ cast(i8(rand32([101, 12], 16, 0)), "int64"))[2], tsum(tsum(transpose(huge) @ huge[0..9])))
+let b64 = cast(rand32([4, 6, 30], 17, 0), "int64") - 2147483648
+print(b64 @ cast(rand32([4, 30, 5], 18, 0), "int64"))
+print(tsum(tsum(cast(i8(rand32([12, 40], 19, 0)), "int64") @ neg)))

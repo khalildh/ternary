@@ -1,0 +1,153 @@
+# Train the ternary voice's student nets on a corpus distilled from PiVo-1.4M (docs/tts.md).
+#
+#   uv run python -m tern.compiler examples/tts_train.tern --run -- model=frame data=data/tts/train test=data/tts/test \
+#       out=runs/tts/frame [steps=24000 B=512 H=512 L=3 eta=8000 gamma=10 wd=70 frac=5 seed=1 eval_every=8000]
+#   ... model=dur steps=10000 H=256 wd=20 out=runs/tts/dur
+#
+# The defaults are the best settings found (docs/tts.md "Results"): the finer accumulator (frac=5) and the long
+# warmdown matter most, then the width.
+#
+# model=frame: the frame net (20 vocoder features per 10 ms frame, from the teacher's durations);
+# model=dur: the duration net (each token's log1p frames). Prints the training loss (normalized MSE x 1024: 1024 is
+# the mean predictor) and the test set's errors; saves the net to OUT.*.npy (examples/tts_model.tern save_net).
+import tts_model as M
+import tts_data as D
+
+fn opt(k, d) {
+    for a in args() {
+        if starts_with(a, k + "=") { return substr(a, len(k) + 1, len(a)) }
+    }
+    return d
+}
+fn iopt(k, d) { return parse_int(opt(k, str(d))) }
+fn isq(x) { return int(sqrt(float(x))) }      # (reporting only)
+
+let MODEL = opt("model", "frame")
+if MODEL != "frame" && MODEL != "dur" { panic("tts_train: model is frame or dur") }
+let STEPS = iopt("steps", 24000)
+let B = iopt("B", 512)
+let H = iopt("H", 512)
+let L = iopt("L", 3)
+let ETA = iopt("eta", 8000)
+let GAMMA = iopt("gamma", 10)
+let WD = iopt("wd", 70)              # warmdown: eta decays linearly to eta / 10 over the last WD percent
+let SEED = iopt("seed", 1)
+let EVAL = iopt("eval_every", 8000)
+let OUT = opt("out", "runs/tts/" + MODEL)
+
+let t0 = (clock_ns() / 1000000)
+let C = D.load(opt("data", "data/tts/train"))
+let CT = D.load(opt("test", "data/tts/test"))
+let O = 20
+if MODEL == "dur" { O = 1 }
+print(format("{}: {} utterances, {} tokens ({} spoken), {} frames; test {} utterances, {} frames; loaded in {} ms",
+             MODEL, len(C.voi), len(C.tok), len(C.phones), D.frames(C), len(CT.voi), D.frames(CT), (clock_ns() / 1000000) - t0))
+
+# the loss weights: 2^32 / var per output (Q8^2), from the training targets
+fn variances(c: D.Corpus) -> ints {
+    let v = ints_zeros(O)
+    let n = 0
+    let s1 = zeros("int64", [O])
+    let s2 = zeros("int64", [O])
+    if MODEL == "frame" {
+        let NF = D.frames(c)
+        let step = max(NF / 200000, 1)
+        let b = trange(NF / step - 1) * step
+        let y = D.frame_targets(c, b)
+        n = len(b)
+        s1 = tsum(transpose(y))
+        s2 = tsum(transpose(y * y))
+    } else {
+        let y = D.token_targets(c, c.phones)
+        n = len(c.phones)
+        s1 = tsum(transpose(y))
+        s2 = tsum(transpose(y * y))
+    }
+    for j in 0..O {
+        let m = s1[j] / n
+        v[j] = max(s2[j] / n - m * m, 1)
+    }
+    return v
+}
+let VAR = variances(C)
+let INV = ints_zeros(O)
+for j in 0..O { INV[j] = 4294967296 / VAR[j] }
+let INVT = tensor_of(INV)
+
+let net = M.new_net(D.R_ROWS, H, D.DF, O, L, SEED, iopt("frac", 5))
+print(format("net: H={} L={} outputs {}, {} trits", H, L, O, M.params(net)))
+
+fn batch(c: D.Corpus, b: tensor[int64, 1]) -> (tensor[int64, 2], tensor[int64, 2], tensor[int8, 2], tensor[int64, 2]) {
+    if MODEL == "frame" {
+        let (idx, w, fx) = D.frame_inputs(c, b)
+        return (idx, w, fx, D.frame_targets(c, b))
+    }
+    let t = take(c.phones, b)
+    let (idx, w, fx) = D.token_inputs(c, t)
+    return (idx, w, fx, D.token_targets(c, t))
+}
+
+fn count(c: D.Corpus) -> int {
+    if MODEL == "frame" { return D.frames(c) }
+    return len(c.phones)
+}
+
+# test errors: per output RMSE (Q8), the normalized MSE (x 1024), and for durations the frames' mean |error|
+fn evaluate(c: D.Corpus) -> str {
+    let N = count(c)
+    let se = zeros("int64", [O])
+    let lo = 0
+    let fe = 0
+    while lo < N {
+        let hi = min(lo + 4096, N)
+        let b = trange(hi - lo) + lo
+        let (idx, w, fx, y) = batch(c, b)
+        se = se + M.sq_err(net, idx, w, fx, y)
+        if MODEL == "dur" {
+            let t = take(c.phones, b)
+            let p = reshape(M.infer(net, idx, w, fx), [hi - lo])
+            fe = fe + tsum(abs(D.frames_of(p, take(c.tok, t)) - take(c.dur, t)))
+        }
+        lo = hi
+    }
+    let nm = 0
+    for j in 0..O { nm = nm + se[j] * 1024 / N / VAR[j] }
+    nm = nm / O
+    if MODEL == "dur" {
+        return format("test: nmse {}/1024, log-duration RMSE {}/256, frames mean |error| {}/100", nm,
+                      isq(se[0] / N), fe * 100 / N)
+    }
+    let cep = 0
+    for j in 0..18 { cep = cep + se[j] / N }
+    return format("test: nmse {}/1024, cepstrum RMSE {}/256 (per coefficient), pitch RMSE {}/256 octave, pitch corr RMSE {}/256",
+                  nm, isq(cep / 18), isq(se[18] / N), isq(se[19] / N))
+}
+
+let N = count(C)
+let t1 = (clock_ns() / 1000000)
+let acc = 0
+let accf = 0
+let nacc = 0
+for step in 0..STEPS {
+    let r = rand32([B], SEED + 100, step)
+    let b = r - floordiv(r, N) * N
+    let (idx, w, fx, y) = batch(C, b)
+    let eta = ETA
+    let wd0 = STEPS - STEPS * WD / 100
+    if step >= wd0 && WD > 0 { eta = ETA - (ETA - ETA / 10) * (step - wd0) / max(STEPS - wd0, 1) }
+    let res = M.train_step(net, idx, w, fx, y, INVT, eta, GAMMA)
+    acc = acc + res[0]
+    accf = accf + res[1]
+    nacc = nacc + 1
+    if (step + 1) % 100 == 0 {
+        print(format("step {}: loss {}/1024, flips {}/step, eta {}, {} ms/step", step + 1, acc / nacc, accf / nacc, eta,
+                     ((clock_ns() / 1000000) - t1) / (step + 1)))
+        acc = 0
+        accf = 0
+        nacc = 0
+    }
+    if EVAL > 0 && (step + 1) % EVAL == 0 && step + 1 < STEPS { print(evaluate(CT)) }
+}
+print(evaluate(CT))
+M.save_net(net, OUT)
+print(format("saved {} ({} s)", OUT, ((clock_ns() / 1000000) - t0) / 1000))
