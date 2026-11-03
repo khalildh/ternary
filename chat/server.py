@@ -1,6 +1,8 @@
 """The chat harness's HTTP server: the browser client (chat/static/index.html) and a JSON API.
 
     GET  /                       the client
+    GET  /api/fs[?model=NAME]    a merged checkpoint's filesystem (tfs/chat.py): the files decoded from the net's state
+                                 after the last reply; POST /api/fs/save {model, path?} writes them as an image
     GET  /api/info[?model=NAME]  model, backend, tokenizer, default settings, the models to choose from (`models`),
                                  the model's latest evaluations (`evals`, chat/evals.py)
     POST /api/generate           {messages: [{role, content}], mode: chat | complete, system, params: {...},
@@ -604,6 +606,10 @@ def make_handler(chat: Chat):
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
                 self.wfile.write(data)
+            elif path == "/api/fs":                          # ---- tfs: the filesystem panel (tfs/chat.py)
+                b = chat.get(unquote(q.get("model", "")) or None)
+                self._json(b.state() if hasattr(b, "state") and b.info.get("fs") else {"error": "no filesystem"},
+                           200 if b.info.get("fs") else 404)
             elif path == "/api/info":
                 try:
                     self._json(chat.info(unquote(q.get("model", "")) or None))
@@ -711,6 +717,15 @@ def make_handler(chat: Chat):
                     except Exception as e:                   # noqa: BLE001 - reported to the client
                         traceback.print_exc()
                         self._sse({"type": "error", "message": str(e)})
+                elif path == "/api/fs/save":
+                    b = chat.get(body.get("model"))
+                    if not b.info.get("fs"):
+                        self._json({"error": "no filesystem"}, 404)
+                    else:
+                        try:
+                            self._json(b.save(body.get("path")))
+                        except ValueError as e:
+                            self._json({"error": str(e)}, 400)
                 elif path in ("/api/steer", "/api/steer/extract"):
                     from lens import steer
                     self._steer(lambda: steer.api(chat, path, body))

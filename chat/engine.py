@@ -897,11 +897,15 @@ def steering_backend(backend):
     return ref
 
 
-def open_backend(kind, model_path):
+def open_backend(kind, model_path, fs_image=None):
     """kind: auto (compiled on ARM64 macOS, else the numpy reference, or mlx for a run directory), compiled, interp
     (tern: examples/chat_int.tern, or examples/chat_attn.tern for a triadic/train_memory.py attention run
     directory), ref (an integer model), mlx (a run directory). An integer hybrid checkpoint (RUN/step_NNNNN with E.npy,
-    RUN/cfg.npy) opens HybridBackend (compiled, interp) or HybridRefBackend (ref)."""
+    RUN/cfg.npy) opens HybridBackend (compiled, interp) or HybridRefBackend (ref); one merged with the filesystem net
+    (STEP/tfs/, tfs/merge.py) opens tfs/chat.py's TfsBackend (auto, ref; fs_image: a disk image mounted per conversation)."""
+    if is_hybrid(model_path) and (Path(model_path) / "tfs" / "meta.npy").exists() and kind in ("auto", "ref"):
+        from tfs.chat import TfsBackend
+        return TfsBackend(model_path, fs_image)
     if is_hybrid(model_path):
         if kind == "auto":
             kind = "compiled" if native_ok() else "ref"
