@@ -134,3 +134,70 @@ def test_mount(net):
     for p, t in enumerate(toks):
         code, fire, _ = d.step(t)
         assert np.array_equal(code, f["code"][p]) and fire == f["fire"][p]
+
+
+# ------------------------------------------------------------------ the merged model
+
+SMALL = [V0, 32, 2, 2, 6, 4, 2, 20]   # V D NL H F KVQ B T
+
+
+@pytest.fixture(scope="module")
+def merged(tmp_path_factory):
+    from grow import core as G
+    from tern import intref_hybrid as IH
+    from tfs import merge as M
+    d = tmp_path_factory.mktemp("tfs_merge")
+    rng = np.random.default_rng(0)
+    c = IH.Cfg(*SMALL)
+    V, D, NL, H, F = SMALL[:5]
+    parts = [rng.normal(0, 0.05, V * D)]
+    for _ in range(NL):
+        parts += [1 + rng.normal(0, 0.1, D), rng.normal(0, 0.05, 3 * D * D), rng.normal(0, 0.02, D * D),
+                  1 + rng.normal(0, 0.1, D), rng.uniform(-D ** -0.5, D ** -0.5, 2 * F * D),
+                  rng.normal(0, 0.02, F * F * D)]
+    parts.append(1 + rng.normal(0, 0.1, D))
+    tr = IH.Trainer(c, IH.from_float(c, np.concatenate(parts).astype(np.float32)), seed=0, steps=20, warmup=2)
+    for _ in range(2):
+        w = rng.integers(0, V, (c.N + 1,))
+        tr.step(w[:-1], w[1:])
+    src = d / "run" / "step_00002"
+    G.save_trainer(tr, src)
+    out = d / "fs" / "step_00002"
+    M.merge(src, out, log=lambda s: None)
+    return src, out
+
+
+def test_merge_exact(merged):
+    from tfs import merge as M
+    src, out = merged
+    assert M.check(src, out, k=4) > 0
+    from grow import core as G
+    E, E2 = np.load(src / "E.npy"), np.load(out / "E.npy")
+    assert E2.shape[0] == V0 + ref.S and np.array_equal(E2[:V0], E) and np.abs(E2[V0:]).max() > 0
+
+
+def test_merged_silent_and_forced(merged):
+    """The merged decoder on a session: where the net is silent, every token the model may write has the base logit
+    (the reserved ones B nb lower); where it fires, the forced token is the argmax by a margin of ~2B."""
+    from tfs import model as FM
+    _, out = merged
+    m = FM.FSModel(out)
+    lay = m.lay
+    toks = ref.session(lay, np.random.default_rng(3), n_calls=6, max_text=3)[:200]
+    want = ref.forced(lay, toks)
+    d = m.decoder(tmax=len(toks))
+    em = lay.v0 + ref.EMIT
+    for p, t in enumerate(toks):
+        lg = d.step(t)
+        base, fire, _ = d.last
+        if want[p] is None:
+            assert fire == 0 and np.array_equal(lg[:em], base[:em])
+            assert np.array_equal(lg[em:], R_sat(base[em:] - N.B * m.net.nb))
+        else:
+            assert int(np.argmax(lg)) == want[p]
+            assert np.sort(lg)[-1] - np.sort(lg)[-2] > N.B
+
+
+def R_sat(x):
+    from tern import intref as R
+    return R.sat(x, 32)

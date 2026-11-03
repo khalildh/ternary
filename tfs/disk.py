@@ -61,9 +61,9 @@ class Image:
                 f.seek(3 * tl, 1)
         self.reads = 0                            # texts read from disk so far (paging)
 
-    def text(self, k):
+    def text(self, k, count=True):
         off, n = self.where[k]
-        self.reads += 1
+        self.reads += int(count)
         with open(self.path, "rb") as f:
             f.seek(off)
             return _ids(f.read(3 * n), n)
@@ -142,7 +142,7 @@ def files_of(net, dec, mount=None):
             latest[lay.kidx(t)] = int(dec.cols[a][net.names["x_val"]])
     for i, xv in latest.items():
         if xv >= net.VB:
-            files[i][1] = mount.im.text((xv - net.VB) // net.VSTRIDE)
+            files[i][1] = mount.im.text((xv - net.VB) // net.VSTRIDE, count=False)
         else:
             e = toks.index(lay.END, xv + 1)
             files[i][1] = tuple(toks[xv + 1:e])

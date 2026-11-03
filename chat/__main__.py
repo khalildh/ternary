@@ -33,6 +33,8 @@ def main(argv=None):
     p.add_argument("--backend", default="auto", choices=["auto", "compiled", "interp", "ref", "mlx"],
                    help="auto: compiled tern on ARM64 macOS, else the numpy reference (mlx for a run directory); "
                         "compiled / interp take a run directory too (examples/chat_attn.tern); mlx: a run in MLX")
+    p.add_argument("--fs-image", default=None, help="a merged checkpoint's filesystem image (tfs/disk.py), mounted at "
+                   "the start of every conversation; the panel's Save writes the files back to it (docs/tfs.md)")
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8000)
     p.add_argument("--bench", default=str(RUNS / "bench.jsonl"),
@@ -59,8 +61,9 @@ def main(argv=None):
         n = model_name(m)
         names[n if n not in names else f"{n} ({len(names)})"] = m
     (first, path0), *rest = names.items()
-    chat = Chat(open_backend(a.backend, path0), Tokenizer(a.tokenizer), name=first,
-                models={n: (lambda m=m: open_backend(a.backend, m)) for n, m in rest}, bench_files=[a.bench])
+    chat = Chat(open_backend(a.backend, path0, a.fs_image), Tokenizer(a.tokenizer), name=first,
+                models={n: (lambda m=m: open_backend(a.backend, m, a.fs_image)) for n, m in rest},
+                bench_files=[a.bench])
     info = chat.info()
     if info["vocab"] != chat.tok.vocab:
         print(f"warning: {a.tokenizer} has {chat.tok.vocab} tokens, the model {info['vocab']} (--tokenizer?)")

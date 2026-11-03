@@ -79,8 +79,10 @@ class Spec:
     """The filesystem state machine over a transcript. feed(t) takes the token at the next position and returns the
     token the filesystem forces at the position after it, or None. files: [(path, text)] in creation order."""
 
-    def __init__(self, lay, disk=None):
+    def __init__(self, lay, disk=None, strict=True):
         self.lay = lay
+        self.strict = strict             # False: a transcript that leaves a forced response drops the rest of it
+        self.left = 0                    # forced tokens the transcript did not follow (strict=False)
         self.toks = []
         self.files = []                  # [path tuple, text tuple]
         self.index = {}                  # path -> k
@@ -95,7 +97,10 @@ class Spec:
         self.toks.append(t)
         if self.queue:
             want = self.queue.pop(0)
-            assert t == want, f"position {pos}: the transcript left the forced response ({t} != {want})"
+            if t != want and not self.strict:
+                self.left += 1
+                self.queue = []
+            assert t == want or not self.strict, f"position {pos}: the transcript left the forced response ({t} != {want})"
         prev = self.last
         k = lay.kind(t)
         if k is not None:
