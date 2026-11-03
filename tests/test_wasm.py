@@ -7,6 +7,8 @@ from the compiler's ARM64 assembly to C (tern/wasm.py) and linked with it, run u
   WebAssembly's own risks (loop bodies and printers called back from C, closures, error positions, deep recursion,
   collections at safepoints under TERN_GC_STRESS).
 - The crowd-training tool (examples/crowd_tool.tern) gives the native build's bytes for a training job.
+- The 32-bit build (bits=32: wasm64 code lowered to wasm32, for Safari and iPhones) passes the same tests, and its
+  memory is 32-bit.
 
 Skipped without the toolchain (tern/wasm.py `available`: Emscripten, SIMDe headers, Node 24+).
 """
@@ -80,10 +82,10 @@ def interpret(src):
     return "".join(line + "\n" for line in out), res[0]
 
 
-def on_wasm(src, tmp_path, env=None):
+def on_wasm(src, tmp_path, env=None, bits=64):
     p = tmp_path / "prog.tern"
     p.write_text(src)
-    js = wasm.build(src, tmp_path / "prog.js", path=p)
+    js = wasm.build(src, tmp_path / "prog.js", path=p, bits=bits)
     r = subprocess.run([wasm.node(), str(js)], capture_output=True, check=False, text=True, timeout=600,
                        env={"PATH": "/usr/bin:/bin", **(env or {})})
     return r.stdout, r.returncode, r.stderr
@@ -140,11 +142,15 @@ def wasm_cases():
     return cases
 
 
+BITS = [64, 32]  # (32: the 32-bit build)
+
+
 @needs_wasm
+@pytest.mark.parametrize("bits", BITS)
 @pytest.mark.parametrize("name", sorted(wasm_cases()))
-def test_programs_match_the_interpreter(name, tmp_path):
+def test_programs_match_the_interpreter(name, bits, tmp_path):
     src = wasm_cases()[name]
-    out, code, err = on_wasm(src, tmp_path)
+    out, code, err = on_wasm(src, tmp_path, bits=bits)
     assert (out, code) == interpret(src), err
 
 
@@ -180,35 +186,81 @@ def test_tern_translator_matches_python():
 
 
 @needs_wasm
-def test_gc_stress(tmp_path):
+@pytest.mark.parametrize("bits", BITS)
+def test_gc_stress(bits, tmp_path):
     src = wasm_cases()["allocations"]
-    out, code, err = on_wasm(src, tmp_path, env={"TERN_GC_STRESS": "1"})
+    out, code, err = on_wasm(src, tmp_path, env={"TERN_GC_STRESS": "1"}, bits=bits)
     assert (out, code) == interpret(src), err
 
 
+def memory_index_bits(path):
+    """32 or 64: the address width of a linked program's memory (its imported memory's limits flags)."""
+    from tern.wasm import _uleb
+    b = path.read_bytes()
+    i = 8
+    while i < len(b):
+        sid, n = b[i], None
+        n, j = _uleb(b, i + 1)
+        if sid == 2:  # imports: module, name, kind, then the type
+            cnt, k = _uleb(b, j)
+            for _ in range(cnt):
+                for _ in range(2):
+                    ln, k = _uleb(b, k)
+                    k += ln
+                kind = b[k]
+                k += 1
+                if kind == 2:
+                    return 64 if b[k] & 4 else 32
+                if kind == 0:
+                    _, k = _uleb(b, k)
+                elif kind == 1:
+                    k = wasm._limits(b, k + 1)
+                elif kind == 3:
+                    k += 2
+                else:
+                    raise ValueError(f"import kind {kind}")
+        i = j + n
+    raise ValueError("no imported memory")
+
+
 @needs_wasm
-def test_runtime_error_position(tmp_path):
+def test_wasm32_memory(tmp_path):
+    """The 32-bit build's memory has 32-bit addresses (an engine without memory64 runs it), capped at MAX_MB32; the
+    default build's is 64-bit. Neither needs anything else changed: the C stays wasm64 (Binaryen lowers it)."""
+    for bits in BITS:
+        d = tmp_path / str(bits)
+        d.mkdir()
+        wasm.build('print("hi")', d / "p.js", bits=bits)
+        assert memory_index_bits(d / "p.wasm") == bits
+        assert ("Suspending" in (d / "p.js").read_text()) == (bits == 64)  # (JSPI: only the 64-bit build)
+
+
+@needs_wasm
+@pytest.mark.parametrize("bits", BITS)
+def test_runtime_error_position(bits, tmp_path):
     src = "fn f(xs) {\n    return xs[5]\n}\nprint(1)\nprint(f([1, 2]))\n"
-    out, code, err = on_wasm(src, tmp_path)
+    out, code, err = on_wasm(src, tmp_path, bits=bits)
     assert out == "1\n" and code == 1
     assert "error: 2:14: index 5 out of range for length 2" in err, err  # (the line and column of xs[5], as native)
 
 
 @needs_wasm
-def test_deep_recursion(tmp_path):
+@pytest.mark.parametrize("bits", BITS)
+def test_deep_recursion(bits, tmp_path):
     """Tern calls don't use WebAssembly's call stack (a function returns its callee to tern_run's loop), so recursion
     goes as deep as natively (100,000 calls, as tests/test_x86.py's "calls" case); deeper ends with the native build's message."""
     src = "fn rec(n) { if n == 0 { return 0 }; return 1 + rec(n - 1) }\nprint(rec(100000))\n"
-    out, code, err = on_wasm(src, tmp_path)
+    out, code, err = on_wasm(src, tmp_path, bits=bits)
     assert (out, code) == ("100000\n", 0), err
     src = "fn r(n) { return 1 + r(n + 1) }\nprint(r(0))\n"
-    out, code, err = on_wasm(src, tmp_path)
+    out, code, err = on_wasm(src, tmp_path, bits=bits)
     assert code == 1 and "stack overflow (recursion too deep)" in err, err
 
 
 @needs_wasm
 @pytest.mark.skipif(not target.RUNS_COMPILED, reason="needs a target that runs compiled programs (the native side)")
-def test_crowd_job_matches_native(tmp_path):
+@pytest.mark.parametrize("bits", BITS)
+def test_crowd_job_matches_native(bits, tmp_path):
     """A training job (crowd_tool replay) on WebAssembly gives the native tool's bytes, so a coordinator can verify a
     browser's result by replaying it natively (docs/crowd_training.md)."""
     import numpy as np
@@ -222,7 +274,7 @@ def test_crowd_job_matches_native(tmp_path):
         np.save(tmp_path / f"x{name}.npy", x)
         np.save(tmp_path / f"y{name}.npy", np.argmax(x.astype(np.float64) @ proj, 1).astype(np.int64))
     prog = ROOT / "examples" / "crowd_tool.tern"
-    js = wasm.build(prog.read_text(), tmp_path / "crowd_tool.js", path=prog)
+    js = wasm.build(prog.read_text(), tmp_path / "crowd_tool.js", path=prog, bits=bits)
     exe = tmp_path / "crowd_tool"
     build(prog.read_text(), str(exe), prog)
     subprocess.run([str(exe), "init", "2", "32", "32", "5", "3", str(tmp_path / "c0.txt")], check=True)

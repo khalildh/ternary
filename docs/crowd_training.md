@@ -325,8 +325,9 @@ merges what it has, if that is at least half the jobs. An assignment expires aft
 
 ## Putting it online: a link anyone can open
 
-A volunteer only needs the coordinator's `/train` link and a current Chrome, Edge or Firefox. The browser trains with
-the WebAssembly build, and on WebGPU when there is one. Browsers allow threads and WebGPU only on a secure page:
+A volunteer only needs the coordinator's `/train` link and a current browser. Chrome, Edge, Firefox and Android
+Chrome train with the 64-bit WebAssembly build, on WebGPU when there is one. Safari and every iPhone browser get the
+32-bit build, on the CPU ([wasm.md](wasm.md) "The 32-bit build"). Browsers allow threads and WebGPU only on a secure page:
 HTTPS, or `localhost` for testing. So the coordinator has to be reachable over HTTPS.
 
 1. **On a machine with the toolchain** (Emscripten, SIMDe, Node 24: [wasm.md](wasm.md)), the coordinator builds the

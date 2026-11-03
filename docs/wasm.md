@@ -37,6 +37,29 @@ uv run python -m crowd.server ...                       # serves /train (the bro
 - **Environment:** `tern/wasm_pre.js` passes Node's environment to the program (`TERN_GC_STRESS`, `TERN_SEED`, ...).
   In a browser, a page sets `Module.tern_env`.
 
+### The 32-bit build: Safari and iPhones
+
+Safari has no 64-bit WebAssembly memory, and every iPhone browser (Chrome and Firefox included) is Safari's engine.
+So there is a second build: `build(..., bits=32)`, `python -m tern.wasm prog.tern --wasm32`.
+- **The same code, lowered.** It is Emscripten's `MEMORY64=2`: clang compiles the same wasm64 code, with C's
+  pointers and every struct layout 64-bit, and Binaryen lowers the result to 32-bit memory. So nothing in the
+  runtime, the translator or the offsets the compiled code uses changes.
+  - The cost is the 4 GB address space. The build caps memory at `MAX_MB32` (1 GB), because iPhones limit a page's
+    memory.
+- **No GPU.** It doesn't link JSPI, which Safari doesn't have, as far as I know. Without JSPI, WebAssembly can't
+  wait for WebGPU. With `TERN_WASM_NO_JSPI`, the matmuls stay on the CPU, and a `gpu kernel` launch fails with
+  "no GPU in the 32-bit WebAssembly build".
+- **SIMD only where Binaryen can lower it.** Binaryen 125 (Emscripten 4.0.23, as here) can't lower wasm64's SIMD
+  loads (`load_splat`, `load_zero`, `load_lane`, `store_lane`), which SIMDe's kernels use, though Binaryen's current
+  source can.
+  - `simd_lowers()` probes the installed Emscripten once and caches the answer, so the 32-bit build has SIMD when
+    it can.
+  - Without SIMD, a 200-step crowd job takes 4.6 s against the 64-bit build's 3.1 s, here under Node.
+- **Results are the same bytes.** `tests/test_wasm.py` runs its programs, GC stress, deep recursion, error
+  positions and the crowd job against native on both builds, and checks the 32-bit build's memory is 32-bit.
+- **The coordinator builds both.** `/train` picks `/web/` (64-bit, WebGPU) where the browser has 64-bit memory and
+  JSPI, else `/web32/`. `/train?wasm32=1` forces the 32-bit build, to try what iPhones get on any browser.
+
 ### Threads: the runtime's kernels, not the tern code
 
 The runtime is built with Emscripten's threads (`-pthread`: Web Workers sharing the memory, which a page can use only
@@ -191,7 +214,7 @@ the training data is written into its files once.
 (`crowd/server.py`) builds it for the web at startup and serves:
 - `/train`, a page (`crowd/static/train.html`);
 - its Web Worker (`crowd/static/train_worker.js`);
-- the program (`/web/crowd_tool.{js,wasm}`);
+- the program (`/web/crowd_tool.{js,wasm}`, and the 32-bit build's `/web32/crowd_tool.{js,wasm}`, above);
 - the training data (`/data/{xtr,ytr}.npy`).
 
 The worker loops: ask for a job, fetch the round's checkpoint and check its SHA-256, run the job in a fresh instance
@@ -210,7 +233,10 @@ once, and each job calls `main` again. Headless Chromium, as the only worker, tr
   operations need a device with 32-lane subgroups. Float matmuls and the trainer's GPU batches stay on the CPU.
 - **Heap.** A collection waits for the next safepoint, so a single runtime call that allocates a lot grows the heap
   instead of collecting. The heap is 512 MB.
-- **Speed.** About 1.6× native for the training job, on the same cores (above).
+- **Speed.** About 1.6× native for the training job, on the same cores (above). The 32-bit build without SIMD is
+  about 1.5× slower again.
+- **Safari / iPhones:** the 32-bit build, CPU only (above). Untested on a real iPhone. iOS also enables threads only
+  on an HTTPS page, so a LAN `http://` address won't work.
 - **Tested** on the programs of `tests/test_wasm.py` and the crowd-training tool, not yet on the whole differential
   suite of the compilers.
 

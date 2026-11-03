@@ -127,11 +127,22 @@ typedef struct {
     int64_t a_n, b_n, M, N, K, sam, sak, sbk, sbn, nb, bshape[4], bsa[4], bsb[4];
 } mm_job;  // tern/rt_tensor.c rt_tensor_mm_job
 
+#ifdef TERN_WASM_NO_JSPI
+// the 32-bit build (tern/wasm.py bits=32: Safari has no JSPI, so WebAssembly can't wait for the GPU): no GPU, the
+// matmuls stay on the CPU and a gpu kernel's launch fails
+static int wgpu_ready_js(void) { return 0; }
+static int wgpu_mm_js(const void *A, const void *B, int64_t batches, int64_t M, int64_t N, int64_t K4, int64_t la,
+                      int64_t lb, void *C) {
+    (void)A, (void)B, (void)batches, (void)M, (void)N, (void)K4, (void)la, (void)lb, (void)C;
+    return 0;
+}
+#else
 EM_JS(int, wgpu_ready_js, (void), { return Module["ternGPU"] && Module["ternGPU"].device ? 1 : 0; });
 EM_ASYNC_JS(int, wgpu_mm_js, (const void *A, const void *B, int64_t batches, int64_t M, int64_t N, int64_t K4,
                               int64_t la, int64_t lb, void *C), {
     return await Module["ternGPU"].mm(A, B, batches, M, N, K4, la, lb, C);
 });
+#endif
 
 // a product of `work` multiply-adds goes to the GPU: a page turned it on (Module.ternGPU.init) and it is big enough
 // (TERN_WEBGPU_MIN, default 2^22: below it the copies cost more than the CPU's kernels)
@@ -245,6 +256,22 @@ EM_JS(int, wgpu_queue_js, (const char *src, const char *name, const char *tname,
                            const uint32_t *words, int64_t nwords, const int64_t *g, char *err, int64_t errlen), {
     return Module["ternGPU"].queue(src, name, tname, nb, bufs, words, nwords, g, err, errlen);
 });
+#ifdef TERN_WASM_NO_JSPI
+// the 32-bit build (tern/wasm.py bits=32: Safari has no JSPI, so WebAssembly can't wait for the GPU): no GPU; a gpu
+// kernel's launch fails before anything is queued (rt_gpuk_launch), so these are never reached
+static int wgpu_prepare_js(const char *src, const char *name, char *err, int64_t errlen) {
+    (void)src, (void)name, (void)err, (void)errlen;
+    return 2;
+}
+static int wgpu_flush_js(int keep, char *err, int64_t errlen) {
+    (void)keep, (void)err, (void)errlen;
+    return 0;
+}
+static int wgpu_sync_js(const void *lo, const void *hi, char *err, int64_t errlen) {
+    (void)lo, (void)hi, (void)err, (void)errlen;
+    return 0;
+}
+#else
 EM_ASYNC_JS(int, wgpu_prepare_js, (const char *src, const char *name, char *err, int64_t errlen), {
     return await Module["ternGPU"].prepare(src, name, err, errlen);
 });
@@ -254,6 +281,7 @@ EM_ASYNC_JS(int, wgpu_flush_js, (int keep, char *err, int64_t errlen), {
 EM_ASYNC_JS(int, wgpu_sync_js, (const void *lo, const void *hi, char *err, int64_t errlen), {
     return await Module["ternGPU"].sync(lo, hi, err, errlen);
 });
+#endif
 EM_JS(int, wgpu_dirty_js, (const void *lo, const void *hi), { return Module["ternGPU"].dirty(lo, hi); });
 EM_JS(void, wgpu_invalidate_js, (const void *lo, const void *hi), { Module["ternGPU"].invalidate(lo, hi); });
 EM_JS(int, wgpu_held_js, (const void *lo), { return Module["ternGPU"].held(lo); });
@@ -425,6 +453,10 @@ void rt_gpuk_launch(const char *src, const char *mname, const char *sig, const i
         }
     }
     if (g[0] == 0 || g[1] == 0 || g[2] == 0) return;
+#ifdef TERN_WASM_NO_JSPI
+    snprintf(msg, sizeof msg, "launch %s: no GPU in the 32-bit WebAssembly build (it has no JSPI to wait for WebGPU)", name);
+    rt_error(msg);
+#endif
     char err[400] = "";
     int r;
     gpu_used = 1;
