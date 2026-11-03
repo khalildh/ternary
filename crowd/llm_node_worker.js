@@ -31,7 +31,9 @@ const io = {
     const lines = [];
     // (a .js trainer runs under this Node; anything else is a native trainer: tests of this worker's protocol)
     const [cmd, pre] = trainer.endsWith(".js") ? [process.execPath, [path.resolve(trainer)]] : [path.resolve(trainer), []];
-    const t = spawn(cmd, [...pre, ...args], {cwd: work, stdio: ["ignore", "pipe", "pipe"]});
+    // (the CPU: the trainer's default device is "auto", and its gpu kernels have no WebGPU device under Node)
+    const env = {...process.env, TERN_DEVICE: process.env.TERN_DEVICE || "cpu"};
+    const t = spawn(cmd, [...pre, ...args], {cwd: work, env, stdio: ["ignore", "pipe", "pipe"]});
     let buf = "";
     const take = d => {
       buf += d;
