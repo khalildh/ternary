@@ -1,0 +1,25 @@
+# The WebAssembly target's translator as a program (tern/tc/wasm.tern; tern/wasm.py builds and runs it):
+#
+#   wasmc prog.s sigs.txt outdir
+#
+# writes the C files of prog.s (the compiler's ARM64 assembly) into outdir and prints their names, main.c first,
+# one per line; or prints `ERROR <message>` and exits 1. sigs.txt: the runtime's functions, one per line,
+# `F name params results` (types joined by commas, `-` for none: `F rt_add i64,i64 i64`).
+
+import wasm
+
+let argv = args()
+if len(argv) != 3 {
+    print("ERROR usage: wasmc prog.s sigs.txt outdir")
+    exit(1)
+}
+let files = wasm.to_c_units(read_file(argv[0]), read_file(argv[1]))
+if wasm.failed() || len(files) == 0 {
+    print("ERROR " + wasm.error_text())
+    exit(1)
+}
+for f in files {
+    let (name, text) = f
+    write_file(argv[2] + "/" + name, text)
+    print(name)
+}

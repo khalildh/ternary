@@ -6,9 +6,10 @@
 // in tern_wv (16 bytes each; d registers are their low 8 bytes). sp is Emscripten's stack pointer, shared with C,
 // so the shadow stack in linear memory holds both C's and the tern code's frames, and the collector scans it.
 //
-// The translated tern code is one C function (tern_run in the program's generated C): a tern call is a jump, so tern
-// frames live only on the tern stack, and a function's address is an id, TERN_FN_TAG | its index (never a valid C
-// function pointer, which is a small table index). Arguments and results are in the register file, as on ARM. C
+// The translated tern code is one C function per tern function, driven by a loop (tern_run in the program's generated
+// main.c): a function returns to it where the tern code goes next (a call's callee, a return point), so WebAssembly's
+// call stack stays flat and tern frames live only on the tern stack. A function's address is an id, TERN_FN_TAG | its
+// index (never a valid C function pointer, which is a small table index). Arguments and results are in the register file, as on ARM. C
 // calls tern code through the trampolines here, which enter tern_run by id: rt_wasm_call for the loop bodies of
 // tern/rt_par.c, rt_wasm_print for printers (a printer is a tern function or a C one: rt_print_int), rt_call_closure
 // for function values. A call site's return address is a small integer the translator assigns (also in tern_pos_table), stored
