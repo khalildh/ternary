@@ -30,6 +30,12 @@ $B eval runs/my-lora/step_00147 data=data/my-domain     # the adapted model
 $B bake runs/my-lora/step_00147 runs/my-lora/baked      # merged into the base: an ordinary checkpoint
 ```
 
+Adapters apart from the base (the LLM crowd's jobs, [crowd_training.md](crowd_training.md) "Training the LLM"):
+`$B lora_init STATE OUT lora=R [lora_sites=...] seed=S` writes new adapters alone (as `lora=R seed=S` would start
+them); `train RUN from=BASE lora_from=DIR` continues the adapters of DIR with their momentum and rule states over the
+base of `from=`; `save_base=0` writes only the adapters into the checkpoints (no base files, no resume dir); `eval
+BASE lora_from=DIR` evaluates them.
+
 ## The sites
 
 Every layer has four matrices; `lora_sites=` picks which of them get adapters (default: all four):

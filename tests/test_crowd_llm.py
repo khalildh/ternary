@@ -1,0 +1,321 @@
+"""The LLM crowd (docs/crowd_training.md "Training the LLM"; crowd/llm.py, crowd/llm_jobs.py, examples/crowd_llm_tool.tern,
+crowd/static/llm_core.js) on a tiny integer hybrid (d32, 2 layers, trit E): a job's data dir gives the corpus's windows,
+the job is the same interpreted and compiled, one result merged alone is that result bit for bit (full weights and
+adapters), lora_init + lora_from= continue as lora= starts, the format check, the JS and Python delta bundles, and the
+coordinator end to end over HTTP with Node workers (a lazy one banned), full weights and LoRA. The WebAssembly Node
+worker equals the native one when TERN_CROWD_LLM_WASM names a Node build of the trainer (a 30-minute compile:
+docs/wasm.md)."""
+
+import gzip
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import threading
+import time
+import urllib.request
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from tern import target
+from tern.compiler import build
+from ternary.paths import ROOT
+
+from crowd import llm as L  # noqa: E402
+from crowd import llm_jobs as J  # noqa: E402
+
+pytestmark = pytest.mark.skipif(not target.RUNS_COMPILED, reason="compiled programs don't run here")
+SHAPE = ["vocab=70", "dim=32", "layers=2", "heads=2", "ffn_dk=6", "batch=2", "seq=32"]
+OPTS = "etrit=1"
+T, S = 32, 2
+ENV = {**os.environ, "TERN_DEVICE": "cpu", "TERN_THREADS": "2"}
+
+
+def node():
+    from tern import wasm
+    return wasm.node() or shutil.which("node")
+
+
+@pytest.fixture(scope="module")
+def tiny(tmp_path_factory):
+    """The trainer and the tool, compiled; a corpus; a base checkpoint with trit E (10 steps)."""
+    d = tmp_path_factory.mktemp("crowd_llm")
+    exe = {}
+    for name, src in (("hybrid_int_train", J.TRAINER_SRC), ("crowd_llm_tool", J.TOOL_SRC)):
+        exe[name] = d / name
+        build(src.read_text(), str(exe[name]), src)
+    data = d / "data"
+    data.mkdir()
+    rng = np.random.default_rng(6)
+    rng.integers(0, 70, 20000).astype(np.uint16).tofile(data / "train.bin")
+    (rng.random(20000) < 0.8).astype(np.uint8).tofile(data / "train.mask.bin")
+    rng.integers(0, 70, 3000).astype(np.uint16).tofile(data / "valid.bin")
+    subprocess.run([str(exe["hybrid_int_train"]), "train", str(d / "base"), "tokens=640", "eval_tokens=128",
+                    f"data={data}", "etrit=1", "resume_dir=0"] + SHAPE, check=True, env=ENV, capture_output=True)
+    base = d / "base" / "step_00010"
+    assert (base / "E.tacc.npy").exists() and not (d / "base" / "resume.npy").exists()
+    return dict(dir=d, tr=exe["hybrid_int_train"], tool=exe["crowd_llm_tool"], data=data, base=base)
+
+
+def files(d):
+    return {p.name: p.read_bytes() for p in Path(d).iterdir() if p.is_file()}
+
+
+def job(tiny, name, seed=5, state=None, lora_from=None, extra=()):
+    """jobdata + a job run natively: (the job's data dir, the result dir)."""
+    jd = tiny["dir"] / f"job_{name}"
+    if not jd.exists():
+        J.run([tiny["tool"], "jobdata", tiny["data"] / "train.bin", jd, S, T, 12345, tiny["data"] / "valid.bin", T])
+    run = tiny["dir"] / f"run_{name}"
+    args = J.job_args(state or tiny["base"], jd, S, T, seed, OPTS, lora_from=lora_from) + list(extra)
+    if run.exists():
+        shutil.rmtree(run)
+    J.run([tiny["tr"], "train", run] + args)
+    return jd, run / f"step_{S:05d}"
+
+
+def test_job_data_gives_the_corpus_windows(tiny):
+    """A job on its data dir (the windows cut out, uint32) = the same steps on the corpus with the windows' starts."""
+    jd, res = job(tiny, "a")
+    starts = [int(x) for x in (jd / "windows.txt").read_text().split()[3:]]
+    assert len(starts) == S and (jd / "train.bin").stat().st_size == 4 * S * (T + 1)
+    np.save(tiny["dir"] / "starts_a.npy", np.array(starts, dtype=np.int64))
+    run = tiny["dir"] / "run_corpus"
+    J.run([tiny["tr"], "train", run, f"from={tiny['base']}", "from_opt=1", f"data={tiny['data']}",
+           f"starts={tiny['dir'] / 'starts_a.npy'}", "batch=1", f"seq={T}", f"tokens={S * T}", "sched=wsd",
+           "warmup_tokens=0", f"ckpt_every={S}", "eval_tokens=32", "resume_dir=0", "seed=5"] + OPTS.split())
+    a, b = files(res), files(run / f"step_{S:05d}")
+    assert a.keys() == b.keys() and all(a[k] == b[k] for k in a)
+    assert not list(run.glob("resume_*"))                     # resume_dir=0
+    # the base changed (a full-weight job): masters, E's accumulators
+    assert a["0.qkv.npy"] != (tiny["base"] / "0.qkv.npy").read_bytes()
+
+
+def test_job_interpreted_matches_compiled(tiny):
+    jd, res = job(tiny, "a")
+    run = tiny["dir"] / "run_interp"
+    if run.exists():
+        shutil.rmtree(run)
+    subprocess.run([sys.executable, "-m", "tern", str(J.TRAINER_SRC), "train", str(run)] +
+                   J.job_args(tiny["base"], jd, S, T, 5, OPTS), check=True, env=ENV, capture_output=True, cwd=ROOT,
+                   timeout=1800)
+    a, b = files(res), files(run / f"step_{S:05d}")
+    assert a.keys() == b.keys() and all(a[k] == b[k] for k in a)
+
+
+def test_merge_full(tiny):
+    """One result merged alone is that result, bit for bit; two copies of it too; two results average."""
+    _, r1 = job(tiny, "a")
+    _, r2 = job(tiny, "b", seed=9)
+    names = J.state_files(tiny["base"])
+    st = J.complete_state(tiny["base"], tiny["dir"] / "round0")
+    for k, rs in (("one", [r1]), ("twice", [r1, r1])):
+        out = tiny["dir"] / f"merged_{k}"
+        J.merge(tiny["tool"], out, names, st, rs)
+        a, b = files(out), files(r1)
+        assert sorted(a) == sorted(b) and all(a[n] == b[n] for n in b), k
+    out = tiny["dir"] / "merged_ab"
+    J.merge(tiny["tool"], out, names, st, [r1, r2])
+    for n in ("0.qkv", "1.C", "gf"):
+        m, x, y = (np.load(d / f"{n}.npy").astype(np.int64) for d in (out, r1, r2))
+        if (r1 / f"{n}.e.npy").exists():
+            e = np.maximum(np.load(r1 / f"{n}.e.npy"), np.load(r2 / f"{n}.e.npy"))
+            assert np.array_equal(np.load(out / f"{n}.e.npy"), e)
+            x = x * np.load(r1 / f"{n}.e.npy")[:, None]
+            y = y * np.load(r2 / f"{n}.e.npy")[:, None]
+            m = m * e[:, None]
+            assert np.abs(m - (x + y) / 2).max() <= e.max() / 2 + 1, n     # within half a step of the mean
+        else:
+            assert np.abs(m - (x + y) / 2).max() <= 1, n
+    mm = np.load(out / "0.qkv.m.npy").astype(np.int64)
+    assert np.abs(mm - (np.load(r1 / "0.qkv.m.npy").astype(np.int64) + np.load(r2 / "0.qkv.m.npy")) / 2).max() <= 0.5
+    w = np.load(out / "E.npy")
+    assert set(np.unique(w)) <= {-256, 0, 256}
+    # a merged state is a job's state: the next round trains from it
+    for f in J.RUN_FILES:
+        if (tiny["base"].parent / f).exists():
+            shutil.copyfile(tiny["base"].parent / f, out / f)
+    job(tiny, "next", state=out)
+
+
+def test_check(tiny):
+    _, r1 = job(tiny, "a")
+    names = J.state_files(tiny["base"])
+    nf = tiny["dir"] / "names.txt"
+    assert J.check(tiny["tool"], names, tiny["base"], r1, S, nf) == "ok"
+    bad = tiny["dir"] / "bad"
+    if bad.exists():
+        shutil.rmtree(bad)
+    shutil.copytree(r1, bad)
+    p = np.load(bad / "0.o.npy")
+    p[0, 0] = 32600
+    np.save(bad / "0.o.npy", p)
+    with pytest.raises(RuntimeError, match="beyond"):
+        J.check(tiny["tool"], names, tiny["base"], bad, S, nf)
+    shutil.copyfile(r1 / "0.o.npy", bad / "0.o.npy")
+    (bad / "1.xy.ct.npy").unlink()
+    with pytest.raises(RuntimeError, match="missing"):
+        J.check(tiny["tool"], names, tiny["base"], bad, S, nf)
+
+
+def test_lora_init_from_and_merge(tiny):
+    """lora_init + lora_from= continue as lora= starts (bit for bit); save_base=0 writes only the adapters; one result
+    merged alone is it; eval lora_from= reads them."""
+    ad = tiny["dir"] / "adapters0"
+    J.run([tiny["tr"], "lora_init", tiny["base"], ad, "lora=4", "lora_sites=qkv,C", "seed=5"])
+    _, r1 = job(tiny, "lora", seed=5, lora_from=ad)
+    names = sorted(p.name for p in r1.iterdir())
+    assert names == sorted(p.name for p in ad.iterdir()) and "lora.npy" in names and "0.qkv.la.m.npy" in names
+    assert not any(n.startswith("E.") or n == "0.qkv.npy" for n in names)            # the adapters only
+    jd = tiny["dir"] / "job_lora"
+    run = tiny["dir"] / "run_lora_new"
+    if run.exists():
+        shutil.rmtree(run)
+    J.run([tiny["tr"], "train", run, f"from={tiny['base']}", f"data={jd}", f"starts={jd}/starts.npy", "batch=1",
+           f"seq={T}", f"tokens={S * T}", "sched=wsd", "warmup_tokens=0", f"ckpt_every={S}", f"eval_tokens={T}",
+           "resume_dir=0", "seed=5", "lora=4", "lora_sites=qkv,C"])
+    new = run / f"step_{S:05d}"
+    for n in names:
+        assert (r1 / n).read_bytes() == (new / n).read_bytes(), n
+    out = tiny["dir"] / "lora_merged"
+    J.merge(tiny["tool"], out, names, ad, [r1])
+    assert all((out / n).read_bytes() == (r1 / n).read_bytes() for n in names)
+    v = J.evaluate(tiny["tr"], tiny["base"], jd, T, T, lora_from=r1)
+    logged = [ln.split() for ln in (tiny["dir"] / "run_lora" / "log.txt").read_text().splitlines()
+              if ln.startswith("val ")][0][3]
+    assert v == float(logged)
+
+
+def test_delta_bundles_js_equals_python(tiny):
+    """crowd/static/llm_core.js's delta bundle of a result over the base = crowd/llm.py's, and both apply back."""
+    if node() is None:
+        pytest.skip("no Node")
+    _, r1 = job(tiny, "a")
+    names = J.state_files(tiny["base"])
+    py = L.delta_bundle(r1, tiny["base"], names)
+    out = tiny["dir"] / "applied"
+    L.apply_delta(py, tiny["base"], out)
+    assert J.bundle(out, names) == J.bundle(r1, names)
+    script = tiny["dir"] / "delta.js"
+    script.write_text(f"""
+const fs = require("fs"), core = require({json.dumps(str(ROOT / "crowd/static/llm_core.js"))});
+const rd = d => new Map(fs.readdirSync(d).filter(n => {json.dumps(names)}.includes(n)).map(n => [n, new Uint8Array(fs.readFileSync(d + "/" + n))]));
+const nw = rd({json.dumps(str(r1))}), old = rd({json.dumps(str(tiny["base"]))});
+const d = core.deltaBundle(nw, old);
+fs.writeFileSync({json.dumps(str(tiny["dir"] / "delta_js.bin"))}, d);
+const back = core.applyDelta(d, old);
+fs.writeFileSync({json.dumps(str(tiny["dir"] / "back_js.bin"))}, core.bundle(back));
+""")
+    subprocess.run([node(), str(script)], check=True, capture_output=True)
+    assert (tiny["dir"] / "delta_js.bin").read_bytes() == py
+    assert (tiny["dir"] / "back_js.bin").read_bytes() == J.bundle(r1, names)
+
+
+def free_port():
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    return port
+
+
+def coordinator(tiny, tmp_path, *extra):
+    port = free_port()
+    a = L.parse_args(["--port", str(port), "--dir", str(tmp_path / "co"), "--base", str(tiny["base"]),
+                      "--data", str(tiny["data"]), "--opts", OPTS, "--seq", str(T), "--steps", str(S),
+                      "--workers-per-round", "2", "--eval-tokens", "128", "--trainer", str(tiny["tr"]),
+                      "--tool", str(tiny["tool"])] + list(extra))
+    co = L.LLMCoordinator(a)
+    httpd = L.ThreadingHTTPServer(("127.0.0.1", port), L.make_handler(co))
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    return co, httpd, f"http://127.0.0.1:{port}"
+
+
+def node_worker(url, name, tiny, tmp_path, jobs=None, wasm=False):
+    """A Node worker running the native trainer, or with wasm=True the WebAssembly one when TERN_CROWD_LLM_WASM
+    names it."""
+    tr = os.environ.get("TERN_CROWD_LLM_WASM") if wasm else None
+    cmd = [node(), str(ROOT / "crowd/llm_node_worker.js"), url, name, tr or str(tiny["tr"]), str(tmp_path / f"w_{name}")]
+    if jobs:
+        cmd += ["--jobs", str(jobs)]
+    return subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=ENV)
+
+
+def lazy_upload(url, co, name):
+    """A worker that takes a job and sends the round's state back untrained (every file `same`)."""
+    j = urllib.request.urlopen(f"{url}/api/llm/job?worker={name}").read().decode()
+    jid = [ln.split()[1] for ln in j.splitlines() if ln.startswith("job ")][0]
+    body = gzip.compress(b"".join(f"{n} 0 same\n".encode() for n in co.names))
+    req = urllib.request.Request(f"{url}/api/llm/result?worker={name}&job={jid}", data=body, method="POST")
+    return urllib.request.urlopen(req).read().decode().strip()
+
+
+def wait_done(co, procs, timeout=600):
+    t0 = time.time()
+    while not co.done and time.time() - t0 < timeout:
+        time.sleep(0.3)
+    outs = []
+    for p in procs:
+        try:
+            outs.append(p.communicate(timeout=60)[0])
+        except subprocess.TimeoutExpired:
+            p.kill()
+            outs.append(p.communicate()[0])
+    return outs
+
+
+def test_end_to_end_full(tiny, tmp_path):
+    """Two rounds of full-weight training over HTTP with two Node workers (the native trainer, and the WebAssembly one
+    with TERN_CROWD_LLM_WASM), every result verified by replay; a lazy worker is rejected and banned."""
+    if node() is None:
+        pytest.skip("no Node")
+    co, httpd, url = coordinator(tiny, tmp_path, "--rounds", "2", "--verify", "1")
+    try:
+        assert lazy_upload(url, co, "lazy").startswith("rejected: replay mismatch")
+        assert co.workers["lazy"]["banned"]
+        assert urllib.request.urlopen(f"{url}/api/llm/job?worker=lazy").read().decode().startswith("done")
+        outs = wait_done(co, [node_worker(url, "alice", tiny, tmp_path), node_worker(url, "bob", tiny, tmp_path, wasm=True)])
+        assert co.done, outs
+        st = json.loads(urllib.request.urlopen(f"{url}/api/llm/status").read())
+        assert [h["round"] for h in st["history"]] == [0, 1, 2]
+        assert sum(w["verified"] for n, w in st["workers"].items() if n != "lazy") >= 4
+        assert all(w["rejected"] == 0 for n, w in st["workers"].items() if n != "lazy")
+        assert "delta from round 0" in "".join(outs)            # round 1 came as a delta
+        # the round's state is the merge of its accepted results, and the next round's downloads check out
+        assert (tmp_path / "co" / "round_2.from_1.gz").exists()
+    finally:
+        httpd.shutdown()
+
+
+def test_end_to_end_lora(tiny, tmp_path):
+    """One round of LoRA training: the base once, the adapters per round."""
+    if node() is None:
+        pytest.skip("no Node")
+    co, httpd, url = coordinator(tiny, tmp_path, "--rounds", "1", "--mode", "lora", "--lora", "4", "--verify", "1")
+    try:
+        outs = wait_done(co, [node_worker(url, "carol", tiny, tmp_path, wasm=True)])
+        assert co.done, outs
+        assert "downloading the base" in outs[0]
+        assert len(co.history) == 2 and co.workers["carol"]["verified"] == 2
+        assert not any(n.startswith("E.") for n in co.names)
+    finally:
+        httpd.shutdown()
+
+
+def test_wasm_node_worker_equals_native(tiny):
+    """The trainer compiled to WebAssembly (Node build) runs a job to the native bytes."""
+    js = os.environ.get("TERN_CROWD_LLM_WASM")
+    if not js or not Path(js).exists() or node() is None:
+        pytest.skip("TERN_CROWD_LLM_WASM: a Node build of examples/hybrid_int_train.tern (docs/wasm.md)")
+    jd, res = job(tiny, "a")
+    run = tiny["dir"] / "run_wasm"
+    if run.exists():
+        shutil.rmtree(run)
+    subprocess.run([node(), js, "train", str(run)] + J.job_args(tiny["base"], jd, S, T, 5, OPTS), check=True,
+                   env=ENV, capture_output=True, timeout=1800)
+    a, b = files(res), files(run / f"step_{S:05d}")
+    assert a.keys() == b.keys() and all(a[k] == b[k] for k in a)
