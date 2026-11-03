@@ -43,15 +43,19 @@ a { color: var(--accent); }
 <main>
   <h1>Train the language model in your browser</h1>
   <p class="sub">This page continues training the integer ternary language model on jobs from the coordinator, with the
-    same trainer the coordinator runs, compiled to WebAssembly. Training is exact integer arithmetic, so the coordinator
-    checks results by replaying jobs and comparing SHA-256 hashes. The first job downloads the model state (hundreds of
-    MB to about 1 GB) and needs several GB of memory. <a href="/llm">Status page</a></p>
+    same trainer the coordinator runs, compiled to WebAssembly, on your GPU through WebGPU when it has one (Chrome or
+    Edge; the GPU needs 32-lane subgroups: Apple, NVIDIA, Intel Xe, AMD). Training is exact integer arithmetic, so the
+    coordinator checks results by replaying jobs and comparing SHA-256 hashes. The first job downloads the model state
+    (a few hundred MB), later rounds only what changed; a full-weight job needs about 10 GB of memory and a GPU with
+    8 GB. <a href="/llm">Status page</a></p>
 
   <div class="card">
     <div class="row">
       <input id="name" placeholder="your name (letters, digits, - _ .)" maxlength="40" aria-label="your name">
       <label class="sub" style="margin:0">threads
         <select id="threads" aria-label="threads"><option>1</option><option selected>2</option><option>4</option><option>8</option></select></label>
+      <label class="sub" style="margin:0">device
+        <select id="device" aria-label="device"><option value="auto" selected>GPU if possible</option><option value="cpu">CPU</option></select></label>
       <button id="start" type="button">Start</button>
       <button id="stop" type="button" disabled>Stop</button>
     </div>
@@ -64,13 +68,16 @@ a { color: var(--accent); }
     <div class="card tile"><div class="k">verified</div><div class="v" id="verified">0</div></div>
     <div class="card tile"><div class="k">step / loss</div><div class="v" id="loss">–</div></div>
     <div class="card tile"><div class="k">last job</div><div class="v" id="last">–</div></div>
+    <div class="card tile"><div class="k">tokens / s</div><div class="v" id="tps">–</div></div>
+    <div class="card tile"><div class="k">MB down / up</div><div class="v" id="mb">–</div></div>
   </div>
+  <div class="card"><div class="k sub" style="margin:0">device</div><div id="dev">–</div></div>
 
   <div class="card"><div id="log"></div></div>
 </main>
 <script>
 const $ = id => document.getElementById(id);
-let worker = null, jobs = 0, verified = 0, steps = 16;
+let worker = null, jobs = 0, verified = 0, steps = 16, up = 0;
 try { $("name").value = localStorage.getItem("crowd-name") || ""; } catch (e) {}
 const log = (text, cls) => {
   const d = document.createElement("div");
@@ -82,10 +89,12 @@ $("start").onclick = () => {
   const name = $("name").value.trim();
   if (!/^[A-Za-z0-9._-]{1,40}$/.test(name)) { $("state").textContent = "Pick a name: 1-40 letters, digits, - _ ."; return; }
   try { localStorage.setItem("crowd-name", name); } catch (e) {}
-  worker = new Worker("/static/llm_worker.js");
+  worker = worker || new Worker("/static/llm_worker.js");   // (one: its program and GPU device stay)
   worker.onmessage = e => {
     const m = e.data;
+    window.events.push(m);           // (for a driver: scripts/crowd_gpu/headless_worker.js)
     if (m.type === "status") { $("state").textContent = m.text; log(m.text); }
+    if (m.type === "device") { $("dev").textContent = m.text; log(m.text); }
     if (m.type === "job") { $("state").textContent = m.text; $("bar").value = 0; log(m.text);
                             const s = /training (\d+) steps/.exec(m.text); if (s) steps = Number(s[1]); }
     if (m.type === "progress") {
@@ -98,23 +107,36 @@ $("start").onclick = () => {
       $("jobs").textContent = jobs;
       $("verified").textContent = verified;
       $("last").textContent = `${(m.ms / 1000).toFixed(0)} s`;
+      up += m.upload;
+      if (m.tok_s) $("tps").textContent = m.tok_s;
+      $("mb").textContent = `${(m.down / 1e6).toFixed(0)} / ${(up / 1e6).toFixed(0)}`;
       $("bar").value = 1;
       log(`job ${m.id} (round ${m.round}) in ${(m.ms / 1000).toFixed(1)} s, upload ${(m.upload / 1e6).toFixed(1)} MB: ${m.reply}`,
           m.reply.startsWith("accepted") ? "good" : "bad");
     }
     if (m.type === "error") { $("state").textContent = "error: " + m.text; log(m.text, "bad"); stop(); }
-    if (m.type === "done") { $("state").textContent = "training is finished"; log("training is finished", "good"); stop(); }
+    if (m.type === "done") {
+      const t = m.text ? `the coordinator has no job for this worker: ${m.text}` : "training is finished";
+      $("state").textContent = t; log(t, m.text ? "bad" : "good"); stop();
+    }
   };
-  worker.postMessage({type: "start", name, threads: $("threads").value});
+  worker.postMessage({type: "start", name, threads: $("threads").value, device: $("device").value});
   $("start").disabled = true;
   $("stop").disabled = false;
 };
 function stop() {
   if (worker) worker.postMessage({type: "stop"});
+  window.workerStopped = true;
   $("start").disabled = false;
   $("stop").disabled = true;
 }
 $("stop").onclick = stop;
+window.events = [];
+// ?name=NAME&auto=1 starts at once (&device=cpu: the CPU)
+const qp = new URLSearchParams(location.search);
+if (qp.get("device")) $("device").value = qp.get("device");
+if (qp.get("name")) $("name").value = qp.get("name");
+if (qp.has("auto")) $("start").click();
 </script>
 </body>
 </html>

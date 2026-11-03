@@ -22,6 +22,8 @@ if (!root || !name || !trainer) {
 }
 let done = 0;
 const io = {
+  // (what the coordinator's status shows: the WebAssembly trainer under Node, or a native one and its TERN_DEVICE)
+  device: {device: trainer.endsWith(".js") ? "node-wasm" : `native-${process.env.TERN_DEVICE || "cpu"}`, adapter: ""},
   writeFile: async (p, b) => fs.promises.writeFile(p, b),
   readFile: async p => new Uint8Array(await fs.promises.readFile(p)),
   listDir: async p => (await fs.promises.readdir(p, {withFileTypes: true})).filter(e => e.isFile()).map(e => e.name),

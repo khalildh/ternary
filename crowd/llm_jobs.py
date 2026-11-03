@@ -95,8 +95,10 @@ def job_args(state, data, steps, seq, seed, opts=DEFAULT_OPTS, lora_from=None, e
     return a
 
 
-def run(cmd, log=None, threads=2, timeout=None, env=None):
-    e = {**os.environ, "TERN_DEVICE": "cpu", "TERN_THREADS": str(threads), **(env or {})}
+def run(cmd, log=None, threads=2, timeout=None, env=None, device="cpu"):
+    """Run a tern program (nice). device: TERN_DEVICE, cpu or gpu (the trainer's GPU path gives the same integers:
+    docs/wasm.md "Training on WebGPU"; a native Metal job takes ~7 s and ~4.4 GB, the CPU's ~125 s and ~12 GB)."""
+    e = {**os.environ, "TERN_DEVICE": device, "TERN_THREADS": str(threads), **(env or {})}
     p = subprocess.run(["nice"] + [str(c) for c in cmd], capture_output=True, text=True, env=e, timeout=timeout,
                        cwd=ROOT)
     if log:
@@ -107,34 +109,36 @@ def run(cmd, log=None, threads=2, timeout=None, env=None):
     return p.stdout
 
 
-def run_job(trainer, run_dir, state, data, steps, seq, seed, opts=DEFAULT_OPTS, lora_from=None, threads=2):
+def run_job(trainer, run_dir, state, data, steps, seq, seed, opts=DEFAULT_OPTS, lora_from=None, threads=2, device="cpu"):
     """Run a job; returns (the result dir RUN/step_NNNNN, the trainer's output)."""
     run_dir = Path(run_dir)
     if run_dir.exists():
         shutil.rmtree(run_dir)
     run_dir.parent.mkdir(parents=True, exist_ok=True)
     out = run([trainer, "train", run_dir] + job_args(state, data, steps, seq, seed, opts, lora_from),
-              threads=threads)
+              threads=threads, device=device)
     return run_dir / f"step_{steps:05d}", out
 
 
-def evaluate(trainer, state, data, eval_tokens, seq, lora_from=None, threads=2):
+def evaluate(trainer, state, data, eval_tokens, seq, lora_from=None, threads=2, device="cpu"):
     """The trainer's eval of a state (base + adapters with lora_from) on DATA/valid.bin: nats per token."""
     cmd = [trainer, "eval", state, f"data={data}", f"eval_tokens={eval_tokens}", "batch=1", f"seq={seq}"]
     if lora_from:
         cmd.append(f"lora_from={lora_from}")
-    for ln in run(cmd, threads=threads).splitlines():
+    for ln in run(cmd, threads=threads, device=device).splitlines():
         if ln.startswith("eval "):
             return float(ln.split()[3])
     raise RuntimeError("eval: no loss line")
 
 
-def merge(tool, out, names, round_state, results, threads=2):
-    """The round's next state (crowd_llm_tool merge) over the file names `names`."""
+def merge(tool, out, names, round_state, results, threads=2, momentum="mean"):
+    """The round's next state (crowd_llm_tool merge) over the file names `names`; momentum: the next state's momentum,
+    mean | zero | first (the results' mean, zero, the first result's)."""
     out = Path(out)
     nf = out.with_name(out.name + ".names.txt")
     nf.write_text("".join(n + "\n" for n in names))
-    return run([tool, "merge", out, nf, round_state] + list(results), threads=threads)
+    mo = [] if momentum == "mean" else [f"momentum={momentum}"]
+    return run([tool, "merge", out, nf, round_state] + mo + list(results), threads=threads)
 
 
 def check(tool, names, round_state, result, steps, nfile):
@@ -179,6 +183,26 @@ def unbundle(data, d):
 
 def sha256_bytes(b):
     return hashlib.sha256(b).hexdigest()
+
+
+def file_sha(p):
+    h = hashlib.sha256()
+    with open(p, "rb") as f:
+        while chunk := f.read(1 << 24):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def manifest(d, names):
+    """A state's manifest: per file `NAME SIZE SHA256\n`, in name order. A state's (a round's, a result's) identity is
+    its SHA-256 (manifest_sha), so a worker hashes file by file and may leave files out of an upload (--momentum zero)
+    while still naming the whole result."""
+    d = Path(d)
+    return "".join(f"{n} {(d / n).stat().st_size} {file_sha(d / n)}\n" for n in sorted(names))
+
+
+def manifest_sha(d, names):
+    return sha256_bytes(manifest(d, names).encode())
 
 
 def free_memory_percent():

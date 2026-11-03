@@ -142,6 +142,43 @@ def test_merge_full(tiny):
     job(tiny, "next", state=out)
 
 
+def test_merge_momentum_modes(tiny):
+    """merge momentum=zero / first: the mean merge's files, with the momentum zero or the first result's."""
+    _, r1 = job(tiny, "a")
+    _, r2 = job(tiny, "b", seed=9)
+    names = J.state_files(tiny["base"])
+    st = J.complete_state(tiny["base"], tiny["dir"] / "round0")
+    outs = {}
+    for mode in ("mean", "zero", "first"):
+        outs[mode] = tiny["dir"] / f"merged_m{mode}"
+        J.merge(tiny["tool"], outs[mode], names, st, [r1, r2], momentum=mode)
+    mean = files(outs["mean"])
+    ms = [n for n in names if n.endswith(".m.npy")]
+    assert len(ms) > 10
+    for mode in ("zero", "first"):
+        got = files(outs[mode])
+        assert all(got[n] == mean[n] for n in names if n not in ms), mode
+        for n in ms:
+            want = np.zeros_like(np.load(r1 / n)) if mode == "zero" else np.load(r1 / n)
+            assert np.array_equal(np.load(outs[mode] / n), want), (mode, n)
+
+
+def test_manifest_js_equals_python(tiny):
+    """A state's identity: the SHA-256 of its manifest (`NAME SIZE SHA256` per file), the same in llm_core.js."""
+    if node() is None:
+        pytest.skip("no Node")
+    names = J.state_files(tiny["base"])
+    script = tiny["dir"] / "manifest.js"
+    script.write_text(f"""
+const fs = require("fs"), core = require({json.dumps(str(ROOT / "crowd/static/llm_core.js"))});
+const d = {json.dumps(str(tiny["base"]))};
+const m = new Map({json.dumps(names)}.map(n => [n, new Uint8Array(fs.readFileSync(d + "/" + n))]));
+(async () => {{ process.stdout.write(await core.manifest(m) + "SHA " + await core.manifestSha(m) + "\\n"); }})();
+""")
+    out = subprocess.run([node(), str(script)], check=True, capture_output=True, text=True).stdout
+    assert out == J.manifest(tiny["base"], names) + f"SHA {J.manifest_sha(tiny['base'], names)}\n"
+
+
 def test_check(tiny):
     _, r1 = job(tiny, "a")
     names = J.state_files(tiny["base"])
@@ -287,6 +324,31 @@ def test_end_to_end_full(tiny, tmp_path):
         assert "delta from round 0" in "".join(outs)            # round 1 came as a delta
         # the round's state is the merge of its accepted results, and the next round's downloads check out
         assert (tmp_path / "co" / "round_2.from_1.gz").exists()
+    finally:
+        httpd.shutdown()
+
+
+def test_end_to_end_zero_momentum(tiny, tmp_path):
+    """--momentum zero: the jobs' uploads leave the momentum out (their manifests name it), replay verifies the whole
+    result, and every round's state has zero momentum. A full-weight coordinator gives a browser's CPU no jobs."""
+    if node() is None:
+        pytest.skip("no Node")
+    co, httpd, url = coordinator(tiny, tmp_path, "--rounds", "2", "--verify", "1", "--momentum", "zero")
+    try:
+        cpu = urllib.request.urlopen(f"{url}/api/llm/job?worker=web&device=wasm-cpu").read().decode()
+        assert cpu.startswith("done 1") and "need a GPU" in cpu
+        outs = wait_done(co, [node_worker(url, "dave", tiny, tmp_path)])
+        assert co.done, outs
+        w = co.workers["dave"]
+        assert w["verified"] == 4 and w["rejected"] == 0 and w["device"] == "native-cpu", w
+        ms = [n for n in co.names if n.endswith(".m.npy")]
+        assert ms
+        for r in (1, 2):
+            assert all(not np.load(co.state(r) / n).any() for n in ms), r
+        assert "delta from round 0" in outs[0]
+        st = json.loads(urllib.request.urlopen(f"{url}/api/llm/status").read())
+        assert st["momentum"] == "zero" and st["traffic"]["upload_n"] == 4
+        assert st["history"][1]["traffic"]["upload_mean"] > 0
     finally:
         httpd.shutdown()
 
