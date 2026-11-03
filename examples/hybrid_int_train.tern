@@ -560,12 +560,18 @@ fn load_w8(path, rows) -> tensor[int8, 2] {
     let r0 = 0
     while r0 < rows {
         let r1 = min(rows, r0 + step)
-        let b = transpose(reshape(tensor_of(read_bytes_at(path, hl + 2 * cols * r0, 2 * cols * (r1 - r0))), [-1, 2]))
-        let v = b[0] + b[1] * 256
-        assign(W[r0..r1], reshape(cast(rshr(where(ge(v, 32768), v - 65536, v), 8), "int8"), [r1 - r0, cols]))
+        w8_rows(path, hl, W, r0, r1)
         r0 = r1
     }
     return W
+}
+# rows r0..r1 of load_w8 (a function per chunk: under WebAssembly a collection waits for a tern function's entry, and a
+# loop of builtins alone would grow the heap by every chunk's garbage)
+fn w8_rows(path, hl, W: tensor[int8, 2], r0, r1) {
+    let cols = shape(W)[1]
+    let b = transpose(reshape(tensor_of(read_bytes_at(path, hl + 2 * cols * r0, 2 * cols * (r1 - r0))), [-1, 2]))
+    let v = b[0] + b[1] * 256
+    assign(W[r0..r1], reshape(cast(rshr(where(ge(v, 32768), v - 65536, v), 8), "int8"), [r1 - r0, cols]))
 }
 # (the copies go by chunks of 4 MB on the CPU path: no tensor of E's size in memory at a checkpoint)
 let COPY_CHUNK = 4194304
@@ -580,10 +586,11 @@ fn copy_file(src, dst) {
     while off < n {
         let k = n - off
         if k > COPY_CHUNK { k = COPY_CHUNK }
-        append_bytes(dst, read_bytes_at(src, off, k))
+        copy_chunk(src, dst, off, k)
         off = off + k
     }
 }
+fn copy_chunk(src, dst, off, k) { append_bytes(dst, read_bytes_at(src, off, k)) }   # (a function: as w8_rows)
 # dst: src's .npy header (an int16 master's) and zeros, the bytes save_tensor writes for int16 zeros of its shape
 fn npy_zeros_like(src, dst) {
     let n = file_size(src)
