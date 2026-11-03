@@ -26,16 +26,18 @@ GEN = next((p for p in (BUILD / "hybrid_int_gen", MAIN / "build" / "hybrid_int_g
 WDIR = ROOT / "runs" / "wsp" / "res" / "valwin"
 
 
-def windows(name, n, L):
+def windows(name, n, L, bos=False):
+    """The windows (bos: <|endoftext|> first, then L - 1 tokens: the start every real prompt has)."""
     a = np.memmap(DATA / "next-pile" / f"{name}.bin", dtype=np.uint32, mode="r")
     rng = np.random.default_rng(0)
     starts = np.sort(rng.integers(0, len(a) - L - 1, n))
     WDIR.mkdir(parents=True, exist_ok=True)
     out = []
     for i, s in enumerate(starts):
-        f = WDIR / f"{name}_{L}_{i}.npy"
+        f = WDIR / f"{'bos_' if bos else ''}{name}_{L}_{i}.npy"
         if not f.exists():
-            np.save(f, np.asarray(a[s:s + L], np.int64))
+            w = np.asarray(a[s:s + L], np.int64)
+            np.save(f, np.concatenate([[0], w[:L - 1]]) if bos else w)
         out.append(f)
     return out
 
@@ -58,12 +60,13 @@ def main():
     ap.add_argument("--windows", type=int, default=8)
     ap.add_argument("--len", type=int, default=512)
     ap.add_argument("--workers", type=int, default=3)
+    ap.add_argument("--bos", action="store_true", help="each window starts with <|endoftext|>")
     a = ap.parse_args()
     tag = re.sub(r"\W", "_", a.ckpt)[-60:]
     res = {}
     with cf.ThreadPoolExecutor(a.workers) as ex:
         for name in a.files.split(","):
-            fs = windows(name, a.windows, a.len)
+            fs = windows(name, a.windows, a.len, a.bos)
             sc = list(ex.map(lambda f: score(a.ckpt, f, tag), fs))
             res[name] = round(sum(s * n for s, n in sc) / sum(n for _, n in sc), 5)
     print(json.dumps({"ckpt": a.ckpt, "nll": res}))
