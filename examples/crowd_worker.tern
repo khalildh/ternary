@@ -1,0 +1,117 @@
+# A crowd-training volunteer (docs/crowd_training.md): asks the coordinator (crowd/server.py) for a job, downloads the
+# round's checkpoint, trains it for the job's local steps on its own batches (crowd_net.tern, exact integers: anyone
+# replaying the job gets the same bytes) and uploads the result; repeats until the coordinator says "done".
+# Every checkpoint is checked against the SHA-256 the coordinator gives with the job. With a torrent folder (a torrent
+# client fetching the rounds' magnets into it, docs/crowd_training.md "Sharing checkpoints by torrent") the worker
+# takes crowd_ckpt_R.txt from there when its hash matches, and falls back to HTTP otherwise.
+#
+#   uv run python -m tern.compiler examples/crowd_worker.tern -o build/crowd_worker
+#   build/crowd_worker http://HOST:8765 NAME [data] [max_jobs] [torrent_dir]   # data: data/evo_full (MNIST, int8)
+import http
+import sha256
+import crowd_net as C
+
+let a = args()
+if len(a) < 2 { panic("crowd_worker: SERVER NAME [data] [max_jobs]") }
+let SERVER = a[0]
+let NAME = a[1]
+let DATA = "data/evo_full"
+if len(a) > 2 { DATA = a[2] }
+let MAXJOBS = 0
+if len(a) > 3 { MAXJOBS = parse_int(a[3]) }
+let TDIR = ""
+if len(a) > 4 { TDIR = a[4] }
+
+let X = load_tensor(DATA + "/xtr.npy", "int8", 2)
+let Y = load_tensor(DATA + "/ytr.npy", "int64", 1)
+
+# the value of "key" in "key value" lines, or ""
+fn field(text: str, key: str) -> str {
+    for line in split(text, "\n") {
+        let w = split(line, " ")
+        if len(w) == 2 && w[0] == key { return w[1] }
+    }
+    return ""
+}
+
+fn fetch(url: str) -> Result[str, str] {
+    let r = http.request("GET", url, "", [], 60000)?
+    if r.status != 200 { return Err(format("{} {}: {}", r.status, r.reason, url)) }
+    return Ok(r.body)
+}
+
+let who = http.urlencode([("worker", NAME)])
+let ckpt_round = ""
+let ckpt = ""
+let jobs = 0
+let failures = 0
+while MAXJOBS == 0 || jobs < MAXJOBS {
+    let job = ""
+    match fetch(SERVER + "/api/job?" + who) {
+        Ok(t) => { job = t }
+        Err(e) => {
+            failures = failures + 1
+            if failures > 30 { panic("crowd_worker: coordinator unreachable: " + e) }
+            print("crowd_worker: " + e + "; retrying")
+            sleep_ms(2000)
+            continue
+        }
+    }
+    failures = 0
+    if field(job, "done") != "" {
+        print("crowd_worker: training is finished")
+        break
+    }
+    let wait = field(job, "wait")
+    if wait != "" {
+        sleep_ms(parse_int(wait))
+        continue
+    }
+    let r = field(job, "round")
+    if r != ckpt_round {
+        let want = field(job, "sha256")
+        let got = ""
+        if TDIR != "" {
+            match try_read_file(TDIR + "/crowd_ckpt_" + r + ".txt") {
+                Ok(t) => {
+                    if sha256.hex(t) == want {
+                        got = t
+                        print(format("crowd_worker: round {} checkpoint from the torrent folder", r))
+                    }
+                }
+                Err(_e) => {}
+            }
+        }
+        if got == "" {
+            match fetch(SERVER + field(job, "ckpt")) {
+                Ok(t) => { got = t }
+                Err(e) => {
+                    print("crowd_worker: " + e)
+                    sleep_ms(2000)
+                    continue
+                }
+            }
+            if want != "" && sha256.hex(got) != want {
+                print(format("crowd_worker: round {} checkpoint fails its SHA-256; retrying", r))
+                sleep_ms(2000)
+                continue
+            }
+        }
+        ckpt = got
+        ckpt_round = r
+    }
+    let cfg = C.text_config(ckpt)
+    let n = C.from_text(ckpt)
+    let t0 = clock_ns()
+    let loss = C.train(n, cfg, X, Y, C.job_from_text(job))
+    let ms = (clock_ns() - t0) / 1000000
+    let url = SERVER + "/api/result?" + http.urlencode([("worker", NAME), ("job", field(job, "job"))])
+    match http.request("POST", url, C.to_text(n, cfg), [("Content-Type", "text/plain")], 60000) {
+        Ok(resp) => {
+            print(format("crowd_worker: job {} round {} loss {} in {} ms: {}", field(job, "job"), r, loss, ms,
+                         resp.body))
+        }
+        Err(e) => { print("crowd_worker: upload failed: " + e) }
+    }
+    jobs = jobs + 1
+}

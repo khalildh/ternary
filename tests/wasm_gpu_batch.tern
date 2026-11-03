@@ -1,0 +1,122 @@
+# gpu kernel launches in GPU batches on WebGPU (tern/rt_wasm.c, tern/wasm_webgpu.js; tests/test_wasm.py
+# test_webgpu_batches): chains of launches inside a batch (device copies reused, no wait), views of a tensor beside the
+# whole tensor (copies that contain or partly overlap others), a tensor op reading a kernel's result inside a batch
+# (the read barrier) and one writing a tensor the kernels use (the write barrier), narrow views at odd offsets, a
+# kernel with more storage buffers than WebGPU guarantees (its packed module), launches outside batches. Integers
+# only, no subgroups: any WebGPU device runs it. The interpreter's output is the reference.
+
+gpu kernel axpb(x: buf[int64], y: buf[int64], a: int64, b: int64, n: uint32) group 64 {
+    let i = global_id()
+    if i < n { y[i] = x[i] * a + b }
+}
+
+gpu kernel inc8(x: buf[int8], d: int32, n: uint32) group 64 {
+    let i = global_id()
+    if i < n { x[i] = int8(int32(x[i]) + d) }
+}
+
+gpu kernel mix32(a: buf[int32], b: buf[int16], o: buf[int64], n: uint32) group 64 {
+    let i = global_id()
+    if i < n { o[i] = int64(a[i]) * 70000 + int64(b[i]) }
+}
+
+# ten buffers (more storage bindings than WebGPU guarantees: its NAME#pk module where the device takes fewer)
+gpu kernel wide10(a0: buf[int64], a1: buf[int32], a2: buf[int16], a3: buf[int8], a4: buf[int64], a5: buf[int32],
+                  o0: buf[int64], o1: buf[int32], o2: buf[int64], o3: buf[int8], k: int64, n: uint32) group 64 {
+    let i = global_id()
+    if i < n {
+        let s = a0[i] + int64(a1[i]) * 3 + int64(a2[i]) * 5 + int64(a3[i]) * 7 + a4[i] * 11 + int64(a5[i]) * 13
+        o0[i] = s + k
+        o1[i] = int32(bit_and(s, 2147483647))
+        o2[i] = o2[i] + s
+        o3[i] = int8(bit_and(s, 127))
+    }
+}
+
+fn ints64(n: int, seed: int) -> tensor[int64, 1] {
+    let l: list[int] = []
+    let x = seed
+    for i in 0..n {
+        x = (x * 1103515245 + 12345) % 2147483648
+        push(l, x % 2001 - 1000)
+    }
+    return tensor(l, "int64")
+}
+
+fn total(t: tensor[int64, 1]) -> int {
+    let s = 0
+    for v in to_ints(t) { s = s + v }
+    return s
+}
+
+let n = 1000
+let g = 16
+let x = ints64(n, 7)
+let y = zeros("int64", [n])
+
+# a chain in one batch: every launch reads the one before's result from its device copy
+gpu_batch_begin()
+for r in 0..6 {
+    launch(axpb, g, x, y, 3, r, n)
+    launch(axpb, g, y, x, -1, 2 * r + 1, n)
+}
+gpu_batch_end()
+print("chain", total(x), total(y), x[0], y[n - 1])
+
+# views: the upper half (a copy of its own), then the whole tensor (partly overlapping it: copies back, again), then
+# the lower half (inside the whole's copy, at an offset)
+gpu_batch_begin()
+let hi = y[500..1000]
+let lo = y[0..500]
+launch(axpb, 8, x[500..1000], hi, 2, 1, 500)
+launch(axpb, g, y, x, 1, 0, n)
+launch(axpb, 8, x[0..500], lo, 5, -3, 500)
+launch(axpb, g, y, y, 1, 1, n)
+gpu_batch_end()
+print("views", total(x), total(y), y[499], y[500])
+
+# the read barrier: a tensor op reading a kernel's result inside the batch; the write barrier: one writing a tensor
+# the kernels then read again
+gpu_batch_begin()
+launch(axpb, g, x, y, 2, 0, n)
+let mid = total(y)
+assign(x, 5)
+launch(axpb, g, x, y, 1, mid % 1000, n)
+gpu_batch_end()
+print("barriers", mid, total(y), y[3])
+
+# narrow buffers and views at odd offsets (int8: a view starting at element 3)
+let b8 = cast(ints64(n, 9), "int8")
+let w32 = cast(ints64(n, 11), "int32")
+let w16 = cast(ints64(n, 13), "int16")
+let o = zeros("int64", [n])
+gpu_batch_begin()
+launch(inc8, g, b8, 3, n)
+launch(inc8, 1, b8[3..40], -100, 37)
+launch(mix32, g, w32, w16, o, n)
+launch(inc8, g, b8, 1, n)
+gpu_batch_end()
+print("narrow", total(cast(b8, "int64")), total(o), b8[2], b8[3], b8[39], b8[40])
+
+# ten buffers, in a batch and outside one
+let a1 = cast(ints64(n, 17), "int32")
+let a2 = cast(ints64(n, 19), "int16")
+let a3 = cast(ints64(n, 23), "int8")
+let a4 = ints64(n, 29)
+let a5 = cast(ints64(n, 31), "int32")
+let o0 = zeros("int64", [n])
+let o1 = zeros("int32", [n])
+let o2 = ints64(n, 37)
+let o3 = zeros("int8", [n])
+gpu_batch_begin()
+launch(wide10, g, x, a1, a2, a3, a4, a5, o0, o1, o2, o3, 9, n)
+launch(wide10, g, o0, o1, a2, o3, o2, a5, x, a1, o2, a3, -4, n)
+gpu_batch_end()
+launch(wide10, g, x, a1, a2, a3, a4, a5, o0, o1, o2, o3, 1, n)
+print("wide", total(o0), total(cast(o1, "int64")), total(o2), total(cast(o3, "int64")), total(x))
+
+# outside a batch: each launch's results are back when it returns
+launch(axpb, g, o2, y, 1, 2, n)
+print("single", y[0], total(y))
+launch(inc8, g, b8, 5, n)
+print("single8", b8[0], b8[n - 1])

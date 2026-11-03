@@ -161,6 +161,11 @@ static void *task_main(void *arg) {
 // The 9th and 10th arguments arrive on the stack. spec = {nargs, copy descriptor of each argument}.
 task_t *rt_spawn(int64_t a0, int64_t a1, int64_t a2, int64_t a3, int64_t a4, int64_t a5, int64_t a6, int64_t a7,
                  int64_t closure, const int64_t *spec) {
+#if defined(__wasm__)
+    (void)a0, (void)a1, (void)a2, (void)a3, (void)a4, (void)a5, (void)a6, (void)a7, (void)closure, (void)spec;
+    rt_error("spawn: tasks are not supported in WebAssembly (one thread, docs/wasm.md)");
+    return NULL;
+#endif
     int64_t args[8] = {a0, a1, a2, a3, a4, a5, a6, a7};
     int n = (int)spec[0];
     task_t *t = rt_alloc(sizeof *t);

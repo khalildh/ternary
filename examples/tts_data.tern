@@ -1,0 +1,170 @@
+# The voice's distilled corpus and the student's inputs (docs/tts.md). A corpus directory is what
+# `python -m tts.teacher distill` writes: tok / dur / logd per token, voi per utterance, feat (frames x 20, Q8) per
+# frame, utok / ufr the utterances' offsets into tokens / frames. The input builders here are shared by training
+# (examples/tts_train.tern) and synthesis (examples/tts_say.tern).
+#
+# Frame net inputs (per frame): table slots (rows of T) for the 7 symbols at token offsets -3..3 (row 128 k + id),
+# the voice (896 + v), the phase bucket (898 + q / 16), the phone length (914 + min(n, 15)) and the utterance
+# progress (930 + 16 f / F); dense int8 features: 2 phase - 1, sin / cos of pi phase and of 2 pi phase,
+# log1p(n) / log1p(200) (PiVo's four timing signals and two more), progress, a constant.
+# Duration net inputs (per token): the same 7 symbol slots, the voice, the token's index from the start and from
+# the end (min 15), its progress bucket; dense: progress, a constant.
+
+let K_SLOTS = 11
+let R_ROWS = 946
+let DF = 8
+let CTX = 3
+let MAXF = 200                       # PiVo's max frames per token
+
+type Corpus = { tok: tensor[int64, 1], voi: tensor[int64, 1], dur: tensor[int64, 1], logd: tensor[int64, 1],
+                feat: tensor[int16, 2], utok: tensor[int64, 1], ufr: tensor[int64, 1],
+                tstart: tensor[int64, 1], tutt: tensor[int64, 1], ftok: tensor[int64, 1], phones: tensor[int64, 1] }
+
+fn _table(kind) -> tensor[int64, 1] {
+    let pi = 3.141592653589793
+    let n = 256
+    if kind == 4 { n = MAXF + 1 }
+    let v = ints_zeros(n)
+    for q in 0..n {
+        let f = (float(q) + 0.5) / 256.0
+        let x = 0.0
+        if kind == 0 { x = sin(pi * f) }
+        if kind == 1 { x = cos(pi * f) }
+        if kind == 2 { x = sin(2.0 * pi * f) }
+        if kind == 3 { x = cos(2.0 * pi * f) }
+        if kind == 4 { x = log(1.0 + float(q)) / log(1.0 + float(MAXF)) }
+        v[q] = int(127.0 * x)
+    }
+    return tensor_of(v)
+}
+let SIN1 = _table(0)
+let COS1 = _table(1)
+let SIN2 = _table(2)
+let COS2 = _table(3)
+let LOGN = _table(4)
+
+# per-token / per-frame indexes derived from the offsets
+fn index(tok: tensor[int64, 1], voi: tensor[int64, 1], dur: tensor[int64, 1], logd: tensor[int64, 1],
+         feat: tensor[int16, 2], utok: tensor[int64, 1], ufr: tensor[int64, 1]) -> Corpus {
+    let NT = len(tok)
+    let U = len(voi)
+    let d = to_ints(dur)
+    let ut = to_ints(utok)
+    let st = ints_zeros(NT)
+    let tu = ints_zeros(NT)
+    let nf = 0
+    for t in 0..NT {
+        st[t] = nf
+        nf = nf + d[t]
+    }
+    for u in 0..U {
+        for t in ut[u]..ut[u + 1] { tu[t] = u }
+    }
+    let ft = ints_zeros(nf)
+    for t in 0..NT {
+        for f in st[t]..st[t] + d[t] { ft[f] = t }
+    }
+    if nf != len(feat) { panic(format("tts: {} frames by the durations, {} features", nf, len(feat))) }
+    let tk = to_ints(tok)
+    let ph = []
+    for t in 0..NT {
+        if tk[t] >= 3 { push(ph, t) }
+    }
+    let phv = ints_zeros(len(ph))
+    for i in 0..len(ph) { phv[i] = ph[i] }
+    return Corpus { tok: tok, voi: voi, dur: dur, logd: logd, feat: feat, utok: utok, ufr: ufr, tstart: tensor_of(st),
+                    tutt: tensor_of(tu), ftok: tensor_of(ft), phones: tensor_of(phv) }
+}
+
+fn load(dir: str) -> Corpus {
+    return index(load_tensor(dir + "/tok.npy", "int64", 1), load_tensor(dir + "/voi.npy", "int64", 1),
+                 load_tensor(dir + "/dur.npy", "int64", 1), cast(load_tensor(dir + "/logd.npy", "int16", 1), "int64"),
+                 load_tensor(dir + "/feat.npy", "int16", 2), load_tensor(dir + "/utok.npy", "int64", 1),
+                 load_tensor(dir + "/ufr.npy", "int64", 1))
+}
+
+fn frames(c: Corpus) -> int { return len(c.ftok) }
+
+# the symbol slots around tokens t (B): row 128 k + id of token t + k - CTX, <pad> (0) outside its utterance
+fn _symbol_slots(c: Corpus, idx: tensor[int64, 2], t: tensor[int64, 1], ts: tensor[int64, 1], te: tensor[int64, 1]) {
+    let it = transpose(idx)
+    let NT = len(c.tok)
+    for k in 0..2 * CTX + 1 {
+        let j = t + (k - CTX)
+        let ok = cast(ge(j, ts) * lt(j, te), "int64")
+        let s = take(c.tok, clamp(j, 0, NT - 1)) * ok
+        assign(it[k], s + 128 * k)
+    }
+}
+
+# inputs of frames b (B): (idx, w, F)
+fn frame_inputs(c: Corpus, b: tensor[int64, 1]) -> (tensor[int64, 2], tensor[int64, 2], tensor[int8, 2]) {
+    let B = len(b)
+    let t = take(c.ftok, b)
+    let u = take(c.tutt, t)
+    let idx = zeros("int64", [B, K_SLOTS])
+    _symbol_slots(c, idx, t, take(c.utok, u), take(c.utok, u + 1))
+    let pos = b - take(c.tstart, t)
+    let n = max(take(c.dur, t), 1)
+    let q = floordiv((pos * 2 + 1) * 128, n)
+    let f0 = take(c.ufr, u)
+    let nfr = take(c.ufr, u + 1) - f0
+    let pr = floordiv((b - f0) * 256, nfr)                 # 0..255
+    let it = transpose(idx)
+    assign(it[7], take(c.voi, u) + 896)
+    assign(it[8], floordiv(q, 16) + 898)
+    assign(it[9], min(n, 15) + 914)
+    assign(it[10], floordiv(pr, 16) + 930)
+    let fx = zeros("int64", [B, DF])
+    let Ft = transpose(fx)
+    assign(Ft[0], floordiv((pos * 2 + 1 - n) * 127, n))
+    assign(Ft[1], take(SIN1, q))
+    assign(Ft[2], take(COS1, q))
+    assign(Ft[3], take(SIN2, q))
+    assign(Ft[4], take(COS2, q))
+    assign(Ft[5], take(LOGN, min(n, MAXF)))
+    assign(Ft[6], pr - 128)
+    assign(Ft[7], zeros("int64", [B]) + 127)
+    return (idx, zeros("int64", [B, K_SLOTS]) + 64, cast(fx, "int8"))
+}
+
+fn frame_targets(c: Corpus, b: tensor[int64, 1]) -> tensor[int64, 2] { return cast(take(c.feat, b), "int64") }
+
+# inputs of tokens t (B)
+fn token_inputs(c: Corpus, t: tensor[int64, 1]) -> (tensor[int64, 2], tensor[int64, 2], tensor[int8, 2]) {
+    let B = len(t)
+    let u = take(c.tutt, t)
+    let ts = take(c.utok, u)
+    let te = take(c.utok, u + 1)
+    let idx = zeros("int64", [B, K_SLOTS])
+    _symbol_slots(c, idx, t, ts, te)
+    let i = t - ts
+    let pr = floordiv(i * 256, te - ts)
+    let it = transpose(idx)
+    assign(it[7], take(c.voi, u) + 896)
+    assign(it[8], min(i, 15) + 898)
+    assign(it[9], min(te - 1 - t, 15) + 914)
+    assign(it[10], floordiv(pr, 16) + 930)
+    let fx = zeros("int64", [B, DF])
+    let Ft = transpose(fx)
+    assign(Ft[6], pr - 128)
+    assign(Ft[7], zeros("int64", [B]) + 127)
+    return (idx, zeros("int64", [B, K_SLOTS]) + 64, cast(fx, "int8"))
+}
+
+fn token_targets(c: Corpus, t: tensor[int64, 1]) -> tensor[int64, 2] { return reshape(take(c.logd, t), [len(t), 1]) }
+
+# frames of PiVo's rule from a log1p duration (Q8): round(expm1(x)) clipped to 0..200; at least 1 for a phone
+# (id >= 10), 0 for <pad> <bos> <eos>. EXPM1[x] for x in Q8 up to log1p(200) (1357).
+fn _expm1_table() -> tensor[int64, 1] {
+    let v = ints_zeros(1358)
+    for x in 0..1358 { v[x] = min(int(exp(float(x) / 256.0) - 1.0), MAXF) }
+    return tensor_of(v)
+}
+let EXPM1 = _expm1_table()
+
+fn frames_of(logd: tensor[int64, 1], tok: tensor[int64, 1]) -> tensor[int64, 1] {
+    let d = take(EXPM1, clamp(logd, 0, 1357))
+    d = max(d, cast(ge(tok, 10), "int64"))
+    return d * cast(gt(tok, 2), "int64")
+}

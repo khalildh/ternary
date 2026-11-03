@@ -1224,6 +1224,7 @@ gpu kernel attn_v(P: buf[uint16], KN: buf[int8], SKV: buf[int64], O: buf[int32],
                   L: uint32, WB: buf[int64], wo: uint32) group 128 {
     let Ap = shared("float16", 1280)                   # per simdgroup: 8 (i) x 40 (j)
     let Bt = shared("float16", 2304)                   # 32 (j) x 72 (d)
+    let NPm = shared("uint32", 4)                      # the simdgroups' bit lengths (np)
     let cs = mats("float32", 8)
     let am = mats("float16", 1)
     let bm = mats("float16", 8)
@@ -1280,7 +1281,13 @@ gpu kernel attn_v(P: buf[uint16], KN: buf[int8], SKV: buf[int64], O: buf[int32],
             av[q] = v
             m = max(m, mag(v))
         }
+        # the pieces' count np over the threadgroup's 4 simdgroups (more pieces than a simdgroup's own values need sum to
+        # the same integers), so the loop below runs alike in every thread: WebGPU's WGSL has no simdgroup barrier, and
+        # its threadgroup barrier must be in uniform control flow (docs/wasm.md "Training on WebGPU")
         m = simd_max(m)
+        if lane == 0 { NPm[sg] = m }
+        barrier()
+        m = max(max(NPm[0], NPm[1]), max(NPm[2], NPm[3]))
         let np = floordiv(m + 10, 11)
         barrier()
         for p in uint32(0)..np {
