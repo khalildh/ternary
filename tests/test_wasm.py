@@ -11,6 +11,7 @@ from the compiler's ARM64 assembly to C (tern/wasm.py) and linked with it, run u
 Skipped without the toolchain (tern/wasm.py `available`: Emscripten, SIMDe headers, Node 24+).
 """
 
+import os
 import subprocess
 
 import pytest
@@ -263,7 +264,8 @@ window.runIt = async (useGpu, env) => {{
     script.write_text(f"""
 const {{ chromium }} = require('playwright');
 (async () => {{
-  const b = await chromium.launch({{args: {json.dumps(CHROMIUM_WEBGPU)}}});
+  const b = await chromium.launch({{args: {json.dumps(CHROMIUM_WEBGPU)}, timeout: 120000,
+                                    executablePath: {json.dumps(os.environ.get("TERN_CHROMIUM") or None)} || undefined}});
   const p = await b.newPage();
   await p.goto('http://127.0.0.1:{port}/page.html');
   const out = [];

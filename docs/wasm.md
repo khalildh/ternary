@@ -199,11 +199,13 @@ Results are exact on every device. WGSL has no 64-bit integers, so they are buil
 ### `gpu kernel`s
 
 `tern/wasm.py` compiles a program's kernels to WGSL, one module per kernel (`gpuk_wgsl.py`, beside
-`gpuk_msl.py` / `gpuk_ptx.py`). `launch` copies each buffer to the GPU and copies back the ones the kernel writes.
-Buffers can't be shared with the CPU, unlike Metal's.
+`gpuk_msl.py` / `gpuk_ptx.py`). Buffers can't be shared with the CPU, unlike Metal's: a launch's tensors get device
+copies, and a launch outside a GPU batch copies back the ones the kernel writes before it returns; inside a batch the
+copies stay on the GPU until its end (below, "Training on WebGPU").
 - **64-bit integers** are `vec2<u32>` (low, high). Every operation is a function of the prelude: wrapping + − *,
   mulhi, shifts, divisions with the kernels' rules, compares, clz, and conversions.
-- **Floats are exact on every device: the GPU's float unit is never used.**
+- **Floats are exact on every device: the GPU's float unit is never used** for the kernels' float arithmetic (the
+  simdgroup matrices' integers excepted, below).
   - A float32 value is its bits (u32). + − × ÷, `sqrt`, conversions, float16 rounding, compares and min / max are
     integer arithmetic: the `sf_*` functions of the WGSL prelude, after Berkeley SoftFloat 3's float32 routines.
   - The results are IEEE 754 binary32 with round to nearest even and subnormals, the same bits as the interpreter's
@@ -226,9 +228,18 @@ Buffers can't be shared with the CPU, unlike Metal's.
     - the estimate-and-correct ÷ and `sqrt` are about 1.7× faster than the bit-by-bit loops alone. Unpacking,
       rounding and packing now dominate.
     - Real GPUs aren't measured. Integer kernels don't pay any of this.
-- **`simdgroup` matrices** (`mat_*`) are emulated in integers. Each thread holds the whole 8×8 matrix as i32 and
-  computes the product. The matrix exactness rule (integer elements, every partial sum within 2^24) makes that the
-  float accumulators' result. `simdgroup_barrier` becomes `workgroupBarrier`.
+- **`simdgroup` matrices** (`mat_*`) rely on the matrix exactness rule (integer elements, every partial sum within
+  2^24, checked by the simulation), so any exact arithmetic gives the float accumulators' result.
+  - On a device with 32-lane subgroups a kernel's mats arrays take roles: one used only as the first operand of
+    products holds each lane's row of its matrices, one used only as the second the lane's two columns, the others
+    the lane's two elements (Metal's layout). A product is then 16 f32 multiply-adds per lane and no shuffle (an
+    operand in another form is gathered by `subgroupShuffle`), and loads read the role's elements from memory, 8
+    halves as 4 words. f32 arithmetic is exact here: the values are integers below 2^24, and WGSL rounds f32 + and ×
+    correctly (so contraction or reordering change nothing). Loops over matrices with constant bounds are unrolled,
+    which keeps the arrays in registers.
+  - Elsewhere (SwiftShader) each thread holds the whole 8×8 matrix as i32 and computes the product: a module
+    `NAME#nosg`, for kernels with no other subgroup operation.
+  - `simdgroup_barrier` becomes `workgroupBarrier`.
 - **32-bit signed arithmetic** is done on u32 bits, so + − × and shifts wrap. A constant i32 expression that overflows
   would be a compile error in WGSL.
 - **Narrow buffers** (int8, uint8, int16, uint16, float16) are arrays of u32 words. A store is an atomic and / or on
@@ -262,17 +273,17 @@ Buffers can't be shared with the CPU, unlike Metal's.
     float16 arithmetic and conversions, NaNs and signed zeros, narrow and float16 buffers, atomics, shared and local
     arrays, matrices, and 2-D and 3-D groups.
     - A `simd_*` kernel's launch is checked to fail on SwiftShader's 4-lane subgroups, and that program is then
-      checked without it. On a 32-lane device the kernel runs. That case is untested here.
+      checked without it. On a 32-lane device the kernel runs: the trainer's kernels on the M4 Pro ("Training on
+      WebGPU").
+  - `test_webgpu_batches`: `tests/wasm_gpu_batch.tern` (batches; below) prints the interpreter's output, with and
+    without residency and packed modules.
   - `/train` in Chromium trained jobs on WebGPU, and the coordinator verified them by native replay
     (`tests/test_crowd.py`).
-- **Not measured: speed on a real GPU.** This container has none, and SwiftShader runs on the CPU.
-  - Each product or launch allocates its buffers and copies its operands, which is overhead on top of the GPU's
-    work.
-  - For the crowd's small model the CPU kernels are about as fast. The GPU pays off for large products (the language
-    model's).
+- **Speed on a real GPU**: the LLM trainer's, below. For the crowd's small model the CPU kernels are about as fast.
 
 What isn't done:
-- **Float matmuls and the trainer's GPU batches** (`rt_gpu_batch.m`) have no WebGPU path.
+- **Float matmuls and the tensor trainer's GPU batches** (`rt_gpu_batch.m`, the `tgpu_*` entries) have no WebGPU
+  path; `gpu kernel` launches batch (below).
 - **Fast floats.** An inexact mode on the device's float unit, for kernels that don't need exact results, isn't
   offered.
 - **Matrix units** aren't used: WGSL has none in core.
@@ -360,13 +371,94 @@ simulation defines them; Metal, CUDA and the CPU path are checked against it).
     `NAME#pk` whose buffers of one WGSL type and access share a binding at element offsets passed with the scalars;
     the host copies the members in and out of the packed buffer around the dispatch (GPU-side copies).
   - *Matrices.* The simdgroup matrices were emulated with every lane holding the whole 8 × 8 matrix and computing
-    the whole product: 32 times the work, and 64 registers per matrix. On a device with 32-lane subgroups each lane
-    now holds its own two elements (Metal's layout), and a product gathers its row of A and two columns of B by
-    `subgroupShuffle`: 12 shuffles and 16 multiply-adds per lane. The whole-matrix emulation stays as `NAME#nosg` for
-    devices without 32-lane subgroups (SwiftShader).
+    the whole product: 32 times the work, and 64 registers per matrix. On a device with 32-lane subgroups the mats
+    arrays now take roles (the A operands' rows, the B operands' columns, the accumulators' two elements per lane,
+    exact f32 arithmetic on integers: "`gpu kernel`s" above), and their loops are unrolled. `immh` at the qkv shape
+    (256 × 2304 × 768) on the M4 Pro: 1.6 ms with each lane's two elements and shuffles, 0.69 ms with roles and
+    unrolling (657 G multiply-adds/s; Metal's matrix units: ~3000). The whole-matrix emulation stays as `NAME#nosg`
+    for devices without 32-lane subgroups (SwiftShader).
+  - *Grids.* WebGPU takes at most 65535 workgroups per axis and the E kernels launch 177147: the host dispatches the
+    grid flattened and each kernel rebuilds `group_id` / `grid_groups` / `global_id` from the extents passed with its
+    scalars (CUDA's runtime flattens its grids too).
+  - *Aliased buffers.* WebGPU takes no buffer bound read-only and writable in one dispatch, nor two overlapping
+    writable bindings; the trainer passes one dummy tensor for several unused outputs. A read-only binding of a copy
+    another binding writes reads a scratch copy; a second writable binding over the same bytes writes a scratch copy
+    whose changed words are merged back after the dispatch.
+  - *A generator bug* fixed on the way: a narrow store `x[i] = f(x[i])` cleared the element's bits before reading it.
 - **What a device needs.** 32-lane subgroups (the kernels' `simd_*` operations: Apple, NVIDIA, Intel Xe in SIMD32,
   AMD in wave32; SwiftShader's are 4), so the trainer's step runs on real GPUs, and the tests on SwiftShader cover
   the batch machinery with kernels without subgroup operations.
+- **Memory.** The CPU path of a full-weight next6-l8 job doesn't fit WebAssembly at all: under Node with a 12 GB heap
+  it runs out of memory loading the state (the collector runs only at tern safepoints, so a run of tensor ops over
+  E's 136M entries holds all their temporaries; natively the job peaks at ~15 GB). The GPU path needs a 12 GB heap
+  (`TERN_WASM_HEAP_MB=12288`; 6 GB runs out in `is_trit_mat` over E at load) and keeps ~4 GB of device copies on the
+  GPU.
+
+### Results
+
+All on the M4 Pro (Apple GPU, Metal), headless Chrome 156 (`--headless=new`: WebGPU on the Mac's GPU, 32-lane
+subgroups, 10 storage buffers per stage), the machine shared with other agents' jobs.
+
+**Bit identity.**
+- `tests/test_hybrid_int.py`'s small model (3 steps) and its d768-F80 model (2 steps), `steps DIR S`: the step lines
+  and every state file (79/79, 45/45) equal to the native CPU run's, with device copies dropped at each batch's end,
+  kept across batches (`TERN_GPU_RESIDENT=1`), and every kernel on its packed module (`TERN_WEBGPU_PACK=1`).
+- next6-l8, a crowd job (full weights, seq 256, batch 1, `etrit=1 mixed=4 dlen=128 ...`): 3 steps, all 437 files of
+  the checkpoint byte for byte the native CPU run's (train 3.801708735251913, val 1.5882440515466638, vald
+  3.17543575235082, as natively); 16 steps (32 windows), 437/437 the native Metal run's (which equals the CPU's: the
+  3-step checkpoints of the two are identical).
+- `tests/wasm_gpu_batch.tern` on Metal and on SwiftShader, four modes: the interpreter's output.
+
+**Speed** (next6-l8, the 16-step job; per step at seq 256, batch 1):
+
+| | ms / step | tokens / s |
+|---|---:|---:|
+| WebAssembly, CPU (Node, 12 GB heap) | runs out of memory | — (PR #209's LoRA job: ~4× native) |
+| native, CPU, 2 threads | ~10,000 | ~25 |
+| **WebGPU in Chrome, `TERN_GPU_RESIDENT=1`** | **~330** between batch ends; the trainer's own figure 517 tokens/s | **~520-770** |
+| native, Metal | ~90 | ~2800 (the trainer's figure) |
+
+So a browser on this GPU trains ~20-30× faster than native CPU training and at ~1/4-1/5 of native Metal. Per step,
+the GPU is busy ~300 of the ~330 ms (encoding overlaps it; the transfers are ~1 MB a step once the state is
+resident; the first step uploads 3.9 GB, the checkpoint at the end downloads 2.7 GB). Where the GPU time goes
+(timestamps per dispatch, `ternGPU.prof`): `immh` 51%, `attn_r` 11%, `attn_s` 5%, `dw_conv` 4.5%, `etrit_row` 4%,
+`rule16` / `rule16m` 8%, the rest < 2.5% each.
+
+**What remains** (all on the GPU now; nothing of the step runs on the CPU but the data and the tern code between
+batches):
+- `immh` at ~1/5 of Metal's matrix units: no matrix units in core WGSL (Chrome's experimental subgroup matrices
+  would be the way), and every operand is read from device memory (no shared-memory tiling in the kernel).
+- int64 arithmetic is emulated (two u32): `attn_r`, `dw_conv`, the rule and `etrit_row` pay it.
+- The first step's upload (3.9 GB through `writeBuffer`, ~0.5 s here) and the checkpoint's download.
+
+### Running it
+
+`scripts/webgpu_train/`: `serve.py` serves a job (the web build, the state, the job's data, the kernels' WGSL from
+this checkout, the native checkpoint's hashes) and `index.html` runs it on the browser's GPU and compares the result
+file by file; `headless.js` drives it in headless Chrome.
+
+```sh
+# the web build (30 min single-core at -O1, ~5 GB of RAM; take runs/wasm_build.lock first on the shared Mac)
+TERN_WASM_OPT=-O1 TERN_WASM_HEAP_MB=12288 uv run python -m tern.wasm examples/hybrid_int_train.tern --web -o build/webgpu/hybrid_int_train.js
+# a job's data (the crowd tool) and the native reference (Metal; or TERN_DEVICE=cpu)
+crowd_llm_tool jobdata data/next-pile2c/train.bin build/job32 32 256 9 data/next-pile2c/valid_chat.bin 256
+TERN_DEVICE=gpu hybrid_int_train train build/ref from=runs/next6-l8/step_03973 from_opt=1 data=build/job32 \
+    starts=build/job32/starts.npy batch=1 seq=256 tokens=4096 sched=wsd warmup_tokens=0 ckpt_every=16 eval_tokens=256 \
+    resume_dir=0 seed=1 etrit=1 mixed=4 dlen=128 dblock=16 mask_id=8 lr=26843
+uv run python scripts/webgpu_train/serve.py --build build/webgpu --state runs/next6-l8/step_03973 --job build/job32 \
+    --steps 16 --ref build/ref/step_00016 [--host 0.0.0.0]
+node scripts/webgpu_train/headless.js http://127.0.0.1:8790/     # or open the URL in Chrome
+```
+
+**On another machine** (the RTX 2080 Super under Windows, an M4 Pro): serve from the Mac with `--host 0.0.0.0` and
+open `http://MAC_IP:8790/` in Chrome started with
+`chrome.exe --unsafely-treat-insecure-origin-as-secure=http://MAC_IP:8790 --user-data-dir=C:\tmp\chrome-webgpu`
+(WebGPU and SharedArrayBuffer need a secure context; the flag makes that origin one), then press "run 16 steps". The
+page shows the adapter (it needs subgroups of 32: NVIDIA's are), the steady ms per step and tokens/s, the trainer's
+lines, and "checkpoint vs native: 437 / 437 files identical". Memory: here the headless Chrome's processes peaked at
+~10 GB resident (the WebAssembly heap, the state and the result in its in-memory files, and, on this unified-memory
+Mac, the GPU buffers); the device copies are ~4 GB (the first step uploads 3.9 GB), so a GPU with 8 GB holds them.
+Chrome 137+ (JSPI).
 
 ## Running the tests
 
