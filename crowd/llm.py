@@ -313,7 +313,7 @@ class LLMCoordinator:
             self.uploads = getattr(self, "uploads", 0) + 1
             path = self.dir / "results" / f"{jid}_{self.uploads}"
             round_dir = self.state(self.round)
-        reason, h = None, None
+        reason, h, t_in = None, None, time.time()
         try:
             names, man = apply_delta(gzip.decompress(body), round_dir, path)
             got = J.manifest(path, names)
@@ -340,7 +340,7 @@ class LLMCoordinator:
                       any(hh != h for _, hh in others))
             if reason is None:
                 j["results"][name] = (h, path)
-        verified = False
+        verified, t_ck = False, time.time() - t_in
         if reason is None and replay:
             ref = self.replay(j)
             if J.manifest_sha(ref, self.names) != h:
@@ -379,7 +379,9 @@ class LLMCoordinator:
                 w["verified"] += 1
             if j["accepted"] is None or (verified and not j["verified"]):
                 j["accepted"], j["accepted_by"], j["verified"] = path, name, verified
-            self.log(f"{name}: job {jid} accepted{' (verified)' if verified else ''} sha256 {h[:12]}")
+            self.log(f"{name}: job {jid} accepted{' (verified)' if verified else ''} sha256 {h[:12]} "
+                     f"(upload {len(body) / 1e6:.1f} MB, its check {t_ck:.1f} s, with the replay "
+                     f"{time.time() - t_in:.1f} s)")
             ready = all(jj["accepted"] is not None for jj in self.jobs)
             if ready and not self.merging:
                 self.merging = True
@@ -390,7 +392,7 @@ class LLMCoordinator:
         r = self.round
         acc = [j for j in self.jobs if j["accepted"] is not None]
         try:
-            nxt = self.state(r + 1)
+            nxt, t0 = self.state(r + 1), time.time()
             if nxt.exists():
                 shutil.rmtree(nxt)
             out = J.merge(self.tool, nxt, self.names, self.state(r), [j["accepted"] for j in acc],
@@ -400,7 +402,11 @@ class LLMCoordinator:
                 for f in self.state_names:      # (the run's files beside the step dir's)
                     if not (nxt / f).exists() and (self.state(r) / f).exists():
                         J.link_or_copy(self.state(r) / f, nxt / f)
+            t1 = time.time()
             self.publish(r + 1)
+            pb = self.published[r + 1]
+            self.log(f"round {r + 1} published in {time.time() - t1:.1f} s (the merge {t1 - t0:.1f} s): "
+                     f"{pb['gz_bytes'] / 1e6:.1f} MB whole, {pb.get('delta_gz_bytes', 0) / 1e6:.1f} MB as a delta")
             with self.lock:
                 self.round = r + 1
             ups = [j.get("up_bytes", 0) for j in acc]
