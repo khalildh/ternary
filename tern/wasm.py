@@ -33,7 +33,10 @@ CACHE = Path(os.environ.get("TERN_RUNTIME_CACHE", Path(tempfile.gettempdir()) / 
 RUNTIME = ["rt.c", "rt_tvec.c", "rt_numbers.c", "rt_gc.c", "rt_train.c", "rt_int.c", "rt_par.c", "rt_ffi.c",
            "rt_conc.c", "rt_std.c", "rt_dp.c", "rt_int_params.c", "rt_int_step.c", "rt_tensor.c", "rt_tensor_gpu.c",
            "rt_nogpu.c", "rt_cuda.c", "rt_pinheap.c", "rt_wasm.c"]
-CFLAGS = ["-sMEMORY64=1", "-msimd128", "-O3", "-fsigned-char", "-pthread", "-Wno-pass-failed"]
+# TERN_WASM_OPT: the optimization level (default -O3); a big program (one dispatcher function, e.g. 29 MB of C for
+# examples/hybrid_int_train.tern) can take hours at -O3, -O1 minutes
+CFLAGS = ["-sMEMORY64=1", "-msimd128", os.environ.get("TERN_WASM_OPT", "-O3"), "-fsigned-char", "-pthread",
+          "-Wno-pass-failed"]
 LINK_FLAGS = ["-sMEMORY64=1", "-pthread", "-sPTHREAD_POOL_SIZE=8", "-sDEFAULT_PTHREAD_STACK_SIZE=2MB", "-sINITIAL_MEMORY=64MB", "-sALLOW_MEMORY_GROWTH=1", "-sMAXIMUM_MEMORY=16GB", "-sSTACK_SIZE=8MB",
               "-sEXIT_RUNTIME=1", "-sDEFAULT_LIBRARY_FUNCS_TO_INCLUDE=$ENV,$UTF8ToString,$stringToUTF8",
               "-sJSPI=1", "--pre-js", str(HERE / "wasm_pre.js"), "--pre-js", str(HERE / "wasm_webgpu.js"), "-lm"]
@@ -99,6 +102,8 @@ def runtime_objects():
     from .compiler import local_includes
 
     flags = CFLAGS + ["-isystem", simde_include()]
+    if os.environ.get("TERN_WASM_HEAP_MB"):  # the collector's heap (tern/rt_gc.c RT_WASM_HEAP_MB, default 512)
+        flags += [f"-DRT_WASM_HEAP_MB={int(os.environ['TERN_WASM_HEAP_MB'])}"]
     ver = _emcc_version()
     out = []
     for name in RUNTIME:
@@ -271,7 +276,13 @@ def runtime_symbols():
         f, d = object_symbols(o)
         funcs.update(f)
         data |= d
+    funcs.update({k: v for k, v in LIBC_FUNCS.items() if k not in funcs})
     return funcs, data
+
+
+# C library functions that programs declare themselves with extern "C" (tern/ffi.py): Emscripten's libc has them
+LIBC_FUNCS = {"setenv": (("i64", "i64", "i32"), ("i32",)), "mkdir": (("i64", "i32"), ("i32",)),
+              "rename": (("i64", "i64"), ("i32",)), "rmdir": (("i64",), ("i32",)), "remove": (("i64",), ("i32",))}
 
 
 # ------------------------------------------------------------------ the translation: ARM64 assembly -> C
