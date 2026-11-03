@@ -3546,7 +3546,12 @@ typedef struct { char path[1024]; const unsigned char *data; size_t size; dev_t 
 static mapping_t maps[8];
 static int n_maps;
 
-static const unsigned char *map_file(const char *path, size_t *size) {
+// keep = 0 (a plain .npy: one tensor, copied out): a mapping the cache does not hold is not added to it, *own = 1, and
+// the caller unmaps it after the copy (release_file). Kept mappings are never unmapped, so loading many .npy files would
+// otherwise leave all of them mapped: resident pages natively, and under WebAssembly (where mmap is a malloc'd copy of
+// the file) memory that is never freed.
+static const unsigned char *map_file_k(const char *path, size_t *size, int keep, int *own) {
+    *own = 0;
     int fd = open(path, O_RDONLY);
     if (fd < 0) FAIL("cannot open %s", path);
     struct stat st;
@@ -3563,6 +3568,10 @@ static const unsigned char *map_file(const char *path, size_t *size) {
     close(fd);
     if (p == MAP_FAILED) FAIL("cannot read %s", path);
     *size = (size_t)st.st_size;
+    if (!keep) {
+        *own = st.st_size != 0;
+        return p;
+    }
     if (strlen(path) < sizeof maps[0].path) {  // files stay mapped (model weights are loaded piece by piece)
         mapping_t *m = NULL;
         for (int i = 0; i < n_maps && !m; i++)
@@ -3576,6 +3585,10 @@ static const unsigned char *map_file(const char *path, size_t *size) {
         m->mt = st.st_mtimespec;
     }
     return p;
+}
+static const unsigned char *map_file(const char *path, size_t *size) {
+    int own;
+    return map_file_k(path, size, 1, &own);
 }
 
 typedef struct { int64_t dtype; int64_t rank, shape[TMAX]; const unsigned char *data; char kind; int itemsize; } arr_t;
@@ -3687,10 +3700,14 @@ tensor_t *rt_t_load(const char *path, int64_t d, int64_t rank) {
         file[hash - path] = 0;
         name = hash + 1;
     }
-    size_t size, esz;
-    const unsigned char *b = map_file(file, &size);
+    size_t size, esz, n = strlen(file);
+    int own;  // (a plain .npy: mapped for this load only, unmapped after the copy)
+    const unsigned char *b = map_file_k(file, &size, name || n < 4 || strcmp(file + n - 4, ".npy"), &own);
+    const unsigned char *b0 = b;
+    size_t size0 = size;
     if (size >= 4 && !memcmp(b, "TRT5", 4)) {
         tensor_t *t = t5_load(b, size, file, name, rank);
+        if (own) munmap((void *)b0, size0);
         return d == D_TRIT ? t : rt_t_cast(t, d);
     }
     if (name) {
@@ -3720,6 +3737,7 @@ tensor_t *rt_t_load(const char *path, int64_t d, int64_t rank) {
     } else {
         memcpy(raw->data, a.data, (size_t)raw->size * (size_t)a.itemsize);
     }
+    if (own) munmap((void *)b0, size0);  // (copied out)
     if (!is_f(sd) && !is_f(d) && raw->size) {
         int64_t lo = min_value(raw), hi = max_value(raw);
         if (lo < dlo(d) || hi > dhi(d)) {

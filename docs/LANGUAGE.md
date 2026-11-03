@@ -2081,6 +2081,7 @@ print([f])
 | `TERN_GPU_MSL_DUMP`, `TERN_GPU_MSL_LOAD`, `TERN_GPU_MSL_VARIANT` | compiled `gpu kernel`s (§32): write the program's generated Metal to a file; compile a (hand-edited) file instead, same kernels and bindings; `0`: back to the generated Metal (read at every launch, so a benchmark can alternate the two; docs/gpu_training.md "What the generated Metal costs") |
 | `TERN_GC_STRESS`, `TERN_GC_STATS` | compiled GC: collect on every allocation; print statistics |
 | `TERN_GC_GROWTH`, `TERN_GC_HUGEPAGES` | compiled GC: heap headroom per scanned live byte (default 4; 2 = collect at 2 × live); Linux: transparent huge pages for the heap |
+| `TERN_GC_MAX_MB` | compiled GC: collect when the heap in use reaches this many MB (but at least live + 8 MB), however large the live set; default none natively, three quarters of the heap block in WebAssembly |
 | `TERN_BACKEND` | `seq` / `cpu` / `gpu`: the backend of every `auto` loop and reduction (§18) |
 | `TERN_RULES`, `TERN_RULES_REPORT` | compiler: rewrite int arithmetic with a proved rule database (`default`: `tern/std/default.rules`, or a file written by `sym.save_rules`); `TERN_RULES_REPORT=1` prints each rewrite with its proof (§34) |
 | `TERN_RULES_MEASURE`, `TERN_RULES_CACHE` | `TERN_RULES_MEASURE=1`: keep a rewrite only when a native benchmark measures it faster (at most 97% of the time); timings cached in `TERN_RULES_CACHE` (default `~/.cache/tern/rules-measure.json`) (§34) |
