@@ -22,6 +22,11 @@ DI = 24
 CFG = [70, 32, 2, 2, 6, 1, 2, 20, 127, DI]      # V D NL H F KVQ B T CQ DI
 
 
+def eval_fields(out):
+    """The fields of the first loss line ("eval DIR DATA LOSS ...") of hybrid_int_train eval's output."""
+    return next(ln.split() for ln in out.splitlines() if ln.startswith("eval "))
+
+
 def make_vlm_dir(d, seed=0, batches=3, cfg=CFG):
     """make_dir's model and batches, cfg with DI, image rows: per window a run of 6 rows (at a random offset) with
     random int8 features and Q24 units (img8.npy, imga.npy), one batch without images."""
@@ -209,7 +214,7 @@ def test_train_eval_with_images(tmp_path, exe):
             assert f.read_bytes() == (ck / f.name).read_bytes(), f.name
     assert (ck / "proj.npy").exists()
     for ck in (tmp_path / "v0" / "step_00005", tmp_path / "v1" / "step_00005"):
-        out = run(CAP + [str(exe), "eval", str(ck), f"data={data}", "eval_tokens=128"], env).split()
+        out = eval_fields(run(CAP + [str(exe), "eval", str(ck), f"data={data}", "eval_tokens=128"], env))
         cfg, par = HD.load_params(ck)
         f8 = np.fromfile(data / "feats.i8", np.int8).reshape(-1, DI)
         fa = np.fromfile(data / "feats.unit", "<i4")

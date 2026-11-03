@@ -225,6 +225,72 @@ uv run python $L loss runs/next6/step_39680 4096 16 base,lay512,lay512s0,lay512s
 uv run python $L table runs/localglobal_next6_*_T4096_long.json
 ```
 
+### How many global heads: 8 of 96 (retrofit on next6-l8, 2026-10-28)
+
+The question: how few global heads can the next pretrain keep without losing long-context retrieval? At 256k the
+prefill's cost is ~90 % the global heads'. Full write-up: docs/globalheads.md. The setup: from
+runs/next6-l8/step_03973 (36 global, 60 local W 512), switch the layout and train 4.2M tokens at 8192 × 1 with L8's
+options and data mix; then the 8k / 1k loss, loss by position on books, and pass key / mqar at 8192.
+
+- **Choose by ablation, not by attention distance.** A far-copy score (attention on the earlier continuation of the
+  current bigram, ≥ 512 back) finds six retrieval heads: 9.4, 9.5, 9.6, 10.1, 10.2, 10.4. Single-head ablation at 8k
+  finds two more that matter as much: 4.6 (the largest single cost, +0.054 nats at positions ≥ 4k, +0.073 on far-copy
+  targets) and 2.2. Neither of them copies. The other 28 heads, layer 0's eight uniform averagers included, cost
+  nothing one at a time. The 36 were chosen by mass beyond 512 keys, which mostly measures uniform heads.
+- **8 heads by ablation (G8a: 2.2, 4.6, 9.4, 9.5, 9.6, 10.1, 10.2, 10.4) match the 36-head control** after training:
+  8k loss 3.0284 vs 3.0277, books +0.003 ± 0.003, 1k 3.1087 vs 3.1096, pass key 89.9 vs 90.9 %, mqar 73.7 vs 73.7 %.
+  Zero-shot it already costs only +0.008. The six copy heads alone (G6c) cost +0.012 after training, with pass keys
+  7k back at 52 vs 73 %. 12 and 18 heads by copy score, and all of layers 9-10 (16 heads), land between: +0.007 to
+  +0.012. They miss 4.6 / 2.2.
+- **Cost:** prefill MACs per token at 256k ~1000M → ~300M (3.3×; ~12 instead of ~40 min per 262144-token window on
+  the M4 Pro). The global K / V cache shrinks to 8 / 36. 8k training throughput: 1,993 → 3,144 tok/s.
+- **A smaller QK dimension or GQA for the global heads** (analysis only, docs/globalheads.md): with 8 global heads,
+  d_qk 96 → 32 would add ~1.25× at 256k, at the cost of new kernel variants in every attention path. GQA does not
+  reduce prefill MACs (~1.0×); it only shrinks the cache and speeds long decode. Neither is worth it before the head
+  count is cut, and the cut alone gives 3.3×.
+- **Recommendation for the next pretrain:** start it from step_03973 with `window_heads=` G8a's layout
+  (runs/globalheads/layouts/G8a.npy, W 512, S 1). Measure it again at the next long-context stage (32k with YaRN),
+  since retrieval at 32k+ may use the heads differently. If a margin is wanted, add the next heads by ablation (9.6
+  is already in; then 10.5, 10.0, 10.7, 9.0) rather than by copy score or by whole layers.
+
+### lr rewarm on continuation (2026-10-30): the +0.05 was trit E's rate, not the lr
+
+Every arm of the global-heads study paid ~+0.05 nats from continuing next6-l8 (G8a: 8k 2.9823 zero-shot → 3.0284
+trained). The cause is how the trainer scales trit E's update: E's η and γ are multiplied by lr_step / `lr=`
+(`HM.set_etrit`'s lrpeak, `efrac`), so `lr=` must be the run's peak, as next6 and L8 had it (`lr=268435`, E at
+0.156 → 0.100 of its η / γ through L8). The study gave `lr=41959` (its step-1 lr) with `lr_min=0.64`, so E's update
+ran at 1.00 → 0.64: 6.4× L8's rate, for the same model lr. That alone costs the 0.05.
+
+Arms (scripts/prelaunch/arms.sh; outputs in runs/prelaunch/): the study's G8a command (layout G8a, 512 steps of
+8192 × 1, its data windows, from_opt=1) with only the schedule changed; every new arm gives `lr=268435`, next6's
+peak, and shapes the step lrs with `decay_tokens=` (`warmup_tokens=0`, lr_min 0.1), so E runs at L8's rate. The study's
+G8a arm reproduces exactly with this branch's binaries (10 steps' losses and its evaluations: `arms.sh check`).
+Columns as in docs/globalheads.md; tok/s is the 8k training throughput.
+
+| arm | step lr (Q32), start → end | E's factor | 8k mix | 8k books | 1k mix | books 6-8k | Δ books vs G8a | pass key | mqar | trainer val (end) | tok/s |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| step_03973, G8a zero-shot | — | — | 2.9823 | 4.0319 | 3.0584 | 3.7144 | | 91.9 % | 65.7 % | (L8: 3.1120) | |
+| G8a (the study) | 41929 → 26853 | 1.00 → 0.64 | 3.0284 | 4.0923 | 3.1087 | 3.7757 | 0 | 89.9 % | 73.7 % | 3.1688 | 3,138 |
+| rw-epk (same lrs) | 41934 → 26845 | 0.156 → 0.100 | 2.9818 | 4.0253 | 3.0613 | 3.7058 | −0.0667 ± 0.0044 | 89.9 % | 67.7 % | 3.1177 | 3,151 |
+| **rw-end** (L8's end) | 28794 → 26845 | 0.107 → 0.100 | **2.9802** | **4.0234** | **3.0599** | 3.7056 | −0.0691 ± 0.0045 | 89.9 % | 69.7 % | **3.1158** | 3,150 |
+| rw-2x (2× L8's end) | 53690 → 26845 | 0.200 → 0.100 | 2.9823 | 4.0289 | 3.0617 | 3.7131 | −0.0637 ± 0.0045 | 93.9 % | 76.8 % | 3.1183 | 3,135 |
+
+- **With E at its proper rate the restart costs nothing**: rw-epk, at the study's own step lrs, lands at the
+  zero-shot checkpoint's loss (8k 2.9818 vs 2.9823, 1k 3.0613 vs 3.0584) instead of +0.046; the trainer's val is
+  3.118-3.122 from the first eval on (L8 ended at 3.112), against the study's 3.17-3.20.
+- **The model lr's level barely matters in this range.** Continuing at L8's end lr (rw-end) is the best on loss, but
+  only by 0.0016-0.0021 against 1.56× (rw-epk) and 2× (rw-2x) of it. Pass key and mqar are within their noise (99
+  items: ~3 / ~4.5 points of standard error); rw-2x is the highest on both (and its pass-key nll 0.56 vs 0.85-0.89).
+- The study's layout comparison stays valid: all its arms, the G36 control included, had the same 6.4× E rate.
+- **Recommendation:** the next pretrain gives `lr=` as the true peak, not the first step's lr: keep `lr=268435`
+  (next6's peak, the scale E's η / γ were tuned at) and shape the start with `decay_tokens=` / `lr_min=` or a
+  schedule of its own, or retune `egamma=` / `etau=` explicitly if lr= changes. With that, start it anywhere
+  between L8's end lr (26845) and 2× it (~54k) at no measurable loss cost after 4M tokens; no warmup is needed
+  (`warmup_tokens=0` at these lrs). Continuing at the end lr costs least right after continuation; a higher
+  stable lr (2×) costs +0.002 here and is the room a long pretrain has to learn more. Not tested: a peak above
+  2× the end lr, and a warmup from 0 (a wsd warmup ramps to `lr=` itself, so with lr= = the peak it would rewarm to
+  268435, which this experiment did not want).
+
 ## Linear local heads, softmax global heads (candidate for the run after next6, 2026-10-26)
 
 **Proposal.** In the run after next6, the heads that local / global attention makes local (next6's 60 of 96 heads,
@@ -295,7 +361,124 @@ gate, a short convolution and an output gate. Not decided: it waits on the retro
    global → softmax. Optionally `dual` local heads, so one checkpoint can still run them as windowed softmax if the
    linear mode disappoints.
 
-## Sparse gate on the FFN codes (privileged basis; candidate, A/B prepared 2026-10-27)
+## LFM3's per-head gate and global-head positions (2026-10-28: built; retrofit A/B 2026-10-30: no win)
+
+Liquid AI's LFM3 changes two things in attention that are cheap for us: **a per-head sigmoid output gate** (gate =
+sigmoid(gate_proj(h)) per head, gate_proj: hidden → num_heads without bias, multiplied into each head's output before
+o_proj) and **partial RoPE on the global layers** (the highest-frequency half of the pairs rotated with θ = 10^6, the
+rest unrotated: zero-tail inverse frequencies; the sliding-window layers keep full RoPE).
+
+**Proxy evidence** (float JAX proxy `lfm3/lm.py`, 2M parameters, next6's kind of layout: swa,swa,glob,swa,swa,glob,swa,
+glob, trained at 256 tokens, evaluated to 8192; `lfm3/results/c_full.txt`, `c_gate.txt`, `c_nope.txt`, `c_partial.txt`):
+
+| arm | val at 256 | loss at 8192, plain tables | loss at 8192, YaRN |
+|---|---:|---:|---:|
+| full RoPE (baseline) | 4.522 | 4.652 | 4.531 |
+| **per-head output gate** | **4.484** | 4.503 | **4.481** |
+| NoPE on the global layers | 4.526 | **4.463** | — |
+| partial RoPE (LFM3: half, θ 10^6) | 4.542 | 4.633 | 4.556 |
+
+- The gate was the best arm at the trained length in two runs (val 4.485 vs 4.528 full RoPE) and at 8192.
+- NoPE on the global layers kept the loss flattest out to 32× (4.48 → 4.46 by position bucket, against full RoPE's
+  4.51 → 4.68 with the plain tables).
+- Partial RoPE behaved like full RoPE.
+- On the real next6-l8 model no head parks more than 20 % of its attention on token 0
+  (`scripts/research/sinkmass.py`). So the gate's value would be its general modelling gain, not removing sinks.
+
+**What exists** (docs/integer_hybrid.md "LFM3's options"): both options in the spec, the tern trainer (CPU tensor code
+and gpu kernels, the kernels tested in simulation), the decoders, and the files. Both are off by default; every existing
+run computes the same integers (tests/test_lfm3_arch.py, and the next6-l8 fingerprint in tests/test_longctx.py).
+
+- `rope_glob=full|partial|none rope_glob_theta=N`: the heads with window 0 in the layout get tables of their own.
+  `partial` rotates the first DH/4 pairs with base N and leaves the rest as the identity. `none` is NoPE. YaRN applies
+  to the rotated pairs; q's temperature applies only under `full`. A run keeps it in `RUN/rope_glob.npy`.
+- `gate=1`: a matrix `L.g` (H × D) per layer, z = lin(h, L.g), m = 2σ(z) in Q15 (m(0) = 2^15 exactly), and O_h ←
+  rshr(O_h·m_h, 15) before o's quantization. It is recorded as cfg.npy's 14th entry (after NE, the experts of moe/). Zero-initialized, a gated model
+  starts as the ungated one bit for bit. `from=CKPT gate=1` on an ungated checkpoint adds zero gates (the retrofit).
+
+**Cost.** The gate adds H·D parameters per layer (6144 at d768 H8: 74k for 12 layers, nothing next to the 1.8M of a
+layer's W_qkv). Its compute is one N×D×H GEMM forward and two backward per layer, H/(3D) ≈ 0.35 % of W_qkv's, plus
+elementwise passes over O. `rope_glob` adds no parameters and does the same rotation work. Its tables cost one more
+table set: 2T rows on the GPU, and the CPU's (T, D) cos / sin tables twice.
+
+**The A/B to run on the Mac** (TERN_DEVICE=gpu, the compiled trainer):
+
+```sh
+uv run python -m tern.compiler examples/hybrid_int_train.tern -o build/hybrid_int_train
+B=./build/hybrid_int_train
+```
+
+1. **From scratch, four arms** (d384, 8 layers, 6 heads, ~10M tokens at 1024, the proxy's layout: layers 2, 5, 7 global,
+   the others local with W = 256 and one sink). The arms differ only in the last options:
+
+   ```sh
+   COMMON="data=data/next-small vocab=177147 head=two groups=data/next/groups.npy dim=384 layers=8 heads=6 ffn_dk=40 \
+       kvq=4 qlevels=4 seq=1024 batch=8 tokens=10000000 window=256 global=2,5,7 sinks=1 attn=recompute seed=1"
+   $B train runs/lfm3ab-base    $COMMON
+   $B train runs/lfm3ab-gate    $COMMON gate=1
+   $B train runs/lfm3ab-nope    $COMMON rope_glob=none
+   $B train runs/lfm3ab-partial $COMMON rope_glob=partial rope_glob_theta=1000000
+   ```
+
+   (`dim=192 heads=3` halves the cost if the machine is busy.) Read the val loss from each run's `log.txt` (`val`
+   lines) and from `$B eval runs/lfm3ab-ARM/step_NNNNN data=data/next-small`. Then measure long context at 4-16× the
+   trained length: loss by position and passkey, with the plain tables and with YaRN (the run's rope_glob.npy and
+   gates are read):
+
+   ```sh
+   for A in base gate nope partial; do
+     S=$(ls -d runs/lfm3ab-$A/step_* | tail -1)
+     for T in 4096 8192 16384; do
+       uv run python scripts/research/ctx256k.py $S $T out=runs/lfm3ab/${A}_T${T}_plain.json
+       uv run python scripts/research/ctx256k.py $S $T yarn=$T out=runs/lfm3ab/${A}_T${T}_yarn.json
+     done
+   done
+   ```
+
+   The proxy's prediction: gate best at 1024 and at length; nope flattest past the trained length without YaRN;
+   partial ≈ base. Decide on the gate by the val loss at 1024 and the long-context buckets. Decide on NoPE / partial by
+   the long-context buckets and passkey at 8-16×, against their val cost at 1024.
+
+2. **The retrofit on next6-l8** (no pretraining): a short 8K fine-tune with zero gates added, against the same fine-tune
+   without them. It uses the L8 stage's options (docs/long_context_phase.md), from the final L8 checkpoint
+   (`runs/next6-l8/step_03973`; the slim `next6-l8-final` unpacked works too, without `from_opt=1`):
+
+   ```sh
+   L8="head=two groups=runs/next6/groups.npy etrit=1 egamma=0.0005 etau=0.05 efrac=5 elr=0 qlevels=4 \
+       data=data/next-pile starts=data/next-pile/longctx_l8_starts.npy seq=8192 batch=1 attn=recompute \
+       rope=yarn yarn=8192 yarn_base=1024 window_heads=runs/longctx/window_heads_next6_W512.npy sinks=1 \
+       mixed=4 dlen=4096 dblock=16 mask_id=8 tokens=4000000 lr=134218 sched=wsd decay=0.2 ckpt_every=61 seed=71"
+   $B train runs/next6-l8-ft-gate   from=runs/next6-l8/step_03973 from_opt=1 gate=1 $L8
+   $B train runs/next6-l8-ft-nogate from=runs/next6-l8/step_03973 from_opt=1 $L8
+   ```
+
+   Step 1's loss is identical in the two runs (zero gates; "no output gates, zero gates" is printed). Compare their
+   val curves at 8K (`log.txt`). Compare the final checkpoints with `ctx256k.py STEP 8192` / `16384` / `32768`
+   (loss by position, passkey) and with `bench.run` (modelbench + chat checks). If the gated fine-tune is better by more
+   than the run-to-run noise (two seeds each: seed=71, 72), add `gate=1` to the next pretraining. A from-scratch win
+   with an ungated retrofit tie would argue the same.
+
+**Retrofit A/B on next6-l8 with the G8a layout (2026-10-30, one seed).** Arm `g8a-gate` is the global-heads study's G8a
+arm (docs/globalheads.md: from step_03973, `window_heads=` G8a, 512 steps of 8192 × 1, its data windows, seed 63)
+plus `gate=1` (zero gates added: "no output gates, zero gates (the ungated model exactly)"). The ungated arm is the
+study's G8a itself, reused: this branch's trainer reproduces its losses bit for bit and its evaluations exactly
+(`scripts/prelaunch/arms.sh check`). Same evaluations as the study.
+
+| arm | 8k mix | 8k books | 1k mix | books 6-8k | Δ books vs G8a | pass key | pk 10/50/90 | mqar | pk nll | trainer val (end) | tok/s |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| G8a (no gate) | 3.0284 | 4.0923 | 3.1087 | 3.7757 | 0 | 89.9 % | 76/97/97 | 73.7 % | 1.021 | 3.1688 | 3,138 |
+| g8a-gate | 3.0297 | 4.0888 | 3.1119 | 3.7760 | −0.0023 ± 0.0020 | 85.9 % | 61/100/97 | 60.6 % | 0.966 | 3.1698 | 3,050 |
+
+- **No win.** The loss ties (+0.0013 at 8k, +0.003 at 1k, books −0.002 ± 0.002, trainer val +0.001); recall is
+  lower with the gate: mqar −13 points (~3 standard errors at 99 items), pass key −4 (the depth-10 keys, ~7.4k back).
+  The gate costs 2.8 % of 8k training throughput.
+- Both arms ran under the study's schedule, whose trit E rate is 6.4× L8's (see "lr rewarm on continuation"); it is
+  an A/B at equal conditions, but not at the next pretrain's.
+- **Recommendation:** do not add `gate=1` to the next pretrain as a retrofit. 4M tokens may be too few for zero gates
+  to learn anything useful; the proxy's gain was from scratch. The from-scratch A/B (step 1 above) is the remaining
+  test that could change this; a second seed of the retrofit would only firm up the recall drop.
+
+## Sparse gate on the FFN codes (privileged basis; A/B 2026-10-27; dropped after the blind audit, 2026-10-30)
 
 **Idea.** Gate the triadic FFN's codes per coordinate, so that the raw code coordinates become a privileged basis:
 keep the K largest |p| of each code half (top-k) or the positive ones (ReLU), zero the rest. Implemented as a trainer
@@ -315,7 +498,8 @@ So the code space holds clean directions, but not along its coordinates. A per-c
 rotation symmetry, as ReLU / GELU do in a standard MLP. The hope is that the raw coordinates then become as clean as
 the SAE features, at little or no loss cost.
 
-**Variants** (`codegate=topk:K | relu`, `codegate_pos=post | pre`; kept in RUN/codegate.npy as [mode, K, pos]).
+**Variants** (`codegate=topk:K | relu | poly:A | leaky`, `codegate_pos=post | pre`, `codegate_ramp=TOKENS`; kept in
+RUN/codegate.npy as [mode, K, pos], with a ramp [mode, K, pos, U, R, t0]).
 Implemented in tern/intref_hybrid.py `gated_codes` / `codes_bwd`, the CPU tensor code and the GPU kernels `cgate` /
 `zero_where8` / `zero_where32` in examples/hybrid_int_model.tern and hybrid_int_kernels.tern. Tests:
 tests/test_hybrid_codegate.py.
@@ -332,6 +516,54 @@ tests/test_hybrid_codegate.py.
 - The pair code x ⊗ y keeps its K² (top-k) nonzero pairs. At K = 20 the cube's input is 6% dense, so the sparse cube
   (docs/integer_hybrid.md "Sparse pairs") with a zero threshold would skip 94% of the pairs exactly.
 
+**Polynomial gate** (`codegate=poly:A`, default A = 0.5, position pre unless `codegate_pos=post`; [3, round(256 A), pos]).
+g(p) = p + a p² / s per coordinate, s = n₀ / √F the half's RMS (n₀ = the half's l2 norm, the one the codes take).
+Like relu pre it is a per-coordinate nonlinearity, so it breaks the rotation symmetry. But it is a degree-2
+polynomial: one ciphertext product under CKKS, exact if the model is trained with it, where a ReLU-style comparison
+costs ~10 levels (examples/fhe_cost.tern `ffn_act=poly2` / `relu`).
+
+- **Why s = the RMS.** g is homogeneous, g(λp) = λ g(p), so a means the same at every magnitude of p. Without a
+  scale the model could switch the gate off by shrinking p (the l2norm hides the scale), and a would change meaning
+  as p's scale drifts. Two other scales were considered. The absmax would need a max, which is a comparison under
+  encryption. The l2 norm itself would make the term a p²/n₀ ≈ a/√F ≈ 0.06 a of p at a typical coordinate, nearly
+  linear. With the RMS, a is the curvature at a typical coordinate: at |p| = s the quadratic term is a times the
+  linear one. s costs nothing new: n₀ is the norm the codes compute.
+- **Why a = 0.5.** g′(p) = 1 + 2a p / s, so a = 0.5 is the largest a for which g is monotone down to p = −s (it has its
+  minimum −s/2 there). The fold below −1 RMS covers ~16% of a Gaussian coordinate. GELU's 2nd-order Taylor x/2 +
+  x²/√(2π) has the same shape at a ≈ 0.8. Larger a folds more of the negative side back up; smaller a is closer to
+  linear.
+- **pre**: the codes of g (their own l2norm). **post**: the codes are g / n₀ = c + a√F c², with c = p / n₀ the unit
+  code. That is not a unit vector: c8 / ac are taken of g over the raw norm.
+- **Integers** (tern/intref_hybrid.py `poly_g`, `codes_n0`, `poly_bwd`). c = p / n₀ in Q28 (as the l2norm's backward
+  has it), t = a√F c in Q20 (kf = A8 isqrt(F << 32), Q24), g = clamp(p + rshr(p t, 20), P_MAX). |A8| ≤ 2048 (|a| ≤ 8)
+  keeps every product below 2⁶².
+- **Backward**, exact through s. post: dc (1 + 2t), then the l2norm's backward at p. pre: after the l2norm's backward
+  at g, dp_j = dg_j (1 + 2t_j) − t_j Σ_i dg_i c_i² (the second term is s's dependence on p). Under the CPU tensor
+  code and the GPU kernels `cpoly` / `pcodes` / `dpoly`. pre keeps the raw p of each layer for the backward
+  (Ctx.PP, made only for a poly pre run: N × 2F int32 per layer).
+- **Encrypted cost, honestly.** The 1 level counts g itself. A scale-free g also needs 1/n₀ before the activation,
+  so the codes' inverse square root moves onto the critical path; without a gate it runs beside the pair code. A
+  fixed-scale x + a x² (fhe_cost's poly2) avoids that, but then it needs the mlp RMSNorm back to fix p's scale:
+  about the same depth. post then costs ~1 level on top of the l2norm the codes have anyway. pre needs a second
+  normalization of g.
+
+**Retrofit: the gate switched on in a trained model** (the next pretraining continues next6 with from=).
+
+- **leaky** (`codegate=leaky`, pre only; [4, 0, 1]): g = p where p > 0, (1 − τ) p where p ≤ 0. Backward: dg where
+  g > 0, (1 − τ) dg else. τ = 1 is relu pre bit for bit (tests/test_hybrid_codegate.py).
+- **The strength U** (Q16, the record's 4th entry). It scales poly's a (kf := rshr(kf U, 16)) and is leaky's τ.
+  U = 0 is no gate, bit for bit (forward, backward, saturation counts); U = 2^16 is the gate itself.
+- **codegate_ramp=TOKENS** (poly or leaky). U goes linearly from 0 to 2^16 over R = ⌈TOKENS / (B T)⌉ steps from the
+  step t0 where the ramp was given: U(t) = 2^16 min(max(t − t0 − 1, 0), R) // R at step t, so the first step is the
+  ungated model's.
+  - Kept in RUN/codegate.npy as [mode, K, pos, 65536, R, t0]. Every checkpoint gets its own codegate.npy with its
+    step's U, which is what eval, the decoders (CPU, reference) and proxy.py read.
+  - A resume or branch keeps R and t0 (giving codegate_ramp= again with the same R keeps t0). from= drops a kept ramp
+    (its steps belong to another run) unless codegate_ramp= is given.
+  - Without a ramp the record stays [mode, K, pos].
+- Retrofit arms (runs/codegate_retrofit.sh, from runs/codegate-ab/base/step_14649): `polyramp` = `codegate=poly
+  codegate_ramp=4000000`, `leakyramp` = `codegate=leaky codegate_ramp=4000000` (977 steps of 16 × 256).
+
 **Risks.**
 
 - Loss cost. Each half has 80 coordinates; top-k 20 keeps 25% of them and 6% of the pairs.
@@ -347,7 +579,7 @@ tests/test_hybrid_codegate.py.
 **A/B plan** (scripts/research_codegate/ab.sh; measures in proxy.py).
 
 - Four arms from scratch on data/next-pile with the two-level head (data/next/groups.npy): base, topk:40 post,
-  topk:20 post, relu pre.
+  topk:20 post, relu pre. A fifth arm, `poly` (codegate=poly:0.5, pre), runs by name: `ab.sh poly`.
 - Model: d384, 6 layers, 6 heads, F 80 (next6's F). Batch 16 × 256 tokens, 60M tokens per arm, cos schedule, seed 1:
   the same data order in every arm.
 - Measured per arm:
@@ -360,7 +592,46 @@ tests/test_hybrid_codegate.py.
   on that arm's raw coordinates, and on base's SAE features as the reference.
 - No-go if every arm's raw coordinates still tie random directions: then the basis is not privileged even with a
   gate, and the SAE stays the unit of interpretation.
-- The CPU smoke (SMOKE=1: d64, 2 layers, F 80, 20 steps) trains every arm.
+- The CPU smoke (SMOKE=1: d64, 2 layers, F 80, 20 steps) trains every arm (poly too: val 10.04 at 20 steps).
+
+**Blind audit of the retrofit (2026-10-30): drop the gate.** Raw code coordinates of `polyramp` against `none` (both
+runs/codegate-retro/ARM/step_04883: 20M tokens on from runs/codegate-ab/base/step_14649), judged under PR #162's v2
+protocol (docs/recursive_generalization.md "Follow-up": 20 top contexts on split A, labelled jobs, the 16 / 20 and 3 / 20
+thresholds, blind token-level simulation of 8 split-B snippets, detection AUROC < 0.75 counted unexplained).
+`scripts/research_codegate/audit.py` (the integer forward of proxy.py, gate included; 4096 windows of next-pile
+valid.bin, the document split, 2761 A / 1108 B windows): 16 units per arm at each of layers 1 / 3 / 5 of 6 (the spread
+of the earlier audit's 2 / 6 / 10 of 12), a uniform draw of (coordinate, pole) among the poles active in ≥ 20 A and B
+windows, all 96 shuffled together and renamed U000..U095. The judge (the agent, by hand, as in PR #162) saw only the
+names, the tokens and activations as a share of each unit's maximum; the explanations (`audit_explanations.py`) and the
+predictions (`audit_pred.txt`) were committed before the key and the arm map (runs/codegate-audit/) were read.
+
+| arm | val loss | n | one main job | two+ related jobs | unrelated jobs | unexplained | sim. corr | sim. AUROC | fails sim. |
+|---|---|---|---|---|---|---|---|---|---|
+| none | 4.1019 | 48 | 6 (12%) [6-25] | 2 (4%) [1-14] | 11 (23%) [13-37] | 29 (60%) [46-73] | 0.36 | 0.76 | 18 |
+| polyramp | 4.1618 (+0.060) | 48 | 13 (27%) [17-41] | 2 (4%) [1-14] | 16 (33%) [22-47] | 17 (35%) [23-50] | 0.41 | 0.83 | 10 |
+
+95% Wilson intervals; no boundary units. Classes from the labels alone: none 7 / 2 / 18 / 21, polyramp 15 / 2 / 20 / 11.
+
+- **One main job: +15 points, 95% CI [−2, +30] (Newcombe), Fisher p = 0.12**: not a significant difference at n = 48.
+  Unexplained falls 60% → 35% (−25 points [−42, −5], p = 0.02), mostly because fewer gated units fail the simulation.
+- **Where the gain is.** By layer, one main job none / polyramp: L1 3 / 8, L3 3 / 2, L5 0 / 3. The gate's clean units
+  are mostly single-token detectors of frequent format tokens: a newline ending a line (three units), the end of a
+  paragraph (two), ' :' in arithmetic traces (two), arithmetic digits (two), '*', separators inside a Python call, a
+  sentence-opening comma, ' our'. None's six are more often word classes: gerund nouns, a noun after a determiner,
+  ' that', the first piece of a rare word, a newline ending a list item, 'c' as a variable.
+- **Judge-free proxy** (proxy.json, 2000 windows, raw / random directions in the same halves): top-1 token share
+  L1 / L3 / L5 none 0.27 / 0.21 / 0.18 (random 0.27 / 0.21 / 0.17), polyramp 0.47 / 0.28 / 0.18 (random 0.33 / 0.22 /
+  0.17); effective tokens none 21 / 30 / 37, polyramp 5.6 / 16.5 / 29. On the audited units: top-1 share 0.28 vs 0.38,
+  effective tokens (median) 18.7 vs 15.5. The proxy's gain is the same shape as the judged one: large at layer 1, gone
+  by layer 5. (leakyramp, not judged: val 4.1979, proxy 0.39 / 0.24 / 0.19 vs random 0.35 / 0.21 / 0.17, half the
+  coordinates zero.)
+- **Against the bar.** The gate's best raw units reach 27% one main job, against 87% for TopK SAE features of next6's
+  ungated codes (docs/recursive_generalization.md), and it costs 0.060 nats against the matched control (the go rule
+  above allowed ~0.02). So the gate does not make the raw coordinates clearly readable, and what it buys is mostly
+  token selectivity at the first layers, which a dictionary gives anyway.
+- **Recommendation: drop the gate for the next pretraining** (keep `codegate=` in the trainer, off by default); the
+  sparse dictionary stays the unit of interpretation. What would reopen it: a from-scratch arm whose loss gap is
+  ≤ 0.02 nats with a one-main-job share clearly above none's (at 12% vs 27%, 80% power needs ~110 units per arm).
 
 ## A trit vocabulary table (embedding / tied head)
 
@@ -1058,6 +1329,388 @@ bytes). 1,300,269,765 train tokens (1266M trained targets), 2.05M mixed valid to
 - Known: the tern source's one file that writes the literal string `<|reserved_0|>` tokenizes it as id 7 (2
   occurrences in train). Of the public sets with real mistakes (PRM800K, Math-Shepherd, grammar correction), none is
   in yet.
+
+## Data for the next run (fresh tokens)
+
+**Status: built at 2B (2026-10-30): data/next-pile2, 2,001M train tokens; actuals in "Built: data/next-pile2"
+below, the build record in docs/web_data.md "next-pile2".** runs/next6 trained 1,300,271,104 tokens, one full pass
+over data/next-pile (1,300,269,765 train tokens). The next pretrain continues from runs/next6-l8/step_03973 (d768,
+12 layers, 225M parameters, the same 3^11 tokenizer), so next-pile again would be a second epoch. It also gets long
+context stages (8k, then 32k), which need documents of >= 8k and >= 32k tokens and recall data at those lengths.
+This section measures what is left, proposes a mix (fresh tokens, replay, long documents, recall, self-correction),
+ties the budget to throughput, and lists the licenses and the build.
+
+### How it was measured
+
+- **Used:** next-pile's `meta.json` per source (train tokens, unique tokens, repeat) and the files each source's text
+  came from (`data/mix/text/<source>.json`): FineWeb-Edu shards 0-4 of 1,823; python-edu shards 0-1 of 27; FineMath
+  4+ shards 0-1 of 64; Cosmopedia v2 part of shard 0 of 104; Wikipedia (en) part of shard 0 of 41; Gutenberg shards
+  0-1 of 52 (752 books); one shard per Wikipedia es / fr / de / pt / it; SmolTalk one of 6 magpie-ultra shards.
+- **On disk, unused:** the downloaded parquet files' text (pyarrow, every row) minus what data/mix/text took, and the
+  documents of `data/mix/text` that next-pile's seeded pick left out (unique minus trained tokens, for the sources
+  under 1x). Text to tokens with each source's measured bytes per token (text bytes / next-pile tok tokens:
+  FineWeb-Edu 4.81, Cosmopedia 5.57, Wikipedia 4.36, python 3.77, FineMath 3.54, Gutenberg 4.17).
+- **Upstream:** the Hugging Face API's file sizes (no download) times the measured text / parquet ratio of the shard
+  on disk (FineWeb-Edu 2.70, Cosmopedia 1.20, Wikipedia 1.67, python 2.02, FineMath 1.86, Gutenberg 2.5).
+- **Document lengths:** next-pile's per-source token files (`tok/train.<source>.bin`, every document) for the sources
+  in it; for new sources, the first 4-15 MB of one file streamed (79 MB in all, nothing kept), tokenized with
+  data/next/tokenizer.json (HF tokenizers; 4.37 bytes per token on gutenberg.valid vs 4.17 measured by the tern
+  encoder on train, close enough for shares). Common Pile's `comma_v0.1_training_dataset` cuts books into ~30k-token
+  pieces (pre-1929 books: median 27k, p90 31k); its `*_filtered` sets keep them whole (median 46k): use those.
+- **Disk:** 484 GB free on /Volumes/PRO-G40 (1.8 TB, 75 % used).
+
+Share of a source's tokens in documents of >= 8k / >= 32k tokens (measured):
+
+| source | docs >= 8k | tokens in docs >= 8k | tokens in docs >= 32k | median doc | sample |
+|---|---:|---:|---:|---:|---|
+| Gutenberg (next-pile) | 98 % | 99.9 % | 96 % | 77k | all 752 books |
+| pre-1929 books (Common Pile, filtered) | 81 % | 99 % | 91 % | 46k | 94 books |
+| DOAB open-access books (Common Pile, filtered) | 18 % | 93 % | 79 % | 0.7k (front matter, sections) | 563 docs |
+| arXiv papers (Common Pile) | 83 % | 95 % | 27 % | 15k | 667 papers |
+| peS2o (Common Pile) | 25 % | 44 % | 0 % | 5.9k | 922 papers |
+| PubMed Central (Common Pile) | 53 % | 75 % | 2 % | 8.6k | 748 papers |
+| FineMath 4+ (next-pile) | 1.6 % | 19 % | 5.5 % | 0.8k | all |
+| Wikipedia en (next-pile) | 1.4 % | 15 % | 1.0 % | 0.7k | all |
+| FineWeb-Edu (next-pile) | 0.9 % | 13 % | 1.9 % | 0.6k | all |
+| stack-edu, permissive licenses (Common Pile) | 0.1 % | 16 % | 9 % | 0.3k | 4,255 files |
+| python-edu files (next-pile) | 0.1 % | 3.7 % | 0.4 % | 0.2k | all |
+| python-edu, files joined per repository | 0.1 % | 6 % | 2 % | 0.4k | 4,000 repos of shard 2 |
+| Wikipedia es..it (next-pile) | 0.3-0.5 % | 5-8 % | 0-0.9 % | 0.3-0.5k | all |
+| Cosmopedia, TinyStories, chat, pile-v5, Europarl | 0 | 0 | 0 | | all |
+
+Long code is the scarce kind. python-edu's files of one repository are spread over the 27 shards (60k files of shard 2
+come from 32,569 repositories, 1.8 files each), so joining them per repository makes almost no long documents. The
+long code that exists is long single files: stack-edu's documents of >= 8k tokens (16 % of its tokens).
+
+### What is left, and the proposal
+
+Tokens are of the 3^11 tokenizer. "Fresh upstream" is what the dataset holds beyond what next-pile took; "on disk" is
+the part of it already in data/ (no download). Proposed: fresh tokens per budget (the run's total is 1B / 2B / 3B with
+25 % replay, below).
+
+| group | source | license | fresh upstream | fresh on disk | proposed 1B | 2B | 3B |
+|---|---|---|---:|---:|---:|---:|---:|
+| web | FineWeb-Edu (karpathy/fineweb-edu-100b-shuffle) | ODC-By 1.0 (+ Common Crawl terms) | ~95.6B | 53M (shard 5) | 160M | 320M | 480M |
+| web | Cosmopedia v2 (HuggingFaceTB/smollm-corpus) | ODC-By (Mixtral-generated) | ~26B | 145M (rest of shard 0) | 45M | 90M | 135M |
+| web | Wikipedia en 20231101 | CC BY-SA 3.0 / GFDL | ~4.2B | ~70M (rest of shard 0) | 50M | 100M | 150M |
+| code | python-edu (Avelina/python-edu-cleaned) | ODC-By; files under their repos' licenses | ~3.0B | ~170M (shard 2, 118M; unpicked 54M) | 60M | 120M | 180M |
+| code | stack-edu, permissive files (common-pile/stackv2_edu_filtered): the >= 8k files + a short sample | per file: MIT, Apache-2.0, BSD, ISC (attribution) | ~64B (~10B in files >= 8k) | 0 | 40M | 80M | 120M |
+| math | FineMath 4+ (HuggingFaceTB/finemath) | ODC-By | ~9.3B (+ InfiWebMath-4+ ~10B) | ~130M (shards 0-1) | 75M | 150M | 225M |
+| math | arXiv papers (common-pile/arxiv_papers_filtered) | CC BY / BY-SA / CC0 per paper (attribution) | ~6.1B | 0 | 35M | 70M | 105M |
+| books | Gutenberg (manu/project_gutenberg, en) | public domain in the US (PG headers stripped) | ~7.0B | ~145M (~1,600 books of shards 0-1) | 70M | 140M | 210M |
+| books | pre-1929 books (common-pile/pre_1929_books_filtered; HathiTrust / IA scans) | public domain | ~10.5B | 0 | 40M | 80M | 120M |
+| books | DOAB open-access books (common-pile/doab_filtered) | CC BY (a few CC BY-SA) | ~3.0B | 0 | 15M | 30M | 45M |
+| multilingual | Wikipedia es / fr / de / pt / it 20231101 | CC BY-SA 3.0 / GFDL | ~7.3B | ~330M (rest of the 5 shards) | 30M | 60M | 90M |
+| chat | SmolTalk (magpie-ultra, rewrite, summarize, constraints, self-oss-instruct, everyday) | Apache-2.0; self-oss-instruct ODC-By | ~0.35B | ~45M | 30M | 60M | 90M |
+| chat / reasoning | pile-v5's raw sources: TinyGSM, NuminaMath-CoT, CoT-Collection, UltraChat 200k, smol-smoltalk | MIT, Apache-2.0, CC BY 4.0, MIT, Apache-2.0 | ~3B+ | ~0.4B (data/raw-pile/hf; pile used 40M) | 20M | 40M | 60M |
+| self-correction | `arith.tern` traces, new seeds | generated (this repository) | unlimited | | 20M | 40M | 60M |
+| self-correction | `search.tern` traces, new seeds | generated | unlimited | | 6M | 12M | 18M |
+| self-correction | PRM800K (tasksource/PRM800K = openai/prm800k): rated steps, a wrong step then the redo | MIT | ~0.1B | 0 | 8M | 15M | 23M |
+| self-correction | CommitPackFT (bigcode/commitpackft) Python (+ JS / Markdown for 3B): old code, message, new code | MIT (commits of permissively licensed repos) | ~35M Python, ~0.4B all | 0 | 12M | 25M | 37M |
+| reasoning | `cot_data.py` problems, new seed | generated | unlimited | | 4M | 8M | 12M |
+| recall | `recall.tern` 1k-8k (passkey, mqar, bookqa), new seeds | generated | unlimited | | 12M | 25M | 37M |
+| recall | `recall.tern` 8k-32k (the same kinds, longer filler; generator change below) | generated | unlimited | | 18M | 35M | 53M |
+| | **fresh** | | | | **750M** | **1.5B** | **2.25B** |
+| replay | next-pile train documents, without its generated sources | as next-pile | (1.3B, 1 epoch so far) | 1.19B | 250M | 500M | 750M |
+| | **total** | | | | **1.0B** | **2.0B** | **3.0B** |
+
+- **Not proposed, and why.** Math-Shepherd: no license stated, and it is built on GSM8K / MATH train questions (GSM8K
+  is reserved for post-training and eval). JFLEG: CC BY-NC-SA 4.0 and only dev / test sets. C4_200M (CC BY 4.0): no
+  copy with the files on the hub, it would have to be rebuilt from C4; the `<|back|>` injection in text (6 %) covers
+  the same skill. peS2o / PubMed (ODC-By / CC): long-ish papers, but arXiv covers the kind at a smaller download.
+  Library of Congress books (public domain, ~8.2B): OCR noisier than the pre-1929 set. institutional-books-1.0: gated,
+  with use terms. TinyStories (430M left on disk) and Europarl (~130M on disk): low value per token; their next-pile
+  copies come back through replay. ScienceQA (CC BY-NC-SA, in pile-v5): leave out of fresh data if a public release
+  is wanted.
+- **Contamination checks in the build:** drop the 14 held-out Gutenberg books and every text of `data/tasks` (the
+  next_recall_* evaluations, LAMBADA, BLiMP, facts) by hash and 13-gram overlap; leave out PRM800K's MATH500 problems
+  and any GSM8K-derived item of the pile-v5 raw sources (as pile-v5 did); dedupe pre-1929 books against Gutenberg by
+  normalized title + author and 13-gram MinHash (the same works, other scans).
+
+### How much replay, and why it is fine
+
+Muennighoff et al. 2023 (Scaling Data-Constrained Language Models) found up to ~4 epochs of repeated data nearly as
+good as unique data (the value of a repeated token decays with the number of passes and is negligible past ~16).
+Continual pretraining (Ibrahim et al. 2024) needs some replay of the old distribution to avoid forgetting: ~5 % for a
+small shift, ~25 % for a large one. Here the shift is moderate (more books, papers, long windows), so **25 % replay**
+of next-pile, drawn as whole documents in its own shares (without its generated sources, which come fresh with new
+seeds). The epoch cap that matters: **at most 4 passes over any document across next6 and this run.** next-pile's
+most repeated sources are pile-v5's (1.94x), tern (1.77x) and FineWeb-Edu (1.22x); a 25 % replay of a 2B run takes
+42 % of next-pile, so a pile-v5 document reaches ~2.75 passes in expectation, the rest under 2. At 3B (63 %) it is
+~3.2, still under 4. Replay beyond ~35 % of the run would buy nothing that fresh data does not, since fresh data is
+not the limit (FineWeb-Edu, Cosmopedia, FineMath, books are 10-100x what any budget here needs).
+
+### Long documents and recall at 8k and 32k (2B)
+
+| source | proposed | in docs >= 8k | in docs >= 32k |
+|---|---:|---:|---:|
+| Gutenberg | 140M | 140M | 134M |
+| pre-1929 books | 80M | 79M | 73M |
+| DOAB books | 30M | 28M | 24M |
+| arXiv | 70M | 66M | 19M |
+| stack-edu (60M of files >= 8k, 20M short) | 80M | 60M | 34M |
+| FineWeb-Edu | 320M | 42M | 6M |
+| FineMath | 150M | 29M | 8M |
+| Wikipedia en / es..it | 160M | 19M | 1M |
+| python-edu | 120M | 4M | 0.5M |
+| recall 8k-32k | 35M | 35M | (every document fits a 32k window) |
+| replay (next-pile: 14.1 % / 7.5 % of its tokens) | 500M | 70M | 38M |
+| **total** | **2.0B** | **~570M (29 %)** | **~340M (17 %)** |
+
+Books are ~50 % of the >= 8k and ~75 % of the >= 32k tokens (replay's Gutenberg included); arXiv and stack-edu give the rest its variety (ProLong, Gao et al. 2024: long
+code and books as the long sources, with ~40 % short high-quality data kept in). For 1B and 3B the long tokens scale
+with the budget (~285M / ~170M at 1B; ~860M / ~510M at 3B).
+
+The stages, for 2B: **S8**, 8192 x 1, 1.8B tokens (219,727 steps): windows `long=0.30` (540M tokens from the ~570M in
+documents >= 8k: about one pass), `recall=0.03`, books at most 35 % of the long windows, the rest the packed mix.
+**S32**, 32768 x 1, 0.2B tokens (6,104 steps): `long=0.60` from documents >= 32k (120M of ~340M), `recall=0.10` (the
+8k-32k recall documents, `recall_min=8193`), books at most 50 % of the long windows (their natural share is ~75 %),
+mix 0.30. The 1B / 3B runs keep the 90 / 10 split. Recall share of the whole run: ~3 % (60M), the 32k stage 10 %.
+Self-correction share: ~5 % of the fresh tokens (traces, search, PRM800K, commits) plus the 6 % `<|back|>`
+injection in text documents, as in next-pile (the doc's ~3-5 % target).
+
+### Budget, time and disk
+
+At 3,144 tok/s (8192 x 1, 8 global heads, M4 Pro GPU; "How many global heads" above). (The measured 32k / 16k memory,
+rates and days are in "32k dry run (measured)" below: ~8-9 days for 2B, and 32k needs `layer_recompute=1`.) The 32k
+throughput was not measured: the cost model of docs/globalheads.md gives 124M vs ~105M MACs per token at 32k vs 8k (the 8 global heads'
+attention grows with T, the rest does not), so ~2,650 tok/s; the memory of a 32768 x 1 training step is not measured
+either (L8's 8192 x 1 peaked at 7.7 GB), and a dry run should come first.
+
+| budget | S8 (8k) | S32 (32k) | days (8k at 3,144, 32k at ~2,650 tok/s) | days if all at 8k | downloads | disk (downloads + text + tok caches + train.bin / mask) |
+|---|---|---|---:|---:|---:|---:|
+| 1B | 0.9B | 0.1B | **3.8** | 3.7 | ~2.2 GB | ~14 GB |
+| **2B (suggested)** | 1.8B | 0.2B | **7.5** | 7.4 | ~3.4 GB | ~26 GB |
+| 3B | 2.7B | 0.3B | **11.3** | 11.0 | ~5.5 GB | ~39 GB |
+
+Evaluations add a few percent. All three fit the 484 GB free many times over. 2B is the suggested middle: 8.9
+more tokens per parameter on top of next6's 5.8 (1.3B over 225M), about one pass over every long document, and a
+week of the GPU. 1B is the minimum that gives the 32k stage its ~100M tokens with an 8k stage worth having; 3B is
+worth it only if the 2B run's loss is still falling at the end of S8.
+
+Downloads for 2B (the rest is on disk): FineWeb-Edu shards 6-11 (0.56 GB), Wikipedia en shard 1 (0.42 GB), FineMath
+4+ shard 2 (0.29 GB), SmolTalk magpie-ultra shard 1 (0.23 GB), one file each of stackv2_edu_filtered (stack-edu-0094,
+0.47 GB: ~370M tokens, of them ~59M in files >= 8k), arxiv_papers_filtered (arxiv-papers-0007, 0.21 GB: ~210M
+tokens), pre_1929_books_filtered (public_library_1929_dolma-0025, 0.32 GB: ~200M), doab_filtered (doab-0004, 0.26
+GB: ~230M), commitpackft data/python (0.14 GB), PRM800K (0.48 GB).
+
+### 32k dry run (measured, 2026-10-30)
+
+The question was what the plan above only estimated: the 32k stage's step memory and tok/s, and the real day count
+for 2B. Setup: the compiled trainer on the GPU (M4 Pro, 24 GB) from runs/next6-l8/step_03973 with the next run's
+options (G8a layout, `lr=268435` as the true peak, the step lrs shaped by `decay_tokens=`, `mixed=4 dlen=4096`,
+`etrit=1`, `qlevels=4`, `attn=recompute`, YaRN to the window over 1024). The windows: `long_starts` on data/next-pile
+at 32768 (`long=0.60 recall=0.10 cap=gutenberg:0.50 recall_min=8193`: 962 documents of >= 32k tokens, 602 of them
+Gutenberg, and 109 recall documents of 8k-32k), runs/dryrun32k/s32_starts.npy; the 8k runs used the global-heads
+study's windows. Outputs, scripts and memory logs: runs/dryrun32k/ (`run.sh`: one GPU job under runs/gpu_hold, a
+1-2 s watchdog that kills the run below 20 % `memory_pressure` free).
+
+**What was found first: the trainer refused 32k.** Its bounds stopped at T <= 8192, B·T <= 16384. They now admit
+T <= 32768, N <= 2^15 (every N- and T-dependent bound of `tern/intref_hybrid.Cfg` rechecked; the cube's dW product
+sets N's limit at 9.008·10^18 < 2^63; docs/integer_hybrid.md "Long windows"). This is a check only, so existing
+shapes compute what they did. Tests: the compiled GPU trainer against the spec at 2 × 9216 and 4 × 8192.
+
+**Memory.** The process footprint (`/usr/bin/time -l`'s "peak memory footprint", `top`) leaves out most of the
+memory Metal wires for the trainer's buffers. L8's "7.7 GB at 8192 × 1" was this footprint. The wired-pages delta
+(`vm_stat`) and the drop of `memory_pressure`'s free share measure it better:
+
+| run (G8a, next run's options) | wired delta (peak) | min free | footprint | tok/s (step 10, cumulative) |
+| --- | --- | --- | --- | --- |
+| 4096 × 1 | 7.2 GB | 23 % | 4.7 GB | |
+| 4096 × 1, `layer_recompute=1` | 5.9 GB | 39 % | 4.6 GB | |
+| 8192 × 1 | 8.8 GB | 22-27 % | 5.8-7.7 GB | 3,025 (a quiet moment; ~1,800-1,890 while other agents loaded the Mac) |
+| 8192 × 1, `layer_recompute=1` | 7.0 GB | 34-40 % | 5.3-6.0 GB | 2,476 (-18 %) |
+| 16384 × 1 | — | **17 %, setup aborted twice** (swap +0.9 GB) | | |
+| 16384 × 1, `layer_recompute=1` | ~6-9 GB | 25-37 %, dips to 18 % (another process's +4 GB) | 5.4 GB | 1,748 (contended) |
+| 32768 × 1 | **~18.4 GB, extrapolated** (0.39 MB per row); not run | | | |
+| 32768 × 1, `layer_recompute=1 attn_chunk=32` | **~13 GB, extrapolated** (0.27 MB per row); held for a quiet window | | | ~1,100, extrapolated |
+
+- **32768 × 1 does not fit as it is.** By buffer sizes (ctx / gbufs / bwd_bufs at d768 L12 H8 F80, two-level head)
+  a row costs ~455 KB: per-layer activations 21.9 KB × 12 (QKV int32 9.2, the half copies AH 4.6, XM 3.1, KN 1.5, the
+  codes, ...), the residual stream 13 × 3 KB, ~99 KB outside the layers (dK̂ / dV̂ int64 limbs 24.6, the cube's half
+  copy 25.6, RAW, QH / QT, CT, PART, ...), 54 KB in the backward. That is 14.9 GB at N = 32768, plus 0.74 GB of attention
+  chunk scratch and ~3.2 GB fixed: ~18.8 GB, against Metal's recommended working set of 19.07 GB on this Mac. The
+  measured slope gives ~18.4 GB.
+- **`layer_recompute=1`** (new, off by default; docs/integer_hybrid.md): one shared set of per-layer buffers, and the
+  backward reruns each layer's forward from its kept input. The integers are the same: next6-l8's step 10 (loss
+  3.937742684513695, gmul 39586, sat 483 0 10), val and vald are identical with and without it, and equal the
+  prelaunch rw-2x run's. Measured cost -18 % tok/s at 8k. Saving: ~1.8 GB at 8k, ~0.12 MB per row (the buffer sizes
+  say up to 0.22: some of the aliased buffers are the CPU path's and never touched on the GPU). `attn_chunk=32` saves
+  another ~0.55 GB at 32k (the chunk scratch 0.74 → 0.18 GB).
+- **16k fits with it**: about the 8k run's memory, with the free share mostly 25-37 %. 32k with it (~13 GB) leaves
+  ~5 GB on a quiet machine (~18 GB usable), right at the 20 % line. It has to be measured in a quiet window; the 16k
+  setup went from 77 % to 17 % free faster than a watchdog reacts.
+- tok/s here is noisy: other agents (data builds, tests) shared the Mac. The prelaunch binary on rw-2x's exact
+  command gave rw-2x's losses to the last digit but 1,886 instead of 3,162 tok/s, so read these as **contended, ~1,850
+  at 8k; clean was 3,150** (prelaunch rw-*, 512 steps). From two contended points (8k 2,476, 16k 1,748, both with
+  `layer_recompute=1`), per-token time a + b·T extrapolates to ~1,100 tok/s at 32k. The cost model's ~2,650 (above) is
+  too optimistic for training: the global heads' backward and the recompute passes grow with T as well.
+
+**Days for 2B** (1.8B at 8k, then 0.2B in the long stage; evaluations add a few percent):
+
+| S8 (1.8B at 8192 × 1, no recompute) | long stage (0.2B) | total |
+| --- | --- | --- |
+| clean 3,150 tok/s: **6.6 days** | 32k with `layer_recompute=1` at ~1,100 (extrapolated): 2.1 days | **8.7 days** |
+| | 32k at the cost model × 0.82 (~2,170): 1.1 days | 7.7 days |
+| | 16k with `layer_recompute=1` at 1,748 (measured, contended): 1.3 days | 7.9 days |
+| contended ~1,850 tok/s: 11.3 days | 32k ~1,100: 2.1 days | 13.4 days |
+
+So the 2B plan is **~8-9 days on a quiet Mac**, not 7.5. A 16k long stage costs about the same as 32k at the cost
+model's rate and fits today. A 32k stage needs `layer_recompute=1` (and `attn_chunk=32`) and a quiet machine.
+
+**Launch lines** (do not run yet; data/next-pile2 and its starts files from the build below; the binary compiled at
+main with this change):
+
+```sh
+R=/Volumes/PRO-G40/Code/ternary
+P=$R/data/next-pile2
+B=$R/build/hybrid_int_train       # uv run python -m tern.compiler examples/hybrid_int_train.tern -o build/hybrid_int_train
+export TERN_DEVICE=gpu TERN_LINE_BUFFERED=1 TERN_THREADS=2
+# lr: one linear decay over 18B tokens (lr_min 0.1), of which this run is the last 2B: 53687 (2x L8's end) -> 29530 at
+# the end of S8 -> 26843 (L8's end) at the end of S32; trit E at L8's rate (lr= is the true peak, "lr rewarm" above)
+COMMON="head=two groups=$R/runs/next6/groups.npy etrit=1 egamma=0.0005 etau=0.05 efrac=5 elr=0 qlevels=4 data=$P \
+    batch=1 attn=recompute window_heads=$R/runs/globalheads/layouts/G8a.npy sinks=1 \
+    mixed=4 dlen=4096 dblock=16 mask_id=8 sched=wsd warmup_tokens=0 lr=268435 decay_tokens=18000000000"
+# S8: 1.8B tokens at 8192 x 1 (219,727 steps of the 2B schedule's 244,141; stop= writes the last checkpoint)
+S8="from=$R/runs/next6-l8/step_03973 from_opt=1 $COMMON starts=$P/s8_starts.npy seq=8192 \
+    rope=yarn yarn=8192 yarn_base=1024 tokens=2000000000 seed=71"
+caffeinate -s -i nice $B train $R/runs/next7 ${=S8} stop=219727 ckpt_every=4096 >> $R/runs/next7.out 2>&1
+# S32: 0.2B tokens at 32768 x 1 (6,104 steps), from S8's end, the same decay continued lr for lr
+S32="from=$R/runs/next7/step_219727 from_opt=1 $COMMON starts=$P/s32_starts.npy seq=32768 \
+    rope=yarn yarn=32768 yarn_base=1024 layer_recompute=1 attn_chunk=32 tokens=200015872 seed=72"
+caffeinate -s -i nice $B train $R/runs/next7-s32 ${=S32} ckpt_every=512 >> $R/runs/next7-s32.out 2>&1
+# or the 16k stage (fits today): seq=16384 yarn=16384 tokens=200015872 (12,208 steps), the starts at 16384
+```
+
+Before S32: run 2-3 steps of S32's command in a quiet window with runs/dryrun32k/run.sh's watchdog
+(`BIN=$B IV=1 TOK=200015872 runs/dryrun32k/run.sh s32-lr1 32768 3 layer_recompute=1 attn_chunk=32`). Not measured
+here: 32k's memory and tok/s (extrapolated above), and S32's loss. The schedule's lrs come from `wsd_factor`: run
+`hybrid_int_train lr` on S8's sched.npy to check them before launching.
+
+### The build (`phase0/next_pile2.py`; as planned here, the commands as run in docs/web_data.md "next-pile2")
+
+next_pile.py's stages with a new source table and `OUT = data/next-pile2`, plus four things it lacks: a `fetch` stage
+(mix_data's `download` over the files listed above), a seen-document filter (drop a document whose token ids'
+(length, hash) or text hash is in next-pile's train / valid or `data/tasks`, so on-disk leftovers and new shards are
+fresh by construction), a `replay` source (whole documents of next-pile's train.bin with their mask bytes), and
+converters for the new formats (Common Pile json.gz, PRM800K steps as `wrong step . check : wrong . redo`, CommitPackFT
+as `<old code> message <new code>`). The generators need one change: `recall.tern`'s `target_bytes` takes the length
+range from its arguments (now fixed at 1000-8000 tokens), and `long_starts.tern`'s `cap=` and source matching need the
+new book sources and `recall_long`. Then, for 2B, with `TERN_THREADS=2 nice` and no training running:
+
+```sh
+uv run --with pyarrow python -m phase0.next_pile2 fetch --tokens 2B        # ~3.4 GB into data/next-pile2/raw
+uv run --with pyarrow python -m phase0.next_pile2 text --exclude data/next-pile --exclude data/tasks
+uv run python -m phase0.next_pile2 tokenize --workers 2                    # ~1.5B fresh tokens; ~2.5 GB per worker
+uv run python -m phase0.next_pile2 followers
+uv run python -m phase0.next_pile2 build --tokens 2B --replay data/next-pile:0.25 --max-repeat 1 --inject 0.06
+uv run python -m tern.compiler examples/long_starts.tern -o build/long_starts
+./build/long_starts data/next-pile2 8192 1 219727 71 long=0.30 recall=0.03 cap=books:0.35 \
+    out=data/next-pile2/s8_starts.npy
+./build/long_starts data/next-pile2 32768 1 6104 72 long=0.60 recall=0.10 cap=books:0.50 recall_min=8193 \
+    out=data/next-pile2/s32_starts.npy
+```
+
+`--max-repeat 1`: no fresh source repeats within the run (replay is the only repetition). The new recall evaluations
+at 16384 / 32768 (`recall_tasks.tern`, from held-out filler and books) go into `NEVER_TRAIN` before the build, so the
+seen-document filter keeps them out.
+
+### Built: data/next-pile2 (2B, 2026-10-30)
+
+Train tokens per source, actual vs the 2B column above (the build takes whole documents, at most once each; a source
+short of fresh tokens gives its share to FineWeb-Edu):
+
+| source | planned | actual | fresh available | in docs >= 8k | in docs >= 32k |
+|---|---:|---:|---:|---:|---:|
+| FineWeb-Edu | 320M | 324.9M (+4.8M from the short ones) | 367M | 41.8M | 5.7M |
+| Cosmopedia | 90M | 90.0M | 113M | 0 | 0 |
+| Wikipedia en | 100M | 100.0M | 130M | 8.5M | 0.5M |
+| python-edu | 120M | 120.1M | 175M | 3.9M | 0.4M |
+| stack-edu (12 languages) | 80M | 77.1M (all) | 77M | 49.4M | 13.7M |
+| FineMath 4+ | 150M | 150.0M | 257M | 29.4M | 9.3M |
+| arXiv | 70M | 70.0M | 93M | 67.2M | 20.7M |
+| Gutenberg | 140M | 140.7M | 174M | 140.5M | 134.2M |
+| pre-1929 books | 80M | 80.1M | 96M | 79.6M | 74.7M |
+| DOAB | 30M | 30.0M | 38M | 25.6M | 21.2M |
+| Wikipedia es / fr / de / pt / it | 60M | 60.0M (12.0M each) | 72M | 3.5M | 0.1M |
+| SmolTalk | 60M | 60.0M | 67M | 0 | 0 |
+| pile-v5 raw (UltraChat, smol-smoltalk, NuminaMath, CoT-Collection) | 40M | 40.0M | 41M | 0 | 0 |
+| `arith.tern` traces | 40M | 40.0M | 42M | 0 | 0 |
+| `search.tern` traces | 12M | 11.8M (all) | 12M | 0 | 0 |
+| PRM800K | 15M | 15.0M | 18M | 0 | 0 |
+| CommitPackFT Python | 25M | 24.0M (all) | 24M | 0 | 0 |
+| `cot_data.py` | 8M | 7.2M (all) | 7M | 0 | 0 |
+| recall 1k-8k (passkey 9.0, mqar 8.0, bookqa 8.0) | 25M | 25.0M | 26M | 0.5M | 0 |
+| recall 8k-32k (passkey 12.0, mqar 11.0, bookqa 12.0) | 35M | 35.0M | 37M | 34.7M | 0.4M |
+| **fresh** | **1.5B** | **1,500.8M** | | | |
+| replay (next-pile, without its generated sources) | 500M | 500.3M (25.0 %) | | 77.2M | 42.1M |
+| **total** | **2.0B** | **2,001.1M** | | **561.8M (28.1 %)** | **323.1M (16.1 %)** |
+
+- Long shares as planned (~29 % / ~17 %): books (replay's Gutenberg included) are 50 % of the >= 8k tokens and 82 % of
+  the >= 32k. The recall 8k-32k documents have a median of 19k tokens (their lengths are uniform over 8,000-32,000
+  target tokens), so S32's `recall_min=8193` pool is 1,837 documents; S8 / S32 windows: docs/web_data.md "next-pile2".
+- Passes over any replayed text across next6 and this run: at most 4 (517 texts next-pile already held >= 4 times
+  are not replayed; 148 short ones were seen > 4 times within next6 already).
+- Not as planned: Gutenberg shards 0-1 held only ~600 fresh books (55M tokens), so shards 2-3 were downloaded;
+  stackv2_edu_filtered's files are sorted by language (stack-edu-0094 is TypeScript only), so the first ~170 MB of
+  one file per language were streamed (11 more languages) and generated / data files dropped, leaving 77M tokens;
+  PRM800K's phase 2 (most of it) stops at the first wrong step, so its documents redo the solution from the start.
+  Downloads ~4.2 GB (planned ~3.4), disk 29 GB (planned ~26).
+- The 16k / 32k recall evaluations (`recall_tasks.tern`) are not in data/tasks yet; when they are written from
+  held-out filler and books (next-pile's valid sets, as the 1k-8k ones), they cannot overlap next-pile2's train
+  documents, which are all fresh train-side text; the build's evaluation filter would drop any that did.
+
+### next-pile2b: + 113M tokens of multi-turn chat whose follow-ups need earlier turns (2026-11-02)
+
+Why: the demo model (next6-l8) answers follow-ups with its first answer again ("What is its population?" -> "The
+capital of France is Paris."; "now make it multiply" -> the add function again). next-pile2 already holds ~105M
+multi-turn tokens (SmolTalk, UltraChat leftovers), but their follow-ups rarely depend on the earlier turns.
+data/next-pile2b is next-pile2 unchanged (its documents, masks and order; next-pile2 itself is not touched) with three
+new chat sources interleaved at seeded random positions (each decile of the run holds 10 % of each new source), not
+appended: 2,113,968,845 train tokens.
+
+| source | train tokens | docs | what |
+|---|---:|---:|---|
+| `ultrachat_mt` | 80.0M | 70,086 | UltraChat 200k train_sft (MIT) conversations of >= 2 user turns, shards 1-2 (pile-v5 / chatraw drew shard 0); none whose first user message (normalized) starts a next-pile2 chat document (chat, chatraw, replay:chat, replay:pile, valid; 238k decoded): 4 dropped |
+| `oasst2_mt` | 12.9M | 28,875 | OASST2 (Apache-2.0) threads of >= 2 user turns: every root-to-leaf path, assistant replies in rank order, <= 8 per tree, en/es/fr/de/pt/it, no deleted / review-failed messages; 591 equal to a next-pile2 document (pile-v5's best paths) and 130 within-source duplicates dropped |
+| `refer` | 20.0M | 214,369 | `examples/next_synth/refer.tern`: generated dialogues whose later questions are answerable only from an earlier turn |
+
+`refer.tern`'s families (12; 2-5 user turns, 0-2 self-contained distractor turns between the setup and a follow-up,
+which then names its topic again, "Back to the list."; ~11 % end with a question about the conversation itself:
+the first / previous message, how many so far, "repeat your last answer"): the user's facts (asked back, updated,
+never said: "You haven't told me ..."), real countries' continent / language / currency with "its" / "there" and
+"What about Spain?", invented towns / planets / companies / characters / countries (details asked back, renamed,
+doubled, "one more moon", described again, the original name), the assistant's lists ("the second one", sorted,
+another one, remove / replace, which start with B), the user's lists, a Python / JavaScript function edited ("now
+make it multiply", rename, three arguments, the other language, hints, docstring, its value on arguments, the first
+version again), sentence edits (shorter, past tense, plural, word count), number chains with undo, budgets, weekly
+tallies, schedules, rhymes / synonyms ("another one" never repeats). Answers are computed from the dialogue state;
+tests/test_next_pile2_add.py re-derives them from the text. Real capitals are never asked: data/tasks/capitals.jsonl
+evaluates exactly "The capital of X is", so the capital-then-population pattern uses invented countries.
+
+The new documents are short (all < 8k tokens), so the long shares fall slightly (>= 8k 26.6 %, >= 32k 15.3 %);
+chat is 10.1 % of the run (was 5.0 %). The window starts were regenerated with next-pile2's parameters, S8's count
+grown by 112.9M / 8192 to 233,509 steps (S32 unchanged at 6,104): to launch on it, `P=$R/data/next-pile2b` and
+`stop=233509` in the launch lines above (tokens= for the S8 stage's schedule accordingly). Build record:
+docs/web_data.md "next-pile2b".
+
+### next-pile2c: + 59M tokens of conversational QA, code feedback and stacked instructions (2026-11-02)
+
+Why: refer is synthetic and UltraChat / OASST2 follow-ups only sometimes need the earlier turns; three real sources
+where they must. data/next-pile2c is next-pile2b unchanged (next-pile2b itself not touched) with four sources
+interleaved the same way: 2,173,379,786 train tokens.
+
+| source | train tokens | license | what |
+|---|---:|---|---|
+| `coqa_mt` | 2.7M | CC BY-SA 4.0 / Apache-2.0 passages | CoQA train, Wikipedia / literature / CNN passages only: the passage, then 10-20 questions that refer back ("Who was he?", "What did they do next?") |
+| `quac_mt` | 9.7M | CC BY-SA 4.0 | QuAC train: information-seeking dialogues over a Wikipedia section; unanswerable questions get an honest "The text doesn't say." (varied) |
+| `codefb_mt` | 35.0M | Apache-2.0, partly GPT-4 / GPT-3.5 generated | Code-Feedback: code refined over execution results and reviews, >= 2 user turns |
+| `smoltalk2_if` | 12.0M | Apache-2.0 (Qwen3 generated) | SmolTalk2 Multi-Turn IF: three stacked verifiable instructions, think traces stripped |
+
+Chat becomes 12.5 % of the run (next-pile2b: 10.1 %); long shares >= 8k 25.9 %, >= 32k 14.9 %. S8 grows by 59.4M /
+8192 to 240,761 windows (S32 unchanged at 6,104): `P=$R/data/next-pile2c`, `stop=240761`. The dev splits are held
+out as data/tasks/coqa_mt.jsonl (1,279 multi-turn questions, third turn or later), a direct measure of the
+refer-back behaviour. Build record: docs/web_data.md "next-pile2c".
 
 ## Mixture of experts, as a later growth step (not in the next model's first run)
 

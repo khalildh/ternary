@@ -170,8 +170,12 @@ def test_mcp_hidden_tools_and_trimming(served):
 
 
 def test_mcp_json_registered():
+    """.mcp.json runs the MCP server written in tern through its launcher (docs/chat.md, MCP server); the Python server
+    (python -m lens.mcp_server) answers the same and stays Ask Claude's (chat/claude.py)."""
     cfg = json.loads((ROOT / ".mcp.json").read_text())["mcpServers"]["ternary-inspector"]
-    assert cfg["command"] == "uv" and cfg["args"] == ["run", "python", "-m", "lens.mcp_server"]
+    assert cfg["command"] == "bash" and cfg["args"] == ["scripts/mcp_tern.sh"]
+    launcher = (ROOT / "scripts" / "mcp_tern.sh").read_text()
+    assert "lens/tern/mcp_server.tern" in launcher and 'exec "$bin"' in launcher
 
 
 # ------------------------------------------------------------------ /api/claude
@@ -202,7 +206,9 @@ def fake(served, tmp_path, monkeypatch):
     real = subprocess.Popen
 
     def spy(*a, **k):
-        calls.append(k)
+        argv = a[0] if a else k.get("args", ())
+        if str(FAKE) in [str(x) for x in argv]:      # (Claude's runs; not e.g. the lens's tern server of /api/inspect)
+            calls.append(k)
         return real(*a, **k)
     monkeypatch.setattr(C.subprocess, "Popen", spy)
     yield base, chat, log, calls

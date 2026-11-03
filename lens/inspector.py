@@ -5,9 +5,11 @@ activations of a context.
   shape, kind (ternary / int8 / gain / float), parameter count and value statistics (a ternary matrix: its shares of
   -1, 0, +1). Every backend has one: its model's tensors are read from the model file (or the MLX model).
 - weights(backend, name): one matrix, strided down to at most 256 x 256, as int8 (scaled to +-127) for a heatmap.
-- trace(backend, ids): the activations of a context, computed by the numpy reference the tern programs are tested
-  against bit for bit (tern/intref.py for the integer transformer, tern/intref_hybrid.py for the integer hybrid), so
-  they are the served model's. A Trace has a summary (per position: the predictions; per layer and position: the
+- trace(backend, ids): the activations of a context, the served model's integers: from the lens's tern forward
+  (lens/tern_forward.py: its record-only sites L.probs, L.lens, scores; docs/lens_tern.md "The trace") or from the
+  numpy reference it is tested against bit for bit (tern/intref.py for the integer transformer, tern/intref_hybrid.py
+  for the integer hybrid), by lens/patching.py's engine choice (LENS_ENGINE=numpy|tern|auto; tern by default). The
+  Trace is the same in every field under both. A Trace has a summary (per position: the predictions; per layer and position: the
   residual stream's RMS, the sizes of what attention and the FFN add, the FFN's sparsity, the logit lens' top
   token) and the details a view asks for: one layer's attention probabilities, one position's vectors.
 
@@ -282,12 +284,27 @@ def weights(backend, name, size=256):
 
 # ------------------------------------------------------------------ traces
 
-def trace(backend, ids):
-    """The activations of the context ids (the model's own context: at most max_len tokens, the end kept)."""
+def trace_engine(backend, engine=None):
+    """"tern" or "numpy": the engine a trace of the backend runs on (lens/patching.py engine_of: the argument, the
+    backend's lens_engine, $LENS_ENGINE; auto is tern; a model with no tern forward: numpy)."""
+    from . import patching as P
+    if kind_of(backend) not in ("int", "hybrid") or P.engine_of(backend, engine) == "numpy":
+        return "numpy"
+    if kind_of(backend) == "int" and int(backend.info.get("layers") or 0) == 0:
+        return "numpy"                        # (no layers: nothing for the forward's sites to record)
+    return P.reference(backend, "tern").engine
+
+
+def trace(backend, ids, engine=None):
+    """The activations of the context ids (the model's own context: at most max_len tokens, the end kept), on the
+    engine of trace_engine (the same Trace either way)."""
     k = kind_of(backend)
     ids = [int(t) for t in ids][-int(backend.info["max_len"]):]
     if not ids:
         raise ValueError("no tokens to inspect")
+    if k in ("int", "hybrid") and trace_engine(backend, engine) == "tern":
+        from . import patching as P
+        return trace_ref(P.reference(backend, "tern"), ids)
     if k == "int":
         M = backend.M if hasattr(backend, "M") else R.IntModel(dict(np.load(backend.model_path)))
         return trace_int(M, ids)
@@ -380,6 +397,46 @@ class Trace:
                 "pieces": dict(zip(map(str, ids), pieces(ids)))}
 
 
+def trace_sites(ref):
+    """The sites a Trace reads off a tern forward (lens/tern_forward.py TernHybridRef / TernIntRef): the embedding, per
+    layer the residuals after attention and after the layer, the FFN's units, the attention probabilities, the logit
+    lens of every layer but the last (the last is the logits), and a two-level head's linear scores."""
+    NL = ref.n_layers
+    keep = ["embed"] + [f"{l}.{s}" for l in range(NL) for s in ("mid", "hidden", "probs", "resid")]
+    keep += [f"{l}.lens" for l in range(NL - 1)]
+    if ref.kind == "hybrid" and getattr(ref.cfg, "NG", 0):
+        keep.append("scores")
+    return keep
+
+
+def trace_ref(ref, ids):
+    """trace_int / trace_hybrid's Trace from one forward of a tern reference (its record-only sites L.probs, L.lens,
+    scores and the residual sites): the same integers, and every float derived from them as those compute it."""
+    ids = [int(t) for t in ids]
+    lg, rec = ref.forward(np.asarray([ids], np.int64), keep=trace_sites(ref), mmap=True)
+    r = {k: v[0] for k, v in rec.items()}
+    lg = lg[0]
+    NL = ref.n_layers
+    xs = [r["embed"]] + [r[f"{l}.resid"] for l in range(NL)]
+    if ref.kind == "int":
+        real = lambda z: z / 2.0 ** R.F_X                           # noqa: E731
+        lens = [r[f"{l}.lens"] / Q16 for l in range(NL - 1)] + [lg / Q16]
+        logits = lens[-1] * Q16
+        return Trace(ids, [real(z) for z in xs], [real(r[f"{l}.mid"]) for l in range(NL)],
+                     [r[f"{l}.probs"] / 2.0 ** R.F_P for l in range(NL)],
+                     [r[f"{l}.hidden"] / 2.0 ** R.F_X for l in range(NL)], lens, logits / Q16,
+                     "MLP hidden: SiLU(gate) * up")
+    cfg = ref.cfg
+    kv = "ternary" if cfg.KVQ == 1 else f"{2 * cfg.KVQ + 1}-level"
+    lens = [r[f"{l}.lens"] / Q16 for l in range(NL - 1)] + [lg / Q16]
+    t = Trace(ids, [x / Q16 for x in xs], [r[f"{l}.mid"] / Q16 for l in range(NL)],
+              [r[f"{l}.probs"] / 2.0 ** 15 for l in range(NL)], [r[f"{l}.hidden"] / float(cfg.CQ) for l in range(NL)],
+              lens, lg / Q16, "triadic codes x, y (F each)", kv)
+    t.scores = (r["scores"] if "scores" in r else lg) / Q16
+    t.head, t.qlevels = head_kind(cfg), ref.qlevels
+    return t
+
+
 def trace_int(M, ids):
     """tern/intref.py forward_seq with every intermediate kept (its logits are forward_seq's: tests/test_chat.py)."""
     tokens = np.asarray(ids)
@@ -442,7 +499,7 @@ def trace_hybrid(cfg, par, ids):
     from tern import intref_train as RT
     T = len(ids)
     c = IH.Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, 1, T, cfg.CQ, D0=cfg.D0, NG=getattr(cfg, "NG", 0))
-    tr = IH.Trainer(c, par, **IH.ckpt_kw(cfg))
+    tr = IH.Trainer(c, par, **IH.ckpt_kw(cfg, c.T))
     tok = np.asarray(ids, np.int64)
     f = tr.forward(tok, np.zeros(T, np.int64))
     xs = [Ly["x"] for Ly in f["layers"]] + [f["x"]]

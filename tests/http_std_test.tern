@@ -1,0 +1,97 @@
+# tern/std/http.tern without a network: URLs, query strings, headers, the UTF-8 split of a read
+# (uv run python -m tern.test tests/http_std_test.tern, and --compiled; tests/test_net.py runs both)
+import http
+
+fn test_parse_url() {
+    let u = unwrap(http.parse_url("http://127.0.0.1:8000"))
+    assert_eq(u.host, "127.0.0.1")
+    assert_eq(u.port, 8000)
+    assert_eq(u.path, "")
+    let v = unwrap(http.parse_url("http://localhost/a/b/"))
+    assert_eq(v.port, 80)
+    assert_eq(v.path, "/a/b")
+    assert_eq(http.parse_url("https://x"), Err("http: not an http:// URL: https://x"))
+    assert_eq(http.parse_url("http://x:80a"), Err("http: bad port in URL: http://x:80a"))
+    assert_eq(http.parse_url("http://x:99999"), Err("http: bad port in URL: http://x:99999"))
+    assert_eq(http.parse_url("http://:80/"), Err("http: no host in URL: http://:80/"))
+}
+
+fn test_quote_plus() {
+    assert_eq(http.quote_plus("abc_XYZ-0.9~"), "abc_XYZ-0.9~")
+    assert_eq(http.quote_plus("a b/c?d=é"), "a+b%2Fc%3Fd%3D%C3%A9")
+    assert_eq(http.quote_plus(""), "")
+    assert_eq(http.quote_plus("[1, 2]"), "%5B1%2C+2%5D")
+    assert_eq(http.urlencode([("trace", "t1"), ("pos", "3")]), "trace=t1&pos=3")
+    assert_eq(http.urlencode([]), "")
+}
+
+fn test_header() {
+    let hs = [("Content-Type", "text/plain"), ("X-A", "1"), ("x-a", "2")]
+    assert_eq(http.header(hs, "content-type"), Some("text/plain"))
+    assert_eq(http.header(hs, "X-a"), Some("1"))
+    assert_eq(http.header(hs, "Content-Length"), None)
+}
+
+fn bytes_of(xs) {
+    let v = ints_zeros(len(xs))
+    for i in 0..len(xs) { v[i] = xs[i] }
+    return v
+}
+
+fn test_utf8_split() {
+    # the longest prefix that ends on a character boundary
+    let e = str_bytes("aé€😀")              # 1 + 2 + 3 + 4 bytes
+    assert_eq(http.utf8_prefix(e), 10)
+    assert_eq(http.utf8_prefix(e[0..9]), 6)
+    assert_eq(http.utf8_prefix(e[0..7]), 6)
+    assert_eq(http.utf8_prefix(e[0..5]), 3)
+    assert_eq(http.utf8_prefix(e[0..2]), 1)
+    assert_eq(http.utf8_prefix(bytes_of([])), 0)
+}
+
+fn test_decode_split_reads() {
+    # a body arriving in pieces that split characters decodes to the same text
+    let text = "héllo wörld € 😀 end"
+    let b = str_bytes(text)
+    for step in [1, 2, 3, 5] {
+        let s = http.reader(200, "OK", [], -1)
+        let i = 0
+        while i < len(b) {
+            let j = min(i + step, len(b))
+            unwrap(http.feed(s, b[i..j]))
+            i = j
+        }
+        assert_eq(s.text[0], text)
+    }
+}
+
+fn test_chunked() {
+    let body = "4\r\nWiki\r\n6\r\npedia \r\nE\r\nin \r\n\r\nchunks.\r\n0\r\n\r\n"
+    let b = str_bytes(body)
+    for step in [1, 4, 100] {
+        let s = http.reader(200, "OK", [("Transfer-Encoding", "chunked")], -1)
+        let i = 0
+        while i < len(b) {
+            let j = min(i + step, len(b))
+            unwrap(http.feed(s, b[i..j]))
+            i = j
+        }
+        assert_eq(s.text[0], "Wikipedia in \r\n\r\nchunks.")
+        assert_eq(s.st[2], 1)
+    }
+}
+
+fn test_content_length() {
+    let s = http.reader(200, "OK", [("Content-Length", "5")], -1)
+    unwrap(http.feed(s, str_bytes("hel")))
+    assert_eq(s.st[2], 0)
+    unwrap(http.feed(s, str_bytes("lo and more")))
+    assert_eq(s.text[0], "hello")
+    assert_eq(s.st[2], 1)
+    assert_eq(http.reader(204, "No Content", [], -1).st[2], 1)
+    let bad = http.reader(200, "OK", [("transfer-encoding", "Chunked")], -1)
+    match http.feed(bad, str_bytes("zz\r\n")) {
+        Ok(_) => panic("a bad chunk size was taken")
+        Err(e) => assert_eq(e, "http: bad chunk size: zz")
+    }
+}

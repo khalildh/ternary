@@ -104,19 +104,49 @@ def render_template(tok, messages, system="", generation_prompt=True):
     return ids, mask
 
 
-def build_prompt(tok, messages, mode="chat", system="", budget=None):
+def cut_points(tok, messages, block):
+    """Where an overlong conversation may be cut (message indices > 0, each a user turn): the first user turn after
+    at least `block` tokens (each message's text encoded alone, an estimate) since the previous point. A point
+    depends only on the messages before it, so the points stay where they are as the conversation grows."""
+    points, acc = [], 0
+    for i, m in enumerate(messages):
+        if i > 0 and acc >= block and m["role"] == "user":
+            points.append(i)
+            acc = 0
+        acc += len(tok.encode(m["content"])) + 4
+    return points
+
+
+def build_prompt(tok, messages, mode="chat", system="", budget=None, block=None):
     """(token ids, stop strings, whether to strip the reply's leading whitespace). budget: the most prompt tokens the
-    context leaves (max_len - max_new); the oldest turns are dropped first (in chat mode the last message stays)."""
+    context leaves (max_len - max_new); the oldest turns are dropped first (in chat mode the last message stays).
+    block: drop them in blocks of at least that many tokens (the chat server with a persistent KV cache: a quarter
+    of the context), at cut_points: the system text and the turns from the first point that fits are kept, so the
+    prompt's start stays the same for the next ~block tokens of conversation instead of moving every turn (with
+    RoPE a cut changes every kept position: one prefill again per cut; docs/chat.md "Long conversations"). In
+    complete mode the text's start is cut by multiples of block."""
     messages = [m for m in messages if m.get("role") in ("user", "assistant") and m.get("content", "") != ""]
     if mode == "complete":
         text = messages[-1]["content"] if messages else ""
         ids = [BOS] + tok.encode(text)
         if budget is not None and len(ids) > budget:
-            ids = ids[len(ids) - budget:]
+            cut = len(ids) - budget
+            if block:
+                cut = min(len(ids) - 1, -(-cut // block) * block)
+            ids = ids[cut:]
         return ids, (), False
     if mode != "chat":
         raise ValueError(f"unknown mode {mode!r}")
     template = getattr(tok, "template", False)
+    if budget is not None and block and len(messages) > 1:
+        if len((render_template if template else render)(tok, messages, system)[0]) > budget:
+            for k in cut_points(tok, messages, block):
+                if len((render_template if template else render)(tok, messages[k:], system)[0]) <= budget:
+                    messages = messages[k:]
+                    break
+            else:
+                pts = cut_points(tok, messages, block)
+                messages = messages[pts[-1]:] if pts else messages      # then one turn at a time, below
     while True:
         ids, _ = (render_template if template else render)(tok, messages, system)
         if budget is None or len(ids) <= budget or len(messages) <= 1:

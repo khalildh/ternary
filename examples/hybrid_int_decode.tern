@@ -29,6 +29,7 @@
 
 import hybrid_int_model as HM
 import hybrid_int_kernels as K
+import ropeint
 
 type Dec = {
     c: HM.Cfg, P: HM.Params, X: HM.Ctx, R: int, Tmax: int, gpu: logic,
@@ -63,10 +64,33 @@ type Dec = {
     ET: list[tensor[int32, 2]],                                # (mv) a trit E as 2-bit codes (V x D / 16; etrit): the
                                                                # head (dn_lin_t) and the embedding (embed_t); else []
     BX: list[HM.Ctx], BXC: list[int],                          # (CPU) block_logits' contexts of C R rows, their C
-    h2: logic, lz: list[int]                                   # the two-level head (cfg NG > 0); [1: the GPU's
+    h2: logic, lz: list[int],                                  # the two-level head (cfg NG > 0); [1: the GPU's
                                                                # matrix-vector steps skip the head's scores (dn_head2
                                                                # computes what it needs), set_lazy]
+    pb: int, ri: int,                                          # the global heads' probabilities in Q(pb) (pbits; 15:
+                                                               # as trained); 1: the integer RoPE tables (ropeint)
+    rg: int, gf: list[tensor[int64, 1]],                       # rope_glob (HM.set_rope_glob): 1, per layer its global
+                                                               # heads' flags (all 0 without; the kernels' GF)
+    rcg: tensor[int64, 2], rsg: tensor[int64, 2],              # (CPU, rg) the global heads' rc / rs (Tmax, D): k, q
+    rcgq: tensor[int64, 2], rsgq: tensor[int64, 2],            # (tab / tabq, tabs / tabsq: two rows per position, the
+                                                               # run's then the global heads')
+    sv: list[tensor[int64, 1]], so: list[int], st: list[int],  # steering (set_steer): per layer the vector (D) and
+                                                               # 1 when it is steered ([] none); [the first position]
+    PS: list[PStat],                                           # (scan) the rounding statistics' buffers while a chunk
+                                                               # gathers them ([] otherwise)
+    FS: list[PsBufs], hc: list[int]                            # (attn=fast) ps_*'s buffers; per layer its global heads,
+                                                               # local heads and largest window (3 NL ints)
 }
+
+# the buffers of the ps_* kernels (attn=fast; examples/hybrid_int_kernels.tern "stored int32 scores by head class") for
+# chunks of up to C positions: the scores S (g, C, nv 256) int32 and the chunks' maxima MB (g, C, nv) of up to G heads
+# of a head class at a time (g < R G), MS (m, Ss per query), the splits' partial sums PART (R H, C, NSP, DH)
+type PsBufs = { G: int, S: tensor[int32, 1], MB: tensor[int64, 1], MS: tensor[int64, 1], PART: tensor[int64, 1] }
+
+# scan's rounding statistics of a stored-scores chunk of up to C positions (examples/hybrid_int_kernels.tern pf_stat):
+# per layer, query and head the float sums sum_j r_j v^_j, sum_j (r_j - p_j) v^_j (STF: 4 elements of a word by 2) and
+# the integers sum_j p_j, sum_j e_j [p_j = 0], #{p_j > 0} (STI)
+type PStat = { C: int, B: PfBufs, STF: tensor[float32, 1], STI: tensor[int64, 1] }
 
 # the buffers of the pf_* kernels (examples/hybrid_int_kernels.tern "batched prefill") for up to C positions of the R
 # rows: q or its levels QB (C R x D), q's scales QS, the scores SB (R H, C, Tmax), the chunks' maxima MB (R H, C, NCM),
@@ -122,11 +146,34 @@ fn load_window(c: HM.Cfg, dir) {
     if file_exists(f) { HM.set_window(c, load_tensor(f, "int64", 1)) } else { HM.set_window(c, zeros("int64", [1 + c.NL * c.H])) }
 }
 
+# the global heads' RoPE (HM.set_rope_glob, before new) of a checkpoint: its rope_glob.npy = [mode, theta] (DIR's, else
+# its run's; hybrid_int_train rope_glob=), [0, 10000] (the run's tables on every head) without one
+fn load_rope_glob(dir) -> list[int] {
+    let f = dir + "/rope_glob.npy"
+    if -file_exists(f) { f = dir + "/../rope_glob.npy" }
+    if file_exists(f) {
+        let t = load_tensor(f, "int64", 1)
+        HM.set_rope_glob(t[0], t[1])
+    } else {
+        HM.set_rope_glob(0, 10000)
+    }
+    return HM.rope_glob()
+}
+
 fn with_bt(c: HM.Cfg, B, T) -> HM.Cfg {
     let v = HM.cfg_vec(c)
     v[6] = B
     v[7] = T
     return HM.cfg_of(v)
+}
+
+# the decoders' pbits=auto for a context of Tmax positions (tern/intref_hybrid.py pbits_auto): 15 + max(0,
+# ceil(log2(Tmax / 1024))), at most 24
+let PBITS_MAX = 26
+fn pbits_auto(Tmax) -> int {
+    let n = 0
+    while 1024 * bit_shl(1, n) < Tmax { n = n + 1 }
+    return min(15 + n, 24)
 }
 
 # a decoder of R rows and at most Tmax positions (RoPE beyond the trained window T is extrapolation)
@@ -210,10 +257,38 @@ fn rope_yarn(c: HM.Cfg, Tmax, th: list[float], mag: float, cpu: logic) -> Tabs {
     return Tabs { tab: reshape(tensor(tl, "int64"), [Tmax, hd, 2]), rc: rc, rs: rs }
 }
 
-fn per_pos(tab: tensor[int64, 3], Tmax) -> list[tensor[int64, 3]] {
+# Tabs of a table (Tmax, DH / 2, 2) (the integer tables of ropeint.tables): rc / rs in rope_yarn's layout (cpu)
+fn tabs_of(c: HM.Cfg, tab: tensor[int64, 3], Tmax, cpu: logic) -> Tabs {
+    let rc = zeros("int64", [1, 1])
+    let rs = zeros("int64", [1, 1])
+    if cpu {
+        let (a, b) = HM.rope_cs(c, tab, Tmax)
+        rc = a
+        rs = b
+    }
+    return Tabs { tab: tab, rc: rc, rs: rs }
+}
+
+fn per_pos(tab: tensor[int64, 3], Tmax, k) -> list[tensor[int64, 3]] {
     let out = []
-    for p in 0..Tmax { push(out, contiguous(tab[p..p + 1])) }
+    for p in 0..Tmax { push(out, contiguous(tab[k * p..k * p + k])) }
     return out
+}
+
+# the tables a (Tmax, DH / 2, 2) and g interleaved by position: row 2 p a's, 2 p + 1 g's (rope_glob)
+fn interleave(a: tensor[int64, 3], g: tensor[int64, 3], Tmax) -> tensor[int64, 3] {
+    let hd = shape(a)[1]
+    return reshape(tconcat(reshape(a, [Tmax, 1, hd, 2]), reshape(g, [Tmax, 1, hd, 2]), 1), [2 * Tmax, hd, 2])
+}
+
+# the CPU's rows a (.., D) of the run's table, on layer l's global heads g's (rope_glob)
+fn gsel(d: Dec, l, a: tensor[int64, 2], g: tensor[int64, 2]) -> tensor[int64, 2] {
+    if d.rg == 0 { return a }
+    let gf = d.gf[l]
+    let ng = tsum(gf)
+    if ng == 0 { return a }
+    if ng == d.c.H { return g }
+    return where(gt(reshape(reshape(gf, [d.c.H, 1]) + zeros("int64", [1, d.X.DH]), [d.c.D]), 0), g, a)
 }
 
 # the positions dn_attn's scores fit (its threadgroup memory); beyond them attn_split
@@ -236,14 +311,30 @@ let PREFILL = 128
 # attention in the batched prefill's chunks of 8 positions or more (the scores not stored: pf_rcs, pf_rcv; the same
 # integers; default 0: the stored scores, pf_scm / pf_sm / pf_pv), etrit (o[4]; default -1): the tied embedding / head E
 # as packed trits in the matrix-vector step (2 bits per trit, a quarter of the int8 words' bytes; the same integers) when
-# every value of E is a trit (-1: when it is, 0: never, 1: an error if it is not; needs D a multiple of 16)
+# every value of E is a trit (-1: when it is, 0: never, 1: an error if it is not; needs D a multiple of 16), block
+# diffusion's block (o[5]), the RoPE tables (o[6] = 1, the default: ropeint.tables, tern/intref_rope.py; 0: libm's,
+# trained), the global heads' probabilities in QN (o[7] = N, 15..26; 0 or 15: Q15 as trained; -1: pbits_auto(Tmax);
+# tern/intref_hybrid_decode.py Decoder pbits: p = ((e << N) + Ss / 2) // Ss, O = rshr(sum p v^, N - 4), local heads
+# at 15; the CPU and every GPU attention kernel, examples/hybrid_int_kernels.tern hbits)
 fn new_opts(c: HM.Cfg, P: HM.Params, R, Tmax, gpu: logic, o: list[int]) -> Dec {
     let yarn = o[0]
     let ql = o[1]
+    let ri = 1
+    if len(o) > 6 { ri = o[6] }
+    if ri < 0 | ri > 1 { panic(format("hybrid_int_decode: rope_int={}: 0 (libm's tables) or 1 (integer)", ri)) }
+    let pb = 15
+    if len(o) > 7 { if o[7] != 0 { pb = o[7] } }
+    if pb == -1 { pb = pbits_auto(Tmax) }
+    if pb < 15 | pb > PBITS_MAX { panic(format("hybrid_int_decode: pbits={}: 15..{} (or auto)", pb, PBITS_MAX)) }
     let X = HM.ctx(with_bt(c, R, 1), gpu)
     let kt = Tabs { tab: zeros("int64", [1, 1, 1]), rc: zeros("int64", [1, 1]), rs: zeros("int64", [1, 1]) }
     let qt = kt
-    if yarn > 0 {
+    if ri == 1 {
+        let (tk, tq) = ropeint.tables(Tmax, X.DH, c.T, yarn)
+        kt = tabs_of(c, tk, Tmax, -gpu)
+        qt = kt
+        if yarn > 0 { qt = tabs_of(c, tq, Tmax, -gpu) }
+    } else if yarn > 0 {
         let th = yarn_theta(c, yarn)
         kt = rope_yarn(c, Tmax, th, 1.0, -gpu)
         qt = rope_yarn(c, Tmax, th, yarn_mag(c, yarn), -gpu)
@@ -251,12 +342,33 @@ fn new_opts(c: HM.Cfg, P: HM.Params, R, Tmax, gpu: logic, o: list[int]) -> Dec {
         kt = rope_yarn(c, Tmax, plain_theta(c), 1.0, -gpu)
         qt = kt
     }
+    # rope_glob (HM.set_rope_glob, before new): the global heads' tables, the CPU's rc / rs, the GPU's interleaved
+    let rg = 0
+    let gf = []
+    let z1 = zeros("int64", [1, 1])
+    let gc = [z1, z1, z1, z1]
+    let tabk = kt.tab
+    let tabq = qt.tab
+    for l in 0..c.NL { push(gf, zeros("int64", [c.H])) }
+    if HM.rope_glob_on() {
+        if ri != 1 { panic("hybrid_int_decode: rope_glob needs the integer RoPE tables (rope_int=1)") }
+        rg = 1
+        for l in 0..c.NL { gf[l] = HM.glob_flags(c, l) }
+        let (gk, gq) = HM.glob_tabs(Tmax, X.DH, c.T, yarn)
+        if -gpu {
+            let (a, b) = HM.rope_cs(c, gk, Tmax)
+            let (e, f) = HM.rope_cs(c, gq, Tmax)
+            gc = [a, b, e, f]
+        }
+        tabk = interleave(kt.tab, gk, Tmax)
+        tabq = interleave(qt.tab, gq, Tmax)
+    }
     let tabs = []
     let tabsq = []
     if gpu {
-        tabs = per_pos(kt.tab, Tmax)
+        tabs = per_pos(tabk, Tmax, 1 + rg)
         tabsq = tabs
-        if yarn > 0 { tabsq = per_pos(qt.tab, Tmax) }
+        if yarn > 0 | rg == 1 { tabsq = per_pos(tabq, Tmax, 1 + rg) }
     }
     let db = 0
     if len(o) > 5 { db = o[5] }
@@ -280,13 +392,18 @@ fn new_opts(c: HM.Cfg, P: HM.Params, R, Tmax, gpu: logic, o: list[int]) -> Dec {
     # 8 H R C Tmax bytes at most 512 MB but for C = 8)
     let rc = 0
     if len(o) > 3 { rc = o[3] }
-    if rc < 0 | rc > 1 { panic(format("hybrid_int_decode: attention mode {}: 0 (stored scores) or 1 (recomputed)", rc)) }
+    if rc < 0 | rc > 2 {
+        panic(format("hybrid_int_decode: attention mode {}: 0 (stored scores), 1 (recomputed) or 2 (fast: int32 scores by head class)", rc))
+    }
+    if rc == 2 & X.DH > 96 { rc = 1 }               # (fast: DH <= 96; else recomputed)
+    let hc = head_classes(c)
     let pfc = 0
     if gpu & wd & (o[2] > 0 | db > 0) {
         pfc = min(max(o[2], db), max(1, HM.fdiv(4096, R)))
-        # the scores (stored) or the partial sums PART (recomputed) at most 512 MB
+        # the scores (stored) or the partial sums PART (recomputed) at most 512 MB; fast: its buffers at most FAST_MB
         while pfc > 8 & (rc == 0 & 8 * c.H * R * pfc * Tmax > 536870912 |
-                         rc == 1 & 8 * c.H * R * pfc * HM.cdiv(Tmax, 256) * X.DH > 536870912) { pfc = HM.fdiv(pfc, 2) }
+                         rc == 1 & 8 * c.H * R * pfc * HM.cdiv(Tmax, 256) * X.DH > 536870912 |
+                         rc == 2 & ps_bytes(c, R, Tmax, pfc, X.DH, 1, hc) > FAST_MB[0] * 1048576) { pfc = HM.fdiv(pfc, 2) }
         if pfc < db {
             panic(format("hybrid_int_decode: a block of {} positions does not fit the batched prefill's chunk ({} at {} rows)",
                          db, pfc, R))
@@ -296,6 +413,8 @@ fn new_opts(c: HM.Cfg, P: HM.Params, R, Tmax, gpu: logic, o: list[int]) -> Dec {
     if pfc > 0 { push(PX, HM.infer_ctx(X, with_bt(c, pfc * R, 1))) }
     let PB = []
     if gpu & wd & (pfc > 0 | ql > 0) { push(PB, pf_bufs(c, R, Tmax, max(pfc, 1), X.DH, rc)) }
+    let FS = []
+    if gpu & wd & pfc >= 8 & rc == 2 & X.DH <= 96 { push(FS, ps_bufs(c, hc, R, Tmax, pfc, X.DH)) }
     let KC = []
     let VC = []
     let KS = []
@@ -340,7 +459,7 @@ fn new_opts(c: HM.Cfg, P: HM.Params, R, Tmax, gpu: logic, o: list[int]) -> Dec {
                 push(PW, zeros("int32", [1, 1]))
                 continue
             }
-            if sp & i > 0 & HM.mat_kind(i) == "C" {
+            if sp & i > 0 & HM.mat_kind_c(c, i) == "C" {
                 # the sparse cube reads C^T's rows (dn_cube_sp), not the dense words
                 let WT = contiguous(transpose(W))
                 let cw = zeros("int32", [c.F * c.F, c.D / 4])
@@ -352,7 +471,7 @@ fn new_opts(c: HM.Cfg, P: HM.Params, R, Tmax, gpu: logic, o: list[int]) -> Dec {
             let rows = shape(W)[0]
             let cols = shape(W)[1]
             let seg = cols
-            if i > 0 & HM.mat_kind(i) == "C" { seg = c.F }
+            if i > 0 & HM.mat_kind_c(c, i) == "C" { seg = c.F }
             let kw = HM.cdiv(cols, seg) * HM.cdiv(seg, 4)
             let pw = zeros("int32", [rows, kw])
             launch(K.dn_pack, HM.cdiv(rows * kw, 256), W, pw, rows, cols, seg, kw)
@@ -368,11 +487,16 @@ fn new_opts(c: HM.Cfg, P: HM.Params, R, Tmax, gpu: logic, o: list[int]) -> Dec {
                  TOK: zeros("int64", [R]), OUT: zeros("int64", [CHUNK, R]), none: zeros("int32", [1, 1]),
                  sp: sp, CW: CW, KI: zeros("int32", [R, sp_n(sp, c.F * c.F)]), KX: zeros("int32", [R, sp_n(sp, c.F * c.F)]),
                  NK: zeros("int32", [R]), A2: zeros("int64", [R]), PART: zeros("int64", [R * SP_SPLIT * c.D]),
-                 ql: ql, tab: kt.tab, tabq: qt.tab, pfc: pfc, PX: PX, PB: PB, qp: [2, rc, 96], ET: ET,
-                 BX: [], BXC: [], h2: c.NG > 0, lz: [0] }
+                 ql: ql, tab: tabk, tabq: tabq, pfc: pfc, PX: PX, PB: PB, qp: [2, rc, 96], ET: ET,
+                 BX: [], BXC: [], h2: c.NG > 0, lz: [0], pb: pb, ri: ri, rg: rg, gf: gf, rcg: gc[0], rsg: gc[1],
+                 rcgq: gc[2], rsgq: gc[3], sv: [], so: [], st: [0], PS: [], FS: FS, hc: hc }
     if wd & (Tmax > SPLIT_AT | -mv) { split_bufs(d) }
     return d
 }
+
+# the guard of the RoPE tables in use (ropeint.hash: sum_i t_i (i + 1) mod (2^31 - 1), k's then q's): equal on two
+# machines when their tables are
+fn rope_hash(d: Dec) -> int { return ropeint.hash(d.tab, d.tabq) }
 
 # every value of the int8 matrix W in -1..1
 fn is_trit(W: tensor[int8, 2]) -> logic { return tmax(tmax(abs(cast(W, "int64")))) <= 1 }
@@ -402,9 +526,71 @@ fn pf_bufs(c: HM.Cfg, R, Tmax, C, DH, rc) -> PfBufs {
         sbc = min(C, 7)
         scn = RH * C * NCM
     }
+    let pc = C                                       # (fast: the stored path's buffers for chunks below 8 positions)
+    if rc == 2 {
+        sbc = min(C, 7)
+        pc = sbc
+    }
     return PfBufs { C: C, QB: zeros("int32", [C * R * c.D]), QS: zeros("int64", [C * R * c.H]),
-                    SB: zeros("int64", [RH * sbc * Tmax]), MB: zeros("int64", [RH * C * NCM]),
-                    MS: zeros("int64", [2 * RH * C]), PART: zeros("int64", [RH * C * NCM * DH]), SC: zeros("int64", [scn]) }
+                    SB: zeros("int64", [RH * sbc * Tmax]), MB: zeros("int64", [RH * pc * NCM]),
+                    MS: zeros("int64", [2 * RH * pc]), PART: zeros("int64", [RH * pc * NCM * DH]), SC: zeros("int64", [scn]) }
+}
+
+# attn=fast's buffers (PsBufs) at most this many MB: the heads of a class per pass (G) as many as fit, the batched
+# prefill's chunk halved until one does (set_fast_mb before new). A GPU batch waits for the GPU whenever the buffers
+# its kernels write pass TERN_GPU_BATCH_MB (default 1024): keep them below it
+let FAST_MB = [640]
+fn set_fast_mb(mb) { FAST_MB[0] = max(mb, 1) }
+
+# the most splits of a query's keys in ps_pv (PART's NSP)
+let PS_SPLITS = 32
+
+# per layer l: [its global heads, its local heads, its largest window] (3 NL ints, from HM's window vector)
+fn head_classes(c: HM.Cfg) -> list[int] {
+    let w = HM.win_buf(c)
+    let out = []
+    for l in 0..c.NL {
+        let ng = 0
+        let wl = 0
+        for h in 0..c.H {
+            let x = w[HM.win_off(c, l) + h]
+            if x == 0 { ng = ng + 1 }
+            wl = max(wl, x)
+        }
+        push(out, ng)
+        push(out, c.H - ng)
+        push(out, wl)
+    }
+    return out
+}
+
+# the virtual chunks of a local class (window wl, sinks S0) at most, for chunks of C positions (ps_cls)
+fn ps_nvl(c: HM.Cfg, Tmax, C, wl) -> int {
+    return min(HM.cdiv(HM.sinks(c), 256) + HM.cdiv(C + wl, 256) + 2, HM.cdiv(Tmax, 256) + HM.cdiv(HM.sinks(c), 256))
+}
+
+# a head's virtual chunks at most (a global head's: every chunk)
+fn ps_nv(c: HM.Cfg, hc: list[int], Tmax, C) -> int {
+    let n = 1
+    for l in 0..c.NL {
+        if hc[3 * l] > 0 { n = max(n, HM.cdiv(Tmax, 256)) }
+        if hc[3 * l + 1] > 0 { n = max(n, ps_nvl(c, Tmax, C, hc[3 * l + 2])) }
+    }
+    return n
+}
+
+# the bytes of PsBufs for chunks of C positions, G heads per pass
+fn ps_bytes(c: HM.Cfg, R, Tmax, C, DH, G, hc: list[int]) -> int {
+    return R * G * C * ps_nv(c, hc, Tmax, C) * (4 * 256 + 8) + 8 * R * c.H * C * (PS_SPLITS * DH + 4)
+}
+
+# PsBufs with as many heads per pass (at most H) as FAST_MB allows (at least 1)
+fn ps_bufs(c: HM.Cfg, hc: list[int], R, Tmax, C, DH) -> PsBufs {
+    let G = 1
+    while G < c.H & ps_bytes(c, R, Tmax, C, DH, G + 1, hc) <= FAST_MB[0] * 1048576 { G = G + 1 }
+    let n = G * ps_nv(c, hc, Tmax, C)
+    return PsBufs { G: G, S: zeros("int32", [R * C * n * 256]), MB: zeros("int64", [R * C * n]),
+                    MS: zeros("int64", [4 * R * c.H * C]), PART: zeros("int64", [R * c.H * C * PS_SPLITS * DH]) }
 }
 
 # (tests, timing) the score kernel: 0 pf_sc (the ALUs, q as int32), 1 pf_sct for quantized queries (n_q packed as
@@ -499,6 +685,68 @@ fn put(z: tensor[int64, 3], L, N: tensor[int8, 2], S: tensor[int32, 2], d: Dec) 
     assign(N, cast(reshape(floordiv(z, reshape(max(s, 1), [d.R, d.c.H, 1])), [d.R, d.c.D]), "int8"))
 }
 
+# ---------------------------------------------------------------- activation steering (docs/steering.md)
+#
+# set_steer(d, V, start): V (NL, D) int64, row l the vector added to the residual after layer l (after its FFN, the
+# cube) at every position >= start, clamped to +-HI32: x = clamp(x + V[l], -HI32, HI32), tern/intref_hybrid_decode.py
+# Decoder.steer's H.clampc(x + v, I32MAX). A row of zeros is a layer not steered. Every step path adds it: cpu_step on
+# the CPU, mv_step / gpu_step and the batched prefill (pf_rows) by the kernel steer_add on the layer's output buffer
+# X.X[l + 1], in the GPU batch. The block passes (block diffusion, speculative decoding) refuse it.
+
+fn set_steer(d: Dec, V: tensor[int64, 2], start) {
+    if shape(V)[0] != d.c.NL | shape(V)[1] != d.c.D {
+        panic(format("hybrid_int_decode: steering vectors of shape {}: (NL, D) = [{}, {}]", shape(V), d.c.NL, d.c.D))
+    }
+    if start < 0 { panic(format("hybrid_int_decode: steering from position {}: >= 0", start)) }
+    while len(d.sv) > 0 {
+        let a = pop(d.sv)
+        let b = pop(d.so)
+    }
+    for l in 0..d.c.NL {
+        push(d.sv, contiguous(V[l]))
+        if tmax(abs(V[l])) > 0 { push(d.so, 1) } else { push(d.so, 0) }
+    }
+    d.st[0] = start
+}
+
+# the first of the n rows (row t R + u at position p0 + t) that steering reaches: (start - p0) R, at least 0
+fn steer_row(d: Dec, p0, R) -> int {
+    if len(d.so) == 0 { return 0 }
+    return max(0, d.st[0] - p0) * R
+}
+
+# rows r0 .. n - 1 of x (n x D, layer l's output) steered (set_steer), on the CPU
+fn steer_cpu(d: Dec, x: tensor[int32, 2], l, n, r0) {
+    if len(d.so) == 0 { return () }
+    if d.so[l] == 0 | r0 >= n { return () }
+    let xs = x[r0..n]
+    assign(xs, cast(clamp(cast(xs, "int64") + d.sv[l], -HM.HI32, HM.HI32), "int32"))
+}
+
+# the same on the GPU (in the step's batch): steer_add on the buffer x
+fn steer_gpu(d: Dec, x: tensor[int32, 2], l, n, r0) {
+    if len(d.so) == 0 { return () }
+    if d.so[l] == 0 | r0 >= n { return () }
+    launch(steer_add, HM.cdiv((n - r0) * d.c.D, 256), x, d.sv[l], r0, n, d.c.D)
+}
+
+# x[j] = clamp(x[j] + v[j mod D], -HI32, HI32) for the elements j of rows r0 .. n - 1 of x (n x D)
+gpu kernel steer_add(x: buf[int32], v: buf[int64], r0: uint32, n: uint32, D: uint32) group 256 {
+    let i = global_id()
+    if i < (n - r0) * D {
+        let j = r0 * D + i
+        let hi: int64 = 2147483647
+        x[j] = int32(clamp(int64(x[j]) + v[floormod(i, D)], -hi, hi))
+    }
+}
+
+# block passes (block_logits, pass_rows) don't steer
+fn no_steer_blocks(d: Dec) {
+    if len(d.so) > 0 {
+        panic("hybrid_int_decode: steering (set_steer) runs in the step-by-step decoder only, not with block diffusion or speculative decoding")
+    }
+}
+
 # Feed tok (R ids) at the next position: the logits (R, V) Q16 of the next token (the decoder's buffer: read it
 # before the next step)
 fn step(d: Dec, tok: tensor[int64, 1]) -> tensor[int32, 2] {
@@ -514,12 +762,29 @@ fn step(d: Dec, tok: tensor[int64, 1]) -> tensor[int32, 2] {
     return d.X.LOG
 }
 
-# RoPE of rows (R, D) Q12 at position p, clamped to +-(2^20 - 1)
-fn rope_at(d: Dec, x: tensor[int32, 2], p, q: logic) -> tensor[int64, 2] {
+# RoPE of rows (R, D) Q12 at position p (layer l: rope_glob's tables on its global heads), clamped to +-(2^20 - 1)
+fn rope_at(d: Dec, x: tensor[int32, 2], p, q: logic, l) -> tensor[int64, 2] {
     let X = d.X
     let sw = cast(reshape(take(reshape(x, [-1, X.DH / 2]), X.rope.swap), [d.R, d.c.D]), "int64")
-    if q { return HM.clampc(rshr(cast(x, "int64") * d.rcq[p] + sw * d.rsq[p], 14), HM.QKV_MAX, 1) }
-    return HM.clampc(rshr(cast(x, "int64") * d.rc[p] + sw * d.rs[p], 14), HM.QKV_MAX, 1)
+    let (rc, rs) = rope_rows(d, l, q, p, 1)
+    return HM.clampc(rshr(cast(x, "int64") * rc + sw * rs, 14), HM.QKV_MAX, 1)
+}
+# the CPU's tables (rc, rs) of positions p .. p + n - 1 (n, D) for layer l (q: the queries')
+fn rope_rows(d: Dec, l, q: logic, p, n) -> (tensor[int64, 2], tensor[int64, 2]) {
+    let rc = d.rc
+    let rs = d.rs
+    let gc = d.rcg
+    let gs = d.rsg
+    if q {
+        rc = d.rcq
+        rs = d.rsq
+        gc = d.rcgq
+        gs = d.rsgq
+    }
+    let a = contiguous(rc[p..p + n])
+    let b = contiguous(rs[p..p + n])
+    if d.rg == 0 { return (a, b) }
+    return (gsel(d, l, a, contiguous(gc[p..p + n])), gsel(d, l, b, contiguous(gs[p..p + n])))
 }
 
 # quantized queries (tern/intref_hybrid.py q_quant): q (n, D) per head vector as K with KVQ = L: L = 1 ternary (S1 =
@@ -544,6 +809,20 @@ fn scales(S: tensor[int32, 3], L, d: Dec) -> tensor[int64, 4] {
     return reshape(contiguous(transpose(cast(S[0..L], "int64"), [1, 2, 0])), [d.R, d.c.H, 1, L])
 }
 
+# pbits (d.pb > 15) on the CPU: (pm, om) (1, H, 1, 1), pm = 2^N per head (N = pb on a global head, 15 on a local one:
+# HM.set_window), om = 2^(pb - N): p = (e pm + Ss / 2) // Ss, O = rshr((sum p v^) om, pb - 4) = rshr(sum p v^, N - 4)
+fn pb_mults(d: Dec, l) -> (tensor[int64, 4], tensor[int64, 4]) {
+    let H = d.c.H
+    let nb = zeros("int64", [H]) + d.pb
+    if HM.win_local(d.c, l) {
+        let wb = HM.win_buf(d.c)
+        for h in 0..H {
+            if wb[HM.win_off(d.c, l) + h] > 0 { nb[h] = 15 }
+        }
+    }
+    return (reshape(HM.pow2t(nb), [1, H, 1, 1]), reshape(HM.pow2t(nb * 0 + d.pb - nb), [1, H, 1, 1]))
+}
+
 fn cpu_step(d: Dec, tok: tensor[int64, 1]) {
     let c = d.c
     let X = d.X
@@ -559,9 +838,9 @@ fn cpu_step(d: Dec, tok: tensor[int64, 1]) {
     for l in 0..c.NL {
         HM.inorm(X.X[l], P.gains[HM.gi(l, 0)].g[0], X.HQ[l], X.HA[l], c.D0)
         HM.lin(X.HQ[l], X.HA[l], P.mats[HM.mi(l, 0)], X.RAW, 20, HM.QKV_MAX, none, false)
-        let q = rope_at(d, contiguous(HM.cols(X.RAW, 0, D)), p, true)
+        let q = rope_at(d, contiguous(HM.cols(X.RAW, 0, D)), p, true, l)
         if d.ql > 0 { q = q_quant(q, d.ql, d) }
-        let k = reshape(HM.kv_quant(rope_at(d, contiguous(HM.cols(X.RAW, D, 2 * D)), p, false), X), [R, H, DH])
+        let k = reshape(HM.kv_quant(rope_at(d, contiguous(HM.cols(X.RAW, D, 2 * D)), p, false, l), X), [R, H, DH])
         let v = reshape(HM.kv_quant(cast(contiguous(HM.cols(X.RAW, 2 * D, 3 * D)), "int64"), X), [R, H, DH])
         put(k, c.KVQ, d.KC[l][p], d.KS[l][p], d)
         put(v, c.KVQ, d.VC[l][p], d.VS[l][p], d)
@@ -573,15 +852,24 @@ fn cpu_step(d: Dec, tok: tensor[int64, 1]) {
         }
         let mx = reshape(tmax(s), [R, H, 1, 1])
         let S = reshape(tsum(iexp(s - mx)), [R, H, 1, 1])
-        let pw = floordiv(shl(iexp(s - mx), 15) + floordiv(S, 2), S) * scales(d.VS[l], L, d)
         let vt = cast(reshape(d.VC[l][0..L], [L, R, H, DH]), "int64")
-        let O = HM.clampc(reshape(rshr(pw @ transpose(vt, [1, 2, 0, 3]), 11), [R, D]), HM.HI32, 1)
+        let O = zeros("int64", [1, 1])
+        if d.pb == 15 {
+            let pw = floordiv(shl(iexp(s - mx), 15) + floordiv(S, 2), S) * scales(d.VS[l], L, d)
+            O = HM.clampc(reshape(rshr(pw @ transpose(vt, [1, 2, 0, 3]), 11), [R, D]), HM.HI32, 1)
+        } else {
+            let (pm, om) = pb_mults(d, l)
+            let pw = floordiv(iexp(s - mx) * pm + floordiv(S, 2), S) * scales(d.VS[l], L, d)
+            O = HM.clampc(reshape(rshr((pw @ transpose(vt, [1, 2, 0, 3])) * om, d.pb - 4), [R, D]), HM.HI32, 1)
+        }
+        if c.GT > 0 { O = HM.gate_fwd(X, P, l, O) }    # (the per-head output gate)
         HM.quant(O, X.O8[l], X.OA[l])
         HM.lin(X.O8[l], X.OA[l], P.mats[HM.mi(l, 1)], X.XM[l], 16, HM.HI32, X.X[l], true)
         HM.inorm(X.XM[l], P.gains[HM.gi(l, 1)].g[0], X.MQ[l], X.MA[l], c.D0)
         HM.lin(X.MQ[l], X.MA[l], P.mats[HM.mi(l, 2)], X.PC[l], 16, HM.P_MAX, none, false)
         HM.codes(X, l)
         HM.cube(X, l, P.mats[HM.mi(l, 3)])
+        steer_cpu(d, X.X[l + 1], l, R, steer_row(d, p, R))
     }
     HM.inorm(X.X[c.NL], P.gains[2 * c.NL].g[0], X.FQ, X.FA, c.D0)
     HM.lin(X.FQ, X.FA, P.mats[0], X.LOG, 16, HM.HI32, none, false)
@@ -681,15 +969,20 @@ fn mv_step(d: Dec, tok: tensor[int64, 1]) {
     embed_gpu(d, tok, X.X[0], R, G.SAT)
     for l in 0..c.NL {
         let g0 = P.gains[HM.gi(l, 0)].g
+        if c.GT > 0 {                                 # the output gate's z = lin(h, L.g) (the norm's words, then dn_lin)
+            mvnorm(d, X.X[l], g0)
+            mvlin(d, HM.gti(c, l), X.GZ[l], d.none, [16, HM.Z_MAX, 0])
+        }
         mvnlin(d, X.X[l], g0, 0, HM.mi(l, 0), X.RAW, d.none, [20, HM.QKV_MAX, 0, 1])
         if d.ql > 0 {
             pf_attn(d, l, X.RAW, 1, G.O32, G.SAT)
         } else if p < d.split[0] {
-            launch(K.dn_attn, R * c.H, X.RAW, d.tabs[p], d.tabsq[p], d.KW[l], d.VW[l], d.KS[l], d.VS[l], G.O32, G.SAT, R,
-                   p + 1, c.H, X.DH, c.KVQ, X.isq, d.kp[0], HM.win_buf(c), HM.win_off(c, l))
+            launch(K.dn_attn, R * c.H, X.RAW, d.tabs[p], d.tabsq[p], d.gf[l], d.KW[l], d.VW[l], d.KS[l], d.VS[l], G.O32, G.SAT, R,
+                   p + 1, c.H, X.DH, c.KVQ, X.isq, d.kp[0], HM.win_buf(c), HM.win_off(c, l), d.pb)
         } else {
             attn_split(d, l)
         }
+        if c.GT > 0 { launch(K.gate_fwd, HM.cdiv(R * D, 256), G.O32, X.GZ[l], X.GM[l], X.OG[l], R, c.H, X.DH, G.SAT) }
         mvnlin(d, G.O32, g0, 1, HM.mi(l, 1), X.XM[l], X.X[l], [16, HM.HI32, 1, 2])
         mvnlin(d, X.XM[l], P.gains[HM.gi(l, 1)].g, 0, HM.mi(l, 2), X.PC[l], d.none, [16, HM.P_MAX, 0, 4])
         let MC = P.mats[HM.mi(l, 3)]
@@ -699,10 +992,11 @@ fn mv_step(d: Dec, tok: tensor[int64, 1]) {
             launch(K.dn_cube_sp, [HM.cdiv(D / 4, 32), SP_SPLIT, R], d.KI, d.KX, d.NK, d.CW[l], d.PART, D / 4, SP_SPLIT,
                    c.F * c.F)
             launch(K.dn_cube_sp_epi, HM.cdiv(R * D, 256), d.PART, d.A2, MC.e, X.XM[l], X.X[l + 1], G.SAT, R, D, SP_SPLIT)
-            continue
+        } else {
+            launch(K.dn_cube, [HM.cdiv(D, 8), HM.cdiv(R, rb(d))], X.PC[l], d.PW[HM.mi(l, 3)], MC.e, X.XM[l], X.X[l + 1],
+                   G.SAT, R, D, c.F, HM.cdiv(c.F, 4), rb(d), X.sqd, c.CQ)
         }
-        launch(K.dn_cube, [HM.cdiv(D, 8), HM.cdiv(R, rb(d))], X.PC[l], d.PW[HM.mi(l, 3)], MC.e, X.XM[l], X.X[l + 1],
-               G.SAT, R, D, c.F, HM.cdiv(c.F, 4), rb(d), X.sqd, c.CQ)
+        steer_gpu(d, X.X[l + 1], l, R, steer_row(d, p, R))
     }
     mvnorm(d, X.X[c.NL], P.gains[2 * c.NL].g)
     mv_head(d, X)
@@ -718,12 +1012,12 @@ fn attn_split(d: Dec, l) {
     let L = d.pos[0] + 1
     let nch = HM.cdiv(L, 256)
     let RH = d.R * c.H
-    launch(K.dn_asc, [nch + 1, RH], X.RAW, d.tabs[L - 1], d.tabsq[L - 1], d.KW[l], d.VW[l], d.KS[l], d.VS[l],
+    launch(K.dn_asc, [nch + 1, RH], X.RAW, d.tabs[L - 1], d.tabsq[L - 1], d.gf[l], d.KW[l], d.VW[l], d.KS[l], d.VS[l],
            d.AB[0], d.AB[1], G.SAT, d.R, L, c.H, X.DH, c.KVQ, X.isq, d.Tmax, d.NCM + 1, d.kp[0], HM.win_buf(c), HM.win_off(c, l))
     launch(K.dn_asm, [nch, RH], d.AB[0], d.AB[1], d.AB[2], L, d.Tmax, d.NCM + 1, c.H, HM.win_buf(c), HM.win_off(c, l))
     launch(K.dn_apv, [nch, RH], d.AB[0], d.AB[2], d.VW[l], d.VS[l], d.AB[3], d.R, L, c.H, X.DH, d.Tmax, d.NCM,
-           d.kp[0], HM.win_buf(c), HM.win_off(c, l))
-    launch(K.dn_aout, HM.cdiv(8 * d.R * c.D, 256), d.AB[3], G.O32, G.SAT, d.R, L, c.H, X.DH, d.NCM)
+           d.kp[0], HM.win_buf(c), HM.win_off(c, l), d.pb)
+    launch(K.dn_aout, HM.cdiv(8 * d.R * c.D, 256), d.AB[3], G.O32, G.SAT, d.R, L, c.H, X.DH, d.NCM, d.pb)
 }
 
 fn gpu_step(d: Dec, tok: tensor[int64, 1]) {
@@ -750,10 +1044,15 @@ fn gpu_step(d: Dec, tok: tensor[int64, 1]) {
         } else if d.wd {
             attn_split(d, l)
         } else {
-            launch(K.rope_tern, HM.cdiv(R * H, 64), X.RAW, X.QKV[l], d.tabs[p], d.tabsq[p], G.SKV[l], G.KN[l], R, 1, H,
+            launch(K.rope_tern, HM.cdiv(R * H, 64), X.RAW, X.QKV[l], d.tabs[p], d.tabsq[p], d.gf[l], G.SKV[l], G.KN[l], R, 1, H,
                    X.DH, c.KVQ, G.SAT)
             launch(K.kv_put, HM.cdiv(R * H, 64), X.QKV[l], d.KC[l], d.VC[l], d.KS[l], d.VS[l], R, p, H, X.DH, c.KVQ)
-            launch(K.dec_attn, R * H, X.QKV[l], d.KC[l], d.VC[l], d.KS[l], d.VS[l], G.O32, R, p + 1, H, X.DH, X.isq, G.SAT, HM.win_buf(c), HM.win_off(c, l))
+            launch(K.dec_attn, R * H, X.QKV[l], d.KC[l], d.VC[l], d.KS[l], d.VS[l], G.O32, R, p + 1, H, X.DH, X.isq, G.SAT,
+                   HM.win_buf(c), HM.win_off(c, l), d.pb)
+        }
+        if c.GT > 0 {                                 # the per-head output gate (z = lin(h, L.g); gate_fwd)
+            HM.glin(X, G.AH[3 * l], X.HA[l], HM.gti(c, l), P.mats[HM.gti(c, l)], X.GZ[l], none, [16, HM.Z_MAX, 0])
+            launch(K.gate_fwd, HM.cdiv(R * D, 256), G.O32, X.GZ[l], X.GM[l], X.OG[l], R, H, X.DH, G.SAT)
         }
         launch(K.quant, HM.cdiv(R * 32, 256), G.O32, G.AH[3 * l + 1], X.OA[l], D, R, ld)
         HM.glin(X, G.AH[3 * l + 1], X.OA[l], HM.mi(l, 1), P.mats[HM.mi(l, 1)], X.XM[l], X.X[l], [16, HM.HI32, 1])
@@ -767,6 +1066,7 @@ fn gpu_step(d: Dec, tok: tensor[int64, 1]) {
             HM.gpair_fwd(X, l, R)
             HM.gcube(X, l, MC)
         }
+        steer_gpu(d, X.X[l + 1], l, R, steer_row(d, p, R))
     }
     launch(K.norm_fwd, HM.cdiv(R * 32, 256), X.X[c.NL], P.gains[2 * c.NL].g, G.FH, X.FA, D, c.D0, R, ld)
     gemm_head(d, X)
@@ -792,9 +1092,13 @@ fn pf_attn_b(d: Dec, l, RAW: tensor[int32, 2], C, O: tensor[int32, 2], SAT: tens
     let B = d.PB[0]
     let nkc = HM.cdiv(p0 + C, 256)
     let nqb = HM.cdiv(C, 8)
-    launch(K.pf_rope, N * c.H, RAW, d.tab, d.tabq, d.KW[l], d.VW[l], d.KS[l], d.VS[l], B.QB, B.QS, SAT, R, p0, N, c.H,
-           DH, c.KVQ, d.ql, d.kp[0])
+    launch(K.pf_rope, N * c.H, RAW, d.tab, d.tabq, d.gf[l], d.KW[l], d.VW[l], d.KS[l], d.VS[l], B.QB, B.QS, SAT, R, p0,
+           N, c.H, DH, c.KVQ, d.ql, d.kp[0], d.rg)
     let np = 2 - min(d.ql, 1)                   # q's half pieces on the matrix units
+    if d.qp[1] == 2 & C >= 8 & len(d.FS) > 0 {
+        ps_attn(d, l, C, O, SAT, bd)
+        return ()
+    }
     if d.qp[1] == 1 & C >= 8 {
         # the recomputed attention: the chunk maxima, the chunks' sums of iexp, P v^, each pass recomputing the scores
         let nd = HM.cdiv(DH, d.qp[2])
@@ -805,8 +1109,9 @@ fn pf_attn_b(d: Dec, l, RAW: tensor[int32, 2], C, O: tensor[int32, 2], SAT: tens
         launch(K.pf_rcs, gr, B.QB, B.QS, d.KW[l], d.KS[l], B.MB, B.SC, R, p0, C, c.H, DH, d.X.isq, d.NCM, np, 1, bd,
                d.kp[0], HM.win_buf(c), HM.win_off(c, l))
         launch(K.pf_rcv, [nkc, HM.cdiv(C, 32), RH * nd], B.QB, B.QS, d.KW[l], d.KS[l], d.VW[l], d.VS[l], B.MB, B.SC,
-               B.PART, R, p0, C, c.H, DH, d.X.isq, d.NCM, np, cw, nd, pv_bits(c.KVQ), bd, d.kp[0], HM.win_buf(c), HM.win_off(c, l))
-        launch(K.pf_out, HM.cdiv(N * c.D, 256), B.PART, O, SAT, R, p0, C, c.H, DH, d.NCM, bd)
+               B.PART, R, p0, C, c.H, DH, d.X.isq, d.NCM, np, cw, nd, pv_bits(c.KVQ), bd, d.kp[0], HM.win_buf(c), HM.win_off(c, l),
+               d.pb)
+        launch(K.pf_out, HM.cdiv(N * c.D, 256), B.PART, O, SAT, R, p0, C, c.H, DH, d.NCM, bd, d.pb)
         return ()
     }
     let qk = d.qp[0]
@@ -823,8 +1128,70 @@ fn pf_attn_b(d: Dec, l, RAW: tensor[int32, 2], C, O: tensor[int32, 2], SAT: tens
     }
     launch(K.pf_sm, RH * C, B.SB, B.MB, B.MS, p0, C, d.Tmax, d.NCM, bd, c.H, HM.win_buf(c), HM.win_off(c, l))
     launch(K.pf_pv, [nkc, nqb, RH], B.SB, B.MS, d.VW[l], d.VS[l], B.PART, R, p0, C, c.H, DH, d.Tmax, d.NCM, bd,
-           d.kp[0], HM.win_buf(c), HM.win_off(c, l))
-    launch(K.pf_out, HM.cdiv(N * c.D, 256), B.PART, O, SAT, R, p0, C, c.H, DH, d.NCM, bd)
+           d.kp[0], HM.win_buf(c), HM.win_off(c, l), d.pb)
+    launch(K.pf_out, HM.cdiv(N * c.D, 256), B.PART, O, SAT, R, p0, C, c.H, DH, d.NCM, bd, d.pb)
+}
+
+# attn=fast's attention of layer l's chunk of C >= 8 positions (after pf_rope; examples/hybrid_int_kernels.tern ps_*):
+# per head class (global, local) of the layer, its virtual chunks (ps_ch: the local heads' sinks and windows only), the
+# scores once (ps_qk), m and Ss (ps_st), the splits' P v^ (ps_pv); then ps_out over the splits
+fn ps_attn(d: Dec, l, C, O: tensor[int32, 2], SAT: tensor[int32, 1], bd) {
+    let c = d.c
+    let R = d.R
+    let p0 = d.pos[0]
+    let DH = d.X.DH
+    let B = d.PB[0]
+    let F = d.FS[0]
+    let nkc = HM.cdiv(p0 + C, 256)
+    let WB = HM.win_buf(c)
+    let wo = HM.win_off(c, l)
+    let nsp = [1, 1]
+    for cls in 0..2 {
+        let nh = d.hc[3 * l + cls]
+        if nh == 0 { continue }
+        let ns = 0
+        let cl = 0
+        if cls == 1 {
+            cl = HM.fdiv(max(0, p0 - d.hc[3 * l + 2] + 1), 256)
+            ns = min(HM.cdiv(HM.sinks(c), 256), cl)
+        }
+        let nv = ns + nkc - cl
+        let cpt = HM.cdiv(nv, PS_SPLITS)
+        nsp[cls] = HM.cdiv(nv, cpt)
+        let k0 = 0
+        while k0 < nh {                               # the class's heads k0 .. k0 + n - 1, G at a time
+            let n = min(F.G, nh - k0)
+            for z in 0..PS_REP[0] {
+                launch(K.ps_qk, [nsp[cls], HM.cdiv(C, 64), R * n], B.QB, B.QS, d.KW[l], d.KS[l], F.S, F.MB, R, p0, C,
+                       c.H, DH, d.X.isq, c.KVQ, bd, d.kp[0], WB, wo, cls, n, k0, ns, cl, nv, cpt)
+            }
+            for z in 0..PS_REP[1] {
+                launch(K.ps_st, R * n * C, F.S, F.MB, F.MS, p0, C, c.H, bd, WB, wo, cls, n, k0, ns, cl, nv, d.pb)
+            }
+            for z in 0..PS_REP[2] {
+                launch(K.ps_pv, [nsp[cls], HM.cdiv(C, 64), R * n], F.S, F.MS, d.VW[l], d.VS[l], F.PART, R, p0, C, c.H,
+                       DH, ps_pw(c.KVQ), bd, d.kp[0], WB, wo, d.pb, cls, n, k0, ns, cl, nv, cpt, PS_SPLITS)
+            }
+            k0 = k0 + n
+        }
+    }
+    launch(K.ps_out, HM.cdiv(C * R * c.D, 256), F.PART, O, SAT, R, C, c.H, DH, PS_SPLITS, nsp[0], nsp[1], WB, wo, d.pb)
+}
+
+# (timing) launches of ps_qk, ps_st, ps_pv per pass (each idempotent: the extra time of a kernel's second launch is
+# its cost in the batch, without TERN_GPU_BATCH_PROF's waits); hybrid_int_gen ps_rep=a,b,c
+let PS_REP = [1, 1, 1]
+fn set_ps_rep(a, b, c) {
+    PS_REP[0] = a
+    PS_REP[1] = b
+    PS_REP[2] = c
+}
+
+# ps_pv's piece width: 32 terms of |piece| <= 2^w times levels |n'| <= KVQ within 2^24 (w = 19 - ceil(log2 KVQ))
+fn ps_pw(KVQ) -> int {
+    let b = 0
+    while HM.pow2(b) < KVQ { b = b + 1 }
+    return 19 - b
 }
 
 # C positions of the R rows from the next one (tk: C R ids, row t R + u position pos + t of row u) through the
@@ -846,6 +1213,12 @@ fn pf_rows(d: Dec, tk: tensor[int64, 1], C, bd) {
         launch(K.norm_fwd, HM.cdiv(N * 32, 256), X.X[l], P.gains[HM.gi(l, 0)].g, G.AH[3 * l], X.HA[l], D, c.D0, N, ld)
         HM.glin_rows(X, N, G.AH[3 * l], X.HA[l], HM.mi(l, 0), P.mats[HM.mi(l, 0)], [X.RAW, none], [20, HM.QKV_MAX, 0])
         pf_attn_b(d, l, X.RAW, C, G.O32, G.SAT, bd)
+        if len(d.PS) > 0 { pf_stat(d, l, C) }
+        if c.GT > 0 {                                 # the per-head output gate (z = lin(h, L.g); gate_fwd)
+            HM.glin_rows(X, N, G.AH[3 * l], X.HA[l], HM.gti(c, l), P.mats[HM.gti(c, l)], [X.GZ[l], none],
+                         [16, HM.Z_MAX, 0])
+            launch(K.gate_fwd, HM.cdiv(N * D, 256), G.O32, X.GZ[l], X.GM[l], X.OG[l], N, c.H, X.DH, G.SAT)
+        }
         launch(K.quant, HM.cdiv(N * 32, 256), G.O32, G.AH[3 * l + 1], X.OA[l], D, N, ld)
         HM.glin_rows(X, N, G.AH[3 * l + 1], X.OA[l], HM.mi(l, 1), P.mats[HM.mi(l, 1)], [X.XM[l], X.X[l]],
                      [16, HM.HI32, 1])
@@ -856,6 +1229,7 @@ fn pf_rows(d: Dec, tk: tensor[int64, 1], C, bd) {
         launch(K.codes, HM.cdiv(N, 64), X.PC[l], X.C8[l], X.AC[l], X.NC[l], X.AXY[l], G.A2[l], N, F, X.sqd, c.CQ)
         HM.gpair_fwd(X, l, N)
         HM.gcube_rows(X, N, l, P.mats[HM.mi(l, 3)])
+        steer_gpu(d, X.X[l + 1], l, N, steer_row(d, d.pos[0], d.R))
     }
 }
 
@@ -934,19 +1308,15 @@ fn block_ctx(d: Dec, C) -> HM.Ctx {
     return d.BX[len(d.BX) - 1]
 }
 
-# RoPE of the C R rows x (N x D) Q12 (row t R + u at position p0 + t; q: the queries' table), clamped
-fn rope_block(d: Dec, X: HM.Ctx, x: tensor[int32, 2], p0, C, q: logic) -> tensor[int64, 2] {
+# RoPE of the C R rows x (N x D) Q12 (row t R + u at position p0 + t; q: the queries' table; layer l: rope_glob's
+# tables on its global heads), clamped
+fn rope_block(d: Dec, X: HM.Ctx, x: tensor[int32, 2], p0, C, q: logic, l) -> tensor[int64, 2] {
     let D = d.c.D
     let sw = cast(reshape(take(reshape(x, [-1, X.DH / 2]), X.rope.swap), [C, d.R, D]), "int64")
     let xv = reshape(cast(x, "int64"), [C, d.R, D])
-    let rc = d.rc
-    let rs = d.rs
-    if q {
-        rc = d.rcq
-        rs = d.rsq
-    }
-    let cs = reshape(contiguous(rc[p0..p0 + C]), [C, 1, D])
-    let sn = reshape(contiguous(rs[p0..p0 + C]), [C, 1, D])
+    let (rc, rs) = rope_rows(d, l, q, p0, C)
+    let cs = reshape(rc, [C, 1, D])
+    let sn = reshape(rs, [C, 1, D])
     return HM.clampc(reshape(rshr(xv * cs + sw * sn, 14), [C * d.R, D]), HM.QKV_MAX, 1)
 }
 
@@ -970,9 +1340,9 @@ fn cpu_block(d: Dec, tok: tensor[int64, 1], C, causal: logic) -> tensor[int32, 2
     for l in 0..c.NL {
         HM.inorm(X.X[l], P.gains[HM.gi(l, 0)].g[0], X.HQ[l], X.HA[l], c.D0)
         HM.lin(X.HQ[l], X.HA[l], P.mats[HM.mi(l, 0)], X.RAW, 20, HM.QKV_MAX, none, false)
-        let q = rope_block(d, X, contiguous(HM.cols(X.RAW, 0, D)), p0, C, true)
+        let q = rope_block(d, X, contiguous(HM.cols(X.RAW, 0, D)), p0, C, true, l)
         if d.ql > 0 { q = q_quant(q, d.ql, d) }
-        let k = reshape(HM.kv_quant(rope_block(d, X, contiguous(HM.cols(X.RAW, D, 2 * D)), p0, C, false), X), [C, R, H, DH])
+        let k = reshape(HM.kv_quant(rope_block(d, X, contiguous(HM.cols(X.RAW, D, 2 * D)), p0, C, false, l), X), [C, R, H, DH])
         let v = reshape(HM.kv_quant(cast(contiguous(HM.cols(X.RAW, 2 * D, 3 * D)), "int64"), X), [C, R, H, DH])
         for t in 0..C {
             put(contiguous(k[t]), c.KVQ, d.KC[l][p0 + t], d.KS[l][p0 + t], d)
@@ -990,11 +1360,20 @@ fn cpu_block(d: Dec, tok: tensor[int64, 1], C, causal: logic) -> tensor[int32, 2
         }
         let mx = reshape(tmax(s), [R, H, C, 1])
         let S = reshape(tsum(iexp(s - mx)), [R, H, C, 1])
-        let pw = floordiv(shl(iexp(s - mx), 15) + floordiv(S, 2), S) * scales(d.VS[l], L, d)
         let vt = cast(reshape(d.VC[l][0..L], [L, R, H, DH]), "int64")
-        let O4 = rshr(pw @ transpose(vt, [1, 2, 0, 3]), 11)
+        let O4 = zeros("int64", [1, 1, 1, 1])
+        if d.pb == 15 {
+            let pw = floordiv(shl(iexp(s - mx), 15) + floordiv(S, 2), S) * scales(d.VS[l], L, d)
+            O4 = rshr(pw @ transpose(vt, [1, 2, 0, 3]), 11)
+        } else {
+            let (pm, om) = pb_mults(d, l)
+            let pw = floordiv(iexp(s - mx) * pm + floordiv(S, 2), S) * scales(d.VS[l], L, d)
+            O4 = rshr((pw @ transpose(vt, [1, 2, 0, 3])) * om, d.pb - 4)
+        }
         let O = HM.clampc(reshape(contiguous(transpose(O4, [2, 0, 1, 3])), [N, D]), HM.HI32, 1)
-        HM.quant(O, X.O8[l], X.OA[l])
+        let Og = O
+        if c.GT > 0 { Og = HM.gate_fwd(X, P, l, O) }   # (the per-head output gate)
+        HM.quant(Og, X.O8[l], X.OA[l])
         HM.lin(X.O8[l], X.OA[l], P.mats[HM.mi(l, 1)], X.XM[l], 16, HM.HI32, X.X[l], true)
         HM.inorm(X.XM[l], P.gains[HM.gi(l, 1)].g[0], X.MQ[l], X.MA[l], c.D0)
         HM.lin(X.MQ[l], X.MA[l], P.mats[HM.mi(l, 2)], X.PC[l], 16, HM.P_MAX, none, false)
@@ -1043,6 +1422,7 @@ fn gpu_rows(d: Dec, tok: tensor[int64, 1], C, bd, head: logic) -> tensor[int32, 
 # of the result; a buffer of the decoder: read it before the next call). pos stays; the block's cache slots hold its
 # K / V until feed writes the clean ones.
 fn block_logits(d: Dec, tok: tensor[int64, 1], C) -> tensor[int32, 2] {
+    no_steer_blocks(d)
     if d.pos[0] + C > d.Tmax { panic(format("hybrid_int_decode: the context is full ({} positions)", d.Tmax)) }
     let t0 = clock_ns()
     let lg = d.X.LOG
@@ -1259,6 +1639,7 @@ fn lazy_head(d: Dec) -> logic { return d.gpu & d.h2 }
 # clean rows written, pos advanced by C; the integers of C steps) or the block's (block_logits: bidirectional within
 # the block, pos stays)
 fn pass_rows(d: Dec, tok: tensor[int64, 1], C, causal: logic) -> Head {
+    no_steer_blocks(d)
     if d.pos[0] + C > d.Tmax { panic(format("hybrid_int_decode: the context is full ({} positions)", d.Tmax)) }
     let c = d.c
     let t0 = clock_ns()
@@ -1537,6 +1918,77 @@ fn cache_of(d: Dec, l, n) -> (tensor[int8, 3], tensor[int8, 3], tensor[int32, 3]
     return (contiguous(d.KC[l][0..n]), contiguous(d.VC[l][0..n]), zeros("int32", [0, 0, 0]), zeros("int32", [0, 0, 0]), ks, vs)
 }
 
+# ---------------------------------------------------------------- saving and reloading the cache
+#
+# A long document prefilled once: save_cache(d, pre, ids) writes the cache of the positions fed so far (d.pos) to
+# pre_meta.npy (int64 [KV_MAGIC, pos, R, NL, D, H, KVQ, wd, kp, pb, the hash of the RoPE tables' first pos positions,
+# rope_glob]), pre_ids.npy (the ids fed, row 0's: what a caller matches a later prompt's prefix against) and per layer
+# l pre_k{l}.npy / pre_v{l}.npy (the levels as the decoder stores them: the GPU's words, packed or not, or the CPU's
+# int8 levels) and pre_ks{l}.npy / pre_vs{l}.npy (the scales). load_cache(d, pre) into a decoder at position 0 of the
+# same kind (meta checked: the shapes, KVQ, the packing, pbits, the tables' rows of those positions) writes those
+# positions and sets pos: the ids it returns are then fed, and a continuation computes what one uninterrupted run
+# computes (the cache is all that a later position reads; tests/test_hybrid_decode.py test_kv_reload). Any Tmax at
+# least pos.
+let KV_MAGIC = 1263749424
+
+fn cache_meta(d: Dec, pos) -> tensor[int64, 1] {
+    let c = d.c
+    let wd = 0
+    if d.wd { wd = 1 }
+    let k = 1 + d.rg                                 # (the tables' rows of the positions cached: any tmax)
+    let rh = ropeint.hash(contiguous(d.tab[0..k * max(pos, 1)]), contiguous(d.tabq[0..k * max(pos, 1)]))
+    return tensor([KV_MAGIC, pos, d.R, c.NL, c.D, c.H, c.KVQ, wd, d.kp[0], d.pb, rh, d.rg], "int64")
+}
+
+fn save_cache(d: Dec, pre: str, ids: tensor[int64, 1]) {
+    let n = d.pos[0]
+    if len(ids) != n { panic(format("save_cache: {} ids for a cache of {} positions", len(ids), n)) }
+    save_tensor(pre + "_meta.npy", cache_meta(d, n))
+    save_tensor(pre + "_ids.npy", ids)
+    for l in 0..d.c.NL {
+        if d.wd {
+            save_tensor(format("{}_k{}.npy", pre, l), contiguous(d.KW[l][0..n]))
+            save_tensor(format("{}_v{}.npy", pre, l), contiguous(d.VW[l][0..n]))
+        } else {
+            save_tensor(format("{}_k{}.npy", pre, l), contiguous(d.KC[l][0..n]))
+            save_tensor(format("{}_v{}.npy", pre, l), contiguous(d.VC[l][0..n]))
+        }
+        save_tensor(format("{}_ks{}.npy", pre, l), contiguous(d.KS[l][0..n]))
+        save_tensor(format("{}_vs{}.npy", pre, l), contiguous(d.VS[l][0..n]))
+    }
+}
+
+fn load_cache(d: Dec, pre: str) -> tensor[int64, 1] {
+    let m = load_tensor(pre + "_meta.npy", "int64", 1)
+    let n = m[1]
+    let want = cache_meta(d, n)
+    let names = ["magic", "positions", "rows", "layers", "D", "heads", "KVQ", "the GPU's words", "kvpack", "pbits",
+                 "the RoPE tables' hash", "rope_glob"]
+    if len(m) != len(want) { panic(format("load_cache {}: not a saved cache ({} meta entries)", pre, len(m))) }
+    for i in 0..len(want) {
+        if m[i] != want[i] {
+            panic(format("load_cache {}: {} {}, this decoder's {} (decode with the options it was saved with)", pre,
+                         names[i], m[i], want[i]))
+        }
+    }
+    if d.pos[0] != 0 { panic("load_cache: a decoder at position 0 (reset)") }
+    if n > d.Tmax { panic(format("load_cache {}: {} positions, tmax {}", pre, n, d.Tmax)) }
+    let ids = load_tensor(pre + "_ids.npy", "int64", 1)
+    for l in 0..d.c.NL {
+        if d.wd {
+            assign(d.KW[l][0..n], load_tensor(format("{}_k{}.npy", pre, l), "int32", 3))
+            assign(d.VW[l][0..n], load_tensor(format("{}_v{}.npy", pre, l), "int32", 3))
+        } else {
+            assign(d.KC[l][0..n], load_tensor(format("{}_k{}.npy", pre, l), "int8", 3))
+            assign(d.VC[l][0..n], load_tensor(format("{}_v{}.npy", pre, l), "int8", 3))
+        }
+        assign(d.KS[l][0..n], load_tensor(format("{}_ks{}.npy", pre, l), "int32", 3))
+        assign(d.VS[l][0..n], load_tensor(format("{}_vs{}.npy", pre, l), "int32", 3))
+    }
+    d.pos[0] = n
+    return ids
+}
+
 # the first n positions of the cache's levels W as words of 4 int8 (n, R, D / 4): W itself, or unpacked (kv_unpack)
 fn words_of(d: Dec, W: tensor[int32, 3], n) -> tensor[int32, 3] {
     if d.kp[0] == 0 { return contiguous(W[0..n]) }
@@ -1632,6 +2084,141 @@ fn score(d: Dec, toks: tensor[int64, 1]) -> Scores {
         li[t][1] = m
     }
     return Scores { lp: lp, li: li }
+}
+
+# ---------------------------------------------------------------- scanning a long window (scripts/research/ctx256k_gpu.py)
+#
+# One window of n + 1 tokens on the batched prefill (GPU, one row, a two-level head), for contexts far past the
+# training forward's bound (T_MAX) with nothing T x T stored: the prefill's chunks (the step-by-step decoder's
+# integers), after each chunk the trainer's gathered two-level head on its rows (HM.head2_of: the loss of the next
+# token, Q16, tern/intref_head2.py loss2g's integers) instead of the decoder's head; the last k positions' final
+# residual rows kept for the certified greedy token (greedy2 on their full logits, CPU); and on the last srows
+# positions (chunks of stored scores, pf_sc / pf_sm, then pf_stat) the rounding statistics of the global heads'
+# probabilities (scripts/research/ctx256k.py's): per (layer, head) row l H + h the sums over its rows of [1,
+# |sum_j p_j - 2^N| / 2^N, sum_j e_j [p_j = 0] / Ss, |O - O*| / |O*|, #{p_j > 0} / #keys] with O = sum_j p_j v^_j,
+# O* = 2^N sum_j e_j v^_j / Ss (N = the decoder's pbits; local heads' rows 0). The cache holds the window after it.
+type Scan = { loss: tensor[int64, 1], greedy: tensor[int64, 1], stats: tensor[float64, 2] }
+
+fn scan(d: Dec, toks: tensor[int64, 1], k, srows) -> Scan {
+    let c = d.c
+    let D = c.D
+    let n = len(toks) - 1
+    if len(d.PX) == 0 | d.R != 1 | c.NG == 0 {
+        panic("hybrid_int_decode: scan needs the batched prefill on the GPU, one row and a two-level head")
+    }
+    if n < 1 | k < 0 | k > n | d.pos[0] + n > d.Tmax {
+        panic(format("hybrid_int_decode: scan of {} positions (k {}, tmax {})", n, k, d.Tmax))
+    }
+    let P = d.P
+    let X = d.PX[0]
+    HM.use_gathered()                                 # (the head's context: gathered, its LOG (N, S))
+    let G = HM.infer_ctx(d.X, with_bt(c, d.pfc, 1))
+    let H = c.H
+    let HW = HM.fdiv(X.DH, 4)
+    let sr = min(max(srows, 0), n)
+    let CS = 1
+    let PS = []
+    if sr > 0 {
+        CS = min(d.pfc, max(8, HM.fdiv(536870912, 8 * H * d.Tmax)))
+        push(PS, PStat { C: CS, B: pf_bufs(c, 1, d.Tmax, CS, X.DH, 0), STF: zeros("float32", [c.NL * H * CS * 2 * X.DH]),
+                         STI: zeros("int64", [c.NL * H * CS * 4]) })
+    }
+    let loss = zeros("int64", [n])
+    let FR = zeros("int32", [max(k, 1), D])
+    let ST = zeros("float64", [c.NL * H, 5])
+    let a = 0
+    let first = true
+    let s0 = n - sr
+    while a < n {
+        let st = a >= s0
+        let C = min(d.pfc, s0 - a)
+        if st { C = min(CS, n - a) }
+        let tk = contiguous(toks[a..a + C])
+        let tgt = zeros("int64", [d.pfc]) - 1
+        assign(tgt[0..C], toks[a + 1..a + C + 1])
+        let hs = HM.h2_step(G, tgt)
+        let rc = d.qp[1]
+        let B0 = d.PB[0]
+        if st {
+            d.PB[0] = PS[0].B
+            d.qp[1] = 0
+            push(d.PS, PS[0])
+        }
+        gpu_batch_begin()
+        if first {
+            HM.gpu_sync(X, P)
+            HM.gpu_sync(G, P)
+            first = false
+        }
+        pf_rows(d, tk, C, 0)
+        launch(K.pf_copy, HM.cdiv(C * D, 256), X.X[c.NL], G.X[c.NL], 0, C * D)
+        HM.head2_of(G, P, hs)
+        gpu_batch_end()
+        if st {
+            d.PB[0] = B0
+            d.qp[1] = rc
+            let z = pop(d.PS)
+            stat_add(d, ST, PS[0], C)
+        }
+        assign(loss[a..a + C], G.LOSS[0..C])
+        for r in max(a, n - k)..a + C { assign(FR[r - (n - k)], X.X[c.NL][r - a]) }
+        d.pos[0] = d.pos[0] + C
+        a = a + C
+    }
+    let gr = zeros("int64", [max(k, 1)])
+    if k > 0 {
+        let FQ = zeros("int8", [k, D])
+        let FA = zeros("int64", [k])
+        let LOG = zeros("int32", [k, c.V])
+        let GL = zeros("int32", [k, c.NG])
+        let FK = contiguous(FR[0..k])
+        HM.inorm(FK, P.gains[2 * c.NL].g[0], FQ, FA, c.D0)
+        HM.lin(FQ, FA, P.mats[0], LOG, 16, HM.HI32, d.none, false)
+        HM.lin(FQ, FA, P.mats[HM.hi(c)], GL, 16, HM.HI32, d.none, false)
+        for r in 0..k {
+            let (t, p, ng) = greedy2(LOG[r], GL[r])
+            gr[r] = t
+        }
+    }
+    return Scan { loss: loss, greedy: gr, stats: ST }
+}
+
+# pf_stat on layer l's chunk of C positions (in pf_rows: the stored scores of d.PB[0] = d.PS[0].B)
+fn pf_stat(d: Dec, l, C) {
+    let c = d.c
+    let S = d.PS[0]
+    let B = S.B
+    let DH = d.X.DH
+    launch(K.pf_stat, [HM.fdiv(DH, 4), C, c.H], B.SB, B.MS, d.VW[l], d.VS[l], S.STF, S.STI, 1, d.pos[0], C, c.H, DH,
+           d.Tmax, d.kp[0], HM.win_buf(c), HM.win_off(c, l), d.pb, l * c.H * C)
+}
+
+# a stats chunk's pf_stat sums (C positions from d.pos[0]) added into ST's rows l H + h of the global heads
+fn stat_add(d: Dec, ST: tensor[float64, 2], S: PStat, C) {
+    let c = d.c
+    let H = c.H
+    let DH = d.X.DH
+    let NR = c.NL * H * C
+    let F = reshape(cast(S.STF[0..NR * 2 * DH], "float64"), [NR * 2, DH])
+    let nrm = tsqrt(tsum(F * F))
+    let I = S.STI
+    let W = HM.win_buf(c)
+    let one = float(HM.pow2(d.pb))
+    for l in 0..c.NL {
+        for h in 0..H {
+            if W[HM.win_off(c, l) + h] == 0 {
+                let i = l * H + h
+                for t in 0..C {
+                    let g = (l * H + h) * C + t
+                    ST[i][0] = ST[i][0] + 1.0
+                    ST[i][1] = ST[i][1] + abs(float(I[4 * g] - HM.pow2(d.pb))) / one
+                    ST[i][2] = ST[i][2] + float(I[4 * g + 1]) / float(I[4 * g + 3])
+                    ST[i][3] = ST[i][3] + nrm[2 * g + 1] / max(nrm[2 * g], 0.000000001)
+                    ST[i][4] = ST[i][4] + float(I[4 * g + 2]) / float(d.pos[0] + t + 1)
+                }
+            }
+        }
+    }
 }
 
 # The training forward's logits (Q16, (T, V)) of one window of T tokens (HM.logits with B = 1), on the CPU or GPU

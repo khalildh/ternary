@@ -164,6 +164,8 @@ static CUresult cu_function(CUmodule m, const char *name, CUfunction *out) {
     return 0;
 }
 
+// (WebAssembly: the batches, the read barrier and the launches are tern/rt_wasm.c's, on WebGPU)
+#if !defined(__wasm__)
 static double now_us(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -752,3 +754,4 @@ void rt_gpuk_launch(const char *src, const char *mname, const char *sig, const i
         fprintf(stderr, "gpu: kernel %s, %lld x %lld x %lld groups of %u x %u x %u, GPU %.1f us\n", name,
                 (long long)g[0], (long long)g[1], (long long)g[2], tx, ty, tz, t1 - t0);
 }
+#endif

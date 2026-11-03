@@ -10,7 +10,10 @@ A backend turns prompt token ids into a stream of events:
 - TernBackend runs examples/chat_int.tern: compiled (ARM64 macOS: built once into build/chat_int) or in the
   interpreter. One process per reply; the program prints a line per token and the backend reads them as they come.
 - HybridBackend runs examples/hybrid_int_gen.tern on an integer hybrid checkpoint (a RUN/step_NNNNN directory of
-  examples/hybrid_int_train.tern), HybridRefBackend its numpy reference (tern/intref_hybrid_decode.py).
+  examples/hybrid_int_train.tern), steered turns too (steer= / start=): one persistent decoder per model (HybridServer,
+  serve=1) that keeps the conversation's K / V cache between turns (docs/chat.md "Long conversations").
+  HybridRefBackend is its numpy reference
+  (tern/intref_hybrid_decode.py).
 - RefBackend is the integer reference in numpy (tern/intref.py) with the same sampler (chat/sampling.py). It needs no
   compiler, and for the same seed it draws the tokens the interpreter draws.
 - AttnBackend runs examples/chat_attn.tern: an attention model of triadic/train_memory.py (a run directory: args.json,
@@ -21,14 +24,19 @@ A backend turns prompt token ids into a stream of events:
   the same way. No KV cache: each token re-runs the context, which is at most the training length.
 """
 
+import atexit
 import hashlib
 import json
 import os
 import platform
 import pty
+import shutil
 import subprocess
 import sys
+import tempfile
+import threading
 import time
+import weakref
 from pathlib import Path
 
 import numpy as np
@@ -394,9 +402,264 @@ def hybrid_seed(params: Params):
     return params.seed if params.seed is not None else int.from_bytes(os.urandom(4), "little")
 
 
+def common_prefix(a, b):
+    """The length of the longest common prefix of two id sequences."""
+    n = min(len(a), len(b))
+    if n == 0:
+        return 0
+    d = np.flatnonzero(np.asarray(a[:n], np.int64) != np.asarray(b[:n], np.int64))
+    return int(d[0]) if len(d) else n
+
+
+class KVDisk:
+    """Saved K / V caches of one checkpoint and its decoder options (hybrid_int_gen kv_save / serve=1 save: PRE_meta,
+    PRE_ids and per layer PRE_k / v / ks / vs .npy) in DIR/<key>/, PRE a hash of the ids. A save supersedes the
+    caches whose ids are a prefix of its own (a conversation keeps one file: its latest), and the oldest (by last
+    use) go once the directory is over max_gb (TERN_HYBRID_KVCACHE_MAX_GB, default 16)."""
+
+    def __init__(self, root, key, max_gb=None):
+        self.dir = Path(root) / key
+        self.dir.mkdir(parents=True, exist_ok=True)
+        gb = max_gb if max_gb is not None else float(os.environ.get("TERN_HYBRID_KVCACHE_MAX_GB", "16"))
+        self.max_bytes = int(gb * 2 ** 30)
+
+    def entries(self):
+        """(PRE, ids) of every complete save, the ids memory-mapped."""
+        out = []
+        for f in self.dir.glob("*_ids.npy"):
+            pre = str(f)[:-len("_ids.npy")]
+            if Path(pre + "_meta.npy").exists():
+                try:
+                    out.append((pre, np.load(f, mmap_mode="r")))
+                except (OSError, ValueError):
+                    pass
+        return out
+
+    def best(self, prompt, below=None):
+        """(n, PRE): the longest save whose ids are a prefix of prompt, at most `below` ids (default all); (0, None)."""
+        top = len(prompt) if below is None else below
+        best, pre = 0, None
+        for p, ids in self.entries():
+            n = len(ids)
+            if best < n <= top and common_prefix(ids, prompt) == n:
+                best, pre = n, p
+        return best, pre
+
+    def covered(self, ids):
+        """Whether a save already holds ids (its own ids extend them)."""
+        return any(len(e) >= len(ids) and common_prefix(e, ids) == len(ids) for _, e in self.entries())
+
+    def path(self, ids):
+        return str(self.dir / hashlib.sha1(np.asarray(ids, np.int64).tobytes()).hexdigest()[:16])
+
+    def files(self, pre):
+        name = Path(pre).name
+        return [f for f in self.dir.glob(name + "_*.npy")]
+
+    def remove(self, pre):
+        for f in self.files(pre):
+            f.unlink(missing_ok=True)
+
+    def touch(self, pre):
+        try:
+            os.utime(pre + "_meta.npy")
+        except OSError:
+            pass
+
+    def tidy(self, keep=None):
+        """After a save (keep: its PRE): the saves it supersedes removed, then the least recently used while the
+        directory is over the cap."""
+        ents = self.entries()
+        mine = next((ids for p, ids in ents if p == keep), None)
+        if mine is not None:
+            for p, ids in ents:
+                if p != keep and len(ids) <= len(mine) and common_prefix(ids, mine) == len(ids):
+                    self.remove(p)
+        ents = [(p, os.path.getmtime(p + "_meta.npy"), sum(f.stat().st_size for f in self.files(p)))
+                for p, _ in self.entries()]
+        total = sum(s for _, _, s in ents)
+        for p, _, s in sorted(ents, key=lambda e: e[1]):
+            if total <= self.max_bytes:
+                break
+            if p != keep:
+                self.remove(p)
+                total -= s
+
+
+class HybridServer:
+    """One persistent decoder: hybrid_int_gen serve=1 (examples/hybrid_int_gen.tern), the model loaded once and its
+    K / V cache kept between turns. It mirrors the ids of the positions the decoder has cached (ids) and how they
+    were steered (steer: (key, start) or None). A turn sends only what follows the longest common prefix of those
+    ids and its prompt: the decoder truncates its cache there (append-only: a regenerated or edited turn rolls back)
+    and feeds the rest, then the reply joins the cache. The tokens are those of one run on the whole prompt."""
+
+    def __init__(self, argv, name):
+        self.argv, self.name = list(argv), name
+        self.proc, self.ids, self.steer = None, [], None
+        self.tmp = tempfile.mkdtemp(prefix="hybrid-serve-")
+        self.cancel_path = os.path.join(self.tmp, "cancel")
+        self.lock = threading.Lock()
+        self._fin = weakref.finalize(self, HybridServer._stop, [None], self.tmp)
+
+    @staticmethod
+    def _stop(box, tmp):
+        proc = box[0]
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.stdin.write(b"quit\n")
+                proc.stdin.close()
+                proc.wait(timeout=5)
+            except (OSError, ValueError, subprocess.TimeoutExpired):
+                proc.kill()
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    def start(self):
+        if self.proc is not None and self.proc.poll() is None:
+            return
+        self.err = open(os.path.join(self.tmp, "stderr"), "w+b")  # noqa: SIM115 (kept open: the process's stderr)
+        # its own session: a Ctrl-C of the chat server reaches the server only (which then saves the cache, close)
+        self.proc = subprocess.Popen([*self.argv, "serve=1"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                     stderr=self.err, cwd=ROOT, env=dict(os.environ, TERN_LINE_BUFFERED="1"),
+                                     start_new_session=True)
+        self._fin.detach()
+        self._fin = weakref.finalize(self, HybridServer._stop, [self.proc], self.tmp)
+        self.ids, self.steer = [], None
+        while not self._line().startswith("ready"):      # (notes before it: the options' tables)
+            pass
+
+    def _died(self):
+        rc = self.proc.wait()
+        self.err.seek(0)
+        err = self.err.read().decode(errors="replace").strip()
+        self.proc, self.ids, self.steer = None, [], None
+        raise RuntimeError(f"{self.name} exited with {rc}: {err[-3000:]}")
+
+    def _line(self):
+        line = self.proc.stdout.readline()
+        if not line:
+            self._died()
+        return line.decode().rstrip("\r\n")
+
+    def _send(self, line):
+        try:
+            self.proc.stdin.write((line + "\n").encode())
+            self.proc.stdin.flush()
+        except (BrokenPipeError, OSError):
+            self._died()
+
+    def request(self, line):
+        """A save / load / reset request: its reply line's fields (an `error` reply raises)."""
+        self.start()
+        self._send(line)
+        f = self._line().split()
+        if f[0] == "error":
+            raise ValueError(f"{self.name}: {' '.join(f[1:])}")
+        return f
+
+    def reset(self):
+        """The cache emptied."""
+        self.request("reset")
+        self.ids, self.steer = [], None
+
+    def keep_for(self, prompt, steer):
+        """The cached positions a prompt reuses: the common prefix of the cache's ids and the prompt, at most where
+        either is steered unless both are steered alike, and short of the prompt's last token (a turn feeds one at
+        least)."""
+        n = common_prefix(self.ids, prompt)
+        if self.steer != steer:
+            n = min([n] + [s[1] for s in (self.steer, steer) if s is not None])
+        return max(0, min(n, len(prompt) - 1))
+
+    def clean(self):
+        """The cached positions no steering touched (what a save keeps)."""
+        return len(self.ids) if self.steer is None else min(len(self.ids), self.steer[1])
+
+    def save(self, pre, upto=None):
+        n = self.clean() if upto is None else upto
+        self.request(f"save pre={pre} upto={n}")
+        return n
+
+    def load(self, pre):
+        self.steer = None
+        f = self.request(f"load pre={pre}")
+        self.ids = [int(i) for i in np.load(pre + "_ids.npy")]
+        assert len(self.ids) == int(f[1])
+        return int(f[2])
+
+    def generate(self, prompt, params, cancel=None, steer=None):
+        """Stream one turn's events (as run_stream: prefill, token..., end). steer: None or (key, start, path of the
+        (NL, D) vectors). Closing the generator early (a stop string) cancels the reply and reads it to its end, so
+        the cache and its mirror stay in step."""
+        with self.lock:
+            self.start()
+            prompt = [int(t) for t in prompt]
+            state = None if steer is None else (steer[0], steer[1])
+            keep = self.keep_for(prompt, state)
+            try:
+                os.unlink(self.cancel_path)
+            except FileNotFoundError:
+                pass
+            line = (f"gen keep={keep} ids={','.join(map(str, prompt[keep:]))} n={params.max_new} "
+                    f"temp={float(params.temp):.6f} topk={params.top_k} seed={hybrid_seed(params)} "
+                    f"stop={','.join(map(str, params.stop)) or '-1'} cancel={self.cancel_path}")
+            if steer is not None:
+                line += f" steer={steer[2]} start={steer[1]}"
+            self._send(line)
+            toks, ended, cancelled = [], False, False
+            try:
+                while True:
+                    f = self._line().split()
+                    if not f:
+                        continue
+                    if f[0] == "t":
+                        toks.append(int(f[1]))
+                        if cancel is not None and cancel.is_set() and not cancelled:
+                            Path(self.cancel_path).touch()
+                            cancelled = True
+                        if not cancelled:
+                            yield {"type": "token", "id": int(f[1])}
+                    elif f[0] == "prefill":
+                        yield {"type": "prefill", "tokens": len(prompt), "ms": int(f[2]), "fed": int(f[1]),
+                               "cached": keep}
+                    elif f[0] == "end":
+                        ended = True
+                        self.ids = (prompt + toks)[:int(f[4])]
+                        self.steer = state
+                        yield {"type": "end", "reason": "cancelled" if cancelled else f[1], "tokens": int(f[2]),
+                               "ms": int(f[3])}
+                        return
+                    elif f[0] == "error":
+                        ended = True
+                        raise ValueError(f"{self.name}: {' '.join(f[1:])}")
+            finally:
+                if not ended and self.proc is not None:     # closed early: cancel, and read up to the end line
+                    Path(self.cancel_path).touch()
+                    try:
+                        while True:
+                            f = self._line().split()
+                            if f and f[0] == "t":
+                                toks.append(int(f[1]))
+                            elif f and f[0] in ("end", "error"):
+                                if f[0] == "end":
+                                    self.ids = (prompt + toks)[:int(f[4])]
+                                    self.steer = state
+                                break
+                    except RuntimeError:
+                        pass
+
+    def close(self):
+        self._fin()
+
+
 class HybridBackend:
-    """examples/hybrid_int_gen.tern (stream=1) on an integer hybrid checkpoint: incremental decoding with the
-    ternary K / V cache and the integer sampler (temperature, top-k; top-p and the penalty are not used)."""
+    """examples/hybrid_int_gen.tern on an integer hybrid checkpoint: incremental decoding with the ternary K / V cache
+    and the integer sampler (temperature, top-k; top-p and the penalty are not used).
+
+    By default one persistent decoder (HybridServer: serve=1) keeps the conversation's cache in memory, so a turn
+    costs its new tokens only (docs/chat.md "Long conversations"); TERN_HYBRID_SERVE=0 (or a block decoder in
+    TERN_HYBRID_ARGS: diffusion=1, spec=1, remask=) runs one process per reply (stream=1)."""
+
+    prefix_cache = True        # (the chat server cuts an overlong conversation in blocks: build_prompt's block)
 
     def __init__(self, ckpt, compiled=None, binary=None, sparse=None):
         """sparse: a .npy of the cube's pair thresholds (NL, F^2) int64 (docs/integer_hybrid.md "Sparse pairs")."""
@@ -415,13 +678,135 @@ class HybridBackend:
         for a in self.extra:
             if a.startswith("tmax="):
                 self.info = dict(self.info, max_len=int(a[5:]))
+        # the block decoders (diffusion=1, spec=1, remask=R) don't steer: steered turns then go to the reference
+        block = any(a.partition("=")[0] in ("diffusion", "spec", "remask") and a.partition("=")[2] != "0"
+                    for a in self.extra)
+        self.steers = not block
+        self.serves = not block and os.environ.get("TERN_HYBRID_SERVE", "1") != "0"
+        self.prefix_cache = self.serves
+        self.server = None
+        root = os.environ.get("TERN_HYBRID_KVCACHE", "")
+        key = hashlib.sha1(f"{self.model_path}:{' '.join(self.sparse + self.extra)}".encode()).hexdigest()[:12]
+        self.disk = KVDisk(root, key) if root else None
+        self.kv_min = int(os.environ.get("TERN_HYBRID_KVCACHE_MIN", "4096"))
+        self.save_each = os.environ.get("TERN_HYBRID_KVCACHE_SAVE", "switch") == "reply"
+        if self.serves and self.disk is not None:
+            atexit.register(self.close)
 
-    def generate(self, prompt, params: Params, cancel=None):
-        prompt = list(prompt)[max(0, len(prompt) - (self.info["max_len"] - 1)):]
-        argv = [*self.cmd, self.model_path, "ids=" + ",".join(map(str, prompt)), f"n={params.max_new}",
+    steers = True              # generate's steer: the program's steer= / start= (lens/steer.py)
+
+    def generate(self, prompt, params: Params, cancel=None, steer=None):
+        """steer: as RefBackend's, None or ({layer: (D,) int64}, start): the vectors written to a temporary (NL, D)
+        .npy for the program's steer= (zero rows: layers not steered), start counted in the prompt as given (the
+        same positions as HybridRefBackend's when the prompt's start is cut to fit the context)."""
+        cut = max(0, len(prompt) - (self.info["max_len"] - 1))
+        prompt = list(prompt)[cut:]
+        if self.serves:
+            return self._served(prompt, params, cancel, steer, cut)
+        fed, kv = self._kv_cache(prompt) if steer is None or not steer[0] else (prompt, [])
+        argv = [*self.cmd, self.model_path, "ids=" + ",".join(map(str, fed)), f"n={params.max_new}",
                 f"temp={float(params.temp):.6f}", f"topk={params.top_k}", f"seed={hybrid_seed(params)}",
-                "stop=" + (",".join(map(str, params.stop)) or "-1"), "stream=1", *self.sparse, *self.extra]
-        return run_stream(self.name, self.compiled, argv, cancel)
+                "stop=" + (",".join(map(str, params.stop)) or "-1"), "stream=1", *self.sparse, *self.extra, *kv]
+        if steer is None or not steer[0]:
+            return run_stream(self.name, self.compiled, argv, cancel)
+        return self._steered(argv, steer, cut, cancel)
+
+    def _server(self):
+        if self.server is None:
+            self.server = HybridServer([*self.cmd, self.model_path, *self.sparse, *self.extra], self.name)
+        return self.server
+
+    def _served(self, prompt, params, cancel, steer, cut):
+        srv = self._server()
+        path = None
+        try:
+            st = None
+            if steer is not None and steer[0]:
+                V = self._steer_matrix(steer)
+                fd, path = tempfile.mkstemp(suffix=".npy", prefix="steer-", dir=srv.tmp)
+                os.close(fd)
+                np.save(path, V)
+                st = (hashlib.sha1(V.tobytes()).hexdigest(), max(0, int(steer[1]) - cut), path)
+            if self.disk is not None:
+                with srv.lock:
+                    self._disk_plan(srv, prompt, None if st is None else st[:2])
+            yield from srv.generate(prompt, params, cancel, st)
+            if self.disk is not None and self.save_each:
+                with srv.lock:
+                    self._save(srv)
+        finally:
+            if path:
+                os.unlink(path)
+
+    def _save(self, srv):
+        """The in-memory cache's unsteered positions saved to the disk cache (if at least kv_min and not saved)."""
+        n = srv.clean()
+        if n < self.kv_min or self.disk.covered(srv.ids[:n]):
+            return
+        pre = self.disk.path(srv.ids[:n])
+        srv.save(pre, n)
+        self.disk.tidy(keep=pre)
+
+    def _disk_plan(self, srv, prompt, state):
+        """Before a turn: when it would discard at least kv_min cached positions (another conversation, an early
+        turn edited), save them first; when a saved cache covers kv_min more of the prompt than memory does, load it."""
+        srv.start()
+        keep = srv.keep_for(prompt, state)
+        if srv.clean() - keep >= self.kv_min:
+            self._save(srv)
+        n, pre = self.disk.best(prompt, len(prompt) - 1)
+        if pre is not None and n - keep >= self.kv_min:
+            srv.load(pre)
+            self.disk.touch(pre)
+
+    def close(self):
+        """Save the conversation's cache (TERN_HYBRID_KVCACHE) and stop the decoder."""
+        srv = self.server
+        if srv is None:
+            return
+        try:
+            if self.disk is not None and srv.proc is not None and srv.proc.poll() is None:
+                with srv.lock:
+                    self._save(srv)
+        finally:
+            srv.close()
+            self.server = None
+
+    def _kv_cache(self, prompt):
+        """(one process per reply) TERN_HYBRID_KVCACHE=DIR: prefill a long document once (hybrid_int_gen kv_save /
+        kv_load; docs/long_context.md "Saving the cache"). The longest cache saved in DIR (for this checkpoint and
+        these options) whose ids are a proper prefix of the prompt is loaded and only the rest fed; a prompt of at
+        least TERN_HYBRID_KVCACHE_MIN tokens (default 4096) saves its own cache for the next turn, superseding the
+        saves it extends (KVDisk.tidy). Returns (the ids to feed, the extra options)."""
+        if self.disk is None:
+            return prompt, []
+        self.disk.tidy()
+        best, pre = self.disk.best(prompt, len(prompt) - 1)
+        fed, kv = (prompt[best:], [f"kv_load={pre}"]) if pre else (prompt, [])
+        if len(prompt) >= self.kv_min and len(prompt) > best:
+            kv.append(f"kv_save={self.disk.path(prompt)}")
+        return fed, kv
+
+    def _steer_matrix(self, steer):
+        cfg = np.load(Path(self.model_path).parent / "cfg.npy")
+        NL, D = int(cfg[2]), int(cfg[1])
+        V = np.zeros((NL, D), np.int64)
+        for layer, v in steer[0].items():
+            if not 0 <= int(layer) < NL:
+                raise ValueError(f"steering layer {layer}: the model has {NL} layers")
+            V[int(layer)] += np.asarray(v, np.int64).reshape(D)
+        return V
+
+    def _steered(self, argv, steer, cut, cancel):
+        V = self._steer_matrix(steer)
+        fd, path = tempfile.mkstemp(suffix=".npy", prefix="steer-")
+        os.close(fd)
+        try:
+            np.save(path, V)
+            start = max(0, int(steer[1]) - cut)
+            yield from run_stream(self.name, self.compiled, [*argv, f"steer={path}", f"start={start}"], cancel)
+        finally:
+            os.unlink(path)
 
 
 class HybridRefBackend:
@@ -448,8 +833,9 @@ class HybridRefBackend:
         prompt = list(prompt)[cut:]
         tq = HD.q16(f"{float(params.temp):.6f}")
         seed = hybrid_seed(params)
-        dec = HD.Decoder(self.cfg, self.par, thr=self.thr, yarn=self.yarn, yarn_t0=self.yarn_t0, qlevels=self.qlevels,
-                         window=self.window)
+        # yarn=None: the checkpoint's tables (cfg.yarn, cfg.ropeint of load_params; past its YaRN length L = tmax,
+        # IH.yarn_at), as hybrid_int_gen
+        dec = HD.Decoder(self.cfg, self.par, thr=self.thr, qlevels=self.qlevels, window=self.window)
         groups = getattr(self.cfg, "groups", None)
         if groups is not None:
             from tern import intref_head2 as H2
@@ -492,9 +878,10 @@ def steer_at(dec, steer, i):
 
 
 def steering_backend(backend):
-    """A backend that steers (generate's steer) for the model of backend: itself, or the numpy reference of its
-    model, opened once and kept on it (the same tokens as the compiled decoders: tests/test_chat.py,
-    tests/test_hybrid_decode.py). None when the model has no reference here (the attention runs)."""
+    """A backend that steers (generate's steer) for the model of backend: itself (the references, and HybridBackend:
+    the tern hybrid decoder steers, tests/test_steer.py), or the numpy reference of its model, opened once and kept
+    on it (TernBackend: the same tokens as the compiled decoder, tests/test_chat.py). None when the model has no
+    reference here (the attention runs)."""
     if getattr(backend, "steers", False):
         return backend
     ref = getattr(backend, "_steering_ref", None)

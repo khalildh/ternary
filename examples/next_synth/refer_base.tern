@@ -1,0 +1,501 @@
+# Refer-back dialogues (docs/next_pretraining.md "Data for the next run", next-pile2b): multi-turn chats where an
+# early turn states facts or produces something, and a later turn asks what only that turn answers. The demo model
+# answered every follow-up with its first answer ("What is its population?" -> the capital again; "now make it
+# multiply" -> the add function again); here a follow-up is right only when it reads the earlier turn.
+#
+# Families (each dialogue one family, 2-5 user turns, 0-2 unrelated "distractor" turns in between):
+#   personal   the user's name, age, city, pet, favorite color / food, job, hobby; asked back, updated ("Actually I
+#              moved to ..."), asked for what was never said ("You haven't told me ..."), summarized
+#   country    a real country's capital / continent / language / currency, follow-ups with "its" / "there", "What
+#              about Spain?" (the last question's attribute for another country), the two countries compared
+#   fiction    an invented town / planet / company / character the assistant describes; its details asked back,
+#              changed (renamed, "make it twice as big", "give it one more moon"), derived, described again
+#   alist      a list the assistant gives (fruits, birds, ...): "the second one", how many, which start with a
+#              letter, sorted, reversed, another one, remove one, the longest, "did you mention ..."
+#   ulist      the user's list (shopping, to-do, guests, packing): count, membership, add, cross off, read back
+#   code       a small Python / JavaScript function, then "now make it multiply", rename, three arguments, the other
+#              language, type hints, a docstring, its value on some arguments, the first version again
+#   sentence   a generated sentence, then shorter, about another animal, past tense, plural, word count, capitals
+#   numbers    a picked number and a chain of operations ("double it", "undo that", "what did you start with?"),
+#              a budget and its spending, a weekly tally (total, the most, the average, a difference)
+#   schedule   the user's appointments: when is X, what is on a day, move / cancel one, how many
+#   another    rhymes and synonyms: "another one" (never one already given), all given so far, the first one
+# Any dialogue may end with a question about the conversation itself (the first message, the previous one, how
+# many messages so far, "repeat your last answer"). Answers are computed from the dialogue's state, so they are
+# right by construction (tests/test_next_pile2_add.py re-checks them).
+#
+#   main.tern refer OUT BYTES SEED
+
+import util
+from util import pick, chance, fdiv, fmod
+
+type Pair = { u: str, a: str, topic: str }
+
+fn ri(lo: int, hi: int) -> int { return rand_int(lo, hi) }
+
+fn turn(p: list[Pair], u: str, a: str, topic: str) { push(p, Pair { u: u, a: a, topic: topic }) }
+
+# ---------------------------------------------------------------- text helpers (ASCII)
+
+fn cap(s: str) -> str {
+    if len(s) > 0 && s[0] >= 97 && s[0] <= 122 { return chr(s[0] - 32) + substr(s, 1, len(s)) }
+    return s
+}
+
+# the first letter in lower case, unless the word is "I" / "I'm" or a name (a capital letter after the first)
+fn lowfirst(s: str) -> str {
+    if len(s) > 1 && s[0] >= 65 && s[0] <= 90 && s[1] >= 97 && s[1] <= 122 {
+        let w = split(split(s, " ")[0], "'")[0]
+        for k in 1..len(w) {
+            if w[k] >= 65 && w[k] <= 90 { return s }
+        }
+        if has(["What", "How", "Which", "Who", "When", "Where", "Is", "Do", "Does", "Did", "Can", "Could", "Make",
+                "Now", "And", "Give", "Tell", "Add", "Remove", "Sort", "Put", "Write", "Rename", "Change", "Let's",
+                "Show", "Double", "Triple", "Take", "Square", "Subtract", "Multiply", "Undo", "Move", "Cancel",
+                "Read", "Cross", "Drop", "Replace", "Another", "One", "List", "Name", "Explain", "Go", "Use",
+                "Shorter", "Back", "Are", "Was", "Would", "Repeat", "Remind", "Actually", "Oh", "By", "Describe",
+                "Spell", "Count", "Say", "Plus", "Times", "Halve", "Divide", "Swap", "Then", "Same", "Please",
+                "Rewrite", "Two", "Am", "Choose", "Think", "Let", "My", "The", "Change", "Call", "Explain", "Where",
+                "Why", "Has", "Have", "Will", "Should", "Turn", "Done", "Finished", "In"], w) {
+            return chr(s[0] + 32) + substr(s, 1, len(s))
+        }
+    }
+    return s
+}
+
+fn upper(s: str) -> str {
+    let out = []
+    for b in s {
+        if b >= 97 && b <= 122 { push(out, chr(b - 32)) } else { push(out, chr(b)) }
+    }
+    return join(out, "")
+}
+
+fn reverse_str(s: str) -> str {
+    let out = []
+    let i = len(s) - 1
+    while i >= 0 {
+        push(out, chr(s[i]))
+        i = i - 1
+    }
+    return join(out, "")
+}
+
+fn copy(l: list[str]) -> list[str] { return l[0..len(l)] }
+
+fn pick_n(l: list[str], n: int) -> list[str] {
+    let c = copy(l)
+    shuffle(c)
+    return c[0..n]
+}
+
+fn index_of(l: list[str], x: str) -> int {
+    for i in 0..len(l) {
+        if l[i] == x { return i }
+    }
+    return -1
+}
+
+fn without(l: list[str], k: int) -> list[str] {
+    let out = []
+    for i in 0..len(l) {
+        if i != k { push(out, l[i]) }
+    }
+    return out
+}
+
+fn reversed(l: list[str]) -> list[str] {
+    let out = []
+    let i = len(l) - 1
+    while i >= 0 {
+        push(out, l[i])
+        i = i - 1
+    }
+    return out
+}
+
+fn and_list(l: list[str]) -> str {
+    if len(l) == 0 { return "" }
+    if len(l) == 1 { return l[0] }
+    return join(l[0..len(l) - 1], ", ") + " and " + l[len(l) - 1]
+}
+
+fn or_list(l: list[str]) -> str {
+    if len(l) == 1 { return l[0] }
+    return join(l[0..len(l) - 1], ", ") + " or " + l[len(l) - 1]
+}
+
+fn commas(n: int) -> str {
+    let s = str(n)
+    if n < 0 { return "-" + commas(0 - n) }
+    let out = ""
+    let k = 0
+    let i = len(s) - 1
+    while i >= 0 {
+        if k > 0 && fmod(k, 3) == 0 { out = "," + out }
+        out = chr(s[i]) + out
+        k = k + 1
+        i = i - 1
+    }
+    return out
+}
+
+let NUMW = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"]
+let ORD = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth"]
+
+fn numw(n: int) -> str {
+    if n >= 0 && n < len(NUMW) { return NUMW[n] }
+    return str(n)
+}
+
+# a number as a digit or a word (the user's wording)
+fn num_any(n: int) -> str {
+    if chance(0.5) { return numw(n) }
+    return str(n)
+}
+
+fn plural_s(n: int, one: str, many: str) -> str {
+    if n == 1 { return "1 " + one }
+    return str(n) + " " + many
+}
+
+fn fill(t: str, n: str, v: str) -> str { return cap(replace(replace(t, "{N}", n), "{V}", v)) }
+
+# a follow-up in a user's casual wording: sometimes a lead-in, sometimes no question mark
+let LEAD = ["Ok, ", "Okay, ", "Thanks! ", "Great. ", "Cool. ", "Got it. ", "Nice. ", "Quick question: ",
+            "One more thing: ", "Alright, ", "Hmm, ", "And ", "Also, ", "Perfect. ", "Thank you. ", "So ", "Wait, "]
+
+fn casual(q: str) -> str {
+    let s = q
+    if chance(0.3) {
+        let pre = pick(LEAD)
+        if ends_with(pre, ". ") || ends_with(pre, "! ") { s = pre + s } else { s = pre + lowfirst(s) }
+    }
+    if chance(0.1) && ends_with(s, "?") { s = substr(s, 0, len(s) - 1) }
+    return s
+}
+
+# ---------------------------------------------------------------- word lists
+
+let NAMES_F = ["Maya", "Sofia", "Aisha", "Elena", "Priya", "Hana", "Zoe", "Nadia", "Ingrid", "Chloe", "Amara", "Yuki",
+               "Grace", "Leila", "Mei", "Fatima", "Isabel", "Clara", "Sara", "Lena", "Rosa", "Anya", "Alice", "Julia",
+               "Nora", "Emma", "Olivia", "Keiko", "Marta", "Ruth", "Tara", "Lucia", "Freya", "Iris", "Daniela", "Wen"]
+let NAMES_M = ["Liam", "Noah", "Daniel", "Omar", "Lucas", "Mateo", "Ethan", "Kofi", "Ravi", "Diego", "Felix", "Tomas",
+               "Samuel", "Jonas", "Oliver", "Arjun", "Marcus", "Kenji", "Hugo", "Victor", "Ben", "Malik", "Theo",
+               "Ivan", "Pablo", "Yusuf", "Erik", "Sanjay", "Leo", "Andre", "Hiro", "Luca", "Owen", "Rafael", "Kai"]
+let SURNAMES = ["Voss", "Hale", "Moreno", "Okafor", "Lind", "Becker", "Tanaka", "Reyes", "Novak", "Quinn", "Sato",
+                "Ibsen", "Marsh", "Petrov", "Duarte", "Kerr", "Bloom", "Adler", "Mensah", "Costa", "Ferris", "Grant",
+                "Holt", "Ito", "Jensen", "Kowalski", "Lowe", "Nakamura", "Ortiz", "Price", "Rossi", "Silva", "Thorne"]
+let CITIES = ["Lisbon", "Toronto", "Nairobi", "Melbourne", "Denver", "Osaka", "Lyon", "Glasgow", "Austin", "Krakow",
+              "Seville", "Bangalore", "Cape Town", "Portland", "Hamburg", "Seoul", "Dublin", "Montreal", "Porto",
+              "Chicago", "Manchester", "Vancouver", "Accra", "Bologna", "Valencia", "Boston", "Edinburgh", "Auckland",
+              "Leeds", "Atlanta", "Munich", "Kyoto", "Lima", "Oslo", "Prague", "Vienna", "Marseille", "Phoenix"]
+let PETS = ["dog", "cat", "parrot", "rabbit", "hamster", "turtle", "goldfish", "guinea pig", "lizard", "ferret"]
+let PETNAMES = ["Biscuit", "Luna", "Max", "Pepper", "Mochi", "Oscar", "Daisy", "Rocky", "Ziggy", "Coco", "Bella",
+                "Milo", "Nugget", "Shadow", "Pickles", "Olive", "Toby", "Willow", "Peanut", "Ginger", "Bruno",
+                "Hazel", "Sunny", "Pixel", "Waffles", "Juniper", "Clover", "Bean"]
+let COLORS = ["red", "blue", "green", "yellow", "purple", "orange", "black", "white", "teal", "pink", "gray",
+              "navy blue", "maroon", "turquoise", "gold", "silver"]
+let FOODS = ["pizza", "sushi", "tacos", "pasta", "ramen", "curry", "dumplings", "pancakes", "paella", "falafel",
+             "lasagna", "pho", "burritos", "risotto", "fish and chips", "pad thai", "chocolate cake", "apple pie",
+             "cheesecake", "biryani", "fried rice", "goulash"]
+let JOBS = ["a nurse", "a teacher", "a software developer", "an architect", "a chef", "an electrician",
+            "a graphic designer", "an accountant", "a librarian", "a pharmacist", "a photographer", "a firefighter",
+            "a dentist", "a journalist", "a mechanic", "a lawyer", "a data analyst", "a carpenter", "a pilot",
+            "a veterinarian", "a baker", "a translator", "a physiotherapist", "a bus driver"]
+let HOBBIES = ["painting", "rock climbing", "playing the guitar", "gardening", "playing chess", "running", "baking",
+               "knitting", "photography", "cycling", "swimming", "reading mystery novels", "playing video games",
+               "birdwatching", "hiking", "yoga", "pottery", "surfing", "cooking", "dancing"]
+let DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+let MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
+              "November", "December"]
+
+fn person_name() -> str {
+    if chance(0.5) { return pick(NAMES_F) }
+    return pick(NAMES_M)
+}
+
+# ---------------------------------------------------------------- distractors: self-contained turns
+
+let DWORDS = ["banana", "window", "garden", "elephant", "pencil", "rainbow", "kitchen", "planet", "bicycle",
+              "mountain", "river", "dragon", "lantern", "puzzle", "candle", "orange", "violin", "blanket", "island",
+              "tomato", "library", "rocket", "pillow", "forest", "butter", "ladder", "spider", "camera"]
+
+fn distractor() -> Pair {
+    let k = ri(0, 8)
+    if k == 0 {
+        let a = ri(2, 99)
+        let b = ri(2, 99)
+        return Pair { u: format(pick(["What is {} + {}?", "Quick math: {} + {}?", "What's {} plus {}?"]), a, b),
+                      a: format("{} + {} = {}.", a, b, a + b), topic: "" }
+    }
+    if k == 1 {
+        let a = ri(2, 15)
+        let b = ri(2, 15)
+        return Pair { u: format(pick(["What is {} times {}?", "What's {} x {}?", "Can you multiply {} by {}?"]), a, b),
+                      a: format("{} x {} = {}.", a, b, a * b), topic: "" }
+    }
+    if k == 2 {
+        let a = ri(20, 200)
+        let b = ri(1, a - 1)
+        return Pair { u: format(pick(["What is {} minus {}?", "What's {} - {}?"]), a, b),
+                      a: format("{} - {} = {}.", a, b, a - b), topic: "" }
+    }
+    if k == 3 {
+        let w = pick(DWORDS)
+        return Pair { u: format(pick(["How many letters are in the word \"{}\"?", "How many letters does \"{}\" have?"]), w),
+                      a: format("\"{}\" has {} letters.", w, len(w)), topic: "" }
+    }
+    if k == 4 {
+        let w = pick(DWORDS)
+        return Pair { u: format(pick(["Spell \"{}\" backwards.", "What is \"{}\" written backwards?"]), w),
+                      a: format("\"{}\" backwards is \"{}\".", w, reverse_str(w)), topic: "" }
+    }
+    if k == 5 {
+        let d = ri(0, 6)
+        return Pair { u: format(pick(["What day comes after {}?", "Which day is after {}?"]), DAYS[d]),
+                      a: format("{} comes after {}.", DAYS[fmod(d + 1, 7)], DAYS[d]), topic: "" }
+    }
+    if k == 6 {
+        let m = ri(0, 11)
+        return Pair { u: format(pick(["What month comes after {}?", "Which month follows {}?"]), MONTHS[m]),
+                      a: format("{} comes after {}.", MONTHS[fmod(m + 1, 12)], MONTHS[m]), topic: "" }
+    }
+    if k == 7 {
+        let h = ri(2, 12)
+        return Pair { u: format(pick(["How many minutes are in {} hours?", "How many minutes is {} hours?"]), str(h)),
+                      a: format("{} hours is {} minutes.", h, h * 60), topic: "" }
+    }
+    let n = ri(3, 999)
+    let par = "odd"
+    if fmod(n, 2) == 0 { par = "even" }
+    return Pair { u: format(pick(["Is {} even or odd?", "Is {} an even number?"]), n), a: format("{} is {}.", n, par),
+                  topic: "" }
+}
+
+# ---------------------------------------------------------------- personal facts
+
+type Person = { name: str, age: int, city: str, pet: str, petname: str, color: str, food: str, job: str,
+                hobby: str }
+
+let NFACT = 8
+
+fn fact_stmt(k: int, q: Person, first: logic) -> str {
+    if k == 0 {
+        if first { return format(pick(["Hi, I'm {}.", "Hello! My name is {}.", "Hey, I'm {}.", "My name is {}."]),
+                                 q.name) }
+        return format(pick(["My name is {}, by the way.", "I'm {}, by the way.", "You can call me {}."]), q.name)
+    }
+    if k == 1 { return format(pick(["I'm {} years old.", "I just turned {}.", "I am {} years old."]), q.age) }
+    if k == 2 { return format(pick(["I live in {}.", "I moved to {} a few years ago.", "I'm based in {}."]), q.city) }
+    if k == 3 {
+        return format(pick(["I have a {} named {}.", "I've got a {} called {}.", "I share my flat with a {} named {}."]),
+                      q.pet, q.petname)
+    }
+    if k == 4 { return format(pick(["My favorite color is {}.", "I really love the color {}."]), q.color) }
+    if k == 5 { return format(pick(["My favorite food is {}.", "I could eat {} every day."]), q.food) }
+    if k == 6 { return format(pick(["I work as {}.", "I'm {}.", "I've been working as {} for a while."]), q.job) }
+    return format(pick(["In my free time I enjoy {}.", "My favorite hobby is {}.", "I spend my weekends {}."]),
+                  q.hobby)
+}
+
+fn job_bare(j: str) -> str {
+    if starts_with(j, "an ") { return substr(j, 3, len(j)) }
+    return substr(j, 2, len(j))
+}
+
+# a question about fact k and its answer
+fn fact_qa(k: int, q: Person) -> (str, str) {
+    if k == 0 {
+        return (pick(["What's my name?", "Do you remember my name?", "What did I say my name was?",
+                      "Can you remind me what my name is?"]),
+                format(pick(["Your name is {}.", "You told me your name is {}.", "You're {}.", "It's {}."]), q.name))
+    }
+    if k == 1 {
+        return (pick(["How old am I?", "What's my age?", "Do you remember how old I am?"]),
+                format(pick(["You're {} years old.", "You told me you're {}.", "You said you're {}."]), q.age))
+    }
+    if k == 2 {
+        return (pick(["Where do I live?", "Which city did I say I live in?", "What city am I in?",
+                      "Remind me, where do I live?"]),
+                format(pick(["You live in {}.", "You said you live in {}.", "In {}."]), q.city))
+    }
+    if k == 3 {
+        let v = ri(0, 2)
+        if v == 0 {
+            return (pick(["What's my pet's name?", "What is my pet called?"]),
+                    format(pick(["Your {} is called {}.", "Your {}'s name is {}."]), q.pet, q.petname))
+        }
+        if v == 1 {
+            return (pick(["What kind of pet do I have?", "What animal is my pet?"]),
+                    format(pick(["You have a {} named {}.", "A {}: {}."]), q.pet, q.petname))
+        }
+        return (format(pick(["What's my {} called?", "What's the name of my {}?"]), q.pet),
+                format(pick(["Your {} is called {}.", "Your {} is {}."]), q.pet, q.petname))
+    }
+    if k == 4 {
+        return (pick(["What's my favorite color?", "Which color do I like best?"]),
+                format(pick(["Your favorite color is {}.", "You said {}."]), q.color))
+    }
+    if k == 5 {
+        return (pick(["What's my favorite food?", "What did I say I could eat every day?", "What food do I love?"]),
+                format(pick(["Your favorite food is {}.", "You love {}."]), q.food))
+    }
+    if k == 6 {
+        return (pick(["What do I do for work?", "What's my job?", "Do you remember what I do for a living?"]),
+                format(pick(["You work as {}.", "You're {}."]), q.job))
+    }
+    return (pick(["What do I like to do in my free time?", "What's my hobby?", "What do I enjoy doing?"]),
+            format(pick(["You enjoy {}.", "Your hobby is {}.", "You said you like {}."]), q.hobby))
+}
+
+let NOT_TOLD = ["your name", "your age", "where you live", "anything about a pet", "your favorite color",
+                "your favorite food", "what you do for work", "your hobbies"]
+
+fn not_told(k: int) -> str {
+    return format(pick(["You haven't told me {} yet.", "I don't know: you haven't mentioned {}.",
+                        "You didn't tell me {}, so I don't know."]), NOT_TOLD[k])
+}
+
+fn fact_brief(k: int, q: Person) -> str {
+    if k == 0 { return "your name is " + q.name }
+    if k == 1 { return format("you're {}", q.age) }
+    if k == 2 { return "you live in " + q.city }
+    if k == 3 { return format("you have a {} named {}", q.pet, q.petname) }
+    if k == 4 { return "your favorite color is " + q.color }
+    if k == 5 { return "your favorite food is " + q.food }
+    if k == 6 { return "you work as " + q.job }
+    return "you enjoy " + q.hobby
+}
+
+fn fam_personal(budget: int, p: list[Pair]) -> int {
+    let q = Person { name: person_name(), age: ri(18, 79), city: pick(CITIES), pet: pick(PETS),
+                     petname: pick(PETNAMES), color: pick(COLORS), food: pick(FOODS), job: pick(JOBS),
+                     hobby: pick(HOBBIES) }
+    let order = []
+    for k in 0..NFACT { push(order, k) }
+    shuffle(order)
+    let told = []
+    for k in 0..NFACT { push(told, 0) }
+    let setup = 1
+    if budget >= 3 && chance(0.4) { setup = 2 }
+    let n1 = ri(2, 4)
+    let ks = order[0..n1]
+    if chance(0.7) && index_of_int(ks, 0) < 0 { ks = concat([0], order[0..n1 - 1]) }
+    sort(ks)                                        # the name first
+    let sents = []
+    for i in 0..len(ks) {
+        push(sents, fact_stmt(ks[i], q, i == 0))
+        told[ks[i]] = 1
+    }
+    let ack = "Thanks for telling me!"
+    if told[0] == 1 {
+        ack = format(pick(["Nice to meet you, {}!", "Hi {}, nice to meet you!", "Hello, {}! Good to meet you."]),
+                     q.name)
+    }
+    if told[3] == 1 && chance(0.5) { ack = ack + format(" {} sounds lovely.", q.petname) }
+    if told[7] == 1 && chance(0.4) { ack = ack + format(" {} sounds like fun.", cap(q.hobby)) }
+    ack = ack + pick(["", " How can I help you today?", " What can I do for you?", " What would you like to talk about?"])
+    turn(p, join(sents, " "), ack, "")
+    if setup == 2 {
+        let more = []
+        for k in order {
+            if told[k] == 0 && len(more) < ri(1, 2) {
+                push(more, k)
+            }
+        }
+        let ms = []
+        for k in more {
+            push(ms, fact_stmt(k, q, false))
+            told[k] = 1
+        }
+        let lead = pick(["Also, ", "Oh, and ", "One more thing about me: ", ""])
+        let body = join(ms, " ")
+        if lead != "" { body = lowfirst(body) }
+        turn(p, lead + body,
+             pick(["Good to know!", "Thanks, I'll keep that in mind.", "Got it.", "Noted!"]), "")
+    }
+    let nf = max(1, budget - setup)
+    let summarized = false
+    for f in 0..nf {
+        let toldk = []
+        let untold = []
+        for k in 0..NFACT {
+            if told[k] == 1 { push(toldk, k) } else { push(untold, k) }
+        }
+        let r = ri(0, 99)
+        if r < 12 && len(untold) > 0 {
+            let k = untold[ri(0, len(untold) - 1)]
+            turn(p, casual(fact_qa(k, q).0), not_told(k), "")
+        } else if r < 24 && f + 1 < nf {
+            let k = ri(0, 2)
+            if k == 0 {
+                let c = pick(CITIES)
+                while c == q.city { c = pick(CITIES) }
+                q = Person { city: c, ..q }
+                told[2] = 1
+                turn(p, format(pick(["Actually, I just moved to {}.", "Update: I live in {} now."]), c),
+                     format(pick(["Thanks for the update: you live in {} now.", "Got it, {} it is."]), c), "")
+            } else if k == 1 {
+                let c = pick(COLORS)
+                while c == q.color { c = pick(COLORS) }
+                q = Person { color: c, ..q }
+                told[4] = 1
+                turn(p, format(pick(["I changed my mind, my favorite color is {} now.",
+                                     "Actually, my favorite color is {}."]), c),
+                     format(pick(["Noted: your favorite color is {}.", "Okay, {} it is."]), c), "")
+            } else {
+                let a = ri(18, 79)
+                while a == q.age { a = ri(18, 79) }
+                q = Person { age: a, ..q }
+                told[1] = 1
+                turn(p, format(pick(["Sorry, I made a mistake: I'm actually {}.", "Correction: I'm {} years old."]), a),
+                     format(pick(["No problem, you're {}.", "Thanks, I've noted that you're {}."]), a), "")
+            }
+            # the next follow-up asks the updated fact
+            let kk = [2, 4, 1][k]
+            let qa = fact_qa(kk, q)
+            turn(p, casual(qa.0), qa.1, "")
+            if len(p) - setup >= nf { return setup }
+        } else if r < 32 && told[1] == 1 {
+            let n = ri(2, 20)
+            if chance(0.5) {
+                turn(p, casual(format("How old will I be in {} years?", num_any(n))),
+                     format(pick(["You'll be {}.", "You will be {} then."]), q.age + n), "")
+            } else {
+                let m = min(n, q.age - 1)
+                turn(p, casual(format("How old was I {} years ago?", num_any(m))),
+                     format("You were {}.", q.age - m), "")
+            }
+        } else if r < 42 && told[4] == 1 {
+            let c = q.color
+            if chance(0.5) { c = pick(COLORS) }
+            if c == q.color {
+                turn(p, casual(format("Is my favorite color {}?", c)), format("Yes, you said it's {}.", c), "")
+            } else {
+                turn(p, casual(format("Is my favorite color {}?", c)),
+                     format("No, you said your favorite color is {}.", q.color), "")
+            }
+        } else if r < 50 && len(toldk) >= 3 && summarized == false {
+            summarized = true
+            let parts = []
+            for k in toldk { push(parts, fact_brief(k, q)) }
+            turn(p, casual(pick(["What do you know about me so far?", "Can you sum up what I've told you about myself?",
+                                 "What have I told you about me?"])),
+                 cap(and_list(parts)) + ".", "")
+        } else {
+            let k = toldk[ri(0, len(toldk) - 1)]
+            let qa = fact_qa(k, q)
+            turn(p, casual(qa.0), qa.1, "")
+        }
+        if len(p) - setup >= nf { return setup }
+    }
+    return setup
+}
+
+fn index_of_int(l: list[int], x: int) -> int {
+    for i in 0..len(l) {
+        if l[i] == x { return i }
+    }
+    return -1
+}

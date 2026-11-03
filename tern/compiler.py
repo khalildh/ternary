@@ -244,6 +244,10 @@ STD_BUILTINS.update({
     "try_parse_int": ([STR], ResultT(INT, STR)), "try_parse_float": ([STR], ResultT(FLOAT, STR)),
     "try_read_file": ([STR], ResultT(STR, STR)), "try_read_lines": ([STR], ResultT(ListT(STR), STR)),
     "try_read_bytes": ([STR], ResultT(INTS, STR)), "try_find": ([STR, STR], OptionT(INT)),
+    # stdin by lines, TCP connections (tern/std/http.tern)
+    "read_line": ([], OptionT(STR)), "tcp_connect": ([STR, INT, INT], ResultT(INT, STR)),
+    "tcp_send": ([INT, INTS], ResultT(INT, STR)), "tcp_recv": ([INT, INT], ResultT(INTS, STR)),
+    "tcp_close": ([INT], UNIT),
 })
 # Option / Result builtins checked per argument type (Checker.result_call, CodeGen.result_call)
 RESULT_BUILTINS = {"try_get": 2, "unwrap": 1, "expect": 2, "panic": 1}
@@ -4266,7 +4270,9 @@ class CodeGen(DataGen, TTY.TensorGen):
         tern/rt_cuda.c, src the PTX): argv holds the tensors and scalar values, in the kernel's parameter order."""
         fn = self.ck.gpu_prog.fns[args[0].name]
         if self.gpu_src is None:
-            if target.LINUX:  # PTX for the CUDA driver API (tern/rt_cuda.c, docs/cuda.md)
+            if GPU_SOURCE is not None:  # (tern/wasm.py: WGSL for WebGPU)
+                self.gpu_src = GPU_SOURCE(self.ck.gpu_prog)
+            elif target.LINUX:  # PTX for the CUDA driver API (tern/rt_cuda.c, docs/cuda.md)
                 from . import gpuk_ptx
                 self.gpu_src = gpuk_ptx.source(self.ck.gpu_prog, prefix="tk_")
             else:
@@ -4591,6 +4597,10 @@ def tvec_borrows(prog, checker):
         borrowed.update(id(r) for r in reads if isinstance(r, P.Name))
     return targets, borrowed
 
+
+# The gpu kernels' source for a target other than the host's: a function of the checked gpu program (tern/wasm.py sets
+# it to tern/gpuk_wgsl.py's WGSL while it compiles for WebAssembly); None: Metal, or PTX on Linux.
+GPU_SOURCE = None
 
 RUNTIME_PAR_C = Path(__file__).with_name("rt_par.c")  # element assignment, CPU parallel for (GCD)
 RUNTIME_GPU_M = Path(__file__).with_name("rt_gpu_lang.m")  # gpu parallel for (Metal)

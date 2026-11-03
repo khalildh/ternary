@@ -1,0 +1,275 @@
+# The hookable whole-sequence forward of the integer transformer (docs/lens_tern.md, "The integer transformer"):
+# lens/patching.py IntRef.forward (tern/intref.py forward_seq) on a batch of rows (B, T), bit for bit, with its hook
+# sites, edits and recording (lens/tern/hooks.tern). A plain CPU forward, no cache: an analysis engine. Imports need
+# TERN_PATH=examples (lens/tern_forward.py sets it).
+#
+#   int_forward.tern MODEL.npz ids=IDS.npy [edits=EDITS.json] [record=SITE,SITE,...|all] [want=P,P,...]
+#                    [head=full|none] [start=L x0=X0.npy] out=DIR [times=1]
+#   int_forward.tern MODEL.npz serve=FIFO
+#
+# MODEL.npz: an uncompressed .npz of tern/intref.py quantize_model (what load_imodel reads). IDS.npy int64 (B, T).
+# Writes DIR/logits.npy int64 (B, len(want) or T, V) Q16 unless head=none, and DIR/<site>.npy int64 (B, T, width) for
+# each recorded site (record=all: every site but L.hidden, as IntRef's record=True).
+#
+# Sites (IntRef's names, formats and order), all int64: embed (D); per layer L: L.heads (the attention output, heads
+# side by side, Q16, before the sub-layer norm), L.attn (o_proj's output), L.mid (the residual after it), L.hidden
+# (SiLU(gate) up, (B, T, F) Q16, before the sub-layer norm), L.ffn (down_proj's output), L.resid (the residual after
+# the layer). op add saturates as the model's iadd does: to -2^31 .. 2^31 - 1. Record-only (what lens/inspector.py's
+# trace reads; edits there are refused): L.probs (B, H, T, T) the attention probabilities (Q15, 0 off the causal
+# mask), L.lens (B, T, V) the logit lens (the head on L.resid at every position, logits.npy's integers).
+#
+# The ops whose inputs come from the model's own formats are examples/int_tensor.tern's (the trainer's, the spec's
+# integers): RoPE on the int16 q / k and the causal attention. The ones that read a hook site are written here on
+# int64 rows (inorm, the BitLinear rescale, the residual adds), because an edit may put any int64 there.
+
+import int_tensor as IT
+import hooks as HK
+
+let HI32 = 2147483647
+let LO32 = -HI32 - 1
+let EPS2 = 42950
+
+let argv = args()
+let TIMES = [0]
+fn tick(what: str, t0: int) -> int {            # times=1: each phase's milliseconds on stdout
+    let t = clock_ns()
+    if TIMES[0] == 1 { print(format("time {} {} ms", what, (t - t0) / 1000000)) }
+    return t
+}
+fn opt_in(av: list[str], key, d) {
+    for a in av {
+        if starts_with(a, key + "=") { return substr(a, len(key) + 1, len(a)) }
+    }
+    return d
+}
+fn ints_of(s: str) -> list[int] {
+    let out = []
+    for p in split(s, ",") {
+        if len(trim(p)) > 0 { push(out, parse_int(trim(p))) }
+    }
+    return out
+}
+
+# ---------------------------------------------------------------- the model
+
+# a BitLinear: its trits as int8 (the int8 product of q8 by them is SDOT), the per-tensor scale (Q24), the shift and
+# the output width (16: q k v gate up; 32: o down)
+type Lin = { W: tensor[int8, 2], scale: int, shift: int, bits: int }
+type Layer = { an: tensor[int64, 1], q: Lin, k: Lin, v: Lin, o: Lin, asl: tensor[int64, 1], mn: tensor[int64, 1],
+               gate: Lin, up: Lin, down: Lin, msl: tensor[int64, 1] }
+type Model = { layers: list[Layer], E8: tensor[int8, 2], ES: tensor[int64, 1], norm: tensor[int64, 1],
+               silu: tensor[int64, 1], rope: tensor[int64, 3], H: int, D: int, F: int, V: int, P: int }
+
+fn vec(mp: str, name: str) -> tensor[int64, 1] { return load_tensor(mp + name, "int64", 1) }
+fn lin_of(mp: str, p: str) -> Lin {
+    return Lin { W: load_tensor(mp + p + ".codes", "int8", 2), scale: vec(mp, p + ".scale")[0],
+                 shift: vec(mp, p + ".shift")[0], bits: vec(mp, p + ".bits")[0] }
+}
+fn load_model(path: str) -> Model {
+    let mp = path + "#"
+    let NL = vec(mp, "n_layers")[0]
+    let H = vec(mp, "n_heads")[0]
+    let layers = []
+    for i in 0..NL {
+        let p = format("layers.{}.", i)
+        push(layers, Layer { an: vec(mp, p + "attn_norm"), q: lin_of(mp, p + "q"), k: lin_of(mp, p + "k"),
+                             v: lin_of(mp, p + "v"), o: lin_of(mp, p + "o"), asl: vec(mp, p + "attn_subln"),
+                             mn: vec(mp, p + "mlp_norm"), gate: lin_of(mp, p + "gate"), up: lin_of(mp, p + "up"),
+                             down: lin_of(mp, p + "down"), msl: vec(mp, p + "mlp_subln") })
+    }
+    let E8 = load_tensor(mp + "embed.q", "int8", 2)
+    let D = shape(E8)[1]
+    let rope = vec(mp, "rope")
+    let half = D / H / 2
+    let F = 0
+    if NL > 0 { F = shape(layers[0].gate.W)[0] }
+    return Model { layers: layers, E8: E8, ES: vec(mp, "embed.scale"), norm: vec(mp, "norm"), silu: vec(mp, "silu"),
+                   rope: reshape(rope, [len(rope) / (2 * half), half, 2]), H: H, D: D, F: F, V: shape(E8)[0],
+                   P: len(rope) / (2 * half) }
+}
+
+# ---------------------------------------------------------------- ops (tern/intref.py, on int64 rows)
+
+fn col(v: tensor[int64, 1]) -> tensor[int64, 2] { return reshape(v, [len(v), 1]) }
+
+# RMSNorm with gains + absmax int8 (tern/intref.py inorm) of each row of x: q8, the unit a (Q24)
+fn inorm(x: tensor[int64, 2], g: tensor[int64, 1]) -> (tensor[int8, 2], tensor[int64, 1]) {
+    let v = clamp(rshr(x * g, 16), LO32, HI32)
+    let m = tmax(abs(v))
+    let s = max(bitlen(tmax(abs(x))) - 24, 0)
+    let zx = rshr(x, col(s))
+    # EPS2 >> 2s (EPS2 < 2^16: 0 from 2s = 16 on, so the shift is capped)
+    let ms = floordiv(tsum(zx * zx), shape(x)[1]) + floordiv(EPS2 + s * 0, IT.pow2t(min(s * 2, 20)))
+    let r = isqrt(ms * 16384)
+    let pos = gt(m, 0)
+    let a = where(pos, floordiv(shl(m, 31), max(shl(r * 127, s), 1)), 0)
+    let R = col(where(pos, floordiv(545460846592 + m * 0, max(m, 1)), 0))        # 127 / m in Q32
+    return (cast(sign(v) * rshr(abs(v) * R, 32), "int8"), a)
+}
+
+# BitLinear: sat_bits(rshr(acc (scale a), shift)), acc = q8 W^T (tern/intref.py bitlinear / irescale)
+fn lin(q8: tensor[int8, 2], a: tensor[int64, 1], L: Lin) -> tensor[int64, 2] {
+    let m = IT.pow2(L.bits - 1)
+    return clamp(rshr((q8 @ transpose(L.W)) * col(a * L.scale), L.shift), -m, m - 1)
+}
+fn lin16(q8: tensor[int8, 2], a: tensor[int64, 1], L: Lin) -> tensor[int16, 2] { return cast(lin(q8, a, L), "int16") }
+
+# ---------------------------------------------------------------- the forward
+
+let CTX: list[IT.Ctx] = []                     # the RoPE rows and causal mask of the last (B, T)
+fn ctx(m: Model, B, T) -> IT.Ctx {
+    if len(CTX) > 0 && CTX[0].B == B && CTX[0].T == T { return CTX[0] }
+    if len(CTX) > 0 { let old = pop(CTX) }
+    push(CTX, IT.ctx_of(B, T, m.H, m.D, m.rope, 1))
+    return CTX[0]
+}
+
+# IntRef.forward from layer start on x0 (N, D) (start 0: from the embedding of tok)
+fn forward(m: Model, H: HK.Hooks, tok: tensor[int64, 1], x0: tensor[int64, 2], start, want: list[int], do_head: logic) {
+    let B = H.B
+    let T = H.T
+    let t0 = clock_ns()
+    let C = ctx(m, B, T)
+    let x = x0
+    if start == 0 {
+        x = HK.hook(H, "embed", clamp(rshr(cast(take(m.E8, tok), "int64") * col(take(m.ES, tok)), 16), LO32, HI32))
+    }
+    t0 = tick("embed", t0)
+    for l in start..len(m.layers) {
+        let L = m.layers[l]
+        let (hq, ha) = inorm(x, L.an)
+        let q = IT.rope(lin16(hq, ha, L.q), C)
+        let k = IT.rope(lin16(hq, ha, L.k), C)
+        let (o, mx, sm) = IT.attend(q, k, lin16(hq, ha, L.v), C)
+        if HK.wants(H, format("{}.probs", l)) {             # (record-only: the probabilities attend used)
+            let (p, pmx, psm) = IT.probs(IT.heads(q, C), IT.heads(k, C), C)
+            save_tensor(format("{}/{}.probs.npy", H.out, l), cast(p, "int64"))
+        }
+        let att = HK.hook(H, format("{}.heads", l), cast(o, "int64"))
+        let (oq, oa) = inorm(att, L.asl)
+        let y = HK.hook(H, format("{}.attn", l), lin(oq, oa, L.o))
+        let xm = HK.hook(H, format("{}.mid", l), clamp(x + y, LO32, HI32))
+        let (mq, ma) = inorm(xm, L.mn)
+        let g = clamp(rshr(take(m.silu, lin(mq, ma, L.gate) + 32768) * lin(mq, ma, L.up), 6), LO32, HI32)
+        let gh = HK.hook(H, format("{}.hidden", l), g)
+        let (dq, da) = inorm(gh, L.msl)
+        let yf = HK.hook(H, format("{}.ffn", l), lin(dq, da, L.down))
+        x = HK.hook(H, format("{}.resid", l), clamp(xm + yf, LO32, HI32))
+        if HK.wants(H, format("{}.lens", l)) {              # (record-only: the logit lens, the head on L.resid)
+            save_tensor(format("{}/{}.lens.npy", H.out, l), reshape(head(m, x), [B, T, m.V]))
+        }
+        t0 = tick(format("layer {}", l), t0)
+    }
+    if -do_head { return () }
+    let xs = x
+    if len(want) > 0 { xs = take(x, want_rows(want, B, T)) }
+    let lg = head(m, xs)
+    let N = shape(lg)[0]
+    t0 = tick("head", t0)
+    save_tensor(H.out + "/logits.npy", reshape(lg, [B, N / B, m.V]))
+    t0 = tick("save", t0)
+    return ()
+}
+
+# the logits (N, V) Q16 of residual rows x (N, D): the final norm, then the tied head transposed, (V, N) = E8 fq^T
+# (E8 read once per forward, not once per row; the same integers)
+fn head(m: Model, x: tensor[int64, 2]) -> tensor[int64, 2] {
+    let (fq, fa) = inorm(x, m.norm)
+    let N = shape(fq)[0]
+    let lgT = clamp(rshr((m.E8 @ transpose(fq)) * rshr(col(m.ES) * reshape(fa, [1, N]), 24), 16), LO32, HI32)
+    return contiguous(transpose(lgT))
+}
+
+# the rows b T + p of the positions want (negative: from the end) in every row b
+fn want_rows(want: list[int], B, T) -> tensor[int64, 1] {
+    let wt = zeros("int64", [B * len(want)])
+    for b in 0..B {
+        for i in 0..len(want) {
+            let p = want[i]
+            if p < 0 { p = p + T }
+            if p < 0 | p >= T { panic(format("want: position {} of {}", want[i], T)) }
+            wt[b * len(want) + i] = b * T + p
+        }
+    }
+    return wt
+}
+
+# ---------------------------------------------------------------- requests
+
+# one forward: the options of a command line (ids= out= edits= record= want= head= start= x0=)
+fn request(m: Model, av: list[str]) {
+    let NL = len(m.layers)
+    let ids = load_tensor(opt_in(av, "ids", ""), "int64", 2)
+    let B = shape(ids)[0]
+    let T = shape(ids)[1]
+    if T > m.P { panic(format("int_forward: {} tokens, the model's RoPE table has {} positions", T, m.P)) }
+    let OUT = opt_in(av, "out", "")
+    if OUT == "" { panic("int_forward: out=DIR is required") }
+    let asked = HK.site_list(opt_in(av, "record", ""))
+    let rec = asked
+    if has(asked, "all") {
+        rec = ["embed"]
+        for l in 0..NL {
+            for s in ["heads", "attn", "mid", "ffn", "resid"] { push(rec, format("{}.{}", l, s)) }
+        }
+        for s in asked {
+            if s != "all" & -has(rec, s) { push(rec, s) }
+        }
+    }
+    let known = ["embed"]
+    for l in 0..NL {
+        for s in ["heads", "attn", "mid", "hidden", "ffn", "resid"] { push(known, format("{}.{}", l, s)) }
+    }
+    let ronly = []                                        # the record-only sites (the trace's: lens/inspector.py)
+    for l in 0..NL {
+        for s in ["probs", "lens"] { push(ronly, format("{}.{}", l, s)) }
+    }
+    let edits = HK.read_edits(opt_in(av, "edits", ""))
+    for s in rec {
+        if -has(known, s) & -has(ronly, s) { panic(format("record: no site {} (embed, or L.heads / attn / mid / hidden / ffn / resid / probs / lens with L in 0..{})", s, NL - 1)) }
+    }
+    for e in edits {
+        if has(ronly, e.site) { panic(format("edits: {} is a record-only site (it can't be edited)", e.site)) }
+        if -has(known, e.site) { panic(format("edits: no site {} (embed, or L.heads / attn / mid / hidden / ffn / resid with L in 0..{})", e.site, NL - 1)) }
+    }
+    let H = HK.add_range(HK.new_hooks(edits, rec, OUT, B, T), LO32, HI32)      # op add: the model's iadd
+    let start = parse_int(opt_in(av, "start", "0"))
+    if start < 0 | start > NL { panic(format("start={}: 0..{}", start, NL)) }
+    let x0 = zeros("int64", [1, 1])
+    if start > 0 {
+        let x3 = load_tensor(opt_in(av, "x0", ""), "int64", 3)
+        if shape(x3)[0] != B | shape(x3)[1] != T | shape(x3)[2] != m.D {
+            panic(format("x0: shape {}, want [{}, {}, {}]", shape(x3), B, T, m.D))
+        }
+        x0 = reshape(contiguous(x3), [B * T, m.D])
+    }
+    let hd = opt_in(av, "head", "full")
+    if hd != "full" & hd != "none" { panic(format("head={}: full or none", hd)) }
+    forward(m, H, reshape(contiguous(ids), [B * T]), x0, start, ints_of(opt_in(av, "want", "")), hd == "full")
+}
+
+# ---------------------------------------------------------------- main
+
+if len(argv) < 1 | starts_with(argv[0], "ids=") {
+    print("usage: int_forward.tern MODEL.npz ids=IDS.npy [edits=E.json] [record=S,S,..|all] [want=P,..] [head=full|none] [start=L x0=X0.npy] out=DIR")
+    print("       int_forward.tern MODEL.npz serve=FIFO   (requests: those options, one per line, written to the FIFO)")
+    exit(2)
+}
+if opt_in(argv, "times", "0") == "1" { TIMES[0] = 1 }
+let TL = clock_ns()
+let MODEL = load_model(argv[0])
+let TL2 = tick("load", TL)
+let FIFO = opt_in(argv, "serve", "")
+if FIFO == "" {
+    request(MODEL, argv)
+} else {
+    # serve: the model stays loaded; each request is the whole text a writer puts in the FIFO (the options, one per
+    # line; "quit" ends), answered by "done" on stdout once its files are written (lens/tern_forward.py)
+    print("ready")
+    while true {
+        let req = trim(read_file(FIFO))
+        if req == "quit" { break }
+        request(MODEL, split(req, "\n"))
+        print("done")
+    }
+}

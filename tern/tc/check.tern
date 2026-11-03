@@ -229,9 +229,14 @@ let BUILTIN_SIGS = [
     "try_read_lines|str|Result[list[str], str]",
     "try_read_bytes|str|Result[ints, str]",
     "try_find|str;str|Option[int]",
+    "read_line||Option[str]",
+    "tcp_connect|str;int;int|Result[int, str]",
+    "tcp_send|int;ints|Result[int, str]",
+    "tcp_recv|int;int|Result[ints, str]",
+    "tcp_close|int|unit",
 ]
 
-# STD_BUILTINS (compiler.py): the stdlib builtins with fixed signatures (args .. try_find)
+# STD_BUILTINS (compiler.py): the stdlib builtins with fixed signatures (args .. tcp_close)
 let STD_FIRST = "args"
 
 let builtin_params = map_new()

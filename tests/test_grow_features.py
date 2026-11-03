@@ -27,6 +27,11 @@ FEATURES = {
 RUN_KW = ("mixed", "dmode", "dlen", "dblock", "dbatch")     # the features given on the command line (not in files)
 
 
+def eval_fields(out):
+    """The fields of the first loss line ("eval DIR DATA LOSS ...") of hybrid_int_train eval's output."""
+    return next(ln.split() for ln in out.splitlines() if ln.startswith("eval "))
+
+
 def feed(tr, rng):
     """One step of random tokens: a block-diffusion step's dbatch dlen clean tokens, else an AR step's windows."""
     if tr.is_diff(tr.t + 1):
@@ -215,7 +220,7 @@ def test_vocab_3_11_compiled_eval(src311, tmp_path, exe):
     TC.write_tokens(d / "valid.bin", rng.integers(60000, V311, 600).tolist())
     out = tmp_path / "g" / "step_00002"
     G.grow(str(src311), str(out), dmodel=32, layers=2)
-    ev = [run([str(exe), "eval", str(s), f"data={d}", "eval_tokens=128"]).split() for s in (src311, out)]
+    ev = [eval_fields(run([str(exe), "eval", str(s), f"data={d}", "eval_tokens=128"])) for s in (src311, out)]
     assert ev[0][3] == ev[1][3] and float(ev[0][3]) > 0
 
 
@@ -240,7 +245,7 @@ def test_compiled_trainer_features(tmp_path, exe):
     s10 = base / "step_00010"
     assert (s10 / "E.tacc.npy").exists() and np.load(base / "qlevels.npy").tolist() == [4]
     assert np.load(base / "rope.npy").tolist() == [20, 40]
-    ev0 = run([str(exe), "eval", str(s10), f"data={d}", "eval_tokens=160"]).split()[3]
+    ev0 = eval_fields(run([str(exe), "eval", str(s10), f"data={d}", "eval_tokens=160"]))[3]
 
     same = tmp_path / "same" / "step_00010"
     G.grow(str(s10), str(same))
@@ -257,7 +262,7 @@ def test_compiled_trainer_features(tmp_path, exe):
 
     g = tmp_path / "g" / "step_00010"
     G.grow(str(s10), str(g), layers=3, ffn=7, dmodel=48)
-    assert run([str(exe), "eval", str(g), f"data={d}", "eval_tokens=160"]).split()[3] == ev0
+    assert eval_fields(run([str(exe), "eval", str(g), f"data={d}", "eval_tokens=160"]))[3] == ev0
     same_logits(s10, g, T=20)
     o = run([str(exe), "train", str(tmp_path / "gbr"), f"branch={g}", f"data={d}", "decay_tokens=80",
              "eval_tokens=80", *mixed])

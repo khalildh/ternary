@@ -179,6 +179,8 @@ def load(f):
     v = make_vector(f.stem, meta["layer"], unit, meta["norm"], description=meta.get("description", ""),
                     sign_convention=meta.get("sign_convention", ""), min=float(meta.get("min", DEFAULT_RANGE[0])),
                     max=float(meta.get("max", DEFAULT_RANGE[1])), source=meta.get("source", ""))
+    if abs(float(np.linalg.norm(unit)) - 1.0) < 1e-12:
+        v.unit = unit   # (a saved unit vector as stored: renormalizing moves an ulp, and the decoder's ints with it)
     v.sha256 = hashlib.sha256(f.read_bytes()).hexdigest()
     return v
 

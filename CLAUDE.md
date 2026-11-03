@@ -13,12 +13,14 @@ ternary-weight LLMs, on Apple Silicon. Background and goals: `ternary_project_br
   CPU / Metal), `rt_ffi.c`, `rt_metal.m` (GPU kernels' host functions), `rt_gpu_batch.m` (GPU batches),
   `rt_tensor_gpu.c` (`tgpu_*`: the GPU kernels on tensors), `rt_train.c`, `rt_int.c` (decode forward),
   `rt_int_step.c` / `rt_int_params.c` (trainer support), `rt_dp.c` (model and training kernels), `rt_x86.c` + `x86.py`
-  (the x86-64 target: the compilers' ARM64 assembly translated, `docs/linux.md`); Python
+  (the x86-64 target: the compilers' ARM64 assembly translated, `docs/linux.md`), `rt_wasm.c` + `wasm.py` (WebAssembly,
+  wasm64 via Emscripten (`--wasm32`: lowered to 32-bit for Safari / iPhones): the ARM64 assembly translated to C, `python -m tern.wasm prog.tern --run`, WebGPU int8 matmuls
+  `wasm_webgpu.js`, `docs/wasm.md`); Python
   counterparts `stdlib.py`, `tasks.py`, `parallel.py`,
   `msl.py`, `ffi.py`, `modules.py` (imports), `datatypes.py` (user types), `maps.py`, `numbers.py`, `tvec.py`, `tensors.py`,
   `tensor.py` + `tensor_types.py` + `rt_tensor.c` (`tensor[dtype, rank]`),
   `tgpu.py`, `trainops.py`, `intops*.py`, `intref*.py` (the integer specs), `dp.py`, `storage.py` (.t5);
-  `gpuk.py` / `gpuk_sim.py` / `gpuk_msl.py` (`gpu kernel`s: checker, the interpreter's simulation, Metal),
+  `gpuk.py` / `gpuk_sim.py` / `gpuk_msl.py` / `gpuk_wgsl.py` (`gpu kernel`s: checker, the interpreter's simulation, Metal, WebGPU),
   `gpu/*.tern` (the runtime's GPU kernels written in tern, compiled to `metal/*_tern.metal`). `diagnostics.py` +
   `check.py`: error hints and the `tern.check` CLI. `tern/README.md`: implementation notes.
   `tc/*.tern`: the compiler written in tern (type checker + ARM64 codegen on the AST dump of `astdump.py`,
@@ -39,7 +41,11 @@ ternary-weight LLMs, on Apple Silicon. Background and goals: `ternary_project_br
   (`lens/inspector.py`, `lens/static/inspect.html`, `/inspect`: activations, dictionary features, attribution graphs),
   sparse dictionaries, attribution and neuron graphs, tuned lens, patching, DLA, neurons, heads and sinks, NLAs
   (`nla.py`, `nla_train.py`; MLX side in `nla/`), explanations, activation steering after Modulo (`steer.py`:
-  vectors, the controller, `/api/steer`; `docs/steering.md`), the MCP server (`python -m lens.mcp_server`, `.mcp.json`).
+  vectors, the controller, `/api/steer`; `docs/steering.md`; compiled steering: `hybrid_int_gen.tern steer= start=`),
+  the MCP server (`python -m lens.mcp_server`; in tern `lens/tern/mcp_server.tern`, run by `.mcp.json` through
+  `scripts/mcp_tern.sh`). `lens/tern/`: the tools in tern: the hookable forward of the integer hybrid
+  (`hybrid_forward.tern`, `hooks.tern`; Python wrapper `lens/tern_forward.py` `TernHybridRef`, bit-exact with
+  `lens/patching.py` `HybridRef`; `docs/lens_tern.md`), the MCP server.
   `chat/<module>.py` are shims for the old paths (`python -m chat.<module>` still works).
 - `docs/LANGUAGE.md` — the language reference (executable: tested by `tests/test_docs.py`).
   `llms.txt` indexes the docs for agents. `docs/integer_*.md`, `docs/data_parallel.md`: integer
@@ -81,6 +87,13 @@ ternary-weight LLMs, on Apple Silicon. Background and goals: `ternary_project_br
   `bilinear/` — the triadic FFN as a bilinear form: input-free M_u = reshape(u^T C) SVDs, exact integer pair
   attribution, C's spectra, ablation validation, token atlas + `word` query, SAE/transcoder concept map
   (`python -m bilinear`, numpy CPU; `docs/bilinear.md`).
+  Multi-token prediction heads, plain and Soft-MTP: `tern/intref_mtp.py` (spec), `examples/hybrid_int_mtp.tern` (CPU
+  trainer, eval, greedy self-speculative acceptance; `docs/soft_mtp.md`).
+  Unified training (one likelihood loss over static data and RL samples, Song et al. 2026): `sources=` (data dirs mixed
+  by scheduled shares) in `hybrid_int_train`, rejection sampling into masked data dirs (`hybrid_int_gen tasks=`, the
+  MaxRL target; `examples/maxrl.tern`), puzzles with oracle solutions (`examples/puzzles.tern`); `docs/unified_training.md`.
+  Logit perturb-select-vote (Dufour et al. 2026): `hybrid_int_gen bias=` (a fixed random logit bias per row / member),
+  `examples/psv.tern` (selection on val, majority vote); `docs/logit_psv.md`, `scripts/research_psv/`.
   `grow/` — exact, function-preserving growth of an integer hybrid checkpoint (more layers, wider FFN; `docs/grow.md`).
   Low-rank adapters on the integer hybrid: `lora=R` (`tern/intref_hybrid.py` `Trainer(lora=)`, `lora_*` in
   `examples/hybrid_int_model.tern`), `bake` (merge into the base); `docs/lora.md`, `scripts/research_lora/`.
@@ -96,11 +109,21 @@ ternary-weight LLMs, on Apple Silicon. Background and goals: `ternary_project_br
   `docs/modelbench.md`). `nla/` — the MLX side of the trained natural language autoencoder `lens/nla_train.py`
   (`docs/nla_train.md`; `uv sync --extra nla`).
   `mergelab/` — Q6, merging ternary forks (numpy; `docs/research_q6_ternary_merging.md`; tables in `mergelab/results/`).
+  `crowd/` — crowd training: volunteers train over HTTP; coordinator `crowd/server.py` (status page), worker
+  `examples/crowd_worker.tern`, model / merge / replay `examples/crowd_net.tern` + `crowd_tool.tern`, simulation
+  `examples/crowd_sim.tern`; checkpoints by torrent (`crowd/torrent.py`, `crowd/torrent_fetch.sh`, WebTorrent on the
+  status page), merging by groups (`crowd_tool sums / addsums / finish`), training in the browser (`/train`:
+  `crowd/static/train.html`, the tool compiled to WebAssembly) (`docs/crowd_training.md`).
   `ecoc/` — ternary Golay codewords as error-correcting output codes on MNIST (`docs/golay_ecoc.md`).
   `wire_patch/` — a compiled, checked patch (an adder) inside the integer model (`docs/wire_patch.md`).
   `wire_stark/` — Rust STARK prover / verifier for wire-net evaluations (`docs/wire_stark.md`; `./bench.sh`).
+  `tts/` + `examples/tts_*.tern` — a ternary voice: text-to-speech distilled from PiVo-1.4M (its ONNX graphs as the
+  teacher and vocoder, `tts/teacher.py`; front end, ternary acoustic student and synthesis in tern; Whisper WER
+  `tts/wer.py`; `docs/tts.md`).
   `static_embed/` + `examples/static_embed*.tern` — a ternary static embedder (a trit token table, weighted sum pooling)
   trained contrastively on GooAQ with the trit update, vs BM25 and the float static model (`docs/static_embed.md`).
+  `lfm3/` — LFM3's architecture changes (gated short convs, gate, partial RoPE) in a float proxy, trained short and
+  evaluated to 32x (`docs/lfm3.md`; the integer options it led to: `rope_glob=`, `gate=1`, `pbits=`, integer RoPE tables).
   `loops/` — looped layers with InfiLoop vs carry-last vs plain stacks, and an exact retrofit, small PyTorch proxies
   (`docs/infiloop.md`).
   `examples/fhe_cost.tern` — encrypted-inference cost model (CKKS bootstraps / TFHE ops), GPT-2 vs the integer hybrid
@@ -113,7 +136,8 @@ ternary-weight LLMs, on Apple Silicon. Background and goals: `ternary_project_br
   worktree has none: use it instead of hardcoding `/Volumes/...`), `tokens.py` (the corpus tokenizer, chat
   rendering, prompts; `chat/prompts.py` re-exports it), `corpus.py` (the corpus layout, `--corpus`, `TokenStream`;
   `phase0/data.py` re-exports it). `docs/organization.md`: how the repo is organized and the planned moves.
-- `scripts/` — `check.py` and tools run as scripts; `scripts/research*/`: one-off measurement scripts behind docs.
+- `scripts/` — `check.py` and tools run as scripts; `scripts/research*/`: one-off measurement scripts behind docs
+  (`scripts/research_ct/`: the speedup-idea checks of `docs/research_ct_speedups.md`).
 - `tests/` — pytest (parallel via xdist). `scripts/check.py` — pre-merge check.
   `benchmarks/history.jsonl` — check history (union merge driver).
 - `data/`, `runs/`, `build/` — large local artifacts, git-ignored. **Never commit them.**

@@ -50,6 +50,9 @@ class Ckpt:
         cfg.qlevels = HD.qlevels_of(d)
         cfg.window = HD.window_of(d)
         cfg.codegate = HD.codegate_of(d)
+        cfg.ropeint = HD.ropeint_of(d)     # the integer RoPE tables, or libm's (ropeint.npy = [0]): ckpt_tables
+        assert HD.rope_glob_of(d) == IH.ROPE_GLOB_DEFAULT and not getattr(cfg, "GATE", 0), \
+            "rope_glob / output gates: not handled here (lens/patching.py HybridRef runs them)"
         assert cfg.window is None or not np.any(cfg.window[1:]), "local heads: not handled here"
         self.cfg = cfg
         ld = lambda n: np.load(os.path.join(d, n + ".npy"))  # noqa: E731

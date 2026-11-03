@@ -1,0 +1,6 @@
+{"cfg": {"mode": "learned", "D": 128, "L": 4, "H": 4, "d": 64, "Le": 1, "Ld": 1, "Hl": 2, "Di": 128, "Li": 2, "Hi": 4, "N": 4, "V": 4096, "emb": "table", "head": "tied", "alpha": 0.03, "T": 512, "M": 192}, "bytes_per_unit": 1.0, "B": 16, "steps": 1953, "params": 1023488, "fwd_flops_per_byte": [1062144.0, 816128.0]}
+{"step": 100, "train_bpb": 4.526296503647484, "sec": 135, "bytes_per_chunk": 3.212549019607843, "overflow": 0.025882363319396973}
+{"step": 200, "train_bpb": 3.7218669162935933, "sec": 250, "bytes_per_chunk": 2.8764044943820224, "overflow": 0.08707863092422485}
+{"step": 300, "train_bpb": 3.467813456508449, "sec": 368, "bytes_per_chunk": 2.645994832041344, "overflow": 0.09108525514602661}
+{"step": 400, "train_bpb": 3.3279014424479336, "sec": 484, "bytes_per_chunk": 2.9952468007312616, "overflow": 0.0003656148910522461}
+{"step": 500, "train_bpb": 3.2651177998892584, "sec": 600, "bytes_per_chunk": 2.8336215842269112, "overflow": 0.01625734567642212, "val_bpb": 3.3034929827070867, "val_bytes_per_chunk": 2.9162902148721375, "val_overflow": 0.009626081362215549, "ood_tern_bpb": 4.260302363655345, "ood_tern_bytes_per_chunk": 2.330868149333689, "ood_tern_overflow": 0.13584082713350654, "ood_c_bpb": 4.622578668542802, "ood_c_bytes_per_chunk": 2.486449689289383, "ood_c_overflow": 0.08181748344302765}

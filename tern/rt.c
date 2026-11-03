@@ -124,15 +124,22 @@ static void report(const tern_pos_t *p, const char *msg) {
 // precedes this one in program order and is reported instead (at that op's position).
 void (*rt_error_hook)(void);
 
+#if defined(__wasm__)
+void **rt_wasm_frame(void);  // tern/rt_wasm.c: {the tern code's x29, x30}, as rt_error's frame record on ARM
+#define RT_FRAME0() rt_wasm_frame()
+#else
+#define RT_FRAME0() ((void **)__builtin_frame_address(0))
+#endif
+
 __attribute__((noinline)) void rt_error(const char *msg) {
     if (rt_error_hook) rt_error_hook();
-    report(error_pos(__builtin_frame_address(0)), msg);
+    report(error_pos(RT_FRAME0()), msg);
 }
 
 // The return addresses up the caller's frame chain (at most max): a call site to report an error at
 // later (rt_error_traced), as rt_error would have now.
 __attribute__((noinline)) int rt_error_trace(void **pcs, int max) {
-    void **fp = __builtin_frame_address(0);
+    void **fp = RT_FRAME0();
     int n = 0;
     for (; fp && n < max; n++) {
         pcs[n] = fp[1];
@@ -459,6 +466,72 @@ void rt_kernel_par(int64_t n, int64_t work, void *ctx, void (*fn)(void *ctx, int
                      par_worker);
 }
 
+#ifndef __APPLE__
+// ---- dispatch_apply_f's persistent workers (Linux: tern/rt_platform.h; GCD keeps its own on macOS)
+//
+// Started on first use, one fewer than the call's thread count (the caller is one), and kept: they sleep on a
+// condition variable between calls. One call owns them at a time (pool_owner, a trylock): a call from another
+// thread meanwhile, or nested in one of their items, gets 0 and starts threads of its own, as before. Each item
+// still runs exactly once (rt_apply_run's counter), whichever thread claims it.
+static pthread_mutex_t pool_owner = PTHREAD_MUTEX_INITIALIZER, pool_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t pool_go = PTHREAD_COND_INITIALIZER, pool_done = PTHREAD_COND_INITIALIZER;
+static rt_apply_t *pool_job;
+static _Atomic uint64_t pool_gen;                    // bumped per call
+static size_t pool_slots, pool_active, pool_threads;  // workers still wanted / running the call / started
+static inline void rt_cpu_relax(void) {
+#if defined(__x86_64__)
+    __builtin_ia32_pause();
+#elif defined(__wasm__)
+#else
+    __asm__ __volatile__("yield");
+#endif
+}
+#define POOL_SPIN_NS 100000  // a worker polls this long for the next call before it sleeps (a wake-up can
+                             // take longer than a kernel on a virtual machine)
+
+static void *pool_worker(void *unused) {
+    (void)unused;
+    uint64_t seen = 0;
+    pthread_mutex_lock(&pool_mu);
+    for (;;) {
+        if (pool_gen == seen) {
+            pthread_mutex_unlock(&pool_mu);
+            for (int64_t t0 = rt_now_ns(); atomic_load_explicit(&pool_gen, memory_order_relaxed) == seen &&
+                                           rt_now_ns() - t0 < POOL_SPIN_NS;)
+                for (int i = 0; i < 64; i++) rt_cpu_relax();
+            pthread_mutex_lock(&pool_mu);
+        }
+        while (pool_gen == seen) pthread_cond_wait(&pool_go, &pool_mu);
+        seen = pool_gen;
+        if (!pool_slots) continue;
+        pool_slots--, pool_active++;
+        rt_apply_t *a = pool_job;
+        pthread_mutex_unlock(&pool_mu);
+        rt_apply_run(a);
+        pthread_mutex_lock(&pool_mu);
+        if (--pool_active == 0) pthread_cond_signal(&pool_done);
+    }
+    return NULL;
+}
+
+int rt_apply_pool(rt_apply_t *a, size_t k) {
+    if (pthread_mutex_trylock(&pool_owner)) return 0;
+    pthread_mutex_lock(&pool_mu);
+    for (pthread_t t; pool_threads + 1 < k && !pthread_create(&t, NULL, pool_worker, NULL); pool_threads++) pthread_detach(t);
+    pool_job = a, pool_slots = k - 1, pool_gen++;
+    pthread_cond_broadcast(&pool_go);
+    pthread_mutex_unlock(&pool_mu);
+    rt_apply_run(a);
+    pthread_mutex_lock(&pool_mu);
+    pool_slots = 0;  // (a worker waking now finds nothing to join; every item is done or running)
+    while (pool_active) pthread_cond_wait(&pool_done, &pool_mu);
+    pool_job = NULL;
+    pthread_mutex_unlock(&pool_mu);
+    pthread_mutex_unlock(&pool_owner);
+    return 1;
+}
+#endif
+
 // Split n units into parts of at least `min` units, at most `max_parts` parts (for item
 // boundaries that depend on the shape only). Returns the units per part.
 int64_t rt_kernel_part(int64_t n, int64_t min, int64_t max_parts) {
@@ -728,6 +801,12 @@ typedef struct { int64_t len, cap; int64_t *items; } list_t;
 // maps.TMap): `[a, b]`, `{k: v, ...}`, `{k, ...}`, each item printed by the compiler's printer
 // for its type (strings inside quoted). Printing never allocates.
 typedef void (*printer_t)(int64_t);
+#if defined(__wasm__)
+void rt_wasm_print(printer_t p, int64_t x);  // tern/rt_wasm.c: a tern printer is an id, not a C function
+#define PRINT_WITH(p, x) rt_wasm_print((p), (x))
+#else
+#define PRINT_WITH(p, x) (p)(x)
+#endif
 
 void rt_print_str_quoted(const char *s) {
     putchar('"');
@@ -739,7 +818,7 @@ void rt_print_list(const list_t *l, printer_t p) {
     putchar('[');
     for (int64_t i = 0; i < l->len; i++) {
         if (i) fputs(", ", stdout);
-        p(l->items[i]);
+        PRINT_WITH(p, l->items[i]);
     }
     putchar(']');
 }
@@ -753,10 +832,10 @@ void rt_print_entries(const list_t *keys, const list_t *vals, const list_t *hash
         if (hashes->items[i] < 0) continue;
         if (!first) fputs(", ", stdout);
         first = 0;
-        pk(keys->items[i]);
+        PRINT_WITH(pk, keys->items[i]);
         if (pv) {
             fputs(": ", stdout);
-            pv(vals->items[i]);
+            PRINT_WITH(pv, vals->items[i]);
         }
     }
     putchar('}');

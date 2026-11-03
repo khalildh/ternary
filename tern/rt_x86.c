@@ -8,11 +8,42 @@
 // them, so they keep their ARM meaning (x24-x28 callee-saved by the tern code's own prologues), and
 // the collector scans each thread's array like its registers (tern/rt_gc.c).
 //
-// Also here: rt_call_closure (tern/rt_conc.c has the ARM64 one) and tern_matvec_kernel, which the
+// Also here: rt_x86_level (which native int8 kernels run, tern/rt_x86dot.h), rt_call_closure (tern/rt_conc.c has the ARM64 one) and tern_matvec_kernel, which the
 // compiler emits as hand-scheduled NEON (tern/kernels.py) and the translator drops.
 #if defined(__x86_64__)
+#include "rt_x86dot.h"
 #include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+
+// The native int8 kernels' level (tern/rt_x86dot.h): the best the CPU (and the OS: AVX-512 state) supports,
+// capped by TERN_X86_KERNELS=vnni|avx2|simde. Read once; every thread sees the same value.
+static int x86_level = -1;
+
+int rt_x86_level(void) {
+    int l = __atomic_load_n(&x86_level, __ATOMIC_RELAXED);
+    if (l >= 0) return l;
+    __builtin_cpu_init();
+    int best = __builtin_cpu_supports("avx512vnni") && __builtin_cpu_supports("avx512bw") &&
+                       __builtin_cpu_supports("avx512vl") && __builtin_cpu_supports("bmi2") &&
+                       __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma")
+                   ? RT_X86_VNNI
+               : __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma") ? RT_X86_AVX2
+                                                : RT_X86_SIMDE;
+    l = best;
+    const char *e = getenv("TERN_X86_KERNELS");
+    if (e && *e) {
+        int want = !strcmp(e, "vnni") ? RT_X86_VNNI : !strcmp(e, "avx2") ? RT_X86_AVX2 : !strcmp(e, "simde") ? RT_X86_SIMDE : -1;
+        if (want < 0) {
+            fprintf(stderr, "TERN_X86_KERNELS=%s: expected vnni, avx2 or simde\n", e);
+            exit(2);
+        }
+        l = want < best ? want : best;
+    }
+    __atomic_store_n(&x86_level, l, __ATOMIC_RELAXED);
+    return l;
+}
 
 __thread int64_t tern_xr[32] __attribute__((aligned(64)));
 
@@ -47,25 +78,5 @@ __asm__(
     "    popq %rbp\n"
     "    ret\n");
 
-// The BitLinear table-lookup matvec of tern/kernels.py, in C: for each block of 64 rows and each group
-// g of 3 columns, row r adds lo[e] + 16 * hi[e] of the group's tables, e = idx[(block * groups + g) * 64
-// + r]. Exact (integer sums), so the result is the NEON kernel's.
-void tern_matvec_kernel(const uint8_t *idx, const int8_t *luts, int64_t blocks, int64_t groups, int64_t *out) {
-    for (int64_t b = 0; b < blocks; b++) {
-        int32_t acc[64];
-        memset(acc, 0, sizeof acc);
-        for (int64_t g = 0; g < groups; g++) {
-            const uint8_t *e = idx + (b * groups + g) * 64;
-            const int8_t *t = luts + g * 64;
-            int16_t tab[32];
-            for (int i = 0; i < 32; i++) tab[i] = (int16_t)(t[i] + 16 * t[32 + i]);
-            for (int r = 0; r < 64; r++) acc[r] += tab[e[r] & 31];
-            if ((g & 0xfffff) == 0xfffff) {  // (|acc| grows by <= 408 per group)
-                for (int r = 0; r < 64; r++) out[b * 64 + r] += acc[r];
-                memset(acc, 0, sizeof acc);
-            }
-        }
-        for (int r = 0; r < 64; r++) out[b * 64 + r] += acc[r];
-    }
-}
+#include "rt_matvec_c.h"
 #endif

@@ -708,7 +708,7 @@ def unit_edges(backend, ids, layer, col, pole):
     from . import inspector as I
     lin = A.linearize(backend, ids)
     tr, T = lin.trace, len(ids)
-    ref = patching.reference(backend)
+    ref = patching.reference(backend, "numpy")             # (the weights only)
     t = T - 1
     mid = lin.mid[layer]
     rms_t = np.sqrt((mid[t] ** 2).mean() + A.EPS)
@@ -746,7 +746,7 @@ def ffn_edges(backend, lin, l, G):
     y = lin.x[l + 1] - lin.mid[l]                                         # the FFN's actual output (T, D)
     if lin.kind == "int":
         from tern import intref as R
-        M = patching.reference(backend).M
+        M = patching.reference(backend, "numpy").M
         Wd = M[f"layers.{l}.down.codes"].astype(np.float64) * (float(M[f"layers.{l}.down.scale"]) / 2.0 ** R.F_W)
         gain = M[f"layers.{l}.mlp_subln"] / 2.0 ** R.F_G
         z = h * gain                                                     # (T, F)

@@ -132,6 +132,29 @@ def test_prompt_budget(tmp_path):
     assert tok.decode(ids[1:]) == "play" and stops == () and not strip
 
 
+def test_prompt_budget_blocks(tmp_path):
+    """build_prompt(block=): a conversation growing past the budget is cut at stable points in blocks of at least
+    `block` tokens, the system text kept: the prompt's start changes only every few turns (each cut one prefill
+    again for a backend with a KV cache), while one turn at a time moves it every turn."""
+    tok = tiny_tokenizer(tmp_path / "tok.json")
+    msgs, starts, plain = [], [], []
+    budget, block = 400, 100
+    for i in range(30):
+        msgs.append({"role": "user", "content": f"the cat {i} " * 2})
+        ids, _, _ = build_prompt(tok, msgs, "chat", system="Stories.", budget=budget, block=block)
+        assert len(ids) <= budget and tok.decode(ids[1:]).startswith("Stories.\n\nUser:")
+        starts.append(tok.decode(ids[1:]).split("\n")[2])          # the first turn kept
+        plain.append(tok.decode(build_prompt(tok, msgs, "chat", system="Stories.", budget=budget)[0][1:]).split("\n")[2])
+        msgs.append({"role": "assistant", "content": "a sun " * 3})
+    changes = sum(a != b for a, b in zip(starts, starts[1:]))
+    assert 1 <= changes <= 30 // 3 and changes < sum(a != b for a, b in zip(plain, plain[1:]))
+    # complete mode: the text's start cut by multiples of block
+    text = {"role": "user", "content": "the cat sat " * 300}
+    ids, _, _ = build_prompt(tok, [text], "complete", budget=budget, block=block)
+    full = [BOS] + tok.encode(text["content"])
+    assert len(full) > budget >= len(ids) and (len(full) - len(ids)) % block == 0 and ids == full[len(full) - len(ids):]
+
+
 def post(url, body):
     req = urllib.request.Request(url, json.dumps(body).encode(), {"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=60) as r:

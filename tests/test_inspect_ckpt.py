@@ -68,7 +68,7 @@ def test_eval_valid_files(run_dir, exe):  # noqa: F811
             if src.exists() and not (d / f"valid{suf}").exists():
                 (d / f"valid{suf}").symlink_to(src)          # (symlinked, as data/next-pile-vs/)
         one = run(CAP + [str(exe), "eval", str(ck), f"data={d}", "eval_tokens=256"], {"TERN_DEVICE": "gpu"})
-        assert one.split()[3] == ln[3]
+        assert next(x.split() for x in one.splitlines() if x.startswith("eval "))[3] == ln[3]
     assert [s for s, _ in IC.sources(data)] == ["a", "b"]
 
 

@@ -544,12 +544,12 @@ def test_decoder_matches_reference(tmp_path, gen_exe, dev, n, extra):
     assert np.array_equal(np.load(f"{pre}_dec.npy"), want)
 
 
-PREFILL = [["prefill=128"], ["prefill=128", "attn=stored"], ["prefill=128", "attn=stored", "qk=mma"],
-           ["prefill=128", "attn=stored", "qk=alu"], ["prefill=64", "rows=3"]]
+PREFILL = [["prefill=128"], ["prefill=128", "attn=recompute"], ["prefill=128", "attn=stored"],
+           ["prefill=128", "attn=stored", "qk=mma"], ["prefill=128", "attn=stored", "qk=alu"], ["prefill=64", "rows=3"]]
 
 
 @needs_metal
-@pytest.mark.parametrize("extra", PREFILL, ids=["rc", "stored", "mma", "alu", "rows3"])
+@pytest.mark.parametrize("extra", PREFILL, ids=["fast", "rc", "stored", "mma", "alu", "rows3"])
 def test_prefill_matches_reference(tmp_path, gen_exe, extra):
     """The batched prefill (pf_* kernels: recomputed or stored scores, the matrix-unit and ALU score kernels; tiles
     below the windows skipped) with windows: the last position's logits == the reference decoder's."""
@@ -561,6 +561,27 @@ def test_prefill_matches_reference(tmp_path, gen_exe, extra):
         want = dec.step([t])
     pre = tmp_path / "dump"
     run(cap(gen_exe) + [str(ck), "ids=" + ",".join(map(str, toks)), f"dump={pre}", "tmax=300"] + extra,
+        {"TERN_DEVICE": "gpu"})
+    got = np.load(f"{pre}_last.npy")
+    for r in range(len(got)):
+        assert np.array_equal(got[r], want[0]), r
+
+
+@needs_metal
+@pytest.mark.parametrize("extra", [["prefill=128"], ["prefill=256", "rows=3"], ["fast_mb=1"],
+                                   ["prefill=128", "attn=recompute"]], ids=["c128", "c256-rows3", "c8-g1", "rc"])
+def test_fast_prefill_windows(tmp_path, gen_exe, extra):
+    """attn=fast past several key chunks (1100 positions) with windows of 40 / 70 / 33 keys and 3 sinks: the local
+    heads' virtual chunks (the sinks' chunk, then their windows'), the global head's every chunk, one head per pass
+    (fast_mb=1); the last position's logits == the reference decoder's (and attn=recompute's)."""
+    ck, win = ckpt_with_window(tmp_path, [[40, 0], [70, 33]], 3)
+    toks = LONG
+    cfg, par = HD.load_params(str(ck))
+    dec = HD.Decoder(cfg, par, tmax=1100, window=win)
+    for t in toks:
+        want = dec.step([t])
+    pre = tmp_path / "dump"
+    run(cap(gen_exe) + [str(ck), "ids=" + ",".join(map(str, toks)), f"dump={pre}", "tmax=1100"] + extra,
         {"TERN_DEVICE": "gpu"})
     got = np.load(f"{pre}_last.npy")
     for r in range(len(got)):

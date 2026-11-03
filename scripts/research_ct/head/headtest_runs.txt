@@ -1,0 +1,26 @@
+text 2.5M chars, OOV 2.58%
+  flat freq seed 0: 2.5463 60s
+  flat freq seed 1: 2.5507 62s
+  flat freq seed 2: 2.5452 59s
+flat   perm=freq rows= 64 rows/pos= 64 val nats/char 2.5474 ± 0.0024  (2.5463 2.5507 2.5452)  60s/run
+  two8 freq seed 0: 2.5816 20s
+  two8 freq seed 1: 2.5822 19s
+  two8 freq seed 2: 2.5909 19s
+two8   perm=freq rows= 72 rows/pos= 16 val nats/char 2.5849 ± 0.0043  (2.5816 2.5822 2.5909)  20s/run
+  tree4 freq seed 0: 2.5890 16s
+  tree4 freq seed 1: 2.5924 16s
+  tree4 freq seed 2: 2.5969 17s
+tree4  perm=freq rows= 84 rows/pos= 12 val nats/char 2.5928 ± 0.0032  (2.5890 2.5924 2.5969)  16s/run
+  prod8 freq seed 0: 2.9931 21s
+  prod8 freq seed 1: 2.9921 19s
+  prod8 freq seed 2: 2.9950 20s
+prod8  perm=freq rows= 16 rows/pos= 16 val nats/char 2.9934 ± 0.0012  (2.9931 2.9921 2.9950)  21s/run
+  two8 rand seed 0: 2.5917 20s
+  two8 rand seed 1: 2.5976 20s
+  two8 rand seed 2: 2.5987 19s
+two8   perm=rand rows= 72 rows/pos= 16 val nats/char 2.5960 ± 0.0031  (2.5917 2.5976 2.5987)  20s/run
+  tree4 rand seed 0: 2.6122 16s
+  tree4 rand seed 1: 2.6198 15s
+  tree4 rand seed 2: 2.6068 15s
+tree4  perm=rand rows= 84 rows/pos= 12 val nats/char 2.6129 ± 0.0053  (2.6122 2.6198 2.6068)  16s/run
+DONE
