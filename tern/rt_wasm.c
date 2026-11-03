@@ -216,5 +216,118 @@ int rt_wasm_mm_gpu(const mm_job *j) {
     return ok;
 }
 
+// ---- `gpu kernel`s on WebGPU: launch(k, groups, args...) (tern/gpuk_wgsl.py's WGSL, tern/wasm_webgpu.js)
+//
+// src: the program's kernels, one WGSL module each; sig, argv, groups as for tern/rt_cuda.c's rt_gpuk_launch (the
+// same checks and messages). Each buffer is copied to the GPU, and back after the launch when the kernel writes it;
+// scalars go as 32-bit words (64-bit ones as two, low first; a float as its float32 bits). The launch waits for the
+// GPU (JSPI); the interpreter (tern/gpuk_sim.py) defines what it computes.
+
+typedef struct { int64_t len, cap; int64_t *items; } list_t;  // as in tern/rt.c
+
+typedef struct {
+    int64_t dtype, rank, size;
+    char *data;
+    int64_t *buf;  // (tbuf_t: its first field is the version, bumped when the data change)
+    int64_t shape[6], stride[6];
+} gk_tensor_t;  // tern/rt_tensor.c tensor_t
+
+static int gk_esize(int64_t d) { return d == 0 || d == 1 ? 1 : d == 2 ? 2 : d == 4 || d == 6 ? 8 : 4; }
+
+EM_ASYNC_JS(int, wgpu_launch_js, (const char *src, const char *name, int64_t nb, const int64_t *ptrs, const int64_t *sizes,
+                                  const int64_t *written, const uint32_t *words, int64_t nwords, const int64_t *g,
+                                  char *err, int64_t errlen), {
+    return await Module["ternGPU"].launch(src, name, nb, ptrs, sizes, written, words, nwords, g, err, errlen);
+});
+
+void rt_gpuk_launch(const char *src, const char *mname, const char *sig, const int64_t *argv, int64_t groups,
+                    int64_t groups_list) {
+    char msg[600], name[128];
+    snprintf(name, sizeof name, "%.*s", (int)(strchr(sig, ';') - sig), sig);
+    sig = strchr(sig, ';') + 1;
+    int64_t g[3] = {1, 1, 1};
+    if (groups_list) {
+        const list_t *l = (const list_t *)groups;
+        int ok = l->len >= 1 && l->len <= 3;
+        for (int64_t i = 0; ok && i < l->len; i++) ok = l->items[i] >= 0, g[i] = l->items[i];
+        if (!ok) {
+            snprintf(msg, sizeof msg, "launch %s: groups is an int or a list of 1 to 3 ints >= 0 (threadgroups per axis)",
+                     name);
+            rt_error(msg);
+        }
+    } else {
+        if (groups < 0) {
+            snprintf(msg, sizeof msg, "launch %s: groups is an int or a list of 1 to 3 ints >= 0 (threadgroups per axis)",
+                     name);
+            rt_error(msg);
+        }
+        g[0] = groups;
+    }
+    struct { char kind, code; const char *name; int nlen; } ps[64];
+    int np = 0;
+    for (const char *p = strchr(sig, ';'); p && np < 64; p = strchr(p + 1, ';')) {
+        const char *q = p + 1, *c = strchr(q, ':'), *e = strchr(q, ';');
+        ps[np].kind = q[0];
+        ps[np].code = q[1];  // a scalar's type code, or 'c' for a buffer the kernel never writes
+        ps[np].name = c + 1;
+        ps[np].nlen = (int)((e ? e : c + 1 + strlen(c + 1)) - (c + 1));
+        np++;
+    }
+    int64_t ptrs[64], sizes[64], written[64], nb = 0, nw = 0;
+    uint32_t words[128];
+    for (int k = 0; k < np; k++) {
+        if (ps[k].kind == 'b') {
+            const gk_tensor_t *t = (const gk_tensor_t *)argv[k];
+            int64_t s = 1;
+            for (int64_t i = t->rank - 1; i >= 0; i--) {
+                if (t->shape[i] != 1 && t->stride[i] != s) {
+                    snprintf(msg, sizeof msg, "launch %s: %.*s must be contiguous (contiguous(t) makes a copy)", name,
+                             ps[k].nlen, ps[k].name);
+                    rt_error(msg);
+                }
+                s *= t->shape[i];
+            }
+            ptrs[nb] = (int64_t)(uintptr_t)t->data, sizes[nb] = t->size * gk_esize(t->dtype);
+            written[nb] = ps[k].code != 'c', nb++;
+        } else {
+            int64_t v = argv[k];
+            int bad = ps[k].code == 'L' ? v < 0 : ps[k].code == 'i' ? v < INT32_MIN || v > INT32_MAX
+                    : ps[k].code == 'I' ? v < 0 || v > UINT32_MAX : 0;
+            if (bad) {
+                const char *tn = ps[k].code == 'L' ? "uint64" : ps[k].code == 'i' ? "int32" : "uint32";
+                snprintf(msg, sizeof msg, "launch %s: %.*s = %lld does not fit %s", name, ps[k].nlen, ps[k].name,
+                         (long long)v, tn);
+                rt_error(msg);
+            }
+            if (ps[k].code == 'l' || ps[k].code == 'L') {
+                words[nw++] = (uint32_t)(uint64_t)v, words[nw++] = (uint32_t)((uint64_t)v >> 32);
+            } else if (ps[k].code == 'f') {
+                double d;
+                memcpy(&d, &v, 8);
+                float f = (float)d;
+                memcpy(&words[nw++], &f, 4);
+            } else {
+                words[nw++] = (uint32_t)v;
+            }
+        }
+    }
+    if (g[0] == 0 || g[1] == 0 || g[2] == 0) return;
+    char err[400] = "";
+    int r = wgpu_launch_js(src, mname, nb, ptrs, sizes, written, words, nw, g, err, (int64_t)sizeof err);
+    if (r == 1) {  // gpu_fail: err holds the largest code
+        snprintf(msg, sizeof msg, "gpu kernel %s: gpu_fail(%s) (a broken precondition: no exact result)", name, err);
+        rt_error(msg);
+    }
+    if (r) {
+        snprintf(msg, sizeof msg, "launch %s: %s", name, err);
+        rt_error(msg);
+    }
+    for (int k = 0, b = 0; k < np; k++)  // written tensors: their data changed (their cached views are stale)
+        if (ps[k].kind == 'b') {
+            const gk_tensor_t *t = (const gk_tensor_t *)argv[k];
+            if (written[b++] && t->buf) t->buf[0]++;
+        }
+}
+
 #include "rt_matvec_c.h"
 #endif

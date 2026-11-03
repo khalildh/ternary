@@ -26,7 +26,7 @@ def native_output(tmp_path):
     exe = tmp_path / "smoke_native"
     objs = [str(compiler.runtime_object(r)) for r in compiler.RUNTIMES]
     subprocess.run(target.cc("-O2", "-o", str(exe), SMOKE, *objs, *target.LINK_FLAGS), check=True)
-    p = subprocess.run([str(exe)], capture_output=True, text=True, timeout=300)
+    p = subprocess.run([str(exe)], capture_output=True, check=False, text=True, timeout=300)
     assert p.returncode == 0, p.stderr
     return p.stdout
 
@@ -45,7 +45,7 @@ def test_runtime_smoke_matches_native(tmp_path):
 def test_runtime_smoke_gc_stress(tmp_path):
     """TERN_GC_STRESS=1: a collection is due at every allocation, and runs at the next safepoint."""
     js = wasm.link([SMOKE], tmp_path / "smoke.js")
-    p = subprocess.run([wasm.node(), str(js)], capture_output=True, text=True, timeout=600,
+    p = subprocess.run([wasm.node(), str(js)], capture_output=True, check=False, text=True, timeout=600,
                        env={"TERN_GC_STRESS": "1", "PATH": "/usr/bin:/bin"})
     assert p.returncode == 0, p.stderr
     assert "gc chain 20000 " in p.stdout and "gc chain again ok" in p.stdout
@@ -57,6 +57,7 @@ def interpret(src):
     """The interpreter's output and exit status, run with a deep stack (as `python -m tern` runs programs: the
     "calls" case recurses 100,000 deep)."""
     import threading
+
     from tern.interp import Interpreter
     from tern.runtime import TernError
     out, res = [], []
@@ -82,7 +83,7 @@ def on_wasm(src, tmp_path, env=None):
     p = tmp_path / "prog.tern"
     p.write_text(src)
     js = wasm.build(src, tmp_path / "prog.js", path=p)
-    r = subprocess.run([wasm.node(), str(js)], capture_output=True, text=True, timeout=600,
+    r = subprocess.run([wasm.node(), str(js)], capture_output=True, check=False, text=True, timeout=600,
                        env={"PATH": "/usr/bin:/bin", **(env or {})})
     return r.stdout, r.returncode, r.stderr
 
@@ -179,6 +180,7 @@ def test_crowd_job_matches_native(tmp_path):
     """A training job (crowd_tool replay) on WebAssembly gives the native tool's bytes, so a coordinator can verify a
     browser's result by replaying it natively (docs/crowd_training.md)."""
     import numpy as np
+
     from tern.compiler import build
     from ternary.paths import ROOT
     rng = np.random.default_rng(0)
@@ -195,7 +197,7 @@ def test_crowd_job_matches_native(tmp_path):
     (tmp_path / "job.txt").write_text("steps 6\ndseed 11\nuseed 12\nt0 0\ntotal 60\n")
     args = ["replay", str(tmp_path / "c0.txt"), str(tmp_path / "job.txt"), str(tmp_path)]
     subprocess.run([str(exe), *args, str(tmp_path / "native.txt")], check=True)
-    r = subprocess.run([wasm.node(), str(js), *args, str(tmp_path / "wasm.txt")], capture_output=True, text=True,
+    r = subprocess.run([wasm.node(), str(js), *args, str(tmp_path / "wasm.txt")], capture_output=True, check=False, text=True,
                        timeout=600)
     assert r.returncode == 0, r.stderr
     assert (tmp_path / "wasm.txt").read_bytes() == (tmp_path / "native.txt").read_bytes()
@@ -212,32 +214,33 @@ def node_playwright():
     node = shutil.which("node")
     if not node:
         return None
-    r = subprocess.run([node, "-e", "require('playwright')"], capture_output=True, timeout=60)
+    r = subprocess.run([node, "-e", "require('playwright')"], capture_output=True, check=False, timeout=60)
     return node if r.returncode == 0 else None
 
 
-@needs_wasm
-def test_webgpu_matmuls(tmp_path):
-    """Integer matmuls on WebGPU (tern/wasm_webgpu.js, through JSPI) give the CPU's int64 results, bit for bit."""
+def in_chromium(tmp_path, js, calls):
+    """Load js (an env="web" build in tmp_path) in headless Chromium on SwiftShader's WebGPU, served cross-origin
+    isolated, and run each of calls (JavaScript expressions on runIt) in turn: their results, from JSON."""
     import json
     import threading
     from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+
     from ternary.paths import ROOT
 
     node = node_playwright()
     if node is None:
         pytest.skip("needs Node.js with playwright (and its Chromium)")
-    prog = ROOT / "tests" / "wasm_gpu_mm.tern"
-    wasm.build(prog.read_text(), tmp_path / "mm.js", path=prog, env="web")
-    (tmp_path / "page.html").write_text("""<!doctype html><script src="mm.js"></script><script>
-window.runIt = async (useGpu) => {
-  const lines = [];
-  const mod = await TernProgram({noInitialRun: true, print: t => lines.push(t), printErr: t => {},
-                                 tern_env: {TERN_WEBGPU_MIN: '0'}});
+    (tmp_path / "page.html").write_text(f"""<!doctype html><script src="{js}"></script><script>
+window.runIt = async (useGpu, env) => {{
+  const lines = [], errs = [];
+  const mod = await TernProgram({{noInitialRun: true, print: t => lines.push(t), printErr: t => errs.push(t),
+                                 tern_env: env || {{}}}});
   const gpu = useGpu ? await mod.ternGPU.init() : false;
-  const code = await mod.callMain([]);
-  return {code, gpu, reason: mod.ternGPU.reason, calls: mod.ternGPU.calls, out: lines.join('\\n') + '\\n'};
-};
+  let code;
+  try {{ code = await mod.callMain([]); }} catch (e) {{ code = String(e); }}
+  return {{code, gpu, reason: mod.ternGPU.reason, calls: mod.ternGPU.calls, launches: mod.ternGPU.launches || 0,
+          subgroups: mod.ternGPU.subgroupSizes, out: lines.join('\\n') + '\\n', err: errs.join('\\n')}};
+}};
 </script>""")
 
     class H(SimpleHTTPRequestHandler):
@@ -262,20 +265,72 @@ const {{ chromium }} = require('playwright');
   const b = await chromium.launch({{args: {json.dumps(CHROMIUM_WEBGPU)}}});
   const p = await b.newPage();
   await p.goto('http://127.0.0.1:{port}/page.html');
-  const g = await p.evaluate(() => runIt(true)), c = await p.evaluate(() => runIt(false));
-  console.log(JSON.stringify({{g, c}}));
+  const out = [];
+  for (const c of {json.dumps(calls)}) out.push(await p.evaluate(c));
+  console.log(JSON.stringify(out));
   await b.close();
 }})();
 """)
     try:
-        r = subprocess.run([node, str(script)], capture_output=True, text=True, timeout=600, cwd=ROOT)
+        r = subprocess.run([node, str(script)], capture_output=True, check=False, text=True, timeout=900, cwd=ROOT)
         assert r.returncode == 0, r.stderr[-2000:]
-        res = json.loads(r.stdout.strip().splitlines()[-1])
+        return json.loads(r.stdout.strip().splitlines()[-1])
     finally:
         httpd.shutdown()
-    g, c = res["g"], res["c"]
+
+
+@needs_wasm
+def test_webgpu_matmuls(tmp_path):
+    """Integer matmuls on WebGPU (tern/wasm_webgpu.js, through JSPI) give the CPU's int64 results, bit for bit."""
+    from ternary.paths import ROOT
+
+    prog = ROOT / "tests" / "wasm_gpu_mm.tern"
+    wasm.build(prog.read_text(), tmp_path / "mm.js", path=prog, env="web")
+    env = "{TERN_WEBGPU_MIN: '0'}"
+    g, c = in_chromium(tmp_path, "mm.js", [f"runIt(true, {env})", f"runIt(false, {env})"])
     if not g["gpu"]:
         pytest.skip(f"no WebGPU device in this Chromium: {g['reason']}")
     assert g["code"] == 0 and c["code"] == 0
     assert g["calls"] >= 19 and c["calls"] == 0, g["calls"]  # (every product went to the GPU: int8, trits, int64 limbs)
     assert g["out"] == c["out"] == interpret(prog.read_text())[0]
+
+
+SUBGROUP_KERNELS = {"gpu_kernels.tern": "simd", "gpu_ptx_paths.tern": "ctl"}  # (the kernels with simd_* operations)
+
+
+@needs_wasm
+@pytest.mark.parametrize("name", sorted(SUBGROUP_KERNELS))
+def test_webgpu_gpu_kernels(name, tmp_path):
+    """tern's `gpu kernel`s on WebGPU (tern/gpuk_wgsl.py's WGSL: 64-bit integers as pairs of u32, float16 rounded
+    by hand, narrow buffers through atomics, emulated matrices) give the interpreter's output, bit for bit. The
+    kernel with subgroup operations is left out where the device's subgroups aren't 32 lanes (SwiftShader: 4), and
+    then its launch must fail with the runtime's message."""
+    import re
+
+    from ternary.paths import ROOT
+
+    src = (ROOT / "tests" / name).read_text()
+    k = SUBGROUP_KERNELS[name]
+    whole = tmp_path / "whole"
+    whole.mkdir()
+    wasm.build(src, whole / "k.js", path=ROOT / "tests" / name, env="web")
+    (g,) = in_chromium(whole, "k.js", ["runIt(true)"])
+    if not g["gpu"]:
+        pytest.skip(f"no WebGPU device in this Chromium: {g['reason']}")
+    if g["subgroups"] == "32..32":
+        assert g["code"] == 0, g["err"][-2000:]
+        assert g["out"] == interpret(src)[0]
+        return
+    assert f"launch {k}: its simdgroup operations need subgroups of exactly 32 lanes" in g["err"]
+    # without that kernel's launch and the prints of its results
+    lines = src.split("\n")
+    at = next(i for i, ln in enumerate(lines) if re.match(rf"launch\({k}\b", ln))
+    end = at + 1
+    while end < len(lines) and re.match(r"(for .*\{ )?print\(", lines[end]):
+        end += 1
+    rest = "\n".join(lines[:at] + lines[end:])
+    wasm.build(rest, tmp_path / "k.js", path=ROOT / "tests" / name, env="web")
+    (g,) = in_chromium(tmp_path, "k.js", ["runIt(true)"])
+    assert g["code"] == 0, g["err"][-2000:]
+    assert g["launches"] >= 4
+    assert g["out"] == interpret(rest)[0]

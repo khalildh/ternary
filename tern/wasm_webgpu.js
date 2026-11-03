@@ -134,9 +134,17 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
       if (typeof navigator === "undefined" || !navigator.gpu) return (gpu.reason = "no WebGPU in this browser"), false;
       const adapter = await navigator.gpu.requestAdapter({powerPreference: "high-performance"});
       if (!adapter) return (gpu.reason = "no WebGPU adapter"), false;
-      gpu.device = await adapter.requestDevice({requiredLimits: {
-        maxStorageBufferBindingSize: adapter.limits.maxStorageBufferBindingSize,
-        maxBufferSize: adapter.limits.maxBufferSize}});
+      const L = adapter.limits, want = {};
+      for (const k of ["maxStorageBufferBindingSize", "maxBufferSize", "maxStorageBuffersPerShaderStage",
+                       "maxComputeInvocationsPerWorkgroup", "maxComputeWorkgroupSizeX", "maxComputeWorkgroupSizeY",
+                       "maxComputeWorkgroupSizeZ", "maxComputeWorkgroupStorageSize", "maxBindingsPerBindGroup"])
+        if (L[k] !== undefined) want[k] = L[k];
+      const features = adapter.features.has("subgroups") ? ["subgroups"] : [];
+      gpu.device = await adapter.requestDevice({requiredLimits: want, requiredFeatures: features});
+      // tern's simdgroups have 32 lanes: kernels using subgroup operations run where subgroups have exactly 32
+      const info = adapter.info || {};
+      gpu.subgroups32 = features.length > 0 && info.subgroupMinSize === 32 && info.subgroupMaxSize === 32;
+      gpu.subgroupSizes = features.length ? `${info.subgroupMinSize}..${info.subgroupMaxSize}` : "none";
       gpu.maxBinding = adapter.limits.maxStorageBufferBindingSize;
       gpu.pipeline = gpu.device.createComputePipeline({layout: "auto",
         compute: {module: gpu.device.createShaderModule({code: WGSL}), entryPoint: "main"}});
@@ -177,6 +185,125 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
     new Uint32Array(wasmMemory.buffer, Number(C), batches * M * N * 2).set(out);
     gpu.calls++;
     return 1;
+  };
+
+  // ---- `gpu kernel`s (tern/gpuk_wgsl.py's WGSL, one module per kernel; tern/rt_wasm.c rt_gpuk_launch)
+  const sources = new Map();   // the source string's address -> {kernel name -> {code, buffers, scalars, simd, ...}}
+  const pipelines = new Map();  // address + name -> GPUComputePipeline (or an error message)
+
+  function kernels(srcPtr) {
+    const key = Number(srcPtr);
+    if (sources.has(key)) return sources.get(key);
+    const out = new Map();
+    for (const part of UTF8ToString(Number(srcPtr)).split("//#tern-module ").slice(1)) {
+      const name = part.slice(0, part.indexOf("\n")).trim();
+      const k = {code: "// " + part, buffers: 0, scalars: 0, simd: false, fails: false, unsupported: null};
+      const m = /\/\/ tern-kernel: \S+ buffers=(\d+) scalars=(\d+) simd=(\d) fails=(\d)/.exec(part);
+      if (m) Object.assign(k, {buffers: +m[1], scalars: +m[2], simd: m[3] === "1", fails: m[4] === "1"});
+      const u = /\/\/ tern-unsupported: \S+: (.*)/.exec(part);
+      if (u) k.unsupported = u[1];
+      out.set(name, k);
+    }
+    sources.set(key, out);
+    return out;
+  }
+
+  async function pipeline(srcPtr, name, k) {
+    const key = Number(srcPtr) + ":" + name;
+    if (pipelines.has(key)) return pipelines.get(key);
+    const d = gpu.device;
+    d.pushErrorScope("validation");
+    const module = d.createShaderModule({code: k.code});
+    const ci = await module.getCompilationInfo();
+    const errs = ci.messages.filter(m => m.type === "error");
+    let p;
+    if (errs.length) {
+      await d.popErrorScope();
+      p = "WebGPU rejects its WGSL: " + errs.map(m => `${m.lineNum}:${m.linePos}: ${m.message}`).join("; ");
+    } else {
+      p = d.createComputePipeline({layout: "auto", compute: {module, entryPoint: name}});
+      const e = await d.popErrorScope();
+      if (e) p = "WebGPU rejects the kernel: " + e.message;
+    }
+    pipelines.set(key, p);
+    return p;
+  }
+
+  // 0: done; 1: gpu_fail (err: its code); 2: an error (err: the message)
+  gpu.launch = async function (src, name, nb, ptrs, sizes, written, words, nwords, g, err, errlen) {
+    const say = (code, msg) => (stringToUTF8(String(msg), Number(err), Number(errlen)), code);
+    if (!gpu.device) return say(2, "no WebGPU device (gpu kernels need the GPU: the page calls ternGPU.init())");
+    const kname = UTF8ToString(Number(name));
+    const k = kernels(src).get(kname);
+    if (!k) return say(2, "the kernel is not in the program's WGSL");
+    if (k.unsupported) return say(2, "not available on WebGPU: " + k.unsupported);
+    if (k.simd && !gpu.subgroups32)
+      return say(2, `its simdgroup operations need subgroups of exactly 32 lanes (this GPU's: ${gpu.subgroupSizes})`);
+    const p = await pipeline(src, kname, k);
+    if (typeof p === "string") return say(2, p);
+    nb = Number(nb), nwords = Number(nwords);
+    const mem = () => wasmMemory.buffer;
+    const P64 = new BigInt64Array(mem(), Number(ptrs), nb), S64 = new BigInt64Array(mem(), Number(sizes), nb);
+    const W64 = new BigInt64Array(mem(), Number(written), nb), G = new BigInt64Array(mem(), Number(g), 3);
+    const groups = [...G].map(Number), lim = gpu.device.limits.maxComputeWorkgroupsPerDimension;
+    if (groups.some(x => x > lim)) return say(2, `${groups.join(" x ")} groups: WebGPU takes at most ${lim} per axis`);
+    const d = gpu.device, S = GPUBufferUsage, made = [];
+    const mk = (size, usage) => { const b = d.createBuffer({size: Math.max(16, Math.ceil(size / 4) * 4), usage}); made.push(b); return b; };
+    try {
+      const entries = [], back = [];
+      for (let i = 0; i < nb; i++) {
+        const n = Number(S64[i]), w = W64[i] !== 0n;
+        const b = mk(n, S.STORAGE | S.COPY_DST | S.COPY_SRC);
+        const host = new Uint8Array(Math.ceil(n / 4) * 4);
+        host.set(new Uint8Array(mem(), Number(P64[i]), n));
+        d.queue.writeBuffer(b, 0, host);
+        entries.push({binding: i, resource: {buffer: b}});
+        if (w) back.push([b, Number(P64[i]), n]);
+      }
+      if (k.scalars) {
+        const pb = mk(nwords * 4, S.STORAGE | S.COPY_DST);
+        d.queue.writeBuffer(pb, 0, new Uint32Array(mem(), Number(words), nwords).slice());
+        entries.push({binding: nb, resource: {buffer: pb}});
+      }
+      let fb = null;
+      if (k.fails) {
+        fb = mk(16, S.STORAGE | S.COPY_SRC | S.COPY_DST);
+        entries.push({binding: 30, resource: {buffer: fb}});
+        back.push([fb, -1, 16]);
+      }
+      d.pushErrorScope("validation");
+      const bind = d.createBindGroup({layout: p.getBindGroupLayout(0), entries});
+      const enc = d.createCommandEncoder();
+      const pass = enc.beginComputePass();
+      pass.setPipeline(p);
+      pass.setBindGroup(0, bind);
+      pass.dispatchWorkgroups(groups[0], groups[1], groups[2]);
+      pass.end();
+      const staging = back.map(([b, , n]) => {
+        const r = mk(n, S.MAP_READ | S.COPY_DST);
+        enc.copyBufferToBuffer(b, 0, r, 0, Math.ceil(n / 4) * 4);
+        return r;
+      });
+      d.queue.submit([enc.finish()]);
+      const verr = await d.popErrorScope();
+      if (verr) return say(2, "the GPU command failed: " + verr.message);
+      await Promise.all(staging.map(r => r.mapAsync(GPUMapMode.READ)));
+      let failCode = null;
+      back.forEach(([, ptr, n], i) => {
+        const bytes = new Uint8Array(staging[i].getMappedRange(), 0, n);
+        if (ptr < 0) {
+          const w = new Uint32Array(staging[i].getMappedRange(), 0, 4);
+          if (w[0] & 0x80000000) failCode = w[3];
+        } else {
+          new Uint8Array(mem(), ptr, n).set(bytes);
+        }
+        staging[i].unmap();
+      });
+      gpu.launches = (gpu.launches || 0) + 1;
+      return failCode === null ? 0 : say(1, failCode);
+    } finally {
+      for (const b of made) b.destroy();
+    }
   };
 
   return gpu;

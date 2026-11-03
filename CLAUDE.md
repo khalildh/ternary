@@ -20,7 +20,7 @@ ternary-weight LLMs, on Apple Silicon. Background and goals: `ternary_project_br
   `msl.py`, `ffi.py`, `modules.py` (imports), `datatypes.py` (user types), `maps.py`, `numbers.py`, `tvec.py`, `tensors.py`,
   `tensor.py` + `tensor_types.py` + `rt_tensor.c` (`tensor[dtype, rank]`),
   `tgpu.py`, `trainops.py`, `intops*.py`, `intref*.py` (the integer specs), `dp.py`, `storage.py` (.t5);
-  `gpuk.py` / `gpuk_sim.py` / `gpuk_msl.py` (`gpu kernel`s: checker, the interpreter's simulation, Metal),
+  `gpuk.py` / `gpuk_sim.py` / `gpuk_msl.py` / `gpuk_wgsl.py` (`gpu kernel`s: checker, the interpreter's simulation, Metal, WebGPU),
   `gpu/*.tern` (the runtime's GPU kernels written in tern, compiled to `metal/*_tern.metal`). `diagnostics.py` +
   `check.py`: error hints and the `tern.check` CLI. `tern/README.md`: implementation notes.
   `tc/*.tern`: the compiler written in tern (type checker + ARM64 codegen on the AST dump of `astdump.py`,

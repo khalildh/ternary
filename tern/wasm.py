@@ -35,7 +35,7 @@ RUNTIME = ["rt.c", "rt_tvec.c", "rt_numbers.c", "rt_gc.c", "rt_train.c", "rt_int
            "rt_nogpu.c", "rt_cuda.c", "rt_pinheap.c", "rt_wasm.c"]
 CFLAGS = ["-sMEMORY64=1", "-msimd128", "-O3", "-fsigned-char", "-pthread", "-Wno-pass-failed"]
 LINK_FLAGS = ["-sMEMORY64=1", "-pthread", "-sPTHREAD_POOL_SIZE=8", "-sDEFAULT_PTHREAD_STACK_SIZE=2MB", "-sINITIAL_MEMORY=64MB", "-sALLOW_MEMORY_GROWTH=1", "-sMAXIMUM_MEMORY=16GB", "-sSTACK_SIZE=8MB",
-              "-sEXIT_RUNTIME=1", "-sDEFAULT_LIBRARY_FUNCS_TO_INCLUDE=$ENV",
+              "-sEXIT_RUNTIME=1", "-sDEFAULT_LIBRARY_FUNCS_TO_INCLUDE=$ENV,$UTF8ToString,$stringToUTF8",
               "-sJSPI=1", "--pre-js", str(HERE / "wasm_pre.js"), "--pre-js", str(HERE / "wasm_webgpu.js"), "-lm"]
 # (JSPI: the runtime waits for WebGPU's promises, tern/wasm_webgpu.js; Chrome 137+, Node 24)
 
@@ -1222,8 +1222,13 @@ def to_c(asm, funcs=None, data_syms=None):
 def build(src, out, path=None, keep_c=False, env="node"):
     """A tern program compiled (compiler.py's assembly), translated to C, and linked with the runtime into out
     (out.js + out.wasm) for env ("node" or "web": ENV_FLAGS). Returns out."""
-    from . import compiler
-    asm = compiler.compile_source(src, path=path)
+    from . import compiler, gpuk_wgsl
+    saved = compiler.GPU_SOURCE
+    compiler.GPU_SOURCE = lambda prog: gpuk_wgsl.source(prog, prefix="tk_")  # (gpu kernels: WGSL for WebGPU)
+    try:
+        asm = compiler.compile_source(src, path=path)
+    finally:
+        compiler.GPU_SOURCE = saved
     if isinstance(asm, tuple):
         asm = asm[0]
     out = Path(out)
