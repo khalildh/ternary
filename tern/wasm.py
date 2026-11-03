@@ -119,7 +119,18 @@ def runtime_objects():
 # worker) has Emscripten's in-memory file system, which the page fills and reads
 ENV_FLAGS = {"node": ["-sENVIRONMENT=node", "-sNODERAWFS=1"], "web": ["-sENVIRONMENT=web,worker", "-sMODULARIZE=1", "-sEXIT_RUNTIME=0",
                                                                       "-sEXPORT_NAME=TernProgram", "-sINVOKE_RUN=0",
-                                                                      "-sEXPORTED_RUNTIME_METHODS=FS,callMain"]}
+                                                                      "-sEXPORTED_RUNTIME_METHODS=FS,callMain",
+                                                                      # Emscripten's default list plus mainScriptUrlOrBlob and wasmBinary
+                                                                      # (train_worker.js gives it: the pthreads' script),
+                                                                      # which Emscripten >= 5 no longer accepts by default
+                                                                      "-sINCOMING_MODULE_JS_API=ENVIRONMENT,arguments,"
+                                                                      "canvas,dynamicLibraries,elementPointerLock,"
+                                                                      "instantiateWasm,locateFile,monitorRunDependencies,"
+                                                                      "noExitRuntime,noInitialRun,onAbort,onExit,"
+                                                                      "onRuntimeInitialized,postRun,preInit,preRun,print,"
+                                                                      "printErr,setStatus,statusMessage,stderr,stdin,stdout,"
+                                                                      "thisProgram,wasm,websocket,mainScriptUrlOrBlob,wasmBinary,"
+                                                                      "wasmMemory"]}
 
 
 def link(sources, out, extra=(), env="node", cflags=()):
