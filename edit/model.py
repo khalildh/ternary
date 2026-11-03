@@ -350,9 +350,10 @@ def write_params(cfg, par, run):
 
 def compiled_batch(cfg, par, rows, greedy, opts=(), cmd=None):
     """int_batch on the compiled model: par written as a checkpoint (write_params), the queries as .npy files, one run
-    of examples/edit_eval_hybrid.tern (opts: its key=value options; cmd: another command than the binary, e.g. the
-    interpreter's)."""
+    of examples/edit_eval_hybrid.tern (opts: its key=value options, after EDIT_EVAL_OPTS's, e.g. "tokens=512 rows=16"
+    for a smaller batch on the CPU path; cmd: another command than the binary, e.g. the interpreter's)."""
     binary = cmd or [str(eval_binary())]
+    opts = tuple(os.environ.get("EDIT_EVAL_OPTS", "").split()) + tuple(opts)
     tmp_root = ROOT / "build" / "edit-eval"
     tmp_root.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=tmp_root) as td:
