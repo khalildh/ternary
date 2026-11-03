@@ -21,7 +21,9 @@ MIN / -1 wraps), clz, and the conversions to and from 32-bit integers and floats
   simulation's numpy float32. WGSL itself would let a device flush subnormals, fold x * 0.0 to +0, round conversions
   either way and compute / and sqrt within 2.5 ulp. A float16 value is float32 bits rounded to half after every
   operation (24 >= 2 * 11 + 2 bits, so that is the correctly rounded half result); a buffer of halves is u32 words of
-  half bits, stored as narrow ones. Soft floats cost tens of integer operations each.
+  half bits, stored as narrow ones. Soft floats cost tens of integer operations each; / and sqrt start from the
+  device's float estimate on the significands and check and correct it exactly in integers (the bit-by-bit loops if
+  it is too far off), so they too are the same on every device.
 - simdgroup matrices (mat_*) are emulated in integers: each thread holds a whole 8 x 8 matrix (i32) and computes whole
   products. The matrix exactness rule (integer elements, every partial sum within 2^24) makes that the float
   accumulators' result. A lane's elements (mat_elem, mat_store, mat_row / mat_col) are Metal's, with lane_id =
@@ -376,6 +378,94 @@ fn sf_mul(a: u32, b: u32) -> u32 {
   }
   return sf_round_pack(s, ez, mz);
 }
+// The significands of / and sqrt: the device's float unit estimates them (on values in [1, 4): no subnormals, no
+// specials), and integer arithmetic checks the estimate exactly and corrects it: a step on the exact residual, then
+// +-1 steps. A device whose estimate is too far off for that (WGSL promises 2.5 ulp) gets the bit-by-bit loops, so
+// the result never depends on the device. (n, q, residuals: 64-bit, as u32 pairs.)
+fn sf_fits_i32(d: vec2<u32>) -> bool {
+  return (d.y == 0u && d.x < 0x80000000u) || (d.y == 0xffffffffu && d.x >= 0x80000000u);
+}
+// floor(ma 2^s / mb) and whether there is a remainder, by long division (ma < 2 mb; the remainder stays below 2^24)
+fn sf_div_long(ma: u32, mb: u32, s: u32) -> vec2<u32> {
+  var r = ma;
+  var q = 0u;
+  if (r >= mb) {
+    r = r - mb;
+    q = 1u;
+  }
+  for (var i = 0u; i < s; i++) {
+    r = r << 1u;
+    q = q << 1u;
+    if (r >= mb) {
+      r = r - mb;
+      q = q | 1u;
+    }
+  }
+  return vec2<u32>(q, select(0u, 1u, r != 0u));
+}
+// floor(ma 2^s / mb), ma and mb in [2^23, 2^24), ma < 2 mb, s <= 26: q is exact when 0 <= ma 2^s - q mb < mb
+fn sf_div_sig(ma: u32, mb: u32, s: u32) -> vec2<u32> {
+  let n = w64_shl(vec2<u32>(ma, 0u), s);
+  let fa = bitcast<f32>(0x3f800000u | (ma & 0x7fffffu));
+  let fb = bitcast<f32>(0x3f800000u | (mb & 0x7fffffu));
+  var q = u32(fa / fb * bitcast<f32>((127u + s) << 23u));
+  var d = w64_sub(n, mul32_full(q, mb));
+  if (sf_fits_i32(d)) {
+    q = bitcast<u32>(bitcast<i32>(q) + i32(f32(bitcast<i32>(d.x)) / f32(mb)));
+    d = w64_sub(n, mul32_full(q, mb));
+  }
+  for (var k = 0; k < 2; k++) {
+    if (i64_neg_p(d)) {
+      q = q - 1u;
+      d = w64_add(d, vec2<u32>(mb, 0u));
+    } else if (!u64_lt(d, vec2<u32>(mb, 0u))) {
+      q = q + 1u;
+      d = w64_sub(d, vec2<u32>(mb, 0u));
+    }
+  }
+  if (i64_neg_p(d) || !u64_lt(d, vec2<u32>(mb, 0u))) { return sf_div_long(ma, mb, s); }
+  return vec2<u32>(q, select(0u, 1u, d.x != 0u));
+}
+// floor(sqrt(m 2^28)) and whether it is inexact, digit by digit (27 bits; the remainder stays below 2^28)
+fn sf_sqrt_long(m: u32) -> vec2<u32> {
+  var r = 0u;
+  var q = 0u;
+  for (var j = 26; j >= 0; j--) {
+    var pair = 0u;
+    if (j >= 14) { pair = (m >> bitcast<u32>(2 * j - 28)) & 3u; }
+    r = (r << 2u) | pair;
+    let t = (q << 2u) | 1u;
+    if (r >= t) {
+      r = r - t;
+      q = (q << 1u) | 1u;
+    } else {
+      q = q << 1u;
+    }
+  }
+  return vec2<u32>(q, select(0u, 1u, r != 0u));
+}
+// floor(sqrt(m 2^28)), m in [2^23, 2^25) (even if >= 2^24): q is exact when 0 <= m 2^28 - q^2 <= 2 q
+fn sf_sqrt_sig(m: u32) -> vec2<u32> {
+  let n = w64_shl(vec2<u32>(m, 0u), 28u);
+  // fm = m 2^-23, in [1, 4) (m >= 2^24 is even), so sqrt(m 2^28) = sqrt(fm) 2^25.5
+  let fm = bitcast<f32>(select(0x3f800000u | (m & 0x7fffffu), 0x40000000u | ((m >> 1u) & 0x7fffffu), m >= 0x1000000u));
+  var q = u32(sqrt(fm) * 47453132.0);
+  var d = w64_sub(n, mul32_full(q, q));
+  let df = f32(bitcast<i32>(d.y)) * 4294967296.0 + f32(d.x);
+  q = bitcast<u32>(bitcast<i32>(q) + i32(df / (2.0 * f32(q))));
+  d = w64_sub(n, mul32_full(q, q));
+  for (var k = 0; k < 2; k++) {
+    if (i64_neg_p(d)) {
+      q = q - 1u;
+      d = w64_sub(n, mul32_full(q, q));
+    } else if (u64_lt(vec2<u32>(2u * q, 0u), d)) {
+      q = q + 1u;
+      d = w64_sub(n, mul32_full(q, q));
+    }
+  }
+  if (i64_neg_p(d) || u64_lt(vec2<u32>(2u * q, 0u), d)) { return sf_sqrt_long(m); }
+  return vec2<u32>(q, select(0u, 1u, d.x != 0u || d.y != 0u));
+}
 fn sf_div(a: u32, b: u32) -> u32 {
   if (sf_nan(a) || sf_nan(b)) { return sf_prop(a, b); }
   let s = (a ^ b) >> 31u;
@@ -406,27 +496,14 @@ fn sf_div(a: u32, b: u32) -> u32 {
   var ez = ea - eb + 0x7e;
   ma = ma | 0x00800000u;
   mb = mb | 0x00800000u;
-  var sh = 30u;
+  var sh = 25u;
   if (ma < mb) {
     ez = ez - 1;
-    sh = 31u;
+    sh = 26u;
   }
-  // q = floor(ma 2^sh / mb), in [2^30, 2^31), by long division (r < mb < 2^24)
-  var r = ma;
-  var q = 0u;
-  if (r >= mb) {
-    r = r - mb;
-    q = 1u;
-  }
-  for (var i = 0u; i < sh; i++) {
-    r = r << 1u;
-    q = q << 1u;
-    if (r >= mb) {
-      r = r - mb;
-      q = q | 1u;
-    }
-  }
-  return sf_round_pack(s, ez, q | select(0u, 1u, r != 0u));
+  // q = floor(ma 2^sh / mb) in [2^25, 2^26): 24 bits, the round bit, one more, and a sticky bit for the rest
+  let q = sf_div_sig(ma, mb, sh);
+  return sf_round_pack(s, ez, (q.x << 5u) | q.y);
 }
 fn sf_sqrt(a: u32) -> u32 {
   if (sf_nan(a)) { return a | 0x00400000u; }
@@ -449,23 +526,10 @@ fn sf_sqrt(a: u32) -> u32 {
     m = m << 1u;
     x = x - 1;
   }
-  // q = floor(sqrt(m 2^28)) and its remainder, digit by digit (27 bits; the remainder stays below 2^28)
-  var r = 0u;
-  var q = 0u;
-  for (var j = 26; j >= 0; j--) {
-    var pair = 0u;
-    if (j >= 14) { pair = (m >> bitcast<u32>(2 * j - 28)) & 3u; }
-    r = (r << 2u) | pair;
-    let t = (q << 2u) | 1u;
-    if (r >= t) {
-      r = r - t;
-      q = (q << 1u) | 1u;
-    } else {
-      q = q << 1u;
-    }
-  }
-  // sqrt(a) = (4 q + sticky) 2^(x/2 - 16): a square root is never halfway, so 26 bits and a sticky bit round it
-  return sf_norm_round_pack(0u, (x >> 1u) + 140, (q << 2u) | select(0u, 1u, r != 0u));
+  // q = floor(sqrt(m 2^28)), 26 or 27 bits; sqrt(a) = (4 q + sticky) 2^(x/2 - 16): a square root is never halfway,
+  // so 26 bits and a sticky bit round it
+  let q = sf_sqrt_sig(m);
+  return sf_norm_round_pack(0u, (x >> 1u) + 140, (q.x << 2u) | q.y);
 }
 // compares: NaN unordered, -0 == +0
 fn sf_key(a: u32) -> u32 { return select(a ^ 0x80000000u, ~a, (a >> 31u) == 1u); }

@@ -301,15 +301,24 @@ def test_webgpu_softfloat(tmp_path):
     """The WGSL prelude's soft floats (tern/gpuk_wgsl.py: float32 as its bits, every operation in integers) give
     IEEE 754 binary32 results bit for bit, on any device: + - * / sqrt, float16 rounding and bits, compares, min / max,
     conversions to and from 32- and 64-bit integers, on random and edge-case bit patterns (tests/webgpu_softfloat.js:
-    JavaScript's IEEE arithmetic is the reference)."""
+    JavaScript's IEEE arithmetic is the reference); / and sqrt also with the device's estimates spoiled."""
     import shutil
 
     from tern import gpuk_wgsl
     from ternary.paths import ROOT
 
     (tmp_path / "prelude.wgsl").write_text(gpuk_wgsl.PRELUDE)
+    # / and sqrt start from the device's float estimate: exact anyway when it is off a little (the correction steps)
+    # or a lot (the fallback loops), as a device outside WGSL's 2.5 ulp would be
+    div_est = "var q = u32(fa / fb * bitcast<f32>((127u + s) << 23u));"
+    sqrt_est = "var q = u32(sqrt(fm) * 47453132.0);"
+    assert div_est in gpuk_wgsl.PRELUDE and sqrt_est in gpuk_wgsl.PRELUDE
+    for name, f in (("off_little", "1.00003"), ("off_lot", "1.5")):
+        (tmp_path / f"{name}.wgsl").write_text(gpuk_wgsl.PRELUDE.replace(div_est, div_est.replace("fa / fb", f"fa / fb * {f}"))
+                                               .replace(sqrt_est, sqrt_est.replace("47453132.0", f"47453132.0 * {f}")))
     shutil.copy(ROOT / "tests" / "webgpu_softfloat.js", tmp_path / "sf.js")
-    res = in_chromium(tmp_path, "sf.js", ["softfloat(100000, 1)", "softfloat(100000, 2)"])
+    res = in_chromium(tmp_path, "sf.js", ["softfloat(100000, 1)", "softfloat(100000, 2)",
+                                          "softfloat(30000, 3, 'off_little.wgsl')", "softfloat(30000, 4, 'off_lot.wgsl')"])
     if res[0].get("nogpu"):
         pytest.skip("no WebGPU device in this Chromium")
     for r in res:

@@ -33,11 +33,11 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   outp[o + 17u] = sf_max(a, b);
 }
 `;
-window.softfloat = async (n, seed) => {
+window.softfloat = async (n, seed, prelude = 'prelude.wgsl') => {
   const ad = navigator.gpu && await navigator.gpu.requestAdapter();
   if (!ad) return {nogpu: true};
   const d = await ad.requestDevice();
-  const code = (await (await fetch('prelude.wgsl')).text()) + KERNEL;
+  const code = (await (await fetch(prelude)).text()) + KERNEL;
   const mod = d.createShaderModule({code});
   const info = await mod.getCompilationInfo();
   const errs = info.messages.filter(m => m.type === 'error').map(m => `${m.lineNum}:${m.linePos} ${m.message}`);

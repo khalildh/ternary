@@ -213,8 +213,19 @@ Buffers can't be shared with the CPU, unlike Metal's.
   - float16 values are float32 bits rounded to half after every operation. With 24 ≥ 2·11 + 2 bits, that is the
     correctly rounded half result. A buffer of halves holds half bits, so no `shader-f16` feature is needed.
   - NaNs: an operand's NaN is passed on, quieted. An invalid operation gives 0x7fc00000.
-  - The cost: a soft-float operation is tens of integer operations, and a division or `sqrt` loops over its bits. Float
-    kernels are many times slower than the device's float unit would be. Integer kernels don't pay it.
+  - ÷ and `sqrt` start from the device's estimate. The device's float divide or `sqrt` runs on the significands
+    alone, values in [1, 4), so no subnormals or special values reach it. Integer arithmetic then checks the
+    estimate exactly (`0 ≤ remainder < divisor`, `0 ≤ m − q² ≤ 2q`) and corrects it: one step on the exact
+    residual, then ±1 steps.
+    - If the estimate is too far off for that, the bit-by-bit loops (long division, digit-by-digit `sqrt`) compute
+      the result. So the result never depends on the device, even one outside WGSL's 2.5 ulp. The test spoils the
+      estimates on purpose to check this.
+  - The cost: a soft-float operation is tens of integer operations. Measured on SwiftShader (a CPU, so only a
+    rough guide), with a chain of 256 dependent operations per thread:
+    - a soft add / multiply / divide / `sqrt` takes about 50× the device's own float operation;
+    - the estimate-and-correct ÷ and `sqrt` are about 1.7× faster than the bit-by-bit loops alone. Unpacking,
+      rounding and packing now dominate.
+    - Real GPUs aren't measured. Integer kernels don't pay any of this.
 - **`simdgroup` matrices** (`mat_*`) are emulated in integers. Each thread holds the whole 8×8 matrix as i32 and
   computes the product. The matrix exactness rule (integer elements, every partial sum within 2^24) makes that the
   float accumulators' result. `simdgroup_barrier` becomes `workgroupBarrier`.
