@@ -63,6 +63,10 @@
 #                             chunk: prefill= halved until they fit). attn=recompute: no stored scores, three passes
 #                             over the keys, each recomputing them (docs/integer_hybrid.md "Recomputed attention");
 #                             attn=stored: int64 scores of every head; rcw=N (tests) recompute's elements per threadgroup
+#   sattn=W,N                 (attn=fast) the block-sparse prefill: each block of 64 prompt positions of a global head
+#                             reads key blocks of 64 only, block 0, those of its last W keys and the N others of the
+#                             highest integer bound (tern/intref_sparse.py; docs/latent_sparse_attention.md
+#                             "Block-sparse prefill"); approximate (fewer keys), the steps after the prompt unchanged
 #   kv_save=PRE               after the prompt (and before sampling), the cache of every position fed into PRE_*.npy
 #                             (examples/hybrid_int_decode.tern save_cache: PRE_meta, PRE_ids, per layer the levels and
 #                             scales); kv_load=PRE: start from such a cache (a decoder with the options it was saved
@@ -263,6 +267,11 @@ let RC = 0
 if ATTN == "recompute" { RC = 1 }
 if ATTN == "fast" { RC = 2 }
 if opt("fast_mb", "") != "" { Dec.set_fast_mb(parse_int(opt("fast_mb", ""))) }
+if opt("sattn", "") != "" {                          # the block-sparse prefill: sattn=W,N (window, chosen blocks)
+    let r = ids_of(opt("sattn", ""))
+    if len(r) != 2 | ATTN != "fast" { panic("sattn=W,N (the window's keys, the chosen key blocks) needs attn=fast") }
+    Dec.set_sparse_attn(r[0], r[1])
+}
 if opt("ps_rep", "") != "" {                         # (timing) launches of ps_qk, ps_st, ps_pv per pass
     let r = ids_of(opt("ps_rep", ""))
     Dec.set_ps_rep(r[0], r[1], r[2])

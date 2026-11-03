@@ -85,7 +85,8 @@ type Dec = {
 # the buffers of the ps_* kernels (attn=fast; examples/hybrid_int_kernels.tern "stored int32 scores by head class") for
 # chunks of up to C positions: the scores S (g, C, nv 256) int32 and the chunks' maxima MB (g, C, nv) of up to G heads
 # of a head class at a time (g < R G), MS (m, Ss per query), the splits' partial sums PART (R H, C, NSP, DH)
-type PsBufs = { G: int, S: tensor[int32, 1], MB: tensor[int64, 1], MS: tensor[int64, 1], PART: tensor[int64, 1] }
+type PsBufs = { G: int, S: tensor[int32, 1], MB: tensor[int64, 1], MS: tensor[int64, 1], PART: tensor[int64, 1],
+                KMX: tensor[int64, 1], KMN: tensor[int64, 1], BT: tensor[int32, 1] }   # (sparse) sp_kst, sp_sel
 
 # scan's rounding statistics of a stored-scores chunk of up to C positions (examples/hybrid_int_kernels.tern pf_stat):
 # per layer, query and head the float sums sum_j r_j v^_j, sum_j (r_j - p_j) v^_j (STF: 4 elements of a word by 2) and
@@ -545,6 +546,21 @@ fn set_fast_mb(mb) { FAST_MB[0] = max(mb, 1) }
 # the most splits of a query's keys in ps_pv (PART's NSP)
 let PS_SPLITS = 32
 
+# The block-sparse prefill (hybrid_int_gen sattn=W,N; tern/intref_sparse.py, docs/latent_sparse_attention.md
+# "Block-sparse prefill"): [on, the window W, the chosen blocks N]. attn=fast's chunks of 8 positions and more: each
+# query block of 64 positions of a global head reads key blocks of 64 only (block 0, the window's, the N of the
+# highest bound; sp_kst, sp_sel, ps_* through the table). Set before new.
+let SPARSE = [0, 256, 4]
+fn set_sparse_attn(w, n) {
+    if w < 1 | n < 0 { panic(format("sattn={},{}: a window of at least 1 key and 0 or more blocks", w, n)) }
+    SPARSE[0] = 1
+    SPARSE[1] = w
+    SPARSE[2] = n
+}
+fn sparse_on() -> logic { return SPARSE[0] > 0 }
+# the table's slots per (row, head, query block) (intref_sparse.nslots: a multiple of 4)
+fn sp_nsl() -> int { return 4 * HM.cdiv(3 + HM.fdiv(SPARSE[1] + 62, 64) + SPARSE[2], 4) }
+
 # per layer l: [its global heads, its local heads, its largest window] (3 NL ints, from HM's window vector)
 fn head_classes(c: HM.Cfg) -> list[int] {
     let w = HM.win_buf(c)
@@ -573,7 +589,11 @@ fn ps_nvl(c: HM.Cfg, Tmax, C, wl) -> int {
 fn ps_nv(c: HM.Cfg, hc: list[int], Tmax, C) -> int {
     let n = 1
     for l in 0..c.NL {
-        if hc[3 * l] > 0 { n = max(n, HM.cdiv(Tmax, 256)) }
+        if hc[3 * l] > 0 {
+            let ng = HM.cdiv(Tmax, 256)
+            if sparse_on() { ng = HM.fdiv(sp_nsl(), 4) }
+            n = max(n, ng)
+        }
         if hc[3 * l + 1] > 0 { n = max(n, ps_nvl(c, Tmax, C, hc[3 * l + 2])) }
     }
     return n
@@ -581,7 +601,13 @@ fn ps_nv(c: HM.Cfg, hc: list[int], Tmax, C) -> int {
 
 # the bytes of PsBufs for chunks of C positions, G heads per pass
 fn ps_bytes(c: HM.Cfg, R, Tmax, C, DH, G, hc: list[int]) -> int {
-    return R * G * C * ps_nv(c, hc, Tmax, C) * (4 * 256 + 8) + 8 * R * c.H * C * (PS_SPLITS * DH + 4)
+    return R * G * C * ps_nv(c, hc, Tmax, C) * (4 * 256 + 8) + 8 * R * c.H * C * (PS_SPLITS * DH + 4) + sp_bytes(c, R, Tmax, C, DH)
+}
+
+# (sparse) the bytes of sp_kst's statistics and sp_sel's table
+fn sp_bytes(c: HM.Cfg, R, Tmax, C, DH) -> int {
+    if SPARSE[0] == 0 { return 0 }
+    return 16 * R * c.H * HM.cdiv(Tmax, 64) * DH + 4 * R * c.H * HM.cdiv(C, 64) * sp_nsl()
 }
 
 # PsBufs with as many heads per pass (at most H) as FAST_MB allows (at least 1)
@@ -589,8 +615,15 @@ fn ps_bufs(c: HM.Cfg, hc: list[int], R, Tmax, C, DH) -> PsBufs {
     let G = 1
     while G < c.H & ps_bytes(c, R, Tmax, C, DH, G + 1, hc) <= FAST_MB[0] * 1048576 { G = G + 1 }
     let n = G * ps_nv(c, hc, Tmax, C)
+    let nst = 1
+    let nbt = 1
+    if sparse_on() {
+        nst = R * c.H * HM.cdiv(Tmax, 64) * DH
+        nbt = R * c.H * HM.cdiv(C, 64) * sp_nsl()
+    }
     return PsBufs { G: G, S: zeros("int32", [R * C * n * 256]), MB: zeros("int64", [R * C * n]),
-                    MS: zeros("int64", [4 * R * c.H * C]), PART: zeros("int64", [R * c.H * C * PS_SPLITS * DH]) }
+                    MS: zeros("int64", [4 * R * c.H * C]), PART: zeros("int64", [R * c.H * C * PS_SPLITS * DH]),
+                    KMX: zeros("int64", [nst]), KMN: zeros("int64", [nst]), BT: zeros("int32", [nbt]) }
 }
 
 # (tests, timing) the score kernel: 0 pf_sc (the ALUs, q as int32), 1 pf_sct for quantized queries (n_q packed as
@@ -1099,6 +1132,7 @@ fn pf_attn_b(d: Dec, l, RAW: tensor[int32, 2], C, O: tensor[int32, 2], SAT: tens
         ps_attn(d, l, C, O, SAT, bd)
         return ()
     }
+    if sparse_on() & C >= 8 & bd == 0 { panic("sattn=: the block-sparse prefill runs in attn=fast (the GPU, DH <= 96)") }
     if d.qp[1] == 1 & C >= 8 {
         # the recomputed attention: the chunk maxima, the chunks' sums of iexp, P v^, each pass recomputing the scores
         let nd = HM.cdiv(DH, d.qp[2])
@@ -1146,6 +1180,16 @@ fn ps_attn(d: Dec, l, C, O: tensor[int32, 2], SAT: tensor[int32, 1], bd) {
     let WB = HM.win_buf(c)
     let wo = HM.win_off(c, l)
     let nsp = [1, 1]
+    let nsl = 0
+    if sparse_on() & bd == 0 & d.hc[3 * l] > 0 {
+        # the block-sparse prefill: the key blocks' statistics, then each query block's table (its global heads)
+        nsl = sp_nsl()
+        let NBT = HM.cdiv(d.Tmax, 64)
+        launch(K.sp_kst, HM.cdiv(R * c.H * HM.cdiv(p0 + C, 64) * DH, 256), d.KW[l], d.KS[l], F.KMX, F.KMN, R, c.H, DH,
+               p0 + C, NBT, d.kp[0])
+        launch(K.sp_sel, R * c.H * HM.cdiv(C, 64), B.QB, B.QS, F.KMX, F.KMN, F.BT, R, p0, C, c.H, DH, NBT, nsl,
+               SPARSE[1], SPARSE[2], WB, wo)
+    }
     for cls in 0..2 {
         let nh = d.hc[3 * l + cls]
         if nh == 0 { continue }
@@ -1156,6 +1200,11 @@ fn ps_attn(d: Dec, l, C, O: tensor[int32, 2], SAT: tensor[int32, 1], bd) {
             ns = min(HM.cdiv(HM.sinks(c), 256), cl)
         }
         let nv = ns + nkc - cl
+        let tsl = 0                                   # (the class's table slots: the global heads' with sparse)
+        if cls == 0 & nsl > 0 {
+            nv = HM.fdiv(nsl, 4)
+            tsl = nsl
+        }
         let cpt = HM.cdiv(nv, PS_SPLITS)
         nsp[cls] = HM.cdiv(nv, cpt)
         let k0 = 0
@@ -1163,14 +1212,15 @@ fn ps_attn(d: Dec, l, C, O: tensor[int32, 2], SAT: tensor[int32, 1], bd) {
             let n = min(F.G, nh - k0)
             for z in 0..PS_REP[0] {
                 launch(K.ps_qk, [nsp[cls], HM.cdiv(C, 64), R * n], B.QB, B.QS, d.KW[l], d.KS[l], F.S, F.MB, R, p0, C,
-                       c.H, DH, d.X.isq, c.KVQ, bd, d.kp[0], WB, wo, cls, n, k0, ns, cl, nv, cpt)
+                       c.H, DH, d.X.isq, c.KVQ, bd, d.kp[0], WB, wo, cls, n, k0, ns, cl, nv, cpt, F.BT, tsl)
             }
             for z in 0..PS_REP[1] {
-                launch(K.ps_st, R * n * C, F.S, F.MB, F.MS, p0, C, c.H, bd, WB, wo, cls, n, k0, ns, cl, nv, d.pb)
+                launch(K.ps_st, R * n * C, F.S, F.MB, F.MS, p0, C, c.H, bd, WB, wo, cls, n, k0, ns, cl, nv, d.pb, F.BT,
+                       tsl)
             }
             for z in 0..PS_REP[2] {
                 launch(K.ps_pv, [nsp[cls], HM.cdiv(C, 64), R * n], F.S, F.MS, d.VW[l], d.VS[l], F.PART, R, p0, C, c.H,
-                       DH, ps_pw(c.KVQ), bd, d.kp[0], WB, wo, d.pb, cls, n, k0, ns, cl, nv, cpt, PS_SPLITS)
+                       DH, ps_pw(c.KVQ), bd, d.kp[0], WB, wo, d.pb, cls, n, k0, ns, cl, nv, cpt, PS_SPLITS, F.BT, tsl)
             }
             k0 = k0 + n
         }
