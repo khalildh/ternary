@@ -13,12 +13,14 @@ ternary-weight LLMs, on Apple Silicon. Background and goals: `ternary_project_br
   CPU / Metal), `rt_ffi.c`, `rt_metal.m` (GPU kernels' host functions), `rt_gpu_batch.m` (GPU batches),
   `rt_tensor_gpu.c` (`tgpu_*`: the GPU kernels on tensors), `rt_train.c`, `rt_int.c` (decode forward),
   `rt_int_step.c` / `rt_int_params.c` (trainer support), `rt_dp.c` (model and training kernels), `rt_x86.c` + `x86.py`
-  (the x86-64 target: the compilers' ARM64 assembly translated, `docs/linux.md`); Python
+  (the x86-64 target: the compilers' ARM64 assembly translated, `docs/linux.md`), `rt_wasm.c` + `wasm.py` (WebAssembly,
+  wasm64 via Emscripten: the ARM64 assembly translated to C, `python -m tern.wasm prog.tern --run`, WebGPU int8 matmuls
+  `wasm_webgpu.js`, `docs/wasm.md`); Python
   counterparts `stdlib.py`, `tasks.py`, `parallel.py`,
   `msl.py`, `ffi.py`, `modules.py` (imports), `datatypes.py` (user types), `maps.py`, `numbers.py`, `tvec.py`, `tensors.py`,
   `tensor.py` + `tensor_types.py` + `rt_tensor.c` (`tensor[dtype, rank]`),
   `tgpu.py`, `trainops.py`, `intops*.py`, `intref*.py` (the integer specs), `dp.py`, `storage.py` (.t5);
-  `gpuk.py` / `gpuk_sim.py` / `gpuk_msl.py` (`gpu kernel`s: checker, the interpreter's simulation, Metal),
+  `gpuk.py` / `gpuk_sim.py` / `gpuk_msl.py` / `gpuk_wgsl.py` (`gpu kernel`s: checker, the interpreter's simulation, Metal, WebGPU),
   `gpu/*.tern` (the runtime's GPU kernels written in tern, compiled to `metal/*_tern.metal`). `diagnostics.py` +
   `check.py`: error hints and the `tern.check` CLI. `tern/README.md`: implementation notes.
   `tc/*.tern`: the compiler written in tern (type checker + ARM64 codegen on the AST dump of `astdump.py`,
@@ -107,6 +109,11 @@ ternary-weight LLMs, on Apple Silicon. Background and goals: `ternary_project_br
   `docs/modelbench.md`). `nla/` — the MLX side of the trained natural language autoencoder `lens/nla_train.py`
   (`docs/nla_train.md`; `uv sync --extra nla`).
   `mergelab/` — Q6, merging ternary forks (numpy; `docs/research_q6_ternary_merging.md`; tables in `mergelab/results/`).
+  `crowd/` — crowd training: volunteers train over HTTP; coordinator `crowd/server.py` (status page), worker
+  `examples/crowd_worker.tern`, model / merge / replay `examples/crowd_net.tern` + `crowd_tool.tern`, simulation
+  `examples/crowd_sim.tern`; checkpoints by torrent (`crowd/torrent.py`, `crowd/torrent_fetch.sh`, WebTorrent on the
+  status page), merging by groups (`crowd_tool sums / addsums / finish`), training in the browser (`/train`:
+  `crowd/static/train.html`, the tool compiled to WebAssembly) (`docs/crowd_training.md`).
   `ecoc/` — ternary Golay codewords as error-correcting output codes on MNIST (`docs/golay_ecoc.md`).
   `wire_patch/` — a compiled, checked patch (an adder) inside the integer model (`docs/wire_patch.md`).
   `wire_stark/` — Rust STARK prover / verifier for wire-net evaluations (`docs/wire_stark.md`; `./bench.sh`).

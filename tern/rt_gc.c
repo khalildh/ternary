@@ -62,6 +62,9 @@
 #include <sched.h>
 #include <sys/mman.h>
 #include <time.h>
+#ifdef __EMSCRIPTEN__
+#include <emscripten/stack.h>
+#endif
 #include "rt_platform.h"
 #include <unistd.h>
 
@@ -69,11 +72,22 @@ void rt_error(const char *msg);
 
 #define PAGE_SHIFT 14
 #define PAGE_SIZE ((size_t)1 << PAGE_SHIFT)
+#if defined(__wasm__)
+// WebAssembly (docs/wasm.md): memory is one linear array that only grows, and an anonymous mmap is allocated and
+// zero-filled, so the heap is a smaller block taken from fresh memory with malloc (zero already, and only the pages
+// touched cost RAM). No page-locked arena (no GPU).
+#define HEAP_RESERVE ((size_t)RT_WASM_HEAP_MB << 20)
+#ifndef RT_WASM_HEAP_MB
+#define RT_WASM_HEAP_MB 512  // (-DRT_WASM_HEAP_MB=... when building the runtime)
+#endif
+#define PIN_RESERVE ((size_t)0)
+#else
 #define HEAP_RESERVE ((size_t)64 << 30)  // address space only; pages are touched on use
-#define MAX_PAGES (HEAP_RESERVE >> PAGE_SHIFT)
 // Page indices MAX_PAGES and up name pages of the page-locked arena; this is the most it may ever
 // hold. Address space and side-table entries only (both MAP_NORESERVE), never committed memory.
 #define PIN_RESERVE ((size_t)16 << 30)
+#endif
+#define MAX_PAGES (HEAP_RESERVE >> PAGE_SHIFT)
 #define PIN_MAX_PAGES (PIN_RESERVE >> PAGE_SHIFT)
 #define PIN_DEFAULT_MB 512              // TERN_GPU_PIN_MB
 #define PIN_MIN_HEAP ((size_t)8 << 20)  // a program smaller than this is not worth ~1 s of locking
@@ -184,7 +198,7 @@ typedef struct thread_rec {
     // cache since they were last added to since_gc (merged at every slow-path allocation).
     void *cache[NCLASSES][2];
     size_t pending;
-    int64_t *xregs;  // x86-64: the thread's ARM registers kept in memory (tern/rt_x86.c), scanned as roots
+    int64_t *xregs;  // x86-64, wasm: the thread's ARM registers kept in memory (tern/rt_x86.c, rt_wasm.c), scanned as roots
     // String lengths this thread looked up (rt_gc_strlen), direct-mapped by address; the owner reads
     // and writes it without the lock, a collection drops the entries of objects it freed.
     struct { const char *s; int64_t n; } lens[STRLEN_SLOTS];
@@ -194,6 +208,11 @@ typedef struct thread_rec {
 int64_t *rt_x86_regs(void);
 #define XREGS() rt_x86_regs()
 #define XREGS_WORDS 32
+#elif defined(__wasm__)
+int64_t *rt_wasm_regs(void);  // tern/rt_wasm.c: x0..x30, then the trampolines' root stack
+void rt_wasm_stack(void **lo, void **hi);  // the live part of the tern code's stack
+#define XREGS() rt_wasm_regs()
+#define XREGS_WORDS (32 + 256)
 #else
 #define XREGS() ((int64_t *)0)
 #define XREGS_WORDS 0
@@ -232,10 +251,16 @@ static double now(void) {
 }
 
 static void init(void) {
+#if defined(__wasm__)
+    heap = aligned_alloc(PAGE_SIZE, HEAP_RESERVE);
+    pages = calloc(MAX_PAGES + PIN_MAX_PAGES, sizeof(page_t));
+    if (!heap || !pages) rt_error("gc: cannot reserve the heap");
+#else
     heap = mmap(NULL, HEAP_RESERVE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
     pages = mmap(NULL, (MAX_PAGES + PIN_MAX_PAGES) * sizeof(page_t), PROT_READ | PROT_WRITE,
                  MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
     if (heap == MAP_FAILED || pages == MAP_FAILED) rt_error("gc: cannot reserve the heap");
+#endif
     rg[R_MAIN].base = heap;
 #ifdef MADV_HUGEPAGE
     // Linux, TERN_GC_HUGEPAGES=1: back the heap with transparent huge pages (where THP is "madvise"
@@ -619,6 +644,13 @@ static void __attribute__((noinline)) collect_from(void *sp) {
     }
     mark_range(sp, (void *)self_rec->stack_hi);
     if (XREGS_WORDS) mark_range(XREGS(), XREGS() + XREGS_WORDS);
+#if defined(__wasm__)
+    {  // the tern code's own stack (tern/rt_wasm.c)
+        void *lo, *hi;
+        rt_wasm_stack(&lo, &hi);
+        if (lo && lo < hi) mark_range(lo, hi);
+    }
+#endif
     if (globals_lo) mark_range(globals_lo, globals_hi);
     if (extra_lo) mark_range(extra_lo, extra_hi);
     mark_word((uintptr_t)rt_error_handler);  // on_error's closure (tern/rt.c)
@@ -682,6 +714,8 @@ void __attribute__((noinline)) rt_gc_enter_safe(void) {
     uintptr_t sp;
 #if defined(__x86_64__)
     __asm__ volatile("movq %%rsp, %0" : "=r"(sp));
+#elif defined(__wasm__)
+    sp = emscripten_stack_get_current();  // (the shadow stack: what C and compiled tern code spill to)
 #else
     __asm__ volatile("mov %0, sp" : "=r"(sp));
 #endif
@@ -714,6 +748,10 @@ int rt_gc_is_multi(void) { return multi; }
 // it here (me()) deadlocked: it blocked on gc_lock while the collector held it, waiting for the loop's calling
 // thread, which was waiting for its workers; and an adopted worker that went idle stayed "running" for good.
 void rt_gc_safepoint(void) {
+#if defined(__wasm__)
+    if (rt_gc_stop) rt_gc_collect();  // (the collection alloc_locked deferred; it clears rt_gc_stop)
+    return;
+#endif
     if (!multi || !self_rec) return;
     lock_heap();
     unlock_heap();
@@ -887,7 +925,15 @@ static inline __attribute__((always_inline)) void *alloc(size_t n, int atomic, i
 
 static void *alloc_locked(size_t n, int atomic, int zero) {
     n += 1;  // spare byte: a one-past-the-end pointer stays inside the object
+#if defined(__wasm__)
+    // WebAssembly: C's locals live in WebAssembly locals the collector can't see, so a collection never runs inside
+    // a C call. A due one raises rt_gc_stop, and the compiled tern code's next poll (rt_gc_safepoint: at loop
+    // back-edges and function entries, tern/wasm.py) runs it, when the live pointers are in the register file,
+    // the shadow stack and the globals. Until then the heap grows.
+    if (stress || live_bytes + since_gc >= target) rt_gc_stop = 1;
+#else
     if (stress || live_bytes + since_gc >= target) collect();
+#endif
     if (n <= SMALL_MAX) {
         int c = size_to_class[(n + 15) / 16];
         uint32_t size = class_size[c];

@@ -535,6 +535,7 @@ int64_t rt_gpu_batch_end(void) {
 
 typedef struct { char kind, code; const char *name; int nlen; } gk_param_t;
 
+#if !defined(__wasm__)  // (WebAssembly: tern/rt_wasm.c's, on WebGPU)
 void rt_gpuk_launch(const char *src, const char *mname, const char *sig, const int64_t *argv, int64_t groups,
                     int64_t groups_list) {
     char msg[512], name[128];
@@ -752,3 +753,4 @@ void rt_gpuk_launch(const char *src, const char *mname, const char *sig, const i
         fprintf(stderr, "gpu: kernel %s, %lld x %lld x %lld groups of %u x %u x %u, GPU %.1f us\n", name,
                 (long long)g[0], (long long)g[1], (long long)g[2], tx, ty, tz, t1 - t0);
 }
+#endif

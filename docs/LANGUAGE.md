@@ -1030,6 +1030,14 @@ an HTTP/1.1 client on them (plain `http://`, one request per connection): `http.
 arrives (server-sent events); `http.urlencode([(k, v)])` and `http.quote_plus(s)` build query strings
 as Python's `urllib.parse` does. `lens/tern/mcp_server.tern` is a JSON-RPC server on stdin / stdout
 and an HTTP client of the chat server.
+`import sha256` (`tern/std/sha256.tern`) gives `sha256.hex(s)` (of a string's UTF-8 bytes) and
+`sha256.hex_bytes(b)` (of `ints` 0..255): the SHA-256 digest as 64 lowercase hex digits, e.g. to check a
+download against a published hash (`examples/crowd_worker.tern`).
+
+```tern
+import sha256
+print(sha256.hex("abc"))   # expect: ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+```
 
 ```tern
 import http
