@@ -516,8 +516,8 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
     }
     let ps;
     if (gpu.prof && gpu.timestamps) {   // profiling (gpu.prof = true): each dispatch its own pass, timed
-      if (!B.qs) B.qs = d.createQuerySet({type: "timestamp", count: 2 * 4096}), B.qn = 0, B.qnames = [];
-      if (B.qn === 4096) submitProf();
+      if (!B.qs) B.qs = d.createQuerySet({type: "timestamp", count: 4096}), B.qn = 0, B.qnames = [];
+      if (B.qn === 2048) submitProf();
       endPass();
       B.pass = encoder().beginComputePass({timestampWrites: {querySet: B.qs, beginningOfPassWriteIndex: 2 * B.qn,
                                                              endOfPassWriteIndex: 2 * B.qn + 1}});
