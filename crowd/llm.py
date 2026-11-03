@@ -472,13 +472,13 @@ def make_handler(co):
             size = int(self.headers.get("Content-Length", "0"))
             if size <= 0 or size > co.a.max_upload:
                 return self.send(413, "rejected: size\n")
-            body = b""
+            body = bytearray()
             while len(body) < size:
                 chunk = self.rfile.read(min(1 << 24, size - len(body)))
                 if not chunk:
                     break
                 body += chunk
-            return self.send(200, co.submit(n, q.get("job", [""])[0], body) + "\n")
+            return self.send(200, co.submit(n, q.get("job", [""])[0], bytes(body)) + "\n")
 
     return H
 

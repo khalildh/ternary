@@ -149,6 +149,8 @@ Q32 row scales ([integer_hybrid.md](integer_hybrid.md)). The merge is then the p
   WebGPU versions of the kernels, which don't exist yet ([wasm.md](wasm.md) "GPUs in the browser").
 - **Verification cost.** Replaying a fraction of LLM jobs is expensive (see Trust).
 
+This is now built and measured on the d768 model: [Training the LLM](#training-the-llm).
+
 ### Scaling to hundreds of volunteers
 
 With hundreds of people, the prototype's one coordinator would run out of three things: download bandwidth, upload
