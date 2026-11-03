@@ -104,7 +104,8 @@ ternary-weight LLMs, on Apple Silicon. Background and goals: `ternary_project_br
   under one local rule) in tern, `examples/sam.tern`, numpy reference `sam/ref.py`; integer-only `examples/sam_int.tern` (spec `sam/intref.py`);
   HTM detectors `htm/sam_ae.py`; triadic memory `triadic/sam_mqar.py` (`docs/sam.md`, `docs/htm.md`).
   `edit/` — fact editing: writing facts into the triadic FFN cubes of the integer hybrid (`python -m edit`;
-  `docs/fact_editing.md`, `docs/research_q4_fact_editing_v3.md`).
+  `docs/fact_editing.md`, `docs/research_q4_fact_editing_v3.md`); sleep: edits consolidated into slots of a grown
+  layer by distillation (`python -m edit.run_sleep`, `edit/sleep.py`; `docs/sleep.md`).
   `bench/` — one-command benchmark of integer hybrid checkpoints: modelbench + chat checks (`python -m bench.run`;
   `docs/modelbench.md`). `nla/` — the MLX side of the trained natural language autoencoder `lens/nla_train.py`
   (`docs/nla_train.md`; `uv sync --extra nla`).
