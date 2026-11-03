@@ -427,6 +427,7 @@ void rt_gpuk_launch(const char *src, const char *mname, const char *sig, const i
     char err[400] = "";
     int r;
     gpu_used = 1;
+    int flushes = 0;
     for (;;) {
         r = wgpu_queue_js(src, mname, name, nb, bufs, words, nw, g, err, (int64_t)sizeof err);
         if (r == 4) {  // its module isn't compiled yet: compile it (the browser's messages if it rejects it)
@@ -435,6 +436,11 @@ void rt_gpuk_launch(const char *src, const char *mname, const char *sig, const i
             continue;
         }
         if (r == 3) {  // a buffer partly overlapping device copies: every copy back to the host, then again
+            if (++flushes > 1) {
+                snprintf(err, sizeof err, "its buffers overlap in a way WebGPU can't bind (views of one tensor)");
+                r = 2;
+                break;
+            }
             flush(0);
             continue;
         }

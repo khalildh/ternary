@@ -623,6 +623,14 @@ fn sf_from_half(h: u32) -> u32 {
   }
   return s | ((e + 112u) << 23u) | (m << 13u);
 }
+// sf_to_i32(sf_from_half(h)) in a few operations (the matrices' loads: halves holding integers)
+fn half_to_i32(h: u32) -> i32 {
+  let e = (h >> 10u) & 0x1fu;
+  if (e < 15u || e == 31u) { return 0; }
+  let m = (h & 0x3ffu) | 0x400u;
+  let v = bitcast<i32>(select(m >> (25u - e), m << (e - 25u), e >= 25u));
+  return select(v, -v, (h & 0x8000u) != 0u);
+}
 fn sf_to_half(a: u32) -> u32 {
   let s = (a >> 16u) & 0x8000u;
   let e = (a >> 23u) & 0xffu;
@@ -738,6 +746,16 @@ def literal(v, t):
 
 def ident(name):
     return "".join(c if c.isalnum() else "_" for c in name)
+
+
+def _balanced(s):
+    """s has balanced parentheses (so f"f({s})" is one call of f)"""
+    d = 0
+    for ch in s:
+        d += (ch == "(") - (ch == ")")
+        if d < 0:
+            return False
+    return d == 0
 
 
 def _called(node):
@@ -1128,8 +1146,10 @@ class Wgsl:
             ii, sh = self.fresh("ix"), self.fresh("sh")
             self.line(f"let {ii} = {i};")
             self.line(f"let {sh} = 16u * ({ii} & 1u);")
+            vv = self.fresh("v")  # (the value first: it may read the element the And clears)
+            self.line(f"let {vv} = sf_to_half({x}) << {sh};")
             self.line(f"atomicAnd(&{name}[{ii} >> 1u], ~(0xffffu << {sh}));")
-            self.line(f"atomicOr(&{name}[{ii} >> 1u], sf_to_half({x}) << {sh});")
+            self.line(f"atomicOr(&{name}[{ii} >> 1u], {vv});")
             return
         if kind == "dev" and elem in NARROW:
             w, _ = NARROW[elem]
@@ -1138,8 +1158,10 @@ class Wgsl:
             self.line(f"let {ii} = {i};")
             self.line(f"let {sh} = {8 if w == 8 else 16}u * ({ii} & {3 if w == 8 else 1}u);")
             self.line(f"let {wd} = {ii} >> {2 if w == 8 else 1}u;")
+            vv = self.fresh("v")  # (the value first: it may read the element the And clears)
+            self.line(f"let {vv} = (bitcast<u32>({x}) & {mask}u) << {sh};")
             self.line(f"atomicAnd(&{name}[{wd}], ~({mask}u << {sh}));")
-            self.line(f"atomicOr(&{name}[{wd}], (bitcast<u32>({x}) & {mask}u) << {sh});")
+            self.line(f"atomicOr(&{name}[{wd}], {vv});")
             return
         self.line(f"{name}[{i}] = {x};")
 
@@ -1455,6 +1477,9 @@ class Wgsl:
             return x
         if dst == "float16":
             return f"sf_f16q({self.convert(x, src, 'float32')})"
+        if (src == "float16" and dst == "int32" and x.startswith("sf_from_half(") and x.endswith(")")
+                and _balanced(x[len("sf_from_half("):-1])):
+            return f"half_to_i32({x[len('sf_from_half('):-1]})"  # (a half's bits read from memory: straight to int32)
         if src == "float16":
             src = "float32"  # (float32 bits holding the half's value)
             if dst == "float32":

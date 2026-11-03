@@ -139,14 +139,31 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
                        "maxComputeInvocationsPerWorkgroup", "maxComputeWorkgroupSizeX", "maxComputeWorkgroupSizeY",
                        "maxComputeWorkgroupSizeZ", "maxComputeWorkgroupStorageSize", "maxBindingsPerBindGroup"])
         if (L[k] !== undefined) want[k] = L[k];
-      const features = adapter.features.has("subgroups") ? ["subgroups"] : [];
+      const sg = adapter.features.has("subgroups");
+      // (timestamp-query: gpu.prof, the per-kernel GPU times of a profiling run)
+      const features = [...(sg ? ["subgroups"] : []), ...(adapter.features.has("timestamp-query") ? ["timestamp-query"] : [])];
       gpu.device = await adapter.requestDevice({requiredLimits: want, requiredFeatures: features});
+      gpu.timestamps = gpu.device.features.has("timestamp-query");
+      // (tests: TERN_WEBGPU_PACK=1 runs every kernel that has a packed module on it)
+      gpu.forcePack = !!(Module["tern_env"] && Module["tern_env"]["TERN_WEBGPU_PACK"] === "1");
       // tern's simdgroups have 32 lanes: kernels using subgroup operations run where subgroups have exactly 32
       const info = adapter.info || {};
-      gpu.subgroups32 = features.length > 0 && info.subgroupMinSize === 32 && info.subgroupMaxSize === 32;
-      gpu.subgroupSizes = features.length ? `${info.subgroupMinSize}..${info.subgroupMaxSize}` : "none";
+      gpu.subgroups32 = sg && info.subgroupMinSize === 32 && info.subgroupMaxSize === 32;
+      gpu.subgroupSizes = sg ? `${info.subgroupMinSize}..${info.subgroupMaxSize}` : "none";
       gpu.maxBinding = adapter.limits.maxStorageBufferBindingSize;
       gpu.maxStorage = gpu.device.limits.maxStorageBuffersPerShaderStage;
+      // the merge of a secondary binding's changed words (gpu.queue): E[eo + i] = S[i] where S[i] != O[i]
+      gpu.merge = gpu.device.createComputePipeline({layout: "auto", compute: {entryPoint: "main", module:
+        gpu.device.createShaderModule({code: `
+@group(0) @binding(0) var<storage, read_write> E: array<u32>;
+@group(0) @binding(1) var<storage, read> S: array<u32>;
+@group(0) @binding(2) var<storage, read> O: array<u32>;
+@group(0) @binding(3) var<uniform> p: vec4<u32>;  // word offset in E, words, words per grid row
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) g: vec3<u32>) {
+  let i = g.y * p.z + g.x;
+  if (i < p.y && S[i] != O[i]) { E[p.x + i] = S[i]; }
+}`})}});
       gpu.pipeline = gpu.device.createComputePipeline({layout: "auto",
         compute: {module: gpu.device.createShaderModule({code: WGSL}), entryPoint: "main"}});
       // self-test: a GPU (or driver) that gets an integer product wrong must not train (its results would be
@@ -231,7 +248,7 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
     if (!k) return [null, null];
     if (k.simd && !gpu.subgroups32 && ks.has(name + "#nosg")) name += "#nosg", k = ks.get(name);
     const storage = k.buffers + (k.fails ? 1 : 0);
-    if (storage > gpu.maxStorage && ks.has(name + "#pk")) name += "#pk", k = ks.get(name);
+    if ((storage > gpu.maxStorage || gpu.forcePack) && ks.has(name + "#pk")) name += "#pk", k = ks.get(name);
     return [name, k];
   }
 
@@ -344,6 +361,7 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
     const n = hi - lo;
     const ne = {lo, hi, buf: newBuf(n, S().STORAGE | S().COPY_DST | S().COPY_SRC), dirty: false, seq: B.seq};
     upload(ne.buf, 0, lo, n);
+    if (gpu.debug) console.log("upload", lo, n, new Int8Array(mem(), lo, Math.min(n, 8)).join(","));
     B.res.push(ne);
     return ne;
   }
@@ -402,24 +420,47 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
     for (let i = 0; i < nb; i++) {
       if (hi[i] === lo[i]) { ents.push(null); continue; }
       const e = resident(lo[i], hi[i]);
-      if (!e) return 3;
+      // (a copy GPU commands can't address: not a multiple of 4 bytes into the copy holding it)
+      if (!e || (lo[i] - e.lo) % 4) {
+        if (gpu.debug) console.log("overlap", kname, lo[i], hi[i]);
+        return 3;
+      }
       ents.push(e);
     }
     const d = gpu.device;
+    if (gpu.debug)
+      for (let i = 0; i < nb; i++)
+        for (let j = i + 1; j < nb; j++)
+          if (ents[i] && ents[i] === ents[j] && lo[i] < hi[j] && lo[j] < hi[i] && (wr[i] || wr[j]))
+            console.log("ALIASED", kname, i, j, lo[i], hi[i], lo[j], hi[j], wr[i], wr[j]);
     // a binding of buffer i: its entry at its offset, or (offset not 256-aligned) a scratch copy, copied back after
     // the dispatch when the kernel writes it
     const pre = [], post = [];   // copies before / after the dispatch: [src, srcOff, dst, dstOff, size]
     const scratch = n => { const b = newBuf(n, S().STORAGE | S().COPY_DST | S().COPY_SRC); B.later.push(b); return b; };
+    // Two written bindings over the same bytes (a dummy tensor passed for several unused outputs, say): WebGPU takes
+    // no overlapping writable bindings, so the later one (secondary) writes a scratch copy, and after the dispatch the
+    // words it changed (against a second copy, made before) are merged back: the device copy ends as if both names
+    // were the same memory, unless both wrote one word.
+    const merges = [];   // [entry buffer, its byte offset, scratch, scratch offset, original, bytes]
+    const secondary = i => wr[i] && ents[i] &&
+      ents.some((f, k) => k < i && wr[k] && f === ents[i] && lo[k] < hi[i] && lo[i] < hi[k]);
     const binding = i => {
       if (!ents[i]) {   // an empty tensor: a small dummy buffer
         return {buffer: scratch(16), offset: 0, size: 16};
       }
       const e = ents[i], off = lo[i] - e.lo, n = round(hi[i] - lo[i], 4);
-      if (off % ALIGN === 0) return {buffer: e.buf, offset: off, size: Math.min(n, e.buf.size - off)};
-      if (off % 4) throw new Error("a buffer at a host address that isn't a multiple of 4 into its device copy");
+      // (WebGPU takes no buffer both read-only and writable in one dispatch: a read-only binding of a copy another
+      // binding writes reads a scratch copy, made before the dispatch)
+      const shared = !wr[i] && ents.some((f, j) => j !== i && f === e && wr[j]);
+      const sec = secondary(i);
+      if (off % ALIGN === 0 && !shared && !sec) return {buffer: e.buf, offset: off, size: Math.min(n, e.buf.size - off)};
       const b = scratch(n);
       pre.push([e.buf, off, b, 0, n]);
-      if (wr[i]) post.push([b, 0, e.buf, off, n]);
+      if (sec) {
+        const o = scratch(n);
+        pre.push([e.buf, off, o, 0, n]);
+        merges.push([e.buf, off, b, 0, o, n]);
+      } else if (wr[i]) post.push([b, 0, e.buf, off, n]);
       return {buffer: b, offset: 0, size: n};
     };
     const entries = [];
@@ -435,9 +476,12 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
         for (const [i, at] of members) {
           if (ents[i]) {
             const e = ents[i], off = lo[i] - e.lo, n = round(hi[i] - lo[i], 4);
-            if (off % 4) throw new Error("a buffer at a host address that isn't a multiple of 4 into its device copy");
             pre.push([e.buf, off, buf, at, n]);
-            if (wr[i]) post.push([buf, at, e.buf, off, n]);
+            if (secondary(i)) {
+              const o = scratch(n);
+              pre.push([e.buf, off, o, 0, n]);
+              merges.push([e.buf, off, buf, at, o, n]);
+            } else if (wr[i]) post.push([buf, at, e.buf, off, n]);
             stats.packCopies++;
           }
           offs[i] = at;   // bytes for now: divided by the element size below
@@ -470,13 +514,36 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
       endPass();
       for (const c of pre) encoder().copyBufferToBuffer(...c);
     }
-    const ps = pass();
+    let ps;
+    if (gpu.prof && gpu.timestamps) {   // profiling (gpu.prof = true): each dispatch its own pass, timed
+      if (!B.qs) B.qs = d.createQuerySet({type: "timestamp", count: 2 * 4096}), B.qn = 0, B.qnames = [];
+      if (B.qn === 4096) submitProf();
+      endPass();
+      B.pass = encoder().beginComputePass({timestampWrites: {querySet: B.qs, beginningOfPassWriteIndex: 2 * B.qn,
+                                                             endOfPassWriteIndex: 2 * B.qn + 1}});
+      B.qnames.push(`${kname.replace(/^tk_/, "")}[${groups.join("x")}]`);
+      B.qn++;
+      ps = B.pass;
+    } else ps = pass();
     ps.setPipeline(p);
     ps.setBindGroup(0, bind);
     ps.dispatchWorkgroups(groups[0], groups[1], groups[2]);
+    if (gpu.prof && gpu.timestamps) endPass();
     if (post.length) {
       endPass();
       for (const c of post) encoder().copyBufferToBuffer(...c);
+    }
+    for (const [eb, eo, sb, so, ob, n] of merges) {   // the secondaries' changed words into the device copy
+      const [ub, uo] = slot("uni", 4), nw4 = n / 4;
+      const gx = Math.min(65535, Math.ceil(nw4 / 64)), gy = Math.ceil(Math.ceil(nw4 / 64) / gx);
+      d.queue.writeBuffer(ub, uo, new Uint32Array([eo / 4, nw4, gx * 64, 0]));
+      const mb = d.createBindGroup({layout: gpu.merge.getBindGroupLayout(0), entries: [
+        {binding: 0, resource: {buffer: eb}}, {binding: 1, resource: {buffer: sb, offset: so, size: n}},
+        {binding: 2, resource: {buffer: ob, offset: 0, size: n}}, {binding: 3, resource: {buffer: ub, offset: uo, size: 16}}]});
+      const mp = pass();
+      mp.setPipeline(gpu.merge);
+      mp.setBindGroup(0, mb);
+      mp.dispatchWorkgroups(gx, gy);
     }
     for (let i = 0; i < nb; i++) if (wr[i] && ents[i]) ents[i].dirty = true;
     stats.launches++;
@@ -485,6 +552,28 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
     stats.encodeMs += performance.now() - t0;
     return 0;
   };
+
+  // the profiling run's timestamps so far: resolved, read when the GPU is done, added to gpu.profile (ns per kernel
+  // and grid: {name: [ns, launches]})
+  function submitProf() {
+    const d = gpu.device, n = B.qn, names = B.qnames;
+    endPass();
+    const rb = d.createBuffer({size: 16 * n, usage: S().QUERY_RESOLVE | S().COPY_SRC});
+    const st = d.createBuffer({size: 16 * n, usage: S().MAP_READ | S().COPY_DST});
+    encoder().resolveQuerySet(B.qs, 0, 2 * n, rb, 0);
+    encoder().copyBufferToBuffer(rb, 0, st, 0, 16 * n);
+    B.qn = 0, B.qnames = [];
+    submit();
+    gpu.profile = gpu.profile || {};
+    (B.qreads = B.qreads || []).push(st.mapAsync(GPUMapMode.READ).then(() => {
+      const t = new BigUint64Array(st.getMappedRange());
+      for (let i = 0; i < n; i++) {
+        const e = gpu.profile[names[i]] || (gpu.profile[names[i]] = [0, 0]);
+        e[0] += Number(t[2 * i + 1] - t[2 * i]), e[1]++;
+      }
+      st.destroy(), rb.destroy();
+    }));
+  }
 
   gpu.prepare = async function (src, mname, err, errlen) {
     const say = (code, msg) => (stringToUTF8(String(msg), Number(err), Number(errlen)), code);
@@ -515,7 +604,9 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
       encoder().copyBufferToBuffer(fb, fo, r, 0, 16);
       fstg.push([r, name]);
     }
+    if (B.qn) submitProf();
     submit();
+    if (B.qreads) await Promise.all(B.qreads.splice(0));
     let verr = null;
     if (B.errScope) { verr = await d.popErrorScope(); B.errScope = false; }
     const t1 = performance.now();
@@ -525,6 +616,7 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
     for (const [e, r] of stg) {
       const n = e.hi - e.lo;
       new Uint8Array(mem(), e.lo, n).set(new Uint8Array(r.getMappedRange(), 0, n));
+      if (gpu.debug) console.log("download", e.lo, n, new Int8Array(mem(), e.lo, Math.min(n, 8)).join(","));
       r.destroy();
       e.dirty = false;
       stats.down += n;
