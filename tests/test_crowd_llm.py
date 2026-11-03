@@ -3,7 +3,7 @@ crowd/static/llm_core.js) on a tiny integer hybrid (d32, 2 layers, trit E): a jo
 the job is the same interpreted and compiled, one result merged alone is that result bit for bit (full weights and
 adapters), lora_init + lora_from= continue as lora= starts, the format check, the JS and Python delta bundles, and the
 coordinator end to end over HTTP with Node workers (a lazy one banned), full weights and LoRA. The WebAssembly Node
-worker equals the native one when TERN_CROWD_LLM_WASM names a Node build of the trainer (a 30-minute compile:
+worker equals the native one when TERN_CROWD_LLM_WASM names a Node build of the trainer (~15 s to build:
 docs/wasm.md)."""
 
 import gzip
