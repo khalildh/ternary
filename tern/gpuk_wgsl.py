@@ -623,6 +623,14 @@ fn sf_from_half(h: u32) -> u32 {
   }
   return s | ((e + 112u) << 23u) | (m << 13u);
 }
+// sf_to_i32(sf_from_half(h)) in a few operations (the matrices' loads: halves holding integers)
+fn half_to_i32(h: u32) -> i32 {
+  let e = (h >> 10u) & 0x1fu;
+  if (e < 15u || e == 31u) { return 0; }
+  let m = (h & 0x3ffu) | 0x400u;
+  let v = bitcast<i32>(select(m >> (25u - e), m << (e - 25u), e >= 25u));
+  return select(v, -v, (h & 0x8000u) != 0u);
+}
 fn sf_to_half(a: u32) -> u32 {
   let s = (a >> 16u) & 0x8000u;
   let e = (a >> 23u) & 0xffu;
@@ -659,6 +667,49 @@ fn ld_u16(w: u32, i: u32) -> u32 { return (w >> (16u * (i & 1u))) & 0xffffu; }
 INT64 = ("int64", "uint64")
 NARROW = {"int8": (8, True), "uint8": (8, False), "int16": (16, True), "uint16": (16, False)}
 IDS_FIELD = {"global_id": "I_gid", "local_id": "I_lid", "group_id": "I_tgid", "grid_groups": "I_ng"}
+# the workgroup-uniform ids are the entry's parameters, passed on to every gpu fn (its last two parameters): WGSL's
+# uniformity analysis treats a read of a private variable as non-uniform, so a barrier under a branch on group_id()
+# would not compile
+IDS_KERNEL = {"group_id": "tgid", "grid_groups": "ng"}
+# a kernel with more storage buffers than this (with the gpu_fail flags) also gets a module NAME#pk whose buffers of one
+# WGSL type and access share a binding (WebGPU guarantees 8 per stage; Chrome on Apple GPUs gives 10): the host uses it
+# where the device's limit is below the kernel's count
+PACK_OVER = 8
+MAT_NAMES = {"mat_zeros", "mat_load", "mat_load_t", "mat_mma", "mat_elem", "mat_store"}
+MAT_T = ["array<i32, 64>"]  # the WGSL type of a matrix in the module being generated (Wgsl.source sets it)
+
+# simdgroup matrices on subgroups of 32 (the kernels' simdgroups): each lane holds its own two elements, Metal's (row
+# w_mat_row(lane), columns w_mat_col(lane) and the next), as a vec2<i32>; a product gathers the lane's row of a and two
+# columns of b from the other lanes by subgroupShuffle: 12 shuffles and 16 multiply-adds per lane, where the whole-
+# matrix emulation does all 512 in every lane. Integers, so the matrix exactness rule makes them the float
+# accumulators' results, as there.
+SG_MATS = r"""
+fn w_mat_lane(r: u32, c: u32) -> u32 {  // the lane holding (r, c) (c even) and (r, c + 1)
+  return (r >> 2u) * 16u + (c >> 2u) * 8u + ((r >> 1u) & 1u) * 4u + (r & 1u) * 2u + ((c >> 1u) & 1u);
+}
+// the roles' forms: A, the lane's row r of a; B, the lane's columns c, c + 1 of b; C, the lane's two elements
+fn sg_mma_ab(a: array<f32, 8>, b: array<vec2<f32>, 8>, c: vec2<f32>) -> vec2<f32> {
+  var s = c;
+  for (var k = 0u; k < 8u; k++) { s = s + a[k] * b[k]; }
+  return s;
+}
+fn sg_c2a(m: vec2<f32>) -> array<f32, 8> {
+  let r = w_mat_row(I_li % 32u);
+  var a: array<f32, 8>;
+  for (var k = 0u; k < 8u; k += 2u) {
+    let v = subgroupShuffle(m, w_mat_lane(r, k));
+    a[k] = v.x;
+    a[k + 1u] = v.y;
+  }
+  return a;
+}
+fn sg_c2b(m: vec2<f32>) -> array<vec2<f32>, 8> {
+  let c = w_mat_col(I_li % 32u);
+  var b: array<vec2<f32>, 8>;
+  for (var k = 0u; k < 8u; k++) { b[k] = subgroupShuffle(m, w_mat_lane(k, c)); }
+  return b;
+}
+"""
 
 
 class Unsupported(Exception):
@@ -680,8 +731,8 @@ def wtype(t):
         return "atomic<u32>"
     if t == "atomic_int32":
         return "atomic<i32>"
-    if isinstance(t, Mat):  # an 8 x 8 matrix of integers, all of it in each thread (row-major)
-        return "array<i32, 64>"
+    if isinstance(t, Mat):  # an 8 x 8 matrix of integers: a lane's two elements (SG_MATS), or all of it in each thread
+        return MAT_T[0]
     raise Unsupported(f"type {t}")  # pragma: no cover
 
 
@@ -704,6 +755,47 @@ def literal(v, t):
 
 def ident(name):
     return "".join(c if c.isalnum() else "_" for c in name)
+
+
+def _const_int(e):
+    """the value of a constant integer expression (literals, or an integer type's conversion of them), or None"""
+    if literalish(e):
+        v = const_value(e)
+        return v if isinstance(v, int) else None
+    if isinstance(e, P.Call) and isinstance(e.func, P.Name) and e.func.name in INTS and len(e.args) == 1:
+        return _const_int(e.args[0])
+    return None
+
+
+def _balanced(s):
+    """s has balanced parentheses (so f"f({s})" is one call of f)"""
+    d = 0
+    for ch in s:
+        d += (ch == "(") - (ch == ")")
+        if d < 0:
+            return False
+    return d == 0
+
+
+def _called(node):
+    """The names of the functions called under node."""
+    out = set()
+
+    def walk(n):
+        if isinstance(n, P.Call) and isinstance(n.func, P.Name):
+            out.add(n.func.name)
+        if isinstance(n, list):
+            for x in n:
+                walk(x)
+        elif hasattr(n, "__dataclass_fields__"):
+            for f in n.__dataclass_fields__:
+                walk(getattr(n, f))
+
+    walk(node)
+    return out
+
+
+BARRIERS = {"barrier", "simdgroup_barrier"}
 
 
 def _uses(node, names):
@@ -743,6 +835,9 @@ class Wgsl:
         self.pending = []
         self.module_vars = []
         self.uses_simd = False
+        self.sg_mats = False
+        self.pack = False
+        self.roles, self.want_role, self.exact_int = {}, "C", {}
 
     # -- the modules: one per kernel (with the prelude and the gpu fns it calls), so a kernel WebGPU rejects (a
     # barrier outside uniform control flow, say) leaves the others working
@@ -752,27 +847,48 @@ class Wgsl:
             fn = self.prog.fns[name]
             if not fn.kernel:
                 continue
-            self.module_vars, self.specs, self.pending, self.uses_simd = [], {}, [], False
             kname = self.prefix + ident(name)
-            try:
-                text, info = self.kernel(fn)
-                bodies = []
-                while self.pending:
-                    bodies.append(self.specialised(*self.pending.pop()))
-                head = [info] + (["enable subgroups;"] if self.uses_simd else [])
-                mods.append("\n".join([f"//#tern-module {kname}"] + head + [PRELUDE] + self.module_vars + bodies + [text]))
-            except Unsupported as ex:
-                mods.append(f"//#tern-module {kname}\n// tern-unsupported: {kname}: {ex}\n")
+            # a kernel using matrices: its lanes' elements on subgroups of 32 (SG_MATS), and when it has no other
+            # subgroup operation a second module NAME#nosg, the whole-matrix emulation, for devices without them
+            mats = self.uses_any(fn, MAT_NAMES)
+            variants = [(True, ""), (False, "#nosg")] if mats and not self.needs_subgroups(fn) else [(mats, "")]
+            nstorage = sum(isinstance(t, Buf) for _, t in fn.params) + int(fn.fails)
+            if nstorage > PACK_OVER:
+                variants += [(sg, suffix + "#pk") for sg, suffix in variants]
+            for sg, suffix in variants:
+                self.module_vars, self.specs, self.pending, self.uses_simd, self.sg_mats = [], {}, [], False, sg
+                self.pack = suffix.endswith("#pk")
+                self.exact_int = {}
+                MAT_T[0] = "vec2<f32>" if sg else "array<i32, 64>"
+                try:
+                    text, info = self.kernel(fn)
+                    bodies = []
+                    while self.pending:
+                        bodies.append(self.specialised(*self.pending.pop()))
+                    # (subgroup_uniformity off: the kernels' simdgroup operations run where all 32 lanes take part,
+                    # which the simulation checks; WGSL's static analysis can't see that)
+                    head = [info] + (["enable subgroups;", "diagnostic(off, subgroup_uniformity);"]
+                                     if self.uses_simd else [])
+                    mods.append("\n".join([f"//#tern-module {kname}{suffix}"] + head + [PRELUDE]
+                                          + ([SG_MATS] if sg else []) + self.module_vars + bodies + [text]))
+                except Unsupported as ex:
+                    mods.append(f"//#tern-module {kname}{suffix}\n// tern-unsupported: {kname}: {ex}\n")
+                finally:
+                    MAT_T[0] = "array<i32, 64>"
         return header + "// WGSL generated by tern/gpuk_wgsl.py (docs/wasm.md): one module per kernel.\n" + "\n".join(mods)
 
-    def needs_subgroups(self, fn, seen=None):
+    def needs_subgroups(self, fn):
         """fn or a gpu fn it calls uses subgroup operations (reductions, shuffles, votes)."""
+        return self.uses_any(fn, SIMD_NAMES)
+
+    def uses_any(self, fn, names, seen=None):
+        """fn or a gpu fn it calls calls one of names."""
         seen = set() if seen is None else seen
         if fn.name in seen:
             return False
         seen.add(fn.name)
-        return _uses(fn.node, SIMD_NAMES) or any(self.needs_subgroups(self.prog.fns[c], seen) for c in fn.calls
-                                                  if c in self.prog.fns)
+        return _uses(fn.node, names) or any(self.uses_any(self.prog.fns[c], names, seen) for c in fn.calls
+                                             if c in self.prog.fns)
 
     def fresh(self, p="t"):
         self.n += 1
@@ -790,48 +906,74 @@ class Wgsl:
     def kernel(self, fn):
         kname = self.prefix + ident(fn.name)
         self.kname, self.fn, self.kfn = kname, fn, fn
-        self.out, self.depth, self.scopes = [], 1, [{}]
+        self.out, self.depth, self.scopes, self.uniform = [], 1, [{}], [self.uses_any(fn, BARRIERS)]
+        self.roles = self.mat_roles(fn) if self.sg_mats else {}
         nb, words, binds = 0, 0, []
         scalars = []
         for p, t in fn.params:
             if isinstance(t, Buf):
                 nb += 1
+            else:
+                words += 2 if t in INT64 else 1
+        # the uniform words: the scalars, a packed module's element offsets, then the grid's 3 extents (the host
+        # dispatches it flattened: WebGPU takes at most 65535 groups per axis, the trainer's grids up to 177147)
+        ew = words + (nb if self.pack else 0)
+        nw = ew + 3
+        P = f"{kname}_P"
+        pword = lambda o: f"{P}[{o // 4}].{'xyzw'[o % 4]}"  # noqa: E731 (a word of the uniform array)
+        classes, pack, k, words = {}, [], 0, 0
         for p, t in fn.params:
             if isinstance(t, Buf):
-                b = len(binds)
-                gname = f"{kname}_b_{ident(p)}"
                 written = p in fn.written or t.elem in ATOMICS
-                self.module_vars.append(self.buffer_decl(gname, b, t.elem, written))
-                binds.append(gname)
-                self.scopes[0][p] = (("dev", gname, t.elem, written), t)
+                off = None
+                if self.pack:
+                    key = self.buffer_decl("X", 0, t.elem, written)
+                    if key not in classes:
+                        classes[key] = len(binds)
+                        gname = f"{kname}_k{len(binds)}"
+                        self.module_vars.append(self.buffer_decl(gname, len(binds), t.elem, written))
+                        binds.append(gname)
+                    gname = binds[classes[key]]
+                    pack.append(str(classes[key]))
+                    off = pword(ew - nb + k)
+                else:
+                    gname = f"{kname}_b_{ident(p)}"
+                    self.module_vars.append(self.buffer_decl(gname, len(binds), t.elem, written))
+                    binds.append(gname)
+                self.scopes[0][p] = (("dev", gname, t.elem, written, off), t)
+                k += 1
             else:
                 scalars.append((p, t, words))
                 words += 2 if t in INT64 else 1
-        if scalars:
-            self.module_vars.append(f"@group(0) @binding({nb}) var<storage, read> {kname}_P: array<u32>;")
+        self.module_vars.append(f"@group(0) @binding({len(binds)}) var<uniform> {P}: array<vec4<u32>, {(nw + 3) // 4}>;")
         if fn.fails:
             self.module_vars.append(f"@group(0) @binding(30) var<storage, read_write> {kname}_ferr: array<atomic<u32>, 4>;")
-        simd = self.needs_subgroups(fn)
+        simd = self.needs_subgroups(fn) or self.sg_mats
         if simd:
             self.uses_simd = True
         for p, t, o in scalars:
             if t in INT64:
-                v = f"vec2<u32>({kname}_P[{o}], {kname}_P[{o + 1}])"
+                v = f"vec2<u32>({pword(o)}, {pword(o + 1)})"
             elif t == "int32":
-                v = f"bitcast<i32>({kname}_P[{o}])"
+                v = f"bitcast<i32>({pword(o)})"
             else:
-                v = f"{kname}_P[{o}]"
+                v = pword(o)
             self.scopes[0][p] = (("val", v), t)
         g = fn.group
-        ids = ["@builtin(global_invocation_id) gid: vec3<u32>", "@builtin(local_invocation_id) lid: vec3<u32>",
-               "@builtin(workgroup_id) tgid: vec3<u32>", "@builtin(num_workgroups) ng: vec3<u32>",
-               "@builtin(local_invocation_index) li: u32"]
+        ids = ["@builtin(local_invocation_id) lid: vec3<u32>", "@builtin(workgroup_id) wg_id: vec3<u32>",
+               "@builtin(num_workgroups) wg_n: vec3<u32>", "@builtin(local_invocation_index) li: u32"]
+        self.line(f"let ng = vec3<u32>({pword(ew)}, {pword(ew + 1)}, {pword(ew + 2)});")
+        self.line("let wl = wg_id.x + wg_id.y * wg_n.x + wg_id.z * wg_n.x * wg_n.y;")
+        self.line("if (wl >= ng.x * ng.y * ng.z) { return; }")
+        self.line("let tgid = vec3<u32>(wl % ng.x, (wl / ng.x) % ng.y, wl / (ng.x * ng.y));")
+        self.line(f"let gid = tgid * vec3<u32>({g[0]}u, {g[1]}u, {g[2]}u) + lid;")
         self.line("I_gid = gid; I_lid = lid; I_tgid = tgid; I_ng = ng; I_li = li;")
-        for gname in binds + ([f"{kname}_P"] if scalars else []):  # (every binding used: the host binds them all)
+        for gname in binds:  # (every binding used: the host binds them all)
             self.line(f"_ = arrayLength(&{gname});")
         self.block(fn.node.body.stmts)
         head = [f"@compute @workgroup_size({g[0]}, {g[1]}, {g[2]})", f"fn {kname}(" + ", ".join(ids) + ") {"]
-        info = f"// tern-kernel: {kname} buffers={nb} scalars={words} simd={int(simd)} fails={int(fn.fails)}"
+        info = (f"// tern-kernel: {kname} buffers={nb} scalars={words} simd={int(simd)} fails={int(fn.fails)}"
+                + (f" pack={','.join(pack)}" if self.pack else ""))
         return "\n".join(head + self.out + ["}", ""]), info
 
     def buffer_decl(self, gname, b, elem, written):
@@ -858,8 +1000,9 @@ class Wgsl:
 
     def specialised(self, name, kname, arrays, wname):
         fn = self.prog.fns[name]
-        saved = (self.out, self.depth, self.scopes, self.fn, self.kname)
-        self.out, self.depth, self.scopes, self.fn, self.kname = [], 1, [{}], fn, kname
+        saved = (self.out, self.depth, self.scopes, self.fn, self.kname, self.uniform, self.roles)
+        self.roles = {}
+        self.out, self.depth, self.scopes, self.fn, self.kname, self.uniform = [], 1, [{}], fn, kname, [self.uses_any(fn, BARRIERS)]
         params, k = [], 0
         for p, t in fn.params:
             if isinstance(t, Buf):
@@ -867,7 +1010,8 @@ class Wgsl:
                 k += 1
                 if arr[0] == "loc":  # a local array: by pointer
                     v = f"a_{ident(p)}"
-                    params.append(f"{v}: ptr<function, array<{wtype(t.elem)}, {arr[2]}>>")
+                    et = wtype(Mat(t.elem)) if t.space == "mats" else wtype(t.elem)
+                    params.append(f"{v}: ptr<function, array<{et}, {arr[2]}>>")
                     self.scopes[0][p] = (("locp", v, t.elem, arr[2]), t)
                 else:
                     self.scopes[0][p] = (arr, t)
@@ -876,12 +1020,13 @@ class Wgsl:
                 params.append(f"{v}: {wtype(t)}")
                 self.scopes[0][p] = (("val", v), t)
         ret = "" if fn.ret is None else f" -> {wtype(fn.ret)}"
+        params += ["tgid: vec3<u32>", "ng: vec3<u32>"]
         head = [f"fn {wname}(" + ", ".join(params) + f"){ret} {{"]
         self.block(fn.node.body.stmts)
         if fn.ret is not None:
-            self.line("return array<i32, 64>();" if isinstance(fn.ret, Mat) else f"return {literal(0, fn.ret)};")
+            self.line(f"return {MAT_T[0]}();" if isinstance(fn.ret, Mat) else f"return {literal(0, fn.ret)};")
         text = "\n".join(head + self.out + ["}", ""])
-        self.out, self.depth, self.scopes, self.fn, self.kname = saved
+        self.out, self.depth, self.scopes, self.fn, self.kname, self.uniform, self.roles = saved
         return text
 
     # -- statements
@@ -911,8 +1056,9 @@ class Wgsl:
                     elif b.space == "local":
                         self.line(f"var {v}: array<{wtype(b.elem)}, {n}>;")
                         self.scopes[-1][name] = (("loc", v, b.elem, n), t)
-                    else:  # mats: n matrices, each thread's own copies
-                        self.line(f"var {v}: array<array<i32, 64>, {n}>;")
+                    else:  # mats: n matrices (each thread's copies, or its lane's elements in the variable's role)
+                        mt = self.mat_typed(self.roles.get(name, "C")) if self.sg_mats else MAT_T[0]
+                        self.line(f"var {v}: array<{mt}, {n}>;")
                         self.scopes[-1][name] = (("loc", v, b.elem, n), t)
                 else:
                     x = self.expr(value)
@@ -924,17 +1070,22 @@ class Wgsl:
             case P.SetIndex(obj=obj, index=index, value=value):
                 ref, _ = self.lookup(obj.name)
                 i = self.index(index)
+                self.want_role = self.roles.get(obj.name, "C")  # (a matrix load or zeros into a mats array: its role)
                 x = self.expr(value)
+                self.want_role = "C"
                 self.store(ref, i, x)
             case P.If(cond=cond, then=then, orelse=orelse):
                 c = self.expr(cond)
+                self.uniform.append(self.uniform[-1] and self.has_barrier(s))
                 self.line(f"if ({c}) {{")
                 self.nested(then.stmts)
                 if orelse is not None:
                     self.line("} else {")
                     self.nested(orelse.stmts if isinstance(orelse, P.Block) else [orelse])
                 self.line("}")
+                self.uniform.pop()
             case P.While(cond=cond, body=body):
+                self.uniform.append(self.uniform[-1] and self.has_barrier(s))
                 self.line("loop {")
                 self.depth += 1
                 c = self.expr(cond)
@@ -942,6 +1093,21 @@ class Wgsl:
                 self.block(body.stmts)
                 self.depth -= 1
                 self.line("}")
+                self.uniform.pop()
+            case P.For(var=var, lo=lo, hi=hi, body=body) if self.unrolled(s):
+                # a short loop over matrices with constant bounds, unrolled: the mats arrays it indexes then have
+                # constant indices, so they stay in registers (indexed at run time they go to memory)
+                t = prog.vars[id(s)]
+                for v in range(_const_int(lo), _const_int(hi)):
+                    self.line("{")
+                    self.depth += 1
+                    self.scopes.append({var: (("val", literal(v, t)), t)})
+                    self.uniform.append(self.uniform[-1] and self.has_barrier(s))
+                    self.block(body.stmts)
+                    self.uniform.pop()
+                    self.scopes.pop()
+                    self.depth -= 1
+                    self.line("}")
             case P.For(var=var, lo=lo, hi=hi, body=body):
                 t = prog.vars[id(s)]
                 lo_ = self.expr(lo)
@@ -953,7 +1119,9 @@ class Wgsl:
                 self.depth += 1
                 self.line(f"if (!({self.lt(k, h, t)})) {{ break; }}")
                 self.scopes.append({var: (("val", k), t)})
+                self.uniform.append(self.uniform[-1] and self.has_barrier(s))
                 self.block(body.stmts)
+                self.uniform.pop()
                 self.scopes.pop()
                 self.line(f"continuing {{ {k} = {self.add(k, literal(1, t), t)}; }}")
                 self.depth -= 1
@@ -986,10 +1154,47 @@ class Wgsl:
             return f"u32({x})"
         return x
 
+    def unrolled(self, s):
+        """unroll the for loop s: matrices on subgroups, constant bounds, at most 16 trips, matrix operations in its
+        body and no break / continue"""
+        lo, hi = _const_int(s.lo), _const_int(s.hi)
+        if not self.sg_mats or lo is None or hi is None:
+            return False
+        n = hi - lo
+        if not 0 <= n <= 16 or not _uses(s.body, MAT_NAMES):
+            return False
+        found = []
+
+        def walk(x):
+            if isinstance(x, (P.Break, P.Continue)):
+                found.append(x)
+            elif isinstance(x, list):
+                for y in x:
+                    walk(y)
+            elif hasattr(x, "__dataclass_fields__"):
+                for f in x.__dataclass_fields__:
+                    walk(getattr(x, f))
+
+        walk(s.body)
+        return not found
+
+    def has_barrier(self, node):
+        """a barrier under node, or in a gpu fn it calls"""
+        return _uses(node, BARRIERS) or any(self.uses_any(self.prog.fns[c], BARRIERS) for c in _called(node)
+                                            if c in self.prog.fns)
+
+    @staticmethod
+    def at(ref, i):
+        """index i of the buffer ref, past its offset in a packed binding"""
+        return f"({ref[4]} + {i})" if ref[0] == "dev" and ref[4] else i
+
     def load(self, ref, i):
+        i = self.at(ref, i)
         kind, name, elem = ref[0], ref[1], ref[2]
         if kind == "locp":
             return f"(*{name})[{i}]"
+        if kind == "shr" and self.uniform[-1] and elem not in ATOMICS and i.endswith("u") and i[:-1].isdigit():
+            return f"workgroupUniformLoad(&{name}[{i}])"
         if kind == "dev" and elem == "float16":
             word = f"atomicLoad(&{name}[({i}) >> 1u])" if ref[3] else f"{name}[({i}) >> 1u]"
             return f"sf_from_half(ld_u16({word}, {i}))"
@@ -1000,6 +1205,7 @@ class Wgsl:
         return f"{name}[{i}]"
 
     def store(self, ref, i, x):
+        i = self.at(ref, i)
         kind, name, elem = ref[0], ref[1], ref[2]
         if kind == "locp":
             self.line(f"(*{name})[{i}] = {x};")
@@ -1008,8 +1214,10 @@ class Wgsl:
             ii, sh = self.fresh("ix"), self.fresh("sh")
             self.line(f"let {ii} = {i};")
             self.line(f"let {sh} = 16u * ({ii} & 1u);")
+            vv = self.fresh("v")  # (the value first: it may read the element the And clears)
+            self.line(f"let {vv} = sf_to_half({x}) << {sh};")
             self.line(f"atomicAnd(&{name}[{ii} >> 1u], ~(0xffffu << {sh}));")
-            self.line(f"atomicOr(&{name}[{ii} >> 1u], sf_to_half({x}) << {sh});")
+            self.line(f"atomicOr(&{name}[{ii} >> 1u], {vv});")
             return
         if kind == "dev" and elem in NARROW:
             w, _ = NARROW[elem]
@@ -1018,8 +1226,10 @@ class Wgsl:
             self.line(f"let {ii} = {i};")
             self.line(f"let {sh} = {8 if w == 8 else 16}u * ({ii} & {3 if w == 8 else 1}u);")
             self.line(f"let {wd} = {ii} >> {2 if w == 8 else 1}u;")
+            vv = self.fresh("v")  # (the value first: it may read the element the And clears)
+            self.line(f"let {vv} = (bitcast<u32>({x}) & {mask}u) << {sh};")
             self.line(f"atomicAnd(&{name}[{wd}], ~({mask}u << {sh}));")
-            self.line(f"atomicOr(&{name}[{wd}], (bitcast<u32>({x}) & {mask}u) << {sh});")
+            self.line(f"atomicOr(&{name}[{wd}], {vv});")
             return
         self.line(f"{name}[{i}] = {x};")
 
@@ -1110,7 +1320,7 @@ class Wgsl:
                         arrays.append(ref)
                 else:
                     xs.append(self.expr(a))
-            code = f"{self.spec_name(name, arrays)}({', '.join(xs)})"
+            code = f"{self.spec_name(name, arrays)}({', '.join(xs + ['tgid', 'ng'])})"
             if t == "unit":
                 self.line(code + ";")
                 return ""
@@ -1118,6 +1328,8 @@ class Wgsl:
         ax = args[0].value if args and name in (*IDS, "group_size") else 0
         xyz = "xyz"[ax]
         if name in IDS:
+            if name in IDS_KERNEL:
+                return f"{IDS_KERNEL[name]}.{xyz}"
             return f"{IDS_FIELD[name]}.{xyz}"
         if name == "group_size":
             return f"{self.kfn.group[ax]}u"  # (the kernel's: specialisations are per kernel)
@@ -1132,7 +1344,12 @@ class Wgsl:
         if name == "mat_col":
             return "w_mat_col(I_li % 32u)"
         if name == "mat_zeros":
-            return self.tmp(t, "array<i32, 64>()")
+            if self.sg_mats:
+                wt = self.mat_typed(self.want_role)
+                return self.tmp_t(wt, f"{wt}()")
+            return self.tmp(t, f"{MAT_T[0]}()")
+        if self.sg_mats and name in MAT_NAMES:
+            return self.sg_mat(name, args, t)
         if name in ("mat_load", "mat_load_t"):
             ref, _ = self.lookup(args[0].name)
             o, st = self.index(args[1]), self.index(args[2])
@@ -1179,16 +1396,16 @@ class Wgsl:
             return ""
         if name == "atomic_store":
             ref, _ = self.lookup(args[0].name)
-            i, v = self.index(args[1]), self.expr(args[2])
+            i, v = self.at(ref, self.index(args[1])), self.expr(args[2])
             self.line(f"atomicStore(&{ref[1]}[{i}], {v});")
             return ""
         if name == "atomic_load":
             ref, _ = self.lookup(args[0].name)
-            i = self.index(args[1])
+            i = self.at(ref, self.index(args[1]))
             return self.tmp(t, f"atomicLoad(&{ref[1]}[{i}])")
         if name in ATOMIC_OPS:
             ref, _ = self.lookup(args[0].name)
-            i, v = self.index(args[1]), self.expr(args[2])
+            i, v = self.at(ref, self.index(args[1])), self.expr(args[2])
             op = name.split("_")[1]
             self.line(f"_ = atomic{op.capitalize()}(&{ref[1]}[{i}], {v});")
             return ""
@@ -1280,6 +1497,169 @@ class Wgsl:
             return self.tmp(t, f"subgroup{'Any' if name == 'simd_any' else 'All'}({xs[0]})")
         raise TernError(f"gpu kernel: cannot translate {name}() for WebGPU", e.pos)  # pragma: no cover
 
+    # -- matrices in roles (SG_MATS): a kernel's mats variable used only as the first operand of products (A) holds
+    # the lane's row of each matrix, one used only as the second (B) the lane's two columns, every other (C) the
+    # lane's two elements; a product of an A and a B is then 16 multiply-adds and no shuffle, and loads read the
+    # role's elements straight from memory
+    def mat_roles(self, fn):
+        uses = {}
+
+        def root(e):
+            while isinstance(e, P.Index):
+                e = e.obj
+            return e.name if isinstance(e, P.Name) else None
+
+        def note(e, role):
+            r = root(e)
+            if r is not None:
+                uses.setdefault(r, set()).add(role)
+
+        def walk(n):
+            if isinstance(n, P.Call) and isinstance(n.func, P.Name):
+                f = n.func.name
+                if f == "mat_mma":
+                    for a, role in zip(n.args, "ABC"):
+                        note(a, role)
+                elif f in ("mat_elem", "mat_store") and n.args:
+                    note(n.args[0], "C")
+                elif f in self.prog.fns:
+                    for a in n.args:
+                        note(a, "C")  # (passed to a gpu fn: the two-element form)
+            if isinstance(n, P.Let) and isinstance(n.value, P.Call) and isinstance(n.value.func, P.Name) \
+                    and n.value.func.name == "mats":
+                arrays.add(n.name)
+            if isinstance(n, (P.SetIndex, P.Assign, P.Let)):
+                v = n.value
+                if isinstance(v, P.Call) and isinstance(v.func, P.Name) and v.func.name == "mat_mma":
+                    uses.setdefault(n.obj.name if isinstance(n, P.SetIndex) else n.name, set()).add("C")
+            if isinstance(n, list):
+                for x in n:
+                    walk(x)
+            elif hasattr(n, "__dataclass_fields__"):
+                for f in n.__dataclass_fields__:
+                    walk(getattr(n, f))
+
+        arrays = set()
+        walk(fn.node.body)
+        return {k: (next(iter(v)) if len(v) == 1 else "C") for k, v in uses.items() if k in arrays}
+
+    def mat_role(self, e):
+        """the role of the matrix expression e (a mats variable or an element of one)"""
+        while isinstance(e, P.Index):
+            e = e.obj
+        return self.roles.get(e.name, "C") if isinstance(e, P.Name) else "C"
+
+    def mat_f32(self, ref, i):
+        """element i of a matrix load's source as f32: a half's or float32's value as the device converts it, an
+        integer's by f32() (the matrix exactness rule: integers, every partial sum within 2^24, so every product and
+        sum of the f32 arithmetic below is exact: WGSL's f32 + and * round correctly)"""
+        kind, name, elem = ref[0], ref[1], ref[2]
+        if kind == "dev" and elem == "float16":
+            j = self.at(ref, i)
+            word = f"atomicLoad(&{name}[({j}) >> 1u])" if ref[3] else f"{name}[({j}) >> 1u]"
+            return f"unpack2x16float({word})[({j}) & 1u]"
+        if kind in ("dev", "shr", "loc") and elem in FLOATS and not (kind == "dev" and ref[3]):
+            return f"bitcast<f32>({name}[{self.at(ref, i)}])"
+        return f"f32({self.convert(self.load(ref, i), elem, 'int32')})"
+
+    def mat_typed(self, role):
+        return {"A": "array<f32, 8>", "B": "array<vec2<f32>, 8>"}.get(role, "vec2<f32>")
+
+    def sg_load(self, name, args, t, role):
+        ref, _ = self.lookup(args[0].name)
+        o, st = self.index(args[1]), self.index(args[2])
+        oo, ss, r, c = self.fresh("o"), self.fresh("s"), self.fresh("r"), self.fresh("c")
+        self.line(f"let {oo} = {o}; let {ss} = {st}; let {r} = w_mat_row(I_li % 32u); let {c} = w_mat_col(I_li % 32u);")
+        tr = name == "mat_load_t"
+        at = (lambda rr, cc: f"{oo} + {cc} * {ss} + {rr}") if tr else (lambda rr, cc: f"{oo} + {rr} * {ss} + {cc}")
+        if ref[0] == "dev" and ref[2] == "float16" and not ref[3]:  # (halves: 8 in a row are 4 words, a pair one)
+            if role == "A" and not tr:
+                return self.half8(ref, f"{oo} + {r} * {ss}")
+            if role == "B" and tr:
+                a8, b8 = self.half8(ref, f"{oo} + {c} * {ss}"), self.half8(ref, f"{oo} + ({c} + 1u) * {ss}")
+                xs = [f"vec2<f32>({a8}[{k}], {b8}[{k}])" for k in range(8)]
+                return self.tmp_t("array<vec2<f32>, 8>", f"array<vec2<f32>, 8>({', '.join(xs)})")
+            if role == "B":
+                xs = [self.half2(ref, at(f"{k}u", c)) for k in range(8)]
+                return self.tmp_t("array<vec2<f32>, 8>", f"array<vec2<f32>, 8>({', '.join(xs)})")
+            if role == "C" and not tr:
+                return self.half2(ref, at(r, c))
+        if role == "A":  # the lane's row r
+            xs = [self.mat_f32(ref, at(r, f"{k}u")) for k in range(8)]
+            return self.tmp_t("array<f32, 8>", f"array<f32, 8>({', '.join(xs)})")
+        if role == "B":  # the lane's columns c, c + 1
+            xs = [f"vec2<f32>({self.mat_f32(ref, at(f'{k}u', c))}, {self.mat_f32(ref, at(f'{k}u', f'({c} + 1u)'))})"
+                  for k in range(8)]
+            return self.tmp_t("array<vec2<f32>, 8>", f"array<vec2<f32>, 8>({', '.join(xs)})")
+        x0, x1 = self.mat_f32(ref, at(r, c)), self.mat_f32(ref, at(r, f"({c} + 1u)"))
+        return self.tmp_t("vec2<f32>", f"vec2<f32>({x0}, {x1})")
+
+    def half8(self, ref, base):
+        """8 consecutive halves of the buffer ref from element base, as f32: 4 words when base is even"""
+        b, v = self.fresh("hb"), self.fresh("h8")
+        name, j = ref[1], self.at(ref, base)
+        self.line(f"let {b} = {j};")
+        self.line(f"var {v}: array<f32, 8>;")
+        self.line(f"if (({b} & 1u) == 0u) {{")
+        ws = [f"unpack2x16float({name}[({b} >> 1u) + {q}u])" for q in range(4)]
+        self.line(f"  let w = array<vec2<f32>, 4>({', '.join(ws)});")
+        self.line(f"  {v} = array<f32, 8>(w[0].x, w[0].y, w[1].x, w[1].y, w[2].x, w[2].y, w[3].x, w[3].y);")
+        self.line("} else {")
+        ws = [f"unpack2x16float({name}[({b} >> 1u) + {q}u])" for q in range(5)]
+        self.line(f"  let w = array<vec2<f32>, 5>({', '.join(ws)});")
+        self.line(f"  {v} = array<f32, 8>(w[0].y, w[1].x, w[1].y, w[2].x, w[2].y, w[3].x, w[3].y, w[4].x);")
+        self.line("}")
+        return v
+
+    def half2(self, ref, i):
+        """2 consecutive halves of the buffer ref from element i, as vec2<f32>: one word when i is even"""
+        b = self.fresh("hp")
+        name = ref[1]
+        self.line(f"let {b} = {self.at(ref, i)};")
+        return self.tmp_t("vec2<f32>", f"select(vec2<f32>(unpack2x16float({name}[{b} >> 1u]).y, "
+                                      f"unpack2x16float({name}[({b} >> 1u) + 1u]).x), unpack2x16float({name}[{b} >> 1u]), "
+                                      f"({b} & 1u) == 0u)")
+
+    def tmp_t(self, wt, code):
+        v = self.fresh()
+        self.line(f"let {v}: {wt} = {code};")
+        return v
+
+    def mat_operand(self, e, role):
+        """a product's operand in role A or B"""
+        if isinstance(e, P.Call) and isinstance(e.func, P.Name) and e.func.name in ("mat_load", "mat_load_t"):
+            return self.sg_load(e.func.name, e.args, None, role)
+        have = self.mat_role(e)
+        x = self.expr(e)
+        if have == role:
+            return x
+        return self.tmp_t(self.mat_typed(role), f"sg_c2{role.lower()}({x})")  # (from the two-element form)
+
+    def sg_mat(self, name, args, t):
+        """The matrix operations on subgroups of 32 (SG_MATS): f32 values in the variables' roles."""
+        if name in ("mat_load", "mat_load_t"):
+            return self.sg_load(name, args, t, self.want_role)
+        if name == "mat_store":
+            c0 = self.expr(args[0])
+            ref, _ = self.lookup(args[1].name)
+            o, st = self.index(args[2]), self.index(args[3])
+            r, c = self.fresh("r"), self.fresh("c")
+            self.line(f"let {r} = w_mat_row(I_li % 32u); let {c} = w_mat_col(I_li % 32u);")
+            self.store(ref, f"{o} + {r} * {st} + {c}", self.convert(f"i32({c0}.x)", "int32", ref[2]))
+            self.store(ref, f"{o} + {r} * {st} + {c} + 1u", self.convert(f"i32({c0}.y)", "int32", ref[2]))
+            return ""
+        if name == "mat_elem":
+            c0 = self.expr(args[0])
+            xi = f"i32({c0}.{'xy'[args[1].value]})"
+            v = self.tmp(t, self.convert(xi, "int32", t))
+            self.exact_int[v] = xi  # (an accumulator's float is its integer: int32(mat_elem(..)) needs no soft floats)
+            return v
+        if name == "mat_mma":
+            a_, b_ = self.mat_operand(args[0], "A"), self.mat_operand(args[1], "B")
+            c_ = self.expr(args[2])
+            return self.tmp_t("vec2<f32>", f"sg_mma_ab({a_}, {b_}, {c_})")
+        raise TernError(f"gpu kernel: cannot translate {name}() for WebGPU", args[0].pos)  # pragma: no cover
+
     def simd64(self, op, x, t):
         """A 64-bit simdgroup reduction as 32-bit shuffles over the 32 lanes (a butterfly)."""
         v = self.fresh("r")
@@ -1298,8 +1678,13 @@ class Wgsl:
         24 bits is beyond float16's range)."""
         if src == dst:
             return x
+        if src in FLOATS and x in self.exact_int and dst in INTS:  # (a matrix accumulator's element: an integer)
+            return self.convert(self.exact_int[x], "int32", dst)
         if dst == "float16":
             return f"sf_f16q({self.convert(x, src, 'float32')})"
+        if (src == "float16" and dst == "int32" and x.startswith("sf_from_half(") and x.endswith(")")
+                and _balanced(x[len("sf_from_half("):-1])):
+            return f"half_to_i32({x[len('sf_from_half('):-1]})"  # (a half's bits read from memory: straight to int32)
         if src == "float16":
             src = "float32"  # (float32 bits holding the half's value)
             if dst == "float32":
