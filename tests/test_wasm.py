@@ -148,6 +148,37 @@ def test_programs_match_the_interpreter(name, tmp_path):
     assert (out, code) == interpret(src), err
 
 
+def synthetic_signatures(asm):
+    """A signature table for the runtime symbols the assembly uses, without the runtime's objects: every symbol it
+    calls or takes the address of and doesn't define is a function of eight int64s returning one (both translators get
+    the same table, so their texts must still be the same)."""
+    import re
+    defined = set(re.findall(r"^\s*([A-Za-z_.$][\w.$]*):", asm, re.M))
+    used = set(re.findall(r"\b(?:bl|b)\s+(_[A-Za-z]\w*)", asm)) | set(re.findall(r"(_[A-Za-z]\w*)@(?:GOT)?PAGE\b", asm))
+    return {s[1:]: (("i64",) * 8, ("i64",)) for s in used - defined}
+
+
+@pytest.mark.skipif(not target.RUNS_COMPILED, reason="needs a target that runs compiled programs (the translator)")
+def test_tern_translator_matches_python():
+    """tern/tc/wasm.tern (the translator the builds use) writes the same C files as its reference, tern/wasm.py's
+    to_c_units, byte for byte: the cases above, the crowd tool, and a program with gpu kernels."""
+    from ternary.paths import ROOT
+    progs = [(src, None) for src in wasm_cases().values()]
+    for rel in ("examples/crowd_tool.tern", "tests/wasm_gpu_batch.tern"):
+        progs.append(((ROOT / rel).read_text(), ROOT / rel))
+    funcs = None
+    if why is None:
+        funcs, _ = wasm.runtime_symbols()
+    for src, path in progs:
+        asm = wasm.assembly(src, path)
+        f = funcs or synthetic_signatures(asm)
+        ref = wasm.to_c_units(asm, f, set())
+        got = wasm.to_c_units_tern(asm, f)
+        assert [n for n, _ in got] == [n for n, _ in ref]
+        for (n, a), (_, b) in zip(got, ref):
+            assert a == b, f"{path}: {n} differs"
+
+
 @needs_wasm
 def test_gc_stress(tmp_path):
     src = wasm_cases()["allocations"]
@@ -165,8 +196,8 @@ def test_runtime_error_position(tmp_path):
 
 @needs_wasm
 def test_deep_recursion(tmp_path):
-    """Tern calls don't use WebAssembly's call stack (tern_run: calls are jumps), so recursion goes as deep as
-    natively (100,000 calls, as tests/test_x86.py's "calls" case); deeper ends with the native build's message."""
+    """Tern calls don't use WebAssembly's call stack (a function returns its callee to tern_run's loop), so recursion
+    goes as deep as natively (100,000 calls, as tests/test_x86.py's "calls" case); deeper ends with the native build's message."""
     src = "fn rec(n) { if n == 0 { return 0 }; return 1 + rec(n - 1) }\nprint(rec(100000))\n"
     out, code, err = on_wasm(src, tmp_path)
     assert (out, code) == ("100000\n", 0), err

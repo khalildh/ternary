@@ -6,7 +6,7 @@ with a native run's, file by file (SHA-256).
         [--steps 16] [--ref NATIVE_RUN/step_00016] [--port 8790] [--host 127.0.0.1]
 
 then open http://HOST:PORT/ in Chrome (another machine: see docs/wasm.md, the page needs a secure context). DIR holds
-the web build hybrid_int_train.{js,wasm} (python -m tern.wasm examples/hybrid_int_train.tern --web, TERN_WASM_OPT=-O1,
+the web build hybrid_int_train.{js,wasm} (python -m tern.wasm examples/hybrid_int_train.tern --web,
 TERN_WASM_HEAP_MB=12288); the kernels' WGSL is generated here from this checkout's tern/gpuk_wgsl.py and given to the
 page, so a build of an earlier checkout still runs today's kernels. JOBDIR is a job's data dir (crowd_llm_tool
 jobdata). --ref: the native run's checkpoint to compare with (hashed here).

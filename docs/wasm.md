@@ -33,7 +33,7 @@ uv run python -m crowd.server ...                       # serves /train (the bro
   - `runtime_objects()` builds the runtime, cached like the native objects;
   - `link(sources, out)` links C code with the runtime;
   - `run(js)` runs a linked program under Node.
-- **Settings:** `TERN_EMCC`, `TERN_EM_CONFIG`, `TERN_WASM_NODE`, `TERN_SIMDE_INCLUDE`.
+- **Settings:** `TERN_EMCC`, `TERN_EM_CONFIG`, `TERN_WASM_NODE`, `TERN_SIMDE_INCLUDE`; `TERN_WASM_OPT` (default `-O3`), `TERN_WASM_JOBS` (C files compiled at once, default 4), `TERN_WASM_TRANSLATOR` (`tern`, or `python`: the reference).
 - **Environment:** `tern/wasm_pre.js` passes Node's environment to the program (`TERN_GC_STRESS`, `TERN_SEED`, ...).
   In a browser, a page sets `Module.tern_env`.
 
@@ -79,11 +79,31 @@ to x86-64, `tern/wasm.py` translates it to C, and Emscripten compiles the C and 
 Translating to C, not straight to WebAssembly, lets clang turn the assembly's jumps into WebAssembly's structured
 control flow and do the register allocation.
 
-- **One C function for the whole program.** `tern_run` holds every tern function. A tern call stores the return
-  point's id in x30 and jumps to the callee. `ret` jumps through a switch on x30, and id 0 returns to C.
-  WebAssembly's own call stack is small (fewer than 10,000 nested calls with one C function per tern function).
-  Here tern frames live only on the tern stack, so recursion goes as deep as natively: 100,000 calls is tested, and
-  deeper reports "stack overflow (recursion too deep)" as native code does.
+- **One C function per tern function, driven by a loop.** Each function of the assembly becomes a C function
+  `U f(U e)` that runs until the tern code calls, returns or tail-calls, and returns where it goes next to the driver
+  loop `tern_run`:
+  - a call stores the return point's id in x30 and returns `TERN_FN_TAG | k` (the callee's id); `blr` returns the
+    function value's id (checked for the tag);
+  - `ret` returns x30: a return point's id, or 0, which ends `tern_run` (back to C);
+  - a tail call (`b` to another function) returns its id with x30 untouched; a branch into a label of another
+    function returns that label's id;
+  - a return point's id (a small odd number, `16 (j + 1) + 1`) names its function (`tern_sites[j]`), which jumps to
+    it from a `switch (e)` at its top; id 0 enters at the start (the stack check and the GC poll).
+  WebAssembly's own call stack stays flat: only `tern_run` and one function are on it. Tern frames live only on the
+  tern stack, so recursion goes as deep as natively: 100,000 calls is tested, and deeper reports "stack overflow
+  (recursion too deep)" as native code does (with a C call per tern call, WebAssembly's call stack would end before
+  10,000). NZCV are locals of each function: the compiled code never reads flags across a call or a return.
+- **Files compiled in parallel.** The functions go into files of about 1 MB of C (`u0.c`, `u1.c`, ...); `main.c` holds
+  the data, the fused kernels' C, the tables and `tern_run`. `compile_units` compiles them `TERN_WASM_JOBS` at a time
+  (default 4) and caches each object by a hash of its text and the flags, so a rebuild compiles only what changed.
+  (The first version put the whole program in one C function, `tern_run` with every tern function inside: clang's
+  optimizer is superlinear on a function that size and runs on one core, so `examples/hybrid_int_train.tern`, 29 MB
+  of C in one function, took ~50 minutes at `-O1` and hours at `-O3`. Now it takes seconds; "Build time" below.)
+- **The translator is written in tern:** `tern/tc/wasm.tern` (with tern/tc/x86.tern's assembly parser), run as the
+  program `tern/tc/wasmc.tern` that `wasm.translator()` builds once per change of its sources. `tern/wasm.py` keeps
+  what tern can't do (spawning emcc and Node, the caching) and the reference translation `ToC` / `ToCUnits`
+  (`TERN_WASM_TRANSLATOR=python`), which the tern one matches byte for byte
+  (`tests/test_wasm.py::test_tern_translator_matches_python`; on the trainer: 0.7 s, Python 2.2 s).
 - **Registers.** x0..x30 live in `tern_wr` and v0..v31 in `tern_wv` (16 bytes each; d and s are the low bytes),
   in `tern/rt_wasm.c`. The collector scans `tern_wr` and a root stack after it.
   - `sp` is x31, the tern stack: its own 16 MB block, scanned by the collector. Every function entry checks its
@@ -92,7 +112,7 @@ control flow and do the register allocation.
     unused ones.
 - **Functions as values.** A tern function's address is an id, `TERN_FN_TAG | index` with tag 0x7e57 in the top 16
   bits, never a C function pointer (a small table index).
-  - **C calling tern code** goes through `tern/rt_wasm.c`'s trampolines, which enter `tern_run` by id
+  - **C calling tern code** goes through `tern/rt_wasm.c`'s trampolines, which run `tern_run` from an id
     (`tern_enter`): `rt_wasm_call` for `parallel for` bodies and reductions (`tern/rt_par.c`), `rt_call_closure`
     for function values (`on_error`).
   - **Printers** may be either kind (`rt_print_int` is C, a record's printer is tern): `rt_wasm_print` looks at the
@@ -101,7 +121,8 @@ control flow and do the register allocation.
   pointers in x0..x7, floats in d0..d7, then the stack at natural alignment (Apple's rule). The result goes to x0
   or d0. Each function's exact WebAssembly signature is read from the runtime's own objects: the type, import,
   function and linking sections (`object_symbols`).
-- **Data.** Each data section becomes a packed C struct: byte runs, plus address fields for `.quad sym`. A new
+- **Data.** Each data section becomes a packed C struct: byte runs (C string literals, which clang reads far
+  faster than lists of numbers), plus address fields for `.quad sym`. A new
   struct starts at each global symbol, so `tern_pos_table` and its neighbours keep their names, and
   `tern_globals_start..end` stays contiguous.
   - Code labels referenced from data are call-site ids. `tern_pos_table` maps them to source lines, and `rt_error`
@@ -115,6 +136,27 @@ control flow and do the register allocation.
   differs from its callers' traps in WebAssembly.
 - **Two link modes:** `node` uses Node's file system (`NODERAWFS`: tests, tools), and `web` builds a module factory
   (`TernProgram`) with in-memory files and `callMain`.
+
+### Build time
+
+`examples/hybrid_int_train.tern` (264k lines of assembly, 605 functions) on the M4 Pro, shared with other jobs; the
+runtime's objects cached:
+
+| | C | `-O1` | `-O3` |
+|---|---|---:|---:|
+| one C function for the whole program (the first translator) | 43 MB, 29 MB of it in one function | 40.7 min, 1 core (5.3 GB) | hours (not run) |
+| one C function per tern function, 10 files, 4 jobs | 22 MB (the strings as literals) | **2.9 s** (10 s CPU, 3.5 cores) | **3.5 s** (12 s CPU) |
+| the same, 1 job | | | 11 s |
+
+The whole build (`python -m tern.wasm ... `) adds compiler.py's assembly (3.2 s), the translation (0.8 s) and the link
+(0.5 s). Splitting the function is what matters (clang's optimizer is superlinear in a function's size); the parallel
+files only divide the seconds left.
+
+Running the program is as fast as before: the next6-l8 LoRA job below (3 steps of seq 256, `lora=16`, Node, 2
+threads) trains in 13.9 s with either translator at `-O1`, and in 7.0 s at `-O3`, which the first translator could
+not build in practice (native: 3.5 s). The checkpoint (1009 files) is the native run's, byte for byte, in every build.
+The WebGPU check ("Training on WebGPU": 16 steps of next6-l8, full weights) gives 437 / 437 files identical with the
+new build, at the same 338 ms per step.
 
 ### Speed
 
@@ -438,8 +480,8 @@ this checkout, the native checkpoint's hashes) and `index.html` runs it on the b
 file by file; `headless.js` drives it in headless Chrome.
 
 ```sh
-# the web build (30 min single-core at -O1, ~5 GB of RAM; take runs/wasm_build.lock first on the shared Mac)
-TERN_WASM_OPT=-O1 TERN_WASM_HEAP_MB=12288 uv run python -m tern.wasm examples/hybrid_int_train.tern --web -o build/webgpu/hybrid_int_train.js
+# the web build (~10 s; take runs/wasm_build.lock first on the shared Mac)
+TERN_WASM_HEAP_MB=12288 uv run python -m tern.wasm examples/hybrid_int_train.tern --web -o build/webgpu/hybrid_int_train.js
 # a job's data (the crowd tool) and the native reference (Metal; or TERN_DEVICE=cpu)
 crowd_llm_tool jobdata data/next-pile2c/train.bin build/job32 32 256 9 data/next-pile2c/valid_chat.bin 256
 TERN_DEVICE=gpu hybrid_int_train train build/ref from=runs/next6-l8/step_03973 from_opt=1 data=build/job32 \
