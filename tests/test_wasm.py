@@ -277,5 +277,5 @@ const {{ chromium }} = require('playwright');
     if not g["gpu"]:
         pytest.skip(f"no WebGPU device in this Chromium: {g['reason']}")
     assert g["code"] == 0 and c["code"] == 0
-    assert g["calls"] >= 8 and c["calls"] == 0  # (the int8 / trit products went to the GPU; the int64 one didn't)
+    assert g["calls"] >= 19 and c["calls"] == 0, g["calls"]  # (every product went to the GPU: int8, trits, int64 limbs)
     assert g["out"] == c["out"] == interpret(prog.read_text())[0]

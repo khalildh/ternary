@@ -113,7 +113,7 @@ void **rt_wasm_frame(void) {
     return rec;
 }
 
-// ---- WebGPU (tern/wasm_webgpu.js): integer matmuls of 1-byte operands, exact
+// ---- WebGPU (tern/wasm_webgpu.js): integer matmuls (int8, trits, int64), exact
 
 #include <emscripten.h>
 #include <stdlib.h>
@@ -127,8 +127,9 @@ typedef struct {
 } mm_job;  // tern/rt_tensor.c rt_tensor_mm_job
 
 EM_JS(int, wgpu_ready_js, (void), { return Module["ternGPU"] && Module["ternGPU"].device ? 1 : 0; });
-EM_ASYNC_JS(int, wgpu_mm_js, (const void *A, const void *B, int64_t batches, int64_t M, int64_t N, int64_t K4, void *C), {
-    return await Module["ternGPU"].mm(A, B, batches, M, N, K4, C);
+EM_ASYNC_JS(int, wgpu_mm_js, (const void *A, const void *B, int64_t batches, int64_t M, int64_t N, int64_t K4,
+                              int64_t la, int64_t lb, void *C), {
+    return await Module["ternGPU"].mm(A, B, batches, M, N, K4, la, lb, C);
 });
 
 // a product of `work` multiply-adds goes to the GPU: a page turned it on (Module.ternGPU.init) and it is big enough
@@ -142,20 +143,40 @@ int rt_wasm_gpu_route(int64_t work) {
     return work >= min_work && wgpu_ready_js();
 }
 
-// C = A @ B for int8 / trit operands (any strides, batch axes as the job's): packed into contiguous int8 rows (B
-// transposed, k padded to a multiple of 4), summed in int32 on the GPU, widened here. Exact: |a b| <= 2^14 and
-// K < 2^17, so no int32 sum overflows. 0: not done (the CPU computes it).
-int rt_wasm_mm_gpu(const mm_job *j) {
-    if (!j->a8 || !j->b8 || j->K <= 0 || j->K >= ((int64_t)1 << 17)) return 0;
-    int64_t batches = 1, M = j->M, N = j->N, K = j->K, K4 = (K + 3) / 4;
-    for (int64_t d = 0; d < j->nb; d++) batches *= j->bshape[d];
-    int8_t *A = calloc((size_t)(batches * M * K4 * 4), 1), *B = calloc((size_t)(batches * N * K4 * 4), 1);
-    int32_t *C = malloc(sizeof(int32_t) * (size_t)(batches * M * N));
-    if (!A || !B || !C) {
-        free(A), free(B), free(C);
-        return 0;
+// The limbs of a matmul operand: a 1-byte operand (int8, trits) is one plane of its raw values; an int64 operand is
+// split into balanced base-128 digits, v = sum_i d_i 128^i with d_i in [-64, 63], as few as its largest |v| needs (up
+// to 10, which hold any int64). Every digit fits int8, so each limb pair's dot product is exact in int32 on the GPU.
+static int64_t limbs_needed(const int64_t *v, int64_t n) {
+    uint64_t m = 0;
+    for (int64_t i = 0; i < n; i++) {
+        uint64_t a = v[i] < 0 ? (uint64_t)0 - (uint64_t)v[i] : (uint64_t)v[i];
+        if (a > m) m = a;
     }
-    const int8_t *a = j->A, *b = j->B;
+    int64_t L = 1;
+    for (__int128 cap = 63; (__int128)m > cap && L < 10; L++) cap = cap * 128 + 63;  // L digits reach 63 (128^L - 1)/127
+    return L;
+}
+
+static void put_digits(int8_t *dst, int64_t plane, int64_t L, int64_t v) {  // plane: bytes between planes
+    __int128 x = v;
+    for (int64_t i = 0; i < L; i++) {
+        int64_t d = (int64_t)(((x + 64) & 127)) - 64;
+        dst[i * plane] = (int8_t)d;
+        x = (x - d) >> 7;
+    }
+}
+
+// C = A @ B for integer operands (int8 / trits, or int64; any strides, batch axes as the job's) on WebGPU: the limbs
+// packed into contiguous int8 rows (B transposed, k padded to a multiple of 4); the GPU sums each limb pair's products
+// in int32 (exact: |d_a d_b| <= 2^14, K < 2^17) and adds them, shifted by 7 (i + j), into a 64-bit sum (two u32
+// words, wrapping as int64 does). 0: not done (the CPU computes it).
+int rt_wasm_mm_gpu(const mm_job *j) {
+    if (j->K <= 0 || j->K >= ((int64_t)1 << 17)) return 0;
+    int64_t batches = 1, M = j->M, N = j->N, K = j->K, K4 = (K + 3) / 4, K4b = K4 * 4;
+    for (int64_t d = 0; d < j->nb; d++) batches *= j->bshape[d];
+    // the batch offsets of A and B, once
+    int64_t *offa = malloc(sizeof(int64_t) * (size_t)batches), *offb = malloc(sizeof(int64_t) * (size_t)batches);
+    if (!offa || !offb) return free(offa), free(offb), 0;
     for (int64_t t = 0; t < batches; t++) {
         int64_t oa = 0, ob = 0, rest = t;
         for (int64_t d = j->nb - 1; d >= 0; d--) {  // t in mixed radix over the batch shape
@@ -163,15 +184,35 @@ int rt_wasm_mm_gpu(const mm_job *j) {
             rest /= j->bshape[d];
             oa += i * j->bsa[d], ob += i * j->bsb[d];
         }
-        for (int64_t m = 0; m < M; m++)
-            for (int64_t k = 0; k < K; k++) A[(t * M + m) * K4 * 4 + k] = a[oa + m * j->sam + k * j->sak];
-        for (int64_t n = 0; n < N; n++)
-            for (int64_t k = 0; k < K; k++) B[(t * N + n) * K4 * 4 + k] = b[ob + k * j->sbk + n * j->sbn];
+        offa[t] = oa, offb[t] = ob;
     }
-    int ok = wgpu_mm_js(A, B, batches, M, N, K4, C);
-    if (ok)
-        for (int64_t i = 0; i < batches * M * N; i++) j->C[i] = C[i];
-    free(A), free(B), free(C);
+    int64_t la = 1, lb = 1;
+    if (!j->a8) la = limbs_needed(j->A, j->a_n);
+    if (!j->b8) lb = limbs_needed(j->B, j->b_n);
+    int64_t pa = batches * M * K4b, pb = batches * N * K4b;  // bytes per plane
+    int8_t *A = calloc((size_t)(la * pa), 1), *B = calloc((size_t)(lb * pb), 1);
+    uint32_t *C = malloc(sizeof(uint32_t) * 2 * (size_t)(batches * M * N));
+    int ok = 0;
+    if (A && B && C) {
+        for (int64_t t = 0; t < batches; t++) {
+            for (int64_t m = 0; m < M; m++)
+                for (int64_t k = 0; k < K; k++) {
+                    int64_t src = offa[t] + m * j->sam + k * j->sak, dst = (t * M + m) * K4b + k;
+                    if (j->a8) A[dst] = ((const int8_t *)j->A)[src];
+                    else put_digits(A + dst, pa, la, ((const int64_t *)j->A)[src]);
+                }
+            for (int64_t n = 0; n < N; n++)
+                for (int64_t k = 0; k < K; k++) {
+                    int64_t src = offb[t] + k * j->sbk + n * j->sbn, dst = (t * N + n) * K4b + k;
+                    if (j->b8) B[dst] = ((const int8_t *)j->B)[src];
+                    else put_digits(B + dst, pb, lb, ((const int64_t *)j->B)[src]);
+                }
+        }
+        ok = wgpu_mm_js(A, B, batches, M, N, K4, la, lb, C);
+        if (ok)
+            for (int64_t i = 0; i < batches * M * N; i++) j->C[i] = (int64_t)((uint64_t)C[2 * i] | (uint64_t)C[2 * i + 1] << 32);
+    }
+    free(A), free(B), free(C), free(offa), free(offb);
     return ok;
 }
 

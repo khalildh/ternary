@@ -3388,7 +3388,8 @@ static tensor_t *t_matmul_gpu(const tensor_t *a, const tensor_t *b) {
     }
     int i8 = small_int(a->dtype) && small_int(b->dtype);
 #if defined(__wasm__)
-    if (!i8 || !rt_wasm_gpu_route(batches * M * N * K)) return NULL;  // WebGPU: 1-byte operands only
+    (void)i8;
+    if (!rt_wasm_gpu_route(batches * M * N * K)) return NULL;  // WebGPU (tern/rt_wasm.c): int8 / trits, or int64 limbs
 #else
     if (!rt_gpu_route(batches * M * N * K, i8 ? GPU_MIN_I8 : GPU_MIN_TMM)) return NULL;
 #endif
