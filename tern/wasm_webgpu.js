@@ -409,7 +409,11 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
     if (nb !== k.buffers) return say(2, `the program passes ${nb} buffers, its WGSL takes ${k.buffers}`);
     const BF = new BigInt64Array(mem(), Number(bufs), 4 * nb), G = new BigInt64Array(mem(), Number(g), 3);
     const groups = [...G].map(Number), lim = gpu.device.limits.maxComputeWorkgroupsPerDimension;
-    if (groups.some(x => x > lim)) return say(2, `${groups.join(" x ")} groups: WebGPU takes at most ${lim} per axis`);
+    // the grid flattened (the kernel rebuilds its group ids from the extents it is given): WebGPU's at most 65535
+    // groups per axis
+    const total = groups[0] * groups[1] * groups[2];
+    const dx = Math.min(total, lim), rest = Math.ceil(total / dx), dy = Math.min(rest, lim), dz = Math.ceil(rest / dy);
+    if (dz > lim) return say(2, `${groups.join(" x ")} groups: more than WebGPU's ${lim}^3`);
     const lo = [], hi = [], wr = [], es = [];
     for (let i = 0; i < nb; i++) {
       const a = Number(BF[4 * i]);
@@ -493,12 +497,13 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
       for (let i = 0; i < nb; i++) entries.push({binding: i, resource: binding(i)});
     }
     const nbind = entries.length;
-    const nw = nwords + (offs ? nb : 0);
-    if (nw) {
+    const nw = nwords + (offs ? nb : 0) + 3;
+    {
       const [ub, uo, ubytes] = slot("uni", nw);
       const w = new Uint32Array(ubytes / 4);
       w.set(new Uint32Array(mem(), Number(words), nwords));
       if (offs) w.set(offs, nwords);
+      w.set(groups, nw - 3);
       d.queue.writeBuffer(ub, uo, w);
       entries.push({binding: nbind, resource: {buffer: ub, offset: uo, size: round(Math.ceil(nw / 4) * 16, 16)}});
     }
@@ -527,7 +532,7 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
     } else ps = pass();
     ps.setPipeline(p);
     ps.setBindGroup(0, bind);
-    ps.dispatchWorkgroups(groups[0], groups[1], groups[2]);
+    ps.dispatchWorkgroups(dx, dy, dz);
     if (gpu.prof && gpu.timestamps) endPass();
     if (post.length) {
       endPass();

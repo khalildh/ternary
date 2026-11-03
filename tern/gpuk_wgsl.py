@@ -918,7 +918,10 @@ class Wgsl:
                 nb += 1
             else:
                 words += 2 if t in INT64 else 1
-        nw = words + (nb if self.pack else 0)  # (the scalars' words, then a packed module's element offsets)
+        # the uniform words: the scalars, a packed module's element offsets, then the grid's 3 extents (the host
+        # dispatches it flattened: WebGPU takes at most 65535 groups per axis, the trainer's grids up to 177147)
+        ew = words + (nb if self.pack else 0)
+        nw = ew + 3
         P = f"{kname}_P"
         pword = lambda o: f"{P}[{o // 4}].{'xyzw'[o % 4]}"  # noqa: E731 (a word of the uniform array)
         classes, pack, k, words = {}, [], 0, 0
@@ -935,7 +938,7 @@ class Wgsl:
                         binds.append(gname)
                     gname = binds[classes[key]]
                     pack.append(str(classes[key]))
-                    off = pword(nw - nb + k)
+                    off = pword(ew - nb + k)
                 else:
                     gname = f"{kname}_b_{ident(p)}"
                     self.module_vars.append(self.buffer_decl(gname, len(binds), t.elem, written))
@@ -945,8 +948,7 @@ class Wgsl:
             else:
                 scalars.append((p, t, words))
                 words += 2 if t in INT64 else 1
-        if nw:
-            self.module_vars.append(f"@group(0) @binding({len(binds)}) var<uniform> {P}: array<vec4<u32>, {(nw + 3) // 4}>;")
+        self.module_vars.append(f"@group(0) @binding({len(binds)}) var<uniform> {P}: array<vec4<u32>, {(nw + 3) // 4}>;")
         if fn.fails:
             self.module_vars.append(f"@group(0) @binding(30) var<storage, read_write> {kname}_ferr: array<atomic<u32>, 4>;")
         simd = self.needs_subgroups(fn) or self.sg_mats
@@ -961,14 +963,16 @@ class Wgsl:
                 v = pword(o)
             self.scopes[0][p] = (("val", v), t)
         g = fn.group
-        ids = ["@builtin(global_invocation_id) gid: vec3<u32>", "@builtin(local_invocation_id) lid: vec3<u32>",
-               "@builtin(workgroup_id) tgid: vec3<u32>", "@builtin(num_workgroups) ng: vec3<u32>",
-               "@builtin(local_invocation_index) li: u32"]
+        ids = ["@builtin(local_invocation_id) lid: vec3<u32>", "@builtin(workgroup_id) wg_id: vec3<u32>",
+               "@builtin(num_workgroups) wg_n: vec3<u32>", "@builtin(local_invocation_index) li: u32"]
+        self.line(f"let ng = vec3<u32>({pword(ew)}, {pword(ew + 1)}, {pword(ew + 2)});")
+        self.line("let wl = wg_id.x + wg_id.y * wg_n.x + wg_id.z * wg_n.x * wg_n.y;")
+        self.line("if (wl >= ng.x * ng.y * ng.z) { return; }")
+        self.line("let tgid = vec3<u32>(wl % ng.x, (wl / ng.x) % ng.y, wl / (ng.x * ng.y));")
+        self.line(f"let gid = tgid * vec3<u32>({g[0]}u, {g[1]}u, {g[2]}u) + lid;")
         self.line("I_gid = gid; I_lid = lid; I_tgid = tgid; I_ng = ng; I_li = li;")
         for gname in binds:  # (every binding used: the host binds them all)
             self.line(f"_ = arrayLength(&{gname});")
-        if nw:
-            self.line(f"_ = {P}[0];")
         self.block(fn.node.body.stmts)
         head = [f"@compute @workgroup_size({g[0]}, {g[1]}, {g[2]})", f"fn {kname}(" + ", ".join(ids) + ") {"]
         info = (f"// tern-kernel: {kname} buffers={nb} scalars={words} simd={int(simd)} fails={int(fn.fails)}"
