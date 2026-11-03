@@ -1,0 +1,528 @@
+"""The crowd coordinator for the integer hybrid LLM (docs/crowd_training.md "Training the LLM"): volunteers continue
+training a checkpoint, full weights (the default) or LoRA adapters, and the coordinator verifies their results by
+exact native replay, merges each round and logs its validation loss.
+
+    uv run python -m crowd.llm --base runs/next6-l8/step_03973 --data data/next-pile2c --port 8770 \\
+        [--mode full|lora] [--workers-per-round 4] [--steps 16] [--seq 256] [--rounds 10] [--verify 0.25]
+    node crowd/llm_node_worker.js http://HOST:8770 NAME TRAINER.js     # a volunteer without a browser
+    # or open http://HOST:8770/train-llm (the browser build, when built: --web DIR)
+
+Python because tern can't listen on a socket or spawn processes; the model work is tern (crowd/llm_jobs.py: the
+trainer examples/hybrid_int_train.tern and examples/crowd_llm_tool.tern).
+
+Protocol (all bodies are bundles, crowd/llm_jobs.py bundle(): `NAME SIZE\\n` + bytes per file, in name order):
+  GET  /api/llm/job?worker=NAME    -> text: `job ID / round R / mode M / state R / state_sha HEX / data /llm/data/ID /
+                                      data_sha HEX / steps S / seq T / args ARGS` (+ `base_sha HEX` in lora mode),
+                                      or `wait MS`, or `done 1`. ARGS: the trainer's command line with {run} {state}
+                                      {data} {base} for the worker's directories (the coordinator replays the same)
+  GET  /llm/state/R[?from=Q]       -> round R's state (full: the whole checkpoint; lora: the adapters), gzip'd: the
+                                      bundle, or with from=Q a delta bundle from round Q's (llm_jobs delta_bundle)
+  GET  /llm/base                   -> (lora) the base's files a job reads, gzip'd bundle (once per volunteer)
+  GET  /llm/data/ID                -> the job's data dir (its windows, starts.npy, a small valid.bin)
+  POST /api/llm/result?worker=NAME&job=ID   body: gzip(delta bundle of the trained state from round R's) ->
+                                      "accepted [(verified)]" / "rejected: ..."
+  GET  /api/llm/status             -> JSON; GET /llm -> the status page, GET /train-llm -> the browser worker's page
+
+The result's identity is the SHA-256 of its full bundle (reconstructed from the delta). Replay: the coordinator runs
+the job natively and compares hashes (a worker's first --probation results, a share --verify of the rest, any two
+results of one job that differ). A mismatch is a strike; at --strikes the worker is banned and its unverified
+results in the open round are dropped.
+"""
+
+import argparse
+import gzip
+import json
+import random
+import shutil
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+import numpy as np
+
+from crowd import llm_jobs as J
+from ternary.paths import ROOT
+
+STATIC = Path(__file__).parent / "static"
+
+
+# ------------------------------------------------------------------ delta bundles
+
+def _npy_split(b):
+    """(header, body, dtype) of an .npy file's bytes."""
+    if not b.startswith(b"\x93NUMPY"):
+        return None
+    major = b[6]
+    hl = int.from_bytes(b[8:10], "little") if major == 1 else int.from_bytes(b[8:12], "little")
+    start = (10 if major == 1 else 12) + hl
+    header = b[:start]
+    descr = header.decode("latin1").split("'descr':")[1].split(",")[0].strip().strip("'\"")
+    return header, b[start:], np.dtype(descr)
+
+
+def delta_bundle(new_dir, old_dir, names):
+    """The files of new_dir as a delta from old_dir's: per file `NAME SIZE KIND\\n` + payload, KIND `same` (no payload),
+    `raw` (the file), or `dN` (an .npy whose header is old's: the body as new - old, wrapping in its integer type).
+    apply_delta() gives back new_dir's bundle, byte for byte."""
+    parts = []
+    for n in sorted(names):
+        nb = (Path(new_dir) / n).read_bytes()
+        op = Path(old_dir) / n
+        ob = op.read_bytes() if op.exists() else None
+        if ob == nb:
+            parts.append(f"{n} 0 same\n".encode())
+            continue
+        a, b = (_npy_split(nb), _npy_split(ob)) if ob is not None else (None, None)
+        if a and b and a[0] == b[0] and a[2].kind in "iu" and len(a[1]) == len(b[1]):
+            d = (np.frombuffer(a[1], a[2]).astype(np.int64) - np.frombuffer(b[1], a[2]).astype(np.int64)).astype(a[2])
+            body = d.tobytes()
+            parts += [f"{n} {len(body)} d{a[2].itemsize * 8}\n".encode(), body]
+        else:
+            parts += [f"{n} {len(nb)} raw\n".encode(), nb]
+    return b"".join(parts)
+
+
+def apply_delta(data, old_dir, out_dir):
+    """Write the files of a delta bundle (over old_dir) into out_dir; returns their names."""
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    i, names = 0, []
+    while i < len(data):
+        j = data.index(b"\n", i)
+        name, size, kind = data[i:j].decode().split(" ")
+        if "/" in name or name.startswith(".") or not name:
+            raise ValueError(f"bad file name {name!r}")
+        size = int(size)
+        body = data[j + 1:j + 1 + size]
+        if len(body) != size:
+            raise ValueError("a truncated bundle")
+        i = j + 1 + size
+        if kind == "same":
+            J.link_or_copy(Path(old_dir) / name, out_dir / name)
+        elif kind == "raw":
+            (out_dir / name).write_bytes(body)
+        elif kind[0] == "d":
+            ob = (Path(old_dir) / name).read_bytes()
+            h, ob_body, dt = _npy_split(ob)
+            if dt.itemsize * 8 != int(kind[1:]) or len(body) != len(ob_body):
+                raise ValueError(f"{name}: a delta of another type or size")
+            v = (np.frombuffer(ob_body, dt).astype(np.int64) + np.frombuffer(body, dt).astype(np.int64)).astype(dt)
+            (out_dir / name).write_bytes(h + v.tobytes())
+        else:
+            raise ValueError(f"{name}: unknown kind {kind}")
+        names.append(name)
+    return names
+
+
+# ------------------------------------------------------------------ the coordinator
+
+class LLMCoordinator:
+    def __init__(self, a):
+        self.a = a
+        self.dir = Path(a.dir)
+        if self.dir.exists() and a.fresh:
+            shutil.rmtree(self.dir)
+        (self.dir / "results").mkdir(parents=True, exist_ok=True)
+        exe = J.build_native() if not a.trainer else {"hybrid_int_train": Path(a.trainer), "crowd_llm_tool": Path(a.tool)}
+        self.trainer, self.tool = exe["hybrid_int_train"], exe["crowd_llm_tool"]
+        self.lock = threading.Lock()
+        self.rng = random.Random(a.seed)
+        self.workers, self.history, self.events = {}, [], []
+        self.round, self.merging, self.done = 0, False, False
+        self.t_start = time.time()
+        self.base = J.complete_state(a.base, self.dir / "base")        # the checkpoint, self-contained
+        if a.mode == "full":
+            self.names = J.state_files(a.base)                          # what a result holds: the step dir's files
+            J.complete_state(a.base, self.state(0))
+        else:
+            self.names = None
+            J.run([self.trainer, "lora_init", self.base, self.state(0), f"lora={a.lora}", f"lora_sites={a.lora_sites}",
+                   f"seed={a.seed}"])
+            self.names = sorted(p.name for p in self.state(0).iterdir())
+            self.base_names = [n for n in sorted(p.name for p in self.base.iterdir()) if self.base_file(n)]
+            self.base_gz = gzip.compress(J.bundle(self.base, self.base_names), 1)
+            self.base_sha = J.sha256_bytes(J.bundle(self.base, self.base_names))
+        self.state_names = sorted(p.name for p in self.state(0).iterdir() if p.is_file())   # (what a worker downloads)
+        self.published = {}
+        self.publish(0)
+        self.evaluate(0, [])
+        self.new_round()
+
+    def base_file(self, n):
+        """(lora) the base's files a job reads: no momentum or rule state (from= without from_opt: fresh, frozen)."""
+        return not n.endswith((".m.npy", ".r2hi.npy", ".r2lo.npy", ".ct.npy", ".tacc.npy", ".tst.npy", ".tr2hi.npy",
+                               ".tr2lo.npy", ".tset.txt")) and n != "log.txt" and n != "tokenizer.json"
+
+    def state(self, r):
+        return self.dir / f"round_{r}"
+
+    def log(self, msg):
+        self.events.append(f"{time.strftime('%H:%M:%S')} {msg}")
+        del self.events[:-200]
+        print(msg, flush=True)
+
+    def publish(self, r):
+        """Round r's state as a gzip'd bundle (and as a delta from round r - 1's), and its SHA-256."""
+        b = J.bundle(self.state(r), self.state_names)
+        d = dict(sha256=J.sha256_bytes(b), bytes=len(b))
+        (self.dir / f"round_{r}.bundle.gz").write_bytes(gzip.compress(b, 1))
+        d["gz_bytes"] = (self.dir / f"round_{r}.bundle.gz").stat().st_size
+        if r > 0:
+            db = delta_bundle(self.state(r), self.state(r - 1), self.state_names)
+            (self.dir / f"round_{r}.from_{r - 1}.gz").write_bytes(gzip.compress(db, 1))
+            d["delta_gz_bytes"] = (self.dir / f"round_{r}.from_{r - 1}.gz").stat().st_size
+        self.published[r] = d
+        for old in range(0, r - self.a.keep + 1):        # keep the last --keep rounds' states (replays, deltas)
+            if old > 0 and self.state(old).exists():
+                shutil.rmtree(self.state(old))
+                for f in self.dir.glob(f"round_{old}.*"):
+                    f.unlink()
+
+    def evaluate(self, r, contributors):
+        a = self.a
+        if a.mode == "full":
+            v = J.evaluate(self.trainer, self.state(r), a.data, a.eval_tokens, a.seq, threads=a.threads)
+        else:
+            v = J.evaluate(self.trainer, self.base, a.data, a.eval_tokens, a.seq, lora_from=self.state(r),
+                           threads=a.threads)
+        self.history.append(dict(round=r, val=v, time=round(time.time() - self.t_start, 1), contributors=contributors,
+                                 sha256=self.published[r]["sha256"]))
+        self.log(f"round {r}: val {v:.6f}")
+        with open(self.dir / "val.txt", "a") as f:
+            f.write(f"{r} {v} {self.published[r]['sha256']}\n")
+
+    def job_args(self):
+        """The job's trainer command line with placeholders (the worker's and the replay's)."""
+        a = self.a
+        if a.mode == "full":
+            args = J.job_args("{state}", "{data}", a.steps, a.seq, "{seed}", a.opts)
+        else:
+            args = J.job_args("{base}", "{data}", a.steps, a.seq, "{seed}", a.opts, lora_from="{state}") + \
+                [f"lr_lora={a.lr_lora}"]
+        return ["train", "{run}"] + args
+
+    def new_round(self):
+        r, a = self.round, self.a
+        self.jobs = []
+        for k in range(a.workers_per_round):
+            jid = f"{r}-{k}"
+            jd = self.dir / "jobs" / jid
+            jd.parent.mkdir(parents=True, exist_ok=True)
+            J.run([self.tool, "jobdata", f"{a.data}/train.bin", jd, a.steps, a.seq, J.mix(a.seed, r, k),
+                   f"{a.data}/valid.bin", a.seq])
+            names = [p.name for p in jd.iterdir() if p.is_file()]
+            data = J.bundle(jd, names)
+            (self.dir / "jobs" / f"{jid}.bundle").write_bytes(data)
+            self.jobs.append(dict(id=jid, k=k, round=r, seed=J.mix(a.seed + 7, r, k), data_sha=J.sha256_bytes(data),
+                                  assigned={}, results={}, accepted=None, accepted_by=None, verified=False))
+        self.round_start = time.time()
+
+    def job_text(self, j):
+        r, a = self.round, self.a
+        args = " ".join(x.replace("{seed}", str(j["seed"])) for x in self.job_args())
+        t = (f"job {j['id']}\nround {r}\nmode {a.mode}\nstate {r}\nstate_sha {self.published[r]['sha256']}\n"
+             f"data /llm/data/{j['id']}\ndata_sha {j['data_sha']}\nsteps {a.steps}\nseq {a.seq}\n")
+        if a.mode == "lora":
+            t += f"base_sha {self.base_sha}\n"
+        return t + f"args {args}\n"
+
+    def worker(self, name):
+        return self.workers.setdefault(name, dict(jobs=0, verified=0, rejected=0, strikes=0, banned=False,
+                                                  seconds=0.0, last=0.0))
+
+    def next_job(self, name):
+        with self.lock:
+            w = self.worker(name)
+            w["last"] = time.time()
+            if w["banned"] or self.done:
+                return "done 1\n"
+            if self.merging:
+                return "wait 2000\n"
+            now = time.time()
+            open_jobs = [j for j in self.jobs if j["accepted"] is None and name not in j["results"]]
+            free = [j for j in open_jobs if not any(now - t < self.a.job_timeout for t in j["assigned"].values())]
+            pick = free[0] if free else None
+            if pick is None and open_jobs and self.a.duplicate:
+                pick = min(open_jobs, key=lambda j: min(j["assigned"].values(), default=now))
+            if pick is None:
+                return "wait 2000\n"
+            pick["assigned"][name] = now
+            return self.job_text(pick)
+
+    def replay(self, j):
+        """The job run natively: the reference result dir (once per job)."""
+        ref = self.dir / "results" / f"{j['id']}_ref"
+        done = ref / "step_done"
+        if not done.exists():
+            sub = {"{run}": str(ref), "{state}": str(self.state(self.round)), "{data}": str(self.dir / "jobs" / j["id"]),
+                   "{base}": str(self.base), "{seed}": str(j["seed"])}
+            args = []
+            for x in self.job_args():
+                for k, v in sub.items():
+                    x = x.replace(k, v)
+                args.append(x)
+            if ref.exists():
+                shutil.rmtree(ref)
+            J.run([self.trainer] + args, threads=self.a.threads)
+            done.write_text("")
+        return ref / f"step_{self.a.steps:05d}"
+
+    def submit(self, name, jid, body):
+        with self.lock:
+            w = self.worker(name)
+            if w["banned"]:
+                return "rejected: banned"
+            j = next((j for j in self.jobs if j["id"] == jid), None)
+            if j is None or self.merging or self.done or j["round"] != self.round:
+                return "rejected: stale job (the round has moved on)"
+            if name not in j["assigned"]:
+                return "rejected: not assigned to you"
+            if name in j["results"]:
+                return "rejected: already submitted"
+            t_assigned = j["assigned"][name]
+            path = self.dir / "results" / f"{jid}_{len(j['results'])}"
+            round_dir = self.state(self.round)
+        reason, h = None, None
+        try:
+            names = apply_delta(gzip.decompress(body), round_dir, path)
+            if sorted(names) != self.names:
+                raise ValueError(f"{len(names)} files, the state has {len(self.names)}")
+            h = J.sha256_bytes(J.bundle(path, self.names))
+            J.check(self.tool, self.names, round_dir, path, self.a.steps, path.with_suffix(".names.txt"))
+        except Exception as e:      # noqa: BLE001 (any malformed upload)
+            reason = f"malformed: {str(e)[-200:]}"
+        with self.lock:
+            others = [(n, hh) for n, (hh, _) in j["results"].items() if n != name]
+            replay = (w["jobs"] < self.a.probation or self.rng.random() < self.a.verify or
+                      any(hh != h for _, hh in others))
+            if reason is None:
+                j["results"][name] = (h, path)
+        verified = False
+        if reason is None and replay:
+            ref = self.replay(j)
+            if J.sha256_bytes(J.bundle(ref, self.names)) != h:
+                reason = "replay mismatch"
+            else:
+                verified = True
+        with self.lock:
+            if reason is not None:
+                j["results"].pop(name, None)
+                w["rejected"] += 1
+                w["strikes"] += 1
+                self.log(f"{name}: job {jid} rejected ({reason})")
+                if w["strikes"] >= self.a.strikes:
+                    w["banned"] = True
+                    self.log(f"{name}: banned")
+                    for jj in self.jobs:
+                        if jj["accepted_by"] == name and not jj["verified"]:
+                            jj["accepted"] = jj["accepted_by"] = None
+                return f"rejected: {reason}"
+            if verified:
+                for n2, (h2, _) in list(j["results"].items()):
+                    if h2 != h:
+                        del j["results"][n2]
+                        w2 = self.worker(n2)
+                        w2["rejected"] += 1
+                        w2["strikes"] += 1
+                        self.log(f"{n2}: job {jid} rejected (differs from a verified result)")
+                        if w2["strikes"] >= self.a.strikes:
+                            w2["banned"] = True
+                            self.log(f"{n2}: banned")
+            w["jobs"] += 1
+            w["seconds"] += time.time() - t_assigned
+            if verified:
+                w["verified"] += 1
+            if j["accepted"] is None or (verified and not j["verified"]):
+                j["accepted"], j["accepted_by"], j["verified"] = path, name, verified
+            self.log(f"{name}: job {jid} accepted{' (verified)' if verified else ''} sha256 {h[:12]}")
+            ready = all(jj["accepted"] is not None for jj in self.jobs)
+            if ready and not self.merging:
+                self.merging = True
+                threading.Thread(target=self.merge, daemon=True).start()
+            return "accepted" + (" (verified)" if verified else "")
+
+    def merge(self):
+        r = self.round
+        acc = [j for j in self.jobs if j["accepted"] is not None]
+        try:
+            nxt = self.state(r + 1)
+            if nxt.exists():
+                shutil.rmtree(nxt)
+            out = J.merge(self.tool, nxt, self.names, self.state(r), [j["accepted"] for j in acc])
+            self.log(out.strip())
+            if self.a.mode == "full":
+                for f in J.RUN_FILES:
+                    if not (nxt / f).exists() and (self.state(r) / f).exists():
+                        J.link_or_copy(self.state(r) / f, nxt / f)
+            self.publish(r + 1)
+            with self.lock:
+                self.round = r + 1
+            self.evaluate(r + 1, sorted({j["accepted_by"] for j in acc}))
+            for p in (self.dir / "results").iterdir():
+                if p.name.startswith(f"{r}-"):
+                    shutil.rmtree(p) if p.is_dir() else p.unlink()
+        except Exception as e:   # noqa: BLE001 (keep serving; the round is retried)
+            self.log(f"merge of round {r} failed: {e}")
+            with self.lock:
+                self.merging = False
+            return
+        with self.lock:
+            if self.round >= self.a.rounds:
+                self.done = True
+                self.log("training finished")
+            else:
+                self.new_round()
+            self.merging = False
+
+    def status(self):
+        with self.lock:
+            a = self.a
+            return dict(
+                round=self.round, rounds=a.rounds, done=self.done, merging=self.merging, mode=a.mode,
+                settings=dict(workers_per_round=a.workers_per_round, steps=a.steps, seq=a.seq, opts=a.opts,
+                              verify=a.verify, base=str(a.base), lora=a.lora if a.mode == "lora" else 0),
+                jobs=[dict(id=j["id"], assigned=sorted(j["assigned"]), results=len(j["results"]),
+                           accepted_by=j["accepted_by"], verified=j["verified"]) for j in self.jobs],
+                workers={n: {k: (round(v, 1) if isinstance(v, float) else v) for k, v in w.items()}
+                         for n, w in self.workers.items()},
+                history=self.history, events=self.events[-40:], published=self.published.get(self.round),
+            )
+
+
+ISOLATED = {"/train-llm", "/static/llm_worker.js", "/static/llm_core.js"}
+
+
+def make_handler(co):
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def send(self, code, body, ctype="text/plain; charset=utf-8"):
+            b = body.encode() if isinstance(body, str) else body
+            self.send_response(code)
+            p = urlparse(self.path).path
+            if p in ISOLATED or p.startswith("/web/") or p.startswith("/llm/"):
+                self.send_header("Cross-Origin-Opener-Policy", "same-origin")
+                self.send_header("Cross-Origin-Embedder-Policy", "require-corp")
+                self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(b)))
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(b)
+
+        def name(self, q):
+            n = q.get("worker", [""])[0]
+            return n if 0 < len(n) <= 40 and all(c.isalnum() or c in "-_." for c in n) else None
+
+        def do_GET(self):
+            u = urlparse(self.path)
+            q = parse_qs(u.query)
+            bin_t = "application/octet-stream"
+            if u.path in ("/", "/llm"):
+                return self.send(200, (STATIC / "llm.html").read_text(), "text/html; charset=utf-8")
+            if u.path == "/train-llm":
+                return self.send(200, (STATIC / "train_llm.html").read_text(), "text/html; charset=utf-8")
+            if u.path in ("/static/llm_worker.js", "/static/llm_core.js"):
+                return self.send(200, (STATIC / u.path.split("/")[-1]).read_text(), "text/javascript; charset=utf-8")
+            if u.path.startswith("/web/") and co.a.web:
+                f = Path(co.a.web) / u.path[5:]
+                if f.name in ("hybrid_int_train.js", "hybrid_int_train.wasm") and f.exists():
+                    return self.send(200, f.read_bytes(),
+                                     "application/wasm" if f.suffix == ".wasm" else "text/javascript; charset=utf-8")
+            if u.path == "/api/llm/status":
+                return self.send(200, json.dumps(co.status()), "application/json")
+            if u.path == "/api/llm/job":
+                n = self.name(q)
+                if n is None:
+                    return self.send(400, "worker: 1-40 letters, digits, - _ .\n")
+                return self.send(200, co.next_job(n))
+            if u.path == "/llm/base" and co.a.mode == "lora":
+                return self.send(200, co.base_gz, bin_t)
+            if u.path.startswith("/llm/data/"):
+                f = co.dir / "jobs" / (u.path[len("/llm/data/"):] + ".bundle")
+                if "/" not in u.path[len("/llm/data/"):] and f.exists():
+                    return self.send(200, f.read_bytes(), bin_t)
+            if u.path.startswith("/llm/state/"):
+                try:
+                    r = int(u.path[len("/llm/state/"):])
+                    fr = q.get("from", [None])[0]
+                    f = co.dir / (f"round_{r}.from_{int(fr)}.gz" if fr is not None else f"round_{r}.bundle.gz")
+                except ValueError:
+                    f = None
+                if f is not None and f.exists():
+                    return self.send(200, f.read_bytes(), bin_t)
+                return self.send(404, "no such state (or delta)\n")
+            return self.send(404, "not found\n")
+
+        def do_POST(self):
+            u = urlparse(self.path)
+            q = parse_qs(u.query)
+            if u.path != "/api/llm/result":
+                return self.send(404, "not found\n")
+            n = self.name(q)
+            if n is None:
+                return self.send(400, "worker: 1-40 letters, digits, - _ .\n")
+            size = int(self.headers.get("Content-Length", "0"))
+            if size <= 0 or size > co.a.max_upload:
+                return self.send(413, "rejected: size\n")
+            body = b""
+            while len(body) < size:
+                chunk = self.rfile.read(min(1 << 24, size - len(body)))
+                if not chunk:
+                    break
+                body += chunk
+            return self.send(200, co.submit(n, q.get("job", [""])[0], body) + "\n")
+
+    return H
+
+
+def parse_args(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--port", type=int, default=8770)
+    ap.add_argument("--dir", default=str(ROOT / "runs" / "crowd_llm"))
+    ap.add_argument("--fresh", action="store_true", help="start over: remove --dir first")
+    ap.add_argument("--base", default=str(ROOT / "runs/next6-l8/step_03973"))
+    ap.add_argument("--data", default=str(ROOT / "data/next-pile2c"))
+    ap.add_argument("--mode", default="full", choices=["full", "lora"])
+    ap.add_argument("--lora", type=int, default=16, help="(lora) the rank")
+    ap.add_argument("--lora-sites", default="qkv,o,xy,C")
+    ap.add_argument("--lr-lora", default="3")
+    ap.add_argument("--opts", default=J.DEFAULT_OPTS, help="the trainer's options for every job")
+    ap.add_argument("--workers-per-round", type=int, default=4)
+    ap.add_argument("--steps", type=int, default=16, help="steps per job")
+    ap.add_argument("--seq", type=int, default=256)
+    ap.add_argument("--rounds", type=int, default=10)
+    ap.add_argument("--eval-tokens", type=int, default=8192)
+    ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--verify", type=float, default=0.25)
+    ap.add_argument("--probation", type=int, default=1)
+    ap.add_argument("--strikes", type=int, default=1)
+    ap.add_argument("--duplicate", type=int, default=1)
+    ap.add_argument("--job-timeout", type=float, default=1800)
+    ap.add_argument("--keep", type=int, default=2, help="round states kept on disk (deltas, replays)")
+    ap.add_argument("--max-upload", type=int, default=4 << 30)
+    ap.add_argument("--threads", type=int, default=2, help="TERN_THREADS for replays and evals")
+    ap.add_argument("--trainer", default="", help="a built trainer (default: build it)")
+    ap.add_argument("--tool", default="", help="a built crowd_llm_tool (with --trainer)")
+    ap.add_argument("--web", default="", help="a dir with the browser build hybrid_int_train.{js,wasm} (env web)")
+    return ap.parse_args(argv)
+
+
+def main(argv=None):
+    a = parse_args(argv)
+    co = LLMCoordinator(a)
+    httpd = ThreadingHTTPServer((a.host, a.port), make_handler(co))
+    print(f"LLM crowd coordinator on http://{a.host}:{a.port}/llm ({a.mode}; volunteers: /train-llm)", flush=True)
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()
